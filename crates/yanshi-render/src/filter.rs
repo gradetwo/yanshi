@@ -1485,78 +1485,93 @@ pub fn white_balance(buffer: &mut Buffer, temperature: f32, tint: f32) {
 }
 
 /// 单调三次插值（Fritsch–Carlson），用于曲线：保证不过冲、不振荡。
-fn monotone_curve(points: &[(f32, f32)], x: f32) -> f32 {
-    let n = points.len();
-    if n == 0 {
-        return x;
-    }
-    if n == 1 {
-        return points[0].1;
-    }
-    if x <= points[0].0 {
-        return points[0].1;
-    }
-    if x >= points[n - 1].0 {
-        return points[n - 1].1;
-    }
-    // 各段斜率。
-    let mut slopes = [0.0f32; 64];
-    let mut tangents = [0.0f32; 64];
-    for i in 0..n - 1 {
-        let dx = (points[i + 1].0 - points[i].0).max(1e-6);
-        slopes[i] = (points[i + 1].1 - points[i].1) / dx;
-    }
-    tangents[0] = slopes[0];
-    tangents[n - 1] = slopes[n - 2];
-    for i in 1..n - 1 {
-        if slopes[i - 1] * slopes[i] <= 0.0 {
-            tangents[i] = 0.0;
-        } else {
-            tangents[i] = (slopes[i - 1] + slopes[i]) / 2.0;
+struct MonotoneCurve {
+    points: Vec<(f32, f32)>,
+    tangents: Vec<f32>,
+}
+
+impl MonotoneCurve {
+    fn new(points: &[(f32, f32)]) -> Self {
+        let mut sorted: Vec<(f32, f32)> = points.to_vec();
+        sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let n = sorted.len();
+        let mut slopes = vec![0.0f32; n.saturating_sub(1)];
+        let mut tangents = vec![0.0f32; n];
+        if n >= 2 {
+            for i in 0..n - 1 {
+                let dx = (sorted[i + 1].0 - sorted[i].0).max(1e-6);
+                slopes[i] = (sorted[i + 1].1 - sorted[i].1) / dx;
+            }
+            tangents[0] = slopes[0];
+            tangents[n - 1] = slopes[n - 2];
+            for i in 1..n - 1 {
+                if slopes[i - 1] * slopes[i] <= 0.0 {
+                    tangents[i] = 0.0;
+                } else {
+                    tangents[i] = (slopes[i - 1] + slopes[i]) / 2.0;
+                }
+            }
+            for i in 0..n - 1 {
+                if slopes[i].abs() < 1e-9 {
+                    tangents[i] = 0.0;
+                    tangents[i + 1] = 0.0;
+                    continue;
+                }
+                let a = tangents[i] / slopes[i];
+                let b = tangents[i + 1] / slopes[i];
+                if a < 0.0 {
+                    tangents[i] = 0.0;
+                }
+                if b < 0.0 {
+                    tangents[i + 1] = 0.0;
+                }
+                let (a, b) = (tangents[i] / slopes[i], tangents[i + 1] / slopes[i]);
+                let s = a * a + b * b;
+                if s > 9.0 {
+                    let t = 3.0 / s.sqrt();
+                    tangents[i] = t * a * slopes[i];
+                    tangents[i + 1] = t * b * slopes[i];
+                }
+            }
         }
+        Self { points: sorted, tangents }
     }
-    // Fritsch–Carlson 限制，避免过冲。
-    for i in 0..n - 1 {
-        if slopes[i].abs() < 1e-9 {
-            tangents[i] = 0.0;
-            tangents[i + 1] = 0.0;
-            continue;
+
+    #[inline]
+    fn eval(&self, x: f32) -> f32 {
+        let n = self.points.len();
+        if n == 0 {
+            return x;
         }
-        let a = tangents[i] / slopes[i];
-        let b = tangents[i + 1] / slopes[i];
-        if a < 0.0 {
-            tangents[i] = 0.0;
+        if n == 1 || x <= self.points[0].0 {
+            return self.points[0].1;
         }
-        if b < 0.0 {
-            tangents[i + 1] = 0.0;
+        if x >= self.points[n - 1].0 {
+            return self.points[n - 1].1;
         }
-        let (a, b) = (tangents[i] / slopes[i], tangents[i + 1] / slopes[i]);
-        let s = a * a + b * b;
-        if s > 9.0 {
-            let t = 3.0 / s.sqrt();
-            tangents[i] = t * a * slopes[i];
-            tangents[i + 1] = t * b * slopes[i];
+        let mut segment = 0usize;
+        for i in 0..n - 1 {
+            if x >= self.points[i].0 && x <= self.points[i + 1].0 {
+                segment = i;
+                break;
+            }
         }
+        let (x0, y0) = self.points[segment];
+        let (x1, y1) = self.points[segment + 1];
+        let h = (x1 - x0).max(1e-6);
+        let t = (x - x0) / h;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        let h10 = t3 - 2.0 * t2 + t;
+        let h01 = -2.0 * t3 + 3.0 * t2;
+        let h11 = t3 - t2;
+        (h00 * y0
+            + h10 * h * self.tangents[segment]
+            + h01 * y1
+            + h11 * h * self.tangents[segment + 1])
+            .clamp(0.0, 1.0)
     }
-    let mut segment = 0usize;
-    for i in 0..n - 1 {
-        if x >= points[i].0 && x <= points[i + 1].0 {
-            segment = i;
-            break;
-        }
-    }
-    let (x0, y0) = points[segment];
-    let (x1, y1) = points[segment + 1];
-    let h = (x1 - x0).max(1e-6);
-    let t = (x - x0) / h;
-    let t2 = t * t;
-    let t3 = t2 * t;
-    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-    let h10 = t3 - 2.0 * t2 + t;
-    let h01 = -2.0 * t3 + 3.0 * t2;
-    let h11 = t3 - t2;
-    (h00 * y0 + h10 * h * tangents[segment] + h01 * y1 + h11 * h * tangents[segment + 1])
-        .clamp(0.0, 1.0)
 }
 
 /// 曲线：控制点在 0..1 归一化空间，可按通道分别作用。
@@ -1566,37 +1581,33 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
     if points.len() < 2 {
         return;
     }
-    let mut sorted: Vec<(f32, f32)> = points.to_vec();
-    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let apply = |color: &mut [f32; 3]| match channel {
-        "r" => color[0] = monotone_curve(&sorted, color[0].clamp(0.0, 1.0)),
-        "g" => color[1] = monotone_curve(&sorted, color[1].clamp(0.0, 1.0)),
-        "b" => color[2] = monotone_curve(&sorted, color[2].clamp(0.0, 1.0)),
-        "l" => {
-            let lab = crate::color::linear_to_lab(*color);
-            let new_l = monotone_curve(&sorted, (lab[0] / 100.0).clamp(0.0, 1.0)) * 100.0;
+    let curve = MonotoneCurve::new(points);
+    match channel {
+        "r" => for_each_straight_color(buffer, |c| c[0] = curve.eval(c[0].clamp(0.0, 1.0))),
+        "g" => for_each_straight_color(buffer, |c| c[1] = curve.eval(c[1].clamp(0.0, 1.0))),
+        "b" => for_each_straight_color(buffer, |c| c[2] = curve.eval(c[2].clamp(0.0, 1.0))),
+        "l" => for_each_straight_color(buffer, |c| {
+            let lab = crate::color::linear_to_lab(*c);
+            let new_l = curve.eval((lab[0] / 100.0).clamp(0.0, 1.0)) * 100.0;
             let back = crate::color::lab_to_linear([new_l, lab[1], lab[2]]);
-            color[0] = back[0].clamp(0.0, 1.0);
-            color[1] = back[1].clamp(0.0, 1.0);
-            color[2] = back[2].clamp(0.0, 1.0);
-        }
-        "h" => {
-            let (h, s, l) = hsl_decompose(color);
-            let new_h = monotone_curve(&sorted, h).rem_euclid(1.0);
-            *color = hsl_compose(new_h, s, l);
-        }
-        "s" => {
-            let (h, s, l) = hsl_decompose(color);
-            let new_s = monotone_curve(&sorted, s.clamp(0.0, 1.0));
-            *color = hsl_compose(h, new_s, l);
-        }
-        _ => {
-            for value in color.iter_mut() {
-                *value = monotone_curve(&sorted, value.clamp(0.0, 1.0));
-            }
-        }
-    };
-    for_each_straight_color(buffer, apply);
+            c[0] = back[0].clamp(0.0, 1.0);
+            c[1] = back[1].clamp(0.0, 1.0);
+            c[2] = back[2].clamp(0.0, 1.0);
+        }),
+        "h" => for_each_straight_color(buffer, |c| {
+            let (h, s, l) = hsl_decompose(c);
+            *c = hsl_compose(curve.eval(h).rem_euclid(1.0), s, l);
+        }),
+        "s" => for_each_straight_color(buffer, |c| {
+            let (h, s, l) = hsl_decompose(c);
+            *c = hsl_compose(h, curve.eval(s.clamp(0.0, 1.0)), l);
+        }),
+        _ => for_each_straight_color(buffer, |c| {
+            c[0] = curve.eval(c[0].clamp(0.0, 1.0));
+            c[1] = curve.eval(c[1].clamp(0.0, 1.0));
+            c[2] = curve.eval(c[2].clamp(0.0, 1.0));
+        }),
+    }
 }
 
 /// 动感模糊：沿给定角度按 `samples` 个采样点平均（预乘空间平均，边界按 clamp 复制）。
@@ -1953,32 +1964,47 @@ pub fn vignette(
     let (canvas_w, canvas_h) = canvas;
     let (cx, cy) = (canvas_w / 2.0, canvas_h / 2.0);
     let max_distance = ((cx * cx + cy * cy).sqrt()).max(1e-3);
+    let inv_max = 1.0 / max_distance;
+    let inv_soft = 1.0 / softness;
+    let radius_sq = radius * radius;
     let origin = buffer.bbox();
-    for y in 0..buffer.height() {
-        for x in 0..buffer.width() {
-            let document_x = origin.x + x as f64;
-            let document_y = origin.y + y as f64;
-            let nx = ((document_x - cx) / max_distance) as f32;
-            let ny = ((document_y - cy) / max_distance) as f32;
-            let distance = (nx * nx + ny * ny).sqrt();
-            let t = ((distance - radius) / softness).clamp(0.0, 1.0);
+    let width = buffer.width() as usize;
+    let height = buffer.height() as usize;
+    let pixels = buffer.pixels_mut();
+    for y in 0..height {
+        let ny = ((origin.y + y as f64 - cy) * inv_max) as f32;
+        let ny2 = ny * ny;
+        let row = &mut pixels[y * width * 4..(y + 1) * width * 4];
+        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            let alpha = p[3];
+            if alpha <= 0.0 {
+                continue;
+            }
+            let nx = ((origin.x + x as f64 - cx) * inv_max) as f32;
+            let d2 = nx * nx + ny2;
+            if d2 <= radius_sq {
+                continue;
+            }
+            let t = ((d2.sqrt() - radius) * inv_soft).clamp(0.0, 1.0);
             let falloff = 1.0 - strength * (t * t * (3.0 - 2.0 * t));
             if falloff == 1.0 {
                 continue;
             }
-            let pixel = buffer.pixel(x, y);
-            let alpha = pixel[3];
-            if alpha <= 0.0 {
-                continue;
+            let inv_a = 1.0 / alpha;
+            if p[0] == p[1] && p[1] == p[2] {
+                if p[0] != 0.0 {
+                    let v = crate::color::srgb_decode_extended_fast(crate::color::srgb_encode_extended_fast(p[0] * inv_a) * falloff) * alpha;
+                    p[0] = v;
+                    p[1] = v;
+                    p[2] = v;
+                }
+            } else {
+                for ch in 0..3 {
+                    if p[ch] != 0.0 {
+                        p[ch] = crate::color::srgb_decode_extended_fast(crate::color::srgb_encode_extended_fast(p[ch] * inv_a) * falloff) * alpha;
+                    }
+                }
             }
-            let mut out = [0.0f32; 4];
-            out[3] = alpha;
-            for channel in 0..3 {
-                let straight = pixel[channel] / alpha;
-                out[channel] =
-                    srgb_decode_extended(srgb_encode_extended(straight) * falloff) * alpha;
-            }
-            buffer.set_pixel(x, y, out);
         }
     }
 }
@@ -3114,23 +3140,26 @@ fn convolve_vertical(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
 }
 
 /// 对缓冲区中每个非全透明像素执行直通颜色变换（变换后重新预乘）。
+#[inline]
 fn for_each_straight_color(buffer: &mut Buffer, mut transform: impl FnMut(&mut [f32; 3])) {
-    let width = buffer.width();
-    let height = buffer.height();
-    for y in 0..height {
-        for x in 0..width {
-            let pixel = buffer.pixel(x, y);
-            let alpha = pixel[3];
-            if alpha <= 0.0 {
-                continue;
-            }
-            let mut color = [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha];
+    for p in buffer.pixels_mut().chunks_exact_mut(4) {
+        let alpha = p[3];
+        if alpha <= 0.0 {
+            continue;
+        }
+        if alpha == 1.0 {
+            let mut color = [p[0], p[1], p[2]];
             transform(&mut color);
-            buffer.set_pixel(
-                x,
-                y,
-                [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha],
-            );
+            p[0] = color[0];
+            p[1] = color[1];
+            p[2] = color[2];
+        } else {
+            let inv_a = 1.0 / alpha;
+            let mut color = [p[0] * inv_a, p[1] * inv_a, p[2] * inv_a];
+            transform(&mut color);
+            p[0] = color[0] * alpha;
+            p[1] = color[1] * alpha;
+            p[2] = color[2] * alpha;
         }
     }
 }

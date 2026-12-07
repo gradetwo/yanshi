@@ -215,6 +215,52 @@ pub fn srgb_encode_table() -> &'static [f32; SRGB_ENCODE_LUT_SIZE] {
 }
 
 /// Direct `[u8; 4097]` sRGB encode LUT (4 KiB, L1-resident; bit-identical to `encode_with_table` + u8 quantization).
+
+/// 4097-entry f32 sRGB decode LUT on `[0, 1]` for linear-interpolated display-space filters.
+fn srgb_decode_f32_lut() -> &'static [f32; SRGB_ENCODE_LUT_SIZE] {
+    static LUT: std::sync::OnceLock<[f32; SRGB_ENCODE_LUT_SIZE]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0.0f32; SRGB_ENCODE_LUT_SIZE];
+        for (i, slot) in table.iter_mut().enumerate() {
+            *slot = srgb_to_linear(i as f32 / (SRGB_ENCODE_LUT_SIZE - 1) as f32);
+        }
+        table
+    })
+}
+
+/// Fast linear-interpolated sRGB encode on `[0, 1]` (exact `srgb_encode_extended` outside `[0, 1]`).
+#[inline(always)]
+pub fn srgb_encode_extended_fast(value: f32) -> f32 {
+    if !(0.0..=1.0).contains(&value) {
+        return srgb_encode_extended(value);
+    }
+    if value <= 0.003_130_8 {
+        return value * 12.92;
+    }
+    let table = srgb_encode_lut();
+    let scaled = value * (SRGB_ENCODE_LUT_SIZE - 1) as f32;
+    let idx = (scaled as usize).min(SRGB_ENCODE_LUT_SIZE - 2);
+    let frac = scaled - idx as f32;
+    table[idx] + (table[idx + 1] - table[idx]) * frac
+}
+
+/// Fast linear-interpolated sRGB decode on `[0, 1]` (exact `srgb_decode_extended` outside `[0, 1]`).
+#[inline(always)]
+pub fn srgb_decode_extended_fast(value: f32) -> f32 {
+    if !(0.0..=1.0).contains(&value) {
+        return srgb_decode_extended(value);
+    }
+    if value <= 0.040_45 {
+        return value / 12.92;
+    }
+    let table = srgb_decode_f32_lut();
+    let scaled = value * (SRGB_ENCODE_LUT_SIZE - 1) as f32;
+    let idx = (scaled as usize).min(SRGB_ENCODE_LUT_SIZE - 2);
+    let frac = scaled - idx as f32;
+    table[idx] + (table[idx + 1] - table[idx]) * frac
+}
+
+/// Direct `[u8; 4097]` sRGB encode LUT (4 KiB, L1-resident).
 pub fn srgb_encode_u8_table() -> &'static [u8; SRGB_ENCODE_LUT_SIZE] {
     static LUT: std::sync::OnceLock<[u8; SRGB_ENCODE_LUT_SIZE]> = std::sync::OnceLock::new();
     LUT.get_or_init(|| {
