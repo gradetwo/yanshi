@@ -1419,6 +1419,93 @@ impl Renderer {
         self.prep_cache_enabled = enabled;
     }
 
+
+    /// Compute a tight step-aligned sub-buffer `(ox, oy, w, h)` for a sparse Normal-blend layer
+    /// that has no mask, style, clipping mask, or whole-layer effects.
+    ///
+    /// - `None`: fall back to full `(origin_x, origin_y, width, height)` buffer.
+    /// - `Some(None)`: layer has no intersecting active objects in this region (skip completely).
+    /// - `Some(Some((ox, oy, w, h)))`: tight aligned sub-buffer strictly smaller than 50% area.
+    #[allow(clippy::too_many_arguments)]
+    fn tight_layer_bounds(
+        &self,
+        state: &DocumentState,
+        layer: &yanshi_core::Layer,
+        origin_x: i64,
+        origin_y: i64,
+        width: u32,
+        height: u32,
+        step: u32,
+    ) -> Option<Option<(i64, i64, u32, u32)>> {
+        if (width as usize).saturating_mul(height as usize) < 1024 * 1024 {
+            return None;
+        }
+        if layer.clipping_mask
+            || layer.mask_id.is_some()
+            || layer.style.is_some()
+            || BlendMode::from_name(&layer.blend_mode) != BlendMode::Normal
+            || Self::layer_is_adjustment_only(state, layer)
+        {
+            return None;
+        }
+        // Only apply when the layer has no whole-layer objects or unknown-bbox objects.
+        let mut union: Option<Bbox> = None;
+        let mut any_object = false;
+        for object in state.objects.values() {
+            if object.layer_id != layer.id
+                || object.deleted_by.is_some()
+                || !object.visible
+                || !object.enabled
+            {
+                continue;
+            }
+            any_object = true;
+            if matches!(
+                object.object_type,
+                yanshi_core::ObjectType::Adjustment
+                    | yanshi_core::ObjectType::Filter
+                    | yanshi_core::ObjectType::Instance
+            ) {
+                return None;
+            }
+            let Some(bbox) = self.early_bbox(state, object) else {
+                return None;
+            };
+            if bbox.w <= 0.0 || bbox.h <= 0.0 {
+                continue;
+            }
+            union = Some(match union {
+                Some(u) => u.union(&bbox),
+                None => bbox,
+            });
+        }
+        if !any_object {
+            return Some(None);
+        }
+        let Some(u) = union else {
+            return Some(None);
+        };
+        let step_i = step as i64;
+        let margin = 2 * step_i;
+        let doc_x0 = (u.x.floor() as i64) - margin;
+        let doc_y0 = (u.y.floor() as i64) - margin;
+        let doc_x1 = ((u.x + u.w).ceil() as i64) + margin;
+        let doc_y1 = ((u.y + u.h).ceil() as i64) + margin;
+        let lx0 = ((doc_x0 - origin_x).div_euclid(step_i)).clamp(0, width as i64);
+        let ly0 = ((doc_y0 - origin_y).div_euclid(step_i)).clamp(0, height as i64);
+        let lx1 = crate::buffer::div_ceil_i64(doc_x1 - origin_x, step_i).clamp(0, width as i64);
+        let ly1 = crate::buffer::div_ceil_i64(doc_y1 - origin_y, step_i).clamp(0, height as i64);
+        if lx1 <= lx0 || ly1 <= ly0 {
+            return Some(None);
+        }
+        let tw = (lx1 - lx0) as u32;
+        let th = (ly1 - ly0) as u32;
+        if (tw as u64) * (th as u64) * 2 >= (width as u64) * (height as u64) {
+            return None;
+        }
+        Some(Some((origin_x + lx0 * step_i, origin_y + ly0 * step_i, tw, th)))
+    }
+
     /// **早裁包围盒**（在 [`Self::prep_entry`] **之前**给出与今日裁剪**同一口径**的盒子）。
     ///
     /// 也照样要付 `hash_data_value(&object.data)`（遍历整份 `data`）、前置缓存
@@ -2656,9 +2743,40 @@ impl Renderer {
             // **从池里取图层缓冲**（见 `crate::buffer_pool`）：归还即复用，消灭每层
             // 132.7 MB 的重新分配 + 首次触碰（4K 5 层每帧约 663 MB）。
             let t_layer = crate::probe::ProbeClock::now();
+            let (lb_ox, lb_oy, lb_w, lb_h) = if partial_below.is_none() && !env_trace_composite() {
+                match self.tight_layer_bounds(state, layer, origin_x, origin_y, width, height, step) {
+                    Some(None) => {
+                        // Empty in this band: acquire a 0x0 buffer (0 bytes cleared/composited)
+                        // so buffer_pool accounting invariants remain exact across parallel bands.
+                        let lb = self.buffer_pool.acquire_stepped(origin_x, origin_y, 0, 0, step);
+                        if lb.was_reused() {
+                            stats.layer_buffers_reused += 1;
+                        } else {
+                            stats.layer_buffers_allocated += 1;
+                        }
+                        for object in state.objects.values() {
+                            if object.layer_id == layer.id
+                                && object.deleted_by.is_none()
+                                && object.visible
+                                && object.enabled
+                            {
+                                track.culled.insert(object.id.clone());
+                            }
+                        }
+                        if cacheable && below_snapshot.is_none() && below_has_content && index_here + 1 == split {
+                            below_snapshot = Some(accumulation.clone());
+                        }
+                        continue;
+                    }
+                    Some(Some(tight)) => tight,
+                    None => (origin_x, origin_y, width, height),
+                }
+            } else {
+                (origin_x, origin_y, width, height)
+            };
             let mut layer_buffer = self
                 .buffer_pool
-                .acquire_stepped(origin_x, origin_y, width, height, step);
+                .acquire_stepped(lb_ox, lb_oy, lb_w, lb_h, step);
             let pass_no = PASS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let d_acquire = t_layer.elapsed();
             let t_objects = crate::probe::ProbeClock::now();
