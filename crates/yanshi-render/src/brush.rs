@@ -366,6 +366,39 @@ pub fn stamp_stroke_configured_on(
         .collect();
     // **间距曲线**（`spacing_curve`）：只在外观有效且曲线非恒等时走变间距采样；
     // 其余情况走原 `dashed_line`（恒等曲线下变间距采样与它逐点相同，但不换路径
+    let no_appearance = appearance.is_none_or(|a| !a.active);
+    if no_appearance && brush.symmetry == Symmetry::None && brush.jitter <= 0.0 {
+        let max_radius = brush.size / 2.0;
+        if max_radius <= 0.0 || brush.color[3] * brush.flow as f32 * brush.opacity as f32 <= 0.0 {
+            return 0;
+        }
+        let (origin_x, origin_y) = buffer.origin();
+        let step = buffer.step() as i64;
+        let min_x = origin_x as f64 - max_radius - 1.0;
+        let min_y = origin_y as f64 - max_radius - 1.0;
+        let max_x = (origin_x + (buffer.width() as i64 - 1).max(0) * step) as f64 + 1.0 + max_radius + 1.0;
+        let max_y = (origin_y + (buffer.height() as i64 - 1).max(0) * step) as f64 + 1.0 + max_radius + 1.0;
+        let (visible_stamps, total_stamps) = crate::geometry::dashed_line_clipped(
+            &samples,
+            spacing,
+            brush.dash,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        );
+        if !visible_stamps.is_empty() {
+            match coverage {
+                Some(coverage) => {
+                    stamp_samples_clipped(buffer, brush, &visible_stamps, coverage);
+                }
+                None => {
+                    stamp_samples(buffer, brush, &visible_stamps);
+                }
+            }
+        }
+        return total_stamps;
+    }
     let stamps = match appearance {
         Some(appearance)
             if appearance.active

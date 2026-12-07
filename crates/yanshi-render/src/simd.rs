@@ -253,15 +253,29 @@ unsafe fn encode_quantized_row_f16c(
     let len = src.len();
     let mut i = 0usize;
     let mut qbuf = [0.0f32; 8];
+    let mut has_prev = false;
+    let mut prev_src = [0.0f32; 4];
+    let mut prev_dst = [0u8; 4];
 
     if let Some(bg) = bg_linear {
         while i + 8 <= len {
             let sp = &src[i..i + 8];
-            let p0_zero = sp[3] == 0.0 && sp[0] == 0.0 && sp[1] == 0.0 && sp[2] == 0.0;
-            let p1_zero = sp[7] == 0.0 && sp[4] == 0.0 && sp[5] == 0.0 && sp[6] == 0.0;
+            let p0 = [sp[0], sp[1], sp[2], sp[3]];
+            let p1 = [sp[4], sp[5], sp[6], sp[7]];
+            if has_prev && p0 == prev_src && p1 == prev_src {
+                dst[i..i + 4].copy_from_slice(&prev_dst);
+                dst[i + 4..i + 8].copy_from_slice(&prev_dst);
+                i += 8;
+                continue;
+            }
+            let p0_zero = p0[3] == 0.0 && p0[0] == 0.0 && p0[1] == 0.0 && p0[2] == 0.0;
+            let p1_zero = p1[3] == 0.0 && p1[0] == 0.0 && p1[1] == 0.0 && p1[2] == 0.0;
             if p0_zero && p1_zero {
                 dst[i..i + 4].copy_from_slice(&bg_bytes);
                 dst[i + 4..i + 8].copy_from_slice(&bg_bytes);
+                prev_src = p1;
+                prev_dst = bg_bytes;
+                has_prev = true;
             } else {
                 let v = _mm256_loadu_ps(src.as_ptr().add(i));
                 let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
@@ -274,11 +288,16 @@ unsafe fn encode_quantized_row_f16c(
                 };
                 let b1 = if p1_zero {
                     bg_bytes
+                } else if p1 == p0 {
+                    b0
                 } else {
                     composite_over_linear_u8lut(table, [qbuf[4], qbuf[5], qbuf[6], qbuf[7]], bg)
                 };
                 dst[i..i + 4].copy_from_slice(&b0);
                 dst[i + 4..i + 8].copy_from_slice(&b1);
+                prev_src = p1;
+                prev_dst = b1;
+                has_prev = true;
             }
             i += 8;
         }
@@ -403,6 +422,52 @@ unsafe fn f32_slice_to_f16_bits_f16c(src: &[f32], dst: &mut [u16]) {
     while i < len {
         *dst.get_unchecked_mut(i) = crate::half::f32_to_f16_bits(*src.get_unchecked(i));
         i += 1;
+    }
+}
+
+
+/// Fill a slice of `f32` RGBA pixels with a constant 4-channel pixel using AVX2 stores.
+#[inline]
+pub fn fill_rgba_f32(pixels: &mut [f32], pixel: LinearRgba) {
+    debug_assert_eq!(pixels.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && pixels.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; `pixels.len()` is a multiple of 4.
+            unsafe { fill_rgba_f32_avx2(pixels, pixel) };
+            return;
+        }
+    }
+    for chunk in pixels.chunks_exact_mut(4) {
+        chunk.copy_from_slice(&pixel);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fill_rgba_f32_avx2(pixels: &mut [f32], pixel: LinearRgba) {
+    use std::arch::x86_64::*;
+
+    let v = _mm256_set_ps(
+        pixel[3], pixel[2], pixel[1], pixel[0],
+        pixel[3], pixel[2], pixel[1], pixel[0],
+    );
+    let len = pixels.len();
+    let ptr = pixels.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 32 <= len {
+        _mm256_storeu_ps(ptr.add(i), v);
+        _mm256_storeu_ps(ptr.add(i + 8), v);
+        _mm256_storeu_ps(ptr.add(i + 16), v);
+        _mm256_storeu_ps(ptr.add(i + 24), v);
+        i += 32;
+    }
+    while i + 8 <= len {
+        _mm256_storeu_ps(ptr.add(i), v);
+        i += 8;
+    }
+    if i + 4 <= len {
+        pixels[i..i + 4].copy_from_slice(&pixel);
     }
 }
 

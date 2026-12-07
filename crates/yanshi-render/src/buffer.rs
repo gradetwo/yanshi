@@ -365,9 +365,7 @@ impl Buffer {
 
     /// 整体填充。
     pub fn fill(&mut self, pixel: LinearRgba) {
-        for chunk in self.pixels.chunks_exact_mut(4) {
-            chunk.copy_from_slice(&pixel);
-        }
+        crate::simd::fill_rgba_f32(&mut self.pixels, pixel);
     }
 
     /// 用直通颜色 + 覆盖率合成（`opacity` 为整体不透明度）。

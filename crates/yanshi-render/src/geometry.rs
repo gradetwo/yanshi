@@ -710,6 +710,173 @@ pub fn dashed_line(
 /// `scale` 恒为 1 时产出与 `dashed_line` **逐点相同**（同一起点、同样的
 /// `next_at <= arc + segment + 1e-9` 口径、同样的虚线相位计算）。
 /// `scale` 的返回值由调用方负责钳制在合理区间（如 `0.05..=1.0`）。
+
+/// Liang-Barsky slab intersection of segment `(x0, y0) -> (x1, y1)` with AABB `[min_x, max_x] x [min_y, max_y]`.
+/// Returns `Some((t_enter, t_exit))` within `[0.0, 1.0]` if the segment intersects the box.
+#[inline]
+fn clip_segment_to_aabb(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+) -> Option<(f64, f64)> {
+    if x0.max(x1) < min_x || x0.min(x1) > max_x || y0.max(y1) < min_y || y0.min(y1) > max_y {
+        return None;
+    }
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let mut t0 = 0.0f64;
+    let mut t1 = 1.0f64;
+    let clip = |p: f64, q: f64, t0: &mut f64, t1: &mut f64| -> bool {
+        if p == 0.0 {
+            return q >= 0.0;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            if r > *t1 {
+                return false;
+            }
+            if r > *t0 {
+                *t0 = r;
+            }
+        } else {
+            if r < *t0 {
+                return false;
+            }
+            if r < *t1 {
+                *t1 = r;
+            }
+        }
+        true
+    };
+    if !clip(-dx, x0 - min_x, &mut t0, &mut t1)
+        || !clip(dx, max_x - x0, &mut t0, &mut t1)
+        || !clip(-dy, y0 - min_y, &mut t0, &mut t1)
+        || !clip(dy, max_y - y0, &mut t0, &mut t1)
+    {
+        return None;
+    }
+    if t0 <= t1 { Some((t0, t1)) } else { None }
+}
+
+/// Same exact sampling & phase as [`dashed_line`], but clips segments against AABB
+/// `[min_x, max_x] x [min_y, max_y]` in O(1) so out-of-bounds stamps are never allocated.
+/// Returns `(in_bounds_stamps, total_emitted_count)` where `total_emitted_count` matches `dashed_line().len()`.
+pub fn dashed_line_clipped(
+    points: &[(f64, f64, f64)],
+    spacing: f64,
+    dash: Option<f64>,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+) -> (Vec<(f64, f64, f64)>, usize) {
+    let mut stamps = Vec::new();
+    let mut total = 0usize;
+    if points.is_empty() {
+        return (stamps, 0);
+    }
+    let spacing = spacing.max(0.05);
+    let first = points[0];
+    if dash.map(|d| (0.0f64 % (d * 2.0)) < d).unwrap_or(true) {
+        total += 1;
+        if first.0 >= min_x && first.0 <= max_x && first.1 >= min_y && first.1 <= max_y {
+            stamps.push(first);
+        }
+    }
+    let mut next_at = spacing;
+    let mut arc = 0.0f64;
+    for window in points.windows(2) {
+        let (x0, y0, p0) = window[0];
+        let (x1, y1, p1) = window[1];
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let segment = (dx * dx + dy * dy).sqrt();
+        if segment <= f64::EPSILON {
+            continue;
+        }
+        let seg_end = arc + segment + 1e-9;
+        if next_at > seg_end {
+            arc += segment;
+            continue;
+        }
+        let Some((t_enter, t_exit)) =
+            clip_segment_to_aabb(x0, y0, x1, y1, min_x, min_y, max_x, max_y)
+        else {
+            if dash.is_none() {
+                let steps = ((seg_end - next_at) / spacing).floor() as usize + 1;
+                total += steps;
+                next_at += steps as f64 * spacing;
+            } else {
+                let d = dash.unwrap();
+                while next_at <= seg_end {
+                    if (next_at % (d * 2.0)) < d {
+                        total += 1;
+                    }
+                    next_at += spacing;
+                }
+            }
+            arc += segment;
+            continue;
+        };
+        let enter_arc = arc + t_enter * segment - 1e-9;
+        let exit_arc = (arc + t_exit * segment + 1e-9).min(seg_end);
+        // Fast-forward stamps before `enter_arc`
+        if next_at < enter_arc {
+            if dash.is_none() {
+                let skip = ((enter_arc - next_at) / spacing).floor() as usize;
+                total += skip;
+                next_at += skip as f64 * spacing;
+            } else {
+                let d = dash.unwrap();
+                while next_at < enter_arc {
+                    if (next_at % (d * 2.0)) < d {
+                        total += 1;
+                    }
+                    next_at += spacing;
+                }
+            }
+        }
+        let inv_seg = 1.0 / segment;
+        while next_at <= exit_arc {
+            let keep = dash.map(|d| (next_at % (d * 2.0)) < d).unwrap_or(true);
+            if keep {
+                total += 1;
+                let t = ((next_at - arc) * inv_seg).clamp(0.0, 1.0);
+                let px = x0 + dx * t;
+                let py = y0 + dy * t;
+                if px >= min_x && px <= max_x && py >= min_y && py <= max_y {
+                    stamps.push((px, py, p0 + (p1 - p0) * t));
+                }
+            }
+            next_at += spacing;
+        }
+        // Fast-forward stamps after `exit_arc` up to `seg_end`
+        if next_at <= seg_end {
+            if dash.is_none() {
+                let skip = ((seg_end - next_at) / spacing).floor() as usize + 1;
+                total += skip;
+                next_at += skip as f64 * spacing;
+            } else {
+                let d = dash.unwrap();
+                while next_at <= seg_end {
+                    if (next_at % (d * 2.0)) < d {
+                        total += 1;
+                    }
+                    next_at += spacing;
+                }
+            }
+        }
+        arc += segment;
+    }
+    (stamps, total)
+}
+
+/// 变间距采样整条折线：步长 = `spacing × scale(弧长进度)`。
 pub fn dashed_line_variable(
     points: &[(f64, f64, f64)],
     spacing: f64,
