@@ -133,7 +133,6 @@ fn batch_accepts_matching_subcall_doc_id() {
 
 #[test]
 fn batch_without_top_level_doc_id_rejects_subcall_doc_id() {
-    // ctx doc_id 是 CLI 缺省 `default`；子调用写 docA ⇒ 不一致，整批拒绝，
     // 不再静默落进 default 文档。
     let mut workspace = workspace();
     let before_a = head_seq(&workspace, "docA");
@@ -167,7 +166,6 @@ fn batch_without_top_level_doc_id_rejects_subcall_doc_id() {
 
 #[test]
 fn batch_subcall_without_doc_id_uses_batch_doc_id() {
-    // 子调用不带 doc_id ⇒ 沿用本批 doc_id，落点仍是顶层文档。
     let mut workspace = workspace();
     let before_a = head_seq(&workspace, "docA");
     let before_b = head_seq(&workspace, "docB");

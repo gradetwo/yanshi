@@ -77,7 +77,6 @@ pub fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if !is_jpeg(bytes) {
         return None;
     }
-    // **先查声明尺寸再解码**（防解压炸弹 ✓，与 `png::decode_png` 同口径 ✓）：
     // `decode()` 内部按 SOF 尺寸直接分配，解码**之后**再查就已经晚了。
     declared_size_within_limit(bytes)?;
     let mut decoder = Decoder::new(Cursor::new(bytes));
@@ -109,7 +108,6 @@ pub fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             }
             out
         }
-        // **CMYK32 / L16 / 未知格式 ⇒ 明确失败** ✗（静默转 RGB 会颜色全错 ✗）。
         _ => return None,
     };
     let orientation = exif_orientation(bytes);
@@ -155,7 +153,6 @@ pub fn exif_orientation(bytes: &[u8]) -> u8 {
         if marker == 0xE1 {
             match parse_exif_orientation(&bytes[pos + 2..pos + seg_len]) {
                 Some(o) if o != 1 => return o,
-                // APP1 不是 EXIF ⇒ 继续找下一个段（缩略图里也可能带 EXIF 头 ✓）。
                 _ => {}
             }
         }
@@ -419,7 +416,6 @@ mod tests {
     #[test]
     fn declared_size_reads_main_sof() {
         assert_eq!(declared_size(&jpeg_with_sof(60, 40)), Some((60, 40)));
-        // 无 SOF（只有 EOI）⇒ None（闸门拿不到尺寸就拒绝 ✓，不放行 ✗）。
         assert_eq!(declared_size(&[0xFF, 0xD8, 0xFF, 0xD9]), None);
     }
 
@@ -429,17 +425,14 @@ mod tests {
     /// （若只断 `decode_jpeg(..).is_none()`，假文件本来就解不开 ⇒ 断言是安慰剂 ✗）。
     #[test]
     fn oversized_declared_jpeg_is_refused_before_decode() {
-        // 65535×65535 ⇒ 总像素 4.29e9 > MAX_DECODE_PIXELS(1<<28) ⇒ None ✓
         assert_eq!(
             declared_size_within_limit(&jpeg_with_sof(65535, 65535)),
             None
         );
-        // 限额内必须放行 ✓（闸门不误伤）。
         assert_eq!(
             declared_size_within_limit(&jpeg_with_sof(4000, 4000)),
             Some((4000, 4000))
         );
-        // 拿不到 SOF 的构造流 ⇒ 谓词 None ⇒ decode_jpeg 也不会碰 decode() ✓。
         assert!(decode_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0, 0, 0xFF, 0xD9]).is_none());
     }
 
@@ -472,14 +465,12 @@ mod tests {
         out
     }
 
-    // 6×4 彩色夹具：每列一种纯色 [红，绿，蓝，黄，品红，青]（Pillow quality=98、subsampling=0 生成——4:2:0 色度抽样会把单像素列混色，夹具必须 4:4:4 ✓）。
     const PLAIN_JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQIBAQEBAQIBAQECAgICAgICAgIDAwQDAwMDAwICAwQDAwQEBAQEAgMFBQQEBQQEBAT/2wBDAQEBAQEBAQIBAQIEAwIDBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAT/wAARCAAEAAYDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD2P/gnz/yLv/c469/6pv8AZQr9V/Z9f8kNh/8AslMi/wDXl+Op/n9+23/5Qo8a/wDtIDOf/UvxLP/Z";
 
     // 同图 + EXIF Orientation=6。
     const EXIF6_JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQIBAQEBAQIBAQECAgICAgICAgIDAwQDAwMDAwICAwQDAwQEBAQEAgMFBQQEBQQEBAT/2wBDAQEBAQEBAQIBAQIEAwIDBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAT/wAARCAAEAAYDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD2P/gnz/yLv/c469/6pv8AZQr9V/Z9f8kNh/8AslMi/wDXl+Op/n9+23/5Qo8a/wDtIDOf/UvxLP/Z";
 
     // 8×8 灰度夹具：(i*37)%256 渐变（Pillow 生成；3×2 的极小灰度图 jpeg-decoder 会报
-    // "not all components have data"，故用 8×8 ✓）。
     const GRAY_JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQIBAQEBAQIBAQECAgICAgICAgIDAwQDAwMDAwICAwQDAwQEBAQEAgMFBQQEBQQEBAT/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/AOL8IfBrwr8Q/CuufsW/sW6t4f8ABf7JHgvw/dx/tk/tkx6rbeHPCvxU0rTraSXX9B0HxA7pb2vgq1t4bk6vrxlSPW44poYZV0RZ59f/AP/Z";
 
     fn approx(pixel: &[u8], expected: [u8; 3], tol: i32, label: &str) {
@@ -499,7 +490,6 @@ mod tests {
         let bytes = b64_decode(PLAIN_JPEG_B64);
         let (w, h, rgba) = decode_jpeg(&bytes).expect("彩色夹具应解码成功");
         assert_eq!((w, h), (6, 4));
-        // 左上角红、右下角青（有损，宽容差 ✓）。
         approx(&rgba[0..4], [255, 0, 0], 32, "左上角");
         let last = ((3 * 6 + 5) * 4) as usize;
         approx(&rgba[last..last + 4], [0, 255, 255], 32, "右下角");
@@ -526,7 +516,6 @@ mod tests {
         let bytes = b64_decode(EXIF6_JPEG_B64);
         assert_eq!(exif_orientation(&bytes), 6);
         let (w, h, rgba) = decode_jpeg(&bytes).expect("EXIF 夹具应解码成功");
-        // 6×4 顺时针旋转 90° ⇒ 4×6；旋转后 (0,0) 是原 (0,3)=红，(3,5) 是原 (5,0)=青。
         assert_eq!((w, h), (4, 6), "方向 6 应交换宽高");
         approx(&rgba[0..4], [255, 0, 0], 32, "旋转后左上");
         let last = ((5 * 4 + 3) * 4) as usize;

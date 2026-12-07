@@ -112,7 +112,6 @@ fn disk_doc_blob_survives_gc_from_unloading_workspace() {
         workspace_b.document_mut("doc_disk").is_err(),
         "B 从未打开 D，内存里不应有它"
     );
-    // now 推后 8 天 ⇒ X 的年龄超过 7 天 TTL（service_flow.rs 同款做法）。
     let future = now_ms() + 8 * 24 * 60 * 60 * 1000;
     let (report, _plan) = workspace_b.collect_garbage(future).expect("GC 应能跑");
     assert!(

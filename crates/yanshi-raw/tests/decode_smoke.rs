@@ -33,7 +33,6 @@ fn synthetic_dng_decodes_and_develops_end_to_end() {
     assert_eq!(frame.cfa, CfaGrid::from_bayer(CfaPattern::Rggb));
     assert_eq!(frame.black_levels, vec![512.0; 4]);
     assert_eq!(frame.white_levels, vec![16383.0; 4]);
-    // AsShotNeutral [0.58, 1, 0.72] ⇒ 乘子 [1/0.58, 1, 1/0.72]。
     let wb = frame.wb_multipliers.expect("应有 WB 乘子");
     assert!((wb[0] - 1.0 / 0.58).abs() < 1e-4, "wb={wb:?}");
     assert!((wb[1] - 1.0).abs() < 1e-6, "wb={wb:?}");
@@ -47,7 +46,6 @@ fn synthetic_dng_decodes_and_develops_end_to_end() {
     assert_eq!(decoded.file_meta.make.as_deref(), Some("YanshiFixture"));
     assert_eq!(decoded.file_meta.model.as_deref(), Some("Synthetic One"));
     assert_eq!(decoded.file_meta.source_format, "tiff");
-    // 全链：中性场（见 neutral_fixture）⇒ 中性常数 v = 50/(16383−512)。
     // 留痕上下文走 decode 侧的真实组装（record_context），不拿空占位充数。
     let out = develop(frame, &DevelopOptions::default(), &record_context(&decoded)).unwrap();
     let v = 50.0f32 / (16383.0 - 512.0);
@@ -65,7 +63,6 @@ fn synthetic_dng_decodes_and_develops_end_to_end() {
 
 #[test]
 fn active_area_crop_remaps_cfa_and_black_phases() {
-    // 全幅 10×10、ActiveArea (top,left,bottom,right) = (1,1,9,9) ⇒ 裁后 8×8。
     // DNG 的 CFAPattern 相对 ActiveArea 写（夹具写 RGGB）：rawler 把它反平移回
     // 全幅口径；本包再按裁剪原点 (1,1) 推导裁后排列——两程换算后必须回到 RGGB，
     // 黑电平四相位必须按 (1,1) 奇偶整体换位（[a,b,c,d] → [d,c,b,a]）。
@@ -99,7 +96,6 @@ fn active_area_crop_remaps_cfa_and_black_phases() {
 
 #[test]
 fn baseline_exposure_written_but_not_surfaced_by_rawler_0_7_2() {
-    // ★ 缺口钉子：夹具把 BaselineExposure = +0.5EV 写进文件，rawler 0.7.2
     // 仍然读不到（RawImage 不带该字段、dng_tags 从未被填充）。
     // 解码器哪天暴露了它，这条会红——那是好事：回来把 decode 接上并更新 README。
     let spec = SyntheticDng {

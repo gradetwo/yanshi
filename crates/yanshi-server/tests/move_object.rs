@@ -230,7 +230,6 @@ fn successive_deltas_compose_instead_of_replacing() {
         "连续两次 dx=30 应累积 60（而不是只生效最后一次 ✓）：{before:?} → {after:?}"
     );
 
-    // **绝对值入口仍然可用** ✓：`transform` 直接赋值 ✓。
     let mut ctx = context(&mut workspace);
     let placed = registry.call(
         &mut ctx,
@@ -239,9 +238,6 @@ fn successive_deltas_compose_instead_of_replacing() {
     );
     assert_eq!(placed["ok"], json!(true), "{placed}");
     let absolute = bbox_of(&mut workspace);
-    // **注意语义** ✓：`transform` 是**施加在对象自身几何上**的变换 ✓，不是"把包围盒设成某个坐标" ✗。
-    // 对象的基准几何是 (20,20) ✓ ⇒ 平移 (5,5) 之后落在 **(25,25)** ✓
-    //（我第一版期望 (5,5) ✗ —— 那是我把两种语义搞混了 ✓，实现本身是对的 ✓）。
     assert_eq!(
         (absolute[0].round(), absolute[1].round()),
         (25.0, 25.0),
@@ -298,7 +294,6 @@ fn an_identity_transform_returns_the_object_to_the_origin() {
     let moved = bbox_now(&mut workspace);
     assert!((moved[0] - 110.0).abs() < 1.0, "先移开：{moved:?}");
 
-    // 单位矩阵 ⇒ 回到文档原点 ✓（这里"原点"指**未施加变换**的位置 ✓）。
     let mut ctx = context(&mut workspace);
     let reset = registry.call(
         &mut ctx,

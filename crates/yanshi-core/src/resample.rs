@@ -64,8 +64,6 @@ pub fn resample_rgba(
     match filter {
         ResampleFilter::Nearest => {
             for y in 0..dst_h {
-                // **像素中心对齐** ✓：`(y + 0.5) * src_h / dst_h` ✓ —— 直接按比例缩放会让
-                // 每个像素整体偏移半格 ✓（放大两倍时表现为"图案歪一格" ✗）。
                 let sy = (((y as f64 + 0.5) * src_h as f64 / dst_h as f64) as u32).min(src_h - 1);
                 for x in 0..dst_w {
                     let sx =
@@ -77,14 +75,6 @@ pub fn resample_rgba(
             }
         }
         ResampleFilter::Bilinear => {
-            // **★ 保值改写**试过 ⇒ 实测**更慢** ⇒ 已回退 ✗ ★**（**第 524 轮 ✓）
-            //   **∴ 数据 ✗**：**4K→512 的 `png_ms`（**缩放＋PNG ✓）
-            //     ⇒ **优化前 950.4 ms ✗** vs **"优化后" 1058.4 ms**（**反而慢 11% ✓）★
-            //   **∴ 推断 ✗**：**原来的 `at()` 闭包**被 LLVM 内联并**自动向量化**✗
-            //     ＋ **∴ 而**改写引入的 `x0s[x]` 索引间接**阻碍了它** ✓
-            //       ⇒ **∴ 所以**：**保留原实现**（**更简单也更快 ✓）★
-            //   **∴ 保留的收获 ✗**：**`bilinear_parity_tests`**（**参考实现逐字节对照 ✓）
-            //     ⇒ **∴ 它**锁住了逐位不变 ⇒ **∴ 下次**再动这段代码**有真安全网** ✓ ★
             for y in 0..dst_h {
                 let fy = (y as f64 + 0.5) * src_h as f64 / dst_h as f64 - 0.5;
                 let y0 = fy.floor().max(0.0) as u32;
@@ -102,7 +92,6 @@ pub fn resample_rgba(
                         };
                         let top = at(x0, y0) * (1.0 - wx) + at(x1, y0) * wx;
                         let bottom = at(x0, y1) * (1.0 - wx) + at(x1, y1) * wx;
-                        // 四舍五入 ✓（截断会让整幅偏暗一档 ✗）。
                         out[to + channel] =
                             (top * (1.0 - wy) + bottom * wy).round().clamp(0.0, 255.0) as u8;
                     }
@@ -115,14 +104,7 @@ pub fn resample_rgba(
 
 #[cfg(test)]
 mod bilinear_parity_tests {
-    // **★ 大面积逐位对照 ✗ ★**（**第 524 轮 ✓）
     //
-    // **∴ 为什么必须有它 ✗**：**优化 `resample_rgba` 时**唯一可接受的结果是**逐位不变**
-    //   ⇒ **∴ 而**原有 4 条测试**太小**（2×2 → 4×4 之类 ✓）
-    //     ⇒ **∴ 于是**：**它们**锁不住**大面积行为** ✓ ★
-    //   **∴ 本测试 ✗**：**独立写一份**朴素参考实现**✗（**同一公式、直接照抄 ✓）
-    //     ＋ **∴ 然后**逐字节对照** ✓
-    //       ⇒ **∴ 若**优化改变了任何像素 ⇒ **∴ 它**必红** ✓ ★
     use super::*;
 
     /// **∴ 朴素参考实现 ✗**（**故意写得慢而直白 ✓）★
@@ -234,7 +216,6 @@ mod tests {
     /// **双线性缩小 ⇒ 取平均** ✓（2×2 合成 1×1 ⇒ 四个角的均值 ✓）。
     #[test]
     fn bilinear_shrinking_averages() {
-        // 四个像素：透明与不透明各两个 ✓ ⇒ 平均值应落在中间 ✓。
         let src = vec![
             0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255,
         ];

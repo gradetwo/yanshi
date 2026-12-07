@@ -114,7 +114,6 @@ fn probe_recognises_raw_and_rejects_lookalikes() {
     assert_eq!(probe.model.as_deref(), Some("Synthetic One"));
     // PNG 签名：不是 RAW 容器。
     assert!(probe_raw(b"\x89PNG\r\n\x1a\nrest").is_none());
-    // 只有 TIFF 魔数、内容是垃圾：解码器不认 ⇒ 不许误判成 RAW。
     let mut fake_tiff = b"II\x2a\x00".to_vec();
     fake_tiff.extend_from_slice(&[0u8; 64]);
     assert!(probe_raw(&fake_tiff).is_none());
@@ -171,7 +170,6 @@ fn develop_applies_orientation_as_exact_permutation() {
 #[test]
 fn plan_import_d5_branches() {
     let decoded = decode_bytes(&exif_fixture(1)).unwrap();
-    // 缺省（off）+ 识别到镜头 ⇒ lens_match=off 且 warning 点名镜头与未启用。
     let plan = plan_import(&decoded, None).unwrap();
     assert_eq!(plan.record.lens_match.as_deref(), Some("off"));
     assert!(
@@ -181,7 +179,6 @@ fn plan_import_d5_branches() {
         "off 且有镜头时必须明确提示未启用：{:?}",
         plan.warnings
     );
-    // auto ⇒ 第四包起镜头库已接入：夹具镜头不在打包子集里 ⇒
     // unmatched + warning，不阻断。（第二包时此处是 db_unavailable；
     // 行为变化来自第四包落地，本断言随之更新——库整体不可用才
     // db_unavailable，见 lens_pkg4 测试。）
@@ -192,7 +189,6 @@ fn plan_import_d5_branches() {
         "auto 未匹配时 warning 要说清：{:?}",
         plan.warnings
     );
-    // lens_override ⇒ 响亮报错（不静默忽略）。
     let error = plan_import(
         &decoded,
         Some(&json!({"lens_override": "FixtureOptics Fixture 24mm f/2.8"})),

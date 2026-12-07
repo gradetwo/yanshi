@@ -1,33 +1,16 @@
 #!/usr/bin/env node
 // criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端工程包下载（url／blob_hash 只有服务端有））
 
-// **★ 总超时守卫 ✗ ★**（2026-10-16 ✓）：**本判据要连 CDP 浏览器** ✓ ⇒ 浏览器起不来时它可能**一直等**
-//   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
-//   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// **浏览器能把 `.yanshi` 工程包下载到本机**判据 ✓（判据 ② 与 ③ 的浏览器那一半 ✓）。
 //
-// **它要回答的问题** ✓（不是"按钮存在吗" ✗）：
-//   ① 在**真实查看器**里点「导出工程」⇒ **下载目录里真的出现一个文件** ✓；
-//   ② 那个文件的字节 = **服务端 URL 上的那份包**（逐字节 SHA-256 相同 ✓）；
-//   ③ 那个文件 = **导入路径读得懂的工程包**（用查看器同一条分片协议把它导成一份新文档 ✓，
-//      原子/blob 都得真的还原出来 ✓）。
 //
-// **为什么必须落到"字节"** ✗：只断言"下载目录里有个文件"会被"下载了一张错误页"骗过 ✓；
-// 只断言"回执里有 url"会被"url 指向别的 blob"骗过 ✓。（后者的服务端那一半在
-// `crates/yanshi-server/tests/export_project_download.rs` ✓。）
 //
-// **变异（判据自己会不会红）** ✓：
-//   * 查看器不再创建那个 `<a download>` ⇒ 下载目录空 ⇒ 红 ✓；
 //   * `write_export_project` 把 `store.put(&tar)` 换成 `store.put(b"not a tar")`
-//     ⇒ 文件照样下载 ✓，但 ② 的哈希对不上、③ 的导入被拒 ⇒ 红 ✓。
 //
 // 用法：node scripts/browser-project-download.mjs <viewer-url> [base] [token] [cdpPort] [downloadDir]
-//   `run-criteria.sh` 给 browser-* 传的是 `<viewer-url> <base> <token> <cdp-port>` ✓。
 import { sleep } from "./lib/criteria-harness.mjs";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -35,7 +18,6 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs"
 const url = process.argv[2];
 const baseArg = process.argv[3] || "";
 const tokenArg = process.argv[4] || "";
-// ⚠️ **端口不能从 argv[4] 取** ✗：那一格是 token ✓（`run-criteria.sh` 的约定 ✓）。
 const port = process.argv[5] || process.env.CDP_PORT || "9333";
 const dir = process.argv[6] || process.env.YANSHI_DL_DIR || "/var/tmp/yanshi-project-dl";
 if (!url) {
@@ -60,13 +42,9 @@ if (!doc || !token) {
 }
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-// 下载目录**在断言之前**清干净 ✓ —— 否则上次跑剩的文件会让"有没有下载"这条假绿 ✓。
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });
 
-// **★ 服务端连接守卫 ✗ ★**（2026-10-16 ✓）：包在**这个 helper 本体**上 ⇒ **所有调用点一次性都受保护** ✓
-//   （本仓约定：判据必须能说**我自己坏了** ✓，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）；
-//    否则服务端不可达时这里抛未捕获异常 ⇒ **退 1 ✗，看着像产品失败** ✗）
 const postTool = async (name, args) => {
   try {
     return (
@@ -82,7 +60,6 @@ const postTool = async (name, args) => {
   }
 };
 
-// ① 先给文档**真内容** ✓（空文档的包也能下载 ✓，但那测不到 blob 那条路 ✓）。
 await postTool("create_layer", { layer_id: "dl_layer", name: "dl" });
 const filled = await postTool("fill", {
   layer_id: "dl_layer",
@@ -92,8 +69,6 @@ if (!filled || filled.ok !== true) {
   console.error("判据无法运行：造内容失败（不是通过）⇒ " + JSON.stringify(filled).slice(0, 160));
   process.exit(1);
 }
-// **必须有一个真 blob** ✗：过程性原子（填充）不引用任何 blob ✓ ⇒ 只测它会漏掉"包里的 blob
-// 能不能还原" ✓（而那正是导出/导入最容易不对称的一处 ✓）。上传一张 16×16 raw RGBA 再 `import_image` ✓。
 const pixels = Buffer.alloc(16 * 16 * 4);
 for (let i = 0; i < 16 * 16; i += 1) {
   pixels[i * 4] = i % 256;
@@ -121,9 +96,6 @@ if (!uploaded || uploaded.ok !== true || !image || image.ok !== true) {
   process.exit(1);
 }
 
-// ② 连上调试浏览器 ✓（与 `browser-offline-export.mjs` 同一套 CDP 手法 ✓）。
-// **★ CDP 连接守卫 ✗ ★**（2026-10-16 ✓）：浏览器没起来时这里会抛未捕获异常 ⇒ **退 1 ✗，看着像产品失败** ✗
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✓，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 let targets;
 try {
   targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
@@ -169,9 +141,6 @@ await send("Browser.setDownloadBehavior", {
 }).catch(() => undefined);
 
 await send("Page.navigate", { url });
-// 等一个与断言**不同**的就绪信号 ✓：`#projectExport` 的处理器挂在**异步的**
-// `setupAssetPanels()` 里 ✓ ⇒ 光等按钮会**抢在挂监听器之前**点 ⇒ 看起来像"点了没反应" ✗
-//（实测就是这么红的 ✓）⇒ 等查看器自己写的那个就绪标志 ✓。
 let ready = false;
 for (let i = 0; i < 60; i += 1) {
   await sleep(300);
@@ -200,8 +169,6 @@ const clicked = await evaluate(
 );
 check("点到了「导出工程」按钮", clicked === "clicked", String(clicked));
 
-// ④ **有界等待** ✓（20s ✓）：等下载目录里出现一个**大小稳定**的文件 ✓。
-// ⚠️ 这里等的是"文件出现" ✓，而断言判的是**内容** ✓（哈希 / 导入 ✓）⇒ 不是自证 ✓。
 let files = [];
 let stable = false;
 for (let i = 0; i < 100; i += 1) {
@@ -226,7 +193,6 @@ for (let i = 0; i < 100; i += 1) {
 check("点导出后下载目录里出现了一个文件", stable && files.length > 0, JSON.stringify(files));
 if (!stable || files.length === 0) {
   console.log("  下载目录：" + JSON.stringify(readdirSync(dir)));
-  // **失败要能自证为什么** ✓（否则只能看到"没下载" ✓ —— 分不清"按钮没反应"与"浏览器没落盘" ✗）。
   const info = await evaluate('(document.getElementById("projectInfo")||{}).textContent');
   const report = await evaluate("window.yanshiStats && window.yanshiStats.lastProjectExport");
   const logTail = await evaluate("(document.getElementById('log')||{}).textContent");
@@ -243,7 +209,6 @@ console.log(`  下载文件：${files[0]}（${downloaded.length} 字节）`);
 check("下载文件名以 .yanshi 结尾（查看器给的是包名）", files[0].endsWith(".yanshi"), files[0]);
 check("下载下来的不是空文件", downloaded.length > 0, String(downloaded.length));
 
-// ⑤ **查看器回执里的 URL** ✓（这是"下载的是什么"的权威说明 ✓）。
 const report = await evaluate("window.yanshiStats && window.yanshiStats.lastProjectExport");
 check(
   "查看器记下了这次导出的 url / filename / bytes",
@@ -257,7 +222,6 @@ check(
   `回执 ${report && report.bytes} vs 文件 ${downloaded.length}`,
 );
 
-// ⑥ **字节级证据**：直接 GET 那个 url，比 SHA-256（下载文件 vs 服务端那份包 ✓）。
 if (href) {
   const response = await fetch(new URL(href, base));
   const served = Buffer.from(await response.arrayBuffer());
@@ -276,7 +240,6 @@ if (href) {
   check("回执里有 url（否则无法核对下载的是什么）", false);
 }
 
-// ⑦ **判据 ③**：把**下载下来的那些字节**按查看器同一条分片协议导入成一份新文档 ✓。
 const destId = "dl_import_" + Date.now().toString(36);
 const begun = await (
   await fetch(`${base}/api/documents/import?begin=1`, { method: "POST" })

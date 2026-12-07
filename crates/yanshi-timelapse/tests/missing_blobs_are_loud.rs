@@ -37,7 +37,6 @@ fn package_with_missing_blob(dir: &std::path::Path) -> std::path::PathBuf {
         "timestamp": 0, "schema_version": 1,
         "payload": {"layer_id": "L1", "name": "L1", "type": "raster"}
     });
-    // **这一笔引用的 blob 不在包里** ✓
     let stroke = serde_json::json!({
         "id": "a2", "seq": 3, "kind": "import_image", "actor": "human:t", "session": "s",
         "timestamp": 0, "schema_version": 1,
@@ -90,15 +89,10 @@ fn a_package_missing_a_referenced_blob_says_so() {
         "包里缺了被引用的 blob，而程序一个字都没说 ⇒ 会产出一条看起来正常的空影片（rc={:?}）：\n{combined}",
         result.status.code()
     );
-    // **而且要说清楚"缺几个"** ✓（不是笼统的"有问题"）
     assert!(
         combined.contains("缺 blob") || combined.contains("缺 1 个"),
         "文案要给出**个数**，实测：\n{combined}"
     );
-    // **⇒ 而且必须拒不出片（rc=2）** ✓（第 1130 轮；D172 的完整闭环）：
-    //   ⇒ 只"喊一句"但仍 `rc=0` ⇒ 调用方脚本会把那条空影片当真 ✓（＝静默降级 ✓）
-    //   ⇒ **变异**：去掉 `std::process::exit(2)` ⇒ 这里红 ✓
-    //   **⇒ 为什么 2 不是 1**：1 是"渲染/编码失败"✓；2 是"输入前提不成立"（包不完整 ✓）
     assert_eq!(
         result.status.code(),
         Some(2),
@@ -170,9 +164,6 @@ fn the_shrink_path_says_the_picture_will_change() {
         stderr.contains("画会变") || stderr.contains("不是同一幅"),
         "降采样回放必须说清「画会变」，实测 stderr：\n{stderr}"
     );
-    // **⇒ 而且必须给**量级**（D188 追记；第 1131 轮）**：小包只差半级、交付尺度差十几级 ✓
-    //   ⇒ 只说"会变"不够 ✓（用户会以为只是细节糊一点 ✗）
-    //   **变异**：把警告里「随原子数增长」与两档数删掉 ⇒ 这条红 ✓
     assert!(
         stderr.contains("原子数") && stderr.contains("22,926"),
         "降采样警告必须给出**随原子数增长**的两档量级（D188），实测 stderr：\n{stderr}"
@@ -238,7 +229,6 @@ fn the_max_dim_flag_changes_the_output_size() {
 
     let default_out = run(&[], "default");
     let small_out = run(&["--max-dim", "512"], "small");
-    // **输出尺寸在 stdout 的 banner 里**（`画布 W×H ⇒ 输出 w×h`）
     let small_size = small_out
         .split("输出 ")
         .nth(1)
@@ -249,8 +239,6 @@ fn the_max_dim_flag_changes_the_output_size() {
         .nth(1)
         .and_then(|rest| rest.split("×").next())
         .and_then(|w| w.trim().parse::<u32>().ok());
-    // **默认按 1920×1080 收**：2560×2160 ⇒ 受**高**限制 ⇒ scale 0.5 ⇒ **1280×1080** ✓
-    //   （我第一版写成 1920 是错的：`scale` 取两边的 **min** ✓，不是先按宽收 ✓。）
     assert_eq!(
         default_size,
         Some(1280),
@@ -281,8 +269,6 @@ fn shrink_time_is_accounted_separately_from_apply() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("建目录");
     let (w, h) = (2560u32, 2160u32);
-    // **位图要够大** ✓：64×64 的降采样**不到 1 ms** ⇒ 打印成 `shrink 0` ✗（第 804 轮实测）
-    //   ⇒ 1536×1536 ＝ 9.4 MB 裸 RGBA ⇒ 降采样 ≥ 几 ms ✓
     let (bw, bh) = (1536u32, 1536u32);
     let blob: Vec<u8> = (0..bw * bh)
         .flat_map(|index| {
@@ -291,12 +277,6 @@ fn shrink_time_is_accounted_separately_from_apply() {
         })
         .collect();
     let hash = yanshi_core::BlobHash::from_bytes(&blob);
-    // **`as_str()` 带 `sha256:` 前缀** ✓ 而**包里的文件名是裸十六进制** ✓（第 852 轮查清）
-    //   **⇒ 缺陷（我的夹具）**：我原来用 `as_str()` 去拼目录名与文件名 ✗
-    //     ⇒ 文件名成了 `sha256:…` ✓ 而 `main.rs` 把「路径最后一段」当 key ✓
-    //       ⇒ key = `sha256:…` 而查表时会**剥掉前缀** ✓ ⇒ **永远查不到** ✗
-    //         ⇒ `shrink_atom` 对**每一行**都返回 `None` ⇒ `SHRINK=1` 空转 ✓
-    //           （`shrink 放弃 1 个原子（原因 blob 查不到×1）` 就是这么来的 ✓）
     let hex = hash.hex().to_owned();
     let blob_dir = dir.join("blobs/sha256").join(&hex[..2]).join(&hex[2..4]);
     std::fs::create_dir_all(&blob_dir).expect("blob 目录");
@@ -318,9 +298,6 @@ fn shrink_time_is_accounted_separately_from_apply() {
         serde_json::json!({"id": "a2", "seq": 3, "kind": "import_image", "actor": "human:t",
             "session": "s", "timestamp": 0, "schema_version": 1,
             "payload": {"layer_id": "L1", "object_id": "o1",
-                        // **`shrink_atom` 要 `region` + `width`/`height`** ✓（第 852 轮）
-                        //   ⇒ 这个夹具原来只有 `bbox` ✗ ⇒ `size_of("width")?` 直接 `None` ✓
-                        //     ⇒ 分段账显示 `放弃 …（原因 无）` —— 因为那一处我还没分桶 ✓
                         "bbox": [0.0, 0.0, f64::from(bw), f64::from(bh)],
                         "region": {"x": 0.0, "y": 0.0, "w": f64::from(bw), "h": f64::from(bh)},
                         "width": bw, "height": bh,
@@ -347,7 +324,6 @@ fn shrink_time_is_accounted_separately_from_apply() {
         .arg(dir.join("out.mp4"))
         .arg("1")
         .env("YANSHI_TIMELAPSE_SHRINK", "1")
-        // **分段账只在 probe 下打印** ✓（这正是上一轮踩的坑 ✓）
         .env("YANSHI_TIMELAPSE_PROBE", "1")
         .env("YANSHI_TIMELAPSE_RAW_DIR", dir.join("frames"))
         .output()
@@ -364,19 +340,6 @@ fn shrink_time_is_accounted_separately_from_apply() {
         stdout.contains("shrink"),
         "分段账里必须**单独**列出 `shrink`（否则它会被算进 apply）：\n{stdout}"
     );
-    // **黑块计数必须在分段账里** ✓（第 847 轮；`art` 第 127 次的「5 块纯黑矩形」）
-    //   ⇒ 他们说末帧有 5 块纯黑，而"5 个位图缩成全零"是最吻合的解释 ✓
-    //   ⇒ 这两个数让他们那个「5」能与我的计数**对账** ✓。
-    // **`shrink_atom` 放弃的次数** ✓（第 850 轮）：先只**要求它被打印出来** ✓
-    //   **⇒ 实测：这个"健康"夹具 `放弃 1 个原子`** ✗ ⇒ 说明 `shrink` 对**唯一那一行**都没生效 ✓
-    //     ⇒ 那 `SHRINK=1` 就是**空转** ✓ —— 正是 `D188` 的形态 ✓
-    //   **⇒ 所以这里先**不断言 0** ✓：断言 0 现在会红，而红的是**产品**不是判据 ✓
-    //     ⇒ 下一步是把原因分桶（`shrink_skips` 按 `None` 的出处拆开 ✓）⇒ 那时才能断言"健康包 = 0" ✓
-    // **原因分桶必须打印** ✓（第 851 轮）：`shrink 放弃 N 个原子（原因 …）`
-    // **夹具修好之后：健康的包必须 `放弃 0`** ✓（第 852 轮）
-    //   **⇒ 为什么这条现在能断言 0**：第 851 轮实测是「放弃 1（原因 blob 查不到）」✓
-    //     ⇒ 根因是**我的夹具**把 blob 文件命名成 `sha256:…`（`as_str()` 带前缀 ✗）而包里是裸 hex ✓
-    //     ⇒ 修好夹具之后，`shrink_atom` 应当**每一行都能缩** ✓
     assert!(
         stdout.contains("shrink 放弃 0 个原子（原因 无）"),
         "修好夹具之后，健康的包不许再有放弃的原子：\n{stdout}"
@@ -389,10 +352,6 @@ fn shrink_time_is_accounted_separately_from_apply() {
         stdout.contains("黑块") && stdout.contains("缩小前全零") && stdout.contains("缩小后全零"),
         "分段账里必须有**黑块**计数（缩小前全零／缩小后全零）：\n{stdout}"
     );
-    // **不断言 `shrink > 0`** ✗（第 804 轮实测）：`shrink_atom` 对 `import_image` 只**改几何**
-    //   （bbox 换成输出尺寸 ✓）⇒ 位图缩放留给渲染器 ✓ ⇒ 它**本来就可能是 0 毫秒** ✓
-    //   （实测 1536² 的位图也是 `shrink 0` ✓，且 stderr 里**没有**「这一行没能缩小」✓）
-    //   ⇒ 所以判据只断**两个字段分开存在** ✓ —— 那才是"它没被算进 apply"的证据 ✓。
     let has_apply = stdout.contains("apply ");
     let has_shrink = stdout.contains("shrink ");
     assert!(
@@ -428,7 +387,6 @@ fn a_missing_tile_index_alone_is_not_fatal() {
     let blob_dir = dir.join("blobs/sha256").join(&hex[..2]).join(&hex[2..4]);
     std::fs::create_dir_all(&blob_dir).expect("blob 目录");
     std::fs::write(blob_dir.join(&hex), &blob).expect("blob");
-    // **tiles 指向一个**不存在**的索引 blob** ✓（渲染侧应当退回整幅 ✓）
     let tile_hash = "b".repeat(64);
     std::fs::write(
         dir.join("meta.json"),
@@ -477,18 +435,15 @@ fn a_missing_tile_index_alone_is_not_fatal() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     let stdout = String::from_utf8_lossy(&result.stdout);
     let combined = format!("{stdout}\n{stderr}");
-    // ① **不许因为它缺就拒绝**（像素本体在 ⇒ 画面完整 ✓）
     assert!(
         result.status.success(),
         "只缺 tiles 索引的包必须能出片（实测 rc={:?}）：\n{combined}",
         result.status.code()
     );
-    // ② **必需 blob 的缺口是 0** ✓
     assert!(
         stderr.contains("缺 blob 0 个"),
         "只缺 tiles 索引时，必需 blob 必须是 0 缺：\n{stderr}"
     );
-    // ③ **但仍然要看见它** ✓（豁免 ≠ 静默）
     assert!(
         stderr.contains("tiles") && stderr.contains("1 个"),
         "tiles 索引缺失必须仍然可见（豁免不等于静默）：\n{stderr}"

@@ -221,7 +221,6 @@ fn auto_backtest_three_touchstones() {
     }
 
     // 单张失败不中断：三张的 stats/偏差表都要看到，最后汇总断言
-    // （任一触点失败 ⇒ 退出码仍非零，硬门语义不变）。
     let mut failures: Vec<String> = Vec::new();
     for photo in PHOTOS {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -278,7 +277,6 @@ fn auto_backtest_three_touchstones() {
             );
 
             let dir = temp_dir(photo.name);
-            // **⇒ 本仓规矩：用了 `temp_dir()` 就必须有 Drop 守卫** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
             struct Cleanup(std::path::PathBuf);
             impl Drop for Cleanup {
                 fn drop(&mut self) {

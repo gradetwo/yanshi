@@ -67,7 +67,6 @@ fn the_stroke_log_filters_by_group_id() {
         "按 grp_a 筛却拿到了别的组：{ids:?}（缺陷形态：声明了但没读 ⇒ 返回全部）"
     );
 
-    // 不传 ⇒ 两组都在 ✓
     let mut ctx = context(&mut workspace);
     let all = registry.call(&mut ctx, "get_stroke_log", &json!({}));
     let total = all["entries"].as_array().map(Vec::len).unwrap_or(0);

@@ -40,7 +40,6 @@ if (Number(tb.count) !== 3 || (tb.attempt_ids ?? []).length !== 3) failures.push
 if (!(Number(tb.pixels_touched_total) > 0)) failures.push(`pixels_touched_total=${tb.pixels_touched_total}，应大于 0 ✗`);
 
 // ⑤ 顶层必须有 attempt_id / bbox / pixels_touched（外部 §117 的痛点：这些只放在 per_stroke 里，
-//    他们按顶层取值 ⇒ 看到 None ⇒ 说"闭环断了"）
 console.log(`  顶层字段 ⇒ attempt_id=${String(tb.attempt_id).slice(-6)}｜bbox=${JSON.stringify(tb.bbox)}｜pixels_touched=${tb.pixels_touched}`);
 if (!tb.attempt_id) failures.push("顶层没有 attempt_id ⇒ 调用方无从调用 commit_batch ✗");
 const topBbox = tb.bbox;

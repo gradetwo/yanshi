@@ -120,8 +120,6 @@ fn transforms_compose_onto_the_existing_one() {
     }
     let composed = bbox_of(&mut workspace, &registry, "box");
     // 与"一次 90°、锚点相同"对照 ✓。
-    // **不能写 `workspace()`** ✗：本测试里的局部变量 `workspace` 已经遮蔽了同名助手函数 ✓
-    //（本会话第 N 次踩这个 ✓）⇒ 直接构造即可 ✓。
     let mut reference = Workspace::in_memory(DocumentSettings::default());
     reference
         .create_document(
@@ -147,7 +145,6 @@ fn transforms_compose_onto_the_existing_one() {
         );
     }
 
-    // **`compose: false` ⇒ 替换** ✓：从当前（已转 90°）直接替成"只平移"⇒ 旋转效果消失 ✓。
     {
         let mut ctx = context(&mut workspace);
         let replaced = registry.call(
@@ -223,7 +220,6 @@ fn restoring_a_deleted_object_brings_back_its_pixels() {
     }
     assert_eq!(ink(&mut workspace, 16.0, 16.0), 0, "删除后该处应为空");
 
-    // **活着的时候恢复 ⇒ 如实说明无需恢复** ✓（不是错误 ✓，也不是静默成功 ✗）。
     {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "restore_object", &json!({"object_id": "other"}));
@@ -246,7 +242,6 @@ fn restoring_a_deleted_object_brings_back_its_pixels() {
         "恢复后像素应与删除前一致"
     );
 
-    // **再恢复一次 ⇒ 如实回报"无需恢复"** ✓。
     let again = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "restore_object", &json!({"object_id": "box"}))
@@ -254,10 +249,6 @@ fn restoring_a_deleted_object_brings_back_its_pixels() {
     assert_eq!(again["ok"], json!(true), "{again}");
     assert_eq!(again["restored"], json!(false), "{again}");
 
-    // **"撤销这次恢复"现在成立** ✓（你已拍板放开校验 ✓ —— 决策④）：
-    // 恢复 = 撤销 tombstone ✓ ⇒ 撤销恢复 = 撤销一条 revert ✓ ⇒ 而这条现在**允许**了 ✓
-    //（设计 793 的恒等式 ✓，折叠层早就实现了它 ✓）。
-    // 上一轮这里断言的是"被跳过、状态不变" ✗ —— 注释里写着"等你拍板后应改成对象再次消失" ✓，就是这里 ✓。
     let changeset = restored["changeset_id"]
         .as_str()
         .unwrap_or_default()
@@ -287,7 +278,6 @@ fn restoring_a_deleted_object_brings_back_its_pixels() {
         "撤销恢复 ⇒ 对象再次消失"
     );
 
-    // 再撤销一次 ⇒ **重新生效** ✓（`revert(revert(x)) ≡ reapply(x)` ✓，设计 793 ✓）。
     let revert_changeset = undone["revert_changeset_id"]
         .as_str()
         .unwrap_or_default()
@@ -307,7 +297,6 @@ fn restoring_a_deleted_object_brings_back_its_pixels() {
         "撤销撤销 ⇒ 对象回来"
     );
 
-    // **从未存在过的对象 ⇒ 明确报错** ✓。
     let ghost = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "restore_object", &json!({"object_id": "ghost"}))

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 // criterion-target: client ## 运行器据此注入 render=client（测本地内核）
-// **★ 总超时守卫 ✗ ★**：浏览器/CDP 起不来时报「自己跑不了」并退 3（与产品失败区分）；`unref()` ⇒ 跑完不被它拖住。
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
 console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -8,18 +7,10 @@ process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// **布局持久化判据**：右栏标签页与画笔区折叠存 `localStorage` 的 `yanshi.layout` ✓
-// ⇒ 改布局 → 重载 → 恢复一致；顶栏「恢复默认布局」→ 立即回默认且清掉已存值 → 重载仍默认 ✓。
 //
-// **语言前提显式钉死**（i18n 线的实测教训 ✓）：存量判据不带 lang 前提时，
-// 断言中文界面的判据会在非中文浏览器下被自动检测翻面 ⇒ 本判据先把
 // `navigator.language` 钉到 zh-CN（文档注入，与 browser-i18n 同法）
-// ＋ 在壳页把 `yanshi.lang` 写成 zh、擦掉四个布局键（无存储起点）再进目标页 ✓。
-// 钉不住 ⇒ 前提不成立 ⇒ 退出码 3（不是产品失败）。
 //
 // **断言读结构量不断像素**：当前标签页（`yanshiRightTabs.state().active`）、
-// 画笔区折叠（`body.brush-area-collapsed`）、存储原文 —— 都与视口尺寸无关 ✓。
-// **改布局走真实用户路径**：点标签页按钮、点画笔区开关、点「恢复默认布局」✓ 不直接调内部函数 ✗。
 //
 // 用法：node scripts/browser-layout-persist.mjs "<viewer-url>"
 const url = process.argv[2];
@@ -110,7 +101,6 @@ stored,
 };
 })())`));
 
-// ---- 阶段 1：无存储 ⇒ 默认布局（标签页 paint、画笔区展开） ----
 await send("Page.navigate", { url});
 check(await waitReady(), "页面就绪（标签页/画笔区/恢复默认按钮钩子齐备）");
 let snap = await snapshot();
@@ -118,7 +108,6 @@ console.log(" " + JSON.stringify(snap));
 check(snap.tab === "paint", "无存储时右栏停在「绘制」标签页", `实为 ${snap.tab}`);
 check(snap.brush === false, "无存储时画笔区展开", `实为 ${snap.brush}`);
 
-// ---- 阶段 2：真实点击改布局 ⇒ 状态变 + 落盘 ----
 const picked = await evaluate(`(() => {
 const btn = [...document.querySelectorAll('#rightTabs button[data-tab]')].find((b) =>!b.hidden && b.dataset.tab!== "paint");
 if (!btn) return null;
@@ -137,7 +126,6 @@ try { storedObj = JSON.parse(snap.stored || "null");} catch (_) { storedObj = nu
 check(!!storedObj && storedObj.v === 1 && storedObj.tab === picked && storedObj.brush === true,
 "布局已落盘到 yanshi.layout（v/tab/brush 与界面一致）", `实为 ${snap.stored}`);
 
-// ---- 阶段 3：重载 ⇒ 恢复一致 ----
 await send("Page.navigate", { url});
 check(await waitReady(), "重载后页面就绪");
 snap = await snapshot();
@@ -145,7 +133,6 @@ console.log(" " + JSON.stringify(snap));
 check(snap.tab === picked, "重载后标签页恢复", `期望 ${picked}，实为 ${snap.tab}`);
 check(snap.brush === true, "重载后画笔区仍折叠", `实为 ${snap.brush}`);
 
-// ---- 阶段 4：点「恢复默认布局」⇒ 立即回默认 + 已存值清掉 ----
 await evaluate(`(() => { document.getElementById("resetLayout").click(); return "clicked";})()`);
 await sleep(200);
 snap = await snapshot();
@@ -154,14 +141,12 @@ check(snap.tab === "paint", "恢复默认后标签页回「绘制」", `实为 $
 check(snap.brush === false, "恢复默认后画笔区展开", `实为 ${snap.brush}`);
 check(snap.stored === null, "恢复默认后 yanshi.layout 已清掉", `实为 ${snap.stored}`);
 
-// ---- 阶段 5：再重载 ⇒ 仍是默认（重置不是只改内存） ----
 await send("Page.navigate", { url});
 check(await waitReady(), "重置后重载页面就绪");
 snap = await snapshot();
 console.log(" " + JSON.stringify(snap));
 check(snap.tab === "paint" && snap.brush === false, "重置后重载仍是默认布局", JSON.stringify(snap));
 
-// ---- 阶段 6：损坏/旧版数据 ⇒ 安全降级（不白屏、未知 tab 落回默认、合法字段仍生效） ----
 await evaluate(`(() => { try { localStorage.setItem("yanshi.layout", "{bad json");} catch (_) {} return "set";})()`);
 await send("Page.navigate", { url});
 check(await waitReady(), "存量是坏 JSON 时页面仍就绪（不白屏）");

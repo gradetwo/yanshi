@@ -1,21 +1,13 @@
 #!/usr/bin/env node
 // **`ink_mass` 必须是真墨量，不是足迹数**（A2）
 //
-// **⇒ 问题**：`ink_footprint_pixels` 数的是"alpha 非零的像素数" ⇒ 同一支笔四种浓度，
-//   足迹只降 3.3% 而 `max_channel_delta` 从 221 掉到 74（D193）⇒ 透明墨与浓墨读出来
 //   同一个数，调用方分不清。
 //
 // **判据**：
-//   ① 同一支笔四档浓度（opacity 1.0 / 0.5 / 0.2 / 0.05）⇒ `ink_mass` 严格单调递减；
 //   ② 墨量比值落在合理区间：`ink_mass(0.05) / ink_mass(1.0) < 0.5`
-//      （足迹在同一对比里只降百分之几 ⇒ 这一条正是"墨量 ≠ 足迹"的分水岭）；
 //   ③ 恒等式 `0 ≤ ink_mass ≤ ink_footprint_pixels × 255` 在各档 + 两笔随机笔下恒成立；
 //   ④ `ink_mass` 与 `ink_footprint_pixels` 不恒等（0.5 档上两者数值不同）。
 //
-// **变异**：墨量改成足迹数 ⇒ ② 红（足迹比值 ≈ 1，不进 0.5）；恒等式改成 `≤ footprint` ⇒ ③ 红 ✓。
-// **判据自身出错 ⇒ 退出码 3（不是产品失败）** ✓（第 1132 轮整合时补）：
-//   ⇒ 本判据用了 `fetch(` ⇒ 服务没起时异常会以**退出码 1** 冒出去 ✓
-//   ⇒ 那与"产品失败"同码 ⇒ `check-criteria-have-exit3` 会红 ✓（整合时实测：本文件缺它）。
 process.on("uncaughtException", (error) => {
   console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)} ⇒ 退出码 3`);
   process.exit(3);

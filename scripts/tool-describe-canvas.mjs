@@ -1,14 +1,6 @@
 #!/usr/bin/env node
-// **`describe_canvas` 必须一次给全画布状态** ✓（YANSHI_ISSUES §18.4 ✓）
 //
-// **∴ 它要替代"打四五次"✗**：`get_document`（尺寸 ✓）＋ `list_layers`（层 ✓）＋
-//   `list_selections`（选区 ✓）＋ 掩码 ⇒ **∴ 所以缺任何一个字段，它就不省事了 ✗**
 //
-// **∴ 判据 ✓**：
-//   ① 必须含 `width`／`height`／`layers`／`selections`／`masks` ✓
-//   ② `width`／`height` 必须等于真画布 ✓
-//   ③ **`layers` 长度必须等于 `list_layers` 的 `count`** ✗ —— **∴ 这是"两边对账"✓，
-//      **∴ 而不只是"字段存在"✗**（**∴ 字段存在但数不对，那更糟 ✓**）
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);
@@ -18,10 +10,6 @@ const W = 200, H = 150;
 const boot = await fetch(`${base}/api/documents`, {
   method: "POST",
   headers: { "content-type": "application/json" },
-  // **★ 第 1164 轮修**：建文档 API 认 **`doc_id`**，**不认 `doc`** ✗
-  //   ⇒ 原来写 `doc:` ⇒ API 忽略它 ⇒ 返回**已有的** `_b`（runner 起的 64×64）
-  //   ⇒ 于是判据描述的是 `_b` ⇒ 报「width = 64（期望 200）」⇒ **假红** ✗
-  //   实测：`{"doc_id":"dc_x","width":200,"height":150}` ⇒ doc_id=dc_x｜w=200｜h=150 ✓
   body: JSON.stringify({ doc_id: `describe_canvas_${Date.now()}`, width: W, height: H }),
 });
 const bootBody = await boot.json().catch(() => ({}));
@@ -64,8 +52,6 @@ const match = listedCount === canvasLayers;
 console.log(`  ${match ? "✓" : "✗"} layers 长度 ${canvasLayers} 与 list_layers.count ${listedCount} ${match ? "一致" : "**不一致** ✗"}`);
 if (!match) bad += 1;
 
-// ★ **`masks` 必须是**对象数组**✗ ★**（报告 §31② ✓：他们按对象解析，遇到字符串就崩
-//   `'str' object has no attribute 'get'` ✓）⇒ **∴ 断言每一项都是对象 ✓、且含 `mask_id` ✓**。
 const masksShape = (canvas.masks ?? []).map((m) => (m && typeof m === "object" && !Array.isArray(m) ? "object" : typeof m));
 const masksAllObjects = masksShape.every((kind) => kind === "object");
 console.log(`  ${masksAllObjects ? "✓" : "✗"} masks 每一项都是对象（实测 ${JSON.stringify(masksShape)}）`);
@@ -74,15 +60,10 @@ const masksHaveIds = (canvas.masks ?? []).every((m) => m && typeof m.mask_id ===
 console.log(`  ${masksHaveIds ? "✓" : "✗"} masks 每一项都含字符串 \`mask_id\``);
 if (!masksHaveIds) bad += 1;
 
-// ★ **`estimated_memory_bytes` 必须是内存量级** ★**（报告 5/6 第 1 项 ✓）
-//   ⇒ **∴ 旧口径** `存活对象 × 180` 是序列化量级，实测仅为 RSS 的约 1/882 ✗
-//   ⇒ **∴ 现口径**：原子数 ≥ 100 时 `estimated = bytes_per_atom_avg × 原子数`
 //     （≈ 进程 RSS）；< 100 时 avg 报 0 = 不可判，`estimated` 退为进程 RSS 字节数。
-//   ⇒ **∴ 小文档不断言跨次增长**：RSS 以整 MB 计，20 笔未必跨 MB 边界，
 //     跨次比较会抖；**断言同回执恒等式**（不跨次、不跨机器）：
 //     `estimated == bytes_per_atom_avg × atoms`，且
 //     `0 ≤ server_rss_mb × MiB − estimated < atoms`（floor 取整的余数性质）。
-//   ⇒ **∴ 旧的“每笔 100..100000 字节”区间已删**：那是序列化量级的残留；
 //     内存/原子跨画布/笔刷实测在约 95 KB..300 KB 间摆动，绝对每笔区间不是契约。
 const memBefore = canvas.estimated_memory_bytes;
 const objectsBefore = (canvas.layers ?? []).reduce((n, l) => n + (l.objects ?? 0), 0);

@@ -1,6 +1,4 @@
 // criterion-target: self  ## 运行器据此决定是否注入 render=client（自己钉 render 偏好 ⇒ 外面再注入就是第二个真值）
-// **★ 总超时守卫 ✗ ★**（2026-10-31）：**浏览器/CDP 起不来时本判据会**一直等**✗ ⇒
-//   **∴ 超时**报「自己跑不了」并退 3** ✓（**与产品失败区分 ✓**）；`unref()` ⇒ **跑完不被它拖住** ✓。
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -128,21 +126,7 @@ const taskDuration = async () => {
 
 await send("Runtime.enable");
 await send("Page.enable");
-// **★ 必须收集**页面侧的日志与异常 ✗ ★**（第 69 轮 ✓；**∴ 我**要查 `wasm=false` 的真因 ✓）：
-//   **∴ 为什么 ✗**：**`initWasm()`**在**加载失败**时会**静默**（**∴ 只**设一个状态文本 ✓）
-//     ⇒ **∴ 光看 `wasm=false`**分不清**"**被跳过 ✓"与"**加载失败 ✓" ✓**** ✓✓
 const pageLog = [];
-// **★★★ 记录失败的资源请求 ✗ ★★★**（**第 734 轮：**CI 上只看到状态码、看不到 URL ✓）
-//   **∴ 为什么需要 ✗**（**CI 实测 ✓）：
-//     **∴ 症状 ✗**：**这条判据在 CI 上报 `EXIT=3`**✗（**∴ 即**「**前置条件缺失**」✓）
-//       ＋ **∴ 而**页面日志只有**
-//         `[error] Failed to load resource: … 400 (Bad Request)`**✗
-//         ＋ **∴ 连**两个 `404 (Not Found)`**✗ ⇒ **∴ 但**都**不带 URL** ✓
-//           ＋ **∴ 于是**：**我**知道**有资源没加载**✗ 而**不知道**缺什么** ✗ ★
-//             ＋ **∴ 所以**：**CI 无法自我诊断**✗ ⇒ **∴ 每次**都要**猜** ✓ ★
-//   **∴ 修法 ✗**：**`Network.enable` 已经开着**✗ ⇒ **∴ 听**
-//     `Network.responseReceived`（**status ≥ 400 ✓）＋ `Network.loadingFailed`** ✓
-//       ＋ **∴ 然后**在**失败报告里**打印 URL** ✓ ★
 const netFailures = [];
 socket.addEventListener("message", (event) => {
   const message = JSON.parse(event.data);
@@ -179,11 +163,6 @@ await send("Network.enable");
 await send("Network.setCacheDisabled", { cacheDisabled: true });
 await send("Performance.enable");
 
-// **★ C/S 前端必须**带 doc ＋ token**打开 ✗ ★**（第 68 轮 ✓；**∴ 我**踩到了 ✓）：
-//   **∴ 我**原来用 `base + "/"`**✗ ⇒ **∴ 于是** `window.yanshiStats.docId/token` **是 null** ✗
-//     ⇒ **∴ 任何**带凭证的接口**都失败**✗（**∴ `get_log`**返回 not ok ⇒ **∴ 我**的计数**恒 −2** ✓）
-//       ⇒ **★ 于是**：**"**服务端原子是否增加 ✓"**这条断言**完全没有在测东西** ✗ ★**** ✓✓
-//   **∴ 修法**：**先**建文档**✗ ⇒ **∴ 取** token**✗ ⇒ **∴ 用**带参数的 URL 打开 ✓**** ✓✓
 const DOC = "crit_cs_switch";
 const created = await (await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -214,7 +193,6 @@ async function load() {
       "document.readyState === 'complete' && !!document.getElementById('board')");
     if (ready === true) break;
   }
-  // **∴ 等内核 ✗**（**∴ 服务器渲染模式下**它是可选 ✓ ⇒ **∴ 不**强求 ✓）** ✓✓
   await sleep(1200);
 }
 
@@ -238,11 +216,6 @@ async function dispatchCounts() {
  *         ⇒ **∴ 只有** `draw_stroke` **才**证明"**落笔走了服务端 ✓" ✓ ★**** ✓✓
  */
 async function serverAtomKinds() {
-  // **★ 必须走**页面自己的 `get_log`** ✗ ★**（第 68 轮 ✓；**∴ 我**第一版踩到了 ✓）：
-  //   **∴ 我**原来直接 `fetch("/api/atoms")`**✗** ⇒ **∴ 它**需要 `doc` 与 `token`**✗
-  //     ⇒ **∴ 于是**返回 **-1** ⇒ **∴ 两条断言**都废了 ✓（**∴ 一条**假红 ＋ **一条**假绿 ✓）** ✓✓
-  //   **∴ 修法**：**用**页面里已注入的**凭证**✗（**`window.yanshiStats` ✓）
-  //     ＋ **调**权威的 `get_log`**✗ ⇒ **∴ 于是**数的是**服务端真实状态** ✓**** ✓✓
   const raw = await evaluate(`(async () => {
     const stats = window.yanshiStats || {};
     const url = "/api/tools/get_log?doc=" + encodeURIComponent(stats.docId || "")
@@ -300,9 +273,6 @@ async function drawStroke() {
   await send("Input.dispatchMouseEvent", {
     type: "mouseReleased", x: x0 + 96, y: y0 + 48, button: "left", buttons: 0, clickCount: 1,
   });
-  // **有界等画面变化** ✗（2026-11-05 ✓）：慢 runner 上 1500ms 常常还不够
-  //（CI 实测 `changed=false`，本机 2/2 通过）⇒ 每 250ms 取一次签名，最多 10s；
-  // 真的没变化才算红 ✓（不是放宽 ✓）。
   let afterSig = await signature();
   for (let i = 0; i < 40 && afterSig === beforeSig; i += 1) {
     await sleep(250);
@@ -310,15 +280,8 @@ async function drawStroke() {
   }
   const wallMs = Date.now() - t0;
   const task1 = await taskDuration();
-  // **★ 分段端到端延迟 ✗ ★**（第 75 轮 ✓；**用户第 8 条要求"**墙钟 ＋ **端到端延迟 ✓" ✓）：
-  //   **∴ 页面**本来就**暴露了**这几段**✗（**∴ 我**不必**新加计时 ✓）
-  //     ⇒ **∴ 于是**：**两本账**再多四列**✗ ⇒ **∴ 那**才**是**端到端 ✓**** ✓✓
-  // **★ 细分三段**不用改内核 ✗ ★**（第 80 轮 ✓）：
-  //   **∴ 页面**本来就在 `blitLog` 里**记了四个时刻** ✗：
   //     `call render_region` ⇒ `got region url` ⇒ `downloading bytes` ⇒ `bytes downloaded` ✓
-  //   ⇒ **∴ 于是**可以**从日志算出**：
   //     **apply** ＝ got − call；**render** ＝ downloaded − got；**put** ＝ 整段 − 上面两段 ✓**** ✓✓
-  //   ⇒ **∴ 那**不必**动内核**✗ ⇒ **∴ 只**在判据里读 ✓★**** ✓✓
   const blitRaw = await evaluate(`(() => {
     const log = ((window.yanshiStats||{}).blitLog) || [];
     const at = (needle) => {
@@ -364,12 +327,10 @@ async function drawStroke() {
   };
 }
 
-// **★ ① 服务器渲染模式（**默认 ✓）✗ ★**
 await load();
 const modeA = await evaluate("localStorage.getItem('yanshi.serverRender')");
 console.log(`  模式 A：localStorage 偏好 = ${modeA === null ? "（未设 ⇒ 默认服务器渲染 ✓）" : modeA}`);
 const kindsBeforeA = await serverAtomKinds();
-// **∴ 取数必须在**画之前 ✗**（**∴ 我**第一版放在之后 ⇒ **∴ 增量恒 0 ✓）** ✓✓
 const countsBeforeA = await dispatchCounts();
 const strokeA = await drawStroke();
 const kindsAfterA = await serverAtomKinds();
@@ -389,41 +350,24 @@ check(serverDeltaA >= 1 && localDeltaA === 0,
   "**服务器渲染模式下**必须**只走服务端**（**serverCalls 增 ＋ localCalls 不动 ✓）",
   `server +${serverDeltaA}｜local +${localDeltaA}`);
 
-// **★ ② 本地渲染模式（**关掉开关 ✓）✗ ★**
 await evaluate("localStorage.setItem('yanshi.serverRender', '0')");
 await load();
-// **∴ 本地模式**先看清内核状态 ✗（**∴ 它**是本地渲染的前提 ✓）** ✓✓
 const localStats = await evaluate("JSON.stringify(window.yanshiStats || {})");
 console.log(`  模式 B 内核状态：${String(localStats).slice(0, 200)}`);
 if (pageLog.length) {
   console.log(`  页面日志 ${pageLog.length} 条，最后 6 条：`);
   for (const line of pageLog.slice(-6)) console.log(`     ${String(line).slice(0, 150)}`);
 }
-// **∴ 再**等一会儿 ✗（**∴ 内核**可能在**页面就绪之后**才完成预热 ✓）** ✓✓
 await sleep(2500);
 const kindsBeforeB = await serverAtomKinds();
-// **★★★ 前置断言：内核必须已加载 ✗ ★★★**（**第 713 轮 ✓）
 //
-// **∴ 为什么必须加 ✗**（**第 711／712 轮的实测教训 ✓）：
-//   **∴ 在本机复跑时 ✗**：**本条判据报「**本地渲染模式下画布没变**」** ✓
-//     ＋ **∴ 而**真因是**内核没加载**✗（**`window.yanshiStats.wasm === false` ✓）
-//       ＋ **∴ 因为**本机**缺** wasm32 ＋ wasm-bindgen**✗（**第 94 轮查明 ✓）
-//         ＋ **∴ 于是**：**那条红**把**环境缺失**当成了**产品缺陷** ✓ ★
-//           ＋ **∴ 所以**：**必须先断言前置条件**✗ ⇒ **∴ 否则**判据**会误导** ✓ ★
 //
-// **∴ 退出码约定（**照 AGENTS.md ✓）✗**：
-//   **∴ 3 ⇒ **判据自身的前置条件缺失**（**不是产品问题 ✓）★
-//     ＋ **∴ 而与** 1（**产品失败 ✓）／2（**用法错误 ✓）**区分开** ✓ ★
 const __wasmReady = await evaluate("JSON.stringify(!!((window.yanshiStats||{}).wasm))");
 if (__wasmReady !== "true") {
   console.error("  ★ 判据自身的前置条件缺失（**不是产品问题**）：内核未加载"
     + `（wasm=${__wasmReady}）`);
   console.error("     可能原因：本机缺 wasm32／wasm-bindgen，或页面初始化被中断");
   console.error("     ⇒ 本地渲染必然画不出来 ⇒ 本条判据在此时**不能**判定产品");
-  // **★★★ 打印失败的资源 URL ✗ ★★★**（**第 734 轮 ✓；**∴ 让 CI 自我诊断 ✓）：
-  //   **∴ 为什么必须打印 ✗**：**CI 上**只看到状态码**✗（**400／404 ✓）**而**没有 URL** ✓
-  //     ＋ **∴ 于是**：**「**内核未加载**」**无法**进一步定位**✗（**∴ 缺哪个文件 ⇒ **∴ 不知道** ✓）★
-  //       ＋ **∴ 现在 ✗**：**把** 4xx／5xx 与**加载失败**的**完整 URL／原因**打出来** ✓ ★
   if (netFailures.length > 0) {
     console.error(`     ⇒ 页面共 ${netFailures.length} 个资源请求失败：`);
     for (const line of netFailures.slice(0, 12)) console.error("        · " + line);
@@ -451,7 +395,6 @@ check(localDeltaB >= 1 && serverDeltaB === 0,
   "**本地渲染模式下**必须**只走本地**（**localCalls 增 ＋ serverCalls 不动 ✓）",
   `local +${localDeltaB}｜server +${serverDeltaB}`);
 
-// **★ ④ 两本账（**用户第 8 条 ✓）✗ ★**
 console.log("");
 console.log("  ★ 两本账（**同一条笔画场景 ✓）★");
 const fmt = (v, digits = 1) => (typeof v === "number" && isFinite(v) ? v.toFixed(digits) : "—");
@@ -460,7 +403,6 @@ console.log("  |---|---|---|---|---|---|---|---|");
 for (const [label, s] of [["服务器渲染", strokeA], ["本地渲染", strokeB]]) {
   const g = s?.stages || {};
   const lg = s?.stagesFromLog || {};
-  // **∴ 服务端的细分**从日志算**✗（**本地**从计时读 ✓）⇒ **∴ 两边**都填得上 ✓**** ✓✓
   const apply = g.lastApplyMs ?? lg.applyMs ?? null;
   const render = g.lastRenderMs ?? lg.renderMs ?? null;
   const put = g.lastPutMs ?? lg.putMs ?? null;
@@ -474,28 +416,12 @@ if (strokeA && strokeB && strokeA.taskMs && strokeB.taskMs) {
   console.log(`  ∴ 时间账：本地渲染 ${w > 0 ? "快" : "慢"} ${Math.abs(w).toFixed(1)}%`);
   if (d < 0 && w > 0) console.log("  ⚠️ **只有墙钟变好而 CPU 占用更差** ⇒ **∴ 按第 8 条必须明说** ✓");
 }
-// **★ 端到端分段的**覆盖面**必须**如实说明** ✗ ★**（第 75 轮 ✓）：
-//   **∴ 实测 ✗**：**服务器渲染模式**那几段全是 `—`**✗
 //     ⇒ **∴ 因为** `lastApplyMs`／`lastRenderMs`／`lastPutMs` **只在**本地路径**里被写 ✓
-//       ⇒ **★ 所以**：**"**端到端延迟 ✓"**现在只有**本地那一半**✗
-//         ⇒ **∴ 要**两边可比**✗ ⇒ **∴ 必须**给**服务端路径**也加同样的计时 ✓ ★**** ✓✓
-//   **∴ 我**不**用 0 或空字符串**填充**✗ ⇒ **∴ 用 `—`** ✗
-//     ⇒ **∴ 因为**填空值**读起来像"**很快 ✓" ✓**** ✓✓
 {
   const gA = strokeA?.stages || {};
   const hasA = typeof gA.lastApplyMs === "number";
-  // **★ 第 79 轮的更新 ✗ ★**：**服务端现在**有 `apply`**了**✗
-  //   （**∴ 我**在**补画链的起止处**量了整段 ✓）
   //   ⇒ **∴ 而** `render`／`put` **两列**仍然空**✗
-  //     ⇒ **∴ 因为**我**只量了**整段**✗（**与本地路径**同一口径 ✓）** ✓✓
-  //   ⇒ **∴ 所以**提醒**改成**说清**哪些可比、**哪些缺** ✓**** ✓✓
-  // **★ 第 80 轮的更新 ✗ ★**：**服务端的**细分三段**现在**从 `blitLog` 算出来了**✗
-  //   （**∴ 我**不必**动内核 ✓ ⇒ **∴ 日志里本来就有四个时刻 ✓）** ✓✓
-  //   **∴ 而要**如实标注两件事**✗**：
-  //     **∴ ①** `apply`**是**整段**✗（**含** `settleFrames` 的等待 ✓）
-  //       ⇒ **∴ 它**不是**纯渲染时间 ✓**** ✓✓
   //     **∴ ②** `render`**可能**接近 0**✗（**∴ 因为**本地服务**瞬间返回 ✓）
-  //       ⇒ **∴ 那**是**正常的 ✗，**不是**缺失 ✓**** ✓✓
   if (hasA) {
     const lgA = strokeA?.stagesFromLog || {};
     console.log(`  ℹ️ 服务端细分（**从 blitLog 算 ✓）：`

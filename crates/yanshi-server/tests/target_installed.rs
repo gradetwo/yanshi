@@ -26,7 +26,6 @@ fn the_installed_target_criterion_passes_in_this_checkout() {
         output.status.success(),
         "三态判据必须通过 ⇒ stdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    // **顺带钉住"它确实检查了三件事"** ✓，免得脚本被改成空跑也仍然"绿" ✗。
     let ok_lines = stdout
         .lines()
         .filter(|line| line.trim_start().starts_with("ok "))

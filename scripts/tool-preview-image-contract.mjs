@@ -1,15 +1,9 @@
 #!/usr/bin/env node
-// **P0-1 契约判据**：调了 `include_image: true` 就**必须**能拿到图 ✓，或者**必须**明确说明为什么没给 ✓。
-// 来源：第三方 MCP 实测报告 P0-1 ✓（"画 50 笔之前看不到任何效果，只能盲画" ✗）——
 // 当时的真实原因是 `render_region` 在区域 >512px 时**静默降级**成 `yanshi://blob/…` ✗
-// （调用方拿到地址却**不知道为什么不给图** ✗）。这条判据把这个契约**钉死** ✓：
 //   ① `render_region` 大区域 ⇒ 必须 `image_omitted` + 非空 `image_omitted_reason` ✓（且**不许**有 image ✓）；
 //   ② `render_region` 小区域 ⇒ 必须有 `image.data` ✓；
 //   ③ `render_region` 大区域 + `max_px` 放大 ⇒ 必须有 `image.data` ✓（**给得出图**是硬要求 ✓）；
-//   ④ `brush_preview` + `include_image` ⇒ 必须有 `image.data` ✓（它本来就该内嵌 ✓）。
 // 用法：node scripts/tool-preview-image-contract.mjs <server-base> <doc-id> <token>
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const [base, doc, token] = process.argv.slice(2);
@@ -29,17 +23,12 @@ const check = (ok, label, detail) => {
   console.log(`  ${ok ? "✓" : "✗"} ${label}${detail ? ` ⇒ ${detail}` : ""}`);
   if (!ok) failures.push(label);
 };
-// ① 方案 A 之后：**大区域默认也必须给图**（自动缩小 ✓），而不是只给个原因 ✗。
 const big = await call("render_region", { region: [0, 0, 900, 640], include_image: true });
 const bigImage = big.image || {};
 check(typeof bigImage.data === "string" && bigImage.data.length > 0,
   "大区域**默认就给缩略图**（自动缩小 ✓）", `image ${bigImage.width}×${bigImage.height} / base64 ${bigImage.data?.length || 0} 字符`);
 check(Math.max(bigImage.width || 0, bigImage.height || 0) <= 512,
   "缩略图确实缩到了上限内", `${bigImage.width}×${bigImage.height}`);
-// **契约必须与场景无关** ✗（第 218 轮两次误报的教训 ✓）：
-//   请求的区域可能比文档还大 ⇒ 服务端会把它**夹到文档尺寸** ✓ ⇒ 夹完可能**已经 ≤ 上限** ✓
-//   ⇒ 那就**不需要缩放**、自然没有 `scaled_from` ✓。所以只钉这三条 ✓：
-//   ① 有图 ✓；② 图在限内 ✓；③ **要么**有缩放标注（且原始不小于结果 ✓）、**要么**本就没超限 ✓。
 const from = big.scaled_from;
 const maxScaled = Math.max(bigImage.width || 0, bigImage.height || 0);
 check(Array.isArray(from)

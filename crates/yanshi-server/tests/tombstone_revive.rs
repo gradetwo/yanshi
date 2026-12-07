@@ -77,7 +77,6 @@ const TARGET: &str = "preset_ccd_s_00_brightness_contrast";
 
 #[test]
 fn apply_preset_revives_tombstoned_object() {
-    // 路径甲（出事路径）：落预设 → 删一笔 → 再落 ⇒ 复活 + 换新 + 点名。
     let mut ws_a = workspace();
     doc_with_fill(&mut ws_a, "docA");
     let first = call(
@@ -130,7 +129,6 @@ fn apply_preset_revives_tombstoned_object() {
         "复活的对象不许冒充新建：{second}"
     );
 
-    // 路径乙（从未删除）：同序列但不删 ⇒ 两路终态必须一致（参数 + 像素）。
     let mut ws_b = workspace();
     doc_with_fill(&mut ws_b, "docB");
     let b_first = call(
@@ -288,7 +286,6 @@ fn apply_preset_lands_on_a_new_layer_after_its_old_layer_is_deleted() {
         json!({"preset_id": "ccd", "layer_id": "L", "strength": 1.0}),
     );
     assert_eq!(first["ok"], json!(true), "{first}");
-    // **删层 = 级联墓碑** ✓（图层与它里面的对象一起进入删除态 ✓）。
     let deleted = call(&mut ws, "doc", "delete_layer", json!({"layer_id": "L"}));
     assert_eq!(deleted["ok"], json!(true), "{deleted}");
     assert_eq!(
@@ -316,7 +313,6 @@ fn apply_preset_lands_on_a_new_layer_after_its_old_layer_is_deleted() {
         "复活的对象要在响应里点名：{again}"
     );
 
-    // **落位是真的落位** ✓：对象归属 `L2` ✓，且 `list_objects` 在 L2 上能看见它 ✓。
     let object = call(&mut ws, "doc", "get_object", json!({"object_id": TARGET}));
     assert_eq!(object["ok"], json!(true), "{object}");
     assert_eq!(
@@ -339,14 +335,12 @@ fn apply_preset_lands_on_a_new_layer_after_its_old_layer_is_deleted() {
         "L2 的对象清单要含它：{listed}"
     );
 
-    // **参数按本次请求（0.5 强度）整组换新** ✓，不是把旧参数原样搬过来 ✓。
     assert_eq!(
         object_params(&mut ws, "doc", TARGET),
         call(&mut ws, "doc", "get_object", json!({"object_id": TARGET}),)["data"]["params"],
         "params 取的就是对象当前版本（前提自查 ✓）"
     );
 
-    // **歧义那一支仍要拒** ✓：源图层还活着时 ⇒ 跨层复活有两种读法 ✗（保持原语义 ✓）。
     let mut ws2 = workspace();
     doc_with_fill(&mut ws2, "doc2");
     assert_eq!(

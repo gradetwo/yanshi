@@ -1,10 +1,7 @@
 #!/usr/bin/env node
-// **`brush_stroke(clip_to_selection=…)` 必须能用 `rect` 选区裁剪**（第 901 轮；真 bug）
 //
 //  根因：`create_selection` 存的 shape 是 `{kind:"rect", x, y, w, h}`
 //        而 `tools.rs` 的 clip 解析读的是 `num("width")` / `num("height")`
-//        ⇒ **永远 None** ⇒ 被 `filter_map` 丢掉 ⇒ 报「找不到可裁剪的选区 ⇒ 现有：（一个都没有）」
-//  ⇒ 这条路径**从来没连通**；判据锁住「存什么字段就读什么字段」。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +17,6 @@ const created = await (await fetch(`${base}/api/documents`, {
 })).json();
 if (!created.token) { console.error("  ⊘ 不可判：建文档失败（判据前提不成立）"); process.exit(3); }
 // 每个形状用**独立文档**：否则前一段的墨会污染后一段的采样点
-// （第 916 轮实测：(45,45) 落在 rect 段选区 10..60 内 ⇒ 读到的是那段的红墨）
 const mkCall = (docId, token) => (tool, args) =>
   fetch(`${base}/api/tools?doc=${docId}&token=${token}`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -40,7 +36,6 @@ const call = mkCall(doc, created.token);
 
 const failures = [];
 
-// **四种形状都要能被裁剪**（第 905 轮扩：原来只测 rect）
 //   每个用「内点 / 外点」两个采样；内点必须红、外点必须白。
 const cases = [
   // [名字, 形状, 内点, 外点]

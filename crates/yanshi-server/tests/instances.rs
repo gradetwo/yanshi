@@ -82,18 +82,15 @@ fn an_instance_renders_its_master_at_the_local_transform() {
         assert_eq!(created["ok"], json!(true), "{created}");
     }
 
-    // 原处**仍然有墨** ✓（实例是引用 ✓，不是移动 master ✓）。
     assert!(
         ink(&mut workspace, 16.0, 16.0) > 0,
         "实例不该把 master 挪走（原处应仍有墨）"
     );
-    // 偏移处**出现墨** ✓ —— 这就是实例本身 ✓。
     let instance_ink = ink(&mut workspace, 116.0, 16.0);
     assert!(
         instance_ink > 0,
         "实例应在 local_transform 指定的位置画出 master（实测 {instance_ink}）"
     );
-    // 两个位置的墨量应当接近 ✓（同一个 master ✓，只是位置不同 ✓）。
     assert!(
         instance_ink * 2 > master_ink && master_ink * 2 > instance_ink,
         "实例与 master 的墨量应接近（master {master_ink} vs 实例 {instance_ink}）"
@@ -122,7 +119,6 @@ fn cycles_are_rejected_at_commit_time() {
             &json!({"layer_id": "L", "object_id": "a", "data": shape(10.0, 10.0)}),
         );
     }
-    // ① 正常实例 ✓。
     {
         let mut ctx = context(&mut workspace);
         let ok = registry.call(
@@ -132,7 +128,6 @@ fn cycles_are_rejected_at_commit_time() {
         );
         assert_eq!(ok["ok"], json!(true), "{ok}");
     }
-    // ② **自引用**：a 的实例 b 再做成 a 的 master ⇒ 环 ✓ ⇒ 必须被拒 ✓。
     {
         let mut ctx = context(&mut workspace);
         let cyclic = registry.call(
@@ -141,7 +136,6 @@ fn cycles_are_rejected_at_commit_time() {
             &json!({"instance_id": "a2", "layer_id": "L", "master_id": "b", "local_transform": {"matrix": [1,0,0,1,0,0]}}),
         );
         assert_eq!(cyclic["ok"], json!(true), "一层实例本身是合法的：{cyclic}");
-        // 现在把 b 的 master 改成 a2 ⇒ b → a2 → b 成环 ✓（走折叠层的校验 ✓）。
         let cyclic2 = registry.call(
             &mut ctx,
             "create_object",
@@ -200,7 +194,6 @@ fn an_instance_whose_master_was_deleted_draws_nothing_and_does_not_fail() {
     assert!(ink(&mut workspace, 16.0, 16.0) > 0, "master 应在原处");
     assert!(ink(&mut workspace, 76.0, 16.0) > 0, "实例应在偏移处");
 
-    // 删掉 master ⇒ 实例**不再画** ✓，但**不报错** ✓、也不影响其它内容 ✓。
     {
         let mut ctx = context(&mut workspace);
         let removed = registry.call(&mut ctx, "delete_object", &json!({"object_id": "master"}));
@@ -216,7 +209,6 @@ fn an_instance_whose_master_was_deleted_draws_nothing_and_does_not_fail() {
         0,
         "master 删除后实例也不该再画"
     );
-    // 引用仍在日志里 ✓（不是悄悄改数据 ✓）—— 列表里还能看到这个实例 ✓。
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_objects", &json!({}))
@@ -283,14 +275,12 @@ fn detaching_an_instance_keeps_it_put_and_stops_it_following() {
             .to_owned();
     }
     assert_eq!(detached_id, "detached");
-    // ① **画面不变** ✓。
     assert_eq!(
         ink(&mut workspace, 96.0, 16.0),
         before,
         "脱离当刻画面必须完全不变"
     );
 
-    // ② **此后不再跟随** ✓：把 master 移开 ✓ ⇒ 脱离出来的对象留在原处 ✓。
     {
         let mut ctx = context(&mut workspace);
         let moved = registry.call(
@@ -327,7 +317,6 @@ fn linking_an_instance_to_another_master_works_and_cycles_are_refused() {
             "draw_shape",
             &json!({"layer_id": "L", "object_id": "red", "data": shape(20.0, 20.0)}),
         );
-        // 第二个 master 放在别处 ✓（这样"换了指向"在像素上看得出来 ✓）。
         registry.call(
             &mut ctx,
             "draw_shape",
@@ -342,7 +331,6 @@ fn linking_an_instance_to_another_master_works_and_cycles_are_refused() {
                     "local_transform": {"matrix": [1, 0, 0, 1, 120, 0], "pivot": [0, 0]}}),
         );
     }
-    // 指向 red（y≈20）时，实例的墨在 y≈20 一带 ✓；指向 blue 之后应移到 y≈120 一带 ✓。
     assert!(ink(&mut workspace, 136.0, 16.0) > 0, "开始时实例应跟着 red");
     {
         let mut ctx = context(&mut workspace);
@@ -359,8 +347,6 @@ fn linking_an_instance_to_another_master_works_and_cycles_are_refused() {
         "换指向后实例应出现在 blue 的位置"
     );
 
-    // **通过改写制造环 ⇒ 必须被拒** ✓：让 red 变成一个指向 mirror 的实例 ✓，
-    // 而 mirror 已经指向 red ⇒ red → mirror → red ✓。
     {
         let mut ctx = context(&mut workspace);
         let cyclic = registry.call(
@@ -369,7 +355,6 @@ fn linking_an_instance_to_another_master_works_and_cycles_are_refused() {
             &json!({"instance_id": "red_wrapper", "layer_id": "L", "master_id": "mirror"}),
         );
         assert_eq!(cyclic["ok"], json!(true), "先建一层是合法的：{cyclic}");
-        // 把 mirror 改指向 red_wrapper ✓ ⇒ red_wrapper → mirror → red_wrapper ✓。
         let refused = registry.call(
             &mut ctx,
             "link_to_master",
@@ -441,17 +426,14 @@ fn the_resolved_state_reports_the_master_and_the_rendered_bbox() {
         })
         .unwrap_or_default();
     assert_eq!(bbox.len(), 4, "应给出包围盒：{reported}");
-    // master 在 (20,20,24,24) ✓，local_transform 平移 (100,40) ⇒ 实例包围盒约 (120,60) ✓。
     assert!(
         (bbox[0] - 120.0).abs() < 2.0 && (bbox[1] - 60.0).abs() < 2.0,
         "解析出的包围盒应反映 local_transform（实际 {bbox:?}）"
     );
-    // **包围盒处确实有墨** ✓ —— 这条把"读到的"和"画出来的"绑在一起 ✓。
     assert!(
         ink(&mut workspace, bbox[0] as f64 - 4.0, bbox[1] as f64 - 4.0) > 0,
         "包围盒位置应当就是画出来的位置"
     );
-    // 非实例对象也要能查 ✓（此时没有 master ✓）。
     let plain = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -496,7 +478,6 @@ fn a_none_sync_policy_freezes_an_instance_and_all_resumes_it() {
                     "local_transform": {"matrix": [1, 0, 0, 1, 100, 0], "pivot": [0, 0]}}),
         );
     }
-    // 冻结前：实例在 (120,20) 一带 ✓。
     assert!(
         ink(&mut workspace, 116.0, 16.0) > 0,
         "冻结前实例应在 (120,20)"
@@ -511,13 +492,11 @@ fn a_none_sync_policy_freezes_an_instance_and_all_resumes_it() {
         );
         assert_eq!(frozen["ok"], json!(true), "{frozen}");
     }
-    // ① **当刻画面不变** ✓。
     assert_eq!(
         ink(&mut workspace, 116.0, 16.0),
         before_freeze,
         "改成 none 的当刻画面必须完全不变（快照口径要与渲染一致）"
     );
-    // ② master 移开 ⇒ 冻结的实例**不动** ✓。
     {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -530,7 +509,6 @@ fn a_none_sync_policy_freezes_an_instance_and_all_resumes_it() {
         ink(&mut workspace, 116.0, 16.0) > 0,
         "冻结之后实例不该跟着 master 走（原处应仍有墨）"
     );
-    // ③ 改回 all ⇒ **立刻跟上** master 的当前位置（master 已下移 120 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let resumed = registry.call(
@@ -589,7 +567,6 @@ fn an_override_moves_only_that_instance() {
         );
         assert_eq!(overridden["ok"], json!(true), "{overridden}");
     }
-    // 实例移到了下方 ✓，原处空了 ✓；**master 一动不动** ✓。
     assert_eq!(ink(&mut workspace, 116.0, 16.0), 0, "覆盖后实例原处应为空");
     assert!(
         ink(&mut workspace, 116.0, 76.0) > 0,
@@ -597,7 +574,6 @@ fn an_override_moves_only_that_instance() {
     );
     assert!(ink(&mut workspace, 16.0, 16.0) > 0, "master 必须一动不动");
 
-    // 清除覆盖（不带 transform ✓）⇒ 回到 `local_transform` 的位置 ✓。
     {
         let mut ctx = context(&mut workspace);
         let cleared = registry.call(
@@ -643,7 +619,6 @@ fn the_dependency_graph_reports_both_directions() {
             "create_instance",
             &json!({"instance_id": "mirror", "layer_id": "L", "master_id": "master"}),
         );
-        // 再套一层 ✓（实例的实例 ✓）⇒ 传递闭包应当把两层都列出来 ✓。
         registry.call(
             &mut ctx,
             "create_instance",
@@ -659,7 +634,6 @@ fn the_dependency_graph_reports_both_directions() {
         )
     };
     assert_eq!(graph["ok"], json!(true), "{graph}");
-    // **谁依赖 master** ✓：传递闭包 ⇒ 两层实例都在 ✓（顺序按 id ✓，只断言集合 ✓）。
     let dependents: Vec<String> = graph["dependents"]
         .as_array()
         .map(|items| {
@@ -786,7 +760,6 @@ fn detaching_twice_in_one_document_works() {
         ids.iter().all(|id| id.starts_with("detached_")),
         "id 前缀应可读：{ids:?}"
     );
-    // 两次脱离之后两个实例都应当已消失 ✓、两个独立对象都在 ✓。
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_objects", &json!({}))
@@ -857,7 +830,6 @@ fn detaching_puts_both_atoms_in_one_changeset() {
             .to_owned()
     };
     assert!(!changeset_id.is_empty(), "响应应给出 changeset_id");
-    // 日志里**最后两条**原子应当属于同一个变更集 ✓（一条建副本 ✓、一条删实例 ✓）。
     let log = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "get_log", &json!({"limit": 8}))

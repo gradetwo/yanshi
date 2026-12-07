@@ -1,19 +1,12 @@
 #!/usr/bin/env node
-// **像素权威的四条**静态**守卫**（2026-11-05 ✓）
 //
-// **为什么需要它** ✗：这一轮花了很久才定位「拖动时看得见、抬笔就白」：
 //   四个根因**都不是语法错**，而是**调用关系**错 —— 静态审查看不出来，
-//   只有真跑 client 模式 + CDP 才看见（`browser-live-brush` 那时还是 known-red ✓）。
-//   ⇒ 把「四条必须保持的关系」写成**机检**，以后再改这条链路时**先看它红不红** ✓。
 //
-// **断言（都能红 ✓）**：
 //   ① `drawKernelRegion` 的异步回调里**不得**再 `requestRepaint()`
 //      （否则 drawKernelRegion → 异步 → repaint → drawKernelRegion 自激，
 //       实测 1.2 s 71 次整幅 putImageData，并把正在拖的本地笔迹盖掉）；
 //   ② heavy 文档必须**直接**走服务端像素（`needsServerPixels && heavyDocument` 早返回），
-//      否则内核先画一层空白补丁 ⇒ 中间一帧白板；
 //   ③ 历史步进与 `revert`/`reapply` 之后必须**放行空白**（`allowBlank: true`），
-//      否则「防闪烁」守卫会把服务端正确的空白当成"还没渲染"跳过 ⇒ 画布留旧笔迹；
 //   ④ `tiles` 失效事件必须**重同步**（`resync`），否则外部撤销/改动只改状态栏、
 //      画布不更新（实测 API undo 后服务端对象 0、画布墨 1247）。
 //

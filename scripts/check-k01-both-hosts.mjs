@@ -1,19 +1,11 @@
 #!/usr/bin/env node
-// **两个宿主都必须算 `stroke_total_length`，且必须调**同一个**函数** ✓
-// （第三轮复审 **K-01**，P0：只有 native 算 ⇒ wasm 恒 0 ⇒ 双宿主输出不一致）
 //
-// **∴ 这条判据守什么**（3 条断言，各抓一种回归）：
 //   ① `crates/yanshi-server/src/tools.rs` 的 `prime_stroke_total_length` 必须调
-//      `yanshi_core::stroke_length::total_length`（不许自己再写一份算法 ⇒ 不许漂移）
 //   ② `crates/yanshi-wasm/src/brush.rs` 的 `stamp` 里必须有
-//      `stroke_total_length` 赋值（否则 wasm 恒 0 ⇒ pressure_shape 失效）
 //   ③ 那个赋值也必须来自**同一个**函数（`yanshi_core::stroke_length::total_length`）
 //
-// **∴ 为什么是静态判据**：要端到端验「native 与 wasm 渲染逐像素相同」得有 wasm 运行时
 //   （本仓的 wasm 判据要 wasm-pack + 浏览器）。而这条缺陷的**形状**是「一个宿主忘了算」——
-//   静态判据能抓到它，且跑得极快（毫秒级）✓
 //
-// **∴ 变异**：把 wasm 侧那行删掉 ⇒ ② 必红 ✓
 import { readFileSync } from "node:fs";
 
 const fails = [];
@@ -51,9 +43,6 @@ if (stampStart < 0) {
   process.exit(3);
 }
 // 取到函数体结束（下一个顶层 `}` 前的 3000 字符足够覆盖开头那段）
-// **★ 必须剥离注释再匹配**（我这一轮就是这么错的：变异把赋值注释掉，
-//   而注释里仍留着 `state.stroke_total_length =` 和函数名 ⇒ 判据照样绿 ✗）
-//   ⇒ 这是「注释被当成代码」的**第 2 次**（上一次在 check-putatom-single-transaction）
 const stripComments = (text) =>
   text
     .split("\n")

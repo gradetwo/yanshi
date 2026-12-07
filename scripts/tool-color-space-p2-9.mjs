@@ -1,40 +1,20 @@
 #!/usr/bin/env node
 // **P2-9：`color_space` 补齐三路**（`try_stroke` / `brush_preview` / `update_stroke`）：
 //   与期 1 C1（`brush_stroke` / `medium_stroke`）同口径 —— 显式参数只认 `"srgb"` / `"linear"`，
-//   不传 ⇒ 现行量级切换原样保留；非法值 ⇒ `invalid_argument`；回执 `applied.color_space`
 //   回显实际生效的单位（`"linear"` / `"srgb_bytes"` / `"hex"`）。
 //   `brush_preview` 顶层 `color_space` 仍是混色与输出的空间（恒 `"srgb"`），不要与
 //   `applied.color_space`（输入色的解释空间）混淆。
 //
-// **判据**（每臂独立文档，免得前一笔污染后一臂的采样；`100%_Opaque` 全不透明 ⇒
-//   采样值就是笔色本身；浮点 [0.45,0.38,0.30] ⇒ 线性 (179,166,149)、sRGB 字节 (115,97,77)）：
 //   ① try_stroke srgb 浮点臂 ⇒ `applied.color_space == "srgb_bytes"`，commit 后采样 (115,97,77) ±3；
 //   ② try_stroke 缺省浮点臂 ⇒ 回显 `"linear"`，commit 后采样 (179,166,149) ±3；
-//   ③ try_stroke linear 显式臂 ⇒ 回显 `"linear"`，采样与 ② 逐通道 |Δ| ≤ 3；
-//   ④ try_stroke 非法值 `"lab"` ⇒ `ok:false` + `invalid_argument`，报错列出两个允许值；
-//   ⑤ try_stroke `based_on` 继承空间：首笔 srgb，次笔只换色不给空间 ⇒ 回显仍 `"srgb_bytes"`，
 //      commit 后采样仍 (115,97,77) ±3；
-//   ⑥ brush_preview srgb 臂 ⇒ 回显 `"srgb_bytes"`，`max_channel_delta` ≈ 178（白底，255−77），
 //      顶层 `color_space` 仍是 `"srgb"`；
-//   ⑦ brush_preview linear 臂 ⇒ 回显 `"linear"`，`max_channel_delta` ≈ 106（255−149），
 //      与 ⑥ 差 ≥ 50；
-//   ⑧ brush_preview 缺省臂 ⇒ 回显 `"linear"`，delta ≈ ⑦（±5）；
-//   ⑨ brush_preview 非法值 ⇒ `ok:false` + `invalid_argument`；
-//   ⑩ update_stroke 光栅重跑：缺省浮点笔 (179,166,149) ⇒ 换色 + `color_space:"srgb"` ⇒
 //      新 blob 哈希 ≠ 旧哈希，且 `source.color_space == "srgb"`（画布像素不断：光栅重跑像素
 //      不落地是既有已知红，Rust 测试 `update_stroke_recolours_a_brush_stroke` 已 #[ignore]）；
-//   ⑪ 同色换 `color_space:"linear"` ⇒ blob 哈希 ≠ srgb 臂（两空间解释出的字节不同），
 //      `source.color_space == "linear"`；
-//   ⑫ 再换色不给空间 ⇒ `source.color_space` 仍是 `"linear"`，blob 哈希与 linear 臂相同
 //      （重跑确定性 + 空间持久化）；
-//   ⑬ update_stroke 非法值 ⇒ `ok:false` + `invalid_argument`；
-//   ⑭ update_stroke 矢量笔迹（draw_stroke）：缺省浮点色 (179,166,149) ⇒
-//      换色 + `color_space:"srgb"` ⇒ 采样 (115,97,77) ±3，且 `data.color_space == "srgb"`；
-//      只换空间回 `"linear"`（不换颜色）⇒ 采样回到 (179,166,149) ±3（空间是笔的配方）。
 //
-// **变异**：三路任一路忽略参数（总走量级切换）⇒ 对应 srgb 臂红；
-//   缺省改成 srgb ⇒ ②⑧⑩ 的缺省臂红；回显恒写 `"srgb_bytes"` ⇒ ②③⑦⑧ 的线性臂红；
-//   重跑不把新空间写进 source ⇒ ⑫ 红；矢量路径不读 `data.color_space` ⇒ ⑭ 红。
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-color-space-p2-9.mjs <base-url>"); process.exit(2); }
 
@@ -135,7 +115,6 @@ if (committed2.ok !== true) fail(`⑤ 次笔 commit 失败 ⇒ ${JSON.stringify(
 const inhSample = await sampleMedian(inhDoc, inhToken, samplePoints);
 check(close(inhSample, SRGB_BYTES, 3), `⑤ based_on 次笔 commit 后显示=${JSON.stringify(inhSample)}（应为 115,97,77 ±3）`);
 
-// ⑥⑦⑧ brush_preview 三臂（max_channel_delta 读数：白底；srgb (115,97,77) ⇒ 178，线性 (179,166,149) ⇒ 106）
 const previewArm = async (doc, args) => {
   const token = await mkdoc(doc);
   await call(doc, token, "create_layer", { layer_id: "L", name: "l" });
@@ -169,7 +148,6 @@ check(pvBad.error_code === "invalid_argument", `⑨ preview 报错码=${pvBad.er
 // ⑩⑪⑫ update_stroke 光栅重跑（三臂同一文档：换色+空间 → 同色换空间 → 再换色不给空间）
 //   **为什么不断画布像素**：光栅重跑的像素不落地是既有已知红（Rust 测试
 //   `update_stroke_recolours_a_brush_stroke` 已 #[ignore]：换色后画布仍是旧色，
-//   红 3662 / 蓝 0，本期不修）⇒ 光栅臂断"重跑产出了什么"（blob 哈希 + source 记录），
 //   像素断言只放在矢量臂 ⑭（矢量路径渲染正常）。
 const upDoc = `cs9-up-${process.pid}`;
 const upToken = await mkdoc(upDoc);
@@ -231,7 +209,6 @@ const vecAfter = await sampleMedian(vecDoc, vecToken, samplePoints);
 check(close(vecAfter, SRGB_BYTES, 3), `⑭ 矢量换色+srgb 后显示=${JSON.stringify(vecAfter)}（应为 115,97,77 ±3）`);
 const vecGot = await call(vecDoc, vecToken, "get_object", { object_id: "V1" });
 check(vecGot.data?.color_space === "srgb", `⑭ 矢量 data.color_space=${vecGot.data?.color_space}（应为 srgb）`);
-// 只换空间回 linear（不换颜色）⇒ 采样回到线性色（空间是笔的配方，矢量路径像素正常）
 const vecUp2 = await call(vecDoc, vecToken, "update_stroke", {
   object_id: "V1", core: { color_space: "linear" },
 });

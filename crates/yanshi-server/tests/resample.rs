@@ -60,7 +60,6 @@ fn import(
         "bitmap": {"blob_hash": blob, "size": (w * h * 4) as u64, "mime_type": "image/x-yanshi-raw"},
         "region": {"x": 0.0, "y": 0.0, "w": w as f64, "h": h as f64}});
     if medium {
-        // 介质描述符 ✓：设计 11.1 要求它随原子记录 ✓ ⇒ 重采样时必须**原样保留** ✓。
         args["medium"] = json!({"id": "oil", "version": 2});
     }
     let mut ctx = context(workspace);
@@ -98,17 +97,14 @@ fn resampling_upscales_into_a_new_blob_and_keeps_provenance() {
     let data = data_of(&mut workspace, "obj_rs");
     assert_eq!(data["width"], json!(4), "对象尺寸应更新：{data}");
     assert_eq!(data["height"], json!(4), "{data}");
-    // **介质描述符原样在** ✓（设计 11.1 ✓）。
     assert_eq!(
         data["medium"]["id"],
         json!("oil"),
         "介质描述符必须保留：{data}"
     );
     assert_eq!(data["medium"]["version"], json!(2), "{data}");
-    // **来源可追溯** ✓：后来人能看出"这份像素不是插件当初画的那份" ✓。
     assert_eq!(data["resampled_from"]["filter"], json!("nearest"), "{data}");
     assert_eq!(data["resampled_from"]["blob_hash"], json!(blob), "{data}");
-    // **新 blob 真的落库了** ✓（blob 先行 ✓），且大小对 ✓。
     let new_hash: yanshi_core::BlobHash = data["bitmap"]["blob_hash"]
         .as_str()
         .unwrap_or_default()
@@ -120,7 +116,6 @@ fn resampling_upscales_into_a_new_blob_and_keeps_provenance() {
         .get(&new_hash)
         .expect("新 blob 应能取回 ✓");
     assert_eq!(bytes.len(), 4 * 4 * 4, "新位图应是 4×4×4 字节 ✓");
-    // **旧 blob 仍在** ✓（非破坏 ✓：日志里那条原子还引用着它 ✓）。
     let old_hash: yanshi_core::BlobHash = blob.parse().expect("旧哈希可解析");
     assert!(
         workspace.store().exists(&old_hash),
@@ -166,7 +161,6 @@ fn resample_validates_its_inputs() {
             "{name} 的错误应提到「{expected}」，实测：{detail}"
         );
     }
-    // **非光栅对象** ✓（拿一条笔迹来试 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let drawn = registry().call(

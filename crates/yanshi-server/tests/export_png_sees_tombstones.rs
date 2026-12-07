@@ -18,7 +18,6 @@ fn exporting_a_document_with_a_tombstone_differs_from_the_same_document_without_
     use yanshi_render::png::decode_png;
 
     let root = std::env::temp_dir().join(format!("yanshi_export_tomb_{}", std::process::id()));
-    // **跑完即删** ✓（`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {

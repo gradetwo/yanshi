@@ -1,18 +1,10 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
-// **★ 总超时守卫 ✗ ★**（2026-10-16 ✓）：**本判据要连 CDP 浏览器** ✓ ⇒ 浏览器起不来时它可能**一直等**
-//   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
-//   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// **★ 必须 `unref` ✗ ★**（外§117⑨ 的**第二个实例** ✓；**CI 实测换来的**✗）：
-//   **∴ 不解除** ⇒ **跑完之后** node 仍被这个定时器拖着 ✓ ⇒ 到点就 `process.exit(3)` ✗
-//   ⇒ **∴ 于是** CI 板面上「**✓ 断言全过**」后面跟着 **EXIT=3**（**三条判据就这样长期没在验东西** ✓）
-//   **∴ `unref` 之后**：成功路径**自然退出** ✓；而**真的卡住**时事件循环仍活着 ⇒ 守卫**照样到点**报 3 ✓
 __judgeTimeout.unref();
 // 测量**客户端 WASM 内核**的区域渲染成本（与服务端同口径，便于横向对比）。
 //
@@ -23,15 +15,6 @@ __judgeTimeout.unref();
 // 用法（URL 必须带 debug=1，否则内核句柄不暴露）：
 //   node scripts/browser-kernel-perf.mjs "http://127.0.0.1:8110/?doc=myDoc&token=...&debug=1"
 
-// **需要 `debug=1` 就自己带上** ✓（第 413 轮 ✓）：runner 的注释写明"需要它的那一条自己传" ✓
-// —— 因为给**全体**浏览器判据加 `debug=1` 会改变页面的 SW/离线行为 ✗（第 338 轮实测：
-// 9 条本来绿的判据开始报 `undici:15270` ✗）。原先这里只是**报错退出** ✗ ⇒ 这条判据在 CI 里
-// **永远红** ✗（`EXIT=2` ✓，而"意外失败"还被算成 0 ✗ —— 第 412 轮才修好那个计数 ✓）。
-// **★ 优先用**查看器地址** ✗ ★**（第 87 轮 ✓）：
-//   **∴ 为什么 ✗**：**本判据**要的是**真正的查看器**✗（**∴ 那里 `wasm` 才可用 ✓）
-//     ⇒ **∴ 而**编排的 `argv[2]`**是**服务端 URL**✗（**∴ 一个 320×240 的文档 ✓）
-//       ⇒ **∴ 于是**：**它**会报"**内核未就绪 ✓" ✓**** ✓✓
-//   **∴ 所以**：**优先** `YANSHI_VIEWER_URL`**✗ ⇒ **∴ 找不到**才回退 `argv[2]` ✓**** ✓✓
 const rawUrl = process.env.YANSHI_VIEWER_URL || process.argv[2];
 const url = rawUrl && !rawUrl.includes("debug=1")
   ? `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}debug=1`
@@ -41,10 +24,7 @@ if (!url) {
   console.error("用法: node scripts/browser-kernel-perf.mjs <viewer-url?debug=1>");
   process.exit(2);
 }
-// （原先此处是"缺 `debug=1` 就报错退出" ✗ ⇒ 那条路现在不会再走到 ✓ —— 上面已按需补上 ✓。）
-// **★ CDP 连接守卫 ✗ ★**（2026-10-16 ✓）：浏览器没起来时这里会抛未捕获异常 ⇒ **退 1 ✗，看着像产品失败** ✗
 
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✓，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 
 let list;
 
@@ -139,8 +119,6 @@ const bisect = await evaluate(`(() => {
     rgba_512: probe(5, () => kernel.render_region_rgba(8, 8, 512, 512)),
     // **拖动反馈那条路**（第 1340 轮定位）：render_region_direct_rgba 走 scratch 直绘
     // （每次重绘区域内所有对象），而上面三项走 tile 组合（复用 LRU）
-    // ⇒ 所以**必须先量它**，否则改路之后无法证明收益。
-    // 注意：本段在**模板字面量**里 ⇒ 注释里**不能出现反引号**（我在这类坑上又踩了一次）。
     direct_8: probe(5, () => kernel.render_region_direct_rgba(8, 8, 8, 8)),
     direct_512: probe(5, () => kernel.render_region_direct_rgba(8, 8, 512, 512)),
     png_512: probe(5, () => kernel.render_region_png(8, 8, 512, 512)),

@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 // **`list_atoms` 必须能按 label 筛、按 seq 倒序、limit 生效**（需求 v2 §4.3）
-//   ⇒ 外部复测方说真实卡点是「画完了找不到哪一笔坏了」⇒ 他需要按「我怎么记得那笔」去查
-//   ⇒ 所以判据要验三件事：标签筛得准、不筛就是全部、顺序是新的在前
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,7 +40,6 @@ if (Number(byL1.count) > Number(allForLayer.count)) {
   failures.push(`layer_id=p 得 ${byL1.count} 条，比全部 ${allForLayer.count} 条还多 ⇒ 筛选没生效 ✗`);
 }
 
-// ⑪ thumb_size：给了就把缩略图缩小（传输量是面积的函数 ⇒ 长边减半应显著变小）
 const full = await call("list_atoms", { limit: 5 });
 // **用 16 而不是 64**：判据里画的笔画区域可能小于 64px，那样缩放条件不触发（是我第一次写错的原因）
 const small = await call("list_atoms", { limit: 5, thumb_size: 16 });
@@ -54,11 +51,9 @@ if (fullLen > 0) {
   else if (!(smallLen < fullLen)) failures.push(`thumb_size=64 的 base64（${smallLen}）不比缺省的（${fullLen}）小 ⇒ 缩放没生效 ✗`);
 }
 
-// ⑨ since_seq：按「严格大于」筛（自上次之后 ⇒ 不含边界本身；边界给最大 seq 时得 0 条）
 const allSeqs = (await call("list_atoms", { limit: 50 })).atoms ?? [];
 const sorted = allSeqs.map((a) => Number(a.seq)).sort((x, y) => x - y);
 if (sorted.length >= 2) {
-  // **用 sorted[0] 当切点**：结果一定非空 ⇒ 断言不会在空数组上恒真（第 665 轮的教训）
   const cut = sorted[0];
   const after = await call("list_atoms", { limit: 50, since_seq: cut });
   const afterSeqs = (after.atoms ?? []).map((a) => Number(a.seq));
@@ -92,7 +87,6 @@ if (defKinds.some((k) => k !== "import_image")) failures.push(`缺省应只列�
 if ((def.atoms ?? []).some((a) => a.brush == null)) failures.push(`缺省的笔迹里出现了 brush 为空的项 ⇒ 非笔迹混进来了 ✗`);
 if ((withNon.atoms ?? []).length <= (def.atoms ?? []).length) failures.push(`include_non_stroke=true 应比缺省多，实测 ${(withNon.atoms ?? []).length} 不大于 ${(def.atoms ?? []).length} ✗`);
 
-// ⑥ 按 bbox 筛 ⇒ 只保留与该框相交的笔迹（外部 §109 要求的"在画面这个区域里"）
 const nearBox = await call("list_atoms", { bbox: [0, 0, 60, 60] });
 const farBox = await call("list_atoms", { bbox: [150, 150, 40, 40] });
 const emptyBox = await call("list_atoms", { bbox: [0, 0, 3, 3] });
@@ -100,7 +94,6 @@ console.log(`  bbox=[0,0,60,60]⇒ ${(nearBox.atoms ?? []).length}｜bbox=[150,1
 if ((nearBox.atoms ?? []).length < 1) failures.push(`bbox 覆盖第一笔，应至少 1 条，实测 ${(nearBox.atoms ?? []).length} 条 ✗`);
 if ((emptyBox.atoms ?? []).length !== 0) failures.push(`bbox 与任何笔迹都不相交，应 0 条，实测 ${(emptyBox.atoms ?? []).length} 条 ⇒ 区域筛选退化成全返回 ✗`);
 
-// ⑤ 按 brush 筛 ⇒ 命中（外部 §109 实测它曾恒 0 条：笔刷名在 payload.source 里，不在顶层）
 const byBrush = await call("list_atoms", { brush: "100%_Opaque" });
 const listBrush = byBrush.atoms ?? [];
 console.log(`  brush=100%_Opaque ⇒ ${listBrush.length} 条｜brush=${JSON.stringify(listBrush[0]?.brush)}`);
@@ -108,14 +101,12 @@ if (listBrush.length < 1) failures.push(`按 brush 筛应至少 1 条，实测 $
 const noBrush = await call("list_atoms", { brush: "nonexistent-xyz" });
 if ((noBrush.atoms ?? []).length !== 0) failures.push(`不存在的 brush 应得 0 条，实测 ${(noBrush.atoms ?? []).length} 条 ✗`);
 
-// ① 按 label 筛 ⇒ 只 1 条，且标签对
 const byA = await call("list_atoms", { label: A });
 const listA = byA.atoms ?? [];
 console.log(`  label=${A} ⇒ ${listA.length} 条`);
 if (listA.length !== 1) failures.push(`按 label 筛应得 1 条，实测 ${listA.length} 条 ⇒ 过滤没生效或过宽 ✗`);
 if (listA.length === 1 && listA[0].label !== A) failures.push(`返回项的 label 是 ${JSON.stringify(listA[0].label)}，应为 ${A} ✗`);
 
-// ② 不筛 ⇒ 至少这两笔，且倒序（seq 递减）
 const all = await call("list_atoms", { limit: 50 });
 const listAll = all.atoms ?? [];
 console.log(`  不筛 ⇒ ${listAll.length} 条；前两个 seq = ${listAll.slice(0,2).map((x) => x.seq).join(",")}`);
@@ -132,7 +123,6 @@ const one = await call("list_atoms", { limit: 1 });
 console.log(`  limit=1 ⇒ ${(one.atoms ?? []).length} 条`);
 if ((one.atoms ?? []).length !== 1) failures.push(`limit=1 应得 1 条，实测 ${(one.atoms ?? []).length} 条 ✗`);
 
-// ④ 不存在的 label ⇒ 0 条（不许退化成"全返回"）
 const none = await call("list_atoms", { label: "不存在的标签-xyz" });
 console.log(`  不存在的 label ⇒ ${(none.atoms ?? []).length} 条`);
 if ((none.atoms ?? []).length !== 0) failures.push(`不存在的 label 应得 0 条，实测 ${(none.atoms ?? []).length} 条 ⇒ 过滤退化成全返回 ✗`);

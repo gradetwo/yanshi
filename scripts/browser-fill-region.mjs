@@ -1,59 +1,23 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **判据：区域填充（`fill_region`）必须在查看器里真的能用** ✓（第四轮新增 ✓）。
 //
 // **抓的是哪一类缺口** ✓：这工具在服务端早就有 ✓ 且在 `core` 缺省面里 ✓
-// 而本轮之前 `grep -rn fill_region crates/yanshi-http/src/viewer.rs` 命中 **0** ✗
 // ⇒ 工具栏那支「填充图层」走的是 `fill`（整层、无形状、无羽化 ✗）⇒ 人想"填一块带羽化的形状"只能靠 Agent ✗。
 //
-// **钉住的八件事**（每条都断言**服务端事实** ✗ 不是页面上有几行字 ✓）：
-//   ① 卡片在页面上 ✓ 「图层」下拉由 `list_layers` 填 ✓（选项数 == HTTP 读回的层数 ✓）；
-//   ② 尺寸非法（宽 0）⇒ **就地拦** ⇒ 不发请求 ⇒ **一个原子都不多** ✓；
-//   ③ 锁定层 ⇒ **就地拦**（实测服务端会回 `permission_denied` ✓）⇒ 原子数不变 ✓
-//      而隐藏层**照收** ✓（实测 `ok:true` ✓）⇒ 那一种要落笔但必须说清 ⇒ ⑧ 单独判 ✓；
-//   ④ `opacity 0.5` + `#000000` ⇒ 对象数 +1 ✓ 卡片回执念的是**服务端回显的 `opacity`** ✓
-//      卡片「实测」那行的 RGBA 必须与**另开一条 HTTP `sample_colors`** 逐字节相同 ✓
-//      并且蓝通道明显 > 60（纯蓝底上半透明 ⇒ 这就是"参数被静默丢掉"那类缺陷的回归守卫 ✓
-//      本轮抓到的正是 `color:"#rrggbb"` 时 `opacity` 整个被丢 ✗ 服务端已修 ✓）；
-//   ⑤ `path`（只在内核之外的服务端路径上有 ✓ 注册表那句"只收三种"本轮才更正 ✓）
-//      ⇒ 卡片能落 ✓ 服务端对象数 +1 ✓；
-//   ⑥ 羽化那一笔 ⇒ **页面画布上的像素**与**服务端整幅折叠读数**必须一致（±6/通道 ✓）
-//      ⇒ 这条盯的是本轮修掉的渲染缺陷 ✗：羽化的覆盖率被裁到"本次要写的缓冲" ⇒
-//        同一个像素在整幅渲染里 α=255 ✓ 在 1 像素高的区域里 α=194 ✗
-//        而**页面的分块缓存与平移缩放干的正是窄区域渲染** ✗ ⇒ 缺陷只在页面上看得见 ✓
-//        ⇒ 所以这里必须读页面像素 ✓ 光测服务端等于没测到用户看到的那一层 ✓；
-//   ⑦ 「取画面这块」（`texture.type:"region"` ✓ 第 2680 轮实现 ✓ 描述本轮才跟上 ✓）
-//      ⇒ 目标处读到的就是源那块的颜色 ✓（服务端事实 ✓ 不是页面自算 ✓）；
-//   ⑧ 全程 0 条页面 JS 错误 ✓ 英文模式下这张卡的文案必须是英文 ✓（新加的词条若漏一条 ✗
-//      `browser-i18n` 那类"整页扫描"会红 ⇒ 这里就地扫这张卡 ✓）。
 //
 // **口径**：
-//   · 每个场景用**各自的图层** ⇒ 断言互不干扰 ✓；
-//   · **先擦这个 profile 的偏好再进文档** ✓：`localStorage` 按源共享 ✗
 //     残留 `yanshi.serverRender="0"` 会让判据拿着**本地路由的失败**当产品结论 ✓
-//     （上一轮实跑就是这样假失败过一次 ✓）⇒ 这里既擦 ✓ 又**核实**勾选生效 ✓ 擦不动 ⇒ `exit(3)`；
-//   · 前提取不到 ⇒ **判据自己失效** ⇒ `process.exit(3)` ✓（AGENTS.md：不许把环境问题判成产品红 ✓）；
-//   · 用法错误 ⇒ `process.exit(2)` ✓。
 //
 // 用法：node scripts/browser-fill-region.mjs <viewer-url> [cdp-port]
 //   例：node scripts/browser-fill-region.mjs http://127.0.0.1:15900 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
-// **★ 总超时守卫 ✗ ★**（本仓约定 ✓ 与 `browser-reference-overlay.mjs` 同族 ✓）：本判据要连 CDP 浏览器
-//   ⇒ 浏览器没起来时它可能**一直等** ✗（把 CI 的判据分片拖到跑不完 ✓）。外层 `run-criteria.sh`
-//   给 browser-* 的是 `timeout ${BROWSER_TIMEOUT:-420}` ✓ ⇒ **内层必须落在它之下** ✓
-//   （否则外层先砍 ⇒ 退出码 124 ⇒ **红绿不分** ✗）。超时报「判据自身失败」退 3 ✓ **不冒充产品失败** ✗。
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 180000);
 
 const url = process.argv[2];
-// **★ 端口必须优先从环境变量取 ✗ ★**（`browser-reference-overlay.mjs:20-25` 记着同一处教训 ✓）：
-//   `run-criteria.sh` 给 browser-* 一族传的是 `<viewer-url> <server-base> <token> <cdpPort>` ✓
-//   ⇒ **argv[3] 是一个 URL** ✗ ⇒ 拿它当端口会拼出 `http://127.0.0.1:http://127.0.0.1:13990/json/list` ✗
-//   ⇒ CI 里**恒红**，而本机手工传端口号时**完全看不出来** ✓（本轮自查发现 ✓）。
-//   本机手工传数字仍然认 ✓。
 const port = process.env.CDP_PORT || (/^\d+$/.test(process.argv[3] || "") ? process.argv[3] : "9333");
 if (!url) {
   console.error("用法: node scripts/browser-fill-region.mjs <viewer-url> [cdp-port]");
@@ -88,14 +52,12 @@ for (const name of ["work", "locked", "hidden", "src"]) {
   const made = await callTool("create_layer", { layer_id: "layer_" + name, name: name });
   if (!made.ok) { console.error("❌ 判据前提失败：建场景图层 " + name + " ⇒ " + JSON.stringify(made).slice(0, 160)); process.exit(3); }
 }
-// ⑦ 的源块：在 `layer_src` 上铺一块纯绿（(0,0) 起 40×40 ✓）⇒ 之后卡片"取画面这块"应当取到绿 ✓。
 const srcPaint = await callTool("fill", { layer_id: "layer_src", data: { color: [0, 200, 0], region: { x: 0, y: 0, w: 40, h: 40 } } });
 if (!srcPaint.ok) { console.error("❌ 判据前提失败：铺源块 ⇒ " + JSON.stringify(srcPaint).slice(0, 160)); process.exit(3); }
 const lockIt = await callTool("update_layer", { layer_id: "layer_locked", patch: { locked: true } });
 if (!lockIt.ok) { console.error("❌ 判据前提失败：锁层 ⇒ " + JSON.stringify(lockIt).slice(0, 160)); process.exit(3); }
 const hideIt = await callTool("update_layer", { layer_id: "layer_hidden", patch: { visible: false } });
 if (!hideIt.ok) { console.error("❌ 判据前提失败：藏层 ⇒ " + JSON.stringify(hideIt).slice(0, 160)); process.exit(3); }
-// **前提：服务端对锁定层真的会拒** ✓ 否则 ③ 测的就不是那条路径 ✓（实测 `permission_denied` ✓）。
 const refused = await callTool("fill_region", { layer_id: "layer_locked",
   shape: { type: "rect", x: 1, y: 1, w: 4, h: 4 }, color: { r: 0, g: 0, b: 0 }, opacity: 1 });
 if (refused.ok || refused.error_code !== "permission_denied") {
@@ -105,7 +67,6 @@ if (refused.ok || refused.error_code !== "permission_denied") {
 const atomCount = async () => Number((await callTool("get_log", {})).count || 0);
 const objectsOf = async (layerId) => {
   const found = (await callTool("list_layers", {})).layers.find((l) => l.layer_id === layerId);
-  // **别把 `|| 0` 写进 `Number()`** ✓：`objects` 合法取值就是 0 ✓（判据自己踩过的写法 ✗）。
   return found ? Number(found.objects) : NaN;
 };
 const layerCount = async () => (await callTool("list_layers", {})).layers.length;
@@ -160,11 +121,6 @@ async function evaluate(expression) {
   return body.result ? body.result.value : undefined;
 }
 const capture = async (name) => {
-  // **截图前把这张卡滚到眼前** ✓（判据自己说"用真实截图检查"✗ 结果截的是面板第一屏 ✓
-  //   等于没看 ✓）：右侧 `aside` 是可滚的 ✓ 卡片在「绘制」tab 里靠下 ✓
-  //   ⇒ 不 `scrollIntoView` 就永远拍不到它 ✓。
-  // **滚到这张卡并**确认到位**（重试到布局稳定 ✓）**：页面在开机／`resync` 之后会重排右侧面板 ✓
-  //   一次 `scrollTop` 会被抹掉 ✗（实测：英文模式那张截图拍到的是「对象」卡 ✓）。
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const landed = await evaluate(`(() => {
       const card = document.getElementById("cardFillRegion");
@@ -191,16 +147,11 @@ const capture = async (name) => {
 
 await send("Runtime.enable");
 await send("Page.enable");
-// **把窗口撑到常见桌面尺寸** ✓（默认 800×600 时右侧面板只有 ~84px 高 ✓ 卡片根本拍不全 ✓
-//   ⇒ "真实截图检查"会拍成一排按钮 ✓ 看不出界面好坏 ✓）。
 await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 await send("Log.enable");
-// **擦偏好** ✓ 再进被测文档 ✓（见抬头「口径」里那条实测教训 ✓）。
 // **★ 但擦 `localStorage` 不够 ✗ ⇒ 必须显式钉住 `render=server` ★**（本轮 CI 接线自查发现 ✓）：
 //   `run-criteria.sh` 给 browser-* 一族的 viewer URL **统一加 `&render=client`** ✓
-//   而 `viewer-app.js:83-88` 里 **URL 参数优先级最高**（在 `localStorage` 之上 ✓）
 //   ⇒ 擦干净存储也照样被 URL 按回本地内核 ✗ ⇒ 本判据所有工具调用改走 `api-local.js` ✓
-//   **测的就不是服务端回执那一半了** ✓（本机手工跑不带这个参数 ⇒ 看不出来 ✗ ⇒ CI 里恒红 ✓）。
 //   ⇒ 本判据**自己**在导航 URL 上写死 `render=server` ✓（与传入的参数无关 ✓ 两种跑法同一条结论 ✓）。
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
@@ -220,8 +171,6 @@ if (!(await bootedWait())) {
   console.error("❌ 判据前提失败：开机后「图层」下拉没装着 5 个图层（1 初始 + 4 场景）⇒ 页面脚本或 `list_layers` 没就绪");
   process.exit(3);
 }
-// **★ 有界等待这条前提 ✗ ★**（登记 ⑰ 同族 ✓）：`Page.loadEventFired` 可能属于**上一次**导航 ✓
-//   ⇒ 导航后**单次**读勾选会读到**旧页面**的状态 ✗（实测同一条判据一次绿、一次假 `exit 3` ✓）。
 //   **∴ 等前提、不等结论** ✓：轮询到「勾选 = true」**且当前 URL 确实带着 `render=server`** 才认 ✓。
 let serverRenderOn = null;
 for (let i = 0; i < 80; i += 1) {
@@ -301,12 +250,10 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   const httpLayers = await layerCount();
   if (read.layer === httpLayers) ok(`① 卡片在页面上 · 「图层」装了 ${read.layer} 项 == 服务端 ${httpLayers} 层`);
   else bad(`① 「图层」下拉的项数与服务端层数不一致`, { card: read.layer, http: httpLayers });
-  // **只显示当前形状那一行** ✓：默认矩形 ⇒ 第一行可见、其余藏起 ✓ 看不见的框不该拦住落笔 ✓。
   if (read.rows.slice(0, 4).join(",") === "1,0,0,0") ok(`① 形状行切换正确 ${JSON.stringify(read.rows)}`);
   else bad(`① 形状行切换不对（矩形时应当只有第一行可见）`, { rows: read.rows });
 }
 
-// ---------- ② 尺寸非法 ⇒ 就地拦 ----------
 {
   const atomsBefore = await atomCount();
   const objectsBefore = await objectsOf("layer_work");
@@ -314,10 +261,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   await pickField("fillRegionShape", "rect");
   await field("fillRegionW", 0);
   await clickCard("fillRegionRun");
-  // **等前提、不等结论**（2026-10-27 CI 假红 ⇒ 本机 `info=""` 定性的复制品）：
-  // 这句「宽/高要大于 0」是**页面自己**在点击处理器里同步写的 ⇒ 读到空只可能是
-  // ①慢机上还没渲染，或②`setupFillRegionPanel` 挂在 `warmKernel` 里、监听器尚未接上 ✗
-  // ⇒ **有界重点击 + 轮询**（每轮 250 ms、最多 30 s）。重点击安全：宽 0 这一路
   // **不发任何请求**（这正是本条断的内容），多点几次不会写原子。
   let info = "";
   for (let i = 0; i < 120; i += 1) {
@@ -336,7 +279,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   await field("fillRegionW", 120);
 }
 
-// ---------- ③ 锁定层 ⇒ 就地拦 ----------
 {
   const atomsBefore = await atomCount();
   await pickField("fillRegionLayer", "layer_locked");
@@ -351,7 +293,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   }
 }
 
-// ---------- ④ 半透明填充 ⇒ 回执 + 实测与服务端同源 ----------
 {
   const atomsBefore = await atomCount();
   const objectsBefore = await objectsOf("layer_work");
@@ -431,8 +372,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   else {
     const drift = [0, 1, 2].map((i) => Math.abs(shot.rgba[i] - srv[i]));
     const worst = Math.max(...drift);
-    // 缺陷复现时：窄区域渲染把 α 从 255 打到 194 ⇒ 纯蓝底上的黑块蓝通道差 **61** ✓
-    // ⇒ 6/通道的容差既能放过抗锯齿 ✓ 又一定抓得住那一级 ✗。
     if (worst <= 6) ok(`⑥ 羽化那一笔：画布 ${JSON.stringify(shot.rgba)} == 服务端 ${JSON.stringify(srv)}（最大单通道差 ${worst}）`, { px: [shot.px, shot.py] });
     else bad(`⑥ 页面画出来的与服务端整幅读数不一致（羽化的覆盖率被裁到窄区域就是这一类 ✗ 本轮已修 ✓）`,
              { canvas: shot.rgba, server: srv, drift, map: { factor: shot.factor, zoom: shot.zoom } });
@@ -478,7 +417,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   await sleep(1000);
   const read = await cardRead();
   const objectsAfter = await objectsOf("layer_hidden");
-  // 隐藏层照收 ✓（实测 ✓）⇒ 必须**落笔 + 说清"画上看不到"** ✓ 两者都要 ✓。
   if (objectsAfter === objectsBefore + 1 && /隐藏/.test(read.info || "")) ok(`⑧ 隐藏层：落了笔（对象 +1）并说清算不上画面 ✓`, { info: read.info });
   else bad(`⑧ 隐藏层要落笔并且把"画上看不到"讲清（服务端对隐藏层是照收的 ✓ 实测 ✓）`,
            { before: objectsBefore, after: objectsAfter, info: read.info });
@@ -490,17 +428,11 @@ else bad(`⑧ 页面抛了 ${pageErrors.length} 条 JS 错误`, pageErrors.slice
   await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=en&v=${Date.now()}` });
   await waitEvent("Page.loadEventFired");
   let en = null;
-  // **★ 先等下拉真的装着东西 ✗ ★**（本轮自查 ✓ 登记 ⑲）：原来这段"卡片一出现就读" ✗
-  //   ⇒ 图层下拉**还没被 `list_layers` 填上** ✓ ⇒ **所有 `<option>` 文案压根不在扫描范围里** ✗
-  //   （实测：截图上明明白白写着「图层 1 (#layer_default)」✓ 判据却报"0 条中文残留 · 扫了 58 条"✓
-  //     ⇒ **假绿** ✓ —— 扫描漏看了整类节点 ✓ 与"断言永不失败"同族 ✗ 但方向相反：不是等结论 ✓
-  //     是**没等到数据就下结论** ✓）。
   for (let i = 0; i < 80; i += 1) {
     en = await evaluate(`(() => {
       const card = document.getElementById("cardFillRegion");
       if (!card) return null;
       const count = (id) => { const el = document.getElementById(id); return el && el.options ? el.options.length : 0; };
-      // **只有图层下拉是动态的** ✓（形状／填什么／填充规则是写死的 4/3/2 项 ⇒ 拿总数当"填好了"会**永远成立** ✗）
       const layerOptions = count("fillRegionLayer");
       const options = layerOptions + count("fillRegionShape") + count("fillRegionMode") + count("fillRegionFillRule");
       const parts = [];      // **界面文案**（chrome）⇒ 必须全英文 ✓
@@ -532,8 +464,6 @@ else bad(`⑧ 页面抛了 ${pageErrors.length} 条 JS 错误`, pageErrors.slice
   }
   if (en.cjk.length === 0) ok(`⑧ 英文模式下这张卡 0 条中文残留（扫了 ${en.total} 条界面文本与属性 ＋ ${en.options} 个下拉项 ✓）`, en.sample);
   else bad(`⑧ 英文模式下这张卡漏出中文 ⇒ I18N 词条缺了`, en.cjk.slice(0, 6));
-  // 图层名是**文档数据**（服务端建的 `图层 1` ✓ 用户自己也能起中文名）⇒ 不算残留 ✓
-  //   但**列出来**：将来若有人把"界面扫描"扩到数据面 ✗ 这里就是第一处会吵的地方 ✓。
   console.log(`  （同一次扫描里，下拉中有 ${en.dataCjk.length} 项是**服务端数据**（图层名）⇒ 不翻 ✓ 例：${JSON.stringify(en.dataCjk.slice(0, 3))}）`);
   await capture("en-08-card-english");
 }

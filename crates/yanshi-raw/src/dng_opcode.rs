@@ -243,7 +243,6 @@ mod tests {
         let mut buf = Vec::new();
         push_u32(&mut buf, 2);
         push_u32(&mut buf, OP_WARP_RECTILINEAR);
-        // 后续字节缺失 ⇒ 注记 + 已解析部分（此处为无）。
         let (parsed, notes) = parse_opcode_list2(&buf);
         assert!(parsed.is_none());
         assert_eq!(notes.len(), 1);

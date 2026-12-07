@@ -118,7 +118,6 @@ fn annotation_to_ai_suggestion_to_acceptance() {
         "标注应链到建议（suggestion_id）：{annotation_value}"
     );
 
-    // ⑤ 人类接受：按序重放 patch ⇒ 产生**真实效果**。
     let before = objects(&mut workspace);
     let accepted = {
         let mut ctx = context(&mut workspace);

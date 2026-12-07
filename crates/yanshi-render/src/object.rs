@@ -620,24 +620,12 @@ pub fn flatten_path(nodes: &[Value], closed: bool) -> Vec<(f64, f64)> {
         let (bx, by, bix, biy, _box, _boy) = parsed[(index + 1) % parsed.len()];
         let (c1x, c1y) = (ax + aox, ay + aoy);
         let (c2x, c2y) = (bx + bix, by + biy);
-        // **零柄段就是直线 ⇒ 只发端点** ✓，不细分 ✓。
         //
-        // 这不是省事的小聪明 ✓，而是**正确性**要求 ✓：我第一版对每段都固定细分 ✗
-        // ⇒ `convert_to_path`（节点取原采样点、控制柄留空 ✓）之后，折线比原来**更密** ✓
-        // ⇒ 按间距重采样的落点随之偏移 ✓ ⇒ 测试实测到**画面差 3042 字节** ✗。
-        // 直线上多插点**不改变几何** ✓，却改变了**采样相位** ✗ —— 这正是"看起来等价、结果不等价"的典型 ✓。
         if aox == 0.0 && aoy == 0.0 && bix == 0.0 && biy == 0.0 {
-            // **发这一段的起点** ✓（不是 `continue` ✗）。
             //
-            // 我第一版写 `continue` ✗ ⇒ 整段被跳过 ✓，只有循环末尾补的那个终点 ✓
-            // ⇒ 折线只剩**一个点** ⇒ `parse_path` 判"至少两个节点" ⇒ 返回 `Unsupported` ⇒
-            // **路径一个像素都不画** ✗（探针实测：`转换后墨=0` ✓、换成两点直线仍是 0 ✓）。
-            // 这就是"看起来只是省几个采样点"的改动如何变成"完全不渲染"的 ✓ ——
-            // 所以**每一段都必须贡献起点** ✓，末点由循环外的统一收尾补上 ✓。
             out.push((ax, ay));
             continue;
         }
-        // 段内采样 ✓：只发 0..N-1 ✓（末点由下一段负责 ✓），最后一段补上终点 ✓。
         for step in 0..PATH_SUBDIVISIONS {
             let t = step as f64 / PATH_SUBDIVISIONS as f64;
             let (mt, t2, t3) = (1.0 - t, t * t, t * t * t);
@@ -649,7 +637,6 @@ pub fn flatten_path(nodes: &[Value], closed: bool) -> Vec<(f64, f64)> {
         }
     }
     if closed {
-        // 闭合路径：末尾回到起点 ✓（让描边首尾相接 ✓）。
         let (ax, ay, _, _, _, _) = parsed[0];
         out.push((ax, ay));
     } else {
@@ -688,7 +675,6 @@ fn parse_path(data: &Value) -> Primitive {
                     pressure: 1.0,
                 })
                 .collect(),
-            // 铺平本身已经是曲线采样 ✓ ⇒ 不再叠加笔迹平滑 ✓（否则会二次平滑 ✓）。
             smooth: false,
         },
         brush: BrushSpec::from_value(data),
@@ -903,7 +889,6 @@ fn parse_shape(data: &Value) -> Primitive {
             Ok(parsed) => {
                 subpaths = parsed.subpaths;
                 fill_rule = parsed.fill_rule;
-                // 填充语义（§4.5）：载荷没给 color（或显式 null）⇒ 无填充，
                 // 开放路径纯描边、闭合路径只描边；给了 color 才填充。
                 has_fill = matches!(data.get("color"), Some(c) if !c.is_null());
                 ShapeKind::Path
@@ -918,15 +903,11 @@ fn parse_shape(data: &Value) -> Primitive {
         },
         _ => ShapeKind::Rect,
     };
-    // **扁平写法 `{kind:"rect", x, y, w, h}` 也认** ✓（真实用户第二次报告 ✓）。
     // 工具层会把它归一化成 `bbox` ✓，但**渲染层自己也该认** ✓ ——
     // 否则任何绕过工具层写出来的文档（页面上直接改 ✓、手工编辑原子日志 ✓）
-    // 都会**画不出来** ✗，而日志里看起来又完全正常 ✓ ⇒ 那正是 P0 的病根 ✓。
-    // **两处都认** ✓ ⇒ "校验通过的写法一定能画" 才是全局成立的 ✓。
     let bbox = geometry
         .get("bbox")
         .and_then(Bbox::from_value)
-        // 扁平写法 ✓：四个字段直接写在 geometry（或对象根）上 ✓。
         .or_else(|| {
             let x = geometry.get("x").and_then(Value::as_f64)?;
             let y = geometry.get("y").and_then(Value::as_f64)?;
@@ -936,7 +917,6 @@ fn parse_shape(data: &Value) -> Primitive {
         })
         .or_else(|| data.get("bbox").and_then(Bbox::from_value))
         .unwrap_or_else(|| Bbox::new(0.0, 0.0, 0.0, 0.0));
-    // Path 且载荷没给可用 bbox ⇒ 用控制点包围盒（§4.3；显式 bbox 优先）。
     let bbox = if kind == ShapeKind::Path && bbox.w <= 0.0 && bbox.h <= 0.0 {
         path_control_bbox(&subpaths)
             .map(|(x, y, w, h)| Bbox::new(x, y, w, h))
@@ -966,13 +946,8 @@ fn parse_shape(data: &Value) -> Primitive {
         .unwrap_or(0.0)
         .max(0.0);
     let stroke_color = data.get("stroke_color").map(parse_color);
-    // **羽化半径**（像素 ✓，缺省 0 ✓ ⇒ **不羽化 ⇒ 逐字节不变** ✓）：负值按 0 ✓（没有"负羽化"这回事 ✓）。
-    // **羽化写在 `geometry` 里** ✓（第 605 轮 ✓，真因）：
-    // 写入端 `tools.rs:3889` 把 `"feather"` 放进 `geometry` 那个 json ✓，
     // 而这里（**构造 `Primitive::Shape` 的第三站** ✓）原先只读 `data` 顶层 ✗
     // ⇒ `feather` 永远是 0 ⇒ `render.rs:798` 的 `if feather > 0.0` 永不成立 ✗
-    // ⇒ `feather_coverage` 从未被触发 ⇒ **形状外当然没有过渡色** ✓
-    // ⇒ 这才是"只向内淡出"的真因 ✓ —— 而我前面两轮加 padding 全是空操作 ✓。
     let feather = data
         .get("geometry")
         .and_then(|g| g.get("feather"))
@@ -980,9 +955,6 @@ fn parse_shape(data: &Value) -> Primitive {
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .max(0.0);
-    // **纹理填充** ✓（`fill_region(texture=…)`，外部第 71 次报告 ✓）：
-    // 对象形态 ✓；`type` 只有 `bitmap` 实现了 ⇒ `region` **响亮 Unsupported** ✗
-    // （解析成 `None` 就是静默降级 ✗ —— 那正是本仓头号病症 ✓）。
     let texture = match data.get("texture") {
         None | Some(Value::Null) => None,
         Some(value) => match parse_shape_texture(value) {
@@ -1049,7 +1021,6 @@ fn parse_shape_texture(value: &Value) -> Result<ShapeTexture, String> {
     if width == 0 || height == 0 {
         return Err("texture 缺少 width/height（源位图的像素尺寸）".to_owned());
     }
-    // **`jitter` 取值必须响亮**（外部第 76 次：越界不许静默夹 ✓）
     let jitter = match object.get("jitter").and_then(Value::as_f64) {
         Some(value) if (0.0..=1.0).contains(&value) => value,
         Some(value) => {
@@ -1059,7 +1030,6 @@ fn parse_shape_texture(value: &Value) -> Result<ShapeTexture, String> {
         }
         None => 0.0,
     };
-    // **`mode` 只认 tile / patch** ✓（`patch` 的参数在这里就校验 ✓ —— 越界不许静默夹 ✗）
     let mode = match object.get("mode").and_then(Value::as_str) {
         None | Some("tile") => "tile".to_owned(),
         Some("patch") => "patch".to_owned(),
@@ -1108,10 +1078,6 @@ fn parse_shape_texture(value: &Value) -> Result<ShapeTexture, String> {
                     "texture.brightness_ramp.axis 只能是 x / y，得到 {axis:?}"
                 ));
             }
-            // **第 1440 轮审计**：键**存在但不是数**（"auto"/null/true）原来被
-            // `and_then(as_f64).unwrap_or(默认)` 静默当成"没给" ✗ ⇒ 调用方以为传了自己的
-            // 起止亮度，实际吃的是默认 0/255 ✓ —— 静默降级形态四。现在**存在即必须为数** ✓，
-            // 缺省才是缺省（None ⇒ 0.0/255.0 ✓）。
             let at_start = match ramp.get("at_start") {
                 None => 0.0,
                 Some(value) => value.as_f64().ok_or_else(|| {
@@ -1201,7 +1167,6 @@ fn parse_raster_patch(data: &Value) -> Primitive {
         };
     }
     let offset = region.map(|bbox| (bbox.x, bbox.y)).unwrap_or((0.0, 0.0));
-    // raw_develop 形态校验（设计 9.3 不透明透传）：给了但不是对象 ⇒ 响亮
     // Unsupported（畸形落账不许静默当「没有」——取图侧会按缺省参数展开，
     // 与导入期落账的参数不一致且无人知晓）。
     let raw_develop = match data.get("raw_develop") {
@@ -1214,8 +1179,6 @@ fn parse_raster_patch(data: &Value) -> Primitive {
         }
     };
     // 合成算子（Y26-001 路线 B）：缺省 source-over（旧对象零改动）；`"erase"`
-    // ⇒ destination-out；其它值 ⇒ 响亮 Unsupported（未知算子绝不静默当覆盖）。
-    // 擦除补丁定义为直通系数图，`raw_develop` 的线性展开与它互斥 ⇒ 组合拒绝。
     let blend = match data.get("blend") {
         None | Some(Value::Null) => PatchBlend::SourceOver,
         Some(Value::String(value)) if value == "erase" => PatchBlend::Erase,
@@ -1284,10 +1247,6 @@ pub fn resolve_instance(
     object: &Object,
 ) -> Option<(Primitive, Transform)> {
     let mut composed = object.transform;
-    // **`override.transform` 是最外层的额外变换** ✓（设计 9.3：「override 只含 transform 时，
-    // 直接变换 Master 位图」✓）。设计未规定它与 `local_transform` 的相对次序 ⇒ **记录选择** ✓：
-    // `local_transform` 属于**引用**（"取 master 的哪一部分" ✓），`override` 属于**这次引用上的修正** ✓
-    // ⇒ override 放在最外 ✓（改它只动这一个实例 ✓，不碰 master、也不碰链接本身 ✓）。
     let override_transform = object
         .data
         .get("override")
@@ -1296,10 +1255,6 @@ pub fn resolve_instance(
     if let Some(override_transform) = &override_transform {
         composed = compose_transform(override_transform, &composed);
     }
-    // **`sync_policy: none` ⇒ 用快照** ✓（设计 9.1 的"不同步"✓）。
-    // 设计未规定"不同步"怎么落地 ⇒ **记录选择** ✓：改策略的那一刻由**折叠层**把解析结果
-    // 快照进实例自身（`data.snapshot` + `data.snapshot_transform` ✓）⇒ 渲染优先用它 ✓；
-    // 改回 `all` 时折叠层**清掉**快照 ✓ ⇒ 立刻恢复跟随 ✓（可来回切换 ✓、可验证 ✓）。
     if object.data.get("sync_policy").and_then(Value::as_str) == Some("none") {
         let snapshot = object.data.get("snapshot")?;
         let snapshot_transform = object
@@ -1319,27 +1274,22 @@ pub fn resolve_instance(
     for _ in 0..64 {
         let master_ref = cursor.data.get("master_ref")?;
         let master_id = master_ref.get("object_id").and_then(Value::as_str)?;
-        // `local_transform` ✓（缺省即恒等 ✓）。
         if let Some(local) = master_ref.get("local_transform") {
             let local = transform_from_value(local);
             composed = compose_transform(&local, &composed);
         }
         let master = state.objects.get(master_id)?;
         if master.is_deleted() {
-            // master 被删 ⇒ 什么都不画 ✓（但引用还在 ✓，恢复 master 后实例自动回来 ✓）。
             return None;
         }
         if master.object_type == yanshi_core::ObjectType::Instance {
-            // 链上还有实例 ⇒ 继续往上 ✓（同样先叠加它自己的变换 ✓）。
             composed = compose_transform(&master.transform, &composed);
             cursor = master.clone();
             continue;
         }
-        // 到顶了 ✓：返回 master 的图元与合成好的变换 ✓。
         let primitive = parse_object(master);
         return Some((primitive, compose_transform(&master.transform, &composed)));
     }
-    // 超过深度上限：**不画** ✓（宁缺勿递归 ✓）。
     None
 }
 
@@ -1402,11 +1352,9 @@ pub fn object_bbox_in(state: &yanshi_core::DocumentState, object: &Object) -> Op
         return object_bbox(object);
     }
     let (primitive, transform) = resolve_instance(state, object)?;
-    // 临时对象只用来复用 `object_bbox` 的图元分支 ✓（`data` 用 master 的 ✓，`transform` 用合成后的 ✓）。
     let mut synthetic = object.clone();
     synthetic.object_type = yanshi_core::ObjectType::Shape;
     synthetic.transform = transform;
-    // 让 `parse_object` 走 master 的图元分支 ✓：直接把 master 的 data 塞进来 ✓。
     if let Some(master) = resolved_master(state, object) {
         synthetic.data = master.data.clone();
     }
@@ -1530,7 +1478,6 @@ pub fn transform_primitive(mut primitive: Primitive, transform: &Transform) -> P
             }
         }
         Primitive::Text { position, .. } => {
-            // 文本目前只支持平移（旋转/缩放需要重排与重新栅格化，记为后续项 ✓）。
             let (x, y) = map_point(position.0, position.1);
             *position = (x, y);
         }
@@ -1562,7 +1509,6 @@ pub fn transform_primitive(mut primitive: Primitive, transform: &Transform) -> P
         }
         Primitive::Liquify { .. } => {
             // 液化的位移场按对象参数在本地计算；变换施加到其作用区域需要额外推导，
-            // 记为后续项（当前保持本地坐标 ⇒ 移动液化对象暂不改变结果 ✓ 已记录）。
         }
         // 调整/滤镜作用于整层、无自身几何；Text 目前仍是 Unsupported。
         Primitive::Adjustment { .. } | Primitive::Filter { .. } | Primitive::Unsupported { .. } => {
@@ -1594,10 +1540,6 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
             ..
         } => {
             let (width, height) =
-                // **与绘制同源** ✓：ASCII 用 5×7 度量 ✓、含 CJK 用图集度量 ✓。
-                // 此前这里固定用 5×7 度量 ✗ ⇒ CJK 文本的包围盒远大于实际墨迹 ✓
-                //（子 agent 实测 510×119 vs 92×14 ✓）⇒ 脏区规划会把无关区域算进来 ✓，
-                // 而真正越界的那一小块又可能算不进去 ✓ ⇒ 画布与缩略图/导出不一致 ✓（一致性自检不通过 ✓）。
                 crate::font::measure_sized(text.as_str(), *size, 0.0);
             return Some(Bbox::new(
                 position.0,
@@ -2222,7 +2164,6 @@ mod tests {
 
     #[test]
     fn shape_texture_parses_bitmap_source_and_leaves_pure_fill_alone() {
-        // **缺省 ⇒ `None`** ✓（存量行为**逐字节不变** ✓，硬要求 ✓）。
         let plain = object(
             ObjectType::Shape,
             json!({"geometry": {"kind": "rect", "bbox": {"x": 0, "y": 0, "w": 10.0, "h": 10.0}}}),
@@ -2259,7 +2200,6 @@ mod tests {
 
     #[test]
     fn shape_texture_region_source_is_unsupported_not_silently_dropped() {
-        // **`region` 未实现就必须响亮** ✗ —— 否则调用方以为纹理生效了（静默降级是本仓头号病症 ✓）。
         let value = object(
             ObjectType::Shape,
             json!({
@@ -2382,7 +2322,6 @@ mod tests {
 
     #[test]
     fn shape_primitive_parses_path_with_control_point_bbox() {
-        // 合法 path：一段 L + 一段 C；无显式 bbox ⇒ 控制点包围盒（含 C 的控制点 (30, 40)）。
         let path = object(
             ObjectType::Shape,
             json!({
@@ -2417,7 +2356,6 @@ mod tests {
                 assert_eq!(subpaths[0].segments.len(), 2);
                 assert_eq!(fill_rule, FillRule::EvenOdd, "fill_rule 缺省 evenodd");
                 assert!(has_fill, "给了 color ⇒ 有填充");
-                // 控制点集：(0,0) (10,0) (30,40) (-5,20) (0,0) ⇒ (-5, 0, 35, 40)。
                 assert_eq!(bbox, Bbox::new(-5.0, 0.0, 35.0, 40.0));
             }
             other => panic!("期望 Path Shape，得到 {other:?}"),
@@ -2427,7 +2365,6 @@ mod tests {
             object_bbox(&path).unwrap(),
             Bbox::new(-5.0, 0.0, 35.0, 40.0)
         );
-        // 无 color ⇒ has_fill=false（纯描边语义）；fill_rule=nonzero 透传。
         let stroke_only = object(
             ObjectType::Shape,
             json!({
@@ -2569,7 +2506,6 @@ mod tests {
             }
             other => panic!("Text 应解析为 Primitive::Text，实际 {other:?}"),
         }
-        // 包围盒按栅格化尺寸给出（scale = round(14 / 7) = 2 ⇒ "AB" 宽 2×2×5 = 20）。
         let bbox = object_bbox(&object(
             ObjectType::Text,
             json!({"text": "AB", "size": 14.0, "position": [3.0, 4.0]}),
@@ -2687,7 +2623,6 @@ mod tests {
 
     #[test]
     fn subpaths_json_roundtrip_is_bitwise_identity() {
-        // 序列化 → 同一份解析 ⇒ 逐位恒等（Subpath 的 PartialEq 是 f64 ==，
         // 这里再逐个 to_bits 复核，防 == 把 -0.0/0.0 之类放过去）。
         let geometry = json!({
             "fill_rule": "nonzero",
@@ -2763,15 +2698,12 @@ mod tests {
             err.contains("at_start") && err.contains("必须是数字"),
             "要点名字段与类型要求：{err}"
         );
-        // 缺省 ⇒ 仍是缺省（存量行为不动 ✓）。
         let ok = parse_shape_texture(&base(json!({ "axis": "y" }))).unwrap();
         let (axis, at_start, at_end) = ok.brightness_ramp.expect("axis 给了就该有 ramp");
         assert_eq!((axis.as_str(), at_start, at_end), ("y", 0.0, 255.0));
     }
 
     // **擦除标记解析**（Y26-001 路线 B）：缺省 source-over（旧对象零改动）；
-    // `"erase"` ⇒ Erase；未知值 ⇒ 响亮 Unsupported；erase + raw_develop ⇒ 拒绝。
-    // 变异：缺省改成 Erase ⇒ 第一断言红；未知值落回缺省 ⇒ 第三断言红。
     #[test]
     fn raster_patch_blend_marker_parses_and_unknown_is_loud() {
         let data = |blend: serde_json::Value| {

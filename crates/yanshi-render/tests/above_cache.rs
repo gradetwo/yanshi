@@ -79,7 +79,6 @@ fn document() -> DocumentState {
     state.width = 64;
     state.height = 64;
     state.background = json!({"r": 255, "g": 255, "b": 255, "a": 255});
-    // 期望「先加的对象在下面」⇒ z_index **大的在下面**（本仓库既有夹具一致 ✓）
     state.layers.insert("L0".to_owned(), layer("L0", 20, 1.0));
     state.layers.insert("L1".to_owned(), layer("L1", 10, 0.5)); // 活动层（半透明 ✓）
     state.layers.insert("L2".to_owned(), layer("L2", 0, 1.0));
@@ -121,8 +120,6 @@ fn a_hit_on_the_above_cache_skips_the_layers_it_already_holds() {
         above_after > above_before,
         "第二次没有命中 above（{above_before} ⇒ {above_after}）⇒ 这条判据测不到东西（先看夹具）"
     );
-    // **活动层（`split` 那层）永远要渲** ✓ ⇒ 正确值是 **1** ✓；
-    //   修复前实测是 **2**（上方那层也被重渲 ✗）。
     assert_eq!(
         second.stats.layers, 1,
         "above 命中之后渲染了 {} 层（正确值 1 = 只有活动层）⇒ 第 ① 项那句判断还在死代码里",
@@ -154,12 +151,9 @@ fn a_hit_on_the_above_cache_skips_the_layers_it_already_holds() {
 ///   **变异**：把 `above_ready` 里的 `|| c.empty.contains(t)` 去掉 ⇒ 计数不涨 ⇒ 红 ✓。
 #[test]
 fn an_empty_above_tile_still_counts_as_cached() {
-    // **`BELOW_TILE` 是 256** ✓ ⇒ 区域必须**跨 2×2 格**才可能出现"空白格" ✓
-    //   （64×64 只落在一格里 ⇒ 那一格有内容 ⇒ 这条判据测不到东西 ✗ —— 我第一次就是这么写的 ✓）
     let mut state = document();
     state.width = 512;
     state.height = 512;
-    // 各层内容铺满整幅，但**上方层（L2）只画左上角一格** ✓ ⇒ 其余三格是空的 ✓
     state.objects.insert(
         "o0".to_owned(),
         rect("o0", "L0", 0, (0.0, 0.0, 512.0, 512.0), [200, 30, 30]),
@@ -206,7 +200,6 @@ fn clearing_caches_stops_the_above_cache_from_hitting() {
     let mut renderer = Renderer::new(TileGrid::new(32, state.width, state.height).unwrap());
     renderer.set_active_layer(Some("L1".to_owned()));
 
-    // ① 先证明"缓存真的建起来了" ✓（否则下面那半是空断言 ✗）
     let _ = renderer.render_region(&state, &store, bbox).expect("first");
     let _ = renderer
         .render_region(&state, &store, bbox)
@@ -217,10 +210,7 @@ fn clearing_caches_stops_the_above_cache_from_hitting() {
         "连渲两次都没建立 above 缓存（{primed} 条）⇒ 这条判据测不到东西（先看夹具）"
     );
 
-    // ② 清掉全部缓存 ⇒ **缓存本体必须空** ✓
     //   **⇒ 为什么不再用累积命中数** ✗：一次 `render_region` 内部可能**多遍**渲染 ✓
-    //     ⇒ CI 上实测「清完之后同一遍里又被填上并命中」⇒ `1 ⇒ 2` ⇒ **假红** ✓
-    //     （本机单遍 ⇒ 看不出来 ✗）。看**缓存条数**才是"清没清"的直接证据 ✓。
     renderer.clear_all_caches();
     assert_eq!(
         renderer.above_cache_entries(),
@@ -229,7 +219,6 @@ fn clearing_caches_stops_the_above_cache_from_hitting() {
         renderer.above_cache_entries()
     );
 
-    // ③ 再渲一次 ⇒ 缓存会**重新建立** ✓（证明它不是"永远不再建" ✓）
     let _ = renderer.render_region(&state, &store, bbox).expect("third");
     assert!(
         renderer.above_cache_entries() > 0,

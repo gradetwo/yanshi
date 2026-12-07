@@ -1,28 +1,16 @@
 #!/usr/bin/env node
 // **`vendor/` 的平台相关浮点调用**只许减少，不许增加**（棘轮；第 1338 轮建立）
 //
-// **⇒ 背景**（第 1337 轮实测）：
 //   `tool-kernel-determinism` 只扫 `crates/` ⇒ 而 `vendor/hokusai-core/src` 里有
 //   **55 处**平台相关的浮点调用（`.exp` 21／`.powf` 10／`.sin` 7／`.hypot` 7／`.atan2` 5／`.cos` 3／`.ln` 2）
-//   ⇒ 所以「内核同源数学」这条承诺**只覆盖了一半** ✗
 //
-// **⇒ 为什么是棘轮而不是要求 0**：
-//   那 55 处全是**上游既有**的 ⇒ 一次全改会动 `stroke.rs` 的每个 dab（热路径）⇒ 风险 > 收益
-//   ⇒ 而**完全不管**会让新增的平台相关调用**无人拦** ✗
-//   ⇒ 棘轮：既有在案、新增必红、减少可收敛 ✓
 //
-// **⇒ 断什么**：
-//   ① 每个文件的当前处数 **≤ 基线**（超了 ⇒ 红，并说清多了几处、哪几个函数）
-//   ② 基线里列的文件**必须存在**（消失 ⇒ 红：基线该更新）
-//   ③ 当前有没有**不在基线里**的文件（新增文件带平台相关调用 ⇒ 红）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 
 const VENDOR = "vendor/hokusai-core/src";
 const BASE = "scripts/vendor-math-baseline.txt";
 
-// **⇒ 平台相关的函数**（IEEE 允许的 `sqrt`／可展开的 `powi` **不在**此列 ✓）
 const BAD = [
   "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
   "exp", "ln", "log", "log2", "log10", "powf", "hypot", "cbrt",
@@ -43,7 +31,6 @@ if (files.length === 0) {
   process.exit(3);
 }
 
-// **⇒ 基线解析**
 const base = new Map();
 for (const line of readFileSync(BASE, "utf8").split("\n")) {
   const t = line.trim();
@@ -56,7 +43,6 @@ for (const line of readFileSync(BASE, "utf8").split("\n")) {
   base.set(m[1], Number(m[2]));
 }
 
-// **⇒ 计数**（按函数分开统计，报错时能说清是哪个函数多了）
 const count = new Map();
 for (const f of files) {
   const text = readFileSync(`${VENDOR}/${f}`, "utf8");
@@ -101,7 +87,6 @@ const unlisted = [...count.keys()].filter((f) => !base.has(f));
 if (unlisted.length === 0) ok("③ 没有未登记的文件带平台相关调用");
 else bad(`③ 这些文件不在基线里却带平台相关调用 ⇒ ${unlisted.join("、")}`);
 
-// 减少 ⇒ 提示可调低（不是失败）
 const reduced = [...count.entries()].filter(([f, { total }]) => total < (base.get(f) ?? 0));
 if (reduced.length > 0) {
   console.log("  ○ 低于基线（可调低基线，单调收敛）：");

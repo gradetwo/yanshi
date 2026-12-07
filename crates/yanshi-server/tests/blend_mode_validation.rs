@@ -61,7 +61,6 @@ fn an_unknown_blend_mode_is_refused_with_the_available_list() {
         assert!(detail.contains("normal"), "报错应当列出可用值：{detail}");
         assert!(detail.contains("multiply"), "报错应当列出可用值：{detail}");
     }
-    // **而且拒绝之后图层没被动过** ✓（不能"报错前已经写进日志" ✗ —— 那又是最初那个 P0 的味道 ✓）
     let got = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_blend", "human:1", "session:test")
             .with_owner(true)
@@ -104,14 +103,12 @@ fn every_supported_blend_mode_can_actually_be_set() {
     ] {
         let made = set_blend(&mut workspace, json!(name));
         assert_eq!(made["ok"], json!(true), "{name} 应当可设：{made}");
-        // **真的落到图层上** ✓（不是"接受但没写" ✗）
         let got = {
             let mut ctx = ToolContext::new(&mut workspace, "doc_blend", "human:1", "session:test")
                 .with_owner(true)
                 .with_wait_for_render(true, 4_000);
             registry().call(&mut ctx, "list_layers", &json!({}))
         };
-        // **读的必须是写的那一层** ✗ —— 新建文档现在自带 `layer_default` ✓，
         // 而 `set_blend` 写的是 `layer_id: "L"` ✓ ⇒ 取 `first()` 会读到**默认层** ⇒ 断言必然失败 ✗。
         let stored = got["layers"]
             .as_array()

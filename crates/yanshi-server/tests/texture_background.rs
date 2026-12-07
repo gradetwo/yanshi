@@ -68,7 +68,6 @@ fn the_background_layer_goes_to_the_bottom() {
     let root = temp_dir("bottom");
     let _cleanup_1 = Cleanup(root.clone());
     let mut workspace = workspace(&root);
-    // 先用一个正常图层占住"上面" ✓。
     assert_eq!(
         call(&mut workspace, "create_layer", json!({ "layer_id": "art" }))["ok"],
         json!(true)
@@ -91,7 +90,6 @@ fn the_background_layer_goes_to_the_bottom() {
         .unwrap_or_default()
         .to_owned();
     assert!(!created.is_empty(), "缺省应当新建一个背景图层：{made}");
-    // **自下而上** ✓ ⇒ 第一个就是最底 ✓。
     let order = layer_order(&mut workspace);
     assert_eq!(
         order.first().map(String::as_str),
@@ -133,8 +131,6 @@ fn giving_a_layer_does_not_create_or_reorder_anything() {
 #[test]
 fn all_three_modes_cover_the_whole_canvas() {
     for mode in ["tile", "stretch", "cover"] {
-        // **每种铺法各自一个工作区** ✗ —— 共用根目录会撞上"文档已存在" ✓
-        //（`new_document` 的既定语义就是拒绝覆盖 ✓）；这正是我第一版写错的地方 ✓。
         let root = temp_dir(&format!("modes_{mode}"));
         let _cleanup_3 = Cleanup(root.clone());
         let mut workspace = workspace(&root);
@@ -211,7 +207,6 @@ fn the_warning_about_a_non_empty_layer_actually_fires() {
         )["ok"],
         json!(true)
     );
-    // **先在这个图层上画点东西** ✓ ⇒ 它变成"非空" ✓。
     assert_eq!(
         call(
             &mut workspace,
@@ -238,7 +233,6 @@ fn the_warning_about_a_non_empty_layer_actually_fires() {
         "非空图层必须给出警告，否则用户会以为背景跑到下面去了：{warned}"
     );
 
-    // **空图层不该警告** ✓（缺省那条路本来就会自建一层并沉底 ✓）。
     let quiet = call(
         &mut workspace,
         "texture_background",
@@ -260,7 +254,6 @@ fn a_region_makes_a_patch_that_does_not_get_pushed_to_the_bottom() {
     let root = temp_dir("patch");
     let _cleanup_6 = Cleanup(root.clone());
     let mut workspace = workspace(&root);
-    // 先有一层"作品" ✓，补丁应当**留在它上面** ✓，不该跑到它下面 ✗。
     assert_eq!(
         call(&mut workspace, "create_layer", json!({ "layer_id": "art" }))["ok"],
         json!(true)
@@ -282,7 +275,6 @@ fn a_region_makes_a_patch_that_does_not_get_pushed_to_the_bottom() {
         "区域要照给的来：{made}"
     );
     let order = layer_order(&mut workspace);
-    // **补丁层不能在最底** ✓ —— 那说明它被错误地沉底了 ✓。
     let created = made["created_layer"]
         .as_str()
         .unwrap_or_default()
@@ -312,7 +304,6 @@ fn a_region_larger_than_the_canvas_is_clipped() {
         json!({ "texture": "Paper001.png", "region": { "x": 100, "y": 60, "w": 500, "h": 500 } }),
     );
     assert_eq!(made["ok"], json!(true), "{made}");
-    // 画布是 120×80 ✓ ⇒ 从 (100,60) 起只剩 20×20 ✓。
     assert_eq!(
         made["region"],
         json!({ "x": 100, "y": 60, "w": 20, "h": 20 }),

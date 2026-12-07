@@ -57,7 +57,6 @@ const main = async () => {
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
 
   const POINTS = [[120, 140, 0.4], [260, 180, 0.9], [400, 150, 0.6]];
-  // **★ `object_id` 必须每次不同 ★**（第 254 轮自查修）
   //   实测踩到：三次调用复用同一个 `object_id` => 后两次被当成**重复**，
   //   于是回执里没有 `anchors`（我一度以为"grid_spacing 没生效"与"不确定"）。
   let seq = 0;

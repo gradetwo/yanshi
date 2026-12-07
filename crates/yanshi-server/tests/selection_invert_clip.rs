@@ -16,7 +16,6 @@ use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 fn workspace() -> Workspace {
-    // **内置笔刷资产**：与 `tests/selection_clip.rs` 同口径（否则「共 0 支」⇒ reference_not_found）。
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
@@ -83,10 +82,7 @@ fn an_inverted_selection_clips_the_inside_out_not_everything() {
         );
         // 另一笔落在矩形**内部**（y=48）：反选语义下**不许有墨**。
         //   注意：笔触的落点要离矩形边留足余量 —— `2B_pencil` 的印章比点坐标
-        //   向外伸约 10px（上一版点从 x=46 起 ⇒ 印章伸到 x=36，出了矩形左缘 ⇒
         //   反选语义下那 5 个边缘像素是**真落在矩形外**的墨，`clipped` 报 5 才对；
-        //   旧计数把透明像素也算进 `dropped` ⇒ 649−880 饱和成 0，才显得"全裁掉" ✗）。
-        //   点取 [54,48]→[66,48] ⇒ 印章约 x=44..76，整笔都在矩形 (40..80) 内 ✓。
         let inside = call(
             &mut ctx,
             "brush_stroke",
@@ -104,11 +100,6 @@ fn an_inverted_selection_clips_the_inside_out_not_everything() {
             Some(true),
             "内测那一笔调用本身不该失败：{inside}"
         );
-        // **断结构量，不断像素数** ✓（第 167 轮规矩）：
-        // 画布是白底 ⇒ `sample_colors` 的 alpha 恒 255 ⇒ **不能用 alpha 判断有没有墨** ✗
-        // （我第一次就是这么写的，红得莫名其妙 ✓）。用响应里的**裁剪计数**才是这条契约的中间量 ✓：
-        //   `painted_pixels`         = 印章实际盖到的像素（裁剪前 ✓）
-        //   `painted_pixels_clipped` = 裁剪后**真实留下的**墨 ✓
         let painted_of = |value: &Value| -> u64 {
             value
                 .get("painted_pixels")

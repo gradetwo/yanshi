@@ -500,7 +500,6 @@ pub(super) fn expand_preset(
                     &format!("预设「{}」{} 的参数 {key}", preset.id, op.type_name),
                 )?
             } else if op.type_name == "black_and_white" && key == "amount" {
-                // 期 4 D2-2：黑白 op 的 amount 中性值恒为 0（strength=0 ⇒ 恒等），
                 // 无论数据里有没有声明 neutral.amount；著录缺省 1.0 时即 strength × 1.0。
                 interpolate(
                     recipe_value,
@@ -885,7 +884,6 @@ fn render_preview_in_temp_doc(
     ];
     temp_ctx.commit_changeset(atoms, Changeset::new_id())?;
     // 与 apply_preset 同一份落成循环（不是复制品）：临时文档全新，
-    // alive 为空 ⇒ 全走 add。
     let alive: BTreeMap<String, &yanshi_core::Object> = BTreeMap::new();
     let landed = land_expanded_ops(&mut temp_ctx, &base_layer_id, ops, &alive, &|_| {
         format!("preset:{}", preset.id)
@@ -1184,10 +1182,6 @@ pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             ))
         })?;
         if let Some(existing) = tombstoned.get(&op.object_id) {
-            // **只有"源图层还在"才拒绝跨层复活** ✓（与 `revive_effect_in_place` 同一口径 ✓，
-            // 两边各判一套必然漂移 ✓）：删掉预设落过的图层 ⇒ 这些确定性 id 成了孤儿墓碑 ✓，
-            // 旧代码在这里就把整组预设永久判死 ✗（实测：换新图层再应用同一套预设 ⇒ 失败 ✗，
-            // 而提示"换图层/文档"对预设无用 ✗——id 由预设展开决定 ✓）。
             if existing.layer_id != layer_id && state.layer_alive(&existing.layer_id) {
                 return Err(preset_err(format!(
                     "对象 {} 已被删除且属于图层 {}（它还在），与预设要落的图层 {layer_id} 不一致，拒绝复活；请先 restore_object 恢复后移层，或换图层/文档",
@@ -1545,14 +1539,12 @@ mod preset_expander_tests {
     /// 尺寸按长边缩放、2×2 盒均值精确（向零取整）。
     #[test]
     fn box_downsample_identity_and_average() {
-        // 2×2 原生 ≤ max_edge ⇒ 原样。
         let pixels = vec![
             10u8, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
         ];
         let (out, w, h) = box_downsample(&pixels, 2, 2, 512);
         assert_eq!((w, h), (2, 2));
         assert_eq!(out, pixels, "长边内不降采样，必须逐字节原样");
-        // 4×2（红通道 0/64/128/192 交替）→ 长边 2 ⇒ 2×1，每盒 4 像素均值。
         let mut big = vec![0u8; 4 * 2 * 4];
         for (index, pixel) in big.chunks_exact_mut(4).enumerate() {
             let x = index % 4;
@@ -1669,7 +1661,6 @@ mod preset_expander_tests {
             "删除失败的临时文档 id 与原因必须进 detail：{detail}"
         );
         assert_eq!(merged.code, ErrorCode::InvalidArgument, "合并不得改错误码");
-        // 无警告 ⇒ 原样返回（变异：无条件改写 detail ⇒ 本条红）。
         let plain = preset_err("渲染失败".to_owned());
         let untouched = with_delete_warnings(plain, &[]);
         assert_eq!(

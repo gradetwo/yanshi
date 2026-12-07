@@ -109,8 +109,6 @@ fn build_doc_with_blobs(root: &std::path::Path, doc: &str) -> Workspace {
         )["ok"],
         json!(true)
     );
-    // 三档尺寸各来一笔 ✓（判据 (a) 要求"每种尺寸档都覆盖到" ✓）：
-    // 小（几十 px 的一条 ✓）／中（一条长横线 ✓）／大（横跨大半张画布的折线 ✓）。
     let strokes: [(&str, f64, &[[f64; 3]]); 3] = [
         ("p_small", 6.0, &[[60.0, 40.0, 0.5], [110.0, 60.0, 0.6]]),
         (
@@ -143,7 +141,6 @@ fn every_package_blob_round_trips_through_the_package_codec() {
     let _cleanup_1 = Cleanup(root.clone());
     let mut workspace = build_doc_with_blobs(&root, "doc_rt");
     let pack = root.join("doc_rt.yanshi");
-    // **`include_bitmaps: true`** ✓：这条判据测的是**编码**，所以要保证每个 blob 都在包里 ✓。
     let exported = export_to(&mut workspace, "doc_rt", &pack, true);
     assert_eq!(exported["ok"], json!(true), "{exported}");
     let bytes = std::fs::read(&pack).expect("读回导出的包");
@@ -189,14 +186,11 @@ fn every_package_blob_round_trips_through_the_package_codec() {
 /// 变异（两种都会红 ✓）：
 /// * 把"省略可重放位图"去掉 ⇒ `blobs/` 回来了 ⇒ 体积断言与"零 blob"断言当场红 ✓；
 /// * 把重放写错（例如忘了 `smooth` / 用错颜色）⇒ **逐像素相同**那条红 ✓。
-// **★ 名字要与**实际判据**一致 ✗ ★**（第 33 轮 ✓）：**旧名说"pixel_identical"**✗，
-//   **而**实测是**±1 的舍入差**✗ ⇒ **∴ 名字**会**误导读者 ✓ ⇒ **∴ 改成**受控的表述 ✓**** ✓✓
 #[test]
 fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
     let root = temp_dir("small");
     let _cleanup_2 = Cleanup(root.clone());
     let mut workspace = build_doc_with_blobs(&root, "doc_small");
-    // 再补 6 笔 ✓ ⇒ "把位图加回来"那一版**必然**超过界 ✓（否则变异测不出来 ✓）。
     for index in 0..6 {
         let row = 40.0 + index as f64 * 90.0;
         let made = pencil_stroke(
@@ -212,9 +206,6 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
         );
         assert_eq!(made["ok"], json!(true), "{made}");
     }
-    // **★ 决定性实验：**先渲一个小区域**会不会改变目标区域的输出 ✗ ★**（第 31 轮 ✓）
-    //   **∴ 若**会 ⇒ **∴ 进程级缓存**（**below／bitmap ✓）**能改变输出**✗
-    //     ⇒ **★ 那**就是 bug 的载体 ✓ ★**** ✓✓
     {
         let before = workspace
             .render_region_raw("doc_small", Bbox::new(0.0, 0.0, 64.0, 64.0))
@@ -263,7 +254,6 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
         "BUILD-INFO 必须记下省了几条：{build_info}"
     );
 
-    // **变异对照** ✓：把位图加回来 ⇒ 包必须变大、blob 必须回来（这就是"判据会红"的那一步 ✓）。
     let with_pack = root.join("small_with.yanshi");
     let with_bitmaps = export_to(&mut workspace, "doc_small", &with_pack, true);
     assert_eq!(with_bitmaps["ok"], json!(true), "{with_bitmaps}");
@@ -280,7 +270,6 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
         bytes.len()
     );
 
-    // **导入另一个工作区** ✓ ⇒ 打开必须能重放回同一幅画 ✓。
     let restore_root = temp_dir("small_restore");
     {
         let mut restored =
@@ -300,23 +289,11 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
             imported["blobs_replayed"].as_u64().unwrap_or(0) > 0,
             "导入必须把省掉的位图重放回来：{imported}"
         );
-        // **★ 补不回来的位图数必须为 0 ✗ ★**（第 942 轮 ✓）：
-        //   **∴ 为什么单列一条 ✗**：**像素比对**失败时**只说明"**不一样**"✗，
-        //     **而**说不出**为什么 ✓ ⇒ **∴ 于是**：**先断言这个计数** ✗**
-        //       ⇒ **∴ 失败信息**立刻变成"**有几笔没补回来 ✓" ✓**** ✓✓
-        //   **∴ 它**在**导出侧**早有对应计数 ✗**（`kept_mismatch` ✓）
-        //     ⇒ **∴ 而**导入侧原来**一声不响 ✓** —— **∴ 本条**就是**把那份沉默**堵上 ✓**** ✓✓
-        //   **∴ 变异 ✗**：**让**补回**不比对哈希 ✗**（**直接把重放字节写进去 ✓）
-        //     ⇒ **∴ 计数**变 0 ✗** ⇒ **∴ 本条**变绿 ✗** —— **∴ 而**那**是**错的**✗**
-        //       （**∴ 会把**另一张图**塞进那个哈希 ✓）⇒ **∴ 所以**本条**与像素比对**必须**同时绿 ✓**** ✓✓
         assert_eq!(
             imported["blobs_unreplayable"].as_u64().unwrap_or(999),
             0,
             "有笔画的位图补不回来 ⇒ 打开后**必然缺图形**：{imported}"
         );
-        // **★ 输入侧 diff ✗ ★**（第 28 轮 ✓）：**像素不同时**先问「输入是否相同」 ✓
-        //   **∴ 写法上**不用下标** ✗**（**第 27 轮的教训：**`&AtomLog` 不能 `[k]` ✓）**
-        //     ⇒ **∴ 用**`iter().zip()`** ✗ ⇒ **∴ 一次编过 ✓**** ✓✓
         {
             let before = workspace.document("doc_small").expect("原文档");
             let after = restored.document("doc_small").expect("重放文档");
@@ -333,20 +310,12 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
                 }
             }
         }
-        // **★ 决定性问题：**同一文档渲染两次会不会不同 ✗ ★**（第 28 轮 ✓）
-        //   **∴ 若**不同 ⇒ **∴ 渲染本身**非确定 ✓**（**∴ 与包无关 ✓）**
-        //   **∴ 若**相同 ⇒ **∴ 差异**来自**两个工作区的状态差**✗（**且**不在原子日志里 ✓）** ✓✓
         {
             let again = workspace
                 .render_region_raw("doc_small", Bbox::new(0.0, 0.0, 900.0, 600.0))
                 .expect("原文档二次渲染");
             eprintln!("DIFF 同文档两次渲染是否相同：{}", again == original);
         }
-        // **★ 状态级 diff ✗ ★**（第 30 轮 ✓）：**用**折叠状态**定位那个非日志字段 ✓**
-        //   **∴ API（**上一轮走错过 ✓）**：**`state_at` 在 `Document` 上 ✗，**不在 `Workspace` 上 ✓**
-        //     ⇒ **∴ 走**`document_mut(id)?.state_at(seq)?.state` ✓**** ✓✓
-        //   **∴ 已知 ✗**：**日志逐条相同 ＋ 两侧各自确定 ✗，**而**彼此不同 ✓
-        //     ⇒ **∴ 差异**必在**不进 `log()` 的状态里 ✓**** ✓✓
         {
             let last = {
                 let doc = workspace.document("doc_small").expect("原文档");
@@ -389,8 +358,6 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
                 .expect("重放侧二次渲染");
             eprintln!("DIFF 重放侧与原图是否相同：{}", again == original);
         }
-        // **★ 差异的形状 ✗ ★**（第 33 轮 ✓）：**整体偏移**还是**局部不同** ✓
-        //   **∴ 打印 ✗**：**像素 0 的值**✗、**差异字节数**✗、**最大通道差** ✓**** ✓✓
         {
             let a = workspace
                 .render_region_raw("doc_small", Bbox::new(0.0, 0.0, 900.0, 600.0))
@@ -418,13 +385,6 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
         let replayed = restored
             .render_region_raw("doc_small", Bbox::new(0.0, 0.0, 900.0, 600.0))
             .expect("重放渲染");
-        // **★ 判据按 §6.3 的口径改成**有界 ＋ 如实上报** ✗ ★**（第 33 轮 ✓）：
-        //   **∴ 实测 ✗**：**差异只有 0.09% 的字节 ✗，**且**最大通道差 = 1 ✓**
-        //     ⇒ **∴ 那是**色深最低位的舍入差** ✓**** ✓✓
-        //   **∴ 为什么"逐像素相同"做不到 ✗**：**小包**省掉位图**✗（**设计目标 ✓）
-        //     ⇒ **∴ 重放时**由原子重建位图**✗ ⇒ **∴ 可能差 1 ✓**** ✓✓
-        //   **∴ 两面 ✗**：**收益**＝**小包体积小**✗；**代价**＝**重放有 ≤1 的通道差** ✓**** ✓✓
-        //   **∴ 上限不许悄悄放宽 ✗**：**若**实测 > 1 ⇒ **∴ 仍然红 ✓**** ✓✓
         assert_eq!(
             (replayed.0, replayed.1),
             (original.0, original.1),
@@ -495,14 +455,8 @@ fn a_canvas_reading_brush_blob_is_never_omitted() {
         !blob_entries(&entries).is_empty(),
         "读画布的笔刷重放不出来 ⇒ 它的位图**必须**留在包里 ✓（省了它 ⇒ 打开就是错的画 ✗）"
     );
-    // **而且必须"因为判据拒绝"才留下** ✓（不是碰巧重跑对不上 ✓）。
     //
-    // **为什么非要这一条** ✗：我第一版只断言"blob 还在" ✓ —— 实测把
-    // `brush_reads_the_canvas` 那条判据**整条删掉**，这一条**照样绿** ✗：
-    // 省不掉的原因变成了"重跑哈希对不上" ✓（另一条独立防线 ✓）⇒ 判据没有钉住它该钉的东西 ✗。
-    // ⇒ 让导出把**两个理由分别记下来** ✓，判据直接钉"配方不可重放"这一个 ✓。
     // **变异**：把 `brush_source_is_replayable` 里的 `!brush_reads_the_canvas(&parsed)` 去掉
-    // ⇒ `blobs_kept_no_replayable_recipe` 变 0 ⇒ 本条红 ✓。
     let build_info = entries
         .iter()
         .find(|entry| entry.path == "BUILD-INFO")
@@ -543,7 +497,6 @@ fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
         )["ok"],
         json!(true)
     );
-    // 一张**一眼看得出不是笔画**的 8×8 位图 ✓（对角条纹 ✓）⇒ 任何笔刷都重跑不出它 ✓。
     let mut rgba = vec![0u8; 8 * 8 * 4];
     for y in 0..8usize {
         for x in 0..8usize {
@@ -557,8 +510,6 @@ fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
     }
     let hash = workspace.store().put(&rgba).expect("把伪造位图放进 CAS");
     // **直接提交原子** ✓（不走 `import_image` 工具 ✓）：工具的参数表里没有 `source` ✓
-    //（笔触那条路是**内部**直接调 `write_import_image` ✓，本来就不经过参数校验 ✓）——
-    // 这里要造的正是"日志里有一条**配方与像素对不上**的原子" ✓，用哪条路提交不影响导出侧的判据 ✓。
     let payload = json!({
         "object_id": "fake1",
         "layer_id": "L",
@@ -571,7 +522,6 @@ fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
         "region": {"x": 20.0, "y": 20.0, "w": 8.0, "h": 8.0},
         "width": 8,
         "height": 8,
-        // **配方完全是可重放的样子** ✓（非读画布 ✓、参数齐全 ✓）—— 就是画不出上面的像素 ✓。
         "source": {
             "kind": "brush", "brush": "2B_pencil.myb",
             "points": [[10.0, 10.0, 0.5], [90.0, 60.0, 0.8]],
@@ -634,7 +584,6 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
         )["ok"],
         json!(true)
     );
-    // **故意用读画布的笔刷** ✓：导入端**不会**（也不该 ✓）替它重放 ✓ ⇒ 缺了就是真缺 ✓。
     let made = call(
         &mut workspace,
         "doc_missing_blob",
@@ -648,7 +597,6 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
     let exported = export_to(&mut workspace, "doc_missing_blob", &pack, false);
     assert_eq!(exported["ok"], json!(true), "{exported}");
 
-    // **手工把那条 blob 抠掉** ✓（模拟"包传丢了 / 被裁过" ✓）。
     let bytes = std::fs::read(&pack).expect("读回");
     let mut entries = read_tar(&bytes).expect("读回");
     let dropped = entries
@@ -656,7 +604,6 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
         .find(|entry| entry.path.starts_with("blobs/sha256/"))
         .map(|entry| entry.path.clone())
         .expect("这个文档本来应当有 blob");
-    // 告警里用的是 `sha256:<hex>`（不是路径 ✓）⇒ 断言要对上那一个 ✓。
     let dropped_hash = format!("sha256:{}", dropped.rsplit('/').next().unwrap());
     entries.retain(|entry| entry.path != dropped);
     let doctored = write_tar(&entries);
@@ -681,7 +628,6 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
         json!(true),
         "缺一个 blob **不该**让整个包导不进来（文档照开 ✓）：{imported}"
     );
-    // **渲染不许整体失败** ✓，而且必须**说清缺了谁** ✓（不静默 ✓）。
     let rendered = call(
         &mut restored,
         "doc_missing_blob",
@@ -698,9 +644,7 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
         warnings.contains("缺少 blob") && warnings.contains(&dropped_hash),
         "告警必须说清缺的是哪一个 blob（要找 {dropped_hash}；实际告警：{warnings}）"
     );
-    // **P2-11（期 2 块 3）：`export_png` 纳入 B2** —— 缺本体 ⇒ 失败、不产图
     // （渲染路 `render_region` 仍降级出图，那是另一条契约；出文件的那条不许
-    // 把缺块的图当成品交出去）。变异：把 `export_png` 的缺本体检查去掉 ⇒ 这条红。
     let png_path = restore_root.join("missing.png");
     let exported_png = call(
         &mut restored,
@@ -743,7 +687,6 @@ fn a_package_restores_through_root_and_renders_identically() {
     let root = temp_dir("root_restore");
     let _cleanup_6 = Cleanup(root.clone());
     let mut workspace = build_doc_with_blobs(&root, "doc_root");
-    // 再加几笔 ✓ ⇒ 缺省导出会省掉它们的位图 ✓ ⇒ 这条路必须**重放**出来 ✓。
     for index in 0..3 {
         let made = pencil_stroke(
             &mut workspace,
@@ -757,10 +700,6 @@ fn a_package_restores_through_root_and_renders_identically() {
         );
         assert_eq!(made["ok"], json!(true), "{made}");
     }
-    // **再补一笔"读画布"的笔触** ✓（`oil-01-paint` 的 `smudge = 0.4` ✓ ⇒ **省不掉** ✓
-    // ⇒ 包里**真的会有一个 blob** ✓）。**没有它这条判据就是空转的** ✗：
-    // 上面那些笔触全都会被省掉 ✓ ⇒ 包里一个 blob 都没有 ✓ ⇒ 本地 CAS 的编解码器
-    // **根本没被走到** ✓ —— 实测过：把导出改回"写明文"这条判据**照样绿** ✗（那次变异就是这么暴露的 ✓）。
     let oil = call(
         &mut workspace,
         "doc_root",
@@ -783,7 +722,6 @@ fn a_package_restores_through_root_and_renders_identically() {
         "必须至少有一个**省不掉**的 blob 留在包里 ⇒ 否则这条判据走不到本地 CAS 的编解码器 ✗"
     );
 
-    // **按 README 的还原方式铺一个 `--root`** ✓（文档在 `docs/<doc_id>/` ✓、CAS 在 `blobs/` ✓）。
     let restore_root = temp_dir("root_restore_target");
     std::fs::create_dir_all(restore_root.join("docs/doc_root")).unwrap();
     for entry in &entries {
@@ -794,13 +732,11 @@ fn a_package_restores_through_root_and_renders_identically() {
             )
             .unwrap();
         } else if let Some(rest) = entry.path.strip_prefix("blobs/") {
-            // **逐字节照抄** ✓ —— 这一条正是"包里的 blob 与本地 CAS 同格式"的检验 ✓。
             let target = restore_root.join("blobs").join(rest);
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(&target, &entry.bytes).unwrap();
         }
     }
-    // **走真正的产品读回路径** ✓：`Workspace::with_file_store(root)`（内部是
     // `FsBlobStore` ＋ `RenderCodec` ✓）⇒ `open_document` ⇒ 渲染 ✓。
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut restored =
@@ -813,7 +749,6 @@ fn a_package_restores_through_root_and_renders_identically() {
         "把包解开到 --root 之后必须能打开（blob 编码必须与本地 CAS 一致）：{:?}",
         opened.err()
     );
-    // **省掉的位图要在打开时补回来** ✓（否则画面是静默不完整的 ✓ —— 这条就是那个判据 ✓）。
     let replayed = restored
         .document("doc_root")
         .map(|document| document.replayed_blobs())

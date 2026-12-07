@@ -51,7 +51,6 @@ fn a_project_package_round_trips_to_identical_pixels() {
     let root_a = temp_dir("round_a");
     let mut source = workspace(&root_a);
     let pack = root_a.join("pack.yanshi");
-    // 画两种东西 ✓：形状（矢量 ✓）+ 介质笔触（会产生 blob ✓，正是要还原的那部分 ✓）。
     assert_eq!(
         call(&mut source, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
@@ -99,7 +98,6 @@ fn a_project_package_round_trips_to_identical_pixels() {
         json!(true)
     );
 
-    // **导入到一个全新的工作区** ✓（另一台机器的等价物 ✓）。
     let root_b = temp_dir("round_b");
     let mut target = workspace(&root_b);
     let imported = call(
@@ -114,7 +112,6 @@ fn a_project_package_round_trips_to_identical_pixels() {
         "应当还原出 blob（介质笔触的像素就在里面）：{imported}"
     );
 
-    // **两边各渲染一次，逐字节比** ✓。
     let copied_png = root_b.join("copied.png");
     let mut ctx = ToolContext::new(&mut target, "doc_copy", "human:1", "session:test");
     let rendered = registry().call(
@@ -152,7 +149,6 @@ fn importing_never_overwrites_an_existing_document() {
         )["ok"],
         json!(true)
     );
-    // `doc_src` 本来就存在 ✓ ⇒ 用同一个 id 导入必须被拒 ✓。
     let refused = call(
         &mut workspace,
         "import_project",
@@ -179,7 +175,6 @@ fn a_corrupted_package_is_refused_with_a_checksum_reason() {
         )["ok"],
         json!(true)
     );
-    // **改动头部的字节** ✓（把第 4 个字节翻一下 ✓ —— 一定落在第一个文件的字段里 ✓）。
     let mut bytes = std::fs::read(&pack).unwrap();
     bytes[4] ^= 0xff;
     let broken = root.join("broken.yanshi");
@@ -200,7 +195,6 @@ fn something_that_is_not_a_project_package_says_what_it_contains() {
     let root = temp_dir("not_a_pack");
     let _cleanup_3 = Cleanup(root.clone());
     let mut workspace = workspace(&root);
-    // **自己造一个 tar** ✓：只有一个说明文件 ✓ ⇒ 缺 atoms.jsonl ✓。
     let tar = yanshi_server::archive::write_tar(&[yanshi_server::archive::TarEntry {
         path: "README.txt".to_string(),
         bytes: b"not a project".to_vec(),
@@ -232,14 +226,11 @@ fn a_blob_whose_content_does_not_match_its_hash_is_refused() {
             path: "atoms.jsonl".to_string(),
             bytes: b"{\"seq\":1}\n".to_vec(),
         },
-        // **包必须显式声明编码** ✓（缺了它会被"没有 blobs.encoding"先拦下 ✓ ——
-        // 那条判据在 `export_small.rs` 里 ✓；这里要测的是**哈希不符** ✓）。
         yanshi_server::archive::TarEntry {
             path: "blobs.encoding".to_string(),
             bytes: b"zlib".to_vec(),
         },
         yanshi_server::archive::TarEntry {
-            // 路径写着"全零"的哈希 ✓，但内容不是它 ✓ ⇒ 必须被拒 ✓。
             path: format!("blobs/sha256/00/00/{}", "0".repeat(64)),
             bytes: yanshi_render::png::zlib_compress_best(b"this is not the content of that hash"),
         },
@@ -254,7 +245,6 @@ fn a_blob_whose_content_does_not_match_its_hash_is_refused() {
     assert_eq!(refused["ok"], json!(false), "{refused}");
     let detail = refused["context"]["detail"].as_str().unwrap_or_default();
     assert!(detail.contains("blob"), "要说清是 blob 坏了：{detail}");
-    // **而且不许留下半成品** ✓（文档根本没有被建出来 ✓）。
     assert!(
         !root.join("docs/doc_bad_blob").exists(),
         "被拒的导入不该留下文档目录 ✗"

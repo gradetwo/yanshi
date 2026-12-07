@@ -1,25 +1,13 @@
 #!/usr/bin/env node
-// **`perspective` 的恒等 quad 必须**保住透明边距**（第 1329 轮；已知红，见 known-red）
 //
-// **⇒ 为什么有这条** ✗：
 //   补丁 `photo-fix` 新增了 `perspective_identity_is_exact_in_document_render` ⇒ 而它用
-//   **整幅不透明**的 `RasterPatch`（`alpha=255` 全片）⇒ **没有「透明边距」这个条件**。
-//   ⇒ 我实测「图层里一个不透明矩形 + 四周透明」⇒ 加 `perspective`（quad = 矩形四角）⇒
-//   **整幅被填成矩形色**（六个采样点全蓝）✗
 //
-// **⇒ 而第 1330 轮查清：那不是缺陷，是**我搞错了语义** ✗**
-//   `perspective` 的意思是「**把整幅画布映射到给定 quad**」（corner-pin）⇒
 //   所以**真恒等 = quad 为**画布四角****（`(0,0),(W,0),(W,H),(0,H)`）
-//   ⇒ 我上一轮用「矩形四角」⇒ 那是**把画布挤进矩形** ⇒ 于是边距读到矩形色 ⇒
-//     **那是正确行为** ✓（实测：画布四角 quad ⇒ **0 个像素变化**）
-//   ⇒ 而「矩形四角」那种输入**另有其正当语义** ⇒ 不留断言 ✓
 //
-// **⇒ 断什么**：
 //   ① 不加调整时：边距是背景（白）、矩形内是矩形色  ← 前提
 //   ② `perspective`（quad = 矩形四角）之后：边距**仍是背景**
 //   ③ 矩形内**仍是**矩形色
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);
@@ -96,12 +84,10 @@ const rectBefore = [[100, 75], [60, 60], [140, 100]].every(([x, y]) => isRect(A.
 if (bgBefore && rectBefore) ok("① 基线正确：边距是背景、矩形内是矩形色");
 else { bad(`① 基线就不对（bg=${bgBefore} rect=${rectBefore}）⇒ 判据前提不成立`); }
 
-// ---- 恒等 quad ⇒ 边距必须仍是背景 ----
 const D1 = await mk();
 if (!D1) { console.error("  ⊘ 不可判：建文档失败"); process.exit(3); }
 const r1 = await post("/api/tools/add_adjustment", {
   layer_id: "L", adjustment_type: "perspective",
-  // **⇒ 真恒等 = 画布四角** ✓（第 1330 轮实测：那样 0 个像素变化）
   params: { quad: [[0, 0], [W, 0], [W, H], [0, H]], auto_crop: false },
 }, D1.doc, D1.token);
 const f1 = await exp(D1.doc, D1.token, "pm_after");

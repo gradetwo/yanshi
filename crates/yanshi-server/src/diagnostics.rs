@@ -154,7 +154,6 @@ pub fn log_line(text: impl AsRef<str>) {
     if let Ok(mut ring) = log_ring().lock() {
         ring.push(text.to_owned());
     }
-    // **照旧写 stderr** ✓：交互式启动时人还是要在终端里看到它 ✓。
     eprintln!("{text}");
 }
 
@@ -339,7 +338,6 @@ struct Redactor<'a> {
 impl<'a> Redactor<'a> {
     fn new(secrets: &'a [String]) -> Self {
         Self {
-            // **过短的"机密"不参与全局替换** ✗：1~3 个字符的串几乎必然误伤正文 ✓。
             secrets: secrets.iter().filter(|value| value.len() >= 4).collect(),
             secret_hits: 0,
             home_hits: 0,
@@ -379,7 +377,6 @@ impl<'a> Redactor<'a> {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
         'outer: loop {
-            // 找**最靠前**的那个名字（保证从左到右不再回头 ✓）。
             let mut best: Option<(usize, &str)> = None;
             for name in NAMES {
                 if let Some(index) = rest.find(name) {
@@ -396,7 +393,6 @@ impl<'a> Redactor<'a> {
             out.push_str(name);
             out.push_str(REDACTED);
             let after = index + name.len();
-            // 值的边界：`&` `"` `'` 空白 `?` `#` 与行尾 ✓。
             let tail = &rest[after..];
             let end = tail
                 .find(|ch: char| {
@@ -408,11 +404,9 @@ impl<'a> Redactor<'a> {
                         || ch.is_whitespace()
                 })
                 .unwrap_or(tail.len());
-            // **空值也算命中** ✓（`token=` 本身就是"这里有令牌"的证据 ✓）。
             hits += 1;
             rest = &tail[end..];
         }
-        // `Authorization: Bearer <令牌>` 里的令牌也要洗 ✓（它不带 `=` 前缀 ✓）。
         let (out, bearer) = Self::replace_bearer(&out);
         (out, hits + bearer)
     }
@@ -443,7 +437,6 @@ impl<'a> Redactor<'a> {
     fn replace_home(text: &str) -> (String, usize) {
         let mut out = text.to_owned();
         let mut hits = 0;
-        // ① 显式 HOME（最可靠 ✓）。
         for key in ["HOME", "USERPROFILE"] {
             if let Ok(home) = std::env::var(key) {
                 if home.len() > 1 {
@@ -453,7 +446,6 @@ impl<'a> Redactor<'a> {
                 }
             }
         }
-        // ② 通用前缀（HOME 没设 / 路径来自别的机器时兜底 ✓）。
         for prefix in ["/home/", "/Users/", "C:\\Users\\"] {
             while let Some(start) = out.find(prefix) {
                 let after = start + prefix.len();
@@ -463,7 +455,6 @@ impl<'a> Redactor<'a> {
                     .map(|index| after + index)
                     .unwrap_or(out.len());
                 if end <= after {
-                    // 空用户名（如 `/home//x`）⇒ 只洗前缀，避免原地打转 ✓。
                     out.replace_range(start..after, "~");
                 } else {
                     out.replace_range(start..end, "~");
@@ -499,7 +490,6 @@ impl<'a> Redactor<'a> {
                 let mut out = Map::new();
                 for (key, item) in map {
                     if is_secret_key(key) {
-                        // **键名本身就是机密** ⇒ 连值都不看，直接占位 ✓。
                         out.insert(key.clone(), Value::String(REDACTED.to_owned()));
                         self.secret_hits += 1;
                     } else {
@@ -846,7 +836,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         ));
     }
 
-    // ---- 组装（顺序固定 = ENTRY_NAMES ✓）---------------------------------
     let build = json!({
         "platform": {
             "os": std::env::consts::OS,
@@ -956,10 +945,8 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         ),
     );
     push("thumbnail.bin", thumbnail_bytes);
-    // **去密报告占位** ✓：内容要等所有文本洗完之后才有数字 ✓（见下面 ✓）。
     push("privacy.json", Vec::new());
 
-    // ---- 去密（所有文本条目一起洗 ✓）-------------------------------------
     let mut redactor = Redactor::new(&request.facts.secrets);
     for entry in &mut entries {
         if entry.path == "thumbnail.bin" {
@@ -969,9 +956,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         entry.bytes = redactor.text(&text).into_bytes();
     }
 
-    // ---- 体积裁剪（**先裁到给 README 留出余量** ✓）-----------------------
-    // **余量按上限取比例** ✓：写死 64 KiB 会让很小的自定义上限把 target 压成 0 ✓
-    //（于是所有条目都被砍光 ✗）；取 `min(64 KiB, 上限/4)` ✓ ⇒ 小上限也有意义 ✓。
     let readme_reserve = (64 * 1024).min(limits.max_content_bytes / 4);
     let content_target = limits.max_content_bytes.saturating_sub(readme_reserve);
     let mut trimmed = Vec::new();
@@ -983,12 +967,10 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         content_target,
     );
 
-    // ---- README（最后生成 ✓，因为要写清裁掉了什么 ✓）--------------------
     let readme = build_readme(&request.doc_id, &notes, &trimmed);
     if let Some(entry) = entries.iter_mut().find(|entry| entry.path == "README.txt") {
         entry.bytes = readme.into_bytes();
     }
-    // README 也可能带进机密（notes 里有告警原文 ✓）⇒ 单独再洗一遍 ✓。
     if let Some(entry) = entries.iter_mut().find(|entry| entry.path == "README.txt") {
         let text = String::from_utf8_lossy(&entry.bytes).into_owned();
         entry.bytes = redactor.text(&text).into_bytes();
@@ -997,7 +979,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
     // ---- 最终上限断言 -----------------------------------------------------
     let mut content_bytes: usize = entries.iter().map(|entry| entry.bytes.len()).sum();
     if content_bytes > limits.max_content_bytes {
-        // 兜底：把原子与 stderr 再砍一半，直到进线 ✓（README 本身很小 ✓）。
         while content_bytes > limits.max_content_bytes {
             let before = content_bytes;
             halve_entry(&mut entries, "atoms.jsonl");
@@ -1031,7 +1012,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
     }
     content_bytes = entries.iter().map(|entry| entry.bytes.len()).sum();
 
-    // 顺序与 ENTRY_NAMES 对齐 ✓（README 占位时就已经按下标放好 ✓）。
     let mut by_name: std::collections::BTreeMap<String, Vec<u8>> = entries
         .into_iter()
         .map(|entry| (entry.path, entry.bytes))
@@ -1121,7 +1101,6 @@ fn atom_lines(workspace: &Workspace, doc_id: &str) -> (Vec<String>, usize, u64) 
         .iter()
         .map(|atom| match serde_json::to_string(atom) {
             Ok(text) if text.len() <= MAX_ATOM_LINE_BYTES => text,
-            // **超长原子退化成摘要对象** ✓：截断原始 JSON 会写出半截行 ✗（JSONL 就不能逐行解析了 ✓）。
             Ok(text) => json!({
                 "seq": atom.seq,
                 "id": atom.id,
@@ -1157,7 +1136,6 @@ fn to_json_bytes(value: &Value, max: usize, notes: &mut Vec<String>, name: &str)
     if bytes.len() <= max {
         return bytes;
     }
-    // **超限就只剩一个说明对象** ✓ —— 宁可条目小、也不交出无界归档 ✓。
     notes.push(format!(
         "{name} {} 字节超过条目上限 {} ⇒ 已降级为说明对象。",
         bytes.len(),
@@ -1211,7 +1189,6 @@ fn trim_to_budget(
     target: usize,
 ) {
     let total = |entries: &[TarEntry]| -> usize { entries.iter().map(|e| e.bytes.len()).sum() };
-    // ① 缩略图（最大、最不关键 ✓）。
     if total(entries) > target {
         if let Some(entry) = entries
             .iter_mut()
@@ -1237,7 +1214,6 @@ fn trim_to_budget(
             }
         }
     }
-    // ② 原子（从最早的一半开始丢 ✓）。
     let mut guard = 0;
     while total(entries) > target && atom_lines.len() > 1 && guard < 32 {
         guard += 1;
@@ -1247,8 +1223,6 @@ fn trim_to_budget(
         if let Some(entry) = entries.iter_mut().find(|entry| entry.path == "atoms.jsonl") {
             entry.bytes = atom_lines.join("\n").into_bytes();
         }
-        // **元数据必须跟着改** ✗：否则 `atoms.meta.json` 会写"包含 1000 条"，
-        // 而 `atoms.jsonl` 只剩 400 条 ✓ —— **自述与实物不符**正是这个包要消灭的东西 ✓。
         if let Some(meta) = entries
             .iter_mut()
             .find(|entry| entry.path == "atoms.meta.json")
@@ -1269,7 +1243,6 @@ fn trim_to_budget(
             atom_lines.len()
         ));
     }
-    // ③ stderr（保留最新的 ✓）。
     guard = 0;
     while total(entries) > target && guard < 32 {
         guard += 1;
@@ -1290,7 +1263,6 @@ fn trim_to_budget(
         if !trimmed.iter().any(|name| name == "stderr.log") {
             trimmed.push("stderr.log".to_owned());
         }
-        // 同样要让 `stderr.meta.json` 承认这次裁剪 ✓（自述与实物必须一致 ✓）。
         if let Some(meta) = entries
             .iter_mut()
             .find(|entry| entry.path == "stderr.meta.json")
@@ -1486,7 +1458,6 @@ mod tests {
         truncate_chars(&mut text, 31, "…");
         assert!(text.len() <= 31 + "…".len());
         assert!(text.ends_with('…'));
-        // 还能当字符串用（没有断裂的 UTF-8 ✓）。
         assert_eq!(text.chars().count(), 10);
     }
 
@@ -1508,7 +1479,6 @@ mod tests {
     /// **能红**：把 `panic_log_path` 的空值过滤去掉 ⇒ 空串变 `Some("")` ⇒ 红 ✓。
     #[test]
     fn panic_log_path_empty_env_is_none() {
-        // **只动本进程自己的 yanshi 专属变量 ✓，用完即恢复 ✓**。
         let prev = std::env::var(PANIC_LOG_ENV).ok();
         std::env::set_var(PANIC_LOG_ENV, "");
         assert!(panic_log_path().is_none());

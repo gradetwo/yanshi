@@ -18,7 +18,6 @@ use yanshi_mcp::{serve, McpOptions};
 
 #[test]
 fn a_line_beyond_the_cap_is_answered_with_an_error_and_the_server_survives() {
-    // 上限是 64 KiB ⇒ 给 256 KiB 且**带换行**，之后再发一行 ping ✓
     let mut input = vec![b'x'; 256 * 1024];
     input.push(b'\n');
     input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n");
@@ -52,7 +51,6 @@ fn a_line_beyond_the_cap_is_answered_with_an_error_and_the_server_survives() {
 
 #[test]
 fn a_line_beyond_the_cap_without_newline_is_discarded_too() {
-    // 100 KiB 且**不带换行**、在 1 MiB 丢弃上限内 ⇒ 到 EOF 时同样只丢该行，不杀进程。
     let input = vec![b'x'; 100 * 1024];
     let mut output: Vec<u8> = Vec::new();
     let result = serve(Cursor::new(input), &mut output, McpOptions::default());
@@ -71,9 +69,7 @@ fn a_line_beyond_the_cap_without_newline_is_discarded_too() {
 
 #[test]
 fn a_line_without_newline_past_the_discard_cap_still_fails() {
-    // 64 KiB 上限 + 1 MiB 丢弃上限都越过、仍无行尾 ⇒ 返回 Err（旧行为只留给这种病态输入）。
     // 长度算法：65,537 字节越过行上限（第 65,537 个字节让 bytes.len() > 65536），
-    // 再 1,048,577 字节越过丢弃上限 ⇒ 输入共 64 KiB + 1 MiB + 2 字节。
     let input = vec![b'x'; 64 * 1024 + 1024 * 1024 + 2];
     let mut output: Vec<u8> = Vec::new();
     let result = serve(Cursor::new(input), &mut output, McpOptions::default());
@@ -102,7 +98,6 @@ fn normal_lines_still_work() {
 
 #[test]
 fn overlong_line_with_early_id_is_answered_with_that_id() {
-    // 超限行的 id 在行首 ⇒ 错误回执必须带这个 id；否则按 id 等回执的客户端永远等不到它 ⇒ 静默挂起。
     // 构造：tools/call，id=7，message 里填 x 到整行 70,000 字节；之后再发一行 ping。
     let head = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"batch\",\"arguments\":{\"calls\":[],\"message\":\"";
     let tail = "\"}}}\n";
@@ -165,8 +160,6 @@ fn overlong_line_with_string_id_is_answered_with_that_string_id() {
 
 #[test]
 fn overlong_line_with_only_nested_id_still_uses_null() {
-    // 顶层没有 id、params 里嵌套一个 id ⇒ 嵌套 id 不是请求 id，回执仍是 null。
-    // （变异：把回带改成首次出现 ⇒ 这条红，因为它会把嵌套的 123 当请求 id。）
     let head = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"batch\",\"arguments\":{\"id\":123,\"message\":\"";
     let tail = "\"}}}\n";
     let pad = 70_000 - head.len() - tail.len();

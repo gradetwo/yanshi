@@ -60,9 +60,7 @@ fn every_script_variable_is_assigned_somewhere() {
     let mut problems = Vec::new();
     for script in &scripts {
         let raw = std::fs::read_to_string(script).expect("脚本应当是 UTF-8");
-        // **先剥掉带引号的 heredoc 体** ✓ —— 定界符带引号（`<<'TAG'` / `<<"TAG"` /
         // `<<-'TAG'`）时体是字面量，bash 不展开，里面的 `$var` 不是 bash 引用。
-        // 不带引号的 heredoc 会展开 ⇒ 保留，继续扫。结束行必须是整行等于定界符。
         let mut kept: Vec<&str> = Vec::new();
         let mut heredoc: Option<String> = None;
         for line in raw.lines() {
@@ -98,7 +96,6 @@ fn every_script_variable_is_assigned_somewhere() {
             kept.push(line);
         }
         let text = kept.join("\n");
-        // **再剥掉注释** ✓ —— 注释里出现变量名是正常的 ✓（这次那两处就在注释里 ✓）。
         let code: String = text
             .lines()
             .map(|line| match line.find('#') {
@@ -107,17 +104,13 @@ fn every_script_variable_is_assigned_somewhere() {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        // **收集赋值** ✓。
         let mut assigned: BTreeSet<String> = BTreeSet::new();
         for token in code.split(|c: char| {
             !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '{' || c == '}')
         }) {
-            // `x=…` / `x+=…` 这两种形式：上面那个切分会把 `x=` 切成 `x` 与空 ✓
-            // ⇒ 换个更直接的办法：在原文里找 `name=` 与 `name+=` ✓（见下 ✓）。
             let _ = token;
         }
         for (index, _) in code.match_indices('=') {
-            // 往左取标识符 ✓
             let before = &code[..index];
             let name: String = before
                 .chars()
@@ -132,7 +125,6 @@ fn every_script_variable_is_assigned_somewhere() {
                 assigned.insert(name);
             }
         }
-        // `for x in` / `read x` / `local x` / `declare x` / `export x` ✓
         for keyword in [
             "for ", "read ", "read -r ", "local ", "declare ", "export ", "unset ",
         ] {
@@ -147,7 +139,6 @@ fn every_script_variable_is_assigned_somewhere() {
                 }
             }
         }
-        // `while IFS= read -r x` 那种：`read -r` 后面也可能带别的参数 ✓ ⇒ 再兜一层 ✓。
         for (index, _) in code.match_indices("read ") {
             let rest = &code[index + 5..];
             for word in rest.split_whitespace().take(3) {
@@ -158,7 +149,6 @@ fn every_script_variable_is_assigned_somewhere() {
             }
         }
 
-        // **收集引用** ✓。
         let bytes = code.as_bytes();
         let mut index = 0usize;
         while index < bytes.len() {

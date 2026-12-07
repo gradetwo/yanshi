@@ -54,7 +54,6 @@ fn native_digests_for_the_shared_smoke_scene() {
     let w = render["w"].as_f64().expect("场景缺少 render.w");
     let h = render["h"].as_f64().expect("场景缺少 render.h");
 
-    // **与脚本文本完全同序的构造** ✓：新建 → 整串原子一次装载 → 同一块区域渲染 ✓。
     let mut kernel = Kernel::new(doc_id, tile_size, width, height, memory_limit)
         .expect("构造内核失败（场景参数非法）");
     kernel
@@ -69,7 +68,6 @@ fn native_digests_for_the_shared_smoke_scene() {
         "RGBA 长度与请求区域不符"
     );
 
-    // **确定性自检** ✓：同一输入两次渲染必须逐字节相同 ✓（不是黄金常数 ✓）。
     let second = kernel.render_region(bbox).expect("第二次区域渲染失败");
     assert_eq!(
         first.rgba8, second.rgba8,

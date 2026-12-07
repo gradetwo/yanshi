@@ -34,7 +34,6 @@ fn preview_fetch_forces_tier_and_records_it() {
     assert_eq!((replayed.width, replayed.height), (240, 160));
     assert_eq!(replayed.record.developed_max_edge, None);
 
-    // 预览取图：同一份记录、强制 64 档 ⇒ 64×42（160×64÷240 = 42），
     // 产物 record 记本次档位。
     let mut warnings = Vec::new();
     let preview = develop_raw_source_preview(&bytes, Some(&record_json), 64, &mut warnings)
@@ -42,7 +41,6 @@ fn preview_fetch_forces_tier_and_records_it() {
     assert_eq!((preview.width, preview.height), (64, 42));
     assert_eq!(preview.record.developed_max_edge, Some(64));
 
-    // 预览记录再凭记录重放 ⇒ 仍是预览档（档位凭记录复原，
     // 不需要调用方再点名）。
     let preview_json = serde_json::to_value(&preview.record).expect("预览 record 可序列化");
     let mut warnings = Vec::new();

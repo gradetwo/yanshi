@@ -1,31 +1,15 @@
 #!/usr/bin/env node
 // **C1：`color_space` 显式颜色单位**（`brush_stroke` / `medium_stroke`）：
 //   新参数 `color_space: "srgb" | "linear"` 作用于 `color` 与 `color_to`；
-//   不传 ⇒ 现行量级切换原样保留（浮点数组 = 线性，任一分量 > 1 = sRGB 字节）；
-//   `"srgb"` ⇒ 0..1 浮点数组按 sRGB 字节解释（`v*255` 取整再解码）；
-//   `"linear"` ⇒ 浮点数组按线性直通（即使分量 > 1 也不 reroute 到字节分支）；
 //   对象式 / hex 不受参数影响（恒为字节）。
 //   回执 `applied.color_space` 回显实际生效的单位：`"linear"` / `"srgb_bytes"` / `"hex"`。
 //
-// **判据**（每臂独立文档，免得前一笔污染后一臂的采样；`100%_Opaque` 全不透明 ⇒
-//   采样值就是笔色本身，探针实测浮点 [0.45,0.38,0.30] ⇒ (179,166,149)、
-//   字节 [115,97,77] ⇒ (115,97,77)，逐点一致）：
-//   ① brush `color:[0.45,0.38,0.30]` + `color_space:"srgb"` ⇒ 显示即 (115,97,77)（±3），
 //      且 `applied.color_space == "srgb_bytes"`；
-//   ② 同色字节臂 `[115,97,77]`（不传参数）⇒ 与 ① 逐通道 |Δ| ≤ 3（同一条字节管线）；
-//   ③ 不传 `color_space` 的浮点臂 ⇒ 显示 (179,166,149)（±3），回显 `"linear"`（缺省不变）；
-//   ④ `color_space:"linear"` + 同数组 ⇒ 与 ③ 逐通道 |Δ| ≤ 3，回显 `"linear"`；
-//   ⑤ 非法值 `"lab"` ⇒ `ok:false` + `invalid_argument`，报错里列出两个允许值；
 //   ⑥ medium_stroke：srgb 浮点臂与字节臂中位色 |Δ| ≤ 8，回显 `"srgb_bytes"`；
 //      线性浮点臂红通道比 srgb 臂高 ≥ 20，回显 `"linear"`；
-//   ⑦ hex + 显式 `"srgb"` ⇒ 回显仍是 `"hex"`；对象式 + 显式 `"linear"` ⇒ 回显仍是 `"srgb_bytes"`
 //     （对象式 / hex 不受参数影响）；
 //   ⑧ `color_to` 也认 `color_space`：srgb 渐变末端绿通道 < 60，缺省渐变末端绿通道 > 70。
 //
-// **变异**：`color_space` 参数被忽略（总走量级切换）⇒ ①⑥⑧ 红；
-//   缺省改成 srgb（浮点一律按字节解释）⇒ ③④ 红；
-//   回显恒写 `"srgb_bytes"` ⇒ ③④⑥ 的线性臂红；
-//   `color_to` 不认参数 ⇒ ⑧ 的 srgb 臂红。
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-color-space.mjs <base-url>"); process.exit(2); }
 
@@ -81,11 +65,9 @@ const brushArm = async (doc, args) => {
 const srgb = await brushArm(`cs-srgb-${process.pid}`, { color: [0.45, 0.38, 0.30], color_space: "srgb" });
 check(srgb.r.applied?.color_space === "srgb_bytes", `① srgb 浮点臂回显 color_space=${srgb.r.applied?.color_space}（应为 srgb_bytes）`);
 check(close(srgb.sample, [115, 97, 77], 3), `① srgb [0.45,0.38,0.30] 显示=${JSON.stringify(srgb.sample)}（应为 115,97,77 ±3）`);
-// ② 字节臂（同一条字节管线 ⇒ 与 ① 逐通道一致）
 const byte = await brushArm(`cs-byte-${process.pid}`, { color: [115, 97, 77] });
 check(close(byte.sample, [115, 97, 77], 3), `② 字节 [115,97,77] 显示=${JSON.stringify(byte.sample)}（应为 115,97,77 ±3）`);
 check(close(srgb.sample, byte.sample, 3), `② srgb 浮点臂与字节臂逐通道 |Δ|≤3（实测 ${JSON.stringify(srgb.sample)} vs ${JSON.stringify(byte.sample)}）`);
-// ③ 缺省浮点臂（量级切换原样保留 ⇒ 线性）
 const def = await brushArm(`cs-def-${process.pid}`, { color: [0.45, 0.38, 0.30] });
 check(def.r.applied?.color_space === "linear", `③ 不传 color_space 回显 color_space=${def.r.applied?.color_space}（应为 linear）`);
 check(close(def.sample, [179, 166, 149], 3), `③ 缺省浮点 [0.45,0.38,0.30] 显示=${JSON.stringify(def.sample)}（应为 179,166,149 ±3，缺省仍是线性）`);

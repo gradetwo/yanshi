@@ -1,19 +1,8 @@
 #!/usr/bin/env node
-// **★ 大文档冷开之后必须还能继续画（快照那条路不许把文档开坏）✗ ★**（2026-10-16 ✓）
 //
-// **∴ 症状 ✗**（**本机独立复现 ✓，第三方同报 ✓**）：文档原子数 ≥ `SNAPSHOT_LAG_ATOMS`（**1000** ✓）
-//   时磁盘上会出现 `snapshot-<seq>.json` ✓ ⇒ **换一个进程重开**就走「快照 ＋ 尾巴」✗ ⇒
-//   `head_seq` 变 **0** ✗、**再提交一笔直接失败** ✗（`渲染区域 … 与文档 0×0 不相交` ✓）、
-//   此后 `get_document` 取不到 ✗ ⇒ **∴ 那不是"慢"** ✗ 而**是"可编辑文档被开坏"** ✓ ★
 //
-// **∴ 判什么 ✗**（**五条 ✓，全部只走真实 API ✓，而且**必须真的重启进程**✗ —— 不重启就测不到这条路 ✓**）：
-//   ① 造到磁盘上**真的有快照** ✓（没造出来就**判不了 ⇒ 退 3** ✗，不许当"通过" ✓）；
-//   ② **冷开**之后 `head_seq` 必须**不是 0** ✓ 且层/对象数**与重启前一致** ✓；
-//   ③ 冷开之后**再提交一笔必须成功** ✓（修前这里是 `ok=false` ✗），且只多出一个对象 ✓；
 //   ④ **锚点**也要在 ✓（`get_anchors` ⇒ 名字与坐标一致 ✓）；
-//   ⑤ **两次冷开出图逐字节一致** ✓（第二次冷开前的画面 vs 第二次冷开后的画面 ✓ —— 两本账 ✓）。
 //
-// **∴ 能红 ✓**：把 `service.rs` 的打开路径改回「快照 ＋ 尾巴」⇒ ②③ 立刻红 ✓（本机修前实测就是这个形态 ✓）。
 //
 // 用法：node scripts/tool-snapshot-reopen.mjs [--atoms 1100] [--keep]
 import { sleep } from "./lib/criteria-harness.mjs";
@@ -21,9 +10,6 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-// **∴ 临时目录必须用**共享清理模块**✗**（本仓约定 ✓，判据 `scripts_clean_their_temp_dirs.rs` ✓）：
-//   **∴ 教训 ✗**：我第一版自己写 `rmSync` ✓ ⇒ 那条约定测试**当场红** ✗（`__cleanupTemp`／`temp-dirs.mjs` 二者必居其一 ✓）
-//   ⇒ **∴ 用推荐路径** ✓：`trackTemp` **顺带注册**清理 ＋ 信号处理 ✓（调用方不用再写 ✓）。
 import { trackTemp } from "./lib/temp-dirs.mjs";
 
 const argv = process.argv.slice(2);
@@ -41,9 +27,6 @@ const startServer = async () => {
   const child = spawn(BIN, ["--bind", `127.0.0.1:${PORT}`, "--root", root, "--doc", "boot",
     "--width", "32", "--height", "32"], { stdio: ["ignore", "pipe", "pipe"] });
 
-  // **∴ 兜底 ✗**：**∴ 判据中途抛错也要收掉这个子进程 ✓**
-  //   ⇒ **∴ 因为**正常路径的 kill 不会执行 ✗ ⇒ **∴ 实测漏过一个活了 **3 小时 56 分**的 serve ✗**
-  //   ⇒ **∴ 所以**每个 spawn 都挂一条 exit 监听 ✓（**∴ 已死的进程 kill 抛错 ⇒ catch 掉 ✓**）
   process.on("exit", () => { try { child.kill("SIGKILL"); } catch { /* 已经没了 */ } });
 
   let stderr = "";
@@ -89,7 +72,6 @@ await call(token, "create_layer", { layer_id: "L2", name: "L2" });
 const anchor = await call(token, "set_anchor", { name: "eye", x: 48, y: 48 });
 console.log(`  ① 造数据：L1/L2 各就位｜set_anchor(eye) ⇒ ok=${anchor && anchor.ok}`);
 
-// 刷原子直到快照落盘 ✓（SNAPSHOT_LAG_ATOMS = 1000 ✓）
 let strokes = 0;
 while (snapshots().length === 0 && strokes < ATOMS + 200) {
   strokes += 1;
@@ -125,7 +107,6 @@ if (!reState || typeof reState.objects !== "number") {
   }
 }
 
-// ③ 冷开之后还能不能继续画 ✓
 const more = await call(token, "brush_stroke", { layer_id: "L2", object_id: "after_coldopen", brush: "100%_Opaque",
   size: 8, color: { r: 200, g: 40, b: 40, a: 255 }, points: [[30, 60], [80, 70]] });
 const afterState = await call(token, "get_document", {});
@@ -138,8 +119,6 @@ if (!more || more.ok !== true) {
 }
 
 // ④ 锚点还在不在 ✓
-// **∴ 实测返回是**名字 → {x,y} 的映射**✗**（我先按数组解析 ⇒ 自己误报了一次 ✗ ——
-//   这与第三方 README 里那句"没有把所有脚本错误算成产品缺陷"是同一条纪律 ✓）⇒ 两种写法都收 ✓。
 const anchorsReply = await call(token, "get_anchors", {});
 const raw = (anchorsReply && (anchorsReply.anchors || anchorsReply.items)) || {};
 const eye = Array.isArray(raw)
@@ -149,9 +128,6 @@ console.log(`  ④ 锚点：${JSON.stringify(raw).slice(0, 120)}`);
 if (!eye) failures.push("冷开之后**锚点 eye 不见了** ✗");
 else if (Math.round(eye.x) !== 48 || Math.round(eye.y) !== 48) failures.push(`锚点坐标变了：${eye.x},${eye.y} ≠ 48,48 ✗`);
 
-// ⑤ 两次冷开出图逐字节一致 ✓（再冷开一次 ✓）
-//   **∴ 关键 ✗**：这一对必须**在同一次提交之后各取一次** ✓ ——
-//   我第一版拿"第一次重启**前**"的去比"③ 提交**后**"的 ⇒ 画面本来就该变 ✗ ⇒ **自己误报一次** ✓。
 const beforeSecondOpen = await pixels(token);
 server.kill();
 await sleep(700);
@@ -167,8 +143,6 @@ if (!beforePixelsRef || !afterPixels) {
   console.log(`  ⑤ 冷开前后出图逐字节一致 ✓（${afterPixels.length} 字节 ✓）`);
 }
 
-// **∴ 先记下原子数 ✗**（我第一版删完才读 ⇒ 打印成「0 原子」✗ —— 自己的输出也不许撒谎 ✓）。
-//   **∴ 清理交给模块** ✓（它在 exit／信号时删三遍 ✓）—— **∴ 所以我这里不再自己 rmSync** ✗。
 const finalAtoms = atomCount();
 if (failures.length) {
   console.error(`❌ ${failures.length} 项没成立：`);

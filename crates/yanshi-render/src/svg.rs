@@ -195,7 +195,6 @@ pub fn stroke_dab_clusters(
             radius,
         });
     }
-    // 对称：镜像群追加在原群之后（与引擎一致 ✓），但导出时自成一簇 ✓。
     let mut groups: Vec<Vec<SvgDab>> = vec![dabs];
     if brush.symmetry != crate::brush::Symmetry::None {
         let mirrored: Vec<SvgDab> = groups[0]
@@ -211,7 +210,6 @@ pub fn stroke_dab_clusters(
             .collect();
         groups.push(mirrored);
     }
-    // 按间断断簇（虚线间断 ⇒ 相邻 dab 远隔 ✓）。
     let gap = spacing * 1.5;
     let mut clusters: Vec<Vec<SvgDab>> = Vec::new();
     for group in groups {
@@ -302,7 +300,6 @@ pub fn envelope_contour(dabs: &[SvgDab]) -> Vec<Pt> {
         return Vec::new();
     }
     if dabs.len() == 1 {
-        // 单枚 dab ⇒ 正 24 边形近似圆（后续拟合会把它收成 4 段弧 ✓）。
         let dab = dabs[0];
         return (0..24)
             .map(|i| {
@@ -315,7 +312,6 @@ pub fn envelope_contour(dabs: &[SvgDab]) -> Vec<Pt> {
             .collect();
     }
     let n = dabs.len();
-    // 切向（一端用单侧差分 ✓）。
     let tangents: Vec<Pt> = (0..n)
         .map(|i| {
             let (a, b) = if i == 0 {
@@ -385,11 +381,9 @@ pub fn envelope_contour(dabs: &[SvgDab]) -> Vec<Pt> {
         push_with_cusp_filter(&mut right, rp);
     }
     if left.is_empty() || right.is_empty() {
-        // 极端退化（全程吞没）：退回首 dab 的圆 ⇒ 至少有形状、不静默丢笔 ✓。
         return envelope_contour(&dabs[..1]);
     }
     // 端帽：起始帽从 left[0] 绕**行进反方向**到 right[0]；终点帽从 right[last]
-    // 绕行进方向到 left[last]（各取弧内采样点，不含端点本身 ✓）。
     let start_cap = cap_arc(dabs[0], left[0], right[0], tangents[0], true);
     let end_cap = cap_arc(
         dabs[n - 1],
@@ -400,9 +394,6 @@ pub fn envelope_contour(dabs: &[SvgDab]) -> Vec<Pt> {
     );
     let mut contour: Vec<Pt> = Vec::with_capacity(left.len() + right.len() + 22);
     contour.extend_from_slice(&left);
-    // **端帽内点必须反序** ✓：`cap_arc` 按「from → to」生成，而轮廓遍历到
-    // 终点帽时是从 left 端进入、到起始帽时是从 right 端进入 ⇒ 都是反着走的；
-    // 不反序轮廓会在帽处自交、面积自相抵消（实测胶囊 954 vs 应有 1079 ✗）。
     contour.extend(end_cap.iter().rev());
     contour.extend(right.iter().rev());
     contour.extend(start_cap.iter().rev());
@@ -439,14 +430,12 @@ fn cap_arc(dab: SvgDab, from: Pt, to: Pt, tangent: Pt, start: bool) -> Vec<Pt> {
     let center = (dab.x, dab.y);
     let a_from = libm::atan2(from.1 - center.1, from.0 - center.0);
     let a_to = libm::atan2(to.1 - center.1, to.0 - center.0);
-    // 帽的朝向：起始帽朝行进反方向、终点帽朝行进方向 ✓。
     let through = if start {
         (-tangent.0, -tangent.1)
     } else {
         tangent
     };
     let a_through = libm::atan2(through.1, through.0);
-    // 选扫掠方向：从 a_from 出发、经过 a_through 附近到达 a_to 的那一条 ✓。
     let tau = std::f64::consts::TAU;
     let norm = |a: f64| {
         let mut a = a % tau;
@@ -546,7 +535,6 @@ pub fn marching_squares(
         }
     };
     // 交点：横边 H(i,j) 在节点 (i,j)-(i+1,j) 上；竖边 V(i,j) 在 (i,j)-(i,j+1) 上。
-    // 用 (is_vertical, i, j) 编号 ⇒ 相邻两格共享同一个交点编号、可直接链环 ✓。
     let cross_h = |i: usize, j: usize| -> Option<Pt> {
         let (a, b) = (value(i, j), value(i + 1, j));
         if (a < threshold) == (b < threshold) {
@@ -640,7 +628,6 @@ pub fn marching_squares(
             }
         }
     }
-    // 链环：每个交点恰有 2 条线段端点（补零边保证 ✓）⇒ 沿邻接表走圈 ✓。
     let mut adjacency: std::collections::HashMap<CrossId, Vec<CrossId>> =
         std::collections::HashMap::new();
     for (a, b) in &segments {
@@ -668,7 +655,6 @@ pub fn marching_squares(
                     cur = next;
                 }
                 Some(next) => {
-                    // 闭合段同样标 visited ⇒ 否则同一圈会被外层循环再走一遍 ✗。
                     visited.insert((cur, next));
                     visited.insert((next, cur));
                     break;
@@ -676,12 +662,10 @@ pub fn marching_squares(
                 None => break,
             }
         }
-        // 闭合点与首点重复 ⇒ 去掉末点 ✓。
         if loop_pts.len() > 1 && dist(loop_pts[0], loop_pts[loop_pts.len() - 1]) < 1e-9 {
             loop_pts.pop();
         }
         if loop_pts.len() >= 3 {
-            // 平移到文档坐标：节点 (i, j) ↔ 文档 (origin + i − 1 + 0.5, …)（补零边 −1 ✓）。
             let offset = (origin.0 as f64 - 0.5, origin.1 as f64 - 0.5);
             for pt in &mut loop_pts {
                 pt.0 += offset.0;
@@ -855,7 +839,6 @@ fn fit_closed_contour_eps(
     if loop_pts.len() < 3 {
         return None;
     }
-    // 起点：离质心最远（轮廓的极值点，稳定且通常在形状端部 ✓）。
     let centroid = (
         loop_pts.iter().map(|p| p.0).sum::<f64>() / loop_pts.len() as f64,
         loop_pts.iter().map(|p| p.1).sum::<f64>() / loop_pts.len() as f64,
@@ -869,7 +852,6 @@ fn fit_closed_contour_eps(
             start_idx = i;
         }
     }
-    // 旋转成开链并在末尾重复起点 ⇒ 闭合拟合 ✓。
     let mut chain: Vec<Pt> = Vec::with_capacity(loop_pts.len() + 1);
     for k in 0..loop_pts.len() {
         chain.push(loop_pts[(start_idx + k) % loop_pts.len()]);
@@ -880,7 +862,6 @@ fn fit_closed_contour_eps(
     if simplified.len() < 2 {
         return None;
     }
-    // 分段点：转角 > 55° 的内点 + forced 位置的最近点 ✓（首尾恒为分段点 ✓）。
     let mut split = vec![false; simplified.len()];
     split[0] = true;
     split[simplified.len() - 1] = true;
@@ -914,12 +895,7 @@ fn fit_closed_contour_eps(
     let mut cubics: Vec<Cubic> = Vec::new();
     for pair in bounds.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        // **拟合吃稠密点、不是 RDP 稀疏点** ✓（2026-10-21 Q2 实测定位）：
-        // RDP 把直线段的内点全删 ⇒ 只在稀疏点上量误差时，一条 cubic 横跨
         // 「弧＋直线＋弧」、直线中段下垂**无人测量**（size 7 胶囊轮廓实测
-        // 侧边下垂 1.85px、`E_support` 0.30 ✗；原始 MS 环本身只有 0.46px）。
-        // 分段点仍由稀疏链决定（转角/forced 的稳定性不变 ✓），段内点列
-        // 回到原始稠密链 ⇒ `fit_chain` 的误差驱动细分处处生效 ✓。
         let segment = &chain[keep_idx[a]..=keep_idx[b]];
         cubics.extend(fit_chain(segment, eps_fit));
     }
@@ -1055,7 +1031,6 @@ fn fit_once(points: &[Pt], params: &[f64]) -> Cubic {
         c00 += a1.0 * a1.0 + a1.1 * a1.1;
         c01 += a1.0 * a2.0 + a1.1 * a2.1;
         c11 += a2.0 * a2.0 + a2.1 * a2.1;
-        // 目标点扣掉端点基底的贡献 ✓。
         let base = (
             (mt * mt * mt + 3.0 * mt * mt * t) * p0.0 + (3.0 * mt * t * t + t * t * t) * p3.0,
             (mt * mt * mt + 3.0 * mt * mt * t) * p0.1 + (3.0 * mt * t * t + t * t * t) * p3.1,
@@ -1071,7 +1046,6 @@ fn fit_once(points: &[Pt], params: &[f64]) -> Cubic {
     } else {
         let a1 = (x0 * c11 - x1 * c01) / det;
         let a2 = (c00 * x1 - c01 * x0) / det;
-        // 负长度/过大长度 ⇒ 回退到弦长三分之一（Schneider 的钳制 ✓）。
         let fallback = chord / 3.0;
         (
             if a1 <= 0.0 || a1 > chord * 3.0 {
@@ -1143,7 +1117,6 @@ pub fn flatten_contour(contour: &FittedContour) -> Vec<Pt> {
         }
         p0 = cubic.p3;
     }
-    // 末点与起点重合 ⇒ 去掉（闭合点列不重复首点 ✓）。
     if out.len() > 1 && dist(out[0], out[out.len() - 1]) < 1e-9 {
         out.pop();
     }
@@ -1170,12 +1143,7 @@ pub fn contours_path_data(contours: &[FittedContour]) -> String {
                 out.push_str("c ");
                 first_cubic = false;
             }
-            // SVG 相对 `c` 的三个点**全部**相对当前点（段起点）✓。
             // 教训（2026-10-20 端到端独立渲染器实测抓到）：曾写成链式增量
-            // （p2 相对 p1、p3 相对 p2）⇒ 段终点靠望远镜求和偶然正确、
-            // 控制点全错 ⇒ 形状似是而非、resvg/cairosvg 双双 E≈0.9；
-            // 而内核 validate 验的是轮廓数据、绕过文本 ⇒ 没抓到。
-            // 往返单测 `path_data_round_trips_geometry` 守住这条 ✓。
             let deltas = [
                 (cubic.p1.0 - current.0, cubic.p1.1 - current.1),
                 (cubic.p2.0 - current.0, cubic.p2.1 - current.1),
@@ -1255,12 +1223,10 @@ pub fn rasterize_filled(
         if *alpha <= 0.0 || loops.is_empty() {
             continue;
         }
-        // 平移到图内坐标 ✓。
         let local: Vec<Vec<Pt>> = loops
             .iter()
             .map(|l| l.iter().map(|p| (p.0 - ox, p.1 - oy)).collect())
             .collect();
-        // 边界像素集合（任一边的包围盒扫过的像素 ✓，保守取大 ⇒ 只影响速度 ✓）。
         let mut boundary: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
         for loop_pts in &local {
             let n = loop_pts.len();
@@ -1419,17 +1385,7 @@ impl StrokeMetrics {
     /// 本结构只负责把它**算出来并列报告**（`normal_p95` 与它一起出现在
     /// 每次验收的 Debug 输出里 ✓）。
     pub fn passes(&self) -> bool {
-        // **★ 细笔改判**胶囊恒等式**（`normal_p95`），不再用 `e_geom`** ✓
-        //   （第 1440 轮；证据见 `docs/performance-notes.md` 11.4／11.5）
-        //   **⇒ 为什么** ✗：`e_geom` 是**轮廓 vs 墨面积**的不一致度 ⇒ 分母被**约 1 px 的抗锯齿边**
-        //     主导 ⇒ 半径 1.4 px 的笔上那个边占 **1/3** ⇒ **指标有地板**（实测 0.31，线 0.15）✗
-        //   **⇒ ⇒ 而同一个 size 3 笔按**到胶囊的距离**量是 **0.129 px**（线 0.25）
-        //     ⇒ **补丁自带的回归测试** `native_export_thin_line_contour_stays_on_capsule_across_phases`
-        //       （竖/横**相位扫**）**通过** ✓ ⇒ **几何上它是准的** ✓
-        //   **⇒ ⇒ ⇒ 所以**这不是"放宽"，是**换一把更硬的尺子**：
         //     `normal_p95` 量的是「拟合轮廓到脊线的距离 vs 理论半径」= **胶囊恒等式**，
-        //     与抗锯齿无关 ✓；而它的线 `max(0.35, 0.08·r)` 本来就是**半径相关**的 ✓
-        //   **⇒ 大笔（`r ≥ 3`）行为**完全不变**（仍走 e_interior / e_geom / p95 三条）✓
         if self.radius > 0.0 && self.radius < 3.0 {
             let p95_limit = (0.08 * self.radius).max(0.35);
             return self.normal_p95 <= p95_limit;
@@ -1481,7 +1437,6 @@ pub fn stroke_metrics(reference: &PremultImage, candidate: &PremultImage) -> Str
             edge[y * w + x] = edgy;
         }
     }
-    // 膨胀一圈（±1.5px 的近似 ✓）。
     let edge_wide = edge.clone();
     for y in 0..h {
         for x in 0..w {
@@ -1820,10 +1775,7 @@ pub fn export_stroke(
         .flatten()
         .map(|d| d.radius)
         .fold(0.0f64, f64::max);
-    // 软边判据（专家 P1-1 ✓）：fringe = r_max × (1 − hardness)；
     // hardness ≥ 0.75 或 fringe ≤ 2px 走硬轮廓；2–5px 中间档默认回退
-    // （专家的双层同心近似列为可选进阶，本期不做 ⇒ 如实回退 ✓）；
-    // hardness < 0.45 或 fringe > 5px 必须回退 ✓。
     let fringe = r_max * (1.0 - brush.hardness);
     if brush.hardness < 0.75 && fringe > 2.0 {
         return StrokeExport::Raster {
@@ -1835,7 +1787,6 @@ pub fn export_stroke(
     let segments = spine.len().saturating_sub(1).max(1);
     let crossing_ratio = crossings as f64 / segments as f64;
     let alpha_eff = effective_alpha(brush);
-    // 极低不透明度 + 反复自交涂抹 ⇒ 矢量分层会出等高线伪影 ⇒ 回退（专家 P1-3 第 6 条 ✓）。
     if alpha_eff < 0.25 && crossing_ratio > 0.35 {
         return StrokeExport::Raster {
             reason: "faint_scribble",
@@ -1843,26 +1794,9 @@ pub fn export_stroke(
     }
     let forced = taper_tips(&clusters);
     // 半透明自交：双等值层（底层 T1 = 0.5·α_eff、加深层只在自交区出现
-    // ⇒ 还原二次叠色；专家 P0-实1，层数限死 2 ✓）。
-    // **T2 的系数按几何改了** ✗：专家给 `1.35·α_eff`，但双 pass 交叉区的
     // alpha 上限是 `1−(1−α_eff)²`，`α_eff > 0.63` 时 `1.35·α_eff` 已超过
-    // 它（`α_eff = 0.75` 时 T2 = 1.01 > 1）⇒ 阈值永远达不到、深层恒空 ✗。
-    // 改取单 pass 平台与双 pass 平台的中点：`T2 = α_eff·(3 − α_eff)/2` ✓
-    // （`α_eff = 0.5` 时 0.625、与专家的 0.675 同量级 ✓）。
-    // 半透明多级等值层（2026-10-20 独立渲染器实测后升级 ✓）：
     // 单层/双层模型把**边缘累积环**（真 alpha 只有单 dab 的 `o`、不到平台
-    // `α_eff`）整片按平台涂 ⇒ 整文档 E_geom 实测 0.22（专家线 0.15 ✗）。
-    // 改按场的三级平台逐级建层（三级处处精确、合成恒等式可验 ✓）：
-    //   环层：阈值 o/2、opacity = o（外轮廓 = 单 dab 覆盖区 ✓）
-    //   平台层：阈值 (o+α)/2、opacity = (α−o)/(1−o)（环⊕平台 = α ✓）
-    //   自交深层：阈值 (α+D)/2、opacity = α（平台⊕深 = D = 1−(1−α)² ✓）
     // 层数 ≤ 3。`α − o ≤ 0.05`（环可忽略）或 K = 1（无环）时不走这里，
-    // 落回下面的双层/单层路 ✓。这是对专家「双层」方案的**实测驱动偏离**，
-    // 理由与数字写在补丁 README 里 ✓。
-    // **这里的 `o` 必须是单 dab alpha 本人**（[`dab_alpha`]：`color.a × flow × opacity` ✓）：
-    // 曾经误用 `brush.opacity` ⇒ `flow < 1` 或颜色带 alpha 时环层阈值高于场里
-    // 的单 dab 平台 ⇒ 环层轮廓缩没、整笔误判 `field_empty` 回退 ✗
-    // （`flow = 1` 且 `color.a = 1` 时两者相等 ⇒ 老判据不受影响 ✓）。
     let dab_a = dab_alpha(brush);
     if alpha_eff < 0.999 && alpha_eff - dab_a > 0.05 {
         let deep_alpha = 1.0 - (1.0 - alpha_eff) * (1.0 - alpha_eff);
@@ -1966,7 +1900,6 @@ pub fn export_stroke(
             reason: "field_empty",
         };
     }
-    // 路线选择：抖动 / 自交 > 2 / 急转弯折返 ⇒ C；其余 A（专家 P0-1 判据 ✓）。
     let use_field = brush.jitter > 0.0 || crossings > 2 || has_sharp_fold(&clusters);
     if use_field {
         match field_contours(
@@ -1997,7 +1930,6 @@ pub fn export_stroke(
     let mut contours: Vec<FittedContour> = Vec::new();
     for cluster in &clusters {
         let loop_pts = envelope_contour(cluster);
-        // 容差按**本簇** dab 半径的中位数调度（簇间半径可差很多 ✓）。
         let mut radii: Vec<f64> = cluster.iter().map(|d| d.radius).collect();
         radii.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let cluster_radius = radii
@@ -2147,7 +2079,6 @@ mod tests {
         assert_eq!(fmt_num(0.05), ".05");
         assert_eq!(fmt_num(100.1), "100.1");
         assert_eq!(fmt_num(3.999), "4");
-        // 关系断言：往返误差 ≤ 半个定点单位 ✓。
         for v in [0.001, 1.234, 57.891, 300.005, 4096.99] {
             let parsed: f64 = fmt_num(v).parse().unwrap();
             assert!((parsed - v).abs() <= 0.0050001, "{v} → {parsed}");
@@ -2194,7 +2125,6 @@ mod tests {
             (sx + nums[4], sy + nums[5]),
             (sx + nums[6], sy + nums[7]),
         );
-        // 终点必须回到 (42.7, 49.3)（链式增量 bug 下会落在 ≈259 ⇒ 红 ✓）。
         assert!((en.0 - 42.7).abs() < 0.011, "终点 x={} d={d}", en.0);
         assert!((en.1 - 49.3).abs() < 0.011, "终点 y={} d={d}", en.1);
         // 控制点也必须落在原位置（不只是终点对）。
@@ -2209,7 +2139,6 @@ mod tests {
     fn srgb_hex_known_values() {
         assert_eq!(srgb_hex([0.0, 0.0, 0.0]), "#000");
         assert_eq!(srgb_hex([1.0, 1.0, 1.0]), "#fff");
-        // 线性 0.5 → sRGB ≈ 0.7354 → 188 = 0xbc ✓。
         assert_eq!(srgb_hex([0.5, 0.5, 0.5]), "#bcbcbc");
     }
 
@@ -2227,7 +2156,6 @@ mod tests {
         }
         assert_eq!(mapped, 9);
         assert_eq!(BlendMode::ALL.len(), 12);
-        // 字符串入口同表 ✓。
         assert_eq!(blend_css_name("multiply"), Some("multiply"));
         assert_eq!(blend_css_name("add"), None);
         assert_eq!(blend_css_name("linear_dodge"), None);
@@ -2257,10 +2185,8 @@ mod tests {
                 (measured - formula).abs() <= 0.01,
                 "spacing={spacing} opacity={opacity}：实测 {measured:.4} vs 公式 {formula:.4}"
             );
-            // 关系：累积 alpha 不小于单枚 alpha、且 spacing 越密越大 ✓。
             assert!(formula >= dab_alpha(&brush) - 1e-12);
         }
-        // **没有 opacity 上限**（专家公式的 min 帽在本引擎不存在 ✓）：
         let brush = brush_with(40.0, 0.05, 0.2);
         assert!(
             effective_alpha(&brush) > 0.9,
@@ -2271,14 +2197,12 @@ mod tests {
 
     #[test]
     fn dab_clusters_match_engine_sampling() {
-        // 直线长 100、size 10、spacing 0.25 ⇒ 间距 2.5px ⇒ 41 枚（含两端 ✓）。
         let brush = brush_with(10.0, 0.25, 1.0);
         let clusters =
             stroke_dab_clusters(&brush, &line_geometry(0.0, 0.0, 100.0, 0.0), (200, 100));
         assert_eq!(clusters.len(), 1);
         assert_eq!(clusters[0].len(), 41);
         assert!(clusters[0].iter().all(|d| (d.radius - 5.0).abs() < 1e-9));
-        // 压力渐变 ⇒ 半径从 min_ratio 端到满端单调不减 ✓。
         let mut brush2 = brush_with(10.0, 0.25, 1.0);
         brush2.pressure_size = true;
         let geometry = StrokeGeometry {
@@ -2301,7 +2225,6 @@ mod tests {
         assert!((radii[0] - 1.25).abs() < 1e-9, "首半径 {}", radii[0]);
         assert!((radii[radii.len() - 1] - 5.0).abs() < 1e-9);
         assert!(radii.windows(2).all(|w| w[1] >= w[0] - 1e-12));
-        // 虚线 ⇒ 断簇 ✓。
         let mut dash_brush = brush_with(10.0, 0.25, 1.0);
         dash_brush.dash = Some(10.0);
         let clusters = stroke_dab_clusters(
@@ -2323,7 +2246,6 @@ mod tests {
             .collect();
         let contour = envelope_contour(&dabs);
         let area = signed_area(&contour).abs();
-        // 胶囊面积 = 矩形 100×10 + 圆 π·25 ≈ 1078.5（允差 2% ⇒ 端帽采样误差 ✓）。
         let expected = 1000.0 + std::f64::consts::PI * 25.0;
         assert!(
             (area - expected).abs() / expected < 0.02,
@@ -2363,7 +2285,6 @@ mod tests {
             (area - expected).abs() / expected < 0.06,
             "圆面积 {area} vs {expected}"
         );
-        // 圆环（6 ≤ r ≤ 10）⇒ 两条轮廓、方向相反（孔 ✓）。
         let mut ring = vec![0.0f32; w * h];
         for j in 0..h {
             for i in 0..w {
@@ -2392,7 +2313,6 @@ mod tests {
 
     #[test]
     fn rdp_and_fit_preserve_shape() {
-        // 圆轮廓拟合：面积误差 < 1%、段数远小于采样点数 ✓。
         let circle: Vec<Pt> = (0..128)
             .map(|i| {
                 let a = f64::from(i) * std::f64::consts::TAU / 128.0;
@@ -2407,13 +2327,11 @@ mod tests {
             (area - expected).abs() / expected < 0.035,
             "拟合圆面积 {area} vs {expected}"
         );
-        // 径向偏差才是 ε_fit 的直接口径：每点距真圆 ≤ 0.75px ✓。
         for p in &flat {
             let r = dist(*p, (50.0, 50.0));
             assert!((r - 20.0).abs() <= 0.75, "展平点半径 {r}");
         }
         assert!(fitted.cubics.len() <= 12, "圆段数 {}", fitted.cubics.len());
-        // 矩形：角点保住（展平点应贴近四个角 ✓）、面积误差 < 1% ✓。
         let rect: Vec<Pt> = vec![(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (0.0, 20.0)];
         let mut dense: Vec<Pt> = Vec::new();
         for w in 0..4 {
@@ -2434,10 +2352,8 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(nearest < 0.7, "角 {corner:?} 最近展平点 {nearest}");
         }
-        // RDP：共线点列只剩两端 ✓。
         let line: Vec<Pt> = (0..50).map(|i| (f64::from(i), 0.0)).collect();
         assert_eq!(rdp(&line, 0.2).len(), 2);
-        // 路径写出：同输入两次字节一致 ✓（确定性）。
         let contours = vec![fit_closed_contour(&circle, &[]).unwrap()];
         assert_eq!(contours_path_data(&contours), contours_path_data(&contours));
         assert!(contours_path_data(&contours).starts_with("M "));
@@ -2448,19 +2364,16 @@ mod tests {
         let rect_loop = vec![vec![(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (0.0, 20.0)]];
         let black = [0.0f32, 0.0, 0.0];
         let img = rasterize_filled(&[(&rect_loop, black, 1.0)], (0, 0), 50, 30);
-        // 全包含像素 alpha = 1、外部 = 0 ✓。
         assert_eq!(img.rgba[10 * 50 + 20][3], 1.0);
         assert_eq!(img.rgba[5 * 50 + 45][3], 0.0);
         let same = stroke_metrics(&img, &img);
         assert_eq!(same.e_interior, 0.0);
         assert_eq!(same.e_geom, 0.0);
         assert!(same.passes());
-        // 平移 2px 的矩形 ⇒ E_geom 显著 > 0（度量必须能红 ✓）。
         let shifted = vec![vec![(2.0, 0.0), (42.0, 0.0), (42.0, 20.0), (2.0, 20.0)]];
         let img2 = rasterize_filled(&[(&shifted, black, 1.0)], (0, 0), 50, 30);
         let diff = stroke_metrics(&img, &img2);
         assert!(diff.e_geom > 0.05, "平移后 E_geom {}", diff.e_geom);
-        // 孔：外环 + 反向内环 ⇒ 中心 alpha = 0 ✓（nonzero 抵消）。
         let donut = vec![
             vec![(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)],
             vec![(15.0, 15.0), (15.0, 25.0), (25.0, 25.0), (25.0, 15.0)],
@@ -2473,7 +2386,6 @@ mod tests {
     #[test]
     fn export_stroke_classification_and_validation() {
         let canvas = (300, 200);
-        // 硬边直线 ⇒ 矢量、单层、验收通过 ✓。
         let brush = brush_with(12.0, 0.25, 1.0);
         let geometry = line_geometry(30.0, 100.0, 270.0, 100.0);
         let appearance = StrokeAppearance::default();
@@ -2490,7 +2402,6 @@ mod tests {
             }
             other => panic!("硬边直线应转矢量，得到 {other:?}"),
         }
-        // 纹理外观 ⇒ 位图 ✓（先断言外观真的 active ⇒ 输入确实制造了情况 ✓）。
         let textured = StrokeAppearance::from_data(&json!({
             "appearance": { "texture": { "kind": "grain", "strength": 0.8 } }
         }));
@@ -2501,7 +2412,6 @@ mod tests {
                 reason: "appearance"
             }
         );
-        // add 混合 ⇒ 位图 ✓。
         let mut add_brush = brush_with(12.0, 0.25, 1.0);
         add_brush.blend_mode = BlendMode::Add;
         assert_eq!(
@@ -2510,7 +2420,6 @@ mod tests {
                 reason: "blend_mode"
             }
         );
-        // 软边大笔（hardness 0.3、fringe = 30×0.7 = 21px）⇒ 位图 ✓。
         let mut soft = brush_with(60.0, 0.25, 1.0);
         soft.hardness = 0.3;
         assert_eq!(
@@ -2519,15 +2428,12 @@ mod tests {
                 reason: "soft_edge"
             }
         );
-        // 抖动 ⇒ 仍是矢量（走路线 C ✓）。
         let mut jittery = brush_with(12.0, 0.25, 1.0);
         jittery.jitter = 1.5;
         match export_stroke(&jittery, &geometry, &appearance, canvas) {
             StrokeExport::Vector { layers, .. } => assert_eq!(layers.len(), 1),
             other => panic!("抖动笔应走路线 C 转矢量，得到 {other:?}"),
         }
-        // 半透明自交（opacity 0.5、spacing 0.5 ⇒ α_eff = 1−0.5² = 0.75、十字交叉）
-        // ⇒ 三级等值层（环 0.5 / 平台 (0.75−0.5)/(1−0.5) = 0.5 / 深层 0.75 ✓）。
         let faint = brush_with(14.0, 0.5, 0.5);
         let cross_geometry = StrokeGeometry {
             points: vec![
@@ -2576,12 +2482,9 @@ mod tests {
     fn fit_tolerances_scale_with_radius_and_clamp_to_legacy() {
         let near =
             |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-9 && (b - d).abs() < 1e-9;
-        // 小笔（r = 3.5）：容差显著收紧（旧固定值 0.20 / 0.60 ⇒ 外扩元凶 ✗）。
         assert!(near(fit_tolerances(3.5), (0.14, 0.245)));
-        // 下限：再小的笔也不许低于 MS 量化噪声量级（防段数暴增 ✓）。
         assert!(near(fit_tolerances(0.5), (0.05, 0.10)));
         assert!(near(fit_tolerances(0.0), (0.05, 0.10)));
-        // 上限：r ≥ 8.6 时与旧固定值逐字一致 ⇒ 大笔行为不回归 ✓。
         assert!(near(fit_tolerances(9.0), (0.20, 0.60)));
         assert!(near(fit_tolerances(20.0), (0.20, 0.60)));
     }
@@ -2594,7 +2497,6 @@ mod tests {
                 (50.0 + 20.0 * libm::cos(a), 50.0 + 20.0 * libm::sin(a))
             })
             .collect();
-        // r = 20 ⇒ 两道容差都被钳到旧值 ⇒ 输出必须与旧入口逐点相同（恒等式 ✓）。
         assert_eq!(
             fit_closed_contour_r(&circle, &[], 20.0),
             fit_closed_contour(&circle, &[])
@@ -2604,7 +2506,6 @@ mod tests {
     #[test]
     fn small_stroke_support_error_and_normal_p95_within_limits() {
         // Q2 的病灶样本：size 7（r = 3.5）的短硬线。旧绝对容差下 E_support
-        // 实测 0.31–0.39（端帽外鼓）⇒ 新判据 0.08 + 0.25/3.5 ≈ 0.151。
         let canvas = (120, 90);
         let brush = brush_with(7.0, 0.25, 1.0);
         let geometry = line_geometry(30.0, 45.0, 64.0, 52.0);
@@ -2622,9 +2523,7 @@ mod tests {
                     (metrics.radius - 3.5).abs() < 1e-9,
                     "有效半径应为 dab 半径中位数 3.5：{metrics:?}"
                 );
-                // 内部二值光栅化的 E_support 有采样地板（见字段注释 ✓）：
                 // 修复前 0.297、修复后必须显著下降（严格判据 0.08 + 0.25/r
-                // ≈ 0.151 在带 AA 的文档级冒烟里同口径验收 ✓）。
                 assert!(
                     metrics.e_support <= 0.20,
                     "E_support {} 未从 0.297 的基线显著下降",

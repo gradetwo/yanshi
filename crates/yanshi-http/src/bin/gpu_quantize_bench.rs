@@ -131,7 +131,6 @@ fn main() {
 
     let mut out = Vec::new();
     for &n in &sizes {
-        // **∴ 输入：**与 L4 测试**相同的伪随机预乘像素** ✓
         let mut s: u32 = 0x1234_5678;
         let pix: Vec<[f32; 4]> = (0..n)
             .map(|_| {
@@ -143,7 +142,6 @@ fn main() {
             .collect();
         let flat: Vec<f32> = pix.iter().flat_map(|p| p.iter().copied()).collect();
 
-        // **∴ CPU 基准（**5 次 ✓）**
         let mut cpu_ms = Vec::with_capacity(runs);
         let mut cpu_used = Vec::with_capacity(runs);
         let mut cpu_out: Vec<u8> = Vec::new();
@@ -156,14 +154,11 @@ fn main() {
             }
             cpu_out = b.to_rgba8_quantized(None);
             cpu_ms.push(t.elapsed().as_secs_f64() * 1000.0);
-            // **量不到就不报** ✓（非 Unix 上 `proc_cpu_seconds()` 是 `None` ✓）——
-            // 不许拿 0 冒充 ✓：那会被读成"CPU 时间真的是 0" ✗。
             if let (Some(c0), Some(c1)) = (c0, proc_cpu_seconds()) {
                 cpu_used.push((c1 - c0) * 1000.0);
             }
         }
 
-        // **∴ GPU（**5 次 ✓）**
         let mut gpu_ms = Vec::with_capacity(runs);
         let mut gpu_used = Vec::with_capacity(runs);
         let mut gpu_out: Vec<u8> = Vec::new();
@@ -186,7 +181,6 @@ fn main() {
             }
         }
 
-        // **∴ 逐位一致校验 ✓**
         let (max_delta, ok) = if let Some(e) = gpu_err {
             eprintln!(
                 "{{\"warning\": \"n={} GPU 失败：{}\"}}",

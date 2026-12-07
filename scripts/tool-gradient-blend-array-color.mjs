@@ -1,16 +1,8 @@
 #!/usr/bin/env node
 // **P2-5：`gradient_blend` 的颜色三臂同口径**（期 2 块 2）
 //
-// **⇒ 缺陷**：`rgb_of` 只认对象与 `#rrggbb` ⇒ 数组色（全引擎通用写法）被拒
-//   （`invalid_argument`）✗，且 `#RRGGBBAA` 与数组 4 元的 alpha 被静默丢掉 ✗。
 //
-// **⇒ 判据三件事**（同一对颜色，三种写法，各画一次）：
-//   ① 数组臂成功（以前 `invalid_argument`）✓；
-//   ② 三臂 `first_color`／`last_color` **逐字相同** ✓；
-//   ③ `#RRGGBBAA` 臂的 `first_stroke.color.a` 是 128（alpha 进子笔，不静默丢）✓。
 //
-// **变异**：`rgba_of` 换回只认对象+`#rrggbb` ⇒ ① 红 ✓；alpha 改回只读对象 `a` ⇒ ③ 红 ✓。
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-gradient-blend-array-color.mjs <base>");
@@ -35,7 +27,6 @@ const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
 const arms = [
-  // doc_id 只许 [A-Za-z0-9._-]（服务端 invalid_argument）⇒ 臂名中文只做显示，doc 用 ASCII slug。
   ["数组", "array", [235, 215, 200], [40, 80, 160]],
   ["对象", "object", { r: 235, g: 215, b: 200 }, { r: 40, g: 80, b: 160 }],
   ["hex", "hex", "#ebd7c8", "#2850a0"],

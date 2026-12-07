@@ -1,13 +1,7 @@
 #!/usr/bin/env node
 // **导出路径安全**判据（第三方代码审计 P0 第 1 条：`export_png`/`export_project` 原先写客户端给的任意路径）。
 //
-// 判据（**正反都能红** ✓）：
-//   * 绝对路径 ⇒ **必须被拒** ✗；
-//   * 含 `..` 的相对路径 ⇒ **必须被拒** ✗；
-//   * 合法的相对路径 ⇒ **必须成功** ✓（否则就是把功能一起关掉了 ✗）。
 // 用法：node scripts/tool-export-path-safety.mjs <server-base> [exportDir]
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { existsSync } from "node:fs";

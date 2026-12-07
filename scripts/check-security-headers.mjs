@@ -1,15 +1,7 @@
 #!/usr/bin/env node
 // **`web/_headers` 的安全头不许悄悄掉**（05 复审 C-1）
 //
-// **⇒ 背景**：外部审计连续两轮点 `/*` 段零安全头 ✗；第 8a01a448 轮补了
-// nosniff／Referrer-Policy／X-Frame-Options／frame-ancestors ✓，而 **CSP 只剩
-// frame-ancestors 一条** ✗ ⇒ 资源面（外链脚本／外传 connect／object）仍然全开 ✓。
-// 现在补成完整白名单，口径全部对着 `web/index.html` 实测用法收（见 `_headers` 注释 ✓）。
 //
-// **⇒ 判什么**：`/*` 段里五类头必须齐 ✓，且 CSP 必须含七条关键 directive ✓；
-// 顺带断「`script-src` 里有 `'unsafe-inline'`」——**这是产物结构决定的硬依赖** ✗
-// （9 段内联 `<script>` ✓），哪天有人删了它 ⇒ 线上查看器当场白屏 ✗ 要在这里红 ✓。
-// **⇒ 变异**：删掉 CSP 行 ⇒ ①② 红 ✓；把 `'unsafe-inline'` 从 script-src 去掉 ⇒ ③ 红 ✓。
 import { readFileSync } from "node:fs";
 
 const failures = [];
@@ -26,7 +18,6 @@ try {
   process.exit(3);
 }
 
-// 取 `/*` 段（到下一个非缩进行为止），**注释行不参与**（注释里写 directive 不算数 ✗）。
 const lines = text.split("\n");
 const start = lines.findIndex((l) => l.trim() === "/*");
 if (start === -1) {

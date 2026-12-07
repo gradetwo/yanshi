@@ -18,7 +18,6 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     if pixels.is_empty() {
         return Err(crate::tools::err_detail!(PreconditionFailed, "这块区域没有像素可分析".to_string()));
     }
-    // 每通道高 4 位 ⇒ 16³ 个桶 ✓；同时累计每桶的通道**和** ✓（以便回"桶内平均色" ✓）。
     const SIDE: usize = 16;
     let mut counts = vec![0u64; SIDE * SIDE * SIDE];
     let mut sums = vec![[0u64; 3]; SIDE * SIDE * SIDE];
@@ -60,15 +59,12 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             })
         })
         .collect();
-    // **与参考图比 ΔE**（测试报告 §三.2 ✓，可选 ✓）：只有调用方明确要 `compare_with_reference` 时才做 ✓。
-    // 路径全部照抄仓库已有写法（`write_import_psd` ✓）：preferences 取哈希 ⇒ `store().get` ⇒ 解码 ⇒ 逐像素 ✓。
     let mut comparison = Value::Null;
     if optional_bool(args, "compare_with_reference").unwrap_or(false) {
         let prefs = ctx
             .workspace
             .preferences(Some(&["reference.blob_hash".to_string()]));
         match prefs.get("reference.blob_hash").and_then(Value::as_str) {
-            // **明确作答** ✓：没有参考图就直说 ✗ —— **绝不静默返回 0** ✗（与 §一.1 那条调色板 Bug 同一纪律 ✓）。
             None => {
                 comparison = json!({
                     "ok": false,
@@ -89,7 +85,6 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
                     }
                     Some((reference_width, reference_height, reference)) => {
                         if reference_width != width || reference_height != height {
-                            // **比不了就说比不了** ✓：给 AI 一个假数字比不给更糟 ✗。
                             comparison = json!({
                                 "ok": false,
                                 "reason": format!(
@@ -143,11 +138,9 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         "pixels": total,
         "comparison_with_reference": comparison,
         "dominant_colors": dominant,
-        // **0..1** ✓（÷255 ✓）
         "avg_brightness": brightness / total as f64 / 255.0,
         "warm_pixels": warm,
         "cool_pixels": cool,
-        // **暖/(暖+冷)** ✓ —— 恒在 0..1 ✓、不会除零 ✓（相等不计入任何一边 ✓）。
         "warm_cool_ratio": if warm + cool == 0 {
             0.5
         } else {
@@ -236,35 +229,17 @@ pub(super) fn read_get_histogram(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 }
 
 pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **★ 可选 `active_layer` ✓ ★**（**目标第 4 条 ✓**；第 523 轮 ✓）：**∴ 让"改中间层"
-    // 只重渲该层 ✓**（**三段分解的切点 ✓**）；**∴ 不传 ⇒ 退回"最上层以外"✓**（**行为不变 ✓**）。
-    // **★ 紧贴这一次渲染读两次计数 ✓ ★**（第 537 轮 ✓）：**∴ 差值 > 0 ⇔ 本次复用了 below ✓**
     let below_before = ctx.workspace.document_below_reuse_count(&ctx.doc_id);
-    // **★ 整幅缓存命中的快照 ✗ ★**（第 804 轮 ✓）：**∴ 它与 `below_before` 同法 ✓**
-    //   —— **∴ 因为**整幅命中时**渲染器不会被调用**✗ ⇒ **∴ tile 计数不动 ✓**。
     let frame_before = ctx.workspace.document_full_frame_hits(&ctx.doc_id);
-    // **★ `above` 的同一套读数 ✗ ★**（第 706 轮 ✓；**目标第 4 条 ✓**）：
-    //   **∴ 与 `below` **前后各读一次**✗ ⇒ **∴ 差值 > 0 ⇔ 本次复用了上方合成 ✓**
-    //   ⇒ **∴ 于是**判据可以断言"切到半透明层后 `above` 命中上升"✗**（**§14.33 ✓**）。
     let above_before = ctx.workspace.document_above_reuse_count(&ctx.doc_id);
     let active_layer = optional_str(args, "active_layer");
-    // **★ `layer_id`：只渲染**指定的一层** ✗ ★**（第 185 轮 ✓；**PWA 实测 P1-2 ✓）：
-    //   **∴ 为什么 ✗**：**图层面板**要给**每一行**一张缩略图 ✓
-    //     ⇒ **∴ 那**必须能**单独渲染一层** ✓
     //   **∴ 而**后端**早就**有** `render_region_raw_layer`（`set_only_layer` ✓）✗
     //     ⇒ **∴ 只是**工具层**没**透传 ✓（**∴ 上游补丁 README 点到了这一半 ✓）** ✓✓
     //   **★ 但**预览路径**不能**复用 `Document::render_region`**✗
     //     ⇒ **∴ 因为**它**会**更新文档级缓存**✗（`document_thumbnail` / `full_frame_render` ✓）
-    //       ⇒ **∴ 于是**单层小图**会**冒充**文档缩略图 ✓ ★**** ✓✓
     //     ⇒ **∴ 所以**走**新方法** `render_region_layer`（**不碰**那些指针 ✓）** ✓✓
     let layer_id = optional_str(args, "layer_id");
-    // **★ 归属读数 ✗ ★**（第 993 轮 ✓）：**∴ 渲染序号**的前后差值
-    //   ⇔ **"**本次请求**触发了几次渲染 ✓"**
-    //     ⇒ **∴ `0`** ⇒ **∴ 被缓存拦掉（**没进渲染器 ✓）**；**`≥1`** ⇒ **∴ 进了 ✓**
-    //       ⇒ **★ 于是**：**探针行**可以**按序号**归属到**这一次请求 ✓ ★**** ✓✓
     let renders_before = yanshi_render::render::renders_done();
-    // **★ 临时探针 ✓**（第 528 轮 ✓，**查明后删 ✓**）：**打印 `args` 的键 ✗** ⇒
-    // **∴ 分清**"框架丢了未知键 ✗"与"`optional_str` 用法错 ✗"**（**症状相同 ✓**）**。
     if let Ok(probe) = std::env::var("YANSHI_BELOW_PROBE") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -300,14 +275,8 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         if optional_str(args, "output_path").is_some() {
             return Err(crate::tools::err_detail!(InvalidArgument, "output_path 不适用于 raw 形态（raw 回的是原始 RGBA，不是 PNG 文件）；请去掉 raw，或改用 export_png 落盘"));
         }
-        // **★★★ 第 247 轮：**给 raw 路分段计时**✗ ★★★**（**∴ 因为缓存已经生效 ✗ 却还有 94 ms ✓）
-        //   ＋ **∴ 实测（**上一轮 ✓）✗**：**同一请求连做三次 **609 → 94 → 99 ms**✗
-        //     ＋ **∴ 而**带 `active_layer` 连做两次是 **94 → 94 ms** ✓
-        //       ⇒ **∴ 也就是说**区域字节缓存**已经命中**✗ 每次请求仍有**约 94 ms 的固定成本** ✓
         //         ⇒ **∴ 而**它**不在 `render_region` 里** ✗（**∴ 否则命中后该是毫秒级 ✓）★★
-        //   ＋ **∴ 所以 ✗**：**在这里**分段**✗ 把 94 ms 归属清楚** ✓：
         //     **∴ ① `render`（**含缓存命中 ✓）｜**② `store.put`（**1 MB 进 CAS ✓）
-        //       ｜**③ 其余（**几何 ＋ 组装 ＋ 序列化 ✓）★
         //   ＋ **∴ 门控 ✗**：`YANSHI_RENDER_PROBE`（**∴ 生产路**只多几次 `Instant::now` ✓）★
         let __probe = std::env::var_os("YANSHI_RENDER_PROBE").is_some();
         let __t_all = std::time::Instant::now();
@@ -317,26 +286,13 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             ctx.workspace
                 .render_region_raw_active(&ctx.doc_id, region, active_layer.as_deref())?;
         let __render_ms = __t_render.elapsed();
-        // **裸像素出口也必须带告警** ✗：它返回的是 `(宽, 高, RGBA)` ✓，没有地方带告警 ✓
-        // ⇒ 缺一个补丁时**必须**在这里读一次并报出去 ✓，否则就是"静默的不完整画面" ✗
         //（`Document::last_render_warnings` 的说明 ✓）。
         let render_warnings = ctx.workspace.last_render_warnings(&ctx.doc_id);
-        // **★ `show_coords`：把实际导出范围**叠在水印上**（Muse 建议 4，P2）★**
         //
         // **为什么要有它** ✓：`requested_region`／`rendered_region`／`clipped` **早就回报了** ✓
-        //   ⇒ "取偏了"能靠**数据**发现 ✓ —— 但**从图上看不出来** ✗（像"把眉毛切在边缘"这种，
-        //     人眼/AI 看图的当下就该看见 ✓）⇒ 所以把范围**画进像素** ✓。
         //
-        // **三条硬性约束** ✓（判据 `tool-show-coords.mjs` 逐条钉着 ✓）：
-        //   ① **缺省不叠** ✓ ⇒ 与"完全不传该参数"**逐字节相同** ✓（默认出图要干净 ✓）；
-        //   ② 传了 `true` ⇒ **必须真的变** ✓（"参数被静默忽略"是本仓库最恨的 UX 之一 ✗）；
-        //   ③ **只动左上角那条带** ✓ ⇒ 带外像素**逐字节不变** ✓（加个水印不该把画改了 ✗）。
         //
-        // **实现只碰"导出像素"** ✓：不写文档、不落额外原子 ✓ ⇒ 画面本身与历史都不受影响 ✓。
         let mut pixels = pixels;
-        // **叠层改了多少个像素** ✓：`None` ＝ 没要 `show_coords` ✓；`Some(n)` ＝ 真的叠了 ✓
-        //   ⇒ 调用方/判据能**当场**看见「只动左上那条带」这条约束有没有守住 ✓
-        //   （以前算完就 `let _ = changed;` 扔掉 ✗ ⇒ 那约束在回执里**没有证据** ✗）。
         let mut overlay_pixels_changed: Option<u32> = None;
         if args
             .get("show_coords")
@@ -354,7 +310,6 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 width_u,
                 height_u
             );
-            // ① 半透明底条（让白字在任何画面上都读得出来 ✓）——只压暗，不改色相 ✓
             let band = 20u32.min(height_u);
             for y in 0..band {
                 for x in 0..width_u {
@@ -366,7 +321,6 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                     }
                 }
             }
-            // ② 用**内核既有的位图字体**画字 ✓（不另造一套 ✗）
             let mut overlay = yanshi_render::Buffer::new(0, 0, width_u, height_u);
             yanshi_render::font::draw_text(
                 &mut overlay,
@@ -381,7 +335,6 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             let glyphs = overlay.to_rgba8(None);
             let mut changed = 0u32;
             for (index, chunk) in glyphs.chunks_exact(4).enumerate() {
-                // 字是**不透明白** ✓；其余像素 alpha=0 ⇒ 不动原图 ✓（约束 ③ ✓）
                 if chunk[3] > 0 {
                     let at = index * 4;
                     if at + 3 < pixels.len() {
@@ -400,10 +353,6 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         let __put_ms = __t_put.elapsed();
         let __t_geom = std::time::Instant::now();
         let document = ctx.workspace.document_mut(&ctx.doc_id)?;
-        // **越界区域是"被裁掉的"，不许静默** ✗（外部 agent 实测 ✓：900 宽画布上要 `{x:790,w:130}` ✓
-        // ⇒ 实际只回 110 宽 ✓、**不报错** ✓ —— 它靠 `raw size != 期望字节数` 才发现 ✗，
-        //   而别人很可能把"少了的那块"当成"那里本来就是空的" ✗）。
-        // ⇒ **把请求的区域与实际的区域都报出来** ✓，并给一个 `clipped` 布尔 ✓（调用方一眼能判 ✓）。
         let (doc_w, doc_h) = (
             document.state().width as f64,
             document.state().height as f64,
@@ -417,7 +366,6 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             || actual_x != region.x
             || actual_y != region.y;
         if __probe {
-            // **∴ 一行说清"这 94 ms 花在哪"✗ ★**（**∴ 字节数也报 ✗ 免得把"图变大了"当成"变慢了" ✓）
             eprintln!(
                 "PROBE raw 路 区域={}x{} 字节={} ｜render={:?}（**含命中 ✓）｜store.put={:?}｜几何+组装={:?}｜合计={:?}",
                 width,
@@ -434,13 +382,10 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             "head_seq": document.head_seq(),
             "width": width,
             "height": height,
-            // **请求的** ✓ 与**实际给的** ✓ —— 两个都写 ✓。
             "requested": {"x": region.x, "y": region.y, "w": region.w, "h": region.h},
             "region": {"x": actual_x, "y": actual_y, "w": actual_w, "h": actual_h},
             "canvas": {"w": doc_w, "h": doc_h},
             "clipped": clipped,
-            // **叠层实际改动的像素数** ✓（`null` ＝ 没要 `show_coords` ✓）：
-            //   ⇒ `Some(0)` 与 `null` 是**两件事** ✓（要了却一个都没改 vs 根本没要 ✓）。
             "overlay_pixels_changed": overlay_pixels_changed,
             "raw_url": format!("yanshi://blob/{raw_hash}"),
             "mime_type": yanshi_render::RAW_RGBA_MIME,
@@ -454,47 +399,18 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 }
                 warnings
             }),
-            // **★ 该次渲染是否复用了下方合成 ✓ ★**（第 539 轮 ✓）：**∴ `raw` 出口也要标 ✗** ——
-            // **∴ 就地读 ✓** —— **∴ 本分支在 `below_after` 之前 return ✗** ⇒ **∴ 不能引用它 ✓**。
-            // **★ `below_reused` 必须**由 tile 账目决定 ✗ ★**（第 4 轮 ✓；
-            //   借用 **GIMP `GimpProjection` 的口径**：**有效性是**tile 的属性**✗，
-            //   **不是**整幅的属性 ✓ ⇒ **∴ 报"**复用了 ✓"**必须意味着**至少一格**真的来自缓存 ✓）：
-            //   **∴ 为什么改 ✗**：**旧口径**读 `note_below_reuse()` 的**计数差**✗
-            //     ⇒ **∴ 而**那条计数**会被**别的渲染路径**加 ✓**（**第 3 轮实测：
-            //       `below_reused = true` **而** tile 账目 `available = 0, reused = 0` ✓）
-            //       ⇒ **★ 于是**"**语义计数**"**并不语义 ✗** ⇒ **∴ 那是**撒谎 ✓ ★**** ✓✓
-            //   **∴ 诚实做法 ✗**：**tile 为准 ✗**，**旧口径**另开一字段**并排报出 ✓**
-            //     ⇒ **∴ 差**一眼可见 ✗**，**而不是**被藏起来 ✓**** ✓✓
             "below_reused": ctx.workspace.document_below_tiles(&ctx.doc_id).2 > 0,
             "below_reuse_noted": ctx.workspace.document_below_reuse_count(&ctx.doc_id) > below_before,
-            // **∴ §6.3 的 ④ 也要在渲染响应里 ✓**（**∴ 所有出口 ✓）**：
-            //   **∴ 没有 GPU ⇒ **没有比对 ⇒ **∴ 报 `null` ＋ 说明 ✓**（**不用 0 冒充 ✓）** ✓✓
-            // **★★★ 必须报**实际后端**✗ ★★★**（**第 500 轮实测抓到 ✓）
-            //   **∴ 原来的缺陷 ✗**：**这里**硬编码 `"cpu"`**✗
-            //     ＋ **∴ 而**实测：**`/health` 报 `gpu`（**`gpu_stage_calls` 从 0 → 3 ✓）
-            //       而**同一个渲染的响应**报 `cpu`** ✓
-            //         ⇒ **∴ 于是**：**同一个事实**两个口径**✗ ⇒ **∴ 违反**
             //           「**`render_backend` 必须报实际后端**」** ✓ ★**** ✓✓
             "render_backend": backend_label(),
             "max_channel_delta": serde_json::Value::Null,
             "max_channel_delta_note": delta_note(),
-            // **★ below tile 账目也要在几乎所有出口出现 ✗ ★**（第 2 轮 ✓）：
-            //   **∴ 为什么 ✗**：**上一轮**我**只加了一个出口**✗ ⇒ **∴ 于是**另一条路
-            //     **看不到字段 ✓**（**`None` ✓，**第 993 轮实测 ✓）⇒ **∴ 这次**两个出口都加 ✓**** ✓✓
             "below_tiles_wanted": ctx.workspace.document_below_tiles(&ctx.doc_id).0,
             "below_tiles_available": ctx.workspace.document_below_tiles(&ctx.doc_id).1,
             "below_tiles_reused": ctx.workspace.document_below_tiles(&ctx.doc_id).2,
-            // **★ 缺格数也要报 ✗ ★**（第 24 轮 ✓）：**∴ 少了它** ⇒ **∴ 读的人**
-            //   **只能看到 `available < wanted`**✗ ⇒ **∴ 于是**误以为"**矛盾 ✓" ✓**** ✓✓
             "below_tiles_missing": ctx.workspace.document_below_tiles(&ctx.doc_id).3,
-            // **★ 归属字段也要在 `raw` 出口 ✗ ★**（第 994 轮 ✓；**补第 993 轮的半成品 ✓）：
-            //   **∴ 为什么 ✗**：**我**上一轮**只加在**非 raw 出口**✗ ⇒ **∴ 于是**：**`raw`
-            //     请求**看到的是 `None` ✓**（**实测 ✓）⇒ **∴ 无法**归属 ✓**** ✓✓
-            //   **∴ 语义 ✗**：**本次请求期间**发生了几次渲染 ✓**
-            //     ⇒ **∴ `0`** ⇒ **∴ 被缓存拦掉（**没进渲染器 ✓）**；**`≥1`** ⇒ **∴ 进了 ✓**** ✓✓
             "renders_done": yanshi_render::render::renders_done()
                 .saturating_sub(renders_before),
-            // **★ 快路径的指标 ✗ ★**：**∴ 命中整幅缓存 ⇒ 这里为真 ✓**
             "frame_reused": ctx.workspace.document_full_frame_hits(&ctx.doc_id) > frame_before,
             "above_reused": ctx.workspace.document_above_reuse_count(&ctx.doc_id) > above_before,
         }));
@@ -503,13 +419,7 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     // return_image 统一语义：与旧 include_image 同义（任一 true 即内嵌）；
     // max_px 缺省 512、钳制 1..=8192、超限自动缩小（下文既有行为不动）。
     let include_image = wants_return_image(args);
-    // **∴ 有 `layer_id` ⇒ **只渲那一层**✗；**没有 ⇒ **行为完全不变 ✓**。
-    // **★ 埋点：渲染本体 ✗ ★**（**第 505 轮 ✓）
-    //   **∴ 为什么 ✗**：**第 503 轮的标度实验说「**80% 是与像素成正比的计算**」 ✗
     //     ＋ **∴ 而** `timings` 里 `render_ms`／`raster_ms` **全是 0** ✓
-    //       ⇒ **∴ 于是**：**报告方只能从外部反推** ✓（**`tools.rs:3352` 早就写明 ✓）
-    //     ＋ **∴ 所以**：**这里补最要紧的一处 —— 渲染本体** ✓
-    //       ⇒ **∴ 它是**图层合成 ＋ tile 管理的总入口** ✓ ★**** ✓✓
     let render_started = std::time::Instant::now();
     let preview = match layer_id.as_deref() {
         Some(id) => ctx.workspace.render_region_layer(&ctx.doc_id, region, id)?,
@@ -529,38 +439,27 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "filter_padding": preview.filter_padding,
         "warnings": preview.warnings,
     });
-    // **★ 该次渲染是否复用了下方合成 ✓ ★**（第 537 轮 ✓）：**∴ 语义计数取代全局计数 ✗**
-    // ⇒ **∴ 不受笔触预览等其它渲染影响 ✓**（**目标第 7 条"懒诊断" ✓**）。
-    // **∴ `after` 就地读 ✓** —— **∴ 与 `value` 同作用域 ✗**（**放到渲染那行后面会**跨作用域 ⇒ 编译失败 ✓**）。
     let below_after = ctx.workspace.document_below_reuse_count(&ctx.doc_id);
     let above_after = ctx.workspace.document_above_reuse_count(&ctx.doc_id);
     let frame_after = ctx.workspace.document_full_frame_hits(&ctx.doc_id);
     value["frame_reused"] = json!(frame_after > frame_before);
-    // **∴ 非 raw 出口同口径 ✗**（**tile 为准 ＋ 并排报旧口径 ✓**）。
     let bt_reused2 = ctx.workspace.document_below_tiles(&ctx.doc_id).2;
     value["below_reused"] = json!(bt_reused2 > 0);
     value["below_reuse_noted"] = json!(below_after > below_before);
-    // **∴ 同一组账目在非 raw 出口也要有 ✓**（**∴ 否则**两条路读数不一致 ✓）。
     let (bt_wanted, bt_available, bt_reused, bt_missing) =
         ctx.workspace.document_below_tiles(&ctx.doc_id);
     value["below_tiles_wanted"] = json!(bt_wanted);
     value["below_tiles_available"] = json!(bt_available);
     value["below_tiles_reused"] = json!(bt_reused);
     value["below_tiles_missing"] = json!(bt_missing);
-    // **∴ 非 raw 出口同口径 ✗**（**∴ 所有出口 ✓）** ✓✓
-    // **∴ 同上：**报实际后端 ＋ 诚实的说明**✗**（**第 500 轮 ✓）★
     value["render_backend"] = json!(backend_label());
     value["max_channel_delta"] = serde_json::Value::Null;
     value["max_channel_delta_note"] = json!(delta_note());
     value["above_reused"] = json!(above_after > above_before);
-    // **∴ 归属字段 ✓**：**本次请求期间**发生了几次渲染 ✗（**进程内单调 ✓）**
-    //   ⇒ **∴ 判据**可以**区分"**没命中**✗"与"**根本没渲染**✓"** ✓**** ✓✓
     value["renders_done"] =
         json!(yanshi_render::render::renders_done().saturating_sub(renders_before));
-    // **出参 path 形态**（设计文档第 4 章 4.2/4.5）：给了 `output_path` ⇒ 把预览的
     // **全尺寸** PNG 直接落盘（守卫与 export_png 共用 `guarded_output_path`），
     // 响应只加 `image_file` 元数据、**不再走下面的内嵌/缩放 machinery**——文件形态
-    // 的意义正是绕开 `max_px` 与响应体积。不给 ⇒ 以下行为逐字不变。
     if let Some(raw_path) = optional_str(args, "output_path") {
         let target = guarded_output_path(&raw_path)?;
         let png = ctx.workspace.store().get(&preview.blob_hash)?;
@@ -578,41 +477,21 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         });
         return Ok(value);
     }
-    // 7.5：MCP 响应可选内嵌 image content ✓ —— **超限不再静默降级** ✗（第三方 MCP 实测报告 P0-1 ✓：
-    // "画 50 笔之前看不到任何效果，只能盲画" ✗ ⇒ 调用方拿到 `yanshi://blob/…` 却**不知道为什么不给图** ✗）。
     // `max_px`（缺省 512 ✓）是本工具自己声明的上限；**超了就明说** ✓ + 给出出路 ✓，而不是只回地址 ✗。
     let max_px = optional_count(args, "max_px")?
         .unwrap_or(512)
         .clamp(1, 8192) as f64;
     if include_image && (f64::from(preview.width) > max_px || f64::from(preview.height) > max_px) {
-        // **方案 A：超限时默认就给一张缩小的图** ✓（报告 P0-1 ✓："画 50 笔之前看不到任何效果" ✗）。
-        // 复用**既有**重采样与编码 ✓（`yanshi_core::resample::resample_rgba` ✓ +
         // `yanshi_render::png::encode_png` ✓）⇒ **不新增第二套缩放实现** ✗（本项目的老规矩 ✓）。
         let ratio = max_px / f64::from(preview.width.max(preview.height));
         let scaled_w = ((f64::from(preview.width) * ratio).round().max(1.0)) as u32;
         let scaled_h = ((f64::from(preview.height) * ratio).round().max(1.0)) as u32;
-        // **★ 埋点：缩放 ＋ PNG 编码 ✗ ★**（**第 521 轮 ✓）
-        //   **∴ 为什么 ✗**：**实测（4K，`include_image: true`）**比不带图多花 **≈989 ms**✗
-        //     ＋ **∴ 而** `/timings` 的 `png_ms` **报 0.0** ✓
         //       ⇒ **∴ 于是**：**那笔钱**完全没被记账**（与 `render_ms` 曾是残差同类 ✓）★
-        //   **∴ 说明 ✗**：**这段包含**两件事**✗ ：**`resample_rgba`（缩放 ✓）
-        //     ＋ **`encode_png`** ✓ ⇒ **∴ 所以** `png_ms` 报的是**两者之和** ✓（**如实 ✓）★
         let png_started = std::time::Instant::now();
-        // **★★★ 先试**复用已经渲好的像素**✗ ★★★**（**第 528 轮 ✓）
         //   **∴ 为什么 ✗**：**`Document::render_region` 内部本来就持有 `rendered.rgba8`**✗
         //     （**紧挨着 `encode_png(…, &rendered.rgba8)` ✓）
-        //     ＋ **∴ 而**它**原来返回时丢了它** ✓
-        //       ⇒ **∴ 于是**：**这里为了缩略图**又完整渲染一遍** ✓
-        //         ⇒ **★ 实测：一个带图请求把 4K 区域**渲染了 2 次**** ✓
-        //           ＋ **∴ 而** `png_ms ≈ 1012 ms` ＝ 那一次 ✓（**占该请求 ~47% ✓）★
-        //   **∴ 现在 ✗**：**优先用 `preview.rgba8`**✗
-        //     ＋ **∴ 万一**它没有（**别的出口 ✓）⇒ **∴ 才**回退到 raw 路** ✓
-        //       ⇒ **∴ 所以**：**行为对旧出口**完全不变** ✓ ★
-        //   **∴ 正确性 ✗**：**同一区域、同一显示空间 RGBA** ✓
         //     ＋ **∴ 判据 ✗**：`tool-render-count.mjs`（**渲染次数 ≤ 1 ✓）
-        //       ＋ **∴ 且**改前存了 PNG 哈希 ⇒ **∴ 要求**逐位相同** ✓ ★
         let scaled = match preview.rgba8.as_deref() {
-            // **∴ 快路 ✗**：**已经渲好的像素 ⇒ **∴ 不再渲染第二遍** ✓ ★
             Some(rgba) => yanshi_core::resample::resample_rgba(
                 rgba,
                 preview.width,
@@ -621,8 +500,6 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 scaled_h,
                 yanshi_core::resample::ResampleFilter::Bilinear,
             ),
-            // **∴ 慢路（**旧出口的兜底 ✓）✗**：**它**会**再渲染一遍**✗
-            //   ＋ **∴ 保留它 ⇒ **∴ 行为对没有像素的出口**完全不变** ✓ ★
             None => ctx
                 .workspace
                 .render_region_raw_active(&ctx.doc_id, region, active_layer.as_deref())
@@ -639,7 +516,6 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 }),
         }
         .and_then(|small| yanshi_render::png::encode_png(scaled_w, scaled_h, &small));
-        // **∴ 记进 `Phase::Png` ✗**：**∴ 于是** `/timings` 的 `png_ms` **第一次有实数** ✓ ★
         ctx.time(Phase::Png, png_started);
         if let Some(png) = scaled {
             value["image"] = json!({
@@ -675,12 +551,7 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 }
 
 pub(super) fn read_get_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **计数族必须走 `optional_count`** ✓（第 716 轮；外部审计 S-01）
-    //   **⇒ 缺陷**：`optional_u64` = `Value::as_u64` ⇒ 对 `-1` 与 `5.0` **一律 `None`** ✗
-    //     而 `validate_args` 对 `ParamKind::Integer` **放行**这两类 ✓
-    //     ⇒ `.unwrap_or(缺省)` **静默接管** ✗ ⇒ `since_seq: -1` 被当成 `0`（**返回全量、回执一切正常** ✓）
     //     而 `limit: -5` 被当成 `200` ✓ —— 正是本仓的「静默降级形态 4」✓。
-    //   **⇒ 修法**：用审计补丁带来的 `optional_count`（负数报错、整数浮点接受 ✓）。
     let since = optional_count(args, "since_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(200).min(2000) as usize;
     let kind_filter = optional_str(args, "kind");
@@ -688,14 +559,8 @@ pub(super) fn read_get_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
         crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
-    // **★ `order`：**最新的 N 条**且**从新到旧** ✗ ★**（第 187 轮 ✓；**PWA 实测 P2-4 ✓）：
     //   **∴ 为什么需要它 ✗**：**原来的 `.take(limit)` 跑在**升序**迭代器上**✗
     //     ⇒ **∴ 于是** `limit: 200` 取的是**最早的 200 条** ✓
-    //       ⇒ **∴ 而**用户在界面上**要的是**最新的 200 条** ✓**** ✓✓
-    //       ⇒ **∴ 而**前端**只**做 `.slice().reverse()`**✗
-    //         ⇒ **∴ 那**顶多得到**"**最早 200 条里的倒序 ✓"**✗
-    //           ⇒ **∴ 而**不是**"**最新 200 条 ✓" ✓（**∴ 上游 README **也**承认这是半修 ✓）** ✓✓
-    //   **∴ 做法 ✗**：**按**索引序**取 ✗（**∴ 升序： `0..n` ✗；**降序： `(0..n).rev()` ✓）**
     //     ⇒ **∴ 于是** `take(limit)` **先**截断**✗
     //       ⇒ **∴ 昂贵的那段 `map(json!)` **只**跑 `limit` 次 ✓ ★**** ✓✓
     let log = document.log();
@@ -728,14 +593,6 @@ pub(super) fn read_get_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
                 "atom_id": atom.id,
                 "seq": atom.seq,
                 "kind": atom.kind,
-                // **`origin`：来源，不是存储形态** ✓（第 781 轮；外部 `qoder` 的 D5）
-                //   **⇒ 他们的实测**：一幅 8K 画的 39,354 条笔触 `kind` **全是 `import_image`** ✗
-                //     ⇒ 拿 `kind` 做来源审计会把"画出来的 38k 笔"误判成"导入的一张图" ✓。
-                //   **⇒ 为什么这里也要给**：`list_atoms` 早就有 `origin` ✓（第 642／659 轮），
-                //     而 `get_log` 没有 ✗ ⇒ 他们的脚本走的是 `get_log` ✓ ⇒ 只改一边 = 没修 ✓
-                //     （这正是本仓"两条接口不同形"的老坑 ✓）。
-                //   **⇒ 口径与 `list_atoms` 完全一致**：落账时写死的 `payload.origin` 优先 ✓，
-                //     老日志退回按 `kind`＋`payload` 派生 ✓（`origin_of` ✓）。
                 "origin": payload_str(atom, "origin")
                     .unwrap_or_else(|| crate::tools::origin_of(atom.kind, &atom.payload).to_owned()),
                 "actor": atom.actor,
@@ -744,13 +601,6 @@ pub(super) fn read_get_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
                 "timestamp": atom.timestamp,
                 "heavy": atom.is_heavy(),
                 "state_effect": atom.kind.is_state_effect(),
-                // **★ 历史行需要 `payload` ✓**（用户报告 2026-10-09 ✓／第 449 轮 ✓）：
-                // **∴ 实测** ✓：**页面的历史面板走 `get_log`** ✓（`viewer-app.js:3720` ✓），
-                // 而它**此前不返回 `payload`** ✗ ⇒ **∴ 前端拿不到 `layer_id`／`width` ⇒
-                // **∴ 行里只能显示 `import_image` ✗**（**＝用户的原始抱怨 ✓**）。
-                // **⚠️ 两条接口**不同形**是本项调查最贵的教训 ✓**：**我实测的是 `/api/atoms`** ✓
-                //（**它含 `payload` ✓**）而改的是这条 ✗ ⇒ **∴ "测了 A 改了 B" ⇒ 判据误绿 ✓**。
-                // **∴ 代价**（两面 ✓）：**响应变大 ✗**，但 `payload` 里是**引用与尺寸**（**非像素 ✓**）
                 // ⇒ 体积小 ✓；且 `limit` 有上限 ✓。
                 "payload": atom.payload,
             })
@@ -765,11 +615,6 @@ pub(super) fn read_get_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         "atoms": atoms,
         "count": atoms.len(),
         "head_seq": document.head_seq(),
-        // **游标必须是"这一页里最大的 seq"** ✓（第 734 轮；外部审计 S-07 第 ① 项）
-        //   **⇒ 缺陷**：取 `atoms.last()` ✗ ⇒ `order: "newest"` 时**最后一条是最旧的** ✓
-        //     ⇒ 游标**往回退** ✗ ⇒ 调用方拿它续读会**重复**上一页（甚至永远推不动 ✓）。
-        //   **⇒ 恒等式**（判据就断它 ✓）：`next_since` = 本页 `seq` 的**最大值** ✓，
-        //     与 `order` 无关 ✓ —— "我已经看到哪了"只取决于**最大的那个序号** ✓。
         "next_since": next_since,
     }))
 }
@@ -798,9 +643,6 @@ pub(super) fn read_get_render_status(ctx: &mut ToolContext<'_>, args: &Value) ->
     let status = ctx.workspace.render_status(&ctx.doc_id, &atom_id)?;
     // **缩略图有没有落后** ✗（本轮新增 ✓）：`wait_for_render=true` 承诺的是
     // **这一笔的渲染**（`rendered` / `rendered_seq` ✓），**不是**文档级缩略图 ✓ ——
-    // 后者是一份缓存 ✓，由"谁要新鲜谁显式要"的口径刷新 ✓（`get_document` ✓）。
-    // 调用方需要能**看见**这件事 ✓，而不是从 `thumb_url` 里猜 ✗。
-    // `false` ⇒ `thumb_url` 指向的是**旧画面** ✓，此刻去 `get_document` 才会当场重建 ✓。
     let thumbnail_current = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -813,7 +655,6 @@ pub(super) fn read_get_render_status(ctx: &mut ToolContext<'_>, args: &Value) ->
         "atom_seq": status.atom_seq,
         "thumb_url": status.thumb_url,
         // **与 `rendered` 是两件事** ✓：`rendered=true` ＋ `thumbnail_current=false`
-        // 是完全正常的组合 ✓（这一笔的像素已经渲染出来了 ✓，只是那张 256² 缓存还没跟上 ✓）。
         "thumbnail_current": thumbnail_current,
     }))
 }
@@ -868,7 +709,6 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         return Err(crate::tools::err_detail!(InvalidArgument, "cell_size 必须是有限正数（缺省 64）".to_string()));
     }
     // **格数上限是防炸护栏**（约定值，不是引擎临界值）：`cell_size = 1` 扫 4K
-    // 区域会炸出 1600 万格 ⇒ 超限就报错并指路调大 `cell_size`，不静默夹紧
     // （夹紧会让调用方拿到与请求不符的网格而不自知）。
     let cols_f = (region.w / cell_size).ceil();
     let rows_f = (region.h / cell_size).ceil();
@@ -971,7 +811,6 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             .unwrap_or_default();
         // **可读 tile 才算墨**：哈希非法、取不到、字节长 ≠ tile 的 `w × h × 4`
         // 时墨量跳过（不整单报错，缺口计入 `strokes_without_ink`）；分块索引
-        // （`payload.tiles`）只追加，不动主 blob ⇒ 主 blob 仍是整幅 RGBA。
         let tile: Option<(f64, f64, usize, usize, Vec<u8>)> = (|| {
             let tile_box = atom.payload.get("region").and_then(Bbox::from_value)?;
             let hash_text = atom.payload.get("bitmap")?.get("blob_hash")?.as_str()?;
@@ -1004,7 +843,6 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         }
         if let Some((tile_x, tile_y, tile_w, _, bytes)) = &tile {
             for (index, pixel) in bytes.chunks_exact(4).enumerate() {
-                // alpha = 0 的像素是没落笔的透明处，不是墨 ⇒ 不计入。
                 let alpha = u64::from(pixel[3]);
                 if alpha == 0 {
                     continue;
@@ -1019,7 +857,6 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             }
         } else if let Some(bbox) = atom.payload.get("region").and_then(Bbox::from_value) {
             // **无 tile 的笔走 `bbox` 兜底**：`draw_stroke` 的 `bbox` 是点列包围盒
-            // 扩 `size / 2 + 2`，即真实落墨范围 ⇒ 笔尖擦边区域也能计入；有 tile
             // 的笔不走这条（tile 像素已是精确归属，`bbox` 会把透明边也算进来）。
             for row in 0..rows {
                 for col in 0..cols {

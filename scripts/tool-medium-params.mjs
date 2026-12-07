@@ -1,26 +1,8 @@
 #!/usr/bin/env node
-// **★ medium_stroke 的介质参数（P0 #5）★**（第 254 轮 ✓）
 //
-// **∴ 文档怎么说 ✗**：**"`medium_stroke` 只能传介质名和颜色 ✗ `load`、`mixing`、`wetness`
-//   等暴露不出来"** ⇒ **∴ 要加一个 `medium_params` 参数** ✓ ★
 //
-// **∴ 读代码的实际结果（**先查库／先读代码 ✓）✗**：**三个都已经在** ✗ 只差一个** ✓
-//   ＋ **∴ `medium_stroke` 的 handler **早就从 args 读** `load`／`wetness`／`texture`** ✓
-//     （tools.rs:12117/12118/12121，默认 1.0／0.4／0.0 ✓ —— 与 `StrokeSettings::new` 一致 ✓）
-//   ＋ **∴ 引擎侧也有**：`yanshi_medium_host::StrokeSettings { load, wetness, texture }` ✓
-//     直接喂进 `dab()`（`floats_of` 把它们传进插件 ABI ✓）
-//   ＋ **∴ spec 也**已经声明**了 `load` 与 `wetness`** ✓
-//     ＋ **∴ **唯一缺口：`texture` 没在 spec 里声明**** ✗
-//       ⇒ **∴ 而白名单是**照 spec 生成**的 ⇒ **handler 里那行读 `texture` 是**死代码**✗
-//         **调用方一传就被拒** ✓ ★★★
 //
-// **∴ 判什么（**四条 ✓）★**：
-//   ① `load`／`wetness`／`texture` **三个都要被接受**（**∴ 不被"不接受参数"拒掉 ✓）★
-//   ② `load` 0.1 vs 1.0 ⇒ **画面必须不同**（**∴ 证明它真的生效 ✗ 不是收了不用** ✓）★★
-//   ③ `wetness` 0.0 vs 0.9 ⇒ **画面必须不同** ✓ ★★
-//   ④ `texture` 0.0 vs 1.0 ⇒ **画面必须不同** ✓ ★★
 //
-// **∴ 变异（**能红的根据 ✓）✗**：**把 spec 里 `texture` 那行删掉 ⇒ **① 立刻红**（被白名单拒 ✓）★
 //
 // 用法：node scripts/tool-medium-params.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -40,10 +22,6 @@ const call = async (doc, token, tool, args) =>
 const main = async () => {
   const paint = async (tag, extra) => {
     const doc = `md_${tag}_${Date.now().toString(36)}`;
-    // **★ 建文档要**稳健**✗ 不能假定回执一定是 JSON** ✓（**第 254 轮实测 ✓）**：
-    //   ＋ **∴ 踩到的坑 ✗**：**我把服务端起在 8080 ✗ 那上面**另有服务**✗ 回的是纯文本
-    //     `unauthorized`** ⇒ **`.json()` 直接抛 ⇒ 判据**崩掉**✗ 而不是"判不了" ✓
-    //       ⇒ **∴ 现在**先读文本 ✗ 解析失败就**打印并退 3** ✓ ★★
     const createdResponse = await fetch(`${base}/api/documents`, {
       method: "POST",
       headers: { "content-type": "application/json" },

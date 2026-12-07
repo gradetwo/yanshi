@@ -1,19 +1,11 @@
 #!/usr/bin/env node
 // **`web/` 每个资源目录都必须有显式缓存规则，且「原地重写」的目录不许 immutable**（05 复审 M-1）
 //
-// **⇒ 背景**：`_headers` 只给 5 个内容寻址目录配了 immutable，其余 6 个
 //   （textures/samples/fonts/brush-previews/showcase/palettes，合计约 28 MB）
-//   落在 `/*` 的 no-cache 下 ⇒ 每次访问都回源校验 ✗（M-1）；
-//   而它们**文件名按资源名、不按内容哈希** ⇒ 也不能 immutable ✗
-//   （c5abb674 一次原地重写全部 brush-previews ⇒ immutable 会让改版最长一年看不到）。
 //
-// **⇒ 判什么**（开放集，不是写死六条）：
-//   ① `web/` 下**每个子目录**都要有 `/X/*` 规则 ⇒ 新加目录忘了配就红；
 //   ② 在原地重写名单（IN_PLACE）上的目录：规则存在、有 `max-age`、**不含 `immutable`**；
 //   ③ 其余目录：规则存在且有 `Cache-Control`。
 //
-// **⇒ 变异**：删掉 /textures/* 段 ⇒ ② 红 ✓；把它改回 immutable ⇒ ② 红 ✓；
-//   临时 mkdir web/new_dir ⇒ ① 红 ✓（三条都实测红过再回绿）。
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 
 const IN_PLACE = ["textures", "samples", "fonts", "brush-previews", "showcase", "palettes"];

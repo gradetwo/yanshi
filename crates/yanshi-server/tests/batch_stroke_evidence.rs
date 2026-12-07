@@ -56,7 +56,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
 }
 
 fn stroke_call(i: u32) -> serde_json::Value {
-    // 每笔错开 y，避免同一位置叠加（摘要数值互不干扰，断言读的是每笔自己的回执 ✓）。
     let y = 30.0 + (i as f64) * 18.0;
     json!({"tool": "brush_stroke", "arguments": {
         "layer_id": "L", "brush": "100%_Opaque",
@@ -92,14 +91,12 @@ fn ten_strokes_each_get_an_evidence_summary() {
         json!(true)
     );
     let calls: Vec<_> = (0..10).map(stroke_call).collect();
-    // **本分支 silent 缺省仍是 false** ✓（期 2 的缺省改动不在本包）⇒ 这里显式传 `silent: true`。
     let made = call(
         &mut workspace,
         "batch",
         json!({ "calls": calls, "silent": true }),
     );
     assert_eq!(made["ok"], json!(true), "{made}");
-    // **恒等式** ✓（D1 之前就有的那条）：`ok_count + fail_count == count`。
     assert_eq!(made["count"], json!(10), "{made}");
     assert_eq!(made["ok_count"], json!(10), "{made}");
     assert_eq!(made["fail_count"], json!(0), "{made}");
@@ -108,12 +105,10 @@ fn ten_strokes_each_get_an_evidence_summary() {
         made["count"].as_u64().unwrap(),
         "ok_count + fail_count == count"
     );
-    // **摘要长度恒等式** ✓（D1 的主恒等式）：与 `calls` 同下标 ⇒ 长度 == count。
     let evidence = made["stroke_evidence"]
         .as_array()
         .expect("stroke_evidence 必须是数组");
     assert_eq!(evidence.len(), 10, "摘要缺笔 ⇒ 红：{made}");
-    // **无图** ✓：顶层 `preview` 为 null，且每个子结果都没有 `image` / `preview`。
     assert!(made["preview"].is_null(), "静默批处理顶层不应带图：{made}");
     for (i, entry) in made["calls"].as_array().unwrap().iter().enumerate() {
         let result = &entry["result"];
@@ -122,7 +117,6 @@ fn ten_strokes_each_get_an_evidence_summary() {
             result.get("preview").is_none() || result["preview"].is_null(),
             "第 {i} 笔子结果不应带预览"
         );
-        // **摘要与回执一致** ✓：摘要的四个字段与子结果回执的同名字段逐笔相等。
         let (landed, clipped, ink, delta) = four_fields(&evidence[i]);
         assert_eq!(
             landed,
@@ -144,7 +138,6 @@ fn ten_strokes_each_get_an_evidence_summary() {
             result["max_channel_delta"].as_u64().unwrap(),
             "第 {i} 笔 delta 应与回执一致"
         );
-        // **恒等式** ✓（A1/A2 的那条）：`0 ≤ ink_mass ≤ ink_footprint_pixels × 255`。
         let footprint = result["ink_footprint_pixels"].as_u64().unwrap();
         assert!(ink <= footprint * 255, "第 {i} 笔墨量不应超过足迹×255");
         assert_eq!(
@@ -166,7 +159,6 @@ fn one_failing_stroke_reports_ok_false_and_carries_its_error() {
         json!(true)
     );
     let mut calls: Vec<_> = (0..10).map(stroke_call).collect();
-    // 第 4 笔用不存在的笔刷 ⇒ 故意失败（输入能触发 ✓，不是空集合上的恒真断言 ✗）。
     calls[4]["arguments"]["brush"] = json!("不存在的笔刷.myb");
     let made = call(
         &mut workspace,
@@ -189,7 +181,6 @@ fn one_failing_stroke_reports_ok_false_and_carries_its_error() {
         .as_array()
         .expect("stroke_evidence 必须是数组");
     assert_eq!(evidence.len(), 10, "失败笔的摘要也不能缺：{made}");
-    // 失败的那笔带完整 `error`（与 `failed_calls` 里的同一份渲染错误 ✓）。
     let failed = &evidence[4];
     assert_eq!(failed["ok"], json!(false), "{failed}");
     assert_eq!(
@@ -205,7 +196,6 @@ fn one_failing_stroke_reports_ok_false_and_carries_its_error() {
         failed["error"], made["failed_calls"][0]["error"],
         "摘要里的 error 应与 failed_calls 里的同一份渲染错误一致"
     );
-    // 其余 9 笔仍有数值摘要 ✓。
     for (i, entry) in evidence.iter().enumerate() {
         if i == 4 {
             continue;
@@ -236,7 +226,6 @@ fn a_medium_stroke_summary_maps_its_synonyms() {
     );
     assert_eq!(made["ok"], json!(true), "{made}");
     let result = &made["calls"][0]["result"];
-    // medium 回执本来的同义字段（不在摘要里另起名字 ✓）：`paint_delta` + `painted_pixels`。
     assert!(
         result["paint_delta"].is_number(),
         "medium 回执应带 paint_delta：{result}"

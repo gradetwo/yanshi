@@ -1,17 +1,8 @@
 #!/usr/bin/env node
-// **画布尺寸必须有上限，超了就拒绝**（第 1418 轮；外部 D-12）
 //
-// **⇒ 原缺陷** ✗：`POST /api/documents` 接受 **100000×100000**（= **10^10 像素**）⇒
-//   实测**真的建成**了（惰性分配 ⇒ 当场不炸）⇒ 但**任何一次全幅渲染/导出**都要 ≈ **40 GB**
-//   ⇒ 那不是"慢"，是**一次必然的 OOM** ✗
 //   **⇒ 而 `new_document` **工具**那条路早有 `clamp(1, 65536)` ✓ ⇒ **同一个参数两条路行为不同** ✗
 //
-// **⇒ 断什么**：
-//   ① `POST /api/documents` 传 100000² ⇒ **ok=false**，且 detail 提到「上限」
-//   ② 4000² ⇒ **ok=true**（正常画布不许被误拒）
-//   ③ 单边超限（20000×200）⇒ **ok=false**
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/check-canvas-size-cap.mjs <base>");

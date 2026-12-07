@@ -168,7 +168,6 @@ fn mixing_pulls_the_destination_colour_into_the_brush() {
     let plain_px = pixel(&plain, 40, 32);
     let mixed_px = pixel(&mixed, 40, 32);
     eprintln!("调试：不混色 {:?}｜混色 {:?}", plain_px, mixed_px);
-    // 黑底 + 红笔：不混色时红通道高、蓝绿低；混色后被黑底拉暗 ⇒ 红通道更低 ✓。
     assert!(
         mixed_px[0] < plain_px[0],
         "混色应把目标（黑底）混进笔尖 ⇒ 红色变暗（不混色 {:?} → 混色 {:?}）",

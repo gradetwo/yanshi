@@ -1,15 +1,6 @@
-// **★★★ 微基准：量化的真实成本 ✗ ★★★**（**第 662 轮 ✓）
 //
-// **∴ 为什么量它 ✗**：
-//   **∴ 第 520 轮 ✗**：**4K 量化 ＝ **472 ms 级别**✗（**∴ 那时是 **CPU 路** ✓）
-//     ＋ **∴ 而现在**有 GPU 路**✗（**`should_use_gpu_on(device_class, count)` ✓）
-//       ＋ **∴ 4K（**8 294 400 像素 ✓）**远超**阈值**✗ ⇒ **∴ 所以**必走 GPU** ✓
-//         ⇒ **∴ 真实成本**可能已大降**✗ ⇒ **∴ 必须**量** ✓ ★
 //
-// **∴ 方法学（**第 661 轮的修正 ✓）✗**：
-//   **∴ `black_box` **在停表之后****✗（**∴ 既**防优化**又**不污染** ✓）★
 //
-// **∴ 门控 ✗**：**需要 `gpu` feature**✗（**∴ 否则**没有 GPU 路可测 ✓）★
 // **∴ 用法 ✗**：`cargo test -p yanshi-render --release --test quantize_cost_bench --features gpu -- --nocapture`
 #![cfg(feature = "gpu")]
 use std::time::Instant;
@@ -40,7 +31,6 @@ fn bench_quantize_cost() {
             let start = Instant::now();
             let out = buf.to_rgba8_quantized(Some([255, 255, 255, 255]));
             t.push(start.elapsed().as_secs_f64() * 1000.0);
-            // **∴ 停表之后**才触碰数据 ✓（**第 661 轮修正 ✓）★
             std::hint::black_box(out.len());
             std::hint::black_box(out.iter().fold(0u32, |s, v| s.wrapping_add(*v as u32)));
         }

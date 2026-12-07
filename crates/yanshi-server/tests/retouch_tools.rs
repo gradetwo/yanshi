@@ -333,7 +333,6 @@ fn dodge_burn_curves_mode_creates_masked_pair() {
             "曲线中点 y 应为 decode(0.62) 或 decode(0.38)：{y}"
         );
     }
-    // 蒙版结构：全画布 rect + invert ⇒ 覆盖率处处为 0，且无涂抹补丁。
     for mask in state.masks.values() {
         if mask.is_deleted() {
             continue;
@@ -341,17 +340,10 @@ fn dodge_burn_curves_mode_creates_masked_pair() {
         assert!(mask.invert, "D&B 蒙版必须 invert（全黑起点）");
         assert!(mask.patches.is_empty(), "新蒙版不应有涂抹补丁");
     }
-    // 行为证明：蒙版全黑 ⇒ 曲线零生效 ⇒ 整幅渲染与源图逐字节相同。
     let (_, _, rendered) = workspace
         .render_region_raw(doc, full_bbox(width, height))
         .expect("D&B 组应当能渲染");
     assert_eq!(rendered, reference, "全黑蒙版下曲线必须零生效");
-    // **第五轮写的那条"涂白仍零生效"断言，第六轮被上游推翻并翻了过来** ✓：
-    //   第五轮实测确实如此（128 的底色涂满白仍 128 ✓）⇒ 那时把"改不到画面"钉成断言 +
-    //   回执 `effective: false` ✓ 两条注释里都写了"**谁把跨层调整修好了 ⇒ 这两条会红 ⇒
-    //   那时该做的是同时翻断言与撤 effective**"✗ 而不是留一个"成功而画面没动"的静默 ✓。
-    //   上游 `302d414d`（纯调整层渲染时用下方内容播种）正是那个人 ✓ ⇒ 下面照约定翻断言 ✓
-    //   服务端两条臂同时改回 `effective: true` ✓ 界面那条 ⚠ 也一起撤 ✓（三处缺一处就有一处在说谎 ✓）。
     assert_eq!(
         result["effective"],
         json!(true),
@@ -391,8 +383,6 @@ fn dodge_burn_curves_mode_creates_masked_pair() {
         pixel_diff(&reference, &after_white).is_some(),
         "curves 变体把 dodge 蒙版涂满白后整幅合成仍与源图逐字节相同 ⇒ 这条路又改不到画面了 ✗"
     );
-    // **只"变了"不够** ✓ 方向必须单独问（第五轮那条教训：中性/不变的断言对方向天然瞎 ✗）。
-    // 取 (32, 24)：`synthetic` 在该点是 (127, 128, 90) ⇒ 中调 ⇒ 减淡必须抬得动 ✓。
     let at = |buf: &[u8], x: usize, y: usize| -> i32 {
         let i = (y * width as usize + x) * 4;
         (buf[i] as i32 + buf[i + 1] as i32 + buf[i + 2] as i32) / 3
@@ -404,8 +394,6 @@ fn dodge_burn_curves_mode_creates_masked_pair() {
         dodge_lum > src_lum,
         "dodge 蒙版涂白 ⇒ 该点必须**变亮**（减淡的方向）：实测 {src_lum} → {dodge_lum}"
     );
-    // burn 涂在同一处 ⇒ 必须往回压（"两条曲线方向相反"这件事得在像素上看得见 ✓
-    // 否则把两条曲线写成同一条也照样绿 ✓）。
     let burn_mask = result["masks"]["burn"]
         .as_str()
         .expect("burn 蒙版 id")
@@ -443,7 +431,6 @@ fn dodge_burn_gray_mode_creates_gray_layer() {
     let (width, height) = (32, 32);
     let mut workspace = workspace(&root, doc, width, height);
     let src = setup_source(&mut workspace, doc, width, height);
-    // 源图是**全值域**的合成图（水平渐变 + 条纹 ✓ `synthetic`）⇒ 中性与否在每个亮度上都要成立 ✓。
     let (_, _, reference) = workspace
         .render_region_raw(doc, full_bbox(width, height))
         .expect("源图应当能渲染");
@@ -471,12 +458,7 @@ fn dodge_burn_gray_mode_creates_gray_layer() {
     let state = workspace.document(doc).unwrap().state().clone();
     let gray_layer = state.layers.get(&layer_id).expect("灰层存在");
     assert_eq!(gray_layer.blend_mode, "soft_light", "灰层必须是 soft_light");
-    // **行为断言（第五轮补）**：灰层既然是"中性"的 ⇒ 盖上它以后画面**最多动 1 LSB** ✓。
-    // 旧版本在这里铺的是 50% 显示灰（128）✓ 而 128 在本引擎的 soft_light 下是**压暗** ✗
-    // 实测 128 的底色被压到 97（**整幅暗 31 级 ✗**）⇒ 这条断言当时没有任何地方守 ✓
     // 而工具自己的 note 明说"soft_light 下不改变画面"✓ 那句话在当时是假的 ✗。
-    // **界取 1 而不是 0** 的实测来由见 [`pixel_diff_bounded`] ✓（`sample_colors` 那条路 0 残差 ✓
-    // 而引擎渲染那条路（本图 4096 个通道）有 912 个偏 1 ⇒ 最大仍是 1 ✗ 没有更大的 ✓）。
     let (_, _, composed) = workspace
         .render_region_raw(doc, full_bbox(width, height))
         .expect("灰层盖上后应当能渲染");
@@ -486,12 +468,6 @@ fn dodge_burn_gray_mode_creates_gray_layer() {
         "中性灰层盖上前后整幅合成必须落在 1 LSB 内（超出就说明铺的不是中性字节）"
     );
     // **方向断言（本轮 `soft_light` 修复的守卫）**：`blend.rs` 的提亮支原先把 W3C 三次式
-    // `((16Cb−12)Cb+4)Cb` 写成 `((16Cb−12)·√Cb+4)Cb` ✗ ⇒ 在 `Cb ≤ 0.25`（编码 ≤188 ⇒ 几乎整个中间调）
-    // 上**白顶把画面压暗**：实测底色 128 铺白给 **19**（应是 ~182 ✗ 差 163 级 ✓）
-    // ⇒ "涂白提亮"这句功能承诺在中暗调上是反的 ✗ 而上面那条"中性盖上不变画面"**看不见这件事** ✓
-    // （中性走 `Cs ≤ 0.5` 那条支 ✗ 那条支本来就对 ✓）⇒ 必须另问"白顶往哪边走"✓。
-    // 底色取合成图的渐变红道：x=2（gradient≈15 ✓ 走多项式支 ⇒ 旧 bug 在这里反号 ✓）
-    // 与 x=26（gradient≈207 ✓ 走平方根支 ✓）⇒ 两支都被问到 ✓。
     for (label, x) in [("暗端", 2u32), ("亮端", 26u32)] {
         let white = call(
             &mut workspace,
@@ -536,9 +512,7 @@ fn dodge_burn_gray_mode_creates_gray_layer() {
         "灰层上铺黑必须**压暗**（底色 {dark_before} ⇒ 实测 {dark_after}）"
     );
     // 填充值断言不能直接单层渲染：单层渲染会把 soft_light 合成到底色上
-    // （188 是中性 ⇒ 结果 = 底色 ✓ 看不出铺的是多少 ✓）。改走行为断言：
     // 先把 blend 切回 normal 再单层渲染 ⇒ 此时除刚涂的两处笔触外都应是 188 灰
-    //（**这一条放在涂抹之后** ✓ 断言只查**没被碰过**的像素 ✗ 不假装整层都是 188）。
     let unblended = call(
         &mut workspace,
         doc,
@@ -601,9 +575,6 @@ fn dodge_burn_setup_is_idempotent() {
         second["layer_ids"], first["layer_ids"],
         "二次调用必须回同一层"
     );
-    // **复用路径也得给 `mode`** ✓（第五轮实测：这一格整格漏掉 ✗ 于是界面上念出
-    // `方法 undefined`／英文 `method undefined` ✓ 而 `tool-dodge-burn-masks` 那种"看字段在不在"
-    // 的判据只查 `masks` ✓ 抓不到 ✗ ⇒ 补在**行为断言**上而不是形状上 ✓）。
     assert_eq!(
         second["mode"],
         json!("curves"),
@@ -648,7 +619,6 @@ fn dodge_burn_setup_reuse_reports_the_existing_group_mode() {
     let group_id = built["group_id"].as_str().unwrap().to_owned();
     let gray_id = built["layer_ids"][0].as_str().unwrap().to_owned();
     let head_before = workspace.document(doc).unwrap().state().head_seq;
-    // ① 同名再请求 **另一条路** ⇒ 必须老实说"用的是既有那个 gray 组"✓。
     let reused = call(
         &mut workspace,
         doc,
@@ -676,7 +646,6 @@ fn dodge_burn_setup_reuse_reports_the_existing_group_mode() {
         note.contains("本次请求的是 mode=curves") && note.contains("gray"),
         "note 必须明说这次请求与既有组不一致，实测：{note}"
     );
-    // ② 分类依据是图层本身 ✓（不是请求参数 ✓）。
     let state = workspace.document(doc).unwrap().state().clone();
     assert_eq!(
         state.layers.get(&gray_id).unwrap().blend_mode,
@@ -689,7 +658,6 @@ fn dodge_burn_setup_reuse_reports_the_existing_group_mode() {
         head_before,
         "复用路径零原子落账"
     );
-    // ③ 组名还在、里面的灰层被删了 ⇒ **说不出是哪条路** ⇒ 老实回 null + 改不到画面。
     let removed = call(
         &mut workspace,
         doc,
@@ -790,7 +758,6 @@ fn dodge_burn_setup_masks_label_roles() {
         second["masks"], first["masks"],
         "复用路径的 masks 必须与新建时一致：{second}"
     );
-    // gray 变体没有蒙版 ⇒ 两格 null（另起根目录，免得两个落盘工作区共用一处）。
     let gray_root = temp_dir("db_masks_gray");
     let _cleanup_gray = TempCleanup(gray_root.clone());
     let gray_doc = "doc_db_masks_gray";

@@ -29,9 +29,6 @@ fn root() -> std::path::PathBuf {
 #[test]
 fn oversized_canvases_are_refused_instead_of_exhausting_memory() {
     let root = root();
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓，夹具留着会写满 ✓）
-    //   **⇒ 为什么守卫定义在函数体内**：这个文件的取路径入口是 `fn root()`（不是 `let root = temp_dir(..)` ✓）
-    //   ⇒ 守卫必须绑在**调用点** ✓，否则 clippy 会报 `Cleanup` never constructed ✓（上一轮就是这样红的 ✗）。
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -41,7 +38,6 @@ fn oversized_canvases_are_refused_instead_of_exhausting_memory() {
     let _cleanup_root = Cleanup(root.clone());
     let mut workspace = workspace(&root);
 
-    // ① 单边 20,000 > 16,384 ⇒ 必须被拒 ✓
     let too_wide = workspace.create_document(
         NewDocument::new("doc_wide", 20_000, 64),
         "human:1",
@@ -55,13 +51,7 @@ fn oversized_canvases_are_refused_instead_of_exhausting_memory() {
     );
 
     // ② 总面积超限（16,384 × 16,384 ＝ 268,435,456 ＞ 1<<28 ＝ 268,435,456？）
-    //   **⇒ 用明确越界的**：16,384 × 16,384 正好等于上限 ⇒ 换成 16,384 × 16,000 仍在上限内 ✓
-    //   ⇒ 所以这条选 **1×16,384 以外的**组合没有意义 ✗ ⇒ 改成"单边都不超但总面积超"是不可能的
-    //   （因为 16,384² 就是上限 ✓）⇒ **这条删掉，改断"恰好在边界内要成功"** ✓（见 ③）。
-    //   **⇒ 这个推理本身就是发现的收益**：两个上限里**只有单边是紧的** ✓
-    //     （`16384 × 16384 = 1<<28` 恰好等于像素上限 ✓）。
 
-    // ③ 边界内 ⇒ 必须成功 ✓
     workspace
         .create_document(
             NewDocument::new("doc_ok", 4_096, 4_096),
@@ -70,7 +60,6 @@ fn oversized_canvases_are_refused_instead_of_exhausting_memory() {
         )
         .expect("边界内的画布必须能建");
 
-    // ④ 被拒的那个**不许**留下目录 ✓（否则下次同 id 会撞上半个文档 ✓）
     assert!(
         !root.join("docs").join("doc_wide").exists(),
         "被拒的文档不许在盘上留下目录"

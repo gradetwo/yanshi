@@ -1,22 +1,7 @@
 #!/usr/bin/env node
-// **★ 带 `tiles` 索引的位图**必须真的画到画布上** ★**（2026-10-15 ✓）
 //
-// **∴ 为什么写它 ✗**：追"《戴珍珠耳环的少女》虹膜画不出来"追了十几轮 ✓，最后定案在：
-//   **渲染器先试分块索引路（`tiles`）✓，`stitched` 成功返回却是一张空/全零缓冲 ✗
-//   ⇒ `blit; continue;` ⇒ 永远走不到下面那条"整幅回退" ✗** ⇒ 画面**一处都没变** ✓
-//   （机理与证据：`docs/design/vermeer-acceptance.md` §18 ✓）。
-// **∴ 而这正是"静默无效果"的样板 ✗** —— 本仓库最恨的一类 ✓：
-//   调用方拿到 `ok=true` ✓、对象数据完整 ✓、`warnings` 为空 ✓，**而画布纹丝不动** ✗。
 //
-// **★ 判什么（两条，都能红 ✓）★**：
-//   ① **正对照** ✓：普通 `draw_stroke` 必须让画布**非 0 像素改变** ✓
-//      ⇒ 它绿说明**这套测量手法本身是好的** ✓（否则下面的红可能是判据自己坏了 ✗）；
-//   ② **红的那一格** ✓：`medium_stroke` 落盘的对象**带 `tiles` 索引** ✓
-//      ⇒ 它**同样必须**让画布**非 0 像素改变** ✓
-//      ⇒ **修好之前这一条会红** ✗（实测：0 像素 ✓）★
 //
-// **∴ 变异（能红的根据 ✓）✗**：把渲染器里 `if let Some(rgba) = stitched { … continue; }`
-//   那段**改成"拼出来全透明就落回整幅路"** ⇒ ② 变绿 ✓（这就是修法 ✓）。
 //
 // 用法：node scripts/tool-bitmap-tiles-render.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -97,7 +82,6 @@ const eye = { cx: S * 0.38, cy: S * 0.42, rx: S * 0.15, ry: S * 0.075 };
 const iris = { cx: S * 0.365, cy: S * 0.428, r: S * 0.055 };
 const fails = [];
 
-// ── ① 正对照：draw_stroke 必须改动画布 ✓
 const sclera = await call(
   "/api/tools/draw_stroke",
   {
@@ -121,7 +105,6 @@ if (sclera.ok !== true) {
   if (m.error) fails.push(`① 量不出来：${m.error}`);
   else if (m.changed <= 0) fails.push("① 正对照失败：`draw_stroke` 竟然没改动画布 ⇒ 判据自身可疑 ✗");
   else console.log(`  ✓ ① 正对照：draw_stroke 改了 ${m.changed} 个像素`);
-  // 撤销那次 undo 已经把这笔撤掉了 ⇒ 重新画回来 ✓
   await call(
     "/api/tools/draw_stroke",
     {
@@ -140,7 +123,6 @@ if (sclera.ok !== true) {
   );
 }
 
-// ── ② 红的那一格：medium_stroke（落盘带 tiles 索引 ✓）也必须改动画布 ✓
 const stri = await call(
   "/api/tools/medium_stroke",
   {

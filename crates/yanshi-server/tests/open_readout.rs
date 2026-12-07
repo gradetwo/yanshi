@@ -46,7 +46,6 @@ fn atoms_read_on_open_equals_the_whole_log_without_a_snapshot() {
     let _cleanup_1 = Cleanup(root.clone());
     let doc = "doc_readout";
     let store = FileStore::open(&root).unwrap();
-    // 第一颗用 `CreateDocument`（真实文档的开头就是它 ✓），其余用 `CreateLayer` ✓。
     store
         .append_atom(doc, &atom("a0", 1, AtomKind::CreateDocument))
         .unwrap();
@@ -114,13 +113,11 @@ fn save_snapshot_is_idempotent_and_lands_on_disk() {
         .unwrap();
     let mut workspace =
         Workspace::with_file_store(root.clone(), DocumentSettings::default()).unwrap();
-    // 让文档真产出一份快照 ✓（`snapshot_now` 是 `pub` ✓）
     let snapshot_id = workspace
         .open_document(doc)
         .unwrap()
         .snapshot_now(0)
         .unwrap();
-    // 取到那份快照并**克隆出来**（结束对 workspace 的借用 ✓）
     let snapshot = workspace
         .open_document(doc)
         .unwrap()
@@ -143,7 +140,6 @@ fn save_snapshot_is_idempotent_and_lands_on_disk() {
         "第二次必须**幂等** ⇒ 返回 false ✓（同一 seq_at 只写一次 ✓）"
     );
 
-    // **读回并校验** ✓：证明写出来的东西**是程序自己认得的** ✓（不是一堆自造字节 ✓）。
     let bytes = std::fs::read(&path).unwrap();
     let back: yanshi_core::Snapshot = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(back.id, snapshot.id, "读回来的 id 必须一致 ✓");
@@ -161,12 +157,10 @@ fn a_commit_after_a_snapshot_writes_it_to_disk() {
     let root = temp_root("snapcommit");
     let _cleanup_4 = Cleanup(root.clone());
     let doc = "doc_sc";
-    // ① 预置一颗 CreateDocument（用 FileStore 直接写 ✓ —— 不依赖 create_document 的签名 ✓）
     let store = FileStore::open(&root).unwrap();
     store
         .append_atom(doc, &atom("a0", 1, AtomKind::CreateDocument))
         .unwrap();
-    // ② 打开它，并**显式**产出一份快照 ✓
     let mut workspace =
         Workspace::with_file_store(root.clone(), DocumentSettings::default()).unwrap();
     let snapshot_id = workspace
@@ -174,12 +168,10 @@ fn a_commit_after_a_snapshot_writes_it_to_disk() {
         .unwrap()
         .snapshot_now(0)
         .unwrap();
-    // ③ 再提交一颗原子 ⇒ 走普通提交路径 ⇒ `service.rs:3294` 的钩子应当落盘 ✓
     let next = atom("a1", 2, AtomKind::CreateLayer);
     workspace
         .commit(doc, next, "human:1", true)
         .expect("提交应当成功 ✓");
-    // ④ 断言：盘上出现快照文件 ✓，且**读回来能过校验** ✓
     let dir = root.join("docs").join(doc);
     let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
         .expect("文档目录应当在 ✓")
@@ -225,7 +217,6 @@ fn fast_open_matches_a_full_open() {
     let root = temp_root("fastopen");
     let _cleanup_5 = Cleanup(root.clone());
     let doc = "doc_fast";
-    // ① 造一份有内容的日志 ✓（1 颗 CreateDocument ＋ 9 颗 CreateLayer ✓）
     let store = FileStore::open(&root).unwrap();
     store
         .append_atom(doc, &atom("a0", 1, AtomKind::CreateDocument))
@@ -236,7 +227,6 @@ fn fast_open_matches_a_full_open() {
             .unwrap();
     }
     let settings = DocumentSettings::default();
-    // ② **慢路**：从头折 ✓
     let slow = Document::open(
         {
             let blob: std::sync::Arc<dyn yanshi_core::blob::BlobStore> =
@@ -250,7 +240,6 @@ fn fast_open_matches_a_full_open() {
     .expect("从头折应当成功 ✓");
     let slow_state = slow.state().clone();
     let slow_head = slow.log().head_seq();
-    // ③ **快路**：先显式造一份快照 ✓，取出它恢复出的状态 ✓，再只喂尾巴 ✓
     let mut workspace = Workspace::with_file_store(root.clone(), settings.clone()).unwrap();
     workspace
         .open_document(doc)
@@ -278,22 +267,12 @@ fn fast_open_matches_a_full_open() {
         settings,
     )
     .expect("从快照打开应当成功 ✓");
-    // ④ **断言一：状态逐字段一致** ✓（正确性 ✓）
     assert_eq!(
         fast.state(),
         &slow_state,
         "**状态必须逐字段一致** ✓（快照不许改变结果 ✗）"
     );
-    // **故意不断言 `head_seq()`** ✗：快路尾巴为空时它仍是 0 ✓ —— **已知瑕疵** ✓
-    //   （`AtomLog` 知道 `base_seq` 却没用上 ✓；修它要动 **128 个调用方** ✗ ⇒ 单独一笔 ✓）。
     let _ = slow_head;
-    // ⑤ **断言二：下一次提交的 `seq` 不许撞** ✓（**真危险** ✗）
-    //    快路尾巴为空（快照在 HEAD 处打的 ✓）⇒ 若不修 `next_seq` ⇒ 它会**重用 seq 1** ✗。
-    // **直接看分配器** ✓（`AtomLog::next_seq()` 是公开只读 ✓，`log.rs:821` ✓）：
-    //   `next_seq` 从 `seq_at + 1` 起 ⇒ **下一颗必然不会重用旧 `seq`** ✓。
-    //   **为什么不"提交一颗再比 seq"** ✗：我试过 ✓ ⇒ 合成原子在那个状态上
-    //   **前置条件不成立** ✗（`PreconditionFailed` ✓）⇒ 那会让判据依赖"造一颗合法原子" ✗
-    //   ⇒ 而**防撞的直接观测量就是分配器** ✓ ⇒ 断言它更准也更稳 ✓。
     assert_eq!(
         fast.log().next_seq(),
         seq_at + 1,
@@ -315,12 +294,10 @@ fn load_latest_snapshot_returns_the_newest_one() {
     store
         .append_atom(doc, &atom("a0", 1, AtomKind::CreateDocument))
         .unwrap();
-    // ① 还没有快照 ⇒ `None` ✓（**不是**报错 ✗）
     assert!(
         store.load_latest_snapshot(doc).is_none(),
         "还没有快照 ⇒ 必须是 None ✓（快照只是加速 ⇒ 不许因此报错 ✗）"
     );
-    // ② 真造一份 ⇒ 必须能读回来、且 id 一致 ✓
     let mut workspace =
         Workspace::with_file_store(root.clone(), DocumentSettings::default()).unwrap();
     let snapshot_id = workspace
@@ -343,7 +320,6 @@ fn load_latest_snapshot_returns_the_newest_one() {
         .expect("存过之后必须能读到 ✓");
     assert_eq!(back.id, snapshot_id, "读回来的必须就是那一份 ✓");
     assert!(back.verify(), "读回来的必须过 CRC 校验 ✓");
-    // ③ **坏快照 ⇒ 当没有** ✓（写成垃圾字节 ✓）
     let path = root
         .join("docs")
         .join(doc)
@@ -376,7 +352,6 @@ fn opening_with_a_snapshot_reads_less() {
     }
     let settings = DocumentSettings::default();
 
-    // ① **慢路（无快照）**：冷开一次 ⇒ 读数**必须等于全量** ✓
     let mut first = Workspace::with_file_store(root.clone(), settings.clone()).unwrap();
     let before = first
         .open_document(doc)
@@ -387,7 +362,6 @@ fn opening_with_a_snapshot_reads_less() {
         "**还没有快照** ⇒ 必须读入全量 {total} ✓（实测 {before} ✓）"
     );
 
-    // ② 让文档产出一份快照，并**直接落盘** ✓（不靠"提交一颗合法原子" ✗）
     let snapshot = {
         first.open_document(doc).unwrap().snapshot_now(0).unwrap();
         first
@@ -402,37 +376,20 @@ fn opening_with_a_snapshot_reads_less() {
         "快照应当落盘 ✓"
     );
 
-    // ③ **快路（有快照）**：**换一个新的 `Workspace`** 再冷开 ✓
-    //    （同一个 `Workspace` 里文档已经打开了 ✓ ⇒ 再取只是 map 查找 ✗ ⇒ 测不到读入量 ✓）
     let mut second = Workspace::with_file_store(root.clone(), settings).unwrap();
     let after = second
         .open_document(doc)
         .expect("从快照冷开应当成功 ✓")
         .atoms_read_on_open();
     println!("  有快照 ⇒ 打开读入 {after}／{total} 颗 ✓（全量时是 {before} ✓）");
-    // **★★★ 2026-10-16：这条断言**反过来了** ✗ ★★★**（**先读代码 ＋ 本机复现 ＋ 第三方同报 ✓**）
     //
-    // **∴ 为什么 ✗**：「快照 ＋ 尾巴」用来**打开可编辑文档**是**不安全**的 ✓ ——
-    //   快照只喂给 `open_from_snapshot`（状态 ✓），而日志只装快照之后的 tail ✓ ⇒
-    //   后续提交走 `IncrementalFolder` 时**从 tail 的零基础折叠** ✗ ⇒
-    //   **快照里那些图层在第一次提交后就没了** ✗（本机实测：1000 原子落快照 ⇒ 冷开后
-    //   `head_seq=0` ✗、再提交 `ok=false`「渲染区域 … 与文档 0×0 不相交」✗、
-    //   `get_document` 随后取不到 ✗）。
-    //   **∴ 代价**是冷开多读多折 ✗ —— 但"**打开就能用**"优先于"打开快" ✓。
-    //   **∴ 所以现在断言**读满全量** ✓ 而**不是**读得更少 ✓。
     //
-    // **∴ 这条何时能反向 ✗**：当 `IncrementalFolder` 能**以快照为基座**折叠 ✓
-    //   （或提交路径能区分"快照基座 ＋ tail"✓）⇒ 那时把这条断言**改回** `after < before` ✓，
-    //   并且必须同时保持 `scripts/tool-snapshot-reopen.mjs` 绿 ✓（它就是这条路的端到端判据 ✓）。
     assert_eq!(
         after, before,
         "**现在**冷开必须读满全量 {before} ✓（实测 {after} ✗）—— \
          因为「快照 ＋ 尾巴」打开会让**第一次提交丢掉快照里的图层** ✗（见上；端到端判据 `tool-snapshot-reopen.mjs` ✓）"
     );
 
-    // ④ **真正要守的东西** ✓：这么开出来的文档**是可用的、完整的** ✓（而不是"读对了字节数"而已 ✗）。
-    //    **∴ 对照物就用**没有快照时那次冷开** ✓**（`first` ✓）—— **∴ 不写魔数 ✗**：
-    //    磁盘上多了一份快照，**不该让打开后的状态有任何差别** ✓ ⇒ 两次的层/对象数必须相等 ✓。
     let layers_plain = first.open_document(doc).unwrap().state().layers.len();
     let layers_after = second.open_document(doc).unwrap().state().layers.len();
     assert_eq!(

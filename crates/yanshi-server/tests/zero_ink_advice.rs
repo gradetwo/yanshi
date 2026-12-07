@@ -56,7 +56,6 @@ fn a_large_brush_on_a_short_path_paints_and_a_tiny_size_still_explains_itself() 
     }
     let mut ctx = context(&mut workspace);
 
-    // ① **他们那一笔的构型**：size=120、两点、15.2px ⇒ 现在必须**真的落墨**。
     let short = call(
         &mut ctx,
         "brush_stroke",
@@ -81,7 +80,6 @@ fn a_large_brush_on_a_short_path_paints_and_a_tiny_size_still_explains_itself() 
         "这一笔必须落墨（他们当时是 0 像素）⇒ 实测 painted_pixels={painted}"
     );
 
-    // ② **超短路径现在兜底落墨**（反馈期 1，3.6a：size=2 的书法笔、路径总长 0.4px ⇒
     //    撑不满一个 dab 间距；旧行为是拒绝，新行为是沿末段方向延长到 1.5× 间距、
     //    至少落一枚 dab，诊断事实降为回执 warnings 里的一条兜底提示）。
     let tiny = call(
@@ -123,8 +121,6 @@ fn a_large_brush_on_a_short_path_paints_and_a_tiny_size_still_explains_itself() 
         "超短路径回执必须带兜底提示（诊断事实保留在 warnings 里）：{warnings:?}"
     );
 
-    // ③ **真零墨仍拒绝**（与 ② 同几何、只把 color.a 置 0 ⇒ 有效 opacity 为 0；
-    //    透明笔不兜底，0 墨仍是正确行为 ⇒ 拒绝；“0 像素不许 ok:true”的不变量移到这里）。
     let zero = call(
         &mut ctx,
         "brush_stroke",
@@ -161,7 +157,6 @@ fn smudge_diagnosis_takes_priority_over_transparency() {
         );
     }
     let mut ctx = context(&mut workspace);
-    // ① oil-mop：opaque=0.0 且 smudge=1.0 ⇒ 必须报涂抹类，不能误报透明。
     let mop = call(
         &mut ctx,
         "brush_stroke",
@@ -182,7 +177,6 @@ fn smudge_diagnosis_takes_priority_over_transparency() {
         "oil-mop 必须报涂抹类诊断：{}",
         detail_of(&mop)
     );
-    // ② oil-01-clean：涂抹类（opaque=1.0）⇒ 同样报涂抹类。
     let clean = call(
         &mut ctx,
         "brush_stroke",
@@ -203,7 +197,6 @@ fn smudge_diagnosis_takes_priority_over_transparency() {
         "oil-01-clean 必须报涂抹类诊断：{}",
         detail_of(&clean)
     );
-    // ③ 2B_pencil（smudge=0）+ color.a=0 ⇒ 仍报透明诊断（P-19 语义保留）。
     let transparent = call(
         &mut ctx,
         "brush_stroke",

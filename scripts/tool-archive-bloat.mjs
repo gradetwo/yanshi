@@ -1,10 +1,3 @@
-// **归档膨胀判据**（报告 2.6）：**反复覆盖同一块画布 ⇒ 被替代的历史 blob 不应留在导出的 `.yanshi` 里** ✓。
-// 原理 ✓：`.yanshi` 是未压缩 tar ✓（`archive.rs` 开头写了理由 ✓）；若被覆盖的历史 Tile/blob 不回收 ✓
-// ⇒ **体积随"覆盖次数"线性增长** ✗ ⇒ 与**只画一次**的对照组一比就看得出来 ✓。
-// 期望（修好之后）✓：12 次覆盖与 1 次覆盖的体积**同量级** ✓（差异 < 1.5× 之类 ✓）；
-// 今天预期**红** ✓ —— 这正是它能证明修复有效的原因 ✓。
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -38,7 +31,6 @@ const heavyToken = await makeDoc(heavy);
 // 对照组：覆盖 1 次。
 const one = await call(control, controlToken, "fill_region", fullFill(1));
 if (!one || one.ok === false) { console.error("对照组填充失败：" + JSON.stringify(one)); process.exit(2); }
-// 被测组：覆盖 12 次（每次颜色不同 ⇒ 每次都产生新的 blob ⇒ 旧的成为"被替代"）。
 const turns = 12;
 let last = null;
 for (let i = 0; i < turns; i++) {
@@ -60,10 +52,6 @@ if (a === null || b === null) {
   console.error("  ✗ 导出没返回体积 ⇒ 判据无法成立（先看导出的返回字段）");
   process.exit(1);
 }
-// **判定改用"位图部分"** ✗（第 1331 轮的定案 ✓）—— 原先判**整包体积** ✗ ⇒ 那是**错的** ✓：
-// 实测（本机 ✓）：12 次覆盖比 1 次多 **5120** 字节 ⇒ 而其中 **5033**（**98.3%**）是 `atoms.jsonl` ✗，
-// 且包里 **blob 数 = 0** ✗（**∴ 位图都被证明可重放 ⇒ **∴ 全被省略 ✓**）⇒ **∴ 整包必然变大 ✗
-// ⇒ **∴ 而"位图有没有被回收"是**位图部分**的问题 ✓ ⇒ **∴ 所以只看位图 ✓**。
 const ratio = b / a;
 const blobOf = (v) => (v && typeof v.blob_bytes_packed === "number" ? v.blob_bytes_packed : null);
 const blobsA = blobOf(oneExport), blobsB = blobOf(manyExport);
@@ -73,8 +61,6 @@ if (blobsA === null || blobsB === null) {
   process.exit(1);
 }
 console.log(`  位图：1 次 = ${blobsA} B（${oneExport.blob_count} 个）｜${turns} 次 = ${blobsB} B（${manyExport.blob_count} 个）`);
-// **位图不该随覆盖次数增长** ✓（**∴ 被替代的位图应当被回收 ✓**）——
-// 允许一点点抖动（**∴ 例如末次与前次的索引差异 ✓**），但**不许线性增长** ✓。
 if (blobsB > blobsA * 1.5) {
   console.error(`  ✗ 位图随覆盖次数膨胀（${turns} 次是 1 次的 ${(blobsB / Math.max(1, blobsA)).toFixed(2)} 倍）⇒ 被替代的历史位图未回收`);
   process.exit(1);

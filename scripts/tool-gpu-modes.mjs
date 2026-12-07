@@ -24,8 +24,6 @@
 //!
 //! **∴ 用法 ✗**：`node scripts/tool-gpu-modes.mjs`
 
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -64,7 +62,6 @@ if (!binary) {
   process.exit(2);
 }
 
-// **∴ `--gpu` 必须**只接受**三个值**✗（**∴ 非法值要**大声拒绝 ✓）** ✓✓
 const bad = spawn(binary, ["--root", trackTemp(mkdtempSync(join(tmpdir(), "gpu-bad-"))),
   "--bind", "127.0.0.1:8841", "--gpu", "maybe"], { stdio: ["ignore", "pipe", "pipe"] });
 let badOut = "";
@@ -124,20 +121,16 @@ function reasonOf(body) {
 }
 
 if (auto && on && off) {
-  // **∴ ① 模式必须**原样**报出 ✗** ✓✓
   check(auto.gpu_mode === "auto", "`--gpu auto` ⇒ `gpu_mode` 必须是 `auto`", String(auto.gpu_mode));
   check(on.gpu_mode === "on", "`--gpu on` ⇒ `gpu_mode` 必须是 `on`", String(on.gpu_mode));
   check(off.gpu_mode === "off", "`--gpu off` ⇒ `gpu_mode` 必须是 `off`", String(off.gpu_mode));
 
-  // **∴ ② 后端必须是**真值之一 ✗** ✓✓
   const backends = [auto.render_backend, on.render_backend, off.render_backend];
   check(backends.every((b) => b === "cpu" || b === "gpu"),
     "`render_backend` 必须是 `cpu` 或 `gpu`（**不许**含糊 ✓）", backends.join("／"));
   check(off.render_backend === "cpu",
     "`--gpu off` ⇒ 实际后端必须是 `cpu`（**人为强制 ✓）", String(off.render_backend));
 
-  // **★ ③ 要命的一条 ✗ ★**：**要求 GPU 而没拿到 ⇒ 必须**看得见**
-  //   **∴ 否则**就是**静默降级**✗（**∴ 用户第 7 条**明令禁止 ✓）** ✓✓
   if (on.render_backend !== "gpu") {
     const reason = reasonOf(on);
     check(reason !== null,
@@ -147,11 +140,9 @@ if (auto && on && off) {
     console.log("  ⊘ 本机 `--gpu on` 真的用了 gpu ⇒ ③ 不适用");
   }
 
-  // **∴ ④ 两个字段必须**分开** ✗** ✓✓
   check(auto.gpu_mode !== auto.render_backend || auto.render_backend === "cpu",
     "`gpu_mode`（**请求 ✓）与 `render_backend`（**实际 ✓）必须是**两个字段**", "");
 
-  // **∴ ⑤ 没比对过 ⇒ 必须 `null` ✗（**`0` 会撒谎 ✓）** ✓✓
   for (const [mode, body] of [["auto", auto], ["on", on], ["off", off]]) {
     const delta = body.max_channel_delta;
     const hasGpu = body.render_backend === "gpu";

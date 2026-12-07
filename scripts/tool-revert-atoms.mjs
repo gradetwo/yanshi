@@ -1,9 +1,5 @@
 #!/usr/bin/env node
 // **`revert_atoms` 必须逐个撤销且照实报成败**（需求 v2 §4.4）
-//   ① 单个 id ⇒ reverted_count=1、failed_count=0
-//   ② 无效 id ⇒ ok=false 且 failed 里带 error（不假称成功）
-//   ③ 空数组 ⇒ 报错
-//   ④ 混合（1 个有效 + 1 个无效）⇒ reverted=1、failed=1 —— 不许因为一条坏就整批失败
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

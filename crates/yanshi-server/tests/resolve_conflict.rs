@@ -37,10 +37,6 @@ fn put_blob(workspace: &mut Workspace) -> String {
 
 /// 提交一条**采样性替换**原子（`import_image` + `type: raster_patch` + `sampling: true` ✓）。
 fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> Atom {
-    // **原子种类要挑对** ✓：`is_sampling_replace` 对"带 payload 的"那种只认
-    // `CreateObject | Supersede` + `type: raster_patch` + `sampling: true` ✓
-    //（我第一版用了 `ImportImage` ✗ ⇒ 检测器根本不认 ✓ ⇒ 第二次提交**静默成功** ✗，
-    //  症状是"冲突没发生" ✓ —— 测试当场指出 ✓）。
     Atom::new(
         AtomKind::CreateObject,
         format!("human:{session}"),
@@ -65,27 +61,21 @@ fn make_conflict(workspace: &mut Workspace) -> (String, String, String) {
         let mut ctx = context(workspace);
         registry().call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
     }
-    // 会话 A 先提交 ✓（成功 ✓）。
     let first = sampling_atom(&blob, "L", "a_obj", "a");
     let result = workspace.commit("doc_rc", first.clone(), "human:a", true);
     assert!(result.is_ok(), "第一次采样性替换应成功：{result:?}");
-    // 会话 B 提交同一 Region ✓ ⇒ **拒绝 + conflict** ✓（设计 §874-875 ✓）。
     let second = sampling_atom(&blob, "L", "b_obj", "b");
     let refused = workspace.commit("doc_rc", second, "human:b", true);
     let error = refused.expect_err("并发采样性替换应被拒绝");
-    // **错误码是 `conflict`** ✓（设计 §434 的错误码表里就有它 ✓）——
-    // 我第一版写成 `InvalidArgument` ✗（凭印象 ✓），测试当场指出 ✓。
     assert_eq!(error.code, yanshi_core::ErrorCode::Conflict, "{error:?}");
     assert!(
         error.retryable,
         "冲突是**可重试**的（改投冲突图层 ✓）：{error:?}"
     );
-    // **冲突图层 id 随错误一起给出** ✓（设计 §875 ✓），否则客户端不知道往哪重提交 ✗。
     assert!(
         error.context.extra.contains_key("conflict_layer_id"),
         "错误里应带冲突图层 id：{error:?}"
     );
-    // 冲突图层由服务端建好 ✓（`system:conflict` ✓，`metadata.conflict = true` ✓）。
     let state = workspace.document_mut("doc_rc").unwrap().state().clone();
     let conflict_layer = state
         .layers
@@ -100,7 +90,6 @@ fn make_conflict(workspace: &mut Workspace) -> (String, String, String) {
         })
         .map(|layer| layer.id.clone())
         .expect("应已建出冲突图层");
-    // 客户端按 §876 **改投冲突图层重提交** ✓。
     let resubmit = sampling_atom(&blob, &conflict_layer, "b_obj2", "b");
     workspace
         .commit("doc_rc", resubmit, "human:b", true)
@@ -238,11 +227,7 @@ fn discard_drops_both_and_merge_only_closes_the_conflict() {
         } else {
             // **`merge` 只关闭冲突标记** ✓（设计原话："上层手动编辑后自行提交；工具仅关闭冲突标记" ✓）。
             //
-            // **这条断言我改过** ✗：原来断言"我们的对象还在" ✓ —— 但关闭冲突 = **墓碑化冲突图层** ✓
-            // ⇒ 挂在它上面的残留自然**不再生效** ✓（这正是设计的意思 ✓：
-            //   调用方**先**把自己的编辑提交到正式图层 ✓、**再**调 `merge` 关掉冲突 ✓）。
             // 所以真正该钉住的是：**工具没有主动撤销任何一方** ✓
-            //（`tombstoned_ours = 0` ✓、`reverted_opponent = false` ✓），而不是"残留还活着" ✗。
             assert_eq!(
                 resolved["tombstoned_ours"],
                 json!(0),
@@ -281,7 +266,6 @@ fn resolve_conflict_validates_its_arguments() {
     {
         let mut ctx = context(&mut workspace);
         registry().call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
-        // 没有冲突图层时 ⇒ 明确报错 ✓。
         let none = registry().call(
             &mut ctx,
             "resolve_conflict",
@@ -295,7 +279,6 @@ fn resolve_conflict_validates_its_arguments() {
                 .contains("冲突图层"),
             "错误应说明找不到冲突图层：{none}"
         );
-        // 未知手段 ⇒ 列出可用的 ✓。
         let unknown = registry().call(
             &mut ctx,
             "resolve_conflict",

@@ -42,7 +42,6 @@ fn a_committed_changeset_is_listed_with_its_atoms() {
         let began = registry().call(&mut ctx, "begin_changeset", &json!({}));
         assert_eq!(began["ok"], json!(true), "{began}");
     }
-    // 变更集里做两步 ✓
     for layer in ["L_one", "L_two"] {
         let mut ctx = context(&mut workspace);
         let made = registry().call(&mut ctx, "create_layer", &json!({ "layer_id": layer }));
@@ -95,7 +94,6 @@ fn aborting_a_changeset_undoes_everything_inside_it() {
         registry().call(&mut ctx, "abort_changeset", &json!({}))
     };
     assert_eq!(aborted["ok"], json!(true), "{aborted}");
-    // **整体撤销之后，那一层应当不在** ✓（"不在"比"数量对了"更强 ✓）。
     let after = {
         let mut ctx = context(&mut workspace);
         let listed = registry().call(&mut ctx, "list_layers", &json!({}));

@@ -6,11 +6,9 @@
 //   前端按服务端前缀调 `/api/tools/list_brushes` 会落到 `endpoint_not_local` ⇒ 501 ✗ ⇒ 离线与服务端不一致 ✗。
 //   修法：在 `localDispatch` 的路径归一化里把该前缀归一到 `/list_brushes`（复用同一处处理，不复制回执）。
 //
-// **⇒ 判据（静态结构检查）**：
 //   ① `web/api-local.js` 与 `crates/yanshi-http/assets/api-local.js` 逐字节一致（两份镜像）；
 //   ② 两份都含「把 `/api/tools/list_brushes` 归一到 `/list_brushes`」的唯一锚点（count === 1）。
 // **⇒ 变异**：临时删掉该归一化（改回坏形态）⇒ ② 的锚点 count 变 0 ⇒ 红（exit 1）；还原 ⇒ 绿（exit 0）。
-// **⇒ 前提不成立**（读不到文件）⇒ exit(3)，不报成产品红。
 //
 // 退出码：0 = 两份镜像一致且归一锚点唯一｜1 = 断言红｜3 = 读不到源码（不可判）
 import { readFileSync } from "node:fs";

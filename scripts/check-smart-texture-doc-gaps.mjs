@@ -1,16 +1,10 @@
 #!/usr/bin/env node
-// **`smart_texture` / `direction_from` 的**两个文档缺口**必须写明**（第 1331 轮；外部 `E1317` 换来的）
 //
-// **⇒ 为什么有这条** ✗：
 //   外部（apple2011）第一次用 `smart_texture` 就撞上**空层画不出可见像素**（`E1317`）
-//   ⇒ 而当时文档只写「Alpha 永不 1.0」，**没说「空层 ⇒ 画不出来」** ✗
-//   ⇒ 他们也发现 `direction_from` 的三个值**都依赖选区**，而文档没写 ⇒ **无选区时失败看不懂** ✗
 //
-// **⇒ 断什么**（两条，都读 `tools_registry.rs` 的**生产代码**）：
 //   ① `smart_texture` 的 summary 必须提到「空（全透明）层」并说明**不会产生可见像素**
 //   ② `direction_from` 的说明必须提到**依赖选区**（至少一处，因为有两个工具共用同一句）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { readFileSync, existsSync } from "node:fs";
 
 const SRC = "crates/yanshi-server/src/tools_registry.rs";

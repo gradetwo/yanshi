@@ -35,7 +35,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
 #[test]
 fn all_three_kinds_import_from_a_path_and_then_list() {
     let root = temp_dir("three");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -63,7 +62,6 @@ fn all_three_kinds_import_from_a_path_and_then_list() {
         );
         assert_eq!(got["ok"], json!(true), "导入 {kind} 应当成功：{got}");
         assert_eq!(got["name"], json!(file), "{got}");
-        // **立刻能列出来** ✓ —— 否则"导入成功"对调用方毫无意义 ✓。
         let listed = call(&mut workspace, "list_assets", json!({ "kind": kind }));
         let names: Vec<String> = listed["assets"]
             .as_array()
@@ -83,7 +81,6 @@ fn all_three_kinds_import_from_a_path_and_then_list() {
 #[test]
 fn the_extension_must_match_the_kind() {
     let root = temp_dir("ext");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -97,8 +94,6 @@ fn the_extension_must_match_the_kind() {
     std::fs::write(source.join("brush.png"), b"png").unwrap();
     let mut workspace = workspace(&root);
 
-    // **纹理只收 PNG** ✗ —— 像素解码器是自己写的 ✓、只解 PNG ✓
-    //（JPEG/WebP 会被明确拒绝 ✓）⇒ 收进来用不了的东西是**骗人** ✓。
     let got = call(
         &mut workspace,
         "import_asset",
@@ -109,7 +104,6 @@ fn the_extension_must_match_the_kind() {
     let detail = got["context"]["detail"].as_str().unwrap_or_default();
     assert!(detail.contains("png"), "要把允许的扩展名说出来：{detail}");
 
-    // 笔刷同理 ✓（只收 `.myb` ✓）。
     let got = call(
         &mut workspace,
         "import_asset",
@@ -122,7 +116,6 @@ fn the_extension_must_match_the_kind() {
 #[test]
 fn importing_twice_conflicts_unless_overwrite_is_asked_for() {
     let root = temp_dir("overwrite");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -154,7 +147,6 @@ fn importing_twice_conflicts_unless_overwrite_is_asked_for() {
     assert_eq!(refused["error_code"], json!("conflict"), "{refused}");
     let detail = refused["context"]["detail"].as_str().unwrap_or_default();
     assert!(detail.contains("overwrite"), "要说清怎么覆盖：{detail}");
-    // **明说之后就允许** ✓。
     let replaced = call(
         &mut workspace,
         "import_asset",
@@ -169,7 +161,6 @@ fn importing_twice_conflicts_unless_overwrite_is_asked_for() {
 #[test]
 fn a_name_cannot_escape_the_asset_directory() {
     let root = temp_dir("name");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -198,7 +189,6 @@ fn a_name_cannot_escape_the_asset_directory() {
 #[test]
 fn an_unknown_kind_lists_the_supported_ones() {
     let root = temp_dir("kind");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -227,7 +217,6 @@ fn an_unknown_kind_lists_the_supported_ones() {
 #[test]
 fn every_bundled_asset_is_actually_usable() {
     let root = temp_dir("bundled_usable");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -282,7 +271,6 @@ fn every_bundled_asset_is_actually_usable() {
 #[test]
 fn list_assets_only_lists_files_with_the_kinds_extension() {
     let root = temp_dir("p18_filter");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -351,7 +339,6 @@ fn list_assets_only_lists_files_with_the_kinds_extension() {
         "过滤后不应再有 reads_canvas=null 的条目：{brushes:?}"
     );
 
-    // 纹理与调色板同样只留本类扩展名（过滤是一处实现，三类同时受益 ✓）。
     for (kind, allowed) in [
         ("texture", [".png"].as_slice()),
         ("palette", [".json", ".kpl", ".gpl", ".txt"].as_slice()),
@@ -380,7 +367,6 @@ fn list_assets_only_lists_files_with_the_kinds_extension() {
 #[test]
 fn a_path_source_respects_the_same_sandbox_as_put_blob() {
     let root = temp_dir("sandbox");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -418,7 +404,6 @@ fn a_path_source_respects_the_same_sandbox_as_put_blob() {
         "要像 put_blob 一样说清沙箱理由（当前 root 与收不到的路径）：{detail}"
     );
 
-    // `file://` 不许绕道本地路径 ✓（与 tools_bitmap 同口径）。
     let via_url = call(
         &mut workspace,
         "import_asset",
@@ -459,7 +444,6 @@ fn a_path_source_respects_the_same_sandbox_as_put_blob() {
 #[test]
 fn the_server_writing_tools_do_not_borrow_the_path_channel() {
     let root = temp_dir("internal_round_trip");
-    // **跑完就删** ✓（第 816 轮；`/tmp` 是 1.9 GB tmpfs ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -476,7 +460,6 @@ fn the_server_writing_tools_do_not_borrow_the_path_channel() {
         entries
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            // **按进程 id 精确匹配** ✓：别的测试二进制用别的 pid，并行时不会互相误伤 ✓。
             .filter(|name| {
                 (name.starts_with("yanshi-brush-") || name.starts_with("yanshi-palette-"))
                     && name.contains(&std::process::id().to_string())
@@ -488,8 +471,6 @@ fn the_server_writing_tools_do_not_borrow_the_path_channel() {
         "起手就不该有本进程的临时笔刷/调色板"
     );
 
-    // **先备一支可改的笔刷** ✓：测试用的工作区没有内置资产（`共 0 支` ✓），
-    // 而 `set_brush_*` 要 `load_brush` 找得到名字 ⇒ 用 base64 通道导一支最小的。
     let seeded = call(
         &mut workspace,
         "import_asset",
@@ -533,9 +514,6 @@ fn the_server_writing_tools_do_not_borrow_the_path_channel() {
         "三个工具各留了一个临时文件 ⇒ 旧手法回来了（每次调用泄一个，从不删）：{leaked:?}"
     );
 
-    // **正向也要留痕**：存进去的东西要**逐值**读得出来 ✓
-    // ⇒ 证明换成 `data_base64` 之后正文**没被改动**（编码错、截断、写成空文件都会在这里红 ✓，
-    //    而「ok:true」本身对这些是盲的 ✗ —— 静默降级的第 5 形态：做了 0 次冒充不需要做）。
     let listed = call(
         &mut workspace,
         "list_palette_colors",
@@ -556,7 +534,6 @@ fn the_server_writing_tools_do_not_borrow_the_path_channel() {
         "读回的分量要就是存进去的那一组（正文若被改动，这里必须红）：{listed}"
     );
 
-    // 笔刷同理：**写完要读得回刚设的那条曲线** ✓（`size_pressure` ⇒ `radius_logarithmic.pressure`）。
     let back = call(&mut workspace, "get_brush_dynamics", json!({"brush": "rt"}));
     assert_eq!(
         back["settings"]["radius_logarithmic"]["base_value"].as_f64(),

@@ -2,54 +2,16 @@
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 // **判据：往「锁定的图层」落笔时，界面必须当面谈清楚**（第六轮新增）。
 //
-// **抓的是哪一类缺陷**（本轮实测出来的 ✗ 不是读代码猜的 ✓）：
 //   服务端**早就**拒得住 —— 锁定层上 `draw_stroke` / `erase` / `draw_shape` / `draw_text` /
 //   `import_image`（介质）/ `fill_region` / `clone_stamp` / `heal_stamp` / `smudge` / `liquify_*` /
-//   `move_object` / `transform_object` / `delete_object` 全部 **HTTP 403 `permission_denied`** ✓；
-//   可 Web 这边**一笔照画** ⇒ 请求出门 ⇒ 被拒 ⇒ 「失败」两个字只写进 `#log` ✓ 而 `#log` 在
-//   `data-panel="history"` 那张**默认收起**的卡片里（实测 `logVisible:false`、`scrollHeight:0` ✗）
 //   ⇒ 用户得到的全部信息就是「按了没反应」✗（更糟：`render=client` 下本地乐观像素回滚不干净 ✓
-//   会在画布上留下一笔服务端根本没有的**幻影墨** ✗ 见本轮说明的第 3 节 ✓）。
 //
-// **钉住的十二件事**（每条都断言**服务端事实 + 屏幕事实** ✗ 不是「日志里有这行字」✓）：
-//   ① 前提：服务端对锁定层真的会拒（`draw_stroke` ⇒ 403 `permission_denied`）✗ 否则本判据测的不是那条路 ⇒ `exit(3)`；
-//   ② 在图层面板**点 🔒**（走 `update_layer` ✓ 不是 HTTP 后门 ✓）之后 ⇒ `list_layers` 说 `locked:true` ✓；
-//   ③ 锁定层上画笔拖动 ⇒ **原子数一格都不多** ✓ **对象数不变** ✓ **画布像素与拖之前逐块相同** ✓
-//      ✓ **而且一个写入请求都没发出**（`/api/tools/*` 计数器 ✓ 只盯服务端状态的话 ⇒ 抽掉预检照样绿 ✓
-//      这条盲区是**本轮变异测试实测出来的** ✗）；
-//   ④ 同一刻浮层 `#stageNotice` **看得见**（`hidden:false` ✓ 有尺寸 ✓ 在视口内 ✓）而且说的就是那句锁定解释 ✓
-//      —— 这才是本判据的核心：消息必须到**用户一定看得见**的那一处 ✗ 不是收起来的日志 ✓；
 //   ⑤ 文本工具点一下同样被拦（另一条分支 ✓ 不走通用落笔那条 ✓）⇒ 原子数仍不变 ✓ 浮层仍在说 ✓
-//      ✓ **`window.prompt` 一次都没被调**（拦要在弹窗**之前** ✓ 弹一个注定没用的框同样是缺陷 ✓）；
-//   ⑥ **不许误伤合法的活**：同一层锁着 ⇒「矩形蒙版」拖一把**照旧成功** ✓（实测 `create_mask` 对锁定层
-//      回 200 ✓ `paint_mask` 也放行 ✓）⇒ 原子数必须 +1 ✓ 且浮层**没有**说锁定那句 ✗；
-//   ⑦ 解锁之后同一把拖动 ⇒ 落笔成功 ✓ 原子 +1 ✓ 画布上真的出现墨 ✓（非白像素数上升 ✓）
 //      ⇒ 证明 ③ 的「没画上去」是拦得住 ✓ 不是「这个工具根本画不上」那种假绿 ✗；
-//   ⑧ 英文模式下浮层那句**句式框架**必须是英文（0 个汉字 ✓）⇒ 新句子漏词条就是这里红 ✗；
-//      **图层名是服务端数据** ✓ 不在判定之内 ✗（与 `browser-fill-region` 同一条口径 ✓）；
 //   ⑨ `render=client` 下同样的锁定拖动 ⇒ 本地内核**一个原子都不许多** ✓ 画布不许留下幻影像素 ✓
-//      （内核起不来 ⇒ 判据自己失效 ⇒ `exit(3)` ✗ 不冒充产品红 ✓；**内核里必须先有历史** ✓
-//      否则「0 ⇒ 0 没多」是**空判** ✗ run2 实测到这种假绿 ⇒ 加了有界等待 + 前提 `exit(3)` ✓）；
-//   ⑩ 全程 0 条页面 JS 错误 ✓（预检新加的那几条不许把落笔路径打断 ✗）；
-//   ⑪ **锁是另一头上的**（同事／MCP 直接 `update_layer` ✗ 界面从没点过那颗 🔒）⇒ 预检的缓存
-//      一开始**不知道** ✗ 这一笔必然发出请求并被 403 兜住 ⇒ 断言三件事：
-//      原子与画布**一分不变**（不许幻影）✓ 用户**听到解释** ✓ 且被拒之后界面**自己认账**
-//      （那一行翻成 🔒 ✓ 第二笔就得**在出门前**拦住 ✓）—— 这条是 ⑧ 那次飘出来的 ✓
-//      量出来「界面永远停在 🔓」是真缺陷 ⇒ 本轮已在 `callToolChecked` 里补了状态回读 ✓；
-//   ⑫ **本地内核装不下这份文档**（注入一份内核必定解析不了的原子 ✓ 与实测到的间歇故障同一条形状 ✗）
-//      ⇒ 界面不许留一块白布 ✗ 不许把 `kernelHead` 推到服务端的头部（谎报同步 ✓）
-//      ⇒ 必须「当面谈 + 退回服务端渲染 + 记一笔账」✓ 且画布上**真的有画面** ✓ 中英两边都要说对 ✓。
 //
-// **等前提的口径**（本轮 ⑧ 飘一次之后改的 ✓）：凡「点了锁」之后 ✗ 必须等**页面自己**认账
-//   （那一行 glyph 翻成 🔒／🔓 ✗ 与界面语言无关 ✓ 且与预检缓存出自**同一次渲染** ✓）
-//   ＋ 服务端也说一样 ✗ 只 poll 服务端就落笔 ⇒ 测到的是「后端兜底」那条 ✗ 不是「预检」那条
-//   ⇒ 同一份代码一次绿一次红（⑦ 也同理会**假红**：页面还认为锁着 ⇒ 合法的一笔被拦）。
 //
 // **口径**：
-//   · 先擦 `localStorage` 偏好再进文档 ✓ 并**核实**「服务器渲染」勾选 ✓（擦不动 ⇒ `exit(3)` ✓）；
-//   · 每个场景用**各自的图层** ⇒ 断言互不干扰 ✓；
-//   · 前提取不到 ⇒ **判据自己失效** ⇒ `process.exit(3)`（AGENTS.md：不许把环境问题判成产品红 ✓）；
-//   · 用法错误 ⇒ `process.exit(2)` ✓。
 //
 // 用法：node scripts/browser-layer-lock.mjs <viewer-url> [cdp-port]
 //   例：node scripts/browser-layer-lock.mjs http://127.0.0.1:15900 9490
@@ -86,8 +48,6 @@ function frameVerdict(text) {
   return { frame: f.text, red: /[\u4e00-\u9fff]/.test(f.text), dataCjk: f.dataCjk.length };
 }
 
-// ---------- `--self-test`：本机没有 CDP ⇒ 必须**在连 CDP / 开文档之前**就分流 ----------
-// 放在这里（import 之后、`fetch` 与 `Page.navigate` 之前）⇒ 离线可跑 ✓ 不会卡在连不上 CDP ✗。
 if (process.argv.includes("--self-test")) {
   console.log("== browser-layer-lock ⑧ 口径自检（离线：不需要 CDP、不需要服务）==");
   const cases = [
@@ -185,9 +145,6 @@ const bad = (label, detail) => {
   problems.push(label);
   console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 };
-// **只废本条断言的前提 ⇒ 不许把整条判据一起掩掉** ✓（MUT-F 实测到的 ✓）：⑨ 的「本地内核里得有历史」
-//   立不住时 ✗ 直接 `exit(3)` 会让**后面还没跑的 ⑪**一起消失 ✗ 那条本来要抓的红就没被抓到 ✗
-//   ⇒ 改成：记一笔 ⇒ 其余照跑 ⇒ 收尾仍以退出码 3 交差（不冒充全绿 ✓ 也不把产品红压成环境问题 ✓）。
 const judgeBroken = [];
 
 // ---------- 一次性文档 + 夹具 ----------
@@ -255,7 +212,6 @@ async function waitLockView(layerId, wantLocked, what) {
   return seen;
 }
 
-// ① **服务端前提**：锁定层上落笔真的会被拒 ✗ 否则本判据测的是另一条路。
 const preLock = await callTool("update_layer", { layer_id: LOCKED, patch: { locked: true } });
 if (!preLock.ok) { console.error("❌ 判据前提失败：HTTP 锁层 ⇒ " + JSON.stringify(preLock).slice(0, 160)); process.exit(3); }
 const refused = await callTool("draw_stroke", {
@@ -266,7 +222,6 @@ if (refused.ok || refused.error_code !== "permission_denied") {
   process.exit(3);
 }
 ok(`① 服务端前提：锁定层落笔回 403 ${refused.error_code}`, String((refused.context && refused.context.detail) || "").slice(0, 60));
-// 同一前提的另一半：**蒙版那条不许被拒**（⑥ 的依据 ✗ 若哪天服务端改成拒绝 ✓ 这条会先告诉我们 ✓）。
 const maskProbe = await callTool("create_mask", {
   mask_id: "mask_probe_ok", shape: { kind: "rect", x: 1, y: 1, w: 8, h: 8 }, feather: 0, linked_layer: LOCKED,
 });
@@ -276,7 +231,6 @@ if (!maskProbe.ok) {
   process.exit(3);
 }
 ok("⑥ 前提：`create_mask` 对锁定层是放行的 ⇒ 界面不许拦它", maskProbe.status === undefined ? "ok" : "ok");
-// 夹具回到「未锁」的状态：② 要用**界面上那颗 🔒** 去锁 ✓ 不能拿 HTTP 后门代替 ✓。
 const unlockPre = await callTool("update_layer", { layer_id: LOCKED, patch: { locked: false } });
 if (unlockPre.ok !== true) { console.error("❌ 判据前提失败：把夹具解锁 ⇒ " + JSON.stringify(unlockPre).slice(0, 160)); process.exit(3); }
 const atomsStart = await atomCount();
@@ -309,7 +263,6 @@ ws.addEventListener("message", (ev) => {
   if (msg.method === "Log.entryAdded" && msg.params.entry?.level === "error" && msg.params.entry?.source === "javascript") {
     pageErrors.push(String(msg.params.entry.text).slice(0, 160));
   }
-  // ⑫ 用的**请求改写**钩子 ✓（CDP `Fetch` ✓ 把 `/api/atoms` 换成一份**内核必定装不下**的原子）：
   if (msg.method === "Fetch.requestIntercepted" && onIntercepted) onIntercepted(msg.params);
 });
 await new Promise((res, rej) => { ws.addEventListener("open", res); ws.addEventListener("error", rej); });
@@ -357,7 +310,6 @@ const READ_NOTICE = `(() => {
     inViewport: r.top >= 0 && r.bottom <= (window.innerHeight || 0) && r.width > 0 && r.height > 0,
     display: cs.display, opacity: cs.opacity, pointerEvents: cs.pointerEvents };
 })()`;
-// 画布上「非白」像素的数量 ✓ 只看有没有变化 ✗ 不假设笔刷颜色 ✓。
 const READ_INK = `(() => {
   const b = document.getElementById("board");
   if (!b || !b.width) return null;
@@ -568,8 +520,6 @@ await dragOnBoard({ x: 0.3, y: 0.3, dx: 0.25, dy: 0.25 });
 const atoms5 = await atomCount();
 const writes3 = await netWrites();
 const notice3 = await evaluate(READ_NOTICE);
-// **计数器自检** ✓：这一把**确实**落了原子 ⇒ 它必然发过请求 ✗ 数不到就是钩子失效 ✓
-//   ⇒ 那么 ③⑤ 的「0 个请求」毫无意义 ⇒ **判据自身失效** ⇒ `exit(3)`（不许冒充产品绿 ✓）。
 if (atoms5 > atoms4 && writes3.length === 0) {
   console.error("❌ 判据前提失败：原子涨了却一个 `/api/tools/*` 写入都没数到 ⇒ 请求计数器已失效（端点改路了？）⇒ ③⑤ 的「没发出请求」不可信");
   process.exit(3);
@@ -636,8 +586,6 @@ const atomsEn2 = await atomCount();
 const noticeEn = await evaluate(READ_NOTICE);
 if (atomsEn2 !== atomsEn) bad(`⑧ 英文模式下这次**多出了原子**（${atomsEn} ⇒ ${atomsEn2}）⇒ 拦不住`, noticeEn && noticeEn.text);
 if (!noticeEn || noticeEn.hidden || !isLockSentence(noticeEn.text)) bad("⑧ 英文模式下浮层没说那句锁定解释", noticeEn);
-// **汉字分两种口径** ✓（与 `browser-fill-region.mjs` 同一条 ✓）：**图层名是服务端数据** ✓
-//（用户自己也能起中文名 ✗）⇒ 不翻 ✓ 只有**句式框架**漏出汉字才是词条缺失 ✗。
 const verdictEn = frameVerdict(noticeEn && noticeEn.text);
 if (verdictEn.red) bad("⑧ 英文模式下浮层的**句式框架**漏出汉字 ⇒ I18N 词条缺了 ✗", { 框架: verdictEn.frame, 原句: noticeEn && noticeEn.text });
 else ok("⑧ 英文模式下浮层是整句英文（框架 0 个汉字 ✓）", noticeEn && noticeEn.text);
@@ -662,8 +610,6 @@ if (kernelReady !== true) {
   await evaluate(`(${CLICK_TOOL})("brush")`);
   const serverNow = await atomCount();
   // **⑨ 自己的前提** ✓（run2 实测逼出来的 ✓）：`render=client` 刚导航完时内核可能**还没把历史搬进来** ✓
-  //   ⇒ 读到 `atoms:0` ⇒ 「一个原子都没多」变成 **0 ⇒ 0 的真空断言** ✗ 那种绿是假的 ✓。
-  //   ⇒ 有界等到「内核里确实有历史」才认 ✗ 等不到 ⇒ **判据自身失效** ⇒ `exit(3)`（不冒充产品绿 ✓）。
   let localAtoms0 = null;
   for (let i = 0; i < 40; i += 1) {
     localAtoms0 = await evaluate(`(() => { try { return window.yanshi.kernelStats().atoms; } catch (_) { return null; } })()`);
@@ -692,10 +638,6 @@ if (kernelReady !== true) {
 }
 
 // ---------- ⑪ 锁是**另一头**上的：界面一开始不知道，被拒之后必须自己认账 ----------
-// **为什么单独立一条** ✓（⑧ 那一把飘出来的 ✓ 不是设计出来的）：预检读的是**页面里的缓存** ✓
-//   而同事／MCP 那边把层锁了 ⇒ 这份缓存从来没更新过 ⇒ 预检根本不会响 ✗ 每一笔都发一个
-//   注定被拒的请求 ✗ 图层行上一直挂着 🔓 ⇒ **界面在说谎**。
-//   判据先前只 poll 服务端 ⇒ 同一段代码一次绿一次红 ✗ 这条把「页面知不知道」当**前提**测清楚 ✓。
 await callTool("update_layer", { layer_id: LOCKED, patch: { locked: false } });
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&render=server&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
@@ -712,7 +654,6 @@ if ((await pageLockGlyph(LOCKED)) !== "🔓") {
   console.error("❌ 判据前提失败：⑪ 开局界面就认为这层是锁着的 ⇒ 构造不出「另一头锁的」这条路");
   process.exit(3);
 }
-// 只从 API 上锁 ⇒ 页面**不该**知道
 const peerLock = await callTool("update_layer", { layer_id: LOCKED, patch: { locked: true } });
 if (!peerLock.ok) { console.error("❌ 判据前提失败：⑪ 从 API 锁层没成 ⇒ " + JSON.stringify(peerLock).slice(0, 120)); process.exit(3); }
 let peerLocked = null;
@@ -742,7 +683,6 @@ const honest11 = notice11 && notice11.exists && notice11.hidden === false
 if (!honest11) bad("⑪ 这一把用户既没画上、也没听到任何解释（既不是锁定那句 ✓ 也不是「没有成功」那句 ✗）", notice11);
 else ok("⑪ 被拒这一把有话说（锁定那句或「没有成功」那句 ✓ 不是「按了没反应」）", notice11.text);
 console.log("  （页面一开始不知道 ⇒ 这一把发出了 " + JSON.stringify(writes11) + " ⇒ 下一笔起必须知道）");
-// **必须自己认账**：被拒之后把图层状态读回来 ⇒ 那行 glyph 要翻成 🔒
 let converged = null;
 for (let i = 0; i < 40; i += 1) {
   converged = await pageLockGlyph(LOCKED);
@@ -753,7 +693,6 @@ if (converged !== "🔒") {
   bad("⑪ 被拒之后界面还一直说「没锁」（glyph 停在 " + JSON.stringify(converged)
     + "）⇒ 图层行在说谎 ✗ 用户会一遍遍发注定被拒的请求");
 } else ok("⑪ 被拒之后界面自己认账了：那一行翻成 🔒 ✓（缓存与页面同一时刻 ✓）");
-// 认账之后 ✗ 第二笔必须**在出门前**被拦 (与 ③ 同一条口径 ✓)
 await evaluate(NET_HOOK);
 await evaluate(`(() => { const el = document.getElementById("stageNotice"); if (el) { el.hidden = true; el.textContent = ""; } return 1; })()`);
 await dragOnBoard({ x: 0.35, y: 0.8, dx: 0.25, dy: 0.1 });
@@ -767,11 +706,6 @@ if ((await atomCount()) !== atoms11a) bad("⑪ 兜到最后原子还是变了 �
 await capture("06-peer-lock-converged");
 
 // ---------- ⑫ 本地内核装不下这份文档时：不许白布、不许谎报 HEAD、必须当面谈 ----------
-// **注入是故意的** ✓（不是"造个假场景"✗）：本轮实测到 `load_atoms_json` 里的 wasm 陷阱
-//   是**间歇**的（4 次全新文档第一次本地打开中 1 次 ✓ 探针 `/tmp/yanshi-web-r6/probe-first-client-open.mjs` ✓）
-//   ⇒ 判据不能靠"等它自己坏一次" ✗ 必须把**同一条失败形状**（内核装载抛出来）确定性地喂进去 ✓
-//   再看页面的反应。做法 ✓：在页面里给 `window.fetch` 包一层桩 ✓ 把 `GET /api/atoms` 换成一份
-//   **任何 Atom 都解析不了**的载荷 ⇒ 产品那条装载路原样走到这份响应上 ✓（CDP `Fetch` 那条试过 ✗ 拦不到 ⇒ 见下面的注释 ✓）。
 const docK = "t_kernelload_" + Date.now().toString(36).slice(-6);
 const openedK = await fetch(`${base}/api/documents`, {
   method: "POST",
@@ -798,15 +732,6 @@ if (!serverRenderCheck.ok || !serverRenderCheck.thumb_url) {
 }
 
 const BOGUS_ATOMS = JSON.stringify({ ok: true, head_seq: 1, atoms: [{ kind: "not_a_real_kind" }] });
-// **注入点 = 页面自己的 `window.fetch`** ✗ 不是 CDP 的 `Fetch` ✓（本轮实测逼出来的 ✓）：
-//   **∴ 为什么 ✗**：`Fetch.enable`（urlPattern `*/api/atoms*` ✓ 空标签页也一样 ✓ 探针
-//     `/tmp/yanshi-web-r6/probe-fetch-intercept.mjs` ✓）**一条都没拦到** ✓
-//     ⇒ 那套"改写"等于**没改写** ✗ 而下面的断言全在**原文档**上跑 ⇒ 那种绿是假的 ✗。
-//   **∴ 换的路 ✓**：`Page.addScriptToEvaluateOnNewDocument` ⇒ 在**任何页面脚本之前**把 `window.fetch`
-//     包一层 ✓ 产品那条路（`loadKernel` ⇒ `fetchOrLocal` ⇒ `fetch`）**原样**走到这个桩 ✓
-//     ⇒ 喂进去的是**内核必定装不下**的载荷 ✓ 判定仍然落在**真实失败形状**上 ✓ 不是给测试开的后门 ✗。
-//   **∴ 桩自己也要被检查 ✓**：它把命中次数记进 `window.__stubHits` ✓ 下面拿它当**前提** ✓
-//     （"一次都没接到"⇒ 判据自身失效 ⇒ `exit(3)` ✓ 不许冒充产品绿 ✗）。
 const STUB_ATOMS =
   "window.__stubHits = 0;" +
   "(function () {" +
@@ -867,8 +792,6 @@ async function openClientBrokenKernel(lang) {
 }
 
 const twelve12 = await openClientBrokenKernel("zh");
-// **⑫ 自己的前提** ✓：桩必须真的接到那一次 `GET /api/atoms` ✓ 且这一页拿到了 wasm 模块 ✓
-//   否则「退回服务端渲染」那六条断言测的是**别的东西** ✗ ⇒ 记成判据自身失效 ⇒ `exit(3)` ✓ 不冒充产品绿 ✗。
 let twelvePremise = true;
 if (stubId === null || !(twelve12 && twelve12.stubHits > 0)) {
   judgeBroken.push("⑫ 页面里的 fetch 桩一次都没接到 GET /api/atoms（桩注入 " +
@@ -887,8 +810,6 @@ if (!fellBack) bad("⑫ 本地内核装不下这份文档 ⇒ 界面什么都没
 else ok("⑫ 内核装不上时当面谈：说了「改用服务端渲染」✓ 不是只写进收起的日志", twelve12.notice);
 if (!twelve12 || twelve12.boxChecked !== true) bad("⑫ 已经退回服务端渲染了 ✗ 那颗「用服务端渲染」的勾选还说不一致 ⇒ 界面自相矛盾", twelve12 && twelve12.boxChecked);
 else ok("⑫ 勾选跟着翻成「服务端渲染」✓（当前生效的是哪条就显示哪条 ✓ 而 `localStorage` 里用户的偏好一个字没动 ✗）");
-// 服务端像素是 `preview.onload` 之后才铺到 `#board` 的 ✓ 有异步 ⇒ **有界等到画布真有东西** ✗
-// 立刻读会把「还在解码」判成「画布空的」✗ 那是判据读早了 ✗ 不是产品的错 ✓（AGENTS.md 同一条口径 ✓）。
 for (let i = 0; i < 40; i += 1) {
   const again = await evaluate(READ_FALLBACK);
   if (again && again.ink > 0) { twelve12.ink = again.ink; break; }
@@ -905,11 +826,9 @@ if (twelve12 && !(twelve12.failures > 0)) bad("⑫ 这次退回没记账（kerne
 else ok("⑫ 退回记了账：kernelLoadFailures=" + twelve12.failures + " ✓（诊断里看得见 ✗ 不是只有一张脸）");
 await capture("07-kernel-fallback-zh");
 
-// 同一件事在**英文界面**里必须也是英文 ✓（新句子的词条漏了就是这里红 ✗ 与 ⑧ 同一口径 ✓）
 const twelveEn = await openClientBrokenKernel("en");
 const enNotice = twelveEn && twelveEn.notice ? twelveEn.notice : "";
 if (!(twelveEn && twelveEn.stubHits > 0)) {
-  // 桩在这一次导航里没接到 ⇒ 「退回说明」根本不会出现 ⇒ 直接判产品红是**冤枉** ✗ 记成判据自身失效 ✓。
   judgeBroken.push("⑫ 英文那趟的 fetch 桩没接到 GET /api/atoms（命中 " +
     JSON.stringify(twelveEn && twelveEn.stubHits) + "）⇒ 退回这条路压根没走 ✓ 英文词条那两条不作数");
 } else {
@@ -920,8 +839,6 @@ else ok("⑫ 英文那句里没有漏出的汉字 ✓（整句翻完了 ✗ 不�
 await capture("08-kernel-fallback-en");
 }
 
-// 桩**用完必须摘掉** ✗：它挂在"每一个新文档"上 ✓ 留着会污染后面 ⑩ 以及任何一次导航 ✓
-//   ⇒ 摘这一句要在 `if (twelvePremise)` 那个块**外面** ✓ 前提立不住时桩照样可能已经挂上了 ✗。
 if (stubId !== null) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: stubId });
 }
 

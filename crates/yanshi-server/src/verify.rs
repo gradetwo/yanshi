@@ -81,7 +81,6 @@ pub fn resolve_class(classes: &BTreeSet<RefClass>) -> RefClass {
     } else if classes.contains(&RefClass::Derived) {
         RefClass::Derived
     } else {
-        // 空集与只有 Other 都走这里：没认出来 ⇒ 本体。
         RefClass::Body
     }
 }
@@ -367,7 +366,6 @@ pub fn verify_package_bytes(
     };
     let atoms_text = String::from_utf8_lossy(&atoms_entry.bytes).into_owned();
     // **引用集按文本口径**（与 `check_package.py` 的 `scanned` 同口径）：
-    // 原文扫 64 位十六进制 ⇒ 解析失败的行里的引用也算进来（它们没有类别，
     // 下面按本体 fail-safe 处理，而不是悄悄漏掉）。
     let referenced = scan_hex64(&atoms_text);
     // **包内集**（与 py 同口径：`blobs/` 下、末段 64 字符 —— 不校验十六进制，
@@ -383,7 +381,6 @@ pub fn verify_package_bytes(
             }
         }
     }
-    // **`BUILD-INFO` 机读行**（老包没有 ⇒ 全 `None`/空 ⇒ 判定走保守分支）。
     let build_info = entries
         .iter()
         .find(|entry| entry.path == "BUILD-INFO")

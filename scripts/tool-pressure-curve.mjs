@@ -1,18 +1,10 @@
 #!/usr/bin/env node
-// **★ `pressure_curve`：压感包络的判据（真机报告 P1 / 新 P0）★**（第 254 轮）
 //
 // **需求原话**："感觉你的笔触还是太硬，压力变化之类你没用？"
-// **根因**：程序生成的 pressure 是**恒定值**（`0.8` 这种 ✓），而包络原来**只在"完全没给 pressure"时**才加 ✗
-// => 给了恒定值就**绕过了**包络 ✓ => 笔触像矢量图 ✗。
 //
 // **本判据要证三条**：
-//   ① **`auto`（缺省）对"恒定 pressure"有牙** ✓：同一笔，`auto` 与 `pressure_curve: flat`
-//      的画面**必须不同**（实测 `2B_pencil`：墨量 **1023 vs 3470** ✓）；
-//   ② **`auto` 对"有起伏的 pressure"原样尊重** ✓：那两笔必须**逐字节相同**（不叠两层 ✗）；
-//   ③ **`humanize: false` ⇒ 一律不动** ✓（硬约束：`humanize:false` 时老行为逐字节不变 ✓）。
 //
 // **变异（能红的根据）**：把 `envelope_wanted` 写死成 `!all_points_have_pressure(args)`
-// （即改回旧行为）⇒ ① 红；把 `humanize` 判断去掉 ⇒ ③ 红；让包络对任何 pressure 都动手 ⇒ ② 红。
 //
 // 用法：node scripts/tool-pressure-curve.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -35,9 +27,6 @@ const fetchBytes = async (url) => {
 
 const W = 320;
 const H = 240;
-// **★ 笔刷要选"压力→尺寸敏感"的 ★**：实测 `100%_Opaque` 的映射是**平的** ✗
-//   => 包络在它身上**看不出差别**（我先用错了笔刷 ⇒ 差点以为包络没生效 ✗）。
-//   `2B_pencil`／`brushkit-pen` 的差别非常大（墨量 1023 vs 3470 ／ 844 vs 4960 ✓）。
 const BRUSH = "2B_pencil.myb";
 
 const paint = async (tag, extra, points) => {
@@ -113,10 +102,6 @@ const main = async () => {
   const flatVaried = await paint("flat_var", { pressure_curve: "flat" }, varied);
   const humanizeOff = await paint("hz_off", { humanize: false, pressure_curve: "auto" }, flat);
   const humanizeOffFlat = await paint("hz_off_flat", { humanize: false, pressure_curve: "flat" }, flat);
-  // **★ ④ 缺省必须与 `flat` 逐字节相同 ★**（2026-10-15 真机报告后的修正 ✓）：
-  //   我第一版把缺省设成 `auto` ⇒ **默认行为变了** ✗ ⇒ CI 里四条笔刷判据同时红 ✗
-  //   （`kernel-brush-parity`／`tool-brush-parity-jitter`／`tool-brush-style`／`tool-brush-dynamics` ✓）。
-  //   => **缺省改回 `flat`** ✓；这一条就是那个决定的守卫 ✓。
   const defaultFlat = await paint("default_flat", {}, flat);
 
   console.log(

@@ -53,7 +53,6 @@ fn preferences_merge_delete_and_filter_by_key() {
         "{written}"
     );
 
-    // **合并** ✓：只提到 `stroke_size` ⇒ 收藏那项**不动** ✓。
     let merged = call(
         &mut workspace,
         "set_preferences",
@@ -66,7 +65,6 @@ fn preferences_merge_delete_and_filter_by_key() {
         "没提到的键不该被抹掉：{merged}"
     );
 
-    // **`null` = 删掉这个键** ✓（而不是留一个 null ✓）。
     let deleted = call(
         &mut workspace,
         "set_preferences",
@@ -77,7 +75,6 @@ fn preferences_merge_delete_and_filter_by_key() {
         "null 应当**删掉键**，不是留下一个 null：{deleted}"
     );
 
-    // **按键取回** ✓。
     let picked = call(
         &mut workspace,
         "get_preferences",
@@ -106,7 +103,6 @@ fn preferences_survive_reopening_the_workspace() {
         );
         assert_eq!(written["ok"], json!(true), "{written}");
     }
-    // **换一个进程/换一个工作区对象** ✓ —— 磁盘上那份就是唯一的凭据 ✓。
     let mut reopened =
         Workspace::with_file_store(root.clone(), DocumentSettings::default()).unwrap();
     let read = call(&mut reopened, "get_preferences", json!({}));
@@ -136,7 +132,6 @@ fn an_in_memory_workspace_says_preferences_will_not_persist() {
         json!(false),
         "纯内存模式必须**如实报出**不会落盘 ✗（否则用户以为重启后还在 ✓）：{written}"
     );
-    // **读得到** ✓：本次进程内是一致的 ✓。
     let read = call(&mut workspace, "get_preferences", json!({}));
     assert_eq!(
         read["preferences"]["brush_favorites"],

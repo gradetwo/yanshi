@@ -1,26 +1,10 @@
 #!/usr/bin/env node
-// **多边形点形状判据**（第 3 轮 ✓，收口"静默成功" ✗）
 //
-// **为什么需要它** ✗（用户现场实测 ＋ 我复现 ✓）：
-//   `fill_region` 传**字典点** `[{x,y},…]` 时，服务端**照收** ✓：
-//     `ok:true`、`dirty_bbox:null` ✗、**192 个瓦片被弄脏** ✗（数组点对照只有 **6** 个 ✓）
-//   ⇒ **几何没被解析，API 却报成功** ⇒ 用户画面里"没有这个形状" ✗
-//   ⇒ **∴ 这正是本仓头号病根「说成功了其实没按语义画」** ✓✓
-//   （该现象在 `crates/yanshi-server/src/tools.rs` 的 polygon 分支**不做形状校验**时成立 ✓。）
 //
-// **判据（两条，各自能红 ✓）**：
-//   ① **字典点必须被拒** ✓（`ok === false`，且错误体**指出正确形状** `[x, y]` ✓）
-//      —— 变异检验：把 polygon 分支的校验去掉 ⇒ 它又变回 `ok:true` ⇒ **本判据变红** ✓。
-//   ② **数组点必须照常画出** ✓（`ok === true` 且 `dirty_bbox` **非 null** ✓）
-//      —— 这条**防作弊** ✗：否则"一律拒绝多边形"也能让 ① 通过，而那样产品就废了 ✓。
 //
-// **不写死观测** ✓：只断言 `ok` 的**真假**与 `dirty_bbox` 的**有无** ✓（语义边界 ✓）；
-//   不比较瓦片数、不比较耗时 ✓（那些随文档与实现变 ✓）。
 //
 // 用法：node scripts/tool-polygon-points-shape.mjs <base-url>
 
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];

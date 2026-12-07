@@ -1,41 +1,21 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **★ 总超时守卫 ✗ ★**（2026-10-31）：**浏览器/CDP 起不来时本判据会**一直等**✗ ⇒
-//   **∴ 超时**报「自己跑不了」并退 3** ✓（**与产品失败区分 ✓**）；`unref()` ⇒ **跑完不被它拖住** ✓。
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// **判据：开机就要把「对象」「批注」两个面板装出来** ✓（第 190 轮 ✓）。
 //
-// **抓的是什么 bug** ✓：带 token 打开一个**有内容**的文档 ⇒
-// 「对象」面板 0 行 ✓ 并显示「当前图层还没有对象 ✓」**这句假话** ✗
-//（实测：`list_objects` 回 2 个对象 ✓ 而面板 0 行 ✗）。
-// 根因：`refreshObjects` / `refreshAnnotations` 只挂在 `switchDocument()` 的初始化链里 ✓，
-// 而**开机的两条路**（`loadDocumentData` 与带 token 的那一段 ✗）**都不走那里** ✓
-// ⇒ 只有手动点各面板的「刷新」才看得见 ✗ —— 挂在面板上的入口（重排、整组撤销、实例…）
-// 在人看来就像"全是坏的" ✓。
 //
-// **为什么做成独立判据** ✓：它不在任何现有判据的覆盖面里 ✗
-//（415 个脚本里**没有一个**引用 `#objectList` ✓ ⇒ 这类"面板空了但没人报警"的回归无人守 ✓）。
 //
 // 口径：
-//   · **面板行数 == 服务端事实** ✓（比"看起来有东西"严 ✗）；
-//   · 批注面板同理 ✓（同一个根因 ✗ 一起守 ✓）；
-//   · **不许出现与事实相反的空态文案** ✓（"还没有对象"而服务端有 ⇒ 红 ✗）；
-//   · 页面抛错一律算红 ✓。
 //
 // 用法：node scripts/browser-boot-panels.mjs <viewer-url> [cdp-port]
 //   例：node scripts/browser-boot-panels.mjs http://127.0.0.1:15900/?doc=boot 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
 const url = process.argv[2];
-// **CDP 端口来源**（第 1132 轮整合）：`run-criteria.sh` 的 browser 分支传的是
-// `<viewer-url> <base> <token> <cdpPort>`（argv[3] 是 **base URL**，不是端口 ✗）——
-// 本判据首跑就把它当端口 ⇒ `http://127.0.0.1:http://127.0.0.1:13990/json/version` ✗。
-// ⇒ 优先读导出的 `CDP_PORT`（run-criteria 顶部 export ✓），其次只接受**纯数字**的 argv[3]。
 const rawPort = process.env.CDP_PORT || process.argv[3] || "";
 const port = /^\d+$/.test(rawPort) ? rawPort : "9222";
 const base = new URL(url).origin;
@@ -50,7 +30,6 @@ const bad = (label, detail) => {
   console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 };
 
-// 自己开一个**一次性文档** ✓：不依赖 `boot` 夹具里恰好有没有对象 ✓（夹具会变 ✗ 判据不能跟着漂 ✓）。
 const docId = "t_bootpanels_" + Date.now().toString(36).slice(-6);
 const opened = await fetch(`${base}/api/documents`, {
   method: "POST",
@@ -66,7 +45,6 @@ const callTool = async (tool, args) => fetch(
 
 const layerId = ((await callTool("list_layers", {})).layers || [])[0].layer_id;
 if (!layerId) { console.error("❌ 判据前提失败：拿不到图层"); process.exit(3); }
-// 三样东西各来一点 ✓：**对象**（两笔 ✓）**批注**（两枚 ✓）。
 const strokes = [];
 strokes.push(await callTool("brush_stroke", { layer_id: layerId, brush: "100%_Opaque.myb", points: [[20, 30], [120, 30]], size: 14, color: "#ff0000" }));
 strokes.push(await callTool("brush_stroke", { layer_id: layerId, brush: "100%_Opaque.myb", points: [[20, 80], [120, 80]], size: 14, color: "#0000ff" }));
@@ -126,7 +104,6 @@ const readPanels = `(() => {
   };
 })()`;
 
-// **只等页面自己把面板装出来** ✓：探针不去点"刷新"✗（点了就测不到"开机没装"这个 bug 了 ✓）。
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}` + (version ? `&v=${version}` : "") });
 await waitEvent("Page.loadEventFired");
 let seen = null;
@@ -142,7 +119,6 @@ if (seen.objects !== serverObjects) bad("「对象」面板行数 ≠ 服务端�
 else ok("「对象」面板开机就有全部对象（行数 == 服务端事实）", { rows: seen.objects });
 if (seen.annotations !== serverAnnotations) bad("「批注」面板行数 ≠ 服务端批注数（开机没装出来）", { panel: seen.annotations, server: serverAnnotations });
 else ok("「批注」面板开机就有全部批注（行数 == 服务端事实）", { rows: seen.annotations });
-// **空态文案必须与事实一致** ✓：这是用户实际读到的那句话 ✗ 说反了比"空白"更坏 ✓。
 if (seen.objects > 0 && /还没有对象/.test(seen.objectEmptyHint || "")) bad("面板有对象却写着「还没有对象」（与事实相反的空态文案）", seen.objectEmptyHint);
 else ok("空态文案与实际状态一致", { hint: seen.objectEmptyHint || "" });
 if (!seen.marks.length) bad("boot 里没有 refreshObjects / refreshAnnotations 的留痕（修法被回退）", seen.marks);

@@ -2,15 +2,8 @@
 // **★ `render_region {show_coords}`：导出坐标水印（Muse 建议 4，P2）★**
 //
 // **它解决的那一点** ✓：`render_region` **已经**回报 `requested_region` / `rendered_region` /
-// `clipped` ✓（所以"取偏了"**能靠数据发现** ✓）—— 但**从图上看不出来** ✗：
-// 水印是给**人眼/AI 看图**时的自证 ✓（像"把眉毛切在边缘"这种，图上多一行 `x=0..200 y=0..80` 一目了然 ✓）。
 //
 // **判据要证的三件事**：
-//   ① **默认不叠**（`show_coords` 缺省 false ✓）⇒ 与"完全不传这个参数"**逐字节相同** ✓
-//      —— 这是硬约束"默认出图干净"的判据化 ✓；
-//   ② **打开后画面确实变了** ✓（不是静默忽略 ✗ —— 本仓库把"参数被静默忽略"列为最糟的 UX 之一 ✓）；
-//   ③ **水印只动角落** ✓：除角落带外，其余像素**逐字节不变** ✓
-//      —— 免得"加了水印却把画改了" ✗（这是必须钉住的不变式 ✓）。
 //
 // 用法：node scripts/tool-show-coords.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -49,12 +42,8 @@ const main = async () => {
   }
   const token = created.token;
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
-  // **`fill_region` 的参数是 `{layer_id, shape, feather, color, opacity, texture}`** ✓
-  //   （我第一版按 `region`/`object_id` 写 ✗ ⇒ 报「不接受参数 object_id」⇒ 判据自己退 3 ✓
-  //     —— 这正是"判据说得出自己坏了"那条纪律 ✓，而不是误判成产品问题 ✓）。
   const filled = await call(doc, token, "fill_region", {
     layer_id: "L1",
-    // 扁平写法 ✓（`{kind,bbox}` 那种我试过 ✗ ⇒ 报「宽高必须大于 0（w=0、h=0）」✓）
     shape: { kind: "rect", x: 0, y: 0, w: 400, h: 300 },
     color: { r: 240, g: 235, b: 225, a: 255 },
   });
@@ -69,10 +58,6 @@ const main = async () => {
   const plainUrl = plain.raw_url || plain.rawUrl;
   const shownUrl = shown.raw_url || shown.rawUrl;
   if (!plainUrl || !shownUrl) {
-    // **★ 分清"产品缺口"与"判据自己坏了" ★**：本仓库**拒绝未知参数** ✓ ⇒ 今天传
-    //   `show_coords` 会让**整个调用失败** ✗（实测原文正是「不接受参数 show_coords」✓）。
-    //   那是**产品缺口**（Muse 建议 4 未实现 ✓）=> 退 **1** ✓；只有"连不带新参数的调用都失败"
-    //   才算判据的前置不成立 ⇒ 退 **3** ✓（这就是"判据说得出自己坏了"那条纪律 ✓）。
     const detail = JSON.stringify(shown).slice(0, 200);
     if (!plainUrl) {
       console.error(`❌ 判不了：连基准调用（不带 show_coords）都拿不到像素 ⇒ ${detail} ⇒ 退出码 3`);

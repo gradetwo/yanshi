@@ -311,7 +311,6 @@ fn path_fill_evenodd_matches_flattened_reference_outside_aa_band() {
 
 #[test]
 fn path_fill_nonzero_matches_outer_only_reference() {
-    // nonzero + 同向嵌套 ⇒ 绕向叠加、不挖孔：结果应与只有外环的参照全图逐字节一致。
     let mut ws_a = assets_workspace("nonzero_a");
     make_doc(&mut ws_a, "docA", 400, 300);
     paint_white_background(&mut ws_a, "docA");
@@ -455,7 +454,6 @@ fn path_export_svg_native_curves_and_project_roundtrip() {
         "Path 不得进 objects_unsupported：{exported}"
     );
 
-    // export_project 往返 ⇒ 重导出逐字节一致（atom 里只存控制点、无损）。
     let pack = temp_path("roundtrip", "yanshi");
     let _ = std::fs::remove_file(&pack);
     let exported_pack = call(
@@ -592,7 +590,6 @@ fn stroke_path_end_to_end_profile_visible_in_ink() {
 fn stroke_path_inline_multi_and_zero_length() {
     let mut ws = assets_workspace("stroke_inline");
     make_doc(&mut ws, "docA", 400, 300);
-    // 内联两条子路径 ⇒ 两笔；constant 剖面。
     let stroked = call(
         &mut ws,
         "docA",

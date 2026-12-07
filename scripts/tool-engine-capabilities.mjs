@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// **能力清单判据** ✓（第 1000+ 轮）：`list_engine_capabilities` 报的数字，必须与**引擎源码里的常量**一致。
 //
 // **为什么这样设计** ✗：如果判据里也写死 11／14／12／4／3，那它只能证明"工具没坏"✗，
 // 不能证明"工具**没漂移**"✗ —— **∴ 真正的风险是**有人加了一种修图，工具还报 4**✗✓
@@ -19,10 +18,8 @@ if (reply.status !== 200) {
   process.exit(1);
 }
 const body = await reply.json();
-// 从源码里抠常量长度 ✓（每条都要求**恰好一处**匹配 ✗ ⇒ 找不到就退 3，不假装通过 ✓）
 const expected = (file, pattern) => {
   const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
-  // **`matchAll` 要求全局正则** ✗（缺 `g` 会 TypeError）⇒ 这里补上 ✓
   const hits = [...text.matchAll(new RegExp(pattern.source, "g"))];
   if (hits.length !== 1) {
     console.log(`  ✗ 在 ${file} 里找不到唯一的常量声明（命中 ${hits.length} 处）⇒ 判据无法判定`);
@@ -57,7 +54,6 @@ check(
   `brush_settings: 工具报 ${body.counts?.brush_settings}、列出 ${(body.brush_settings ?? []).length}（应一致）`,
 );
 // ★ 介质那条路的参数：**读 `medium_stroke` 的 schema，与工具返回的 medium_params.names 逐项比** ✓
-//   **∴ 为什么读源码** ✗：这样 Rust 侧加了参数而这里没跟上（或反过来）都会红 ✓（**∴ 硬编码清单必漂移 ✗**）
 {
   const src = (function () {
   // **★ 拼全部 `tools*.rs`** ✓（第 1275 轮）：Phase 2 把工具声明/实现对半拆到多个模块
@@ -85,9 +81,6 @@ check(
     `medium_params 与 medium_stroke schema 一致：工具 ${JSON.stringify(reported)}｜源码 ${JSON.stringify(declared)}`);
 }
 
-// ★ 「需要额外参数的滤镜」两向检查 ✓（第 1000+ 轮 ✓）：
-//   ① 清单里声明的每个参数，源码里必须真的有 `params.get("<名>")` ✓；
-//   ② 源码里 `dehaze` 读 `air` ⇒ 清单也必须声明它 ✓（**∴ 否则 agent 只会看到"dehaze 可用"✗**）。
 {
   const fsrc = readFileSync(new URL("../crates/yanshi-render/src/filter.rs", import.meta.url), "utf8");
   const needs = body.filters_needing_params ?? {};
@@ -102,12 +95,10 @@ check(
   );
 }
 
-// 示例介质不能混进成品介质 ✓（**真名是 `example` ✓，不是文件名 `example-dab` ✗**）
 check(
   !(body.mediums ?? []).includes("example") && (body.example_mediums ?? []).includes("example"),
   "示例介质 example 只在 example_mediums 里，不在 mediums 里",
 );
-// ★ 介质清单：**从引擎自己的错误消息里取候选** ✓（最不漂移 —— 那是服务端在用的那份 ✓）
 {
   const probe = await fetch(
     `${base}/api/tools/medium_stroke?doc=${encodeURIComponent(doc)}&token=${encodeURIComponent(token)}`,

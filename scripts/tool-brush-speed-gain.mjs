@@ -1,15 +1,6 @@
 #!/usr/bin/env node
-// **`speed_gain` 必须真的生效** ✓（第 1000+ 轮 ✓；Muse 的 P2-10 ✓）
 //
-// **∴ 背景 ✓**：`oil-06-paint.myb` 的 `dabs_per_second.base_value = 0.0` ✗
-//   ⇒ **∴ `speed1_gamma`／`speed2_gamma`／`speed1_slowness`／`speed2_slowness` 四档
-//      **只在笔触速度变化时才有差异**✗ ⇒ **∴ `dabs = 0` ⇒ 它们恒不起作用 ⇒ 设了等于没设 ✗**
-//   ⇒ **∴ 修法 ✓**：设 `speed_gain` 时若 `dabs_per_second <= 0` ⇒ 补 **60** ✓
 //
-// **∴ 这条判据怎么验 ✓**：**变速笔触** ✗（**∴ 匀速的话四档恒无差异 ✗ ⇒ **∴ 测不出 ✓**）
-//   前半**密集**（慢）＋ 后半**稀疏**（快）✓ ⇒ 两条：不带 `brush_params` ／ 带 `{"speed_gain": 1.0}`
-//   ⇒ **∴ 两张导图**必须不同**✓**（**∴ 若 `dabs` 仍为 0 ⇒ 应当**完全相同**✗ ⇒ **∴ 判据红 ✓**）
-//   **∴ 实测（修后）✓**：`plain.png` **5857 字节** vs `gain.png` **5234 字节** ⇒ **差 623 字节** ✓
 import { readFileSync, existsSync } from "node:fs";
 
 const [base, doc, token] = process.argv.slice(2);

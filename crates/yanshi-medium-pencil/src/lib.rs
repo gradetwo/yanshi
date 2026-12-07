@@ -55,10 +55,8 @@ fn splitmix64(state: &mut u64) -> u64 {
 /// 落一个点 ✓。返回写入字节数（`size * size * 4` ✓）。
 fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
-    // 且 `MAX_DAB >= 1` ⇒ 不会触发 `clamp` 的 `max < min` panic。
     let size = size.clamp(1, MAX_DAB);
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;
-    // SAFETY：单线程 wasm，只读写自己声明的固定缓冲 ✓。
     unsafe {
         let input = &*core::ptr::addr_of!(INPUT);
         let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
@@ -69,13 +67,7 @@ fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
         }
         let half = size as f32 / 2.0;
         let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
-        // **石墨的粗细**由 seed 决定 ⇒ 同一笔的颗粒走向一致、可复现 ✓。
-        // **注意类型转换** ✓：`splitmix64` 返回 **u64** ✓，直接 `as f32` 再除以 `u32::MAX as f32`
-        // 会得到约 **4.3e9** 的值 ✗ ⇒ `coarseness` 巨大 ⇒ `grain` 变成大负数 ⇒ 每个像素都被
-        // 阈值挡掉 ⇒ 整块 dab **全 0** ✓（实测：写入 1024 字节，而有墨像素 0 ✓）。
-        // 先掩到 32 位再归一化 ✓。
         let coarseness = 0.55 + 0.45 * ((splitmix64(&mut state) as u32) as f32 / u32::MAX as f32);
-        // 压力幂次 ✓：比线性更"铅笔" ✓（轻压几乎无墨 ✓）。
         let pressure_curve = pressure.powf(1.5);
         let dab = &mut *core::ptr::addr_of_mut!(DAB);
         for y in 0..size {
@@ -83,7 +75,6 @@ fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                 let dx = x as f32 + 0.5 - half;
                 let dy = y as f32 + 0.5 - half;
                 let distance = (dx * dx + dy * dy).sqrt();
-                // 软圆尖 ✓（铅笔尖很小、边缘很软 ✓）。
                 let edge = (1.0 - distance / half).clamp(0.0, 1.0);
                 if edge <= 0.0 {
                     let index = ((y * size + x) * 4) as usize;
@@ -94,10 +85,8 @@ fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                     continue;
                 }
                 let soft = edge.powf(1.35);
-                // **石墨颗粒** ✓：高频噪声 ⇒ 轻压时表现为断续砂砾 ✓（而不是均匀半透明 ✓）。
                 let noise = (splitmix64(&mut state) >> 40) as f32 / 16_777_215.0;
                 let grain = 1.0 - coarseness * (1.0 - noise) * (1.0 - pressure * 0.55);
-                // 只在颗粒高于阈值处落石墨 ✓ ⇒ 压力越低、落点越稀疏 ✓。
                 let sparse = if grain < 0.28 { 0.0 } else { grain };
                 let body = soft * sparse * pressure_curve * load.min(1.0);
                 if body <= 0.0 {
@@ -108,7 +97,6 @@ fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                     dab[index + 3] = 0;
                     continue;
                 }
-                // **几乎不混色** ✓：干介质不把下面的颜色拉上来 ✓（固定很低的比例 ✓）。
                 let mix = |tip: f32, dst: f32| tip * 0.93 + dst * 0.07;
                 let index = ((y * size + x) * 4) as usize;
                 dab[index] = ((mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0)) as u8;
@@ -121,13 +109,8 @@ fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     size * size * 4
 }
 
-// **导出名的平台分叉** ✓（这是让"六个插件能链进同一个二进制"的关键 ✓）：
 //
-// * **wasm 构建照旧导出 ABI 名** ✓（`yanshi_dab` 等 ✓）—— **已发布的契约一个字节不改** ✓；
-// * **原生构建导出唯一名** ✓（`yanshi_pencil_dab` 等 ✓）—— 六个插件的符号因此不再冲突 ✓，
-//   服务端于是能把它们**全部链进来** ✓（真实用户 P1-3 要的正是这件事 ✓）。
 //
-// 之所以不直接把旧名改掉 ✗：那会**破坏浏览器端的官方 ABI** ✓ —— 没必要 ✓。
 
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]

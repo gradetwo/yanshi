@@ -42,7 +42,6 @@ fn the_document_summary_counts_live_entities_only() {
         )
         .unwrap();
     let registry = registry();
-    // 1 起：新建文档**自带一个默认图层**（第 207 轮实现）。
     let mut expected_layers = 1usize;
     let mut expected_objects = 0usize;
     {
@@ -89,7 +88,6 @@ fn the_document_summary_counts_live_entities_only() {
         "删除之前两个口径本来就该一致：{summary_before}"
     );
 
-    // 删掉**一半**图层（连同其中的对象 ✓）。
     {
         let mut ctx = context(&mut workspace);
         for index in 0..2 {
@@ -125,7 +123,6 @@ fn the_document_summary_counts_live_entities_only() {
         "`list_*` 的口径：{listed_layers} / {listed_objects}"
     );
 
-    // **核心断言** ✓：摘要必须与 `list_*` 一致 ✓（此前会多算墓碑 ✗）。
     assert_eq!(
         (
             summary_after["layers"].as_u64(),
@@ -134,7 +131,6 @@ fn the_document_summary_counts_live_entities_only() {
         (Some(live_layers), Some(live_objects)),
         "`get_document` 必须只数存活实体：{summary_after}"
     );
-    // 墓碑数要**单独**可见 ✓（想审计删了多少的人仍看得到 ✓，且不会被误读成当前内容 ✓）。
     assert!(
         summary_after["tombstoned_layers"].as_u64().unwrap_or(0) >= 2,
         "墓碑计数应能反映被删除的图层：{summary_after}"
@@ -184,7 +180,6 @@ fn closed_documents_report_their_real_counts() {
             assert_eq!(drawn["ok"], json!(true), "{drawn}");
         }
     }
-    // **先看"打开着"的口径** ✓（这是基准 ✓）。
     let while_open = workspace
         .list_documents()
         .expect("列表应成功")
@@ -193,7 +188,6 @@ fn closed_documents_report_their_real_counts() {
         .expect("应能找到该文档");
     assert_eq!(while_open.layers, 2, "打开着：图层数（含默认层）");
     assert_eq!(while_open.objects, 2, "打开着：对象数");
-    // **关掉它** ✓ —— 修复前这里会变成 0 ✗（而磁盘上的原子一条没少 ✓）。
     workspace.close_document("closed_doc");
     let while_closed = workspace
         .list_documents()
@@ -251,7 +245,6 @@ fn list_and_summary_agree_on_live_counts_for_open_and_closed_documents() {
                     "color": {"r": 30, "g": 30, "b": 30, "a": 255}}}),
             );
         }
-        // **删掉两个** ✓ ⇒ 存活 1 个 ✓、墓碑 2 个 ✓（这就是分叉的土壤 ✓）。
         for slot in 0..2 {
             registry.call(
                 &mut ctx,
@@ -277,7 +270,6 @@ fn list_and_summary_agree_on_live_counts_for_open_and_closed_documents() {
         };
         listed["objects"].as_array().map(Vec::len).unwrap_or(0)
     };
-    // **打开中** ✓：列表与 `list_objects` 必须一致 ✓（修复前是 (1, 3) vs 1 ✗）。
     let open_side = listed(&mut workspace);
     assert_eq!(
         open_side.1,
@@ -289,11 +281,6 @@ fn list_and_summary_agree_on_live_counts_for_open_and_closed_documents() {
         (2, 1),
         "打开中：2 层 1 个存活对象（含默认层；墓碑不算 ✓）"
     );
-    // **`get_document` 那一侧由本文件第一条用例覆盖** ✓（它比较 `get_document` 与 `list_*` ✓）；
-    // 这里只钉"列表（打开中）↔列表（关闭后）↔list_objects"三者 ✓。
-    // 注：我第一版在这里写了 `workspace.get_document_summary(...)` ✗ —— 那个方法不存在 ✓，
-    // 编译当场报错 ✓（幸好不是靠肉眼发现 ✓）。
-    // **关闭后** ✓：同一个数 ✓（走的是磁盘折叠那一路 ✓）。
     workspace.close_document("counts");
     assert_eq!(
         listed(&mut workspace),

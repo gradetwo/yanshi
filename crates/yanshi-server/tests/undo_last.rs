@@ -90,9 +90,7 @@ fn undo_last_removes_exactly_the_last_gesture() {
         45.0,
         json!({"r": 40, "g": 200, "b": 60, "a": 255}),
     );
-    // **先记下"只画两笔"的样子** ✓（这是判据的基准 ✓）。
     let two_only = render_bytes(&mut workspace, &root.join("two.png"));
-    // 第三笔 ✓
     shape(
         &mut workspace,
         "three",
@@ -119,7 +117,6 @@ fn undo_last_removes_exactly_the_last_gesture() {
     );
 
     let after = render_bytes(&mut workspace, &root.join("after.png"));
-    // **逐字节比对** ✓（不是"看起来差不多" ✗）。
     let left = yanshi_render::png::decode_png(&after).unwrap();
     let right = yanshi_render::png::decode_png(&two_only).unwrap();
     assert_eq!(left.0, right.0);
@@ -139,9 +136,6 @@ fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
     );
-    // **基准必须在动笔之前取** ✗ —— 我第一版把它渲染在**画完三笔之后** ✓
-    // ⇒ 变量名叫 `blank` ✓、内容却是"三笔" ✓（测试自己的错 ✓，而**数字当场说穿了** ✓：
-    //   "基准非白 9600 像素" ✓）⇒ **名字与内容不符** 是这类错最典型的伪装 ✓。
     let blank = root.join("blank.png");
     let _ = render_bytes(&mut workspace, &blank);
     shape(
@@ -163,11 +157,8 @@ fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
         json!({"r": 0, "g": 0, "b": 200, "a": 255}),
     );
 
-    // **一次撤 10 笔** ✓（只有 3 笔 ✓ ⇒ 撤完 ✓ 不该报错 ✓）。
     let undone = call(&mut workspace, "undo_last", json!({ "count": 10 }));
     assert_eq!(undone["ok"], json!(true), "{undone}");
-    // **建层不算"一笔"** ✓（测试当场教我的 ✓：第一版把 `CreateLayer` 也算进去 ✗
-    // ⇒ "撤 10 笔"会**顺手把整个图层撤掉** ✗ —— 那超出了"撤销最后一笔"的意思 ✓）。
     assert_eq!(
         undone["gestures_undone"],
         json!(3),
@@ -178,14 +169,10 @@ fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
         "要如实报出被跳过的非内容原子（至少那个建层 ✓）：{undone}"
     );
     assert_eq!(undone["remaining_gestures"], json!(0), "{undone}");
-    // **画面回到空白** ✓（与"还没画"的那份对照 ✓）。
     let after_all = render_bytes(&mut workspace, &root.join("after_all.png"));
     let left = yanshi_render::png::decode_png(&after_all).unwrap();
-    // **`decode_png` 收字节、不是路径** ✗（我传了个 `PathBuf` ✓ ⇒ 编译器当场纠正 ✓）。
     let blank_bytes = std::fs::read(&blank).unwrap();
     let right = yanshi_render::png::decode_png(&blank_bytes).unwrap();
-    // **先量，再下结论** ✓（这一条是整个项目最有用的习惯 ✓）：
-    // 看不出差在哪时 ✓ ⇒ 数一数"非白像素"与"不同的像素" ✓，它们会直接说清 ✓。
     let ink = |pixels: &[u8]| {
         pixels
             .chunks(4)
@@ -198,8 +185,6 @@ fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
         .zip(right.2.chunks(4))
         .filter(|(a, b)| a[0] != b[0] || a[1] != b[1] || a[2] != b[2])
         .count();
-    // **永远不要对整张像素向量用 `assert_eq!`** ✗ —— 失败时它会把几十万个数全打出来 ✓
-    //（我刚就把终端撑爆了一次 ✓）⇒ **先算摘要、再断言，消息里只放数字** ✓。
     assert!(
         left.2 == right.2,
         "撤完三笔应当与「还没画」时逐字节相同 ✗（撤后非白 {} 像素；基准非白 {} 像素；不同 {} 像素）",
@@ -208,7 +193,6 @@ fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
         differing
     );
 
-    // **再撤一次** ✓ ⇒ **明说没有可撤的** ✗（不能静默"成功" ✓）。
     let again = call(&mut workspace, "undo_last", json!({}));
     assert_eq!(again["ok"], json!(true), "{again}");
     assert_eq!(
@@ -240,9 +224,6 @@ fn redo_last_brings_back_exactly_one_gesture() {
         10.0,
         json!({"r": 220, "g": 40, "b": 40, "a": 255}),
     );
-    // **不再需要"只有 a"的基准** ✓：重做的语义是"**最近撤掉的最先回来**" ✓（= c ✓），
-    // 所以判据换成"墨量 = 一笔 ✓ + 墨落在 c 的位置 ✓"（见下 ✓）——
-    // **一个没人用的变量就是一句谎话** ✗，删掉 ✓。
     shape(
         &mut workspace,
         "b",
@@ -256,7 +237,6 @@ fn redo_last_brings_back_exactly_one_gesture() {
         json!({"r": 40, "g": 60, "b": 220, "a": 255}),
     );
 
-    // **全撤** ✓（三笔 ✓）。
     let undone = call(&mut workspace, "undo_last", json!({ "count": 3 }));
     assert_eq!(undone["ok"], json!(true), "{undone}");
     assert_eq!(
@@ -265,7 +245,6 @@ fn redo_last_brings_back_exactly_one_gesture() {
         "三笔应当真的都撤掉：{undone}"
     );
 
-    // **再撤一次** ✓ ⇒ 必须**明说没有** ✗（实测教训 ✓）。
     let nothing = call(&mut workspace, "undo_last", json!({}));
     assert_eq!(
         nothing["undone_count"],
@@ -280,12 +259,7 @@ fn redo_last_brings_back_exactly_one_gesture() {
         "要说清没有可撤的：{nothing}"
     );
 
-    // **重做一笔** ✓ ⇒ 回来的必须是**最近被撤掉的那一笔**（= c ✓），而不是任意一笔 ✓。
     //
-    // **我上一版把这里断言成"与只有 a 的画面相同"** ✗ ⇒ 实测"不同 6400 像素" ✓ ——
-    // 而 6400 = **两块**形状的面积 ✓ ⇒ **重做把 c 恢复了** ✓、基准却是 a ✓
-    // ⇒ **是我的期望错了** ✓，重做语义本来就该是"最近撤的最先回来" ✓。
-    // ⇒ 判据改成两件**说得清**的事 ✓：**墨量等于一笔** ✓、**墨落在 c 的位置** ✓。
     let redone = call(&mut workspace, "redo_last", json!({}));
     assert_eq!(redone["ok"], json!(true), "{redone}");
     assert_eq!(
@@ -321,7 +295,6 @@ fn redo_last_brings_back_exactly_one_gesture() {
         "a 那一笔还没重做 ⇒ 它的位置不该有墨（实测 {in_band_a}）"
     );
 
-    // **重做到底之后再说一次** ✓ ⇒ 同样要**明说没有** ✗。
     let _ = call(&mut workspace, "redo_last", json!({ "count": 5 }));
     let again = call(&mut workspace, "redo_last", json!({}));
     assert_eq!(
@@ -354,7 +327,6 @@ fn undo_last_reverts_the_mask_stroke_itself() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
     );
-    // 一条横贯的笔触（给蒙版"有东西可遮" ✓）。
     assert_eq!(
         call(
             &mut workspace,
@@ -370,7 +342,6 @@ fn undo_last_reverts_the_mask_stroke_itself() {
         )["ok"],
         json!(true)
     );
-    // 左半几何蒙版（右半本来就被遮掉 ⇒ 与"涂一笔"的效果区分开 ✓）。
     assert_eq!(
         call(
             &mut workspace,
@@ -396,7 +367,6 @@ fn undo_last_reverts_the_mask_stroke_itself() {
         pixel(&base, 60, 60)
     );
 
-    // **在可见区擦一笔** ✓（这就是要撤掉的那"一笔" ✓）。
     let painted = call(
         &mut workspace,
         "paint_mask",
@@ -415,7 +385,6 @@ fn undo_last_reverts_the_mask_stroke_itself() {
         pixel(&erased, 60, 60)
     );
 
-    // **撤销状态必须把它算成"一笔"** ✓（只读查询与 `undo_last` 同源 ✓）。
     let status = call(&mut workspace, "get_undo_status", json!({}));
     assert_eq!(status["ok"], json!(true), "{status}");
     assert!(
@@ -431,14 +400,12 @@ fn undo_last_reverts_the_mask_stroke_itself() {
         json!("UpdateMask"),
         "撤掉的必须是**刚涂的那一笔蒙版** ✓，不是更早的笔迹：{undone}"
     );
-    // **逐字节回到"涂之前"** ✓（内容一个像素都不能少 ✓ —— 旧代码在这里把整条笔迹撤没了 ✗）。
     assert_eq!(
         render_raw(&mut workspace),
         base,
         "撤销一笔蒙版涂抹之后应当**恰好**回到涂抹前的画面 ✗"
     );
 
-    // **重做对称** ✓：撤掉的那一笔最先回来 ✓，画面回到"涂之后" ✓。
     let redone = call(&mut workspace, "redo_last", json!({}));
     assert_eq!(redone["ok"], json!(true), "{redone}");
     assert_eq!(redone["redone_count"], json!(1), "{redone}");

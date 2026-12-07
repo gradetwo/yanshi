@@ -25,8 +25,6 @@
 /** **EBML 的整数写法 ✗**（**`value` 用最小的长度 ✓；**全 1 是保留值 ⇒ 避开 ✓）★ */
 function vint(value) {
   for (let len = 1; len <= 8; len++) {
-    // **∴ 保留值 ✗**：**长度 `len` 的 VINT 里，所有值位全 1 **是"未知长度"** ✓
-    //   ⇒ **∴ 所以**：**能表示的最大**普通值**是 `2^(7*len) - 2`** ✓
     const max = Math.pow(2, 7 * len) - 2;
     if (value <= max) {
       const bytes = new Uint8Array(len);
@@ -156,11 +154,9 @@ class YanshiWebm {
     const info = element(
       ID.Info,
       concat([
-        // **∴ TimestampScale = 1 000 000 ns ✗**（**＝ 1 ms ✓ ⇒ **∴ 时间戳单位是毫秒** ✓）★
         element(ID.TimestampScale, uintBytes(1_000_000)),
         element(ID.MuxingApp, text("yanshi-webm-lite")),
         element(ID.WritingApp, text("yanshi-webm-lite")),
-        // **∴ Duration ✗**：**浮点 8 字节 ✓（**最后一个时间戳 ＋ 一帧时长 ✓）★
         element(
           ID.Duration,
           (() => {
@@ -204,7 +200,6 @@ class YanshiWebm {
    */
   finish() {
     const { ebml, info, tracks } = this.#header();
-    // **∴ 按关键帧切 Cluster ✗**（**∴ 也是 seek 的最小单位 ✓）★
     const clusters = [];
     let current = null;
     for (const sample of this.samples) {
@@ -212,7 +207,6 @@ class YanshiWebm {
         current = { ts: sample.ts, blocks: [] };
         clusters.push(current);
       }
-      // **∴ SimpleBlock ✗**：`[trackNumber=1][int16 相对时间戳][flags][帧字节]` ✓
       const relative = Math.max(-32768, Math.min(32767, sample.ts - current.ts));
       const head = new Uint8Array(4);
       head[0] = 0x81; // track 1 的 VINT ✓

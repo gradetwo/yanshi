@@ -89,7 +89,6 @@ fn four_modes_produce_the_areas_the_arithmetic_predicts() {
         )
         .unwrap();
     let registry = registry();
-    // 期望值**从几何推导** ✓：两个 100×100 的方块错开 4 ⇒ 交叠 96×96 = 9216 ✓。
     let (side, shift) = (100.0_f64, 4.0_f64);
     let overlap = (side - shift) * (side - shift);
     let single = side * side;
@@ -99,7 +98,6 @@ fn four_modes_produce_the_areas_the_arithmetic_predicts() {
         ("subtract", single - overlap),
         ("xor", (single * 2.0 - overlap) - overlap),
     ] {
-        // 同理：函数顶部的 `workspace` 已经遮蔽了助手函数 ✓ ⇒ 直接构造 ✓。
         let mut workspace = Workspace::in_memory(DocumentSettings::default());
         workspace
             .create_document(
@@ -116,10 +114,6 @@ fn four_modes_produce_the_areas_the_arithmetic_predicts() {
             (area - expected).abs() < expected * 0.02,
             "{mode} 的面积应约为 {expected}（容斥推导 ✓），实得 {area}"
         );
-        // **环数按模式而定** ✓ —— 我第一版一律断言"一个环" ✗ ⇒ 异或当场失败 ✓：
-        // 两个交叠方块的**对称差**天然是**两块不相交的 L 形** ✓ ⇒ **2 个环** ✓
-        //（面积 1568 ✓ 正是容斥推导值 ✓，所以行为完全正确 ✓）。
-        // 这条断言顺带把"支持多环结果"这件事**钉在测试里** ✓。
         let expected_rings = if mode == "xor" { 2 } else { 1 };
         assert_eq!(
             result["rings"],
@@ -143,10 +137,7 @@ fn four_modes_produce_the_areas_the_arithmetic_predicts() {
         };
         assert!(live("res"), "{mode}：结果应在");
         assert!(!live("a") && !live("b"), "{mode}：两个输入应退役");
-        // **渲染墨量与面积同比例** ✓（墨量 ≈ 面积 × 每单位墨 ✓ ⇒ 比值应与面积比一致 ✓）。
         let ink_a = {
-            // **不能写 `workspace()`/`registry()`** ✗：循环里已有同名局部变量 ✓（本会话第 N 次 ✓）
-            // ⇒ 直接构造 ✓。
             let mut w2 = Workspace::in_memory(DocumentSettings::default());
             w2.create_document(
                 NewDocument::new("doc_bool", 200, 200),
@@ -234,7 +225,6 @@ fn degenerate_inputs_and_bad_modes_are_refused_with_reasons() {
     {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
-        // **共享一条边**的两个方块 ✓ ⇒ 共线重叠 ⇒ 必须拒绝 ✓。
         for (id, x) in [("a", 20.0), ("b", 120.0)] {
             registry.call(
                 &mut ctx,
@@ -261,7 +251,6 @@ fn degenerate_inputs_and_bad_modes_are_refused_with_reasons() {
             "错误应说清原因（共线重叠 / 退化）：{detail}"
         );
 
-        // **未知模式** ⇒ 明确列出可用模式 ✓。
         let bad_mode = registry.call(
             &mut ctx,
             "path_edit",
@@ -276,7 +265,6 @@ fn degenerate_inputs_and_bad_modes_are_refused_with_reasons() {
             assert!(detail.contains(mode), "错误应列出可用模式 {mode}：{detail}");
         }
 
-        // **矩形（非多边形）形状** ⇒ 明确提示先 convert_to_shape ✓。
         registry.call(
             &mut ctx,
             "draw_shape",
@@ -315,7 +303,6 @@ fn paths_and_strokes_can_be_boolean_operands() {
     {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
-        // 形状 A ✓。
         registry.call(
             &mut ctx,
             "draw_shape",
@@ -324,7 +311,6 @@ fn paths_and_strokes_can_be_boolean_operands() {
                 json!([[20.0, 20.0], [120.0, 20.0], [120.0, 120.0], [20.0, 120.0]]),
             ),
         );
-        // B 是**路径** ✓（三角形 ✓，与 A 有重叠 ✓）。
         registry.call(
             &mut ctx,
             "draw_stroke",

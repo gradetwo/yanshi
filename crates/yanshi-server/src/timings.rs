@@ -129,7 +129,6 @@ impl ToolTimings {
 
     /// 累加一个阶段的耗时（微秒 ✓，给底层已经按微秒量的路径用 ✓）。
     pub fn add_micros(&mut self, phase: Phase, micros: u64) {
-        // **∴ 计数与耗时**分开记 ✗**（**∴ 计数是确定性的 ✗ 耗时不是 ✓）★
         if phase == Phase::Preview {
             self.preview_calls = self.preview_calls.saturating_add(1);
         }
@@ -167,7 +166,6 @@ impl ToolTimings {
             preview_us: self.preview_us.saturating_sub(base.preview_us),
             render_us: self.render_us.saturating_sub(base.render_us),
             png_us: self.png_us.saturating_sub(base.png_us),
-            // **∴ 计数也要**相对**✗（**子调用只报自己那段 ✓）★
             preview_calls: self.preview_calls.saturating_sub(base.preview_calls),
             region_render_calls: self
                 .region_render_calls
@@ -200,7 +198,6 @@ impl ToolTimings {
             "fold_ms": millis(self.fold_us),
             "log_ms": millis(self.log_us),
             "preview_ms": millis(self.preview_us),
-            // **∴ 语义计数 ✗**（**与 `preview_ms` 并排 ⇒ 判据可以不看墙钟 ✓）★
             "preview_calls": self.preview_calls,
             "raster_calls": self.raster_calls,
             "region_render_calls": self.region_render_calls,
@@ -236,9 +233,6 @@ mod tests {
         let mut timings = ToolTimings::default();
         timings.add(Phase::Raster, Duration::from_millis(3));
         timings.add(Phase::Fold, Duration::from_micros(500));
-        // **预览阶段也要进这份账目** ✗：残差是按"总时长 − 全部已量阶段"算的 ✓
-        // ⇒ 若这里漏掉 `preview_ms` ✓，残差就会把预览那段时间**再扣一次** ✗
-        // ⇒ 这条"各相之和 = 总时长"的判据会在有预览时红 ✓（正是它该红的 ✓）。
         timings.add(Phase::Preview, Duration::from_millis(1));
         let report = timings.report(Duration::from_millis(10));
         let sum = report["prep_ms"].as_f64().unwrap()
@@ -261,7 +255,6 @@ mod tests {
 
     #[test]
     fn phases_never_exceed_the_total() {
-        // 阶段被重复累计（> 总时长）时，残差归零而不是变成负数 ✓ —— 判据据此发现账目不对 ✓。
         let mut timings = ToolTimings::default();
         timings.add(Phase::Raster, Duration::from_millis(20));
         let report = timings.report(Duration::from_millis(10));
@@ -289,7 +282,6 @@ mod tests {
         let report = timings.report(Duration::from_millis(10));
         assert_eq!(report["render_ms"], json!(4.0));
         assert_eq!(report["png_ms"], json!(1.0));
-        // 残差 = 10 − 4 − 1 = 5 ✓（不是 10 ✗ —— 那正是"两相被吞掉"的旧读数 ✓）。
         assert_eq!(report["other_ms"], json!(5.0));
         assert_eq!(timings.measured_us(), 5_000);
     }

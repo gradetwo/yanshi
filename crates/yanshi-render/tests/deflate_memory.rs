@@ -31,7 +31,6 @@ fn record(size: usize) {
 struct Counting;
 
 // SAFETY: 只是把调用转发给 `System` ✓，并在旁边记账 ✓ ——
-// 记账用的是无锁原子量 ✓，不会重入分配器 ✓。
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let pointer = System.alloc(layout);
@@ -104,21 +103,17 @@ const MIB: usize = 1 << 20;
 
 #[test]
 fn compression_scratch_does_not_grow_with_the_input_size() {
-    // **输入在测量之前就分配好** ✓ ⇒ 量到的是压缩本身的开销 ✓。
     let small_input = painting(MIB);
     let large_input = painting(16 * MIB);
 
     let (small_packed, small_peak) = peak_growth(|| zlib_compress_best(&small_input));
     let (large_packed, large_peak) = peak_growth(|| zlib_compress_best(&large_input));
-    // **把实测值打出来** ✓：`cargo test -- --nocapture` 时就是本判据的证据 ✓
-    //（数字随 crate 版本变 ✓，判据只认结构 ✓）。
     println!(
         "压缩期新增堆峰值：1 MiB 输入 ⇒ {small_peak} 字节（{:.0} KiB）；16 MiB 输入 ⇒ {large_peak} 字节（{:.0} KiB）",
         small_peak as f64 / 1024.0,
         large_peak as f64 / 1024.0
     );
 
-    // 自检：确实压得动 ✓（否则这条判据测的就不是"可压数据"这条路了 ✓）。
     assert!(
         small_packed.len() * 8 < small_input.len(),
         "语料必须可压：{} ⇒ {}",
@@ -126,22 +121,17 @@ fn compression_scratch_does_not_grow_with_the_input_size() {
         small_packed.len()
     );
 
-    // ① **绝对上界** ✓：压缩 16 MiB 可压数据的新增堆峰值必须远小于"每字节一份 u32"✗
-    //    （后者是 64 MiB ✗）。这里给到 6 MiB 的余量 ✓（实测约 0.5 MiB ✓）。
     assert!(
         large_peak < 6 * MIB,
         "压缩期新增堆峰值过大：{large_peak} 字节（16 MiB 输入）⇒ \
          是不是又把“每个输入字节一份元数据”加回来了？"
     );
 
-    // ② **与输入长度无关** ✓：输入大 16 倍 ✓，压缩期峰值不得跟着涨 ✗
-    //    （旧实现会涨 (16-1)×4 = 60 MiB ✗）。
     assert!(
         large_peak < small_peak + 2 * MIB,
         "压缩期峰值必须与输入长度无关：1 MiB 输入 {small_peak} 字节 ⇒ 16 MiB 输入 {large_peak} 字节"
     );
 
-    // ③ 顺带钉住输出确实解得出 ✓（这条是"内存判据"的护栏 ✓，真正的往返判据在别处 ✓）。
     let restored = yanshi_render::png::zlib_decompress(&large_packed).expect("必须能解回来");
     assert!(restored == large_input, "往返必须逐字节一致");
 }

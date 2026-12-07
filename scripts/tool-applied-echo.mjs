@@ -4,24 +4,15 @@
 //   wait_budget_ms, preview, silent, doc_id, color_space}` —— 取值一律读
 //   `ctx`（`wait_for_render` 缺省 true、`wait_budget_ms` 缺省 500 构造期值、
 //   `preview` 缺省 true、`silent` 缺省 false、`doc_id`）与调用方原参数；
-//   `color_space` 按输入值的实际解释空间推导（浮点数组 ⇒ `linear`，
-//   字节数组 / 对象式 ⇒ `srgb_bytes`，hex ⇒ `hex`）。
 //
 // **判据**（HTTP 臂 + MCP 粘性臂）：
 //   ① 传 `wait_for_render:false` ⇒ `applied.wait_for_render == false`
 //     （同时 `wait_budget_ms == 500`、`preview == true`、`silent == false`）；
-//   ② 不传 ⇒ 回显缺省 `true`；
-//   ③ 传 `doc_id`（换一份文档调）⇒ 回显该 id；
-//   ④ 连续两调用、第二调用不传 `doc_id` ⇒ 回显与第一调用相同的 id
 //      （粘性切换 —— HTTP 是无状态的，这条只能在 MCP stdio 会话里验：
 //       服务端 `options.doc_id` 粘住成为后续调用的缺省）；
-//   ⑤ `color_space` 三臂：浮点数组 ⇒ `"linear"`、字节数组 ⇒ `"srgb_bytes"`、
-//      hex ⇒ `"hex"`（对象式同属 `srgb_bytes` 臂）；
 //   ⑥ `medium_stroke` 也带 `applied`（`doc_id` + `color_space`）。
 //
 // **变异**：回显恒写缺省（`wait_for_render` 恒 `true`）⇒ ① 红；
-//   `color_space` 恒写 `"srgb_bytes"` ⇒ ⑤ 的浮点臂与 hex 臂红；
-//   粘性切换失效（第二调用回落到启动文档）⇒ ④ 红。
 //   （MCP 臂 spawn `yanshi-mcp`：见 `mcp-document-switch.mjs` 同款做法。）
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -85,7 +76,6 @@ check(noWait.applied?.preview === true, `① preview 缺省回显=${noWait.appli
 check(noWait.applied?.silent === false, `① silent 缺省回显=${noWait.applied?.silent}`);
 check(noWait.applied?.doc_id === doc, `① doc_id 回显=${noWait.applied?.doc_id}（应为 ${doc}）`);
 
-// ② 不传 ⇒ 缺省 true
 const def = await stroke({});
 if (def.ok !== true) fail(`② brush_stroke（缺省）⇒ ${JSON.stringify(def).slice(0, 160)}`);
 check(
@@ -93,7 +83,6 @@ check(
   `② 不传 wait_for_render ⇒ applied.wait_for_render=${def.applied?.wait_for_render}（缺省 true）`,
 );
 
-// ③ 传 doc_id（换一份文档调）⇒ 回显该 id
 const otherDoc = `applied_${Date.now().toString(36)}`;
 const made = await (
   await fetch(`${base}/api/documents`, {
@@ -158,7 +147,6 @@ check(
   `⑥ medium wait_for_render 回显=${medium.applied?.wait_for_render}（构造期缺省 true）`,
 );
 
-// ④ 粘性切换（MCP stdio 会话：第一调用显式给 doc_id，第二调用不给 ⇒ 粘住）
 const BIN = process.env.YANSHI_MCP_BIN || "target/release/yanshi-mcp";
 if (!existsSync(BIN)) {
   console.log(`  ⊘ 不可判：MCP 二进制不存在（${BIN}）⇒ ④ 粘性臂跑不了`);
@@ -175,7 +163,6 @@ process.on("exit", () => {
   } catch {
     /* 已经没了 */
   }
-  // 临时目录的清理由 `trackTemp`（`scripts/lib/temp-dirs.mjs`）接管 ✓
 });
 let buffer = "";
 const seen = new Map();

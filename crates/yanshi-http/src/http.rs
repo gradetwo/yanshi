@@ -78,8 +78,6 @@ pub struct Request {
 impl Request {
     /// 解析请求（读取请求行、头部与请求体）。
     pub fn read<R: BufRead + std::io::Read>(reader: &mut R) -> io::Result<Option<Self>> {
-        // **有上限读行** ✓（第 1440 轮）：慢滴不换行 ⇒ 不再无限攒 ✗。
-        // `loop` 直接产出请求行 ✓ —— 旧写法每轮先赋值再判断，编译器报「上一轮的赋值没读就覆盖」✗。
         let request_line = loop {
             let (read, line) = read_line_bounded(reader, MAX_LINE_BYTES)?;
             if read == 0 {
@@ -107,13 +105,10 @@ impl Request {
         let query = parse_query(query_text);
 
         let mut headers = BTreeMap::new();
-        // **重复 Content-Length 计数** ✓（审计 P2-N2）：头部存进 BTreeMap 会静默覆盖前值 ✓
-        // ⇒ 必须在覆盖**之前**数清出现了几次 ✓。
         let mut content_length_seen = 0usize;
         let mut header_bytes = 0usize;
         let mut header_count = 0usize;
         loop {
-            // **有上限读行** ✓（同上：超长头部行在 `cap+1` 处止损，不再读完整行 ✗→✓）。
             let (read, line) = read_line_bounded(reader, MAX_LINE_BYTES)?;
             if read == 0 {
                 break;
@@ -142,15 +137,7 @@ impl Request {
             }
         }
 
-        // **走私防线** ✓（审计 P2-N2；RFC 7230 §3.3.3）：
         //
-        // ① **CL 与 TE 互斥** ✓ —— 此前 Content-Length 命中即用、Transfer-Encoding 被无视 ✗
-        //    ⇒ CL+TE 同现按 CL 处理正是 CL.TE 走私的经典形状 ✗。有 TE 就拒 ✓，
-        //    与常见代理取首 CL 的语义不可兼容 ✓ ⇒ 宁可断连 ✓。
-        // ② **重复 Content-Length 一律拒绝** ✓ —— 相等值也拒 ✓：前置代理（如 nginx）取
-        //    **首个** CL ✓，本解析器存 BTreeMap **静默取后值** ✗ ⇒ 两端对 body 边界判断分歧
-        //    ⇒ 第二个请求就会在 keep-alive 连接上被当新请求解析，可绕过代理层鉴权/审计头 ✗。
-        //    取首与取尾永选一，这里选择**都不取** ✓。
         if content_length_seen > 1 {
             return Err(invalid("重复的 content-length"));
         }
@@ -388,9 +375,6 @@ impl Response {
             self.body.len(),
             if keep_alive { "keep-alive" } else { "close" }
         );
-        // **安全头** ✓（审计 M-5）：nosniff 挡 MIME 嗅探 ✓、no-referrer 防 `?token=` 经
-        // Referer 外泄 ✓、frame-ancestors/X-Frame-Options 挡点击劫持 ✓（只需 frame 指令，
-        // 不限制脚本 ⇒ 不会把内联脚本的查看器打坏 ✓）。
         head.push_str("X-Content-Type-Options: nosniff\r\n");
         head.push_str("Referrer-Policy: no-referrer\r\n");
         head.push_str("X-Frame-Options: DENY\r\n");
@@ -412,7 +396,6 @@ impl Response {
             yanshi_core::ErrorCode::InvalidArgument => 400,
             yanshi_core::ErrorCode::PermissionDenied => 403,
             yanshi_core::ErrorCode::ReferenceNotFound => 404,
-            // **压平基底缺 Blob**（bake）：引用到的内容寻址 Blob 不在存储里 ⇒
             // 与 ReferenceNotFound 同口径 404（不是 409 前置失败：缺的是被引用的
             // 外部内容，不是调用方给的状态前提）。
             yanshi_core::ErrorCode::MissingBakedBlob => 404,
@@ -422,8 +405,6 @@ impl Response {
             yanshi_core::ErrorCode::Degraded => 503,
             yanshi_core::ErrorCode::JobPending => 202,
             yanshi_core::ErrorCode::JobNotFound => 404,
-            // **在飞冲突 / 已取消** ✓：两者都表示"这次请求与文档上正在发生的事冲突" ✓
-            // ⇒ 409（不是 4xx 参数错，也不是 5xx 服务错 ✓）。
             yanshi_core::ErrorCode::Busy => 409,
             yanshi_core::ErrorCode::Cancelled => 409,
         };
@@ -535,7 +516,6 @@ mod tests {
 
     #[test]
     fn header_total_bytes_are_capped() {
-        // 每行 15 KiB（< MAX_LINE_BYTES）⇒ 5 行就超过 64 KiB 总量 ⇒ 必须报错 ✓。
         let long = "x".repeat(15 * 1024);
         let mut raw = String::from("GET / HTTP/1.1\r\n");
         for i in 0..5 {
@@ -545,7 +525,6 @@ mod tests {
         let err = Request::read(&mut Cursor::new(raw.into_bytes())).unwrap_err();
         assert!(err.to_string().contains("头部总量过大"), "{err}");
 
-        // 边界内（4 行 ≈ 60 KiB）必须照常解析 ✓ —— 证明上限不是「一律拒绝」✗。
         let mut ok = String::from("GET / HTTP/1.1\r\n");
         for i in 0..4 {
             ok.push_str(&format!("X-Pad-{i}: {long}\r\n"));
@@ -609,7 +588,6 @@ mod tests {
         assert!(text.contains("Content-Type: application/json; charset=utf-8\r\n"));
         assert!(text.contains("Content-Length: 11\r\n"), "{text}");
         assert!(text.contains("Connection: close\r\n"));
-        // 审计 M-5：安全头必须每张响应都有（不只是某些路由）✓。
         assert!(
             text.contains("X-Content-Type-Options: nosniff\r\n"),
             "{text}"

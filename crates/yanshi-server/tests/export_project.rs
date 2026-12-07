@@ -44,7 +44,6 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
             "session:test",
         )
         .unwrap();
-    // 画点东西 ✓（形状 + 一条介质笔触 ✓ ⇒ 既产生 blob 又产生像素 ✓）
     {
         let mut ctx = ToolContext::new(&mut workspace, "doc_pack", "human:1", "session:test")
             .with_owner(true)
@@ -67,10 +66,6 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
         );
         assert_eq!(stroke["ok"], json!(true), "{stroke}");
     }
-    // **注意** ✓：`temp_dir` 会**先把目录整个删掉** ✓ ⇒ **一个测试里只能调一次** ✗ ——
-    // 我第一版在这里调了第二次 ✓ ⇒ 把工作区的文件（含 CAS blob）**在导出前删光** ✗
-    // ⇒ 导出报"blob 不存在" ✓ ⇒ **看起来像产品的 bug** ✓，其实是**我测试自己的 bug** ✗。
-    //（产品那边**严格拒绝缺 blob 的包** ✓ —— 那个行为是对的 ✓：缺 blob 的包重放不出来 ✓。）
     let pack = root.join("doc.yanshi");
     let exported = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_pack", "human:1", "session:test")
@@ -89,7 +84,6 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
         "{exported}"
     );
 
-    // ① **系统 tar 能列出内容** ✓，而且该有的都有 ✓
     let listed = std::process::Command::new("tar")
         .args(["-tf", pack.to_str().unwrap()])
         .output()
@@ -103,7 +97,6 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
     for expected in ["atoms.jsonl", "meta.json", "blobs/sha256/"] {
         assert!(names.contains(expected), "包里应当有 {expected}：\n{names}");
     }
-    // ② **原子日志能解出来、而且是合法 JSONL** ✓（这是包的**唯一权威** ✓）
     let atoms = std::process::Command::new("tar")
         .args(["-xOf", pack.to_str().unwrap(), "atoms.jsonl"])
         .output()
@@ -122,8 +115,6 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
     for line in &lines {
         serde_json::from_str::<serde_json::Value>(line).expect("每条原子都应当是合法 JSON");
     }
-    // **包里不该有"当场渲染的预览"** ✓ —— 它是用户实测里 96%～97% 的体积 ✓，
-    // 且**可由原子日志重建** ✓ ⇒ 这条断言一旦红，就说明预览又跑回包里了 ✗。
     let listed = std::process::Command::new("tar")
         .args(["-tf", pack.to_str().unwrap()])
         .output()
@@ -133,7 +124,6 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
         !names.lines().any(|line| line.trim() == "render.png"),
         "包里不该再有 render.png（预览可由日志重建）⇒ 实测会占 96%+：\n{names}"
     );
-    // ④ **每个被引用的 blob 都在包里** ✓（否则收包的人重放不出来 ✓）
     let mut referenced = 0usize;
     for line in &lines {
         let atom: serde_json::Value = serde_json::from_str(line).unwrap();

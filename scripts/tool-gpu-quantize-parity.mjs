@@ -1,9 +1,5 @@
 //! **★ GPU 量化切片的**一致性判据** ✗ ★**（第 50 轮 ✓；**§6.3 的 ④ ＋ 第 594 轮的要求 ✓**）。
 
-// **★ 总超时守卫 ✗ ★**（2026-10-16 ✓）：**本判据要连 CDP 浏览器** ✓ ⇒ 浏览器起不来时它可能**一直等**
-//   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
-//   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -25,19 +21,10 @@ const __judgeTimeout = setTimeout(() => {
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 
-// **★ 临时目录必须**自己收拾 ✗ ★**（第 53 轮 ✓；**∴ 用户报告 /tmp 被塞满 ✓）：
-//   **∴ 我**的浏览器脚本**每个**都建**chromium profile ＋ 临时 root**✗
-//     ⇒ **∴ 而**以前**从不删除**✗ ⇒ **∴ 跑几十次就**把 /tmp 塞满 ✓**** ✓✓
-//   **∴ 现在**：**注册 ＋ 退出时递归删除**✗ ⇒ **∴ 于是**：**跑多少次都**不积累 ✓**** ✓✓
 import { rmSync } from "node:fs";
 
 const __tempPaths = [];
 function trackTemp(path) { __tempPaths.push(path); return path; }
-// **∴ 删除要**尽力而为 ＋ 重试 ✗ ★**（第 54 轮 ✓；**∴ 用户重启那次换来的 ✓）：
-//   **∴ 我**第一版**只删一次**✗ ⇒ **∴ 实测**仍有遗留 ✓
-//     （**∴ 因为**chromium**可能**还在写**那个 profile ⇒ **∴ rmSync**失败 ⇒ **∴ 被 catch 吞掉 ✓）**
-//   **∴ 所以**：**删三遍**✗（**每遍之间**同步等一会儿 ✓）
-//     ＋ **同步信号**（**`SIGINT`／`SIGTERM` ✓）也走**同一条清理 ✓**** ✓✓
 function __cleanupTemp() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     let left = 0;
@@ -46,7 +33,6 @@ function __cleanupTemp() {
       catch { left += 1; }
     }
     if (left === 0) return;
-    // **∴ 同步等待 ✗**：**∴ 在 exit 钩子里不能用 await ✓** ✓✓
     try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } catch { /* 忽略 */ }
   }
 }
@@ -126,7 +112,6 @@ await send("Runtime.enable");
 await send("Page.enable");
 await send("Network.enable");
 await send("Network.setCacheDisabled", { cacheDisabled: true });
-// **∴ 绕开 SW ✗**（**∴ 第 49 轮的教训 ✓）** ✓✓
 await send("Page.navigate", { url: "about:blank" });
 await evaluate(`(async () => {
   if (navigator.serviceWorker) {
@@ -139,29 +124,17 @@ for (let i = 0; i < 120; i += 1) {
   await sleep(250);
   if (await evaluate("document.readyState === 'complete' && typeof window.yanshiGpuQuantize === 'function'")) break;
 }
-// **⚠️ 本判据的**参照物**要说清 ✗ ★**（第 58 轮 ✓）：
-//   **∴ 内核真值**＝ `quantize_f16`（**f16 往返 ✓）＋ **4097 项查表** ✓
-//   **∴ 本判据用的参考**＝ 页面里**独立重写**的 `quantizeOnCpu`**✗
-//     （**`Math.fround` ＋ 同一条 sRGB 公式 ✓）⇒ **∴ 两者**不是同一个东西 ✓**** ✓✓
-//   ⇒ **∴ 所以**：**"**逐字节相同 ✓"**的含义**是"**与这个独立参考相同 ✓" ✗**
-//     ⇒ **∴ 而**要**接进主渲染路径**✗，**必须**改成**与内核真值对比 ✓**** ✓✓
 const present = await evaluate("typeof window.yanshiGpuQuantize === 'function'");
 check(present === true, "页面必须暴露 `yanshiGpuQuantize`", `实测 ${present}`);
 
-// **∴ 一组**已知输入**✗：**纯色 ＋ 边界值 ＋ 半透明 ✓** ✓✓
-// **★ 输入要**够大 ＋ 含边界 ✗ ★**（第 52 轮 ✓）：**∴ 4 个像素**不足以说
-//   "**逐字节相同 ✓"**✗ ⇒ **∴ 于是**：**边界值 ＋ 伪随机 ✗（**固定种子 ⇒ **∴ 可复现 ✓）**
-//     ＋ **报告**差异字节数 ✓（**∴ 不**只最大值 ✓）** ✓✓
 const BOUNDARY = [0, 1e-8, 0.0031308, 1 / 255, 0.5, 0.50598186, 1 - 1e-7, 1, 0.25, 0.75];
 function buildPixels() {
   const pixels = [];
-  // **∴ ① 边界组合 ✗**：**每个边界的**单通道**＋ **全通道同值 ✓** ✓✓
   for (const value of BOUNDARY) {
     pixels.push(value, 0, 0, 1);
     pixels.push(value, value, value, 1);
     pixels.push(value, value, value, value);
   }
-  // **∴ ② 伪随机（**固定种子 ✓）✗** ⇒ **∴ 覆盖**大片取值 ✓** ✓✓
   let seed = 0x2f6e2b1;
   const next = () => {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
@@ -186,7 +159,6 @@ console.log(`  WebGPU：navigator.gpu=${fact.has}｜adapter=${fact.adapter}`
   + `${fact.reason ? "｜原因=" + fact.reason : ""}`);
 
 if (!fact.adapter) {
-  // **★ ③ 没有适配器 ⇒ 必须抛错 ✗**（**∴ 不许**静默降级却报成 GPU ✓）** ✓✓
   const thrown = await evaluate(`(async () => {
     try {
       await window.yanshiGpuQuantize(new Float32Array([1, 0, 0, 1]));
@@ -198,12 +170,6 @@ if (!fact.adapter) {
   check(!String(thrown).includes("no-throw"),
     "**不许**在无适配器时返回结果", String(thrown).slice(0, 80));
 } else {
-  // **★ ①②④ 有适配器 ⇒ 必须真跑 GPU ✗** ✓✓
-  // **★ 模板字符串内**不许**出现反引号**✗（**∴ 注释里也不行 ✓）★**
-  //   **∴ 我**为此**连踩三次**✗（**shader 一次／判据注释两次 ✓）
-  //   ⇒ **∴ 所以**：**本段表达式里**不写注释**✗，**要点写在模板外 ✓**** ✓✓
-  // **∴ 输入规模 ✗**：**10 个边界值 × 3 组 ＋ **4096 个伪随机像素**✗
-  //   ⇒ **∴ 于是**：**"**逐字节相同 ✓"**这个说法**才有分量 ✓**** ✓✓
   const result = await evaluate(`(async () => {
     try {
     const pixels = (() => {
@@ -216,11 +182,6 @@ if (!fact.adapter) {
       }
       let seed = 0x2f6e2b1;
       const next = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
-      // **★ 系统扫描 ✗ ★**（第 58 轮 ✓）：**∴ 4096 个随机像素**不足以说
-      //   "**GPU 与 CPU 逐字节相同 ✓"**✗ ⇒ **∴ 于是**：
-      //     **①** **把 [0,1] 均匀切成 4096 段**✗，**每段取中点**（**∴ 覆盖整个值域 ✓）**
-      //     **②** **再**加 65536 个伪随机**✗ ⇒ **∴ 合计**约 **17 万像素 ✓（**≈ 70 万字节 ✓）**
-      //     **③** **并**抽查**段边界两侧**（**∴ 那是**查表进位**最敏感处 ✓）** ✓✓
       const N = 4096;
       for (let i = 0; i < N; i += 1) {
         const mid = (i + 0.5) / N;
@@ -251,8 +212,6 @@ if (!fact.adapter) {
       return JSON.stringify({ threw: String((error && error.message) || error) });
     }
   })()`);
-  // **∴ 结果可能**不是 JSON ✗**（**∴ 如**页面**抛了异常 ✓）⇒ **∴ 必须**原样打印 ✗
-  //   ⇒ **∴ 否则**：**JSON.parse**报一个**看不懂的错**✗，**而**真原因**被吞掉 ✓**** ✓✓
   let out = null;
   try {
     out = JSON.parse(result);
@@ -296,9 +255,6 @@ if (!fact.adapter) {
 
 socket.close();
 chrome.kill();
-// **∴ 给 chromium**一点时间真正退出 ✗ ★**（第 54 轮 ✓）：
-//   **∴ 它**还在写 profile 时**`rmSync` 会失败**✗ ⇒ **∴ 于是**留下目录 ✓
-//     ⇒ **∴ 所以**：**杀完等一会儿**再进退出钩子 ✓**** ✓✓
 await new Promise((resolve) => setTimeout(resolve, 400));
 console.log("");
 if (failures.length) {

@@ -1,17 +1,12 @@
 #!/usr/bin/env node
-// **★ `export_png` 缺本体 blob 失败（期 2 块 3，P2-11 纳入 B2）** ✓
 //   import 一张 64×64 raw 位图后，直接删磁盘上的本体 blob 文件，
-//   再 `export_png` ⇒ 必须失败（`reference_not_found`，点名缺失哈希），且不产图；
 //   `render_region` 同一条件下仍降级出图 + 告警（渲染路本身不变）。
 //
-// **变异点**：去掉 `export_png` 的检查 ⇒ 本判据红（导出成功、只有告警）✓。
 // 前置：若修前的导出已经失败（不是"成功 + 告警"），红的不是判据 ——
 // 本判据在修前必须先看到一次成功导出（`render_region` 的告警是其凭证）。
 //
 // 用法：node scripts/tool-export-png-missing-body.mjs [--rounds 1]
 
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary } from "./lib/criteria-harness.mjs";
 import { spawn, spawnSync } from "node:child_process";
@@ -64,7 +59,6 @@ try {
   check(preview.ok === true, "缺本体时 render_region 仍降级出图（渲染路不变）", JSON.stringify(preview).slice(0, 120));
   const warningsText = JSON.stringify(preview.warnings || preview);
   check(warningsText.includes(hash), "render_region 的告警点名缺失哈希", `告警 ${warningsText.slice(0, 120)}`);
-  // **`export_png` 必须失败**：缺本体 ⇒ 不产图。
   const target = join(ROOT, "should_not_exist.png");
   const ex = await call("export_png", { path: target, width: 128, height: 128 });
   check(ex.ok === false, "缺本体时 export_png 必须失败", JSON.stringify(ex).slice(0, 160));

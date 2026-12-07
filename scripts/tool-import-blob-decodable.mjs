@@ -1,18 +1,11 @@
 #!/usr/bin/env node
-// **`import_image` 必须告诉调用方「这个 blob 能不能解码」** ✓
 // （第 1237 轮；外部用户失败 5 次，而唯一能看见原因的地方是 `export_png` 的 render_warnings）
 //
-// **∴ 这条判据守什么**（两方向，各验一个语义）：
 //   ① **正向**：用 `put_blob` 写的 blob（一定包了 RenderCodec 头）
-//      ⇒ `ok:true` ∧ `blob_decodable:true` ∧ 导出的 PNG 里像素**真的出现**
 //   ② **反向**：手写的**裸 PNG**（首字节 0x89，没有 0x00 头）
-//      ⇒ `ok:false` ∧ `blob_decodable:false` ∧ `note` 说清原因
-//      ⇒ **不是静默成功**（那正是用户踩的坑）
 //
-// **∴ 为什么 ② 必须断言 `note`**：只给 `blob_decodable:false` 而不说**为什么**，
 //   调用方仍然要去猜 —— 而「失败要可诊断」是本仓的内核之一。
 //
-// **∴ 变异**：把 `import_image` 返回里的 `blob_decodable` 删掉 ⇒ ① 必红 ✓
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
@@ -99,7 +92,6 @@ const good = await call("import_image", {
 check(good.ok === true, `①b import_image ⇒ ok=${good.ok}`);
 check(good.blob_decodable === true, `①c 必须报 blob_decodable=true ⇒ ${good.blob_decodable}`);
 
-// ② 反向：手写裸 PNG（没有 0x00 头）⇒ 解不开 ⇒ 必须明确说
 const hex = createHash("sha256").update(png).digest("hex");
 const dir = join(root, "blobs", "sha256", hex.slice(0, 2), hex.slice(2, 4));
 try {
@@ -113,10 +105,6 @@ const bad = await call("import_image", {
   bitmap: { blob_hash: `sha256:${hex}`, size: 0, mime_type: "image/png" },
   region: { x: 50, y: 50, w: W, h: H },
 });
-// **②a 的语义纠正**（第 1237 轮实测）：`ok` 表示「**原子提交成功**」，不是「能画」
-//   ⇒ 解不开的 blob **仍然**能提交（导入这个操作本身成功了）
-//   ⇒ 所以这里断言 `ok===true` ∧ `blob_decodable===false`
-//      ⇒ 那正是「**上传成功但解不出**」这个状态，也是外部用户最需要看见的信号 ✓
 check(bad.ok === true, `②a 原子仍应提交成功（ok 表示提交，不表示能画）⇒ ok=${bad.ok}`);
 check(bad.blob_decodable === false, `②b 必须报 blob_decodable=false ⇒ ${bad.blob_decodable}`);
 check(/解不开|包头|RenderCodec|put_blob/.test(String(bad.note ?? "")),

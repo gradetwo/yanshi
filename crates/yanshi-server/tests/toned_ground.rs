@@ -150,7 +150,6 @@ fn ground_goes_to_the_bottom_and_covers_the_canvas_with_texture() {
             "标准差应当显著高于平涂（通道 {channel}：实测 {stddev:?}，平涂 ≈ 0）"
         );
     }
-    // **盖满** ✓：纯白（文档缺省底）残留不得超过 1% ✓（底色不透明 ⇒ 露白即没盖满 ✗）。
     let white = rgba
         .chunks_exact(4)
         .filter(|chunk| chunk[0] == 255 && chunk[1] == 255 && chunk[2] == 255)

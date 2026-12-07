@@ -45,11 +45,6 @@ pub enum BlendMode {
 
 impl BlendMode {
     /// 全部模式。
-    // **★ `ALL` 必须含**每一个变体 ✗（第 999 轮实测：`ColorDodge` 曾是变体、
-    //   `parse` 也支持它、`set_property` 也接受它 ⇒ **唯独不在 `ALL` 里** ✗）✓
-    //   ⇒ **∴ 于是**任何遍历 `ALL` 的地方（UI 下拉／文档生成／校验）都**漏掉它** ✓
-    //   ⇒ **∴ 而**`list_engine_capabilities` 报 **11** 项（9 + `linear_dodge` 别名 + `color_dodge`）
-    //     而 `ALL` 只有 **9** ⇒ **∴ 所以**两边对不上 ✓
     pub const ALL: [BlendMode; 12] = [
         Self::Normal,
         Self::Multiply,
@@ -140,7 +135,6 @@ impl BlendMode {
             Self::Normal => cs,
             Self::Multiply => cb * cs,
             Self::Screen => cb + cs - cb * cs,
-            // **颜色减淡**（§三.4）✓：`Cb / (1 - Cs)` ✓；`Cs == 1` 时按规范取 1 ✓（避免除零 ✓）。
             Self::ColorDodge => {
                 if cs >= 1.0 {
                     1.0
@@ -161,19 +155,10 @@ impl BlendMode {
             Self::Add => (cb + cs).min(1.0),
             Self::Subtract => (cb - cs).max(0.0),
             Self::Difference => (cb - cs).abs(),
-            // **线性光** ✓：`Cb + 2·Cs − 1` ✓ —— 公式内**不做中间钳制** ✓；
             // 这里唯一的钳制是本函数对**全部模式**统一的输出阶段钳制（与既有
             // 输出阶段一致 ✓），`blend=0/1` 时即表现为 `base∓1` 的钳制 ✓。
             Self::LinearLight => cb + 2.0 * cs - 1.0,
-            // **柔光**（W3C 闭式 ✓）：`Cs ≤ 0.5` 时减淡支、`Cs > 0.5` 时提亮支；
-            // 提亮支里的 `D(Cb)` 在 `Cb ≤ 0.25` 时用多项式支、大于时用平方根支 ✓。
             //
-            // **多项式支里必须是 `× Cb`，不是 `× √Cb`**（本轮实测抓到 ✓ 第五轮）：规范那条三次式
-            // `((16·Cb − 12)·Cb + 4)·Cb` 是**为衔接平方根支而造的** ⇒ 在 `Cb = 0.25` 上必须等于
-            // `√0.25 = 0.5` ✓ 写成 `√Cb` 时它是 `((4−12)·0.5+4)·0.25 = 0` ✗ **支间接缝直接断开** ✓。
-            // 后果可测：底色 128（线性 0.216）铺白（Cs=1）时**提亮支**给出 **19**（暗了 109 级 ✗）
-            // 而正确值是 **188**；黑顶（Cs=0，走另一支）两种写法都是 61 ⇒ 只有"白顶"这条露得出 ✗
-            // 于是 `soft_light` 在**中暗调**上把"减淡"做成了"压暗"——减淡加深卡涂白提亮就是这条 ✓。
             Self::SoftLight => {
                 if cs <= 0.5 {
                     cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)
@@ -302,9 +287,6 @@ mod tests {
 
     #[test]
     fn all_covers_every_variant() {
-        // **手工清单**（判据自己造的 ⇒ 可以写死 ✓）⇒ 每个变体的规范名。
-        // **∴ 局限**：若**新增变体**而忘加进 `ALL`，这条测试**抓不到** ✗
-        //   ⇒ 但它**能抓住**「已列出的变体漏进 ALL」这一类（第 999 轮的 `ColorDodge` ✓）。
         const EXPECTED: [&str; 12] = [
             "normal",
             "multiply",
@@ -461,7 +443,6 @@ mod mode_name_tests {
             let mode = parsed.unwrap();
             assert_eq!(
                 mode.as_str(),
-                // `linear_dodge` 是 `add` 的别名 ✓ ⇒ 归一到规范名 ✓
                 if name == "linear_dodge" { "add" } else { name },
                 "{name} 解析后应当归一化正确"
             );
@@ -478,7 +459,6 @@ mod mode_name_tests {
     fn difference_is_not_silently_downgraded() {
         assert_eq!(BlendMode::from_name("difference"), BlendMode::Difference);
         assert_ne!(BlendMode::from_name("difference"), BlendMode::Normal);
-        // **未知值仍然宽容** ✓（渲染层面对老文档 ✓ 必须能画出来 ✓）⇒ 这条是**有意**的行为 ✓。
         assert_eq!(BlendMode::from_name("not_a_mode"), BlendMode::Normal);
         assert!(
             BlendMode::parse("not_a_mode").is_none(),
@@ -545,7 +525,6 @@ mod linear_and_soft_light_tests {
         assert!((mode.blend_channel(1.0, 0.0) - 0.0).abs() < 1e-6);
         assert!((mode.blend_channel(0.3, 1.0) - 1.0).abs() < 1e-6);
         assert!((mode.blend_channel(0.0, 1.0) - 1.0).abs() < 1e-6);
-        // 闭式本身：(0.3, 0.6) ⇒ 0.5；变异成 overlay 会给 0.36 ⇒ 红。
         let out = mode.blend_channel(0.3, 0.6);
         assert!(
             (out - 0.5).abs() < 5e-6,
@@ -605,25 +584,21 @@ mod linear_and_soft_light_tests {
             (out - 0.6036).abs() <= tol,
             "柔光 (0.5,0.75) 应为 ≈0.6036，实测 {out}"
         );
-        // Cb ≤ 0.25 多项式支（规范值 ✓ 不是从实现抄的 ✗）：D(0.2)=0.448 ⇒ R ≈ 0.3488。
         let out = mode.blend_channel(0.2, 0.8);
         assert!(
             (out - 0.3488).abs() <= tol,
             "柔光 (0.2,0.8) 应为 ≈0.3488（D(0.2)=0.448），实测 {out}"
         );
-        // 白顶必须**提亮**（本轮那条实测：底色 128 的线性 ≈0.216 上铺白 ⇒ 编码 188 ✓ 曾是 19 ✗）。
         let out = mode.blend_channel(0.216, 1.0);
         assert!(
             out > 0.4,
             "柔光：白顶在 Cb ≤ 0.25 的多项式支上必须把画面**提亮**（实测 {out} ⇒ 提亮支的 D 又写错了）"
         );
-        // 支接缝：两支在 Cb = 0.25 上必须给同一个数（0.5）⇒ 与实现无关的结构判据 ✓。
         let seam = mode.blend_channel(0.25, 1.0);
         assert!(
             (seam - 0.5).abs() <= tol,
             "柔光：多项式支与平方根支在 Cb=0.25 上必须接上（D=0.5），实测 {seam}"
         );
-        // 变异对照：把多项式支的 `× Cb` 写成 `× √Cb`（本轮之前的那份代码）⇒ 三处一起红 ✓。
         let wrong_d = ((16.0 * 0.2 - 12.0) * 0.2f32.sqrt() + 4.0) * 0.2;
         let wrong_out = 0.2 + 0.6 * (wrong_d - 0.2);
         assert!(

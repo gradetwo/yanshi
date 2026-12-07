@@ -157,7 +157,6 @@ fn create_mode_refuses_existing_without_opening_or_clearing() {
         still, before,
         "报错之后原文档必须原样（原来 {before}，现在 {still}）"
     );
-    // **报错之后仍能正常打开** ✓（create 报错不是破坏性操作 ✓）。
     let opened = call(
         &mut workspace,
         "doc_mode_create",
@@ -238,7 +237,6 @@ fn reset_mode_on_fresh_id_just_creates() {
 #[test]
 fn invalid_mode_is_refused_loudly() {
     let mut workspace = workspace();
-    // **未知字符串** ✓：进到 handler 的取值校验 ⇒ 报错里报出合法取值 ✓。
     let refused = call(
         &mut workspace,
         "doc_mode_bad",
@@ -251,8 +249,6 @@ fn invalid_mode_is_refused_loudly() {
         detail.contains("open") && detail.contains("create") && detail.contains("reset"),
         "未知字符串的原因应当报出合法取值：{detail}"
     );
-    // **非字符串** ✓：spec 已声明 mode 为 string ⇒ 框架的类型校验先拦下，
-    // 报错说清"类型应为 string" ✓（handler 的非字符串分支是纵深防御，走不到这里 ✓）。
     let refused_type = call(
         &mut workspace,
         "doc_mode_bad",
@@ -279,7 +275,6 @@ fn invalid_mode_is_refused_loudly() {
 fn reset_mode_honours_the_delete_scope_gate() {
     let mut workspace = workspace();
     make_inked(&mut workspace, "doc_mode_other");
-    // **自己的会话文档先建一份带墨的** ✓：否则 reset 是"不存在⇒新建"，不带 reset 标记 ✓。
     make_inked(&mut workspace, "doc_mode_self");
     let self_before = ink_count(&mut workspace, "doc_mode_self", 320.0, 240.0);
     assert!(
@@ -309,7 +304,6 @@ fn reset_mode_honours_the_delete_scope_gate() {
     );
     let still = ink_count(&mut workspace, "doc_mode_other", 320.0, 240.0);
     assert!(still > 100, "被拒之后对方文档必须原样（实测 {still}）");
-    // **自己的会话文档可以 reset** ✓（doc_id 相等即放行 ✓）。
     let own = {
         let mut editor =
             ToolContext::new(&mut workspace, "doc_mode_self", "human:1", "session:test")

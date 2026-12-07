@@ -263,7 +263,6 @@ impl SelectionShape {
                 }
             }
             "linear_gradient" => {
-                // 已识别 kind 但载荷坏掉 ⇒ 空（宁可不选、不可错选；与 path/bitmap 同例）。
                 // 起点/终点缺失、非有限、或重合（零长轴）都算坏载荷。
                 let (Some(start), Some(end)) =
                     (parse_point(value, "start"), parse_point(value, "end"))
@@ -276,7 +275,6 @@ impl SelectionShape {
                 SelectionGeom::LinearGradient { start, end }
             }
             "radial_gradient" => {
-                // bbox 缺失/零面积 ⇒ 空；falloff 缺失按 0（硬边），非法值钳到 [0, 1]。
                 let Some(bbox) = parse_bbox(value) else {
                     return SelectionGeom::Empty;
                 };
@@ -312,7 +310,6 @@ impl SelectionShape {
                             }
                         }
                     }
-                    // 已识别的 kind 载荷非法 ⇒ 空（宁可不选、不可错选）。
                     Err(_) => SelectionGeom::Empty,
                 }
             }
@@ -330,12 +327,6 @@ impl SelectionShape {
                 if bbox[2] <= 0 || bbox[3] <= 0 {
                     return SelectionGeom::Empty;
                 }
-                // **`blob` 与 `blob_hash` 都要认** ✗（第 2665 轮；与第 1607 轮**同一族**的第三次 ✓）：
-                //   `ensure_bitmap_masks_registered` 那边**已经**两种键都收 ✓，
-                //   而**这里**（真正查表的地方）**只认 `blob`** ✗ ⇒ 选区存的是 `blob_hash`
-                //   ⇒ `mask = None` ⇒ **覆盖率恒 0 ⇒ `ok:true` 而一个像素不落** ✗✗
-                //   （实测：`create_mask{kind:bitmap}` ＋ `from_mask` ＋ `clip_to_selection` ⇒
-                //    `painted_pixels_clipped=0`、`clip_coverage=0.0`、选区 `area=0.0` ✓）
                 let mask = value
                     .get("blob")
                     .or_else(|| value.get("blob_hash"))
@@ -614,7 +605,6 @@ fn radial_gradient_coverage(bbox: (f64, f64, f64, f64), falloff: f64, x: f64, y:
     } else if d >= 1.0 {
         0.0
     } else {
-        // 此处必有 f > 0（d > 1 - f 且 d < 1 ⇒ f > 0），除法安全。
         (1.0 - smoothstep01((d - (1.0 - f)) / f)) as f32
     }
 }
@@ -1072,7 +1062,6 @@ fn geom_bbox_extent(
         SelectionGeom::CoverAll => Some((0.0, 0.0, canvas_w as f64, canvas_h as f64)),
         SelectionGeom::Empty => None,
         SelectionGeom::Rect { bbox } | SelectionGeom::Ellipse { bbox } => Some(*bbox),
-        // 线性渐变：覆盖度 1 的半平面无界 ⇒ 取全画布（与 CoverAll 同口径）。
         SelectionGeom::LinearGradient { .. } => Some((0.0, 0.0, canvas_w as f64, canvas_h as f64)),
         SelectionGeom::RadialGradient { bbox, .. } => Some(*bbox),
         SelectionGeom::Polygon { points } => {
@@ -1335,7 +1324,6 @@ pub fn register_bitmap_mask(blob_hash: String, mask: Arc<DecodedBitmapMask>) {
         order.push(blob_hash.clone());
     }
     guard.insert(blob_hash, mask);
-    // **淘汰到上限以内** ✓：while 而不是 if —— 上限可能被下调过，也可能是首次大量注册
     while guard.len() > MAX_REGISTERED_MASKS {
         let Some(oldest) = order.first().cloned() else {
             break;
@@ -1404,24 +1392,12 @@ pub fn ensure_bitmap_masks_registered(
     shapes: &[&Value],
     load: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> BitmapMaskEnsureReport {
-    // **返回值见 `BitmapMaskEnsureReport`** ✓（第 2665 轮；外部 `E1742` 一族）：
-    //   原来它**只认 `decode_png_l8`（8 位灰度 PNG）** ✗ ⇒ 传 **raw RGBA** 或 **RGBA PNG** 的蒙版
-    //   ⇒ **静默不注册 ⇒ 覆盖率恒 0 ⇒ `ok:true` 但一个像素都不落** ✗✗
-    //   ⇒ **现在**：① 多格式解码（L8 PNG ✓ / RGBA PNG 取 alpha ✓ / raw RGBA 取 alpha ✓ / raw L8 ✓）
-    //            ② **解不开就**回报名单** ⇒ 调用方必须**响亮报错** ✓（不许再静默 ✓）
     let mut failed: Vec<String> = Vec::new();
     let mut requested: Vec<String> = Vec::new();
     for shape in shapes {
         if shape.get("kind").and_then(Value::as_str) != Some("bitmap") {
             continue;
         }
-        // **★ `blob` **或** `blob_hash` —— 掩膜存的是后者 ★**（第 1607 轮）
-        //   **⇒ 外部 `E1742` 收窄后的真因**：`create_mask(shape.kind=bitmap)` 存的是
-        //     **`{kind:"bitmap", blob_hash:"sha256:…"}`** ⇒ 而这里**只找 `blob`** ✗
-        //     ⇒ **`continue` 静默跳过 ⇒ 从不注册 ⇒ 覆盖率恒 0** ⇒
-        //     `brush_stroke(clip_to_selection=…)` **`ok=true` 而一个像素不落** ✗✗
-        //   **⇒ ⇒ 而这是**同族第三次**：`w`/`width`（rect）、`points`（polygon）、现在 `blob`/`blob_hash`** ✓
-        //   **⇒ ⇒ ⇒ 所以**：**两种键都收** ⇒ 用**同一个** blob 字符串 ✓
         let Some(blob) = shape
             .get("blob")
             .or_else(|| shape.get("blob_hash"))
@@ -1451,7 +1427,6 @@ pub fn ensure_bitmap_masks_registered(
         );
         let decoded = decode_png_l8(&bytes)
             .or_else(|| {
-                // RGBA PNG ⇒ 取 **alpha** 通道（蒙版的语义就是"哪些像素参与"✓）
                 crate::png::decode_png(&bytes).map(|(w, h, rgba)| {
                     let data = rgba.chunks(4).map(|px| px[3]).collect();
                     (w, h, data)
@@ -1459,7 +1434,6 @@ pub fn ensure_bitmap_masks_registered(
             })
             .or_else(|| {
                 // **裸字节**（没有 PNG 头）：按 shape 的 `width`/`height` 认
-                //   `w*h*4` ⇒ raw RGBA 取 alpha ✓；`w*h` ⇒ raw L8 ✓。
                 let (w, h) = (dims.0?, dims.1?);
                 let want_rgba = (w as usize) * (h as usize) * 4;
                 let want_l8 = (w as usize) * (h as usize);
@@ -1756,7 +1730,6 @@ mod tests {
 
     #[test]
     fn path_nonzero_direction_decides_stacking() {
-        // nonzero + 同向内环：绕数叠加 ⇒ 中心被覆盖（与 evenodd 的关系差异）。
         let stacked = shape(json!({
             "kind": "path",
             "fill_rule": "nonzero",
@@ -1767,7 +1740,6 @@ mod tests {
         }));
         assert_eq!(stacked.coverage(32.0, 32.0), 1.0, "nonzero 同向应叠加");
         assert_eq!(stacked.coverage(43.0, 32.0), 1.0);
-        // nonzero + 反向内环：绕数抵消 ⇒ 中心成洞。
         let cancelled = shape(json!({
             "kind": "path",
             "fill_rule": "nonzero",
@@ -1796,7 +1768,6 @@ mod tests {
 
     #[test]
     fn path_invalid_payload_is_empty_not_cover_all() {
-        // 回归锁：path 在本包之前落进未知 kind 的「覆盖全部」分支 ⇒ 传坏载荷
         // 会把整个画布选上。修后必须是空：以下每种坏载荷在任何采样点都是 0。
         for bad in [
             json!({"kind": "path"}),
@@ -2667,7 +2638,6 @@ mod tests {
         assert_eq!(s.coverage(10.0, 0.0), 0.0);
         assert_eq!(s.coverage(15.0, 0.0), 0.0);
         assert_near(s.coverage(5.0, 7.0), 0.5); // 离轴点投影相同
-                                                // smoothstep(0.25) = 0.15625 ⇒ 覆盖度 0.84375。
         assert_near(s.coverage(2.5, 0.0), 0.84375);
         // 斜轴：(10,0) 在 (0,0)→(10,10) 轴上的投影也是 0.5。
         let diag =
@@ -2721,7 +2691,6 @@ mod tests {
         assert_eq!(half.coverage(7.0, 5.0), 1.0); // d=0.4
         assert_near(half.coverage(8.75, 5.0), 0.5); // d=0.75
         assert_eq!(half.coverage(10.0, 5.0), 0.0);
-        // falloff 缺失按 0；越界值钳到 [0,1]（2.0 ⇒ 1.0 全程渐变）。
         let def = shape(
             json!({"kind": "radial_gradient", "bbox": {"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0}}),
         );
@@ -2730,7 +2699,6 @@ mod tests {
             json!({"kind": "radial_gradient", "bbox": {"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0}, "falloff": 2.0}),
         );
         assert_near(clamped.coverage(7.5, 5.0), 0.5);
-        // 坏载荷 ⇒ 空：缺 bbox、零面积。
         let no_bbox = shape(json!({"kind": "radial_gradient"}));
         assert_eq!(no_bbox.coverage(5.0, 5.0), 0.0);
         let flat = shape(
@@ -2741,7 +2709,6 @@ mod tests {
 
     #[test]
     fn compiled_mask_linear_gradient_spans_full_canvas() {
-        // 线性渐变无界 ⇒ union bbox 取全画布；grid 按投影取值（u8 量化 ±1/255）。
         let mask =
             test_mask(json!({"kind": "linear_gradient", "start": [0.0, 0.0], "end": [64.0, 0.0]}));
         let load = |_s: &str| None;
@@ -2807,14 +2774,10 @@ mod bitmap_mask_registry_tests {
 
     #[test]
     fn count_never_exceeds_the_cap() {
-        // **核心**：注册远超上限的条数 ⇒ 计数必须被压回上限
         for i in 0..24 {
             register_bitmap_mask(format!("cap_{i}"), dummy(1));
         }
         let n = registered_bitmap_mask_count();
-        // **★ 断言必须写死 8**（不能写 `MAX_REGISTERED_MASKS`）——
-        //   否则「把常量改大」的变异会让断言**跟着变** ⇒ 判据永远绿 ✗
-        //   （我这一轮就是这么错的：变异 `MAX = usize::MAX` ⇒ 断言变成 `n <= usize::MAX` 恒真）
         assert!(n <= 8, "注册表超过上限：{n} > 8");
         // 清干净，避免影响别的测试（同进程共享静态表）
         for i in 0..24 {
@@ -2869,7 +2832,6 @@ mod bitmap_mask_registry_tests {
             })
             .collect();
         let refs: Vec<&Value> = shapes.iter().collect();
-        // 全部解码成功（4×4 raw L8，全 255）⇒ 解不开的名单为空。
         let report = ensure_bitmap_masks_registered(&refs, &|_| Some(vec![255u8; 16]));
         // 修前静默的证据：解码全成功，返回值空——没有任何信号说有选区被淘汰。
         // 修后：被淘汰的必须进 `evicted`，调用方据此报错或告警，不许静默。
@@ -2919,9 +2881,6 @@ mod bitmap_mask_registry_tests {
 }
 #[test]
 fn selection_from_value_path_gives_nonempty_rings() {
-    // **`subpaths` 载荷 ⇒ `Path{rings}` 非空，且覆盖度内 1 外 0** ✓（第 1548 轮）
-    //   **⇒ 为什么留这条**：外部 `B1`（路径选区在裁剪里"找不到"）时会怀疑**这一层** ✗
-    //     ⇒ 这条单测证明**这一层是好的** ⇒ 于是搜索面直接缩小到"裁剪侧" ✓
     let payload = serde_json::json!({
         "kind": "path",
         "fill_rule": "nonzero",

@@ -1,28 +1,9 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的能力表与属性写入端点，与服务端同答案** ✓（台账「第 六百七十一 节」）。
 //
-// **∴ 这一片修的是什么 ✗**（每个都是**用户能看见**的分歧 ✓）：
 //   · `set_layer_blend` 本地**只认 11 种混合模式** ✗ ⇒ 图层面板选 `linear_light`／`soft_light`
-//     时**本地 400、云端能改** ✓（**清单抄漏两项** ⇒ 离线模式少两个功能 ✓）；
 //   · `set_layer_blend`／`lock_layer`／`unlock_layer`／`set_property` 对**不存在的图层／对象**
-//     **照写原子并回 ok** ✗ ⇒ 折叠层把它丢掉 ⇒ **回执说成功、状态没变** ✓（静默降级形态③）；
-//   · `update_layer`／`set_property` **不校验值类型** ✗ ⇒ `visible:"yes"` 被接受 ✓
-//     （服务端第 1440 轮已在提交层拒绝 ✓）；
-//   · `set_property` **缺 `value` 时本地回 400** ✗ 而服务端**照收并写 `null`** ✓；
-//   · 本地**没有** `list_engine_capabilities` ✗ ⇒ 前端问「这个引擎支持什么」只能 501 ✓。
 //
-// **∴ 它断什么 ✗**（每条都要能红 ✓）：
-//   §A 能力表**整份逐字同形** ✓（信封字段除外 ✓）＋ `counts.X === X.length` 恒等式 ✓
-//      ＋ `retouch_kind_tools` 的键集合 ＝ `retouch_kinds` ✓ ＋ `brush_settings` 无重复 ✓；
-//   §B **服务端能力表里的每一种混合模式**两边都收 ✓（**清单从服务端读 ✗ 不在判据里写死 ✓**，
-//      否则上游增减一项判据就过期 ✓）＋ 大写／混合大小写归一化 ✓ ＋ 八种 400／404／409 文案逐字 ✓；
-//   §C `lock_layer`／`unlock_layer` 成对语义 ＋ 六种错误逐字 ✓；
-//   §D `set_property`：成功（含**缺省 value ⇒ null** ✓）＋ 九种值类型／引用错误逐字 ✓
-//      ＋ **引用先于值类型** ✓ ＋ 锁层里**对象**被拒而**图层自身属性**放行 ✓；
-//   §E `update_layer`：成功计数／原子数恒等式 ✓ ＋ 十种错误逐字 ✓
-//      ＋ **已记录的分歧**：服务端 changeset **逐条落盘**（半写 ✓）而本地**整批拒绝** ✓。
 //
-// **∴ 前提 ✗**：活服务端（`run-criteria-local.sh` ✓）＋ 不过期的真 wasm 内核（旧了 `exit(3)` ✓）。
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -232,7 +213,6 @@ async function makeCase(key, ops) {
         + `条数 ${show(body[key] && body[key].length)}｜counts ${show(body.counts && body.counts[key])}`);
     }
   }
-  // **UI 真的会写这两项** ✓（图层面板的 13 种模式里有它们 ✓）—— 值断言，不是条数快照 ✓。
   for (const [who, body] of sides) {
     check(Array.isArray(body.blend_modes) && body.blend_modes.includes("linear_light")
       && body.blend_modes.includes("soft_light"),
@@ -256,7 +236,6 @@ async function makeCase(key, ops) {
     ["create_layer", { layer_id: "L2", kind: "raster", name: "层二" }],
     ["delete_layer", { layer_id: "L2" }],
   ]);
-  // **清单从服务端读 ✗ 不在判据里写死 ✓**（上游加一种模式 ⇒ 判据自动覆盖 ✓，不会过期 ✓）。
   const caps = await ctx.server("list_engine_capabilities", {});
   const modes = caps.body && Array.isArray(caps.body.blend_modes) ? caps.body.blend_modes : [];
   if (!modes.length) {
@@ -269,7 +248,6 @@ async function makeCase(key, ops) {
     check(l.body && l.body.mode === mode,
       `§B1 模式 ${mode}：本地回执 mode 应为 ${mode} ✗ ${show(l.body && l.body.mode)}`);
   }
-  // 大写／混合大小写 ⇒ 服务端 `to_ascii_lowercase` ⇒ 回执是小写 ✓。
   for (const [raw, want] of [["SCREEN", "screen"], ["Soft_Light", "soft_light"]]) {
     const [s, l] = await ctx.both("set_layer_blend", { layer_id: "L1", mode: raw });
     compareSuccess(`§B2 归一化 ${raw}`, s, l, ["mode"]);
@@ -288,7 +266,6 @@ async function makeCase(key, ops) {
     ["§B9 未知参数", { layer_id: "L1", mode: "screen", foo: 1 }, "invalid_argument", 400],
     ["§B10 图层不存在", { layer_id: "NOPE", mode: "screen" }, "reference_not_found", 404],
     ["§B11 图层已删", { layer_id: "L2", mode: "screen" }, "precondition_failed", 409],
-    // **空串是「给了 id」✓**（`optional_str` 只查类型 ⇒ `Some("")` ⇒ 提交期 404 ✓）。
     ["§B12 空 layer_id", { layer_id: "", mode: "screen" }, "reference_not_found", 404],
   ];
   for (const [label, args, code, status] of errors) {
@@ -355,7 +332,6 @@ async function makeCase(key, ops) {
   ]);
   const [s1, l1] = await ctx.both("set_property", { layer_id: "L1", key: "visible", value: false });
   compareSuccess("§D1 图层 visible", s1, l1);
-  // **缺省 value ⇒ null ✓**（服务端 `unwrap_or(Null)` ✓；`name` 不在值类型校验里 ⇒ 收 ✓）。
   const [s2, l2] = await ctx.both("set_property", { layer_id: "L1", key: "name" });
   compareSuccess("§D2 缺省 value", s2, l2);
   check(l2.body && l2.body.value === null,
@@ -387,7 +363,6 @@ async function makeCase(key, ops) {
     ["§D23 锁层里的对象被拒", { object_id: "PK", key: "opacity", value: 0.5 }, "permission_denied", 403],
     // **∴ 引用先于值类型 ✓**（`validate_commit` 的顺序 ✓）⇒ 两条都错时报的是引用 ✓。
     ["§D24 引用先于值类型", { layer_id: "NOPE", key: "visible", value: "yes" }, "reference_not_found", 404],
-    // **空串是「给了 id」✓** ⇒ 走引用检查（不是「两个 id 都没给」✗）。
     ["§D27 空 layer_id", { layer_id: "", key: "visible", value: true }, "reference_not_found", 404],
     ["§D28 空 object_id", { object_id: "", key: "visible", value: true }, "reference_not_found", 404],
   ];
@@ -398,10 +373,8 @@ async function makeCase(key, ops) {
   const [s23] = await ctx.both("set_property", { object_id: "PK", key: "opacity", value: 0.5 });
   check(detailOf(s23) === "不能修改 PK：所在图层已锁定（先解锁再操作；改 locked/visible 不受限制）",
     `§D23 文案不对 ✗ ${show(detailOf(s23))}`);
-  // **例外：锁层里的对象改 visible 放行 ✓**（否则永远解不开 ✓）。
   const [s25, l25] = await ctx.both("set_property", { object_id: "PK", key: "visible", value: false });
   compareSuccess("§D25 锁层里改 visible", s25, l25);
-  // **图层自身的属性不受图层锁影响 ✓**（锁的是内容 ✓）——服务端实测放行 ✓。
   const [s26, l26] = await ctx.both("set_property", { layer_id: "LK", key: "opacity", value: 0.5 });
   compareSuccess("§D26 锁层的图层属性", s26, l26);
 }
@@ -452,9 +425,6 @@ async function makeCase(key, ops) {
     const [s, l] = await ctx.both("update_layer", args);
     compareError(label, s, l, code, status);
   }
-  // **★ 已记录的分歧 ✗ ★**：服务端 changeset 是**逐条提交** ✓ ⇒ 第 1 个键已落盘、第 2 个键被拒 ✓
-  //   ⇒ **半写**；本地**先全查后全写** ✓ ⇒ 整批拒绝 ✓（**不照抄半写 ✓**）。
-  //   **∴ 先把 L1 的 visible 置回 true ✓**（两边都写 ✓），让半写有可观测的差异 ✓。
   const [sBack, lBack] = await ctx.both("update_layer", { layer_id: "L1", patch: { visible: true } });
   compareSuccess("§E17 归位 visible", sBack, lBack, ["count"]);
   const [sHalf, lHalf] = await ctx.both("update_layer",

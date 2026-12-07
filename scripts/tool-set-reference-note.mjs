@@ -4,13 +4,11 @@
 //   registry summary、实现注释、响应 `note` 都写「换进程需重设」。
 //
 // **判据**：
-//   ① 调 `set_reference` ⇒ `ok:true` + `note` 含「换进程需重设」；
 //   ② `GET /api/tools` 清单里 `set_reference` 的 `description`（即 registry summary）
 //      含「换进程需重设」；
 //   ③ 设参考图前后文档渲染逐字节不变（落点仍是偏好、文档未被改动；
 //      与 `tool-reference-overlay.mjs` 的 ② 同一事实的另一臂）。
 //
-// **变异**：回执 `note` 里的提示被删 ⇒ ① 红；summary 里的提示被删 ⇒ ② 红。
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-set-reference-note.mjs <base-url>"); process.exit(2); }
 

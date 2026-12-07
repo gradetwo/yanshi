@@ -1,12 +1,6 @@
 #!/usr/bin/env node
-// **判据：仓库根不得出现"64 位十六进制命名"的目录** ✗。
 //
-// **为什么** ✓：`scripts/browser-offline-export.mjs` 曾把 `process.argv[4]`（**本该是 token**）
-// 当作 CDP 的下载目录 ⇒ 每次规范运行都会在**仓库根**建一个 64 位十六进制名的目录
-// （实测删过 13 个 ✓）。这类垃圾会污染仓库根，也会让"根目录白名单"那条判据失去意义。
 //
-// **判据** ✓：仓库根下**不存在**名字匹配 `^[0-9a-f]{64}$` 的**目录**。
-// **能红** ✓：手动 `mkdir $(printf 'a%.0s' {1..64})` ⇒ 立刻红 ✓。
 import { readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";

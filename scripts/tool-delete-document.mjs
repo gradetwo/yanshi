@@ -1,26 +1,11 @@
 #!/usr/bin/env node
 // **真正删除一份文档**判据（产品负责人报的缺口 ③）。
 //
-// 被审判的性质**不是**"有个删除按钮" ✗，而是**"删了之后它真的不在了，而且删不掉的时候会明说"** ✓：
 //
-//   ① **真删**：HTTP `DELETE /api/documents/<id>?confirm=<id>` ⇒ 磁盘上的文档目录消失 ✓、
-//      `GET /api/documents` 里不再出现 ✓（关闭 ≠ 删除 ✓：关闭那条路必须**仍然保留** ✓，
-//      并且**仍然不进删除语义** ✗）；
-//   ② **反例（不存在）**：删一份从来没有过的文档 ⇒ `reference_not_found`，**不是**静默成功 ✓；
-//   ③ **反例（正在使用中）**：文档还有**实时 WebSocket 连接**时删它 ⇒ `conflict` ✓，
-//      而且它**仍然在列表里、目录也还在** ✓（不能半删 ✗）；
-//   ④ **反例（没有确认）**：不带 `confirm`（或 `confirm` 对不上）⇒ 400 ✓，文档毫发无损 ✓；
 //   ⑤ **两个面**（产品负责人的硬要求 ✓）：同一件事在 **HTTP 路由**与 **工具层**都能做 ✓ ——
 //      工具的调用走 `POST /api/tools/delete_document`（与 MCP **同一个注册表** ✓），
-//      并且 MCP 二进制的 core 清单里**真的有这个名字** ✓；
-//      两面对**同一种失败**必须给出**同一个错误码** ✓（两条路各写一套就会漂移 ✗）；
-//   ⑥ **blob 按引用计数删** ✓：只有这份文档引用的才删 ✓，被别的文档或 Stash 引用的保留 ✓；
-//      回执里写明删了几个 / 保留几个 ✓，并说明**别的来源的孤儿不在范围内** ✗
-//      —— 不假装"删文档 = 磁盘全清干净" ✗。
 //
 // 用法：node scripts/tool-delete-document.mjs <base-url> [docId] [token]
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { existsSync, utimesSync } from "node:fs";
@@ -78,8 +63,6 @@ const tokenB = await makeDoc(B);
 await makeDoc(C);
 const tokenD = await makeDoc(D);
 // **工具面的会话改用 owner 令牌**（第三方审计 P2-N1）：`document_id` 是**被删文档** ✓，
-// 而作用域闸只放行「会话文档相等或 owner」⇒ editor 跨文档删会被 403 拒（下面单有一条反例
-// 钉住闸本身 ✓）。MCP stdio 的缺省角色本来就是 owner ⇒ owner 会话与 MCP 语义一致 ✓。
 const TOOLDOC = "crit_delete_tool_session";
 const tokenTool = await makeDoc(TOOLDOC, "owner");
 if (!tokenTool) {
@@ -129,7 +112,6 @@ const deleteVia = (docId) =>
     body: JSON.stringify({ document_id: docId }),
   });
 
-// ① 反例：删一份**从来没有过**的文档 ⇒ 明确报"不存在"。
 const before = await listIds();
 const missing = await json(
   `/api/documents/${MISSING}?confirm=${MISSING}`,
@@ -147,7 +129,6 @@ check(
   before.size + " ⇒ " + afterMissing.size,
 );
 
-// ② 反例：没有 `confirm` / `confirm` 对不上 ⇒ 400，而且**一个字节都不动**。
 const noConfirm = await json(`/api/documents/${A}`, { method: "DELETE" });
 const wrongConfirm = await json(`/api/documents/${A}?confirm=${B}`, { method: "DELETE" });
 check(
@@ -162,7 +143,6 @@ check(
 );
 check("两次被拒的删除都没有动文档 A", (await listIds()).has(A), "A 仍在列表里");
 
-// ③ 反例：**正在使用中**（有实时连接）⇒ conflict，且不能半删。
 const socket = await openSocket(A, tokenA);
 await sleep(300);
 const inUse = await json(`/api/documents/${A}?confirm=${A}`, { method: "DELETE" });
@@ -179,7 +159,6 @@ check(
   "status=" + stillReadable.status,
 );
 
-// ④ 关掉连接之后 ⇒ 真的删掉。
 socket.destroy();
 let removed = { status: 0, value: null };
 for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -231,8 +210,6 @@ check(
     spec.inputSchema.required.includes("document_id"),
   JSON.stringify((spec && spec.inputSchema && spec.inputSchema.required) || []),
 );
-// **作用域闸的反例** ✓（第三方审计 P2-N1）：拿文档 B 的 editor 令牌删**别的**文档 C ⇒ 403
-// `permission_denied`，且 C 毫发无损 ✓（去掉 `ensure_doc_scope` ⇒ 这条红 ✓）。
 const editorCross = await json(
   `/api/tools/delete_document?doc=${encodeURIComponent(B)}&token=${encodeURIComponent(tokenB)}`,
   {
@@ -293,9 +270,6 @@ check(
   String((toolDeleted.value && toolDeleted.value.note) || "").slice(0, 180),
 );
 
-// ⑧ **共享 blob 的安全** ✓（产品负责人点名的关键用例 ✓）：
-//   两份文档引用**同一个** blob ✓ ⇒ 删掉第一份 ⇒ 第二份必须**照常渲染、像素不变** ✓；
-//   反方向也要成立 ✓：**只有它引用**的 blob 必须**真的被删掉** ✗（否则引用计数只做了一半 ✗）。
 const S1 = "crit_delete_share_1";
 const S2 = "crit_delete_share_2";
 const OWNER = "crit_delete_only_1";
@@ -360,7 +334,6 @@ await useBlob(OWNER, tokenOwner, uniqueBlob.blob_hash, uniqueBlob.size);
 const beforeS2 = await renderHashOf(S2, tokenS2);
 check("夹具：第二份文档能渲染出像素", beforeS2.length > 0, beforeS2);
 
-// 删掉**共享那份** ⇒ 共享 blob 必须留下。
 const deleteS1 = await json(`/api/documents/${S1}?confirm=${S1}`, { method: "DELETE" });
 check(
   "删掉共享那份 ⇒ 回执说**没有**删掉被别处引用的 blob",
@@ -381,10 +354,6 @@ check(
   afterS2.length > 0 && afterS2 === beforeS2,
   "删前 " + beforeS2 + " ｜ 删后 " + afterS2,
 );
-// **再从磁盘上重新打开一次** ✓：这是"用户明天再打开它"的那条路 ✓。
-// ⚠️ **它不能单独证明 blob 还在** ✗（实测 ✓：图层在提交时可能已经把像素烘进自己的 blob ✓
-// ⇒ 渲染这条路不再读那个对象 blob ✓ ⇒ 在"忽略引用计数"的变异下这条**照样绿** ✗）
-// ⇒ **锋利的判据是上面那条"直接取得到"** ✓，这一条是补充 ✓。
 await postJson(`/api/documents/${S2}/close?token=${encodeURIComponent(tokenS2)}`, {});
 const reopened = await postJson("/api/documents", { doc_id: S2, width: 8, height: 8 });
 const reopenedToken = reopened.value && reopened.value.token;
@@ -395,11 +364,7 @@ check(
   "删前 " + beforeS2 + " ｜ 重新装载后 " + (afterReload || "(渲染失败)"),
 );
 
-// 反方向：只属于它自己的 blob **必须真的被删掉**（否则引用计数只做了一半 ✗）。
 // **GC 隔离包（`39511fc6`）之后 `delete_document` 只删年龄 ≥60 秒的 blob**（新鲜的进
-// `blobs_deferred_fresh`，防别的服务 put→import 窗口）⇒ 判据造的 blob 永远是新鲜的，
-// 不回拨 mtime 就会测到「新鲜推迟」分支而不是「独占删除」分支（CI 上就是这么红的 ✓）。
-// 回拨不成就**明说**（⊘），并改断新契约：`blobs_deferred_fresh ≥ 1` 且 blob 还在 ⇒ 不许静默。
 const blobHex = String(uniqueBlob.blob_hash || "").replace(/^sha256:/, "");
 const blobFile = workspace && blobHex.length === 64
   ? join(workspace, "blobs", "sha256", blobHex.slice(0, 2), blobHex.slice(2, 4), blobHex)

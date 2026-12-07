@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **「导出路径幂等」判据** ✓（(2.1) 相对路径硬编码前缀缺陷 ✓，用户报告实测 ✓）。
-// 现象 ✓：传 `path: "exports/x.png"` ⇒ 服务端再拼一次 `exports/` ⇒ `exports/exports/x.png` ✗
-// ⇒ 报 `No such file or directory` ✗（调用方只能反直觉地只传文件名 ✓）。
-// 判据 ✓：**两种写法都必须成功**，而且**落到同一处**（幂等 ✓）。
 const base = process.argv[2];
 const docId = process.argv[3] || "ep1";
 if (!base) { console.error("用法: node scripts/tool-export-path.mjs <base-url> [docId]"); process.exit(2); }

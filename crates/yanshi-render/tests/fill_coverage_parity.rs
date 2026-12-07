@@ -1,16 +1,9 @@
 // **★★★ 判据：`fill_coverage` 的 Normal 快路（`blend_at`）必须与旧路（`blend_mode`）**逐位一致**** ★★★
-//   （**第 678 轮 ✓）
 //
-// **∴ 背景 ✗**（**第 677 轮 ✓）：
 //   **∴ `blend` ⇒ **两次**边界检查 ＋ **两次**索引计算**✗
 //     ＋ **∴ 而** `blend_at` **只有一次索引** ⇒ **∴ 每像素**省 2＋2** ✓
-//   **∴ 但** `over` 有**三个分支**✗（**alpha ≤ 0 ⇒ backdrop｜≥ 1 ⇒ source｜一般 ✓）
 //     ＋ **∴ 而** `blend_at` **只有**一般分支** ⇒ **∴ 等价性**必须验证** ✓
-//       ＋ **∴ 尤其是 `−0.0`**✗（**∴ `source + backdrop*0.0` 的符号 ✓）★
 //
-// **★★★ 变异检验（**必须能红 ✓）★★★**
-//   **∴ 本文件**手工重放旧路**✗**（**真值 ✓）
-//     ＋ **∴ 第二个测试**手写一个**错误的 inverse**✗ ⇒ **∴ 必红** ✓ ★
 use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::blend::BlendMode;
@@ -123,7 +116,6 @@ fn a_wrong_inverse_would_be_detected() {
     };
     let mut correct = Buffer::new(0, 0, w, h);
     correct.fill_coverage(&cov, color, BlendMode::Normal, 1.0);
-    // **∴ 错误变体 ✗**：**通道 0 用 `* source[3]` 而不是 `* (1 - source[3])`** ✓
     let base = [0.5f32, 0.5, 0.5, 0.5];
     let mut wrong = Buffer::new(0, 0, w, h);
     for y in 0..h {

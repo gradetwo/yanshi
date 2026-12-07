@@ -7,17 +7,11 @@
 // **判据**（HTTP 臂 + MCP 臂 —— 写路径自动建文档是 MCP 入口的真实行为；
 //   HTTP 的 `authorize` 会先拦住不存在的文档，所以 `created:true` 那支
 //   只能在 MCP stdio 会话里验，HTTP 臂验已存在 / 只读 / `new_document` 自身）：
-//   ① HTTP：`brush_stroke` 打到已存在的文档 ⇒ `created:false` + `opened:true`；
 //   ② HTTP：只读工具打到不存在的 `doc_id` ⇒ `permission_denied`（05 复审 NEW-C1 ✓：授权浅探
-//      先于开文档 ⇒ **对无权限调用方不报"不存在"**，存在性不外泄 ✓），
 //      且文档列表里不出现该 id（无副作用）；
 //   ③ HTTP：`new_document` 自身的 `created`/`opened` 不被入口覆盖 ——
-//      新建 ⇒ `created:true`；同名再调 ⇒ `opened:true` + `created:false`；
-//   ④ MCP：`brush_stroke` 打到不存在的 `doc_id` ⇒ `created:true` + `opened:false`，
 //      事后 `list_documents` 可见该文档；
-//   ⑤ MCP：同一文档再画一笔 ⇒ `created:false` + `opened:true`。
 //
-// **变异**：入口恒写 `created:false` ⇒ ④ 红；入口覆盖 `new_document` 自身的
 //   字段（新建也报 `opened:true`）⇒ ③ 红；只读工具的守卫被去掉 ⇒ ② 红。
 //   （MCP 臂 spawn `yanshi-mcp`：见 `mcp-document-switch.mjs` 同款做法。）
 import { spawn } from "node:child_process";
@@ -62,7 +56,6 @@ const strokePoints = [
   [280, 180, 0.8],
 ];
 
-// ① 已存在的文档上落笔 ⇒ created:false + opened:true
 const layer = await call("create_layer", { layer_id: "L_created", name: "created" });
 if (layer.ok !== true && !String(layer.context?.detail ?? "").includes("已存在")) {
   fail(`create_layer ⇒ ${JSON.stringify(layer).slice(0, 120)}`);
@@ -122,7 +115,6 @@ process.on("exit", () => {
   } catch {
     /* 已经没了 */
   }
-  // 临时目录的清理由 `trackTemp`（`scripts/lib/temp-dirs.mjs`）接管 ✓
 });
 let buffer = "";
 const seen = new Map();
@@ -171,7 +163,6 @@ const mcpCall = async (tool, args) => {
     return { _unparsed: text.slice(0, 120), _isError: reply.result?.isError };
   }
 };
-// 新文档自带默认图层 `layer_default` ⇒ 第一笔可直接落，不必先建图层
 // （先调别的工具会先把文档建出来，④ 臂就测不到了）。
 const firstStroke = await mcpCall("brush_stroke", {
   doc_id: freshMcp,

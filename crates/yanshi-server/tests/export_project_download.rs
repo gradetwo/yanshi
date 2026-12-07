@@ -86,7 +86,6 @@ fn the_returned_url_resolves_to_the_exact_package_bytes() {
                              "color": {"r": 20, "g": 20, "b": 20, "a": 255}}}),
         );
         assert_eq!(shape["ok"], json!(true), "{shape}");
-        // 介质笔触 ⇒ 包里**真的有 blob** ✓（否则"取回来的字节是不是包"这件事测得太浅 ✓）。
         let stroke = registry().call(
             &mut ctx,
             "medium_stroke",
@@ -106,7 +105,6 @@ fn the_returned_url_resolves_to_the_exact_package_bytes() {
     );
     assert_eq!(exported["ok"], json!(true), "{exported}");
 
-    // ① **回执里必须有可直接下载的地址** ✓（而不是只有一个服务器路径 ✗）。
     let url = exported["url"]
         .as_str()
         .unwrap_or_else(|| panic!("export_project 必须回可直接下载的 url：{exported}"));
@@ -134,14 +132,12 @@ fn the_returned_url_resolves_to_the_exact_package_bytes() {
         "回执里的 bytes 必须等于磁盘上的包长：{exported}"
     );
 
-    // ③ **按 url 里的哈希从 CAS 取回**（= 浏览器 GET /api/blob/<hash> 会拿到的东西 ✓）。
     let hash: yanshi_core::BlobHash = blob_hash.parse().expect("blob_hash 应当是合法哈希");
     let from_cas = workspace
         .store()
         .get(&hash)
         .expect("url 指向的 blob 必须真的在 CAS 里（否则浏览器 404 ✗）");
 
-    // ④ **逐字节比**（长度 + 内容）—— "地址存在"不等于"地址对" ✗。
     assert_eq!(
         from_cas.len(),
         on_disk.len(),
@@ -152,15 +148,12 @@ fn the_returned_url_resolves_to_the_exact_package_bytes() {
         "URL 取回的字节与磁盘上的包不同 ⇒ 下载下来的不是那个包 ✗"
     );
 
-    // ⑤ **内容寻址自证** ✓：CAS 是按 SHA-256 寻址的 ✓ ⇒ 哈希必须等于字节的哈希 ✓。
-    //（这一条挡住"把同一个哈希写成两个不同 blob"这类不可能的事 ✓，也把 ④ 与寻址绑在一起 ✓。）
     assert_eq!(
         yanshi_core::BlobHash::from_bytes(&from_cas),
         hash,
         "CAS 里那个哈希下的字节，其 SHA-256 必须是该哈希本身"
     );
 
-    // ⑥ **导入路径真正用的那个读包器**能读 ✓（`service.rs` 的 `import_project` 就是 `read_tar` ✓）。
     let entries = archive::read_tar(&from_cas).expect("下载路径的字节必须能被导入用的读包器解开");
     let names: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
     for expected in ["atoms.jsonl", "meta.json", "BUILD-INFO"] {
@@ -208,7 +201,6 @@ fn the_bytes_behind_the_url_import_into_a_fresh_workspace() {
         );
         assert_eq!(filled["ok"], json!(true), "{filled}");
     }
-    // **不给 path** ✓ —— 纯下载用法（浏览器就是这条 ✓）：路径必须是**可选的** ✓。
     let exported = call(&mut source, "doc_src", "export_project", json!({}));
     assert_eq!(
         exported["ok"],
@@ -227,14 +219,12 @@ fn the_bytes_behind_the_url_import_into_a_fresh_workspace() {
         .expect("url 里应当是合法哈希");
     let bytes = source.store().get(&hash).expect("blob 在 CAS 里");
 
-    // 导入到一个**全新工作区**（另一台机器的等价物 ✓）。
     let root_b = temp_dir("download_import_b");
     let mut target = file_workspace(&root_b);
     let imported = target
         .import_project(&bytes, Some("doc_copy"))
         .expect("下载路径的字节必须能导入");
     // 注意：直接调 `Workspace::import_project` 不回 `ok` 字段 ✓（那是**工具注册表**包上的 ✓）；
-    // 这里看的是它真正的回执（原子数 / 文档 id ✓）。
     assert_eq!(imported["doc_id"], json!("doc_copy"), "{imported}");
     assert!(
         imported["atoms"].as_u64().unwrap_or(0) >= 2,

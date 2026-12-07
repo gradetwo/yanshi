@@ -92,7 +92,6 @@ fn a_package_with_a_tombstone_keeps_the_same_document_state() {
         .import_project(&bytes, Some("doc_ts"))
         .expect("import_project");
 
-    // **强制重放状态**：`get_document` 走的是折叠后的 `state` ✓（不是 PNG 缓存 ✓）
     let after = summary(&mut restored);
     assert_eq!(
         after, before,
@@ -120,7 +119,6 @@ fn a_round_tripped_document_renders_the_same_pixels() {
     let _cleanup = Cleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
-    // **这个测试用 `doc_px`** ✓ ⇒ `call()` 里写死了 `doc_ts` ✗ ⇒ 这里用专用 helper ✓
     let mut ws = Workspace::with_file_store(root.clone(), DocumentSettings::default()).expect("ws");
     let registry = ToolRegistry::with_profiles(&Profile::ALL);
     let call_px = |ws: &mut Workspace, tool: &str, args: serde_json::Value| -> serde_json::Value {

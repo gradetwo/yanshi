@@ -1,31 +1,11 @@
 #!/usr/bin/env node
 // 判据：发布包必须**真的把笔刷装进去**，而且装得**完整**。
 //
-// **为什么需要它**（外部回归报告 ✓）：静态发布包的 `share/yanshi/` 里**没有 `brushes/`** ✗
-// ⇒ 随包的 `brush_stroke` 报 `reference_not_found` ✗、用户手里**一支可用的笔刷都没有** ✗；
-// 而打包脚本**照样报成功** ✓ ⇒ 这种"产物少了东西却没人知道"的包，正是本条要拦的 ✗。
 //
-// **运行时到底去哪儿找笔刷**（证据 ✓，位置变了这条判据就得跟着改 ✓）：
 //   * `crates/yanshi-server/src/service.rs` 的 `resolve_assets_dir`：候选里有
-//     `<exe>/../share/yanshi` ✓ —— 正是发布包 `bin/` + `share/yanshi/` 的布局 ✓；
-//   * `crates/yanshi-http/src/server.rs`：`root.join("brushes").join(file)` ✓；
-//   * 打包脚本给服务端的资产根目录：`--assets-dir "$here/share/yanshi"` ✓。
-//   ⇒ **笔刷必须落在 `<stage>/share/yanshi/brushes/`** ✓；落在别处等于没装 ✗。
 //
-// **判据（两条都能红 ✓）**：
-//   ① 在**真仓库**上跑**真正的组装步骤** ✓（`scripts/stage-asset-kinds.sh` ——
-//      打包脚本 `scripts/package-release.sh` 调的就是它 ✓，所以这不是复制品 ✗）
-//      ⇒ `share/yanshi/brushes/` 必须存在 ✓、`.myb` 名字集合必须与
-//      `assets/brushes/*.myb` **逐个相同** ✓、数量必须 > 0 ✓；
-//   ② **反向控制** ✓：源目录 `assets/brushes` 不存在或为空时，组装必须**明确失败** ✗ ——
-//      绝不能"静默跳过、打出一个没有任何笔刷的包、还退 0 说成功" ✗。
 //
-// **变异证明（做过 ✓）**：
-//   * 把 `stage-asset-kinds.sh` 默认清单里的 `brushes` 去掉 ⇒ ① 红（目录不存在 ✓）；
-//   * 把"源目录不存在"的处理改回静默 `continue` ⇒ ② 红（退出码 0 ✓）。
 //
-// 用法：`node scripts/tool-package-brushes.mjs`（与 `tool-*.mjs` 的调用约定一致 ✓，
-// 本判据**不需要**服务端 / 浏览器 ⇒ 多余的位置参数忽略 ✓）。
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -34,8 +14,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { trackTemp } from "./lib/temp-dirs.mjs";
 
-// **用判据自身的位置解析仓库根** ✓（不许用相对路径 ✗ —— runner 可能在别处跑 ✓，
-// 那样"变异后仍绿"就可能是没读到我变异的那个文件 ✓，而不是判据真的能红 ✗）。
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const STAGER = join(REPO_ROOT, "scripts", "stage-asset-kinds.sh");
 const SOURCE_BRUSHES = join(REPO_ROOT, "assets", "brushes");

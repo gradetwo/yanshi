@@ -1,34 +1,9 @@
 #!/usr/bin/env node
-// **★ `wasm-bindgen-cli` 的版本必须**只有一个来源**，且**不许吞掉安装失败**** ★
-//（**第 492 轮 ✓；**用户报的 PWA 部署失败换来 ✓）
 //
-// **∴ 它守什么 ✗**（**两个都在真实 CI 上炸过 ✓）：
-//   **∴ ① 版本**必须来自 `Cargo.lock`**✗
-//     ⇒ **∴ 反例（**真失败 ✓）**：`pwa.yml` 原来从 `crates/yanshi-wasm/Cargo.toml` 取**✗
-//       ⇒ **∴ 而**那里写的是**范围** `wasm-bindgen = "0.2"`** ✓
-//         ⇒ **∴ 于是**：`cargo install wasm-bindgen-cli --version "0.2"`**✗
 //           ⇒ **∴ cargo 拒绝**：`invalid value '0.2' … unexpected end of input`
-//             ⇒ **∴ 那一步**必失败**✗ ⇒ **∴ 绑定生成**从不执行** ✓
-//               ⇒ **★ 所以 PWA 的部署**根本没跑到** ✓ ★**** ✓✓
-//   **∴ ② 不许写死版本**✗
-//     ⇒ **∴ 反例（**隐患 ✓）**：`ci.yml` 里 `--version 0.2.104 --locked || true`**✗
-//       ⇒ **∴ 版本**过时**（**crate 是 0.2.129 ✓）＋ **∴ `|| true` **吞掉失败** ✓
-//         ⇒ **∴ 于是**：**下一步**报错指向**错的地方** ✓ ★**** ✓✓
 //
-// **∴ 判据（**四项 ✓）★**：
-//   ① **`scripts/wasm-bindgen-version.sh` 的输出必须等于 `Cargo.lock` 里的版本** ✓
-//   ② **每个 workflow 里凡装 `wasm-bindgen-cli`**✗
-//      ⇒ **∴ 必须**用 `$(scripts/wasm-bindgen-version.sh)`**✗
-//        ＋ **∴ 不许**出现字面版本号** ✓
-//   ③ **装上不许**吞掉失败**✗（**不许 `|| true`** ✓）
-//   ④ **至少有一个 workflow 真的装它**✗（**∴ 否则本判据**在空转** ✓）
 //
-// **∴ 变异（**可验证 ✓）★**：
-//   **∴ ①** 把某一处换回字面版本号 ⇒ **必须退 1**
-//   **∴ ②** 给安装行加 `|| true` ⇒ **必须退 1**
-//   **∴ ③** 让脚本输出一个假版本 ⇒ **必须退 1**
 //
-// **∴ 退出码 ✗**：0 通过｜1 产品缺陷｜**3 判据自身跑不了**（**AGENTS.md ✓）
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -39,7 +14,6 @@ const WF_DIR = join(ROOT, ".github/workflows");
 const VER_SCRIPT = join(ROOT, "scripts/wasm-bindgen-version.sh");
 const LOCK = join(ROOT, "Cargo.lock");
 
-// **∴ 判据自身的前提 ✗**
 for (const p of [WF_DIR, VER_SCRIPT, LOCK]) {
   if (!existsSync(p)) {
     console.error(`  ✗ 判据自身的输入缺失（不是产品问题）：${p}`);
@@ -102,7 +76,6 @@ for (const f of files) {
     );
     check(!/\|\|\s*true/.test(line), `${where} 不许用 || true 吞掉安装失败`);
   }
-  // **∴ `|| true` 也可能写在**下一行**✗（**分行写法 ✓）
   for (let i = 0; i < lines.length; i += 1) {
     if (!/cargo install wasm-bindgen-cli/.test(lines[i])) continue;
     const next = lines[i + 1] || "";

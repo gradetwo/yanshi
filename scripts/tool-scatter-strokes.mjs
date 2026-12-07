@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// **`scatter_strokes` 判据（加固版）** ✓（需求文档 P0-1.3 ✓）。
 //
-// **为什么加固** ✓（上一版的弱点 ✓）：上一版比较的是"**不透明像素个数**"✗，而 300×200 画布上
-// 24 笔会把整幅涂满 ⇒ 两个数都是 60000 ⇒ **相等是平凡的** ✗（判据饱和 ⇒ 什么都没测到 ✗）。
-// **现在** ✓：① 用**两个文档**（避免层叠歧义 ✓）撒**同一个 seed** ✓ ⇒ **逐字节比较 RGBA** ✓；
-//          ② **自检**：两者都不能"全不透明"✓（否则比较无意义 ✗）⇒ 用**小区域 + 少笔数**保证不饱和 ✓；
-//          ③ **区分度检查**：换一个 seed ⇒ 必须**不同** ✓（否则它根本没在随机 ✗）。
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-scatter-strokes.mjs <base-url>"); process.exit(2); }
 const makeDoc = async (id) => {
@@ -27,8 +21,6 @@ const render = async (id, token) => {
 };
 const paint = async (id, token, seed) => {
   await call(id, token, "create_layer", { layer_id: "layer_default", name: "l" });
-  // **上色前的基线** ✓ —— 文档自带不透明底色 ⇒ "不透明像素数"根本测不到墨 ✗（自检实测 30000 = 总数 ✓）
-  // ⇒ 必须按"**与基线不同的字节数**"来量 ✓。
   const before = await render(id, token);
   const result = await call(id, token, "scatter_strokes", {
     layer_id: "layer_default", seed,
@@ -54,8 +46,6 @@ const same = a1.bytes.equals(b1.bytes);
 console.log(`  笔数=${a1.strokes}✓｜与基线的差异字节：A=${a1.changed} B=${b1.changed} C=${c1.changed}（总 ${total}）`);
 console.log(`  同 seed(7) 两文档逐字节相同？ ${same ? "是 ✓" : "否 ✗"}｜换 seed(8) 与 seed(7) 不同？ ${a1.bytes.equals(c1.bytes) ? "否 ✗" : "是 ✓"}`);
 const failures = [];
-// **自检**：两个数都饱和 ⇒ 比较无意义 ✗（上一版正是栽在这里 ✓）
-// **自检**：必须有墨（差异 > 0 ✓），但不能"整幅都变"✗（那说明连底色都被重写 ⇒ 比较退化 ✗）
 if (a1.changed === 0 || b1.changed === 0) failures.push("撒了笔触却一个字节都没变 ⇒ 判据无效 ✗");
 if (a1.changed >= total || b1.changed >= total) failures.push("整幅每个字节都变了 ⇒ 比较退化 ⇒ 判据无效 ✗");
 if (!same) failures.push("同 seed 撒到两个文档，结果不是逐字节相同 ⇒ 不可复现 ✗");

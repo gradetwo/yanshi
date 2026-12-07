@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// **`smart_select` 在纯色块上必须精确选中整块**（第 769 轮）
-//  实测：左半 150×300 纯红、右半纯蓝 ⇒ 从左边取种子得 `selected_area_px = 45000`（= 150×300）、
 //  `bbox_fill_ratio = 1`、`diagnostic_warning = null`；从右边取种子同样得 45000。
-//  ⇒ 这两条断言抓的是补丁说明里那个真 bug：泛洪垂直传播预标记游程导致的「梳子状」传播
 //    （会让选中面积**偏小**、bbox 填充率**小于 1**）。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

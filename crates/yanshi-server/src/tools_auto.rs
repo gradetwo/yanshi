@@ -939,7 +939,6 @@ fn estimate_detail(
             clarity_raw = clarity_raw.min(DETAIL_CLARITY_PORTRAIT_MAX);
             texture_raw = texture_raw.min(0.0);
         }
-        // 细节置信恒低（v1 标定未定 ⇒ 一律减半施加，见设计）。
         clarity = Some(shrink(clarity_raw, 0.0, Confidence::Low.weight()));
         texture = Some(shrink(texture_raw, 0.0, Confidence::Low.weight()));
     }
@@ -1030,7 +1029,6 @@ fn estimate_noise(
             Some(base)
         }
         None => {
-            // σ̂ 缺失 ⇒ ISO 档位本身作估计值（档位值取自设计 tier 的
             // 地板/上限结构，中档与低档为本实现的操作定义，见 notes）。
             confidence_note = "（σ̂ 缺失，ISO 先验估计，置信低）".to_owned();
             match iso {
@@ -1168,7 +1166,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
         skip_unrequested("exposure", "auto_exposure", &mut skipped);
     }
 
-    // 色阶（曝光缩放后百分位；整组恒等 ⇒ 跳过整对象）。
     if want("levels") {
         match estimate_levels(stats, ev, ev_confidence) {
             Some((black, white, _, rationale)) => objects.push(PlannedObject {
@@ -1219,7 +1216,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
 
     // 白平衡（单色硬跳过；锚点集为空 ⇒ `wb_no_neutral_anchor` 诚实跳过；
     // 锚点质量低 + 反解饱和 ⇒ 护栏跳过整组（reason 点名门编号与事实数值）；
-    // 估计恰为 (0, 0) ⇒ 恒等跳过）。
     if want("wb") {
         match estimate_wb(stats, &scene) {
             WbOutcome::Applied(temperature, tint, confidence, rationale)
@@ -1296,7 +1292,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
             }
         } else {
             let (vibrance, saturation, rationale) = estimate_color(stats, &scene);
-            // 逐对象恒等跳过：vibrance 分支时 saturation 恒等 ⇒ 只落
             // vibrance；反之亦然；甜点带时两项皆跳过。
             if vibrance != 0.0 {
                 objects.push(PlannedObject {
@@ -1928,7 +1923,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 
     // ---- 落成（单 changeset；谁打开谁关闭）----
     // P-01 M2：打包落成——落成循环里每笔 `write_add/update_effect`
-    // 都以 `finish_mutation` 收尾渲一次预览（N 笔 ⇒ N 次全栈预览，
     // 24MP 上 ≈ 73–85 s），其中 `auto_sharpen` 还是 filter 对象
     //（CreateObject 的 `type == "filter"` 是 heavy 原子、带 job，
     // 见 `Atom::is_heavy`）——光置 `silent` 压不住它：`finish_mutation`
@@ -2051,10 +2045,8 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     // ---- 终态预览（一次；P-01 M2）----
     // 与改前每笔 `finish_mutation` 同一条渲染路，只做一次。调用方
     // 不等渲染（`wait_for_render = false`）⇒ 不渲（与改前每笔一致）；
-    // 等渲染且要图 ⇒ 降采样预览（M1 路）；等渲染但不要图 ⇒ 只渲染
     // 跑完 job（轻原子无 job 也走这条：一次全幅脏区渲染，`preview_calls`
     // 同样记 1 次——与 `finish_mutation` 两分支都记 `Phase::Preview`
-    // 同口径）。零对象时不渲（与改前一致：循环没跑 ⇒ 一次预览也没
     // 有）。失败路径已在上面提前返回，不渲（回滚后旧预览仍有效，比
     // 留中间态预览更正确）。
     if !ops.is_empty() && ctx.wait_for_render {
@@ -2189,8 +2181,6 @@ mod tests {
     #[test]
     fn exposure_closed_form_branches() {
         let no_scene = SceneFlags::default();
-        // 中位分支：P50=0.03 ⇒ 0.09/0.03=3.0；P99.5=0.5、P99=0.49（宽亮区，
-        // 锚 P99.5）⇒ 0.95/0.5=1.9；取小 1.9 ⇒ log2 = 0.926。
         let stats = stats_with(|stats| {
             stats.linear_p50 = 0.03;
             stats.linear_p99 = 0.49;
@@ -2205,10 +2195,6 @@ mod tests {
             rationale.contains("护栏锚 P99.5=0.5000"),
             "宽亮区应沿用 P99.5 作锚，实得：{rationale}"
         );
-        // 高光护栏分支 + C5-2 回退：P50=0.06 ⇒ 0.09/0.06=1.5；
-        // P99.5=0.99 已触顶 ⇒ 回退 P99=0.9 作锚 ⇒ 0.95/0.9=1.0556；
-        // 取小 1.0556 ⇒ log2 = 0.0782（变异：回退被删 ⇒ 锚 0.99 ⇒
-        // 0.9596 ⇒ log2 = −0.0595 ⇒ 红）。
         let stats = stats_with(|stats| {
             stats.linear_p50 = 0.06;
             stats.linear_p99 = 0.9;
@@ -2223,10 +2209,6 @@ mod tests {
             rationale.contains("P99（P99.5 已触顶回退）"),
             "rationale 应点名回退锚，实得：{rationale}"
         );
-        // C2 小亮斑（01242 实测数）：P50=0.0464 ⇒ 0.09/0.0464=1.94；
-        // P99.5=0.6874、P99=0.586（0.586 < 0.90×0.6874）⇒ 锚 P99 ⇒
-        // 0.95/0.586=1.621；取小 1.621 ⇒ log2 = 0.697（变异：松绑被删 ⇒
-        // 锚 0.6874 ⇒ 1.382 ⇒ log2 = 0.467 ⇒ 红）。
         let stats = stats_with(|stats| {
             stats.linear_p50 = 0.0464;
             stats.linear_p99 = 0.586;
@@ -2241,10 +2223,7 @@ mod tests {
             rationale.contains("顶部亮斑孤立"),
             "rationale 应点名小亮斑回退，实得：{rationale}"
         );
-        // C2 长尾保护（colorcast 实测数）：P50=0.0054 ⇒ 中位比 16.7；
         // P99.5=0.5630、P99=0.2931（比 0.52 < 下界 0.75，成片亮区，
-        // 非孤立亮斑）⇒ 沿用 P99.5 ⇒ 0.95/0.5630=1.6874；取小 1.6874
-        // ⇒ log2 = 0.755（变异：下界被删 ⇒ 锚 P99 ⇒ 1.696 ⇒ 红；
         // 回测里该变异使 ev 0.755→1.2、road 门破）。
         let stats = stats_with(|stats| {
             stats.linear_p50 = 0.0054;
@@ -2270,7 +2249,6 @@ mod tests {
     /// p3b-2 A-03：黑点统计量由线性 p0.2 改为 p0.1（金黑点 ≈ p0.1）。
     #[test]
     fn levels_follow_exposure_scaling() {
-        // 黑点取 0.02（0.001 按规则视为中性 ⇒ 0.0，故不用 0.001 作缩放断言）。
         let stats = stats_with(|stats| {
             stats.linear_p01 = 0.02;
             stats.linear_p998 = 0.9;
@@ -2451,13 +2429,11 @@ mod tests {
         });
         let (clarity, texture, _, _) = estimate_detail(&low_e, &SceneFlags::default());
         let clarity = clarity.expect("E=0.02 非平坦应估出");
-        // (0.04−0.02)/0.04×0.5 = 0.25，置信恒低减半 ⇒ 0.125。
         assert!(
             (clarity - 0.125).abs() < 1e-6,
             "clarity 应为 0.125，实得 {clarity}"
         );
         let texture = texture.expect("非平坦应估出");
-        // (0.5−0.25)/0.5×0.5 = 0.25，减半 ⇒ 0.125。
         assert!(
             (texture - 0.125).abs() < 1e-6,
             "texture 应为 0.125，实得 {texture}"
@@ -2933,7 +2909,6 @@ mod tests {
     #[test]
     fn wb_confidence_uses_anchor_set() {
         // 连续变化：锚点色度微扰（u 0 → ln 1.05），两组皆在门上且反解
-        // 未饱和 ⇒ 输出应连续变化、无跳变。
         let base = stats_with(|stats| {
             stats.wb_anchor_chroma_median = [0.0, -0.2231];
         });
@@ -3369,8 +3344,6 @@ mod tests {
             "p0.1=0.0005 且白点顶时色阶应整体跳过"
         );
         // 门限分界：p0.1=0.005 在新门限（0.001）之上、在旧门限（0.01）
-        // 之下 ⇒ 新规则落成、旧规则跳过（变异：门限改回 0.01 ⇒
-        // 本组变 None ⇒ 红）。
         let mid = stats_with(|stats| {
             stats.linear_p01 = 0.005;
             stats.linear_p02 = 0.0;

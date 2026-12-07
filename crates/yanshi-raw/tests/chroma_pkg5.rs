@@ -250,7 +250,6 @@ fn develop_chroma_differs_only_in_saturated_region() {
 // 分块等价：生产实现（行向分块 + halo）与旧全幅实现逐位一致。
 // 参照是旧版 `highlight_chroma_recover` 的逐字复刻（soft/field/next
 // 三个全幅数组），只做测试用；生产代码不再保留全幅路径。
-// 触发条件（四层齐第 2 层）：图高 600 > CHROMA_TILE_ROWS(256) ⇒
 // 3 个中心块，边界 y=256/512；右半亮度锯齿让饱和带每 100 行出现
 // 一次、横跨两个边界 —— 晕边/钳制/求和顺序任一处错，边界附近
 // 的像素就会逐位不同，测试恒绿不了。

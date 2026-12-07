@@ -622,12 +622,10 @@ pub fn layer_content_fingerprint(state: &DocumentState, layer_id: &str) -> u64 {
         h
     }
     let mut h = FNV_OFFSET;
-    // **层自身属性** ✓（改了也要失效 ✓）
     if let Some(layer) = state.layers.get(layer_id) {
         h = feed(h, layer_id.as_bytes());
         h = feed(h, &layer.z_index.to_le_bytes());
         h = feed(h, &[u8::from(layer.visible), u8::from(layer.clipping_mask)]);
-        // **f64 用位模式** ✓（`to_bits` ✓ ⇒ 确定 ✓）
         h = feed(h, &layer.opacity.to_bits().to_le_bytes());
         h = feed(h, layer.blend_mode.as_bytes());
         h = feed(h, layer.mask_id.as_deref().unwrap_or("").as_bytes());
@@ -635,7 +633,6 @@ pub fn layer_content_fingerprint(state: &DocumentState, layer_id: &str) -> u64 {
     } else {
         h = feed(h, b"<missing>");
     }
-    // **该层的存活对象** ✓（**排序后** ✓ ⇒ 与遍历顺序无关 ✓）
     let mut items: Vec<(String, String, i64, bool, String)> = state
         .objects
         .values()
@@ -716,10 +713,6 @@ impl DocumentState {
             .values()
             .filter(|o| o.is_alive() && o.layer_id == layer_id)
             .collect();
-        // **★ 先 `z_index`，再**加入顺序**（`seq` ✓），最后才用 `id` 兜底（2026-10-15 ✓）★**
-        //   **为什么** ✗：原来第二键是 `o.id` ✓，而它是**用户可见的对象名**（`"iris"`／`"sclera"` ✓）
-        //   ⇒ 后加的对象可能被排到**前面** ⇒ **画在下面、被先加的盖住** ✗
-        //   （实测：虹膜后加却先画，随后被眼白整片盖掉 ✓，见 §28/§29 ✓）。
         objects.sort_by_key(|o| (o.z_index, o.seq, o.id.clone()));
         objects
     }

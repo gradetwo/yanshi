@@ -57,16 +57,13 @@ fn splitmix64(state: &mut u64) -> u64 {
 /// **不使用任何导入函数** ⇒ 无法触网、无法读时钟 ✓。
 fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
     // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
-    // 且 `MAX_DAB >= 1` ⇒ 不会触发 `clamp` 的 `max < min` panic。
     let size = size.clamp(1, MAX_DAB);
     let hardness = (hardness_milli.min(1000)) as f32 / 1000.0;
     let bytes = size * size * 4;
     let mut state = (seed as u64) ^ 0x5DEE_CE66_D1CE_4E5B;
-    // 用种子先摇一次，作为"每个点的颜色偏移"，让不同 seed 产出明显不同 ✓。
     let tint = splitmix64(&mut state) as u32;
     let radius = size as f32 / 2.0;
     let hard = radius * hardness;
-    // SAFETY：单线程 wasm，且只写自己声明的固定缓冲 ✓。
     unsafe {
         let dab = &mut *core::ptr::addr_of_mut!(DAB);
         for y in 0..size {
@@ -83,7 +80,6 @@ fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
                     0.0
                 };
                 let index = ((y * size + x) * 4) as usize;
-                // 颜色由 seed 决定（确定性 ✓），alpha 由覆盖率决定 ✓。
                 let noise = splitmix64(&mut state) as u32;
                 let r = (((tint >> 24) & 0xFF) as f32 * 0.5 + (noise >> 24) as f32 * 0.5) as u8;
                 let g = (((tint >> 16) & 0xFF) as f32 * 0.5 + ((noise >> 16) & 0xFF) as f32 * 0.5)
@@ -100,13 +96,8 @@ fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
     bytes
 }
 
-// **导出名的平台分叉** ✓（这是让"六个插件能链进同一个二进制"的关键 ✓）：
 //
-// * **wasm 构建照旧导出 ABI 名** ✓（`yanshi_dab` 等 ✓）—— **已发布的契约一个字节不改** ✓；
-// * **原生构建导出唯一名** ✓（`yanshi_example_dab` 等 ✓）—— 六个插件的符号因此不再冲突 ✓，
-//   服务端于是能把它们**全部链进来** ✓（真实用户 P1-3 要的正是这件事 ✓）。
 //
-// 之所以不直接把旧名改掉 ✗：那会**破坏浏览器端的官方 ABI** ✓ —— 没必要 ✓。
 
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]

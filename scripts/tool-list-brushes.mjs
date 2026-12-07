@@ -1,22 +1,8 @@
 #!/usr/bin/env node
-// **★ list_brushes 要能**真的列出笔刷**（P1 #9 ✓）★**（第 254 轮 ✓）
 //
-// **∴ 现状（**读代码 ✓）✗**：**`read_list_brushes()` 是**写死的 4 支内置笔刷**✗
-//   （圆头／软圆／抖动／虚线 ✓）＋**一句 note ⇒ **∴ AI 看不到 `assets/brushes` 里那 **201 支 .myb** ✓ ★★
-//   ＋ **∴ 而且它**不带 `ctx`**✗ ⇒ **∴ 压根**看不到工作区** ✓（**∴ 这就是根因 ✓）★★
 //
-// **∴ 为什么它和 P0 #4 是**一对** ✗**：**`brush_params` 能覆盖任意 `.myb` 字段 ✓
-//   ⇒ **∴ 但 AI 得先**知道有哪些笔刷**✗ **和**字段的规范名是什么**✓
-//     ⇒ **∴ 否则它只能猜名字／猜字段（**猜错就被拒 ✓）** ✓ ★★★
 //
-// **∴ 判什么（**四条 ✓）★**：
-//   ① 返回的笔刷数**明显多于 4**（要求 ≥ 100 ✓ —— `assets/brushes` 有 201 支 ✓）★
-//   ② 每一条都有 `params`（**没有就如实 `null` ＋ note ✗ 不许假装 ✓）★
-//   ③ 回执里带 **`canonical_param_names`**（**`.myb` 的规范字段名全表 ✓）
-//      ⇒ **∴ 至少要含** `smudge`／`opaque`／`radius_logarithmic`** ✓（**`brush_params` 靠它 ✓）★★
-//   ④ `filter` 参数要**真的过滤**（**`filter:"oil"` ⇒ 数量变少 ✗ 且每条名字里都含 oil ✓）★★
 //
-// **∴ 变异（**能红的根据 ✓）✗**：**把 `list_brushes` 改回写死 4 支 ⇒ **① 立刻红** ✓ ★★★
 //
 // 用法：node scripts/tool-list-brushes.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -73,11 +59,6 @@ const main = async () => {
       bad.push(`③ canonical_param_names 里没有「${needed}」⇒ brush_params 的字段名无从发现`);
     }
   }
-  // **★ 压感敏感度字段（真机报告 2026-10-15）★**：调用方据此判断 `pressure_curve` 会不会有效 ✓。
-  //   **注意**：这个字段是「**结构上有没有 pressure 输入**」✓ —— 实测它会把 `100%_Opaque`
-  //   也算成敏感 ✗（它的压感只挂在 `opaque_multiply` 的**阶跃**上 ⇒ 中段恒为 1 ⇒ 看不出效果 ✓）
-  //   => 判据只断言「字段在、类型对、已知敏感的那支是 true」✓，
-  //      **不**断言「结构敏感 == 有可见效果」✗（那要逐支渲染，成本太高 ✓）。
   const withField = list.filter((b) => typeof b.pressure_sensitive === "boolean");
   console.log(`  ⑤ pressure_sensitive 字段：${withField.length}/${list.length} 条有`);
   if (withField.length < list.length - 5) {

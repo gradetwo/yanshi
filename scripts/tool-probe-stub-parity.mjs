@@ -1,18 +1,7 @@
 #!/usr/bin/env node
 // **两个 `mod stage_probe` 必须"模块级接口一致"**（第 871 轮）：`render.rs` 里有**两份**探针模块 ——
-// 真实现（native ✓）与**空实现**（`#[cfg(target_arch = "wasm32")]` ✓）。
 //
-// **为什么需要它** ✗：`#[cfg]` 让**本地编译看不到 wasm 那份** ✗ ⇒ 我因此**连续两次**把回归送上 CI ✓：
-//   ① `enter` 写进了 `impl ObjectTimings`（**模块级没有它** ✗）⇒ `wasm smoke` 红 ✓；
-//   ② stub 的 `report(_scope, …)` 把 `_scope` 放在**第一位** ✗，而真实现与调用点放在**最后** ✓
-//      ⇒ **五个 criteria shard 全红** ✗（全是编译错 ✓）。
 //
-// **判据（两条真条件 ✓，都能红 ✓）**：
-//   ① **同名模块级函数 ⇒ 参数类型序列必须一致** ✓（只比类型 ✓，参数名允许 `_` 前缀差异 ✓）；
-//      ⚠️ 只解析**模块级**函数 ✓（**跳过 `impl` 体内** ✓ —— 那里的缩进与接口无关 ✓）；
-//   ② 文件里**每个 `stage_probe::X` 的用法** ✓ ⇒ 在**两份**模块里都必须存在**模块级**的 `X` ✗
-//      （**这条正是抓 `enter` 那次的 ✓**）。
-//   ③ 任一侧解析到 0 个函数 ⇒ **报错**（不许静默通过 ✗）；④ 打印覆盖面 ✓。
 import { readFileSync } from "node:fs";
 
 const SRC = "crates/yanshi-render/src/render.rs";
@@ -29,7 +18,6 @@ const blocks = starts.map((s) => {
   return lines.slice(s, end + 1);
 });
 
-// **模块级函数** ✓：4 空格缩进、且不在 `impl … {` 体内 ✓（impl 体到它的 `    }` 结束 ✓）
 const moduleLevel = (body) => {
   const out = new Map();
   let inImpl = false;
@@ -52,7 +40,6 @@ const moduleLevel = (body) => {
 };
 const [real, stub] = [moduleLevel(blocks[0]), moduleLevel(blocks[1])];
 
-// 文件里用到的 `stage_probe::X`（**含跨行** ✓；只取顶层名字 ✓，`Stage::start` 形式取其类型名 ✓）
 const used = new Set();
 for (const m of text.matchAll(/stage_probe::([A-Za-z_0-9]+)/g)) used.add(m[1]);
 

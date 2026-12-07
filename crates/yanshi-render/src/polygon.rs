@@ -109,7 +109,6 @@ pub fn point_in_polygon(point: Point, polygon: &[Point]) -> bool {
     for index in 0..count {
         let (x1, y1) = polygon[index];
         let (x2, y2) = polygon[(index + 1) % count];
-        // 边上的点算"在内" ✓（用叉积判断共线且落在线段范围内 ✓）。
         let cross = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1);
         if cross.abs() <= 1e-9
             && px >= x1.min(x2) - 1e-9
@@ -133,9 +132,6 @@ pub fn point_in_polygon(point: Point, polygon: &[Point]) -> bool {
 #[derive(Debug, Clone)]
 struct Node {
     point: Point,
-    // **没有 `alpha` 字段了** ✓：排序在 `rebuild_chain` 里用"收集到的参数"完成 ✓，
-    // 节点本身不再需要记住它 ✓ —— 我第一版留了它 ✓，但插入方式改成"按边重建"之后就没人读了 ✗
-    //（clippy 当场指出 ✓）。
     /// 是否与另一条多边形的交点在**同一处** ✓（互为邻居 ✓）。
     intersect: bool,
     /// 进入还是离开 ✓（遍历时用 ✓）。
@@ -175,7 +171,6 @@ fn no_intersection_case(
     b: &[Point],
     mode: BooleanMode,
 ) -> Result<Option<Vec<Vec<Point>>>, BooleanError> {
-    // 先看有没有**真正的**交叉（含共线重叠的接触点 ✓）。
     let mut crossing = false;
     for index in 0..a.len() {
         let (a1, a2) = (a[index], a[(index + 1) % a.len()]);
@@ -187,7 +182,6 @@ fn no_intersection_case(
                     break;
                 }
             }
-            // 端点落在对方边上（含共线重叠 ✓）也算"有接触" ✓ ⇒ 交给后面的显式拒绝 ✓。
             if point_on_segment(a1, b1, b2) || point_on_segment(b1, a1, a2) {
                 crossing = true;
                 break;
@@ -202,9 +196,6 @@ fn no_intersection_case(
     }
     let a_in_b = a.iter().all(|point| point_in_polygon(*point, b));
     let b_in_a = b.iter().all(|point| point_in_polygon(*point, a));
-    // **模式由调用方显式传入** ✓ —— 我第二版试图从两个 `invert` 反推模式 ✗，
-    // 而差集改成"反向 B + 两个 invert 都为真"之后就**推不出来**了 ✓（会误判成交集 ✓）。
-    // 反推是一种隐式耦合 ✓：改一处调用就得同步改反推逻辑 ✓ ⇒ 显式传参更诚实 ✓。
     let rings = match mode {
         BooleanMode::Union => {
             if a_in_b {
@@ -226,9 +217,6 @@ fn no_intersection_case(
         }
         BooleanMode::Subtract => {
             if b_in_a {
-                // **挖洞 ⇒ 钥匙孔环** ✓：外环沿 A ✓，开一条缝到内环 ✓，内环反向 ✓，再沿缝回来 ✓。
-                // 单一简单多边形就能表达"回"字 ✓（渲染端的多边形覆盖是**非零环绕**规则吗？——
-                // 不是 ✓ ⇒ 所以才需要钥匙孔 ✓：把洞"接"到外边界上 ✓，让整条环只有一个边界 ✓）。
                 vec![keyhole_ring(a, b)]
             } else if a_in_b {
                 Vec::new()
@@ -246,7 +234,6 @@ fn no_intersection_case(
 /// 做法 ✓：外环从最靠近内环的点出发 ✓ → 直插内环上最近的点 ✓ → 沿内环**反向**走一圈 ✓
 /// → 从插入点回到外环起点 ✓。缝是**原路去、原路回** ✓ ⇒ 面积为零 ✓（不改变洞的面积 ✓）。
 fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
-    // 取内环最靠近外环的点作为插入点 ✓（确定性：按索引顺序取最小距离 ✓）。
     let (inner_index, _) = inner
         .iter()
         .enumerate()
@@ -282,17 +269,10 @@ fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
         .map(|(index, _)| index)
         .unwrap_or(0);
     let mut ring: Vec<Point> = Vec::with_capacity(outer.len() + inner.len() + 2);
-    // 外环从插入点开始走一圈 ✓（回到插入点 ✓）。
     for step in 0..=outer.len() {
         ring.push(outer[(outer_index + step) % outer.len()]);
     }
-    // 进内环 ✓，并**按实测绕向决定是否反向** ✓。
     //
-    // **不假设输入的绕向** ✗：我第一版写死"倒着走内环" ✓ ⇒ 实测反而多算了洞的面积 ✓
-    //（"回"字得 116 = 100 + 16 ✗，而正确答案是 84 ✓）—— 因为输入的点序是**屏幕坐标**下的
-    // 逆时针 ✓，而面积公式对绕向的符号约定与直觉不同 ✓。
-    // **正确做法** ✓：比较内外两个环的**有向面积符号** ✓ ⇒ 同号就反向 ✓、异号就保持 ✓
-    // ⇒ 洞的面积**必然**从外环里减掉 ✓，与输入怎么给的无关 ✓。
     let outer_sign = double_signed_area(outer).signum();
     let inner_sign = double_signed_area(inner).signum();
     let need_reverse = outer_sign * inner_sign > 0.0;
@@ -304,7 +284,6 @@ fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
         };
         ring.push(inner[index]);
     }
-    // 回到外环插入点 ✓（原路返回 ✓）。
     ring.push(outer[outer_index]);
     ring
 }
@@ -327,7 +306,6 @@ fn reject_collinear_overlap(a: &[Point], b: &[Point]) -> Result<(), BooleanError
         let (a1, a2) = (a[index], a[(index + 1) % a.len()]);
         for other in 0..b.len() {
             let (b1, b2) = (b[other], b[(other + 1) % b.len()]);
-            // 平行（含共线）✓。
             if segment_intersection(a1, a2, b1, b2).is_some() {
                 continue;
             }
@@ -336,7 +314,6 @@ fn reject_collinear_overlap(a: &[Point], b: &[Point]) -> Result<(), BooleanError
             if !collinear {
                 continue;
             }
-            // 共线且**有重叠区间** ⇒ 拒绝 ✓。
             if point_on_segment(b1, a1, a2) || point_on_segment(b2, a1, a2) {
                 return Err(BooleanError::CollinearOverlap {
                     detail: format!(
@@ -363,7 +340,6 @@ fn rebuild_chain(
     let count = points.len();
     let mut nodes: Vec<Node> = Vec::with_capacity(count + crossings.len());
     let mut index_of: Vec<usize> = vec![usize::MAX; crossings.len()];
-    // 先建所有顶点节点 ✓（顺序与输入一致 ✓ ⇒ 顶点自身的 next/prev 之后统一重连 ✓）。
     let vertex_start = nodes.len();
     for (index, point) in points.iter().enumerate() {
         nodes.push(Node {
@@ -376,7 +352,6 @@ fn rebuild_chain(
             neighbor: None,
         });
     }
-    // 每条边：顶点 → 它的交点（按 alpha 升序）✓。
     for edge in 0..count {
         let mut own: Vec<(usize, f64)> = crossings
             .iter()
@@ -400,7 +375,6 @@ fn rebuild_chain(
                 .partial_cmp(&right.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        // 去重（同一位置出现两次 ⇒ 共线重叠 ✓，此时明确报错 ✓）。
         for window in own.windows(2) {
             if (window[1].1 - window[0].1).abs() <= 1e-9 {
                 return Err(BooleanError::CollinearOverlap {
@@ -428,7 +402,6 @@ fn rebuild_chain(
             index_of[id] = index;
             previous = index;
         }
-        // 边的最后一个节点接回该边的**终点顶点** ✓。
         let end_vertex = vertex_start + (edge + 1) % count;
         nodes[previous].next = end_vertex;
         nodes[end_vertex].prev = previous;
@@ -455,14 +428,8 @@ pub fn boolean(
     match mode {
         BooleanMode::Union => one_pass(a, b, false, false, mode),
         BooleanMode::Intersect => one_pass(a, b, true, true, mode),
-        // **差集 = `A ∩ B̄`** ✓ ⇒ 把 B **反向**（绕向翻转 ✓）之后按"交"的方式走 ✓。
         //
-        // **这是我第三版才补上的一步** ✗：前两版直接把 B 当"要减掉的部分"沿**原方向**走 ✓
-        // ⇒ 结果与并集**完全相同** ✓（实测：差集给 164、并集也给 164 ✗，而正确答案是 64 ✓）。
-        // 原理 ✓：结果沿着 B 的边界走时，方向与 B 自己的绕向**相反** ✓ ⇒ 必须先反向 ✓，
-        // 否则遍历会在 B 上走"错的一侧" ✓。
         BooleanMode::Subtract => one_pass(a, &reverse(b), true, true, mode),
-        // 异或 = (A−B) ∪ (B−A) ✓ ⇒ 两趟差集 ✓（结果可能是多个环 ✓）。
         BooleanMode::Xor => {
             let mut rings = one_pass(a, &reverse(b), true, true, mode)?;
             rings.extend(one_pass(b, &reverse(a), true, true, mode)?);
@@ -485,18 +452,11 @@ fn one_pass(
     invert_b: bool,
     mode: BooleanMode,
 ) -> Result<Vec<Vec<Point>>, BooleanError> {
-    // **先做"没有交点"的特例** ✓ —— 我第一版漏了这一步 ✗ ⇒ 两块**完全不相交**的方形求并集
-    // 会返回**空** ✓（遍历找不到任何"进入点" ✓）。不相交/包含是布尔运算里**最常见**的输入之一 ✓，
-    // 必须单独处理 ✓（G–H 的遍历只负责"边界有交叉"的情形 ✓）。
     let plain = no_intersection_case(a, b, mode)?;
     if let Some(rings) = plain {
         return Ok(rings);
     }
-    // **共线重叠必须显式判定** ✓ —— 我第一版只在"同一条边插入两个同位置交点"时才发现 ✗
-    // ⇒ 两条边**完全重合**（例如两个方块共享一条边 ✓）会悄悄通过 ✓，然后给出错误的结果 ✗。
     reject_collinear_overlap(a, b)?;
-    // ① **求所有交点** ✓（每条边上的参数在 (0,1) 之内才算"真正的交叉" ✓ ——
-    // 端点接触属于退化 ✓，由前面的判定拒绝 ✓）。
     let mut crossings: Vec<(usize, f64, usize, f64, Point)> = Vec::new();
     for i in 0..a.len() {
         for j in 0..b.len() {
@@ -509,12 +469,6 @@ fn one_pass(
             }
         }
     }
-    // ② **按边重建两条链表** ✓ —— 我第一版是"把交点插进既有链表的某个位置" ✗，
-    // 靠"从边起点沿链走、比较 alpha"来找位置 ✓：那个走法会**走出这条边** ✓
-    //（走到别的边的顶点上 ✗，其 alpha 为 0 ✓，比较失去意义 ✓）⇒ 交点被插到错误位置 ✓
-    // ⇒ 环的形状出现**跨越内部的斜线** ✓（实测：并集 144 = 包围盒 ✓、交集 12 ✓）。
-    // **正确做法** ✓：每条边单独收集自己的交点 ✓、按 alpha 排序 ✓、依次串起来 ✓，
-    // 再把各边的链首尾相接 ✓ —— 不依赖任何"在链上找位置"的判断 ✓。
     let (mut chain_a, a_index) = rebuild_chain(a, &crossings, true)?;
     let (mut chain_b, b_index) = rebuild_chain(b, &crossings, false)?;
     for (id, (_, _, _, _, _)) in crossings.iter().enumerate() {
@@ -523,10 +477,8 @@ fn one_pass(
         chain_a[index_a].neighbor = Some(index_b);
         chain_b[index_b].neighbor = Some(index_a);
     }
-    // ③ 标记进入/离开 ✓，然后遍历 ✓。
     mark_entries(&mut chain_a, b, invert_a);
     mark_entries(&mut chain_b, a, invert_b);
-    // ③ 遍历 ✓。
     let mut rings: Vec<Vec<Point>> = Vec::new();
     for start in 0..chain_a.len() {
         if chain_a[start].visited || !chain_a[start].intersect || !chain_a[start].entry {
@@ -588,19 +540,16 @@ fn traverse(chain_a: &mut [Node], chain_b: &mut [Node], start: usize) -> Vec<Poi
             chain_b[current].visited = true;
         }
         if node.intersect {
-            // 在交点处**换到另一条链** ✓（G–H 的关键一步 ✓：沿对方链表继续走 ✓）。
             let neighbor = match node.neighbor {
                 Some(neighbor) => neighbor,
                 None => break,
             };
             on_a = !on_a;
-            // 沿对方链表的**下一个**节点继续 ✓（邻居本身已被记录 ✓）。
             current = if on_a {
                 chain_a[neighbor].next
             } else {
                 chain_b[neighbor].next
             };
-            // 邻居标记为已访问 ✓，避免重复成环 ✓。
             if on_a {
                 chain_a[neighbor].visited = true;
             } else {
@@ -637,7 +586,6 @@ mod tests {
 
     #[test]
     fn four_modes_agree_with_the_inclusion_exclusion_arithmetic() {
-        // 两个 10×10 的正方形错开 4 ✓ ⇒ 交叠 6×6 = 36 ✓（**期望值从几何推导 ✓，不写死结果多边形 ✓**）。
         let a = square(0.0, 0.0, 10.0);
         let b = square(4.0, 4.0, 10.0);
         let overlap = 6.0 * 6.0;
@@ -667,13 +615,11 @@ mod tests {
             "异或应为 {}，实得 {xor}",
             200.0 - 2.0 * overlap
         );
-        // **交换律** ✓：A∪B 与 B∪A 面积相同 ✓。
         let swapped = area_sum(&boolean(&b, &a, BooleanMode::Union).expect("并集应成功"));
         assert!(
             (swapped - union).abs() < 0.5,
             "并集应当可交换（{union} vs {swapped}）"
         );
-        // **差集不可交换** ✓（这正说明模式真的生效了 ✓）。
         let swapped_subtract =
             area_sum(&boolean(&b, &a, BooleanMode::Subtract).expect("差集应成功"));
         assert!(
@@ -684,7 +630,6 @@ mod tests {
 
     #[test]
     fn disjoint_and_contained_cases_behave() {
-        // 完全不相交 ✓：并集两块 ✓、交集为空 ✓。
         let a = square(0.0, 0.0, 10.0);
         let b = square(50.0, 50.0, 10.0);
         let union = boolean(&a, &b, BooleanMode::Union).expect("并集应成功");
@@ -698,7 +643,6 @@ mod tests {
                 .is_empty(),
             "不相交 ⇒ 交集为空"
         );
-        // 完全包含 ✓：小方块在大方块里 ⇒ 差集是一个"回"字 ✓ ⇒ 面积差 = 面积之差 ✓。
         let outer = square(0.0, 0.0, 10.0);
         let inner = square(3.0, 3.0, 4.0);
         let subtract = boolean(&outer, &inner, BooleanMode::Subtract).expect("差集应成功");
@@ -712,17 +656,14 @@ mod tests {
     #[test]
     fn degenerate_inputs_are_refused_rather_than_guessed() {
         let a = square(0.0, 0.0, 10.0);
-        // **共线重叠**：把 B 的一条边压在 A 的边上 ✓ ⇒ 必须拒绝 ✓。
         let overlapping = vec![(0.0, 0.0), (10.0, 0.0), (10.0, -10.0), (0.0, -10.0)];
         let refused = boolean(&a, &overlapping, BooleanMode::Union);
         assert!(refused.is_err(), "共线重叠应被拒绝，实得 {refused:?}");
-        // **面积为零** ⇒ 拒绝 ✓。
         let flat = vec![(0.0, 0.0), (10.0, 0.0), (5.0, 0.0)];
         assert!(
             boolean(&a, &flat, BooleanMode::Union).is_err(),
             "零面积应被拒绝"
         );
-        // **顶点太少** ⇒ 拒绝 ✓。
         assert!(boolean(&a, &[(0.0, 0.0), (1.0, 1.0)], BooleanMode::Union).is_err());
     }
 }

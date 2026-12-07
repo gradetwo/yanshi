@@ -1,31 +1,22 @@
 #!/usr/bin/env node
 // **缺本体 blob 时 `export_project` 必须失败、不产包；只缺派生 tile 时仍可导出**（B2）
 //
-// **⇒ 问题**：原子引用的本体 blob 不在存储里时，导出照样 `ok:true`、只在
-//   `missing` 清单里记一笔 ⇒ 调用方拿到一个"看起来正常"的缺本体包；
 //   而派生 tile（净荷 `tiles` 里藏的 tile 索引）缺失时导出根本不计数，
 //   与 `check_package.py`（本体/派生两栏）的口径对不上。
 //
 // **判据**（同一份含真位图的文档，三臂）：
-//   ① 健康导出 ⇒ `ok:true` + `missing_body == 0` + `missing_derived == 0`
 //      + 恒等式 `missing_body == missing.length`；
-//   ② 从包里剔掉**唯一**的本体 blob、重导入、再导出 ⇒ `ok:false` +
 //      `error_code == "reference_not_found"` + 报错里含 `missing_body=1`，
 //      且**不产出**可用包文件（给定的 path 上没有文件）；
-//   ③ 健康包重导入、再导出 ⇒ `ok:true` + `missing_body == 0` +
 //      `missing_derived > 0`（导入不恢复 tile 索引，本体全在）。
 //
 // **构造**（两个坑，都是实测换来的）：
 //   · 本体必须是**不可重放**的位图：直接 `import_image` 一张上传的 raw 图
 //     （无 `source` 配方）⇒ 打开时 `materialize_pending_replayable_blobs`
 //     补不回来；笔触位图有配方，缺了会被重放补回来，测不到失败。
-//     区域 64×64 ⇒ 建 tile 索引（`payload.tiles` 在，派生臂的前提）。
 //   · 重导入必须走**全新 CAS 的第二个服务端**：同一个根里源文档的 blob
-//     本来就在共享存储里 ⇒ 剔掉也读得到 ⇒ 判据假绿（`tool-import-project.mjs`
 //     的同一教训）。
 //
-// **变异**：把本体缺改成 tile 缺（分类翻转）⇒ ③ 臂导出失败 ⇒ 红；
-//   把失败改成成功（照常产包）⇒ ② 臂 `ok` 与"不产包"两条全红。
 //
 // 用法：node scripts/tool-export-missing-body.mjs <base> <doc> <token>
 installUncaughtGuard();
@@ -42,13 +33,6 @@ if (!base) {
   process.exit(2);
 }
 const tag = `b2exp-${process.pid}-${Date.now() % 100000}`;
-// **导出目录必须是本判据自己造的临时目录** ✓（第 1132 轮整合时修）：
-//   ⇒ 原来用 `YANSHI_EXPORT_DIR`（`run-criteria.sh` 给判据导出的是 `$ROOT_DIR`）
-//     而**服务端**的导出沙箱是 `$ROOT_DIR/work/exports` ✗ ⇒ 两侧不是同一个目录
-//     ⇒ 产品如实拒绝（`precondition_failed: 只能写进导出目录…`）✗ ⇒ 判据假红
-//     （CI 实测 7 条断言全红；本机 `run-criteria-local.sh` 恰好两边同一目录 ⇒ 假绿 ✗）
-//   ⇒ 改用**系统临时目录**（产品允许："…或系统临时目录" ✓）⇒ 两侧口径一致 ✓
-//   ⇒ 且用 `trackTemp` 登记，结束自动清 ✓
 const exportDir = trackTemp(mkdtempSync(join(tmpdir(), "b2exp-out-")));
 
 const fails = [];
@@ -90,7 +74,6 @@ const resolveExported = (receipt, name) => {
 };
 const tarList = (pkg) => execFileSync("tar", ["-tf", pkg], { encoding: "utf8" }).split("\n").filter(Boolean);
 
-// **另起一个服务端 ⇒ 全新的 CAS**（`tool-import-project.mjs` 同款做法）。
 const spawnFreshServer = async () => {
   const serveBin =
     process.env.YANSHI_SERVE_BIN ||
@@ -131,7 +114,6 @@ const spawnFreshServer = async () => {
   return { base: address, root, stop };
 };
 
-// **① 源文档：上传一张 64×64 raw 图并导入 ⇒ 不可重放的本体 + tile 索引。**
 const src = `${tag}-src`;
 const srcToken = await makeDocAt(base, src);
 await callAt(base, src, srcToken, "create_layer", { layer_id: "L", name: "L" });
@@ -206,13 +188,11 @@ rmSync(join(strippedDir, bodyEntry));
 const strippedName = `${tag}-nobody.yanshi`;
 const strippedPath = join(exportDir, strippedName);
 // **重打 tar 必须按原条目名逐条列**：`-C dir .` 会带 `./` 前缀，
-// 导入端只认裸 `atoms.jsonl` ⇒ 那种包会被判"不是工程包"。
 const keptEntries = tarList(healthyPath).filter((entry) => entry !== bodyEntry);
 execFileSync("tar", ["-cf", strippedPath, "-C", strippedDir, ...keptEntries], { stdio: "pipe" });
 if (tarList(strippedPath).includes(bodyEntry)) unjudgeable("剔 blob 失败：新包里本体 blob 还在");
 check(true, `② 已剔本体 blob（包里 ${bodyEntry} 不在，原子仍引用它）`);
 
-// **④ 全新 CAS 上：缺本体包重导入、再导出 ⇒ 失败 + 不产包。**
 const serverB = await spawnFreshServer();
 const baseB = serverB.base;
 try {
@@ -245,7 +225,6 @@ try {
     `② 缺本体导出不产包（${join(exportDir, nobodyOutName)} 必须不存在）`,
   );
 
-  // **⑤ 全新 CAS 上：健康包重导入、再导出 ⇒ 成功 + 只缺派生。**
   const reimport = `${tag}-healthy`;
   const importedHealthy = await callAt(baseB, sessB, sessBToken, "import_project", {
     path: healthyPath,

@@ -1,23 +1,8 @@
 #!/usr/bin/env node
-// **⇒ 工作流里 `gh` 命令在「没有 checkout 的作业」中必须显式给 `--repo`** ✅（第 1046 轮）
 //
-// **⇒ 为什么** ✗：v0.3.0 的发布实测 —— `checksums` 作业**只下载产物、没 checkout** ✓
-//   ⇒ `gh release upload "$TAG" SHA256SUMS --clobber` ⇒ `failed to run git: not a git repository` ✗
-//   ⇒ 而**自检那一步是过的**（`条目 4 ｜归档 4` ✓）⇒ 失败只在**最后一条命令** ✓
-//   ⇒ 于是四个平台的包都打出来了，**用户却拿不到汇总的 SHA256SUMS** ✗
 //
-// **⇒ 判据**：对每个工作流文件、每个作业：
-//   若该作业**没有** `actions/checkout` ⇒ 里面每条含 `gh ` 的命令行**必须**带 `--repo` 或 `-R `
-//   （有 checkout 的作业不强制 ✓ —— 那时 `gh` 能从 `.git` 推断 ✓）
-//   **⇒ 豁免**：`gh api` 调用且其后第一个位置参数是显式 API 路径（以 repos/、orgs/、user/、search/ 等
-//   API 根开头，或 https://api.github.com/ 全址）时不计违规 —— 仓库已在 URL 里，`gh` 不从 `.git` 推断 ✓
-//   （`gh release`／`gh run` 等需仓库解析的子命令仍严格要求 --repo／-R，不豁免 ✓）
 //
-// **⇒ 变异**（本机可复核 ✓）：把 `release.yml` 的 `checksums` 作业里 `--repo "$GITHUB_REPOSITORY"` 删掉
-//   ⇒ 本判据**红**并点名该作业 ✓
-//   （`--self-test` 也验：`gh api repos/o/r/x` 必须判合规、裸 `gh release upload` 必须判不合规 ✓）
 //
-// **⇒ 它证明什么**（如实 ✓）：只证明**命令形态合规** ✓ 不证明运行时真能上传 ✓
 import { readFileSync, readdirSync } from "node:fs";
 
 const dir = ".github/workflows";
@@ -33,11 +18,6 @@ if (files.length === 0) {
   process.exit(3);
 }
 
-// **⇒ 纯函数** ✅（第 1061 轮抽出前两个，能**自测** ✓；豁免为本次新增）：
-//   ⇒ 「gh 命令」= 含 gh 词、且不是注释 ✓
-//   ⇒ 「有 --repo」= 命令行里出现 --repo 或 -R ✓
-//   ⇒ 「gh api 豁免」= `gh api` 后的第一个位置参数是显式 API 路径（见上豁免）✓
-//   ⇒ 「合规」= 不是 gh 命令，或带 --repo，或属 gh api 豁免 ✓（扫描与自测共用同一谓词）
 function isGhCommand(line) {
   if (/^\s*#/.test(line)) return false;
   return /(^|\s)gh\s/.test(line);
@@ -86,13 +66,7 @@ function isCompliantGhCommand(line) {
   return !isGhCommand(line) || hasRepoFlag(line) || isExemptGhApiCall(line);
 }
 
-// **⇒ 自测先于扫描** ✅：谓词是自测的对象 ✓；扫描是**用**谓词 ✓
-//   ⇒ 旧版把自测放在扫描之后 ⇒ 仓库里有违规时进程在扫描处 `exit(1)` ⇒
 //     **自测根本没跑**，而 pre-commit 把这次失败报成「自测失败（谓词被改坏了？）」
-//     ⇒ 句柄对不上对象（真因是 nightly.yml 的 `gh api`，不是谓词坏了）。
-// **⇒ 自测** ✅（第 1061 轮）：六段命令行让合规谓词**自己能红** ✓（不必改工作流 ✓）
-//   **⇒ 变异**：把 `hasRepoFlag` 恒返回 `true` ⇒ 不带 --repo 的那两段变红 ✓
-//   **⇒ 变异**：把 `isExemptGhApiCall` 恒返回 `false` ⇒ 两条 gh api 全路径段变红 ✓
 if (process.argv.includes("--self-test")) {
   const cases = [
     ["带 --repo 的命令", "          gh release upload v1 f --repo o/r", true],

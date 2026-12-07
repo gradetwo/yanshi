@@ -2,16 +2,10 @@
 // criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端水位 rendered_seq；本地内核不读服务端像素）
 // **判据：顶栏的 `head / rendered / dirty` 三个数必须自己收敛到服务端的事实** ✓。
 //
-// **抓的是哪一类缺口** ✓：本轮是**看整页截图**才发现的（不是读代码读出来的 ✗）：
 // 中英两页都写着 `head 25 / rendered 22 / dirty 0 / 已保存` ⇒ 用户读到的是
-// **"画布还差 3 个原子没画"**, 而 `dirty 0` 与 `已保存` 又说它画完了 ✓ 三个数互相打脸 ✓
-// 而那个 `22` **永远不会自己变** ✓。两条独立成因（都在 `viewer-app.js` ✓ 本轮都修了 ✓）：
 //   A `refreshThumb()` 是 `#rendered` 唯一的**服务端来源**写者 ✓ 而它每次改动只读**一回**
-//     （400 ms 去抖 ✓）⇒ 正好读在服务端水位还没追上 head 的那一瞬 ✗ 之后无人重读 ✓ 数字搁死；
-//   B **经 WS 到达的原子**（别的客户端 ✓ 或自动化直接打 HTTP ✓）只推 `head` ✓
 //     压根没有人去重读水位 ✓ ⇒ 实测开局 `head 1 / rendered 0` ⇒ 远端连建三层
 //     ⇒ 顶栏停在 `4 / 0 / 0` 六秒不动 ✗ 而同一时刻服务端的 `rendered_seq` 早就等于 `head_seq` 了 ✓
-//     ⇒ **纯粹是页面没再读** ✓ 不是服务端算了错 ✓。
 //
 // **钉住的六件事**：
 //   ① 新文档载入 ⇒ 顶栏 `rendered` 必须在有界时间内**追平** `head`（不是靠手工刷新页面 ✓）；
@@ -19,22 +13,12 @@
 //      且 `head` 不降时 `rendered` 不许倒退 ✓（乐观写与去抖重读来回打摆 ✗ 用户看到的数字会跳）；
 //   ③ **远端**连建 3 层 ⇒ `head` 跟到 4 ✓ 且 `rendered` 同样在有界时间内追平（守卫成因 B ✓）；
 //   ④ 追平那一刻，页面三个数与**同一时刻**服务端 `get_document` 的 `head_seq / rendered_seq`
-//      逐位相等 ⇒ 界面不许留第二个真值 ✓（与本轮 `browser-dodge-burn.mjs` 同一口径 ✓）；
-//   ⑤ 英文页同样跑 ①③④ ✓；
-//   ⑥ 全程 0 条 JS 错误 ✓。
 //
-// **变异实测**（本轮两处各自单独抽掉、重编译、重跑 ✓ 不是推理 ✓）：
-//   抽掉 A（WS 原子事件里那次 `scheduleThumbRefresh()`）⇒ 本判据 ⑤ 红
 //     （远端建一层之后 `head 2 / rendered 1 / dirty 0` 停死 9 秒 ✗）；
-//   抽掉 B（读到落后时再排一次的那个上限 6 次的循环）⇒ 本判据 ①⑤ 红
 //     （开局 `head 1 / rendered 0` 停死 9 秒 ✗ 45 次读数一次没变）⇒ **两条各自都被独立钉住** ✓
-//   另：服务端**有时**会广播 `thumbnail` 事件替页面重读 ✓ 但那是"恰好撞上"✗
-//     同一次变异下三层的用例碰巧绿、一层的用例红 ⇒ **不能靠它** ✓ 页面自己要保证收敛 ✓。
 //
 // **口径**：本条测的是**服务端水位**与顶栏显示 ⇒ 钉死 `render=server` ✓
 //   （`run-criteria.sh` 对 browser-* 统一注入 `&render=client` ✗ 本地内核不去读服务端像素 ✓
-//   水位就永远不动 ✓ 那是测本地缺端点 ✗ 已把本条加进那条例外名单 ✓）。
-// 前提取不到 ⇒ **判据自己失效** ⇒ `process.exit(3)` ✓（AGENTS.md：不许把环境问题判成产品红 ✓）。
 // 用法：node scripts/browser-status-bar.mjs <viewer-url> [cdp-port]
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -51,7 +35,6 @@ const problems = [];
 const ok = (label, detail) => console.log("✓ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 const bad = (label, detail) => { problems.push(label); console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]")); };
 
-// ---------- 两份干净文档（各自独立 ⇒ 断言互不干扰 ✓） ----------
 const newDoc = async () => {
   const docId = "t_sb_" + Date.now().toString(36).slice(-6) + Math.floor(Math.random() * 9);
   const opened = await fetch(`${base}/api/documents`, {
@@ -184,7 +167,6 @@ if (!w1.caught) bad("① 新文档载入后 `rendered` 必须在 9 秒内追平 
 else ok("① 载入后 `rendered` 自己追平 `head`", { head: w1.bar.head, rendered: w1.bar.rendered });
 checkTrail(w1.trail, "②/①");
 
-// 远端连建三层（自动化直打 HTTP ⇒ 页面只能经 WS 事件知道 ✓ 这正是成因 B 那条路 ✓）
 for (const id of ["RA", "RB", "RC"]) {
   const r = await fetch(`${base}/api/tools/create_layer?doc=${docZh.docId}&token=${docZh.token}`,
     { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ layer_id: id, name: id }) }).then((x) => x.json());
@@ -200,7 +182,6 @@ if (!w2.caught) bad("③ 远端原子之后 `rendered` 必须自己追平（本�
 else ok("③ 远端原子后 `rendered` 自己追平", w2.bar);
 checkTrail(w2.trail, "②/③");
 
-// 同一时刻服务端的数（④：不许有第二个真值 ✓）
 const srvZh2 = await serverNums(docZh);
 const atZh = w2.bar;
 if (!(atZh.head === srvZh2.head && atZh.rendered === srvZh2.rendered)) {

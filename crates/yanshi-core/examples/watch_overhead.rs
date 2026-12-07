@@ -39,7 +39,6 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("yanshi-watch-overhead-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("建临时目录");
 
-    // 每个"文档"一个 atoms.jsonl ✓（内容大小不影响 stat 成本 ✓，但**有文件**更接近真实 ✓）。
     let mut followers = Vec::with_capacity(docs);
     for i in 0..docs {
         let path = dir.join(format!("atoms-{i}.jsonl"));
@@ -68,7 +67,6 @@ fn main() {
         }
         ticks += 1;
         std::thread::sleep(Duration::from_millis(interval_ms));
-        // **刻意不打印** ✓：打印本身的开销会污染"空转"的读数 ✗。
     }
     let wall = t0.elapsed();
     println!(

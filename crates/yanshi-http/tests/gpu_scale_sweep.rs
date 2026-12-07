@@ -36,13 +36,10 @@ fn proc_cpu_seconds() -> f64 {
     let Ok(s) = std::fs::read_to_string("/proc/self/stat") else {
         return 0.0;
     };
-    // **∴ 字段 14／15（**1-based ✓）✗**：**但 comm 可能含空格**✗
-    //   ⇒ **∴ 先跳过最后一个 `)` ✓**（**∴ 那**是标准做法 ✓）** ✓✓
     let Some(close) = s.rfind(')') else {
         return 0.0;
     };
     let rest: Vec<&str> = s[close + 1..].split_whitespace().collect();
-    // **∴ rest[11] ＝ utime ✗；rest[12] ＝ stime** ✓（**∴ 因为** rest[0] ＝ state ✓）
     let utime: f64 = rest.get(11).and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let stime: f64 = rest.get(12).and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let hz = 100.0; // **∴ 本机 `getconf CLK_TCK` ＝ 100 ✓**（**∴ 见日志 ✓）
@@ -179,15 +176,9 @@ fn gpu_scale_sweep_both_accounts() {
     println!("  | n | CPU ms | CPU CPU·ms | GPU ms | GPU CPU·ms | 时间账 | CPU 占用账 |");
     println!("  |---|---|---|---|---|---|---|");
 
-    // **★ 细分转折点 ✗ ★**（第 285 轮 ✓）：**∴ 第 280 轮**只测了 520 与 100 k**✗
-    //   ⇒ **∴ 于是**：**平衡点**落在**那个宽区间里** ✓
-    //   **∴ 现在**加密到 **1 k／3 k／10 k／30 k／100 k／300 k／1 M／4 M** ✓
-    //   **∴ 且**：**每一档**都走**批量提交**（**第 284 轮证明批量快 8.7 倍 ✓）
-    //     ⇒ **∴ 所以**：**这里的平衡点**比第 280 轮**应当**下移** ✓**** ✓✓
     for &n in &[
         1_000usize, 3_000, 10_000, 30_000, 100_000, 300_000, 1_000_000, 4_000_000,
     ] {
-        // **∴ 输入：**线性预乘的伪随机像素 ✓
         let mut s: u32 = 0x1234_5678;
         let pix: Vec<[f32; 4]> = (0..n)
             .map(|_| {

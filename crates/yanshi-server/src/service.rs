@@ -352,34 +352,15 @@ pub fn resolve_assets_dir(
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {
-            // 包内布局：`bin/yanshi-serve` 与 `share/yanshi/` 并列 ✓。
             candidates.push(bin_dir.join("../share/yanshi"));
             candidates.push(bin_dir.join("assets"));
-            // 开发时：`target/release/yanshi-serve` ⇒ `<repo>/assets` ✓。
             candidates.push(bin_dir.join("../../assets"));
-            // 测试二进制所在目录的深度**会变** ✗：rustc 1.99 把它放
-            // `target/debug/deps/` ⇒ `../../../assets` 恰好到仓库根 ✓；
             // rustc 1.100（2026-11-09 发布）改放到 `target/debug/build/<crate>/<hash>/out/`
-            // ⇒ 同样三级上跳只到 `target/debug/build/assets` ✗
-            // （2026-11-14 新头 CI：`asset_routes_still_serve_when_the_process_starts_elsewhere` 红 ✓）。
-            // **∴ 不再写死级数** ✗：从可执行文件所在目录的祖先起逐级上跳、每级试 `assets` ✓，6 级
-            // （`out/` 布局到仓库根要 6 级 ✓）。
-            // d9d9b99a 的旧写法有方向错 ✗：`dir.parent()` 在含 `..` 的路径上按词法去掉一个 `..`，
-            // 上跳越走越浅（`build/assets` → `yanshi-http/assets` → …），仓库根从未被试到 ✗
-            // （2026-11-14 新头 CI run 43590684527 实测仍红 ✓）。
-            // **∴ 不补这一条 ✗**：`yanshi-mcp` 的端到端测试**找不到资产** ✗
-            // ⇒ **∴ `create_layer` 的预览没有缩略图** ⇒ **∴ `thumb_url` 是 `None` ✗**
-            // ⇒ **∴ 测试在 `unwrap()` 上崩 ✓**（真实门禁红灯 ✓，实测 ✓）。
-            // **∴ 放在最后 ✗**：**不遮蔽**上面四条已文档化的布局 ✓。
             for ancestor in bin_dir.ancestors().skip(3).take(6) {
                 candidates.push(ancestor.join("assets"));
             }
         }
     }
-    // **显式路径存在但缺资产子目录 ⇒ 直接失败，不静默回退** ✓（报告问题 9 收窄版；仅 `explicit` 时触发，缺省值不触发、走回退链）：
-    // 旧路径还存在、但新布局下已无 brushes//textures/ 时，回退会悄悄用上另一份资产 ✗
-    // ⇒ 停下来报错并写明期望结构与实际路径 ✓。显式路径根本不存在时仍走下面的
-    // 回退链（开发布局的有意行为，`tests/textures.rs` 已覆盖的契约 ✓）。
     if explicit {
         if let Some(dir) = configured.clone() {
             if dir.exists() && !dir.join("textures").is_dir() && !dir.join("brushes").is_dir() {
@@ -401,7 +382,6 @@ pub fn resolve_assets_dir(
             return (Some(candidate.clone()), note);
         }
     }
-    // **一个都没有** ✓ ⇒ 把找过的都写进制表里 ✓（比"什么都没有"有用得多 ✓）。
     let tried = candidates
         .iter()
         .map(|candidate| candidate.display().to_string())
@@ -513,7 +493,6 @@ fn parse_open_color_json(text: &str) -> Result<Vec<PaletteColor>> {
                             r,
                             g,
                             b,
-                            // **名字带上序号** ✓：同一色系十阶 ✓ ⇒ 只给键名会十条同名 ✗。
                             name: Some(format!("{key} {}", index + 1)),
                         });
                     }
@@ -552,8 +531,6 @@ fn parse_hex_color(text: &str) -> Option<(u8, u8, u8)> {
 fn asset_layout(kind: &str) -> Result<(&'static str, &'static [&'static str])> {
     Ok(match kind {
         "brush" => ("brushes", &["myb"] as &[&str]),
-        // **纹理只收 PNG** ✓：像素解码器是自己写的 ✓、只解 PNG ✗
-        //（JPEG/WebP 会被明确拒绝 ✓）⇒ 收进来用不了的东西是**骗人** ✗。
         "texture" => ("textures", &["png"] as &[&str]),
         "palette" => ("palettes", &["json", "kpl", "gpl", "txt"] as &[&str]),
         other => {
@@ -571,8 +548,6 @@ fn asset_file_usable(kind: &str, path: &std::path::Path, extension: &str) -> boo
     match kind {
         "texture" => extension == "png" && png_is_decodable(path),
         "brush" => extension == "myb",
-        // **调色板同样要真读文件头** ✗（只看扩展名就会重犯灰度 PNG 那个错 ✓）：
-        // `.gpl` 与 `.kpl` 都以 `GIMP Palette` 开头 ✓；`.json` 应当是对象或数组 ✓。
         "palette" => match extension {
             "gpl" | "kpl" => file_starts_with(path, b"GIMP Palette"),
             "json" => {
@@ -653,8 +628,6 @@ fn read_texture_dir(path: &std::path::Path) -> Result<Vec<(String, u64)>> {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
         Err(error) => {
-            // **`ErrorCode` 里没有 Io** ✗ ⇒ 读不到用 ReferenceNotFound ✓，
-            // 与 `export_project` 读原子日志失败时保持一致 ✓。
             return Err(crate::tools::err_detail!(ReferenceNotFound, format!("读不到纹理目录 {}：{error}", path.display())));
         }
     };
@@ -771,8 +744,6 @@ impl std::fmt::Debug for Workspace {
 /// `export_project` 原先只回 `Vec<u8>` ✗ ⇒ 调用方**只能看到整包体积** ✗
 /// ⇒ 而"被替代的位图有没有被回收"是**位图部分**的问题 ✓（**∴ 日志必然增长 ✗，位图不该 ✓**）
 /// ⇒ 所以把这三项**显式回出来** ✓ ⇒ 判据就能**断言对的东西** ✓（而不是断言整包体积 ✗）。
-// **去掉了 `Copy`** ✓（第 70 轮 ✓）：加上"缺件清单"（`Vec<String>` ✓）之后它不再能 `Copy` ✗
-// —— 而 `Vec` 正是**必须报出来**的东西 ✓（静默跳过＝撒谎 ✓）⇒ **∴ 保留 `Clone`／`Default`，去掉 `Copy`** ✓。
 #[derive(Debug, Clone, Default)]
 pub struct ExportStats {
     /// 装进包里的位图个数 ✓（**∴ `include_bitmaps: false`✗ 时只装"无法证明可重放"✗ 的 ✓**）。
@@ -977,14 +948,6 @@ impl Workspace {
         let persist = self.persist.as_ref().ok_or_else(|| {
             crate::tools::err_detail!(PreconditionFailed, "工作区没有持久化存储 ⇒ 不能写 blob（用 --root 启动才有）")
         })?;
-        // **★ 不要在这里 encode**（第 1236 轮纠正第 1228 轮的错）
-        //   **第 1228 轮我写的**：`let stored = encode_for_storage(bytes); put(&stored)`
-        //     理由是我当时读码认为「`put` 本身不编码」✗ —— **那是错的** ✗
-        //   **实测（第 1236 轮）**：`put_blob` 之后 `import_image` 报
-        //     「位图补丁 PNG 解码失败」⇒ 因为 `put_inner` **已经 encode 过一次**
-        //     ⇒ 而我又 encode 一次 ⇒ 落盘是 `[0x00][0x00][0x00][0x00] + png`
-        //     ⇒ `decode` 只剥一层 ⇒ 得到 `[0x00][0x00] + png` ⇒ **不是 PNG** ⇒ 解码失败 ✗
-        //   ⇒ 所以这里**直接** `put(bytes)`：`put_inner` 会做唯一的一次 encode ✓
         Ok(persist.blob_store()?.put(bytes)?.to_string())
     }
 
@@ -996,27 +959,12 @@ impl Workspace {
     /// 所以这里先按磁盘上的文档清单逐份打开 ✓，**再**做分级 ✓；
     /// 并把"考虑了几份文档"一并报出来 ✓（分类是否可信，看一眼就知道 ✓）。
     pub fn blob_lifecycle(&mut self, ttl_days: i64, now_ms: i64) -> Result<BlobLifecycle> {
-        // ① 磁盘上的文档全部载入 ✓（`list_documents` 只列**已加载**的 ✗ ⇒ 用持久层那份清单 ✓）。
         let known: Vec<String> = match &self.persist {
             Some(persist) => persist.list_documents()?,
             None => self.documents.keys().cloned().collect(),
         };
-        // **★ 先估算内存，超了就**明确拒绝**，而不是让 OOM killer 杀进程 ★**（第 1551 轮）
-        //   **⇒ 外部实测（`B4`）**：25 499 原子的 4K 文档、磁盘 469 MB ⇒ `blob_gc` **即使
-        //     `dry_run:true`** 也被 **SIGKILL**（`rc=-9`）⇒ **进程死掉，调用方只看到 "server closed"** ✗✗
-        //   **⇒ ⇒ 为什么 dry_run 也死**：本函数在**分档之前**就把
         //     ① **所有文档**（`open_document`）② **所有原子 clone 进一份合并日志**
-        //     全载入内存 ⇒ **25k 原子的 4K 文档约 1.8 GB/份** ⇒ 几份就爆 ✗
-        //   **⇒ ⇒ ⇒ 所以加一道闸**：估算"把未加载文档全打开 + 合并原子"的内存，
         //     超过上限就**返回可重试的错误**，并在 `context.detail` 里给出**两个数字**
-        //     （估算值与上限）⇒ 调用方据此**分阶段跑**（外部本来就是这么绕的）✓
-        //   **⇒ ⇒ ⇒ ⇒ 为什么不直接改成流式**：`plan_gc` 收的是**一份** `AtomLog`（内核签名），
-        //     改它要动内核；而**先给闸**能立刻把"进程被杀"变成"可读的拒绝" ✓（**下一步再做流式**）
-        // **上限可被环境变量覆盖** ✓（`YANSHI_GC_MEMORY_BUDGET_MB`，缺省 **1536 MB**）：
-        //   **⇒ 为什么要这个口子** ✗：这道闸挡的是"进程被 OOM 杀"✓，而**不可调的常量没法被测** ✗
-        //   ⇒ 判据只能在 3.8 GiB 的机器上真造 1.5 GiB 的文档才碰得到 ✗（谁都不会那么测 ✓）
-        //   ⇒ 于是它就成了"写了但永远不验"的那类断言 ✗（本轮补的正是这一条 ✓）。
-        //   顺带对运维有用 ✓：小机器可以把它调小（宁可拒绝，也别被 SIGKILL ✓）。
         const GC_MEMORY_BUDGET_DEFAULT_BYTES: u64 = 1_536 * 1_024 * 1_024; // 1.5 GiB
         let budget_bytes: u64 = std::env::var("YANSHI_GC_MEMORY_BUDGET_MB")
             .ok()
@@ -1026,7 +974,6 @@ impl Workspace {
         let mut unloaded_atoms = 0u64;
         for doc_id in &known {
             if !self.documents.contains_key(doc_id) {
-                // 用持久层的原子数**估算**（不必真的打开）✓
                 if let Some(persist) = &self.persist {
                     if let Ok(atoms) = persist.load_atoms(doc_id) {
                         unloaded_atoms += atoms.len() as u64;
@@ -1046,29 +993,14 @@ impl Workspace {
         }
         for doc_id in &known {
             if !self.documents.contains_key(doc_id) {
-                // 打不开就当它不存在 ✓（分级会因此偏保守：宁可把 blob 当孤儿也不误判为活跃 ✗）。
                 let _ = self.open_document(doc_id);
             }
         }
-        // **改成薄封装内核的 `plan_gc`** ✓ —— 我上一轮**自己重写了一份** ✗，
-        // 而 `crates/yanshi-core/src/blob.rs` 里**早就有**完整实现 ✓（`plan_gc` / `run_gc` ✓）：
-        // 根集 = `log.blob_roots() ∪ extra_roots ∪ active_manifest` ✓、
-        // **`extra_roots` 正是给"快照 Manifest 与 Stash"留的口子** ✓，
-        // 而且它有一条**我做漏的防御** ✓："根集里的 blob 一律不许进入 `expiring`" ✓。
-        // 教训照旧 ✓：**先搜内核，再写实现** ✗（这已经是同一类错误的第 N 次 ✓）。
         use std::collections::BTreeSet;
-        // ② 聚合成内核要的三个输入 ✓：
-        //  * 一份**合并所有文档**的日志 ✓（内核只收一份 `AtomLog` ✓；按文档分别调用是**错的** ✗ ——
-        //    那样"被 A 文档引用、B 文档没引用"的 blob 会在 B 的计划里被当成孤儿 ✗）；
-        //  * **所有文档**的活跃 Manifest ✓（`active_blob_manifest` **连图层 blob 一起算** ✓ ——
-        //    我上一轮只算了对象的 ✗）；
-        //  * `extra_roots` ✓：Stash 的引用 ✓ + **快照 Manifest**（服务端尚无快照 ✗ ⇒ 暂时为空 ✓，
-        //    将来有快照时按设计塞进这里 ✓）。
         let mut log = yanshi_core::AtomLog::new();
         let mut active_manifest: BTreeSet<yanshi_core::BlobHash> = BTreeSet::new();
         for document in self.documents.values() {
             for atom in document.log().iter() {
-                // 合并只为算"引用闭包" ✓ ⇒ 追加失败（重复 id 等）不影响根集 ✓，忽略即可 ✓。
                 let _ = log.append(atom.clone());
             }
             active_manifest.extend(document.state().active_blob_manifest());
@@ -1123,7 +1055,6 @@ impl Workspace {
                     .map(|entry| entry.size)
             })
             .sum();
-        // 各级排序只为报告稳定 ✓（内核已按哈希排过 ✓）。
         report.active_hashes.sort();
         Ok(report)
     }
@@ -1178,7 +1109,6 @@ impl Workspace {
             atoms,
             blob_refs,
         };
-        // 先落盘再记账 ✓：写失败就当作没搁置 ✓（否则重启后内存里那份**凭空消失** ✗）。
         if let Some(persist) = &self.persist {
             persist.write_stash(&entry)?;
         }
@@ -1292,15 +1222,8 @@ impl Workspace {
                 crate::tools::err_detail!(PreconditionFailed, format!("写不进偏好文件 {}：{error}", path.display()))
             })?;
         }
-        // **同步"钉住的 blob"** ✓（第 301 轮 ✓，A① 的收尾 ✓）：
         // 参考图是**用 `render_region` 产出**的 ✓ ⇒ 它天然落在"预览缓存"的管理范围里 ✓
-        // ⇒ `evict_replaced_previews` 会在**下一次渲染**时把"被替换的旧预览"删掉 ✗
-        // ⇒ 而它**正是用户设的参考图** ✓（调用栈实测：`write_fill_region` →
         //   `finish_mutation` → `render_region` → `evict_replaced_previews` → `remove` ✓）
-        // ⇒ 症状：`set_reference` 当场成功 ✓、**下一次落笔**就从磁盘消失 ✗
-        //   ⇒ `analyze_region` 报 `reference_not_found` ✓ —— **数据丢失**一类 ✓。
-        // **∴ 每次偏好变化后**（设 / 清参考图都走这里 ✓）把它发给**每个文档** ✓
-        //（参考图是**工作区级**的 ✓ ⇒ 哪个文档渲染都不许删它 ✓）。
         let mut pinned = std::collections::BTreeSet::new();
         if let Some(text) = self
             .preferences
@@ -1355,9 +1278,6 @@ impl Workspace {
         settings: DocumentSettings,
     ) -> Result<Self> {
         let persist = FileStore::open(root)?;
-        // **注入存储编码** ✓（用户实测：包里 91% 是未压缩 RGBA ⇒ 写入即压 ✓）。
-        // **哈希仍对明文算** ✓（core 的 `put` 做的 ✓）⇒ 内容寻址/去重/导入对账都不受影响 ✓
-        // —— 这条不变量由 `crates/yanshi-core/tests/blob_codec.rs` 守着 ✓。
         let store: Arc<dyn BlobStore> = Arc::new(
             persist
                 .blob_store()?
@@ -1424,20 +1344,10 @@ impl Workspace {
         session: &str,
     ) -> Result<&mut Document> {
         let doc_id = spec.doc_id.clone();
-        // **`doc_id` 是目录名 ⇒ 建之前过白名单** ✓（路径穿越）：
-        //   `new_document` 是此前**唯一**没校验的建文档入口 ✗ —— `try_stroke` 会把
         //   `attempt_root().join(&doc_id)` 落到 `/tmp/yanshi-attempts` **之外**；
         //   持久层则会在 `doc_dir` 的 `debug_assert!` 上 panic（debug）或静默改道
-        //   到 `docs/_invalid`（release）✗。放在这里 ⇒ 所有建文档路径共用一份守卫 ✓。
         crate::persist::FileStore::validate_doc_id(&doc_id)?;
-        // **★ 画布尺寸上限** ✓（第 1418 轮；外部 D-12）
-        //   **⇒ 原缺陷** ✗：`POST /api/documents` 接受 **100000×100000**（= **10^10 像素**）⇒
-        //     实测**真的建成**了（惰性分配，所以当场不炸）⇒ 但**任何一次全幅渲染/导出**
-        //     都要 ≈ **40 GB** 内存 ⇒ 变成一次**必然的 OOM** ✗
         //   **⇒ 注意**：`new_document` **工具**那条路早有 `clamp(1, 65536)` ✓
-        //     ⇒ 而 **HTTP 这条路没有** ✗ ⇒ 所以同一个参数两条路行为不同 ✓
-        //   **⇒ ⇒ 所以**在这里也拒绝**，并说清上限 ✓
-        //   **⇒ 上限**：单边 `16384`（GPU 常见最大纹理边）＋ 总像素 `2^28`（≈ 2.68 亿 ⇒ 1 GiB RGBA）
         const MAX_CANVAS_EDGE: u32 = 16_384;
         const MAX_CANVAS_PIXELS: u64 = 1 << 28;
         if spec.width > MAX_CANVAS_EDGE || spec.height > MAX_CANVAS_EDGE {
@@ -1455,11 +1365,8 @@ impl Workspace {
                 return Err(crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 已存在于磁盘")));
             }
         }
-        // **★ C2 预算闸（RSS 修复 paint-rss）：新建也是"装入" ★**：
         // 修前闸只接在 `open_document_inner` 里，新建走 `create_document` 全程
-        // 绕闸 ⇒ 连续新建 30 个文档、预算 2GB 也一次不触发卸载，直接顶到 OOM
         // （定位报告 §5 第 3 条）。新建文档磁盘原子数为 0、入量估算为 0，
-        // 闸按已载入总量腾位（LRU 卸载空闲文档）；全 busy 且仍超 ⇒ 拒绝新建。
         // 注意顺序：先过闸、再创建——闸拒绝时新文档尚未创建，无半截状态；
         // 闸里卸载的是**别的**文档，不含本 id。
         self.enforce_doc_budget_for_open(&doc_id)?;
@@ -1474,9 +1381,7 @@ impl Workspace {
         // C2：新建即载入、即「刚使用过」——记 LRU 序号。
         self.touch_doc(&doc_id);
         self.created += 1;
-        // **初始原子走提交路径的同一条咽喉** ✓（`flush_journal` ✓）⇒ 一份实现 ✓、
         // 水位与落盘同步推进 ✓（旧写法自己循环 `append_atom` ✗ ⇒ 水位会停在 0 ⇒ 下次提交**重复追加** ✓）。
-        // **初始原子走提交路径的同一条咽喉** ✓（`flush_journal` ✓）⇒ 一份实现 ✓、
         // 水位与落盘同步推进 ✓（旧写法自己循环 `append_atom` ✗ ⇒ 水位会停在 0 ⇒ 下次提交**重复追加** ✓）。
         self.flush_journal(&doc_id)?;
         if let Some(persist) = &self.persist {
@@ -1486,13 +1391,8 @@ impl Workspace {
                 height: spec.height,
                 created_at: yanshi_core::now_ms(),
                 tokens: Vec::new(),
-                // **新文档从第一枚令牌起就写摘要** ✓（审计 H-2③）⇒ 不存在明文窗口 ✓。
                 tokens_hashed: true,
             })?;
-            // **★ 顺手把"最新可用快照"落盘（待办 ① ✓，2026-10-15 ✓）★**
-            //   **调用处不写"存不存在"的判断** ✓：`save_snapshot` **自带幂等** ✓（已存在 ⇒ `Ok(false)` ✓）
-            //     —— 引擎已有的不做第二遍 ✓。
-            //   **失败只记 stderr** ✗✓：快照只是**加速**用的 ✓ ⇒ **绝不让提交失败** ✓。
             let document = self.documents.get(&doc_id).expect("刚插入");
             if let Some(snapshot) = document.latest_usable_snapshot() {
                 if let Err(error) = persist.save_snapshot(&doc_id, snapshot) {
@@ -1519,9 +1419,6 @@ impl Workspace {
         actor: &str,
         session: &str,
     ) -> Result<usize> {
-        // **副本目标 id 也要过白名单** ✓（审计 P3 #14）：`create_document` 内部有校验 ✓
-        // 但在它之前 `open_document(from)` 已跑完 ✓ —— 校验提前到入口 ✓
-        // 让 400 在门口就发生，而不是静默落 `docs/_invalid` ✓。
         crate::persist::FileStore::validate_doc_id(to)?;
         let (width, height, background, atoms) = {
             let source = self.open_document(from)?;
@@ -1534,8 +1431,6 @@ impl Workspace {
         self.create_document(spec, actor, session)?;
         let mut copied = 0usize;
         for atom in atoms {
-            // 跳过**文档自建**事件：新文档由 `create_document` 自己产生了一条等价事件 ✓，
-            // 原样重放源文档那条会出现两个 create ✗。
             if atom.kind == yanshi_core::AtomKind::CreateDocument {
                 continue;
             }
@@ -1769,7 +1664,6 @@ impl Workspace {
         self.doc_evictions += 1;
         self.doc_last_eviction = Some((doc_id.to_owned(), reason.to_owned()));
         // RSS 修复 paint-rss：只丢文档不归还堆，卸载的内存仍有 ~60% 滞留 arena
-        // （与 close 同一分配器层，定位报告 §3.2）⇒ 卸完即归还一次。
         yanshi_heap::release_heap_to_os();
     }
 
@@ -1857,16 +1751,13 @@ impl Workspace {
     /// **打开文档（计时包装 ✓）** —— 第 71 轮 ✓：把整段耗时记进文档 ✓，
     /// 供 `get_document` 以 `open_ms` 报出 ✓（**加载在工具开始之前 ⇒ 装不进 `total_ms`** ✗）。
     pub fn open_document(&mut self, doc_id: &str) -> Result<&mut Document> {
-        // **C-02（第三轮复审）**：先校验 doc_id ⇒ 否则 ../ 可穿越写任意目录
         crate::persist::FileStore::validate_doc_id(doc_id)?;
         let started = std::time::Instant::now();
-        // 第一次调用**真正做加载** ✓（第二次只是 map 查找 ✓ ⇒ 极快 ✓）。
         self.open_document_inner(doc_id)?;
         // C2：打开即「使用」——刷新 LRU 序号（冷开、热开都算）。
         self.touch_doc(doc_id);
         let ms = started.elapsed().as_millis() as u64;
         let document = self.open_document_inner(doc_id)?;
-        // **只在"冷开"时写入** ✗：已打开的文档走的是"取出来"那条 ✓ ⇒ 不该覆盖真实读数 ✓。
         if document.open_ms() == 0 {
             document.set_open_ms(ms);
         }
@@ -1878,12 +1769,7 @@ impl Workspace {
             // C2 预算闸（期 2）：装入前先腾位/拒绝——闸只对「新
             // 装入」触发，已载入文档的热开不重复过闸。
             self.enforce_doc_budget_for_open(doc_id)?;
-            // **打开路径的分阶段计时** ✓（第 1493 轮 ✓）—— 外部报告实测 15.1 MB 文档
-            // `get_document` 要 **294.6 s** ✗，但报告自己说**没做 profiling** ✗。
             // 读代码只能把候选排到 `load_atoms`／`load_render`／`load_preview`／`load_meta`
-            // 与令牌恢复 ✗（`put`／`restore_persisted_*`／`with_atoms`／`full_fold` 都已按量级排除 ✓）。
-            // 用 `YANSHI_OPEN_TIMING=1` 打开 ✓ ⇒ 把六段耗时打到 stderr ✓，报告方可用**同一份文档**
-            // 复跑取得分层数据 ✓（**∴ 我构造的输入 ≠ 产品真实输入” ✓）。
             let timing = std::env::var_os("YANSHI_OPEN_TIMING").is_some();
             let mut marks: Vec<(&str, std::time::Instant)> = Vec::new();
             let mut mark = |name: &'static str| {
@@ -1901,31 +1787,10 @@ impl Workspace {
             let (atoms, base, render, preview) = match &self.persist {
                 Some(persist) => {
                     mark("load_atoms");
-                    // **★★★ 「快照 ＋ 尾巴」打开**暂时停用** ✗ ★★★**（2026-10-16 ✓；**本机独立复现 ＋ 第三方同报** ✓）
                     //
-                    // **∴ 症状 ✗**（**本机实测 ✓**）：文档原子数 ≥ `SNAPSHOT_LAG_ATOMS`（**1000** ✓）时
-                    //   磁盘上会出现 `snapshot-<seq>.json` ✓ ⇒ 之后**换一个进程重开** ✓ 就走下面那条
-                    //   「快照 ＋ 尾巴」✓ ⇒ **开出来 `head_seq` 是 0** ✗、**再提交一笔直接失败** ✗：
-                    //   `渲染区域 Bbox {0,0,1,1} 与文档 0×0 不相交` ✓，此后 `get_document` 取不到 ✗。
-                    //   （实测脚本：造 1000 原子 ⇒ 落快照 ⇒ 新进程重开 ⇒ `layers=3/objects=997` 但
-                    //    `head_seq=0` ✓ ⇒ 再画一笔 `ok=false` ✓。）
                     //
-                    // **∴ 根因 ✗**（与第三方报告的诊断一致 ✓）：快照只喂给 `open_from_snapshot`（**状态** ✓），
-                    //   而**日志**只装了快照之后的 tail ✓ ⇒ 后续提交走 `IncrementalFolder` 时
-                    //   **从 tail 的零基础开始折叠** ✗ ⇒ **快照里那些图层在第一次提交后就没了** ✗
-                    //   ⇒ **∴ 这不是"慢"** ✗ 而**是"可编辑文档被开坏"** ✓ ★
-                    //   **∴ 原子日志本身没丢 ✓**（磁盘上 `atoms.jsonl` 是完整的 ✓）—— 丢的是"这一进程理解的状态" ✓。
                     //
-                    // **∴ 处置 ✗**：**可编辑的文档一律从完整权威日志打开** ✓（`load_atoms` 全量 ＋ `base=None` ✓），
-                    //   直到**折叠与历史操作都支持"快照基座"**为止 ✓ —— 也就是第三方验证过的那条路 ✓
-                    //   （它实测：冷开续画、撤销、再次冷开都保留原内容 ✓、PNG 逐字节一致 ✓）。
-                    //   **∴ 代价如实说 ✗**：**冷开要多读多折历史** ✓（大文档上这是实打实的 I/O ✗）——
-                    //   **∴ 但"打开就能用"优先于"打开快"** ✓。
-                    //   **∴ 什么时候能把它放回来 ✗**：当 `IncrementalFolder` 能**以快照为基座**折叠 ✓
                     //   （或提交路径能区分"快照基座 ＋ tail" ✓）⇒ 那时**带着判据**（冷开 ⇒ 续写 ⇒ 层/对象/锚点
-                    //   一个不少 ＋ 两次冷开出图逐字节一致 ✓）再打开 ✓。
-                    //   **∴ `open_from_snapshot` 与 `load_atoms_since` 先留着** ✓（都是 `pub` ✓，
-                    //   将来恢复这条路要用 ✓；现在没有调用点 ✓）。
                     let (atoms, base) = (persist.load_atoms(doc_id)?, None);
                     mark("load_render");
                     let render = persist.load_render(doc_id)?;
@@ -1937,16 +1802,12 @@ impl Workspace {
                 None => (Vec::new(), None, None, None),
             };
             let atoms_len = atoms.len();
-            // **★ 有快照时尾巴可以是空的** ✗✓：只按 `atoms.is_empty()` 判会把**好文档误报成不存在** ✗
-            //   ⇒ 判据是"**既没尾巴、也没快照**" ✓（`§49 之补十六` ✓）。
             if atoms.is_empty() && base.is_none() {
                 return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 不存在")));
             }
             if timing {
                 mark("before_doc_open");
             }
-            // **`base = None` 时与老 `open` 等价** ✓ ⇒ 没持久化存储那条路**行为不变** ✓
-            //   （`Document::open` 本身**没动** ✗ ✓）。
             let mut document = Document::open_from_snapshot(
                 Arc::clone(&self.store),
                 doc_id,
@@ -1957,16 +1818,11 @@ impl Workspace {
             if timing {
                 mark("after_doc_open");
             }
-            // **★ 记下"打开时读了多少原子"（2026-10-15 ✓；待办 ①）★**
-            //   现在它**等于全量** ✓（因为还没有快照 ✓）⇒ ⇒ 将来加了"快照 ＋ 尾巴"后
-            //   它应当**明显变小** ✓ —— 判据就断言这一点 ✓（变异：退化成全量读 ⇒ 变大 ⇒ 红 ✓）。
             document.set_atoms_read_on_open(atoms_len as u64);
             if let Some((seq, png)) = render {
                 // 打开即图片（14.5/6.2）：**复用持久化渲染**，不重放历史。
                 //
                 // `restore_persisted_render` **不解码像素** ✗（4K 解码实测 153.7s ✓）——
-                // 它只从 PNG 头读尺寸 ✓，把"整幅、且与 HEAD 一致"的那份记成**整幅区域渲染的缓存** ✓
-                //（下一次整幅请求直接命中 ✓，省掉实测 142s 的重渲染 ✓）。
                 let hash = self.store.put(&png)?;
                 if timing {
                     mark("after_render_put");
@@ -1977,9 +1833,6 @@ impl Workspace {
                 mark("after_render_restore");
             }
             if let Some((seq, png)) = preview {
-                // **小图才是增量预览的基座** ✓（256² 解码 ~1s ✓）：接回像素 ✓ + 算出脏区 ✓
-                // ⇒ 第一个新连接的预览只重渲染 `(seq, HEAD]` ✓，而不是整幅 ✗
-                //（实测落后 9 个 atom 时整幅 122s ✓）。
                 let hash = self.store.put(&png)?;
                 if timing {
                     mark("after_preview_put");
@@ -1992,8 +1845,6 @@ impl Workspace {
                     mark("before_meta");
                 }
                 if let Some(meta) = persist.load_meta(doc_id)? {
-                    // **旧格式（明文）按原文恢复，新格式（摘要）直接入表** ✓（审计 H-2③）：
-                    // 迁移只发生在**下一次写入** ✓ ⇒ 读路径必须认两种格式 ✓，不能只认一种 ✗。
                     let hashed = meta.tokens_hashed;
                     for record in meta.tokens {
                         if hashed {
@@ -2012,8 +1863,6 @@ impl Workspace {
                     }
                 }
             }
-            // 末尾也要打一个点 ✓：差值按相邻两点算 ⇒ 没有后继点的那一段**永远打不出来** ✗
-            //（上一版就漏了 `restore_meta` ✓）。
             if timing {
                 mark("after_meta");
             }
@@ -2030,29 +1879,13 @@ impl Workspace {
                 }
                 eprintln!("{report}");
             }
-            // **日志是从磁盘读来的 ⇒ 水位直接推到 HEAD** ✓：这些原子本来就在 `atoms.jsonl` 里 ✓，
-            // 下一次提交只该追加**新**的那些 ✓（漏了这一行的后果是**重复追加** ✗ —— 可见 ✓，
-            // 比**漏写** ✓ 好发现，这正是水位方向选"保守重放"的理由 ✓）。
             let head = document.log().head_seq();
             document.set_journal_watermark(head);
             self.documents.insert(doc_id.to_owned(), document);
-            // **"只解压到 `--root`"那条路也要能把省掉的位图补回来** ✓。
             //
-            // **为什么必须在这里做** ✗：README 的还原方式是"把包解开到 `<root>/`" ✓ ——
             // 那条路**根本不经过 `import_project`** ✓（没有工具调用 ✓）⇒ 只有渲染器直接读 CAS ✓。
-            // 若不在这里补 ✓，`export_project` 省掉的那些位图就**永远缺着** ✗
-            // ⇒ 打开是**静默不完整的画** ✓（有告警 ✓，但谁也不该被迫看这种画 ✓）。
             //
-            // **正常文档零成本** ✓：每个引用先问一次 `store.exists` ✓（几百次文件存在性检查 ✓），
-            // 只有**真的缺**且**配方可重放**才落笔 ✓ ⇒ 平时的打开**一次重放都不做** ✓；
-            // 补回来的会**写进本地 CAS** ✓ ⇒ 第二次打开就是普通的读 ✓（本地缓存 ✓）。
             let (replayed, unreplayable) = self.materialize_pending_replayable_blobs(doc_id)?;
-            // **"全部重放失败"也必须记账** ✓（第 725 轮；外部审计 S-03）
-            //   **⇒ 缺陷**：条件原来只有 `replayed > 0` ✗ ⇒ 当 `replayed == 0` 且
-            //     `unreplayable > 0`（**一个都没补回来**）时，`set_unreplayable_blobs` **不执行** ✗
-            //     ⇒ 文档状态把"全失败"报成 `blobs_unreplayable = 0` ✓ ⇒ **最坏的一种静默** ✓
-            //     （调用方看到"没有不可重放的" ⇒ 以为画是完整的 ✓）。
-            //   **⇒ 判据**：`blobs_replayed == 0` 且有不可重放的 ⇒ 那个计数必须 > 0 ✓。
             if replayed > 0 || unreplayable > 0 {
                 if let Some(document) = self.documents.get_mut(doc_id) {
                     document.set_replayed_blobs(replayed);
@@ -2071,7 +1904,6 @@ impl Workspace {
         session: &str,
     ) -> Result<&mut Document> {
         let doc_id = spec.doc_id.clone();
-        // **C-02（第三轮复审）**：先校验 doc_id ⇒ 否则 ../ 可穿越写任意目录
         crate::persist::FileStore::validate_doc_id(&doc_id)?;
         if self.documents.contains_key(&doc_id) {
             return self.document_mut(&doc_id);
@@ -2243,7 +2075,6 @@ impl Workspace {
         let removed = self.documents.remove(doc_id).is_some();
         if removed {
             // RSS 修复 paint-rss：只丢文档不归还堆，关完仍有 ~60% 滞留 arena
-            // （定位报告 §3.2：关完 12 文档静置后仍滞留 2,073MB）⇒ 关完即归还一次。
             yanshi_heap::release_heap_to_os();
         }
         removed
@@ -2287,8 +2118,6 @@ impl Workspace {
     ///    **别的来源的孤儿**（历史遗留、没有任何文档引用 ✓）**不在本次范围内** ✗：
     ///    那是孤儿回收（`collect_garbage` ✓）的事 ✓，这里**不冒领** ✓。
     pub fn delete_document(&mut self, doc_id: &str) -> Result<Value> {
-        // **路径安全** ✗：`doc_id` 会被拼进目录名 ✓ ⇒ 形状不对就当场拒绝 ✓
-        //（删除是不可逆动作 ✓，宁可多一条检查 ✗）。
         if doc_id.is_empty()
             || doc_id.contains('/')
             || doc_id.contains('\\')
@@ -2310,8 +2139,6 @@ impl Workspace {
         if !in_memory && !persisted {
             return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 不存在 ⇒ 没有可删除的东西")));
         }
-        // **引用计数必须在删之前算** ✗：文档目录一删，它的日志就读不出来了 ✓
-        //（`document_blob_roots` 要读它 ✓）。
         let referenced_by_target = self.document_blob_roots(doc_id)?;
         let referenced_elsewhere = self.referenced_blobs_except(Some(doc_id))?;
         let only_here: Vec<String> = referenced_by_target
@@ -2320,7 +2147,6 @@ impl Workspace {
             .collect();
         // **跨服务误删防护**（GC 隔离分期）：`only_here` 是"只有这份文档引用"，
         // 但"引用"只看**本进程**——别的服务刚 `put`、还没 `import` 的 blob
-        // 在这里也是"只有它引用"（甚或零引用）⇒ 不能跟着删。
         // 只删年龄 ≥ 门槛的；新鲜的留下来当孤儿，由 TTL GC 回收。
         // `list()` 失败或 blob 不在清单里时宁可全留（fail-safe），不可误删。
         let now = yanshi_core::now_ms();
@@ -2351,14 +2177,10 @@ impl Workspace {
         if let Some(dir) = &dir {
             if persisted {
                 freed_bytes = directory_bytes(dir);
-                // **F1：删目录之前先丢掉该文档缓存的追加句柄** ✓ ——
                 // 否则句柄仍指着已 unlink 的 inode，后续追加会"成功"写进一个谁也读不到的
-                // 空文件（静默丢数据 ✗）。`remove_dir_all` 之后该 id 可被重新建文档复用 ✓。
                 if let Some(persist) = self.persist.as_ref() {
                     persist.close_journal_handle(doc_id);
                 }
-                // **先删磁盘、再摘内存** ✓：磁盘删失败就**什么都没变** ✓
-                //（反过来的话会留下"内存里没了、磁盘上还在"的半截状态 ✗）。
                 std::fs::remove_dir_all(dir).map_err(|error| {
                     crate::tools::err_detail!(PreconditionFailed, format!("删不掉文档目录 {}：{error} ⇒ 文档保持原样（没有半删状态）", dir.display() ))
                 })?;
@@ -2370,20 +2192,10 @@ impl Workspace {
             // （定位报告 §3.2：DELETE 删完仍滞留 59.5%，与 close 同形）。
             yanshi_heap::release_heap_to_os();
         }
-        // **删除时也要清掉"上次看到的盘上长度"** ✓（第 767 轮）
-        //   **⇒ 缺陷（我自己第 762 轮引入的）**：`disk_len_seen` 按 `doc_id` 记 ✓
-        //     ⇒ 文档删掉后**条目留着** ✗ ⇒ ①**小内存泄漏**（每个删过的 id 一条 ✓）；
-        //     ②**更麻烦的一条**：同 id 重建后，若新文件长度**恰好等于**旧长度 ✓
-        //     ⇒ 缓存命中 ⇒ **跳过读盘** ⇒ **漏掉别的写者的原子** ✗（概率低但会静默错 ✓）。
         self.disk_len_seen.remove(doc_id);
-        // **真正删存储这一件事只有一处实现** ✓（`collect_orphan_blobs` ✓）——
-        // 删除这层只负责**算出"哪些只有它引用"** ✓。
         //（上面已按年龄筛过：`deletable` 才进删除，新鲜的留在 `deferred_fresh` 里。）
         let (blobs_deleted, blob_bytes_freed) = self.collect_orphan_blobs(&deletable)?;
         Ok(json!({
-            // **`ok` 必须有** ✗：本服务**每一个**回执都带它 ✓，而第一版这里漏了 ✓
-            // ⇒ 查看器按 `value.ok` 判成败 ✓ ⇒ **删除其实成功了，界面却报 "unknown"** ✗
-            //（真浏览器判据当场抓到 ✓ —— 这正是"同一份回执要两处都读得懂"的那类错 ✓）。
             "ok": true,
             "deleted": true,
             "doc_id": doc_id,
@@ -2412,7 +2224,6 @@ impl Workspace {
         let mut roots = std::collections::BTreeSet::new();
         if let Some(document) = self.documents.get(doc_id) {
             roots.extend(document.log().blob_roots());
-            // **活跃 Manifest 也要算** ✓：它连**图层**的 blob 一起算 ✓（只数对象的会漏 ✗）。
             roots.extend(document.state().active_blob_manifest());
             return Ok(roots);
         }
@@ -2482,14 +2293,6 @@ impl Workspace {
                     height: document.state().height,
                     atoms: document.atom_count(),
                     head_seq: document.head_seq(),
-                    // **存活实体** ✓ —— 这里原来直接数 `state.*.len()` ✗，
-                    // 而那里面**包含墓碑** ✓（删除可撤销、日志可重放的基础 ✓）
-                    // ⇒ 同一个文档、同一瞬间会出现两个数 ✓：
-                    // 列表说"241 个对象" ✗、而 `list_objects` 说"0 个" ✓（实测 ✓）。
-                    // 本项目早就为 `get_document` 修过同一件事 ✓
-                    //（`document_summary.rs` 的用例 ✓），但我上一轮只修了**未打开文档**那一路 ✗
-                    // ⇒ 两条路**又不一致** ✓ —— 这正是"同一事实两处各算一遍"的必然结果 ✓。
-                    // 现在三处（`get_document` / 未打开 / 已打开）用**同一条谓词** ✓。
                     layers: document
                         .state()
                         .layers
@@ -2514,15 +2317,6 @@ impl Workspace {
                 }
                 let meta = persist.load_meta(&doc_id)?;
                 let atoms = persist.load_atoms(&doc_id)?;
-                // **未打开的文档也要如实计数** ✓ —— 这里原来**写死 `layers: 0, objects: 0`** ✗，
-                // 于是"任何关闭着的文档"都被报成零对象 ✓（列表里 144 项全显示为空 ✓）。
-                // **后果很实在** ✗：我按这个字段挑"空文档"去清理 ✓ ⇒ 把
-                // `sample-watercolor`（56 个对象 ✓）与 `sample-brush`（260 个 ✓）当成空的清掉了 ✗
-                //（幸好是**移到备份**而不是删除 ✓，已全部恢复 ✓）。
-                // **教训** ✓：两个来源互相矛盾时（`get_document` 说有 56 ✓、列表说 0 ✗）
-                // **必须先对账再动手** ✓ —— 我这次是先动手后发现 ✗。
-                // 做法 ✓：原子**本来就已读出** ✓（上一行 ✓）⇒ 折一遍即可 ✓，成本是增量的 ✓，
-                // 口径与"已打开文档"**完全一致** ✓（同一套折叠 ✓ ⇒ 不会两处各算一套 ✗）。
                 let folded = yanshi_core::fold::fold_atoms(
                     yanshi_core::state::DocumentState::default(),
                     &atoms,
@@ -2531,20 +2325,6 @@ impl Workspace {
                     doc_id.clone(),
                     DocumentSummary {
                         doc_id: doc_id.clone(),
-                        // **★ 尺寸也必须从**折叠结果**取 ✗ ★**（**真实用户报告 ✓，2026-10-16 ✓）：
-                        //   **∴ 症状 ✗**：`yanshi-mcp` 对**已存在**的文档报 **0×0** ✗
-                        //     而 `yanshi-serve` 报对 ✓（**同一份磁盘** ✓）⇒ 后续 `brush_stroke` 无法继续 ✗。
-                        //   **∴ 根因 ✗**：这里原先**只读 `meta.json`** ✓ 且缺失时 `unwrap_or(0)` ✗
-                        //     ＋ **∴ 而**上面几行**已经为 `layers`/`objects` 折过原子了** ✓
-                        //       ⇒ **∴ 于是**同一个响应里出现「`width:0,height:0` ✗＋`layers:2,objects:1` ✓」
-                        //         这种**自相矛盾** ✓（本机实测 ✓）。
-                        //   **∴ 为什么 serve 正常 ✗**：**serve 每个请求都按需打开文档** ✓
-                        //     ⇒ 走"已打开"分支 ⇒ 尺寸来自**状态** ✓；
-                        //     **MCP 只**预打开自己的 `--doc`**✗ ⇒ 别的文档走"未打开"这一支 ✗
-                        //       ⇒ **∴ 会话挂在 A 上时 B 就报 0×0** ✗（实测 ✓）。
-                        //   **∴ 修法 ✗**：与 `layers`/`objects` **同一个来源** ✓ ——
-                        //     **原子里的 `new_document` 本来就带着真实尺寸** ✓
-                        //     ⇒ **引擎已有的不做第二遍** ✓；折叠给不出（空日志 ✓）才回落到 `meta.json` ✓。
                         width: if folded.state.width > 0 {
                             folded.state.width
                         } else {
@@ -2603,8 +2383,6 @@ impl Workspace {
     ) -> Result<CommitResult> {
         // **#11 路线 C**：硬闸在提交之前（先算量度再落原子；拒绝不追加原子、不 journal）。
         self.check_session_memory_hard_gate()?;
-        // **提交与落盘解耦** ✓：先拿到提交结果（可能是 Err ✓），**再按水位落盘** ✓ ——
-        // 冲突拒绝在返回 Err 之前已把冲突图层原子追加进日志 ✓，
         // 旧写法 `commit_as_timed(...)?` 会**短路掉落盘** ⇒ 那条原子只在内存 ✗ ⇒ 重开就没了 ✓。
         let attempt = {
             let document = self.document_mut(doc_id)?;
@@ -2654,7 +2432,6 @@ impl Workspace {
         let mut results = Vec::with_capacity(atoms.len());
         for atom in atoms {
             // **同 `commit_timed` 的规矩** ✓：先落盘（按水位 ✓）再传播提交结果 ⇒
-            // 失败路径追加的原子（冲突图层 ✓）也进 `atoms.jsonl` ✓。
             let attempt = {
                 let document = self.document_mut(doc_id)?;
                 document.commit_as_timed(atom, actor, owner, Some(changeset_id.clone()), phases)
@@ -3046,7 +2823,6 @@ impl Workspace {
         let mut render: Option<(u64, Vec<u8>)> = None;
         let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
         let mut names: Vec<String> = Vec::new();
-        // `blobs.encoding` 声明的编码 ✓（缺省 ⇒ 明文 ✓，兼容手写的包/测试夹具 ✓）。
         let mut blob_encoding: Option<String> = None;
         for entry in &entries {
             names.push(entry.path.clone());
@@ -3057,8 +2833,6 @@ impl Workspace {
                 meta_text = Some(String::from_utf8_lossy(&entry.bytes).into_owned());
             } else if path == "render.png" {
                 // **seq 缺省 0** ✓，随后若包里有 `render.seq` 就覆盖它 ✓
-                //（我第一版这里去"探测"了一个根本不存在的文档 ✓ —— 那是**写歪了的胡话** ✗，
-                //  编译器没拦住它，是我自己回读时发现的 ✓ ⇒ 回读代码这一步不能省 ✓）。
                 void_seq(&mut render, 0, entry.bytes.clone());
             } else if path == "render.seq" {
                 let text = String::from_utf8_lossy(&entry.bytes);
@@ -3070,20 +2844,16 @@ impl Workspace {
                     }
                 }
             } else if path == "blobs.encoding" {
-                // **显式声明** ✓（不是"试着解一下" ✗）：值不认识就明确拒绝 ✓。
                 blob_encoding = Some(String::from_utf8_lossy(&entry.bytes).trim().to_owned());
             } else if let Some(rest) = path.strip_prefix("blobs/sha256/") {
-                // 形如 `<ab>/<cd>/<64 位十六进制>` ✓
                 if let Some(hex) = rest.rsplit('/').next() {
                     blobs.push((hex.to_ascii_lowercase(), entry.bytes.clone()));
                 }
             }
-            // **其余（`BUILD-INFO` / `README.txt`）忽略** ✓ —— 它们是给人看的 ✓，不影响还原 ✓。
         }
         let Some(atoms_text) = atoms_text else {
             return Err(crate::tools::err_detail!(InvalidArgument, format!("这不是一个工程包：里面没有 atoms.jsonl ⇒ 实际内容：{}", names.join(" / ") )));
         };
-        // **目标 id** ✓：调用方给的优先 ✓，否则用 meta.json 里记的 ✓。
         let meta: Option<DocumentMeta> = match &meta_text {
             Some(text) => Some(serde_json::from_str(text).map_err(|error| {
                 crate::tools::err_detail!(InvalidArgument, format!("包里的 meta.json 解析不了：{error}"))
@@ -3096,24 +2866,11 @@ impl Workspace {
             .ok_or_else(|| {
                 crate::tools::err_detail!(InvalidArgument, "既没给 doc_id，包里也没有 meta.json ⇒ 无法确定要导入成哪个文档")
             })?;
-        // **只导入、绝不覆盖** ✗（不可逆的事不做 ✓）。
-        // 判据与 `new_document` 的"已存在 ⇒ 打开"**共用** [`Workspace::document_exists`] ✓
-        //（内存 ✓ 或磁盘 ✓ 都算存在 ✓）—— 两处各写一份必然漂移 ✗。
         if self.document_exists(&doc_id) {
             return Err(crate::tools::err_detail!(Conflict, format!("文档 {doc_id} 已经存在 ⇒ **不会覆盖** ✗ ⇒ 请换一个 doc_id（或先把它删掉 / 移走 ✓）" )));
         }
-        // **先把 blob 落进内容寻址存储并逐个核对** ✓（不符就整体拒绝 ✓，不留半成品 ✓）。
         //
-        // **顺序很重要** ✗：**先按 `blobs.encoding` 解码** ✓、**再对"解出来的明文"核哈希** ✓
-        // —— 哈希的定义就是**对明文**算的 ✓（`blob_codec.rs` 的注释 ✓：
-        // "哈希仍对明文算 ⇒ 内容寻址/去重/导入对账都不受影响" ✓）⇒ 反过来就会把好包判成坏包 ✗。
         //
-        // **只有一种编码，而且是显式声明的** ✗（用户裁定：不做兼容 ✓）：
-        // * 有 blob 却**没有** `blobs.encoding` ⇒ **拒绝** ✓ —— 这正是"导出写明文、
-        //   而读端只认编解码器"那个**不对称缺陷**的入口 ✓；给一个**默认按明文读**的兜底 ✗
-        //   只会把这一类 bug **藏起来** ✓（"看起来导入了、其实字节解释错了" ✗）；
-        // * 声明了别的编码 ⇒ **拒绝** ✓（不认识就是不认识 ✓）。
-        // **没有 blob 的包**（纯矢量文档 ✓）不要求清单 ✓ —— 没有东西要用它解释 ✓。
         if !blobs.is_empty() {
             match blob_encoding.as_deref() {
                 Some(PACKAGE_BLOB_ENCODING) => {}
@@ -3142,7 +2899,6 @@ impl Workspace {
         }
         // **bake 缺失 Blob 策略**（第二轮第 4 条）：在写 atoms.jsonl 与
         // open_document **之前**检查包内有效 BakeLayer 集合；此时 CAS 已 put
-        // 了包内 blob（无害），但原子日志尚未落盘、文档尚未打开 ⇒ 拒绝导入
         // 不留半成品文档。`replay_and_heal` 在此先行重放验哈希，失败同样在
         // 落盘前报错；成功后才继续落盘与打开。
         let (baked_blobs_healed, replayed_ms, replayed_atom_count) = {
@@ -3215,11 +2971,7 @@ impl Workspace {
             }
             (healed, started.elapsed().as_millis(), replayed_atom_count)
         };
-        // **落盘** ✓：原子日志 + 元数据（+ 渲染缓存 ✓）。
         let dir = persist.doc_dir(&doc_id);
-        // **F1：导入会用 `fs::write` 整体改写 `atoms.jsonl`** ✓ —— 先丢掉缓存句柄，
-        // 否则旧句柄还挂在同一 inode 上（truncate 后仍写 EOF，看似无害 ✓）
-        // 但导入失败/重试时会指向一个"半写"的日志 ✓ ⇒ 统一在改写前失效 ✓。
         persist.close_journal_handle(&doc_id);
         std::fs::create_dir_all(&dir).map_err(|error| {
             crate::tools::err_detail!(PreconditionFailed, format!("建不了文档目录 {}：{error}", dir.display()))
@@ -3228,32 +2980,20 @@ impl Workspace {
             crate::tools::err_detail!(PreconditionFailed, format!("写不进原子日志：{error}"))
         })?;
         if let Some(meta) = &meta {
-            // **元数据要写成"这次导入的那个 id"** ✓（第 728 轮；外部审计 S-04）
-            //   **⇒ 缺陷**：`meta` 来自**包里的** `meta.json` ✓ ⇒ 它的 `doc_id` 是**原文档**的 ✗
-            //     ⇒ `save_meta` 按 `meta.doc_id` 建目录 ⇒ **新文档的元数据写进原文档的目录** ✓
-            //     ⇒ 两个文档的 `meta.json` 互相覆盖 ✓（跨文档污染，且**没有任何信号** ✓）。
-            //   **⇒ 判据**：`import_project(doc_id=doc_copy)` 之后，`docs/doc_copy/meta.json`
-            //     必须存在且里面是 `doc_copy` ✓（`import_project::importing_under_a_new_id_…` ✓）。
             let mut meta = meta.clone();
             meta.doc_id = doc_id.clone();
             persist.save_meta(&meta)?;
         }
         if let Some((seq, png)) = &render {
             if !png.is_empty() {
-                // **`Seq` 是 `u64` 的别名** ✗（不是新类型 ✓）⇒ 直接传值 ✓。
                 let _ = persist.save_render(&doc_id, *seq, png);
             }
         }
-        // **载进工作区** ✓ —— 到这一步文档才算真的可用 ✓（能画、能导、能被 MCP 看到 ✓）。
         self.open_document(&doc_id)?;
-        // **包省掉的位图由 `open_document` 内部补回来** ✓（导入与"解压到 `--root`"两条路共用 ✓）。
         let replayed = self
             .document(&doc_id)
             .map(|document| document.replayed_blobs())
             .unwrap_or(0);
-        // **★ "补不回来"的条数必须**写进响应 ✗ ★**（第 942 轮 ✓）：
-        //   **∴ 为什么 ✗**：**静默丢弃**是**本仓头号病根 ✗** ⇒
-        //     **∴ 导入者**必须**一眼看到"**有几笔没补回来 ✓" ✓**** ✓✓
         let unreplayable = self
             .document(&doc_id)
             .map(|document| document.unreplayable_blobs())
@@ -3262,11 +3002,6 @@ impl Workspace {
             .lines()
             .filter(|line| !line.trim().is_empty())
             .count();
-        // **★ 把「实际恢复了什么」放进返回值** ✗（外部 §84 ✓）★
-        //   ⇒ **∴ 他们实测**✗**：`import_project` 返回 `ok=true` ✗ 而 `list_layers` 返回 `[]`**✗**
-        //   ⇒ **∴ 于是**每一笔都报「图层 paint 不存在」✗ 而**笔数 0**✗**
-        //   ⇒ **∴ 所以**：**∴ `ok=true`**✗ **只表示**调用成功**✗** ⇒ **∴ 不表示**图层可用**✗** ✓✓
-        //   ⇒ **∴ 而**这与 §64（`read_canvas_effective`）／§70（`target_layer_supported`）**同一个模式**✗** ✓
         let restored_layers: Vec<String> = self
             .document(&doc_id)
             .map(|document| {
@@ -3316,16 +3051,12 @@ impl Workspace {
     /// **返回值**：`(补回来的条数, 补不回来的条数)` ✓（第 942 轮 ✓）。
     fn materialize_pending_replayable_blobs(&mut self, doc_id: &str) -> Result<(usize, usize)> {
         let store = self.store();
-        // **先收齐再落笔** ✗：下面要 `&mut self` 去重放 ✓，不能在遍历日志的同时持有它的借用 ✓。
         let (pending, mut unreplayable): (Vec<(yanshi_core::BlobHash, serde_json::Value)>, usize) = {
             let Some(document) = self.document(doc_id) else {
                 return Ok((0, 0));
             };
             let mut pending = Vec::new();
-            // **无配方缺失也必须计数**（第 4 轮第 3 期口径簇 · 水彩 P2 反证边界）：
             // 照片 / 媒体原子根本没有 `source`，读画布笔刷的配方也不可重放 ——
-            // 从前在这里直接 `continue` ⇒ 包里缺了它们的本体，导入回执仍报
-            // `blobs_unreplayable = 0`，丢失是静默的。第 942 轮「补不回来必须计数」
             // 只堵了有配方那条路；无配方本体缺失同样是真实丢失，必须进
             // `unreplayable`，不能跳过。计数按引用原子数（与 `replayed` 同口径，
             // 不是去重后的哈希数 —— `verify_package` 那边才是去重计数）。
@@ -3342,7 +3073,6 @@ impl Workspace {
                 let Ok(hash) = hash_text.parse::<yanshi_core::BlobHash>() else {
                     continue;
                 };
-                // **已经在包里的（或者上一轮补过的）跳过** ✓ —— 绝不覆盖已有字节 ✓。
                 if store.exists(&hash) {
                     continue;
                 }
@@ -3350,22 +3080,12 @@ impl Workspace {
                     Some(source) if crate::tools::brush_source_is_replayable(self, source) => {
                         pending.push((hash, source.clone()));
                     }
-                    // 没有重跑路径 ⇒ 直接记补不回来，不静默跳过。
                     _ => unreplayable += 1,
                 }
             }
             (pending, unreplayable)
         };
         let mut replayed = 0usize;
-        // **★ "补不回来"必须**计数 ✗ ★**（第 942 轮 ✓；**修静默丢弃 ✓）：
-        //   **∴ 原来 ✗**：**哈希不符 ⇒ **既不写、也不报、也不计 ✗**
-        //     ⇒ **∴ 导入者**只看到"**少了一笔**"✗，**而**不知道**为什么 ✓**** ✓✓
-        //   **∴ 而**导出侧**对同一件事**有 `kept_mismatch` 计数 ✗**
-        //     ⇒ **∴ 同一条断言**应当**在两处都留下痕迹 ✓**（**第 941 轮的教训 ✓）** ✓✓
-        //   **∴ 现在**：**它**计入返回值 ✗** ⇒ **∴ 由 `import_project`** 写进响应 ✓**
-        //     ⇒ **∴ 打开一个包**立刻知道**有几笔没补回来 ✓**** ✓✓
-        //   **∴ 且**"**不写**"这个行为**不变 ✗**（**对的 ✓：**绝不把**另一张图
-        //     塞进那个哈希 ✓）—— **∴ 变的只是"**说出来**" ✓**** ✓✓
         // （`unreplayable` 已在上面的收集段声明：有配方重放失败与无配方缺失
         // 都进同一个计数，见收集段注释。）
         for (hash, source) in pending {
@@ -3374,8 +3094,6 @@ impl Workspace {
                     store.put(&bytes)?;
                     replayed += 1;
                 }
-                // **∴ 两种情况都要数 ✗**：**重放失败**（`Err` ✓）**与**哈希不符 ✓**
-                //   ⇒ **∴ 它们**对调用方的含义**相同**：**这一笔**没补回来 ✓**** ✓✓
                 _ => unreplayable += 1,
             }
         }
@@ -3392,7 +3110,6 @@ impl Workspace {
         let Some(persist) = self.persist.as_ref() else {
             return Err(crate::tools::err_detail!(PreconditionFailed, "纹理缓存需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它们"));
         };
-        // **子目录名要挡住路径穿越** ✗（`..` 或绝对路径都不该能指到工作区之外 ✓）。
         let name = dir.unwrap_or("textures");
         if name.is_empty() || name.contains("..") || name.starts_with('/') || name.contains('\\') {
             return Err(crate::tools::err_detail!(InvalidArgument, format!("纹理缓存目录名不合法：{name}")));
@@ -3416,15 +3133,10 @@ impl Workspace {
     ///（用户导入的同名文件应当生效 ✓，不必改仓库 ✓）。
     /// **一份实现服务三种资产** ✓ —— 各写一份必然漂移 ✗。
     pub fn list_assets(&self, kind: &str) -> Result<Vec<TextureEntry>> {
-        // **P-18：按 `asset_layout` 的扩展名过滤** ✓ —— 原来枚举目录时不看扩展名 ✓ ⇒
         // `assets/brushes` 里的 `CASE-NOTES.md` 与 `LICENSE-CC0.txt` 也被当成笔刷列出来 ✓
-        // （下游 `read_list_brushes` 只能给它们挂一条"读不到或解析失败" ✓）。
-        // **过滤点在这里** ✓（一处改动，三类资产同时受益 ✓）：`asset_file_usable` 只管
-        // "这个文件能不能用"（`usable: false` 照样列出来 ✓），而"该不该列出来"由扩展名定 ✓。
         let (sub, extensions) = asset_layout(kind)?;
         let mut found: Vec<TextureEntry> = Vec::new();
         let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        // **缓存先扫** ✓（优先级高 ✓ ⇒ 先占名字 ✓，内置里同名的随后被跳过 ✓）。
         let cache = self.asset_dir(kind).ok();
         let bundled = self.assets_dir.as_ref().map(|root| root.join(sub));
         for (path, source) in [(cache, "cache"), (bundled, "bundled")] {
@@ -3489,7 +3201,6 @@ impl Workspace {
             crate::tools::err_detail!(PreconditionFailed, format!("建不了资产目录 {}：{error}", dir.display()))
         })?;
         let target = dir.join(&clean);
-        // **默认不许覆盖** ✗：静默覆盖会毁掉用户已有的资产 ✓ ⇒ 要覆盖必须**明说** ✓。
         if target.exists() && !overwrite {
             return Err(crate::tools::err_detail!(Conflict, format!("{} 已存在 ⇒ 想替换请传 overwrite: true（不会静默覆盖 ✓）", target.display() )));
         }
@@ -3520,7 +3231,6 @@ impl Workspace {
                 return Ok(candidate.clone());
             }
         }
-        // **把可用的名字报出来** ✓（只说"找不到"会让调用方猜 ✓）。
         let available: Vec<String> = self
             .list_assets(kind)?
             .into_iter()
@@ -3569,7 +3279,6 @@ impl Workspace {
             return Err(crate::tools::err_detail!(PreconditionFailed, format!("{} 里没解析出任何颜色 ⇒ 多半不是这两种格式", path.display() )));
         }
         // **不在内核里截断** ✓：截断与"截断了没有"都归**工具层**报 ✓
-        // ⇒ 内核只负责"这个文件里有什么" ✓（职责分开 ⇒ 不会出现"截了却没说" ✗）。
         Ok(colors)
     }
 
@@ -3619,12 +3328,7 @@ impl Workspace {
         if !matches!(blob_bundle_mode, "frontier" | "all_history") {
             return Err(crate::tools::err_detail!(InvalidArgument, "blob_bundle_mode 只接受 frontier（默认：完整原子日志 + 当前折叠必需的活跃 Blob）或 all_history（连同被新 Bake 或 Undo 遮蔽的历史 Blob 全量打包）"));
         }
-        // **F2：纯内存工作区也能导出工程包** ✓（2026-11-16 实测缺口）。
         //
-        // 原实现直接 `precondition_failed`（"没有权威的原子日志文件"）⇒ 而**权威日志在内存里
-        // 本来就有一份** ✓（`Document::log()` 就是折叠的唯一来源 ✓）⇒ 拒绝是没有必要的 ✗：
-        // 用内存日志按同样的 JSONL 口径序列化，就是同一个"权威" ✓（`import_project` 读端只认这个格式 ✓）。
-        // 落盘工作区仍以**盘上** `atoms.jsonl` 为权威（可能含别的进程追加的行 ✓）。
         let dir = self.persist.as_ref().map(|persist| persist.doc_dir(doc_id));
         let _e3_t0 = std::time::Instant::now();
         let _e3 = |tag: &str| {
@@ -3644,19 +3348,11 @@ impl Workspace {
             Some(dir) => std::fs::read_to_string(dir.join("atoms.jsonl")).map_err(|error| {
                 crate::tools::err_detail!(ReferenceNotFound, format!("读不到原子日志 {doc_id}: {error}"))
             })?,
-            // 纯内存：从内存日志逐条序列化（与盘上同一 `to_string` 口径 ✓）。
             None => self.in_memory_atoms_jsonl(doc_id)?,
         };
-        // **只收这条日志引用到的 blob** ✓（逐行解析 ✓，坏行跳过但**不静默**：计数后写进包里 ✓）。
         //
-        // **同时记下"每个 blob 是被哪些净荷引用的"** ✓ —— 省略位图前必须问"引用它的每一条原子
-        // 是不是都带着可重放的配方" ✓（只被一条没有配方的原子引用 ⇒ **必须装** ✗）。
         _e3("read_atoms");
         let mut wanted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        // **派生 tile 索引的引用** ✓（B2 ✓）：净荷 `tiles` 里藏的那个哈希 ✓
-        // —— 与 `check_package.py` 的结构口径一致：`payload.tiles` ⇒ 派生 ✓，
-        // `bitmap.blob_hash`／`refs.blobs` ⇒ 本体 ✓。tile 索引**只计数、不装包**
-        // （由本体位图重建 ✓，见下面的 tile 循环 ✓）。
         let mut tile_wanted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut refs_by_blob: std::collections::BTreeMap<String, Vec<serde_json::Value>> =
             std::collections::BTreeMap::new();
@@ -3667,21 +3363,8 @@ impl Workspace {
             }
             match serde_json::from_str::<serde_json::Value>(line) {
                 Ok(atom) => {
-                    // **★ `refs.blobs` **两处都看** ✗ ★**（第 228 轮 ✓；**∴ 导出丢位图的修复 ✓）。
                     //
-                    // **∴ 为什么 ✗**：**实测**（**第 226／227 轮 ✓）**✗**：
-                    //   **∴ 原来只读**原子顶层**的 `refs`**✗（`atom.get("refs")` ✓）
-                    //     ⇒ **∴ 而** `import_image` **写的是**净荷里**的 `refs`** ✓
-                    //       ⇒ **∴ 位置**不匹配** ⇒ **∴ `wanted` **空**** ✓
-                    //         ⇒ **∴ 导出时**一个 blob**都不装** ✓
-                    //           ⇒ **∴ 包**14 KiB、`blobs/` ＝ **0 条** ✓
-                    //             ⇒ **★ 那**就是 `tool-export-bitmaps.mjs` 的红灯 ✓ ★**** ✓✓
                     //
-                    // **∴ 改法 ✗**：**顶层**没有**✗ ⇒ **∴ 再**看净荷里** ✓
-                    //   ⇒ **∴ 于是**：**两种写法**都能被收到** ✓（**向后兼容 ✓）** ✓✓
-                    // **∴ 代价**：**多一次 `get`**（**∴ 可忽略 ✓）** ✓✓
-                    // **∴ 判据 ✗**：`scripts/tool-export-bitmaps.mjs` ✓
-                    // **∴ 变异点**：**把净荷那一路去掉** ⇒ **∴ 判据必红** ✓**** ✓✓
                     if let Some(blobs) = atom
                         .get("refs")
                         .or_else(|| atom.get("payload").and_then(|payload| payload.get("refs")))
@@ -3702,9 +3385,6 @@ impl Workspace {
                             }
                         }
                     }
-                    // **派生 tile 索引也收进来** ✓（B2 ✓）：只认净荷 `tiles` 里的
-                    // 字符串哈希 ✓ —— 索引 blob 的内容（各分块哈希）不在原子日志里 ✓，
-                    // 也不在这里展开 ✓（`check_package.py` 同款：只扫 `atoms.jsonl` ✓）。
                     if let Some(tiles) = atom
                         .get("payload")
                         .and_then(|payload| payload.get("tiles"))
@@ -3726,9 +3406,6 @@ impl Workspace {
         if blob_bundle_mode == "frontier" {
             let mut all_bake_hashes: std::collections::BTreeSet<String> =
                 std::collections::BTreeSet::new();
-            // **全日志原子**（含 revert／reapply ✓）：compute_suppressed 只从
-            // revert／reapply 推出被压制的原子 id ⇒ 只喂 bake 原子时这个集合
-            // 恒空，已撤销的历史 Bake 会被当成有效 ⇒ 被错误保留进包 ✓
             let mut all_atoms: Vec<yanshi_core::Atom> = Vec::new();
             for line in atoms_text.lines() {
                 if line.trim().is_empty() {
@@ -3846,9 +3523,6 @@ impl Workspace {
         }];
         let meta_bytes = match &dir {
             Some(dir) => std::fs::read(dir.join("meta.json")).ok(),
-            // 纯内存没有 `meta.json` ✓ ⇒ **现造一份** ✗（而不是让包里缺它）：
-            // `import_project` 缺 meta 时会把 `0×0` 当尺寸（`persist.rs` 已记的那条坑 ✓）
-            // ⇒ 包能打开但尺寸错 ✓，等于静默错 ✗。
             None => self.in_memory_meta_json(doc_id),
         };
         if let Some(meta) = meta_bytes {
@@ -3858,51 +3532,32 @@ impl Workspace {
             });
         }
         let head = self.document_mut(doc_id)?.head_seq();
-        // **不带"当场渲染的预览"** ✓（用户实测：它占整包 96%～97%，而**导入后可随时由原子日志重建** ✓；
         // 导入端本来就把 `render.png` 当**可选** ✓（`Option` ✓，缺省空 ✓）⇒ 去掉它**向后兼容** ✓。
         entries.push(crate::archive::TarEntry {
             path: "render.seq".to_owned(),
             bytes: head.to_string().into_bytes(),
         });
-        // **包里的 blob 用与本地 CAS 同一个编解码器压一遍** ✓（`crate::blob_codec` ✓
         // ＝ `yanshi_render::png::zlib_compress_best` / `zlib_decompress` ✓）。
         //
-        // **为什么这样是安全的** ✓（这是上一轮 PNG 方案被否之后必须说清的一条 ✓）：
-        // 这两步是**逐字节可逆**的 ✓（`zlib_decompress(zlib_compress_best(x)) == x` ✓，
         // 由 `crates/yanshi-core/tests/blob_codec.rs` 与 `crates/yanshi-render/src/png.rs` 的
-        // 往返判据守着 ✓）⇒ **它只是把同样的字节换个容器** ✓，**不重新解释像素** ✓
-        // ⇒ **预乘 alpha / 半透明颜色 / 不透明度全部原样通过** ✓
-        // —— 而 PNG 那次红的根因正是"把预乘字节当普通 RGBA 重新编码" ✗（见 `ce17665` ✓）。
         //
-        // **为什么不会让打开变慢** ✓：本地 CAS 的**每一次** `store.get()` 本来就要 inflate ✓
-        //（`blob_codec.rs` 的 `decode` ✓）⇒ 打开/渲染那条路**一个字节的解码成本都没多** ✓；
-        // 多出来的只是**导入时解一次压** ✓（一次性 ✓）。
         //
-        // **为什么是 manifest 而不是改路径** ✓：`blobs.encoding` 是显式的 ✓ ——
-        // 读包的人**不需要猜**这些字节是明文还是 zlib ✓（猜错就是"看起来导入了、其实是垃圾" ✗）。
         entries.push(crate::archive::TarEntry {
             path: "blobs.encoding".to_owned(),
             bytes: PACKAGE_BLOB_ENCODING.as_bytes().to_vec(),
         });
-        // **blob 走存储接口取** ✓（内存/落盘都能用 ✓，也顺带保证"包里每一个字节都真的存在" ✓）。
         let store = self.store();
         let mut blob_count = 0usize;
         let mut plain_bytes = 0usize;
         let mut packed_bytes = 0usize;
         let mut omitted = 0usize;
-        // **"为什么这一条必须装"要可观测** ✓（否则判据只能间接地测它 ✓ —— 而"间接"正是
-        // 实测里被漏掉的那一类 ✗：我第一版去掉 `brush_reads_the_canvas` 那条判据时，
-        // 读画布的那一笔**仍然**因为"重跑哈希对不上"而照装 ✓ ⇒ 判据**照样绿** ✗。
-        // ⇒ 把两个理由**分别**记进 `BUILD-INFO` ✓：判据才能钉住**判据本身** ✓）。
         let mut kept_no_recipe = 0usize;
-        // **`kept_no_recipe` 的原因分类** ✓（第 230 轮 ✓）：只有计数时 CI 独有红
         // （`kept_no_recipe=3`／本机 `omitted=2`）**读不出方向** ✗ ⇒ 每类原因分别记数 ✓。
         let mut kept_no_recipe_reasons: std::collections::BTreeMap<&'static str, usize> =
             Default::default();
         let mut kept_mismatch = 0usize;
         let mut kept_missing = 0usize;
         let mut missing: Vec<String> = Vec::new();
-        // **B2 的两栏计数** ✓：本体缺（`missing_body`）与派生缺（`missing_derived`）分开数 ✓。
         let mut missing_body = 0usize;
         let mut missing_derived = 0usize;
         // **B 期项 7/8**：按设计未装包的派生总数（见 `ExportStats::derived_not_packaged`）。
@@ -3913,25 +3568,12 @@ impl Workspace {
         // 写进包里 `BUILD-INFO` 的 `missing_blobs:` 行（期 2 块 3，D2）。
         let mut missing_hashes: Vec<String> = Vec::new();
         _e3("pack_headers");
-        // （第 229 轮的临时 `EXPORT_WANTED` 探针已删 ✓ —— 第 230 轮把它**规范化成常驻观测**：
-        //  回执与 `BUILD-INFO` 里的 `kept_no_recipe_reasons` 分类计数 ✓，不再需要环境变量 ✗。）
         for hash_text in &wanted {
             let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
                 crate::tools::err_detail!(InvalidArgument, format!("日志里有一个不合法的 blob 引用：{hash_text}"))
             })?;
-            // **先判定，再读字节** ✓（第 20 轮 ✓）：这一行原先在**判定之前** ✗
             // ⇒ 即使这张位图随后被**省掉**（`omitted` ✓），也先把**整张位图的字节**
-            // 读进内存 ✗（4K 画布上可能是**数百 MB** ✗）。
-            // 而**判定与重放都不需要这些字节** ✓：`brush_source_is_replayable` 只看日志 ✓、
-            // `replay_brush_bitmap` 也是从**日志里的配方**重跑 ✓ ⇒ **∴ 挪到真要打包时读** ✓。
-            // **代价两面** ✗：收益＝省掉"每张被省掉的位图一次全量读" ✓（内存与 I/O ✓）；
-            // 代价≈0 ✓ —— **输出字节一个都不变** ✓（读的时机变了，读的内容与用法没变 ✓）。
-            // **能不能不装** ✗ ⇒ **真的重跑一遍再说** ✓（不是看名字猜 ✓）。
             //
-            // 条件：引用它的**每一条**净荷都带可重放配方 ✓（`brush_source_is_replayable` ✓，
-            // 即 `kind == "brush"` 且笔刷**不读画布** ✓），**并且**按配方重跑出来的字节
-            // **哈希与记录的一致** ✓。两条都过才省 ✗ —— 只要有一条对不上 ✓
-            // 就**照装** ✓（包大一点，但**打开一定是对的** ✓）。
             if !include_bitmaps {
                 let all_replayable = refs_by_blob.get(hash_text).is_some_and(|payloads| {
                     !payloads.is_empty()
@@ -3942,31 +3584,16 @@ impl Workspace {
                         })
                 });
                 if all_replayable {
-                    // **配方从引用它的第一条净荷取** ✓（`supersede` 原子的配方在
-                    // `data` 下 ✓，见 `payload_brush_source` ✓）—— `all_replayable`
-                    // 已保证每条净荷都有可重放配方 ⇒ 这里一定找得到 ✓。
                     let source = refs_by_blob[hash_text]
                         .iter()
                         .find_map(crate::tools::payload_brush_source)
                         .cloned()
                         .unwrap_or(Value::Null);
-                    // **证明记忆化** ✓（第 39 轮 ✓）：
-                    // 重放的输入只有四项 ✓（第 365 轮查明 ✓）：配方 ✓、**那个 `.myb` 的字节** ✓、
-                    // 引擎数学（crate 版本 ✓）、目标哈希 ✓ ⇒ **∴ 键就是这四项** ✓，缺一不可 ✗。
                     //
-                    // ⚠️ **为什么键里必须有 `.myb` 的内容哈希** ✗：只含**名字**的话 ✓，
-                    // 磁盘上的 `.myb` 被替换（用户或构建 ✓）⇒ **旧证明会被错误复用** ✗
-                    // ⇒ 包**少装本该装的位图** ✗ ⇒ 打开缺图形 ✗ = **本仓头号病根** ✓。
-                    // **∴ 解析不出笔刷就"不缓存"** ✓（保守回退 ✓ ⇒ **绝不用不完整的键** ✗）。
                     //
-                    // **代价两面** ✗：收益＝同一进程内重复保存时，720 次重放（实测 **2.62 s** ✗）
-                    // 直接命中 ⇒ **几十 ms** ✓；代价＝每个键几十字节的内存 ✓
-                    // ＋ **为每支笔刷读一次 `.myb` 并哈希**（~6 KB ✓，一次导出内按名去重 ✓）。
-                    // **边界** ✗：进程内缓存 ⇒ **服务端重启后第一次保存仍慢** ✓（磁盘持久化是下一步 ✓）。
                     let proof_key = export_proof_key(self, &source, &hash);
                     if let Some(key) = &proof_key {
                         if export_proof_lookup(key) {
-                            // **命中 ⇒ 与"重放成功"完全同一条路** ✓（输出不受影响 ✓）。
                             omitted += 1;
                             continue;
                         }
@@ -3992,17 +3619,9 @@ impl Workspace {
                         .or_insert(0) += 1;
                 }
             }
-            // 到这里才真的需要字节 ✓（下面要把它按十六进制路径放进 tar ✓）。
-            // **B2：本体缺不再降级** ✓ —— 第 70 轮的"跳过这一条 ＋ 记数 ＋ 告警"
-            // 已被推翻 ✓：缺本体时整个导出在循环后直接失败（`ReferenceNotFound` ✓），
-            // 这里只记数、记清单 ✓，不产包 ✓（见循环后的检查 ✓）。
             let bytes = match store.get(&hash) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    // **原先这里把 `kept_missing` 连加两次** ✗（`00220ddd` 与 `e7a4402d`
-                    // 各加了一行 ✓）⇒ 计数会翻倍。第 230 轮查明它是**死写**：本路径随后
-                    // `missing_body > 0` ⇒ 整个导出 `Err` ⇒ 统计根本不回执 ✓，所以从未见红 ✗。
-                    // 修法＝删重复行 ✓（行为不变 ⇒ 不需要变异；已在台账诚实记录）。
                     kept_missing += 1;
                     missing_body += 1;
                     missing_hashes.push(hash_text.clone());
@@ -4027,13 +3646,7 @@ impl Workspace {
             });
             blob_count += 1;
         }
-        // **派生 tile 只计数、不装包** ✓（B2 ✓）：tile 索引由本体位图重建 ✓
         // —— 渲染时索引取不到就落回整幅路（`render.rs` 的分块路取不到索引 ⇒
-        // `None` ⇒ 整幅重算 ✓）⇒ 缺派生不致命 ✓，但数字必须报出来 ✓
-        //（与 `check_package.py` 的两栏口径对齐 ✓）。
-        // **本体优先** ✓：同一个哈希既是本体引用又是 tile 引用 ⇒ 按本体算 ✓
-        //（`check_package.py` 同款聚合：本体胜出 ✓）—— 只认 `exists` ✓，
-        // 不读字节 ✓（索引只是小 JSON，但"在不在"不需要内容 ✓）。
         for hash_text in &tile_wanted {
             if wanted.contains(hash_text) {
                 continue;
@@ -4048,9 +3661,6 @@ impl Workspace {
                 missing_derived += 1;
             }
         }
-        // **B2：本体缺 ⇒ 整个导出失败** ✓（`ReferenceNotFound` ✓）——
-        // tar 字节此刻还没组装（`write_tar` 在后面的 `Ok` 里 ✓）、文件还没写 ✓、
-        // CAS 也还没入 ✓ ⇒ 不留半成品包 ✓。只缺派生时照常往下走 ✓。
         if missing_body > 0 {
             return Err(crate::tools::err_detail!(ReferenceNotFound, format!("工程包缺本体 blob ⇒ 无法导出（missing_body={missing_body}，missing_derived={missing_derived}）⇒ 补齐被引用的本体 blob 再导出；只缺派生 tile 时仍可导出" )));
         }
@@ -4062,8 +3672,6 @@ impl Workspace {
             .iter()
             .map(|hash| format!("missing_blobs: {hash}\n"))
             .collect::<String>();
-        // **原因分类也进包** ✓（第 230 轮 ✓）：拿到包就能看出"照装的是哪一类配方问题" ✓，
-        // 不必再靠临时 `eprintln` 探针（下面原来那段已删 ✓）。
         let reasons_line = kept_no_recipe_reasons
             .iter()
             .map(|(reason, n)| format!("{reason}={n}"))
@@ -4118,15 +3726,12 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                 blob_count,
                 blob_bytes_plain: plain_bytes,
                 blob_bytes_packed: packed_bytes,
-                // **重放验证的三个读数** ✓（第 35 轮 ✓，纯观测 ✓）。
                 omitted,
                 kept_no_recipe,
                 kept_no_recipe_reasons,
                 kept_mismatch,
                 kept_missing,
                 missing,
-                // **B2 的两栏** ✓：到这里 `missing_body` 恒为 0 ✓（`> 0` 已在上面
-                // 直接失败 ✓）—— 字段仍要填 ✓（成功回执的两栏数字是契约 ✓）。
                 missing_body,
                 missing_derived,
                 derived_not_packaged,
@@ -4177,8 +3782,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             width: document.state().width,
             height: document.state().height,
             created_at: document.created_at(),
-            // 纯内存会话没有持久化的 capability token 记录 ✓ ⇒ 空表 + 已摘要标记
-            // （空表上标记没有语义差别 ✓，但保持"盘上不留明文"的口径 ✓）。
             tokens: Vec::new(),
             tokens_hashed: true,
         };
@@ -4240,12 +3843,9 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
         }
         // **★ ④ 首次：入队 ＋ 返回 `Pending` ✓（**不渲染 ✗**）★**（第 594 轮 ✓）——
         // **∴ 响应立刻返回 ✓**；**而**下一次提交收尾**的 `run_pending_jobs`（**只要 `pending()` 非空
-        // 就渲预览 ✓**）会把它渲出来 ✓（**∴ 契约不动 ✓**）。
         let now = yanshi_core::now_ms();
         match self.preview_pending_at.get(doc_id).copied() {
-            // **★ ⑤ 兜底 ✓**：**仍在宽限期内 ⇒ 继续等 ✓**（**不许当成"没有图" ✗**）。
             Some(started) if now - started < PREVIEW_PENDING_GRACE_MS => Ok(PreviewState::Pending),
-            // **超时 ⇒ 就地同步生成 ✓**（**∴ 只读调用方也能拿到图 ✓；亦满足"慢的仍然要算"✓**）。
             Some(_) => {
                 let url = self.ensure_document_thumbnail(doc_id, size)?;
                 self.preview_pending_at.remove(doc_id);
@@ -4315,7 +3915,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                 let png = document.store().get(&preview.blob_hash)?;
                 (preview, document.head_seq(), png)
             };
-            // 落盘**小图**预览缓存 ⇒ 下一次打开（或新进程）有基座可用 ✓，不再整幅重渲染 ✗。
             if let Some(persist) = &self.persist {
                 let _ = persist.save_preview(doc_id, head, &png);
             }
@@ -4374,8 +3973,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
         actor: &str,
         role: Role,
     ) -> Result<(CapabilityToken, usize)> {
-        // **尺寸在这里一并取出** ✓（`meta.json` 缺失时 `record_token` **不许**凭空写 0×0 ✗，
-        // 见 `persist.rs::record_token` 的说明 ✓）：`document` 就在手里 ✓ ⇒ 尺寸是已知的 ✓。
         let (token, evicted, width, height) = {
             let document = self.document_mut(doc_id)?;
             let width = document.state().width;
@@ -4398,7 +3995,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             let removed = document.authority_mut().revoke(token);
             (removed, document.authority_mut().len())
         };
-        // **无论内存里有没有都清盘** ✓：磁盘上残留的记录会在下次打开时 `restore` ⇒ 复活 ✗。
         if let Some(persist) = &self.persist {
             persist.forget_token(doc_id, token.as_str())?;
         }
@@ -4433,7 +4029,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                     self.open_document(doc_id)?;
                 }
             } else {
-                // 浅探针：只读 meta.json，不读原子、不折叠 ⇒ 无效/缺失令牌在这里就被拒，
                 // 后面的全量打开只有已认证的请求才能触发。
                 let Some(token) = token else {
                     return Err(crate::tools::err_detail!(PermissionDenied, "缺少 capability token"));
@@ -4441,7 +4036,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                 if !self.token_known_on_disk(doc_id, token)? {
                     return Err(crate::tools::err_detail!(PermissionDenied, "capability token 无效或已吊销"));
                 }
-                // 令牌确实落过盘 ⇒ 这时才付全量打开的代价。
                 // **如实说边界**：浅探针防的是「**无效令牌免费触发重活**」；
                 // 持**有效令牌**的请求仍要付一次冷开——那是它本来就该付的。
                 self.open_document(doc_id)?;
@@ -4663,10 +4257,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
         })?;
         let state = document.state();
-        // **只数"存活"的图层/对象/选区** ✓ —— 折叠层**保留墓碑** ✓（`deleted_by` ✓，
-        // 这正是"删除可撤销、日志可重放"的基础 ✓），但**摘要必须反映当前状态** ✓。
-        // 子 agent 实测：删掉 6 个图层后 `get_document` 仍报 501 个对象 / 14 个图层 ✗，
-        // 而 `list_objects`/`list_layers` 报 259 / 6 ✓ —— 同一个瞬间两个数，用户看到会以为数据坏了 ✓。
         let live_layers = state
             .layers
             .values()
@@ -4694,7 +4284,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             "layers": live_layers,
             "objects": live_objects,
             "selections": live_selections,
-            // 墓碑数单独给出 ✓：想审计"删了多少"的人仍然看得到 ✓，而不会误读成当前内容 ✓。
             "tombstoned_layers": state.layers.len() - live_layers,
             "tombstoned_objects": state.objects.len() - live_objects,
             "atoms": document.atom_count(),
@@ -4716,10 +4305,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
         let Some(persist) = &self.persist else {
             return Ok(());
         };
-        // **★ 普通提交路径也要把"最新可用快照"落盘（待办 ① ✓，2026-10-15 ✓）★**
-        //   **为什么这一处也要** ✗：建文档处只覆盖"建文档"那一刻 ✓；
-        //     普通提交走的是**这里** ✓ ⇒ 少挂一处 ⇒ 快照永远只覆盖开头 ✗ ⇒ 尾巴依旧很长 ✗。
-        //   **失败只记 stderr** ✗✓：快照只是**加速**用的 ✓ ⇒ **绝不让提交失败** ✓。
         if let Some(snapshot) = self
             .documents
             .get(doc_id)
@@ -4749,7 +4334,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
         let Some(persist) = &self.persist else {
             return Ok(());
         };
-        // **先比长度，再决定要不要读盘尾** ✓（第 762 轮，性能）
         let len = persist.journal_len(doc_id)?;
         if self.disk_len_seen.get(doc_id).copied() == Some(len) {
             return Ok(());
@@ -4764,8 +4348,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             .get(doc_id)
             .map_or(0, |document| document.log().head_seq());
         if last > head {
-            // **把它们读进来，而不只是把号推上去** ✓（第 754 轮）：
-            //   否则本进程的 `get_log` **永远看不到**别的写者那一笔（要重开才行 ✗）。
             let extra: Vec<yanshi_core::Atom> = persist
                 .load_atoms(doc_id)?
                 .into_iter()
@@ -4782,8 +4364,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                     None => head,
                 }
             };
-            // **水位也要越过它们** ✓：否则 `flush_journal` 会把刚并进来的原子**再写一遍** ✗
-            //   （第 754 轮实测：不推水位 ⇒ 盘上出现"我自己重写了一遍 seq 3" ⇒ 打开时判重复 ✓）。
             if let Some(document) = self.documents.get_mut(doc_id) {
                 if adopted_head > document.journal_watermark() {
                     document.set_journal_watermark(adopted_head);
@@ -4821,8 +4401,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                 .and_then(|document| document.log().by_seq(seq))
             {
                 Some(atom) => persist.append_atom(doc_id, atom)?,
-                // **空洞不静默** ✓：日志的 seq 应当连续 ✓ ⇒ 真跳号就是异常，
-                // 大声说出来 ✓（水位照常推进 ✗ 否则会永远卡在这条 ✗）。
                 None => {
                     eprintln!("⚠ 日志落盘：文档 {doc_id} 的日志里没有 seq {seq} ⇒ 跳过这一条")
                 }
@@ -5064,7 +4642,6 @@ mod tests {
             let (removed_again, _) = workspace.revoke_token("doc_r", &token).unwrap();
             assert!(!removed_again, "重复吊销如实报 false，不假装成功");
         }
-        // 重启：`meta.json` 里已无该令牌 ⇒ 不许复活。
         let mut workspace = Workspace::with_file_store(&root, settings).unwrap();
         assert!(
             workspace
@@ -5127,7 +4704,6 @@ mod tests {
 
     #[test]
     fn export_proof_cache_is_bounded() {
-        // 键含笔刷内容哈希 ⇒ 不同笔刷能无限撑大它 ✓；上限满了整体清空（只损失时间）。
         for n in 0..MAX_EXPORT_PROOF_ENTRIES + 10 {
             export_proof_remember(&(
                 "crate".to_owned(),

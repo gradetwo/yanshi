@@ -1,32 +1,12 @@
 #!/usr/bin/env node
 // **查看器 HTML 里的 `id` 必须全局唯一，且界面脚本引用的每个 `id` 必须真存在**（第五轮）
 //
-// **为什么需要这条静态判据** ✗：本轮把第四轮成果重接到上游新基线时 ✓
-//   `git merge-file --union` 把**同一个「频率分离」卡片接了两份**（两侧在不同位置各加一次 ✓
-//   而三方合并认为那是两处独立新增 ✗）⇒ 文件里出现两个 `id="cardFreqSep"` ✓
-//   ⇒ `getElementById` **只回第一个** ⇒ 第二张卡的按钮**永远不会被接线** ✗
-//   ⇒ 这就是本项目禁止的**「点了没反应」型静默失败** ✓。
-//   **当时没有任何判据发现它** ✗（实测：`ls scripts/ | grep -i 'dup\|duplicate'` 命中 0 ✓）
-//   ⇒ 浏览器判据抓不到 ✓：它查的是"功能能不能用" ✓ 而重复的按钮**不是任何一个功能** ✗。
 //
 // **它守两件事**：
-//   ① **唯一性** ✓：`crates/yanshi-http/src/viewer.rs` 的 HTML 里同一个 `id=` 只许出现一次 ✓
-//      （先剥掉 `<!-- -->` 注释块 ✓：注释里提到某个 id 不是第二个控件 ✓
-//      本轮那两块注释就各含一次 `cardFreqSep` ✗ 不剥会把正确修复报成"还剩两个" ✓）；
-//   ② **引用有主** ✓：`viewer-app.js` 里 `$("x")` / `getElementById("x")` 引用的每个 `x` ✓
-//      要么在 HTML 里唯一存在 ✓ 要么由脚本**自己造出来**（`.id = "x"` ✓ `{ id: "x" ✓}` ✓
-//      模板串里的 `id="x"` ✓）⇒ 否则那句 `$( )` 拿到 `null` ✓ 事件挂不上 ✗。
 //
-// **它不证明什么** ✗：不证明控件长得对、点下去行为对 ✓（那是 `browser-*.mjs` 的事 ✓）；
-//   也不覆盖**运行时拼出来的动态 id**（`"thumb" + index` ✓ —— 那种引用本判据看不见 ✗）。
 //
-// **变异**（`--self-test` 用它们 ✓）：
-//   ① HTML 里注进重复 id ⇒ 红；② 脚本引用一个不存在的 id ⇒ 红；
-//   ③ 引用的 id 由脚本自己 `.id = ` 造出来 ⇒ **必须绿**（防假红 ✓）；
-//   ④ 重复只出现在 `<!-- -->` 注释里 ⇒ **必须绿**（防假红 ✓）。
 //
 // 用法：node scripts/check-viewer-unique-ids.mjs [--self-test]
-//   （CI 的 `run-criteria.sh` 默认分支会多传 `<base> <doc> <token>` ✓ 本判据**一律忽略** ✓）
 // 退出码：0 = 唯一且引用有主｜1 = 有重复/悬空引用（产品回归）
 //   ｜2 = 判据无法运行（模板形状与抽取逻辑脱节）｜3 = 读不到源码（不可判）
 import { readFileSync } from "node:fs";
@@ -74,7 +54,6 @@ export function judge(htmlSource, jsSource) {
   const problems = [];
   const ids = htmlIds(htmlSource);
   if (ids.length < 50) {
-    // 抽不到足够多的 id ⇒ 抽取逻辑与模板脱节 ⇒ 判据自己坏了（不给"0 条 ⇒ 绿" ✗）。
     problems.push(`⊘ 只从 HTML 里抽出 ${ids.length} 个 id（预期远多于此）⇒ 抽取逻辑与模板脱节`);
     return problems;
   }

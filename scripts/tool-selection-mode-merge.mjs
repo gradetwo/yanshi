@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// **`create_selection` 的 `mode` 必须能对已存在的 id 用**（第 773 轮；外部 `E1027`）
-//  缺陷：`fold.rs` 无条件拒绝重复 id、不看 `mode` ⇒ `add`/`subtract`/`intersect` 永远不可达。
-//  实测（修前）：`s1 + mode=subtract` ⇒ ok=false「选区 s1 已存在」。
 //  断言：① 三种 mode 都必须 ok=true；② subtract 后的面积必须**小于**原面积；
 //        ③ add 后的面积必须**大于**原面积；④ intersect 后的面积必须**小于等于**两者较小者。
 import { mkdtempSync } from "node:fs";
@@ -41,8 +38,6 @@ async function scenario(id, mode, shape, expect) {
   const list = await call("list_selections", {});
   const still = (list.selections ?? []).find((x) => x.selection_id === id);
   if (!still) { failures.push(`${id} mode=${mode} 之后选区消失了 ✗`); return; }
-  // **`area` 是第 779 轮加的**（`area_exact` 标出「这个数能不能信」）。
-  // ⇒ 只有 `area_exact === true` 时才能断言数值；否则必须**明说算不出来**，不许当成空选区。
   const got = Number(still.area);
   const exact = still.area_exact === true;
   console.log(`    ${id} 仍在，kind=${still.shape?.kind ?? "?"}｜area=${got}｜area_exact=${exact}`);
@@ -50,7 +45,6 @@ async function scenario(id, mode, shape, expect) {
     // rect 情况可以精确验：subtract 必须变小、add 必须变大、intersect 必须 ≤ 小矩形面积
     if (!expect(got)) failures.push(`${id} mode=${mode} 的 area=${got} 不符预期（精确值）✗`);
   } else if (!(got === 0)) {
-    // 声称不精确却给了非零面积 ⇒ 两个字段互相矛盾
     failures.push(`${id} area_exact=false 但 area=${got} ⇒ 两个字段矛盾 ✗`);
   }
 }

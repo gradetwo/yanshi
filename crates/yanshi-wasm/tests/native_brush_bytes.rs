@@ -19,18 +19,14 @@ fn native_brush_region_bytes() {
         "points": [[40.0, 40.0, 1.0], [80.0, 40.0, 1.0]],
         "size": 40.0,
         // **用判据自己的 red**（scripts/kernel-brush-parity.mjs:42 的 colours[0]）
-        // ⇒ 才能与"wasm vs 服务端 = 5757"这个数直接比较 ✓。
         "color": { "r": 255, "g": 0, "b": 0, "a": 255 },
         "opacity": null,
         "hardness": null,
-        // 与服务端**实测报出**的 region 一致（第 246 轮实测：x=16 y=16 w=88 h=48）。
         "region": { "x": 16, "y": 16, "w": 88, "h": 48 },
     });
     let bytes = yanshi_wasm::paint_brush_bytes_for_test(&request.to_string())
         .expect("paint_brush 返回空 ⇒ 画不出来");
     assert_eq!(bytes.len(), 88 * 48 * 4, "字节数不符");
-    // **同进程连跑第二次**（第 250 轮）：判定引擎是否有**跨调用状态** ✓。
-    // 若两次不同 ⇒ 引擎保留了状态 ⇒ 而两端的历史不同 ⇒ 那正是 5757 字节差异的来源 ✓。
     let again =
         yanshi_wasm::paint_brush_bytes_for_test(&request.to_string()).expect("第二次 paint 返回空");
     let same = again.len() == bytes.len() && again.iter().zip(bytes.iter()).all(|(a, b)| a == b);

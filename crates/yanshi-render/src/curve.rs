@@ -389,7 +389,6 @@ mod tests {
         assert!((curves.flow_scale(1.0) - 0.0).abs() < 1e-6);
         assert!((curves.spacing_scale(0.0) - 1.0).abs() < 1e-6);
         assert!((curves.spacing_scale(1.0) - 0.5).abs() < 1e-6);
-        // 缺省（没给这两条）必须是恒等 ⇒ 老行为不变。
         let defaults = StrokeCurves::default();
         assert!((defaults.flow_scale(0.37) - 1.0).abs() < 1e-6);
         assert!((defaults.spacing_scale(0.37) - 1.0).abs() < 1e-6);
@@ -420,7 +419,6 @@ mod tests {
         let curve = three_point();
         assert!(!curve.is_identity_or_constant());
         // 写死期望值：PCHIP 下 (0, 0.2) → (0.5, 1.0) → (1.0, 0.0)。
-        // 控制点处切线为 [1.6, 0, −2.0]（中点两侧割线异号 ⇒ 切线 0），
         // Hermite 手算：eval(0.25) = 0.7、eval(0.75) = 0.625
         //（旧分段线性分别是 0.6 / 0.5 —— N≥3 存量曲线重放数值变化，属预期，见设计 §2.6）。
         assert!((curve.eval(0.0) - 0.2).abs() < 1e-6);
@@ -561,15 +559,12 @@ mod tests {
     #[test]
     fn modulate_clamps_radius_and_alpha() {
         let curves = StrokeCurves::default();
-        // 负半径 ⇒ 0；alpha 1.5 ⇒ 1.0。
         let (radius, alpha) = curves.modulate(-4.0, 1.5, 1.0);
         assert!((radius - 0.0).abs() < 1e-6, "radius={radius}");
         assert!((alpha - 1.0).abs() < 1e-6, "alpha={alpha}");
-        // 负 alpha ⇒ 0；半径保持。
         let (radius, alpha) = curves.modulate(4.0, -0.25, 1.0);
         assert!((radius - 4.0).abs() < 1e-6, "radius={radius}");
         assert!((alpha - 0.0).abs() < 1e-6, "alpha={alpha}");
-        // 曲线取负值（经 clamp 后为 0）⇒ 半径 0、alpha 0。
         let zero_curves = StrokeCurves::from_appearance(&json!({
             "size_curve": [[0.0, -1.0], [1.0, -1.0]],
             "opacity_curve": [[0.0, -0.5], [1.0, -0.5]],
@@ -718,7 +713,6 @@ mod tests {
     #[test]
     fn pchip_smooth_at_knots() {
         // [(0,0),(0.5,1),(1,0)] 在 x=0.5 两侧数值导数差 < 0.05（导数连续的定性断言）。
-        // 旧线性实现此处左右导数是 +2 / −2，差 4 ⇒ 本测试对旧实现必红。
         let curve = Curve::from_value(Some(&json!([[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]])));
         let eps = 1e-3f32;
         let at = curve.eval(0.5);

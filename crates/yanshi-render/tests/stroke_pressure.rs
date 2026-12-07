@@ -38,7 +38,6 @@ fn stroke_object(points: serde_json::Value, size: f64) -> Object {
             "points": points,
             "size": size,
             "color": [0.9, 0.2, 0.15, 1.0],
-            // **关掉平滑** ✓ ⇒ 两种写法之间唯一的差别就是压力 ✓。
             "smooth": false,
         }),
         blobs: Vec::new(),
@@ -91,7 +90,6 @@ fn per_point_pressure_thins_the_stroke() {
         ramped_ink < full_ink,
         "带压力的笔应当更细 ⇒ 墨量应更少（全 {full_ink} vs 带压力 {ramped_ink}）"
     );
-    // **不能细到消失** ✓：压力 0 时仍有 0.45 倍下限 ✓。
     assert!(
         ramped_ink * 3 > full_ink,
         "最轻也不该消失（实测 {ramped_ink} vs 全 {full_ink}）"

@@ -60,7 +60,6 @@ fn a_deleted_layer_id_can_be_reused_but_stays_unusable_until_recreated() {
         assert_eq!(deleted["ok"], json!(true), "{deleted}");
     }
 
-    // ① 删除之后**尚未重建**：引用它必须继续被拒 ✓（这是**正确**行为 ✓，不能被上面的修复带走 ✗）。
     {
         let mut ctx = context(&mut workspace);
         let rejected = registry.call(
@@ -80,7 +79,6 @@ fn a_deleted_layer_id_can_be_reused_but_stays_unusable_until_recreated() {
         );
     }
 
-    // ② **重新使用同一个 id** ✓ —— 修复前这里会报"图层 L_sky 已存在" ✗。
     {
         let mut ctx = context(&mut workspace);
         let recreated = registry.call(
@@ -91,7 +89,6 @@ fn a_deleted_layer_id_can_be_reused_but_stays_unusable_until_recreated() {
         assert_eq!(recreated["ok"], json!(true), "墓碑不应占用 id：{recreated}");
     }
 
-    // ③ 重建之后就能正常落笔 ✓（修复前这里报"已删除" ✗）。
     {
         let mut ctx = context(&mut workspace);
         let painted = registry.call(
@@ -106,7 +103,6 @@ fn a_deleted_layer_id_can_be_reused_but_stays_unusable_until_recreated() {
         );
     }
 
-    // ④ **存活的**图层仍然不能被重复创建 ✓（这条约束不能被放松 ✗）。
     {
         let mut ctx = context(&mut workspace);
         let duplicated = registry.call(
@@ -195,7 +191,6 @@ fn if_exists_reuse_recreates_a_tombstone_instead_of_reporting_a_lie() {
         "重建后的图层必须能落笔：{painted}"
     );
 
-    // **存活**图层走 reuse ⇒ 仍然复用、且**不多一条原子** ✓（原语义不能被带走 ✗）。
     let before = registry.call(&mut ctx, "list_atoms", &json!({}))["count"].clone();
     let reused = registry.call(
         &mut ctx,

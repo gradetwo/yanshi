@@ -1,10 +1,5 @@
-// **★★★ 微基准：复用 Vec 能否省掉那 70 ms ✗ ★★★**（**第 659 轮 ✓）
 //
-// **∴ 验证方案③的前提 ✗**：**若**复用同一个 `Vec`（**`clear` ＋ 重填 ✓）
-//   ＋ **∴ 比**每次新建**快得多**✗ ⇒ **∴ 那么**触页**确实是**主要成本** ✓
-//     ＋ **∴ 从而**「**Vec 池**」**值得做** ✓ ★
 //
-// **∴ 注意 ✗**：**`black_box` 必须**触碰数据** ＋ **非零数据**（**第 641／646 轮教训 ✓）★
 use std::time::Instant;
 
 const N: usize = 3840 * 2160 * 4;
@@ -15,10 +10,8 @@ fn bench_reuse_vec() {
     let rounds = 5usize;
     let mut fresh_t = Vec::new();
     let mut reuse_t = Vec::new();
-    // **∴ 预热复用缓冲（**先分配一次 ✓）
     let mut reused: Vec<f32> = Vec::with_capacity(N);
     for _ in 0..rounds {
-        // **∴ ① 每次新建 ✗**（**现状 ✓）★
         let t = Instant::now();
         let mut fresh = vec![0.0f32; N];
         for c in fresh.chunks_exact_mut(4) {
@@ -26,7 +19,6 @@ fn bench_reuse_vec() {
         }
         std::hint::black_box(fresh.iter().fold(0.0f32, |s, v| s + *v));
         fresh_t.push(t.elapsed().as_secs_f64() * 1000.0);
-        // **∴ ② 复用同一个 Vec ✗**（**方案③ ✓）★
         let t = Instant::now();
         reused.clear();
         reused.reserve(N);

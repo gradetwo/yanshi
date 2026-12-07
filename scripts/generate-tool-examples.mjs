@@ -7,12 +7,7 @@
 // 这套逻辑此前只活在一次性的 /tmp 脚本里，跑完就没了（不可复现）。现在收进来。
 //
 // ⚠ **两次教训，用之前必读**：
-// 1. 「已存在」的判断**必须在 TOOL_EXAMPLES 这一段里**做 ✗ —— 在整文件里找名字会命中
 //    ALL_TOOLS 里的工具名（假阳性 ⇒ 一条都加不上）；
-// 2. **它只负责"加"，不保证"加完还能跑"** ✗ —— 实测过：候选里 `create_layer` 给的必填参数是空的
-//    ⇒ 它的示例变成 `{}` ⇒ 后面所有依赖 `L1` 的示例全挂。**因此流程是**：
-//    `--dry` 看一遍 ⇒ 写回 ⇒ **重编** ⇒ 跑 `scripts/tool-example-acceptance.mjs`（必须全绿）⇒
-//    `scripts/tool-examples-doc.mjs` 刷新文档 ⇒ 门禁。**验收红就别提交** ✗。
 import { readFileSync, writeFileSync } from "node:fs";
 
 const base = process.argv[2];
@@ -37,19 +32,10 @@ const catalogue = await call("__nope__", {}).then(() => null).catch(() => null);
 const all = await fetch(`${base}/api/tools?doc=${doc}&token=${token}`).then((r) => r.json());
 const tools = new Map((all.tools || []).map((tool) => [tool.name, tool]));
 
-// **⚠️ 路径必须指向**真正放着 `TOOL_EXAMPLES` 的文件** ✓（第 923 轮查明 ✓）
-//   **⇒ 原来写的是** `tools.rs` ✗ 而那个表**早就不在那儿了** ✓（现在在 `tools_examples.rs` ✓）
-//     ⇒ 于是 `start = indexOf(...) = -1` ✗ ⇒ `indexOf("];", -1)` 拿到**全文件第一个** `];` ✓
 //       ⇒ `slice(0,-1) + block + slice(end)` ⇒ **重复后面一大段** ✗（实测 +19,807 行 ✓ 文件末尾出现 `mod tools_tests;];` ✓）
-//   **⇒ 教训**：`indexOf` 返回 `-1` 时**所有后续切片都会静默错位** ✗ ⇒ 必须**先断言找到** ✓。
 const path = "crates/yanshi-server/src/tools_examples.rs";
 const source = readFileSync(path, "utf8");
-// **⇒ 边界必须找对，否则会**改写整个源文件**✗**（第 923 轮；实测把 `tools.rs` 写坏过 ✓）
-//   **⇒ 原写法** ✗：`indexOf("];", start)` —— 只找**第一个** `];`
-//     ⇒ 而 `TOOL_EXAMPLES` 里的示例是 `r#"…"#` 原始字符串 ✓ ⇒ **内容里可能有 `];`** ✗
 //     ⇒ 于是 `end` 落在**表中间** ⇒ `slice(0,start)+block+slice(end)` **重复后面一大段** ✗
-//       （实测：**+19,807 行** ✓ 文件末尾出现 `mod tools_tests;];` ✓）
-//   **⇒ 改法**：① 用**独占一行的** `\n];` 当终止 ✓（表尾就是 `\n];` ✓）
 //     ② **再校验** `end > start` ✓，不成立就 **`exit 3` 且不写文件** ✓（宁可不改，也不写坏 ✓）。
 const start = source.indexOf("pub const TOOL_EXAMPLES");
 const end = source.indexOf("\n];", start);
@@ -58,8 +44,6 @@ if (start < 0 || end < start) {
   process.exit(3);
 }
 let block = source.slice(start, end);
-// **解析要覆盖两种排版** ✗ —— `cargo fmt` 会把短条目压成一行（`("name", r#"…"#),`），
-// 只认多行形态会漏判 ⇒ 漏判会导致"重复收录/覆盖已有条目"（第 4 轮就是这么把表弄坏的 ✗）。
 const have = new Set(
   [...block.matchAll(/\("([^"]+)",\s*r#"/g)].map((match) => match[1]),
 );
@@ -111,12 +95,6 @@ for (const name of candidates) {
     }
     console.log(`  ✓ ${name} 跑通 ⇒ 收录 ${JSON.stringify(args).slice(0, 60)}`);
   } else {
-    // **失败消息不再截断** ✗ —— 原先只取 `detail` 的**前 56 字符** ✓，
-    // 而真实原因常常在后面（实测：`medium_stroke` 的失败其实是"图层 L1 不存在" ✓，
-    // 前 56 字符里看不到关键标识符 ✗）⇒ 改为**打印完整 `detail`** ✓。
-    // **并按判据的同一套措辞分类** ✓ —— 与 `tool-example-acceptance.mjs` 的
-    // `needsPriorState` 保持**同源** ✓（"不存在/未找到/已经存在…"⇒ 缺前置 ⊙ ✓；
-    // 其余"值/格式被拒"⇒ 抄走必然失败 ✗ ✓）。这样两处对同一条示例的**分类一致** ✓。
     const detail = String((outcome.context || {}).detail || "");
     const needsPrior = /不存在|未找到|not found|no such|missing|不在日志|从未存在|找不到|没有可修改|已经有一个打开的|先 begin_|需要 delta 或 transform|缺少必填参数 path|order 必须是全部存活图层|需要 suggestion_id 或 patch|已经存在/i.test(detail);
     console.log(`  ${needsPrior ? "⊙" : "✗"} ${name} ${needsPrior ? "需要前置状态（不收录，但抄的人先备好就行）" : "示例被拒（不收录 ⇒ 抄走会失败）"}⇒ ${detail}`);

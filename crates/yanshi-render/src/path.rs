@@ -782,7 +782,6 @@ mod tests {
             flatten_subpath(&line, FLATTEN_TOL),
             vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]
         );
-        // 零长 C 段（控制点全重合）：L=0 ⇒ N=1，不 panic，只输出 to。
         let dot = Subpath {
             start: (5.0, 5.0),
             segments: vec![PathSeg::Cubic {
@@ -992,7 +991,6 @@ mod tests {
             segments: vec![PathSeg::Line { to: (100.0, 0.0) }],
             closed: false,
         };
-        // 线宽 10 ⇒ 半宽 5 + 容差 2 = 7。
         assert!(path_stroke_contains(
             std::slice::from_ref(&line),
             10.0,
@@ -1011,17 +1009,13 @@ mod tests {
     fn snap_pulls_points_by_quadratic_weight() {
         // 引导线：y=0 的直段，吸附半径 10。
         let guide = vec![vec![(0.0, 0.0), (100.0, 0.0)]];
-        // d = 5 = R/2 ⇒ w = (1 − 0.5)² = 0.25 ⇒ y: 5 → 5 − 1.25 = 3.75。
         let out = snap_points_to_polylines(&[(50.0, 5.0)], &guide, 10.0);
         assert_eq!(out, vec![(50.0, 3.75)]);
-        // d = 0 ⇒ 恰在引导线上，原样。
         let out = snap_points_to_polylines(&[(50.0, 0.0)], &guide, 10.0);
         assert_eq!(out, vec![(50.0, 0.0)]);
-        // d >= R ⇒ 逐位不变（吸附关/远距离的回归锁靠这一条）。
         let out = snap_points_to_polylines(&[(50.0, 10.0), (50.0, 25.0)], &guide, 10.0);
         assert_eq!(out, vec![(50.0, 10.0), (50.0, 25.0)]);
         // 多条引导线取最近的那条：最近点在 y=20 线上，d=4
-        // ⇒ w = (1 − 0.4)² = 0.36 ⇒ y = 16 + 0.36 × 4 = 17.44。
         let guides = vec![
             vec![(0.0, 0.0), (100.0, 0.0)],
             vec![(0.0, 20.0), (100.0, 20.0)],
@@ -1092,7 +1086,6 @@ mod tests {
             closed: false,
         };
         assert_eq!(subpaths_total_length(std::slice::from_ref(&open)), 70.0);
-        // 闭合后多回首段 (30,40)→(0,0) = 50 ⇒ 120。
         let mut closed = open;
         closed.closed = true;
         assert_eq!(subpaths_total_length(&[closed]), 120.0);
@@ -1134,7 +1127,6 @@ mod tests {
                 to: (70.0, 10.0),
             }
         );
-        // 越界 / 非有限 ⇒ 报错且数据不动。
         let before = sub.clone();
         assert!(move_path_node(&mut sub, 3, (0.0, 0.0)).is_err());
         assert!(move_path_node(&mut sub, 0, (f64::NAN, 0.0)).is_err());
@@ -1155,13 +1147,11 @@ mod tests {
             node_anchors(&sub),
             vec![(0.0, 0.0), (15.0, 20.0), (30.0, 40.0)]
         );
-        // 25 + 25 = 50 逐位成立（3-4-5 缩放）⇒ 插点不改总长一位。
         assert_eq!(
             subpaths_total_length(std::slice::from_ref(&sub)),
             len_before
         );
         assert_eq!(len_before, 50.0);
-        // t 在端点 / 越界段 ⇒ 报错。
         assert!(insert_path_node(&mut sub, 0, 0.0).is_err());
         assert!(insert_path_node(&mut sub, 0, 1.0).is_err());
         assert!(insert_path_node(&mut sub, 5, 0.5).is_err());
@@ -1220,7 +1210,6 @@ mod tests {
 
     #[test]
     fn delete_node_merges_neighbours_by_the_documented_rule() {
-        // 直 + 直 ⇒ 直：删中间点后总长 = 首尾直线距离（3-4-5 ⇒ 50）。
         let mut sub = Subpath {
             start: (0.0, 0.0),
             segments: vec![
@@ -1274,7 +1263,6 @@ mod tests {
 
     #[test]
     fn set_handle_promotes_lines_and_materializes_closing_segment() {
-        // 直段升格（Out）：c1 = 给定点，c2 = 段上 2/3 点（(0,0)→(30,60) ⇒ (20,40)）。
         let mut sub = Subpath {
             start: (0.0, 0.0),
             segments: vec![PathSeg::Line { to: (30.0, 60.0) }],
@@ -1299,11 +1287,9 @@ mod tests {
                 to: (30.0, 60.0),
             }
         );
-        // 开放路径首节点 In / 末节点 Out 不存在 ⇒ 明确报错。
         assert!(set_path_handle(&mut sub, 0, HandleSide::In, (0.0, 0.0)).is_err());
         assert!(set_path_handle(&mut sub, 1, HandleSide::Out, (0.0, 0.0)).is_err());
         // 闭合路径首节点 In：回首段落成显式三次段，终点 = start，c1 在回首
-        // 直线的 1/3 处（(40,40)→(0,0) ⇒ (80/3, 80/3)），c2 = 给定点。
         let mut tri = Subpath {
             start: (0.0, 0.0),
             segments: vec![

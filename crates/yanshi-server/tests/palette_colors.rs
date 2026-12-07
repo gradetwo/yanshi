@@ -65,10 +65,8 @@ fn the_bundled_open_colors_palette_reads_all_its_colors() {
     let find = |hex: &str| colors.iter().find(|c| c["hex"] == json!(hex)).cloned();
     assert!(find("#ffffff").is_some(), "应当有白色：{got}");
     let black = find("#000000").expect("应当有黑色");
-    // **名字要带上色系** ✓（同一色系十阶 ✓ ⇒ 只给键名会十条同名 ✗）。
     let name = black["name"].as_str().unwrap_or_default();
     assert!(name.contains("black"), "黑色应当有名字：{name}");
-    // **十六进制与分量必须自洽** ✓（界面直接把它写进取色器 ✓，错了就是错色 ✗）。
     let red = colors
         .iter()
         .find(|c| c["hex"] == json!("#fa5252"))

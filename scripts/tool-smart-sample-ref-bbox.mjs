@@ -1,17 +1,8 @@
 #!/usr/bin/env node
-// **`smart_sample` 的 `ref_bbox` 必须真的改变采样区域**（第 1422 轮；外部 §213）
 //
-// **⇒ 外部报的缺陷** ✗：同一 shape、`ref_bbox` 给**像素**与给**归一化**两种写法
-//   ⇒ 结果**逐字节一致**（164.7 / 1.02 / 0.62 完全相同）⇒ **参数被忽略** ✗
 // **⇒ 根因（源码）**：`read_reference_rgba` 的**图层**分支走 `render_region_raw_layer`（只拿 region ✓），
-//   而 **blob / 文件**分支 `decode_png` 后**直接返回整幅** ⇒ `ref_bbox` 对它们**完全无效** ✗✗
 //
-// **⇒ 断什么**（**判据自己造参考图**，不依赖外部文件 ✓）：
-//   ① 同一张「左半红、右半蓝」的参考图，`ref_bbox` = 左半 vs 右半 ⇒ **导出哈希必须不同**
-//   ② **语义正确**：采左半 ⇒ 结果偏红（r > b）；采右半 ⇒ 偏蓝（b > r）
-//   （① 证明参数生效；② 证明生效的方向也对 —— 只验 ① 可能「变了但变错」✗）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
@@ -93,9 +84,6 @@ const one = async (tag, bbox, refValue = refPath) => {
   return { hash, px };
 };
 
-// **两路都要测** ✓（第 1422 轮学到的教训）：
-//   `read_reference_rgba` 有**三条**来路（图层 / blob / 文件）⇒ 只测一条会让判据对另两条**变成安慰剂**
-//   （我第一次只测文件路，而变异打在 blob 路上 ⇒ **变异没让判据变红** ⇒ 当场发现 ✓）
 const left = await one("left", [0, 0, W / 2, H]);
 const right = await one("right", [W / 2, 0, W / 2, H]);
 if (!left || !right) {
@@ -114,7 +102,6 @@ let blobRight = null;
   })).json();
   if (made.token) {
     const put = await post(doc, made.token, "put_blob", { path: refPath });
-    // put_blob 只收工作区根目录之内的路径，而判据拿不到 runner 给的 root ⇒ blob 路由提交信息里的手动验证覆盖
     const hash = put?.blob_hash || put?.hash;
     if (hash) {
       blobLeft = await one("blobleft", [0, 0, W / 2, H], hash);
@@ -131,7 +118,6 @@ const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 if (left.hash !== right.hash) ok(`① 两个不同 ref_bbox ⇒ 产物不同（${left.hash.slice(0, 12)} / ${right.hash.slice(0, 12)}）`);
 else bad("① ref_bbox 换了一半宽度，产物却逐字节相同 ⇒ 参数被忽略（这正是外部 §213 报的）");
 
-// ② 方向必须正确：采左半（红）⇒ r > b；采右半（蓝）⇒ b > r
 const avg = (px) => (px.length ? px.reduce((acc, p) => [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]], [0, 0, 0]).map((v) => v / px.length) : null);
 const la = avg(left.px);
 const ra = avg(right.px);

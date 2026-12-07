@@ -1,21 +1,10 @@
 #!/usr/bin/env node
-// **★ `get_stroke_log()`：一笔一行的可审计记录（Muse 建议 3，P1）★**
 //
-// **它补的正是那个精确缺口** ✓：`find_atom` **按设计只返回元数据** ✓（实测字段：
-// `actor/atom_id/changeset_id/heavy/kind/layer_id/object_id/seq/session/state_effect/timestamp` ✗ ——
-// **没有坐标** ✓）；坐标得靠 `get_atom` **一条一条**取 ✗ ⇒ 审计"我到底画在哪了"很费劲 ✓。
 //
 // **本判据要证的五件事**：
 //   ① 工具存在，且**只列笔触**（不把 create_layer 之类也倒出来 ✓）；
-//   ② 每一行都带**坐标信息**：`points`（原样 ✓）＋ `bbox`（= 原子的 `region` ✓）＋ 首尾点 ✓；
-//   ③ **压感**能报出来（min/max/首/尾 ✓）—— 这是"笔触太硬"那类问题的审计入口 ✓；
 //   ④ **分页**（`limit`/`offset`/`total`/`next_offset` ✓）与 `layer_id` 过滤 ✓；
-//   ⑤ **跟文档走** ✓：它不是 `/tmp` 里的旁路文件 ✓ —— 用**另一份文档**验证隔离 ✓
-//      （A 文档的笔触不出现在 B 文档的日志里 ✓）。
 //
-// **已知限制（如实写在判据里 ✗ → ✓）**：笔触原子**不保存逐点 `time_ms`** ✓（实测：
-// 传 `[[x,y,p,0],[x,y,p,120]]` 后，原子里的 `points` 只有 3 个分量 ✗）⇒ 日志只能给**原子时间戳** ✓；
-// 逐点时间只在**栅格化**时起过作用 ✓。所以下面**不**断言逐点时间 ✗。
 //
 // 用法：node scripts/tool-stroke-log.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -111,7 +100,6 @@ const main = async () => {
     if (typeof bbox.x !== "number" || typeof bbox.w !== "number") {
       bad.push("② 每条记录都要带 `bbox`（原子里的 `region` ✓）");
     } else {
-      // 三个点的 x 在 40..150，size 30 ⇒ bbox 应当把它包住（且比它大 ✓）
       if (!(bbox.x <= 40 && bbox.x + bbox.w >= 150)) {
         bad.push(`② bbox 没把笔触包住：bbox=${JSON.stringify(bbox)}（点 x 在 40..150）`);
       }

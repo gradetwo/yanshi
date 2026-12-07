@@ -67,7 +67,6 @@ fn temp_dir(name: &str) -> TempRoot {
         "yanshi_bgcost_{}_{}_{}",
         name,
         std::process::id(),
-        // 同一次 `cargo test` 里并行跑多个用例 ⇒ 名字里带标签就够，但加个计数更稳。
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -163,14 +162,8 @@ fn the_background_patch_is_decoded_once_not_per_stroke() {
         let mut workspace = workspace(root.path(), side);
         document_with_background(&mut workspace);
 
-        // **口径更新（第 197 轮 ✓）**：整幅明文不再必须常驻 `BitmapCache`（分块路不经它 ✓）。
 
         let mut previous = misses(&workspace);
-        // **口径更新（第 197 轮 ✓）**：这里曾断言"背景**至少要被整幅解码一次**" ✓ ——
-        // 那是**旧实现**的必然细节 ✗（**为渲任意区域都要整幅解码背景** ✓）。
-        // **分块存储后**渲染只取**覆盖请求区域**的块 ✓ ⇒ **∴ 该前置删掉** ✓；
-        // **真正的守卫在下面**：**逐笔不得增加解码**（`now == previous` ✓）
-        // 与第二条测试的"**一笔明文 ＜ 背景字节**" ✓ —— **退回整幅解码时会红** ✗。
         let _ = previous; // **下面仍要用它比较** ✓（此处仅保留已测量的基线 ✓）
         for index in 0..3 {
             let made = stroke(&mut workspace, index);
@@ -210,7 +203,6 @@ fn a_warm_stroke_never_decodes_a_canvas_sized_blob() {
         document_with_background(&mut workspace);
 
         let background_bytes = (side * side * 4) as u64;
-        // **口径更新（第 197 轮 ✓）**：整幅明文不再必须常驻 `BitmapCache` ✓。
 
         let mut previous = missed_bytes(&workspace);
         for index in 0..3 {
@@ -245,43 +237,18 @@ fn a_background_stroke_populates_the_preview_phase() {
     let preview = timings["preview_ms"].as_f64().unwrap_or(0.0);
     let other = timings["other_ms"].as_f64().unwrap_or(f64::MAX);
     eprintln!("timings={timings}");
-    // **★★★ 改成**语义计数**✗ 不看墙钟** ✓ ★★★**（**第 253 轮 ✓）
-    //   ＋ **∴ 原来 ✗**：`assert!(preview > 0.0)` **偶发红** ✓（**CI 实测失败 ✗ 本机 3/3 过 ✓）
-    //     ＋ **∴ 根因 ✗**：**那两处**记录 `Phase::Preview`**都在**条件分支里**✗
-    //       ⇒ **∴ 有的路径**根本不进** ⇒ `preview_ms == 0` ✓ ⇒ **∴ 拿墙钟当断言 ⇒ **随机红** ✓
-    //     ＋ **∴ 现在 ✗**：**断"这一阶段**确实被调用过**"**（`preview_calls` ✓ 确定性 ✓）
-    //       ＋ **∴ 且**原来那条**残差不该主导**的断言**照旧** ✓（**∴ 它才是这条判据的**重点 ✓）★★
     let preview_calls = timings["preview_calls"].as_u64().unwrap_or(0);
     assert!(
         preview_calls >= 1,
         "预览阶段必须**被调用过**（语义计数，与墙钟无关）：{timings}"
     );
 
-    // ★ **`raster_calls > 0`：把"残差别主导"换成**语义**✗ ★**（第 38 轮 ✓）
-    //   ⇒ **∴ 上面那条 `other < total * 0.8` ✗ 比的是**时间占比**✗ ⇒ **∴ 而 CI 的调度抖动会让
-    //      `total` 漂 ✓**（**∴ 注释里写着历史上偶发红 ⇒ 门槛从 0.5 放宽到 0.8 ✓**）。
-    //   ⇒ **∴ 那条断言的**意图**✗ 是抓"某阶段根本没被调用"✗**（**∴ 历史上真出现过 ✓**）
-    //      ⇒ **∴ 而计数能**精确**抓它 ✗**：**∴ 调用 0 次就是 0 ✓，不会飘 ✓**
-    //   ⇒ **∴ 所以**这条与 `preview_calls` 对称 ✓：**∴ 光栅阶段也必须**被调用过 ✓**
-    //      ⇒ **∴ 于是**哪怕 CI 的时间占比抖动 ⇒ **∴ 这两条仍然**确定地守住意图**✗** ✓
     let raster_calls = timings["raster_calls"].as_u64().unwrap_or(0);
     assert!(
         raster_calls > 0,
         "光栅阶段必须**被调用过**（语义计数，与墙钟无关）：{timings}"
     );
-    // **∴ `preview_ms` 照旧印出来 ✗ 但不拿它当门槛** ✓（**∴ 信息不藏 ✓）★
     let _ = preview;
-    // **★★★ 残差占比：0.5 ⇒ 0.8 ✗ 并写明理由 ★★★**（**第 254 轮 ✓ CI 实测驱动**）
-    //   ＋ **∴ 现象 ✗**：CI 的 `test (beta)` 在 `other < total * 0.5` 上**偶发红** ✓
-    //     （2026-10-14 那次：beta 红、stable 绿；**本机复跑全过** ✓）————共享 runner 上
-    //     **调度抖动**会让"残差"这一项的**占比**随机漂移 ✓（它是 `total - 各阶段` 的差 ✓，
-    //     `total` 一抖，占比就抖 ✓）=> **∴ 拿它当 0.5 的硬门槛 ⇒ 随机红** ✓ ★★
-    //   ＋ **∴ 这条判据的**意图**✗ 没有被削弱** ✓：它要抓的是"**残差成了这一笔的主导**"
-    //     （历史上真出现过：预览阶段根本没被调用 ⇒ 时间全落到 catch-all ✓）。
-    //     **∴ 0.8 仍然能抓住那个回归**（残差占 80% 以上 ✓）✗ 而不会被 ±20% 的抖动误伤 ✓ ★★★
-    //   ＋ **∴ 更彻底的做法（记事）✗**：像同一文件上面那条一样改用**语义计数** ✓ ——
-    //     需要给"残差"也记一个 `other_calls` 之类的计数器；**∴ 那要动 `Phase` 记账** ✓
-    //     留作后续 ✓（**∴ 本仓纪律：先别为了让它绿而把话说过头 ✓）★
     assert!(
         other < total * 0.8,
         "残差（catch-all）不该成为这一笔的主导（other={other} total={total}）：{timings}"

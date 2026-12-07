@@ -19,7 +19,6 @@ fn child_alive(pid: u32) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return false;
     };
-    // stat 格式：`pid (comm) state ...`；Z = 僵尸（已死、待收尸 ⇒ 不算活着）。
     let state = stat
         .rsplit(')')
         .next()
@@ -59,7 +58,6 @@ fn child_exits_within_five_seconds_after_its_parent_dies() {
     let _cleanup = Cleanup(root.clone());
     let pid_file = root.join("child.pid");
     // 父进程：拉起 yanshi-mcp，记下它的 pid，然后 wait（一直活着）。
-    // `bash` + `< /dev/stdin`：shell 会把后台任务的 stdin 指到 /dev/null ⇒
     // 不加这个显式重定向，子进程一启动就因 stdin EOF 退出，测不到看门线程。
     let mut parent: Child = Command::new("bash")
         .arg("-c")
@@ -74,7 +72,6 @@ fn child_exits_within_five_seconds_after_its_parent_dies() {
         .spawn()
         .expect("拉起父进程");
     let parent_pid = parent.id();
-    // stdin 写端一直握着：子进程收不到 EOF ⇒ 只能靠看门线程退出 ✓。
     let parent_stdin = parent.stdin.take().expect("父进程 stdin");
     // 等子进程 pid 落盘（最多 10 秒）。
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -98,7 +95,6 @@ fn child_exits_within_five_seconds_after_its_parent_dies() {
         child_alive(child_pid),
         "父进程活着时子进程不得误退（子进程 {child_pid} 已不在）"
     );
-    // 杀父进程（只杀自己拉起的 ✓），子进程须在 5 秒内自行退出。
     let killed_at = Instant::now();
     kill_pid(parent_pid);
     let _ = parent.wait();
@@ -111,7 +107,6 @@ fn child_exits_within_five_seconds_after_its_parent_dies() {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    // 收尾：关掉 stdin 写端（子进程若还活着会因 EOF 退出；看门线程正常时它早已不在 ✓）。
     drop(parent_stdin);
     let elapsed = exited_within.expect("杀父进程 10 秒后子进程还在（看门线程没起作用）");
     assert!(

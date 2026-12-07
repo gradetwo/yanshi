@@ -1,15 +1,5 @@
 #!/usr/bin/env node
-// **`fill_region` 判据** ✓（需求文档 P0-1.1 ✓：一次完成带**形状**的区域填充 ✓）。
-// 现状（先查过 ✓）：`fill`（矩形/区域）与 `draw_shape`（形状）**都已存在** ✓ ⇒ 多半是**薄包装** ✓。
-// 判据做**几何检查** ✓（不是"变了没有"这种弱断言 ✗）：
-//   ① `shape:{type:"ellipse",cx,cy,rx,ry}` 被接受且落下像素 ✓；
-//   ② **椭圆的中心**必须被填上 ✓（取该点像素与所填颜色一致 ✓）；
-//   ③ **包围盒的四个角**必须**没被填** ✗（矩形包围盒的四角在椭圆之外 ✓）
-//      —— 这一条专防"把椭圆当矩形填了"✗（那种实现①②都过 ✓，只有③能抓住 ✓）。
 const base = process.argv[2];
-// **★ 自己建一个够大的文档 ★**（第 595 轮）：判据的采样点最高到 (248,158) ⇒ 假设 ≥300×200 ✓
-//   而 `_bootstrap` 常是 64×64（谁先建大它就大 ⇒ **顺序依赖的假红** ✗）
-//   ⇒ 这里的做法抄 `tool-fill-region-opacity.mjs`（CI 上一直绿 ✓）：**唯一 id ＋ 明确尺寸** ✓
 const docId = process.argv[3] && !process.argv[3].startsWith("_")
   ? process.argv[3]
   : `fr1_${Date.now().toString(36)}`;
@@ -27,10 +17,6 @@ const call = async (tool, args) => (await fetch(`${base}/api/tools?doc=${docId}&
 const rgba = async (x, y) => {
   const raw = await call("render_region", { region: { x, y, w: 1, h: 1 }, raw: true, max_px: 1000 });
   if (!raw.ok || !raw.raw_url) {
-    // **"画布太小"⇒ 判据前提不成立（exit 3），不是产品缺陷** ✓（第 594 轮实测）
-    //   ⇒ 本脚本的采样点 (150,100)/(248,41)/(51,158)/(248,158) 假设画布 ≥ 300×200 ✓
-    //   而 `_bootstrap` 在"本片之前没人建过大画布"时是 **64×64** ⇒ 采样点全越界 ⇒
-    //   以前会报成 🔴 产品红 ✓（**顺序依赖的假红** ✗）⇒ 现在如实说"判不了" ✓
     const detail = String((raw.context && raw.context.detail) || "");
     if (detail.includes("不相交")) {
       console.error(

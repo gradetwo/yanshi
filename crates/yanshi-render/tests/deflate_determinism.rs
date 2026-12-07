@@ -98,8 +98,6 @@ fn freshly_constructed_compressors_agree_and_the_reserve_does_not_matter() {
             "两个各自新建的同配置编码器必须给出同一串字节（原始 {} 字节）",
             raw.len()
         );
-        // **预留容量不得影响输出** ✓：`zlib_compress` 会先 `Vec::with_capacity(...)` ✓，
-        // 而上面那两次编码器用的是 `Vec::new()` ✓ —— 字节必须一样 ✓。
         assert!(
             first == zlib_compress(&raw),
             "预留容量/编码器实例不得改变输出（原始 {} 字节）",

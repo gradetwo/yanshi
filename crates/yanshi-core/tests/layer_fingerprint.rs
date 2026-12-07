@@ -15,8 +15,6 @@
 //! * 把**排序**去掉 ✗ ⇒ 判据 1 在**多对象**时会红 ✓（顺序不稳 ✓）。
 
 use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
-// **⚠️ 记录** ✓：我按行插入时它一度落在 `impl DocumentState` 里 ✗（成了关联函数 ✓，**合法但不好** ✓）
-// ⇒ **∴ 已把它移出 `impl`** ✓，现在是**自由函数** ✓（与它"只读 state ✓、不碰 self ✓"的语义相符 ✓）。
 use yanshi_core::state::layer_content_fingerprint;
 
 fn layer(id: &str, z: i64) -> Layer {
@@ -61,7 +59,6 @@ fn object(id: &str, layer_id: &str, version: &str) -> Object {
         current_version: Some(version.to_owned()),
         created_by: version.to_owned(),
         deleted_by: None,
-        // 编译器纠正了我 ✓：`Object` 还有 `blobs` 与 `data` ✓（**∴ 字段以编译器为准** ✓）。
         blobs: Vec::new(),
         data: serde_json::Value::Null,
     }
@@ -94,7 +91,6 @@ fn a_new_object_moves_only_its_own_layer() {
     let before_a = layer_content_fingerprint(&state, "L1");
     let before_b = layer_content_fingerprint(&state, "L2");
 
-    // **在 L1 上"画一笔"** ✓（＝新增一个对象 ✓，正是真实落笔的形状 ✓）。
     state
         .objects
         .insert("o1".to_owned(), object("o1", "L1", "atom-1"));
@@ -110,7 +106,6 @@ fn a_new_object_moves_only_its_own_layer() {
         "**其它层**的指纹不得变（否则缓存永不命中 ✗）"
     );
 
-    // **同一对象再改一次**（版本推进 ✓ ⇒ **必须**再变 ✓）—— 这正是"接着画"的形状 ✓。
     state
         .objects
         .insert("o1".to_owned(), object("o1", "L1", "atom-2"));

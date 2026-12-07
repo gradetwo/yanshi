@@ -104,7 +104,6 @@ fn vector_layer_raster_cache_end_to_end() {
     assert!(dabs_s1 > 0 && dabs_s2 > 0);
     let mut state = state_with(LayerType::Vector, vec![s1, s2]);
 
-    // 对照组：同样的笔放在 raster 图层 ⇒ 缓存完全不介入（计数恒 0 ✓）。
     let raster_state = state_with(
         LayerType::Raster,
         vec![
@@ -120,8 +119,6 @@ fn vector_layer_raster_cache_end_to_end() {
     assert_eq!(raster_renderer.vector_raster_stats().misses, 0);
     assert_eq!(raster_renderer.vector_raster_stats().dabs_stamped, 0);
 
-    // 第一遍：两笔各未命中一次、盖章数 = 两笔 dab 数之和 ✓；
-    // 且像素与 raster 图层的原路径**逐字节一致**（缓存不改语义 ✓）。
     let mut renderer = new_renderer();
     let first = renderer.render_document(&state, &store).unwrap().rgba8;
     assert_eq!(first, raster_rgba, "缓存路径与原路径像素必须一致");
@@ -134,7 +131,6 @@ fn vector_layer_raster_cache_end_to_end() {
     );
     assert_eq!(stats1.entries, 2, "两笔各一个缓存条目：{stats1:?}");
 
-    // 第二遍（文档未变）：像素逐字节相同、盖章数与未命中数都不再增长 ✓。
     let second = renderer.render_document(&state, &store).unwrap().rgba8;
     assert_eq!(second, first, "第二遍渲染像素必须逐字节一致");
     let stats2 = renderer.vector_raster_stats();
@@ -148,7 +144,6 @@ fn vector_layer_raster_cache_end_to_end() {
         "第二遍每笔至少命中一次：{stats1:?} → {stats2:?}"
     );
 
-    // 新增一笔：只有新笔被盖章（增量 = 新笔 dab 数，恒等式 ✓），旧笔仍冻结。
     let s3 = stroke_object("s3", 3, json!([[20.0, 210.0], [140.0, 210.0]]), 20.0);
     let dabs_s3 = dab_count(&s3);
     state.objects.insert("s3".to_owned(), s3);
@@ -163,7 +158,6 @@ fn vector_layer_raster_cache_end_to_end() {
     );
 
     // 全量失效（clear_all_caches）必须一并清掉单笔光栅缓存（仓库约定：
-    // 新增缓存要登记进 clear_all_caches ✓）——条目数归零为证 ✓。
     renderer.clear_all_caches();
     assert_eq!(
         renderer.vector_raster_stats().entries,
@@ -171,7 +165,6 @@ fn vector_layer_raster_cache_end_to_end() {
         "clear_all_caches 后矢量光栅缓存应为空"
     );
 
-    // A/B 开关关掉缓存（同进程、同状态、新渲染器）：像素仍逐字节一致 ✓。
     std::env::set_var("YANSHI_VECTOR_RASTER_CACHE", "0");
     let mut off_renderer = new_renderer();
     let off = off_renderer.render_document(&state, &store).unwrap().rgba8;

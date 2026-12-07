@@ -77,7 +77,6 @@ fn polling_the_comment_cursor_delivers_every_comment() {
         if items.is_empty() {
             break;
         }
-        // 页内**最新的在前**是既有语义 ⇒ 不能改（改了会骗过老客户端 ✓）。
         for item in &items {
             received.push(item["text"].as_str().expect("评论应有正文").to_owned());
         }
@@ -105,7 +104,6 @@ fn a_full_page_of_comments_says_there_are_more() {
     let count = page["count"]
         .as_u64()
         .expect("count 是匹配总数（既有语义，不改 ✓）");
-    // **恒等式**（优于单点断言 ✓）：满页 ⇔ 还有更多。
     assert_eq!(items.len() as u64, 2, "limit=2 ⇒ 本页恰好 2 条：{page}");
     assert_eq!(
         page["truncated"].as_bool(),
@@ -117,7 +115,6 @@ fn a_full_page_of_comments_says_there_are_more() {
         Some(items.len() as u64),
         "{page}"
     );
-    // 游标只能停在**已交付**的那几条里 ⇒ 否则未交付的就被跳过 ✗。
     let delivered_max = items
         .iter()
         .filter_map(|item| item["seq"].as_u64())

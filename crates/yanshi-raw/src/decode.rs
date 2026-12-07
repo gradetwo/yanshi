@@ -74,7 +74,6 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedRaw> {
         }
     }
     // Y-02 交叉校验（期 2）：MakerNote 厂商方向与 EXIF 对照。
-    // 读不到/不识别 ⇒ None（无校验，与今日一致）；失败不阻断解码。
     let model = metadata.as_ref().map(|m| m.model.as_str()).unwrap_or("");
     let makernote_orientation = read_makernote_orientation(decoder.as_ref(), bytes, model);
     let mut decoded = map_decoded(
@@ -212,7 +211,6 @@ fn map_decoded(
         ax,
         ay,
     )?;
-    // 白电平无自报形状：长度 1 ⇒ 全相位同值；长度 = period² ⇒ 逐相位。
     let white_full: Vec<f32> = raw.whitelevel.0.iter().map(|&v| v as f32).collect();
     let (white_w, white_h) = match white_full.len() {
         1 => (1, 1),
@@ -225,7 +223,6 @@ fn map_decoded(
     };
     let white_levels = remap_levels(&white_full, white_w, white_h, period, ax, ay)?;
     // WB：wb_coeffs 是 RGBE 四元组，Bayer 一期只取 RGB 三项（第 4 项 E 通道
-    // 在 DNG 路径上是 NaN 占位，误读会毒化整链）。任一项非法 ⇒ 解码期拒绝，
     // 不把坏乘子留给展开期。
     let wb = [raw.wb_coeffs[0], raw.wb_coeffs[1], raw.wb_coeffs[2]];
     let wb_multipliers = if wb.iter().all(|&v| v > 0.0 && v.is_finite()) {
@@ -939,7 +936,6 @@ mod tests {
         assert_eq!(resolve_orientation(Orientation::Rotate90, Some(8)), 8);
         assert_eq!(resolve_orientation(Orientation::Rotate270, Some(3)), 3);
         assert_eq!(resolve_orientation(Orientation::Normal, Some(1)), 1);
-        // EXIF 缺失 ⇒ 回退解码器字段（DNG 回填路靠这条）。
         assert_eq!(resolve_orientation(Orientation::Rotate90, None), 6);
         assert_eq!(resolve_orientation(Orientation::Rotate270, None), 8);
         // EXIF 非法值（0／9）不许采用，回退字段；字段 Unknown 兜底 1。
@@ -1010,7 +1006,6 @@ mod tests {
                 assert_eq!(out[y * 6 + x], full[((2 + y) % 6) * 6 + ((1 + x) % 6)]);
             }
         }
-        // 1×1 源 ⇒ 全相位广播；形状对不齐 ⇒ 响亮报错，不许猜。
         assert_eq!(remap_levels(&[7.0], 1, 1, 6, 3, 4).unwrap(), vec![7.0; 36]);
         assert!(remap_levels(&[1.0, 2.0, 3.0, 4.0], 2, 2, 6, 0, 0).is_err());
         assert!(remap_levels(&full, 6, 6, 2, 0, 0).is_err());
@@ -1067,7 +1062,6 @@ mod tests {
             sony_camera_orientation(&sony_blob(0x23, 0x0029, 1), ""),
             Some(1)
         );
-        // 偏移错一位就读到 0 ⇒ None：变异「0x0029→0x0028」时本条即红。
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x24, 0x0028, 8), ""),
             None
@@ -1098,12 +1092,10 @@ mod tests {
             sony_camera_orientation(&sony_blob(0x99, 0x0029, 8), ""),
             None
         );
-        // 2 是合法 EXIF 值但 Sony 表里没有（只出 1/3/6/8）⇒ 无信号，不许猜。
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x24, 0x0029, 2), ""),
             None
         );
-        // 块短于偏移 ⇒ None，不许越界。
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x24, 0x0029, 8)[..0x20], ""),
             None
@@ -1118,7 +1110,6 @@ mod tests {
         blob[0x0028] = enc(enc(6));
         assert_eq!(sony_camera_orientation(&blob, ""), Some(6));
         // 对照：单层加密的 0x07 首字节同样走 9400a。变异「双重加密只解一次」
-        // 时上条读到 enc(6)=216 ⇒ 不在 1/3/6/8 ⇒ None，即红。
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x07, 0x0028, 6), ""),
             Some(6)
@@ -1197,13 +1188,10 @@ mod tests {
             "警告须带双方值：{note}"
         );
         assert!(note.contains("EXIF"), "警告须点名 EXIF：{note}");
-        // 一致 ⇒ 静默；MakerNote 无信号 ⇒ 静默。
         assert_eq!(orientation_conflict_note(Some(8), Some(8), 8), None);
         assert_eq!(orientation_conflict_note(Some(1), None, 1), None);
-        // EXIF 缺失、回退值 1 与 MakerNote 8 不一致 ⇒ 追加提示（值仍是回退值）。
         let note = orientation_conflict_note(None, Some(8), 1).expect("回退不一致须提示");
         assert!(note.contains('8'), "提示须带 MakerNote 值：{note}");
-        // 回退值恰与 MakerNote 一致 ⇒ 不必多说。
         assert_eq!(orientation_conflict_note(None, Some(1), 1), None);
         // EXIF 非法值（0）按缺失走回退分支。
         assert!(orientation_conflict_note(Some(0), Some(8), 1).is_some());

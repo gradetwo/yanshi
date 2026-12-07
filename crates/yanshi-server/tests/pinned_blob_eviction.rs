@@ -66,34 +66,23 @@ fn pinned_blob_survives_preview_eviction() {
                 "session:test",
             )
             .expect("建文档");
-        // **① 先建图层** ✓（**照 `selection_clip.rs:86` 的既有写法 ✓**）：
-        //   **∴ 为什么必须 ✗**：**`draw_stroke` 的 `layer_id` 不存在时会**如实报错**✗**
-        //     （**实测**：`reference_not_found` ＋ `detail: 图层 L 不存在（现有图层：layer_default）` ✓）
-        //     ⇒ **∴ 不**静默落到默认层 ✓（**这一点**本身**是对的 ✓）** ✓✓
         {
             let mut ctx = context(&mut workspace);
             registry().call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
         }
-        // **② 落第一笔** ⇒ **∴ 于是**产生第一份预览 ✓
         full_canvas_fill(&mut workspace, "a_first", 40);
         let hash = workspace
             .document("doc_pin")
             .expect("文档在")
             .doc_thumbnail_hash_for_probe()
             .expect("第一笔之后应当有一份文档预览");
-        // **③ 按需要把它钉住** ✓（**走公开的偏好入口 ✓）**
         if pinned {
             let mut values = serde_json::Map::new();
             values.insert("reference.blob_hash".to_owned(), json!(hash.to_string()));
             workspace.set_preferences(&values).expect("设偏好");
         }
-        // **④ 再落一笔** ⇒ **∴ 新预览取而代之 ⇒ **∴ 触发 `evict_replaced_previews` ✓**** ✓✓
         full_canvas_fill(&mut workspace, "b_second", 220);
-        // **P-01（M1）之后，变更预览不再顺手替换 256² 文档缩略图** ✗：
         //   它只写 `last_render_blob`（降采样图不能冒充文档缩略图）⇒ 旧缩略图仍被
-        //   `document_thumbnail` 指着 ⇒ 不会进 `previous` ⇒ 淘汰不发生 ✓（本测试的
-        //   对照组因此假红）。⇒ 显式走一次**文档级预览**（256²，真替换缩略图），
-        //   这才是"新预览取而代之"的真实触发点 ✓。
         workspace
             .document_mut("doc_pin")
             .expect("文档在")
@@ -108,8 +97,6 @@ fn pinned_blob_survives_preview_eviction() {
                  下一次落笔就把它删掉 ⇒ `analyze_region` 会报 `reference_not_found` ✓"
             );
         } else {
-            // **★ 防空转 ✗**：**不钉住**时必须**真的**被淘汰 ✓
-            //   ⇒ **∴ 否则**上一条**可能只是**"**这一轮本来就没淘汰**" ✓**** ✓✓
             assert!(
                 !alive,
                 "对照组（**没有钉住**）**必须**被淘汰 ✗；\

@@ -153,7 +153,6 @@ fn a_write_response_carries_a_self_consistent_timing_breakdown() {
     );
     assert_eq!(made["ok"], json!(true), "{made}");
 
-    // ① 键必须齐全 ✓（`other_ms` 是残差 ✓，所以它也在里边 ✓）。
     let timings = made
         .get("timings")
         .unwrap_or_else(|| panic!("写路径响应必须带 timings：{made}"));
@@ -167,7 +166,6 @@ fn a_write_response_carries_a_self_consistent_timing_breakdown() {
             "timings.{key} 不该是负数：{timings}"
         );
     }
-    // ② 总量必须非负且不小于任一相 ✓。
     let total = timings["total_ms"].as_f64().unwrap();
     for key in PHASES {
         assert!(
@@ -175,14 +173,11 @@ fn a_write_response_carries_a_self_consistent_timing_breakdown() {
             "单项 {key} 不该超过总时长：{timings}"
         );
     }
-    // ③ **账目要对得上** ✓：五项（含残差）之和 == 总时长 ✓（容差 0.01 ms ✓，纯浮点/取整误差 ✓）。
     let sum = sum_of_phases(timings);
     assert!(
         (sum - total).abs() < 0.01,
         "各相之和（含残差）必须等于总时长：sum={sum} total={total} {timings}"
     );
-    // ④ **真的量到了东西** ✓：一次落笔必然有光栅工作与提交工作 ⇒
-    //    这两相里至少一相 > 0 ✓（若全是 0，说明插桩点根本没被走到 ✓）。
     let measured = timings["raster_ms"].as_f64().unwrap() + timings["fold_ms"].as_f64().unwrap();
     assert!(
         measured > 0.0,
@@ -190,7 +185,6 @@ fn a_write_response_carries_a_self_consistent_timing_breakdown() {
     );
     let _ = std::fs::remove_dir_all(&root);
 
-    // ⑤ **没有改动既有字段** ✓（客户端依赖它们 ✓）。
     for key in ["atom_id", "seq", "changeset_id", "head", "dirty_bbox"] {
         assert!(made.get(key).is_some(), "既有字段 {key} 不该消失：{made}");
     }
@@ -215,13 +209,11 @@ fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
         .create_document(NewDocument::new(doc, 64, 48), "human:1", "session:test")
         .unwrap();
 
-    // **模拟"另一次请求正在跑"** ✓：用**同一张登记表**（生产路径用的是它 ✓）。
     let registry_handle = workspace.inflight().clone();
     let guard = registry_handle
         .begin(doc, "brush_stroke", "human:2", "session:other", 1_000)
         .expect("空登记表应当能登记");
 
-    // ① 变更请求 ⇒ `busy` ✓，并带上"谁在跑、跑了多久" ✓。
     let rejected = call_on(
         &mut workspace,
         doc,
@@ -235,7 +227,6 @@ fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
         json!(false),
         "busy 不该被当成可盲目重试：{rejected}"
     );
-    // 5.7 的结构是 `{context: {...}}` ✓，结构化补充在 `context.extra` 里 ✓（与既有错误同形 ✓）。
     assert_eq!(
         rejected["context"]["extra"]["status"],
         json!("busy"),
@@ -253,7 +244,6 @@ fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
         "busy 必须给出已运行时长（这是'慢'与'挂死'的唯一区分依据）：{rejected}"
     );
 
-    // ② **它没有被执行** ✓：图层不存在 ✓。
     let layers = call_on(&mut workspace, doc, "list_layers", json!({}));
     let names = layers["layers"].to_string();
     assert!(
@@ -265,7 +255,6 @@ fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
     let read = call_on(&mut workspace, doc, "get_state", json!({}));
     assert_eq!(read["ok"], json!(true), "只读工具不该被 busy 拦住：{read}");
 
-    // ④ 操作结束后 ⇒ 立刻放行 ✓（不是永久锁死 ✓）。
     drop(guard);
     let allowed = call_on(
         &mut workspace,
@@ -306,7 +295,6 @@ fn inflight_state_is_observable_and_cancel_is_actually_requested() {
     let cancelled = call_on(&mut workspace, doc, "cancel_operation", json!({}));
     assert_eq!(cancelled["ok"], json!(true), "{cancelled}");
     assert_eq!(cancelled["cancelled"], json!(true), "{cancelled}");
-    // **关键断言** ✓：标志真的置位了 ✓（不是只回了一句"已取消" ✗）。
     assert!(
         guard.op().cancel_requested(),
         "cancel_operation 必须真的置位取消标志：{cancelled}"
@@ -383,8 +371,6 @@ fn a_cancelled_batch_stops_and_rolls_its_changeset_back() {
         json!("cancelled"),
         "{response}"
     );
-    // **整批回滚** ✓：第一个子调用落下的图层被撤回 ✓、第三个根本没跑 ✓。
-    // `completed_calls` 是"返回过的子调用数" ✓（`cancel_operation` 自己返回了 ✓）⇒ 2 < 3 ✓。
     assert_eq!(response["rolled_back"]["reverted"], json!(1), "{response}");
     assert_eq!(
         response["rolled_back"]["completed_calls"],
@@ -497,7 +483,6 @@ fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
         "{synchronous}"
     );
 
-    // ③ **每个子调用各自带真实耗时** ✓（报告说"batch 里每笔的数字是假的"✗）。
     let first = &synchronous["calls"][0]["result"];
     assert!(
         first["timings"]["total_ms"].as_f64().is_some(),
@@ -508,7 +493,6 @@ fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
         "子调用的光栅耗时必须真的被量到：{first}"
     );
 
-    // ④ `scatter_strokes` 同样要说 ✓。
     let scattered = call_on_with(
         &mut workspace,
         "doc_deferred",
@@ -562,9 +546,7 @@ fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
 ///   这正是判据 ③ 相对判据 ② 的独立覆盖：盯住残差字段本身算错 ✓）。
 #[test]
 fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
-    // **本判据的门槛** ✓：两相合计至少占总时长的这个比例 ✓（推导见 doc comment ✓）。
     const MIN_RENDER_PLUS_PNG_SHARE: f64 = 0.5;
-    // **残差上限** ✓：残差最多占总时长的这个比例 ✓（即已量各相至少一半 ✓）。
     const MAX_OTHER_SHARE: f64 = 0.5;
 
     let doc = "doc_export_timings";
@@ -596,7 +578,6 @@ fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
             )["ok"],
             json!(true)
         );
-        // **每一次 `call` 都会重置并重新累计 timings** ✓ ⇒ 这里读到的是导出这一次的 ✓。
         registry.call(
             &mut ctx,
             "export_png",
@@ -617,19 +598,15 @@ fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
         (render + png) / total
     );
 
-    // ① **两相都真的被量到** ✓：存在 ≠ 已量 ✓（旧代码这里是 0.0 ✗）。
     assert!(render > 0.0, "导出的渲染相必须真的被量到：{timings}");
     assert!(png > 0.0, "导出的编码相必须真的被量到：{timings}");
 
-    // ② **两相合计是总时长的实质一部分** ✓（不是被残差盖过的零头 ✓）。
     let render_png_share = (render + png) / total;
     assert!(
         render_png_share >= MIN_RENDER_PLUS_PNG_SHARE,
         "渲染＋编码至少应占总时长的 {MIN_RENDER_PLUS_PNG_SHARE}，实测 {render_png_share}：{timings}"
     );
 
-    // ③ **残差没有吞掉几乎全部导出** ✓：已量各相至少占一半 ✓。
-    //    旧读数 `other_ms == total_ms`（other 占比 100% ✗）在这里当场红 ✓。
     let other_share = other / total;
     assert!(
         other_share <= MAX_OTHER_SHARE,
@@ -640,7 +617,6 @@ fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
         "已量各相之和至少应占总时长的一半：{timings}"
     );
 
-    // ④ **账目仍然对得上** ✓（与既有判据同式 ✓，在新两相存在的前提下再验一次 ✓）。
     let sum = sum_of_phases(timings);
     assert!(
         (sum - total).abs() < 0.01,
@@ -673,7 +649,6 @@ fn measure_real_4k_export_timings() {
     let root = std::env::var("YANSHI_COLD_DOC_ROOT").unwrap_or_else(|_| "/tmp/cold4k".to_owned());
     let doc_id =
         std::env::var("YANSHI_COLD_DOC_ID").unwrap_or_else(|_| "parrot-4k-bold".to_owned());
-    // **没有工程就跳过** ✓（CI 上没有 /tmp/cold4k ✓，探针不该因此变红 ✓）。
     let store = match yanshi_server::persist::FileStore::open(&root) {
         Ok(store) => store,
         Err(error) => {
@@ -699,7 +674,6 @@ fn measure_real_4k_export_timings() {
     let exported = {
         let mut ctx = ToolContext::new(&mut workspace, &doc_id, "human:1", "session:measure")
             .with_owner(true)
-            // **渲染预算放宽到 10 分钟** ✓：debug 下 4K 整幅渲染本身就要几分钟 ✓。
             .with_wait_for_render(true, 600_000);
         registry().call(
             &mut ctx,
@@ -714,7 +688,6 @@ fn measure_real_4k_export_timings() {
     );
     eprintln!("4K-EXPORT timings={}", exported["timings"]);
     assert_eq!(exported["ok"], json!(true), "{exported}");
-    // ① 两相必须真的被量到 ✓（这条是探针里唯一的存在性断言 ✓，不是性能门槛 ✓）。
     let timings = &exported["timings"];
     assert!(
         timings["render_ms"].as_f64().unwrap_or(0.0) > 0.0,

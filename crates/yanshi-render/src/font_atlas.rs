@@ -45,7 +45,6 @@ impl Atlas {
             };
         }
         let count = u32::from_le_bytes([data[6], data[7], data[8], data[9]]);
-        // 头部声明的数量若超出文件长度，按实际可容纳的数量截断（防止越界 ✓）。
         let available = ((data.len() - HEADER_BYTES) / (4 + GLYPH_BYTES)) as u32;
         Atlas {
             data,
@@ -127,7 +126,6 @@ mod tests {
                 "图集应包含「{ch}」(U+{code:04X})"
             );
         }
-        // 图集之外（emoji）应为 None ⇒ 调用方回退到内置 5×7 或 `?` ✓。
         assert!(atlas.glyph(0x1F600).is_none());
         assert!(atlas.glyph(0x0).is_none());
     }
@@ -136,10 +134,6 @@ mod tests {
     fn a_known_glyph_has_the_expected_pixels() {
         let atlas = Atlas::builtin();
         let zhong = atlas.glyph(0x4E2D).expect("「中」应在图集里");
-        // 生成脚本产出的「中」（**写死**，可被突变检验抓住 ✓）：
-        //   第 0 行留白 ✓；第 3 行是中间那笔竖画 `.......##.......` ⇒ 0x0180 ✓；
-        //   第 4 行是横画 `..############..` ⇒ 0x3FFC ✓。
-        // （第一版把两行的行号读错了一位 ✗，测试如实报出 384 vs 16380 ✓。）
         assert_eq!(Atlas::row(zhong, 0), 0, "「中」第 0 行应为空（上方留白）");
         assert_eq!(Atlas::row(zhong, 3), 0x0180, "「中」第 3 行应为中间竖画");
         assert_eq!(Atlas::row(zhong, 4), 0x3FFC, "「中」第 4 行应为横画");

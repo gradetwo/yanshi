@@ -122,7 +122,6 @@ fn preview_and_full_have_distinct_cache_keys() {
     let stats = |workspace: &Workspace| workspace.document("doc_c1b").unwrap().bitmap_cache_stats();
 
     // 导入的同步渲染（wait_for_render）已把两个对象各取过一次：
-    // 键若不分开，第二个对象的取图会命中第一个的条目 ⇒ misses=1、
     // entries=1、字节只有一份。分键成立时三者恰为两份各自的账。
     let settled = stats(&workspace);
     assert_eq!(

@@ -3,16 +3,9 @@
 // `brush_stroke` 回执的 `warnings` 必须出声（只回显，不改行为、不改缺省）。
 //
 // **判据**（每臂独立文档画像素臂，警告臂共用传入文档、各回执独立读）：
-//   ① 点里带起伏压力 + `pressure_curve:"auto"` ⇒ `warnings` 含"不生效"信号；
-//   ② 点里带恒定压力 + `auto` ⇒ 信号消失且包络生效（像素与 `flat` 不同——同一串点只改 `pressure_curve`）；
-//   ③ **P-19 之后**：`color.a` 生效 ⇒ 不再出声（对象式、数组 4 元各一臂），`a=0` 按零墨规矩拒绝，
 //      只有 `color_to` 的 `a` 仍被忽略、仍要出声；
-//   ④ 不传这两个参数的普通一笔 ⇒ 不多出这类信号（`warnings` 里无"不生效"/"被忽略"字样）；
-//   ⑤ `humanize:true` 显式传且包络未生效 ⇒ 与第 ① 条合并为一条警告（起伏压力臂、恒定压力+flat 缺省臂；
 //      `auto` + `humanize:true` 同给时只一条含"不生效"的警告，不重复）。
 //
-// **变异**：删掉警告分支（信号恒缺）⇒ ①③c⑤ 红；把包络条件改回"只看有没有压力" ⇒ ② 红；
-//   把 P-19 的 alpha 乘法改回忽略 ⇒ 挂回警告时 ③a/③b 红、即便静默不回警告也有 ③d/③e 红（零墨拒绝＋相对墨量）。
 //
 // 用法：node scripts/tool-pressure-curve-echo.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);
@@ -76,7 +69,6 @@ const paint = async (d, t, extra, points, color) => {
   return replied;
 };
 
-// **像素臂必须用独立文档**（916 轮教训：共用文档会互相污染 ⇒ 对照不成立）。
 const newDoc = async (tag) => {
   const id = `pce_${tag}_${Date.now().toString(36)}`;
   let created;
@@ -111,8 +103,6 @@ const pixels = async (d, t) => {
   let ink = 0;
   for (let i = 0; i < bytes.length; i += 4) {
     fingerprint = (fingerprint * 31 + bytes[i] + bytes[i + 1] * 3 + bytes[i + 2] * 7) >>> 0;
-    // **墨 = 离纯白至少一档的像素** ✓（③e 比的是相对量：a=110 的半透明笔芯在 600 门槛下会数成 0 ✗
-    //   —— 本机实测 1273 ⇒ 0；门槛放到 762 ⇒ 淡笔也数得到，相对关系仍成立 ✓）。
     if (bytes[i] + bytes[i + 1] + bytes[i + 2] < 762) ink += 1;
   }
   return { fingerprint, ink };
@@ -121,14 +111,12 @@ const pixels = async (d, t) => {
 const main = async () => {
   // **先建 L1**（传入文档只有缺省图层，落笔要显式图层）。
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
-  // **① 起伏压力 + auto ⇒ "不生效"信号**（警告臂共用传入文档，回执各自独立）。
   const r1 = await paint(doc, token, { pressure_curve: "auto" }, VARIED);
   check(
     hasWord(r1, "不生效") && warningsOf(r1).some((w) => w.includes("pressure_curve")),
     `① 起伏压力 + auto ⇒ warnings 含"不生效"（实测 ${JSON.stringify(warningsOf(r1))}）`,
   );
 
-  // **② 恒定压力 + auto ⇒ 信号消失且包络生效**（同一串点，只改 pressure_curve，比像素）。
   const docAuto = await newDoc("auto");
   const docFlat = await newDoc("flat");
   const rAuto = await paint(docAuto.doc, docAuto.token, { pressure_curve: "auto" }, FLAT);
@@ -144,7 +132,6 @@ const main = async () => {
     `② 恒定压力 + auto ⇒ 像素与 flat 不同（auto 指纹 ${pxAuto.fingerprint}｜flat 指纹 ${pxFlat.fingerprint}）`,
   );
 
-  // **③ P-19：`color.a` 乘进整笔 opacity ⇒ 不再出声；`a=0` 按零墨规矩拒绝；`color_to.a` 仍忽略仍出声**。
   const r3a = await paint(doc, token, {}, VARIED, { r: 200, g: 30, b: 40, a: 110 });
   check(
     !warningsOf(r3a).some((w) => w.includes("color.a") && w.includes("被忽略")),
@@ -172,7 +159,6 @@ const main = async () => {
     hasWord(r3c, "被忽略"),
     `③c color_to.a=110 ⇒ warnings 含"被忽略"（实测 ${JSON.stringify(warningsOf(r3c))}）`,
   );
-  // **③d `a=0` 按零墨规矩拒绝** ✓（`precondition_failed`，与显式 `opacity: 0` 同款，不留原子）。
   const r3d = await call(doc, token, "brush_stroke", {
     layer_id: "L1",
     object_id: "s_zero_a",
@@ -185,8 +171,6 @@ const main = async () => {
     r3d?.ok === false && r3d?.error_code === "precondition_failed",
     `③d color.a=0 ⇒ precondition_failed 拒绝（实测 ${JSON.stringify({ ok: r3d?.ok, error_code: r3d?.error_code })}）`,
   );
-  // **③e 生效臂** ✓：只"把话删了但 alpha 仍被忽略"也是静默降级 ✗ ⇒
-  //   独立文档（916 轮教训）比 a=255 与 a=110 两笔的**相对墨量**（断关系不写像素数 ✓）。
   const docA255 = await newDoc("a255");
   const docA110 = await newDoc("a110");
   await paint(docA255.doc, docA255.token, {}, VARIED, { r: 200, g: 30, b: 40, a: 255 });
@@ -216,14 +200,12 @@ const main = async () => {
     `③e2 a=110 的墨应多于 0、少于 a=255（实测 ${ink0.ink} ⇒ ${ink110.ink} ⇒ ${ink255.ink}）`,
   );
 
-  // **④ 普通一笔（不传 pressure_curve/humanize/color.a）⇒ 不多出这类信号**。
   const r4 = await paint(doc, token, {}, VARIED);
   check(
     !hasWord(r4, "不生效") && !hasWord(r4, "被忽略"),
     `④ 普通一笔 ⇒ warnings 无"不生效"/"被忽略"（实测 ${JSON.stringify(warningsOf(r4))}）`,
   );
 
-  // **⑤ humanize:true 显式传且包络未生效 ⇒ 合并为一条警告**。
   const r5a = await paint(doc, token, { humanize: true }, VARIED);
   check(
     hasWord(r5a, "不生效"),

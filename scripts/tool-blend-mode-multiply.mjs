@@ -3,7 +3,6 @@
 //  外部要「整体压暗但保住对比度」：叠加式 `new = old×(1−a) + c×a` 会让 std 按 (1−a) 缩，
 //  而乘法 `new = old×k` 让均值和 std 同时按 k 缩。他们说「没有 multiply」——
 //  实测**有**，走 `set_property(layer_id, key="blend_mode", value="multiply")`。
-//  本判据把那个实测固化成断言：下层 0.6 灰 + 上层 0.6 灰 ⇒ normal 留上层，
 //  multiply 必须显著变暗且**落在 sRGB 乘法的预期带里**。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

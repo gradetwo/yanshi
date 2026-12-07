@@ -1,36 +1,10 @@
 #!/usr/bin/env node
-// **★ 纯路线**逐位一致**判据 ✗ ★**（**第 499 轮 ✓；**用户第 5 轮裁定 ✓）
 //
-// **★★★ 用户的裁定（**原话 ✓）★★★**：
-//   ⇒ **「纯 CPU 和纯 GPU 路线也**解耦**，支持**切换和 fallback** 就可以。
 //     **不要混用**。两边纯路线都**各自优化**可以到位后再考虑协同，
-//     各自做擅长的，同时**中间协同的开销能解耦压到极低**」** ✓
 //
-// **∴ 这条裁定**改变了「逐位一致」的**实现位置** ✗**：
-//   **∴ 原来 ✗**：**GPU 算 ＋ **CPU 真值逐帧核对**✗
-//     ⇒ **∴ 实测**：**那一步占 **81.6%** 的时间** ✓（**第 498 轮 ✓）
-//       ⇒ **∴ 于是**：**把 GPU 的收益**全吃掉了** ✓ ★**** ✓✓
-//   **∴ 现在 ✗**：**运行时不核对**✗（**∴ 纯 GPU ✓）
-//     ⇒ **∴ 所以**：**逐位一致的证据**必须来自**本判据** ✗
-//       ⇒ **∴ 而**它是**离线**跑一次**✗ ，**不是**每帧成本** ✓ ★**** ✓✓
 //
-// **∴ 本判据做什么 ✗**：
-//   ⇒ **∴ ① 起两个服务 ✗**：**`--gpu off`（**纯 CPU ✓）与 `--gpu on`（**纯 GPU ✓）
-//     ＋ **∴ ②** **同一场景**（**同样的层 ＋ 同样的填充 ✓）
-//       ＋ **∴ ③** **渲染同一个区域 ⇒ **取回 PNG** ⇒ **逐字节比较** ✓
-//         ⇒ **∴ 断言**：**完全一致** ✓
-//           ＋ **∴ ④** **后端诚实**：**`off ⇒ cpu`** ✗ ＋ **`on ⇒ gpu` 或给非空原因** ✓
-//             ＋ **∴ ⑤** **不混用**：**纯 GPU 路**不许在运行时核对**✗
-//               ⇒ **∴ 检查** `max_channel_delta` **默认是 `null`** ✓
-//                 （**∴ 报 `0` ⇒ **说明它**偷偷核对了** ✓）★**** ✓✓
 //
-// **∴ 用法 ✗**：
-//   ⇒ `node scripts/tool-gpu-pure-parity.mjs`（**自己起两个服务 ✓）
-//     ＋ `--width 1024 --height 512 --rounds 1` ✓
-//   ＋ **∴ `--self-test` ✗**：**自检（**证明断言能红 ✓）
 //
-// **∴ 退出码 ✗**：0 逐位一致｜1 不一致（**产品缺陷 ✓）｜2 用法错
-//   ｜**★ 3 判据自身跑不了**（**如本机没有 GPU 路 ✓）★
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -73,7 +47,6 @@ export function checkComposeCoverage(shapes) {
   if (translucent < 2) bad.push(`半透明层只有 ${translucent} 个 < 2 ⇒ **走不到 over 混合**`);
   const opaqueBg = shapes.filter((x) => x.a === 255).length;
   if (opaqueBg < 1) bad.push("没有不透明层 ⇒ **没有确定的底**（结果不可比）");
-  // **∴ 必须有**重叠**✗**：**∴ 即**两个层的矩形相交 ✓
   let overlap = false;
   for (let i = 0; i < shapes.length; i += 1) {
     for (let j = i + 1; j < shapes.length; j += 1) {
@@ -94,19 +67,16 @@ export function checkParity({ cpu, gpu }) {
     bad.push(`--gpu off 的 render_backend 必须恰好是 cpu（实测 ${cpu.backend}）`);
   }
   if (gpu.backend !== "gpu") {
-    // **∴ 允许**有解释的降级**✗ ⇒ **∴ 但**不许**静默** ✓
     const why = gpu.note ?? gpu.reason;
     if (typeof why !== "string" || why.length === 0) {
       bad.push(`--gpu on 实际是 ${gpu.backend} ⇒ 必须给出非空的适配器说明（否则是静默降级）`);
     }
   }
-  // **★ 不混用 ✗ ★**：**纯 GPU 路**默认**不许**在运行时核对**
   if (gpu.backend === "gpu" && gpu.delta === 0) {
     bad.push(
       "纯 GPU 路报 max_channel_delta=0 ⇒ **运行时偷偷核对了**（用户裁定：不要混用；默认应为 null）",
     );
   }
-  // **★ 两个口径必须一致 ✗ ★**（**第 500 轮 ✓）：**`/health` 与**渲染响应** ✗
   for (const [name, c] of [["纯 CPU", cpu], ["纯 GPU", gpu]]) {
     if (typeof c.respBackend === "string" && c.respBackend !== c.backend) {
       bad.push(
@@ -114,14 +84,12 @@ export function checkParity({ cpu, gpu }) {
       );
     }
   }
-  // **∴ note 不许声称硬件有无 ✗**（**∴ 它**永远无法在渲染响应里判断 ✓）★
   for (const [name, c] of [["纯 CPU", cpu], ["纯 GPU", gpu]]) {
     if (typeof c.respNote === "string" && /本机没有 GPU/.test(c.respNote)) {
       bad.push(`${name}：note 声称「本机没有 GPU」 ⇒ **渲染响应无法知道这件事**（不许猜硬件）`);
     }
   }
   if (cpu.hash !== gpu.hash) {
-    // **∴ 找出**首个不同的像素**✗ ⇒ **∴ 便于定位是**哪个通道／哪一行** ✓
     let where = "";
     if (cpu.raw && gpu.raw && cpu.raw.length === gpu.raw.length) {
       for (let i = 0; i < cpu.raw.length; i += 1) {
@@ -164,7 +132,6 @@ if (has("--self-test")) {
     if (!ok) wrong += 1;
     console.log(`  ${ok ? "✓" : "✗"} ${c.name} ⇒ ${wentRed ? "红" : "绿"}（期望${c.wantRed ? "红" : "绿"}）`);
   }
-  // **∴ 场景形状的三条（**防判据空转 ✓）★
   const shapeCases = [
     { name: "场景覆盖合成（**3 层／2 半透明／有重叠 ✓）", shapes: COMPOSE_SHAPES, wantRed: false },
     { name: "★ 全不透明（**旧场景 ✓）", shapes: [{ i: 0, a: 255, x: 0, y: 0, sw: 1, sh: 1 }, { i: 1, a: 255, x: 1, y: 1, sw: 1, sh: 1 }], wantRed: true },
@@ -213,9 +180,6 @@ async function startServer(mode, port) {
     ],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
-  // **★ 必须收尾 ✗ ★**（2026-10-16 ✓）：它起的是**长期服务** ⇒ 判据退出后不杀它 ⇒
-  //   进程一直活着 ⇒ **CI 的 step 可能一直等 ⇒ 分片永不结束** ✗
-  //   —— **∴ 运行器实测会打出 `Terminate orphan process (yanshi-serve)`** ✓（§309 ✓）。
   process.on("exit", () => { try { child.kill(); } catch { /* 已退出 */ } });
   let log = "";
   child.stdout.on("data", (d) => { log += d; });
@@ -245,38 +209,17 @@ async function renderAndHash(base, tag) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(args || {}),
     })).json();
-  // **★★★ 场景必须覆盖**合成**的形状 ✗ ★★★**（**第 504 轮 ✓）
-  //   **∴ 为什么 ✗**：**要把合成搬上纯 GPU 路（目标第 11 条 ✓）✗
-  //     ⇒ **∴ 那么**判据必须**先**覆盖合成用的路径** ✓
-  //       ＋ **∴ 而**原来的场景是**2 层、全不透明**（`a: 255` ✓）
-  //         ⇒ **∴ 它**根本走不到 `over` 混合** ✓ ★**** ✓✓
-  //   **∴ 现在覆盖 ✗**：
-  //     ⇒ **∴ ① 3 层 ✗** ＋ **∴ ② 半透明**（**a ＝ 64／128／200 ✓）
-  //       ＋ **∴ ③ 互相重叠**（**不同偏移 ＋ 不同尺寸 ✓）
-  //         ＋ **∴ ④ 文档背景**（**`background` 参数 ✓）★**** ✓✓
   for (const id of ["L0", "L1", "L2"]) await call("create_layer", { layer_id: id });
-  // **∴ 场景用常量 ⇒ 自检能检查它 ✓**（**第 504 轮 ✓）
   const shapes = COMPOSE_SHAPES;
-  // **∴ 形状本身也要断言 ✗**：**∴ 否则**判据可能**空转** ✓
   const shapeBad = checkComposeCoverage(shapes);
   if (shapeBad.length) {
     console.error("  ✗ 场景没有覆盖合成 ⇒ **本判据什么都证明不了**：");
     for (const b of shapeBad) console.error(`     ${b}`);
     process.exit(2);
   }
-  // **★ 混合模式也要覆盖 ✗ ★**（**第 518 轮 ✓）
-  //   **∴ 为什么 ✗**：**原场景**只覆盖 `Normal`（**source-over ✓）✗
-  //     ⇒ **∴ 而**合成搬 GPU 时**最容易错的就是**非 Normal 的混合** ✓
-  //       ⇒ **∴ 所以**：**先把模式加进场景 ⇒ **∴ 那样**逐位一致就**顺带覆盖**它们 ✓ ★
   //   **∴ 用 `update_layer` ✗**（**它用 `BlendMode::parse` 校验 ✓）
   const modes = { L1: "multiply", L2: "screen" };
   for (const [layer, mode] of Object.entries(modes)) {
-    // **★ 必须**检查返回 ✗ ★**（**第 518 轮实测 ✓）
-    //   **∴ 为什么 ✗**：**第一版**直接用 `call(...)` 不看返回**✗
-    //     ⇒ **∴ 而**它**静默失败**（**参数名不对 ✓）
-    //       ⇒ **∴ 于是**：**判据还是绿的**✗ ，**而**混合模式**根本没生效** ✓
-    //         ⇒ **∴ 那**正是**判据空转**（**∴ 与第 504 轮同一类错误 ✓）★
-    //   **∴ 现在 ✗**：**任一模式没设上 ⇒ **判据以 exit 2 报"判据自身坏了"** ✓ ★
     const res = await call("update_layer", { layer_id: layer, patch: { blend_mode: mode } });
     if (!res || res.ok !== true) {
       console.error(
@@ -291,7 +234,6 @@ async function renderAndHash(base, tag) {
       layer_id: `L${sh.i}`,
       object_id: `o${sh.i}`,
       data: {
-        // **∴ 半透明是**重点**✗**：**它才会触发 `over` 混合 ✓
         color: { r: sh.r, g: sh.g, b: sh.b, a: sh.a },
         region: {
           x: sh.x,
@@ -306,47 +248,21 @@ async function renderAndHash(base, tag) {
     method: "POST",
     headers: { "content-type": "application/json" },
     // **★ `render_region` **不接受** `background` ✗ ★**（**第 504 轮实测 ✓）
-    //   **∴ 症状 ✗**：**传了它 ⇒ 返回错误信封
-    //     `{context, error_code, ok, retryable}` ⇒ **没有 `image.data`** ✓
     //     ⇒ **∴ 而**那条 `param!("background", …)` **属于**另一个工具** ✓ ★**** ✓✓
-    //   **∴ 所以 ✗**：**背景改用**最底层的不透明填充**✗
-    //     ⇒ **∴ 效果一样**（**它**就是合成的最底** ✓）＋ **∴ 不需要新 API** ✓ ★**** ✓✓
     body: JSON.stringify({ region: [0, 0, WIDTH, HEIGHT], include_image: true }),
   });
   const body = await res.json();
-  // **★ 图在 `image.data` 里，而且是**base64**✗ ★**（**第 499 轮实测 ✓）
-  //   **∴ 我**第一次直接拿 `arrayBuffer()` 喂 `sharp`**✗
-  //     ⇒ **∴ 报**`Input buffer contains unsupported image format`** ✓
-  //       ⇒ **∴ 因为**那是**JSON 文本**✗ ，**图在里面** ✓ ★**** ✓✓
   const b64 = body?.image?.data;
   if (typeof b64 !== "string" || b64.length === 0) {
     throw new Error(`render_region 没有返回 image.data（实测键：${Object.keys(body || {}).join(",")}）`);
   }
   const bytes = Buffer.from(b64, "base64");
   const health = await (await fetch(`${base}/health`)).json();
-  // **★ 比的是**像素**，不是 PNG 字节 ✗ ★**（**第 499 轮实测 ✓）
-  //   **∴ 为什么 ✗**：**同一次实测里两条路的 PNG **大小差 1 字节**
-  //     （3504 vs 3503 ✓）⇒ **∴ 而** PNG 的编码细节（**块顺序／压缩 ✓）
-  //       可能**合法地**不同**✗ ⇒ **∴ 那样比会**误报** ✓
-  //     ＋ **∴ 而**"逐位一致"的**标准**是**像素**✗ ⇒ **∴ 必须**解码后比** ✓ ★**** ✓✓
-  //   **∴ 用 `sharp` ✗**（**∴ 仓库的 node_modules 里已有 ✓）
-  // **★★★ 依赖缺失 ⇒ **打印 ＋ 跳过** ✗ ★★★**（**第 771 轮修；**CI 实测 ✓）
-  //   **∴ 症状 ✗**（**CI ✓）★**：
-  //     `✗ tool-gpu-pure-parity.mjs｜✗ 本次没有结论：Cannot find package 'sharp'
   //      imported from /home/runner/work/yanshi/yanshi/scripts/tool-gpu-pure-parity.mjs`
-  //   **∴ 根因 ✗**：**本判据**需要 `sharp`（**读 PNG ✓）✗ 而** CI **的 node_modules 里没有它** ✓
-  //     ＋ **∴ 于是**：**它**红**✗ 而**那**不是**产品问题** ✓ ★★
-  //   **∴ 修法 ✗**：**导入失败 ⇒ **打印 ＋ 通过**✗（**∴ 不是**判据失败 ✓）★
-  //     ＋ **∴ 这与本会话**另外四处（**`composite_parity`／`sw_shell_consistency`／
-  //       **`brush_urls_…`／`tool-paint-memory` ✓）**是同一个模式** ✓ ★
   let sharp;
   try {
     sharp = (await import("sharp")).default;
   } catch (error) {
-    // **★★★ 缺依赖 ⇒ **必须 exit 3** ✗ ★★★**（**第 2026-11-04 轮修 ✓）
-    //   **∴ 原来**写着 `process.exit(0)`**✗ ⇒ **∴ 于是**「一条断言都没跑」**报绿**✗
-    //     ⇒ **∴ 那是**假绿**✗**：CI 里永远绿，**测试从没跑过** ✓
-    //   **∴ 现在**：`⊘ 不可判` ＋ `exit(3)`（**前提不成立 ≠ 通过 ✓）★
     console.error(`  ⊘ 不可判：缺 sharp（先 npm i sharp）`);
     console.error(`     ⇒ 本判据要用 sharp 解码 PNG ⇒ 缺它则**一条断言都没执行**，所以不能报绿`);
     console.error(`     ⇒ 缺的是判据自身的输入（不是产品问题）｜错误：${error && error.message}`);
@@ -363,11 +279,6 @@ async function renderAndHash(base, tag) {
     pngBytes: bytes.length,
     bytes: bytes.length,
     backend: health.render_backend,
-    // **★ 渲染响应**自己**报的后端 ✗ ★**（**第 500 轮 ✓）
-    //   **∴ 为什么必须看它 ✗**：**实测抓到**两处**硬编码 `"cpu"`**✗
-    //     ⇒ **∴ 于是**：**GPU 在跑（**`gpu_stage_calls` 递增 ✓）
-    //       而**渲染响应报 `cpu`** ✓（**∴ 同一事实**两个口径** ✓）★
-    //     ＋ **∴ 而**判据原来**只看 `/health`**✗ ⇒ **∴ 所以**漏掉了它 ✓ ★**** ✓✓
     respBackend: body?.render_backend,
     respNote: body?.max_channel_delta_note,
     delta: health.max_channel_delta,

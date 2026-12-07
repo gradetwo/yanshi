@@ -212,7 +212,6 @@ fn color_chain_reproduces_prototype_magenta_trap() {
 }
 
 // ---------------------------------------------------------------------------
-// 判据 ①：全饱和窗口 ⇒ 严格中性、不放大（防 (5,5,5) 静默错误与品红陷阱
 // 复现）；同场景无恢复对照必须输出品红（判据有牙）。
 // ---------------------------------------------------------------------------
 
@@ -358,7 +357,6 @@ fn criterion2_sunset_not_worse_than_hard_clamp() {
     }
     let mut rec = img.clone();
     highlight_recover(&mut rec, w, h, WB_DAY, None).unwrap();
-    // 只有 R 一个通道饱和 ⇒ Σs = 1 ⇒ desat 不触发：逐位等于硬钳。
     assert_eq!(rec, img, "落日场景被改动（desat 误触发）");
     let m = m_day();
     let de_rec = pixel_delta_e(&m, px(&rec, w, 16, 16), truth);
@@ -389,7 +387,6 @@ fn criterion2_strong_chroma_two_channel_saturation_untouched() {
     let mut rec = img.clone();
     highlight_recover(&mut rec, w, h, WB_DAY, None).unwrap();
     // 强着色光源（R、G 双饱和）：存活的 B 通道明确断言强色度
-    // （κ ≈ 0.687 > 门上界）⇒ 门控关；且任何通道不许被往低拉。
     assert_eq!(rec, img, "强色度双饱和场被 desat 误伤");
 }
 
@@ -659,7 +656,6 @@ fn criterion6_single_channel_saturation_matches_hard_clamp() {
         if x >= 3 && x + 3 < w && y >= 3 && y + 3 < h && truth[i * 3 + 1] > WB_DAY[1] {
             clipped += 1;
             // G 真值被裁：观测该像素必须与硬钳逐位一致（单通道饱和
-            // ⇒ Σs ≤ 1 ⇒ 本包按定版不做任何「恢复」）。
             assert_eq!(obs[i * 3 + 1], WB_DAY[1]);
         }
     }
@@ -710,8 +706,6 @@ fn criterion7_softness_formula_matches_hand_computation() {
 
 #[test]
 fn criterion7_vig_scales_thresholds_end_to_end() {
-    // 场值 ∝ WB（I = 0.75 · w）：g_vig = 1 时全通道在软区下 ⇒ 不变；
-    // g_vig = 0.7 时天花板同步缩小、三通道齐过阈值 ⇒ desat 到最亮通道。
     let (w, h) = (8usize, 8usize);
     let base = [0.75f32 * WB_DAY[0], 0.75 * WB_DAY[1], 0.75 * WB_DAY[2]];
     let mut img = vec![0.0f32; w * h * 3];

@@ -67,7 +67,6 @@ fn object_history_lists_the_effective_version_chain() {
         "落笔 + close 应有两条生效版本：{history}"
     );
     assert!(
-        // 种类名取自 `AtomKind::as_str()` ✓ —— 是 `draw_stroke` ✓（我第一版写 `stroke` ✗，
         // 测试当场指出 ✓；工具本身是对的 ✓）。
         versions
             .iter()
@@ -84,7 +83,6 @@ fn object_history_lists_the_effective_version_chain() {
         versions.iter().all(|atom| atom["reverted"] == json!(false)),
         "都没有被撤销：{history}"
     );
-    // 序号应递增 ✓（链路顺序 = 日志顺序 ✓）。
     let seqs: Vec<u64> = versions
         .iter()
         .filter_map(|atom| atom["seq"].as_u64())
@@ -110,7 +108,6 @@ fn find_atom_filters_by_object_and_reports_the_total() {
     build_stroke(&mut workspace, &registry);
     {
         let mut ctx = context(&mut workspace);
-        // 另一个对象 ✓（不该出现在 s1 的检索结果里 ✓）。
         registry.call(
             &mut ctx,
             "draw_stroke",
@@ -150,7 +147,6 @@ fn find_atom_filters_by_object_and_reports_the_total() {
         "截断必须如实报告：{limited}"
     );
 
-    // 按种类过滤 ✓。
     let only_supersede = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -210,13 +206,11 @@ fn get_diff_reports_the_atoms_and_what_they_touch() {
             .unwrap_or(false),
         "L 应出现在涉及图层里：{diff}"
     );
-    // **空区间**：from == head ⇒ 没有原子 ✓（这也是"什么都没发生"的正确表达 ✓）。
     let empty = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "get_diff", &json!({ "from_seq": head }))
     };
     assert_eq!(empty["atom_count"], json!(0), "{empty}");
-    // **区间反向要报错** ✓，而不是给一个空结果 ✓。
     let bad = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -255,7 +249,6 @@ fn ancestors_and_descendants_walk_the_reference_graph() {
             "create_instance",
             &json!({"instance_id": "mirror", "layer_id": "L", "master_id": "master"}),
         );
-        // 再套一层 ✓（传递闭包 ✓）。
         registry.call(
             &mut ctx,
             "create_instance",
@@ -304,7 +297,6 @@ fn ancestors_and_descendants_walk_the_reference_graph() {
     );
     assert_eq!(descendants["count"], json!(2), "{descendants}");
 
-    // 不存在的对象 ✓ ⇒ 明确报错 ✓。
     let ghost = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "get_descendants", &json!({"object_id": "nope"}))

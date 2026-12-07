@@ -80,7 +80,6 @@ fn set_inner_wait_for_render(ctx: &mut ToolContext<'_>, args: &Value) {
 /// 5. 生理微弧：0.015×L 的微拱，消除直尺感
 /// 6. 相位偏移：每笔 color_breath 相位 += i×0.618034，防同步条纹
 pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **P2-6**：先验图层（fail-fast，见 `require_smart_layer_alive`）—— 在选区预热之前 ✓。
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
     // **P2-6**：内层笔触缺省不等渲染（见 `set_inner_wait_for_render`）。
@@ -605,7 +604,6 @@ pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
 /// - 不用纯 smoothstep(t)（中段导数 1.5 加重条带），用 80% linear + 20% smoothstep
 /// - time_ms 用 u + 0.15*sin(2πu)（两头慢中段快，且单调；0.19 会导致中段导数为负！）
 pub(super) fn write_smart_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **P2-6**：先验图层（fail-fast，见 `require_smart_layer_alive`）—— 在选区预热之前 ✓。
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
     // **P2-6**：内层笔触缺省不等渲染（见 `set_inner_wait_for_render`）。
@@ -639,14 +637,9 @@ pub(super) fn write_smart_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     }
 
     // --- OKLab 色彩插值 ---
-    // **★ Phase 1（色彩体系规划）：删掉这里的两个本地 sRGB 传递函数** ✓
     //   **为什么**：它们是 `yanshi_render::color` 同名函数的**重复实现** ✗
-    //     ⇒ 而两份实现**已经不同**：公共版 `srgb_to_linear` 有 `clamp(0,1)`，本地版没有
-    //     ⇒ 于是「越界输入」在两个调用点会给出**不同**结果 ⇒ 正是规划说的「散落逻辑」
     //   **修法**：直接用公共的（`yanshi_render::color::{srgb_to_linear, linear_to_srgb}`）
-    //     ⇒ 一处定义、全仓一致 ✓
     //   **行为变化**：越界输入现在会被 clamp（这是更正确的语义）；
-    //     规划「存量 atoms 接受重放颜色变化」（用户已拍板）⇒ 可接受 ✓
     use yanshi_render::color::{linear_to_srgb, srgb_to_linear};
     /// 在 OKLab 感知均匀空间插值（利用数学性质：在立方根 LMS 空间线性插值
     /// 与转到 (L,a,b) 再插值恒等，省两次 3x3 矩阵乘法）
@@ -1117,7 +1110,6 @@ pub(super) fn glaze_ellipse_layer_radii(rx: f64, ry: f64, inset_px: f64) -> Opti
 /// 核心铁律：paint_push = 0.0 —— 罩染是「干透叠色」（光学滤镜效应），
 /// 绝不能搅动底色（搅动是 smart_blend 干的事）。
 pub(super) fn write_smart_glaze(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **P2-6**：先验图层（fail-fast，见 `require_smart_layer_alive`）—— 在选区预热之前 ✓。
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
     // **P2-6**：内层笔触缺省不等渲染（见 `set_inner_wait_for_render`）。
@@ -1571,7 +1563,6 @@ pub(super) fn write_smart_glaze(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
 }
 
 pub(super) fn write_smart_edge_soften(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **P2-6**：先验图层（fail-fast，见 `require_smart_layer_alive`）—— 在选区预热之前 ✓。
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
     // **P2-6**：内层笔触缺省不等渲染（见 `set_inner_wait_for_render`）。
@@ -1635,7 +1626,6 @@ pub(super) fn write_smart_edge_soften(ctx: &mut ToolContext<'_>, args: &Value) -
         }
         // **曲线尺吸附**（二期 `path_guide`）：只作用于 `edge_path` 输入点列
         //（`shape` 派生边界是精确几何，不吸附）；只拉落点坐标，柔化宽度/
-        // 强度等参数不受影响。缺省不传 ⇒ 点列逐位不变。
         if args.get("path_guide").is_some() {
             path_pts = apply_path_guide_xy(ctx, args, path_pts)?;
         }
@@ -1716,7 +1706,6 @@ pub(super) fn write_smart_edge_soften(ctx: &mut ToolContext<'_>, args: &Value) -
             len - last_emit
         };
     }
-    // **按 `max_steps` 抽稀**（第 682 轮：矩形 1000px 时会有 ~740 个原子 ⇒ 每次落笔 740 次渲染）。
     // 注意是**等距抽稀**而不是砍尾巴 —— 砍尾巴会让边缘的后半段完全不被柔化，
     // 那是"看起来对了但一半没做"的静默降级。
     let max_steps = optional_count(args, "max_steps")?.unwrap_or(400) as usize;
@@ -2607,7 +2596,6 @@ pub(super) fn plan_texture_strokes(
 ///    有效尺寸，保证任何输入下规划可控；
 /// 5. 双尺度：20% 骨相层（size×2.0、Alpha×0.45）+ 80% 肌理层，同预算不翻倍。
 pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **P2-6**：先验图层（fail-fast，见 `require_smart_layer_alive`）—— 在选区预热之前 ✓。
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
     // **P2-6**：内层笔触缺省不等渲染（见 `set_inner_wait_for_render`）。
@@ -2741,22 +2729,12 @@ pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         }
         None => sample_layer_average(ctx, &layer_id, bx0, by0, bx1, by1)?,
     };
-    // **`neutral`（opt-in）** ✓：把基色乘 0.5 ⇒ **均值基本不变** ✓（第 1382 轮）
     //
-    // **⇒ 为什么需要它** ✗：实测（第 1380 轮）肌理**会让画面上移 +25**，而且
-    //   **用底的同一颜色**上肌理也是 +25 ⇒ 所以「提亮」来自**混合本身** ✗
-    //   ⇒ 而实测**零点在「底色 × 0.5」**（底 0.502 ⇒ color 0.25 时 Δ=+0.7）✓
-    // **⇒ 默认关闭** ⇒ **现有行为完全不变** ✓（有人依赖当前观感）
-    // **⇒ 开它** ⇒ 只把**基色**减半 ⇒ 笔数/走向/尺寸都不变 ✓
     if args
         .get("neutral")
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        // **⇒ 「均值不变」的肌理色与底色的比值随底色变化**（第 1382 轮实测 5 档）：
-        //   g 0.235 ⇒ **0.15**｜g 0.353 ⇒ **0.31**｜g 0.502 ⇒ **0.50**｜g 0.667 ⇒ **0.70**｜g 0.824 ⇒ **0.87**
-        //   ⇒ **所以固定乘 0.5 只在 g≈0.5 准** ✗（实测 g=0.235 时 Δ=+9.8、g=0.824 时 Δ=−10.6）
-        // **⇒ 所以用**查表 ＋ 线性插值**（表外取端点）⇒ 这是**实测表**，不是推导公式 ✓
         const NEUTRAL_RATIOS: [(f64, f64); 5] = [
             (0.235, 0.15),
             (0.353, 0.31),
@@ -3203,7 +3181,6 @@ pub(super) fn read_reference_rgba(
         if let Ok(hash) = ref_src.parse::<yanshi_core::BlobHash>() {
             if let Ok(bytes) = ctx.workspace.store().get(&hash) {
                 if let Some((w, h, px)) = yanshi_render::png::decode_png(&bytes) {
-                    // **按 `region` 裁剪** ✓（第 1422 轮）：blob 是**整幅图** ⇒ 不裁就等于忽略 `ref_bbox` ✗
                     return Ok(crop_rgba_to_region(w, h, px, region));
                 }
             }
@@ -3213,7 +3190,6 @@ pub(super) fn read_reference_rgba(
     let bytes = std::fs::read(ref_src).map_err(|e| {
         crate::tools::err_detail!(InvalidArgument, format!("「ref」既不是图层也不是 blob_hash，文件也读取失败：{e}" ))
     })?;
-    // **同样按 `region` 裁剪** ✓（第 1422 轮）
     yanshi_render::png::decode_png(&bytes)
         .map(|(w, h, px)| crop_rgba_to_region(w, h, px, region))
         .ok_or_else(|| {
@@ -3507,24 +3483,10 @@ pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 
     // === Pass 1：大笔软边铺底（约 2S 笔）===
     //
-    // **★★★ 方向取**等明度切向**（第 1423 轮；外部 §213）★★★**
     //
-    // **⇒ 原缺陷** ✗：这里原本只有一行 `let horizontal = sw >= sh;` ⇒ **方向只由形状长宽比决定**，
-    //   **与参考图毫无关系** ✗✗ ⇒ 于是**高位画布（如 600×1066）上永远是竖条** ✓
-    //   **⇒ ⇒ 而 summary 明确承诺**「自动生成**顺应等明度线**的多尺度笔触…**方向取等明度切向**」✗✗✗
-    //     ⇒ **文档对、代码错**（与本场 `fill_region.opacity`、掩膜遍时间基同一类 ✓）
-    //   **⇒ ⇒ ⇒ 而外部用三组独立实验（画布差 3.3 倍、`ref_bbox` 三种写法、`samples/size` 三组）
-    //     都得到竖条** ⇒ 他排除掉参数之后**正确地**判定是方向场的问题 ✓（他的判断对 ✓）
     //
-    // **⇒ 现在怎么做**：每个笔触在**自己的中心点**取参考图的**有限差分梯度**（ΔL/Δx、ΔL/Δy）⇒
-    //   **等明度切向 = 梯度旋转 90°** ⇒ `(-gy, gx)` ✓
-    //   **⇒ 梯度≈0（平坦区）⇒ 回退方向按黄金角逐笔旋转**（确定性、可复现 ✓；
-    //   固定长轴回退 + 峰形笔触 + 位置抖动 ⇒ 覆盖数起伏 ⇒ 肉眼可见竖直亮度带 ✗）
-    //   **⇒ 中心点只定初始方向**：随后从中心向两端各行走半程、每步在当前点重取切向
-    //   （按与上一步点积 ≥ 0 定向，防折返），笔触沿等明度线弯曲，不再是长直笔 ✓
     let long_axis_horizontal = sw >= sh;
     let iso_tangent = |cx: f64, cy: f64| -> Option<(f64, f64)> {
-        // 1 px 的有限差分（与参考采样同坐标系 = 文档坐标 ✓）
         let e = 1.0;
         let l = |c: [f32; 3]| srgb_f32_l(c[0], c[1], c[2]);
         let (ca, _, _) = sample_ref(cx - e, cy);
@@ -3535,7 +3497,6 @@ pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         let gx = f64::from(l(cb) - l(ca)) / span;
         let gy = f64::from(l(cd) - l(cc)) / span;
         let mag = (gx * gx + gy * gy).sqrt();
-        // 平均明度差 < 0.5% ⇒ 视为平坦（噪声级），不用它定方向 ✓
         if mag < 0.005 {
             return None;
         }
@@ -3548,18 +3509,14 @@ pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         let t = (i as f64 + 0.5) / n1 as f64;
         let jitter = rng.gaussian() * 0.02;
         let tc = (t + jitter).clamp(0.0, 1.0);
-        // 长轴方向的基线（平坦区的回退 ✓）
         let (lx0, ly0, lx1, ly1) = if long_axis_horizontal {
             (bx0, by0 + tc * sh, bx1, by0 + tc * sh)
         } else {
             (bx0 + tc * sw, by0, bx0 + tc * sw, by1)
         };
-        // **有梯度 ⇒ 沿等明度切向行走**（长度取长轴的 80%，中心不变 ✓）
         //
-        // 旧行为是整条笔只取中心一点方向 ⇒ 长直笔 ⇒ 粗场与平坦区上成规则竖条。
         // 现改为从中心向两端各行走半程、每步重取切向（定向防折返），笔触沿等明度线
         // 弯曲。平坦区没有等明度线可言，但回退方向**不许固定长轴**：固定长轴 +
-        // 峰形笔触 + 位置抖动 ⇒ 覆盖数沿短轴起伏 ⇒ 肉眼可见的竖直亮度带（目视实证）。
         // 故每笔的回退方向按黄金角旋转（确定性、可复现，与旧长轴回退同为确定性），
         // 32 支笔的方向均匀散开，底色不再有主导朝向。
         let (cx0, cy0) = ((lx0 + lx1) / 2.0, (ly0 + ly1) / 2.0);
@@ -3796,13 +3753,7 @@ pub(super) fn write_smart_erase_shape(ctx: &mut ToolContext<'_>, args: &Value) -
     let (bx0, by0, bx1, by1) = parsed.bbox;
 
     // 擦除区域：invert=false 时 shape.bbox 外扩 feather；invert=true 时整幅画布。
-    // **★ N3D-03（第三轮复审 P1）：非反相分支也要裁到画布** ✓
-    //   **问题**：原来 `invert=true` 用整幅画布（有界 ✓），而 `invert=false` 用
-    //   `shape.bbox 外扩 feather`，**完全不裁画布** ✗
-    //   ⇒ shape 放在画布外（如 x=1e7）⇒ 蛇形扫描线会走 1e7 × 1e7 ⇒
-    //     `path` 无上界 ⇒ **一次调用持锁挂死服务端** ✗
     //   **修法**：两分支**共用**画布裁剪（这正是报告建议的「与非反相分支共用同一裁剪函数」）；
-    //   若裁剪后区域为空 ⇒ **明确返回 clipped_out**（不是静默成功）
     let (dw, dh) = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -3967,10 +3918,6 @@ impl GuideTable {
         if total < 1.0 {
             return None;
         }
-        // **★ N3D-02（第三轮复审 P1）：三重上界** ✓
-        //   **问题**：`total` 是 guide 的**总弧长**，**无上界** ⇒
-        //   `n = ceil(total / 2px)` ⇒ `Vec::with_capacity(n)` **直接按调用方的曲线长度分配**
-        //   ⇒ 一条很长的 guide + 2px 步长 = 巨表；随后 `for k in 0..n` 又是**持锁长循环** ✗
         //   **修法**：弧长、表大小、点数**各设上限**，超限返回 `None`
         //   （调用方 `write_smart_hatch_follow` 会把「无可行引导线」报出去，不是静默）
         const MAX_GUIDE_POINTS: usize = 10_000;
@@ -4071,7 +4018,6 @@ impl GuideTable {
 
 pub(super) fn write_smart_hatch_follow(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
-    // **P2-6**：先验图层（fail-fast，见 `require_smart_layer_alive`）—— probe2 在此空烧 50s 才报错 ✓。
     require_smart_layer_alive(ctx, &layer_id)?;
     // **P2-6**：内层笔触缺省不等渲染（见 `set_inner_wait_for_render`）。
     set_inner_wait_for_render(ctx, args);
@@ -5176,17 +5122,9 @@ pub(super) fn commit_bitmap_selection(
         (String::new(), 0)
     };
 
-    // **★ N3D-04：`mode != "new"` 时必须**真的合并**（第 1288 轮）** ✓
-    //   **缺陷**：`fold.rs:683` 只做「允许覆盖」⇒ 而**真正的布尔合并**在
-    //     `tools.rs` 的 `merge_selection_shapes` ⇒ 而这里**从不调它** ⇒
     //     于是 `mode=add/subtract/intersect` **静默覆盖**旧选区（旧工具修过的缺陷在新工具复发）✗
-    //   **修法**：`mode != "new"` 时先取旧选区的 shape ⇒ 合并 ⇒ 用合并结果替换 payload 的 shape/blob
     if mode != "new" {
-        // **★ 照抄 `create_selection`（`tools_selection.rs:125-133`）的成功路径** ✓（第 1300 轮）
         //   **我原来的两个错**：
-        //     ① `document_state(ctx).ok()` ⇒ 若 Err 会**静默变 None**（静默降级 ✗）
-        //     ② `serde_json::to_value(&old_shape)` ⇒ 而 `existing.shape` **已经是 `Value`**
-        //   ⇒ 于是合并分支**从不执行**（判据实测 `merged_from=None`、`r1 == r2`）✗
         let state = document_state(ctx)?;
         if let Some(existing) = state.selections.get(selection_id) {
             let old_json = existing.shape.clone();
@@ -5196,15 +5134,8 @@ pub(super) fn commit_bitmap_selection(
                 "blob": blob_str,
                 "feather_baked": feather_baked,
             });
-            // **★ 错误与空结果都必须说出来 ✓**（第 1414 轮；原来写 `if let Ok(Some(…))`）：
-            //   **∴ 原缺陷**：合并报错（例如 N3D-01 的「区域过大」）或被判为空结果时
-            //     ⇒ 分支被静默跳过 ⇒ 落到下面「带 mode 直接覆盖」⇒ **旧的 `add`/`intersect`
-            //     语义被悄悄降级成覆盖**，而调用方看到 `ok:true` ✗（静默降级那条规矩）
-            //   **∴ 现与 `create_selection`（`tools_selection.rs`）同一口径**：
-            //     `?` 把错误原样上抛；空结果明确报 `invalid_argument`，不提交任何原子 ✓
             match merge_selection_shapes(ctx, &old_json, &new_json, mode)? {
                 Some((mb, mblob, mlen)) => {
-                    // 合并成功 ⇒ 用合并后的 bbox/blob 覆盖（`mblob` 是新的 blob hash）
                     let merged_shape = json!({
                         "kind": "bitmap",
                         "bbox": mb,
@@ -5215,9 +5146,6 @@ pub(super) fn commit_bitmap_selection(
                         "selection_id": selection_id,
                         "shape": merged_shape,
                         "feather": 0.0,
-                        // **★ 必须是原 mode，不是 "new"** ✓（第 1300 轮实测）
-                        //    的语义是「mode == "new" 且已存在 ⇒ **拒绝**」
-                        //   ⇒ 所以写 "new" 会让**已存在的选区被拒**（precondition_failed）✗
                         "mode": mode,
                         "invert": invert,
                         "refined_edges": refined_edges,
@@ -5229,8 +5157,6 @@ pub(super) fn commit_bitmap_selection(
                     let _result = ctx.commit(AtomKind::CreateSelection, payload)?;
                     return Ok((mb[0], mb[1], mb[2], mb[3], mblob, mlen, _result.seq));
                 }
-                // 合并结果为空（两个掩膜不相交 / 相减后为空）⇒ **明确报错**，不提交
-                // （与 `create_selection` 同一文案口径；旧选区保持原样 ✓）。
                 None => {
                     return Err(crate::tools::err_detail!(InvalidArgument, format!("mode={mode} 的合并结果是**空选区**（旧选区与新智能掩膜没有重叠）⇒ 没有可提交的选区。若你要的是清空，请用 delete_selection。" )))
                 }
@@ -5668,7 +5594,6 @@ mod tests {
         );
         // 洪水在第一个非核像素（d_seed > ΔE_max）处停下：它只得 1px 环，
         // 环外的像素一律不求值、不选中（即使在 de_out 内）。变异：删球条件
-        // ⇒ 洪水越过环继续长，环外像素变非 0 ⇒ 红。
         let first_non_core = colors
             .iter()
             .position(|col| {

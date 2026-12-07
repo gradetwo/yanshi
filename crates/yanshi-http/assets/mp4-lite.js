@@ -150,21 +150,17 @@ class YanshiMp4 {
    *          **当场红** ✓（**∴ 这就是那条判据的价值 ✗ 它抓的不是崩溃 ✗ 是**文件打不开** ✓）★★★
    */
   finish() {
-    // **∴ 第一遍 ✗**：**偏移全用 0**✗ 只为量长度 ✓
     const probe = this.#build(0);
     const ftypEnd = probe.ftypEnd;
     const moovEnd = probe.moovEnd;
-    // **∴ `mdat` 的数据从**它的 8 字节头之后**开始 ✓** ✓
     const mdatBase = moovEnd + 8;
     void ftypEnd;
-    // **∴ 第二遍 ✗**：**真偏移 ✓**（**∴ 长度与第一遍**逐字节相同**✗ 因为只有数值变了 ✓）★
     return this.#build(mdatBase).bytes;
   }
 
   /** **建一整份文件 ✗**（**`mdatBase` 用于 `stco` ✓ 返回各段末尾位置 ✓）★ */
   #build(mdatBase) {
     const w = new Writer();
-    // **∴ `ftyp` ✗**：**isom ＋ avc1 兼容位** ✓
     box(w, "ftyp", (b) => {
       b.fourcc("isom");
       b.u32(512);
@@ -218,7 +214,6 @@ class YanshiMp4 {
       });
     });
     const moovEnd = w.length;
-    // **∴ `mdat` ✗**：**样本按顺序拼 ✓**
     const sampleBytes = this.samples.reduce((sum, s) => sum + s.data.length, 0);
     w.u32(sampleBytes + 8);
     w.fourcc("mdat");
@@ -311,7 +306,6 @@ class YanshiMp4 {
   }
 
   #stts(w) {
-    // **∴ 把**相同时长**的样本并成一条 ✓**（**∴ 常见的定帧率 ⇒ 只有 1 条 ✓）★
     const runs = [];
     for (const s of this.samples) {
       const last = runs[runs.length - 1];
@@ -328,7 +322,6 @@ class YanshiMp4 {
   }
 
   #stsc(w) {
-    // **∴ 每个样本**一个 chunk**✗ ⇒ **∴ 只有一条记录 ✓**（**∴ 简单 ✗ 但**足够**✓）★
     fullBox(w, "stsc", 0, 0, (b) => {
       b.u32(1);
       b.u32(1);

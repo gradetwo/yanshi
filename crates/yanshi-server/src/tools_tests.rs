@@ -13,21 +13,11 @@
 
 #[cfg(test)]
 use super::*;
-// **★ P0 #3 的关键一问 ✗ `dtimes` 到底有没有到达引擎 ★**（第 254 轮 ✓）
 //
-// **∴ 为什么不能只靠 tool-* 判据 ✗**：**实测发现**判据层看不到差别**✗ ——
-//   **因为服务端的分步逻辑按**距离**决定要不要调 `stroke_to`** ✓
-//     ＋ **∴ 零位移时**一次都不调** ✗ **∴ 于是** `dabs_per_second`（**停笔按时间补 dab ✓）
-//       在这条集成里**根本发不出声** ✓
-//   ⇒ **∴ 所以**必须**直接**问：**同一串点、只改 `dtimes` ✗ 引擎产出的像素变不变** ✓ ★★★
 //
-// **∴ 这条测试的价值 ✗**：**它把"接线问题"与"引擎不响应"分开** ✓
-//   ＋ **∴ 若它绿 ⇒ 接线对了 ✗ 剩下的是"怎么在判据层造出可观测量"** ✓
-//   ＋ **∴ 若它红 ⇒ `time_ms` 光接线**不够**✗ 还要改分步逻辑（**这才是准确结论 ✓）★★★
 #[test]
 fn dtimes_reach_the_engine() {
     // 用资产里的 .myb（文本格式；`read_list_brushes` 就是这么读的）
-    // **★ 路径必须相对 CARGO_MANIFEST_DIR ★**（第 254 轮实测踩到）：
     //   单元测试的**当前目录是 crate 根**（crates/yanshi-server）=> 直接写
     //   "assets/brushes/…" 会 panic「读不到测试用 .myb: No such file or directory」，
     //   于是 A/B 比较**根本没跑**，白白怀疑了半天断言。用 env!("CARGO_MANIFEST_DIR")
@@ -38,7 +28,6 @@ fn dtimes_reach_the_engine() {
         .or_else(|_| std::fs::read_to_string(format!("{root}blending.myb")))
         .expect("读不到测试用 .myb");
     let mut brush = hokusai::myb::from_str(&text).expect("解析 .myb 失败");
-    // **∴ 装一个"吃速度"的设置 ✗**：**让速度输入真的影响笔迹** ✓（否则时间再准也看不出 ✓）
     brush
         .get_mut(hokusai::BrushSetting::Speed1Slowness)
         .base_value = 1.0;
@@ -64,7 +53,6 @@ fn dtimes_reach_the_engine() {
             super::tools_brush::BrushSensors::default(),
             false,
         );
-        // **∴ 用仓库自己的构造器 ✗ 别手填字段** ✓（**∴ 字段是 x0/y0/x1/y1/width/height ✓）
         let region = super::PaintRegion::from_bounds((0, 0, 255, 159, 256, 160));
         let (rgba, _) = super::read_surface_region(&surface, region);
         (steps, rgba)
@@ -77,7 +65,6 @@ fn dtimes_reach_the_engine() {
         fast_steps, slow_steps,
         "步数不该随 dtimes 变（真正的差别应当在像素上）"
     );
-    // **★ 第二件（真正的结论）★**（第 254 轮实测）
     //   ＋ **实测**：同一串点、只把 `dtimes` 从 5ms 改成 500ms => 引擎产出的像素**不同**
     //     => **`time_ms` 的接线真的到达引擎、并且真的改变了输出**。
     //   ＋ **踩过的坑（值得记）**：这条测试第一次「失败」其实是**路径**问题 ——
@@ -94,7 +81,6 @@ fn dtimes_reach_the_engine() {
     );
 }
 
-// **★ P1 #8 生理颤动（数据层，决定性）★**（第 254 轮）
 //   这条判据的**鉴别力**在于"带限"：它必须与仓库既有的**白噪声**抖动区分开 ——
 //   白噪声相邻点**独立**（差分会很大），带限噪声相邻点**相关**（差分很小）。
 #[test]
@@ -136,7 +122,6 @@ fn tremor_is_band_limited_and_off_by_default() {
     assert!((jittered[0].1 - 100.0).abs() <= 2.5 + 1e-9);
 }
 
-// **★ P1 #10 罩染（数据层，决定性）★**（第 254 轮）
 #[test]
 fn glaze_passes_are_interleaved_and_off_by_default() {
     let line: Vec<(f64, f64, f64)> = (0..5).map(|i| (i as f64 * 10.0, 50.0, 0.5)).collect();
@@ -160,24 +145,20 @@ fn glaze_passes_are_interleaved_and_off_by_default() {
     assert_eq!(glazed, super::apply_glaze_passes(&line, 3, 4.0));
 }
 
-// **★ P1 #8 曲率驻留（数据层，决定性）★**（第 254 轮）
 //   `dwell` 是**显式 opt-in**（缺省 0.0）=> 必须做到"不给就一个点都不加"。
 #[test]
 fn curvature_dwell_is_off_by_default_and_denser_at_corners() {
     let straight: Vec<(f64, f64, f64)> = (0..5).map(|i| (i as f64 * 10.0, 0.0, 0.5)).collect();
-    // 缺省（0.0）⇒ 一个点都不加
     assert_eq!(
         super::apply_curvature_dwell(&straight, 0.0).len(),
         straight.len(),
         "dwell=0 时不许改点列"
     );
-    // 直线（转角 0）⇒ 也不加
     assert_eq!(
         super::apply_curvature_dwell(&straight, 1.0).len(),
         straight.len(),
         "直线没有曲率，不该驻留"
     );
-    // 直角拐弯 ⇒ 必须比直线多（曲率驻留生效）
     let corner = vec![(0.0, 0.0, 0.5), (10.0, 0.0, 0.5), (10.0, 10.0, 0.5)];
     let dwelled = super::apply_curvature_dwell(&corner, 1.0);
     assert!(
@@ -193,7 +174,6 @@ fn curvature_dwell_is_off_by_default_and_denser_at_corners() {
     assert_eq!(dwelled, super::apply_curvature_dwell(&corner, 1.0));
 }
 
-// **★ P1 #11 humanize：包络的形状与不对称（数据层，决定性）★**（第 254 轮）
 //   `humanize` 在服务端是**纯数据变换**（把每个点的压力乘以包络）；
 //   与其去图里猜"浓淡剖面"（实测不稳：`100%_Opaque` 的宽度不吃压感、`Clouds` 的墨斑驳），
 //   不如**直接断言数据**：中段保持、两端下降、且**收笔侧的过渡长于起笔侧**（12% vs 28%）。
@@ -239,7 +219,6 @@ fn humanize_envelope_is_asymmetric() {
     );
 }
 
-// 裸名 `ALL_TOOLS` 在本模块里解析不到 ⇒ 必须显式引进来（第 52 轮实测）。
 use super::ALL_TOOLS;
 
 /// **`brush_preview` 的参数面必须覆盖它实现里真正会读的名字**。
@@ -299,9 +278,7 @@ fn every_documented_example_only_uses_declared_parameters() {
         let declared: Vec<&str> = spec.params.iter().map(|parameter| parameter.name).collect();
         let parsed: serde_json::Value = serde_json::from_str(example)
             .unwrap_or_else(|error| panic!("{name} 的示例不是合法 JSON：{error}"));
-        // **多步示例**（第 258 轮加的机制 ⇒ 这里必须一起学会 ✓）：数组 ⇒
         // 逐条按"**那一步对应工具**的参数面"校验 ✓，并要求**最后一步是该工具本身** ✓。
-        // 只改一半的教训已记档（第 259 轮 ✓）：机制与守它的测试必须**一起改** ✗。
         if let Some(steps) = parsed.as_array() {
             let last = steps.last().expect("多步示例不能是空数组");
             assert_eq!(
@@ -444,24 +421,20 @@ fn smart_shape_path_d_form_is_a_real_path() {
         (area - 6400.0).abs() < 48.0,
         "三角形面积应为 6400，得到 {area}"
     );
-    // 变异说明：path 臂回到「返回空/矩形」⇒ contains 与 bbox 断言变红。
 }
 
 #[test]
 fn smart_shape_bare_d_without_type_is_path_not_default_rect() {
-    // 事故回归：{"d": …} 没有 type ⇒ 按 path 解析，绝不吞成 (0,0,100,100)。
     let v = json_shape(r#"{"d":"M20 100 L100 20 L180 100 Z"}"#);
     let p = parse_smart_shape(&v, "test").unwrap();
     assert!(matches!(p.outer, PrimShape::Path { .. }));
     assert_ne!(p.bbox, (0.0, 0.0, 100.0, 100.0), "bbox 不该是缺省矩形");
     assert!(!p.contains(10.0, 10.0), "缺省矩形内、三角形外 ⇒ 必须在外");
     assert!(p.contains(100.0, 73.0), "三角形质心应在内");
-    // 变异说明：去掉 d/subpaths 特征键推断 ⇒ 落回 Rect(0,0,100,100)，三条全红。
 }
 
 #[test]
 fn smart_shape_no_type_with_only_rect_keys_stays_rect() {
-    // 存量兼容：无 type 且只有 rect 键 ⇒ 维持缺省 rect。
     let v = json_shape(r#"{"x":5,"y":5,"w":10,"h":10}"#);
     let p = parse_smart_shape(&v, "test").unwrap();
     assert!(matches!(p.outer, PrimShape::Rect { .. }));
@@ -472,7 +445,6 @@ fn smart_shape_no_type_with_only_rect_keys_stays_rect() {
 #[test]
 fn smart_shape_curve_d_area_is_path_area_not_default_rect() {
     // 外部复现样本（gradetwo 判据同款 d）：贝塞尔闭合路径。
-    // 真实几何（解析值）：y 极值在 t≈0.211/0.789 处 ⇒ bbox ≈
     // (150, 105.6)-(300, 134.5)；边界与闭合弦相交成双叶，填充面积是
     // 两叶之和 ≈1400（带符号鞋带只会给出两叶之差 ≈75）；被吞成缺省
     // 矩形时面积是 10000、bbox 是 (0,0,100,100)——三头都对不上。
@@ -496,13 +468,11 @@ fn smart_shape_curve_d_area_is_path_area_not_default_rect() {
         (1250.0..=1600.0).contains(&area),
         "曲线路径面积应 ≈1400（双叶之和，解析积分 ≈1.42e3），实测 {area}（缺省矩形会给 10000）"
     );
-    // 变异说明：d 被吞回缺省 rect ⇒ bbox=(0,0,100,100)、area=10000，四条全红。
 }
 
 #[test]
 fn smart_shape_path_subpaths_fill_rules() {
     // subpaths 给法 + fill_rule 语义：外环 0..100、内环 40..60（同为逆时针
-    // 书写时针序不论）：evenodd ⇒ 内环是孔；nonzero 同向嵌套 ⇒ 孔被填回。
     let subs = r#"[
         {"start":[0,0],"closed":true,"segments":[{"op":"L","to":[100,0]},{"op":"L","to":[100,100]},{"op":"L","to":[0,100]}]},
         {"start":[40,40],"closed":true,"segments":[{"op":"L","to":[60,40]},{"op":"L","to":[60,60]},{"op":"L","to":[40,60]}]}
@@ -523,35 +493,28 @@ fn smart_shape_path_subpaths_fill_rules() {
     ));
     let p = parse_smart_shape(&non, "test").unwrap();
     assert!(p.contains(50.0, 50.0), "nonzero 同向嵌套：内环中心被填回");
-    // 变异说明：contains 不分 fill_rule（恒 evenodd）⇒ nonzero 断言变红；
-    // area 不走 fill_rule 覆盖率 ⇒ 9600 断言变红。
 }
 
 #[test]
 fn smart_shape_path_errors_point_the_way() {
-    // path 什么都不给 ⇒ 明确报错并指路（d / subpaths 两种给法都写）。
     let v = json_shape(r#"{"type":"path"}"#);
     let err = parse_smart_shape(&v, "smart_fill").unwrap_err();
     let text = format!("{err:?}");
     assert!(text.contains("必须给"), "实测：{text}");
     assert!(text.contains("subpaths"), "实测：{text}");
-    // d 与 subpaths 同给 ⇒ 二选一报错。
     let v = json_shape(
         r#"{"type":"path","d":"M0 0 L1 1 Z","subpaths":[{"start":[0,0],"segments":[{"op":"L","to":[1,1]}]}]}"#,
     );
     let err = parse_smart_shape(&v, "smart_fill").unwrap_err();
     assert!(format!("{err:?}").contains("只能给一个"), "实测：{err:?}");
-    // d 语法坏 ⇒ 报错带解析原因（字符位置）。
     let v = json_shape(r#"{"type":"path","d":"M0 0 X9 9"}"#);
     let err = parse_smart_shape(&v, "smart_fill").unwrap_err();
     assert!(format!("{err:?}").contains("d 非法"), "实测：{err:?}");
-    // 未知 type ⇒ 支持列表必须含 path（旧文案把二期主打功能写成不支持）。
     let v = json_shape(r#"{"type":"blob","x":0,"y":0}"#);
     let err = parse_smart_shape(&v, "smart_fill").unwrap_err();
     let text = format!("{err:?}");
     assert!(text.contains("不支持的 shape type"), "实测：{text}");
     assert!(text.contains("path"), "支持列表应含 path，实测：{text}");
-    // 变异说明：错误文案退回旧版（无 path）⇒ 最后一条变红。
 }
 
 #[test]
@@ -573,7 +536,6 @@ fn glaze_e2e(
     doc_id: &str,
     shape: serde_json::Value,
 ) -> std::result::Result<serde_json::Value, String> {
-    // 内存工作区缺省 assets_dir=None ⇒ 笔刷一只都找不到（落笔全失败）；
     // 显式挂上仓库 assets（与 dtimes 测试拼 .myb 路径同口径）。
     let mut workspace =
         Workspace::in_memory(crate::document::DocumentSettings::default()).with_assets_dir(Some(
@@ -605,7 +567,6 @@ fn glaze_e2e(
 #[test]
 fn smart_glaze_true_ellipse_produces_strokes() {
     // 真椭圆 rx=100、ry=40：基线下 kind_str 给 "ellipse"，而 glaze 的内缩与
-    // 点内判定只认 "circle"，每层落进缺省无效臂被跳过 ⇒ ok_count=0 报错、
     // 作用量（成功笔触数）恒为 0。修后必须显著 >0 且每层都有排线。
     let r = glaze_e2e(
         "glaze_ellipse_doc",
@@ -627,7 +588,6 @@ fn smart_glaze_true_ellipse_produces_strokes() {
         "每一层都应有排线（基线下全为 0），实测 {lines:?}"
     );
     assert_eq!(r["failed"], json!(0), "不应有失败笔触：{r}");
-    // 变异说明：把 ellipse 臂删掉 ⇒ 每层又落进无效臂 ⇒ 本测试回到基线红。
 }
 
 #[test]
@@ -691,8 +651,6 @@ fn smart_glaze_ellipse_q_profile() {
         (q_short_far - 2.25).abs() < 1e-12,
         "短轴 90px 处 q 应为 2.25，实测 {q_short_far}"
     );
-    // 变异说明：q 误用欧氏距离（不除半轴）⇒ q_short 变 36、q_short_far 与
-    // q_long 相等 ⇒ 上面三条全红。
 }
 
 #[test]
@@ -722,10 +680,8 @@ fn smart_glaze_ellipse_layer_radii_rules() {
         "短轴应恰退 2.7px，实测退 {}",
         40.0 - lry
     );
-    // inset 吃掉短轴（>=ry）⇒ 该层不存在。
     assert_eq!(glaze_ellipse_layer_radii(100.0, 40.0, 40.0), None);
     assert_eq!(glaze_ellipse_layer_radii(100.0, 40.0, 41.0), None);
-    // 变异说明：两轴同减 inset（圆口径套椭圆）⇒ 半轴比变 97.3/37.3≈2.609
     // 且短轴退量仍是 2.7 但等 q 覆盖（下一条）先红；本条半轴比断言亦红。
 }
 
@@ -747,7 +703,6 @@ fn smart_glaze_ellipse_cover_count_decays_by_q() {
     // 等 q（0.5）点同理：(50,0) 与 (0,20) 都被 3 层覆盖。
     assert_eq!(glaze_cover_count(rx, ry, layers, size, 50.0, 0.0), 3);
     assert_eq!(glaze_cover_count(rx, ry, layers, size, 0.0, 20.0), 3);
-    // 同一欧氏距离 90：长轴方向 2 层、短轴方向 0 层 ⇒ 长短轴衰减剖面不同。
     let c_short_far = glaze_cover_count(rx, ry, layers, size, 0.0, 90.0);
     assert_eq!(c_short_far, 0, "短轴 90px 处应在椭圆外，实测 {c_short_far}");
     assert!(
@@ -764,9 +719,6 @@ fn smart_glaze_ellipse_cover_count_decays_by_q() {
         "长轴剖面应单调不增，实测 {prof:?}"
     );
     assert_eq!(prof, vec![3, 3, 2, 1], "长轴剖面数值，实测 {prof:?}");
-    // 变异说明：内缩改回两轴同减 inset ⇒ (0,36) 第 1 层半轴 (97.3,37.3)
-    // 时 36/37.3<1 仍在、第 2 层 (94.6,34.6) 时 36/34.6>1 出局 ⇒ 也是 2，
-    // 但 (90,0) 第 2 层 90/94.6<1 ⇒ 3 层 ⇒ 等 q 恒等式（2==2）变红。
 }
 
 // ---- ③ 方向场 ----
@@ -890,13 +842,6 @@ fn fold_emits_paired_strokes() {
 // ---- ① smart_sample ----
 #[test]
 fn bilinear_field_samples_center_correctly() {
-    // **★ 4×4 像素、S=4** ✓（第 1443 轮修：原来写 2×2 + `s=2` ✗）
-    //   **⇒ 为什么必须改** ✗：`build()` 里 `s = s.clamp(4, 24)` ⇒ 传 2 实际得 **4** ⇒
-    //     而 2×2 的图像只能填到 4×4 场里**隔行隔列**的格点 ⇒ 中间那些格用**全局均值**填 ⇒
-    //     场是**锯齿状**的 ✗ ⇒ Catmull-Rom 有**负瓣**会**放大**这种交替 ⇒ 中心算出近黑（0.1838）✗
-    //     ⇒ 而旧断言（0.2..0.9）在 bilinear 下过关只是因为矩形窗把它**糊平**了 ✓
-    //   **⇒ ⇒ 所以**改成 4×4 图像 + `s=4`** ⇒ 每个格点都有真实数据 ⇒ 无混叠 ⇒
-    //     bicubic 与 bilinear 的**中心都该是中灰** ✓（这才是这条测试本来想测的东西 ✓）
     let px: Vec<u8> = vec![
         0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255,
         255, // y=0: 黑 白 黑 白
@@ -934,7 +879,6 @@ fn bilinear_field_samples_center_correctly() {
 ///   ⇒ C¹ 插值两处都小 ⇒ **比值 ≈ 1** ✓
 #[test]
 fn field_has_no_crease_at_cell_boundary() {
-    // 平滑**二次**灰阶 ⇒ 线性插值无法精确表示 ⇒ 结点处必然折
     let (w, h, s) = (24usize, 4usize, 4usize);
     let mut px: Vec<u8> = Vec::with_capacity(w * h * 4);
     for _y in 0..h {
@@ -952,7 +896,6 @@ fn field_has_no_crease_at_cell_boundary() {
     // **二阶差分**（步长 d）
     let d2 = |x: f64, d: f64| (lum(x + d) - 2.0 * lum(x) + lum(x - d)).abs() / (d * d);
     let d = 0.25;
-    // 结点：`s=4` ⇒ 内部结点在 u = 1/3、2/3 ⇒ 文档 x = w/3、2w/3
     let knot = (w as f64) / 3.0;
     // 格内：结点与中点之间
     let mid = (w as f64) / 3.0 + (w as f64) / 6.0;
@@ -1053,8 +996,6 @@ fn shape_from_the_other_vocabulary_is_rejected_not_defaulted() {
     for bad in [
         r#"{"kind":"rect","bbox":{"x":0,"y":1488,"w":3840,"h":1488}}"#,
         r#"{"type":"rect","bbox":{"x":0,"y":0,"w":10,"h":10}}"#,
-        // **`kind` 与 `type` 互为别名** ⇒ `{kind:"circle",x,y,r}` 属于**平铺**词汇、是合法写法 ✓
-        // ⇒ 真正的"另一套"是带 `bbox`／`geometry` 的结构化形态 ✓（下面这条就是）。
         r#"{"kind":"circle","bbox":{"x":10,"y":10,"w":10,"h":10}}"#,
     ] {
         let v = json_shape(bad);
@@ -1064,14 +1005,12 @@ fn shape_from_the_other_vocabulary_is_rejected_not_defaulted() {
             "错误信息要写出可用形式，实测：{err:?}"
         );
     }
-    // **`kind` 当别名的平铺写法也必须通过** ✓（本轮 CI 上两条判据与外评测都用它 ✓）
     let alias = json_shape(r#"{"kind":"rect","x":0,"y":1488,"w":3840,"h":1488}"#);
     assert_eq!(
         parse_smart_shape(&alias, "smart_erase_shape").unwrap().bbox,
         (0.0, 1488.0, 3840.0, 2976.0),
         "`kind` 与 `type` 互为别名 ⇒ 平铺 + kind 必须照旧通过"
     );
-    // 而**平铺**形式必须照旧通过 ✓（不能把修 bug 变成新限制 ✗）
     let ok = json_shape(r#"{"type":"rect","x":0,"y":1488,"w":3840,"h":1488}"#);
     assert_eq!(
         parse_smart_shape(&ok, "smart_erase_shape").unwrap().bbox,
@@ -1119,7 +1058,6 @@ fn guide_table_needs_two_points() {
 
 #[test]
 fn stroke_path_plan_line_spacing_and_count() {
-    // 直线 300px、size 20 ⇒ Δs = max(1, 0.2×20) = 4：点数 = floor(300/4)+1 = 76，间距恒 4。
     let sub = yanshi_render::path::Subpath {
         start: (0.0, 0.0),
         segments: vec![yanshi_render::path::PathSeg::Line { to: (300.0, 0.0) }],
@@ -1249,7 +1187,6 @@ fn color_lut_path_must_stay_inside_the_workspace_root() {
     std::fs::create_dir_all(&root).unwrap();
     let cube = "LUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n";
 
-    // root **内**的 .cube ⇒ 正常解析出 size+table ✓。
     let inside = root.join("good.cube");
     std::fs::write(&inside, cube).unwrap();
     let mut params = serde_json::Map::new();
@@ -1264,7 +1201,6 @@ fn color_lut_path_must_stay_inside_the_workspace_root() {
         "root 内的合法 LUT 应当照常导入"
     );
 
-    // root **外**的 .cube ⇒ 必须拒绝，且说清沙箱理由 ✓。
     let outside = std::env::temp_dir().join(format!("yanshi_lut_outside_{pid}.cube"));
     std::fs::write(&outside, cube).unwrap();
     let mut params = serde_json::Map::new();
@@ -1279,7 +1215,6 @@ fn color_lut_path_must_stay_inside_the_workspace_root() {
         "要像 put_blob 一样说清沙箱理由：{err}"
     );
 
-    // `file://` 形态不许绕道本地路径 ✓（与 tools_bitmap 同口径）。
     let mut params = serde_json::Map::new();
     params.insert(
         "path".to_owned(),
@@ -1354,7 +1289,6 @@ fn dry_brush_small_width_gets_absolute_pixel_floor() {
 /// 变异（退回 `_ => {}` 吞掉）⇒ 前两段的 `unwrap_err` 拿不到错 ⇒ 红 ✓。
 #[test]
 fn edge_intent_rejects_unknown_values_with_allowed_list() {
-    // 合法三档照常工作 ✓（soft/lost 确实改了 hardness ✓）。
     assert!(merge_intent_brush_params(&json!({ "edge": "hard" })).is_ok());
     let soft = merge_intent_brush_params(&json!({ "edge": "soft" }))
         .unwrap()
@@ -1365,7 +1299,6 @@ fn edge_intent_rejects_unknown_values_with_allowed_list() {
         .expect("lost 应产出 hardness");
     assert_eq!(lost["hardness"], json!(0.1), "{lost}");
 
-    // 拼错 ⇒ 报错，且把**给的坏值**与**可用值**都写出来 ✓。
     let err = format!(
         "{}",
         merge_intent_brush_params(&json!({ "edge": "fuzzy" })).unwrap_err()
@@ -1375,7 +1308,6 @@ fn edge_intent_rejects_unknown_values_with_allowed_list() {
         assert!(err.contains(allowed), "要列出可用值 {allowed}：{err}");
     }
 
-    // 非字符串 ⇒ 说明类型，不静默忽略 ✓。
     let err = format!(
         "{}",
         merge_intent_brush_params(&json!({ "edge": 1 })).unwrap_err()
@@ -1383,7 +1315,6 @@ fn edge_intent_rejects_unknown_values_with_allowed_list() {
     assert!(err.contains("必须是字符串"), "要说明类型要求：{err}");
 }
 
-// ---- 跨文档的在飞操作：每文档令牌不许越界（第 1440 轮审计）----
 
 /// `get_inflight`／`cancel_operation` 的 `doc_id` 是**入参** ✓ ⇒ 不设限时，
 /// 一支文档 A 的 editor 令牌就能**枚举／打断任意文档**的在飞操作 ✗
@@ -1398,7 +1329,6 @@ fn inflight_tools_refuse_cross_document_targets_for_non_owner_tokens() {
     }
     let mut ctx = ToolContext::new(&mut workspace, "doc_a", "test:1", "s");
     ctx.role = crate::token::Role::Editor;
-    // **editor 拿不动跨文档** ✓。
     let err = read_get_inflight(&mut ctx, &json!({"doc_id": "*"}))
         .expect_err("editor 令牌不许枚举全部文档的在飞操作");
     let text = format!("{err}");
@@ -1409,18 +1339,15 @@ fn inflight_tools_refuse_cross_document_targets_for_non_owner_tokens() {
         read_get_inflight(&mut ctx, &json!({"doc_id": "doc_b"})).is_err(),
         "枚举别人的文档同样不许"
     );
-    // 取消也一样 ✓ —— 原先的 `can_edit` 只看**角色** ✗，拦不住"取消**别人的文档**" ✗。
     let err = write_cancel_operation(&mut ctx, &json!({"doc_id": "doc_b"}))
         .expect_err("editor 不许打断其他文档的操作");
     assert!(
         format!("{err}").contains("doc_b"),
         "错误要点名被请求文档：{err}"
     );
-    // **授权范围内的都照旧** ✓：守卫不许变成墙 ✗。
     assert!(read_get_inflight(&mut ctx, &json!({"doc_id": "doc_a"})).is_ok());
     assert!(read_get_inflight(&mut ctx, &json!({})).is_ok());
     assert!(write_cancel_operation(&mut ctx, &json!({"doc_id": "doc_a"})).is_ok());
-    // **owner ⇒ 跨文档照旧可用** ✓（MCP／嵌入式／本地缺省就是 owner ⇒ 行为不变 ✓）。
     ctx.role = crate::token::Role::Owner;
     assert!(read_get_inflight(&mut ctx, &json!({"doc_id": "*"})).is_ok());
     assert!(write_cancel_operation(&mut ctx, &json!({"doc_id": "doc_b"})).is_ok());
@@ -1989,7 +1916,6 @@ fn batch_watermark_stays_quiet_within_limits() {
         None,
         "两项都在限内时不应当触发"
     );
-    // 边界值本身不触发（`>` / `<`，不是 `>=` / `<=` ✓）。
     assert_eq!(
         batch_watermark_reason_for(Some(4 * 1024), Some(512)),
         None,
@@ -2052,7 +1978,6 @@ fn batch_rss_limit_defaults_to_4096_and_rejects_bad_values() {
 ///   分母改成写死 4096 ⇒ 覆盖限额断言红 ✓。
 #[test]
 fn batch_memory_pressure_level_tiers_at_boundaries() {
-    // 读不到 RSS ⇒ 未知档，不编数。
     assert_eq!(batch_memory_pressure_level(None, 4096), "unknown");
     // 缺省限额 4096 的阈值处：下侧一档、上侧一档。
     assert_eq!(batch_memory_pressure_level(Some(0), 4096), "low");
@@ -2128,7 +2053,6 @@ fn batch_declares_slim_receipt_optional_boolean() {
 /// medium 回执由同义字段归一、非笔触不编数字、失败带完整 `error`、缺失字段给 `null`。
 #[test]
 fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
-    // **brush 回执** ✓：四字段原样取（`painted_pixels_clipped` 本来就有 ✓）。
     let brush = json!({
         "ok": true, "landed": true, "painted_pixels": 1000,
         "painted_pixels_clipped": 800, "ink_mass": 123456, "max_channel_delta": 178,
@@ -2142,7 +2066,6 @@ fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
         }),
         "brush 摘要应原样取四字段"
     );
-    // **medium 回执** ✓：`painted_pixels` 即 clipped、`paint_delta` 即 delta（只在 batch 路径归一 ✓）。
     let medium = json!({
         "ok": true, "landed": true, "painted_pixels": 900,
         "ink_mass": 9999, "paint_delta": 106,
@@ -2158,14 +2081,12 @@ fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
         json!(106),
         "medium 没有 max_channel_delta ⇒ 回落到 paint_delta"
     );
-    // **非笔触** ✓：不编数字（只有 index/tool/ok ✓）。
     let shape = json!({"ok": true, "object_id": "s1"});
     assert_eq!(
         batch_stroke_evidence(2, "draw_shape", &shape, false),
         json!({"index": 2, "tool": "draw_shape", "ok": true}),
         "非笔触摘要不应编取证数字"
     );
-    // **失败** ✓：带完整 `error`（调用方传进来的渲染错误原样带走 ✓）。
     let failed = json!({
         "ok": false, "error_code": "reference_not_found",
         "retryable": false, "context": {"detail": "找不到 brush「x.myb」"},
@@ -2173,7 +2094,6 @@ fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
     let entry = batch_stroke_evidence(3, "brush_stroke", &failed, true);
     assert_eq!(entry["ok"], json!(false));
     assert_eq!(entry["error"], failed, "失败摘要的 error 应是完整渲染错误");
-    // **缺失字段给 `null`** ✓（可观测：断言断数值时 `null` 会红，0 会谎报 ✓）。
     let sparse = json!({"ok": true, "painted_pixels": 5});
     let entry = batch_stroke_evidence(4, "brush_stroke", &sparse, false);
     assert!(entry["landed"].is_null(), "缺 landed ⇒ null，不编 false");
@@ -2188,8 +2108,6 @@ fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
 #[test]
 fn draw_text_position_accepts_both_array_and_dict() {
     // **gt3 冷启动探针（2026-10-27）**：字典 `{"x":..,"y":..}` 曾被真字体路径
-    // 静默忽略成 `(0, 0)`（回执照样 `ok:true` ✓）⇒ 现在两种形态都认 ✓。
-    // **变异**：把 `parse_position` 的字典分支删掉 ⇒ 字典用例红 ✓。
     assert_eq!(parse_position(&json!([100.0, 200.0])), (100.0, 200.0));
     assert_eq!(
         parse_position(&json!({"x": 100.0, "y": 200.0})),
@@ -2201,7 +2119,6 @@ fn draw_text_position_accepts_both_array_and_dict() {
     assert_eq!(parse_position(&json!(42)), (0.0, 0.0));
 }
 
-// **审计 Batch 2 · 第 9 项**：试画表必须有上限、必须能淘汰、磁盘也要跟着清 ✓。
 // 三层各自一条（内存淘汰／日志截断／过期目录清理），变异记录见 HANDOFF §74。
 
 fn attempt_record(doc_id: &str, created: u64) -> AttemptRecord {
@@ -2228,7 +2145,6 @@ fn attempt_eviction_removes_the_oldest_of_the_same_document_only() {
     for (id, created) in [("a1", 1u64), ("a2", 2), ("a3", 3), ("a4", 4)] {
         map.insert(id.to_owned(), attempt_record("doc_a", created));
     }
-    // 别的文档里有一条**更旧**的：不许被这个文档的淘汰挤掉 ✓。
     map.insert("b0".to_owned(), attempt_record("doc_b", 0));
     let evicted = evict_attempts_over_cap(&mut map, "doc_a", 2);
     assert_eq!(
@@ -2241,13 +2157,11 @@ fn attempt_eviction_removes_the_oldest_of_the_same_document_only() {
         "新记录必须留下"
     );
     assert!(map.contains_key("b0"), "别的文档不许被挤掉");
-    // 恒等式：淘汰数 + 留下的本档记录 = 原有本档记录 ⇒ 「一条记录要么留下要么进 evicted」✓。
     let left = map
         .values()
         .filter(|record| record.doc_id == "doc_a")
         .count();
     assert_eq!(evicted.len() + left, 4, "淘汰与留存必须覆盖全部记录");
-    // 边界：恰好等于上限 ⇒ 不淘汰（`<=` 不是 `<`）。
     let mut exact = std::collections::HashMap::new();
     for (id, created) in [("a1", 1u64), ("a2", 2)] {
         exact.insert(id.to_owned(), attempt_record("doc_a", created));
@@ -2273,7 +2187,6 @@ fn attempt_log_keeps_only_the_newest_lines() {
         "line-3\nline-4\nline-5\nline-6\n",
         "截断必须保留最新的行，而不是最旧的"
     );
-    // 未超限 ⇒ 原样不动（不重写 ⇒ 不改变字节）。
     std::fs::write(&log, "line-1\nline-2\n").unwrap();
     prune_attempt_log(&dir, 4);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "line-1\nline-2\n");
@@ -2328,20 +2241,16 @@ fn revoke_token_is_owner_only_and_reports_unknown_tokens() {
         .unwrap()
         .0;
     let mut ctx = ToolContext::new(&mut workspace, "doc_revoke", "test:1", "s");
-    // editor ⇒ permission_denied（handler 自己守 owner，不依赖路由）。
     ctx.role = crate::token::Role::Editor;
     let err = write_revoke_token(&mut ctx, &json!({"token": token.as_str()})).unwrap_err();
     assert_eq!(err.code, ErrorCode::PermissionDenied);
-    // owner ⇒ 真吊销，并报告剩余数。
     ctx.role = crate::token::Role::Owner;
     let value = write_revoke_token(&mut ctx, &json!({"token": token.as_str()})).unwrap();
     assert_eq!(value["ok"], true);
     assert_eq!(value["revoked"], true);
     assert_eq!(value["remaining_tokens"], 0);
-    // 再吊销同一串 ⇒ reference_not_found（不静默成功）。
     let err = write_revoke_token(&mut ctx, &json!({"token": token.as_str()})).unwrap_err();
     assert_eq!(err.code, ErrorCode::ReferenceNotFound);
-    // 形态不对 ⇒ invalid_argument。
     let err = write_revoke_token(&mut ctx, &json!({"token": "short"})).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument);
 }
@@ -2358,27 +2267,22 @@ fn create_layer_stops_at_the_per_document_cap() {
         )
         .unwrap();
     let mut ctx = ToolContext::new(&mut workspace, "doc_cap", "test:1", "s");
-    // **新建文档自带一个图层** ✓ ⇒ 可新建数 = 上限 − 已有数（不把「初始几层」写成判据输入 ✗）。
     let initial = ctx
         .workspace
         .document("doc_cap")
         .map(|document| document.state().alive_layers().len())
         .unwrap();
     assert!(initial >= 1, "新建文档应至少有一个初始图层，实测 {initial}");
-    // **上限是允许数，不是「少一个」** ✓：最后一层必须建得出来。
     for index in 0..(MAX_LAYERS_PER_DOC - initial) {
         write_create_layer(&mut ctx, &json!({ "layer_id": format!("L{index}") }))
             .unwrap_or_else(|err| panic!("第 {index} 个图层应允许：{err}"));
     }
-    // 到顶 ⇒ 明确拒绝（precondition_failed，错误里带上限与出路）。
     let err = write_create_layer(&mut ctx, &json!({ "layer_id": "L_overflow" })).unwrap_err();
     assert_eq!(err.code, ErrorCode::PreconditionFailed);
     assert!(format!("{err}").contains("上限"), "错误要说清上限：{err}");
-    // 复用已存活图层 ⇒ 不新建 ⇒ 到顶仍可用。
     let reused =
         write_create_layer(&mut ctx, &json!({ "layer_id": "L0", "if_exists": "reuse" })).unwrap();
     assert_eq!(reused["reused"], true);
-    // 删掉一个（留墓碑）⇒ 存活数 −1 ⇒ 又能建一个；建回上限后再次到顶。
     write_delete_layer(&mut ctx, &json!({ "layer_id": "L0" })).unwrap();
     let replaced = write_create_layer(&mut ctx, &json!({ "layer_id": "L_replacement" })).unwrap();
     assert_eq!(replaced["ok"], true);
@@ -2392,13 +2296,11 @@ fn create_layer_stops_at_the_per_document_cap() {
 #[test]
 fn smudge_budget_model_splits_the_calibration_anchors() {
     use super::tools_brush::smudge_stroke_cost_ms;
-    // watercolor-02 size 300、路径 2800 px：修后实测 16.1 秒 ⇒ 预算内。
     let inside = smudge_stroke_cost_ms(2800.0, 150.0);
     assert!(
         inside < super::tools_brush::SMUDGE_BUDGET_MS,
         "size 300 应当在预算内（预测 {inside:.0} ms）"
     );
-    // 分诊的 size 650、路径 4240 px：修前 7 分钟以上未完成 ⇒ 预算外。
     let outside = smudge_stroke_cost_ms(4240.0, 325.0);
     assert!(
         outside > super::tools_brush::SMUDGE_BUDGET_MS,
@@ -2421,7 +2323,6 @@ fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
         smudge_stroke_cost_ms, split_dtimes_by_arclength, split_points_by_arclength,
         SMUDGE_BUDGET_MS, SMUDGE_COST_PER_PX3_MS, SMUDGE_SPLIT_SAFETY,
     };
-    // 期 2 新上限就是 512：直接读渲染常量（不另写数 ⇒ 上限再改时此处自动跟上，
     // 但本测试名与注释写明 512，旧 128 在此红）。
     assert_eq!(
         yanshi_render::MAX_EFFECT_PADDING,
@@ -2434,7 +2335,6 @@ fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
         (limit - 4565.0).abs() < 2.0,
         "段长上限应当约 4565px（实测 {limit:.1}）"
     );
-    // 报告量级：路径 9382px、半径 130px ⇒ 预测约 55.5 秒，超 30 秒预算 ⇒ 拆 3 段。
     let plan = smudge_split_plan(9382.0, 130.0).expect("报告量级必须拆分");
     assert_eq!(plan.segments, 3, "9382 ÷ 4565 向上取整是 3 段");
     // 均分后每段成本 ≤ 预算 × 安全系数（每段约 18.5 秒）。
@@ -2480,7 +2380,6 @@ fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
     let halves = split_points_by_arclength(&line, 2);
     assert_eq!(halves[0].last(), Some(&(100.0, 0.0, 0.5)));
     assert_eq!(halves[1].first(), Some(&(100.0, 0.0, 0.5)));
-    // 段时间：长度不对齐 ⇒ None；对齐时接点时间插值。
     assert!(split_dtimes_by_arclength(&line, &[0.0], 2).is_none());
     let times = split_dtimes_by_arclength(&line, &[0.0, 2.0], 2).unwrap();
     assert_eq!(times[0].last(), Some(&1.0));
@@ -2510,10 +2409,8 @@ fn smudge_reach_uses_drag_plus_radius_plus_two_against_cap_512() {
         "可达量应当是 152px（实测 {reach}）"
     );
     assert!(reach <= yanshi_render::MAX_EFFECT_PADDING as f64);
-    // smudge = 0 ⇒ 闸不生效 ⇒ None（拆分决策不调用它，单笔路原样走）。
     brush.set(BrushSetting::Smudge, hokusai::SettingValue::constant(0.0));
     assert!(smudge_reach_px(&brush).is_none());
-    // 超上限量级：半径 500、length 0.5 ⇒ drag 250，reach 752 > 512。
     let mut big = hokusai::Brush::default();
     big.set(BrushSetting::Smudge, hokusai::SettingValue::constant(1.0));
     big.set(
@@ -2639,7 +2536,6 @@ fn radius_evaluated_value_reads_the_brush_radius_curves() {
 /// 第一条红（median 变 0，因为未改的像素占多数）。
 #[test]
 fn delta_distribution_quantiles_follow_the_documented_rule() {
-    // 10 个像素，差值恰好是 1..=10 各一个 ⇒ 中位 5、p90 9、p99 10。
     let mut hist = [0u32; 256];
     for slot in hist.iter_mut().skip(1).take(10) {
         *slot = 1;
@@ -2649,20 +2545,17 @@ fn delta_distribution_quantiles_follow_the_documented_rule() {
     assert_eq!(dist.p90, 9, "累计 ≥ 9 的最小 d 是 9");
     assert_eq!(dist.p99, 10, "累计 ≥ 9.9 的最小 d 是 10");
     assert_eq!(dist.changed_pixels, 10);
-    // 5 个像素全是差 1 ⇒ 三值全是 1（纯函数例：改了的像素差值全相等时分布与最大值一致）。
     let mut hist = [0u32; 256];
     hist[1] = 5;
     let dist = delta_distribution(&hist);
     assert_eq!((dist.median, dist.p90, dist.p99), (1, 1, 1));
     assert_eq!(dist.changed_pixels, 5);
-    // 只有 1 个像素改了，差 255 ⇒ 中位值就是 255（一个像素的分布没有“多数”可言；
     // 判单像素 spike 靠 `changed_pixels == 1`，不靠 median）。
     let mut hist = [0u32; 256];
     hist[255] = 1;
     let dist = delta_distribution(&hist);
     assert_eq!((dist.median, dist.p90, dist.p99), (255, 255, 255));
     assert_eq!(dist.changed_pixels, 1);
-    // 一个像素都没改 ⇒ 三值全 0（不报空）。
     let dist = delta_distribution(&[0u32; 256]);
     assert_eq!((dist.median, dist.p90, dist.p99), (0, 0, 0));
     assert_eq!(dist.changed_pixels, 0);
@@ -3044,11 +2937,9 @@ fn release_and_reopen_document_via_registry() {
         .unwrap();
     let registry = ToolRegistry::full();
     let mut ctx = ToolContext::new(&mut workspace, "doc_rg", "test:1", "s");
-    // 缺必填参数 ⇒ 参数校验在分发前拦下，不进实现。
     let missing = registry.call(&mut ctx, "release_document", &json!({}));
     assert_eq!(missing["ok"], json!(false));
     assert_eq!(missing["error_code"], json!("invalid_argument"));
-    // 正常释放 ⇒ 注册表包的 ok:true 与实现字段一并返回。
     let released = registry.call(
         &mut ctx,
         "release_document",
@@ -3066,7 +2957,6 @@ fn release_and_reopen_document_via_registry() {
     );
     assert_eq!(denied["ok"], json!(false));
     assert_eq!(denied["error_code"], json!("permission_denied"));
-    // owner 重开 ⇒ 回到内存。
     ctx.role = crate::token::Role::Owner;
     let reopened = registry.call(
         &mut ctx,
@@ -3282,9 +3172,6 @@ fn batch_receipt_carries_ms_per_stroke_avg() {
 // 否则落笔路径的预览缓存先失败，测的就不是 bake）。
 //
 // 变异（每条都必须红）：
-//   ① 删 evaluate 里硬线候选的 `!blocked` 条件 ⇒ 第 2048 笔回执重带 failed 节 ⇒ 红；
-//   ② 删手动 bake 成功后的 clear_auto_bake_blocked_for_layer ⇒ 末尾 blocked 仍非空 ⇒ 红；
-//   ③ 删软线候选的 `!soft_fired` 条件 ⇒ 第 1433 笔回执重带 soft_line 节 ⇒ 红。
 
 /// put 可开关失败的 Blob 存储（测试注入）。
 struct ToggleFailBlobStore {
@@ -3359,7 +3246,6 @@ fn auto_bake_failure_is_sticky_and_manual_bake_clears_it() {
         .fail_put
         .store(true, std::sync::atomic::Ordering::SeqCst);
     // 计数口径（与手动 bake 水位一致）：update_layer 的 SetProperty 原子本身就是
-    // 内容类原子，占 1 个未 bake 数 ⇒ 软线（1433）在第 1432 笔、硬线（2048）在
     // 第 2047 笔触发；笔号比阈值小 1 不是产品差一，是测试须把建设置那 1 笔算进去。
     let mut soft_resp = Value::Null;
     let mut over_soft_resp = Value::Null;
@@ -3488,7 +3374,6 @@ fn geometry_resample_flip_horizontal_is_an_exact_permutation() {
 
 #[test]
 fn geometry_resample_all_default_collapses_to_one_pixel() {
-    // 全默认值网格：紧致裁剪为空 ⇒ 原点 1×1 默认值 patch，语义与全画布默认值等价。
     let compiled = yanshi_render::selection::CompiledMask {
         bbox: [0, 0, 2, 2],
         default_outside: 0.0,

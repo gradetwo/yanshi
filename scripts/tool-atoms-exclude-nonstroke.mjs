@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 // **D01 验收判据**（《山海同心》交付包 P2）：「笔触日志混入形状与填充」
-//  ⇒ `list_atoms` 缺省（不给 `include_non_stroke`）必须**只返回笔迹原子**；
 //     给了 `include_non_stroke: true` 才把形状/填充等一起列出。
 //  这是「静默降级」的反面：调用方要能靠一个布尔控制看的范围。
 import { mkdtempSync } from "node:fs";

@@ -1,46 +1,11 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的检查点／求值起点跳变与服务端**同一请求、同一答案** ✓**（台账「第 六百六十三 节」）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   同一个请求分别打到真服务端与本地 `api-local` ✓ ⇒ 比解析后的 JSON ✓
-//   （整数严格、非整数 1e-12 相对误差 ✓；**不比字节** ✓）。
-//   **∴ 每条期望都有判据自己算的那一份 ✗**（**∴ 不能只断「两边相等」**：两边同错时相等照样绿 ✓）：
 //   ① **`checkpoint` 的锚点**：`anchor_seq` 必须**恰为原子 seq − 1** ✓（服务端 `write_checkpoint`
-//      取提交前的 `head_seq` ✓；本地 `p2bHeadSeq` 同口径 ✓）；
-//   ② **`get_checkpoints` 六个键一个不少 ✗**：`message`／`snapshot_id` **缺席时给 `null`** ✓
-//      （**服务端那条路是手写 `json!` ✗ 不是结构体序列化 ✓** ⇒ `Option::None` 变 `null` ✓
-//      ⇒ **`Checkpoint` 上的 `skip_serializing_if` 在这条路径**不生效 ✗**）；
-//   ③ **`message` 取自原子封套 ✗ 不是净荷**：`checkpoint{message}` 只进 `payload.message` ✓
-//      ⇒ 折叠出的 `Checkpoint.message = atom.message = None` ✓ ⇒ `get_checkpoints` 回 `null` ✓
-//      （**∴ 这是**一个会让人以为「参数被吞了」的**真实口径 ✓**）；
-//   ④ **恢复 = `declare_head{base:{type:"checkpoint"}}` 的求值起点跳变 ✓**：
 //      恢复后 `state@seq` 只含锚点之前 ＋ 跳变之后 ✓ ⇒ S4（检查点之后画的）**消失** ✓、
-//      `checkpoints` **变 0** ✓（检查点原子自己在窗口外 ✓）、像素少掉 64 个黑像素 ✓；
-//   ⑤ **跨求值起点的撤销被拒 ✗**（`log.rs:893` ✓）：单条 `revert`／`reapply` 400、
-//      批量 `revert_atoms` 逐项 `failed[0].error` 逐字 ✓（**∴ 这条旧本地不查 ⇒ 会「假成功」✓**）；
-//   ⑥ **多层链 ✓**：`revert_to(S1 原子)` 之后再 `restore_checkpoint(CP1)` ⇒
 //      窗口 = `(0, 锚点] ∪ (新跳变, n]` ✓ ⇒ 中间那次 `revert_to` 被跳过 ✓ ⇒ 状态回到 S1+S2+S3 ✓；
-//   ⑦ **参数/引用错误逐字**：缺参、未知参数、类型错、未知检查点／未知原子 ✓
-//      （**∴ 本地这四条此前不按 `validate_args` 校验 ✗** ⇒ 文案不同 ✓）。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 起一个并把地址放进 argv[2] ✓）
-//   ＋ **不过期的真 wasm 内核**（`web/wasm/` 是构建产物 ✓ ⇒ 旧了就 `exit(3)` ✓，
-//   **前提不成立 ≠ 产品失败 ✓**）。
 //
-// **∴ 变异（四层齐第④层 ✓ 逐条实测见台账「六百六十三」）**：
-//   ① 本地 `restore_checkpoint` 回到 501 ⇒ §C 全红 ✓；
-//   ② `get_checkpoints` 不给 `message`／`snapshot_id` 两个 null 键 ⇒ §A 键集红 ✓；
-//   ③ `get_checkpoints` 的 `message` 取 `payload.message` ⇒ §A 变「第一版说明」 ⇒ 红 ✓；
 //   ④ `anchor_seq` 不回退到原子 seq ⇒ §A（若净荷缺 anchor_seq）红 ✓；
-//   ⑤ 本地 `revert`／`reapply` 去掉跨起点检查 ⇒ §D 本地 200 而服务端 400 ⇒ 红 ✓；
-//   ⑥ `revert_atoms` 不做跨起点检查 ⇒ §D 批量本地 `ok:true` ⇒ 红 ✓；
-//   ⑦ `p2EvalOriginSeq` 恒回 0 ⇒ §D 全变成功 ⇒ 红 ✓；
-//   ⑧ `p2StateWindow` 不按跳变裁窗口 ⇒ §C S4 还在／像素仍 2416 ⇒ 红 ✓；
-//   ⑨ 本地 `restore_checkpoint` 不查检查点是否存在 ⇒ §F 404 变 200 ⇒ 红 ✓；
-//   ⑩ 本地 `checkpoint` 不校验 `name` 类型 ⇒ §F 类型错 200 而服务端 400 ⇒ 红 ✓；
-//   ⑪ **盲区写明 ✓**：本地**不生成检查点快照** ⇒ `checkpoint` 回执的 `snapshot_id`
-//      本地恒 `null`、服务端可能是字符串 ⇒ **这一项不比**（如实差异，不是缺陷 ✓）；
-//      `get_checkpoints` 里两边都是 `null`（快照 id 只在净荷里，提交时不写 ✓）⇒ 那一项**比**。
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -175,7 +140,6 @@ function compareError(label, srv, loc, status, code, expectedS, expectedL) {
   }
 }
 
-// ── 原子日志的读取（两边字段名不同：服务端 `atom_id`／本地 `id` ✓）──────────────
 const getLog = async (side) => {
   const res = side === "server" ? await callServerBare("get_log", { limit: 2000 })
     : await localCall("get_log", { limit: 2000 });
@@ -233,7 +197,6 @@ const sSeqS1 = seqOfAtom("server", sAtomS1, "S1");
 const lSeqS1 = seqOfAtom("local", lAtomS1, "S1");
 const sSeqS2 = seqOfAtom("server", sAtomS2, "S2");
 const lSeqS2 = seqOfAtom("local", lAtomS2, "S2");
-// **∴ 同一串操作 ⇒ 两边 seq 必须相同 ✓**（这也是下面错误文案里 seq 的独立来源 ✓）。
 check(sSeqS1 === lSeqS1, `S1 创建原子的 seq 两边不同 ✗ 服务端 ${sSeqS1}｜本地 ${lSeqS1}`);
 check(sSeqS2 === lSeqS2, `S2 创建原子的 seq 两边不同 ✗ 服务端 ${sSeqS2}｜本地 ${lSeqS2}`);
 check(Number.isInteger(sSeqS1) && Number.isInteger(sSeqS2) && sSeqS2 > sSeqS1,
@@ -270,7 +233,6 @@ for (const [who, row] of [["服务端", sCpRow], ["本地", lCpRow]]) {
     `§A（${who}）检查点净荷 message 应为「${CP_MESSAGE}」✗ ${show(row.payload)}`);
   check(row.payload && row.payload.anchor_seq === row.seq - 1,
     `§A（${who}）anchor_seq 应恰为原子 seq − 1 ✗ seq=${row.seq}｜anchor=${show(row.payload && row.payload.anchor_seq)}`);
-  // **∴ `message` 在封套上是空的 ✗**（净荷那份不被折叠读 ✓）⇒ 只有净荷有 ✓。
   check(row.message === undefined,
     `§A（${who}）原子封套上不该出现 message ✗ ${show(row.message)}`);
 }
@@ -295,8 +257,6 @@ if (sGc.body && lGc.body && Array.isArray(sGc.body.checkpoints) && Array.isArray
     check(item.name === CP_NAME, `§A（${who}）name 应为 ${CP_NAME} ✗ ${show(item.name)}`);
     check(typeof item.created_by === "string" && item.created_by.length > 0,
       `§A（${who}）created_by 应是非空字符串 ✗ ${show(item.created_by)}`);
-    // **∴ 这两条是本判据最重要的一对 ✓**：`checkpoint` 的 message 参数**不**进
-    //   `Checkpoint.message`（那是原子封套 ✓），而 `snapshot_id` 提交时**不写净荷** ✓。
     check(item.message === null,
       `§A（${who}）message 应为 null（取自原子封套，不是 netload）✗ ${show(item.message)}`
       + " ⇒ 很像把 payload.message 当成了检查点说明");
@@ -307,7 +267,6 @@ if (sGc.body && lGc.body && Array.isArray(sGc.body.checkpoints) && Array.isArray
   }
 }
 
-// ══ §B 检查点之后画 S4 ⇒ 状态 5 层 4 对象，像素含 64 黑 ═══════════════════════
 await setup("建图层 L4", "create_layer", { layer_id: "L4", name: "层 L4" });
 await setup("画 S4", "draw_shape", drawShape("S4"));
 
@@ -344,7 +303,6 @@ async function stateCase(label, wantLayerIds, wantObjectIds, wantCheckpoints) {
     check(body.checkpoints === wantCheckpoints,
       `${label}（${who}）checkpoints 应为 ${wantCheckpoints} ✗ 实测 ${show(body.checkpoints)}`);
   }
-  // **∴ 两份摘要的来源是**同一份** ✓（`summary_object`／`p2ObjectSummaries` ✓）⇒ 计数必须一致 ✓。
   const [sList, lList] = await both("list_objects", {});
   for (const [who, body] of [["服务端", sList.body], ["本地", lList.body]]) {
     check(body && body.count === wantObjectIds.length,
@@ -403,7 +361,6 @@ await stateCase("§B 恢复前", LAYER_IDS_WITH_S4, ["S1", "S2", "S3", "S4"], 1)
   }
 }
 
-// ══ §C restore_checkpoint ⇒ 求值起点跳到 CP1 ══════════════════════════════════
 const sRestore = await callServer("restore_checkpoint", { checkpoint_id: sCp.body.checkpoint_id });
 const lRestore = await localCall("restore_checkpoint", { checkpoint_id: lCp.body.checkpoint_id });
 check(sRestore.status === 200 && sRestore.body && sRestore.body.ok === true,
@@ -502,7 +459,6 @@ await stateCase("§E revert_to 之后", LAYER_IDS_AT_S1, ["S1"], 0);
     for (const [who, body] of [["服务端", got[0]], ["本地", got[1]]]) expectBuckets("§E", who, body, want, 256, 0);
   }
 }
-// **∴ 多层链 ✓**：`revert_to` 之后再 `restore_checkpoint(CP1)` ⇒
 //   窗口 = `(0, CP1 锚点] ∪ (新跳变, n]` ⇒ 中间那次 `revert_to` 被跳过 ✓。
 const sRestore2 = await callServer("restore_checkpoint", { checkpoint_id: sCp.body.checkpoint_id });
 const lRestore2 = await localCall("restore_checkpoint", { checkpoint_id: lCp.body.checkpoint_id });
@@ -526,16 +482,9 @@ await stateCase("§E 第二次恢复后", LAYER_IDS_AFTER_RESTORE, ["S1", "S2", 
 
 // ══ §E3 真正的多层链（窗口必须两段拼接）═══════════════════════════════════════
 // **∴ 上面那次「第二次恢复」并不构成多层链 ✗**：它的 base 是检查点锚点 7，**早于**前一个
-//   `declare_head`（seq 11）⇒ `headUpto(7)` 为空 ⇒ 窗口仍只有一段 ✓
-//   （**∴ 那段验的是「恢复盖住恢复」✓，不是链 ✓**）。
-// **∴ 链要成立 ✗**：后一个 head 的 base 必须**落在前一个 head 之后** ✓
-//   ⇒ 才需要 `(0,7] ∪ (11,14]` 两段拼接 ✓。**∴ 而单段近似**会把 8,9,10 三条原子
-//   （检查点／L4／S4）也含进来 ⇒ **检查点数、图层、黑像素三处同时变** ✓ —— 独立期望如下 ✓。
 await setup("§E3 建图层 L5", "create_layer", { layer_id: "L5", name: "层 L5" });
 await setup("§E3 建图层 L6", "create_layer", { layer_id: "L6", name: "层 L6" });
-// **∴ 图层原子的 id 从日志取 ✗**：本地 `create_layer` 的回执是**精简形状**（无 `atom_id` ✓），
 //   而服务端是 `commit_response`（有 ✓）⇒ **∴ 判据不能拿本地回执去要 atom_id** ✓
-//   （**∴ 两边都从日志按 `payload.layer_id` 找 ✓** —— 同一口径、不依赖回执形状 ✓）。
 const logForE3 = { server: await getLog("server"), local: await getLog("local") };
 const layerAtomId = (side, layerId) => {
   const rows = (logForE3[side] && logForE3[side].atoms) || [];
@@ -556,8 +505,6 @@ const lL5Atom = layerAtomId("local", "L5");
   check(sRT2.body && lRT2.body && sRT2.body.seq === lRT2.body.seq,
     `§E3 链式 revert_to 的 seq 两边不同 ✗ ${show([sRT2.body && sRT2.body.seq, lRT2.body && lRT2.body.seq])}`);
 }
-// **∴ 期望 = `state@(L5 的 seq)`**：`(0,7]`（三层＋三个矩形）＋ `(11,该 seq]`（L5）
-//   ⇒ L6（在 base 之后）**不在**其中 ✓；检查点／L4／S4 也不在 ✓。
 await stateCase("§E3 链式跳变之后", ["layer_default", "L1", "L2", "L3", "L5"], ["S1", "S2", "S3"], 0);
 {
   const got = await statsCase("§E3 链式跳变之后像素");

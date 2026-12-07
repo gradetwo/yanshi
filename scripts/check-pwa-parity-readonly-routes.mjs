@@ -40,7 +40,6 @@ stub("document", {
     },
   },
 });
-// Local Font Access：两次同名 ⇒ 必须去重；Family 前后空白必须 trim。
 stub("navigator", {
   gpu: undefined,
   queryLocalFonts: async () => [

@@ -1,14 +1,5 @@
-// **★★★ 判据：`rect_coverage_clipped` 的**预计算 `overlap_x`** 必须与旧路**逐位一致**** ★★★
-//   （**第 683 轮 ✓）
 //
-// **∴ 背景 ✗**（**第 682 轮发现：**测试画作里 52／52 都是 Rect ✓）：
-//   **∴ `overlap_x` **只依赖 `px`**✗ 而**原来在内层循环里 ⇒ **∴ 同一列被算 height 次** ✓
-//     ＋ **∴ 优化 ✗**：**预计算长度 width 的数组** ✓
-//       ＋ **∴ 逐位不变（**关键 ✓）✗**：**表达式**逐字相同** ⇒ **∴ 同一个 f64** ✓
 //
-// **★★★ 变异检验（**必须能红 ✓）★★★**
-//   **∴ 本文件**手工重放旧路**✗（**真值 ✓）
-//     ＋ **∴ 第二个测试**用一个**故意错的** overlap_x**✗（**如**忘了 clamp ✓）⇒ **∴ 必须**不同** ✓ ★
 use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::geometry::rect_coverage_clipped;
@@ -41,7 +32,6 @@ fn old_impl(bbox: Bbox, clip: &Bbox) -> (u32, u32, Vec<f32>) {
 
 #[test]
 fn precomputed_overlap_x_is_bit_identical() {
-    // **∴ 覆盖：**整数对齐 ＋ **非整数边界 ＋ **越界裁剪 ＋ **零尺寸 ✓
     let cases: Vec<(Bbox, Bbox)> = vec![
         (
             Bbox::new(100.0, 50.0, 200.0, 120.0),
@@ -99,11 +89,9 @@ fn precomputed_overlap_x_is_bit_identical() {
 ///           ＋ **∴ 改用**「忽略 overlap_x」**✗ ⇒ **∴ 对**非整数 bbox **必红** ✓ ★
 #[test]
 fn ignoring_the_boundary_fraction_changes_the_result() {
-    // **∴ 用**非整数 bbox**✗** ⇒ **∴ 边界列**是真分数** ✓
     let bbox = Bbox::new(100.3, 50.7, 200.4, 120.2);
     let clip = Bbox::new(0.0, 0.0, 1920.0, 1080.0);
     let correct = rect_coverage_clipped(bbox, &clip);
-    // **∴ 变异体 ✗**：**overlap_x 恒为 1.0**（**忽略边界 ✓）★
     let (w, h, _) = old_impl(bbox, &clip);
     let mut mutant = Vec::new();
     for py in 0..h {
@@ -158,11 +146,6 @@ fn precomputation_is_faster() {
         "  ★ 4K 全屏 Rect｜新（预计算）min {time_new:.2} ms｜旧（每像素）min {time_old:.2} ms｜提速 {:.2}×",
         time_old / time_new
     );
-    // ★ **别断言「严格更快」**（第 963 轮 CI 实测）：
-    //   CI 上跑出 `新 144.78 ms vs 旧 142.23 ms`（差 **1.8%**）⇒ 落在噪声里 ⇒ 红。
-    //   ⇒ 性能断言的对手是**噪声**，不是「新一定 < 旧」。
-    //   ⇒ 所以留 **15%** 容差：只要不是**明显更慢**（比如慢一倍）就算通过。
-    //   ⇒ 真正的价值在**打印那一行倍数**（人可复核），而不是 `assert!(new < old)`。
     let ratio = time_new / time_old;
     assert!(
         ratio < 1.15,

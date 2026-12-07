@@ -1,9 +1,5 @@
 // **自愈判据**（测试报告 §一.3）：报告说"重新连接会污染历史，且 MCP 没有 reset/clear/delete_layer，
-// 只能去 shell 里 rm -rf"。**前半句很可能成立 ✓，后半句需要验证** ✓ ——
 // `delete_layer` 其实是存在的 ✓。这条判据就用**现有工具**走一遍"清理 + 重新开始"：
-// 若成功 ⇒ 报告关于"无法在 MCP 内自愈"的结论需要修正 ✓；若失败 ⇒ 坐实缺口 ✓。
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -21,7 +17,6 @@ const token = (await (await fetch(`${base}/api/documents`, {
 // ① 造"污染"：画几笔 + 加两层
 const strokes = [];
 for (let i = 0; i < 3; i++) {
-  // **用 brush_stroke**：`draw_stroke` 的参数是 layer_id/data/object_id（不带 color）⇒ 之前那次根本没画上 ✗。
   strokes.push(await call(doc, token, "brush_stroke", { layer_id: "layer_default",
     brush: "100%_Opaque", points: [[20 + i * 30, 40, 0.8], [60 + i * 30, 90, 0.8]], size: 12,
     color: { r: 200, g: 60, b: 40, a: 255 } }));

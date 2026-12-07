@@ -138,20 +138,9 @@ impl Tile {
         );
         debug_assert_eq!(src.len() % 4, 0, "write_row_f32: 长度必须是 4 的倍数");
         let base = ((y * self.size + x0) * 4) as usize;
-        // **∴ 一次 `map` ⇒ **批量**（**同 `from_f32` ✓）★
         for (offset, value) in self.pixels[base..base + src.len()].iter_mut().zip(src) {
             *offset = f32_to_f16_bits(*value);
         }
-        // **★★★ 必须更新 `maybe_opaque` ✗ ★★★**（**第 741 轮：**穷举判据抓到的真缺陷 ✓）
-        //   **∴ 症状 ✗**：**本函数**原来**只写像素**✗ 而**不更新标志** ✓
-        //     ＋ **∴ 而** `is_transparent()` **是** `!self.maybe_opaque`**✗
-        //       ＋ **∴ 于是**：**通过本函数写入的不透明像素**✗
-        //         ＋ **∴ 会**被 `is_transparent()` **误报为**透明**✗ ★★
-        //           ＋ **∴ 后果 ✗**：**任何**依赖 `is_transparent()` 做**跳过判定**的路径**✗
-        //             ＋ **∴ 会**错误地跳过这个 tile**✗ ⇒ **∴ 画面上**丢内容** ✓ ★★
-        //   **∴ 为什么用 `!= 0.0`（**而不是 `> 0.0` ✓）✗**：
-        //     **∴ 与 `from_f32` **一致**✗（**∴ 那里用 `p[3] != 0` ✓）★
-        //       ＋ **∴ 且**更**保守**✗ ⇒ **∴ 负 alpha（**语义不明 ✓）**也不会被漏掉** ✓ ★
         if src.chunks_exact(4).any(|p| p[3] != 0.0) {
             self.maybe_opaque = true;
         }
@@ -191,7 +180,6 @@ impl Tile {
 
     /// 导出为 u8 RGBA（显示空间）；`background` 为不透明底色。
     pub fn to_rgba8(&self, background: Option<[u8; 4]>) -> Vec<u8> {
-        // 同 `Buffer::to_rgba8` ✓：背景解码与查表各取一次 ✓、按行块写入 ✓，全部**逐位等价** ✓。
         let bg_linear = background.map(crate::color::background_linear_premul);
         let table = crate::color::srgb_encode_table();
         let width = self.size as usize;
@@ -220,9 +208,6 @@ impl Tile {
 
     /// 用 u8 RGBA（显示空间，直通 alpha）覆盖写入，用于 RasterPatch / import_image。
     pub fn blit_rgba8(&mut self, x0: i64, y0: i64, width: u32, height: u32, rgba8: &[u8]) {
-        // **★ 合并说明（**第 739 轮 ✓）★**：**两边改动**互不相关** ⇒ **∴ 两者都保留** ✓
-        //   ∴ ours：**查表优化**（第 723 轮 OnceLock 补丁）
-        //   ∴ theirs：**边界量预计算**（tile-opt 补丁）
         let decode_table = crate::color::srgb_decode_table();
         let max_src_pixels = rgba8.len() / 4;
         if max_src_pixels == 0 {
@@ -276,9 +261,6 @@ impl Tile {
                 if pixel[3] != 0 {
                     wrote_opaque = true;
                 }
-                // **★ 合并说明（**第 739 轮 ✓）★**：**两边改了同一行** ⇒ **∴ 解法 ✗**：
-                //   ∴ 采纳补丁的**内联展开**（**它是本补丁的优化目标 ✓）
-                //   ∴ 但 `u8x4_to_linear_premul` **换成** `_with_table`（**保留我的查表优化 ✓）
                 let x = (x0 + col as i64) as u32;
                 let base = ((tile_y * self.size + x) * 4) as usize;
                 let backdrop = [

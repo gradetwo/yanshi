@@ -1,37 +1,8 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `detach_instance` 与服务端**同一输入同一输出 ✓ ★**（台账 §659）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   `detach_instance` 在本地是**从原子日志重算**的 ✗ ⇒ **同一个请求分别打到真服务端与本地
-//   `api-local` ✓** ⇒ **比解析后的 JSON 与比折叠后的对象状态 ✓**（**不比字节 ✓**）。
-//   **∴ 三件事必须同时成立 ✗**：
-//   ① **副本变换 = 实例自身 ∘ local_transform ∘ master 自身 ✓** ——
-//      判据**自己**按这三个输入算一个期望矩阵 ✗（**∴ 不能只断「两边相等」**：
-//      两边**同错**时相等断言照样绿 ✓ ⇒ **那是安慰剂** ✓）；
-//   ② **副本数据 = master 的折叠 `data` ✓**；**`type` = `data.type`，缺省 `shape` ✓**
-//      （**∴ 服务端就是这条口径 ✓ —— 实例是 `adjustment` 时副本也是 `shape` ✓，
-//       **不是** master 顶层的 `type` ✗**）；
-//   ③ **两步（建副本 ＋ 删实例）同属一个变更集 ✓** ⇒ `revert_changeset` **一把撤掉两步** ✓
-//      （**∴ 断「撤完：副本从状态消失 ✓ ＋ 实例复活 ✓」** —— 只断回执 `reverted` 会漏掉半写 ✓）。
-//   **∴ 报错口径逐字比 ✓**：不存在／不是实例／缺 `master_ref.object_id`／master 已删 ✓。
 //
-// **∴ 本判据对着的两种「状态」口径 ✗**（**∴ 与本地实现同一份权威 ✓**）：
-//   · **「在状态里」= 创建未被 revert ✓**（**墓碑对象仍在 `state.objects` ✓**
-//     ⇒ **∴ 已删实例的**前置检查**全过 ✓**，但**第二步 tombstone 被提交期校验拒绝** ⇒ 409 ✓）；
-//   · **「master 已删」= 折叠加图层级联 ✓**（**`fold.rs:1988` 给层里每个对象写 `deleted_by` ✓**）。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 起一个并把地址放进 argv[2] ✓）。
-//   **拿不到 ⇒ `exit(3)`（判据前提不成立 ≠ 产品失败 ✓）**。
 //
-// **∴ 变异（四层齐第④层 ✓ 逐条见台账 §659）**：
-//   ① `p2ObjectView` 不重放 `move`／`transform` ⇒ §A 的 master／实例变换与副本变换红 ✓；
-//   ② 合成顺序改成 `master ∘ local ∘ 实例` ⇒ §A 的期望矩阵红（两边各自仍“自洽”）✓；
-//   ③ tombstone 不带 `changeset_id` ⇒ §B 的「撤完实例复活」红（只撤回一条）✓；
-//   ④ 去掉 master 已删检查 ⇒ §C③ 本地 200 而服务端 409 ⇒ 红 ✓；
-//   ⑤ 副本 `type` 取 master 顶层 `type` ⇒ §A 的 `type` 红（服务端 `shape`）✓；
-//   ⑥ `master_ref` 只读创建净荷、不看 `set_property` 覆盖 ⇒ §C⑤ 本地仍 200 ⇒ 红 ✓。
-//   ⑦ 本地副本 data 改回裸净荷 `mv.data` ⇒ §E1 缺 override ⇒ 红 ✓（二期复核落地）。
-//   ⑧ 去掉 `create_object` 的 p2RefGuard 撞 id 支路 ⇒ §E2 本地 200 而服务端 409 ⇒ 红 ✓。
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -159,12 +130,7 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
 // ══ §A 成功路径：变换折叠 ＋ 类型口径 ＋ 变更集 ══
 {
   await mkMaster("M1");
-  // **实例的 `local_transform` 带**线性部分**（2 倍缩放）＋ 非零 pivot ✓**
-  //   （**∴ `create_instance` 就收完整矩阵 ✓ —— **不必借 `transform_object` ✓**；
-  //   **∴ 且 pivot 折平后会**改变平移** ✓ ⇒ 漏折 pivot 的变异能红 ✓**）。
   await mkInstance("I1", "M1", { local_transform: { matrix: [2, 0, 0, 2, 0, 0], pivot: [3, 4] } });
-  // **master 与实例都被 `move` 过 ✗**（**∴ 折叠层把 `delta` 叠进矩阵的 `e,f` ✓**）：
-  //   判据顺便断**读路径**也折叠了它 ✓ —— 只修写路径会留下「get_object 报旧变换」的形态③ ✗。
   await both("move_object", { object_id: "M1", delta: { dx: 10, dy: 20 } });
   await both("move_object", { object_id: "I1", delta: { dx: 7, dy: 9 } });
   const [mS, mL] = await compareObject("§A master 的 move 折叠", "M1", ["type", "layer_id", "transform", "data"]);
@@ -192,16 +158,12 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   }
 
   const [dS, dL] = await compareObject("§A 副本 D1", "D1", ["object_id", "layer_id", "type", "data", "transform"]);
-  // **期望矩阵 ✗**（**判据自己算 ✓**）：实例自身 [1,0,0,1,7,9] ∘ local([2,0,0,2,0,0] pivot[3,4]) ∘ master([1,0,0,1,10,20])
-  //   ⇒ local 的 pivot 折平后是 [2,0,0,2,-3,-4] ✓ ⇒ 内层 = [2,0,0,2, 2·10−3, 2·20−4] = [2,0,0,2,17,36]
-  //   ⇒ 外层平移 (7,9) ⇒ [2,0,0,2,24,45] ✓（**∴ 顺序写反或漏折 pivot 都会得到别的数 ✓**）。
   const expected = [2, 0, 0, 2, 24, 45];
   for (const [who, r] of [["服务端", dS], ["本地", dL]]) {
     check(r.body && r.body.transform && same(r.body.transform.matrix, expected),
       `§A（${who}）副本变换应为 [2,0,0,2,24,45] ✗ 实测 ${JSON.stringify(r.body && r.body.transform)}`
       + " ⇒ 合成顺序/操作数不对（不是「两边一致」就够 ✓：两边同错也绿）");
   }
-  // **类型口径 ✗**：`type` = master 的 `data.type`，缺省 `shape` ✓（**不是顶层 `type` ✗**）。
   const masterData = (mS.body && mS.body.data) || {};
   const expectedType = masterData.type !== undefined ? masterData.type : "shape";
   for (const [who, r] of [["服务端", dS], ["本地", dL]]) {
@@ -211,7 +173,6 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   check(dS.body && dL.body && same(dS.body.data, dL.body.data),
     "§A 副本 data 应与 master 的折叠 data 相同 ✗");
 
-  // **实例已删 ✓、副本活着 ✓**（**默认 `list_objects` 不含已删 ✓**）。
   const ids1 = await liveIds("§A detach 之后");
   check(!ids1.s.includes("I1") && !ids1.l.includes("I1"), "§A 实例 I1 应已从状态里删掉 ✗");
   check(ids1.s.includes("D1") && ids1.l.includes("D1"), "§A 副本 D1 应活着 ✗");
@@ -230,7 +191,6 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   check(iS.status === 200 && iL.status === 200, "§B 撤销后两边都应能读到 I1 ✗");
 }
 
-// ══ §C 报错口径（逐字比 ✓） ══
 {
   // ① 不是实例
   const [s1, l1] = await both("detach_instance", { instance_id: "M1" });
@@ -238,13 +198,11 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   // ② 实例不存在
   const [s2, l2] = await both("detach_instance", { instance_id: "NOPE" });
   compareError("§C② 实例不存在", s2, l2, 404, "reference_not_found");
-  // ③ master 已删 ⇒ 409（**∴ 自己墓碑 ＋ 图层级联死都算 ✓**）
   await mkMaster("M3");
   await mkInstance("I3", "M3");
   await both("delete_object", { object_id: "M3" });
   const [s3, l3] = await both("detach_instance", { instance_id: "I3" });
   compareError("§C③ master 已删", s3, l3, 409, "precondition_failed");
-  // ④ master 的创建被 revert ⇒ master 不在状态里 ⇒ 404（**∴ 与「已删」是两件事 ✓**）
   await mkMaster("M2");
   await mkInstance("I2", "M2");
   const sM2 = await callServer("get_object", { object_id: "M2" });
@@ -257,7 +215,6 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   if (typeof lCreate === "string") await localCall("revert", { atom_id: lCreate });
   const [s4, l4] = await both("detach_instance", { instance_id: "I2" });
   compareError("§C④ master 创建被撤", s4, l4, 404, "reference_not_found");
-  // ⑤ 缺 master_ref.object_id ⇒ 400（**∴ 用 `set_property` 把 master_ref 换成没有 object_id 的 ✓**）
   await mkMaster("M5");
   await mkInstance("I5", "M5");
   await both("set_property", { object_id: "I5", key: "master_ref", value: { local_transform: { matrix: [1, 0, 0, 1, 0, 0], pivot: [0, 0] } } });
@@ -265,12 +222,6 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   compareError("§C⑤ 缺 master_ref.object_id", s5, l5, 400, "invalid_argument");
 }
 
-// ══ §D 已删实例的脱离 ⇒ 409，**但服务端会留下半成品副本** ✓ ══
-//   **∴ 不是「已删照样能脱离」✗**：`state.objects` 里**有**墓碑 ✓ ⇒ 前置检查全过 ✓，
-//   但**第二步 `Tombstone` 撞上提交期校验** ✓ ⇒ 409「对象 X 已被 tombstone，tombstone 被拒绝」✓。
-//   **∴ 次序决定了副作用 ✗**：**先建副本 ✓、再被拒 ✗** ⇒ **副本留下 ✓**（**实测 `get_object D4` 仍 200 ✓**）。
-//   **∴ 本地照抄这个半成品 ✓** —— 本地若「先判死再拒」✗ ⇒ 同一个请求**两边状态不同** ✗
-//   （**∴ 那是另一种口径分裂 ✓，不是更安全 ✓**）。**这一个缺陷归属服务端 ✓**（已记台账 §659）。
 {
   await mkMaster("M4");
   await mkInstance("I4", "M4");
@@ -283,20 +234,11 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   await liveIds("§D 之后");
 }
 
-// ══ §E 二期复核补的两条**输入触发**（四层齐第②层 ✗ 此前判据的输入造不出这两个情况 ✓）══
-//   **∴ E1 折叠 data ✗**：服务端 `tools.rs:6325` 复制的是 `master.data.clone()` ✓ —— 状态里**已含**
-//     `set_property` 写进 `data` 的键 ✓。此前判据**从没 set_property 过 master** ⇒
-//     本地读裸净荷 `mv.data` 的分裂**测不到** ✓（断言恒绿＝安慰剂 ✓）。
-//     **∴ 变异 ✗**：把本地副本 data 改回 `mv.data` ⇒ 本地缺 override ⇒ 红 ✓。
-//   **∴ E2 撞 id ✗**：`log.rs:100` 对 `create_object` 是 `MustNotExist` ✓ ⇒ 服务端 409「对象已存在」✓；
-//     此前本地**只有锁守卫** ⇒ **照写不误 ✓ 被折叠层丢弃（`fold.rs:551`）⇒ 回执 200、状态里没副本**✗
-//     （**静默降级形态③ ✓**）。**∴ 变异 ✗**：去掉 `create_object` 的 p2RefGuard ⇒ 本地 200 而服务端 409 ⇒ 红 ✓。
 {
   await mkMaster("M6");
   await mkInstance("I6", "M6");
   const MARK = { tint: "override-from-set-property" };
   await both("set_property", { object_id: "M6", key: "override", value: MARK });
-  // **服务端自己折叠出什么就是什么 ✓** —— 判据拿服务端当权威，不做「两边相等」的安慰剂 ✓
   const sM6 = await callServer("get_object", { object_id: "M6" });
   const sMark = sM6.body && sM6.body.data && sM6.body.data.override;
   check(same(sMark, MARK),
@@ -313,13 +255,10 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   check(same(copyMarkL, MARK),
     `§E1 本地副本 data 缺 override ⇒ 用了裸净荷而非折叠 data ✗ 实测 ${String(JSON.stringify(copyMarkL)).slice(0, 160)}`);
 
-  // **E2 撞 id**：副本 id 撞一个**活着**的对象 ⇒ 两边 409、文案逐字、实例不许被删 ✓
   await mkMaster("M7");
   await mkInstance("I7", "M7");
   const [sC, lC] = await both("detach_instance", { instance_id: "I7", object_id: "M7" });
   compareError("§E2 副本撞 id", sC, lC, 409, "precondition_failed");
-  // **∴ 不 whole-list 比对 ✗**：§E1 两边的副本 id 是**各自**的（E1S／E1L ⇒ 故意不同 ✓）——
-  //   **∴ 只断「两边各自的 I7 都还活着 ✓＋两边都不许多出 M7 的副本 ✗」**（同源核对 ✓）
   const sIds = (await (await nativeFetch(`${BASE}/api/tools/list_objects?token=${TOKEN}`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ doc_id: SERVER_DOC, actor: "human:judge", session: "session:judge" }),

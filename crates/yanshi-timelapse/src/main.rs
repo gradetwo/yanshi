@@ -36,9 +36,6 @@ use std::io::Write;
 use std::process::{ChildStdin, Command, Stdio};
 use std::time::Instant;
 
-// **∴ 坑（**合入时踩到的 ✓）✗**：**`KernelError` **没有 `Display`**✗（**它只给
-//   `code`／`detail` 两个**pub 字段** ＋ `to_json()` ✓）⇒ **∴ `{e}` 编不过** ✓
-//     ＋ **∴ 于是**：**错误信息必须**显式拼出来**✗ ⇒ **∴ 这样也**更诚实**（**码 ＋ 说明都留着 ✓）★
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 
@@ -99,15 +96,7 @@ fn tile_index_hashes(atoms_text: &str) -> std::collections::BTreeSet<String> {
 }
 
 fn main() -> Result<()> {
-    // **读包计时起点** ✓（第 612 轮）：外部要"阶段计时"，而"读包"是**最容易被误判成渲染**的一段 ✓
     let t_read = std::time::Instant::now();
-    // **`--width`／`--max-dim`：让人用渲染成本换保真** ✓（第 795 轮；外部 `qoder` 的 D188 建议）
-    //   **⇒ 他们的处境**：`MAX_W/MAX_H` 硬编码 1920×1080 ✓ ⇒ 8192 高的画布必然落到
-    //     scale `0.13184` ✓ ⇒ 笔触肌理在过程视频里**看不见** ✓（`1/57 的像素` ✓）。
-    //   **⇒ 为什么给参数而不是改常量**：分辨率是**用途**决定的 ✓（审片要保真、预览要快 ✓）
-    //     ⇒ 写死任何一个值都会让另一半人难受 ✓。
-    //   **⇒ 形态**：`--width N`（等价于同时给 `--max-dim`）／`--max-dim N`（宽高共同上限 ✓）
-    //     ⇒ 从 argv 里**摘掉**它们，剩下的位置参数照旧 ✓（既有调用不受影响 ✓）。
     let mut argv: Vec<String> = std::env::args().collect();
     let mut max_w = MAX_W;
     let mut max_h = MAX_H;
@@ -124,7 +113,6 @@ fn main() -> Result<()> {
                 std::process::exit(2);
             }
             if flag == "--width" {
-                // **只给宽 ⇒ 高度按同一比例放宽** ✓（保持画面比例 ✓）
                 max_w = value;
                 max_h = value;
             } else {
@@ -183,17 +171,11 @@ fn main() -> Result<()> {
     let entries = yanshi_server::archive::read_tar(&bytes)
         .map_err(|e| anyhow!("读包失败（本仓的 .yanshi 是**裸 tar**）：{e}"))?;
 
-    // **∴ 把包里我们认识的几样挑出来 ✗**（**其余**原样忽略 ✗ 但**报个数** ✓）
     let mut atoms_text = String::new();
     let mut meta_text = String::new();
     let mut encoding = String::from("none");
     let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
     let mut skipped_entries = 0usize;
-    // **第一遍：先把 `blobs.encoding` 读出来** ✓（第 703 轮；外部审计 R-08）
-    //   **⇒ 原来的缺陷** ✗：单遍遍历 ⇒ 若 tar 里 `blobs/sha256/*` 排在 `blobs.encoding` **前面**，
-    //     那些 blob 会按初始值 `"none"` **不解压**就入库 ✗ ⇒ 画面拿着 zlib 头当像素 ✓
-    //     （而 tar 的条目顺序**没有规范保证** ✓ —— 换一个打包器就翻车 ✓）。
-    //   **⇒ 修法**：先扫一遍拿编码 ✓，再扫一遍写入 ✓。
     for entry in &entries {
         if entry.path == "blobs.encoding" {
             encoding = String::from_utf8_lossy(&entry.bytes).trim().to_owned();
@@ -206,10 +188,6 @@ fn main() -> Result<()> {
             "blobs.encoding" => {}
             path if path.starts_with("blobs/sha256/") => {
                 let hex = path.rsplit('/').next().unwrap_or_default().to_owned();
-                // **解不开就报错** ✓（第 703 轮；外部审计 R-08 的第二半）
-                //   **⇒ 原来的缺陷** ✗：`unwrap_or_else(|| entry.bytes.clone())` ⇒
-                //     解压失败**静默**把压缩字节当像素入库 ✓ ⇒ 画面糊掉但**没有任何信号** ✗
-                //   **⇒ 这正是本仓的头号对手「静默降级」** ✓ ⇒ 改成**响亮失败** ✓。
                 let raw = match encoding.as_str() {
                     "zlib" => yanshi_render::zlib_decompress(&entry.bytes).ok_or_else(|| {
                         anyhow!(
@@ -227,8 +205,6 @@ fn main() -> Result<()> {
         bail!("包里没有 atoms.jsonl ⇒ 这不像一个 .yanshi 工程包");
     }
 
-    // **∴ 尺寸从 `meta.json` 读 ✗**（**交付版写死 1920×1080 ＋ `SCALE=0.5` ⇒ **900×640 的工程
-    //   只会画出左上角那一块** ✓）★
     let meta: Value = serde_json::from_str(&meta_text).unwrap_or(Value::Null);
     let doc_w = meta.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
     let doc_h = meta.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -240,17 +216,7 @@ fn main() -> Result<()> {
         .and_then(Value::as_str)
         .unwrap_or("timelapse")
         .to_owned();
-    // **原子引用的 blob 不在包里 ⇒ 必须响亮记账** ✓（第 780 轮；外部 `qoder` 报告 D172）
-    //   **⇒ 他们的实测**：`yanshi-timelapse` 吃一个"原子引用的 blob 不在包里"的包
-    //     ⇒ **`rc=0`、一笔不落、一句警告都没有** ✗ ⇒ 产出一条**看起来正常的空影片** ✓
     //     （14,950 个原子跑完、退出码 0，而唯一那条全局汇总 `⚠️ N 个 atom 没被内核接受`
-    //     **从未出现** ✓ —— 因为内核**接受了**这些原子 ✓，只是它们引用的像素**不存在** ✓）。
-    //   **⇒ 为什么难发现**：失败发生在**数据缺失**这一侧，不在"应用原子"那一侧 ✓
-    //     ⇒ 任何只看 apply 失败数的汇总都会报"一切正常" ✓（这正是"静默降级"的教科书形态 ✓）。
-    //   **⇒ 做法**：把 `atoms.jsonl` 里出现的 64 位十六进制串当**引用** ✓，逐个看包里有没有 ✓
-    //     ⇒ 缺的**计数 ＋ 举第一个例子** ✓，写进 stderr **和**最后的汇总行 ✓。
-    //   **⇒ 为什么用正则扫文本**：净荷形状太多（`bitmap.blob_hash`／`blobs[]`／`mask.blobs` ✓），
-    //     逐个字段识别会**漏** ✓；而"64 位十六进制"在本包里**只可能是 blob 哈希** ✓。
     let referenced: Vec<String> = {
         let mut seen = std::collections::BTreeSet::new();
         let bytes = atoms_text.as_bytes();
@@ -273,8 +239,6 @@ fn main() -> Result<()> {
         seen.into_iter().collect()
     };
     let tile_hashes = tile_index_hashes(&atoms_text);
-    // **⇒ 必需 blob ＝ 被引用的 － tiles 解码索引** ✓（第 1130 轮；见 `tile_index_hashes` 的说明）
-    //   ⇒ **只有必需 blob 缺失才致命** ✗；`tiles` 缺失只影响解码速度 ✓（渲染侧会退回整幅 ✓）
     let missing_blobs: Vec<&String> = referenced
         .iter()
         .filter(|hash| !blobs.contains_key(*hash) && !tile_hashes.contains(*hash))
@@ -299,14 +263,6 @@ fn main() -> Result<()> {
             f64::from(max_h) / f64::from(doc_h),
         ),
     );
-    // **输出宽高必须是偶数** ✓（第 777 轮；外部 `qoder`/`art` 报告第 110 次）
-    //   **⇒ 缺陷**：按 `scale` 取整后可能是**奇数** ✗ ⇒ `ffmpeg` 的 `yuv420p`／`libx264`
-    //     **直接拒绝**（`width not divisible by 2 (743x1080)` ✓）⇒ **整段编码失败** ✓
-    //     而 `timelapse` 这一侧**只看到"编码器退出非零"** ✗（真正的原因在 ffmpeg 的日志里 ✓）。
-    //   **⇒ 实测**：他们的 `test3` = `5632×8192` × `0.132` ⇒ `5632 × 0.132 = 743.4` ⇒ **743（奇数）** ✓
-    //     ⇒ 两次失败（`00:42:53` / `18:45:34`）都是这一个取整 bug ✓。
-    //   **⇒ 修法**：**向下取到偶数**（`& !1` ✓）并保证 ≥2 ✓ —— 宁可少一行像素，
-    //     也不要让整段视频失败 ✓（少 1 px 看不出来 ✓）。
     let even = |value: f64| -> u32 {
         let rounded = (value.round() as u32).max(2);
         rounded & !1
@@ -319,30 +275,12 @@ fn main() -> Result<()> {
         encoding,
         skipped_entries
     );
-    // **读包/解码的开销也报出来** ✓（第 612 轮；外部第 91 次要"阶段计时"）
-    //   ⇒ 他们的包 0.3 GB / 400 blob ⇒ **如果时间花在读包上**，那么"渲染慢"这个结论就是错的 ✓
-    //   ⇒ 打印到 **stderr** ✓（与进度行同一路 ✓，被 timeout 杀掉时也能看到 ✓）。
-    // **缺 blob 的个数也进这一行** ✓（第 780 轮；外部 D172）：只在上面喊一次不够 ✓ ——
-    //   被 `timeout` 杀掉时**只有 stderr 前几行能看到** ✓ ⇒ 数量必须出现在**第一行汇总**里 ✓。
     eprintln!(
         "读包 {read_ms} ms｜blob {} 个（编码 {encoding}）｜忽略条目 {skipped_entries}｜**缺 blob {} 个**（另有 {missing_tile_indexes} 个 `tiles` 解码索引缺失 ⇒ 渲染侧会退回整幅 ✓，不影响画面 ✓）",
         blobs.len(),
         missing_blobs.len()
     );
-    // **⇒ 缺 blob ⇒ 拒不出片（退出码 2）** ✓（第 1130 轮；外部 qoder 的 D172 完整闭环）
-    //   **⇒ 上一轮为什么只警告**：`exit(2)` 会**拒绝我们自己 `export_project` 打的包** ✗
-    //     ⇒ 根因是导出侧缺参数（只能省、不能全装）✓ ⇒ 那条已在 `include_bitmaps: true` 补上 ✓
-    //   **⇒ 顺序**（上一轮踩过，别再反过来做 ✓）：
-    //     ① `export_project` 的 `include_bitmaps: true` 真装全部位图 ✓（已有 ✓）
-    //     ② 本仓的测试/文档传 `true` ✓（本轮 ✓）
-    //     ③ **然后**这里才拒绝 ✗ —— 且**只拒绝真缺的包** ✓（自产包传 true 后缺 0 个 ✓）
-    //   **⇒ 什么**不**算缺**：`tiles` 解码索引**不算** ✓（渲染侧取不到索引就落回整幅解码 ✓，
     //     见 `tile_index_hashes` 与 `render.rs:4350` ✓）⇒ 否则会把本仓自己的包判成不完整 ✗
-    //     —— 第 1130 轮实测：自产包 6 个引用里 3 个是 tiles ⇒ 全被算成"缺"✗
-    //   **⇒ 为什么是 2 不是 1**：1 ＝ 渲染/编码失败（产品跑过但出错）；2 ＝ **输入前提不成立**
-    //     （包不完整 ⇒ 出片必然缺内容 ✓）⇒ 两者可分辨 ✓，判据按退出码分流 ✓
-    //   **⇒ 为什么必须非 0**：缺 blob 时跑完退出码 0 会产出一条"看起来正常的空影片" ✗
-    //     ⇒ 那正是"静默降级"的教科书形态 ✓（qoder D172 实测过 ✓）。
     if !missing_blobs.is_empty() {
         eprintln!(
             "⚠️ 包缺 {} 个被引用的 blob ⇒ **画面必然不完整**（空块/缺笔）⇒ 拒不出片（退出码 2）\n\
@@ -358,17 +296,9 @@ fn main() -> Result<()> {
         out_w,
         out_h,
     };
-    // **∴ 用仓库自己的内核 replay ✗**（**与浏览器同一个引擎 ✓）★
-    //   ＋ **∴ 而**增量重放放在 `yanshi_timelapse::Timeline` 里 ✗**（**它**只渲脏区并集 ✓）
-    //     ＋ **∴ 逐行 apply ⇒ **脏 tile 并集**长起来 ⇒ **出帧时只渲那一块** ✓ ★★
-    // **★ 降采样回放（第 630 轮）★**：目标输出比画布小 ⇒ **按输出尺寸回放** ✓
-    //   ⇒ 现在渲 `4608×8192` 只为得到 `608×1080`：**56× 白算** ✗（外部第 93 次同结论 ✓）。
-    //   ⇒ 用 `YANSHI_TIMELAPSE_SHRINK=1` 显式开启（默认不变 ✓）；只处理
     //     `create_document` / `create_layer` / `import_image` 三种原子，
-    //     遇到别的 kind **整包放弃**（并说一句 ✓）——宁可不缩，也不出错图 ✗。
     let mut shrink = std::env::var_os("YANSHI_TIMELAPSE_SHRINK").is_some() && scale < 1.0;
     let (shrink_w, shrink_h) = (out_w, out_h);
-    // **预先检查整包能不能缩** ✓：只认这三种原子 ✓（别的 kind 有独立几何语义 ⇒ 不猜 ✓）
     if shrink {
         let supported = |line: &str| {
             matches!(
@@ -406,22 +336,7 @@ fn main() -> Result<()> {
             "降采样回放：画布 {doc_w}×{doc_h} ⇒ **按输出 {play_w}×{play_h} 回放**（渲染量约降 {:.0}×）✓",
             1.0 / (f64::from(play_w) * f64::from(play_h) / (f64::from(doc_w) * f64::from(doc_h)))
         );
-        // **这一条必须说清「画会变」** ✓（第 794 轮；外部 `qoder` 的 **D188**）
-        //   **⇒ 他们的实测**：`test1` 跑完 115 帧，**末帧与交付画差 `16.40 lv` 均值、
-        //     `81.43%` 的像素差 > 1 lv**，而**中帧 `14.93 lv` 反而更近** ✓
-        //     ⇒ **片子越到结尾离作品越远** ✓；而 banner **只报「渲染量约降 57×」，不报画会变** ✗。
-        //   **⇒ 为什么会差**（他们读码 ＋ 种类普查，我核过 ✓）：`brush_stroke` 最终走
         //     `write_import_image` 的 `ctx.commit` ✓ ⇒ **journal 里一笔 = 一块像素** ✓、
-        //     **没有笔刷参数可供缩** ✗ ⇒ 这条路径只能把每一块位图**最近邻降采样** ✓
-        //     ⇒ 与"把整幅画缩一遍"**不是同一件事** ✓（后者是盒平均/LANCZOS ✓）。
-        //   **⇒ 所以**：这条路径**不只是"细节先丢"** ✗，而是**另一幅画** ✓
-        //     ⇒ 按"静默降级是唯一对手"的规矩 ✓，**必须当场说清** ✓。
-        //   **⇒ 判据**（`missing_blobs_are_loud` 同形，跑真二进制 ✓）：
-        //     带 `SHRINK=1` 跑 ⇒ stderr 必须出现「**画会变**」这几个字 ✓。
-        //   **⇒ 而"差多少"不是常数** ✗（第 1131 轮；外部 `qoder` 的 D188 追记）：
-        //     **差随原子数增长** ✓ —— 他们两档实测：**200 个图块 ≈0.6 lv/通道**、
-        //     **22,926 个原子 ≈16 lv** ✓ ⇒ 所以警告里**必须给量级**，否则用户会以为
-        //     "只是细节糊一点" ✗（在小包上确实只差半级 ✓，在交付尺度上差十几级 ✗）。
         eprintln!(
             "⚠️ 降采样回放的代价**不只是细节**：journal 里一笔是一块位图（`brush_stroke` 走 `import_image` ✓）\n             ⇒ 这条路径把**每一块**最近邻缩小 ✓，而不是把整幅画箱式缩小 ✓\n             ⇒ **交出的片子与交付画不是同一幅**，差**随原子数增长**（外部实测：200 个图块 ≈0.6 lv/通道 ⇒ 22,926 个原子 ≈16 lv；test1 末帧均值差 16.40 lv、81.43% 像素差 > 1 lv ✓）\n             ⇒ 要「能看的缩样」请用完整渲染 ＋ 外层缩放（去掉环境变量即可 ✓）"
         );
@@ -433,14 +348,11 @@ fn main() -> Result<()> {
         let got = timeline
             .blob_put(data)
             .map_err(|e| anyhow!("写 blob {hex} 失败：{} {}", e.code, e.detail))?;
-        // **∴ 顺手做一次**完整性核对**✗**：**包内路径名**就是它的内容哈希** ✓
-        //   ＋ **∴ 不一致 ⇒ **包坏了 / 我们解错了编码**✗ ⇒ **∴ 必须让人看见 ✗ 不许静默 ✓ ★★
         if !got.ends_with(hex) {
             eprintln!("⚠️ blob {hex} 的实际哈希是 {got} ⇒ 包或编码有问题");
         }
     }
 
-    // **∴ 逐行 apply ✗**：**保留原始行 ✗ 直接喂内核**（**∴ 不做"只认 import_image"那种过滤 ✓）★
     let atom_lines: Vec<&str> = atoms_text
         .lines()
         .map(str::trim)
@@ -449,21 +361,11 @@ fn main() -> Result<()> {
     let end_idx = end_atom.unwrap_or(atom_lines.len()).min(atom_lines.len());
     let start_idx = start_atom.min(end_idx);
 
-    // **★ `meta.json` 的尺寸必须与 `create_document` 原子**一致**** ✓
-    //   （第 1349 轮；外部「视频只有 48 字节」换来的）
-    //   **⇒ 症状** ✗：不一致时 ⇒ 内核按**原子**的尺寸建文档、ffmpeg 按 **meta** 的尺寸出帧
-    //     ⇒ 重放中途报「渲染区域 … 与文档 64×64 不相交」⇒ **中止**
-    //     ⇒ **mp4 只剩 ffmpeg 写的头**（实测 261 字节 + 一行 Error）⇒ 外部看到 48 字节，
-    //        像「卡住」⇒ **而真正的原因在那一行 Error 里** ✗
-    //   **⇒ 所以先比一次** ⇒ 报错同时写出**两边的数字** ✓
     if let Some(line) = atom_lines
         .iter()
         .find(|line| line.contains("\"create_document\""))
     {
         if let Ok(v) = serde_json::from_str::<Value>(line) {
-            // **尺寸在 `payload.width` / `payload.height`** ✓（不是 `payload.canvas.*`）
-            //   ⇒ **实测 dump 才知道**：`payload` 的键是
-            //     `background` / `color_space` / `doc_id` / `height` / `width` ✓
             let payload = v.get("payload");
             let aw = payload
                 .and_then(|p| p.get("width"))
@@ -485,14 +387,7 @@ fn main() -> Result<()> {
 
     let t_replay = Instant::now();
 
-    // **∴ ffmpeg 起不来时要给一句人话 ✗**（**∴ 交付版只 `eprintln!("ffmpeg 失败")` ✓）★
     //
-    // **第 1440 轮审计**：`-preset`/`-crf` 是 **x264 专属参数** ✗，而挑中的编码器
-    // 可能是 `mpeg4`/`mpeg2video`（探测命令当时**不带**这两个参数 ⇒ 探测通过 ✓、
-    // 正式导出因不认识而失败 ✗ ⇒ 又回到"宣布成功、只留 mp4 头"那个老症状）。
-    // 现在**探测与导出共用同一个 `encoder_quality_args`** ⇒ 两条命令不可能漂移 ✓。
-    // **落盘模式不要探测编码器** ✓（第 700 轮）：`pick_encoder` 会跑 `ffmpeg -encoders` ✗
-    //   ⇒ 在没有 ffmpeg 的机器（CI ✓）上会**先失败在这里** ✓ ⇒ 所以先分流 ✓。
     let raw_dir_early = std::env::var_os("YANSHI_TIMELAPSE_RAW_DIR").map(std::path::PathBuf::from);
     let encoder = if raw_dir_early.is_some() {
         String::new()
@@ -513,13 +408,9 @@ fn main() -> Result<()> {
         "-i",
         "-",
         "-c:v",
-        // **编码器要按可用性挑** ✓（第 601 轮）：外部那台机器若没有 `libx264`，
-        //   ffmpeg 只会写出文件头（我们之前还会 exit 0）⇒ 现在按 `-encoders` 探测，
-        //   依次尝试，并把选中的名字打进 banner ✓。
         &encoder,
     ]);
     ffmpeg.args(encoder_quality_args(&encoder));
-    // **落盘模式不 spawn ffmpeg** ✓（第 700 轮）：CI 上没有 ffmpeg ✗ ⇒ 先 spawn 必失败 ✓
     let raw_dir = raw_dir_early;
     let mut ffmpeg = if raw_dir.is_some() {
         None
@@ -527,9 +418,6 @@ fn main() -> Result<()> {
         Some(ffmpeg
         .args(["-pix_fmt", "yuv420p", &out_mp4])
         .stdin(Stdio::piped())
-        // **ffmpeg 的 stderr 必须留档** ✓（第 599 轮）：原来 `Stdio::null()` **把它丢了** ✗
-        //   ⇒ 外部报「261 字节空视频」时**拿不到那行 Error** ✓（他们回了两轮都没法给 ✓）
-        //   ⇒ 现在写进 `<输出>.ffmpeg.log` ✓，失败时把**末几行**打出来并指路 ✓。
         .stderr(Stdio::from(
             std::fs::File::create(ffmpeg_log(std::path::Path::new(&out_mp4)))
                 .map_err(|e| anyhow!("建 ffmpeg 日志失败（{e}）⇒ 检查输出目录是否可写"))?,
@@ -539,7 +427,6 @@ fn main() -> Result<()> {
             anyhow!("起不来 ffmpeg（{e}）⇒ 这个导出需要一个**外部 ffmpeg**，请先装上或放进 PATH")
         })?)
     };
-    // **设了 `YANSHI_TIMELAPSE_RAW_DIR` ⇒ 不出片，只按帧落盘** ✓（第 700 轮；给没有 ffmpeg 的 CI 用 ✓）
     let mut sink = match raw_dir.clone() {
         Some(dir) => {
             std::fs::create_dir_all(&dir)
@@ -563,27 +450,16 @@ fn main() -> Result<()> {
     };
 
     let mut frames = 0usize;
-    // **缩小后的 RGB 缓冲**（复用，每帧整幅重算 ⇒ 第 568 轮先保证正确）
     let mut scaled: Vec<u8> = vec![0u8; (layout.out_w as usize) * (layout.out_h as usize) * 3];
     let mut apply_failures = 0usize;
     let mut first_failure: Option<String> = None;
-    // **★★★ 第 249 轮：**先立账 ✗ 再谈优化** ★★★**（**E3：分段账不再门控，默认打印；
-    //   `YANSHI_TIMELAPSE_PROBE` 只留作兼容 ✓）
     //   ＋ **∴ 分四段 ✗**：**apply（**喂 atom ✓）｜render（**内核渲 ✓）｜scale（**缩放＋去 alpha ✓）
-    //     ｜write（**写进 ffmpeg ✓）⇒ **∴ 一眼看出**钱花在哪一段** ✓ ★★
-    //   ＋ **∴ 为什么**必须自己量 ✗**：**交付版说"Rust 单线程 pipe 最快、rayon 反而慢 28%"** ✓
-    //     ＋ **∴ 而**那套数**是在**它自己的简化合成**上量的**✗ ⇒ **∴ 与真管线**不可比** ✓ ★★
-    // **E3：只留作兼容** —— `★ 渲染账／缓存账` 仍在 probe 下打，分段账不再门控 ✓。
     let probe = std::env::var_os("YANSHI_TIMELAPSE_PROBE").is_some();
     let mut account = Account::default();
 
-    // **★ 进度必须落盘 ★**（第 611 轮；外部第 91 次实测）
-    //   他们的包在 `timeout 240` 下被杀 ⇒ **一行诊断都没有** ⇒ 只能从"没有 ffmpeg 输出"反推
-    //   ⇒ 所以每 25 个 atom 往 **stderr** 打一行 ✓（被杀之后仍能看出卡在哪一段 ✓）。
     let progress_every = 25usize;
     let started = Instant::now();
     // **E2：段长缺省 = `frame_every`，不另引参数**。`YANSHI_TIMELAPSE_SEGMENT_LEN`
-    // 只是校验钩子（段长置 1 ⇒ 退化为现状，指数应回 ~2.5；见期 3 E2 说明），
     // 正常重放不设它；设了也只影响段切分，出帧节奏仍由 `frame_every` 定。
     let segment_len = std::env::var("YANSHI_TIMELAPSE_SEGMENT_LEN")
         .ok()
@@ -606,13 +482,8 @@ fn main() -> Result<()> {
                 started.elapsed().as_secs()
             );
         }
-        // **`shrink` 与 `apply` 分开计时** ✓（第 804 轮；外部 `art` 第 121 次 / `qoder` D188 的连带）
-        //   **⇒ 缺陷（我自己的仪器）**：原来 `t_apply` 把 `shrink_atom`（每块位图最近邻降采样 ✓）
-        //     也算进 `apply` 区间 ✗ ⇒ `SHRINK=1` 下的「apply ms/atom」**混进降采样成本** ✓
-        //     ⇒ 他们据此推的"apply 是 O(n²)"里至少有一部分是这件事 ✓
         //     （他们第 121 次撤回时怀疑"每帧 render 被算进 apply" ✓ —— 真实情况是 **`shrink`** ✓）。
         let t_shrink = Instant::now();
-        // **降采样回放** ✓：这一行的几何按输出尺寸改写（位图也一起降采样 ✓）
         let shrunk: Option<String> = if shrink {
             shrink_atom(
                 line,
@@ -629,11 +500,6 @@ fn main() -> Result<()> {
             None
         };
         account.shrink_ns += t_shrink.elapsed().as_nanos();
-        // **`shrink_atom` 放弃的次数** ✓（第 850 轮；外部 `art` 第 127 次 / `D188`）
-        //   **⇒ 为什么要数它**：第 848 轮造了 5 块故意全零的位图 ⇒ 计数器读到 **0** ✓
-        //     ⇒ 只可能是 `shrink_atom` **对每个原子都返回 `None`** ✓（`None` ⇒ 用原样回放 ✓）
-        //     ⇒ 那 `SHRINK=1` 就等于**空转** ✓ —— 这正好解释他们「缩样不是缩样」✓
-        //   **⇒ 这个数就是**判据**：健康的包应当 `放弃 0` ✓；若 `放弃 == 原子数` ⇒ 缩样根本没生效 ✓。
         if shrink && shrunk.is_none() {
             account.shrink_skips += 1;
         }
@@ -645,7 +511,6 @@ fn main() -> Result<()> {
         }
         let line_to_apply = shrunk.as_deref().unwrap_or(line);
         if i < 10 {
-            // **前 10 个 atom 仍逐个喂**（第 615 轮的卡点诊断原样保留：每个都打印
             // kind + apply 耗时）；之后的 atom 按段攒着，到出帧边界一次喂。
             let t_apply = Instant::now();
             if let Err(error) = timeline.apply(line_to_apply) {
@@ -692,8 +557,6 @@ fn main() -> Result<()> {
                 &mut account,
                 &mut scaled,
             )?;
-            // **第一帧就慢 ⇒ 明确建议开降采样** ✓（第 678 轮；外部把"慢"当成"卡死"那次换来的 ✓）
-            //   ⇒ 他们盯着 `进度` 猜了 57 分钟 ✗ ⇒ 现在**第一帧**就能拿到一句可执行的建议 ✓。
             if frames == 1 {
                 let doc_px = u64::from(layout.doc_w) * u64::from(layout.doc_h);
                 let out_px = u64::from(layout.out_w) * u64::from(layout.out_h);
@@ -725,9 +588,6 @@ fn main() -> Result<()> {
         &mut account,
         &mut scaled,
     )?;
-    // **`every` 很大时第一帧是"收尾那一帧"** ✓（第 678 轮补充）：`frames == 1` 的判断写在循环里
-    //   ⇒ 那种情况下**永远不会触发** ✗（`every=1000` 时整个包只出一帧 ✓）
-    //   ⇒ 所以这里再补一次，条件相同 ✓（`frames_before_tail == 0` ⇒ 这一帧才是第一帧 ✓）。
     if frames_before_tail == 0 && frames == 1 {
         let doc_px = u64::from(layout.doc_w) * u64::from(layout.doc_h);
         let out_px = u64::from(layout.out_w) * u64::from(layout.out_h);
@@ -743,7 +603,6 @@ fn main() -> Result<()> {
     // **E3：进度末行必现** —— 循环在 `i >= end_idx` 先 break ⇒ `i % 25 == 0` 的定期行
     //   永远打不出 `进度 <end>/<end>` ⇒ 跑完在这里补打终行（与定期行同格式 ✓，
     //   `grep '进度 <end>/'` 的完成判据从此成立 ✓）。放在收尾帧之后 ⇒
-    //   「已渲 N 帧」与后面那行总结的帧数一致 ✓。
     let total = atom_lines.len().min(end_idx);
     eprintln!(
         "  进度 {total}/{total}｜已渲 {frames} 帧｜apply {} ms｜render {} ms｜累计 {} s",
@@ -752,8 +611,6 @@ fn main() -> Result<()> {
         started.elapsed().as_secs()
     );
     drop(sink);
-    // **落盘模式没有编码器** ✓ ⇒ `status` 为 `None`，但**后面那套账照打** ✓
-    //   （判据要读 `渲染账` 里的 tile 数 ✓ —— 我第一版在这里 `return Ok(())` ⇒ 账没打 ⇒ 判据拿不到 ✗）
     let status = match ffmpeg.as_mut() {
         Some(child) => Some(child.wait().context("等 ffmpeg 失败")?),
         None => None,
@@ -766,10 +623,6 @@ fn main() -> Result<()> {
             tail_of(&ffmpeg_log(std::path::Path::new(&out_mp4)), 12)
         );
     }
-    // **★ 一帧都没写出去 ⇒ 必须报错 ★**（第 589 轮；外部第 86-88 次实测）
-    //   他们的环境里 `ffmpeg` **返回成功**、可 mp4 只有 **261 字节**（只有文件头、`ffprobe` 读不出流）✗
-    //   ⇒ 而那时我们**照样 exit 0** ✗ ⇒ 最坏的一种"成功" ✓
-    //   ⇒ 所以：**帧数为 0 就是失败** ✓（不猜他们那边为什么送不进去，但绝不再说"成功" ✓）。
     ensure_frames_written(
         frames,
         start_idx,
@@ -779,18 +632,13 @@ fn main() -> Result<()> {
         layout.out_h,
     )?;
     // **E3：分段账默认打印** —— `YANSHI_TIMELAPSE_PROBE` 不再门控分段账（变量只留作兼容：
-    //   `★ 渲染账／缓存账` 仍只在 probe 下打一行，行为不变）；不带变量也打五段账 ✓。
     let ms = |ns: u128| ns as f64 / 1e6;
     account.frame_render_ns.sort_unstable();
     let median = account
         .frame_render_ns
         .get(account.frame_render_ns.len() / 2)
         .map_or(0.0, |v| ms(*v));
-    // **∴ 语义证据 ✗**（**∴ 不看墙钟也能看出"脏区路真的走了" ✓）★
     let (full_renders, dirty_renders, dirty_tiles, dirty_runs) = timeline.stats();
-    // **`below` 缓存的克隆量** ✓（第 671 轮）：这是"每次渲染都整份拷 37 MB"那个 bug 的**结构量** ✓
-    //   ⇒ 正常应当是**几十条**（≈ 不同签名的个数 × 一份表 ✓），
-    //     而不是"脏 tile 数量"级别（那说明又退回**每渲一次拷一份** ✗）。
     let cloned = yanshi_render::render::below_cache_tiles_cloned();
     if probe {
         println!(
@@ -832,7 +680,6 @@ fn main() -> Result<()> {
         }
     );
     // **E2 折叠账**：段路下 `replayed_atoms ≈ 总原子`、`full_steps = 1`、
-    // `incremental_steps` 为段数级（段长置 1 时退回 N 量级 ⇒ 仪器量的是同一量）。
     let (fold_inc, fold_rebase, fold_full, fold_replayed) = timeline.fold_counters();
     println!(
         "  ★ 折叠账 ★ 增量 {fold_inc} 次｜续折 {fold_rebase} 次｜全量 {fold_full} 次｜重放原子 {fold_replayed}（总原子 {}）★",
@@ -852,15 +699,11 @@ fn main() -> Result<()> {
         t_replay.elapsed().as_secs_f32(),
         t0.elapsed().as_secs_f32()
     );
-    // **渲染账** ✓（第 626 轮）：外部重跑时能直接看到"整幅渲了几次／省了几次" ✓
     let (full, dirty, tiles, runs) = timeline.stats();
     println!(
         "  渲染账：整幅 {full} 次｜脏区 {dirty} 次（{tiles} tile／{runs} run）｜复用上一帧 {} 次",
         timeline.reused_frames()
     );
-    // **缓存账** ✓（第 671 轮）：`below` 缓存**被克隆的 tile 条数** ✓
-    //   ⇒ 正常应当**远小于脏 tile 数**（≈ 不同签名 × 一份表 ✓）；
-    //     若它 ≈ 脏 tile 数 ⇒ 又退回"每渲一次整份拷 37 MB"✗（第 666 轮那个 bug ✓）。
     println!(
         "  缓存账：below 写入 {} 条｜**真正复制** {} 条（脏 tile {tiles} 条）",
         yanshi_render::render::below_cache_tiles_cloned(),
@@ -1011,12 +854,6 @@ fn push_frame(
     scaled: &mut [u8],
 ) -> Result<()> {
     let t_render = Instant::now();
-    // **∴ 交给 `Timeline::frame()` ✗**：**它内部决定**只渲脏区并集还是整幅**✗
-    //   ＋ **∴ 并**把结果 blit 进持久缓冲**✗ ⇒ **∴ 这里拿到的是**整幅 RGBA** ✓ ★★
-    // **第 568 轮：先退回"整幅缩小"** ✗ —— 外部实测「增量缩小 ⇒ mp4 只有 261 字节」（`f3bcde39`）✗
-    //   ⇒ **正确性优先**：帧管线回到已知可用的整幅缩小 ✓；增量路径要**先有自己的判据**再启用 ✓
-    //   （`Timeline::frame_rgb_scaled` 与 `scale_rgb_region` 都还在，等一条能证伪"空帧"的判据 ✓）。
-    // **只重算脏区对应的输出像素** ✓（第 583 轮：正确键名的包实测 **scale 占 33%** ⇒ 值得）
     let frame = timeline
         .frame_rgb_scaled(layout.out_w, layout.out_h)
         .map_err(|e| anyhow!("渲染失败：{} {}", e.code, e.detail))?;
@@ -1027,7 +864,6 @@ fn push_frame(
     let copy = scaled.len().min(frame.len());
     scaled[..copy].copy_from_slice(&frame[..copy]);
     account.scale_ns += t_scale.elapsed().as_nanos();
-    // **绝不静默产出空帧** ✓（外部第 86 次：退出码 0 而 mp4 只有 261 字节 ⇒ 那是最坏的一种"成功"✗）
     if scaled.iter().all(|byte| *byte == 0) {
         anyhow::bail!(
             "第 {} 帧缩小后全是 0（画布 {}×{} ⇒ 输出 {}×{}）⇒ 拒绝写出空帧",
@@ -1086,20 +922,11 @@ fn pick_encoder() -> String {
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
         .unwrap_or_default();
-    // **顺序**：`libx264` → `libopenh264` → `mpeg4` → `mpeg2video` ✓
-    //   （外部第 90 次实测：他们有 `libx264`、**没有** `libopenh264` ⇒ 所以 libx264 必须排第一 ✓；
-    //    反过来若某机器只有 openh264，也能退回它 ✓）
-    // **★ 不光"有"，还要"真的吃得下我们这帧" ★**（第 606 轮）
-    //   外部第 90 次的实测：他们有 `libx264`、也有 `mpeg4`，可**输出仍是 261 字节** ✗
-    //   ⇒ 说明"编码器存在"**不等于**"这条命令能跑通" ✓
-    //   ⇒ 所以每个候选都**真跑一次**（同样的 rawvideo 输入 ＋ `-f null -` 丢弃输出 ✓）
-    //     第一个跑通的才算 ✓；都不通就退回 `libx264` 让 ffmpeg 自己报错（错误会留档 ✓）。
     for candidate in ["libx264", "libopenh264", "mpeg4", "mpeg2video"] {
         if listed.contains(candidate) && encoder_accepts_a_frame(candidate) {
             return candidate.to_owned();
         }
     }
-    // 一个都没探到（或 ffmpeg 不认 `-encoders`）⇒ 仍用 libx264，让 ffmpeg 自己报错（错误现在会留档 ✓）
     "libx264".to_owned()
 }
 
@@ -1128,8 +955,6 @@ fn encoder_accepts_a_frame(encoder: &str) -> bool {
         "-c:v",
         encoder,
     ]);
-    // **第 1440 轮审计**：质量参数照**正式导出的同一函数**给 ✓ ——
-    // 原来探测不带 `-preset`/`-crf`/`-q:v` 而导出带 ⇒ 命令形状不一致 ✗。
     command.args(encoder_quality_args(encoder));
     let mut child = match command
         .args(["-f", "null", "-"])
@@ -1162,9 +987,7 @@ fn encoder_quality_args(encoder: &str) -> Vec<String> {
             "-crf".to_owned(),
             "23".to_owned(),
         ],
-        // mpeg4/mpeg2video：**不许**带 preset/crf ✗（不认识 ⇒ 整条命令直接失败）。
         "mpeg4" | "mpeg2video" => vec!["-q:v".to_owned(), "5".to_owned()],
-        // libopenh264 等其他：不塞质量参数（各 wrapper 的开关名不同，宁缺勿错 ✗）。
         _ => Vec::new(),
     }
 }
@@ -1221,7 +1044,6 @@ mod encoder_tests {
             .unwrap_or_default();
         let picked = pick_encoder();
         if listed.is_empty() {
-            // 本机没有 ffmpeg ⇒ 这条判不了（不是产品问题）
             eprintln!("⊘ 不可判：本机没有可用的 ffmpeg ⇒ 跳过编码器检查");
             return;
         }
@@ -1229,7 +1051,6 @@ mod encoder_tests {
             listed.contains(&picked),
             "挑出来的编码器 `{picked}` 不在 `ffmpeg -encoders` 里 ⇒ 会在外部机器上写出空视频"
         );
-        // **★ 还要"真的吃得下" ★**（第 606 轮）：外部有 `libx264` 却仍 261 字节 ⇒ 存在性≠可用性
         assert!(
             super::encoder_accepts_a_frame(&picked),
             "挑出来的编码器 `{picked}` 存在，但**喂一帧就失败** ⇒ 它会写出只有文件头的空视频"
@@ -1247,10 +1068,6 @@ mod encoder_tests {
 ///   所以调用方在预检查里就该拦住，这里再兜一层 ✓。
 ///
 /// 返回 `None` ⇒ 这一行不能缩 ⇒ 调用方用原始行（**几何不再一致** ⇒ 因此只在预检查通过时才会走到这里 ✓）。
-// **参数多一个（8 个）** ⇒ clippy 的 `too_many_arguments` 会报 ✓
-//   ⇒ 这不是"能读懂的边界"问题，而是**这一版只加了一个计数出口** ✓
-//   ⇒ 用 `allow` 而不是拆结构体：拆了会把 8 个参数变成 1 个结构体 + 8 个字段的搬运 ✓
-//     （下一轮若再加参数，就该拆成 `ShrinkCtx` ✓ —— 那时 `allow` 也一并删掉 ✓）
 #[allow(clippy::too_many_arguments)]
 fn shrink_atom(
     line: &str,
@@ -1260,10 +1077,7 @@ fn shrink_atom(
     doc_w: u32,
     doc_h: u32,
     timeline: &mut yanshi_timelapse::Timeline,
-    // **黑块计数** ✓（第 847 轮；外部 `art` 第 127 次的「5 块纯黑矩形」）
-    //   `[0]` = **缩小前**就全零的块数 ✓；`[1]` = **缩小后**全零的块数 ✓
     black_blocks: &mut [u64; 2],
-    // **放弃原因分桶** ✓（第 851 轮）：0 解析失败／1 无 kind／2 无 payload／3 无 bitmap／
     //   4 mime 不是裸 RGBA／5 无 blob_hash／6 **blob 查不到**／7 无宽高／8 `raw` 太短／9 其它
     skips: &mut [u64; 10],
 ) -> Option<String> {
@@ -1321,8 +1135,6 @@ fn shrink_atom(
                     return None;
                 }
             };
-            // **原子里的哈希带 `sha256:` 前缀，而包里文件名是裸 hex** ✓（第 634 轮实测）
-            //   ⇒ 不剥前缀 ⇒ `blobs.get` 取不到 ⇒ 整条缩不了 ⇒ **回放按原尺寸** ⇒ 区域落到画布外 ⇒ **画面空白** ✗
             let lookup = hash.strip_prefix("sha256:").unwrap_or(&hash).to_owned();
             let raw = match blobs.get(&lookup) {
                 Some(raw) => raw,
@@ -1331,8 +1143,6 @@ fn shrink_atom(
                     return None;
                 }
             };
-            // **宽高在 payload 顶层**（真实原子就是这样：`bitmap` 只有 `blob_hash/mime_type/size` ✓）
-            //   ⇒ 先看 payload，再退回 `bitmap` 里（自造包两种写法都兼容 ✓）
             let size_of = |key: &str| {
                 payload
                     .get(key)
@@ -1345,11 +1155,6 @@ fn shrink_atom(
                 skips[8] += 1;
                 return None;
             }
-            // **位图尺寸与 `region` 用**同一套**取整** ✓（第 839 轮）
-            //   **⇒ 缺陷**：位图原来按 `round(src·s)` ✓ 而 `region` 改成**按边缘取整** ✓
-            //     ⇒ 两者可能差 1 px ✗ ⇒ 渲染器要么拉伸要么裁掉一列 ✓（缝隙修好之后暴露出来的下一层 ✓）。
-            //   **⇒ 修法**：先算 `region`，再把**它的 `w`／`h`** 当作位图目标尺寸 ✓
-            //     ⇒ `bitmap.width == region.w` **恒成立** ✓（判据就断这条恒等式 ✓）。
             let region_first = scaled_rect(
                 payload
                     .get("region")
@@ -1378,12 +1183,6 @@ fn shrink_atom(
                 .map(|(_, _, _, h)| h.round() as u32)
                 .unwrap_or_else(|| ((src_h as f64 * sy).round() as u32).max(1))
                 .max(1);
-            // **最近邻** ⇒ 确定性 ✓、无插值核 ✓（预览片够用 ✓）
-            // **最近邻降采样** ✓（第 858 轮：把每个像素的**两次整数除法**换成**查表**）
-            //   **⇒ 为什么改**：内层每像素做两次 `u64` 除法（`*src/dst`）✓
-            //     ⇒ 而在 4608×8192 的包上，`shrink` 是**唯一还在毫秒级线性增长**的段 ✓
-            //   **⇒ 为什么安全**：把 x／y 的映射**预计算成表** ✓ ⇒ 输出**逐字节不变** ✓
-            //     ⇒ 判据就是**与"每像素除法"的参考实现逐字节相同** ✓（`nearest_scale_tests` ✓）。
             let x_map: Vec<usize> = (0..dst_w)
                 .map(|x| ((u64::from(x) * u64::from(src_w)) / u64::from(dst_w)) as usize)
                 .collect();
@@ -1399,9 +1198,6 @@ fn shrink_atom(
                 }
             }
             let new_hash = timeline.blob_put(&small).ok()?;
-            // **`tiles` 索引必须一起去掉** ✓（第 634 轮实测）：它指向**原分辨率**的块 blob ✗
-            //   ⇒ 留着它 ⇒ 渲染侧按旧块画 ⇒ **画面丢内容**（实测：缩之后四帧全是一个颜色 ✗）
-            //   ⇒ 去掉 ⇒ 渲染侧直接解整张（已经降采样过的那张 ✓）。
             payload.remove("tiles");
             payload.insert("width".to_owned(), Value::from(dst_w));
             payload.insert("height".to_owned(), Value::from(dst_h));
@@ -1410,10 +1206,6 @@ fn shrink_atom(
                 entry.insert("width".to_owned(), Value::from(dst_w));
                 entry.insert("height".to_owned(), Value::from(dst_h));
                 entry.insert("size".to_owned(), Value::from(small.len() as u64));
-                // **黑块计数** ✓：位图**本来**就全零 ⇒ [0]；**缩完**变全零 ⇒ [1] ✓
-                //   **⇒ 为什么需要**：他们的末帧是 **5 块纯黑矩形** ✓ —— 与"5 个位图缩成全零"吻合 ✓
-                //     而现有保护只拦"`raw` 太短"✗ ⇒ **长度够但内容全零拦不住** ✗
-                //     ⇒ 有了这两个数，就能把他们的「5」与我的计数对账 ✓。
                 if raw.iter().all(|byte| *byte == 0) {
                     black_blocks[0] += 1;
                 }
@@ -1422,12 +1214,6 @@ fn shrink_atom(
                 }
             }
             if let Some(region) = payload.get_mut("region").and_then(Value::as_object_mut) {
-                // **按**边缘**取整** ✓（第 838 轮；`art` 待上游的「`shrink` 方块缺口」）
-                //   **⇒ 缺陷**：原来 `x`／`w` **各自**乘 `sx` 再取整 ✗
-                //     ⇒ 相邻两块的 `x₁'+w₁'` 与 `x₂'` 可能差 1 px ⇒ **缝** ✓
-                //   **⇒ 修法**：`x₀' = round(x·s)`、`x₁' = round((x+w)·s)`、`w' = x₁' − x₀'` ✓
-                //     ⇒ 相邻块**首尾相接** ✓（同一组边缘点算出来的 ✓）。
-                //   **⇒ 判据**：`scaled_rect` 的纯算术单测 ✓（`#[cfg(test)] mod` 见文件末尾 ✓）。
                 let rect = scaled_rect(
                     region.get("x").and_then(Value::as_f64),
                     region.get("y").and_then(Value::as_f64),
@@ -1486,7 +1272,6 @@ mod encoder_args_tests {
                 );
             }
         }
-        // libx264 维持旧形状（回归哨兵：这两条在探测/导出共用 ⇒ 一致 ✓）。
         let x264 = encoder_quality_args("libx264");
         assert!(
             x264.contains(&"-preset".to_owned()) && x264.contains(&"-crf".to_owned()),
@@ -1505,18 +1290,13 @@ mod shrink_advice_tests {
     /// 把"第一帧 > 3 秒"这条去掉 ⇒ 第二条红 ✓。
     #[test]
     fn advice_appears_only_when_it_would_help() {
-        // ① 大画布 ＋ 第一帧 11 s ＋ 没开降采样 ⇒ 提示，且倍数就是像素比 ✓
         assert_eq!(
             shrink_advice(4608 * 8192, 608 * 1080, 11_000, false),
             Some(57)
         );
-        // ② 画布与输出差不多大 ⇒ 不提示（省不了什么 ✓）
         assert_eq!(shrink_advice(1024 * 1024, 1024 * 1024, 11_000, false), None);
-        // ③ 第一帧很快 ⇒ 不提示（不值得打扰 ✓）
         assert_eq!(shrink_advice(4608 * 8192, 608 * 1080, 500, false), None);
-        // ④ 已经开了降采样 ⇒ 不提示 ✓
         assert_eq!(shrink_advice(4608 * 8192, 608 * 1080, 11_000, true), None);
-        // ⑤ 输出像素为 0（不该发生）⇒ 不提示，也不除零 ✓
         assert_eq!(shrink_advice(4608 * 8192, 0, 11_000, false), None);
     }
 }
@@ -1556,7 +1336,6 @@ mod even_dimension_tests {
         // ③ 取偶只许**减 1**（不许大幅缩小画面）
         assert_eq!(raw - width, 1, "取偶只该少 1 px，实测 {raw} ⇒ {width}");
 
-        // ④ 极小输入也不许退化成 0（`0 & !1 == 0` ⇒ 编码器会拒绝 0×0）
         assert!(even(0.4) >= 2, "极小输入也要 ≥2，实测 {}", even(0.4));
     }
 }
@@ -1580,7 +1359,6 @@ pub(crate) fn scaled_rect(
     let x1 = ((x + w) * sx).round();
     let y0 = (y * sy).round();
     let y1 = ((y + h) * sy).round();
-    // **至少 1 px** ✓：否则这一块在输出里**看不见** ✓（比留缝更糟 ✓）
     Some((x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)))
 }
 
@@ -1611,12 +1389,10 @@ mod bitmap_matches_region_tests {
                 .expect("算得出来");
                 let from_edges = w.round() as u32;
                 let old = ((f64::from(src) * scale).round() as u32).max(1);
-                // **实现**现在用的就是 `from_edges`（同函数同输入 ✓）⇒ 恒等 ✓
                 let from_implementation = from_edges;
                 if from_implementation != from_edges {
                     mismatches_new += 1;
                 }
-                // **旧规则**在多少个组合上与它不同 ⇒ 这条判据的**鉴别力** ✓
                 if old != from_edges {
                     mismatches_old += 1;
                 }
@@ -1625,7 +1401,6 @@ mod bitmap_matches_region_tests {
         eprintln!(
             "实现与 region 不一致：{mismatches_new}｜旧规则会差 1 px 的组合：{mismatches_old}"
         );
-        // **恒等式**：位图尺寸 = region 的 w（用同一函数、同一输入 ✓）⇒ 必须 0 不一致 ✓
         assert_eq!(
             mismatches_new, 0,
             "位图尺寸必须与 region 的宽完全一致（差 1 px 会被拉伸或裁掉一列）"
@@ -1664,7 +1439,6 @@ mod scaled_rect_tests {
                     }
                 }
                 previous_end = Some(x0 + w);
-                // **旧规则**（分别取整）—— 只用来**证明这条判据 discriminating** ✓
                 let x0_old = (x * scale).round();
                 let w_old = (3.0 * scale).round().max(1.0);
                 if let Some(end) = previous_end_old {

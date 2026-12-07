@@ -1,19 +1,6 @@
-// **★ PWA 的本地 API 适配层 ✓ ★**（第 614 轮 ✓；**部署矩阵 §11 ＋ 用户"不影响现有 WEB" ✓**）
 //
-// **★ 为什么用"拦截"而不是"改前端" ✓ ★**：
-//   **∴ 现有 `crates/yanshi-http/assets/viewer-app.js`（**510 KB ✓**）依赖 **15 个服务端端点 ✗**：
 //     `/api/tools/get_document` ✓／`/api/tools/render_region` ✓／`/api/tools/list_layers` ✓／
-//     `/api/documents` ✓／`/api/atoms` ✓／`/api/blob/…` ✓／`/api/effects` ✓／`/api/diagnostics` ✓ 等 ✓
-//   **∴ 若把前端**复制**一份再改 ✗ ⇒ **∴ 两条部署会**分叉**✗**（**违背用户"不要影响现有 WEB"✓**）。
-//   **∴ 本层的作用 ✗**：**在 PWA 里**覆写 `window.fetch`✗** ⇒ **∴ 把 `/api/*` 转到**本地实现**✗**
-//     （**内核 wasm ＋ IndexedDB ✓**）⇒ **∴ 于是**同一份 `viewer-app.js` **两处都能跑 ✓，
-//     **而 `crates/yanshi-http/assets/` **一个字节都不用改 ✓**** ✓✓
 //
-// **⚠️ 现状（**如实 ✓**）**：**这是**骨架 ＋ 分发表 ✗** ——
-//   **∴ 已实现**：**拦截安装／卸载 ✓、未实现端点的**如实 501 ＋ 原因 ✗**（**∴ 不静默失败 ✓**）；
-//   **∴ 未实现**：**各端点的真实本地映射 ✗**（**那需要按端点逐个接内核／IndexedDB ✓**，
-//   是后续轮次的工作 ✗）⇒ **∴ 在此之前，PWA 页面会**明确报"该端点尚未本地实现"✗**，
-//   **∴ 绝不会假装成功 ✓**。
 
 /** **★ 本地已实现的端点数 ✓ ★**（**判据会断言它随实现增加 ✓**）。 */
 /** **★ 计数升到 48 ✗ ★**（P1：7 个端点 ✓ —— `delete_layer`／`duplicate_layer`／
@@ -70,37 +57,8 @@
  *   **∴ 最终收尾 ✗**（2026-10-10 ✓）：**全量合并后 `path === "` 分支共 158 个 ⇒ **∴ 本数同步到 158 ✓**
  *   （**含 update_layer／gradient_blend／list_textures／path_edit／save_palette／patch 补漏 ✓**）。 */
 export // **★ 声明必须与**实现分支数**一致 ✗ ★**（第 72 轮 ✓；**判据抓到的 ✓）：
-//   **∴ `yanshi-pwa-online-fix2.patch`**加了 2 个实现分支**✗
-//     （**∴ 如** `/api/documents/import` 的三步协议 ✓）
-//     ⇒ **∴ 而**这里仍写着 158 ✗
-//       ⇒ **∴ 于是** `tool-pwa-assets` 报"**声明的端点数（158）与实现分支数（160）
-//         不一致 ⇒ **∴ 在虚报能力 ✓** ✗
-//   ⇒ **★ 所以**：**改成 160**✗ ⇒ **∴ 于是**声明与实现**一致 ✓ ★**** ✓✓
 //   **∴ 本轮再重数 ✗**（锚点三件套 ✓ —— `set_anchor`／`get_anchors`／`delete_anchor` 落地 ⇒ **+3 ✓**；
-//   **同轮 `reorder_objects` ✓ —— `tools.rs:4029` 的校验序列落地 ⇒ 再 +1 ✓，总数 164 ✓**；
-//   **本轮 `revert_atoms`＋`revert_group` ✓ —— `tools.rs:19361`／`:19261` 落地 ⇒ 再 +2 ✓，总数 166 ✓**；
-//   **第 2 批 风格预设四端点 ✓ —— `list_presets`／`get_preset`／`preview_preset`／`apply_preset` 落地 ⇒ 再 +4 ✓**；
-//   **第 4 批 读测三端点 ✓ —— `list_effects`／`sample_colors`／`get_histogram` 落地 ⇒ 再 +3 ✓**；
-//   **第 5 批 原子日志两端点 ✓ —— `get_stroke_log`／`list_atoms` 落地 ⇒ 再 +2 ✓**；
-//   **第 6 批 阶段回退 ✓ —— `revert_to_seq` 落地 ⇒ 再 +1 ✓**；
-//   **第 7 批 矢量命中 ✓ —— `vector_hit_test` 落地 ⇒ 再 +1 ✓**；
-//   **第 8 批 路径读回 ✓ —— `get_path` 落地 ⇒ 再 +1 ✓**；
-//   **第 9 批 路径节点编辑 ✓ —— `edit_path` 落地 ⇒ 再 +1 ✓**）：
-//   **∴ 判据口径 `actualImpl`（**机械重数：`(?:url\.pathname|path) === "`**）⇒ 本数与它同步 ✓（非拍脑袋 ✗）**
-//   **∴ 数它用：`node -e 'const a=require("fs").readFileSync("web/api-local.js","utf8");console.log(((a.match(/(?:url\.pathname|path) === "/g)||[]).length))'` ✓**
-// **★ 2026-11-04 三方对齐审计 ✗**：删掉 6 条服务端注册表里**没有**的本地反向路由
-//   （`update_selection`／`create_object`／`delete_group`／`heal`／`cache_document_preview`／`push` ✓），
-//   **补上** `put_blob`（本地早就有 `blob_put` ＋ `store.putBlob` 链路 ⇒ 只差入口 ✓）
-//   ⇒ **机械重数 182 − 6 ＋ 1 = 177 ✓**。数它不要信这一行（判据读的是代码 ✓）。
-// **2026-11-05**：`flip_canvas` 落地（F 类第一条：只改日志、不改尺寸 ⇒ 内核本来就会折 ✓）
-//   ⇒ 机械重数 180 ＋ 1 = **181** ✓（数它：上面那条命令 ✓，别信这行注释 ✓）。
-// **2026-11-05**：`resize_canvas_bounds` 落地（F 类第二条：改尺寸 ⇒ 需要 `p2FoldDocSize` 折）
-//   ⇒ 机械重数 181 ＋ 1 = **182** ✓（数它：上面那条命令 ✓，别信这行注释 ✓）。
 const LOCAL_IMPLEMENTED = 182;
-//   **★ 同轮 `delete_mask` 由"如实 501"改成真实现（**不新增分支 ✓**）；
-//     `create_mask` 补上重复 409 守卫 ✓**（**与 `create_selection` 的 mode 门不同：蒙版不论 mode 都拒 ✗**）**
-//   **★ 第 六百七十六 轮 `create_range_mask` 落地 ⇒ 新增 1 个分支 ✓ ⇒ 机械重数 182 ✓**
-//     （**∴ 数它，不要信这一行 ✗**：**判据读的是 `web/api-local.js`** ✓）
 
 let lastFold = null;
 
@@ -215,8 +173,6 @@ function p2StateWindow(rows) {
   let head = headUpto(tailUpto);
   while (head) {
     const base = baseSeqOf(head);
-    // **∴ base 解不出／不早于自身 ⇒ 写入口已经拒绝**（`validate_declare_head` ✓）⇒
-    //   **这里的兜底只是别把坏日志算成「有跳变」**（停在链底 ✓，不是静默放过 ✓）。
     if (typeof base !== "number" || base >= head.seq) break;
     ranges.push([head.seq, tailUpto]);
     tailUpto = base;
@@ -273,11 +229,7 @@ export function p1LayerOrder(rows) {
   rows = p2StateWindow(rows); // **`declare_head` 跳变之后的图层状态 ✗**（见 `p2StateWindow` ✓）
   const layers = new Map();
   const order = [];
-  // **★ `set_property` 折叠**（`update_layer` ✓）：图层属性（visible/locked/opacity/
   //   blend_mode/name **以及第 2 批补上的 z_index／parent_id** ✓）存在 `set_property` 原子里
-  //   ⇒ 按顺序应用，否则前端读到旧值 ✓。
-  //   **∴ 旧清单只有 8 个键 ✗** ⇒ `update_layer{z_index}`／`{parent_id}` **写完回执 ok**
-  //   而 `list_layers` 里**看不见** ⇒ 形态③（输入不被采纳）✓ —— 本轮判据抓出的真缺口 ✓。
   const PROP_KEYS = ["name", "visible", "opacity", "blend_mode",
                      "locked", "alpha_lock", "clipping_mask", "mask_id",
                      "z_index", "parent_id", "type"];
@@ -285,13 +237,6 @@ export function p1LayerOrder(rows) {
     const a = (r && r.atom) || {};
     const pl = (a && a.payload) || {};
     if (a.kind === "create_document") {
-      // **新文档自带一个默认图层 ✗**（`yanshi-core/src/fold.rs:1004` ✓）：
-      //   **∴ 服务端 `list_layers` 从初始状态起就返回 `layer_default`** ✓
-      //     ⇒ **∴ 本地只从 `create_layer` 原子推导** ⇒ **凭空少一层** ✗
-      //       ⇒ **∴ 实测：新文档 `list_layers` 回 `count:0`** ✓
-      //         ⇒ **∴ 面板点眼睛时 `layers.find(id)` 找不到目标** ⇒ **`return` 掉** ✗
-      //           ⇒ **∴ 隐藏点了没反应** ✓（ui-check 第 11 轮：10726 → 10726 ✓）。
-      //   ⇒ **∴ 与初始状态对齐**：名字／z／默认值照 `fold.rs` 的 `Layer` ✓。
       if (!layers.has("layer_default")) {
         layers.set("layer_default", {
           layer_id: "layer_default", name: "图层 1", metadata: null,
@@ -304,16 +249,9 @@ export function p1LayerOrder(rows) {
       continue;
     }
     if (a.kind === "create_layer") {
-      // **★ 兼容旧原子**：顶层 `layer_id` 回退（判据 POST 的原子不带 `payload` 包装）。
       const id = (typeof pl.layer_id === "string" && pl.layer_id) ||
                  (typeof a.layer_id === "string" && a.layer_id);
       if (typeof id !== "string" || !id || layers.has(id)) continue;
-      // **★ 缺省字段照 `fold.rs` 的 `CreateLayer` 逐条抄 ✗ ★**（本轮补 ✓）：
-      //   **∴ 旧实现只写 6 个字段 ✗** ⇒ `list_layers` 的新层**没有 `type`／`parent_id`／
-      //   `z_index`／`alpha_lock`／`clipping_mask`／`mask_id`／`objects`** ✗
-      //   ⇒ 与 `layer_default`（13 个字段）**同一条响应里字段集不一致** ✓
-      //   ⇒ 前端读 `layer.type`／拖进组读 `parent_id` 时**静默拿到 undefined** ✗（形态①）。
-      //   **∴ z 缺省 = max(存活 z + 1) ✗**（`fold.rs:1051` ✓，不是「插入序」✓）。
       const zRaw = Number(pl.z_index);
       const zDefault = order.reduce((mx, lid) => {
         const l = layers.get(lid);
@@ -322,8 +260,6 @@ export function p1LayerOrder(rows) {
       const type = typeof pl.type === "string" && pl.type ? pl.type : "raster";
       layers.set(id, {
         layer_id: id, name: pl.name ?? a.name ?? id,
-        // **配方元数据同源** ✓：服务端 `read_list_layers` 透传 `layer.metadata` ⇒
-        //   本地推导也要带（减淡加深组靠它拼显示名 ✗ 缺了离线模式只剩词干名 ✓）。
         metadata: pl.metadata ?? null,
         type, kind: type,
         parent_id: typeof pl.parent_id === "string" ? pl.parent_id : null,
@@ -344,9 +280,6 @@ export function p1LayerOrder(rows) {
                  ord.every((id) => typeof id === "string" && alive.has(id)) &&
                  new Set(ord).size === ord.length;
       if (ok) {
-        // **★ 折叠要给 z_index 赋值 ✗ ★**（`fold.rs:1296` ✓：`order[i] ⇒ z_index = i`）：
-        //   **∴ 旧实现只换 `order` 数组 ✗** ⇒ `update_layer{z_index}` 与重排混用时
-        //   **两个来源各说一套** ✓ —— 现在只有一个权威来源（`z_index`）✓，`order` 由它导出 ✓。
         ord.forEach((id, i) => {
           const layer = layers.get(id);
           if (layer) layer.z_index = i;
@@ -356,16 +289,11 @@ export function p1LayerOrder(rows) {
                typeof pl.key === "string" && PROP_KEYS.indexOf(pl.key) >= 0) {
       const layer = layers.get(pl.layer_id);
       if (layer) {
-        // **`type` 与 `kind` 同源 ✓**（`read_list_layers` 两个字段都回 `layer.layer_type` ✓）。
         if (pl.key === "type") { layer.type = pl.value; layer.kind = pl.value; }
         else layer[pl.key] = pl.value;
       }
     }
   }
-  // **★ 返回顺序 = 服务端 `alive_layers()` ✗ ★**（`state.rs:699` ✓：`(z_index, id)` 升序 ✓）：
-  //   **∴ 旧实现按推导序（≈ 建层序）✗** ⇒ `update_layer{z_index}` 改了层级**界面不跟着动** ✗
-  //   ⇒ 同一文档在服务端与离线模式里**图层顺序不同** ✓（形态③）。
-  //   **∴ 用显式比较器 ✗ 不用 `localeCompare` ✓**（后者随 locale 变 ⇒ 判据跨机器会飘 ✓）。
   order.sort((a, b) => {
     const la = layers.get(a), lb = layers.get(b);
     const za = la && Number.isFinite(la.z_index) ? la.z_index : 0;
@@ -409,10 +337,6 @@ function __crc32(bytes) {
 }
 async function __deflate(bytes) {
   const cs = new CompressionStream("deflate");
-  // **★ 先**抽读端**✗ ★**（实测 ✓）：`CompressionStream` 的**写端**在**读端开始消费**之前
-  //   只会缓冲有限的输入 ✗ ⇒ 原来"**写完再读**"在真浏览器里**任何尺寸都挂死** ✓
-  //   （探针 `encodePngRgba(2,2)` 8 秒不返回 ✓ ⇒ `brush_preview` 超时 ⇒ 预览图永远空框 ✗）。
-  //   ⇒ 把读端**并行**抽起来 ✓，再写、关、等读端收完 ✓。
   const chunks = [];
   const pump = (async () => {
     const r = cs.readable.getReader();
@@ -996,7 +920,6 @@ const P2_EFFECT_RANGES = {
   "filter/gaussian_blur": [["sigma", 0.05, 128]],
   "filter/motion_blur": [["angle", -360, 360], ["distance", 0, 512], ["samples", 2, 64]],
   "filter/sharpen": [["amount", 0, 5], ["radius", 1, 8]],
-  // **`seed` 上界 = `u64::MAX as f64` ✓**（**照抄成 f64 能表示的那个数 ✓**）
   "filter/noise": [["amount", 0, 1], ["seed", 0, 18446744073709551616]],
   "filter/clarity": [["amount", 0, 2], ["radius", 2, 64]],
   "filter/dehaze": [["omega", 0, 1], ["floor", 0.02, 0.8]],
@@ -1063,7 +986,6 @@ function p2PreviewEffectCheck(tool, args) {
   else return null;
   const name = args && typeof args === "object" ? args[key] : undefined;
   if (typeof name !== "string") return null;
-  // **缺席 ⇒ `{}`；显式 `null` ⇒ `null`（`validate_effect` 对 null 放行 ✓）**
   const params = args.params === undefined ? {} : args.params;
   return p2ValidateEffect(kind, name, params);
 }
@@ -1287,38 +1209,16 @@ function p2ScopesConflict(a, b) {
 }
 
 export async function makeLocalApi(db) {
-  // **★ `putAtom` 走本地薄包装 ✗ 不直接用 store 的那一个 ✓ ★**（第 2 批 ✓）：
   //   **∴ 服务端把「锁定」校验放在**提交层** ✗**（`log.rs:292 validate_commit` ⇒ 每条原子都过 ✓）
-  //   ⇒ **∴ 本地照同一层挂闸 ✓**（见下面的 `putAtom` 包装 ＋ 模块级 `p2LockGuard` ✓）
-  //     —— **∴ 不照「每个写入口各写一遍」✗**（**台账第 9 面「闸挂必经之路而非入口」✓**）。
   const { putAtom: __p2PutAtomRaw, atomsOf: atomsOfLocal, open, wrap, tx, writeSnapshot } = await import("./store.js");
-  // **∴ 内核实例**按文档缓存**✗**（**`Map<doc, WasmKernel>` ✓**）。
   const kernels = new Map();
-  // **∴ 预览用的「临时文档」内核 = 每次调用新建、用完 `free()` ✗ 不缓存 ✓**（台账「第 六百七十五 节」）：
   //   服务端的 `preview_preset{render}` 建一个**画布＝代理尺寸**的临时文档、渲完删掉 ✓
   //   （`presets.rs:840 render_preview_in_temp_doc` ＋ `:980 delete_document`）⇒
-  //   **∴ 本地镜像它 = 第二个内核实例** ✓（**原子只喂 `load_atoms_json` ⇒ 不碰权威日志 ✓
-  //   **∴ 「删临时文档」换来的是什么 ✗**（**实测推翻了我原来的「可以复用」✓**）：
-  //   `load_atoms_json` 确实**整体替换**日志并清空 tile 缓存 ✓（`kernel.rs:606`）⇒
-  //   复用实例的失效方式**不是报错**✗ 而是**这一批原子不生效** ✓：`ok`／`atoms`／`head_seq`
-  //   全都正常，返回的却是**上一张代理图** ✓（**静默降级形态③：覆盖而不说**）
-  //   ⇒ **所以每次新建、`finally` 里 `free()`** ✓（glue 里有 `free` ⇒ 不必等 GC ⇒
   //   预设面板连续预览不会堆积实例）。
-  //   **∴ 「一次一用」不能靠 fold 告警来守 ✗**（两条实测 ✓）：同一批 id 装两次 ⇒
-  //   `warnings` 里**没有**「已存在」这种东西 ✓（折叠层对重复 id 不告警）；换一批新 id 再装 ⇒
-  //   响应里那条 `cascade_invalidation` 是**上一批的坏原子**（告警串批 ✗ 不可信 ✓）。
   //   守这条的是**判据的「实例数 === 调用数」恒等式**（`tool-pwa-preset-render-parity` 第 ⑨ 节）✓。
 
-  // **★ C/S 客户端渲染模式：文档状态在服务端 ✗ ★**（第 10 轮 ✓）
-  //   **∴ 「关闭服务器渲染」关的是**像素路径**✗**（落笔仍然 POST `/api/atoms` ✓ —— 见
   //     `viewer-app.js` 的 `submitAtom`）⇒ **∴ 此时本地原子日志是**空的 / 陈旧的**✗
-  //     ⇒ **∴ 只折叠本地日志** ⇒ 内核拿到 **0 条原子** ⇒ 文档 **0×0**
   //       ⇒ **∴ 于是**每次 `render_region` 都 `needs_render`（**实测 ✓**：落笔后补画流水
-  //         `no-url [143,117,26,8]` ✓、新建图层后面板 `state=` ✓、重载后 heavy 文档全白 ✓）。
-  //   **∴ 修法**：C/S 模式下**读原子以服务端权威日志为准**（同源 GET `/api/atoms` ✓，
-  //     带页面已有的 capability token ✓）；PWA（`__pwaLocalOnly === true`）仍读 IndexedDB ✓；
-  //     网络不可用（离线 ✓）⇒ 回落本地日志 ✓（与修之前行为一致 ✓，不新挂死 ✓）。
-  //   **∴ 为什么放在 `atomsOf` 这一层**：几十个只读端点都经它派生状态 ✓ ⇒
   //     一处改 ⇒ `list_layers`／`list_objects`／`get_log`／`render_region` **一起**看到真文档 ✓。
   const __csClientMode = () => {
     try {
@@ -1372,12 +1272,6 @@ export async function makeLocalApi(db) {
       const body = await res.json();
       if (!body || body.ok !== true || !Array.isArray(body.atoms)) return null;
       // **截断对账** ✓（第三方审计 P2-N3 回归判据）：`/api/atoms` 缺省 limit=10,000
-      // 且按 seq 升序 **take** —— 超过上限时**被丢弃的是最新的原子** ✗（服务端
-      // `head_seq` 是日志末条 seq ✓）。本地内核若照常折叠这前一万条 ⇒ 画布
-      // **静默停在旧状态** ✗（本仓判据就记录过 39,354 笔触的文档 ✓）。
-      // ⇒ 末条 seq 落后于 head_seq（或日志非空却回 0 条）即认定截断：
-      // **放弃本地渲染、回落服务端权威路径**（与 heavy 分支同路 ✓，不谎报成功 ✓）。
-      // 该判定对 seq 非连续的日志同样成立 ✓（比"head_seq > atoms.length"更严 ✓）。
       const headSeq = Number(body.head_seq || 0);
       if (headSeq > 0) {
         const last = body.atoms.length
@@ -1409,8 +1303,6 @@ export async function makeLocalApi(db) {
    *   （**∴ 不在每个 handler 各写一遍 try/catch ✓**；`p2bCatch` 见到它必须**再抛** ✗ 不许吞 ✓）。 */
   async function putAtom(db, doc, atom) {
     // **服务端 `append_validated` 给净荷补 `origin` ✓**（`tools.rs:574`）⇒ **本地同一处盖戳 ✓**：
-    //   **∴ `get_log`／`list_atoms` 的 `stored_origin` 才会两边同形 ✓**（否则本地恒 null ✗）。
-    //   **∴ 只在键不存在时盖 ✓**（`null` 也算已写 ✓ —— 服务端 `payload.get("origin").is_none()` 同义 ✓）。
     if (atom && atom.payload && typeof atom.payload === "object"
         && !Array.isArray(atom.payload)
         && !Object.prototype.hasOwnProperty.call(atom.payload, "origin")) {
@@ -1464,15 +1356,7 @@ async function withKernel(doc, fn) {
 
   const handle = db || (await open());
 
-  // **★ P2 端点共用：原子封套与日志推导 ✓ ★**（图层／对象／选区类 ✗）：
-  //   **∴ 写操作**一律**写对应 `kind` 的原子 ✗**（**8 字段封套 ✓**：`actor:"human:web"` ＋
-  //     `id` 唯一 ＋ `schema_version:1` ＋ `seq` 由 `putAtom` 自增覆盖 ＋ `session:"session:web"` ✓）；
-  //   **∴ 读操作**从 IndexedDB 原子日志**推导** ✗**（**∴ 不另存一份状态表 ✗ ⇒ **∴ 与 `list_layers` 同一纪律 ✓**）。
   let __p2ctr = 0;
-  // **★ `p2cNewObjectId` 的计数器必须放在 `makeLocalApi` 层 ✗ ★**（**2026-10-28 实测**：
-  //   原来放在请求处理闭包里 ⇒ **每个请求都从 0 重新计数** ⇒ 同毫秒两笔生成**同一个 id**
-  //   （实测 `obj_mvrx8335_1` ×2）⇒ 原子日志互相覆盖 ⇒ `tool-pwa-api-behaviour` ⑦l/⑧ 抖动红 ✓。
-  //   **∴ 与 `__p2ctr` 同一纪律：跨请求存活 ✓**）
   let __p2cCtr = 0;
   function p2AtomId() {
     __p2ctr += 1;
@@ -1977,7 +1861,6 @@ async function withKernel(doc, fn) {
    *   **JS `String(v)` 给出同一批最短数字** ✓（ECMAScript 规定最短往返 ✓；与 Rust 实测同 ✓）⇒
    *   **只需把指数形展开成十进制** ✓；`-0 ⇒ "-0"` ✓。 */
   function p2RustF64(value) {
-    // **`-0.0` 的 `Display` 是 `-0` ✓**（`String(-0)` 给 `0` ✗ —— 用倒数判别 ✓）。
     if (value === 0 && 1 / value === -Infinity) return "-0";
     const text = String(value);
     if (!/e/i.test(text)) return text;
@@ -2261,8 +2144,6 @@ async function withKernel(doc, fn) {
       if (P2_OBJECT_FIELD_PROPS.has(key)) continue;
       base[key] = props[key];
     }
-    // **`master_ref` 以视图字段为准 ✓**（它已经按「`set_property` 覆盖优先」算过 ✓）；
-    //   **被覆盖成 `null` 时必须显式写 `null`** ✓（否则创建净荷里那份会留下来 ⇒ 看见旧引用 ✗）。
     if (props.master_ref !== undefined) base.master_ref = view.master_ref;
     return base;
   }
@@ -2493,9 +2374,6 @@ async function withKernel(doc, fn) {
       return { t: "shape", kind, bbox, points, pathCtrl, strokeWidth };
     }
     if (type === "text") {
-      // **照 Rust 的 `data.get("position").map(...)` ✓**：**只要 `position` 这个键存在 ✓**
-      //   （**含 `null` ✓**）就**不再看 `bbox`** ✓ —— 数组认前两元 ✓、其余（对象/null/标量）
-      //   取 `x`／`y`、读不出按 0 ✓（**∴ 标量不是「没给」⇒ 不能掉到 bbox 分支 ✓**）。
       const position = (() => {
         if (d.position !== undefined) {
           if (Array.isArray(d.position)) {
@@ -2529,8 +2407,6 @@ async function withKernel(doc, fn) {
     if (type === "liquify") {
       const points = p2PairPoints(d);
       if (!points) return null;
-      // **照 Rust 的 `get("liquify_type").or_else(get("mode")).and_then(as_str).unwrap_or("push")` ✓**：
-      //   **`liquify_type` 只要**存在**就**不再看 `mode` ✓**（哪怕它不是字符串 ⇒ 落缺省 `push` ✓）。
       const rawMode = d.liquify_type !== undefined ? d.liquify_type : d.mode;
       const mode = typeof rawMode === "string" ? rawMode : "push";
       if (mode !== "push" && mode !== "twirl" && mode !== "pinch") return null;
@@ -2547,7 +2423,6 @@ async function withKernel(doc, fn) {
     if (type === "raster_patch") {
       const bitmap = (d.bitmap && typeof d.bitmap === "object" && !Array.isArray(d.bitmap)) ? d.bitmap : null;
       if (!bitmap || !p2BlobHashOk(bitmap.blob_hash)) return null;
-      // **`raw_develop` 给了但**不是对象** ⇒ 服务端 Unsupported ✓**（**畸形落账不许静默当没有 ✓**）。
       if (d.raw_develop !== undefined && d.raw_develop !== null &&
           (typeof d.raw_develop !== "object" || Array.isArray(d.raw_develop))) return null;
       const region = p2BboxFrom(d.region);
@@ -2798,8 +2673,6 @@ async function withKernel(doc, fn) {
     const props = {};
     let supersededData = null;
     const tombstoneIds = [];
-    // **`reorder_objects` 的最新生效位置 ✗**（**照 `fold.rs:1315–1323` 逐字 ✓**：
-    //   `order[index] ⇒ z_index = index`；**被 revert 抑制的那条跳过 ✓** ⇒ 撤一次重排 = 回到旧 z ✓）。
     let reorderZ = null;
     /** **生效的 `move`／`transform` ✗**（**照 `fold.rs` 的 `Move | Transform` ✓**）：
      *   **∴ 带行号 ✗** —— **折叠是顺序的 ✓ ⇒ **落在创建之前的那条**折叠层根本看不到对象 ✓
@@ -2811,11 +2684,6 @@ async function withKernel(doc, fn) {
       const r = rows[ri];
       const a = (r && r.atom) || {};
       const pl = a.payload || {};
-      // **建对象的原子 = 共享集合 ✓**（**不再各自发明 ✗**，见 `P2_OBJECT_CREATE_KINDS`）：
-      //   **∴ 旧 bug ✗**：此前**只认 `create_object`**（后补 `import_image`✗）⇒
-      //     `draw_shape`／`fill`／`draw_text` 建的图形**同样看不见**✓ ⇒ `get_object`／`restore_object`／`list_objects`
-      //     对**手画的形／字／色块**也报「对象不存在」✓（与导入图是**同一类**✗ 只是没被 CI 指到 ✓）。
-      //   **∴ 取「第一条」建它的原子 ✓**（**与服务端「没见过才建、见过就 supersede」等价 ✓**）。
       if (P2_OBJECT_CREATE_KINDS.has(a.kind) && pl.object_id === objectId && !create) {
         create = a;
         createSeq = typeof r.seq === "number" ? r.seq : null;
@@ -2824,16 +2692,10 @@ async function withKernel(doc, fn) {
       else if (a.kind === "set_property" && pl.object_id === objectId
                && !neutralEarly.has(a.id)) {
         props[pl.key] = pl.value;
-        // **`set_property{key:"transform"}` 也是变换来源 ✗**（**照 `apply_property_to_object` ✓**：
-        // 它把值当**绝对**变换写进 `object.transform` ✓）⇒ **∴ 与 `move` 同序重放 ✓**；
-        // 否则 `get_object.transform` 与包围盒都停在旧值（形态③：回执 ok、读回旧 ✓）。
         if (pl.key === "transform" && !neutralEarly.has(a.id)) {
           moveOps.push({ pl: { transform: pl.value }, at: ri });
         }
       }
-      // **被撤销的 `supersede` 不算 ✗**（**照服务端折叠 ✓：失效集里的原子整条跳过 ✓** ——
-      //   旧本地实现无条件取最后一条 ⇒ **撤销编辑后 `get_path` 仍读到编辑后的数据** ✗，
-      //   而 `get_object`／`list_objects` 也一起错 ⇒ 与服务端**写读两条口径同时分裂** ✓）。
       else if (a.kind === "supersede" && pl.object_id === objectId
                && !neutralEarly.has(a.id)) supersededData = pl.data;
       else if (a.kind === "tombstone" && pl.object_id === objectId) tombstoneIds.push(a.id);
@@ -2847,10 +2709,6 @@ async function withKernel(doc, fn) {
     if (!create) return { found: false };
     const neutral = neutralEarly; // **同一份失效集只算一次 ✓**（一个事实一处来源 ✓）
     const cpl = create.payload || {};
-    // **当前变换 = 创建净荷 ＋ 逐条生效的 `move`／`transform` ✗**（**照 `fold.rs:1154` ✓**）：
-    //   **`delta`（增移）⇒ 在**当前**矩阵的平移分量上叠加 ✓**；
-    //   **`transform`（绝对）⇒ **直接赋值** ✓**（**连单位矩阵也赋值 ✓** ——
-    //   **∴ 旧缺陷「单位变换被丢掉 ⇒ 对象回不到原点」已由服务端修 ✓，本地照抄 ✓**）。
     let transform = p2TransformFromPayload(cpl);
     for (const op of moveOps) {
       if (op.at < createAt) continue;
@@ -2874,27 +2732,15 @@ async function withKernel(doc, fn) {
       __create_seq: createSeq,
       layer_id: props.layer_id !== undefined ? props.layer_id : (cpl.layer_id ?? null),
       type: props.type !== undefined ? props.type : (cpl.type ?? null),
-      // **`data` 的取法照服务端 `object_data` ✓**（**「有 `data` 子对象 ⇒ 用 `data`✓，否则 ⇒ 用整个净荷 ✓」**，
-      //   `fold.rs:1553` 逐字 ✓）：**`import_image` 把 `bitmap`/`width`/`height`/`region` 写在净荷顶层 ✗**
-      //   （**无 `data` 子对象 ✓**）⇒ 只取 `cpl.data` ⇒ `data` 恒 `null`✓ ⇒ 认出对象后 `resample` 仍报「没有位图」✓
-      //   （**修一半 ✗**）；而 `create_object`/`draw_shape`/`fill` **有** `data` ✓ ⇒ 取 `data` ✓。
-      //   **∴ 一个 `p2ObjectData` 同时兜住两类 ✗**（**不各写各的 ✓**）。
       data: supersededData !== null && supersededData !== undefined
               ? supersededData
               : p2ObjectData(cpl),
       transform,
-      // **原始属性覆盖表 ✗**（**内部字段 ✓**：`p2EffectiveData` 用它拼出「服务端折叠后的 `data`」✓）。
       __props: props,
       visible: props.visible ?? null,
-      // **`enabled` 照 `fold.rs` 的缺省 ✓**（创建净荷不吃时是 **true** ✓，与 `visible` 的 `null` 语义不同 ✗）
-      //   ⇒ `update_object{enabled:false}` 必须能在 `list_objects` 里看见 ✓（否则又是形态③）。
       enabled: props.enabled !== undefined ? props.enabled
         : (cpl.enabled !== undefined ? cpl.enabled : true),
       locked: props.locked ?? null,
-      // **z 的口径 ✗**（**照服务端折叠的应用顺序 ✓**：`reorder_objects` 给层内每个对象**重新赋值** ✓
-      //   （`fold.rs:1311 object.z_index = index`），而 `set_property z_index` 是**单点补丁** ✓
-      //   （`:1907`）⇒ 本地取「`set_property` 优先、其次最新生效重排的位置、再次创建净荷、缺省 0 ✓」
-      //   —— **与「重排后 `list_objects` 顺序必须变」这条可观测事实一致 ✓**）。
       z_index: props.z_index !== undefined ? props.z_index
         : (reorderZ !== null ? reorderZ : (cpl.z_index ?? null)),
       metadata: props.metadata ?? null,
@@ -2930,11 +2776,6 @@ async function withKernel(doc, fn) {
     if (view.found !== true || !view.__create_id) return false;
     const n = neutral || p2Neutralized(rows);
     if (n.has(view.__create_id)) return false;
-    // **★ 图层级联删也算死 ✗ ★**（**`fold.rs:1998 tombstone_layer` 会给层上每个对象写
-    //   `deleted_by` ⇒ `alive_objects()`／`objects_in_layer()` 把它们剔除 ✓**）：
-    //   **∴ 旧实现只看对象自己那条 tombstone ✗** ⇒ 删掉的图层里的对象在 `list_objects`／
-    //   `reorder_objects`／undo 候选里**仍然算活着** ✓（**服务端列表里没有它 ✓ ⇒ 面板与撤销条数两端不一致** ✗）。
-    //   **∴ 用折叠口径 `p2ObjectDeath` ✗**（自己死＋随层死 ✓，一个谓词 ✓ 不各算一遍 ✓）。
     const ls = layers || p2PresetLayers(rows, n);
     return !p2ObjectDeath(ls, view).deleted;
   }
@@ -2968,14 +2809,9 @@ async function withKernel(doc, fn) {
       if (typeFilter !== null && v.type !== typeFilter) continue;
       const hidden = (v.visible === false);                          // `null`＝从未设＝可见 ✓
       if (!includeHidden && hidden) continue;
-      // **`medium` 的口径 ✗**（2026-11-05 实测修 ✓）：`medium_stroke` 写在
-      // `data.medium = {id,version}`（**不是** `data.source.medium` ✗）⇒ 原来恒 null
-      // ⇒ 界面「这份画用什么介质画的」永远显示不出 ✓（`browser-ui-check` 实测 ✓）。
       const medium = (v.data && v.data.medium)
         || (v.data && v.data.source && v.data.source.medium) || null;
-      // **`bbox` ✓**：服务端 `list_objects` 一直有 ✓（`[x,y,w,h]`），本地原来"如实不补" ✗
       // ⇒ 客户端 move 工具直接说「本地对象表没有包围盒」✓（离线根本不能移 ✓）。
-      // 位图/笔触类对象都有 `data.region`；没有的（少数矢量？）就不编造 ✓。
       const region = v.data && v.data.region;
       // 形状走 `data.geometry.bbox`（`{x,y,w,h}` 或四元数组）；位图/笔触走 `region`。
       const geomBox = v.data && v.data.geometry ? v.data.geometry.bbox : null;
@@ -2991,11 +2827,6 @@ async function withKernel(doc, fn) {
                  && v.data.bbox.slice(0, 4).every(num)) {
         bbox = v.data.bbox.slice(0, 4);
       }
-      // **移动过的对象：bbox 要跟着 `transform` 走 ✗**（2026-11-05 实测 ✓）：
-      //   `move_object` 落的是 `move{delta}` 原子 ✓（不是改 `data.region`）⇒ 原来
-      //   `list_objects` 的 bbox **永远停在原位** ✓（UI 实测：日志「已移动 dx=102, dy=51」✓
-      //   而 bbox 102,102,102,102 一动不动 ✗）。服务端返回的是**变换后**的框 ✓。
-      //   按仿射 [a,b,c,d,e,f] ＋ pivot 变换四个角，取外接框（旋转也成立 ✓）。
       if (bbox && v.transform && Array.isArray(v.transform.matrix) && v.transform.matrix.length === 6) {
         const [a, b, c, d, e, f] = v.transform.matrix;
         const [px, py] = Array.isArray(v.transform.pivot) ? v.transform.pivot : [0, 0];
@@ -3067,7 +2898,6 @@ async function withKernel(doc, fn) {
       const a = (r && r.atom) || {};
       const pl = a.payload || {};
       if (a.kind === "create_document") {
-        // **新文档自带默认层 ✓**（`fold.rs:1004` ⇒ 与 `p1LayerOrder` 同一事实 ✓）。
         if (!seen.has("layer_default")) {
           seen.set("layer_default", { created_id: a.id, tombstones: [], parent: null,
                                       name: "图层 1" });
@@ -3078,10 +2908,6 @@ async function withKernel(doc, fn) {
         if (id && !seen.has(id)) {
           seen.set(id, { created_id: a.id, tombstones: [],
                          parent: typeof pl.parent_id === "string" && pl.parent_id ? pl.parent_id : null,
-                         // **层名照 `p1LayerOrder:285` 同一条规则 ✓**（`pl.name ?? a.name ?? id` ✓）：
-                         //   **∴ 为什么要在这里也带一份 ✗**：`require_alive_layer` 的**已删**文案
-                         //   带名字 ✓（实测 R04：「图层 LD（「删层」）已删除」✓）⇒
-                         //   **没有它就只能报「图层 LD 已删除」✗ 与服务端逐字不同 ✓**。
                          name: typeof pl.name === "string" ? pl.name
                               : (typeof a.name === "string" ? a.name : id) });
         }
@@ -3237,13 +3063,11 @@ async function withKernel(doc, fn) {
         || key === "clipping_mask" || key === "enabled") {
       if (typeof value !== "boolean") return reject("布尔");
     } else if (key === "z_index") {
-      // **`as_i64()` 的口径 ✓**：整数且在 i64 内 ✓（`1e300` 这类浮点 ⇒ 服务端 `None` ⇒ 拒 ✓）。
       if (!(typeof value === "number" && Number.isInteger(value)
             && Math.abs(value) <= 9223372036854775807)) return reject("整数");
     } else if (key === "opacity") {
       if (typeof value !== "number") return reject("数值");
     } else if (key === "type") {
-      // **分发口径照折叠层 ✓**：有 `object_id` ⇒ 对象类型表；否则 `layer_id` ⇒ 图层类型表 ✓。
       const objectSide = Object.prototype.hasOwnProperty.call(payload || {}, "object_id");
       const known = objectSide
         ? ["stroke", "shape", "text", "adjustment", "filter", "raster_patch", "retouch",
@@ -3271,16 +3095,7 @@ async function withKernel(doc, fn) {
    */
   function p2RefGuard(rows, layers, neutral, kind, payload, regions, atomId) {
     const MUST_EXIST_OBJECT = new Set(["supersede", "move", "transform", "set_property", "tombstone"]);
-    // **★ 空串也是「给了 id」✗ ★**（**服务端 `optional_str` 只查类型 ⇒ `""` 是 `Some("")` ✓**）：
-    //   **∴ 实测**：`set_property{layer_id:""}` ⇒ 404「图层  不存在（现有图层：…）」✓、
-    //   `{object_id:""}` ⇒ 404「对象  不存在（…）」✓ —— **不是**「没给 id」✗。
-    //   **∴ 旧本地把 `""` 当缺席**⇒ 回 400 或**照写原子**✗（**两条都与服务端不同** ✓）。
     const objectId = typeof payload.object_id === "string" ? payload.object_id : null;
-    // **`create_object`／`import_image` = `MustNotExist` ✗**（**`log.rs:100` 逐字 ✓**）：
-    //   判的是**服务端 `state.objects.contains_key`** ✓（`state.rs:546`）——
-    //   **∴ 墓碑对象仍在 `objects` 里**（`fold.rs:1325` 只置 `deleted_by` ✓）⇒ **撞墓碑也拒 ✓**
-    //   （**不是**「活着才拒」✗）；而**创建被 revert ⇒ 折叠层根本没把它建出来** ✓ ⇒ 该 id 可复用 ✓
-    //   —— 本地同判：**视图存在（含墓碑）就 409**，与 `neutral` 无关 ✓。
     if (objectId !== null && (kind === "create_object" || kind === "import_image")) {
       if (p2ObjectView(rows, objectId).found === true) {
         return { status: 409, code: "precondition_failed",
@@ -3300,20 +3115,8 @@ async function withKernel(doc, fn) {
                  detail: `对象 ${objectId} 已被 tombstone，${kind} 被拒绝`, extra: { object_id: objectId } };
       }
     }
-    // **`set_property` 的属性值引用 ✗**（**服务端 `log.rs:357-381` ✓**）：**四条都要查 ✓**，
-    //   而且**判据是「给了字符串值」✗ 不是「值非空」✓** —— 服务端只看
-    //   `payload["key"]` 是字符串 **且** `payload["value"]` 是字符串 ✓，`""` 也是 `Some("")` ✓
-    //   ⇒ 实测 `set_property{key:"mask_id", value:""}` ⇒ 404
-    //   「set_property mask_id 引用的实体  不存在或已删除」✓（**旧本地把 `""` 当缺席 ⇒ 照写原子 ✓**
-    //   ⇒ 折叠把它丢掉 ⇒「回执 ok、遮罩没挂上」= 静默降级形态 3 ✓）。
-    //   **∴ 为什么以前只查 `layer_id`／`parent_id` ✗**：那时本地没有任何端点会写 `mask_id`；
-    //   **第 六百七十六 轮起 `create_range_mask` 的挂接步骤就是 `set_property{mask_id}` ✓**
     //   （面板 `commitRangeMask` 走这条路 ✓）⇒ **这一条从「用不到」变成「主路径」✗**。
-    //   **∴ `regions` 缺失时不许静默放过 ✗**：现算一份 `p2DescribeRegions` 的口径拿不到 ⇒
-    //   **调用方必须传 ✗**（传了 `regions` 才会走到这条分支）⇒ **能写 `mask_id`／`style_id` 的
-    //   两个入口都传了 ✓**（`set_property` 端点 ＋ `update_layer` 的逐键循环）；
     //   **其余写 `key` 的入口**（`lock_layer`／`set_layer_blend`／`set_object_property`）键名不在那四个里
-    //   ⇒ **走不到这条分支 ✓**（若哪天加了 `style_id` 之类的键，就**必须**传 `regions` ✗ 否则静默跳过）。
     if (kind === "set_property" && typeof payload.value === "string"
         && (payload.key === "layer_id" || payload.key === "parent_id")) {
       const ref = payload.value;
@@ -3397,8 +3200,6 @@ async function withKernel(doc, fn) {
                detail: `不能修改 ${objectId}：${blocked}（先解锁再操作；改 locked/visible 不受限制）`,
                extra: { object_id: objectId } };
     }
-    // **对象还不在状态里 ⇒ 这条原子要新建它 ✗**（**服务端同一个 `object_id` 分支 ✓**，
-    //   **∴ 判的是**净荷形状**✗ 不是原子种类 ✓** —— 服务端注释里记着「枚举种类永远会漏」✓）。
     if (!layerLocked(pl.layer_id)) return null;
     return { status: 403, code: "permission_denied",
              detail: `不能在锁定的图层 ${pl.layer_id} 上新建对象（先解锁）`,
@@ -3416,7 +3217,6 @@ async function withKernel(doc, fn) {
    */
   function __p2CollectGestures(rows, wantAlive) {
     const neutral = p2Neutralized(rows);
-    // **层折叠也只算一次 ✓**（`__p2Alive` 含级联删 ⇒ 与服务端 `alive_objects()` 同口径 ✓）。
     const layersCG = p2PresetLayers(rows, neutral);
     const aliveCache = new Map();
     const aliveOf = (oid) => {
@@ -3582,17 +3382,9 @@ async function withKernel(doc, fn) {
     if (typeof body.linked_layer === "string") payload.linked_layer = body.linked_layer;
     return { payload };
   }
-  // **★ P2b 共用：变更集／事务的会话级登记 ＋ ULID ＋ 建议作用域 ✓ ★**（协作／历史类 ✗）：
-  //   **∴ 服务端把"打开的变更集"记在 `open_changesets[(doc, session)]` ✗**（`service.rs:576` ✓）
-  //   ⇒ **∴ 本地同形 ✗**（**内存 Map ✓ —— **∴ 页面重载后"打开中"状态丢失 ✗**，**而**已提交的原子**不受影响** ✓**）。
   const p2bOpen = new Map(); // key: doc::session → { changeset_id, transaction }
   let p2bIdSeq = 0;
-  // **★ 标注通道的内存后备 ✗ ★**：**∴ 必须在 `makeLocalApi` 层 ✗**（**∴ 跨请求存活 ✓**）——
-  //   **∴ 放进 `local()` 里 ⇒ 每次请求都是空 Map ✗** ⇒ **∴ 内存模式下标注写完就丢 ✓**（**已实测 ✓**）。
   const p2bAnnMem = new Map(); // key: doc → { order, versions }
-  // **最近一次标注落盘的结果 ✓**（第 1440 轮审计 ✓）：key: doc → `{ persisted, reason }`。
-  //   **∴ 为什么 ✗**：旧版 `p2bAnnChannel()` 只看 localStorage **存不存在** ✗ ⇒ `setItem`
-  //   被**配额**打回时异常被吞 ✗ ⇒ 响应仍报 `channel:"localStorage"` ✗（数据只活在内存 ⇒ 撒谎 ✓）。
   const p2bAnnSaveState = new Map(); // key: doc → { persisted, reason }
   const __CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
   /** **ULID 形 id ✗**（**∴ 与服务端 `Changeset::new_id()` 同形：26 位 Crockford ✓**）。 */
@@ -3607,9 +3399,6 @@ async function withKernel(doc, fn) {
    *  （**∴ 是否相同或相交 ✗**）⇒ **∴ 有相交返回原因串 ✗**，**无相交返回 null ✓**；
    *  **∴ 如实简化 ✗**（**服务端另有完整作用域模型 ✓ —— **∴ 调用处必须注记，不冒充 ✓**）。 */
   function p2bScopesConflict(patchA, patchB) {
-    // **∴ 作用域模型与服务端同口径 ✓**（**`suggestion_scope` ＋ `scopes_conflict` ✓**）——
-    //   旧本地只比「同 layer_id／object_id／region 矩形」✗ ⇒ **∴ 整文档级（`create_layer` 等）
-    //   与整层级（`add_adjustment`）的变化此前**检出不来** ✗**（**判据里的 `conflicts` 会漏 ✓**）。
     return p2ScopesConflict(p2SuggestionScope(patchA), p2SuggestionScope(patchB));
   }
 
@@ -3621,56 +3410,28 @@ async function withKernel(doc, fn) {
    *   ⇒ **∴ 所以兜底必须 `return await dispatch(req)` ✓**（**await 才会进 catch ✓**）。 */
   async function localDispatch(req) {
     const url = new URL(req.url, location.origin);
-    // **★ 路径归一化：去掉**尾部斜杠** ✗ ★**（第 858 轮 ✓；**用户报"还是落笔失败" ✓**）：
-    //   **∴ 根因 ✗**：**落笔**把像素 **POST 到 `/api/blob/` ✗**（**带尾斜杠 ✓）
-    //     ⇒ **∴ 而**本地层**用 `=== "/api/blob"` 精确匹配 ✗** ⇒ **∴ 接不住 ✓**
-    //       ⇒ **∴ 于是**：**它会**落到"未实现端点" ⇒ **∴ 501 ⇒ **∴ 落笔失败 ✓**** ✓✓
-    //   **∴ 现在**：**统一归一化 ✗**（**去掉**一个尾斜杠 ✓，**而**根路径保留 ✓）
-    //     ⇒ **∴ 于是**：**所有分支**都**同时接受**带／不带尾斜杠 ✓**** ✓✓
-    //   **∴ 为什么改这里而不是逐个分支 ✗**：**逐个改**要改 11 处 ✗**
-    //     ⇒ **∴ 而**归一化**一处**就够 ✗** ⇒ **∴ 且**不会**漏掉将来的新分支 ✓**** ✓✓
     const rawPath = url.pathname;
     const p2Norm = rawPath.length > 1 && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
     // **★ 工具名别名 ✗（**∴ 照服务端 `tools.rs:917` 的唯一收口 ✓**）**：`undo`／`redo`
-    //   是「最自然的写法」（真机报告 P0 #2 ✓），服务端把它们映射到 `undo_last`／`redo_last` ✓。
-    //   **∴ 旧本地没有这一层 ✗** ⇒ 前端撤销按钮打 `/api/tools/undo` **落到未实现分支 ⇒ 501** ✓
-    //   （**静默家族 ✓：按钮按下去了，画什么都不动 ✓**）。
-    // **★ `/api/tools/list_brushes` 归一到无前缀的 `/list_brushes` ✓ ★**
     // 服务端把「列笔刷」收在 `/api/tools/` 工具分发里（`tools.rs:2560`），
     // 本地只实现了无前缀的 `/list_brushes`（约 `:3952`）；前端按服务端前缀调用时
     // 会落到 `endpoint_not_local` 转成 501 ⇒ 离线列笔刷与服务端不一致。
-    // 现在在分发前归一到已有实现 ⇒ 复用同一处处理，不复制回执。
     const path = p2Norm === "/api/tools/undo" ? "/api/tools/undo_last"
       : p2Norm === "/api/tools/redo" ? "/api/tools/redo_last"
       : p2Norm === "/api/tools/list_brushes" ? "/list_brushes" : p2Norm;
     const q = url.searchParams;
     const doc = q.get("doc") || "";
-    // **★ 只在**确实是 JSON**时才按 JSON 读 body ✗ ★**（第 841 轮 ✓；**已确认的缺陷 ✓**）：
-    //   **∴ 原来的错 ✗**：**对**每个 POST** 都 `await req.json()` ✗**
-    //     ⇒ **∴ 而** `/api/blob` 的 body** 是**二进制像素 ✗** ⇒ **∴ `req.json()` 失败 ✗**
-    //       ⇒ **∴ `.catch(() => ({}))`** 把它**变成 `{}`**✗ ⇒ **∴ 静默失败 ✓****（**示例图上传不上 ✓）
-    //   **∴ 现状**：**只有**明确的二进制类型**才跳过解析 ✗** ⇒ **∴ 其余**一律**尝试 JSON ＋ 失败退回 `{}` ✓**** ✓✓
     const __ct = String((req.headers && req.headers.get && req.headers.get("content-type")) || "");
-      // **★ 白名单改为**排除二进制** ✗ ★**（第 842 轮 ✓；**判据抓到我的回归 ✓**）：
-      //   **∴ 上一版太严 ✗**：**它要求 `content-type` 含 `json` ✗**
-      //     ⇒ **∴ 而**调用方**常常**不带该头 ✗**（**实测：判据里的 `fetch` 没有 header ✓）**
-      //       ⇒ **∴ 于是** body 被读成 `{}` ✗** ⇒ **∴ 原子**写不进去 ✓****（**判据实测：数量 1 而非 ≥2 ✓）
-      //   ⇒ **∴ 现在**：**只有**明确的二进制类型**才跳过解析 ✗** ⇒ **∴ 其余**一律**尝试 JSON ＋ 失败退回 `{}` ✓**** ✓✓
       const __binary =
         __ct.indexOf("image/") >= 0 ||
         __ct.indexOf("octet-stream") >= 0 ||
         __ct.indexOf("application/pdf") >= 0 ||
-        // **★ 工程包分片上传**（2026-10-10 ✓）：`?upload=<id>&offset=<n>` 的 body 是二进制分片 ✗
-        //   ⇒ 必须跳过 JSON 解析 ✓（否则 body 被消费掉，后面 `arrayBuffer()` 报错 ✓）。
         (path === "/api/documents/import" && q.get("upload") != null &&
          q.get("finish") == null);
       let body =
         req.method === "POST" && !__binary
           ? await req.json().catch(() => ({}))
           : {};
-      // **★ 参数名兼容**（2026-10-10 定位 ✓）：前端有些调用传 `layerId`（camelCase）✗，
-      //   有些传 `layer_id`（snake_case）✓ ⇒ 这里统一归一，避免笔落到错误的 "L0" 层。
-      //   **∴ 只做加法**（不删原字段 ✓）⇒ 已有调用不受影响 ✓。
       if (body && typeof body === "object") {
         if (body.layerId != null && body.layer_id == null) body.layer_id = body.layerId;
         if (body.payload && typeof body.payload === "object" &&
@@ -3679,9 +3440,6 @@ async function withKernel(doc, fn) {
         }
       }
 
-    // **★ P2b 请求级辅助 ✓ ★**（协作／历史类 ✗）：
-    //   **∴ `p2bSession`：**会话键** ✗**（**∴ 与服务端框架参数 `session` 同义 ✓**，**缺省 `session:web` ✓**）；
-    //   **∴ `p2bTag`：**有打开的变更集／事务 ⇒ **∴ 给原子封套挂 `changeset_id` ✗**
     //     （**∴ 与服务端 `ctx.commit` 自动并入打开变更集同形 ✓** —— **`tools.rs:388` ✓**）。
     const p2bSession = (body && body.session) || q.get("session") || "session:web";
     const p2bOpenKey = doc + "::" + p2bSession;
@@ -3863,7 +3621,6 @@ async function withKernel(doc, fn) {
         return fail(409, "precondition_failed",
           "建议 " + suggestionId + " 已被拒绝（原子 " + rejectedBy + "），不能接受已拒绝的建议");
       }
-      // ── ④ 全量预检：任一步不合法 ⇒ 整体拒绝，**一步都不写** ✓ ──
       const knownLayers = new Set(p2cState(rows).layers.map((layer) => layer.layer_id));
       const knownObjects = new Set(
         p2ObjectSummaries(rows, { includeHidden: true }).map((object) => object.object_id));
@@ -3966,13 +3723,7 @@ async function withKernel(doc, fn) {
                     reason, server: false }, 400);
     }
     // **★ P2b 标注独立通道 ✓ ★**（**∴ 与服务端同形："**独立 append-only 通道，不进原子日志**" ✓**）：
-    //   **∴ 为什么不用原子日志 ✗**：**`AtomKind` 里没有标注变体 ✗** ⇒ **∴ 写成未知 kind 的原子 ✗**
-    //     ⇒ **∴ 内核 `load_atoms_json` 解析**整条**日志时失败 ✗** ⇒ **∴ 整个文档渲不出来 ✓** —— **∴ 那是真破坏 ✗**；
-    //   **∴ 本地通道 = `localStorage` ✗**（**∴ 按文档键存整份标注表 ✓**），**∴ 非浏览器环境（node 判据）⇒ 内存 Map ✓**
-    //   （**∴ 内存 Map 在 `makeLocalApi` 层：跨请求存活 ✓**）。
     function p2bAnnChannel() {
-      // **报"实际生效"的通道 ✓**（第 1440 轮审计 ✓）：localStorage 在、但**上一次写被配额打回** ⇒
-      // 实际只剩内存通道 ⇒ 报 `memory` ✓（旧版报 `localStorage` ✗ = 撒谎）。下一次成功写会自愈 ✓。
       const last = p2bAnnSaveState.get(doc);
       try {
         if (typeof localStorage !== "undefined" && !(last && last.persisted === false)) {
@@ -4010,8 +3761,6 @@ async function withKernel(doc, fn) {
         localStorage.setItem("yanshi:annotations:" + doc, JSON.stringify(st));
         p2bAnnSaveState.set(doc, { persisted: true, reason: null });
       } catch (e) {
-        // **∴ 配额等 ⇒ 内存里还有，但必须说出来 ✗**（**∴ 不抛 ✓**，第 1440 轮审计 ✓：
-        // 旧版这里**静默吞异常** ✗ ⇒ `channel` 字段仍报 localStorage ✗ ⇒ 调用方以为已持久化 ✓）。
         const reason = "localStorage 写入失败（配额？）：" + String((e && e.message) || e);
         p2bAnnSaveState.set(doc, { persisted: false, reason });
         console.warn("标注未能持久化：" + reason + "（文档 " + doc + "）");
@@ -4021,9 +3770,6 @@ async function withKernel(doc, fn) {
       const e = new Error(reason); e.p2bStatus = status; e.p2bError = error; throw e;
     }
     function p2bCatch(e, endpoint) {
-      // **★ 锁闸错误不许被兜成 500 ✗ ★**（**`putAtom` 的拒绝自带 `__p2Failure` ✓**）：
-      //   **∴ 这里吞掉 ⇒ 服务端 403 会在本地变成 `annotation_failed:500`** ✓（**错误码谎报 ✓**）
-      //   ⇒ **∴ 原样再抛 ⇒ 顶层 catch 换 403 ✓**。
       if (e && e.__p2Failure) throw e;
       return json({ ok: false, error: (e && e.p2bError) || "annotation_failed",
                     endpoint: endpoint || path,
@@ -4083,11 +3829,6 @@ async function withKernel(doc, fn) {
       return next;
     }
 
-    // **① `/api/documents`（**创建 ✓**）**：**∴ 与真实服务端一样返回 `token` ✗**
-    //（**∴ 本部署没有鉴权 ✗ ⇒ **token 是**本地占位**✗，**而字段存在 ✓** ⇒ **∴ 前端无需分支 ✓**）。
-    // **★ 前端启动所需的非 `/api/` 端点 ⇒ 返回合理默认值 ✗ ★**（第 827 轮 ✓）
-    //   **∴ 为什么 ✗**：**它们**不在 `/api/` 下**✗ ⇒ **∴ 原来**打到网络 ⇒ **∴ 405 ✓**
-    //   ⇒ **∴ 现在**：**本地层**直接答**默认值 ✗** ⇒ **∴ 于是**启动路径**不再报错 ✓**
     if (path === "/get_preferences") {
       return json({ ok: true, preferences: await p1ReadPreferences(handle, body), server: false });
     }
@@ -4097,36 +3838,13 @@ async function withKernel(doc, fn) {
     if (path === "/list_brushes") {
       return json({ ok: true, brushes: [] });
     }
-// **★ `/api/blob` ✗ ★**（第 844 轮 ✓；**`seedSampleIfEmpty` 需要它 ✓**）：
-//   **∴ 为什么 ✗**：**新建文档**时前端**取示例 PNG ⇒ 转像素 ⇒ POST 这里 ⇒ 拿 `blob_hash` ✗**
-//     ⇒ **∴ 而**本地层**原来没有这个分支 ✗** ⇒ **∴ 501 ⇒ **∴ 上传失败 ⇒
-//       **∴ 新文档**没有画面 ⇒ **∴ 用户**感觉"**画不出来**" ✓**** ✓✓
-//   **∴ 实现照 `brush_stroke` 的四步抄 ✗**（**同一套内核 ＋ 同一套信封 ＋ 同一套 IndexedDB ✓）**：
-//     **① 每文档一个内核 ✗**（**从创建原子取宽高 ✓）**；
-//     **② `blob_put(bytes)` ⇒ **位图进内核 store ✗****（**∴ 而 `import_image` 重放时按**内核的 hash**取 ✓）**；
-//     **③ 解 `blob_put` 的**JSON 信封**✗**（**∴ 它**返回 `{"blob_hash":…,"ok":true}` ✓）**；
-//     **④ 同时写 IndexedDB ✗**（**∴ 刷新后重建内核时**再喂一遍 ✓）**。
-//   **∴ 字段与**服务端一致 ✗**：**`blob_hash`／`size`／`mime_type` ✗**
-//     （**∴ 前端 `index.html:4197` 正是读 `upload.blob_hash` 与 `upload.size` ✓）** ✓✓
     if (path === "/api/blob") {
-      // **★ `mod` 必须自己导入 ✗ ★**（第 846 轮 ✓；**判据抓到的真 bug ✓**）：
-      //   **∴ 实测 ✗**：**判据报 `ReferenceError: mod is not defined` ✗**
-      //     （**`web/api-local.js:102` ✓）⇒ **∴ 因为** `mod` **是**那个分支里**局部导入的 ✗**
-      //       （**`:220`／`:339` 各有 `const mod = await import("/wasm/yanshi_wasm.js");` ✓）**
-      //     ⇒ **∴ 所以**：**本分支**也要**自己导一次 ✓**** ✓✓
-      //   **∴ 这正是"**判据抓到我自己的错**"的又一例 ✗**（**第 842 轮也是 ✓）** ✓✓
       // Kernel import must be allowed to fail: without /wasm/ the bare import
       // throws ERR_MODULE_NOT_FOUND outside any try, which the criterion caught.
       // Now an unavailable kernel answers 501 with a reason instead of crashing.
-      // **★ P1：走可注入的 `__loaders.wasm()` ✗ ★**（**浏览器里与原来同一条路径 ✓**；
-      //   **∴ Node 判据用 `__setLocalApiLoadersForTest` 换假内核 ✓**）。
       let mod = null;
       try {
         mod = await __loaders.wasm();
-        // **★ 把模块挂出来 ✗ ★**（第 60 轮 ✓）：**∴ 内核的真值函数**
-        //   （**`quantize_reference_rgba` ✓）是**模块级自由函数**✗
-        //     ⇒ **∴ 它**不在 `WasmKernel` 实例上 ✓ ⇒ **∴ 页面侧**要**拿到模块**才行 ✓**** ✓✓
-        //   **∴ 而**判据要**与内核真值比**✗ ⇒ **∴ 于是**：**在这里挂一份 ✓**（**只读 ✓）** ✓✓
         if (typeof window !== "undefined") window.__yanshiWasmModule = mod;
       } catch (err) {
         return json({ ok: false, error: "kernel_unavailable", endpoint: path,
@@ -4155,11 +3873,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, blob_hash: blobHash, size: bytes.length,
                     mime_type: "image/x-yanshi-raw", server: false });
     }
-    // **`put_blob` ✗**：**服务端 `write_put_blob`（`tools_bitmap.rs:59`）的本地对应 ✓** ——
-    //   **∴ 本地早就有同一条链路**（内核 `blob_put` 内容寻址 ＋ `store.putBlob` 持久化 ✓，
-    //   见上面的 `/api/blob` ✓）⇒ **∴ 这里只差一个 `/api/tools/` 入口 ✗**（**不是新能力 ✓**）。
-    //   **∴ 只接 `data_base64` 与 http(s) 的 `path` ✗**：浏览器读不到本地文件路径
-    //   （`file://`／裸路径）⇒ **∴ 明确 400 说清，不静默降级 ✓**。
     if (path === "/api/tools/put_blob") {
       const specBad = p2ValidateArgsFor("put_blob", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -4210,10 +3923,6 @@ async function withKernel(doc, fn) {
     }
     if (path === "/api/documents") {
       const docId = body.doc_id || `local-${Date.now().toString(36)}`;
-      // **★ 必须写**完整 8 字段封套 ✗ ★**（第 630 轮 ✓，**靠 `fold_result` 一次定位 ✓**）：
-      // **∴ 实测**：**旧写法只写 `{kind, width, height}` ✗** ⇒ **∴ 内核在解析**整个数组**时
-      // 第一条就失败 ✗**（`missing field \`id\`` ✓）⇒ **∴ 于是**后面的原子全被丢弃 ⇒
-      // **∴ 文档停在 0×0 ✗**（**∴ 而**症状看起来像"渲染区域非法"✗ ⇒ **∴ 极易误判 ✓**）。
       await putAtom(handle, docId, {
         actor: "human:web",
         id: "01LOCAL" + String(Date.now()).padStart(13, "0"),
@@ -4226,7 +3935,6 @@ async function withKernel(doc, fn) {
           width: body.width ?? 1024,
         },
         schema_version: 1,
-        // **∴ `seq` 由下面的自增逻辑覆盖 ✗**（**第 630 轮 ✓：**写死 1 会与后续原子冲突 ✓**）。
         session: "session:web",
         timestamp: Date.now(),
       });
@@ -4234,16 +3942,9 @@ async function withKernel(doc, fn) {
                     width: body.width ?? 1024, height: body.height ?? 1024 });
     }
 
-    // **★ `/api/documents/import`（工程包导入）✗ ★**（2026-10-10 定位 ✓）：
-    //   **∴ 为什么缺 ✗**：前端 `importProjectFile` 走的是这条 REST 路由（分片上传协议）✗，
     //     而本地层只有 `/api/tools/import_project`（收 JSON body）✗ ⇒ 前端调 `?begin=1`
     //     直接 throw `endpoint_not_local` ⇒ 导入工程文件功能完全不可用 ✓。
-    //   **∴ 协议照服务端**（`server.rs:1061` ✓）：三步 ——
     //     ① `?begin=1` ⇒ 建上传会话，回 `upload_id` 与单片上限；
-    //     ② `?upload=<id>&offset=<n>` ⇒ 追加分片，回实际收到的字节数；
-    //     ③ `?upload=<id>&finish=1[&doc_id=<id>]` ⇒ 解析 JSON 工程包并导入，回新文档 id。
-    //   **∴ PWA 的工程包是 JSON**（`export_project` 产出）✗ ⇒ finish 时按 JSON 解析 ✓，
-    //     不是 tar（服务端才处理 tar ✓）。
     if (path === "/api/documents/import") {
       const q = new URL(req.url).searchParams;
       // 上传会话存在 makeLocalApi 闭包里（跨请求存活，与 kernels 同级）。
@@ -4312,7 +4013,6 @@ async function withKernel(doc, fn) {
           }
         }
         // 逐条写入原子（基本校验：kind 非空字符串；完整 kind 白名单在 p2cKnownKinds，
-        //   但它定义在文件后面，这里用简化校验 ✓）。
         const seen = new Set();
         let imported = 0, skipped = 0;
         for (const a of atoms) {
@@ -4350,18 +4050,11 @@ async function withKernel(doc, fn) {
       return json({ ok: true, received: sess.received, server: false });
     }
 
-    // **② `/api/atoms`（**读／写 ✓**）**
     if (path === "/api/atoms") {
       if (req.method === "POST") {
-        // **★ 接受 `{ atoms: [ … ] }` ✗ ★**（第 630 轮 ✓）：**∴ 与服务端同形 ✗**
-        //（**`tools.rs:1736`：`atoms` 是必填数组 ✓ ⇒ **∴ 直接 POST `{}` 会 400**✓）。
-        // **∴ 且**原子**原样存下 ✗**（**含完整 8 字段封套 ✓ ⇒ **∴ 内核能折叠 ✓**）。
         const list = Array.isArray(body && body.atoms) ? body.atoms : [body];
         let last = 0;
         for (const atom of list) {
-          // **★ `seq` **由本地层自增**✗ ★**（第 630 轮 ✓）：**∴ 调用方给的 `seq` 一律忽略 ✗**
-          // ⇒ **∴ 否则**两处都写 1 ⇒ **∴ 内核报**`seq 1 重复`✗**（**实测 ✓**）⇒ **∴ 折叠整体失败 ✓**。
-          // **★ 有打开的变更集／事务 ⇒ 挂 `changeset_id` ✗ ★**（P2b ✓）：**∴ 调用方自带的优先 ✓**。
           last = await putAtom(handle, doc, p2bTag({ ...atom, seq: undefined }));
         }
         return json({ ok: true, seq: last, count: list.length, server: false });
@@ -4370,42 +4063,18 @@ async function withKernel(doc, fn) {
       return json({ ok: true, atoms: list.map((r) => r.atom), count: list.length, server: false });
     }
 
-    // **③ `/api/tools/list_layers`（**从原子推导 ✓**）**
-    // **★★ 四条"**从既有原子日志就能如实回答**"的端点 ✗ ★★**（第 929 轮 ✓）：
-    //   **∴ 为什么值得做 ✗**：**用户明确抱怨日志里的 `not_implemented_locally` 刷屏 ✓**
-    //     ⇒ **∴ 而这四条**不需要新机制 ✗**（**原子日志**已经在 IndexedDB 里 ✓）
-    //       ⇒ **∴ 于是**：**它们**可以**如实**回答 ✓ ⇒ **∴ 报错**自然消失 ✓**** ✓✓
-    //   **∴ 形状一律照前端真正读的字段 ✗**（**∴ 不**自创 ✓）：
-    //     `get_log` ⇒ `atoms` ＋ `count` ✓；`list_objects` ⇒ `objects` ＋ `count` ✓；
-    //     `list_selections` ⇒ `selections` ＋ `count` ✓；`get_preferences` ⇒ `preferences` ✓。
-    //   **∴ 且**：**推导不出来的**宁可**不给**✗**（**∴ 不**编造字段 ✓）** ✓✓
 
-    // **① `/api/tools/get_preferences` ✗**：**已实现的是**无前缀的 `/get_preferences` ✗**
-    //   ⇒ **∴ 而**前端调的是 **`/api/tools/` 前缀** ✓ ⇒ **∴ 于是**它 501 ✓
-    //     ⇒ **∴ 两条路径**给**同一份回答** ✓（**∴ 故意重复 ✓，**因为两个入口都真实存在 ✓）** ✓✓
     if (path === "/api/tools/get_preferences") {
       const prefs = await p1ReadPreferences(handle, body);
       return json({ ok: true, preferences: prefs, count: Object.keys(prefs).length,
                     persisted: true, where: "IndexedDB（本机浏览器）", server: false });
     }
 
-    // **② `/api/tools/get_log` ✗**：**历史面板**要 `atoms` ＋ `count` ✓
-    //   ⇒ **∴ 直接把**本地原子日志**按序给它 ✓**（**∴ 它**就是事实 ✓）** ✓✓
     if (path === "/api/tools/get_log") {
       const rows = await atomsOf(handle, doc);
-      // **★ `order` 也要从 POST body 读 ✗ ★**（PWA 鹦鹉测试 code review ✓）：
-      //   **∴ 前端 `callTool("get_log", {order:"desc"})` 走 POST body ✗**（`callToolLocal` 的实现 ✓）
-      //   ⇒ **∴ 只读 `q`（URL 参数）⇒ 本地层永远拿不到 `order` ✗** ⇒ 历史排序在 PWA 下仍是旧→新 ✗。
       //
       // **★ `since_seq`／`limit`／`kind`／`actor` 四条参数 ✗ ★**（第 879 轮 ✓；**判据「按类型筛选」实测红 ✓**）：
-      //   **∴ 原来的错 ✗**：**这里**只认 `order` ✗** ⇒ **∴ 其余四条**被**静默忽略** ✓
-      //     ⇒ **∴ 于是**：**用户选「按类型筛选」✗** ⇒ **∴ 列表**纹丝不动 ✓**（**与「筛选没生效」完全同形 ✓）
-      //       ⇒ **∴ 而**服务端（`tools_read.rs:695` ✓）**是**认这四条**的 ✗**
-      //         ⇒ **∴ 于是**：**同一次点击**在服务端／本地**给出不同结果 ✗**（**两条接口不同形的老坑 ✓）
-      //   **∴ 现在**：**逐条对上服务端语义 ✓**：
       //     `since_seq`（默认 0，严格大于 ✓）、`limit`（默认 200，上限 2000，**在筛选之后截断 ✓**）、
-      //     `kind`／`actor`（精确相等 ✓）、`order`（desc ⇒ 从新到旧 ✓）。
-      //   **∴ 且**补 `head_seq`／`next_since` **两个回执字段 ✓**（服务端有 ✓ ⇒ 本地不给自己造第二套形状 ✓）。
       const pick = (name) => {
         if (body && body[name] != null && body[name] !== "") return body[name];
         if (q && q.get(name) != null && q.get(name) !== "") return q.get(name);
@@ -4423,8 +4092,6 @@ async function withKernel(doc, fn) {
       const limitArg = countArg("limit", 200, 2000);
       const badArg = sinceArg.error || limitArg.error;
       if (badArg) {
-        // **∴ 直接 400 ✗**（**不**抛 ✓）：**抛出去会被外层兜成 `not_implemented_locally` ✗**
-        //   ⇒ **∴ 那**会让调用方以为"本地没实现"✗，而事实是**参数错** ✓。
         return json({ ok: false, error: "invalid_argument", detail: badArg, server: false }, 400);
       }
       const since = sinceArg.value;
@@ -4452,15 +4119,7 @@ async function withKernel(doc, fn) {
                     next_since: nextSince, server: false });
     }
 
-    // **③ `/api/tools/list_objects` ✗**：**对象列表** ✗** ⇒ **∴ 从**声明了 `object_id` 的原子**推导 ✓
-    //   **∴ 如实说明 ✗**：**这是**日志级**的对象表 ✓（**∴ 字段**取原子里**真的有的那些 ✓），
-    //     **∴ 不**补算位置／包围盒 ✓（**∴ 那**要重放内核 ⇒ **∴ 留给**需要它的调用方 ✓）** ✓✓
     if (path === "/api/tools/list_objects") {
-      // **口径照服务端 `read_list_objects`（`tools.rs:3148`）✓**：
-      //   一对象一条（按 `object_id` 去重 ✓）、`layer_id`／`type`／`include_hidden` 三条过滤 ✓、
-      //   只列存活对象（创建被撤销／已墓碑／随层级联删都算死 ✓）、按 `(layer_id, z_index, id)` 排序 ✓。
-      //   **∴ 折叠细节统一在 `p2ObjectSummaries` ✓**（`get_state{include_objects}` 共用同一份 ✓，
-      //     两处各写一遍 ⇒ 一定漂移 ✓）。**∴ 本端点纯原子折叠 ✗ 不碰内核 ✓**（`bbox` 等如实不补 ✓）。
       const rows = await atomsOf(handle, doc);
       const objects = p2ObjectSummaries(rows, {
         layerFilter: body.layer_id,
@@ -4471,12 +4130,6 @@ async function withKernel(doc, fn) {
                     derived_from: "atoms" });
     }
 
-    // **P2c-71 `get_path` ✓**（**照 `read_get_path`（`tools_pathdata.rs:109`）逐字 ✓**）：
-    //   **∴ 读的是对象**本地坐标**几何 ✗**（不应用 `object.transform` ✓，与 `get_object` 的
-    //     `data` 同一口径 ✓）；**∴ 在状态里但已删 ⇒「已被删除」✓；创建被撤 ⇒「不存在」✓**
-    //     （服务端 `state.objects` 与 `deleted_by` 的两个分支 ✓）；**不是 `Shape{Path}` ⇒ 一句 400** ✓
-    //     （不静默回退 ✗）；**∴ `d` 用 Rust `Display` 形 ✓**（最短往返、无科学计数法 ✓）、
-    //     **`length` 用生产容差 0.10 展平** ✓。
     if (path === "/api/tools/get_path") {
       const specBad = p2ValidateArgsFor("get_path", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -4515,13 +4168,7 @@ async function withKernel(doc, fn) {
       });
     }
 
-    // **P2c-72 `edit_path` ✓**（**照 `write_edit_path`（`tools_pathdata.rs:145`）逐字 ✓**）：
-    //   **∴ 四个算子共用一条路 ✗**：改 subpaths 克隆 → **复验整份几何** → 写回
-    //     `data.geometry`（**`subpaths` 与 `bbox` 同步 ✓**，**不许留旧 bbox 骗脏区 ✗**）→ `supersede` 落原子 ✓；
-    //   **∴ 顺序照服务端 ✗**：入口校验 → 算子白名单 → 对象寻址（404／400）→ `subpath` 下标 →
-    //     算子参数（`node`／`segment`／`t`／`side`／`to`）✓；**编辑失败 ⇒ 整单拒绝、不落原子 ✓**；
     //   **∴ 节点语义全在 `path.rs` 那四个纯函数里 ✓**（锚点下标、刚性平移、de Casteljau 插点、
-    //     删点合并、直段升格补柄 ✓）—— 本地照抄，**不另立口径 ✗**。
     if (path === "/api/tools/edit_path") {
       const specBad = p2ValidateArgsFor("edit_path", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -4548,12 +4195,10 @@ async function withKernel(doc, fn) {
       if (geometry.kind !== "path") return notPath();
       const parsed = p2PathSubpaths(geometry);
       if (parsed === null) return notPath();
-      // **非负整数下标 ✓**（**照 `pathdata_index` ✓**：`as_u64` ⇒ 负数／非整数一律拒绝 ✓）。
       const indexOf = (key) => {
         const value = body[key];
         return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
       };
-      // **`[x, y]` 点 ✓**（**照 `pathdata_point` ✓**：必须恰好两元有限数 ⇒ 否则点名参数 ✓）。
       const pointOf = (key) => {
         const value = body[key];
         if (!Array.isArray(value) || value.length !== 2) return null;
@@ -4565,7 +4210,6 @@ async function withKernel(doc, fn) {
       if (subpathIndex >= parsed.subpaths.length) {
         return p2Bad(`subpath 下标 ${subpathIndex} 越界（对象 ${objectId} 共 ${parsed.subpaths.length} 条子路径）`);
       }
-      // **`p2PathSubpaths` 的产物是**新建对象** ✓**（点列也是新数组 ✓）⇒ 直接改不碰原子里的旧值 ✓。
       const subpaths = parsed.subpaths;
       const sub = subpaths[subpathIndex];
       let newNode = null;
@@ -4601,7 +4245,6 @@ async function withKernel(doc, fn) {
       if (!outcome || !outcome.ok) {
         return p2Bad(`edit_path ${op} 失败：${(outcome && outcome.error) || "未知错误"}`);
       }
-      // **复验整份几何 ✓**（**同一份校验 ✓**：不合法宁可整单拒绝也不落库 ✓）。
       if (p2PathSubpaths({ fill_rule: parsed.fillRule, subpaths }) === null) {
         return p2Bad("编辑后几何非法（已拒绝落库）");
       }
@@ -4618,15 +4261,6 @@ async function withKernel(doc, fn) {
                     head: seq, server: false });
     }
 
-    // **P2c-70 `vector_hit_test` ✓**（**照 `read_vector_hit_test`，`tools_vector.rs:288` 逐字 ✓**）：
-    //   **∴ 纯原子折叠 ✗ 不碰内核 ✓** —— 命中的是**脊线 ＋ 剖面**（不是像素 ✓）；
-    //   **∴ 有效脊线**：`smooth` 时是渲染端**同一份** Catmull-Rom 采样 ✓（`vector.rs:48` ✓）；
-    //   **∴ `strokes_examined` 在几何解析之前就 +1** ✓（`tools_vector.rs:313` ✓）⇒
-    //     **几何坏掉的对象照样算「查过」** ✓ 但不出命中 ✓（不是静默跳过 ✗）；
-    //   **∴ 只查 `Stroke` 类型的对象** ✓（图形／文字／填充／组／路径…不看 ✓）；
-    //   **∴ 隐藏对象照查** ✓（`objects_in_layer` 不过滤可见性 ✓ ⇒ 本地**不许**用 `includeHidden:false` ✗）；
-    //   **∴ 已删图层仍解析得类型** ✓（`layer_type_of` 查 `state.layers.get()` ✓ 不是 `alive_layers()` ✓）
-    //     —— 它的对象全随层死 ⇒ **读数是 0** ✓，**不是 404** ✗。
     if (path === "/api/tools/vector_hit_test") {
       const specBad = p2ValidateArgsFor("vector_hit_test", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -4635,7 +4269,6 @@ async function withKernel(doc, fn) {
       const layerType = p2LayerTypeFold(rows, layerId);
       if (layerType === null) return p2Missing(`图层 ${layerId} 不存在`);
       if (layerType !== "vector") {
-        // **类型名照 Rust 的 `Debug` ✗**（`{other:?}` ⇒ `Raster`／`LayerGroup`／`Mask` ✓）。
         const debugName = { raster: "Raster", layer_group: "LayerGroup", mask: "Mask" }[layerType]
           || "Raster";
         return p2Bad(`图层 ${layerId} 是 ${debugName} 图层、不是矢量图层 => 矢量工具不作用于它`
@@ -4657,20 +4290,12 @@ async function withKernel(doc, fn) {
         hits.push({ object_id: summary.object_id, distance: hit.distance,
                     radius: hit.radius, clearance: hit.clearance });
       }
-      // **排序照服务端 ✓**：`clearance` 升序，**并列按 `object_id` 升序** ✓。
       hits.sort((a, b) => (a.clearance - b.clearance) || (a.object_id < b.object_id ? -1
         : a.object_id > b.object_id ? 1 : 0));
       return json({ ok: true, layer_id: layerId, x, y, tolerance,
                     strokes_examined: strokesExamined, hits, count: hits.length, server: false });
     }
 
-    // **④ `/api/tools/list_selections` ✗**：**照服务端 `read_list_selections` ✓**（**折叠 ⇒ 只列活着的 ✓**）。
-    //   **∴ 原缺陷 ✗**（第 1415 轮 ✓）：**逐原子直出 ✗** ⇒ **① 删过的选区照样列出来 ✓**（幽灵选区 ✓）、
-    //     **② 同名多次创建 ⇒ 重复条目 ✓**（`create_selection` 是覆盖语义 ✗ 不是追加 ✓）、
-    //     **③ `update_selection`（`transform_selection` 写的那条）改了形状 ⇒ 列表里还是旧的 ✓**。
-    //     ⇒ **∴ 前端**据此清本地轮廓 ✓ ⇒ **∴ 幽灵选区**会让它继续画着、并拿一个**已不存在**的框去裁 ✓。
-    //   **∴ 现在**：与 `describe_canvas` 共用 `p2DescribeRegions` 一份折叠 ✓（`tombstone{selection_id}` ✓、
-    //     `update_selection` ✓、`p2StateWindow`／`p2Neutralized` ✓）⇒ **∴ 只列未删的、按 id 排序 ✓**。
     if (path === "/api/tools/list_selections") {
       const rows = await atomsOf(handle, doc);
       const selections = p2SelectionList(rows);
@@ -4678,18 +4303,8 @@ async function withKernel(doc, fn) {
                     derived_from: "atoms" });
     }
 
-    // **★ `/api/tools/list_assets` ✗ ★**（第 930 轮 ✓；**用户报的未映射端点 ✓**）：
-    //   **∴ 为什么以前做不到 ✗**：**静态托管没有目录列表 ✗** ⇒ **∴ 前端要问"**有哪些资产**"**
-    //     只能**读一份索引 ✓** ⇒ **∴ 而**索引**此前不存在 ✗**（**∴ 调色板与纹理**也从未部署 ✓）
-    //     ⇒ **∴ 现在**：**同步脚本**部署两类资产 ＋ 写出 `/assets-index.json` ✓
-    //       ⇒ **∴ 于是**：**本端点**如实**照索引回答 ✓**** ✓✓
-    //   **∴ 形状照**服务端与前端 ✗**：**返回键是 `assets` ✗**（**∴ 前端读 `palettes.assets` ✓，
-    //     **不是** `items` ✓）**；**每项含 `name`／`bytes`／`source`／`format`／`category`／`usable` ✓** ✓✓
-    //   **∴ 如实 ✗**：**索引缺失 ⇒ **∴ 501 ＋ 原因 ✓**（**∴ 不**报空表冒充"没有资产" ✓）** ✓✓
     if (path === "/api/tools/list_assets") {
       const kind = String(body.kind || "brush");
-      // **∴ 取索引**绝不能抛出去 ✗**（**∴ 抛出去会被外层兜成 `not_implemented_locally` ✗**
-      //   ⇒ **∴ 那是**误导 ✓：**端点**其实**实现了 ✗，**只是**索引没部署 ✓）** ✓✓
       let idx = null;
       try {
         const idxRes = await fetch("/assets-index.json", { cache: "no-store" });
@@ -4711,7 +4326,6 @@ async function withKernel(doc, fn) {
         const usable = allow ? allow.indexOf("." + format) >= 0 : true;
         const item = { name: it.name, bytes: it.bytes, source: "bundled", format,
                        category: null, usable };
-        // **∴ 不能用的**必须说出原因 ✗**（**∴ 不**静默让界面显示一个点了没反应的项 ✓）**。
         if (!usable) item.reason = "本部署还不支持这个格式（." + format + "）";
         return item;
       });
@@ -4719,16 +4333,9 @@ async function withKernel(doc, fn) {
                     hint: "本部署只列出随包发布的资产（source=bundled）", server: false });
     }
 
-    // **★ `/api/tools/list_palette_colors` ✗ ★**（第 930 轮 ✓）：
-    //   **∴ 为什么必须**一起做 ✗**：**只做 `list_assets` ⇒ **∴ 下拉里**有名字 ✗，
-    //     **而**点进去**读不出颜色 ✓** ⇒ **∴ 那**比 501 ＋ 离线回退**更差 ✓**（**∴ 我**上一轮
-    //     记过这条判断 ✓）⇒ **∴ 所以**：**两个一起 ✓**** ✓✓
-    //   **∴ 解析在**浏览器侧 ✗**（**∴ 格式与服务端口径一致：
-    //     `.gpl`／`.kpl` 文本 ✓、`.json`（**键 ⇒ 十六进制串 或 串数组 ✓）** ✓）** ✓✓
     if (path === "/api/tools/list_palette_colors") {
       const name = String(body.palette || "");
       if (!name) return json({ ok: false, error: "missing_palette", server: false }, 400);
-      // **∴ 同理 ✗**：**取文件失败**必须报**它自己**的原因 ✗**（**∴ 不**能被兜成"**未实现**" ✓）** ✓✓
       let text = null;
       try {
         const res = await fetch("/palettes/" + encodeURIComponent(name), { cache: "no-store" });
@@ -4749,17 +4356,7 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/list_layers") {
-      // **★ P1：推导要理解删除与重排 ✗ ★**：
-      //   **∴ `delete_layer` 写 `tombstone{layer_id}` ✓**（**照服务端 `write_delete_layer` ✓**）
-      //     ⇒ **∴ 被删的层**不再列出**✗**（**∴ 否则"删了还在"✗ ⇒ **∴ 撒谎 ✓**）；
-      //   **∴ `reorder_layers{order}` 整体换序 ✓** ⇒ **∴ 返回**自底向上**的顺序 ✗**
-      //     （**与服务端 `order` 口径一致 ✓**）。
-      //   **∴ 旧注释的两个字段教训**仍然有效**✗**（**`payload` 里取值 ✓、回 `layer_id` 键 ✓**）。
-      //   **★ `set_property` 已折叠**（`p1LayerOrder` 内 ✓）：`visible`／`opacity`／
       //     `blend_mode`／`locked`／`z_index`／`parent_id` 等属性如实返回 ✓。
-      //   **★ `objects` 每层计数 ✗ ★**（`read_list_layers` 的最后一个字段 ✓）：
-      //     **∴ 旧本地整条不给 ✗** ⇒ 图层面板显示每层对象数时**静默拿到 0/undefined** ✗
-      //     ⇒ 这里用与 `list_objects` **同一份存活折叠**（`__p2Alive` 含图层级联删 ✓）✓。
       const rows = p2StateWindow(await atomsOf(handle, doc)); // 跳变窗口内 ✓（恢复后旧段不在状态里 ✗）
       const { layers, order } = p1LayerOrder(rows);
       const neutralLL = p2Neutralized(rows);
@@ -4776,11 +4373,6 @@ async function withKernel(doc, fn) {
         const lid = v.layer_id ?? null;
         if (lid !== null) counts.set(lid, (counts.get(lid) || 0) + 1);
       }
-      // **存活照 `alive_layers()` ✓**：`p1LayerOrder` 只认**自己那条**墓碑 ✗ ⇒ 这里再叠
-      // `p2PresetLayers`（**祖先级联删 ＋ 创建被撤销** ✓，与 `list_objects` 同一份口径 ✓）。
-      // **∴ 缺省即死 ✗**（`p2PresetLayers` **不在表里 = 创建被撤销** ⇒ 状态里没有它 ✓）：
-      //   旧写法 `!has ⇒ alive` ✗ 把「撤销了建层」当成活着 ⇒ `list_layers` 里那层还在 ✓
-      // （本轮 `accept_suggestion` 回滚判据抓到；`p2cState` 同一行一并改 ✓）。
       const out = order.filter((id) => layers.has(id) &&
                                        layersLL.has(id) && layersLL.get(id).alive)
                        .map((id) => ({ ...layers.get(id), objects: counts.get(id) || 0 }));
@@ -4788,19 +4380,10 @@ async function withKernel(doc, fn) {
                     derived_from: "atoms" });
     }
 
-    // **★ `/api/tools/create_layer` ✗ ★**（第 928 轮 ✓；**用户"**画不了画**"的最后一环 ✓）：
-    //   **∴ 为什么 ✗**：**没有图层时**前端会**自动建一个 ✗**（`ensurePaintLayer` ✓）
-    //     ⇒ **∴ 而**本地层**没有这个端点 ⇒ **∴ 501 ⇒ **∴ `state.layerId` 永远为空 ✓**
-    //       ⇒ **∴ 于是**：**画布上拖拽**什么都不会发生 ✓（**实测 `applies:0` ✓）** ✓✓
-    //   **∴ 形状照**权威样本 ✗**（`kernel.rs` 的 `scene_atoms` ＋ `transport.rs` 的客户端原子 ✓）：
-    //     `{kind:"create_layer", payload:{layer_id,name}}` ✓ —— **∴ 不**自创字段 ✓**** ✓✓
     if (path === "/api/tools/create_layer") {
       const pl = (body && body.payload) || {};
       const arg = (key) => (body && body[key] !== undefined ? body[key] : pl[key]);
       const layerId = arg("layer_id") || "layer_" + String(Date.now());
-      // **缺省名照服务端 `write_create_layer` ✓**（**取 id 末四位做短名 ✓**：
-      //   **∴ 旧写法拿整个 `layer_id` 当名字 ✗** ⇒ 自动建的层叫 `layer_1730000000000` ✓
-      //   而服务端叫「图层 0000」✓ ⇒ 同一份文档两种环境下**图层面板长得不一样** ✓）。
       const shortName = (id) => {
         const tail = String(id).slice(Math.max(0, String(id).length - 4));
         return tail ? `图层 ${tail}` : "图层";
@@ -4816,8 +4399,6 @@ async function withKernel(doc, fn) {
         session: "session:web",
         timestamp: Date.now(),
       };
-      // **图层类型 ✗**（**照 `write_create_layer` 的 `kind`／`type` 双键与三条报错文案 ✓**：
-      //   **∴ 此前本地一个字都不检查 ✗** 任意字符串照落 ⇒ 内核读不出 ⇒ 静默退化 ✓）。
       const TYPES = ["raster", "vector", "layer_group", "mask"];
       const kindRaw = arg("kind"), typeRaw = arg("type");
       if (kindRaw !== undefined && kindRaw !== null) {
@@ -4834,8 +4415,6 @@ async function withKernel(doc, fn) {
         }
         atom.payload.type = typeRaw;
       }
-      // **`parent_id` 要**传下去**并校验 ✗**（**此前本地整个丢掉这个键 ✓**
-      //   ⇒ 图层组在离线模式下**根本建不出来**✓ 而回执说 ok ✓ = 形态①「输入不被采纳」✓）。
       const parent = arg("parent_id");
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
@@ -4847,23 +4426,15 @@ async function withKernel(doc, fn) {
         }
         const parentLayer = layers.get(parent);
         if (!parentLayer || !parentLayer.alive) {
-          // **折叠层用的就是这句 ✗**（**`fold.rs:489` 对**没活过**的父层报 `missing_reference("父图层")` ✓**）⇒
-          //   **∴ 逐字照抄 ✓**。**∴ 而服务端 HTTP 层**没跑这条前置检查**✓（实测：建带死父层的层回 200 ✓
-          //   而 `list_layers` 里根本没有它 ⇒ 后续写入 404 ✓ ⇒ **那是服务端的静默失败 ✓ 记在补丁封面 ✓**）
-          //   ⇒ **∴ 本地不照抄那个坏行为 ✓**：写不进去的原子就不写 ✓ 并且当场说清为什么 ✓。
           const aliveKeys = [...layers.keys()].filter((id) => layers.get(id).alive);
           return p2ToolFailure(404, "reference_not_found",
             p2MissingReferenceMessage("父图层", parent, aliveKeys), { layer_id: parent });
         }
       }
       if (Number.isFinite(Number(arg("z_index")))) atom.payload.z_index = Number(arg("z_index"));
-      // **槽位检查 ✗**（**照 `log.rs:429` 的 `MustNotExist` ＋ `fold.rs:482` 的「只与**存活**层冲突」✓**：
-      //   **墓碑不占 id ✓**（删掉再建同名是合法的重建 ✓）⇒ 只有**活着**的同 id 才拒 ✓）。
       const existing = layers.get(layerId);
       if (existing && existing.alive) {
         if (arg("if_exists") === "reuse") {
-          // **名字取折叠后的层视图 ✗**（**`p1LayerOrder` 会把 `update_layer{name}` 折进去 ✓**）
-          //   ⇒ **∴ 与服务端 `state.layers[layer_id].name` 同源 ✓**（**不是**这次请求里的入参 ✓）。
           const viewName = (p1LayerOrder(rows).layers.get(layerId) || {}).name || name;
           return json({ ok: true, server: false, reused: true, layer_id: layerId, name: viewName,
                         detail: `图层 ${layerId} 已存在 ⇒ 按 if_exists=reuse **复用**它 ✓（没有新建、也没有报错 ✓）` });
@@ -4882,11 +4453,7 @@ async function withKernel(doc, fn) {
       return json(out);
     }
 
-    // **`resize_canvas_bounds`：改画布边界（只改尺寸，不缩放内容）** ✓（2026-11-05 ✓）
-    //   **∴ 与 `scale_canvas` 的区别** ✗：这一条**不动内容** ✓（仿射是恒等 ✓）
     //     ⇒ 超出新边界的部分**渲染时裁掉** ✓（与服务端 `commit_geometry` 同一语义 ✓）。
-    //   **∴ 它比 flip 多一步**：尺寸变了 ⇒ `p2cDocSize`／`get_document` 必须**折**它 ✓
-    //     （已在 `p2FoldDocSize` 里 ✓）否则内核仍按旧尺寸建 ✓。
     if (path === "/api/tools/resize_canvas_bounds") {
       // **不接受锚点** ✓：与服务端 `reject_anchor` 同一句 ✓（不静默忽略 ✓）。
       if (body.anchor !== undefined && body.anchor !== null) {
@@ -4920,15 +4487,8 @@ async function withKernel(doc, fn) {
       });
     }
 
-    // **`flip_canvas`：整幅左右／上下翻** ✓（2026-11-05；三方对齐 F 类的第一条 ✓）
-    //   **∴ 为什么先做它** ✗：它**不改画布尺寸** ✓（`new_width/height` 就是原尺寸 ✓）
-    //     ⇒ **∴ 不用动 `p2cDocSize`** ✓（尺寸那套折叠 parity 是 F 类别的活 ✓）
-    //     ＋ **∴ 内核本来就折 `FlipCanvas`** ✓（`yanshi-core/fold.rs` ✓ 与 wasm 内核同一份 ✓）
-    //     ⇒ **∴ 本地层只需要**照服务端写出同样的原子**✓**（`tools_geometry.rs` 的 `write_flip_canvas` ✓）。
     //   **∴ 载荷逐字照服务端** ✗：`{affine:{matrix,pivot}, new_width, new_height, anchor, direction}`
-    //     ⇒ 同一份日志在两边**折出同一个结果** ✓（**∴ 不另造格式 ✓**）。
     //   **∴ 锚点口径照 `resolve_anchor`** ✓：`anchor{x,y}` 与 `anchor_name` 只能给一个 ✓、
-    //     预设名与中心缺省都按服务端 ✓、未知名字**当场说清** ✓（不静默落中心 ✗）。
     if (path === "/api/tools/flip_canvas") {
       const direction = body && body.direction;
       if (direction !== "horizontal" && direction !== "vertical") {
@@ -4970,7 +4530,6 @@ async function withKernel(doc, fn) {
         new_width: width, new_height: height, anchor, direction,
       });
       // **越界要如实说** ✓（与 `commit_geometry` 的 `clip_note` 同一条：锚点不在中心时，
-      //   旧画布角点会翻到新画布外 ⇒ 渲染时被裁 ✗ —— 那是**锁定的字面语义** ✓，不是 bug ✓）。
       const applyMatrix = ([a, b, c, d, e, f], [px, py], x, y) => {
         const dx = x - px;
         const dy = y - py;
@@ -4994,26 +4553,11 @@ async function withKernel(doc, fn) {
       return json(out);
     }
 
-    // **★ `/api/tools/update_layer` ✗ ★**（2026-10-10 定位 ✓）：
-    //   **∴ 为什么缺 ✗**：**本地层只有 `list_layers`／`create_layer` ✗**，**没有 `update_layer` ⇒
-    //     **∴ 前端点"显示/隐藏"⇒ 501 `not_implemented_locally` ✓**（**线上实测 ✓）。
-    //   **∴ 形状照服务端** ✗**（`tools.rs` 的 `write_update_layer` ✓）：**每个 patch key 写一个
-    //     `{kind:"set_property", payload:{layer_id,key,value}}` 原子 ✓ —— **∴ 内核本来就支持折叠 ✓**
-    //     （**`fold.rs` 的 `apply_property_to_layer` ✓，**隔离实验验证过 ✓），**∴ 不**自创格式 ✓**** ✓✓
-    //   **∴ 合法 key 与服务端 `LAYER_PATCH_KEYS` 对齐**（8 个 ✓）。
     if (path === "/api/tools/update_layer") {
-      // **★ 清单必须与服务端 `LAYER_PATCH_KEYS` 同源 ✗ ★**（**`tools.rs:3656` ✓ 10 个键 ✓**）：
-      //   **∴ 旧本地少了 `z_index`／`parent_id` ✗** ⇒ 前端**改层级／拖进图层组**时被本地回
-      //   「patch 中没有可修改的图层属性」✗（**而服务端能改 ✓ ⇒ 离线模式少两个功能 ✓**）= 功能缺口 ✓。
       const UPDATE_LAYER_KEYS = ["name", "visible", "opacity", "blend_mode",
                                  "locked", "alpha_lock", "clipping_mask", "mask_id",
                                  "z_index", "parent_id"];
       // **混合模式清单取自渲染层 ✓**（**模块级 `P2_BLEND_NAMES` ✓** —— 与 `set_layer_blend` 同一份 ✓）。
-      // **① 入口校验照 `validate_args` ✓**（**声明在 `P2_TOOL_SPECS` 的 `update_layer` 行 ✓**）——
-      //   **∴ 此前本地手写三条 ✗** ⇒ `patch:"x"` 回「缺少必填参数 patch」✗ 而服务端回
-      //   「参数 patch 类型应为 object，实际为 string」✓（**调用方照本地文案会去「补参数」** ✗）；
-      //   **∴ 空串 `layer_id` 也照服务端放行 ✓**（schema 只查类型 ⇒ 提交期 404「图层  不存在」✓，
-      //   此前本地回 400「缺少必填参数」✗）。
       const specBad = p2ValidateArgsFor("update_layer", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const layerId = body.layer_id;
@@ -5022,7 +4566,6 @@ async function withKernel(doc, fn) {
       const neutral = p2Neutralized(rows);
       const layers = p2PresetLayers(rows, neutral);
       // **② `blend_mode` 必须校验 ✗**（**`tools.rs:3688` ✓**：写进不可变日志后渲染层会**静默退化为 normal** ✗
-      //   ⇒ 「接受了却没用」⇒ 所以入口就拒 ✓ 并列出可用值 ✓）。
       if (patch.blend_mode !== undefined) {
         if (typeof patch.blend_mode !== "string") {
           return p2Bad(`blend_mode 必须是字符串 ⇒ 可用：${P2_BLEND_NAMES.join(" / ")}`);
@@ -5031,7 +4574,6 @@ async function withKernel(doc, fn) {
           return p2Bad(`不支持的混合模式 ${patch.blend_mode} ⇒ 可用：${P2_BLEND_NAMES.join(" / ")}`);
         }
       }
-      // **③ `parent_id` 三条校验 ✗**（**`tools.rs:3715` ✓**：存在／必须是图层组／不许成环 ✓）。
       if (patch.parent_id !== undefined && patch.parent_id !== null) {
         if (typeof patch.parent_id !== "string") {
           return p2Bad("parent_id 必须是字符串（图层组 id）或 null（移出组）");
@@ -5058,16 +4600,8 @@ async function withKernel(doc, fn) {
       }
       const keys = UPDATE_LAYER_KEYS.filter((k) => patch[k] !== undefined);
       if (!keys.length) return p2Bad("patch 中没有可修改的图层属性");
-      // **④ 提交期：图层必须存在且活着 ✗**（**`log.rs` 的 `set_property` 引用检查 ✓**）。
-      //   **∴ 此前本地一个字都不查 ✓** ⇒ 给已删层写属性**回执 ok 而折叠丢掉** ✗（形态③）。
       const guard = p2RefGuard(rows, layers, neutral, "set_property", { layer_id: layerId });
       if (guard) return p2ToolFailure(guard.status, guard.code, guard.detail, guard.extra);
-      // **④′ 属性值引用也要逐键查 ✗**（**`log.rs:357-381` ✓** 的四键开关
-      //   `mask_id`／`style_id`／`parent_id`／`layer_id` ⇒ 它们的值是**实体引用** ⇒ 服务端在提交期就拒 ✓）
-      //   **∴ 这条路真的写得出来 ✓**：`LAYER_PATCH_KEYS`（**`tools.rs:3662` ✓ 10 个键**）里就有
-      //   `mask_id` 与 `parent_id` ✓（**没有 `style_id`** ✗ ⇒ 那个键只能从 `set_property` 端点写 ✓）：
-      //   **∴ 此前这里只查「层活不活」✗** ⇒ `update_layer{patch:{mask_id:"没有的蒙版"}}`
-      //   在本地**回执 ok** ✓ 而折叠把它丢掉 ✓ ⇒ 又是形态 3 ✓。
       const layerRegions = p2DescribeRegions(rows);
       for (const key of keys) {
         const valueGuard = p2RefGuard(rows, layers, neutral, "set_property",
@@ -5077,15 +4611,10 @@ async function withKernel(doc, fn) {
                                valueGuard.detail, valueGuard.extra);
         }
       }
-      // **∴ 值类型校验 ✗**（**`log.rs:310 validate_property_values` ✓**：`visible:"yes"` 在折叠层
-      //   静默当 `true` ✗ ⇒ 服务端提交层就拒 ✓）—— **∴ 此前本地照收 ⇒ 回执 ok 而属性没变** ✓。
       for (const key of keys) {
         const bad = p2PropertyValueError({ layer_id: layerId, key, value: patch[key] });
         if (bad) return p2ToolFailure(400, "invalid_argument", bad);
       }
-      // **⑤ 先全部校验、再全部写 ✗**（**∴ 与 `update_object` 同一条纪律 ✓**：
-      //   服务端的 changeset **不是**原子的（实测 `service.rs:2437` 逐条提交再 `attempt?` ✓）
-      //   ⇒ **本地不照抄半写** ✗ ⇒ 一次校验、全过才写 ✓）。
       const seqs = [];
       for (const key of keys) {
         seqs.push(await putAtom(handle, doc, p2Envelope("set_property",
@@ -5098,20 +4627,11 @@ async function withKernel(doc, fn) {
                     note: "已写入 set_property 原子（内核重放时更新图层属性）" });
     }
 
-    // **★ P1 端点（7 个）✓ ★**（**服务端语义见 `crates/yanshi-server/src/tools.rs` 的 `write_*` ✓**）：
-    //   **∴ 写操作**一律**写内核认识的 `kind` ✗** —— **∴ `delete_layer` 写 `tombstone`
-    //     （**照 `write_delete_layer` ✓**），**而**不是**自造 `delete_layer` ✗**
-    //     （**`AtomKind` 里**没有**它 ✗ ⇒ **∴ `load_atoms_json` 整数组解析失败 ⇒ **∴ 会毒化整个文档折叠 ✓**）；
-    //   **∴ 封套复用 `p2Envelope` ✓**（**8 字段 ✓**）；**400／404 复用 `p2Bad`／`p2Missing` ✓**。
 
-    // **① `delete_layer` ✗**：**照 `write_delete_layer` ✓** ⇒ **`tombstone{layer_id}` 原子 ✓**。
     if (path === "/api/tools/delete_layer") {
       const pl = (body && body.payload) || {};
       const layerId = body.layer_id || pl.layer_id;
       if (typeof layerId !== "string" || !layerId) return p2Bad("delete_layer 需要 layer_id（字符串）");
-      // **两句话不能混 ✗**（**实测服务端 ✓**：**从未有过 ⇒ 404「图层 X 不存在（现有图层：…）」✓；
-      //   已删 ⇒ 409「图层 X 已删除，tombstone 被拒绝」✓**）——
-      //   **∴ 旧本地一律 404「不存在或已被删除」✗** ⇒ 调用方**分不清「拼错 id」与「已经删过」** ✓。
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const layers = p2PresetLayers(rows, neutral);
@@ -5123,22 +4643,12 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 tombstone（删层语义；list_layers 推导会剔除它）" });
     }
 
-    // **② `duplicate_layer` ✗**：**照 `write_duplicate_layer` 的"忠实复制" ✓**（**不是**标记原子 ✗）：
-    //   **∴ 为什么 ✗**：**标记原子（`kind:"duplicate_layer"`）`AtomKind` 不认 ✗**
-    //     ⇒ **∴ 整数组解析失败 ⇒ **∴ 毒化文档折叠 ✓**（**见文件头注释 ✓**）；
-    //   **∴ 做法 ✗**：**`create_layer`（**新 id ✓）＋ **该层每个对象的复制原子**
-    //     （**新 `object_id` ＋ **同一批 blob 引用**✗ —— **∴ 内容寻址 ✓，**不复制像素 ✓，
-    //       与服务端"**对象引用同一批 blob**"一致 ✓**）＋ **`reorder_layers` 完整顺序**
-    //     （**副本插在原图层后一位＝正上方 ✓，**照服务端 ✓**）。
     if (path === "/api/tools/duplicate_layer") {
       const pl = (body && body.payload) || {};
       const layerId = body.layer_id || pl.layer_id;
       if (typeof layerId !== "string" || !layerId) return p2Bad("duplicate_layer 需要 layer_id（字符串）");
       const rows = await atomsOf(handle, doc);
       const { layers, order } = p1LayerOrder(rows);
-      // **照 `write_duplicate_layer` 的两句话 ✓**（**`tools.rs:3827`／`:3832` ✓**：
-      //   从未有过 ⇒「图层 X 不存在」✓；已删 ⇒「图层 X 已被删除」✓ —— **状态码都是 404 ✓**）。
-      //   **∴ 顺序 ✗**：`p1LayerOrder` 会**剔除**墓碑层 ✓ ⇒ 必须先查状态里的「存在但已删」✓。
       {
         const stateDup = p2PresetLayers(rows, p2Neutralized(rows));
         const rec = stateDup.get(layerId);
@@ -5149,19 +4659,8 @@ async function withKernel(doc, fn) {
       const newLayerId = body.new_layer_id || pl.new_layer_id || ("layer_" + Date.now().toString(36));
       if (layers.has(newLayerId)) return p2Bad("new_layer_id " + newLayerId + " 已存在");
       const name = body.name || pl.name || (src.name + " 副本");
-      // **★ 忠实复制 = 图层属性也要复制 ✗ ★**（第 1590 轮 ✓）：
       //   **∴ 旧实现只写 `{layer_id, name}` ✗** ⇒ 副本把 `type`／`parent_id`／`blend_mode`／
       //     `opacity`／`visible`／`locked`／`alpha_lock`／`clipping_mask`／`mask_id`／
-      //     `transform`／`medium`／`style_id`／`metadata` **全丢了** ✓，而回执仍写「忠实复制」✗
-      //     ⇒ 形态①「输入（源层属性）不被采纳」✓。
-      //   **∴ 净荷形状照服务端 `write_duplicate_layer` ✓**（`tools.rs:4578` 直接拿源层当净荷 ✓）
-      //     ＋ **内核 `CreateLayer` 认识的键 ✓**（`fold.rs:1346-1368` ✓）。
-      //   **∴ 为什么 `transform`／`medium`／`style_id`／`metadata` 必须进净荷 ✗**：内核只从
-      //     **创建净荷**读这四个 ✓；`apply_property_to_layer` **没有**它们的分支 ✗
-      //     ⇒ 写 `set_property{transform}` 会被当**元数据键**塞进 `layer.metadata` ✓
-      //     （`fold.rs:2507-2510` ✓）= 「接受了却用错」✗。
-      //   **∴ 而本地折叠视图不保留这四个 ✗**（`p1LayerOrder` 只折 11 个属性键 ✓）
-      //     ⇒ **∴ 从源层的 `create_layer` 原子净荷里取 ✓**（内核唯一的来源 ✓）。
       const srcPayload = (() => {
         for (const r of rows) {
           const a = (r && r.atom) || {};
@@ -5173,13 +4672,10 @@ async function withKernel(doc, fn) {
         return {};
       })();
       const layerPayload = { layer_id: newLayerId, name };
-      // **标量／布尔取折叠后的视图 ✓**（`set_property` 覆盖已折进去 ✓ ⇒ 比创建净荷新 ✓）。
       for (const key of ["type", "parent_id", "blend_mode", "opacity", "visible",
                          "alpha_lock", "clipping_mask", "mask_id", "z_index"]) {
         if (src[key] !== undefined && src[key] !== null) layerPayload[key] = src[key];
       }
-      // **`metadata` 有两条来源 ✗**：创建净荷 ✓ ＋ `set_property` ✓（`key:"metadata"` 覆盖 ✓；
-      //   折叠层**没列出**的键**并进 `metadata` 对象** ✓ —— `fold.rs:2506-2510` ✓）⇒ 逐条重放 ✓。
       let metadata = srcPayload.metadata === undefined ? null : srcPayload.metadata;
       const FOLDED_PROP_KEYS = new Set(["visible", "locked", "alpha_lock", "clipping_mask",
                                         "opacity", "blend_mode", "z_index", "name",
@@ -5200,20 +4696,12 @@ async function withKernel(doc, fn) {
           layerPayload[key] = srcPayload[key];
         }
       }
-      // **创建期先不带锁 ✓**（照服务端 `tools.rs:4581-4588` ✓）：本地的锁定闸
-      //   （`p2LockGuard` ✓）会拒绝**往锁层里加对象** ✗ ⇒ 先解锁建 ✓、对象放完 ✓、
-      //   最后补 `set_property{locked:true}` ✓ —— 最终结果一致 ✓，且不必开特例 ✓。
       const sourceLocked = src.locked === true;
       let seq = await putAtom(handle, doc, p2Envelope("create_layer", layerPayload));
       let objects = 0;
       for (const r of rows) {
         const a = (r && r.atom) || {};
         const apl = (a && a.payload) || {};
-        // **建对象的原子 = 共享集合 ✓**（**不再各自列 ✗**：此前这里只写 `import_image∣∣create_object` ⇒
-        //   **`draw_shape`／`fill`／`draw_text` 画的形／字／色块在「复制图层」时被整个丢掉 ✓**
-        //   （对象数偏少、副本缺东西 —— **与 `p2ObjectView` 同一类口径 bug ✗ 现在同一处对齐 ✓**）。
-        //   **∴ 排除 `supersede`✗**：它引用的是别的创建原子 ✓（净荷多半无 `layer_id` ⇒ 本就匹配不上 ✓）
-        //   ⇒ 显式挡掉以防**悬空复制**（复制一条 supersede 却不复制它的 create ✓）。
         if (P2_OBJECT_CREATE_KINDS.has(a.kind) && a.kind !== "supersede" &&
             apl.layer_id === layerId && typeof apl.object_id === "string") {
           const cp = Object.assign({}, apl, {
@@ -5224,7 +4712,6 @@ async function withKernel(doc, fn) {
           objects++;
         }
       }
-      // **最后补上锁 ✓**（照服务端 `tools.rs:4632-4641` ✓；只有源层是锁的才需要 ✓）。
       if (sourceLocked) {
         seq = await putAtom(handle, doc, p2Envelope("set_property",
           { layer_id: newLayerId, key: "locked", value: true }));
@@ -5240,10 +4727,6 @@ async function withKernel(doc, fn) {
                       + "逐对象复制（共享 blob）＋完整重排；全部原子内核可识别" });
     }
 
-    // **③ `reorder_layers` ✗**：**照 `write_reorder_layers` ✓**：
-    //   **∴ 参数名接受 `order`（**服务端 ✓**）与 `layer_ids`（**任务口径 ✓**）；
-    //   **∴ 必须是**全部存活图层的完整顺序**✗**（**∴ 缺／多／重复 ⇒ 400 ✓ —— 与服务端校验同口径 ✓**）；
-    //   **∴ payload 键用 `order` ✗**（**内核 `ReorderLayers` 认这个键 ✓**）。
     if (path === "/api/tools/reorder_layers") {
       const ids = Array.isArray(body.order) ? body.order
                 : (Array.isArray(body.layer_ids) ? body.layer_ids : null);
@@ -5261,21 +4744,8 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 reorder_layers（list_layers 推导会换序）" });
     }
 
-    // **④ `brush_preview` ✗**：**照 `write_brush_preview` ✓**（**与 `brush_stroke` 同一条落笔实现 ✓**）：
-    //   **∴ 参数 `brush` 必填 ✓、`size` 缺省 24 ＋ 上限 512 ✓**（**与服务端同口径 ✓**）；
-    //   **∴ 笔迹形状照服务端 `default_preview_points` ✓**（**见 `p1PreviewPoints` ✓**）；
-    //   **∴ 用 `withKernel` 调 `paint_brush` 真画一笔 ✗**（**∴ 不是示意图 ✓**）；
     //   **∴ PNG 在 JS 侧编码**（**`encodePngRgba` ✓ —— 内核只暴露整幅 `render_region_png` ✗**）；
-    //   **∴ `thumb_url` 是 `blob:` URL ✗**（**前端直接拿它当 `<img src>` ✓ —— 与服务端
-    //     `yanshi://blob/…` 不同 ✗，**∴ 本部署没有 blob HTTP 服务 ✓，如实给浏览器能用的 ✓**）；
-    //   **∴ 同时存进本地 blob 库**（**`blob_hash` 可查 ✓**）。
     if (path === "/api/tools/brush_preview") {
-      // **`return_image`／`include_image`／`max_px` ✓**（`tools.rs:21111` 的 return_image 统一语义 ✓）：
-      //   任一为 true ⇒ 内嵌 `image{mime_type,data,width,height}` ✓（base64 ✓）；
-      //   `max_px` 是**长边上限** ✓ —— 显式给了就**钳到 1..=8192** ✓；**只开 `return_image`
-      //   且不给 max_px 时缺省 512** ✓；**只开旧 `include_image` 时**不设限**✓（旧行为 ✓）。
-      //   超限**自动缩小**（双线性 ✓）而**不报错** ✓ ⇒ 与 `tools.rs:1535` 的 `wants_return_image` 同形 ✓。
-      //   **∴ 校验必须在落笔前 ✗**：非法 `max_px` 不能等画完才报 ✓（`tools.rs:2278` 同一条 ✓）。
       const boolArg = (key) => {
         const value = body[key];
         if (value === undefined || value === null) return { value: false };
@@ -5318,7 +4788,6 @@ async function withKernel(doc, fn) {
         const mod = await __loaders.wasm();
         await ensureWasmInit(mod);
         const { fetchBrushText, paintWithKernel } = await __loaders.brushLocal();
-        // **∴ 自定义笔迹或默认 S 形 ✗**（**与服务端"**不给 points 就用固定缓 S 形**"一致 ✓**）。
         let pts;
         if (Array.isArray(body.points) && body.points.length > 0) {
           pts = body.points.map((p) => [Number(p[0]), Number(p[1]),
@@ -5326,7 +4795,6 @@ async function withKernel(doc, fn) {
         } else {
           pts = p1PreviewPoints(size);
         }
-        // **∴ 区域＝笔迹包围盒＋笔刷半径 ✗**（**照服务端 `brush_stroke_region` ✓**）。
         const radius = size / 2 + 4;
         const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
         const x0 = Math.floor(Math.min(...xs) - radius);
@@ -5350,8 +4818,6 @@ async function withKernel(doc, fn) {
         let painted = 0;
         for (let i = 3; i < rgba.length; i += 4) if (rgba[i] > 0) painted++;
         const png = await encodePngRgba(w, h, rgba);
-        // **内嵌图 ✓**（只有请求了才做 ✓ —— `return_image:false` 时回执**不含** base64 ✓，
-        //   与服务端 `wants_return_image` 的缺省一致 ✓）。
         let imageBlock = null;
         let imageW = w, imageH = h;
         if (wantsImage) {
@@ -5364,7 +4830,6 @@ async function withKernel(doc, fn) {
             if (small) {
               imageBytes = await encodePngRgba(imageW, imageH, small);
             } else {
-              // **缩不了就如实回原尺寸** ✓（不谎报 `max_px` 生效 ✓）。
               imageW = w; imageH = h;
             }
           }
@@ -5384,7 +4849,6 @@ async function withKernel(doc, fn) {
         if (imageBlock) {
           preview.image = imageBlock;
           if (imageW !== w || imageH !== h) {
-            // **缩小必须说出来 ✓**（`tools_read.rs:671` 同形 ✓）：否则调用方会以为拿到的是原尺寸 ✓。
             preview.scaled_from = [w, h];
             preview.max_px = maxPx;
             preview.scaled_note = "原图 " + w + "×" + h + " 超过 max_px=" + maxPx
@@ -5400,27 +4864,10 @@ async function withKernel(doc, fn) {
       }
     }
 
-    // **⑤ `import_image` ✗**：**把已存进本地 blob 库的图钉成对象 ✓**：
-    //   **∴ `blob_hash` 必填 ✓**（**∴ 先 `POST /api/blob` 存图再调 ✓ —— 与服务端流程一致 ✓**）；
-    //   **∴ blob 不在库里 ⇒ 404 ✗**（**∴ 不写一条**渲染时取不到像素**的原子 ✓**）；
-    //   **∴ `layer_id` 必填 ✗**（**第 六百七十四 轮实测 ✓：服务端 `require_str` 缺 ⇒ 400
-    //     「缺少必填参数 layer_id」—— 此前本地「放宽」成默默取第一个活层 ✗ 是第三处真分叉 ✓**）；
-    //   **∴ 自带 `object_id` ✗**（**`get_undo_status`／`list_objects` 按它分组 ✓**）。
     if (path === "/api/tools/import_image") {
-      // **★ 形状照前端与服务端 ✗ ★**（本轮 ✓）：前端 `viewer-app.js` 与
       //   服务端 `write_import_image`（`tools_bitmap.rs:152`）都用
-      //   **`bitmap:{blob_hash,mime_type,size}` ＋ `region:{x,y,w,h}`** ✓
-      //   ⇒ **∴ 而**本分支此前读的是 `body.blob_hash`／`body.x/y`✗ ⇒
-      //     **前端发来的 `bitmap.blob_hash` 根本读不到 ⇒ 一律 `missing_blob_hash` ✓**
-      //     （**离线导入图片整条路是坏的 ✓**）＋ 即便写成功，净荷缺 `bitmap`/`region`/`width`
-      //     ⇒ 渲染器 `parse_raster_patch` 按**不支持的原语跳过 ⇒ 一个像素都不出**（服务端第 1223 轮的 P0 ✓）。
-      //   **∴ 修法 ✗**：读**规范形状**（并兼容旧的平铺写法 ✓）＋ 写**渲染器认得的净荷**
-      //     （`bitmap.blob_hash` ＋ `width/height` ＋ `region` ✓ 与 `brush_stroke` 那条 import_image 原子同形 ✓）
       //
-      // **★ 检查顺序逐字照服务端 ✗（第 六百七十四 轮实测 ✓：P1–P4 四处真分叉的根源都是「各查各的」✗）★**
-      //   `write_import_image`：`require_str layer_id` ⇒ `require_object bitmap` ⇒ `parse_bbox`
       //   ⇒ `ctx.commit` ⇒ `validate_commit`：**`validate_blobs` 先**（`log.rs:293` ⇒ blob 缺失报
-      //   「原子 … 尚未上传」✓）**再** `validate_primary_refs`（对象唯一 `:339` ⇒ 图层存活 `:424` ✓）。
       const pl = (body && body.payload) || {};
       const bitmap = body.bitmap || pl.bitmap || {};
       const blobHash = bitmap.blob_hash || body.blob_hash || pl.blob_hash;
@@ -5436,13 +4883,11 @@ async function withKernel(doc, fn) {
       }
       const { getBlob } = await import("./store.js");
       const bytes = await getBlob(handle, blobHash);
-      // **∴ region ＋ 尺寸 ✗**：**优先规范 `region`✗** 旧平铺 `x/y/width/height` 兼容 ✓
       const region = body.region || pl.region || {};
       const x = Number(region.x ?? body.x ?? pl.x ?? 0);
       const y = Number(region.y ?? body.y ?? pl.y ?? 0);
       const w = Number(region.w ?? body.width ?? pl.width ?? 0);
       const h = Number(region.h ?? body.height ?? pl.height ?? 0);
-      // **∴ 尺寸缺失必须报错 ✗**（**不**写一条渲染不出来的原子 ✓ 照服务端 `parse_raster_patch` 的同一条 P0 ✓）
       if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
         return json({ ok: false, error: "missing_bitmap_size", error_code: "missing_bitmap_size",
                       reason: "import_image 需要位图尺寸（region.w/h 或 width/height）⇒ 否则渲染器把它当「不支持的原语」跳过 ⇒ 画面什么都不出",
@@ -5450,9 +4895,6 @@ async function withKernel(doc, fn) {
       }
       const objectId = body.object_id || pl.object_id || p2cNewObjectId();
       const mime = String(bitmap.mime_type || (pl.bitmap && pl.bitmap.mime_type) || "image/x-yanshi-raw");
-      // **★ 净荷形状 = 渲染器 `parse_raster_patch` 要的 ✓**：`bitmap.blob_hash` ＋ `width/height` ＋ `region`
-      //   （**blob 缺失时也要能先把原子造出来 ✗**——**服务端 404 的文案里带的是原子 id ✓**
-      //   ⇒ `size` 缺像素时退回调用方给的 `bitmap.size` ✓ 与服务端「净荷照抄 bitmap」同形 ✓）
       const atom = p2Envelope("import_image", {
         type: "raster_patch",
         bitmap: { blob_hash: blobHash, mime_type: mime,
@@ -5462,17 +4904,11 @@ async function withKernel(doc, fn) {
         layer_id: layerId,
         object_id: objectId,
       });
-      // **① blob 引用检查先于对象／图层 ✗**（**`log.rs:293 validate_blobs` 在 `:294 primary_refs` 之前 ✓**
-      //   —— **文案逐字**「原子 {id} 引用的 blob 尚未上传（违反提交顺序协议）」✓ 404 `reference_not_found` ✓）
       if (!bytes) {
         return p2ToolFailure(404, "reference_not_found",
                              "原子 " + atom.id + " 引用的 blob 尚未上传（违反提交顺序协议）",
                              { blob: blobHash });
       }
-      // **② 对象唯一 ⇒ ③ 图层存活 ✗**（**同一次 `p2RefGuard` 走完服务端顺序 ✓**：
-      //   `import_image` 的对象是 `MustNotExist` ⇒ 撞活对象**或墓碑**都 409「对象 X 已存在」✓（`log.rs:339` ✓）；
-      //   图层**从未有过** ⇒ 404 `missing_reference`（带名单 ✓）、**存在但已删** ⇒ 409
-      //   「图层 X 已删除，import_image 被拒绝」✓（`log.rs:424` ✗ 两句话不能混 ✓ 实测 P1/P5 ✓））
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const guard = p2RefGuard(rows, p2PresetLayers(rows, neutral), neutral, "import_image",
@@ -5485,12 +4921,6 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 import_image（净荷含 bitmap＋region＋宽高 ⇒ 渲染器 parse_raster_patch 能取出并落位 ✓）" });
     }
 
-    // **⑥ `get_undo_status` ✗**：**只读查询可撤销／可重做的笔数 ✓**（**照服务端 `read_get_undo_status` ✓**）：
-    //   **∴ 与 `undo_last`／`redo_last` 走同一个 `__p2CollectGestures` ✗**（**∴ 服务端注释的原话 ✓：
-    //     「undo 与只读状态查询必须报同一个数 ⇒ 各写一份必然漂移」✓**）；
-    //   **∴ 判据是对象存活 ✗**（**不是**每原子最新动作 ✓ —— 见 `__p2CollectGestures` 的教训注 ✓）；
-    //   **∴ `remaining_gestures`／`ignored_atoms` 与服务端同名同义 ✓**（**服务端只给这两个 ✓**；
-    //     `undoable_gestures`／`redoable_gestures` 是本地层的便利字段 ✗，前端读它们 ✓）。
     if (path === "/api/tools/get_undo_status") {
       const rows = await atomsOf(handle, doc);
       const undoCollect = __p2CollectGestures(rows, true);
@@ -5503,12 +4933,6 @@ async function withKernel(doc, fn) {
                     note: "只读查询：没有改动任何内容（与本地 undo_last／redo_last 同一套归并）" });
     }
 
-    // **⑦ `set_preferences` ✗**：**照 `write_set_preferences` ✓**（**合并语义 ✓**）：
-    //   **∴ 参数名接受 `preferences`（**任务口径 ✓**）与 `values`（**服务端／前端 ✓ ——
-    //     前端真调 `set_preferences {values:…}` ✓**）；
-    //   **∴ 值为 `null` ⇒ 删除该键 ✗**（**与服务端一致 ✓**）；
-    //   **∴ 存进 IndexedDB `prefs` 表 ✗**（**`store.js` ✓ —— 刷新不丢 ✓**）；
-    //   **∴ `get_preferences` 读同一份 ✗**（**∴ 写后读回一致 ✓**）。
     if (path === "/api/tools/set_preferences") {
       const values = (body && body.preferences) || (body && body.values);
       if (!values || typeof values !== "object" || Array.isArray(values)) {
@@ -5529,23 +4953,8 @@ async function withKernel(doc, fn) {
                     hint: "值为 null 表示删除该键；这里是合并，没提到的键不动" });
     }
 
-    // **★ P2 图层／对象／选区类端点 ✓ ★**（**服务端语义见 `crates/yanshi-server/src/tools.rs` 的 `write_*` ✓**）：
-    //   **∴ 写操作**一律**写对应 `kind` 的原子 ✗**（**`payload` 照服务端形状 ✓**）；
-    //   **∴ 读操作**从原子日志推导 ✗**（**∴ 不另存状态 ✓**）；
-    //   **∴ 服务端**没有**的端点 ⇒ **明确 501 ＋ 原因 ✗**（**∴ 不硬凑 ✓**）。
 
-    // **① `create_selection` ✗**：**照 `write_create_selection` ＋ `fold.rs` 的冲突判定 ✓** ⇒ **`create_selection` 原子 ✓**。
-    //   **∴ 原缺陷 ✗**（第 1415 轮 ✓）：**直接写原子、从不看已有状态 ✗** ⇒ **三条语义全部静默降级 ✓**：
-    //     · `mode=new` 撞活选区 ⇒ 服务端 409（`fold.rs:972`）⇒ 本地**覆盖** ✓
-    //     · `mode!=new` 撞墓碑 ⇒ 服务端 409「已删除」⇒ 本地**复活** ✓
-    //     · `mode!=new` 撞活选区 ⇒ 服务端**位图布尔合并**（`merge_selection_shapes`）⇒ 本地**只留新形状** ✓
-    //       —— 调用方以为「加上了」/「挖掉了」/「取交」而实际是「换掉了」✗（形态 3 ✓）。
-    //   **∴ 现在**：同一份折叠（`p2DescribeRegions` ✓）做前两闸 ✓；**合并没有本地实现**
-    //     （需要光栅化＋PNG 编码，本地未移植 ✓）⇒ **明确 501 ＋ 原因 ✓，一个原子都不写 ✓**
-    //     （**∴ 静默降级比不支持更坏 ✓** —— 这是服务端 `tools_selection.rs:335` 注释里外部 §136 的原话 ✓）。
     if (path === "/api/tools/create_selection") {
-      // **`from_mask` 一键转换 ✓**（`tools_selection.rs:82`）：克隆蒙版的 shape／feather／invert；
-      //   显式传的优先 ✓（见 `p2CheckRegionArgs` 的 `clone` 参数 ✓）。
       const rows0 = await atomsOf(handle, doc);
       const fromMask = p2ResolveFromRegion(body, "from_mask", "蒙版", "mask_id", false, rows0);
       if (fromMask.err) return fromMask.err;
@@ -5556,11 +4965,9 @@ async function withKernel(doc, fn) {
       const existing = p2DescribeRegions(rows0).selections.get(id);
       if (mode === "new") {
         if (existing && !existing.deleted) {
-          // **文案逐字照 `fold.rs:977`** ✓（`write-guards` 判据逐字比对 ✓）。
           return p2Precon("选区 " + id + " 已存在（要改它请传 mode=add/subtract/intersect）");
         }
       } else if (existing && existing.deleted) {
-        // **文案逐字照 `tools_selection.rs:352`** ✓。
         return p2Precon("选区 " + id + " 已删除，无法 mode=" + mode);
       } else if (existing) {
         return p2ToolFailure(501, "not_implemented_locally",
@@ -5574,7 +4981,6 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 create_selection" });
     }
 
-    // **② `delete_selection` ✗**：**照 `write_delete_selection` ✓** ⇒ **`tombstone{selection_id}` ✓**。
     if (path === "/api/tools/delete_selection") {
       const selectionId = body.selection_id;
       if (typeof selectionId !== "string" || !selectionId) return p2Bad("selection_id 必填（字符串）");
@@ -5583,19 +4989,13 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 tombstone（选区删除语义）" });
     }
 
-    // **④ `create_mask` ✗**：**照 `write_create_mask` ✓** ⇒ **`create_mask` 原子 ✓**
-    //   （**校验与选区同形 ✓**）。
     if (path === "/api/tools/create_mask") {
-      // **`from_selection` 一键转换 ✓**（`tools_mask.rs:638`）：传选区 id 或 `"latest"`
-      //   ⇒ 克隆其 shape／feather／invert ✓；显式传的优先 ✓。
       const rows = await atomsOf(handle, doc);
       const fromSelection = p2ResolveFromRegion(body, "from_selection", "选区", "selection_id",
                                                 true, rows);
       if (fromSelection.err) return fromSelection.err;
       const chk = p2CheckRegionArgs(body, "mask_id", fromSelection.clone);
       if (chk.err) return chk.err;
-      // **∴ 墓碑不占 id ✗**（`fold.rs:870-876` 的 `CreateMask` 分支 ✓）：**活着的同名蒙版 ⇒ 409** ✓
-      //   （**文案逐字 `蒙版 {mask_id} 已存在` ✓**）；**已删的可以重建 ✓**。
       const existing = p2DescribeRegions(rows).masks.get(chk.payload.mask_id);
       if (existing && !existing.deleted) {
         return p2ToolFailure(409, "precondition_failed",
@@ -5606,15 +5006,6 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 create_mask" });
     }
 
-    // **⑤ `delete_mask` ✗**：**照 `write_delete_mask` ✓**（`tools_mask.rs:360`）⇒
-    //   **`delete_mask{mask_id}` 原子** ✓（**墓碑语义 ✓，撤销可复原 ✓**）。
-    //   **∴ 旧本地这里是「服务端只有 create_mask ⇒ 501」✗ —— 那是**过期的事实**✗**：
-    //     `delete_mask` 早在注册表里（`tools_registry.rs:1608`、`tools.rs:1946` ✓）
-    //     ⇒ **∴ 面板删蒙版在本地被 501，而云端能删 ✓**（**同一按钮两种结果 ✓ 已修 ✓**）。
-    //   **∴ 引用校验的权威文案实测是 `log.rs:565` 那一句**（**提交期引用检查先于
-    //     `fold.rs` 的 `check_auxiliary_refs` ✓** ⇒ 后者列不出候选 ✗）：
-    //     `引用的蒙版 X 不存在` ✓ —— **不列现有值** ✓（**判据 §E5／§E7 逐字抓到过分叉 ✓**）。
-    //     墓碑蒙版**不算活着** ✓ ⇒ 404；从未存在与已删**同一句** ✓（`is_none_or` ✓）。
     if (path === "/api/tools/delete_mask") {
       const specBad = p2ValidateArgsFor("delete_mask", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -5631,26 +5022,11 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 delete_mask（蒙版墓碑语义，撤销可复原）" });
     }
 
-    // **⑤b `create_range_mask` ✗**：**照 `write_create_range_mask` ✓**（`tools_mask.rs:842`）——
-    //   **按亮度带／色相带烘焙一张 L8 覆盖网格 ⇒ 落 blob ⇒ 写 `create_mask` 原子（`replace_all` patch）✓**。
-    //   **∴ 检查顺序逐条照服务端 ✓**（**次序错了 ⇒ 同一次调用两边报不同的错 ✗**）：
-    //   `validate_args`（HTTP 层 ✓ 由 `p2ValidateArgsFor` 守）⇒ `require_str` ⇒ `range` 参数解析（400 族 ✓）
-    //   ⇒ `invert` ⇒ **图层存活 ✓** ⇒ **对象级空层／纯调整层 ✓** ⇒ **内存闸 ✓**
-    //   ⇒ **渲染 ✓** ⇒ **全幅透明 ✓** ⇒ 烘焙＋统计 ⇒ 编码 ⇒ blob ⇒ 提交（重复蒙版 409 ✓）。
-    //   **∴ 实测口径（22 案 ✓ 探针逐案记录 ✓）**：
-    //   · 透明层**照样 200**（R15 ✓）——单层渲染落到**文档不透明白底** ⇒「全幅透明」那条只在
-    //     **文档背景本身透明**时才成立 ✗（**∴ 不是**「这层没有可见内容」✓）；
-    //   · `mask_id:""` **被接受**（R20 ⇒ 200 ✓）而 `layer_id:""` **404**（R05 ⇒「图层  不存在」✓）
-    //     ⇒ **∴ 空串不许当「没给」✗**（**形态④：把非法输入当成合法输入 ✓**）；
-    //   · `range` 拼错 ⇒ **400 在图层校验之前**（R06 对不存在的层仍报 range ✓）；
-    //   · 覆盖为 0 **不是错误**（R17/R21 ⇒ 200 ＋ `coverage_matched_pixels:0` ✓）⇒
-    //     **∴ 回执必须老实带这个 0 ✗**（**面板据此拒绝挂载 ✓**）。
     if (path === "/api/tools/create_range_mask") {
       const specBad = p2ValidateArgsFor("create_range_mask", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const maskId = typeof body.mask_id === "string" ? body.mask_id : "";
       const layerId = typeof body.layer_id === "string" ? body.layer_id : "";
-      // **`optional_str` 只看类型 ⇒ `null`／缺席 ⇒ 缺省 ✓**（**`range` 不是必填 ✓**）。
       const rangeName = typeof body.range === "string" ? body.range : "luminance";
       /** **`number_in` ✓**（**`tools_mask.rs:849` 逐字 ✓**）：**非数字 ⇒ 走缺省**（**照 `Value::as_f64`
        *   对 `null` 返回 `None` ✓ —— 类型错早在 `validate_args` 被拦下 ✓（R12 ⇒「参数 low 类型应为
@@ -5676,9 +5052,6 @@ async function withKernel(doc, fn) {
         if (low.error) return low.error;
         const high = numberIn("high", 0.0, 1.0, 1.0);
         if (high.error) return high.error;
-        // **∴ 比的是**收窄之后**的 f32 ✗**（服务端 `number_in(..) as f32` 之后就比了 ✓
-        //   ⇒ `low=0.30000000000000004` / `high=0.3` 在服务端**相等**（都是 0.3f32）而 f64 里不等 ⇒
-        //   **在 f64 里比会拒掉一条服务端放行的参数 ✓** 静默分叉）。
         if (p2Fr(low.value) > p2Fr(high.value)) {
           return p2Bad(`low 必须 ≤ high，得到 low=${p2F32Text(low.value)}、high=${p2F32Text(high.value)}`);
         }
@@ -5704,11 +5077,6 @@ async function withKernel(doc, fn) {
       const invert = body.invert === true; // **`as_bool` 认不出 ⇒ `unwrap_or(false)` ✓**
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
-      // **① 图层存活 ✓**（**`tools_retouch.rs:339 require_alive_layer` 逐字 ✓**：
-      //   **从未有过 ⇒ 404「图层 X 不存在」✓、存在但已删 ⇒ 404「图层 X（「名」）已删除」✓**
-      //   —— **两句都是 `reference_not_found` ✗ 不是 409 ✓**，而 `p2RefGuard` 的已删分支给 409 ✓
-      //   ⇒ **∴ 这里不能图省事走 `p2RefGuard` ✗**（**同一个「层已删」在两处口径不同是服务端事实 ✓**）。
-      //   **∴ context 只有 `detail` ✗ 没有 `layer_id`**（**实测 R03/R04/R05 ✓**）。
       const layers = p2PresetLayers(rows, neutral);
       const layer = layers.has(layerId) ? layers.get(layerId) : null;
       if (!layer) {
@@ -5720,9 +5088,6 @@ async function withKernel(doc, fn) {
       }
       const size = p2cDocSize(rows);
       const canvasW = size.w, canvasH = size.h;
-      // **② 对象级空层检查 ✓**（**`tools_mask.rs:905` ✓ 渲染级检查不够 ✗**：空层单层渲染会落到
-      //   文档白底 ⇒「空层」伪装成一张纯色图通过自检 ✓）。**判据是 `alive_objects()` 里
-      //   `layer_id` 属于这一层的**全部**对象 ✗ 不过滤隐藏 ✓**（**`includeHidden:true` ✓**）。
       const layerObjects = p2ObjectSummaries(rows, { layerFilter: layerId, includeHidden: true });
       if (layerObjects.length === 0) {
         return p2Precon(`图层 ${layerId} 没有任何对象 ⇒ 没有可采样的像素`);
@@ -5730,11 +5095,6 @@ async function withKernel(doc, fn) {
       if (layerObjects.every((o) => o.type === "adjustment" || o.type === "filter")) {
         return p2Precon(`图层 ${layerId} 只有调整/滤镜对象，没有可采样的像素`);
       }
-      // **③ 内存闸 ✓**（**C2 口径 ✓ 源图 4 B/px ＋ 网格 1 B/px ✓**）。
-      //   **∴ 如实说明 ✗**：服务端预算读 `YANSHI_DOC_MEMORY_BUDGET_MB`（缺省 2048 MB ✓），
-      //   **本地没有这个环境变量可读** ⇒ 只能按缺省值算 ⇒ **而本部署画布上限 16384 ⇒
-      //   16384²×5 B = 1280 MB < 2048 MB ⇒ 这一条在本地永远走不到 ✗**
-      //   （**∴ 写了它不是为了好看 ✓：它守的是「将来上限放宽」这条路 ✗ 而判据不许假装覆盖它 ✓**）。
       const pixels = canvasW * canvasH;
       const estimated = pixels * 5;
       const budget = 2048 * 1024 * 1024;
@@ -5753,8 +5113,6 @@ async function withKernel(doc, fn) {
                                        p2LayerScopeAtoms(rows, props, layerId));
       } catch (err) { return p2cKernel501(err); }
       if (rendered.error || !rendered.rgba || rendered.rgba.length === 0) {
-        // **兜底 ✗ 不是主判据**（**`tools_mask.rs:957` 把 `ReferenceNotFound` 转成这句 ✓**
-        //   —— 对象级检查在前 ⇒ 走到这里说明渲染侧真的真空 ✓）。
         return p2Precon(`图层 ${layerId} 渲染为空 ⇒ 它是空层或纯调整层，没有可采样的像素：`
           + String(rendered.error || "渲染器一个字节都没吐"));
       }
@@ -5765,8 +5123,6 @@ async function withKernel(doc, fn) {
       if (!anyOpaque) {
         return p2Precon(`图层 ${layerId} 全幅透明 ⇒ 没有可采样的像素`);
       }
-      // **⑤ 烘焙＋覆盖统计 ✓**（**`matched` 数「格值 > 0」✗ 不是「进了窗」✓ ⇒ 软边末位 0 也算没选中 ✓**；
-      //   **`mean` 是 f64：`sum /(n*255)` ✓ 左结合、一次除法 ✓**）。
       const grid = p2BakeRangeGrid(rgba, renderW, renderH, range, invert);
       let matched = 0;
       let sum = 0;
@@ -5775,11 +5131,6 @@ async function withKernel(doc, fn) {
         sum += grid[i];
       }
       const mean = sum / (grid.length * 255.0);
-      // **⑥ blob 先行 ✓**（**`tools_mask.rs:977 encode_png_l8` ＋ `:978 put_blob`**：放 blob 在提交之前 ✓
-      //   ⇒ 提交被拒时 blob 已成为孤儿 ✓
-      //   这是服务端的既有行为 ✗ 本地照做而不"顺手清掉"✓（清了就和两边对不上 ✓）**）。
-      //   **∴ 必须是 L8 ✗**：回放方 `CompiledMask::build` 用 `decode_png_l8` 解字节 ⇒
-      //   编码成 RGBA 时**解不出来 ⇒ patch 被静默跳过 ⇒「回执 coverage=8192 而遮罩全空」✓ 形态③**。
       let png;
       try {
         png = await encodePngL8(renderW, renderH, grid);
@@ -5797,10 +5148,6 @@ async function withKernel(doc, fn) {
       }
       const { putBlob } = await import("./store.js");
       await putBlob(handle, blobHash, Array.from(png));
-      // **⑦ 提交期唯一会拒的一条 ✓**（**`蒙版 X 已存在` ⇒ 409 ＋ `context.atom_id` ✓ 实测 R19 ✓**：
-      //   服务端把**要提交的那条原子 id**放进 context ✓ ⇒ 本地同一个位置 ✓。
-      //   **∴ 墓碑蒙版不占名 ✓**（**`fold.rs:870-876` 的 `CreateMask` 分支（条件 `state.mask_alive`）✓
-      //   删了能重建 ✓** 与 `create_mask` 同口径 ✓）。
       const maskAtom = p2Envelope("create_mask", {
         mask_id: maskId,
         shape: { kind: "rect", bbox: { x: 0, y: 0, w: canvasW, h: canvasH } },
@@ -5833,18 +5180,13 @@ async function withKernel(doc, fn) {
       return json(response);
     }
 
-    // **⑥⑦ `lock_layer`／`unlock_layer` ✗**：**照 `write_lock_layer` ✓**
-    //   ⇒ **本体就是 `set_property{key:"locked"}` ✗**（**∴ 不是独立原子 ✓**）。
     if (path === "/api/tools/lock_layer" || path === "/api/tools/unlock_layer") {
-      // **∴ 入口校验照 `validate_args` ✓**（缺参／类型／未知键的文案由它统一 ✓）。
       //   **∴ 工具名要按实际端点取 ✗**（两者共享同一个分支 ⇒ 文案里的工具名不能写死 ✓）。
       const toolName = path.endsWith("/lock_layer") ? "lock_layer" : "unlock_layer";
       const specBad = p2ValidateArgsFor(toolName, body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const layerId = body.layer_id;
       const locked = path === "/api/tools/lock_layer";
-      // **∴ 提交期引用校验 ✗**（**`log.rs:424 check_layer_exists` ✓**：层不在 ⇒ 404 名单 ✓、
-      //   已删 ⇒ 409 ✓）—— **此前本地照写原子**✗ ⇒ 对不存在的层回执 ok 而折叠丢掉 ✓。
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const layers = p2PresetLayers(rows, neutral);
@@ -5858,22 +5200,15 @@ async function withKernel(doc, fn) {
 
     // **⑧ `set_layer_blend` ✗**：**照 `write_set_layer_blend` ✓**
     //   ⇒ **本体就是 `set_property{key:"blend_mode"}` ✗**（**`update_layer` 只是另一条入口 ✓**）。
-    //   **∴ 如实说明 ✗**：**`update_layer` 本地**尚未实现 ✗ ⇒ **∴ 这里**不经由它**✗**（**∴ 不虚报覆盖 ✓**），
-    //     **而是**照服务端**直接写 `set_property` 原子 ✓**（**与服务端实际落盘的原子一致 ✓**）。
     if (path === "/api/tools/set_layer_blend") {
-      // **∴ 入口校验照 `validate_args` ✓**（缺参／类型／未知键的文案由它统一 ✓ ——
-      //   此前本地自写「layer_id 必填（字符串）」✗ ⇒ 与服务端「缺少必填参数 layer_id」不同 ✓）。
       const specBad = p2ValidateArgsFor("set_layer_blend", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const layerId = body.layer_id;
       // **∴ 清单与 `update_layer` 同一份模块常量 ✓**（`blend.rs:72 NAMES` ✓ 13 项含 `linear_light`／
-      //   `soft_light` ✓）；**∴ 小写照服务端 `to_ascii_lowercase` ✓**（白名单本身全 ASCII ⇒ 等价 ✓）。
       const mode = body.mode.toLowerCase();
       if (P2_BLEND_NAMES.indexOf(mode) < 0) {
         return p2Bad("未知混合模式 " + body.mode + " ⇒ 可用：" + P2_BLEND_NAMES.join(" / "));
       }
-      // **∴ 提交期引用校验 ✗**（**`log.rs:424 check_layer_exists` ✓**：层不在 ⇒ 404 名单 ✓、
-      //   已删 ⇒ 409 ✓）—— **此前本地照写原子**✗ ⇒ 对不存在的层回执 ok 而折叠丢掉 ✓。
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const layers = p2PresetLayers(rows, neutral);
@@ -5885,11 +5220,6 @@ async function withKernel(doc, fn) {
                     note: "服务端 set_layer_blend 本体就是 set_property{key:blend_mode}，本地照写同一原子" });
     }
 
-    // **⑩ `delete_object` ✗**：**照 `write_tombstone` ✓** ⇒ **`tombstone{object_id}` ✓**。
-    //   **∴ 提交期的两条拒绝也要照抄 ✓**（**`log.rs:1164 check_object_exists` ✓**）：
-    //   不存在 ⇒ 404「对象 X 不存在（现有对象：…）」✓；已 tombstone ⇒ 409「对象 X 已被 tombstone，
-    //   tombstone 被拒绝」✓。**此前本地一律写成功** ✗ ⇒ 重复删除/删不存在的 id **回执 ok 而状态没变** ✓
-    //   （**形态 3 ✓ 且第二次删还会多留一条无用原子 ✗**）。
     if (path === "/api/tools/delete_object") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -5903,26 +5233,15 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 tombstone（对象删除语义）" });
     }
 
-    // **⑪ `update_object` ✗**：**照 `write_update_object` ✓**
-    //   ⇒ **`patch` 里每个合法键各写一条 `set_property` 原子 ✗**
-    //   （**只认 7 个键 ✓**：`visible`／`enabled`／`locked`／`z_index`／`layer_id`／`metadata`／`type` ✓）。
     if (path === "/api/tools/update_object") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
       const patch = body.patch;
       if (!patch || typeof patch !== "object") return p2Bad("patch 必填（对象）");
-      // **7 个键与服务端 `OBJECT_PATCH_KEYS` 同源 ✗**（**`tools.rs:5758` ✓**：旧本地漏了 `enabled` ✓）。
       const KEYS = ["visible", "enabled", "locked", "z_index", "layer_id", "metadata", "type"];
       const hits = KEYS.filter((k) => patch[k] !== undefined);
       if (!hits.length) return p2Bad("patch 中没有可修改的对象属性；改笔用 update_stroke");
-      // **★ 服务端的 changeset 其实**不是**原子的（实测 ✓，第 2 批发现）** ✗：
       //   `service.rs:2437 commit_changeset_timed` 是**逐条** `commit_as_timed(…)` 再 `attempt?`
-      //   ⇒ **第 2 个键被拒时第 1 个键已经落盘并 journal 了** ✓（实测：`{visible:false, layer_id:"NOPE"}`
-      //   回 404，而 `list_objects{include_hidden:true}` 里 `visible` 已变 `false` ✗ ⇒ 部分写入 ＋ 报错 ✓）。
-      //   **∴ 本地不照抄那个坏行为 ✓**：**先全部校验再全部写** ✓（**⇒ 要么全落要么全不落** ✓）——
-      //   与「死父层照 `missing_reference` 拒绝」同一条纪律：**服务端静默半写 ⇒ 本地响亮拒绝** ✓。
-      //   **∴ 判据要把它当成「已记录的**分歧**」来断言 ✓**（服务端 `visible=false`／本地 `true`），
-      //   而不是当「两边应相等」✗ —— 否则这条判据会逼本地去复制一个缺陷 ✓。
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const layers = p2PresetLayers(rows, neutral);
@@ -5930,9 +5249,6 @@ async function withKernel(doc, fn) {
         const guard = p2RefGuard(rows, layers, neutral, "set_property",
                                  { object_id: objectId, key: k, value: patch[k] });
         if (guard) return p2ToolFailure(guard.status, guard.code, guard.detail, guard.extra);
-        // **★ 锁闸也**先全查再写**✗**：**∴ 若边写边查，第 2 个键被锁拒时第 1 个键已落盘 ✓
-        //   ⇒ **正是本地刻意避免的「半写」** ✓（`set_property{visible}` 在锁对象上合法、
-        //   `{z_index}` 不合法 ⇒ 混在一只 patch 里就是这个形状 ✓）。
         const lock = p2LockGuard(rows, { kind: "set_property",
           payload: { object_id: objectId, key: k, value: patch[k] } });
         if (lock) return p2ToolFailure(lock.status, lock.code, lock.detail, lock.extra);
@@ -5947,10 +5263,6 @@ async function withKernel(doc, fn) {
                     note: "服务端按 patch 键逐条写 set_property 原子，本地照做；本地层无 changeset 机制，逐条提交" });
     }
 
-    // **⑫ `get_object` ✗**：**从原子日志推导 ✗**（**∴ 按 `object_id` 找 `create_object` ✓ ＋
-    //   `set_property` 覆盖 ＋ `supersede` 替换 ＋ `tombstone` 判删除 ✓**）。
-    //   **∴ 如实说明 ✗**：**`bbox`／`created_by`／`blobs` 等需内核折叠的字段**未推导 ✗**
-    //   （**∴ 不编造 ✓**）。
     if (path === "/api/tools/get_object") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -5962,17 +5274,12 @@ async function withKernel(doc, fn) {
                     visible: v.visible, locked: v.locked, z_index: v.z_index,
                     metadata: v.metadata, data: v.data, transform: v.transform,
                     deleted: v.deleted,
-                    // **∴ `created_by`／`deleted_by` ✗**（**∴ 照服务端 `get_object` 的字段 ✓**
-                    //   （**`tools.rs:3188` ✓**）—— **死因与出身分开报 ✗ 才能把「创建被抑制」与
-                    //   「tombstone 生效」两种「死」区分开 ✓**）。
                     created_by: v.__create_id, deleted_by: v.__deleted_by,
                     note: "从原子日志推导；bbox 等需内核折叠的字段未推导" };
       if (body.include_history === true) out.version_chain = p2History(rows, objectId);
       return json(out);
     }
 
-    // **⑬ `get_object_history` ✗**：**从原子日志推导 ✗**（**∴ 引用 `object_id` 的全部原子 ✓ ＋
-    //   `revert`／`reapply` 标 `reverted` ✓** —— **照 `read_get_object_history` 的结构 ✓**）。
     if (path === "/api/tools/get_object_history") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -5986,9 +5293,6 @@ async function withKernel(doc, fn) {
                     versions, count: versions.length, head_seq: head });
     }
 
-    // **⑭ `move_object` ✗**：**照 `write_move_object` ✓** ⇒ **`move` 原子 ✓**。
-    //   **∴ `delta` 是增量 ✗**（**∴ 原样交折叠层复合 ✓**）；**`delta` 同时编成绝对矩阵 ✓**
-    //   （**服务端原样照抄 ✓**）；**`delta` 与 `transform` 都没有 ⇒ 400 ✗**。
     if (path === "/api/tools/move_object") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -6006,8 +5310,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 move 原子；位移由内核折叠层按增量复合" });
     }
 
-    // **⑮ `replace_object_data` ✗**：**照 `write_replace_object_data` ✓** ⇒ **`supersede` 原子 ✓**
-    //   （**∴ 只替换 `data` ✗**，**可选同时声明 `type` ✓**）。
     if (path === "/api/tools/replace_object_data") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -6020,10 +5322,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 supersede 原子（只替换 data，不碰其它属性）" });
     }
 
-    // **⑯ `restore_object` ✗**：**照 `write_restore_object` ✓**
-    //   ⇒ **对该对象的每条 `tombstone` 各写一条 `revert{target}` 原子 ✗**。
-    //   **∴ 三个前置判定都从日志推导 ✓**：**从未存在过 ⇒ 404 ✗**；**没被删过 ⇒ 400 ✗**；
-    //     **已经是活的 ⇒ `ok` ＋ `restored:false` ✗**（**照服务端 ✓**）。
     if (path === "/api/tools/restore_object") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -6044,9 +5342,6 @@ async function withKernel(doc, fn) {
                     note: "已按 tombstone 逐条写入 revert 原子；是否真正复活以内核折叠为准" });
     }
 
-    // **⑰ `create_group` ✗**：**照 `write_create_group` ✓**
-    //   ⇒ **`create_object{type:"group", data:{members, group_transform}}` ✓**。
-    //   **∴ 成员校验从日志推导 ✓**：**成员必须存在 ✗**；**成员不能是组 ✗**（**本片不支持组嵌套 ✓**）。
     if (path === "/api/tools/create_group") {
       const groupId = body.group_id, layerId = body.layer_id;
       if (typeof groupId !== "string" || !groupId) return p2Bad("group_id 必填（字符串）");
@@ -6067,9 +5362,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 create_object{type:group} 原子" });
     }
 
-    // **⑲ `add_to_group` ✗**：**照 `write_add_to_group` ✓**
-    //   ⇒ **`set_property{key:"members", value:[…新成员表…]}` ✗**（**∴ 去重 ✓**）。
-    //   **∴ 组与对象校验从日志推导 ✓**：**组必须存在且是组 ✗**；**对象必须存在且不是组 ✗**。
     if (path === "/api/tools/add_to_group") {
       const groupId = body.group_id, objectId = body.object_id;
       if (typeof groupId !== "string" || !groupId) return p2Bad("group_id 必填（字符串）");
@@ -6087,8 +5379,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, seq, server: false, group_id: groupId, members });
     }
 
-    // **⑳ `remove_from_group` ✗**：**照 `write_remove_from_group` ✓**
-    //   ⇒ **`set_property{key:"members", value:[…过滤后…]}` ✗**。
     if (path === "/api/tools/remove_from_group") {
       const groupId = body.group_id, objectId = body.object_id;
       if (typeof groupId !== "string" || !groupId) return p2Bad("group_id 必填（字符串）");
@@ -6102,9 +5392,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, seq, server: false, group_id: groupId, members });
     }
 
-    // **㉑ `set_group_transform` ✗**：**照 `write_set_group_transform` ✓**
-    //   ⇒ **`set_property{key:"group_transform", value:{dx,dy}}` ✗**。
-    //   **∴ 缺参必须报错 ✗**（**∴ 绝不用 0 兜底 ✓ —— 服务端原话 ✓**）；**本片只支持平移 ✗**。
     if (path === "/api/tools/set_group_transform") {
       const groupId = body.group_id;
       if (typeof groupId !== "string" || !groupId) return p2Bad("group_id 必填（字符串）");
@@ -6121,10 +5408,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, seq, server: false, group_id: groupId, delta: { dx, dy } });
     }
 
-    // **㉒ `create_instance` ✗**：**照 `write_create_instance` ✓**
-    //   ⇒ **`create_object{type:"instance", data:{master_ref:{object_id, local_transform}, sync_policy:"all"}}` ✓**。
-    //   **∴ 边界照服务端拒绝 ✓**：**`override` 非空 ⇒ 400 ✗**；**`sync_policy ≠ "all"` ⇒ 400 ✗**；
-    //     **master 不存在 ⇒ 404 ✗**（**从日志推导 ✓**）。
     if (path === "/api/tools/create_instance") {
       const instanceId = body.instance_id, layerId = body.layer_id, masterId = body.master_id;
       if (typeof instanceId !== "string" || !instanceId) return p2Bad("缺少必填参数 instance_id");
@@ -6151,30 +5434,16 @@ async function withKernel(doc, fn) {
                     note: "成环由内核折叠层拒绝（服务端同）；本地只做存在性校验" });
     }
 
-    // **㉓ `detach_instance` ✗**：**照 `write_detach_instance` ✓** —— **∴ 两步：建副本 ✓ ＋ 删实例 ✓**
-    //   ⇒ **∴ 都带**同一个 `changeset_id` ✓**（**∴ 本地**也有**变更集：`revert_changeset` 按封套上的
-    //     `changeset_id` 撤销 ✓** —— **∴ 上一版说「本地层无 changeset」是**过期**的 ✗**）
-    //   ⇒ **∴ 一把撤掉两步 ✓**，**但**不会自动回滚 ✗**（**与服务端同形 ✓，如实写在回执里 ✓**）。
-    //   **∴ 变换从日志折叠 ✓**（`p2ObjectView` 现在重放 `move`／`transform` ✓）：
-    //     **副本变换 = 实例自身 ∘ local_transform ∘ master 自身 ✓**（**与渲染同序 ✓**）；
-    //     **副本数据 = master 的折叠 `data` ✓**；**`type` 取 `data.type`，缺省 `shape` ✓**
-    //     （**照服务端 `master_data.get("type")` ✓，**不是** master 顶层的 `type` ✗**）。
-    //   **∴ 错误口径逐条照抄 ✓**（**存在性看「创建未被撤」✗ —— 墓碑对象仍在状态里 ✓**）。
     if (path === "/api/tools/detach_instance") {
       const instanceId = body.instance_id;
       if (typeof instanceId !== "string" || !instanceId) return p2Bad("缺少必填参数 instance_id");
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const iv = p2ObjectView(rows, instanceId);
-      // **「在状态里」= 创建未被 revert ✗**（**折叠把对象整个拿掉 ✓**）；**墓碑对象仍在状态里 ✓**
-      //   ⇒ **∴ 已删的实例也能脱离 ✓**（**与服务端 `state.objects.get` 同形 ✓**）。
       if (!iv.found || neutral.has(iv.__create_id)) {
         return p2Missing("实例 " + instanceId + " 不存在");
       }
       if (iv.type !== "instance") return p2Bad(instanceId + " 不是实例");
-      // **`master_ref` 取**折叠后**的那个 ✗**（**∴ 服务端读 `object.data.master_ref` ✓，
-      //   而 `set_property{key:"master_ref"}` 会**整体替换**它 ✓ —— **∴ 只读创建净荷 ✗**
-      //   会看不见替换 ✓ ⇒ 「缺 object_id」这条校验**永远不触发** ✓（§C⑤ 实测）。
       const ref = iv.master_ref;
       const masterId = ref && typeof ref.object_id === "string" ? ref.object_id : null;
       if (!masterId) return p2Bad("实例缺少 master_ref.object_id");
@@ -6182,15 +5451,9 @@ async function withKernel(doc, fn) {
       if (!mv.found || neutral.has(mv.__create_id)) {
         return p2Missing("master " + masterId + " 不存在，无法脱离");
       }
-      // **master 已删 ⇒ 409 ✓**（**`PreconditionFailed` ⇒ 服务端 HTTP 409 ✓**）；
-      //   **∴ 用折叠口径判死 ✗**（**自己墓碑 ＋ 随层删 ✓，`fold.rs:1998` 给层里每个对象写 `deleted_by` ✓**）。
       if (p2ObjectDeath(p2PresetLayers(rows, neutral), mv).deleted) {
         return p2Precon("master " + masterId + " 已被删除，无法脱离");
       }
-      // **★ 副本 data 必须是**折叠后**的那份 ✗（**2026-10-28 二期复核**）：**服务端 `tools.rs:6325`
-      //   复制的是 `master.data.clone()` ✓ —— 那是**状态**里的 data ⇒ **已含** `set_property`
-      //   写进 `object.data` 的键 ✓（`apply_property_to_object` 的 `other => data.insert` ✓）。
-      //   **∴ 只读 `mv.data` ✗**（创建／supersede 净荷）⇒ master 被 set_property 过就分裂 ✓
       //   —— **正是 `p2EffectiveData` 头注点名的「凡按 data 解析语义的地方都必须经这里」**。
       const meff = p2EffectiveData(mv);
       const local = ref.local_transform ? p2TransformFromJson(ref.local_transform)
@@ -6200,11 +5463,6 @@ async function withKernel(doc, fn) {
         ? body.object_id : "detached_" + p2Ulid();
       const newType = (meff.type !== undefined) ? meff.type : "shape";
       const changesetId = p2Ulid();
-      // **★ 建副本这一步也要过引用校验 ✗**（**服务端 `log.rs:100` 对 `create_object` 是
-      //   `MustNotExist` ✓ ＋ `layer_ref_mode` 默认 `MustExist` ✓**，顺序在锁之前 ✗）。
-      //   **∴ 此前本地只有 `p2LockGuard`（只管锁）⇒ 显式 `object_id` 撞活对象 / 层不存在时
-      //   照写不误 ✓** 而后一条 `create_object` 被**折叠层丢弃**（`fold.rs:551`）⇒
-      //   **回执 200、状态里没有副本 ＝ 静默降级形态③ ✓**（服务端同请求是 409/404 ✗）。
       const createGuard = p2RefGuard(rows, p2PresetLayers(rows, neutral), neutral,
                                      "create_object",
                                      { object_id: newId, layer_id: iv.layer_id });
@@ -6217,11 +5475,6 @@ async function withKernel(doc, fn) {
       });
       createAtom.changeset_id = changesetId;
       const created = await putAtom(handle, doc, createAtom);
-      // **★ 第二步照服务端的提交期校验 ✓ ★**：**`Tombstone` 对已删对象 ⇒ 409「对象 X 已被 tombstone，
-      //   tombstone 被拒绝」✓**（**`log.rs:1179` ✓**）。
-      //   **∴ 次序必须与服务器相同 ✗**：**先建副本、再被拒** ⇒ 服务端**会留下 D4** ✓
-      //   （**实测：409 之后 `get_object D4` 仍是 200 ✓**）⇒ **∴ 本地也照抄这个半成品 ✓ ——
-      //   不是「本地新增的行为」✗，而是「同一个请求在两边留下同样的状态」✓**。
       const tombPayload = { object_id: instanceId };
       const tombGuard = p2RefGuard(rows, p2PresetLayers(rows, neutral), neutral,
                                    "tombstone", tombPayload);
@@ -6238,10 +5491,6 @@ async function withKernel(doc, fn) {
                           "两步同属一个变更集（revert_changeset 可整体撤销，但不会自动回滚）" });
     }
 
-    // **㉔ `link_to_master` ✗**：**照 `write_link_to_master` ✓**
-    //   ⇒ **`set_property{key:"master_ref", value:{object_id, local_transform}}` ✗**
-    //   （**∴ 保留原 `local_transform` ✗**，**只换指向 ✓**）。
-    //   **∴ 校验从日志推导 ✓**：**实例必须存在且是实例 ✗**；**master 必须存在 ✗**。
     if (path === "/api/tools/link_to_master") {
       const instanceId = body.instance_id, masterId = body.master_id;
       if (typeof instanceId !== "string" || !instanceId) return p2Bad("缺少必填参数 instance_id");
@@ -6261,27 +5510,14 @@ async function withKernel(doc, fn) {
                     note: "保留原 local_transform，只换指向（服务端 write_link_to_master 语义）" });
     }
 
-    // **★ P2c 渲染／导出／高级绘画／取色／诊断类端点 ✓ ★**（**服务端语义见 `crates/yanshi-server/src/tools.rs` ✓**）：
-    //   **∴ 写操作**一律**写对应 `kind` 的原子 ✗**（**`p2Envelope` 8 字段封套 ✓ ⇒ **∴ 内核重放时处理 ✓**）；
-    //   **∴ 读操作**从 IndexedDB 原子日志推导 ✗**（**∴ 不另存状态表 ✓，**与 `list_layers` 同一纪律 ✓**）；
-    //   **∴ 真要服务端能力的**（`import_psd` 的 PSD 解析 ✗／
-    //     `medium_stroke` 的介质插件宿主 ✗／`set_brush_dynamics` 的服务端笔刷文件缓存 ✗）⇒ **∴ 明确 501 ✓**；
-    //     **`estimate_dehaze` 已不再是 501 ✓**（第 六百六十二 轮起本地按 f32 逐位移植暗通道 ✓）。
-    //   **∴ `archive_base64` 不是端点 ✗**（**它是 `export_png` 响应里的字段 ✓** ⇒ **∴ 本地 `export_png` 照样返回它 ✓**）；
-    //   **∴ `push` 已从本地删除 ✗**（**2026-11-04 三方对齐：服务端注册表里没有它 ✓** ⇒
     //     **∴ 通用兜底回 501 `endpoint_not_local` ✓**，不再保留专属分支 ✓）。
-    //   **∴ 口径**：**真实映射的分支计入 `LOCAL_IMPLEMENTED` ✗**；**明确 501 的不计入 ✓**。
     const p2cKnownKinds = ["create_document","create_layer","create_object","create_selection",
       "create_mask","create_style","create_checkpoint","import_image","draw_stroke","fill",
       "draw_shape","draw_text","erase","retouch","liquify","supersede","move","transform",
       "set_property","reorder_layers","tombstone","revert","reapply","checkpoint","tag",
       "declare_head","comment","suggest","accept_suggestion","reject_suggestion"];
-    // （**`__p2cCtr` 已提升到 `makeLocalApi` 层 ✗ ⇒ **这里**不再**每请求重新声明 ✓**）
     function p2cNewObjectId() {
       __p2cCtr += 1;
-      // **∴ 分隔符必须有 ✗**（**2026-10-28 实测：无分隔时**时间戳尾字符**可以**等于计数器字符**
-      //   ⇒ 同毫秒两笔生成**同一个 id**（`obj_mvrx4vjm1` ×2）⇒ 原子日志**互相覆盖** ✗
-      //   ⇒ `tool-pwa-api-behaviour` ⑦l 抖动红 ✓。服务端用 ULID ⇒ **天然无此歧义 ✓**）
       return "obj_" + Date.now().toString(36) + "_" + __p2cCtr.toString(36);
     }
     /** **从原子日志取文档尺寸与背景 ✗**（**`create_document` 的 `payload` ✓**）。 */
@@ -6300,9 +5536,6 @@ async function withKernel(doc, fn) {
       return { w: Number(pl.width) > 0 ? Number(pl.width) : 1024,
                h: Number(pl.height) > 0 ? Number(pl.height) : 1024,
                color_space: pl.color_space || "srgb",
-               // **∴ 背景也要取 ✗**（**第 六百七十五 轮 ✓**：`preview_preset` 的临时文档**继承源文档背景** ✓
-               //   照 `presets.rs:977 state.background.clone()` ⇒ 漏了它 ⇒ 代理图在透明底上渲染 ✗
-               //   与服务端**逐像素不同**而两边都「成功」✓ 形态③）。
                background: (pl.background && typeof pl.background === "object")
                  ? pl.background : { r: 255, g: 255, b: 255, a: 255 },
                raw_width: Number(pl.width) || 0,
@@ -6312,9 +5545,6 @@ async function withKernel(doc, fn) {
     async function p2cKernelFor() {
       let mod = null;
       try {
-        // **★ 走可注入的 `__loaders.wasm()` ✗ ★**（与 `/api/blob`／落笔分支同一条路 ✓）：
-        //   **∴ 此前这里**绕过接缝**直接 import ✗** ⇒ **∴ 于是**注入假内核或预初始化的真内核
-        //   （`initSync`）**都到不了这条路 ✗** ⇒ node 判据里**每个要像素的端点都只能 501** ✗。
         mod = await __loaders.wasm();
         await ensureWasmInit(mod);
       } catch (err) {
@@ -6413,7 +5643,6 @@ async function withKernel(doc, fn) {
       if (width === 0 || height === 0) return fail("PSD 的宽或高为 0");
       if (depth !== 8) return fail(`位深 ${depth} 不支持（只支持 8 位；16/32 位请先导出为 8 位）`);
       if (mode !== 3) return fail(`色彩模式 ${mode} 不支持（只支持 RGB=3；灰度/CMYK/索引色请先转换）`);
-      // **跳过三段**（色彩模式数据／图像资源／图层与蒙版）✓：每段「长度＋数据」✓
       let at = 26;
       const colorModeLen = u32(at);
       if (colorModeLen == null) return fail("色彩模式数据段截断");
@@ -6458,7 +5687,6 @@ async function withKernel(doc, fn) {
         return fail(`压缩方式 ${compression} 不支持（只支持 0=原始 与 1=RLE；ZIP 压缩是 PSB 才有的）`);
       }
       if (raw.length < pixels * channels16) return fail("合成图数据不足（解压后）");
-      // **逐通道平面 ⇒ 交错 RGBA** ✓（先所有红、再所有绿…… ✓ 与服务端同一读法 ✓）
       const rgba = new Uint8Array(pixels * 4);
       for (let i = 0; i < pixels; i += 1) {
         const r = raw[i];
@@ -6602,7 +5830,6 @@ async function withKernel(doc, fn) {
       const x1 = Math.min(Math.ceil(x + w), cw);
       const y1 = Math.min(Math.ceil(y + h), ch);
       if (x1 <= x0 || y1 <= y0) {
-        // **∴ 服务端是 `{bbox:?}`（Rust Debug）✗** ⇒ **∴ 小数位也照它 ✓**
         const dv = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v));
         return { error: "渲染区域 Bbox { x: " + dv(x) + ", y: " + dv(y) +
                         ", w: " + dv(w) + ", h: " + dv(h) + " } 与文档 " + cw + "×" + ch + " 不相交" };
@@ -6612,8 +5839,6 @@ async function withKernel(doc, fn) {
       return await withKernel(doc, async () => {
         const k = entry.k;
         const atoms = await atomsOf(handle, doc);
-        // **∴ `extraAtoms` 只喂给这一次 `load_atoms_json` ✗**（**不落盘 ✓**）：
-        //   **图层作用域的「只看这一层」靠它 ✓**（见 `p2LayerScopeAtoms` ✓）。
         const loaded = atoms.map((r) => r.atom);
         if (Array.isArray(extraAtoms)) loaded.push(...extraAtoms);
         const fold = String(k.load_atoms_json(JSON.stringify(loaded)) || "");
@@ -6621,13 +5846,6 @@ async function withKernel(doc, fn) {
         try {
           rgba = k.render_region_rgba(x0, y0, bw, bh);
         } finally {
-          // **∴ 合成原子只属于这一次渲染 ✗**（第 六百六十五 轮实测）：
-          //   内核的增量折叠把「head_seq 相同」当成「日志没变」✓（`seq.rs` 的
-          //   `last.seq == n` 直接回旧状态 ✓）⇒ **∴ 两次图层作用域若合成原子段
-          //   落在同一段 seq 上 ⇒ 后一次会拿到前一次的状态 ✗**
-          //   （实测：L2 的蓝矩形被当成上一次 L3 的空白、L5 的墓碑层混进 H1 的黄色 ✗）
-          //   ⇒ **∴ 渲完必须折回权威日志 ✓** ⇒ 下一次合成从干净状态前推 ✓
-          //   ⇒ **∴ 折回失败要报错 ✗**（**内核状态已被污染 ⇒ 不许静默 ✓**）。
           if (Array.isArray(extraAtoms)) {
             const back = String(k.load_atoms_json(JSON.stringify(atoms.map((r) => r.atom))) || "");
             let ok = false;
@@ -6673,7 +5891,6 @@ async function withKernel(doc, fn) {
       };
       const target = props.get(targetId);
       if (!target || !target.alive) {
-        // 已删除的层不在 `alive_layers()` 里 ⇒ 服务端只画背景 ✓ ⇒ 把所有活层藏掉 ✓
         for (const [id, p] of props) if (p.alive) push({ layer_id: id, key: "visible", value: false });
         return extra;
       }
@@ -6682,7 +5899,6 @@ async function withKernel(doc, fn) {
       }
       push({ layer_id: targetId, key: "visible", value: true });
       if (target.parent_id) push({ layer_id: targetId, key: "parent_id", value: null });
-      // **纯调整层：照 `layer_is_adjustment_only` 的定义 ✓**（只数**可见且启用**的对象 ✓）。
       let any = false;
       let only = true;
       for (const o of p2ObjectSummaries(rows, { layerFilter: targetId, includeHidden: true })) {
@@ -6973,8 +6189,6 @@ async function withKernel(doc, fn) {
       if (typeof hash !== "string" || !hash) {
         return { value: { ok: false, reason: "没有参考图 ⇒ 先用 set_reference 设一张" } };
       }
-      // **∴ 哈希合法性照 `BlobHash::from_str` ✗**：认四种写法 ✓，取**最后一个** `sha256:` ✓，
-      //   截到 `? # & /` 之前 ✓、最多 71 字 ✓；**只收 64 位小写十六进制 ✓**。
       const tail = hash.includes("sha256:")
         ? "sha256:" + hash.slice(hash.lastIndexOf("sha256:") + 7) : hash;
       const candidate = tail.split(/[?#&/]/)[0].slice(0, 71);
@@ -7022,23 +6236,18 @@ async function withKernel(doc, fn) {
       const n = width * height;
       if (!(n > 0) || !pixels || pixels.length < n * 4) return null;
       const byteAt = (index, channel) => pixels[index * 4 + channel];
-      // **∴ 第一遍：按 `min(r,g,b)` 直方图 ✗**（**∴ 桶号就是那个字节 ✓**）。
       const hist = new Float64Array(256);
       let sum = 0.0;
       for (let index = 0; index < n; index++) {
         const m = Math.min(byteAt(index, 0), byteAt(index, 1), byteAt(index, 2));
         hist[m] += 1;
-        // **∴ 服务端累加的是**暗通道（`min` ✓）✗ 不是红通道 —— **∴ 这里也必须是 `m` ✓**。
         sum = fr(sum + fr(fr(m) / 255));
       }
-      // **∴ `take = ceil(count as f32 * 0.001f32).max(1)` ✗**（**f32 乘法 ✓**）。
       const count = n;
       const take = Math.max(1, Math.ceil(fr(fr(count) * fr(0.001))));
-      // **∴ 定截断值：从 255 往下累计 ✗**（**`dark` 降序 = 字节降序 ✓**）。
       let cutoff = 255, above = 0;
       while (cutoff >= 0 && above + hist[cutoff] < take) { above += hist[cutoff]; cutoff -= 1; }
       const tieNeed = take - above;
-      // **∴ 第二遍：收集**高于截断的全部** ＋ 截断值里**最早的** tieNeed 个 ✓**。
       const groups = new Map();
       const ties = [];
       for (let index = 0; index < n; index++) {
@@ -7050,7 +6259,6 @@ async function withKernel(doc, fn) {
           ties.push(index);
         }
       }
-      // **∴ 按取值降序、组内索引升序累加 ✗**（**与全排序取前 k 的顺序一致 ✓**）。
       const air = [0.0, 0.0, 0.0];
       const values = [...groups.keys()].sort((a, b) => b - a);
       if (ties.length) values.push(cutoff);
@@ -7062,7 +6270,6 @@ async function withKernel(doc, fn) {
       }
       const scale = fr(1 / fr(take));
       for (let c = 0; c < 3; c++) air[c] = Math.min(1, Math.max(fr(0.05), fr(air[c] * scale)));
-      // **∴ 色度阻尼（与恢复入口同口径 ✓）✗**。
       const luma = Math.max(fr(1e-3),
         fr(fr(fr(fr(0.2126) * air[0]) + fr(fr(0.7152) * air[1])) + fr(fr(0.0722) * air[2])));
       const damped = air.map((v) => fr(luma * Math.min(fr(1.05), Math.max(fr(0.95), fr(v / luma)))));
@@ -7121,8 +6328,6 @@ async function withKernel(doc, fn) {
         const a = (r && r.atom) || {};
         const pl = a.payload || {};
         if (a.kind === "create_document") {
-          // **新文档自带默认层 ✗**（`fold.rs:1020` ✓）⇒ `get_state`／`list_documents`
-          // 从初始状态起就该有它 ✓（旧 `p2cState` 只认 `create_layer` ⇒ 凭空少一层 ✗）。
           if (!layerIdx["layer_default"]) {
             layerIdx["layer_default"] = {
               layer_id: "layer_default", name: "图层 1", type: "raster", z_index: -1,
@@ -7131,12 +6336,10 @@ async function withKernel(doc, fn) {
             layers.push(layerIdx["layer_default"]);
           }
         } else if (a.kind === "create_layer") {
-          // **★ 兼容旧原子**：顶层 `layer_id` 回退（与 `p1LayerOrder` 同口径 ✓）。
           const id = (typeof pl.layer_id === "string" && pl.layer_id) ||
                      (typeof a.layer_id === "string" && a.layer_id) || null;
           if (!id || layerIdx[id]) continue;
           if (neutral.has(a.id)) continue; // 建层被撤销 ⇒ 状态里没有这一层 ✓
-          // **z 缺省照 `fold.rs:1051` ✗**：`alive_layers()` 的 `max(z+1)`（不是「插入序」✗；已删层不计 ✓）。
           const zRaw = Number(pl.z_index);
           const zDefault = layers.reduce((mx, l) => (l.deleted ? mx : Math.max(mx, l.z_index + 1)), 0);
           const type = typeof pl.type === "string" && pl.type ? pl.type : "raster";
@@ -7152,9 +6355,6 @@ async function withKernel(doc, fn) {
           layerIdx[pl.layer_id].deleted = true;
         } else if (P2_OBJECT_CREATE_KINDS.has(a.kind) && typeof pl.object_id === "string" &&
                    !neutral.has(a.id) && !objSeen.has(pl.object_id)) {
-          // **建对象原子 = 共享集合 ✓**（与 `p2ObjectView`／`list_objects`／`duplicate_layer` 同口径 ✓）；
-          // 旧只 push `create_object` ⇒ `get_state`／`list_documents`／`collect_diagnostics` 漏掉
-          // 手画图／导入图／填充／文字对象 ✓（静默少一整个结果集，还 `ok:true`）。按 object_id 去重 ⇒ supersede 再引用不重复计数 ✓。
           objSeen.add(pl.object_id);
           objects.push({ object_id: pl.object_id, layer_id: pl.layer_id ?? null, type: pl.type ?? null });
         } else if ((a.kind === "checkpoint" || a.kind === "create_checkpoint") &&
@@ -7163,12 +6363,9 @@ async function withKernel(doc, fn) {
             ? pl.checkpoint_id : ("ckpt_" + a.id));
         }
       }
-      // **图层存活 = 自身墓碑 ＋ 祖先级联删 ＋ 创建被撤销 ✗**（`fold.rs:1998` ✓）⇒
-      // 与 `list_layers`／`list_objects` 共用 `p2PresetLayers` 一份口径 ✓。
       const layersAlive = p2PresetLayers(rows, neutral);
       const aliveLayers = layers.filter((l) => !l.deleted &&
         layersAlive.has(l.layer_id) && layersAlive.get(l.layer_id).alive);
-      // **顺序照 `alive_layers()` ✓**（`state.rs:701`：`(z_index, id)` 升序 ✓）。
       aliveLayers.sort((x, y) => (x.z_index - y.z_index) || cmpId(x.layer_id, y.layer_id));
       return { width: w, height: h, color_space,
                layers: aliveLayers,
@@ -7222,16 +6419,12 @@ async function withKernel(doc, fn) {
       const neutral = p2Neutralized(rows);
       const selections = new Map(), masks = new Map(), objects = new Map();
       const styles = new Map(); // **只用于 `set_property{key:"style_id"}` 的存活判定 ✓**
-      // **图层父链 ✗**（**只为「删层级联到对象」用 ✓**；层自身存活由 `p2PresetLayers` 算 ✓）。
-      //   **∴ 逐原子维护而非取终态 ✗**：级联发生在**墓碑那一刻**的父链上 ✓，
-      //   而 `deleted_by` 一旦置上**永不恢复** ✓ ⇒ **∴ 之后改 parent 不影响已删对象 ✓**。
       const layerParent = new Map([["layer_default", null]]);
       const region = (pl) => ({
         mode: typeof pl.mode === "string" ? pl.mode : "new",
         feather: typeof pl.feather === "number" ? pl.feather : 0,
         invert: pl.invert === true,
         shape: pl.shape === undefined ? null : pl.shape,
-        // **`list_selections` 要这两个字段 ✗**（**服务端 `parse_selection` ✓**；`update_selection` 不改它们 ✓）。
         linked_layer: typeof pl.linked_layer === "string" ? pl.linked_layer : null,
         refined_edges: pl.refined_edges === true,
       });
@@ -7240,8 +6433,6 @@ async function withKernel(doc, fn) {
         if (typeof pl.feather === "number") cur.feather = pl.feather;
         if (typeof pl.invert === "boolean") cur.invert = pl.invert;
       };
-      // **`fold.rs:1998 tombstone_layer` ✓**：删层**级联**后代层，并把其中对象一并标记 ✓。
-      //   **∴ 去重 ✗**：父链可成环（旧日志）⇒ 没有 `seen` 会无限增长 ✓（与内核同一理由 ✓）。
       const killLayer = (layerId) => {
         const targets = new Set([layerId]);
         let grew = true;
@@ -7256,8 +6447,6 @@ async function withKernel(doc, fn) {
         }
         for (const o of objects.values()) if (targets.has(o.layer_id)) o.dead = true;
       };
-      // **`CreateObject`／`ImportImage` 总是重建对象 ✓**（`fold.rs:1099`）；
-      //   `Draw*`／`Supersede` 对**没见过**的 id 也建、见过则 supersede ✓（`:1126`）——
       //   **∴ 只有前两者能「复活」已墓碑的 id ✗**（工具层不许，见 `fold.rs:549` ✓）。
       const FRESH_OBJECT_KINDS = new Set(["create_object", "import_image"]);
       for (const r of win) {
@@ -7276,7 +6465,6 @@ async function withKernel(doc, fn) {
                    typeof pl.layer_id === "string" && pl.key === "parent_id") {
           layerParent.set(pl.layer_id, typeof pl.value === "string" && pl.value ? pl.value : null);
         } else if (a.kind === "tombstone") {
-          // **带 `object_id` 的墓碑不级联层 ✗**（`p2PresetLayers` 同口径 ✓）；反之亦然 ✓。
           if (!pl.object_id && typeof pl.layer_id === "string") killLayer(pl.layer_id);
           if (typeof pl.selection_id === "string") {
             const cur = selections.get(pl.selection_id);
@@ -7286,8 +6474,6 @@ async function withKernel(doc, fn) {
             const cur = masks.get(pl.mask_id);
             if (cur) cur.deleted = true;
           } else if (typeof pl.style_id === "string") {
-            // **服务端 `fold.rs:1340` 的 `else if` 链：`mask_id` 优先于 `style_id` ✗**
-            //   （一条墓碑只认一个实体 ✓ ⇒ 两个都写时**风格不死** ✓）。
             const cur = styles.get(pl.style_id);
             if (cur) cur.deleted = true;
           }
@@ -7387,9 +6573,7 @@ async function withKernel(doc, fn) {
       const objectId = (typeof body.object_id === "string" && body.object_id) ? body.object_id : p2cNewObjectId();
       const payload = { object_id: objectId, layer_id: layerId, data };
       if (declaredType) payload.type = declaredType;
-      // **∴ `group_id` 盖章 ✗**（**∴ 照服务端 `write_draw` 唯一读它的地方 ✓ —— `tools.rs:5254`
       //   `ctx.pending_group_id = optional_str(args, "group_id")` ⇒ **∴ commit 落到原子封套 ✓**；
-      //   **∴ 非字符串 ⇒ `optional_str` 得 `None` ⇒ **∴ 静默不盖章 ✗**（**∴ 与服务端同形 ✓**））。
       const groupId = typeof body.group_id === "string" ? body.group_id : undefined;
       const seq = await putAtom(handle, doc, p2Envelope(kind, payload, groupId));
       return json({ ok: true, seq, server: false, object_id: objectId,
@@ -7449,11 +6633,8 @@ async function withKernel(doc, fn) {
         }
         data.smudge_length = len;
         data.direction = [0, 0];
-        // **`deposit` ✓**（`tools.rs:13836`）：抹匀后的**沉积暗化** ⇒ 渲染器按
         //   `1 - deposit*0.35` 一次乘暗 ✓（`render.rs:1260`）。**缺省 0.0 ✓**；
         //   服务端**不在工具层钳制**（钳制在渲染器里 ✓）⇒ 本地也不钳制 ✓。
-        //   **∴ 此前本地不写这个字段 ✗** ⇒ 内核回放到 `deposit` 缺省 0 ⇒
-        //     抹得再重也**一点都不暗** ✗（调用方传了 `deposit` 而画面无变化 ✓）。
         const depRaw = body.deposit;
         let deposit = 0;
         if (depRaw !== undefined && depRaw !== null) {
@@ -7554,10 +6735,6 @@ async function withKernel(doc, fn) {
       if (slot.slot === "alive") {
         return p2ToolFailure(409, "precondition_failed", `对象 ${objectId} 已存在`, { object_id: objectId });
       }
-      // **层必须**活着**✓**（**`log.rs:1188 check_layer_exists` ✗ 两句话不能混用 ✓**：
-      //   **从未有过 ⇒ 404 `missing_reference`（带可用名单 ✓）；存在但已删 ⇒ 409「已删除，create_object 被拒绝」✓**
-      //   ——**∴ 笼统报「不存在」会把「刚删掉」说成「没有」✗ 而这两句自相矛盾 ✓**（同文件 479 行的教训 ✓）。
-      //   **∴ 而 `apply_preset` 判的是 `contains_key` ✗**（**服务端两处口径本来就不同 ⇒ 照字面，不「顺手」统一 ✓**））。
       const layer = layers.get(layerId);
       if (!layer) {
         return p2ToolFailure(404, "reference_not_found", p2LayerMissingMessage(layers, layerId),
@@ -7620,12 +6797,8 @@ async function withKernel(doc, fn) {
       data.opacity = opacity;
       if (label !== null && label !== undefined) data.name = label;
       const targetLayer = orphan ? layerId : ownerLayer;
-      // **`supersede` 之前要再过一次提交期校验 ✗**（**服务端就是这么做的 ✓**：
       //   `revive_object` 只撤**对象自己**的 tombstone ✓ 撤完照样 `ctx.commit(Supersede)` ✓
       //   而校验是在 commit 里跑的 ✓）。
-      //   **∴ 少了这一步会怎样 ✗**：对象随**图层**级联而死（`fold.rs:1320` ✓）⇒
-      //   撤不到那条图层原子 ⇒ 对象仍然死着 ✓ ⇒ 服务端 409「已被 tombstone，supersede 被拒绝」✗
-      //   而本地**写出成功** ✓（**复活成功而层还是删着 ⇒ 那一笔落在死层上 = 形态③ ✓**）。
       const rowsAfter = await atomsOf(handle, doc);
       const neutralAfter = p2Neutralized(rowsAfter);
       const layersAfter = p2PresetLayers(rowsAfter, neutralAfter);
@@ -7685,7 +6858,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, seq, server: false, object_id: objectId,
                     note: "已写入 supersede 原子（params 已合并）" });
     }
-    // **P2c-01 `draw_text` ✗**：**照 `write_draw(…, DrawText)` ✓** ⇒ **`draw_text` 原子 ✓**。
     if (path === "/api/tools/draw_text") {
       const d = body.data;
       if (!d || typeof d !== "object" || typeof d.text !== "string" || !d.text) {
@@ -7694,13 +6866,10 @@ async function withKernel(doc, fn) {
       return p2cDraw("draw_text", "text", null);
     }
 
-    // **P2c-02 `draw_shape` ✗**：**照 `write_draw(…, DrawShape)` ✓** ⇒ **`draw_shape` 原子 ✓**。
     if (path === "/api/tools/draw_shape") {
       return p2cDraw("draw_shape", "shape", p2cShapeBboxNorm);
     }
 
-    // **P2c-03 `fill` ✗**：**照 `write_draw(…, Fill)` ✓** ⇒ **`fill` 原子 ＋ `type:"shape"` ＋ `bbox` ✓**
-    //   （**∴ region 缺省整幅画布 ✓，**与服务端一致 ✓**）。
     if (path === "/api/tools/fill") {
       if (!body.data || typeof body.data !== "object") return p2Bad("data 必须是对象（必填）");
       if (body.data.region === undefined && body.data.bbox === undefined) {
@@ -7711,17 +6880,6 @@ async function withKernel(doc, fn) {
       return p2cDraw("fill", "shape", p2cFillNorm);
     }
 
-    // **P2c-04 `fill_region` ✗**：**照 `write_fill_region` ✓** ⇒ **把 `shape` 映射成
-    //   `draw_shape` 认的 `geometry` ✓**（**`rect`／`ellipse`／`polygon` ✓，**与手画图形同一条路 ✓**）。
-    // **★ 第四轮补的三条本地／服务端口径差 ✗★**（`fill_region` 有了 Web 入口 ⇒ 这些从"看不见"变成"看得见"✓）：
-    //   ① **`opacity` 原先整个被丢掉** ✗ ⇒ 服务端把 `opacity` 乘进颜色的 `a` ✓（三种颜色写法都吃 ✓）
-    //      而这里原来只把 `color` 原样塞进 `data` ✗ ⇒ 关掉「服务器渲染」后同一个滑杆没有效果 ✗
-    //      ⇒ 现在同一套：`p2cParseColor` 归一后 `a ×= opacity` ✓ 并把生效值**回显**在回执里 ✓。
-    //   ② **`shape.type:"path"`** ✗：服务端第 1558 轮起认 `d`／`subpaths` ✓ 这里仍拒 ✗
-    //      ⇒ 拒得响亮 ✓ 但把"为什么"说清（本地没有 SVG 路径解析器 ✗ 勾回服务器渲染可用 ✓）。
-    //   ③ **`texture` 传对象**（位图／取画面这块）✗：服务端支持 ✓ 这里不支持 ✗
-    //      ⇒ 原来 `String({...})` 变成 `texture=[object Object]` ✓ 看着像拼写错误 ✗
-    //      ⇒ 现在分开说：那是**纹理来源**，不是笔触质感 ✓ 需要勾回「服务器渲染」✓。
     if (path === "/api/tools/fill_region") {
       const layerId = body.layer_id;
       if (typeof layerId !== "string" || !layerId) return p2Bad("layer_id 必填（字符串）");
@@ -7739,8 +6897,6 @@ async function withKernel(doc, fn) {
       if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) return p2Bad("opacity 必须在 [0,1] 内");
       const parsed = p2cParseColor(body.color);
       if (!parsed) return p2Bad("color 解析不了 ⇒ 给 {r,g,b,a} / [r,g,b(,a)] / #rrggbb[aa]");
-      // **与服务端同一处落点** ✓：`opacity` 折进颜色的 `a` ⇒ 原子的 `data.color` 就是生效颜色 ✓
-      //   （服务端也没有单独的 `data.opacity` ✓ 两边逐字节同形 ⇒ 关掉服务器渲染不改变重放结果 ✓）。
       const color = {
         r: parsed[0], g: parsed[1], b: parsed[2],
         a: Math.max(0, Math.min(255, Math.round(parsed[3] * opacity))),
@@ -7776,25 +6932,20 @@ async function withKernel(doc, fn) {
         object_id: objectId, layer_id: layerId, type: "shape",
         data: { geometry, color },
       }));
-      // **回显生效值** ✓：`opacity` 与 `texture` 都写进回执 ✓ 与服务端同形 ✓
-      // ⇒ Web 那张卡念的是回执里的数 ✗ 不是自己输入框里的数 ✓（两边都能核对参数有没有被吃掉 ✓）。
       return json({ ok: true, seq, server: false, object_id: objectId, shape: skind,
                     opacity, texture: null,
                     note: "已写入 draw_shape 原子（fill_region 与手画图形同一条路）" });
     }
 
-    // **P2c-05 `smudge` ✗**：**照 `write_retouch(…, "smudge")` ✓**。
     if (path === "/api/tools/smudge") {
       return p2cRetouch("smudge");
     }
 
-    // **P2c-06 `clone_stamp` ✗**：**照 `write_retouch(…, "clone_stamp")` ✓**。
     if (path === "/api/tools/clone_stamp") {
       return p2cRetouch("clone_stamp");
     }
 
     // **P2c-07 `heal_stamp` ✗**：**照 `write_retouch(…, "heal")` ✓**（**∴ 工具名是 `heal_stamp` ✗，**
-    //   **`retouch_type` 是 `"heal"` ✓**）。
     if (path === "/api/tools/heal_stamp") {
       return p2cRetouch("heal");
     }
@@ -7805,9 +6956,6 @@ async function withKernel(doc, fn) {
       return p2cRetouch("patch");
     }
 
-    // **P2c-09 `gradient_fill` ✗**：**服务端逐像素算渐变再 `import_image` ✓** ⇒ **∴ 本地
-    //   用**同一套算法**（**线性投影／径向距离 ✓**）在 JS 里算出像素 ✗** ⇒ **∴ 再走 `import_image` ✓**
-    //   （**∴ 像素与服务端同源 ✓，**只是算的位置从 Rust 换成 JS ✓**）。
     if (path === "/api/tools/gradient_fill") {
       const layerId = body.layer_id;
       if (typeof layerId !== "string" || !layerId) return p2Bad("layer_id 必填（字符串）");
@@ -7870,9 +7018,6 @@ async function withKernel(doc, fn) {
       } catch (err) { return p2cKernel501(err); }
     }
 
-    // **P2c-10 `texture_background` ✗**：**服务端读纹理文件铺满区域再 `import_image` ✓** ⇒ **∴ 本地
-    //   从 `/textures/` 取同名文件 ✗** ⇒ **∴ `tile`／`stretch`／`cover` 在 JS 里拼出像素 ✓**
-    //   （**`stretch` 用 nearest ✓，**如实说明 ✓**）⇒ **∴ 再走 `import_image` ✓**。
     if (path === "/api/tools/texture_background") {
       const layerId = body.layer_id;
       if (typeof layerId !== "string" || !layerId) return p2Bad("layer_id 必填（字符串）");
@@ -7943,18 +7088,12 @@ async function withKernel(doc, fn) {
       } catch (err) { return p2cKernel501(err); }
     }
 
-    // **P2c-11 `medium_stroke` ⇒ 明确 501 ✗**：**服务端用介质插件宿主逐笔渲染成位图 ✗**
-    //   ⇒ **∴ 本地 wasm 内核没有介质引擎 ✓**（**`crates/yanshi-wasm` 无 medium 支持 ✓**）
-    //   ⇒ **∴ 写一条"介质笔触"原子只会**被折叠层跳过 ✗**（**写了也画不出来 = 撒谎 ✓**）。
     if (path === "/api/tools/medium_stroke") {
       return json({ ok: false, error: "not_implemented_locally", endpoint: "/api/tools/medium_stroke",
                     reason: "medium_stroke：服务端用介质插件宿主（yanshi_medium_host）逐笔渲染成位图再提交 import_image；" +
                             "本地 wasm 内核没有介质引擎，无法如实复现",
                     server: false }, 501);
     }
-    // **P2c-12 `scatter_strokes` ✗**：**服务端用 splitmix64 按 `seed` 撒点、逐笔走 `brush_stroke` ✓**
-    //   ⇒ **∴ 本地用**同一 PRNG**（**`p2cSplitmix64` ✓ ⇒ **∴ 同 `seed` ⇒ 同序列 ✓**）算出每笔 ✗**
-    //   ⇒ **∴ 再逐笔走**与 `brush_stroke` 分支同一套**内核落笔流程 ✓**（**`paintWithKernel` ✓**）。
     if (path === "/api/tools/scatter_strokes") {
       const layerId = body.layer_id;
       if (typeof layerId !== "string" || !layerId) return p2Bad("layer_id 必填（字符串）");
@@ -8046,8 +7185,6 @@ async function withKernel(doc, fn) {
       } catch (err) { return p2cKernel501(err); }
     }
 
-    // **P2c-13 `update_stroke` ✗**：**照 `write_update_stroke` ✓** ⇒ **把 `core`／`preset`／`advanced`
-    //   合进对象**当前** `data` ✗**（**从日志推导 ✓**）⇒ **`supersede` 原子 ✓**。
     if (path === "/api/tools/update_stroke") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -8072,9 +7209,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 supersede 原子（core/preset/advanced 已合进当前 data）" });
     }
 
-    // **P2c-14 `set_brush_dynamics` ⇒ 明确 501 ✗**：**服务端改的是工作区笔刷缓存里的 `.myb` 文件 ✗**
-    //   （**写临时文件再 `import_asset` 覆盖 ✓**）⇒ **∴ 本地 PWA 的笔刷是随包静态资源 ✗**
-    //   ⇒ **∴ 没有可写的笔刷缓存 ✓** ⇒ **∴ 无法如实复现"**改完下次落笔生效**"的语义 ✓**。
     if (path === "/api/tools/set_brush_dynamics") {
       return json({ ok: false, error: "not_implemented_locally", endpoint: "/api/tools/set_brush_dynamics",
                     reason: "set_brush_dynamics：服务端修改工作区笔刷缓存里的 .myb 文件（落笔时生效）；" +
@@ -8082,31 +7216,23 @@ async function withKernel(doc, fn) {
                     server: false }, 501);
     }
 
-    // **P2c-15 `add_filter` ✗**：**照 `write_add_effect(…, Filter)` ✓**。
     if (path === "/api/tools/add_filter") {
       return p2cAddEffect("filter");
     }
 
-    // **P2c-16 `update_filter` ✗**：**照 `write_update_effect(…, Filter)` ✓**。
     if (path === "/api/tools/update_filter") {
       return p2cUpdateEffect("filter");
     }
 
-    // **P2c-17 `add_adjustment` ✗**：**照 `write_add_effect(…, Adjustment)` ✓**。
     if (path === "/api/tools/add_adjustment") {
       return p2cAddEffect("adjustment");
     }
 
-    // **P2c-18 `update_adjustment` ✗**：**照 `write_update_effect(…, Adjustment)` ✓**。
     if (path === "/api/tools/update_adjustment") {
       return p2cUpdateEffect("adjustment");
     }
 
-    // **P2c-19 `estimate_dehaze` ✓**：**照 `read_estimate_dehaze` ✓**（第 六百六十二 轮 ✓）。
-    //   **∴ 此前是**明确 501 ✗**（"本地只产 PNG、没有裸像素通道" ✓）⇒ **∴ 而**那个理由
     //   **已经过期 ✗**：内核本来就导出 `render_region_rgba` ✓（**`p2cRenderRgba` ✓**）
-    //   ⇒ **∴ 现在**整幅裸像素 ＋ 暗通道与大气光**按 f32 语义逐位同源 ✓**
-    //   （**∴ 算法的取舍见 `p2cEstimateAtmosphericLight` ✓**）。
     if (path === "/api/tools/estimate_dehaze") {
       const rows = await atomsOf(handle, doc);
       const { w: cw, h: ch } = p2cDocSize(rows);
@@ -8118,13 +7244,7 @@ async function withKernel(doc, fn) {
       const est = p2cEstimateAtmosphericLight(rendered.w, rendered.h, rendered.rgba);
       if (!est) return p2Bad("像素数与尺寸不匹配，无法估计");
       const fr = Math.fround;
-      // **∴ `(0.6 + dark_mean * 0.6).clamp(0.6, 0.95)` ✗** —— **每一步 f32 ✓**。
       const omega = Math.min(fr(0.95), Math.max(fr(0.6), fr(fr(0.6) + fr(est.dark_mean * fr(0.6)))));
-      // **∴ 输出的是 **f32 拓宽成 f64** 的数 ✗**（**照服务端 `json!` ✓**）：
-      //   **∴ `json!({"omega": f32})` 走 `Value::from(f32)` ⇒ `f32 as f64` ✓**
-      //   ⇒ **∴ 序列化出的是**拓宽后的最短 f64 小数 ✗**（`0.95f32` ⇒ `0.949999988079071` ✓），
-      //   **∴ 不是** f32 最短往返小数**✗**（那是 `serialize_f32` 的口径 ✓）。
-      //   **∴ 所以**这里直接给 `Math.fround(x)` ✓（**JS 打印的就是那条 f64 ✓**）。
       return json({
         ok: true,
         server: false,
@@ -8134,11 +7254,8 @@ async function withKernel(doc, fn) {
         note: "把 air/omega/floor 传给 add_filter {filter_name: \"dehaze\"}；渲染逐像素确定性",
       });
     }
-    // **P2c-73 `list_engine_capabilities` ✓**（**照 `read_list_engine_capabilities`（`tools.rs:11635`）逐字 ✓**）：
-    //   **∴ 纯静态 ✗**（**服务端 handler 连 `ctx` 都不用 ✓**）⇒ **∴ 本地也不读文档／不碰内核 ✓**
     //   ⇒ 一张表两处用：`blend_modes`／`filters`／`adjustments`／`brush_settings` 直接取上面那三份
     //   模块常量 ✓（**`update_layer`／`set_layer_blend` 用的**同一份**✓ ⇒ 清单不能再漂移 ✓**）。
-    //   **∴ `counts` 现算 ✗**（**数组 `.length` ✓**）⇒ **∴ 恒等式**：`counts.X === X.length` ✓。
     if (path === "/api/tools/list_engine_capabilities") {
       const specBad = p2ValidateArgsFor("list_engine_capabilities", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -8169,12 +7286,6 @@ async function withKernel(doc, fn) {
         server: false,
       });
     }
-    // **P2c-19a `list_effects` ✓**（**照 `read_list_effects` ✓**，第 六百六十五 轮 ✓）：
-    //   **∴ 与 `list_objects` 的两处不同 ✗**：① **不过滤隐藏**（`alive_objects()` 含隐藏／禁用 ✓）；
-    //   ② **字段取自折叠后的 `data` ✓**（`set_property` 覆盖也算 ✓ ⇒ 经 `p2EffectiveData` ✓）。
-    //   **∴ 入口参数校验先行 ✗**（**照 `validate_args` ✓**：未知参数／必填／声明类型 ✓）——
-    //   **∴ 实测服务端对 `layer_id:123` 回**「参数 layer_id 类型应为 string，实际为 number」✗
-    //   ⇒ **∴ handler 里的 `optional_str` 根本走不到 ✓**（**∴ 别在 handler 里猜「非字符串就当没给」✗**）。
     if (path === "/api/tools/list_effects") {
       const specBad = p2ValidateArgsFor("list_effects", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -8210,7 +7321,6 @@ async function withKernel(doc, fn) {
         });
       }
       const cmpId = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-      // **排序照 `alive_objects()` ✓**：`(layer_id, z_index, id)` ✓。
       effects.sort((a, b) => cmpId(String(a.layer_id), String(b.layer_id))
         || (a.__z - b.__z) || cmpId(String(a.object_id), String(b.object_id)));
       for (const e of effects) delete e.__z;
@@ -8219,14 +7329,7 @@ async function withKernel(doc, fn) {
                     supported: { adjustments: P2_ADJUSTMENT_NAMES.slice(),
                                  filters: P2_FILTER_NAMES.slice() } });
     }
-    // **P2c-19b `sample_colors` ✓**（**照 `read_sample_colors` ✓**，第 六百六十五 轮 ✓）：
-    //   **∴ 一次区域渲染 ＋ 逐点取下标 ✓**（**不是逐点渲染 ✓**）；**∴ 画布外的点 `rgba:null` ＋ 警告 ✓**
-    //   （**不夹到边缘冒充成功 ✗**）。
     if (path === "/api/tools/sample_colors") {
-      // **∴ 入口校验先行 ✗**：服务端对**缺参**回「缺少必填参数 points」✓、
-      //   对**非数组**回「参数 points 类型应为 array，实际为 …」✓
-      //   ⇒ **∴ 这两个口径都来自 `validate_args` ✗** ⇒ **∴ 不能拿 handler 里那句自定义文案顶替 ✓**
-      //   （**∴ `read_sample_colors` 里那句「缺少 points ⇒ 形如 …」经 HTTP 走不到 ✓ 但留作内层兜底 ✓**）。
       const specBad = p2ValidateArgsFor("sample_colors", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const rawPoints = body.points;
@@ -8254,7 +7357,6 @@ async function withKernel(doc, fn) {
         ax = Math.min(ax, x); ay = Math.min(ay, y);
         bx = Math.max(bx, x); by = Math.max(by, y);
       }
-      // **包围盒先裁到画布内 ✓**（**照服务端 §27 ✓**：否则 stride 偏大 ⇒ 画布内的点也会读成 null ✗）。
       const x0 = Math.max(0, Math.floor(ax));
       const y0 = Math.max(0, Math.floor(ay));
       const w = Math.max(1, Math.min(Math.floor(bx) - x0 + 1, Math.max(1, cw - x0)));
@@ -8292,13 +7394,8 @@ async function withKernel(doc, fn) {
                     outside_count: outsideCount, warnings,
                     region: { x: x0, y: y0, w, h }, samples });
     }
-    // **P2c-19c `get_histogram` ✓**（**照 `read_get_histogram` ✓**，第 六百六十五 轮 ✓）：
-    //   **∴ 四个作用域 ✓**（整文档／选区／图层／图层×选区 ✓）；**∴ 图层作用域用合成原子 ✓**
-    //   （`p2LayerScopeAtoms` ✓ —— 服务端探针已证与服务端 `set_only_layer` 逐位相同 ✓）。
     if (path === "/api/tools/get_histogram") {
-      // **∴ 入口校验先行 ✗**（**照 `validate_args` ✓**）：**`region` 声明为 `object` ✓**
       //   ⇒ **∴ 数组形式**过不了 HTTP 层 ✗（**`parse_bbox` 的数组分支经工具入口走不到 ✓**）；
-      //   **`layer_id:123` 同理**回「参数 layer_id 类型应为 string」✓。
       const specBad = p2ValidateArgsFor("get_histogram", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const layerRaw = body.layer_id;
@@ -8346,11 +7443,7 @@ async function withKernel(doc, fn) {
         },
       });
     }
-    // **P2c-20 `transform_object` ✓**：**与服务端同一套参数面 ✓**（`rotate`／`scale`／`translate`
     //   **恰好一个 ✓** ＋ `anchor`（缺省 = **折叠后包围盒中心** ✓）＋ `compose`（缺省 true ✓））。
-    //   **∴ 旧实现收 `transform{matrix}`／`dx`／`dy` ✗** ⇒ **服务端根本不接受这些参数 ✗**
-    //   ⇒ **∴ 离线 PWA 的变换面板（发 rotate／scale／translate ✓）必然 400 ✓**。
-    //   **∴ 提交同服务端** `AtomKind::Move` ✓（绝对矩阵 ✓）。
     if (path === "/api/tools/transform_object") {
       const argError = p2TransformArgError(body);
       if (argError) return p2Bad(argError);
@@ -8359,8 +7452,6 @@ async function withKernel(doc, fn) {
       const neutral = p2Neutralized(rows);
       const layers = p2PresetLayers(rows, neutral);
       const view = p2ObjectView(rows, objectId);
-      // **服务端读的是 `state.objects` ✓**：墓碑对象**仍在状态里** ✓ ⇒ 这里**不是** 404 ✓
-      //   （它在提交期被 409 拒绝 ✓）；只有「创建被 revert」才不在状态里 ✓。
       if (!view.found || neutral.has(view.__create_id)) {
         return p2Missing("对象 " + objectId + " 不存在");
       }
@@ -8376,7 +7467,6 @@ async function withKernel(doc, fn) {
       } else {
         return p2Precon("对象当前没有可用的包围盒，无法推出缺省 anchor；请显式给出 anchor");
       }
-      // **恰好一个 ✓**；**解析错误先于**计数判断 ✓（服务端就是先 if/else 解析、再判 `requested` ✓）。
       const present = (key) => body[key] !== undefined && body[key] !== null;
       const requested = ["rotate", "scale", "translate"].filter(present).length;
       let local = [1, 0, 0, 1, 0, 0];
@@ -8420,9 +7510,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 move 原子（绝对矩阵；缺省 anchor = 折叠后包围盒中心）" });
     }
 
-    // **P2c-21 `convert_to_path` ✗**：**照 `write_convert_to_path` ✓** ⇒ **源对象 `data` 从日志取 ✗** ＋
-    //   **`points` ⇒ `nodes`（**零柄 ⇒ 贝塞尔退化成直线 ✓**）＋ 去掉 `points` ✓** ⇒
-    //   **`create_object{type:"path"}` ✓ ＋ `tombstone` 原对象 ✓**（**与服务端同为两条原子 ✓**）。
     if (path === "/api/tools/convert_to_path") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -8460,9 +7547,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 create_object{type:path}＋原对象 tombstone（与服务端同为两条原子）" });
     }
 
-    // **P2c-22 `convert_to_shape` ✗**：**照 `write_convert_to_shape` ✓** ⇒ **点列 ⇒
-    //   `geometry{kind:"polygon", points, bbox}` ＋ 顶层 `bbox` ✓**（**渲染与命中测试都认它 ✓**）⇒
-    //   **`create_object{type:"shape"}` ✓ ＋ `tombstone` 原对象 ✓**。
     if (path === "/api/tools/convert_to_shape") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -8503,22 +7587,17 @@ async function withKernel(doc, fn) {
                     note: "已写入 create_object{type:shape}＋原对象 tombstone（与服务端同为两条原子）" });
     }
 
-    // **P2c-23 `liquify_push` ✗**：**照 `write_liquify(…, "push")` ✓**。
     if (path === "/api/tools/liquify_push") {
       return p2cLiquify("push");
     }
 
-    // **P2c-24 `liquify_pinch` ✗**：**照 `write_liquify(…, "pinch")` ✓**。
     if (path === "/api/tools/liquify_pinch") {
       return p2cLiquify("pinch");
     }
 
-    // **P2c-25 `liquify_twirl` ✗**：**照 `write_liquify(…, "twirl")` ✓**。
     if (path === "/api/tools/liquify_twirl") {
       return p2cLiquify("twirl");
     }
-    // **P2c-26 `sample_color` ✗**：**服务端渲染 1×1 读裸像素 ✓** ⇒ **∴ 本地用内核
-    //   渲染 1×1 的 PNG ✗** ⇒ **∴ 在浏览器里解码读像素 ✓**（**与客户端所见同源 ✓**）。
     if (path === "/api/tools/sample_color") {
       const x = Number(body.x !== undefined ? body.x : q.get("x"));
       const y = Number(body.y !== undefined ? body.y : q.get("y"));
@@ -8539,26 +7618,15 @@ async function withKernel(doc, fn) {
       } catch (err) { return p2cKernel501(err); }
     }
 
-    // **P2c-27 `analyze_region` ✓**：**照服务端 `read_analyze_region` 逐字段 ✓**（第 六百六十二 轮 ✓）。
-    //   **∴ 此前本地返回的是**另一套载荷 ✗**（`region`／`mean_rgba`／`std_rgba`／
-    //   `histogram_16bins` ✓）⇒ **∴ 同一端点两套契约 ✗** —— **∴ 调用方（AI 客户端 ✓）
-    //   按服务端字段读 `dominant_colors[].share`／`avg_brightness` 时**在本地恒缺 ✗**。
     //   **∴ 现在**：裸像素走内核 `render_region_rgba` ✓（**不再解码 PNG ✓**），
-    //   统计口径（16³ 桶 ✓／桶内均值 ✓／整数除法 ✓／f64 亮度 ✓／冷暖 ✓）与服务端**逐位同源 ✓**。
     if (path === "/api/tools/analyze_region") {
-      // **∴ 报错口径照服务端 ✗**：`require_object` 缺 ⇒「缺少必填参数 region」✓；
-      //   有但不是盒 ⇒「region 必须是 {x,y,w,h} 或 [x,y,w,h]」✓。
       if (body.region === undefined || body.region === null ||
           (typeof body.region !== "object")) {
         return p2Bad("缺少必填参数 region");
       }
       const region = p2cParseRegion(body.region);
       if (!region) return p2Bad("region 必须是 {x,y,w,h} 或 [x,y,w,h]");
-      // **∴ `compare_with_reference` 只收布尔 ✗**（照服务端 `validate_args` 的
-      //   `ParamKind::Boolean ⇒ value.is_boolean()` ✓）：**∴ 旧写法** `=== true`
-      //   把 `"yes"` **静默当成没请求** ✗ —— **∴ 就是**「静默降级形态 4」✗
       //   （`read_canvas: "yes"` 静默当 false 的同一种 ✓）⇒ **∴ 服务端 400 点名参数，
-      //   本地也必须 400 ✓**（**∴ 否则同一请求两边一个 400 一个 200 ✓**）。
       const flag = body.compare_with_reference;
       if (flag !== undefined && flag !== null && typeof flag !== "boolean") {
         const kind = Array.isArray(flag) ? "array" : typeof flag === "object" ? "object" : typeof flag;
@@ -8572,10 +7640,8 @@ async function withKernel(doc, fn) {
       const pixels = rendered.rgba;
       const width = rendered.w, height = rendered.h;
       if (!pixels || pixels.length === 0) {
-        // **∴ `PreconditionFailed ⇒ 409` ✗**（`http.rs:392` ✓）—— **∴ 不是 400 ✓**。
         return p2Precon("这块区域没有像素可分析");
       }
-      // **∴ 16³ 桶 ✗**：每通道高 4 位 ✓；同时累计桶内**通道和** ✓（回桶内平均色 ✓）。
       const SIDE = 16;
       const counts = new Float64Array(SIDE * SIDE * SIDE);
       const sumsR = new Float64Array(SIDE * SIDE * SIDE);
@@ -8589,14 +7655,11 @@ async function withKernel(doc, fn) {
         const bucket = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
         counts[bucket] += 1;
         sumsR[bucket] += r; sumsG[bucket] += g; sumsB[bucket] += b;
-        // **∴ 运算顺序照 Rust ✗**：`((0.299r) + (0.587g)) + (0.114b)` ✓（**f64 逐位同源 ✓**）。
         brightness += 0.299 * r + 0.587 * g + 0.114 * b;
         if (r > b) warm += 1;
         else if (b > r) cool += 1;
       }
       const total = Math.max(1, Math.floor(pixels.length / 4));
-      // **∴ 稳定排序（计数降序、桶号升序兜底 ✓）✗**：**∴ 不靠引擎的"稳定" ✓** ——
-      //   **∴ 并列时谁在前必须与服务端（稳定 `sort_by`）一致 ✓** ⇒ **∴ 显式拿桶号兜底 ✓**。
       const order = [];
       for (let i = 0; i < counts.length; i++) if (counts[i] > 0) order.push(i);
       order.sort((a, b) => (counts[b] - counts[a]) || (a - b));
@@ -8608,7 +7671,6 @@ async function withKernel(doc, fn) {
         const hex = "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
         return { r, g, b, hex, count, share: count / total };
       });
-      // **∴ 与参考图比 ΔE ✗**（**只在明确要 ✓**；**比不了就说比不了 ✓**，**绝不静默给 0 ✗**）。
       let comparison = null;
       if (body.compare_with_reference === true) {
         const cmp = await p2cCompareWithReference(width, height, pixels);
@@ -8623,26 +7685,14 @@ async function withKernel(doc, fn) {
         pixels: total,
         comparison_with_reference: comparison,
         dominant_colors: dominant,
-        // **0..1** ✓（÷255 ✓）
         avg_brightness: brightness / total / 255.0,
         warm_pixels: warm,
         cool_pixels: cool,
-        // **暖/(暖+冷)** ✓ —— 恒在 0..1 ✓、不会除零 ✓（相等不计入任何一边 ✓）。
         warm_cool_ratio: (warm + cool === 0) ? 0.5 : warm / (warm + cool),
       });
     }
 
-    // **P2c-28 `export_png` ✗**：**服务端渲染裸像素→缩放→编码 PNG→落盘／回 `archive_base64` ✓**
-    //   ⇒ **∴ 本地无文件系统 ✗** ⇒ **∴ 用内核渲染整幅（**`region` 缺省整幅 ✓**）✗** ⇒
-    //   **∴ 返回 `blob:` URL（**可直接下载／预览 ✓**）＋ `archive_base64`（**与服务端同名字段 ✓**）**。
     if (path === "/api/tools/export_png") {
-      // **`return_image`／`max_px` ✓**（照 `tools_io.rs:429` 的 `explicit_max_px` ＋
-      //   `:738` 的内嵌图 ✓）：`max_px` **总是校验** ✓（非法在建图前报 ✓）；
-      //   `return_image:true` ⇒ 在既有 `archive_base64` 之外**再**给 `image{…}` ✓
-      //   （缺省长边 512 ✓，超限缩小并给 `scaled_from`／`scaled_note` ✓）。
-      //   **∴ 缺省一格不动 ✗**：不传时照旧**总是**回 `archive_base64` ✓（本地没有落盘文件 ✓）；
-      //     服务端只在 `return_image` 时回 `image`，本地那个 `archive_base64` 是**既有契约** ✓，
-      //     不属于本参数的行为 ⇒ 不借这次改动删它 ✓。
       const exBool = (key) => {
         const value = body[key];
         if (value === undefined || value === null) return { value: false };
@@ -8662,9 +7712,7 @@ async function withKernel(doc, fn) {
         }
         exMaxPx = Math.min(8192, Math.max(1, raw));
       }
-      // **`lod` ✓**（期 4 取样档位 ✓；UI 的「导出分辨率」下拉就在发它 ✓）：
       //   服务端 `render_region_with_lod` 的语义是**每 `2^lod` 个像素取一个** ✓（`step` ✓），
-      //   输出尺寸 `ceil(边长 / step)` ✓ ⇒ 本地照同一口径做**步进取样** ✓（不新造重采样 ✓）。
       let exLod = 0;
       if (body.lod !== undefined && body.lod !== null) {
         const raw = body.lod;
@@ -8687,10 +7735,6 @@ async function withKernel(doc, fn) {
         rw = Math.max(1, Math.min(cw - rx, Math.floor(Number(body.region.w) || cw)));
         rh = Math.max(1, Math.min(ch - ry, Math.floor(Number(body.region.h) || ch)));
       }
-      // **`deterministic` 的缩放闸 ✓**（照 `tools_io.rs:584`）：只认 `=== true`；
-      //   语义是「**不做缩放**」 ✓ ⇒ 只要 width／height／max_edge 会改变尺寸就 **400** ✓
-      //   （本地不做缩放导出 ✓ ⇒ 更要说清 ✗，不能收下参数再当没看见 ✓）。
-      //   **∴ 位置 ✗**：必须放在 `rw／rh` 算出来**之后** ✓（放前面会 `Cannot access 'rw' before initialization` ✓）。
       if (exDeterministic) {
         const wantW = body.width === undefined || body.width === null ? null : Number(body.width);
         const wantH = body.height === undefined || body.height === null ? null : Number(body.height);
@@ -8705,7 +7749,6 @@ async function withKernel(doc, fn) {
       }
       try {
         // **`lod` 的取样 ✓**（步进 1/2/4/8 ✓；与服务端 `render_region_with_lod` 同口径 ✓）：
-        //   输出 `ceil(边长 / step)` ✓；每个输出像素取源图 `(x*step, y*step)` ✓。
         const step = 1 << exLod;
         let outW = rw, outH = rh;
         let png;
@@ -8742,7 +7785,6 @@ async function withKernel(doc, fn) {
                           lod: exLod,
                           mime_type: "image/png", url, archive_base64: p2cB64(png),
                           note: "本地无文件系统 ⇒ 不落盘；url 可直接打开/下载，archive_base64 与服务端同名字段" };
-        // **附加内嵌图 ✓**（只在 `return_image:true` 时出现 ✓ —— 既有 `archive_base64` 不动 ✓）。
         if (exWantsImage) {
           const cap = exMaxPx === null ? 512 : exMaxPx;
           if (outW <= cap && outH <= cap) {
@@ -8750,7 +7792,6 @@ async function withKernel(doc, fn) {
                               width: outW, height: outH };
           } else {
             try {
-              // **超限 ⇒ 用**同一档 lod 的 RGBA**再缩 ✓**（`tools_io.rs:742` 同义 ✓）：
               //   **∴ 顺序 ✗**：先 lod 取样、再按 max_px 缩 ✓（与服务端 render→scale 一致 ✓）。
               const src = lodRgba || await (async () => {
                 const { rgba, w, h } = await p2cRenderRgba(rx, ry, rw, rh);
@@ -8761,7 +7802,6 @@ async function withKernel(doc, fn) {
               const imageH = Math.max(1, Math.round(src.h * ratio));
               let small;
               if (exDeterministic) {
-                // **deterministic ⇒ 最近邻** ✓（与 `tools_io.rs:597` 同一取舍 ✓）
                 small = new Uint8Array(imageW * imageH * 4);
                 for (let y = 0; y < imageH; y += 1) {
                   const sy = Math.min(src.h - 1, Math.floor(y * src.h / imageH));
@@ -8798,14 +7838,10 @@ async function withKernel(doc, fn) {
       } catch (err) { return p2cKernel501(err); }
     }
 
-    // **P2c-29 `export_project` ✗**：**服务端打 `.yanshi` tar 包 ✓** ⇒ **∴ 本地打 JSON 工程包 ✗**
-    //   （**`meta` ＋ 原子日志 ＋ 引用的 blob（**base64，有上限，如实报告 ✓**）**）⇒ **∴ 返回 `blob:` 下载 URL ✓**。
     if (path === "/api/tools/export_project") {
       const rows = await atomsOf(handle, doc);
       const atoms = rows.map((r) => r.atom);
       const { w, h, color_space } = p2cDocSize(rows);
-      // **引用闭包与服务端同口径 ✓**（第 1440 轮审计：旧版只看 `payload.bitmap.blob_hash` ✗
-      // ⇒ `import_image` 的图**不会被嵌进工程包** ✗ 且**不记 `skipped_blobs`** ✗ 静默丢数据 ✓）
       const refs = p2BlobRefsOfAtoms(atoms);
       const { getBlob } = await import("./store.js");
       const blobs = {};
@@ -8839,9 +7875,6 @@ async function withKernel(doc, fn) {
                     note: "JSON 工程包（meta＋原子日志＋引用的 blob）；用 import_project 可导回" });
     }
 
-    // **P2c-30 `import_project` ✗**：**服务端从路径读工程包 ✓** ⇒ **∴ 本地从请求 body
-    //   收 JSON 工程包 ✗**（**PWA 没有服务端文件路径可用 ✓**）⇒ **∴ 校验后逐条写入原子 ✓**
-    //   （**`seq` 重排 ✓，**`id` 保留或再生 ✓**）＋ 恢复内嵌 blob ✓**。
     if (path === "/api/tools/import_project") {
       const project = body.project && typeof body.project === "object" ? body.project : body;
       const atoms = project.atoms;
@@ -8890,22 +7923,6 @@ async function withKernel(doc, fn) {
                     note: "原子已按包内顺序写入（seq 重排）；未知 kind 的条目被跳过（如实报告）" });
     }
 
-    // **P2c-31 `import_psd` ✗**（**第 六百七十三 轮：由「如实 501」改成真实现 ✓**）：
-    //   **∴ 三步都不可省，照 `tools_psd.rs:23 write_import_psd` ✓**：
-    //   **① 校验 blob_hash**（**先 `require_str` 的 `missing(key)` 兜底 ✓ → 再 `BlobHash::from_str`
-    //     的规范化＋校验 ✓：取**最后一个** `sha256:`、截到 `?#&/` 或 71 字符、**必须小写**十六进制 ✗
-    //     —— 旧 `p2BlobHashOk` 收大写 ⇒ 与 `atom.rs:92` 不一致，**这里不用它** ✓）；
-    //   **② 取 PSD 字节**（**库里没有 ⇒ 404 `blob {规范化hash} 不存在` ✓ —— 权威是
-    //     `blob.rs:580 missing_blob`，文案是 `Display`＝规范化后的串 ✗ **不是用户原样给的写法** ✓，
-    //     判据 §G4 拿 `yanshi://blob/…?x=1` 形态抓这一点 ✓**）；
-    //   **③ 解合成图 ⇒ blob 先行 ⇒ 复用 import_image 的净荷形状 ✗**（**`p2DecodePsd` 是
-    //     `psd.rs:58 decode_psd` 的逐字移植 ✓；解析失败 ⇒ 400 前缀「PSD 解析失败：」✓；
-    //     `store().put(rgba)` ⇒ 内核 `blob_put` 取**内容哈希** ⇒ **与服务端同一 sha256 ⇒
-    //     两边 composite 的 blob_hash 逐字符相等 = 解码逐字节正确的最强恒等式 ✓**；
-    //     净荷不写 `source` ✓ —— 服务端的 `import_args` 就没有那项，第 251 轮注释说的
-    //     「顶层放」只对**调用方给的** source 成立 ✓**）；
-    //   **④ 回执加 `source:{format:"psd",width,height,note} ＋ blob_decodable ✓**（**`x-yanshi-raw`
-    //     在内核支持清单里 ⇒ 恒 true ✓，与服务端同值 ✓**）。
     if (path === "/api/tools/import_psd") {
       const specBad = p2ValidateArgsFor("import_psd", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -8913,7 +7930,6 @@ async function withKernel(doc, fn) {
       if (typeof rawHash !== "string") {
         return p2ToolFailure(400, "invalid_argument", "缺少必填参数 blob_hash");
       }
-      // **规范化照 `atom.rs:72 from_str` ✗**：取最后一个 `sha256:` 之后，截到 `?#&/` 或 71 字符。
       const idx = rawHash.lastIndexOf("sha256:");
       let candidate = idx >= 0 ? "sha256:" + rawHash.slice(idx + 7) : rawHash;
       candidate = candidate.split(/[?#&/]/)[0].slice(0, 71);
@@ -8943,12 +7959,7 @@ async function withKernel(doc, fn) {
                       reason: "内核 blob_put 未返回哈希 ⇒ 本地不猜 ✗", server: false }, 501);
       }
       await putBlob(handle, blobHash, Array.from(rgba));
-      // **提交前守卫 ✗**（**第 六百七十四 轮：此前只查「在不在活层表」✗ 三处真分叉 ✓**：
-      //   已删层本地 404「不存在」而服务端 409「图层 X 已删除，import_image 被拒绝」✓；
-      //   重复 `object_id`（含墓碑 ⇒ 服务端 `contains_key`）本地**照写不误**✓ 而服务端 409
-      //   「对象 X 已存在」✓——回执 ok 状态里却没有 ⇒ **静默降级形态③** ✓）：
       //   **走同一份 `p2RefGuard`**（**服务端 `validate_commit` 顺序 ✓：blob（合成图已先落库 ⇒ 必过）
-      //   ⇒ 对象唯一 ⇒ 图层存活**，两句话各查各的 ✗ 不许混 ✓）。
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const layerId = typeof body.layer_id === "string" ? body.layer_id : null;
@@ -8978,11 +7989,6 @@ async function withKernel(doc, fn) {
                     note: "已在本地原子日志写入 import_image（合成图先落 blob 再引原子 ⇒ 撤销可复原 ✓）" });
     }
 
-    // **P2c-32 `import_asset` ✗**：**服务端把文件导进工作区资产缓存 ✓** ⇒ **∴ 本地对
-    //   `kind:"texture"`**优先存 `data_base64` 上传的字节 ✓**（**与前端与服务端口径一致 ✗
-    //   `write_import_asset` 也存这同一份字节 ✓**）；**∴ 没给 `data_base64` 时**才退回按名字取随包纹理 ✓**
-    //   （**并如实标 `source:"bundled"`✗ 不再冒充用户的上传 ✓**）；
-    //   **∴ `brush`／`palette` 等本地是随包静态资源 ✗** ⇒ **∴ 明确 501 ✓**。
     if (path === "/api/tools/import_asset") {
       const kind = body.kind;
       if (typeof kind !== "string" || !kind) return p2Bad("kind 必填（字符串）");
@@ -8996,8 +8002,6 @@ async function withKernel(doc, fn) {
       }
       let bytes, source;
       if (typeof body.data_base64 === "string" && body.data_base64.length) {
-        // **∴ 用户从本机选的字节 ✗**：**与前端 `importAssetFile` 与服务端 `write_import_asset` 同一口径 ✓**
-        //   （**此前本分支**无视 `data_base64`✗ 去随包取同名文件** ⇒ **用户上传被静默丢弃 ✓ 是缺陷 ✗**）
         try {
           if (typeof Buffer !== "undefined" && Buffer.from) {
             bytes = new Uint8Array(Buffer.from(body.data_base64, "base64"));
@@ -9016,7 +8020,6 @@ async function withKernel(doc, fn) {
         }
         source = "upload";
       } else {
-        // **∴ 没上传字节 ✗**：**才**按名字取随包纹理 ✓（**如实标 source ⇒ 不冒充用户的上传 ✓**）
         try {
           const res = await fetch("/textures/" + encodeURIComponent(name), { cache: "no-store" });
           if (!res.ok) {
@@ -9043,8 +8046,6 @@ async function withKernel(doc, fn) {
                         : "未提供 data_base64 ⇒ 存的是随包同名纹理" });
       } catch (err) { return p2cKernel501(err); }
     }
-    // **P2c-33 `new_document` ✗**：**照 `write_new_document` ✓** ⇒ **写 `create_document` 原子 ✓**。
-    //   **∴ 已有创建原子的文档拒绝再建 ✗**（**∴ 否则折叠层会看到两条创建记录 ✓**）。
     if (path === "/api/tools/new_document") {
       const docId = (typeof body.doc_id === "string" && body.doc_id) ? body.doc_id : doc;
       if (!docId) return p2Bad("doc_id 必填（字符串；或走 ?doc=）");
@@ -9066,8 +8067,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 create_document 原子" });
     }
 
-    // **P2c-34 `delete_document` ✗**：**照 `write_delete_document` ✓** ⇒ **删掉该文档的
-    //   全部原子＋文档元数据 ✓**（**blob 是内容寻址共享的 ✗ ⇒ **∴ 留给 `collect_garbage` ✓**）。
     if (path === "/api/tools/delete_document") {
       const documentId = body.document_id || body.doc_id || doc;
       if (typeof documentId !== "string" || !documentId) return p2Bad("document_id 必填（字符串）");
@@ -9093,8 +8092,6 @@ async function withKernel(doc, fn) {
                     note: "原子与文档元数据已删；blob 留给 collect_garbage 回收" });
     }
 
-    // **P2c-35 `list_documents` ✗**：**照 `read_list_documents` ✓** ⇒ **从 `docs` 表枚举 ✗** ＋
-    //   **宽高／层数／对象数从原子日志推导 ✓**。
     if (path === "/api/tools/list_documents") {
       const { tx: txFn, wrap: wrapFn } = await import("./store.js");
       const metas = await wrapFn(txFn(handle, "docs", "readonly").getAll());
@@ -9111,15 +8108,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, server: false, documents, count: documents.length });
     }
 
-    // **P2c-36 `declare_head` ✗**：**照 `write_declare_head` ✓** ⇒ **`declare_head` 原子 ✓**
-    //   （**`{base:{type, id}, reason?}` ✓**）。
-    //   **★ 三段参数校验照 `validate_args` ✓**（未知参数 → 必填 → 类型 ✓，见 `p2PresetSchemaCheck`）；
-    //   **★ base 必须存在 ✓**：`log.rs:946 validate_declare_head` 在**提交期**查 ⇒
-    //     原子缺失 `reference_not_found: declare_head 的 base 原子 X 不在日志中` ✓、
-    //     检查点缺失 `检查点 X 不存在` ✓。**旧本地两样都不查** ✗ ⇒
-    //     写进一条**解不出的跳变** ⇒ `state@seq` 在服务端会 400、本地会「看起来成功」 ✓。
-    //   **★ 文案照服务端逐字 ✗**：类型错误那句**只说「atom 或 checkpoint」**（即使
-    //     `declare_head` 也收 ✓）—— 照抄，不「顺手修正」✓。
     if (path === "/api/tools/declare_head") {
       let args;
       try {
@@ -9148,8 +8136,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 declare_head 原子；求值起点跳变由内核折叠层处理" });
     }
 
-    // **P2c-37 `get_state` ✗**：**照 `read_get_state` ✓** ⇒ **从原子日志推导 ✓**
-    //   （**`include_objects`／`include_hidden` 照服务端 ✓**）。
     if (path === "/api/tools/get_state") {
       const rows = await atomsOf(handle, doc);
       const st = p2cState(rows); // 内部按 `state@seq` 取窗口 ✓（跳变后旧段不在状态里 ✓）
@@ -9161,24 +8147,12 @@ async function withKernel(doc, fn) {
                     width: st.width, height: st.height, color_space: st.color_space,
                     layers, checkpoints: st.checkpoints,
                     derived_from: "atoms" };
-      // **`objects` 与 `list_objects` 同一份摘要 ✓**（服务端两处都走 `summary_object` ✓）：
-      //   **∴ 旧本地给的是 5 字段小形状 ✗**（`visible` 常为 null、还带 `deleted`）
-      //   ⇒ 同一对象在 `get_state` 与 `list_objects` 里**字段集不同** ✓；
-      //   过滤也错：把 `deleted` 当可见性 ✗（服务端 `include_hidden` 过滤的是**对象属性 `visible`** ✓）。
       if (includeObjects) {
         out.objects = p2ObjectSummaries(rows, { includeHidden });
       }
       return json(out);
     }
 
-    // **P2c-37b `describe_canvas` ✓**：**照 `read_describe_canvas` ✓**（`tools.rs:2971`）——
-    //   **纯派生读 ✓**：宽高／层摘要（含每层存活对象数）／选区／蒙版／内存估算／`counts` ✓。
-    //   **∴ 两个「服务端进程量」如实区分 ✗**（**不编数字 ✓**）：
-    //     · `server_rss_mb` ⇒ **本地不是服务端进程 ⇒ `null`** ✓（**服务端非 Linux 也回 `null` ✓**）；
-    //     · `bytes_per_atom_avg` ⇒ **`0` = 不可判** ✓（**与它自己「原子数 < 100 ⇒ 0」同一含义 ✓**）。
-    //   **∴ 选区**只列未删的 ✓；**蒙版连墓碑都列** ✓（**服务端那一行就是 `state.masks.values()`，
-    //     没有 `is_deleted()` 过滤 ✓ —— 照抄，不「顺手修好」✗**）。
-    //   **∴ `estimated_memory_bytes` = 存活对象数 × 180 ✓**（**服务端 O(1) 估算 ✓ 不是 RSS**）。
     if (path === "/api/tools/describe_canvas") {
       const specBad = p2ValidateArgsFor("describe_canvas", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -9218,13 +8192,7 @@ async function withKernel(doc, fn) {
                     server: false });
     }
 
-    // **P2c-38 `get_resolved_state` ✓**：**照 `read_get_resolved_state` ✓** ——
-    //   **必填 `object_id` ✓**，回**单个对象**的解析结果 ＋ **`bbox`** ✓
-    //   （**∴ 旧实现回文档级载荷 ✗**：`object_id` 被无视、也没有 `bbox` ⇒ 与服务端**两套契约** ✗；
     //   **∴ 而 `bbox` 正是「包围盒宽高」唯一可观测面 ✓** —— `transform_object` 只回 `anchor` ✓）。
-    //   **∴ `type` 照 `format!("{:?}").to_lowercase()` ✓** ⇒ **`raster_patch` ⇒ `rasterpatch` ✗**
-    //   （**不能直接回本地 `view.type` ✓**）。
-    //   **∴ 墓碑对象仍算「在状态里」✓**（`state.objects` 有它 ✓）⇒ 只有「创建被 revert」才是 404 ✓。
     if (path === "/api/tools/get_resolved_state") {
       for (const key of Object.keys(body)) {
         if (P2_FRAMEWORK_PARAMS.includes(key) || key === "object_id") continue;
@@ -9260,7 +8228,6 @@ async function withKernel(doc, fn) {
     }
 
     // **P2c-39 `get_render_status` ✗**：**照 `read_get_render_status` ✓** ⇒ **从快照元数据推导 ✓**
-    //   （**快照序号 ≥ 该原子序号 ⇒ 视为已渲染 ✓**）。
     if (path === "/api/tools/get_render_status") {
       const atomId = body.atom_id;
       if (typeof atomId !== "string" || !atomId) return p2Bad("atom_id 必填（字符串）");
@@ -9278,8 +8245,6 @@ async function withKernel(doc, fn) {
                     note: "本地渲染是按需的；rendered 指已有覆盖该原子的快照" });
     }
 
-    // **P2c-41 `set_reference` ✗**：**服务端记进偏好 ✓** ⇒ **∴ 本地写同一份 `prefs` 表 ✓**
-    //   （**`get_preferences` 能读回来 ✓**）。
     if (path === "/api/tools/set_reference") {
       const blobHash = body.blob_hash;
       if (typeof blobHash !== "string" || !blobHash) return p2Bad("blob_hash 必填（字符串）");
@@ -9299,7 +8264,6 @@ async function withKernel(doc, fn) {
                     note: "参考图只记在偏好里 ⇒ 文档未被改动（查看器据此叠一层半透明图）" });
     }
 
-    // **P2c-42 `clear_reference` ✗**：**照 `write_clear_reference` ✓** ⇒ **偏好键置空即删 ✓**。
     if (path === "/api/tools/clear_reference") {
       const { tx: txFn, wrap: wrapFn } = await import("./store.js");
       for (const key of ["reference.blob_hash", "reference.opacity", "reference.position"]) {
@@ -9307,7 +8271,6 @@ async function withKernel(doc, fn) {
       }
       return json({ ok: true, server: false, cleared: true });
     }
-    // **P2c-43 `collect_diagnostics` ✗**：**照 `read_collect_diagnostics` ✓** ⇒ **从原子日志＋环境推导 ✓**。
     if (path === "/api/tools/collect_diagnostics") {
       const rows = await atomsOf(handle, doc);
       const byKind = {};
@@ -9327,19 +8290,8 @@ async function withKernel(doc, fn) {
                     derived_from: "atoms" });
     }
 
-    // **P2c-44 `collect_garbage` ✗**：**照 `read_collect_garbage` ✓** ⇒ **扫描 blob 库 ✗** ＋
-    //   **引用集合从原子日志推导 ✓**（**与服务端同口径：递归收 `blob_hash`/`blob` 键 ✓**
-    //   —— 第 1440 轮审计：旧版只看 `payload.bitmap.blob_hash` ✗ ⇒ `import_image` 的
-    //   `payload.blob_hash` 等**全部隐形** ✗ ⇒ `confirm:true` **删在用的 blob** ✗ 数据丢失 ✓）；
-    //   **`confirm:true` 才真删 ✓**。
     if (path === "/api/tools/collect_garbage") {
       const confirm = body.confirm === true;
-      // **`ttl_seconds`：只回收"够老"的孤儿** ✓（2026-11-05 ✓；照服务端 `read_collect_garbage` ✓）
-      //   **∴ 不传 ⇒ 保持原样**（删**全部**孤儿 ✓）：本地没有"工作区 TTL 设置" ✓
-      //     ＋ 已有判据（`tool-pwa-gc-references` ✓）断的就是"confirm:true 立刻回收" ✓
-      //     ⇒ **∴ 加一个缺省 TTL 会把那条判据变成红** ✗（而它守的是"别删在用的 blob" ✓ 更要紧 ✓）。
-      //   **∴ 传了 ⇒ 只删"年龄 ≥ ttl"的** ✓：`at` 缺失（老记录）按**年龄未知**处理 ✓ ——
-      //     与"不传就全删"一致（**∴ 只会更保守，不会更激进** ✓），并在回执里报数 ✓。
       let ttlSeconds = null;
       if (body.ttl_seconds !== undefined && body.ttl_seconds !== null) {
         const n = Number(body.ttl_seconds);
@@ -9381,9 +8333,6 @@ async function withKernel(doc, fn) {
                       : "试运行：加 confirm:true 才真删" });
     }
 
-    // **P2c-45 `blob_gc` ✗**：服务端做冷热分层 ✓ ⇒ 本地无冷存储 ⇒ cold 恒 0 ✓；
-    //   但**回收语义照服务端** ✓：dry_run 缺省 true；真删要 dry_run:false ＋ confirm:true；
-    //   demote 本地不可用 ⇒ 明确 501（**不拿「回收了 0 个」冒充降冷成功** ✗）。
     if (path === "/api/tools/blob_gc") {
       const dryRun = body.dry_run === undefined ? true : body.dry_run;
       if (typeof dryRun !== "boolean") return p2Bad("dry_run 必须是布尔值");
@@ -9430,15 +8379,12 @@ async function withKernel(doc, fn) {
                       : "已删除无引用 blob；本地无冷存储分层 ⇒ 降冷不可用" });
     }
 
-    // **P2c-46 `get_inflight` ✗**：**照 `read_get_inflight` ✓** ⇒ **本地无后台任务注册表 ✗**
-    //   ⇒ **∴ 如实报空表 ✓**（**∴ 不是"没实现"✗**）。
     if (path === "/api/tools/get_inflight") {
       const wanted = typeof body.doc_id === "string" && body.doc_id ? body.doc_id : doc;
       return json({ ok: true, server: false, doc_id: wanted, inflight: [], count: 0,
                     note: "本地无后台任务注册表（渲染/导出都是同步完成的）" });
     }
 
-    // **P2c-47 `get_job` ✗**：**本地无任务注册表 ✗** ⇒ **∴ 按"查不到任务"如实 404 ✓**。
     if (path === "/api/tools/get_job") {
       const jobId = body.job_id;
       if (typeof jobId !== "string" || !jobId) return p2Bad("job_id 必填（字符串）");
@@ -9446,7 +8392,6 @@ async function withKernel(doc, fn) {
                     reason: "任务 " + jobId + " 不存在（本地无任务注册表）" }, 404);
     }
 
-    // **P2c-48 `cancel_job` ✗**：**本地无任务注册表 ✗** ⇒ **∴ 如实 404 ✓**。
     if (path === "/api/tools/cancel_job") {
       const jobId = body.job_id;
       if (typeof jobId !== "string" || !jobId) return p2Bad("job_id 必填（字符串）");
@@ -9454,8 +8399,6 @@ async function withKernel(doc, fn) {
                     reason: "任务 " + jobId + " 不存在（本地无任务注册表，无可取消）" }, 404);
     }
 
-    // **P2c-49 `cancel_operation` ✗**：**照 `write_cancel_operation` 的"无可取消"分支 ✓**
-    //   ⇒ **∴ 本地没有在飞的操作 ✗** ⇒ **∴ 如实报 `cancelled:false` ✓**。
     if (path === "/api/tools/cancel_operation") {
       const opId = body.operation_id || body.op_id;
       if (typeof opId !== "string" || !opId) return p2Bad("operation_id 必填（字符串）");
@@ -9463,7 +8406,6 @@ async function withKernel(doc, fn) {
                     note: "本地没有在飞的操作，无可取消" });
     }
 
-    // **P2c-50 `find_atom` ✗**：**照 `read_find_atom` ✓** ⇒ **按 `kind`／`actor`／`object_id`／
     //   `layer_id`／`since_seq` 过滤 ✓**（**`limit` 缺省 200、上限 2000 ✓**）。
     if (path === "/api/tools/find_atom") {
       const sinceArg = p2Count(body.since_seq, "since_seq");
@@ -9507,9 +8449,7 @@ async function withKernel(doc, fn) {
                     next_since: atoms.length ? atoms[atoms.length - 1].seq : null });
     }
 
-    // **P2c-51 `get_atom` ✗**：**照 `read_get_atom` ✓** ⇒ **按 `atom_id` 取整条原子 ✓**。
     if (path === "/api/tools/get_atom") {
-      // **入口校验照服务端 `validate_args` ✓**（缺 `atom_id`／未知键都由入口拒 ✓）。
       const specBad = p2ValidateArgsFor("get_atom", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const atomId = body.atom_id;
@@ -9518,8 +8458,6 @@ async function withKernel(doc, fn) {
       const found = rows.find((r) => r.atom && r.atom.id === atomId);
       if (!found) return p2Missing("原子 " + atomId + " 不在日志里");
       const a = found.atom;
-      // **字段照服务端 `read_get_atom` ✓**（`tools.rs:21030`）：`message`／`label`／
-      //   `changeset_id`／`parents` **一直都有** ✓ ⇒ **∴ 旧本地只给六个字段 ✗** ⇒ 调用方读不到标签 ✓。
       return json({ ok: true, server: false, atom_id: a.id, seq: found.seq, kind: a.kind,
                     actor: a.actor === undefined ? null : a.actor,
                     session: a.session === undefined ? null : a.session,
@@ -9531,11 +8469,6 @@ async function withKernel(doc, fn) {
                     payload: a.payload === undefined ? null : a.payload });
     }
 
-    // **P2c-56 `get_stroke_log` ✓**（**照 `read_get_stroke_log` ✓**，`tools.rs:8818`）：
-    //   **∴ 一笔一行的可审计视图 ✓**：只列**笔触**（`source.kind` ∈ brush／medium／draw ✓），
-    //   坐标原样回 ✓，压力给 min/max/first/last ✓；已撤销的按「最近一次 revert／reapply」排除 ✓。
-    //   **∴ 与 `list_atoms` 的口径差 ✓**：这条**认 Reapply**（撤了又回来算 live ✓），
-    //   `list_atoms` 只认 Revert（**那处不改** —— 服务端就是如此 ✓）。
     if (path === "/api/tools/get_stroke_log") {
       const specBad = p2ValidateArgsFor("get_stroke_log", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -9558,7 +8491,6 @@ async function withKernel(doc, fn) {
       const groupFilter = strOf("group_id");
       const newestFirst = strOf("order") === "newest";
       const rows = await atomsOf(handle, doc);
-      // **最近一次动作胜出 ✓**（服务端 `last_action` ✓）：同一目标的 revert 后又 reapply ⇒ live ✓。
       const lastAction = new Map();
       for (const r of rows) {
         const a = (r && r.atom) || {};
@@ -9582,7 +8514,6 @@ async function withKernel(doc, fn) {
         if (ps && typeof ps === "object" && !Array.isArray(ps)) {
           source = ps;
         } else {
-          // **普通矢量笔触的点列在 `payload.data` 里 ✓**（服务端第 2026-10-16 轮修的那条 ✓）。
           if (a.kind !== "draw_stroke" && a.kind !== "erase") continue;
           const data = pl.data;
           if (!(data && typeof data === "object" && !Array.isArray(data))) continue;
@@ -9666,10 +8597,6 @@ async function withKernel(doc, fn) {
       });
     }
 
-    // **P2c-57 `list_atoms` ✓**（**照 `read_list_atoms` ✓**，`tools.rs:20779`）：
-    //   **∴ 按 seq 倒序 ✓**（新的在前 ✓）＋ label／layer／brush／group／bbox／since 六条筛选 ✓
-    //   ＋ `offset`／`total`／`has_more` 真分页 ✓ ＋ `origin`／`stored_origin` 来源口径 ✓
-    //   ＋ 非笔迹原子**缺省藏起来但**数出来 ✓（`hidden_non_stroke` —— 「不是没有，是被藏了」✓）。
     if (path === "/api/tools/list_atoms") {
       const specBad = p2ValidateArgsFor("list_atoms", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -9689,7 +8616,6 @@ async function withKernel(doc, fn) {
       if (thumbArg.error) return thumbArg.error;
       const limit = limitArg.value, offset = offsetArg.value, since = sinceArg.value;
       const askedThumb = thumbArg.value;
-      // **不许 `as u32` 回绕成 0 ✗**（服务端第 738 轮；外部 S-12）⇒ 超限**响亮报错** ✓。
       if (askedThumb > 4294967295) {
         return p2Bad("thumb_size 太大（" + askedThumb + "）⇒ 缩略图边长上限 4294967295（不许回绕成 0）");
       }
@@ -9708,7 +8634,6 @@ async function withKernel(doc, fn) {
         if (nums.length === 4) wantBbox = nums;
       }
       const rows = await atomsOf(handle, doc);
-      // **已撤销的不列 ✓**（只认 `revert` ✓；`reapply` 回来的仍隐藏 ✓ —— 服务端原样 ✓）。
       const reverted = new Set();
       for (const r of rows) {
         const a = (r && r.atom) || {};
@@ -9770,8 +8695,6 @@ async function withKernel(doc, fn) {
           region: Object.prototype.hasOwnProperty.call(pl, "region") ? pl.region : null,
         });
       }
-      // **缩略图 ✓**（服务端每条一次区域渲染 ✓）：单次最多 20 张 ✓、区域 >256×256 跳过 ✓、
-      //   渲染失败**不列也不计入 skipped** ✓（服务端 `if let Ok(...)` 同义 ✓）。
       let thumbs = 0;
       const skipped = [];
       if (wantThumb) {
@@ -9832,16 +8755,6 @@ async function withKernel(doc, fn) {
       });
     }
 
-    // **P2c-52 `get_ancestors` ✗**：**服务端走实例→master 链 ✓** ⇒ **∴ 本地从日志推导
-    //   `master_ref` 链 ✓**（**成环即停并标记 ✓**）。
-    //   **∴ 与服务端 `read_get_ancestors`（`tools.rs:8579`）逐条对齐 ✗**（本轮修 ✓）：
-    //   · **对象不在折叠状态 ⇒ `reference_not_found` ✗**（**旧本地静默给 `ok:true, count:0` ✓**
-    //     —— **「不存在」与「没有祖先」是两个答案 ✗ 混起来就是静默降级形态 4 ✓**）；
-    //     **判定 = 有创建原子且创建未被抑制 ✗**（**∴ 照服务端 `state.objects.contains_key` ✓——
-    //     折叠状态**含**被 tombstone 标记的对象 ✓：实测服务端对 `deleted_by` 有值的对象照样答 ✓**）；
-    //   · **环检测照服务端 `visited`（初始为空 ✗ 不含查询对象自己 ✓）**——
-    //     **∴ 自引用 master 服务端先记一条正常链再记 `cycle:true` ✗（两条 ✓）**，
-    //     旧本地把 `seen` 起点设为自己 ⇒ 只给一条 ✓ 数都对不上 ✗。
     if (path === "/api/tools/get_ancestors") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -9867,14 +8780,7 @@ async function withKernel(doc, fn) {
     }
 
     // **P2c-53 `get_descendants` ✗**：**`get_ancestors` 的反向 ✓** ⇒ **∴ 扫描所有对象的
-    //   `master_ref` 找指向该对象的实例 ✓**。
     //   **∴ 与服务端 `read_get_descendants` + `dependents_of`（`tools.rs:8610`／
-    //   `dirty.rs:473`）逐条对齐 ✗**（本轮修 ✓）：
-    //   · **对象不在折叠状态 ⇒ `reference_not_found` ✗**（**∴ 同上 ✓**）；
-    //   · **∴ 返回的是 id 字符串数组 ✗**（**`Vec<String>` ✓**）—— **旧本地给 `{object_id,layer_id}` 对象 ✓
-    //     ⇒ 按服务端形状写的调用方在本地层拿到的是错形状 ✓（静默 ✗：`ok:true` 看着都对 ✓）**；
-    //   · **∴ 只收 `type === "instance"` 的 ✓、传递闭包（BFS ≤ 64 层 ✓）✗**
-    //     —— **旧本地只收一层 ✗（孙实例漏掉 ✓）**；**tombstone 标记的实例照服务端不排除 ✓**
     //     （**`dependents_of` 只看 `state.objects` 里有没有 ✗ 不看 `deleted_by` ✓**）。
     if (path === "/api/tools/get_descendants") {
       const objectId = body.object_id;
@@ -9914,8 +8820,6 @@ async function withKernel(doc, fn) {
                     count: out.length, derived_from: "atoms" });
     }
 
-    // **P2c-54 `get_diff` ✗**：**照 `read_get_diff` ✓** ⇒ **`(from_seq, to_seq]` 的日志差分 ✓** ＋
-    //   **种类汇总 ＋ 涉及的对象／图层集合 ✓**。
     if (path === "/api/tools/get_diff") {
       const rows = await atomsOf(handle, doc);
       const head = rows.length ? rows[rows.length - 1].seq : 0;
@@ -9938,10 +8842,6 @@ async function withKernel(doc, fn) {
         if (pl.object_id) objects.add(pl.object_id);
         if (pl.layer_id) layers.add(pl.layer_id);
       }
-      // **字段名与服务端 `read_get_diff` 对齐** ✓（第 740 轮；外部审计 S-07 第 ④ 项）
-      //   **⚠ 我第 735 轮改的是 `web/api-local.js`** ✗ —— 那个文件是 `pwa-sync-viewer.mjs`
-      //   **从 `crates/yanshi-http/assets/` 拷出来的** ✓ ⇒ CI 一 sync 就把我的改动**覆盖回旧版** ✓
-      //   ⇒ 判据在 CI 上红（`✗ atom_count`）而本机绿 ✓ ⇒ **改到源上**才是真的 ✓。
       const limitArg = p2Count(body.limit, "limit");
       if (limitArg.error) return limitArg.error;
       const page = limitArg.value !== undefined ? inRange.slice(0, limitArg.value) : inRange;
@@ -9954,7 +8854,6 @@ async function withKernel(doc, fn) {
     }
 
     // **P2c-55 `get_dependency_graph` ✗**：**照 `read_get_dependency_graph` ✓** ⇒ **从日志推导 ✓**：
-    //   **∴ 节点＝对象 ✗**；**边＝实例→master ＋ 组→成员 ＋ `supersede` 版本链 ✓**。
     if (path === "/api/tools/get_dependency_graph") {
       const rows = await atomsOf(handle, doc);
       const st = p2cState(rows);
@@ -9987,15 +8886,10 @@ async function withKernel(doc, fn) {
                     derived_from: "atoms",
                     note: "本地从原子日志推导（实例/组/版本链）；服务端折叠层的完整依赖以其为准" });
     }
-    // **P2c-56 `batch` ✗**：**服务端在一个变更集里顺序执行子调用 ✓** ⇒ **∴ 本地把每个子调用
-    //   重新走一遍本 `local` 分发 ✓**（**`local` 是命名函数表达式 ⇒ **∴ 可递归 ✓**）⇒
-    //   **∴ 语义与逐个调用一致 ✓**（**本地无 changeset 机制 ⇒ **∴ 如实说明不回滚 ✓**）。
     if (path === "/api/tools/batch") {
       const calls = body.calls;
       if (!Array.isArray(calls) || calls.length === 0) return p2Bad("batch 至少需要一个调用（calls: [{tool, args}]）");
-      // **`slim_receipt` ✓**（`tools.rs:23591`）：**缺省 false ⇒ 完整回执不变 ✓**；
       //   **true ⇒ 砍掉逐笔回执**（`calls`／`results` 空数组 ✓，省掉的条数记在 `omitted_calls` ✓，
-      //   失败项仍在 `failed_calls` 里 ✓）。**执行照旧、照常落笔** ✓ —— 只改回执形状 ✓。
       const slimRaw = body.slim_receipt;
       if (slimRaw !== undefined && slimRaw !== null && typeof slimRaw !== "boolean") {
         return p2Bad("slim_receipt 必须是布尔值，得到 " + JSON.stringify(slimRaw));
@@ -10023,11 +8917,6 @@ async function withKernel(doc, fn) {
           break;
         }
         try {
-          // **★ 子调用必须走 `localDispatch` ✗ ★**（**∴ 这里原来写的是 `local(sub)` ✓**）：
-          //   **∴ `local` 是 `makeLocalApi` **返回**的那个具名函数表达式 ✓** ⇒ **∴ 它的名字
-          //   **只在它自己体内**可见 ✗**（**`localDispatch` 是**兄弟**作用域 ✓**）
-          //   ⇒ **∴ 于是**每个子调用都抛 `local is not defined` ✗ ⇒ **∴ 整批 `subcall_threw`** ✓
-          //   （**实测 ✓：`executed:1`、`results[0].reason:"local is not defined"`**）。**这修的是真 bug ✓**。
           const res = await localDispatch(sub);
           const ct = (res.headers && res.headers.get && res.headers.get("content-type")) || "";
           const parsed = ct.indexOf("application/json") >= 0
@@ -10057,8 +8946,6 @@ async function withKernel(doc, fn) {
     }
 
     // **P2c-57 `submit_offline` ✗**：**服务端校验离线原子后整批提交 ✓** ⇒ **∴ 本地做
-    //   同样的形状校验 ✗**（**8 字段封套 ＋ 已知 `kind` ✓**）⇒ **∴ 逐条 `putAtom` ✓**
-    //   （**本地无 stash 机制 ⇒ **∴ 校验不过直接 400 ✓，**如实说明 ✓**）。
     if (path === "/api/tools/submit_offline") {
       const list = Array.isArray(body.atoms) ? body.atoms : null;
       if (!list) return p2Bad("atoms 必填（数组）");
@@ -10096,9 +8983,6 @@ async function withKernel(doc, fn) {
                     note: "离线原子已整批写入（seq 重排）；本地无 stash 机制" });
     }
 
-    // **P2c-58 `resample` ✗**：**服务端重采样对象位图 ✓** ⇒ **∴ 本地在浏览器里解码该对象
-    //   的位图 ✗** ⇒ **∴ canvas 缩放（**`nearest` 关平滑 ✓／`bilinear` 开平滑 ✓**）✗** ⇒
-    //   **∴ 新位图 `blob_put` ＋ `supersede` 换掉 `bitmap` ✓**。
     if (path === "/api/tools/resample") {
       const objectId = body.object_id;
       if (typeof objectId !== "string" || !objectId) return p2Bad("object_id 必填（字符串）");
@@ -10121,16 +9005,10 @@ async function withKernel(doc, fn) {
       if ((targetW !== null && !(targetW > 0)) || (targetH !== null && !(targetH > 0))) {
         return p2Bad("width/height 必须是正整数");
       }
-      // **★ 倍率 `scale` ✗ ★**（本轮 ✓）：**服务端 `write_resample` 认 `scale`（`tools.rs:9538` ✓）
-      //   而前端 6483 只发 `scale` ✗ ⇒ 本地此前**只读 width/height**✗ ⇒ `scale` 被整个丢掉 ✓
-      //   且下面 `toW = targetW || fromW` ⇒ **静默按原尺寸重采样、冒充 `ok:true`** ✗（又一个静默降级 ✓）。
       const scaleNum = (body.scale !== undefined && body.scale !== null) ? Number(body.scale) : null;
       if (scaleNum !== null && !(scaleNum > 0)) {
         return p2Bad("scale 必须是正数（给了就是倍率，> 1 放大、< 1 缩小）");
       }
-      // **∴ 「width+height」与「scale」二者必居其一 ✗**（**照服务端 `write_resample` 的 match ✗ 都不给就报错 ✓ `tools.rs:9547`**）：
-      //   **∴ 为什么放在 `try` 之前 ✗**：**这条**不依赖源尺寸**⇒ 纯请求校验 ⇒ node 判据也能验到 ✓**（**下面缩放要浏览器 canvas ✗ node 里到不了 ✓**）
-      //   **∴ 而**旧行为 ✗：二者都不给 ⇒ `toW = targetW || fromW` ⇒ **静默按原尺寸重采样、冒充 `ok:true`** ✓（不报错、不缩放 ✓）
       if (!((targetW !== null && targetH !== null) || scaleNum !== null)) {
         return p2Bad("resample 需要 width 与 height，或 scale（二者之一，明确给）⇒ 二者都没给，不猜");
       }
@@ -10142,13 +9020,6 @@ async function withKernel(doc, fn) {
         const { getBlob } = await import("./store.js");
         const blobBytes = await getBlob(handle, blobHash);
         if (!blobBytes) return p2Missing("blob " + blobHash + " 不在本地 blob 库里");
-        // **原始 RGBA 位图不能当 PNG 喂给 `createImageBitmap`** ✓（第 742 轮；外部审计 S-11）
-        //   **⇒ 缺陷**：本仓自己的位图是 `image/x-yanshi-raw`（**裸 RGBA**）✓，而这段代码
-        //     **硬编码** `{ type: "image/png" }` ✗ ⇒ `createImageBitmap` **解析失败** ✓
-        //     ⇒ 本地重采样对**自家位图永远不工作** ✓（错误还被 `p2cKernel501` 包成 501 ✓，
-        //     看起来像"内核不支持"✓ —— 最误导的一种 ✓）。
-        //   **⇒ 修法**：按 `bitmap.mime_type` 分流 ✓ —— raw ⇒ 自己拼 `ImageData`（尺寸取对象里的
-        //     `width`/`height` ✓）；其它（真 PNG／JPEG）⇒ 仍走 `createImageBitmap` ✓。
         const mime = String((bitmap && bitmap.mime_type) || "");
         let srcBmp = null;
         let srcImageData = null;
@@ -10171,8 +9042,6 @@ async function withKernel(doc, fn) {
           srcBmp = await g.createImageBitmap(new Blob([new Uint8Array(blobBytes)], { type: mime || "image/png" }));
           fromW = srcBmp.width; fromH = srcBmp.height;
         }
-        // **∴ 目标尺寸优先级 ✗**（**与服务端 `write_resample` 一致 ✓ `tools.rs:9541` ✓**）：
-        //   **显式 width/height（两个都给）优先 ⇒ 其次 `scale`×源尺寸 ⇒ 二者都没给就明确报错 ✗ 不静默按原尺寸 ✓**
         let toW = targetW, toH = targetH;
         if ((toW === null || toH === null) && scaleNum !== null) {
           toW = Math.max(1, Math.round(fromW * scaleNum));
@@ -10181,8 +9050,6 @@ async function withKernel(doc, fn) {
         if (toW === null || toH === null) {
           return p2Bad("resample 需要 width 与 height，或 scale（二者之一，明确给）⇒ 二者都没给，不猜（此前会静默按原尺寸重采样、冒充成功 ✓）");
         }
-        // **∴ 目标尺寸也受画布上限约束 ✗**（**照服务端 S-06 ✓ `tools.rs:9563` ✓**）：
-        //   **超大倍率会在浏览器里 `createElement("canvas")` 直接吃下巨大内存 ✓ ⇒ 同样该拒 ✗**
         const MAX_EDGE = 16384, MAX_PIXELS = 1 << 28;
         if (toW > MAX_EDGE || toH > MAX_EDGE || toW * toH > MAX_PIXELS) {
           return p2Bad("resample 目标 " + toW + "×" + toH + " 超过画布上限（单边 " + MAX_EDGE +
@@ -10194,7 +9061,6 @@ async function withKernel(doc, fn) {
         const c2d = canvas.getContext("2d", { willReadFrequently: true });
         c2d.imageSmoothingEnabled = filterName === "bilinear";
         if (srcImageData) {
-          // 先把裸 RGBA 画进一张**源尺寸**的画布，再缩放画到目标画布 ✓
           const srcCanvas = g.document.createElement("canvas");
           srcCanvas.width = fromW; srcCanvas.height = fromH;
           srcCanvas.getContext("2d").putImageData(srcImageData, 0, 0);
@@ -10222,8 +9088,6 @@ async function withKernel(doc, fn) {
       } catch (err) { return p2cKernel501(err); }
     }
 
-    // **P2c-59 `revert` ✗**：**照 `write_history_atom(…, Revert, "atom_id")` ✓** ⇒
-    //   **`revert{target}` 原子 ✓**（**与 `restore_object` 分支同形 ✓**）。
     if (path === "/api/tools/revert") {
       let args;
       try {
@@ -10234,9 +9098,6 @@ async function withKernel(doc, fn) {
       const rows = await atomsOf(handle, doc);
       const target = rows.find((r) => r.atom && r.atom.id === atomId);
       if (!target) return p2Missing("目标原子 " + atomId + " 不在日志中");
-      // **跨求值起点的撤销 ✗**（`log.rs:893` ✓）：目标在 `declare_head` 之前 ⇒
-      //   **它已经烘进 base_state，折叠无法只凭表达式撤销它** ✓ ⇒ 服务端**提交期就拒绝** ✓。
-      //   **∴ 本地旧实现不查** ✗ ⇒ `restore_checkpoint` 之后 revert 旧原子：服务端 400、本地「成功」✓。
       const origin = p2EvalOriginSeq(rows);
       if (typeof target.seq === "number" && target.seq <= origin) {
         return p2Bad("目标原子 " + atomId + " (seq " + target.seq + ") 位于当前求值起点 seq "
@@ -10247,11 +9108,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 revert 原子；是否撤销由内核折叠层判定" });
     }
 
-    // **P2c-60 `revert_to` ✗**：**照 `write_revert_to` ✓** ⇒ **`declare_head{base:{type:"atom", id}}` ✓**。
-    //   **∴ 目标不存在时服务端报的是 `validate_declare_head` 那句**（`declare_head 的 base 原子 X 不在日志中` ✓），
-    //   不是 `revert` 那句「目标原子 X 不在日志中」✗（`log.rs:867`）—— 旧本地抄错了对象 ✓。
-    //   **∴ 本轮顺带修掉 `revert`／`reapply` 的缺目标文案 ✓**：旧本地写「不在日志里」✗ ⇒
-    //   服务端 `validate_history_refs` 是「不在日志**中**」✓（`get_atom` 那类才用「里」✓，`tools.rs:20283`）。
     //   **∴ `head` 回**提交后的 head seq**✓**（`commit_response` 的语义 ✓），不是原子 id ✗。
     if (path === "/api/tools/revert_to") {
       let args;
@@ -10272,7 +9128,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 declare_head 原子（求值起点跳变由内核折叠层处理）" });
     }
 
-    // **P2c-61 `reapply` ✗**：**照 `write_history_atom(…, Reapply, "atom_id")` ✓**。
     if (path === "/api/tools/reapply") {
       let args;
       try {
@@ -10283,7 +9138,6 @@ async function withKernel(doc, fn) {
       const rows = await atomsOf(handle, doc);
       const target = rows.find((r) => r.atom && r.atom.id === atomId);
       if (!target) return p2Missing("目标原子 " + atomId + " 不在日志中");
-      // **与 `revert` 同一条跨起点约束 ✓**（`validate_history_refs` 对 Revert／Reapply 都查 ✓）。
       const origin = p2EvalOriginSeq(rows);
       if (typeof target.seq === "number" && target.seq <= origin) {
         return p2Bad("目标原子 " + atomId + " (seq " + target.seq + ") 位于当前求值起点 seq "
@@ -10294,8 +9148,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 reapply 原子；是否恢复由内核折叠层判定" });
     }
 
-    // **P2c-62 `resolve_conflict` ⇒ 明确 501 ✗**：**服务端读折叠层的冲突表做裁决 ✗**
-    //   ⇒ **∴ 本地只有裸原子日志 ✗**（**无冲突检测／裁决状态 ✓**）⇒ **∴ 无法如实复现 ✓**。
     if (path === "/api/tools/resolve_conflict") {
       return json({ ok: false, error: "not_implemented_locally", endpoint: "/api/tools/resolve_conflict",
                     reason: "resolve_conflict：服务端读折叠层的冲突表做裁决；本地只有裸原子日志，" +
@@ -10303,21 +9155,13 @@ async function withKernel(doc, fn) {
                     server: false }, 501);
     }
 
-    // **P2c-63 `set_property` ✗**：**照 `write_set_property` ✓** ⇒ **`set_property{key, value,
-    //   object_id?/layer_id?}` 原子 ✓**。
     if (path === "/api/tools/set_property") {
-      // **∴ 入口校验照 `validate_args` ✓**（缺 `key` ⇒「缺少必填参数 key」✓、未知键逐字 ✓）——
-      //   此前本地自写「key 必填（字符串）」✗ 且**不拒未知键** ✓（拼错的键被静默忽略 ✗）。
       const specBad = p2ValidateArgsFor("set_property", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const key = body.key;
-      // **∴ 缺省 `value` ⇒ `null` ✓**（**照 `write_set_property` 的 `unwrap_or(Null)` ✓**）——
-      //   此前本地回「value 必填」✗ ⇒ 与服务端「照收并写 null」不同 ✓；**null 合不合法由值类型校验判 ✓**。
       const value = body.value === undefined ? null : body.value;
       const payload = { key, value };
       const objectId = body.object_id, layerId = body.layer_id;
-      // **∴ 只查类型 ✗ 不查非空 ✓**（**照 `optional_str`：`""` 是 `Some("")` ✓**）——
-      //   空串交给 `p2RefGuard` 报 404「对象  不存在／图层  不存在」✓（**服务端同一句 ✓**）。
       const hasObject = typeof objectId === "string";
       const hasLayer = typeof layerId === "string";
       if (hasObject) payload.object_id = objectId;
@@ -10326,14 +9170,9 @@ async function withKernel(doc, fn) {
         return p2Bad("set_property 需要 object_id 或 layer_id");
       }
       // **∴ 顺序照 `validate_commit` ✓**：引用校验（`log.rs:294`）**先于**值类型校验（`:310`）✓
-      //   ⇒ 「层不在」＋「值不合法」同时踩 ⇒ **报的是层那条 404** ✓。
       const rows = await atomsOf(handle, doc);
       const neutral = p2Neutralized(rows);
       const layers = p2PresetLayers(rows, neutral);
-      // **★ 原子**先封套、后校验**✗ ★**（**第 六百七十六 轮实测 ✓**：服务端那条 404 的 context
-      //   除 `detail` 外**还带 `atom_id`**（**`log.rs:372-378` 的 `.with_atom(atom.id)` ✓**）⇒
-      //   **∴ 本地原来在 `p2Envelope` 之前就跑守卫 ✗** ⇒ 回执**少一个键** ✓（探针实测：服务端
-      //   `ctxKeys=["atom_id","detail"]`｜本地 `["detail"]`✗）。**服务端顺序也是这样**✓
       //   （**工具层先组原子、再交给日志校验 ✓**）⇒ **这里不是迁就 ✗ 是照抄 ✓**。
       const atom = p2Envelope("set_property", payload);
       const guard = p2RefGuard(rows, layers, neutral, "set_property", payload,
@@ -10346,8 +9185,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 set_property 原子" });
     }
 
-    // **P2c-64 `update_override` ✗**：**照 `write_update_override` ✓** ⇒
-    //   **`set_property{key:"override", value:{transform}|null}` ✓**（**实例必须存在且是实例 ✓**）。
     if (path === "/api/tools/update_override") {
       const instanceId = body.instance_id;
       if (typeof instanceId !== "string" || !instanceId) return p2Bad("缺少必填参数 instance_id");
@@ -10364,8 +9201,6 @@ async function withKernel(doc, fn) {
                     note: "清除覆盖请传 transform: null（置空对象即清除）" });
     }
 
-    // **P2c-65 `update_sync_policy` ✗**：**照 `write_update_sync_policy` ✓** ⇒
-    //   **`set_property{key:"sync_policy"}` ✓**（**`policy ∈ all/none` ✓**）。
     if (path === "/api/tools/update_sync_policy") {
       const instanceId = body.instance_id;
       if (typeof instanceId !== "string" || !instanceId) return p2Bad("缺少必填参数 instance_id");
@@ -10383,8 +9218,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, server: false, seq, instance_id: instanceId, policy });
     }
 
-    // **④ `/api/tools/get_document`（**从 IndexedDB ＋ 如实报后端 ✓**）**
-    // **∴ 它与目标第 8 条的接口一致 ✗**：**报 `width`／`height`／`head_seq` ✗
     // ⇒ **∴ 并报 `preview_state` 与 `render_backend` ✓**（**∴ 前端一眼知道有没有图 ✓**）。
     if (path === "/api/tools/get_document") {
       const { wrap, tx } = await import("./store.js");
@@ -10392,93 +9225,40 @@ async function withKernel(doc, fn) {
       const backend = await detectBackend();
       const rows0 = await atomsOf(handle, doc);
       const create = rows0.find((r) => r.atom && r.atom.kind === "create_document");
-      // **改过画布尺寸 ⇒ 报**折过的**那个** ✓（2026-11-05 ✓）：否则前端一直按旧尺寸排版 ✓
-      //   （`refreshThumb` 读的就是这里 ✓ ⇒ 它不报新尺寸 ⇒ 画布板子不会跟着变 ✓）。
       const folded = p2FoldDocSize(rows0);
       return json({
         ok: true,
         doc_id: doc,
-        // **∴ 尺寸在 `payload` 里 ✗**（**第 630 轮 ✓：**原子是 8 字段封套 ✓**）。
         width: folded ? folded.w : (create ? (create.atom.payload?.width ?? create.atom.width ?? 1024) : 1024),
         height: folded ? folded.h : (create ? (create.atom.payload?.height ?? create.atom.height ?? 1024) : 1024),
-        // **★ 把「尺寸是编的」说出来 ✗ ★**（2026-11-05 ✓）：
-        //   **∴ 症状 ✗**：PWA 按链接打开一个**本地还没有的 doc** ✓ ⇒ 存储是空的 ✓
-        //     ⇒ 这里**没有** `create_document` ⇒ 上面那两个 1024 是**缺省值** ✓
-        //       ⇒ **∴ 而**内核重放原子时**也**看不到 `create_document` ⇒ **∴ 它认为文档是 0×0** ✓
-        //         ⇒ **∴ 于是**每一块区域渲染都回**空字节** ✓ ⇒ 画布全白、落笔没有像素 ✓
         //           （本机实测：1024×1024 画布、墨 0、`render_region` 回
-        //            「Bbox {x:0,y:0,w:256,h:256} 与文档 0×0 不相交」✓）。
-        //   **∴ 所以**这里**如实**给一个布尔 ✓ ⇒ 前端据此**补写**文档原子 ✓（`new_document` ✓）
-        //     ⇒ **∴ 而不是**让 1024 这个**编出来的尺寸**冒充事实 ✗（那就是静默降级 ✓）。
         has_create_document: !!create,
         head_seq: meta.seq ?? 0,
         rendered_seq: meta.seq ?? 0,
         // **∴ 没有服务器 ⇒ 缩略图必须由**本地内核**生成 ✗** ⇒ **∴ 在生成前如实报 pending ✓**
-        //（**∴ 不许报 ready 而给不出图 ✗**）。
         preview_state: "pending",
         preview_note: "缩略图需由本地内核生成（本部署无服务器端）",
         server: false,
         render_backend: backend,
-        // **★ 字段名必须与 `/health` 一致 ✗ ★**（**第 493 轮 ✓）
-        //   **∴ 为什么 ✗**：**服务端与内核**都用 `gpu_adapter_note`**✗
-        //     （**第 463 轮改名 ✓；**第 466 轮**旧名已删 ✓）
-        //     ＋ **∴ 而**本文件**还在用旧名**✗
-        //       ⇒ **∴ 于是**：**判据**报「**后端不可判**」 ✓
-        //         ＋ **∴ 那**是**改名时的遗漏** ✓ ★**** ✓✓
-        //   **∴ 语义（**本部署无服务端 ✓）✗**：**webgpu ⇒ 没有"不可用原因"（`null` ✓）**
-        //     ＋ **∴ 否则**如实说 `host_has_no_webgpu` ✓ ★**** ✓✓
         gpu_adapter_note: backend === "webgpu" ? null : "host_has_no_webgpu",
-        // **∴ 旧名保留为**弃用别名**✗**（**∴ 兼容**外部读者** ✓）★**** ✓✓
         gpu_unavailable_reason: backend === "webgpu" ? null : "host_has_no_webgpu",
       });
     }
 
     // **⑤ `/api/tools/render_region`（**★ 只做**快照分支**✗ ⇒ **∴ 仍是**部分实现**✗ ★**）**
-    // **∴ 语义（**目标第 6 条 ✓**）**：**快照必须带序号 ＋ 格式版本 ✗**
-    //   ⇒ **∴ 命中（**序号与格式都对 ✓）⇒ 直接给图 ✓**；
     //   **∴ 过期／缺失 ⇒ **如实报 `needs_render` ＋ 原因 ✗**（**∴ 绝不返回一张旧图冒充 ✓**）。
-    // **∴ 为什么不把它计入"完整实现" ✗**：**冷启动（**必然缺快照 ✓）它给不出图 ✗**
-    //   ⇒ **∴ 那要等**本地内核渲染 ＋ 编码**✗（**下一批 ✓**）⇒ **∴ 计数保持 5 ✓，**不虚报 ✓**。
-    // **④b `/api/tools/brush_stroke`（**画一笔 ✓ ⇒ PWA 能编辑 ✗**）★**（第 644 轮 ✓）：
-    // **∴ 它**不需要内核 ✗** —— **∴ 只需**把请求变成一条原子写进日志 ✗**
-    // ⇒ **∴ 而**渲染时内核会**重放**它 ✓**（**∴ 于是"画一笔"就通了 ✓**）**。
-    // **∴ 形态**与服务端一致 ✗**：**完整 8 字段封套 ＋ `payload` ✓**（**§14.12 ✓**）。
     if (path === "/api/tools/brush_stroke" || path === "/api/tools/draw_stroke") {
-      // **★ `draw_stroke` 必须也走这条路 ✗ ★**（**用户报告的 P0 ✓**）：
-      //   **∴ 为什么 ✗**：**前端落笔调的是 `draw_stroke`** ✓（**`viewer-app.js` 的两处落笔 ✓**），
-      //     而**本地层原来只认 `brush_stroke`** ✗ ⇒ **∴ 每一笔**都返回
-      //     `not_implemented_locally` ✓ ⇒ **∴ 界面报"落笔失败：unknown" ✗**、
-      //     **画布 0 像素 ✓**（**用户四轮复验一致 ✓**）。
-      //   **∴ 两者的差别 ✗**：**服务端 `draw_stroke`** 是**纯几何矢量笔迹 ✓**
-      //     ⇒ **参数装在 `data` 里**（`{points,size,color,hardness,opacity,seed,smooth}` ✓）；
-      //     **`brush_stroke`** 的**参数在顶层** ✓ ⇒ **∴ 本分支其余部分**按后者写 ✗**
-      //     ⇒ **∴ 先归一 ✗**，**后面整段照用 ✓**（**∴ 不复制一份实现 ✓**）。
-      //   **⚠️ 如实说明（**两面 ✓**）**：**这一笔**用的是**硬圆不透明白笔**（`100%_Opaque` ✓）
-      //     ⇒ **∴ `data.hardness` / `data.opacity` / `data.smooth`
-      //     目前**没有被内核消费** ✗** —— **∴ 服务端会按它们改变笔迹 ✓**。
-      //     ⇒ **∴ 这是**已知差距 ✗**（**写在这里与提交里 ⇒ 不是静默忽略 ✓），
-      //     而**它**不影响"**能不能画**"✗** ⇒ **∴ 先修 P0 ✓**。
-      // **∴ 无条件归一 ✗**（**∴ 对 `brush_stroke` 是**恒等变换 ✓ —— 它没有 `data` ✓）
-      //   ⇒ **∴ 于是**：**分支判定里**只出现一次 `draw_stroke` ✗**
-      //     ⇒ **∴ `LOCAL_IMPLEMENTED` 与实现分支数**仍然**对得上 ✓**** ✓✓
       const d = (body && body.data) || {};
       body = Object.assign({}, body, {
         points: d.points != null ? d.points : body.points,
         size: d.size != null ? d.size : body.size,
         color: d.color != null ? d.color : body.color,
       });
-      // **★ 走内核渲染一笔 ⇒ 写 `import_image` 原子 ✗ ★**（第 653 轮 ✓；**步骤 ⑤ ✓**）：
-      //   **∴ 为什么不能自造 `brush_stroke` 原子 ✗**（**第 646 轮实测 ✓**）：
-      //   **∴ 服务端的笔触是**服务端渲染成位图**后的 `import_image` 原子 ✗**（**内核不认前者的 kind ✓**）。
       try {
-        // **∴ `layerId` 与 `brushName` 在重写时被删掉了 ✗**（第 655 轮实测：`layerId is not defined` ✓）
-        // ⇒ **∴ 加回 ✓**（**∴ 这正是"失败必须说出原因"的价值 ✓**）。
         const layerId = body.layer_id || (body.payload && body.payload.layer_id) || "L0";
         const mod = await import("/wasm/yanshi_wasm.js");
         await ensureWasmInit(mod);
-        // **★ 没有内核就**自己建**✗ ★**（第 655 轮 ✓ —— **∴ 修掉第 654 轮那个错 ✓**）：
         //   **∴ 落笔**不该依赖"先渲染过"✗** ⇒ **∴ 与 `render_region` 用**同一套参数**✗**
-        //   （**`tile 256` ＋ 从创建原子取 `w`/`h` ＋ **限额 256 MiB** ✓**）。
         let entryK = kernels.get(doc);
         if (!entryK) {
           const c2 = (await atomsOf(handle, doc)).find((r) => r.atom && r.atom.kind === "create_document");
@@ -10490,20 +9270,12 @@ async function withKernel(doc, fn) {
         const { fetchBrushText, paintWithKernel } = await import("/brush-local.js");
         const brushName = body.brush || "100%_Opaque.myb";
         const myb = await fetchBrushText(brushName.endsWith(".myb") ? brushName : brushName + ".myb");
-        // **★ 纯橡皮笔刷 ⇒ 如实 501、一个原子都不写 ✗ ★**（Y26-001 能力边界 ✓）：
-        //   **∴ 为什么 ✗**：服务端对纯橡皮走 **destination-out 擦除**（引擎算系数缓冲
         //     `s = 1 - surf_a/base_a` ⇒ 对象带 `blend:"erase"` ⇒ `render.rs` 按擦除合成 ✓）；
-        //   **∴ 本地内核 ✗**：`yanshi-wasm` 的 `paint_brush` **没有那套系数缓冲**✗
-        //     ⇒ 若照旧写 `import_image` 原子 ⇒ 「擦除」被**静默降级**成「覆盖」✓
-        //       （**本仓库头号对手：静默降级形态③「被覆盖而不说」**✗）。
         //   **∴ 做法 ✗**：落笔前用**与服务端同一把尺子**（`yanshi_render::brush::brush_is_pure_eraser`
-        //     经内核 `WasmKernel::brush_is_pure_eraser` 暴露 ✓）判一次 ⇒ 纯橡皮 ⇒ `501 not_implemented_locally`
-        //     且**不写原子**（与分歧④「选区 mode 合并」同一能力边界模式 ✓）。
         let __pureEraser = false;
         try {
           const env = JSON.parse(entryK.k.brush_is_pure_eraser(myb));
           if (env && env.ok === true) __pureEraser = env.pure_eraser === true;
-          // env.ok=false ⇒ .myb 解析失败 ⇒ 后面 paint 会以「没有可落的笔」同因失败 ✓，这里不抢答 ✓。
         } catch (e) { /* 判不了就按普通笔处理 ⇒ 不新增失败面 ✓（内核没有该方法时也不炸 ✓）。 */ }
         if (__pureEraser) {
           return p2ToolFailure(501, "not_implemented_locally",
@@ -10511,7 +9283,6 @@ async function withKernel(doc, fn) {
             + "本地内核没有擦除系数缓冲／`blend:\"erase\"` 合成 ⇒ **没有写入任何原子**（画布保持原样）。"
             + "否则「擦除」会被静默降级成「覆盖」。请在联网（服务端）模式下用它。");
         }
-        // **∴ 区域 ＝ 点列包围盒 ＋ 笔刷半径 ＋ 余量 ✗**（**∴ 并裁剪到画布内 ✓**）。
         const pts = Array.isArray(body.points) ? body.points : [];
         if (pts.length === 0) throw new Error("points 为空 ⇒ 没有可落的笔");
         const r = Math.ceil((Number(body.size) || 20) / 2) + 2;
@@ -10524,40 +9295,21 @@ async function withKernel(doc, fn) {
         const rgba = await withKernel(doc, () => paintWithKernel(entryK.k, {
           myb, points: pts, size: body.size, color: body.color, region,
         }));
-        // **∴ 存成 blob ✗**（**mime ＝ `image/x-yanshi-raw` ✓，与服务端一致 ✓**）。
-        // **★ 位图必须**存进内核自己的 blob store**✗ ★**（第 656 轮 ✓，**决定性 ✓**）：
-        //   **∴ 内核有 `blob_put(bytes) -> hash` 与 `blob_get(hash)` ✗**
-        //   （`crates/yanshi-wasm/src/lib.rs:269`／`:277` ✓）
-        //   ⇒ **∴ 而 `import_image` 重放时它按**自己的 hash**去取 ✗**
-        //   ⇒ **∴ 所以**光写 IndexedDB 不够 ✗**（**内核**够不到 ✗** —— **∴ 这正是第 655 轮的盲点 ✓**）
-        //   ⇒ **∴ 必须**用内核返回的 hash**✗**（**∴ 而我此前自己算 SHA-256 ⇒ **∴ 它当然取不到 ✓**）。
         const kernelHash = await withKernel(doc, () => entryK.k.blob_put(rgba));
-        // **★ `blob_put` 返回的是**JSON 信封**✗ ★**（第 657 轮实测 ✓，**决定性 ✓**）：
-        //   **∴ 实测返回** `{"blob_hash":"sha256:55d5…","ok":true}` ✗**
-        //   ⇒ **∴ 而**我此前把**整个 JSON 字符串**当 hash 写进原子 ✗**
-        //   ⇒ **∴ 于是**内核按一个**畸形的字符串**去查 ⇒ **∴ 取不到位图 ✓** —— **∴ 这就是渲染不变化的根因 ✓**。
         const hash = (() => {
           const raw = String(kernelHash || "");
           try { const o = JSON.parse(raw); if (o && o.blob_hash) return String(o.blob_hash); } catch (e) { /* 不是 JSON => 按原样 ✓ */ }
           return raw;
         })();
         if (!hash) throw new Error("内核未返回 blob hash ⇒ 位图没能进内核");
-        // **∴ 同时**写 IndexedDB ✗**（**∴ 供刷新后重建内核时再喂一遍 ✓**）。
         const { putBlob } = await import("./store.js");
         await putBlob(handle, hash, Array.from(rgba));
-        // **∴ 写 `import_image` 原子 ✗**（**字段照第 646 轮的实测样本 ✓**）。
-        // **★ 有打开的变更集／事务 ⇒ 挂 `changeset_id` ✗ ★**（P2b ✓）：**∴ 与服务端
         //   "`begin_changeset` 后本会话的提交都并入它"同形 ✓**（**`tools.rs:388` ✓**）。
         const seq = await putAtom(handle, doc, p2bTag({
           actor: "human:web",
           id: "01STROKE" + String(Date.now()).padStart(13, "0"),
           kind: "import_image",
           payload: {
-            // **★ 必须带 `type` 与 `width` ✗ ★**（第 665 轮 ✓，**权威对照得到的 ✓**）：
-            //   **∴ 服务端的 payload 是** 7 个键 ✗**：
-            //     `bitmap`／`height`／`layer_id`／`object_id`／`region`／`source`／**`type`**／**`width`** ✓
-            //   ⇒ **∴ 而**我此前**缺 `type`（`"raster_patch"` ✓）与 `width` ✗**
-            //   ⇒ **∴ 内核**可能按 `type` 分派**✗ ⇒ **∴ 缺它 ⇒ **∴ 静默忽略 ✓****（**∴ 实测 `warnings:[]` ✓**）。
             type: "raster_patch",
             bitmap: { blob_hash: hash, mime_type: "image/x-yanshi-raw", size: rgba.length },
             width: region.w, height: region.h, layer_id: layerId,
@@ -10569,16 +9321,11 @@ async function withKernel(doc, fn) {
           },
           schema_version: 1, seq: 0, session: "session:web", timestamp: Date.now(),
           ...(typeof body.group_id === "string" ? { group_id: body.group_id } : {}),
-          // **`label` 写进**原子顶层**✗**（**服务端 `Atom.label` ✓**；`list_atoms(label=…)`
-          //   只认它 ✓）⇒ **∴ 旧本地**丢掉了它 ✗ ⇒ **∴ 带标签的笔在本地永远筛不到 ✓**。
           ...(typeof body.label === "string" ? { label: body.label } : {}),
         }));
         return json({ ok: true, seq, server: false, bytes: rgba.length, blob_hash: hash,
                       note: "已由本地内核渲染并写入 import_image 原子" });
       } catch (err) {
-        // **★ 失败必须**说出来 ✗**（**∴ 不许静默 —— **∴ 否则表现为"画了没反应"✗****）。**
-        // **★ `error_code` 必须与前端 `callToolChecked` 对齐**（本地测试验证 ✓）：
-        //   前端读的是 `result.error_code`，之前只给了 `error` ⇒ 永遠顯示 "unknown"
         const reason = String((err && err.message) || err);
         return json({ ok: false, error: "stroke_failed", error_code: "stroke_failed",
                       reason, server: false,
@@ -10600,27 +9347,11 @@ async function withKernel(doc, fn) {
         timestamp: Date.now(),
       };
       const seq = await putAtom(handle, doc, atom);
-      // **∴ 画了新内容 ⇒ **旧快照必须失效 ✗**（**∴ 否则会拿旧图冒充 ✓**）。
       return json({ ok: true, seq, server: false, note: "已写入本地原子日志；渲染时内核会重放它" });
     }
 
-    // **★ `/api/tools/undo_last`／`/api/tools/redo_last` ✗ ★**（P0 ✓）：
-    // **∴ 语义照服务端 `write_undo_last`／`write_redo_last`
-    //   （`crates/yanshi-server/src/tools.rs:8803`／`:8876`）✓**：
-    // **∴ 参数 `{count?}`（**缺省 1 ✓、**下限 1 ✓ —— **∴ 照服务端 `.max(1)` ✓**）；
-    // **∴ 候选归并走共享的 `__p2CollectGestures` ✗**（**∴ 与服务端 `collect_gestures` 同一套判据 ✓：
-    //   对象活着 ⇒ undo 候选（**含它的 `tombstone` ✓**）；死了 ⇒ redo 候选 ✓**）；
-    // **∴ 无对象归属的原子不进候选只进 `ignored`**（**`create_document` 连 `ignored` 都不进 ✓，
-    //   **∴ 照服务端 `continue` ✓**；`revert`／`reapply` 净荷只有 `target` ⇒ 天然无主 ✓ 不撤历史 ✓）；
-    // **∴ 历史原子若仍进了笔 ⇒ `skipped` 并如实报原因 ✗**（**∴ 照服务端 `tools.rs:8834` 的分支 ✓**）；
-    // **∴ 对选中笔的每个原子写一个历史原子**（**∴ kind 用 **snake_case** `revert`／`reapply` ✗ ——
-    //   **∴ 与服务端序列化名一致（`atom.rs:356` ✓）⇒ **∴ 内核重放时认得 ✓**；
-    //   **∴ payload 键用 `target` ✗**（**∴ 照服务端 `write_history_atom` 的 `{"target":…}`
-    //     （`tools.rs:10451` ✓）—— **∴ 折叠层的 `target_atom()` 只读这个键（`atom.rs:641` ✓）
-    //     ⇒ **∴ 否则内核**认不出**它是个撤销 ✓**）。
     async function __historyStep(isUndo, count) {
       const rows = await atomsOf(handle, doc);
-      // **∴ `atomsOf` 已按 seq 升序 ✓**（**`store.js` ✓）⇒ **∴ 倒着扫 = 从新到旧 ✓**。
       const { gestures, ignored } = __p2CollectGestures(rows, isUndo);
       const histKind = isUndo ? "revert" : "reapply";
       const prefix = isUndo ? "01UNDO" : "01REDO";
@@ -10674,7 +9405,6 @@ async function withKernel(doc, fn) {
       });
     }
     if (path === "/api/tools/undo_last") {
-      // **∴ `count` 非法 ⇒ 按服务端 `.unwrap_or(1)` 落到 1 ✗**（**∴ 不 400 ✓**）。
       const count = Math.max(1, Math.floor(Number((body && body.count) ?? 1) || 1));
       return await __historyStep(true, count);
     }
@@ -10683,22 +9413,6 @@ async function withKernel(doc, fn) {
       return await __historyStep(false, count);
     }
 
-    // **★ `/api/tools/revert_atoms`／`/api/tools/revert_group` ✗ ★**（**ROI 记账层 ✓**）：
-    // **∴ 语义照服务端 `write_revert_atoms`（`tools.rs:19361`）／`write_revert_group`
-    //   （`tools.rs:19261`）✓**——**∴ 全部错误串与响应形状是当场打真服务端逐字取回的 ✓**
-    //   （**∴ 不猜：探测脚本 `probe-revert.mjs` 输出随包 ✓**）。
-    // **∴ 逐条失败只有三种**（**`log.rs:854–899` `validate_history_refs` ✓**）：
-    // **∴ 目标不在日志 ⇒ `reference_not_found: 目标原子 X 不在日志中` ✓**；
-    // **∴ 目标 kind 不满足 `revertible` ⇒ `invalid_argument: 不能 revert 协作原子 X（kind）—— …` ✓**；
-    // **∴ 第三种（`declare_head` 求值起点）本轮补上 ✓**（**`log.rs:894` ✓**：`target.seq <= eval_origin`
-    //   ⇒ `invalid_argument: 目标原子 X (seq s) 位于当前求值起点 seq o 之前，需先回到该起点或重新提交等价操作` ✓）。
-    //   **∴ 本地求值起点 = 最新 `declare_head` 原子的 seq ✓**（`p2EvalOriginSeq` ✓，与 `seq.rs` 同口径 ✓）。
-    // **∴ `revert_group` 的筛法是「曾被 revert 过」✗ 不是「当前生效动作是 revert」✓**
-    //   （**∴ 服务端 `tools.rs:19269–19289` 用朴素 `HashSet` 扫全部 `revert` 原子 ✓**
-    //     ⇒ **∴ 撤过又 redo 的笔**照样**被整组跳过 ✗**——**∴ 与 `p2Neutralized` 的**「最新动作胜出」**
-    //     口径**有分歧 ✓**（服务端自身两层就分歧 ⇒ **∴ 照抄 ✗ 不替它「修好」✓**）。
-    // **∴ 空集 ⇒ 幂等 `ok:true`／`reverted_count:0` ＋原因 ✓**（**`web/index.html:1206`
-    //   的按钮可见性**就依赖**这个形状 ✓ ⇒ **∴ 撤过第二次不报错 ✗ 报错才是缺陷 ✓**）。
     /** **∴ 逐条撤销一批原子 ✗ ⇒ 回 `{ok, reverted, reverted_count, failed, failed_count, note}` ✓**
       （**∴ 服务端 `write_revert_atoms` 的循环体 ✓**：**∴ 一条坏**不**拖累其余 ✓**）。 */
     async function __p2RevertBatch(ids) {
@@ -10752,9 +9466,6 @@ async function withKernel(doc, fn) {
     if (path === "/api/tools/revert_atoms") {
       const pl = (body && body.payload) || {};
       const ids0 = body.atom_ids ?? pl.atom_ids;
-      // **∴ 校验顺序照服务端 ✓**：**∴ 先「是不是数组」✓**（`tools.rs:19363` 的 match ✓）
-      //   ⇒ **∴ 再逐项「是不是字符串」✓**（`collect::<Result<_>>()?` ✓）⇒ **∴ 最后才查空 ✗**
-      //   （**∴ `[]` 过得了逐项 ⇒ 落在 `is_empty` ✓** ⇒ **∴ 顺序错 ⇒ 空数组会报成「每项都要是字符串」✗**）。
       if (!Array.isArray(ids0)) return p2Bad("atom_ids 必须是数组（原子 id 列表）");
       for (const v of ids0) {
         if (typeof v !== "string") return p2Bad("atom_ids 里每一项都要是字符串（原子 id）");
@@ -10762,14 +9473,11 @@ async function withKernel(doc, fn) {
       if (ids0.length === 0) return p2Bad("atom_ids 不能为空");
       const out = await __p2RevertBatch(ids0);
       out.server = false;
-      // **混合批的 `ok:false` ⇒ 400 ✓**（服务端 `server.rs:2872` 同映射 ✓；以前本地 200 ✗）。
       return json(out, p2ToolStatusOf(out));
     }
     if (path === "/api/tools/revert_group") {
       const pl = (body && body.payload) || {};
       const groupId = body.group_id ?? pl.group_id;
-      // **∴ 服务端 `require_str`（`tools.rs:1209`）只查「在不在／是不是字符串」✗ 不查非空 ✓**
-      //   ⇒ **∴ 空串**要**放行 ✓**（**∴ 它会去匹配那些被盖章成空串的原子 ✓ —— **∴ 不**擅自改成 400 ✓**）。
       if (typeof groupId !== "string") return p2Bad("缺少必填参数 group_id");
       const rows = await atomsOf(handle, doc);
       const everReverted = new Set();
@@ -10785,8 +9493,6 @@ async function withKernel(doc, fn) {
         if (a.group_id === groupId && !everReverted.has(String(a.id))) ids.push(String(a.id));
       }
       if (ids.length === 0) {
-        // **∴ 实测：服务端这一支的响应里**没有** `reverted`／`failed` 两个数组 ✓**
-        //   （**∴ 探测输出逐字对过 ✓ ⇒ **∴ 别**「好心」补成空数组 ✗ 形状变了调用方会看见 ✓**）。
         return json({ ok: true, group_id: groupId, reverted_count: 0, failed_count: 0,
                       note: "该组没有可撤销的原子（可能已撤过，或这个 group_id 从未用过）", server: false });
       }
@@ -10795,18 +9501,9 @@ async function withKernel(doc, fn) {
       out.server = false;
       return json(out, p2ToolStatusOf(out));
     }
-    // **P2c-57 `revert_to_seq` ✓**（照 `write_revert_to_seq`，`tools.rs:20100`）：
-    //   **∴ 一句「回到第 n 笔之后」✓**——**∴ 筛法与服务端逐条同 ✗**：
-    //   · 候选 = **`seq > n` 且净荷有 `source` 键** ✓（`get("source").is_some()` ⇒ **`source:null` 也算有** ✓，
-    //     用 `hasOwnProperty` 才对 ✓）；`draw_shape`／`create_layer` 这类没有 `source` 的**不碰** ✓；
-    //   · **已撤过的按朴素集合跳过 ✗**（扫**全部** `revert` 原子 ✓ —— **`reapply` 回来的照样跳过** ✗，
-    //     与 `revert_group` 同一口径 ✓；**∴ 不**替服务端「修好」✓）；
-    //   · 空集支**没有 `reverted`／`failed` 两个数组** ✓（形状照实测 ✓，别好心补空数组 ✗）；
-    //   · 非空支 = `revert_atoms` 的结果 ＋ `seq` ✓（失败逐条照报 ✓，`ok` 由 `failed` 决定 ✓）。
     if (path === "/api/tools/revert_to_seq") {
       const specBad = p2ValidateArgsFor("revert_to_seq", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
-      // **服务端读的是 `args.seq` 本身 ✗ 不拆 `payload`**（与 `revert_atoms` 那两行不同 ✓）。
       const seqArg = p2Count(body.seq, "seq");
       if (seqArg.error) return seqArg.error;
       if (seqArg.value === undefined) return p2Bad("seq 必填（撤销 seq 大于它的笔迹）");
@@ -10838,25 +9535,13 @@ async function withKernel(doc, fn) {
       const out = await __p2RevertBatch(ids);
       out.seq = target;
       out.server = false;
-      // **逐条失败时 `ok:false` ⇒ 状态照服务端映射（400 ✓）** ✗ 不是 200 ✓。
       return json(out, p2ToolStatusOf(out));
     }
 
-    // **★ 风格预设四端点 ✗ ★**（第 2 批 ✓；**纯计算在模块层 ✓（`p2PresetLibrary`／`p2ExpandPreset` …），
-    //   这里只做「入口校验 ＋ 落成」✓**）。**∴ 服务端出处 `crates/yanshi-server/src/presets.rs` ✓**。
     //
-    // **∴ 三条口径先写清楚 ✗**（**每条都是「不这样做就会静默降级」的地方 ✓**）：
-    //   ① **C/S 客户端模式 ⇒ 不进本地分支 ✓**（**由链尾 `:5578` 那段代理到服务端 ✓**）——
-    //     **∴ 否则**用户用 `YANSHI_PRESET_DIR` 装的新预设会被打包时那份**遮蔽**✗ 而页面 `ok:true` ✓
-    //     （**静默降级形态③ ✓**：被覆盖而不说 ✗）。**PWA**（无服务器）⇒ 走本地内联库 ✓ 并用 `server:false` 如实标注 ✓。
     //   ② **`preview_preset` 的 `render` 分支已落地 ✓**（**第 六百七十五 轮 ✓**——**此前写的是
-    //     「本地内核没有单层裸像素通道 ⇒ 无法如实复现」✗ 那句是错的 ✓**：单层裸像素有**已证等价路**
     //     `p2LayerScopeAtoms`＋`p2cRenderRgba` ✓（服务端探针逐像素相同 ✓），缺的其实只有**盒式降采样**
-    //     ⇒ 现在按 `presets.rs:742` 逐字移植 ✓。**唯一如实做不到的是 JPEG 编码 ✗**
-    //     ⇒ 按 png 回带＋`format_fallback` 明说 ✓（**不 501、也不谎报格式 ✓**）。
     //     **校验仍先行 ✓**（`render` 的形状与 `layer_id` 的必填与服务端**同一段文案**✓）。
-    //   ③ **`apply_preset` 的落成走既有原子路 ✓**（**`create_object`／`supersede`／复活三连 ✓**，
-    //     **∴ 复用 `p2cAddEffect`／`p2cUpdateEffect` ✗ 不另造原子、不复制第二份落成语义 ✓**）。
     /** **四个端点的声明表 ✓**（**逐字照 `tools.rs` 的 `param!` 名单 ✓：键名、类型、必填性 ✓**；
      *   **∴ 为什么在本地也要 ✓**：没有它 ⇒ 拼错的参数**被静默忽略**✓（形态④），而服务端会 400 ✓）。 */
     const P2_PRESET_PARAMS = {
@@ -10910,11 +9595,6 @@ async function withKernel(doc, fn) {
     async function p2PresetLand(response) {
       const landedBody = await response.json().catch(() => null);
       if (landedBody && landedBody.ok === true) return { ok: true, body: landedBody, response: null };
-      // **★ 失败分支不许把**已读过的** Response 交回去 ✗ ★**（第 2 批判据实测 ✓）：
-      //   上面 `.json()` 已经把 body 消费掉 ⇒ 调用方 `return landed.response` ⇒ 浏览器再读
-      //   ⇒ **`TypeError: Body is unusable`** ✓ ⇒ **服务端的 409／文案在 PWA 里变成不可读的空响应** ✗
-      //   ——这正是「静默降级形态③」的镜像：**错误码服务端有、本地层把它吃掉了** ✓。
-      //   **∴ 用同一份已解析的 body 重建响应 ✓**（状态码、`ok:false`、`error_code`、`context.detail` 全保真 ✓）。
       return { ok: false, body: landedBody,
                response: json(landedBody ?? { ok: false, error: "empty_response", server: false },
                               response.status) };
@@ -10936,40 +9616,24 @@ async function withKernel(doc, fn) {
     async function p2PresetRenderPreview(preset, ops, layerId, render, scaleNotes) {
       const rows = await atomsOf(handle, doc);
       const size = p2cDocSize(rows);
-      // **① 源文档尺寸必须真读过 ✗**（**照 `presets.rs:944`：`state.width/height == 0` ⇒ 响亮拒绝 ✓**；
-      //   **∴ 用 `raw_*` 而不是 `p2cDocSize` 的 1024 缺省 ✓** —— 缺省值会让「0×0」被当成「1024×1024」✓
-      //   ⇒ **那正是「把坏输入当成合法输入」的形态④ ✓**）。
       if (size.raw_width === 0 || size.raw_height === 0) {
         p2PresetBad(`源文档画布尺寸为 ${size.raw_width}×${size.raw_height}，无法渲染预览`);
       }
-      // **② 取源图层裸像素 ✗**（**本地镜像服务端 `set_only_layer` 的那条已证等价路 ✓**
       //   `p2LayerScopeAtoms` ＋ `p2cRenderRgba` ⇒ 服务端实测逐像素相同 ✓）。
       const props = p2LayerRenderProps(rows);
       let rendered;
       try {
         rendered = await p2cRenderRgba(0, 0, size.w, size.h, p2LayerScopeAtoms(rows, props, layerId));
       } catch (err) { return p2cKernel501(err); }
-      // **③「渲出来是空的」这一条只挂在**缓冲区真的为空**上 ✗ 不挂「图层不存在」✓**
-      //   （**服务端实测：从没有过的层／存在但空的层／已删除的层 ⇒ 全都 200 ＋ 一张「底色＋预设效果」的图 ✓**
       //   **∴ 权威是 `document.rs:1657` 的 `rendered.rgba8.is_empty()`** ⇒ 单层渲染照样画出**整幅底色**
-      //   ⇒ 缓冲区非空 ⇒ **服务端那句 400 只在「渲染器一个字节都没吐」时成立**（正常文档不可能 ✓）。
-      //   **∴ 所以本地原来把 `!props.has(layerId)` 也塞进这个分支是把同一件事报成了两个答案 ✗**
-      //   （**判据第 ⑦ 节实测抓住的正是这条 ✓**：**服务端 200｜本地 400**）。
-      //   **∴ 而**那句「渲染为空」的文案**照服务端逐字保留 ✓**（`document.rs:1661` 内层 ＋ `presets.rs:957` 外层）
-      //   ——**它还在，只是不再对「查不到图层」开枪 ✓**（**`p2LayerScopeAtoms` 对不存在／已删除的层
-      //   本来就是「把所有活层藏掉 ⇒ 只画底色」✓ 与服务端同一口径 ✓**）。
       if (rendered.error || !rendered.rgba || rendered.rgba.length === 0) {
         p2PresetBad(`源图层 ${layerId} 渲染为空 ⇒ 它是空层或纯调整层，没有可预览的像素：`
           + `图层 ${layerId} 渲染出来是空的 ⇒ 它可能不存在，或它里面什么都没有`);
       }
-      // **④ 盒式降采样 ✓**（**逐字移植的那一个 ✗ 不是 canvas 缩放 ✓** —— `drawImage` 的
-      //   重采样是另一套算法 ⇒ 与服务端逐像素不同的那种「差不多」正是本函数存在的理由 ✗）。
       const proxy = p2BoxDownsample(rendered.rgba, rendered.w, rendered.h, render.maxEdge);
       if (proxy.pixels.length === 0) {
         p2PresetBad(`代理图像素缓冲为空（${proxy.width}×${proxy.height}）⇒ 无法建立临时文档`);
       }
-      // **⑤ 代理尺寸先算出来才建得了实例 ✗**（**画布尺寸是构造参数 ✗ 改不了 ✓** ⇒
-      //   所以「取源像素＋降采样」在外层、「喂原子＋渲染」在内层 ✓ 不是一处随机拆的 ✓）。
       const mod = await __loaders.wasm().catch(() => null);
       if (!mod || typeof mod.WasmKernel !== "function") {
         return p2ToolFailure(501, "not_implemented_locally",
@@ -10988,7 +9652,6 @@ async function withKernel(doc, fn) {
         return await p2PresetScratchRender(k, scratchId, preset, ops, layerId, render,
                                            proxy, size, rendered, scaleNotes);
       } finally {
-        // **∴ 释放无条件 ✓**（`free` 在 glue 里存在 ⇒ 不靠 GC 的时机 ⇒ 连续预览不堆积 ✓）。
         if (typeof k.free === "function") k.free();
       }
     }
@@ -11006,24 +9669,16 @@ async function withKernel(doc, fn) {
      *   的 `layer_id` 指向不存在的层 ⇒ detail 为「图层 … 不存在（现有图层：…）」✓**）。 */
     async function p2PresetScratchRender(k, scratchId, preset, ops, layerId, render,
                                          proxy, size, rendered, scaleNotes) {
-      // **∴ blob 先行 ✓**（**与 `import_psd`／`/api/blob` 同一条内核哈希路 ✓** ⇒
-      //   这份 `proxy.blob_hash` 就是本地上传同一串字节会得到的那个哈希 ✓
-      //   **∴ 它不与服务端比**——服务端不回带代理哈希 ✗ 比的是**像素**（判据 ✓））。
       const put = JSON.parse(String(k.blob_put(proxy.pixels) || "{}"));
       if (!put.ok || !put.blob_hash) {
         p2PresetBad("代理图写入临时文档失败：" + String(put.raw || "(无响应)"));
       }
       const baseLayerId = "layer_preview_base";
       const proxyObjectId = "obj_preview_proxy";
-      // **序号从 1 起 ✗**（**实例一次一用 ⇒ 不需要跨调用单调 ✓**；
-      //   **但同一实例内必须递增 ✓**，否则折叠层把「`head_seq` 相同」当「日志没变」✗
-      //   ——第 六百六十五 轮的教训 ✓）。
       let nextSeq = 0;
       const stamp = (atom) => { atom.seq = ++nextSeq; return atom; };
       const atoms = [
         stamp(p2Envelope("create_document", {
-          // **∴ 不带 `color_space` ✓**（**`NewDocument::new` 根本没有这个字段 ⇒
-          //   服务端的临时文档永远用缺省色彩空间 ✓ 跟着源文档走反而会比服务端多一次换算 ✗**）。
           background: size.background,
           doc_id: scratchId, height: proxy.height, width: proxy.width,
         })),
@@ -11037,8 +9692,6 @@ async function withKernel(doc, fn) {
           layer_id: baseLayerId, object_id: proxyObjectId,
         })),
       ];
-      // **⑥ 落成 ✗ 与 `apply_preset` 同一份口径 ✓**（**临时文档全新 ⇒ `alive` 为空 ⇒ 全走 add 支 ✓
-      //   照 `presets.rs:889-892`：`layer_id`／`name = preset:<id>`／`opacity = 1.0`／逐笔 z 递增 ✓**）。
       const synRows = atoms.map((atom) => ({ atom, seq: atom.seq }));
       let zCursor = p2DefaultZInLayer(synRows, p2PresetLayers(synRows, p2Neutralized(synRows)),
                                      p2Neutralized(synRows), baseLayerId);
@@ -11060,14 +9713,6 @@ async function withKernel(doc, fn) {
       if (!fold || fold.ok !== true) {
         p2PresetBad("临时文档装载失败：" + foldRaw.slice(0, 200));
       }
-      // **★ 折叠跳过告警闸 ★**（**`ok:true` 不够 ✓**：依赖缺失的原子会被折叠层**静默跳过** ⇒
-      //   一张「只有底色、没有预设效果」的代理图 ✓ 看着是合法结果 ✗ 所以告警也必须响 ✓。
-      //   **∴ 比对的串是实测来的 ✓**：`WarningKind` 带 `#[serde(rename_all = "snake_case")]`
-      //   （`fold.rs:45`）⇒ JSON 里就是 `"cascade_invalidation"` ✓；而 `fold.rs:418` 把
-      //   `PreconditionFailed`／`ReferenceNotFound` **都**映射成它 ⇒ 任何 precondition 失败都归这一条 ✓。
-      //   **∴ 这道闸的覆盖要说清 ✗**：公开输入造不出「临时文档依赖缺失」（底图那几条原子
-      //   都是本次新建的 ✓）⇒ **它没有判据钉住**✗ 守的是日后新增原子形态时的静默跳过 ✓
-      //   （**这里不声称「改坏必红」✓**；守「实例一次一用」的是判据第 ⑨ 节的计数恒等式 ✓）。
       const invalidated = (Array.isArray(fold.warnings) ? fold.warnings : [])
         .filter((w) => w && w.kind === "cascade_invalidation");
       if (invalidated.length > 0) {
@@ -11076,8 +9721,6 @@ async function withKernel(doc, fn) {
           + `这次渲染 ⇒ 拒绝返回一张「看着合法、其实少了效果」的图`);
       }
       // **⑦ 整幅渲染 ⇒ PNG ✓**（**空缓冲 ⇒ 响亮报错 ✗ 不给一张空白图 ✓**，与 `p2cRenderRgba` 同纪律 ✓）。
-      //   **∴ 这里不需要 `withKernel` 串行闸 ✓**：那个闸守的是**按文档共享**的实例 ✗
-      //   而这个实例只在本次调用的作用域里 ✗ 没有第二个调用能碰到它 ✓。
       const pngBytes = k.render_region_png(0, 0, proxy.width, proxy.height);
       const png = pngBytes instanceof Uint8Array ? pngBytes : new Uint8Array(pngBytes || []);
       if (png.length === 0) {
@@ -11091,8 +9734,6 @@ async function withKernel(doc, fn) {
         image_format: "png",
         ops_applied: ops.length,
         scale_notes: scaleNotes,
-        // **∴ 服务端的 `warnings` 是「临时文档删失败」✗** 本地没有那份状态可漏 ⇒ **恒空数组 ✓**
-        //   （**键必须在 ✓ 调用方按它写断言 ✗ 缺键就是形态① ✓**）。
         warnings: [],
         source_layer: layerId,
         proxy: { max_edge: render.maxEdge, source_width: rendered.w, source_height: rendered.h,
@@ -11104,8 +9745,6 @@ async function withKernel(doc, fn) {
       return json(out);
     }
 
-    // **① `list_presets` ✗**（**照 `read_list_presets` ✓：三个可选筛子 ＋ 摘要数组 ✓**。
-    //   **∴ `subject` 是**子串**匹配（`x.contains(s)` ✓）而 `tag` 是**全等**（`x == t` ✓**）⇒ 本地照抄，不「顺手」统一 ✓**。
     if (path === "/api/tools/list_presets" && !__csClientMode()) {
       try {
         const args = p2PresetSchemaCheck("list_presets", P2_PRESET_PARAMS.list_presets, body);
@@ -11118,15 +9757,12 @@ async function withKernel(doc, fn) {
           .filter((p) => subject === null || p.suitable.some((x) => x.indexOf(subject) >= 0))
           .filter((p) => status === null || p.status === status)
           .map((p) => p2PresetSummary(p));
-        // **∴ `ok: true` 在服务端由派发层注入 ✓**（**实测 `list_presets` 的成功响应里有它 ✓**）⇒
-        //   **∴ 本地也要给 ✗**（**否则调用方「`if (!resp.ok) return`」那一支会把成功当失败 ✓**）。
         return json({ ok: true, presets, count: presets.length,
                       library_version: library.version,
                       library_source: library.source, server: false });
       } catch (error) { const r = p2PresetResponse(error); if (r) return r; throw error; }
     }
 
-    // **② `get_preset` ✗**（**照 `read_get_preset` ✓：完整定义 ＋ `expanded_default`（strength=1 ✓）**。
     if (path === "/api/tools/get_preset" && !__csClientMode()) {
       try {
         const args = p2PresetSchemaCheck("get_preset", P2_PRESET_PARAMS.get_preset, body);
@@ -11136,11 +9772,7 @@ async function withKernel(doc, fn) {
       } catch (error) { const r = p2PresetResponse(error); if (r) return r; throw error; }
     }
 
-    // **③ `preview_preset` ✗**（**照 `read_preview_preset` ✓ 顺序逐字：库 → preset_id → 展开 →
     //   → kind 校验 → `render` → `layer_id`**。
-    //   **∴ 服务端在展开后还要过一遍 `validate_effect` ✗ 本地依据见台账「第 六百五十七 节」✓**
-    //   （**内联库与源文件逐字同一份 ✓ 而它的 0/0.5/1 全档由服务端 Rust 测试
-    //     `every_preset_expands_and_passes_validate_effect` 证明合法 ✓**）。
     if (path === "/api/tools/preview_preset" && !__csClientMode()) {
       try {
         const args = p2PresetSchemaCheck("preview_preset", P2_PRESET_PARAMS.preview_preset, body);
@@ -11169,7 +9801,6 @@ async function withKernel(doc, fn) {
       } catch (error) { const r = p2PresetResponse(error); if (r) return r; throw error; }
     }
 
-    // **④ `apply_preset` ✗**（**照 `write_apply_preset`：两阶段 ✓ 任一非法**整组不落**✓**）。
     if (path === "/api/tools/apply_preset" && !__csClientMode()) {
       try {
         const args = p2PresetSchemaCheck("apply_preset", P2_PRESET_PARAMS.apply_preset, body);
@@ -11178,10 +9809,8 @@ async function withKernel(doc, fn) {
         const parsed = p2ParsePresetExpandArgs(preset, args);
         const ops = p2ExpandPreset(preset, parsed.strength, parsed.knobs, parsed.includeCorrection);
         if (!ops.length) {
-          // 服务端这里是 `.expect()` ⇒ panic（库保证风格段非空 ✓）；本地如实报错而不是静默成功 ✗。
           p2PresetBad(`预设「${preset.id}」展开为空（include_correction=${parsed.includeCorrection} 而风格段没有操作）⇒ 库数据非法`);
         }
-        // ---- 第一阶段：全量校验（这一段一个原子都不提交 ✓ 照服务端 ✓）----
         const rows0 = await atomsOf(handle, doc);
         const neutral0 = p2Neutralized(rows0);
         const layers = p2PresetLayers(rows0, neutral0);
@@ -11193,8 +9822,6 @@ async function withKernel(doc, fn) {
           slots.set(op.object_id, slot);
           if (slot.slot === "tombstoned") {
             const ownerLayer = typeof slot.view.layer_id === "string" ? slot.view.layer_id : "";
-            // **只有「源图层还在」才拒绝跨层复活 ✓**（**与 `revive_effect_in_place` 同一口径 ✓**：
-            //   源图层已被删 ⇒ 孤儿墓碑 ⇒ 落位到目标层 ✓ 不再把整套预设永久判死 ✓）。
             if (ownerLayer !== layerId && layers.has(ownerLayer) && layers.get(ownerLayer).alive) {
               p2PresetBad(`对象 ${op.object_id} 已被删除且属于图层 ${ownerLayer}（它还在），`
                 + `与预设要落的图层 ${layerId} 不一致，拒绝复活；请先 restore_object 恢复后移层，或换图层/文档`);
@@ -11215,8 +9842,6 @@ async function withKernel(doc, fn) {
             }
           }
         }
-        // **缺省 z 的口径 ✓**（**与 `p2cAddEffect` 同一个 `p2DefaultZInLayer` ✗ 不复制第二份 ✓**；
-        //   **∴ 逐笔落成时服务端会重算 ⇒ 本地用游标递增等价 ✓**（**每建一笔它自己就成了新的最大 ✓**）。
         let zCursor = p2DefaultZInLayer(rows0, layers, neutral0, layerId);
         // ---- 第二阶段：按序落成 ----
         const created = [], updated = [], revived = [];
@@ -11234,11 +9859,6 @@ async function withKernel(doc, fn) {
             continue;
           }
           if (slot.slot === "tombstoned") {
-            // **复活三连 ✓**（**照 `revive_effect_in_place` 的原子序 ✓**）：
-            //   ① 孤儿墓碑先撤**那条图层 tombstone**（级联删除的源头 ✓ `tools.rs:11723` ✓）；
-            //   ② 再撤对象自己每条生效的 tombstone ✓（`revive_object`／`tombstone_atom_ids` ✓）；
-            //   ③ 一条 `supersede` 整组换新参数 ✓（**不是键级合并 ✓ 复活的调用方给的是完整新参数 ✓**）；
-            //   ④ 孤儿 ⇒ 把用户删掉的那一层**再删回去** ✓（对象已搬到目标层 ⇒ 不受影响 ✓）。
             if (slot.cascade && slot.dead_by) {
               await putAtom(handle, doc, p2Envelope("revert", { target: slot.dead_by }));
             }
@@ -11286,16 +9906,6 @@ async function withKernel(doc, fn) {
       } catch (error) { const r = p2PresetResponse(error); if (r) return r; throw error; }
     }
 
-    // **★ `/api/tools/erase` ✗ ★**（P0 ✓）：
-    // **∴ 语义照服务端 `erase => write_draw(ctx, args, AtomKind::Erase)`
-    //   （`tools.rs:3140`／`:4918`）✓**：
-    // **∴ 请求形状与本地 `brush_stroke` 同形**（**`layer_id` ＋ `points` ＋ `size`／`color`
-    //   在顶层 ✓，**或**包在 `data` 里 ✓ —— **∴ 照 `brush_stroke` 分支的归一写法 ✓**）；
-    // **∴ 写 `{kind:"erase", payload:{object_id, layer_id, data}}` 原子 ✓**
-    //   （**∴ 照 `write_draw` 的 payload ✓ —— **∴ 折叠层按它建 `Retouch`/`erase` 对象
-    //     （`fold.rs:1214` ✓），**与服务端同路 ✓**）；
-    // **∴ 校验**：**缺 `layer_id`／空 `points` ⇒ 400**（**∴ 照服务端 `require_str`／
-    //   `require_non_empty_points` ✓，**不要 501 ✓**）。
     if (path === "/api/tools/erase") {
       const pl = (body && body.payload) || {};
       const d = (body && body.data) || {};
@@ -11331,12 +9941,6 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/render_region") {
-      // **`include_image`／`return_image`／`max_px` ✓**（照 `tools_read.rs:521` 的
-      //   `wants_return_image` ＋ `:604` 的 `max_px` 钳制 ✓）：
-      //   任一为 true ⇒ 回 **JSON ＋ 内嵌 `image`**（`tools_read.rs:665`／`:687` ✓）；
-      //   `max_px` 是长边上限（显式给了就校验并钳到 1..=8192 ✓；缺省 512 ✓）；
-      //   **∴ 三个都不传 ⇒ 下面原样回二进制 PNG** ✓（响应字节不变 ✓）。
-      //   **∴ 校验必须在渲染前 ✗**：非法 `max_px` 不能等内核跑完才报 ✓（`tools.rs:2278` 同一条 ✓）。
       const rrBool = (key) => {
         const value = body[key];
         if (value === undefined || value === null) return { value: false };
@@ -11359,13 +9963,7 @@ async function withKernel(doc, fn) {
         rrMaxPx = Math.min(8192, Math.max(1, raw));
       }
       const rrWantsImage = rrInclude.value || rrReturn.value;
-      // **★ C/S 客户端渲染：两类请求必须由**服务端**出图 ✗ ★**（第 10 轮 ✓）：
       //   ① **heavy 文档**（介质笔画 = `import_image`/`raster_patch`、修图、液化…）——
-      //      本地内核折叠它只会得到**空白补丁** ✓（`heavyDocument` 那套注释 ✓）；
-      //   ② **单层缩略图**（带 `layer_id` ✓）—— 本地内核只有整幅渲染 ✓。
-      //   **∴ 其余（纯矢量文档的整幅/脏区）**在本地用**服务端原子日志**渲染 ✓（像素不出浏览器 ✓）。
-      //   **∴ 走同源代理** ⇒ `localCalls` 计数不变 ✓（它仍是"本地适配器"在应答 ✓），
-      //     而返回的 JSON 与服务端同形（`raw_url`／`thumb_url`／`head_seq` ✓）⇒ 调用方无需分叉 ✓。
       if (__csClientMode()) {
         const layerWanted = (body && body.layer_id) || q.get("layer_id") || null;
         let heavy = !!layerWanted;
@@ -11401,48 +9999,29 @@ async function withKernel(doc, fn) {
         }
       }
       const { readSnapshot } = await import("./store.js");
-      // **★ 未给 `seq` 时用**当前 head**✗ ★**（第 630 轮 ✓）：**∴ 若默认 0 ✗**
-      // ⇒ **∴ 与存的快照 `seq` 永不相等 ⇒ **∴ 快照分支**永不命中 ✗****（**实测 ✓**）。
       const head = (await wrap(tx(handle, "docs", "readonly").get(doc)))?.seq ?? 0;
       const expected = Number(q.get("seq") ?? head);
-      // **∴ 诊断：读快照时用的期望序号 ✗**（第 662 轮 ✓）。
       try { window.__expectedSeq = expected; window.__headSeq = head; } catch (e) {}
       const snap = await readSnapshot(handle, doc, expected);
-      // **∴ 要内嵌图时不能走快照 ✗**：快照只有 PNG 字节、没有 RGBA ⇒ 无法按 max_px 缩放 ✓。
       if (!rrWantsImage && snap && snap.bytes) {
         return new Response(snap.bytes, {
           status: 200,
           headers: { "content-type": "image/png", "cache-control": "no-store", "x-yanshi-source": "local-snapshot" },
         });
       }
-      // **★ 快照未命中 ⇒ **就地用内核渲染**✗ ★**（第 625 轮 ✓；**部署矩阵 §14.5 的配方 ✓**）：
       // **∴ 内核与服务端**同一编码器**✗**（`render_region_png` 注释 ✓：可直接比对哈希 ✓）
-      // ⇒ **∴ 于是**两处产出的像素**同源 ✓**。
-      // **∴ 内核实例**按文档缓存 ✗**（**否则每次都要重放全部原子 ✓**）。
       try {
-        // **★ 内核一律走**可注入的 `__loaders.wasm()`** ✗ ★**（第 六百六十二 轮 ✓）：
-        //   **∴ 此前这里**直接 `import("/wasm/yanshi_wasm.js")` ✗** ⇒ **∴ 绕过了接缝** ✗
-        //   ⇒ **∴ node 判据里**注入的真内核到不了这条分支**（`p2cKernelFor` 走的才是接缝 ✓）
         //   ⇒ **∴ 于是**整幅渲染只能报 `needs_render: 本地内核不可用` ✓
-        //   （**∴ 浏览器不受影响 ✓** —— **∴ 它的 `import` 本来就能成功 ✓**）。
-        //   **∴ 尺寸也改由 `p2cKernelFor` 从 `payload` 取 ✓**（**∴ 旧码读 `atom.width` ✗
-        //   ⇒ **∴ 恒取不到 ⇒ 恒按 1024 建内核 ✗**（**`create_document` 的宽高在 `payload` 里 ✓**））。
         // Everything below touches the wasm kernel, so it runs inside the per-document
         // serial chain: the warm-up and the preview can otherwise overlap and trip the
         // reentrant borrow check (device log: recursive use of an object ... aliasing).
         return await withKernel(doc, async () => {
           const { entry } = await p2cKernelFor();
           const k = entry.k;
-          // **★ 坑：`load_atoms_json` 要的是**服务端 `get_log` 形态的数组**✗**
-          // ⇒ **∴ 而 `atomsOf` 返回 `{ id, doc, seq, atom }` ✗ ⇒ **∴ 必须映射成 `r.atom` ✓**。
           const atoms = await atomsOf(handle, doc);
-          // **★ 折叠结果必须**可见 ✗ ★**（第 630 轮 ✓）：**∴ `load_atoms_json` 返回一个封套字符串 ✗**
-          // ⇒ **∴ 它写明**成功或失败原因 ✓** ⇒ **∴ 不许丢掉它 ✓**（**∴ 否则只剩"0×0"这种二手症状 ✗**）。
           var foldResult = k.load_atoms_json(JSON.stringify(atoms.map((r) => r.atom)));
           lastFold = String(foldResult || "");
           try { window.__lastFold = lastFold; } catch (e) { /* 非浏览器环境（node 判据）=> 忽略 ✓ */ }
-          // **★ 区域必须裁剪到画布内 ✗ ★**（第 625 轮 ✓，**真实浏览器判据抓到的真空图 ✗**）：
-          // **∴ 实测**：**默认区域给到 1024×1024 而文档只有 800×600 ✗**
           // ⇒ **∴ 越界 ⇒ `render_region_png` 返回**空字节**✗** ⇒ **∴ 于是**前端会显示空白 ✓**。
           const want = {
             x: Number(q.get("x") ?? (body.region && body.region.x) ?? 0),
@@ -11456,11 +10035,6 @@ async function withKernel(doc, fn) {
             w: Math.max(1, Math.min(want.w, entry.w - Math.max(0, want.x))),
             h: Math.max(1, Math.min(want.h, entry.h - Math.max(0, want.y))),
           };
-          // **★ 补画路径（`raw:true`）必须回**原始 RGBA** ✗ ★**（第 10 轮 ✓）：
-          //   `blitServerBox` 的契约是"`raw_url` 里是 RGBA8" ✓（服务端 `raw:true` 同形 ✓）；
-          //   若这里给 PNG ⇒ 它按 `w*h*4` 长度检查 ⇒ 判定 `short-bytes` ⇒ 补画静默丢弃 ✗
-          //   （实测流水 `no-url`／`short-bytes` ✓，画布墨 0 ✗）。⇒ 只对 `raw:true` 走这条 ✓，
-          //   其余调用（缩略图之外的 PNG 用途 ✓）保持原行为 ✓。
           const rawWanted = (body && body.raw === true) ||
                             q.get("raw") === "1" || q.get("raw") === "true";
           if (rawWanted && !rrWantsImage) {
@@ -11482,8 +10056,6 @@ async function withKernel(doc, fn) {
             });
           }
           // **要内嵌图 ⇒ 走 `render_region_rgba` ✓**（与 `render_region_png` 同一次折叠 ✓）：
-          //   缩放复用 `p2cResampleBilinear` ✓、编码复用 `encodePngRgba` ✓（**不新增实现 ✓**）。
-          //   缩不了就如实回原尺寸 ✓（不谎报 `max_px` 生效 ✓，与 `brush_preview` 同一条 ✓）。
           const outX = Math.floor(box.x), outY = Math.floor(box.y);
           const outW = Math.ceil(box.w), outH = Math.ceil(box.h);
           if (rrWantsImage) {
@@ -11497,7 +10069,6 @@ async function withKernel(doc, fn) {
             const full = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba);
             let imageBytes = await encodePngRgba(outW, outH, full);
             let imageW = outW, imageH = outH;
-            // **`max_px` 缺省 512 ✓**（`tools_read.rs:604` 的 `unwrap_or(512)` ✓）。
             const cap = rrMaxPx === null ? 512 : rrMaxPx;
             if (outW > cap || outH > cap) {
               const ratio = cap / Math.max(outW, outH);
@@ -11516,7 +10087,6 @@ async function withKernel(doc, fn) {
                               image: { mime_type: "image/png", data: p2cB64(imageBytes),
                                        width: imageW, height: imageH } };
             if (imageW !== outW || imageH !== outH) {
-              // **缩小必须说出来 ✓**（`tools_read.rs:671` 同形 ✓）。
               preview.scaled_from = [outW, outH];
               preview.max_px = cap;
               preview.scaled_note = "原区域 " + outW + "×" + outH + " 超过 max_px=" + cap
@@ -11526,29 +10096,19 @@ async function withKernel(doc, fn) {
             return json(preview);
           }
           const png = k.render_region_png(Math.floor(box.x), Math.floor(box.y), Math.ceil(box.w), Math.ceil(box.h));
-          // **∴ 诊断：内核渲染元信息 ✗**（第 664 轮 ✓）：**∴ `k` 在此可见 ✓**。
           try { window.__renderInfo = k.render_region_info(box.x, box.y, box.w, box.h); window.__renderAtoms = atoms.length; } catch (e) { window.__renderInfo = "info 失败：" + e; }
           // **★ 绝不返回空图 ✗ ★**：**∴ 内核给不出字节 ⇒ **∴ 如实回落 `needs_render` ✓****
-          //（**∴ 而**不是发一个 0 字节的 `image/png` ⇒ **∴ 那会让前端显示空白却不报错 ✗**）。
-          // **∴ 诊断：内核渲染时的元信息 ✗**（第 664 轮 ✓，**语句级插入 ✓**）：
-          //   **∴ 它给 bbox／宽高／padding／**警告**／tile 数 ✗** ⇒ **∴ 于是**"这一笔为什么没进图"**有据可查 ✓**。
-          // （探针移到 k 可见处 —— 第 664 轮 ✓）
           if (!png || png.length === 0) {
             // **∴ 取**元信息里的警告**✗**（`render_region_info` ✓）—— **∴ 否则只能看到"未产出字节"✗**，
-            // **而**看不到原因 ✓**（**∴ 这正是我上一轮卡住的地方 ✓**）。
             let info = "";
             try { info = k.render_region_info(Math.floor(box.x), Math.floor(box.y),
                                              Math.ceil(box.w), Math.ceil(box.h)); } catch (e) { info = "info 亦失败：" + e; }
             return json({ ok: false, error: "needs_render", reason: "内核未产出字节",
                           fold_result: String(foldResult || "").slice(0, 500),
                           atom_count: atoms.length,
-                          // **∴ 解析后返回 ✗**（**否则判据只能看到**被转义的 JSON 字符串 ✓**）。
                           kernel_info: (() => { try { return JSON.parse(info); } catch { return String(info).slice(0, 600); } })(),
                           server: false });
           }
-          // **★ `?probe=1` ⇒ 只回**诊断 ✗ ★**（第 658 轮 ✓）：**∴ 它一次给出两件事 ✗**
-          //   （**∴ 折叠信封 ✓ ＋ 渲染元信息（**含警告 ✓**）**）
-          //   ⇒ **∴ 于是**"这一笔为什么没进图"**不必再猜 ✓**。
           if (q.get("probe")) {
             let meta = "";
             try { meta = k.render_region_info(box.x, box.y, box.w, box.h); } catch (e) { meta = "info 失败：" + e; }
@@ -11556,15 +10116,8 @@ async function withKernel(doc, fn) {
                           info: String(meta).slice(0, 700),
                           atom_count: atoms.length, region: box });
           }
-          // **∴ 写进快照（**带被渲染状态的序号 ✓**）⇒ **∴ 下次命中快照分支 ✓**。
-          // **★ 不许回头再读 head ✗ ★**（第 1440 轮审计 ✓）：折叠与写快照之间若有原子提交 ⇒
-          // 重读的 head 已经 +1 ✗ ⇒ 旧图会被盖上**新序号** ⇒ **拿旧图冒充新状态** ✗（目标第 6 条 ✓）。
-          // **∴ 用真正折叠进内核的最后一个原子的 `seq`** ✓ ⇒ `writeSnapshot` 只在 head 没动时收下 ✓
-          // ⇒ **并发时拒绝写**（返回 false ⇒ 响应头如实说 `skipped` ✓）⇒ 下个请求重算 ✓
-          // —— **宁可多算一次，不许撒谎 ✓**。
           const seqRendered = atoms.length ? atoms[atoms.length - 1].seq : 0;
           const snapWritten = await writeSnapshot(handle, doc, seqRendered, { bytes: png });
-          // **∴ 诊断：写快照时用的序号与是否写进 ✓**（第 662 轮 ✓；`written` 是第 1440 轮补的 ✓）。
           try { window.__snapSeq = seqRendered; window.__snapAt = Date.now(); window.__snapWritten = snapWritten; } catch (e) {}
           return new Response(png, {
             status: 200,
@@ -11574,13 +10127,10 @@ async function withKernel(doc, fn) {
           });
         });
       } catch (err) {
-        // **∴ 内核不可用（**如 node 里没有 DOM／wasm 未同步 ✓）⇒ **∴ 如实说该重算 ✗**。
-        // **∴ 不谎报、**也不返回空图 ✓**。
         return json({ ok: false, error: "needs_render",
                       reason: "本地内核不可用：" + String((err && err.message) || err),
                       server: false });
       }
-      // **∴ 没有可用快照 ⇒ **如实说明该重算 ✓**（**200 ＋ 明确字段 ✗ ⇒ **∴ 前端可分支 ✓**）。
       return json({
         ok: false,
         error: "needs_render",
@@ -11591,15 +10141,10 @@ async function withKernel(doc, fn) {
       });
     }
 
-    // ****★★ P2b：协作／历史类端点 ✗ ★★****（变更集／建议／检查点／标注／stash／评论／事务 ✓）：
-    //   **∴ 策略 ✗**：**能映射为原子写／读的如实实现 ✓**（**变更集归集／检查点／建议／评论走原子日志 ✓**）；
-    //   **∴ 复杂状态机如实 501 ✓**（**`restore_checkpoint` 的 declare_head 跳变／`accept_*` 的 patch 重放／
-    //     `preview_suggestion` 的依赖模拟／stash 的悬空变更集重放 ✓ —— **∴ 不硬凑 ✓**）；
     //   **∴ 标注走**独立通道** ✗**（**∴ 与服务端同形："**独立 append-only 通道，不进原子日志**" ✓**）。
 
     // ── 变更集 ──
     // **① `begin_changeset` ✗**：**∴ 与服务端同形 ✗**（**`service.rs:702` ✓**）——
-    //   **∴ 本会话已有一个打开的 ⇒ 409 ✗**（**∴ 不静默覆盖 ✓**）。
     if (path === "/api/tools/begin_changeset") {
       if (p2bOpen.has(p2bOpenKey)) {
         const cur = p2bOpen.get(p2bOpenKey);
@@ -11624,8 +10169,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, changeset_id: cur.changeset_id, atoms, open: false, server: false,
                     note: "原子保留，只是此后不再并入该变更集" });
     }
-    // **③ `abort_changeset` ✗**：**∴ 先关闭再撤销 ✗**（**与服务端同序 ✓**：**撤销原子归入**新的**变更集 ✓**，
-    //   **绝不并进正在被撤销的那个 ✗**）⇒ **∴ "放弃"本身也可再撤销 ✓**。
     if (path === "/api/tools/abort_changeset") {
       const cur = p2bOpen.get(p2bOpenKey);
       if (!cur) {
@@ -11638,7 +10181,6 @@ async function withKernel(doc, fn) {
                     revert_changeset_id: r.revert_changeset_id, open: false, server: false,
                     note: "放弃 = 整体撤销（append-only：原子保留历史，撤销的每条 revert 原子都进日志）" });
     }
-    // **④ `revert_changeset` ✗**：**∴ 与 `abort` 共用 `p2bRevertChangeset` 一份逻辑 ✓**
     //   （**∴ 与服务端"两个工具只差 changeset_id 从哪来"同形 ✓**）；**∴ 不存在的 id ⇒ 404 ✗**。
     if (path === "/api/tools/revert_changeset") {
       const changesetId = (body && body.changeset_id) || q.get("changeset_id") || null;
@@ -11652,7 +10194,6 @@ async function withKernel(doc, fn) {
       return json({ ok: true, changeset_id: changesetId, reverted: r.reverted,
                     targets: r.targets, revert_changeset_id: r.revert_changeset_id, server: false });
     }
-    // **⑤ `get_changesets` ✗**：**∴ 按原子封套的 `changeset_id` 聚合 ✓**（**与服务端 `read_get_changesets` 同形 ✓**：
     //   **∴ 保持日志顺序 ✓ ＋ 最新在前 ✓ ＋ limit 缺省 100／上限 1000 ✓**）。
     if (path === "/api/tools/get_changesets") {
       const limitArg = p2Count((body && body.limit) ?? q.get("limit"), "limit");
@@ -11680,8 +10221,6 @@ async function withKernel(doc, fn) {
 
     // ── 检查点 ──
     // **⑥ `checkpoint` ✗**：**∴ 写 `checkpoint` 原子 ✓**（**`payload.checkpoint_id`／`name`／`anchor_seq` ✓**，
-    //   **与服务端 `write_checkpoint` 的原子同形 ✓**）⇒ **∴ `get_checkpoints` 从日志推导 ✓**。
-    //   **∴ 如实差距 ✗**：**本地不生成检查点快照 ⇒ `snapshot_id` 恒为 null ✓**（**∴ 不编造 ✓**）。
     if (path === "/api/tools/checkpoint") {
       let args;
       try {
@@ -11701,16 +10240,7 @@ async function withKernel(doc, fn) {
                     name, anchor_seq: anchorSeq, snapshot_id: null, server: false,
                     note: "检查点即原子日志里的 checkpoint 原子；本地不生成检查点快照 ⇒ snapshot_id 恒为 null" });
     }
-    // **⑦ `get_checkpoints` ✗**：**∴ 从原子日志推导 ✓**（**与 `list_layers` 同一纪律：不另存"检查点表" ✗**）。
-    //   **∴ 三处口径照折叠器 ✓**（`fold.rs:1440–1455` ✓）：
-    //     ① **只认当前 `state@seq` 窗口** ✓（跳变前的检查点不在状态里 ✗）；
-    //     ② **被 revert 的检查点原子不出现** ✓（折叠跳过失效原子 ✓，`fold.rs:372` ✓）；
-    //     ③ **`message` 取自原子封套 ✗ 不是净荷** ✓（`atom.message` ✓；净荷里那份是惰性的 ✓）、
     //        `anchor_seq` = 净荷 `anchor_seq` ?? **原子 seq** ✓、`name` 缺省 = id ✓。
-    //   **∴ 六个键一个不少、缺值给 `null` ✗**（**服务端 `read_get_checkpoints` 是手写 `json!`
-    //     不是结构体序列化 ✓** ⇒ `Option::None` 变成 `"message": null`／`"snapshot_id": null` ✓，
-    //     **`checkpoint` 结构体上的 `skip_serializing_if` 在这条路径**不生效 ✗**）。
-    //   **∴ 顺序 = `BTreeMap` 键序 ⇒ 按 `checkpoint_id` 升序 ✓**（同 id 后写胜出 ✓）。
     if (path === "/api/tools/get_checkpoints") {
       const rows = p2StateWindow(await atomsOf(handle, doc));
       const suppressed = p2Neutralized(rows);
@@ -11735,13 +10265,6 @@ async function withKernel(doc, fn) {
                     derived_from: "atoms",
                     note: "从原子日志推导；六个键与服务端一致，缺值给 null（本地不生成检查点快照）" });
     }
-    // **⑧ `restore_checkpoint` ✓（本轮落地 ✗ 不再是 501 ✓）**：**∴ 语义 = 提交 `declare_head` 原子做求值起点跳变 ✓**
-    //   （**`state@seq` 公式，设计 5.5 ✓**；**服务端 `write_restore_checkpoint` 同形 ✓**：
-    //     `{base:{type:"checkpoint", id}, reason:"restore_checkpoint"}` ✓）。
-    //   **∴ 旧 501 的理由是错的 ✗**：它说「本地折叠器对 declare_head 只记警告、从不执行跳变」——
-    //     `seq.rs` 的窗口求值**逐层取窗口** ✓，本地派生层（`p2StateWindow` ✓）同口径 ✓
-    //     ⇒ **∴ 写了原子就生效 ✓**（`get_state`／`list_layers`／`list_objects` 随即只见检查点之后的状态 ✓）。
-    //   **∴ 检查点存在性照 `validate_declare_head` ✓**：**在全量日志里找最新的同名检查点原子 ✓**
     //     （**`seq.rs:350 checkpoint_anchor_seq` 也不看窗口 ✓**）⇒ **缺失 ⇒ 404 `检查点 X 不存在` ✓**。
     if (path === "/api/tools/restore_checkpoint") {
       let args;
@@ -11763,10 +10286,6 @@ async function withKernel(doc, fn) {
     }
 
     // ── 建议 ──
-    // **⑨ `suggest` ✗**：**∴ 写 `suggest` 原子 ✓**（**`payload.patch`／`annotation_id`／`summary`／`priority` ✓**，
-    //   **校验与服务端 `write_suggest` 同形：patch 非空／≤64 步／每步 `{tool, arguments?}` ✓**）。
-    //   **∴ `annotation_id` 必须引用已存在的标注 ✗**（**∴ 与服务端同：悬空引用会被拒绝 ✓**）⇒
-    //   **∴ 回写标注的 `suggestion_id` ✗**（**"标注 → 建议"双向可查 ✓**）。
     if (path === "/api/tools/suggest") {
       try {
         const patch = body && body.patch;
@@ -11809,11 +10328,6 @@ async function withKernel(doc, fn) {
                       note: "suggest 原子是协作原子：不产生状态效果，只进日志（list_suggestions 从日志推导状态）" });
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑩ `accept_suggestion`／`accept_suggestions` ✓（本轮落地 ✗ 不再是 501 ✓）**：
-    //   **∴ 语义照 `accept_one`（`tools.rs:13354`）✓**：状态闸门 ⇒ **全量预检**（**任一步不合法 ⇒ 一步都不写 ✓**）
-    //   ⇒ 按序重放（**走 `localDispatch` ✓ —— 与人工操作同一条路 ✓**）⇒ 提交 `accept_suggestion` ＋ 标注 resolved ✓。
-    //   **∴ 本地多一层回滚 ✗**：**重放中途运行期失败 ⇒ 已写的状态原子逐条 `revert` ✓**
-    //   （**服务端此时会留下部分应用 ✗** —— **∴ 如实登记为「本地更强的一处」✓**，见 `local_rollback_note`）。
     if (path === "/api/tools/accept_suggestion") {
       try {
         const bad = p2ValidateArgsFor("accept_suggestion", body);
@@ -11822,7 +10336,6 @@ async function withKernel(doc, fn) {
         return json(r.body, r.status);
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑩b `accept_suggestions` ✓**：**逐条尝试、个别失败不中断 ✓**（**与服务端同形 ✓**）。
     if (path === "/api/tools/accept_suggestions") {
       try {
         const bad = p2ValidateArgsFor("accept_suggestions", body);
@@ -11856,9 +10369,6 @@ async function withKernel(doc, fn) {
                       pending_annotations: 0, server: false });
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑪ `reject_suggestion` ✗**：**∴ 写 `reject_suggestion` 原子 ✓**（**`payload.target_atom_id`／`reason` ✓**）＋
-    //   **∴ 状态闸门与服务端 `reject_one` 同形 ✓**（**已接受 ⇒ 409 ✗**；**已拒绝 ⇒ 幂等 ✓**）＋
-    //   **∴ 引用它的待处理标注 ⇒ rejected ✓**。
     if (path === "/api/tools/reject_suggestion") {
       try {
         const r = await p2bRejectOne((body && body.suggestion_id) != null ? String(body.suggestion_id) : null,
@@ -11866,7 +10376,6 @@ async function withKernel(doc, fn) {
         return json(r.body, r.status);
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑫ `reject_suggestions` ✗**：**∴ 逐条尝试、个别失败不中断 ✓**（**与服务端同形 ✓**）。
     if (path === "/api/tools/reject_suggestions") {
       try {
         const ids = body && body.suggestion_ids;
@@ -11892,10 +10401,7 @@ async function withKernel(doc, fn) {
         return json({ ok: true, results, rejected, failed: results.length - rejected, server: false });
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑬ `list_suggestions` ✗**：**∴ 状态由 `accept_suggestion`／`reject_suggestion` 原子推导 ✓**
     //   （**与服务端 `read_list_suggestions` 同形：优先级降序＋seq 升序 ✓**；**`status`／`since_seq`／`limit`／`offset` ✓**）；
-    //   **∴ 冲突检测是**本地简化版** ✗**（**只看补丁步骤的 `layer_id`／`object_id`／`region` 是否相同或相交 ✓ ——
-    //   **∴ 如实注记，不冒充服务端的完整作用域模型 ✓**）。
     if (path === "/api/tools/list_suggestions") {
       const argOf = (k) => (body && body[k] != null ? body[k] : q.get(k));
       const statusFilter = argOf("status") != null ? String(argOf("status")) : null;
@@ -11951,11 +10457,6 @@ async function withKernel(doc, fn) {
                     conflicts_note: "冲突检测与服务端同口径（suggestion_scope ＋ scopes_conflict）："
                       + "整文档／整层级／同对象／区域相交" });
     }
-    // **⑭ `preview_suggestion` ✓（本轮落地 ✗ 不再是 501 ✓）**：**∴ 照 `read_preview_suggestion`
-    //   （`tools.rs:12768`）逐条 ✓** —— ① `patch` 直接给 或 ② `suggestion_id` 取 `suggest` 原子的 patch ✓
-    //   ⇒ **逐步**静态检查**（**与接受路径共用 `p2CheckSingleStep` ✓ ⇒ 两条标准不会分叉 ✓**）
-    //   ＋ 逐步影响预估 ✓（**`estimated_region` 是**并集** ✓，`estimated_dirty` 取最大值 ✓**）。
-    //   **∴ `error` 字段是 `format!("{:?}", Option<String>)` 的 `Some("…")` 形态 ✓**（**不是裸文本 ✗**）。
     if (path === "/api/tools/preview_suggestion") {
       try {
         const bad = p2ValidateArgsFor("preview_suggestion", body);
@@ -11986,7 +10487,6 @@ async function withKernel(doc, fn) {
         for (let index = 0; index < patch.length; index++) {
           const step = patch[index];
           const isObject = step && typeof step === "object" && !Array.isArray(step);
-          // **服务端 `step.get(...)` 不认非对象步骤 ✓ ⇒ 一律落到空串／空对象 ✓**
           const tool = isObject && typeof step.tool === "string" ? step.tool : "";
           const stepArgs = isObject && step.arguments !== undefined ? step.arguments : {};
           const { affects, region } = p2EstimateStepImpact(tool, stepArgs);
@@ -12030,9 +10530,6 @@ async function withKernel(doc, fn) {
       } catch (e) { return p2bCatch(e, path); }
     }
 
-    // ── 标注（**独立通道，不进原子日志 ✓**）──
-    // **⑮ `create_annotation` ✗**：**∴ 校验与服务端 `write_create_annotation` 同形 ✓**
-    //   （**`type`／`intent` 枚举 ✓**；**`target` 缺省 region＋要 bbox，`object` 要 `object_id` ✓**）；
     //   **∴ 响应 `{annotation_id, pending, head_seq}` 与服务端同形 ✓**（**另附 `annotation` 与 `channel` ✓**）。
     if (path === "/api/tools/create_annotation") {
       try {
@@ -12062,7 +10559,6 @@ async function withKernel(doc, fn) {
       } catch (e) { return p2bCatch(e, path); }
     }
     // **⑯ `update_annotation` ✗**：**∴ 追加新版本 ✗**（**append-only ✓**）；**∴ `status` 只接受 `pending`（重开）✗**
-    //   （**与服务端同：其余转换走 `resolve_annotation`／`reject_annotation` ✓**）；**∴ 重开清空 `resolved_by/at` ✓**。
     if (path === "/api/tools/update_annotation") {
       try {
         const id = body && body.annotation_id != null ? String(body.annotation_id) : null;
@@ -12096,7 +10592,6 @@ async function withKernel(doc, fn) {
                       channel: p2bAnnChannel(), server: false });
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑰ `delete_annotation` ✗**：**∴ 与服务端 `AnnotationStore::delete` 同形 ✓** ——
     //   **∴ append-only 里删除 ＝ 标记 rejected ＋ 清空内容 ✗**（**允许从任意状态执行 ✓**，**保留历史 ✓**）。
     if (path === "/api/tools/delete_annotation") {
       try {
@@ -12111,7 +10606,6 @@ async function withKernel(doc, fn) {
                       note: "删除即标记 rejected 并清空内容，历史保留（append-only）" });
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑱ `get_annotation` ✗**：**∴ 当前版本 ＋ 修订历史 ✓**（**与服务端同形 ✓**）；**∴ 不存在 ⇒ 404 ✗**。
     if (path === "/api/tools/get_annotation") {
       try {
         const id = (body && body.annotation_id) || q.get("annotation_id") || null;
@@ -12122,7 +10616,6 @@ async function withKernel(doc, fn) {
                       channel: p2bAnnChannel(), server: false });
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑲ `list_annotations` ✗**：**∴ 过滤与服务端 `annotation_filter` 同形 ✓**
     //   （**`status`／`actor`／`intent`／`object_id`／`suggestion_id` ✓**）＋ **`pending` 计数 ✓**。
     if (path === "/api/tools/list_annotations") {
       try {
@@ -12152,7 +10645,6 @@ async function withKernel(doc, fn) {
                       pending: p2bAnnPending(st), channel: p2bAnnChannel(), server: false });
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **⑳ `resolve_annotation` ✗**：**∴ 闸门转换到 resolved ✓**（**可带 `atom_id` 记 `resolved_by` ✓**）。
     if (path === "/api/tools/resolve_annotation") {
       try {
         const id = body && body.annotation_id != null ? String(body.annotation_id) : null;
@@ -12165,7 +10657,6 @@ async function withKernel(doc, fn) {
                       channel: p2bAnnChannel(), server: false });
       } catch (e) { return p2bCatch(e, path); }
     }
-    // **㉑ `reject_annotation` ✗**：**∴ 闸门转换到 rejected ✓**（**与 `resolve` 对称 ✓**）。
     if (path === "/api/tools/reject_annotation") {
       try {
         const id = body && body.annotation_id != null ? String(body.annotation_id) : null;
@@ -12179,11 +10670,6 @@ async function withKernel(doc, fn) {
     }
 
     // ── stash：如实 501 ──
-    // **㉒ `list_stashes`／`apply_stash`／`discard_stash` ⇒ 如实 501 ✗**：**∴ stash 是服务端的
-    //   "悬空变更集"机制 ✗**（**同步冲突时产生，设计 12.4，FileStore 持久化 ＋ blob 生命周期 ✓**）⇒
-    //   **∴ PWA 本地没有 stash 的生产者与存储 ✗**；**∴ `apply` 还需要 `validate_batch` 校验 ＋
-    //   强制提交到当前 HEAD 的 machinery（**可能产生视觉错误，设计原话 ✓**）✗**
-    //   ⇒ **∴ 如实 501 ✗** —— **∴ 不报空表冒充"没有悬空变更集" ✓**（**与 `list_assets` 索引缺失同纪律 ✓**）。
     if (path === "/api/tools/list_stashes") {
       return json({ ok: false, error: "stash_unsupported", endpoint: path, server: false,
                     reason: "stash 是服务端的「悬空变更集」机制（同步冲突时产生，设计 12.4，FileStore 持久化）；" +
@@ -12204,8 +10690,6 @@ async function withKernel(doc, fn) {
     }
 
     // ── 评论 ──
-    // **㉓ `comment` ✗**：**∴ 写 `comment` 原子 ✓**（**协作原子：不产生状态效果 ✓**，
-    //   **与服务端 `write_comment` 的原子同形 ✓**）。
     if (path === "/api/tools/comment") {
       const text = body && body.text != null ? String(body.text) : "";
       if (!text) return p2bBad("需要 text（评论内容）", "missing_text");
@@ -12217,11 +10701,8 @@ async function withKernel(doc, fn) {
       return json({ ok: true, atom_id: atom.id, seq, server: false,
                     note: "协作原子：不产生状态效果，只进日志" });
     }
-    // **㉔ `list_comments` ✗**：**∴ 从日志推导 ✓**（**与服务端 `read_list_comments` 同形：
     //   **最新在前 ✓**；**`limit` 缺省 50／上限 500 ✓**；**`since_seq`／`actor`／`object_id` 过滤 ✓**；
     //   **∴ 分页**：交付「游标之后**最早**的 `limit` 条」（页内仍新的在前 ✓），
-    //   `next_since` 只推进到**已交付**的最大 seq ⇒ 照着它轮询**一条不漏** ✓（第 1441 轮修 ✗：
-    //   旧版把游标推到**全集**最大 ⇒ 更早的评论永久消失 ✓）**）。
     if (path === "/api/tools/list_comments") {
       const argOf = (k) => (body && body[k] != null ? body[k] : q.get(k));
       const sinceArg = p2Count(argOf("since_seq"), "since_seq");
@@ -12249,9 +10730,6 @@ async function withKernel(doc, fn) {
       }
       const count = comments.length;
       const truncated = count > limit;
-      // **交付「最早的一页」，游标只推进到已交付的最大 seq** ✓（第 1441 轮与服务端同修 ✗）
-      //   **∴ 旧版 ✗**：`next_since` 取**匹配全集**的最大 seq，交付的却是**最新一页**
-      //     ⇒ 比这一页更早的评论**永远不会再被返回**（node 判据实测：5 条只收到 2 条 ✓）。
       const page = comments.slice(0, limit);
       const nextSince = page.length ? page[page.length - 1].seq : since;
       page.reverse();   // **页内仍按新的在前** ✓（既有显示语义不动 ⇒ 老前端不受影响 ✓）
@@ -12262,9 +10740,7 @@ async function withKernel(doc, fn) {
 
     // ── 事务 ──
     // **㉕ `begin_transaction` ✗**：**∴ 与服务端同形 ✓**（**`service.rs:900`：事务**同时**是一个变更集 ✓**）——
-    //   **∴ 本地事务 ＝ 变更集分组 ✓**；**∴ 如实差距 ✗**：**"写失败自动回滚"（**设计 777 ✓**）本地未接 ✗**
     //   （**∴ 那是服务端工具注册表的失败钩子 ✗**）—— **∴ 本地写操作是单原子落盘 ✗**，
-    //   **∴ 失败时在写日志前抛错 ✓**（**∴ 不会留下"写了一半"的状态 ✓ —— **∴ 这点如实写在 note 里 ✓**）。
     if (path === "/api/tools/begin_transaction") {
       if (p2bOpen.has(p2bOpenKey)) {
         return json({ ok: false, error: "transaction_already_open", endpoint: path, server: false,
@@ -12289,7 +10765,6 @@ async function withKernel(doc, fn) {
                     note: "原子保留且同属一个变更集，可用 revert_changeset 整体撤销" });
     }
 
-    // **★ 补漏（2026-10-10 收尾）✓ ★**：以下 4 个是服务端注册表里有、
     //   但前面批次漏掉的端点。语义照 `crates/yanshi-server/src/tools.rs`。
 
     // **`gradient_blend`**：渐变混合笔触（`write_gradient_blend`）。
@@ -12370,7 +10845,6 @@ async function withKernel(doc, fn) {
     }
 
     // **`save_palette`**：保存调色板（`write_save_palette`）。
-    //   服务端写 .gpl 文件到工作区；PWA 本地无文件写权限 ⇒ 存 localStorage，
     //   如实注记持久性（与 annotation 通道同纪律）。
     if (path === "/api/tools/save_palette") {
       const pl = (body && body.payload) || {};
@@ -12397,7 +10871,6 @@ async function withKernel(doc, fn) {
     //   `:2236 write_delete_anchor` ／ `:2483 read_get_anchors` ＋ `fold.rs:991–1005` 的折叠语义 ✓**）：
     //   **∴ 锚点存进原子日志**（`set_anchor`／`delete_anchor` 是内核认识的 `AtomKind` ✓，
     //   **不另存一份"锚点表" ✗** —— 与 `list_layers` 同一纪律：**状态从日志推导 ⇒ 不会双份漂移 ✓**）;
-    //   **∴ 撤销天然可用 ✓**：`__historyStep` 写的 `revert` 原子经 `p2Neutralized` 抑制目标原子 ⇒
     //     「撤掉一次钉锚点」＝该 `set_anchor` 不再生效 ✓（与服务端 `EffectiveActions` 同口径 ✓）。
     /** **锚点折叠 ✗**（**照 `fold.rs:991–1005` 逐条 ✓**：顺序扫原子、`revert` 抑制的跳过、
      *   同名后来者覆盖、`delete_anchor` 移除 ✓）。返回 `Map<name, {x, y, note?}>` ✓。 */
@@ -12450,7 +10923,6 @@ async function withKernel(doc, fn) {
       if (typeof name !== "string" || !name) return p2Bad("delete_anchor 需要 name（字符串）");
       // **★ 工具层先查存在性 ✓ ★**（**照 `write_delete_anchor` 的实测教训 ✓**：折叠是容错的 ⇒
       //   只靠 `precondition` 的话「删不存在的锚点」会**返回 ok:true** ✗ 静默成功 ——
-      //   服务端注释里端到端抓过同一个毛病 ✓，本地必须在端点层自己查 ✓）。
       const anchors = p2AnchorsFold(await atomsOf(handle, doc));
       if (!anchors.has(name)) {
         return p2Bad("找不到锚点 " + name + " ⇒ 现有锚点：" + [...anchors.keys()].sort().join(", "));
@@ -12461,11 +10933,6 @@ async function withKernel(doc, fn) {
                     note: "已写入 delete_anchor 原子（get_anchors 会少这一条；撤销该删除经 revert 原子生效 ✓）" });
     }
 
-    // **★ `reorder_objects` ✓ ★**（**照 `tools.rs:4029 write_reorder_objects` 的校验序列 ✓**，
-    //   **折叠语义照 `fold.rs:758–837`（precondition）与 `:1305–1313`（apply：`order[i] ⇒ z=i`）✓**）：
-    //   **∴ 校验顺序与错误码逐个对齐 ✗**（invalid_argument ⇒ 400 / reference_not_found ⇒ 404 /
-    //     precondition_failed ⇒ 409，**`http.rs:392` 的映射 ✓**）——
-    //     顺序本身也是事实：**重复先于未知**（fold.rs:772 注释「比集合差更具体」✓）。
     if (path === "/api/tools/reorder_objects") {
       const pl = (body && body.payload) || {};
       const layerId = body.layer_id ?? pl.layer_id;
@@ -12478,8 +10945,6 @@ async function withKernel(doc, fn) {
       const { layers } = p1LayerOrder(rows);
       const layer = layers.get(layerId);
       if (!layer || layer.deleted) return p2Missing("图层 " + layerId + " 不存在");
-      // **该层全部存活对象 ✗**（照 `state.objects_in_layer`：`is_alive` ⇒ 创建未被撤 **且** 无生效 tombstone ✓
-      //   ——**含**随图层级联删 ✓，见 `__p2Alive` 的注释 ✓）。
       const neutralRO = p2Neutralized(rows);
       const layersRO = p2PresetLayers(rows, neutralRO);
       const seenIds = new Set();
@@ -12495,13 +10960,11 @@ async function withKernel(doc, fn) {
       // **工具层先查「无可重排」✓**（`tools.rs:4057` ⇒ invalid_argument ✓，先于折叠的逐条分类 ✓）。
       if (alive.length === 0) return p2Bad("图层 " + layerId + " 没有对象，无可重排");
       const aliveSet = new Set(alive);
-      // ① **重复先报**（`fold.rs:772–792` ⇒ precondition_failed ✓「比集合差更具体」✓）。
       const dup = new Set(), dups = [];
       for (const id of ids) { if (dup.has(id)) dups.push(id); else dup.add(id); }
       if (dups.length) {
         return p2Precon("reorder_objects 的 order 含重复对象 id：" + [...new Set(dups)].join("、"));
       }
-      // ② **逐个分类：未知 ⇒ 404 且点名现有对象 ✓／已删 ⇒ 409 ✓／跨层 ⇒ 409 ✓**（`fold.rs:801–819` ✓）。
       for (const id of ids) {
         const v = p2ObjectView(rows, id);
         if (!v.found || !__p2Alive(rows, v, layersRO, neutralRO)) {
@@ -12512,7 +10975,6 @@ async function withKernel(doc, fn) {
           return p2Precon("对象 " + id + " 属于图层 " + v.layer_id + "，不在目标图层 " + layerId + " 内");
         }
       }
-      // ③ **完整性：期望 = 该层全部存活对象**（`fold.rs:821–836` ⇒ precondition_failed ✓）。
       if (aliveSet.size !== ids.length) {
         const missing = [...aliveSet].filter((id) => ids.indexOf(id) < 0);
         return p2Precon("reorder_objects 必须携带完整目标 z 序（图层 " + layerId +
@@ -12526,13 +10988,8 @@ async function withKernel(doc, fn) {
     }
 
     // **★ 三方对齐（line-parity）：三条只读工具补齐本地路由 ✓ ★**
-    //   **∴ 选择依据 ✗**：**只读、不写原子、不改文档**；数据**都已在本地层**（IndexedDB 原子／
-    //   blob ＋ 浏览器字体表）⇒ **∴ 不需要 GPU／外部二进制 ✓**。
     //   内部实现分别照 `read_stroke_heatmap`（`tools_read.rs:873`）、`read_list_fonts`
-    //   （`tools.rs:4843`）、`SessionMemoryStatus`（`service.rs:1668`）✓。
 
-    // **P2-parity-① `stroke_heatmap` ✓**（照 `read_stroke_heatmap` 逐条）：
-    //   `region` 认 `{x,y,w,h}` 与 `[x,y,w,h]`；`cell_size` 缺省 64、网格 > 10000 格 ⇒ 400；
     //   笔／点按 `source.kind ∈ brush|medium|draw` 扫描（无 `source` 的 `draw_stroke`／`erase`
     //   回落 `payload.data`）；已撤销按「最近一次 revert／reapply」排除；墨量是 tile 的逐像素
     //   alpha 求和，无 tile 的笔只计笔数与点数并记入 `strokes_without_ink`（不拿 0 冒充）。
@@ -12619,7 +11076,6 @@ async function withKernel(doc, fn) {
           if (typeof py !== "number" || !Number.isFinite(py)) continue;
           points.push([px, py]);
         }
-        // 可读 tile 才算墨：哈希／取 blob／长度 = w×h×4 任一不成立 ⇒ 跳过（不整单报错）。
         let tile = null;
         try {
           const tileBox = p2BboxFromValue(pl.region);
@@ -12709,21 +11165,13 @@ async function withKernel(doc, fn) {
       });
     }
 
-    // **P2-parity-② `list_fonts` ✓**（照 `read_list_fonts` 的回执 `{fonts:[{family}],count}`）：
-    //   **∴ 为什么需要本地实现 ✗**：`viewer-app.js:12943` 的字体选择器**首次聚焦就问它** ✗
-    //   ⇒ **∴ 本地 501 时它只降级成「内置与预置那几支」** ✓（实测回退分支 ✓）。
-    //   **∴ 浏览器没有 fontdb ✗** ⇒ **∴ 用同环境真正可用的两处**：
     //     `document.fonts`（@font-face 注册的预置／网页字体）＋ `navigator.queryLocalFonts`
-    //     （Local Font Access；无权限／不支持 ⇒ 如实留 `local_fonts_error`，不编造系统字体）。
-    //   **∴ 排序去重照服务端 `fonts::families` ✓**（`names.sort(); names.dedup()`）。
     if (path === "/api/tools/list_fonts") {
       const specBad = p2ValidateArgsFor("list_fonts", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
       const families = new Set();
       const sources = [];
       let localFontsError = null;
-      // **∴ 本页真的枚举到系统字体了吗 ✗**：`document.fonts` 只有本页 `@font-face` 注册的那几支 ✓
-      //   ⇒ **∴ 它不是**系统字体**✗ ⇒ **∴ 所以**只有 `queryLocalFonts` 成功才算「枚举到了」✓ ★
       let enumerated = false;
       try {
         const set = typeof document !== "undefined" ? document.fonts : null;
@@ -12750,26 +11198,10 @@ async function withKernel(doc, fn) {
           sources.push("queryLocalFonts");
           enumerated = true;
         } else {
-          // **∴ 不可用也要**说出来**✗**（`typeof` 不是函数时留痕 ✓ —— 以前这里什么都不写 ✓
-          //   ⇒ **∴ 静默**降级的信号只有 `sources` 少一项 ✓ 太容易漏 ✓）。
           localFontsError = "not_supported: 本环境没有 navigator.queryLocalFonts"
             + "（Local Font Access 未暴露，如 headless 浏览器）⇒ 枚举不到系统字体";
         }
       } catch (e) { localFontsError = String((e && e.message) || e); }
-      // **★ C/S 客户端渲染：枚举不到 ⇒ **交给服务端 fontdb** ✗ ★**（2026-11-04 轮 ✓；归因 2026-11-05 修正 ✓）
-      //   **∴ 症状 ✗**：本地路由 200 但只回 `document.fonts` 那两支预置**✗
-      //     ⇒ **∴ 下拉**停在静态 7 项**✗ ⇒ **∴ 用户**选不到机器上的字体** ✓
-      //   **⚠ 归因更正 ✗**（2026-11-05 ✓）：`browser-text-font` ⑤ 在 CI 上那次红
-      //     **不是这条路由造成的** ✗ —— 实测服务端 `list_fonts` 只回 **2** 个族名
-      //     （Inter／JetBrains Mono，正好是预置那两支 ⇒ **runner 没有系统字体** ✓）
-      //     ⇒ 判据改成「服务端枚举到的全已在预置里 ⇒ 不可判」＋ CI 装 `fonts-dejavu-core`
-      //     ⇒ ⑤ 现在 **✓**（run 41891278796）✓。**这条代理仍然要有** ✓：PWA 里 `/api/*`
-      //     被本文件接管、没有服务端可问 ✗ ⇒ 只能靠 `document.fonts` ＋ Local Font Access ✓；
-      //     而 C/S 模式下页面**本来**有服务端 ✓ ⇒ 本地答案**不可能**比它更全 ✓ ★
-      //     ＋ **∴ 而**本页的 `document.fonts` 只有自托管的 `@font-face` ✓ ⇒ **∴ 本地**不可能**比它更全** ✓ ★
-      //   **∴ 做法 ✗**：与「未实现端点」走**同一条代理** ✓（不新写一套 ✓）⇒ 回执带
-      //     `x-yanshi-source: server-proxy` ✓（不假装是本地算的 ✓）；代理不可用（PWA／离线 ✓）
-      //     ⇒ **∴ 落到**下面的本地答案**✗ ⇒ **∴ 仍**如实带 `local_fonts_error` ✓ ★
       if (!enumerated && __csClientMode()) {
         const proxied = await __proxyReadToServer(req, body);
         if (proxied) return proxied;
@@ -12784,14 +11216,10 @@ async function withKernel(doc, fn) {
       });
     }
 
-    // **P2-parity-③ `memory_status` ✓**（照 `Workspace::session_memory_status` 的形状，
     //   `service.rs:1668`）：`{memory_status:{total_bytes,warn_bytes,hard_bytes,
     //   headroom_bytes,level,documents[],process_rss_bytes}}`，`level` 判定同
-    //   `level_for`（`> hard ⇒ over`、`>= warn ⇒ warn`、否则 `ok`）。
-    //   **∴ 浏览器没有进程 RSS 与磁盘日志 ✗** ⇒ **∴ 如实换成本环境的两项**：
     //     `journal_bytes` = IndexedDB 里原子 JSON 的字节数（相当于服务端的
     //     `journal_len`）；`retained_bytes` = 已加载内核的 `memory_usage()`（未加载为 0）。
-    //     `process_rss_bytes` 恒 `null`（服务端非 Linux 时也是 null ⇒ 不是新形状）。
     if (path === "/api/tools/memory_status") {
       const specBad = p2ValidateArgsFor("memory_status", body);
       if (specBad) return p2ToolFailure(400, specBad.code, specBad.detail);
@@ -12847,18 +11275,14 @@ async function withKernel(doc, fn) {
       });
     }
 
-    // **★ C/S 客户端渲染：本地没实现的端点 ⇒ **只读代理**到服务端 ✗ ★**（第 10 轮 ✓）
     //   **∴ 为什么 ✗**：`list_effects` 等**只在服务端有**（`get_anchors` 曾在此列 ⇒ **现已本地实现 ✓**）⇒ 本地层原来抛
     //     `endpoint_not_local` ✓ ⇒ 页面初始化／效果面板**每次**打一行红字 ✓（实测日志 ✓），
-    //     功能直接不可用 ✓。而 C/S 模式的文档本来就在服务端 ✓ ⇒ 这些**读**请求代理过去是
-    //     如实作答 ✓（响应头 `x-yanshi-source: server-proxy` ✓，不假装是本地算的 ✓）。
     //   **∴ 只在这个模式**：PWA（`__pwaLocalOnly === true`）仍抛 `endpoint_not_local` ✓ ——
     //     没有服务器可代理 ✓。**写**请求不会走到这里 ✓（C/S 的写工具在 `callTool` 已路由服务端 ✓）。
     if (__csClientMode()) {
       const proxied = await __proxyReadToServer(req, body);
       if (proxied) return proxied;
     }
-    // **∴ 其余端点**一律抛给上层 ⇒ 上层如实 501 ＋ 原因 ✗**（**∴ 不假装成功 ✓**）。
     throw new Error(`endpoint_not_local: ${url.pathname}`);
   }
 
@@ -12924,8 +11348,6 @@ async function p2ScanOrphanBlobs(handle, atoms) {
     const size = (b.bytes && b.bytes.length) || 0;
     if (refs.has(b.hash)) { activeCount += 1; activeBytes += size; }
     else {
-      // **`at` 一起带出去** ✓（2026-11-05 ✓）：`collect_garbage{ttl_seconds}` 要按年龄挑 ✓
-      // 老记录没有 `at` ⇒ 这里是 `undefined` ⇒ 调用方按"年龄未知"处理 ✓（不猜 ✓）。
       orphans.push({ hash: b.hash, size, at: b.at });
       orphanBytes += size;
     }
@@ -12950,11 +11372,6 @@ export function installLocalApi(deps) {
   window.fetch = async (input, init) => {
     const req = input instanceof Request ? input : new Request(input, init);
     const url = new URL(req.url, location.origin);
-    // **★ 判定顺序很关键 ✓ ★**（第 621 轮 ✓，**真实浏览器判据抓到的真缺陷 ✗**）：
-    // **∴ `/health` 必须在 `/api/` 前缀检查**之前**✗** ——
-    // **∴ 否则**它不匹配 `/api/` ⇒ **∴ 会被 `return original(…)` 放行 ✗** ⇒ **∴ 打到静态服务器 ⇒ 404 ✗**
-    //（**∴ 而**node 行为判据抓不到它 ✗**：**它直接调 `makeLocalApi` ✓，**不经过这层覆写 ✓**）
-    // ⇒ **∴ 这正是"真实浏览器验证"的价值 ✗**。
     if (url.pathname === "/health") {
       // The viewer refuses to warm the kernel unless health reports wasm:true, and this
 // deployment *is* the wasm kernel, so say so. Without the field the whole local path
@@ -12964,12 +11381,6 @@ return json({ ok: true, server: false, wasm: true,
                     render_backend: await detectBackend(),
                     note: "本部署没有服务器端；渲染全部在本地浏览器完成" });
     }
-    // **∴ 只拦 `/api/` ✓**（**静态资源与 `/wasm/` 保持原路 ✓**）。
-    // **★ 非 `/api/` 的本地端点也要走本地层 ✗ ★**（第 827 轮 ✓；**用户报 405 ✓**）：
-    //   **∴ 为什么 ✗**：**`get_preferences`／`list_effects`／`list_brushes` 不在 `/api/` 下 ✗**
-    //   ⇒ **∴ 原来**它们**被放行到网络 ✗** ⇒ **∴ 静态托管**返回 405 ✓**
-    //   ⇒ **∴ 现在**：**它们也进 `local()` ✗** ⇒ **∴ 已实现**就正常答 ✗**；
-    //     **∴ 未实现**就**由 `local()` 末尾的 throw **转成 501 ✓**（**如实报错 ✓，**不是**405 ✓）**。
     const LOCAL_EXTRA = ["/get_preferences", "/list_effects", "/list_brushes"];
     const isLocalPath =
       url.pathname.startsWith("/api/") || LOCAL_EXTRA.indexOf(url.pathname) >= 0;
@@ -12977,17 +11388,8 @@ return json({ ok: true, server: false, wasm: true,
     try {
       return await deps.local(req);
     } catch (err) {
-      // **★ 未实现的端点必须**如实报错**✗**（**目标总则：lazy 不许变成撒谎 ✓**）。
-      // **∴ 端点名还要进 `detail` ✗ ★**（第 928 轮 ✓）：**∴ 前端**只打
-      //   `error_code` ＋ `detail` ✗（**实测：日志里只有"**错误 not_implemented_locally：
-      //   该端点…**" ✗，**看不出**是哪一条 ✓）⇒ **∴ 于是**只能靠猜 ✓
-      //   ⇒ **∴ 把端点名放进 `detail` ✗** ⇒ **∴ 日志**自己就会说是谁 ✓**** ✓✓
       return json({ ok: false, error: "not_implemented_locally",
                     endpoint: url.pathname,
-                    // **★ 端点名必须在 `reason` 里 ✗ ★**（第 928 轮 ✓）：**∴ 前端**读的是
-                    //   `context.detail` **缺失时回落到 `reason`** ✓（**我修 P2-5 时加的顺序 ✓）
-                    //   ⇒ **∴ 而**本地层的错误是**扁平**的 ✗（**没有 `context` ✓）
-                    //     ⇒ **∴ 于是**日志**只显示兜底文案 ✗，**看不出**是哪一条 ✓**** ✓✓
                     reason: url.pathname + "：该端点在 PWA 里尚未映射到本地内核／IndexedDB",
                     detail: url.pathname + "：该端点在 PWA 里尚未映射到本地内核／IndexedDB" }, 501);
     }
@@ -13054,25 +11456,9 @@ function parsePaletteText(text, name) {
 }
 
 // ============================================================================
-// **★ 风格预设四端点的本地映射 ✓ ★**（第 2 批 ✓；**服务端出处 `crates/yanshi-server/src/presets.rs` ✓**）
 //
-// **∴ 这一节是纯函数层 ✓**（**∴ 只做「读库／展开／校验」✗ ⇒ **∴ 不碰 IndexedDB／内核 ✓**）⇒
-//   **∴ 于是**判据可以直接 `import` 它们逐项比对服务端的输出 ✓（**`tool-pwa-preset-library-parity.mjs` ✓**）。
-//   **∴ 端点分支在 `makeLocalApi` 里 ✓**（**落成要写原子 ✗ ⇒ **∴ 只有那半边需要闭包 ✓**）。
 //
-// **★ 库为什么内联而不是多一个资产文件 ✓ ★**：
-//   **∴ `api-local.js` 已被 SW 预缓存 ✓**（**`tool-pwa-assets` 的清单 ✓**）⇒
-//   **∴ 内联 ⇒ 离线必定可用 ✓，**而新增一个 `style-presets.json` 资产要同时改预缓存清单 ✗**
-//   （**漏一处 ⇒ 离线时 `fetch` 它拿到 504 ⇒ **∴ 正是本仓最怕的「静默降级」✓**）。
-//   **∴ 代价 ✓**：库文本有两份（**源文件 ＋ 内联串 ✓**）⇒ **∴ 所以配一条**逐字相等**判据 ✗**
-//   （**`p2PresetRawText()` 必须逐字等于 `crates/yanshi-server/data/style-presets.json` ✓**）
-//   ＋ **一条再生成脚本 ✓**（**`scripts/gen-pwa-preset-library.mjs` ✓**）。
 //
-// **∴ 数字文本的两处已知残余 ✗**（**如实标注 ✗ 不装作完全等价 ✓**）：
-//   ① **JS `JSON.parse` 把 `2.0` 收成 `2`** ⇒ 「得到 {value}」这类**文案**里
-//     `2.0` 会写成 `2`（**Rust 的 serde_json 保留 `2.0` ✓**）⇒ **解析后的数值仍相等 ✓**；
-//   ② **`1e21` 这类极端量级**的展开位数与 ryu 的最短指数写法可能有差 ✓（**已按 `e+`→`e` 归一 ✓**）。
-//   **∴ 所以判据断的是「解析后的深相等」✗ 不是「响应字节逐字相等」✓**（**这条口径写进判据注释 ✓**）。
 // ============================================================================
 
 /** **`f64` 的 Rust `Display` ✓**（**∴ 位置记法、不用科学计数 ✓**；**`inf`／`-inf`／`NaN` 逐字照 std ✓**）。 */
@@ -13139,8 +11525,6 @@ export function p2SortedCopy(value) {
  *   （**`neutral`／`knobs` 有 `#[serde(default)]` ⇒ 缺席时补 `{}`／`[]` ✓；
  *     **`source` 由加载器回填成 `builtin` ✓ ⇒ 数据文件里那份即使写了也不算 ✓**）。 */
 function p2PresetWire(preset) {
-  // **`params`／`neutral` 在 Rust 侧是 `serde_json::Map`＝BTreeMap ⇒ 输出按**排序键**✓**
-  //   （**∴ 数据文件里的书写序不算数 ✓ 本地要归一 ✓**；结构体字段本身按**声明序**✓ 不排序 ✗）。
   const opWire = (o) => ({
     kind: o.kind,
     type: o.type,
@@ -13397,7 +11781,6 @@ export function p2ExpandPreset(preset, strength, knobs, includeCorrection) {
         value = p2Interpolate(recipeValue, op.neutral[key], strength,
           `预设「${preset.id}」${op.type} 的参数 ${key}`);
       } else if (op.type === "black_and_white" && key === "amount") {
-        // 期 4 D2-2：黑白 op 的 amount 中性值恒 0（数据里写没写都按 0 算 ✓）。
         value = p2Interpolate(recipeValue, 0, strength,
           `预设「${preset.id}」${op.type} 的参数 ${key}`);
       } else {
@@ -13415,7 +11798,6 @@ export function p2ExpandPreset(preset, strength, knobs, includeCorrection) {
     for (const target of knob.targets) {
       const op = ops.find((o) => o.segment === "style" && o.index === target.op);
       if (!op) {
-        // 服务端这里是 `.expect()` ⇒ panic；本地如实报错而不是静默跳过 ✗。
         p2PresetBad(`预设「${preset.id}」的旋钮「${key}」指向风格段第 ${target.op} 笔，但库里没有它（库数据非法）`);
       }
       const mapped = p2InterpolateRange(target.range[0], target.range[1], t,
@@ -13494,14 +11876,11 @@ export function p2PresetSchemaCheck(toolName, declared, body) {
     if (value === null && !param.required) continue;
     const matches = param.kind === "string" ? typeof value === "string"
       : param.kind === "number" ? typeof value === "number"
-      // **∴ `Integer` 放行**整数形态的浮点**✗**（**照 `validate_args`：`fract() == 0` ✓**）
       : param.kind === "integer" ? typeof value === "number" && Number.isInteger(value)
-      // **∴ `Any` ⇒ **恒匹配** ✓**（**服务端 `ParamKind::Any => true` ✓**，**连 `null` 也放行 ✓**）
       : param.kind === "any" ? true
       : param.kind === "boolean" ? typeof value === "boolean"
       : param.kind === "object" ? value !== null && typeof value === "object" && !Array.isArray(value)
       : param.kind === "array" ? Array.isArray(value)
-      // 声明表里出现没实现的类型 ⇒ 响亮报错，不像 `true` 那样静默放行 ✗。
       : p2PresetBad(`本地预设 schema 未实现参数类型 ${param.kind}（请补，不要静默放行）`);
     if (!matches) {
       p2PresetBad(`参数 ${param.name} 类型应为 ${param.kind}，实际为 ${p2JsonTypeName(value)}`);

@@ -1,19 +1,9 @@
 #!/usr/bin/env node
-// **`liquify_push` 的 `size` 说明必须说清"直径"与"没有 radius"** ✓
-//   （第 1000+ 轮 ✓；YANSHI_ISSUES 的 §14）
 //
-// **∴ 为什么值得一条判据 ✓**：报告说"没有 radius"✗ —— **∴ 但缺参数**会报错 ✓（**∴ 报错列了可用参数 ✓**）；
-//   真会**静默出错**的是 `size` 是**直径** ✗ —— **∴ 把它当半径用 ⇒ 实际半径只有一半 ✗ ⇒ **∴ 差 2 倍且不报错**✗**
-//   ⇒ **∴ 所以这句话是**唯一**能防住那个 2 倍错的提示 ✓** ✓
 //
-// **∴ 判据怎么判 ✓**：读源码 ✓（与 `tool-ci-parity-budget.mjs` 同型 ✓），
-//   在 `name: "liquify_push"` 的块里找 `param!("size"` 那一行 ✓
-//   ⇒ **∴ 必须同时含「直径」与「radius」**✗（**∴ 少了任一个 ⇒ 读者就不知道"直径≠半径"✓**）✓
 import { readFileSync, readdirSync } from "node:fs";
 
 // **★ 扫全部 `tools*.rs`** ✓（第 1274 轮）：Phase 2 把 `ALL_TOOLS`（工具声明）搬到了
-//   `tools_registry.rs` ⇒ 而本判据原来只读 `tools.rs` ⇒ 于是「找不到 name: "liquify_push"」✗
-//   ⇒ 修法：目录枚举拼接 ⇒ 以后再拆模块也不用改这条判据 ✓
 const TOOLS_DIR = new URL("../crates/yanshi-server/src/", import.meta.url);
 const src = readdirSync(TOOLS_DIR)
   .filter((name) => /^tools.*\.rs$/.test(name))

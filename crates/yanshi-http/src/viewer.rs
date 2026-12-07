@@ -324,14 +324,12 @@ const PAGE_TAIL_A: &str = r##"</head>
           }
         };
         if (select) {
-          // **点开 / 聚焦 / 按键都算"用户要用它"** ✓（一次就够 ✓）。
           select.addEventListener("pointerdown", loadOnce, { once: true });
           select.addEventListener("focus", loadOnce, { once: true });
           select.addEventListener("keydown", loadOnce, { once: true });
         }
         var favorite = document.getElementById("brushFavorite");
         if (favorite) {
-          // **收藏当前笔刷** ✓（走 `window.yanshi` ✓ —— 该对象是**唯一被证明可靠**的入口 ✓）。
           favorite.addEventListener("click", function () {
             if (window.yanshi && window.yanshi.toggleFavoriteBrush) {
               window.yanshi.toggleFavoriteBrush();
@@ -339,19 +337,16 @@ const PAGE_TAIL_A: &str = r##"</head>
           });
         }
         if (select) {
-          // **换笔刷就记一次"最近使用"** ✓（只记名字 ✓，不改任何绘制行为 ✓）。
           select.addEventListener("change", function () {
             if (select.value && window.yanshi && window.yanshi.recordBrushUse) {
               window.yanshi.recordBrushUse();
             }
-            // **换笔刷就换预览** ✓（用户："选笔全凭猜" ✗ —— 现在选之前/选中都能看到它长什么样 ✓）。
             if (window.yanshi && window.yanshi.previewBrush) {
               window.yanshi.previewBrush();
             }
           });
         }
         if (box) {
-          // **输入即过滤** ✓；还没装载 ⇒ 先装载再过滤 ✓（否则是在空下拉上过滤 ⇒ 用户看到"搜不到" ✗）。
           box.addEventListener("input", function () {
             if (select && select.options.length <= 1 && window.yanshi && window.yanshi.loadBrushes) {
               window.yanshi.loadBrushes().then(function () {
@@ -1242,9 +1237,6 @@ fn page_template() -> String {
     let raw = [
         PAGE_HEAD,
         PAGE_TAIL_A,
-        // **主脚本** ✓ —— `PAGE_TAIL_A` 尾部已把三份过程视频资产以 `<script src=>`
-        // 外链排在前面、并留下一个开着的 `<script>` ✓ ⇒ 这里直接拼主脚本本体 ✓
-        // （**逐字节等于 `viewer-app.js`**，(A)① 有测试盯着 ✓）★★
         include_str!("../assets/viewer-app.js"),
         PAGE_TAIL_B,
     ]
@@ -1265,7 +1257,6 @@ fn strip_html_comments(template: &str) -> String {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i..].starts_with(b"<script") {
-            // 脚本区块：连同收尾标签整段照抄；找不到收尾就照抄到结尾（同上，失败方向安全 ✓）。
             let end = find_subslice(&bytes[i..], b"</script>")
                 .map(|at| i + at + b"</script>".len())
                 .unwrap_or(bytes.len());
@@ -1539,10 +1530,6 @@ mod tests {
         // 无外部依赖（不加载 CDN 脚本或字体）。
         assert!(!page_template().contains("http://cdn"));
         assert!(!page_template().contains("https://cdn"));
-        // **`<script src=` 的口径**（05 复审 NEW-H1 起 ✓；本轮瘦身白名单扩到四条）：
-        // 这条守卫的本意是**不加载外部主机**✗，而白名单里的路径都是**同源绝对路径**✓
-        // 且由**同一个二进制**用 `include_str!` 发✓（`server.rs` 路由 ✓）
-        // ⇒ 自包含性不变 ✓。**白名单以外的任何 `src` 仍然一律禁止** ✗（变异：给路由外主机加脚本 ⇒ 红 ✓）。
         assert!(!page_template().contains("<script src=\"http"));
         const ALLOWED_SCRIPT_SRCS: [&str; 4] = [
             "<script src=\"/i18n.js\"",
@@ -1569,11 +1556,6 @@ mod tests {
     /// 只检查**顶层**（花括号深度 0）声明：函数/块内的同名变量是合法的遮蔽。
     #[test]
     fn viewer_script_has_no_duplicate_top_level_declarations() {
-        // **页面里可能不止一个内联脚本块** ✗（真实教训 ✓：我给笔刷下拉加了一段
-        // **紧跟标记的小脚本** ✓ —— 它处在全局作用域 ✓，因为主脚本**不是**全局的 ✗）
-        // ⇒ 原来的 `split_once("<script>")` 会**只取到第一个块** ✗（也就是那段小脚本 ✓）
-        // ⇒ 于是这个守卫开始报"找不到 `refreshPreview`" ✗ —— **守卫自己读错了对象** ✓。
-        // **修法**：把**所有**内联块拼起来再检查 ✓（守卫要保证的"整页 JS 不冲突"本来就该覆盖全部 ✓）。
         let mut script = String::new();
         let page_text = page_template();
         let mut rest = page_text.as_str();

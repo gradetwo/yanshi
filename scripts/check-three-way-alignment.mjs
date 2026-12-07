@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // **三方功能对齐的棘轮尺子**（2026-11-04）。
 //
-// **三方是哪三方** ✓：
 //   ① 服务端工具注册表：`crates/yanshi-server/src/tools_registry.rs` 的 `ALL_TOOLS`
 //      （HTTP `/api/tools/<name>` 的权威源头；`tools.rs` 的 `dispatch` 是同一个表）；
 //   ② MCP 层：`crates/yanshi-mcp/src/lib.rs` 用 `ToolRegistry::with_profiles(...)` ——
@@ -9,25 +8,14 @@
 //   ③ PWA 本地层：`crates/yanshi-http/assets/api-local.js` 的 `localDispatch`
 //      （`web/api-local.js` 必须逐字节相同）。
 //
-// **它判什么** ✓：
 //   · 注册表工具数（从源码现数，不写死）；
 //   · 有本地路由 / 缺本地路由（按 `path === "/api/tools/<name>"` 分支现数）；
-//   · 本地反向多出（本地有、注册表无）⇒ 必须为空，或在允许名单里且**写了原因**；
-//   · 声明参数本地未读（生成块里的参数名在生成块之外 0 次出现 ⇒ 一定没读，单向判据）；
 //   · 两个棘轮：缺本地路由 ≤ 59、参数未读 ≤ 66。**只许降**；要涨必须像
 //     `check-index-html-byte-budget.mjs` 那样抬常量并在提交信息里写清「谁涨了多少、为什么」。
 //   · 两份 `api-local.js` 逐字节相同（改一份必须镜像另一份）。
 //
-// **为什么「0 次出现 ⇒ 一定没读」是单向判据** ✗：
-//   该文件没有按名字反射取参数（无 `body[k]` 循环、无 `...body` 转发）⇒
-//   名字在生成块外一次都不出现，就不可能有代码读到它 ✓；
-//   反过来「出现 > 0 次」**不代表**读了（可能只是注释/同名字段）⇒ 不据此判红 ✓。
-//   **代价**：通用名（`width`/`size`）会被别处的出现掩盖 ⇒ 可能漏报（宁可漏，不可假红）。
-//   这条与 `check-pwa-local-params.mjs` 同口径，两个判据对同一批参数给同一个数 ✓。
 //
-// **前提不成立 ⇒ exit 3**（不是 0，也不是 1）：
 //   读不到注册表／本地层、找不到 `ALL_TOOLS`、找不到生成块、找不到 `localDispatch`、
-//   读不到允许名单 —— 都是「判不了」，不是产品红 ✓。
 //
 // 用法：node scripts/check-three-way-alignment.mjs
 // 退出码：0 = 绿｜1 = 有一项对齐缺口越过棘轮｜3 = 前提不成立（不可判）
@@ -43,7 +31,6 @@ const LOCAL_MIRROR = "crates/yanshi-http/assets/api-local.js";
 const MCP_LIB = "crates/yanshi-mcp/src/lib.rs";
 const ALLOWLIST = "scripts/three-way-alignment-allowlist.txt";
 // **缺口的**归因账本**：文档表 A 一行一条（类 K/F/N/P/G/M ＋ 不做的理由）。
-// 判据断言它与现算缺口的**集合相等** ⇒ 既不许"缺了归因"，也不许留下已补的行。
 const ALIGN_DOC = "docs/three-way-alignment.md";
 const SPEC_BEGIN = "// <gen:tool-specs>";
 const SPEC_END = "// </gen:tool-specs>";
@@ -53,27 +40,16 @@ const SPEC_END = "// </gen:tool-specs>";
 // `check-pwa-local-params.mjs` 的白名单同数）。两个数都由本判据每次现算，
 // 常量只用来**拦住增长**，不是快照。
 // line-parity（同一天）：补 `stroke_heatmap`／`list_fonts`／`memory_status` 三条只读本地路由
-// ⇒ 缺本地路由 59 → 56 ⇒ 上界一并降到 56（缺口只许降）。
-// 同日第二批：本地补读 7 个参数 ⇒ 66 → 54（**∴ 其中 5 个是「同名掩盖」✗，不是真读了**）：
-//   · 真读（行为判据 `check-pwa-local-param-behaviour.mjs` ✓）：`batch.slim_receipt`／
 //     `smudge.deposit`／`brush_preview.include_image`·`return_image`·`max_px`／
 //     `create_mask.from_selection`／`create_selection.from_mask`；
-//   · 顺带掉出死名单（**假的** ✗）：`export_png.return_image`·`max_px` 与
 //     `render_region.include_image`·`max_px`·`return_image` —— 这三个名字现在出现在
-//     `brush_preview` 的分支里，而本判据按**全文件出现次数**数（单向判据的已知漏报 ✓）。
 //   ⇒ **∴ 所以 54 里有 5 个不是覆盖** ✓：要真补它们，得等 `export_png`／`render_region`
 //     自己读（前者会改「总是内嵌 base64」的既有行为，后者本地回的是二进制 PNG）。
-// 2026-11-05：`flip_canvas` 落地（F 类第一条：只改日志、不改尺寸 ⇒ 内核本来就会折）
-//   ⇒ 缺本地路由 56 → **55**（棘轮跟着降 ✓）。
 // 2026-11-05：`resize_canvas_bounds` 落地（F 类第二条；配 `p2FoldDocSize` 折尺寸）
-//   ⇒ 缺本地路由 55 → **54**（棘轮跟着降 ✓）。
 // 2026-11-11：新增 `yanshi_help`（MCP 专属完整契约查询，G 类；本地层已内嵌全部工具
-//   规格，暂不单设路由；表 A 已补归因行）⇒ 缺本地路由 54 → **55**（棘轮跟着抬 ✓）。
 const MISSING_CEILING = 55;
 // 2026-11-05：本地 `collect_garbage` 开始读 `ttl_seconds`（按 blob 的写入时刻挑孤儿）
-//   ⇒ 未读参数 52 → **51**（棘轮跟着降 ✓）。
 // 2026-11-11：`batch` 新增 `validate_only`（服务端干跑模式；PWA 本地批量路径未接，
-//   已登记进 `scripts/pwa-local-ignored-params.txt` §⑨）⇒ 未读参数 51 → **52**（棘轮跟着涨 ✓）。
 const DEAD_PARAMS_CEILING = 52;
 
 const failures = [];
@@ -136,8 +112,6 @@ function parseSpecs(source) {
 }
 
 // ---- ③ 本地路由：只认 `path === "/api/tools/<name>"` 分支 ----
-//   **∴ 不能全局搜 `path === "`** ✗：`body.path === "string"` 这种参数类型判断也会命中
-//   （本判据第一版实测踩中 ⇒ 多算 1 个分支）⇒ 只扫「以 if ( 或 const locked = 开头的行」✓。
 function parseRoutes(source) {
   if (!source.includes("async function localDispatch(req)")) {
     premise(`${LOCAL} 里找不到 localDispatch`);
@@ -256,8 +230,6 @@ console.log(`  本地镜像规格 ${specs.size} 行｜有本地路由 ${routed.l
 console.log(`  声明参数本地未读 ${deadParams}（${deadByTool.size} 个工具）｜本地反向多出 ${extras.length}`);
 console.log("");
 
-// **`--list` ⇒ 把缺口逐条打出来**（2026-11-05 加 ✓）：只打印，不改判定 ✓
-//   **∴ 为什么需要** ✗：四个数只能说明「有 56 个」，**看不到是哪些** ⇒ 补哪个全靠猜 ✓。
 if (process.argv.includes("--list")) {
   console.log("");
   console.log(`缺本地路由（${missing.length}）：`);
@@ -278,7 +250,6 @@ check(
 );
 
 // 本地镜像规格：每一个**非 Study** 的注册表工具都该有参数行；反向不许有幽灵行。
-//   Study 是为「显式 --profile study」预留的参考图分析组，PWA 本地不接 ⇒ 允许缺。
 //   **这不是写死 223**：新增 Study 工具时该恒等式照样成立（内核 ②：恒等式优于单点断言）。
 const specMissing = tools
   .filter((tool) => tool.profile !== "Study" && !specs.has(tool.name))
@@ -311,8 +282,6 @@ check(
 check(
   localSource === mirrorSource,
   `${LOCAL} 与 ${LOCAL_MIRROR} 逐字节相同`,
-  // **∴ `.length` 是 UTF-16 码元数（774745）✗，不是字节 ✗** ⇒ 标成「字节」会误导 ✓
-  //   **∴ 真实 UTF-8 字节用 Buffer.byteLength＝915872 ✓**（与 tool-web-assets-parity 报的 B 一致 ✓）
   localSource === mirrorSource
     ? `${Buffer.byteLength(localSource, "utf8")} 字节`
     : "两份已分叉 ⇒ 先镜像再提交",

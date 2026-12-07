@@ -86,7 +86,6 @@ fn a_duplicate_renders_identically_and_leaves_the_source_alone() {
         "副本必须与源文档逐字节一致（差异字节 {differing}）"
     );
 
-    // 源文档仍然存在且可继续修改（另存为**不移动**任何东西 ✓）。
     {
         let mut ctx = context(&mut workspace, "doc_src");
         let drawn = registry.call(
@@ -98,7 +97,6 @@ fn a_duplicate_renders_identically_and_leaves_the_source_alone() {
         );
         assert_eq!(drawn["ok"], json!(true), "源文档应仍可修改：{drawn}");
     }
-    // 副本不随之变化（两者是独立文档 ✓）。
     let copy_after = workspace
         .render_region_raw("doc_copy", Bbox::new(0.0, 0.0, 128.0, 128.0))
         .expect("副本渲染应成功");

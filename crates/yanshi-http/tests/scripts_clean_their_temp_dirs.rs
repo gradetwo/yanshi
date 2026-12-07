@@ -48,7 +48,6 @@ fn every_script_that_makes_a_temp_dir_imports_the_cleanup_module() {
     let scripts = root.join("scripts");
     let mut files = Vec::new();
     collect_mjs(&scripts, &mut files);
-    // **∴ 前置条件 ✗**：**扫到的文件太少 ⇒ **∴ 判据**自己坏了** ✓ ★
     assert!(
         files.len() >= 20,
         "只扫到 {} 个 .mjs ⇒ 判据的路径或遍历坏了，不是产品问题",
@@ -69,21 +68,10 @@ fn every_script_that_makes_a_temp_dir_imports_the_cleanup_module() {
             .unwrap_or(path)
             .display()
             .to_string();
-        // **∴ 白名单 ✗**：**模块自己**不创建**目录** ✓ ★
         if name.ends_with("scripts/lib/temp-dirs.mjs") {
             continue;
         }
         checked += 1;
-        // **★★★ 两种清理机制**都算数 ✗ ★★★**（**第 763 轮修正 ✓）
-        //   **∴ 为什么放宽 ✗**（**实测：我第一版太严 ✓）★**：
-        //     **∴ 第一版 ✗**：**要求**必须导入 `scripts/lib/temp-dirs.mjs`** ✓
-        //       ＋ **∴ 而**现实 ✗**：**有 **9 个脚本**早已有**自己的内联模板** ✓
-        //         ＋ **∴ 即**：**它们**有 `__tempPaths` ＋ `trackTemp` ＋ `__cleanupTemp`
-        //           ＋ **∴ 退出与信号钩子**✗ ⇒ **∴ 它们**确实在清理** ✓ ★★
-        //             ＋ **∴ 所以**：**第一版**误报 9 个**✗ ⇒ **∴ 那**不是产品的缺陷** ✓
-        //   **∴ 规则 ✗**：**有**任一**清理机制**即可** ✓
-        //     ＋ **∴ ①** 导入共享模块**✗ ／ **∴ ②** 内联实现（`__cleanupTemp` 或 `__tempPaths`）★
-        //       ＋ **∴ 而**共享模块**是**推荐路径**✗（**∴ 新脚本**用它 ⇒ **∴ 不会漏** ✓）★
         let imports_shared = text.contains("temp-dirs.mjs");
         let inline_cleanup = text.contains("__cleanupTemp") || text.contains("__tempPaths");
         if !imports_shared && !inline_cleanup {

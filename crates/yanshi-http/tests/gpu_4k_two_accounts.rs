@@ -138,11 +138,9 @@ fn four_k_two_accounts_with_chunked_gpu() {
     };
     let lut = yanshi_render::color::srgb_encode_table();
 
-    // **∴ 4K：**3840 × 2160 ✓
     let n: usize = 3840 * 2160;
     const PER_CHUNK: usize = 262_144; // **∴ 每块 4 MiB 输入 ✓（**远低于 128 MiB ✓）
     let chunks = n.div_ceil(PER_CHUNK);
-    // **∴ 输入在内存里只有**一份**（**∴ 逐块切片，不复制整幅 f32 ✓）
     let mut s: u32 = 0x0BAD_F00D;
     let pix: Vec<[f32; 4]> = (0..n)
         .map(|_| {
@@ -174,7 +172,6 @@ fn four_k_two_accounts_with_chunked_gpu() {
     });
     queue.write_buffer(&lut_buf, 0, as_bytes(lut));
 
-    // **∴ 预先建好每块的缓冲 ＋ 绑定组（**∴ 只测**提交与计算**，**不把建对象算进去 ✓）
     struct Chunk {
         back: wgpu::Buffer,
         bind: wgpu::BindGroup,
@@ -286,7 +283,6 @@ fn four_k_two_accounts_with_chunked_gpu() {
         gpu_used.push((proc_cpu_seconds() - c0) * 1000.0);
     }
 
-    // **∴ CPU 真值（**整幅 ✓）**＋ 逐位对比** ✓
     let mut b = yanshi_render::buffer::Buffer::new(0, 0, n as u32, 1);
     for (i, p) in pix.iter().enumerate() {
         b.set_pixel(i as u32, 0, *p);

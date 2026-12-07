@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// **`color_variance` 别名不得把色相推飞** ✓（第 1000+ 轮 ✓；Muse 的 P0-1 ✓）
 //
-// **∴ 背景 ✓**：四组语义别名都走同一条展开（`tools.rs` 的 `apply_brush_params`）——
-//   `for name in group { brush.get_mut(setting).base_value = number; }` ⇒ **同一个值、零缩放** ✗。
-//   `color_variance` 组里的 `change_color_h` 是**色相** ✓ ⇒ **∴ `0.15` 就是满幅色相抖动 ✗**。
-// **∴ 实测（修前）**：棕色 rgb(120,80,40) ＋ `color_variance: 0.15` ⇒ `sample_color` 返回
-//   **rgba [117,165,46]** ✗ ⇒ 色相 **30.0° → 84.2°** ⇒ **漂 54.2°**（**∴ 棕变绿 ✓**）。
-// **∴ 修后**（`alias_scale` 给这一组 0.2）⇒ **rgba [128,101,41]** ⇒ **41.4°** ⇒ **漂 11.4°** ✓。
 //
 // **用法**：node scripts/tool-color-variance-alias.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);

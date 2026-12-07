@@ -93,7 +93,6 @@ fn pale_wash_reports_small_uniform_delta() {
         "淡色笔只得 2（本轮实测）：{made}"
     );
     // D4b 后：oil-06 的 smudge（base 0 + stroke 曲线输入）翻为 fed_base=true，
-    // delta 按 canvas_base 算 ⇒ 四个数全由 2 落到 1（预期后果，不是回归）。
     // Y26 pale_wash：参照改画前合成（真白 255）后四个数由 1 变 2——漆色
     // sRGB ≈ 253（0.98 linear），对真白差 2；旧 1 是喂底图读回的量化白 254
     // 与截断合成共同作用的结果，不是另一档位（changed 像素数与均匀性不变）。

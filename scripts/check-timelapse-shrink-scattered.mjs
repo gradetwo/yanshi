@@ -1,25 +1,11 @@
 #!/usr/bin/env node
-// **散布型夹具**：8 个图层、每层一张图，分散在画布四角与四边 ✓（第 646 轮；外部第 96 次的建议 ✓）
 //
-// **⇒ 为什么需要它**：外部第 96 次指出 —— 我上一版判据的夹具是**聚集型**（一张图），
 //   而他们的包是**散布型**（200 张 `import_image` 分散在 `4608×8192` 上，8 个图层）
-//   ⇒ 他们怀疑"降采样回放只降缩放、不降脏区"，对我这种形状可能无效 ✓
-//   ⇒ 所以这条判据用**散布型**：8 个图层、8 张图分别贴在四角与四边中点 ✓
 //
-// **⇒ 背景**：外部第 93/94 次的包是 `4608×8192` 出 `608×1080` ⇒ 渲 37.7 M px 只为 0.66 M px（**57× 白算**）✗
-//   ⇒ 降采样回放（在输出尺寸上回放）是解法 ✓ —— 但**缩错会静默丢掉内容** ✗
-//   （第 634 轮实测：`tiles` 索引没换、`blob_hash` 前缀没剥、宽高取错位置 —— 三个都会让画面只剩背景 ✓）
 //
-// **⇒ 夹具形状必须照抄真实包**（否则量到的是假象 —— 我为此白跑了三轮 ✗）：
 //   `payload`: {bitmap:{blob_hash:"sha256:<hex>", mime_type, size}, width, height, region, refs.blobs, type:"raster_patch"}
-//   包里 blob 路径**分片**：`blobs/sha256/<h0h1>/<h2h3>/<hex>` ✓
 //
-// **⇒ 判据两条**：
-//   ① **结构量**：缩之后脏区 tile **严格少于**不缩（不靠计时 ⇒ 跨机器可比 ✓）；
-//   ② **内容**：两种模式下**末帧的颜色种数都 > 1**（贴着的那张图有 4 种颜色 ✓），
-//      且**缩后的种数 ≥ 不缩的一半**（缩会混色，但不该塌成纯色 ✓）。
 //
-// **变异**：把 `YANSHI_TIMELAPSE_SHRINK` 的支持去掉（或让 `shrink_atom` 恒返回 `None`）⇒ ① 不成立 ⇒ 红 ✓。
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,7 +48,6 @@ mkdirSync(join(root, `blobs/sha256/${hex.slice(0, 2)}/${hex.slice(2, 4)}`), { re
 writeFileSync(join(root, sharded), blob);
 writeFileSync(join(root, "blobs.encoding"), "zlib\n");
 
-// **8 个图层，每层一张图，贴在四角与四边中点** ✓
 const CORNERS = [
   [40, 40],
   [DOC_W - IMG - 40, 40],
@@ -133,7 +118,6 @@ const runOnce = (shrink) => {
   else delete env.YANSHI_TIMELAPSE_SHRINK;
   let text;
   try {
-    // **每 1000 个 atom 一帧 ⇒ 只出 1 帧** ✓（散布型夹具在 4608×8192 上每帧要 ~27 s ✗ ⇒ 只验"这一帧的脏区"）
     text = execFileSync("sh", ["-c", `${BIN} ${join(root, "probe.yanshi")} ${out} 1000 2>&1`], {
       encoding: "utf8", timeout: 300_000, env, maxBuffer: 32 * 1024 * 1024,
     });
@@ -152,7 +136,6 @@ const runOnce = (shrink) => {
 
 const plain = runOnce(false);
 const shrunk = runOnce(true);
-// **横幅必须出现** ✓：证明降采样回放**真的启用**了（而不是被安全阀退回）
 if (!shrunk.text.includes("降采样回放：")) {
   console.error("  ✗ 缩的那次没有打出「降采样回放」横幅 ⇒ 整包被退回原尺寸（安全阀）");
   process.exit(1);

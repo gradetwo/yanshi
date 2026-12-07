@@ -12,8 +12,6 @@
 //! 数字用**八进制 ASCII**、以 `NUL` 结尾 ✓；校验和 = 把 `chksum` 字段当**空格**时整头的字节和 ✓；
 //! 数据后面补到 512 的整数倍 ✓；结尾是**两个全零块** ✓。
 
-// **错误类型与 `Result` 别名都来自 `yanshi_core`** ✓（与 `persist.rs` / `service.rs` 同一行 ✓
-// —— 本模块原本只写不读 ✓，所以从没引过它们 ✓；加读取器就得引 ✓）。
 use yanshi_core::Result;
 
 /// 一个待写入的文件 ✓（路径 + 内容 ✓）。
@@ -27,7 +25,6 @@ pub struct TarEntry {
 
 /// 把一个字节串写成 tar 的八进制字段 ✓（宽度含结尾的 `NUL` ✓）。
 fn octal(value: u64, width: usize) -> Vec<u8> {
-    // 宽度 `n` 的字段：`n-1` 位八进制 + 一个 `NUL` ✓（POSIX 就这么规定的 ✓）。
     let text = format!("{:0>width$o}", value, width = width - 1);
     let mut out = text.into_bytes();
     out.truncate(width - 1);
@@ -40,7 +37,6 @@ pub fn write_tar(entries: &[TarEntry]) -> Vec<u8> {
     let mut out = Vec::new();
     for entry in entries {
         let mut header = [0u8; 512];
-        // ① 路径 ✓（ustar 的单字段上限 100 ✓；超长的走 `prefix` 拆分 ✓）
         let (prefix, name) = split_path(&entry.path);
         let name_bytes = name.as_bytes();
         header[..name_bytes.len().min(100)]
@@ -50,31 +46,26 @@ pub fn write_tar(entries: &[TarEntry]) -> Vec<u8> {
             header[345..345 + prefix_bytes.len().min(155)]
                 .copy_from_slice(&prefix_bytes[..prefix_bytes.len().min(155)]);
         }
-        // ② 权限/属主/大小/时间 ✓
         header[100..108].copy_from_slice(&octal(0o644, 8)); // mode
         header[108..116].copy_from_slice(&octal(0, 8)); // uid
         header[116..124].copy_from_slice(&octal(0, 8)); // gid
         header[124..136].copy_from_slice(&octal(entry.bytes.len() as u64, 12)); // size
         header[136..148].copy_from_slice(&octal(0, 12)); // mtime（**写 0** ✓ ⇒ 同一份内容打出的包**逐字节一致** ✓）
-                                                         // ③ 普通文件 ✓ + ustar 魔数 ✓
         header[156] = b'0';
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         header[265..269].copy_from_slice(b"root");
         header[297..301].copy_from_slice(b"root");
-        // ④ 校验和 ✓：先按空格算 ✓，再写进去 ✓
         for slot in header[148..156].iter_mut() {
             *slot = b' ';
         }
         let checksum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
         header[148..156].copy_from_slice(&octal(checksum, 8));
         out.extend_from_slice(&header);
-        // ⑤ 数据 + 补齐 ✓
         out.extend_from_slice(&entry.bytes);
         let padding = (512 - entry.bytes.len() % 512) % 512;
         out.extend(std::iter::repeat_n(0u8, padding));
     }
-    // ⑥ 结束：两个全零块 ✓
     out.extend(std::iter::repeat_n(0u8, 1024));
     out
 }
@@ -84,7 +75,6 @@ fn split_path(path: &str) -> (Option<String>, String) {
     if path.len() <= 100 {
         return (None, path.to_owned());
     }
-    // 从右往左找第一个能让 `name` 不超过 100 字节的 `/` ✓。
     let bytes = path.as_bytes();
     let mut cut = None;
     for index in (0..bytes.len()).rev() {
@@ -95,7 +85,6 @@ fn split_path(path: &str) -> (Option<String>, String) {
     }
     match cut {
         Some(index) => (Some(path[..index].to_owned()), path[index + 1..].to_owned()),
-        // 实在切不开 ✓（单段超长 ✓）：截断到 100 ✓ —— **宁可截断也不写坏包** ✓。
         None => (None, path.chars().take(100).collect()),
     }
 }
@@ -125,7 +114,6 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
             }
             continue;
         }
-        // ① 校验和 ✓：把 chksum 字段当空格再求和 ✓
         let recorded = parse_octal(&header[148..156])?;
         let mut copy = header.to_vec();
         for slot in copy[148..156].iter_mut() {
@@ -135,7 +123,6 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
         if recorded != computed {
             return Err(crate::tools::err_detail!(InvalidArgument, format!("工程包损坏：第 {} 个文件的校验和不符（记录 {recorded}，实算 {computed}）", entries.len() + 1 )));
         }
-        // ② 名字（可能拆成 prefix + name ✓）
         let typeflag = header[156];
         if matches!(typeflag, b'L' | b'x' | b'g') {
             return Err(crate::tools::err_detail!(InvalidArgument, "工程包里用了 GNU 长名 / PAX 扩展 ⇒ 本项目不写也不用它们，拒绝解析（宁可拒绝，也不静默读错）"));
@@ -155,7 +142,6 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
         let data = &bytes[offset..offset + size];
         let padding = (512 - size % 512) % 512;
         offset += size + padding;
-        // ③ 目录跳过 ✓（我们不需要显式建目录 ✓ —— 落盘时按路径自己建 ✓）
         if typeflag == b'5' {
             continue;
         }
@@ -224,7 +210,6 @@ mod tests {
         let tar = write_tar(&entries);
         let path = dir.join("pack.yanshi");
         std::fs::write(&path, &tar).expect("写包");
-        // ① **系统 tar 能列出内容** ✓
         let listed = std::process::Command::new("tar")
             .args(["-tf", path.to_str().unwrap()])
             .output()
@@ -238,7 +223,6 @@ mod tests {
         for expected in ["meta.json", "blobs/sha256/ab/cd/abcd", "render.png"] {
             assert!(names.contains(expected), "tar 里应当有 {expected}：{names}");
         }
-        // ② **逐个解出来内容要一模一样** ✓（含补齐边界：1000 字节不是 512 的倍数 ✓）
         for entry in &entries {
             let extracted = std::process::Command::new("tar")
                 .args(["-xOf", path.to_str().unwrap(), &entry.path])
@@ -251,7 +235,6 @@ mod tests {
                 entry.path
             );
         }
-        // ③ **同一份内容 ⇒ 包逐字节一致** ✓（mtime 写 0 ✓ ⇒ 打两次不出两个不同的包 ✓）
         assert_eq!(write_tar(&entries), tar, "同一个输入应当打出同一个包");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -259,12 +242,6 @@ mod tests {
     /// **超过 100 字节的路径要走 ustar 的 `prefix`** ✓（CAS 的路径是 `blobs/sha256/ab/cd/<64 位 hex>` ✓）。
     #[test]
     fn long_paths_survive_the_ustar_prefix_split() {
-        // **注意** ✓：真实的 CAS 路径是 `blobs/sha256/ab/cd/<64 位 hex>` = **84 字节** ✓
-        // ⇒ **它其实没超** ✗（我第一版想当然地断言"本来就该超过 100" ✓ ⇒ 红了 ✓，
-        //   而红的原因是**我的假设错** ✓，不是代码错 ✓）。前缀拆分因此是**防御性**的 ✓ ——
-        // 但"文件系统里可能出现多深的目录"不该由我猜 ✓ ⇒ 用一个**真的**超长路径测它 ✓。
-        // **按长度构造** ✓，不再"看着差不多就断言" ✗（我已经在这上面连栽两次 ✓ ——
-        // 第一次 84 字节 ✓、第二次 96 字节 ✓，两次都是**我的估计**错 ✓）。
         let mut long = String::from("blobs/sha256/ab/cd");
         while long.len() < 130 {
             long.push_str("/segment");

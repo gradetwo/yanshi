@@ -7,19 +7,13 @@
 //
 // **判据**（每臂独立文档，免得前一笔污染后一臂；`silent: true` 显式传 ——
 //   本分支 `silent` 缺省仍是 `false`，期 2 的缺省改动不在本包）：
-//   ① 10 笔 `brush_stroke` ⇒ 顶层 `ok:true`、`ok_count + fail_count == count`、
 //      `stroke_evidence` 长 10、每笔四字段都是数值且与子结果回执的同名字段一致、
 //      `0 ≤ ink_mass ≤ ink_footprint_pixels × 255`、响应无图（`preview` null、
 //      子结果无 `image`、整份 JSON 里没有 `"image"` 键）；
-//   ② 10 笔里 1 笔用不存在的笔刷 ⇒ 顶层 `ok:false`（A6）、`fail_count == 1`、
 //      失败笔摘要 `ok:false` + `error.error_code == "reference_not_found"`、
 //      该 `error` 与 `failed_calls[0].error` 是同一份，其余 9 笔仍有数值摘要；
-//   ③ 1 笔 `medium_stroke` ⇒ 摘要四字段数值，`painted_pixels_clipped` 等于回执
 //      `painted_pixels`、`max_channel_delta` 等于回执 `paint_delta`；
-//   ④ 1 笔 `draw_shape`（非笔触）⇒ 摘要只有 `{index, tool, ok: true}`，不编取证数字。
 //
-// **变异**：删掉一次 `push` ⇒ ① 的长度恒等式红；把 `paint_delta` 的回落删掉 ⇒ ③ 红；
-//   把失败摘要的 `error` 换成空对象 ⇒ ② 红；把 `failed` 判成「看 `value.ok`」⇒
 //   ② 里失败笔的摘要仍可能红（子结果的 `ok:false` 在 `ok_response` 里被工具字段覆盖的情形）。
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-batch-stroke-evidence.mjs <base-url>"); process.exit(2); }

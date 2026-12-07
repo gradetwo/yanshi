@@ -1,13 +1,6 @@
 #!/usr/bin/env node
-// **轮次编号唯一性判据** ✓。
 //
-// **为什么需要它** ✗：`docs/design/implementation-notes.md` 是**只追加**日志 ✓，
-// 而多个子代理/多次合并都会各自"挑一个下一个号码" ⇒ **重号会悄悄积累** ✗
-// （历史实测：一次合并后出现两组「第 1211 轮」✓）。
-// 重号本身不破坏构建 ✓，但它让"第 N 轮"**无法唯一定位** ✗ ⇒ 引用它就变成歧义 ✓。
 //
-// **判据** ✓：每个 `## 第 N 轮` 的 N **必须唯一** ✓。
-// **能红** ✓：把任意一条的编号改成已存在的编号 ⇒ 立刻红 ✓。
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";

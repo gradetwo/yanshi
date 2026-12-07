@@ -48,7 +48,6 @@ fn a_thumb_size_beyond_u32_is_refused_instead_of_wrapping_to_zero() {
         "文案要点出是哪个参数：{huge}"
     );
 
-    // 合法值不许被拦 ✓
     let fine = registry.call(
         &mut ctx,
         "list_atoms",

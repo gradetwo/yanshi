@@ -3,7 +3,6 @@
 //
 // **为什么需要它**：安装包（.msi/.dmg/.deb）由 `scripts/package-installer.sh` 构建，
 // release.yml 与 nightly.yml 两条线都调它。若有人改了一条线的 YAML（删了构建步、
-// 计数断言没跟上、产物没进上传集合），另一条线**照样绿** ⇒ 用户在某条线上拿不到
 // 安装包，而没有任何信号。本判据把「两条线都接上、且计数口径一致」钉住。
 //
 // **判据（都能红）**：
@@ -33,11 +32,6 @@
 //         与 crates/yanshi-server/tests/script_portability.rs 同一条规则，
 //         注释行不算——那条测试跳过 `#` 开头的行）。
 //
-// **变异**：把 nightly.yml 里 `package-installer.sh` 的调用删掉 ⇒ ③ 红；
-//           把脚本里 linux 的扩展名改成 zip ⇒ ② 红；
-//           把某条线的 `dpkg-deb --contents … > "$contents"` 改回管道 grep ⇒ ⑥a 红；
-//           删 `pkill -f "yanshi-serve` 行或 detach 重试 ⇒ ⑥b 红；
-//           把脚本里 `sed … > tmp && mv` 改回 `sed -i` ⇒ ⑥c 红。
 // **它证明什么（如实）**：只证明接线与命名契约在，不证明安装包真能装——
 // 那由两条发布线各自的校验步实证（msiexec /a、hdiutil 挂载、dpkg -i 后打 /health）。
 
@@ -53,7 +47,6 @@ const failures = [];
 if (!existsSync(SCRIPT)) {
   failures.push("scripts/package-installer.sh 不存在 ⇒ 安装包没有构建入口");
 } else {
-  // ② 命名契约：版本用一个假值 9.9.9（与仓库当前版本无关 ⇒ 模板变了必然红）。
   const CASES = [
     ["x86_64-unknown-linux-gnu", "yanshi-9.9.9-x86_64-unknown-linux-gnu.deb"],
     ["aarch64-unknown-linux-gnu", "yanshi-9.9.9-aarch64-unknown-linux-gnu.deb"],

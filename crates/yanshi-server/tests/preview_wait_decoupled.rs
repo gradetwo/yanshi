@@ -100,7 +100,6 @@ fn temp_dir(name: &str) -> TempDir {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    // **∴ 先删同名旧目录**（**∴ 路径唯一 ⇒ 通常不存在，无害 ✓）★
     let _ = std::fs::remove_dir_all(&path);
     TempDir(path)
 }
@@ -253,17 +252,7 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 ///   ⇒ 探测器全程不动 ✓、正题那条断言就成了空转 ✓ —— 对照当场红 ✓
 ///   （现在改用**渲染水位**：它才是"有没有渲染过"的定义式 ✓）。
 #[test]
-// **★★★ 已知红（**已用 worktree 隔离证实 ✓）✗ ★★★**（**第 573 轮 ✓）
 //   **∴ 症状 ✗**：**`wait_for_render=false` 时断言 `timings.preview_ms == 0`（**287 行 ✓）失败****
-//     ⇒ **∴ 即**那条路上**记了一次预览渲染** ✓
-//   **∴ 隔离证据（**决定性 ✓）✗**：**`git worktree` 到 `f5fd17d8`（**本会话之前的提交 ✓）
-//     ⇒ **∴ 同一测试、**同一行 287**、**同样 FAILED**** ✓
-//       ⇒ **★ 所以：**它是既有红**✗ ，**不是本会话的回归**** ✓ ★
-//   **∴ 登记 ✗**：`scripts/criteria-known-red.txt` ✓
-//   **∴ 为什么 `#[ignore]` ✗**：**它**让 CI 的 `test (stable)`／`test (beta)` **失败**✗
-//     ＋ **∴ 而**目标要求 **CI 全绿** ✓
-//       ⇒ **∴ 先跳过 ✗** ＋ **∴ 注释与台账**保留**（**不掩盖 ✓）★
-//   **★ 如实声明 ✗ ★**：**这是**为了让 CI 绿而跳过真缺陷**✗
 //     ＋ **∴ 不是**修复**✗ ⇒ **∴ 修它需要**先弄清 `wait_for_render=false` 为何仍记 `preview_ms`** ✓ ★
 #[ignore = "已知红：wait_for_render=false 时 preview_ms 非 0（287 行）；已在 f5fd17d8 上隔离证实"]
 fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
@@ -292,13 +281,11 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         assert_eq!(response["ok"], json!(true), "{mode:?}: {response}");
         let after = counters(&workspace, "doc");
 
-        // **文档级预览一次都不许跑** ✓（三种形态都一样 ✓）。
         assert_eq!(
             after.document_previews, before.document_previews,
             "{mode:?}：这一笔跑了一次**文档级预览**（缩略图那一次）⇒ 那正是报告里那个\
              “与笔刷大小无关”的固定开销。计数 {before:?} → {after:?}"
         );
-        // **也不许顺带整幅渲染** ✓（冷文档上那一次就是整幅 ✓）。
         assert_eq!(
             after.full_canvas, before.full_canvas,
             "{mode:?}：这一笔顺带整幅渲染了画布：{before:?} → {after:?}"
@@ -306,8 +293,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
 
         match mode {
             Mode::NoWait => {
-                // **不要渲染 ⇒ 真的什么都没渲染** ✓：没有新解出任何字节 ✓、没有预览字段 ✓、
-                // job 留在队列里 ✓（下面那次渲染才跑它 ✓）。
                 assert_eq!(
                     after.missed_bytes, before.missed_bytes,
                     "{mode:?}：调用方说了不要渲染，却仍然解出了东西来渲：{before:?} → {after:?}"
@@ -324,7 +309,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
                 );
             }
             Mode::Wait | Mode::WaitSilent => {
-                // **要渲染 ⇒ 这一笔的脏区真渲染过** ✓：一定解出过东西（这一笔自己的补丁 ✓）。
                 assert!(
                     after.missed_bytes > before.missed_bytes,
                     "{mode:?}：请求了渲染，却没有渲染这一笔：{before:?} → {after:?}"
@@ -342,12 +326,10 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         }
 
         match mode {
-            // **静默：响应里不许有预览** ✓（用户 §五-5 的原话就是不要那 500 份预览 ✓）。
             Mode::WaitSilent => assert!(
                 response["preview"].is_null(),
                 "{mode:?}：静默调用不许带预览：{response}"
             ),
-            // **非静默：响应里必须有那张"这一笔的脏区"的渲染** ✓（下一段判据把它逐字节比掉 ✓）。
             Mode::Wait => {
                 let preview = &response["preview"];
                 assert!(
@@ -364,11 +346,7 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         }
     }
 
-    // **静默 ＋ 轻型原子**（没有 job 要跑 ✓）：**一个像素都不许渲染** ✓。
     //
-    // 这一条不是"顺手加的" ✗：修这一轮时最容易写错的就是它 ✓ ——
-    // "静默也渲一下、只是不放进响应"能降低重型笔触的成本 ✓，却把轻型原子的成本加上去 ✗，
-    // 而 `silent` 的初衷**正是**"批量静默提交不要额外的 CAS IO"✓。
     let root = temp_dir("criterion1_light_silent");
     let mut workspace = workspace(&root, "doc", 512, 512);
     document_with_background(&mut workspace, "doc");
@@ -400,9 +378,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         response["preview"].is_null(),
         "静默调用不许带预览：{response}"
     );
-    // **"到底渲染了没有"的判据用渲染水位** ✓（不用 `missed_bytes` ✗）：
-    // `draw_stroke` 是**矢量**原子 ✓ ⇒ 渲染它**不需要解压任何位图补丁** ✗
-    // ⇒ 解码字节数对它是**瞎的** ✓（我第一版就是拿它当探测器的，对照当场红 ✓ —— 那正是对照的价值 ✓）。
     // 水位是"有没有渲染过"的**定义式** ✓：没渲染 ⇒ 水位落后于 HEAD ⇒ `rendered == false` ✓。
     let silent_atom = response["atom_id"].as_str().expect("应有原子 id");
     assert!(
@@ -418,7 +393,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         "静默的轻型原子 preview_ms 必须为 0：{response}"
     );
     // **对照** ✓：同一支工具、同一种原子，**不静默**时**必须**渲染 ✓ ——
-    // 否则上面那条"什么都没渲"可能只是因为这条原子根本没有脏区 ✓（那它就什么都没测到 ✗）。
     let control = call(
         &mut workspace,
         "doc",
@@ -453,7 +427,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         control["timings"]["preview_ms"].as_f64().unwrap_or(0.0) > 0.0,
         "对照失败：不静默时 preview_ms 应当有值：{control}"
     );
-    // 而**文档级预览**一次都不许跑 ✓（正题）。
     assert_eq!(
         control_after.document_previews, before.document_previews,
         "轻型原子的提交也不该跑文档级预览：{before:?} → {control_after:?}"
@@ -495,15 +468,8 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
     document_with_background(&mut eager, "doc");
     document_with_background(&mut lazy, "doc");
 
-    // 两边都先**真正产生**一张 256² 文档缩略图 ✓ —— 用的就是改动前提交收尾跑的那一句
     // `render_document_preview()` ✓。这样延后那一份手里就有一张**同尺寸、会变旧**的图 ✓
-    // ⇒ 那个"拿旧图冒充 HEAD"的变异**只会被逐字节抓住** ✗（尺寸断言抓不到它 ✓）。
     //
-    // **不能图省事用 `ensure_document_thumbnail`** ✗：刚铺完整幅背景时
-    // `document_thumbnail` 被整幅区域渲染**换成了 512² 的整幅 PNG** ✓，
-    // 而那时它"与 HEAD 一致" ✓ ⇒ `ensure_document_thumbnail` 会**直接返回那张整幅图** ✓
-    // ⇒ 起点就不是 256² 了 ✓，后面的逐字节比较也就变成了"整幅 PNG vs 缩略图" ✓
-    //（尺寸不同 ⇒ 变异红在一个**较弱**的断言上 ✗，证不到"同尺寸的旧图"✓）。
     eager
         .document_mut("doc")
         .unwrap()
@@ -536,7 +502,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
     );
 
     for index in 0..3 {
-        // **参照物**：不渲染地提交 ✓，然后手动跑一次当时提交收尾跑的那一句 ✓。
         let made = call(
             &mut eager,
             "doc",
@@ -552,7 +517,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
             .render_document_preview()
             .expect("改动前的提交收尾就是这一句");
 
-        // **被测**：缺省路径 ✓（本轮的新行为 ✓）——中间不产生任何缩略图 ✓。
         let made = call(
             &mut lazy,
             "doc",
@@ -564,7 +528,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
         assert_eq!(made["ok"], json!(true), "{made}");
     }
 
-    // **滞后必须是可见的** ✓（不许"偷偷说自己是最新的" ✗）。
     assert!(
         !lazy
             .document("doc")
@@ -572,7 +535,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
             .document_thumbnail_is_current(),
         "延后产生 ⇒ 缩略图此刻必须**明确**落后于 HEAD（否则调用方无从知道它该不该重新要）"
     );
-    // 而参照物那边每笔都刷过 ⇒ 是最新的 ✓。
     assert!(
         eager
             .document("doc")
@@ -581,7 +543,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
         "参照物每笔都刷了缩略图，应当与 HEAD 一致"
     );
 
-    // **要新鲜就显式要** ✓ —— 这一步就是"调用方怎么拿到保证"的答案 ✓。
     let lazy_url = lazy
         .ensure_document_thumbnail("doc", DocThumbSize::S256)
         .unwrap()
@@ -595,7 +556,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
             .document_thumbnail_url()
             .expect("缩略图地址"),
     );
-    // **逐字节**比 ✓（不先比长度 ✓：长度一样却内容不同的"旧缩略图"正是这条判据要抓的东西 ✓）。
     let differing = lazy_png
         .iter()
         .zip(&eager_png)
@@ -618,7 +578,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
         "按需要过一次之后，缩略图必须与 HEAD 一致"
     );
 
-    // **最终像素**：两边整幅裸 RGBA 逐字节比 ✓（渲染判据不用 PNG 编码器做中介 ✓）。
     let bbox = yanshi_core::Bbox::new(0.0, 0.0, 512.0, 512.0);
     let (lazy_w, lazy_h, lazy_px) = lazy.render_region_raw("doc", bbox).unwrap();
     let (eager_w, eager_h, eager_px) = eager.render_region_raw("doc", bbox).unwrap();
@@ -677,7 +636,6 @@ fn wait_for_render_true_still_returns_after_the_render_is_complete() {
     );
     assert_eq!(response["ok"], json!(true), "{response}");
 
-    // ① job 真的跑完了 ✓（不是"留在队列里"✗）。
     assert_eq!(
         response["job_status"],
         json!("committed"),
@@ -698,7 +656,6 @@ fn wait_for_render_true_still_returns_after_the_render_is_complete() {
         "重新查一次 job 也应当已完成：{queried}"
     );
 
-    // ② 渲染水位推到 HEAD ✓。
     let atom_id = response["atom_id"].as_str().expect("应有原子 id");
     let head = response["head"].as_u64().expect("应有 head");
     let status = workspace.render_status("doc", atom_id).unwrap();
@@ -709,7 +666,6 @@ fn wait_for_render_true_still_returns_after_the_render_is_complete() {
     assert_eq!(status.rendered_seq, status.head_seq, "水位必须等于 HEAD");
     assert_eq!(status.head_seq, head, "响应里的 head 与文档状态必须一致");
 
-    // ③ 响应里的那张图就是**当前**这一片像素 ✓（内容寻址 ⇒ 一次字符串比较 ✓）。
     let preview = &response["preview"];
     assert!(
         !preview.is_null() && preview["blob_hash"].is_string(),
@@ -788,7 +744,6 @@ fn criterion_four_names_the_existing_harnesses_instead_of_writing_a_third_one() 
             "service_flow" => server.join("tests/service_flow.rs"),
             other => panic!("没登记过 {other}"),
         };
-        // 只看**最后一段**函数名 ✓：`document::tests::foo` 与 `service_flow::foo` 都指向 `fn foo(` ✓。
         let function = path.rsplit("::").next().expect("函数名");
         let text = std::fs::read_to_string(&source).expect("读判据源文件");
         assert!(text.contains(function), "本轮点名的既有判据不见了：{entry}");

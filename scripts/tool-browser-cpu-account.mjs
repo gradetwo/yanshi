@@ -1,9 +1,5 @@
 //! **★ 浏览器内核的 **CPU 占用账** ✗ ★**（第 48 轮 ✓；**用户第 594 轮点名的方法 ✓**）。
 
-// **★ 总超时守卫 ✗ ★**（2026-10-16 ✓）：**本判据要连 CDP 浏览器** ✓ ⇒ 浏览器起不来时它可能**一直等**
-//   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
-//   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -32,19 +28,10 @@ const __judgeTimeout = setTimeout(() => {
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 
-// **★ 临时目录必须**自己收拾 ✗ ★**（第 53 轮 ✓；**∴ 用户报告 /tmp 被塞满 ✓）：
-//   **∴ 我**的浏览器脚本**每个**都建**chromium profile ＋ 临时 root**✗
-//     ⇒ **∴ 而**以前**从不删除**✗ ⇒ **∴ 跑几十次就**把 /tmp 塞满 ✓**** ✓✓
-//   **∴ 现在**：**注册 ＋ 退出时递归删除**✗ ⇒ **∴ 于是**：**跑多少次都**不积累 ✓**** ✓✓
 import { rmSync } from "node:fs";
 
 const __tempPaths = [];
 function trackTemp(path) { __tempPaths.push(path); return path; }
-// **∴ 删除要**尽力而为 ＋ 重试 ✗ ★**（第 54 轮 ✓；**∴ 用户重启那次换来的 ✓）：
-//   **∴ 我**第一版**只删一次**✗ ⇒ **∴ 实测**仍有遗留 ✓
-//     （**∴ 因为**chromium**可能**还在写**那个 profile ⇒ **∴ rmSync**失败 ⇒ **∴ 被 catch 吞掉 ✓）**
-//   **∴ 所以**：**删三遍**✗（**每遍之间**同步等一会儿 ✓）
-//     ＋ **同步信号**（**`SIGINT`／`SIGTERM` ✓）也走**同一条清理 ✓**** ✓✓
 function __cleanupTemp() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     let left = 0;
@@ -53,7 +40,6 @@ function __cleanupTemp() {
       catch { left += 1; }
     }
     if (left === 0) return;
-    // **∴ 同步等待 ✗**：**∴ 在 exit 钩子里不能用 await ✓** ✓✓
     try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } catch { /* 忽略 */ }
   }
 }
@@ -78,11 +64,8 @@ const flags = [
   `--user-data-dir=${profile}`,
 ];
 if (wantGpu) {
-  // **∴ 请求 GPU 的一组标志 ✗**（**∴ 不保证**有适配器 ✓）
   flags.push("--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan");
 } else {
-  // **∴ 默认**不加 `--disable-gpu`**✗：**∴ 那**会把 WebGPU 一起关掉**✗
-  //   ⇒ **∴ 于是**测不到真实情况 ✓**** ✓✓
   flags.push("--ignore-gpu-blocklist");
 }
 flags.push("about:blank");
@@ -136,14 +119,8 @@ const diffMs = (before, after, name) =>
 await send("Runtime.enable");
 await send("Page.enable");
 await send("Performance.enable");
-// **★ 必须**绕开 Service Worker 缓存 ✗ ★**（第 49 轮 ✓；**∴ 我**踩到了 ✓）：
-//   **∴ 症状 ✗**：**本地已同步的新 `viewer-app.js`**✗，**页面**却**跑的是旧代码**
-//     （**∴ 内核没上报 `yanshiStats.webgpu` ✓）⇒ **∴ 因为**PWA 的 SW
-//       **把**上一次**的副本**发回来了 ✓**** ✓✓
-//   **∴ 这正是**缓存戳**要解决的那类问题（**第 34 轮 ✓）✗ ⇒ **∴ 而**测新代码时**必须**先绕开 ✓**** ✓✓
 await send("Network.enable");
 await send("Network.setCacheDisabled", { cacheDisabled: true });
-// **∴ 导航前**清掉已注册的 SW ✗**（**∴ 第一次导航时**还没有 ✓，**但**第二次**就有了 ✓）** ✓✓
 await send("Page.navigate", { url: "about:blank" });
 await send("Runtime.evaluate", {
   awaitPromise: true, expression: `(async () => {
@@ -163,7 +140,6 @@ await send("Runtime.evaluate", {
 console.log(`  目标：${base}`);
 console.log(`  chromium 标志：${wantGpu ? "**请求 GPU**" : "**默认（不去掉 GPU ✓）**"}`);
 
-// **★ 阶段 ①：导航 ＋ 加载 ✗ ★**
 let before = await metrics();
 await send("Page.navigate", { url: `${base}/` });
 for (let i = 0; i < 120; i += 1) {
@@ -177,7 +153,6 @@ for (let i = 0; i < 120; i += 1) {
 let after = await metrics();
 const loadMs = diffMs(before, after, "TaskDuration");
 
-// **★ 阶段 ②：等内核预热 ✗ ★**（**∴ 与阶段一第 5 条的同一场景口径一致 ✓）**
 before = await metrics();
 let warm = null;
 for (let i = 0; i < 120; i += 1) {
@@ -194,7 +169,6 @@ for (let i = 0; i < 120; i += 1) {
 after = await metrics();
 const warmMs = diffMs(before, after, "TaskDuration");
 
-// **★ 阶段 ③：真鼠标画一笔 ✗ ★**
 before = await metrics();
 const box = await send("Runtime.evaluate", {
   awaitPromise: true, expression: `(() => { const b = document.getElementById("board");
@@ -222,7 +196,6 @@ if (boxValue) {
 after = await metrics();
 strokeMs = diffMs(before, after, "TaskDuration");
 
-// **★ WebGPU 前置事实（**如实 ✓）✗ ★**
 const gpu = await send("Runtime.evaluate", {
   awaitPromise: true, expression: `(async () => {
     const has = !!navigator.gpu;
@@ -251,8 +224,6 @@ console.log(`  | ② 内核预热 | ${warmMs.toFixed(1)} | — |`);
 console.log(`  | ③ 真鼠标一笔 ＋ 渲染 | ${strokeMs === null ? "（没有画布）" : strokeMs.toFixed(1)} | — |`);
 console.log("");
 console.log(`  内在核预热状态：${warm ? JSON.stringify(warm) : "（拿不到）"}`);
-// **∴ 诊断（**第 49 轮 ✓）：**把**字段名**也打出来**✗
-//   ⇒ **∴ 于是**：**"**没接上 ✓"**与"**接了但字段名不同 ✓"**能**一眼分开 ✓**** ✓✓
 {
   const keys = await send("Runtime.evaluate", {
     awaitPromise: true, expression: "JSON.stringify(Object.keys(window.yanshiStats || {}))",
@@ -264,10 +235,6 @@ console.log(`  WebGPU：navigator.gpu=${gpuFact ? gpuFact.has : "?"}｜`
   + `adapter=${gpuFact ? gpuFact.adapter : "?"}`
   + `${gpuFact && gpuFact.reason ? `｜原因=${gpuFact.reason}` : ""}`);
 
-// **★ 交叉核对 ✗ ★**（第 49 轮 ✓）：**内核自报的 `yanshiStats.webgpu`
-//   **必须**与**本脚本独立探测**的结果一致 ✗
-//     ⇒ **∴ 二者**是**两条独立的路**✗（**页面里的内核代码 vs CDP 里的探测 ✓）
-//       ⇒ **∴ 若**不一致 ⇒ **∴ 说明**其中一条**没生效**✗（**∴ 而不是**"**环境不同 ✓）** ✓✓
 const reported = warm && warm.webgpu ? warm.webgpu : null;
 console.log("");
 if (!reported) {
@@ -281,14 +248,12 @@ if (!reported) {
     console.error("  ✗ 内核自报与独立探测不一致 ⇒ **∴ 不许**二选一采信 ✓");
     process.exitCode = 1;
   }
-  // **∴ 且**：**没有适配器时**必须**给出原因 ✗**（**∴ 不许**留空 ✓）** ✓✓
   if (!reported.adapter && !reported.reason) {
     console.error("  ✗ 没有适配器却**没写原因** ⇒ **∴ 那**等于没说 ✓");
     process.exitCode = 1;
   }
 }
 
-// **★ 如实结论 ✗ ★**：**没有适配器时**不许**说得像"**GPU 已就绪 ✓"** ✓✓
 if (!gpuFact || !gpuFact.adapter) {
   console.log("  ℹ️ 这台浏览器**没有可用的 WebGPU 适配器** ⇒ **∴ 本次**只能给出**CPU 路径的账 ✓");
   console.log("     ⇒ **∴ 一旦**有适配器 ✗，**同一条命令**就会给出**可比的两本账 ✓**");
@@ -296,9 +261,5 @@ if (!gpuFact || !gpuFact.adapter) {
 
 socket.close();
 chrome.kill();
-// **∴ 给 chromium**一点时间真正退出 ✗ ★**（第 54 轮 ✓）：
-//   **∴ 它**还在写 profile 时**`rmSync` 会失败**✗ ⇒ **∴ 于是**留下目录 ✓
-//     ⇒ **∴ 所以**：**杀完等一会儿**再进退出钩子 ✓**** ✓✓
 await new Promise((resolve) => setTimeout(resolve, 400));
-// **∴ 必须**显式退出 ✗（**∴ 第 46 轮的教训 ✓）** ✓✓
 process.exit(0);

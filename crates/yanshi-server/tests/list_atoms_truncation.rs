@@ -173,9 +173,6 @@ fn list_atoms_reports_hidden_non_stroke() {
     let _cleanup_1 = Cleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
-    // **必须用 `brush_workspace` + 真笔刷** ✓：`draw_stroke` 在无资产目录时没有
-    // `payload.source` ⇒ 3 笔本身也会被缺省过滤藏掉（实测 `total=0, hidden=4`）⇒
-    // 测不到「记账原子被藏掉」这个口径 ✓（第一版就栽在这里 ✓）。
     let mut workspace = brush_workspace(&root, "doc_hid", 64, 64);
     assert_eq!(
         brush_call(
@@ -386,7 +383,6 @@ fn list_atoms_limit_5000_returns_600_strokes() {
         json!({"limit": 2000, "want_thumb": false}),
     );
     assert_eq!(all["ok"], json!(true), "{all}");
-    // **大包不打印整包 JSON**：600 条原子刷屏 ✓，只摘要三个数。
     let summary = format!(
         "count={} total={} truncated={}",
         all["count"], all["total"], all["truncated"]

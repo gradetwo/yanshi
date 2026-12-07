@@ -314,7 +314,6 @@ fn resample_patched_masks(
         refs.push(blob_str.clone());
         // ReplaceAll 回放忽略 target_u8（见 CompiledMask::build），此处填 255 仅占位。
         // 选区与蒙版是两张独立的 id 空间（fold 分表回放），同名时同一份 patch 会被
-        // 套给两者 ⇒ 宁可拒绝，也不静默让后写者覆盖前者。
         if patches_map.contains_key(&selection.id) {
             return Err(invalid(format!(
                 "选区与蒙版使用了同名 id「{}」⇒ 几何重采样无法区分两张表，请先改名",
@@ -637,8 +636,6 @@ pub(super) fn write_crop_canvas(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         Ok(value as i64)
     };
     let (x, y, w, h) = (get_int("x")?, get_int("y")?, get_int("w")?, get_int("h")?);
-    // 用 checked_add 判界：f64→i64 的 `as` 会饱和（1e19 ⇒ i64::MAX），
-    // 而 release 下 `x + w` 溢出会回绕成负数 ⇒ 越界请求静默通过（实测变成 1×1 裁切）。
     let right = x.checked_add(w);
     let bottom = y.checked_add(h);
     let inside = w >= 1

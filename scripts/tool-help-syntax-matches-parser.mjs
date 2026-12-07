@@ -1,14 +1,6 @@
-// **帮助里写的语法，解析器必须真的接受 ✗**（外部复测 QY-D06 的判据 ✓）
 //
-// **∴ 缺陷 ✓**：**∴ 帮助写**`--cache-bust [<token>]`✗（**∴ 空格形式 ✓**）
-//   ⇒ **∴ 而**解析器**只接受**裸开关**✗ 或 `--cache-bust=token`** ✓
-//   ⇒ **∴ 于是**《清游》**按帮助传空格形式**✗ ⇒ **∴ `exit 2` 未知参数 ✗ ⇒ **∴ 一次启动失败 ✓**
 //
-// **∴ 判据 ✓**：**∴ 从 `--help` 输出里**抽出 `--cache-bust` 的写法**✗**
-//   ⇒ **∴ **它自己展示的每种形式 ✗ 都必须**不被当成未知参数**✗** ✓
-//   ⇒ **∴ 而**空格形式**若被明确标成**不支持**✗（**∴ 文案里写 ✗ 会被当成未知参数 ✓**）⇒ **∴ 那就**不要求 ✓**
 //
-// **∴ 用法 ✓**：**∴ `node tool-help-syntax-matches-parser.mjs <yanshi-serve 路径>` ✓**
 const bin = process.argv[2];
 if (!bin) {
   console.log("  用法: node scripts/tool-help-syntax-matches-parser.mjs <path-to-yanshi-serve>");
@@ -23,7 +15,6 @@ try {
   process.exit(3);
 }
 
-// **∴ 抽 cache-bust 那一行 ✗ ＋ 它后面缩进的续行 ✓**
 const lines = help.split("\n");
 const start = lines.findIndex((l) => l.includes("--cache-bust"));
 if (start < 0) {
@@ -34,10 +25,8 @@ const block = [lines[start]];
 for (let i = start + 1; i < lines.length && /^\s{6,}\S/.test(lines[i]); i += 1) block.push(lines[i]);
 const text = block.join(" ");
 
-// **∴ 帮助里声明的形式 ✓**：`--cache-bust[=<token>]` 表示两种 ✓
 const declaresBare = /--cache-bust(\[|$|\s)/.test(text);
 const declaresEquals = /--cache-bust\[=</.test(text) || /--cache-bust=</.test(text);
-// **∴ 明确说不支持空格形式 ✓**（**∴ 那就**不要求**✗**）
 const disclaimsSpace = /--cache-bust abc.*(未知|不支持|拒)/.test(text);
 
 let bad = 0;

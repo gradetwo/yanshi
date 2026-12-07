@@ -60,18 +60,9 @@ fn smooth(t: f32) -> f32 {
 
 /// 由 `seed` 与**角度**得到确定性的边界扰动 ✓（模拟水在纸上的扩散形状 ✓）。
 fn edge_wobble(seed: u64, angle: f32) -> f32 {
-    // 三个不同频率的正弦叠加 ⇒ 形状自然又不规则 ✓，且完全确定 ✓。
-    // **第 1440 轮审计修复两处**（铅笔/marker 同病同修 ✓）：
-    // ① `atan2` 给 [-π, π] ✗ ⇒ 负角 `× 1000 as u64` **饱和成 0** ✗ ⇒
-    //    整个左半边共用同一个 seed 桶（文档承诺"由 seed 与角度"得扰动 ✗ 只兑现了一半 ✓）⇒
-    //    先把角度折回 0..τ ✓。
-    // ② `splitmix64` 是 u64 ✓，不先掩 32 位直接 `as f32 / u32::MAX` 会得到 ~4.3e9 ✗ ⇒
-    //    `base × τ` 是超大角 ⇒ `sin` 依赖 libm 的超大参数归约 ⇒ arm64 与 wasm 可能不同 ✗。
     let angle = angle.rem_euclid(core::f32::consts::TAU);
     let mut state = seed ^ angle_bucket(angle);
     let base = unit_interval(splitmix64(&mut state));
-    // 用 `core::f32::consts` 的常量而不是手写近似值 ✓ —— clippy 的 `approx_constant` 抓到过
-    // 我写的 6.283 / 3.141 / 1.570 ✓（字面量近似常量既易错也不表意 ✓）。
     let a = (angle * 3.0 + base * core::f32::consts::TAU).sin();
     let b = (angle * 7.0 + base * core::f32::consts::PI).sin();
     let c = (angle * 13.0 + base * core::f32::consts::FRAC_PI_2).sin();
@@ -91,10 +82,8 @@ fn unit_interval(raw: u64) -> f32 {
 /// 落一个水彩点 ✓：不规则边界 + 边缘沉积 + 半透明纸感 ✓。
 fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
-    // 且 `MAX_DAB >= 1`（见常量定义）⇒ 不会触发 `clamp` 的 `max < min` panic。
     let size = size.clamp(1, MAX_DAB);
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;
-    // SAFETY：单线程 wasm，只读写自己声明的固定缓冲 ✓。
     unsafe {
         let input = &*core::ptr::addr_of!(INPUT);
         let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
@@ -106,7 +95,6 @@ fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
         }
         let radius = size as f32 / 2.0;
         let mut state = (seed as u64) ^ 0xA076_1D64_78BD_642F;
-        // 水彩整体**半透明** ✓：基础颜料量远低于油画 ✓（留白 ✓）。
         let pigment_base = 0.42 * pressure * load;
         let pull = (wetness * 0.8).clamp(0.0, 0.9); // 水多则目标色混得更多 ✓。
         let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
@@ -117,7 +105,6 @@ fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                 let dy = y as f32 + 0.5 - radius;
                 let distance = (dx * dx + dy * dy).sqrt();
                 let angle = dy.atan2(dx);
-                // 边界半径按角度扰动 ✓（0.72–1.0 ✓）⇒ 不规则水痕 ✓。
                 let wobble = 0.72 + 0.28 * edge_wobble(seed as u64, angle);
                 let edge_radius = radius * wobble;
                 let index = ((y * size + x) * 4) as usize;
@@ -129,13 +116,8 @@ fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                     continue;
                 }
                 let t = distance / edge_radius.max(0.001);
-                // 内部淡、外沿深 ✓（边缘沉积 ✓）。
-                // **沉积带要足够宽** ✓ —— 第一版半宽只有 0.18 ✗，于是每个点都成"一圈环" ✓，
-                // 相邻点叠起来像"一串环"而不是一片水痕 ✗（截图核验发现 ✓）。
-                // 现在半宽 0.32 ✓、峰值略降 ✓ ⇒ 相邻点的沉积互相融开 ✓，仍保持"外沿更深"的判据 ✓。
                 let ring = 1.0 - ((t - 0.78) / 0.32).abs();
                 let deposit = 0.62 + 0.62 * smooth(ring.clamp(0.0, 1.0));
-                // 纸纹颗粒 ✓（确定性 ✓）+ 轻微的水痕流动 ✓。
                 let grain = 1.0 - 0.22 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
                 let flow = 0.9 + 0.1 * (angle * 5.0 + seed as f32).sin();
                 let coverage = (pigment_base * deposit * grain * flow).clamp(0.0, 1.0);
@@ -149,13 +131,8 @@ fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     size * size * 4
 }
 
-// **导出名的平台分叉** ✓（这是让"六个插件能链进同一个二进制"的关键 ✓）：
 //
-// * **wasm 构建照旧导出 ABI 名** ✓（`yanshi_dab` 等 ✓）—— **已发布的契约一个字节不改** ✓；
-// * **原生构建导出唯一名** ✓（`yanshi_watercolor_dab` 等 ✓）—— 六个插件的符号因此不再冲突 ✓，
-//   服务端于是能把它们**全部链进来** ✓（真实用户 P1-3 要的正是这件事 ✓）。
 //
-// 之所以不直接把旧名改掉 ✗：那会**破坏浏览器端的官方 ABI** ✓ —— 没必要 ✓。
 
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]

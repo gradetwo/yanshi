@@ -135,7 +135,6 @@ fn a_large_master_makes_instances_measurably_expensive() {
          （每个实例约 {:.0} ms）—— 这是 9.3 master 缓存的触发场景",
         (loaded_ms - plain_ms) / 8.0
     );
-    // **健全性判据用内容** ✓（不是"花没花时间" ✗ —— 缓存命中时 0 ms 是合理的 ✓）。
     let painted = rendered_pixels(&mut plain);
     assert!(painted > 0, "渲染应当真的产出像素 ✓（实测 {painted}）");
     assert!(rendered_pixels(&mut loaded) > 0, "带实例时也应当产出像素 ✓");

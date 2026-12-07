@@ -76,7 +76,6 @@ fn incremental_frames_match_a_full_render_byte_for_byte() {
             "create_layer",
             json!({"layer_id": "L1", "name": "L1"}),
         ),
-        // **∴ 两块**不重叠**的图 ✗ ⇒ **∴ 两次 blit 都要对 ✓** ★
         atom(
             "a2",
             3,
@@ -117,12 +116,7 @@ fn incremental_frames_match_a_full_render_byte_for_byte() {
         inc.apply(line).expect("增量 apply");
         let got = inc.frame().expect("增量出帧").to_vec();
 
-        // **★★★ 参照必须**绕开 blit** ✗ ★★★**（**∴ 这是我第一版的错 ✗ 它**测不出 blit 的错** ✓）
-        //   ＋ **∴ 第一版怎么写的 ✗**：**参照也走 `Timeline`**✗ ⇒ **∴ 而**它**同样经过 `blit`** ✓
-        //     ＋ **∴ 于是**：**blit 里错一格 ⇒ **两边一起错**✗ ⇒ **∴ 判据**照样绿** ✓
-        //       ＋ **∴ 变异实测 ✗**：**把行偏移 +1 ✗ 判据**仍然 1 passed** ✓ ⇒ **∴ 它**没有牙** ✓
         //         ⇒ **∴ 现在 ✗**：**参照改成**直接问内核**（`Kernel::render_region` ✓）
-        //           ⇒ **∴ 那条路**不经过我们的 blit**✗ ⇒ **∴ blit 一错就**必红** ✓ ★★★
         let mut reference =
             yanshi_wasm::Kernel::new("tl_ref", tile, dw, dh, mem).expect("建参照内核");
         reference.blob_put(&red).expect("参照写红块");
@@ -147,7 +141,6 @@ fn incremental_frames_match_a_full_render_byte_for_byte() {
             got.len(),
             want.len()
         );
-        // **∴ 逐字节比 ✗ 不一致就报**第一个不同的位置** ✓（**∴ 便于定位 ✗ 而不是只说"不等" ✓）★
         if got != want {
             let at = got.iter().zip(want.iter()).position(|(a, b)| a != b);
             panic!(
@@ -255,7 +248,6 @@ fn a_new_small_object_does_not_dirty_the_whole_canvas() {
     let _ = timeline.frame();
     let after = timeline.stats().2;
     let delta = after.saturating_sub(before);
-    // 256×256、tile 64 ⇒ 全画布 16 个 tile；一个 24×24 的矩形最多碰到 4 个 tile
     assert!(
         delta <= 4,
         "只新增一个 24×24 的矩形 ⇒ 这一帧的脏 tile 必须 ≤ 4，实测 {delta}（整幅是 16）"
@@ -374,8 +366,6 @@ fn a_frame_with_no_changes_reuses_the_last_one() {
 #[test]
 fn hiding_a_layer_clears_its_pixels_instead_of_leaving_a_ghost() {
     let (dw, dh) = (64u32, 64u32);
-    // **故意不传 `background`** ✓（审计 R-05 的根因之一 ✓）：时间线默认白底，
-    //   而**内核**那边是 `null`（渲染出来是**透明**）⇒ 这正是「`over` 遇到 `a=0` 直接跳过」的场景 ✓。
 
     let mut timeline = Timeline::new("tl_ghost", 32, dw, dh, 64 * 1024 * 1024).expect("kernel");
     timeline
@@ -414,7 +404,6 @@ fn hiding_a_layer_clears_its_pixels_instead_of_leaving_a_ghost() {
         painted[1] > painted[0] + 40 && painted[1] > painted[2] + 40,
         "绿方块没画上（实测 {painted:?}）⇒ 判据测不到东西"
     );
-    // 擦掉那一块 ⇒ 应该回到背景色（残留 = 视频里的残影 ✓）
     timeline
         .apply(&atom(
             "a3",

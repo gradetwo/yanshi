@@ -1,29 +1,8 @@
-// **★ 整幅缓存复用的可红判据 ✗ ★**（第 805 轮 ✓；**目标第 4 条 ✓**）：
-//   **∴ 判据 ✗**：**同一区域**连续渲两次 ⇒ **第二次 `frame_reused` 必须为真 ✗**
-//     ＋ **第一次必须为假 ✗**（**∴ 否则**这个字段就是常量，**没有信息量 ✓）
-//     ＋ **两次的 `below_reused` 都为假 ✗**（**∴ 记录**分层事实：**整幅命中的路上**不进 tile 层 ✓）
-//   **∴ 变异（**手工 ✓）**：**去掉 `self.full_frame_hits += 1;` ✗**
-//     ⇒ **∴ 第二次**会是假 ⇒ **∴ 本脚本**必红 ✓**（**已验证 ✓）**。
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 
-// **★ 二进制与 base 都**不许硬编码** ✗ ★**（第 85 轮 ✓；**CI 的 `ENOENT` 换来的 ✓）：
-//   **∴ 原样 ✗**：**`BIN`**写死成 **`/tmp/yt4b/release/yanshi-serve`**✗
-//     （**∴ 某个**临时构建目录 ✓，**早已不存在 ✓）
-//     ⇒ **∴ 于是**：**`spawn`**抛 `ENOENT`**✗ ⇒ **∴ 未处理 ⇒ **整个判据**崩掉 ✓**** ✓✓
-//       **∴ CI 实测 ✗**：`Error: spawn /tmp/yt4b/release/yanshi-serve ENOENT` ✓**** ✓✓
-//   **∴ 且**：**它**总是**自己起服务**✗
-//     ⇒ **∴ 而**编排（`run-criteria.sh:228` ✓）**已经**给了 base**✗
-//       ⇒ **∴ 于是**：**两个服务**可能**打架** ✓**** ✓✓
-//   **∴ 修法（**三条 ✓）★**：
-//     **∴ ①** **二进制**按**与其它判据一致**的顺序发现**✗（**release ⇒ debug ✓）
-//     **∴ ②** **若 `argv[2]` **像 URL**✗ ⇒ **∴ 用它 ＋ **不**自己起服务 ✓**** ✓✓
-//     **∴ ③** **`spawn` 必须**挂 `error` 处理**✗
-//       ⇒ **∴ 否则**未处理的 error 事件**会**杀掉进程 ✓**** ✓✓
 import { existsSync } from "node:fs";
 const looksLikeUrl = (value) =>
   typeof value === "string" && /^https?:\/\//.test(value);
@@ -45,9 +24,7 @@ if (OWNS_SERVER) {
   }
   srv = spawn(BIN, ["--bind", `127.0.0.1:${PORT}`, "--root", "/tmp/yt-frame-reuse",
     "--assets-dir", `${process.cwd()}/assets`, "--profile", "all"], { stdio: "ignore" });
-  // **★ 必须收尾 ✗ ★**（2026-10-16 ✓）：起的是**长期服务** ⇒ 判据退出后不杀它 ⇒ 分片可能永不结束 ✗。
   process.on("exit", () => { try { srv.kill(); } catch { /* 已退出 */ } });
-  // **∴ 必须挂 error 处理 ✗**（**∴ 否则**未处理的 error 事件会杀进程 ✓）** ✓✓
   srv.on("error", (error) => {
     console.error("✗ 起服务失败：" + String(error && error.message || error));
     process.exit(2);
@@ -80,7 +57,6 @@ try {
   check(a.below_reused === false && b.below_reused === false,
     "两次 below_reused 都为假（分层记录：整幅命中的路上不进 tile 层）");
 } finally {
-  // **∴ `srv` 可能为 null ✗**（**∴ 用调用方的 base 时 ✓）⇒ **∴ 必须**先判 ✓** ✓✓
   if (srv) srv.kill("SIGKILL");
 }
 console.log(fails === 0 ? "\n✅ 整幅缓存复用判据通过 ✓" : `\n❌ ${fails} 项失败 ✗`);

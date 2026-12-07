@@ -151,7 +151,6 @@ fn map_point_in_array(point: &mut Value, flat: &[f64; 6]) {
 
 fn map_bbox_object(bbox: &mut Value, flat: &[f64; 6]) {
     // 位图选区：`bbox` 是数组 `[x, y, w, h]`（`selection.rs` 的 bitmap 分支）。
-    // 不认数组 ⇒ smart_select 的选区几何后 bbox 留在旧坐标（像素 patch 却已重采样）。
     if let Some(arr) = bbox.as_array_mut() {
         if arr.len() == 4 {
             let (Some(x), Some(y), Some(w), Some(h)) = (
@@ -199,7 +198,6 @@ pub fn transform_shape(shape: &mut Value, flat: &[f64; 6]) {
     let Some(obj) = shape.as_object_mut() else {
         return;
     };
-    // path 引用：只含 object_id、无内联 subpaths ⇒ 跟随对象，不动。
     let kind = obj
         .get("kind")
         .or_else(|| obj.get("type"))

@@ -13,8 +13,6 @@
 // other_ms < 30000（宽松上界，只防灾难性回退；验收数是 debug 下复测 r4one 的
 // other_ms 对照 115s → 约 15–20s，不由本脚本断）。
 //
-// **变异**：任一表项算错 / 并行带改累加顺序 ⇒ 误差界或逐位对照红；删 `fs_timings`
-// ⇒ 本脚本红。**前提失败必须 exit(3)**：拿不到 token/建不了层 ⇒ 不可判，不是产品失败。
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -38,8 +36,6 @@ if (layer.ok !== true) {
   console.error(`  ⊘ 不可判：建层失败 ⇒ ${JSON.stringify(layer).slice(0, 140)}`);
   process.exit(3);
 }
-// 4 条亮色带 × 3 遍同色横扫（复测 R-4 的 fs_doc 同形：亮色平底 ⇒ 自检能过；
-// 烘焙成本按像素算，与内容无关 ⇒ 不偏袒计时）。
 const bands = [[210, 70, 60], [235, 185, 70], [95, 145, 85], [70, 95, 165]];
 const calls = [];
 for (let i = 0; i < 4; i++) {

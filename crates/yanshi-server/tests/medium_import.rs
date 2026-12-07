@@ -87,7 +87,6 @@ fn one_atom_records_the_bitmap_and_the_medium_descriptor() {
     assert_eq!(data["region"]["w"], json!(8.0), "{data}");
     assert_eq!(data["width"], json!(8), "{data}");
     assert_eq!(data["height"], json!(8), "{data}");
-    // **blob 引用仍被发现** ✓（`all_blob_refs` 扫净荷 ✓）—— 这决定了校验与保留 ✓。
     let atom = workspace
         .document("doc_mi")
         .unwrap()
@@ -127,7 +126,6 @@ fn the_one_atom_form_matches_the_old_two_step_form_on_every_rendering_field() {
         let mut ctx = context(&mut one);
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
     }
-    // ① 新做法：一条原子 ✓。
     {
         let mut ctx = context(&mut one);
         let imported = registry.call(
@@ -140,7 +138,6 @@ fn the_one_atom_form_matches_the_old_two_step_form_on_every_rendering_field() {
         );
         assert_eq!(imported["ok"], json!(true), "{imported}");
     }
-    // ② 老做法：两条原子 ✓（导入 + 替换 ✓）。
     {
         let mut ctx = context(&mut one);
         let imported = registry.call(
@@ -171,8 +168,6 @@ fn the_one_atom_form_matches_the_old_two_step_form_on_every_rendering_field() {
             "渲染相关字段 {key} 必须逐字一致：新 {new_data}｜旧 {old_data}"
         );
     }
-    // 老做法的对象数据**只有**一个 `data` 子对象的内容 ✓；新做法是净荷 ✓
-    // ⇒ 新做法会多出 `object_id`/`layer_id`/`type` 这几个**不影响渲染**的键 ✓ —— 明确记下来 ✓。
     assert_eq!(
         new_data["type"],
         json!("raster_patch"),

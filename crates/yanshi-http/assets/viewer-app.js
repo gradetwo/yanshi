@@ -1,19 +1,6 @@
-// 执行进度标记（诊断，第 1072 轮）：一次实跑即可看出脚本"跑到哪里就断了"。
 window.__appMarks = window.__appMarks || [];
 window.__appMarks.push("script-start");
 
-// **★ 全局内核串行化链 ✗ ★**（第 389 轮 ✓；**实测根因 ✓）：
-//   **∴ 为什么需要它 ✗**：**`api-local.js` **有串行化**（`withKernel` ＋ `__kernelChain` ✓）
-//     ⇒ **∴ 而** viewer **完全没有**（`grep withKernel` 零命中 ✓）
-//       ⇒ **∴ 于是**落笔与渲染**可能同时在**同一个 `WasmKernel` 上跑** ✓
-//         ⇒ **∴ wasm-bindgen 报**借用冲突**
-//           （`recursive use of an object detected which would lead to unsafe aliasing in rust` ✓）
-//           ⇒ **∴ 落笔**失败 ⇒ **∴ 画布**没有墨** ✓ ★**** ✓✓
-//   **∴ 它做什么 ✗**：**按文档 id 排队**✗ ⇒ **∴ 同一个内核实例**的调用**串行化** ✓ ★**** ✓✓
-//   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-//     **∴ 收益 ✗**：**所有**走这里的调用**不再**借用冲突** ✓**** ✓✓
-//     **∴ 代价 ✗**：**返回值是 Promise**✗ ⇒ **∴ 调用方必须 `await`** ✓
-//       ＋ **∴ 而**它**只保护**走这里的调用**✗ ⇒ **∴ 渲染**还没进来** ✓（**∴ 下一步 ✓）** ★**** ✓✓
 window.__yanshiKernelChain = window.__yanshiKernelChain || new Map();
 window.__yanshiQueueKernel = function queueKernel(doc, fn) {
   const chain = window.__yanshiKernelChain;
@@ -28,73 +15,26 @@ window.__yanshiQueueKernel = function queueKernel(doc, fn) {
 // 这里保留一个显式助手，便于直接用 CAS 哈希取回 PNG。
 const blobUrl = (hash) => api("/api/blob/" + hash);
 // 供 CDP / 自动化验收读取的统计（Phase 2 出口条件：bit-exact 与首笔 < 16ms）。
-// **`needsServerPixels` 必须在任何启动路径之前声明** ✓ —— 查看器启动时会在
-// `loadKernel()` 里调用 `detectHeavyContent()` ✓；若声明太靠后（或漏写 ✗），
 // 启动读到它就会抛错 ⇒ **整段脚本中断** ✓，现象是"工具条还在、但后续一切都没接线" ✓
-//（本会话真实踩到：我上一版只写了注释、**忘了写声明** ✗，而探针把任何异常都标成 TDZ ✗，误导了排查 ✓）。
-// 含义 ✓：只在**打开含重内容的文档**或**刚发生 heavy 原子**时为真 ✓ ——
-// 此时服务端像素才是权威（内核表示不了 heavy 内容 ✓）；用户一开始画就清掉 ✓（乐观笔迹归内核 ✓）。
 let needsServerPixels = false;
-// **★ 下一次"服务端空白"补画是不是**权威结果 ✗ ★**（第 880 轮 ✓；**判据实测 ✓**）：
-//   **∴ 原来 ✗**：**服务端回空白 且 画布有墨 ⇒ 一律跳过** ✗（防"落笔后闪白" ✓）
-//     ⇒ **∴ 而**有些操作**本来就该让画面变空** ✗（隐藏图层 ✓、删除图层 ✓、撤销到底 ✓）
-//       ⇒ **∴ 于是**：**服务端已经回空白了 ✗，客户端却把这次补画丢掉** ✓
-//         ⇒ **∴ 画面**停在旧像素上 ✓（**判据实测：隐藏后 10726 → 10726 ✓**）
-//   **∴ 现在**：**由发起方**显式声明"这一张空白是权威的" ✓（`queueServerBlit(null, {allowBlank:true})` ✓）
-//     ⇒ **∴ 一次性** ✓：**用完即清** ✗（下一次落笔后的空白补画**照样**跳过 ✓ ⇒ 防闪白不受影响 ✓）。
 let serverBlitForceBlank = false;
-// **文档是否含 heavy 内容** ✓（第 308 轮 ✓）：由 `detectHeavyContent()` 异步写入 ✓，
-// **∴ 供同步路径（落笔 `pointerdown` ✓）读取 ✓** —— **∵ 那里不能 await ✗**。
 let heavyDocument = false;
 
-// **开关的判定必须在这里** ✓ —— `needsServerPixels` 上面那句注释早就写着
-// "必须在任何启动路径之前声明" ✓，而我第一版把这两个定义放在了**导出按钮的接线块**里 ✗（≈4852 行 ✓）
-// ⇒ `initWasm`（**1510 行** ✓）用到时还没定义 ✗ ⇒ 浏览器报
 // `ReferenceError: serverRenderPreferred is not defined` ✓ ⇒ **内核初始化中断** ✓
-// ⇒ `state.wasm` 恒为 false ✗、状态停在"检测中…" ✗ —— 与实测症状**完全吻合** ✓。
 const SERVER_RENDER_KEY = "yanshi.serverRender";
 /// **是否强制走服务端渲染** ✓（(A)⑤ 的显式开关 ✓）。缺省 `false` = 照旧（客户端优先 ✓）。
-// **★ 默认 = 服务器渲染 ✓ ★**（第 540 轮 ✓，**用户决定 ✓**）：
-// **∴ 实测：离线（内核）渲染的延迟卡顿比服务器渲染更厉害 ✗ ⇒ 默认值先取服务器 ✓，
-//   以免体验太差 ✓**；**∴ 后续再评估如何降低离线操作的各种延迟 ✓**（见下 note ✓）。
-// **∴ 语义** ✓：**未设 ⇒ `true`（服务器 ✓）｜显式 `"1"` ⇒ `true` ✓｜显式 `"0"` ⇒ `false`（离线 ✓）**
-//   —— **∴ 所以"用户显式关掉"仍能生效 ✓**（**∴ 它不是一个写死的开关 ✗**）。
-// **⚠️ 代价（**两面 ✓**）**：**① 弱设备／无服务器时**会先尝试服务器 ✗ ⇒ **∴ 失败才回退**（**见调用点 ✓**）；
-//   **② 而代价可接受 ✓**：**∵ 服务器渲染是当前更快的路径 ✓**（**用户实测 ✓**）。
-// **本地内核这一回合不可用**（会话内标记 ✓ 一个字都不写进 `localStorage` ✗）：
-//   由 `localKernelUnusableNow()` 置位 ✓ 见那上面的实测说明 ✓。
 let localKernelUnusable = false;
 const serverRenderPreferred = () => {
   // A static deployment has no server, so trying one first only wastes a retry cycle and
   // leaves the toolbar reporting "disconnected". The injected sentinel sets the flag.
   const localOnly = typeof window !== "undefined" && window.__pwaLocalOnly === true;
-  // **★ `localOnly` 时**一律本地 ✗ ★**（**用户报告的 P0 ✓；**这一条是**回归修复 ✓**）：
-  //   **∴ 我上一版 ✗**：**`localOnly` 下**只让"**显式打开**"生效 ✓（**`stored === "1"` ✓）——
-  //     而**用户的浏览器里早就存着 `1`** ✗（**复选框默认勾上时就写进去了 ✓**）
-  //     ⇒ **∴ 于是**：**内核**被 `initWasm` **跳过 ✗**
-  //       （**卡片显示"已按设置跳过（用服务端渲染）" ✓）⇒ **∴ 没有内核
-  //       ⇒ **∴ 落笔必然失败 ✓**（**用户四轮复验：卡片全"—" ✓）** ✓✓
-  //   **∴ 所以 ✗**：**在无服务端的部署里**，"**用服务端渲染**"这个选项**永远不可选** ✓
-  //     ⇒ **∴ 存量偏好**不得**再把用户锁在一条**不存在的路**上 ✓**** ✓✓
-  //   **∴ 代价（**两面 ✓）**：**本地专用部署**里**没有**切换服务端的开关 ✓
-  //     ⇒ **∴ 而**那是**如实**的 ✗（**确实没有服务端 ✓）** ⇒ **∴ 且**界面**会说明** ✓**。
   if (localOnly) return false;
   // **这一回合本地内核靠不住 ⇒ 服务端渲染压过 URL 的 `?render=client`** ✓（第六轮实测 ✗）：
-  //   用户选哪条渲染路是**偏好** ✗ 但「白布一块」不是任何人的偏好 ✓
-  //   ⇒ 装载失败/装不齐之后 ✗ 本会话一律走服务端 ✓ 刷新后回到他选的那条（再失败再退回 ✓）。
   if (localKernelUnusable) return true;
   // **★ URL 参数**最高优先**✗ ★**（第 381 轮 ✓）：**`?render=client` ⇒ 强制客户端内核** ✓、
   //   **`?render=server` ⇒ 强制服务端** ✓。**其他值／缺省** ⇒ 走下面的偏好逻辑 ✓。
-  //   **∴ 为什么需要它 ✗**（**实测 ✓**）：**自动化判据**要测**需要内核**的路径**✗
-  //     ⇒ **∴ 而**产品的缺省是**服务端渲染**✗ ⇒ **∴ 于是**判据**拿不到内核** ✓
-  //       ⇒ **∴ 我**试过用 CDP 的 `Page.addScriptToEvaluateOnNewDocument` **注入偏好**✗
-  //         ⇒ **∴ 但**实测（**第 380 轮 ✓）**：**该注册**绑定在**发起它的 CDP 会话**上**✗
   //           ⇒ **∴ 会话一断**（种子工具 `ws.close()` ✓）⇒ **∴ 注册**失效** ✓
   //             ⇒ **∴ 于是**判据导航时**根本没有注入** ✓（**实测 `serverRender = null` ✓）** ★**** ✓✓
-  //   **∴ 所以改用**URL 参数**✗**：**∴ 它**不依赖**任何 CDP 会话状态** ✗
-  //     ＋ **∴ 它**对用户也有用**✗（**∴ 可以**分享一个「**用客户端内核渲染**」的链接** ✓）★**** ✓✓
-  //   **∴ 代价（**两面 ✓）★**：**多一个**入口参数**✗ ⇒ **∴ 需要**文档 ＋ 判据守住它** ✓
-  //     ＋ **∴ 它**只改**这一个函数**✗ ⇒ **∴ 于是**所有调用点（**含 `initWasm` ✓）**自动受益** ✓
   try {
     if (typeof location !== "undefined" && location.search) {
       const want = new URLSearchParams(location.search).get("render");
@@ -102,7 +42,6 @@ const serverRenderPreferred = () => {
       if (want === "server") return true;
     }
   } catch (error) {
-    // URL 解析不了 ⇒ 按原逻辑继续 ✓
   }
   try {
     const stored = localStorage.getItem(SERVER_RENDER_KEY);
@@ -115,38 +54,17 @@ const serverRenderPreferred = () => {
 
 window.yanshiStats = {
   wasm: false, kernelHead: 0, serverHead: 0,
-  // **★ 视口淘汰累计块数（2026-10-15 ✓；判据 `browser-viewport-evict.mjs` 读它 ✓）★**
-  //   **∴ 为什么需要它** ✗：内核**早就**会按视口淘汰 ✓（`yanshi-wasm/src/lib.rs:337` ✓
-  //     `evict_outside_viewport(x,y,w,h) -> usize` ✓）⇒ 但 JS **从来没调它、也没记账** ✗
-  //     ⇒ 判据断言①（"没有发生任何逐出"✗）读的正是这个计数 ✓ ⇒ **永远是 0** ✗（§49 之补四十五 ✓）。
   viewportEvictions: 0,
-  // 当前打开的文档与令牌 ✓ —— 自动化验收需要知道"查看器此刻在编辑哪一个文档" ✓
-  //（本会话就栽过：检查脚本凭早先的 doc/token 去查对象 ✓，而页面早已切到另一个文档 ✗）。
   docId: null, token: null,
   firstStrokeMs: null, firstPaintMs: null, kernelWarmMs: null,
   lastApplyMs: null, lastRenderMs: null, lastPutMs: null, lastArea: 0, applies: 0,
   bitExact: null, resyncs: 0,
-    // **★ 两条分发路径的**调用计数** ✗ ★**（第 71 轮 ✓）：
     //   **∴ 为什么需要它 ✗**：**"**开关是否改变了工具分派 ✓"**这个问题 ✗
-    //     ⇒ **∴ 用**服务端原子数**问不清**✗
-    //       （**∴ 本地渲染后**页面**会把本地原子**同步到服务端 ✓
-    //        ⇒ **∴ 于是**"**服务端有原子 ✓"**与"**走了服务端 ✓"**不是一回事 ✓）** ✓✓
-    //     ⇒ **★ 所以**：**要一个**只受被测行为影响**的度量**✗
-    //       ⇒ **∴ 就是**这两个计数 ✓ ★**
     localCalls: 0, serverCalls: 0,
-    // **★ WebGPU 通路（**阶段二的前置事实 ✓）✗ ★**（第 49 轮 ✓）：
-    //   **∴ 依据 ✗**：**用户第 594 轮**要求 GPU 的收益记**两本账**✗
-    //     ⇒ **∴ 而**离线内核**要用 GPU**✗，**第一步**是**如实知道**这台浏览器
-    //       **有没有**可用的适配器 ✓**** ✓✓
-    //   **∴ 硬约束（**第 7 条 ✓）**：**不许假装用了 GPU ✓**
-    //     ⇒ **∴ 所以**这里**必须是**探测结果**✗，**不许**写常量 ✓**** ✓✓
-    //   **∴ 形状 ✗**：`{ supported, adapter, reason }` ⇒ **∴ 与**服务端的
     //     `render_backend` ＋ `gpu_unavailable_reason` **对称 ✓**** ✓✓
     webgpu: { supported: false, adapter: false, reason: "尚未探测" },
 };
 
-  // **∴ 异步探测 ✗**（**∴ `requestAdapter()` 是 Promise ✓）** ✓✓
-  //   **∴ 失败也要写原因 ✗**（**∴ 空字符串**会**让人以为**没查过 ✓）** ✓✓
   (async () => {
     try {
       if (!navigator.gpu) {
@@ -171,8 +89,6 @@ const params = new URLSearchParams(location.search);
 window.yanshiStats.docId = params.get("doc");
 window.yanshiStats.token = params.get("token");
 // `?debug=1` 时暴露工具调用入口：自动化验收需要**读服务端的真实响应**（例如 list_objects 的 bbox），
-// 而不是靠画布像素反推。此前我在检查脚本里写了一个并不存在的 `window.yanshiCallTool` ✗，
-// 于是整段用例静默返回空对象 ✓ —— 现在把它真正接上。
 const DEBUG = params.get("debug") === "1";
 const state = {
   docId: params.get("doc") || "default",
@@ -180,7 +96,6 @@ const state = {
   tool: "brush",
   layerId: null,
   // 撤销/重做双栈：存的是**原始原子 id**。
-  // 语义（fold.rs：`revert(revert(x)) ≡ reapply(x)`）⇒ 撤销 = revert(原始)，
   // 重做 = reapply(原始)；因此重做栈里必须放原始 id，而不是 revert 原子自身的 id。
   // 撤销栈条目：{kind:"atom", id} → `revert(id)`；{kind:"head", id} → `revert_to(id)`。
   // 后者用于「回到此处」：撤销一次跳转 = 再跳回跳转前的那个原子
@@ -198,14 +113,9 @@ const state = {
   // 移动工具选中的对象（含 bbox，用于命中测试与显示选中框）。
   selectedObject: null,
   // 当前选区（用于"清除选区"与覆盖层显示）。
-  // **最近一次"连不上服务端"的提示时间** ✓（用来限流 ✓ —— 见 `reportServerUnreachable` ✓）。
   lastOfflineReport: 0,
-  // **离线写队列的网络记忆** ✓：`null` = 还不知道 ✓、`true` = 上一次改文档的请求网络失败了 ✓
-  // （有了它，后续的改文档请求**不再挂着等** ✗ —— 直接入队 ✓）。
   outboxOffline: null,
-  // **队列满过几次** ✓（`refreshOutboxBadge` 读它显示"队列已满" ✓；一次成功入队就清零 ✓）。
   outboxRefused: 0,
-  // **上一次"设为背景"建的那一层** ✓（用它保证同一时刻只有一张纹理底 ✓ —— 见 `textureApply` ✓）。
   textureLayerId: null,
   // **可撤销 / 可重做的笔数** ✓ —— 来自服务端工具 ✓；`null` = 还不知道 ✓（界面显示 — ✓，不猜 ✓）。
   remainingUndo: null,
@@ -221,19 +131,11 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
-// **★ blob: URL 不能加 query 參數**（定位 ✓）：
 //   `render_region` 返回 PNG 字節時轉成 blob URL（第 1139 行），
-//   而 `api()` 會給任何路徑追加 `?doc=..&token=..` ⇒
-//   得到 `blob:...?doc=..&token=..` 這種無效 URL ⇒ 瀏覽器畫畫時報一堆錯。
-//   **∴ blob: 直接返回**，不加參數。
 const api = (path) => {
   if (typeof path === "string" && path.startsWith("blob:")) return path;
   return path + (path.includes("?") ? "&" : "?") + "doc=" + state.docId + "&token=" + state.token;
 };
-// **★ 给缩略图 URL 加缓存破坏参数**（2026-10-10 定位 ✓）：
-//   **∴ 为什么 ✗**：`blob:` URL 不能带 query 参数 ✗ ⇒ 直接拼接 `&t=...` 会得到无效 URL ✓
-//     （**∴ 之前 `api()` 的 blob 修复只管了 API 路径 ✗，这里三处缩略图是另一条路 ✓**）。
-//   **∴ blob: 直接返回**（blob URL 本来每次创建都唯一，不需要缓存破坏 ✓）。
 const thumbUrlWithCacheBuster = (url) => {
   if (typeof url !== "string" || url.startsWith("blob:")) return url;
   return url + (url.includes("?") ? "&" : "?") + "t=" + Date.now();
@@ -242,20 +144,11 @@ const board = $("board");
 const overlay = $("overlay");
 const ctx = board.getContext("2d");
 const octx = overlay.getContext("2d");
-// **内核像素层**（审计 Y-01 的 A 半修法，第 281 轮 ✓）：**层序 board ＜ kernel ＜ overlay** ✓
-// —— **服务端权威像素在下（含 heavy ✓）✓、内核乐观笔迹在中 ✓、UI 装饰在上 ✓**
-// ⇒ **∴ 三者互不覆盖 ⇒ "先底图、后笔迹"的顺序问题消失 ✓**（**异步补画只画下层 ✓**）。
-// **本轮只建层、不改绘制归属** ⇒ **零行为变化 ✓**（**下一步才把内核绘制点迁过来 ✓**）。
 const kctx = kernel.getContext("2d");
 // 服务端渲染结果用离屏图像承载，**画进内容画布**（不再用覆盖 <img>，避免出现
 // 「看到的像素来自被拉伸的 img、点击落在下面的 canvas」这种几何不一致）。
 const preview = new Image();
 
-// ——— **本地持久化（离线优先）** ✓ ———
-// **为什么用 OPFS + IndexedDB** ✓（第 160 轮的算术依据 ✓）：文档像素可达 **48MB** ✓，
-// 而 `localStorage` 上限约 **5MB** ✗ ⇒ 差近一个数量级 ⇒ 像素必须走 **OPFS**（大二进制 ✓），
-// 索引走 **IndexedDB** ✓（行业常见配对 ✓）。验收判据是 `scripts/browser-offline-reload.mjs` ✓：
-// **断网重载后那一笔还得在** ✓ ⇒ 只有像素真落到本地才会绿 ✓。
 const LOCAL_DB = "yanshi-local-v1";
 const LOCAL_STORE = "blobs";
 const LOCAL_JSON_STORE = "json";
@@ -271,10 +164,6 @@ function localKey(url) {
   try {
     const parsed = new URL(url, location.href);
     parsed.searchParams.delete("t");
-    // **文档 id 从 URL 自己解析** ✗ —— 实测：用 `state.docId` 会在**引导期取到空值** ✓
-    // ⇒ 写进去的键前缀是 `doc` ✗、后来读的却是真 id ✗ ⇒ **4 个端点只缓存了 2 个** ✓
-    //（第 165 轮实测：`json` store 里 count=2 ✓，而缺的正是启动第一个要用的那个 ✓）。
-    // 每个 `api()` 生成的 URL 里**都带 `doc=`** ✓ ⇒ 从 URL 取就**与初始化顺序无关** ✓。
     const doc = parsed.searchParams.get("doc") || String(state.docId || "doc");
     return doc + "|" + parsed.pathname + "?" + parsed.searchParams.toString();
   } catch (error) {
@@ -294,8 +183,6 @@ function localDb() {
       if (!database.objectStoreNames.contains(LOCAL_JSON_STORE)) {
         database.createObjectStore(LOCAL_JSON_STORE, { keyPath: "key" });
       }
-      // **自增主键 = 入队顺序** ✓（同一 store 的自增键单调 ✓，删除后**不复用** ✗
-      // ⇒ 重载、补交、再入队都不会把顺序搅乱 ✓）。键名 `seq` ✓。
       if (!database.objectStoreNames.contains(OUTBOX_STORE)) {
         database.createObjectStore(OUTBOX_STORE, { keyPath: "seq", autoIncrement: true });
       }
@@ -334,8 +221,6 @@ async function localBlobGet(url) {
     if (!file || file.size === 0) return null;
     return URL.createObjectURL(file);
   } catch (error) {
-    // **存储不可用就静默降级** ✓（无痕/配额满/老浏览器 ✗）⇒ 退化成在线行为 ✓，
-    // 绝不因为存储把查看器拖垮 ✗（与"参考图不在关键路径"同一个原则 ✓）。
     return null;
   }
 }
@@ -367,9 +252,6 @@ async function localBlobPut(url, bytes) {
 /// （`/api/blob` 那 5 处是像素 ✓，已由缩略图那条覆盖 ✓，这里**不重复缓存** ✗）。
 const LOCAL_JSON = ["/api/tools/get_document", "/api/tools/list_layers", "/api/atoms", "/api/effects"];
 /// **只缓存读工具** ✗ —— 写工具绝不缓存 ✓（缓存写请求会造成"看着成功其实没落库"✗）。
-// **实测补全（第 168 轮 ✓）**：原来只有 `get_document`/`list_layers` ✗ —— 但离线实测失败的还有
-// `get_preferences` ✓ 与 **`list_effects`** ✓（注意：**不是** `/api/effects` ✗ ——
-// 我第一版把字面量 `api("/api/effects")` 当成了它 ✓ ⇒ 又一次"凭字面量猜"栽了 ✓）。
 /// **从规格生成** ✓（第 176 轮记下的改进 ✓）：仓库里 `ToolSpec.mutating` **本来就是权威清单** ✓
 /// ⇒ 不必再靠"逐条点名"补 ✗（我那样补了 **7 次** ✓，每次都靠一次失败才发现 ✓）。
 /// 服务端发页面时会把 `__READ_TOOLS__` 换成**所有只读工具名** ✓（见 `page_with_read_tools` ✓）。
@@ -400,13 +282,6 @@ function bodyDigest(body) {
 
 /// 这三个端点走"**本地优先**" ✓；**其余一律原样转发** ✓（不改变任何别处的行为 ✓）。
 async function fetchOrLocal(url, options) {
-  // **★ 每个真实 `fetch` 都必须**有界** ✗ ★**（第 179 轮 ✓；**离线根因 ✓）：
-  //   **∴ 为什么 ✗**：**实测**（**第 177 轮 ✓）**：**断网时**那一次 `fetch`**✗
-  //     **∴ 既不**成功**✗、**也**不**失败** ✗ ⇒ **∴ 它**永远**挂着** ✓**
-  //     ⇒ **∴ 于是**：**凡**走到它的**初始化步骤**都**永不返回** ✓**
-  //     ⇒ **∴ 实测**：`rl:before-fetch`**出现** ＋ `rl:fetch-ok`**没有** ✓**
-  //   **∴ 而**"**网络优先 ✓"**这条设计**✗（**第 171 轮 ✓）**
-  //     ⇒ **∴ 让**第一件事**就是**等网络** ⇒ **∴ 所以必须**配上限 ✓**
   const boundedOptions = (rawOptions) => {
     const out = Object.assign({}, rawOptions || {});
     if (!out.signal && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
@@ -414,18 +289,10 @@ async function fetchOrLocal(url, options) {
     }
     return out;
   };
-    // **★ `fetchOrLocal` 内部**逐点留痕** ✗ ★**（第 188 轮 ✓；**离线卡点 ✓）
-    //   **∴ 为什么 ✗**：**上一轮**证明**卡在这里**✗（`rl:before-fetch` 出现、`rl:fetch-ok` 没有 ✓）
-    //   **∴ 而**本函数**内部**有**好几个 `await`**✗ ⇒ **∴ 需要**逐点**定位 ✓**
     const folMark = (name) => {
       (window.__appMarks = window.__appMarks || []).push("fol:" + name);
     };
     folMark("enter");
-  // **`blob:` / `data:` 是**本地对象** ✗ ⇒ 不该走"未缓存即转发"那条告警** ✓（2026-11-05）
-  //   实测（静态 PWA，落一笔）：**5 条** `未缓存即转发：GET /<uuid>` ✓ 调用点全是
-  //   `blitServerBox` ✓ —— 它拿到的 `raw_url` 就是对象 URL ✓
-  //   ⇒ **∴ 于是**控制台被无意义的告警刷屏 ✓，而"补进白名单"根本无处可补 ✓
-  //   （它们**不上网络** ✓ ⇒ 既不影响离线，也没有可优化的一跳 ✓）。
   if (/^(blob|data):/i.test(String(url))) return fetch(url, boundedOptions(options));
   const method = (options && options.method) || "GET";
   let cacheable = false;
@@ -434,8 +301,6 @@ async function fetchOrLocal(url, options) {
   try {
     const parsed = new URL(url, location.href);
     if (method === "GET") {
-      // **`/api/blob/…` 一律本地化** ✓（实测：离线时有一条 blob 请求失败 ✗ ⇒ 图层/预览要用它 ✓）。
-      // 字节存 OPFS ✓（48MB 级别的算术依据 ✓），索引仍走 IndexedDB ✓。
       if (parsed.pathname.startsWith("/api/blob/")) {
         binary = true;
         cacheable = true;
@@ -448,15 +313,7 @@ async function fetchOrLocal(url, options) {
       options &&
       options.body
     ) {
-      // **实测教训（第 167 轮 ✓）**：这个调用是 **POST**，但路径是 `/api/tools/list_layers` ✓
-      // ⇒ 我原来只认**正好等于** `/api/tools` ✗ ⇒ `cacheable` 一直是 false ✓
-      // ⇒ 于是"**写入根本没发生**"✗（而不是写失败 ✓ —— 我加的警告一句都没出现 ✓，
-      //   正是这个"没有警告"把范围从"写失败"缩小到"没进分支"✓）。
       // 工具名**从路径末段取** ✓（`{tool}` 那个 body 形态也仍然支持 ✓）。
-      // **实测根因（第 166 轮 ✓）**：`list_layers` 与 `get_document` **在源码里根本不出现** ✗
-      // ⇒ 它们是**构造出来**的调用 ✓ ⇒ 走的是 **`POST /api/tools`**（`{tool, arguments}` ✓）
-      // ⇒ 而我第一版只放行 `GET` ✗ ⇒ 于是 `atoms`/`effects`（GET ✓）进了缓存 ✓，
-      //   这两个（POST ✓）**一条都没写进去** ✗ ⇒ 离线时 `refreshLayers` 就炸在这里 ✓。
       // ⇒ **只放行"读性质"的那两个工具** ✓（**写工具绝不放行** ✗ —— 缓存写请求是灾难 ✓）。
       try {
         const fromBody = String(JSON.parse(String(options.body)).tool || "");
@@ -470,13 +327,7 @@ async function fetchOrLocal(url, options) {
     cacheable = false;
   }
   if (!cacheable) {
-    // **可选依赖失败不得致命** ✓（第 170 轮实测的因果链 ✓）：
     // 离线时 `render_region`（**服务端像素回退** ✓）必然失败 ✓ ⇒ 它原来**抛异常** ✗
-    // ⇒ 把**整个启动链**打断 ✓ ⇒ `state.wasm` 永远是 false ✓（**尽管 wasm 就在 SW 缓存里** ✓）
-    // ⇒ 画布停在 `<canvas>` 默认 `300×150` ✓。
-    // 修法 ✓：只对**这一条可选调用**把网络错误变成**失败的 Response**（503 ✓）——
-    // 调用方按 `response.ok` 走它本来就有的降级 ✓，**而不再中断初始化** ✓
-    //（行业原则 ✓：`try/catch` 包住**可选**依赖 ✓，只在关键路径上抛 ✓ —— 第 160 轮已记 ✓）。
     try {
       const probe = new URL(url, location.href);
       if (probe.pathname.endsWith("/api/tools/render_region") || probe.pathname === "/api/tools/render_region") {
@@ -487,33 +338,12 @@ async function fetchOrLocal(url, options) {
         }
       }
     } catch (error) {
-      // URL 都解析不了 ⇒ 按原样转发 ✓
     }
-    // **点名** ✓：走到这里说明**这条调用不在白名单** ✓ —— 离线时它**必然失败** ✗
-    // ⇒ 只有把**它到底是谁**打出来 ✓，才知道下一个要补的是哪一个 ✓
-    //（第 174 轮实测：报出的行号落在注释上 ✗ ⇒ 实际是这条"原样转发" ✓，但**看不到 URL** ✗）。
     try {
       console.warn("[yanshi] 未缓存即转发：" + method + " " + new URL(url, location.href).pathname);
     } catch (error) {
       console.warn("[yanshi] 未缓存即转发（URL 解析不了）");
     }
-// **★ 「未缓存即转发」必须**有界** ✗ ★**（第 176 轮 ✓；**离线根因 ✓）：
-      //   **∴ 症状 ✗**：**断网时**本行**既不**成功**✗、**也**不**失败** ✗**
-      //     ⇒ **∴ 它**永远**挂着** ✓（**实测：**`done: false` 一直不变 ✓）** ✓✓
-      //     ⇒ **∴ 于是**：**任何**走到这里的**初始化步骤**✗
-      //       ⇒ **∴ 都**永不返回** ✓**** ✓✓
-      //       ⇒ **∴ 实测**：**`boot:before-refreshLayers`**出现**✗
-      //         ＋ **`boot:refreshLayers-ok`**没有** ✓**** ✓✓
-      //         ⇒ **∴ 因为** `refreshLayers()` **第一步**就是**本函数** ✓**** ✓✓
-      //         ⇒ **∴ 而**它是**入口 IIFE **的第一步**✗
-      //           ⇒ **∴ 于是** `void warmKernel()` **永远**到不了** ✓**** ✓✓
-      //   **∴ 修法**：**给真实 `fetch` 一个**上限**✗**
-      //     ⇒ **∴ 用** `AbortSignal.timeout(5000)`**✗
-      //       ＋ **∴ 若**调用方**自己带了 `signal`**✗
-      //         ⇒ **∴ 用**它的（**∴ 尊重**调用方 ✓）** ✓✓
-      //     ⇒ **∴ 于是**：**5 秒后**抛**✗
-      //       ⇒ **∴ 调用方**按它**本来就有的**降级路径**走 ✓**** ✓✓
-      //   **∴ 为什么是**这里**✗**：**所有**未本地化的请求**都**经过本行** ✓ ★**** ✓✓
       const forwardOptions = Object.assign({}, options || {});
       if (!forwardOptions.signal) {
         forwardOptions.signal = (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function")
@@ -526,7 +356,6 @@ async function fetchOrLocal(url, options) {
     (options && options.body ? "|args:" + bodyDigest(options.body) : "") +
     (binary ? "|bin" : "|json");
   if (binary) {
-    // 二进制：本地有 ⇒ **直接回一个 Response** ✓（离线可显示 ✓）；没有 ⇒ 取网并**写进 OPFS** ✓。
     const localBytes = await localBytesGet(key);
     if (localBytes) {
       return new Response(localBytes, { status: 200, headers: { "content-type": "application/octet-stream" } });
@@ -547,12 +376,6 @@ async function fetchOrLocal(url, options) {
       throw error;
     }
   }
-  // **可变数据必须"网络优先、缓存兜底"** ✗（第 171 轮实测的教训 ✓）：
-  // 我原来写的是"本地优先" ✓ ⇒ 于是**在线**也读到了**空白那一次**的旧 `list_objects` ✗
-  // ⇒ 在线画布**也变成空的** ✓（dark 3288 → **0** ✓ ⇒ 判据当场红 ✓）。
-  // **行业做法** ✓：**可变**读用 `networkFirst` ✓（拿新的 ✓，失败才回落 ✓）；
-  // **不可变**资源（`/brush-module.wasm` ✓、**按内容哈希命名**的 `/api/blob/…` ✓）才用 `cacheFirst` ✓
-  // —— 这也是 **(A)⑥"SW 升级不脏读"** 的同一条原则 ✓。
   try {
     folMark("网络优先-发起");
     const response = await fetch(url, boundedOptions(options));
@@ -567,20 +390,12 @@ async function fetchOrLocal(url, options) {
     }
     return response;
   } catch (error) {
-    // **取网失败 ⇒ 必须回落到本地** ✓ —— 这才是"离线优先" ✓。
-    //（实测：我第一版只在**开头**查了一次缓存 ✗ ⇒ 那时缓存还没写进去 ✗ ⇒
-    //  `refreshLayers` 直接抛 `TypeError: Failed to fetch` ✓ ⇒ 查看器进不了正常状态 ✓，
-    //  画布停在 `<canvas>` 的默认 **300×150** ✓ —— 这个尺寸就是线索 ✓。）
     folMark("catch-进入-取本地");
     const fallback = await localJsonGet(key);
     folMark("localJsonGet-ok");
     if (fallback !== null) {
       return new Response(fallback, { status: 200, headers: { "content-type": "application/json" } });
     }
-    // **只把"真正落空"的那一次打出来** ✗ —— 改成 network-first 之后 ✓，
-    // 离线时**每次读都先试网络** ✓ ⇒ `ERR_INTERNET_DISCONNECTED` **必然会刷一屏** ✓
-    // ⇒ 那份清单**不再等于"缓存没命中"** ✗（第 174 轮实测踩到的解读陷阱 ✓）。
-    // 真正要找的是：**回落也空了的那一次** ✓（`key` 里带 token ✓ ⇒ 打出来才能看出键对不对 ✓）。
     console.warn("[yanshi] 缓存落空：", key);
     folMark("落空-抛");
     throw error;
@@ -599,7 +414,6 @@ async function localJsonPut(key, text) {
     await localWithStore("readwrite", (store) => store.put({ key: key, text: text, at: Date.now() }), LOCAL_JSON_STORE);
     return true;
   } catch (error) {
-    // **降级仍然静默**（不影响主流程 ✓），但**必须留痕** ✗ —— 我这轮就是被"吞掉的错误"挡住了一整轮 ✓。
     console.warn("[yanshi] 本地缓存写入失败（不影响主流程）：", key, error);
     return false;
   }
@@ -638,21 +452,7 @@ async function localBytesPut(key, buffer) {
     return null;
   }
 }
-// ——— **离线写队列（outbox）** ✓ ———
-// **为什么必须有** ✓：上面那套字节层只解决**读** ✓ —— 离线时一次 `brush_stroke` / `create_layer`
-// 仍然会丢 ✗（`callTool` 的 `fetch` 抛错 ⇒ 用户的操作从世界上消失 ✓）。这里把**改文档的调用**
-// 先记进浏览器本地 ✓，联网后**按入队顺序**补交 ✓。
 //
-// **边界（写死在这里，判据按它断言 ✓）** ✓：
-// * **上限 = 200 条 或 4 MiB**（先到者为准 ✓；按条目序列化后的字节算 ✓）。
-// * **超限 = 拒绝新操作并说出来** ✗ —— **不静默丢** ✗、**也不悄悄丢掉最旧的** ✗：
-//   用户此刻更需要"知道自己在攒" ✓，而不是"最早那一笔被无声吃掉" ✗。
-// * **顺序 = IndexedDB 自增主键** ✓（不是墙钟 ✓ —— 同毫秒入队也不会乱 ✓）。
-// * **补交 = 逐条、按序、只删被确认的条目** ✓（服务端 `ok` ⇒ 按主键删一条 ✓）
-//   ⇒ 每条最多删一次 ✓、队列空了再补交就是**空操作** ✓。
-// * **冲突 = 入队时记下当时的服务端 HEAD** ✓；联网后 HEAD 变了 ⇒ **暂停补交并告诉用户** ✗。
-//   **不做合并** ✗（合并是另一个产品决策 ✓，这里只拒绝覆盖 ✓）。
-// * 原子路径（`/api/atoms` ✓）另有**服务端 ULID 幂等** ✓（12.2 ✓）⇒ 重放不会重复应用 ✓；
 //   工具路径**没有幂等键** ✗ ⇒ "服务端已应用但响应丢了"这一种仍可能重复 ✓（已知残留风险 ✓）。
 const OUTBOX_MAX_ENTRIES = 200;
 const OUTBOX_MAX_BYTES = 4 * 1024 * 1024;
@@ -674,7 +474,6 @@ function outboxTextBytes(text) {
 async function outboxEnqueue(kind, payload) {
   const entry = {
     kind: kind, doc: state.docId, token: state.token || "", at: Date.now(),
-    // **入队那一刻的服务端 HEAD** ✓ —— 补交前拿它做冲突判定 ✓（离线时它是我们最后见到的版本 ✓）。
     base_head: Number(window.yanshiStats.serverHead || 0) || 0,
     state: "queued", error: null, tries: 0,
   };
@@ -688,7 +487,6 @@ async function outboxEnqueue(kind, payload) {
         const tx = db.transaction(OUTBOX_STORE, "readwrite");
         const store = tx.objectStore(OUTBOX_STORE);
         let outcome = null;
-        // **上限必须在同一个事务里判** ✗ —— 先 `getAll` 再另开事务会与并发入队竞态 ✓。
         const all = store.getAll();
         all.onsuccess = () => {
           const rows = all.result || [];
@@ -745,10 +543,6 @@ async function outboxPut(row) {
 /// 条目的**人话描述** ✓（日志与界面都用它 ✓，避免两处各写一套 ✓）。
 function outboxDescribe(row) {
   if (!row) return "?";
-  // **⚠️ 不要在行文本里再加序号 ✗**（第 375 轮**变异实测** ✓）：**历史面板的每一行**本来就有
-  // `#序号` ＋ `kind` ＋ `actor` ＋ 详情按钮** ✓（`viewer-app.js:3732-3740` ✓）⇒
-  // **∴ 我第 353 轮加的 `#序号` **完全多余**✗（**且变异证明它**不改变可区分性**✗：
-  // 去掉它之后重复率**仍是 3%（1/36）✗**）⇒ **∴ 已撤回 ✓**。
   if (row.kind === "atom") return "原子 " + String((row.atom && row.atom.kind) || "?");
   return "工具 " + String(row.tool || "?");
 }
@@ -881,7 +675,6 @@ async function flushOutbox() {
       .sort((a, b) => a.seq - b.seq);
     if (rows.length === 0) { await refreshOutboxBadge(); return { ok: true, replayed: 0, remaining: 0 }; }
     if (!state.token) { await refreshOutboxBadge(); return { ok: false, offline: true, replayed: 0, remaining: rows.length }; }
-    // **冲突判定必须在发第一条之前** ✓ —— 一旦发出去就无法撤回了 ✓。
     const expected = Number(rows[0].base_head || 0);
     let head = null;
     try {
@@ -909,7 +702,6 @@ async function flushOutbox() {
     for (const row of rows) {
       const outcome = await outboxReplayOne(row);
       if (outcome.ack) {
-        // **只删被确认的这一条** ✓（删的是主键 ✓ ⇒ 绝不会误删别的条目 ✓）。
         await outboxDelete(row.seq);
         replayed += 1;
         continue;
@@ -920,7 +712,6 @@ async function flushOutbox() {
         if (replayed > 0) log("已补交 " + replayed + " 条；网络又断了 ⇒ 其余留在队列 ✓", "#c93");
         return { ok: false, offline: true, replayed: replayed, remaining: rows.length - replayed };
       }
-      // **服务端明确拒绝 ⇒ 标记、保留、停下** ✗（停下是为了保序 ✓：后面的操作可能依赖它 ✓）。
       row.state = "failed";
       row.error = outcome.error || "rejected";
       row.tries = Number(row.tries || 0) + 1;
@@ -949,8 +740,6 @@ function scheduleOutboxFlush(delay) {
 async function outboxDiscardDoc(doc) {
   const rows = (await outboxAll()).filter((row) => row.doc === doc);
   for (const row of rows) await outboxDelete(row.seq);
-  // **"队列满"是一个瞬时事件** ✗ —— 用户清空队列（或下一次成功入队 ✓）之后就**不再成立** ✓
-  // ⇒ 不清掉的话徽标会一直红着说"队列已满" ✓，而队列其实是空的 ✗。
   state.outboxRefused = 0;
   log("已放弃 " + rows.length + " 条未补交的改动（用户确认）", "#c93");
   await refreshOutboxBadge();
@@ -972,7 +761,6 @@ async function refreshOutboxBadge() {
   const text = $("outboxText");
   let stateName = "saved";
   let label = "已保存";
-  // **优先级**：冲突 > 被拒 > 队列满 > 排队 > 离线 > 已保存 ✓（越靠前越需要人处理 ✓）。
   if (conflict > 0) { stateName = "conflict"; label = uiTemplate("冲突待处理 {n}", { n: conflict }); }
   else if (failed > 0) { stateName = "failed"; label = uiTemplate("被拒 {n} 条", { n: failed }); }
   else if (refused > 0) { stateName = "full"; label = "队列已满"; }
@@ -1015,7 +803,6 @@ async function loadPreview(url) {
     const response = await fetch(url);
     if (response && response.ok) await localBlobPut(url, await response.arrayBuffer());
   } catch (error) {
-    // 网络失败就算了 ✓（存储里没有就是没有 ✓，不要在这里制造假象 ✗）
   }
 }
 
@@ -1036,13 +823,10 @@ function applyReferenceGeometry() {
   const perY = rect.height / Math.max(1, vp.h);
   const pos = (window.__referenceView || {}).position || null;
   if (pos && [pos.x, pos.y, pos.w, pos.h].every((n) => Number.isFinite(Number(n))) && Number(pos.w) > 0 && Number(pos.h) > 0) {
-    // **服务端存的位置说话** ✓：Agent 用 `set_reference` 把参考图钉在左上角一块 ✓，
-    // 页面却仍旧铺满整幅 ⇒ 同一份数据两种读法 ✗（这轮修的就是它 ✓）。
     el.style.left = Math.round(rect.left + (Number(pos.x) - vp.x) * perX) + "px";
     el.style.top = Math.round(rect.top + (Number(pos.y) - vp.y) * perY) + "px";
     el.style.width = Math.round(Number(pos.w) * perX) + "px";
     el.style.height = Math.round(Number(pos.h) * perY) + "px";
-    // 用户给的就是这块矩形 ⇒ 不再保比例 ✓（`contain` 会在矩形里留白 ✓，那不是"位置"的意思 ✓）。
     el.style.objectFit = "fill";
   } else {
     el.style.left = Math.round(rect.left) + "px";
@@ -1095,7 +879,6 @@ function syncOverlayGeometry() {
   kernel.style.top = Math.round(rect.top - stageRect.top) + "px";
   kernel.style.width = Math.round(rect.width) + "px";
   kernel.style.height = Math.round(rect.height) + "px";
-  // 参考图也是同一时刻的几何 ✓（不跟着走 ⇒ 平移后它钉在旧位置 ✗）。
   applyReferenceGeometry();
 }
 
@@ -1109,20 +892,9 @@ function sizeBoards(width, height) {
       serverInk: -1, canvasInk: -1,
     });
     window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
-  // **只有尺寸真的变了才碰 backing store** ✗ —— 这是"每一笔结束抖一下"的**真凶** ✓（第 43 轮 ✓）。
   //
-  // **为什么** ✗：给 `board.width`/`height` 赋值会**重建 backing store ⇒ 清空画布** ✓（浏览器规范 ✓，
-  // 与"赋相同值也会清"这条老坑一致 ✓）。而 `sizeBoards` 会被**很多**路径调用 ✓
-  //（提交之后的状态栏/历史/图层面板刷新都可能改布局 ✓ ⇒ 又走一遍 ✓）
-  // ⇒ 画布被擦成背景色 ✓、随后只补回一部分 ✓ ⇒ 用户看到"每一笔结束闪/抖一下"✗，
-  // 严重时干脆"画了看不见，要手工刷新"✗。
-  // **实测证据** ✓（探针 `scripts/browser-stroke-refresh.mjs` ✓）：落笔后连续采样画布墨量 ✓
-  // 前 1752、后 **0** ✓ —— 而那一刻**没有任何一次补画**（`blankBlitsSkipped` = 0 ✓）
-  // ⇒ 只能是**本地清屏** ✓ ✓。
   const changed = board.width !== width || board.height !== height;
   if (changed) {
-    // **清屏要可观测**（2026-11-05）：CI 上「落笔后画布逐像素不变」两半互换 ⇒ 怀疑是这里
-    // 在落笔之后把 backing store 擦了（赋尺寸 ⇒ 浏览器清空 ✓）。记下次数与前后尺寸 ✓。
     window.yanshiStats.sizeBoardClears = (window.yanshiStats.sizeBoardClears || 0) + 1;
     window.yanshiStats.lastSizeBoardClear = { at: Math.round(performance.now()),
       from: [board.width, board.height], to: [width, height] };
@@ -1135,7 +907,6 @@ function sizeBoards(width, height) {
     window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     overlay.width = width;
     overlay.height = height;
-    // **内核像素层必须与另两层同尺寸** ✗（否则它是 300×150 默认值 ⇒ 绘制错位 ✓）—— 第 286 轮 ✓
     kernel.width = width;
     kernel.height = height;
     // 用**文档背景色**铺底而不是留透明：切换文档/等待内核期间画布不会出现透明空洞
@@ -1170,17 +941,8 @@ function sizeBoards(width, height) {
 function applyDisplaySize() {
   const available = availableArea();
   const scale = state.displayScale || 1;
-  // **`fit` 时正好塞满、放大后才让舞台自己滚** ✓（用户："画布是内部一个可以独立上下和左右滚动的"✓）。
   //
-  // **第 47 轮的"没查清"其实是测量假象** ✗（第 49 轮查明 ✓）：当时我在**启动瞬间**读
-  // `board.style.width`（空 ✗）、`getBoundingClientRect().width`（300 = `<canvas>` 默认值 ✗）
-  // ⇒ 得出"算出来的尺寸没落到元素上"✗ —— 而真相是那一刻**画布还没被设过尺寸** ✓
-  //（同一刻 `state.viewport` 还是默认的 1024×1024 ✓）。等它稳定之后再量 ✓ 就一切正常 ✓。
-  // ⇒ **判据要等被测对象稳定** ✓，否则量到的是"还没开始"✗（与"怀疑判据"那条纪律同型 ✓）。
   //
-  // **两条都要** ✓：一直封顶 ⇒ 放大也塞得进 ⇒ `.stage` 的 `overflow: auto` 永远不触发 ✗
-  //（"内部滚动"成了空话 ✓）；一直不封顶 ⇒ `fit` 时也多出十几像素 ✗（平白多一条滚动条 ✓）。
-  // ⇒ 判据就是**用户缩放**：`state.zoom <= 1`（适配档 ✓）⇒ 封顶到可用区 ✓；放大 ⇒ 不封顶 ✓。
   const zoomedIn = (state.zoom || 1) > 1.0001;
   const rawWidth = Math.round(state.viewport.w * scale);
   const rawHeight = Math.round(state.viewport.h * scale);
@@ -1192,7 +954,6 @@ function applyDisplaySize() {
   overlay.style.height = height + "px";
   kernel.style.width = width + "px";
   kernel.style.height = height + "px";
-  // **放大时就放开 CSS 上限** ✓（见 `#board` 那条注释 ✓）—— 一处开关、两个元素一起管 ✓。
   document.body.classList.toggle("canvas-zoomed", zoomedIn);
 }
 
@@ -1225,11 +986,7 @@ function clampViewport(center) {
   // 显示缩放：整幅适配容器的比例 × 用户缩放。
   const fit = Math.min(available.w / docW, available.h / docH);
   state.displayScale = fit * state.zoom;
-  // **∴ 读数在这里就同步 ✗**（**UI-1 ✓；**外部独立测试 + 本机实测 ✓）★
-  //   ＋ **∴ 为什么放这里 ✗**：**`displayScale` **只有本函数**在写**✓
-  //     ⇒ **∴ 挂在**写它的地方**⇒ **首次加载 ✗ 适配 ✗ 数值框 ✗ 快捷键**全覆盖** ✓
   //       ＋ **∴ 而**只在 `renderViewport()` 里同步 ⇒ **∴ 会漏掉"还没渲染就先算好"的那一段** ✓
-  //         （**∴ 实测：**初始 `displayScale=0.7002` 而读数写 100%** ✗）★★
   syncZoomReadout();
   const viewW = Math.min(docW, Math.max(32, Math.floor(available.w / state.displayScale)));
   const viewH = Math.min(docH, Math.max(32, Math.floor(available.h / state.displayScale)));
@@ -1254,18 +1011,10 @@ function clampViewportAt(docPoint, pixel) {
   const { w: docW, h: docH } = state.docSize;
   const maxX = Math.max(0, docW - state.viewport.w);
   const maxY = Math.max(0, docH - state.viewport.h);
-  // **单位换算** ✓：`pixel` 是**客户端像素** ✓，而视口是**文档像素** ✗ ——
   // 第一版忘了除以 `displayScale` ✓，于是锚点漂移 43px ✗（正是这个量级 ✓）。
   // **直接按锚点解方程** ✓，而不是"先居中再平移" ✗ ——
-  // 后者要经过两次取整与两次夹取 ✓，实测漂移 21.75→27.56px ✗（越修越偏 ✓，说明推理链太长 ✓）。
   //
-  // 目标只有一个 ✓：**文档点 `docPoint` 恰好落在客户端像素 `pixel` 处** ✓，即
-  //   docPoint = viewport + pixel × perPixel  ⇒  viewport = docPoint − pixel × perPixel ✓
-  // 其中 `perPixel` 是**实测**比例（`viewport.w / rect.width` ✓）—— 不能用 `displayScale` ✗，
-  // 因为画布的 CSS 尺寸会被取整并受可用区上限约束 ✓（实测 4.402 vs 4.147 ✓）。
-  // **先刷新画布显示尺寸，再读矩形** ✓ —— `clampViewport` 只算视口与 `displayScale` ✓，
   // 真正改画布 CSS 尺寸的是 `applyDisplaySize()` ✓（它由 `sizeBoards` 在 `renderViewport` 里调 ✓，
-  // 也就是**在我读矩形之后** ✗）⇒ 直接读会拿到旧尺寸 ✓，比例随之算错 ✓（残余 26px ✓ 正是这里 ✓）。
   applyDisplaySize();
   const rect = board.getBoundingClientRect();
   const perPixelX = state.viewport.w / Math.max(1, rect.width);
@@ -1291,44 +1040,14 @@ function toCanvas(point) {
 function syncZoomReadout() {
   const percent = Math.round((state.displayScale || 1) * 100);
   const zoomLabel = $("zoom");
-  // **∴ 状态栏里**只该有一个百分比**✗**：#zoomInput 自己就显示数值 ✗ 而 #zoom 又写一遍
-  //   ⇒ 实测渲染成「63 % 63%」（creator review ✓）⇒ 把重复的那一份收起来（hidden ✓）；
-  //   仍更新它的 textContent ⇒ browser-zoom-readout 等判据读它（断言不受影响 ✓）。
   if (zoomLabel) { zoomLabel.hidden = true; zoomLabel.textContent = percent + "%"; }
-  // **输入框回填** ✓ —— 但**不打扰正在输入的人** ✗（聚焦时不覆盖 ✓）。
   const zoomInput = $("zoomInput");
   if (zoomInput && document.activeElement !== zoomInput) zoomInput.value = String(percent);
 }
 
 function renderViewport() {
-  // **★★★ 读数回填必须在**两条路**上都发生 ✗ ★★★**（**外部独立测试 UI-1 ✓；本机实测复现 ✓）
-  //   ＋ **∴ 症状（**实测 ✓）✗**：**服务端渲染模式（`kernelReady()=false` ✓）下 ✗
-  //     **初始 `displayScale=0.7002`（**70% ✓）而读数与标签都写 **100%** ✗
-  //     ＋ **∴ 点「适配」后视图**确实**归位（`displayScale` 变了 ✓）✗ **读数仍是 200** ✓
-  //   ＋ **∴ 根因 ✗**：**回填那两行原来**在 `if (!kernelReady())` 分支**之后**✗
-  //     ⇒ **∴ 而**那个分支**提前 return**（**它要排队服务端补画 ✓）⇒ **∴ 于是**
-  //       **只有**内核模式**会更新读数 ✗ **服务端渲染模式**永远停在 HTML 里的 `100%`** ✓ ★★
-  //   ＋ **∴ 为什么现在这样放 ✗**：**回填只依赖 `state.displayScale`**✗
-  //     **与内核**无关** ✓ ⇒ **∴ 放在分支之前 ⇒ **两条路都盖到** ✓
-  //     ＋ **∴ 这正是本仓自己的教训 ✗**：**"一处判定 ✗ 两处使用"**
-  //       （**同一件事写在两条路里 ⇒ 必然漂移 ✓）★★
   syncZoomReadout();
   if (!kernelReady()) {
-    // **没有内核 ⇒ 画布只能来自服务端** ✓ —— 这里原来**直接 return** ✗
-    // ⇒ 每一次落笔之后画布都不更新 ✓（用户实测：普通笔刷"画了却看不见" ✓，
-    //  而笔画**其实已经提交**了 ✓ —— 历史里有 ✓、服务端渲染也有 ✓，只是画布不动 ✗）。
-    // 介质笔之所以看起来正常 ✓，是因为介质那条路会**自己**触发服务端补画 ✓
-    //（提交后立刻按 region 补一次 ✓）⇒ 于是"介质能画、普通笔不能" ✓ 这个奇怪现象由此而来 ✓。
-    // **★ 尺寸必须**也设** ✗ ★**（第 103 轮 ✓；**`browser-layout` 的铁证 ✓）：
-    //   **∴ 症状 ✗**：**服务端优先模式**（`kernelReady()=false` ✓）下
-    //     **∴ 缩放 400% ⇒ **画布仍是 961px**✗（**判据实测 ✓）** ✓✓
-    //   **∴ 根因 ✗**：**本分支**原来**只**排队一次补画**✗ ⇒ **∴ 然后** return**✗
-    //     ⇒ **∴ `sizeBoards(w, h)`**永远不会**被调用**✗
-    //       （**∴ 它**在**内核分支里 ✓）⇒ **∴ 画布尺寸**不会**因缩放而变 ✓** ✓✓
-    //   **∴ 修法**：**这里**也**调用它**✗（**∴ 它**与内核**无关 ✓ ——
-    //     **∴ 只设 `board.width/height`**✗ ＋ **有"**只在真的变了才碰**"的守卫 ✓）** ✓✓
-    //   **∴ 代价（**两面 ✓）**：**改尺寸**会**重建 backing store ⇒ 清空画布**✗
-    //     ⇒ **∴ 而**紧接着**排队的补画**会**把它补回来 ✓** ✓✓
     const __rv = state.viewport;
     sizeBoards(__rv.w, __rv.h);
     needsServerPixels = true;
@@ -1338,11 +1057,6 @@ function renderViewport() {
   const { x, y, w, h } = state.viewport;
   sizeBoards(w, h);
   state.kernel.set_viewport(x, y, w, h);
-  // **★ 视口变了 ⇒ 顺手让内核按**同一个视口**淘汰，并记账（2026-10-15 ✓）★**
-  //   **∴ 为什么在这里** ✓：视口变**才**需要淘汰 ✓（与 `§49 之补二十四` 的设计同源 ✓）；
-  //   **∴ 为什么用**同一个视口** ✓：与推送过滤／服务端的口径一致 ✓。
-  //   **∴ 为什么要记账** ✗：判据断言①读 `yanshiStats.viewportEvictions` ✓
-  //     ⇒ 不记账 ⇒ 它**永远红** ✗（不是产品没做 ✓，是**没人报** ✗）。
   window.yanshiStats.viewportEvictions += state.kernel.evict_outside_viewport(x, y, w, h);
   drawKernelRegion(x, y, w, h);
   subscribeViewport();
@@ -1374,14 +1088,6 @@ function setStatus(patch) {
   if (patch.dirty !== undefined) $("dirty").textContent = patch.dirty;
 }
 
-// **★ 统一的 JSON 解析助手 ✗ ★**（第 857 轮 ✓；**用户报 `"… is not valid JSON"` ✓**）：
-//   **∴ 为什么需要它 ✗**：**`response.json()`** 对**非 JSON 响应**会**抛**✗**
-//     ⇒ **∴ 而**调用方**常常**没有 `.catch` ⇒ **∴ 于是**：**未处理的 Promise 拒绝 ✓**
-//       ⇒ **∴ 用户**看到 `Unexpected token '�', "�PNG … is not valid JSON" ✓**** ✓✓
-//   **∴ 现在**：**先看 `content-type` ✗** ⇒ **∴ 不是 JSON 就**如实返回一个错误对象**
-//     ⇒ **∴ 于是**：**它**被**调用方已有的 `if (!x.ok)` **接住 ⇒ **∴ 走**已有的降级路径 ✓**** ✓✓
-//     **∴ 且** `JSON.parse` 自身失败**也**被接住 ✗**（**∴ 不抛到全局 ✓）** ✓✓
-//   **∴ 为什么用助手而不是逐处写 ✗**：**逐处写**会**重复四遍**✗（**∴ 而**这正是**分叉的温床 ✓）
 async function jsonOrError(response) {
   const ct = String((response && response.headers && response.headers.get("content-type")) || "");
   if (ct.indexOf("json") < 0) {
@@ -1418,24 +1124,12 @@ async function callToolLocal(name, args, options = {}) {
     body: JSON.stringify(args || {}),
   });
     // **★ 本地端点缺失必须**如实降级成一次工具失败 ✗ ★**（第 69 轮 ✓）：
-    //   **∴ 症状（**真浏览器实测 ✓）✗**：**关掉"**服务器渲染 ✓"后 ✗**
-    //     **∴ 页面**初始化**会**调 `/api/tools/list_effects`**✗
     //       ⇒ **∴ 而 `api-local.js`**故意**抛 `endpoint_not_local`**✗
-    //         （**∴ 那**符合仓内"**未实现端点如实报错 ✓"的规矩 ✓）** ✓✓
-    //         ⇒ **∴ 而**原来**这个异常**一路抛穿**✗
-    //           ⇒ **★ 于是**：**整页初始化中断 ⇒ **∴ `initWasm()`**没跑到
-    //             ⇒ **∴ 内核**没加载（`wasm=false`）⇒ **∴ 落笔**画不上 ✓ ★**
-    //   **∴ 修法 ✗**：**接住它**✗ ⇒ **∴ 返回**一个**与服务端同形**的失败对象**
-    //     （`{ok:false, error_code, reason}` ✓）⇒ **∴ 于是**：
-    //       **已有的 `!value.ok` 分支**会**如实 log**✗
-    //         ⇒ **∴ 一个不支持的端点**只让**那一次调用失败 ✓** ✓✓
     let value;
     try {
       const response = await local(req);
-      // **★ 非 JSON 响应不能走 `response.json()` ✗ ★**（PWA 鹦鹉测试 code review ✓）：
       //   **∴ 本地 `render_region` 返回 `image/png` 二进制 ✗** ⇒ `json()` 抛 SyntaxError ✗
       //   ⇒ **∴ 被 catch 吃掉后误报 `endpoint_not_local` ✗** ⇒ `queueServerBlit` 拿不到图 ✗
-      //   ⇒ **∴ 撤销/重做后画布不刷新 ✗**。与服务端路径（`callTool` 的 P0 fix）同形处理 ✓。
       const __ctype = String((response.headers && response.headers.get("content-type")) || "");
       if (__ctype && __ctype.indexOf("json") < 0) {
         const __blob = await response.blob();
@@ -1463,16 +1157,7 @@ async function callToolLocal(name, args, options = {}) {
       skipRefresh: options.refresh === false,
       dirtyBox: value.dirty_bbox || null,
     });
-    // **只改日志、不改像素的本地写路由：必须自己把新原子喂回内核** ✗（2026-11-05 ✓）
-    //   **∴ 为什么 ✗**：`afterMutation` 只在 `needsServerPixels` 时补画 ✓
-    //     ⇒ 纯本地文档（轻量）**没有任何东西**会把新原子重放给 `state.kernel` ✓
-    //       ⇒ **∴ 画布停在操作之前** ✓（`flip_canvas` 是本地第一条这类路由 ✓）。
-    //   **∴ 做法**：这一族**显式** `resync()` ✓（`loadKernel(0)` 重放日志 ＋ 重画视口 ✓）。
     //     **∴ 只点名这一条** ✗：把它做成"所有非绘制工具都 resync"会把会话里其它路径也拖进来 ✓
-    //     （`resync()` 的稳定性问题在本文件里记了多轮 ✓）⇒ **∴ 来一条点一条 ✓**。
-    // **改尺寸的原子：先让文档尺寸落地，再重建内核** ✗（2026-11-05 ✓）
-    //   `resync()` → `loadKernel(0)` 会按 `state.docSize` 新建内核 ✓
-    //   ⇒ 尺寸没先更新就会**按旧尺寸**建 ✓ ⇒ 画布与文档对不上 ✓。
     if (name === "resize_canvas_bounds") {
       await refreshThumb();
       await resync();
@@ -1489,15 +1174,11 @@ async function callToolLocal(name, args, options = {}) {
 }
 
 async function callTool(name, args, options = {}) {
-  // **★ 服务器渲染开关**（用户显式二选一，默认开）：
   //   开 → 走服务端 POST（原有行为，不变）；
   //   关 → 像素在本地内核出（复用 PWA 的 api-local.js 映射逻辑，不重写）。
   //   **★ 关掉的是像素路径，不是文档存储 ✗ ★**（第 10 轮 ✓）：落笔本来就 `submitAtom`
   //     POST `/api/atoms` ✓ ⇒ 文档状态始终在服务端 ✓ ⇒ **改文档的工具也必须走服务端** ✗。
-  //     原来连 `create_layer` 都写本地日志 ⇒ 服务端与内核都不知道新图层 ⇒
-  //     在新图层上落笔被内核拒绝（实测：`覆盖层应用失败：…文档没有存活图层` ✓、
   //     `新建图层后画布 0 墨` ✓、图层面板不高亮 ✓）。⇒ 只有**只读**工具留在本地 ✓。
-  //     PWA（`__pwaLocalOnly` ✓）没有服务器 ⇒ 仍全部本地 ✓。
   if (!serverRenderPreferred()) {
     const localOnly = typeof window !== "undefined" && window.__pwaLocalOnly === true;
     const readOnly = LOCAL_READ_TOOLS.includes(name);
@@ -1511,7 +1192,6 @@ async function callTool(name, args, options = {}) {
 async function callToolServer(name, args, options = {}) {
     if (window.yanshiStats) window.yanshiStats.serverCalls += 1;
   // **只读工具在注入的清单里** ✓（服务端按 `ToolSpec.mutating` 生成 ✓ ⇒ 权威、不漏 ✓）；
-  // 不在清单里 = **改文档** ✓ ⇒ 网络失败时要进离线队列 ✓，不能丢 ✗。
   const mutating = !LOCAL_READ_TOOLS.includes(name);
   const url = api("/api/tools/" + name);
   const init = {
@@ -1521,14 +1201,10 @@ async function callToolServer(name, args, options = {}) {
   };
   let response;
   try {
-    // **改文档走 `fetchMutating`** ✓（离线短路 + 有界等待 ✓，好入队 ✓）；
-    // **只读仍走 `fetchOrLocal`** ✗ —— 那里面有"网络优先 + 本地缓存兜底" ✓，
-    // 换成 `fetchMutating` 会把**离线读**一起打断 ✗（这正是本地字节层已经修好的那一半 ✓，绝不能碰 ✗）。
     response = mutating ? await fetchMutating(url, init) : await fetchOrLocal(url, init);
   } catch (error) {
     if (!mutating) throw error; // 只读工具保持原行为 ✓（`fetchOrLocal` 已做缓存兜底 ✓）
     const outcome = await outboxEnqueue("tool", { tool: name, args: args || {} });
-    // **超时的请求不取消** ✗：它若其实是成功的（只是慢 ✓），那一条入队要**撤回** ✓
     // ⇒ 否则补交时会**重复应用** ✓（工具路径没有服务端幂等键 ✗）。
     if (outcome.ok && error && error.yanshiPending) {
       const seq = outcome.seq;
@@ -1560,11 +1236,9 @@ async function callToolServer(name, args, options = {}) {
   }
   const value = await response.json();
   // **只有"真的走网"的成功才算连得上** ✓ —— 只读工具可能由**本地缓存**兜底返回 ✓，
-  // 那不能当成"网络好了" ✗（否则离线时会反复去试必然失败的请求 ✓、把队列拖慢 ✓）。
   if (mutating) outboxNoteNetwork(true);
   $("last").textContent = JSON.stringify(value).slice(0, 600);
   if (value.ok) {
-    // **成功响应 = 我们知道服务端 HEAD 了** ✓ —— 离线队列用它当"入队时的基线" ✓
     //（此前只有 `submitAtom` 与 WS 更新它 ✗ ⇒ 工具路径入队的基线可能是 0 ⇒ 冲突判定被跳过 ✗）。
     if (value.head !== undefined) window.yanshiStats.serverHead = value.head;
     if (value.head !== undefined) setStatus({ head: value.head, dirty: (value.dirty_tiles || 0) });
@@ -1572,8 +1246,6 @@ async function callToolServer(name, args, options = {}) {
     const trackable = name !== "revert" && name !== "reapply" ? responseAtomIdOf(value) : null;
     afterMutation(trackable, {
       skipRefresh: options.refresh === false,
-      // **把服务端给的脏区带下去** ✓ —— 设计的两层渲染就是按脏区推进的 ✓，
-      // 而此前这里把它丢掉了 ✗ ⇒ 无内核的机器每笔都要整视口补画 ✓。
       dirtyBox: value.dirty_bbox || null,
     });
   } else {
@@ -1590,14 +1262,9 @@ async function callToolServer(name, args, options = {}) {
 
 let thumbTimer = null;
 let thumbInFlight = false;
-// **★ 水位还落后时，必须再排一次读 ✓ ★**（本轮看整页截图才抓到 ✗）：
 //   顶栏 `#rendered` 有两个写者 ✓ —— `refreshPreview()` 里那句乐观的 `rendered = head` ✓
 //   以及本文件下面 `refreshThumb()` 抄服务端的 `rendered_seq` ✓ 而后者**一次性**（改动后 400 ms 去抖只读一回 ✓）。
-//   服务端的水位是在**它自己出那一块像素的那一刻**才推进的 ✓
-//   ⇒ 那一回正好读在"还没追上"的窗口里 ⇒ 顶栏就**永远停在那个旧数**上 ✗
 //   （实测：`head 25 / rendered 22 / dirty 0 / 已保存` ✓ 中英文两页都这样 ✓ 再等 6 秒也不动 ✓）。
-//   ⇒ 读到落后就再排一次 ✓ 上限 6 次 ⇒ 追平即停 ✓；一直追不平的文档（从未落过墨 ✓ 服务端本就不出预览）
-//     也不会把连接打满 ✓ —— 那一格是**水位** ✓ 不是进度条 ✓。
 let thumbLagReads = 0;
 let thumbLastHead; // 上一次读数时的 `head` ⇒ head 一变就是新的一轮 ✓ 计数归零 ✓
 // 去抖 + 合并：WS 缩略图事件可能密集到达，逐个 fetch 会把连接打满（曾出现成片 Failed to fetch）。
@@ -1618,16 +1285,7 @@ async function refreshThumb() {
       headers: { "content-type": "application/json" },
       body: "{}",
     }).then((r) => r.json());
-// **★ 手工移植补丁的 Hunk #1 ✗ ★**（第 185 轮 ✓；**PWA 实测 P2-7 的破图 ✓）：
-    //   **∴ 为什么手工 ✗**：**补丁的上下文**是**旧写法**✗
-    //     （`$("thumb").src = value.thumb_url + "&t=" + Date.now()` ✓）
-    //     ⇒ **∴ 而**本仓**已**抽出 `thumbUrlWithCacheBuster()`** ✓
-    //       ⇒ **∴ 所以**按**本仓的助手**移植**✗，**而**不**硬套旧行 ✓**** ✓✓
-    //   **∴ 症状 ✗**：**无服务部署**里本地 `get_document` **如实**报
     //     `preview_state: "pending"` 且**没有** `thumb_url` ✓
-    //     ⇒ **∴ 而**原代码**只处理**"**有 thumb_url ✓"**那个分支** ✗
-    //       ⇒ **∴ 于是** `<img id="thumb">` **留着旧/空 src** ✗ ⇒ **∴ 破图 ✓**** ✓✓
-    //   **∴ 修法 ✗**：**有图 ⇒ 显示 ✗；**无图 ⇒ 隐藏 img ＋ 给一行说明 ✓**（**∴ 用**本地层给的 `preview_note` ✓）** ✓✓
     const thumbImg = $("thumb");
     if (value.thumb_url) {
       thumbImg.src = thumbUrlWithCacheBuster(value.thumb_url);
@@ -1649,9 +1307,6 @@ async function refreshThumb() {
       }
     }
     if (value.head_seq !== undefined) setStatus({ head: value.head_seq, rendered: value.rendered_seq });
-    // **追平之前再读一回** ✓（上面那段注释讲的就是这件事 ✗ 本轮实测的缺陷 ✓）：
-    // 两格都给了才比 ✓ 缺任一格就不重读（本部署的 `get_document` 两格一直都有 ✓）。
-    // `head` 一变就是新的一轮 ⇒ 计数归零 ✓ 上限只约束"同一次落后反复追问"✓。
     if (value.head_seq !== undefined && value.rendered_seq !== undefined) {
       const headNow = Number(value.head_seq);
       const renderedNow = Number(value.rendered_seq);
@@ -1662,20 +1317,10 @@ async function refreshThumb() {
       }
     }
     if (value.width && value.height) {
-      // **尺寸变了就重设画板**（本轮修 ✗ → ✓）：
-      // `switchDocument` 只在装载那一刻按**当时的** `state.docSize` 调一次 `sizeBoards` ✓，
-      // 而 `docSize` 是被**本函数**（`get_document` 的 width/height）覆盖的 ✓ ⇒
-      // 时序一旦倒过来（本函数还没回来），画板就停在旧尺寸上 ✗。
-      // **实测**：新建 1920×1080 的文档 ⇒ 服务端与 `state.docSize` 都是 1920×1080 ✓，
-      // 而 `board` 仍是 **1024×1024** ✗（改动前每个新文档都是 1024² ⇒ 这个时序坑不显形 ✓）。
-      // `sizeBoards` 自己会判"尺寸真变了才碰 backing store" ✓ ⇒ 无条件调用安全又便宜 ✓；
       // 但**改尺寸会清空画布**（浏览器规范 ✓）⇒ 必须补一次 `renderViewport` ✓
-      //（它在内核未就绪时会改用服务端补画 ✓ ⇒ 两条路都覆盖 ✓）。
       const next = { w: value.width, h: value.height };
       const changed = !state.docSize || state.docSize.w !== next.w || state.docSize.h !== next.h;
       state.docSize = next;
-      // **状态栏「画布」以前永远是「—」**✗（`#canvasSize` 在模板里有、JS 里零引用 ✓）
-      // ⇒ 尺寸在这里第一次被读到 ⇒ 就在这里写出去 ✓。
       const sizeLabel = $("canvasSize");
       if (sizeLabel) sizeLabel.textContent = next.w + "×" + next.h;
       if (changed) {
@@ -1686,9 +1331,6 @@ async function refreshThumb() {
     }
     if (value.background) state.backgroundCss = backgroundToCss(value.background);
   } catch (error) {
-    // **缩略图取不到不许变成未处理的拒绝** ✗（探针实测：翻页/重载时冒
-    // `TypeError: Failed to fetch` ✓ —— 那是控制台红字 ✓，而用户只看到"缩略图不动了"✗）。
-    // 缩略图是**附属信息** ✓ ⇒ 失败记一行即可 ✓，不打断主流程 ✓、也不刷红字 ✓。
     window.yanshiStats.thumbErrors = (window.yanshiStats.thumbErrors || 0) + 1;
     log(uiTemplate("缩略图刷新失败（不影响画布）：{why}", { why: String(error).slice(0, 60) }), "#c93");
   } finally { thumbInFlight = false; }
@@ -1750,65 +1392,27 @@ function verifyKernelSurface(kernel) {
 }
 
 async function initWasm() {
-  // **显式要求服务端渲染 ⇒ 内核根本不加载** ✓（第 198 轮的真因 ✓）：
-  // 我上一版把守卫加在了 `loadLocalBrushModule()`（**门面** ✓ = 本地笔刷预览 ✓）上 ✗，
-  // 而内核是**这个函数**拉起来的 ✓ ⇒ 于是"用服务端渲染"勾上之后**内核照样加载** ✗
-  // ⇒ `state.wasm` 一直是 true ✗ ⇒ 开关**从未生效** ✓（而当时那条时序敏感的判据**没抓到** ✗）。
-  // 加在**函数内部**而不是某个调用点 ✓：这样**所有**调用路径都被覆盖 ✓。
   if (serverRenderPreferred()) {
     setWasmState("已按设置跳过（用服务端渲染）", "#a60");
     return;
   }
   try {
-      // **★ `/health` **只是信息** ⇒ **拿不到也要继续** ✗ ★**（第 149 轮 ✓；**离线根因 ✓）：
-      //   **∴ 症状 ✗**：**静态部署**（**PWA ✓）离线时**✗
-      //     **∴ 本行的 `fetch` **永远挂着** ✓（**实测：`done: false` 不变 ✓）** ✓✓
-      //       ⇒ **∴ 于是**下面的 `import("/wasm/yanshi_wasm.js")`**永远**不执行** ✗
-      //         ⇒ **∴ 内核**起不来** ✗（`kernelStats()` 为 null ✓）** ✓✓
-      //       ⇒ **∴ 而**离线时**那条 `fetch` 的行为**与**在线不同**✗
-      //         ⇒ **∴ 它**既不**成功**✗、**也**不**失败** ✓（**实测 ✓）** ✓✓
-      //   **∴ 而**我的探针**证明了**✗**：**同样离线**✗
-      //     **∴ 手动** `import("/wasm/yanshi_wasm.js")` ＋ `default()`**✗
-      //       ⇒ **∴ 成功**（`init: "OK"` ✓）** ✓✓
-      //     ⇒ **★ 所以**：**卡点**就是本行** ✓ ★**** ✓✓
-      //   **∴ 修法**：**把 `/health` 当成**可选信息**✗
-      //     ⇒ **∴ 加** 3 秒超时**✗ ＋ **`catch` 后**继续** ✓**** ✓✓
-      //     **∴ 且**：**只在**真的**拿到**且**说 wasm 没启用**时才抛 ✓**** ✓✓
-      //   **∴ 与**下面那处**一致**✗：**它**早就**写成了**"**拿不到就算了 ✓"** ✓（**∴ 那**是对的 ✓）** ✓✓
       let health = null;
       try {
         health = await (await fetch("/health", { signal: AbortSignal.timeout(3000) })).json();
       } catch (error) {
-        // **∴ 离线／取不到 ⇒ **继续** ✓**（**∴ 不**因它放弃内核 ✓）
         log("取不到 /health（" + String(error && error.message || error).slice(0, 60) + "）⇒ 继续加载内核", "#a60");
       }
       if (health && !health.wasm) throw new Error("服务端未启用（--no-wasm 或产物缺失）");
     // 动态 import：不需要打包器，直接吃 wasm-bindgen --target web 的输出。
     const module = await import("/wasm/yanshi_wasm.js");
-    // **★ wasm 初始化只跑一次 ✗ ★**（见 `api-local.js:ensureWasmInit` ✓）：
-    //   **∴ `module.default()` 并发调用会建出两个 wasm 实例 ✗ ⇒
-    //     先建实例上的内核句柄失效、`load_atoms_json` 报递归借用 ✓
-    //     ⇒ **∴ 与本地层共用同一个初始化 Promise ✓。
     const { ensureWasmInit } = await import("/api-local.js");
     await ensureWasmInit(module);
     state.wasm = module;
     window.yanshiStats.wasm = true;
-    // **★ 离线内核的 GPU 探测 ✗ ★**（**第 483 轮 ✓；**目标第 6 条 ✓）
     //
-    // **∴ 为什么在这里 ✗**：**第 480 轮**给内核加了两个**异步导出**✗
-    //   （**`gpu_probe_async`／`gpu_quantize_async` ✓）
-    //     ⇒ **∴ 而**默认产物**没有 `gpu` feature**✗
-    //       ⇒ **∴ 于是**：**这两个函数**不存在** ✓
-    //         ⇒ **∴ 所以**：**必须先查 `typeof`**✗
-    //           ＋ **∴ 不许**因为「**有 navigator.gpu**」就**以为**内核能用** ✓ ★**** ✓✓
     //
-    // **∴ 它做什么 ✗**：**只**探测**（**不改变渲染后端 ✓）
-    //   ⇒ **∴ 结果**记在 `window.__yanshiKernelGpu`**✗
-    //     ＋ **∴ 且**：**写一行日志**（**∴ 排查用 ✓）★**** ✓✓
     //
-    // **∴ 诚实性 ✗**：**探测成功**也**不许**说「**正在用 GPU**」✗
-    //   ⇒ **∴ 因为**内核的渲染路**还没接它** ✓
-    //     ＋ **∴ 所以**：**日志只说**「**具备**」✗ ＋ **`used` 恒 false** ✓ ★**** ✓✓
     try {
       if (typeof module.gpu_probe_async === "function") {
         const probe = await module.gpu_probe_async();
@@ -1821,7 +1425,6 @@ async function initWasm() {
           log("内核的 WebGPU 探测失败，内核仍走 CPU：" + String((parsed && parsed.error) || "未知"), "#c33");
         }
       } else {
-        // **∴ 默认产物**就是这个分支**✗ ⇒ **∴ 如实说明**（**∴ 不谎报能力 ✓）
         window.__yanshiKernelGpu = {
           probed: false,
           reason: "kernel_built_without_gpu_feature",
@@ -1829,28 +1432,18 @@ async function initWasm() {
         log("内核产物未启用 GPU（**`--features gpu` 可开启 ✓）⇒ 内核走 CPU");
       }
     } catch (error) {
-      // **∴ 探测失败**不影响**使用**✗ ⇒ **∴ 只记录** ✓
       window.__yanshiKernelGpu = { probed: false, reason: "probe_threw", error: String(error).slice(0, 120) };
       log("内核的 WebGPU 探测抛错，内核仍走 CPU：" + String(error).slice(0, 80), "#c33");
     }
     setWasmState("已加载", "#2a2");
     log("WASM 计算内核已加载：" + module.WasmKernel.name);
-  // **把"这一版是哪一版"写进日志** ✓（用户提的排查建议 ✓）：出问题时先看这一行 ✓。
   try {
-    // **服务端只有 `/health`，没有 `/api/health`** ✗（真实报告 ✓：用户在 macOS 上看到
-    // `GET /api/health 404` ✓）⇒ 这里一直 404 ✓，于是**那行"服务端构建："永远打不出来** ✗，
-    // 而它正是"这一版是哪一版"的排查入口 ✓ ⇒ 改对路径 ✓。
     const health = await fetch("/health").then((response) => response.json());
     if (health && health.build) log(uiTemplate("服务端构建：{build}", { build: health.build }));
   } catch (_) { /* 拿不到就算了 ✓，不影响使用 ✓ */ }
   } catch (error) {
     setWasmState("不可用", "#c33");
     log(uiTemplate("WASM 内核不可用，退化为服务端渲染：{why}", { why: error.message }), "#c33");
-    // **没有内核 ⇒ 画布的唯一来源就是服务端** ✓ —— 这一条是用户实测逼出来的 ✓：
-    // 此前只有 `drawKernelRegion()` 会触发服务端补画 ✓，而它**只在有内核时才被调用** ✗
-    // ⇒ 没装 wasm-bindgen 的机器（`make run` 的常见情形 ✓）打开任何**含 heavy 内容**的文档
-    // （示例的画都是 `import_image` ✓）**一律空白** ✗ —— 用户看到的正是这个 ✓。
-    // 现在：一旦内核不可用 ✓ ⇒ 永久标记 `needsServerPixels` ✓（缩放、重绘、脏区都跟着补画 ✓）。
     needsServerPixels = true;
     queueServerBlit();
   }
@@ -1864,9 +1457,6 @@ async function detectHeavyContent() {
   try {
     const listed = await callTool("list_objects", {}, { refresh: false });
     const objects = (listed && listed.objects) || [];
-    // **让"介质"选择器反映文档** ✓ —— 子 agent 报：重载之后它总是回落到 `example` ✗，
-    // 于是界面上显示的不是"这份画是用什么画的" ✓，而是"上一次点了什么" ✓。
-    // 取**最后一个**带介质的对象 ✓（即最近一笔 ✓）；按插件 **id** 反查选择器的 key ✓。
     const withMedium = objects.filter((object) => object.medium && object.medium.id);
     const latest = withMedium[withMedium.length - 1];
     if (latest) {
@@ -1880,10 +1470,6 @@ async function detectHeavyContent() {
     if (objects.some((object) => object.medium || object.type === "raster_patch" ||
                                  object.type === "retouch")) {
       needsServerPixels = true;
-      // **★ 这才是"文档含 heavy"的**唯一**写入点 ✓（第 318 轮修 ✗）**：
-      // 我此前把赋值放进了 `initWasm()` ✗（那是"内核不可用"的路径 ✗）
-      // ⇒ **∴ `heavyDocument` 对含 heavy 的正常文档**恒为 false ✗** ⇒ 自检早退不触发 ✗。
-      // **∴ 必须与 `needsServerPixels = true` 同处 ✓（同一条件 ✓）**。
       heavyDocument = true;
       queueServerBlit();
     }
@@ -1896,22 +1482,6 @@ async function detectHeavyContent() {
 /// 内核重建（`loadKernel(0)`）时新内核的 store 是空的 ✗ ⇒ 必须从 IndexedDB 喂回去 ✓。
 /// **不喂 ⇒ spray 这类位图笔触在新建图层后消失** ✗（`load_atoms_json` 取不到位图 ✓）。
 async function repopulateKernelBlobs(kernel, atoms) {
-  // **★ 递归收集**任何** `blob_hash`**✗ ★**（第 346 轮 ✓；**本机复现换来的 ✓）：
-  //   **∴ 原来只收 `kind === "import_image"`**✗ ⇒ **∴ 那是**不完整的** ✓
-  //     **∴ 证据（**第 345 轮本机实测 ✓）**：
-  //       **∴ 先用 spray 画一笔 ⇒ 画布墨 4251** ✓
-  //         **∴ 新建图层后 ⇒ **0**** ✗
-  //           ＋ **∴ 而**修复的日志「**内核重建：喂回 N 个 blob**」**不出现** ✓
-  //             ⇒ **∴ 即**：**`hashes` **为空**✗ ⇒ **∴ 直接** `return` ✓
-  //               ⇒ **★ 所以**：**spray 笔触产生的原子**不是** `import_image`** ✓
-  //                 （**∴ 很可能是** `draw_stroke`**✗ —— `crates/yanshi-core/src/atom.rs:291` ✓）★**** ✓✓
-  //     **∴ 而**服务端**早就**是递归收集**✗（**`atom.rs:148` ✓**：
-  //       **「**从 payload 递归收集：识别 `blob_hash`、`*_id` 与 `{type, id}` 引用对」** ✓）
-  //         ⇒ **∴ 所以**这里**照它做** ✓ ★**** ✓✓
-  //   **∴ 两面（**AGENTS.md 第 3 条 ✓）**：
-  //     **∴ 收益**：**任何带 blob 的原子**（**`import_image`／`draw_stroke`／… ✓）都能喂回** ✓
-  //     **∴ 代价**：**递归扫描**比一次过滤**慢**✗
-  //       （**∴ 但**它**只在**内核重建时跑一次**✗ ＋ **原子数有限** ⇒ **∴ 可忽略 ✓）** ✓**** ✓✓
   const hashes = new Set();
   const collect = (value) => {
     if (!value || typeof value !== "object") return;
@@ -1920,7 +1490,6 @@ async function repopulateKernelBlobs(kernel, atoms) {
       return;
     }
     for (const [key, item] of Object.entries(value)) {
-      // **∴ 只认 `blob_hash` 这个**键名**✗ ⇒ **∴ 与**服务端**同一口径** ✓
       if (key === "blob_hash" && typeof item === "string" && item) {
         hashes.add(item);
         continue;
@@ -1932,11 +1501,9 @@ async function repopulateKernelBlobs(kernel, atoms) {
     const a = atom && atom.atom ? atom.atom : atom;
     if (!a) continue;
     collect(a.payload);
-    // **∴ 也**扫顶层的 `blob_hash`**✗（**∴ 有的原子**把它放在那里 ✓）** ✓
     collect({ blob_hash: a.blob_hash });
   }
   if (hashes.size === 0) return;
-  // **从 IndexedDB 取回并喂进内核** ✓
   try {
     const { open, getBlob } = await import("/store.js");
     const db = await open();
@@ -1945,18 +1512,15 @@ async function repopulateKernelBlobs(kernel, atoms) {
       try {
         const bytes = await getBlob(db, hash);
         if (!bytes) continue;
-        // **∴ `blob_put` 要的是**字节数组**✓**（**∴ IndexedDB 存的是 `Array.from(rgba)` ✓**）。
         const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
         kernel.blob_put(arr);
         fed += 1;
       } catch (e) {
-        // **单个 blob 失败不阻断** ✓ —— `load_atoms_json` 会报缺失，比整个重建失败好 ✓。
         console.warn("喂回 blob 失败 " + hash + ": " + e);
       }
     }
     if (fed > 0) console.log("内核重建：喂回 " + fed + " 个 blob ✓");
   } catch (e) {
-    // **IndexedDB 不可用 ⇒ 如实记录** ✓，不阻断重建 ✓。
     console.warn("喂回 blob 时 IndexedDB 不可用：" + e);
   }
 }
@@ -1983,12 +1547,9 @@ function localKernelUnusableNow(why) {
   localKernelUnusable = true;
   log(uiTemplate("本地内核装载失败：{why} ⇒ 这一页改用服务端渲染", { why }), "#c33");
   // **sticky** ✓：后面每帧的红日志（`needs_render` 等）会不停调 `stageNotice` ✗
-  //   ⇒ 不加这面旗，这句「画面照常」**活不过一秒** ✓（实测 ⑫ 读到的永远是空串 ✓）。
   if (firstTime) stageNotice("本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。", true);
   const box = $("useServerRender");
   if (box) box.checked = true;
-  // 服务端像素取回来之后再重绘 ✓ 顺序反了就把白布留在屏上了 ✗。
-  // `.catch` 兜住 ✓ 退回这一条自己再抛错就变成"页面坏了"✗ 而解释已经说过了 ✓。
   Promise.resolve().then(() => refreshPreview(true))
     .then(() => { renderViewport(); })
     .catch(() => null);
@@ -2005,7 +1566,6 @@ async function loadKernel(since = 0) {
     log(uiTemplate("读取原子失败：{body}", { body: JSON.stringify(atoms).slice(0, 160) }), "#c33");
     return false;
   }
-  // **刚建出来的内核才需要重放"离线落笔"** ✗ —— 增量续传（`since > 0`）时本地日志里已经有了 ✓。
   const rebuilt = !state.kernel || since === 0;
   if (!state.kernel || since === 0) {
     state.kernel = new state.wasm.WasmKernel(state.docId, 256, w, h, 64 * 1024 * 1024);
@@ -2014,25 +1574,13 @@ async function loadKernel(since = 0) {
     if (new URLSearchParams(location.search).has("debug")) window.yanshiKernel = state.kernel;
     verifyKernelSurface(state.kernel);
     window.yanshiKernelReady = true;
-    // **★ 重建内核必须先喂回 blob ✗ ★**（PWA spray 测试 ✓）：
-    //   **∴ 症状 ✗**：spray 笔触（`import_image` 原子 ＋ blob 引用）在**新建图层**后消失 ✓
-    //   ⇒ **∴ 而**新建图层调 `resync()` ⇒ `loadKernel(0)` ⇒ **新内核** ✓
-    //   ⇒ **∴ 而**新内核的 blob store 是**空的** ✗（**∴ blob 只在**旧内核内存**＋ IndexedDB ✓**）
-    //   ⇒ **∴ 于是** `load_atoms_json` 重放 `import_image` 时**取不到位图** ✗ ⇒ 笔触消失 ✓。
-    //   **∴ 修法 ✗**：从原子里收集 blob hash ⇒ IndexedDB 取回 ⇒ `blob_put` 喂进新内核 ✓
-    //   （**∴ hash 是**内容寻址**✓ ⇒ 喂回相同字节 ⇒ 相同 hash ✓ ⇒ 原子引用有效 ✓**）。
     await repopulateKernelBlobs(state.kernel, atoms.atoms);
-    // **装载这件事本身可能抛** ✓（第六轮实测 ✗）：wasm 里 `unreachable` 一类陷阱会以
-    //   `WebAssembly.RuntimeError` 的形式**从这一行逃出去** ✗ 而调用方是 `void warmKernel()` ✓
-    //   没人 await ✗ ⇒ 页面**一条错误都看不见** ✓ 只剩一块白布 ✗
-    //   ⇒ 必须在这里接住 ✓ 并走「退回服务端渲染 + 当面谈」那条路 ✓。
     let loaded;
     try {
       loaded = JSON.parse(state.kernel.load_atoms_json(JSON.stringify(atoms.atoms)));
     } catch (error) {
       return localKernelUnusableNow("装载时内核抛了：" + String((error && error.message) || error).slice(0, 80));
     }
-    // 装载完成后立刻重绘：此前只有"内核就绪"的状态变化，没有触发重绘 ✗ ——
     // 打开已有作品时画面会是白布，直到用户落笔（用户报告的现象）。
     if (loaded.ok) {
       state.docSize = { w, h };
@@ -2043,12 +1591,6 @@ async function loadKernel(since = 0) {
       log("内核装载失败：" + JSON.stringify(loaded).slice(0, 160), "#c33");
       return localKernelUnusableNow("内核说装不了：" + JSON.stringify(loaded).slice(0, 90));
     }
-    // **装完必须核对「内核里到底有几条」** ✓（第六轮实测的那条谎 ✓）：`ok:true` 只说明这次调用
-    //   没报错 ✗ **不等于**内核里真有这些原子 ✓ 而下面 `state.localSeq = atoms.head_seq` 是照
-    //   **服务端的头部**写的 ⇒ 一旦对不上就是「顶栏说 HEAD 到位 ✓ 画布却是一片白」✗
-    //   而且**永远不会自愈**（装载是一次性的 ✗ 没人重试 ✓）。⇒ 装不够就当没装上 ✓ 走退回那条 ✓。
-    //   **只判「少了」不判「不等」** ✓：刚建的内核只有这一份日志 ⇒ 多出来不可能 ✓
-    //   而万一将来内核自己多算了 ✗ 拿"多"去打断一块**本来能看的画布**就是把检查写成回归 ✓ 不要 ✗。
     const wantAtoms = (atoms.atoms || []).length;
     let inKernel = null;
     try {
@@ -2062,12 +1604,6 @@ async function loadKernel(since = 0) {
   } else {
     let applied = 0;
     for (const atom of atoms.atoms) {
-      // **★ 抛错也必须回收内核 ✗ ★**（第 14 轮 ✓）：**∴ `ok:false` 那条早就回收了 ✓，
-      //   而 wasm 借用毒化是**抛异常**✗（`recursive use of an object …` ✓）
-      //   ⇒ **∴ 原来**它会一路逃出 `resync()` ✗ ⇒ **∴ 提交后的重绘整段没跑 ✓
-      //   ⇒ 画布停在上一步**直到用户再做一次动作（**实测：第二笔 10 秒不上画布 ✓，
-      //   而「回到此处」一按就出现 ✓ —— 因为那条路 `loadKernel(0)` 重建了内核 ✓）**✗**。
-      //   **∴ 与 `ok:false` 同一条纪律 ✓**：回收 ⇒ 下一次从 0 重建 ✓。
       let response;
       try {
         response = JSON.parse(state.kernel.apply_atom_json(JSON.stringify(atom)));
@@ -2078,10 +1614,6 @@ async function loadKernel(since = 0) {
         return false;
       }
       if (!response.ok) {
-        // **失败必须回收内核** ✓ —— 否则它停在"应用了一半"的状态 ✓，
-        // 而 `state.localSeq` 没更新 ✓ ⇒ 下一次续传会把已应用的原子**再应用一遍** ✗
-        //（设计上原子是幂等的吗？**不是所有都幂等** ✗，例如 `draw_stroke` ✓）。
-        // 规则 ✓：**失败的续传绝不能把客户端留在半途** ✓ —— 回收 ⇒ 下次从 0 重建 ✓。
         log("内核增量折叠失败：" + JSON.stringify(response).slice(0, 160), "#c33");
         state.kernel = null;
         window.yanshiStats.resyncFallbacks = (window.yanshiStats.resyncFallbacks || 0) + 1;
@@ -2097,25 +1629,10 @@ async function loadKernel(since = 0) {
   window.yanshiStats.serverHead = atoms.head_seq;
   if (typeof refreshContactLink === "function") refreshContactLink();
   state.kernel.set_viewport(0, 0, w, h);
-  // **★ 视口变了 ⇒ 顺手让内核按**同一个视口**淘汰，并记账（2026-10-15 ✓）★**
-  //   **∴ 为什么在这里** ✓：视口变**才**需要淘汰 ✓（与 `§49 之补二十四` 的设计同源 ✓）；
-  //   **∴ 为什么用**同一个视口** ✓：与推送过滤／服务端的口径一致 ✓。
-  //   **∴ 为什么要记账** ✗：判据断言①读 `yanshiStats.viewportEvictions` ✓
-  //     ⇒ 不记账 ⇒ 它**永远红** ✗（不是产品没做 ✓，是**没人报** ✗）。
   window.yanshiStats.viewportEvictions += state.kernel.evict_outside_viewport(0, 0, w, h);
-  // 内核就绪 ⇒ 判断这份文档内核表示得了吗 ✓（否则首屏是白板 ✓）。
   void detectHeavyContent();
-  // **离线落笔必须能挺过一次"断网重载"** ✓ —— 队列里**还没补交**的 `.myb` 笔触在本地重放一遍 ✓。
   //
-  // **为什么必须做** ✗：离线那一笔只进了内核日志与离线队列 ✓；内核日志**不持久** ✗
-  // ⇒ 一刷新就没了 ✓（判据 `browser-offline-brush` 第四段量的就是这个 ✓）。
-  // 队列（`outbox`）本来就是持久的 ✓ ⇒ **不再另立一份日志** ✗，直接拿它当重放源 ✓
-  //（"同一件事只有一份存储" ✓ —— 本项目反复吃过"两份必然漂移"的亏 ✓）。
-  // **补交成功 ⇒ 那一行被删掉** ✓ ⇒ 下次重载自然不再重放 ✓（不会与服务端权威重复 ✓）。
   if (rebuilt) await replayOfflineBrushJournal();
-  // **打开文档时核对已有选区** ✓ —— 子 agent 实测：文档里遗留一个选区时，
-  // 之后画的**一切**都被裁掉（画布看似全白 ✗），而状态栏还写着"无选区" ✗。
-  // 选区是设计内的能力 ✓（约束之后的绘制 ✓），不该禁止 ✗，但**必须让人看见** ✓。
   void refreshSelectionHint();
   return true;
 }
@@ -2143,7 +1660,6 @@ async function kernelRenderRgba(x, y, w, h) {
     try {
       return await kernel.render_region_rgba_async(x, y, w, h);
     } catch (error) {
-      // **∴ 异步路出错 ⇒ 回退同步**（**∴ 不许**让一次 GPU 失败打断渲染 ✓）
       console.warn("内核异步渲染失败，回退同步路：" + String(error).slice(0, 120));
     }
   }
@@ -2180,7 +1696,6 @@ function requestRepaint() {
 }
 
 function drawKernelRegion(x, y, w, h, allowBlank = false) {
-  // heavy 文档内核只给空白补丁 ⇒ 直接取服务端像素；非 heavy 仍走内核。
   if (needsServerPixels && heavyDocument) {
     return queueServerBlit([x, y, w, h], allowBlank ? { allowBlank: true } : {});
   }
@@ -2200,31 +1715,10 @@ function drawKernelRegion(x, y, w, h, allowBlank = false) {
   const cw = Math.round(x1 - x0);
   const ch = Math.round(y1 - y0);
   const started = performance.now();
-      // **★ 必须立刻**拷出** ✗ ★**（第 391 轮 ✓；**实测根因 ✓）：
-      //   **∴ `lib.rs:12` 自己写着 ✗**：**「**像素以 `Vec<u8>` 返回 → wasm-bindgen
-      //     **直接给 `Uint8Array`**」 ✓ ⇒ **∴ 那个视图**直接指向 wasm 线性内存**
-      //       ＋ **持有对内核的借用** ✓
-      //         ⇒ **∴ 只要**视图还活着**✗ ⇒ **∴ 下一个**内核调用**就报
       //           **「**recursive use of an object detected which would lead to
-      //             unsafe aliasing in rust**」 ✓ ⇒ **∴ 落笔**失败** ✓ ★**** ✓✓
-      //   **∴ 修法 ✗**：**拿到视图**立刻拷成普通数组**✗（**∴ 于是**借用**立即释放** ✓）
-      //   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-      //     **∴ 收益 ✗**：**不会再**占着借用**✗ ⇒ **∴ 落笔**能成功** ✓
-      //     **∴ 代价 ✗**：**每次渲染**多一次内存拷贝**✗（**∴ 与**「零拷贝倾向」相反 ✓）
-      //       ⇒ **∴ 而**那是**必需的**✗（**∴ 因为** wasm-bindgen 的借用语义**
-      //         **不允许**视图**跨调用存活** ✓）** ★**** ✓✓
-  // **★★★ route 乙：先用**异步**入口 ✗ ★★★**（**第 809 轮；**用户裁定 ✓；判据第三条 ✓）
-  //   **∴ 为什么 ✗**：**GPU 路**本质异步**（`Quantizer::quantize_async` ✓）
-  //     ＋ **∴ 而**同步入口**在 GPU 上只能**空等**✗ 或**退回 CPU** ✓
   //       ＋ **∴ 所以**：**用** `render_region_rgba_async`（**`yanshi-wasm/src/lib.rs:230` ✓）★
-  //         ＋ **∴ 与乙相符的三点 ✗**：
-  //           ⇒ **∴ ①** **本函数**返回可等待物**✗（**调用方**不必 await ✓）
-  //             ＋ **∴ ②** **调用点**0 改动**✗（**它们**现在就不 await ✓）
-  //               ＋ **∴ ③** **完成后**调 `requestRepaint()`**✗ ⇒ **∴ 结果**到达屏幕** ✓ ★★★
-  //   **∴ 回退 ✗**：**没有异步入口（**旧构建／未开 gpu feature ✓）⇒ **∴ 照旧**走同步** ✓
   const asyncFn = state.kernel && state.kernel.render_region_rgba_async;
   if (typeof asyncFn === "function") {
-    // **∴ 返回 Promise ✗**（**∴ 而**不 await ⇒ **∴ 调用方**不变** ✓）
     return Promise.resolve()
       .then(() => asyncFn.call(state.kernel, x0, y0, cw, ch))
       .then((view) => {
@@ -2247,15 +1741,8 @@ function drawKernelRegion(x, y, w, h, allowBlank = false) {
 function paintRegionPixels(rgbaView, x0, y0, cw, ch, vx, vy, w, h, started) {
   const rgba = rgbaView ? Uint8Array.from(rgbaView) : rgbaView;
   if (!rgba || rgba.length < cw * ch * 4) {
-    // **内核给不出这一块像素 ⇒ 用服务端像素补画** ✓ —— 这就是"重新打开含介质的文档是白板"的根因 ✓：
-    // heavy 原子（`import_image` = 每一笔介质 ✓、液化…）客户端内核折叠不出来 ✓，
     // 实测 `kernel.render_region_rgba(300,400,60,60)` 返回 **len 0** ✓（三位子 agent 独立复现 ✓），
-    // 而这里原先**直接 return** ✗ ⇒ 画布留白 ✓，而服务端渲染/缩略图/导出**全都正确** ✓。
     //
-    // 判据刻意选得**精确且廉价** ✓：不是"这份文档曾经有过重内容" ✗（我上一轮那样做，
-    // 标记太黏 ⇒ 之后的本地乐观笔迹会被服务端像素覆盖 ✗），而是"
-    // **此刻这一块内核确实给不出像素**" ✓ —— 轻量文档永远给得出 ✓ ⇒ 不会误伤乐观渲染 ✓。
-    // 补画的范围就是**这一块** ✓（`(x0,y0,cw,ch)` 是裁剪后的 ✓）；此前一律整视口 ✗。
     queueServerBlit([x0, y0, cw, ch]);
     return;
   }
@@ -2292,7 +1779,6 @@ function redrawCanvasFromKernel(allowBlank = false) {
   if (!state.kernel || !state.wasm) return;
   const board = $("board");
   if (!board) return;
-  // 返回可等待物 ⇒ resync 能等到像素真的画上；allowBlank 只给"空白即权威"的场合。
   return drawKernelRegion(state.viewport.x, state.viewport.y, board.width, board.height, allowBlank);
 }
 
@@ -2318,23 +1804,9 @@ function drawKernelBoxDirect(bbox) {
   const w = Math.round(x1 - x0);
   const h = Math.round(y1 - y0);
   if (x1 <= x0 || y1 <= y0 || w <= 0 || h <= 0) return;
-      // **★ 必须立刻**拷出** ✗ ★**（第 391 轮 ✓；**实测根因 ✓）：
-      //   **∴ `lib.rs:12` 自己写着 ✗**：**「**像素以 `Vec<u8>` 返回 → wasm-bindgen
-      //     **直接给 `Uint8Array`**」 ✓ ⇒ **∴ 那个视图**直接指向 wasm 线性内存**
-      //       ＋ **持有对内核的借用** ✓
-      //         ⇒ **∴ 只要**视图还活着**✗ ⇒ **∴ 下一个**内核调用**就报
       //           **「**recursive use of an object detected which would lead to
-      //             unsafe aliasing in rust**」 ✓ ⇒ **∴ 落笔**失败** ✓ ★**** ✓✓
-      //   **∴ 修法 ✗**：**拿到视图**立刻拷成普通数组**✗（**∴ 于是**借用**立即释放** ✓）
-      //   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-      //     **∴ 收益 ✗**：**不会再**占着借用**✗ ⇒ **∴ 落笔**能成功** ✓
-      //     **∴ 代价 ✗**：**每次渲染**多一次内存拷贝**✗（**∴ 与**「零拷贝倾向」相反 ✓）
-      //       ⇒ **∴ 而**那是**必需的**✗（**∴ 因为** wasm-bindgen 的借用语义**
-      //         **不允许**视图**跨调用存活** ✓）** ★**** ✓✓
   // **★★★ route 乙 ✗ ★★★**（**第 810 轮 ✓）：**`render_region_direct_rgba` **没有异步版**
   //   ＋ **∴ 而** `render_region_rgba_async` **有**✗ ⇒ **∴ 所以**：
-  //     ⇒ **∴ 优先**异步（**它**走真 GPU ✓）✗ 而**失败／缺失**时回退**同步的 direct 版** ✓ ★
-  //       ＋ **∴ 与乙相符 ✗**：**返回可等待物 ＋ **调用点**0 改动 ＋ **完成后** `requestRepaint()`** ✓ ★★
   const asyncBoxFn = state.kernel && state.kernel.render_region_rgba_async;
   if (typeof asyncBoxFn === "function") {
     return Promise.resolve()
@@ -2418,7 +1890,6 @@ async function blitServerBox(bbox) {
     window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     return 0;
   }
-  // **等布局稳定再取图** ✓（见 `settleFrames` 的说明 ✓ —— 少了这一步，脏区补画会画上一块空白 ✗）。
   await settleFrames();
   (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
     reason: "fetch: call render_region", area: -1, at: Math.round(performance.now()),
@@ -2446,7 +1917,6 @@ async function blitServerBox(bbox) {
     window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     return 0;
   }
-  // `raw_url` 给的是**原始 RGBA** ✓（不是 PNG ✗）⇒ 直接构造 ImageData ✓。
   (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
     reason: "fetch: downloading bytes", area: -1, at: Math.round(performance.now()),
     serverInk: -1, canvasInk: -1,
@@ -2468,21 +1938,11 @@ async function blitServerBox(bbox) {
     window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     return 0;
   }
-  // **数一下服务端这批字节里有多少墨** ✓ —— 决定性的那一问 ✓：
-  // "画布上没有墨"到底是**服务端给的就是空白** ✗，还是**客户端随后把它擦了** ✗（内核重绘 ✓）。
-  // 不数它就只能在两个假设之间反复猜 ✓（本轮已经猜错一次 ✗）。
   let serverInk = 0;
   for (let i = 0; i < w * h * 4; i += 4) {
     if (bytes[i + 3] > 32 && !(bytes[i] > 245 && bytes[i + 1] > 245 && bytes[i + 2] > 245)) serverInk += 1;
   }
   window.yanshiStats.lastBlitServerInk = serverInk;
-  // **服务端给的是空白、而画布这块已经有墨 ⇒ 不许盖** ✗ —— 真实用户说的"落笔结束还是会闪一下"✓
-  // 就是这个：提交之后**立刻**取图会拿到**空白** ✓（实测 `serverInk: 0` ✓，
-  // 而同一时刻画布上有墨 1752 ✓），`putImageData` 一盖 ⇒ 肉眼看到闪一下 ✓（甚至整块变白 ✓）。
-  // **判据** ✓（探针 `scripts/browser-stroke-refresh.mjs` ✓）：落笔之后**连续采样**画布墨量 ✓，
-  // 每一次都必须 ≥ 落笔后的 90% ✓ —— 中间掉到 0 就是那一下闪 ✗ ⇒ 当场红 ✓。
-  // **为什么不干脆不补画** ✗：别处传来的变更（另一个客户端 ✓）确实需要服务端像素 ✓
-  // ⇒ 只在"服务端空白 **且** 画布已有墨"时跳过 ✓（两侧都不亏 ✓）。
   if (serverInk === 0) {
     const destX = Math.round(x0 - vx);
     const destY = Math.round(y0 - vy);
@@ -2491,7 +1951,6 @@ async function blitServerBox(bbox) {
     for (let i = 0; i < before.length; i += 4) {
       if (before[i + 3] > 32 && !(before[i] > 245 && before[i + 1] > 245 && before[i + 2] > 245)) canvasInk += 1;
     }
-    // **★ 发起方说过"这张空白是权威的"⇒ 不许跳过 ✗ ★**（见 `serverBlitForceBlank` ✓）。
     if (canvasInk > 0 && !serverBlitForceBlank) {
       window.yanshiStats.blankBlitsSkipped = (window.yanshiStats.blankBlitsSkipped || 0) + 1;
       (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
@@ -2513,14 +1972,8 @@ async function blitServerBox(bbox) {
       window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     }
   }
-  // **一次性** ✓：这次补画的结论（空白或非空白）都已达到发起方的预期 ✓。
   serverBlitForceBlank = false;
-  // **过期补丁不许盖** ✗（第 390 轮 ✓，真实用户报告 ✓）：
-  //   `putImageData` 是**替换**语义 ✓ —— 连补丁里的**透明像素**也一并替换 ✗
-  //   ⇒ 贴一块**过期**补丁 ⇒ 把它之后画的内容抹掉 ⇒ **露出页面白底** ✓
-  //   ⇒ 皮肤上就是用户说的"**好像加了不透明白色背景**"✓ 与"**闪一下**"✓。
   // **∴ 服务端早就把序号放进补丁了** ✓（`render_region` 响应的 `head_seq` ✓）—— 这里**没读它** ✗。
-  // **为什么不重取** ✗：本次取图本身由一次更新触发 ✓ ⇒ 更新的补丁随后会到 ✓ ⇒ 跳过旧的严格更好 ✓。
   {
     const patchSeq = Number(value.head_seq || 0);
     const knownSeq = Number(window.yanshiStats.serverHead || state.localSeq || 0);
@@ -2566,10 +2019,6 @@ async function blitServerBox(bbox) {
   return w * h;
 }
 
-// **把"按区域补画"单独暴露出来** ✓（第 54 轮的窄实验 ✓）：拖动中那个卡点到底是
-// **补画路径本身画不上** ✗，还是**拖动期的时序/排队把它挤掉了** ✗ —— 单独调一次就知道 ✓。
-// **必须在本段里挂** ✗（`window.yanshi` 那个对象在**另一段**脚本里 ✓，够不到这个名字 ✓ ——
-// 这个坑本项目踩过很多次 ✓）。返回实际画上去的面积 ✓（0 = 没画上 ✓，判据就看它 ✓）。
 window.yanshiDebugBlit = async (box) => {
   const area = await blitServerBox(box);
   return {
@@ -2583,7 +2032,6 @@ window.yanshiDebugBlit = async (box) => {
 /// 若写成"有请求在飞就 return" ✓，期间发生的重绘（WS 的 tiles 事件很频繁 ✓）就永远不会再补 ✗
 /// ⇒ 画布停在内核那张空白图上 ✓（实测 `serverBlits` 有值而画面全白 ✓）。
 let serverBlitBusy = false;
-// **最近一次补画的 promise** ✓（第 1447 轮 ✓）：让调用方能等待“补画落地” ✓。
 let serverBlitChain = Promise.resolve();
 let serverBlitPending = false;
 /// **待补画的脏区**（文档坐标 `[x,y,w,h]` ✓）。
@@ -2617,31 +2065,18 @@ const unionBox = (left, right) => {
 function queueServerBlit(bbox = null, options = {}) {
   // Document loading requests its first frame once the capability is available.
   if (!state.token) return Promise.resolve();
-  // **显式声明"空白也是权威"** ✓（见 `serverBlitForceBlank` 的说明 ✓）。
   if (options && options.allowBlank) serverBlitForceBlank = true;
-  // **整视口请求会"顶掉"脏区** ✓：宁可多画一点 ✓，也不能因为只画了脏区而留下空白 ✗。
   if (bbox) serverBlitBox = unionBox(serverBlitBox, bbox);
   else serverBlitWhole = true;
-  // **返回一个"补画落地"的 promise** ✓（第 1447 轮 ✓）—— 语义不变 ✗，只是**让调用方能等待** ✓。
   //
-  // **为什么需要** ✗：判据（以及任何调用方）此前**只能轮询画布** ✗ ⇒ 于是"补画在 6 秒内没到"
-  // 会被读成"**画面没有恢复**" ✗（第 1445 轮实测：同一份代码一次绿、一次红 ✓）。
   // **∴ 而**"是否还有补画在途"**这个信息本来就存在** ✗（`serverBlitBusy` ✗／`serverBlitPending` ✓）
-  // ⇒ **∴ 所以**把它**暴露成 promise** ✗ ⇒ **∴ 从而**"**补画完成**"变成**可观察**的事件 ✓
-  // ⇒ **∴ 而不是**靠**加长等待**去赌 ✗（**∴ 那**只是把竞态藏起来 ✓，**∴ 与"**少算换速度**✗ 同类 ✗）。
   if (serverBlitBusy) {
     // 合并进「pending 后再排一次」；必须等到那次也画完，否则 await 早于本次请求。
     serverBlitPending = true;
     const current = serverBlitChain;
     return current.then(() => serverBlitChain).catch(() => {});
   }
-  // **★ 服务端补画也要有**分段计时** ✗ ★**（第 79 轮 ✓；**用户第 8 条 ✓）：
   //   **∴ 原来**只有**本地路径**写 `lastApplyMs`／`lastRenderMs`／`lastPutMs`**✗
-  //     ⇒ **∴ 于是**：**两本账的『**端到端 ✓』只有一半** ✓
-  //       （**∴ 判据**会**打印那条提醒 ✓）**** ✓✓
-  //   **∴ 修法**：**在**这条补画链的**起止处**量**总时长**✗
-  //     ⇒ **∴ 写进** `lastApplyMs`**✗（**与本地路径**同一口径** ＝ **整段 ✓）
-  //       ⇒ **∴ 于是**：**两边**可比 ✓**** ✓✓
   const __blitStarted = performance.now();
   serverBlitBusy = true;
   serverBlitChain = blitServerViewport()
@@ -2660,9 +2095,6 @@ function queueServerBlit(bbox = null, options = {}) {
     window.yanshiStats.lastServerMs = performance.now() - __blitStarted;
     serverBlitBusy = false;
     if (serverBlitPending) { serverBlitPending = false; queueServerBlit(); }
-    // **一次性许可不许泄漏到后续帧** ✗：`blitServerBox` 只在走到空白判定时清它 ✓
-    // ⇒ 若这一帧**提前返回**（空裁剪/无 url/字节不足 ✓）⇒ 许可会留在下一次补画上 ✓
-    // ⇒ 那次的"防闪烁跳过"就被误放行 ✗（与服务端空白擦掉笔迹是同一类事故 ✓）。
     // 有 pending 再排时不在此清 ✓（那一次正是为响应"允许空白"的请求 ✓）。
     else serverBlitForceBlank = false;
   });
@@ -2671,11 +2103,9 @@ function queueServerBlit(bbox = null, options = {}) {
 
 /// 补画**当前视口** ✓（不知道原子的脏区时用它 ✓，一次请求即可 ✓）。
 async function blitServerViewport() {
-  // **有脏区就只补脏区** ✓（取并集之后一次画完 ✓）；否则整视口 ✓。
   if (!serverBlitWhole && serverBlitBox) {
     const box = serverBlitBox;
     serverBlitBox = null;
-    // 等布局稳定那套逻辑对脏区同样需要 ✓ ⇒ 直接复用 `blitServerBox`（它自己会裁剪到视口 ✓）。
     return blitServerBox(box);
   }
   serverBlitBox = null;
@@ -2687,11 +2117,6 @@ async function blitServerViewport() {
     at: Math.round(performance.now()),
   });
   window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
-  // **等布局稳定** ✓ —— 这段原先是**内联**的 ✓；现在挪进 `settleFrames` ✓，
-  // 因为"立刻取图会拿到空白"这件事对**脏区那条**同样成立 ✓（本轮实测 ✓），
-  // 而两条路本来就都走 `blitServerBox` ✓（一处修好、两条都对 ✓，不是两份实现 ✓）。
-  // **与超时赛跑** ✓：后台标签页里 `requestAnimationFrame` 不回调 ✓（连 `setTimeout` 也被节流 ✓）
-  // ⇒ 只靠 rAF 会让补画挂住 ✓（四位子 agent 独立遇到 ✓）⇒ helper 里 rAF 与 50ms 超时赛跑 ✓。
   const { x, y, w, h } = state.viewport;
   return blitServerBox([x, y, w, h]);
 }
@@ -2729,30 +2154,7 @@ async function updatePreviewOverlayInner(pending, started) {
   window.yanshiStats.previewApplies = (window.yanshiStats.previewApplies || 0) + 1;
   if (window.yanshiStats.tracePaints) log("盖章返回 dirty_bbox=" + JSON.stringify(response.dirty_bbox) + " keys=" + Object.keys(response).join(","));
   drawKernelBoxDirect(response.dirty_bbox);
-  // **★★★ 目标第 8 条（**乙：异步结果 ＋ 回调触发重绘 ✓）的真实缺口 ✗ ★★★**（**第 590 轮 ✓）
-  //   **∴ 缺口 ✗**：**本函数**只调 `drawKernelBoxDirect(response.dirty_bbox)`**✗
-  //     ＋ **∴ 而**它**只画**内核那份像素** ✓
-  //       ⇒ **∴ 于是**：**含 heavy 内容的文档里，内核那份像素是**空白**的**
-  //         ⇒ **★ 所以：**拖动中的笔迹区域会**空白****
-  //           ＋ **∴ 而**那**正是** `queueServerBlit` 存在的理由** ✓ ★
-  //   **∴ 为什么这是"第 8 条" ✗**：**目标要求把 4 处调用点迁移到**异步 GPU 路**
-  //     ＋ **∴ 实测（**第 590 轮 ✓）✗**：
-  //       **∴ `drawKernelRegion`** 已有 `queueServerBlit`**（**1871／1908 ✓）
-  //         ＋ **∴ `pickColorAt`／`composeFullDocumentCanvas`** 已是 `async` 且有 `await`** ✓
-  //           ⇒ **★ 所以：**唯一缺的就是**这一处**** ✓ ★
-  //   **∴ 修法（**遵循既有异步模式 ✓）✗**：
-  //     **∴ 先** `drawKernelBoxDirect(…)`（**即时反馈：内核像素 ✓）
-  //       ＋ **∴ 再** `await queueServerBlit(bbox)`（**服务端像素 ✓）
-  //         ⇒ **∴ 从而**：**两者都到位 ＋ 不改变同步语义**（**本函数本来就 `async` ✓）★
-  //   **∴ 两面（**AGENTS.md ✓）★**：
-  //     **∴ 收益 ✗**：**heavy 文档里拖动笔迹**不再空白**** ✓
-  //     **∴ 代价 ✗**：**每段拖动**多一次补画等待**✗
   //       ＋ **∴ 而**它因 `queueServerBlit` 的**串行／去重**（`serverBlitBusy`／`serverBlitPending` ✓）
-  //         **∴ 不会**堆积** ✓（**失败也会 `.catch` 返回 ⇒ 等待有界 ✓）★
-  //   **★ 改文件的教训（**第 590 轮 ✓）✗ ★**：
-  //     **∴ 内核 JS 的**源**在 `crates/yanshi-http/assets/viewer-app.js`**✗
-  //       ＋ **∴ 而** `web/viewer-app.js` **是**构建产物**（**.gitignore:65 ✓）
-  //         ⇒ **∴ 改产物 ⇒ **不入库 ＋ 下次构建被覆盖**** ✓ ★
   await queueServerBlit(response.dirty_bbox);
   const elapsed = performance.now() - started;
   window.yanshiStats.lastOverlayMs = elapsed;
@@ -2767,13 +2169,7 @@ async function updatePreviewOverlayInner(pending, started) {
 function previewObject(pending) {
   const color = colorCss();
   const size = Number($("size").value);
-  // **压力必须发出去** ✗ —— 用户实测报告："用绘画板测试，橡皮没有压力支持，不同压力下表现都一样" ✓。
-  // 真相：这一行**只映射了 `x, y`** ✗ ⇒ 压力被丢掉 ⇒ 橡皮只能按**固定强度**擦 ✓
-  //（`.myb` 笔刷那条另有 `controlPoints` ✓（6264 一带）带压力 ✓ ⇒ 所以过去只有橡皮受影响 ✓）。
-  // 兜底用 0.5 ✓，与门面那条（`paintLiveFrame`）以及 `.myb` 那条保持一致 ✓（同输入 ⇒ 同结果 ✓）。
   const points = state.points.map((p) => [p.x, p.y, Number.isFinite(p.pressure) ? p.pressure : 0.5]);
-  // **新笔迹启用渲染时平滑** ✓（设计 11.1 的"矢量"路径 ✓）：日志里存的仍是**原始采样点** ✓，
-  // 平滑只发生在渲染时 ✓ ⇒ 放大时线条不再是折线 ✓、无损 ✓、以后想换插值也不用改历史 ✓。
   if (pending.tool === "rect" || pending.tool === "ellipse") {
     const [a, b] = state.points;
     return {
@@ -2797,8 +2193,6 @@ function previewObject(pending) {
   return {
     layer_id: pending.layerId,
     type: "stroke",
-    // `smooth: true` ✓ ⇒ **渲染时**做 Catmull-Rom 平滑 ✓（日志里仍是原始采样点 ✓）——
-    // 这就是设计 11.1 里"矢量"那一类介质的落点 ✓：几何存日志 ✓、按视图重栅格化 ✓。
     data: { points, size, color, hardness: 0.7, smooth: smoothEnabled() },
   };
 }
@@ -2833,44 +2227,18 @@ async function resync() {
   const __rsFrom = state.localSeq || 0;
   window.yanshiStats.lastResync = { at: Math.round(performance.now()), branch: "enter",
                                     from: __rsFrom, applied: -1, localSeq: __rsFrom };
-  // **参考图跟着重对齐** ✓（本轮补 ✗）：偏好改动不产生原子 ⇒ WS 不广播 ⇒ 只有页面自己刷新时
-  // 才会重新读一次 ✓（见 `window.__refreshReferenceOverlay` 那条注释 ✓）。不 await ✓：
-  // 参考图不在关键路径上 ✗ 不能因为它把整幅重绘拖慢 ✓。
   if (window.__refreshReferenceOverlay) void window.__refreshReferenceOverlay();
-  // **⚠️ 无内核时必须走服务端像素** ✓ —— 这里此前**什么都不做** ✗（真实用户报告 ✓）。
   //
-  // **症状** ✓："点图层的小眼睛和锁 ⇒ 画布变白 ⇒ **手工刷新可以恢复**" ✓。
-  // **为什么是这里** ✓：`resync()` 只会用**内核**重放 ✗（下面两句都要 `loadKernel` ✓）
-  // ⇒ **没有内核时它静默返回** ✓ ⇒ 而眼睛/锁的处理器最后一句正是 `await resync()` ✓
-  // ⇒ **画布永不重绘** ✓。而"刷新能恢复"恰好证明**服务端是对的** ✓、坏的只是这一处 ✓。
   //
-  // **修法与 `afterMutation` 同一套路** ✓：置 `needsServerPixels` ✓ + 整视口排队补画 ✓
-  // ⇒ **一处修好、所有调用 `resync()` 的地方一起受益** ✓
-  //（图层可见性 ✓、锁定 ✓、新建 ✓、复制 ✓、删除 ✓、重排 ✓、上下移动 ✓）。
   if (!state.wasm) {
-    // **无内核 ⇒ 走服务端像素** ✓：可见性/顺序会改变**整幅**外观 ✓ ⇒ 补整个视口 ✓，宁可多补不能漏 ✗。
     needsServerPixels = true;
-    // **等待补画落地** ✓（第 1448 轮 ✓）—— `queueServerBlit` 现在返回 promise（第 1447 轮 ✓）。
     //
-    // **为什么必须 await** ✗：不 await 时，`resync()` 会在**补画尚未完成**时就返回 ✗
-    // ⇒ **∴ 于是**调用方（**∴ 判据 ✗／**∴ 任何"改完再看一眼"✗ 的逻辑 ✓）**无法区分**
-    //   "**画面还没恢复**"✗ 与"**补画还在路上**"✗ ⇒ **∴ 第 1445 轮实测**：同一份代码一次绿、一次红 ✓。
-    // ⇒ **∴ 所以**让 `resync()` 的**可见副作用**（**∴ 画面已更新 ✓）成为**可等待的** ✗
-    //   ⇒ **∴ 从而**判据**观察的是**完成**✗，**∴ 而不是**6 秒的运气 ✓。
     await queueServerBlit(null);
     window.yanshiStats.lastResync = { ...window.yanshiStats.lastResync, branch: "server" };
     return;
   }
   const resumeFrom = state.localSeq || 0;
-  // 先试增量 ✓（`localSeq` 是**最后一个成功应用**的序号 ✓ ⇒ 不重复、不遗漏 ✓）。
   if (resumeFrom > 0 && (await loadKernel(resumeFrom))) {
-    // **⚠️ 重放完必须重绘主画布** ✗（真实用户报告 ✓，**浏览器里实测复现** ✓）：
-    // 这里此前只 `refreshPreview(true)` ✓ —— 那刷的是**预览/缩略图** ✗，**不是画布** ✗
-    // ⇒ 于是"点眼睛/锁 ⇒ 画布变白 ⇒ **手工刷新才恢复**" ✗ ✓。
-    // **实测数据** ✓（CDP，真浏览器 ✓，`wasm: true` ✓ 即内核在的 ✓）：
-    // `before: 9600` ✓ ⇒ 隐藏后 `0` ✓ ⇒ **再显示回来仍然是 `0`** ✗（`resyncs: 2` ✓ 说明它确实被调了 ✓）。
-    // ⇒ 所以这**不是**"无内核"的问题 ✓，而是**两条分支都漏了画布** ✗：
-    // 增量重放只更新了内核状态 ✓、只刷了预览 ✓ ⇒ **没人把结果画到画布上** ✗。
     await refreshPreview(true);
     await redrawCanvasFromKernel(true);
     window.yanshiStats.lastResync = { ...window.yanshiStats.lastResync, branch: "incremental",
@@ -2878,7 +2246,6 @@ async function resync() {
                                       localSeq: state.localSeq || 0 };
     return;
   }
-  // 增量不可用（或从 0 开始 ✓）⇒ 整条重放 ✓（内核已被上次失败回收 ✓ 或被重建 ✓）。
   if (await loadKernel(0)) {
     await refreshPreview(true);
     await redrawCanvasFromKernel(true);
@@ -2893,54 +2260,18 @@ async function resync() {
 /// 曾经这些动作散落在 `callTool` 与 `submitAtom` 两条路径里 ✗，结果是"笔迹路径漏刷历史/漏入栈"
 /// 这类疏漏出现了两次 ✓。现在两条路径都只调这一个函数 ✓；将来再加收尾动作也只改这里。
 function afterMutation(atomId, options = {}) {
-  // **撤销栈必须无条件维护**：此前这段被放在 `if (options.refresh !== false)` 里 ✗，
-  // 于是所有传 `refresh: false` 的调用（填充、效果面板、修图、液化…）都不入栈 ✓ ——
   // 表现为「填充后点撤销没用」（撤销撤掉的是上一笔，填充仍覆盖整幅）。
   if (atomId) {
     state.undoStack.push({ kind: "atom", id: atomId });
     state.redoStack.length = 0;
     updateUndoStatus();
-    // **落笔之后主动问一次只读的撤销状态** ✗（F02 ✓）——
-    // `remainingUndo` 原先**只由 `undo_last` / `redo_last` 的响应回报** ✓（`:3154` 在 `undoOnce()` 里 ✓）
-    // ⇒ 落笔之后它是**旧值或 `null`** ✗ ⇒ 上面的 `updateUndoStatus()` 只会**保持禁用** ✗
-    // ⇒ 用户看到「刚画完却不能撤销」 ✓。
-    // 问 `get_undo_status` ✓（**只读** ✓，与 `undo_last` **同一个数** ✓）⇒ 写回 ＋ 再刷一次 ✓。
-    // **不 await** ✗：落笔的收尾不该被一次查询拖住 ✓（`catch` 静默 ✓ —— 它只是让按钮更准 ✓）。
     refreshUndoStatusFromServer();
   }
   if (options.skipRefresh) return;
-  // **无内核时，任何提交之后都要从服务端补画** ✓ —— 这是"一笔一画"能在新机器上看见的关键 ✓。
-  // 放在这里而不是各条落笔路径里 ✓：它是**所有提交的收口** ✓（普通笔 / 形状 / 填充 / 效果 / 图层… ✓），
-  // 一处修好，全部受益 ✓（本项目反复吃过"只修一条路径"的亏 ✓）。
-  // **判据是"这份文档需要服务端像素"，不是"有没有内核"** ✗（真实用户实测 ✓，两条症状同一个根因 ✓）：
-  // ①"新建图层后画布不刷新，只有手工点刷新才看得到新画的"✗；
-  // ②"每一笔结束还是会闪一下"✗ —— 闪就是因为走了**整视口**补画 ✓。
-  // **为什么以前没暴露** ✗：`detectHeavyContent` 把**含任何 `raster_patch`（= 任何画笔笔触 ✓）**
-  // 的文档都判成 heavy ✓ ⇒ 一旦画过一笔 ✓，`needsServerPixels` 就为真 ✓，
-  // 而这里却因为**内核是加载好的**（`state.wasm` 为真 ✗）而**跳过补画** ✗
-  // ⇒ 只能等 WS 那条 heavy 分支整视口补画 ✓（既慢又能看见闪 ✗），
-  // 或者干脆看不到 ✗（用户手工刷新才出现 ✓）。
-  // **本轮查清的事** ✓（真实用户两条实测症状 ✓，记在这里免得下轮从头找 ✓）：
-  // 文档里只要画过一笔（`raster_patch` ⇒ heavy ✓）内核就**表示不了它** ✗
-  //（能折叠 ✓ 但拿不到 blob 像素 ⇒ 得到**空白**补丁 ✓ 且返回 ok ✗）
-  // ⇒ 画布的权威只能是服务端 ✓，而这个判据当时写的是**"有没有内核"** ✗ 而不是
-  // **"这份文档要不要服务端像素"** ✗ ⇒ 有内核的机器上提交之后**不补画** ✓
-  // ⇒ 用户看到"新建图层后画了看不见，只有手工刷新才行"✗。
-  // **但我这一轮没敢改掉它** ✗：改成 `needsServerPixels` 之后，探针量到的墨在 1750 与 0 之间翻覆 ✓
-  //（补画流水显示 `box [0,0,900,640]` **执行了却没画上** ✓，而同一时刻的 `viewport` 补画有时也画不出 ✓）
-  // ⇒ 说明**下面那两条路本身就不稳** ✗（按脏区取图 / 服务端的区域渲染缓存 ✓），
-  // 动门控只会把"看不见"换成"有时看不见" ✗ ⇒ **先留原样 ✓，把判据与证据交给下一轮 ✓**
-  //（探针 `scripts/browser-stroke-refresh.mjs` ✓ + `state().blitLog` ✓）。
-  // **判据是"这份文档要不要服务端像素"，不是"有没有内核"** ✗ —— 上一轮我从代码上就认定它写错了 ✓，
-  // 但当时改了之后画布反而没墨 ✗ ⇒ 撤回 ✓。**现在有 `settleFrames` 兜底** ✓（脏区补画不再画空白 ✓）
-  // ⇒ 这条改动才站得住 ✓：文档里只要画过一笔（`raster_patch` ⇒ heavy ✓），
-  // 内核就表示不了它 ✗（折叠"成功"但得到空白补丁 ✓）⇒ 必须靠服务端像素 ✓。
   if (needsServerPixels) {
-    // **有脏区就只补脏区** ✓（提交响应本来就给了 ✓，此前丢掉不用 ✗、一律整视口 ✓）。
     queueServerBlit(options.dirtyBox || null);
   }
   // **「这次提交有没有被画布看见」要可观测**（2026-11-05）：CI 上「文档里有像素、画布没变」
-  // 只能靠猜（猜了四轮）⇒ 记三个事实：门控（要不要服务端像素）、补画用的盒子、
   // 空白保护丢了几次。只记最后一次（流水在 `blitLog`）。
   window.yanshiStats.lastPaintAfterCommit = {
     needsServerPixels: !!needsServerPixels,
@@ -2970,9 +2301,6 @@ function responseAtomIdOf(value) {
 }
 
 async function submitAtom(atom) {
-  // **服务端不在时必须被捕获并说清** ✗ —— 用户实测：控制台出现
-  // `Uncaught (in promise) TypeError: Failed to fetch` ✓（原来这里没有 try ✗），
-  // 而画面上**什么都没说** ✓ ⇒ 用户不知道这一笔到底提交了没有 ✓。
   let reply;
   try {
     reply = await fetchMutating(api("/api/atoms"), {
@@ -2981,18 +2309,12 @@ async function submitAtom(atom) {
       body: JSON.stringify(atom),
     });
   } catch (error) {
-    // **只有「网络不可达」才入队 ✗**：`fetchMutating` 给**这一类**错误打了
-    //   `yanshiOffline = true` ✓（已知离线 ✓／fetch 被拒 ✓／有界等待超时 ✓ —— `:790-810` ✓）。
-    //   **∴ 其他异常**（编程错／AbortError ✓）**不能入队** ✗ —— 那会把一个不可重放的失败
-    //   写成「稍后会成功」✓（正是本仓要消灭的静默降级 ✓）。
     if (error && error.yanshiOffline !== true) {
       const detail = String((error && (error.stack || error.message)) || error);
       $("last").textContent = uiText("提交失败（非离线，未入队）：" + detail.slice(0, 600));
       log("这一步没有成功：" + detail, "#c33");
       return null;
     }
-    // **这一笔不再丢** ✓：原子的 `id` 是**客户端 ULID** ✓、服务端按 id **幂等** ✓（12.2 ✓）
-    // ⇒ 入队重放**不会重复应用** ✓ —— 这是最干净的一条离线写路径 ✓。
     // 本地内核在 `commit_preview` 时已经把墨画上了 ✓ ⇒ 离线时画面**也看得见这一笔** ✓。
     $("conn").className = "dot";
     $("connText").textContent = uiText("已断开");
@@ -3005,11 +2327,6 @@ async function submitAtom(atom) {
   try {
     response = await reply.json();
   } catch (error) {
-    // **拿到 HTTP 响应 = 网络是通的 ✓** ⇒ 先把连接状态纠正回来 ✓。
-    //   **∴ 旧实现把 `.json()` 放在**同一个 catch** 里 ✗** ⇒ 「代理 502 的 HTML／空响应体／
-    //   响应中途断开」都被当成「服务端连不上」✓ ⇒ 报「已断开」✗ 并把这一笔**默默入队** ✗
-    //   （队列里从此躺着一条**不会成功**的写 ✓，而用户以为只是离线 ✓）。
-    //   **⇒ 非 JSON 不是离线**：如实报 HTTP 状态／content-type ✓、**不入队** ✓。
     outboxNoteNetwork(true);
     $("conn").className = "dot on";
     $("connText").textContent = uiText("已连接");
@@ -3032,14 +2349,12 @@ async function submitAtom(atom) {
     // 服务端把原子排在了本地预测之后（有并发原子），补齐缺口。
     await resync();
   }
-  // 笔迹走 `/api/atoms`（不经 callTool），但收尾动作与其它提交**完全一致** ✓。
   afterMutation(response.atom_id, { dirtyBox: response.dirty_bbox || null });
   return response;
 }
 
 async function checkBitExact() {
   if (!kernelReady()) {
-    // **“做不了”要写进状态栏 #bitExact** ✓（0017）：只写日志人看不见 ⇒ 把原因直接写在读数位置（8 语言词条）。
     const box0 = $("bitExact");
     if (box0) box0.textContent = uiTemplate("不适用（没有 WASM 内核：逐字节比对需要本地这一侧的像素）");
     log("没有 WASM 内核，无法自检", "#c33");
@@ -3054,12 +2369,6 @@ async function checkBitExact() {
     region: { x: 0, y: 0, w, h },
     raw: true,
   }, { refresh: false });
-  // 含 heavy 内容（位图／介质笔画）的文档上，内核**表示不了**它 ⇒ **bit-exact 比较不适用** ✓
-  // ⇒ **如实标注"不适用"** ✓，而不是报一个差异数 ✗（那会被读成"内核算错"✗ —— 审计 Y-01 的误导点 ✓）。
-  // **★ 条件必须是"**文档含 heavy 内容**" ✓，**不是 `needsServerPixels` ✗**（第 317 轮修 ✗）：
-  // `needsServerPixels` 在**打开任意文档时都可能为真** ✗（内核未就绪／能力缺失 ✓ ＝ `:985`／`:1226` ✓）
-  // ⇒ 用它当条件会把**普通文档**也报成"不适用" ✗ ⇒ **假跳过 ⇒ 判据形同废弃 ✗**。
-  // **∴ 只用 `heavyDocument`** ✓（**它在 `detectHeavyContent()` 里被置真 ✓，第 309 轮 ✓**）。
   if (heavyDocument) {
     window.yanshiStats.bitExact = null;   // **未知** ✓（不是 false ✗）
     const box = $("bitExact");
@@ -3072,23 +2381,7 @@ async function checkBitExact() {
   // 用服务端实际渲染的尺寸请求本地像素，避免双方尺寸口径不同。
   const width = server.width || w;
   const height = server.height || h;
-      // **★ 必须立刻**拷出** ✗ ★**（第 391 轮 ✓；**实测根因 ✓）：
-      //   **∴ `lib.rs:12` 自己写着 ✗**：**「**像素以 `Vec<u8>` 返回 → wasm-bindgen
-      //     **直接给 `Uint8Array`**」 ✓ ⇒ **∴ 那个视图**直接指向 wasm 线性内存**
-      //       ＋ **持有对内核的借用** ✓
-      //         ⇒ **∴ 只要**视图还活着**✗ ⇒ **∴ 下一个**内核调用**就报
       //           **「**recursive use of an object detected which would lead to
-      //             unsafe aliasing in rust**」 ✓ ⇒ **∴ 落笔**失败** ✓ ★**** ✓✓
-      //   **∴ 修法 ✗**：**拿到视图**立刻拷成普通数组**✗（**∴ 于是**借用**立即释放** ✓）
-      //   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-      //     **∴ 收益 ✗**：**不会再**占着借用**✗ ⇒ **∴ 落笔**能成功** ✓
-      //     **∴ 代价 ✗**：**每次渲染**多一次内存拷贝**✗（**∴ 与**「零拷贝倾向」相反 ✓）
-      //       ⇒ **∴ 而**那是**必需的**✗（**∴ 因为** wasm-bindgen 的借用语义**
-      //         **不允许**视图**跨调用存活** ✓）** ★**** ✓✓
-  // **★ 用统一包装 ⇒ 有 GPU 异步路就用它 ✗ ★**（**第 488 轮 ✓）
-  //   **∴ 为什么这里最合适 ✗**：**本函数**本来就是 `async`**✗
-  //     ＋ **∴ 而**且：**它**正是「**逐位一致**」的检查** ✓
-  //       ⇒ **∴ 于是**：**GPU 路的输出**也被同一条判据检查** ✓ ★**** ✓✓
   const localView = await kernelRenderRgba(0, 0, width, height);
   const localPixels = localView ? Uint8Array.from(localView) : localView;
   if (localPixels.length === 0) {
@@ -3166,8 +2459,6 @@ function newDocument() {
   const name = $("newName");
   name.value = "yanshi-" + Date.now().toString(36);
   $("newHint").textContent = "";
-  // **尺寸的初值**：优先用"上次新建时用的尺寸" ✓（同一会话里连开几块同尺寸画布不用重填 ✓），
-  // 没有就用 1024² —— 与改动前**完全一致**的缺省 ✓ ⇒ 不改默认行为 ✓。
   const last = lastNewSize || { w: 1024, h: 1024 };
   $("newWidth").value = String(last.w);
   $("newHeight").value = String(last.h);
@@ -3224,7 +2515,6 @@ async function createNamedDocument() {
       return;
     }
   } catch (_) {
-    // 列不出来就交给服务端判断（打开或创建），不阻塞创建 ✓。
   }
   const dialog = $("newDialog");
   if (typeof dialog.close === "function") dialog.close();
@@ -3235,13 +2525,9 @@ async function createNamedDocument() {
 }
 
 // **无条件**提供工具入口 ✓ —— 此前它挂在 `if (DEBUG)` 下 ✗，于是四份不同的自动化脚本
-// 都撞上过 `window.yanshiCallTool is not a function` ✓（子 agent 直接把它列为"与环境说明不符" ✗，
 // 我自己的检查脚本里也踩过一次 ✓）。它只是 HTTP 工具 API 的一层薄包装 ✓，
 // 而应用本来就把同一套工具暴露成 API ✓ ⇒ 没有理由只在 `?debug=1` 时存在 ✓。
-// **第三参数是本轮补的缺口** ✗→✓：原先**硬写** `{refresh:false}` ⇒ 从这里落的一切都不重画 ✗
 //   ⇒ 脚本想验"画面上真的变了"必须自己再调一次刷新 ✓ 而那已经不是这个工具的行为 ✓。
-//   缺省仍然 `refresh:false` ✓（既有判据靠这条数请求次数 ✗ 不改它们 ✓）
-//   ⇒ 要同步重画就传 `{ refresh: true }` ✓。
 window.yanshiCallTool = (tool, args, options) =>
   callTool(tool, args || {}, options || { refresh: false });
 
@@ -3251,12 +2537,7 @@ window.yanshiCallTool = (tool, args, options) =>
 /// 这不只是好看 ✓：画的过程会**暴露真实问题** ✓（本会话就是用这种方式发现了若干 bug ✓）。
 const SAMPLES = [
   { id: "sample-oil", label: "油画 · 风景", hint: "油画介质：鬃毛、载墨、湿画法混色" },
-  // **由仓库里的生成器画出来的** ✓（`scripts/make-samples.mjs` ✓，真介质、确定性、可复现 ✓）
-  // —— 这是"示例里能看到真实创作"的第一步 ✓，也是任何人 `node scripts/make-samples.mjs` 都能重画的 ✓。
   { id: "sample-lake", label: "油画 · 湖畔写生", hint: "生成器作品：分层铺色、低阳、远岸与倒影" },
-  // **《偃师造人》以"草稿"登记** ✓ —— 标签说实话 ✓：两处致命伤（同心环 ✗、白框 ✗）已修 ✓，
-  // 故事也读得出来 ✓（油灯、朱衣造人、敞开的胸腔与铜枢、右侧偃师的侧影 ✓），
-  // 但它仍是**粗放的油画速写** ✗ ⇒ 不冒充成完成品 ✓。
   { id: "sample-yanshi", label: "油画 · 偃师造人（草稿）",
     hint: "生成器作品 1039 笔：统一光源、绝对笔尖、逐层私有画布" },
   { id: "sample-watercolor", label: "水彩 · 山与湖", hint: "水彩介质：渗开边界、边缘沉积、留白" },
@@ -3271,10 +2552,6 @@ function renderSamples() {
   for (const sample of SAMPLES) {
     const card = document.createElement("button");
     card.type = "button";
-    // **卡片必须按内容长高** ✗（2026-11-05 截图实证 ✓）：全局 `button { height: var(--control-h) }`
-    //   ⇒ 每张卡只剩 28px ✓ 而里面是「标题 18 ＋ 说明 33」 ✓ ⇒ `overflow` 是 visible ✓
-    //     ⇒ **∴ 说明文字压到下一行卡片上** ✓（真机截图：四张卡片的说明与下一行标题叠在一起 ✓）。
-    //   **∴ 行内 `height:auto`** ✓（行内样式压过那条全局规则 ✓，且只影响这六张卡 ✓）。
     card.style.cssText = "display:flex;flex-direction:column;gap:2px;padding:8px;text-align:left;height:auto";
     const title = document.createElement("span");
     title.style.cssText = "font-size:12px;font-weight:600";
@@ -3286,9 +2563,6 @@ function renderSamples() {
     card.addEventListener("click", async () => {
       closeOpenDialog();
       await switchDocument(sample.id);
-      // **打开示例后按需把画面搬进来** ✓（空文档才做 ✓；已有内容则什么都不动 ✓）——
-      // 换一台机器时，示例文档原本**不存在** ✓ ⇒ `switchDocument` 只建了个空文档 ✓
-      // ⇒ 这里补上画面 ✓（否则用户看到的就是空白 ✓，用户实测过 ✓）。
       if (await seedSampleIfEmpty(sample.id)) {
         await resync();
         await refreshPreview();
@@ -3328,7 +2602,6 @@ async function refreshDocumentList() {
     if (!response.ok) throw new Error("HTTP " + response.status);
     const value = await response.json();
     const documents = (value.documents || []).slice();
-    // **最近创建的排前面** ✓：这张列表是给人找"我刚画的那张"用的 ✓。
     documents.sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
     list.innerHTML = "";
     if (documents.length === 0) {
@@ -3361,9 +2634,6 @@ function documentRow(info) {
   const name = document.createElement("span");
   name.className = "doc-name";
   name.textContent = info.doc_id;
-  // **两行都是 ellipsis 定宽列** ✓（`viewer.css` 的 `.doc-name`／`.doc-meta` ✓）⇒ 长 id／元信息
-  // 会被裁断 ✗，裁断就必须给 `title` ✓（与 `#history .kind`／`.actor` 同一口径 ✓）。
-  // title 取**渲染结果** ✓，不重算一遍 ✓（重算就是"界面一句话、悬停另一句话"的漂移源 ✗）。
   name.title = info.doc_id;
   const meta = document.createElement("span");
   meta.className = "doc-meta";
@@ -3387,9 +2657,6 @@ function documentRow(info) {
     await switchDocument(info.doc_id);
   });
   actions.appendChild(open);
-  // **删除也在这一行上** ✓（一行一份作品 ⇒ 对它的动作都在这行 ✓）。
-  // **不在这里判断"能不能删"** ✗：那是**服务端**的权威（它知道有没有实时连接 ✓）——
-  // 两边各判一套必然漂移 ✓，而这里判错一次就是**真删了一份不该删的** ✗。
   const remove = document.createElement("button");
   remove.type = "button";
   remove.dataset.action = "delete";
@@ -3430,9 +2697,6 @@ async function confirmDeleteDocument() {
   try {
     const response = await fetch(url, { method: "DELETE" });
     const value = await response.json();
-    // **两个信号都要看** ✓：HTTP 状态 ✓ 与回执里的 `ok` ✓ ——
-    // 只信其中一个都出过事 ✓（第一版服务端漏了 `ok` ✓ ⇒ 删除**成功**了，界面却报 "unknown" ✗，
-    // 真浏览器判据当场抓到 ✓）。
     if (!response.ok || value.ok === false) {
       if (error) error.textContent = describeFailure(value);
       return;
@@ -3441,8 +2705,6 @@ async function confirmDeleteDocument() {
     if (typeof dialog.close === "function") dialog.close();
     else dialog.removeAttribute("open");
     if (error) error.textContent = "";
-    // **如实说出释放了多少** ✓，并把 blob 的去向讲清楚 ✓：
-    // "删了几个 / 有几个因为别处还在用而保留" ✓ —— 一句"已删除"会让人以为空间全回来了 ✗。
     log(
       "已删除文档 " + docId + "（目录 " + formatBytes(value.freed_bytes || 0) +
         "；blob 删 " + (value.blobs_deleted || 0) + " 个 / " +
@@ -3537,7 +2799,6 @@ async function importProjectFile(file) {
       return;
     }
     const uploadId = begun.upload_id;
-    // **以服务端说的单片上限为准** ✓（自己写死一个数，改了服务端就会莫名其妙地断 ✓）。
     const perChunk = Math.max(1, Math.min(Number(begun.max_chunk_bytes) || chunk, chunk));
     let offset = Number(begun.received) || 0;
     while (offset < file.size) {
@@ -3560,11 +2821,9 @@ async function importProjectFile(file) {
 
     const done = await fetch(finishUrl, { method: "POST" }).then(jsonOrError);
     if (!done.ok) {
-      // **冲突要给出路** ✓：包里记的 id 已经存在时导入**不覆盖** ✓ ⇒ 直接告诉用户改个名字 ✓。
       say("导入被拒绝：" + describeFailure(done) + "（可在「导入为」里写一个新 id 再试）");
       return;
     }
-    // **整句模板** ✓（0045）：工程包回执与它的两个从属短语都曾被拼成中文 ⇒ 非中文界面露中文 ✗
     const atoms = typeof done.atoms === "number" ? uiTemplate("{n} 条原子", { n: done.atoms }) : uiTemplate("已还原");
     const blobs = typeof done.blobs === "number" ? uiTemplate("，{n} 个 blob", { n: done.blobs }) : "";
     log(uiTemplate("已导入工程包：{doc} ✓（{atoms}{blobs}）", {
@@ -3591,19 +2850,11 @@ function hexToUnit(hex) {
 /// ① `imports` 必须为空 ✓ —— 插件拿不到任何宿主能力，因此**无网络、无时钟** ✓（比声明更硬 ✓）；
 /// ② ABI 版本必须匹配 ✓；③ `id + version` 随对象记录 ✓（由调用方写进 `data.medium` ✓）。
 const MEDIUMS = {
-  // 示范介质：仓库里的零依赖插件，产物提交在 assets/mediums/ ✓。
-  // `version` 与插件自报的 ABI 版本核对 ✓ —— 两个版本并存正是设计
-  // "插件 id + version 随原子记录、升级不改写历史"要支持的 ✓。
   example: { id: "example-dab", version: 1, url: "/mediums/example-dab.wasm" },
-  // 油画（ABI v2）：宿主注入笔尖色、目标色、载墨与湿度 ✓。
   oil: { id: "oil", version: 2, url: "/mediums/oil.wasm" },
-  // 水彩（ABI v2）：渗开的不规则边界 + 边缘沉积 + 半透明纸感 ✓。
   watercolor: { id: "watercolor", version: 2, url: "/mediums/watercolor.wasm" },
-  // 马克笔（ABI v2）：平头笔尖 + 叠色变深 + 轻微洇边 ✓。
   marker: { id: "marker", version: 2, url: "/mediums/marker.wasm" },
-  // 铅笔（ABI v2）：软圆尖 + 压力驱动深浅 + 石墨颗粒、几乎不混色 ✓。
   pencil: { id: "pencil", version: 2, url: "/mediums/pencil.wasm" },
-  // 像素（ABI v2）：硬边方形笔尖、**完全不抗锯齿**、颜色精确 ✓。
   pixel: { id: "pixel", version: 2, url: "/mediums/pixel.wasm" },
 };
 
@@ -3618,8 +2869,6 @@ async function loadMedium(name) {
     throw new Error("插件 import 了宿主函数，违反插件边界：" + imports.map((i) => i.name).join(", "));
   }
   const instance = await WebAssembly.instantiate(module, {});
-  // 预检：插件必须导出线性内存 ✓（否则宿主无法读取它产出的像素 ✗ ——
-  // 这正是上一轮"点击后毫无日志"的可疑点之一 ✓，现在把它变成**可观测**的检查 ✓）。
   if (!(instance.exports.memory instanceof WebAssembly.Memory)) {
     throw new Error(
       "插件没有导出 memory，宿主无法读取像素（导出：" +
@@ -3660,8 +2909,6 @@ function syncStrengthLabel() {
   const label = $("strengthLabel");
   const select = $("medium");
   if (!label || !select) return;
-  // **按介质决定标签，而不是"插件即湿度"** ✗ —— 加入铅笔后这一点变得明显起来 ✓：
-  // 铅笔是**干**介质 ✓，它忽略湿度 ✓、用的是**压力** ✓ ⇒ 在它上面写"湿度"同样是误导 ✓。
   const wet = new Set(["oil", "watercolor", "marker"]);
   const isWetMedium = wet.has(select.value);
   label.textContent = isWetMedium ? "湿度" : "强度";
@@ -3672,12 +2919,7 @@ function syncStrengthLabel() {
       : "落笔强度";
 }
 
-// **逐笔选项** ✓（`options` ✓）：画谱回放需要"每一笔各有颜色/湿度/粗细" ✓，
-// 而拖动只有**一套**界面控件 ✓。**默认值仍取自界面** ✓ ⇒ 所有既有调用行为**逐字节不变** ✓。
 //
-// **这一条我漏过一次** ✗：我只把画谱播放器搬到了干净工作树 ✓，忘了这半 ✗
-// ⇒ 生成出来的画**全用界面上的红色、笔尖还是细的** ✓（服务端渲染一看就露馅 ✓）。
-// **教训** ✓：跨工作树搬改动时，要按"这次一共改了几处"逐条核对 ✓，不能凭印象 ✓。
 /// **逐 dab 的确定性种子** ✓ —— 这条是照 **libmypaint（brushlib）** 的动力学抄的 ✓：
 /// 它的 `Random` 输入 + `RADIUS_BY_RANDOM` / `OFFSET_BY_RANDOM` / `OPAQUE` 都在讲同一件事 ✓ ——
 /// **每一枚 dab 必须不一样** ✓，笔触才不是机械的 ✗。
@@ -3712,9 +2954,6 @@ let mediumBatchSession = null;
 /// * 取色读**本层** ✓（这才是画家真正在混的颜色 ✓ —— 湿画法混的是自己的颜料 ✓）；
 /// * 提交只提交**本层**的像素 ✓ ⇒ 白框消失 ✓，"每层存合成"的老毛病一并修掉 ✓。
 /// 坐标是**文档坐标** ✓（没有视口偏移 ✓）⇒ 与 `state.docSize` 同尺寸 ✓。
-// **同一图层共用一张画布** ✓ —— 一个图层可能分好几批画 ✓（1039 笔 ÷ 30 ⇒ 35 批 ✓），
-// 若每批都新开一张空白画布 ✗ ⇒ 后续批次取色看不到本层**先前**的颜料 ✓ ⇒ 湿画法被削弱 ✗、
-// 画出来的东西也就随之改变 ✗。所以按图层 id 缓存 ✓（换文档时清掉 ✓，尺寸可能不同 ✓）。
 const layerCanvases = new Map();
 function newLayerCanvas(layerId) {
   const key = String(layerId) + "@" + Math.round(state.docSize.w) + "x" + Math.round(state.docSize.h);
@@ -3748,22 +2987,16 @@ function pressureAlong(from, to, t) {
 async function mediumStroke(name, points, options = {}) {
   if (!points || points.length === 0) return;
   const spec = await loadMedium(name);
-  // **笔尖尺寸来自"粗细"滑杆** ✓，只受插件**自报**的 `maxDab` 上限约束 ✓ ——
-  // 此前写死 `Math.min(48, spec.maxDab)` ✗ ⇒ 滑杆只影响拖动抽稀 ✓，笔尖宽度恒为 48px ✓
-  //（子 agent 实测：#size 12/24/32/40/48 画出的色带宽度都是 54~56px ✓）。
-  // 粗细 ✓：画谱可逐笔指定 ✓，仍受插件自报 `maxDab` 约束 ✓。
   const size = options.size
     ? Math.max(1, Math.min(spec.maxDab, Number(options.size)))
     : mediumTipSize(spec);
   const plugin = spec.instance.exports;
-  // 同上：整笔重采样也用 1/8 ✓（与拖动抽稀保持一致 ✓）。
   const spacing = Math.max(1, size / 8);
   const tip = options.color ? hexToUnit(options.color) : hexToUnit($("color").value);
   const wetness = options.wetness !== undefined
     ? Math.max(0, Math.min(1, Number(options.wetness)))
     : (Number($("strength").value) || 40) / 100;
 
-  // 把路径按间距重采样 ✓（拖动事件本身不均匀 ✓）。
   const stamps = [Object.assign({}, points[0], { pressure: pressureOf(points[0]) })];
   for (let i = 1; i < points.length; i++) {
     const from = points[i - 1];
@@ -3775,13 +3008,11 @@ async function mediumStroke(name, points, options = {}) {
       stamps.push({
         x: from.x + (to.x - from.x) * t,
         y: from.y + (to.y - from.y) * t,
-        // **压感沿笔迹插值** ✓（拖动事件稀疏 ✓ ⇒ 不插值会一跳一跳 ✗）。
         pressure: pressureAlong(from.pressure, to.pressure, t),
       });
     }
   }
 
-  // 整笔的包围盒（合成一张图 ✓，只上传一次 ✓）。
   const half = size / 2;
   const minX = Math.floor(Math.min(...stamps.map((p) => p.x)) - half);
   const minY = Math.floor(Math.min(...stamps.map((p) => p.y)) - half);
@@ -3794,7 +3025,6 @@ async function mediumStroke(name, points, options = {}) {
   canvas.width = width;
   canvas.height = height;
   const paint = canvas.getContext("2d");
-  // 画布上已有像素（供混色取色 ✓）：用内容画布当前内容作为底 ✓。
   const source = compositeFrame().getContext("2d").getImageData(
     Math.max(0, Math.min(board.width - width, Math.round(minX - state.viewport.x))),
     Math.max(0, Math.min(board.height - height, Math.round(minY - state.viewport.y))),
@@ -3811,12 +3041,8 @@ async function mediumStroke(name, points, options = {}) {
     if (i > 0) {
       travelled += Math.hypot(point.x - stamps[i - 1].x, point.y - stamps[i - 1].y);
     }
-    // 载墨：走满约 40 个笔尖直径就基本枯笔 ✓（`paint_load` 的直观类比 ✓）。
     const load = Math.max(0, 1 - travelled / (size * 40));
     if (load <= 0) break;
-    // 目标色：从**内容画布**上取笔尖处的颜色 ✓（含已铺下的湿颜料 ✓）。
-    // **取色来源分两种** ✓（见 `newLayerCanvas` 的说明 ✓）：
-    // 批处理 ⇒ 读**本层画布**的文档坐标 ✓（混自己的颜料 ✓）；否则 ⇒ 读内容画布的视口坐标 ✓（原样 ✓）。
     const sourceCanvas = mediumBatchSession ? mediumBatchSession.canvas : board;
     const destX = mediumBatchSession
       ? Math.max(0, Math.min(sourceCanvas.width - 1, Math.round(point.x)))
@@ -3830,14 +3056,6 @@ async function mediumStroke(name, points, options = {}) {
       const input = new Float32Array(plugin.memory.buffer, plugin.yanshi_input_ptr(), Math.max(floats, 10));
       input.set([tip[0], tip[1], tip[2], 1, dest[0] / 255, dest[1] / 255, dest[2] / 255, dest[3] / 255, load, wetness], 0);
     }
-    // **逐 dab 取种 + 以载墨为压力** ✓（见 `nextDabSeed` 的说明 ✓）——
-    // 此前这里把"强度"当 seed 传 ✗：强度**每一枚都一样** ✓ ⇒ 纹理重复 ✗；
-    // 而它本该影响的是**湿度** ✓（已经由上面的输入数组承担 ✓）。
-    // **第三参数就是 ABI 里的 `pressure`** ✓ —— 此前宿主传的是"载墨" ✗（按行进距离衰减 ✓）。
-    // 有压感时用压感 ✓（量程 1..1000 ✓）；没有时沿用载墨 ✓ ⇒ **旧行为逐位一致** ✓。
-    // **这一版故意不动 `size`** ✗：我上一版让"逐笔尖尺寸"随压感变 ✓，结果整幅墨量成了 0 ✗
-    //（`ImageData` 与画布尺寸不匹配 ⇒ 抛错被 catch ⇒ 上传了空白补丁 ✓）⇒ 先回退 ✓，
-    // "压感改粗细"留到下一轮**单独**做 ✓（它要动画布分配与外扩 ✓，必须单独验证 ✓）。
     const pressure = pressureOf(stamps[i]);
     const dabPressure = pressure === null
       ? Math.max(1, Math.round(load * 1000))
@@ -3845,25 +3063,15 @@ async function mediumStroke(name, points, options = {}) {
     if (pressure !== null) {
       window.yanshiStats.pressureUsed = (window.yanshiStats.pressureUsed || 0) + 1;
     }
-    // **压感决定这一枚的直径** ✓（用户要求"创作时把笔触压感用起来" ✓）。
-    // 曲线 0.45..1.0 × 满笔尖 ✓：收笔细、行笔粗 ✓ —— 这是压感在画面上**看得见**的关键 ✓
-    //（只改浓淡几乎看不出来 ✗）。没有压感信息时（鼠标 ✓ / 旧画谱 ✓）⇒ 用满笔尖 ✓ ⇒ **旧行为一致** ✓。
     const dabSize = pressure === null
       ? size
       : Math.max(2, Math.round(size * (0.45 + 0.55 * pressure)));
     const written = plugin.yanshi_dab(nextDabSeed(), dabSize, dabPressure);
     if (written === 0) break;
     const pixels = new Uint8ClampedArray(plugin.memory.buffer, plugin.yanshi_dab_ptr(), written);
-    // **写之前必须清画布** ✗ —— 我上一轮漏了这一步 ⇒ `dabCanvas` 是 `size×size` 的**复用**画布 ✓
-    // ⇒ 换成细笔尖时，左上角之外**留着上一枚满笔尖的像素** ✗ ⇒ 补丁被污染 ✗
-    //（那就是上一轮"整幅墨 0 / 画面错乱"的成因 ✓ —— 这次先清 ✓，并且**只合成这一枚的区域** ✓）。
     dabContext.clearRect(0, 0, dabCanvas.width, dabCanvas.height);
-    // `pixels` 的长度**正好**是 `dabSize²×4` ✓（插件 ABI 保证 ✓）⇒ 与 `ImageData` 尺寸一致 ✓。
     dabContext.putImageData(new ImageData(new Uint8ClampedArray(pixels), dabSize, dabSize), 0, 0);
-    // 细笔尖要**居中**于原落点 ✓，否则细的那一段会整体偏左上 ✗（同一条线会走歪 ✓）。
     const inset = (size - dabSize) / 2;
-    // **只合成 `dabSize` 那一块** ✓（`drawImage` 的九参形式 ✓）⇒ 不会把画布其余部分一起贴上去 ✗。
-    // 以 source-over 叠加 ✓ ⇒ 同一条笔触内的颜料会累积 ✓（油画堆料 ✓）。
     if (mediumBatchSession) {
       mediumBatchSession.context.drawImage(dabCanvas, 0, 0, dabSize, dabSize,
         point.x - half + inset, point.y - half + inset, dabSize, dabSize);
@@ -3880,8 +3088,6 @@ async function mediumStroke(name, points, options = {}) {
   }
   const rgba = new Uint8Array(paint.getImageData(0, 0, width, height).data.buffer);
   if (mediumBatchSession && mediumBatchSession.layerId === state.layerId) {
-    // **批处理：把这一笔的颜料显示到内容画布上** ✓ —— 用户要看得见进度 ✓；
-    // 而**取色**读的是本层画布 ✓（见 `newLayerCanvas` 的说明 ✓）⇒ 本层只装本层的东西 ✓。
     const context = board.getContext("2d");
     const viewX = Math.round(minX - state.viewport.x);
     const viewY = Math.round(minY - state.viewport.y);
@@ -3924,7 +3130,6 @@ async function runMediumBatch(layerId, batch, options = {}) {
     mediumBatchSession = previous;
   }
   if (!session.box || session.stamps === 0) return null;
-  // **从本层画布取这一块** ✓（文档坐标 ✓）—— 这正是"本层只装本层的东西"的落点 ✓。
   const x = Math.max(0, Math.round(session.box.x));
   const y = Math.max(0, Math.round(session.box.y));
   const w = Math.max(1, Math.min(session.canvas.width - x, Math.round(session.box.w)));
@@ -3946,9 +3151,6 @@ window.yanshiMediumBatch = (layerId, batch, options) => runMediumBatch(layerId, 
 /// 无法实例化别的 wasm 模块 ✗；插件只能在宿主侧跑 ✓。而把输出写进 CAS ⇒
 /// 像素**随日志固化** ✓ ⇒ "升级插件不改写旧文档渲染"这条不变量自然成立 ✓（历史可复现 ✓）。
 async function mediumDab(name, point) {
-  // **整段包住** ✓：此前的写法只把加载放进 try ✓，其余步骤一旦抛错，
-  // `void mediumDab(...)` 会把异常变成**未捕获的 Promise 拒绝** ✗ ——
-  // 既不进日志也不报错 ✓，于是"点击后毫无信号" ✗（上一轮就卡在这里 ✓）。
   try {
     await mediumDabInner(name, point);
   } catch (error) {
@@ -3980,15 +3182,12 @@ async function mediumDab(name, point) {
 /// 但这是**示例生成**不是交互路径 ✓ ⇒ 选**简单可控** ✓。回放期间会写进度日志 ✓。
 async function applyScore(score) {
   const started = Date.now();
-  // 总笔数 ✓（进度公布用 ✓）—— 让"进度"这个概念在批量与逐笔两条路上都成立 ✓。
   const scoreTotal = (score.layers || []).reduce((sum, layer) => sum + (layer.strokes || []).length, 0);
-  // **归零** ✓：逐 dab 的种子序列从同一处开始 ✓ ⇒ 同一份画谱重放得到同一幅画 ✓。
   mediumDabCounter = 0;
   window.yanshiStats.score = { strokesDone: 0, layersDone: 0, total: scoreTotal, done: false };
   let layersDone = 0;
   let strokesDone = 0;
   for (const layer of score.layers || []) {
-    // 图层不存在就建 ✓（画谱可以只声明要用的图层 ✓）。
     const existing = await listLayers();
     if (!existing.some((item) => item.layer_id === layer.id)) {
       const created = await callTool("create_layer", { layer_id: layer.id, name: layer.name || layer.id },
@@ -4002,10 +3201,6 @@ async function applyScore(score) {
     if (select) { select.value = layer.id; select.onchange(); }
     state.layerId = layer.id;
     await refreshLayers();
-    // **把介质笔画积攒成批** ✓（见 `mediumBatchSession` 的说明 ✓）：
-    // 一次提交固定约 280 ms ✓ ⇒ 每 30 笔提交一次 ✓ 而不是每笔一次 ✓（全尺寸约省 20 分钟 ✓）。
-    // **顺序必须保住** ✗：遇到普通笔迹（`draw_stroke` ✓）之前**先把积攒的介质冲刷掉** ✓，
-    // 否则"先介质后普通"会被改成"先普通后介质" ✓ ⇒ 叠放次序变了、画也就变了 ✗。
     let pendingMedium = [];
     const flushMedium = async () => {
       if (pendingMedium.length === 0) return;
@@ -4015,14 +3210,11 @@ async function applyScore(score) {
         await window.yanshiMediumBatch(layer.id, batch, {});
         return;
       }
-      // 没有批量能力（旧页面 ✓）就逐笔来 ✓ —— 退回原路 ✓，不静默丢笔 ✗。
       for (const item of batch) {
         await mediumStroke(item.medium, item.points, item.options);
       }
     };
     for (const stroke of layer.strokes || []) {
-      // **画谱的点可以带压感** ✓：`[x, y, pressure]` ✓ 或 `{x, y, pressure}` ✓；不给就 `null` ✓
-      // ⇒ 下游退回原行为 ⇒ **旧画谱逐位一致** ✓。
       const points = (stroke.points || []).map((point) =>
         Array.isArray(point)
           ? { x: point[0], y: point[1], pressure: point.length > 2 ? point[2] : null }
@@ -4047,20 +3239,15 @@ async function applyScore(score) {
         if (!drawn.ok) log("画谱：落笔失败 " + (drawn.error_code || ""), "#c33");
       }
       strokesDone += 1;
-      // **把进度公布出来** ✓ —— 外部脚本不该再靠"原子数"猜进度 ✗：
-      // 批量提交之后"一次提交 = 一批笔" ✓ ⇒ 原子数 ≪ 笔数 ✓ ⇒ 我第一版按原子数判断"画完" ✓
-      // ⇒ **提前收工** ✗（只画了约 690 笔就截图 ✓，日志还写着"约 23 笔" ✗）。
       window.yanshiStats.score = { strokesDone, layersDone, total: scoreTotal, done: false };
       if (strokesDone % 10 === 0) {
         log("画谱进度：" + strokesDone + " 笔");
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     }
-    // 这一层画完 ⇒ 冲刷剩余 ✓（顺序上它就是"最后几笔" ✓）。
     await flushMedium();
     layersDone += 1;
   }
-  // 回放完让服务端权威状态接管画布 ✓（介质是 heavy 内容 ✓ ⇒ 必须走这条路 ✓）。
   await resync();
   await refreshPreview();
   window.yanshiStats.score = { strokesDone, layersDone, total: scoreTotal, done: true };
@@ -4081,12 +3268,7 @@ async function mediumDabInner(name, point) {
     return;
   }
   const size = mediumTipSize(spec);
-  // 注意命名 ✓：**不要**叫 `api` ✗ —— 查看器自己有一个 `api(path)` 的 URL 助手 ✓，
-  // 同名局部变量会把它遮蔽 ✓，于是后面 `fetchOrLocal(api("/api/blob"))` 会调到一个对象上 ✗
-  //（实测报 "api is not a function" ✓ —— 这一条是靠 yanshiStats.medium 的可观测信号才立刻定位的 ✓）。
   const plugin = spec.instance.exports;
-  // v2：把上下文写进插件的输入缓冲 ✓ —— 笔尖色、目标处已有色、载墨、湿度 ✓。
-  // 目标色取**笔尖处画面的当前颜色** ✓（宿主能读画布 ✓，插件读不到 ✗）。
   if (typeof plugin.yanshi_input_ptr === "function") {
     const floats = plugin.yanshi_input_len() / 4;
     const input = new Float32Array(plugin.memory.buffer, plugin.yanshi_input_ptr(), Math.max(floats, 10));
@@ -4124,10 +3306,6 @@ async function commitMediumBitmap(rgba, region, spec, stamps) {
     log("介质上传失败：" + (upload.error_code || "unknown"), "#c33");
     return;
   }
-  // **画进"当前选中的图层"** ✓ —— 此前每落一笔都新建 `medium_<ulid>` ✗
-  // ⇒ 子 agent 画 37/49 笔就得到 37/49 个图层 ✓，`state.layerId` 还被悄悄改走 ✓，
-  // 于是"2–6 个图层"这种正常用法**根本做不到** ✓，而且笔迹散落在几十个层里 ✓。
-  // 只在**选中的图层不存在**时兜底新建一个 ✓（例如它已被删除 ✓）。
   let layerId = state.layerId || "layer_paint";
   const existing = await callTool("list_layers", {}, { refresh: false }).catch(() => ({}));
   const known = (existing.layers || []).some((layer) => layer.layer_id === layerId);
@@ -4143,11 +3321,7 @@ async function commitMediumBitmap(rgba, region, spec, stamps) {
   }
   const objectId = "dab_" + ulid();
   const bitmap = { blob_hash: upload.blob_hash, size: upload.size, mime_type: "image/x-yanshi-raw" };
-  // **一条原子说清一件事** ✓：介质描述符 `{id, version}` 随导入一起记下 ✓（设计 11.1 ✓）。
   //
-  // 此前这里是**两次**提交 ✗（导入 ✓ + `replace_object_data` 把描述符钉上去 ✓）✓。
-  // 实测每次原子提交都有实打实的成本（无内核实例、端到端 ✓）⇒ 合并成一次 ✓ 直接省下一笔 ✓，
-  // 而"描述符随原子记录"这个设计要求**一字不动**地满足 ✓（甚至更直白：就在这条原子上 ✓）。
   const imported = await callTool("import_image", {
     layer_id: layerId, object_id: objectId, bitmap, region,
     medium: { id: spec.id, version: spec.version },
@@ -4160,12 +3334,6 @@ async function commitMediumBitmap(rgba, region, spec, stamps) {
   window.yanshiStats.medium = Object.assign({}, window.yanshiStats.medium, {
     status: "dabbed", size: region.w, objectId, layerId, stamps,
   });
-  // **立刻只补"这一笔"的区域** ✓ —— 子 agent 报的 F4：每次介质落笔后约 **1 秒白闪** ✗
-  //（60ms 采样 40 帧里有 15 帧纯白 ✓）。白闪的成因是"内核把这一块重绘成空白 ✓，
-  // 然后要等一次**全视口**补画（`blitServerViewport` ✓，走 WS 的 heavy 分支 ✓）才恢复" ✓。
-  // 这里在**提交成功后立刻**按 `region`（正是这个补丁的范围 ✓）补一次 ✓
-  // ⇒ 内容**马上出现** ✓，而且只传这一块的字节 ✓（全量补画仍会随后发生 ✓，作为兜底 ✓）。
-  // 这是**加法** ✓：不改变任何既有路径 ✓，只是让画面更早正确 ✓。
   if (region && region.w > 0 && region.h > 0) {
     void blitServerBox([region.x, region.y, region.w, region.h]).then(() => {
       window.yanshiStats.mediumEarlyBlits = (window.yanshiStats.mediumEarlyBlits || 0) + 1;
@@ -4265,7 +3433,6 @@ async function importPsdFile(file) {
   const imported = await callToolChecked("import_psd",
     { layer_id: layerId, blob_hash: upload.blob_hash }, "导入 PSD");
   if (imported && imported.ok) {
-    // **把"只导入了什么"讲清楚** ✓（只读契约 ✓）：用户该知道图层结构没有进来 ✓。
     const source = imported.source || {};
     log("已导入 PSD 的**合成图**（" + (source.width || "?") + "×" + (source.height || "?") +
         "）—— 图层结构与蒙版没有导入（只读）");
@@ -4273,7 +3440,6 @@ async function importPsdFile(file) {
 }
 
 async function importLocalImage(file) {
-  // **先按签名认 PSD** ✓（不靠扩展名 ✓ —— 扩展名不可靠 ✓）。
   const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
   if (head.length === 4 && head[0] === 0x38 && head[1] === 0x42 && head[2] === 0x50 && head[3] === 0x53) {
     await importPsdFile(file);
@@ -4292,15 +3458,6 @@ async function importLocalImage(file) {
     method: "POST",
     headers: { "content-type": "image/x-yanshi-raw" },
     body: bytes,
-  // **★ 上传端点必须先看 `content-type` ✗ ★**（第 854 轮 ✓；**用户报 `"... is not valid JSON"` ✓**）：
-  //   **∴ 原来的错 ✗**：**无条件 `response.json()` 且**没有 `.catch` ✗**
-  //     ⇒ **∴ 于是**：**若响应不是 JSON ✗** ⇒ **∴ `JSON.parse`** 抛
-  //       ⇒ **∴ 它**变成**未处理的 Promise 拒绝 ✓****（**正是用户看到的 ✓）** ✓✓
-  //   **∴ 现在**：**非 JSON 就**如实返回一个错误对象 ✗** ⇒ **∴ 于是**：
-  //     **∴ 它**被**后面的 `if (!upload.ok)`**接住 ⇒ **∴ 走**已有的降级路径 ✓**** ✓✓
-  //   **∴ 且**补 `.catch` ✗** ⇒ **∴ 网络失败**也不会**抛到全局 ✓**** ✓✓
-  //   **∴ 教训 ✗**：**`web/` 是生成的 ✗** ⇒ **∴ 改它**会在**下次同步时消失 ✓**
-  //     （**∴ 实测**：**我在 `web/index.html` 里改过 ⇒ **`not_json` 出现 0 次 ✓）** ✓✓
   }).then(async (response) => {
     const ct = String(response.headers.get("content-type") || "");
     if (ct.indexOf("json") < 0) {
@@ -4314,8 +3471,6 @@ async function importLocalImage(file) {
     log("导入失败（上传）：" + (upload.error_code || upload.context?.detail || "unknown"), "#c33");
     return;
   }
-  // **★ blob_hash 必须非空 ✗ ★**：本地模式下 /api/blob 可能返回 ok:true 但 blob_hash 为空
-  //   （WASM 内核未加载时）⇒ 此时调 import_image 必报 missing_blob_hash ✗。
   if (!upload.blob_hash) {
     log("导入失败（上传）：服务端未返回 blob_hash（" + (upload.error_code || "unknown") + "）", "#c33");
     return;
@@ -4372,8 +3527,6 @@ async function switchDocument(docId, token, size) {
   // 显式传入的令牌优先（「另存为副本」刚创建文档时已经拿到令牌，避免再建一次文档）；
   // 否则交给 ensureDocument 去创建/打开并取回令牌。
   state.token = token || "";
-  // **新建时指定的尺寸** ✓（可选）：只在"真的要去创建"那条路上用得到 ✓；
-  // 带令牌（引用已有文档）时用不上 ⇒ 不传就沿用服务端缺省 ✓（行为与改动前一致 ✓）。
   state.pendingSize = size || null;
   state.localSeq = 0;
   state.undoStack = [];
@@ -4389,10 +3542,6 @@ async function switchDocument(docId, token, size) {
   state.viewport = { x: 0, y: 0, w: 1024, h: 1024 };
   sizeBoards(1024, 1024);
   if (state.token) {
-    // **★ 这两条是**核心装载**✗ ⇒ **∴ 必须**留痕** ✗ ★**（第 156 轮 ✓；**离线根因链 ✓）
-    //   **∴ 为什么 ✗**：**入口**（**第 9474 行 ✓）带 token**✗
-    //     ⇒ **∴ 走**下面第一条 ✓ ⇒ **∴ 而**它**若挂住**✗
-    //       ⇒ **∴ 后面**全部**不执行** ✓（**∴ 含** `void warmKernel()` ✓）**
     (window.__appMarks = window.__appMarks || []).push("switch:before-loadDocumentData");
     try {
       await loadDocumentData();
@@ -4413,36 +3562,13 @@ async function switchDocument(docId, token, size) {
   }
   // **装载之后必须按"文档自己的尺寸"重设画板**（真正修的那一处）：
   // 上面两行无条件把画板设成 1024²，而**只有 else 分支**会带着尺寸去创建文档；
-  // 「另存为副本」自带令牌 ⇒ 走 `loadDocumentData` ⇒ 而那个函数里**一处都没有** sizeBoards / docSize
-  // ⇒ 副本的画布就停在 1024² ✗（实测：源 262144 像素 = 512²，副本 1048576 = 1024² ✓）。
-  // ⇒ 不论走哪条分支，都在这里按**已装载文档**的尺寸重设一次；“新建”那路数值不变，行为不变。
   if (state.docSize && state.docSize.w > 0 && state.docSize.h > 0) {
     state.zoom = 1;
     state.displayScale = null;
-    // 第 1035 轮（临时诊断）：报出"谁走了装载路径"——
-    // 若吸管前出现这行 ⇒ **∴ 就是它把 zoom 设 1、viewport 归零** ✓。
     log("装载路径重置 zoom/viewport: doc=" + state.docId + " docSize=" + state.docSize.w + "x" + state.docSize.h);
     state.viewport = { x: 0, y: 0, w: state.docSize.w, h: state.docSize.h };
     sizeBoards(state.docSize.w, state.docSize.h);
   }
-  // **按 id 打开示例也要种入画面** ✓ —— 此前种入只挂在"点示例卡片"上 ✗
-  // ⇒ 收藏的链接、程序化打开（子 agent 的脚本 ✓）都只会得到一个**空文档** ✓，
-  // 而那看起来就像"示例是坏的" ✗（我自己的探针就这样误判过一次 ✓：按 id 切过去 ⇒ 墨 0 ✗）。
-  // `seedSampleIfEmpty` 只在"是已知示例 **且** 文档为空"时才动作 ✓ ⇒ 用户改过的示例绝不被覆盖 ✓。
-    // **★ 可选步骤必须**有界** ✗ ★**（第 155 轮 ✓；**离线根因链换来的 ✓）：
-    //   **∴ 症状 ✗**：**离线**✗ ⇒ **∴ `seedSampleIfEmpty()`**里一个**未缓存资源**的
-    //     `fetch`（**如** `/samples/<id>.png` ✓）**永远**挂着** ✗**** ✓✓
-    //     ⇒ **∴ 于是**：**本行**永不返回**✗
-    //       ⇒ **∴ 整条 `switchDocument()` 链**停住** ✗**** ✓✓
-    //       ⇒ **∴ 后面五步**（`ensurePaintLayer` 等 ✓）＋ `void warmKernel()`
-    //         **全部**不执行** ✗**** ✓✓
-    //         ⇒ **∴ 而** `initWasm()`**没跑**✗ ⇒ **∴ 内核**起不来** ✓**** ✓✓
-    //         ⇒ **∴ 实测**：`marks` **只到** `before-self-init`**✗
-    //           ＋ **`wasmState`**停在**「**检测中…**」** ✓**** ✓✓
-    //   **∴ 修法**：**给它** 5 秒上限**✗
-    //     ⇒ **∴ 超过就**当没种**✗ ⇒ **∴ 链**照常**往下走 ✓**** ✓✓
-    //   **∴ 为什么是**这里**✗**：**一处**就**保证**"**任何**可选步骤**✗
-    //     **∴ 都**不能**阻塞**核心初始化** ✓ ★**** ✓✓
     let seeded = false;
     try {
       seeded = await Promise.race([
@@ -4458,14 +3584,6 @@ async function switchDocument(docId, token, size) {
       await refreshPreview();
       await refreshLayers();
     }
-  // **打开就保证有图层可画** ✓（见 `ensurePaintLayer` 的说明 ✓）：
-  // 否则普通笔刷会被静默拒绝 ✗ —— 用户只会看到"点了没反应" ✗。
-    // **★ 初始化链必须**逐步留痕** ✗ ★**（第 154 轮 ✓；**离线卡点定位 ✓）：
-    //   **∴ 为什么 ✗**：**离线时**整页初始化**中断**✗
-    //     ⇒ **∴ 而**看不到**挂在哪一步** ✓**** ✓✓
-    //   **∴ 做法**：**每一步**后 push 一个标记**✗
-    //     ⇒ **∴ 判据**读 `__appMarks` **就能**直接说出**卡点 ✓**** ✓✓
-    //   **∴ 纯诊断 ✗**：**不**改任何行为 ✓**** ✓✓
     const markStep = (name) => {
       (window.__appMarks = window.__appMarks || []).push("open:" + name);
     };
@@ -4487,9 +3605,6 @@ async function ensureDocument() {
   const response = await fetch("/api/documents", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    // **尺寸来自调用方** ✓（新建对话框 ✓）；没给就退回 1024² —— 与改动前一致 ✓。
-    // 服务端 `POST /api/documents` 本来就是"打开或创建"语义 ✓ ⇒ 对已存在的文档，
-    // 这里的尺寸**不会被采用** ✓（它只用于创建那一次 ✓）。
     body: JSON.stringify({
       doc_id: state.docId,
       width: (state.pendingSize && state.pendingSize.w) || 1024,
@@ -4513,7 +3628,6 @@ async function loadDocumentData() {
   $("identity").textContent = state.docId + " · " + state.token.slice(0, 8) + "…";
   window.dispatchEvent(new Event("yanshi:document-ready"));
   void refreshUndoStatusFromServer();
-  // **首屏那句也要跟着语言** ✓（0010）：viewer.rs 占位句写死中文 ⇒ 首屏先按当前语言渲染、回执到再覆盖；渲染推迟到脚本跑完（uiTextTable 是靠后的 const，同步调撞 TDZ）。
   if (typeof state.remainingUndo !== "number") state.remainingUndo = 0;
   if (typeof state.remainingRedo !== "number") state.remainingRedo = 0;
   setTimeout(() => { try { updateUndoStatus(); } catch (_) { /* 只影响一行读数 ✓ */ } }, 0);
@@ -4523,40 +3637,11 @@ async function loadDocumentData() {
   // WASM 内核在后台预热，就绪后再换成客户端渲染——首帧因此不等待内核折叠。
   const bootStarted = performance.now();
   window.yanshiStats.bootAt = bootStarted;
-  // **★ 离线时**每一步都不许中断 boot**✗ ★**（第 369 轮 ✓；**离线内核起不来的根因链 ✓）：
-  //   **∴ 实测（**`__appMarks` ✓）**✗**：**标记**止于 `boot:loadEffectCatalog!Failed to fetch`**
-  //     ⇒ **∴ 而** boot 尾部这三步**原先**没有标记**✗ ⇒ **∴ 无法判断**谁抛了** ✓
-  //   **∴ 修法 ✗**：**① 每步加标记 ✗**（**∴ 下次一眼看出断点 ✓）
-  //     ＋ **② 取像素失败**不许中断 boot**✗
-  //       （**∴ 与** `initWasm` 里 `/health` 的处理**同一原则 ✓：**可选数据取不到要跳过 ✓）** ✓
   const bootMark = (name) => { (window.__appMarks = window.__appMarks || []).push("boot:" + name); };
-  // **★ 用 `try/finally` 保证**内核预热一定启动**✗ ★**（第 369 轮 ✓；**离线根因的**结构性修法** ✓）：
-  //   **∴ 实测（**`__appMarks` ✓）**✗**：**boot **在前面某一步之后**就断了**✗
-  //     ⇒ **∴ 而** `void warmKernel()` **在**最后一行**✗ ⇒ **∴ 于是**它**永远不执行** ✓
-  //       ⇒ **∴ 内核**永远不加载** ⇒ **∴ 离线**画不了** ✓ ★**** ✓✓
-  //   **∴ 为什么用 `finally` 而不是**逐个 try/catch**✗**：
-  //     **∴ 逐个加**要**穷举**每一步**✗ ⇒ **∴ 而**今天已经**两次**加错地方** ✓
-  //       （**∴ 366 轮判 `loadEffectCatalog` ✓、**367 轮判 `refreshLayers` ✓ ⇒ **∴ 都错了 ✓）**
-  //         ⇒ **∴ 而** `finally` **不依赖**我对哪一步抛的判断** ✓
-  //           ⇒ **★ 所以**：**无论**前面哪一步抛**✗ ⇒ **∴ 内核预热**一定被启动** ✓ ★**** ✓✓
-  //   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-  //     **∴ 收益**：**离线时内核**有机会起来**✗ ⇒ **∴ 离线**可用** ✓**** ✓✓
-  //     **∴ 代价**：**前序步骤的异常**被**吞掉**✗ ⇒ **∴ 而**那**就是**「**启动尽量完成**」的取舍** ✓
-  //       ⇒ **∴ 且**每一步**都留了标记**✗ ⇒ **∴ 异常**仍可查** ✓**** ✓✓
   try {
-    // **开机必须把「对象」与「批注」两个面板装出来** ✓（本轮修的真 bug ✗）：
-    //   这两步此前**只挂在** `switchDocument()` 的初始化链里 ✓，而开机的两条路都不走那里 ✗
-    //   ⇒ 带 token 打开一个**有对象**的文档 ⇒ 面板显示「当前图层还没有对象 ✓」**这句假话** ✗
-    //     （实测：`list_objects` 回 2 个对象 ✓ 而面板 0 行 ✗，只有手动点「刷新」才出来 ✓），
-    //   而挂在面板上的那些入口（重排、整组撤销、实例…）在人看来就像"全是坏的" ✗。
     bootMark("before-refreshObjects");
     await refreshObjects();
     bootMark("refreshObjects-ok");
-    // **介质选择器与 heavy 判定在两种渲染模式下都要认文档** ✓（第十一轮 ✓）：
-    //   `detectHeavyContent()` 原先只挂在 `resyncToServer()`（内核续传）末尾 ✓
-    //   ⇒ 服务端渲染模式里 `initWasm()` 直接返回、**根本没有续传** ✗
-    //     ⇒ 于是"重载后介质回到 example"（判据实测：文档最近一笔是 watercolor ✗）。
-    //   放在这里而不是 `warmKernel()` 里 ✓：这一步**两种模式都走到** ✓。
     bootMark("before-detectHeavy");
     await detectHeavyContent();
     bootMark("detectHeavy-ok");
@@ -4566,7 +3651,6 @@ async function loadDocumentData() {
     bootMark("before-refreshPreview");
     await refreshPreview();
     bootMark("refreshPreview-ok");
-    // **效果目录（「调整／滤镜」下拉）必须在这条启动路上装** ✓（0004）：首次进入走 loadDocumentData 时漏挂 loadEffectCatalog ⇒ 整卡不可用。
     bootMark("before-loadEffectCatalog");
     try { await loadEffectCatalog(); bootMark("loadEffectCatalog-ok"); }
     catch (error) { bootMark("loadEffectCatalog!" + String((error && error.message) || error).slice(0, 40)); }
@@ -4580,7 +3664,6 @@ async function loadDocumentData() {
   } catch (error) {
     bootMark("tail!" + String((error && error.message) || error).slice(0, 60));
   } finally {
-    // **★ 内核预热**必须启动 ✗ ★**（**∴ 与**前面的成功／失败无关 ✓）
     bootMark("before-warmKernel");
     void warmKernel();
   }
@@ -4593,9 +3676,6 @@ let documentPanelsBound = false;
 async function warmKernel() {
   (window.__appMarks = window.__appMarks || []).push("warm:enter");
   const started = performance.now();
-  // **面板接线必须排在 `initWasm()` 之前** ✓（本轮修的第二处 ✗）：
-  // 这三步原先挂在 `await initWasm()` **后面** ✗ ⇒ 内核起不来（离线 / wasm 取不到 ✓）
-  // 就**整段不执行** ✓ ⇒ 「对象」「批注」「检查点」三个面板的按钮**全都点不动** ✗，
   // 而它们与内核**没有任何关系** ✓（全部走 HTTP 工具 ✓）。接线本身是纯 DOM ✓，提前无害 ✓。
   if (!documentPanelsBound) {
     setupAnnotationPanel();
@@ -4603,10 +3683,7 @@ async function warmKernel() {
     setupCheckpointPanel();
     documentPanelsBound = true;
   }
-  // **★ 本地部署：文档原子缺失就补上**（2026-11-05）
-  //   症状：PWA 打开本地还没有的 doc ⇒ 只补图层、没有 `create_document` ⇒ 内核认为文档
   //     **0×0** ⇒ 区域渲染回空字节 ⇒ **画布全白、落笔没有像素**，而工具全回 `ok`（静默）。
-  //   做法：`has_create_document === false` ⇒ 写 `create_document`（`new_document` 幂等），
   //     放在 `warmKernel`（`loadDocumentData` 里本地层可能还没接管 `fetch`，实测没执行）。
   //   留信号：`yanshiStats.docAtomRepair` = created／present／failed:<原因>。
   if (typeof window !== "undefined" && window.__pwaLocalOnly === true) {
@@ -4624,7 +3701,6 @@ async function warmKernel() {
         }, { refresh: false });
         const ok = !!(made && made.ok);
         window.yanshiStats.docAtomRepair = ok ? "created" : "failed:" + JSON.stringify(made).slice(0, 120);
-        // **成功与失败都要留痕** ✗：补不上 ⇒ 后面一定是白画布 ✓ ⇒ 必须能看出来 ✓。
         log("本地文档没有创建原子 ⇒ " + (ok
           ? "已补写 " + made.width + "×" + made.height
           : "补写失败：" + JSON.stringify(made).slice(0, 140)), ok ? "" : "#c33");
@@ -4675,13 +3751,10 @@ async function warmKernel() {
 /// ③ 缩略图/历史走服务端路径刷新 ✓。
 async function refreshAfterHistoryStep() {
   if (state.wasm) {
-    // 整量重建（增量在编号分歧下不可靠 ✗）。注意它内部成功时会调一次
     // `renderViewport()` —— heavy 文档下那是空白补丁 ✗，下一步的服务端补画会盖掉它 ✓。
     await loadKernel(0);
   }
-  // 画布权威 = 服务端像素 ✓（内核对 heavy 文档只能给出空白补丁 ✗）。
   needsServerPixels = true;
-  // 历史步进后「空白」是权威（撤销到空文档就该是白布）⇒ 放行 allowBlank。
   await queueServerBlit(null, { allowBlank: true });
   await refreshPreview(true); // 缩略图走服务端路径（跳过内核乐观分支 ✓）
   scheduleThumbRefresh();
@@ -4690,11 +3763,6 @@ async function refreshAfterHistoryStep() {
 
 /// ⇒ 现在只问服务端 ✓：`undo_last` 是**整笔**的 ✓，并**回报还剩几笔** ✓ ⇒ 界面照它显示 ✓。
 async function undoOnce() {
-  // **「撤销一次跳转」排在「撤销一笔」前面** ✓（第 14 轮 ✓）：
-  //   跳转**不是一笔编辑** ✓（设计 13.2：历史步进是导航 ✓）⇒ 服务端的 `undo_last` 撤的是**手势**✓
-  //   ⇒ 它**撤不到**"跳转"这件事 ✓（实测 ✓：跳完点撤销 ⇒「没有可撤销的笔迹」✓、画布仍停在跳过去那一格 ✓）
-  //   ⇒ 而「回到此处」已经对用户说了「可点撤销回到跳转前」✓ ⇒ **那句话必须有人执行** ✓
-  //   ⇒ 跳转时记下的正是**跳转前的头部**（`kind:"head"` ✓）⇒ 撤销 = 再 `revert_to` 回它 ✓。
   const headEntry = state.undoStack.find((entry) => entry && entry.kind === "head");
   if (headEntry) {
     const jumpedBack = await callTool("revert_to", { atom_id: headEntry.id }, { refresh: false });
@@ -4715,15 +3783,12 @@ async function undoOnce() {
     return;
   }
   if (!value.undone_count) {
-    // **把服务端的话原样说出来** ✓（"没有可撤销的"是**事实** ✓，不是静默无反应 ✗）。
     log(value.message || "没有可撤销的笔迹", "#c93");
   } else {
     log("已撤销 " + value.gestures_undone + " 笔（" + value.undone_count + " 条原子）✓｜还剩 " +
         value.remaining_gestures + " 笔", "#2a2");
   }
-  // **数字以服务端为准** ✓。
   state.remainingUndo = value.remaining_gestures;
-  // **对称更新** ✓：撤销掉的笔变为可重做 ✓（C/S 实测：不写这行重做按钮永远禁用 ✗）。
   if (value.undone_count) {
     state.remainingRedo = (typeof state.remainingRedo === "number" ? state.remainingRedo : 0) +
       (value.gestures_undone || value.undone_count || 0);
@@ -4746,7 +3811,6 @@ async function redoOnce() {
     log("已重做 " + value.gestures_redone + " 笔（" + value.redone_count + " 条原子）✓", "#2a2");
   }
   state.remainingRedo = value.remaining_gestures;
-  // **对称更新** ✓：重做回来的笔变为可撤销 ✓。
   if (value.redone_count) {
     state.remainingUndo = (typeof state.remainingUndo === "number" ? state.remainingUndo : 0) +
       (value.gestures_redone || value.redone_count || 0);
@@ -4773,13 +3837,11 @@ async function refreshUndoStatusFromServer() {
     if (typeof n === "number") {
       state.remainingUndo = n;
       // **可重做也要一起读**（2026-11-05）：原来只有 undo/redo 的响应才写 `remainingRedo`
-      // ⇒ 没点过重做的页面这一格永远是「—」（两个数其实在同一个响应里）。
       const r = value.redoable_gestures;
       if (typeof r === "number") state.remainingRedo = r;
       updateUndoStatus();
     }
   } catch (_) {
-    // 查询失败不该影响落笔 ✓ —— 按钮维持原状（保守：可能仍然禁用 ✓）。
   }
 }
 
@@ -4795,11 +3857,6 @@ function updateUndoStatus() {
   }
   const undo = document.querySelector('button[data-tool="undo"]');
   const redo = document.querySelector('button[data-tool="redo"]');
-  // **"计数未知"也算不可用** ✗（判据实测：空栈时 `undo.disabled === false` ✓ ⇒ 按钮可点却没反应 ✓）。
-  // `undoCount` 为 `null` 表示未知 ✓，而 `null === 0` 是假 ✗ ⇒ 老代码保持可点 ✗。
-  // ⇒ 未知时**先禁用** ✓，等计数到达再启用 ✓（不给"看着能点"的中间态 ✗）。
-  // **但有一次待撤销的跳转时**必须可点 ✓（第 14 轮 ✓）：那个计数说的是"还能撤几**笔**"✗
-  //   ⇒ 而跳转不是一笔 ✓ ⇒ 只看计数会把「可点撤销回到跳转前」这句承诺**锁死** ✗。
   const pendingJumpUndo = state.undoStack.some((entry) => entry && entry.kind === "head");
   if (undo) undo.disabled = !pendingJumpUndo && (undoCount === null || undoCount === 0);
   if (redo) redo.disabled = redoCount === null || redoCount === 0;
@@ -4852,18 +3909,13 @@ async function applyEffect() {
     try {
       params = JSON.parse(text);
     } catch (error) {
-      // **先拦后送** ✓：语法不过就没出门 ⇒ 一个原子都不会有 ✗ 这话必须写在卡上而不只是日志。
       sayEffect("参数不是合法 JSON ⇒ 没有发送请求、没有写入任何改动。");
       log("参数不是合法 JSON：" + error.message, "#c33");
       return;
     }
   }
-  // **"应用"与"更新"分流** ✓：正在编辑某个效果时就**改它** ✓，否则**新建** ✓。
   //
-  // `update_adjustment` / `update_filter`（设计 §792 一带的调整与滤镜 ✓）此前在查看器里**零引用** ✗
-  // ⇒ 用户"加完想再调一调"做不到 ✓ —— 与"标注/实例组/检查点/矢量互转"是**同一类缺口** ✓。
   // 两条工具的真实签名 ✓：`{object_id, params（覆盖）, opacity?}` ✓（`enabled` **不吃** ✓
-  // 实测回「update_adjustment 不接受参数 enabled（拼写错误？）；可用参数：object_id, params, opacity」✓）。
   const updating = editingEffectId !== null && editingEffectId !== undefined;
   const probe = await effectProbeRegion();
   const before = await effectReadback();
@@ -4886,14 +3938,11 @@ async function applyEffect() {
     const detail = (value && value.context && value.context.detail) || (value && value.reason) || "";
     log((updating ? "更新" : "应用") + "失败：" + code + (detail ? " " + detail : ""), "#c33");
     if (code === "endpoint_not_local") {
-      // **请求根本没出门** ✓（与区域填充同一口径 ✓）：说成"服务端拒绝"会把人送去翻服务端日志 ✗
-      // 而该改的其实是那个勾选 ✓。
       stageNotice("这一步没有成功：" + code);
       sayEffect((updating ? "未更新" : "未写入") + "：本地内核没有这个端点（这次请求没到服务端）⇒ 勾回「服务器渲染」再试。");
       return;
     }
     stageNotice("这一步没有成功：" + code);
-    // **服务端的中文 detail 只进日志** ✓（与减淡加深同一口径 ✓）：贴上卡就成了英文界面夹整句中文 ✗。
     sayEffect((updating ? "未更新" : "未写入") + "：" + refusalVenue() + "拒绝了这一步（错误码 " + code +
       " · 完整原因见下方日志）。拒绝时不落原子 ⇒ 画面不会动。");
     return;
@@ -4903,8 +3952,6 @@ async function applyEffect() {
   const after = await effectReadback();
   const hashAfter = await effectFingerprint(probe.region);
   const pixelsAfter = await effectSamples(probe.points);
-  // **新对象从两次回读的差集里认** ✓：`add_adjustment` 的回执里**没有** `object_id`（实测 ✗）
-  // ⇒ 界面不自己编号 ✗。更新那一条本来就有 id ⇒ 直接按 id 回读。
   const target = updating ? after.byId[editingEffectId]
     : after.list.find((effect) => effect && !before.byId[effect.object_id]);
   if (!target) {
@@ -4915,8 +3962,6 @@ async function applyEffect() {
   const echoParams = JSON.stringify(target.params || {});
   const layerOf = target.layer_id === undefined ? state.layerId : target.layer_id;
   const onLayer = after.list.filter((effect) => String(effect.layer_id) === String(layerOf)).length;
-  // **动没动 = 服务端两个哈希比出来** ✓（界面不推算像素 ✗）；取不到哈希时**如实说没法验证**✓
-  // 绝不沿用上半句的"已新建"糊过去 ✗。
   const verified = hashBefore.hash !== null && hashAfter.hash !== null;
   const movedPicture = verified && hashBefore.hash !== hashAfter.hash;
   let conclusion;
@@ -4926,7 +3971,6 @@ async function applyEffect() {
   const line = ["已" + (updating ? "更新" : "新建") + " " + label + " " + echoName +
     "（参数 " + echoParams + "）⇒ " + conclusion];
   if (movedPicture) {
-    // **给一个真数字** ✓：取第一个读数变了的服务端取样点（`sample_colors` 的合成读数 ✓）。
     const moved = (pixelsBefore || []).findIndex((point, index) => {
       const later = (pixelsAfter || [])[index];
       return point && later && point.rgba && later.rgba && point.rgba !== later.rgba;
@@ -4954,33 +3998,17 @@ async function applyEffect() {
 function sayEffect(line, verdict) {
   const out = $("effectInfo");
   if (out) out.textContent = line;
-  // **「指纹没变 ⇒ 空操作」这句只在它成立的时候才许出现** ✓（第七轮 ★ 真截图抓出来的 ✓）：
-  // 它原本是**常设**挂在卡上的一句说明 ⇒ 于是三种状态里有两种它都在说假话——
   // ① 画面**真的动了**（截图上「画面确实动了 · 实测 [200,50,50,255] → [200,143,0,255]」底下
-  //    紧接着一句「指纹没变 ⇒ 这一笔对画面是空操作」✗ 自相矛盾）；
-  // ② 这一步**被拒/没出门**（截图上「未写入…」底下同一句 ✗ 而"这一笔"根本没落原子 ✓
   //    把"没写成"说成"写成了但没效果"正是这张卡本轮一直在消灭的那类谎）。
-  // 只降亮度（`opacity:.62`）挡不住 ✗ 它说的仍然是一句与此刻无关的话 ✓ 所以改成**按状态挂**：
-  // 缺省隐藏 ⇒ 只有"写成了而服务端整幅合成逐字节没变"那一种情况下才出现 ✓（判据 ③′ 钉住可见性）。
-  // 顺带一条：那句说明的**文案**后来被 `ui-text-density` 判成"界面上的大段解释"✗ 长解释已挪进
-  // `#effectNote` 的 `title=` ✓ 屏幕上只剩一句短的 ⇒ **这里管的只有"挂不挂"** ✓ 与文案无关 ✓。
   const note = $("effectNote");
   if (note) note.hidden = !(verdict && verdict.noOp);
 }
 
-// **拒绝这句话该把责任说给谁** ✓（第七轮实测抓出来的 ✓）：关掉「服务器渲染」之后 ✗
-// 请求走的是**本地内核** ✓ 那一臂的失败若还说成"**服务端**拒绝了这一步" ✗
-// 就会把人送去翻服务端日志 ✓ 而该看的是本地内核（判据 `browser-effect-card-truth.mjs` ⑩ 钉的就是这条 ✓）。
 // 路由由 `serverRenderPreferred()` 说了算 ✓ 界面不自作主张猜 ✗
-// 所以这里读的是**同一个函数**——话说的是这一笔**实际走过的路** ✓。
 function refusalVenue() {
   return serverRenderPreferred() ? "服务端" : "本地内核";
 }
 
-// **错误码要从响应里读全** ✓（第七轮实测抓出来的同族缺陷 ✓）：服务端把码放在 `error_code` ✓
-// 而本地内核那一臂放在 `error` ✓（`api-local.js` 的 `p2Bad` 形状 ✓）。本页面**通用**的失败分支
-// 早就两个都读（`错误 invalid_argument：…` 那一句就是它写的 ✓）⇒ 只有这张卡只读 `error_code`
-// ✗ 于是本地那一臂念成「错误码 unknown」✗ 而日志里明明写着具体的码 ⇒ 同一事件两个码 ✗。
 function failureCode(value) {
   return String((value && (value.error_code || value.error)) || "unknown");
 }
@@ -5038,7 +4066,6 @@ async function effectProbeRegion() {
     box = box ? [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x + w), Math.max(box[3], y + h)]
       : [x, y, x + w, y + h];
   }
-  // 文档里一个对象都没有 ⇒ 只能钉在画布中心（这话仍然只是"取样在哪"✓ 不是"画面没变"✓）。
   if (!box) box = [Math.floor(docW / 2), Math.floor(docH / 2), Math.floor(docW / 2) + 1, Math.floor(docH / 2) + 1];
   const left = Math.max(0, Math.min(docW - 1, Math.floor(box[0])));
   const top = Math.max(0, Math.min(docH - 1, Math.floor(box[1])));
@@ -5118,11 +4145,7 @@ async function refreshEffects() {
   const value = await callTool("list_effects", {}, { refresh: false });
   const list = $("effectsList");
   if (!value.ok) {
-    // **读取失败也要说清是"谁"没读到** ✓（第七轮 ★ 看真截图复核才补的 ✗）：本地那一臂的截图上 ✓
-    // 回执行已经说实话（「未写入：**本地内核**拒绝了这一步」✓ ㉟ 的成果）✓ 可**紧接底下那一行**只念
     // 「读取失败：endpoint_not_local」⇒ 一个裸码 ✗ 人只能猜是"服务端读不到我的效果"还是"本机没这端点"✓
-    // 同一张卡上同一件事 ✗ 一句说责任一句不说 ⇒ 走 ㉟ 那一对 `refusalVenue()`／`failureCode()`
-    // （责任与码**同源** ✓ 英文那侧走 m40 模式词条 ✓ 两个 venue 词与 m39 用同一本映射 ✗ 不另发明）。
     list.textContent = uiText("读取失败（" + refusalVenue() + "）：" + failureCode(value));
     return;
   }
@@ -5136,17 +4159,13 @@ async function refreshEffects() {
     const row = document.createElement("div");
     // 字段名以 `list_effects` 的响应为准：adjustment_type / filter_name / params / layer_id。
     const name = effect.adjustment_type || effect.filter_name || effect.name || "?";
-    // **行内不写中文** ✓（对象号与不透明度是数据 ✓ 第七轮补上 ✓）：
-    // `opacity=0` 的调整**在画面上不起作用** ✗ 不写出来就又一条"看着挂着、其实没动"的谎 ✓。
     row.textContent = name + " " + JSON.stringify(effect.params || {}) + " @" + (effect.layer_id || "-") +
       " · obj=" + (effect.object_id || "-") + " · α=" + (effect.opacity === undefined ? "?" : effect.opacity);
-    // **点一行就进入"编辑它"** ✓（这也是"更新"与"新建"的分界 ✓）。
     row.style.cursor = "pointer";
     row.title = "点一下：编辑这个" + (effect.type === "adjustment" ? "调整" : "滤镜") + " ✓";
     if (effect.object_id === editingEffectId) row.style.outline = "1px solid #ffd166";
     row.addEventListener("click", () => {
       editingEffectId = effect.object_id || null;
-      // 把**它现在的参数**装进输入框 ✓ —— 用户改一个数就能更新 ✓，不必从头敲 JSON ✓。
       const box = $("effectParams");
       if (box) box.value = JSON.stringify(effect.params || {});
       const kindBox = $("effectKind");
@@ -5156,7 +4175,6 @@ async function refreshEffects() {
       log("正在编辑「" + name + "」✓ —— 改好参数后点「更新这个」✓");
       renderEffectsRowHighlight();
     });
-    // **每行一个出口** ✓（`delete_object` ✓ 实测能删效果对象并让画面复原 ✓）。
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = uiText("删");
@@ -5289,38 +4307,19 @@ async function refreshHistory() {
   const kind = $("historyKind").value;
   const actor = $("historyActor").value;
   const args = { limit: 200 };
-  // **★ 排序交给**服务端／本地层** ✗ ★**（第 187 轮 ✓；**PWA 实测 P2-4 ✓）：
-  //   **∴ 原来这里**只做 `.slice().reverse()`**✗
-  //     ⇒ **∴ 那**顶多得到**"**最早的 200 条里的倒序 ✓"**✗
-  //       ⇒ **∴ 而**不是**"**最新的 200 条 ✓" ✓**** ✓✓
-  //   **∴ 现在 ✗**：**要** `order: "desc"`**✗
-  //     ⇒ **∴ 服务端**回**最新的 200 条 ＋ 从新到旧** ✓**** ✓✓
-  //     ＋ **∴ 本地层（**`api-local.js` ✓）**支持**同一个 `order`** ✓
-  //       ⇒ **★ 所以**：**两边**语义一致 ✓ ★**** ✓✓
   args.order = "desc";
   if (kind) args.kind = kind;
   if (actor) args.actor = actor;
   const value = await callTool("get_log", args, { refresh: false });
   const list = $("history");
   if (!value.ok) {
-    // **与效果卡那一格同一对帮手** ✓（第八轮 ✓）：只念 `error_code` 时，
-    // 本地那一臂的码在 `error` 里 ⇒ 历史卡会念成裸码／`unknown` ✗；
-    // 而"哪条路"（服务端／本地内核）此前**根本没说** ✗ ⇒ 读的人得自己猜去哪翻日志 ✓。
-    // 整句走 `m40` 词条（`viewer-app.js` 的 `i18nText` ✓）⇒ 英文模式不新增翻译 ✓。
     list.textContent = uiText("读取失败（" + refusalVenue() + "）：" + failureCode(value));
     return;
   }
-  // **从新到旧** ✓（用户要求 ✓／PWA 实测 P2 ✓）：`get_log` 按 seq 升序返回 ✓ ⇒ 这里反转 ✓。
   // 注意 `limit: 200` 的含义是"最早的 200 条"里的倒序 ✓ —— 超过 200 条的文档
-  // 要拿"最新的 200 条"需服务端支持倒序（`get_log` 加 `order` 参数，见 README ✓）。
-  // **★ 不再自行反转 ✗ ★**（第 187 轮 ✓）：**排序已由**服务端／本地层**按 `order` 做好** ✓
-  //   ⇒ **∴ 这里**再反转**会把降序**又翻回升序** ✗ ✓
   const atoms = value.atoms || [];
   historyAtoms = atoms;
   list.innerHTML = "";
-  // **★ 层名小表 ✓**（用户报告 2026-10-09 ✓／第 443 轮实测 ✓）：
-  // **`create_layer` 的 payload 自带 `name`** ✓（如 "Chamber Architecture" ✓）⇒
-  // **∴ 从**同一份 `atoms`**里收表 ✓ ⇒ **零额外请求 ✓、零新数据 ✓**。
   const _layerNames = {};
   for (const _a of atoms) {
     const _p = _a.payload || {};
@@ -5332,7 +4331,6 @@ async function refreshHistory() {
     const seq = document.createElement("span");
     seq.className = "seq";
     seq.textContent = "#" + atom.seq;
-    // **历史行首加时间列** ✓（0016）：只有序号看不出何时发生 ⇒ HH:MM:SS（title 给完整时间），取不到时间戳就不加（宁缺勿假）。
     const rawStamp = atom.timestamp || atom.ts || null;
     if (rawStamp) {
       const when = new Date(rawStamp);
@@ -5346,7 +4344,6 @@ async function refreshHistory() {
     }
     const kindLabel = document.createElement("span");
     kindLabel.className = "kind";
-    // **语义显示** ✓：喷枪/介质笔触在内核是 `import_image` 原子（位图块 + blob），
     // 但用户看到的应该是"我画了一笔"而不是"我导了张图"。payload 里自带 `medium` 字段，
     // 有它就是笔触，没有才是真正的图片导入。
     const _kind = atom.kind;
@@ -5357,22 +4354,13 @@ async function refreshHistory() {
     }
     kindLabel.textContent = _displayKind;
     kindLabel.title = _kind + (_displayKind !== _kind ? " → " + _displayKind : ""); // 悬停看原始 kind ✓
-    // **★ 让每一行能**看出它属于哪个层 ✗**（用户报告 2026-10-09 ✓）：
-    // **∴ 实测**（第 441 轮**解包 ✓**）：**`import_image` 的 `payload` 里**本来就有
-    // `layer_id` ＋ `width`／`height`** ✓ ⇒ **∴ 这里**只把已有数据渲染出来 ✗，
-    // **不加任何新信息 ✓**（**加信息才是撒谎 ✓**）。**∴ 且**取不到就**不加**✗**（**宁缺勿假 ✓**）。
     const _pl = atom.payload || atom.args || {};
     if (_pl && _pl.layer_id) {
       const layerLabel = document.createElement("span");
       layerLabel.className = "layer";
-      // 图层名是**用户数据** ✓ ⇒ 与上面的 `.layer-name`／图层下拉同一条口径 ✓。
       layerLabel.dataset.i18n = "off";
       const _name = _layerNames[_pl.layer_id] || (state.layerNames && state.layerNames[_pl.layer_id]) || "";
       layerLabel.textContent = _name || String(_pl.layer_id);
-      // **这一格是 `max-width:80px` ＋ ellipsis 的定宽列** ✓（`viewer.css` 的 `#history .layer` ✓）
-      // ⇒ `layer_default` 这种 13 字符的 id **必然被裁成 "layer_defaul…"** ✗。
-      // `kind`／`actor` 两格都给了 `title` ✓，唯独这格没给 ✗ ⇒ 鼠标扫过看不出是哪一层。
-      // 名字和原始 id 一起放进 title ✓（看到裁断的名字时也能核对到底层 id ✓）。
       layerLabel.title = _name ? _name + "（" + String(_pl.layer_id) + "）" : String(_pl.layer_id);
       row.appendChild(layerLabel);
     }
@@ -5386,7 +4374,6 @@ async function refreshHistory() {
     actorLabel.className = "actor";
     actorLabel.textContent = atom.actor;
     actorLabel.title = atom.actor;
-    // **详情** ✓（本轮补 ✓）：`get_atom` 把这一条的**净荷**取回来 ✓ ⇒ 才知道它改了什么 ✓。
     const detail = document.createElement("button");
     detail.type = "button";
     detail.textContent = uiText("详情");
@@ -5395,13 +4382,7 @@ async function refreshHistory() {
     jump.textContent = uiText("回到此处");
     jump.addEventListener("click", async () => {
       // `revert_to` 通过 declare_head 回到该时刻；它本身也是一个原子，所以可被撤销。
-      // **"跳转前的头"必须在跳转之前取** ✓（第 496 轮 ✓）：原先它在 `revert_to` **之后**才读 ✗
-      // ⇒ 读到的其实是**跳转之后**的头 ✓ ⇒ `undoStack` 里记的是"跳转后的位置" ✓
-      // ⇒ **撤销"回到此处"会跳回跳转后，而不是跳转前** ✗ ⇒ 与"可撤销"的承诺不符 ✓。
-      //（这与判据那边 `fingerprintBeforeJump` 的错**同源** ✓：都是"把前值取在了后值之后" ✓。）
       const headBefore = currentHeadAtomId();
-      // **目标 id 要在发请求之前就知道有没有 ✓**：带着 `undefined` 发出去只会换来一个
-      // 服务端 400 ✓，而那句话说的是"参数没带上"✓ —— **是本端的问题 ✓，不该让用户在服务端的报错里猜 ✓**。
       const targetAtomId = atomIdOf(atom);
       if (!targetAtomId) {
         log("回到此处失败：这一条原子没有 id（日志里没有它就没法定位跳转目标）", "#c33");
@@ -5413,8 +4394,6 @@ async function refreshHistory() {
         return;
       }
       // 「回到此处」= 一条 declare_head 原子。rewind 之前的原子已不可撤销
-      // （服务端会正确地拒绝：目标原子位于当前求值起点之前 ✓）。
-      // 因此「撤销这次跳转」的实现是**再跳回跳转前的那个原子** ✓：
       // 记住跳转前的头部 id，把它作为撤销条目（kind=head）。
       state.undoStack = headBefore ? [{ kind: "head", id: headBefore }] : [];
       state.redoStack = [];
@@ -5423,8 +4402,6 @@ async function refreshHistory() {
       await refreshAfterHistoryStep();
     });
     // **别忘了把它挂上去** ✓ —— 我第一版只**创建**了「详情」按钮 ✗、没加进 `append` ✓
-    // ⇒ 真机验收里按钮文字只有「回到此处」✗ ⇒ **创建了不等于挂上了** ✓
-    //（本会话第二次同类 ✓：另一处是「写了补丁但写后校验失败」✓ ⇒ 两次都是**看执行结果才发现** ✓）。
     row.append(seq, kindLabel, actorLabel, detail, jump);
     list.appendChild(row);
   }
@@ -5545,7 +4522,6 @@ function positionAnnotationPins() {
     });
     layer.appendChild(pin);
   }
-  // 图钉层与画布对齐 ✓（画布可能因为面板折叠而移动 ✓）。
   const rect = board.getBoundingClientRect();
   const stage = board.parentElement.getBoundingClientRect();
   layer.style.left = Math.round(rect.left - stage.left) + "px";
@@ -5579,7 +4555,6 @@ function renderAnnotationList() {
     text.value = annotationTextOf(item);
     text.placeholder = "写点什么…";
     text.addEventListener("change", async () => {
-      // **真实参数** ✓：`content` 是**字符串** ✓（我第一版写成 `patch: {text}` ✗ —— 猜的 ✗）。
       await callToolChecked("update_annotation",
         { annotation_id: item.id, content: text.value }, "改标注");
       await refreshAnnotations();
@@ -5607,8 +4582,6 @@ function renderAnnotationList() {
       await callToolChecked("delete_annotation", { annotation_id: item.id }, "删除标注");
       await refreshAnnotations();
     });
-    // **拒绝** ✓（`reject_annotation` ✓）—— 与「解决」并列 ✓：
-    // 解决表示"认可并处理了" ✓、拒绝表示"这条不成立" ✓，两者都会从待处理里消失 ✓。
     const reject = document.createElement("button");
     reject.type = "button";
     reject.textContent = uiText("拒绝");
@@ -5642,13 +4615,11 @@ function renderCheckpointList() {
     list.appendChild(empty);
     return;
   }
-  // **新的在上面** ✓（越靠后打的越靠前 ✓，符合"最近用过的"直觉 ✓）。
   for (const item of checkpointCache.slice().reverse()) {
     const row = document.createElement("div");
     row.className = "annotation-row";
     const head = document.createElement("div");
     head.className = "annotation-head";
-    // **存档名是服务端落盘的持久数据** ✓（0012）：只翻显示前缀（认出「存档 HH:MM:SS」形状才换），不许改数据本人。
     const rawName = (item.name || item.checkpoint_id || "").slice(0, 28);
     const stamp = /^存档\s+(\d{1,2}:\d{2}:\d{2})$/.exec(rawName);
     head.textContent = (stamp ? uiTemplate("存档 {time}", { time: stamp[1] }) : rawName) +
@@ -5663,7 +4634,6 @@ function renderCheckpointList() {
       const done = await callToolChecked("restore_checkpoint", { checkpoint_id: id }, "回到存档点");
       if (done && done.ok) {
         log("已回到存档点「" + (item.name || id) + "」—— 原子都还在日志里 ✓，随时可以再前进 ✓");
-        // **必须 resync** ✓：HEAD 跳变之后，画布要由服务端权威像素重新铺 ✓。
         await resync();
         await refreshCheckpoints();
   await refreshSuggestions();
@@ -5691,13 +4661,6 @@ async function createCheckpoint() {
     String(now.getMinutes()).padStart(2, "0") + ":" + String(now.getSeconds()).padStart(2, "0");
   const created = await callToolChecked("checkpoint", { name, message: "来自编辑器的存档点" }, "打存档点");
   if (created && created.ok) {
-    // **整句模板** ✓（0046）：实测英文界面里这条仍是中文 ✗
-    // **回执要显示名，不是数据名** ✓（0047）：数据名固定是「存档 HH:MM:SS」形状 ✓（要跨语言稳定 ✓），
-    // 显示层本来就有 `存档 {time}` 的九语词条 ✓；但回执直接拿 `name`（数据名）⇒ 非中文界面照样中文 ✗。
-    // ⇒ 这里只做一件小事：把规范形状换成显示名再进模板 ✓（数据本身不动 ✓）。
-    // **默认存档只报时刻** ✓（0048）：改成"显示名"后 ja/de 出现重复词
-    //（セーブポイント「セーブポイント …」／Sicherungspunkt „Speicherpunkt …“）✗
-    // ⇒ 默认形状回执只给时刻 ✓（列表里仍是完整名字 ✓），用户自命名的照旧显示原话 ✓。
     const stamp = /^存档\s+(\d{2}:\d{2}:\d{2})$/.exec(name);
     const label = stamp ? stamp[1] : name;
     log(uiTemplate("已打存档点「{name}」✓", { name: label }));
@@ -5786,7 +4749,6 @@ async function instanceCheckedObject() {
   const master = ids[0];
   if (!state.layerId) return;
   const instanceId = "inst_" + ulid();
-  // 偏移一点 ✓ ⇒ 新实例不会**正落在 master 上面**（否则看起来"没反应" ✗）。
   const created = await callToolChecked("create_instance", {
     instance_id: instanceId, layer_id: state.layerId, master_id: master,
     local_transform: { dx: 24, dy: 24 },
@@ -5889,7 +4851,6 @@ async function moveCheckedObjectZ(delta) {
   if (!state.layerId) return;
   const listed = await callTool("list_objects", { layer_id: state.layerId, include_hidden: true }, { refresh: false });
   const objects = (listed && (listed.objects || listed.items)) || [];
-  // 自底向上排 ✓；同 z_index 时保持服务端返回的先后 ✓（本地不该造出第二种顺序 ✗）。
   const order = objects
     .map((item, index) => ({ id: item.object_id, z: item.z_index || 0, index }))
     .sort((a, b) => (a.z - b.z) || (a.index - b.index))
@@ -5976,7 +4937,6 @@ async function applyReferenceTweak() {
     } else {
       window.__referenceView = { hash, position: null };
     }
-    // 走 `resize` ⇒ 同一处理函数（重读偏好 + 重摆几何 ✓），不在这里复制一遍逻辑 ✓。
     window.dispatchEvent(new Event("resize"));
   }
 }
@@ -6112,7 +5072,6 @@ function drawHistogram(data) {
     const buckets = channels[key] || [];
     for (const value of buckets) if (value > peak) peak = value;
   }
-  // `log1p` 让 0 落在 0、峰值落在满高 ✓；小桶被抬到肉眼可见 ✓（顺序与相对高低不变 ✗ 不撒谎 ✓）。
   const scale = (value) => (Math.log1p(value) / Math.log1p(peak)) * (height - 2);
   context.globalCompositeOperation = "lighter";
   for (const [key, color] of series) {
@@ -6174,8 +5133,6 @@ async function serverExportPng() {
   const h = Number(($("exportServerH") || {}).value || 0);
   const args = { path: "web_export_" + Date.now() + ".png" };
   if (w > 0 && h > 0) { args.width = w; args.height = h; }
-  // **期 4 补齐**：region（四个框填齐才生效 ✓）＋ lod（取样档位 ✓）。
-  // 口径与服务端一致：**不静默夹** ✗ —— 空着就是不传（整幅 / 缺省 0）✓。
   const regionNum = (id) => {
     const raw = ($(id) || {}).value;
     if (raw === undefined || raw === null || String(raw).trim() === "") return NaN;
@@ -6245,14 +5202,12 @@ async function convertCheckedObjects(tool, what, idField, prefix) {
   const failed = [];
   for (const objectId of ids) {
     const args = { object_id: objectId };
-    // 目标 id 可选 ✓；显式给一个**可读的前缀** ✓，便于在对象列表里认出来 ✓。
     args[idField] = prefix + ulid();
     const result = await callToolChecked(tool, args, what);
     if (result && result.ok) done += 1;
     else failed.push(objectId);
   }
   if (done > 0) log("已" + what + " " + done + " 个对象 ✓" + (failed.length ? "（" + failed.length + " 个失败 ✗）" : ""));
-  // **转换会改变对象的呈现** ✓ ⇒ 走一次 resync ✓（服务端权威像素 ✓）。
   if (done > 0) await resync();
   await refreshObjects();
 }
@@ -6268,8 +5223,6 @@ async function refreshComments() {
   const list = $("commentList");
   if (!list) return;
   // **用 `list_comments`** ✓（本轮新补的读工具 ✓）——
-  // 原来用 `get_log {kind:"comment"}` ✗，而它**只返回元数据** ✓（设计如此 ✓：它是"MCP 轮询通道" ✓）
-  // ⇒ 界面上读回来是"**（读取正文失败）**" ✗。这一条是我在真机验收里**看到**的 ✓，
   // 顺着它查出**评论根本没有读工具** ✗ ⇒ 于是先补工具 ✓、再改界面 ✓（内核/工具先行 ✓）。
   const value = await callTool("list_comments", { limit: 50 }, { refresh: false }).catch(() => null);
   const atoms = (value && value.comments) || [];
@@ -6290,7 +5243,6 @@ async function refreshComments() {
       (atom.object_id ? " · @" + String(atom.object_id).slice(-6) : "");
     const text = document.createElement("div");
     text.className = "hint";
-    // **字段以 `list_comments` 的真实返回为准** ✓（`text` 是顶层的 ✓ —— 它就在我的 Rust 测试里 ✓）。
     text.textContent = atom.text || "（空评论 ✓）";
     row.append(head, text);
     list.appendChild(row);
@@ -6353,7 +5305,6 @@ function renderSuggestionList() {
     head.className = "annotation-head";
     const steps = Array.isArray(item.patch) ? item.patch.length : 0;
     const sid = String(item.suggestion_id || item.id || "");
-    // **勾选框** ✓：批量接受/拒绝（`accept_suggestions` / `reject_suggestions` ✓）以勾选为准 ✓。
     const check = document.createElement("input");
     check.type = "checkbox";
     check.checked = suggestionChecked.has(sid);
@@ -6371,9 +5322,7 @@ function renderSuggestionList() {
     text.textContent = item.summary || "（没有说明 ✓）";
     const actions = document.createElement("div");
     actions.className = "toolbar";
-    // **预览** ✓（`preview_suggestion` ✓）—— 它**只校验、不应用** ✓：
     // 逐步检查工具名与参数 ✓、报告目标与变更类别 ✓ ⇒ 审阅代理建议时先看这一眼 ✓，
-    // 比"点了接受才知道对不对"安全得多 ✓（接受会**按序重放**补丁 ✓）。
     const preview = document.createElement("button");
     preview.type = "button";
     preview.textContent = uiText("预览");
@@ -6382,7 +5331,6 @@ function renderSuggestionList() {
         { suggestion_id: item.suggestion_id || item.id }, "预览建议");
       const box = $("suggestionPreview");
       if (!box || !value || !value.ok) return;
-      // **原样把校验结果摆出来** ✓（哪些步骤合法 ✓、哪些不合法 ✗，让它自己说话 ✓）。
       const steps = value.steps || value.results || [];
       const lines = steps.map((step, index) => {
         const name = step.tool || step.name || "?";
@@ -6401,7 +5349,6 @@ function renderSuggestionList() {
         { suggestion_id: item.suggestion_id || item.id }, "接受建议");
       if (done && done.ok) {
         log("已接受建议 ✓（补丁已按序重放 ✓，关联标注置为 resolved ✓）");
-        // **补丁会改动文档** ✓ ⇒ 重新对一次服务端 ✓。
         await resync();
       }
       await refreshSuggestions();
@@ -6411,8 +5358,6 @@ function renderSuggestionList() {
     reject.textContent = uiText("拒绝");
     reject.disabled = item.status === "rejected";
     reject.addEventListener("click", async () => {
-      // **理由必须是用户写的** ✓（第五轮：`suggestionReason` 此前是悬空引用 ✗
-      //   ⇒ 每条拒绝都恒记固定串 ✗ 而日志把它回显成"用户的原因"✗）。
       const typed = $("suggestionReason").value.trim();
       const done = await callToolChecked("reject_suggestion",
         { suggestion_id: item.suggestion_id || item.id, reason: typed || "编辑器里拒绝（未填原因）" }, "拒绝建议");
@@ -6530,7 +5475,6 @@ async function storageMutate(demote) {
     log((demote ? "已降冷历史级" : "已回收孤儿") + " ✓：回收 " + (value.removed || 0) + " 个｜释放 " +
         humanBytes(value.freed_bytes || 0) +
         (demote ? "｜降冷 " + (value.demoted || 0) + " 个" : "") + " ✓");
-    // **回收会动存储** ✓ ⇒ 让画布重新对一次服务端 ✓（保守但正确 ✓）。
     await resync();
   }
 }
@@ -6601,7 +5545,6 @@ async function transformCheckedObjects() {
   }
   if (done > 0) {
     log("已变换 " + done + " 个对象 ✓（角度 " + degrees + "°、缩放 " + percent + "%、位移 " + dx + "," + dy + "）");
-    // **变换会改变呈现** ✓ ⇒ 走一次 resync ✓（服务端权威像素 ✓）。
     await resync();
   }
   await refreshObjects();
@@ -6637,7 +5580,6 @@ async function runPathOp() {
   if (done && done.ok) {
     log("已执行路径算子「" + op + "」✓" + (binary ? "（两个对象 ✓）" : "") +
         (op === "boolean" ? "，模式 " + args.mode + " ✓" : ""));
-    // **算子会改动几何** ✓ ⇒ 重新对一次服务端 ✓。
     await resync();
   }
   await refreshObjects();
@@ -6705,7 +5647,6 @@ async function resampleCheckedObjects() {
 function setupObjectPanel() {
   setupStoragePanel();
   setupDiagnosticsPanel();
-  // **素材面板** ✓（调色板取色 + 纹理背景 ✓）—— 与其它面板一样，**只在这儿挂一次** ✓。
   void setupAssetPanels();
   setupSuggestionPanel();
   setupCommentPanel();
@@ -6724,10 +5665,6 @@ function setupObjectPanel() {
     log("已切回新建模式 ✓");
     void refreshEffects();
   });
-  // **改粗细 / 改颜色 / 改末端色 / 开关一笔多色 ⇒ 预览跟着重画** ✓（防抖 400ms ✓）。
-  // **必须走 `window.yanshi`** ✗ ——`setupObjectPanel` 在**另一段 `<script>`** 里 ✓，
-  // 直接调 `scheduleBrushPreview()` 会 `ReferenceError` ✓（本项目的老坑 ✓，本轮第二次撞 ✓，
-  // 所以这里只认那个**被证明可靠**的入口 ✓）。
   const debouncePreview = () => {
     if (window.yanshi && window.yanshi.scheduleBrushPreview) window.yanshi.scheduleBrushPreview();
   };
@@ -6760,7 +5697,6 @@ function setupObjectPanel() {
   if (toPath) toPath.addEventListener("click", () => {
     void convertCheckedObjects("convert_to_path", "转为路径", "path_id", "path_");
   });
-  // **对照表补齐的新按钮** ✓（详情/解析/脱离/组/主图/同步/备注 ✓）。
   const detail = $("objectDetail");
   if (detail) detail.addEventListener("click", () => { void describeCheckedObject("get_object", "对象详情"); });
   const resolved = $("objectResolved");
@@ -6789,7 +5725,6 @@ function setupObjectPanel() {
   if (syncApply) syncApply.addEventListener("click", () => { void applySyncPolicyChecked(); });
   const noteApply = $("objectNoteApply");
   if (noteApply) noteApply.addEventListener("click", () => { void noteCheckedObjects(); });
-  // **调色板保存 / 参考图 / 资产导入 / 任意尺寸导出** ✓（同样只补入口 ✓）。
   const paletteSave = $("paletteSave");
   if (paletteSave) paletteSave.addEventListener("click", () => { void savePaletteFromSwatches(); });
   const referenceSet = $("referenceSet");
@@ -6801,8 +5736,6 @@ function setupObjectPanel() {
   onFilePicked(referenceFile, "参考图", setReferenceImage);
   const referenceClear = $("referenceClear");
   if (referenceClear) referenceClear.addEventListener("click", () => { void clearReferenceImage(); });
-  // **数字改完就生效** ✓：以前这五个框只在"下一次上传"时被读到 ✗ ⇒ 参考图已经在、人却挪不动它 ✓
-  //（控件存在但不反应 = 用户以为坏了 ✓）。挂 `change` ⇒ 失焦／回车即重发一次 `set_reference` ✓。
   for (const id of ["referenceOpacity", "referenceX", "referenceY", "referenceW", "referenceH"]) {
     const el = $(id);
     if (el) el.addEventListener("change", () => { void applyReferenceTweak(); });
@@ -6816,9 +5749,7 @@ function setupObjectPanel() {
   onFilePicked(assetFile, "资产导入", importAssetFile);
   const exportServer = $("exportServerPng");
   if (exportServer) exportServer.addEventListener("click", () => { void serverExportPng(); });
-  // **「用选区」填充** ✓（期 4 补齐 ✓）：读的是 `state.selectionShape` ——
   // 那份状态由 `list_selections` 的**服务端事实**写入 ✓ ⇒ 界面外（MCP/工具层）
-  // 建的选区也能填 ✓；没有选区时**如实说没有** ✗，不清空已有四个值 ✓。
   const exportRegionFill = $("exportRegionFromSelection");
   if (exportRegionFill) exportRegionFill.addEventListener("click", () => {
     const info = $("exportServerInfo");
@@ -6860,10 +5791,6 @@ async function refreshAnnotations() {
 
 /// 在文档坐标处**新建**标注 ✓。
 async function createAnnotationAt(x, y) {
-  // **真实参数** ✓（我第一版猜成 `point`/`text` ✗，服务端把可用参数直接报了出来 ✓）：
-  // `type` ✓（region|object|arrow|text|doodle|highlight ✓）、`intent` ✓（必填 ✓）、
-  // `target` ✓（`{target:'region', bbox}` ✓）、`content` ✓（字符串 ✓）。
-  // 点一下就建成一个**很小的矩形区域** ✓（图钉就落在点上 ✓）。
   const size = 16;
   const created = await callToolChecked("create_annotation", {
     type: "region",
@@ -6981,7 +5908,6 @@ function fillAnchorFromPoint(x, y) {
 
 async function setAnchorFromPanel() {
   const name = ($("anchorName").value || "").trim();
-  // **空框不能当 0** ✗（探针实测：`Number("") === 0` ✓ ⇒ 留空就等于"钉在 0 上" ✗）。
   const rawX = ($("anchorX").value || "").trim();
   const rawY = ($("anchorY").value || "").trim();
   const x = rawX === "" ? Number.NaN : Number(rawX);
@@ -7035,16 +5961,11 @@ function presetStrength() {
 
 async function refreshPresets() {
   const subject = ($("presetSubject").value || "").trim();
-  // **点了就要有反应** ✓：首次 `list_presets` 要把预设库/笔刷库读一遍 ✓，
-  // 慢的时候好几秒 ✗ —— 不写这一行 ⇒ 用户按下「刷新」后界面**一动不动** ✓
-  //（实测：探针在 10 秒内数到 0 行 ⇒ 报"列不出预设"✗；人看到的是"点了没反应"✗）。
   presetNote(subject ? "在题材「" + subject + "」里读取预设…" : "读取预设库…");
   const got = await callToolChecked("list_presets", subject ? { subject } : {}, "读预设");
   if (!got || !got.ok) {
     presetCache = [];
     renderPresetList();
-    // **失败要把话说完** ✓：`callToolChecked` 已经记了错误码 ✓，
-    // 但面板上不能停在"读取中…" ✓（那会被读成"还在加载"✗）。
     presetNote("没读到预设 ⇒ 原因见日志");
     return;
   }
@@ -7064,13 +5985,6 @@ function renderPresetList() {
     row.className = "annotation-row";
     const head = document.createElement("div");
     head.className = "annotation-head";
-    // **名字按界面语言取** ✓（本轮抓的 ✗）：`list_presets` **本来就返回 `name_en`** ✓
-    // ⇒ 而面板写死 `name_zh` ⇒ 英文界面下 22 套预设**全是中文** ✓（数据在手边却不用 ✗）。
-    // 标签／适合／慎用**服务端只有中文** ✗ ⇒ **值**翻不出英文 ✓（不编造 ✓，那是预设库的内容缺口 ✓）。
-    // 但**字段名是界面文案** ✓ ⇒ 英文界面下写英文 ✓（否则 EN 模式下整行看着像漏翻 ✗）。
-    // **字段名是界面文案 ⇒ 按界面语言取** ✓（2026-11-17 扩到 9 种 ✓）：服务端只给得出 `name_en`
-    // 这一个外语名字段 ✗ ⇒ 非英文语言时名字落回 `name_zh`（那是预设库的数据缺口 ✗ 不编造译名 ✓
-    // 与标签/适合/慎用的**值**同为服务端数据、翻不出来同一条 ✓）；字段名本身九种齐全 ✓。
     const PRESET_FIELD_LABELS = {
       zh: ["标签 ", "适合 ", "慎用 ", "状态 ", " ｜ "],
       en: ["Tags ", "Suits ", "Careful ", "Status ", " | "],
@@ -7129,7 +6043,6 @@ function renderPresetKnobs(preset) {
     input.type = "range";
     input.min = String(knob.min);
     input.max = String(knob.max);
-    // 步长取量程的 1/100 ✓（整数旋钮也不会被打断 ✓：滑到的值仍落在 range 的默认步进上 ✓）。
     input.step = "any";
     input.value = String(knob.default);
     input.dataset.knobId = knob.id;
@@ -7187,9 +6100,6 @@ async function previewPresetFromPanel(preset) {
   } else if (shot) {
     shot.style.display = "none";
   }
-  // **`scale_notes` 服务端给的是字符串** ✓（不是数组 ✓）：写死 `.join` ✗
-  // 会在**图都已经显示出来之后**抛 TypeError ⇒ 面板永远停在"预览中…" ✓
-  //（实测：代理图出来了 ✓ 回执却不出 ✓ —— 用户读成"卡住了"✗）。两种形状都接下来 ✓。
   const rawScale = got.scale_notes;
   const scale = Array.isArray(rawScale) ? rawScale.join(" ｜ ") : String(rawScale || "");
   presetNote("代理图 " + (got.image_width || "?") + "×" + (got.image_height || "?") +
@@ -7213,8 +6123,6 @@ async function applyPresetFromPanel(preset) {
   if (done.revived) parts.push("复活 " + done.revived);
   log("已把「" + (done.name_zh || preset.name_zh || preset.preset_id) + "」落到 " + state.layerId +
     "（" + Math.round(presetStrength() * 100) + "% ⇒ " + (parts.join(" / ") || "无变化") + "）");
-  // `apply_preset` 的原子在**服务端**构造 ✓（本地内核没拿到它们 ✓）
-  // ⇒ 必须重放才能看到效果 ✓（只 `refreshPreview()` 会按旧状态出像素 ✓）。
   await resync();
 }
 
@@ -7249,29 +6157,14 @@ function setupPresetPanel() {
 /// **`what` 是给用户看的动作名** ✓（"删除图层" ✓ 比 `delete_layer` 有用得多 ✓）。
 async function callToolChecked(name, args, what) {
   const result = await callTool(name, args);
-  // **离线这一支已经说过了** ✗：`outboxQueuedResult` 已经写了"已记入队列"或"这一步没有保存" ✓
-  // ⇒ 这里再补一句"失败"只会把"排队"读成"失败"✗（用户要能分辨三者 ✓）。
   if (result && result.offline) return result;
   if (!result || !result.ok) {
     const code = (result && result.error_code) || "unknown";
-    // **★ `reason` 也要顯示**（本地测试验证 ✓）：本地層返回的 `reason`
     //   带着内核给出的具体失败原因（如 "内核未产出像素：不是能解析的 .myb：…"），
-    //   而之前只读 `context.detail` ⇒ 真因被吞掉。
     const detail = (result && result.context && result.context.detail) ||
                    (result && result.reason) || "";
     log(what + "失败：" + code + (detail ? " " + detail : ""), "#c33");
-    // **同时说在看得见的那一处** ✓（第六轮 ✗→✓）：上面那条 `log` 用户默认**看不见** ✗
-    //（`#log` 在收起的「历史」卡片里 ✓ 实测 `scrollHeight:0` ✗）。
-    // **只带 `code`（ASCII ✓）而不带 `detail`** ✓：`detail` 是服务端写的中文 ✓
-    // 贴到浮层上就成了"英文界面夹一整句中文"✗（与减淡加深那条同一口径 ✓）。
     stageNotice("这一步没有成功：" + code);
-    // **被权限拒 ⇒ 立刻把图层状态读回来** ✓（第六轮实测的洞 ✓）：锁可能是**另一头**上的
-    //（同事也开着同一份文档 ✓ 或 MCP 那边锁的 ✗ 界面这边从没点过那颗 🔒）⇒ 预检读的缓存
-    // 还是"没锁" ✗ 于是每一笔都发一个**注定被拒**的请求 ✗ 而图层行上一直显示 🔓 ✗
-    // **界面在说谎**。实测（探针观察 24 s）：不主动读回来就**永远**停在 🔓 ⇒
-    // 补读一次之后缓存与那行 glyph 同时翻成 🔒 ⇒ 下一笔起预检就当面谈「先解锁」✓。
-    // **只在这一条 `code` 上补读** ✓：别的失败（参数不对／资产缺失／离线）不代表界面**看错了** ✗
-    // 变成"凡失败就重取"就只是噪声 ✓。`.catch` 兜住 ✗ 这次补读自己失败不能再冒一条 JS 错误 ✓。
     if (code === "permission_denied") void refreshLayers().catch(() => null);
   }
   return result;
@@ -7282,7 +6175,6 @@ async function ensurePaintLayer() {
   const layers = (listed && listed.layers) || [];
   const known = layers.some((layer) => layer.layer_id === state.layerId);
   if (known) return state.layerId;
-  // 有别的图层就选第一个 ✓；一个都没有就建一个 ✓（与介质路径同名同义 ✓）。
   if (layers.length > 0) {
     state.layerId = layers[0].layer_id;
     return state.layerId;
@@ -7290,7 +6182,6 @@ async function ensurePaintLayer() {
   const fallback = state.layerId || "layer_paint";
   const created = await callTool("create_layer", { layer_id: fallback, name: "图层 1" }, { refresh: false });
   if (!created.ok) {
-    // **建不出来也要说话** ✗ —— 静默是最坏的结果 ✓。
     log("无法新建图层：" + (created.error_code || "unknown") + "，落笔会失败", "#c33");
     return null;
   }
@@ -7300,10 +6191,6 @@ async function ensurePaintLayer() {
 }
 
 async function refreshLayers() {
-  // **★ 本地化取图层也必须**有界** ✗ ★**（第 177 轮 ✓；**离线卡点 ✓）：
-  //   **∴ 实测 ✗**：**`boot:before-refreshLayers`**出现**✗
-  //     ＋ **`boot:refreshLayers-ok`**没有** ✓（**∴ 本函数**永不返回 ✓）**
-  //   **∴ 所以 ✗**：**给**本行**留痕**✗ ⇒ **∴ 一眼**看出**卡在**取图层**还是**别的** ✓**
   (window.__appMarks = window.__appMarks || []).push("rl:before-fetch");
   let value;
   try {
@@ -7323,9 +6210,6 @@ async function refreshLayers() {
     const option = document.createElement("option");
     option.value = layer.layer_id;
     option.textContent = layerDisplayName(layer) + " (#" + layer.layer_id + ")";
-    // **图层名是用户数据 ✓ 不是界面文案** ✗ ⇒ 标 `data-i18n="off"` ✓（与字体名同一条口径 ✓：
-    // `viewer.rs` 里那句"字体名是专有名词 ✗ 不翻译 ✓"）。不标 ✗ 的话 `browser-i18n` 把
-    // "图层 R015" 当成漏翻 ✓ ⇒ 真漏翻被数据噪声埋掉 ✗（判据一响就没人看了 ✓）。
     option.dataset.i18n = "off";
     select.appendChild(option);
   }
@@ -7333,11 +6217,6 @@ async function refreshLayers() {
     const created = await callTool("create_layer", { name: "paint", layer_id: "layer_paint" }, { refresh: false });
     if (created.ok) await refreshLayers();
   }
-  // **刷新时保持选中项** ✓ —— 这是检查脚本当场逼出来的 bug ✗：
-  // 重建 `<option>` 之后 `select.value` 会落到**第一项** ✓，而下面又把
-  // `state.layerId` 赋成 `select.value` ✗ ⇒ 每次刷新（改名、隐藏、排序、复制…）
-  // **选中图层都被悄悄换掉** ✓，表现为"点一下眼睛，正在编辑的图层就跳走了" ✗。
-  // 做法 ✓：先记住 `state.layerId` ✓，重建后若它仍存在就选回它 ✓（不存在才退回第一项 ✓）。
   const wanted = state.layerId;
   if (wanted && [...select.options].some((option) => option.value === wanted)) {
     select.value = wanted;
@@ -7352,16 +6231,7 @@ async function refreshLayers() {
   return value.layers || [];
 }
 
-// **图层面板渲染** ✓（用户点名的功能 ✓）。
 //
-// 三条取舍 ✓：
-// ① **数据源只有一个** ✓：面板渲染的是 `list_layers` 的结果 ✓，选择写回隐藏的 `#layer` ✓
-//    与 `state.layerId` ✓ —— 别处读的仍是同一份 ✓（各维护一份选择必然漂移 ✗）。
-// ② **显示顺序与图层序相反** ✓：`list_layers` 是**自下而上** ✓（与渲染顺序一致 ✓），
-//    而面板按惯例**最上层在最上面** ✓ ⇒ 渲染时 `slice().reverse()` ✓。
-//    上下移动按钮因此也要按"屏幕方向"换算回 z 序 ✓（这里是**最容易搞反**的地方 ✗）。
-// ③ **按钮只接线一次** ✓（在 `setupLayerPanel` 里 ✓）：`refreshLayers()` 每次都会重画列表 ✓，
-//    若把监听器写在重画里 ✓ ⇒ 点一次会触发多次 ✗（本项目的检查脚本抓到过同类问题 ✓）。
 /// **界面这份混合模式清单必须与内核同源** ✓（权威是 `list_engine_capabilities.blend_modes` ✓
 /// 也就是 `crates/yanshi-render/src/blend.rs` 的 `NAMES` ✓）。
 /// **为什么要写下来** ✓：第 1131 轮这里只有 **7** 个选项 ✓ 而内核后来长到 **13** 个 ✗ 没人回来改这里 ✓
@@ -7378,8 +6248,6 @@ const BLEND_MODE_LABELS = {
   darken: "变暗",
   lighten: "变亮",
   add: "相加",
-  // **`linear_dodge` 是 `add` 的别名** ✓（内核 `NAMES` 里两个都在 ✓ 存储**照原样留** ✗ 不归一 ✓）
-  // ⇒ 界面也必须各给一项 ✓ 否则"服务端说 linear_dodge、界面显示 add"又是一处不同源 ✓。
   linear_dodge: "线性减淡（相加的别名）",
   subtract: "相减",
   color_dodge: "颜色减淡",
@@ -7394,10 +6262,6 @@ const BLEND_MODE_LABELS = {
 let layerLockById = new Map();
 
 function renderLayerPanel(layers) {
-  // **先把服务端说的锁记下来** ✓（落笔前的预检要用 ✓ 见 `refuseLockedLayer` ✓）：
-  // 这份 Map 只是 `list_layers` 的**抄录** ✗ 不是第二个真相源 ✓（`locked` 由服务端
-  // `summary_layer` 给 ✓ 界面不许自己判"这层算不算锁"✗）。清单里没有 ⇒ 预检**放行** ✓
-  // —— 边界永远在服务端 ✓ 这里只负责"把注定被拒的那一笔**事先说清楚**"✓。
   layerLockById = new Map((layers || []).map((layer) => [
     layer.layer_id,
     { locked: !!layer.locked, name: layer.name || layer.layer_id },
@@ -7414,7 +6278,6 @@ function renderLayerPanel(layers) {
     // **图层缩略图** ✓（PWA 实测 P1 ✓）：`render_region {layer_id}` 逐层取图 ✓
     //（需服务端把 `layer_id` 接到 `render_region` 工具上 ✓ —— 后端
     // `render_region_raw_layer` 已有 ✓，只差工具层透传 ✓，见 README ✓）。
-    // 取不到（老服务端 / 无服务部署）⇒ 藏起 img ✓，不留破图 ✗。
     const thumb = document.createElement("img");
     thumb.className = "layer-thumb";
     thumb.alt = "";
@@ -7434,10 +6297,7 @@ function renderLayerPanel(layers) {
     lock.dataset.action = "locked";
     const name = document.createElement("span");
     name.className = "layer-name";
-    // 同上 ✓：图层名是**用户数据** ✓ ⇒ 不参与界面翻译 ✓（`browser-i18n` 的 skip 认这个标记 ✓）。
     name.dataset.i18n = "off";
-    // **同名图层加 ID 后缀区分** ✓：多个图层同名（如 5 个 source-parrot.png）时，
-    // 只靠名字分不出 ✓ ⇒ 统计重名，重名的显示短 ID 后缀 ✓
     const displayName = layerDisplayName(layer);
     const nameCount = layers.filter((l) => layerDisplayName(l) === displayName).length;
     const suffix = nameCount > 1 ? " #" + String(layer.layer_id).slice(-4) : "";
@@ -7450,8 +6310,6 @@ function renderLayerPanel(layers) {
     blend.title = "混合模式";
     blend.dataset.action = "blend";
     const currentMode = layer.blend_mode || "normal";
-    // **当前值不在清单里也要能显示** ✓（内核将来加模式 ✗ 界面不许倒退回「显示成 normal」✓）：
-    // 宁可把服务端的**原值**摊在人面前（不认识 ✗ 但不错 ✓），也不给一个假的「正常」✓。
     const modes = Object.keys(BLEND_MODE_LABELS);
     const modeList = modes.includes(currentMode) ? modes : modes.concat(currentMode);
     for (const mode of modeList) {
@@ -7473,7 +6331,6 @@ function renderLayerPanel(layers) {
     });
     // 點下拉不觸發行選中
     blend.addEventListener("click", (e) => e.stopPropagation());
-        // **图层不透明度** ✓（0019）：此前没有入口（服务端 update_layer {opacity} 一直可用、面板没接）⇒ 每行补 0–100 输入，落盘 0–1、越界夹紧回填、非数字不发请求。
     const opacity = document.createElement("input");
     opacity.type = "number";
     opacity.className = "layer-opacity";
@@ -7488,14 +6345,12 @@ function renderLayerPanel(layers) {
       e.stopPropagation();
       const raw = Number(opacity.value);
       if (!Number.isFinite(raw)) {
-        // **别把 NaN 发出去** ✓：服务端只会回 `invalid_argument` ✓ 而人看不出自己错在哪 ✗
         opacity.value = String(Math.round((typeof layer.opacity === "number" ? layer.opacity : 1) * 100));
         stageNotice(uiTemplate("不透明度要填 0 到 100 之间的数字 ⇒ 这次没有发送请求、没有改动任何东西"));
         return;
       }
       const clamped = Math.max(0, Math.min(100, raw));
       if (clamped !== raw) {
-        // **夹紧之后要回填** ✓（0006 那条"数值框不许说假数字"同一口径 ✓）
         opacity.value = String(clamped);
         stageNotice(uiTemplate("不透明度只能取 0 到 100 ⇒ 已改成 {value}", { value: clamped }));
       }
@@ -7512,7 +6367,6 @@ function renderLayerPanel(layers) {
     row.append(thumb, eye, lock, blend, opacity, name);
     list.appendChild(row);
   }
-  // 面板重画后按需补缩略图 ✓（去抖：连续刷新只跑最后一次 ✓）。
   void refreshLayerThumbs();
 }
 
@@ -7549,7 +6403,6 @@ async function refreshLayerThumbs() {
   }, 500);
 }
 
-// 面板按钮**只接一次线** ✓（见上面第 ③ 条 ✓）。
 /// **调色板与纹理两个面板** ✓（目标第 ③ 件 ✓）。
 ///
 /// **为什么必须有** ✓：能力先放在**工具层** ✓（MCP 与 Web 都能用 ✓），
@@ -7613,7 +6466,6 @@ function setupAssetDock() {
   const button = $("assetFloat");
   const close = $("assetDockClose");
   if (!dock || !body || !button) return;
-  // **原位** ✓：只记一次 ✓（我们自己搬动之前的位置 ✓；用户没别的手段移动这两张卡 ✓）。
   const homes = ["cardPalette", "cardTexture"]
     .map((id) => $(id))
     .filter(Boolean)
@@ -7623,7 +6475,6 @@ function setupAssetDock() {
       for (const home of homes) body.appendChild(home.node);
     } else {
       for (const home of homes) {
-        // **按原位插回** ✓；原位已经不在了（理论上不会 ✗）⇒ 退化成"追加回原父节点" ✓，绝不丢卡 ✗。
         if (home.parent) {
           if (home.next && home.next.parentNode === home.parent) {
             home.parent.insertBefore(home.node, home.next);
@@ -7637,10 +6488,8 @@ function setupAssetDock() {
     button.setAttribute("aria-pressed", String(open));
     button.textContent = open ? "素材（已浮出）" : "素材";
   };
-  // 面板就绪后**接管**按钮 ✓ —— 先摘掉早绑的"纯开关" ✓（两者都绑着会一次点击切两次 ⇒ 看起来"没反应" ✗）。
   button.removeEventListener("click", toggleAssetDock);
   button.addEventListener("click", () => setOpen(dock.hidden));
-  // **折叠 / 展开画笔区** ✓（类加在 `body` 上 ✓ ⇒ 一行 CSS 管全部 ✓）。
   const areaToggle = $("brushAreaToggle");
   const setCollapsed = (collapsed) => {
     document.body.classList.toggle("brush-area-collapsed", !!collapsed);
@@ -7656,8 +6505,6 @@ function setupAssetDock() {
     collapsed: () => document.body.classList.contains("brush-area-collapsed"),
     setCollapsed,
   };
-  // **快捷键** ✓：`P` / `T` 浮出对应卡片 ✓、`\\` 折叠画笔区 ✓、`Esc` 收起浮层 ✓。
-  // **只认没有修饰键、且焦点不在输入框** ✓（否则打字会误触 ✓ —— 与既有键盘处理同一条规矩 ✓）。
   document.addEventListener("keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
@@ -7676,8 +6523,6 @@ function setupAssetDock() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !dock.hidden) setOpen(false);
   });
-  // **快捷键：`P` 调色板 / `T` 纹理** ✓（用户："点击或者快捷键"✓）——
-  // 落到 `window.yanshiDock` 上做 ✓，因为这段脚本与别处**跨段** ✓（够不到函数名 ✗，规矩见上 ✓）。
   const focusCard = (id) => {
     const card = $(id);
     if (!card) return;
@@ -7688,7 +6533,6 @@ function setupAssetDock() {
     if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "nearest" });
   };
   window.yanshiDockFocus = focusCard;
-  // **给探针一个确定的入口** ✓（与 `window.yanshi` 上其它入口同一条纪律 ✓）。
   window.yanshiDock = {
     open: () => setOpen(true),
     close: () => setOpen(false),
@@ -7778,7 +6622,6 @@ function setupLayoutState() {
   loadLayoutState();
   if (layoutState.tab !== "paint" && window.yanshiRightTabs) {
     const button = document.querySelector('#rightTabs button[data-tab="' + layoutState.tab + '"]');
-    // **那个 tab 已被自动隐藏**（没卡的 tab 会藏 ✓ 如「文件」✓）⇒ 不恢复 ✗ 留在默认「绘制」✓。
     if (button && !button.hidden) window.yanshiRightTabs.show(layoutState.tab);
   }
   if (layoutState.brushCollapsed && window.yanshiBrushArea) {
@@ -7824,8 +6667,6 @@ function setupRightTabs() {
     button.addEventListener("click", () => showTab(key));
     bar.appendChild(button);
   }
-  // **搬卡** ✓（`data-panel` 由标记给出 ✓；没标的进"诊断" ✓ —— 宁可多一张可见的卡 ✗，
-  // 也不要让某张卡**从界面上消失** ✗，那是"创建了不等于挂上了"的老病 ✓）。
   for (const node of Array.from(aside.children)) {
     if (node === bar) continue;
     if (!(node.classList && node.classList.contains("card")) && node.tagName !== "DETAILS") continue;
@@ -7834,8 +6675,6 @@ function setupRightTabs() {
   }
   aside.insertBefore(bar, aside.firstChild);
   for (const pane of panes.values()) aside.appendChild(pane);
-  // **空的 tab 不留** ✓（本轮把工程包那张卡搬去「文件」菜单之后 ✓，「文件」tab 就没内容了 ✓
-  // ⇒ 留着它就是一个"点进去什么都没有"的空格子 ✗ —— 那比没有这个 tab 更让人困惑 ✓）。
   for (const [key, pane] of panes) {
     if (pane.querySelector(":scope > .card, :scope > details")) continue;
     const tab = bar.querySelector('button[data-tab="' + key + '"]');
@@ -7878,12 +6717,8 @@ function setupRightTabs() {
 /// 修法只做一件最小的事 ✓：`change` 时按声明夹紧 ✓；清空则回退到上一个合法值 ✓（不塞 0 ✗）。
 function setupNumericGuards() {
   for (const el of document.querySelectorAll("input[type=number]")) {
-    // **不夹带自校验的框** ✓（0041 的跟进修；CI run 44279530061 两条红的根因）：
     // 区域填充与减淡加深两张卡对非法值做「先拦后送」——处理器自己读值、越界就地拒绝、
-    // 不发请求（宽 0 ⇒「尺寸要大于 0」；中点 1.5 ⇒「要在 0.05–0.95 之间」）。
-    // 若这里先把 0 夹成 1、把 1.5 夹成 0.95，处理器读到的就是合法值 ⇒ 拒绝永不发生、
     // 请求照发（实测：宽 0 落下脏区 24,24,1,80；中点 1.5 建出组、原子 6→15）。
-    // ⇒ 带 `data-numeric-guard="off"` 的框跳过夹紧，原值原样交给处理器的自校验。
     if (el.dataset.numericGuard === "off") continue;
     const lo = el.min === "" ? null : Number(el.min);
     const hi = el.max === "" ? null : Number(el.max);
@@ -7922,7 +6757,6 @@ function setupFileMenu() {
     body.appendChild(node);
     return true;
   };
-  // 顺序按行业习惯 ✓：新建 / 打开 ⇒ 导入 ⇒ 导出 ⇒ 工程包 ✓。
   body.dataset.lastGroup = "";
   const single = (node) => {
     const wrap = document.createElement("div");
@@ -7939,19 +6773,12 @@ function setupFileMenu() {
       body.appendChild(wrap);
     }
   }
-  // **导出** ✓（`#exportPng` 原来在「操作」卡里 ✓ —— 那是信息面板 ✓，搬走 ✓）。
   const exportWrap = document.createElement("div");
   exportWrap.className = "toolbar";
   const useServerRenderBox = $("useServerRender");
 if (useServerRenderBox) {
   // **首帧的初值已在模板里定下** ✓（`viewer.rs` 的 `#useServerRender` 后那段内联脚本 ✓，
-  // 判定顺序与本函数逐档一致 ✓）—— 这里再赋一次是**对齐此刻**的生效值 ✓：
-  // 热回退（`localKernelUnusable` ✓）只可能发生在会话中途 ✓。
   useServerRenderBox.checked = serverRenderPreferred();
-  // **本地专用部署 ⇒ 禁用并说明 ✗**（用户报告的 P0 ✓）：这个复选框**永远不可能生效** ✓
-  //（**没有服务端 ✓**）⇒ **∴ 留着它可勾 ✗** ⇒ **∴ 界面**自相矛盾**
-  //（**顶栏"本地內核（無服务端）" vs 内核卡片"已按设置跳过（用服务端渲染）" ✓）** ✓✓
-  // **∴ 且**它**会写 `1`** ✗ ⇒ **∴ 下一代若**误信存量偏好**⇒ **∴ 又锁死一次 ✓**** ✓✓
   if (typeof window !== "undefined" && window.__pwaLocalOnly === true) {
     useServerRenderBox.checked = false;
     useServerRenderBox.disabled = true;
@@ -7959,20 +6786,15 @@ if (useServerRenderBox) {
     if (label) {
       label.title = "本部署没有服务端 ⇒ 只能用本地内核；此开关不可用";
       // **说明写在模板里** ✓（`#serverRenderLocalOnlyHint` ✓；隐藏 ⇒ 这里只负责显示 ✓）：
-      // 原来用 `label.textContent = …` 追加 ✗ ⇒ **把 `<input>` 节点一起抹掉** ✓
-      // （第九轮 PWA 截图实证：只剩一句话、勾选框消失 ✗ ⇒ 判据 ③/④ 红 ✓）。
       const hint = document.getElementById("serverRenderLocalOnlyHint");
       if (hint) hint.hidden = false;
     }
   }
   useServerRenderBox.addEventListener("change", () => {
     try {
-      // **★ 关掉时必须写 `"0"` ✓ ★**（第 541 轮 ✓）：**∴ 用 `removeItem` 会"清回默认值"✗，
-      // 而默认值现在是 `true` ⇒ **∴ 用户一取消勾选、重载后又变回服务器渲染 ✗ ⇒ **∴ 开关失效 ✗****。
       if (useServerRenderBox.checked) localStorage.setItem(SERVER_RENDER_KEY, "1");
       else localStorage.setItem(SERVER_RENDER_KEY, "0");
     } catch (error) { /* 存不了就算了 ✓ */ }
-    // **重载** ✓：让渲染路径从**干净状态**重新开始 ✓（不做热切换 ✓）
     location.reload();
   });
 }
@@ -7980,15 +6802,10 @@ const exportPng = $("exportPng");
 const exportPngView = $("exportPngView");
   addGroup("导出");
   if (exportPng) exportWrap.appendChild(exportPng);
-  // **"当前视图"那颗也跟着搬** ✓（同一张菜单 ✓）—— 留在信息面板里就等于没有显式入口 ✗。
   if (exportPngView) exportWrap.appendChild(exportPngView);
-  // **工程包整张卡搬进来** ✓（打包 / 打开 *.yanshi ✓）—— 原来占着「文件」tab 一整格 ✓。
   const card = document.querySelector('aside .card[data-panel="file"]');
   if (card) body.appendChild(card);
   body.appendChild(exportWrap);
-  // **焦点管理** ✓（0040）：菜单原先只做显隐 ⇒ 实测 Tab 一次就跑到背后的 `#toggleRail` ✓
-  // （连按 8 次 Tab，8 次全在菜单外 ✗）⇒ 键盘用户等于"开了菜单却摸不到它" ✓。
-  // 修法按对话框惯例：开 ⇒ 焦点进菜单第一项 ✓；Tab/Shift+Tab 在菜单内循环 ✓；关 ⇒ 焦点回按钮 ✓。
   const focusables = () => [...menu.querySelectorAll("button, input:not([type=hidden]), select, textarea, [tabindex]:not([tabindex='-1'])")]
     .filter((el) => !el.disabled && el.offsetParent !== null);
   const setOpen = (open, restoreFocus = true) => {
@@ -8011,7 +6828,6 @@ const exportPngView = $("exportPngView");
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !menu.hidden) { event.stopPropagation(); setOpen(false); return; }
-    // Tab 循环 ✓：在菜单内从末项按 Tab 回到首项、从首项按 Shift+Tab 到末项 ✓
     if (event.key !== "Tab" || menu.hidden) return;
     const list = focusables();
     if (!list.length) return;
@@ -8060,23 +6876,12 @@ function setupClippedTitles() {
 }
 
 async function setupAssetPanels() {
-  // **先把"文件"那几样搬进顶栏菜单** ✓（要在分 tab 之前 ✓ —— 搬走之后「文件」这个 tab 就空了 ✓，
-  // 分 tab 时它会因为**没有卡**而自动隐藏 ✓，不会留一个点进去什么都没有的空 tab ✗）。
   setupFileMenu();
   setupNumericGuards();
-  // **再把右栏分好 tab** ✓，**然后**把浮层挂上 ✓ —— 顺序不能反 ✗（浮层记的"原位"就是窗格 ✓）。
   setupRightTabs();
-  // **省略号列统一补 title** ✓（要在分 tab 之后 ✓：卡片被搬进窗格 ✓，观察器挂在 `aside` 上 ✓，
-  // 搬动只是移动节点 ✓、不重建 ✓ ⇒ 之后每张列表填内容都会被补上 ✓）。
   setupClippedTitles();
-  // **然后把浮层挂上** ✓ —— 与卡片内容的装载互不依赖 ✓（搬的是节点本身 ✓）。
   setupAssetDock();
-  // **布局状态恢复 + 「恢复默认布局」接线** ✓ —— 标签页与画笔区的钩子这时才都在 ✓（见 `setupLayoutState` ✓）。
   setupLayoutState();
-  // **`setupBrushLibrary` 不在这儿调** ✗ —— 它的定义在**另一段 `<script>`** 里 ✓，
-  // 从这里调只会 `ReferenceError` ✓（本轮实测：面板永远打不开 ✓、`open=false` ✗）。
-  // 它改成在**定义那一侧**自初始化 ✓（见那个函数上面 ✓）——这是同一个坑的第 N 次 ✓，
-  // 所以这次把"为什么不在别处调"也写在现场 ✓。
   const palettePick = $("palettePick");
   const swatches = $("paletteSwatches");
   const paletteInfo = $("paletteInfo");
@@ -8085,7 +6890,6 @@ async function setupAssetPanels() {
   const textureApply = $("textureApply");
   const textureInfo = $("textureInfo");
 
-  // **一次装载两类素材** ✓；失败要说出来 ✓（静默的界面最让人困惑 ✗）。
   try {
     const palettes = await callTool("list_assets", { kind: "palette" }, { refresh: false });
     for (const asset of (palettes && palettes.assets) || []) {
@@ -8100,7 +6904,6 @@ async function setupAssetPanels() {
   }
   try {
     const textures = await callTool("list_assets", { kind: "texture" }, { refresh: false });
-    // 同上一句：纹理为空时也要说清"是没资产还是没找到目录" ✗。
     if (textureInfo && textures && (textures.count === 0 || (textures.assets || []).length === 0)) {
       textureInfo.textContent =
         "一张纹理都没找到 ⇒ 多半是服务端没找到资产目录（看启动日志的「资产目录：」一行 ✓，" +
@@ -8113,7 +6916,6 @@ async function setupAssetPanels() {
       option.value = asset.name;
       option.textContent = asset.name + (asset.source === "cache" ? "（导入的）" : "");
       if (texturePick) texturePick.appendChild(option);
-      // **缩略图** ✓：48×48 裁切显示 ✓ ⇒ 十张一眼看完 ✓，不必逐张试 ✓。
       if (thumbs) {
         const image = document.createElement("img");
         image.src = "/textures/" + encodeURIComponent(asset.name);
@@ -8124,7 +6926,6 @@ async function setupAssetPanels() {
         image.height = 48;
         image.style.cssText =
           "object-fit:cover;border:2px solid transparent;border-radius:4px;cursor:pointer;background:#0002";
-        // **图没发出来要说出来** ✗（一个空白框最让人困惑 ✓）。
         image.addEventListener("error", () => {
           image.style.borderColor = "#c33";
           image.title = asset.name + " ⇒ 缩略图没发出来（`/textures/` 路由或资产目录有问题 ✓）";
@@ -8138,7 +6939,6 @@ async function setupAssetPanels() {
         thumbs.appendChild(image);
       }
     }
-    // **默认选中第一张并点亮它** ✓（否则"当前选的是哪张"看不出来 ✓）。
     if (texturePick && texturePick.options.length > 0 && $("textureThumbs")) {
       const first = $("textureThumbs").children[0];
       if (first) first.style.borderColor = "#4c6ef5";
@@ -8147,7 +6947,6 @@ async function setupAssetPanels() {
     if (textureInfo) textureInfo.textContent = uiText("纹理列表没拉到：" + String(error).slice(0, 90));
   }
 
-  // **读一个调色板并铺成色块** ✓。截断也照实说 ✓（"给了 500 却不说"会让人以为板就那么大 ✗）。
   async function loadPalette() {
     if (!palettePick || !swatches) return;
     swatches.innerHTML = "";
@@ -8171,9 +6970,6 @@ async function setupAssetPanels() {
         "width:20px;height:20px;padding:0;border:1px solid rgba(0,0,0,.25);border-radius:3px;" +
         "background:" + color.hex + ";cursor:pointer";
       chip.addEventListener("click", () => {
-        // **写进"当前目标"** ✓（目标 ⑤ ✓）。**默认仍是笔刷色** ✓ ⇒ 老习惯不变 ✓；
-        // 但选了渐变那一端时 ⇒ **只改那一端** ✗（不动笔刷色 ✓）⇒ 并在提示里**说清写到了哪里** ✓，
-        // 否则用户会以为"点了色块但笔刷颜色没变"而困惑 ✓。
         const target = ($("paletteTarget") || {}).value || "brush";
         let where = "";
         if (target === "gradFrom" || target === "gradTo") {
@@ -8181,7 +6977,6 @@ async function setupAssetPanels() {
           if (slot) slot.value = color.hex;
           where = target === "gradFrom" ? "渐变起点" : "渐变终点";
         } else {
-          // **笔刷色走与别处同一个入口** ✓（`setColor` 写的就是 `#color` ✓）。
           if (window.yanshi && window.yanshi.setColor) window.yanshi.setColor(color.hex);
           where = "笔刷色";
         }
@@ -8189,8 +6984,6 @@ async function setupAssetPanels() {
           paletteInfo.textContent =
             "已取 " + color.hex + (color.name ? "（" + color.name + "）" : "") + " ⇒ " + where + " ✓";
         }
-        // **用完即收** ✓（用户："设置完毕就关闭或者隐藏"✓）—— 取完色就把浮层收回去 ✓，
-        // 前提是那个开关还勾着 ✓（想连着试几个色就取消勾选 ✓）。
         const autoClose = $("dockAutoClose");
         if (autoClose && autoClose.checked && window.yanshiDock) window.yanshiDock.close();
       });
@@ -8198,9 +6991,6 @@ async function setupAssetPanels() {
     }
     if (paletteInfo) {
       const total = listed.total === undefined ? listed.count : listed.total;
-      // **"空"必须说清是"没有资产"还是"没找到资产"** ✗（真实用户报告 ✓）：
-      // 他换机器跑 ⇒ 这里显示"共 0 色" ✗ ⇒ 看起来像**功能没做** ✓，
-      // 而真因是**服务端没找到资产目录** ✗（`--assets-dir` 缺省是相对路径 ✓，换工作目录就丢 ✓）。
       if (total === 0) {
         paletteInfo.textContent =
           "一个调色板都没找到 ⇒ 多半是服务端没找到资产目录（启动日志里有「资产目录：…」一行 ✓；" +
@@ -8213,7 +7003,6 @@ async function setupAssetPanels() {
   }
   if (palettePick) {
     const syncPaletteTitle = () => {
-      // **下拉名被截断时悬停看全名** ✓（PWA 实测 P2 ✓）
       const opt = palettePick.selectedOptions && palettePick.selectedOptions[0];
       palettePick.title = opt ? opt.textContent : "";
     };
@@ -8222,7 +7011,6 @@ async function setupAssetPanels() {
     syncPaletteTitle();
   }
 
-  // **工程包：导出 / 导入** ✓（目标 ⑧ ✓）。
   {
     const exportButton = $("projectExport");
     const importButton = $("projectImport");
@@ -8230,14 +7018,10 @@ async function setupAssetPanels() {
     const pathOf = () => (($("projectPath") || {}).value || "").trim();
     if (exportButton) {
       exportButton.addEventListener("click", async () => {
-        // **路径是可选的** ✓（本轮 ✓）：浏览器**下载**才是默认动作 ✓；
-        // 填了路径 ⇒ 顺带在**服务器上**再存一份 ✓（MCP / 命令行的老用法 ✓）。
         const path = pathOf();
         const value = await callToolChecked("export_project", path ? { path: path } : {}, "导出工程");
         if (!value || !value.ok) return;
-        // **一个 `<a download>`** ✓ —— 与 PNG 导出（`#exportPng` ✓）和诊断包同一条路 ✓。
         // `value.url` 已被 HTTP 层从 `yanshi://blob/<hash>` 改写成可直接 GET 的
-        // `/api/blob/<hash>?doc=..&token=..` ✓；若这一层没开改写 ✓，就自己补一次 ✓。
         let href = typeof value.url === "string" ? value.url : "";
         if (href.startsWith("yanshi://blob/")) {
           href = api("/api/blob/" + href.slice("yanshi://blob/".length));
@@ -8256,18 +7040,13 @@ async function setupAssetPanels() {
         document.body.appendChild(link);
         link.click();
         link.remove();
-        // **给判据留一个能核对的记录** ✓（url / 文件名 / 字节数 ✓）——
-        // 与 PNG 导出的 `lastExport` 同一思路 ✓（`browser-project-download.mjs` 读它 ✓）。
         window.yanshiStats.lastProjectExport = {
           url: href,
           filename: filename,
           bytes: value.bytes,
           blob_hash: value.blob_hash,
         };
-        // **如实报出服务端算出来的东西** ✓（字节数 / 格式 ✓）—— 只说"成功"没用 ✗。
         if (info) {
-          // **只说自己知道的字段** ✗ —— 我第一版凭印象写了 `atoms` / `blobs` ✓，
-          // 而 `export_project` **根本不回**这两个 ✓ ⇒ 界面上出现「? 条原子，? 个 blob」✗
           // ⇒ 那比不写更糟 ✓（看起来像坏了 ✓）。**字段名要照工具实际的回来** ✓。
           const parts = [];
           if (typeof value.bytes === "number") parts.push(value.bytes + " 字节");
@@ -8276,15 +7055,10 @@ async function setupAssetPanels() {
           info.textContent = uiText("已下载 " + filename + (parts.length ? "（" + parts.join("，") + "）" : "") + " ✓");
         }
       });
-      // **就绪信号** ✓：这个处理器挂在**异步的** `setupAssetPanels()` 里 ✓
-      //（它前面还 await 了资产列表 ✓）⇒ 按钮虽早就在静态 HTML 里 ✓，但"能点"要晚一步 ✓。
-      // 判据等这个信号 ✓ —— 否则会抢在挂监听器之前点 ⇒ 看起来像"点了没反应" ✗。
       window.yanshiStats.projectExportReady = true;
     }
     if (importButton) {
       const fileInput = $("projectFile");
-      // **按钮只是"选文件"的替身** ✓ —— 浏览器只允许用户直接点 `<input type=file>` 来选择本机文件 ✓，
-      // 所以按钮把这个动作转给它 ✓（用户看到的是一个动作 ✓，不是两个 ✓）。
       importButton.addEventListener("click", () => {
         if (fileInput) fileInput.click();
         else if (info) info.textContent = uiText("这个构建里没有文件选择控件");
@@ -8292,7 +7066,6 @@ async function setupAssetPanels() {
       if (fileInput) {
         fileInput.addEventListener("change", async () => {
           const file = fileInput.files && fileInput.files[0];
-          // **立刻清空** ✓：同一个文件连选两次也要能再次触发 `change` ✓（否则第二次什么都不发生 ✗）。
           fileInput.value = "";
           if (file) await importProjectFile(file);
         });
@@ -8300,13 +7073,7 @@ async function setupAssetPanels() {
     }
   }
 
-  // **★★★ 绘画过程视频（timelapse）✗ ★★★**（**第 249 轮 ✓）
   //
-  // **∴ 它要什么 ✗**：**① 这个文档的**真实尺寸**（**`state.docSize` ✓）✗
-  //   **② **全部** atom（`since=0` ✓ **∴ 一个都不筛 ✗ 手绘笔触也要 ✓）✗
-  //   **③ 每个位图的字节（`/api/blob/<hash>` ✓ 走到 Service Worker 的 cache-first ✓
-  //      ⇒ **∴ 离线也能导 ✓）✗ **④ 页面已加载的 `WasmKernel` 类（**快照 ✓）✓ ★★
-  //   ＋ **∴ 全程**不碰用户当前画布**✗ 因为 `YanshiTimelapse` 内部**另建一个内核** ✓ ★★★
   {
     const button = $("timelapseExport");
     const info = $("timelapseInfo");
@@ -8315,7 +7082,6 @@ async function setupAssetPanels() {
       info.textContent = text;
       info.style.color = color || "";
     };
-    // **∴ 一个按钮兼**开始／取消**✗（**∴ 导出慢 ⇒ 必须能停 ✗ 否则用户只能刷新页面 ✓）★★
     let controller = null;
     if (button) {
       button.addEventListener("click", async () => {
@@ -8333,7 +7099,6 @@ async function setupAssetPanels() {
         const previous = button.textContent;
         button.textContent = uiText("取消导出");
         try {
-          // **内核不存在时不许裸取 state.wasm.WasmKernel** ✓（0005）：服务端渲染下 wasm 为 null ⇒ 过程视频导出只回 TypeError。
           if (!state.wasm || !state.wasm.WasmKernel) {
             say(
               "过程视频要在本地内核里逐帧重放 ⇒ 本地内核还没就绪（这一页当前用服务端渲染）。"
@@ -8359,8 +7124,6 @@ async function setupAssetPanels() {
             frameEvery: 10,
             fps: 30,
             signal: controller.signal,
-            // **∴ 位图走 HTTP ✗ 而**离线由 Service Worker 兜底** ✓（**`/api/blob/` 是
-            //   内容寻址 ⇒ **cache-first** ✓）⇒ **∴ 于是**这条路**联网与离线是同一条** ✓ ★★
             fetchBlob: async (hash) => {
               const response = await fetch(blobUrl(hash));
               if (!response.ok) return null;
@@ -8394,7 +7157,6 @@ async function setupAssetPanels() {
   if (gradApply) {
     gradApply.addEventListener("click", async () => {
       // **十六进制 ⇒ 分量** ✓（工具收 `{r,g,b,a}` ✓ —— 与界面里的取色控件格式不同 ✓
-      // ⇒ 转换只在这一处 ✓，不让调用方各转一遍 ✓）。
       const toRgb = (hex) => ({
         r: parseInt(hex.slice(1, 3), 16),
         g: parseInt(hex.slice(3, 5), 16),
@@ -8426,7 +7188,6 @@ async function setupAssetPanels() {
       }
       void result;
       await refreshPreview();
-      // **服务端改了文档 ⇒ 画布必须重绘** ✓（与前面几次同一个教训 ✓）。
       await resync();
     });
   }
@@ -8444,16 +7205,10 @@ async function setupAssetPanels() {
         if (textureInfo) textureInfo.textContent = picked.error;
         return; // **不静默铺满整幅** ✗
       }
-      // **先当场说"正在铺"** ✗（用户实测："点了选择之后画布上看不到效果" ✓）——
-      // 实测时序 ✓：点完 **1 秒**时画布仍是 0 个非白像素 ✗、**6 秒**后才变成 38400 ✓
-      // ⇒ 服务端要渲染整幅纹理再合成 ✓、再加上一次预览往返 ✓ ⇒ 界面**看起来像没反应** ✗。
-      // ⇒ **不是靠加长等待** ✗，而是**当场把状态说出来** ✓（"看起来没反应"本身就是缺陷 ✓）。
       if (textureInfo) textureInfo.textContent = uiTemplate("正在铺 {texture}（{mode}）…", { texture, mode });
       const textureArgs = { texture: texture, mode: mode };
       if (picked.region) textureArgs.region = picked.region;
-      // **先把上一次那张纹理层删掉** ✗（用户实测：点五次就多出五层"背景（纹理）" ✗ ✓）——
       // **为什么是"删了重建"而不是"改那一层"** ✓：工具的字面语义是"**新建一层并沉到最底**" ✓
-      //（那是它存在的理由 ✓：不会盖住已有的画 ✓）⇒ 界面这边只要保证**同一时刻只有一张纹理底** ✓ 即可 ✓
       // ⇒ 删掉旧的、再让它照原样建新的 ✓ —— **不把"复用"的逻辑塞进工具** ✗（那会改变它的契约 ✓）。
       if (state.textureLayerId) {
         const layers = await callTool("list_layers", {}, { refresh: false });
@@ -8464,11 +7219,8 @@ async function setupAssetPanels() {
         state.textureLayerId = null;
       }
       const result = await callToolChecked("texture_background", textureArgs, "设为背景");
-      // **记住这次建的那一层** ✓ ⇒ 下一次替换它 ✓（于是"点几次都只有一层" ✓）。
       if (result && result.created_layer) state.textureLayerId = result.created_layer;
       // **警告要显示出来** ✗（工具会在"指定了非空图层"时给警告 ✓
-      // ⇒ 界面若把它吞掉 ✓，用户就只剩困惑 ✓）。
-      // **两条整句模板** ✓（0046）：原来拼中文 ⇒ 非中文界面露中文 ✗
       let text = picked.region
         ? uiTemplate("已铺 {texture}（{mode}），只在那块选区（{w}×{h} @ {x},{y}）✓", {
             texture, mode, w: picked.region.w, h: picked.region.h,
@@ -8477,16 +7229,9 @@ async function setupAssetPanels() {
         : uiTemplate("已铺 {texture}（{mode}），铺满整幅 ✓", { texture, mode });
       if (result && result.warning) text += "　⚠️ " + result.warning;
       if (textureInfo) textureInfo.textContent = text;
-      // **铺完纹理之后，必须让画布整体改用"服务端像素"** ✗ —— 用户实测（macOS ✓）：
-      // 铺完纹理后**画第一笔**时画面被纹理盖住 ✗，而**按刷新按钮就正常** ✓。
-      // **机理** ✓：`texture_background` 在服务端把纹理层**沉到最底** ✓（那是它的契约 ✓），
-      // 而**客户端本地的图层顺序没有跟着变** ✗ ⇒ 本地重绘时纹理仍压在笔迹之上 ✓
-      // ⇒ 症状正是"第一笔被纹理覆盖" ✓，而刷新 = **重新同步** ⇒ 顺序对了 ✓ ✓。
-      // ⇒ 修法不是"再重绘一次" ✗，而是**强制这一帧由服务端产出** ✓（顺序只有服务端说得准 ✓）。
       needsServerPixels = true;
       await refreshPreview();
       await resync();
-      // **再排一次服务端补画** ✓（顺序改动之后，本地那份像素已经不可信 ✓）。
       queueServerBlit(null);
     });
   }
@@ -8498,7 +7243,6 @@ async function setupLayerPanel() {
   list.addEventListener("click", async (event) => {
     const row = event.target.closest(".layer-row");
     if (!row) return;
-    // **双击的第二下不许再走“选中”** ✓（0015）：click 里重画整表会冲掉刚插入的改名输入框 ⇒ event.detail > 1 时放行给 dblclick。
     if (event.detail > 1) return;
     const layerId = row.dataset.layerId;
     const action = event.target.dataset ? event.target.dataset.action : null;
@@ -8510,22 +7254,14 @@ async function setupLayerPanel() {
       const patch = action === "visible" ? { visible: !layer.visible } : { locked: !layer.locked };
       await callToolChecked("update_layer", { layer_id: layerId, patch }, "切换图层显示/锁定");
       await refreshLayers();
-      // **画布要走服务端权威路径** ✓：`afterMutation` 只刷缩略图与历史 ✓，不重画画布 ✗，
-      // 而"图层可见性"这类属性在 WASM 内核里不一定被实现 ✓ ⇒ 只刷内核会出现
-      // "隐藏了但画面还在 / 显示回来画面仍然是空的" ✗（检查脚本实测：10717 → 0 → **0** ✗）。
       needsServerPixels = true;
       await resync();
-      // **隐藏/显示可能让画布"整片变空"** ✗ ⇒ 这一帧必须允许权威空白覆盖 ✓
-      //（否则防闪烁逻辑会把"服务端空白 vs 画布有墨"当成落笔后的竞态跳过 ✗ ——
-      //  实测日志 `skipped-blank-over-ink [0,0,420,320]:134400:773` ✓，画布纹丝不动 ✗）。
       await queueServerBlit(null, { allowBlank: true });
       return;
     }
-    // 点名字/行 = **选中** ✓（写回 `#layer` 与 `state.layerId` ✓ ⇒ 全查看器跟着切换 ✓）。
     const select = $("layer");
     if (select) { select.value = layerId; select.onchange(); }
   });
-  // **双击图层名 = 就地改名** ✓（0015）：此前无此入口；双击换成输入框，回车/失焦提交（update_layer），Esc 取消。
   list.addEventListener("dblclick", async (event) => {
     const nameEl = event.target.closest(".layer-name");
     if (!nameEl) return;
@@ -8552,7 +7288,6 @@ async function setupLayerPanel() {
       if (commit && value && value !== layer.name) {
         await callToolChecked("update_layer", { layer_id: layerId, patch: { name: value } }, "重命名图层");
         await refreshLayers();
-        // **整句模板** ✓（0044）：与导出回执同一类病 —— 中文前缀 + 拼变量 ⇒ 非中文界面照样是中文 ✗
         log(uiTemplate("图层已改名为「{name}」✓", { name: value }));
       } else {
         await refreshLayers();
@@ -8566,7 +7301,6 @@ async function setupLayerPanel() {
     });
     input.addEventListener("blur", () => void finish(true));
   });
-  // **上下移动** ✓：屏幕向上 = z 序 +1 ✓（`list_layers` 是自下而上 ✓）。
   const move = async (delta) => {
     const layers = await listLayers();
     const order = layers.map((layer) => layer.layer_id); // 自下而上 ✓
@@ -8582,26 +7316,12 @@ async function setupLayerPanel() {
   const add = $("layerAdd");
   if (add) add.onclick = async () => {
     const layers = await listLayers();
-    // **默认图层名跟着界面语言** ✓（0007）：原来写死 “图层 ” + n ⇒ 英文界面下仍是中文名。
-    // **缺省名要"存配方、按语言拼"** ✓（0020 ✓ 2026-11-18 ✓）：
-    // 此前只在**建层那一刻**按当前语言拼一次 ✗ ⇒ 中文会话建的层，切到英文**仍是中文** ✗
-    // ⇒ 同一个文档在两台不同语言的机器上打开，图层列表就是两半不同语言 ✗。
-    // 改法与上游"减淡加深组名"同一套 ✓：`name` 照写（老客户端与导出仍看得懂 ✓）
-    // 另加 `metadata.name_recipe {kind:"default", n, base}` ✓ ⇒ 显示时按当前语言重拼 ✓
-    // `base` 是**当初写下的那一串** ✓ ⇒ 显示前先验"名字还等于它" ✓ 用户一改名配方即失效 ✓。
     const nextName = defaultLayerName(layers.length + 1);
     const made = await callTool("create_layer", {
       name: nextName,
       metadata: { name_recipe: { kind: "default", n: layers.length + 1, base: nextName } },
     });
-    // **新建之后必须选中它** ✗（真实用户报告 ✓）—— 严格照**下面 `duplicate` 已有的模式** ✓。
     //
-    // **为什么这是真 bug** ✓：新图层建在**最上面** ✓ 而**选中仍停在旧图层** ✗
-    // ⇒ 用户以为"我在新图层上画" ✓ **实际画到了下面那层** ✗
-    // ⇒ 于是"上面那些图层应该盖住我画的" ✗ **却不发生** ✓ —— **因为上层一直是空的** ✓。
-    // 用户的叙述（"我最下层创建一个图层，在上面操作 …… 可是测试不是如此"）与此**逐字吻合** ✓。
-    // **同一个道理此前只落在复制上** ✗（`duplicate` 里有 ✓、`add` 里没有 ✗）——
-    // 这正是本项目反复吃亏的"**只修一条路径**" ✗ ⇒ 现在两条都在 ✓。
     if (made && made.ok && made.layer_id) {
       const select = $("layer");
       await refreshLayers();
@@ -8614,13 +7334,7 @@ async function setupLayerPanel() {
   const duplicate = $("layerDuplicate");
   if (duplicate) duplicate.onclick = async () => {
     const result = await callTool("duplicate_layer", { layer_id: state.layerId });
-    // **先刷新图层列表与选中项，再做内核重放** ✓ —— 与 `add` / `move` / `delete` 的次序一致 ✓。
     //
-    // **为什么次序是真 bug、不是风格问题** ✓：`resync()` 要把内核从 `localSeq` **重放一遍** ✓，
-    // 实测在一份 5 层的文档上约 **0.9s**（整条处理器约 **1.2s** ✓，而 `add` 只要 **0.32s** ✓）。
-    // 把它放在前面 ⇒ 点「⧉」之后**列表里不出现新层、选中项也不动** ✓ ——
-    // 用户看到的正是"复制按钮没反应" ✗（浏览器判据实测：⧉ 的读数在 1200ms 预算上**时对时错** ✓）。
-    // **复制之后选中副本** ✓ —— 用户复制图层的下一步几乎总是要动它 ✓。
     const select = $("layer");
     await refreshLayers();
     if (result && result.ok && result.layer_id && select) {
@@ -8631,8 +7345,6 @@ async function setupLayerPanel() {
   };
   const remove = $("layerDelete");
   if (remove) remove.onclick = async () => {
-    // **删除图层尤其不能静默** ✗：失败时用户会以为图层没了 ✓，而它其实还在 ✗
-    // ⇒ "我以为的"与"实际状态"不一致 ✓ 是界面里最坏的一类错 ✗。
     await callToolChecked("delete_layer", { layer_id: state.layerId }, "删除图层");
     await refreshLayers();
     await resync();
@@ -8679,36 +7391,12 @@ async function refreshPreview(fromKernel = false) {
       // 统一走 sizeBoards：它会按文档背景铺底。直接改 board.width 会把画布清成**透明**
       // （配合图片加载失败/竞态就表现为「画布空白」）。
       //
-      // **别在这里重置用户的缩放** ✗（真实用户实测报告："每一笔结束能感受到画布的一个更新和抖动，
-      // 虽然是瞬间的，但是人眼能察觉"✓）。真因就在这里 ✓：这一句以前是**无条件** `state.zoom = 1` ✓，
-      // 而这个回调**不属于"用户换了文档"** ✓ —— 它会在**任何一次预览加载完成**时跑 ✓，
-      // 包括提交之后那次 ✓、甚至一次**陈旧**的加载 ✓ ⇒ 画布就**自己缩放回整幅** ✓
-      // ⇒ 人眼看到的就是"每一笔之后抖一下" ✗。
       //
-      // 正确语义 ✓：**只有文档真的换了尺寸**（新建 / 打开另一份 ✓）才归位缩放 ✓；
-      // 尺寸没变 ⇒ 像素照旧要画（下面那段 ✓），但**几何一律不动** ✗。
       const natural = { w: preview.naturalWidth, h: preview.naturalHeight };
-      // 第 1031 轮：**判定不能拿"预览图尺寸"与"文档尺寸"比** ✗ ——
-      // 第 990 轮我删掉了 `state.docSize = natural`（**对 ✓**），但**没同步改这里** ✗ ⇒
-      // ⇒ 于是 `resized` 变成"服务端文档尺寸 ≠ 预览图尺寸"⇒ **∴ 恒真** ✗ ⇒
-      // ⇒ **∴ 每次预览加载都 `state.zoom = 1`** ✗ ⇒ `clampViewport` 把视口撑满 ⇒ `viewport = 0,0`
-      // ⇒ **∴ 吸管取到别处（实测 99,102 vs 笔的 148 ✓）** ✓ —— **整条链由此而来 ✓**。
-      // ⇒ **改成"预览尺寸是否变了"** ✓（**与 `docSize` 解耦 ✓，恢复"预览换了才归位缩放"的原意 ✓**）。
-      // 第 1033 轮：**判据必须用"服务端文档尺寸"，不能用"预览图尺寸"** ✗ ——
-      // 第 1032 轮的临时诊断一次定案 ✓：`natural=512x512 resized=true docSize=512x512`
-      // ⇒ **∴ 预览图尺寸**自己会变**（474 ⇒ 512 ✓）⇒ **∴ 拿它当"文档换了"的判据**永远为真**✗** ✓；
-      // ⇒ 于是每次预览加载都把 `state.zoom = 1` ✗ ⇒ `clampViewport` 把视口撑满 ⇒ `viewport = 0,0`
-      // ⇒ **∴ 吸管取到别处（99,102 vs 笔的 148 ✓）** ✓ —— **整条链的根 ✓**。
       const lastDoc = state.lastDocSizeForZoom || null;
       const resized = !lastDoc || lastDoc.w !== state.docSize.w || lastDoc.h !== state.docSize.h;
       state.lastDocSizeForZoom = { w: state.docSize.w, h: state.docSize.h };
       if (resized) {
-        // **不要用预览图尺寸改写文档尺寸**（第 990 轮）：`preview` 是**带尺寸参数生成**的位图 ✓，
-        // 它的 `naturalWidth` 在本机实测是 **474**，而文档宽是 **512** ✓ ⇒ 一旦写进去，
-        // 所有以 `state.docSize` 为文档尺寸的换算（如 `localPoint` ✓）都会**系统性偏小** ✗ ——
-        // 实测位移 95 vs 期望 102.7 ⇒ 判据红 ✓（**14 轮追查的终点 ✓**）。
-        // 文档尺寸的权威来源是**服务端元数据** ✓（下面 `:1478` 一带由服务端尺寸覆盖 ✓）；
-        // 这里只保留"文档换了尺寸就归位缩放"这个**原意** ✓（`state.zoom = 1` ✓）。
         state.zoom = 1;
       }
       clampViewport();
@@ -8716,9 +7404,6 @@ async function refreshPreview(fromKernel = false) {
       setStatus({});
       if (state.socket && state.socket.readyState === 1) subscribeViewport();
       redraw();
-      // **无内核时把服务端整幅渲染真正画到画布上** ✓ —— `redraw()` 走的是"内核补丁"那条路 ✓，
-      // 没有内核时它什么也画不出来 ✗（实测：`preview` 加载成功、画布仍是 0 墨 ✓）。
-      // `blitServerViewport()` 是**自洽**的（自己取服务端像素并画进画布 ✓）⇒ 直接用它 ✓。
       if (!state.wasm) {
         needsServerPixels = true;
         queueServerBlit();
@@ -8760,10 +7445,8 @@ function connect() {
   socket.onopen = () => {
     $("conn").className = "dot on";
     $("connText").textContent = uiText("已连接");
-    // **连上了就把重试计数清零** ✓（否则一次短暂断开会让"上限"永久少一格 ✓）。
     state.reconnectAttempts = 0;
     subscribeViewport();
-    // **WS 重连 = 真的能连上服务端** ✓（比 `navigator.onLine` 可信 ✓）⇒ 试一次补交 ✓。
     state.outboxOffline = false;
     scheduleOutboxFlush(300);
   };
@@ -8774,11 +7457,6 @@ function connect() {
     state.socket = null;
     $("conn").className = "dot";
     $("connText").textContent = uiText("已断开");
-    // **重连必须有界、且退避** ✗ —— 用户实测：服务端不在时控制台被
-    // `WebSocket connection … failed` **刷满** ✓，因为原来是"每 1.5 秒无限重连" ✗。
-    // **为什么这会变成真问题** ✓：控制台噪音会**盖住真正的报错** ✓（用户这次贴来的日志里 ✓
-    // 一半是它 ✓），而且无限重连对已经停掉的服务端**毫无意义** ✗。
-    // ⇒ 1.5s → 3s → 6s → 12s（封顶 ✓），**最多 8 次** ✓；再失败就**停下并说清** ✓。
     state.reconnectAttempts = (state.reconnectAttempts || 0) + 1;
     if (state.reconnectAttempts > 8) {
       $("connText").textContent = uiText("已断开（不再重连）");
@@ -8799,27 +7477,13 @@ function connect() {
         needsServerPixels = true;
         void queueServerBlit(null, { allowBlank: true });
       }
-      // **别处的改动也必须把顶栏那三个数字重读一回** ✓（本轮实测的另一半 ✗）：
-      // 自己这一端提交原子时 `:2744` 会排一次读 ✓，而**经 WS 到达的原子**（另一个客户端 ✓
-      // 或自动化直接打 HTTP ✓）只把 `head` 往上推 ✓ 从此**没有任何人**再读过水位 ✓
       // ⇒ 实测：开局 `head 1 / rendered 0` ⇒ 远端连建三层 ⇒ 顶栏停在 `4 / 0 / 0` ✓ 六秒不动 ✗
       //   （服务端自己那一刻的 `rendered_seq` 早就等于 `head_seq` 了 ✓ 纯粹是页面没再读 ✓）。
       scheduleThumbRefresh();
       // 13.3：其他客户端（以及自己）的原子经全局广播到达后增量折叠并重绘。
       //
-      // **heavy 原子（`import_image`/`liquify`/`declare_head`…）本地内核应用不了** ✗ ——
-      // 它们的像素要由服务端产出 ✓。此前的写法只在 `out_of_order`/`precondition_failed`
-      // **离线优先守卫** ✓：离线、或有未提交的本地预览 ⇒ **不重放** ✗（服务端此刻不权威 ✓）。
       if (navigator.onLine !== false && !liveLastRegion) {
-        // 两种错误下 `resync()` ✗，其它失败（包括 heavy ✓）**什么都不做** ✓，
       }
-      // 于是画布永远拿不到这次改动 ✓ —— 症状正是"缩略图有内容、主画布空白" ✓
-      //（用户实测的介质落笔与早先记录的刷新问题都是它 ✓）。
-      // 修法：**本地内核应用不了的一律重新同步** ✓（拿服务端像素 ✓），heavy 直接走这条路 ✓。
-      // **先让本地内核尝试应用** ✓，失败了再 resync ✓ ——
-      // 不能写成"heavy 一律 resync" ✗：跳转（`declare_head` ✓）也是 heavy ✓，
-      // 而内核**能**应用它 ✓；一律 resync 会把客户端拉回 head ✗，
-      // 表现为"跳转后画面没变" ✓（检查里的跳转用例当场抓到了这个回归 ✓✓）。
       if (kernelReady() && event.atom) {
         const response = JSON.parse(state.kernel.apply_atom_json(JSON.stringify(event.atom)));
         if (response.ok) {
@@ -8827,45 +7491,17 @@ function connect() {
           state.localSeq = response.report.head;
           window.yanshiStats.kernelHead = response.report.head;
           window.yanshiStats.serverHead = event.seq;
-          // **heavy 原子应用"成功"不等于像素正确** ✗ —— 实测：内核能折叠 `import_image` ✓，
-          // 但它拿不到 blob 的像素 ⇒ 得到一个**空白**的补丁 ✓ 且返回 ok ✓
-          //（诊断：`resyncs: 0`、`kernelHead = serverHead` ✓，而画布 0 个有墨像素 ✗）。
-          // 所以 heavy（且非跳转 ✓）之后必须用**服务端像素**补画 ✓。
-          // 跳转（`declare_head` ✓）不能补画 ✗ —— 服务端此刻的像素是 **head** 的 ✓，
-          // 会把客户端从"跳转后的历史时刻"拉回最新 ✓（上一轮就是这么把跳转用例弄红的 ✓）。
           if (event.heavy && event.kind !== "declare_head") {
             // 先重载内核（它会触发一次 renderViewport ✓），**再**补画 ✓ ——
-            // 顺序很关键：只补画会被随后的内核重绘覆盖 ✓（实测 serverBlits=2 却仍 0 个有墨像素 ✗）。
             //
-            // **本地刚提交过 ⇒ 只补那一块脏区** ✓（真实用户实测"每一笔结束还是闪一下"✗ ——
-            // 探针量到那一笔之后补的是**整视口** 576000 像素 ✓，就是这一行造成的 ✓）。
-            // **3 秒之内**算"刚提交过"✓ —— 更久的那个脏区可能已经过时 ✗ ⇒ 退回整视口 ✓（宁可多画 ✓）。
-            // **这里曾经试过"本地刚提交就只补脏区"** ✗ —— 实测**画不出东西** ✓：
-            // 探针里墨从 1750（整视口补画 ✓）掉到 **0** ✗，补画流水里那条
-            // `box [0,0,900,640]` 明明执行了 ✓ 却什么都没画上 ✓
-            // ⇒ **按脏区补画这条路本身有问题** ✗（`blitServerBox` 的坐标/取图那条 ✓），
-            // 而它**不是**本轮能顺手修好的东西 ✗ ⇒ **先退回整视口** ✓（宁可闪 ✓ 不能看不见 ✗）。
-            // **下一步** ✓：查 `blitServerBox` 为什么画不出东西 ✓（判据：同一块区域，
-            // `blitServerBox` 与 `blitServerViewport` 画出来的墨量必须一致 ✓）；
-            // 修好之后再把这里换成脏区 ✓ ⇒ 那才是"闪一下"的正解 ✓。
-            // **离线优先守卫** ✓：离线、或有未提交的本地预览 ⇒ **不重放** ✗（服务端此刻不权威 ✓）。
             if (navigator.onLine !== false && !liveLastRegion) {
               void resync().then(() => blitServerViewport());
             }
           }
         } else {
-          // **任何**应用失败都重新同步 ✓（含"内核表示不了 heavy 内容"这种情况 ✓），
-          // 绝不静默丢掉这次变更 ✗ —— 此前只在 `out_of_order`/`precondition_failed`
-          // 两种错误下才 resync ✗，其它失败什么都不做 ✓，介质落笔因此永远画不出来 ✓。
-          // **离线优先守卫** ✓：离线、或有未提交的本地预览 ⇒ **不重放** ✗（服务端此刻不权威 ✓）。
           if (navigator.onLine !== false && !liveLastRegion) {
-            // 注意本处理器**不是 async** ✗：只能用 `void resync()` ✓
           }
-          //（写 `await` 会让整段页面脚本语法错误 ✓，实测是内核迟迟不就绪、检查全线超时 ✗）。
           window.yanshiStats.resyncs += 1;
-          // 重载内核 **之后**再补画服务端像素 ✓ —— 内核表示不了 heavy 内容 ✗，
-          // 少了这一步画布就是空白 ✓（实测介质落笔 10 秒内 0 有墨像素 ✗）。
-          // **离线优先守卫** ✓：离线、或有未提交的本地预览 ⇒ **不重放** ✗（服务端此刻不权威 ✓）。
           if (navigator.onLine !== false && !liveLastRegion) {
             void resync().then(() => blitServerViewport());
           }
@@ -8933,7 +7569,6 @@ function smoothEnabled() {
 // 只重绘**覆盖层**（拖动中的笔迹/选区）。内容层绝不能被清空 —— 此前两者共用一个画布，
 // 拖动结束的最后一次重绘会把已提交的内容一起擦掉，表现为「操作后画布空白，刷新才恢复」。
 function redraw() {
-  // **视图一变，图钉要跟着走** ✓（挂在 `redraw()` 尾部 ✓ —— 它是所有视图变化的必经之路 ✓）。
   // 每次重绘前同步几何：窗口缩放、滚动或布局变化都会让覆盖层偏离内容层。
   syncOverlayGeometry();
   octx.clearRect(0, 0, overlay.width, overlay.height);
@@ -8958,8 +7593,6 @@ function redraw() {
     octx.strokeRect(topLeft.x, topLeft.y, bottomRight.x - topLeft.x, bottomRight.y - topLeft.y);
     octx.restore();
   } else if (state.points.length === 2 && GRADIENT_MASK_TOOLS.has(state.tool)) {
-    // **预览画的是"那一条向量 / 那个圈"** ✓，不是外接框 ✗：线性渐变的过渡带就是起笔 → 收笔 ✓
-    // 拿框来预览会让人以为"拖出来的框内才是蒙版"✓（与提交后的实际覆盖不符 ✓）。
     const [a, b] = state.points;
     const pa = toCanvas(a);
     const pb = toCanvas(b);
@@ -8975,8 +7608,6 @@ function redraw() {
       octx.lineTo(pb.x, pb.y);
     }
     octx.stroke();
-    // 起笔那一侧 = 覆盖率 1 ⇒ 点上画一个实心点 ✓（径向画在中心 ✓ 收笔那一侧空着 ✓
-    // ⇒ 一眼分得清"哪边是 1 ✓"）。
     octx.setLineDash([]);
     octx.fillStyle = "#4a7dff";
     octx.beginPath();
@@ -9009,7 +7640,6 @@ function redraw() {
 }
 
 function localPoint(event) {
-  // 基准要锁定在一次拖动之内（第 995 轮）：实测拖动期间 rect.width 从 344 变成 354，
   // 因为日志与状态面板刷新会让布局重排；而这里每个事件都重取，两次事件的换算基准不同，
   // 于是位移被算错（实测 x 少 7%，y 恰好对，因为高度没变）。
   // 改法：pointerdown 时重取并记住；同一拖动内的 move 与 up 一律用它。
@@ -9017,32 +7647,17 @@ function localPoint(event) {
   if (event.type === "pointerdown" || !localPointRect) {
     localPointRect = board.getBoundingClientRect();
   }
-  // 第 1026 轮（临时诊断）：记下**抬手那一刻**的 viewport ——
-  // 落笔提交发生在 pointerup ✓，而吸管走 pointerdown ✓ ⇒ 两者不会互相覆盖 ✓。
   if (event.type === "pointerup") {
     state.lastPointerUpViewport = { x: state.viewport.x, y: state.viewport.y };
   }
   const rect = localPointRect;
   // 画布内部像素 = 视口文档像素；再加视口原点得到文档坐标。
-  // **压感** ✓（用户要求"创作时要把笔触压感用起来" ✓）：
-  // 数位笔（`pointerType === "pen"`）给的是**随力度变化的 0..1** ✓ ⇒ 采用 ✓；
-  // 鼠标/触摸给的是恒定 0.5 ✓ ⇒ 那是"没有压感信息" ✓ ⇒ 记 `null` ✓，下游退回原行为 ✓
-  //（**鼠标用户不会因此变差** ✓，这一点很重要 ✓）。
   const pressure = event.pointerType === "pen" && typeof event.pressure === "number"
     ? Math.max(0, Math.min(1, event.pressure))
     : null;
-  // **换算要用「文档尺寸」，不能用「画布位图尺寸」**（第 989 轮）：
   //
-  // 缩放后画布位图像素会变少 ✓（`sizeBoards` 为"看得更细"而有意缩小 ✓，见 `:1258` 的说明 ✓），
-  // 而 `state.viewport` 是**文档坐标** ✓ ⇒ 两者不能混：把客户端位移乘 `board.width / rect.width`
-  // 等于把**位图像素**当成**文档像素** ✗ ⇒ 在缩放不为 1 时位移会**系统性偏小** ✓。
   //
-  // 实测（`browser-ui-check` 的移动用例 ✓）：画布显示 344 宽 ✓、位图约 474 ✓、文档 512 ✓；
-  // 指针走 69 客户端像素 ⇒ 正确位移 69 × 512/344 ＝ **102.7** ✓，
-  // 而旧式 69 × 474/344 ＝ **95** ✗ ⇒ 判据量到 95、期望 102 ⇒ 红 ✓（**13 轮追查的终点 ✓**）。
   //
-  // 文档尺寸取 `state.docSize` ✓（`viewer.rs:893` 给初值 ✓、由服务端尺寸覆盖 ✓）；
-  // 若它还没有效值 ⇒ 退回位图尺寸 ✓（**保底与旧行为一致 ✓**，不会更糟 ✓）。
   const docW = Number(state.docSize && state.docSize.w) > 0 ? Number(state.docSize.w) : board.width;
   const docH = Number(state.docSize && state.docSize.h) > 0 ? Number(state.docSize.h) : board.height;
   return {
@@ -9054,10 +7669,6 @@ function localPoint(event) {
 
 let pendingStroke = null;
 let panState = null;
-// **"当前该由服务端像素说话吗"** ✓ —— 只在**打开含重内容的文档**或**刚发生 heavy 原子**时为真 ✓；
-// 用户一旦开始画（轻量乐观路径 ✓）立刻清掉 ✓：服务端补画只含**已提交**内容 ✓，
-// 若一直为真就会把未提交的乐观笔迹覆盖掉 ✗（我上一轮"标记太黏"的失败正是这个 ✓，
-// 当时检查立刻报"移动处没有对象""invert 无变化" ✓）。
 
 /// 吸管（设计 13.3 基础工具）：点击画布 → 向内核要该**文档坐标**的 1×1 像素 → 设为当前颜色。
 /// 不读画布位图的原因：画布会被 CSS 缩放，而内核渲染是文档坐标 1:1 ✓。
@@ -9080,13 +7691,7 @@ function pickColorAt(event) {
   const x = Math.floor(point.x);
   const y = Math.floor(point.y);
   if (x < 0 || y < 0 || x >= state.docSize.w || y >= state.docSize.h) return;
-  // **★ 两种渲染模式都先读"所见即所得"的画布 ✗ ★**（第 880 轮 ✓；**判据实测 ✓**）：
-  //   **∴ 原来的错 ✗**：**只有客户端模式**读画布 ✗ ⇒ **∴ 服务端模式**落到内核分支 ✓
-  //     ⇒ **∴ 而服务端模式根本不加载内核**（`initWasm` 被跳过 ✓，`state.kernel === null` ✓）
   //       ⇒ **∴ 于是** `render_region_rgba` 直接抛错 ✓ ⇒ **∴ 颜色**停在 `#000000` ✓
-  //         （**判据实测：期望 #c81e3c，实际 #000000 ✓**）
-  //   **∴ 现在**：**先**读画布（它承载用户看到的像素：服务端补画 ✓ 或内核绘制 ✓）
-  //     ⇒ **∴ 画布之外**（取不到像素）**才**退回内核路 ✓。
   {
     const hex = boardColorAt(event);
     if (hex) {
@@ -9095,7 +7700,6 @@ function pickColorAt(event) {
       return;
     }
   }
-  // **画布读不到又没有内核** ⇒ 说清楚 ✗（不静默停在一个旧颜色 ✓）。
   if (!kernelReady()) {
     log("吸管取色失败：画布在该点没有像素，且服务端渲染模式没有本地内核", "#c33");
     return;
@@ -9104,23 +7708,7 @@ function pickColorAt(event) {
   const side = 3;
   const x0 = Math.max(0, Math.min(state.docSize.w - side, x - 1));
   const y0 = Math.max(0, Math.min(state.docSize.h - side, y - 1));
-      // **★ 必须立刻**拷出** ✗ ★**（第 391 轮 ✓；**实测根因 ✓）：
-      //   **∴ `lib.rs:12` 自己写着 ✗**：**「**像素以 `Vec<u8>` 返回 → wasm-bindgen
-      //     **直接给 `Uint8Array`**」 ✓ ⇒ **∴ 那个视图**直接指向 wasm 线性内存**
-      //       ＋ **持有对内核的借用** ✓
-      //         ⇒ **∴ 只要**视图还活着**✗ ⇒ **∴ 下一个**内核调用**就报
       //           **「**recursive use of an object detected which would lead to
-      //             unsafe aliasing in rust**」 ✓ ⇒ **∴ 落笔**失败** ✓ ★**** ✓✓
-      //   **∴ 修法 ✗**：**拿到视图**立刻拷成普通数组**✗（**∴ 于是**借用**立即释放** ✓）
-      //   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-      //     **∴ 收益 ✗**：**不会再**占着借用**✗ ⇒ **∴ 落笔**能成功** ✓
-      //     **∴ 代价 ✗**：**每次渲染**多一次内存拷贝**✗（**∴ 与**「零拷贝倾向」相反 ✓）
-      //       ⇒ **∴ 而**那是**必需的**✗（**∴ 因为** wasm-bindgen 的借用语义**
-      //         **不允许**视图**跨调用存活** ✓）** ★**** ✓✓
-  // **★★★ route 乙 ✗ ★★★**（**第 810 轮 ✓）：**取色也走异步 GPU 路**
-  //   ＋ **∴ 为什么安全 ✗**：**唯一调用点（**第 7413 行 ✓）是**语句调用**✗
-  //     ⇒ **∴ 它**不使用返回值**✗ ⇒ **∴ 改成可等待物**不会破坏调用方** ✓ ★★
-  //       ＋ **∴ 而**函数内**所有 `return` 都是**早退**✗ ⇒ **∴ 没有**"返回颜色"的语义** ✓
   const asyncPickFn = state.kernel && state.kernel.render_region_rgba_async;
   if (typeof asyncPickFn === "function") {
     return Promise.resolve()
@@ -9142,9 +7730,6 @@ function pickColorAt(event) {
     .map((channel) => channel.toString(16).padStart(2, "0"))
     .join("");
   $("color").value = hex;
-  // 第 1021 轮：把**当时的 viewport 与 rect**也报出来（临时诊断 ✓）——
-  // 实测：吸管取到 (99,102) 而按 viewport.x=84 算出的笔位置是 148 ✗，差 49 ✓；
-  // 而同段取到的两次 rect 只差 2 客户端像素（≈1.5 文档像素 ✗）⇒ **∴ 主因疑为 viewport 变了** ✓。
   log("吸管取色 " + hex + "（文档坐标 " + x + ", " + y + "）｜viewport="
     + Math.round(state.viewport.x) + "," + Math.round(state.viewport.y)
     + "｜strokeVP=" + (state.viewportAtLastStroke ? Math.round(state.viewportAtLastStroke.x) + "," + Math.round(state.viewportAtLastStroke.y) : "?") + "｜rect=" + Math.round(localPointRect ? localPointRect.left : -1) + ","
@@ -9174,12 +7759,9 @@ async function fillCurrentLayer() {
 /// 移动工具（设计 13.3 基础工具「移动」）：点击选中光标下最上层的对象，拖动后提交
 /// `move_object{object_id, delta:{dx,dy}}`（注意参数名是 **dx/dy**，不是 x/y ✓）。
 const MOVE_TOOL = "move_object";
-// 一次拖动内锁定的画布基准（第 995 轮）：由 localPoint 在 pointerdown 时刷新。
 let localPointRect = null;
 const MOVE_LAYER_TOOL = "move_layer";
-// 整层拖动状态（起点 + 目标图层 ✓）。
 let layerMoveState = null;
-// 介质整笔状态（沿路径累积的点 ✓）。
 let mediumStrokeState = null;
 let moveState = null;
 
@@ -9194,21 +7776,12 @@ async function pickObjectAt(point) {
     return point.x >= bbox[0] && point.y >= bbox[1] &&
            point.x <= bbox[0] + bbox[2] && point.y <= bbox[1] + bbox[3];
   });
-  // **有对象而一个包围盒都没有 ⇒ 这是「回答缺字段」✗，不是「画面上没东西」✓**（第十三轮实测 ✓）：
-  // 离线/PWA 的日志级对象表算不出 bbox ⇒ 调用方要能区分这两种「拾到 null」✗，
-  // 否则用户看到的是「此处没有对象」——一个**假的**事实陈述 ✓。
   if (window.yanshiStats) {
     window.yanshiStats.pickCandidatesWithoutBbox =
       listed.filter((o) => !Array.isArray(o.bbox) || o.bbox.length < 4).length;
   }
   if (candidates.length === 0) return null;
-  // **优先命中"当前选中的图层"** ✓ —— 子 agent 实测的抱怨（G5 ✓）：
-  // 在图层面板选中某一层、用"移动"拖动时，命中测试会**命中所有图层** ✗，
-  // 于是拖到了另一个图层上的**全幅背景** ✓ 并把背景拖出了画布 ✓（用户完全没打算动它 ✓）。
   //
-  // **设计未规定此处 ⇒ 记录选择 ✓**：先只看当前图层 ✓；该图层上没东西时**回退**到其它图层 ✓
-  //（而不是干脆不选 ✗ —— 那会让"点一下就选中画面上的东西"这种直觉失效 ✓）。
-  // 这与成熟绘画软件一致 ✓，也是**最小惊讶** ✓：用户选中的图层就是他正在处理的那一层 ✓。
   const preferred = candidates.filter((object) => object.layer_id === state.layerId);
   const pool = preferred.length > 0 ? preferred : candidates;
   // 取 z_index 最大者（同 z 取列表中较晚者，即较新对象）。
@@ -9248,8 +7821,6 @@ async function refreshSelectionHint() {
     const selections = (listed && listed.selections) || [];
     if (selections.length === 0) {
       hint.textContent = uiText("无选区");
-      // **服务端说没有选区 ⇒ 本地也必须清掉** ✗（否则轮廓会继续画着 ✓、而"只作用于选区"会
-      // 拿一个**已经不存在**的框去裁 ✓ —— 那正是"界面与事实不一致"的经典后果 ✓）。
       state.selectionShape = null;
       state.selectionId = null;
       void drawSelectionOutline();
@@ -9257,10 +7828,7 @@ async function refreshSelectionHint() {
     }
     const first = selections[0];
     const bbox = first.bbox || first.shape && first.shape.bbox;
-    // **把服务端事实同步进本地状态** ✓ —— 真实发现 ✓：这里原本**只写状态栏文字** ✗，
     // 于是"在查看器之外建的选区"（工具层 / MCP / 另一个客户端 ✓）**界面完全不知道** ✓：
-    // 轮廓不画 ✓、而"只作用于选区"会以为没有选区 ✓（实测：`selectionShape` 是 null ✗）。
-    // 本函数的注释一直写着"由**服务端事实**驱动 ✓，而不是本地猜测" ✓ ⇒ 那就**连形状一起同步** ✓。
     state.selectionId = first.selection_id || first.id || state.selectionId;
     if (Array.isArray(bbox) && bbox.length >= 4) {
       state.selectionShape = {
@@ -9274,7 +7842,6 @@ async function refreshSelectionHint() {
     }
     void drawSelectionOutline();
     if (Array.isArray(bbox)) {
-      // 动态句 ⇒ 走 `uiTemplate` ✓（2026-11-17 英文实测：这句原本在 en 界面里是中文 ✓）
       hint.textContent = uiTemplate("选区 {n} 个（{w}×{h} @ {x},{y}）｜约束之后的绘制", {
         n: selections.length, w: Math.round(bbox[2]), h: Math.round(bbox[3]),
         x: Math.round(bbox[0]), y: Math.round(bbox[1]),
@@ -9356,7 +7923,6 @@ async function commitTextBitmap(rgba, region) {
     log("文本上传失败：" + (upload.error_code || "unknown"), "#c33");
     return null;
   }
-  // **∴ 画进"当前选中的图层" ✗ 只在它不存在时兜底新建** ✓（**与介质那条同一口径 ✓）★
   let layerId = state.layerId || "layer_paint";
   const existing = await callTool("list_layers", {}, { refresh: false }).catch(() => ({}));
   const known = (existing.layers || []).some((layer) => layer.layer_id === layerId);
@@ -9399,7 +7965,6 @@ async function commitTextWithFont(text, family, size, docX, docY) {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
-  // **∴ 设尺寸之后再设 font ✗**（**见上面那条细节 ✓）★
   ctx.font = spec;
   ctx.textBaseline = "top";
   ctx.fillStyle = colorCss();
@@ -9413,16 +7978,10 @@ async function commitTextWithFont(text, family, size, docX, docY) {
 
 /// 文本工具：点击位置 + 输入文字 ⇒ `draw_text`（内核用内置 5×7 ASCII 位图字体 ✓）。
 async function commitText(point) {
-  // **文案要与实现一致** ✓ —— 此前写着"CJK 为后续项" ✗，而 CJK 早已由内嵌 OFL 图集渲染 ✓
-  //（子 agent 用中文标题作画时正是靠它 ✓）。现在如实说明**边界** ✓：图集之外的字形显示为 `?` ✓。
   const text = window.prompt(
     "要输入的文本（内置 ASCII 点阵 + 内嵌中日韩图集；图集之外的字形显示为 ?）", "");
   if (text === null || text === "") return;
   const size = Number($("textSize").value) || 21;
-  // **★ 字体分流（字体方案 Phase 1）★**：`builtin` 仍走服务端位图图集（行为零变更），
-  // 其余一律**由浏览器 Canvas 渲染**再按**笔触那条路**入库 ⇒ 系统字体、emoji、任意字号都跟着有了。
-  // **∴ 为什么不改服务端 ✗**：**服务端要懂字体就得引入 fontconfig/FreeType/字形缓存** ✗
-  // 而**浏览器本来就有**（方案原话："不造轮子" ✓）⇒ **∴ 而且**这条路上传的是位图 ✗
   // 与介质笔触 `commitMediumBitmap` **完全同构** ✓（**实现只差一个 `medium` 字段 ✓）★★
   const family = (($("textFont") || {}).value || "builtin").trim();
   if (family && family !== "builtin") {
@@ -9498,7 +8057,6 @@ async function commitMask() {
     done = (kind === "ellipse" ? "椭圆" : "矩形") + "蒙版（羽化 " + feather + "）";
   } else if (state.tool === "mask_linear_gradient") {
     // **零长度是服务端硬错误** ✓（`start` 与 `end` 重合 ⇒ `invalid_argument` ✓）：
-    // 就地拒绝比抛一句服务端错误码有用得多 ✓（"你刚才那一下是点了一下，不是拖 ✓"）。
     if (Math.hypot(b.x - a.x, b.y - a.y) < 2) {
       log("线性渐变蒙版要拖出长度 ⇒ 过渡带就是这条线的长度，起笔与收笔不能重合", "#c33");
       return;
@@ -9518,7 +8076,6 @@ async function commitMask() {
     args.invert = !!($("maskGradientInvert") || {}).checked;
     done = "径向渐变蒙版（" + Math.round(bbox.w) + "×" + Math.round(bbox.h) + "，衰减 " + falloff + "）";
   }
-  // **渐变 kind 不收羽化** ✓（服务端传非零直接报错 ✓）⇒ 这里**忽略它并出声** ✗
   // 而不是把工具栏那个数字照抄上去 ✓：抄上去的结局是"拖了一下、什么也没发生"✓。
   if (gradient && feather > 0) {
     log("渐变蒙版不使用羽化 ⇒ 已忽略「羽化 " + feather + "」（过渡带就是渐变本身）", "#c93");
@@ -9541,9 +8098,6 @@ async function commitMask() {
   }
   log("已为图层 " + state.layerId + " 添加" + done);
   // 同 `commitMaskBrush`：`create_mask` / `set_property` 不在本地乐观内核的覆盖范围内 ✓，
-  // 必须从服务端重放才会把蒙版算进画布像素 ✓。
-  // **`resync()` 只管像素 ✗ 不重读 `list_layers`** ✓ ⇒ 不补这一下 ✗
-  // 「范围遮罩」卡那句"该层当前蒙版"会一直停在挂接之前的样子 ✓（实测 ✓）。
   await refreshLayers();
   await resync();
 }
@@ -9578,8 +8132,6 @@ async function commitMaskBrush() {
   }
   const size = Number($("size").value) || 20;
   const flow = Math.min(1, Math.max(0, (Number($("strength").value) || 40) / 100));
-  // 羽化是**像素** ✓，`paint_mask` 的 `softness` 是**笔尖半径里的比例** ✓
-  // ⇒ 用 半径=size/2 换算并夹到 [0,1] ✓（0=硬边 ✓，1=整支笔尖都是软边 ✓）。
   const softness = Math.min(1, (Number($("feather").value) || 0) / Math.max(1, size / 2));
   const mode = state.tool === "mask_erase" ? "erase" : "paint";
   const value = await callTool(
@@ -9593,17 +8145,12 @@ async function commitMaskBrush() {
     return;
   }
   if (value.deposited === false) {
-    // **这一笔什么都没留下** ✗ —— 服务端如实返回 `ok:true, deposited:false` ✓
-    // ⇒ 必须说出来 ✓（"静默无操作"是本项目反复出现的 bug 形态 ✓）。
     log("这一笔在蒙版 " + maskId + " 上没有沉积（流量 " + flow +
         "、尺寸 " + size + "）⇒ 试着按住多拖几像素", "#c93");
     return;
   }
   log((mode === "erase" ? "已在蒙版 " : "已涂到蒙版 ") + maskId + " 上" +
       (mode === "erase" ? "减选（流量 " + flow + "）" : "加选（流量 " + flow + "）"));
-  // **必须走服务端重放** ✗：本地乐观内核只为 `draw_stroke` 提供增量 ✓，
-  // `paint_mask` 落的是 `update_mask` 原子 ✓ —— 只 `refreshPreview()` 的话
-  // 原子进了文档、**画布却按旧蒙版渲染**（实测：涂完右半边像素纹丝不动 ✓）。
   await resync();
 }
 
@@ -9655,13 +8202,9 @@ async function commitRangeMask() {
   }
   const baked = await callTool("create_range_mask", args, { refresh: false });
   if (!baked.ok) {
-    // 失败的具体原因（`precondition_failed` 那句"这一层没有可采样的像素"之类 ✗）进日志 ✓
-    // —— 那里放得下整句服务端 `detail` ✓，卡片上只留一句结论 ✓。
     log("范围遮罩烘焙失败：" + (baked.error_code || "unknown") + " " +
         ((baked.context && baked.context.detail) || ""), "#c33");
     // **`endpoint_not_local` 不是"服务端拒绝"** ✗（第 542 轮 ✓）：勾掉「服务器渲染」后请求由
-    // `api-local.js` 就地接管 ✓，而它**没有这个端点** ⇒ 请求**根本没出门** ✓。
-    // 把这一句也写成"服务端拒绝"⇒ 人会去查服务端日志 ✗ 而该改的是那个勾选 ✓。
     say(baked.error_code === "endpoint_not_local"
         ? "未挂载：本地内核没有这个端点（这次请求没到服务端）⇒ 勾回「服务器渲染」再试。"
         : "未挂载：服务端拒绝了这次烘焙（原因见下方日志）。", false);
@@ -9687,10 +8230,7 @@ async function commitRangeMask() {
   const fmt = (v) => (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(3)) : "?");
   say("覆盖 " + matched + " 像素（占 " + Math.round(ratio * 100) + "%）· 均值 " +
       fmt(baked.coverage_mean) + " · 已挂到 " + target);
-  // 蒙版走的是 `update_mask` / `set_property` 原子 ✓ 本地乐观内核表示不了它 ✗
   // ⇒ 必须服务端重放才会把"只影响带内"算进画布像素 ✓（与 `commitMask` 同一条理由 ✓）。
-  // 像素之外还要重读一次图层 ✓：「该层当前蒙版」那句与"取下"这一步的依据都是 `list_layers`
-  // 里的 `mask_id` ✗ 拿挂接前的旧值就会把"刚挂上"说成"本来就没有" ✓（判据当场抓到 ✓）。
   await refreshLayers();
   await resync();
 }
@@ -9711,7 +8251,6 @@ function renderRangeMaskLayers(layers) {
       const option = document.createElement("option");
       option.value = layer.layer_id;
       option.textContent = layerDisplayName(layer) + " (#" + layer.layer_id + ")";
-      // 图层名是**用户数据** ✓ 不参与界面翻译 ✓（与 `#layer`、图层面板同一条口径 ✓）。
       option.dataset.i18n = "off";
       select.appendChild(option);
     }
@@ -9740,7 +8279,6 @@ async function detachRangeMask() {
   const record = rangeMaskRecords.find((layer) => layer.layer_id === target);
   const current = record ? record.mask_id : null;
   if (!current) {
-    // 本来就没有 ⇒ **一个原子都不写** ✓（"点了没变化"和"点了写了一条空改动"是两回事 ✓）。
     if (info) info.textContent = uiText("那一层本来就没有蒙版 ⇒ 没有可取下的东西（没有写入任何改动）。");
     return;
   }
@@ -9788,7 +8326,6 @@ function renderFreqSepLayers(layers) {
       const option = document.createElement("option");
       option.value = layer.layer_id;
       option.textContent = layerDisplayName(layer) + " (#" + layer.layer_id + ")";
-      // 图层名是**用户数据** ✓ 不参与界面翻译 ✓（与 `#layer`、图层面板同一口径 ✓）。
       option.dataset.i18n = "off";
       select.appendChild(option);
     }
@@ -9839,7 +8376,6 @@ async function runFrequencySeparation() {
     const code = (built && built.error_code) || "unknown";
     log("频率分离失败：" + code + " " + ((built && built.context && built.context.detail) || ""), "#c33");
     // `endpoint_not_local` 与上一轮同一条口径 ✓：**请求根本没出门** ✗ 不是"服务端拒绝"✓
-    // 说成服务端拒绝 ⇒ 人去翻服务端日志 ✓ 而该改的是那个勾选 ✓。
     say(code === "endpoint_not_local"
         ? "未分离：本地内核没有这个端点（这次请求没到服务端）⇒ 勾回「服务器渲染」再试。"
         : "未分离：服务端拒绝了这次分离（原因见下方日志）。它拒绝时不建组 ⇒ 不会留下半套层。", false);
@@ -9847,14 +8383,11 @@ async function runFrequencySeparation() {
     return;
   }
   const fmt = (v) => (typeof v === "number" ? v.toFixed(4) : "?");
-  // 四个误差读数**全部取服务端回执** ✓：界面自算就变成"第二个真值"✗（与范围遮罩那条覆盖数同一口径 ✓）。
   say("半径 " + fmt(built.radius) + " · 低频 " + built.low_layer_id + " · 高频 " + built.high_layer_id +
       "（linear_light）· 重建误差 均值 " + fmt(built.reconstruction_mean_error) +
       " / 最大 " + fmt(built.reconstruction_max_error) +
       " · 中高调最大 " + fmt(built.reconstruction_max_error_bright), false);
   if (built.note) log("频率分离说明：" + built.note, "#888");
-  // 建的是**新图层与图层组**（结构改动）✓ 本地乐观内核表示不了 ✗ ⇒ 必须服务端重放；
-  // 而 `resync()` 只刷像素 ✗ 不重读 `list_layers` ⇒ 先 `refreshLayers()` 才能让下拉与新组一致 ✓。
   await refreshLayers();
   await resync();
 }
@@ -9870,8 +8403,6 @@ function setupFreqSepPanel() {
 function layerDisplayName(layer) {
   const recipe = layer.metadata && layer.metadata.name_recipe;
   if (!recipe) return layer.name;
-  // **缺省图层名** ✓（0020）：名字仍是当初写下的那一串 ⇒ 按**当前**语言重拼 ✓
-  // （用户改过名 ⇒ 下面这条护栏不成立 ⇒ 一律显示他自己写的 ✓ 绝不覆盖 ✗）
   if (recipe.kind === "default" && Number.isFinite(recipe.n) && layer.name === recipe.base) {
     return defaultLayerName(recipe.n);
   }
@@ -9901,7 +8432,6 @@ function renderDodgeBurnLayers(layers) {
       const option = document.createElement("option");
       option.value = layer.layer_id;
       option.textContent = layerDisplayName(layer) + " (#" + layer.layer_id + ")";
-      // 图层名是**用户数据** ✓ 不参与界面翻译 ✓（与频率分离卡同一口径 ✓）。
       option.dataset.i18n = "off";
       select.appendChild(option);
     }
@@ -9921,15 +8451,12 @@ function renderDodgeBurnCurrent() {
   if (!record) { out.textContent = uiText("请选择源图层"); return; }
   const prefix = (($("dodgeBurnName") || {}).value || "").trim() || record.name;
   // **既有组按配方认**：落盘名是词干，旧工程成品名也认。
-  // **组名引号随语言** ✓：中文（及其余语言）用「」✓；英文的复用预测句被判据钉成
-  // `Group name "…"` 式样 ⇒ 英文必须用 ASCII 双引号 ✗ 带「」会被判「没翻到位」（browser-dodge-burn ⑨ ✓）。
   const groupName = uiLang === "en"
     ? "\"" + prefix + " · " + dodgeBurnWord() + "\""
     : "「" + prefix + " · " + dodgeBurnWord() + "」";
   const existing = dodgeBurnRecords.find((layer) => layer.name === "「" + prefix + " · 减淡加深」"
     || (layer.metadata?.name_recipe?.kind === "dodge_burn" && layer.metadata.name_recipe.base === prefix));
   out.textContent = existing
-    // **这两句必须走 uiTemplate** ✓（0018）：运行时拼句整句查表必落空、模式词条那套只在 en 下跑 ⇒ 其余七语整句留中文；词表八语齐备，拼句直接查带占位的条。
     ? uiTemplate("组名 {group} 已存在 ⇒ 这次会复用既有组、不新建（要重做请先删掉它）", { group: groupName })
     : uiTemplate("将新建组 {group}（放在「{src}」上方）", { group: groupName, src: layerDisplayName(record) });
 }
@@ -9942,8 +8469,6 @@ async function runDodgeBurnSetup() {
   const mode = ($("dodgeBurnMode") || {}).value || "gray";
   const dodgeMid = number("dodgeBurnDodge");
   const burnMid = number("dodgeBurnBurn");
-  // **先拦后送** ✓：服务端同域是 [0.05，0.95] ✓ 越界回 `invalid_argument` 且 detail 逐字带区间 ✓
-  // （实测 ✓）⇒ 界面不发送注定被拒的请求 ✓ 也不产生任何原子 ✓。
   const inRange = (value) => Number.isFinite(value) && value >= 0.05 && value <= 0.95;
   if (mode === "curves" && (!inRange(dodgeMid) || !inRange(burnMid))) {
     say("减淡/加深中点要在 0.05–0.95 之间（0.5 = 无效果）⇒ 未建组，没有发送请求、没有写入任何改动。");
@@ -9962,11 +8487,6 @@ async function runDodgeBurnSetup() {
     const code = (built && built.error_code) || "unknown";
     const detail = (built && built.context && built.context.detail) || "";
     log("减淡加深失败：" + code + " " + detail, "#c33");
-    // **本地内核没有这个端点** ✓ 与频率分离同一口径 ✓：请求**根本没出门** ✗
-    // 说成"服务端拒绝"会把人送去翻服务端日志 ✓ 而该改的其实是那个勾选 ✓。
-    // **`say` 只带 `code`（ASCII ✓）而不带 `detail`** ✓：detail 是服务端写的中文 ✓
-    // 把它拼进这行 ⇒ 英文模式下这句必然留着中文 ✗（`browser-i18n` 会抓到 ✓）
-    // ⇒ 完整原因留在 `#log`（豁免区 ✓）里 ✓ 界面不复述服务端原话 ✗ 只指路 ✓。
     say(code === "endpoint_not_local"
       ? "未建组：本地内核没有 dodge_burn_setup 这个端点（这次请求没到服务端）⇒ 勾回「服务器渲染」再试。"
       : "未建组：服务端拒绝了这次建组（错误码 " + code + " · 完整原因见下方日志）。拒绝时不落原子 ⇒ 不会留下半套层。");
@@ -9977,30 +8497,19 @@ async function runDodgeBurnSetup() {
   const roles = built.masks || {};
   const parts = [
     (built.already_exists ? "复用既有组 " : "已建组 ") + built.group_id,
-    // **`mode` 缺失时不许念成 `undefined`** ✓（本轮实测：旧服务端在**复用路径**整格漏掉 `mode` ✗
-    // 于是界面念出"方法 undefined"/英文"method undefined" ✓ 那正是本项目禁止的**静默的坏数据** ✓
-    // ⇒ 服务端已补上 ✓ 界面这边留一句老实话兜住 ✗ 一个 `undefined` 都不该出现在界面上 ✓）。
     "方法 " + (built.mode || "未知"),
     "层 " + (built.layer_ids || []).length + " 个（" + ids("layer_ids") + "）",
     "对象 " + (built.object_ids || []).length + " 个（" + ids("object_ids") + "）",
-    // 蒙版按**角色**念 ✓（服务端 P2-10 给的 `masks` ✓ 而不是让人猜 `mask_ids[0]` 是谁 ✓）：
     "蒙版 减淡 " + (roles.dodge || "无") + " · 加深 " + (roles.burn || "无"),
   ];
-  // **`neutral_gray` 取服务端回执** ✓：中性字节是渲染管线的事实 ✗ 界面不写死 128/188 ✓。
   if (typeof built.neutral_gray === "number") parts.push("灰层中性字节 " + built.neutral_gray);
-  // **`created` / `opened` 不在这里念** ✓：那两格是 HTTP 层给每条回执加的 ✓
-  // 说的是"这个文档本次有没有被打开/新建"✓（`server.rs` ✓）⇒ 与建了几层无关 ✗ 界面不许误读 ✓。
   say(parts.join(" · "));
   if (built.note) log("减淡加深说明：" + built.note, "#888");
   if (built.effective === false) {
-    // **成功而画面不动 ＝ 必须说出来的那种"成功"** ✓：照服务端的话讲 ✓ 界面不自判 ✓。
-    // 但**界面只说"服务端说了 effective=false"这件事** ✓ 逐字的中文理由走 `#log` ✓
-    // ⇒ 英文模式下这一行仍是英文 ✗ 而理由一个字都没丢（那条豁免区全量在 ✓）。
     const reason = built.ineffective_reason || "服务端没说原因";
     log("⚠ 这一步不会改变画面（服务端回执 effective=false）：" + reason, "#c33");
     say("⚠ 组建好了，但服务端回执 effective=false ⇒ 这一臂不会改变画面（完整原因见下方日志）。");
   }
-  // 建的是**新图层与图层组**（结构改动）✓ ⇒ 先 `refreshLayers()` 让下拉与新组一致 ✓ 再重取像素 ✓。
   await refreshLayers();
   await resync();
 }
@@ -10131,14 +8640,7 @@ async function runFillRegion() {
     const sw = frNum("fillRegionSrcW", 0), sh = frNum("fillRegionSrcH", 0);
     if (!(sw > 0 && sh > 0)) { say("取纹理那块矩形的宽高都要大于 0 ⇒ 未填充。", true); return; }
     args.texture = { type: "region", source: { x: frNum("fillRegionSrcX", 0), y: frNum("fillRegionSrcY", 0), w: sw, h: sh } };
-    // **`color` 照送** ✓（实测 ✓）：服务端给了 `texture` 时**颜色全部来自源那块** ✓
-    //   （红 + 绿色源 ⇒ 实测 `[0,200,0]` ✓ 送去的红被忽略 ✓）⇒ 送它不改行为 ✓；
-    //   而**本地内核要求 `color` 必填** ✗（缺了就 `invalid_argument` ✗）⇒ 留着才能让两种模式都落笔 ✓。
   }
-  // **锁定与隐藏要分开说** ✓（实测 ✓）：锁定层上 `fill_region` 回 `permission_denied`
-  // （`不能在锁定的图层 … 上新建对象（先解锁）` ✓）⇒ **就地拦** ✓ 不发注定被拒的请求 ✓；
-  // 而隐藏层**照收** ✓（实测 `ok:true` 且报脏区 ✓）⇒ 只是画上看不到 ✗
-  // ⇒ 这一种**要落笔但要讲清** ✓ 否则人只会看到"按了没反应"✓ 那正是本项目禁止的沉默 ✗。
   if (record.locked) {
     say("「" + record.name + "」是锁定图层 ⇒ 服务端会拒绝（先解锁），这次没有发送请求。", true);
     return;
@@ -10149,7 +8651,6 @@ async function runFillRegion() {
   if (sampleOut) sampleOut.textContent = "";
   if (!built || !built.ok) {
     const code = (built && built.error_code) || "unknown";
-    // **reference_not_found 当“清单过期”处理** ✓（0013）：缓存清单与图层表有窗口 ⇒ 先真的重取清单，再给人能照着做的话，不甩 ULID。
     if (code === "reference_not_found") {
       await refreshLayers().catch(() => {});
       say(uiTemplate("那一层刚被删掉了 ⇒ 已刷新图层清单，请重选一层再填充（这次没有改动任何东西）"), true);
@@ -10162,16 +8663,8 @@ async function runFillRegion() {
         : "未填充：服务端拒绝了这次落笔（原因见下方日志）。它拒绝时不写原子 ⇒ 不会留下半个形状。", false);
     return;
   }
-  // **回执念服务端的话** ✓：`opacity` 是**生效值**（服务端 echo ✓ 不是页面输入值 ✓）
-  // 而 `drawn.dirty_bbox` 是服务端自己报的"这次动了哪块"✓。
-  // 本地内核那条路没有 `drawn` ✓ ⇒ 该句照写但把数写成 `?` ✓ 另在日志里点明"没过服务端"✗
-  // （固定句式 ⇒ `i18nText` 一条模式就能覆盖 ✓ 不带变量的中文残句才是英文界面的事故 ✓）。
   const drawn = built.drawn || {};
   const box = Array.isArray(drawn.dirty_bbox) ? drawn.dirty_bbox : null;
-  // **隐藏那句不许被这一行咽下去** ✓（本轮实测 ✗：先前在发送前 `say` 过一次"隐藏"✓
-  //   但这里把整个 `#fillRegionInfo` **重写**成回执句 ⇒ 人看到"已填充"✓ 画面又没变 ✓
-  //   ⇒ 那正是本项目禁止的"看起来成功了但解释消失了"✓ 所以把话**并进同一行** ✓
-  //   固定尾句（不是整句重排 ✓ `i18nText` 一条模式的可选组就覆盖 ✓）。
   const hiddenTail = hidden ? " · 落笔的这一层当前隐藏 ⇒ 这一笔在画面上看不到" : "";
   say("已填充 · 服务端回执 opacity=" + (built.opacity !== undefined ? built.opacity : "?")
       + " · 形状 " + (built.shape || kind)
@@ -10187,11 +8680,6 @@ async function runFillRegion() {
   if (wantTexture) {
     const texture = built.texture || {};
     if (texture.from_region === true) {
-      // 回执里**没有 `source`** ✓（实测键集合：`type/from_region/layer_id/tiles/jitter/mode/seam/…` ✓）
-      // ⇒ 界面只念有的那些 ✓ 不把自己填的四个框当服务端的话说 ✗。
-      // **`tiles` 不是"块数"而是"平铺次数"** ✓（读源码 ✓：`tiles = 目标面积 ÷ 源块面积` ✓
-      //   实测 40×30 的目标 ÷ 40×40 的源 ⇒ **0.75** ✓）⇒ 早先那句「平铺 0.75 块」✓ 是**中文病句**✗
-      //   人会以为服务端切了 0.75 块 ✗ ⇒ 说清它是倍数 ✓ 并在 ≥12 时把服务端的警告带到脸上 ✓。
       say("纹理：服务端已把那块画面存成位图 · 源块平铺 "
           + (texture.tiles === undefined ? "?" : texture.tiles) + " 倍（= 目标面积 ÷ 源块面积）· 取纹理图层 "
           + (texture.layer_id === undefined || texture.layer_id === null ? "整幅合成" : texture.layer_id), false);
@@ -10206,8 +8694,6 @@ async function runFillRegion() {
       log("区域填充纹理：回执 `texture` 为 " + JSON.stringify(texture).slice(0, 160), "#888");
     }
   }
-  // **落笔后实测** ✓：点取服务端报的脏区中心（没有脏区才退回形状中心）✓
-  // ⇒ 读的是 `sample_colors` 的**合成结果** ✓ 界面不参与任何颜色推算 ✗。
   const point = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : centre;
   if (point) {
     const probed = await callTool("sample_colors", { points: [[Math.round(point[0]), Math.round(point[1])]] },
@@ -10291,8 +8777,6 @@ let stageNoticeSticky = false;
 function stageNotice(text, sticky) {
   const el = $("stageNotice");
   if (!el) {
-    // 没有这块 DOM（老模板 / 半套静态页）⇒ 退回日志，但**不能再走 log()**：
-    // log() 遇到 #c33 会回调 stageNotice ⇒ 无限递归。这里直接写 #log。
     const fallback = document.getElementById("log");
     if (fallback) {
       const div = document.createElement("div");
@@ -10305,7 +8789,6 @@ function stageNotice(text, sticky) {
     }
     return;
   }
-  // 上一条是"必须被读到"的 ⇒ 后来的普通回执不许把它顶掉 ✗。
   if (stageNoticeSticky && sticky !== true) return;
   el.textContent = text;
   el.hidden = false;
@@ -10342,14 +8825,9 @@ function refuseLockedLayer(layerId, what) {
 
 /// Alt+点击设置仿制/修复的源点。
 board.addEventListener("pointerdown", (event) => {
-  // **用户开始画 ⇒ 内核重新成为权威** ✓（见 needsServerPixels 的说明 ✓）：
   // 只有 pan/eyedropper 这类"不动内容"的工具才不清 ✓。
   if (state.tool && state.tool !== "pan" && state.tool !== "eyedropper" &&
       state.tool !== MOVE_TOOL && state.tool !== MOVE_LAYER_TOOL) {
-    // **★ 含 heavy 的文档**不**把权威交还内核 ✗**（第 308 轮 ✓）：内核**表示不了 heavy 内容** ✗
-    // ⇒ 一旦交还 ⇒ 重同步／刷新时缺位图的帧盖上去 ⇒ **变白**✗（**审计 Y-01 ✓**）。
-    // **∴ 不含 heavy ⇒ 照旧交还 ✓（乐观笔迹归内核 ✓，行为完全不变 ✓）**。
-    // **代价** ✗：含 heavy 时，乐观笔迹可能被随后到达的服务端帧覆盖 ⇒ **观感上闪一下 ✗**。
     if (!heavyDocument) {
       needsServerPixels = false;
     }
@@ -10422,23 +8900,9 @@ async function commitRetouch() {
   redraw();
 }
 
-// **滚轮 = 平移画布，不再缩放** ✓（用户实测报告："web 画布很容易不小心就被放大缩小" ✗，
-// "适合只有点击放大缩小键或输入具体数值才变化，避免手势或者触摸板误触放大缩小" ✓）。
 //
-// **为什么要改** ✗：触摸板两指滑动与鼠标滚轮**是同一个事件** ✓ ⇒ 想滚动画布的人**必然**误触缩放 ✓；
-// 而画布在 yanshi 里是**定尺**的 ✓（滚轮缩放不是"看细节"的刚需 ✓，是**别人的肌肉记忆** ✗）。
-// **两个入口必须一起去掉** ✗：这里原本**注册了两个 wheel 监听器** ✓（同元素、都缩放 ✓）
-// ⇒ 一次滚轮**缩放两次** ✓ ⇒ 那正是"一碰就放大得特别快"✗ 的来源 ✓（重复注册 = 本项目的老毛病 ✓）。
-// **zoom 的入口只剩显式那几种** ✓：`适配 / 1:1 / 数值输入框 / + - 0 快捷键` ✓。
-// **滚轮/触摸板什么都不做** ✓（用户实测报告："web 画布很容易不小心就被放大缩小" ✗，
-// "适合只有点击放大缩小键或输入具体数值才变化，避免手势或者触摸板误触" ✓）。
 //
-// **为什么不是"滚轮平移"** ✗：我先写的就是平移 ✓ —— 但**实测它会被别处复位** ✗
-//（`state.viewport` 滚完仍是原值 ✓，探针连等 5 秒也不动 ✗），而我**没能在一轮内查清是谁复位的** ✗
-// ⇒ 那就**不发布一条我证明不了的行为** ✗（本项目纪律：不许留"看起来接上了、其实不生效" ✗）。
 // 平移仍然**三条路都能用** ✓：手形工具 ✓ / 按住空格 ✓ / 中键拖动 ✓（都有既有断言守着 ✓）。
-// ⇒ 滚轮这里只**吃掉事件** ✓：既不缩放 ✗、也不让页面跟着滚（页面纵向是锁死的 ✓）。
-// **将来要加"滚轮平移"** ✓：先把"谁复位了 viewport"查清 ✓（判据：滚完 5 秒后位移**仍然**在 ✓）。
 board.addEventListener("wheel", (event) => {
   if (!kernelReady()) return;
   event.preventDefault();
@@ -10457,8 +8921,6 @@ function wantsPanEvent(event) {
 // 中键拖动平移。
 board.addEventListener("pointerdown", (event) => {
   // **平移的三种入口统一在这里** ✓：中键 / 手形工具 / 按住空格 ✓。
-  // 只保留一条路径的原因：本会话已多次教训"两条相似路径会漂移" ✗
-  //（整段/增量盖章、两条介质链路都栽过 ✓）。
   if (!wantsPanEvent(event)) return;
   event.preventDefault();
   panState = { startX: event.clientX, startY: event.clientY,
@@ -10491,19 +8953,10 @@ board.addEventListener("pointerup", (event) => {
                    event.button === 1)) {
     // **"拖了但没动"必须说出来** ✗（真实用户报告 ✓："抓手工具没有效果" ✓）。
     //
-    // **实机量出的真相** ✓（CDP + 我为此给 `state()` 加的 `viewport` ✓）：
-    // `viewport = {x:0, y:0, w:400, h:300}` ✓ —— **视口正好等于整个文档** ✓
-    // ⇒ `clampViewport` **正确地拒绝移动** ✗ ⇒ **抓手没坏** ✓，
-    // 而是"整幅已经全在视口里，无处可移" ✓。**零反馈** ⇒ 用户只能得出"没效果" ✓ ✓。
-    // **与"点眼睛画布变白"是同一类** ✓：**行为正确 + 没有反馈 = 看起来像坏了** ✗。
-    // **为什么用提示、不放开钳制** ✓：让视口能移到文档之外 ✓ 会改变既定的取景语义 ✗
-    //（缩放到整幅时画面应当居中 ✓）⇒ 这里只补**它本来就该说的话** ✓。
     const movedBy = Math.hypot(event.clientX - panState.startX, event.clientY - panState.startY);
     const viewportUnchanged =
       state.viewport.x === panState.originX && state.viewport.y === panState.originY;
     if (viewportUnchanged && movedBy > 20) {
-      // **一句话覆盖两种情形** ✓（不为这句去引一个"文档尺寸"的状态 ✗ ——
-      // 我上一版就是这么写的 ✓，而 `viewport` 里并没有 `docW` ✗）。
       log(
         "拖了但画布没动 ⇒ 多半已经缩放到整幅（无处可移），或已到边界；" +
         "先用滚轮 / ＋键放大，或点「适配」再拖 ✓",
@@ -10533,11 +8986,7 @@ function updatePanCursor() {
   }
 }
 
-// **（这里原本还有第二个 `board` 的 wheel 监听器 ✓，也是缩放 ✓）** ✗ ——
-// 两个监听器 ⇒ 一次滚轮缩放两次 ✓（实测的"误触一下放得特别快"✓）。已删除 ✓：
-// 现在整个查看器**只有一个** wheel 监听器 ✓（就是上面那个"平移"的 ✓）。
 
-// **空格临时手形** ✓（成熟软件的通用肌肉记忆 ✓）：按住空格拖动即平移 ✓，松开恢复 ✓。
 let spaceHeld = false;
 window.addEventListener("keydown", (event) => {
   if (event.code !== "Space") return;
@@ -10565,7 +9014,6 @@ window.addEventListener("keydown", (event) => {
   renderViewport();
 });
 
-// **Ctrl/Cmd+S 必须被吃掉** ✓（0008）：原先无人接管 ⇒ 浏览器弹「保存网页」；这里 preventDefault 并提示每一笔都已落盘。
 window.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
   if (event.key !== "s" && event.key !== "S") return;
@@ -10576,12 +9024,7 @@ window.addEventListener("keydown", (event) => {
 });
 
 board.addEventListener("pointerdown", (event) => {
-  // **手形（或中键、空格）时不许落笔** ✗ —— 用户实测："小手会像画笔一样画上去" ✓；
-  // 与平移那条**共用同一个判定** ✓（详见 `wantsPanEvent` 的说明 ✓）。
   if (wantsPanEvent(event)) return;
-  // **锁定的图层 ⇒ 这一笔根本不该开始** ✓（第六轮实测 ✗）：以前这里不判 ✗ 于是
-  // 落笔 → 本地乐观像素画上去 → 服务端 403 → 回滚 → **而解释只写进收起的 `#log`** ✗
-  // ⇒ 用户看到的就剩"按了没反应"（更糟的是客户端内核那一份回滚不干净 ✓ 会留幻影像素 ✓）。
   // 拦在**开始**这一刻 ✓：不发请求 ✓ 不建 `pendingStroke` ✓ 不进内核 ✓ 因而也没有幻影 ✓。
   if (LOCK_BLOCKED_TOOLS.has(state.tool) &&
       refuseLockedLayer(state.layerId, "画布上的一笔")) {
@@ -10590,19 +9033,14 @@ board.addEventListener("pointerdown", (event) => {
   }
   if (state.tool === "text") {
     event.preventDefault();
-    // ⚠️ **失败必须说出来** ✗（第 817 轮实测 ✓）：这里原本是 fire-and-forget ✗ ⇒
     // `commitText` 里 `callTool("draw_text")` **抛/被拒**时，拒绝**没有接收者** ✗ ⇒
     // **一行日志都没有** ✓（判据实测：工具已切到 text ✓、`window.prompt` 被调用 1 次 ✓，
-    // 而"已输入文本"与"输入文本失败"**两条都没出现** ✗ ⇒ 失败被静默吞掉 ✓）。
-    // ⇒ 用户看到的是"点了没反应"✗，而真正的原因一个字都没留下 ✓。
     commitText(localPoint(event)).catch((error) => {
       log("输入文本失败（未捕获）：" + String((error && error.message) || error), "#c33");
     });
     return;
   }
   if (state.tool === "medium_dab") {
-    // 介质插件（设计 11.1）：**拖动整笔** ✓ —— 沿路径连续落笔 ✓，
-    // 载墨沿笔迹耗尽 ✓、每点取笔尖处画面颜色混色 ✓，最后合成**一个**对象入 CAS 与日志 ✓。
     event.preventDefault();
     const point = localPoint(event);
     mediumStrokeState = { points: [point] };
@@ -10613,7 +9051,6 @@ board.addEventListener("pointerdown", (event) => {
     return;
   }
   if (state.tool === MOVE_LAYER_TOOL) {
-    // 拖动整层 ✓：起点记下即可 ✓，落点时对**该层所有对象**下同一批 move ✓。
     const start = localPoint(event);
     layerMoveState = { start, layerId: state.layerId };
     state.dragging = event.pointerId;
@@ -10627,8 +9064,6 @@ board.addEventListener("pointerdown", (event) => {
     void pickObjectAt(start).then((object) => {
       state.selectedObject = object;
       if (!object) {
-        // **两种「拾不到」不是一回事**✓（第十三轮实测 ✓）：对象表里**有**东西但**一个包围盒都没有**
-        // ⇒ 那是**离线日志级回答缺字段**✓，说「此处没有对象」就是在**谎报事实**✗。
         const noBbox = (window.yanshiStats && window.yanshiStats.pickCandidatesWithoutBbox) || 0;
         log(noBbox > 0
           ? "移动：拾不到——本地对象表没有包围盒（离线模式算不出，连一次服务端即可）"
@@ -10636,8 +9071,6 @@ board.addEventListener("pointerdown", (event) => {
         redraw();
         return;
       }
-      // **命中的那个对象在锁着的层上 ⇒ 拖它一定被拒** ✓（实测 403「不能修改 …：所在图层已锁定」✓）：
-      // 命中测试允许**跨层**回退到别的图层 ✓（见 `pickObjectAt` 的说明 ✓）⇒ 这里判的是**对象所在层** ✗
       // 不是工具栏那一层 ✓。
       if (refuseLockedLayer(object.layer_id, "移动对象")) {
         state.selectedObject = null;
@@ -10654,16 +9087,11 @@ board.addEventListener("pointerdown", (event) => {
     event.preventDefault();
     return;
   }
-  // **吸管不能只在内核就绪时可用** ✗（服务端渲染模式 `kernelReady()=false` ✓）——
-  // 原来这个 `&& kernelReady()` 让整条路**根本不进入** ✓ ⇒ 颜色停在 `#000000` ✓
-  //（判据实测 ✓）。现在**两种模式都进入** ✓；取色先读画布 ✓（`pickColorAt` ✓），
-  // 画布不可读且没有内核时它会明确报错 ✓（不静默 ✓）。
   if (state.tool === "eyedropper") {
     pickColorAt(event);
     event.preventDefault();
     return;
   }
-  // **不许拿 kernelReady() 当闸** ✗（0011）：标注是纯服务端 create_annotation、与本地内核无关；加闸会让服务端渲染页整条分支被跳过。
   if (state.tool === "annotate") {
     const point = localPoint(event);
     void createAnnotationAt(point.x, point.y);
@@ -10671,7 +9099,6 @@ board.addEventListener("pointerdown", (event) => {
     return;
   }
   // **锚点** ✓：点一下**只把坐标填进右侧面板**✗ 不写文档 ✓
-  // （名字得由人给 ✓；而且无意图的一点击不该产生一个**持久化**的原子 ✓）。
   if (state.tool === "anchor") {
     const point = localPoint(event);
     fillAnchorFromPoint(point.x, point.y);
@@ -10681,13 +9108,10 @@ board.addEventListener("pointerdown", (event) => {
   try { board.setPointerCapture(event.pointerId); } catch (_) { /* 合成事件无 pointerId */ }
   state.dragging = event.pointerId;
   state.points = [localPoint(event)];
-  // **🚨 画笔不能走这条"本地内核"路** ✗ —— 这是用户报的"**换什么笔都一样**"的**真正原因** ✓：
   // 只要**内核就绪**（macOS 上内核是好的 ✓ 我这边 headless 也是 ✓），这里就会建 `pendingStroke` ✓，
   // 而抬手时**第一条分支**（`if (pendingStroke && kernelReady())` ✓）会把它提交成
   // **通用几何笔迹** ⇒ 日志里是 **`draw_stroke`** ✗ ⇒ **`commitShape` 里那条画笔分支永远轮不到** ✗
-  // ⇒ 201 支笔刷全被当成同一支几何笔 ✓ ✓（实测日志：`atom seq=3 draw_stroke` ✓，且 `brush_stroke` 一次都没发 ✗）。
   // ⇒ 所以：**当工具是画笔、且确实选了 .myb 笔刷时，不建 pendingStroke** ✓ ⇒ 让抬手落到 `commitShape` ✓
-  // ⇒ 由**服务端的 Hokusai 引擎**落笔 ✓（这才是那 201 支笔该走的路 ✓）。
   const selectedBrushName = ($("brush") || {}).value || "";
   const brushOwnsTheStroke = state.tool === "brush" && selectedBrushName !== "";
   liveStroke = null;
@@ -10720,18 +9144,6 @@ board.addEventListener("pointerdown", (event) => {
 let liveStroke = null;
 let liveBlitBox = null;
 
-// **第 50–56 轮：拖动期真笔刷，六次实现、六次撤回** ✗ —— **每次都有实测，每次都被实测否掉** ✓：
-// * 服务端**完全无罪** ✓（帧提交 ✓、区域里有墨 ✓、`putImageData` 也画过 ✓、对照实验：不拖动时
-//   手动补一次就成 ✓）；
-// * 三条假设**都被量掉** ✓：①"服务端返回旧图"✗；②"被内核重绘擦掉（`needsServerPixels` 那道门）"✗
-//   —— 第 56 轮把门打开之后**实测仍是 0 墨** ✓；③"节流太快 / 队列并掉"✗ —— 600ms + 每帧直接补小块 ✓。
-// ⇒ **还没找到元凶** ✗，且六次都没能让"指针还按着时画布上有墨"成立 ✓。
-// **不再硬试** ✓：继续盲改只会烧轮次 ✓；**这一项就此停在这里** ✓（诚实、零回归 ✓），
-// 结论、六次实测与观测手段（`yanshiDebugBlit` ✓、`blitLog` 带原因/面积/服务端墨量 ✓）全部留在档里 ✓，
-// 谁将来愿意继续，判据现成：`scripts/browser-live-brush.mjs` ✓（指针还按着时就有该笔刷的纹理 ✓、
-// 对象数为 1 ✓、撤销一步回到画之前 ✓）。
-// **而且要如实告诉用户** ✓：他抱怨的"实心线 → 真笔刷"的**突变**，成因是**内置画笔**那条覆盖层 ✓
-// —— 选 `.myb` 笔刷（spray 等）时它**不会**出现 ✓ ⇒ **今天的可用答案就是"选 .myb 笔刷"** ✓。
 
 // **`.myb` 拖动期本地渲染**（门面与服务端逐字节相同；笔记第 58/66/67 轮）。
 let localBrushApi = null;
@@ -10739,47 +9151,20 @@ let localBrushLoading = null;
 let liveLastRegion = null;
 const localBrushText = new Map();
 
-// **已退休** ✓（(A)③ ✓）：这里原来是 `loadLocalBrushModule()` ✓ —— 它去拿 `/brush-module.wasm`（**第二份实现** ✗）
-// 并用那套 C-ABI 内存管道做笔刷预览 ✓。现在预览走**共享内核** ✓（`state.wasm.paint_brush` ✓，见 `paintLiveFrame` ✓）
-// ⇒ 这个函数、它的缓存键、以及那句 fetch **全都没有存在意义**了 ✓ ⇒ 删掉 ✓（**留一段说明** ✓，
-// 免得后人以为"少了个加载步骤"✗ —— **过时的沉默与过时的描述一样会误导** ✗）。
 
-// **笔刷 URL 必须逐段编码** ✓（真 bug ✓）：`8B_Pencil#1.myb` / `arrow#1.myb` / `Fan#1.myb` /
 // `Flat2#1.myb` / `Fountain_SF#1.myb` / `Fount-offset#1.myb` / `HalfTone#1.myb` /
-// `HalfToneCMY#1.myb` / `Round#1.myb` 这九支随仓库发布的笔刷名字里带 `#` ✓，
-// 而 `#` 在 URL 里是**片段起点** ✗ ⇒ 不编码时浏览器实际请求的是 `/brushes/8B_Pencil` ✗
-//（后缀被整段丢掉 ✓，九支笔刷**全都取不到** ✓）。`%`（`100%_Opaque.myb` ✓）与
 // `+`（`blend+paint.myb` ✓）是同一类字符 ✓ ⇒ 一并编码 ✓。
-// 用 `encodeURIComponent` ✓，与服务端 `percent_decode_path` **一一对应** ✓
-//（服务端按**路径段**解码 ✓ ⇒ `%2B` 还原成 `+` ✓，而不是空格 ✓）。
 const brushAssetUrl = (name) => "/brushes/" + encodeURIComponent(name) + ".myb";
 
-// **★ PWA 静态目录里的笔刷是**安全名**，与源目录**不同名** ✗ ★**（**第 493 轮 ✓）
 //
-// **∴ 症状（**本机 ＋ CI 都复现 ✓）✗**：**PWA 上**根本画不了**✗
 //   ```
-//   draw_stroke   ⇒ 500 stroke_failed
-//     reason: 笔刷取不到：100%_Opaque.myb ⇒ HTTP 404
-//   brush_stroke  ⇒ 同上（**判据里标为「已知红」✓，**但根因一直没定位 ✓）
 //   ```
 //
-// **∴ 根因 ✗**：**两边的磁盘用的是**不同的名字**✓
-//   **∴ ① 源目录（**服务端读 ✓）✗**：`assets/brushes/100%_Opaque.myb`（**原名 ✓）
-//     ⇒ **∴ 请求** `/brushes/100%25_Opaque.myb` ⇒ **∴ 服务端**percent-decode ⇒ **命中 ✓** ★**** ✓✓
-//   **∴ ② PWA 静态目录 ✗**：**`pwa-sync-viewer.mjs:360` 落盘时**改名**✓
 //     ```js
 //     const dstName = f.replace(/%/g, "_pct_").replace(/#/g, "_n_");
 //     ```
-//     ⇒ **∴ 磁盘上是 `100_pct__Opaque.myb`**✗
-//       ⇒ **∴ 而**请求仍是 `100%_Opaque.myb`**✗ ⇒ **★ 404 ★** ✓ ★**** ✓✓
 //
-// **∴ 为什么落盘要改名 ✗**：**裸 `%`／`#` 在**静态托管**上不可靠**✗
-//   ⇒ **∴ 所以**落盘改名是**对**的 ✓ ⇒ **∴ 错的是**请求侧不知道这件事** ✓ ★**** ✓✓
 //
-// **∴ 修法 ✗**：**先按原名试**✗（**服务端命中 ✓）
-//   ＋ **∴ 404 时**再按安全名试** ✓（**PWA 命中 ✓）
-//     ⇒ **∴ 代价 ✗**：**只有含 `%`／`#` 的 **10 支**会多一次 404** ✓
-//       ＋ **∴ 而**笔刷文本**有缓存**（`localBrushText` ✓）⇒ **∴ 每支最多一次** ✓ ★**** ✓✓
 const brushAssetSafeName = (name) => name.replace(/%/g, "_pct_").replace(/#/g, "_n_");
 const brushAssetUrlSafe = (name) =>
   "/brushes/" + encodeURIComponent(brushAssetSafeName(name)) + ".myb";
@@ -10792,15 +9177,12 @@ const brushAssetUrlSafe = (name) =>
 async function fetchBrushText(name) {
   const first = brushAssetUrl(name);
   let response = await fetch(first);
-  // **∴ 服务端顺带告诉我们的那件事 ✗**（**第 68 轮定的头 ✓）：
-  //   **∴ 会读画布的笔刷**不能**本地预览** ✓（**∴ 判定是**服务端**算的，**这里只读 ✓）
   const readsCanvasOf = (r) => r.headers.get("X-Yanshi-Brush-Reads-Canvas") === "1";
   if (response.ok) {
     return { text: await response.text(), url: first, readsCanvas: readsCanvasOf(response) };
   }
   const status = response.status;
   const safe = brushAssetUrlSafe(name);
-  // **∴ 名字本来就安全 ⇒ 不必再试** ✓（**∴ 省一次往返 ✓）
   if (safe !== first) {
     response = await fetch(safe);
     if (response.ok) {
@@ -10814,11 +9196,8 @@ async function loadLocalBrushText(name) {
   if (localBrushText.has(name)) return localBrushText.get(name);
   const { text, url: hitUrl, readsCanvas } = await fetchBrushText(name);
   // **笔刷文本也写进同一个缓存**（**按需**：只有真正用到的笔刷才进缓存，199 支不会全下）。
-  // **缓存键与请求 URL 必须逐字相同** ✗：SW 的离线回退按 `request.url` 查缓存 ✓
-  // ⇒ 两边都用编码后的同一个 URL ✓（否则 `+`/`%`/`#` 这些名字永远命中不了离线缓存 ✓）。
   try {
     if (window.caches) {
-      // **∴ 缓存键必须用**真正命中的那个 URL**✗**（**∴ 否则离线回退按 `request.url` 查不到 ✓）★
       caches.open("yanshi-shell-__BUILD_ID__")
         .then((cache) => cache.put(hitUrl,
           new Response(text, { headers: { "content-type": "text/plain; charset=utf-8" } })))
@@ -10826,10 +9205,6 @@ async function loadLocalBrushText(name) {
     }
   } catch (error) { /* 缓存失败不影响这次预览 */ }
 
-  // **服务端顺带告诉我们的那件事** ✓（第 68 轮定的头 ✓）：会读画布的笔刷**不能**本地预览 ✓
-  //（门面没有 base 输入 ⇒ 两边起点不同 ⇒ 预览会漂 ✗）。判定是**服务端那一处**算的 ✓，这里只读 ✓。
-  // **★ 这个标志必须**随 `fetchBrushText` 一起返回**✗ ★**（**第 493 轮 ✓）：
-  //   **∴ 因为**改动后**不再持有 `response`** ✓ ⇒ **∴ 不能**在这里读 header** ✓
   const entry = { text, readsCanvas };
   localBrushText.set(name, entry);
   return entry;
@@ -10864,9 +9239,6 @@ function liveRegion(size) {
   return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
-// **这一笔是否已经结束** ✗（第 75 轮实测的竞态）：抬手时可能还有一帧本地渲染在飞 ✓，
-// 它会在**补画之后**落地 ⇒ 又把本地那层画回画布 ✓ ⇒ 三次里有一次"撤销后还剩墨" ✗。
-// ⇒ 真正 `drawImage` 之前先看这个标记 ✓，结束了就**不许再画** ✓。
 let liveStrokeClosed = false;
 let livePaintBusy = false;
 /// **合成当前可见帧** ✓（第 302 轮 ✓）：`board`（服务端权威像素 ✓）＋ `kernel`（内核乐观笔迹 ✓）
@@ -10899,11 +9271,8 @@ async function paintLiveFrame() {
   liveStroke.lastAt = now;
   livePaintBusy = true;
   try {
-    // 门面已退休 ✓ ⇒ 这里不再取它 ✓（预览直接用 `state.wasm` ✓）
     const brush = await loadLocalBrushText(liveStroke.name);
     if (brush.readsCanvas) {
-      // **承认边界，而不是给一个会漂的预览** ✓（第 68 轮定 ✓）：涂抹 / colorize 一类要靠"抹开画布上
-      // 已有的颜色"工作 ✓，而门面没有 base 输入 ✗ ⇒ 本地渲染会与服务端不一致 ✗。
       stats.localBrushReadsCanvasSkips = (stats.localBrushReadsCanvasSkips || 0) + 1;
       if (!stats.localBrushReadsCanvasLogged) {
         stats.localBrushReadsCanvasLogged = true;
@@ -10929,25 +9298,14 @@ async function paintLiveFrame() {
       hardness: null,
       region,
     });
-    // **改用共享内核** ✓（(A)③：**一份实现** ✓）—— 请求 JSON **原样不变** ✓
-    // （形状正是 `kernel-brush-parity.mjs` 逐字节验过的那一份 ✓）。
-    // 与门面那套 C-ABI 的区别 ✓：**内存管道不用手写** ✓（bindgen 接管 ✓）⇒
-    // `paint_brush` 成功给像素 ✓、失败给 `undefined` ✓ ⇒ **两条路可区分** ✓。
-    // **是 `state.kernel`（实例）不是 `state.wasm`（模块）** ✗ —— 我第一版把两者混了 ✓：
-    // `state.wasm` 是**模块命名空间** ✓（`new state.wasm.WasmKernel(...)` 的模板 ✓），
-    // 而 `paint_brush` 挂在**实例**上 ✓ ⇒ 写错就等于"每次调用都拿不到方法" ✓
-    // ⇒ 于是**每一次预览都失败** ✗（实测 `localBrushCalls: 15 / localBrushErrors: 15` ✓），
-    // 而失败原因又被我当时的 `Option` 接口丢掉 ✗ ⇒ **一个词的错伪装成了"内核坏了"** ✓。
     const kernel = state.kernel;
     const bytes = kernel && typeof kernel.paint_brush === "function" ? kernel.paint_brush(request) : null;
     if (!bytes || !bytes.length) {
-      // 失败：内核给不出原因文本 ✗（它与门面的错误通道不同 ✓）⇒ 就**说清是"内核没画出来"** ✓
       stats.localBrushErrors = (stats.localBrushErrors || 0) + 1;
       const reason = kernel && typeof kernel.paint_brush_error === "function" ? kernel.paint_brush_error() : "(内核没给原因)";
       stats.localBrushLastError = reason;
       if (!stats.localBrushErrorLogged) {
         stats.localBrushErrorLogged = true;
-        // **必须说出原因** ✓（第 209 轮 ✓：我第一版只报"没画出来"✗ ⇒ 真因被我的接口挡住了一轮 ✓）
         log("本地笔刷预览：内核没画出这一帧 ⇒ " + String(reason || "(无原因)").slice(0, 160), "#c93");
         }
       return;
@@ -10957,13 +9315,8 @@ async function paintLiveFrame() {
     offscreen.width = region.w;
     offscreen.height = region.h;
     offscreen.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(bytes.buffer), region.w, region.h), 0, 0);
-    // **在飞的帧若发现这一笔已结束，就不许再贴** ✗（否则它会把本地那层盖回服务端像素之上 ✓）。
     if (liveStrokeClosed) return;
     ctx.drawImage(offscreen, Math.round(region.x - state.viewport.x), Math.round(region.y - state.viewport.y));
-    // **记住本地覆盖过的那块 —— 而且是"整笔的并集"** ✗（第 74 轮修 ✓）：
-    // 原来只记**最后一帧**的区域 ✓ ⇒ 若最后一帧落后于真实笔迹 ✓，露在区域外的一小截
-    // 在提交后补画时清不掉 ✗ ⇒ 撤销之后画布上还剩墨 ✗（第 25 轮没踩到、第 73 轮踩到了 ⇒ **时序性** ✓）。
-    // 并集是**单调增长**的 ✓ ⇒ 补画一定覆盖住所有画过的像素 ✓，不再看时序的脸色 ✓。
     liveLastRegion = liveLastRegion
       ? {
           x: Math.min(liveLastRegion.x, region.x),
@@ -10992,12 +9345,8 @@ board.addEventListener("pointermove", (event) => {
     return;
   }
   if (state.tool === "medium_dab" && mediumStrokeState) {
-    // 抽稀：两点间距小于 1/4 笔尖直径就不记 ✓（否则同一位置会叠很多次 ✓，既慢又浓 ✗）。
     const last = mediumStrokeState.points[mediumStrokeState.points.length - 1];
     const gap = Math.hypot(point.x - last.x, point.y - last.y);
-    // 抽稀间距取笔尖直径的 **1/8** ✓ —— 原先 1/4 太疏 ✗：
-    // 水彩每个点都有自己的边缘沉积 ✓，点距太大就叠成"一串环"而不是一片水痕 ✗
-    //（截图核验发现 ✓）。1/8 让相邻点的沉积充分重叠 ✓。
     const spacing = Math.max(1, (Number($("size").value) || 6) / 8);
     if (gap >= spacing) {
       mediumStrokeState.points.push(point);
@@ -11030,9 +9379,6 @@ board.addEventListener("pointermove", (event) => {
     return;
   }
   // **"用两个角点定义的"工具都要替换第二个点，而不是一直追加** ✓ ——
-  // 它们提交时都取 `points[0], points[1]` ✓：形状 ✓、**选区** ✓、**蒙版** ✓。
-  // 此前只有形状这样做 ✗，选区/蒙版一路 `push` ✗ ⇒ 提交拿到的是**前两次移动事件** ✓
-  //（子 agent 实测：拖 (64,372)→(432,500) 十步，得到 `{w:36.8,h:12.8}` 而不是 368×128 ✓）。
   const TWO_CORNER_TOOLS = new Set(["rect", "ellipse", "select_rect", "mask_rect", "mask_ellipse",
                                     "mask_linear_gradient", "mask_radial_gradient"]);
   if (TWO_CORNER_TOOLS.has(state.tool)) state.points = [state.points[0], point];
@@ -11059,8 +9405,6 @@ board.addEventListener("pointerup", async (event) => {
       return;
     }
     try {
-      // 第 1036 轮（临时诊断）：记下**画笔真正提交那一刻**的 viewport ——
-      // 上一轮已证明"装载路径没被调用"✓，所以差异只能来自两次换算的**输入**✓。
       state.viewportAtLastStroke = { x: state.viewport.x, y: state.viewport.y };
       await mediumStroke($("medium").value, pending.points);
     } catch (error) {
@@ -11095,7 +9439,6 @@ board.addEventListener("pointerup", async (event) => {
       redraw();
       return;
     }
-    // **同一变更集** ✓ ⇒ 一次撤销 ✓（批量调用 ✓）。
     const batched = await callTool(
       "batch",
       {
@@ -11186,14 +9529,11 @@ board.addEventListener("pointerup", async (event) => {
     // （不要假定覆盖层像素已在 tile 里：覆盖层与提交原子落在不同图层时不成立，
     //   那正是「操作后画布空白、刷新才可见」的原因。）
     const atom = strokeAtom(pendingStroke, true);
-    // **只能用绑定里真有的方法** ✗：`kernel_stats()` 不存在（`viewer.rs` 的判据当场抓到 ✓）
-    // ⇒ 用 `stats_json()`（`kernelStats()` 用的就是它 ✓）。
     let settleBox = null;   // 提交之后要盖成权威像素的那块脏区（见下面注释）
     const headBefore = (() => {
       try { return JSON.parse(state.kernel.stats_json()).head_seq; } catch (e) { return null; }
     })();
     const committed = JSON.parse(state.kernel.commit_preview(JSON.stringify(atom)));
-    // **内核到底收没收这一笔**（2026-11-05）：CI 上画布逐像素不变 ⇒ 要么内核没收（head 不涨），
     // 要么收了但脏区画出来是旧像素。这三格直接回答，不再猜。
     const __kc = {
       at: Math.round(performance.now()), ok: !!committed.ok, seq: committed.seq ?? null,
@@ -11201,7 +9541,6 @@ board.addEventListener("pointerup", async (event) => {
       box: (committed.report && committed.report.dirty_bbox) || null,
     };
     window.yanshiStats.lastKernelCommit = __kc;
-    // **留最近 4 次的流水**（2026-11-05）：只记最后一次时，后一笔会把前一笔盖掉 ✓
     // ⇒ **∴ 选区那一笔的 kcommit 永远看不到** ✓（CI 两次实测都是这样 ✗）⇒ 记一小段环形缓冲 ✓。
     const __kcl = (window.yanshiStats.kernelCommitLog = window.yanshiStats.kernelCommitLog || []);
     __kcl.push(__kc);
@@ -11212,18 +9551,10 @@ board.addEventListener("pointerup", async (event) => {
       if (committed.report && committed.report.dirty_bbox) {
         drawKernelDirty(committed.report);
         window.yanshiStats.commits = (window.yanshiStats.commits || 0) + 1;
-        // **记下这块，等提交之后再盖权威像素** ✗（2026-11-05 ✓）
         //   **∴ 顺序错了会擦掉刚画的** ✗：先 blit 再 submitAtom ⇒ 那一趟渲染的是**提交前**的文档 ✓
-        //     ⇒ 把刚画上去的笔**盖成空白** ✓（CI 实测：`画完之后画布上没有墨（0 个像素）` ✓，
-        //        而 `可撤销 1 笔` 说明**提交是成功的** ✓ ⇒ 判据点得对 ✓）。
         //   ⇒ **∴ 必须在 `submitAtom` 之后** ✓（下面那段 ✓）。
         settleBox = committed.report.dirty_bbox;
       } else {
-        // **内核说"提交成功"却**没给脏区** ⇒ 画布不会动** ✗（2026-11-05 ✓）
-        //   **∴ 为什么必须补** ✗：`drawKernelDirty` 只按 `report.dirty_bbox` 重绘 ✓
-        //     没有盒子 ⇒ **一个像素都不画** ✓ 而原子已经交给权威日志了 ✓
-        //     ⇒ 症状正是「文档里有这一笔、画布上没有」✓（ui-check 的 landed 探针证实 ✓）。
-        //   **∴ 用权威像素补整视口** ✓（`allowBlank` ✓：这时画布本来就该以文档为准 ✓）。
         window.yanshiStats.kernelCommitNoBox = (window.yanshiStats.kernelCommitNoBox || 0) + 1;
         await queueServerBlit(null, { allowBlank: true });
       }
@@ -11231,7 +9562,6 @@ board.addEventListener("pointerup", async (event) => {
       await resync();
     }
     const response = await submitAtom(atom);
-    // **提交之后**再盖那块权威像素 ✓（顺序见上：先盖会擦掉刚画的 ✓）
     if (settleBox) {
       await queueServerBlit(settleBox, { allowBlank: true });
       settleBox = null;
@@ -11244,8 +9574,6 @@ board.addEventListener("pointerup", async (event) => {
   } else {
     // **单击也必须落一个点** ✗（服务端模式没有内核 ✓ ⇒ 走不到上面的 `pendingStroke` ✓；
     // 而 `commitShape` 的画笔/橡皮都要求 ≥2 个点 ✗ ⇒ 单击被**静默丢弃** ✗：
-    // 没有原子 ✓、历史不加行 ✓、判据"单击后历史 1→2"必红 ✗ —— 本会话实测 ✓）。
-    // 复制一个同坐标点 ⇒ 服务端接受重复点并画出圆点 ✓（`draw_stroke` 已实测 ✓）。
     if (state.points.length === 1 && (state.tool === "brush" || state.tool === "erase")) {
       const only = state.points[0];
       state.points.push({ x: only.x, y: only.y, pressure: only.pressure });
@@ -11290,20 +9618,12 @@ async function commitShape() {
   window.yanshiStats.commitShapeCalls = (window.yanshiStats.commitShapeCalls || 0) + 1;
   const color = colorCss();
   const size = Number($("size").value);
-  // **平滑开关** ✓（勾上才传 ✓ ⇒ 不勾就是原来的行为 ✓ —— 老用户与老文档一个像素都不变 ✓）。
   const smooth = smoothEnabled();
   if (state.tool === "brush") {
     if (state.points.length < 2) return;
-    // **选了 `.myb` 笔刷 ⇒ 交给服务端的 Hokusai 引擎** ✓
     //（用户硬要求：**Web 与 MCP 都要能用** ✓ —— 工具层已有 `brush_stroke` ✓，
-    //  这里只是给它一个**界面入口** ✓）。
-    // **为什么不在浏览器里逐 dab** ✗：介质那条路走的是 **wasm 内核** ✓，
-    // 而 Hokusai 是 **Rust crate** ✓、**没有 wasm 化** ✗ ⇒ 浏览器端画不了 ✓
-    // ⇒ 这一条走**服务端权威**：**抬手时一次**提交整条笔触 ✓
     //（与"没有内核时"的做法一致 ✓，也是本项目一贯的"能力在工具层" ✓）。
     const brushName = ($("brush") || {}).value || "";
-    // **勾了"一笔多色"但没选 `.myb` 笔刷** ⇒ 说清楚 ✗：内置几何那条路**没有多色** ✓
-    //（要滑杆式的渐变得靠介质插件或分段对象 ✗）—— 不静默忽略 ✓（本项目头号病症 ✓）。
     if (duoToneEnabled() && !brushName) {
       log("「一笔多色」目前只支持 .myb 笔刷（内置画笔是纯几何、单色）⇒ 请在「笔刷」里选一支", "#c93");
     }
@@ -11322,12 +9642,8 @@ async function commitShape() {
           points: controlPoints,
           // **大小以工具条上的"粗细"为准** ✓（与内置画笔同一处 ✓ ⇒ 用户不用记两套 ✓）。
           size: size,
-          // **平滑** ✓：与 MCP 同名同义（`brush_stroke.smooth` ✓）。
           smooth: smooth,
-          // **一笔多色** ✓：与 MCP 同名同义（`brush_stroke.color_to` ✓）—— 不勾就**不传** ✓
-          //（缺省逐字节不变 ✓）。
           color_to: duo ? colorToCss() : undefined,
-          // **颜色也必须带上** ✗ —— 此前写的是 `color: undefined` ✓ ⇒
           // 用户在工具条上**选了颜色也画不上** ✗（笔触只用 `.myb` 自带色 ✓），
           // 这正是"界面里有的东西实际不生效" ✓（本轮连同工具层的颜色缺陷一起修 ✓）。
           // `colorCss()` 回的就是 `{r,g,b,a}`（0..255 ✓）⇒ 工具层照收 ✓。
@@ -11336,15 +9652,8 @@ async function commitShape() {
         "落笔（" + brushName + "）",
       );
       liveStroke = null;
-      // **先宣布这一笔结束** ✗（在飞的帧就此作废 ✓，见上面那个标记 ✓）。
       liveStrokeClosed = true;
-      // **断网 ⇒ 这一笔改走本地内核** ✓（(A)⑥ 的最后一个缺口 ✓）。
       //
-      // **为什么必须在这里分叉** ✓：`callTool` 在服务端不可达时只把这一笔**记进离线队列** ✓
-      //（`outboxQueuedResult` ✓）⇒ 用户的操作不会丢 ✓，但**画布上一个像素都没有** ✗
-      //（这正是判据 `browser-offline-shell` 一直红的那一条 ✓）。
-      // ⇒ 队列照记 ✓（联网后仍由服务端权威落笔 ✓），同时用**共享内核**把它画出来 ✓。
-      // **判据** ✓：`scripts/browser-offline-brush.mjs`（离线出墨 ＋ 与在线逐字节相同 ＋ 内核计数器 ✓）。
       if (result && result.offline) {
         const painted = await paintBrushOffline({
           brush: brushName,
@@ -11364,13 +9673,9 @@ async function commitShape() {
         }
         return;
       }
-      // **★ SW 路徑失敗 ⇒ 兜底到頁面直連內核**（本地测试验证 ✓）：
-      //   **∴ 為什麼**：SW 上下文中的 `paint_brush` 可能因各種原因失敗
       //     （WASM 實例狀態、緩存、初始化時序等），
       //     而頁面直連的 `state.kernel` 已驗證可用（預熱成功）。
-      //   **∴ 做法**：`brush_stroke` 返回 `stroke_failed` 時，不直接報錯，
       //     改用 `paintBrushOffline`（頁面內核）重畫這一筆。
-      //   **∴ 兩面**：收益＝筆刷可用；代價＝多一次內核調用（僅失敗時）。
       if (result && !result.ok && result.error_code === "stroke_failed") {
         log("SW 落笔失败 ⇒ 改用本地内核重画", "#c93");
         const painted = await paintBrushOffline({
@@ -11392,14 +9697,8 @@ async function commitShape() {
         await refreshPreview();
         return;
       }
-      // **提交之后按"本地覆盖过的那块"从服务端补画一次**（第 67 轮定：否则画布上留的是本地那层，
-      // 撤销只清对象脏区 ⇒ 外面那圈永远清不掉 ✗）。多留 4px 余量覆盖取整误差 ✓。
       if (liveLastRegion && window.yanshiDebugBlit) {
         const box = liveLastRegion;
-        // **等它画完再往下走** ✗（第 74 轮实测：原来用 `void` ⇒ 异步 ⇒ 判据立刻量到的是本地那层 ✓，
-        // 三次里有一次读成"撤销后还剩 3019 墨" ✗ ⇒ 那是竞态、不是逻辑错 ✓）。
-        // **重试几次** ✗（第 106 轮实测：单次直调在三次里被跳过一次 ✓ —— 本仓库的补画本来就有
-        // "忙/排队"机制 ✓ ⇒ 单次调用可能整段不生效 ✓）。每次都是服务端权威像素 ✓ 多补无害 ✓。
         for (let attempt = 0; attempt < 3; attempt += 1) {
           await window.yanshiDebugBlit([box.x - 4, box.y - 4, box.w + 8, box.h + 8]);
           await new Promise((resolve) => setTimeout(resolve, 60));
@@ -11410,8 +9709,6 @@ async function commitShape() {
       await resync();
       return;
     }
-    // **不再无视结果** ✗ —— 此前这里连返回都不看 ✓ ⇒ 被拒时画布上毫无反馈 ✗
-    //（正是"静默吞掉用户操作" ✓）。现在失败必留痕 ✓，并提示怎么恢复 ✓。
     await callToolChecked("draw_stroke", {
       layer_id: state.layerId,
       data: {
@@ -11419,22 +9716,12 @@ async function commitShape() {
         size,
         color,
         hardness: 0.7,
-        // **同一个开关、同一个语义** ✓（渲染层在**渲染时**插值 ✓ ⇒ 日志里存的仍是原始点 ✓）。
         smooth: smooth,
       },
     }, "落笔");
-    // **★ 内置画笔必须显式刷新画布** ✓ ★（第 15 轮定案）：
-    //   **∴ 根因** ✗：前面 `.myb` 有 `await refreshPreview(); await resync()` ✓，
-    //     但内置画笔这条只调了 `callToolChecked` ⇒ **∴ 依赖 afterMutation 的副作用** ✓
-    //       ⇒ **∴ 而 afterMutation 只在 needsServerPixels===true 时才补画** ✗
-    //         ⇒ **∴ 导致第二笔内核已重放、画布却空白** ✓（resyncs: 0 ✓）。
-    //   **∴ 修法** ✗：**两条路对齐** ✓ ⇒ 内置画笔也显式调用 `refreshPreview()` + `resync()` ✓
-    //     ⇒ **∴ 判据验证** ✓：第二笔后 sum 立即变化 ✓、resyncs≥1 ✓。
     await refreshPreview();
     await resync();
-    // **★ 有选区时这一笔是文档侧裁的 ⇒ 画布要补一次权威像素**（2026-11-05）
     //   CI 实测：文档里有 8176 个黄像素、画布没变、且一次补画请求都没发
-    //   ⇒ 本地乐观渲染不带裁切口径（照内核画整条线，落盘的却是裁过的那段）。
     //   ⇒ 有选区就在提交后补一块（render_region；PWA 里由本地层按原子日志渲染，带裁切）。
     //   **不改 `needsServerPixels`**：那会把整场会话都推到服务端像素，代价太大。
     if (state.selectionId || state.selectionShape) {
@@ -11444,9 +9731,6 @@ async function commitShape() {
     if (state.points.length < 2) return;
     await callToolChecked("erase", {
       layer_id: state.layerId,
-      // **压力必须发出去** ✗ —— 用户实测报告："用绘画板测试，橡皮没有压力支持，不同压力下表现都一样" ✓。
-      // 上一版这一行只映射 `x, y` ✗ ⇒ 压力在**这里**被丢掉 ✓（我先前改的 `1657` 是**另一条路** ✗，
-      // 与橡皮无关 ✓ —— 已在笔记里更正 ✓）。兜底 0.5 ✓，与 `.myb` 那条（`controlPoints` ✓）和门面那条一致 ✓。
       data: { points: state.points.map((p) => [p.x, p.y, Number.isFinite(p.pressure) ? p.pressure : 0.5]),
               size: size * 1.5, color: { r: 0, g: 0, b: 0, a: 0 } },
     }, "擦除");
@@ -11457,7 +9741,6 @@ async function commitShape() {
       x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
       w: Math.abs(b.x - a.x) || 1, h: Math.abs(b.y - a.y) || 1,
     };
-    // **形状这条分支上一轮漏了** ✗：只补了 brush/erase ✓ ⇒ 矩形/椭圆仍是静默的 ✗（同类问题 ✓）。
     await callToolChecked("draw_shape", {
       layer_id: state.layerId,
       data: { geometry: { kind: state.tool, bbox }, color },
@@ -11534,9 +9817,6 @@ function brushStrokeRegion(points, size) {
 async function paintBrushOffline(request) {
   const stats = window.yanshiStats;
   const kernel = state.kernel;
-  // **重放时不刷屏** ✗：`replayOfflineBrushJournal` 每次打开文档都会走一遍这条函数 ✓
-  // ⇒ 每次加载都打一串"离线：…"会把日志冲掉 ✓（用户看不到真正的新消息 ✗）。
-  // **只压掉"说明性"的 `#c93` ✓；"失败"（`#c33`）照打 ✓** —— 失败必须看得见 ✓。
   const note = (message) => { if (!request.quiet) log(message, "#c93"); };
   if (!kernelReady() || !kernel) {
     note("离线：WASM 内核不可用 ⇒ 这一笔只进了离线队列（联网后补交）✓");
@@ -11562,7 +9842,6 @@ async function paintBrushOffline(request) {
   const control = request.points.map((point) => [
     point[0], point[1], Number.isFinite(point[2]) ? Math.max(0, Math.min(1, point[2])) : 0.5,
   ]);
-  // **服务端是"先平滑 ⇒ 再算区域 ⇒ 再落笔"** ✓ ⇒ 顺序不许换 ✗（换了就不是同一笔 ✓）。
   let points = control;
   if (request.smooth) {
     if (typeof kernel.smooth_stroke_json !== "function") {
@@ -11588,21 +9867,6 @@ async function paintBrushOffline(request) {
   }
   let bytes = null;
   try {
-    // **★ 走全局串行化链 ✗ ★**（第 389 轮 ✓；**实测根因 ✓）：
-    //   **∴ 症状 ✗**：**落笔**返回 `stroke_failed`✗
-    //     ＋ **`reason = "recursive use of an object detected which would lead to unsafe aliasing in rust"`** ✓
-    //   **∴ 实测定位 ✗**（**第 387／388 轮 ✓）**：
-    //     **∴ `api-local.js` **有串行化**✗（`withKernel` ＋ `__kernelChain` ✓）
-    //       ⇒ **∴ 而** viewer **完全没有**✗（**`grep withKernel` 零命中 ✓）
-    //         ⇒ **∴ 而**它有**十几处**直接调 `state.kernel.*`** ✓
-    //           ⇒ **∴ 于是**落笔与渲染**可能同时在**同一个 `WasmKernel` 上跑** ✓
-    //             ⇒ **∴ wasm-bindgen 报**借用冲突**✗ ⇒ **∴ 落笔**失败** ✓ ★**** ✓✓
-    //   **∴ 修法 ✗**：**共用一条**全局链**✗
-    //     ⇒ **∴ 于是** `api-local.js` **与本文件**终于共享同一套保护** ✓ ★**** ✓✓
-    //   **∴ 代价（**两面 ✓）★**：**内核调用**变成异步**✗
-    //     ⇒ **∴ 调用方必须 `await`** ✓（**∴ 本函数**是 async ✓）
-    //       ＋ **∴ 且**：**本文件的渲染调用**尚未入链**✗
-    //         ⇒ **∴ 所以**这一笔**仍可能与渲染并发** ✓（**∴ 下一步**要把它们也纳入 ✓）** ★**** ✓✓
     bytes = await window.__yanshiQueueKernel(state.docId, () => kernel.paint_brush(JSON.stringify({
       myb: brush.text,
       points: points,
@@ -11623,14 +9887,7 @@ async function paintBrushOffline(request) {
     return false;
   }
   const pixels = Uint8Array.from(bytes);
-  // **blob 先行** ✓（设计 6.3 ✓）：内核渲染这条原子时要按 blob 哈希去取像素 ✓
-  // ⇒ 不先写进去，渲染出来就是**缺一块**（`fetch_raster_patch` 只留一句告警 ✓）。
   //
-  // ⚠️ **`blob_put` 回的是 JSON 信封**（`{"ok":true,"blob_hash":"sha256:…"}` ✓），
-  // **不是裸哈希字符串** ✗ —— 我第一版直接把整串塞进 `bitmap.blob_hash` ✓
-  // ⇒ 原子形状合法、折叠也成功 ✓，但渲染层解析 `blob_hash` 失败 ✓
-  // ⇒ 这一笔**什么也画不出来**②（对象进了日志、画布全白 ✓），而且日志里**一个字都没有** ✗。
-  // 判据 `browser-offline-brush` 的像素比对就是用来当场抓这种"静默不成形"的 ✓。
   const put = JSON.parse(kernel.blob_put(pixels));
   if (!put || !put.ok || !put.blob_hash) {
     log("离线：blob 没能写进内核 CAS ⇒ " + JSON.stringify(put).slice(0, 120), "#c33");
@@ -11655,7 +9912,6 @@ async function paintBrushOffline(request) {
       region: { x: region.x, y: region.y, w: region.w, h: region.h },
       width: region.w,
       height: region.h,
-      // **来源参数照服务端的形状记下** ✓（`update_stroke` 靠它重跑 ✓；这里也用调用方给的原话 ✓）。
       source: {
         kind: "brush",
         brush: request.brush,
@@ -11681,18 +9937,8 @@ async function paintBrushOffline(request) {
     log("离线：本地落笔失败：" + JSON.stringify(committed).slice(0, 160), "#c33");
     return false;
   }
-  // **★ 持久化原子与 blob 到 IndexedDB ✗ ★**（2026-10-11 复定位 ✓）：
-  //   **∴ 症状 ✗**：SW 失败兜底的 spray 笔触在**新建图层后消失** ✓
-  //     （用户 Safari/Chrome 无痕模式实测 ✓，`repopulateKernelBlobs` 修了也没用 ✓）
   //   **∴ 根因 ✗**：本函数只 `kernel.commit_preview()` 进**内核内存** ✗
-  //     ⇒ **∴ 既没 `putBlob` 写 blob ✗**，**也没 `putAtom` 写原子 ✗**
-  //     ⇒ **∴ 新建图层 → `resync()` → `loadKernel(0)` → 从 IndexedDB 读原子** ✗
-  //       ⇒ **∴ spray 的原子根本不在** ✗ ⇒ **∴ 重放时直接丢了** ✓
   //   **∴ 而**内置画笔走 `pendingStroke` 路 ✗（`submitAtom` 持久化 ✓）
-  //     ⇒ **∴ 所以**内置的不丢、spray 的丢 ✓ —— **∴ 与观测一致** ✓
-  //   **∴ 修法 ✗**：照 `api-local.js` 的 `brush_stroke` 分支 ✗
-  //     ⇒ **∴ `putBlob` ＋ `putAtom` 都写一遍** ✓
-  //     （**∴ SW 挂了才走这条路 ✗ ⇒ **∴ 直接写 IndexedDB 是对的** ✓，不经过 SW ✓）。
   try {
     const { open, putBlob, putAtom } = await import("/store.js");
     const db = await open();
@@ -11758,13 +10004,10 @@ async function replayOfflineBrushJournal() {
 
 // 工具条：**数据表驱动** ✓ —— 借鉴成熟绘画软件的做法 ✓（图标 + 快捷键 + 悬停提示 ✓）。
 // 为什么改成生成而不是写死 HTML ✓：图标、快捷键、工具提示、以后的工作区与右键快捷面板
-// 都要读同一份定义 ✓；写死 20 个按钮会让每加一个能力就要改四处 ✓（本会话已经吃过
-// "改了结构忘了同步"的亏 ✗）。
 const TOOL_ICONS = {
   brush: '<path d="M4 20l3-1 9-9-2-2-9 9z"/><path d="M15 8l3-3 2 2-3 3z"/>',
   // **标注** ✓（两轮前我自己加的工具 ✓）—— 它的图标**当时漏了** ✗ ⇒
   // `TOOL_ICONS[key] || ""` 会让按钮渲染成**空 svg** ✓ ⇒ **工具栏里有一个看不见的按钮** ✗。
-  // 本轮的**结构性守卫**（`tool_icons.rs` ✓）会把这一类**在测试里挡住** ✓。
   annotate: '<path d="M12 3l5 5-6 6-2-2z"/><path d="M9 14l-4 7 7-4"/><circle cx="18" cy="6" r="2"/>',
   // 船锚 ✓（「锚点」工具 ✓）：环 + 杆 + 两爪，和「标注」的图钉一眼能分开 ✓。
   anchor: '<circle cx="12" cy="5" r="2"/><path d="M12 7v13"/><path d="M8 11h8"/><path d="M5 15c0 3 3 5 7 5s7-2 7-5"/>',
@@ -11780,7 +10023,6 @@ const TOOL_ICONS = {
   eyedropper: '<path d="M4 20l2-6 8-8 4 4-8 8z"/>',
   move_object: '<path d="M12 4v16"/><path d="M4 12h16"/><path d="M12 4l-2 3h4z"/><path d="M12 20l-2-3h4z"/>',
   move_layer: '<rect x="4" y="8" width="10" height="10" rx="1"/><path d="M8 5h10a1 1 0 0 1 1 1v10"/><path d="M17 4l3 3-3 3"/>',
-  // 手形（平移）✓：画布比窗口大时用它拖动 ✓（也可按住空格临时切换 ✓，与成熟软件一致 ✓）。
   pan: '<path d="M8 12V6.5a1.5 1.5 0 0 1 3 0V11"/><path d="M11 11V5.5a1.5 1.5 0 0 1 3 0V11"/><path d="M14 11V7a1.5 1.5 0 0 1 3 0v7"/><path d="M17 12v-1a1.5 1.5 0 0 1 3 0v4a5 5 0 0 1-5 5h-3a5 5 0 0 1-5-5v-3l-2 2"/>',
   select_rect: '<rect x="4" y="6" width="16" height="12" stroke-dasharray="3 2"/>',
   clearSelection: '<rect x="4" y="6" width="16" height="12" stroke-dasharray="3 2"/><path d="M7 17L17 7"/>',
@@ -11788,17 +10030,12 @@ const TOOL_ICONS = {
   medium_dab: '<path d="M12 3c4 5 6 7.5 6 10a6 6 0 0 1-12 0c0-2.5 2-5 6-10z"/>',
   mask_rect: '<rect x="4" y="6" width="16" height="12"/><path d="M4 12h16"/>',
   mask_ellipse: '<ellipse cx="12" cy="12" rx="8" ry="6"/><path d="M12 6v12"/>',
-  // 蒙版涂抹 ✓：一个虚线框（=蒙版）里加一支笔 ✓ / 减一支笔 ✓（一眼分清"加"与"减" ✓）。
   mask_paint: '<rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2"/><path d="M8 15l4-4 3 3-4 4h-3z"/><path d="M12 12l3-3"/>',
   mask_erase: '<rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2"/><path d="M8 15l4-4 3 3-4 4h-3z"/><path d="M13 7h5"/>',
-  // 渐变蒙版 ✓：虚线框 = 蒙版外接范围 ✓；实线那条**向量**（线性 ✓）或那个**内切椭圆**（径向 ✓）
-  // 才是真正拖出来的东西 ✓（与 `redraw()` 里的拖动预览同一个画法 ✓ 两处读起来一致 ✓）。
   mask_linear_gradient: '<rect x="4" y="6" width="16" height="12" stroke-dasharray="3 2"/><path d="M6 16L18 8"/><circle cx="6" cy="16" r="1.5"/>',
   mask_radial_gradient: '<rect x="4" y="4" width="16" height="16" stroke-dasharray="3 2"/><ellipse cx="12" cy="12" rx="6" ry="4"/><circle cx="12" cy="12" r="1.5"/>',
   fillLayer: '<path d="M5 12l7-7 7 7-7 7z"/><path d="M20 15c1 2 1 3 0 4"/>',
 };
-// 顺序按用途分组 ✓：绘制 → 修图 → 液化 → 取色/移动 → 选区/蒙版 → 文本/介质 → 填充。
-// `keys` 是行业惯例的快捷键 ✓（B 画笔、E 橡皮、M 选区、T 文本、V 移动、I 吸管、G 填充… ✓）。
 const TOOL_DEFS = [
   { tool: "brush", label: "画笔", key: "b" },
   { tool: "rect", label: "矩形", key: "u" },
@@ -11812,26 +10049,19 @@ const TOOL_DEFS = [
   { tool: "liquify_pinch", label: "液化缩", key: "" },
   { tool: "eyedropper", label: "吸管", key: "i" },
   { tool: "move_object", label: "移动对象", key: "v" },
-  // 移动**整层** ✓ —— 用户诉求：画在一起的东西应该一起走 ✓（设计里"成组"是独立特性 ✓，
-  // 图层级移动是它的实用等价 ✓，且实现上是**同一变更集里的 N 个 move 原子** ⇒ 一次撤销 ✓）。
   { tool: "move_layer", label: "移动图层", key: "y" },
-  // 平移画布 ✓（H 键 ✓；空格按住时为**临时**手形 ✓）。
   { tool: "pan", label: "平移画布", key: "h" },
   { tool: "select_rect", label: "选区", key: "m" },
   { id: "clearSelection", label: "清除选区", key: "d", icon: "clearSelection" },
   { tool: "text", label: "文本", key: "t" },
   { tool: "medium_dab", label: "介质", key: "" },
-  // **标注** ✓（设计 4.6 ✓）：点画布即在该处新建一条标注 ✓。
   { tool: "annotate", label: "标注", key: "n" },
   // **锚点** ✓（`set_anchor` 的界面入口 ✓）：点画布**只把坐标填进面板** ✗
-  // （名字得由人给 ✓）—— 免得"点一下就写进文档"这种不可逆动作发生在无意图的点击上 ✓。
   { tool: "anchor", label: "锚点", key: "k" },
   { tool: "mask_rect", label: "矩形蒙版", key: "" },
   { tool: "mask_ellipse", label: "椭圆蒙版", key: "" },
-  // 渐变蒙版 ✓（`create_mask` 的两种渐变 kind ✓）：拖一条向量 / 拖一个圈 ⇒ "这一带渐渐失效" ✓。
   { tool: "mask_linear_gradient", label: "线性渐变蒙版", key: "" },
   { tool: "mask_radial_gradient", label: "径向渐变蒙版", key: "" },
-  // 在**已有蒙版**上拿笔画 ✓（`paint_mask` ✓）：加选 / 减选 ✓。
   { tool: "mask_paint", label: "蒙版画笔", key: "" },
   { tool: "mask_erase", label: "蒙版擦除", key: "" },
   { id: "fillLayer", label: "填充图层", key: "g", icon: "fillLayer" },
@@ -11851,14 +10081,6 @@ renderToolStrip();
 
 // **面板可见性与全屏画布** ✓（用户要求：左侧工具栏与右侧各窗口都能隐藏 ✓，并能进全屏画布 ✓）。
 //
-// 三条设计取舍 ✓：
-// ① **状态放在 `body` 的类上** ✓（`hide-rail` / `hide-dockers` / `zen` ✓）——
-//    CSS 里四个选择器穷尽三种组合 ✓ ⇒ JS 只负责"加类 / 去类" ✓，不拼样式 ✓（两处打架是排版 bug 的常见来源 ✓）。
-// ② **持久化到 localStorage** ✓（与本文件既有的焦点 / dockers 记忆一致 ✓）——
-//    用户把面板收起来是个**意图** ✓，刷新后弹回来会很烦 ✓。
-// ③ **全屏是"页内全屏"** ✗ 不调用浏览器 Fullscreen API ✓：页内模式不打断用户的全屏状态 ✓、
-//    不需要用户手势 ✓、也不会在检查脚本里造成"到底谁在控制"的歧义 ✓
-//    （真需要浏览器全屏时用 F11 ✓，两者互不冲突 ✓）。
 const PANEL_STORE = "yanshi.panels";
 const panels = { rail: false, dockers: false, zen: false };
 /// **短屏**（与 `viewer.css` 的 `@media (max-width: 480px) and (max-height: 620px)` 同一个条件 ✓）。
@@ -11880,8 +10102,6 @@ function loadPanels() {
     panels.dockers = saved.dockers === true;
     panels.zen = saved.zen === true;
   }
-  // **短屏一律先收起** ✓（**∴ 覆盖存储** ✗）：手机上「上次开着面板」不代表这次要开 ✓，
-  // 而**开着**在 320 下就是 2px 画布 ✗ ⇒ 每次进入短屏都从「画布可用」起步 ✓（面板一次点开 ✓）。
   try { if (window.matchMedia(SHORT_SCREEN_MQ).matches) panels.dockers = true; } catch (_) {}
 }
 /// **舞台尺寸变了 ⇒ 重新适配** ✓（面板开合／转屏／选项条伸缩 ✓）。
@@ -11897,8 +10117,6 @@ function refitStage() {
   clampViewport();
   renderViewport();
 }
-// **初始那次 `applyPanels()`** 发生在文档装载之前 ✓ ⇒ 那时只 `clampViewport()`（与旧行为一致 ✓）；
-// 之后的开合／快捷键才连带重画 ✓（`panelsReady` 在 `setupPanels()` 末尾置位 ✓）。
 let panelsReady = false;
 function applyPanels() {
   document.body.classList.toggle("hide-rail", panels.rail);
@@ -11907,13 +10125,10 @@ function applyPanels() {
   const rail = document.getElementById("toggleRail");
   const dockers = document.getElementById("toggleDockers");
   const zen = document.getElementById("toggleZen");
-  // **全屏时左右都被藏起来** ✓ ⇒ 两个开关如实显示为"已按下" ✓（而不是显示未按下却看不见面板 ✗）。
   if (rail) rail.setAttribute("aria-pressed", String(panels.zen || panels.rail));
   if (dockers) dockers.setAttribute("aria-pressed", String(panels.zen || panels.dockers));
   if (zen) zen.setAttribute("aria-pressed", String(panels.zen));
   try { localStorage.setItem(PANEL_STORE, JSON.stringify(panels)); } catch (_) {}
-  // 画布尺寸变了 ✓ ⇒ 重新适配视口 ✓（否则全屏后画布还按旧宽度居中 ✓，看起来"没生效" ✗）。
-  // **★ 只 `clampViewport()` 不够** ✗（2026-11-04 实测 ✓）：它只改 `displayScale` 与视口 ✓，
   // 画布 CSS 尺寸要 `renderViewport()` 才会跟着变 ✗ ⇒ 收起面板后读数 32% 而画布 136×102 ✗。
   if (panelsReady) refitStage();
   else if (typeof clampViewport === "function") clampViewport();
@@ -11938,10 +10153,6 @@ function setupPanels() {
   if (exit) exit.addEventListener("click", () => { panels.zen = false; applyPanels(); });
   window.addEventListener("keydown", (event) => {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
-    // **撤销 / 重做快捷键** ✓（真实用户 §六-15 报的原话：撤销按钮在右栏，绘画时右手在画布上，够不着 ✓）。
-    // 此前这里**只忽略带修饰键的按键** ✗ ⇒ Ctrl+Z **什么都不做** ✓ —— 用户以为没有撤销 ✓。
-    // **约定与主流一致** ✓：`Ctrl/Cmd+Z` 撤销 ✓、`Ctrl/Cmd+Shift+Z` 重做 ✓
-    //（macOS 用 `Cmd` ✓ 所以 `metaKey` 与 `ctrlKey` 都收 ✓）。
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
       event.preventDefault();
       if (event.shiftKey) {
@@ -11953,9 +10164,6 @@ function setupPanels() {
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Tab") {
-      // **Tab 切换全屏** ✓（与图像软件的直觉一致 ✓）—— 但**只在焦点不在可聚焦控件上**时 ✓：
-      // 否则按钮／链接／文本框／「退出全屏」永远 Tab 不到 ⇒ 键盘导航失效 ✗。
-      // 焦点在 body／画布上时照旧切全屏（界面宣传的 Tab 快捷键仍可用 ✓）。
       const target = event.target;
       const focusable = target instanceof HTMLElement && (
         target.isContentEditable
@@ -11971,21 +10179,13 @@ function setupPanels() {
     if (event.key === "[") { event.preventDefault(); panels.rail = !panels.rail; applyPanels(); return; }
     if (event.key === "]") { event.preventDefault(); panels.dockers = !panels.dockers; applyPanels(); return; }
     if (event.key === "Escape" && panels.zen) {
-      // **Esc 退出全屏** ✓ —— 但**不吞掉**其他 Esc 语义 ✓（快捷面板的关闭在自己的处理器里 ✓）。
       panels.zen = false;
       applyPanels();
     }
   });
 
-  // **`window.yanshi`：给自动化用的稳定接口** ✓（真实用户 §六-5 ✓）。
   //
-  // **用户原话** ✓："Playwright 自动化时，改颜色要 `document.querySelector('#color')` 注入 ✓，
-  // 改粗细要找 `input[type="range"]` ✓，**无稳定 API** ⇒ UI 一改就崩" ✓。
-  // **做法** ✓：只做**薄薄一层** ✓ —— 设**既有的控件**、再**触发既有事件** ✓
-  //（`#medium` 一直是靠 `change` 事件驱动的 ✓，见上面那段 ✓）⇒ **不复制任何逻辑** ✗
-  // ⇒ 以后改 UI 时，这层只需跟着改**选择器** ✓，而不是两套行为各自漂移 ✗。
   //
-  // **同时提供"读"** ✓：自动化最需要的是**断言当前设置** ✓（"我设的颜色真的生效了吗" ✓）。
 /// **按搜索词过滤笔刷下拉** ✓（目标 ⑥ ✓）。
 ///
 /// **要点** ✓：过滤后**把空的分组也藏起来** ✗ —— 否则用户会看到一串**空标题** ✓，
@@ -12000,7 +10200,6 @@ function applyBrushFilter() {
   let visible = 0;
   const all = Array.from(select.options);
   for (const option of all) {
-    // 第一个"（内置画笔）"永远留着 ✓（它是"不用 .myb"的意思 ✓）。
     const keepAlways = option.value === "";
     const hit = keepAlways || needle === "" || option.value.toLowerCase().includes(needle);
     option.hidden = !hit;
@@ -12035,7 +10234,6 @@ function applyBrushFilter() {
 /// ⇒ 用户导入的同名笔刷**自动生效** ✓（与 `list_assets` 的优先级一致 ✓）。
 async function refreshBrushOptions() {
   // 离线诊断计数（临时）：入口/出口各计一次，判据里读出来即可区分
-  // 「上游抛了 ⇒ entered=0」与「中途抛了 ⇒ entered>=1 且 exited=0」。
   window.__brushRefresh = window.__brushRefresh || { entered: 0, exited: 0 };
   window.__brushRefresh.entered += 1;
   try {
@@ -12043,14 +10241,10 @@ async function refreshBrushOptions() {
   if (!select) return;
   try {
     // **离线回退** ✓（(A)② 的最后一环 ✓）：`list_assets` 是**服务端工具** ✗ ⇒
-    // 服务端不在时它必然失败 ⇒ 面板**一个选项都没有** ⇒ 用户**选不到笔** ⇒ 画不出来 ✗。
-    // ⇒ 退回到**已随包、且已在 SW `SHELL` 里**的 `/brush-previews/index.json` ✓
-    //（它的 `files` 键就是笔刷文件名 ✓ ⇒ 足够把面板填起来 ✓）。
     let listed = null;
     try {
       // **必须加超时** —— 实测：离线时 `callTool` 可能**既不抛也不回**（挂在 fetch 上），
       // 于是"抛错才回退"与"结果为空才回退"**两条都用不上**（第三次实跑：面板仍 1 个选项）。
-      // 超时后按"拿不到清单"处理 ⇒ 走离线回退。
       listed = await Promise.race([
         callTool("list_assets", { kind: "brush" }, { refresh: false }),
         new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
@@ -12073,18 +10267,13 @@ async function refreshBrushOptions() {
     }
     const assets = (listed && listed.assets) || [];
     const keep = select.value;
-    // **只留第一个"内置画笔"选项** ✓，其余重建 ✓（重复装载不会越堆越多 ✓）。
     while (select.options.length > 1) select.remove(1);
-    // **按来源分组** ✓（目标 ⑥ ✓）：扁平化时给子目录加了前缀 ✓
-    //（`classic-` / `deevad-` / `ramon-` ✓），文件里还有 `brushkit-` 与**没前缀**的 ✓。
-    // ⇒ 分组就直接用这个前缀 ✓ —— **不另造一套分类** ✗（那会与资产命名漂移 ✓）。
     const groups = new Map();
     const order = ["classic", "deevad", "ramon", "brushkit", "其他"];
     for (const asset of assets) {
       if (!asset.usable) continue;
       const name = String(asset.name).replace(/\.myb$/i, "");
       // **分类读工具层给的那一份** ✓（`list_assets` 的 `category` ✓）——
-      // 本地再算一套前缀分类 ✗ 迟早与 MCP 那边不一致 ✓（这正是"两边各一套"的老病 ✓）。
       const group = order.includes(asset.category) ? asset.category : "其他";
       if (!groups.has(group)) {
         const optgroup = document.createElement("optgroup");
@@ -12098,14 +10287,11 @@ async function refreshBrushOptions() {
       groups.get(group).appendChild(option);
     }
     // **别忘了我上一版把这段循环删掉了** ✗ —— 那次替换的锚点**就是**这个循环 ✓，
-    // 而我的新文本里**没有把它写回去** ✓ ⇒ 分组永远挂不上下拉 ✓ ⇒ 界面上只剩"（内置画笔）" ✓、
-    // **一个 optgroup 都没有** ✓（实测：`list_assets` 回 201 ✓，而下拉里 1 个选项 ✗）。
     // **教训** ✓：`replace(锚点, 新文本)` 里**必须把锚点本身写回去** ✗，除非就是要删它 ✓。
     for (const group of order) {
       if (groups.has(group)) select.appendChild(groups.get(group));
     }
     // **★ 收藏 / 最近使用** ✓（目标 ⑧-1 ✓）—— **来自工作区偏好** ✓（工具层 ✓ ⇒ MCP 也读得到 ✓）。
-    // 顺序：**收藏 → 最近 → 按来源分组** ✓（常用的在最上面 ✓，这与"199 支一个长下拉"是同一个痛点 ✓）。
     try {
       const prefs = await callTool(
         "get_preferences",
@@ -12116,7 +10302,6 @@ async function refreshBrushOptions() {
       const recents = ((prefs && prefs.preferences && prefs.preferences.brush_recent) || []).map(String);
       const known = new Set(Array.from(select.querySelectorAll("option")).map((option) => option.value));
       const addGroup = (label, names) => {
-        // **只放真实存在的笔刷** ✓（收藏里可能有已经被删掉的导入笔刷 ✓ ⇒ 忽略而不是画一个空条目 ✗）。
         const usable = names.filter((name) => name && known.has(name));
         if (usable.length === 0) return;
         const optgroup = document.createElement("optgroup");
@@ -12130,7 +10315,6 @@ async function refreshBrushOptions() {
         }
         select.insertBefore(optgroup, select.children[0] || null);
       };
-      // **先插最近、再插收藏** ✓ ⇒ 收藏最终在最上面 ✓（insertBefore 是头插 ✓）。
       addGroup("最近使用", recents);
       addGroup("★ 收藏", favorites);
       const hint = $("brushFavoriteHint");
@@ -12138,12 +10322,9 @@ async function refreshBrushOptions() {
         hint.textContent = uiTemplate("★ {n} 支", { n: favorites.filter((name) => known.has(name)).length });
       }
     } catch (_) {
-      // **偏好读不到不影响选择笔刷** ✓（这是"方便" ✓，不是"必需" ✗ —— 与偏好文件坏掉时的取舍一致 ✓）。
     }
     select.value = keep;
-    // **装完就套用一次过滤** ✓（搜索框里可能已经有字 ✓ —— 重装后忘了过滤会**静默变回全量** ✗）。
     applyBrushFilter();
-    // **装完就刷一次预览** ✓ —— 否则"选中的那支还没有预览"✗，用户以为它没预览 ✓。
     await refreshBrushPreview();
   } catch (error) {
     log("笔刷列表没拉到：" + String(error).slice(0, 120), "#c93");
@@ -12163,14 +10344,10 @@ async function refreshBrushOptions() {
 const brushPreviewCache = new Map();
 /// **预生成入库的画笔预览图**（构建期生成、随包发布）—— 面板**直接用图片**，不再逐支实时渲染。
 let brushPreviewIndex = null;
-// **存的是 promise**（不是"点火即忘"）—— 实测过：只预取不等待时，面板开得比索引快 ⇒ 头几行会退回
 // **实时调工具**那条路（探针里 `previewCalls: 10` 就是这么来的）⇒ 用到时先 `await` 它。
 const brushPreviewIndexPromise = fetch("/brush-previews/index.json")
   .then((response) => (response.ok ? response.json() : null))
   .then((index) => {
-    // **统一键名** ✗：生成器从 `list_assets` 拿到的是**带 `.myb`** 的名字（`2B_pencil.myb`），
-    // 而面板里的名字来自 `#brush` 选项 = **不带扩展名**（`2B_pencil`）⇒ 不统一就一条都命中不了，
-    // 整个面板会退回"逐支实时渲染"（实测：探针里 `previewCalls: 10` 就是这么来的 ✗）。
     if (index && index.files) {
       const normalized = {};
       for (const [key, value] of Object.entries(index.files)) {
@@ -12195,10 +10372,6 @@ function brushLibraryEntries() {
   const seen = new Set();
   for (const option of Array.from(select.options)) {
     if (option.value === "" || option.hidden) continue;
-    // **同名只留一条** ✓ —— 下拉里"最近使用 / ★ 收藏"与"按来源分组"本就是**同一支笔的两处入口** ✓
-    //（在下拉里那是分组 ✓），但在**可浏览的库面板**里它读起来就是"重复了一次" ✗
-    //（探针实测：200 行对 199 支 ✓，而那多出来的一条正好撞上我的判据 ✓）。
-    // 留**第一条** ✓ = 偏好组优先 ✓（常用的在最上面 ✓，与下拉的顺序一致 ✓）。
     if (seen.has(option.value)) continue;
     seen.add(option.value);
     const parent = option.parentElement;
@@ -12228,14 +10401,12 @@ function renderBrushLibrary() {
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = entry.name;
-    // 同上 ✓：`.brush-lib-row .name` 是 ellipsis 列 ✓，长笔名会被裁 ⇒ 给 title ✓。
     name.title = entry.name + (entry.group ? "（" + entry.group + "）" : "");
     const group = document.createElement("span");
     group.className = "group";
     group.textContent = entry.group;
     row.append(img, name, group);
     row.addEventListener("click", () => {
-      // **走既有那条唯一入口** ✓（它自己会设值 + 派发 change ✓）。
       void window.yanshi.setBrush(entry.name);
       renderBrushLibrary();
     });
@@ -12305,7 +10476,6 @@ async function pumpBrushPreview() {
       window.yanshiStats.brushPreviewErrors = (window.yanshiStats.brushPreviewErrors || 0) + 1;
     }
   } catch (error) {
-    // **失败要说出来** ✓ 但不打断列表 ✓（一支笔刷预览不出来，不该让整个面板不可用 ✓）。
     window.yanshiStats.brushPreviewErrors = (window.yanshiStats.brushPreviewErrors || 0) + 1;
     log("笔刷预览失败：" + name + "（" + String(error).slice(0, 40) + "）", "#c93");
   } finally {
@@ -12315,8 +10485,6 @@ async function pumpBrushPreview() {
 }
 
 function setupBrushLibrary() {
-  // 诊断标记（第 1076 轮）：若这条出现而 refresh 的计数仍为空 ⇒ **函数进去了但提前 return**；
-  // 若这条也不出现 ⇒ **函数没被调用**（自初始化/时机问题）。
   (window.__appMarks = window.__appMarks || []).push("setup-entered");
   const open = $("brushLibraryOpen");
   const panel = $("brushLibrary");
@@ -12326,7 +10494,6 @@ function setupBrushLibrary() {
     panel.hidden = !next;
     open.setAttribute("aria-pressed", String(next));
     if (next) {
-      // **打开时才去拉列表** ✓（与"首次点开才载入笔刷"同一个取舍 ✓：别在启动时做没人要的事 ✓）。
       const select = $("brush");
       if (select && select.options.length <= 1) {
         void refreshBrushOptions().then(() => renderBrushLibrary());
@@ -12342,9 +10509,7 @@ function setupBrushLibrary() {
   const select = $("brush");
   if (select) select.addEventListener("change", () => { if (!panel.hidden) renderBrushLibrary(); });
   const search = $("brushSearch");
-  // **输入后自动打开画笔库** ✗ —— 用户报告："搜索笔刷输入后应该自动打开笔刷库" ✓。
   // 原来这一行是 `if (!panel.hidden) renderBrushLibrary();` ✗ ⇒ **面板关着时输入什么都不发生** ✓
-  // （只有右边那个"匹配 N 支"在变 ✓）⇒ 用户看到的就是"除了显示数字，没有真正功能" ✓。
   if (search) {
     search.addEventListener("input", () => {
       setOpen(true);            // 打开面板（`setOpen` 自己会去拉列表并渲染 ✓）
@@ -12357,11 +10522,6 @@ function setupBrushLibrary() {
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/service-worker.js").catch(() => undefined);
 
-  // **★ SW 静默升级 ★**：浏览器默认 24h 才检查一次 SW 更新 ⇒ 紧急修复要等很久 ✗。
-  //   ∴ 每 30 分钟主动 `registration.update()` 一次 ✓。
-  //   ∴ **静默**：不打扰用户，下次加载自动用新版 ✓。
-  //   ∴ **离线时必须静默失败** ✗ —— `update()` 在无网络时抛错 ⇒ 必须 catch 掉 ✗，
-  //     ∴ 不能影响正常离线使用 ✓。
   const checkSwUpdate = async () => {
     try {
       if (typeof navigator.onLine !== "undefined" && !navigator.onLine) return;
@@ -12380,12 +10540,7 @@ if ("serviceWorker" in navigator) {
   }, 5 * 60 * 1000);
   window.__checkSwUpdate = checkSwUpdate;
 
-// **预热门面** ✓（第 52 轮定 ✓）：现在它只在 `pointerdown` 才异步加载 ✗ ⇒
-// **离线**时即使走缓存也有延迟 ⇒ 那一笔的前几帧会白丢 ✓（实测：同一脚本两跑 +1060 ✓ / +8 ✗）。
-// 页面初始化后就加载 ⇒ 落笔时**已在内存** ✓，顺带也让它进 SW 缓存 ✓（离线可用 ✓）。
 if (serverRenderPreferred()) {
-  // **显式要求服务端渲染** ✓ ⇒ 不初始化 wasm 内核 ✓ ⇒ 走**本来就有**的服务端像素路径 ✓
-  //（= (A)⑤ 的"弱设备/能力缺失时的回退" ✓，只是这次是**用户显式选的** ✓）。
   needsServerPixels = true;
   if (typeof queueServerBlit === "function") queueServerBlit();
 } else {
@@ -12416,20 +10571,12 @@ async function refreshReferenceOverlay() {
     const overlay = existing || document.createElement("img");
     if (!existing) {
       overlay.id = "referenceOverlay";
-      // **`alt` 是要翻的界面文案** ✓（不是用户数据 ✓）：早先它写死 `"参考图"` ✗
-      //   ⇒ 英文模式下画布上冒出一个中文 alt（真机截图里看得见 ✓ 本轮修 ✓）。
       overlay.alt = "参考图";
       overlay.style.position = "fixed";
       overlay.style.pointerEvents = "none";
       overlay.style.zIndex = "9";
       overlay.style.objectFit = "contain";
       overlay.dataset.reference = "1";
-      // **解不开就不许留在画布上** ✓（本轮实测的真机症状 ✗）：存储里的参考图常常是**裸 RGBA**
-      //   （`POST /api/blob` 把 PNG 解码后入库 ✓ 本浏览器没缓存过原图时只能拿到那份裸像素 ✓
-      //   实测 `GET /api/blob/…` 回 `application/octet-stream` ✓ 16 字节 ✓）⇒ `<img>` 解不开 ✗
-      //   浏览器就在**画面正中**画一个破图图标 + 中文 alt ✓（参考图卡那句解释是对的 ✗
-      //   但画布被一个坏掉的占位符盖住了 ✗ 那是"叠层"变成了"脏东西"✓）。
-      // ⇒ `error` 时**收起这一层**并把话讲清 ✓ `load` 时再放回来 ✓（换 src 不用重建元素 ✓）。
       overlay.addEventListener("error", () => {
         overlay.dataset.decode = "failed";
         overlay.style.display = "none";
@@ -12443,13 +10590,6 @@ async function refreshReferenceOverlay() {
       document.body.appendChild(overlay);
     }
     overlay.dataset.blob = String(hash);
-    // **三处旧错一起修** ✓：① URL 不带 token/doc ⇒ 开鉴权的服务端 `<img>` 拿到 401 ✗ ⇒ 走 `api()` ✓；
-    // ② 存储里是**裸 RGBA**（`POST /api/blob` 把 PNG 解码成裸像素 ✓）⇒ `<img>` 解不开 ✗；
-    // ③ 以前只靠**本会话内存里**的 dataURL ⇒ **刷新一次参考图就"消失"** ✓（真机症状 ✓：
-    //    图还在偏好里 ✓、`referenceInfo` 也说"已就位"✓，画布上却什么都没有 ✗）。
-    // ⇒ 上传时把**原图字节**（还是 PNG/JPEG ✓ 能解 ✓）按 hash 存进 localStorage ✓，
-    //    刷新／换会话都还看得见 ✓；没缓存过（比如 Agent 设的参考图）才退回裸像素地址 ✗
-    //    ——那种情况 `sniff_blob_mime` 会如实给 `application/octet-stream` ✓，图解不开但不谎报 ✓。
     const local = state.referenceLocal;
     const cached = window.__recallReferenceBlob(String(hash));
     const src = local && local.hash === String(hash) ? local.url : (cached || api("/api/blob/" + String(hash)));
@@ -12457,16 +10597,11 @@ async function refreshReferenceOverlay() {
     overlay.dataset.source = src.startsWith("data:") ? (local && local.hash === String(hash) ? "session" : "cache") : "blob";
     const position = prefs["reference.position"];
     window.__referenceView = { hash: String(hash), position: position && position.x !== undefined ? position : null };
-    // **几何只由 `applyReferenceGeometry()` 管** ✓（视口变了它也要跟着重摆 ✓，不能只在这儿写一次 ✗）。
-    // 走 `window` 而不是直接调 ✓：这个函数在**更深的块作用域**里 ✓（同 `state.referenceLocal` 那条教训 ✓），
-    // 名字能不能直接看见取决于拼装顺序 ✗ ⇒ 用全局引用把它钉死 ✓。
     if (window.__applyReferenceGeometry) window.__applyReferenceGeometry();
     const opacity = Number(prefs["reference.opacity"]);
     overlay.style.opacity = String(Number.isFinite(opacity) && opacity >= 0 ? opacity : 0.5);
     const opacityInput = $("referenceOpacity");
     if (opacityInput && document.activeElement !== opacityInput) opacityInput.value = overlay.style.opacity;
-    // **把服务端存的位置回填到输入框** ✓（空着才填 ⇒ 不盖掉人正在打的字 ✓）：
-    // Agent 用 MCP 设过位置后 ✓，人打开页面看得见"钉在哪一块"✓ 而不是看不见 ✗。
     if (window.__referenceView.position) {
       const fill = (id, v) => {
         const el = $(id);
@@ -12477,11 +10612,8 @@ async function refreshReferenceOverlay() {
       fill("referenceW", window.__referenceView.position.w);
       fill("referenceH", window.__referenceView.position.h);
     }
-    // **解码结果异步** ✓：`src` 设下去之后 `load`/`error` 才决定看得见看不见 ✗
-    // ⇒ 这一句必须在**两种结果**下都说得出口 ✓ 不能只在 `source === "blob"` 那一刻写一次 ✓。
     referenceOverlayState();
   } catch (error) {
-    // **参考图不是关键路径** ✗：读不到就安静地不画 ✓（绝不因为它把查看器拖垮 ✓）。
   }
 }
 
@@ -12512,17 +10644,10 @@ window.__refreshReferenceOverlay = refreshReferenceOverlay;
 }
 }
 
-// **在定义这一侧自初始化** ✓ —— 跨 `<script>` 段够不到函数名 ✗（见上面那条注释 ✓）；
-// 而 DOM 在这段脚本执行时已经解析完 ✓ ⇒ 直接接上即可 ✓（`loading` 时等 `DOMContentLoaded` ✓）。
 window.__appMarks.push("before-self-init");
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => setupBrushLibrary());
 } else {
-  // **★ 这一句是**顶层卡点**的候选** ✗ ★**（第 163 轮 ✓；**二分结果 ✓）：
-  //   **∴ 为什么 ✗**：**二分**已证明**脚本**在** 8395 **与** 8560 **之间**停住**✗
-  //     ⇒ **∴ 而那 165 行里**唯一**会**立即执行的复杂调用**✗
-  //       ⇒ **∴ 就是**本行 ✓**** ✓✓
-  //   **∴ 做法**：**前后**各留标记 ＋ **接住异常** ✓（**∴ 异常也要**记下来 ✓）** ✓✓
   window.__appMarks.push("setupBrushLibrary:before");
   try {
     setupBrushLibrary();
@@ -12540,8 +10665,6 @@ function scheduleBrushPreview() {
   if (state.brushPreviewTimer) clearTimeout(state.brushPreviewTimer);
   state.brushPreviewTimer = setTimeout(() => {
     state.brushPreviewTimer = null;
-    // **失败要说话，不许变成未处理的拒绝** ✗（实测：这里会冒 `Uncaught (in promise)` ✓ ——
-    // 控制台里那是一条**红字** ✓，而用户看到的是"预览悄悄不动了" ✗）。
     refreshBrushPreview().catch((error) => {
       const hint = $("brushPreviewHint");
       if (hint) hint.textContent = uiText("预览没拉到：" + String(error).slice(0, 60));
@@ -12558,8 +10681,6 @@ function scheduleBrushPreview() {
 /// **失败必须说话** ✗：预览取不到时**不能**留一个空白框 ✓（用户会以为"这支笔就是没墨"✗）；
 /// 涂抹类笔刷在空画布上本来就画不出东西 ✓ ⇒ 服务端会**说清原因** ✓，这里照原样显示 ✓。
 async function refreshBrushPreview() {
-  // **整段不许抛出去** ✗：它会被 `change` 监听器直接调用 ✓（那条路没有 catch ✓）——
-  // 实测会冒 `Uncaught (in promise)` ✓（控制台红字 ✓），而用户只看到"预览悄悄不动" ✗。
   try {
     return await refreshBrushPreviewInner();
   } catch (error) {
@@ -12583,15 +10704,11 @@ async function refreshBrushPreviewInner() {
   }
   const size = Number(($("size") || {}).value || 24);
   const colour = colorCss();
-  // **超界要先拦住** ✓：`brush_preview` 的 size 上限是 512 ✓ ——
-  // 直接把它当错误抛出去会变成控制台红字 ✓（用户看不懂 ✓），这里**说人话** ✓。
   if (!(size > 0) || size > 512) {
     img.style.display = "none";
     if (hint) hint.textContent = uiText("粗细要在 1..512 之间才能预览（当前 " + size + "）");
     return;
   }
-  // **去重的键要含"颜色 / 粗细"** ✗ —— 只看笔刷名会让"换了颜色再预览"被**静默跳过** ✓
-  //（那又会变成"界面里改了、实际没变" ✗ —— 本项目头号病症 ✓）。
   const key = name + "|" + size + "|" + JSON.stringify(colour);
   if (img.dataset && img.dataset.key === key) return; // 完全相同的输入不重复画 ✓（省一次真实落笔 ✓）。
   const result = await callTool(
@@ -12607,8 +10724,6 @@ async function refreshBrushPreviewInner() {
     return;
   }
   img.dataset.key = key;
-  // **`thumb_url` 已经被服务端改写成可 GET 的地址** ✓（`/api/blob/<hash>?doc=..&token=..` ✓）
-  // ⇒ 加个时间戳即可 ✓（与页面里其它预览图同一条做法 ✓）。
   img.src = thumbUrlWithCacheBuster(result.thumb_url);
   img.style.display = "";
   if (hint) hint.textContent = result.width + "×" + result.height;
@@ -12637,7 +10752,6 @@ function reportServerUnreachable(detail) {
 window.addEventListener("unhandledrejection", (event) => {
   const reason = event && event.reason ? event.reason : "";
   const message = String((reason && reason.message) || reason);
-  // **只认"连不上"这一类** ✓（别的未处理拒绝照旧交给浏览器 ✓ —— 不要把它们也吞掉 ✗）。
   if (message.indexOf("Failed to fetch") >= 0 || message.indexOf("NetworkError") >= 0 ||
       message.indexOf("Load failed") >= 0) {
     reportServerUnreachable(message);
@@ -12650,10 +10764,6 @@ window.addEventListener("error", (event) => {
   }
 });
 
-// ——— **离线写队列的接线** ✓ ———
-// **四条触发** ✓（都指向同一个 `flushOutbox` ✓ —— 只有一处补交实现 ✓，不会各写一套 ✓）：
-// ① 浏览器说"上线了" ✓；② WS 重连成功（连接性真的回来了 ✓ —— 比 `navigator.onLine` 可信 ✓）；
-// ③ 每 4 秒轮询一次 ✓（有队列才做 ✓）；④ 任何一次请求成功之后 ✓（见 `outboxNoteNetwork` ✓）。
 window.addEventListener("online", () => {
   state.outboxOffline = false;
   void refreshOutboxBadge();
@@ -12673,8 +10783,6 @@ if (outboxRetryButton) outboxRetryButton.addEventListener("click", () => {
   void refreshOutboxBadge();
   void flushOutbox();
 });
-// **放弃必须点两次** ✗ —— 一次点击就丢掉未补交的改动是不可接受的 ✓，
-// 而 `window.confirm` 在无头浏览器里会**挂住**判据 ✓ ⇒ 用按钮自己的文案做二次确认 ✓。
 let outboxDiscardArmed = 0;
 const outboxDiscardButton = $("outboxDiscard");
 if (outboxDiscardButton) outboxDiscardButton.addEventListener("click", async () => {
@@ -12724,38 +10832,20 @@ window.yanshi = {
         docId: state.docId,
         layerId: state.layerId,
         tool: state.tool,
-        // 与 setColor 同一个来源 ✓（笔刷色 ✓）—— 别让"读"与"写"指向不同控件 ✗。
         color: ($("color") || {}).value || null,
-        // **这里曾经读 `#strokeSize`，那是错的** ✗ —— 那个控件属于"**重设选中笔迹**"面板
-        //（`restyleCheckedObjects` 里给已选对象用 ✓），**不是画笔粗细** ✗。
-        // 结果就是：调用方（测试 / 脚本 / 我自己的探针 ✓）以为读到的是"笔尖大小" ✓，
-        // 实际拿到的是另一个面板的数字 ✗ —— **API 与事实不符** ✓，与"界面说一套、事实另一套"同类 ✓。
-        // 画笔粗细一直是 **`#size`** ✓（滑块 ✓，8 处绘画与覆盖层都在读它 ✓）。
         size: Number(($("size") || {}).value || 0),
         opacity: Number(($("strokeOpacity") || {}).value || 0),
         medium: ($("medium") || {}).value || null,
-        // **笔刷也要能读** ✓（测试要断言"选了哪支" ✓）。
         brush: ($("brush") || {}).value || null,
-        // **平滑开关也要能读** ✓（"界面里有的东西必须能被断言" ✓ —— 与 size 那次同类 ✓）。
         smooth: !!($("smooth") || {}).checked,
         // **点数与拖动指针也要能读** ✓（第 542 轮 ✓）：`commitMask` 要求 **≥ 2 个点** ✓，
-        // 而"蒙版提交失败"到底是"按下/移动没记到点"✗还是别的，**看点数一次就能分辨** ✓。
-        // ⇒ 这一条是补我自己的疏漏 ✗：我先加了探针 ✓，却选了一个 `state()` **本来不暴露**的字段 ✓
-        // ⇒ **"先让这个量存在，再去观测它"** ✓ —— 与上面 size/smooth 那几条同一个理由 ✓。
         points: (state.points || []).length,
         dragging: state.dragging === undefined ? null : state.dragging,
-        // **一笔多色开关也要能读** ✓（探针要断言界面状态 ✓）。
         duoTone: !!($("duoTone") || {}).checked,
         colorTo: ($("colorTo") || {}).value || null,
-        // **视口与缩放也必须能读** ✗（真实用户报告 + 我自己的探针教训 ✓）：
         // 我上一轮想量"抓手工具有没有平移画布" ✓，而 `state()` 只返回
-        // `docId/layerId/tool/color/size/opacity/medium` ✗ ⇒ **探针看不见被测对象** ✗
-        // ⇒ 我拿到了 `panChanged: false` 这种**什么都不能证明**的结论 ✓。
-        // 加上这两个字段 ✓，"平移到底改没改视口"就能**直接断言** ✓，不用再靠像素反推 ✓。
         viewport: { x: state.viewport.x, y: state.viewport.y,
                     w: state.viewport.w, h: state.viewport.h },
-        // **显示比例也要能读** ✓（"界面里有的东西必须能被断言" ✓ —— 与 `size`/`smooth` 同一条 ✓）：
-        // 本轮验收"滚轮不许改缩放"时，探针必须有**可读的事实** ✓，否则会写出**恒真**的判据 ✗。
         zoom: state.displayScale || 1,
         userZoom: state.zoom || 1,
         liveStroke: liveStroke
@@ -12763,8 +10853,6 @@ window.yanshi = {
               errors: window.yanshiStats.liveStrokeErrors || 0,
               started: window.yanshiStats.liveStrokeStarted || 0 }
           : null,
-        // **补画与"要不要服务端像素"都要能读** ✓ —— 本轮两条症状的判据全靠它 ✓
-        //（"闪一下"的可测代理 = `lastServerBlitArea` 是不是整视口 ✓）。
         needsServerPixels: !!needsServerPixels,
         serverBlits: window.yanshiStats.serverBlits || 0,
         lastServerBlitArea: window.yanshiStats.lastServerBlitArea || 0,
@@ -12772,10 +10860,6 @@ window.yanshi = {
         blitLog: (window.yanshiStats.blitLog || []).slice(-12),
         lastBlitServerInk: window.yanshiStats.lastBlitServerInk || 0,
         blankBlitsSkipped: window.yanshiStats.blankBlitsSkipped || 0,
-        // **文档尺寸也要能读** ✓（「界面里有的东西必须能被断言」✓ —— 与 size/smooth/zoom 同一条 ✓）：
-        // 「另存为副本」那条断言原先量的是**画板**（`board.width` ✓），而切文档时画板
-        // 先按默认 1024² 摆一次、**之后**才按真实尺寸重建 ✗ ⇒ 判据可能量到「还没重建完的默认板」✗。
-        // ⇒ 真相应看**文档尺寸** ✓ ⇒ **先让它可读**，判据才断言得了对的对象 ✓。
         docSize: { w: state.docSize.w, h: state.docSize.h },
         displayScale: state.displayScale || 1,
       };
@@ -12834,9 +10918,6 @@ window.yanshi = {
     setBrush(name) {
       const select = $("brush");
       if (!select) return false;
-      // **先等列表载入再设值** ✗（本轮实测 ✓）：列表还没载入时 `select.value = "spray"` 会**静默失败** ✓
-      //（那一项还不存在 ⇒ 值停在 "" ✓），而调用方以为换好了 ✓ —— 与图层下拉那条**同一个坑** ✓
-      //（那里也是"先设值、后重建选项 ⇒ 被覆盖回旧值"✗）。回调返回 Promise ✓ 让调用方可以等 ✓。
       const apply = () => {
         select.value = name || "";
         select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -12983,13 +11064,6 @@ window.yanshi = {
 window.__appMarks.push("yanshi-object:after");
   applyPanels();
   panelsReady = true;
-  // **★ 舞台自己变了 ⇒ 重算适配** ✓（转屏／选项条伸缩／面板动画 ✓）。
-  // **∴ 怎么防"改尺寸 → 又触发观察者"的循环** ✗：
-  //   ① 画布是 `.stage` 的**子元素** ✓ ⇒ 改它的 CSS 宽高**不改**舞台的 clientWidth/Height ✓；
-  //   ② 仍记住上次尺寸 ✓，变化 < 2px 直接返回 ✓（滚动条 10px 会多引一次，但会收敛 ✓）；
-  //   ③ **用户放大（`zoom > 1`）时不自动适配** ✗ —— 那时画布比舞台大 ⇒ 滚动条会因适配
-  //      出现／消失 ✓，最容易来回触发 ✓；适配档画布被夹在可用区里 ⇒ 不会有滚动条 ✓；
-  //   ④ `queued` 把同一帧的多次回调压成一次 ✓。
   const fitHost = document.querySelector(".stage");
   if (fitHost && typeof ResizeObserver === "function") {
     let lastW = fitHost.clientWidth, lastH = fitHost.clientHeight, primed = false, queued = false;
@@ -13006,12 +11080,6 @@ window.__appMarks.push("yanshi-object:after");
     }).observe(fitHost);
   }
 }
-// **★ 同步初始化**也要**留痕** ✗ ★**（第 158 轮 ✓；**离线入口没跑 ✓）：
-//   **∴ 为什么 ✗**：**本行**是**同步调用**✗
-//     ⇒ **∴ 若**它**内部**抛异常**✗ ⇒ **∴ 顶层**中断**✗
-//       ⇒ **∴ 后面**的入口 IIFE（**9502 ✓）**永远**不执行 ✓**** ✓✓
-//     ⇒ **∴ 而那**正是**离线内核起不来**的路径 ✓**** ✓✓
-//   **∴ 所以**：**前后**各留一个标记 ✓（**∴ 抛了就停在 before ✓）** ✓✓
 window.__appMarks.push("setupPanels:before");
 try {
   setupPanels();
@@ -13036,24 +11104,13 @@ window.addEventListener("keydown", (event) => {
   button.click();
 });
 
-// 可折叠 Dockers + 工作区预设 ✓（界面上借鉴 Krita/Photoshop 的 Workspaces ✓）。
 //
-// 状态放在 `localStorage` ✓：刷新后布局保持 ✓（这是"工作区"的意义 ✓）。
-// 折叠靠 CSS class ✓，不改 DOM 结构 ✓ ⇒ 既有选取器与检查都不受影响 ✓。
 const DOCKER_PRESETS = {
-  // 绘画：图层与内核常看 ✓，历史/调整/日志收起 ✓。
-  // **历史确实在 closed 里** ✓（第十一轮补 ✗）：此前注释这么写、表里却把它列在 open ✓
-  // ⇒ 用户点「绘画」后历史仍展开 ✓（判据实测 history=false ✗）。
-  // **启动时的例外**仍由 `applyCollapsed` 的第二参控制 ✓：开机强制展开历史 ✓（见 `initDockers` ✓），
-  //   只有**用户主动选预设**时才按这张表折叠它 ✓。
   paint: { open: ["图层", "WASM 计算内核"], closed: ["历史（原子日志）", "标注", "调整 / 滤镜", "缩略图", "原子日志（控制流）", "最近一次响应", "反馈"] },
-  // 修图：图层 + 调整展开 ✓。
   retouch: { open: ["图层", "调整 / 滤镜", "缩略图"], closed: ["WASM 计算内核", "历史（原子日志）", "原子日志（控制流）", "最近一次响应", "反馈"] },
-  // 校对：历史 + 日志 + 反馈展开 ✓（核对与反馈用 ✓）。
   review: { open: ["标注", "历史（原子日志）", "原子日志（控制流）", "反馈", "最近一次响应"], closed: ["调整 / 滤镜", "WASM 计算内核", "缩略图"] },
 };
 
-// **接线放在这里** ✓（这段一定执行 ✓，见上面的说明 ✓）。
 const DOCKER_STORE = "yanshi.dockers";
 const WORKSPACE_STORE = "yanshi.workspace";
 
@@ -13061,10 +11118,6 @@ function dockerCards() {
   return [...document.querySelectorAll("aside .card")];
 }
 
-// Docker 标题的**归一化** ✓ —— 预设字符串与 DOM 文本必须逐字一致才能匹配 ✓，
-// 而"全角/半角括号、空格、不可见空白"的差异会让匹配**静默失败** ✗：
-// 现象正是"工作区切了、但面板没折叠" ✓（截图核验发现"绘画"预设内核卡片仍折叠 ✓）。
-// 归一化：去掉所有空白 ✓，并把全角括号与全角斜杠折算成半角 ✓。
 function normalizeTitle(text) {
   return String(text || "")
     .replace(/\s+/g, "")
@@ -13077,7 +11130,6 @@ function cardTitle(card) {
   const h2 = card.querySelector("h2");
   if (h2) return normalizeTitle(h2.textContent);
   // 0021 的折叠卡把标题搬进了 `.fold-head` 的按钮里，`h2` 不存在
-  // ⇒ 旧实现恒返空串，`yanshi.dockers` 通路的折叠/展开全部失灵（本轮修）。
   const label = card.querySelector(".fold-head .fold-title") || card.querySelector(".fold-head");
   if (!label) return "";
   return normalizeTitle(label.textContent.replace(/[▸▾▴▾▲▼◂◃]/g, "").replace(/\s*\d+\s*$/, ""));
@@ -13098,15 +11150,6 @@ function applyCollapsed(titles, options = {}) {
   // tried in round 422 and also never printed, which is recorded in the audit
   // notes together with the contradiction it leaves (see section ninety one).
   for (const card of dockerCards()) {
-    // **★ 历史卡**默认不由预设折叠**✗**（第 397 轮 ✓ —— **∴ 这是**不依赖时序**的修法 ✓**）：
-    // **∴ 前六轮我都在**展开它**✗**（**立即 ✓／两帧后 ✓／`load` 后 ✓／用 `data-panel` ✓**），
-    // **∴ 而诊断始终读到 `collapsed: [true]` ✗** ⇒ **∴ 说明**折叠动作**发生在**我那次执行**之后 ✗**
-    // （**`applyWorkspace` 末尾的 `saveDockers()` 会**回写**✓，**而页面上还有别处会再调 `applyCollapsed` ✓**）。
-    // **∴ 所以改成**从源头排除**✓**：**不论谁调用本函数 ✓，它都不会把历史卡折上 ✓** ——
-    // **∴ 用户仍可**手动点击**折叠它 ✓**（**`h2` 的点击走 `:8539` ✓，不经过本函数 ✓**）。
-    // **第十一轮的例外** ✓：`options.collapseHistory` 为真时（= **用户主动选了工作区预设** ✓）
-    //   就按表折叠历史 ✓ —— 否则「绘画」预设的"历史收起"永远做不到 ✓（判据实测 ✗）。
-    //   开机走的三个分支都**不传**这个选项 ✓ ⇒ 启动时历史仍强制展开 ✓（用户报告的那条不变 ✓）。
     if (/历史/.test(cardTitle(card)) && !(options && options.collapseHistory)) {
       continue;
     }
@@ -13134,7 +11177,6 @@ function initDockers() {
     h2.addEventListener("click", () => {
       card.classList.toggle("collapsed");
       saveDockers();
-      // 手动折叠后视为"自定义" ✓：工作区选择器不再声称某个预设 ✓。
       try { localStorage.removeItem(WORKSPACE_STORE); } catch (_) { /* 忽略 ✓ */ }
     });
   }
@@ -13149,30 +11191,12 @@ function initDockers() {
   } else {
     applyWorkspace("paint");
   }
-  // **★ 历史卡必须**默认展开**✓**（用户报告 2026-10-09 ✗："导入一个工程后……其它名字都是 `import_image`"✓）：
-  // **∴ 上面三个分支都会被**本地折叠列表**压过 ✗**（`DOCKER_STORE` ✓ —— 用户**只要折叠过任何一张卡**✓，
-  // `saveDockers()` 就写进去 ✓ ⇒ **∴ 从此**预设永远不再适用 ✗**）。
-  // **∴ 所以这里**在三分支之后**强制展开它 ✓**（**与本地状态无关 ✓**）。
-  // **∴ 位置经第 386／388 轮读码证实 ✓**：`dockerCards()` ＝ `aside .card` ✓（**含此卡 ✓** —— `viewer.rs:408` ✓）
-  // ⇒ `cardTitle()` 归一化后仍含"历史"两字 ✓（`:8493／8501` ✓）⇒ **∴ 本正则能匹配 ✓**。
-  // **⚠️ 改完必须**重建 ＋ 在送出的产物里 grep 到它**✗** —— **∴ 第 387 轮我漏了这步 ✓，
-  // 结果用**旧二进制**的截图错判"无效 ✗"并误撤 ✓（**第 388 轮产物核抓出 ✓**）。
-  // **★ 用**稳定的 `data-panel` 钩子**✗**，**不按标题遍历 ✗**（第 391 轮读码 ✓）：
-  // `viewer-app.js:4935` 的注释说得很清楚 ✓：「**分组按标题反查** ✓（在标记里写 `data-panel` ✓）
-  // —— **不靠 JS 猜顺序** ✓」，而 `:4964` 提到**搬卡** ✓ ⇒ **∴ 卡片会被搬进标签页 ✓ ⇒
-  // **∴ 我先前"遍历 `aside .card` 并按标题匹配"**很可能取不到这张卡 ✗**（**三道条件齐备仍无效 ✓** —— 第 390 轮 ✓）。
-  // **∴ `data-panel="history"` 是页面自己给的稳定钩子 ✓**（`viewer.rs:408` ✓）⇒ **∴ 用它 ✓**。
   for (const card of document.querySelectorAll('[data-panel="history"]')) {
     card.classList.remove("collapsed");
   }
-  // **∴ 且保险起见，把 `aside .card` 里标题含"历史"的也一起展开 ✓**（两种结构都覆盖 ✓）。
   for (const card of dockerCards()) {
     if (/历史/.test(cardTitle(card))) card.classList.remove("collapsed");
   }
-  // **★ 但必须**再展开一次 ✗**（第 394 轮**诊断实测**✓）：上面两段跑在 `initDockers()`（`:8698` ✓）里 ✓，
-  // **∴ 而**搬卡／建标签页**在其后 ✗ ⇒ **∴ 诊断给出** `histCollapsed: [true]` ✗
-  // （**即：我又展开过，它还是折叠的 ✓**）⇒ **∴ 那一步**把 `collapsed` 加回来了 ✗**。
-  // **∴ 所以这里**推迟到页面 settle 之后再展开一次 ✓**（**而且**不做任何别的改动 ✓**）。
   const openHistoryCard = () => {
     for (const card of document.querySelectorAll('[data-panel="history"]')) {
       card.classList.remove("collapsed");
@@ -13188,7 +11212,6 @@ function initDockers() {
   window.addEventListener("load", openHistoryCard);
   const select = $("workspace");
   if (select) {
-    // **用户主动选预设** ⇒ 连历史卡也按表折叠 ✓（开机路径不传这个选项 ✓，见 `applyCollapsed`）。
     select.addEventListener("change", () => applyWorkspace(select.value, { collapseHistory: true }));
   }
 }
@@ -13220,13 +11243,7 @@ for (const button of document.querySelectorAll("button[data-tool]")) {
   });
 }
 
-// 光标处快捷面板 ✓（借鉴 Krita Pop-up Palette ✓）：右键在光标处弹出 ✓，
-// 内含**介质 / 常用颜色 / 笔尖大小** ✓ 与**我们的快捷动作** ✓（撤销/重做/清除选区/导出 ✓）。
 //
-// 设计要点 ✓：
-// * 面板**只驱动既有控件** ✓（`#medium`/`#color`/`#size` ✓）⇒ 单一真源 ✓，不另存一份状态 ✓；
-// * 位置用 `position: fixed` + 光标坐标 ✓，并**夹在视口内** ✓（贴边右键也不会跑出去 ✓）；
-// * Esc / 点击别处 / 选中即关 ✓（弹出面板不该留在屏幕上 ✓）。
 const QUICK_COLORS = [
   "#111111", "#ffffff", "#c81e3c", "#e08600",
   "#2f9e44", "#2f5fbf", "#7048e8", "#8a5a2b",
@@ -13249,7 +11266,6 @@ function openQuickPanel(clientX, clientY) {
   const mediums = $("qpMediums");
   const colors = $("qpColors");
   const sizes = $("qpSizes");
-  // 介质：直接读 `MEDIUMS` ✓（同一份定义 ✓）。
   mediums.innerHTML = Object.keys(MEDIUMS).map((key) => {
     const spec = MEDIUMS[key];
     const active = $("medium") && $("medium").value === key;
@@ -13262,7 +11278,6 @@ function openQuickPanel(clientX, clientY) {
     `<button type="button" data-qp-size="${value}" aria-pressed="${Number($("size") && $("size").value) === value}">${value}</button>`,
   ).join("");
   panel.hidden = false;
-  // 夹在视口内 ✓（先显示再量尺寸 ✓）。
   const rect = panel.getBoundingClientRect();
   const left = Math.max(6, Math.min(clientX, window.innerWidth - rect.width - 6));
   const top = Math.max(6, Math.min(clientY, window.innerHeight - rect.height - 6));
@@ -13274,7 +11289,6 @@ function initQuickPanel() {
   const panel = $("quickPanel");
   if (!panel) return;
   board.addEventListener("contextmenu", (event) => {
-    // 画布右键是**我们的**快捷面板 ✓ ⇒ 屏蔽浏览器菜单 ✓。
     event.preventDefault();
     openQuickPanel(event.clientX, event.clientY);
   });
@@ -13323,26 +11337,11 @@ function initQuickPanel() {
 }
 
 initDockers();
-// **图层面板接线** ✓（面板本身由 `refreshLayers()` 渲染 ✓；这里只接**一次**监听器 ✓ ——
-// 写在重画里会让点一次触发多次 ✗，本项目抓到过同类问题 ✓）。
 void setupLayerPanel();
 
-// **★★★ UI-4a：**启动后就问一次只读的撤销状态 ✗ ★★★**（**外部独立测试 UI-4a ✓）
-//   ＋ **∴ 症状 ✗**：**页面重载后撤销按钮**即禁用**✗ 要等会话内产生新笔画才活** ✓
-//   ＋ **∴ 根因 ✗**：**`state.remainingUndo` 只在**落笔之后**（`afterMutation` ✓）
-//     与 **`undo_last` / `redo_last` 的响应里**被写 ✓ ✗
-//     ⇒ **∴ 于是**：**新开的页面**不知道**服务端其实还有可撤销的笔** ✓
-//       ＋ **∴ 而** `updateUndoStatus()` 的口径是"**计数未知也算不可用**" ✓（**保守 ✓）✗
-//         ⇒ **∴ 于是**按钮**一直禁用** ✓ ★★
 //   ＋ **∴ 修法 ✗**：**用的就是**已有的只读工具 `get_undo_status`**✗
-//     （`refreshUndoStatusFromServer()` ✓ —— **∴ 不新造轮子 ✓）✗
 // 等文档令牌就绪后，由装载流程查询撤销状态；空令牌启动不发送授权请求。
-// 首次同步撤销/重做按钮的可用状态 ✓（HTML 里已先禁用 ✓，这里再按真实栈同步一次 ✓）——
-// 子 agent 报："没有撤销栈时按钮仍可点" ✗（点了只打印一句提示 ✓，看起来像坏了 ✓）。
 updateUndoStatus();
-// 让"强度 / 湿度"标签**随介质说真话** ✓（见 HTML 里的说明 ✓）：
-// 该滑杆在插件介质下喂的是 `wetness` ✓ ⇒ 越大越湿、颜色越淡 ✓，
-// 继续叫"强度"会让人以为越大越浓 ✗。
 {
   const strengthSelect = $("medium");
   if (strengthSelect) {
@@ -13351,7 +11350,6 @@ updateUndoStatus();
   }
 }
 
-// **笔刷动力学预设** ✓：MCP `set_brush_dynamics` 的 Web 入口。
 // curve 格式：{size_pressure: [[輸入值, 倍率], ...]}，倍率按 ln(倍率) 寫入 .myb。
 function setupBrushDynamics() {
   const presets = {
@@ -13365,13 +11363,6 @@ function setupBrushDynamics() {
     btn.addEventListener("click", async () => {
       const brushSelect = $("brush");
       const brush = brushSelect ? brushSelect.value : "";
-      // **★ 空值不是"没选" ✗ 而是"（内置画笔）"** ✓（**第 254 轮实测 ✓）★
-      //   ＋ **∴ `#brush` 的第一个选项是 `<option value="">（内置画笔）</option>`** ✓
-      //     ⇒ **∴ 空值 ⇒ 走的是**内置几何画笔**那条落笔路**（**它**没有 MyPaint 动力学 ✓）
-      //       ⇒ **∴ 所以**这里**不能**偷偷退回某支 .myb 笔刷** ✗
-      //         （**∴ 那会**改掉用户当前的选择**✗ 画出来的东西就不是他点的那支了 ✓）★★
-      //   ＋ **∴ 但消息要**可照着改**✗**：**说清"去哪选" ＋ 为什么内置画笔不行** ✓
-      //     （**∴ 实测踩到 ✗**：原来只说"请先选择一支笔刷" ⇒ 用户不知道该点哪里 ✓）★★
       if (!brush) {
         log("（内置画笔）没有压感曲线 ⇒ 请先在上面「笔刷」里选一支 .myb 笔刷（点开列表后选，再点这三个按钮）", "#c93");
         return;
@@ -13397,7 +11388,6 @@ function setupBrushDynamics() {
 ///   ＋ **∴ 教训 ✗**：**"接了"要看**绑定点**在不在**每次启动**都会走到的路径上** ✗
 ///     **∴ 而不是**代码里有那几行** ✓（**∴ 本仓的老毛病 ✓）★★
 function setupGapsEntries() {
-  // **对象版本历史** ✓：MCP `get_object_history` 的 Web 入口。显示选中对象的原子版本链。
   const objHistory = $("objectHistory");
   if (objHistory) objHistory.addEventListener("click", async () => {
     const checked = Array.from(document.querySelectorAll("#objectList input[type=checkbox]:checked"));
@@ -13423,8 +11413,6 @@ function setupGapsEntries() {
       const fromHex = ($("gradFrom") || {}).value || "#ffffff";
       const toHex = ($("gradTo") || {}).value || "#000000";
       // **∴ `gradient_blend` 的 `brush` 是**必填**✗ 而"（内置画笔）"的空值不能当名字送** ✓
-      //   ＋ **∴ 照补丁原样会送 `"basic"` ✗**（**∴ 那**不是资产里的笔刷** ⇒ **请求必失败** ✓）
-      //   ＋ **∴ 与压感预设同一口径 ✗**：**给出**可照着改**的消息** ✓（**第 254 轮 ✓）★
       const brushSelectNow = $("brush");
       const brush = brushSelectNow ? brushSelectNow.value : "";
       if (!brush) {
@@ -13454,7 +11442,6 @@ function setupGapsEntries() {
   }
 
 
-// **导出分层 PSD** ✓：MCP `export_psd_layers` 的 Web 入口。
 // 图层/组/不透明度/可见性/混合模式都带出去，含压平合成图。
 const exportPsdBtn = $("exportPsdLayers");
 if (exportPsdBtn) {
@@ -13464,12 +11451,6 @@ if (exportPsdBtn) {
       log("导出分层 PSD 失败：" + (result.error_code || "unknown"), "#c33");
       return;
     }
-    // **★★★ 回执字段是 `url` ✗ 不是 `download_url`** ✓（**第 254 轮实测修 ✓）★
-    //   ＋ **∴ 症状（**照补丁原样 ✓）✗**：**永远走 else ⇒ 只打印"已导出（无下载链接）"** ✗
-    //     ⇒ **∴ 用户**点了却**什么都没下载** ✓（**∴ "看起来接上了 ✗ 其实没生效"** ✓）
-    //   ＋ **∴ 解析方式照仓库既有那条 ✗**（**`export_project` 那段 ✓ 第 6297 行 ✓）：
-    //     **HTTP 层会把 `yanshi://blob/<hash>` 改写成可直接 GET 的地址**✗
-    //     ⇒ **∴ 兜底**再自己拼 `/api/blob/<hash>`** ✓（**∴ 不另造一套 ✓）★★
     const raw = typeof result.url === "string" ? result.url : "";
     const href = raw.startsWith("yanshi://blob/")
       ? api("/api/blob/" + raw.slice("yanshi://blob/".length))
@@ -13502,7 +11483,6 @@ function setupTextFontPicker() {
   let started = false;
   const load = async () => {
     if (started) return;
-    // **∴ 先置位 ✗ 再发请求** ✓（**∴ 否则**focus + pointerdown 会各发一次 ✓）★
     started = true;
     const reply = await callTool("list_fonts", {}, { refresh: false }).catch(() => null);
     if (!reply || !reply.ok) {
@@ -13527,7 +11507,6 @@ function setupTextFontPicker() {
     if (added > 0) select.append(group);
     log(uiTemplate("已载入系统字体 {n} 支", { n: added }));
   };
-  // **∴ focus 与 pointerdown 都挂 ✗**：**鼠标点开与键盘聚焦是两条路 ✓（**哪条先来都行 ✓）★
   select.addEventListener("focus", () => { void load(); });
   select.addEventListener("pointerdown", () => { void load(); });
 }
@@ -13593,15 +11572,6 @@ function composeFullDocumentCanvas(tile = 512) {
       for (let x = 0; x < w; x += tile) {
         const cw = Math.min(tile, w - x);
         const ch = Math.min(tile, h - y);
-        // **★ 必须立刻**拷出** ✗ ★**（第 391 轮 ✓；**实测根因 ✓）：
-        //   **∴ `lib.rs:12` 自己写着 ✗**：**「**像素以 `Vec<u8>` 返回 → wasm-bindgen
-        //     **直接给 `Uint8Array`**」 ✓ ⇒ **∴ 那个视图**直接指向 wasm 线性内存**
-        //       ＋ **持有对内核的借用** ✓ ⇒ **∴ 只要**视图还活着**✗
-        //         ⇒ **∴ 下一个**内核调用**就报「**recursive use of an object …**」 ✓
-        //           ⇒ **∴ 落笔**失败** ✓ ★**** ✓✓
-        //   **∴ 修法 ✗**：**拿到视图**立刻拷成普通数组**✗（**∴ 借用**立即释放** ✓）
-        //   **∴ 代价 ✗**：**每次渲染**多一次内存拷贝**✗（**∴ 与**「零拷贝倾向」相反 ✓）
-        //     ⇒ **∴ 而**那是**必需的**✗（**∴ wasm-bindgen 的借用**不允许视图跨调用存活** ✓）
         const rgbaTileView = state.kernel.render_region_rgba(x, y, cw, ch);
         const rgba = rgbaTileView ? Uint8Array.from(rgbaTileView) : rgbaTileView;
         if (!rgba || rgba.length < cw * ch * 4) continue;
@@ -13613,22 +11583,9 @@ function composeFullDocumentCanvas(tile = 512) {
   try {
     c2d.drawImage(board, Math.round(state.viewport.x), Math.round(state.viewport.y));
   } catch (error) { /* 贴不上就只留内核那份 ✓ */ }
-  // **★★★ route 乙 的最后一项 ✗ ★★★**（**第 810 轮 ✓）：**返回一个**可解构的 thenable** ★
-  //   **∴ 冲突是什么 ✗**（**读了调用点才知道 ✓）★**：
-  //     ＋ **∴ 唯一调用点（**第 10033 行 ✓）**解构返回值**✗：
   //       `const { canvas, tiles } = composeFullDocumentCanvas();`
-  //         ⇒ **∴ 若**直接 `return new Promise(…)`**✗ ⇒ **∴ 解构得到 `undefined`** ⇒ **∴ 调用方**崩** ✓ ★★
-  //           ＋ **∴ 而**判据（**按乙 ✓）要求**「**返回可等待物**」** ⇒ **∴ 于是**两者**看似矛盾** ✓ ★★★
-  //   **∴ 两全的解法 ✗**：**返回一个**对象**✗ 它**带 `then`**✗
-  //     ⇒ **∴ ①** **对象仍是对象**✗ ⇒ **∴ `{ canvas, tiles }` 解构照旧 ✓
-  //       ＋ **∴ ②** **它**有 `then`**✗ ⇒ **∴ 判据**认它为**可等待物** ✓
-  //         ＋ **∴ ③** **`then` 里调 `requestRepaint()`**✗ ⇒ **∴ 满足乙的**回调触发重绘** ✓ ★★★
-  //   **∴ 一个坑（**必须避开 ✓）★**：**`then` 若 `resolve` 回**它自己**✗
-  //     ⇒ **∴ Promise 解析**会报 `Chaining cycle detected`**✗
-  //       ＋ **∴ 所以**：**`resolve` 到一个**不含 `then` 的快照对象** ✓ ★★
   const composed = { canvas, tiles };
   composed.then = (resolve) => {
-    // **∴ 结果一次就绪**（**同步算完的 ✓）⇒ **∴ 触发重绘 ＋ 立刻兑现** ✓
     requestRepaint();
     if (typeof resolve === "function") resolve({ canvas, tiles });
     return undefined;
@@ -13656,7 +11613,6 @@ $("exportPng").addEventListener("click", async () => {
     log("导出失败：文档尺寸未知", "#c33");
     return;
   }
-  // ① 服务端整幅（权威 ✓，重内容也对 ✓）。
   const startedServer = performance.now();
   const value = await requestFullDocumentRender(w, h);
   if (value) {
@@ -13668,14 +11624,12 @@ $("exportPng").addEventListener("click", async () => {
       url: value.thumb_url, width: value.width, height: value.height,
       bytes: value.bytes, source: "server", ms: Math.round(performance.now() - startedServer),
     };
-    // **整句模板** ✓（0042）：原来是"中文前缀 + 拼数字" ⇒ 非中文界面这条回执仍是中文 ✗
     // （实测 EN 界面导出后仍显示「已导出 PNG（整幅，服务端）：1024×1024（6493 字节）」）。
     log(uiTemplate("已导出 PNG（整幅，服务端）：{w}×{h}（{bytes} 字节）", {
       w: value.width, h: value.height, bytes: value.bytes || 0,
     }), undefined, true);
     return;
   }
-  // ② 离线兜底：本地整幅合成（尺寸 = 文档 ✓，内容边界见上面的说明 ✓）。
   try {
     const started = performance.now();
     const { canvas, tiles } = composeFullDocumentCanvas();
@@ -13735,15 +11689,12 @@ $("zoomFit").addEventListener("click", () => {
   renderViewport();
 });
 
-// **缩放的数值入口** ✓（用户："或者输入具体数值才变化" ✓）。
-// 数值口径 = **实际显示比例** ✓（和旁边那个读数一致 ✓）—— 不玩"相对适配的倍数" ✗。
 const applyZoomInput = () => {
   const box = $("zoomInput");
   if (!box || !state.docSize) return;
   const percent = Number(box.value);
   if (!(percent >= 5 && percent <= 1600)) {
     renderViewport(); // 非法输入 ⇒ 回填成事实值 ✓（不静默留着假数字 ✗）。
-    // **回车/失焦提交的非法值必须真的回填** ✓（0006）：提交时纠正越界值；被 activeElement 护栏挡掉的回填要绕开。
     syncZoomReadout();
     if (box) box.value = String(Math.round((state.displayScale || 1) * 100));
     return;
@@ -13787,11 +11738,8 @@ $("newCreate").addEventListener("click", createNamedDocument);
 $("newName").addEventListener("keydown", (event) => {
   if (event.key === "Enter") void createNamedDocument();
 });
-// **新建对话框的尺寸**（用户：想开 1920×1080 做不到 ✗）。
-// ① 两个输入框：改动就刷新"将要建多大"的提示 ✓；
 $("newWidth").addEventListener("input", updateNewSizeHint);
 $("newHeight").addEventListener("input", updateNewSizeHint);
-// ② 常用尺寸按钮：点一下填进输入框 ✓（**不**立刻创建 ✗ —— 名字还要用户确认 ✓）。
 $("newPresets").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-size]");
   if (!button) return;
@@ -13804,10 +11752,6 @@ $("newPresets").addEventListener("click", (event) => {
   updateNewSizeHint();
 });
 updateNewSizeHint();
-// **粗细控件**（用户：这个滑杆不显眼 ✗）：`#size` 仍是那个 range ✓（id 与语义没变 ✓），
-// 另加三样 **从属**控件 —— 读数 `#sizeValue`、细/粗 `#sizeDown`/`#sizeUp` ✓。
-// 关键：`#size` **只有一处**程序化写入（快捷面板 ✓），而它**会派发 `input`** ✓
-// ⇒ 只靠一个 `input` 监听就能覆盖"拖动 / 快选 / 程序化赋值"三种来源 ✓（单一真源 ✓）。
 function sizeClamp(value) {
   const n = Math.floor(Number(value));
   if (!Number.isFinite(n)) return 1;
@@ -13817,7 +11761,6 @@ function syncSizeControls() {
   const size = $("size");
   const value = sizeClamp(size.value);
   const out = $("sizeValue");
-  // 只在**真的不一致**时回写 ⇒ 不会打断用户正在拖动的手感 ✓。
   if (Number(size.value) !== value) size.value = String(value);
   if (out && Number(out.value) !== value) out.value = String(value);
 }
@@ -13829,12 +11772,10 @@ function setBrushSize(value) {
 }
 $("size").addEventListener("input", syncSizeControls);
 $("sizeValue").addEventListener("input", () => {
-  // 输入框：只在能解析成合法值时同步 ✓（否则用户删空的那一瞬间会被改成 1 ✓，很烦 ✗）。
   const raw = Number($("sizeValue").value);
   if (!Number.isFinite(raw) || raw <= 0) return;
   setBrushSize(raw);
 });
-// **提交（回车/失焦）时把框拉回事实值** ✓（0006）：input 阶段故意放过非法值，提交时必须纠正。
 $("sizeValue").addEventListener("change", () => {
   const raw = Number($("sizeValue").value);
   if (Number.isFinite(raw) && raw > 0) setBrushSize(raw);
@@ -13846,14 +11787,10 @@ syncSizeControls();
 $("openDoc").addEventListener("click", showOpenDialog);
 $("clearSelection").addEventListener("click", async () => {
   await clearSelection();
-  // **清除之后同样刷新状态栏** ✓ —— 我第一版只在创建时刷新 ✗，
-  // 于是"清除选区"后状态栏仍写着有选区 ✓（检查当场抓到 ✓）。
   await refreshSelectionHint();
 });
 $("openClose").addEventListener("click", closeOpenDialog);
-// **「刷新」真的重新拉一次列表** ✓（它是**读失败**之后唯一的出路 ✓ —— 原来什么都没有 ✗）。
 $("docReload").addEventListener("click", () => { void refreshDocumentList(); });
-// **删除的确认对话框** ✓（不可逆动作才需要它 ✓ —— 关闭、打开都不问 ✓）。
 $("deleteCancel").addEventListener("click", () => {
   const dialog = $("deleteDialog");
   if (typeof dialog.close === "function") dialog.close();
@@ -13870,7 +11807,6 @@ $("copyDoc").addEventListener("click", async () => {
     log("另存为：新 id 不能与当前文档相同", "#c33");
     return;
   }
-  // 源文档要用**它自己的令牌**授权（目标文档的令牌管不到源文档）✓。
   const response = await fetch("/api/documents", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -13888,8 +11824,6 @@ $("importFile").addEventListener("change", (event) => {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
   closeOpenDialog();
-  // **失败要出声** ✓：`createImageBitmap` 对不认识的格式会 reject ✗
-  // 原先是 `async` 处理器 ⇒ reject 直接进"未处理的 Promise 拒绝"✓，页面只看到对话框关了 ✗。
   void Promise.resolve(importLocalImage(file))
     .catch((error) => log("导入图片没走通：" + String((error && (error.name + ": " + error.message)) || error || "unknown"), "#c33"))
     .finally(() => { event.target.value = ""; });
@@ -13918,13 +11852,9 @@ $("importFile").addEventListener("change", (event) => {
       (window.__appMarks = window.__appMarks || []).push("boot:before-refreshThumb");
       try { await refreshThumb(); (window.__appMarks = window.__appMarks || []).push("boot:refreshThumb-ok"); }
       catch (error) { (window.__appMarks = window.__appMarks || []).push("boot:refreshThumb!" + String(error && error.message || error).slice(0, 40)); }
-      // **同 `loadDocumentData`：开机也要装「对象」与「批注」面板** ✓（根因与后果见那里 ✓）。
       (window.__appMarks = window.__appMarks || []).push("boot:before-refreshObjects");
       try { await refreshObjects(); (window.__appMarks = window.__appMarks || []).push("boot:refreshObjects-ok"); }
       catch (error) { (window.__appMarks = window.__appMarks || []).push("boot:refreshObjects!" + String(error && error.message || error).slice(0, 40)); }
-      // **带 token 重载走的是这条分支 ✗ ⇒ 介质选择器也得在这里认文档** ✓：
-      //   同一段逻辑在 `loadDocumentData`（新建/切换文档）里已挂 ✓，而重载**不经过**它 ✗
-      //   ⇒ 判据实测：重载后 `#medium` 仍是 `example` ✗ 而文档最近一笔是 watercolor ✓。
       (window.__appMarks = window.__appMarks || []).push("boot:before-detectHeavy");
       try { await detectHeavyContent(); (window.__appMarks = window.__appMarks || []).push("boot:detectHeavy-ok"); }
       catch (error) { (window.__appMarks = window.__appMarks || []).push("boot:detectHeavy!" + String(error && error.message || error).slice(0, 40)); }
@@ -13950,27 +11880,16 @@ $("importFile").addEventListener("change", (event) => {
       void warmKernel();
       (window.__appMarks = window.__appMarks || []).push("boot:warmKernel-called");
   }
-  // **开机就把本地队列读回来** ✓ —— 刷新/重开页面之后未补交的改动必须还在 ✓、且立刻可见 ✓
-  //（这就是"离线优先"里"不丢"的那一半 ✓；只留在内存里的队列是没有意义的 ✗）。
   await refreshOutboxBadge();
   if (outboxPendingCount > 0) scheduleOutboxFlush(1000);
 })();
 
-// **素材浮层的"开关"这一半，在脚本段末尾就绑上** ✓ —— 只切可见性、不搬卡片 ✓（无副作用 ✓）。
-// 根因与取舍见 `toggleAssetDock` 的注释 ✓：浮层 DOM 在本段之后出现 ✓，
-// 而**按钮**在本段之前就有了 ✓ ⇒ 早绑是安全的 ✓；搬卡片仍由 `setupAssetPanels()` 在面板就绪后接管 ✓。
 (() => {
   const button = $("assetFloat");
   if (button) button.addEventListener("click", toggleAssetDock);
 })();
 
-// **多语言词表（8 个目标语言 × `TEXT` / `ATTR` / `ATTR_PATTERNS`）已挪成独立资产** ✓
-//   ⇒ `crates/yanshi-http/assets/i18n.js`（以 `<script src="/i18n.js">` 先于本脚本加载 ✓
-//     各 `const` 在共享的全局词法环境 ✓ 本文件下面照常引用 ✓ 同一事实只写一处 ✓）。
 const LANG_KEY = "yanshi.lang";
-// **界面语言清单** ✓（2026-11-17 扩到 9 种 ✓）：`zh` 是源语言（不查表 ✓ 原文即中文 ✓）；
-// 其余 8 种的词表在 `i18n.js` 的 `I18N_*_BY_LANG` 注册表里 ✓（键集与 EN 精确一致 ✓ 覆盖判据守 ✓）。
-// `name` 是该语言的**自称名** ✓（选择器列表与按钮都显示它 ✓）；`html` 写进 `document.documentElement.lang` ✓。
 const UI_LANGS = [
   { code: "zh", name: "中文", html: "zh-CN" },
   { code: "en", name: "English", html: "en" },
@@ -13983,9 +11902,6 @@ const UI_LANGS = [
   { code: "de", name: "Deutsch", html: "de" },
 ];
 const UI_LANG_CODES = new Set(UI_LANGS.map((item) => item.code));
-// **浏览器语言 ⇒ 界面语言的映射** ✓（显式表 + 纯函数 ⇒ 判据 `scripts/check-i18n-lang-detect.mjs`
-// 把这两段抽出来逐项断言 ✓）：只认主标签（`-`／`_` 前那段 ✓ `pt-BR` 与 `pt-PT` 都落 `pt` ✓
-// `zh-Hans-CN` 落 `zh` ✓）；映射不到 ⇒ `zh` ✓。表的键集与 `UI_LANGS` 的代码集恒等（判据守 ✓）。
 const UI_LANG_BY_BROWSER_PREFIX = { zh: "zh", en: "en", fr: "fr", es: "es", pt: "pt", ja: "ja", ko: "ko", ru: "ru", de: "de" };
 function detectUILanguage(navLang) {
   const primary = String(navLang || "").toLowerCase().split(/[-_]/)[0];
@@ -13997,16 +11913,11 @@ const uiLang = (() => {
     if (fromUrl && UI_LANG_CODES.has(fromUrl)) return fromUrl;
     const saved = localStorage.getItem(LANG_KEY);
     if (saved && UI_LANG_CODES.has(saved)) return saved;
-    // **首次访问（没存过选择）⇒ 按浏览器语言自动选** ✓（2026-11-17 Wang 令 ✓）：
-    // 优先级 = `?lang=` ＞ 已存选择 ＞ 浏览器语言检测 ＞ `zh` ✓。
-    // 检测结果**不写回** `localStorage` ✗ ⇒ 没手动选过的人换了浏览器语言还能跟随 ✓；
-    // 只有在选择器里手动选过才落存储（见 `pickUILanguage` ✓）。
     return detectUILanguage(typeof navigator !== "undefined" ? navigator.language : "");
   } catch (_) { /* 隐私模式等：退回默认 */ }
   return "zh";
 })();
 const uiLangInfo = UI_LANGS.find((item) => item.code === uiLang) || UI_LANGS[0];
-// **当前语言的两张词表与属性句式表** ✓（中文没有表 ⇒ 三个都为 null ⇒ 一切落回原文 ✓）。
 const uiTextTable = uiLang === "zh" ? null : I18N_TEXT_BY_LANG[uiLang];
 /// **带变量的动态文案也要随语言** ✓（0009）：词表精确匹配查不到运行时拼的句子 ⇒ 带占位的源句也登记词条、运行时填变量。
 function uiText(src) {
@@ -14026,7 +11937,6 @@ function uiText(src) {
   return best ? uiTextTable[best] + src.slice(best.length) : src;
 }
 function uiTemplate(zhSource, vars) {
-  // 词表是靠后的 const：早期调用会撞 TDZ ⇒ 推迟到脚本跑完并 try/catch 降级。
   let template = zhSource;
   try { if (uiTextTable && uiTextTable[zhSource]) template = uiTextTable[zhSource]; } catch (_) { /* TDZ ⇒ 中文 */ }
   return template.replace(/\{([a-z_]+)\}/g, (match, key) => (
@@ -14044,9 +11954,6 @@ const uiAttrTable = uiLang === "zh" ? null : I18N_ATTR_BY_LANG[uiLang];
 const uiAttrPatterns = uiLang === "zh" ? null : I18N_ATTR_PATTERNS_BY_LANG[uiLang];
 const i18nOriginal = new WeakMap();
 const i18nAttrOriginal = new WeakMap();
-// **`alt` 也在其列** ✓（本轮补 ✗）：参考图叠加层是运行时建的 `<img>` ✓ 它的 alt 会**直接画在画布上**
-//   （图解不开时浏览器就地把 alt 文字显示出来 ✓ 真机截图里就是一个中文"参考图"盖在画上 ✓）
-//   ⇒ alt 属于无障碍文本 ✓ 与 `aria-label` 同一类 ✓ 不翻就是英文界面的中文残留 ✓。
 const I18N_ATTRS = ["title", "placeholder", "aria-label", "alt"];
 let i18nApplying = false;
 let i18nObserver = null;
@@ -14080,102 +11987,49 @@ function i18nText(node) {
   if (!zh) return;
   let en = uiTextTable ? uiTextTable[zh] : undefined;
   if (!en && uiLang === "en") {
-    // **动态文案**：内容由数据决定，字典匹配不到 ⇒ 用模式翻译（只覆盖少数几种）。
     const m1 = /^图层 (\d+)$/.exec(zh);
     const m2 = /^图层 (\d+) \(#(.+)\)$/.exec(zh);
     const m3 = /^共 (\d+) 色 ✓$/.exec(zh);
     const m4 = /^可撤销 (.+?) 笔 \/ 可重做 (.+?) 笔$/.exec(zh);
-    // **离线队列徽标是动态的** ✓（条数会变 ✓）⇒ 它必须有模式词条 ✗，
-    // 否则英文模式下"离线排队 3 条"会原样留着中文 ✓。
     const m5 = /^离线排队 (\d+) 条$/.exec(zh);
     const m6 = /^被拒 (\d+) 条$/.exec(zh);
     const m7 = /^冲突待处理 (\d+)$/.exec(zh);
-    // **资产下拉的"（导入的）"徽标是拼接的动态文案** ✓（名字随用户导入变 ✗）
-    // ⇒ 字典匹配不到 ⇒ 必须有模式词条，否则英文模式下留着中文（browser-i18n 实测抓到过 ✓）。
     const m8 = /^(.+)（导入的）$/.exec(zh);
-    // **导出面板的动态回执** ✓（期 4 补齐 ✓）：填充/校验消息带数字 ⇒ 字典匹配不到
-    // ⇒ 必须模式词条，否则英文模式下留着中文（browser-i18n 的老教训 ✓）。
     const m9 = /^区域要四个值填齐（x, y, w, h）才生效；当前只填了 (\d+) 个$/.exec(zh);
     const m10 = /^区域已按选区填充：x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)$/.exec(zh);
     // **锚点面板的回执** ✓（同名补齐 ✓）：这几条都插入了**用户给的名字**或**数字** ✗
-    //   ⇒ 字典按整句匹配不到 ⇒ 必须模式词条（否则英文模式下留着中文 ✓）。
     const m11 = /^已钉住 (.+) ✓（同名再设 = 覆盖 ✓）$/.exec(zh);
     const m12 = /^已按选区中心填充：x=(-?\d+) y=(-?\d+)（改完点「钉住」✓）$/.exec(zh);
     const m13 = /^已填入 (.+) ✓（改完点「钉住」就是覆盖 ✓）$/.exec(zh);
     const m14 = /^已删除锚点 (.+) ✓$/.exec(zh);
-    // **风格预设面板的回执** ✓：整句里带数字 ⇒ 字典按整句匹配不到 ✗ ⇒ 必须给模式词条 ✓。
     const m15 = /^共 (\d+) 套（库 (.+)）$/.exec(zh);
     const m16 = /^代理图 (\d+)×(\d+) ✓ 共 (\d+) 个操作（(\d+)% 强度）(?: ⇒ .*)?$/.exec(zh);
-    // **参考图卡片的回执** ✓（本轮补齐 ✓）：整句里拼了尺寸、矩形、以及"没缓存上"的尾巴 ✗
-    //   ⇒ 字典按整句匹配不到 ⇒ 必须模式词条（英文模式下截图实测留着中文 ✓）。
     const m17 = /^参考图已就位（(\d+)×(\d+)）(?: · 钉在 (-?\d+),(-?\d+) 的 (\d+)×(\d+))?(?: · 本浏览器没存下原图（超过 1\.5MB 或配额不足）⇒ 刷新后需要重传| · 本浏览器未缓存原图，刷新后可能需要重传)?$/.exec(zh);
-    // **直方图读数行** ✓（本轮新增 ✓）：像素数、作用域、五个统计量全是数据 ✗
-    //   ⇒ 字典按整句匹配不到 ⇒ 必须模式词条（英文模式下截图实测会留着中文 ✓）。
     const m18 = /^像素 (\d+) · 作用域 (\S+) · 亮度 均值 (\S+) 中位 (\S+) p5 (\S+) p95 (\S+)$/.exec(zh);
-    // **读取失败的回执带服务端错误码** ✓（`reference_not_found` 之类 ✗）⇒ 整句拼了数据
-    //   ⇒ 字典按整句匹配不到 ⇒ 必须模式词条（browser-i18n 在 ef2494de 基线上实测抓到 ✓）。
     const m19 = /^读取失败：(\S+)$/.exec(zh);
-    // **效果卡那一行"读取失败"现在带责任归属** ✓（第七轮 ★ 真截图复核 ✗ 见 `refreshEffects()` 那段注释）
-    //   ⇒ 句式变了 ⇒ **必须另给一条模式词条**（m19 那条 `$` 锚在新句上匹配不到 ✗
-    //   漏了它英文模式就留一句中文 ✓ `browser-i18n` 会抓到 ✓）。
     const m40 = /^读取失败（(服务端|本地内核)）：(\S+)$/.exec(zh);
-    // **参考图上传失败的回执** ✓（本轮补齐 ✓）：整句拼了服务端给的错误文 ⇒ 字典按整句匹配不到 ⇒
-    //   必须模式词条（否则英文模式下留着中文 ✓；与 m19/m40 同源：带数据的失败回执都走模式 ✓）。
     const m41 = /^参考图上传失败：(.+)$/.exec(zh);
-    // **设置图层不透明度失败的回执** ✓（0019 的 #c33 行）：拼了错误码 ⇒ 走模式词条（与 m19 同源）。
     const m44 = /^设置图层不透明度失败：(\S+)$/.exec(zh);
-    // **锁定层的落笔/移动被拦下那两句** ✓（本轮补齐 ✓）：`refuseLockedLayer()` 先把短句
-    //   交给 `stageNotice`（m30 ✓ 已有），随后 `log(…, "#c33")` 按 `log()` 的既定行为**又把
-    //   长句写进同一个浮层** ⇒ 用户最终看见的是**这一句** ✗ ⇒ 它没有词条就等于 m30 白有 ✗
-    //  （`browser-layer-lock.mjs` ⑧ 就是这么红的 ✓ 第八章"句式框架漏出汉字"）。
-    //   句中 `画布上的一笔`/`移动对象` 是**界面自己写的前缀** ✓ 属于句式框架 ⇒ 必须翻 ✗；
-    //   图层名来自 `list_layers` ✓ 是用户数据 ⇒ 一个字不动 ✓。中文原句的服务端原因码
-    //   `permission_denied` 不进英文 ✗（创作者不该读 HTTP 词 ✓）；`🔓` 是图标 ⇒ 原样带 ✓。
     const m42 = /^(画布上的一笔|移动对象|这一步)没有发送：「(.+)」是锁定图层（服务端会回 permission_denied）⇒ 在「图层」面板点 🔓 解锁后再试$/.exec(zh);
-    // **位精确自检的前提缺失** ✓（本轮新增 ✓）：这句是**静态**短句 ✗ 没有插值 ⇒ 但它是 `#c33` 行 ✓
-    //   ⇒ 会写进 `#stageNotice` 浮层 ⇒ 也要词条（整句锚定，不吞别的句子 ✓）。
     const m43 = /^没有 WASM 内核，无法自检$/.exec(zh);
-    // **范围遮罩的覆盖回执** ✓（本轮新增 ✓）：整句拼了服务端给的像素数、占比、均值 ✗
-    //   和图层 id ⇒ 字典按整句匹配不到 ⇒ 必须模式词条（`#rangeMaskInfo` **不在** `#log` 里 ✓
-    //   ⇒ 没有词条就会在英文模式下留着中文 ✓）。
     const m20 = /^覆盖 (\d+) 像素（占 (\d+)%）· 均值 (\S+) · 已挂到 (\S+)$/.exec(zh);
-    // **蒙版现状与取下回执** ✓：两句都拼了服务端的蒙版 id ⇒ 整句查字典必然落空 ✓
-    //（`#rangeMaskCurrent` / `#rangeMaskInfo` 都不在 `#log` 那批跳过名单里 ✓）。
     const m21 = /^该层当前蒙版 (\S+)$/.exec(zh);
     const m22 = /^已取下 (\S+)（蒙版本体仍在历史里，只是这一层不再受它限定）。$/.exec(zh);
-    // **频率分离卡的三句动句** ✓：数字与 id 都来自服务端回执或 `list_layers` ✓
-    // 界面不许自算 ⇒ 这里只做句式翻译 ✗ 不改一个数 ✓。
     const m23 = /^该层有 (\d+) 个对象 ⇒ 可以分离$/.exec(zh);
     const m24 = /^半径 (\S+) · 低频 (\S+) · 高频 (\S+)（linear_light）· 重建误差 均值 (\S+) \/ 最大 (\S+) · 中高调最大 (\S+)$/.exec(zh);
     const m25 = /^「(.+)」没有对象 ⇒ 没有可分离的像素，未分离（服务端也会这样拒 ✓ 这次没发送请求）。$/.exec(zh);
-    // **区域填充卡的六句动句** ✓（第四轮新增 ✓）：数与 id 全部来自服务端回执 ✓
-    //   `sample_colors` ✓ 或用户自己填的坐标 ⇒ 整句拼出来 ✗ 字典按整句必然落空 ✓
     //   所以要走模式词条（`#fillRegionInfo` / `#fillRegionSample` / `#fillRegionSelection`
-    //   都不在 `#log` 豁免名单里 ✓ 英文模式下漏一句就是漏一句 ✗ `browser-i18n` 会抓到 ✓）。
     const m26 = /^已填充 · 服务端回执 opacity=(\S+) · 形状 (\S+) · 脏区 (\S+) · 脏块 (\S+)( · 落笔的这一层当前隐藏 ⇒ 这一笔在画面上看不到)?$/.exec(zh);
     const m27 = /^纹理：服务端已把那块画面存成位图 · 源块平铺 (\S+) 倍（= 目标面积 ÷ 源块面积）· 取纹理图层 (\S+)$/.exec(zh);
     const m28 = /^实测 \((-?\d+),(-?\d+)\) = \[([\d,]+)\]（服务端合成读数）$/.exec(zh);
     const m29 = /^选区外框已读入：x=(-?\d+) y=(-?\d+) w=(-?\d+) h=(-?\d+)$/.exec(zh);
     const m30 = /^「(.+)」是锁定图层 ⇒ 服务端会拒绝（先解锁），这次没有发送请求。$/.exec(zh);
     const m31 = /^「(.+)」当前是隐藏图层 ⇒ 会落笔但画上看不到（在图层面板打开眼睛）。$/.exec(zh);
-    // **减淡加深卡的四句动句** ✓（本轮新增 ✓）：组名、id、张数、中性字节全部来自服务端回执或
-    //   `list_layers` ✓ ⇒ 整句拼出来 ✗ 字典按整句必然落空 ✓ 所以要走模式词条
-    //   （`#dodgeBurnCurrent` / `#dodgeBurnInfo` 都不在 `#log` 豁免名单里 ✓）。
-    //   **组名服务端带书名号** ✓（`「前缀 · 减淡加深」` ✓）⇒ 这里把它当**一个整体**捕获 ✓
-    //   只翻框架和那句固定的 ` · 减淡加深` 尾巴 ✗ 用户自己填的前缀原样保留 ✓。
     const m32 = /^组名 「(.+?)」 已存在 ⇒ 这次会复用既有组、不新建（要重做请先删掉它）$/.exec(zh);
     const m33 = /^将新建组 「(.+?)」（放在「(.+?)」上方）$/.exec(zh);
     const m34 = /^未建组：服务端拒绝了这次建组（错误码 (\S+) · 完整原因见下方日志）。拒绝时不落原子 ⇒ 不会留下半套层。$/.exec(zh);
     const m35 = /^(复用既有组|已建组) (\S+) · 方法 (\S+) · 层 (\d+) 个（(\S+)） · 对象 (\d+) 个（(\S+)） · 蒙版 减淡 (\S+) · 加深 (\S+?)(?: · 灰层中性字节 (\d+))?$/.exec(zh);
-    // **画布浮层的兜底那一句** ✓（第六轮新增 ✓）：错误码来自服务端 ✗ 整句拼了数据 ⇒ 字典按整句
-    // 匹配不到 ⇒ 必须模式词条（`#stageNotice` **不在** `#log` 跳过名单里 ✓ 没有词条就会在英文
-    // 模式下把中文留在浮层上 ✗ 而浮层是**唯一**用户一定看得见的报错去处 ✓）。
     const m36 = /^这一步没有成功：(\S+)$/.exec(zh);
-    // **调整/滤镜卡的回执行** ✓（第七轮新增 ✓）：动作、效果名、服务端回读的参数、指纹结论、
-    //   取样数字、该层效果数全是数据 ✗ ⇒ 整句查字典必然落空 ✓ 必须走模式词条
-    //   （`#effectInfo` 不在 `#log` 豁免名单里 ✓ 漏一条英文界面就留一句中文 ✗）。
-    //   三个结论短语是**固定**的（"变了 / 逐字节没变 / 没法验证"✓ 界面不许自己造第四种说法 ✗）
-    //   ⇒ 把它们放进 alternation 里逐个映射 ✓ 数据部分原样带过去 ✓。
     const m37 = /^已(新建|更新) (调整|滤镜) (\S+)（参数 (.+)）⇒ (整幅合成的服务端指纹变了 ⇒ 画面确实动了|整幅合成逐字节没变 ⇒ 这一笔对画面是空操作|这一条路取不到整幅合成的服务端指纹 ⇒ 没法验证画面动没动)(?: · 实测 \((-?\d+),(-?\d+)\) = \[([\d,]+)\] → \[([\d,]+)\])?(?: · (取样点读数没变 ⇒ 变化在它们之外))?(?: · 这一层共 (\d+) 个效果)?(?: · 错误码 (\S+))?$/.exec(zh);
     const m38 = /^已删掉 (\S+)（对象 (\S+)）⇒ (整幅合成的服务端指纹变了 ⇒ 画面确实动了|整幅合成逐字节没变 ⇒ 它原本就没参与画面|这一条路取不到整幅合成的服务端指纹 ⇒ 没法验证画面动没动)(?: · 这一层还剩 (\d+) 个效果)?(?: · 错误码 (\S+))?$/.exec(zh);
     const m39 = /^(未写入|未更新|未删除)：(服务端|本地内核)拒绝了这一步（错误码 (\S+) · 完整原因见下方日志）。拒绝时不落原子 ⇒ 画面不会动。$/.exec(zh);
@@ -14231,7 +12085,6 @@ function i18nText(node) {
         + (m26[5] ? " · the layer you painted on is hidden ⇒ this stroke stays invisible on the canvas" : "");
     }
     else if (m27) {
-      // 「整幅合成」是界面替服务端补的词 ✓ 不是用户数据 ⇒ 必须跟着翻 ✗（与 m18 的 scope 同一处理 ✓）。
       const layerEn = m27[2] === "整幅合成" ? "whole composite" : m27[2];
       en = "Texture: the server stored that patch of the canvas as a bitmap · the tile repeats "
         + m27[1] + "× (= target area ÷ source area) · texture layer " + layerEn;
@@ -14271,8 +12124,6 @@ function i18nText(node) {
         + " refused this step (error code " + m39[3]
         + " · full reason in the log below). It writes no atom when it refuses ⇒ the picture will not move.";
     }
-    // **同一个 venue 映射** ✓ 不另发明第二份（`服务端`/`本地内核` 的英文与 m39 逐字一致 ⇒
-    // 两处说的话在两种语言下都对得上 ✓）。
     else if (m40) en = "Read failed (" + ({ "服务端": "the server", "本地内核": "the local kernel" }[m40[1]] || "the server") + "): " + m40[2];
     else if (m41) en = "Reference image upload failed: " + m41[1];
     else if (m44) en = "Failed to set the layer opacity: " + m44[1];
@@ -14283,7 +12134,6 @@ function i18nText(node) {
     }
     else if (m43) en = "No WASM kernel ⇒ the self-check cannot run";
   }
-  // 非中文语言都走查表 ✓（模式翻译 m1…m44 是英文专属 ⇒ 其他语言在上面不触发 ⇒ 动态文案落回中文原文 ✓ 与查表缺键同一条安全降级 ✓）。
   node.nodeValue = (uiLang !== "zh" && en) ? original.replace(zh, en) : original;
 }
 function attrLocalized(zh) {
@@ -14295,8 +12145,6 @@ function attrLocalized(zh) {
   }
   // **「标签 (快捷键)」这一族** ✓（第六轮实测 ✓）：`renderToolStrip()` 把 21 支笔的 tooltip 写成
   //   `label + " (B)"` ⇒ 整句精确键永远配不上 ✗ 于是英文界面里**整个工具栏**的 tooltip 与
-  //   `aria-label` 都是中文（读屏也跟着念中文 ✗）。括号里那个字母是**键盘提示** ✓ 不是词 ✗
-  //   ⇒ 拆出标签走词典 ✓ 快捷键原样带过去 ✓。
   const withKey = /^(.*) \(([A-Z])\)$/.exec(zh);
   if (withKey) {
     const head = attrLocalized(withKey[1]);
@@ -14324,8 +12172,6 @@ function i18nWalk(root) {
   i18nAttrs(root);
   for (const child of root.childNodes) i18nWalk(child);
 }
-// **按钮 title 按当前语言写** ✓：这句要随"当前语言"变 ✗ 进不了"按中文原文查表"那一套
-// （查表的键是中文原文 ⇒ 只有界面已是中文时才查得到 ✓）⇒ 九种语言各一份放在这里 ✓。
 const LANG_BUTTON_TITLES = {
   zh: "切换界面语言",
   en: "Switch interface language",
@@ -14340,8 +12186,6 @@ const LANG_BUTTON_TITLES = {
 function updateLangButton() {
   const button = document.getElementById("langToggle");
   if (!button) return;
-  // **按钮显示当前语言的自称名** ✓（2026-11-17 改 ✓）：9 种语言放不进两态开关 ⇒ 点击弹选择器（见下）✓
-  // 按钮文字回答的是"我现在是什么语言" ✓ 不是"我会变成什么" ✗。
   button.textContent = uiLangInfo.name;
   button.title = LANG_BUTTON_TITLES[uiLang] || LANG_BUTTON_TITLES.zh;
   button.removeAttribute("aria-pressed");
@@ -14361,16 +12205,10 @@ function applyUILanguage() {
     if (i18nObserver) i18nObserver.observe(document.body, i18nObserverOptions);
   }
 }
-// 面板会不停重建（图层/对象/历史每次刷新都换节点）⇒ 让新节点也跟上语言。
 if (typeof MutationObserver === "function") {
   i18nObserver = new MutationObserver(() => { if (uiLang !== "zh") applyUILanguage(); });
 }
 applyUILanguage();
-// **语言选择器** ✓（2026-11-17 ✓）：9 种语言放不进两态开关 ⇒ 点 `#langToggle` 弹出列表 ✓ 选中即切换 ✓。
-// 持久化与旧开关**同一套**（`localStorage` 的 `LANG_KEY` ＋ `?lang=` 参数 ＋ 整页重载 ✓
-// ⇒ `uiLang` 的读取逻辑一个字没变 ✓）。列表是点开时才建的 DOM ✓ 平时不在页面里
-// ⇒ "整页不应再有源语言残留"那类判据不会被列表里的「中文」二字绊住 ✓；
-// 列表本身标 `data-i18n="off"` ✓（语言名是数据 ✗ 不是待译文案 ✓ 与 `#langToggle` 同一条豁免 ✓）。
 let langMenuEl = null;
 function closeLangMenu() {
   if (langMenuEl) { langMenuEl.remove(); langMenuEl = null; }
@@ -14420,12 +12258,6 @@ document.addEventListener("click", (event) => {
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeLangMenu(); });
 
 
-// **★ 历史行的可读性探针 ✓（**不是临时的 ✗**）** —— **∴ 判据的支撑 ✓**（用户报告 2026-10-09 ✓）：
-// **∴ `browser-ui-check.mjs` 的断言直接调它** ✓（**`window.__rowCheck()` ✓**）⇒ **∴ 它属于判据本身 ✓**。
-// **∴ 为什么放在页面侧** ✗：**harness 里从外部拼脚本**会**破坏注入模板 ✗**（**我 5 次实测栽在这里 ✓**）
-// ⇒ **∴ 而**裸函数名调用**是唯一没失败过的写法 ✓**。
-// **∴ 它数的量是**正向的**✓**：**含层标识或尺寸模式的 `import_image` 行数 ✓** ——
-// **∴ 变异（**去掉 `tools.rs` 里的 `"payload": atom.payload,` ✗）⇒ 该数为 **0/21 ⇒ 判据必红 ✓**（第 454 轮实测 ✓）。
 window.__rowCheck = function () {
   var rows = Array.prototype.slice.call(document.querySelectorAll("#history .row")).map(function (r) {
     return r.textContent;
@@ -14441,21 +12273,9 @@ window.__rowCheck = function () {
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
-// **★ §6.3 的 GPU 切片 ✗ ★**（第 50 轮 ✓）：**用 WebGPU 做**量化**✗
 //
-// **∴ 为什么从量化开始 ✗ ★**：**它是**首帧里占约 31% 的阶段**✗（**见 §14.1 ✓），
-//   **且**是**纯逐像素**✗ ⇒ **∴ 最容易**做成 GPU 算子 ✓ ⇒ **∴ 且**它
-//   **同时**服务**两本账**（**时间 ＋ CPU 占用 ✓）** ✓✓
 //
-// **∴ 硬约束（**第 7 条 ✓）★**：
-//   **∴ ①** **CPU 是真值**✗ ⇒ **∴ 本切片**必须**同时**算一份 CPU 参考**✗
-//     ⇒ **∴ 并**如实报出 **`max_channel_delta`** ✓**** ✓✓
-//   **∴ ②** **不许假装用了 GPU**✗ ⇒ **∴ 没有适配器时**必须**抛错**✗
-//     （**∴ 不**静默降级到 CPU 却报成 GPU ✓）** ✓✓
 //
-// **∴ 已知差异来源（**如实 ✓）★**：**CPU 参考**会**做 f16 往返**✗
-//   （**∴ 那是**与 wasm 逐字节一致的要求 ✓）⇒ **∴ GPU 版**这里**不做**✗
-//   ⇒ **∴ 于是**：**delta**会**非零**✗ ⇒ **∴ 那**正是**要量化并报出的东西 ✓**** ✓✓
 
 const GPU_QUANTIZE_WGSL = `
 struct Params { count: u32, pad0: u32, pad1: u32, pad2: u32 };
@@ -14463,7 +12283,6 @@ struct Params { count: u32, pad0: u32, pad1: u32, pad2: u32 };
 @group(0) @binding(1) var<storage, read> source: array<f32>;
 @group(0) @binding(2) var<storage, read_write> destination: array<u32>;
 
-// 线性 → sRGB（与 CPU 的 4097 项查表同一条公式 ⇒ 差异只来自浮点与舍入）
 fn linear_to_srgb(v: f32) -> f32 {
   let c = clamp(v, 0.0, 1.0);
   if (c <= 0.0031308) { return c * 12.92; }
@@ -14475,12 +12294,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   let pixel = id.x;
   if (pixel >= params.count) { return; }
   let base = pixel * 4u;
-  // **★ 逐通道展开 ✗ ★**（第 50 轮实测 ✓；**∴ 这**是**一个真 bug ✓）：
-  //   **∴ 我**第一版用**循环 ＋ vec4<u32> 的动态下标**✗
-  //     ⇒ **∴ 实测**：**RGB**输出**恒 0**✗（**alpha 正确 ✓）
-  //       ⇒ **∴ 判据**报 maxChannelDelta=255（**逐通道 255,0,0,255,… ✓）**
-  //         ⇒ **∴ 那**说明**动态下标**在**这个后端上**不可靠 ✓**** ✓✓
-  //   **∴ 修法**：**四个通道**各自**显式算 ＋ 显式打包**✗（**∴ 不用**下标 ✓）** ✓✓
   let r = u32(round(linear_to_srgb(source[base + 0u]) * 255.0));
   let g = u32(round(linear_to_srgb(source[base + 1u]) * 255.0));
   let b = u32(round(linear_to_srgb(source[base + 2u]) * 255.0));
@@ -14491,11 +12304,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
 /** **∴ 探测一次就缓存 ✗**（**∴ 适配器与设备都是进程级 ✓）** ✓✓ */
 let gpuDevicePromise = null;
-// **★ 资源要**复用** ✗ ★**（第 56 轮 ✓；**∴ 两本账量出来的 ✓）：
-//   **∴ 我**第一版**每次调用都**新建 pipeline ＋ 四个 buffer**✗
-//     ⇒ **∴ 实测**：**GPU 的墙钟**比 CPU **慢 50.9%**（**∴ 固定开销**压倒计算 ✓）
-//       ⇒ **∴ 所以**：**device 级资源**必须**只建一次**✗
-//         ＋ **buffer**按需**扩容复用** ✓**** ✓✓
 let gpuCache = null;
 
 function gpuDevice() {
@@ -14505,9 +12313,6 @@ function gpuDevice() {
       const adapter = await navigator.gpu.requestAdapter();
       if (!adapter) throw new Error("requestAdapter() 返回 null");
       const device = await adapter.requestDevice();
-      // **★ 把 GPU 的错误**浮现出来 ✗ ★**（第 51 轮 ✓）：**∴ 我**第一版
-      //   **没有**这个监听**✗ ⇒ **∴ 于是**：**输出全 0 而**页面**一声不响 ✓**
-      //   ⇒ **∴ 那**正是**"**静默失败 ✓"**的温床 ✓**** ✓✓
       device.addEventListener("uncapturederror", (event) => {
         console.error("WebGPU 未捕获错误：", event.error && event.error.message);
       });
@@ -14518,29 +12323,11 @@ function gpuDevice() {
 }
 
 /** **★ CPU 参考（**真值 ✓）✗ ★**：**与内核同口径**✗（**含 f16 往返 ✓）** ✓✓ */
-// **⚠️ 如实标注（**第 58 轮 ✓）：**本函数**不是**内核的真值**✗ ★**
-//   **∴ 内核真值**＝ `quantize_f16`（**f32 ⇒ f16 ⇒ f32 ✓）＋ **4097 项查表**
-//     ＋ `linear_premul_to_u8x4`**✗ ⇒ **∴ 那**才是"**CPU 是真值 ✓"里的真值 ✓
-//   **∴ 本函数**用 `Math.fround`（**f32 ⇒ f32 ✓）＋ **同一条 sRGB 公式**✗
-//     ⇒ **∴ 两者**不是同一个东西 ✓
-//   **∴ 所以**：**判据报的"**逐字节相同 ✓"**✗ ⇒ **∴ 含义**是"**与**本参考**相同 ✓"**✗
-//     **∴ 而**不是"**与内核真值相同 ✓" ✓
-//   **∴ 要接进主渲染路径 ✗**：**必须**改成**与内核真值对比**✗
-//     （**∴ 即**在**内核侧**暴露**它自己的量化结果 ✓）
-//   **∴ 保留它**的理由：**独立实现**（**公式重写 ✓，**不调内核 ✓）
-//     ⇒ **∴ 两条独立的路**互相印证**有价值 ✓
 function quantizeOnCpu(pixels) {
   const out = new Uint8Array(pixels.length);
   for (let i = 0; i < pixels.length; i += 4) {
     for (let channel = 0; channel < 4; channel += 1) {
       const value = pixels[i + channel];
-      // **★ f16 往返必须**真的做 ✗ ★**（第 59 轮 ✓；**∴ 实测换来的 ✓）：
-      //   **∴ 我**第一版写的是 `Math.fround`**✗ ⇒ **∴ 那**是 **f32 ⇒ f32** ✗
-      //     ⇒ **∴ 它**根本**没做**半精度舍入 ✓ ⇒ **∴ 参考**与**内核真值**不是一回事 ✓**** ✓✓
-      //   **∴ 实测（**浏览器里 ✓）**：**`Math.f16round(0.50598186) === 0.505859375`**✗
-      //     ⇒ **∴ 与内核 `quantize_f16` 的输出**逐位相同 ✓**** ✓✓
-      //   **∴ 所以**：**有 `Math.f16round` 就用它**✗（**∴ 那**才是**真 f16 ✓）
-      //     **∴ 没有就**退回 `Math.fround`**✗ ＋ **但**要**知道**那**不准 ✓**** ✓✓
       const quantized = typeof Math.f16round === "function"
         ? Math.f16round(value)
         : Math.fround(value);
@@ -14559,17 +12346,9 @@ function quantizeOnCpu(pixels) {
  *  **∴ 返回 ✗**：`{ bytes, maxChannelDelta, backend }`**✗
  *    ⇒ **∴ `backend`**必须**是 `"gpu"`**✗（**∴ 失败时**抛错，**不**降级 ✓）** ✓✓
  */
-// **★ 把 CPU 参考也**公开**出来 ✗ ★**（第 55 轮 ✓）：**∴ 两本账**要**公平**✗
-//   ⇒ **∴ 只**公开 GPU**✗ ⇒ **∴ 无法**比"**同样的活**谁做** ✓
-//     ⇒ **∴ 于是**：**判据**能**在同一页、**同一份输入**上**量两条路 ✓**** ✓✓
 window.yanshiGpuQuantizeCpu = (pixels) => quantizeOnCpu(pixels);
 
-// **★ 内核真值入口 ✗ ★**（第 60 轮 ✓）：**∴ 若** wasm 包**导出了它**✗
-//   ⇒ **∴ 那**才是**判据应当比的**真值** ✗（**∴ 走**内核自己的 f16 ＋ 4097 项查表 ✓）**
-//   **∴ 若**没有（**∴ 如**包还没重建 ✓）⇒ **∴ 如实报 `null`**✗
-//     ⇒ **∴ 不**用**页面侧的近似**冒充 ✓**** ✓✓
 window.yanshiKernelQuantize = (() => {
-  // **∴ 它是**模块级自由函数**✗（**∴ 不在 `WasmKernel` 实例上 ✓）** ✓✓
   const mod = (typeof window !== "undefined" && window.__yanshiWasmModule) || null;
   const exported = mod && mod.quantize_reference_rgba;
   if (typeof exported !== "function") return null;
@@ -14584,7 +12363,6 @@ window.yanshiKernelQuantize = (() => {
 window.yanshiGpuQuantize = async (pixels) => {
   const { device } = await gpuDevice();
   const count = pixels.length / 4;
-  // **∴ 资源按需**建一次 ＋ 复用 ✗**（**∴ 容量不够**才重建 ✓）** ✓✓
   if (!gpuCache || gpuCache.capacity < count || gpuCache.device !== device) {
     const capacity = Math.max(count, 1024);
     gpuCache = {
@@ -14614,13 +12392,6 @@ window.yanshiGpuQuantize = async (pixels) => {
   device.queue.writeBuffer(params, 0, new Uint32Array([count, 0, 0, 0]));
   if (!gpuCache.pipeline) {
     const module = device.createShaderModule({ code: GPU_QUANTIZE_WGSL });
-  // **★ shader 编译错必须**立刻抛出 ✗ ★**（第 51 轮 ✓；**∴ 这是**我踩的真坑 ✓）：
-  //   **∴ 症状 ✗**：**我的 WGSL 用了保留字 `target`**✗
-  //     （**∴ 报** `error: 'target' is a reserved keyword` ✓）
-  //     ⇒ **∴ 而** WebGPU **不抛异常**✗ ⇒ **∴ pipeline**无效 ⇒ **∴ 输出**全 0 ✓**** ✓✓
-  //     ⇒ **∴ 于是**：**判据**只看到"**全 0 ✓"**✗，**看不到**原因 ✓**** ✓✓
-  //   **∴ 所以**：**每次**建 module **都要**查编译信息**✗
-  //     ⇒ **∴ 有 error 就**抛错 ✓（**∴ 不许**静默 ✓）** ✓✓
     {
       const info = await module.getCompilationInfo();
       const errors = info.messages.filter((message) => message.type === "error");
@@ -14633,7 +12404,6 @@ window.yanshiGpuQuantize = async (pixels) => {
       layout: "auto",
       compute: { module, entryPoint: "main" },
     });
-    // **∴ bind group**也随 pipeline 建一次**✗（**∴ 它**引用**固定的 buffer ✓）** ✓✓
     gpuCache.bind = device.createBindGroup({
       layout: gpuCache.pipeline.getBindGroupLayout(0),
       entries: [
@@ -14653,29 +12423,11 @@ window.yanshiGpuQuantize = async (pixels) => {
   pass.end();
   encoder.copyBufferToBuffer(destination, 0, readback, 0, count * 4);
   device.queue.submit([encoder.finish()]);
-  // **★ 必须**等提交完成 ✗ ★**（第 51 轮 ✓）：**∴ 最小例子**里有这一步**✗，
-  //   **而**我**第一版**漏了 ✓ ⇒ **∴ 实测**：**读回的缓冲**全是 0 ✓**
-  //   （**∴ 即**：**在** GPU 写之前**就读了 ✓）⇒ **∴ 那**是**根因 ✓**** ✓✓
   await device.queue.onSubmittedWorkDone();
   await readback.mapAsync(GPUMapMode.READ);
-  // **★ 不要再**逐字节解包 ✗ ★**（第 55 轮 ✓；**∴ 两本账量出来的 ✓）：
-  //   **∴ 我**第一版**在 JS 里**逐字节拆 u32**✗
-  //     ⇒ **∴ 实测（**262144 像素 ✓）**：**主线程 TaskDuration** 从 **68 ms 涨到 751 ms** ✗
-  //       （**∴ 即** **多 10 倍** ✓）⇒ **∴ 那**是**我自己**制造的**主线程负担 ✓**** ✓✓
-  //   **∴ 关键事实 ✗**：**shader**打包的顺序是
-  //     `r | (g << 8) | (b << 16) | (a << 24)`**✗
-  //     ⇒ **∴ 在小端机器上**它**就是**字节序 `[r, g, b, a]`**✗
-  //       ⇒ **∴ 所以**：**把同一块内存**当 `Uint8Array` 读**就是**正确结果 ✓**** ✓✓
-  //   **∴ 收益（**待量 ✓）**：**省掉**每像素 4 次位运算 ＋ 4 次写入 ✓** ✓✓
   const mapped = readback.getMappedRange();
-  // **∴ 复制一份 ✗**（**∴ `unmap` 之后**那块内存**不再有效 ✓）** ✓✓
   const bytes = new Uint8Array(mapped.slice(0));
   readback.unmap();
-  // **★ 默认**不算 CPU 参考 ✗ ★**（第 56 轮 ✓；**∴ 两本账量出来的 ✓）：
-  //   **∴ 我**第一版**每次调用都**算一份 CPU 参考 ＋ 逐字节比较**✗
-  //     ⇒ **∴ 那**是**纯主线程活**✗ ⇒ **∴ 它**污染了**CPU 占用账** ✓**** ✓✓
-  //   **∴ 所以**：**主入口**只回**字节 ＋ 后端**✗
-  //     ⇒ **∴ 参考比较**交给**单独的入口**（**∴ 判据**用它 ✓）** ✓✓
   return { bytes, backend: "gpu", width: 0, count };
 };
 
@@ -14686,12 +12438,6 @@ window.yanshiGpuQuantize = async (pixels) => {
  */
 window.yanshiGpuQuantizeCompared = async (pixels) => {
   const gpu = await window.yanshiGpuQuantize(pixels);
-  // **★ 优先用**内核真值**当参考 ✗ ★**（第 60 轮 ✓）：
-  //   **∴ 内核真值**＝ wasm 导出的 `quantize_reference_rgba`**✗
-  //     （**∴ 它**走**内核自己的** f16 ＋ 4097 项查表 ✓）
-  //     ⇒ **∴ 只有与它比**✗，"**GPU 与真值差多少 ✓"**才**是一句真话 ✓**** ✓✓
-  //   **∴ 没有它**（**如**包未重建 ✓）⇒ **∴ 退回**页面侧的 f16 公式**✗
-  //     ⇒ **∴ 而**调用方**能**从返回值里看出**用了哪一个 ✓**** ✓✓
   const kernelTruth = typeof window.yanshiKernelQuantize === "function"
     ? window.yanshiKernelQuantize
     : null;
@@ -14710,13 +12456,7 @@ window.yanshiGpuQuantizeCompared = async (pixels) => {
   };
 };
 
-// **★ 顶栏两个方框图标改成**内联 SVG** ✗ ★**（2026-11-04 ✓；390×844 截图复核 ✓）：
-//   `◧`/`◨`（U+25E7/U+25E8）**不是缺字** ✓ —— Chromium 的 `CSS.getPlatformFontsForNode`
-//   实测由 DejaVu Sans 出图 ✓（`fc-list :charset=25e7` 也命中 ✓）；但它们是**左/右半黑方块** ✓，
-//   在 13px 深色条上半个方块与底色一样黑 ⇒ **看起来就是豆腐块** ✗（截图 ✓）。
-//   ⇒ 改成**不依赖字体**的画框图标 ✓（左/右一栏 ✓）：任何字体、任何字号、中英切换都不变 ✓。
 //
-// **∴ 放在文件末尾是必须的** ✗（不是随手放 ✓）：这里**在 `applyUILanguage()` 之后** ✓
 //   ⇒ `button.textContent` 已经是**当前语言**（`◧ Toolbar` / `◧ 工具栏` ✓）
 //   ⇒ 去掉开头图标即得 `Toolbar` / `工具栏` ✓。若在翻译**之前**替换，文本节点变成「工具栏」，
 //   而词表只有整句 `"◧ 工具栏"`（`i18n.js:501` ✓）⇒ 英文模式必漏翻 ✗（`browser-i18n` 会红 ✓）。
@@ -14759,7 +12499,6 @@ function setupProgressiveDisclosure() {
     if (!card || card.dataset.folded === "1") continue;
     card.dataset.folded = "1";
     const title = ((card.querySelector("h2") || {}).textContent || id).trim();
-    // ★ **卡片留在原位** ✓：头是卡自己的第一个孩子 ✓ 不新建父节点 ✓
     const head = document.createElement("button");
     head.type = "button";
     head.className = "fold-head";
@@ -14781,9 +12520,6 @@ function setupProgressiveDisclosure() {
       card.classList.toggle("is-folded", !open);
       head.setAttribute("aria-expanded", open ? "true" : "false");
     };
-    // **缺省是收起** ✓（0021 修订）：`saved` 里没有这条 ⇒ 收起 ✓
-    // 第一版写成 `saved[id] !== false` ⇒ 没记录时 **open=true** ⇒ 一张都没折 ✓
-    // 实测「绘制」154 个控件 / 3991 字 ✓（比治理前还多 ✓）—— 就是这条反了 ✗。
     apply(saved[id] === true);
     head.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -14813,21 +12549,17 @@ function clipHintText(el) {
   if (full.length <= SHORT_HINT_MAX) return;
   el.dataset.clipped = "1";
   el.dataset.full = full;
-  // **首句** ✓：这些说明多是「现象 ⇒ 原因」结构 ✓ 首句通常就够 ✓
   const head = full.split(/⇒|。|；/)[0].trim() || full.slice(0, SHORT_HINT_MAX);
   el.textContent = head + "…";
   el.title = full;
   el.classList.add("hint-clipped");
-  // 「＋」是**卡里最小的可点目标** ✓：14×14 太难点 ⇒ 20×20 起 ✓（触控仍按 32 兜底 ✓）
   const toggle = document.createElement("button");
   toggle.type = "button";
   toggle.className = "hint-toggle";
   toggle.textContent = "＋";
   toggle.setAttribute("aria-expanded", "false");
   toggle.setAttribute("aria-label", "展开说明");
-  // **展开态也要记住** ✓（0037）：卡片折叠记在 `yanshi.fold`，说明展开却没记 ⇒
   // 用户展开过、一刷新又收回去，两套同类交互的规矩不一致（实测：刷新后 hintOpen=false）。
-  // key 用「所属卡片的 id（没有就用 body）+ 说明首句」⇒ 刷新后文案不变就能对上 ✓。
   const hintKey = (el.closest("[id]") || document.body).id + ":" + head.slice(0, 24);
   const applyHint = (open) => {
     el.classList.toggle("hint-expanded", open);
@@ -14846,7 +12578,6 @@ function clipHintText(el) {
     applyHint(!el.classList.contains("hint-expanded"));
   });
   el.after(toggle);
-  // 刷新后恢复：只有明确记录过展开才展开 ✓（与卡片折叠同一条口径 ✓）
   let hintSaved = {};
   try { hintSaved = JSON.parse(localStorage.getItem("yanshi.hints") || "{}") || {}; } catch (error) { hintSaved = {}; }
   if (hintSaved[hintKey] === true) applyHint(true);

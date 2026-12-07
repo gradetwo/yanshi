@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// **`stroke_taper` / `pressure_shape` 必须真的改变输出**（第 612 轮的根因守卫）
-//   根因：引擎的启用条件要 `state.stroke_total_length > 1.0`，而这个字段从来没被赋值 ⇒ 恒为 0
-//   ⇒ 两个参数传了也完全不生效（四种取值像素数全是 2438）。修法是落笔前把整笔弧长写进去。
 //   ① taper>0 与基线不同 ② pressure 正负都不同 ③ 正负压力互相不同（符号真的起作用）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,7 +51,6 @@ if (Number(pos.painted_pixels) === Number(neg.painted_pixels)) {
 }
 
 // ⑤ 意图参数（顶层 stroke_taper / pressure_shape）与 brush_params 两条路必须等价
-// **两笔必须同一条路径**（第 613 轮：第一次我用了 y=400 与 y=80 两个位置，y=400 在画布边缘被裁，
 // 于是"两条路不同"是假的——那是我自己的测试写错，不是产品问题）
 const tIntent = await stroke(120, { stroke_taper: 0.8 });
 const tParam = await stroke(120, { brush_params: { stroke_taper: 0.8 } });

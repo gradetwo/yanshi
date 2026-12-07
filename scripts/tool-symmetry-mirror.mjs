@@ -1,18 +1,8 @@
 #!/usr/bin/env node
-// **★ 对称模式：垂直镜像 ⇒ 左右像素镜像差为 0 ✗ ★**（**第 251 轮 ✓）
 //
-// **∴ 判什么（**三件 ✗ 成对 ⇒ 有区分力 ✓）★**：
-//   **∴ ① 有效样本 ✗**：**这一笔**真的画上了像素**（**∴ 否则一张全空的图**天然左右相等**
-//     ⇒ **∴ 判据会**假绿** ✓）★
-//   **∴ ② 镜像 ✗**：**`symmetry="vertical"` ⇒ **左右两半逐像素逐通道差为 0** ✓
-//   **∴ ③ 对照 ✗**：**同样的笔**不开对称 ⇒ **左右不该相等** ✓（**∴ 排除"恒真" ✓）★
 //
-// **∴ 为什么走**服务端 `brush_stroke`**✗ 而不是 `draw_stroke`** ✓：
-//   ＋ **∴ 仓库自己写明 ✗**：**"提交一条笔触走的是**本文件这一份**（**`hokusai` ✓）
 //     ＋ **∴ 而** `yanshi-render::brush` 是**渲染那条路**用的** ✓
-//     ⇒ **∴ 两条路**都要接 ✗ ⇒ **∴ 这条判据专门盯**UI 走的那条** ✓ ★★
 //
-// **∴ 变异（**能红的根据 ✓）✗**：**服务端不做镜像**（**忽略 `symmetry` ✓）⇒ **∴ ② 必红** ✓
 //
 // 用法：node scripts/tool-symmetry-mirror.mjs <base-url>
 const base = process.argv[2];
@@ -45,9 +35,7 @@ const main = async () => {
   const token = created.token;
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
 
-  // **∴ 用**原始 RGBA**读回来 ✗ 逐像素自己比** ✓（**∴ 不靠任何文字结论 ✓）★
   // **∴ 取原始像素 ✗**：**`render_region` 给的是 **`raw_url`**（**实测回执键 ✓）
-  //   ＋ **∴ 我第一版**去猜 `blob_hash`**✗ ⇒ **∴ 判据**自己退 3** ✓（**∴ 不是产品错 ✓）★
   const fetchRaw = async (value) => {
     const url = value && (value.raw_url || value.rawUrl);
     if (!url) return null;
@@ -85,7 +73,6 @@ const main = async () => {
     return worst;
   };
 
-  // **∴ ① 开对称画一笔 ✗**：**左半边 ✗ 笔够大 ⇒ 镜像那半也要有墨** ✓ ★
   const args = {
     layer_id: "L1",
     object_id: "sym_obj",
@@ -114,7 +101,6 @@ const main = async () => {
   const worst = mirrorDiff(symmetric, 256, 256);
   if (worst !== 0) bad.push(`② 垂直对称下左右必须逐位相等 ✗（实测最大通道差 ${worst}）`);
 
-  // **∴ ③ 对照 ✗**：**另起一个文档 ✗ 同样一笔但**不开对称** ✓ ★
   const doc2 = doc + "_ctl";
   const created2 = await (
     await fetch(`${base}/api/documents`, {
@@ -144,9 +130,6 @@ const main = async () => {
   console.log(`  ① 对称那一笔落在 ${inked} 个像素上`);
   console.log(`  ② 左右最大通道差 = ${worst}（要求 0）`);
   console.log(`  ③ 对照（不开对称）最大通道差 = ${controlWorst}（要求 > 0）`);
-  // **★ ④ 水平方向（**上下镜像 ✓）✗ ★**（**第 253 轮补上 ✓；建议里"先 vertical／horizontal"的另一半 ✓）
-  //   ＋ **∴ 为什么要单独测 ✗**：**两个方向的轴**不一样**（**一个翻 x ✗ 一个翻 y ✓）✗
-  //     ⇒ **∴ 只测一个方向 ⇒ **另一个方向写错也照样绿** ✓（**本仓库吃过的亏 ✓）★★
   const lower = (rgba, width, height) => {
     let worst = 0;
     for (let y = 0; y < height / 2; y++) {
@@ -193,7 +176,6 @@ const main = async () => {
     color: { r: 200, g: 20, b: 120, a: 255 },
     preview: false,
   };
-  // **∴ 第二个文档也要**先建图层**✗（**∴ 否则 L1 不存在 ⇒ 判据自己退 3 ✓）★
   await call(docH, createdH.token, "create_layer", { layer_id: "L1", name: "L1" });
   const hOn = await call(docH, createdH.token, "brush_stroke", { ...baseArgsH, symmetry: "horizontal" });
   if (!hOn || hOn.ok !== true) {
@@ -206,7 +188,6 @@ const main = async () => {
     process.exit(3);
   }
   const hWorst = lower(hPixels, 256, 256);
-  // **∴ 对照 ✗**：**换个图层 ✗ 不开对称画同一笔** ✓ ★
   await call(docH, createdH.token, "create_layer", { layer_id: "L2", name: "L2", z_index: 9 });
   await call(docH, createdH.token, "update_layer", { layer_id: "L1", patch: { visible: false } });
   const hOff = await call(docH, createdH.token, "brush_stroke", {

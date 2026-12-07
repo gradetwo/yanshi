@@ -1,19 +1,8 @@
 #!/usr/bin/env node
-// **`put_blob` 的路径安全**（第 1231 轮；我自己引入的洞，必须有判据守着）
 //
-// **∴ 背景**：为了让外部用户能「把本地 PNG 变成 blob_hash」我加了 `put_blob`，
-//   而它第一版直接 `std::fs::read(args["path"])` ⇒ **任意文件读** ✗
-//   ⇒ 第 1230 轮堵掉了**更常见的那一类**：含 `..` 的路径穿越
 //
-// **∴ 这条判据守什么**（两条断言，各验一个方向）：
-//   ① **反向**：`path` 含 `..` ⇒ 必须**明确拒绝**（`ok:false` + 错误说「..」）
-//      ⇒ 否则调用方能读工作区外的任意文件（`../../etc/passwd`）
-//   ② **正向**：**工作区内**的文件 ⇒ 必须**成功**并返回 `blob_hash`（防误拒）
-//   ③ **反向**：**工作区外**的文件 ⇒ 必须**被拒**（第 1232 轮加的 root 沙箱）
 //
-// **∴ 变异**：把 `..` 检查删掉 ⇒ ① 必红 ✓
 //
-// **∴ 第 1232 轮**：root 沙箱（canonicalize + 前缀校验）已做 ⇒ 所以断言 ③ 现在**成立** ✓
 //   （上一轮它还不成立，那时我把这条风险**只写进注释**、不写进断言）
 import { writeFileSync, rmSync, existsSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -63,13 +52,9 @@ check(good.ok === true, `②a 工作区内的文件必须成功（不误拒）�
 check(typeof good.blob_hash === "string" && good.blob_hash.startsWith("sha256:"),
   `②b 必须返回 sha256: 开头的 blob_hash ⇒ ${String(good.blob_hash).slice(0, 24)}…`);
 
-// **②c 相对路径必须相对工作区 root 解析** ✓（第 638 轮；`yanshi-issue2-putblob-path.patch`）
-//   ⇒ **缺陷**：`canonicalize(raw)` 按**进程 CWD** 解析 ✗ ⇒ root 内相对路径读不到，
-//     而 CWD 下**同名文件**会被**误读** ✓（实测 2026-10-23）
 const relName = `putblob_rel_probe_${Date.now().toString(36)}.txt`;
 const relInRoot = join(root, relName);
 writeFileSync(relInRoot, "from-root\n");
-// **诱饵**：进程 CWD 下同名文件（内容不同）⇒ 必须**不被读**
 const decoy = join(process.cwd(), relName);
 let decoyWritten = false;
 if (!existsSync(decoy)) {
@@ -96,7 +81,6 @@ if (decoyWritten) {
   }
 }
 
-// ③ 反向：**工作区外**的文件必须被拒（第 1232 轮加的 root 沙箱）
 const outside = await call("put_blob", { path: "/etc/hostname" });
 const od = String(outside.context?.detail ?? "");
 check(outside.ok === false, `③a 工作区外的文件必须被拒 ⇒ ok=${outside.ok}`);

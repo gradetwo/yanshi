@@ -72,7 +72,6 @@ fn group_members_move_together() {
     let a_before = bbox_of(&mut workspace, &registry, "a");
     let b_before = bbox_of(&mut workspace, &registry, "b");
 
-    // 建组并纳入两个对象 ✓。
     {
         let mut ctx = context(&mut workspace);
         let created = registry.call(
@@ -94,7 +93,6 @@ fn group_members_move_together() {
         );
     }
 
-    // **平移整组** ✓ ⇒ 两个成员必须各自移动同样的距离 ✓。
     {
         let mut ctx = context(&mut workspace);
         let moved = registry.call(
@@ -114,7 +112,6 @@ fn group_members_move_together() {
             "成员 {label} 应随组平移 (40, 25)，实际 ({dx:.1}, {dy:.1})"
         );
     }
-    // **两者位移必须一致** ✓（"一起动"的关键 ✓：只各自动一半或各自不同都不算 ✓）。
     let delta_a = (a_after[0] - a_before[0], a_after[1] - a_before[1]);
     let delta_b = (b_after[0] - b_before[0], b_after[1] - b_before[1]);
     assert!(
@@ -122,7 +119,6 @@ fn group_members_move_together() {
         "两个成员的位移必须一致（a {delta_a:?} vs b {delta_b:?}）"
     );
 
-    // **移出之后就不再跟随** ✓ —— 否则"成员关系"没有任何约束力 ✓。
     {
         let mut ctx = context(&mut workspace);
         let removed = registry.call(
@@ -180,7 +176,6 @@ fn the_slice_boundaries_are_reported_instead_of_ignored() {
             &json!({"group_id": "g1", "layer_id": "L"}),
         );
 
-        // ① **组嵌套**：本片不支持 ✓ ⇒ 必须报错 ✓（需要设计 9.2 的派生解析 ✓）。
         let nested = registry.call(
             &mut ctx,
             "create_group",
@@ -193,7 +188,6 @@ fn the_slice_boundaries_are_reported_instead_of_ignored() {
             "应给出 invalid_argument：{nested}"
         );
 
-        // ② **一般仿射的组变换**：本片只支持平移 ✓ ⇒ 必须报错 ✓ 而不是静默忽略 ✓。
         let affine = registry.call(
             &mut ctx,
             "set_group_transform",
@@ -205,7 +199,6 @@ fn the_slice_boundaries_are_reported_instead_of_ignored() {
             "非平移的组变换应被拒绝：{affine}"
         );
 
-        // ③ 不存在的组 ✓ ⇒ 明确报"不存在"✓。
         let ghost = registry.call(
             &mut ctx,
             "set_group_transform",

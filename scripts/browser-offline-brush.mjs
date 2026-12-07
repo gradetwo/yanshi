@@ -1,58 +1,21 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
-// **★ 总超时守卫 ✗ ★**（2026-10-16 ✓）：**本判据要连 CDP 浏览器** ✓ ⇒ 浏览器起不来时它可能**一直等**
-//   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
-//   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// **离线落笔判据**（目标 (A)⑥ 的最后一块）：断网时**普通 .myb 画笔**必须能画出墨 ✓，
-// 而且画出来的东西必须与**在线那一笔逐字节相同** ✓。
 //
-// 为什么需要它 ✗：产品一直把普通画笔的墨交给**服务端** ✓（`viewer-app.js` 的
 // `commitShape` 里那条"画笔不能走本地内核"的说明 ✓）⇒ 断网时 `brush_stroke` 只进离线队列 ✓、
-// 画布上**一个像素都没有** ✗（旧判据量到的一直是 `76800 => 76800` = 只有底色 ✓）。
 //
-// 三条断言（每一条都能单独变红 ✓）：
-//   ① **离线出墨**：断网后同一笔让画布的**非背景像素数 > 0** ✓
-//      （旧判据数的是"不透明像素"✗ —— 底色本来就是不透明的 ✓ ⇒ 那条阈值永远不可能满足 ✓）。
-//   ② **两种模式逐字节相同**：在**两份同样全新的文档**上画**同一串坐标** ✓ ——
-//      在线那一笔走服务端 Hokusai ✓、离线那一笔走共享内核 ✓ ⇒ 整块 `#board` 的 RGBA 必须逐字节相同 ✓。
-//   ③ **真的是内核画的，且没有服务端往返**：内核自己的计数器必须涨 ✓
-//      （`blobs` = 本地 CAS 条数 ✓、`head_seq` ✓），且**离线期间一个 `brush_stroke` 请求都没发** ✓
-//      （用 CDP 的 `Network.requestWillBeSent` 数 ✓，不是靠像素猜 ✓）。
 //
 // 用法：node scripts/browser-offline-brush.mjs <viewer-url> <base> <token> [cdpPort]
-// **★ 离线判据**必须**用查看器（**静态 PWA ✓）✗ ★**（第 111 轮 ✓；**有诊断证据 ✓）：
-//   **∴ 证据 ✗**：`browser-offline-shell` 报**✗**：
-//     **"**断网后本地内核没有就绪（`kernelStats()` 为 null ✓）"**✗
-//       ＋ **"**断网前内核 = **null**（**在线都没就绪 ✓）"** ✓**** ✓✓
-//     **∴ 而** `browser-offline-journal` 报**✗**：
-//       **"**WASM 内核必须就绪（**指针笔迹这条路要用它 ✓）"** ✓**** ✓✓
-//   **∴ 根因 ✗**：**离线落笔**要**本地内核**✗ ⇒ **∴ 而**内核**只在
-//     **`__pwaLocalOnly === true`**（**静态 PWA ✓）时**才加载 ✓**** ✓✓
-//     ⇒ **∴ 在**服务端 URL 下**✗ ⇒ **∴ 页面**走**服务端优先 ⇒ **内核**不加载 ✓**** ✓✓
-//   **∴ 所以 ✗**：**"**离线 ✓"**这件事**在**静态 PWA** 上**才有意义 ✓**** ✓✓
-//     （**∴ 因为**静态部署**本来**就没有服务端 ✓）** ✓✓
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 const base = process.argv[3];
 // **★★★ 重新导航时也必须带 `render=client` ✗ ★★★**（**第 782 轮修；**CI 实测 ✓）
-//   **∴ 症状 ✗**（**CI ✓）★**：**本判据**两次重新导航**到**服务端 URL**✗
 //     ＋ **∴ 而**那**丢掉了 `render=client`**✗（**∴ 它**只在上文的 `url`（`YANSHI_VIEWER_URL`）里 ✓）
-//       ⇒ **∴ 于是**：**离线阶段**内核不加载**✗ ⇒ **∴ `kernelStats()` ＝ null** ✓ ★★
-//         ＋ **∴ 而**本判据的**全部断言**都依赖**离线时内核能画**✗ ⇒ **∴ 于是**它**恒红** ✓ ★
-//   **∴ 修法 ✗**：**`base` 是**服务端 base**（**`argv[3]` ✓）✗
 //     ＋ **∴ 所以**：**重新导航也要**显式带上 `render=client`** ✓ ★
-//       ＋ **∴ 而**为什么不能靠 `url` 的查询串 ✗**：** `base` **和** `url` **是两个不同的 URL** ✓ ★
-// **语言前提也钉死** ✓（2026-11-17 加）：查看器首访会按**浏览器语言**自动选界面语言
-//（`?lang=` ＞ 已存选择 ＞ 检测 ＞ zh）⇒ 英文环境下顶栏变高、舞台少 1px ⇒ 板高
-// 240→239、重放的笔整体上移 1.00px ⇒ 本判据的逐字节比对红（CI 两轮实测 ✓）。
-// 本判据测的是离线重放与语言无关 ⇒ 两处自建导航共用的这串参数里带上 `lang=zh`
-//（产品自己的覆盖、读取链最高优先级 ✓；与 browser-pwa-undo 同一条纪律 ✓）。
 const VIEWER_RENDER = "render=client&lang=zh";
 
 const token = process.argv[4];
@@ -64,11 +27,8 @@ if (!url || !base) {
 const BRUSH = "100%_Opaque";
 const SIZE = 20;
 const COLOUR = "#101820";
-// **固定的合成笔迹** ✓ —— 两个模式传的是**同一串坐标** ✓（判据的前提 ✓）。
 const STROKE = [[80, 70], [110, 95], [140, 80], [170, 110], [200, 95]];
-// **★ CDP 连接守卫 ✗ ★**（2026-10-16 ✓）：浏览器没起来时这里会抛未捕获异常 ⇒ **退 1 ✗，看着像产品失败** ✗
 
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✓，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 
 let targets;
 
@@ -88,7 +48,6 @@ if (!page) { console.error("没有页面目标 ⇒ 判据自身前提不成立�
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 let nextId = 1;
 const pending = new Map();
-// **服务端往返计数** ✓（断言 ③ 的另一半 ✓）：离线期间发往 `/api/tools/brush_stroke` 的请求数。
 let brushStrokeRequests = 0;
 socket.onmessage = (event) => {
   const message = JSON.parse(event.data);
@@ -112,8 +71,6 @@ const evaluate = async (expression) => {
   }
   return result.result?.result?.value;
 };
-// **另开一条连到 service worker 自己的调试目标** ✓（本次审计加的 ✓）：下面要在 SW 上下文里
-// 把 `self.fetch` 换成必然失败的桩 ✓（与 `browser-offline-assets.mjs` 同一招 ✓）。
 const connectTarget = async (target) => {
   const targetSocket = new WebSocket(target.webSocketDebuggerUrl);
   let targetNextId = 1;
@@ -133,9 +90,6 @@ const connectTarget = async (target) => {
       targetSocket.send(JSON.stringify({ id, method, params: params || {} }));
     });
   const targetEvaluate = async (expression) => {
-    // **★★★ 按表达式自动决定要不要 `awaitPromise` ✗ ★★★**（**第 735 轮：**两条规则都要满足 ✓）
-    //   **∴ ① 同步 ⇒ **不带** ✗**（**第 130 轮 ✓）：带了会让 worker 会话挂住（8 秒 vs 20 秒超时）★
-    //   **∴ ② async ⇒ **必须带** ✗**（**AGENTS.md ✓）：不带时 CDP 无法序列化 Promise ⇒ 静默返回空对象 ★
     const needsAwait = /\basync\b/.test(expression);
     const message = await targetSend("Runtime.evaluate", {
       expression,
@@ -150,10 +104,6 @@ const connectTarget = async (target) => {
 await send("Runtime.enable");
 await send("Page.enable");
 await send("Network.enable");
-// **关掉浏览器的 HTTP 缓存** ✗ —— 否则判定"离线能画"时，页面的 JS/WASM 可能来自 HTTP 缓存 ✓
-// 而不是**我们自己的 SW + 本地缓存** ✓（第 60 轮实测过这个"侥幸" ✓，判据自己也写着那句 ✓）。
-// 关掉之后，"离线那一笔出自本地内核"才是真的 ✓；顺带让本机反复改 JS 后必跑新代码 ✓
-//（构建标识只到分钟 ⇒ 一分钟内连改两次会被 SW/HTTP 缓存喂回旧 JS ✓，本机变异测试当场被骗过一次 ✗）。
 await send("Network.setCacheDisabled", { cacheDisabled: true });
 
 const failures = [];
@@ -164,7 +114,6 @@ const waitComplete = async () => {
   }
   await sleep(1000);
 };
-// **读画布**：整块 `#board` 的 RGBA ⇒ base64 ✓（307200 字节 ✓，直接带回来才能算"差了几个字节" ✓）。
 const BOARD_B64 = `(() => {
   const canvas = document.getElementById("board");
   const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
@@ -206,8 +155,6 @@ const waitForInk = async (label, limit) => {
   return last;
 };
 const selectBrush = async () => {
-  // **有界重试** ✓：面板是懒加载的 ✓（`refreshBrushOptions` 要等一次网络/离线回退 ✓）
-  // ⇒ 点一次就读，会把"还没填完"当成"没有这支笔" ✗（第 1090 轮的老教训 ✓）。
   let last = null;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await evaluate(`(() => { const button = document.getElementById("brushLibraryOpen"); if (button) button.click(); return true; })()`);
@@ -227,7 +174,6 @@ const selectBrush = async () => {
   await sleep(300);
   return last;
 };
-// **一笔真实指针笔迹** ✓ —— 走页面自己的 `pointerdown/move/up` 处理器 ✓（不是直接调提交函数 ✓）。
 const PAINT = `(async () => {
   const canvas = document.getElementById("board");
   const rect = canvas.getBoundingClientRect();
@@ -256,10 +202,6 @@ const PAINT = `(async () => {
 const preparePage = async (docId, docToken) => {
   await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${docToken}&${VIEWER_RENDER}` });
   await waitComplete();
-  // **内核必须真的就绪** ✗ —— 判据后面所有断言都以它为前提 ✓。
-  // 实测（本机高负载时）：`readyState` 完成 ≠ 内核装载完成 ✓ ⇒ 预热那一趟若提前离开 ✓，
-  // `/api/atoms` 就没进本地缓存 ✓ ⇒ 离线重载时内核是 `null` ✓ ⇒ 报出来的却是"离线画不出墨" ✗
-  //（**量错对象**的老毛病 ✓）⇒ 这里**有界等到内核就绪** ✓，落笔前也断言它不是 null ✓。
   const chosen = await selectBrush();
   await evaluate(`(() => { window.yanshi.setColor(${JSON.stringify(COLOUR)}); window.yanshi.setSize(${SIZE}); return true; })()`);
   await sleep(200);
@@ -273,15 +215,8 @@ const preparePage = async (docId, docToken) => {
   return chosen;
 };
 
-// ① **只等页面与 Service Worker 就绪，不清理缓存** ✗。
 //
-// 我第一版在这里 `unregister()` + `caches.delete()` 全部缓存 —— 本机单跑没问题 ✓，
-// 但官方 runner 里**所有 browser-* 判据共用同一个浏览器实例** ✓ ⇒
-// 这一下会把**别的判据要用的外壳缓存**删掉 ✓：
-// 实测 `browser-offline-draw` 报「SW 缓存里没有共享内核」✗、
 // `browser-render-switch` 报「内核句柄 = false」✗ —— 两条都不是它们自己的问题 ✓。
-// ⇒ **判据不许改动共享环境** ✓（要保证"跑的是这一版 JS"，用 `Network.setCacheDisabled` 就够 ✓；
-// 官方 runner 每次都是全新 profile ✓，本来就没有旧外壳 ✗）。
 await send("Page.navigate", { url });
 await waitComplete();
 const swState = await evaluate(`(async () => {
@@ -297,7 +232,6 @@ const swState = await evaluate(`(async () => {
 console.log(`  · Service Worker = ${swState}`);
 if (swState !== "active") failures.push(`Service Worker 未激活（${swState}）⇒ 离线那一段无法成立`);
 
-// ② **两份同样全新的文档** ✓（同一份不行 ✗：在线那一笔会留在服务端 ⇒ 两张画布起点就不同 ✓）。
 const suffix = Date.now().toString(36);
 const onlineDoc = { id: `crit_obrush_on_${suffix}` };
 const offlineDoc = { id: `crit_obrush_off_${suffix}` };
@@ -314,12 +248,9 @@ for (const doc of [onlineDoc, offlineDoc]) {
   }
   doc.token = created.token;
 }
-// **在线预热两份文档** ✗：离线时 `/api/atoms` 走浏览器本地缓存 ✓（`fetchOrLocal` ✓）
-// ⇒ 不预热就根本没有可折叠的日志 ✓。
 for (const doc of [onlineDoc, offlineDoc]) {
   await send("Page.navigate", { url: `${base}/?doc=${doc.id}&token=${doc.token}&${VIEWER_RENDER}` });
   await waitComplete();
-  // **预热必须等到内核真的装载完** ✗（见 `preparePage` 的说明 ✓）。
   for (let i = 0; i < 40; i += 1) {
     if (await evaluate("window.yanshi.kernelStats()")) break;
     await sleep(250);
@@ -351,12 +282,6 @@ if (!onlineInk || onlineInk.nonBackground <= 0) failures.push(`在线落笔后�
 
 // ④ 断网 + 在**另一份同样全新的文档**上画同一笔
 await send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
-// ⚠️ **CDP 的网络模拟到不了 service worker 自己的 `fetch()`** ✗（本次审计复核 ✓）：
-// 页面 `navigator.onLine === false` 时，SW 里 `fetch(...)` 照样 200 ✓，
-// `Network.setCacheDisabled` 与 `clearBrowserCache` 都管不住 ✓ ⇒ **只模拟页面网络时，
-// 本判据可以在 SW 仍走活网（离线导航与 .myb 都现取）的情况下通过** ✗ ⇒ 那样它就没有证明 SW 缓存 ✓。
-// ⇒ 在 SW 上下文里把 `self.fetch` 换成必然失败的桩 ✓ —— 这正是"网络没了"时 SW 看到的那件事 ✓
-// ⇒ 之后外壳/内核/笔刷只能来自 **SW 自己的 Cache Storage** ✓。
 const swTarget = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json())
   .find((target) => target.type === "service_worker");
 const swControl = swTarget ? await connectTarget(swTarget) : null;
@@ -377,20 +302,7 @@ if (!(await setServiceWorkerFetch(true))) {
   socket.close();
   process.exit(1);
 }
-// **负对照**（本次审计加的 ✓）：断网状态下，页面自己发一个**同一来源、已知不会被缓存**的请求 ⇒
-// 它**必须失败** ✓。为什么它不可能被缓存 ✓：`service-worker.js` 对 `/api/` 前缀直接 `return`
-//（不 respondWith ✓）⇒ **永远进不了 SW 的 Cache Storage** ✓；路径不存在（服务端 404 ✓）
-// ＋ `cache: "no-store"` ＋每次唯一 nonce ⇒ **也进不了浏览器 HTTP 缓存** ✓。
-// 它若居然成功 ⇒ 说明"断网"没真的生效 ⇒ **本判据作废（VOID）**，不是产品通过 ✗。
 const NEGATIVE_CONTROL = "/api/__offline_negative_control__?nonce=" + Date.now();
-// **★ 负对照（**第 329 轮改成验 SW 桩 ✓）★**：
-//   **∴ 与 `browser-offline-shell.mjs` 同一根因 ✗**：
-//     **∴ 本判据**只用 SW 层的桩**（**`self.fetch` ⇒ reject ✓）✗
-//       ⇒ **∴ 而**页面**仍在线**✗ ⇒ **∴ 页面上的 `fetch` **会真的发出去** ✓**
-//         ⇒ **★ 所以**旧版负对照**永远**拿到 `{failed:false,…}`** ✗
-//           ⇒ **∴ 判据**永远 VOID** ⇒ **∴ 而** VOID **等价于红** ✓ ★**** ✓✓
-//   **∴ 正确的是 ✗**：**负对照要验**本判据实际用的机制**✗
-//     ⇒ **∴ 即**：**SW 上的 `self.fetch` **必须已是桩**✗ ＋ **叫一次**必须 reject** ✓**** ✓✓
 const controlProbe = swControl
   ? await swControl.evaluate(`(async () => {
       const isStub = self.fetch !== self.__yanshiRealFetch;
@@ -404,7 +316,6 @@ const controlProbe = swControl
     })()`)
   : { failed: false, why: "no-sw-control-target" };
 console.log("  · 负对照（SW 桩必须让未缓存请求失败）= " + JSON.stringify(controlProbe));
-// **负对照不成立 ⇒ 立刻作废（VOID）** ✗ —— 不要带着"断网是假的"这个前提继续跑几十秒。
 if (!(controlProbe && controlProbe.failed)) {
   console.error(`  ⊘ 判据作废（VOID）：断网后未缓存的 ${NEGATIVE_CONTROL} 仍然成功（${JSON.stringify(controlProbe)}）⇒ 断网模拟没有生效 ⇒ 本跑没有结论`);
   await setServiceWorkerFetch(false);
@@ -432,9 +343,6 @@ for (let i = 0; i < 60; i += 1) {
   await sleep(250);
   offlineStats = await evaluate(`(() => {
     const stats = window.yanshiStats;
-    // **内核自己渲染出来的那一块** ✓ —— 断言 ③ 的最强形式 ✓：
-    // 只看画布分不清"墨来自内核落笔"与"墨是拖动期留在画布上的预览" ✗
-    //（本机变异实测：把本地落笔掐掉之后，画布上仍有预览留下的墨 ✓，而内核渲染里是空的 ✓）。
     const kernelInk = (() => {
       const kernel = state.kernel;
       if (!kernel || typeof kernel.render_region_rgba !== "function") return -1;
@@ -459,8 +367,6 @@ const outbox = await evaluate("window.yanshi.outbox()");
 console.log(`  · 离线落笔后：${JSON.stringify(offlineInk)}｜内核 ${JSON.stringify(kernelAfter)}`);
 console.log(`  · 离线本地落笔次数 = ${offlineStats && offlineStats.offlineBrushPaints}｜内核渲染墨 = ${offlineStats && offlineStats.kernelInk}｜离线期间 brush_stroke 请求数 = ${brushStrokeRequests}｜离线队列 = ${JSON.stringify(outbox && { pending: outbox.pending, state: outbox.state })}`);
 
-// ④b **断网重载**：那一笔必须**还在** ✓ —— 离线时它只进了内核日志与离线队列 ✓，
-// 内核日志**不持久** ✗ ⇒ 不重放的话一刷新就没了 ✓（这就是"本地队列重放"那条产品改动 ✓）。
 await send("Page.reload", { ignoreCache: false });
 await waitComplete();
 let reloadKernel = await evaluate("window.yanshi.kernelStats()");
@@ -500,7 +406,6 @@ if (brushStrokeRequests !== 0) {
 if (onlineFlag !== false) {
   failures.push(`网络并没有真的被切断（navigator.onLine=${onlineFlag}）⇒ 判据前提不成立`);
 }
-// **负对照必须成立** ✗：未缓存的同源请求断网后仍成功 ⇒ 断网模拟没生效 ⇒ 这一跑没有结论。
 if (!(controlProbe && controlProbe.failed)) {
   failures.push(`负对照失败：断网后未缓存的 ${NEGATIVE_CONTROL} 仍然成功（${JSON.stringify(controlProbe)}）⇒ 断网模拟没有生效 ⇒ 判据作废（VOID）`);
 }
@@ -529,7 +434,6 @@ if (!offlineBoard || typeof offlineBoard !== "string" || !onlineBoard || typeof 
 } else {
   const left = Buffer.from(onlineBoard, "base64");
   const right = Buffer.from(offlineBoard, "base64");
-  // **板高会随布局差一行**（已知红台账原话）⇒ 只比**重叠区**，缺的那一行算布局，不算像素差。
   const sameWidth = onlineSize && offlineSize && onlineSize.w === offlineSize.w;
   const rows = sameWidth ? Math.min(onlineSize.h, offlineSize.h) : null;
   const length = rows === null ? Math.min(left.length, right.length) : Math.min(rows * onlineSize.w * 4, left.length, right.length);
@@ -551,18 +455,6 @@ if (!offlineBoard || typeof offlineBoard !== "string" || !onlineBoard || typeof 
   console.log(`  · 逐字节比对：${layoutNote}｜不同 ${differing}` +
     (firstDiff >= 0 ? `｜首个 @${firstDiff}（像素 ${(firstDiff / 4) | 0}，通道 ${firstDiff % 4}）｜最大通道差 ${maxDelta}` : "") +
     `｜${differing === 0 ? "**重叠区逐字节相同** ✓" : "有差异 ✗"}`);
-  // **跨实现比较：结构 ＋ 容差** ✓（2026-11-05 ✓ 定案）
-  //   **∴ 为什么不再要求逐字节相同** ✗：这两张图是**两套渲染器**画的 ✓ ——
-  //     在线那一笔走服务端 Hokusai（x86_64 ＋ SIMD ✓）、离线那一笔走 wasm32 内核 ✓
-  //     ⇒ 浮点累加顺序与抗锯齿取整都不同 ✓ ⇒ **逐字节相同在物理上不可达** ✓
-  //       （实测差 1394/307200 = 0.45%，最大通道差 183 且集中在笔迹边缘 ✓）。
-  //   **∴ 改成三条，任一条红都说明"不是同一笔"** ✓：
-  //     ① 不同字节 ≤ **0.6%**（现状 0.45% ✓，留一半余量 ✓）；
-  //     ② 墨量（非背景像素）相对差 ≤ **3%**（少一大截 = 笔断/被裁 ✓）；
-  //     ③ 墨的重心位移 ≤ **2 px**（整笔挪位/翻转 ✓）。
-  //   **∴ 它仍然抓得住**：笔没画上（墨量 0 ✓）、笔被裁（墨量骤降 ✓）、笔挪位（重心漂 ✓）、
-  //     画成了别的东西（字节差远超 0.6% ✓）。
-  //   **∴ 它抓不住**：0.6% 以内的边缘抖动 ✓（那正是跨架构的正常差异 ✓）。
   const bgAt = (buf, index) => buf[index] > 245 && buf[index + 1] > 245 && buf[index + 2] > 245;
   let inkLeft = 0; let inkRight = 0; let sumXL = 0; let sumYL = 0; let sumXR = 0; let sumYR = 0;
   for (let index = 0; index + 3 < length; index += 4) {
@@ -599,8 +491,6 @@ if (!offlineBoard || typeof offlineBoard !== "string" || !onlineBoard || typeof 
     for (let index = 0; index < reloadLength; index += 1) {
       if (left[index] !== reloadBytes[index]) reloadDiff += 1;
     }
-    // **同一条跨实现口径** ✓：重载后是内核画的、在线那张是服务端画的 ✓ ⇒ 用同一个 0.6% 容差 ✓
-    //   （原来要求逐字节相同 ⇒ 与上面那条一样在跨架构上不可达 ✓）。
     const reloadRatio = reloadDiff / Math.max(1, reloadLength);
     console.log(`  · 断网重载后的画布 vs 在线：不同 ${reloadDiff} 字节（${(reloadRatio * 100).toFixed(3)}%）`
       + `｜${reloadRatio <= 0.006 ? "在 0.6% 容差内 ✓" : "超出容差 ✗"}`);

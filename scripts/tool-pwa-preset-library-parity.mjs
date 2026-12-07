@@ -1,17 +1,7 @@
 #!/usr/bin/env node
-// **判据：PWA 内联的预设库必须与服务端那份**逐字节同一份 ✓ ★**（第 2 批 ✓／台账「第 六百五十七 节」）。
 //
-// **∴ 为什么要有这一条 ✗**（**内核 ①「别相信看起来对」＋ 内核 ②「同一事实只写一处」✓**）：
-//   本地模式把 `style-presets.json` **整份内联**进 `api-local.js`（**离线必定可用 ✓**）。
-//   **∴ 于是**这一份事实**在两处各存一遍 ✗** ⇒ **∴ 一定漂移**（**上游改了库、PWA 没跟上 ✓**）
-//   ⇒ **∴ 而漂移的 symptoms 是**「PWA 少一套预设／参数不一样」**而页面 `ok:true` ✓**
-//   ＝ **静默降级形态③ ✗**（**被覆盖而不说 ✓**）。**⇒ 唯一的解法是把「两处相同」变成一条红着的判据 ✓**。
 //
-// **∴ 断的是结构量 ✗**（**内核：判据优先断结构量 ✓**）：**字节相等 ✓ 与 分支数 ✓**，不断任何像素／耗时 ✓。
 //
-// **∴ 四层齐 ✓**：实现（内联块 ✓）／输入触发（**上游文件就是那个输入 ✓**）／断言（本文件 ✓）
-//   ／**变异**（**改内联块里一个数字 ⇒ 本判据必须红 ✓ 已实测 ⇒ 见台账 ✓**）。
-// **∴ 改内联库的正确做法 ✗**：`node scripts/gen-pwa-preset-library.mjs --write`（**再生成，别手改 ✓**）。
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -49,15 +39,12 @@ function extractInline(text, label) {
 const inline = extractInline(web, "crates/yanshi-http/assets/api-local.js");
 const inlineAssets = extractInline(assets, "assets/api-local.js");
 if (inline !== null) {
-  // **① 与源文件逐字节相同 ✓**（**这是本判据的主断言 ✗ 其余都是它的护栏 ✓**）。
   check(inline === source,
     `内联的预设库与 crates/yanshi-server/data/style-presets.json 不再逐字节相同 ✗`
     + `（内联 ${Buffer.byteLength(inline, "utf8")} B｜源 ${Buffer.byteLength(source, "utf8")} B）`
     + ` ⇒ 运行 node scripts/gen-pwa-preset-library.mjs --write 重新生成 ✓`);
-  // **② 两份副本之间也相同 ✓**（**∴ `web/` 与 `crates/yanshi-http/assets/` 必须一起再生成 ✗**）。
   check(inlineAssets !== null && inlineAssets === source,
     "assets/api-local.js 里的内联库与源文件不同 ✗ ⇒ 两条部署的 PWA 会给不同预设（分叉）");
-  // **③ 解析后确实是一库预设 ✓**（**∴ 防「两边都是垃圾但相同」✗ 这种相同没有意义 ✓**）。
   let parsed = null;
   try { parsed = JSON.parse(inline); } catch (error) { check(false, `内联库解析失败 ✗：${error.message}`); }
   if (parsed) {
@@ -70,8 +57,6 @@ if (inline !== null) {
   }
 }
 
-// **④ 恒等式（优于单点断言 ✓ 内核 ②）✗**：**模块层声明的「本地已实现端点数」**
-//   **必须**等于**机械重数的分支数 ✗** ⇒ 否则 `LOCAL_IMPLEMENTED` 是在**虚报能力 ✓**。
 const declared = Number((web.match(/LOCAL_IMPLEMENTED\s*=\s*(\d+)/) || [])[1] ?? -1);
 const actual = ((web.match(/(?:url\.pathname|path) === "/g) || []).length);
 check(declared === actual,
@@ -80,7 +65,6 @@ check(declared === actual,
   + `console.log(((a.match(/(?:url\\.pathname|path) === "/g)||[]).length))'）`);
 check(declared >= 0, `读不到 LOCAL_IMPLEMENTED 的数值 ✗（声明行被改写了？）`);
 
-// **⑤ 生成器的自检也要跑一遍 ✓**（**∴ 同一事实只有一处判法 ✗ ⇒ 让生成器自己说「一致」✓**）。
 const { spawnSync } = await import("node:child_process");
 const gen = spawnSync("node", ["scripts/gen-pwa-preset-library.mjs", "--check"], { encoding: "utf8" });
 check(gen.status === 0, `gen-pwa-preset-library.mjs --check 退出码 ${gen.status} ✗：`

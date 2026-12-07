@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// **`brush_stroke` 的 `style` 判据** ✓（需求文档 P2-8 智能笔触风格 ✓）。
-// 文档要的是：`"confident"` ⇒ **自动起笔重、收笔轻** ✓；`"sketchy"` ⇒ 自动加抖动与断笔 ✓。
-// **现在必然红** ✓（`brush_stroke` 不接受 `style` ✗ —— 先写判据、先看红 ✓）。
 //
-// 判据（只断言**可观察**的东西 ✓，不猜内部字段 ✗）：
-//   ① `style: "confident"` 被接受且**落下像素** ✓；
-//   ② 同样的笔触**不带 style** 也落下像素 ✓（缺省这条路不能坏 ✓）；
-//   ③ 两者**画面不同** ✓（否则"风格"名不副实 ✗）；
-//   ④ **自检**：两次都不带 style 时，画面必须**逐字节相同** ✓（否则渲染本身不稳定 ⇒ 判据无效 ✗）。
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-brush-style.mjs <base-url>"); process.exit(2); }
 const makeDoc = async (id) => {

@@ -238,12 +238,6 @@ impl EffectiveActions {
                     }
                 }
                 AtomKind::Reapply => {
-                    // **reapply 自己也可能被 revert** ✓（提交层 5.4 已放开
-                    // `revert` 的目标可以是 `Reapply` ✓，见 `log.rs` 的 `revertible` ✓）：
-                    // 那时这条 reapply 自身失效，**不**把目标改回生效 ✓，
-                    // 更早的 `Revert` 重新胜出 ⇒ `revert(reapply(x)) ≡ 维持 x 被抑制` ✓。
-                    // （第 1440 轮审计查明：这里原来是**无条件登记** ⇒ `draw→revert→reapply
-                    // →revert(reapply)` 折完笔画**仍生效** ✗，undo/redo 不对称 ✓。）
                     let revert_of_reapply = matches!(
                         effective.actions.get(&atom.id),
                         Some((_, RevertAction::Revert))
@@ -289,13 +283,10 @@ impl EffectiveActions {
                 continue;
             };
             match log.get(target) {
-                // "撤销撤销"：目标本身是历史动作 ⇒ 目标自身的注册状态会级联变化。
                 Some(found) if matches!(found.kind, AtomKind::Revert | AtomKind::Reapply) => {
                     return None;
                 }
-                // 跨起点撤销（提交期已被拒绝）⇒ 不影响有效集。
                 Some(found) if found.seq <= origin => continue,
-                // 目标不在日志里（非法日志）⇒ 同样不影响有效集。
                 Some(_) => {}
                 None => continue,
             }
@@ -545,7 +536,6 @@ fn missing_error<'a, I>(kind: &str, id: &str, available: I) -> YanshiError
 where
     I: IntoIterator<Item = &'a String>,
 {
-    // **一处实现、两处调用** ✓（折叠期与 HEAD 检查 ✓）⇒ 规则不会漂移 ✓。
     crate::error::missing_reference(kind, id, available)
 }
 
@@ -562,11 +552,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         }
         AtomKind::CreateLayer => {
             let layer_id = required(atom, "layer_id")?;
-            // **只与"存活"的图层冲突** ✓ —— 折叠层保留**墓碑** ✓（`deleted_by` ✓，删除可撤销的基础 ✓），
-            // 但墓碑**不该占用 id** ✗：子 agent 实测 删掉 `L_sky` 后再 `create_layer L_sky` 会报
-            // "图层 L_sky 已存在" ✗，而对同一个 id 落笔又报"图层 L_sky 已删除" ✗ ——
-            // 同一个 id 同时"存在"又"已删除" ✓，两句提示自相矛盾 ✓。
-            // 紧邻的 `parent_id` 检查用的就是 `layer_alive` ✓ —— 正确谓词本来就在旁边 ✓。
             if state.layer_alive(layer_id) {
                 return Err(err(
                     ErrorCode::PreconditionFailed,
@@ -581,20 +566,12 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                         state.layers.keys().filter(|id| state.layer_alive(id)),
                     ));
                 }
-                // **∴ 存活不等于不成环** ✗：同名 id 的**墓碑**仍在（删除可撤销 ✓），
-                // 而 `layer_alive(layer_id)` 在墓碑上是 false ⇒ 允许重建 ✓
-                // ⇒ 于是"以自己为父"（或挂在自称后代的层下）可以构造出来 ✓ ⇒ 必须在这里挡 ✓。
                 check_layer_parent_cycle(state, layer_id, parent)?;
             }
         }
         AtomKind::CreateObject | AtomKind::ImportImage => {
             let object_id = required(atom, "object_id")?;
-            // **实例必须在折叠层就能挡住循环引用** ✓（设计 9.3「循环引用检测：拒绝创建并返回错误」✓）——
             // 只在工具层检查是不够的 ✗：原子可以直接写进日志 ✓，
-            // 而重放时遇到环会**无限递归** ✓（渲染时解析 master 会一直往下走 ✓）。
-            // **两条入口都要挡环** ✓：创建实例 ✓，以及**后续改 `master_ref`** ✓
-            //（设计 9.4 的 `link_to_master` ✓）—— 只在创建时检查是不够的 ✗：
-            // 先建 a→b ✓ 再把 c 指到 a ✓ 再把 b 改指到 c ✓ 就成环了 ✓（每一步都"看起来"合法 ✓）。
             let link_target = if atom.kind == AtomKind::CreateObject
                 && atom.payload.get("type").and_then(Value::as_str) == Some("instance")
             {
@@ -616,16 +593,12 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                 None
             };
             if let Some(master) = link_target {
-                // 走链判定抽在 `check_instance_cycle` 里 ✓（`SetProperty` 改 `master_ref` 时也调它 ✓，
-                // 保证"是不是环"**只有一处判定** ✓，不会两处各判一套 ✓）。
                 check_instance_cycle(state, object_id, &master)?;
             }
             if let Some(existing) = state.objects.get(object_id) {
-                // **撞墓碑与撞存活是两回事，文案必须分开** ✓（期 1 E-b）：
                 // 墓碑 id 不是「已存在」——再对它落笔会报「已被删除」，
                 // 笼统说「已存在」两句自相矛盾（与 CreateLayer 的教训同形）。
                 // fold 层不做复活（复活是工具层的 revive-and-replace），
-                // 但出路要在这里点名 ✓。
                 if existing.is_deleted() {
                     return Err(err(
                         ErrorCode::PreconditionFailed,
@@ -675,9 +648,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         }
         // **★ 命名锚点（真机报告 2026-10-15）★**
         //
-        // 写进**文档状态** ⇒ 随原子日志持久化 ✓ ⇒ **跨会话、跨重启都不漂移** ✓ ——
-        // 这正是"草稿层的脸和彩色层的五官对不齐"的解药 ✓（用户的根因分析 ✓：
-        // 每个新会话都重新目测估算 ⇒ 必然漂移 ✗；而 MCP 坐标系本身没有问题 ✓）。
         //
         // **空名字要拒** ✗：没有名字的锚点谁也引用不到 ⇒ 那是调用方的错 ✓（要报清楚 ✓）。
         AtomKind::SetAnchor => {
@@ -703,7 +673,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                 )
                 .with_atom(atom.id.clone()));
             };
-            // **只校验，不改状态** ✓ —— 改状态在 `apply` 那一趟 ✓（两趟分工 ✓）。
             let _ = (x, y);
         }
         // 删除一个锚点：**不存在就报错** ✓（静默成功会让调用方以为"删掉了" ✗）。
@@ -722,10 +691,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         | AtomKind::Transform
         | AtomKind::Tombstone
         | AtomKind::SetProperty => {
-            // **改 `master_ref` 时的成环检查挂在这里** ✓ —— 我第一版把它写进了
-            // `CreateObject` 的校验分支 ✗，而 `SetProperty` 原子**根本不走那里** ✓
-            // ⇒ 测试当场抓到"通过改写制造环必须被拒：… ok:true" ✓。
-            // 教训 ✓：**校验要挂在"能收到这类原子的分支"上** ✓，而不是"我恰好正在改的那个分支"上 ✓。
             if atom.payload.get("key").and_then(Value::as_str) == Some("master_ref") {
                 if let (Some(object_id), Some(master)) = (
                     payload_str(&atom.payload, "object_id"),
@@ -737,10 +702,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                     check_instance_cycle(state, object_id, master)?;
                 }
             }
-            // **★ `parent_id` 改写也要挡环 ✗ ★**（2026-10-28）：只挡创建是不够的 ✓
-            // （与 `master_ref` 那条同一个道理 ✓）—— 先 A⇐B、再 B⇐A，每一步单看都合法 ✓。
-            // **∴ 挂在**这里**而不是 `CreateLayer` 分支 ✓**：`SetProperty` 原子根本不走那里 ✓
-            // （上一段注释里已有同一个坑的教训 ✓）。
             if atom.payload.get("key").and_then(Value::as_str) == Some("parent_id") {
                 if let (Some(layer_id), Some(parent)) = (
                     payload_str(&atom.payload, "layer_id"),
@@ -815,8 +776,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                 }
             } else if let Some(selection_id) = payload_str(&atom.payload, "selection_id") {
                 // **校验层曾与实际能力不一致**：`apply` 的 Tombstone 分支早就支持
-                // selection_id / mask_id / style_id ✓，但这里硬性要求 object_id 或 layer_id ✗，
-                // 于是"删除选区/蒙版/风格"的原子会被判为 PreconditionFailed 并**静默跳过** ✓ ——
                 // 这正是"工具返回 ok、日志里有原子、但状态没变"的根因 ✓。
                 match state.selections.get(selection_id) {
                     Some(selection) if selection.is_deleted() => {
@@ -899,7 +858,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                 }
             }
             let order = payload_ids(&atom.payload, "order")?;
-            // 重复 id 先报（比集合差更具体；变异：去掉本分支 ⇒ R4 红）。
             let mut seen: BTreeSet<&String> = BTreeSet::new();
             let mut duplicates: Vec<&String> = Vec::new();
             for id in &order {
@@ -968,18 +926,11 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         }
         AtomKind::CreateSelection => {
             let selection_id = required(atom, "selection_id")?;
-            // **`mode != "new"` 时允许已存在**（外部 `E1027`，第 773 轮）：`add`/`subtract`/`intersect`
-            // 的语义就是「改一个已有的选区」⇒ 若这里一律拒绝，那三个值永远不可达（死参数）。
-            // ⇒ 只有 `new`（缺省）才要求 id 未占用。
             let mode = atom
                 .payload
                 .get("mode")
                 .and_then(Value::as_str)
                 .unwrap_or("new");
-            // **只与"存活"的选区冲突** ✓（与 `CreateLayer` 同一条教训 ✓）：
-            // 折叠层保留墓碑 ✓（删除可撤销的基础 ✓），但墓碑**不该占用 id** ✗ ——
-            // 原来这里是 `contains_key` ✓，于是 `delete_selection` 之后同一个 id
-            // **永远建不回来** ✗，而 `list_selections` 又说它不存在 ✗（两句自相矛盾 ✓）。
             if mode == "new" && state.selection_alive(selection_id) {
                 return Err(err(
                     ErrorCode::PreconditionFailed,
@@ -989,7 +940,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         }
         AtomKind::CreateMask => {
             let mask_id = required(atom, "mask_id")?;
-            // 同 `CreateSelection` ✓：墓碑不占用 id ✓（实测 `delete_mask` 后重建会被拒 ✗）。
             let mode = payload_str(&atom.payload, "mode").unwrap_or("new");
             if mode == "new" && state.mask_alive(mask_id) {
                 return Err(err(
@@ -1014,7 +964,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         }
         AtomKind::CreateStyle => {
             let style_id = required(atom, "style_id")?;
-            // 同上 ✓：墓碑不占用 id ✓。
             if state.style_alive(style_id) {
                 return Err(err(
                     ErrorCode::PreconditionFailed,
@@ -1067,8 +1016,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                     "几何操作的新画布尺寸必须 ≥ 1",
                 ));
             }
-            // **上界也必须在门禁里** ✓：折叠层把尺寸存成 `u32` ⇒ `2^32 + 1` 会被
-            // **截断成 1** ✗（画布悄悄变成 1×1，而门禁只查了 `< 1` ✗）。
             // 这里拒绝，折叠层的 `try_from` 只是纵深防御。
             if width > u64::from(u32::MAX) || height > u64::from(u32::MAX) {
                 return Err(err(
@@ -1185,8 +1132,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         | AtomKind::Suggest
         | AtomKind::AcceptSuggestion
         | AtomKind::RejectSuggestion
-        // `set_background` 没有 id 引用可查 ✓（载荷形状由 `apply` 那一臂把关 ✓，
-        // 缺 `background` 时 `apply` 报错 ⇒ 折叠记级联警告、原子跳过 ✓）。
         | AtomKind::SetBackground => {}
     }
     check_auxiliary_refs(state, atom)
@@ -1238,8 +1183,6 @@ fn check_auxiliary_refs(state: &DocumentState, atom: &Atom) -> Result<()> {
             _ => true,
         };
         if !alive {
-            // **按字段名给出对应的可用值** ✓（这里的 `key` 是字段名 ✓，所以报错会写成
-            // `layer_id x 不存在（现有图层：…）` ✓ —— 比原来那句光秃秃的"不存在"有用得多 ✓）。
             let available: Vec<&String> = match key {
                 "style_id" => state.styles.keys().collect(),
                 "mask_id" => state.masks.keys().collect(),
@@ -1262,7 +1205,6 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
     let blobs: Vec<crate::atom::BlobHash> = atom.all_blob_refs().into_iter().collect();
     match atom.kind {
         // **★ 命名锚点（真机报告 2026-10-15）★**：写进**文档状态** ⇒ 随原子日志持久化 ✓
-        //   ⇒ 跨会话、跨重启都不漂移 ✓（校验已在 `precondition` 那一趟做过 ✓）。
         AtomKind::SetAnchor => {
             let name = payload_str(&atom.payload, "name").unwrap_or_default();
             state.anchors.insert(
@@ -1293,7 +1235,6 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
             state.medium = payload_str(&atom.payload, "medium").map(str::to_owned);
             state.style = payload_str(&atom.payload, "style_id").map(str::to_owned);
             // **新文档初始就带一个默认图层** —— 进初始状态、**不额外产生原子**；z=-1 当最底层基底，
-            // 且不干扰既有"最大 z + 1"规则。身份用 `layer_default`（若叫 `layer_1` 会与后续建层撞名 ⇒ 60 条失败 ✗）。
             let default_layer_id = "layer_default".to_owned();
             state.layers.insert(
                 default_layer_id.clone(),
@@ -1333,8 +1274,6 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
             apply_geometry(state, atom)?;
         }
         // **改已有文档底色**：只写 `state.background`，与 `CreateDocument` 同形
-        // （`{r, g, b, a}`）⇒ 渲染侧 `parse_background(&state.background)` 直接读到新底色 ✓。
-        // 缺 `background` 不静默清成透明：`apply` 报错 ⇒ 折叠记一条级联警告、该原子跳过 ✓
         // （工具层永远写完整底色，正常日志走不到这条 ✓）。
         AtomKind::SetBackground => {
             let background = atom.payload.get("background").ok_or_else(|| {
@@ -1453,11 +1392,6 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
         AtomKind::Move | AtomKind::Transform => {
             let object_id = required(atom, "object_id")?.to_owned();
             supersede_object(state, atom, &object_id, None)?;
-            // **`delta` 与 `transform` 语义不同** ✓（子 agent 报的 #6/#7 ✓）：
-            //   * `delta`（增移 ✓）⇒ 在对象**当前**变换上**复合** ✓；
-            //   * `transform`（绝对 ✓）⇒ **直接赋值** ✓ —— 包括**单位矩阵** ✓：
-            //     此前用 `if !transform.is_identity()` 把单位变换**丢掉** ✗
-            //     ⇒ 对象**永远回不到原点** ✓（子 agent 实测：`delta:{0,0}` 返回 ok 却不改包围盒 ✓）。
             let delta = atom.payload.get("delta").map(|value| {
                 (
                     value.get("dx").and_then(Value::as_f64).unwrap_or(0.0),
@@ -1468,8 +1402,6 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
             let transform = transform_from_payload(&atom.payload);
             if let Some(object) = state.objects.get_mut(&object_id) {
                 if let Some((dx, dy)) = delta {
-                    // 文档坐标的平移 ✓：在矩阵的平移分量上叠加 ✓
-                    //（`p' = pivot + M·(p − pivot)` ✓ ⇒ `e,f` 加上 (dx,dy) 即整体平移 ✓）。
                     object.transform.matrix[4] += dx;
                     object.transform.matrix[5] += dy;
                 } else if has_transform {
@@ -1483,19 +1415,8 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
             if let Some(object_id) = payload_str(&atom.payload, "object_id") {
                 let object_id = object_id.to_owned();
                 supersede_object(state, atom, &object_id, None)?;
-                // **组变换：作用到成员自身** ✓（设计 9.4 的 `set_group_transform` ✓）。
                 //
-                // **设计未规定"组变换如何落到成员上" ⇒ 记录选择 ✓**：
-                // 设计给出的是一套**派生解析**（9.2 `resolve_object` ✓、9.3 缓存与失效 ✓），
-                // 那是一条完整链 ✓（实例共享 Master 缓存 ✓、依赖图传播 ✓、循环检测 ✓）。
-                // 本片**只做组** ✓，采用最小且**处处自洽**的做法 ✓：
-                // 把**平移增量**加到每个成员自己的 `transform` 上 ✓ ⇒
-                // 渲染 ✓、`object_bbox` ✓、命中测试 ✓、脏区规划 ✓ **全部无需改动就正确** ✓；
-                // 同时把增量**累积**到组自身的 `group_transform` 上 ✓，便于读取与后续迁移到派生解析 ✓。
                 //
-                // **边界（明确记下 ✓）**：本片只接受**平移**形式 `{dx, dy}` ✓；
-                // 一般仿射矩阵、成员级 override、组嵌套（组套组 ✓）都**尚未实现** ✓ ——
-                // 它们需要 9.2/9.3 那套派生解析 ✓，属于下一步 ✓，此处**显式拒绝**而不静默忽略 ✓。
                 if key == "group_transform" {
                     let is_group = state
                         .objects
@@ -1531,16 +1452,8 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
                         }
                     }
                 }
-                // **改 `sync_policy` 时同步维护快照** ✓（设计 9.1 的"不同步"✓）。
                 //
-                // **设计未规定"不同步"怎么落地 ⇒ 记录选择** ✓：改成 `none` 的那一刻，
-                // 把**当前解析结果**（master 的 `data` ✓ 与合成变换 ✓）快照进实例自身 ✓
-                // ⇒ 渲染优先用它 ✓（见 `resolve_instance` ✓）；改回 `all` 就**清掉**快照 ✓
-                // ⇒ 立刻恢复跟随 ✓（可来回切换 ✓、可验证 ✓）。
                 //
-                // **必须放在折叠层** ✓：快照要**由日志决定** ✓ ——
-                // 它是"那一刻的状态"✓，重放时必须在**同一个 seq** 得到同一份快照 ✓，
-                // 否则同一份日志在不同时候会渲染出不同结果 ✗。
                 if key == "sync_policy" {
                     let policy = value.as_str().unwrap_or("all").to_owned();
                     if policy != "all" && policy != "none" {
@@ -1573,7 +1486,6 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
                                 });
                             }
                             None => {
-                                // **必须真正删掉** ✓（置 `Null` 会让渲染走进快照分支 ✗ ⇒ 解不出图元 ✓）。
                                 if let Some(map) = object.data.as_object_mut() {
                                     map.remove("snapshot");
                                     map.remove("snapshot_transform");
@@ -1947,14 +1859,7 @@ fn parse_object_type(value: Option<&str>) -> ObjectType {
         Some("liquify") => ObjectType::Liquify,
         Some("instance") => ObjectType::Instance,
         Some("group") => ObjectType::Group,
-        // **`path`** ✓（设计 792 的路径对象 ✓，用户已裁决新增该类型 ✓）。
         Some("path") => ObjectType::Path,
-        // **兜底是 `Stroke`** ✗ —— 这曾经让 `"path"` 被**静默当成笔迹** ✓：
-        // 对象建出来了 ✓、命令返回 ok ✓、渲染却是空的 ✗
-        //（第 44 轮实测：`convert_to_path` 之后"逐像素对比差 3042 字节" ✓、`path_edit` 报"没有 points" ✓
-        //  两个看起来无关的失败其实是**同一个**静默兜底造成的 ✓）。
-        // 现在未知的**非空**类型会在提交层被**拒绝** ✓（见 `log.rs` 的 `validate_object_type` ✓），
-        // 兜底只用于**没写 `type`** 的旧调用 ✓。
         _ => ObjectType::Stroke,
     }
 }
@@ -1965,8 +1870,6 @@ fn object_type_for(kind: AtomKind, declared: Option<&str>) -> ObjectType {
         AtomKind::DrawText => ObjectType::Text,
         AtomKind::Retouch => ObjectType::Retouch,
         // 擦除也是一种"改像素"的对象：`ObjectType` 里没有 Erase 变体，按 `Retouch` 归类，
-        // 并用 `retouch_type = "erase"` 指定具体行为（否则会落到默认的 **Stroke** ✗，
-        // 被当成没有颜色的笔触 ⇒ 一点像素都不擦，这正是用户报告的现象）。
         AtomKind::Erase => ObjectType::Retouch,
         AtomKind::Liquify => ObjectType::Liquify,
         _ => parse_object_type(declared),
@@ -1979,7 +1882,6 @@ fn object_data(kind: AtomKind, payload: &Value) -> Value {
         .cloned()
         .unwrap_or_else(|| payload.clone());
     // `erase` 原子由工具或客户端直接提交，通常不带 `retouch_type`；渲染层按
-    // `data.retouch_type` 分派具体行为，所以这里**在折叠时**补上默认值 ✓。
     // 放在折叠层而不是工具层，是因为客户端可以经 `/api/atoms` 直提原子（查看器就是这么做的），
     // 只改工具层会漏掉那条路径 ✓。
     if kind == AtomKind::Erase {
@@ -2098,8 +2000,6 @@ pub(crate) fn check_instance_cycle(
                 };
                 cursor = next.to_owned();
             }
-            // 非实例（或尚不存在 ✓）：链到此为止 ✓。
-            // **master 暂时不存在不算错** ✓ —— 引用在写入时必须存在 ✓（12.2 ✓），
             // 但**删除**它之后引用仍在 ✓，渲染时解析不到就什么都不画 ✓（见 `render.rs` ✓）。
             _ => break,
         }
@@ -2191,7 +2091,6 @@ fn apply_geometry(state: &mut DocumentState, atom: &Atom) -> Result<()> {
     let flat = flatten_transform(&affine);
     let new_width = payload_u64(&atom.payload, "new_width").unwrap_or(0);
     let new_height = payload_u64(&atom.payload, "new_height").unwrap_or(0);
-    // **不许 `as u32` 回绕** ✓（与 `precondition` 的上界检查配对）：`2^32 + 1` 截断成 1
     // 会把画布悄悄改成 1×1 —— 比报错糟得多。门禁已先拒；这里是重放期的纵深防御。
     let (Ok(new_width), Ok(new_height)) = (u32::try_from(new_width), u32::try_from(new_height))
     else {
@@ -2343,10 +2242,6 @@ fn parse_selection(
         blobs,
         // Q2：`create_mask(from_selection)` / `create_selection(from_mask)` 互转时
         // 携带位图增量链（`paint_mask` 的 patches）。
-        // **坏 `patches` 必须报错** ✓（第 710 轮；外部审计 R-13）
-        //   **⇒ 缺陷**：原来 `.ok()` 把解析失败**静默**变成空 `Vec` ✗ ⇒ 携带位图增量的
-        //     `create_mask(from_selection)`／`create_selection(from_mask)` 会**丢掉整条增量链** ✓
-        //     而调用方看到 `ok:true` ✗（对比 `parse_mask_patch` 的严格口径 ✓）。
         patches: match atom.payload.get("patches") {
             None | Some(Value::Null) => Vec::new(),
             Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
@@ -2437,10 +2332,8 @@ fn supersede_object(
 
 fn apply_property_to_object(object: &mut Object, key: &str, value: &Value) {
     match key {
-        // **非布尔 ⇒ 保持旧值** ✗→✓（第 1440 轮审计）：原来 `unwrap_or(true)`
         // 会把 `"visible": "yes"` 静默画成**显示** —— 画错东西且无信号，
         // 正是本仓禁忌的静默降级。提交层现已直接拒绝非法值（`log.rs` 的
-        // `validate_property_values`），这里对**手工日志**保持"不动"而非"猜默认" ✓。
         "visible" => {
             if let Some(flag) = value.as_bool() {
                 object.visible = flag;
@@ -2492,7 +2385,6 @@ fn as_object_mut(value: &mut Value) -> Option<&mut Map<String, Value>> {
 
 fn apply_property_to_layer(layer: &mut Layer, key: &str, value: &Value) {
     match key {
-        // 与对象侧同纪律：**非布尔保持旧值**，不 `unwrap_or` 猜默认 ✓（第 1440 轮）。
         "visible" => {
             if let Some(flag) = value.as_bool() {
                 layer.visible = flag;
@@ -2539,9 +2431,6 @@ fn apply_property_to_layer(layer: &mut Layer, key: &str, value: &Value) {
 
 /// 图层 tombstone 级联：后代图层与其中的对象一并标记，避免产生孤儿引用。
 fn tombstone_layer(state: &mut DocumentState, layer_id: &str, atom_id: &str) {
-    // **★ 必须去重 ✗ ★**（2026-10-28，审计 Batch 2）：父链可以成环 ✓（旧数据／直接写日志的原子 ✓）
-    // ⇒ 没有 `seen` 时 `targets` 会**无限增长**（同一对父子每轮各加一次 ✓）⇒ 删除一个图层就把进程拖死 ✗。
-    // 写入闸（`check_layer_parent_cycle` ✓）只保证**新**原子不成环 ✗ —— 旧文档里的环仍会走到这里 ✓。
     let mut targets = vec![layer_id.to_owned()];
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     seen.insert(layer_id.to_owned());
@@ -2804,7 +2693,6 @@ mod tests {
         let error = apply(&mut state, &atom(AtomKind::CreateSelection, "a_bad", bad))
             .expect_err("坏 patches 必须报错（不许静默丢弃整条增量链）");
         assert_eq!(error.code, ErrorCode::InvalidArgument, "{error:?}");
-        // 缺字段 ⇒ 允许（老日志没有 patches ✓）
         let ok = json!({
             "selection_id": "sel_ok",
             "shape": {"kind": "rect", "x": 0.0, "y": 0.0, "w": 8.0, "h": 8.0},
@@ -2918,7 +2806,6 @@ mod tests {
         assert!(!state.selection_alive("sel_1"), "折叠后该选区应是墓碑");
         assert!(!state.mask_alive("mask_1"), "折叠后该蒙版应是墓碑");
 
-        // 同一个 id **重新创建必须被接受** ✓（这才是"删除可撤销、但 id 不报废"的语义 ✓）。
         let again = atom(
             AtomKind::CreateSelection,
             "a_sel_again",
@@ -2941,7 +2828,6 @@ mod tests {
         );
         precondition(&state, &mask_again).expect("已删除的蒙版 id 必须可以重新创建");
 
-        // 但**存活**的那一个仍然要拒 ✗ —— 否则就是无声覆盖用户正在用的选区 ✓。
         let alive = atom(
             AtomKind::CreateSelection,
             "a_sel_dup",
@@ -3176,7 +3062,6 @@ mod tests {
             !result.state.objects["obj_1"].enabled,
             "enabled=false 必须落到对象上"
         );
-        // 手工日志里的非法值（提交层会拒绝，这里是重放纵深防御 ✓）：
         // 与 visible 同纪律，非布尔保持旧值，不许猜默认。
         push(
             &mut atoms,
@@ -3206,8 +3091,6 @@ mod tests {
                 json!({"object_id": "obj_1", "key": "visible", "value": false}),
             ),
         );
-        // 手工日志里的非法值（提交层会拒绝，这里是重放纵深防御 ✓）：
-        // 旧实现 `unwrap_or(true)` 会把隐藏的对象**静默画成显示** ✗。
         push(
             &mut atoms,
             atom(
@@ -3276,7 +3159,6 @@ mod tests {
         let mut incremental = EffectiveActions::default();
         for chunk in full.chunks(2) {
             if incremental.extend(chunk, &log, 0).is_none() {
-                // "撤销撤销"⇒ 调用方整表重算（这里重算到该 chunk 末尾）。
                 let upto = chunk.last().unwrap().seq;
                 incremental = EffectiveActions::from_atoms(log.atoms_upto(upto));
             }
@@ -3619,7 +3501,6 @@ mod tests {
         );
         let folded = fold(&atoms);
         let mut state = folded.state;
-        // 直接改内存状态模拟旧数据（写入闸不会让这条进日志 ✓，所以只能从这里造 ✓）。
         state.layers.get_mut("g1").unwrap().parent_id = Some("g2".to_owned());
         let result = fold_atoms(
             state,
@@ -3656,7 +3537,6 @@ mod tests {
         }
         let state = fold(&atoms).state;
 
-        // ① 沿着父链走回自己：把 l0 挂到 l64 下面 ⇒ l64 → … → l0 回到自己。
         let error = check_layer_parent_cycle(&state, "l0", "l64").unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument, "{error:?}");
         let detail = error.context.detail.clone().unwrap_or_default();
@@ -3670,12 +3550,10 @@ mod tests {
         let detail = error.context.detail.clone().unwrap_or_default();
         assert!(detail.contains("已经成环"), "{detail}");
 
-        // ③ 深度：65 层父链 ⇒ 拒绝（上限 64）。
         let error = check_layer_parent_cycle(&state, "new_layer", "l64").unwrap_err();
         let detail = error.context.detail.clone().unwrap_or_default();
         assert!(detail.contains("过深"), "{detail}");
 
-        // ④ 64 层父链（l0..l63）⇒ 放行。
         assert!(check_layer_parent_cycle(&state, "new_layer", "l63").is_ok());
     }
 
@@ -4721,7 +4599,6 @@ mod tests {
             ),
         );
         let result = fold(&atoms);
-        // 非平移仿射 + 带 patch 的蒙版 + 载荷里没有 mask_patches ⇒ 原子被跳过并留警告。
         assert!(
             !result.warnings.is_empty(),
             "必须留可观测信号，不能静默接受"

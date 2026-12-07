@@ -1,17 +1,8 @@
 #!/usr/bin/env node
-// **★ 服务端 `verify_package`（期 2 块 3，D2）** ✓
-//   样本包（2 笔 import）⇒ `missing_body==0` + `missing_derived==2` + 恒等式；
-//   剔一个真在用本体 ⇒ `missing_body` +1 且 `complete` 翻转；
-//   朴素口径（只认 `blob_hash`/`blobs`）对照 ⇒ 必须报缺 0（证明它漏检）；
-//   `check_package.py` 独立口径对照 ⇒ 两处不一致即红。
 //
-// **变异点**：分类器把 `tiles` 当成本体 ⇒ `missing_body` 变 2 ⇒ 红；
-// 把文本口径改成只扫 `blob_hash` ⇒ `referenced` 塌掉、恒等式红 ✓。
 //
 // 用法：node scripts/tool-verify-package.mjs [--rounds 1]
 
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary } from "./lib/criteria-harness.mjs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -94,7 +85,6 @@ try {
   const call = async (tool, args) => (await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args || {}) })).json();
   await call("create_layer", { layer_id: "L", name: "L" });
-  // **两笔 import，各 64×64** ⇒ 每笔一个 tile 索引（`payload.tiles`），本体照装。
   const importRaw = async (id, x, color) => {
     const W = 64, H = 64;
     const px = Buffer.alloc(W * H * 4);
@@ -144,7 +134,6 @@ try {
     && report.missing_derived_hashes.every((h) => tiles.has(h)),
     "missing_derived 必须恰好是那两个 tile 索引", `${report.missing_derived_hashes.join(",").slice(0, 40)}…`);
 
-  // **朴素口径对照**：只认 `blob_hash`/`blobs` ⇒ 必须报缺 0（它漏掉了 tiles）。
   const members = tarList(pack);
   const present = new Set(members.filter((m) => m.includes("blobs/")).map((m) => m.split("/").pop()).filter((s) => s.length === 64));
   const naive = new Set();
@@ -167,12 +156,6 @@ try {
       `py ${py.missing}/${py.missing_body}/${py.missing_tile} vs 服务端 ${report.missing_total}/${report.missing_body}/${report.missing_derived}`);
   }
 
-  // **剔一个真在用本体** ⇒ `missing_body` +1 且 `complete` 翻转。
-  // **不要用 `tar --delete`** ✗（第 1132 轮整合实测）：本仓的包是**手写 tar**
-  //（无目录条目）⇒ GNU tar 的 `--delete` 会把归档重排坏（实测：要删的那条还在、
-  //  另一条被复制成两份）⇒ `missing_body` 永远是 0 ⇒ **判据假红** ✗。
-  // ⇒ 改成「解包 → 删文件 → 重新打包」；成员列表保持原样（不带 `./` 前缀 ✓）。
-  // ⇒ 并**排除 tile 索引**：只挑本体（`tiles` 集合里的不算 ✓），否则删的是派生 ⇒ 该红的是另一条 ✓。
   const bodyMember = members.find((m) => {
     if (!m.includes("blobs/")) return false;
     const h = m.split("/").pop();

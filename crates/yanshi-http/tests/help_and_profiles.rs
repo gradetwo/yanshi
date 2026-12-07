@@ -22,7 +22,6 @@ fn the_help_lists_every_profile() {
         missing.is_empty(),
         "这些 profile 没在 --help 里列出来：{missing:?}\n--- help ---\n{help}"
     );
-    // **且要说明缺省行为** ✓：用户最想问的正是"默认开了哪些" ✓。
     assert!(help.contains("缺省"), "应当说明缺省启用哪些：{help}");
     assert!(
         help.contains("semantic"),

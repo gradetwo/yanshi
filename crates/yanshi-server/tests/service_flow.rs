@@ -462,9 +462,7 @@ fn document_thumbnail_is_cover_whole_canvas_not_the_last_region() {
 
     // get_document 返回的是**文档级**缩略图（覆盖整幅画布，缺省 256），不是那张局部图。
     //
-    // **★ 第 247 轮：要图就得**说出来**✗ ★**（**预览解耦 ✓）：
     //   **∴ 不写 `preview_size` ⇒ **首次读只报 `pending`**（**不阻塞 ✓）✗ 而**本测试要的就是图** ✓
-    //     ⇒ **∴ 所以**显式传 `preview_size: 256`** ✓（**与 `tool-cold-open-budget.mjs` 的契约一致 ✓）
     let document = registry.call(
         &mut context,
         "get_document",
@@ -1310,10 +1308,6 @@ fn suggestions_are_recorded_listed_and_rejected() {
     assert_eq!(rejected["ok"], json!(true), "{rejected}");
     assert_eq!(rejected["reason"], json!("方向不对"));
     // 两个：
-    //  * 用例里显式带 `suggestion_id` 创建的那条 ✓；
-    //  * 以及 `suggest{annotation_id}` 关联的那条 ✓ —— 本轮补上了「标注 → 建议」的**回写**
-    //    （设计 4.6 的 `Annotation.suggestion_id` 字段此前永远是 None ✗），
-    //    于是这条标注现在也真正引用了该建议，按设计同样应被置为 rejected ✓。
     assert_eq!(
         rejected["rejected_annotations"].as_array().unwrap().len(),
         2,
@@ -1776,8 +1770,6 @@ fn accept_suggestion_replays_the_patch_and_resolves_annotations() {
         2,
         "{accepted}"
     );
-    // 同上：`suggest{annotation_id}` 现在会回写标注的 `suggestion_id` ✓，
-    // 因此引用该建议的标注有两条，都应被置为 resolved ✓。
     assert_eq!(
         accepted["resolved_annotations"].as_array().unwrap().len(),
         2,
@@ -1973,10 +1965,6 @@ fn batch_accept_and_suggestion_paging() {
 
     // 三条可接受的建议 + 一条坏的（未知建议 id）。
     let mut ids = Vec::new();
-    // **每个效果只能收到**它自己的**键** ✓（第 1519 轮修）：
-    //   原来三个效果**共用** `{"amount":1.2,"black":0.0,"white":1.0}` ✗ ⇒
-    //   **每个效果都在静默忽略自己不认识的两个键** ⇒ 而那正是新检查要拒的 ✓
-    //   ⇒ 所以改成**按效果给参数** ✓（这也让断言真的在验东西）
     for (adjustment, params) in [
         ("invert", json!({})),
         ("saturation", json!({"amount": 1.2})),

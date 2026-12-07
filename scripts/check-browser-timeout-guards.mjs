@@ -1,21 +1,11 @@
 #!/usr/bin/env node
 // **每个 browser-* 判据都要有**总超时守卫**（L-3 收尾）**
 //
-// **⇒ 为什么** ✗：这些判据要连 CDP 浏览器 ✓ ⇒ 浏览器/页面起不来时它们可能**一直等**
-//   ⇒ 运行器的外部 `timeout` 到点会把它们**当失败（EXIT=124）** ✗
-//   ⇒ 而本仓约定是「判据自己跑不了 ⇒ `exit(3)` 并说**不是产品问题**」✓
-//   ⇒ **∴ 有守卫** ＝ 到点**退回 3**（本次没验）＋ **不是冒充产品失败** ✓。
 //
-// **⇒ 判什么**（开集，新判据漏守卫会当场红 ✓）：
 //   ① 每个 `scripts/browser-*.mjs` 里都有**一个顶层** `const X = setTimeout(() => { … })`；
 //   ② 它的回调里**既有** `process.exit(3)` **又有**「不是产品」这句自述
-//      （只说 exit(3) 而不解释 ⇒ 读者会以为产品失败 ✗）。
 //
-// **⇒ 不判什么**：不判时长（各条预算不同 ✓）；不证明浏览器真的会被杀掉 ——
-//   那是 `run-criteria.sh` 的外部 `timeout` 的事 ✓，这里只守「有自述、退 3」这个结构。
 //
-// **⇒ 变异**（`--self-test` 用合成源码验 ✓）：
-//   ① 删掉守卫 ⇒ 红；② 回调里没有「不是产品」⇒ 红；③ 退 1 而不是 3 ⇒ 红。
 //
 // 用法：node scripts/check-browser-timeout-guards.mjs [--self-test]
 // 退出码：0 = 每个 browser-* 都有守卫｜1 = 有判据缺守卫/守卫不自述｜3 = 读不到 scripts/（不可判）
@@ -32,8 +22,6 @@ export function judge(files) {
   const silent = [];
   const wrongCode = [];
   // 顶层 `const X = setTimeout(() => {`，再在它后面一段窗口里找退 3 与自述。
-  // **不按 `},` 截回调体** ✗：回调里可能嵌对象/调用（如 `fetch(..., {headers: {...}, body})`）
-  // ⇒ 第一次 `},` 落在那里面 ⇒ 截短了就看漏后面的 `process.exit(3)`（实测：browser-reference-decode ✓）。
   const WATCHDOG = /(?:^|\n)(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*setTimeout\s*\(\s*\(\s*\)\s*=>\s*\{/;
   for (const { name, source } of files) {
     const match = source.match(WATCHDOG);
@@ -102,7 +90,6 @@ try {
   console.error(`  ⊘ 不可判：读不到 scripts/（${error.message}）（不是产品问题）`);
   process.exit(3);
 }
-// 集合为空 ⇒ 判据没在验任何东西（四层齐之「输入能触发」）。
 if (names.length === 0) {
   console.error("  ⊘ 不可判：scripts/ 下没有 browser-*.mjs（不是产品问题）");
   process.exit(3);

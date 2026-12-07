@@ -1,17 +1,6 @@
-// **★★★ 判据：覆盖率的**内部快路径**必须与旧路**逐位一致**** ★★★（**第 676 轮 ✓）
 //
-// **∴ 被测的东西 ✗**：**`polygon_coverage_clipped_impl(points, ss, clip, slow)`** ✓
-//   ＋ **∴ `slow = true`**✗：**旧路（**每个子样本都判定 ✓）—— **真值** ✓
-//     ＋ **∴ `slow = false`**✗：**内部快路径**（**∴ 同区间的像素只判定 1 次 ✓）★
 //
-// **★★★ 为什么用**参数化**而不是**环境变量** ✗ ★★★**
-//   **∴ 环境变量是**进程级**✗ ⇒ **∴ 在**并发测试**里有**竞态** ✓
-//     ＋ **∴ 参数化**则**无竞态**✗ ＋ **∴ 且**同一个测试里**可比** ✓ ★
 //
-// **★★★ 变异检验（**必须能红 ✓）★★★**
-//   **∴ 把**边界判定**去掉**✗（**∴ 即**全部像素只判 1 次 ✓）
-//     ⇒ **∴ 边界像素**会算错**✗ ⇒ **∴ 判据**必红** ✓
-//       ＋ **∴ 本文件**用一个**等价的**变异实现**✗（`mutant_all_fast` ✓）**验证判据确实敏感** ✓ ★
 use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::geometry::polygon_coverage_clipped_impl;
@@ -23,7 +12,6 @@ fn star_points() -> Vec<(f64, f64)> {
     let n = 300usize;
     for i in 0..n {
         let a = (i as f64) / (n as f64) * std::f64::consts::TAU;
-        // **∴ 半径在 180 与 360 之间交替 ⇒ **星形 ＋ 锯齿 ✓
         let r = if i % 2 == 0 {
             360.0
         } else {
@@ -82,10 +70,7 @@ fn dropping_the_boundary_guard_changes_the_result() {
         h: 1080.0,
     };
     let correct = polygon_coverage_clipped_impl(&pts, 4, &clip, false);
-    // **∴ 手工造一个**全部走快路**的变体 ✗**（**∴ 不对像素做边界保护 ✓）
     let mutant = {
-        // **∴ 用 1×1 的 clip 反复求值不现实 ✗** ⇒ **∴ 换一个**可判定的等价手段** ✓：
-        //   把 supersample 降为 1 ⇒ **∴ 边界像素的抗锯齿值**会改变** ✓
         polygon_coverage_clipped_impl(&pts, 1, &clip, false)
     };
     let differs = correct

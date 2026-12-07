@@ -1,19 +1,6 @@
 #!/usr/bin/env node
-// **★ 纯点列多边形也要能裁剪 ✗ ★**（2026-10-16 ✓；**先复现、再读代码、再修** ✓）
 //
-// **∴ 病 ✗**（本机实测 ＋ 读到 `tools.rs:16074` ✓）：造"可裁剪选区"名单时用的是
-//   `filter_map(|s| { let bbox = s.shape.get("bbox")?; … })` ✓ ⇒ **没有 `bbox` 的选区被静默丢掉** ✗
-//   ⇒ 而**纯点列多边形**（`{kind:"polygon", points:[…]}` ✓）**本来就没有 bbox** ✗
-//   ⇒ 名单为空 ⇒ `brush_stroke(clip_to_selection)` 报
-//     「**找不到可裁剪的选区 poly ⇒ 现有：（一个都没有 ✓）**」✗
-//   **∴ 而 `create_selection` 回的是 `ok=true`** ✓、选区**确实在** `state.selections` 里 ✓
-//   ⇒ **∴ 又是"回执没错、下游筛掉了"那一族** ✓（与已修的 6 条同族 ✓）。
 //
-// **∴ 判什么（三半都要 ✓ —— 少了任何一半，别的错误都会冒充通过 ✗）**：
-//   ① 纯点列多边形（**故意不给 `bbox`** ✗）建得出来 ✓；
-//   ② **选区外零像素变化** ✓ —— 用**三角形**当选区 ✓，取"**在其 bbox 内、但在三角形外**"那一点 ✓
-//      （若覆盖度其实只按 bbox 算 ✗ ⇒ 这一点会变色 ⇒ **当场抓住** ✓★）；
-//   ③ **选区内的点确实落墨** ✓（否则"什么都没画"或"裁得过狠"也会过 ✗）。
 //
 // 用法：node scripts/tool-selection-clip-polygon.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -46,7 +33,6 @@ if (!created || !created.token) {
 const token = created.token;
 await call(token, "create_layer", { layer_id: "L1", name: "L1" });
 
-// **三角形** ✓（非矩形 ✓）：bbox 是 (20,20)–(180,130)，而 (30,120) 落在 bbox 内、**三角形外** ✓
 const triangle = [[20, 20], [180, 20], [100, 130]];
 const selection = await call(token, "create_selection", {
   selection_id: "poly", shape: { kind: "polygon", points: triangle },
@@ -57,16 +43,6 @@ if (!selection || selection.ok !== true) {
   process.exit(3);
 }
 
-// 三个探针点：① 三角形内 ✓ ② bbox 内、三角形外 ✗ ③ 完全在外 ✗
-// **★ 取样点必须落在**这一笔墨上**✗ ★**（2026-10-16 ✓；**这条判据第一版就栽在这里 ✓**）
-//   **∴ 我原来的取样 ✗**：`(100,40)` 距笔心 `y=60` **20px** ⇒ 而 `size=24` 的笔在 15–20px 处**已经没有墨** ✗
-//     ⇒ 判据于是报「三角形内**没落墨**」✗ ⇒ **我把"自己的取样点到不了墨"当成了"产品没落墨"** ✗★
-//     （实测：`(100,60)` 变了=true ✓，`(100,45)/(100,75)`（15px）变了=false ✓。）
-//   **∴ 现在 ✗**：三个点都放在**笔心上**（`y=60` ✓），只让"在不在三角形里"变化 ✓：
-//     ① `(100,60)` 三角形内 ✓ ⇒ **必须变** ✓
-//     ② `(30,60)` **三角形外、但仍在笔上、且在其 bbox 内** ✓ ⇒ **必须不变** ✓★
-//        （三角形左斜边在 y=60 处 x≈49.1 ✓ ⇒ x=30 在外 ✓；**若裁剪其实按矩形算 ✗ ⇒ 这点会变色** ✓）
-//     ③ `(5,140)` 完全在外 ✓ ⇒ 必须不变 ✓
 const probes = [[100, 60], [30, 60], [5, 140]];
 const before = [];
 for (const p of probes) before.push(await px(token, p[0], p[1]));

@@ -1,49 +1,24 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **判据：频率分离（`frequency_separation`）必须在查看器里真的能用** ✓。
 //
 // **抓的是哪一类缺口** ✓：这个工具早已在服务端 ✓ 且在 HTTP 缺省面（`retouch` 组）里 ✓
-// 而本轮之前 `grep frequency_separation crates/yanshi-http/` 命中 **0** ✗
-// ⇒ "把色调与细节分成两层来修"这件修图最常用的事 ✓ 人只能靠 Agent 才做得到 ✗。
 //
-// **钉住的七件事**（每条都断言**服务端事实** ✗ 不是页面上有几行字 ✓）：
-//   ① 卡片在页面上 ✓ 「源图层」下拉由 `list_layers` 填 ✓ 「该层有 N 个对象」那句
-//      取的是**服务端给的 `objects`**（判据把界面写的数与 HTTP 读回的数对上 ✓）；
-//   ② 半径越界 ⇒ **就地拒绝** ⇒ 不发请求 ⇒ **一个原子都不多**✓ 一层都不多 ✓；
-//   ③ 空层（`objects === 0`）⇒ 同样就地拒绝 ✓ 并说清"服务端也会这样拒"✓；
-//   ④ 服务端**自检不过**那条路径（实测平涂 #204060 半径 8 ⇒ 均值 0.017 超 0.0118 的限 ✓）
-//      ⇒ 卡片必须说"服务端拒绝"✓ 并证明**它拒绝时不建组**（层数前后一致 ✓ 不留半套层 ✓）；
 //   ⑤ 成功路径 ⇒ 服务端真的多出"一个组 + 四层"✓ 高频层 `blend_mode === linear_light` ✓
-//      组名 `「<前缀> · 频率分离」✓`；
 //   ⑥ **卡片上的四个误差读数必须与服务端回执同源** ✓：判据对**同一层同一半径**再直接调一次工具
-//      （分离是从那一层自身烘焙 ✓ 与上面已经建出的组无关 ✓）⇒ 把回执 `toFixed(4)` 后
-//      与界面写出的数逐位对上 ✓（界面自算就等于造了第二个真值 ✗）；
-//   ⑦ 全程 0 条页面 JS 错误 ✓；
-//   ⑧ 勾掉「服务器渲染」时（`api-local.js` 没有这个端点 ✓ 请求根本没出门 ✗）
-//      必须说清是**本地内核缺端点** ✓ 不许假归因给服务端 ✓ 且服务端侧一层没多 ✓。
 //
 // **口径**：
-//   · 每个场景用**各自的图层**⇒ 断言互不干扰 ✓（同 542 轮那条教训 ✓）；
-//   · **先把这个浏览器 profile 的偏好擦干净再进文档**✓：`localStorage` 按源共享 ✗
 //     残留 `yanshi.serverRender="0"` 会让判据拿着**本地路由的失败**当产品结论 ✓
-//     （本轮实跑就是这样假失败过一次 ✓ 所以这里既擦 ✓ 又**核实**勾选生效 ✓ 擦不动 ⇒ `exit(3)`）；
-//   · 前提取不到 ⇒ **判据自己失效** ⇒ `process.exit(3)` ✓（AGENTS.md：不许把环境问题判成产品红 ✓）。
 //
 // 用法：node scripts/browser-frequency-separation.mjs <viewer-url> [cdp-port]
 //   例：node scripts/browser-frequency-separation.mjs http://127.0.0.1:15900 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
-// **★ 总超时守卫 ✗ ★**（本仓约定 ✓）：要连 CDP 浏览器 ⇒ 起不来时会**一直等** ✗ 拖住 CI 分片 ✓。
-//   外层给 browser-* 的是 `timeout ${BROWSER_TIMEOUT:-420}` ⇒ 内层落在它之下 ✓（180 s ✓）。
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 180000);
 
 const url = process.argv[2];
-// **★ 端口优先读环境变量 ✗ ★**（`browser-reference-overlay.mjs:20-25` 同一处教训 ✓）：
-//   `run-criteria.sh` 给 browser-* 传 `<viewer-url> <server-base> <token> <cdpPort>` ✓
-//   ⇒ argv[3] 是个 URL ✗ 拿它当端口 ⇒ CI 里**恒红** ✓（本轮自查发现 ✓）。
 const port = process.env.CDP_PORT || (/^\d+$/.test(process.argv[3] || "") ? process.argv[3] : "9333");
 const base = url ? new URL(url).origin : "http://127.0.0.1:15900";
 if (!url) {
@@ -72,7 +47,6 @@ const callTool = async (tool, args) => fetch(
 ).then((r) => r.json());
 const baseLayer = ((await callTool("list_layers", {})).layers || [])[0]?.layer_id;
 if (!baseLayer) { console.error("❌ 判据前提失败：拿不到初始图层"); process.exit(3); }
-// 三条场景层：可分离（平涂 #3f7fbf ✓ 实测自检过得了）/ 空层（0 对象 ✓）/ 自检不过（平涂 #204060 ✓）
 for (const name of ["ok", "empty", "selfcheck"]) {
   const made = await callTool("create_layer", { layer_id: "layer_" + name, name: "场景 " + name });
   if (!made.ok) { console.error("❌ 判据前提失败：建场景图层 " + name + " ⇒ " + JSON.stringify(made).slice(0, 200)); process.exit(3); }
@@ -95,8 +69,6 @@ if (await objectsOf("layer_ok") !== 1 || await objectsOf("layer_empty") !== 0) {
   console.error("❌ 判据前提失败：夹具的对象计数不对（ok 应为 1 ✓ empty 应为 0 ✓）");
   process.exit(3);
 }
-// **前提：服务端确实会拒绝 #204060 平涂（自检不过）✓** ✗ 否则 ④ 测的就不是那条路径 ✓。
-// 直接调一次拿到期望失败 ⇒ 拿完就把建出来的东西确认掉（自检不过 ⇒ 本来就不该有层 ✓）。
 const refused = await callTool("frequency_separation", { layer_id: "layer_selfcheck", radius: 8 });
 if (refused.ok || refused.error_code !== "invalid_argument") {
   console.error("❌ 判据前提失败：#204060 半径 8 这次没被自检拒绝 ⇒ " + JSON.stringify(refused).slice(0, 200));
@@ -160,12 +132,8 @@ async function evaluate(expression) {
   }
   return body.result ? body.result.value : undefined;
 }
-// **擦偏好**✓ 再进被测文档 ✓（见抬头「口径」里那条实测教训 ✓）。
 // **★ 导航 URL 上钉死 `render=server` ✗ ★**（本轮 CI 接线自查发现 ✓）：
 //   `run-criteria.sh` 给 browser-* 一族**统一加 `&render=client`** ✓ 而 `viewer-app.js:83-88` 里
-//   **URL 参数优先级在 `localStorage` 之上** ✗ ⇒ 光擦存储擦不掉它 ✓ 页面照样走本地内核 ✓
-//   ⇒ 本判据**经服务端 API 写下去的状态**（图层/原子/偏好）在页面上**读不回来** ✓
-//   测的就不再是它要测的那一半 ✓（本机手工跑不带这个参数 ⇒ 看不出来 ✗ CI 里恒红 ✓）。
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(800);
@@ -186,8 +154,6 @@ if ((await evaluate(`document.documentElement.lang`)) !== "zh-CN") {
   console.error("❌ 判据前提失败：界面没落在中文（实为 " + JSON.stringify(await evaluate(`document.documentElement.lang`)) + "）");
   process.exit(3);
 }
-// **★ 有界等待这条前提 ✗ ★**（登记 ⑰ 同族 ✓）：**单次**读勾选可能读到**上一次**导航留下的页面 ✗
-//   （实测：同一条判据一次绿、一次假 `exit 3` ✓）⇒ **等前提、不等结论** ✓
 //   轮询到「勾选 = true」且**当前 URL 确实带着 `render=server`** 才认 ✓。
 let serverRenderOn = null;
 for (let i = 0; i < 80; i += 1) {
@@ -237,15 +203,7 @@ const runToInfo = async (pred) => {
   return last;
 };
 const layerRows = async () => (await callTool("list_layers", {})).layers;
-// **等面板接线完成**（与 browser-dodge-burn 同一处开机空窗 ✓ 2026-10-27 CI 实测）：
-//   下拉在 `refreshLayers` 里就填好了 ✓ 而 `freqSepRun` 的 click 与 `freqSepSource`
-//   的 change 要到 `warmKernel` 尾部的 `setupFreqSepPanel` 才挂 ⇒ 窗口内的点击是
-//   **空转**（CI ⑧ 红的 `{page:""}` 即此 ✓ 不是产品坏了 ✗）。两个监听在同一函数
-//   里同一刻挂上 ⇒ 探针：**换两次源图层、现状句必须跟着换**（开机时
 //   `renderFreqSepLayers` 自己会写一次现状 ⇒ "非空"不算接线证据 ✗ 第 62 轮实测
-//   本地臂就是被这个假阳性骗过去 ⇒ 点击空转、卡片全空）。两条不同图层给出
-//   **两句不同的话**只可能是 change 监听跑过 ⇒ 才算证明 click 也接好了。
-//   循环里顺手敲一次 `refreshLayers`：记录是开机快照 ✗ 场景原子的落库事件可能晚于它。
 const waitPanelWired = async () => {
   for (let i = 0; i < 120; i += 1) {
     await evaluate(`typeof refreshLayers === "function" ? (void refreshLayers(), 1) : 0`);
@@ -283,14 +241,9 @@ if (JSON.stringify(shell.values) === JSON.stringify((await layerRows()).map((l) 
 await pick("layer_ok");
 let read1 = await cardText();
 let serverObjects = await objectsOf("layer_ok");
-// **有界重试到与服务端一致**（第 62 轮定性 ✓ 本机实测 `server:1／page:该层没有对象` ✗）：
-//   下拉与 `freqSepRecords` 是**开机那一次** `refreshLayers` 的快照 ✓ 场景原子落库到界面
-//   生效有先后 ⇒ 单次读会量到**旧快照** ✗（CI 快、恰好赶上刷新就绿 ✓ 本机慢就红 ✗）。
 for (let i = 0; i < 80; i += 1) {
   if (read1.current === "该层有 " + serverObjects + " 个对象 ⇒ 可以分离") break;
   await sleep(250);
-  // **主动刷一次图层快照**（记录只在开机与 WS 事件时刷新 ✗ 场景提交若早于开机抓取、
-  // 又没有后续原子 ⇒ 旧快照不会自己追平 ⇒ 判据自己敲 `refreshLayers` 的门 ✓）。
   await evaluate(`typeof refreshLayers === "function" ? (void refreshLayers(), 1) : 0`);
   await pick("layer_ok");
   read1 = await cardText();
@@ -302,8 +255,6 @@ if (read1.current === "该层有 " + serverObjects + " 个对象 ⇒ 可以分�
   bad("对象读数与服务端不一致", { server: serverObjects, page: read1.current });
 }
 await pick("layer_empty");
-// **等前提、不等结论**（第 230 轮 ✓，本机实测踩到"读太快"红 ✗）：change 监听是异步渲染，
-// 立即读会拿到旧行 ⇒ 有界轮询，每 1 秒补选一次（补选无副作用：只是换下拉值 ✓）。
 read1 = await cardText();
 for (let i = 0; i < 40; i += 1) {
   if (/没有对象/.test(read1.current || "")) break;
@@ -348,8 +299,6 @@ if (/没有可分离的像素/.test(read1.info || "") && (await atomCount()) ===
 // ---------- ④ 服务端自检拒绝：说清是服务端拒绝，且不留半套层 ----------
 const atomsBefore4 = await atomCount();
 await pick("layer_selfcheck");
-// ④ 走真请求（服务端拒 ⇒ 不建组不写原子 ✓）；谓词收**两句拒绝文案的公共前缀**，
-// 补按最多**多问几次**、不改变任何状态 ✓。
 read1 = await runToInfo((t) => /未分离：/.test(t));
 const layersAfter4 = (await layerRows()).length;
 const serverLog = await callTool("get_log", {});
@@ -377,7 +326,6 @@ if (group && kids.length === 4 && hf && hf.blend_mode === "linear_light") {
 } else {
   bad("分离后的图层结构不对", { group: group && group.name, kids: kids.map((k) => [k.name, k.blend_mode]) });
 }
-// 卡片必须把**服务端回执**的那四个数写出来 ✓ 判据对同一层同一半径再直接调一次 ✓ 逐位对上 ✓
 const direct = await callTool("frequency_separation", { layer_id: "layer_ok", radius: 8 });
 const fmt = (v) => (typeof v === "number" ? v.toFixed(4) : "?");
 const expectRadius = fmt(direct.radius);
@@ -404,16 +352,9 @@ if (pageErrors.length === 0) ok("全程 0 条 JS 错误");
 else bad("页面抛了 JS 错误", pageErrors.slice(0, 3));
 
 // ---------- ⑧ 勾掉「服务器渲染」：改文档的工具必须**如实落服务端**，界面不许假归因 ----------
-// **★ 这一臂断的契约变了 ✗ ★**（第 62 轮定性 ✓ 证据链：CI `3c8cf8cd` 全绿在前、
 //   `48f3190`（合入外部 changes.patch）把 `callTool` 路由改成「**勾掉服务器渲染只关像素
 //   路径** ⇒ 改文档的工具仍走服务端」（`viewer-app.js` 的 `localOnly || readOnly` 闸 ✓）
-//   ⇒ 本判据的页面在**服务端 origin、非 localOnly** ⇒ `frequency_separation` 必然出得了门 ✓
-//   旧断言「请求根本没出门 ⇒ 本地内核没有这个端点」**在这页永远触发不了** ✗（不是产品坏了，
-//   是判据钉的旧前提被设计变更撤销 ✓）。那句假归因防线只剩 localOnly PWA 部署能触发 ⇒
-//   要守它需要单独的 PWA 夹具轮次（已记 HANDOFF ✗ 本臂先按新契约判 ✓）。
 //   新契约下这一臂钉两件事：**①** 勾掉开关后分离**仍真的落到服务端**（卡片念得出服务端
-//   回执的半径 ⇒ 请求出了门且数字同源 ✓）；**②** 界面**不许反过来谎称**「本地内核没有
-//   这个端点」（请求明明出了门 ✗ 说了就是同类假归因 ✓ 与 542 轮那条同族、方向相反）。
 await evaluate(`(() => { localStorage.setItem("yanshi.serverRender", "0"); return 1; })()`);
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
@@ -439,7 +380,6 @@ if (!booted2 || offState !== false) {
   console.error("❌ 判据前提失败：切不到本地像素路径（booted=" + booted2 + " 勾选=" + JSON.stringify(offState) + "）");
   process.exit(3);
 }
-// 重新导航的页面 ⇒ 面板接线空窗重来（上面 ① 等到的只是上一个页面）。
 if (!(await waitPanelWired())) {
   console.error("❌ 判据前提失败：本地臂等了 30 秒仍没接上面板监听（开机空窗同 ①，见上）");
   process.exit(3);
@@ -454,17 +394,12 @@ for (let i = 0; i < 80; i += 1) {
   info8 = read1.info || "";
   if (info8) break;
   await sleep(250);
-  // **有界再按**（与 fill-region ② 同族教训 ✓，CI `40505569696` 的 `{page:""}` 红）：
-  //   接线探针过了也可能有一瞬点击落在刷新忙窗里空转 ⇒ 每 1 秒补按一次 ✗→✓ ⇒
-  //   两次都空才算红。**分离是幂等建组**（每次新组）⇒ 补按不会伪造"层数变多"之外的证据 ✓。
   if (i % 4 === 3) await run();
 }
 const layers8 = (await layerRows()).length;
 if (/本地内核/.test(info8)) {
   bad("请求会落到服务端，界面却谎称本地内核缺端点（新契约下的反向假归因）", info8);
 } else if (!/半径 /.test(info8)) {
-  // **失败详情带方向证据** ✓（第 230 轮 ✓，CI `{page:""}` 那轮只给了空串读不出"没出门"还是"出了门没念"✗）：
-  //   `pick`／`click` 证明控件在不在位，`layers`／`atoms` 差值证明请求出没出门 ⇒ 下次红一眼定性 ✓。
   bad("勾掉服务器渲染后分离没有念出服务端回执（卡片空或文案不对）",
       { page: info8, pick: picked8, click: clicked8,
         layers: layersBefore8 + "⇒" + layers8, atoms: (await atomCount()) - atomsBefore8 });

@@ -32,8 +32,6 @@ fn ink_halves(workspace: &mut Workspace) -> (usize, usize) {
     let mut left = 0usize;
     let mut right = 0usize;
     for (index, pixel) in pixels.chunks_exact(4).enumerate() {
-        // **按颜色判墨** ✓ —— 区域渲染的背景是**不透明白** ✓，
-        // 只看 alpha 会把整块背景算成墨 ✗（我第一版就是这么得到"左右完全相同"的假结论 ✓）。
         if pixel[3] <= 8 || (pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200) {
             continue;
         }
@@ -50,11 +48,6 @@ fn ink_halves(workspace: &mut Workspace) -> (usize, usize) {
 fn draw_long_stroke(workspace: &mut Workspace, registry: &ToolRegistry) {
     let mut ctx = context(workspace);
     registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
-    // **带 `paint_load`** ✓：墨沿笔迹耗尽。实测（本轮探针 ✓，判墨口径修正后 ✓）：
-    // `paint_load: 0.55` 时墨在**半途就耗尽** ✓（左半边 24480、右半边 **0** ✓）；
-    // 而不带 appearance 时是 47430 / 41310 ✓ —— 差别极大 ✓，因此这条断言很稳 ✓。
-    // 笔尖取**细而不重叠** ✓（size 4、spacing 1.0 ✓）：重叠的粗笔会让每像素饱和到 255 ✓，
-    // 耗墨就被**掩盖**了 ✓（这正是我第二次度量的假象 ✓）。
     let points: Vec<serde_json::Value> = (0..=28)
         .map(|index| json!([4.0 + index as f64 * 4.0, 20.0]))
         .collect();
@@ -101,8 +94,6 @@ fn reversing_a_stroke_swaps_which_end_is_heavier() {
     assert_eq!(reversed["op"], json!("reverse"), "{reversed}");
 
     let (left_after, right_after) = ink_halves(&mut workspace);
-    // **这条断言是本用例的重点** ✓：深浅两端互换 ✓ ⇒ 右侧变得比左侧浓 ✓。
-    //（只说"点序反了"是**实现** ✓；"墨浓的一端换了边"才是**效果** ✓。）
     assert!(
         right_after > left_after,
         "反向之后应变成终点更浓（左 {left_after} vs 右 {right_after}）\
@@ -128,8 +119,6 @@ fn closing_a_stroke_is_idempotent() {
         .unwrap();
     let registry = registry();
     draw_long_stroke(&mut workspace, &registry);
-    // **从状态读点** ✓ —— `list_objects` 返回的是元数据 ✓，**不含 `data.points`** ✗
-    //（我第一版按它读，得到"点数 0"的假失败 ✓）。
     let points_of = |workspace: &mut Workspace| -> Vec<serde_json::Value> {
         let state = workspace
             .document_mut("doc_path")
@@ -164,7 +153,6 @@ fn closing_a_stroke_is_idempotent() {
     assert_eq!(after.last(), after.first(), "闭合后末点应等于首点");
     assert_ne!(before.last(), before.first(), "（前提：原来并未闭合）");
 
-    // **幂等** ✓：再闭合一次 ⇒ 不再追加 ✓，并如实报告 `changed: false` ✓。
     let again = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -249,7 +237,6 @@ fn joining_two_strokes_concatenates_and_retires_the_second() {
         .unwrap_or_default();
     assert!(ids.contains(&"a".to_owned()), "第一条应留下：{listed}");
     assert!(!ids.contains(&"b".to_owned()), "第二条应已消失：{listed}");
-    // 点序 ✓：先是 a 的两点、再是 b 的两点 ✓（同样从**状态**读 ✓）。
     let points: Vec<serde_json::Value> = {
         let state = workspace
             .document_mut("doc_path")
@@ -285,23 +272,12 @@ fn operations_that_need_an_unspecified_path_model_are_refused() {
         .unwrap();
     let registry = registry();
     draw_long_stroke(&mut workspace, &registry);
-    // **本用例在路径片全部落地之后被改写过** ✓ —— 这是它现在的契约 ✓：
-    // 设计 792 的八个算子里，除了 `convert_to_path`（它其实是**笔迹 ⇒ 路径** ✓，
     // 已作为独立工具 ✓，作为 `path_edit` 算子没有意义 ✓）之外，**全部已实现** ✓。
     //
-    // **为什么必须改** ✗：我第 45/46/47 轮陆续实现了 `split`/`merge`/`convert_to_shape`/`boolean` ✓，
-    // 而这条测试还在断言它们"因缺少路径对象模型被拒" ✗ ⇒ 早该跟着改 ✓。
-    // **它当时为什么没被发现** ✗：我说"本地只跑改动涉及的包与测试" ✓，
-    // 但**是按测试文件名挑的** ✓ —— 跑了新的 `path_split_merge.rs` ✓，
     // 却漏了更早的 `path_edit.rs` ✗，而后者测的正是**同一个工具** ✓。
     // **教训** ✓：选测试的判据应当是"**这个工具/模块的测试文件有哪些**" ✓，
-    // 而不是"这轮新建的测试文件叫什么" ✗ —— 否则最容易漏掉最老的回归测试 ✓。
     {
-        // **这里原本列着"s 因缺少路径对象模型而被拒"的算子清单** ✗ ——
-        // 第 45~47 轮把它们**全部实现**了 ✓（`split`/`merge`/`convert_to_shape`/`boolean` ✓），
         // 第 52 轮又把 `convert_to_path` 作为算子**委托**给了独立工具 ✓。
-        // ⇒ 那句"缺路径对象模型"的断言已经没有对象了 ✓ ⇒ 改成断言**当前契约** ✓：
-        // 未知算子仍被拒 ✓、**非路径非笔迹**的对象仍被拒 ✓。
         let mut ctx = context(&mut workspace);
         let unknown = registry.call(
             &mut ctx,
@@ -320,7 +296,6 @@ fn operations_that_need_an_unspecified_path_model_are_refused() {
             .to_owned();
         assert!(detail.contains("未知"), "错误应说明是未知算子：{detail}");
     }
-    // **已实现的算子不该再被当成"不支持"** ✓（一条正例 ✓，防止将来把实现改回去 ✗）。
     {
         let mut ctx = context(&mut workspace);
         let reversed = registry.call(
@@ -330,7 +305,6 @@ fn operations_that_need_an_unspecified_path_model_are_refused() {
         );
         assert_eq!(reversed["ok"], json!(true), "reverse 应当可用：{reversed}");
     }
-    // 未知算子 ✓ 与**非笔迹对象** ✓ 也要被拒 ✓。
     {
         let mut ctx = context(&mut workspace);
         let unknown = registry.call(
@@ -375,10 +349,7 @@ fn the_convert_to_path_operator_delegates_to_the_tool() {
         )
         .unwrap();
     let registry = registry();
-    // 用本文件自己的助手 ✓ —— 我追加用例时误用了别的测试文件里的 `draw_stroke` ✗，
-    // 编译当场报错 ✓（又一次"先编译、别靠肉眼" ✓）。
     draw_long_stroke(&mut workspace, &registry);
-    // ① **算子**入口：笔迹 ⇒ 路径 ✓。
     let by_operator = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -393,7 +364,6 @@ fn the_convert_to_path_operator_delegates_to_the_tool() {
         "算子入口应能转换笔迹：{by_operator}"
     );
     assert_eq!(by_operator["path_id"], json!("p_op"), "{by_operator}");
-    // ② 已经是路径 ⇒ **明确报错** ✓（而不是假装转换 ✓）。
     let again = {
         let mut ctx = context(&mut workspace);
         registry.call(

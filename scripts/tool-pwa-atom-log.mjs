@@ -1,27 +1,9 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `get_stroke_log`／`list_atoms`／`get_atom` 与服务端**同一份原子日志、同一答案** ✓**
 // （台账「第 六百六十六 节」）。
 //
-// **∴ 怎么做到「同一份日志」✗**：本地 `brush_stroke` 在 node 里要 `import("/brush-local.js")` ✗
-//   （只存在于浏览器 ✓）⇒ **判据不能靠本地落笔** ✗。**∴ 做法 ✗**：先在**真服务端**建文档、落笔、
-//   撤销 ✓ ⇒ 用 `GET /api/atoms` 取**完整原子**（含 payload／label／group_id ✓）⇒
-//   按 seq 顺序 `store.putAtom` 喂进本地文档 ✓ ⇒ **∴ 两边读的是同一份日志 ✓**（id／时间戳都相同 ✓）。
-//   **∴ 这是判据的装配手法 ✓，不是产品写入路径 ✓**（产品写入路径由别的判据守 ✓）。
 //
-// **∴ 它断什么 ✗**（内核 ①：断言必须能证明自己能红 ✓）：
-//   ① `get_stroke_log`：只列笔触 ✓、顺序／`order:"newest"` 反转 ✓、`total` 与
-//      `reverted_excluded` **恒等式** ✓（`total + reverted_excluded` = 全部匹配 ✓）、
-//      `next_offset`／`truncated` 自洽 ✓、逐点压力 min/max/first/last **由判据自己算** ✓；
-//   ② `list_atoms`：seq 倒序 ✓、label／layer／group／brush／bbox 五条筛选 ✓、
-//      `hidden_non_stroke` **恒等式** ✓（`total(include) - total(default) = hidden` ✓）、
 //      `offset`／`has_more`／`limit:0` **不自相矛盾** ✓、`origin` 是**来源**（笔触 = drawn ✓）、
-//      `stored_origin` 与 `origin` 的关系 ✓（本地写入也盖 `origin` 戳 ✓）；
-//   ③ `get_atom`：七个元数据字段齐全（`message`／`label`／`changeset_id`／`parents` ✓）；
-//   ④ 错误逐字：负数／小数计数参数、`thumb_size ≥ 2^32`（不许回绕成 0 ✓）、未知键 ✓；
-//   ⑤ 缩略图：只比**张数／跳过条数／PNG 头里的宽高** ✓ —— **不比字节** ✗
-//      （两边的 PNG 压缩器不同 ✓；像素相同编出来也可能不同 ✓）。
 //
-// **∴ 前提 ✗**：活服务端（`run-criteria-local.sh` ✓）＋ 不过期的真 wasm 内核（旧了 `exit(3)` ✓）。
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -148,8 +130,6 @@ function firstDiff(a, b, path = "") {
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
 // **服务端 HTTP 信封 ✗ 不是工具契约** ✓（`server.rs:2866` 的 `pre_create` 给**每个**工具响应
-//   无条件写 `created`／`opened`；`timings` 是逐次不同 ✓）⇒ **∴ 比对前两边都剥掉** ✓。
-//   **∴ 本地没有那一层**（直调 `api-local.js` ✓）⇒ **∴ 剥掉后仍逐字段比 ✗** ⇒ 多一个字段就红 ✓。
 const SERVER_ENVELOPE = ["created", "opened", "timings"];
 const stripLocal = (body) => {
   const out = { ...(body || {}) };
@@ -197,8 +177,6 @@ const setupOps = [
     layer_id: "L1", brush: "100%_Opaque", size: 8, color: RED, ...s.args,
   }]),
   ["revert_group", { group_id: "GX" }],
-  // **矢量笔触 ✓**：点列在 `payload.data` 里（不是 `source`）⇒ **∴ 走回退分支 ✓**
-  //   （服务端历史上整条被 `continue` 掉 ✓）＋ `data.color` 是**数组** ⇒ 顺带验 `normalize_color` ✓。
   ["draw_stroke", { layer_id: "L1", label: "vec",
                     data: { points: [[12, 12], [30, 22]], size: 3, color: [0, 0, 1, 1] } }],
 ];
@@ -229,7 +207,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
     `§A layer_id 应全是 L1 ✗ ${show(entries.map((e) => e.layer_id))}`);
   check(same(entries.map((e) => e.points_count), [3, 2, 2, 2]),
     `§A points_count 应 [3,2,2,2] ✗ ${show(entries.map((e) => e.points_count))}`);
-  // **判据自己算压力** ✓（不是抄服务端的输出 ✓）。
   check(same(entries[0] && entries[0].pressure, { min: 0.2, max: 0.8, first: 0.2, last: 0.5 }),
     `§A B1 压力应为 {0.2,0.8,0.2,0.5} ✗ ${show(entries[0] && entries[0].pressure)}`);
   check(same(entries[0] && entries[0].first_point, { x: 10, y: 10 })
@@ -241,8 +218,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
   const seqs = entries.map((e) => e.seq);
   check(seqs.every((v, i) => i === 0 || v > seqs[i - 1]),
     `§A 缺省顺序应按 seq 升序 ✗ ${show(seqs)}`);
-  // **矢量笔的 `data.color` 是数组 ⇒ `normalize_color` 要把它变成 `{r,g,b,a}` 整数** ✓
-  //   （服务端 `normalize_color` ✓：缺 alpha 补 255 ✓；**不是**原样回数组 ✓）。
   check(same(entries[3] && entries[3].color, { r: 0, g: 0, b: 1, a: 1 }),
     `§A 矢量笔颜色应归一成 {0,0,1,1} ✗ ${show(entries[3] && entries[3].color)}`);
   check(entries[3] && entries[3].pressure === null,
@@ -291,13 +266,11 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
 {
   const [s, l] = await both("get_stroke_log", { group_id: "G1" });
   compareBody("§A7 group_id=G1", s, l);
-  // **`get_stroke_log` 的条目**没有 `label` ✓（服务端也不给 ✓）⇒ 用总条数与首点认 B1/B2 ✓。
   check(s.body && s.body.total === 2
       && same((s.body.entries || []).map((e) => e.first_point), [{ x: 10, y: 10 }, { x: 15, y: 40 }]),
     `§A7 group_id=G1 应 2 条（B1/B2）✗ ${show(s.body)}`);
 }
 {
-  // **`since_seq` 跳过已读** ✓：取第二条的 seq ⇒ 只剩后两条 ✓（判据自己从响应里取号 ✓）。
   const sAll = (await both("get_stroke_log", {}))[0];
   const since = sAll.body && sAll.body.entries && sAll.body.entries[1] && sAll.body.entries[1].seq;
   check(typeof since === "number", `§A8 取不到第二条 seq ✗ ${show(sAll.body)}`);
@@ -341,7 +314,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
     + `${show([s.body?.total, s0.body?.total, s0.body?.hidden_non_stroke])}`);
   check(s.body && s.body.hidden_non_stroke === 0,
     `§B2 include_non_stroke=true ⇒ hidden 恒 0 ✗ ${show(s.body && s.body.hidden_non_stroke)}`);
-  // **`origin` 是来源 ✓**：建文档／建层的原子是 system ✓（缺省列表把非笔迹藏了 ⇒ 必须在这份里查 ✓）。
   const systemAtoms = (s.body && s.body.atoms || [])
     .filter((a) => a.kind === "create_layer" || a.kind === "create_document");
   check(systemAtoms.length >= 2 && systemAtoms.every((a) => a.origin === "system"),
@@ -445,12 +417,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
   compareError("§D8 get_atom 不存在", s8, l8, 404, "reference_not_found");
 }
 
-// ══ §E 缩略图：只比张数／跳过数／PNG 头宽高（不比字节 ✓）═══════════════════════
-// **∴ 为什么用 `import_image` 而不是 `draw_shape` ✗**：缩略图只认**顶层 `region`** ✓，
-//   而 `draw_shape` 的净荷**没有** `region`（只有 `bbox` ✓）⇒ **∴ 服务端根本不出缩略图 ✗**
-//   ⇒ **∴ 那样这条判据会静默空转 ✓**（实测：`region:null`、缩略图 0 张 ✓）。
-//   **∴ 做法 ✗**：判据自己造一块 **12×8 纯蓝裸像素** ✓ ⇒ 两边各传一次 `/api/blob`
-//   ＋ 各 `import_image` 一次 ✓（区域 `4,4,12,8` 是**判据自己给的** ⇒ 尺寸期望可写死 ✓）。
 {
   const RW = 12, RH = 8, REGION = { x: 4, y: 4, w: RW, h: RH };
   const raw = new Uint8Array(RW * RH * 4);
@@ -460,10 +426,7 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
   const layerRes = await callServer("create_layer", { layer_id: "TL", name: "缩略图层" }, TOKEN2, SERVER_DOC2);
   check(layerRes.status === 200 && layerRes.body && layerRes.body.ok !== false,
     `§E 前序建层失败 ✗ ${layerRes.status} ${show(layerRes.body)}`);
-  // **装配必须在两边各自的 `import_image` 之前** ✓：否则 `seedLocal` 会把**服务端那条**
-  //   import_image 也喂进本地 ⇒ 本地多出一张缩略图（实测 2 vs 1 ✗）。
   await seedLocal(SERVER_DOC2, TOKEN2, LOCAL_DOC2);
-  // **服务端**：先传裸像素 ⇒ 拿服务端 hash ⇒ import_image。
   const upS = await nativeFetch(`${BASE}/api/blob?doc=${encodeURIComponent(SERVER_DOC2)}&token=${TOKEN2}`, {
     method: "POST", headers: { "content-type": "image/x-yanshi-raw" }, body: raw,
   }).then((r) => r.json()).catch(() => null);
@@ -475,7 +438,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
   }, TOKEN2, SERVER_DOC2);
   check(impS.status === 200 && impS.body && impS.body.ok !== false,
     `§E 服务端 import_image 失败 ✗ ${impS.status} ${show(impS.body)}`);
-  // **本地**：装配已完成（上面 ✓），走本地的 blob 上传与 import_image ✓。
   const upLRes = await localApi(new Request(`https://x/api/blob?doc=${LOCAL_DOC2}`, {
     method: "POST", headers: { "content-type": "image/x-yanshi-raw" }, body: raw,
   }));
@@ -489,7 +451,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
   check(impL.status === 200 && impL.body && impL.body.ok !== false,
     `§E 本地 import_image 失败 ✗ ${impL.status} ${show(impL.body)}`);
   // **本地写入路径也要盖 `origin` 戳** ✓（服务端 `append_validated` 在落账时补 ✓）：
-  //   **∴ 断言断的是**本地自己写的那条 ✗（不是装配进来的 ✓）⇒ `stored_origin` 必须非 null ✓。
   const lOwn = await localCall("list_atoms", { include_non_stroke: true, want_thumb: false }, LOCAL_DOC2);
   const lOwnAtom = (lOwn.body && lOwn.body.atoms || []).find((x) => x.kind === "import_image");
   check(Boolean(lOwnAtom) && lOwnAtom.origin === "imported" && lOwnAtom.stored_origin === "imported",
@@ -514,7 +475,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
     const a = (ts.body && ts.body.atoms || []).find((x) => x.kind === "import_image");
     const b = (tl.body && tl.body.atoms || []).find((x) => x.kind === "import_image");
     check(Boolean(a && b), `${label}：两边都应有 import_image 条目 ✗ ${show([a, b])}`);
-    // **不许空转** ✓：这一份文档只有一个带 region 的原子 ⇒ 缩略图**恰好 1 张** ✓。
     check(ts.body && ts.body.thumbnail_count === 1,
       `${label}：服务端缩略图应 1 张 ✗ ${show(ts.body && ts.body.thumbnail_count)}`);
     check(tl.body && tl.body.thumbnail_count === 1,
@@ -531,7 +491,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
       if (sa && sb) {
         check(sa.w === sb.w && sa.h === sb.h,
           `${label}：PNG 宽高不同 ✗ 服务端 ${show(sa)}｜本地 ${show(sb)}`);
-        // **期望尺寸是判据自己造的** ✓（区域 12×8 ⇒ 缺省 12×8；`thumb_size:4` 按长边缩成 4×2 ✓）。
         check(sa.w === want.w && sa.h === want.h,
           `${label}：PNG 尺寸应为 ${want.w}×${want.h} ✗ 服务端 ${show(sa)}`);
         check(sb.w === want.w && sb.h === want.h,

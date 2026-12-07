@@ -83,7 +83,6 @@ fn create_mask_from_selection_works_without_shape_and_says_so_when_both_are_miss
         "前置：create_selection 失败：{selection}"
     );
 
-    // ① 只给 from_selection ⇒ 必须成功（这条正是外部踩到的那一调）。
     let converted = call(
         &mut ctx,
         "create_mask",
@@ -94,8 +93,6 @@ fn create_mask_from_selection_works_without_shape_and_says_so_when_both_are_miss
         Some(true),
         "create_mask{{from_selection}} 没有 shape 也必须能建：{converted}"
     );
-    // **证明它真建出来了** ✓（响应是通用变更回执，不回显 mask_id ⇒ 就**用一个只能靠它成功的调用**证明 ✓）：
-    // 在刚建的蒙版上落一笔 —— 不存在时这里会 `reference_not_found` ✓。
     let painted = call(
         &mut ctx,
         "paint_mask",
@@ -123,7 +120,6 @@ fn create_mask_from_selection_works_without_shape_and_says_so_when_both_are_miss
         "显式 shape + from_selection 应当成功：{explicit}"
     );
 
-    // ③ 两者都不给 ⇒ 报错要同时点名两条出路。
     let message = expect_error(&mut ctx, "create_mask", &json!({"mask_id": "m_none"}));
     assert!(
         message.contains("shape") && message.contains("from_selection"),

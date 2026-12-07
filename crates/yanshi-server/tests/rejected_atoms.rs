@@ -50,7 +50,6 @@ fn rejected_operations_do_not_advance_the_head() {
         );
     }
 
-    // ① **提交时校验**（MustNotExist ✓）：存活图层不得重复创建 ✓。
     let before = head(&mut workspace);
     {
         let mut ctx = context(&mut workspace);
@@ -71,7 +70,6 @@ fn rejected_operations_do_not_advance_the_head() {
         "被拒的 create_layer 不该推进 head（{before} → {after}）"
     );
 
-    // ② **折叠时校验**（墓碑 ✓）：删除后**未重建**就落笔 ⇒ 必须被拒 ✓，且同样不留痕迹 ✓。
     {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "delete_layer", &json!({"layer_id": "L"}));
@@ -98,7 +96,6 @@ fn rejected_operations_do_not_advance_the_head() {
         "被拒的 draw_shape 不该推进 head（{before_deleted} → {after_deleted}）"
     );
 
-    // ③ 反向对照 ✓：**成功**的操作当然要推进 head ✓（否则上面两条断言会因为"head 根本不动"而假通过 ✗）。
     {
         let mut ctx = context(&mut workspace);
         let created = registry.call(

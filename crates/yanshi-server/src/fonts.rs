@@ -34,9 +34,7 @@ static DATABASE: OnceLock<fontdb::Database> = OnceLock::new();
 pub fn database(preload_dirs: &[PathBuf]) -> &'static fontdb::Database {
     DATABASE.get_or_init(|| {
         let mut db = fontdb::Database::new();
-        // **系统字体** ✓（fontconfig／Core Text／DirectWrite ✓，由 `fontdb` 分派 ✓）。
         db.load_system_fonts();
-        // **预置字体** ✓（Phase 2 那两支在 `assets/fonts/` ✓）。
         for dir in preload_dirs {
             if dir.is_dir() {
                 db.load_fonts_dir(dir);
@@ -137,22 +135,12 @@ pub fn layout_text(
         ..Default::default()
     };
     let id = db.query(&query)?;
-    // **∴ 字体数据要在**库的借用期**内用 ✗ ⇒ **∴ 拷一份**（**∴ 几 MB 一次性 ✓）★
     let (bytes, index) = db.with_face_data(id, |data, index| (data.to_vec(), index))?;
     let font = FontRef::try_from_slice_and_index(&bytes, index).ok()?;
     let scale = PxScale::from(size);
-    // **∴ 用**已缩放**的那个视图 ✗**（`as_scaled` ✓）：**它给的是**像素单位**的
-    // `h_advance`／`kern`／`ascent`** ✓（**∴ 未缩放那套还要自己乘 `size/units_per_em` ✓
-    //  —— **∴ 那正是**容易算错的地方 ✓）★★
     let scaled = font.as_scaled(scale);
-    // **∴ 排字（**这点粘合自己写 ✓）✗ 光栅化仍交给库** ✓（**方案："不自己实现字体光栅化" ✓）★
-    //   ＋ **∴ 只做**单行 + 字距（kern）**✗ 不做换行／连字／复杂文种整形** ✓（**已记档 ✓）★
     let ascent = scaled.ascent();
     let descent = scaled.descent();
-    // **∴ `ab_glyph` 按行高缩放，不按 `units_per_em`** ✓（2026-10-27 实测：Noto CJK
-    // Bold 60pt 实际 em 只有 41.44px、Fredoka 80pt 实际 66.116px ✓）⇒ **SVG 的
-    // `font-size` 必须用换算后的有效尺寸（`size × upem ／ 行高`，见 `effective_font_size` ✓），
-    // 否则 Chromium 的字比引擎大 45%（CJK ✓）⇒ **这两个数随布局一起返回** ✓。
     // `ab_glyph::Font::units_per_em` 是 `Option<f32>`（无 head 表的字体会是
     // `None`）；取不到时按 1000（PostScript 常规值）回退——只影响有效字号换算，
     // 锚点与位图都不用它 ✓。
@@ -169,14 +157,12 @@ pub fn layout_text(
         placed.push(Glyph {
             id: glyph_id,
             scale,
-            // **∴ 基线放在 `ascent` 处 ✗**（**∴ 于是**字形整体落在画布内 ✓）★
             position: ab_glyph::point(pen_x, ascent + 2.0),
         });
         pen_x += scaled.h_advance(glyph_id);
         prev = Some(glyph_id);
     }
     let advance_width = pen_x - 2.0;
-    // **∴ 先量包围盒 ✗ 再决定画布多大** ✓（**∴ 与 Phase 1 的 `measureText` 同一个道理 ✓）★
     let mut min_x = f32::MAX;
     let mut min_y = f32::MAX;
     let mut max_x = f32::MIN;
@@ -193,12 +179,10 @@ pub fn layout_text(
     if min_x > max_x || min_y > max_y {
         return None;
     }
-    // **∴ 边距 2px ✗**（**∴ 抗锯齿的覆盖度不会被切掉 ✓）★
     let ink_w = (max_x - min_x).ceil().max(1.0) as u32;
     let ink_h = (max_y - min_y).ceil().max(1.0) as u32;
     let width = ink_w + 4;
     let height = ink_h + 4;
-    // **∴ 对齐 ✗**：**按**实际墨迹宽度**在一张更宽的画布上偏移** ✓（**left／center／right ✓）★
     let (canvas_w, offset_x) = match align {
         "center" => (ink_w.saturating_mul(2).max(width), ink_w / 2),
         "right" => (width.saturating_add(ink_w), ink_w),
@@ -252,7 +236,6 @@ pub fn rasterize_layout(layout: &TextLayout, color: [u8; 4]) -> (u32, u32, Vec<u
                     return;
                 }
                 let at = (py * width + px) as usize;
-                // **∴ 字形可能重叠 ✗ 取较大的覆盖度** ✓（**`max` 比累加更稳 ✓）★
                 if c > coverage[at] {
                     coverage[at] = c;
                 }
@@ -272,7 +255,6 @@ pub fn rasterize_layout(layout: &TextLayout, color: [u8; 4]) -> (u32, u32, Vec<u
                 continue;
             }
             let at = ((y * canvas_w + dx) * 4) as usize;
-            // **∴ 直通 alpha（**非预乘 ✓）✗ 与画布 `getImageData` 同一口径** ✓（**Phase 1 ✓）★
             rgba[at] = color[0];
             rgba[at + 1] = color[1];
             rgba[at + 2] = color[2];
@@ -413,15 +395,10 @@ mod tests {
             first.len(),
             layout.bytes.len()
         );
-        // **变异**：把 `Minimal` 换成 `Pdf` ⇒ 子集仍确定但缺 OS/2 ⇒ Chromium 拒绝；
-        // 本单测不验 OTS（那是接受探针的事 ✓），只验确定性与尺寸 ✓。
     }
 
     #[test]
     fn rasterize_matches_layout_split() {
-        // **重构守卫** ✓：`rasterize` 拆成 `layout_text` + `rasterize_layout` 之后，
-        // 两条路的像素必须逐字节相同 ⇒ 拆分没改任何数学 ✓。
-        // **变异**：改 `rasterize_layout` 的覆盖度循环（如 `max` 改 `+`）⇒ 本单测红 ✓。
         let db = test_db();
         let color = [200u8, 60, 40, 255];
         let via_rasterize =
@@ -434,7 +411,6 @@ mod tests {
     #[test]
     fn anchor_formula_matches_layout_fields() {
         // **锚点公式**（长手写出，不调 `text_anchor` 本身 ✓）：`origin_x = 4 − min_x + offset_x`、
-        // `baseline_y = ascent − min_y + 4`；`middle` 再加 `advance/2` ✓。
         // **变异**：把 `text_anchor` 的 `4.0` 改成 `2.0` ⇒ 本单测红 ✓。
         let db = test_db();
         let layout = layout_text(&db, "Hello", "Inter", 40.0, "center").expect("Inter 应能排字");
@@ -462,8 +438,6 @@ mod tests {
 
     #[test]
     fn effective_font_size_is_smaller_than_requested_size() {
-        // **行高 > upem 的字体** ⇒ 有效字号 < 请求字号 ✓。
-        // **变异**：把 `effective_font_size` 的除法改成乘法 ⇒ 本单测红 ✓。
         let db = test_db();
         let layout = layout_text(&db, "Hello", "Inter", 40.0, "left").expect("Inter 应能排字");
         let effective = effective_font_size(&layout);
@@ -486,6 +460,5 @@ mod tests {
         assert!(is_subset_allowlisted("fredoka"), "族名匹配不区分大小写");
         assert!(!is_subset_allowlisted("Arial"));
         assert!(!is_subset_allowlisted(""));
-        // **变异**：把 allowlist 里的 "Fredoka" 删掉 ⇒ 本单测红 ✓。
     }
 }

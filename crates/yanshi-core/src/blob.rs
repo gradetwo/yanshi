@@ -605,12 +605,10 @@ impl BlobStore for FsBlobStore {
     }
 
     fn get(&self, hash: &BlobHash) -> Result<Vec<u8>> {
-        // **热区优先、冷归档兜底** ✓ —— 这就是设计说的"历史 blob 按需从归档取回（慢路径）" ✓。
         let stored = match fs::read(self.path_of(hash)) {
             Ok(bytes) => bytes,
             Err(_) => fs::read(self.cold_path_of(hash)).map_err(|_| missing_blob(hash))?,
         };
-        // **解不开就报错** ✗ —— 绝不把垃圾当数据返回 ✓（存储层最怕这个 ✓）。
         self.codec.decode(&stored).ok_or_else(|| {
             YanshiError::new(
                 ErrorCode::ReferenceNotFound,
@@ -634,9 +632,6 @@ impl BlobStore for FsBlobStore {
     }
 
     fn list(&self) -> Result<Vec<BlobEntry>> {
-        // **两层都要列** ✓（冷归档里的 blob 依然存在 ✓，GC 与体积统计必须看得见 ✓）；
-        // **按哈希去重** ✓ —— 迁移是"改名" ✓，但中断可能留下两边都有同一份的瞬间 ✓，
-        // 那时列两遍会让统计虚高 ✗、也会让 GC 重复处理同一份 ✗。
         let mut entries = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         self.collect_tier(&self.root.join("sha256"), &mut entries, &mut seen);
@@ -645,8 +640,6 @@ impl BlobStore for FsBlobStore {
         Ok(entries)
     }
     fn remove(&self, hash: &BlobHash) -> Result<bool> {
-        // **热区与冷层都要能删** ✓ —— 否则"已被降冷的历史 blob"永远删不掉 ✗
-        //（`remove` 是全项目统一的删除入口 ✓，它必须覆盖两层 ✓）。
         for path in [self.path_of(hash), self.cold_path_of(hash)] {
             match fs::remove_file(&path) {
                 Ok(()) => return Ok(true),
@@ -695,8 +688,6 @@ impl BlobStore for FsBlobStore {
 impl FsBlobStore {
     /// **`put` 与 `put_cache` 的共同实现** ✓：`sync` 决定是否调 `sync_or_degrade` ✓。
     fn put_inner(&self, bytes: &[u8], sync: bool) -> Result<BlobHash> {
-        // 存储写入的分段计时（第 1504 轮）。外部报告显示一次 1723 字节的写入要 188 秒，
-        // 而 4.35 MB 的那次是 0 毫秒 ⇒ 必须看清是哪一步挂住（不是数据量问题）。
         let trace = std::env::var_os("YANSHI_OPEN_TIMING").is_some();
         let t = crate::probe::ProbeClock::now();
         let mut last = t;
@@ -729,11 +720,6 @@ impl FsBlobStore {
         fs::create_dir_all(dir).map_err(|error| io_error(dir, error))?;
         step("create_dir");
         // 并发写入安全：先写唯一 .tmp，再 rename（同哈希并发时 rename 幂等）。
-        // **tmp 名必须跨进程唯一** ✓：两个服务共用同一个 CAS 根时，
-        // 同一哈希的并发 put 若用同一个 tmp 路径 ⇒ 先 rename 的一方把 tmp 拿走，
-        // 后一方 rename 时 tmp 已不在 ⇒ ENOENT ⇒ HTTP 503「CAS IO 失败 <blob 路径>」
-        //（A2 并行梯度的 503 就是这么来的 ✓）。`counter` 是每进程 static，
-        // 从 0 起 ⇒ 跨进程一定撞名 ⇒ 必须再拼上进程 id ✓。
         static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
         let tmp = dir.join(format!(
             ".{}.{}.{}.tmp",
@@ -743,18 +729,11 @@ impl FsBlobStore {
         ));
         {
             let mut file = fs::File::create(&tmp).map_err(|error| io_error(&tmp, error))?;
-            // **写入的是"编码后"的字节** ✓，而上面的哈希来自**明文** ✓ ⇒ 内容寻址语义不变 ✓。
             let stored = self.codec.encode(bytes);
             step("encode");
             file.write_all(&stored)
                 .map_err(|error| io_error(&tmp, error))?;
             step("write");
-            // **`sync_all` 在部分文件系统上不被支持** ✓（真实用户报的第 2 条 ✓）：
-            // 9p / 某些网络挂载上 fsync 返回 `ENOTSUP`（os error 95 ✓）✗
-            // ⇒ 原来这一句让**任何写操作都失败** ✗（"CAS IO 失败 … Operation not supported" ✓）。
-            // **原则** ✓：**只在"文件系统明确不支持"时降级** ✓ ——
-            // 磁盘满 / 权限 / IO 错**照旧失败** ✗，绝不笼统放过 ✓；
-            // 并且**降级要被看见** ✓（见 `unsupported_sync` ✓，由 `/health` 报出 ✓）。
             if sync && !sync_or_degrade(&file).map_err(|error| io_error(&tmp, error))? {
                 self.unsupported_sync
                     .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -859,22 +838,18 @@ mod tests {
         let cached = store.put_cache(&bytes).expect("put_cache 必须成功");
         let put_hash = store.put(&bytes).expect("put 必须成功");
 
-        // ① **同哈希** ✓（内容寻址不许因入口不同而变 ✗）
         assert_eq!(cached, put_hash, "put_cache 与 put 必须得到同一个哈希");
-        // ② **可读且字节相等** ✓（`put_cache` 绝不是"不写"✗）
         assert_eq!(
             store.get(&cached).expect("必须读得回"),
             bytes,
             "读回内容必须逐字节相同"
         );
-        // ③ **`exists` / `size` 一致** ✓
         assert!(store.exists(&cached), "put_cache 写入后必须 exists");
         assert_eq!(
             store.size(&cached),
             Some(bytes.len() as u64),
             "size 必须正确"
         );
-        // ④ **同哈希只落一份** ✓（去重语义与 `put` 相同 ✓）
         let again = store.put_cache(&bytes).expect("重复 put_cache 必须幂等");
         assert_eq!(again, cached, "重复写入必须返回同一哈希");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1039,34 +1014,28 @@ mod tests {
         let first = store.put(b"hot-one").expect("入库应成功");
         let second = store.put(b"hot-two").expect("入库应成功");
         assert_eq!(store.list().expect("应能列出").len(), 2, "两份都在热区 ✓");
-        // 降冷一份 ✓。
         let (moved, bytes) = store
             .demote(std::slice::from_ref(&first))
             .expect("降冷应成功");
         assert_eq!((moved, bytes), (1, 7), "应迁移 1 份、7 字节 ✓");
-        // ① **仍能取回** ✓（读路径回退到冷层 ✓）。
         assert_eq!(
             store.get(&first).expect("降冷后仍应能取回 ✓"),
             b"hot-one".to_vec()
         );
         assert!(store.exists(&first), "exists 也要覆盖冷层 ✓");
         assert_eq!(store.size(&first), Some(7), "size 也要覆盖冷层 ✓");
-        // ② **清单里只见一次** ✓（去重 ✓）。
         assert_eq!(
             store.list().expect("应能列出").len(),
             2,
             "两层合起来还是两份 ✓"
         );
-        // ③ **冷层统计** ✓（设计要求可观测 ✓）。
         let (count, bytes) = store.cold_stats();
         assert_eq!((count, bytes), (1, 7), "冷层应有 1 份、7 字节 ✓");
-        // ④ **重复降冷是 no-op** ✓（热区已经没有它了 ✓）。
         assert_eq!(
             store.demote(std::slice::from_ref(&first)).expect("应成功"),
             (0, 0),
             "重复降冷不该重复计数 ✓"
         );
-        // ⑤ **冷层的 blob 也能删** ✓（`remove` 覆盖两层 ✓）。
         assert!(
             store.remove(&first).expect("删除应成功"),
             "冷层的也要能删 ✓"
@@ -1074,7 +1043,6 @@ mod tests {
         assert!(!store.exists(&first), "删掉之后不该还在 ✓");
         let (count, _) = store.cold_stats();
         assert_eq!(count, 0, "冷层应已空 ✓");
-        // 另一份没被牵连 ✓。
         assert_eq!(store.get(&second).expect("取回应成功"), b"hot-two".to_vec());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1089,16 +1057,13 @@ mod sync_policy_tests {
     /// 这条**不需要 9p 挂载也能测** ✓ —— 因为它测的是**策略** ✓，不是文件系统 ✓。
     #[test]
     fn unsupported_sync_is_degraded_but_other_errors_are_not() {
-        // ① ENOTSUP（errno 95 ✓）：**可以降级** ✓ —— 这正是 9p / 网络挂载上报的错 ✓。
         let unsupported = std::io::Error::from_raw_os_error(95);
         assert!(
             is_unsupported_sync(&unsupported),
             "ENOTSUP 应当被识别为可降级"
         );
-        // ② `ErrorKind::Unsupported` ✓：也要认 ✓（不同平台映射不同 ✓）。
         let kind = std::io::Error::new(std::io::ErrorKind::Unsupported, "no fsync here");
         assert!(is_unsupported_sync(&kind), "Unsupported 应当被识别为可降级");
-        // ③ **其它错误一律不能放过** ✗：磁盘满 ✓、权限 ✓、IO 错 ✓。
         for fatal in [
             std::io::Error::from_raw_os_error(28), // ENOSPC
             std::io::Error::from_raw_os_error(13), // EACCES

@@ -136,9 +136,6 @@ fn full_render_reference(workspace: &mut Workspace) -> Vec<u8> {
 #[test]
 fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canvas() {
     let root = temp_root("reuse");
-    // **跑完即删** ✓（第 835 轮；`/tmp` 是 1.9 GB tmpfs ✓）
-    //   **⇒ 守卫必须绑在**测试体内**、且绑**辅助函数返回的子目录** ✓
-    //     —— 绑在辅助函数里会在返回时立刻删 ✗（CI 就是这么红的 ✓）；绑 `temp_dir()` 会删整个 `/tmp` ✗✗
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -175,7 +172,6 @@ fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canva
     );
     let head = workspace.document(DOC).expect("文档").head_seq();
     assert!(head > base_head, "HEAD 应已前进");
-    // 参考值：**整幅重算**的文档预览（不落盘 ⇒ 磁盘预览仍是旧基座）。
     let reference_png = full_render_reference(&mut workspace);
     assert_ne!(
         reference_png, base.1,
@@ -240,9 +236,6 @@ fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canva
 #[test]
 fn current_persisted_full_frame_is_served_without_rendering() {
     let root = temp_root("current");
-    // **跑完即删** ✓（第 835 轮；`/tmp` 是 1.9 GB tmpfs ✓）
-    //   **⇒ 守卫必须绑在**测试体内**、且绑**辅助函数返回的子目录** ✓
-    //     —— 绑在辅助函数里会在返回时立刻删 ✗（CI 就是这么红的 ✓）；绑 `temp_dir()` 会删整个 `/tmp` ✗✗
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -304,9 +297,6 @@ fn current_persisted_full_frame_is_served_without_rendering() {
 #[test]
 fn stale_persisted_render_is_never_served_as_the_current_canvas() {
     let root = temp_root("stale");
-    // **跑完即删** ✓（第 835 轮；`/tmp` 是 1.9 GB tmpfs ✓）
-    //   **⇒ 守卫必须绑在**测试体内**、且绑**辅助函数返回的子目录** ✓
-    //     —— 绑在辅助函数里会在返回时立刻删 ✗（CI 就是这么红的 ✓）；绑 `temp_dir()` 会删整个 `/tmp` ✗✗
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -324,7 +314,6 @@ fn stale_persisted_render_is_never_served_as_the_current_canvas() {
     let stale = workspace.render_region(DOC, canvas()).expect("整幅渲染");
     let stale_png = workspace.store().get(&stale.blob_hash).expect("取旧图");
     let stale_head = workspace.document(DOC).expect("文档").head_seq();
-    // HEAD 前进：再画一笔 ⇒ 磁盘上那份整幅渲染**落后**了。
     draw(
         &mut workspace,
         "obj_b",
@@ -373,9 +362,6 @@ fn stale_persisted_render_is_never_served_as_the_current_canvas() {
 #[test]
 fn persisted_thumbnail_is_not_mistaken_for_a_full_frame_render() {
     let root = temp_root("thumb");
-    // **跑完即删** ✓（第 835 轮；`/tmp` 是 1.9 GB tmpfs ✓）
-    //   **⇒ 守卫必须绑在**测试体内**、且绑**辅助函数返回的子目录** ✓
-    //     —— 绑在辅助函数里会在返回时立刻删 ✗（CI 就是这么红的 ✓）；绑 `temp_dir()` 会删整个 `/tmp` ✗✗
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {

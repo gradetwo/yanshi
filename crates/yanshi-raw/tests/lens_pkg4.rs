@@ -129,7 +129,6 @@ fn bundled_subset_matches_common_lenses() {
 
 #[test]
 fn ambiguous_containment_is_unmatched() {
-    // 两支同系列变焦：只给系列前缀 ⇒ 包含命中两支 ⇒ 歧义不认。
     let xml = r#"<lensdatabase version="2">
     <lens><maker>Acme</maker><model>Acme Zoom 24-70mm f/2.8</model></lens>
     <lens><maker>Acme</maker><model>Acme Zoom 24-105mm f/4</model></lens>

@@ -138,31 +138,14 @@ pub fn gpu_disabled() -> bool {
 ///   ＋ **∴ 且**：**若**该次渲染**先 GPU 成功、后另一块走 CPU**✗
 ///     ⇒ **∴ 仍记 `Gpu`** ✓（**∴ 因为** `set_last_backend` 用 `fetch_or` ✓）★**** ✓✓
 pub fn begin_render() {
-    // **∴ 重置为「**本次渲染还没用 GPU**」** ✓
     LAST.store(0, Ordering::Relaxed);
-    // **∴ 并**清掉上一次的渲染路差值**✗ ⇒ **∴ 没比过 ⇒ `null`** ✓
     RENDER_DELTA.store(-1, Ordering::Relaxed);
 }
 
-// **★★★ 有界 LRU ✗ ★★★**（**第 513 轮 ✓；目标第 6 条 ✓）
 //
-// **∴ 原来的缺陷（**真内存缺陷 ✓）✗**：**这里是一个**只增不减**的 `HashSet`**
-//   ⇒ **∴ 于是**：**长跑／多文档／多版本的服务会**缓慢增长** ✓
-//     ＋ **∴ 而**键是 `sha256:…`（**71 字符 ✓）⇒ **∴ 每个条目 ≈ 90 B** ✓
-//       ⇒ **∴ 100 万个 blob ⇒ ≈ 90 MB**（**∴ 且**永不释放 ✓）★
 //
-// **∴ 为什么上限可以很低 ✗**：**这个集合的语义**不是"正确性"**✗**
-//   ⇒ **∴ 而是**「**同一个 blob 只核对一次**」的**省时**记录** ✓
-//     ＋ **∴ 所以**：**淘汰只是**多核对一次**✗ ⇒ **∴ 不损失正确性** ✓ ★
-//       （**∴ 代价 ✗**：**被淘汰的 blob**下次会重验 ⇒ **∴ 最坏退化到"每次都验" ✓）★
 //
-// **∴ 实现选择 ✗**：**手写 `HashSet ＋ VecDeque`** ✓（**≈ 30 行 ✓）
-//   ⇒ **∴ 为什么不用 `lru` crate ✗**：**这个规模**不值得**多一个依赖** ✓
-//     （**∴ 按仓库约定**要写两面** ✗ ：**收益**是**零新依赖**✗ ；
-//       **代价**是**手写 ≈ 30 行要自己保证正确 ⇒ **∴ 所以**配了单元测试 ✓）★
 //
-// **∴ 上限 ✗**：**默认 4096**（**≈ 370 KB ✓）✗
-//   ＋ **∴ 可用 `YANSHI_VERIFIED_BLOBS_MAX` 覆盖**（**∴ 供测量与测试 ✓）★
 
 /// **★ 已经**逐位核对通过**的位图 blob ✗ ★**（**第 475 轮 ✓；**方案甲 ✓）
 ///
@@ -209,7 +192,6 @@ impl VerifiedBlobs {
         if !self.set.contains(blob) {
             return false;
         }
-        // **∴ 移到队尾 ✗**：**∴ 那**就是"最近用过" ✓
         if let Some(pos) = self.order.iter().position(|x| x == blob) {
             if let Some(item) = self.order.remove(pos) {
                 self.order.push_back(item);
@@ -221,7 +203,6 @@ impl VerifiedBlobs {
     /// **∴ 插入 ＋ 按上限淘汰 ✗**（**∴ 淘汰**队首 ✓）★
     fn insert(&mut self, blob: &str, max: usize) {
         if max == 0 {
-            // **∴ 0 ⇒ **不记录**✗ ⇒ **∴ 于是**每次都验** ✓（**∴ 供对照测量 ✓）★
             self.set.clear();
             self.order.clear();
             return;
@@ -233,7 +214,6 @@ impl VerifiedBlobs {
                 self.order.push_back(item);
             }
         }
-        // **★ 淘汰 ✗ ★**：**∴ 直到**不超过上限** ✓
         while self.order.len() > max {
             if let Some(evicted) = self.order.pop_front() {
                 self.set.remove(&evicted);
@@ -300,11 +280,6 @@ pub fn verify_micros() -> u64 {
 
 #[cfg(test)]
 mod verified_blobs_lru_tests {
-    // **★ 直接测**纯结构**，不用全局也不用环境变量 ✗ ★**（**第 513 轮 ✓）
-    //   **∴ 为什么 ✗**：**第一版测试**改了全局 ＋ 用 `YANSHI_VERIFIED_BLOBS_MAX`**✗
-    //     ⇒ **∴ 而**测试**并行**执行**✗ ⇒ **∴ 于是**它们**互相干扰**✗
-    //       ⇒ **∴ 实测**两条红**（**∴ 而**产品代码是好的 ✓）★
-    //     ＋ **∴ 所以**：**把上限**当参数传**✗ ⇒ **∴ 于是**测试**无共享状态** ✓ ★**** ✓✓
     use super::*;
 
     /// **★ ① 插入超过上限 ⇒ 条目数不得超过上限 ✗ ★**（**目标第 6 条的核心 ✓）
@@ -329,7 +304,6 @@ mod verified_blobs_lru_tests {
         lru.insert("sha256:lru-a", 3);
         lru.insert("sha256:lru-b", 3);
         lru.insert("sha256:lru-c", 3);
-        // **∴ 触碰 a ⇒ **∴ 于是**最久未用的变成 b** ✓
         assert!(lru.touch("sha256:lru-a"), "a 应该在");
         lru.insert("sha256:lru-d", 3);
         assert!(lru.touch("sha256:lru-a"), "a 刚用过 ⇒ **不许被淘汰**");

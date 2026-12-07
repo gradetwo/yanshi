@@ -51,7 +51,6 @@ fn off_with_override_is_rejected_instead_of_secretly_correcting() {
         "lens_override": "FixtureOptics Fixture 24mm f/2.8",
     })))
     .is_ok());
-    // 只给 override（不写 lens_correction）⇒ 第四包的手动点名，必须仍被接受
     assert!(
         parse_raw_options(Some(
             &json!({"lens_override": "FixtureOptics Fixture 24mm f/2.8"})
@@ -100,13 +99,11 @@ fn partially_rebuildable_plan_names_the_item_it_lost() {
         vec!["vignetting"],
         "被丢的暗角必须点名（sources 记的是 file_opcode，而 opcode 里没有 fix_vignette_radial）"
     );
-    // **plan 里确实没有暗角** ⇒ 与 dropped 的点名互相印证（字段之间要写恒等关系）
     assert!(
         plan.unwrap().vignette.is_none(),
         "既然丢了，plan 里就不该有暗角"
     );
 
-    // 对照：**全都重建得出 ⇒ dropped 必须为空**（否则这条判据只是在恒真上安慰我）
     let whole = serde_json::from_value::<AppliedLensProfile>(json!({
         "source_db": "fixture",
         "db_version": "1",
@@ -128,7 +125,6 @@ fn partially_rebuildable_plan_names_the_item_it_lost() {
         "三项都可重建时不该点名任何项，实测 {dropped2:?}"
     );
 
-    // 对照二：**丢的是畸变而不是暗角** ⇒ 点名的必须是 `distortion/tca`
     // （`sources` 记 lensfun 路线，可 `distortion_ptlens` 与 `tca` 都是空的）
     let no_warp = serde_json::from_value::<AppliedLensProfile>(json!({
         "source_db": "fixture",
@@ -245,14 +241,12 @@ fn missing_provenance_is_named_not_invented() {
         !gaps[0].contains("matched ⇒"),
         "不许反过来把 matched 说成正确出处"
     );
-    // 自洽组合：有 profile 也有 lens_match ⇒ 不点名
     assert!(record_with(Some("matched"), true).replay_gaps().is_empty());
 }
 
 // ---------------------------------------------------------------------------
 // ⑤–⑧ **取图侧的搬运**：上面三条是「能说出矛盾」，这一组证明矛盾真的
 // 被搬进 `develop_raw_source_recorded` 的 `warnings`（否则 `replay_gaps`
-// 只是库里一个没人调的函数）。断的全是**结构与文字**，不断像素 ✓
 // ---------------------------------------------------------------------------
 
 /// 合成 DNG 的字节（与 `render_hook.rs` 同法：8×8 常数 RGGB）。
@@ -320,7 +314,6 @@ fn partially_dropped_lens_item_is_named_in_the_replay_warnings() {
             .any(|w| w.contains("vignetting") && w.contains("未施加")),
         "被丢的暗角要在警告里点名（旧版这里只有「三项全丢」才吭声），实测 {warnings:?}"
     );
-    // 恒等关系：**只**丢暗角 ⇒ 不许把畸变也报成丢了
     assert!(
         !warnings.iter().any(|w| w.contains("distortion/tca")),
         "畸变可重建 ⇒ 不许误报，实测 {warnings:?}"

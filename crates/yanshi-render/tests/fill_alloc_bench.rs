@@ -1,18 +1,10 @@
-// **★★★ 微基准：`Buffer::filled` 的两种构造 ✗ ★★★**（**第 659 轮 ✓）
 //
-// **∴ 对比什么 ✗**：
-//   **∴ A（**现状 ✓）✗**：`vec![0.0; n]`（**清零 ✓）＋ 按块覆盖（**`fill` ✓）
-//     ⇒ **∴ 那**一遍清零**是白做的**✗（**∴ 因为**紧接着全部覆盖 ✓）
-//   **∴ B（**候选 ✓）✗**：**预分配容量 ＋ 直接**按块扩展**✗（**∴ 不先清零 ✓）
 //
-// **∴ 注意 ✗**：**`black_box` 必须**触碰数据**✗（**∴ 第 641／646 轮的教训 ✓）
-//   ＋ **∴ 且**必须用**非零数据**✗（**∴ 否则** LLVM 可静态推断 ✓）★
 //
 // **∴ 用法 ✗**：`cargo test -p yanshi-render --release --test fill_alloc_bench -- --nocapture`
 use std::time::Instant;
 
 fn fill_current(w: u32, h: u32, pixel: [f32; 4]) -> Vec<f32> {
-    // **∴ A：先清零，再按块覆盖 ✓**（**照抄 `Buffer::new` ＋ `fill` ✓）
     let mut pixels = vec![0.0f32; (w * h * 4) as usize];
     for chunk in pixels.chunks_exact_mut(4) {
         chunk.copy_from_slice(&pixel);
@@ -21,7 +13,6 @@ fn fill_current(w: u32, h: u32, pixel: [f32; 4]) -> Vec<f32> {
 }
 
 fn fill_no_clear(w: u32, h: u32, pixel: [f32; 4]) -> Vec<f32> {
-    // **∴ B：预分配容量，直接按块扩展（**不清零 ✓）★
     let n = (w * h) as usize;
     let mut pixels: Vec<f32> = Vec::with_capacity(n * 4);
     let mut remaining = n;

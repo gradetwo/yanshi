@@ -45,8 +45,6 @@ fn the_log_cursor_is_the_largest_seq_on_the_page_whatever_the_order() {
         assert_eq!(drawn["ok"], json!(true), "{drawn}");
     }
 
-    // **`order` 的取值是 `desc`／`newest_first`** ✓（第 734 轮实测：我一开始传 `"newest"`
-    //   ⇒ 实现**不认** ⇒ 两种顺序其实都是升序 ⇒ 变异**测不出来** ✗ ⇒ 判据要**用它对的名字** ✓）
     for order in ["desc", "newest_first"] {
         for limit in [1_u64, 2, 3] {
             let page = registry.call(

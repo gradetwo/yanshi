@@ -9,7 +9,6 @@
 //   * **微颗粒**：`assets/textures/` 里本来就有纸纹 —— `Paper001.png`…`Paper006.png`
 //     （另有 Cardboard 系列）=> 用 `texture_background`（tile/stretch/cover）铺一层即可。
 //
-// **所以本条**没有代码改动**✗ 交付的是**把配方钉住的判据** ✓**（配方一旦被改坏，它就红）：
 //   ① 带 `background:#faf7f0` 的新文档，渲染出来必须就是那个暖米色（容差 ±6）；
 //   ② 阴性对照：缺省（白底）文档必须**不是**那个颜色（证明 ① 有区分力，不是"怎么都对"）；
 //   ③ `texture_background` 铺 `Paper001.png` 之后，画面必须有**纹理起伏**（像素标准差 > 0）
@@ -142,7 +141,6 @@ const main = async () => {
       if (!(grained.sd > 1.0)) {
         bad.push(`③ 铺了纸纹却没有起伏（标准差 ${grained.sd.toFixed(2)}，要求 >1）`);
       }
-      // **★ 不能要求"铺完纸纹还偏暖" ✗ ★**（第 254 轮修正）：
       //   仓库自带的 `assets/textures/Paper*.png` 是**不透明的纸照片**
       //   => `texture_background` 铺上去是**盖住**底色（实测均值 245,244,242，纹理自己的灰白），
       //     不是"把底色染上颗粒"。

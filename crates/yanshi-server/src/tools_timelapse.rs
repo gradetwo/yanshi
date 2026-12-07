@@ -443,11 +443,8 @@ fn replay_frames(
         missing_derived: 0,
         apply_ms: 0,
         render_ms: 0,
-        // **E3：`shrink_ms` 恒为 0** —— MCP 路没有原子级 shrink（见字段注释 ✓）。
         shrink_ms: 0,
     };
-    // **B2：先给每个 blob 哈希标出来源** ✓（本体/派生/其它，口径与
-    // `check_package.py` 同源 ✓）—— 渲染警告里只带哈希，不带来源 ✓。
     let blob_classes = classify_blob_refs(atoms);
     let mut missing_body_hashes: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -463,7 +460,6 @@ fn replay_frames(
     let mut segment: Vec<Atom> = Vec::new();
     let mut segment_start = 0usize;
     // **E3：分段计时** —— apply（`commit_segment_as`）与 render（`render_region_raw`）
-    //   分开累，单位毫秒（与 `yanshi-timelapse` 二进制的五段账同口径 ✓）。
     let mut apply_ns: u128 = 0;
     let mut render_ns: u128 = 0;
     for (index, atom) in atoms.iter().enumerate() {
@@ -492,19 +488,7 @@ fn replay_frames(
                                 "第 {atom_committed} 个 atom（{atom_kind}）重放时被拒：{}",
                                 error.context.detail.as_deref().unwrap_or("")
                             ));
-                            // **B2：提交时就被拒的缺 blob 原子** ✓ —— `validate_blobs`
                             // （`crates/yanshi-core/src/log.rs` ✓）在 `append_validated` 里
-                            // 先于折叠挡住它 ✓：引用的 blob 不在存储里 ⇒ 原子进不了临时
-                            // 文档 ✓，渲染层永远看不到它、告警也就永远不会出现 ✓ ⇒ 只扫
-                            // 渲染告警会漏掉这一路 ✓。错误自带缺的那个哈希
-                            // （`error.context.blob_hash` ✓），按与渲染告警同一口径分类 ✓：
-                            // 本体 ⇒ 计入 `missing_body`（失败）✓；派生 tile ⇒ 计入
-                            // `missing_derived`（仍可出片）✓；查不到来源 ⇒ 按本体处理
-                            // （fail safe ✓）。只有带哈希的 `ReferenceNotFound` 才计数 ✓
-                            // —— 别的拒因（引用悬空等）不是缺 blob，不在此列 ✓。
-                            // （`all_blob_refs` 只收 `blob_hash`／`blob` 键下的值 ✓，
-                            // `payload.tiles` 不在其中 ✓ ⇒ 这里报的只能是本体哈希 ✓，
-                            // tile 缺走渲染的静默落回路 ✓，与口径一致 ✓。）
                             if error.code == ErrorCode::ReferenceNotFound {
                                 if let Some(hash) = error.context.blob_hash.as_deref() {
                                     let bare = hash.strip_prefix("sha256:").unwrap_or(hash);
@@ -579,25 +563,19 @@ fn replay_frames(
                 paste_region(buffer, *frame_w, x0 as u32, y0 as u32, width, height, &rgba);
             }
         }
-        // **B2：抓帧渲染的缺 blob 告警必须并入 outcome** ✓ —— 渲染层缺本体时
         // 只把警告挂在临时文档的 `last_render_warnings` 里 ✓（`document.rs` 的
         // `note_render_stats` ✓），不读它就等于产出"看起来正常的缺块影片" ✓。
-        // 同一条警告每帧都出现 ⇒ 按字符串去重 ✓；缺件按哈希去重 ✓。
         for warning in scratch.last_render_warnings() {
             if !outcome.warnings.contains(warning) {
                 outcome.warnings.push(warning.clone());
             }
-            // **只有"缺少 blob"那一类警告才算缺件** ✓：尺寸不符／全透明回退
-            // 那些警告里的 blob 是在的 ✓，不能算缺 ✓。
             if warning.contains("缺少 blob") {
                 for hash in extract_hex64(warning) {
                     match blob_classes.get(&hash) {
                         Some(BlobSource::Tile) => {
                             missing_derived_hashes.insert(hash);
                         }
-                        // **查不到来源 ⇒ 按本体处理** ✓（fail safe：静默是最坏结果 ✓）——
                         // 比如 tile 索引里的分块哈希（从不在原子日志里出现）或已被删的
-                        // 原子引用的 blob；`Other` 同款（脚本的 verdict 也把其它当本体失败 ✓）。
                         Some(BlobSource::Body) | Some(BlobSource::Other) | None => {
                             missing_body_hashes.insert(hash);
                         }
@@ -629,13 +607,9 @@ fn replay_frames(
     }
     outcome.missing_body = missing_body_hashes.len();
     outcome.missing_derived = missing_derived_hashes.len();
-    // **E3：分段账落袋** —— 纳秒累计转毫秒（与回执的 `elapsed_ms` 同单位 ✓）。
     outcome.apply_ms = (apply_ns / 1_000_000) as u64;
     outcome.render_ms = (render_ns / 1_000_000) as u64;
-    // **B2：本体缺 ⇒ 重放失败、不产片** ✓（`ReferenceNotFound` ✓）——
     // 调用方（`write_export_timelapse` 的 `run` 闭包）收到 `Err` 后删
-    // `.part.mp4` 并把 job 标失败 ✓，与既有的失败清理路同一条 ✓。
-    // 只缺派生时照常返回 `Ok` ✓（两栏数字进回执 ✓）。
     if outcome.missing_body > 0 {
         return Err(crate::tools::err_detail!(ReferenceNotFound, format!("过程视频缺本体 blob ⇒ 无法导出（missing_body={}，missing_derived={}）⇒ 补齐被引用的本体 blob 再导出；只缺派生 tile 时仍可导出", outcome.missing_body, outcome.missing_derived )));
     }
@@ -686,7 +660,6 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
             state.height,
         )
     };
-    // **空过程要说清**：只有 `create_document` 一个 atom ⇒ 没有任何过程可导。
     if atoms.len() <= 1 {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("文档 {doc_id} 里还没有绘画过程（只有 {} 个 atom）⇒ 先画几笔再导出", atoms.len() )));
     }
@@ -695,8 +668,6 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     }
 
     // **编码开始前探测 ffmpeg**（所有者裁定）：缺了在建 job、抓帧之前就响亮
-    // 失败 ⇒ 不产文件、不留 job 残骸，也省下整趟重放的白工。放在文档校验之后
-    // ⇒ 参数/文档错误永远优先于环境错误（无 ffmpeg 的机器上照样能测错误路径）。
     probe_ffmpeg()?;
 
     let total = atoms.len();
@@ -707,7 +678,6 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     // 临时输出：与目标同目录、先写它，成功才改名（失败不留半成品）。
     let tmp_path = path.with_extension("part.mp4");
 
-    // job 登记（源文档上）：开始 ⇒ running，每帧刷 progress，终局 complete/fail。
     let job_id = {
         let document = ctx.workspace.document_mut(&doc_id)?;
         let id = document.jobs_mut().submit_with_ttl(
@@ -776,7 +746,6 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         wrapped
     })?;
     let bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-    // 改名成功 ⇒ 目标文件是这次的产物，守卫解除。
     delete_on_failure.disarm();
     let result = json!({
         "path": path,
@@ -793,19 +762,13 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         "source_height": source_h,
         "bytes": bytes,
         "elapsed_ms": started.elapsed().as_millis() as u64,
-        // **E3：分段账回传** ✓：与 `yanshi-timelapse` 二进制同口径（ms）——
         // `apply`/`render` 是重放实测，`shrink` 在 MCP 路恒为 0（无原子级 shrink）。
         "apply_ms": outcome.apply_ms,
         "render_ms": outcome.render_ms,
         "shrink_ms": outcome.shrink_ms,
-        // **P-14：五段账补齐** ✓ —— `scale`（帧缩放到输出尺寸）与 `write`（写帧）
-        // 在 MCP 路不存在（sink 直接按输出尺寸收帧、ffmpeg 直编 ✓）⇒ 标 null，
-        // 不编数字冒充 ✓。独立二进制仍在 stdout 打五段账（`e3_instrumentation` 钉着 ✓）。
         "scale_ms": Value::Null,
         "write_ms": Value::Null,
         "warnings": outcome.warnings,
-        // **B2 的两栏** ✓：本体缺（`missing_body`）与派生缺（`missing_derived`）分开数 ✓；
-        // 成功回执里 `missing_body` 恒为 0 ✓（`> 0` 时重放已直接失败 ✓）。
         "missing_body": outcome.missing_body,
         "missing_derived": outcome.missing_derived,
     });
@@ -842,17 +805,13 @@ mod tests {
         // 显式 frame_every 优先。
         assert_eq!(compute_step(1000, Some(10), None, 30, 1800), 10);
         assert_eq!(compute_step(1000, Some(10), Some(5.0), 30, 1800), 10);
-        // duration 反推：1000 atom、目标 150 帧 ⇒ step = ceil(1000/150) = 7。
         assert_eq!(compute_step(1000, None, Some(5.0), 30, 1800), 7);
-        // 都没给 ⇒ 缺省 10（与 Web 端一致）。
         assert_eq!(compute_step(1000, None, None, 30, 1800), 10);
-        // frame_every 给 0 也不能除零 ⇒ 钳到 1。
         assert_eq!(compute_step(50, Some(0), None, 30, 1800), 1);
     }
 
     #[test]
     fn max_frames_enlarges_the_step_instead_of_truncating() {
-        // 100 万 atom、每 10 一帧本该 10 万帧 ⇒ 步长必须涨到 ceil(1e6/1800)=556，
         // 而计划仍含最后一帧（过程完整、只是更粗）。
         let step = compute_step(1_000_000, Some(10), None, 30, 1800);
         assert_eq!(step, 556);
@@ -873,9 +832,7 @@ mod tests {
 
     #[test]
     fn output_size_never_upscales_and_stays_even() {
-        // 小于上限 ⇒ 原尺寸。
         assert_eq!(output_size(800, 600, 2048), (800, 600));
-        // 超过上限 ⇒ 等比缩到宽 2048。
         assert_eq!(output_size(4096, 2048, 2048), (2048, 1024));
         // 奇数边向下取偶（yuv420p 的硬要求）。
         assert_eq!(output_size(801, 601, 2048), (800, 600));
@@ -889,7 +846,6 @@ mod tests {
 
     #[test]
     fn flatten_composites_transparency_onto_white() {
-        // 全透明 ⇒ 白；全不透明 ⇒ 原色；半透明红 ⇒ 粉。
         let rgba = vec![
             10, 20, 30, 0, // 透明
             10, 20, 30, 255, // 不透明
@@ -930,7 +886,6 @@ mod tests {
 
     #[test]
     fn replay_with_a_fake_sink_produces_planned_frames_without_ffmpeg() {
-        // 帧管线（重放 + 选帧 + 缩放 + 白底合成）用假 sink 验逻辑 ⇒
         // 这条测试**不依赖 ffmpeg**，CI 里照样跑。
         let store = std::sync::Arc::new(yanshi_core::MemoryBlobStore::new());
         let mut source = Document::create(
@@ -963,7 +918,6 @@ mod tests {
                 .unwrap();
         }
         let atoms = source.log().atoms().to_vec();
-        // atoms = create + layer + 9 shape = 11；step 5 ⇒ 抓帧点 {5, 10, 11}。
         let capture: BTreeSet<usize> = plan_capture_counts(atoms.len(), 5).into_iter().collect();
         assert_eq!(capture.len(), 3);
         let mut frames: Vec<Vec<u8>> = Vec::new();
@@ -995,7 +949,6 @@ mod tests {
         }
         // 内容在动：第一帧与最后一帧不同（形状逐个出现）。
         assert_ne!(frames[0], frames[2], "过程帧应当互不相同");
-        // 最后一帧含最后一个形状的绿色（g = 30 + 8*20 = 190）附近像素 ⇒
         // 至少有一个像素接近 (200, 190, 40)（白底合成后不透明色不变）。
         let last = frames.last().unwrap();
         let has_last_color = last
@@ -1179,7 +1132,6 @@ mod tests {
         )
         .unwrap();
         let mut phases = crate::timings::CommitPhases::default();
-        // 整包一段提交：段内含 revert ⇒ 整段回退逐原子。
         let result = scratch
             .commit_segment_as(atoms.clone(), true, &mut phases)
             .unwrap();
@@ -1193,10 +1145,6 @@ mod tests {
 
     #[test]
     fn blob_refs_are_classified_by_json_path_like_check_package() {
-        // **B2 的分类口径** ✓：与 `check_package.py` 的 `blob_refs` 同款 ——
-        // `bitmap`／`refs` 路径 ⇒ 本体，`tiles` 路径 ⇒ 派生，其余 ⇒ 其它；
-        // 一个哈希出现在多处时本体胜出 ✓。变异：把 `tiles` 判成本体 ⇒
-        // 下面第二条红 ✓；把 `bitmap` 判成其它 ⇒ 第一条红 ✓。
         let body = "a".repeat(64);
         let tile = "b".repeat(64);
         let other = "c".repeat(64);
@@ -1249,8 +1197,6 @@ mod tests {
 
     #[test]
     fn warning_hashes_are_extracted_with_or_without_prefix() {
-        // 带 `sha256:` 前缀的告警原文（`fetch_raster_patch` 的写法 ✓）与裸哈希都认 ✓；
-        // 短于 64 位的十六进制串（对象 id、"a256" 这类前缀碎片）不算 ✓。
         let hash = "e".repeat(64);
         let warning =
             format!("位图补丁缺少 blob ⇒ 这一块**没有画**（对象 o1，blob sha256:{hash}）：找不到");
@@ -1274,8 +1220,6 @@ mod tests {
         //   都有实打实的工作量，毫秒级）；
         // - 断言：三段都在 outcome 里；apply＋render > 0（真的量到了时间）；
         //   每段 ≤ 整趟墙钟（单位是 ms 不是 ns）；shrink 恒为 0（口径所定）；
-        // - 变异：计时改成纳秒上报 ⇒ 「≤ 墙钟」红；把 resample 计进 shrink
-        //   ⇒ 「shrink == 0」红；删掉任一段计时 ⇒ 「> 0」红。
         let store = std::sync::Arc::new(yanshi_core::MemoryBlobStore::new());
         let mut source = Document::create(
             store.clone(),
@@ -1307,7 +1251,6 @@ mod tests {
                 .unwrap();
         }
         let atoms = source.log().atoms().to_vec();
-        // atoms = create + layer + 400 shape = 402；step 10 ⇒ 41 个抓帧点。
         let capture: BTreeSet<usize> = plan_capture_counts(atoms.len(), 10).into_iter().collect();
         assert_eq!(capture.len(), 41);
         let mut frames: Vec<Vec<u8>> = Vec::new();

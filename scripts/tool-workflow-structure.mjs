@@ -1,17 +1,7 @@
 #!/usr/bin/env node
-// **★ 工作流结构判据（**窄而准 ✓）★**（第 677 轮 ✓）
 //
-// **∴ 背景** ✓：**第 675 轮实测到一个真 bug ✗**：`pwa.yml` 曾在**同一个 step 里写两个 `run:` ✗**
-//   ⇒ **∴ YAML 合法 ✓、CI 绿 ✓、**而**第一个 `run` 从未执行 ✗****
-//   ⇒ **∴ 于是**CI 构建的 PWA 用**过期页面**发布 ✓ —— **∴ 典型的"看起来成功、实际没做"✗**。
 //
-// **∴ 本判据**只查两件**低误报**的事 ✗**（**∴ 第 676 轮我写宽版 ⇒ 38 条误报 ⇒ 已删 ✓**）**：
-//   ① **空 step ✗**：**用 `yaml` 解析 `jobs.*.steps` ✓**（**∴ 解析结果可靠 ⇒ 不会把顶层键当 step ✓**）；
-//   ② **同一步骤两个 `run:` ✗**：**读原文 ✓**，**只在每个 `steps:` 块的**直接子项**里数 ✓**
-//      （**∴ 必须读原文 ⇒ **∴ 因为**YAML 解析后重复键已被丢掉 ✓**）。
 //
-// **∴ 变异（**自检 ✓**）**：**把两个 `run` 放回 ⇒ **必红 ✓****。
-// **∴ 测退出码时**不许接管道**✗**（**∴ 第 676 轮的教训 ✓**）。
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -27,7 +17,6 @@ for (const f of readdirSync(DIR).filter((n) => n.endsWith(".yml") || n.endsWith(
   const src = readFileSync(join(DIR, f), "utf8");
   const lines = src.split("\n");
 
-  // ① **空 step**（**用解析结果 ⇒ 无误差 ✓**）
   if (YAML) {
     let doc = null;
     try { doc = YAML.parse(src); } catch (e) { problems.push(`${f}: YAML 解析失败：${e.message}`); }
@@ -44,7 +33,6 @@ for (const f of readdirSync(DIR).filter((n) => n.endsWith(".yml") || n.endsWith(
     console.log("  （未装 yaml 模块 ⇒ 跳过空 step 检查；两个 run 检查仍生效 ✓）");
   }
 
-  // ② **同一步骤两个 `run:`**（**只在 `steps:` 块内数 ✓**）
   let inSteps = false, stepsIndent = -1, itemIndent = -1, runCount = 0, firstRun = 0, itemName = "", itemStart = 0;
   const flush = () => {
     if (runCount >= 2) {

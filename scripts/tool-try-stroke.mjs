@@ -52,7 +52,6 @@ if (before.count == null || after.count == null) {
 }
 if (q1 !== q2) failures.push(`试画后最大 seq 从 ${q1} 变成 ${q2} ⇒ 它落笔了 ✗`);
 
-// ③ want_image：缺省必须出图、false 必须不出图（外部 §113 称"不出图"是第一阻塞项 ⇒ 这条路径以前没验过）
 const withImg = await call("try_stroke", {
   layer_id: "p", brush: "100%_Opaque", points: [[40, 120, 1], [120, 160, 1]], size: 12,
   color: { r: 0, g: 128, b: 255, a: 255 },
@@ -66,7 +65,6 @@ if (!withImg.image) failures.push("缺省（want_image 应为 true）却没返�
 if (String(withImg.image || "").length < 100) failures.push(`缺省返回的 image 太短（${String(withImg.image || "").length} 字符）⇒ 可能是空图 ✗`);
 if (noImg.image) failures.push("want_image=false 却仍返回 image ⇒ 开关没生效 ✗");
 
-// ④ pixels_touched > 0（这一笔确实算出了东西 ⇒ 防"恒 0 也能过"）
 if (!(Number(r.pixels_touched) > 0)) failures.push(`pixels_touched=${r.pixels_touched}，应大于 0 ⇒ 试画没真的算 ✗`);
 
 // ⑤ bbox 四元组且宽高为正

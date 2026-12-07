@@ -1,22 +1,9 @@
 #!/usr/bin/env node
-// **★ PSD 图层级导入／导出的**两本账**（墙钟 ＋ CPU）✗ ★**（**第 253 轮 ✓）
 //
-// **∴ 为什么要有它 ✗**：**目标明文要求"**同机两本账（**墙钟 ＋ CPU ✗ 多次取中位 ＋ 极差 ✓）**" ✓
-//   ＋ **∴ 而没有实测的数字 ⇒ **不许写成结论** ✓（**本仓库的纪律 ✓）★★
 //
-// **∴ 怎么测（**每一条都为了"量的是它自己" ✓）✗**：
-//   ＋ **∴ ① 两个方向用**同一量级**✗**：**先把 1024² 场景**导出一次**✗
-//     **拿那份字节当导入的输入** ✓ ⇒ **∴ 导入与导出面对的是**同规模的东西** ✓ ★
-//   ＋ **∴ ② 每一轮都**新建文档**✗**：**∴ 因为**导入会**累加图层**✗
-//     ⇒ **∴ 若在同一文档里连测 ⇒ **后几轮越来越慢**✗ 量到的是"文档变大"不是"导入" ✓ ★★
-//   ＋ **∴ ③ 建文档**不计入**✗（**∴ 它**两件事都不做 ✓）** ⇒ **∴ 只在**被量的调用**前后取时间 ✓ ★
-//   ＋ **∴ ④ CPU 取**服务进程**的 `utime+stime`**（**`/proc/<pid>/stat` ✓ 与
 //     `tool-render-cost-accounts.mjs` 同一口径 ✓）⇒ **∴ 两本账**同源可比** ✓ ★★
 //
-// **∴ 如实写明的边界（**未覆盖 ✓）✗**：
-//   ＋ **∴ 这是**单机单次会话**的测量 ✗ 不是"所有机器都这样" ✓ ★
 //   ＋ **∴ 文档是**工具造出来的**（**不是真用户工程 ✓）✗ 且图层数偏少（5 层 ✓）★
-//   ＋ **∴ 导入的 PSD 是**我们自己导出的**（**同规模 ✓ 但**不是 Photoshop 产的 ✓）★
 //
 // 用法：node scripts/tool-psd-cost-accounts.mjs <base-url> --pid <服务进程 pid> [--rounds 7]
 const base = process.argv[2];
@@ -137,7 +124,6 @@ const stats = (xs) => {
 const fmt = (s) => `${s.median.toFixed(1)}（${s.min.toFixed(1)}–${s.max.toFixed(1)}）`;
 
 const main = async () => {
-  // **∴ ① 造场景 ✗ 导出一份当导入输入 ✗ 并如实报告它多大** ✓
   const source = await newDoc("src");
   if (!source) {
     console.error("❌ 判不了：建不了文档 ⇒ 退出码 3");
@@ -168,7 +154,6 @@ const main = async () => {
       console.error(`❌ 判不了：第 ${i + 1} 轮上传种子失败 ⇒ 退出码 3`);
       process.exit(3);
     }
-    // **∴ 导入 ✗** ✓
     let before = readCpuTicks();
     let t0 = performance.now();
     const imported = await call(target.doc, target.token, "import_psd_layers", { blob_hash: hash });
@@ -180,7 +165,6 @@ const main = async () => {
     }
     wallImport.push(importWall);
     cpuImport.push(importCpu);
-    // **∴ 导出 ✗** ✓
     before = readCpuTicks();
     t0 = performance.now();
     const exported = await call(target.doc, target.token, "export_psd_layers", {});

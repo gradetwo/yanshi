@@ -1,8 +1,3 @@
-// **★ 部署前的 wrangler 检查 ✗ ★**（第 224 轮 ✓；**用户报"未找到命令" ✓**）：
-//   **∴ 为什么要它 ✗**：**`wrangler` **不是** Node 内建 ✗**（**∴ 它**需要单独安装 ✓）
-//   ⇒ **∴ 而**裸跑 `wrangler deploy` **只会**丢一句 `command not found` ✗**
-//     ⇒ **∴ 用户**看不出**该装什么 ✓**
-//   ⇒ **∴ 现在**：**先探测 ✗** ⇒ **∴ 有**就继续 ✗；**没有**就**打印三种装法 ＋ 退出 ✓**** ✓✓
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";

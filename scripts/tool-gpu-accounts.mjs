@@ -1,9 +1,5 @@
 //! **★ GPU 收益的**两本账**（**浏览器内核 ✓）✗ ★**（第 55 轮 ✓；**用户第 594 轮 ✓**）。
 
-// **★ 总超时守卫 ✗ ★**（2026-10-16 ✓）：**本判据要连 CDP 浏览器** ✓ ⇒ 浏览器起不来时它可能**一直等**
-//   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
-//   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -52,7 +48,6 @@ for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 const argv = process.argv.slice(2);
 const wantGpu = argv.includes("--gpu");
 const pixelOption = argv.indexOf("--pixels");
-// **∴ 默认 4 M 像素 ✗**（**∴ 16 MB 输入 ✓）⇒ **∴ 足够**让 GPU 的固定开销**被摊薄 ✓**** ✓✓
 const PIXELS = pixelOption >= 0 ? Number(argv[pixelOption + 1]) : 1024 * 1024;
 const base = String(argv.find((a) => !a.startsWith("--") && !/^\d+$/.test(a))
   || "http://127.0.0.1:8899").replace(/\/+$/, "");
@@ -70,18 +65,8 @@ if (wantGpu) {
 }
 flags.push("about:blank");
 
-  // **★ 失败必须**可诊断** ✗ ★**（第 92 轮 ✓；**CI 的 `EXIT=2` 换来的 ✓）：
-  //   **∴ 症状 ✗**：**CI 里**报「**chromium 未就绪 ⇒ 本次实测无效**」**✗
-  //     ⇒ **∴ 而**它**原来**用 `stdio: "ignore"`**✗
-  //       ⇒ **★ 于是**：**看不到** chromium **为什么**没起来 ✓ ★**** ✓✓
-  //   **∴ 修法（**不猜原因 ✓）★**：**① 捕获 stderr ＋ 失败时打印**✗；
-  //     **② 等待**从 24 s 延长到 60 s**✗（**∴ CI runner**比本机慢 ✓）** ✓✓
   const chrome = spawn(process.env.CHROME_BIN || "chromium", flags,
     { stdio: ["ignore", "ignore", "pipe"] });
-  // **★ `spawn` 必须挂 `error` 处理 ✗ ★**（第 92 轮 ✓）：
-  //   **∴ 否则** `ENOENT`（**二进制不存在 ✓）会**抛未处理的 error 事件**✗
-  //     ⇒ **∴ 于是**：**退出码 1 ＋ 一堆栈**✗
-  //       ⇒ **∴ 而**不是我们要的「**实测无效 ✓」＋ 诊断 ✓**** ✓✓
   chrome.on("error", (error) => {
     console.error("❌ 起 chromium 失败 ⇒ 本次实测无效");
     const chromeBin = process.env.CHROME_BIN || "chromium";
@@ -180,9 +165,7 @@ const gpuFact = await evaluate(`(async () => {
 })()`);
 const fact = JSON.parse(gpuFact);
 
-// **∴ 两条路各量一次 ✗**（**∴ 同一份输入 ＋ **先各跑一次预热 ✓）** ✓✓
 const measure = async (label) => {
-  // **∴ 页面内**先造输入（**∴ 固定种子 ⇒ **两边同一份 ✓）** ✓✓
   const setup = await evaluate(`(() => {
     let seed = 0x1234567;
     const next = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
@@ -238,18 +221,7 @@ if (!ready) {
   process.exit(2);
 }
 
-// **∴ 预热 ✗**（**∴ 冷启动**会**污染第一轮 ✓）** ✓✓
-// **★ 热身**必须跑两次** ✗ ★**（第 248 轮 ✓；**∴ 实测换来的 ✓）。
 //
-// **∴ 为什么从 1 次加到 2 次 ✗**：**实测**（**第 245 轮 vs 第 247 轮 ✓）**✗**：
-//   **∴ 同为 1 M 像素 ✗**：
-//     **∴ 第 245 轮**：CPU **580.0**｜GPU **570.0** ⇒ **∴ 只快 **1.7%**** ✓
-//     **∴ 第 247 轮**：CPU **575.0**｜GPU **31.3** ⇒ **∴ 快 **94.6%**** ✓
-//   **⇒ ★ 所以**：**第 245 轮的 GPU 路径**没真正走 GPU** ✗
-//     **∴ 最可能**：**首次创建 `GPUDevice`／适配器初始化的开销被算进了那一跑** ✓
-//       ⇒ **∴ 而那**在那个大小的输入上**占了大头** ✓**** ✓✓
-//   **∴ 一次热身**不足以**把它挤出去** ✓（**∴ 第 245 轮确实热了一次 ✓）**
-//     ⇒ **★ 所以**：**热两次** ✓ ＋ **并把热身值**打出来**✗（**∴ 那**证明是否收敛 ✓）★**** ✓✓
 const warmCpu = await measure("cpu");
 const warmGpu = fact.adapter ? await measure("gpu") : null;
 await measure("cpu");
@@ -259,23 +231,9 @@ if (warmGpu) {
     + `；**∴ 只作诊断，**不计入结论** ✓）`);
 }
 
-// **★ 多次取中位数 ＋ 报极差** ✗ ★**（第 254 轮 ✓；**用户第 594 轮 ✓）。
 //
-// **∴ 为什么必须 ✗**：**实测**（**第 252／253 轮 ✓）**✗**：
 //   **∴ 同一份代码、**三次都真的走了 GPU**（**内核自报 `backend=gpu` ✓）✗
-//     ⇒ **∴ 而**两条账的组合**每次不同**：
-//       **∴ 快 57.4%／少 57.5%**｜**慢 2.8%／多 1.6%**｜**快 69.0%／少 3.2%** ✓**** ✓✓
-//       ⇒ **★ 所以**：**单次读数**不能判 GPU 的收益** ✓ ★**** ✓✓
-//   **∴ 且**：**CPU 占用账**与**时间账**在同一次跑里**同向** ✓
-//     ⇒ **∴ 两者**受同一噪声** ⇒ **∴ 只跑一次**两本账会**一起错** ✓**** ✓✓
 //
-// **∴ 改法 ✗**：**跑 `RUNS` 次**✗ ⇒ **∴ 取**中位数**✗ ⇒ **∴ 并**报**极差** ✓
-// **∴ 两面（**按要求 ✓）**：
-//   **∴ 收益**：**结论**不再由**一次运气**决定** ✓
-//   **∴ 代价**：**总时间** × RUNS**（**每次都要重新分配像素 ＋ 跑两路 ✓）
-// **∴ 与阶段一同一条原则 ✗**：`tool-cpu-cost-repeated.mjs` **也是**剔除热身 ＋ 取中位数** ✓**** ✓✓
-// **∴ 缺省 5 ✗**（第 255 轮 ✓）：**实测**（**第 254 轮 ✓）**GPU 墙钟极差 **53.4%**** ✗
-//   ⇒ **∴ 3 次太少**✗ ⇒ **∴ 于是**：**中位数**可能**被离群值影响** ✓**** ✓✓
 const RUNS = Number(process.env.YANSHI_GPU_RUNS || 5);
 const med = (xs) => {
   const s = [...xs].filter((v) => typeof v === "number").sort((a, b) => a - b);
@@ -287,14 +245,6 @@ const spread = (xs) => {
   const m = med(s);
   return m ? ((Math.max(...s) - Math.min(...s)) / m) * 100 : 0;
 };
-// **★ 离散度：**明列 min／median／max ＋ 样本数**** ✗ ★**（**第 557 轮 ✓；目标第 2 条 ✓）
-//   **∴ 为什么 ✗**：**目标第 2 条**明确要求**「**加离散度**（多轮 ＋ 报 **min/median/max**，
-//     **不再只报中位数** ✓）」 ✓
-//     ＋ **∴ 而**原来**只报**中位数**（**表格里 ✓）＋ **一个**极差百分比**** ✓
-//       ⇒ **∴ 于是**：**看不出**分布形状**✗（**∴ 如**中位数靠近 min 还是 max ✓）
-//         ＋ **∴ 且**极差是**无量纲的百分比**✗ ⇒ **∴ 无法**与其他量对比** ✓ ★
-//   **∴ 现在 ✗**：**每一路都给出**min／median／max（**ms ✓）＋ 样本数** ✓
-//     ＋ **∴ 极差仍保留**（**∴ 向后兼容 ✓）★
 const triple = (xs) => {
   const s = [...xs].filter((v) => typeof v === "number").sort((a, b) => a - b);
   if (s.length === 0) return null;
@@ -327,7 +277,6 @@ const gpu = fact.adapter
       ok: gpuRuns.every((r) => r.ok),
     }
   : null;
-// **★ 离散度三值（**目标第 2 条 ✓）★**：**min／median／max ＋ 样本数**
 console.log("  ★ 离散度（**min／median／max，ms ✓）★");
 console.log(`  · CPU 墙钟 ${fmtTriple(cpu.wallTriple)}｜主线程 ${fmtTriple(cpu.taskTriple)}`
   + `｜极差 ${cpu.wallSpread?.toFixed(1)}%`);
@@ -347,26 +296,12 @@ if (gpu) {
   console.log(`  | GPU | ${gpu.wallMs?.toFixed(1)} | ${gpu.taskMs?.toFixed(1)} | `
     + `${gpu.ok ? `✓（**主入口**不算 delta ✗ ⇒ **∴ 差异**由判据量 ✓）` : "✗ " + String(gpu.detail?.error || "").slice(0, 60)} |`);
 }
-  // **★ 必须报出**实际后端** ✗ ★**（第 251 轮 ✓；**目标第 7 条 ✓）。
   //
-  // **∴ 为什么 ✗**：**实测**（**第 249 轮 ✓）**✗**：
-  //   **∴ 同一份代码跑 4 次（**1 M 像素 ✓）**✗**：
-  //     **∴ GPU 墙钟**两个簇**✗：**≈30 ms**（**2 次 ✓）与 **≈556–606 ms**（**2 次 ✓）** ✓✓
-  //       ⇒ **∴ 即**：**一半的次数**退回了 CPU** ✓
-  //         ⇒ **★ 而**调用方**看不出来** ✓ ★**** ✓✓
   //   **∴ 而**内核**本来就报 `backend`**✗（`api-local.js` 的 `yanshiGpuQuantize` ✓）
   //     ⇒ **∴ 但**本工具**只把它塞进对象里**✗ **从未打印、从未断言** ✓
-  //       ⇒ **∴ 于是**：**「**静默降级**」**被漏掉** ✓**** ✓✓
   // **∴ 修法 ✗**：**打印 ＋ 断言 `backend === "gpu"`** ✗
-  //   ⇒ **∴ 若**未走 GPU**✗ ⇒ **∴ 判据**退出码 1** ✓ ★**** ✓✓
-  // **∴ 变异点 ✗**：**把内核的 GPU 分支去掉**（**强制走 CPU ✓）⇒ **∴ 本断言**必红** ✓**** ✓✓
   const gpuBackend = gpu ? gpu.detail?.backend : null;
   // **∴ CPU 路**不必内核自报** ✗**（第 252 轮 ✓）：**∴ 本工具调的就是**
-  //   `window.yanshiGpuQuantizeCpu`（**`viewer-app.js:10302` ✓）**✗
-  //     ⇒ **∴ 那个名字**按定义就是 CPU** ✓ ⇒ **∴ 所以**：**CPU 路 ＝ `"cpu"`** ✓
-  //   **∴ 而**GPU 路**必须**内核自报**✗（**∴ 因为**它**可能**降级** ✓）** ✓✓
-  //   **∴ 且**：**我**没有**去改 `yanshiGpuQuantizeCpu` 的返回值**✗
-  //     ⇒ **∴ 因为**它**透传 `quantizeOnCpu` 的结果**✗（**∴ 若**那是**裸字节数组**✗
   //       ⇒ **∴ 包一层 `{...r, backend}` 会**破坏调用方** ✓）** ✓✓
   const cpuBackend = cpu ? (cpu.detail?.backend ?? "cpu") : "(未跑)";
   console.log(`  ∴ 内核自报后端：CPU 路=${cpuBackend}（**∴ 未报时**按函数名判为 cpu** ✓）｜GPU 路=${gpuBackend ?? "(未跑)"}`);
@@ -380,7 +315,6 @@ if (gpu) {
     process.exit(1);
   }
 
-// **★ 必须**两本账都明说 ✗ ★**（**∴ 不许**只报好看的那本 ✓）** ✓✓
 if (!gpu) {
   console.log("");
   console.log("  ℹ️ 没有适配器 ⇒ **∴ 只有**CPU 一本账**✗（**∴ 不**假装有 GPU ✓）**");

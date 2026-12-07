@@ -1,17 +1,6 @@
 #!/usr/bin/env node
-// **★ PSD **分层导出**：往返对比 ＋ 独立读者（ImageMagick）验证 ✗ ★**（**第 253 轮 ✓）
 //
-// **∴ 判什么（**三件 ✗ 都能红 ✓）★**：
-//   **∴ ① 导出本身成立 ✗**：`export_psd_layers` 给出可下载的字节 ✗ 且**开头是 `8BPS`** ✓
-//   **∴ ② 往返 ✗ ★★★**：**导出得到 PSD ⇒ **再导回一个新的 yanshi 文档**⇒ **两边各自渲染 ✗
-//     **在有墨处逐通道比**（**差值 ≤ 2 ✓）—— **∴ 这才是"导出的东西**没丢没歪**"的证据** ✓ ★★
-//   **∴ ③ 独立读者 ✗**：**用 **ImageMagick** 读导出的文件 ✗ 看它能认出**几层**
-//     ＋ **能按层抽出来**（**∴ "别的软件能打开"的**代理证据** ✓；**∴ 本仓没有 Photoshop ✓）★
-//       ＋ **∴ `magick` 不在的机器上（**CI 很可能没有 ✓）⇒ **∴ ③**只打印"未做"**✗
-//         **∴ 而 ①② 照判** ✓（**∴ 不静默 ✗ 也不假装做过 ✓）★★
 //
-// **∴ 变异（**能红的根据 ✓）✗**：**导出时**故意写错**某一层的不透明度**（或漏掉一层 ✓）
-//   ⇒ **∴ ② 的往返对比**必红** ✓
 //
 // 用法：node scripts/tool-psd-export.mjs <base-url>
 const base = process.argv[2];
@@ -73,7 +62,6 @@ const main = async () => {
     console.error("❌ 判不了：建不了文档 ⇒ 退出码 3");
     process.exit(3);
   }
-  // **∴ 造内容 ✗**：**两层 ＋ 一个组（**颜色互不重叠 ⇒ 比较有区分力 ✓）★
   await call(source.doc, source.token, "create_layer", { layer_id: "L1", name: "红层", z_index: 1 });
   await call(source.doc, source.token, "brush_stroke", {
     layer_id: "L1", object_id: "o1", brush: "100%_Opaque", size: 24,
@@ -93,7 +81,6 @@ const main = async () => {
     layer_id: "G1", patch: { opacity: 0.5 },
   });
 
-  // **∴ ① 导出 ✗** ✓
   const exported = await call(source.doc, source.token, "export_psd_layers", {});
   if (!exported || exported.ok !== true) {
     console.error(`❌ 判不了：导出没成功（${JSON.stringify(exported).slice(0, 220)}）⇒ 退出码 3`);
@@ -116,7 +103,6 @@ const main = async () => {
     bad.push(`① 导出的字节不是 PSD（前 4 字节 ${Array.from(bytes.slice(0, 4))}）`);
   }
 
-  // **∴ ② 往返 ✗** ✓
   const back = await newDoc("back");
   const hash = back ? await upload(back.doc, back.token, bytes) : null;
   if (!back || !hash) {
@@ -139,7 +125,6 @@ const main = async () => {
     bad.push(`② 两边尺寸不同（${ours.length} vs ${theirs.length}）`);
   } else {
     for (let i = 0; i < ours.length; i += 4) {
-      // **∴ 以**原文档**的白底之外为准 ✗**：**∴ 有墨 ＝ 不是纯白** ✓（**∴ 与导入那条同一口径的变体 ✓）★
       const isWhite = ours[i] >= 250 && ours[i + 1] >= 250 && ours[i + 2] >= 250;
       if (isWhite) continue;
       inked += 1;
@@ -152,12 +137,6 @@ const main = async () => {
       }
       if (here <= 8) within8 += 1;
     }
-    // **★★★ 口径（**第 253 轮自我纠正 ✓）✗ ★★★**：**一开始我用"**最大通道差 ≤ 2**"**✗
-    //   ＋ **∴ 实测 ✗**：**最大差 75** ✗ 而**名字／结构／位置全对** ✓
-    //     ＋ **∴ 根因 ✗**：**源文档里是**矢量笔触**✗ 回来的是**导出时栅格化的位图**
-    //       ⇒ **∴ 边缘一两像素的抗锯齿**必然不同** ✓ ⇒ **∴ 用"最大差"判 ⇒ **冤枉产品** ✓
-    //   ＋ **∴ 现在 ✗**：**看**均值**✗ 与**容差覆盖率**（**≥ 98% 的像素差 ≤ 8 ✓）✗
-    //     **∴ 而**最大差**照印**（**∴ 信息不藏 ✗ 只是不当门槛** ✓）★★
     if (inked < 800) bad.push(`② 有墨像素太少（${inked}）⇒ 这条比较没有说服力`);
     const mean = inked ? sum / (inked * 3) : 0;
     const covered = inked ? within8 / inked : 0;
@@ -168,7 +147,6 @@ const main = async () => {
   const names = ((listed && (listed.layers || listed.items)) || []).map((l) => l.name);
   const keptNames = ["红层", "一组", "绿层"].filter((n) => names.includes(n));
 
-  // **∴ ③ 独立读者（ImageMagick）✗**（**不在就如实说未做 ✓）★
   let imLayers = null;
   let imNote = "未做（这台机器上没有 magick）";
   const file = trackTemp(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "yanshi-psd-")), "out.psd"));

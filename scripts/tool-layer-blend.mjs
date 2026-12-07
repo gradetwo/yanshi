@@ -1,11 +1,7 @@
 #!/usr/bin/env node
 // **图层混合模式判据** ✓（需求文档 P1-4 ✓：`set_layer_blend(layer_id, mode)` ✓）。
-// 文档要的理由很具体 ✓："**罩染技法依赖 multiply** ✓，现在只能调 opacity 硬叠 ✓，颜色发脏"✗。
 //
-// 判据（用**已知颜色**算得出确定答案 ✓，不是"变了没有"这种弱断言 ✗）：
 //   ① `set_layer_blend{layer_id, mode:"multiply"}` 被接受 ✓；
-//   ② 两层都用同一个中灰 ⇒ **normal 与 multiply 的结果必须不同** ✓；
-//   ③ **multiply 必须更暗** ✓（同色相乘 = 平方 ⇒ 数学上必然更暗 ✓）—— 方向错了就是实现错了 ✗；
 //   ④ **缺省（不设 blend）必须与"明确设成 normal"逐字节相同** ✓（老行为不变 ✓，本仓库的老规矩 ✓）。
 const base = process.argv[2];
 const docId = process.argv[3] || "lb1";

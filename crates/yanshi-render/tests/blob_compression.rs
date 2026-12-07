@@ -11,7 +11,6 @@ fn raw_pixels(len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
     let mut step = 0u32;
     while out.len() < len {
-        // 每 4 字节一个像素，且**大块重复**（真实笔触像素就是这样 ✓）
         let value = (step / 4096) as u8;
         out.extend_from_slice(&[value, value.wrapping_add(15), value.wrapping_add(70), 255]);
         step += 1;
@@ -36,7 +35,6 @@ fn compressible_bytes_shrink_a_lot_and_round_trip_exactly() {
 
 #[test]
 fn a_stream_that_is_not_zlib_is_rejected_instead_of_guessed() {
-    // 任意二进制不该被当成 zlib 解出来 ✗
     assert!(
         zlib_decompress(&[0u8; 64]).is_none(),
         "全零不是 zlib 流，必须回 None"
@@ -46,7 +44,6 @@ fn a_stream_that_is_not_zlib_is_rejected_instead_of_guessed() {
         "文本不是 zlib 流"
     );
     assert!(zlib_decompress(&[]).is_none(), "空输入必须回 None");
-    // 头部对、但载荷被改坏 ⇒ adler32 校验应当抓住 ✓
     let mut tampered = zlib_compress(&raw_pixels(4096));
     let last = tampered.len() - 1;
     tampered[last] ^= 0xff;

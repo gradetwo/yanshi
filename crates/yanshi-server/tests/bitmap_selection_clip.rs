@@ -146,9 +146,6 @@ fn a_bitmap_selection_clips_to_its_opaque_pixels() {
 
 #[test]
 fn a_bitmap_selection_reports_its_real_area() {
-    // **同族的第三处**：`list_selections` 的 `area` 也走 `shape.get("blob")` ✗ ⇒ 恒报 `0.0` ✓
-    // （而 `area_exact:false` 让人以为「算不出来」，实际是**键名没对上** ✗ ⇒ 报 0 比不报更糟 ✓）。
-    // 蒙版左半不透明 ⇒ 真实面积 = 64 × 32 = **2048** 像素 ✓。
     let mut workspace = workspace();
     let hash = workspace
         .store()

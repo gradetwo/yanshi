@@ -1,20 +1,7 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `revert_to_seq` 与服务端同答案** ✓（台账「第 六百六十七 节」）。
 //
-// **∴ 装配手法 ✗**：本地 `brush_stroke` 在 node 里跑不了（要浏览器的 `brush-local.js` ✓）
-//   ⇒ 先在真服务端建文档／落笔／`revert_atoms`／`declare_head` ✓ ⇒ 用 `GET /api/atoms`
-//   取完整原子按 seq 喂进本地 ✓（与 `tool-pwa-atom-log` 同一手法 ✓，是**判据装配**不是产品路径 ✓）。
 //
-// **∴ 它断什么 ✗**（每条都要能红 ✓）：
-//   §A 基本回退：`reverted_count`／目标集合（判据自己从 setup 的笔算 ✓）／回退后 `get_stroke_log`
-//      与 `list_atoms` 两边全字段相同 ✓；
-//   §B 空集支：**没有 `reverted`／`failed` 两个键** ✓（形状照实测，不补空数组 ✓）、日志不变 ✓；
-//   §C 朴素集合口径：已撤的笔跳过 ✓；**撤过又 `reapply` 回来的照样跳过** ✓（服务端现状，照抄 ✓）；
-//   §D 求值起点之后的笔才能撤：`declare_head` 之前的笔**逐条失败** ✓（错误串逐字比 ✓，`ok:false` ✓）；
-//   §E 入口与处理器的六种错误逐字 ✓（缺／null／字符串／负数／小数／未知键 ✓）；
-//   §F **只碰有 `source` 的原子** ✓：`draw_shape`（无 `source`）在目标之上也不被撤 ✓。
 //
-// **∴ 前提 ✗**：活服务端（`run-criteria-local.sh` ✓）＋ 不过期的真 wasm 内核（旧了 `exit(3)` ✓）。
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -88,7 +75,6 @@ function firstDiff(a, b, path = "") {
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
 // **服务端 HTTP 信封 ✗ 不是工具契约** ✓（`server.rs` 的 `pre_create` 给每个响应写
-//   `created`／`opened`；`timings` 逐次不同 ✓）⇒ **∴ 比对前两边都剥掉** ✓。
 const SERVER_ENVELOPE = ["created", "opened", "timings"];
 const strip = (body) => {
   const out = { ...(body || {}) };
@@ -246,7 +232,6 @@ async function compareAfter(label, ctx) {
   const ids = entries.map((e) => e.atom_id);
   const [s, l] = await ctx.both("revert_to_seq", { seq: entries[0].seq });
   compareBody("§A revert_to_seq", s, l);
-  // **判据自己算目标集合** ✓：不是抄服务端的 `reverted` ✓。
   check(same(s.body && s.body.reverted, [ids[1], ids[2]]),
     `§A 应撤销第 2／3 笔（顺序照日志）✗ ${show(s.body && s.body.reverted)}`);
   check(s.body && s.body.reverted_count === 2 && s.body.failed_count === 0
@@ -291,7 +276,6 @@ async function compareAfter(label, ctx) {
   const reverted = await ctx.server("revert_atoms", { atom_ids: [entries[1].atom_id] });
   check(reverted.status === 200 && reverted.body && reverted.body.ok === true,
     `§C 前序 revert_atoms 失败 ✗ ${show(reverted.body)}`);
-  // **补完服务端前序之后再装配一次**（本地要看到那条 revert 原子 ✓；`putAtom` 每次分配新 seq ⇒ 只播一次 ✓）。
   await ctx.seed();
   const [s, l] = await ctx.both("revert_to_seq", { seq: entries[0].seq });
   compareBody("§C 已撤跳过", s, l);
@@ -302,7 +286,6 @@ async function compareAfter(label, ctx) {
     `§C 回退后应只剩第 1 笔 ✗ ${show(after.strokes.map((e) => e.atom_id))}`);
 }
 
-// ══ §C2 撤过又 reapply：服务端朴素集合扫**全部** revert ⇒ 照样跳过 ═════════════
 {
   const ctx = await makeCase("c2", [
     ["create_layer", { layer_id: "L1", name: "笔迹层" }],
@@ -393,7 +376,6 @@ async function compareAfter(label, ctx) {
   compareBody("§F 只撤笔迹", s, l);
   check(s.body && s.body.reverted_count === 1 && s.body.failed_count === 0,
     `§F 应只撤 1 笔（图形没有 source）✗ ${show(s.body)}`);
-  // **图形还在**：按 label 过滤（撤销原子没有 label ⇒ 不进这张表 ✓，id 不同也不影响 ✓）。
   const [ss, ll] = await ctx.both("list_atoms", { label: "shape", include_non_stroke: true });
   compareBody("§F 图形仍在", ss, ll);
   check(ss.body && Array.isArray(ss.body.atoms) && ss.body.atoms.length === 1,

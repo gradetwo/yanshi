@@ -1,29 +1,15 @@
 #!/usr/bin/env node
-// **★ 「一次请求不许把一个区域渲染多遍」判据 ✗ ★**（**第 527 轮 ✓）
 //
-// **★★★ 它守的是一个**已实测的真缺陷**** ★★★**：
 //   **∴ 症状 ✗**：**一个 `include_image: true` 的 `render_region`**
-//     ＋ **∴ 把 4K 区域**完整渲染了 3 次**** ✓（**PROBE 行计数 ✓）
-//       ⇒ **∴ 而** `png_ms` 实测 **≈1062 ms**（**＝ 一次完整渲染 ＋ 缩放 16.6 ms ✓）
-//         ⇒ **★ 所以：那 ≈1035 ms 是**重复工作**✗ ＝ 该请求的 **47%**** ✓ ★
 //   **∴ 真因 ✗**：**缩略图那条路调了 `render_region_raw_active`** ✓
-//     ⇒ **∴ 那**是**又一次完整渲染**✗（**只为拿像素去缩放 ✓）
-//       ＋ **∴ 而**已经渲好的 `preview` **服务端类型不带像素** ✓
 //         （**`RenderedPreview` 只有 url／blob_hash／宽高 ✓）
-//         ⇒ **∴ 所以**：**修它需要**接口扩展**（**把渲染像素带出来 ✓）★
 //
-// **∴ 本判据做什么 ✗**：
 //   ⇒ **∴ 用 `YANSHI_RENDER_PROBE=1` 起服务 ✗**（**那**是代码里现成的探针 ✓）
-//     ＋ **∴ 发**一个**带图请求** ⇒ **∴ 数 PROBE 的**完成行**里该区域的次数** ✓
-//       ⇒ **∴ 断言 ✗**：**次数 ≤ 上限**（**默认 1 ✓）★
 //
 // **∴ 为什么不用 `renders_done` ✗**：**实测它对带图与不带图**都报 2** ✓
-//   ⇒ **∴ 它**区分不了重复渲染** ✓（**∴ 别拿它当证据 ✓）★
 //
 // **∴ 用法 ✗**：`node scripts/tool-render-count.mjs`
 //   ｜`--side 3840 --height 2160`｜`--max 1`｜`--self-test`
-// **∴ 退出码 ✗**：0 通过｜1 产品缺陷（**渲染了多遍 ✓）｜2 用法错
-//   ｜**★ 3 判据自身跑不了**（**如二进制不存在 ✓）★
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -45,7 +31,6 @@ const PORT = Number(opt("--port", "19611"));
 /** **∴ 纯函数：数一个区域被渲染了几次 ✗**（**∴ 自检能直接喂假日志 ✓）★ */
 export function countRenders(log, width, height) {
   const needle = `区域=${width}x${height}@`;
-  // **∴ 只数**完成行**✗**（**进入行也有同样前缀 ⇒ **∴ 必须排除 ✓）★
   return log
     .split("\n")
     .filter((line) => line.includes("PROBE 区域=") && line.includes(needle)).length;
@@ -82,7 +67,6 @@ if (argv.includes("--self-test")) {
     if (wentRed) red += 1;
     console.log(`  ✓ ${c.name} ⇒ 数到 ${got}｜${wentRed ? "红" : "绿"}（**符合预期 ✓）`);
   }
-  // **∴ 断言本身的变异 ✗**：**上限 1 而次数 2 ⇒ 必须红** ✓
   const mustRed = checkRenderCount({ count: 2, max: 1 }).length > 0;
   if (!mustRed) {
     wrong += 1;
@@ -118,9 +102,6 @@ try {
      "--width", String(WIDTH), "--height", String(HEIGHT), "--assets-dir", "assets", "--gpu", "off"],
     { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, YANSHI_RENDER_PROBE: "1" } },
   );
-  // **★ 必须收尾 ✗ ★**（2026-10-16 ✓）：它起的是**长期服务** ⇒ 判据退出后不杀它 ⇒
-  //   进程一直活着 ⇒ **CI 的 step 可能一直等 ⇒ 分片永不结束** ✗
-  //   —— **∴ 运行器实测会打出 `Terminate orphan process (yanshi-serve)`** ✓（§309 ✓）。
   process.on("exit", () => { try { child.kill(); } catch { /* 已退出 */ } });
   const chunks = [];
   child.stdout.on("data", (d) => chunks.push(String(d)));
@@ -153,7 +134,6 @@ try {
     data: { color: { r: 200, g: 30, b: 60, a: 255 },
             region: { x: 5, y: 7, width: Math.round(WIDTH * 0.3), height: Math.round(HEIGHT * 0.4) } },
   });
-  // **∴ 一次带图请求 ⇒ 数它渲染了几遍 ✓** ★
   const res = await call("render_region", {
     region: [0, 0, WIDTH, HEIGHT], include_image: true,
   });

@@ -40,17 +40,11 @@ fn a_new_document_is_blank_and_recreating_replaces_it() {
     };
     assert_eq!(made["ok"], json!(true), "{made}");
     assert_eq!(made["blank"], json!(true), "{made}");
-    // ① 尺寸对 ✓
     let (width, height) = {
         let document = workspace.document("doc_new").expect("文档应当建好");
         (document.state().width, document.state().height)
     };
     assert_eq!((width, height), (320, 240));
-    // ② 画一笔 ⇒ 有内容 ✓
-    // **先建图层** ✓：新文档是**干净**的 ✓ ⇒ **一个图层都没有** ✓
-    //（这条我第一版漏了 ✗ ⇒ 报错正好是上一轮刚富化的那句
-    // `"图层 L 不存在（当前没有任何图层）"` ✓ —— **它一眼就告诉了我下一步该做什么** ✓，
-    // 这就是 §五-18 想要的效果 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let layer = registry().call(&mut ctx, "create_layer", &json!({ "layer_id": "L" }));
@@ -84,7 +78,6 @@ fn a_new_document_is_blank_and_recreating_replaces_it() {
     };
     let before = inked(&mut workspace);
     assert!(before > 100, "画完应当有墨（实测 {before}）");
-    // ③ **换一个 id ⇒ 一块干净画布** ✓（这正是"新画布"的正解：文档 id 就是持久单元 ✓）
     {
         let mut ctx = context(&mut workspace);
         let fresh = registry().call(
@@ -113,8 +106,6 @@ fn a_new_document_is_blank_and_recreating_replaces_it() {
         fresh_ink, 0,
         "新 id 的文档应当是干净画布（实测 {fresh_ink} 个墨点）"
     );
-    // ④ **同 id 再建 ⇒ 语义是"打开它"** ✓（第三方 MCP 报告 P0-2 ✓：否则多轮续画走不通 ✗）；
-    //    **安全约束不变** ✓：打开**绝不清空**已有内容 ✓（见 ⑤）。
     let refused = {
         let mut ctx = context(&mut workspace);
         registry().call(
@@ -135,7 +126,6 @@ fn a_new_document_is_blank_and_recreating_replaces_it() {
         note.contains("打开") && note.contains("doc_id"),
         "应当说明这是打开、以及要新画布就换 doc_id：{note}"
     );
-    // ⑤ 原来那份文档**没被动过** ✓（"不会清空已存在的文档"这句必须是真的 ✓）。
     let still = inked(&mut workspace);
     assert_eq!(
         still, before,
@@ -173,7 +163,6 @@ fn an_on_disk_document_is_opened_and_never_resized() {
             "session:test",
         )
         .expect("建文档");
-    // 画一笔 ⇒ 有像素 ✓（"内容没被清空"要拿像素说话 ✓，不能只看 ok ✓）。
     for (tool, args) in [
         ("create_layer", json!({"layer_id": "L"})),
         (
@@ -206,11 +195,9 @@ fn an_on_disk_document_is_opened_and_never_resized() {
     };
     let before = inked(&mut workspace);
     assert!(before > 100, "画完应当有墨（实测 {before}）");
-    // **把它从内存里放下** ✓ —— 磁盘上还在 ✓ ⇒ 正是"有文件、没打开"那种状态 ✓。
     assert!(workspace.close_document("doc_disk"));
     assert!(workspace.document("doc_disk").is_none(), "此刻不该在内存里");
 
-    // **同 id 再建** ✓，而且**故意给不同的尺寸** ✓（安全约束：不许改尺寸 ✓）。
     let opened = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_disk", "human:1", "session:test")
             .with_owner(true)
@@ -233,7 +220,6 @@ fn an_on_disk_document_is_opened_and_never_resized() {
         (Some(320), Some(240)),
         "已存在的文档**不许被改成请求里的 640×480**：{opened}"
     );
-    // 磁盘上的 meta.json 也必须还是 320×240 ✓（"没动过"要落盘也成立 ✓）。
     let meta: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join("docs").join("doc_disk").join("meta.json"))
             .expect("meta.json"),
@@ -243,7 +229,6 @@ fn an_on_disk_document_is_opened_and_never_resized() {
         (meta["width"].as_u64(), meta["height"].as_u64()),
         (Some(320), Some(240))
     );
-    // 像素与尺寸**原样** ✓。
     let still = inked(&mut workspace);
     assert_eq!(
         still, before,

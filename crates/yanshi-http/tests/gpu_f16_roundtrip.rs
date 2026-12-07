@@ -38,7 +38,6 @@ fn f32_to_f16_bits(value: f32) -> u32 {
     let exponent = i32((bits >> 23u) & 0xFFu);
     let mantissa = bits & 0x007FFFFFu;
 
-    // **∴ NaN／Inf ✗**
     if (exponent == 0xFF) {
         var m = 0u;
         if (mantissa != 0u) { m = 0x0200u; }
@@ -46,10 +45,8 @@ fn f32_to_f16_bits(value: f32) -> u32 {
     }
     let unbiased = exponent - 127;
 
-    // **∴ 溢出 → Inf ✗**
     if (unbiased > 15) { return sign | 0x7C00u; }
 
-    // **∴ 正规 ✗**：**round-to-nearest-even** ✓
     if (unbiased >= -14) {
         var half_exp = u32(unbiased + 15);
         var half_mant = mantissa >> 13u;
@@ -66,7 +63,6 @@ fn f32_to_f16_bits(value: f32) -> u32 {
         return sign | (half_exp << 10u) | half_mant;
     }
 
-    // **∴ 次正规 ✗**
     if (unbiased < -25) { return sign; }
     let shift = u32(-unbiased - 14);
     let total_shift = 13u + shift;
@@ -90,19 +86,6 @@ fn f16_bits_to_f32(bits: u32) -> f32 {
         if (mant == 0u) {
             out = sign;                                  // **±0** ✓
         } else {
-            // **★ 次正规 → 正规化（**无循环的算术式 ✓）✗ ★**（第 276 轮 ✓）：
-            //   **∴ 为什么改 ✗**：**第 275 轮**那个循环**给出 **2^-10****✗
-            //     （**∴ 应该**是 **2^-24** ✓）⇒ **∴ 736 处不符**全在这里** ✓**** ✓✓
-            //   **∴ 推导 ✗**：**f16 次正规的**值**＝ `m × 2^-24`** ✓
-            //     **∴ 令 `k` ＝ `m` 的**最高位下标**（0..9 ✓）✗
-            //       ⇒ **∴ 值** ＝ `2^(k-24) × (1 + frac)`** ✓
-            //         ⇒ **∴ f32 指数** ＝ `(k - 24) + 127` ＝ **`k + 103`** ✓
-            //         ⇒ **∴ 尾数** ＝ `(m << (10 - k)) & 0x3FF`** ✓
-            //   **∴ 手算校验 ✗**：
-            //     **∴ `m=1` ✗**：`k=0` ⇒ **指数 103** ⇒ **`2^-24`** ✓（**＝ 期望值 ✓）
-            //     **∴ `m=0x3FF` ✗**：`k=9` ⇒ **指数 112** ⇒ **`2^-15 × 1.998`** ✓
-            //       （**＝ 最大次正规 ✓）** ✓✓
-            //   **∴ 且**：**`firstLeadingBit`** 是 WGSL 内建**✗ ⇒ **∴ 不需要手写位扫描** ✓
             let k = firstLeadingBit(mant);
             let mant10 = (mant << (10u - k)) & 0x3FFu;
             out = sign | ((k + 103u) << 23u) | (mant10 << 13u);
@@ -195,7 +178,6 @@ fn gpu_roundtrip(device: &wgpu::Device, queue: &wgpu::Queue, input: &[f32]) -> V
 }
 
 fn as_bytes(v: &[f32]) -> &[u8] {
-    // **∴ 不引入 `bytemuck` ✓**
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
 }
 
@@ -211,9 +193,6 @@ fn gpu_f16_roundtrip_matches_cpu_bit_for_bit() {
         }
     };
 
-    // **★ 适配器能力（**第 316 轮 ✓）✗ ★**：**∴ 打印它才能在**两种 GPU** 上对比** ✓
-    //   **∴ 尤其 `SHADER_F16` ✗**：**∴ 若**为 `true` ⇒ **∴ 可以**把手写 f16 换成原生 `f16`** ✓
-    //     ⇒ **∴ 而**核显上是 `false`✗ ⇒ **∴ 所以**现在**必须**手写** ✓**** ✓✓
     {
         let info = adapter.get_info();
         let f = adapter.features();
@@ -227,7 +206,6 @@ fn gpu_f16_roundtrip_matches_cpu_bit_for_bit() {
             f.contains(wgpu::Features::TIMESTAMP_QUERY),
             adapter.limits().max_storage_buffer_binding_size / 1048576,
         );
-        // **★ 目标第 10 条 ✗ ★**：**能力要**报成选定的路**（**∴ 否则"支持与否"看不出后果 ✓）
         println!(
             "  ★ f16 选路：{}",
             yanshi_gpu::f16_path_name(yanshi_gpu::f16_path(f))
@@ -243,7 +221,6 @@ fn gpu_f16_roundtrip_matches_cpu_bit_for_bit() {
         }
     };
 
-    // **∴ 输入集 ✗**：**边界 ＋ 随机 ＋ 次正规 ＋ 溢出** ✓
     let mut input: Vec<f32> = vec![
         0.0,
         -0.0,
@@ -267,11 +244,9 @@ fn gpu_f16_roundtrip_matches_cpu_bit_for_bit() {
         2048.0,
         4096.0,
     ];
-    // **∴ 伪随机 ✗**：**线性同余，**确定性 ✓（**∴ 不用随机库 ✓）
     let mut s: u32 = 0x1234_5678;
     for _ in 0..4096 {
         s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        // **∴ 覆盖 [0,1) ＋ 负数 ＋ 大数 ＋ 小数 ✓**
         let u = (s >> 8) as f32 / (1u32 << 24) as f32;
         input.push(match s % 4 {
             0 => u,
@@ -290,7 +265,6 @@ fn gpu_f16_roundtrip_matches_cpu_bit_for_bit() {
         let want = yanshi_render::half::quantize_f16(*x);
         let a = want.to_bits();
         let b = gpu[i].to_bits();
-        // **∴ 逐位比 ✗**（**∴ 不是**比浮点近似 ✓）
         if a != b {
             if first_bad.is_none() {
                 first_bad = Some((i, *x, want, gpu[i], a, b));

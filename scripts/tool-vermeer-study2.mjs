@@ -1,21 +1,12 @@
 #!/usr/bin/env node
-// **★ 端到端验收 v2：《戴珍珠耳环的少女》的眼睛与珍珠 ★**（第 254 轮）
 //
 // **需求文档的验收目标**：「让 AI 通过 MCP 画出维梅尔级古典油画，以《戴珍珠耳环的少女》眼睛/珍珠为验证目标」。
 //
 // **v1 的教训**（`tool-vermeer-study.mjs`）：**工具链 12/12 步全通 ✓，但画得不像** ✗ ——
-// 眼形是**多边形**（没用 `smooth` ✓、控制点只给了 7 个 ✗）、虹膜是一个**小点** ✗
-// => 那不是"引擎缺东西"，而是**编排差** ✗（架构原则：「引擎做物理、MCP 做编排」✓）。
 //
-// **v2 改什么（纯编排 ✓，不动引擎一行）**：
-//   1. **参数化几何**：杏仁眼 = 上下睑两条**弧**（`smooth: true` ＋ 每弧 16 个控制点 ✓）；
-//   2. **虹膜/瞳孔/珍珠 = 实心圆**：用**同心环**（螺旋式来回 ✓）填满，而不是一小笔 ✓；
-//   3. **深暖底**：先铺一层暗背景 ⇒ 珍珠与高光才"跳"得出来 ✓（维梅尔的招牌 ✓）；
 //   4. **层序**：暗底 → 眼白 → 虹膜（暗到亮渐变）→ 瞳孔 → 高光 → 珍珠（暗到亮）→ 二次反光 →
 //      罩染 → 浮雕 → 锚点 → 出图 ✓。
 //
-// **仍然守纪律** ✓：全程只用 MCP 落笔；**不取任何参考图像素** ✓；整个研究跑**两遍逐字节比对** ✓；
-// 退出码 `0` 画出来且可复现／`1` 产品问题／`3` 判不了／`2` 用法错 ✓。
 //
 // 用法：node scripts/tool-vermeer-study2.mjs <base-url> [--side 768] [--out /tmp/v2.png]
 const argv = process.argv.slice(2);
@@ -40,7 +31,6 @@ const note = (text) => {
   console.log(`  ⚠️  缺口：${text}`);
 };
 
-// **参数化几何**（全部确定性 ✓）
 const round2 = (value) => Math.round(value * 100) / 100;
 /** 椭圆弧：从 `from` 到 `to`（弧度），`steps` 段 => `steps + 1` 个控制点 ✓。 */
 const arc = (cx, cy, rx, ry, from, to, steps) =>
@@ -56,7 +46,6 @@ const ell = (cx, cy, rx, ry, rings, perRing) => {
   const points = [];
   for (let ring = 0; ring < rings; ring += 1) {
     const r = 1 - ring / rings;
-    // 每环从"上一环的终点"附近接上 ⇒ 路径连续 ✓
     const start = ring % 2 === 0 ? Math.PI * 0.5 : Math.PI * 1.5;
     const direction = ring % 2 === 0 ? 1 : -1;
     for (let step = 0; step <= perRing; step += 1) {
@@ -103,21 +92,13 @@ const main = async () => {
     const [doc, token] = await newDoc(tag);
     const steps = [];
     const S = SIDE;
-    // 眼睛与珍珠的位置（画布比例 ✓）
     const eye = { cx: S * 0.38, cy: S * 0.42, rx: S * 0.15, ry: S * 0.075 };
     const iris = { cx: S * 0.365, cy: S * 0.428, r: S * 0.055 };
     const pearl = { cx: S * 0.72, cy: S * 0.72, r: S * 0.085 };
 
     await call(doc, token, "texture_background", { texture: "Paper001.png", mode: "tile" });
 
-    // ── 0. **深暖底**（维梅尔的暗背景 ⇒ 珍珠才跳得出来 ✓）────────────────────
     await call(doc, token, "create_layer", { layer_id: "ground", name: "ground" });
-    // **★ 平涂要用 `draw_stroke`（纯几何、实心）★**：v2c 的教训 —— 用 `medium_stroke` 铺底
-    //   得到的是**一串圆点** ✗（介质只在控制点落 dab ✓）=> 平涂/实心形状该用几何笔迹 ✓。
-    // **★ 铺底改用 `fill_region`（实心矩形）★**（2026-10-15 ✓）：原来用 `draw_stroke`
-    //   三笔宽笔 ✓ ⇒ 每笔两头是**圆头笔帽** ✗ ⇒ 画面上留下**花瓣状叠痕** ✗（第 68 轮记下的硬伤 ✓）。
-    //   平铺本来就该用"填充" ✓ ⇒ 一次调用、**无边角** ✓、也更快 ✓。
-    //   （参数是上一轮试出来的 ✓：`{layer_id, shape:{kind:"rect",x,y,w,h}, color, opacity}` ✓。）
     const ground = await call(doc, token, "fill_region", {
       layer_id: "ground",
       shape: { kind: "rect", x: 0, y: 0, w: S, h: S },
@@ -128,7 +109,6 @@ const main = async () => {
 
     // ── 1. 眼白（巩膜）────────────────────────────────────────────────────
     await call(doc, token, "create_layer", { layer_id: "skin", name: "skin" });
-    // 眼白也是**实心几何**（`hardness: 1` ⇒ 边干净 ✓）；用椭圆填充 ✓（v2b 之前是圆 ✗）。
     const sclera = await call(doc, token, "draw_stroke", {
       layer_id: "skin",
       object_id: "sclera",
@@ -142,7 +122,6 @@ const main = async () => {
     });
     steps.push(["眼白（实心椭圆）", sclera && sclera.ok === true, sclera]);
 
-    // ── 2. 虹膜：**实心圆** ＋ 暗到亮渐变（维梅尔的虹膜上暗下亮 ✓）────────────
     const irisPaint = await call(doc, token, "medium_stroke", {
       layer_id: "skin",
       object_id: "iris",
@@ -173,7 +152,6 @@ const main = async () => {
     });
     steps.push(["瞳孔（实心圆）", pupil && pupil.ok === true, pupil]);
 
-    // ── 4. 上下睑（**弧** ＋ smooth ⇒ 杏仁眼）──────────────────────────────
     const upper = await call(doc, token, "brush_stroke", {
       layer_id: "skin",
       object_id: "upper_lid",
@@ -197,7 +175,6 @@ const main = async () => {
     steps.push(["上睑弧（smooth）", upper && upper.ok === true, upper]);
     steps.push(["下睑弧（smooth）", lower && lower.ok === true, lower]);
 
-    // ── 5. 角膜高光（点睛：小、硬、亮 ✓）──────────────────────────────────
     const catchlight = await call(doc, token, "brush_stroke", {
       layer_id: "skin",
       object_id: "catchlight",
@@ -213,7 +190,6 @@ const main = async () => {
     steps.push(["角膜高光（点睛）", catchlight && catchlight.ok === true, catchlight]);
     if (!catchlight || catchlight.ok !== true) note("高光那笔失败 ⇒ 眼睛会「没有神」");
 
-    // ── 6. 珍珠：**实心圆** ＋ 暗到亮渐变（左上亮、右下暗 ⇒ 球感 ✓）──────────
     const pearlBody = await call(doc, token, "medium_stroke", {
       layer_id: "skin",
       object_id: "pearl",
@@ -229,7 +205,6 @@ const main = async () => {
     });
     steps.push(["珍珠本体（实心圆 ＋ 光谱渐变）", pearlBody && pearlBody.ok === true, pearlBody]);
 
-    // 珍珠的**二次反光**（下方一点冷灰 —— 这是珍珠的招牌 ✓）
     const reflected = await call(doc, token, "brush_stroke", {
       layer_id: "skin",
       object_id: "pearl_reflected",
@@ -242,7 +217,6 @@ const main = async () => {
     });
     steps.push(["珍珠二次反光", reflected && reflected.ok === true, reflected]);
 
-    // 珍珠主高光（左上，小而硬 ✓）
     const pearlSpec = await call(doc, token, "brush_stroke", {
       layer_id: "skin",
       object_id: "pearl_specular",

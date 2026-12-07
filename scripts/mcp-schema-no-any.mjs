@@ -1,25 +1,12 @@
 #!/usr/bin/env node
-// **★ `inputSchema` 里不许出现 `"type":"any"` ✗ ★**（2026-10-16 ✓；第三方实测 ＋ 本机复现 ✓）
 //
 // **∴ 症状 ✗**（**修前实测 ✓**）：核心 profile 82 个工具的 `inputSchema` 里
-//   **12 处 `"type":"any"`** ✓ —— `brush_stroke.color`／`brush_stroke.color_to`／
-//   `brush_preview.color`／`brush_preview.color_to`／`analyze_region.region`／`calibrate.points` … ✓
 //
-// **∴ 为什么是缺陷 ✗**：**JSON Schema 没有 `any` 这个类型** ✓
-//   （合法的只有 string/number/integer/boolean/object/array/null ✓，或者**省略 `type`** ＝ 任意值 ✓）
 //   ⇒ **严格客户端**（含部分 MCP 客户端 ✓）会因这一处**拒绝整份 schema／拒绝工具发现** ✗
 //   ⇒ **∴ 代价不是"少一个类型标注"** ✗ 而**是"整批工具都用不了"** ✓ ★
 //
-// **∴ 判什么（两半都要 ✓ —— 只判 schema 形状会漏掉"改坏校验"✗）**：
-//   ① **形状** ✓：`--list-tools`（core 与 all 两个 profile ✓）里**任何一层**都没有
-//      `"type": "any"`（也含 `"type": ["any", …]` 这种数组写法 ✓）；
 //   ② **没改坏别的** ✓：工具数与关键参数还在 ✓（不能把整个 properties 删光来"修好" ✗）；
-//   ③ **行为两本账** ✓：真的让服务端收一次**曾经受影响的那个参数** ✓ ——
-//      `brush_stroke.color` 分别用**字符串**（`#RRGGBB`）与**对象**（`{r,g,b,a}`）各画一笔 ✓
-//      两笔都必须 `ok=true` ✓（**∴ 放宽的是"声明"** ✓，**不是"收哪些值"** ✗）。
 //
-// **∴ 能红 ✓**：把 `input_schema` 改回 `"type": param.kind.json_type()`（`Any => "any"` ✓）
-//   ⇒ ① 立刻红 ✓（修前的 12 处就是实测的反例 ✓）。
 //
 // 用法：node scripts/mcp-schema-no-any.mjs <base-url>
 import { execFileSync } from "node:child_process";
@@ -103,7 +90,6 @@ for (const profile of ["core", "all"]) {
   }
 }
 
-// ③ 行为两本账：字符串与对象**都还得能画** ✓（放宽的是声明，不是收哪些值 ✓）
 const call = async (doc, token, tool, args) =>
   (await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
     method: "POST", headers: { "content-type": "application/json" },

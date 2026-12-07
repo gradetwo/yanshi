@@ -41,8 +41,6 @@ use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 fn workspace() -> Workspace {
-    // **内置笔刷资产** ✓：本文件的裁剪断言要用 `2B_pencil` 落笔 ⇒ 得指向仓库 `assets/`
-    // （与 `tests/brush_stroke.rs` 同一口径 ✓ —— 否则注册表里「共 0 支」⇒ `reference_not_found`）。
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
@@ -87,12 +85,8 @@ fn a_selection_clips_new_painting_and_is_reversible() {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
     }
-    // 已有内容：铺满底色（**等它渲染完成** ✓，否则会与后面的笔画渲染竞态 ✗）。
     let filled = {
         let mut ctx = context(&mut workspace);
-        // **对象 id 决定叠放次序**（`objects_in_layer` 按 id 的 BTreeMap 序 ✓）：
-        // 底色取一个排在前面的 id ✓，笔画取 `z_` 前缀 ✓ —— 否则后画的底色会把笔画盖住 ✗
-        // （本用例曾经因此报"笔画完全没有痕迹" ✗，而我一度误以为是自己的选区裁剪 ✗）。
         registry.call(
             &mut ctx,
             "fill",
@@ -148,7 +142,6 @@ fn a_selection_clips_new_painting_and_is_reversible() {
         outside.iter().take(5).collect::<Vec<_>>()
     );
 
-    // 删除选区 ⇒ 同一笔画应当"铺满"，即选区外也出现改动 ⇒ 证明裁剪**可逆**且未烘焙进像素。
     {
         let mut ctx = context(&mut workspace);
         let deleted = registry.call(
@@ -175,7 +168,6 @@ fn a_selection_clips_new_painting_and_is_reversible() {
 fn without_a_selection_rendering_is_unchanged() {
     // 向后兼容的硬性要求：**没有选区时渲染结果与接线前逐字节一致**。
     // 这里用"同一文档渲染两次"与"有无选区机制不影响无选区文档"来守住这一点：
-    // 无选区文档渲染两次必须完全相同（确定性 ✓），且改动集合包含整条笔画。
     let mut workspace = workspace();
     workspace
         .create_document(
@@ -266,7 +258,6 @@ fn a_selection_clips_a_fill_and_is_reversible() {
         outside.iter().take(5).collect::<Vec<_>>()
     );
 
-    // 删除选区 ⇒ 同一填充恢复为铺满整幅 ✓（可逆 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let deleted = registry.call(
@@ -337,7 +328,6 @@ fn a_selection_clips_text() {
         outside.iter().take(5).collect::<Vec<_>>()
     );
 
-    // 删除选区 ⇒ 整行文字都应出现 ✓（可逆 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let deleted = registry.call(
@@ -419,7 +409,6 @@ fn a_selection_clips_liquify() {
         outside.iter().take(5).collect::<Vec<_>>()
     );
 
-    // 删除选区 ⇒ 同一次液化恢复为不受约束 ✓（可逆 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let deleted = registry.call(
@@ -553,7 +542,6 @@ fn an_array_bbox_selection_clips_rather_than_eating_every_stroke() {
         )
     };
     assert_eq!(created["ok"], json!(true), "{created}");
-    // 归一之后 `area` 必须读得出来 ⇒ 顺手把「报 0 像诊断结论」那半个缺陷也钉住 ✓
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_selections", &json!({}))
@@ -566,8 +554,6 @@ fn an_array_bbox_selection_clips_rather_than_eating_every_stroke() {
 
     {
         let mut ctx = context(&mut workspace);
-        // 走 `brush_stroke`：`clip_to_selection` 是它（与透传它的 `stroke_path`）的参数 ✓，
-        // 矢量 `draw_stroke` 不经过落墨裁剪那段代码 ✗。
         let drawn = registry.call(
             &mut ctx,
             "brush_stroke",

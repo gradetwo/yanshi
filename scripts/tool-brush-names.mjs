@@ -1,10 +1,7 @@
 #!/usr/bin/env node
-// 笔刷名**放宽**的判据（真实回归报告：`marker-chisel` 报 reference_not_found、必须写 `Marker.myb` ✓）。
 //
 // 判据：同一个笔刷用**四种写法**都应当命中同一个 `.myb`；而**错名**的报错必须给出可行动的建议。
 // 用法：node scripts/tool-brush-names.mjs <server-base>
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -27,7 +24,6 @@ for (const spelling of [sample, stem, stem.toLowerCase(), stem.toUpperCase()]) {
   const made = await tool("brush_stroke", { layer_id: "layer_1", brush: spelling, size: 30,
     points: [[10, 10, 1], [50, 10, 1]] });
   const detail = String((made.context || {}).detail || "");
-  // 命中同一个笔刷 ⇒ 要么落笔成功，要么失败原因**不是**"找不到 brush"（例如图层问题）
   check("笔刷名可写成 " + JSON.stringify(spelling), !detail.includes("找不到 brush"), detail.slice(0, 60));
 }
 const wrong = await tool("brush_stroke", { layer_id: "layer_1", brush: stem.slice(0, 3) + "zzz", size: 30,

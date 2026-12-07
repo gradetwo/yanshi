@@ -62,9 +62,6 @@ fn object_type(workspace: &mut Workspace, object_id: &str) -> String {
         .expect("文档应存在")
         .state()
         .clone();
-    // **"没了"有两种表现** ✓：不在状态里（`missing` ✓）或仍在但已 tombstone（`deleted` ✓）——
-    // 后者取决于该对象是否还有别的原子引用它 ✓。断言"消失"时两者都算 ✓
-    //（我第一版只认 `missing` ✗ ⇒ 撤销用例失败 ✓，而行为其实是对的 ✓）。
     state
         .objects
         .get(object_id)
@@ -158,12 +155,7 @@ fn converting_a_path_to_a_shape_fills_the_outline() {
         filled_ink > outline_ink * 3,
         "填实之后墨量应大幅增加（轮廓 {outline_ink} ⇒ 填充 {filled_ink}）"
     );
-    // **颜色一致** ✓：形状沿用原来的 `color` ✓。
     //
-    // **注意** ✓：多边形边缘是**抗锯齿**的 ✓ ⇒ 填充里必然出现"基色与背景混合"的中间色 ✓
-    //（实测新增了 (204,77,77)、(212,123,123)、(223,166,166) ✓）。
-    // 我第一版断言"填充色是轮廓色的**子集**" ✗ ⇒ 与抗锯齿的事实不符 ✓。
-    // 正确的断言是：**基色仍在** ✓ + **颜色种类很少** ✓（只有抗锯齿的过渡 ✓，不是换了颜色 ✓）。
     let filled_colors = colors(&mut workspace);
     assert!(
         filled_colors.contains(&(200, 30, 30)),
@@ -175,7 +167,6 @@ fn converting_a_path_to_a_shape_fills_the_outline() {
         outline_colors.len(),
         filled_colors.len()
     );
-    // **顶点与渲染口径一致** ✓：形状的包围盒应等于路径的包围盒 ✓。
     let (_, _, bytes) = workspace
         .render_region_raw("doc_c2s", Bbox::new(0.0, 0.0, 160.0, 120.0))
         .expect("渲染");
@@ -290,7 +281,6 @@ fn convert_to_shape_validates_its_inputs() {
     draw_triangle(&mut workspace, &registry);
     {
         let mut ctx = context(&mut workspace);
-        // 少于三个点 ⇒ 拒绝 ✓（"没有面积可言" ✓）。
         registry.call(
             &mut ctx,
             "draw_stroke",
@@ -313,7 +303,6 @@ fn convert_to_shape_validates_its_inputs() {
             "错误应说清顶点数要求：{detail}"
         );
 
-        // 笔迹（≥3 点）也能转 ✓。
         registry.call(
             &mut ctx,
             "draw_stroke",
@@ -329,7 +318,6 @@ fn convert_to_shape_validates_its_inputs() {
         assert_eq!(made["ok"], json!(true), "笔迹应能直接转形状：{made}");
         assert_eq!(made["from"], json!("poly"), "{made}");
 
-        // 形状再转形状 ⇒ 明确拒绝 ✓（没有意义 ✓）。
         let again = registry.call(
             &mut ctx,
             "convert_to_shape",
@@ -374,10 +362,7 @@ fn the_path_edit_operator_delegates_to_the_same_implementation() {
         "shape",
         "算子入口也应产出形状"
     );
-    // **这一段是 CI 抓出来的** ✓（本地我只跑了"涉及包"的测试 ✗ ⇒ 漏了这个文件 ✓）：
-    // 它原本断言 `path_edit {op:"convert_to_path"}` **因设计缺口被拒** ✗ ——
     // 而第 52 轮我已把该算子**委托**给独立工具 ✓ ⇒ 契约变了 ✓。
-    // 现在的正确契约 ✓：**形状**（既非笔迹也非路径 ✓）被拒 ✓，且错误要说明它只从笔迹转换 ✓。
     let refused = {
         let mut ctx = context(&mut workspace);
         registry.call(

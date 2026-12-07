@@ -6,14 +6,8 @@
 // 「工具名 → {mutating, 参数名/类型/必填}」。227 条工具的这张表**手抄必漂移**。
 //
 // **两个数据源各管一半**（都有权威出处）：
-//   ① 参数名/类型/必填 ⇒ `GET /api/tools`（与 MCP `tools/list` 逐字相同，`server.rs:701`）
-//   ② `mutating` 位 ＋ **参数声明顺序** ⇒ `crates/yanshi-server/src/tools_registry.rs`
-//      （**HTTP 清单不暴露这两样**：`serde_json::Map` 是 BTreeMap ⇒ `properties` 的键
-//      序列化后**按字母序** ✗，而 `validate_args` 的「可用参数：…」按**声明顺序** join ✓
-//      ⇒ **∴ 顺序必须从源码取，不能从清单取 ✓**）
 //
 // **漂移怎么被发现**：`scripts/tool-pwa-suggestion-accept.mjs` 会重新算这两个源并
-// 与 `web/api-local.js` 里嵌的表逐项比对 —— 表过期 ⇒ 判据红（不是静默漂移）。
 //
 // 用法：
 //   node scripts/gen-pwa-tool-specs.mjs <server-base> --check         # 只比对（判据用）
@@ -39,7 +33,6 @@ const BEGIN = "// <gen:tool-specs>";
 const END = "// </gen:tool-specs>";
 
 // **`a-z0-9_` 的紧凑写法**：20 KB → 原样 JSON 是 186 KB（还含长 summary/description）。
-// 类型码：s=string i=integer n=number b=boolean o=object a=array x=any（缺省 type ⇒ any）。
 const KIND_CODE = { string: "s", integer: "i", number: "n", boolean: "b", object: "o", array: "a" };
 
 const json = await fetch(`${BASE}/api/tools`).then((r) => r.json()).catch((e) => {
@@ -202,11 +195,8 @@ function scrapeConsts(src, paramConsts) {
  *  （`ToolSpec { name: "x", … params: &[param!("a", …), param!("b", …)] }` ⇒ 数组序 ＝ 文案序 ✓；
  *    `params: IDENT` ⇒ 记下常量名，由 `scrapeConsts` 解析 ✓）。 */
 function scrapeSpecs(path) {
-  // **∴ 先剥注释 ✗ 再解析 ✓**：参数表里夹着 `//` 注释（`IMPORT_IMAGE_PARAMS` ✓），
-  //   注释里的括号／逗号会打乱配对与切分 ✓（字符串保留 ⇒ 参数名／文案不受影响 ✓）。
   const src = stripComments(readFileSync(path, "utf8"));
   // **∴ 常量不一定与工具表同文件 ✗**（`NO_PARAMS` 与 `CLIP_TO_SELECTION_PARAM` 都在 `tools.rs` ✓，
-  //   经 `use` 进来 ✓）⇒ 两份都扫；同名以注册表为准 ✓。
   const toolsRs = "crates/yanshi-server/src/tools.rs";
   const tsrc = stripComments(readFileSync(toolsRs, "utf8"));
   const paramConsts = new Map();
@@ -259,9 +249,6 @@ export function buildRows(tools, specOf) {
       return dedup.length === fromSchema.length &&
         dedup.every((n) => Object.prototype.hasOwnProperty.call(props, n));
     };
-    // **∴ 参数顺序 = 注册表声明顺序 ✗**（`validate_args` 的错误文案按它 join ✓）；
-    //   **∴ 声明里允许重复名 ✓**（`brush_stroke` 有 `pressure_shape`／`stroke_taper` 各两条 ⇒
-    //     服务端文案也各出现两次 ✓）⇒ 比对用**去重集合**，输出保留**原始顺序含重复** ✓。
     let declared = spec.params;
     if (spec.ref) {
       const variants = spec.consts.get(spec.ref) || [];
@@ -280,7 +267,6 @@ export function buildRows(tools, specOf) {
     for (const name of declared) {
       const p = props[name];
       const type = p && p.type;
-      // ⇒ `Any` 不写 type（`tools.rs:1137` 的注释：JSON Schema 没有 any）⇒ 缺省即 any ✓
       const code = type ? KIND_CODE[type] : "x";
       if (!code) return { error: `参数 ${tool.name}.${name} 的 type=${type} 不认识` };
       params.push(`["${name}","${code}",${required.has(name) ? 1 : 0}]`);

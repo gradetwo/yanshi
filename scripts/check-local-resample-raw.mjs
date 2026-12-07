@@ -1,17 +1,7 @@
 #!/usr/bin/env node
-// **本地 `resample` 必须按 mime 分流，不许把裸 RGBA 当 PNG**（第 742 轮；外部审计 S-11）
 //
-// **⇒ 缺陷**：本仓位图是 `image/x-yanshi-raw`（**裸 RGBA** ✓），而本地层**硬编码**
-//   `createImageBitmap(new Blob([...], { type: "image/png" }))` ✗ ⇒ 解析失败 ✓
-//   ⇒ **对自家位图永远不工作** ✓，且错误被包成 501 ✓（看起来像"内核不支持"✓，最误导 ✓）。
 //
-// **⇒ 判据（结构检查，两条）**：
-//  ① 有 `image/x-yanshi-raw` 的分支 ✓；
-//  ② 那条 `createImageBitmap(...image/png)` 的**硬编码**不见了 ✓（改成按 `mime` 传 ✓）。
-// **⇒ 变异**：把分支删掉、回到硬编码 png ⇒ 红 ✓。
 //
-// **⇒ 为什么不是运行时判据** ✗：这段要真 `canvas`／`ImageData`（浏览器）✓，
-//   本机这批判据没有 chromium ✓ ⇒ 用源码比对，并说清它只证明"分流在" ✓。
 import { readFileSync } from "node:fs";
 
 const src = readFileSync("crates/yanshi-http/assets/api-local.js", "utf8");
@@ -21,8 +11,6 @@ if (at < 0 || end < 0) {
   console.error("  ⊘ 不可判：找不到本地 `resample` 分支（函数改名了？）");
   process.exit(3);
 }
-// **先去掉注释** ✓：注释里写着 `image/x-yanshi-raw` 也会让检查通过 ✗
-//   —— 我第一次的变异就是这么假绿的（把条件改成 `if (false)`，注释里的字面量还在 ✓）。
 const block = src
   .slice(at, end)
   .replace(/\/\*[\s\S]*?\*\//g, "")

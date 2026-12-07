@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-// **`smart_texture` 的 `density` 必须单调递增**（第 750 轮）
 //  实测（小形状 100×100，远离补丁说的上限 240）：
 //    density 0.1 → planned 10｜0.3 → 21｜0.5 → 28｜0.8 → 37｜1.0 → 41
-//  ⇒ 严格递增。若哪天不递增，说明密度映射坏了（而它仍会报 ok=true ⇒ 静默降级）。
 //  **必须用小形状**：360×360 上三档会撞上限 240（实测 210/199/199），看不出单调性。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

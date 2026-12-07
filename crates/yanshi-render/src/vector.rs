@@ -85,7 +85,6 @@ fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
         (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0)
     }
     fn on_segment(p: Pt, q: Pt, r: Pt) -> bool {
-        // q 在线段 pr 上（共线前提下按包围盒判 ✓）。
         q.0 <= p.0.max(r.0) + 1e-12
             && q.0 >= p.0.min(r.0) - 1e-12
             && q.1 <= p.1.max(r.1) + 1e-12
@@ -221,14 +220,12 @@ pub fn erase_spine(
     }
     let spine = effective_spine(geometry);
     // 带宽判定函数：`f(p) = dist(p, 擦除折线) − (eraser_radius + 该点剖面半径)`，
-    // `f ≤ 0` = 该点被擦除 ✓。
     let band = |p: StrokePoint| -> f64 {
         polyline_distance(eraser, (p.x, p.y)) - (eraser_radius + spine_radius(brush, p.pressure))
     };
     let mut samples_erased = 0usize;
     let mut samples_total = 0usize;
 
-    // 单点笔（点 dab）：整笔只看那一点 ✓。
     if spine.len() == 1 {
         samples_total = 1;
         if band(spine[0]) <= 0.0 {
@@ -254,7 +251,6 @@ pub fn erase_spine(
             (d.0 * d.0 + d.1 * d.1).sqrt()
         };
         let r_max = spine_radius(brush, a.pressure).max(spine_radius(brush, b.pressure));
-        // 段到擦除折线的最短距离（擦除折线逐段取 min ✓）。
         let mut seg_min_dist = f64::INFINITY;
         if eraser.len() == 1 {
             let e = eraser[0];
@@ -271,7 +267,6 @@ pub fn erase_spine(
             }
         }
         if seg_min_dist > eraser_radius + r_max {
-            // 肯定擦不到：原顶点逐字进 run ✓。
             if run.is_empty() {
                 run.push(a);
             }
@@ -279,7 +274,6 @@ pub fn erase_spine(
             samples_total += 1;
             continue;
         }
-        // 可能相交：细分采样 + 边界二分 ✓。
         let steps = ((seg_len / step).ceil() as usize).max(1);
         let point_at = |t: f64| StrokePoint {
             x: a.x + (b.x - a.x) * t,
@@ -303,7 +297,6 @@ pub fn erase_spine(
                 samples_erased += 1;
             }
             if erased != prev_erased {
-                // 二分定位切点（f 在 [prev_t, t] 上变号 ✓）。
                 let (mut lo, mut hi) = (prev_t, t);
                 for _ in 0..24 {
                     let mid = (lo + hi) / 2.0;
@@ -315,10 +308,8 @@ pub fn erase_spine(
                 }
                 let cut = point_at((lo + hi) / 2.0);
                 if prev_erased {
-                    // 擦除 → 保留：新段以切点起头 ✓。
                     run.push(cut);
                 } else {
-                    // 保留 → 擦除：当前段以切点收尾并封存 ✓。
                     run.push(cut);
                     if !run.is_empty() {
                         pieces.push(std::mem::take(&mut run));
@@ -335,8 +326,6 @@ pub fn erase_spine(
     if !run.is_empty() {
         pieces.push(run);
     }
-    // 一个采样都没擦中 ⇒ 这一笔实际未被触及：返回原始点列、changed = false，
-    // 调用方不重写对象（细分采样产生的稠密点列只在真截断时才物化落盘 ✓）。
     if samples_erased == 0 {
         return untouched;
     }
@@ -427,8 +416,6 @@ pub fn export_stroke_native(
         .flatten()
         .map(|d| d.radius)
         .fold(0.0f64, f64::max);
-    // 软边判据与 Phase 1 逐字一致（硬轮廓的前提 ✓）：包络线是硬边轮廓，
-    // 软边笔的羽化带它表达不了 ⇒ 如实回退 ✓。
     let fringe = r_max * (1.0 - brush.hardness);
     if brush.hardness < 0.75 && fringe > 2.0 {
         return StrokeExport::Raster {
@@ -445,12 +432,9 @@ pub fn export_stroke_native(
     let mut contours = Vec::new();
     for cluster in &clusters {
         let loop_pts = svg::envelope_contour(cluster);
-        // 容差按**本簇** dab 半径的中位数调度（与 Phase 1 路线 A 逐字一致 ✓）：
         // 本函数曾是全仓唯一还走旧固定容差入口（`fit_closed_contour`，
         // ε_fit = 0.6px）的生产调用——对 r = 1.5 的分隔线级细线那是半径的
         // 40%，轮廓偏差实测达 0.57px、过不了 validate 的 P95 线
-        // （`max(0.35, 0.08r)`）✗；`fit_closed_contour_r` 在 r ≥ 8.6 时与
-        // 旧入口逐字一致 ⇒ 粗线输出不回归 ✓。
         let mut radii: Vec<f64> = cluster.iter().map(|d| d.radius).collect();
         radii.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let cluster_radius = radii
@@ -662,9 +646,6 @@ impl VectorRasterCache {
     /// 取一笔的光栅：指纹一致 ⇒ 命中直接返回缓存（不盖章 ✓）；
     /// 否则走引擎盖章路径（[`svg::render_stroke_buffer`]，与渲染器同源 ✓）
     /// 重新光栅化并入缓存。笔完全在画布外 ⇒ `None`（无可缓存之物 ✓）。
-    // **`key` 把 `layer_id` 与 `object_id` 合成一个参数** ✓（第 1421 轮：clippy 的
-    //   `too_many_arguments` 上限是 7，而这两个**本来就是同一个缓存键的两半** ⇒
-    //   合成 `(&str, &str)` 比加 `#[allow]` 更诚实：它让「键是两段」这件事在签名里就看得见 ✓）
     pub fn get_or_raster(
         &mut self,
         key: (&str, &str),
@@ -690,7 +671,6 @@ impl VectorRasterCache {
             .iter()
             .map(Vec::len)
             .sum::<usize>() as u64;
-        // 同键旧条目（指纹已变 ⇒ 重算）先扣旧字节，账面不重复计 ✓。
         if let Some(old) = self.entries.remove(&key) {
             self.bytes = self.bytes.saturating_sub(old.buffer.capacity_bytes());
         }
@@ -703,8 +683,6 @@ impl VectorRasterCache {
             },
         );
         self.touch(&key);
-        // 超上限 ⇒ 按 LRU 逐出旧条目（刚放进的这块不逐 ✓）；被逐条目下次
-        // 渲染走同一条盖章路径重算，像素不变 ✓。
         self.evict_to_fit(Some(&key));
         self.entries.get(&key).map(|entry| &entry.buffer)
     }
@@ -786,11 +764,9 @@ mod tests {
     fn spine_radius_matches_stamp_pressure_scale() {
         let mut b = brush(40.0);
         b.pressure_size = true;
-        // 恒等式：半径 = size/2 × (min_ratio + (1 − min_ratio)·p) ✓。
         assert_eq!(spine_radius(&b, 1.0), 20.0);
         assert_eq!(spine_radius(&b, 0.0), 5.0);
         assert_eq!(spine_radius(&b, 0.5), 12.5);
-        // 关掉压力尺寸 ⇒ 半径与压力无关 ✓。
         b.pressure_size = false;
         assert_eq!(spine_radius(&b, 0.0), 20.0);
         assert_eq!(spine_radius(&b, 1.0), 20.0);
@@ -804,13 +780,9 @@ mod tests {
         assert_eq!(center.distance, 0.0);
         assert_eq!(center.radius, 10.0);
         assert_eq!(center.clearance, -10.0);
-        // 恰在墨迹边缘：clearance = 0 ⇒ 命中（容差 0 ✓）。
         assert!(hit_test(&b, &g, (50.0, 10.0), 0.0));
-        // 边缘外 1px：容差 0 不命中、容差 1 命中（关系断言 ✓）。
         assert!(!hit_test(&b, &g, (50.0, 11.0), 0.0));
         assert!(hit_test(&b, &g, (50.0, 11.0), 1.0));
-        // 端点外侧按端点距离算（不是无限延长线 ✓）：(−10, 0) 距端点 10 = 半径 ⇒ 命中；
-        // (−10, 5) 距端点 √125 > 10 ⇒ 不命中（延长线距离只有 5，会误命中 ✗）。
         assert!(hit_test(&b, &g, (-10.0, 0.0), 0.0));
         assert!(!hit_test(&b, &g, (-10.0, 5.0), 0.0));
     }
@@ -834,12 +806,9 @@ mod tests {
             ],
             smooth: false,
         };
-        // 起点处半径只有 2.5：距脊线 3px ⇒ clearance = +0.5 ⇒ 不命中 ✓。
         let at_start = spine_hit(&b, &g, (0.0, 3.0)).expect("测量");
         assert!((at_start.radius - 2.5).abs() < 1e-9);
         assert!(!hit_test(&b, &g, (0.0, 3.0), 0.0));
-        // 终点处半径 10：同样的 3px 偏移 ⇒ 命中 ✓（同一偏移、两端结论相反 ⇒
-        // 断言测的确实是剖面半径而不是固定值 ✓）。
         assert!(hit_test(&b, &g, (100.0, 3.0), 0.0));
     }
 
@@ -851,7 +820,6 @@ mod tests {
         let outcome = erase_spine(&b, &g, &eraser, 5.0);
         assert!(!outcome.changed);
         assert_eq!(outcome.samples_erased, 0);
-        // 未触及 ⇒ pieces 就是原始点列本身（逐点相等 ⇒ 对象不会被重写 ✓）。
         assert_eq!(outcome.pieces, vec![g.points.clone()]);
     }
 
@@ -859,7 +827,6 @@ mod tests {
     fn erase_cuts_stroke_into_two_pieces_at_band_edges() {
         let b = brush(10.0); // 笔半径 5 ✓
         let g = line(&[(0.0, 0.0), (200.0, 0.0)]);
-        // 擦除带：竖线 x=100、半径 5 ⇒ 带内 |x − 100| ≤ 5 + 5 = 10 ✓。
         let eraser = vec![pt(100.0, -30.0), pt(100.0, 30.0)];
         let outcome = erase_spine(&b, &g, &eraser, 5.0);
         assert!(outcome.changed);
@@ -872,7 +839,6 @@ mod tests {
         assert!(outcome.samples_erased > 0);
         assert!(outcome.samples_total > outcome.samples_erased);
         let (first, second) = (&outcome.pieces[0], &outcome.pieces[1]);
-        // 两段都在原脊线上（y ≡ 0 ✓），缺口跨过 x=100、宽 ≈ 20（±1 容差 ✓）。
         for piece in [first, second] {
             for p in piece {
                 assert!(p.y.abs() < 1e-9, "截断点必须落在原脊线上：{p:?}");
@@ -897,7 +863,6 @@ mod tests {
     fn erase_keeps_untouched_segments_verbatim() {
         let b = brush(10.0);
         let g = line(&[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]);
-        // 只擦第二段中部（带 |x − 150| ≤ 10）；第一段连同中点顶点必须逐字保留 ✓。
         let eraser = vec![pt(150.0, -20.0), pt(150.0, 20.0)];
         let outcome = erase_spine(&b, &g, &eraser, 5.0);
         assert!(outcome.changed);
@@ -922,7 +887,6 @@ mod tests {
         let outcome = erase_spine(&b, &g, &eraser, 30.0);
         assert!(outcome.changed);
         assert!(outcome.pieces.is_empty());
-        // 全擦 ⇒ 参与判定的每个采样都被擦（恒等式 ✓）。
         assert!(outcome.samples_total > 0);
         assert_eq!(outcome.samples_erased, outcome.samples_total);
     }
@@ -931,10 +895,8 @@ mod tests {
     fn erase_single_point_stroke() {
         let b = brush(10.0);
         let g = line(&[(10.0, 10.0)]);
-        // 擦除点落在带内 ⇒ 整笔消失 ✓。
         let hit = erase_spine(&b, &g, &[pt(12.0, 10.0)], 5.0);
         assert!(hit.changed && hit.pieces.is_empty());
-        // 擦除点远离 ⇒ 原样 ✓。
         let miss = erase_spine(&b, &g, &[pt(100.0, 100.0)], 5.0);
         assert!(!miss.changed);
         assert_eq!(miss.pieces, vec![g.points.clone()]);
@@ -950,10 +912,8 @@ mod tests {
             panic!("直出应成功：{exported:?}");
         };
         assert_eq!(layers.len(), 1);
-        // opacity = 1 且 dab 全重叠 ⇒ α_eff 恒等式 = 1 ✓。
         assert!((layers[0].fill_opacity - 1.0).abs() < 1e-12);
         assert!(!layers[0].contours.is_empty());
-        // 用 Phase 1 的验收度量（引擎实渲为参考）验原生轮廓：不过线就是红 ✓。
         let refs: Vec<(&[svg::FittedContour], f64)> = layers
             .iter()
             .map(|l| (l.contours.as_slice(), l.fill_opacity))
@@ -981,7 +941,6 @@ mod tests {
                 reason: "blend_mode"
             }
         );
-        // 抖动 ⇒ native_jitter ✓。
         let mut b = brush(20.0);
         b.jitter = 1.0;
         assert_eq!(
@@ -990,7 +949,6 @@ mod tests {
                 reason: "native_jitter"
             }
         );
-        // 对称镜像 ⇒ native_symmetry ✓（镜像半不在脊线里 ✗）。
         let mut b = brush(20.0);
         b.symmetry = Symmetry::Vertical;
         assert_eq!(
@@ -999,7 +957,6 @@ mod tests {
                 reason: "native_symmetry"
             }
         );
-        // 软边（hardness 0.5、size 40 ⇒ fringe = 10 > 2）⇒ soft_edge ✓。
         let mut b = brush(40.0);
         b.hardness = 0.5;
         assert_eq!(
@@ -1008,7 +965,6 @@ mod tests {
                 reason: "soft_edge"
             }
         );
-        // 自交脊线（X 形）⇒ native_self_intersection ✓。
         let b = brush(20.0);
         let cross = line(&[(20.0, 20.0), (180.0, 80.0), (20.0, 80.0), (180.0, 20.0)]);
         assert_eq!(
@@ -1035,7 +991,6 @@ mod tests {
         assert_eq!(after_first.misses, 1);
         assert_eq!(after_first.hits, 0);
         assert!(after_first.dabs_stamped > 0);
-        // 第二遍同指纹：命中、盖章数不增、像素逐位相同（恒等式 ✓）。
         {
             let buffer = cache
                 .get_or_raster(("L1", "obj1"), fp, &b, &g, None, (200, 100))
@@ -1046,7 +1001,6 @@ mod tests {
         assert_eq!(after_second.hits, 1);
         assert_eq!(after_second.misses, 1);
         assert_eq!(after_second.dabs_stamped, after_first.dabs_stamped);
-        // 指纹变（数据被改）⇒ 重新盖章、dab 数再增一份 ✓。
         let fp2 = stroke_fingerprint(&json!({"size": 20.0, "opacity": 0.5}), &[]);
         assert_ne!(fp, fp2);
         cache
@@ -1059,14 +1013,12 @@ mod tests {
             after_first.dabs_stamped * 2,
             "同笔重栅格化应再盖同样多的 dab"
         );
-        // 对象消失 ⇒ 条目被淘汰 ✓。
         cache.retain_layer_objects("L1", &HashSet::new());
         assert_eq!(cache.stats().entries, 0);
     }
 
     #[test]
     fn raster_cache_budget_parses_like_batch_watermark() {
-        // 空／非法／0 ⇒ 缺省（无上限）；正整数 ⇒ MB 换算字节（批水位同例 ✓）。
         assert_eq!(parse_vector_raster_cache_bytes(None), usize::MAX);
         assert_eq!(parse_vector_raster_cache_bytes(Some("")), usize::MAX);
         assert_eq!(parse_vector_raster_cache_bytes(Some("abc")), usize::MAX);
@@ -1086,7 +1038,6 @@ mod tests {
         let b = brush(20.0);
         let g = line(&[(20.0, 50.0), (180.0, 50.0)]);
         let fp = stroke_fingerprint(&json!({"size": 20.0, "opacity": 1.0}), &[]);
-        // 一笔约 77 KiB（186×26 像素 × RGBA f32）；预算只容两笔 ✓。
         let mut cache = VectorRasterCache::with_byte_budget(160_000);
         let first_pixels: Vec<f32> = {
             let buffer = cache
@@ -1100,7 +1051,6 @@ mod tests {
             .get_or_raster(("L1", "obj2"), fp, &b, &g, None, (200, 100))
             .expect("第二笔应可光栅化");
         assert_eq!(cache.stats().entries, 2);
-        // 第三笔 ⇒ 最旧（obj1）被逐出，字节回到上限内 ✓。
         cache
             .get_or_raster(("L1", "obj3"), fp, &b, &g, None, (200, 100))
             .expect("第三笔应可光栅化");
@@ -1108,7 +1058,6 @@ mod tests {
         assert_eq!(after_evict.entries, 2);
         assert!(after_evict.evicted >= 1);
         assert!(after_evict.bytes <= 160_000);
-        // 被逐条目再取 ⇒ 未命中、重算、像素与逐出前逐位相同（只慢不坏图 ✓）。
         let misses_before = cache.stats().misses;
         let buffer = cache
             .get_or_raster(("L1", "obj1"), fp, &b, &g, None, (200, 100))
@@ -1128,7 +1077,6 @@ mod tests {
                 .get_or_raster(("L1", obj), fp, &b, &g, None, (200, 100))
                 .expect("笔触应可光栅化");
         }
-        // 再命中 obj1 ⇒ 它变最新；下一笔应逐出 obj2（LRU），不是 obj1 ✓。
         cache
             .get_or_raster(("L1", "obj1"), fp, &b, &g, None, (200, 100))
             .expect("命中应可取");
@@ -1162,12 +1110,10 @@ mod tests {
         }
         assert_eq!(cache.stats().evicted, 0, "无上限时不逐出");
         assert_eq!(cache.stats().entries, 3);
-        // 调小上限 ⇒ 立即逐出到上限内（恒等式：字节 ≤ 上限且条目减少 ✓）。
         cache.set_max_bytes(160_000);
         assert!(cache.bytes() <= 160_000);
         assert_eq!(cache.stats().entries, 2);
         assert!(cache.stats().evicted >= 1);
-        // 指纹替换同键 ⇒ 条目数不变、字节不重复计 ✓。
         let bytes_before = cache.bytes();
         let fp2 = stroke_fingerprint(&json!({"size": 20.0, "opacity": 0.5}), &[]);
         cache
@@ -1184,7 +1130,6 @@ mod tests {
     #[test]
     fn fingerprint_is_stable_and_sensitive() {
         let data = json!({"size": 20.0, "points": [[0, 0], [10, 10]]});
-        // 同输入同指纹（确定性 ✓）；任一字段/变换变化 ⇒ 指纹变化 ✓。
         assert_eq!(
             stroke_fingerprint(&data, &[1.0, 0.0]),
             stroke_fingerprint(&data, &[1.0, 0.0])
@@ -1212,7 +1157,6 @@ mod tests {
         // y0 = 88 处拟合控制点被拉出 −29.37px、渲回墨宽 3 → 14px；
         // y0 = 68 处却正常）。判据是胶囊边界恒等式：采样拟合轮廓、逐点
         // 量「到脊线段的距离 − r」，全相位 ≤ 0.25px（修复前实测最坏
-        // 0.57px ⇒ 本测试在旧入口上必红 ✓；修复后最坏 0.13px ✓）。
         let appearance = StrokeAppearance::default();
         let capsule_dev = |b: &BrushSpec, g: &StrokeGeometry, canvas: (u32, u32), r: f64| {
             let exported = export_stroke_native(b, g, &appearance, canvas);
@@ -1255,12 +1199,10 @@ mod tests {
         };
         let mut thin = brush(3.0);
         thin.spacing = 0.1;
-        // 实验原案逐字：(356, 88) → (356, 272)、画布 1120×360 ✓。
         let original = line(&[(356.0, 88.0), (356.0, 272.0)]);
         let dev = capsule_dev(&thin, &original, (1120, 360), 1.5);
         assert!(dev <= 0.25, "原案轮廓偏差 {dev:.3}px 超线");
         // 相位扫：竖线 y0 = 40..=130、横线 x0 = 40..=120（步长 1/2）——
-        // 缺陷是相位依赖的，只测一个位置锁不住 ✓。
         for k in 0..=90 {
             let y0 = 40.0 + f64::from(k);
             let g = line(&[(356.0, y0), (356.0, y0 + 184.0)]);
@@ -1277,7 +1219,6 @@ mod tests {
 
     #[test]
     fn native_export_thick_line_matches_legacy_fit() {
-        // 粗线不回归（恒等式 ✓）：r ≥ 8.6 时相对容差被钳到旧固定值 ⇒
         // 原生直出的轮廓必须与旧入口对同一包络线的拟合逐点一致。
         let appearance = StrokeAppearance::default();
         let b = brush(20.0);

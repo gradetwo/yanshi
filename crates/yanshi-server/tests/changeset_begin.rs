@@ -77,7 +77,6 @@ fn begin_gathers_following_commits_until_commit_closes_it() {
             .to_owned()
     };
     assert!(!changeset.is_empty(), "应返回服务端生成的变更集 id");
-    // 两步操作 ✓（它们自己并不知道变更集的存在 ✓ —— 这正是"收口点生效"的证据 ✓）。
     for (id, y) in [("s1", 20.0), ("s2", 60.0)] {
         let drawn = draw(&mut workspace, &registry, id, y);
         assert_eq!(drawn["ok"], json!(true), "{drawn}");
@@ -108,7 +107,6 @@ fn begin_gathers_following_commits_until_commit_closes_it() {
     assert_eq!(committed["ok"], json!(true), "{committed}");
     assert_eq!(committed["atoms"], json!(2), "{committed}");
     assert_eq!(committed["open"], json!(false), "{committed}");
-    // **收尾之后的那一笔不再并入** ✓（它没有 changeset_id ✓）。
     let drawn = draw(&mut workspace, &registry, "s3", 90.0);
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
     let state = workspace.document_mut("doc_cb").unwrap().state().clone();
@@ -165,7 +163,6 @@ fn abort_takes_the_picture_back_to_before_begin() {
         "撤销本身也归一个变更集（可再撤销 ✓）：{aborted}"
     );
     assert_eq!(ink(&mut workspace), before, "放弃之后画面应回到 begin 之前");
-    // 关闭之后再用 ⇒ 明确报错 ✓（不静默 ✓）。
     let again = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "abort_changeset", &json!({}))
@@ -219,7 +216,6 @@ fn misuse_is_refused_with_a_reason() {
                 .contains("已经有一个打开的变更集"),
             "错误应说清原因：{second}"
         );
-        // 收尾之后可以再开 ✓。
         registry.call(&mut ctx, "commit_changeset", &json!({}));
         let third = registry.call(&mut ctx, "begin_changeset", &json!({}));
         assert_eq!(third["ok"], json!(true), "收尾之后应能再开一个：{third}");

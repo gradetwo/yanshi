@@ -8,12 +8,6 @@
 use super::*;
 
 pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **`path` 从"必填"改成"可选"** ✓（本轮补的是**浏览器那一半** ✓）：原来只回一个**服务器上的
-    // 路径** ✗ ⇒ 浏览器给不出服务器路径、也拿不到那台机器上的文件 ✗ ⇒ 对 Web 端等于**没有出口** ✗。
-    // 现在**总是**把包当成 CAS 里的一个 blob ✓ ⇒ 回一个 `yanshi://blob/<hash>` ✓，
-    // 由 HTTP 层改写成可直接 GET 的 `/api/blob/<hash>?doc=..&token=..` ✓
-    //（与缩略图 / PNG / 诊断包**同一条通道** ✓）⇒ 浏览器一个 `<a download>` 就存到本机 ✓。
-    // **给了 `path` 仍照旧写那份文件** ✓（MCP、命令行与既有判据都在用它 ✓ ⇒ 行为不破 ✓）。
     let path = match optional_str(args, "path") {
         Some(text) => Some(guarded_output_path(&text)?),
         None => None,
@@ -22,8 +16,6 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     // 任何 `Err` 返回都删掉该路径上的文件（旧的也不留 —— 旧文件会冒充新产物）。
     let mut delete_on_failure = DeleteTargetOnFailure::new(path.clone());
     // **显式 `doc_id` 也要过作用域闸** ✓（第三方审计 P2-N1 同批）：导出是读类工具 ✓，
-    // 但拿文档 A 的 editor 令牌导出**任意文档 B 的全部内容**同样是越界读 ✗
-    // ⇒ 与 `get_inflight`/`delete_document` 同一份谓词 ✓（缺省落到会话文档 ✓ 行为不变 ✓）。
     let doc_id = match optional_str(args, "doc_id") {
         Some(explicit) => {
             crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &explicit)?;
@@ -34,12 +26,8 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     if ctx.workspace.document(&doc_id).is_none() {
         return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开 ⇒ 无法导出")));
     }
-    // **`include_bitmaps` 缺省 false** ✓：只省掉**能证明重放得出来**的位图 ✓（见 `export_project` ✓）。
-    // `true` ⇒ **每个位图都装** ✓（老行为 ✓，排查"是不是我省错了"时用 ✓）。
     //
-    // **为什么不再"当场渲染一张整幅图"** ✗：那一张**从来没有进过包** ✓
     //（`export_project` 的 `render.png` 分支早已删掉 ✓）⇒ 每次导出都在**白渲染一张 4K 图**
-    // 再把 PNG 编码一遍丢掉 ✓ ⇒ 顺手去掉 ✓（导出更快 ✓，行为不变 ✓ —— 包里本来就没有它 ✓）。
     let include_bitmaps = args
         .get("include_bitmaps")
         .and_then(Value::as_bool)
@@ -48,12 +36,7 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     // 当前折叠必需的活跃 Blob，历史 Bake Blob 不装；all_history 全量打包。
     let blob_bundle_mode =
         optional_str(args, "blob_bundle_mode").unwrap_or_else(|| "frontier".to_owned());
-    // **分段探针（第 51 轮 ✓）**：在**调用侧**量 ✓ —— 原因 ✗：构造点 `ExportStats { … }`
-    // 位于**表达式位置**（`Ok((…))` ✓），语句插不进去 ✓（我为此失败两次 ✗）。
-    // 这里量两段 ✓：① `export_project`（读日志 ＋ 收集 ＋ 组装 tar ✓）② `store.put`（入 CAS ✓）。
     let _probe_t0 = std::time::Instant::now();
-    // **导出第三轮分段探针（第 63 轮 ✓）**：`other_ms` ＝ 1254 ms ✗，而已知
-    // `export_project` 75 ms ✓ ＋ 存储 18 ms ✓ ⇒ **∴ ~1.16 s 未归属** ✓ ⇒ 必须量 ✓。
     // **锚点纪律** ✗：每处都断言**唯一** ✓（第 382 轮我因锚点不唯一插错过位置 ✗）。
     let _p3 = std::time::Instant::now();
     let _p3_mark = |tag: &str| {
@@ -68,7 +51,6 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
                 });
         }
     };
-    // **导出结果缓存（方案 C ✓）**：查出 `head_seq` 作为键，命中即整段跳过。
     let head_seq = ctx
         .workspace
         .document(&doc_id)
@@ -76,15 +58,9 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
         .unwrap_or(0);
     let cache_key: ExportResultKey = (
         env!("CARGO_PKG_VERSION").to_owned(),
-        // **键里必须有 `doc_id`** ✓（B2 的配套修正 ✓）：旧键只有版本／`head_seq`／
-        // `include_bitmaps` ⇒ 两份不同文档只要原子数相同就撞键 ✓，后导出的那份
-        // 会拿到前一份的包 ✓ —— 缺本体的重导入文档会直接命中健康包的缓存，
-        // B2 的失败永远到不了调用方 ✓。`head_seq` 只标识日志长度，不标识内容 ✓。
         doc_id.clone(),
         head_seq,
         include_bitmaps,
-        // **键里必须有 `blob_bundle_mode`** ✓：frontier 与 all_history 的包内容
-        // 不同（历史 Bake Blob 装与不装），同键会撞包 ✓。
         blob_bundle_mode.clone(),
     );
     let (tar, stats) = match export_result_lookup(&cache_key) {
@@ -93,7 +69,6 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
             let built =
                 ctx.workspace
                     .export_project(&doc_id, include_bitmaps, &blob_bundle_mode)?;
-            // **只在"存储没有参与"时才记入** ✗ —— 这正是第 82 轮的漏洞所在 ✓。
             if built.1.kept_no_recipe == 0
                 && built.1.kept_mismatch == 0
                 && built.1.kept_missing == 0
@@ -121,25 +96,14 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     }
     let _probe_t1 = std::time::Instant::now();
 
-    // **保存工程时顺手把"整幅渲染"落成缓存** ✓（第 3 轮 ✓，"打开太慢"专题 ✓）。
     //
-    // **为什么在这里做** ✓：读侧已经就绪 ✓ —— `Workspace::open` 会对持久化结果调
     // `Document::restore_persisted_render` ✓（`service.rs:1112` ✓，注释记着"省掉实测 142 s 的重渲染" ✓）。
     // 但**写侧从来没有写过"整幅"那一份** ✗：`save_render` 只在**整幅**渲染时调用 ✓
-    //（`service.rs:1742`，在 `if full_frame` 里 ✓），而绘画只产生**区域**渲染 ✗
-    // ⇒ 实测：4K 工程冷启动首次 `get_document` 要 **1.3~1.8 s**，**全部**花在 `preview_ms` ✗
-    //（整幅渲染 ＋ PNG 编码 ✓），而那 2 个落盘的 PNG 只是 **256² 的文档预览** ✓ ⇒ 救不了整幅请求 ✗。
     //
-    // **两件事必须分开** ✓（尊重前任的决定 ✓）：**不把这张图放进工程包** ✗
     //（`render.png` 分支早已删掉 ✓，包里本来就没有它 ✓）；只是**让这次渲染的结果落成缓存** ✓。
     //
-    // **代价两面** ✗：收益＝保存之后任何一次冷启动打开都只需"读 PNG 头 ＋ 入 CAS" ✓；
-    // 代价＝保存时多一次整幅渲染（4K ≈ 1.3 s ✓）＋ 一份整幅 PNG 落盘（约 1~10 MB ✓）
-    // ⇒ **∴ 只在这一个显式点做** ✓，**绝不放进每一笔** ✓。
     //
     // **已经最新就不重渲** ✓（`render_watermark == head_seq` ⇒ 跳过 ✓），
-    // 而且**不牺牲精度** ✓：这是无损的显示缓存 ✓，真值仍是原子日志 ＋ 内容寻址 blob ✓
-    //（过期就重算 ✓、丢了就重算 ✓）。
     {
         let (behind, width, height) = {
             let document = ctx.workspace.document(&doc_id).ok_or_else(|| {
@@ -156,26 +120,12 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
             // 整幅渲染 ⇒ 内部会自动 `save_render` ✓（`service.rs:1742` ✓）—— **不需要新管道** ✓。
             let _ = ctx.workspace.render_region(&doc_id, full)?;
         }
-        // **还要那份 256² 的"文档预览"** ✓ —— 实测为据 ✓：只写整幅那份时，冷启动首次
-        // `get_document` **仍是 1208 ms** ✗（`preview_ms=1202` ✓），因为 `get_document` 走的是
         // **文档预览**那条路 ✓（`render_document_preview` ✓ ⇒ 它要的就是这份 256² 缩略图 ✓），
-        // 而"整幅渲染恢复"只喂了**区域缓存** ✗ ⇒ 救不了它 ✗。
-        // ⇒ **∴ 保存点两件都写** ✓（两份都无损 ✓、都只是显示缓存 ✓、都"过期就重算" ✓）。
-        // **先要有那份 256² 缩略图** ✓ —— 实测为据 ✓：`cache_document_preview` 里有一道
-        // **尺寸检查** ✓（它要求 blob 的 PNG 是 `ThumbKind::Doc256.size()` ✗），而我上一步
         // `render_region(整幅)` 留下的 `document_thumbnail` 是 **4096×3072** ✗
-        // ⇒ 尺寸不符 ⇒ **直接 `return Ok(())`** ✗ ⇒ 磁盘上那份 `preview.png` **从来没写出来** ✗
         //（实测：磁盘只有 1 个 PNG ＝ `render.png` ✓，冷启动仍整幅重渲 **1191 ms** ✗）。
-        // **∴ 这一步是"lazy 打开"能否成立的最后一环** ✓：有了 256² 基座 ✓，
-        // 冷启动 `restore_persisted_preview` ✓ 才能算出 `(seq, HEAD]` 的脏区 ✓
-        // ⇒ 第一次预览**只重渲那一块** ✓（正是 GIMP/Krita 的 dirty-rect 复用法 ✓）。
-        // 缩略图从**刚填好的整幅缓存**里取 ✓ ⇒ 便宜 ✓（不是再来一次整幅渲染 ✗）。
         if let Ok(document) = ctx.workspace.document_mut(&doc_id) {
-            // **按需生成** ✓（第 75 轮 ✓）：已最新就**跳过** ✗ —— 否则每次保存都白付一次整幅渲染 ✗
-            //（实测 4K ~1.07 s ✗／8K ~9 s ✗，而画面零变化 ✓）。
             if !document.doc_thumbnail_is_current() {
                 // **量"缓存暖不暖"** ✓（第 90 轮 ✓）：B 路（`render_region(raw)` ✓）**只在暖时**才划算 ✓
-                //（暖 10.7 ms ✓／冷 1388 ms ✗ ⇒ **∴ 若这里显示整幅 tile 已在缓存 ⇒ B 成立** ✓）。
                 if std::env::var_os("YANSHI_TRACE_THUMBWARM").is_some() {
                     let c = document.cache_stats();
                     let _ = std::fs::OpenOptions::new()
@@ -191,8 +141,6 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
                             )
                         });
                 }
-                // **量前提** ✓（第 86 轮 ✓）：此刻 `document_thumbnail` 到底是**整幅**还是**已是 256²** ✗
-                // —— 这决定"由已有整幅降采样"这条路**是否成立** ✓（**不许在未证实的前提上盖楼** ✗）。
                 if std::env::var_os("YANSHI_TRACE_THUMBSRC").is_some() {
                     if let Some(hash) = document.doc_thumbnail_hash_for_probe() {
                         let sz = document.store().size(&hash).unwrap_or(0);
@@ -222,20 +170,11 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
         let _ = ctx.workspace.cache_document_preview(&doc_id);
         _p3_mark("cache_document_preview");
     }
-    // **先落 `path`** ✓（老行为 ✓：写不进去要**响亮地失败** ✓，而不是回一个 URL 就当成功 ✓）。
     if let Some(path) = &path {
         std::fs::write(path, &tar).map_err(|error| {
             crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
         })?;
     }
-    // **再把同一份字节放进 CAS** ✓：`put` 是**内容寻址**的 ✓（同内容幂等去重 ✓），
-    // 回的哈希就是 `yanshi://blob/<hash>` 里的那一个 ✓ ⇒ 取回来的**必然**是这份包 ✓。
-    // **⚠️ 已否证的假设（第 61 轮实测 ✓）**：曾把这里改成 `put_cache`（跳过 `fsync` ✓），
-    // 指望省下探针量到的 **~1.2 s** ✗ ⇒ **实测毫无变化** ✓（4K 2720/1255 ms ✓、8K 12187/9174 ms ✓，
-    // 与改前**逐个相同** ✓）⇒ **∴ 那 1.2 s **不是** fsync** ✗ ⇒ **∴ 它在 `put_inner` 里与 `sync` 无关的部分**
-    //（`.tmp` ＋ `rename` ＋ 写入路径 ✓）。
-    // **∴ 已撤回** ✓ —— **不许**为了零收益去削弱持久性 ✗（那是**双输** ✓）。
-    // **∴ 下一步若要省它** ✓：在 `FsBlobStore::put_inner` **内部分段记时** ✓（写字节／改名／同步 ✓）。
     let hash = ctx.workspace.store().put(&tar)?;
     _p3_mark("store_put");
     if std::env::var_os("YANSHI_TRACE_EXPORT2").is_some() {
@@ -253,10 +192,8 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
             });
     }
     let mut value = json!({
-        // **浏览器下载用的地址** ✓（服务端 URL 形态会被改写 ✓；`path` 只对同机的调用方有意义 ✓）。
         "url": format!("yanshi://blob/{hash}"),
         "blob_hash": hash.as_str(),
-        // 建议的下载文件名 ✓（`<a download>` 用它 ✓；不带路径分隔符 ⇒ 不会写进子目录 ✓）。
         "filename": format!("{doc_id}.yanshi"),
         "doc_id": doc_id,
         "bytes": tar.len(),
@@ -264,33 +201,22 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
         "blob_bundle_mode": blob_bundle_mode,
         "frontier_omitted_historical_blobs": stats.frontier_omitted_historical_blobs,
         "format": "tar (uncompressed)",
-        // **位图部分的独立读数** ✓（第 1331 轮 ✓）：整包体积会被**原子日志**主导 ✗
-        //（实测：12 次覆盖的差值里 **98.3%** 是日志 ✓）⇒ 所以"位图有没有被回收"必须看这三项 ✓。
         "blob_count": stats.blob_count,
         "blob_bytes_plain": stats.blob_bytes_plain,
         "blob_bytes_packed": stats.blob_bytes_packed,
         // **重放验证的读数** ✓（第 35 轮 ✓）：`omitted` ＝ 被"可重放证明"省掉的位图数 ✓
-        // ⇒ 它**就是导出慢的来源有多少次** ✓（第 346 轮查明：那 2.65 s／12 s 主要是重放 ✓）。
         "omitted": stats.omitted,
         "kept_no_recipe": stats.kept_no_recipe,
-        // **`kept_no_recipe` 的原因分类** ✓（第 230 轮 ✓）：计数只说"装了几张"✗，
         // 说不出"为什么装" ⇒ CI 独有红（`kept_no_recipe=3`／本机 `omitted=2`）无从定位 ✓。
-        // 恒等式 `各原因之和 == kept_no_recipe` 由判据钉住 ✓（分类与判定共用同一份实现 ✓）。
         "kept_no_recipe_reasons": stats.kept_no_recipe_reasons,
         "kept_mismatch": stats.kept_mismatch,
-        // **缺 blob 的读数** ✓（第 70 轮 ✓）：**降级了但必须报出来** ✗ ——
-        // 用户实测：15MB 文档引用了一个不存在的 blob ⇒ 从前**整个导出失败** ✗。
         "kept_missing": stats.kept_missing,
         "missing": stats.missing,
-        // **B2 的两栏** ✓：本体缺（`missing_body`）与派生缺（`missing_derived`）分开数 ✓；
-        // 成功回执里 `missing_body` 恒为 0 ✓（`> 0` 时上面已直接失败 ✓）。
-        // **⚠ 这是存储侧口径，不是包内口径**（第 4 轮第 3 期口径簇）：成功回执的
         // `missing_body == 0` 只说「存储里不缺」，**不能**用来判包自含性 —— 缺省包
         // （`include_bitmaps: false`）省掉的可重放位图在 `omitted` 里，不在缺失里。
         // 判包自含性请用 `verify_package`（`complete` 为真 ⇔ import 可重放）。
         "missing_body": stats.missing_body,
         "missing_derived": stats.missing_derived,
-        // **包内自含性**（第 4 轮第 3 期口径簇）：为真 ⇔ 全部被引用的本体位图都
         // 装进了包（逐字节自含）；为假 ⇔ 包依赖导入重放（`omitted > 0` 的位图只在
         // import 时从日志重跑出来）—— 不是数据丢失，但**不走 import 重放、直接读
         // 包内 `blobs/` 的消费方仍会见缺失**。派生 tile 缺失不影响这一项（tile 由
@@ -401,7 +327,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let path = guarded_output_path(&require_str(args, "path")?)?;
     // **导出失败删目标文件**（P2-12）：见 `write_export_project` 的守卫说明。
     let mut delete_on_failure = DeleteTargetOnFailure::new(Some(path.clone()));
-    // 缺省整幅 ✓：区域没给就用文档尺寸 ✓。
     let region = match args.get("region") {
         Some(value) if !value.is_null() => parse_bbox(value)?,
         _ => {
@@ -412,8 +337,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             yanshi_core::Bbox::new(0.0, 0.0, state.width as f64, state.height as f64)
         }
     };
-    // **期 4 `lod`**：取样档位（0 = 全分辨率；1/2/3 ⇒ 输出尺寸逐档减半）。
-    // 非整数／超出 0..=3 ⇒ `invalid_argument`（不静默钳制；`optional_count`
     // 本来就把负数／小数报成 `invalid_argument`，整数值浮点按既有口径接受）。
     let lod = match optional_count(args, "lod")? {
         None => 0,
@@ -422,14 +345,9 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             return Err(crate::tools::err_detail!(InvalidArgument, format!("lod 必须是 0..=3 的整数（收到 {value}）⇒ 0 = 全分辨率，1/2/3 逐档减半" )));
         }
     };
-    // **给了 `layer_id` ⇒ 只渲染那一层** ✓（用户报过的缺口 ✓）。
-    // **"忽略可见性"是有意的** ✓ —— 导出某一层是明确要求 ✓（隐藏层也应当能导出 ✓）。
-    // **注意它会绕过区域字节缓存** ✓：那张缓存的键里**没有图层** ✗ ⇒
     // 一旦误用就会把别的图层的像素当成这一层的 ✓（见 `render_region_raw_layer` 的说明 ✓）。
     //
     // **`render_ms` 从这里开始** ✓（导出路径的像素产出 ✓）：取像素是一段 ✓，
-    // 缩放是另一段 ✓（两段分别计时后累加 ✓ —— 同一个 `Instant` 不能记两次 ✗，
-    // 那会把同一段重复累计成两倍 ✓）。
     let render_started = std::time::Instant::now();
     let (width, height, pixels) = match optional_str(args, "layer_id") {
         Some(layer_id) => {
@@ -441,15 +359,11 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             .render_region_raw_with_lod(&ctx.doc_id, region, lod)?,
     };
     ctx.time(Phase::Render, render_started);
-    // **落盘的图也必须把"被跳过的东西"带出去** ✗：这条路同样返回裸像素 ✓，
-    // 缺块时**不能**默默写一张不完整的 PNG 却不提 ✓。
     let render_warnings = ctx.workspace.last_render_warnings(&ctx.doc_id);
-    // **缺本体 ⇒ 导出失败、不产图**（P2-11：`export_png` 纳入 B2）。
     //
     // **定夺**（期 2 块 3）：`export_png` 与 `export_project` /
     // `export_timelapse` 同列 —— 缺本体 blob 时不产文件（期 1 B2 已把
     // 另两处改成失败；`export_png` 是期 1 说明 §4 的已知缺口，本期补上）。
-    // 只缺派生 tile 时渲染落回整幅路、画面完整 ⇒ 照常出图（告警已在回执里）。
     // 判定用结构化缺失哈希 + canonical 分类（`crate::verify`），
     // **不解析告警文本**（人话会变，哈希不会）；认不出的哈希按本体处理。
     let missing_blobs = ctx.workspace.last_missing_blobs(&ctx.doc_id);
@@ -480,7 +394,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                         .unwrap_or(crate::verify::RefClass::Body)
                         == crate::verify::RefClass::Body
                 }
-                // 认不出的哈希 ⇒ 按本体处理（fail-safe：宁可不产图，不可放过）。
                 None => true,
             })
             .cloned()
@@ -492,7 +405,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     if width == 0 || height == 0 {
         return Err(crate::tools::err_detail!(InvalidArgument, "区域为空 ⇒ 没有可导出的像素"));
     }
-    // **目标尺寸** ✓：显式宽高 ⇒ 用它；`max_edge` ⇒ 等比缩到最长边；都没给 ⇒ 原尺寸 ✓。
     let asked_width = optional_count(args, "width")?.map(|value| value as u32);
     let asked_height = optional_count(args, "height")?.map(|value| value as u32);
     let max_edge = optional_count(args, "max_edge")?.map(|value| value as u32);
@@ -514,16 +426,10 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             return Err(crate::tools::err_detail!(InvalidArgument, "width 与 height 要一起给 ✓（或改用 max_edge）"))
         }
     };
-    // **★ `deterministic: true`（第 1199 轮，外部 §164 请求）** ✓
-    //   **为什么需要**：外部实测「同一文档连续两次 `export` ⇒ 43,194 像素不同、最大差 25」
     //   ⇒ 而他们同时实测 `render_region(raw=true)` 两次的 CAS 哈希**完全相同**
-    //   ⇒ 所以非确定性**不在渲染**，而在**导出路径的后半段**（缩放 or 编码）✓
     //
     //   **本模式的语义**（明确写的取舍，不是「大概确定」）：
-    //   · **禁止缩放**：给了不等于源尺寸的 width/height/max_edge ⇒ **报错**
-    //     （缩放是逐行浮点重采样 ⇒ 最可能的累加顺序敏感点）
     //   · **强制 `Nearest`**：即使源尺寸不变也锁死算法（防御性 —— 若将来加了别的路径）
-    //   ⇒ 满足这两条后，同一文档同一参数两次导出**应当逐像素相同**
     let deterministic = args
         .get("deterministic")
         .and_then(Value::as_bool)
@@ -546,7 +452,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         pixels
     } else {
         // **缩放也算"产出要编码的像素"** ✓：它同样在 `render_ms` 里 ✓，
-        // 否则缩放型导出的这一段时间又会掉回残差 ✓（这里同样只记一次 ✓）。
         let resample_started = std::time::Instant::now();
         let resampled = yanshi_core::resample::resample_rgba(
             &pixels, width, height, target_w, target_h, filter,
@@ -556,8 +461,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             crate::tools::err_detail!(InvalidArgument, format!("缩放失败 ✓（{width}×{height} ⇒ {target_w}×{target_h}）" ))
         })?
     };
-    // `encode_png` 对**不可用的尺寸**返回 `None` ✓ ⇒ 按"参数不合法"报 ✓（`ErrorCode` 里没有 Internal ✓）。
-    // **`png_ms` 只圈编码这一段** ✓（写文件与刷新缓存都留在残差里 ✓ —— 它们不是编码 ✓）。
     let png_started = std::time::Instant::now();
     let png = yanshi_render::png::encode_png(target_w, target_h, &scaled);
     ctx.time(Phase::Png, png_started);
@@ -566,9 +469,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     })?;
     // **整幅导出时顺手刷新渲染缓存** ✓（真实用户工程包里那张**空 `render.png`** 的根因 ✓）：
     // 缓存原本只在"整幅渲染 / 文档级缩略图"时更新 ✓，而导出走的是 `render_region_raw` ✓
-    // ⇒ **绕过缓存** ✗ ⇒ 画完整幅画之后 ✓，磁盘上的预览**仍停在空白** ✗（他四个包实测 seq 5–6 vs 原子 97–217 ✓）。
-    // **只在整幅时做** ✓：局部导出刷新缓存会把"打开即图片"变成一张**局部图** ✗。
-    // **拿不到 head 也不阻断导出** ✓（缓存只是加速 ✓，不是产品 ✓）。
     let covers_frame = region.x <= 0.0
         && region.y <= 0.0
         && region.w
@@ -588,15 +488,8 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
     })?;
     if covers_frame && lod == 0 && target_w == width && target_h == height {
-        // 只在**原尺寸整幅**时写缓存 ✓（缩放过的图不该当成"打开即图片" ✗；
-        // 期 4：`lod > 0` 的图是降采样的，同样不许当成全幅缓存 ✗）。
         let _ = ctx.workspace.cache_full_frame_png(&ctx.doc_id, &png);
     }
-    // **★ 必须报告「这张图是不是落后于 head」** ✓（第 1346 轮；外部 **X-03** 换来的）
-    //   **⇒ 外部实测**：`yanshi-mcp --no-wait` 下连下 10 笔后立刻 `export_png`
-    //     ⇒ **只有第 1 笔出现在图里** ⇒ 而响应里**没有任何提示** ✗
-    //   ⇒ 所以调用方**无从判断**这张图是「全部内容」还是「部分内容」⇒ 那是静默降级 ✗
-    //   **⇒ 修法不是「悄悄等」**（`--no-wait` 的调用方**明确选择了不等** ✓）
     //     ⇒ 而是**把差距说出来**：`head_seq` / `rendered_seq` / `raster_pending` ✓
     //   **⇒ 判据不变量**：`raster_pending === (rendered_seq < head_seq)` ✓（两个数不一致就是矛盾）
     let (head_seq, rendered_seq) = ctx
@@ -610,14 +503,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         "width": target_w,
         "height": target_h,
         "bytes": png.len(),
-        // **`sha256` 让调用方能判"两次导出是否逐字节相同"** ✓（第 1542 轮；外部 `E1613` 的做法）
-        //   **⇒ 他们的原话**：「我在 `E1613` 用的检验是**两次输出的 `sha256` 是否相同**」
-        //     ⇒ **它立刻证明"改动一个像素都没生效"**，而**指标（local/edge/std）没有任何提示** ✓
-        //   **⇒ ⇒ 所以**：**"确定性 + 哈希"是比"统计量"更强的"改动是否生效"判据** ✓
-        //     ⇒ 而在此之前他们**只能自己读文件再算** ⇒ 现在**响应里直接给** ✓
-        //   **⇒ ⇒ ⇒ 纯增量**：只多一个字段，**不改任何既有行为** ✓
-        // **用 core 已有的 `BlobHash::from_bytes`** ✓（它算的就是**同一套 SHA-256**）⇒
-        //   **不引入新依赖** ✓（`yanshi-server` 里没有 `sha2`，而 core 有 ✓）
         "sha256": yanshi_core::BlobHash::from_bytes(&png).to_string(),
         "source_width": width,
         "source_height": height,
@@ -631,12 +516,8 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         //     **同步重渲**（`render_region_raw` 从原子直接渲）⇒ **与那个水位无关** ✓
         //   **⇒ 实测**：`batch` 50 笔（`wait_for_render:false`）后导出 ⇒
         //     `head=52 / rendered=2`（水位落后）⇒ 而导出的图**非白像素 45100**、
-        //     两张（连导两次）**逐像素相同** ⇒ **图是完整的** ⇒ 那个 `true` 会让人**白跑一遍** ✗
-        //   **⇒ 所以**只留两个**如实**的数字（head 与渲染水位），并说清它们**不管**导出的完整性 ✓
         "head_seq": head_seq,
         // **反馈 5 第 7 项**：`rendered_seq` 在导出回执里是误导名——它量的是预览水位，
-        //   而 `export_png` 是同步重渲、根本不走那条水位 ⇒ 正名 `preview_watermark`。
-        //   ⇒ 旧名只作**已弃用别名**留着（值与新名恒等），不断旧读法：
         //     `tool-export-reports-staleness.mjs` 与既有调用方仍读 `rendered_seq`，
         //     新代码一律读 `preview_watermark`；别名删除是后续一行的事，不在本项里偷做。
         //   ⇒ 只改导出回执：`get_document`／`get_render_status`／`RenderStatus` 的
@@ -644,13 +525,9 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         //     viewer 与 `browser-status-bar.mjs` 读的正是那两处，改了才是真破坏。
         "preview_watermark": rendered_seq,
         "rendered_seq": rendered_seq,
-        // **P-3（期 1）**：`preview_watermark` 是**预览水位**（预览/缩略图那条线），不是本次导出的进度 ✓
-        //   ⇒ 它落后只说明上一次预览停在那里，**与本次导出完整性无关** ✓（`export_png` 总是从原子同步重渲 ✓）
-        //   ⇒ 回执里**用一句话把语义写死**，不再让人误读成"渲染不完整" ✓；
         //     旧 note 名同步留作别名，文本与新 note 逐字相同。
         "preview_watermark_note": "预览水位（preview/thumbnail 渲染进度），与本次导出完整性无关；export_png 总是从原子同步重渲，导出图完整。rendered_seq 是 preview_watermark 的旧名别名，值相同。",
         "rendered_seq_note": "预览水位（preview/thumbnail 渲染进度），与本次导出完整性无关；export_png 总是从原子同步重渲，导出图完整。rendered_seq 是 preview_watermark 的旧名别名，值相同。",
-        // **⇒ 导出完整性**不需要这个字段：`export_png` **总是**从原子同步重渲 ✓
 
         "warnings": render_warnings,
     });
@@ -965,8 +842,6 @@ fn svg_write_node(node: &SvgNode, out: &mut String, defs: &mut Vec<String>) {
             subset_hash,
             text,
         } => {
-            // **∴ 填充色是 sRGB 的 `#rrggbb`** ✓（**draw 时的颜色原样** ✓）⇒ **不用
-            // `srgb_hex`**（那是线性 RGB → sRGB 的转换 ✓，这里颜色已经是 sRGB ✓）。
             out.push_str("<text x=\"");
             out.push_str(&fmt_num(*x));
             out.push_str("\" y=\"");
@@ -1293,11 +1168,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     }
     let canvas = (canvas_w, canvas_h);
     // **`flatten_opacity`（第 1409 轮）** ✓：把半透明路径**在线性空间压平到 backdrop**再 emit 不透明色
-    //   ⇒ 与引擎的合成**逐像素一致**（否则差最多 73 通道，见 check-svg-opacity-colour-space.mjs）
-    //   **⇒ 只有背景**不透明**时才压平**：压平到一个透明背景没有意义（会得到偏黑的颜色 ✗）
-    //   ⇒ 所以透明画布 + `flatten_opacity: true` ⇒ **不压平**，并在返回值里
-    //     用 `flatten_active: false` 如实报告（2026-10-21 起有这个字段 ✓；
-    //     此前注释承诺的 `flattened` 字段从未存在 ✗、已随 Q1 一并纠正 ✓）
     let flatten_requested = args
         .get("flatten_opacity")
         .and_then(Value::as_bool)
@@ -1321,15 +1191,7 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     };
     let flatten_active = flatten_requested && background_bytes.is_some_and(|(_, _, _, a)| a == 255);
     let flatten_opacity = flatten_active;
-    // 有半透明描边没能压平 ⇒ 结尾加一句 warning ✓
     let mut flatten_stroke_warned = false;
-    // **真实 backdrop 追踪（2026-10-21 Q1 ✓）**：`below` = 已处理完的图层
-    // 逐层 over 后的整幅合成（sRGB 字节、初值 = 文档背景 ✓）。压平的
-    // backdrop **不再**无条件用文档背景字段 ✗ —— 那只对「单层、笔下无物」
-    // 成立；多层/垫底对象时要用 `assess_backdrop` 取实测合成 ✓。
-    // 任一已处理图层的合成没法用 plain over 镜像（组带 CSS 混合等）⇒
-    // `backdrop_exact = false` ⇒ 此后只计数 `flatten_skipped`、不再压平，
-    // 绝不用近似 backdrop 静默糊 ✗。
     let mut below: Vec<[u8; 4]> = vec![
         background_bytes.map_or([0, 0, 0, 0], |(r, g, b, a)| {
             [r as u8, g as u8, b as u8, a as u8]
@@ -1340,14 +1202,10 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let mut counts = SvgCounts::default();
     let mut mask_seq = 0usize;
     let mut root_children: Vec<SvgNode> = Vec::new();
-    // **★ 真文本的 `@font-face` 去重表** ✓（**族名 ⇒ `<style>` 定义**；同一子集只嵌一次 ✓）。
     let mut font_faces: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
-    // **★ 文本回退警告** ✓（**对象 + 原因**，进回执 `warnings` ✓——回退不静默 ✓）。
     let mut text_fallback_warnings: Vec<String> = Vec::new();
 
-    // 背景：`{r,g,b,a}` sRGB 字节（与 `new_document` 的落盘形状一致 ✓）⇒ 矩形。
-    // alpha = 0 或形状不认 ⇒ 不画（透明画布）✓，不猜。
     if let (Some(r), Some(g), Some(b)) = (
         state.background.get("r").and_then(Value::as_u64),
         state.background.get("g").and_then(Value::as_u64),
@@ -1373,7 +1231,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         }
     }
 
-    // 图层按 z 升序（= 绘制序，与合成一致 ✓）；同 z 按 id 稳定排序（确定性 ✓）。
     let mut layers: Vec<&yanshi_core::Layer> = state
         .layers
         .values()
@@ -1389,14 +1246,12 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         }
         let full_region =
             yanshi_core::Bbox::new(0.0, 0.0, f64::from(canvas_w), f64::from(canvas_h));
-        // 整层回退条件：混合不可映射 / 蒙版 / 剪贴 / 蒙版层本体 ✓。
         let layer_blend = svgx::blend_css_name(&layer.blend_mode);
         let whole_layer_raster = layer_blend.is_none()
             || layer.mask_id.is_some()
             || layer.clipping_mask
             || layer.layer_type == yanshi_core::LayerType::Mask;
         if whole_layer_raster {
-            // 走子集路（keep = 本层全部对象）：它把背景置空 ⇒ 拿到透明底的
             // 图层本地像素；`render_region_raw_layer` 会合成到文档背景上、
             // 段图变白板（同 `render_layer_objects_subset` 的注释 ✓）。
             let keep_all: std::collections::BTreeSet<yanshi_core::ObjectId> = state
@@ -1419,9 +1274,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                     blend: None,
                     children: vec![node],
                 });
-                // backdrop 追踪：整层图就是该层的完整像素 ⇒ 合成可 plain
-                // 镜像时（normal 混合、无蒙版/剪贴/蒙版层本体）并入 below ✓；
-                // 否则 below 不可信 ⇒ 此后停止压平资格（不静默近似 ✗）。
                 if flatten_active && backdrop_exact {
                     let plain = layer_blend == Some("normal")
                         && layer.mask_id.is_none()
@@ -1461,7 +1313,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                         .iter()
                         .map(|&i| objects[i].id.clone())
                         .collect();
-                    // 段包围盒：各对象 bbox 并集外扩 2px；任一对象没 bbox ⇒ 整幅 ✓。
                     let mut region = full_region;
                     let mut acc: Option<yanshi_core::Bbox> = None;
                     for &i in &pending {
@@ -1505,10 +1356,7 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             };
         }
         // 文本回退位图（记数 + 原因码 + 警告，三件套一次写对 ✓；与 `flush_pending!`
-        // 同例：在循环内展开 ✓）。注意 `macro_rules!` 的卫生性：宏体内的标识符在宏
-        // **定义处**解析 ⇒ 循环变量 `object`／`index` 必须当参数传进来（直接写会
         // E0425）；`counts`／`pending`／`text_fallback_warnings` 在宏定义前已声明，
-        // 可以直接用 ✓。
         macro_rules! text_fallback {
             ($object:expr, $index:expr, $reason:expr) => {{
                 let reason: &'static str = $reason;
@@ -1522,7 +1370,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             }};
         }
         // 整层效应对象（调整/滤镜/液化/非擦除修图，或软橡皮）：把**到它为止的
-        // 全部对象**（含已发出的矢量笔）一起栅格化 ⇒ 语义与引擎一致 ✓。
         macro_rules! collapse_through {
             ($upto:expr) => {{
                 let upto: usize = $upto;
@@ -1548,7 +1395,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             if !object.visible {
                 continue;
             }
-            // 原语解析与变换：与渲染器同一条路（实例先解析 master ✓）。
             let primitive = if object.object_type == yanshi_core::ObjectType::Instance {
                 match yanshi_render::object::resolve_instance(&state, object) {
                     Some((master, transform)) => {
@@ -1568,14 +1414,10 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             use yanshi_render::object::Primitive as Prim;
             match primitive {
                 Prim::Stroke { geometry, brush } => {
-                    // 对象 `opacity` **不在这里折** ✗：`brush` 已经由
                     // `BrushSpec::from_value(data)` 读过 `data.opacity`，
                     // 渲染器对象通路同理（见 render.rs 的 Stroke 分支注释 ✓）。
-                    // 曾经两边都再乘一次 ⇒ 导出场与 PNG 一起按 opacity² 变淡、
-                    // 只有公式（核心路径校准）是对的 ⇒ 三者互相矛盾 ✗。
                     let appearance =
                         yanshi_render::brush::StrokeAppearance::from_data(&object.data);
-                    // 选区裁剪过的笔 ⇒ 覆盖度调制、路径表达不了 ⇒ 位图段 ✓。
                     if yanshi_render::render::object_clip(&state, &layer.id, object).is_some() {
                         counts.strokes_raster += 1;
                         counts.note_reason("selection_clip");
@@ -1583,9 +1425,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                         continue;
                     }
                     // **路线甲**：矢量图层的笔触走原生直出（解析包络、不光栅化、
-                    // 不做事后拟合 ✓），计数单列 `strokes_vector_native`；
-                    // 其余图层仍走路线乙的事后转换 ✓。原生路表达不了的
-                    // （软边/自交/抖动…）同样回退位图段、理由是 `native_*` 短码 ✓。
                     let native_layer = layer.layer_type == yanshi_core::LayerType::Vector;
                     let exported = if native_layer {
                         yanshi_render::vector::export_stroke_native(
@@ -1629,11 +1468,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                                     counts.strokes_raster += 1;
                                     counts.validate_failed += 1;
                                     counts.note_reason("validate_failed");
-                                    // **★ 探针：回退时把**为什么**打出来** ✓（第 1439 轮）
-                                    //   **⇒ 为什么需要** ✗：回退目前只报**计数** ⇒ 调用方（和我）
-                                    //     只知道"有 N 笔回退"，**不知道是哪条指标不过** ✗
-                                    //     ⇒ 而"要不要放宽"是个需要**具体数字**的决定 ✓
-                                    //   **⇒ 门控**：只在 `YANSHI_SVG_VALIDATE_PROBE=1` 时打印 ✓
                                     //     （生产路零开销 ✓；与 `YANSHI_RENDER_PROBE` 同例 ✓）
                                     if std::env::var("YANSHI_SVG_VALIDATE_PROBE").as_deref()
                                         == Ok("1")
@@ -1662,16 +1496,8 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                             if export_layers.len() > 1 {
                                 counts.strokes_double_layered += 1;
                             }
-                            // **`flatten_opacity` 的压平资格与 backdrop 评估（2026-10-21 Q1 ✓）**：
                             // 旧实现逐层各自对**文档背景字段**压平 ⇒ 第 2 层 emit
                             // 不透明后把第 1 层的贡献整片遮掉（docE 笔触中心实测
-                            // 差 20 通道 ✓；形状只有一层 ⇒ 旧实现对形状恰好精确、
-                            // 这也是它当时测不出的原因 ✓）。新实现走**累积压平**
-                            // （见下面发射循环 ✓），backdrop 由 `assess_backdrop`
-                            // 实测（本层前缀子集渲染 over 已追踪的下层合成 ✓）；
-                            // 异质（跨度 > 4/255）⇒ **不许单色糊** ⇒ 整笔回退
-                            // 位图并计数 ✓；组非 plain / 笔带混合 / backdrop
-                            // 不可信 ⇒ 不压平、保留 `fill-opacity` 形式并计数 ✓。
                             let mut flat_backdrop: Option<[f32; 3]> = None;
                             let wants_flatten = flatten_opacity
                                 && export_layers.iter().any(|l| l.fill_opacity < 0.9995);
@@ -1746,16 +1572,10 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                             }
                             let mut a_cum = 0.0f64;
                             for export_layer in &export_layers {
-                                // **`flatten_opacity`（第 1409 轮）** ✓：把半透明**在线性空间压平到背景**，
                                 //   emit 不透明色 ⇒ 与引擎逐像素一致 ✓
-                                //   **⇒ 为什么** ✗：引擎在**线性光**空间合成，而 SVG 的 `fill-opacity`
-                                //     在**sRGB 空间**混合 ⇒ 两者数学上不等 ⇒ 实测最坏差 **73 通道**
-                                //     （`scripts/check-svg-opacity-colour-space.mjs` 钉住这个数 ✓）
-                                //   **⇒ 代价**：那条路径不再保留可编辑的 α（变成压平色）⇒ 取舍已写进文档 ✓
                                 // 累积压平：第 k 层 emit 色 = 前 k 层依次合成的
                                 // 累积色（`A_k = 1 − Π(1 − o_j)`、`C_k = A_k·C +
                                 // (1 − A_k)·C_backdrop`、全部 emit 不透明 ✓）。
-                                // tier 支撑严格嵌套 ⇒ 层内精确、只剩 AA 边缘带 ✓。
                                 let (fill_out, opacity_out) =
                                     if let Some(backdrop_lin) = flat_backdrop {
                                         a_cum = 1.0
@@ -1802,36 +1622,21 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                     feather,
                     texture,
                 } => {
-                    // **纹理填充也要压平** ✓（`fill_region(texture=…)` ✓）：SVG 的 `<path fill>` 只能
-                    // 表达**一个纯色** ✗ ⇒ 把它当纯色导出就是**静默画错** ✗ ⇒ 与羽化同路：
-                    // 交给渲染器光栅化 ✓（纹理是逐个像素取色的，压平后**外观与画布一致** ✓）。
                     if feather > 0.0 || texture.is_some() {
                         pending.push(index);
                         continue;
                     }
                     flush_pending!();
-                    // **`flatten_opacity` 也覆盖**形状** ✓（第 1411 轮）
-                    //   **⇒ 为什么需要** ✗：第 1410 轮修好 `fill_region` 的 `opacity` 之后，
-                    //     形状**真的**会带 `fill-opacity` 了 ⇒ 于是「引擎线性合成 vs SVG sRGB 混合」
-                    //     这个色差**也出现在形状上** ⇒ 而压平此前只作用于**笔触路径** ⇒ 不一致 ✗
                     //   **⇒ 修法**：同一个压平逻辑（线性空间混到 backdrop ⇒ emit 不透明色）✓
-                    //   **2026-10-21 Q1** ✓：backdrop 与笔触同路实测（`assess_backdrop` ✓）；
-                    //   形状只有一层 alpha ⇒ 累积退化为单层式、与旧实现同式，
-                    //   区别只在 backdrop 的来源（实测合成 vs 文档背景字段 ✓）；
-                    //   异质 ⇒ 回退位图并计数（不许单色糊 ✗）；描边 alpha 不压
-                    //   （形状描边是独立的一层覆盖 ⇒ 已知界限、见补丁 README ✓）。
                     let shape_alpha = f64::from(color[3]);
                     let mut shape_backdrop: Option<[f32; 3]> = None;
                     let mut shape_raster_fallback = false;
                     // 纯描边 Path（has_fill=false）没有填充可压：跳过压平、下面直出 fill="none"。
-                    // has_fill 对其余 kind 恒 true ⇒ 这一条只影响 Path，存量行为不变。
                     if flatten_opacity && has_fill && shape_alpha < 0.9995 {
                         if layer.opacity < 0.9995 || layer_blend_css.is_some() || !backdrop_exact {
                             counts.flatten_skipped += 1;
                         } else {
-                            // 支撑采样点：bbox 内网格（≤ ~40×40 ✓）；rect 全取、
                             // ellipse 做点测、polygon 用 bbox 近似（偏保守：
-                            // 可能把均质误判异质 ⇒ 只是回退位图、不出错色 ✓）。
                             let mut support: Vec<(i64, i64)> = Vec::new();
                             let step_x = (bbox.w / 40.0).max(1.0);
                             let step_y = (bbox.h / 40.0).max(1.0);
@@ -1938,14 +1743,7 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                                     " stroke-opacity=\"{}\"",
                                     svgx::fmt_num(f64::from(sc[3]))
                                 ));
-                                // **★ 压平模式下，半透明**描边**压不了 ⇒ 必须**出声**** ✓
-                                //   （第 1434 轮；补丁自己列的「已知界限：形状只压 fill，描边不压」✓）
-                                //   **⇒ 为什么**压不了** ✗：描边**骑在**形状边缘上 ⇒ 一半压在 fill 上、
-                                //     一半压在背景上 ⇒ **两个不同的 backdrop** ⇒ 压成单色**必错一半** ✗
-                                //     （而 Q123 给 fill 的规矩正是「异质 ⇒ 回退位图、不许单色糊」✓）
-                                //   **⇒ ⇒ 所以**不假装压平**，而是**如实计数 + 警告** ✓：
                                 //     `flatten_stroke_skipped`（数）+ `warnings`（一句话，说清只有描边仍会在
-                                //     浏览器里按 sRGB 混合 ⇒ 它的颜色仍可能与 PNG 不同）
                                 if flatten_active {
                                     counts.flatten_stroke_skipped += 1;
                                     flatten_stroke_warned = true;
@@ -2038,8 +1836,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                     opacity,
                     ..
                 } if kind == "erase" => {
-                    // 硬边橡皮 + 此前内容已全部发出（无待处理位图段）⇒ mask ✓；
-                    // 否则整层塌缩栅格化（橡皮作用于其下全部内容 ✓）。
                     let fringe = (size.max(1.0) / 2.0) * (1.0 - hardness.clamp(0.0, 1.0));
                     let hard = hardness >= 0.75 || fringe <= 2.0;
                     if hard && pending.is_empty() && !nodes.is_empty() {
@@ -2067,7 +1863,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                     } else if !nodes.is_empty() || !pending.is_empty() {
                         collapse_through!(index);
                     }
-                    // 此前无内容时橡皮无对象可擦 ⇒ 跳过（与渲染一致 ✓）。
                 }
                 Prim::Adjustment { .. }
                 | Prim::Filter { .. }
@@ -2088,15 +1883,10 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                             text_fallback!(object, index, reason);
                         }
                         TextProvenanceState::Usable(prov) => {
-                            // **∴ 只有平移能进 Text 臂** ✓（**旋转／缩放的对象**回退位图 ✓——
-                            // 位图路径会正确应用变换，`<text>` 表达不了旋转 ✓；设计 §2.3 的
-                            // "translation only" ✓）。
                             let Some((tx, ty)) = object.transform.translation() else {
                                 text_fallback!(object, index, "text_transform_not_translation");
                                 continue;
                             };
-                            // **∴ 无子集 ⇒ 回退** ✓（**原因用 draw 时记下的那份** ✓；没记
-                            // 下就按 `font_unavailable` ✓）。
                             let Some(subset_blob) = prov.subset_blob.as_deref() else {
                                 let reason = match prov.fallback_reason.as_deref() {
                                     Some("font_license_unknown") => "font_license_unknown",
@@ -2110,8 +1900,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                                 text_fallback!(object, index, "font_unavailable");
                                 continue;
                             };
-                            // **∴ 同一子集只嵌一次** ✓（**族名已在表里 ⇒ blob 一定在** ✓，
-                            // 不用再取 ✓）。
                             if !font_faces.contains_key(&family) {
                                 let Ok(parsed) = subset_blob.parse::<yanshi_core::BlobHash>()
                                 else {
@@ -2148,9 +1936,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                     }
                 }
                 Prim::Text { .. } => {
-                    // **∴ builtin 文本本轮不进 Text 臂** ✓（**5×7／图集字形是位图**，
-                    // 没有矢量轮廓可嵌 ✓；写 `<text>` 是视觉谎言 ✓）⇒ **继续走 raster** ✓，
-                    // 单列计数（毕业时归零是验收信号 ✓）。
                     counts.texts_builtin_raster += 1;
                     pending.push(index);
                 }
@@ -2161,10 +1946,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             }
         }
         flush_pending!();
-        // backdrop 追踪（Q1 ✓）：本层处理完 ⇒ 整层子集渲染（透明底 ✓）以
-        // 图层不透明度并入 `below`、供后面图层的压平取 backdrop ✓。
-        // 组带 CSS 混合时 plain over 镜像不了引擎合成 ⇒ 资格终止（计数在
-        // 候选侧的 `flatten_skipped` 体现 ✓）；渲染失败同理（不静默近似 ✗）。
         if flatten_active && backdrop_exact {
             if layer_blend_css.is_some() {
                 backdrop_exact = false;
@@ -2205,8 +1986,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     for node in &root_children {
         svg_write_node(node, &mut body, &mut defs);
     }
-    // **★ `@font-face` 放进 `<defs>` 最前面** ✓（**`font_faces` 是去重后的表** ✓；
-    // 顺序不影响语义，放前面只是可读 ✓）。
     defs.splice(0..0, font_faces.into_values());
     let mut svg = String::with_capacity(body.len() + 512);
     svg.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -2233,7 +2012,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
     })?;
     let render_warnings = ctx.workspace.last_render_warnings(&ctx.doc_id);
-    // **半透明描边压不了** ⇒ 必须在 `warnings` 里说清（第 1434 轮）
     let export_warnings = {
         let mut warnings = render_warnings.clone();
         if flatten_stroke_warned {
@@ -2245,7 +2023,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                 counts.flatten_stroke_skipped
             ));
         }
-        // **★ 文本回退警告也进回执** ✓（**对象 + 原因**，不静默 ✓）。
         warnings.extend(text_fallback_warnings);
         warnings
     };
@@ -2254,10 +2031,6 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         "ok": true,
         "path": path.display().to_string(),
         "bytes": svg.len(),
-        // **`sha256` 与 `export_png` 对齐** ✓：同一套确定性校验（两次导出是否逐字节相同）
-        //   才能落在 SVG 上 ⇒ 不再出现「SVG 回执恒读空 sha256 ⇒ 以为导出失败」的
-        //   误读（第 1542 轮的 PNG 字段同款；`BlobHash::from_bytes` 是同一套 SHA-256 ✓）。
-        //   **⇒ 纯增量**：只多一个字段，**不改任何既有行为** ✓
         "sha256": yanshi_core::BlobHash::from_bytes(svg.as_bytes()).to_string(),
         "width": canvas_w,
         "height": canvas_h,
@@ -2274,9 +2047,7 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         "strokes_empty": counts.strokes_empty,
         "raster_reasons": counts.raster_reasons,
         "shapes_vector": counts.shapes_vector,
-        // **`flatten_opacity` 的账目（2026-10-21 Q1 ✓）**：请求了没、实际
         // 生效没、压平了几个、几个因 backdrop 异质回退位图、几个资格不
-        // 成立没压 —— 全部如实报、不许调用方猜 ✓。
         "flatten_requested": flatten_requested,
         "flatten_active": flatten_active,
         "strokes_flattened": counts.strokes_flattened,
@@ -2285,10 +2056,7 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         "flatten_skipped": counts.flatten_skipped,
         "flatten_stroke_skipped": counts.flatten_stroke_skipped,
         "images_embedded": counts.images_embedded,
-        // **★ 真文本的账目** ✓（**每种去向都有数 ⇒ 没有静默降级** ✓）：
         // `texts_vector` 出真 `<text>`、`texts_raster_fallback` 有溯源但回退位图
-        // （原因见 `raster_reasons` 与 `warnings` ✓）、`texts_builtin_raster` 是
-        // builtin 文本（本轮不进 Text 臂 ✓）。
         "texts_vector": counts.texts_vector,
         "texts_raster_fallback": counts.texts_raster_fallback,
         "texts_builtin_raster": counts.texts_builtin_raster,

@@ -74,7 +74,6 @@ fn workspace() -> (Workspace, std::path::PathBuf) {
 fn single_layer_region_cache_is_scoped_by_layer() {
     let (mut workspace, root) = workspace();
 
-    // **两层、两种颜色** ✓ —— **∴ 这样"串层"一眼就能看出来** ✓（**而不必逐像素比 ✓）★
     for (layer, colour) in [
         ("A", json!({ "r": 200, "g": 40, "b": 40, "a": 255 })),
         ("B", json!({ "r": 40, "g": 40, "b": 200, "a": 255 })),
@@ -104,7 +103,6 @@ fn single_layer_region_cache_is_scoped_by_layer() {
         .expect("A 的第二次区域渲染应成功");
     let after_second = workspace.region_cache_stats(DOC).unwrap();
 
-    // **① 字节相同 ＋ 命中自增** ✓
     assert_eq!(
         first.2, second.2,
         "同一层同一区域连渲两次 ⇒ 字节必须逐字节相同（确定性 ✓）"
@@ -116,7 +114,6 @@ fn single_layer_region_cache_is_scoped_by_layer() {
         after_second.hits
     );
 
-    // **② 换一层 ⇒ 绝不能拿到第一层的字节** ✓（**这条是 scope 的存在理由 ✓）★
     let other = workspace
         .render_region_raw_layer(DOC, bbox, "B")
         .expect("B 的区域渲染应成功");
@@ -125,7 +122,6 @@ fn single_layer_region_cache_is_scoped_by_layer() {
         "★ 换一层渲同一区域 ⇒ 绝不能等于第一层的字节 ⇒ 键里必须有 scope ★"
     );
 
-    // **③ 改动该层内容 ⇒ 版本（内容指纹）变 ⇒ 缓存必须失效** ✓
     let again = stroke(
         &mut workspace,
         "o_A_second",

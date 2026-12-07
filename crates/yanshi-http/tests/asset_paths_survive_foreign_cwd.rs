@@ -34,7 +34,6 @@ fn get(addr: std::net::SocketAddr, target: &str) -> u16 {
         .unwrap();
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf).expect("读完响应");
-    // **只取状态行**：`HTTP/1.1 200 OK` 的第 2 个 token 才是码 ✓
     // （曾经误取第 3 个 ⇒ 读到 `OK` ⇒ 每个响应都 panic ✗ —— 工具自己也要能红 ✓）。
     let first_line = String::from_utf8_lossy(&buf)
         .lines()
@@ -50,8 +49,6 @@ fn get(addr: std::net::SocketAddr, target: &str) -> u16 {
 
 #[test]
 fn asset_routes_still_serve_when_the_process_starts_elsewhere() {
-    // 缺省 options（`assets_dir = "assets"`、`brand_dir = "assets/brand"`）**故意不改** ✓：
-    // 这条测试判的就是「按缺省启动」的那份行为 ✓。
     let handle = serve(HttpOptions {
         bind: "127.0.0.1:0".to_owned(),
         ..HttpOptions::default()
@@ -59,19 +56,16 @@ fn asset_routes_still_serve_when_the_process_starts_elsewhere() {
     .expect("启动服务");
     let addr = handle.addr;
 
-    // ① 品牌资源（查看器标题那个 mark 与 manifest 的 icon ✓）
     assert_eq!(
         200,
         get(addr, "/brand/svg/icon-light.svg"),
         "品牌图拿不到 ⇒ 查看器顶栏是空的"
     );
-    // ② 笔刷缩略图索引（画笔下拉里每一行的缩略图 ✓）
     assert_eq!(
         200,
         get(addr, "/brush-previews/index.json"),
         "笔刷预览索引 404 ⇒ 全部笔刷没有缩略图"
     );
-    // ③ 内置纸纹（素材浮窗「铺成背景」那一排 ✓）
     assert_eq!(
         200,
         get(addr, "/textures/Paper003.png"),
@@ -79,15 +73,12 @@ fn asset_routes_still_serve_when_the_process_starts_elsewhere() {
     );
 
     // ③b 调色板直取（C/S 客户端渲染下 `api-local.js` 的 `list_palette_colors` 会
-    //     `fetch("/palettes/<name>")` ✓ —— 服务端没有这条路由时它 404 ⇒ 调色板面板空 ✓）
     assert_eq!(
         200,
         get(addr, "/palettes/open-color.json"),
         "调色板 404 ⇒ 客户端渲染下「调色板」面板拿不到色卡"
     );
 
-    // ④ **负对照** ✓：证明上面三条不是「本来就通」——
-    // 相对缺省在当前工作目录里**确实**不存在 ⇒ 未解析的代码只能读到不存在的路径 ✗。
     for relative in [
         "assets/brand",
         "assets/brush-previews",

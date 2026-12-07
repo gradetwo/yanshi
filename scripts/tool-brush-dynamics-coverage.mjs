@@ -1,13 +1,6 @@
 #!/usr/bin/env node
-// **`set_brush_dynamics` 的映射覆盖** ✓（第 1000+ 轮 ✓；Muse 的 P1-4 ✓）
 //
-// **∴ 事实（扫全部 `.myb`）✓**：真实存在的 `(setting, input)` 组合有 **187** 个 ✓，
-//   而 `tools.rs` 的 `MAPPING` 覆盖 **7** 个 ✓ ⇒ **∴ 覆盖率约 3.7% ✗**
-//   ⇒ **∴ 所以 Muse 的「60 项 inputs 曲线不可写」**方向是对的**✓**（**∴ 具体数字不同 ✓，量级相近 ✓**）。
-//   **∴ 我自己一度写"只有 5 个组合"✗ —— 那是**只看了 `oil-06-paint` 一个文件**✗ ⇒ **∴ 已纠正 ✓**。
 //
-// **∴ 这条判据守什么 ✓**：**覆盖不可能是 100%** ✗ ⇒ **∴ 守"不许变少"✗**：
-//   ① `MAPPING` 条数 ≥ 下限 ✓；② 打印真实覆盖率 ✓；③ 列出缺口（**∴ 已知缺口 ✗，不是 bug ✓**）。
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -31,7 +24,6 @@ for (const name of readdirSync(dir).filter((f) => f.endsWith(".myb"))) {
 }
 if (wanted.size === 0) { console.log("  ✗ 没从 .myb 里读到任何 inputs ⇒ 判据跑不了"); process.exit(3); }
 
-// 名字解析器存在吗（`set_brush_dynamics` 里按 {设置}_{输入} 解析）⇒ 存在则可覆盖全部。
 const resolver = /match_indices\('_'\)/.test(src) && src.includes("from_cname(setting_name)");
 const missing = resolver ? [] : [...wanted].filter((w) => !have.has(w));
 // 名字解析器必须在：否则覆盖率掉回 7/187，而 MAPPING 条数不变 => 只数条数发现不了。

@@ -1,23 +1,8 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `get_path` 与服务端同答案** ✓（台账「第 六百六十九 节」）。
 //
-// **∴ 装配手法 ✗**：本地 `draw_shape` 不碰像素、但**要原子日志** ✓ ⇒ 与服务端判据同一手法：
-//   先在真服务端建层／建 path／改数据／变换 ✓ ⇒ 用 `GET /api/atoms` 把完整原子喂进本地 ✓
-//   （判据装配，不是产品路径 ✓）。
 //
-// **∴ 它断什么 ✗**（每条都要能红 ✓）：
-//   §A 几何读回：`d` 字符串逐字（Rust `Display` 形 ⇒ 小数不外露指数 ✓、大数补零 ✓）、
-//       直段总长精确 80／闭合回首再 +10 ⇒ 40、三次段按容差 0.10 展平的总长在 190–210 ✓、
-//       `bbox` 是**控制点**盒（三次段给 y 0–100 ⇒ h=100 ✓ 不是展平曲线盒 ✗）、
-//       `node_counts` = 段数 + 1（**不是展平采样数** ✓）、多子路径、`fill_rule` 缺省 evenodd ✓ 回显 nonzero ✓；
-//   §A2 **本地坐标**：对象被 `transform_object` 平移 1000 后读回不变 ✓（不应用 `object.transform` ✓）、
-//       隐藏对象照读 ✓（服务端不查可见性 ✓）；
 //   §B 两个 404（不存在／已删／随层死）＋ 六种 400（笔／矩形／笔里塞 path 几何／
-//       空 subpaths／`fill_rule:null`／未知段算子）＋ 入口校验**先于**对象查找 ✓；
-//   §C 建对象被撤 ⇒ 404「不存在」✓（不是「已被删除」✗）；
-//   §D 字段集合（`ok` ＋ 10）与 `node_counts`／`subpaths`／`geometry` 的恒等式 ✓。
 //
-// **∴ 前提 ✗**：活服务端（`run-criteria-local.sh` ✓）＋ 不过期的真 wasm 内核（旧了 `exit(3)` ✓）。
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -205,11 +190,8 @@ async function makeCase(key, ops, prepare) {
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
     // P1 直段：总长精确 80。
     shape("P1", pathGeometry([line([10, 10], [90, 10])])),
-    // P2 三次段：控制点盒 x 10–110／y 20–120 ⇒ w/h 都是 100（展平盒会略小于它 ⇒
-    // 区分「控制点盒」✓）；起点非零 ⇒ 霍纳的常数项真的被读 ✓。
     shape("P2", pathGeometry([{ start: [10, 20],
       segments: [{ op: "C", c1: [10, 120], c2: [110, 120], to: [110, 20] }] }])),
-    // P3 闭合方形：三边 30 ＋ 回首 10 ⇒ 40；`d` 以 Z 收尾。
     shape("P3", pathGeometry([{ start: [0, 0], closed: true,
       segments: [{ op: "L", to: [10, 0] }, { op: "L", to: [10, 10] }, { op: "L", to: [0, 10] }] }])),
     // P4 两条子路径：node_counts [2,3]、总长 5 + 10 = 15。
@@ -219,21 +201,16 @@ async function makeCase(key, ops, prepare) {
     ])),
     // P5 显式 nonzero。
     shape("P5", pathGeometry([line([0, 0], [3, 4])], { fill_rule: "nonzero" })),
-    // P6 随后隐藏（服务端不查可见性 ⇒ 照读 ✓）。
     shape("P6", pathGeometry([line([0, 0], [2, 2])])),
-    // P7 随后整体平移 1000（读回仍是本地坐标 ✓）。
     shape("P7", pathGeometry([line([10, 10], [20, 10])])),
-    // P8 小数坐标：`d` 里 1e-7 要写成 0.0000001（Rust Display 无科学计数法 ✓）。
     shape("P8", pathGeometry([{ start: [1e-7, 2e-7],
       segments: [{ op: "L", to: [1 / 3, 0] }] }])),
-    // P9 大数坐标：1e21 要写成 22 位十进制（JS 的 1e+21 形不行 ✗）。
     shape("P9", pathGeometry([line([1e21, 0], [-1e21, 5])])),
     ["set_property", { object_id: "P6", key: "visible", value: false }],
     ["transform_object", { object_id: "P7", translate: { dx: 1000, dy: 1000 } }],
   ]);
   const getPath = (objectId) => ctx.both("get_path", { object_id: objectId });
 
-  // A1 直段：全部期望值由判据自己算（不抄服务端 ✓）。
   const [s1, l1] = await getPath("P1");
   compareBody("§A1 直段", s1, l1);
   check(s1.body && s1.body.d === "M 10 10 L 90 10",
@@ -251,7 +228,6 @@ async function makeCase(key, ops, prepare) {
     [{ start: [10, 10], closed: false, segments: [{ op: "L", to: [90, 10] }] }]),
   `§A1 subpaths 应带 closed:false ✗ ${show(s1.body && s1.body.subpaths)}`);
 
-  // A2 三次段：bbox 是控制点盒（h=100）；总长在 190–210（展平值，非控制多边形周长 ✓）。
   const [s2, l2] = await getPath("P2");
   compareBody("§A2 三次段", s2, l2);
   check(s2.body && same(s2.body.bbox, { x: 10, y: 20, w: 100, h: 100 }),
@@ -263,7 +239,6 @@ async function makeCase(key, ops, prepare) {
   check(s2.body && s2.body.d === "M 10 20 C 10 120 110 120 110 20",
     `§A2 d 应为「M 10 20 C 10 120 110 120 110 20」✗ ${show(s2.body && s2.body.d)}`);
 
-  // A3 闭合：总长含回首段 ⇒ 40；d 以 Z 收尾。
   const [s3, l3] = await getPath("P3");
   compareBody("§A3 闭合方形", s3, l3);
   check(s3.body && s3.body.length === 40,
@@ -326,18 +301,14 @@ async function makeCase(key, ops, prepare) {
     ["draw_stroke", { layer_id: "V1", object_id: "S1",
                       data: { points: [[10, 10], [20, 10]], size: 5, color: [1, 0, 0, 1] } }],
     shape("R1", { kind: "rect", bbox: { x: 0, y: 0, w: 10, h: 10 } }),
-    // **笔里塞 path 几何** ✓（对象类型仍是 Stroke ⇒ 服务端不看几何直接 400 ✓；
-    //   若只按几何判断就会误读成 200 ✗）。
     ["draw_stroke", { layer_id: "V1", object_id: "G1",
                       data: { points: [[30, 30], [40, 30]], size: 3, color: [1, 0, 0, 1] } }],
     ["replace_object_data", { object_id: "G1",
                               data: { geometry: pathGeometry([line([0, 0], [1, 1])]) } }],
-    // **矩形带 subpaths** ✓：若省掉 `geometry.kind` 判断就会误读成 200 ✗。
     shape("R2", valid),
     ["replace_object_data", { object_id: "R2",
       data: { geometry: { kind: "rect", bbox: { x: 0, y: 0, w: 5, h: 5 },
                           subpaths: [line([0, 0], [4, 4])] } } }],
-    // **`closed` 非布尔** ✓（服务端拒绝非布尔 ⇒ 400 ✓）。
     shape("M1", valid),
     ["replace_object_data", { object_id: "M1",
       data: { geometry: pathGeometry([{ start: [0, 0], closed: 1,
@@ -368,7 +339,6 @@ async function makeCase(key, ops, prepare) {
     ["§B11 未知段算子", { object_id: "X1" }, "invalid_argument", 400],
     ["§B14 矩形带 subpaths", { object_id: "R2" }, "invalid_argument", 400],
     ["§B15 closed 非布尔", { object_id: "M1" }, "invalid_argument", 400],
-    // **入口校验先于对象查找** ✓：对象不存在**也**先报未知键 ✓。
     ["§B12 入口校验优先", { object_id: "NOPE", foo: 1 }, "invalid_argument", 400],
   ];
   for (const [label, args, code, status] of errors) {
@@ -383,7 +353,6 @@ async function makeCase(key, ops, prepare) {
     `§B5 文案不对 ✗ ${show(detailOf(sDeleted))}`);
 }
 {
-  // B13 随层死：删图层 ⇒ 对象墓碑 ⇒ 404「已被删除」（不是「不存在」✗）。
   const ctx = await makeCase("b2", [
     ["create_layer", { layer_id: "V2", kind: "vector", name: "矢量层" }],
     shape("C1", pathGeometry([line([0, 0], [4, 4])]), {}, "V2"),
@@ -395,15 +364,12 @@ async function makeCase(key, ops, prepare) {
     `§B13 文案应是「已被删除」✗ ${show(detailOf(s))}`);
 }
 
-// ══ §C 建对象被撤 ⇒ 404「不存在」 ═══════════════════════════════════════════════
 {
   const ctx = await makeCase("c", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
     shape("K1", pathGeometry([line([0, 0], [6, 6])])),
   ], async (c) => {
     const atoms = await c.server("list_atoms", { layer_id: "V1", include_non_stroke: true });
-    // **`list_atoms` 不回 `payload`** ✓（只有 `kind`／`layer_id`／`atom_id` ✓）⇒ 按 kind ＋ 图层找 ✓
-    //（本 case 该层只有一个 draw_shape ⇒ 唯一 ✓）。
     const createAtom = (atoms.body && atoms.body.atoms || [])
       .find((a) => a.kind === "draw_shape" && a.layer_id === "V1");
     if (!createAtom) {

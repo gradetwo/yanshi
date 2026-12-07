@@ -1,18 +1,8 @@
 #!/usr/bin/env node
-// **`smart_texture` 的提亮规律**（第 1381 轮；外部报「提亮 +33~55」后第 1380 轮复现）
 //
-// **⇒ 背景** ✗：`smart_texture` 上完肌理后**画面均值会上移** ⇒ 而外部要**还原**⇒ 这会破坏色彩保真 ✗
-//   ⇒ 第 1380 轮实测（底色 0.502）：缺省 +25.0、`color = 底色` 也是 +25.0、0.10 时 −20.2、
-//     **0.25 时 +0.7** ⇒ 所以**肌理色 = 底色的一半**时均值不变 ✓
 //
-// **⇒ 这条判据断什么**（**只断规律，不给缺陷盖章** ✓）：
-//   ① **单调**：`color` 越大 ⇒ Δ 越大（0.65 的 Δ 必须 > 0.35 的 Δ）
 //   ② **零点存在且在半色附近**：`color = 底色 × 0.5` 时 |Δ| **< 8**
-//   ④ **`neutral: true` 必须把 Δ 压到 |Δ| < 8**（第 1382 轮加的实测查表）
-//   ③ **打印**缺省与 `= 底色` 的 Δ（**只打印不断言** ⇒ 因为那是**待修的缺陷**，
-//      一旦哪天修好，断言它会红，而打印只提示 ✓）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-smart-texture-brightening.mjs <base>");
@@ -59,8 +49,6 @@ const measure = async (colour) => {
   return after - before;
 };
 
-// **④ `neutral: true`**：五档底色下 |Δ| 都必须 < 8（第 1382 轮）
-//   ⇒ 它按**实测查表**把肌理色换成「均值不变」的那个值 ⇒ 所以这条也在验那张表没被弄坏 ✓
 const neutralDeltas = [];
 for (const grey of [60, 90, 128, 170, 210]) {
   const doc = `nt_${grey}_${stamp}`;
@@ -94,7 +82,6 @@ if (dDark === null || dLight === null || dHalf === null) {
   process.exit(3);
 }
 
-// **③ 先打印**（待修的缺陷 ⇒ 只打印 ✓）
 console.log(`  ③ 打印：缺省 Δ ${dDefault === null ? "n/a" : dDefault.toFixed(1)}｜= 底色 Δ ${dSame === null ? "n/a" : dSame.toFixed(1)}`);
 
 // ④ neutral: true 的 |Δ|

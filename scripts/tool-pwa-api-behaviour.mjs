@@ -1,30 +1,15 @@
 #!/usr/bin/env node
-// **★ PWA 本地 API 的**行为级**判据 ✓ ★**（第 617 轮 ✓）
 //
-// **∴ 为什么需要它 ✗**：**`tool-pwa-assets.mjs` 只能证明"文件里写了什么"✗**（**字符串级 ✓**）
-//   ⇒ **∴ 它证明不了"真的能用"✗** ⇒ **∴ 而"lazy 不许变成撒谎"要求**能跑的证据 ✗**
-//   ⇒ **∴ 本判据在 node 里**打桩 `window`／`indexedDB`✗** ⇒ **∴ 真的执行
-//   `installLocalApi` ＋ `makeLocalApi` ✗** ⇒ **∴ 断言**真实返回值 ✓****。
 //
-// **∴ 覆盖 ✗**：**① 静态资源走原 fetch ✓；② `/health` 如实报"无服务器"✗；
-//   ③ `/api/documents` 创建 ✓；④ `/api/atoms` 写读 ✓；⑤ `list_layers` 从原子推导 ✓；
 //   ⑥ `get_document` 报 `preview_state=pending` ＋ 后端 ＋ 原因 ✓；
-//   ⑦ **未实现端点 ⇒ 501 ＋ 端点名 ＋ 原因 ✗**（**∴ 不静默失败 ✓**）** ✓✓
 //
-// **变异** ✗：**去掉 501 分支 ⇒ ⑦ 报红 ✓**（**已实测 ✓**）。
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
 
-// **★ 最小 IndexedDB 桩 ✓ ★**：**从共享模块 import ✗**（第 2 批抽出 ⇒ **同一事实只写一处 ✓**）。
 const { makeIndexedDB } = await import(pathToFileURL(process.cwd() + "/scripts/lib/pwa-node-stub.mjs").href);
 
-// **★ 打桩浏览器环境 ✓ ★**
 const calls = [];
-// **★ 打桩要用 `defineProperty` ✗ ★**（**实测：node 26 的 `globalThis.navigator` **只有 getter**✗
-// ⇒ **∴ 直接赋值会 `TypeError: Cannot set property navigator` ✓**）。
 const stub = (name, value) =>
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
 stub("indexedDB", makeIndexedDB());
@@ -48,27 +33,17 @@ const local = await makeLocalApi(db);
 const bad = [];
 const check = (c, m) => { if (!c) bad.push(m); };
 const call = (path, init = {}) => local(new Request(`https://x${path}?doc=d1`, { method: init.method ?? "GET", ...init }));
-// **★ ⑦h 起：隔离文档用的 `callDoc` ✗ ★**（**第 916/1356 轮的坑 ✓：一个判据里多个 case 共用一个文档 ⇒
-//   前一段的状态污染后一段的计数 ✗ ⇒ undo/redo 这种「整档计数」的断言必须建在独立文档里 ✓**）。
 const callDoc = (d, path, init = {}) => local(new Request(`https://x${path}?doc=${d}`, { method: init.method ?? "GET", ...init }));
 
-// **① 静态资源走原 fetch ✓**
 await window.fetch({ url: "/wasm/yanshi_wasm.js" });
 check(calls.some((u) => u.includes("/wasm/")), "静态资源未走原 fetch ✗");
 
-// **②／③／④／⑤／⑥ 真实调用 ✓**
 const created = await (await call("/api/documents", { method: "POST", body: JSON.stringify({ doc_id: "d1", width: 800, height: 600 }) })).json();
 check(created.ok === true && created.server === false, `创建文档失败 ✗：${JSON.stringify(created)}`);
 await call("/api/atoms", { method: "POST", body: JSON.stringify({ kind: "create_layer", layer_id: "L0", name: "图" }) });
 const atoms = await (await call("/api/atoms")).json();
 check(atoms.count >= 2, `原子写入后读回数量应 ≥ 2 ✗（实测 ${atoms.count}）`);
 const layers = await (await call("/api/tools/list_layers")).json();
-// **★ 必须断言**前端真正读的字段 ✗ ★**（第 928 轮 ✓）：**∴ 原来断言的是 `l.id` ✗**
-//   ⇒ **∴ 而**前端读的是 `layer.layer_id` ✓（**`ensurePaintLayer` ✓）
-//     ⇒ **∴ 那个错字段**让界面永远以为"**没有图层**" ✗ ⇒ **∴ 于是**它去建层 ⇒
-//       **∴ 而**建层端点**当时**也没映射 ⇒ **∴ 画不了画 ✓**
-//   ⇒ **∴ 所以**：**这条判据**改成断言 `layer_id` ✗** —— **∴ 它**更强 ✗**，
-//     **且**它**本来就能**抓住这个 bug ✓**** ✓✓
 check(layers.layers.some((l) => l.layer_id === "L0"),
   `list_layers 未从前端读的字段（layer_id）给出 L0 ✗：${JSON.stringify(layers)}`);
 check(layers.derived_from === "atoms", "list_layers 未标明由原子推导 ✗");
@@ -78,10 +53,6 @@ check(gd.preview_state === "pending", `get_document 的 preview_state 应为 pen
 check(gd.render_backend === "cpu", `无 WebGPU 时后端应为 cpu ✗（实测 ${gd.render_backend}）`);
 check(gd.gpu_adapter_note === "host_has_no_webgpu", `应报 GPU 不可用原因 ✗（实测 ${gd.gpu_adapter_note}）`);
 
-// **⑥b 快照分支：**冷启动必缺快照 ⇒ 必须**如实**说"该重算"✗，**不许返回旧图 ✓**
-// **★ 要么真图、要么如实说该重算 ✗ ★**（第 630 轮 ✓）：**∴ 在本桩里快照可能命中 ⇒ 返回 PNG ✗**
-// ⇒ **∴ 若仍死板地 `json()` 解析 ⇒ **∴ 会抛 "not valid JSON" ✗****（**实测 ✓**）。
-// **∴ 断言改成**两者都接受**✗，**而**绝不允许第三种（**如空响应 ✓）**：
 const rrRaw = await call("/api/tools/render_region", { method: "POST" });
 const rrType = rrRaw.headers.get("content-type") || "";
 if (rrType.startsWith("image/png")) {
@@ -95,21 +66,12 @@ if (rrType.startsWith("image/png")) {
   console.log("  内核不可用 ⇒ 如实 needs_render ＋ 原因 ✓");
 }
 
-// **⑦ 未实现端点 ⇒ 501 ＋ 原因 ✓**（**这是"不撒谎"的核心 ✓**）
 const wrapped = (() => { installLocalApi({ local }); return window.fetch; })();
 // **∴ 用一个**确实仍未实现**的端点 ✗**（**`render_region` 已有快照分支 ✓ ⇒ 不再是 501 ✓**）。
-// **★ ⑨ `/health` 必须声明 `wasm: true` ✗ ★**（第 911 轮 ✓；**用户从守卫反推出来的 ✓**）：
-//   **∴ 为什么 ✗**：**viewer 的 `initWasm`** 有**一道守卫 ✗**：
 //     ```js
 //     const health = await (await fetch("/health")).json();
 //     if (!health.wasm) throw new Error("服务端未启用（--no-wasm 或产物缺失）");
 //     ```
-//     ⇒ **∴ 而**本地层**只**声明了 `server:false` ✗** ⇒ **∴ 于是**：
-//       **内核被**前端拒绝预热 ✗** ⇒ **∴ 整条本地路径**被跳过 ✓**** ✓✓
-//       ⇒ **∴ 而**每一次落笔**都**报"**未知原因**" ✗**，**而**内核**其实可用 ✓**** ✓✓
-//   **∴ 判据 ✗**：**`/health` 的响应**必须**含 `wasm: true` ✗**
-//     ⇒ **∴ 变异（**手工 ✓）**：**删掉那个字段 ⇒ **∴ 本条**必红 ✓**** ✓✓
-//   **∴ 它**守的是**契约字段** ✗**（**而不是**行为 ✗）⇒ **∴ 而**那**正是**这次断裂的地方 ✓**** ✓✓
 // /health is answered by the fetch override, not by the dispatcher, so call it the way
 // the page does (through the installed override) rather than through `local` directly.
 // An absolute url is required here: the override builds a Request from it, and node
@@ -125,15 +87,6 @@ check(healthBody.server === false,
 console.log("    `/health` ⇒ wasm=" + healthBody.wasm + "｜server=" + healthBody.server +
   "｜backend=" + healthBody.render_backend);
 
-// **★ ⑦ `/api/blob`：二进制上传必须成功 ✗ ★**（第 845 轮 ✓；**示例图上传正是这条路 ✓**）：
-//   **∴ 为什么必须测它 ✗**：**`seedSampleIfEmpty` 靠它拿 `blob_hash` ✗**
-//     ⇒ **∴ 而**它**曾经**因为**两个原因**失败 ✗**：
-//       **a.** `req.json()` **把二进制 body 读成 `{}`** ✗（**第 841 轮修 ✓）**；
-//       **b.** **本地层**根本没有这个分支**✗ ⇒ **501 ✓**（**第 844 轮修 ✓）** ✓✓
-//   **∴ 判据 ✗**：**POST 一段**字节 ⇒ **期望 `ok:true` ＋ **`blob_hash` 以 `sha256:` 开头
-//     ＋ **`size` 等于**字节数 ✗****（**∴ 三者缺一不可 ✓）** ✓✓
-//   **∴ 变异（**手工 ✓）**：**删掉 `/api/blob` 分支 ⇒ **∴ 本断言**必红 ✓**
-//     （**∴ 因为**它**会返回**501 ＋ `ok:false` ✓）** ✓✓
 const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const blobRes = await local(
   new Request("https://x/api/blob?doc=d1&token=local", {
@@ -143,15 +96,6 @@ const blobRes = await local(
   }),
 );
 const blobBody = await blobRes.json();
-// **★ 断言形态改为"**成功 或 如实 501**" ✗ ★**（第 848 轮 ✓；**判据环境没有 /wasm/ ✓**）：
-//   **∴ 为什么 ✗**：**判据在 node 里跑 ✗**（**没有 `/wasm/yanshi_wasm.js` ✓）**
-//     ⇒ **∴ 于是**：**内核不可用 ⇒ **∴ 本地层**如实返回 501 ＋ `kernel_unavailable` ＋ 原因 ✓**
-//       ⇒ **∴ 那**正是**目标总则"**lazy 不许变成撒谎 ✗**"**要求的形态 ✓**** ✓✓
-//   **∴ 所以本判据断言两条互斥的**合法**结果 ✗**：
-//     **a.** **内核可用 ⇒ 200 ＋ `ok:true` ＋ `blob_hash` 以 `sha256:` 开头 ＋ `size` 正确 ✗**；
-//     **b.** **内核不可用 ⇒ 501 ＋ `error=kernel_unavailable` ＋ 非空 `reason` ✗**
-//       （**∴ 二者必居其一 ✗；**都做不到**才报红 ✓）** ✓✓
-//   **∴ 变异（**手工 ✓）**：**删掉整个 `/api/blob` 分支 ⇒ **∴ 它**会返回**501 但**没有 `kernel_unavailable`**✗
 //     （**∴ 而是** `endpoint_not_local` ✓）⇒ **∴ 于是** a／b **都不成立** ⇒ **∴ 必红 ✓**** ✓✓
 const blobOk = blobRes.status === 200 && blobBody.ok === true &&
   String(blobBody.blob_hash || "").indexOf("sha256:") === 0 && blobBody.size === pngBytes.length;
@@ -163,18 +107,7 @@ check(blobOk || blobHonest,
 check(!(blobRes.status === 501 && blobBody.error === "endpoint_not_local"),
   "`/api/blob` 不能落到「未实现端点」分支 ⇒ 说明分支不存在（实测 " + JSON.stringify(blobBody).slice(0, 120) + "）");
 console.log("    `/api/blob` ⇒ " + (blobOk ? "内核可用 ⇒ 200 ＋ sha256 hash ✓" : "内核不可用 ⇒ 如实 501 ＋ 原因 ✓"));
-// **★ ⑧ 尾斜杠必须被接受 ✗ ★**（第 859 轮 ✓；**用户报"还是落笔失败" ✓**）：
-//   **∴ 根因（**实测 ✓）✗**：**落笔**把像素 **POST 到 `/api/blob/` ✗**（**带尾斜杠 ✓）**
-//     ⇒ **∴ 而**本地层**原来用 `url.pathname === "/api/blob"` 精确匹配 ✗**
-//       ⇒ **∴ 于是**：**它**落到"未实现端点" ⇒ **∴ 501 ⇒ **∴ 落笔失败 ✓**** ✓✓
-//   **∴ 修法 ✗**：**在 `local()` 里**归一化路径 ✗**（**去掉一个尾斜杠 ✓）
-//     ⇒ **∴ 于是**：**11 个分支**都**同时接受**两种写法 ✓**** ✓✓
-//   **∴ 判据 ✗**：**对**带尾斜杠**的 POST ✗** ⇒ **∴ 期望**：
-//     **∴ 它**必须**被**同一个分支**处理 ✗** ⇒ **∴ 即**：**可以**成功（**200 ✓）
-//       **或**如实报**内核不可用（**501 ＋ `kernel_unavailable` ✓）**
 //       ⇒ **★ 但**绝不可以**是 `endpoint_not_local` ✗**（**∴ 那**说明**归一化失效 ✓）** ✓✓
-//   **∴ 变异（**手工 ✓）**：**删掉那两行归一化 ⇒ **∴ `path` 不再定义／或**分支匹配不到**
-//     ⇒ **∴ 本断言**必红 ✓**** ✓✓
 const slashRes = await local(
   new Request("https://x/api/blob/?doc=d1&token=local", {
     method: "POST",
@@ -199,26 +132,14 @@ const unBody = await un.json();
 check(unBody.error === "not_implemented_locally", `未实现端点的 error 字段不对 ✗：${JSON.stringify(unBody)}`);
 check(!!unBody.endpoint && unBody.endpoint.includes("effects"), "未实现端点应报出端点名 ✗");
 check(!!unBody.reason, "未实现端点应报出原因 ✗");
-// **★ 快照**过期**必须返回 null ✗ ★**（第 641 轮 ✓；**目标第 6 条 ✓**）：
-//   **∴ 规则**：**快照带**序号 ＋ 格式版本**✗ ⇒ **∴ 二者任一不匹配 ⇒ **必须重算 ✗****
-//   ⇒ **∴ 绝不许**拿旧图冒充**✗**（**∴ 这是能红判据的重点 ✓**）。
-// **★ 第 1440 轮审计补：`writeSnapshot` 必须单事务 + 校验序号 ✗ ★**（**回归 D-01 同族 ✓**）：
-//   **∴ 旧写法 ✗**：`writeSnapshot` 用**两个事务**（readonly 读 → readwrite 写）✗ ⇒
-//     **∴ 中间若有 `putAtom` 提交** ⇒ 这次 `put` 把 `meta.seq` **拖回**陈旧 `seq` ✗ ⇒
-//     **∴ 下一次 `putAtom` 读到同一 seq ⇒ 主键 `${doc}:${seq}` 相撞 ⇒ 已提交原子被静默覆盖 ✗**。
-//   **∴ 修法 ✓**：单事务包住读改写 ✓ ＋ **`seq ≠ 当前 head` ⇒ 拒写并返回 false** ✓ ⇒
-//     **∴ 调用方据此重算 ✗，绝不让旧图冒充新状态 ✓**（目标第 6 条 ✓）。
-//   **∴ 判据要制造"读回 head ＋ 陈旧 seq 两个 case"** ⇒ 断 `true`/`false` 与"陈旧写不得覆盖 ✓"。
 const { writeSnapshot, readSnapshot, FORMAT_VERSION, tx: stx, wrap: swrap } = await import(base + "store.js");
 const snapBytes = new Uint8Array([1, 2, 3, 4]);
 const headD1 = (await swrap(stx(db, "docs", "readonly").get("d1")))?.seq ?? 0;
-// ① 序号＝head ⇒ 写成功 ＋ 读回命中 ✓。
 const wOk = await writeSnapshot(db, "d1", headD1, { bytes: snapBytes });
 check(wOk === true, `writeSnapshot 序号匹配 head(${headD1}) 应返回 true ✗（实测 ${wOk}）`);
 check(!!(await readSnapshot(db, "d1", headD1)), "序号匹配时应能读到快照 ✗");
 check((await readSnapshot(db, "d1", headD1 + 1)) === null,
   "序号**不**匹配时**必须**返回 null ✗（**∴ 否则就是拿旧图冒充 ✗**）");
-// ② 制造陈旧：先写 head ⇒ 再追加一条原子把 head 顶上去 ⇒ 用**旧 seq** 覆写 ⇒ **必须拒 ✓**。
 const staleSeq = headD1;
 const c2 = await call("/api/atoms", { method: "POST",
   body: JSON.stringify({ kind: "create_layer", layer_id: "L9", name: "顶高序号" }) });
@@ -227,7 +148,6 @@ const headAdvanced = (await swrap(stx(db, "docs", "readonly").get("d1")))?.seq ?
 check(headAdvanced === staleSeq + 1, `head 应前进到 ${staleSeq + 1} ✗（实测 ${headAdvanced}）`);
 const wStale = await writeSnapshot(db, "d1", staleSeq, { bytes: new Uint8Array([9, 9, 9, 9]) });
 check(wStale === false, `陈旧序号(${staleSeq}) 覆写必须被拒、返回 false ✗（实测 ${wStale}）`);
-// ③ 陈旧写**不得**污染 meta.seq（这是 lost-update 的实质 ✗）：head 必须仍是新值。
 const metaAfter = await swrap(stx(db, "docs", "readonly").get("d1"));
 check((metaAfter?.seq ?? 0) === headAdvanced,
   `陈旧 writeSnapshot 不得把 meta.seq 拖回 ${staleSeq} ✗（实测 ${metaAfter?.seq}）`);
@@ -238,14 +158,7 @@ check(LOCAL_IMPLEMENTED >= 5, `声明实现数应 ≥ 5 ✗（实测 ${LOCAL_IMP
 console.log(`  实际调用通过 ✓：创建 ✓｜原子 ${atoms.count} 条 ✓｜层 ${layers.count} 个 ✓｜`
   + `get_document ${gd.width}×${gd.height} pending ✓｜后端 ${gd.render_backend} ✓｜未实现端点 501 ✓`);
 console.log(`  LOCAL_IMPLEMENTED = ${LOCAL_IMPLEMENTED} ✓`);
-// **★ `draw_stroke` 必须在本地层有映射 ✗ ★**（用户报告的 P0 ✓）：
-//   **∴ 为什么 ✗**：**前端落笔调的是 `draw_stroke`** ✓（**`viewer-app.js` 的两处落笔 ✓**），
-//     而**本地层原来只认 `brush_stroke`** ✗ ⇒ **∴ 每一笔**返回
-//     `not_implemented_locally` ✓ ⇒ **∴ 界面"落笔失败：unknown" ✗**、**画布 0 像素 ✓**
-//     （**用户四轮真机复验一致 ✓）** ✓✓
-//   **∴ 判据 ✗**：**POST 一笔到 `/api/tools/draw_stroke` ✗** ⇒ **∴ 不许**是
 //     `endpoint_not_local` ✓（**∴ 且**要么 200 ✗，要么**如实** `kernel_unavailable` ✓）** ✓✓
-//   **∴ 变异（**手工 ✓）**：**把 `draw_stroke` 从分支条件里删掉 ⇒ **∴ 本条**必红 ✓**
 //     （**∴ 它**会退回 `endpoint_not_local` ✓）** ✓✓
 const strokeRes = await call("/api/tools/draw_stroke", {
   method: "POST",
@@ -259,26 +172,11 @@ const strokeBody = await strokeRes.json().catch(() => ({}));
 const strokeErr = String((strokeBody && strokeBody.error) || "");
 check(strokeErr !== "endpoint_not_local" && strokeErr !== "not_implemented_locally",
   "draw_stroke 必须在本地层有映射（否则前端每一笔都失败：用户报告的 P0；实测 error=" + strokeErr + "）");
-// **∴ 第二条只守"**失败必须说出原因 ✗**"**（**∴ 不**要求 200 ✗）：
-//   **∴ 因为**在 node 判据环境里**没有 wasm 内核** ✓ ⇒ **∴ 这一笔**只能失败 ✓
-//   ⇒ **∴ 若**要求 200 ✗** ⇒ **∴ 正常态**也红 ✗** ⇒ **∴ 变异**就**失去区分力 ✓**** ✓✓
 check(strokeRes.status === 200 || String((strokeBody && strokeBody.reason) || "").length > 0,
   "draw_stroke 失败时必须说出原因（不许静默；实测 " + strokeRes.status + "／" +
     JSON.stringify(strokeBody).slice(0, 120) + "）");
 console.log("  本地层 draw_stroke ⇒ " + strokeRes.status + "｜error=" + (strokeErr || "(无)"));
 
-// **★ ⑦b `import_asset{kind:texture}` 必须采纳**上传的字节 ✗ 而不是**去随包里找同名文件 ★**
-//   （**第 745 轮 ✓**；**前端 `viewer-app.js:importAssetFile` 永远发 `data_base64` ✓，
-//     服务端 `write_import_asset` 也存这份字节 ✓** ⇒ **∴ 本地层此前**无视 `data_base64`✗
-//     改从 `/textures/<name>` 取 ⇒ **用户上传被静默丢弃 ✓ 是缺陷 ✗**）**
-//   **∴ 为什么 node 判据**能区分新旧 ✗ 而**不需要 wasm 内核 ✓**：
-//     **∴ 新旧**唯一分岔**在**内核之前**✗（**旧代码**先 fetch 随包 ⇒ 名字不存在 ⇒ `asset_not_found`✗
-//       **新代码**先解码上传 ⇒ 走到内核 ⇒ `kernel_unavailable`✓）**
-//     ⇒ **∴ 所以**断言「**带 `data_base64` 的上传**绝不许**报 `asset_not_found`**」✓**
-//       （**∴ 名字**故意取一个**随包里不存在**的 ⇒ 旧代码必红 ✓ 新代码不受名字影响 ✓）**
-//   **∴ 变异（**已实测 ✓）**：**把 api-local 的分支退回旧的"只 fetch 随包"** ⇒ 本条红 ✓**
-//   **∴ 诚实 ✗**：**成功路径（`ok:true`＋`source:"upload"`＋`size`）要真 wasm 内核** ⇒ **归 browser 判据 ✓**
-//     ⇒ **本条**只守**"别再撒谎说没这个文件"** ✓**（**不冒充"完整验了上传"✓）** ✓✓
 const uploadB64 = (typeof Buffer !== "undefined")
   ? Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]).toString("base64")
   : "qgBOQQECA4"; // 一段合法 PNG 头的 base64
@@ -294,7 +192,6 @@ check(iaErr !== "asset_not_found",
 // **∴ 且**它**必须是被映射的端点**✓**（**不许** endpoint_not_local／not_implemented_locally 对 texture ✓）**
 check(iaErr !== "endpoint_not_local" && iaErr !== "not_implemented_locally",
   "import_asset{texture} 必须在本地层有实现分支（实测 error=" + iaErr + "）");
-// **∴ 非 texture** 仍要**如实 501**✓**（**本地 brush/palette 是随包静态资源 ✓**）
 const iaBrush = await (await call("/api/tools/import_asset", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ kind: "brush", name: "x.myb", data_base64: uploadB64 }),
@@ -304,18 +201,6 @@ check(iaBrush.error === "not_implemented_locally",
 console.log("  本地层 import_asset{texture,data_base64} ⇒ " + iaRes.status + "｜error=" + (iaErr || "(无)") +
   "｜{brush} error=" + String(iaBrush.error || ""));
 
-// **★ ⑦c `import_image` 要读**规范形状**并写出**渲染器认得的净荷 ✗ ★**（本轮 ✓）：
-//   **∴ 前端 `viewer-app.js` 与服务端 `write_import_image` 都用** `bitmap:{blob_hash}` ＋ `region:{x,y,w,h}`✓
-//     ⇒ **∴ 而**本地层此前读 `body.blob_hash`／`body.x/y`✗ ⇒ 规范请求**一律 `missing_blob_hash`**✓
-//     （**离线导入图片整条路坏 ✓**）＋ 净荷缺 `bitmap`/`region`/`宽高` ⇒ `parse_raster_patch` 当不支持原语跳过✓
-//   **∴ 判据 ✗（**这条不需要内核 ✓**——只要 blob 在 IndexedDB 里就能走通 ✓）**：
-//     ① 先 `putBlob` 造一个 blob ⇒ 用**规范形状**调 `import_image` ⇒ 期望 **`ok:true`**（旧代码此输入必 `missing_blob_hash`✗）
-//     ② **回显的落点/尺寸**取自 `region`✓**（**x=5/y=7/w=4/h=4✗ 不许退回 0 ✓**）
-//     ③ 规范形状但 **w/h 缺** ⇒ `missing_bitmap_size`✓（**不写一条渲染不出的原子 ✓**）
-//     ④ 规范形状但 **blob 不在库** ⇒ `reference_not_found`＋「原子 ⟨id⟩ 引用的 blob 尚未上传（违反提交顺序协议）」✓
-//        （**第 六百七十四 轮改成服务端口径 ✗**：服务端 `validate_blobs` 先跑（log.rs:293），本地旧文案 `blob_not_found`
-//         是**第三处真分叉**；断**整句 detail** ⇒ 若没读到 `bitmap.blob_hash` 会报 `missing_blob_hash`✗ 照样红 ✓）
-//   **∴ 变异（**实测 ✓）**：**把读侧退回 `body.blob_hash || pl.blob_hash`** ⇒ ① 必红（missing_blob_hash ✓）**
 const IMG_HASH = "sha256:" + "ab".repeat(32);
 await putBlob(db, IMG_HASH, Array.from([1, 2, 3, 4]));   // 4 字节占位（getBlob 只按字符串键取 ✓）
 const iiRes = await call("/api/tools/import_image", {
@@ -330,7 +215,6 @@ check(iiBody.ok === true,
 check(iiBody.width === 4 && iiBody.height === 4 && iiBody.x === 5 && iiBody.y === 7,
   "import_image 的落点/尺寸必须取自 region（不许退回 0/缺省；实测 " +
   JSON.stringify({ x: iiBody.x, y: iiBody.y, w: iiBody.width, h: iiBody.height }) + "）");
-// ③ 缺尺寸 ⇒ 如实报，而不是写一条渲染不出的原子
 const iiNoSize = await (await call("/api/tools/import_image", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ layer_id: "L0", bitmap: { blob_hash: IMG_HASH }, region: { x: 0, y: 0, w: 0, h: 0 } }),
@@ -338,7 +222,6 @@ const iiNoSize = await (await call("/api/tools/import_image", {
 check(iiNoSize.error === "missing_bitmap_size",
   "import_image 缺位图尺寸必须报 missing_bitmap_size（否则净荷无 region/宽高 ⇒ 渲染器 parse_raster_patch 跳过 ⇒ 画面什么都不出；实测 " +
   JSON.stringify(iiNoSize).slice(0, 120) + "）");
-// ④ 规范形状但库里没这个 blob ⇒ 服务端逐字口径（validate_blobs 先 ⇒ reference_not_found ＋「尚未上传」）
 const iiNoBlob = await (await call("/api/tools/import_image", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ layer_id: "L0", bitmap: { blob_hash: "sha256:" + "cd".repeat(32) }, region: { x: 0, y: 0, w: 2, h: 2 } }),
@@ -351,16 +234,6 @@ check(iiNoBlob.error === "reference_not_found" &&
 console.log("  本地层 import_image{规范形状} ⇒ " + iiRes.status + "｜ok=" + iiBody.ok +
   "｜落点/尺寸=(" + iiBody.x + "," + iiBody.y + "," + iiBody.width + "," + iiBody.height + ")");
 
-// **★ ⑦d `resample` 要认 `scale`✗ 不许静默按原尺寸冒充成功 ★**（本轮 ✓）：
-//   **∴ 前端 6483 只发 `{object_id, scale}`✓；服务端 `write_resample` 认 `scale`✓** ⇒
-//     **∴ 而**本地此前只读 `width/height`✗ ⇒ `scale` 被丢 ⇒ `toW = targetW || fromW` ⇒
-//     **静默按原尺寸重采样、返回 `ok:true`** ✗（用户"缩到 50%"结果没变而界面说成功了 ✓）。
-//   **∴ node 判据能验什么 ✗（**缩放本体要浏览器 canvas ⇒ 到不了 ✓ 归 browser 判据**）**：
-//     **请求校验**放在 `try` **之前** ⇒ 与浏览器无关 ⇒ 这两条**当场可断** ✓：
-//       ① **`width/height` 与 `scale` 二者都不给 ⇒ 400 参数错误**（**旧代码：进到 try ⇒ 501 ✓ 不报参数错 ✓**）
-//       ② **`scale<=0` ⇒ 400 "scale 必须是正数"**（**旧代码：丢 scale ⇒ 501 ✓**）
-//   **∴ 变异（**实测 ✓）**：**删掉这两条早守卫** ⇒ ① 变 501 ⇒ 断言① 红 ✓**
-//   复用上面 `import_image` 建出的光栅对象（`iiBody.object_id`✓ 是 raster_patch、带 bitmap.blob_hash ✓）
 const rsNoArgs = await (await call("/api/tools/resample", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ object_id: iiBody.object_id }),
@@ -377,15 +250,6 @@ check(rsBadScale.ok !== true && /scale 必须是正数/.test(String(rsBadScale.r
   JSON.stringify(rsBadScale).slice(0, 120) + "）");
 console.log("  本地层 resample{无尺寸} ⇒ " + (rsNoArgs.error || "(ok)") + "｜resample{scale:0} ⇒ " + (rsBadScale.error || "(ok)"));
 
-// **★ ⑦e `list_objects` 要照服务端 `read_list_objects` 折叠：去重／滤层／滤可见／剔删除 ✗ ★**（本轮 ✓）
-//   **∴ 两处前端契约靠它 ✗**：`moveCheckedObjectZ`（`viewer-app.js:5683` 要「该图层**完整** z 序」）
-//     ＋ `pickObjectAt`（`:8717` 要 `include_hidden:false` ⇒ 只给**可见**的）✓。
-//   **∴ 旧本地 ✗**：逐原子 push ⇒ 同一对象的多原子**重复出现**✓；**不滤 `layer_id`** ⇒ 跨层混 ✓
-//     （⇒ 拼出的 `order` 与该层真实集合不符 ⇒ `reorder_objects`「期望 N 实际 M」打回 ✓）；
-//     **不滤 `include_hidden`** ⇒ 拾到看不见的对象 ✓；**不剔 `tombstone`** ⇒ 已删的还在列 ✓。
-//   **∴ 顺带证 `p2ObjectView` 泛化 ✗**：`draw_shape`（既非 `create_object` 也非 `import_image`）建的对象
-//     ⇒ `get_object` **必须**找得到 ✓（旧折叠器只认那两种 ⇒ 手画图形 get_object/list 全瞎 ✓）。
-//   **∴ 全程不碰内核 ✗（纯原子折叠 ⇒ node 当场可验 ✓）**。新建独立层 `LZ` 隔离，避开前面块的 L0/L9 对象 ✓。
 await call("/api/atoms", { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ kind: "create_layer", layer_id: "LZ", name: "过滤层" }) });
 const jpost = (p, o) => call(p, { method: "POST", headers: { "content-type": "application/json" },
@@ -408,7 +272,6 @@ check(gotShape.ok === true && gotShape.object_id === shapeC.object_id,
 check(Array.isArray(lzAll.objects) && !has(lzAll, iiBody.object_id),
   "list_objects{layer_id:LZ} 不许含其它层对象（旧不滤 layer_id ⇒ 跨层 ⇒ moveCheckedObjectZ 拼的 order 与该层集合不符⇒ reorder 被打回；实测 " +
   JSON.stringify(lzAll).slice(0, 160) + "）");
-// ③ 去重：A 有 import＋set_property 两条原子 ⇒ 只许出现一次
 check(countOf(lzAll, objA.object_id) === 1,
   "list_objects 每对象只数一次（旧逐原子 push ⇒ A 有 create+update 两条 ⇒ 出现两遍；实测 A 出现 " +
   countOf(lzAll, objA.object_id) + " 次）");
@@ -424,12 +287,6 @@ check(has(lzVis, shapeC.object_id),
 console.log("  本地层 list_objects：draw_shape 可 get_object ✓｜滤层/去重/剔删除/滤可见 ✓（LZ 含隐藏=" +
   lzAll.count + "｜仅可见=" + lzVis.count + "）");
 
-// **★ ⑦f `duplicate_layer` 也要复制 `draw_shape`/`fill`/`draw_text` 画的形 ✗ ★**（本轮 ✓）
-//   **∴ 与 ⑦e 同一类 bug ✗**：复制循环此前只 inline 列 `import_image || create_object` ⇒
-//     **手画图／字／色块在「复制图层」时被整个丢掉** ✓（副本对象数偏少 —— **静默降级 ✓**，返回还 `ok:true`）。
-//   **∴ 修法 ✗**：用共享集合 `P2_OBJECT_CREATE_KINDS` ✓（与 `p2ObjectView`／`list_objects` 同一处口径 ✓）。
-//   **∴ 为什么 node 可验 ✗**：`duplicate_layer` 是**纯原子复制 ✗ 不碰内核／canvas ✓** ⇒ 当场可断 ✓。
-//   **∴ 变异 ✗**：把复制判据换回旧的 inline 两种 ⇒ 本条必红 ✓。
 await call("/api/atoms", { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ kind: "create_layer", layer_id: "LD", name: "复制层" }) });
 const onlyShape = await jpost("/api/tools/draw_shape", { layer_id: "LD", data: { geometry: "rect" } });  // 该层唯一的非 create_object／非 import_image 对象
@@ -437,7 +294,6 @@ const dup = await jpost("/api/tools/duplicate_layer", { layer_id: "LD" });
 check(dup.ok === true && dup.objects === 1,
   "duplicate_layer 必须复制该层的 draw_shape 对象（旧 inline 只列 create_object/import_image ⇒ 复制图层时图形被整个丢掉、还冒充成功；实测 " +
   JSON.stringify(dup).slice(0, 160) + "）");
-// **∴ 副本层要真在折叠里列得出这一对象 ✓**（证明不是只「计数」，而是真落进原子日志 ✓）：
 const nlList = await jpost("/api/tools/list_objects", { layer_id: dup.layer_id, include_hidden: true });
 const nlObj = (nlList.objects || [])[0] || {};
 check(nlList.ok === true && (nlList.objects || []).length === 1 &&
@@ -447,17 +303,10 @@ check(nlList.ok === true && (nlList.objects || []).length === 1 &&
 console.log("  本地层 duplicate_layer：draw_shape 复制=" + dup.objects + "｜副本层对象数=" + (nlList.count ?? 0) +
   "｜副本 id 全新=" + (nlObj.object_id !== onlyShape.object_id) + " ✓");
 
-// **★ ⑦g `get_state{include_objects}`／`p2cState` 的对象种子要认全部建对象原子 ✗ ★**（本轮 ✓）
-//   **∴ 与 ⑦e/⑦f 同一类 bug 的第四个读者 ✗**：`p2cState` 旧只 push `create_object` ⇒
-//     **`get_state`／`list_documents`／`collect_diagnostics` 漏掉全部手画图／导入图／填充／文字对象**✓（结果集静默偏少、还 `ok:true` ✓）。
-//   **∴ 修法 ✗**：种子改读 `P2_OBJECT_CREATE_KINDS` ＋ 按 object_id 去重 ✓（真实类型／层／可见／删除仍由 `p2ObjectView` 合并 ✓）。
-//   **∴ 为什么 node 可验 ✗**：纯原子折叠 ✗ 不碰内核／canvas ✓ ⇒ 当场可断 ✓。
 await call("/api/atoms", { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ kind: "create_layer", layer_id: "LS", name: "状态层" }) });
 const gImp = await jpost("/api/tools/import_image", { layer_id: "LS", bitmap: { blob_hash: IMG_HASH, mime_type: "image/x-yanshi-raw", size: 4 }, region: { x: 0, y: 0, w: 2, h: 2 } });
 const gShape = await jpost("/api/tools/draw_shape", { layer_id: "LS", data: { geometry: "rect" } });
-// **去重的触发输入 ✗**：对 gShape **再发一条建对象原子**（同 `object_id` 的重画 ⇒ `draw_shape` 走 `p2cDraw` 把 `object_id` 写进 `payload` ✓；
-//   ⇒ 不去重则种子拿到两条同 id ⇒ list_documents／collect_diagnostics 计数虚高 ✓）。
 await jpost("/api/tools/draw_shape", { layer_id: "LS", object_id: gShape.object_id, data: { geometry: "ellipse" } });
 const gstate = await jpost("/api/tools/get_state", { include_objects: true, include_hidden: true });
 const gids = (gstate.objects || []).map((o) => o.object_id);
@@ -468,28 +317,7 @@ check(gids.length === new Set(gids).size,
   "get_state 对象表必须按 object_id 去重（对同一对象发两条建对象原子 ⇒ 不去重则出现两遍 ⇒ list_documents/collect_diagnostics 计数虚高；实测重复=" + (gids.length - new Set(gids).size) + "）");
 console.log("  本地层 get_state：draw_shape/import_image 均列出 ✓｜去重 ✓（全档对象数=" + gids.length + "）");
 
-// **★ ⑦h undo／redo 的候选判据必须与服务端 `collect_gestures` 的状态事实一致 ✗ ★**（本轮差分探针实测 ✓）
-//   **∴ 服务端实跑史**（同一序列打**真服务** `target/release/yanshi-serve`，取回的行为 ✓）：
 //     `create_layer → draw_shape → update_object{visible:false} → delete_object → restore_object` 之后：
-//     · **`undo_last` 撤掉 [tombstone, set_property, draw_shape] 三条**✗（**含 tombstone 本身 ✓**——
-//       候选按「**对象活着吗**」判定 ✓，restore 撤掉了 tombstone ⇒ 对象活着 ⇒ 它的**每一条**原子都是候选 ✓）；
-//     · 撤掉创建原子后 `list_objects.count=0`、`get_undo_status.remaining=0` ⇒ 对象**死了** ✓。
-//   **∴ 旧本地实现错在两处 ✗**（**都是静默降级 ✓：`ok:true` 却与画面矛盾 ✓**）：
-//     ① **候选按「每个原子的最新动作」** ⇒ restore 用过的 tombstone 被当成「已撤」跳过 ✗
-//       ⇒ undo 只撤 [4,3] **半笔**（对象仍活着 ✓ —— 与服务端的整笔不一致 ✓）；
-//     ② **`p2Neutralized` 把 revert／reapply 混成一个「被中和过」集合** ✗ ⇒ 撤过的原子**永远**判抑制
-//       （`reapply` 不解除抑制 ✓）⇒ redo 找不到候选而**空手** ✗、`get_undo_status` 与实际画面矛盾 ✓
-//       （实测：旧实现 redo_last 返回空 ⇒ 服务端同史重做整组 [5,4,3] ✓）。
-//   **∴ 在独立文档里测 ✗**（第 916/1356 轮的坑 ✓：共享文档的整档计数会被别的测试块污染 ✗）。
-//   **∴ 差分探针实跑两轮才定案 ✗**（第 904 轮的教训 ✓：探针给的意外结果先怀疑**我的期望**✗）：
-//     redo 之后服务端的 `redo_last` 重做的是**整组** [tombstone, set_property, draw_shape] ✓
-//     ⇒ 创建与 tombstone **又一起生效** ⇒ 对象**又是死的**（`get_object.deleted_by` 有值 ✓、
-//     `list_objects` 里没有它 ✓）⇒ 它的 `get_undo_status#2.remaining=0`、`undo_last#2` 报
-//     「没有可撤销的笔迹」✗ —— 与 `redoable=1`（死对象仍可被重做机器收集 ✓ 实测 ignored=11）一起
-//     **两条路同一事实** ✓，**没有漂移** ✗（我一度判「服务端自相矛盾」是把 redo 误想成「只复活对象、
-//     不恢复 tombstone」✗ —— 探针的 `redone` 清单直接否掉了这个读法 ✓）。
-//   **∴ 本地层整条链与服务端逐字段对齐 ✗**（撤整笔含 tombstone ✓ → 撤后死透 remaining=0 ✓ →
-//     整组重做 ✓ → 重做后又死 ⇒ undoable=0／undo#2 空带 message ✓ —— 本端就断这些实测事实 ✓）。
 const hDoc = "dh_" + Date.now().toString(36);
 const hjpost = (p, o) => callDoc(hDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -523,10 +351,6 @@ const hRedoIds = (hRedo1.redone || []).map((x) => x.atom_id);
 const hUndoIds = (hUndo1.undone || []).map((x) => x.atom_id);
 check(hRedo1.ok === true && JSON.stringify(hRedoIds) === JSON.stringify(hUndoIds),
   `redo 必须**按同一顺序整笔重做** undo 撤掉的那组原子（实测 redone=${JSON.stringify(hRedoIds)} vs undone=${JSON.stringify(hUndoIds)}）`);
-// **∴ 「为什么死」也要断 ✗**（M-G 变异实测教的一课 ✓）：undo 机器只看**对象死不死** ⇒
-//   「tombstone 生效而活着的创建」与「创建被抑制」**两种错法都给同样的计数**✓ 分不出来 ✗。
-//   服务端 `get_object after redo` 实测：**创建仍在**（`created_by` 有值 ✓）而**死因是 tombstone**
-//   （`deleted_by` = 那条 tombstone ✓）⇒ 本端用 `deleted`/`list_objects` 断同一事实 ✓。
 const hObjAfterRedo = await hjpost("/api/tools/get_object", { object_id: hShape.object_id });
 const hListAfterRedo = await hjpost("/api/tools/list_objects", {});
 check(hObjAfterRedo.found !== false && hObjAfterRedo.deleted === true
@@ -541,9 +365,7 @@ check(hUndo2.ok === true && (hUndo2.undone || []).length === 0 && typeof hUndo2.
   `redo 后对象是死的 ⇒ 不是 undo 候选 ⇒ undo_last#2 必须**空手且如实报**（ok:true + message ✓ 不许静默 ✓——与服务端实测一致 ✓；实测 undone=${JSON.stringify((hUndo2.undone || []).map((x) => x.kind))} message=${JSON.stringify(hUndo2.message)}`);
 console.log("  本地层 undo/redo（独立文档 " + hDoc + "）：候选=对象存活 ✓｜tombstone 整笔撤 ✓｜reapply 覆盖 revert ✓（撤 " +
   hUndo1.undone_count + " 条 ⇒ 重做 " + hRedo1.redone_count + " 条 ⇒ 再撤 " + hUndo2.undone_count + " 条 ✓）");
-// **★ ⑦h-alias：`undo`／`redo` 短名必须走同一台撤销机器 ✗ ★**（**照服务端 `tools.rs:917` 的唯一收口 ✓**：
 //   真机报告 P0 #2 ——「想撤销时调 `undo` 拿到未知工具」是**按钮按下去画什么都不动**的静默家族 ✓。
-//   **∴ 且不许模糊匹配 ✗**（服务端原话 ✓：拼错名字必须继续 501 ✗ 不许「悄悄接受」✓）。
 const haDoc = "ha_" + Date.now().toString(36);
 const hapost = (p, o) => callDoc(haDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -552,8 +374,6 @@ await callDoc(haDoc, "/api/documents", { method: "POST", headers: { "content-typ
 await callDoc(haDoc, "/api/atoms", { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ kind: "create_layer", layer_id: "LA", name: "别名层" }) });
 const haShape = await hapost("/api/tools/draw_shape", { layer_id: "LA", data: { geometry: { kind: "rect", bbox: { x: 2, y: 2, width: 6, height: 6 } } } });
-// **∴ undo/redo 两条用 .catch 收成断言失败 ✗**（**不许**让「端点没映射」走 exit(3) 的「判据自身出错」通道 ✓
-//   —— 那是**产品坏了**的形态 ✗ 必须红在**断言**上 ✓ 变异时红得确定 ✓）。
 const haUndo = await hapost("/api/tools/undo", { scope: "paint" }).catch((e) => ({ ok: false, crashed: String(e && e.message || e) }));
 check(haUndo.ok === true && haUndo.undone_count === 1,
   `短名 /api/tools/undo 必须映射到 undo_last（服务端 tools.rs:917 唯一收口 ✓ 旧本地没有这层 ⇒ 撤销按钮 501 ✓ 画布不动 ✓）（实测 ${JSON.stringify(haUndo).slice(0, 160)}）`);
@@ -561,7 +381,6 @@ const haRedo = await hapost("/api/tools/redo", { scope: "paint" }).catch((e) => 
 check(haRedo.ok === true && haRedo.redone_count === 1,
   `短名 /api/tools/redo 必须映射到 redo_last（实测 ${JSON.stringify(haRedo).slice(0, 160)}）`);
 // **∴ 拼错的探测要用 try/catch ✗**：本地层对**未知端点**是**抛** `endpoint_not_local`（判据脚手架会当
-//   「判据自身出错」exit(3) ✓）——**不许被别名表悄悄接受**就是这条断言的全部内容 ✓（catch 到才叫通过 ✓）。
 let haTypoErr = "";
 try { await hapost("/api/tools/undoo", {}); } catch (e) { haTypoErr = String(e && e.message || e); }
 check(haTypoErr.includes("endpoint_not_local"),
@@ -570,14 +389,7 @@ console.log("  本地层 undo/redo 短名别名：undo→undo_last ✓｜redo→
   haUndo.undone_count + " ⇒ 重做 " + haRedo.redone_count + " ✓）");
 
 // **★ ⑦i `get_ancestors`／`get_descendants` 必须照服务端的三条判据 ✗ ★**
-//   （**出处 `tools.rs:8579`／`:8610` ＋ `dirty.rs:473` ✓**，本轮逐条读码对齐 ✓）：
-//   ① **对象不在折叠状态 ⇒ `reference_not_found` ✗**——旧本地**静默给 `ok:true, count:0`** ✓
-//     （「不存在」冒充「没有祖先」= 静默降级形态 4 ✓）；
-//     **状态含被 tombstone 标记的对象 ✓**（服务端 `state.objects.contains_key` 不看 `deleted_by` ✓
-//     —— 与 ⑦h 实测「redo 后 get_object 仍答 created_by+deleted_by」同一事实 ✓）。
 //   ② **`descendants` 是 id 字符串数组 ✗**（`Vec<String>` ✓）——旧本地给 `{object_id,layer_id}` 对象 ✓
-//     ⇒ 按服务端形状写的调用方拿到错形状而回执一切正常 ✓。
-//   ③ **只收 `instance` 且走传递闭包 ✗**（≤64 层 BFS ✓）——旧本地只收一层 ⇒ **孙实例漏掉** ✓。
 const iCreate = (objectId, type, master) => jpost("/api/atoms", {
   kind: "create_object", id: "AT_" + objectId, actor: "human:test", session: "session:test",
   schema_version: 1, timestamp: 1,
@@ -613,14 +425,11 @@ check(iAncR.ok === true && iAncR.count === 2 && iAncR.ancestors[1].cycle === tru
 console.log("  本地层 get_ancestors/get_descendants：不存在⇒reference_not_found ✓｜id 数组 ✓｜传递闭包含孙 ✓｜只收 instance ✓｜tombstone 不排除 ✓｜自引用 cycle 两条 ✓");
 
 // **★ ⑦j 命名锚点三件套必须照服务端落地 ✗ ★**（**出处 `tools.rs:2217`／`:2236`／`:2483` ＋
-//   `fold.rs:991–1005` ✓**，本轮逐条读码对齐 ✓）：
 //   ① **状态从原子日志推导 ✗**（`set_anchor`／`delete_anchor` 是内核 `AtomKind` ✓ ⇒ 不另存锚点表 ⇒
 //     `revert` 原子经 `p2Neutralized` 自动生效 ✓ ——「撤掉一次钉锚点」不需要新机制 ✓）；
 //   ② **`anchors` 是名字⇒{x,y,note?} 的对象映射**（服务端 `BTreeMap` 序列化成对象 ✓ ⇒
 //     前端 `Object.keys(anchorCache).sort()` 直接吃这个形状 ✓）；恒等式 `count === Object.keys(anchors).length` ✓；
 //   ③ **删不存在的锚点必须 400 且点名现有锚点 ✗**（服务端注释写明：只靠折叠的 precondition ⇒
-//     **`ok:true` 静默成功** ✓ 端到端抓过同一个毛病 ⇒ 端点层必须自己查 ✓）；
-//   ④ **note 是可选项 ✗**：不给就不该有这个键（服务端 `optional_str` ⇒ 键缺席 ✓，不给 `null` ✓）。
 const jDoc = "dj_" + Date.now().toString(36);
 const jxpost = (p, o) => callDoc(jDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -674,14 +483,6 @@ check(jRedoSet.ok === true && jGot6.count === 1 && jGot6.anchors.left_eye.x === 
   `reapply 之后 set_anchor 又生效 ⇒ x=130／note=第二版（撤销撤销 ≡ 重做 ✓ 与 ⑦h 同一台机器 ✓ 实测 ${JSON.stringify(jGot6.anchors.left_eye)}）`);
 console.log("  本地层命名锚点：原子日志推导 ✓｜对象映射＋count 恒等 ✓｜400 校验齐 ✓｜删不存在⇒点名拒绝 ✓｜revert/reapply 级联 ✓（文档 " + jDoc + "）");
 
-// **★ ⑦k `reorder_objects` 必须照服务端那条**校验序列**落地 ✗ ★**
-//   （**出处 `tools.rs:4029 write_reorder_objects` ＋ `fold.rs:758–837` precondition ＋ `:1305–1313` apply ✓**）：
-//   ① **`order[i] ⇒ z_index = i`**（apply 逐字 ✓）⇒ `list_objects` 的返回序必须跟着变 ✓；
-//   ② **`list_objects` 顺序照 `alive_objects()` = `(layer_id, z_index, id)`** ✓
-//     （旧本地按日志出现序返回 ⇒「返回序即 z 序」的调用方契约跨端不一致 ✓）；
-//   ③ **错误序列与错误码逐个对齐 ✗**：非字符串成员⇒400 ⇒ 空层⇒400 ⇒ 重复⇒409（fold 注释：比集合差更具体 ✓）
-//     ⇒ 未知⇒404 且点名现有对象 ⇒ 已删⇒409 ⇒ 跨层⇒409 ⇒ 不完整⇒409（期望 N 实际 M 缺失…✓）；
-//   ④ **撤销免费 ✓**：`revert` 掉这条 `reorder_objects` ⇒ 折叠跳过它 ⇒ 旧 z 序回来（⑦j 同一台机器 ✓）。
 const kDoc = "dk_" + Date.now().toString(36);
 const kxpost = (p, o) => callDoc(kDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -744,25 +545,7 @@ check(kNoLayer.ok === false && kNoLayer.error === "reference_not_found",
   `图层不存在 ⇒ reference_not_found（tools.rs:4047 ✓ 实测 ${JSON.stringify(kNoLayer).slice(0, 110)}）`);
 console.log("  本地层 reorder_objects：z=位置 ✓｜list 按 (layer,z,id) ✓｜五类错误码逐个对齐 ✓｜重复先报 ✓｜revert⇒旧序回来 ✓（文档 " + kDoc + "）");
 
-// **★ ⑦l `revert_group`／`revert_atoms` 必须照服务端落地 ✗ ★**
-//   （**出处 `tools.rs:19261`／`:19361` ＋ `log.rs:854–899` ＋ `atom.rs:451–479` ✓**——
-//   **∴ 全部错误串与响应形状是打真服务端逐字取回的 ✓**（探测 `probe-revert.mjs`／`probe-revert2.mjs`／
-//   `probe-revert3c.mjs` ✓，结论：**∴ 不猜任何一条 ✓**）：
-//   ① **`group_id` 只在 write_draw 那条路盖章**（`tools.rs:5254` 是唯一读它的地方 ✓）⇒ **∴ 本地只有
-//     draw 族收这个参数 ✓**；**∴ 非字符串 ⇒ `optional_str` 给 `None` ⇒ 静默不盖章 ✓**（服务端同形）；
-//     **∴ 空串会被盖章 ✗**（`require_str`/`optional_str` 都不查非空 ✓ ⇒ **∴ 别**擅自 400 ✓）；
-//   ② **`revert_group` 的筛法是「曾被 revert 过」✗ 不是「当前生效动作是 revert」✓**
-//     （**实测 ✓：撤过一笔 ⇒ 再 revert 那条 revert（=reapply）⇒ 对象复活 ✓，此时 `revert_group`
-//     仍报 `reverted_count:0` 跳过它 ✗**——**∴ 本地折叠按「最新动作胜出」复活对象 ✓，
-//     而组撤销必须保持朴素筛法 ✓**：**∴ 服务端自身两层就分歧 ⇒ 照抄 ✗ 不替它修好 ✓**）；
-//   ③ **空集 ⇒ 幂等 `ok:true`/`reverted_count:0` ＋原因 ✓，且响应里没有 `reverted`/`failed` 两个数组 ✗**
-//     （实测 ✓ ⇒ **∴ 「好心」补空数组就是改形状 ✓ 要断言它不存在 ✓**；`web/index.html:1206`
-//     的按钮可见性就依赖这个幂等 ✓）；
-//   ④ **`revert_atoms` 逐条失败两类串逐字对**：未知 id ⇒ `reference_not_found: 目标原子 X 不在日志中` ✓；
 //     不可撤 kind（实测 `set_anchor` ✓）⇒ `invalid_argument: 不能 revert 协作原子 X（set_anchor）—— …` ✓；
-//     **撤「已经撤过的笔」⇒ 服务端成功**（不去重 ✓ 实测第二次照样 `reverted_count=1` ✓）；
-//   ⑤ **校验顺序**：非数组 ⇒ 逐项字符串 ⇒ 才查空（`collect::<Result<_>>()?` 在 `is_empty` **之前** ✓
-//     ⇒ **∴ 顺序写反 ⇒ 空数组会错报成「每一项都要是字符串」✗**）。
 const lDoc = "dl_" + Date.now().toString(36);
 const lxpost = (p, o) => callDoc(lDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -843,8 +626,6 @@ check(lRDouble.ok === true && lRDouble.reverted_count === 1,
 const lG2 = await lxpost("/api/tools/revert_group", { group_id: "LG2" });
 check(lG2.ok === true && lG2.reverted_count === 1 && lG2.reverted[0] === la1[lE1.object_id].id,
   `erase 的原子也被 draw 族盖章 ⇒ 组撤销收它（实测 ${JSON.stringify(lG2).slice(0, 150)}）`);
-// **∴ ② 的分歧钉死 ✗**（**实测序列 ✓**：撤 `LG4` 那笔 ⇒ 找到那条 revert ⇒ revert 它（=reapply ⇒ 复活 ✓）
-//   ⇒ 对象回来了 ✓ ⇒ 但 `revert_group` 仍按「曾被撤过」**跳过**它 ✗）
 const a4id = la1[lS4.object_id].id;
 await lxpost("/api/tools/revert_atoms", { atom_ids: [a4id] });
 const lRows4 = ((await callDoc(lDoc, "/api/atoms").then((r) => r.json())).atoms || []);
@@ -863,12 +644,7 @@ console.log("  本地层 revert_group/revert_atoms：盖章范围 ✓｜幂等�
 
 
 
-// **★ ⑧ 评论的游标不能越过**没交付**的那几条 ✗ ★**（与服务端 `read_list_comments` 同形 ✓）
-//   **∴ 为什么 ✗**：本地层原来把 `next_since` 设成**匹配全集**的最大 seq，
-//     而交付的却是**最新一页** ✗ ⇒ 客户端照着游标轮询 ⇒
-//     **∴ 比这一页更早的评论永远收不到**（服务端同病，第 1441 轮已修 ✓）。
 //   **∴ 判据 ✗**：5 条评论、`limit:2` ⇒ 照游标轮询**必须收齐 5 条** ✓。
-//   **∴ 变异 ✗**：把游标改回「截断之前取最大」⇒ 本条必红 ✓。
 const postComment = (text) => call("/api/tools/comment", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ text }),
@@ -888,7 +664,6 @@ for (let round = 0; round < 10; round++) {
 }
 check(new Set(received).size >= 5,
   `照 next_since 轮询必须收齐 5 条评论（实测只收到 ${new Set(received).size} 条 ⇒ 游标越过了未交付的评论 ✗）`);
-// **⑧′ 满页信号 ＋ 恒等式**（结构量，不断条数 ✓）：`truncated` 必须等于「匹配总数 > 本页交付数」。
 const page8 = await (await call("/api/tools/list_comments", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ limit: 2 }),
@@ -899,7 +674,6 @@ check(page8.returned === (page8.comments || []).length,
   `returned 必须等于本页条数 ✗（实测 ${page8.returned}）`);
 
 // **★ ⑨ `find_atom` 必须回显**它真正用的 limit**✗ ★**（服务端 `read_find_atom` 同形 ✓）
-//   **∴ 为什么 ✗**：`.min(2000)` 静默生效 ⇒ 调用方请求 5000、拿到 2000，
 //     而回执里**既没有 `limit`、也没有游标** ⇒ 第 2001 条之后**永远取不到** ✗。
 const faBig = await (await call("/api/tools/find_atom", {
   method: "POST", headers: { "content-type": "application/json" },
@@ -914,9 +688,6 @@ const faSmall = await (await call("/api/tools/find_atom", {
 check(faSmall.truncated === true && typeof faSmall.next_since === "number",
   `截断时必须给游标，否则剩下的一条取不到 ✗（实测 ${JSON.stringify(faSmall).slice(0, 120)}）`);
 
-// **★ ⑩ 计数族参数读不出 ⇒ 必须响亮 ✗ ★**（服务端 `optional_count` 同形 ✓）
-//   **∴ 为什么 ✗**：`Number(body.since_seq)` 对 `-1`／`"abc"` 都能算出个数 ⇒
-//     旧版把 `-1` 静默当 0（= 返回全量）✗（静默降级形态 4 ✓）。
 const negRes = await call("/api/tools/find_atom", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ since_seq: -1 }),

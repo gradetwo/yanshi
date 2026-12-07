@@ -14,12 +14,8 @@ fn block<'a>(source: &'a str, name: &str) -> &'a str {
         .find(&format!("const {name} "))
         .unwrap_or_else(|| panic!("找不到 {name} 的定义"));
     let rest = &source[start..];
-    // **结束符可能是 `};` 也可能是 `];`** ✓ —— 数组与对象都合法 ✓。
     //
-    // **这里踩过一个真坑** ✓：原来的实现只找 `\n};` ✗ ⇒ `TOOL_DEFS`（一个**数组** ✓，以 `];` 结束 ✓）
-    // 会被一路读到**下一个 `\n};`** ✗ ⇒ 把后面**毫不相干的一大段**（含别的块、甚至注释里的中文串 ✓）
     // 也当成"工具表"来解析 ✓ ⇒ 于是从一句注释里捡出 `"读"` 当成工具名 ✓ ⇒ 报"工具没有图标" ✗，
-    // 而真正的原因是**提取器圈错了范围** ✗。**它此前只是碰巧没出错** ✓。
     let end_object = rest.find("\n};");
     let end_array = rest.find("\n];");
     let end = match (end_object, end_array) {
@@ -33,13 +29,10 @@ fn block<'a>(source: &'a str, name: &str) -> &'a str {
 
 #[test]
 fn every_tool_button_has_an_icon() {
-    // **直接读查看器的主脚本资产** ✓（(A)① 之后它已是独立文件 ✓ ⇒ `include_str!` 即可 ✓；
-    // 此前读的是 `src/viewer.rs` 里的内联字符串 ✗ —— JS 拆成资产后这里也要跟着走 ✓）。
     let source = include_str!("../assets/viewer-app.js");
     let icons = block(source, "TOOL_ICONS");
     let tools = block(source, "TOOL_DEFS");
 
-    // 图标表里的键 ✓（缩进两格的名字 ✓）。
     let mut have: Vec<String> = Vec::new();
     for line in icons.lines() {
         let trimmed = line.trim_start();
@@ -109,7 +102,6 @@ fn no_icon_is_empty() {
             continue;
         }
         let value = value.trim().trim_end_matches(',');
-        // 允许写 `''` 或 `""` ✓ 之外的任何内容 ✓。
         if value == "''" || value == "\"\"" {
             empty.push(name.to_owned());
         }

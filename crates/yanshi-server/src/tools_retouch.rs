@@ -51,22 +51,10 @@ const DB_MID_RANGE: (f64, f64) = (0.05, 0.95);
 /// **实测**（15900 服务端 ✓ 底色 60/128/200/255/0 与一个彩色底各一点 ✓）：
 /// 铺 188 ⇒ 逐点与铺之前**完全相同** ✓；铺 128 ⇒ `128 → 97`（**整幅压暗 31 级** ✗）。
 const DB_NEUTRAL_GRAY: u8 = 188;
-// curves 变体**改得到画面**（第六轮实测推翻第五轮那条结论 ⇒ 记录为什么翻转）。
 //
-// 第五轮写下的是"曲线只作用于自己图层的缓冲 ⇒ 这两层除曲线外没有像素 ⇒ 改不到画面"✓
-// 那时**属实**（15900 实测：涂满白仍 128 ✓）。上游 `302d414d`
 // （`fix(render): seed adjustment-only layers from the content below`）把这件事改了：
-// **纯调整层**（本层活动对象全是 Adjustment/Filter ⇒ `layer_is_adjustment_only`）渲染时
-// **先用下方内容播种**再套调整 ⇒ curves 那两层没有像素也不再是死路 ✓。
 // 本引擎当前构建（`e0fd1052` + 本包）在 15900 上重测六个底色带：
-// 建组（两张蒙版全黑）⇒ 六点**逐字节不变** ✓（蒙版确实是闸门）；
-// dodge 蒙版涂白 ⇒ `60→77 / 128→159 / 200→216 / (200,30,30)→(216,40,40)` ✓ 变亮 ✓
-// 而 `0` 与 `255` 两个端点**不动** ✓；burn 蒙版涂白 ⇒ `60→42 / 128→98 / 200→187` ✓ 变暗 ✓
-// 端点同样不动 ✓。⇒ 两条臂都回 `effective: true`。
 //
-// ⚠ `effective` 说的是**这条路能不能作用到画面**（能力）✗ 不是"这一份文档此刻真的改了像素"✓
-// 后者由 `tests/retouch_tools.rs` 与 `scripts/tool-dodge-burn-effective.mjs` 用真像素钉住 ✓
-// ⇒ 渲染器若再次退回"调整层不播种"✗ 那两条会红（第五轮就是靠它们才发现的 ✓）。
 
 /// 给定低频线性值与候选高频字节，走一遍 linear_light 重建，
 /// 返回重建后的显示编码字节（与引擎合成同式，含输出钳制）。
@@ -126,8 +114,6 @@ fn fs_check_rebuild_table() -> &'static [u8; 65536] {
         let mut table = [0u8; 65536];
         for high in 0..256usize {
             for low in 0..256usize {
-                // 与自检循环原样（`alpha_s = alpha_b = 1.0` ⇒ 预乘 = 解码值本身）；
-                // 三通道填同一值 ⇒ 任一通道的 `out` 都相同，取 `out[0]` 即可。
                 let decoded_high = srgb_decode_extended(high as f32 / 255.0);
                 let decoded_low = srgb_decode_extended(low as f32 / 255.0);
                 let source_premul = [decoded_high, decoded_high, decoded_high, 1.0];
@@ -250,7 +236,6 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
     // 模糊后 alpha = 255。半透明邻域的组 alpha 本就无法精确保持
     // （out_alpha = αs + αb(1−αs) ≠ 源 alpha），把那里的像素计入
     // 只会让工具在任何带羽化边缘的图层上都自检失败（实测：透明
-    // 边界处误差可达 0.51）。零合格像素 ⇒ 前置失败（不是自检失败）。
     let check_table = fs_check_rebuild_table();
     let check_start = std::time::Instant::now();
     let mut max_error = 0.0f32;
@@ -263,7 +248,6 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
             continue;
         }
         for channel in 0..3 {
-            // 只计全不透明像素 ⇒ `alpha_s = alpha_b = 1.0`，重建字节只依赖
             // `(high 字节，low 字节)`，查表（表项即原式，见 `fs_check_rebuild_table`）。
             let rebuilt =
                 check_table[((high[base + channel] as usize) << 8) | low[base + channel] as usize];
@@ -271,7 +255,6 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
                 (rebuilt as i32 - source[base + channel] as i32).unsigned_abs() as f32 / 255.0;
             max_error = max_error.max(error);
             // 中高调界 128：残差 ≈ HF 字节步进（≈0.0054 线性值）×
-            // 暗部 EOTF 斜率；≥128 时斜率 ≤1.12 ⇒ 残差 ≤2 LSB（实测）。
             if source[base + channel] >= 128 {
                 bright_max_error = bright_max_error.max(error);
             }
@@ -460,7 +443,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     }) {
         return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 只有调整/滤镜对象，没有可分离的像素" )));
     }
-    // 内存闸（C2 口径）：源图 + 低频 + 高频 ≈ 12 B/px，超预算 ⇒
     // ResourceExhausted 并给两个数字，不等 OOM killer 动手。
     let pixels = (canvas_w as u64).saturating_mul(canvas_h as u64);
     let estimated = pixels.saturating_mul(FS_BYTES_PER_PIXEL);
@@ -468,8 +450,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     if estimated > budget {
         return Err(crate::tools::err_detail!(ResourceExhausted, format!("频率分离估算内存 {} MB 超过文档内存预算 {} MB（{}×{} 像素 × {} B/px）⇒ 拒绝烘焙（调大 YANSHI_DOC_MEMORY_BUDGET_MB 或先缩小画布）", estimated / 1_024 / 1_024, budget / 1_024 / 1_024, canvas_w, canvas_h, FS_BYTES_PER_PIXEL )));
     }
-    // 整幅源像素（只拍这一层；空层/纯调整层 ⇒ 渲染侧 ReferenceNotFound
-    // 或全透明 ⇒ 一律转 PreconditionFailed 并说清缺什么）。
     let bbox = Bbox::new(0.0, 0.0, canvas_w as f64, canvas_h as f64);
     let render_start = std::time::Instant::now();
     let (width, height, source) =
@@ -487,7 +467,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     if source.chunks_exact(4).all(|pixel| pixel[3] == 0) {
         return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 全幅透明 ⇒ 没有可分离的像素（空层或纯调整层）" )));
     }
-    // 烘焙（含自检；自检失败 ⇒ Err，零原子落账）。
     let baked = fs_bake(&source, width, height, radius as f32)?;
     let FsBakeOutput {
         low,
@@ -500,7 +479,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
         hf_ms,
         check_ms,
     } = baked;
-    // blob 先落（原子引用它们；放 blob 失败 ⇒ 同样零原子）。
     let low_hash = ctx.workspace.put_blob(&low)?;
     let high_hash = ctx.workspace.put_blob(&high)?;
     let group_id = format!("layer_{}", yanshi_core::Ulid::new().encode());
@@ -610,9 +588,7 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
     require_alive_layer(&state, &layer_id)?;
     let (canvas_w, canvas_h) = (state.width, state.height);
     let base_name = group_base_name(&state, args, &layer_id);
-    // 幂等：同组存活已存在 ⇒ 返回既有 id，不叠第二套（沿
     // apply_preset「更新而非叠加」家法；认组键是命名配方，旧工程
-    // 只有成品名 ⇒ 两种形状都认，见 is_dodge_burn_group）。
     if let Some(group_id) = state
         .layers
         .iter()
@@ -640,9 +616,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
             .filter_map(|layer| layer.mask_id.clone())
             .collect();
         // **P2-10**（期 2 块 2）：`mask_ids` 只有数组、无角色——调用方只能按
-        //   `[dodge, burn]` 顺序猜 ✗。⇒ 回执加 `masks: {dodge, burn}`，按**图层名**认角色
-        //   （复用路径上数组顺序不可靠——这里是按 id 排过的集合，不能反推角色 ✗）；
-        //   gray 组没有蒙版 ⇒ 两格都是 null。数组本身不动（兼容）。
         let mask_of = |role: &str| -> Value {
             state
                 .layers
@@ -653,13 +626,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
                 .map(Value::String)
                 .unwrap_or(Value::Null)
         };
-        // **复用路径报的是「这个组实际是哪条路建的」** ✓ 而不是本次请求想要的那条 ✗。
-        //   旧写法直接把请求的 `mode` 抄进回执 ⇒ 实测：先用 `gray` 建组、再用**同名**请求
-        //   `curves` ⇒ 回 `mode:"curves" / effective:false / neutral_gray:null` ✗ 而磁盘上那张
-        //   `soft_light` 灰层明明改得到画面 ✓ ⇒ **回执与事实相反**（说它不动、其实动 ✓）
-        //   这正是本项目禁止的那种静默 ✗。判别按图层本身：组里有 `soft_light` 的孩子 ⇒ 灰层法 ✓
-        //   有 `减淡 · Dodge` 的孩子 ⇒ 曲线法 ✓ 两者都没有（人把里面的层删了 ✓ 组名还活着 ✓）
-        //   ⇒ **说不出是哪条路** ⇒ `mode: null` 且老实回答"它改不到画面"✗ 不能假装是 curves ✓。
         let kids: Vec<&_> = state
             .layers
             .values()
@@ -692,11 +658,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
             "object_ids": object_ids,
             "mask_ids": mask_ids,
             "masks": {"dodge": mask_of("减淡 · Dodge"), "burn": mask_of("加深 · Burn")},
-            // **复用路径与新鲜建组给同一套诚实字段** ✓（第五轮 ✓ 与 `masks` 同一口径 ✓）：
-            //   第二次调用同样必须说清"这组改不到画面"✗ 不能只有新建那次说 ✓。
-            //   `mode` 也在这套里 ✓ 漏它 ⇒ 界面念出"方法 undefined"（本轮实测抓到 ✗ 已修 ✓）。
-            //   `effective` 的**唯一**假分支是"组里已经没有减淡加深的层了"（人删过孩子 ✓ 组名还活着 ✓）
-            //   ⇒ 那才是"改不到画面"✓ 与 mode 无关（第六轮：curves 也改得到了 ✓ 见上面那段）。
             "mode": reused_mode,
             "effective": reused_mode.is_some(),
             "ineffective_reason": if reused_mode.is_none() {
@@ -709,8 +670,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
         }));
     }
     let group_id = format!("layer_{}", yanshi_core::Ulid::new().encode());
-    // **组层落盘只存词干名 + 命名配方** ✓：显示名（`「{base} · 减淡加深」`
-    // 与各语译文）由界面按当前语言拼 ✗ 不落盘 ⇒ 界面换语言时组名跟着换，
     // 而不是把中文成品名写死在工程里（旧工程的成品名只在认组时兼容）。
     let mut group_atom =
         create_layer_atom(ctx, &group_id, &base_name, Some("layer_group"), None, None);
@@ -720,8 +679,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
         "gray" => {
             // 中性灰烘焙层（fill_region 在本仓同样落位图快照，见工具说明）+
             // soft_light 混合：灰层本身不改变画面，黑/白涂抹即减淡/加深。
-            // **中性是 188 而不是 50% 显示灰的 128** ✓（见 `DB_NEUTRAL_GRAY` 那段 ✓
-            // 实测：铺 128 会把 128 的底压到 97 ✗ 铺 188 逐点不变 ✓）。
             let gray: Vec<u8> = (0..(canvas_w as usize) * (canvas_h as usize))
                 .flat_map(|_| [DB_NEUTRAL_GRAY, DB_NEUTRAL_GRAY, DB_NEUTRAL_GRAY, 255u8])
                 .collect();
@@ -754,7 +711,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
         }
         _ => {
             // curves 变体：两层各挂一条曲线 + 一张全黑蒙版（画布 rect +
-            // invert ⇒ 覆盖率处处为 0，生效区用 paint_mask 以白色涂出）。
             let mut layer_ids = Vec::new();
             let mut object_ids = Vec::new();
             let mut mask_ids = Vec::new();
@@ -834,8 +790,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
     };
     let changeset = Changeset::new_id();
     ctx.commit_changeset(atoms, changeset)?;
-    // **P2-10**（期 2 块 2）：新鲜建组时按建层顺序认角色——curves 循环先减淡后加深 ⇒
-    //   `mask_ids[0]` 是 dodge、`[1]` 是 burn；gray 变体没有蒙版 ⇒ 两格 null。
     //   （与复用路径的按名认角色互为印证：同一组的两次调用必须给出同一张映射。）
     let masks = if mode == "curves" {
         json!({
@@ -854,14 +808,8 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
         "object_ids": object_ids,
         "mask_ids": mask_ids,
         "masks": masks,
-        // **回执自己说"这组会不会改变画面"** ✓（第五轮 ✓）：光一个 `ok: true` 不够 ✓ 界面与 Agent 都读这两格 ✓。
-        //   第六轮实测：两条臂都改得到画面（curves 靠上游 `302d414d` 的"纯调整层用下方内容播种"✓
-        //   数字见上面那段）⇒ 新鲜建组这一路**没有**"改不到画面"的情形可报 ✓ 两格恒为 true/null ✓
-        //   会改画面的那条**能力**断言由 `retouch_tools` + `tool-dodge-burn-effective.mjs` 用真像素守着 ✓。
         "effective": true,
         "ineffective_reason": Value::Null,
-        // 灰层法的中性字节念回来 ✓（界面据此教人"涂什么颜色算不动画面"✗ 不自己猜 128 ✓）：
-        // 实测铺 128 会把 128 的底压到 97 ✗ 铺 188 六个底色逐点不变 ✓。
         "neutral_gray": if is_curves { Value::Null } else { json!(DB_NEUTRAL_GRAY) },
         "mode": mode,
         "note": note,
@@ -933,8 +881,6 @@ mod retouch_tests {
         assert_eq!(ratio, 1.0, "全不透明图统计占比应为 1");
         assert_ne!(low, source, "低频必须是模糊过的，不能原样返回源图");
         assert_ne!(high, source, "高频层是细节载荷，不能原样返回源图");
-        // 纯色块内部高频必须是“线性 0.5 的 sRGB 编码”（I == LF ⇒
-        // HF_lin = 0.5 ⇒ encode(0.5)×255 = 187.6 ⇒ 188 ± 1）——注意不是
         // 128：线性空间烘焙的中性点在字节上是 188（PS 显示空间烘焙
         // 才是 128；两者中性灰不同，见工具说明，误用 128 涂抹会压暗）。
         // 注意：sigma=8 时模糊半径 24，16×16 的块根本没有“内部”

@@ -182,7 +182,6 @@ fn tungsten_pre_wb_pipeline_has_no_tear() {
     let r_at_b = correction_ratio(&plane, Channel::R, Channel::B, None);
     // 公共标量 s 的解析值：归一化把原生平面除以 20000/10000 = 2，
     // min 重归一化把增益 [1/1.9, 1, 1/0.45] 变成 [1, 1.9, 4.222…]，
-    // 于是三通道平面同为 (1.9/2)·E ⇒ s = 0.95。
     // 解析期望：G 校正 α·s = 0.475（两位相等）、R↔B 互校正 γ·s = 0.7125。
     let s = 1.9f32 * 10000.0 / 20000.0;
     assert!(
@@ -220,7 +219,6 @@ fn tungsten_pre_wb_pipeline_has_no_tear() {
 
 #[test]
 fn neutral_constant_field_survives_full_develop() {
-    // ★ 中性场景的造法：原始采样必须 ∝ AsShotNeutral n（中性反射面在相机
     // 上的响应就是 n 的形状），WB 后才成为 [v, v, v]。若把马赛克写成跨通道
     // 常数，那是「相机原生恰好等响应」的非中性色，链输出本就不该中性——
     // 第一版测试正是这样写错、被实测数字当场纠正（0.876 ≠ 0.346 是链对、
@@ -257,7 +255,6 @@ fn neutral_constant_field_survives_full_develop() {
 
 // ---------------------------------------------------------------------------
 // 判据 3（VERIFY V5）：黑电平四相位独立——逐相位对解析值，
-// 且 G1/G2 相位差恰为 δ 的解析效应（合并成标量的实现会让调制归零 ⇒ 红）。
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -304,7 +301,6 @@ fn four_phase_black_levels_stay_independent() {
 #[test]
 fn exit_has_no_negatives_and_nan_never_leaves() {
     let mut frame = base_frame(16, 16);
-    // 高反差棋盘（拉普拉斯符号交替 ⇒ 解马赛克与色彩链必然产生负中间值），
     // 再注入 NaN／+Inf 坏读数：出口仍必须全有限、非负。
     for y in 0..16 {
         for x in 0..16 {
@@ -471,7 +467,6 @@ fn wb_renormalization_locks_min_to_one() {
         renormalized_wb_multipliers(&frame).unwrap(),
         [2.0, 1.0, 4.0]
     );
-    // 只有中性坐标时：n=[0.5, 1, 0.25] ⇒ 原始乘子 [2, 1, 4] ⇒ 已归一。
     frame.wb_multipliers = None;
     frame.as_shot_neutral = Some([0.5, 1.0, 0.25]);
     assert_eq!(
@@ -497,7 +492,6 @@ fn pre_exposure_gain_and_contract_range() {
     let doubled = develop(&frame, &options, &RecordContext::default()).unwrap();
     let ratio = doubled.rgb_linear[0] / base.rgb_linear[0];
     assert!((ratio - 2.0).abs() < 1e-5, "+1EV 应恰好 ×2，实得 {ratio}");
-    // BaselineExposure 生效：−0.5EV ⇒ ×2^-0.5（(2^(−1/2)) 的 f32 期望）。
     frame.baseline_exposure_ev = Some(-0.5);
     let based = develop(
         &frame,

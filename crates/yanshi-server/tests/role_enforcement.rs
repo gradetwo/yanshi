@@ -69,7 +69,6 @@ fn a_viewer_cannot_call_a_mutating_tool() {
             "要说清角色：{detail}"
         );
     }
-    // **且文档真没变** ✓（"报错前已经写进去" ✗ 是最初那个 P0 的味道 ✓）
     let layers = {
         let mut ctx = context(&mut workspace, Role::Viewer);
         registry().call(&mut ctx, "list_layers", &json!({}))
@@ -109,7 +108,6 @@ fn an_owner_can_edit_and_revert_others() {
         registry().call(&mut ctx, "create_layer", &json!({ "layer_id": "L_owner" }))
     };
     assert_eq!(made["ok"], json!(true), "{made}");
-    // **owner 标志由调用方显式给** ✓ ⇒ 本地进程（MCP/测试）是 owner ✓，网络入口按角色 ✓。
     assert!(
         Role::Owner.can_edit() && Role::Owner.can_revert_others(),
         "owner 两条都要有 ✓"

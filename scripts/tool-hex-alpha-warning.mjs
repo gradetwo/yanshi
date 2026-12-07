@@ -1,16 +1,8 @@
 #!/usr/bin/env node
 // **P2-8：`#RRGGBBAA` 的半透明 alpha 被静默丢掉**（期 2 块 2）
 //
-// **⇒ 缺陷**：画笔／介质颜色只取 RGB ⇒ 8 位 hex 的 alpha 在此丢掉；B4 的回显只认
-//   对象式 `a` 键与数组 4 元，hex 写法没信号 ✗。
 //
-// **⇒ 判据**（`brush_stroke` 与 `medium_stroke` 两路）：
-//   ① 半透明 `#RRGGBBAA`（alpha < 255）⇒ 回执 `warnings` 里有 alpha 被忽略的信号 ✓；
-//   ② 不透明 `#RRGGBBAA`（alpha = FF）⇒ 没有这条信号（没丢信息，不许误报）✓；
-//   ③ 6 位 `#RRGGBB` ⇒ 没有这条信号 ✓。
 //
-// **变异**：`hex_alpha_dropped` 恒回 `None` ⇒ ① 红 ✓。
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-hex-alpha-warning.mjs <base>");

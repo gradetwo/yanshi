@@ -34,9 +34,6 @@ fn try_stroke_accepts_the_sensors_its_handler_reads() {
         .expect("create_document");
     let registry = registry();
     let mut ctx = context(&mut workspace);
-    // **不传 `brush`**（测试工作区里没有笔刷资源 ✓）⇒ 它必然失败 ✓
-    //   **⇒ 但失败原因必须是"缺 brush"，不能是"不接受参数 sensors"** ✓ ——
-    //   后者正是 S-02 的缺陷形态（注册表没声明 ⇒ `validate_args` 拦掉 ⇒ 能力不可达 ✓）。
     let response = registry.call(
         &mut ctx,
         "try_stroke",
@@ -53,7 +50,6 @@ fn try_stroke_accepts_the_sensors_its_handler_reads() {
         !text.contains("不接受参数 sensors"),
         "注册表没声明 sensors ⇒ 这个参数被校验拦掉了（handler 却一直在读）：{response}"
     );
-    // **正面确认**：参数被受理之后，失败原因是"缺 brush"✓
     assert!(
         text.contains("brush"),
         "失败原因应当是关于 brush 的（说明 sensors 已经通过校验）：{response}"

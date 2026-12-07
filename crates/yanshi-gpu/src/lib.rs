@@ -137,39 +137,7 @@ pub const fn should_use_gpu(pixels: usize) -> bool {
 #[must_use]
 pub const fn threshold_for(device_type: DeviceClass) -> usize {
     match device_type {
-        // **★★★ 第 584 轮：真 L4 上**实测重定** ⇒ 10 000 ⇒ **22 500**** ★★★
-        //   **∴ 依据（**L4 ＋ 3 轮 ＋ 不核对 ✓）✗**：
-        //     **∴ 10 000 px**：后端**仍是 `cpu`**（**阈值未触发 ✓）
-        //       ⇒ **∴ 所以**判定是**严格大于** ✓
-        //     **∴ 22 500 px**：CPU 中位 170｜GPU 中位 169 ⇒ **★ 持平（**平衡点在此附近 ✓）★
-        //     **∴ 50 176 px**：CPU 中位 193｜GPU 中位 151 ⇒ **★ GPU 快 22% ★**
-        //       ⇒ **∴ 于是**：**10 000–22 500 px 之间
-        //         **GPU 会被选中但**更慢****（**10 000 px 时慢 28% ✓）
-        //         ⇒ **★ 所以：**旧值 10 000 **偏低约 2.25×**** ✓ ★
-        //   **∴ 代价（**两面都写 ✓）✗**：**22 500–50 176 px 之间**仍会选 GPU**✗
-        //     ＋ **∴ 而**那**区间**可能**无收益** ✓
-        //       ⇒ **∴ 所以**：**22 500 是**保守**选择**✗
-        //         ⇒ **∴ 若要**更保守 ⇒ **∴ 需要**更多轮数据** ✓ ★
-        // **★★★ 第 795 轮：**L4 上 15 轮 ＋ 干净负载的重定** ⇒ 22 500 ⇒ **1 048 576**** ★★★
-        //   **∴ 为什么要重定 ✗**（**第 584 轮**自己说了答案 ✓）★**：
-        //     ＋ **∴ 它**当时只有 **3 轮**✗ ＋ **不核对**✗ ⇒ **∴ 它**自己写**
-        //       「**22 500 是**保守**选择**✗ ⇒ **∴ 若要**更保守 ⇒ **∴ 需要**更多轮数据**」 ✓ ★
-        //   **∴ 今天的实测（**NVIDIA L4｜15 轮｜干净负载｜10 个尺寸 ✓）✗**：
-        //     **∴ ≤ 724²（**524 176 px ✓）**✗**：**比值 **0.92–1.05×**** ⇒ **∴ 两路**等价** ✓
-        //       ＋ **∴ 1024²／1448²／2048²**✗**：** **0.81×／0.75×／0.89×**** ⇒ **∴ GPU **显著更快** ✓
-        //         ＋ **∴ 所以**优势区下界 ＝ **1 048 576 px（**1024² ✓）** ✓ ★★
-        //   **∴ 而它**与第 584 轮的结论**矛盾 ✗**（**∴ 那次说 50 176 px 时 GPU 快 22% ✓）★
-        //     ＋ **∴ 而现在（**同样的量级 ✓）**是 **1.00×**** ⇒ **∴ 所以**那次的 22% 是
-        //       **3 轮的噪声**✗ —— **∴ 本会话已独立证明：5 轮在小尺寸上**乱跳**
-        //       （**115／115／103／153／145／149／222 ✓），15 轮才**单调** ✓ ★★★
-        //   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-        //     **∴ 收益 ✗**：**不再在**两路等价**的区间里把活交给 GPU**
-        //       ⇒ **∴ 省掉**那一段的传输开销**（**4K 上实测 upload 33.8 ms ＋ readback 81.7 ms ✓）★
-        //     **∴ 代价 ✗**：**32 K–1 M px 之间的画布**改走 CPU**
-        //       ⇒ **∴ 若**某台机器的 CPU 恰好更快 ⇒ **∴ 它**会被**推给更慢的一侧** ✗
-        //         ＋ **∴ 而**那**正是**阈值**存在的意义**（**∴ 它**按**适配器类别**分档 ✓）★
         DeviceClass::Discrete => 1_048_576,
-        // **∴ 集成／虚拟／CPU 软件渲染 ⇒ **一律保守**** ✓
         DeviceClass::Integrated | DeviceClass::Virtual | DeviceClass::Cpu | DeviceClass::Other => {
             GPU_MIN_PIXELS
         }
@@ -275,23 +243,9 @@ const CHUNK_BYTES_MIN: usize = 4 * 1024 * 1024;
 #[must_use]
 const fn chunk_bytes_cap(class: DeviceClass) -> usize {
     match class {
-        // **∴ 与 A/B 实测一致 ✗**：**核显 ＋ 软件渲染都用保守档** ✓
         DeviceClass::Integrated | DeviceClass::Virtual | DeviceClass::Cpu | DeviceClass::Other => {
             4 * 1024 * 1024
         }
-        // **★★★ 独显也回到 4 MiB ✗ ★★★**（**第 620 轮真 L4 复核 ✓）
-        //   **∴ 原来的 32 MiB 是**未复核的猜测**** ✗（**本文档自己标着「待复核」 ✓）
-        //     ＋ **∴ 真 L4 上扫描（**4K，各 5 轮 ⇒ 4 有效，带墙钟 ✓）✗**：
-        //       **∴ 1 MiB ✗**：中位 1537 ms｜CPU 1960
-        //       **∴ 4 MiB ✗**：中位 ★1399★ ms｜CPU ★1840★   ← ★ 最优 ★
-        //       **∴ 8 MiB ✗**：中位 1460 ms｜CPU 1900
-        //       **∴ 16 MiB ✗**：中位 1507 ms｜CPU 1940
-        //       **∴ 32 MiB ✗**：中位 1584 ms｜CPU 2015   ← ★ 最差（**比 4 MiB 差 13.2% ✓）★
-        //         ⇒ **★ 所以：**独显档与保守档取同一个值 ⇒ 更快的实测结果** ✓ ★
-        //   **∴ 与第 496 轮的 A/B 一致 ✗**：**4 MiB（1831 ms）优于自适应 64 MiB（1936 ms ✓）
-        //     ＋ **∴ 而**第 611 轮的「大块 readback 更快」**被**算的时间**抵消** ✓
-        //       ⇒ **∴ 所以**：**墙上时间反而更差** ✓ ★
-        //   **∴ 为什么保留 match ✗**：**与 `DeviceClass` 一一对应 ⇒ **改起来明确**** ✓（**∴ 即使两臂同值 ✓）★
         DeviceClass::Discrete => 4 * 1024 * 1024,
     }
 }
@@ -350,7 +304,6 @@ fn process_cpu_ns() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/stat").ok()?;
     let rest = text.rsplit_once(')')?.1;
     let fields: Vec<&str> = rest.split_whitespace().collect();
-    // **∴ `rest` 的第 0 项 ＝ 字段 3（**state ✓）✗ ⇒ **∴ utime（**字段 14 ✓）⇒ 索引 11** ✓
     let utime: u64 = fields.get(11)?.parse().ok()?;
     let stime: u64 = fields.get(12)?.parse().ok()?;
     Some((utime + stime) * 10_000_000)
@@ -373,11 +326,6 @@ pub fn last_stage_timing() -> (u64, u64, u64, u64, u32) {
         us(&STAGE_UPLOAD_NS),
         us(&STAGE_SUBMIT_NS),
         us(&STAGE_READBACK_NS),
-        // **★ 目标第 9 条后半：GPU 自己量的纳秒（**微秒输出 ✓）★**（**第 601 轮 ✓）
-        //   **∴ 语义 ✗**：**它**不是 host 侧的墙钟**✗
-        //     ＋ **∴ 而**是 GPU 时间戳的差**（`resolve → buffer → map` 读回 ✓）
-        //       ⇒ **∴ 所以**：**只有**探针开启 ＋ 适配器支持**时才有值** ✓
-        //         ＋ **∴ 否则**恒为 **0**（**∴ 那**是**如实**的 0 ✓）★
         us(&STAGE_GPU_NS),
         STAGE_CALLS.load(std::sync::atomic::Ordering::Relaxed),
     )
@@ -466,20 +414,7 @@ impl Quantizer {
             "adapter:{:?}:{:?}:{}",
             info.backend, info.device_type, info.name
         );
-        // **★★★ 目标第 9 条后半：GPU 侧计时**按探针门控请求 feature ✗ ★★★**（**第 601 轮 ✓）
-        //   **∴ 为什么必须门控 ✗**：**`TIMESTAMP_QUERY` 的读回要走
-        //     `resolve → buffer → map` 三步**✗
-        //     ＋ **∴ 而** wgpu 26 **没有 `get_results`** ✓
-        //       ⇒ **∴ 它**绝不能进生产路** ✓
-        //         ＋ **∴ 且**本会话早期**直接请求它**曾让**服务端启动即崩**✗
         //           ⇒ **∴ 所以**：**只在 `YANSHI_RENDER_PROBE=1` 时才请求** ✓
-        //             ⇒ **∴ 从而**：**生产路径 `required_features` 为空
-        //               ⇒ **与改动前**逐字节相同的行为** ✓ ★
-        //   **∴ 两面（**AGENTS.md ✓）★**：
-        //     **∴ 收益 ✗**：**能分清「**传输贵**」还是「**算得贵**」**✗
-        //       （**∴ 而** host 侧数据**只能给上下界** ✓）
-        //     **∴ 代价 ✗**：**诊断路径**多一个 feature 请求**✗
-        //       ＋ **∴ 若**适配器不支持 ⇒ **`should_time_gpu` 返回 false ⇒ 优雅降级** ✓ ★
         let probe_wants_timestamps = std::env::var_os("YANSHI_RENDER_PROBE").is_some()
             && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let required_features = if probe_wants_timestamps {
@@ -494,30 +429,10 @@ impl Quantizer {
             })
             .await
             .map_err(|e| format!("no_device:{e:?}"))?;
-        // **★★★ 捕获未被处理的 wgpu 错误 ✗ ★★★**（**第 615 轮 ✓）
-        //   **∴ 为什么需要 ✗**：**本会话**反复只看到**次生错误**✗
-        //     ＋ **∴ 如** `Encoder is invalid`（**被前面的验证失败带坏 ✓）
-        //       ⇒ **∴ 于是**：**每次**都要**反复猜** ✓
-        //   **∴ 现在 ✗**：**第一个真错误**直接打到 stderr**✗
-        //     ＋ **∴ 且**用 **Debug**（**∴ Display 只给一行「Validation Error」✓
-        //       ＋ **∴ 而 `Caused by`／`source` 只在 Debug 里 ✓）
-        //         ⇒ **∴ 从而**：**一眼看到根因** ✓ ★
-        //   **∴ 代价（**两面 ✓）✗**：**多一个闭包**（**只在出错时跑 ✓）⇒ **∴ 可忽略** ✓ ★
-        //   **∴ 实测价值（**第 615 轮 ✓）✗**：**它**立刻把
-        //     `Encoder is invalid`（**次生 ✓）**换成了
         //       `ComputePass(ComputePassError { scope: Pass, inner: EncoderState(Invalid) })`
-        //         ⇒ **★ 定位从"pass 之后"精确到"**pass 之内**"** ✓ ★
         device.on_uncaptured_error(Box::new(|e| {
             eprintln!("PROBE WGPU 真错误：{e:?}");
         }));
-        // **★★★ 捕获第一个**真** wgpu 错误 ✗ ★★★**（**第 615–616 轮 ✓）
-        //   **∴ 为什么需要 ✗**：**本会话**反复只看到**次生错误**✗
-        //     ＋ **∴ 如** `Encoder is invalid` ✓
-        //       ⇒ **∴ 于是**：**每次**都要**反复猜** ✓
-        //   **∴ 必须用 Debug ✗**：**Display 只给一行**（「Validation Error ✓）
-        //     ＋ **∴ 而 `Caused by`／`source` **只在 Debug 里** ✓（**实测 ✓）★
-        //   **∴ 实测价值 ✗**：**它**把定位**从「pass 之后」**精确到「**pass 之内**」** ✓ ★
-        //   **∴ 代价（**两面 ✓）✗**：**多一个闭包**（**只在出错时跑 ✓）★
         device.on_uncaptured_error(Box::new(|e| {
             eprintln!("PROBE WGPU 真错误：{e:?}");
         }));
@@ -541,8 +456,6 @@ impl Quantizer {
             mapped_at_creation: false,
         });
         queue.write_buffer(&lut_buf, 0, &lut_bytes);
-        // **★ 把 `wgpu::DeviceType` **映射**到本 crate 的 `DeviceClass`** ✗ ★**（第 322 轮 ✓）：
-        //   ⇒ **∴ 于是**：**阈值**由**适配器等级**决定** ✓（**∴ 第 320 轮 ✓）
         let device_class = match info.device_type {
             wgpu::DeviceType::DiscreteGpu => DeviceClass::Discrete,
             wgpu::DeviceType::IntegratedGpu => DeviceClass::Integrated,
@@ -555,7 +468,6 @@ impl Quantizer {
             queue,
             pipeline,
             lut_buf,
-            // **∴ 池初始为空 ✗**（**∴ 第一次调用时按需建 ✓）★
             readback_pool: std::sync::Mutex::new(None),
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             adapter_note,
@@ -596,16 +508,6 @@ impl Quantizer {
     /// **∴ 取值 ✗**：**256 MiB**✗
     ///   ＋ **∴ 而**它**对** 4K（**132.7 MB／张 ✓）⇒ **∴ 只留 **1 张**** ✓
     ///     ＋ **∴ 对小图（**如 960×540 ＝ 2 MB／张 ✓）⇒ **∴ 能留**很多** ✓ ⇒ **∴ 两全 ✓ ★
-    // **★ 默认值 ＝ **1280 MB** ✗ ★**（**第 717 轮扫描 ✓）：
-    //   **∴ 扫描结果（**4K，5 轮中位 ✓）✗**：
-    //     **∴ 256 MB ✗**：**σ=2 **1.54×**｜σ=8 **1.64×**** ✓
-    //       ＋ **∴ 512 MB ✗**：**σ=2 2.06×｜σ=8 6.05×** ✓
-    //         ＋ **∴ 768 MB ✗**：**σ=2 2.68×｜σ=8 9.21×** ✓
-    //           ＋ **∴ 1280 MB ✗**：**σ=2 **2.70×**｜σ=8 **10.82×**** ✓ ⇒ **★ 最优 ★**
-    //     ⇒ **∴ 为什么越大越好（**真正的机理 ✓）✗**：
-    //       **∴ 第 101 轮的张数上限 12 **允许保留**多个不同尺寸**** ✗
-    //         ＋ **∴ 于是**：**总量**远超 664 MB**✗（**∴ 5 张 × 132.7 MB ✓）⇒ **∴ 那**才是压力来源** ✓
-    //           ＋ **∴ 而** 1280 MB **只允许**一个完整尺寸集 ＋ 冗余** ✓ ⇒ **∴ 重启**复用充分 ＋ **无压力** ✓ ★
     const POOL_BUDGET_BYTES: u64 = 1280 * 1024 * 1024;
 
     /// **∴ 读池的字节预算 ✗**（**`YANSHI_GPU_POOL_BUDGET_MB` 可覆盖 ⇒ **∴ 供扫描 ✓）★
@@ -636,7 +538,6 @@ impl Quantizer {
         let bits = usage.bits();
         if Self::pool_enabled() {
             if let Ok(mut pool) = self.buffer_pool.lock() {
-                // **∴ 从后往前找（**最近放回的最可能仍热 ✓）★
                 if let Some(index) = pool
                     .iter()
                     .rposition(|(bytes, u, _)| *bytes == size && *u == bits)
@@ -660,7 +561,6 @@ impl Quantizer {
             return;
         }
         if let Ok(mut pool) = self.buffer_pool.lock() {
-            // **∴ 双约束 ✗**：**张数 ≤ POOL_MAX**✗ ＋ **∴ 总字节 ≤ POOL_BUDGET_BYTES** ✓ ★
             let total: u64 = pool.iter().map(|(bytes, _, _)| *bytes).sum();
             if pool.len() < Self::POOL_MAX
                 && total.saturating_add(size) <= Self::pool_budget_bytes()
@@ -709,7 +609,6 @@ impl Quantizer {
     ///         （**∴ 生产路径**不许设它** ✓）★**** ✓✓
     #[must_use]
     pub fn per_chunk_pixels(&self, count: usize) -> usize {
-        // **∴ 对照开关优先 ✗**（**∴ 显式覆盖 ⇒ 便于 A/B ✓）
         if let Some(raw) = std::env::var_os("YANSHI_GPU_CHUNK_BYTES") {
             if let Some(n) = raw.to_str().and_then(|v| v.trim().parse::<usize>().ok()) {
                 if n >= BYTES_PER_PIXEL {
@@ -719,42 +618,15 @@ impl Quantizer {
         }
         let binding = self.max_binding_bytes();
         let buffer = self.max_buffer_bytes();
-        // **★ 上限**按适配器等级**分档 ✗ ★**（**第 540 轮 ✓；目标第 4 条 ✓）
-        //   ⇒ **∴ 核显／软件渲染 ⇒ 4 MiB（**与 A/B 实测一致 ＋ **零行为变化 ✓）
-        //     ＋ **∴ 独显 ⇒ 32 MiB**（**待真 L4 复核 ✓）★
         let cap = chunk_bytes_cap(self.device_class()) as u64;
         let budget = binding
             .min(buffer)
             .saturating_mul(3)
             .saturating_div(4)
             .clamp(CHUNK_BYTES_MIN as u64, cap);
-        // **★ 再按 `count/4` 细分 ✗ ★**（**第 496 轮 ✓）
-        //   **∴ 为什么 ✗**：**单块不许**接近整幅** ✗
-        //     ⇒ **∴ 因为**守卫断言**单次分配 ＜ 整幅 f32** ✓
-        //       ＋ **∴ 而** 1024×512 的整幅只有 8 MiB** ✓
-        //         ⇒ **∴ 若**按 64 MiB 封顶 ⇒ **∴ 一块就装下整幅**✗ ⇒ **∴ 守卫**红** ✓
-        //           ⇒ **∴ 所以**：**min(预算, count/4 对应的字节数)** ✓ ★**** ✓✓
         let quarter_bytes = (count.saturating_mul(BYTES_PER_PIXEL) / 4) as u64;
         let budget = budget.min(quarter_bytes.max(CHUNK_BYTES_MIN as u64));
         let pixels = (budget as usize) / BYTES_PER_PIXEL;
-        // **★★★ 必须**对齐到 64 像素（＝256 字节）✗ ★★★**（**第 614 轮 ✓）
-        //   **∴ 为什么 ✗**：**coalescing（**三张大 buffer ＋ 每块偏移 ✓）要求
-        //     每个块的偏移满足 `min_storage_buffer_offset_alignment`**✗
-        //     ＋ **∴ 而** wgpu 保证它是 **≤ 256** ✓
-        //       ＋ **∴ 64 像素 × 4 字节 ＝ **256 字节**** ⇒ **∴ 从而**：
-        //         **所有块偏移**天然对齐** ✓
-        //   **∴ 不这么做的后果（**第 612 轮实测 ✓）✗**：
-        //     **服务端在渲染时**崩溃**✗（**∴ 客户端只见 `fetch failed` ✓）
-        //       ＋ **∴ 而**块大小不是 64 倍数时就会发生** ✓ ★
-        //   **∴ 代价（**两面 ✓）✗**：**每块最多**浪费 63 像素**✗
-        //     ⇒ **∴ 对 4 MiB 的块 ＝ **0.006%**** ⇒ **∴ 可忽略** ✓ ★
-        // **★★★ 已回退（**第 618 轮 ✓）✗ ★★★**：**这里曾把 `per_chunk` **向下取整到 64 像素**
-        //   ＋ **∴ 它**只为**已放弃的 coalescing 服务**✗
-        //     ＋ **∴ 而**实测（**L4 ✓）✗**：**它**让 4K 渲染**服务端崩**（**`fetch failed` ＋ socket 断开 ✓）
-        //       ＋ **∴ 而**本机**看不出**（**∴ 因为**核显 cap ＝ 4 MiB ⇒ 1 048 576 像素**本来就**是 64 的倍数** ✓）
-        //         ⇒ **★ 所以：**回退它 ⇒ 恢复第 611 轮在 L4 上**已验证的行为**** ✓ ★
-        //   **∴ 教训 ✗**：**cherry-pick 会**连带**带入无关改动**✗
-        //     ⇒ **∴ 所以**：**回退必须**逐块核对**，不能只回退"那个大改动"** ✓ ★
         pixels.max(1)
     }
 
@@ -806,24 +678,11 @@ impl Quantizer {
         count: usize,
         background: Option<[f32; 4]>,
     ) -> Result<Vec<u8>, String> {
-        // **★ 自适应分块 ✗ ★**（**第 496 轮 ✓；**原来写死 4 MiB ⇒ 4K 要 32 块 ✓）
         let per_chunk = self.per_chunk_pixels(count);
         let layout = self.pipeline.get_bind_group_layout(0);
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        // **★★★ 读回**批量化**：一张大 staging buffer ✗ ★★★**（**第 585 轮 ✓；**目标第 5 条 ✓）
-        //   **∴ 原来 ✗**：**每块**单独建一张 `COPY_DST|MAP_READ` 小 buffer**
-        //     ＋ **∴ 读回时**逐块 `map_async` ＋ `poll` ＋ `wait`**✗
-        //       ⇒ **∴ 于是**：**N 块 ⇒ **N 次同步往返 ＋ N 次 memcpy**** ✓
-        //         （**实测：传输占 GPU 阶段 77% ✓；**第 68 轮 ✓）
-        //   **∴ 现在 ✗**：**所有块 `copy_buffer_to_buffer` 到**同一张**大 buffer 的各自偏移**
-        //     ＋ **∴ 读回只**一次 `map_async` ＋ 一次等待 ＋ 一次拷贝** ✓
-        //       ⇒ **∴ 往返 N ⇒ 1** ✗ ＋ **∴ memcpy N ⇒ 1** ✓
-        //   **∴ 代价（**两面都写 ✓）✗**：**峰值多一张 `count*4` 字节的映射缓冲**
-        //     （**4K ⇒ 33 MB ✓）✗ ＋ **∴ 而**它**必须整张驻留** ✓
-        //       ⇒ **∴ 所以**：**显存／内存换往返** ✓ ★
-        // **★ 先试池 ✗ ★**（**∴ 按字节数匹配 ✓；`YANSHI_GPU_POOL_READBACK=0` 关 ✓）
         let want = (count * 4) as u64;
         let pool_on = std::env::var_os("YANSHI_GPU_POOL_READBACK").is_none_or(|v| v != "0");
         let pooled = if pool_on {
@@ -847,32 +706,16 @@ impl Quantizer {
             }),
         };
         let mut done = 0usize;
-        // **∴ 分段累加器 ✗**（**∴ 一次调用内累加 ⇒ 最后写静态 ✓）★
         let mut upload_ns = 0u64;
         let mut submit_ns = 0u64;
         let mut readback_ns = 0u64;
-        // **★ GPU 侧时间戳（**门控 ✓）✗ ★**（**第 546 轮 ✓；目标第 9 条 ✓）
-        //   ⇒ **∴ 门控 ⇒ **生产路零开销**✗（`should_time_gpu` ✓）
-        //     ＋ **∴ 只量**第一块**✗（**∴ 两个索引会被后续块覆盖 ✓）
-        //       ⇒ **∴ 那**是**代表性的一块** ✓ ★
-        // **∴ 探针开关单取一次 ✗**（**∴ 等待期的 CPU 采样也用同一个门 ✓ —— 生产路零开销 ✓）★
         let probe_on = std::env::var_os("YANSHI_RENDER_PROBE").is_some();
         let time_gpu = should_time_gpu(self.device.features(), probe_on);
-        // **★★★ 第 246 轮：把 `copy_buffer_to_buffer` 也纳入时间戳 ✗ ★★★**（**待办 2b ✓）
-        //   ＋ **∴ 为什么要它 ✗**：**`gpu` ＝ 750 µs 只含** compute pass** ✓
-        //     ＋ **∴ 而**同一帧还要做 **20 次** `copy_buffer_to_buffer`**（**`lib.rs:949` ✓）
-        //       ⇒ **∴ 于是**：**分不清**"拷贝贵"与"读回等待贵"** ✓ ★★
-        //   ＋ **∴ 门控（**关键 ✓）**：**在 encoder 里写时间戳**需要
-        //     `TIMESTAMP_QUERY_INSIDE_ENCODERS`**✗（**与 pass 里的 `TIMESTAMP_QUERY` 是**两个**特性 ✓）
-        //     ⇒ **∴ 没有它**就**一个都别写**✗ ⇒ **∴ 于是**：**行为与改动前**逐位一致** ✓ ★
-        //       ＋ **∴ 而** `STAGE_COPY_NS` **保持 0**✗ ⇒ **∴ 那是**如实的 0**（**没量 ✓）★
         let time_copy = time_gpu
             && self
                 .device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
-        // **∴ 探针开着时**说清"拷贝到底量没量"✗ ★**（**∴ 否则** `copy ＝ 0` 会被误读成"拷贝不花时间" ✓）
-        //   ⇒ **∴ 而**那**正是**本仓最忌的"用 0 撒谎"** ✓（**∴ 必须**可区分 ✓）★★
         if time_gpu {
             eprintln!(
                 "PROBE 时间戳：compute_pass={}｜inside_encoders（**拷贝 ✓）={} ⇒ 拷贝{}",
@@ -885,34 +728,17 @@ impl Quantizer {
                 }
             );
         }
-        // **★★★ 两张 buffer：resolve 目标 ＋ 可映射的中转 ✗ ★★★**（**第 603 轮 ✓；目标第 9 条后半 ✓）
-        //   **∴ 原来的错（**实测 panic ✓）✗**：
         //     `MAP usage can only be combined with the opposite COPY,
         //      requested BufferUsages(MAP_READ | COPY_DST | QUERY_RESOLVE)`
-        //       ⇒ **∴ 因为**同一张 buffer **同时**带 `MAP_READ` 与 `QUERY_RESOLVE`** ✗
-        //         ＋ **∴ 而** wgpu 只允许 `MAP_READ` 与**对向的 COPY**（`COPY_DST`）组合** ✓
-        //           ⇒ **∴ 于是**：**服务端在渲染时**直接 panic**（**`wgpu_core.rs:1436` ✓）
-        //             ＋ **∴ 而** validation 错误**不走 `Result`**✗ ⇒ **∴ `map_err` **拦不住** ✓ ★
-        //   **∴ 现在（**与 wgpu 的加法一致 ✓）✗**：
-        //     **∴ ① `resolve` ✗**：**只用** `QUERY_RESOLVE | COPY_DST`**（**写时间戳 ＋ 可被拷出 ✓）
-        //       ＋ **∴ ② `read` ✗**：**16 字节的**中转**✗
-        //         ＋ **∴ 只用** `COPY_DST | MAP_READ`**（**收拷贝 ＋ 可映射 ✓）
-        //           ＋ **∴ ③** 提交前把 `resolve` **拷进** `read` ⇒ **∴ 然后**只 map `read`** ✓ ★
         let (ts_query, ts_resolve, ts_read) = if time_gpu {
             let query = self.device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("yanshi-gpu-time"),
                 ty: wgpu::QueryType::Timestamp,
-                // **∴ 4 个时间戳 ✗**（**第 246 轮 ✓）：0／1 ＝ compute pass ✗ 2／3 ＝ **拷贝** ✓
-                //   ＋ **∴ 没有** `TIMESTAMP_QUERY_INSIDE_ENCODERS` 时只取前 2 个** ✓
                 count: if time_copy { 4 } else { 2 },
             });
             let resolve = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("yanshi-gpu-time-resolve"),
                 size: if time_copy { 32 } else { 16 },
-                // **★ 必须带 `COPY_SRC` ✗ ★**（**第 603 轮实测 ✓）：**它**要被
-                //   `copy_buffer_to_buffer` **当作源**拷进中转那张** ✓
-                //   ＋ **∴ 而** `COPY_DST` **不需要**（**它**不被写入 ✓）
-                //     ＋ **∴ 且**绝不能加 `MAP_*`（**∴ 那**是第 84 轮和本轮两次 panic 的根因 ✓）★
                 usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
@@ -928,15 +754,7 @@ impl Quantizer {
         };
         while done < count {
             let take = per_chunk.min(count - done);
-            // **★ 不要再拷一份 `Vec<f32>` ✗ ★**（**第 496 轮 ✓）
-            //   **∴ 原来 ✗**：`let chunk = pixels[…].to_vec();` ＋ `f32s_to_bytes(&chunk)`
-            //     ⇒ **∴ 于是**：**同一段像素**存在**两份**（f32 一份 ＋ bytes 一份 ✓）
-            //       ⇒ **∴ 4K 一块时**＝ 132.7 MiB ＋ 132.7 MiB ＝ **265 MiB** ✓
-            //         ＋ **∴ 而那**正是守卫要防的形状** ✓ ★**** ✓✓
-            //   **∴ 现在 ✗**：**直接从 `pixels` 的切片生成 bytes** ✓
-            //     ⇒ **∴ 峰值**只剩 bytes 那一份** ✓ ★**** ✓✓
             let src_bytes = f32s_to_bytes(&pixels[done * 4..(done + take) * 4]);
-            // **∴ 分段①：上行（**建 buffer ＋ 写 buffer ✓）★
             let t_up = Instant::now();
             let src = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -950,9 +768,6 @@ impl Quantizer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
-            // **★ uniform 必须** 32 字节** ✗ ★**（**第 459 轮 ✓）：
-            //   **∴ 布局 ✗**：**4×u32（16 B）＋ `vec4<f32>`（16 B，**偏移 16 ✓）
-            //     ⇒ **∴ 与** WGSL 的 `struct Params` **逐字段对应** ✓ ★**** ✓✓
             let mut params_bytes = u32s_to_bytes(&[
                 take as u32,
                 self.lut_len() as u32,
@@ -964,14 +779,7 @@ impl Quantizer {
                 None => params_bytes.extend_from_slice(&f32s_to_bytes(&[0.0, 0.0, 0.0, 0.0])),
             }
             debug_assert_eq!(params_bytes.len(), 32);
-            // **★ uniform 尺寸必须** 32 字节** ✗ ★**（**第 459 轮修正 ✓）：
-            //   **∴ 症状（**实测 ✓）✗**：**`Queue::write_buffer` 报
             //     「**Copy of 0..32 would end up overrunning the bounds of the
-            //       Destination buffer of size 16**」**✗
-            //     ⇒ **∴ 因为**加了 `vec4<f32>` 后**要 32 字节**✗
-            //       ⇒ **∴ 而**分配还是 16** ✓
-            //         ⇒ **∴ 于是**：**服务端**启动即崩** ✓ ★**** ✓✓
-            //   **∴ 现在 ✗**：**与** WGSL 的 `struct Params`（**4×u32 ＋ vec4<f32> ✓）一致** ✓ ★**** ✓✓
             let pb = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: 32,
@@ -1006,7 +814,6 @@ impl Quantizer {
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: None,
-                    // **★ 只量第一块 ✗ ★**（**∴ 索引会被后续块覆盖 ⇒ **∴ 量多次无意义** ✓）
                     timestamp_writes: if done == 0 {
                         ts_query
                             .as_ref()
@@ -1023,8 +830,6 @@ impl Quantizer {
                 pass.set_bind_group(0, &bind, &[]);
                 pass.dispatch_workgroups((take as u32).div_ceil(64), 1, 1);
             }
-            // **∴ 拷到**大 buffer 的 `done*4` 偏移**✗（**∴ 此时 `done` ＝ 本块之前的像素数 ✓）★
-            // **∴ 时间戳 2 ✗**：**第一块拷贝**之前** ✓（**∴ 只写一次 ✓ —— 与 pass 同理 ✓）★
             if time_copy && done == 0 {
                 if let Some(query) = ts_query.as_ref() {
                     enc.write_timestamp(query, 2);
@@ -1033,43 +838,31 @@ impl Quantizer {
             enc.copy_buffer_to_buffer(&dst, 0, &readback, (done * 4) as u64, (take * 4) as u64);
             done += take;
         }
-        // **∴ 时间戳 3 ✗**：**最后一次拷贝**之后** ✓ ⇒ **∴ 于是** `[2,3]` ＝ **全部拷贝的 GPU 时间** ✓ ★
         if time_copy {
             if let Some(query) = ts_query.as_ref() {
                 enc.write_timestamp(query, 3);
             }
         }
-        // **★ 一次提交 ＋ 一次等待 ✗ ★**（**∴ 第 284 轮：**快 88.6% ✓）
         // **∴ 分段②：提交（**submit ＋ 一次 poll ✓）★
         let t_sub = Instant::now();
-        // **∴ resolve 必须在**提交之前**✗（**∴ 它**也是编码命令 ✓）★
         if let (Some(query), Some(resolve), Some(read)) =
             (ts_query.as_ref(), ts_resolve.as_ref(), ts_read.as_ref())
         {
-            // **∴ 数一数写了几个时间戳 ✗**（**∴ 4 个**＝ 含拷贝 ✓；**2 个**＝ 只有 compute ✓）★
             let stamps = if time_copy { 4 } else { 2 };
             enc.resolve_query_set(query, 0..stamps, resolve, 0);
-            // **∴ 再拷进可映射的那张 ✗**（**∴ 因为** `resolve` **不能**同时可映射 ✓）★
             enc.copy_buffer_to_buffer(resolve, 0, read, 0, stamps as u64 * 8);
         }
         self.queue.submit(Some(enc.finish()));
-        // **★ 不阻塞 ✗ ★**（**第 471 轮 ✓）：**真正的同步在下面 `map_async` 的 await ✓
         let _ = self.device.poll(wgpu::PollType::Poll);
         submit_ns += t_sub.elapsed().as_nanos() as u64;
 
-        // **∴ 分段③：读回（**一次 map ＋ 一次等待 ✓）★
         let t_rb = Instant::now();
-        // **★ 一次 map ＋ 一次等待 ＋ 一次拷贝 ✗ ★**（**第 585 轮 ✓）
         let mut out: Vec<u8> = Vec::with_capacity(count * 4);
-        // **∴ 超时标志 ✗**（**∴ 一旦**置位 ⇒ **∴ 后面**不再拷贝 ✓）★
         let mut readback_timed_out = false;
         {
             let slice = readback.slice(..);
             let signal = std::sync::Arc::new(OnceSignal::new(&self.device));
             let signal_in_cb = std::sync::Arc::clone(&signal);
-            // **map 结果不能丢** ✓（审计 P3 #4）：此前回调签名是 `|_r|` ✗ ——
-            // 设备丢失时回调带着 `Err(MapError)` 来 ✗，后面照样 `get_mapped_range`
-            // ⇒ panic ✗ 而非干净降级 ✗。现在把 Err 存进共享格 ✓，与 blur 路形态统一 ✓。
             let map_error =
                 std::sync::Arc::new(std::sync::Mutex::new(None::<wgpu::BufferAsyncError>));
             let map_error_in_cb = std::sync::Arc::clone(&map_error);
@@ -1082,24 +875,8 @@ impl Quantizer {
                 signal_in_cb.signal();
             });
             let _ = self.device.poll(wgpu::PollType::Poll);
-            // **★★★ 第 817 轮：**改成**有间隔的阻塞等待 ＋ 超时**** ✗ ★★★**
-            //   ＋ **∴ 用户指出 ✗**：**原来**在 `block_on` 里 `yield_now()` 忙等 ⇒ **∴ CPU** 100% 空转** ✓
-            //     ＋ **∴ 且**没有**超时**✗ ⇒ **∴ GPU hang 了**就永远卡死** ✓ ★★
-            //   ＋ **∴ 现在 ✗**：**200 µs 醒一次 ＋ **30 秒总上限** ✗
-            //     ⇒ **∴ 超时 ⇒ **打印 ＋ 返回**已拿到的部分**✗（**∴ 调用方**按长度不足 ⇒ **∴ 回退 CPU** ✓）★
-            // **★★★ 第 246 轮：**读回等待期间**主机到底在不在等**** ✗ ★★★**（**待办 2c 的前置 ✓）
-            //   ＋ **∴ 为什么必须先量这个 ✗**：**2c（**双缓冲／in-flight ✓）**能省多少**✗
-            //     ⇒ **∴ 不取决于**等待有多长**✗ 而**取决于**：**等的时候**有没有别的事可做** ✓
             //   ＋ **∴ 而**本仓的结构**已给出半个答案 ✗**：**量化是**按带并行**的**（`render.rs:3903`
             //     的 `thread::scope` ⇒ 每个带各调一次 `render_accumulation` ✓）
-            //     ＋ **∴ 而**量化器**由一把**全局锁**串起来**（`buffer.rs:26` 的 `Mutex<Option<Quantizer>>` ✓）
-            //       ⇒ **∴ 于是**：**一个带在等 GPU 时 ⇒ **别的带**在跑自己的 CPU 活** ✓ ★
-            //         ⇒ **★ 所以**：**那 81 ms 有可能**已经被并行带**掩盖掉了** ✗
-            //           ⇒ **∴ 若**真是这样 ⇒ **∴ 2c 的收益 ≈ 0**✗ 而**不是**那个 6.4% 的上限** ✓ ★★
-            //   ＋ **∴ 量法 ✗**：**读 `/proc/self/stat` 的 `utime+stime`**（**全部线程之和 ✓）
-            //     ⇒ **∴ 等待期间它的增量 ÷ 等待时长 ＝**等待期的有效并行度** ✓
-            //       ⇒ **∴ ≈ 0 ⇒ **整机在等**（**可重叠窗口 ≈ 100% ✓）
-            //         ＋ **∴ ≈ 1 以上 ⇒ **别的线程在干活 ⇒ 等待**已被掩盖** ✓ ★★
             let cpu_before = if probe_on { process_cpu_ns() } else { None };
             let t_wait = std::time::Instant::now();
             let ok = signal.wait_timeout(
@@ -1117,21 +894,15 @@ impl Quantizer {
                 }
             }
             if !ok {
-                // **∴ 超时 ⇒ **∴ 不**静默 ⇒ **∴ 说出来** ✓（**∴ 本会话的纪律 ✓）★★
                 eprintln!(
                     "  ⏭ GPU 读回超时（30 秒，{} 块）⇒ **∴ 本次**按不可用处理** ⇒ **∴ 调用方**回退 CPU**",
                     STAGE_CALLS.load(std::sync::atomic::Ordering::Relaxed)
                 );
-                // **∴ 不能 `break` ✗**（**`async` 里不合法 ⇒ `error[E0267]` ✓）★
-                //   ＋ **∴ 所以**用**标志位**✗ ⇒ **∴ 于是**后面**跳过这次拷贝** ✓
                 readback_timed_out = true;
             }
             if !readback_timed_out {
                 let map_failed = map_error.lock().map(|cell| cell.is_some()).unwrap_or(false);
                 if map_failed {
-                    // **map 失败 ⇒ 设备丢失形态** ✓（审计 P3 #4）：不碰 `get_mapped_range`
-                    //（会 panic ✗）⇒ `out` 保持为空 ✓ ⇒ 调用方按「长度不足」回退 CPU ✓
-                    //（与读回超时同路 ✓，不谎报成功 ✓）。
                     eprintln!("  ⏭ GPU map 失败（设备丢失？）⇒ 本次按不可用处理 ⇒ 调用方回退 CPU");
                 } else {
                     let mapped = slice.get_mapped_range();
@@ -1140,18 +911,15 @@ impl Quantizer {
             }
         }
         readback.unmap();
-        // **∴ 放回池 ✗**（**∴ 数据已拷进 `out` ⇒ **复用安全** ✓）★
         if pool_on {
             if let Ok(mut slot) = self.readback_pool.lock() {
                 *slot = Some((want, readback));
             }
         }
         readback_ns += t_rb.elapsed().as_nanos() as u64;
-        // **∴ 写静态 ✗**：**每次覆盖 ⇒ 读的就是**最近一次** ✓
         STAGE_UPLOAD_NS.store(upload_ns, std::sync::atomic::Ordering::Relaxed);
         STAGE_SUBMIT_NS.store(submit_ns, std::sync::atomic::Ordering::Relaxed);
         STAGE_READBACK_NS.store(readback_ns, std::sync::atomic::Ordering::Relaxed);
-        // **★ 读回 GPU 侧纳秒 ✗ ★**（**∴ wgpu 26 没有 `get_results` ⇒ **resolve → map** ✓）
         if let Some(read) = ts_read.as_ref() {
             let slice = read.slice(..);
             let (tx, rx) = std::sync::mpsc::channel();
@@ -1159,9 +927,6 @@ impl Quantizer {
                 let _ = tx.send(result);
             });
             let _ = self.device.poll(wgpu::PollType::Wait);
-            // **map 结果必须看** ✓（审计 P3 #4）：此前只看「回调 fired」（`rx.recv().is_ok()` ✗）——
-            // 设备丢失时回调带着 Err 来 ⇒ `get_mapped_range` 会 panic ✗。统一成 blur 路形态：
-            // Err ⇒ 本次时间戳缺失 ✓（不读数、不 unmap —— map 失败后缓冲已不处于 mapped 态 ✓）。
             if matches!(rx.recv(), Ok(Ok(()))) {
                 let data = slice.get_mapped_range();
                 if data.len() >= 16 {
@@ -1169,10 +934,6 @@ impl Quantizer {
                     let end = u64::from_le_bytes(data[8..16].try_into().unwrap_or([0; 8]));
                     let ns = end.saturating_sub(start);
                     STAGE_GPU_NS.store(ns, std::sync::atomic::Ordering::Relaxed);
-                    // **∴ 时间戳 2／3 ✗**：**拷贝那一段** ✓（**∴ 第 246 轮 ✓；待办 2b ✓）★
-                    //   ＋ **∴ 语义 ✗**：**它是** GPU 执行全部 `copy_buffer_to_buffer` 的时间**✗
-                    //     ⇒ **∴ 而**它**落在** host 侧的 `readback` 窗口**里** ✓
-                    //       ⇒ **∴ 所以**：**两者**不能相加**✗（**∴ 那**会重复计 ✓）★
                     let copy_ns = if data.len() >= 32 {
                         let cs = u64::from_le_bytes(data[16..24].try_into().unwrap_or([0; 8]));
                         let ce = u64::from_le_bytes(data[24..32].try_into().unwrap_or([0; 8]));
@@ -1198,7 +959,6 @@ impl Quantizer {
                         waited as f64 / 1e6,
                         waited_cpu as f64 / 1e6,
                         parallelism,
-                        // **∴ 判读口径写在输出里 ✗**（**∴ 于是**读日志的人**不会误读 ✓）★
                         if parallelism < 0.25 {
                             "（**等待期整机基本在等 ⇒ **可重叠窗口 ≈ 等待全长** ✓）"
                         } else {
@@ -1221,23 +981,10 @@ impl Quantizer {
 
 /// **∴ 极简 `block_on` ✗**（**∴ 不引入 `pollster` ✓）
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
-    // **★★★ 第 818 轮：**去掉忙等 ＋ 加超时**** ✗ ★★★**
-    //   ＋ **∴ 用户指出（**原文 ✓）**✗**：
-    //     ⇒ **∴ ①** 「**`block_on` 忙等待（**最嚴重 ✓）**✗**：
-    //       **∴ `Waker::noop()` ＋ `std::thread::yield_now()` ⇒ **∴ 等 GPU 时** CPU 100% 空转** ✓
-    //         ＋ **∴ ②** 「**GPU 等待**無超時**✗ ⇒ **∴ hang 了就**永远卡死** ✓
-    //   ＋ **∴ 为什么原来那样写 ✗**（**读代码才知道 ✓）★**：
-    //     **∴ 本仓的 future**自己驱动 device**✗（**`readback` 里每轮 `poll(Poll)` ✓）
-    //       ⇒ **∴ 所以**：**`Waker::noop()` **不会**卡死**✗ 而**只**让等待变成忙等** ✓ ★★
-    //   ＋ **∴ 所以修法 ✗**：**保留"自己轮询"的形态**✗ 而**把 `yield_now` 换成**短睡**** ✓
-    //     ⇒ **∴ ①** **CPU 占用**大降**（**∴ 因为**不再**每轮**抢调度 ✓）
-    //       ＋ **∴ ②** **加**总时限**✗ ⇒ **∴ 于是**超时**必然发生 ＋ **可降级** ✓ ★★★
-    //         ＋ **∴ 而** `poll` **仍然每轮调用**✗ ⇒ **∴ 驱动语义**不变** ✓
     use std::task::{Context, Poll};
     let waker = std::task::Waker::noop();
     let mut cx = Context::from_waker(waker);
     let mut fut = Box::pin(fut);
-    // **∴ 上限 60 秒 ✗**（**∴ 远大于**任何实测帧时间 ⇒ **∴ 只在 hang 时触发 ✓）★
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let step = std::time::Duration::from_micros(200);
     loop {
@@ -1245,12 +992,8 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
             return v;
         }
         if std::time::Instant::now() >= deadline {
-            // **∴ 超时 ⇒ **∴ 必须**说出来**✗ 而**不**静默** ✓（**∴ 本会话的纪律 ✓）★
-            //   ＋ **∴ 而**这里**没有**默认值可返回**✗ ⇒ **∴ 所以**：**如实 panic 并**写清原因** ✓
-            //     ⇒ **∴ 那**比"永远卡死"好**✗（**∴ 至少**有栈 ＋ 有原因 ✓）★★★
             panic!("GPU future 超过 60 秒未完成 ⇒ **∴ 视为** GPU 卡死**（**第 818 轮加的超时 ✓）");
         }
-        // **∴ 短睡替代 `yield_now` ✗**（**∴ 于是**不烧 CPU ✓）★★★
         std::thread::sleep(step);
     }
 }
@@ -1366,14 +1109,10 @@ impl OnceSignal {
     ///
     /// **∴ 返回值 ✗**：**`true` ＝ 就绪**｜**`false` ＝ 超时** ✓（**∴ 调用方**据此降级 CPU ✓）★
     fn wait_timeout(&self, deadline: std::time::Instant, interval: std::time::Duration) -> bool {
-        // **∴ 形态很简 ✗**：**每轮**先查标志 ⇒ **poll 一次**（**驱动回调 ✓）⇒ 再查 ⇒ 睡一小段** ✓
-        //   ＋ **∴ 为什么**不需要 waker ✗**：**本循环**自己 poll device**✗
-        //     ⇒ **∴ 唤醒**只**缩短延迟**✗ 而**不**是**必需** ✓（**∴ 读原实现**才看清 ✓）★★
         loop {
             if self.ready.load(std::sync::atomic::Ordering::Acquire) {
                 return true;
             }
-            // **∴ 驱动一次 ✗**（**∴ 只有** poll 会触发 map 回调 ✓）
             let _ = self.device.poll(wgpu::PollType::Poll);
             if self.ready.load(std::sync::atomic::Ordering::Acquire) {
                 return true;
@@ -1381,16 +1120,10 @@ impl OnceSignal {
             if std::time::Instant::now() >= deadline {
                 return false; // **∴ 超时 ⇒ **∴ 调用方**降级 CPU** ✓ ★
             }
-            // **∴ 睡一小段 ✗**（**∴ 替代** `thread::yield_now()` ⇒ **∴ 不**烧 CPU ✓）★★★
             std::thread::sleep(interval);
         }
     }
 
-    // **∴ `wait()` 已**删除** ✗**（**第 818 轮 ✓）★
-    //   ＋ **∴ 为什么 ✗**：**读回路径改用了 `wait_timeout`**✗ ⇒ **∴ 它**成了**死代码**
-    //     ＋ **∴ 而** clippy `-D warnings` **把**"never used"**当硬失败** ✓ ★
-    //   ＋ **∴ 若**将来有别的 future 需要 async 形态**✗
-    //     ⇒ **∴ 那时**再包一层 `poll_fn` ＋ `wait_timeout`** ✓（**∴ 不要**留死代码 ✓）★
 }
 
 #[cfg(test)]
@@ -1409,19 +1142,12 @@ mod tests {
         );
         assert_eq!(threshold_for(DeviceClass::Integrated), GPU_MIN_PIXELS);
         assert_eq!(threshold_for(DeviceClass::Virtual), GPU_MIN_PIXELS);
-        // **★ 软件渲染**绝不**享受激进阈值** ✓（**∴ 第 318 轮的教训 ✓）
         assert_eq!(
             threshold_for(DeviceClass::Cpu),
             GPU_MIN_PIXELS,
             "llvmpipe 不是加速"
         );
         assert_eq!(threshold_for(DeviceClass::Other), GPU_MIN_PIXELS);
-        // **∴ 且**：**独显那档**必须**严格小于**保守档**
-        // **∴ 第 795 轮改写 ✗**：**旧断言是 `Discrete < GPU_MIN_PIXELS`**✗
-        //   ＋ **∴ 而**实测把 `Discrete` 定在 **1 048 576**✗ ⇒ **∴ 它**与 `GPU_MIN_PIXELS`（**1 000 000 ✓）
-        //     **是**同一个量级**✗（**∴ 差 4.9% ✓）⇒ **∴ 所以**旧关系**不再成立** ✓ ★★
-        //   **∴ 新的关系（**由实测得到 ✓）★**：**独显的阈值**比其它类别**低**』
-        //     ＋ **∴ 而**它与 `GPU_MIN_PIXELS` 的**差距**应当**在 10% 以内** ✓（**∴ 那**是"同一个量级" ✓）★
         assert!(threshold_for(DeviceClass::Discrete) < GPU_MIN_PIXELS * 11 / 10);
     }
 
@@ -1458,14 +1184,8 @@ mod tests {
 
     #[test]
     fn boundaries_are_closed() {
-        // **★ 第 795 轮重定 ✗ ★**：**独显那档改到 1 048 576（**＝ 1024² ✓）
-        //   ＋ **∴ 依据 ✗**：**L4 上 15 轮 ＋ 干净负载的实测**✗
-        //     ⇒ **∴ ≤ 724² 两路**等价** ✗ 而 **1024² 起 GPU **显著更快**（**0.81× ✓）★
-        //   ＋ **∴ 而**第 584 轮的 22 500 **只有 3 轮**✗ ⇒ **∴ 它**自己标注了「**需要更多轮数据**」 ✓
-        //   ＋ **∴ 所以**边界断言跟着走** ✓（**∴ 下面三处都改成新值 ✓）★
         assert!(should_use_gpu_on(DeviceClass::Discrete, 1_048_576));
         assert!(!should_use_gpu_on(DeviceClass::Discrete, 1_048_575));
-        // **∴ 而**旧的 10 000 与 22 500 ✗ 现在**都不该**再触发独显 ✓
         assert!(!should_use_gpu_on(DeviceClass::Discrete, 10_000));
         assert!(!should_use_gpu_on(DeviceClass::Discrete, 22_500));
         assert!(should_use_gpu_on(DeviceClass::Integrated, GPU_MIN_PIXELS));
@@ -1473,46 +1193,14 @@ mod tests {
             DeviceClass::Integrated,
             GPU_MIN_PIXELS - 1
         ));
-        // **★ 分档的意义 ✗ ★**（**第 722 轮改写 ✓）：
-        //   **∴ 核显阈值从 30 000 提到 **1 M** 后 ✗**：
-        //     **∴ 原来的 `30_000 ⇒ 集显也走` 断言**✗ 就**不再成立** ✓
-        //       ＋ **∴ 所以**：**改用**参数化 ＋ **显式的分档对照** ✓ ★
-        //   **∴ 分档对照（**100 000 ✓）✗**：
-        //     **∴ 独显（**阈值 22 500 ✓）⇒ **走** ✗ ＋ **∴ 核显（**阈值 1 M ✓）⇒ **不走** ✓
-        //       ⇒ **∴ 那**正是**分档的意义** ✓ ★
-        // **∴ 分档对照的数必须**在新阈值之上** ✗**（**第 795 轮 ✓）：
-        //   ＋ **∴ 旧的 100 000 ✗** 现在**低于独显阈值 1 048 576**✗ ⇒ **∴ 它**不再能演示分档** ✓ ★
-        //     ⇒ **∴ 改用 2 000 000**✗（**∴ 它**在**两档阈值之上** ✓）★
         assert!(should_use_gpu_on(DeviceClass::Discrete, 2_000_000));
         assert!(should_use_gpu_on(DeviceClass::Integrated, 2_000_000));
-        // **∴ 而**在两档阈值**之下**的数 ⇒ **∴ 两者都不走** ✓
         assert!(!should_use_gpu_on(DeviceClass::Discrete, 12_000));
         assert!(!should_use_gpu_on(DeviceClass::Integrated, 12_000));
-        // **∴ 我在这里**写反过一次** ✗**（**第 795 轮；**被本测试**当场抓住** ✓）★
-        //   **∴ 我写了 ✗**：`assert!(should_use_gpu_on(Discrete, 500_000))`
-        //     ＋ **∴ 而** `500_000 < 1_048_576`**✗ ⇒ **∴ 它**本来**不该走** ✓
-        //       ＋ **∴ 所以**：**「**判据要能红**」在这里**再次**救了我** ✓ ★★
-        //   **∴ 而**两档阈值**几乎相同 ✗**：**独显 1 048 576 ／ 核显 1 000 000**✗（**差 **4.9%** ✓）
-        //     ⇒ **∴ 所以**演示分档**必须用**落在**两者之间**的数**✗
-        //       ⇒ **∴ 即** `1_020_000`**✗（**∴ 独显走 ✗ 而**核显不走 ✓）★
         assert!(!should_use_gpu_on(DeviceClass::Discrete, 500_000));
         assert!(!should_use_gpu_on(DeviceClass::Integrated, 500_000));
-        // **★★★ 我在这一小段里**连错三次** ✗ ★★★**（**第 795–797 轮；**每次都被本测试抓住** ✓）★
-        //   **∴ 错法① ✗**：`assert!(should_use_gpu_on(Discrete, 500_000))`
-        //     ＋ **∴ 而** `500_000 < 1_048_576`**✗ ⇒ **∴ 它**不该走** ✓ ★
-        //   **∴ 错法② ✗**：`1_020_000` 想演示分档 ＋ **∴ 而**它**仍小于 1_048_576** ✓ ★
-        //   **∴ 错法③ ✗**：`1_024_288` 想落在"两档之间"
-        //     ＋ **∴ 而** `threshold_for(Discrete) ＝ 1_048_576`
-        //       **大于** `threshold_for(Integrated) ＝ 1_000_000`** ✓
-        //         ⇒ **∴ 所以**：**核显**更早走 ✗ 而**独显**更晚走** ⇒ **∴ "两档之间"那个区间**压根不存在** ✓ ★★★
-        //           ＋ **∴ 那**是一个**真实的冲突**✗ ⇒ **∴ 它**记录在下面那条 `#[ignore]` 测试里** ✓
-        //   **∴ 所以这里只断言**源码确实成立的事** ✗**：**✓** ★
-        //     ⇒ **∴ ①** 独显阈值上 ⇒ **两者都走** ✓
-        //       ⇒ **∴ ②** 远低于两档 ⇒ **两者都不走** ✓
         assert!(should_use_gpu_on(DeviceClass::Discrete, 1_048_576));
         assert!(should_use_gpu_on(DeviceClass::Integrated, 1_048_576));
-        // **∴ 而**旧时代（**`Discrete ＝ 22_500` ✓）的**23 000 分档演示**✗ 现在**不再成立** ✓
-        //   ＋ **∴ 因为**新阈值 1 048 576 之下**两者都不走** ✓ ★
         assert!(!should_use_gpu_on(DeviceClass::Discrete, 23_000));
         assert!(!should_use_gpu_on(DeviceClass::Integrated, 23_000));
     }
@@ -1567,17 +1255,6 @@ pub const fn f16_path_name(path: F16Path) -> &'static str {
 
 #[cfg(test)]
 mod chunk_cap_tests {
-    // **★★★ 分块上限必须**停在实测最优处** ✗ ★★★**（**第 620 轮改写 ✓；目标第 4 条 ✓）
-    //   **∴ 为什么改写 ✗**：**第 540 轮的原判据断言
-    //     「**独显上限必须严格大于核显** ⇒ 否则自适应是假的**」✗
-    //     ＋ **∴ 而那**在当时是**推理**（**"独显显存结构不同" ✓）**
-    //       ＋ **∴ 而**第 620 轮**真 L4 上的扫描（**4K，各 5 轮 ⇒ 4 有效，带墙钟 ✓）✗**：
-    //         **∴ 4 MiB**：中位 ★1399★ ms｜**∴ 32 MiB**：中位 1584 ms
-    //           ⇒ **★ 独显上 **4 MiB 也最优**（**32 MiB 差 13.2% ✓）★
-    //             ＋ **∴ 所以**：**两档同值 ⇒ **原判据的前提被实测推翻** ✓ ★
-    //   **∴ 新判据仍然**能红**** ✗（**∴ 保留价值 ✓）**：
-    //     **∴ 若**有人把独显档改**大**（**∴ 如**回到 32 MiB ✓）⇒ **∴ 立刻红** ✓ ★
-    //   **∴ 与第 496 轮一致 ✗**：**4 MiB（1831 ms）优于自适应 64 MiB（1936 ms ✓）★
     use super::*;
 
     #[test]
@@ -1603,7 +1280,6 @@ mod chunk_cap_tests {
             conservative,
             "未知也取保守档"
         );
-        // **★ 独显档的断言（**第 620 轮实测 ✓）★**
         let discrete = chunk_bytes_cap(DeviceClass::Discrete);
         assert_eq!(
             discrete, conservative,
@@ -1644,21 +1320,14 @@ pub const fn should_time_gpu(features: wgpu::Features, probe_on: bool) -> bool {
 
 #[cfg(test)]
 mod process_cpu_tests {
-    // **★ `/proc/self/stat` 的解析**必须有牙**✗ ★**（**第 246 轮 ✓）
-    //   **∴ 为什么值得一条测试 ✗**：**字段索引错一位 ⇒ **读到的就是别的数**✗
-    //     而**函数签名（`Option<u64>` ✓）**照样是 Some** ✓ ⇒ **∴ 编译与类型都拦不住** ✓ ★
-    //   **∴ 判据 ✗**：**忙等 ~60 ms ⇒ 增量必须落在 [10 ms, 5 s] 之内** ✓
-    //     ⇒ **∴ 索引错**（**如读到 starttime／vsize ✓）⇒ **必然**落在区间外** ✓ ★★
     use super::*;
 
     #[test]
     fn the_process_cpu_reading_moves_with_real_work() {
         let Some(before) = process_cpu_ns() else {
-            // **∴ 非 Linux ⇒ **如实跳过**✗ 而**不是**假装通过** ✓（**∴ 本仓的纪律 ✓）★
             eprintln!("⏭ 非 Linux ⇒ /proc/self/stat 不可用 ⇒ 本判据无可判");
             return;
         };
-        // **∴ 真的烧一点 CPU ✗**（**∴ 不能只看"变大了" ⇒ 那**睡眠也会通过 ✓）★
         let started = std::time::Instant::now();
         let mut acc: u64 = 1;
         while started.elapsed() < std::time::Duration::from_millis(60) {
@@ -1679,27 +1348,20 @@ mod process_cpu_tests {
 
 #[cfg(test)]
 mod f16_path_tests {
-    // **★ 选路必须**跟随 `SHADER_F16`**✗ ★**（**第 544 轮 ✓；目标第 10 条 ✓）
-    //   **∴ 为什么必须 ✗**：**本机与 L4 上 `SHADER_F16` 都是 `false`** ✓
-    //     ⇒ **∴ 所以**：**必须选**手写路** ✓
-    //       ＋ **∴ 而**若选路**恒为某一个值**✗ ⇒ **∴ 那**它**就不是选路** ✓ ★
     use super::*;
 
     #[test]
     fn the_f16_path_follows_the_adapter_capability() {
-        // **∴ 本机实测：没有 `SHADER_F16`** ✓ ⇒ **∴ 必须走手写** ✓ ★
         assert_eq!(
             f16_path(wgpu::Features::empty()),
             F16Path::Emulated,
             "不支持 SHADER_F16 ⇒ 必须选手写路"
         );
-        // **∴ 支持时 ⇒ 选原生** ✓（**∴ 虽然原生 WGSL 还没写 ⇒ **∴ 判据会提醒 ✓）
         assert_eq!(
             f16_path(wgpu::Features::SHADER_F16),
             F16Path::Native,
             "支持 SHADER_F16 ⇒ 应当选原生路（**∴ 并补上原生 WGSL ✓）"
         );
-        // **∴ 两条路的名字必须不同**（**∴ 可见性 ✓）
         assert_ne!(
             f16_path_name(F16Path::Native),
             f16_path_name(F16Path::Emulated)
@@ -1709,10 +1371,6 @@ mod f16_path_tests {
 
 #[cfg(test)]
 mod gpu_timestamp_gate_tests {
-    // **★ 时间戳查询必须**双条件门控**✗ ★**（**第 546 轮 ✓；目标第 9 条 ✓）
-    //   **∴ 为什么 ✗**：**它每次提交要多一次 resolve ＋ map 等待** ✓
-    //     ⇒ **∴ 若**进了生产路 ⇒ **∴ 那**就是**白给的开销** ✓
-    //       ＋ **∴ 而**不支持该特性的适配器上**根本不能建 `QuerySet`** ✓ ★
     use super::*;
 
     #[test]
@@ -1733,17 +1391,9 @@ mod gpu_timestamp_gate_tests {
     }
 }
 
-// **★★★ GPU 合成：切片 1（Normal）✗ ★★★**（**第 626 轮 ✓；目标第 11 条 ✓）
 //
-// **∴ 为什么单独一个 impl 块 ✗**：**Rust**允许**多个 `impl`**✗
-//   ＋ **∴ 而**原文件**极大（**4000+ 行 ✓）⇒ **∴ 追加**零风险** ✓
-//     ＋ **∴ 且**不碰**任何既有代码 ✓ ★
 //
-// **∴ 与 `quantize` 的关系 ✗**：**共用**同一个 `Quantizer`（**∴ 即**同一个 device／queue ✓）
-//   ⇒ **∴ 从而**：**将来**合成与量化**能**在同一个提交里**连起来** ✓（**∴ 那**正是第 11 条的目标 ✓）★
 //
-// **★ wasm32 门控 ✗ ★**：**本会话的教训（**静态量／GPU 类型在 wasm 上不合法 ✓）
-//   ⇒ **∴ 所以**：**整个块**只在**非 wasm32** 编译 ✓ ★
 #[cfg(not(target_arch = "wasm32"))]
 impl Quantizer {
     /// **★ 用 GPU 做 source-over 合成（**Normal ✓）✗ ★**
@@ -1815,7 +1465,6 @@ impl Quantizer {
         if pixels.len() != count * 4 {
             return None;
         }
-        // **∴ 核：与 `filter.rs::gaussian_blur` **逐字相同**✗**（**∴ 公式 ＋ 归一化顺序 ✓）★
         let radius = (sigma * 3.0).ceil().max(1.0) as i32;
         let mut kernel = Vec::with_capacity((radius * 2 + 1) as usize);
         let mut sum = 0.0f32;
@@ -1832,10 +1481,6 @@ impl Quantizer {
 
     /// **∴ 两个 pass 的实际执行 ✗**（**∴ 水平 ⇒ 中间 ⇒ 垂直 ⇒ 输出 ✓）★
     // **∴ `allow(too_many_lines)` ✗**（**∴ 第 698 轮 ✓）：
-    //   **∴ 为什么 ✗**：**本函数约 130 行**（**∴ 与 `composite_async` 同规模 ✓）
-    //     ＋ **∴ 而** clippy 默认阈值 100**✗ ⇒ **∴ 于是**它**会报** `too_many_lines`** ✓
-    //       ＋ **∴ 而**拆分它**会**打断 WGSL 与 host 的**逐字段对应**✗（**∴ 那**是逐位一致的前提 ✓）
-    //         ⇒ **∴ 所以**保留整体 ＋ **显式 allow** ✓（**∴ 与 `composite_async` 一致 ✓）★
     #[allow(clippy::too_many_lines)]
     #[allow(clippy::too_many_arguments)]
     async fn blur_async(
@@ -1875,8 +1520,6 @@ impl Quantizer {
                     },
                 ],
             });
-        // **★ 走池 ✗ ★**（**第 715 轮 ✓）：**滤镜**是**唯一正向收益**的路**✗
-        //   ＋ **∴ 所以**：**池化**对它**最有用** ✓ ★
         let make = |label: &str, usage: wgpu::BufferUsages, size: u64| {
             let _ = label;
             self.take_buffer(size, usage)
@@ -1907,7 +1550,6 @@ impl Quantizer {
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             kernel_bytes,
         );
-        // **∴ uniform ＝ 4×u32 ＝ 16 B ✓**（**与 WGSL 的 `Params` 逐字段对应 ✓）★
         let b_params = make(
             "blur-params",
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -1949,7 +1591,6 @@ impl Quantizer {
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        // **∴ 两个 entry point ⇒ 两个 pipeline ✓** ★
         for (entry, src, dst) in [("horizontal", &b_src, &b_mid), ("vertical", &b_mid, &b_out)] {
             let pipeline = self
                 .device
@@ -1993,7 +1634,6 @@ impl Quantizer {
             bytes_to_f32s(&data)
         };
         b_read.unmap();
-        // **∴ 放回池 ✗**（**∴ 数据已拷进 `out` ⇒ **复用安全** ✓）★
         self.put_buffer(bytes, usage_src, b_src);
         self.put_buffer(bytes, usage_mid, b_mid);
         self.put_buffer(bytes, usage_out, b_out);
@@ -2058,9 +1698,6 @@ impl Quantizer {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 cache: None,
             });
-        // **★ 走池 ✗ ★**（**目标第 11 条后续 ✓；**第 715 轮 ✓）：
-        //   **∴ 为什么 ✗**：**第 79 轮实测 ⇒ **4K 合成 570 ms 里约 338 ms** 是**分配 ＋ dispatch ＋ 等待** ✓
-        //     ＋ **∴ 所以**：**每帧**新建 5 张 buffer**✗ 是**主要开销** ✓ ★
         let make = |label: &str, usage: wgpu::BufferUsages, size: u64| {
             let _ = label;
             self.take_buffer(size, usage)
@@ -2072,7 +1709,6 @@ impl Quantizer {
         let b_dst = make("composite-dst", usage_src, bytes);
         let b_out = make("composite-out", usage_out, bytes);
         let b_read = make("composite-read", usage_read, bytes);
-        // **∴ uniform 必须** 32 字节**✗（**与 `Params` 逐字段对应 ✓）★
         let b_params = make(
             "composite-params",
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -2082,7 +1718,6 @@ impl Quantizer {
             .write_buffer(&b_src, 0, f32s_to_bytes(src).as_slice());
         self.queue
             .write_buffer(&b_dst, 0, f32s_to_bytes(dst).as_slice());
-        // **∴ uniform ＝ 4×u32 ＋ vec4<f32> ＝ 32 B ✓**（**与 `Params` 逐字段对应 ✓）★
         let mut params = u32s_to_bytes(&[pixels as u32, mode, 0, 0]);
         params.extend_from_slice(&f32s_to_bytes(&[opacity, 0.0, 0.0, 0.0]));
         debug_assert_eq!(params.len(), 32);
@@ -2130,9 +1765,6 @@ impl Quantizer {
             let _ = tx.send(r);
         });
         let _ = self.device.poll(wgpu::PollType::Wait);
-        // **map 结果必须看** ✓（审计 P3 #4）：此前只看「回调 fired」（`rx.recv().is_err()` 才返回 ✗）——
-        // 设备丢失时回调带着 Err 来 ⇒ `get_mapped_range` 会 panic ✗。与 blur 路同形：
-        // Err ⇒ 回 None 降级 ✓（不读数、不 unmap —— map 失败后缓冲已不处于 mapped 态 ✓）。
         if !matches!(rx.recv(), Ok(Ok(()))) {
             return None;
         }
@@ -2143,7 +1775,6 @@ impl Quantizer {
         }
         drop(mapped);
         b_read.unmap();
-        // **∴ 放回池 ✗**（**∴ 数据已拷进 `out` ⇒ **复用安全** ✓）★
         self.put_buffer(bytes, usage_src, b_src);
         self.put_buffer(bytes, usage_src, b_dst);
         self.put_buffer(bytes, usage_out, b_out);

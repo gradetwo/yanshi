@@ -103,7 +103,6 @@ fn banding_document(size: u32) -> DocumentState {
 
     // 大筆觸：從頂部到底部的垂直線，size=80，必跨 band 邊界。
     // appearance 帶有限墨量 paint（reservoir 沿筆跡耗墨）+ grain 紋理。
-    // 320px / 4 workers ⇒ 每 band 約 80 行；筆觸半徑 40，padding=0 時邊界處被裁。
     let mut points = Vec::new();
     let mut y = 8.0;
     while y < s - 8.0 {
@@ -144,8 +143,6 @@ fn serial_equals_parallel_with_big_brush_across_bands() {
     let a = serial.render_document(&state, &store).unwrap();
     let b = parallel.render_document(&state, &store).unwrap();
 
-    // **前置条件：并行必须真的分块** ✗（借 `tile_parallel.rs` 的口径 ✓）。
-    // 没有这条断言，本测试无法区分"没有 banding"与"根本没并行" ⇒ 可能是**空转的绿** ✓。
     eprintln!(
         "  [定性] serial.parallel_chunks={} parallel.parallel_chunks={}",
         a.stats.parallel_chunks, b.stats.parallel_chunks

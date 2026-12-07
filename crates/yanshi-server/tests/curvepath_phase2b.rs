@@ -212,7 +212,6 @@ fn fit_background_field_with_path_mask_fills_only_inside_the_path() {
     assert!(px(&before, 200, 100, 73)[0] < 60, "拟合前三角中心应是黑的");
     assert!(px(&before, 200, 20, 20)[0] < 60, "拟合前方块中心应是黑的");
 
-    // degree=0 ⇒ 用掩膜外样本均值（≈白）填满掩膜内。
     let fitted = call(
         &mut ws,
         "bg",
@@ -303,7 +302,6 @@ fn create_mask_type_alias_and_d_forms_match_kind_subpaths() {
             px(img, 200, 10, 10)
         );
     }
-    // 三种写法落库后是同一种形状 ⇒ 整幅逐字节一致。
     assert_eq!(a, b, "type+d 写法应与 kind+subpaths 逐像素一致");
     assert_eq!(a, c, "kind+d 写法应与 kind+subpaths 逐像素一致");
 }
@@ -318,17 +316,14 @@ fn create_mask_path_entry_errors_are_specific() {
             json!({"mask_id": "e1", "shape": {"kind": "path", "d": TRIANGLE_D, "subpaths": triangle_subpaths()}}),
             "只能给一个",
         ),
-        // type 别名什么都不给 ⇒ 校验必须照样触发（旧行为是绕过校验落库）。
         (
             json!({"mask_id": "e2", "shape": {"type": "path"}}),
             "必须给",
         ),
-        // d 语法坏 ⇒ 入口报错带原因，不落库。
         (
             json!({"mask_id": "e3", "shape": {"type": "path", "d": "M0 0 X9 9"}}),
             "d 非法",
         ),
-        // type 别名 + 坏 subpaths ⇒ 同一份校验的原话。
         (
             json!({"mask_id": "e4", "shape": {"type": "path", "subpaths": [
                 {"start": [0, 0], "segments": [{"op": "X", "to": [1, 1]}]}

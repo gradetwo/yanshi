@@ -5,13 +5,9 @@
 //
 // **判据**：
 //   ① 裸二进制启动失败：把 `yanshi-mcp` 拷进空临时目录（旁无 `assets/`，
-//      与仓库资产目录无任何相对路径关系）下跑 ⇒ 退出码非 0 + 报错含找过的路径；
-//   ② 有 assets ⇒ 启动正常 + `list_brushes` 的 `count > 0`
 //      且 `brushes_available === true`（只断 > 0，不断死笔刷数，笔刷数会变）；
-//   ③ 只有 `textures/`、没有 `brushes/` 的资产目录 ⇒ 启动正常 +
 //      `list_brushes` 的 `brushes_available === false` 且 `count === 0`。
 //
-// **变异**：把启动失败改成警告继续 ⇒ ① 红；`brushes_available` 恒 `true` ⇒ ③ 红。
 //
 // 用法：node scripts/tool-empty-brush-library.mjs
 //   （`run-criteria-local.sh` 会先重建 `target/release/yanshi-mcp` 并 export
@@ -40,7 +36,6 @@ const check = (ok, msg) => {
 };
 
 // **spawn 的环境必须清掉 `YANSHI_ASSETS_DIR`**：外面若有人设了它指向真资产目录，
-//   ① 臂的"裸二进制"就不再裸 ⇒ 会假绿。
 const cleanEnv = () => {
   const env = { ...process.env };
   delete env.YANSHI_ASSETS_DIR;
@@ -215,7 +210,6 @@ if (!(await thin.initialize())) {
 }
 thin.kill();
 
-// **临时目录由 `trackTemp` 在退出时清理** ✓（`scripts/lib/temp-dirs.mjs` ✓）。
 if (fails.length) {
   console.log(`\n  ✗ ${fails.length} 处不符（空笔刷库启动即报错）`);
   process.exit(1);

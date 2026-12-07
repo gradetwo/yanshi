@@ -1,33 +1,7 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的「读测三端点」与服务端**同一请求、同一答案** ✓**（台账「第 六百六十五 节」）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   同一个请求分别打到真服务端与本地 `api-local` ✓ ⇒ 比解析后的 JSON ✓（断结构不断字节 ✓）。
-//   **∴ 每一面都有判据自己算的那一份 ✗**（**∴ 不能只断「两边相等」**：两边同错时相等照样绿 ✓）：
-//   ① **`list_effects` 全字段与顺序**：`(layer_id, z_index, object_id)` 排序 ✓、
-//      隐藏**对象**（`visible:false`）与禁用对象（`enabled:false`）**都要在** ✓、
-//      `layer_id` 过滤（字符串／非字符串／不存在的层 ✓）✓；
-//   ② **`sample_colors` 一次区域渲染 ＋ 画布外**：区域按**夹到画布内**的包围盒 ✓
-//      （**§27 的 stride 坑 ✓**：同批里有一个画布外的远点 ⇒ 画布内的点仍要读出颜色 ✓）、
-//      `rgba:null` ＋ 警告逐字 ✓、六个参数错误逐字 ✓、小数坐标取 `floor` ✓；
-//   ③ **`get_histogram` 四个作用域**：整文档／选区／图层／图层×选区 ✓；
-//      通道与亮度桶**逐桶相等** ✓、摘要按桶**独立重算** ✓（恒等式，不是快照 ✓）；
-//   ④ **图层作用域的三处补偿**（**内核没有单层渲染通道 ⇒ 本地用合成原子 ✓**）：
-//      ① 隐藏层也要画（`visible:true` ✓ —— H1）；
-//      ② 组内层**不继承组不透明度**（`parent_id:null` ✓ —— L2 在 `G1{opacity:0.5}` 里，
-//         **不补偿 ⇒ alpha 128 ⇒ 红 ✓**）；
-//      ③ 纯调整层**不播种下方**（`clipping_mask:true` ✓ —— L3 的 invert 若播种 ⇒ 背景被反相）；
-//      ④ 已删层 ⇒ 只剩背景 ✓；
-//   ⑤ **合成原子不落盘** ✓：跑完图层作用域后比较两边日志条数与层级 `set_property` 计数 ✓
-//      —— **∴ 若合成原子被持久化 ⇒ 「读」改了文档 ✗ ⇒ 红 ✓**（**这是「读不带副作用」的断言 ✓**）；
-//   ⑥ **错误逐字**：不存在的层 404（`context.layer_id` ✓）／region 非法 400／
-//      region 与画布不相交 400（**逐字 Bbox Debug ✓**）✓。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 起一个并把地址放进 argv[2] ✓）
-//   ＋ **不过期的真 wasm 内核**（旧了就 `exit(3)` ✓，**前提不成立 ≠ 产品失败 ✓**）。
 //
-// **∴ 本地多出的诚实字段**（`server:false`）**不比** ✗ —— 它是「本地做到了什么」的说明 ✓；
-//   **共有的业务字段一律逐字比** ✓。
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -200,9 +174,6 @@ function compareBody(label, srv, loc) {
 const RECT = (x, y, w, h, color) => ({ geometry: { kind: "rect", bbox: { x, y, w, h } }, color });
 
 // ══ 前序：一层一对象，覆盖「组内层／隐藏层／已删层／纯调整层／纯滤镜层」════════════
-// **∴ 层序（z 升序）✗**：L6(0) L1(1) G1(2) L2(3) L3(4) L4(5) H1(6) L5(7 已删)
-//   ⇒ **∴ L3 在 L1 之上 ✓** ⇒ 它对下方合成做 invert ⇒ 红色矩形会变成青色 ✓（判据自己算 ✓）。
-//   ⇒ **∴ L6 在最下 ✓** ⇒ 它的 noise 只作用在背景上 ✓（不污染红色矩形 ✓）。
 const SETUP = [
   ["建底层的纯滤镜层 L6", "create_layer", { layer_id: "L6", name: "噪声层" }],
   ["L6 加禁止用滤镜 F2", "add_filter", { layer_id: "L6", object_id: "F2", name: "noise-F2",
@@ -290,12 +261,9 @@ for (const [label, tool, args] of SETUP) await setup(label, tool, args);
   compareBody("§A2 list_effects layer_id=L3", s, l);
   check(s.body && same((s.body.effects || []).map((e) => e.object_id), ["A1", "A2"]),
     `§A2 layer_id=L3 只应给 A1/A2 ✗ ${show(s.body && s.body.effects)}`);
-  // **∴ 类型校验在**入口**✗**（**`validate_args` ✓**）⇒ **∴ 非字符串**不是「当作没给」✗**，
-  //   而是「参数 layer_id 类型应为 string，实际为 number」✓（**handler 的 `optional_str` 走不到 ✓**）。
   const [s2, l2] = await both("list_effects", { layer_id: 123 });
   compareError("§A3 list_effects layer_id=123", s2, l2, 400, "invalid_argument",
     "参数 layer_id 类型应为 string，实际为 number");
-  // **∴ 未知参数也由入口拒 ✓**（**拼错的名字不许静默忽略 ✓**）。
   const [s5, l5] = await both("list_effects", { layers: "L3" });
   compareError("§A5 list_effects 未知参数 layers", s5, l5, 400, "invalid_argument",
     "list_effects 不接受参数 layers（拼写错误？）；可用参数：layer_id；框架级参数：doc_id, actor, session");
@@ -317,7 +285,6 @@ for (const [label, tool, args] of SETUP) await setup(label, tool, args);
   check(body.count === 3 && Array.isArray(body.samples) && body.samples.length === 3,
     `§B count 应为 3 ✗ ${show(body.count)}`);
   const sm = body.samples || [];
-  // **∴ 判据自己算的那一份 ✗**：L3 的反相对 L1 的红 (255,0,0) 是逐通道 255−x ✓ ⇒ 青 ✓。
   check(sm[0] && same(sm[0].rgba, [0, 255, 255, 255]),
     `§B (4,4) 应为反相后的青 [0,255,255,255] ✗ ${show(sm[0] && sm[0].rgba)}`);
   check(sm[1] && same(sm[1].rgba, [0, 255, 255, 255]),
@@ -346,8 +313,6 @@ for (const [label, tool, args] of SETUP) await setup(label, tool, args);
     `§B3 警告应点名 3 个点与画布 96×72 ✗ ${show(body.warnings)}`);
 }
 {
-  // **§27 的 stride 坑 ✓**：同批里有一个远在画布外的点 ⇒ 夹过包围盒后，
-  //   画布内的右下点仍要读得出（未夹 ⇒ offset 越界 ⇒ null ✗）。
   const [s, l] = await both("sample_colors", { points: [[90, 66], [95, 71], [150, 150]] });
   compareBody("§B4 夹包围盒 + 远点", s, l);
   const body = s.body || {};
@@ -360,7 +325,6 @@ for (const [label, tool, args] of SETUP) await setup(label, tool, args);
     `§B4 (150,150) 应在画布外 ⇒ null ✗ ${show(sm[2])}`);
 }
 // ── §B5 参数错误逐字 ─────────────────────────────────────────────────────────
-// **∴ 两层口径 ✗**：① 入口校验（缺参／类型／未知键 ✓）② handler 逐项校验（元素形状 ✓）。
 {
   const [s, l] = await both("sample_colors", {});
   compareError("§B5 缺 points（入口）", s, l, 400, "invalid_argument", "缺少必填参数 points");
@@ -402,7 +366,6 @@ function checkHist(label, body) {
     const sum = luma.reduce((acc, n) => acc + n, 0);
     check(sum === pixels, `${label}：luma 桶和应为 pixels=${pixels} ✗ 实测 ${sum}`);
   }
-  // **独立重算**：mean/min/max/p5/median/p95 全部从桶推出 ✓（不信任产品自报 ✓）。
   for (const key of ["r", "g", "b", "a", "luma"]) {
     const buckets = key === "luma" ? luma : ch[key];
     if (!Array.isArray(buckets) || buckets.length !== 256) continue;
@@ -442,8 +405,6 @@ function checkHist(label, body) {
   checkHist("§C1 整文档", body);
 }
 {
-  // **红色矩形区域 ✓**：S1 是 (255,0,0,255) ⇒ L3 反相 ⇒ (0,255,255,255) ⇒
-  //   16×16=256 像素整块同色 ⇒ 判据自己算得出每个桶 ✓。
   const [s, l] = await both("get_histogram", { region: { x: 4, y: 4, w: 16, h: 16 } });
   compareBody("§C2 get_histogram 选区（红矩形）", s, l);
   const body = s.body || {};
@@ -466,7 +427,6 @@ function checkHist(label, body) {
   const [sArr, lArr] = await both("get_histogram", { region: [0, 0, 8, 6] });
   compareError("§C3 get_histogram region 数组", sArr, lArr, 400, "invalid_argument",
     "参数 region 类型应为 object，实际为 array");
-  // **width/height 别名 ✓**（仍是对象 ✓）。
   const [sWh, lWh] = await both("get_histogram", { region: { x: 0, y: 0, width: 8, height: 6 } });
   compareBody("§C4 get_histogram region={width,height}", sWh, lWh);
   check(sWh.body && sWh.body.pixels === 48,
@@ -474,8 +434,6 @@ function checkHist(label, body) {
   checkHist("§C4 {width,height}", sWh.body);
 }
 {
-  // **图层作用域 ✓**：L3 是纯调整层（A1 可见+启用、A2 隐藏 ✓）
-  //   ⇒ 反相不播种 ⇒ 只剩背景 ✓（**clipping_mask 补偿 ✓**）。
   const [s, l] = await both("get_histogram", { layer_id: "L3" });
   compareBody("§C5 get_histogram 纯调整层 L3", s, l);
   const body = s.body || {};
@@ -483,13 +441,10 @@ function checkHist(label, body) {
     `§C5 scope/layer_id ✗ ${show([body.scope, body.layer_id])}`);
   check(body.pixels === DOC_W * DOC_H, `§C5 像素数应整幅 ✗ ${show(body.pixels)}`);
   checkHist("§C5 L3", body);
-  // **∴ 判据自己算的那一份 ✗**：不播种 ⇒ invert 作用在空缓冲上 ⇒ 结果就是背景 ✓。
   check(body.channels && body.channels.a && body.channels.a[255] === DOC_W * DOC_H,
     `§C5 纯调整层作用域应完全不透明（背景 ✓）✗ alpha255=${show(body.channels && body.channels.a && body.channels.a[255])}`);
 }
 {
-  // **组内层 ＋ 组不透明度 0.5 ✓**：`set_only_layer` **不继承**组不透明度 ⇒
-  //   蓝色矩形应满 alpha 255（**不补偿 `parent_id:null` ⇒ alpha≈128 ⇒ 红 ✓**）。
   const [s, l] = await both("get_histogram", { layer_id: "L2", region: { x: 20, y: 10, w: 12, h: 12 } });
   compareBody("§C6 get_histogram 组内层 L2 × 选区", s, l);
   const body = s.body || {};
@@ -504,7 +459,6 @@ function checkHist(label, body) {
   checkHist("§C6 L2", body);
 }
 {
-  // **隐藏图层 ✓**：H1 的 `visible:false` 必须被补偿成可见 ✓（否则只剩背景 ⇒ 红 ✓）。
   const [s, l] = await both("get_histogram", { layer_id: "H1", region: { x: 50, y: 40, w: 8, h: 8 } });
   compareBody("§C7 get_histogram 隐藏层 H1", s, l);
   const body = s.body || {};
@@ -515,7 +469,6 @@ function checkHist(label, body) {
   checkHist("§C7 H1", body);
 }
 {
-  // **已删层 ✓**：仍算「存在」（墓碑留档 ✓）⇒ 不是 404；只剩背景 ✓。
   const [s, l] = await both("get_histogram", { layer_id: "L5" });
   compareBody("§C8 get_histogram 已删层 L5", s, l);
   const body = s.body || {};
@@ -525,11 +478,9 @@ function checkHist(label, body) {
   checkHist("§C8 L5", body);
 }
 {
-  // **∴ 非字符串 layer_id 由**入口**拒 ✗**（不是「等同没给」✗）。
   const [s, l] = await both("get_histogram", { layer_id: 123 });
   compareError("§C9 get_histogram layer_id=123", s, l, 400, "invalid_argument",
     "参数 layer_id 类型应为 string，实际为 number");
-  // **显式 null ⇒ 视为未提供 ✓**（可选参数口径 ✓）。
   const [sn, ln] = await both("get_histogram", { layer_id: null });
   compareBody("§C9b get_histogram layer_id=null", sn, ln);
   check(sn.body && sn.body.scope === "document" && sn.body.layer_id === null,
@@ -561,7 +512,6 @@ function checkHist(label, body) {
     "渲染区域 Bbox { x: 500.0, y: 500.0, w: 10.0, h: 10.0 } 与文档 96×72 不相交");
 }
 
-// ══ §D 合成原子不许落盘（「读」不能改文档 ✓）══════════════════════════════════
 {
   const srvLog = await callServerBare("get_log", { limit: 2000 });
   const locLog = await localCall("get_log", { limit: 2000 });
@@ -571,7 +521,6 @@ function checkHist(label, body) {
     `§D 读日志失败 ✗ ${show([srvLog.status, locLog.status])}`);
   check(sAtoms.length === lAtoms.length,
     `§D 原子条数应相同（合成原子不许落盘 ✓）✗ 服务端 ${sAtoms.length}｜本地 ${lAtoms.length}`);
-  // **∴ `get_log` 的每行就是**原子本身**（扁平 ✓ —— 与 `tool-pwa-suggestion-accept` 同一读法 ✓）。**
   const kinds = (rows) => rows.map((r) => (r && r.kind) || null);
   check(same(kinds(sAtoms), kinds(lAtoms)), `§D 原子 kind 序列不同 ✗`);
   const layerProps = (rows) => rows.filter((r) => {

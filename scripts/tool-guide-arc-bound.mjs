@@ -1,17 +1,8 @@
 #!/usr/bin/env node
-// **`smart_hatch_follow` 的引导曲线必须有弧长/点数上界** ✓（第三轮复审 **N3D-02**，P1）
 //
-// **∴ 问题**：`GuideTable::build` 里 `n = ceil(total / 2px) + 1` ⇒
 //   `Vec::with_capacity(n)` **直接按调用方的曲线长度分配**
-//   ⇒ 一条很长的 guide + 2px 步长 = 巨表；随后 `for k in 0..n` 又是**持锁长循环** ✗
-//   ⇒ 一次调用即可挂死服务端（或内存 abort）
 //
-// **∴ 这条判据守什么**：
-//   ① **正向**：正常 guide（跨度 ~200px）⇒ 必须**成功**（防误拒 —— 上限不能挡正常用法）
-//   ② **反向**：超长 guide（跨度 1e7 px）⇒ 必须**明确报错**，且**在有限时间内返回**
-//      （挂死也算红 ⇒ 所以请求带 20s 超时）
 //
-// **∴ 变异**：把 `MAX_GUIDE_ARC` 改成 `f64::INFINITY` ⇒ ② 必红（会挂死或吃光内存）✓
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-guide-arc-bound.mjs <base> <doc> <token>");
@@ -33,7 +24,6 @@ const call = async (name, args, timeoutMs = 20_000) => {
   }
 };
 
-// **★ 判据自己建层**（不能假设 L1 存在 —— run-criteria.sh 起的服务只有 layer_default）
 //   而 if_exists: "reuse" 让它幂等（重复跑不报错）
 const layerReply = await call("create_layer", { layer_id: "L1", name: "A", if_exists: "reuse" });
 if (layerReply && layerReply.ok === false && !/已存在/.test(String(layerReply.context?.detail ?? ""))) {
@@ -52,11 +42,9 @@ const mk = (guides) => ({
   size: 40,
 });
 
-// ① 正向：正常跨度的 guide ⇒ 必须成功
 const near = await call("smart_hatch_follow", mk([[[10, 10], [100, 60], [180, 120]]]));
 check(near.ok === true, `① 正常 guide（跨度 ~200px）必须成功 ⇒ ok=${near.ok}｜${JSON.stringify(near.context?.detail ?? "").slice(0, 80)}`);
 
-// ② 反向：超长 guide ⇒ 必须明确报错，且在有限时间内返回
 const t0 = Date.now();
 const far = await call("smart_hatch_follow", mk([[[0, 0], [1e9, 1e9]]]));
 const ms = Date.now() - t0;

@@ -158,7 +158,6 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         return Err(crate::tools::err_detail!(InvalidArgument, "radius 不能为负"));
     }
 
-    // 先快照要处理的对象（提交原子会改状态、不能边读边写 ✓）。
     let snapshot: Vec<(String, Value)> = {
         let state = document_state(ctx)?;
         state
@@ -198,8 +197,6 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             continue;
         }
         strokes_truncated += 1;
-        // 首段写回原对象（其余 data 字段逐字保留、只换 points ✓；
-        // smooth 的笔已被物化成采样点列 ⇒ 必须关掉 smooth 防二次平滑 ✓）。
         let mut first_data = data.clone();
         first_data["points"] = points_to_value(&outcome.pieces[0]);
         if geometry.smooth {
@@ -209,7 +206,6 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             AtomKind::Supersede,
             json!({ "object_id": object_id, "data": first_data }),
         )?);
-        // 其余段新建对象（剖面参数与原笔逐字相同、只换 points ✓）。
         for piece in &outcome.pieces[1..] {
             let new_id = format!("obj_{}", yanshi_core::Ulid::new().encode());
             let mut piece_data = data.clone();
@@ -248,8 +244,6 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             value["vector_erase"] = counts;
             Ok(value)
         }
-        // 一笔都没碰到：没有原子、没有预览可附 ⇒ 如实返回计数 ✓
-        //（changed = false 写在里面、不假装做了修改 ✓）。
         None => Ok(counts),
     }
 }

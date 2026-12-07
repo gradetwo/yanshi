@@ -2,14 +2,8 @@
 // 新建文档的**会话语义**判据（回归报告暴露的三条：尺寸回显 / 会话切换 / 默认图层）。
 //
 // 为什么值得一条判据：报告与我都栽在同一处 —— new_document 认了尺寸，但
-//   ① 响应不回显 width/height（读到 null ⇒ 误判"尺寸被忽略"）；
-//   ② session_document 仍指**老文档** ⇒ 之后所有测量量的都是老文档；
-//   ③ 新文档**没有默认图层** ⇒ 旧脚本 layer_id 为 undefined，还被误诊成"笔刷画不出"。
-// 业界（Photoshop/Krita/GIMP/MyPaint）新建图像都自带一个图层 ⇒ 这条也按那个来判。
 //
 // 用法：node scripts/tool-session-semantics.mjs <server-base>
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -50,10 +44,7 @@ check("new_document 回执给出切换办法（可操作）",
   typeof made.next === "string" && made.next.includes("sem1"),
   "next=" + JSON.stringify(made.next));
 
-// ③ 新文档自带默认图层 —— **要在"那个文档"上量** ✗（我先前把判据写成量会话文档了 ——
 // 与报告同一种错：`new_document` 建的是**另一个**文档，`list_layers` 读的却是会话文档）。
-// 服务端因此把默认图层 id 直接写进回执（可自证 ✓）；而"新文档上真有那个图层"要用
-// **它自己的文档**来验 —— 也就是 HTTP 建文档那条路（它的 token 直接可用 ✓）。
 check("new_document 回执给出默认图层", typeof made.default_layer === "string" && made.default_layer.length > 0,
   "default_layer=" + JSON.stringify(made.default_layer));
 
@@ -61,7 +52,6 @@ const layers = await tool("list_layers", {});
 const count = layers.count !== undefined ? layers.count : (layers.layers || []).length;
 const firstId = ((layers.layers || [])[0] || {}).layer_id;
 check("HTTP 新建文档自带默认图层", count >= 1, "count=" + count + " first=" + JSON.stringify(firstId));
-// **真调用**（上一轮这里是写死的 false 占位 ✗ —— 那种"判据"不会红也不会绿 ✓，等于没有 ✓）。
 if (firstId) {
   const stroke = await tool("brush_stroke", { layer_id: firstId, brush: "100%_Opaque", size: 40,
     points: [[20, 20, 1], [60, 20, 1]] });

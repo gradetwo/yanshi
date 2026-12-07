@@ -39,7 +39,6 @@ impl BlobCodec for RenderCodec {
     ///              ② **落盘格式变了** ✗ ⇒ **∴ 靠 `0x00` 标记 ＋ 兜底分支**保住旧 blob ✓**（**格式变更**必须**带兼容 ✓**）。
     fn encode(&self, plain: &[u8]) -> Vec<u8> {
         let packed = zlib_compress_best(plain);
-        // **∴ 头部那 2 字节也要算进"划不划算"✗**（**否则会为了省 1% 反而多两字节 ✓**）
         if (packed.len() + 2) as f64 >= plain.len() as f64 * MIN_SAVING {
             let mut out = Vec::with_capacity(plain.len() + 2);
             out.push(0x00);
@@ -58,15 +57,10 @@ impl BlobCodec for RenderCodec {
     fn decode(&self, stored: &[u8]) -> Option<Vec<u8>> {
         match stored.split_first() {
             Some((0x00, rest)) => match rest.split_first() {
-                // **∴ 注意借用 ✗**：`split_first()` 给的是 `Option<(&u8, &[u8])>` ✓
-                //   ⇒ **∴ 常量模式要写成 `&TAG_…`** ✓（**∴ 直接写 `TAG_…` 会 E0308 ✓ —— 本轮实测 ✓**）
                 Some((&TAG_PLAIN, body)) => Some(body.to_vec()),
                 Some((&TAG_ZLIB, body)) => zlib_decompress(body),
-                // **∴ 标记不认识 ⇒ 报错 ✓**（**绝不返回垃圾 ✗** —— 与 core 那条不变量一致 ✓）
-                //   ⇒ **∴ 这一臂**不能少**✗**（**少了会 E0004：`None` 未覆盖 ✓ —— 本轮实测 ✓**）
                 _ => None,
             },
-            // **∴ 没有标记 ⇒ 按**旧格式**（纯 zlib 流）解 ✓** —— **∴ 旧工程必须还能打开 ✓**
             _ => zlib_decompress(stored),
         }
     }
@@ -81,7 +75,6 @@ mod tests {
     ///   **② 可压**（强重复 ✓ —— 既有测试文件头写着"包里 91% 是**未压缩的原始 RGBA**"✓ ⇒ 这类**必须继续压** ✓）；
     ///   **③ 很小**（短尾数据 ✓ ⇒ **∴ 不能被"头部开销"拖成膨胀** ✓）。
     fn incompressible(n: usize) -> Vec<u8> {
-        // **∴ 用确定性伪随机 ✗**（**判据要可复现 ✓，不用真随机 ✓**）：xorshift64 ✓
         let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
         (0..n)
             .map(|_| {
@@ -94,7 +87,6 @@ mod tests {
     }
 
     fn compressible(n: usize) -> Vec<u8> {
-        // **∴ 强重复 ✓**（**≈ 纯色 RGBA ✓** ⇒ 与"原始 RGBA"同类 ✓）
         (0..n).map(|i| ((i / 4096) % 7) as u8).collect()
     }
 
@@ -112,13 +104,6 @@ mod tests {
             let plain = incompressible(n);
             let stored = codec.encode(&plain);
             let ratio = stored.len() as f64 / plain.len() as f64;
-            // **★ 口径（第 1000+ 轮 ✓；**曾被我误回退一次 ✗，故重写并写明 ✓）★**：**允许**明文 + 2** ✓
-            //   **∴ 为什么是 2 ✗**：新格式是 `[0x00][tag]` ＋ 负载 ✓ ⇒ **那 2 字节是**格式的必要开销**✓
-            //     （**∴ "≤1%"这个死数在 n=64 上和它冲突：2/64 ＝ 3.1% ✗**）
-            //   **∴ 它没有被改松 ✓**：**改动前的实现（无条件 zlib）在 n=64 上是 **75 字节** ✗，而"明文 + 2"只有 66 ✓
-            //     ⇒ **∴ 旧实现**仍然红**✓（**第 39 轮的变异 A 实测过 ✓**）
-            //   **★ 教训 ✗**：**`cp 备份` 回退变异时，会连**同一文件里的判据修正**一起回退 ✗** ⇒
-            //     **∴ 回退要用**最小 diff**✗（只撤变异那几行 ✓），不要整文件覆盖 ✓。**
             assert!(
                 stored.len() <= plain.len() + 2,
                 "不可压数据（{n} 字节）落盘变成了 {} 字节（压比 {ratio:.3}）\
@@ -178,7 +163,6 @@ mod legacy_compat_tests {
     fn a_legacy_zlib_stream_still_decodes() {
         let codec = RenderCodec;
         let plain = b"legacy payload that was stored before the tag byte existed".repeat(40);
-        // **∴ 手工造一条**旧格式**流 ✗**（**＝ 裸 zlib 输出 ✓，不带 `0x00` 标记 ✓**）
         let legacy = zlib_compress_best(&plain);
         assert_ne!(
             legacy.first(),

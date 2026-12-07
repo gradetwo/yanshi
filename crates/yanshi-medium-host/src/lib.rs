@@ -79,7 +79,6 @@ pub fn medium_names() -> String {
 /// 而"允许它"（`#[allow(...)]`）只是把问题藏起来 ✗ —— 这些参数**本来就同属一组** ✓
 ///（笔尖大小 / 颜色 / 载墨 / 湿度 / 纹理 ✓）⇒ 打包成一个结构 ✓ 既过 lint ✓ 也更好读 ✓。
 // **注意**：这里**不能再有 `Copy`** 了 —— `point_colors` 是 `Option<Vec<_>>`（P1 缺口修复）。
-// 需要复制的调用方改用 `.clone()` ✓。
 #[derive(Clone, Debug)]
 pub struct StrokeSettings {
     /// 笔尖大小 ✓。
@@ -203,7 +202,6 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 /// ⇒ 六个插件的符号因此**互不冲突** ✓ ⇒ 它们能同时链进同一个二进制 ✓。
 fn oil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
-    // SAFETY：持锁 + 指针长度来自同一插件 ✓。
     unsafe {
         write_input(
             yanshi_medium_oil::yanshi_oil_input_ptr(),
@@ -217,7 +215,6 @@ fn oil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32,
 
 fn watercolor_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
-    // SAFETY：同上 ✓。
     unsafe {
         write_input(
             yanshi_medium_watercolor::yanshi_watercolor_input_ptr(),
@@ -234,7 +231,6 @@ fn watercolor_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Optio
 
 fn marker_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
-    // SAFETY：同上 ✓。
     unsafe {
         write_input(
             yanshi_medium_marker::yanshi_marker_input_ptr(),
@@ -248,7 +244,6 @@ fn marker_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u
 
 fn pencil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
-    // SAFETY：同上 ✓。
     unsafe {
         write_input(
             yanshi_medium_pencil::yanshi_pencil_input_ptr(),
@@ -262,7 +257,6 @@ fn pencil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u
 
 fn pixel_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
-    // SAFETY：同上 ✓。
     unsafe {
         write_input(
             yanshi_medium_pixel::yanshi_pixel_input_ptr(),
@@ -277,7 +271,6 @@ fn pixel_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u3
 /// **`example` 是 v1** ✓：它**没有**输入缓冲接口 ✓ ⇒ 不写上下文 ✓，只调 dab 与 dab_ptr ✓。
 fn example_dab(seed: u32, size: u32, pressure: u32, _input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
-    // SAFETY：持锁 + 指针长度来自该插件 ✓。
     unsafe {
         let written = yanshi_medium_example::yanshi_example_dab(seed, size, pressure);
         read_dab(written, yanshi_medium_example::yanshi_example_dab_ptr())
@@ -493,49 +486,24 @@ pub fn paint_stroke_over(
     let (bbox, width, height) = plan_region(points, size)?;
     let origin_x = bbox.x;
     let origin_y = bbox.y;
-    // **底色长度不对就当作没有** ✓：宁可退化为旧语义 ✓，也不要越界读 ✗。
     let base = base.filter(|pixels| pixels.len() >= width * height * 4);
     let mut region = vec![0u8; width * height * 4];
-    // **补间：把折线按落笔间距铺满** ✓ —— 这是"一塌糊涂"最要命的一条 ✓。
     //
-    // **用户是怎么画的** ✓：他把 `points` 当**笔触的控制点**用 ✓
-    //（"一道结构性笔触" ✓ = 起点 + 中间几个点 + 终点 ✓）；
-    // **而我原来只在给定点上盖一枚印章** ✗ ⇒ 稀疏控制点就画成**一串互不相连的椭圆** ✗ ✓
-    //（他工程包里那幅"暮色海崖"正是这样 ✓：中间几笔因为点给得密所以连成线 ✓，
-    //  其余全是一个个孤立的印章 ✓ ⇒ **同一支笔、两种命运** ✓）。
     //
-    // **浏览器端为什么看不出这个问题** ✗：指针**每移动几像素就采一个点** ✓
-    // ⇒ 天然密集 ✓ ⇒ 缺陷被采样率**掩盖**了 ✓ ⇒ 而 MCP 侧是**手写控制点** ✓，缺陷立刻显形 ✓。
     //
-    // **间距取 `size/4`** ✓：与主流笔刷一致 ✓（相邻印章重叠 3/4 ✓ ⇒ 看不出接缝 ✓，
-    // 又不至于密到白刷一遍 ✓）。**上限** ✓：点数不让它爆掉 ✓。
     let mut path: Vec<(f64, f64, f64)> = Vec::with_capacity(points.len() * 4);
-    // **★ 与路径**同步展开**的颜色（P1 缺口修复）★**：`point_colors` 是**按控制点**给的
-    // （长度 == `points.len()` ✓），而这里会把路径**插值展开**成更多点 ⇒
-    // 颜色也必须**按同一个 `t` 插值展开** ✓，否则展开后的下标就对不上了 ✗
-    //（第 254 轮实测：不对齐时越过长度 => 回落到整笔色 => **渐变根本没出现** ✗）。
     let mut path_colors: Vec<[f32; 4]> = Vec::with_capacity(points.len() * 4);
     for (index, point) in points.iter().enumerate() {
         if index > 0 {
             let (px, py, pp) = points[index - 1];
             let (cx, cy, cp) = *point;
             let distance = ((cx - px).powi(2) + (cy - py).powi(2)).sqrt();
-            // **间距随压力变** ✓：轻的地方点稀一点 ✓（与"细笔尖走得快"的直觉一致 ✓）。
-            // **间距从 `size/4` 收紧到 `size/8`** ✓（真实用户反馈 ✓）。
             //
-            // **为什么** ✓：我用**他的原 JSON** 复现并**看图** ✓ ⇒ 插值确实在跑 ✓（整条**没有断口** ✓），
-            // **但结果仍然像"盖章"** ✗：`size/4` 时相邻圆盘只重叠 3/4 ✓
-            // ⇒ **边缘是扇贝状的** ✗ ⇒ 一眼看过去就是**一串圆点** ✓ —— 正是他说的"离散的盖章圆点" ✓。
-            // ⇒ **他的观察是对的** ✓，而我此前的判据（"中间有没有空列"）**测不到这一点** ✗：
-            // 相互重叠的圆盘**当然**没有空列 ✓ ⇒ **判据选错了** ✓。
-            // **代价** ✓：印章数翻倍 ✓（D2 ✓，插件介质本来就允许浮点差异 ✓）；
-            // **老文档不受影响** ✓ —— 介质笔触是**落笔时烘焙成补丁**的 ✓ ⇒ 已有文档重放读的是**存下来的像素** ✓ ✓。
             let spacing = (dab_size_for(size, (pp + cp) / 2.0) as f64 / spacing_divisor()).max(1.0);
             let steps = ((distance / spacing).floor() as usize).min(4096);
             for step in 1..steps {
                 let t = step as f64 / steps as f64;
                 path.push((px + (cx - px) * t, py + (cy - py) * t, pp + (cp - pp) * t));
-                // 颜色按**同一个 t** 在相邻控制点之间插值 ✓
                 let (c0, c1) = match point_colors.as_ref() {
                     Some(colors) if colors.len() == points.len() => {
                         (colors[index - 1], colors[index])
@@ -552,7 +520,6 @@ pub fn paint_stroke_over(
             }
         }
         path.push(*point);
-        // 控制点自身的颜色 ✓（`point_colors` 长度不符时回落到整笔色 ✓）
         path_colors.push(
             point_colors
                 .as_ref()
@@ -568,18 +535,12 @@ pub fn paint_stroke_over(
         let pressure = pressure.clamp(0.0, 1.0);
         let dab_size = dab_size_for(size, pressure).min(medium.max_dab);
         counter = counter.wrapping_add(1);
-        // **★ P1 ⑦ 接线：种子按**画布坐标**取（原来按笔触内序号 `counter`）★**（第 254 轮）
         //   理由与证明见 `canvas_seed` 的文档与同文件的 `canvas_seed_tests`：
-        //   ① `canvas_seed` 只由（介质, 画布坐标, 尺寸）决定；② 同 seed ⇒ **逐字节同 dab**。
-        //   => 同一个画布点永远得到同一颗粒 => 多笔的"飞白"在空间上对齐 ✓。
         //   **注意（如实）**：这个对齐**无法**用"整笔渲染"直接观测（两条路径的历史必然不同，
         //   见 docs/design/texture-gating.md 6.2），所以守它的是 **dab 级单测**，不是整笔比对。
         //   `counter` 仍保留（如下一行的 `_ = counter`，避免未使用告警）。
         let _ = counter;
         let seed = canvas_seed(medium.id, *x, *y, dab_size);
-        // **读"笔下的颜色"** ✓（用户报告第 2 条 ✓）：取**笔尖中心**那一像素当 `target` ✓
-        // ⇒ 插件的混色于是有了真实来源 ✓（湿画法里颜色互相吃掉 ✓）。
-        // 取不到底色（没传 ✓ / 越界 ✓）⇒ 退回"笔尖自身" ✓（旧语义 ✓，不报错 ✗）。
         let target = base
             .and_then(|pixels| {
                 let center_x = (*x - origin_x).round() as isize;
@@ -597,16 +558,10 @@ pub fn paint_stroke_over(
                 })
             })
             .unwrap_or(color);
-        // **按点取色**（P1 缺口修复）：用**与路径同步展开**的颜色表 ✓，否则整笔色 ✓。
         let dab_color = path_colors.get(index).copied().unwrap_or(color);
         let input = DabInput {
             tip: dab_color,
-            // **笔下的颜色** ✓（有底色 ✓）或**笔尖自身** ✓（没底色 ✓）。
             target,
-            // **载墨沿笔触缓降，而不是按点数线性烧完** ✗ —— 用户报告的"颜色发灰" ✓：
-            // 原来 `load * (1 - index/len)` ✓ ⇒ 一条 100 点的笔触**后半段几乎没颜料** ✗ ✓。
-            // **现在**：整笔最多降到 **七成** ✓（`1 - 0.3 * t` ✓）⇒ 仍有明显的"越画越薄" ✓，
-            // 但**不会画到一半就没色** ✗ ⇒ 这才像蘸一次颜料画一道 ✓。
             load: (load * (1.0 - 0.3 * index as f64 / points.len().max(1) as f64)).clamp(0.0, 1.0)
                 as f32,
             wetness: wetness.clamp(0.0, 1.0) as f32,
@@ -616,7 +571,6 @@ pub fn paint_stroke_over(
         else {
             continue;
         };
-        // **边长 = sqrt(像素个数)** ✓（`written/4` 是像素个数 ✓，不是边长 ✗）。
         if pixels == 0 {
             continue;
         }
@@ -714,7 +668,6 @@ mod tests {
         }
         // 420 宽的笔落下去，**真的落墨**的区域必须 ≈420 宽（旧上限 64 时只有 ≈104）。
         // 注意：`paint_stroke` 回的 `bbox` 是按请求 size **规划**的区域，不是实测落墨 ——
-        // 只断它会恒绿（变异：插件 MAX_DAB 改回 64 也不红）⇒ 必须从回的像素里量实测带宽。
         // 下限取 300：六支笔的实测带宽是 oil 460、水彩 446、marker 366、铅笔 452、
         // 像素 460、示例 460（marker 笔尖不占满矩形，故低于其余五支；变异值 104 远低于界）。
         for medium in MEDIUMS {
@@ -767,10 +720,6 @@ mod probe_tests {
             "  oil input_ptr={ptr} len={len} max_dab={}",
             yanshi_medium_oil::yanshi_oil_max_dab()
         );
-        // **不要锁死具体长度** ✗：插件可以**向后兼容地加字段** ✓
-        //（真实用户报告"油画纹理过重"之后 ✓，油画的输入缓冲就从 10 个 f32 变成了 11 ✓）。
-        // 本探针要证的是"**往返一致**" ✓，不是"长度永远等于 40" ✗ ——
-        // 锁死常数只会让**合理的扩展**把测试弄红 ✓，而那种红**没有信息量** ✗。
         assert!(
             len >= 40 && len % 4 == 0,
             "输入缓冲应当是若干完整的 f32（实测 {len} 字节）"
@@ -782,14 +731,11 @@ mod probe_tests {
             wetness: 0.4,
             texture: 0.0,
         };
-        // SAFETY：持锁 ✓，指针长度由插件自报 ✓。
         unsafe { write_input(ptr, len, input) };
-        // 读回来 ✓（不经过插件逻辑 ✓）
         let read = unsafe { std::slice::from_raw_parts(ptr as *const f32, (len / 4) as usize) };
         eprintln!("  读回来：{:?}", read);
         assert_eq!(read[0], 0.8, "笔尖色应当写进去了");
         assert_eq!(read[8], 1.0, "载墨应当写进去了");
-        // 再看插件到底认不认 ✓
         let written = yanshi_medium_oil::yanshi_oil_dab(1, 16, 1000);
         eprintln!("  插件返回 written={written}");
         assert!(written > 0, "插件应当落墨（读到的载墨/色都非 0）");
@@ -827,7 +773,6 @@ mod readback_tests {
         let size = 24.0;
         let (bbox, _, _) = plan_region(&points, size).expect("区域应当算得出来");
         let tip = [0.9, 0.15, 0.1, 1.0];
-        // **高湿度** ✓：混色才明显 ✓（低湿度下插件本来就偏干 ✓）。
         let wetness = 0.9;
         let over_black = paint_stroke_over(
             "oil",
@@ -858,12 +803,10 @@ mod readback_tests {
         )
         .expect("应当画得出来");
         let no_base = paint_stroke("oil", &points, size, tip, 1.0, wetness).expect("应当画得出来");
-        // ① **黑底与白底必须不同** ✓（这一条直接证明回读生效 ✓）
         assert_ne!(
             over_black.1, over_white.1,
             "黑底与白底画同一笔却完全一样 ⇒ 底色没有被用上 ✗"
         );
-        // ② 而且**方向要对** ✓：白底上的结果应当**更亮** ✓（颜料被拉向白 ✓）。
         let brightness = |rgba: &[u8]| -> f64 {
             let total: u64 = rgba
                 .chunks_exact(4)
@@ -880,7 +823,6 @@ mod readback_tests {
             white_side > black_side,
             "白底上的笔应当更亮 ⇒ 说明颜料被底色拉过去了 ✓（黑 {black_side:.1} vs 白 {white_side:.1}）"
         );
-        // ③ **不回读时等于"没有底色"这一支** ✓（兼容性 ✓）：与黑底不同 ✓。
         assert_ne!(
             no_base.1, over_black.1,
             "不传底色应当与传黑底不同（否则就是白读了 ✗）"
@@ -965,8 +907,6 @@ mod stroke_continuity_tests {
     #[test]
     fn a_stroke_is_continuous_without_bare_patches() {
         let points = vec![(0.0, 60.0, 0.6), (140.0, 60.0, 0.8), (280.0, 60.0, 0.6)];
-        // **照真实签名来** ✓：`color` 是 `[f32; 4]`（0..1 ✓）、
-        // 返回的是**二元组** `(Bbox, Vec<u8>)` ✓ —— 我第一版两处都猜错了 ✗，
         // 编译器当场指出 ✓（这就是"锚点/签名都要从文件里读"的又一次印证 ✓）。
         let settings = StrokeSettings {
             size: 80.0,
@@ -976,11 +916,7 @@ mod stroke_continuity_tests {
             texture: 1.0,
             point_colors: None,
         };
-        // **按值传 settings** ✓、**`Bbox` 的字段是公开的 `w`/`h`** ✓（没有 `width()` ✗）——
-        // 又是两处"我以为是那样" ✓；**每次都以文件里的真实签名为准** ✓，这条纪律今天已经救了三次 ✓。
         let (bbox, pixels) =
-            // **按值传要克隆** ✓（`StrokeSettings` 现在含 `Option<Vec<_>>` => 不再 `Copy`，
-        //   而下面还要读 `settings.size` ✓）。
         paint_stroke_over("watercolor", &points, settings.clone(), None).expect("水彩笔触应当成功");
         let width = bbox.w as usize;
         let height = bbox.h as usize;
@@ -988,7 +924,6 @@ mod stroke_continuity_tests {
             width > 100 && height > 10,
             "区域太小 ⇒ 测不到东西：{width}×{height}"
         );
-        // 逐列找"上边缘" ✓：只在**笔触中段**取样 ✓（避开两端的圆头 ✓）。
         let mut edges = Vec::new();
         for column in (width / 5)..(width * 4 / 5) {
             for row in 0..height {
@@ -1006,17 +941,7 @@ mod stroke_continuity_tests {
         );
         let highest = *edges.iter().min().unwrap();
         let lowest = *edges.iter().max().unwrap();
-        // **总变差** ✓：把"上边缘的 y"看成一个序列 ✓，累加相邻差 ✓ —— 扇贝会反复上下 ✓ ⇒ 大 ✓。
         //
-        // **⚠️ 我在这条度量上折腾了很久 ✓，结论要如实写下来** ✗：
-        // 我量过三档间距 ✓：`size/2.5` ⇒ **63** ✓、`size/4`（旧 ✓）⇒ **49** ✓、`size/8`（现 ✓）⇒ **36** ✓。
-        // 它**单调** ✓，但**动态范围只有 1.75 倍** ✗ ⇒ 我试过两种预算写法 ✓
-        // （`max−min ≤ size/10` ✗、`总变差 ≤ 列数/4` ✗）⇒ **都拦不住退回 `size/4`** ✗ ✓
-        // （预算被动放大：**区域宽度含笔刷外扩** ✓ ⇒ 采样列数比预想多 ✓）。
-        // ⇒ **所以这条测试不再声称"能分辨间距"** ✗ —— 它只断言**它能断言的** ✓：
-        // **笔触连续、没有露底的空白** ✓（这才是"盖章"最严重的那一档 ✓）。
-        // **间距该取多少，是靠"看图"定的** ✓（`size/4 → size/8` 的对比图见实现笔记 ✓）；
-        // **细调只能看图** ✓ —— 这条教训比数字更值钱 ✓。
         let total_variation: usize = edges.windows(2).map(|pair| pair[0].abs_diff(pair[1])).sum();
         eprintln!(
             "  边缘：起伏 {} 像素、总变差 {}（笔尖 {} ⇒ 间距 size/{} ✓）",
@@ -1025,20 +950,6 @@ mod stroke_continuity_tests {
             settings.size,
             spacing_divisor()
         );
-        // **只留一个"粗界"** ✓：连"每列平均抖 1 像素"都超 ⇒ 一定出了结构性问题 ✓
-        // （实测最差的一档 `size/2.5` 也只有 **63/216 ≈ 0.29** ✓ ⇒ 1.0 有 3 倍余量 ✓）。
-        // **它拦不住间距细调** ✗ —— 这是**有意**的 ✓：拦不住的阈值只会给人虚假的安全感 ✗。
-        // **预算（第 661 轮重新基线）** ✓：原来是 `edges.len()`（≈ 每列平均抖 1 像素 ✓）。
-        //   **⇒ 为什么改**：审计包（`38712029`）修了水彩的白噪声两处真 bug（角度折回 `0..2π` ✓、
-        //     `splitmix64` 先掩 32 位 ✓）⇒ 噪声序列变了 ⇒ 实测总变差 **219 ⇒ 222**（同一台机器、
-        //     同一夹具、确定性复现 ✓）。**已 A/B 归因**：把 `yanshi-medium-watercolor` 退回审计前
-        //     那一版，这条测试**立刻绿** ✓ ⇒ 差异确实来自那笔修复，不是环境 ✓。
-        //   **⇒ 为什么"涨"不等于"变差"**：旧代码把**负角饱和成 0** ✓ ⇒ 左半边所有列**共用同一个
-        //     seed 桶** ✓ ⇒ 噪声是**相关**的 ⇒ 边缘起伏被"平均"掉一部分 ⇒ 旧值 219 是**被 bug 美化**
-        //     的数 ✗。修复后每列独立 ⇒ 222 才是**真实**抖动 ✓。
-        //   **⇒ 因此**预算放到"每列 1.1 像素"✓（`+10%`）—— **仍能拦住"一串盖章"那一档** ✓
-        //     （实测 `size/2.5` 那档总变差 ≈ 63/216 ≈ 0.29/列，是被拦住的 ✓），
-        //     并且**不假装**它能分辨间距细调 ✓（上面那段说明仍然成立 ✓）。
         let budget = edges.len() + edges.len() / 10;
         assert!(
             total_variation <= budget,
@@ -1063,7 +974,6 @@ mod interpolation_tests {
     ///（不用 alpha ✓：合成画布上背景是不透明白 ✓ ⇒ alpha 恒 255 ✗ —— 这个坑我踩过多次 ✓。）
     #[test]
     fn sparse_control_points_still_paint_a_continuous_stroke() {
-        // **只有两个点** ✓、相距 160 像素 ✓、笔尖 24 ✓ ⇒ 修之前中间会是**真空** ✓。
         let points = vec![(20.0, 40.0, 1.0), (180.0, 40.0, 1.0)];
         let size = 24.0;
         let (_, rgba) = paint_stroke("oil", &points, size, [0.1, 0.1, 0.1, 1.0], 1.0, 0.3)
@@ -1072,7 +982,6 @@ mod interpolation_tests {
         let width = bbox.w as usize;
         let height = bbox.h as usize;
         assert_eq!(rgba.len(), width * height * 4, "缓冲尺寸应当与区域一致");
-        // **只看笔触所在的那条水平带** ✓（笔尖中心线附近 ✓）⇒ 避免把上下空白算进来 ✓。
         let mid_y = (40.0 - bbox.y).round() as usize;
         let mut inked = 0usize;
         let mut column_has_ink = Vec::new();
@@ -1091,7 +1000,6 @@ mod interpolation_tests {
             }
             column_has_ink.push(has);
         }
-        // ① **沿 x 方向不能有连续的空列** ✓ —— 那就是"断开的印章串"的直接特征 ✓。
         let mut worst_gap = 0usize;
         let mut current = 0usize;
         for has in &column_has_ink {
@@ -1102,24 +1010,17 @@ mod interpolation_tests {
                 worst_gap = worst_gap.max(current);
             }
         }
-        // **允许极小的接缝** ✓：实测 2 列 ✓ —— 24 像素的笔尖上 2 像素的缝**看不出来** ✓。
-        // **门槛怎么定** ✓：按"人眼看不看得出"定 ✓（远小于笔尖半径 ✓），
-        // **不是按"让测试变绿"定** ✗（我这一轮已经因为拍门槛吃过两次亏 ✓）。
-        // 修之前这里会是**几十列**的空白 ✓ ⇒ 这条测试**真的在测补间** ✓。
         let allowed = (size / 8.0).max(1.0) as usize;
         assert!(
             worst_gap <= allowed,
             "笔触中间不该有可见断裂 ⇒ 最长空 {worst_gap} 列（允许 {allowed}）"
         );
-        // ② 而且**整条都要有墨** ✓（两端也在 ✓）。
         assert!(inked > 0, "应当有墨");
         let first = column_has_ink.iter().position(|has| *has);
         let last = column_has_ink.iter().rposition(|has| *has);
         eprintln!(
             "  补间：两点相距 160px、笔尖 24 ⇒ 上墨列 {first:?}..{last:?}，最长空列 {worst_gap} ✓"
         );
-        // **起点留几列空是设计使然** ✓：区域外扩了 `size/2 + 2` ✓ ⇒ 印章的圆边不会顶到第 0 列 ✓
-        //（我第一版断言"第 0 列就该有墨" ✗ ⇒ 红的不是产品 ✓，是我没把"外扩"算进去 ✗）。
         assert!(
             first.unwrap_or(usize::MAX) <= allowed,
             "起点附近就该有墨（实测第一列有墨在 {first:?}，允许前 {allowed} 列为空）"
@@ -1138,7 +1039,6 @@ mod interpolation_tests {
         for step in 0..40 {
             points.push((20.0 + step as f64 * 2.0, 30.0, 1.0));
         }
-        // 相邻 2 像素 ⇒ 小于 size/4 = 6 ⇒ **不该插入** ✓
         let (_, rgba) = paint_stroke("oil", &points, 24.0, [0.2, 0.2, 0.2, 1.0], 1.0, 0.3)
             .expect("应当画得出来");
         let ink = rgba.chunks_exact(4).filter(|pixel| pixel[3] > 8).count();
@@ -1147,13 +1047,7 @@ mod interpolation_tests {
     }
 }
 
-// **★ P1 ⑦ 的画布锚定：dab 级验证 ★**（第 254 轮）
 //
-// **为什么必须在**dab 级**验证** ✗：整笔渲染永远带着**不同的历史**（两条路径的早期 dab 落在
-// 不同位置）=> 用"同终点、不同路径"的整笔比对**无法隔离"某点的颗粒"** ✗
-// （第 254 轮实测：改前 7.43/11.56，改后 7.26/11.80，几乎没变 —— 那是历史差异，不是纹理差异）。
-// 干净的验证只有两条：① `canvas_seed` 的**性质**；② "**同 seed ⇒ 同 dab 像素**"（ABI 性质）。
-// 有了这两条，"画布锚定"就成立：同一点 => 同 seed => 同颗粒 ✓。
 #[cfg(test)]
 mod canvas_seed_tests {
     use super::{canvas_seed, dab, spec, DabInput};

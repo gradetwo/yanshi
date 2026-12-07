@@ -1,38 +1,20 @@
 #!/usr/bin/env node
-// **★ 合成／图层上 GPU 的**逐位一致 ＋ 不一致回退**判据 ✗ ★**（**第 554 轮 ✓；目标第 11 条 ✓）
 //
-// **∴ 目标第 11 条原文 ✗**：「**合成／图层搬上 GPU**（4K 占比合计 66.6%，
-//   是唯一能把上限从 1.45× 抬起来的路）⇒ **必须先立「逐位一致 ＋ 不一致回退」判据**，
 //   并**保留 CPU 真值**」
 //
-// **∴ 本判据守三件事 ✗**：
-//   ⇒ **∴ ① CPU 真值必须仍然存在 ✗**：**合成那条路必须还能在 CPU 上算出结果** ✓
-//     （**∴ 否则**"逐位一致"就**没有参照** ✓）
-//   ⇒ **∴ ② 若 GPU 合成被启用 ⇒ 必须与 CPU 真值**逐位一致**** ✓
-//   ⇒ **∴ ③ 不一致时必须**如实回退**** ✓（**∴ 不得**静默继续** ✓）
 //
-// **∴ 现在的状态（**实测 ✓）✗**：**合成还在 CPU**✗
-//   ＋ **∴ 所以** ② 的前提（**一个 GPU 合成的开关／标志 ✓）**不存在** ✓
-//     ⇒ **∴ 判据**报「第 11 条未实现」＋ **exit 1** ✓ —— **∴ 那**是一个**明确的红** ✓ ★
 //
-// **∴ 为什么先立它 ✗**：**它**把"第 11 条完成"变成**机器可判**✗
-//   ＋ **∴ 且**它**不需要**先裁定"每帧核对 vs 只验一次"**✗
-//     （**∴ 那只影响**实现方式**，**不影响"必须有回退"这条底线** ✓）★
 //
-// **∴ 用法 ✗**：`node scripts/tool-gpu-composite-parity.mjs`｜`--self-test`
-// **∴ 退出码 ✗**：0 通过（**第 11 条已实现且守住底线 ✓）｜1 未实现（**红 ✓）
 //   ｜2 用法错｜3 判据自身的输入异常
 
 import { existsSync, readFileSync } from "node:fs";
 
-// **∴ GPU 合成路径的候选标志（**实现时应至少引入一个 ✓）★
 const GPU_COMPOSITE_FLAGS = [
   "YANSHI_GPU_COMPOSITE",
   "gpu_composite",
   "try_composite_on_gpu",
 ];
 
-// **∴ CPU 真值的候选（**合成仍须能在 CPU 上算 ✓）★
 const CPU_TRUTH_MARKERS = [
   "composite_within",
   "fn composite(",
@@ -47,7 +29,6 @@ export function judge(sources) {
   const hasCpuTruth = CPU_TRUTH_MARKERS.some((m) => joined.includes(m));
   const flags = GPU_COMPOSITE_FLAGS.filter((f) => joined.includes(f));
   const hasGpuComposite = flags.length > 0;
-  // **∴ 回退的证据：**与"比较"和"回退"有关的实现痕迹 ✓
   const hasCompare = /max_channel_delta|compare_.*gpu|verify_.*composite/.test(joined);
   const problems = [];
   const notes = [];
@@ -108,7 +89,6 @@ if (process.argv.includes("--self-test")) {
     if (got.length > 0) red += 1;
     console.log(`  ✓ ${c.name} ⇒ ${got.length > 0 ? "红" : "绿"}（**符合预期 ✓）`);
   }
-  // **∴ 变异 ✗**：**把 GPU 合成标志删掉 ⇒ 必须回到"未实现"** ✓
   const mutated = judge([cpu, "max_channel_delta"]);
   const mustRed = mutated.problems.some((m) => m.includes("未实现"));
   if (!mustRed) {

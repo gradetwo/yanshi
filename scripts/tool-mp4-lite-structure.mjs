@@ -103,7 +103,6 @@ for (const need of ["stsd", "stts", "stsc", "stsz", "stco", "stss"]) {
   check(Boolean(find(stblBoxes, need)), `stbl 里有 ${need}`);
 }
 
-// **∴ stsd > avc1 > avcC ✗**（**∴ 没有 avcC ⇒ 解码器不知道 SPS/PPS ⇒ 打不开 ✓）★
 const stsd = find(stblBoxes, "stsd");
 const avc1 = stsd ? find(boxes(mp4, stsd.body + 8, stsd.end), "avc1") : null;
 const avcCBox = avc1 ? find(boxes(mp4, avc1.body + 78, avc1.end), "avcC") : null;
@@ -116,7 +115,6 @@ if (avcCBox) {
   );
 }
 
-// **∴ ② stsz 的样本长度 ✗** ✓
 const stsz = find(stblBoxes, "stsz");
 if (stsz) {
   const count = u32(mp4, stsz.body + 8);
@@ -129,7 +127,6 @@ if (stsz) {
   check(ok, "stsz 里每个样本长度都等于喂进去的字节数");
 }
 
-// **∴ ③ stco 的偏移 ⇒ 取出来的字节必须**逐字节等于**那一帧 ✗ ★** ✓
 const mdat = find(top, "mdat");
 const stco = find(stblBoxes, "stco");
 if (mdat && stco) {
@@ -156,7 +153,6 @@ if (mdat && stco) {
   check(false, "能找到 mdat 与 stco 来做偏移核对");
 }
 
-// **∴ stss 只列关键帧 ✗** ✓
 const stss = find(stblBoxes, "stss");
 if (stss) {
   const count = u32(mp4, stss.body + 4);

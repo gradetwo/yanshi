@@ -454,7 +454,6 @@ fn grid_weighted_slow(
         }
     }
     if wsum == 0.0 && set == GridTapSet::Quick {
-        // 过滤后无同色采样 ⇒ 回退全窗（与抽表口径一致）。
         return grid_weighted_slow(
             plane,
             green,
@@ -544,7 +543,6 @@ fn demosaic_grid_impl(
     let bands = bands.max(1).min(height.max(1));
     let band_rows = height.div_ceil(bands);
     let (w_i, h_i) = (width as isize, height as isize);
-    // interior 判定：整窗不越界 ⇒ reflect 恒等、tap 归属只看相位。
     let interior = |x: isize, y: isize| -> bool {
         x - radius >= 0 && x + radius < w_i && y - radius >= 0 && y + radius < h_i
     };
@@ -894,9 +892,7 @@ pub fn highlight_recover(
 // - **锚点** = 三通道软饱和权重全为 0 的像素（数据完整可信），
 //   锚点给出色度比 q_c = I_c / max_c I_c 与锚点亮度 L = max_c I_c。
 // - **扩散**：q 与 L 以锚点权重场 W 做固定 12 轮 3×3 盒扩散
-//   （加权归一化，reflect 边界，迭代数写死 ⇒ 确定性），把邻域的
 //   色度与亮度结构传播进饱和区。W 太小（远离一切锚点，如整帧
-//   饱和）⇒ 该像素不动，保留 ④′ 结果——无证据时不编造。
 // - **重建**：像素尚有未饱和通道时，亮度由这些通道按 q̂ 反推取
 //   最大（与单调性精神一致）；三通道全饱和时才用扩散亮度 L̂。
 //   饱和通道的估计 Î_c = L·q̂_c，过单调性下界 max(I_c, ·) 后按
@@ -966,7 +962,6 @@ pub fn highlight_chroma_recover(
     };
     // 软饱和权重（与 ④′ 同源公式）——只扫两遍布尔量，不再落全幅
     // `soft` 数组（81MP = 973 MB）：softness 现算现用，rgb 在本
-    // 函数内扩散前不被改动 ⇒ 现算的值与数组版逐位相同。
     let mut any_clipped = false;
     let mut any_anchor = false;
     for i in 0..npix {
@@ -994,7 +989,6 @@ pub fn highlight_chroma_recover(
     // 长和 = halo；晕边之外的值即使被钳住读错，也只污染将被丢
     // 弃的晕边行，传不到中心行（每轮向内至多传 s 行）。逐位等
     // 价的另一半：reflect 用帧尺寸与全局坐标、9 点求和顺序与全
-    // 幅版逐字相同 ⇒ 中心行输出逐位一致（对照见
     // tests/chroma_pkg5.rs 的 `tiled_matches_full_frame`）。
     // 块缓冲 = (256 + 2×64) 行 × 宽 × 5 面 × 4 B × 2 份；81MP
     // @10402 宽 ≈ 160 MB，峰值从 4.19 GB 降到约 0.16 GB。
@@ -1655,7 +1649,6 @@ pub fn develop_with_lens(
     let multipliers = renormalized_wb_multipliers(frame)?;
     apply_wb(&mut plane, frame, multipliers);
     // ④ 解马赛克（纯整数网格 MHC／双线性基线）。
-    // C3-d（期 2）：预览档 + 网格 CFA ⇒ 简化 tap 快速路（预览像素
     // 本就记档、勿当成品）；Bayer 路与全档网格路口径不变。
     let quick_grid = options.max_output_edge.is_some() && frame.cfa.bayer().is_none();
     if quick_grid {
@@ -1712,9 +1705,7 @@ pub fn develop_with_lens(
     let composite = composite_color_matrix(&frame.color_matrices, neutral, &mut notes)?;
     let m_total = composite.matrix;
     let alpha = composite.alpha;
-    // C1-a（期 2）：色彩矩阵是逐像素独立运算 ⇒ 原地变换（三元先读进
     // 局部量再写回同一槽位），省掉与 rgb_camera 并存的第二份
-    // 12 B/px 缓冲。每像素的算式与旧双缓冲形态逐项同式同序 ⇒
     // 逐位守恒（tests/buffer_reuse_golden.rs 的金值守这条）。
     let mut rgb = rgb_camera;
     for pixel in rgb.chunks_exact_mut(3) {
@@ -1992,7 +1983,6 @@ mod tests {
     #[test]
     fn demosaic_grid_quick_keeps_constant_field_and_differs_on_texture() {
         let grid = xtrans_grid_for_test();
-        // 恒色场：简化 tap 集平均的仍是同一常数 ⇒ 逐像素精确。
         let (w, h) = (24usize, 18usize);
         let mut plane = vec![0.0f32; w * h];
         for y in 0..h {
@@ -2102,7 +2092,6 @@ mod tests {
 
     #[test]
     fn tone_extrapolates_above_one() {
-        // R4：输入 > 1 时末段斜率外推，不钳到 1；有限输入 ⇒ 有限输出。
         // 末段斜率 = (1.0 − 0.885) / (1.0 − 0.90) = 1.15。
         let v15 = tone_curve_value(1.5, 1.0);
         let v20 = tone_curve_value(2.0, 1.0);
@@ -2115,7 +2104,6 @@ mod tests {
 
     #[test]
     fn tone_strength_is_continuous() {
-        // R5：强度连续变化 ⇒ 输出连续变化，无跳变台阶。
         let mut prev = tone_curve_value(0.4, 0.0);
         for i in 1..=100 {
             let s = i as f32 / 100.0;
@@ -2123,7 +2111,6 @@ mod tests {
             assert!((y - prev).abs() < 0.01, "强度 {s} 处跳变：{prev} → {y}");
             prev = y;
         }
-        // 输入连续变化 ⇒ 输出连续变化（密扫最大步长远小于曲线斜率 × 步长）。
         let mut prev = tone_curve_value(0.0, 1.0);
         for i in 1..=1000 {
             let y = tone_curve_value(i as f32 / 1000.0, 1.0);
@@ -2164,9 +2151,7 @@ mod tests {
         assert_eq!(developed_dimensions(24, 16, 3, None), (24, 16));
         // 非法方向按 1（恒等）兜底，与 `output_size` 同口径。
         assert_eq!(developed_dimensions(24, 16, 9, None), (24, 16));
-        // 预览档：长边压到 edge、短边同比向下取整（24×16 → edge 12 ⇒ 12×8）。
         assert_eq!(developed_dimensions(24, 16, 1, Some(12)), (12, 8));
-        // 方向 + 预览档叠加：先换成 16×24，再压到长边 12 ⇒ 8×12。
         assert_eq!(developed_dimensions(24, 16, 8, Some(12)), (8, 12));
         // 长边已 ≤ edge 时不变。
         assert_eq!(developed_dimensions(24, 16, 1, Some(64)), (24, 16));

@@ -1,16 +1,10 @@
 #!/usr/bin/env node
-// **WebSocket 跨站防护**判据（第三方代码审计 #9：升级处理从不看 `Origin` ⇒ CSWSH）。
 //
-// 三情形（正反都能红 ✓）：
-//   ① `Origin: http://evil.example` ⇒ **必须拒绝**（不是 101）✗；
-//   ② `Origin: http://127.0.0.1:<port>` ⇒ **必须 101**（同源/本机页面要能用 ✓）；
-//   ③ **不带 `Origin`** ⇒ **必须 101**（探针 / curl / MCP 这类非浏览器客户端 ✓）。
 // 用法：node scripts/server-ws-origin.mjs <host> <port>
 import { createConnection } from "node:net";
 import { createHash, randomBytes } from "node:crypto";
 const [host, port] = process.argv.slice(2);
 if (!host || !port) {
-  // **∴ 缺参数 ⇒ 用法错**✓ ⇒ **∴ 退 2**（本仓约定：0 通过｜1 产品失败｜2 用法错｜3 判据跑不了）
   console.error("用法：node scripts/server-ws-origin.mjs <host> <port>");
   process.exit(2);
 }

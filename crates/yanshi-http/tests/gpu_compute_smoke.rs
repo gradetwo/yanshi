@@ -40,8 +40,6 @@ const WGSL: &str = r#"
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= arrayLength(&src)) { return; }
-    // **∴ 一个**精确**算子 ✗**：**逐通道加 7**（**u32 无溢出风险 ✓）
-    //   ⇒ **∴ 所以**：**GPU 与 CPU 的结果**必须**逐位相同** ✓**** ✓✓
     dst[i] = src[i] + 7u;
 }
 "#;
@@ -53,7 +51,6 @@ fn gpu_compute_matches_cpu_bit_for_bit() {
     {
         Ok(a) => a,
         Err(e) => {
-            // **∴ 没有适配器**不是**产品缺陷**✗ ⇒ **∴ 明确跳过并说明** ✓
             eprintln!("跳过：本机没有可用适配器（{e:?}）");
             return;
         }
@@ -140,7 +137,6 @@ fn gpu_compute_matches_cpu_bit_for_bit() {
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    // **∴ 等 map 完成 ✗**（**∴ 不睡固定时间 ✓）** ✓✓
     let _ = device.poll(wgpu::PollType::Wait);
     let _ = rx.recv();
     let mapped = slice.get_mapped_range();
@@ -151,7 +147,6 @@ fn gpu_compute_matches_cpu_bit_for_bit() {
     drop(mapped);
     readback.unmap();
 
-    // **★ ② 逐位对比 ✗ ★**
     let mut max_delta = 0u32;
     let mut first_bad = None;
     for (i, (a, b)) in cpu.iter().zip(got.iter()).enumerate() {
@@ -166,6 +161,5 @@ fn gpu_compute_matches_cpu_bit_for_bit() {
 }
 
 fn bytemuck_cast(v: &[u32]) -> &[u8] {
-    // **∴ 不引入 `bytemuck` ✗**（**∴ 它**会**再多一个包 ✓）⇒ **∴ 手写安全转换** ✓**** ✓✓
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
 }

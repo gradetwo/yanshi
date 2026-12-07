@@ -204,10 +204,6 @@ proptest! {
         // 施加一次编辑：新增一条笔触。
         let mut rng = Prng::new(edit);
         let mut after = before.clone();
-        // **两个点必须不同** ✗ —— 原来两次独立取随机点 ✓，proptest 会**收缩到"两点重合"** ✓
-        // ⇒ 零长度笔触**不产生任何像素** ✗ ⇒ 下面那句"编辑必须改变像素"必然失败 ✓。
-        // **这是生成器的漏洞，不是渲染的错** ✓ ⇒ 从生成器上修 ✓（而不是放宽断言 ✗）：
-        // 第二点由**第一点 + 一个非零偏移**得到 ✓ ⇒ 这一笔**必然有长度** ✓。
         let (x0, y0) = (rng.range(0.0, 80.0) as f64, rng.range(0.0, 80.0) as f64);
         let dx = rng.range(4.0, 16.0) as f64;
         let dy = rng.range(-16.0, 16.0) as f64;
@@ -246,16 +242,11 @@ proptest! {
 
         let mut fresh = Renderer::new(grid.clone());
         let new = fresh.render_document(&after, &store).unwrap().rgba8;
-        // **失败信息里不要塞整幅像素** ✗（40KB 会把断言本身淹掉 ✓ —— 我就是这么找了两轮 ✓）：
-        // 只报"改了几个像素" ✓ 与两个小样本 ✓，够定位就行 ✓。
         let changed_count = old
             .chunks_exact(4)
             .zip(new.chunks_exact(4))
             .filter(|(a, b)| a != b)
             .count();
-        // **前置条件必须显式写出来** ✗：这条性质要问的是"**脏区是否覆盖了所有变化的像素**" ✓，
-        // 而 proptest 会生成"**这次编辑合法地什么都没改**"的输入 ✓（实测反例：新旧样本都是全白 ✓）
-        // ⇒ 在那样的输入上，断言"必须变化"是**自相矛盾** ✗ ⇒ 用 `prop_assume!` **跳过**该例 ✓。
         prop_assume!(changed_count > 0);
 
         let mut changed = 0usize;
@@ -452,9 +443,6 @@ fn dirty_set_covers_both_ends_of_a_move() {
                     }
                 }
             }
-            // 有些随机对象移到画布外 ⇒ 像素本就不变 ✓（这不代表有问题 ✓）。
-            // 因此只统计"确实变了"的组合 ✓，但对它们的要求是硬的 ✓：
-            // **每一个变化像素都必须落在失效 tile 里** ✓。
             assert_eq!(
                 uncovered, 0,
                 "有 {uncovered} 个变化像素未被失效覆盖（共变化 {changed}，seed {seed}，delta {dx},{dy}）"

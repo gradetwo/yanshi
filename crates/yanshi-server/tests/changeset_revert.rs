@@ -97,7 +97,6 @@ fn reverting_the_detach_changeset_restores_the_instance() {
             .unwrap_or_default()
             .to_owned()
     };
-    // ① **看得到** ✓：`get_changesets` 里应当有这个变更集 ✓，且含两条原子 ✓（建副本 ✓ + 删实例 ✓）。
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "get_changesets", &json!({"limit": 5}))
@@ -113,7 +112,6 @@ fn reverting_the_detach_changeset_restores_the_instance() {
     let entry = entry.unwrap_or_else(|| panic!("变更集应出现在列表里：{listed}"));
     assert_eq!(entry["atoms"], json!(2), "脱离应当是两条原子：{entry}");
 
-    // ② **撤得掉** ✓：整体撤销 ⇒ 副本消失 ✓、实例回来 ✓、**画面复原** ✓。
     let reverted = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -144,12 +142,7 @@ fn reverting_the_detach_changeset_restores_the_instance() {
         "画面应当与脱离前完全一致（这才是「整体撤销」的意义）"
     );
 
-    // ③ **"撤销一次撤销"现在成立** ✓ —— 设计 793 的 `revert(revert(x)) ≡ reapply(x)` ✓。
     //
-    // **这一段的来历** ✓：第 40 轮我在这里断言的是"走不通、被跳过、状态不变" ✗ ——
-    // 当时**提交校验**拒绝 revert 一个 revert 原子 ✓，而**折叠层早已实现了那条恒等式** ✓
-    // ⇒ 两层不一致 ✓。我把缺口如实钉在测试里 ✓ 并请你裁决 ✓；
-    // **你已拍板放开校验** ✓ ⇒ 现在把断言改成**正确行为** ✓（正是注释里预告的那样 ✓）。
     let revert_changeset = reverted["revert_changeset_id"]
         .as_str()
         .unwrap_or_default()
@@ -174,7 +167,6 @@ fn reverting_the_detach_changeset_restores_the_instance() {
         json!(0),
         "不再跳过历史原子：{again}"
     );
-    // 撤销那一次撤销 ⇒ **脱离重新生效** ✓（实例再次消失 ✓，副本再次出现 ✓）。
     let ids_reapplied = object_ids(&mut workspace, &registry);
     assert!(
         !ids_reapplied.contains(&"mirror".to_owned()),

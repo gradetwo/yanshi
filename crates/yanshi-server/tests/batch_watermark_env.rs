@@ -104,6 +104,5 @@ fn batch_watermark_env_override_and_trigger_receipt_limits() {
         "触发回执应当同时报文档预算当前值：{made}"
     );
 
-    // 恢复环境，不污染同一进程内后续测试 ✓。
     std::env::remove_var("YANSHI_BATCH_RSS_LIMIT_MB");
 }

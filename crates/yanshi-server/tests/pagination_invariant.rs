@@ -54,8 +54,6 @@ fn find_atom_never_says_truncated_without_a_cursor() {
         let truncated = page["truncated"].as_bool().unwrap_or(false);
         let has_cursor = page["next_since"].is_u64();
         let returned = page["returned"].as_u64().unwrap_or(0);
-        // **恒等式**：`truncated` ⇒ **这一页是满的** 且 **给了游标** ✓
-        //   （`next_since` 是"续读游标"，**总是**给 ✓ ⇒ 不能用"有没有游标"当截断判据 ✗ ——
         //    我第一次就是这么写的，被 `limit=5` 反例否掉了 ✓）。
         if truncated {
             assert_eq!(

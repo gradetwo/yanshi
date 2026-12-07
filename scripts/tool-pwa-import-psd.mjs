@@ -1,56 +1,10 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `import_psd` 与服务端同答案（PSD 合成图逐字节一致）** ✓（台账 §673）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   同一份 PSD 字节分别上传到真服务端与本地 `api-local` ✓ ⇒ 调 `import_psd` ⇒ 比**日志里的
-//   `import_image` 原子的净荷** ✓（**服务端回执顶层没有 blob_hash/object_id ⇒ 权威形状就是原子净荷 ✓**）。
-//   **∴ 最强的那条是恒等式 ✗**：合成图的 `bitmap.blob_hash` 是**内容寻址的 sha256** ⇒
-//   **两边哈希逐字符相等 ⇔ 解码出的 RGBA 逐字节相等** ✓（**不需要把像素读回来比 ✓**）；
-//   **∴ 但光比两边不够**（两边同错时相等照样绿 ⇒ 安慰剂 ✗）⇒
-//   **每条成功路径都另断一个判据自己按输入算出的期望** ✓：
-//   `source.width/height` 与夹具的真实宽高 ✓、`object_id` 回显 ✓、
-//   `blob_decodable === true`（**mime 是 `image/x-yanshi-raw` ⇒ 服务端也恒 true ✓**）。
-//   **∴ 三条互补 ✗**：哈希相等抓「两边不一致」✓、独立期望抓「两边同错」✓、
-//   错误逐字比抓「文案／状态码／先后顺序分叉」✓（**§G4 那条就是真分叉的探测器 ✓**）。
 //
-// **∴ 夹具是两个来源 ✗**（**内核 ①：输入必须制造出要判的情况 ✓**）：
 //   ① 仓库自带 `crates/yanshi-render/tests/data/psd/agpsd-two-layers.psd`
-//      （**实测：版本 1／8 位／RGB／3 通道／压缩 0=原始／64×64 ✓** —— **服务端解码器的权威输入 ✓**）；
-//   ② 判据自带的**构造器**（**逐字照 `psd.rs:209 encode_psd` ✓**）⇒
-//      覆盖 ① 没有走到的支：`compression=1(RLE)` ✓、`channels=4`（**alpha 平面 ✓**）✓、
-//      `channels=1`（**g、b 复制 r、alpha=255 的缺省支 ✓**）✓、以及全部拒绝支 ✓。
 //
-// **∴ 覆盖的面 ✗→✓**：
-//   §A 上传口径（**服务端与本地对同一份字节给同一个 sha256 ✓** —— 不一致则整套判据前提不成立 ⇒ `exit(3)` ✓）；
-//   §B 真夹具成功路径（哈希相等／回显／`seq` 推进／终态 `describe_canvas` 对象计数一致 ✓）；
-//   §C RLE×3 通道、§D RLE×4 通道（alpha 逐像素 0/40/80/120/160/200 ✓）、§E 原始×1 通道（灰复制 ✓）；
-//   §F 拒绝支逐字（位深 16 ✓／色彩模式 4 ✓／版本 2 ✓／压缩 2 ✓／截断 ✓／不是 PSD ✓／太短 ✓／
-//      RLE 行解码偏短 ⇒「解压后」守卫 ✓）；
-//   §G 入口链（缺 layer_id ✓／缺 blob_hash ✓／类型错 ✓／未知键 ✓／非法哈希 ✓／
-//      **规范化的大写哈希两边都拒 ✓ —— 旧 `p2BlobHashOk` 收大写，本分支不用它 ✓**／
-//      不存在的 blob ⇒ 404 文案是**规范化后的哈希** ✓／图层不存在 ✓）；
-//   §H 提交前守卫（第 六百七十四 轮 ✓）：已删层 409「已删除，import_image 被拒绝」✓／
-//      重复与墓碑 object_id 都 409「已存在」✓／`layer_id:""` 算「给了」⇒ 404 带名单 ✓／
-//      复合故障的先后（blob ⇒ 对象 ⇒ 图层 ✓）／**每条拒绝断言「原子日志一条都不许多」**✓。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 起并把地址放进 argv[2] ✓）
-//   ＋ 仓库夹具在位 ＋ 本地内核（`blob_put` 取内容哈希 ✓）。拿不到 ⇒ `exit(3)`（≠ 产品失败 ✓）。
-//   服务端拒绝前序 ⇒ 同样 `exit(3)` ✓；本地抛异常 ⇒ 记**产品失败** ✓。
 //
-// **∴ 变异（逐条对应断言 ✓，实测记录见台账「第 六百七十三 节」）**：
-//   ① PackBits 原样段 `count = control`（少 +1）⇒ §C/§D 哈希不等红 ✓；
-//   ② 通道 1 时 `g = 0`（不复制 r）⇒ §E 红 ✓；
-//   ③ 通道 <4 时 `alpha = 0`⇒ §C/§E 红 ✓；
-//   ④ 签名检查改成恒真 ⇒ §F6 红 ✓；
-//   ⑤ 压缩方式表加成 `2` 也支持 ⇒ §F4 红 ✓；
-//   ⑥ 长度跳段时连 4 字节长度一起跳掉（`at += len` 少 `+4`）⇒ §B 红 ✓；
-//   ⑦ 「解压后」守卫（RLE 行解码偏短）改成恒不触发 ⇒ §F8 本地 200 红 ✓
-//     （**∴ 第 673 轮实测教训 ✗**：原打算用 §F5 截断案来红这条，实测 §F5 在更早的
-//      「原始压缩越界」那关就拦住了 ⇒ 「解压后」守卫**没有输入能触发** ⇒ 补 §F8 才齐 ✓）；
-//   ⑧ 合成 blob 只进内核、不写 IndexedDB（漏 `putBlob` ⇒ 刷新后重放引用悬空）⇒ §B–§E 本地读回红 ✓；
-//   ⑨ 404 文案回显用户原样写法（不规范化）⇒ §G6 红 ✓；
-//   ⑩ `source.width` 写成 0 ⇒ §B 独立期望红 ✓；
-//   ⑪ 入口校验改成只查 blob_hash（跳过声明顺序）⇒ §G1 红 ✓。
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -77,8 +31,6 @@ const LOCAL_DOC = `psdloc-${UNIQ}`;
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const FIXTURE = path.join(REPO, "crates/yanshi-render/tests/data/psd/agpsd-two-layers.psd");
 
-// **∴ 必须用真内核桩 ✗**（`blob_put` 取内容哈希是这条判据恒等式的地基 ✓ —— 普通桩的
-//   `__loaders.wasm()` 在 node 里导不到 `/wasm/…` ⇒ 本地 `/api/blob` 直接 501 ⇒ 前提不成立 ✓）。
 const kernelLib = await import(pathToFileURL(process.cwd() + "/scripts/lib/pwa-node-kernel.mjs").href);
 const staleness = kernelLib.kernelStaleness();
 if (!staleness.fresh) {
@@ -165,7 +117,6 @@ function compareError(label, srv, loc, status, code, expectDetail) {
   }
 }
 
-// ══ PSD 构造器（逐字照 `psd.rs:209 encode_psd` ✓ ⇒ 只为造输入，不是被测实现）══
 function packbitsEncode(row) {
   const out = [];
   let at = 0;
@@ -219,7 +170,6 @@ function encodePsd(width, height, rgba, channels, compression) {
   return new Uint8Array(out);
 }
 
-// ══ §A 上传口径：同一份字节 ⇒ 两边同一个 sha256 ══
 const fixtureBytes = new Uint8Array(fs.readFileSync(FIXTURE));
 const fxServerHash = await uploadServer(fixtureBytes);
 const fxLocalHash = await uploadLocal(fixtureBytes);
@@ -231,9 +181,6 @@ check(fxServerHash === fxLocalHash,
   `§A 上传哈希不一致 ✗ 服务端 ${fxServerHash}｜本地 ${fxLocalHash} ⇒ 两边 sha256 口径不同，本判据的相等恒等式失去意义`);
 
 // ══ §B 真夹具的成功路径 ══
-// **∴ 为什么比原子净荷而不是回执 ✗**：服务端 `import_psd` 的回执顶层**没有**
-//   `blob_hash`／`object_id`／`layer_id`（**实测 keys ✓** ⇒ 它们是 `finish_mutation` 信封的字段
-//   ＋ `source`）⇒ **权威形状是 `import_image` 原子的 payload** ✓（**`/api/atoms` 两边都读得到 ✓**）。
 const storeLib = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/store.js").href);
 const dbHandle = await storeLib.open();
 const sha256Of = (bytes) => "sha256:" + crypto.createHash("sha256").update(Uint8Array.from(bytes)).digest("hex");
@@ -297,7 +244,6 @@ async function psdCase(label, bytes, args, expectSource, expectRgba) {
   check(l.status === 200 && l.body && l.body.ok === true,
     `${label}：本地应 200 ✗ ${l.status}｜${show(l.body)}`);
   if (!l.body || l.body.ok !== true) return null;
-  // **回执里两边都有的字段逐字比 ✓**（`blob_decodable`：`x-yanshi-raw` ⇒ 恒 true ✓）：
   check(s.body.blob_decodable === true && l.body.blob_decodable === true,
     `${label}：blob_decodable 应两边为 true ✗ 服务端 ${s.body.blob_decodable}｜本地 ${l.body.blob_decodable}`);
   check(s.body.source && l.body.source && s.body.source.format === l.body.source.format
@@ -310,12 +256,10 @@ async function psdCase(label, bytes, args, expectSource, expectRgba) {
     check(typeof s.body.source.note === "string" && l.body.source.note === s.body.source.note,
       `${label}：source.note 应两边逐字一致 ✗ 本地 ${show(l.body.source && l.body.source.note)}`);
   }
-  // **原子净荷（权威形状 ✗ 核心恒等式在此 ✓）**：
   const sa = lastImportAtom(await readAtoms("srv"), args.object_id);
   const la = lastImportAtom(await readAtoms("loc"), args.object_id);
   check(!!sa && !!la, `${label}：两边日志里都应读得到 object_id 为 ${args.object_id} 的 import_image 原子 ✗ 服务端 ${!!sa}｜本地 ${!!la}`);
   if (!sa || !la) return null;
-  // **∴ `tiles` 是服务端的分块索引 ✗ 本地没有渲染器可建 ⇒ 剥掉再逐字段比 ✓**（哨兵单独断 ✗ 不编造）
   const { tiles: srvTiles, ...srvPayload } = sa.payload;
   const { tiles: locTiles, ...locPayload } = la.payload;
   check(srvTiles === undefined || (typeof srvTiles === "string" && srvTiles.startsWith("sha256:")),
@@ -323,11 +267,9 @@ async function psdCase(label, bytes, args, expectSource, expectRgba) {
   check(locTiles === undefined, `${label}：本地不该编造 tiles 索引 ✗ ${show(locTiles)}`);
   check(same(srvPayload, locPayload),
     `${label}：import_image 净荷不一致 ✗ 首个差异 ${firstDiff(srvPayload, locPayload)}`);
-  // **核心恒等式 ✗**：合成图 `bitmap.blob_hash` 两边相等 ⇔ 解码 RGBA 逐字节相等 ✓
   check(typeof srvPayload.bitmap.blob_hash === "string"
     && srvPayload.bitmap.blob_hash === locPayload.bitmap.blob_hash,
     `${label}：合成图 blob_hash 两边不一致（⇔ 像素不同）✗ 服务端 ${srvPayload.bitmap.blob_hash}｜本地 ${locPayload.bitmap.blob_hash}`);
-  // **独立期望（两边同错也红 ✓）**：期望哈希由判据**自己按夹具算**（node crypto ✓），不抄任何一方：
   const w = expectSource ? expectSource.width : 0;
   const h = expectSource ? expectSource.height : 0;
   if (expectSource) {
@@ -347,7 +289,6 @@ async function psdCase(label, bytes, args, expectSource, expectRgba) {
     check(srvPayload.bitmap.blob_hash === expected,
       `${label}：服务端哈希应等于同一独立期望 ✗ 期望 ${expected}｜服务端 ${srvPayload.bitmap.blob_hash}`);
   }
-  // **本地 IndexedDB 读回（blob 先行的可验形式 ✓：原子引用必须能在本地取回同一份字节 ✗ 不是只进内核）**：
   const stored = await storeLib.getBlob(dbHandle, locPayload.bitmap.blob_hash);
   check(stored && Array.from(stored).length === locPayload.bitmap.size,
     `${label}：本地 blob 库应读回整份合成图（${locPayload.bitmap.size} 字节）✗ 实测 ${stored ? Array.from(stored).length : "无"}`);
@@ -362,7 +303,6 @@ async function psdCase(label, bytes, args, expectSource, expectRgba) {
 const rectOnLayer = { geometry: { kind: "rect", bbox: { x: 0, y: 0, w: 2, h: 2 } }, color: [0, 0, 1, 1], stroke_width: 0 };
 await psdCase("§B 真夹具", fixtureBytes, { layer_id: "layer_default", object_id: "PSD_B" },
   { width: 64, height: 64 });
-// 对象真的进了图层（`describe_canvas` 的计数与服务端一致 ✓）：
 {
   await setupBoth("参照对象 draw_shape", "draw_shape", { layer_id: "layer_default", object_id: "REF1", data: rectOnLayer });
   const [s, l] = await both("describe_canvas", {});
@@ -391,7 +331,6 @@ async function setupBoth(label, tool, args) {
   return [s, l];
 }
 
-// ══ §C RLE × 3 通道（PackBits 两条支都被同色段＋杂色逼出来 ✓）══
 const CW = 40, CH = 4;
 const rgbaC = [];
 for (let y = 0; y < CH; y += 1) for (let x = 0; x < CW; x += 1) {
@@ -401,24 +340,20 @@ for (let y = 0; y < CH; y += 1) for (let x = 0; x < CW; x += 1) {
 await psdCase("§C RLE×3", encodePsd(CW, CH, Uint8Array.from(rgbaC), 3, 1),
   { layer_id: "layer_default", object_id: "PSD_C" }, { width: CW, height: CH }, rgbaC);
 
-// ══ §D RLE × 4 通道（alpha 平面逐像素 0/40/80/…：抄错平面序 ⇒ 哈希必变 ✓）══
 const DW = 3, DH = 2;
 const rgbaD = [];
 for (let i = 0; i < DW * DH; i += 1) rgbaD.push(10, 20, 30, (i * 40) % 256);
 await psdCase("§D RLE×4", encodePsd(DW, DH, Uint8Array.from(rgbaD), 4, 1),
   { layer_id: "layer_default", object_id: "PSD_D" }, { width: DW, height: DH }, rgbaD);
 
-// ══ §E 原始 × 1 通道（g、b 复制 r，alpha=255 —— 缺省支 ✓）══
 const EW = 2, EH = 2;
 const rgbaE = [];
 for (let i = 0; i < EW * EH; i += 1) rgbaE.push(7 * (i + 1), 99, 123, 45);
-// **∴ 解码期望 ✗**：1 通道 ⇒ `r=g=b=raw[i]、a=255`（**绿蓝 alpha 是夹具的干扰项 ✗ 不该出现在结果里 ✓**）。
 const expectE = [];
 for (let i = 0; i < EW * EH; i += 1) { const v = 7 * (i + 1); expectE.push(v, v, v, 255); }
 await psdCase("§E 原始×1", encodePsd(EW, EH, Uint8Array.from(rgbaE), 1, 0),
   { layer_id: "layer_default", object_id: "PSD_E" }, { width: EW, height: EH }, expectE);
 
-// ══ §F 拒绝支（**每条都由夹具改几个字节造出来 ⇒ 输入确实制造出要判的情况 ✓**）══
 const good = encodePsd(4, 2, Uint8Array.from(
   Array.from({ length: 8 }, (_, i) => (i * 31) % 256).flatMap((v) => [v, v, v, 255])
 ), 3, 0);
@@ -441,9 +376,6 @@ function psdRleShortRows(width, height, channels) {
     ["§F1 位深 16", patch(good, 22, [0, 16]), "PSD 解析失败：位深 16 不支持（只支持 8 位；16/32 位请先导出为 8 位）"],
     ["§F2 色彩模式 4", patch(good, 24, [0, 4]), "PSD 解析失败：色彩模式 4 不支持（只支持 RGB=3；灰度/CMYK/索引色请先转换）"],
     ["§F3 版本 2", patch(good, 4, [0, 2]), "PSD 解析失败：PSD 版本 2 不支持（只支持版本 1；版本 2 是 PSB 大文档格式）"],
-    // **∴ 压缩字段偏移是 38 ✗**（**26 头 ＋ 三个「4 字节长度」段（长度全 0 ⇒ 各 4 字节）= 38 ✓**）：
-    //   **∴ 第 673 轮实测教训 ✗**：第一次写成 44（**照仓库夹具的 hexdump 抄的 ✗ 那夹具带图层段 ✓）
-    //   ⇒ 打在像素上 ⇒ 两边都当合法原始图导入了 ✗ 这条断言差点变成安慰剂 ✓**
     ["§F4 压缩 2(ZIP)", patch(good, 38, [0, 2]), "PSD 解析失败：压缩方式 2 不支持（只支持 0=原始 与 1=RLE；ZIP 压缩是 PSB 才有的）"],
     ["§F5 截半", good.slice(0, Math.floor(good.length / 2)), null],
     ["§F6 不是 PSD", new Uint8Array([...b("not a psd at all, really not")]), null],
@@ -466,7 +398,6 @@ function psdRleShortRows(width, height, channels) {
   function b(s) { const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i += 1) a[i] = s.charCodeAt(i); return a; }
 }
 
-// ══ §G 入口校验链（**先后顺序也是契约的一部分 ✓**：声明顺序 layer_id→blob_hash ✓）══
 {
   const g1 = await both("import_psd", { blob_hash: fxServerHash });
   compareError("§G1 缺 layer_id", g1[0], g1[1], 400, "invalid_argument", "缺少必填参数 layer_id");
@@ -483,14 +414,10 @@ function psdRleShortRows(width, height, channels) {
     "参数 layer_id 类型应为 string，实际为 number");
   const g4 = await both("import_psd", { layer_id: "layer_default", blob_hash: "nope" });
   compareError("§G4 非法哈希", g4[0], g4[1], 400, "invalid_argument", "blob_hash 不是合法哈希");
-  // **大写十六进制 ⇒ 两边都拒 ✗**（`atom.rs:92` 要**小写**；本地旧的 `p2BlobHashOk` 收大写 ⇒ 本分支不用它 ✓）
   const upper = "sha256:" + "A".repeat(64);
-  // **∴ 实测权威文案 ✗**：`write_import_psd` 把 `BlobHash::from_str` 的错误**换成了一句**
-  //   「blob_hash 不是合法哈希」（**tools_psd.rs ✓ 不是内核那句「非法 blob hash: …」✗** ⇒ 判据照服务端 ✓）
   const g5 = await both("import_psd", { layer_id: "layer_default", blob_hash: upper });
   compareError("§G5 大写哈希应拒", g5[0], g5[1], 400, "invalid_argument",
     "blob_hash 不是合法哈希");
-  // **不存在的合法哈希 ⇒ 404，文案是规范化后的哈希 ✗**（URL 形态喂进去也要同样只报 `sha256:…` ✓）
   const absent = "sha256:" + "0".repeat(64);
   const g6 = await both("import_psd", { layer_id: "layer_default", blob_hash: `yanshi://blob/${absent}?x=1` });
   compareError("§G6 不存在的 blob（URL 形态要规范化）", g6[0], g6[1], 404, "reference_not_found",
@@ -501,21 +428,14 @@ function psdRleShortRows(width, height, channels) {
   if (g8[0].status === 404) {
     compareError("§G8 图层不存在", g8[0], g8[1], 404, "reference_not_found");
   } else {
-    // 服务端建层是宽松的还是严格的？实测优先，不猜（本判据把权威答案记下来 ✓）。
     check(g8[0].status === 200, `§G8 服务端对未知图层的答案没被认识 ✗ ${g8[0].status}｜${show(g8[0].body)}`);
     check(g8[1].status === g8[0].status,
       `§G8 本地应与服务端同状态 ✗ 服务端 ${g8[0].status}｜本地 ${g8[1].status}｜${show(g8[1].body)}`);
   }
 }
 
-// ══ §H 提交前守卫（第 六百七十四 轮：实测出「服务端四道检查的先后顺序也是契约」✗）══
 // **∴ 服务端顺序 ✗**（`tools_bitmap.rs:151`＋`log.rs:292–295 validate_commit` ✓）：
 //   `require_str layer_id`（400）⇒ 工具级 blob／解析 ⇒ **`validate_blobs`**（404「原子 … 尚未上传」✓）
-//   ⇒ **对象唯一**（409「对象 X 已存在」✓ **墓碑也算** ⇒ `contains_key` ✓）⇒ **图层存活**
-//   （**从未有过** ⇒ 404 带名单；**存在但已删** ⇒ 409「图层 X 已删除，import_image 被拒绝」✓
-//   —— 两句话不许混 ✗ 实测 P1/P5 ✓）。
-// **∴ 恒等式（每条拒绝都要过 ✗）**：被拒 ⇒ **两边的原子日志一条都不许多** ✓
-//   —— 否则就是「先写原子、折叠时丢弃」的静默降级形态③（回执 ok 而状态里没有 ✗）。
 {
   const idNorm = (t) => typeof t === "string" ? t.replace(/原子 \S+ /, "原子 ⟨id⟩ ") : t;
   async function guardCase(label, tool, args, status, code, expectDetail) {
@@ -523,7 +443,6 @@ function psdRleShortRows(width, height, channels) {
     const beforeL = (await readAtoms("loc")).length;
     const [s, l] = await both(tool, args);
     if (expectDetail === "ATOM_ID") {
-      // blob 顺序文案带**机器生成的原子 id** ✗ ⇒ 归一化后逐字比（形状两边必须同为「原子 … 引用的 blob 尚未上传（违反提交顺序协议）」✓）
       check(s.status === 404 && l.status === 404 && s.body.error_code === "reference_not_found"
         && l.body.error_code === "reference_not_found",
         `${label}：应两边 404 reference_not_found ✗ ${s.status}/${l.status}｜${show(s.body)}｜${show(l.body)}`);
@@ -539,7 +458,6 @@ function psdRleShortRows(width, height, channels) {
     check(afterL === beforeL,
       `${label}：本地拒绝却把原子写进了日志 ✗ ${beforeL}→${afterL}（先写后丢＝静默降级形态③ ✓）`);
   }
-  // 前序：删掉一层（L_H）＋ 造一个活对象（PSD_H2D）＋ 造一个墓碑对象（REF_T）✓
   await setupBoth("§H 前序 create_layer L_H", "create_layer", { layer_id: "L_H", name: "删给我看" });
   await setupBoth("§H 前序 delete_layer L_H", "delete_layer", { layer_id: "L_H" });
   await setupBoth("§H 前序 import_psd PSD_H2D", "import_psd",
@@ -547,7 +465,6 @@ function psdRleShortRows(width, height, channels) {
   await setupBoth("§H 前序 draw_shape REF_T", "draw_shape",
     { layer_id: "layer_default", object_id: "REF_T", data: rectOnLayer });
   await setupBoth("§H 前序 delete_object REF_T", "delete_object", { object_id: "REF_T" });
-  // —— import_psd 的四道守卫，逐字文案 ＋「拒绝不写日志」✓
   await guardCase("§H1 import_psd→已删层（409 已删除句 ✓）", "import_psd",
     { layer_id: "L_H", blob_hash: fxServerHash, object_id: "PSD_H1" },
     409, "precondition_failed", "图层 L_H 已删除，import_image 被拒绝");
@@ -563,7 +480,6 @@ function psdRleShortRows(width, height, channels) {
   await guardCase("§H5 import_psd→对象撞＋层已删 ⇒ 对象句先（服务端顺序 ✓）", "import_psd",
     { layer_id: "L_H", blob_hash: fxServerHash, object_id: "PSD_H2D" },
     409, "precondition_failed", "对象 PSD_H2D 已存在");
-  // —— import_image 的同一套守卫（服务端另一条写路径 ✓）：先上传一份 2×2 原始像素 ✗
   const rawBytes = Uint8Array.from(Array.from({ length: 16 }, (_, i) => i * 4));
   const rawS = await uploadServer(rawBytes), rawL = await uploadLocal(rawBytes);
   if (!rawS || !rawL || rawS !== rawL) {
@@ -591,7 +507,6 @@ function psdRleShortRows(width, height, channels) {
   await setupBoth("§H 前序 import_image IMG_H10", "import_image", img("layer_default", "IMG_H10"));
   await guardCase("§H10 import_image→重复 object_id ⇒ 409", "import_image",
     img("layer_default", "IMG_H10"), 409, "precondition_failed", "对象 IMG_H10 已存在");
-  // **成功路径在守卫之后仍要通 ✓**（防「守卫一律拒绝」的假绿 ✗）：
   await setupBoth("§H11 守卫后成功路径 import_psd PSD_H11", "import_psd",
     { layer_id: "layer_default", blob_hash: fxServerHash, object_id: "PSD_H11" });
   await setupBoth("§H12 守卫后成功路径 import_image IMG_H12", "import_image", img("layer_default", "IMG_H12"));

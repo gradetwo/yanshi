@@ -1,15 +1,7 @@
 #!/usr/bin/env node
 // **版面规整度**判据（用户原话：布局不规整、各种杂乱、没有专业软件的设计感）。
 //
-// 量法（先看业界怎么做 ✓）：专业软件的间距落在**统一栅格**上（常见 4/8 的倍数 ✓），
-// 字号只用**少数几档** ✓。所以这里统计查看器 CSS + 内联样式里的
-// `gap / margin / padding / row-gap / column-gap` 与 `font-size` 的**取值分布** ✓：
-//   * 间距值必须是 **4 的倍数** ✓（4/8/12/16… ✓；`0` 允许 ✓）；
-//   * 间距的**不同取值数**不得超过 **10** ✓；字号不得超过 **6** 档 ✓；
-//   * 超出就打印"哪一档、被用了多少次" ✓ ⇒ 这就是要修的名单 ✓。
 //
-// 为什么要这条判据：@用户 说"杂乱"是**观感** ✓，而观感必须能被量化才能改 ✓；
-// 一旦"只允许 4 的倍数、且档位有限" ✓，版面自然会变得规整 ✓（这正是专业软件的做法 ✓）。
 import { readFileSync } from "node:fs";
 const source = readFileSync("crates/yanshi-http/src/viewer.rs", "utf8");
 // 只看 HTML/CSS 那部分（排除 <script>，避免把 JS 里的数字当样式）
@@ -29,8 +21,6 @@ const collect = (pattern) => {
 };
 const spacing = collect(/(?:^|[;"'\s])(?:gap|margin|padding|row-gap|column-gap)(?:-top|-right|-bottom|-left)?\s*:\s*([^;"']+)/g);
 const fontSizes = collect(/font-size\s*:\s*([^;"']+)/g);
-// **字号不要求 4 的倍数** ✗（我第一版这么写是错的 ✓ —— 业界正文常是 11/12/14px ✓）；
-// 字号只要求**档位少** ✓；**间距**才要求落在 4px 栅格上 ✓（这才是"规整"的来源 ✓）。
 const report = (label, table, limit, allowZero = true, requireGrid = true) => {
   const values = [...table.keys()].sort((a, b) => a - b);
   const offenders = requireGrid

@@ -1,24 +1,11 @@
 #!/usr/bin/env node
-// **`get_stroke_log` 必须把**旧 atom** 的数组 `color` 归一成对象** ✓
 //
-// **∴ 为什么它自己起 server ✗**：数组 `color` 只出现在**旧 atom**✗ 的
-//   `payload.source.color: [176,152,103]` ✓（**∴ 不是 `payload.color` ✓**）
-//   ⇒ **∴ 要造它**必须先在同一个 workspace 里生成 blob（`import_image` 要 `bitmap.blob_hash` ✓）
-//   ⇒ **∴ 且必须在**起 server 之前**✗ 写进磁盘 ✓
-//   ⇒ **∴ 而 `run-criteria.sh` 是先起 server 再跑判据 ✗ ⇒ **∴ 那条路做不到 ✓**
-//   ⇒ **∴ 所以这一条**自己起一个 server**✗（**∴ 只为这一条 ✓，不改共享脚本 ✓**）
 //
-// **∴ 判据 ✓**：
-//   ① 起 server（临时 root）⇒ 建文档 ⇒ 画一笔（**∴ 于是有 blob ✓**）
-//   ② **改** `atoms.jsonl` 里那条 atom 的 `payload.source.color` ⇒ 数组 ✗
-//   ③ **重启** server ⇒ 读 `get_stroke_log` ⇒ **∴ 每一项 `color` 必须是对象 ✓**
-//   ⇒ **∴ 若归一化失效 ⇒ 那条是数组 ⇒ 红 ✓**
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-// **∴ 仓库约定 ✗**：**造临时目录的脚本**必须 import 清理模块**✗**（`scripts_clean_their_temp_dirs.rs` 守着 ✓）
 import { trackTemp } from "./lib/temp-dirs.mjs";
 
 const [bin] = process.argv.slice(2);
@@ -38,10 +25,6 @@ const startServer = async () => {
   throw new Error("server 没起来");
 };
 const stopServer = async () => { if (server) { server.kill("SIGKILL"); server = null; await sleep(400); } };
-// **∴ 兜底 ✗**：**∴ 任何退出路径都要收掉那个 serve ✓**
-//   ⇒ **∴ 因为**`stopServer` 只在**正常路径**被调 ✗ ⇒ **∴ 判据中途抛错时会漏进程 ✓**
-//   ⇒ **∴ 实测 ✓**：**∴ 卫生检查发现一个 **3 小时 56 分**的残留 ✗**（**∴ `--root /tmp/legacycolor-*` ✓**）
-//     ⇒ **∴ 而**它正是这个判据起的 ✓ ⇒ **∴ 所以**加这一条 ✓
 process.on("exit", () => { try { server?.kill("SIGKILL"); } catch { /* 已经没了 */ } });
 
 try {
@@ -84,7 +67,6 @@ try {
   if (changed === 0) { console.log("  ✗ 没有可改的 atom ⇒ 判据无意义"); process.exit(3); }
   writeFileSync(file, out.join("\n") + "\n", "utf8");
 
-  // ③ 重启 ⇒ 读
   await startServer();
   const log = await call("get_stroke_log", { layer_id: "L", limit: 50 });
   const entries = log.entries ?? [];

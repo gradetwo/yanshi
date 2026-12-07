@@ -1,20 +1,9 @@
-// **界面多语词表（中文 ⇒ English / Français / Español / Português / 日本語 / 한국어 / Русский / Deutsch）
-//   —— 独立可路由 / 可预缓存资产** ✓（05 复审 NEW-H1 瘦身第一步：
-//   这些表（8 个目标语言 × 3 份）约 550 KB，从主脚本挪出来 ⇒ 单文件页面不再为它们付首屏字节，
-//   而它以 `<script src="/i18n.js">` 传统脚本身份先于主脚本加载 ✓ 诸 `const` 落在
-//   **共享的全局词法环境** ⇒ 主脚本照常引用，运行时语义逐字节不变 ✓）。
-// 消费方与词条纪律（漏词条当场红）见 `scripts/ui-i18n-coverage.mjs` ✓。
 // ------------------------------------------------------- 界面多语（中文为源语言，另 8 种）
 // **按"精确匹配中文原文"翻译**，而不是给 67 处元素逐个加 key：一行 HTML 都不用改，
-// 而且**表里没有的文案保持原样**（安全降级）。**默认中文** ⇒ 既有行为与既有检查脚本都不受影响；
 // 其他语言都是**显式切换**（顶栏语言选择器 / `?lang=<代码>` / 记住的选择）。日志与诊断**不翻译**（它们是给人看的长句）。
 const I18N_EN_TEXT = {
-  // **本地内核退回服务端渲染那句**（第六轮新增的浮层 ✓ 见 `localKernelUnusableNow` ✓）：
-  //   固定整句 ⇒ 走精确键 ✓（不必造句式 ✓）。漏了这条 ✗ 英文界面就会夹一整句中文 ✓。
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。":
     "The local kernel could not load this document, so this page switched to server rendering. The picture is normal; reload to try the local kernel again.",
-  // **范围遮罩卡 + 渐变蒙版卡** ✓（本轮新增 ✓）：模板文本节点 ✓ 与卡片上那几句固定回执 ✗
-  // 都在 `ui-i18n-coverage` / `browser-i18n` 的扫描范围内 ✓（`#rangeMaskInfo` 不是 `#log` ✓）。
   "范围遮罩": "Range mask",
   "按像素值挑出受影响的一块：亮度带或色相带。烤出来的是快照，源图层往后的改动不会传播进来。":
     "Pick the affected pixels by value: a luminance band or a hue band. The baked result is a snapshot — later edits to the source layer do not propagate into it.",
@@ -59,7 +48,6 @@ const I18N_EN_TEXT = {
     "No pixels fall in this band ⇒ not attached: widen the range (for example 0–1), or untick Invert and try again.",
   "已烘焙但未挂载：挂接那一步失败了（原因见下方日志）。":
     "Baked but not attached: the attach step failed (see the log below for the reason).",
-  // **频率分离卡** ✓（本轮新增 ✓）：静态文案进这张表 ✓ 带数字的动句走 `i18nText()` 的模式 ✓。
   "频率分离": "Frequency separation",
   "把源图层分离成低频与高频两层，装进一个组。":
     "Separate the source layer into a Low and a High layer inside one group.",
@@ -83,9 +71,6 @@ const I18N_EN_TEXT = {
     "Not separated: the local kernel has no such endpoint (this request never reached the server) ⇒ tick Server render back on and retry.",
   "未分离：服务端拒绝了这次分离（原因见下方日志）。它拒绝时不建组 ⇒ 不会留下半套层。":
     "Not separated: the server rejected this separation (see the log below for the reason). It builds no group when it refuses ⇒ no half-finished layers are left behind.",
-  // **减淡加深卡** ✓（本轮新增 ✓）：静态文案进这张表 ✓ 带数字的动句走 `i18nText()` 的模式 ✓。
-  // **两条短标签必须压到两三个词** ✓：`方法` 那一列和频率分离卡的数字列挤在同一行 toolbar 里 ✓
-  //（上一轮实机截图看到过长句被截断 ✗）。
   "减淡加深": "Dodge and burn",
   "给一块区域做减淡（提亮）与加深（压暗）。":
     "Dodge (lighten) and burn (darken) an area.",
@@ -97,8 +82,6 @@ const I18N_EN_TEXT = {
   "建组": "Build group",
   "灰层法的中性字节由服务端回执给出（本引擎是 188，不是 128）。":
     "The grey layer's neutral byte comes from the server receipt (188 in this engine, not 128).",
-  // **减淡加深卡的四句固定动句** ✓：整句不含数据 ⇒ 走字典而不是模式 ✓
-  //（`#dodgeBurnCurrent` / `#dodgeBurnInfo` 都不在 `#log` 豁免名单里 ✓）。
   "请选择源图层": "Pick the source layer",
   "减淡/加深中点要在 0.05–0.95 之间（0.5 = 无效果）⇒ 未建组，没有发送请求、没有写入任何改动。":
     "Dodge / burn midpoints must be within 0.05–0.95 (0.5 = no effect) ⇒ no group was built: no request was sent and no change was written.",
@@ -106,9 +89,6 @@ const I18N_EN_TEXT = {
     "No group built: the local kernel has no dodge_burn_setup endpoint (this request never reached the server) ⇒ tick Server render back on and retry.",
   "⚠ 组建好了，但服务端回执 effective=false ⇒ 这一臂不会改变画面（完整原因见下方日志）。":
     "⚠ The group was built, but the server receipt says effective=false ⇒ this route will not change the picture (full reason in the log below).",
-  // **区域填充卡** ✓（第四轮新增 ✓）：静态文案进这张表 ✓ 带数字的动句走 `i18nText()` 的模式 ✓。
-  // **判据只查模板**（`ui-i18n-coverage` ✓）⇒ 这里少一条 ✗ 英文模式下卡片就漏中文 ✓；
-  // 而"翻译要塞得下那个框" ✓（上一轮实机截图看到过长句被截断 ✗）⇒ 标签一律压到两三个词 ✓。
   "区域填充": "Region fill",
   "往一块形状里填色或铺纹理。落的是「一个形状对象」，不是一次性烘焙：之后还能选中它改羽化与不透明度。":
     "Fill a shape with a colour or a texture. What lands is a single shape object, not a baked bitmap — you can select it later and still change its feather and opacity.",
@@ -128,13 +108,8 @@ const I18N_EN_TEXT = {
   "源 y": "Source y",
   "源宽": "Source width",
   "源高": "Source height",
-  // **可见句压短、长解释搬进 `title=`** ✓（第五轮 ✓）：`ui-text-density` 的界是"≥24 个汉字且带
-  // `；`/`（` ⇒ 红"✗ 上一轮这句 27 个汉字 ✓ 是它漏了没跑 ✗ 本轮跑到了 ⇒ 搬进属性 ✓
-  // 于是同一条句子改在 `I18N_EN_ATTR` 里 ✓ 这里只留短句 ✓。
   "「取画面这块」烤的是此刻那块的像素，不跟随后续修改。":
     "Patch texture bakes the pixels of that rectangle as of now — it does not follow later edits.",
-  // **卡片运行时写进 DOM 的固定句** ✓（`ui-i18n-coverage` 查不到这些 ✗ 只有 `browser-i18n` 会看到 ✓）：
-  // 校验没过、被拒、隐藏层提醒… 都在 `#fillRegionInfo` / `#fillRegionSelection` 里 ✗ 不在 `#log` 豁免名单 ✓。
   "那一层不在服务端的图层清单里（可能刚被删）⇒ 未填充。":
     "That layer is not in the server's layer list (it may have just been deleted) ⇒ not filled.",
   "不透明度要在 0 到 1 之间 ⇒ 未填充，没有发送请求、没有写入任何改动。":
@@ -156,24 +131,14 @@ const I18N_EN_TEXT = {
   "当前没有可用选区 ⇒ 先用选区工具拖一块（外框来自服务端事实，不是本地猜测）":
     "There is no selection to read ⇒ drag one with the selection tool first (its box comes from server-side facts, not a local guess)",
 
-  // **★ 内核卡片的服务端渲染提示（browser-i18n 实测红 ✓）★**：
-  //   `setWasmState("已按设置跳过（用服务端渲染）")` 写进 DOM ⇒ 英文模式下必须有词条 ✓。
   "已按设置跳过（用服务端渲染）": "Skipped per setting (server-side rendering)",
-  // **参考图降级提示** ✓（本轮补齐 ✓）：这句整句固定 ⇒ 走字典即可 ✓
-  //（它写在 `#referenceInfo` 里，不在 `#log` 的豁免范围内 ✓，英文模式必须有词条 ✗）。
   "已清除参考图": "Reference cleared",
   "参考图由外部设置，本浏览器没有它的原图（存储里是裸像素）⇒ 重新上传一次就能一直显示":
     "The reference was set from outside; this browser has no copy of the original (the store keeps raw pixels) ⇒ upload it once more and it will keep showing",
   "参考图已就位（从服务端读取原图）": "Reference image ready (original read from the server)",
-  // **上传进行中的那一句** ✓（本轮补齐 ✓）：固定整句 ⇒ 走精确键 ✓。
-  //   失败那句带服务端错误、后缀会变 ⇒ 精确键永远匹配不到 ⇒ 走 viewer 的模式词条 m41，不在这里加死键 ✓。
   "正在上传参考图…": "Uploading reference image…",
-  // **破图收起那一句** ✓（本轮新增 ✓）：写在同一个 `#referenceInfo` 里 ✓ 不是 `#log` ✗
-  //   ⇒ 英文模式没有词条就是中文残留 ✓（`browser-reference-overlay` 判据扫的就是这条 ✓）。
   "参考图叠不上去：存储里那份是裸像素（本浏览器没有它的原图）⇒ 已收起画布上的这一层，重新上传一次就能一直显示":
     "The reference cannot be overlaid: the stored copy is raw pixels (this browser has no original) ⇒ that layer is folded away; upload it once more and it will keep showing",
-  // **三方对照补齐新增的固定文案** ✓（`ui-i18n-coverage` 要求模板里每个中文文本节点都有词条 ✓）。
-  // **直方图卡 + 整组撤销**（本轮新增 ✓）：模板文本节点全部要有词条 ✗。
   "直方图": "Histogram",
   "整文档": "Whole document",
   "当前图层": "Current layer",
@@ -203,26 +168,17 @@ const I18N_EN_TEXT = {
   "宽": "W",
   "高": "H",
   "任意尺寸导出": "Export at size",
-  // **∴ 字体选择器的分组标题（Phase 4 ✓）✗**：**族名不翻译 ✗ 只有这个标题要词条** ✓
   "系统字体": "System fonts",
-  // **∴ 预置字体名（**Inter／JetBrains Mono ✓）**不在这里** ✗ ★**：
-  //   **∴ 它们是**专有名词**✗ 不该翻译 ✓**（**∴ 而**判据禁止 `zh == en` ✓ —— **∴ 那条规则是对的 ✓**
-  //   **∴ 它**抓的正是"廉价占位翻译" ✓）⇒ **∴ 所以**：**用 `data-i18n="off"` 显式声明
-  //   "这不是可翻译文案"** ✗（**∴ 判据的跳过规则里就有它 ✓）★★
-  // **★ 字体选择（字体方案 Phase 1）★**：标签与 5 个选项都是文本节点 => 必须有词条。
   "字体": "Font",
   "内置点阵": "Built-in bitmap",
   "无衬线": "Sans serif",
   "衬线": "Serif",
   "等宽": "Monospace",
   "手写": "Cursive",
-  // **★ gaps 补丁新增的三个入口（第 254 轮）★**：按钮文本会成为文本节点
   //   => 必须在词表里（判据 `ui-i18n-coverage` 实测抓到这 3 条）。
   "导出分层 PSD": "Export layered PSD",
   "版本历史": "Version history",
   "渐变混合": "Gradient blend",
-  // **★ 笔刷压感动力学入口（第 254 轮）★**：三个预设按钮是**新界面元素**
-  //   ⇒ 必须有词条，否则英文模式下漏出中文（判据 `ui-i18n-coverage` 实测抓到）。
   "压感": "Pressure",
   "柔": "Soft",
   "线性": "Linear",
@@ -233,17 +189,12 @@ const I18N_EN_TEXT = {
   "问题反馈、协作沟通、缺陷上报：": "Feedback, collaboration and defect reports:",
   "安全漏洞请勿开公开 issue，直接发邮件。": "Please do not open a public issue for a security problem; send mail instead.",
   "用工具栏的「标注」在画布上点一下就新建 ✓；点图钉可选中 ✓。": "Click once on the canvas with the Annotations tool to create one, and click a pin to select it.",
-  // **键必须与 `viewer.rs` 里面向用户的那句中文逐字相同** ✓（查表是**精确匹配** ✗）
-  // ⇒ 中文改了这里不改 ✓，英文界面就会退回中文 ✗。
   "建议来自 suggest 工具（含可执行补丁 ✓）；接受会按序重放补丁 ✓。": "Suggestions come from the suggest tool and carry an executable patch; accepting one replays it in order.",
   "点「预览」先看清补丁会被怎么执行 ✓（预览不改动画面 ✓）": "Preview first to see how a patch would be applied, since previewing does not change the picture",
-  // **拒绝原因输入框** ✓（第五轮 ✓：`suggestionReason` 此前是悬空引用 ✗ ⇒ 见 `viewer.rs` 那张卡 ✓）
   "原因": "Reason",
   "✓ —— 不是从你电脑上选文件 ✗。": "✓ — and not a file picked from your computer ✗.",
   "刷新": "Refresh",
   "收起": "Collapse",
-  // **离线写队列的界面** ✓（`browser-i18n` 会把**整页**的中文都算上 ✓ ——
-  // 含 `hidden` 的节点 ✓ ⇒ 这两颗按钮**必须**有词条 ✗，否则英文模式下立刻红 ✓）。
   "已保存": "Saved",
   "补交": "Retry",
   "放弃": "Discard",
@@ -261,23 +212,17 @@ const I18N_EN_TEXT = {
   "调色板": "Palette",
   "纹理": "Texture",
   "已连接": "connected",
-  // **断线这一族此前只有"已连接"有词条** ✓（`browser-i18n` 实测红：英文顶栏里剩「已断开」✓）
-  // ⇒ 顶栏的连接状态是**运行时改写**的文本节点 ✓，不在 `#log` 的豁免范围内 ✗。
   "已断开": "disconnected",
   "已断开（不再重连）": "disconnected (no more retries)",
-  // **读取失败这一族的整句写法**（没有错误码时兜底 ✓）⇒ 也必须有词条 ✗。
   "读取失败": "read failed",
   "读取失败 ✓": "read failed ✓",
   "缩略图不可用（本部署无服务端渲染）": "No thumbnail available (this deployment has no server-side rendering)",
   "一张纹理都没找到 ⇒ 多半是服务端没找到资产目录（看启动日志的「资产目录：」一行 ✓，或用 --assets-dir 指定 ✓）":
     "Not a single texture found ⇒ most likely the server did not find its asset directory (check the “asset directory:” line in the startup log ✓, or point at one with --assets-dir ✓)",
   "id 即名字": "the id is the name",
-  // **对象重排按钮** ✓（`reorder_objects` 的 Web 入口 ✓）：模板里的文本节点 ⇒ 必须有词条 ✗。
   "对象上移": "Object up",
   "对象下移": "Object down",
   "名称": "Name",
-  // **新建文档对话框的尺寸**（用户：只有名称，想开 1920×1080 做不到 ✗）——
-  // 这两个是**模板里的文本节点** ✓ ⇒ `ui-i18n-coverage` 要求有词条 ✓，否则静态判据立刻红 ✓。
   "宽度": "Width",
   "高度": "Height",
   "新 id 即新文档": "a new id is a new document",
@@ -289,18 +234,10 @@ const I18N_EN_TEXT = {
   "绘制": "Paint",
   "历史": "History",
   "诊断": "Diagnostics",
-  // **诊断包入口**（第 1166 轮 ✓）：`viewer.rs:509 / :511` 的说明与按钮 ——
-  // 这条入口是 P0 事故复盘那轮加的 ✓，**没进词表** ✗ ⇒ 英文模式下它照旧写中文 ✓。
   "出问题时一键下载排查包（zip）": "Download a diagnostic bundle (zip) in one click when something goes wrong",
   "下载诊断包": "Download diagnostics bundle",
   "操作": "Actions",
-  // **混合模式下拉的选项**（第 1131 轮加了 7 个 ✓ CI 的 `browser-i18n` 实测漏了它们 ✓）：
   //   ⇒ 它们是 `BLEND_MODE_LABELS` 在**运行时**创建的 `<option>` ✓ ⇒ 不在模板里
-  //     ⇒ `ui-i18n-coverage`（只看模板文本节点）**抓不到** ✗
-  //     ⇒ 只能靠运行时判据 `browser-i18n` ✓ —— 而它上一跑在 CI 上报了 7 条中文 ✓。
-  //   **⇒ 修法**：加词条（`i18nWalk` 会遍历 `<option>` 的文本节点 ✓；面板重建后
-  //     `MutationObserver` 还会再走一遍 ✓）。
-  //   **本轮补上内核后来长的六种** ✓（清单与内核同源 ⇒ 词条也必须同源 ✗
   //   少一条就是英文模式下的中文残留 ✓ `browser-blend-modes.mjs` 会连着查 ✓）。
   "正常": "Normal",
   "正片叠底": "Multiply",
@@ -317,25 +254,11 @@ const I18N_EN_TEXT = {
   "柔光": "Soft light",
   "一致性自检": "Consistency check",
   "＋ 图层": "＋ Layer",
-  // **★ `browser-i18n` 报到的那一条**漏翻 ✗ ★**（第 89 轮 ✓）：
-  //   **∴ 症状 ✗**：`browser-i18n` 的「**整页**」统计里有 **1 条**中文**✗
-  //     （**∴ 在 `<label>` 里 ✓）：
-  //       "**用服务端渲染（默认开启；取消勾选 ⇒ 改用内核离线渲染）✓"** ✓**** ✓✓
-  //     ⇒ **∴ 而**它是**服务端导出的 HTML 里**的**静态文案**✗
-  //       ⇒ **∴ 运行时词典**没有它** ⇒ **∴ 于是**英文模式下**原样显示 ✓**** ✓✓
-  //   **∴ 修法**：**加一条词条**✗（**∴ 不必**改 HTML 或 Rust ✓）
-  //     ⇒ **∴ 因为** `I18N_EN_TEXT`**是**运行时**替换的 ✓**** ✓✓
   "用服务端渲染（默认开启；取消勾选 ⇒ 改用内核离线渲染）":
     "Render on the server (on by default; clear the box to use the offline kernel instead)",
   // **本地专用部署的说明** ✓（`#serverRenderLocalOnlyHint` ✓ 模板里隐藏 ⇒ 运行到那里才显示 ✓）：
-  // 英文里前面那句以 ")" 收尾 ⇒ 值带一个前导空格 ✓（否则两个右括号会粘在一起 ✗）。
   "（本部署无服务端，不可用）": " (no server in this deployment; unavailable)",
   "用服务端渲染（弱设备回退）": "Use server rendering (fallback for weak devices)",
-  // **★ 作品展示（2026-10-16 ✓）★**：首页新加的那一节 ✓ —— **∴ 界面文案必须双语** ✓
-  //   （判据 `ui-i18n-coverage.mjs` 只看**文本节点** ✓ ⇒ 「作品展示」＋ 四句图注都要词条 ✓；
-  //    `title` 属性归 `I18N_EN_ATTR` ✗，这里不放 ✓）。
-  //   **∴ 记录一笔 ✗**：我加这一节时**只加了中文** ✓ ⇒ CI 的 shard 1 **当场红** ✓
-  //   （判据没漏 ✓，是**我改界面文案却没跑 i18n 判据** ✓）⇒ 现在补齐 ✓。
   "作品展示": "Gallery",
   "德加习作 · 由另一 AI 用本应用工具所画":
     "Degas studies · painted by another AI with this app's tools",
@@ -350,28 +273,14 @@ const I18N_EN_TEXT = {
   "应用": "Apply",
   "＋新建": "＋ New",
   "（当前文档没有调整/滤镜）": "(this document has no adjustment or filter)",
-  // **历史卡那格空态** ✓（第七轮收尾被 `browser-i18n` 抓到 ✗ 不是新代码 ✗ 是**新走到的状态**）：
-  // `viewer-app.js:5143` 在"筛选后一条原子都不剩"时把整格写成这句中文 ✓ 而它**不在 `viewer.rs` 模板里**
-  // ⇒ 静态那条 `ui-i18n-coverage` 看不见（它只扫模板 ✓ 与 ㉚/㊲ 同族）✓ 英文模式下屏幕就留这一句中文 ✓。
   "（没有匹配的原子）": "(no matching atoms)",
-  // **调整/滤镜卡的第七轮新句** ✓：`#effectInfo` 的**定式句**（不带数据的那几条 ✓）走文本词典 ✓
-  // 带数据的整句走模式词条（见下面 m37…m39 ✓）。卡上那句固定说明也是文本节点 ✗ 漏一条
-  // 英文模式就留一句中文（`browser-i18n` 会抓到 ✓）。
-  // **`ui-text-density` 把原来那句长说明判成"人类界面上的大段解释"** ✓（它先红着被记成了绿 ✗ 见 docs ㊴）
-  // ⇒ 屏幕上只留一句短的 ✓ 那两条"为什么"挪进 `#effectNote` 的 `title=`（判据 prescribed 的修法 ✓）
-  // ⇒ **长的那条归 `I18N_EN_ATTR`** ✗ 不放这张表（同一个键放错表错过一次 ✓ 见那张表开头那条注 ✓）。
-  // **第二次看真截图又把这句改短了一截** ✓（docs「只有看真截图」那条）：原先它开头把回执那句
-  // 「这一笔对画面是空操作」逐字重复了一遍 ⇒ 相邻两行说同一句 ⇒ 结论由回执独占 ✓ 这句只负责指路 ✓。
   "为什么？见鼠标提示": "Why? See the hover hint",
   "删": "Delete",
-  // **按钮切字那一处原本是漏的** ✓（第七轮实测 ✓）：点一行进入编辑态后 `button.textContent = "更新这个"`
-  // ⇒ 英文界面里那颗按钮变成中文 ✗ 而 `browser-i18n` 从不点那一行 ⇒ 静态与运行时都没人守 ✗。
   "更新这个": "Update this one",
   "参数不是合法 JSON ⇒ 没有发送请求、没有写入任何改动。":
     "The parameters are not valid JSON ⇒ no request was sent and no change was written.",
   "回执说成功了，但效果清单里没把它读回来 ⇒ 现在没法说它存成了什么参数（刷新页面再看，或看下方日志）。":
     "The receipt says it worked, but the effect list did not read it back ⇒ there is nothing honest to say about the parameters it stored (reload the page, or check the log below).",
-  // **请求根本没出门 ≠ 服务端拒绝** ✓（与「区域填充」那张卡同一口径 ✓）：三种动作各一条固定句 ✓。
   "未写入：本地内核没有这个端点（这次请求没到服务端）⇒ 勾回「服务器渲染」再试。":
     "Nothing written: the local kernel has no such endpoint (this request never reached the server) ⇒ tick Server render back on and retry.",
   "未更新：本地内核没有这个端点（这次请求没到服务端）⇒ 勾回「服务器渲染」再试。":
@@ -442,10 +351,6 @@ const I18N_EN_TEXT = {
   "WASM 计算内核": "WASM compute kernel",
   "本地乐观渲染": "Local optimistic rendering",
   "已加载": "loaded",
-  // **WASM 状态卡的三种终态**（第 1132 轮；CI 的 `browser-i18n` 实测漏了第一条）：
-  //   ⇒ 之前只在**服务端渲染模式**下出现 ✓ ⇒ 客户端模式的判据从没见过它们 ✗
-  //     ⇒ 分片顺序一变（前面的判据把页面留在服务端模式）⇒ 整页中文 1 条 ⇒ 红 ✗
-  //   ⇒ 三种都补上；`版本不匹配`／`不可用` 是失败态，判据不常走到，但同样要能翻译 ✓。
   "已按设置跳过（用服务端渲染）": "Skipped by setting (server rendering)",
   "不可用": "unavailable",
   "版本不匹配": "version mismatch",
@@ -477,11 +382,7 @@ const I18N_EN_TEXT = {
   "工程包": "Project archive",
   "路径": "Path",
   "导出工程": "Export project",
-  // **∴ 第 249 轮 ✗**：**新按钮的文本**必须进这张表**✓ 否则 `ui-i18n-coverage` 判红
-  //   （**∴ 它只看**页面里的文本节点**✗ 而**按钮文字就是文本节点 ✓）★
   "导出过程视频": "Export timelapse video",
-  // **工程包卡片的重排文案**（第 1166 轮 ✓）：这四句是"导出下载到本机、导入从本机选文件"那次改动加的，
-  // 当时**没进词表** ✗ ⇒ 英文模式下整张卡仍是中文 ✓。
   "导出下载到本机 ｜ 导入从本机选文件": "Export downloads to this machine ｜ Import picks a file from this machine",
   "服务器另存路径": "Server-side save path",
   "导入为": "Import as",
@@ -510,15 +411,11 @@ const I18N_EN_TEXT = {
   "打开文档": "Open document",
   "示例作品": "Sample works",
   "我的文档": "My documents",
-  // **文档列表表头**（第 1166 轮 ✓）：`viewer.rs:113` 的列头（名字 / 尺寸 / 时间 ✓）——
-  // 它随"打开面板重排"一起加进来时**漏了词条** ✗ ⇒ 英文模式下这四个字原样留着 ✓。
   "名字 · 尺寸 · 时间": "Name · Size · Time",
   "导入本地图片": "Import a local image",
   "另存为副本": "Save a copy",
   "另存为…": "Save as…",
   "关闭": "Close",
-  // **删除文档**（第 1166 轮 ✓）：文件管理那件事加进来的确认对话框 ✓ ——
-  // 标题 / 说明 / 按钮三处都漏了词条 ✗（`viewer.rs:147 / :151 / :156` ✓）。
   "删除文档": "Delete document",
   "删掉磁盘上的这份文档与只属于它的 blob。": "Delete this document from disk, together with the blobs only it uses.",
   "删除": "Delete",
@@ -541,7 +438,6 @@ const I18N_EN_TEXT = {
   "铅笔（v2）": "Pencil (v2)",
   "像素（v2）": "Pixel (v2)",
   "三条落笔路径 · 只作用于当前图层": "Three stroke paths, all constrained to the current layer",
-  // **导出面板 region/LOD 补齐**（期 4 ✓）：新增控件的静态文案。
   "当前没有可用选区 ⇒ 先用选区工具拖一个（或清除选区后手填四个框）": "No selection available ⇒ drag a rectangle with the selection tool first (or clear it and fill the four boxes by hand)",
   "区域宽/高必须大于 0": "Region width/height must be greater than 0",
   "用选区": "Use selection",
@@ -563,8 +459,6 @@ const I18N_EN_TEXT = {
   "用选区中心": "Use selection centre",
   "还没有锚点 ✓（填好名字与坐标点「钉住」，或开着「锚点」工具在画布上点一下 ✓）":
     "No anchors yet ✓ (fill in a name and coordinates and press Pin, or click the canvas with the Anchor tool ✓)",
-  // **各面板的"空态"这一族** ✓：它们由 JS 在运行时写进文本节点 ✓ ⇒ 英文模式真机扫得到 ✗
-  //（本轮把「对象」「批注」面板接进开机流程后 ✓，这两句第一次在英文模式下露出来 ✓）。
   "还没有标注 ✓": "No annotations yet ✓",
   "当前图层还没有对象 ✓": "No objects on this layer ✓",
   "还没有存档点 ✓（上面那个按钮可以打一个 ✓）": "No checkpoints yet ✓ (the button above creates one ✓)",
@@ -579,7 +473,6 @@ const I18N_EN_TEXT = {
     "✗ both x and y must be numbers ✓ (click the canvas with the Anchor tool, or use the selection centre)",
   "当前没有可用选区 ⇒ 先用选区工具拖一个（或直接在框里手填 x / y ✓）":
     "No selection available ⇒ drag one with the selection tool first (or type x / y by hand ✓)",
-  // **风格预设面板** ✓（`list_presets` / `preview_preset` / `apply_preset` 的 Web 入口 ✓）。
   "风格预设": "Style presets",
   "挑一套风格落到当前图层：落的是可调对象，不是一次性烘焙。先点「刷新」读回预设，题材可筛。":
     "Drop a look onto the current layer as editable objects, not a one-off bake. Press Refresh to read the library; the subject box filters it.",
@@ -676,8 +569,6 @@ const I18N_EN_TEXT = {
   "读取失败（本地内核）：": "Read failed (the local kernel): ",
   "粗细要在 1..512 之间才能预览（当前 ": "size must be 1..512 to preview (currently ",
   "离线排队 {n} 条": "{n} queued offline",
-  // **离线队列状态条与横幅的「被拒／冲突」句** ✓（本轮补 ✗：此前只有英文模式有 m6/m7 模式兜底、
-  //   其余 7 种语言落回中文；横幅那句是拼串 ⇒ 任何语言都翻不了 ⇒ 改走 uiTemplate 并登记模板键 ✓）。
   "冲突待处理 {n}": "{n} conflict(s) pending",
   "被拒 {n} 条": "{n} rejected",
   "{n} 条被服务端拒绝，仍留在队列": "{n} rejected by the server — still queued",
@@ -687,8 +578,6 @@ const I18N_EN_TEXT = {
   "区域要四个值填齐（x, y, w, h）才生效；当前只填了 {n} 个": "all four values (x, y, w, h) required; only {n} given",
   "参考图已就位（{w}×{h}）": "reference ready ({w}×{h})",
   " · 本浏览器未缓存原图，刷新后可能需要重传": " · the original is not cached here; re-upload after a refresh",
-  // **运行时文案补登** ✓（本轮：改名输入框 title 走 uiText、范围遮罩卡「当前蒙版」与笔刷库两个
-  //   计数提示改走 uiTemplate，及一批纯字面量漏条——湿度／解决／重新打开等 ⇒ 词条齐了观察者才翻得动 ✓）。
   "回车保存 · Esc 取消": "Enter to save · Esc to cancel",
   "该层当前蒙版 {id}": "This layer's current mask: {id}",
   "★ {n} 支": "★ {n} brushes",
@@ -705,18 +594,9 @@ const I18N_EN_TEXT = {
 
 };
 const I18N_EN_ATTR = {
-  // **效果卡那句"为什么"从可见长句改成 `title=`** ✓（第七轮 `ui-text-density` 红出来的 ✓ 见 docs ㊴）
-  // ⇒ 它是**属性文案** ⇒ 归这张表 ✗ 放 `I18N_EN_TEXT` 会被 `ui-i18n-coverage` 判"属性漏词条"（实测 ✓）。
   "缺省参数常常本就无效果；参数名拼错也会被照单收下（内核只校验它认识的键）。":
     "Default parameters often have no effect at all, and a misspelled parameter name is simply stored as-is (the kernel only validates keys it recognises).",
-  // **参考图叠加层 `<img>` 的 alt** ✓（本轮把 `alt` 纳进 `I18N_ATTRS` ✓）：
-  // 图解不开时浏览器就把 alt 就地画在画布上 ✓ 那是**那块画面上唯一可见的字** ✓
-  // 不翻 ⇒ 英文界面在画布正中冒中文 ✓（真机截图里看得见 ✓）。
-  // **注意与 `I18N_EN_TEXT` 里那条「参考图」= "Reference" 不是一回事** ✗：
-  // 那一条是**卡片标题** ✓ 两条各自成立 ⇒ 必须放这张表 ✗ 放进文本表就是重复键 ✓
-  // 会把标题的译文悄悄顶掉 ✓（本轮第一次就放错了地方 ✓ 实测 alt 仍是中文 ✓）。
   "参考图": "Reference image",
-  // **范围遮罩卡 + 渐变蒙版卡** ✓（本轮新增 ✓）：`ui-i18n-coverage` 现在也查模板属性 ✓。
   "读哪一层的像素：这一层的当前渲染就是采样的全部来源":
     "Which layer's pixels are read: that layer's current render is the only sampling source",
   "把蒙版挂到哪一层：只有这一层的效果被它限定":
@@ -744,7 +624,6 @@ const I18N_EN_ATTR = {
   "径向渐变：过渡带占半径的比例（0 = 硬边，1 = 整条半径都在过渡）":
     "Radial gradient: the transition band as a fraction of the radius (0 = hard edge, 1 = the whole radius fades)",
   "反选：起笔一侧变成 0": "Invert: the side you started on becomes 0",
-  // **减淡加深卡** ✓（第五轮 ✓）的属性文案 ✓。
   "只改明暗、不改颜色的局部提亮与压暗；建出来的是一个组，涂抹在组内的层上":
     "Local lightening and darkening that changes value, not colour; it builds a group and you paint inside its layers",
   "按它的名字建组并把新组放在它上方": "Names the new group after this layer and places the group above it",
@@ -760,7 +639,6 @@ const I18N_EN_ATTR = {
     "Build the group; when a midpoint is out of range nothing is sent and nothing is written",
   "灰层本身是中性灰，涂抹才生效：用白色低流量笔触提亮、黑色压暗；灰层是此刻的快照，不跟随下方修改":
     "The grey layer is neutral by itself and only painting makes it count: white low-flow strokes lighten, black darkens; the grey layer is a snapshot of now and does not follow later edits below it",
-  // **频率分离卡** ✓ 的属性文案 ✓。
   "读哪一层烘焙：这一层的当前渲染就是分离的全部来源":
     "Which layer is baked: that layer's current render is the only source for the separation",
   "高斯 sigma（1–64）：越大低频越糊、留给高频的细节越少":
@@ -769,10 +647,7 @@ const I18N_EN_ATTR = {
     "Creates a \"prefix · Frequency separation\" group with four layers: prefix · Low / High / Low paint / High paint",
   "烘焙并建组；源图层没有对象或半径越界时不发送请求、不写入任何改动":
     "Bake and build the group; when the source layer holds no objects or the radius is out of range, no request is sent and nothing is written",
-  // **译文要塞得下那个框** ✓（实机截图看到的 ✗ 长句在 170 px 的输入框里被截成 "Defaults to the source l"✓）：
-  // 意思不减 ✗ 只是把"the … layer name"这种从句写法压成一行 ✓。
   "缺省用源图层名": "Layer name by default",
-  // **区域填充卡** ✓（第四轮新增 ✓）的 `title` / `placeholder` 文案 ✓。
   "填到哪一层：那一层已有的对象不受这次影响":
     "Which layer receives the fill: the objects already on it are untouched this time",
   "矩形给 x/y/w/h；椭圆给中心与两半径；折线给顶点；路径给 SVG 的 d":
@@ -805,21 +680,16 @@ const I18N_EN_ATTR = {
   "取纹理那块矩形的高（要大于 0）": "Height of the texture rectangle (must be above 0)",
   "落笔：形状尺寸不合法时不发送请求、不写入任何改动":
     "Drop the stroke: when the shape size is invalid no request is sent and nothing is written",
-  // **从可见文本搬进 `title=` 的那句长解释** ✓（第五轮 ✓）：文案一个字没改 ✓ 只是换了位置 ✗
-  // 于是词条跟着从 `I18N_EN_TEXT` 挪到这里 ✓（判据按属性查表 ✓ 漏了就成"英文界面 + 中文 tooltip"✓）。
   "「取画面这块」取的是此刻那块矩形的像素（服务端就地存成纹理），不是实时链接：先把那块画好再指它。羽化只作用于边缘的不透明度。":
     "Patch texture reads that rectangle's pixels as they are right now (the server stores them into a texture on the spot) — it is not a live link: paint that patch first, then point at it. Feather only affects opacity along the edge.",
 
   // **工具栏那两支新蒙版笔** ✓：`renderToolStrip()` 运行时把标签写进 `title` / `aria-label` ✓
-  // ⇒ 静态判据看不到 ✗（它只读模板 ✓）⇒ 补词条才不会被"英文界面 + 中文 tooltip"打脸 ✓。
   "矩形蒙版": "Rectangle mask",
   "椭圆蒙版": "Ellipse mask",
   "线性渐变蒙版": "Linear gradient mask",
   "径向渐变蒙版": "Radial gradient mask",
   "蒙版画笔": "Mask brush",
   "蒙版擦除": "Mask eraser",
-  // **直方图卡 + 整组撤销**（本轮补齐 ✓）：四个新 tooltip。
-  // 静态判据 `ui-i18n-coverage` 不查属性 ✗，但 `browser-i18n` 在英文模式下会看到 ✗ ⇒ 都要有词条 ✓。
   "统计整文档的合成结果，还是只统计当前图层":
     "Statistics over the composited whole document, or over the current layer alone",
   "只统计当前选区那块矩形（选区来自服务端事实，不是本地猜测）":
@@ -841,7 +711,6 @@ const I18N_EN_ATTR = {
     "Fill x / y with the centre of the current selection (the selection comes from server-side state)",
   "读回文档里全部锚点（get_anchors）": "Read back every anchor stored in the document (get_anchors)",
   "可留空": "optional",
-  // **风格预设面板** ✓（属性文案：按钮 tooltip + 题材 placeholder ✓）。
   "读回可用预设（list_presets）；题材框留空 = 全部":
     "Read the available presets (list_presets); leave the subject box empty for all of them",
   "如 夜景 / 人像": "e.g. night / portrait",
@@ -853,7 +722,6 @@ const I18N_EN_ATTR = {
     "Put this anchor's name and coordinates back into the boxes above (adjusting a coordinate without re-eyeballing ✓)",
   "删掉这个锚点（delete_anchor；不存在会报错，不会静默成功 ✓）":
     "Delete this anchor (delete_anchor; a missing anchor is an error, never a silent success ✓)",
-  // **导出面板 region/LOD 补齐**（期 4 ✓）：两个新 title。
   "留空 ⇒ 整幅；填齐 x,y,w,h 才生效": "Leave empty ⇒ whole canvas; all four of x, y, w, h must be filled to take effect",
   "取样档位：lod:k ⇒ 输出尺寸 = 区域 ÷ 2^k（向上取整），不经过全分辨率中间缓冲": "Sampling level: lod:k ⇒ output size = region ÷ 2^k (rounded up), skipping the full-resolution intermediate buffer",
   "用当前选区的包围盒填充区域四个框（选区来自服务端事实）": "Fill the four region boxes with the current selection's bounding box (the selection comes from server-side state)",
@@ -876,9 +744,6 @@ const I18N_EN_ATTR = {
   "退出全屏画布（Esc）": "Exit full-screen canvas (Esc)",
   "文档以 id 作为名字（也是主键）。换个名字即可并存多份作品；重名会提示。": "A document is named by its id, which is also its primary key; a different name keeps several works side by side, and a duplicate name is reported",
   "例如 我的第一幅画": "for example my-first-painting",
-  // **粗细控件与新建尺寸的 tooltip**（本改动新加 ✓）——
-  // `ui-i18n-coverage` **不检查**属性（它只管文本节点）✗，但 `I18N_EN_ATTR` 是
-  // 英文模式下 tooltip 的真源 ✓ ⇒ 新加的属性文案都要有词条 ✓。
   "画笔粗细（像素）。拖滑杆、点 −/＋，或直接输入数值。":
     "Brush size in pixels; drag the slider, use the minus and plus buttons, or type a number.",
   "细一档": "one step thinner",
@@ -899,10 +764,6 @@ const I18N_EN_ATTR = {
   "名字片段，如 knife / pen": "part of a name, such as knife or pen",
   "把当前选中的笔刷加入/移出收藏（存在工作区偏好里 ✓，MCP 也能读到 ✓）": "Add or remove the selected brush from favourites; kept in the workspace preferences and readable through MCP",
 
-  // **属性文案（title / placeholder / aria-label）的英文词条补齐** ✓（本轮 i18n 属性覆盖巡检抓的 ✓）：
-  // 原来 `ui-i18n-coverage` **只查文本节点** ✗ ⇒ 模板里 41 条中文 tooltip **一条词条都没有** ✓
-  // ⇒ 英文界面下按钮文字是英文 ✓、**悬停提示整句中文** ✗（`browser-i18n` 也抓不到 ✓，
-  // 因为它同样只看可见文本 ✓）。判据已补成**属性也查** ✓（`scripts/ui-i18n-coverage.mjs` ✓）。
   "一次性拒绝所有勾选的建议（reject_suggestions）": "Reject every checked suggestion at once (reject_suggestions)",
   "一次性接受所有勾选的建议（accept_suggestions）": "Accept every checked suggestion at once (accept_suggestions)",
   "为什么拒绝（可选）": "why you rejected it (optional)",
@@ -948,29 +809,21 @@ const I18N_EN_ATTR = {
   "选中对象解析后的生效状态（get_resolved_state）": "The resolved, effective state of the selected object (get_resolved_state)",
   "参考图摆在文档的哪个矩形（像素）；留空 = 铺满整幅": "Which rectangle of the document (in pixels) the reference sits on; leave blank to cover the whole canvas",
   // **★ 图层面板那几颗 tooltip ✗ ★**（第六轮 ✓）：它们是 `renderLayerPanel` **运行时**建的 ✓
-  //   `ui-i18n-coverage` 只管模板文本节点 ⇒ **看不见这条路** ✓ 于是英文界面里鼠标停在眼睛／锁／混合模式
-  //   上冒出来的仍是中文 ✗（真机截图确认过：整页英文、tooltip 中文 ✓）。
   "隐藏图层": "Hide this layer",
   "显示图层": "Show this layer",
   "解锁图层": "Unlock this layer",
   "锁定图层（锁定后不能改内容）": "Lock this layer (a locked layer refuses content changes)",
   "混合模式": "Blend mode",
   "图层不透明度（0–100）": "Layer opacity (0–100)",
-  // 批注输入框的占位符 ✓ 同一个盲区（`placeholder` 也在 `I18N_ATTRS` 里 ✓）。
   "写点什么…": "Write something…",
-  // 没有服务端时那条说明 ✓（整句是常量 ⇒ 走精确键 ✓）。
   "本部署没有服务端 ⇒ 只能用本地内核；此开关不可用":
     "This deployment has no server ⇒ only the local kernel is available; this switch does nothing",
-  // 效果列表那两行 ✓：拼接的两段都是**已知常量** ⇒ 整句仍是确定字符串 ⇒ 精确键 ✓
   "点一下：编辑这个调整 ✓": "Click to edit this adjustment ✓",
   "点一下：编辑这个滤镜 ✓": "Click to edit this filter ✓",
   "删掉这个效果对象（服务端落一条原子，可以再用撤销退回来）":
     "Delete this effect object (the server writes one atom; undo brings it back)",
 
   // **工具栏那 21 支笔的标签** ✓（第六轮实测 ✓）：`renderToolStrip()` 写的是
-  //   `label + " (快捷键)"` ⇒ **整句精确键永远配不上** ✗（括号里那个字母是键盘提示 ✓ 不是词 ✓）
-  //   ⇒ 于是英文界面里 24 颗按钮的 tooltip 与 `aria-label` 全是中文 ✓（无障碍读屏也跟着念中文 ✗）。
-  //   走下面 `attrLocalized` 里那条「标签 (KEY)」的拆解规则 ⇒ 只补**标签**这一层 ✓ 快捷键原样带过去 ✓。
   "画笔": "Brush",
   "矩形": "Rectangle",
   "椭圆": "Ellipse",
@@ -992,12 +845,8 @@ const I18N_EN_ATTR = {
   "标注": "Annotation",
   "锚点": "Anchor",
   "填充图层": "Fill layer",
-  // 刷压强度那行的 tooltip ✓ 与缩略图的 alt ✓（同一条盲区里剩下的两个「整句常量」✓）。
   "落笔强度": "Stroke strength",
   "缩略图": "Thumbnail",
-  // **开机展示图那两张的 `alt`** ✓（第六轮判据抓的 ✓）：`viewer.rs:163/168` 把中文名**写死在模板里** ✓
-  //   ⇒ 这是**我们自己的文案** ✗ 不是用户数据 ✗ 与同名的 `figcaption`（走 `I18N_EN_TEXT` ✓ 已有词条 ✓）
-  //   是两处不同的位置 ✗ 必须在这张表里再立一条 ✓（`alt` 属于无障碍文本 ✓ 与 `aria-label` 同一类 ✓）。
   "后台舞者": "Dancers backstage",
   "四位舞者": "Four dancers",
 
@@ -1013,17 +862,12 @@ const I18N_EN_ATTR = {
  *  ⇒ 精确键永远配不上 ✗ 只能按句式认 ✓。
  *  **与文本那侧的 `m1…m36` 同一条设计** ✓：只翻译框架 ✓ 数据原样带过去 ✓。 */
 const I18N_EN_ATTR_PATTERNS = [
-  // 「资产名（点击选中 ✓）」——纹理缩略图
   [/^(.*)（点击选中 ✓）$/, (m) => m[1] + " (click to select ✓)"],
-  // 「资产名 ⇒ 缩略图没发出来（`/textures/` 路由或资产目录有问题 ✓）」——缩略图 404 那条
-  //   ⚠️ 原句里 `/textures/` 两侧**带反引号** ✓（产品文案就这么写 ✓）⇒ 句式必须照抄 ✗ 少写就永远配不上 ✓
   [/^(.*) ⇒ 缩略图没发出来（`\/textures\/` 路由或资产目录有问题 ✓）$/,
     (m) => m[1] + " ⇒ the thumbnail never arrived (the /textures/ route or the asset directory is broken ✓)"],
-  // 「色号（点击取色 ✓）」——调色板色块（前面可能带颜色名 ✓ 都算数据 ✓）
   [/^(.*)（点击取色 ✓）$/, (m) => m[1] + " (click to pick this colour ✓)"],
   // 「预设名 预览」——笔刷／预设的小图 alt
   [/^(.*) 预览$/, (m) => m[1] + " preview"],
-  // 离线队列那条**带数字**的说明 ✓（上限 N 条 / M MB ✓ 可选的「其他文档还有 K 条」✓）
   [/^离线时改动先写进浏览器本地队列，联网后按顺序补交；服务端上的这份文档若已变化则暂停补交（上限 (\d+) 条 \/ (\d+) MB）(。其他文档还有 (\d+) 条未补交)?$/,
     (m) => "Offline edits are queued in this browser and replayed in order once you reconnect; " +
       "if the server's copy of this document has changed, replaying pauses (limit " + m[1] +
@@ -1032,13 +876,6 @@ const I18N_EN_ATTR_PATTERNS = [
 ];
 
 // ------------------------------------------------------- 更多界面语言（2026-11-17，Wang 令）
-// **在中英双语之上再加七种** ✓：Français（fr）/ Español（es）/ Português（pt，巴西变体）/
-//   日本語（ja）/ 한국어（ko）/ Русский（ru）/ Deutsch（de）✓ ⇒ 连同中文源语言与 English 共 9 种 ✓。
-// **键仍是中文原文** ✓（与 EN 同一套 ✓）：每种语言两张表（TEXT / ATTR）的键集与 EN **精确一致** ✓
-//   ⇒ 模板覆盖由 EN 那侧守住 ✓，各语言的键集对账由 `scripts/ui-i18n-coverage.mjs` 逐语言守 ✓
-//   （缺一条 / 多一条 / 空译都会被当场点名 ✓）。查表按当前语言选表 ✓ 缺键落回中文原文 ✓
-//   （与 EN 既有的安全降级同一条 ✓）。属性的参数化句式也各有一份 ✓（正则认的仍是中文原句 ✓
-//   只有产出的框架文字按语言变 ✓）。
 
 // ---------------- Français（fr）
 const I18N_FR_TEXT = {
@@ -1548,8 +1385,6 @@ const I18N_FR_TEXT = {
   "读取失败（本地内核）：": "échec de lecture (le noyau local) : ",
   "粗细要在 1..512 之间才能预览（当前 ": "la taille doit être 1..512 pour l'aperçu (actuellement ",
   "离线排队 {n} 条": "{n} en file hors-ligne",
-  // **离线队列状态条与横幅的「被拒／冲突」句** ✓（本轮补 ✗：此前只有英文模式有 m6/m7 模式兜底、
-  //   其余 7 种语言落回中文；横幅那句是拼串 ⇒ 任何语言都翻不了 ⇒ 改走 uiTemplate 并登记模板键 ✓）。
   "冲突待处理 {n}": "{n} conflit(s) en attente",
   "被拒 {n} 条": "{n} rejeté(s)",
   "{n} 条被服务端拒绝，仍留在队列": "{n} rejetés par le serveur — toujours en file",
@@ -1559,8 +1394,6 @@ const I18N_FR_TEXT = {
   "区域要四个值填齐（x, y, w, h）才生效；当前只填了 {n} 个": "les quatre valeurs (x, y, w, h) requises ; seulement {n}",
   "参考图已就位（{w}×{h}）": "référence en place ({w}×{h})",
   " · 本浏览器未缓存原图，刷新后可能需要重传": " · l'original n'est pas en cache ; réenvoyer après actualisation",
-  // **运行时文案补登** ✓（本轮：改名输入框 title 走 uiText、范围遮罩卡「当前蒙版」与笔刷库两个
-  //   计数提示改走 uiTemplate，及一批纯字面量漏条——湿度／解决／重新打开等 ⇒ 词条齐了观察者才翻得动 ✓）。
   "回车保存 · Esc 取消": "Entrée pour enregistrer · Échap pour annuler",
   "该层当前蒙版 {id}": "Masque actuel de ce calque : {id}",
   "★ {n} 支": "★ {n} pinceaux",
@@ -2304,8 +2137,6 @@ const I18N_ES_TEXT = {
   "读取失败（本地内核）：": "error de lectura (el núcleo local): ",
   "粗细要在 1..512 之间才能预览（当前 ": "el grosor debe ir de 1 a 512 para previsualizar (ahora ",
   "离线排队 {n} 条": "{n} en cola offline",
-  // **离线队列状态条与横幅的「被拒／冲突」句** ✓（本轮补 ✗：此前只有英文模式有 m6/m7 模式兜底、
-  //   其余 7 种语言落回中文；横幅那句是拼串 ⇒ 任何语言都翻不了 ⇒ 改走 uiTemplate 并登记模板键 ✓）。
   "冲突待处理 {n}": "{n} conflicto(s) en espera",
   "被拒 {n} 条": "{n} rechazado(s)",
   "{n} 条被服务端拒绝，仍留在队列": "{n} rechazados por el servidor — siguen en cola",
@@ -2315,8 +2146,6 @@ const I18N_ES_TEXT = {
   "区域要四个值填齐（x, y, w, h）才生效；当前只填了 {n} 个": "hacen falta los cuatro valores (x, y, w, h); solo {n}",
   "参考图已就位（{w}×{h}）": "referencia lista ({w}×{h})",
   " · 本浏览器未缓存原图，刷新后可能需要重传": " · el original no está en caché; puede hacer falta resubir",
-  // **运行时文案补登** ✓（本轮：改名输入框 title 走 uiText、范围遮罩卡「当前蒙版」与笔刷库两个
-  //   计数提示改走 uiTemplate，及一批纯字面量漏条——湿度／解决／重新打开等 ⇒ 词条齐了观察者才翻得动 ✓）。
   "回车保存 · Esc 取消": "Intro para guardar · Esc para cancelar",
   "该层当前蒙版 {id}": "Máscara actual de esta capa: {id}",
   "★ {n} 支": "★ {n} pinceles",
@@ -3060,8 +2889,6 @@ const I18N_PT_TEXT = {
   "读取失败（本地内核）：": "falha de leitura (o núcleo local): ",
   "粗细要在 1..512 之间才能预览（当前 ": "o tamanho precisa ficar em 1..512 para a prévia (agora ",
   "离线排队 {n} 条": "{n} na fila offline",
-  // **离线队列状态条与横幅的「被拒／冲突」句** ✓（本轮补 ✗：此前只有英文模式有 m6/m7 模式兜底、
-  //   其余 7 种语言落回中文；横幅那句是拼串 ⇒ 任何语言都翻不了 ⇒ 改走 uiTemplate 并登记模板键 ✓）。
   "冲突待处理 {n}": "{n} conflito(s) pendente(s)",
   "被拒 {n} 条": "{n} rejeitado(s)",
   "{n} 条被服务端拒绝，仍留在队列": "{n} rejeitados pelo servidor — continuam na fila",
@@ -3071,8 +2898,6 @@ const I18N_PT_TEXT = {
   "区域要四个值填齐（x, y, w, h）才生效；当前只填了 {n} 个": "os quatro valores (x, y, w, h) são necessários; só {n}",
   "参考图已就位（{w}×{h}）": "referência pronta ({w}×{h})",
   " · 本浏览器未缓存原图，刷新后可能需要重传": " · original não está em cache; reenvie se precisar",
-  // **运行时文案补登** ✓（本轮：改名输入框 title 走 uiText、范围遮罩卡「当前蒙版」与笔刷库两个
-  //   计数提示改走 uiTemplate，及一批纯字面量漏条——湿度／解决／重新打开等 ⇒ 词条齐了观察者才翻得动 ✓）。
   "回车保存 · Esc 取消": "Enter para salvar · Esc para cancelar",
   "该层当前蒙版 {id}": "Máscara atual desta camada: {id}",
   "★ {n} 支": "★ {n} pincéis",
@@ -3816,8 +3641,6 @@ const I18N_JA_TEXT = {
   "读取失败（本地内核）：": "読み取りに失敗しました（ローカルカーネル）：",
   "粗细要在 1..512 之间才能预览（当前 ": "プレビューには太さ 1〜512 が必要です（現在 ",
   "离线排队 {n} 条": "{n} 件をオフラインでキューに追加",
-  // **离线队列状态条与横幅的「被拒／冲突」句** ✓（本轮补 ✗：此前只有英文模式有 m6/m7 模式兜底、
-  //   其余 7 种语言落回中文；横幅那句是拼串 ⇒ 任何语言都翻不了 ⇒ 改走 uiTemplate 并登记模板键 ✓）。
   "冲突待处理 {n}": "競合 {n} 件が処理待ち",
   "被拒 {n} 条": "拒否 {n} 件",
   "{n} 条被服务端拒绝，仍留在队列": "{n} 件がサーバーに拒否され、キューに残っています",
@@ -3827,8 +3650,6 @@ const I18N_JA_TEXT = {
   "区域要四个值填齐（x, y, w, h）才生效；当前只填了 {n} 个": "x, y, w, h の四つを埋めないと効きません。今は {n} 個",
   "参考图已就位（{w}×{h}）": "参考画像を配置しました（{w}×{h}）",
   " · 本浏览器未缓存原图，刷新后可能需要重传": " · このブラウザに原画のキャッシュはありません。再読み込み後の再送が必要かもしれません",
-  // **运行时文案补登** ✓（本轮：改名输入框 title 走 uiText、范围遮罩卡「当前蒙版」与笔刷库两个
-  //   计数提示改走 uiTemplate，及一批纯字面量漏条——湿度／解决／重新打开等 ⇒ 词条齐了观察者才翻得动 ✓）。
   "回车保存 · Esc 取消": "Enterで保存 · Escでキャンセル",
   "该层当前蒙版 {id}": "このレイヤーの現在のマスク: {id}",
   "★ {n} 支": "★ {n} 本",
@@ -4572,8 +4393,6 @@ const I18N_KO_TEXT = {
   "读取失败（本地内核）：": "읽기 실패(로컬 커널): ",
   "粗细要在 1..512 之间才能预览（当前 ": "미리보려면 굵기가 1~512 여야 합니다(현재 ",
   "离线排队 {n} 条": "오프라인 대기열 {n}건",
-  // **离线队列状态条与横幅的「被拒／冲突」句** ✓（本轮补 ✗：此前只有英文模式有 m6/m7 模式兜底、
-  //   其余 7 种语言落回中文；横幅那句是拼串 ⇒ 任何语言都翻不了 ⇒ 改走 uiTemplate 并登记模板键 ✓）。
   "冲突待处理 {n}": "처리 대기 중인 충돌 {n}건",
   "被拒 {n} 条": "거부 {n}건",
   "{n} 条被服务端拒绝，仍留在队列": "서버가 거부한 {n}건, 대기열에 남아 있습니다",
@@ -4583,8 +4402,6 @@ const I18N_KO_TEXT = {
   "区域要四个值填齐（x, y, w, h）才生效；当前只填了 {n} 个": "x, y, w, h 네 값을 모두 채워야 합니다. 지금은 {n}개",
   "参考图已就位（{w}×{h}）": "참조 이미지 준비됨({w}×{h})",
   " · 本浏览器未缓存原图，刷新后可能需要重传": " · 이 브라우저에 원본 캐시가 없습니다. 새로고침 후 다시 올려야 할 수 있습니다",
-  // **运行时文案补登** ✓（本轮：改名输入框 title 走 uiText、范围遮罩卡「当前蒙版」与笔刷库两个
-  //   计数提示改走 uiTemplate，及一批纯字面量漏条——湿度／解决／重新打开等 ⇒ 词条齐了观察者才翻得动 ✓）。
   "回车保存 · Esc 取消": "Enter 저장 · Esc 취소",
   "该层当前蒙版 {id}": "이 레이어의 현재 마스크 {id}",
   "★ {n} 支": "★ {n}개",
@@ -5328,8 +5145,6 @@ const I18N_RU_TEXT = {
   "读取失败（本地内核）：": "ошибка чтения (локальное ядро): ",
   "粗细要在 1..512 之间才能预览（当前 ": "для предпросмотра размер 1..512 (сейчас ",
   "离线排队 {n} 条": "{n} в офлайн-очереди",
-  // **离线队列状态条与横幅的「被拒／冲突」句** ✓（本轮补 ✗：此前只有英文模式有 m6/m7 模式兜底、
-  //   其余 7 种语言落回中文；横幅那句是拼串 ⇒ 任何语言都翻不了 ⇒ 改走 uiTemplate 并登记模板键 ✓）。
   "冲突待处理 {n}": "Конфликтов в ожидании: {n}",
   "被拒 {n} 条": "Отклонено: {n}",
   "{n} 条被服务端拒绝，仍留在队列": "{n} отклонено сервером — остаются в очереди",
@@ -5339,8 +5154,6 @@ const I18N_RU_TEXT = {
   "区域要四个值填齐（x, y, w, h）才生效；当前只填了 {n} 个": "нужны все четыре значения (x, y, w, h); задано {n}",
   "参考图已就位（{w}×{h}）": "референс на месте ({w}×{h})",
   " · 本浏览器未缓存原图，刷新后可能需要重传": " · оригинал не кэширован; после перезагрузки нужна повторная загрузка",
-  // **运行时文案补登** ✓（本轮：改名输入框 title 走 uiText、范围遮罩卡「当前蒙版」与笔刷库两个
-  //   计数提示改走 uiTemplate，及一批纯字面量漏条——湿度／解决／重新打开等 ⇒ 词条齐了观察者才翻得动 ✓）。
   "回车保存 · Esc 取消": "Enter — сохранить · Esc — отменить",
   "该层当前蒙版 {id}": "Текущая маска этого слоя: {id}",
   "★ {n} 支": "★ {n} кистей",
@@ -6084,8 +5897,6 @@ const I18N_DE_TEXT = {
   "读取失败（本地内核）：": "Lesen fehlgeschlagen (der lokale Kernel): ",
   "粗细要在 1..512 之间才能预览（当前 ": "für die Vorschau Größe 1..512 (aktuell ",
   "离线排队 {n} 条": "{n} offline eingereiht",
-  // **离线队列状态条与横幅的「被拒／冲突」句** ✓（本轮补 ✗：此前只有英文模式有 m6/m7 模式兜底、
-  //   其余 7 种语言落回中文；横幅那句是拼串 ⇒ 任何语言都翻不了 ⇒ 改走 uiTemplate 并登记模板键 ✓）。
   "冲突待处理 {n}": "{n} Konflikt(e) ausstehend",
   "被拒 {n} 条": "{n} abgelehnt",
   "{n} 条被服务端拒绝，仍留在队列": "{n} vom Server abgelehnt — bleiben eingereiht",
@@ -6095,8 +5906,6 @@ const I18N_DE_TEXT = {
   "区域要四个值填齐（x, y, w, h）才生效；当前只填了 {n} 个": "alle vier Werte (x, y, w, h) nötig; bisher {n}",
   "参考图已就位（{w}×{h}）": "Referenz liegt vor ({w}×{h})",
   " · 本浏览器未缓存原图，刷新后可能需要重传": " · das Original ist nicht zwischengespeichert; nach Neuladen erneut hochladen",
-  // **运行时文案补登** ✓（本轮：改名输入框 title 走 uiText、范围遮罩卡「当前蒙版」与笔刷库两个
-  //   计数提示改走 uiTemplate，及一批纯字面量漏条——湿度／解决／重新打开等 ⇒ 词条齐了观察者才翻得动 ✓）。
   "回车保存 · Esc 取消": "Enter zum Speichern · Esc zum Abbrechen",
   "该层当前蒙版 {id}": "Aktuelle Maske dieser Ebene: {id}",
   "★ {n} 支": "★ {n} Pinsel",
@@ -6332,8 +6141,6 @@ const I18N_DE_ATTR_PATTERNS = [
       (m[4] ? ". Weitere " + m[4] + " Einträge warten noch für andere Dokumente" : "")],
 ];
 
-// **按语言查表的注册表** ✓：运行时（`viewer-app.js`）只认这一处 ✓
-//   ⇒ 再加语言 = 补三张表 + 在这里登记一行 ✓ 不许在消费侧再发明第二份映射 ✗。
 const I18N_TEXT_BY_LANG = { en: I18N_EN_TEXT, fr: I18N_FR_TEXT, es: I18N_ES_TEXT, pt: I18N_PT_TEXT, ja: I18N_JA_TEXT, ko: I18N_KO_TEXT, ru: I18N_RU_TEXT, de: I18N_DE_TEXT };
 const I18N_ATTR_BY_LANG = { en: I18N_EN_ATTR, fr: I18N_FR_ATTR, es: I18N_ES_ATTR, pt: I18N_PT_ATTR, ja: I18N_JA_ATTR, ko: I18N_KO_ATTR, ru: I18N_RU_ATTR, de: I18N_DE_ATTR };
 const I18N_ATTR_PATTERNS_BY_LANG = { en: I18N_EN_ATTR_PATTERNS, fr: I18N_FR_ATTR_PATTERNS, es: I18N_ES_ATTR_PATTERNS, pt: I18N_PT_ATTR_PATTERNS, ja: I18N_JA_ATTR_PATTERNS, ko: I18N_KO_ATTR_PATTERNS, ru: I18N_RU_ATTR_PATTERNS, de: I18N_DE_ATTR_PATTERNS };

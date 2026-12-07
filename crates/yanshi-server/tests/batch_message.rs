@@ -62,7 +62,6 @@ fn the_batch_message_reaches_the_strokes_it_draws() {
             "session:test",
         )
         .expect("create_document");
-    // ① 带 message ⇒ 那一笔上必须有 ✓
     let mut ctx = context(&mut workspace);
     draw_in_batch(&mut ctx, "s_with", Some("三步收尾：树冠明暗统一"));
     assert_eq!(
@@ -70,14 +69,11 @@ fn the_batch_message_reaches_the_strokes_it_draws() {
         json!("三步收尾：树冠明暗统一"),
         "batch.message 没写进原子 ⇒ 声明了却没人读"
     );
-    // ② 不带 message ⇒ 下一批不许继承上一批的说明 ✓
     draw_in_batch(&mut ctx, "s_without", None);
     assert!(
         message_of(&mut ctx, "s_without").is_null(),
         "不带 message 的那一批却带了说明 ⇒ `ctx` 没还原（上一批的说明泄漏了）"
     );
-    // ③ **批外的直接调用不许沾上批的说明** ✓ —— 这才是「还原 `ctx`」的用处 ✓
-    //   （新建 ctx 的话泄漏观察不到：`batch` 自己会把槽位置 `None` ✗）
     let registry = registry();
     let direct = registry.call(
         &mut ctx,

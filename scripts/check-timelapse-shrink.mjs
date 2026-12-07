@@ -1,20 +1,9 @@
 #!/usr/bin/env node
-// **降采样回放（`YANSHI_TIMELAPSE_SHRINK=1`）必须真的少渲、且内容不丢** ✓（第 635 轮）
 //
-// **⇒ 背景**：外部第 93/94 次的包是 `4608×8192` 出 `608×1080` ⇒ 渲 37.7 M px 只为 0.66 M px（**57× 白算**）✗
-//   ⇒ 降采样回放（在输出尺寸上回放）是解法 ✓ —— 但**缩错会静默丢掉内容** ✗
-//   （第 634 轮实测：`tiles` 索引没换、`blob_hash` 前缀没剥、宽高取错位置 —— 三个都会让画面只剩背景 ✓）
 //
-// **⇒ 夹具形状必须照抄真实包**（否则量到的是假象 —— 我为此白跑了三轮 ✗）：
 //   `payload`: {bitmap:{blob_hash:"sha256:<hex>", mime_type, size}, width, height, region, refs.blobs, type:"raster_patch"}
-//   包里 blob 路径**分片**：`blobs/sha256/<h0h1>/<h2h3>/<hex>` ✓
 //
-// **⇒ 判据两条**：
-//   ① **结构量**：缩之后脏区 tile **严格少于**不缩（不靠计时 ⇒ 跨机器可比 ✓）；
-//   ② **内容**：两种模式下**末帧的颜色种数都 > 1**（贴着的那张图有 4 种颜色 ✓），
-//      且**缩后的种数 ≥ 不缩的一半**（缩会混色，但不该塌成纯色 ✓）。
 //
-// **变异**：把 `YANSHI_TIMELAPSE_SHRINK` 的支持去掉（或让 `shrink_atom` 恒返回 `None`）⇒ ① 不成立 ⇒ 红 ✓。
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -113,8 +102,6 @@ const distinctInLastFrame = (file, w, h) => {
   return seen.size;
 };
 
-// **缺 ffmpeg／ffprobe 时走落盘模式** ✓（第 702 轮）：`YANSHI_TIMELAPSE_RAW_DIR` 写 `frame-*.rgb`
-//   ⇒ 帧数与颜色**只读文件**就能数 ✓ ⇒ **∴ 它在 CI 上也能真跑**（以前是 `exit(3)` 跳过 ✗）。
 const RAW_MODE = (() => {
   for (const tool of ["ffmpeg", "ffprobe"]) {
     try {

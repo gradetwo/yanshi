@@ -63,7 +63,6 @@ fn calligraphy_paints_at_sizes_1_to_8_on_short_and_long_paths() {
     let root = temp_dir("matrix");
     let _cleanup = Cleanup(root.clone());
     let mut workspace = workspace(&root);
-    // 短路径约 20px、长路径约 200px（3 点；都远跨 dab 间距 ⇒ 0 墨只能是 AA 的锅，
     // 不是“路径太短”——那是另一条分支，与 AA 无关）。
     let paths: [(&str, serde_json::Value); 2] = [
         (

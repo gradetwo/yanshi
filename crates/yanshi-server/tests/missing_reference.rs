@@ -62,7 +62,6 @@ fn a_missing_layer_lists_the_layers_that_do_exist() {
         "{refused}"
     );
     let detail = detail_of(&refused);
-    // ① 点名那个错的 id ✓ ② **列出可用的** ✓（这条就是用户要的 ✓）
     assert!(detail.contains("L_typo"), "应当点名写错的那个：{detail}");
     assert!(
         detail.contains("L_alpha"),
@@ -79,8 +78,6 @@ fn a_missing_layer_lists_the_layers_that_do_exist() {
 fn a_missing_layer_with_no_layers_says_so_plainly() {
     let mut workspace = workspace();
     setup(&mut workspace);
-    // **先删掉新建文档自带的默认图层** ✓ —— 这条用例要的是"**一个图层都没有**" ✓；
-    // 有了默认层之后，报错会正常列出可用值 ✓（这本身是好事 ✓），但场景就不是它想测的了 ✗。
     {
         let mut ctx = context(&mut workspace);
         let deleted = registry().call(
@@ -144,7 +141,6 @@ fn the_list_of_available_ids_is_capped() {
         !detail.is_empty(),
         "应当有一条提到 L_missing 的警告：{made}"
     );
-    // ① 列出了一些可用值 ✓ ② 超出上限以省略号收尾 ✓ ③ 整体别太长 ✓
     assert!(detail.contains("L_00"), "应当列出可用图层：{detail}");
     assert!(detail.contains("…"), "超出上限时应当省略：{detail}");
     assert!(

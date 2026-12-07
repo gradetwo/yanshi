@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-// **`batch` 不得静默吞掉子调用的失败** ✓（第 1000+ 轮 ✓；Muse 的 P0-3 ✓）
 //
-// **∴ 修前的实测 ✓**：`calls = [{create_layer}, {**no_such_tool**}]` ⇒ 带不带 `silent` 都 **`ok = True`** ✗，
-//   返回里**没有** `failed_calls`／`failed_ops`／`detail` ✗ ⇒ **∴ agent 会以为全成了 ✓**
-//   ⇒ **∴ 这是"假成功"✗，比缺信息更难发现 ✓**（**∴ 缺信息你会去找 ✗，假成功你会继续画 ✗**）。
-// **∴ 修后 ✓**：返回带 `failed_calls` ✓（**∴ 空数组 = 全成功 ✓；非空 = 有失败 ✓**，每条含 index／name／error ✓）。
 //
 // **用法**：node scripts/tool-batch-error-reporting.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);
@@ -32,7 +27,6 @@ const check = (ok, why) => { console.log(`  ${ok ? "✓" : "✗"} ${why}`); if (
 
 const badList = bad.failed_calls;
 if (!Array.isArray(badList)) {
-  // **∴ 没有这个字段**就是 bug 本身**✗ ⇒ **∴ 退 1 ✓，不是退 3 ✗**（**∴ 退 3 会说"判据跑不了"✗，掩盖了问题 ✓**）
   console.log(`  ✗ batch 的返回里没有 failed_calls 数组（keys: ${Object.keys(bad).join(",")}）⇒ 子调用失败会被静默吞掉`);
   process.exit(1);
 }

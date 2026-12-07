@@ -1,22 +1,12 @@
 #!/usr/bin/env node
 // **本地 `blob_gc` 必须真的按服务端语义工作**（2026-10-31）
 //
-// **∴ 缺陷 ✗**：PWA 离线模式下，诊断面板的「回收孤儿」「降冷历史」两个按钮
-//   走的是本地 `blob_gc` ✓，而它**只盘点、不执行** ✗ ⇒ 前端看到 `ok:true`
-//   ⇒ 报「已回收孤儿 ✓／已降冷历史级 ✓」✗（**静默空操作冒充成功** ✓）。
 //   统计面板也显示 `?`：本地响应字段（blobs/referenced/unreferenced）与服务端
-//   （active/orphan/collectible）**不同形** ✗。
 //
-// **∴ 判据（行为级 ✓：node 里真跑 `web/api-local.js`）**：
 //   ① 试运行只报告、不删；
-//   ② `dry_run:false` 缺 `confirm` ⇒ `invalid_argument`（与服务端同口径）；
-//   ③ `demote` ⇒ `not_implemented_locally`，且**一个都不删**（不拿回收冒充降冷）；
 //   ④ `confirm:true` 真删孤儿、活跃 blob 不动；
 //   ⑤ 恒等式：`active.blobs + orphan.blobs === blobs`（字节同）；
-//   ⑥ `ttl_days` 非法 ⇒ 400（不静默当缺省）。
 //
-// **∴ 变异 ✓**：让 confirm 分支不删 ⇒ ④ 红；让 demote 走 `ok:true` ⇒ ③ 红；
-//   让扫描把活跃算成孤儿 ⇒ ④⑤ 红（实测过前两条）。
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
@@ -54,7 +44,6 @@ await putBlob(db, hashC, [7, 8, 9, 0, 1, 2]);
 await post("/api/atoms", { kind: "create_object", payload: {
   object_id: "oA", layer_id: "LA", bitmap: { blob_hash: hashA } } });
 
-// ① 试运行：只报告 ⇒ 数字对得上、blob 一个不少
 const dry = await (await post("/api/tools/blob_gc", {})).json();
 check(dry.ok === true && dry.dry_run === true,
   `不带 dry_run 必须缺省为试运行 ✗（实测 ${JSON.stringify(dry).slice(0, 120)}）`);
@@ -71,13 +60,11 @@ check(dry.collectible.blobs === 2 && dry.ttl_days === 7 && dry.ttl_applied === f
 check(!!(await getBlob(db, hashB)) && !!(await getBlob(db, hashC)),
   "试运行不得删除任何 blob ✗");
 
-// ② 想删但没确认 ⇒ 400 invalid_argument（服务端同口径，不静默）
 const noConfirmRes = await post("/api/tools/blob_gc", { dry_run: false });
 const noConfirm = await noConfirmRes.json();
 check(noConfirmRes.status === 400 && noConfirm.error_code === "invalid_argument",
   `dry_run:false 缺 confirm 应 400 invalid_argument ✗（实测 ${noConfirmRes.status}／${noConfirm.error_code}）`);
 
-// ③ 降冷：本地无冷存储 ⇒ 明确 501，且不得顺手删孤儿
 const demoteRes = await post("/api/tools/blob_gc", { dry_run: false, confirm: true, demote: true });
 const demote = await demoteRes.json();
 check(demoteRes.status === 501 && demote.error_code === "not_implemented_locally",
@@ -87,7 +74,6 @@ check(demote.demoted === undefined && demote.ok === false,
 check(!!(await getBlob(db, hashB)) && !!(await getBlob(db, hashC)),
   "demote 失败时不得顺手删除孤儿 ✗");
 
-// ⑥ ttl_days 非法 ⇒ 400（不静默当缺省）
 const badTtlRes = await post("/api/tools/blob_gc", { ttl_days: -1 });
 const badTtl = await badTtlRes.json();
 check(badTtlRes.status === 400 && badTtl.error_code === "invalid_argument",

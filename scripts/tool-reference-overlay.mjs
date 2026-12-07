@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// **参考图叠加判据** ✓（需求文档 P2-9 ✓：临摹时半透明显示参考图，不用来回切换 ✓）。
-// **先查了现状** ✓：查看器与服务端**都没有**这个功能 ✗ ⇒ 判据现在必然红 ✓（先写判据、先看红 ✓）。
 //
-// 判据只钉**最该守的性质** ✓（显示侧好不好看没法自动判 ✗，但"不许改动文档"必须判 ✓）：
-//   ① `set_reference{blob_hash, opacity, position}` 被接受 ✓；
-//   ② **设了参考图之后，文档的渲染结果必须逐字节不变** ✓（参考图是**叠在上面看的** ✓，
-//      不是画进图层里的 ✗ —— 若它改了文档 ⇒ 用户"清掉参考图"也拿不回原画 ✓）；
-//   ③ `clear_reference` 之后 ⇒ 仍与**设置之前**逐字节相同 ✓（可逆 ✓）。
 const base = process.argv[2];
 const docId = process.argv[3] || "ref1";
 if (!base) { console.error("用法: node scripts/tool-reference-overlay.mjs <base-url> [docId]"); process.exit(2); }
@@ -32,11 +25,6 @@ const painted = await call("brush_stroke", {
 });
 if (painted.ok !== true) { console.log("  ✗ 先画一笔都失败 ⇒ 判据无效"); process.exit(1); }
 const before = await shot();
-// **一张最小的参考图**：先**真的放进存储** ✓（第 867 轮修）
-//   **⇒ 原来的缺陷（判据自己）**：这里直接给 `sha256:000…0` 这个**形似而根本不存在的哈希** ✗
-//     ⇒ 服务端的 `set_reference` **拒绝**它（"这个 blob 不在存储里 ⇒ 存下来也永远比不了" ✓ 合理 ✓）
-//     ⇒ 于是判据报「参考图功能不存在」**误诊**了 3 个多月 ✓（功能一直在 ✓，缺的是**一个真 blob** ✓）
-//   **⇒ 改法**：用 `put_blob` 造一个 **2×2 的裸 RGBA** ✓（64 字节 ✓），拿它返回的 `blob_hash` ✓
 const tiny = Buffer.alloc(16, 200).toString("base64"); // 2×2 RGBA，每通道 200 ⇒ 合法 PNG 不重要，裸字节即可
 const put = await call("put_blob", {
   data_base64: tiny,

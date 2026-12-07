@@ -1,34 +1,15 @@
 #!/usr/bin/env node
-// **★ 把内核产物同步到 PWA 的静态目录 ✓ ★**（第 608 轮 ✓；**部署矩阵 §9 ① ✓**）
 //
-// **∴ 为什么需要它 ✗**：**`crates/yanshi-wasm/pkg/` 是构建产物 ✗**（**不在 `web/` 里 ✓**），
-//   而 **PWA 要求**静态托管**✗** ⇒ **∴ 必须把 `pkg/` 拷到 `web/wasm/` ✓**。
 //
-// **∴ 用法** ✓：`node scripts/pwa-sync-wasm.mjs`（**先 `cargo build -p yanshi-wasm --target
-//   wasm32-unknown-unknown` ＋ `wasm-bindgen` 生成 `pkg/` ✓，**或复用已有的 `pkg/` ✓**）
 //
-// **∴ 判据** ✓：**拷完后 `web/wasm/yanshi_wasm_bg.wasm` 必须存在且非空 ✗**
-//   ⇒ **∴ 否则 `wrangler deploy` 会传一个没有内核的 PWA ✗**（**∴ 那就成了"假装能画"✗**）。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const src = "crates/yanshi-wasm/pkg";
 const dst = "web/wasm";
 
-// **★★★ 递归同步整个 `pkg/` ⇒ 不再硬编码文件名 ✗ ★★★**（**第 502 轮实测 ✓）
 //
-// **∴ 原来的缺陷（**真 bug ✓）✗**：**这里**硬编码了 4 个文件名**✗
-//   ⇒ **∴ 而**实测：**`wasm-bindgen --target web` 还会生成 **`snippets/`** 目录** ✓
-//     （**∴ 本机 ✗**：`crates/yanshi-wasm/pkg/snippets/` 存在 ✓）
-//     ⇒ **∴ 于是**：**`yanshi_wasm.js` 内部的 `import("./snippets/…")`**✗
-//       ⇒ **∴ 在 PWA 里**404** ✓
-//         ⇒ **★ 症状 ✗ ★**：**浏览器报
-//           `Failed to fetch dynamically imported module: /wasm/yanshi_wasm.js`** ✓
-//           （**∴ 看起来像**主文件坏了**✗ ，**其实**是它引用的**子文件缺了** ✓）★**** ✓✓
 //
-// **∴ 为什么改成递归 ✗**：**硬编码清单一改 wasm-bindgen 的输出结构就**再漏** ✗
-//   ⇒ **∴ 递归 ⇒ **生成什么就同步什么** ✓
-//     ＋ **∴ 且**：**它**不再需要维护** ✓ ★**** ✓✓
 function walk(dir, base = dir) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -44,26 +25,10 @@ if (!existsSync(src)) {
   process.exit(2);
 }
 
-// **★★★ 陈旧守卫 ✗：宁可拒绝发布，也不把过期内核拷进 PWA ✓ ★**（**第 742 轮实测 ✓**）
 //
-// **∴ 原来缺什么 ✗**：本脚本**只验**「拷完之后文件在不在、空不空」✓（**见下方 `missing` ✓**）
-//   ⇒ **∴ 而**`pkg/` 本身**是构建产物**✗ ⇒ **∴ 它可以比源码旧** ✓
-//     ⇒ **∴ 于是**`web/wasm/` 拿到**上一版内核**✗ 而**没有任何信号** ✓
-//       ⇒ **★ 这就是「静默降级」的第 5 种形态 ✗**（**「做了 0 次」冒充「不需要做」✓**）：
-//         **∴ 「产物存在」被当成了「产物是新的**」✗ **✓
 //
-// **∴ 实测代价 ✗**（**第 740–742 轮 ✓**）：两条浏览器判据报「**文档 0×0**」✗
-//   ⇒ **∴ 我**据此去追「**客户端落笔一族**」的根因 ✗
-//     ⇒ **∴ 而**追的对象**是陈旧内核** ✓（**∴ 与第 956 轮同一个坑 ✗：陈旧二进制测出假象 ✓**）
 //
-// **∴ 守卫的判据 ✗**：内核由**这三个 crate 的 `.rs`** 决定 ✓
-//   ⇒ **∴ 其中任何一个**比 `pkg/yanshi_wasm_bg.wasm` 新**✗ ⇒ **∴ 产物就是旧的** ✗
-//   **∴ 为什么**响亮失败**✗ 而不是警告 ✓**：警告**会被 CI 日志淹没** ✗
-//     ⇒ **∴ 而**「**发布了假装是新的内核**」✗ 会让**之后每一条**浏览器判据**测到错的东西** ✓
 //
-// **∴ 什么时候不该报警 ✗**：**CI 的两个 job 都是**先 build ＋ `wasm-bindgen` ⇒ 再跑本脚本** ✓
-//   （**`.github/workflows/ci.yml` ✓／`pwa.yml` ✓**）⇒ **∴ 所以**守卫在 CI 上**恒通过** ✓
-//     **∴ 只有**本机**复用旧 `pkg/`** 时**才会拦 ✗（**∴ 那**正是**本守卫要拦的 ✓**）
 const KERNEL_SOURCE_DIRS = [
   "crates/yanshi-wasm/src",
   "crates/yanshi-render/src",
@@ -100,7 +65,6 @@ const rels = walk(src);
 for (const rel of rels) {
   const from = join(src, rel);
   const to = join(dst, rel);
-  // **∴ 子目录要先建 ✗**（**∴ snippets 就在子目录里 ✓）★
   const parent = to.slice(0, to.lastIndexOf("/"));
   if (parent) mkdirSync(parent, { recursive: true });
   copyFileSync(from, to);
@@ -108,8 +72,6 @@ for (const rel of rels) {
 }
 const wasm = join(dst, "yanshi_wasm_bg.wasm");
 const js = join(dst, "yanshi_wasm.js");
-// **★ 两个都要验 ✗ ★**：之前只验 wasm，js 空了也不报错 ⇒
-//   浏览器 `import()` 报 "Failed to fetch dynamically imported module" ✗。
 const missing = [];
 for (const [label, p] of [["wasm", wasm], ["js", js]]) {
   if (!existsSync(p) || statSync(p).size === 0) missing.push(label + ":" + p);

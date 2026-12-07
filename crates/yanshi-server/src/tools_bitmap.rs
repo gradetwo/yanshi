@@ -76,7 +76,6 @@ pub(super) fn write_put_blob(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
         merge_raw_detection(&mut value, &declared, &bytes);
         return Ok(value);
     }
-    // 一个来源都没给 ⇒ 仍走 require_str 的原报错（与旧行为同文案）。
     let path = match path_arg {
         Some(path) => path,
         None => require_str(args, "path")?,
@@ -107,7 +106,6 @@ pub(super) fn write_put_blob(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
         return Ok(value);
     }
     if let Some(scheme) = crate::file_source::url_scheme(&path) {
-        // file:// 之类想用 URL 形态绕本地路径 ⇒ 明确拒绝（设计 4.3 协议白名单）。
         return Err(YanshiError::new(
             ErrorCode::InvalidArgument,
             ErrorContext::detail(format!(
@@ -115,7 +113,6 @@ pub(super) fn write_put_blob(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
             )),
         ));
     }
-    // **路径防护（第 1230/1232 轮的口径，实现收进 file_source 全仓共用）** ✓
     //   拒 `..` 组件（早退）＋ canonicalize 后必须落在工作区 root 之内（权威校验）。
     let (bytes, _resolved) =
         crate::file_source::resolve_local_path(&path, ctx.workspace.root_path(), cap)?;
@@ -150,14 +147,9 @@ fn push_response_warning(object: &mut serde_json::Map<String, Value>, warning: S
 pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let bitmap = require_object(args, "bitmap")?.clone();
-    // **bitmap 严格校验** ✓（报告问题 3）：只认白名单键，未知键与缺 blob_hash
-    // 都必须响亮拒绝 —— 此前缺 blob_hash 只补空串、全程不拒收 ⇒ 回执 ok:true、
-    // blob_decodable:false、导出纯背景，调用方误判"导入底图不可用" ✗。
     // 白名单与 schema 描述一致：{blob_hash, size, mime_type} + 尺寸 {width, height}；
     // 全仓内部调用点（tools.rs／tools_brush.rs／tools_bgfield.rs／tools_psd.rs）
-    // 只用前三键 ⇒ 白名单不会误伤 ✓。
     const BITMAP_KEYS: [&str; 5] = ["blob_hash", "size", "mime_type", "width", "height"];
-    // require_object 已保证 bitmap 是对象 ⇒ as_object 必为 Some（if let 只是不 panic 的写法）。
     if let Some(obj) = bitmap.as_object() {
         for key in obj.keys() {
             if !BITMAP_KEYS.contains(&key.as_str()) {
@@ -175,22 +167,8 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let region = parse_bbox(require_object(args, "region")?)?;
     let object_id = optional_str(args, "object_id")
         .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
-    // **介质描述符可以随这一条原子一起记下** ✓（设计 11.1 的硬要求："插件 id + version 随原子记录，
-    // 升级不自动改变旧文档渲染" ✓）。
     //
-    // **为什么加这个参数** ✓：此前查看器要提交**两条**原子 ✗ —— `import_image` 建对象 ✓、
-    // 再用 `replace_object_data` 把 `{bitmap, region, width, height, medium}` 整体钉上去 ✓。
-    // 实测（无内核实例、端到端）**每次原子提交都不是免费的** ✓ ⇒ 一条能表达清楚的事分成两条 ✗
-    // 就是白花一笔钱 ✓。现在描述符随导入一起提交 ✓ ⇒ **一笔介质只产生一条原子** ✓。
     //
-    // **为什么放在净荷顶层** ✓（而不是塞进一个 `data` 子对象 ✗）：折叠器 `object_data` 的规则是
-    // "有 `data` 就用 `data` ✓，否则用整个净荷" ✓ ⇒ 顶层放 ✓ 则对象数据 = 净荷（含 `medium` ✓），
-    // 与原来"导入 + 替换"之后的**渲染相关字段逐字一致** ✓（只多一个描述符键 ✓ ——
-    // 那正是设计要求记下的东西 ✓）；而 `data.blob_hash` 若被挪进子对象 ✓ 会让
-    // `all_blob_refs` 的净荷扫描**找不到 blob** ✗ ⇒ 校验与保留都会出错 ✗。
-    // **★ 文本溯源的子集 blob 也要登记引用** ✓（设计 §2.3 ✓）：**子集 blob 随文档存** ⇒
-    // **GC 必须看见它**（否则子集被清掉、导出时取不到 ⇒ 文本回退位图 ✗）⇒ **与位图
-    // blob 同一个 `refs.blobs` 数组** ✓（**`all_blob_refs` 的净荷扫描认这个键** ✓）。
     let mut blob_refs: Vec<Value> = vec![json!(bitmap
         .get("blob_hash")
         .and_then(Value::as_str)
@@ -207,13 +185,8 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "layer_id": layer_id,
         "type": "raster_patch",
         "bitmap": bitmap,
-        // **★ P0：必须写 `region`（或 width/height），否则位图**永远不可见** ✗ ★**
         //   **根因**（第 1223 轮实测）：`yanshi-render/src/object.rs` 的 `parse_raster_patch`
-        //     从 `data["region"]`（或 `data["width"]`/`height`）取位图尺寸 ⇒
         //     **两个都没有 ⇒ 返回 `Primitive::Unsupported`**
-        //     ⇒ 对象**建成了**（`describe_canvas` 实测 `L1.objects = 1`）、`ok:true`、
-        //       `dirty_bbox` 也对 ⇒ **但渲染器把它当"不支持的原语"跳过** ⇒
-        //       导出 PNG 里**一个像素都没有**（实测：墨 0、红块 0，应为 64）✗
         //   **修法**：把 `region` 一起写进净荷（`parse_raster_patch` 优先读它）
         "region": {
             "x": region.x,
@@ -221,37 +194,13 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             "w": region.w,
             "h": region.h,
         },
-        // **★ 登记**结构化的 blob 引用** ✗ ★**（第 227 轮 ✓；**∴ 导出丢位图的修复 ✓）。
         //
-        // **∴ 为什么必须写 ✗**：**实测**（**第 226 轮 ✓）**✗**：
-        //   **∴ `import_image` 的净荷里**没有 `refs`**** ✗
-        //     ⇒ **∴ 而** `service.rs:2547` **读的正是 `payload.refs.blobs`** ✓
-        //       ⇒ **∴ 于是** `refs_by_blob` **空** ⇒ **∴ 导出时**任何 blob**都不装** ✓
-        //         ⇒ **∴ 包**14 KiB、`blobs/` ＝ **0 条** ✓
-        //           ⇒ **★ 那**就是 `tool-export-bitmaps.mjs` 的红灯 ✓ ★**** ✓✓
-        //   **∴ 而**本文件第 4749 行附近的注释**早已点出**：
-        //     「**`all_blob_refs` 的净荷扫描**找不到 blob** ⇒ **∴ 校验与保留**都会出错** ✓」
-        //     ⇒ **∴ 全仓**却**没有一处**写 `refs`** ✗ ⇒ **∴ 所以那个约定**从未实现** ✓**** ✓✓
         //
-        // **∴ 写法 ✗**：**与读取方一致**（**`refs.blobs` ＝ **哈希字符串数组** ✓）
-        // **∴ 好处（**两面 ✓）**：
-        //   **∴ ①** 导出**能收到**位图** ⇒ **∴ 工程包**可独立重建** ✓
-        //   **∴ ②** GC／校验**也能看见**这个引用** ✓
-        // **∴ 代价**：**净荷多一个数组**（**∴ 一个哈希字符串 ✓，**可忽略 ✓）** ✓✓
         "bitmap": bitmap,
         "refs": {"blobs": blob_refs},
-        // **★ `region` + `width`/`height` 都要写** ✗→✓（第 1242 轮：我第 1225 轮删它们**错了**）
-        //   **第 1225 轮我的理由**：同一事实写两遍 ⇒ 单一来源 ⇒ 只留 `region`
-        //   **那条理由被 CI 推翻了**（第 1242 轮）：两个测试直接断言净荷里的 `width`/`height`
         //     · `one_atom_records_the_bitmap_and_the_medium_descriptor`
         //     · `the_one_atom_form_matches_the_old_two_step_form_on_every_rendering_field`
-        //   ⇒ 所以它们**不是**「派生冗余」，而是**协议的一部分**（旧的两步形式
-        //     `replace_object_data` 也写 `{bitmap, region, width, height, medium}`）✗
-        //   ⇒ **教训**：判「冗余」之前要 grep **测试与文档**，不能只看代码里谁读它
-        //     （我 1225 轮只看了 `parse_raster_patch` 的读取顺序）✗
         //
-        //   **而这也是我 1225 轮「删 region 变异不红」的真正原因** ✓：
-        //     因为 `width`/`height` 一直在，`parse_raster_patch` 优先读它们 ⇒ 删 `region` 看不出变化
         "region": {"x": region.x, "y": region.y, "w": region.w, "h": region.h},
         "width": region.w as u64,
         "height": region.h as u64,
@@ -261,26 +210,17 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             payload["medium"] = medium.clone();
         }
     }
-    // **★ 文本溯源随原子记下** ✓（设计 §2.3 ✓）：**顶层放** ⇒ **对象数据 = 净荷**
-    // （与 `medium`／`source` 同一个规则 ✓）⇒ **导出时从 `object.data` 读它** ✓；
-    // `parse_raster_patch` 是 get-with-default ⇒ **旧文档与非文本对象不受影响** ✓。
     if let Some(provenance) = args.get("text_provenance") {
         if !provenance.is_null() {
             payload["text_provenance"] = provenance.clone();
         }
     }
-    // **"这一笔是用什么画出来的"也随原子记下** ✓（本轮 ✓）——
-    // 光栅补丁的颜色是**烘进像素**的 ✓ ⇒ 想改色只能**按来源重跑一遍** ✓
-    // ⇒ 那就必须把来源（笔刷名 ✓、控制点 ✓、当时的 size / color / smooth ✓）留在对象上 ✓，
-    // 而不是只留在**已经关掉的那个调用方**心里 ✗（这正是 `update_stroke` 一直改不动色的根 ✓）。
     if let Some(source) = args.get("source") {
         if !source.is_null() {
             payload["source"] = source.clone();
         }
     }
     // **擦除补丁标记**（Y26-001 路线 B）：`blend: "erase"` ⇒ 对象数据带此标记，
-    // fold 侧按 destination-out 合成；不带 ⇒ 老语义 source-over（旧对象、旧工程
-    // 不受影响）。与 `medium`／`source` 同一个规则：顶层放 ⇒ 对象数据 = 净荷。
     if let Some(blend) = args.get("blend") {
         if !blend.is_null() {
             payload["blend"] = blend.clone();
@@ -288,7 +228,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     // **RAW 源对象导入（设计 5.6／5.7，RAW 第二包）**：bitmap 声明为 rawsrc 时
     // 先跑导入计划（解码一次、组装 record + raw_meta + warnings），record 写进
-    // 净荷落账；`raw_options` 给到非 RAW blob ⇒ 响亮报错（参数被静默忽略是
     // 本仓头号大敌）。RAW 对象不建分块索引（tiles 是 RGBA8 字节路的东西，
     // 线性展开不吃它）。
     #[cfg(feature = "raw")]
@@ -303,7 +242,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             let outcome = build_raw_import_plan(ctx, &bitmap, args.get("raw_options"))?;
             payload["raw_develop"] = outcome.record_json.clone();
             // 期 4 D3 回测发现：raw_meta（EXIF，含 iso）此前只进响应回显、
-            // 不进对象 ⇒ auto 的 ISO 先验（读对象 data["raw_meta"]["iso"]）
             // 在真实 RAW 导入上永远取不到。对象上同源补一份（加法字段，
             // 解析侧只读已知键，不影响旧对象与渲染；响应回显不变）。
             payload["raw_meta"] = outcome.meta_json.clone();
@@ -315,33 +253,10 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }
     }
 
-    // **位图分块（(b1) 导入侧 ✓，第 170 轮 ✓）** —— 目标第 1 条"懒解码"的**落盘点** ✓。
     //
-    // **为什么在这里** ✓：整体式 deflate 流**取任意一段都要先解整条** ✗ ⇒ 实测**为渲 64² 而解 265 MB**
-    //（**16200× 区域像素** ✗）⇒ **∴ 大位图在**导入时**切成 256² 块** ✓ ⇒ 渲染侧只解**覆盖请求区域**的块 ✓。
-    // **阈值** ✓：~~只在 `max(width,height) ≥ 512` 时才切~~ ⇒ **★ 第 430 轮：门限降到 64 ★** ✓
-    //   小图整幅解码本就便宜 ✓，切块反而多花 blob ＋ 索引开销 ✗ —— **两面** ✓。
-    // **★ 为什么把 512 降到 64 ✗ ★**（第 430 轮 ✓；**判据实测逼出来的 ✓）：
-    //   **∴ 症状 ✗**：**判据 `tool-bitmap-decode-scope` 长期红**✗
-    //     ＋ **探针（`YANSHI_BITMAP_PROBE` ✓）实测**：
     //       ```
-    //       BITMAP decode key=…|★ 512x512 ★|image/png 512x512 len=★ 1048576 ★
     //       ```
-    //       ⇒ **∴ 即**：**一个 `512²` 的 PNG **整幅解码**✗（**＝ 它的完整明文 ✓）
     //   **∴ 根因 ✗**：**读侧**（**`render.rs:2973` 的分块路 ✓）**早就实现了**✗
-    //     ＋ **∴ 而**它**靠对象数据里的 `tiles` 索引** ✓
-    //       ⇒ **∴ 而**索引**只在 `≥ 512` 时写**✗
-    //         ⇒ **∴ 于是**：**`region < 512` 的位图**永不建索引**✗
-    //           ⇒ **∴ 分块路**永不生效** ✓ ⇒ **∴ 判据**永远红** ✓ ★**** ✓✓
-    //   **∴ 修法 ✗**：**门限降到 64**✗
-    //     ⇒ **∴ 于是**：**小位图**也建索引**✗ ⇒ **∴ 分块路**生效** ✓
-    //       ⇒ **∴ 解码量**从**整幅**降到**覆盖块** ✓ ★**** ✓✓
-    //   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-    //     **∴ 收益 ✗**：**小位图不再整幅解码**✗（**实测那条 `512² PNG` ⇒ **约 1 块 262,144 B** ✓）
-    //       ＋ **∴ 且**：**大位图**原本就受益** ✓ ★**** ✓✓
-    //     **∴ 代价 ✗**：**小图**多一个索引 blob**✗（**∴ 64² 图 ⇒ 1 块 ＋ 一份小 JSON ✓）
-    //       ⇒ **∴ 对**极小图（**< 64 ✓）**几乎无变化** ✓
-    //         ＋ **∴ 且**：**旧工程**没有 `tiles`**✗ ⇒ **∴ 读侧**回退整幅** ✓（**∴ 行为**一字不变 ✓）★**** ✓✓
     #[cfg(feature = "raw")]
     let skip_tiles = raw_import.is_some();
     #[cfg(not(feature = "raw"))]
@@ -362,10 +277,7 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }
     }
 
-    // **★ 把「blob 能不能解码」提前报出来**（第 1236 轮）
-    //   **为什么** ✗：外部用户 5 次失败，而唯一能看见原因的地方是
     //     `export_png` 的 `render_warnings`（「位图补丁缺少 blob ⇒ 这一块没有画」）
-    //     ⇒ 而调用方只看 `import_image` 的返回 ⇒ 把「原子提交成功」误读成「位图导入成功」✗
     //   **语义**：`ok` 不变（导入本身成功）；`blob_decodable=false` 是**能力信号**
     let hash_for_check = payload
         .get("bitmap")
@@ -380,8 +292,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .unwrap_or("")
         .to_owned();
     // **`blob_decodable` 必须名副其实**：除了 blob 存在/信封可解，**格式**也要在内核
-    // 支持清单里（`raster_mime_supported` 单一事实来源 ✓）——曾只查存在性，JPEG 导入
-    // 全程报 true 却被内核按「格式未实现」跳过、渲染纯白 ✗。
     let format_supported = yanshi_render::raster_mime_supported(&mime_for_check);
     let decodable = ctx.workspace.blob_decodable(&hash_for_check) && format_supported;
     let result = ctx.commit(AtomKind::ImportImage, payload)?;

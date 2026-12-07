@@ -62,7 +62,6 @@ impl BlockKey {
             y: y.round() as i64,
             w: (w.round().max(0.0) as u32).div_ceil(step),
             h: (h.round().max(0.0) as u32).div_ceil(step),
-            // **∴ 缺省是**全幅**✗ ⇒ **∴ 既有调用点的语义**一个字都不变** ✓（**第 247 轮 ✓）★
             scope: 0,
             lod,
         }
@@ -193,8 +192,6 @@ impl RegionBlockCache {
     /// 取一块 ✓：**版本必须完全一致** ✓，否则视为未命中 ✓
     ///（版本不同 ⇒ 文档变过 ⇒ 缓存里的字节可能过期 ✗ —— 宁可重算 ✓，绝不给旧像素 ✗）。
     pub fn get(&mut self, key: BlockKey, version: u64) -> Option<&RegionBlock> {
-        // **★ 临时文件探针 ✓**（第 468 轮 ✓，**查明后删 ✓**）：**判据改了还红 ✗ ⇒ 先证明"这条路
-        // 有没有被走到"✗**（"改了不执行的代码"是本会话反复的坑 ✓）。
         if let Ok(path) = std::env::var("YANSHI_REGION_PROBE") {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -225,7 +222,6 @@ impl RegionBlockCache {
             return self.blocks.get(&key);
         }
         if self.blocks.contains_key(&key) {
-            // 键在、版本不对 ⇒ 丢掉它 ✓（留着只会一直不命中 ✓）。
             if let Some(old) = self.blocks.remove(&key) {
                 self.bytes = self.bytes.saturating_sub(old.data.len());
             }
@@ -279,18 +275,14 @@ impl RegionBlockCache {
             }
         }
         if self.blocks.len() >= self.capacity && !self.blocks.contains_key(&block.key) {
-            // 块数超限 ⇒ 淘汰版本锚最旧的一块 ✓。
             self.evict_oldest(None);
         }
-        // 同键覆盖 ⇒ 先扣掉旧块的字节（否则 `bytes()` 会虚增 ✓）。
         if let Some(old) = self.blocks.get(&block.key) {
             self.bytes = self.bytes.saturating_sub(old.data.len());
         }
         self.bytes = self.bytes.saturating_add(block.data.len());
         let inserted_key = block.key;
         self.blocks.insert(block.key, block);
-        // 字节超限 ⇒ 淘汰版本最旧的块直到达标；但至少保留刚放进的这一块
-        // （单块超预算也保留——见模块说明；`except` 保证不汰掉自己 ✓）。
         while self.bytes > self.max_bytes && self.blocks.len() > 1 {
             if !self.evict_oldest(Some(inserted_key)) {
                 break;
@@ -377,7 +369,6 @@ pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core
     layer.clipping_mask.hash(&mut h);
     layer.mask_id.hash(&mut h);
     if let Some(mask) = layer.mask_id.as_deref().and_then(|m| state.masks.get(m)) {
-        // 蒙版位图化后 `Debug` 字符串会爆炸 ⇒ 用结构化指纹（与旧函数同口径）。
         mask.hash_fingerprint(&mut h);
     }
     let mut objects: Vec<&yanshi_core::Object> = state
@@ -411,9 +402,6 @@ pub fn region_fingerprint(state: &yanshi_core::DocumentState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", state.color_space).hash(&mut h);
-    // **★ 底色必须进指纹（`rebackground`，与上面选区/重排同型）★**：底色是每块 tile
-    // 复合的基底 ⇒ 它真的改变渲染结果 ✓ ⇒ 而上面的字段一个都不含底色 ✓
-    // ⇒ 于是：改底色后指纹不变 ⇒ 区域字节缓存命中那份「旧底色」的块 ✓
     // ⇒ **表现**：「改了底色画面却不动」（本工具集成测试当场抓住 ✓）。
     format!("{:?}", state.background).hash(&mut h);
     let mut layers: Vec<&yanshi_core::Layer> = state.alive_layers();
@@ -421,15 +409,6 @@ pub fn region_fingerprint(state: &yanshi_core::DocumentState) -> u64 {
     for layer in layers {
         layer_fingerprint(state, layer).hash(&mut h);
     }
-    // **★ 选区必须进指纹 ✗ ★**（第 934 轮 ✓；**修真缺陷 ✓**）：
-    //   **∴ 为什么 ✗**：**选区**在**渲染期**裁剪落笔 ✓（**设计 4.4 路线 A ✓**）
-    //     ⇒ **∴ 它**真的**改变渲染结果** ✗** ⇒ **∴ 而**上面的字段**一个都不含选区 ✓**
-    //       ⇒ **∴ 于是**：**删掉选区后**指纹**不变 ✗**
-    //         ⇒ **∴ 区域字节缓存**命中**那份"**裁剪过的**"旧块 ✓**
-    //           ⇒ **★ 表现**："**选区外仍无改动 ⇒ **裁剪被错误地烘焙进了像素** ✓" ★**** ✓✓
-    //   **∴ 修法 ✗**：**把选区集合按**稳定序**哈希进来 ✓** —— **∴ 用 `format!("{s:?}")` ✓
-    //     ⇒ **∴ 它**含 `deleted_by` ✗**（**∴ 而**删选区**正是**改它 ✓）**；
-    //     **∴ 排序 ⇒ **∴ 与 map 的遍历顺序无关 ✓**** ✓✓
     let mut selections: Vec<String> = state
         .selections
         .values()

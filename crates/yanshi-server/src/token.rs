@@ -412,7 +412,6 @@ mod tests {
 
     #[test]
     fn token_table_is_keyed_by_digest_not_by_plaintext() {
-        // 变异：让 `token_digest` 直接返回令牌原文 ⇒ 第一条断言红 ✓（审计 M-2）。
         let mut authority = TokenAuthority::new();
         let (token, _) = authority.issue("human:2", Role::Editor);
         assert_eq!(authority.len(), 1);
@@ -431,7 +430,6 @@ mod tests {
             "键必须是 SHA-256 的十六进制"
         );
 
-        // 查表／吊销／恢复仍按令牌原文工作 ✓（键换了，语义不变 ✓）。
         assert_eq!(authority.principal_of(&token).unwrap().actor, "human:2");
         assert_eq!(
             authority
@@ -451,7 +449,6 @@ mod tests {
         assert!(!authority.tokens.contains_key(token.as_str()));
         assert_eq!(authority.principal_of(&token).unwrap().role, Role::Viewer);
 
-        // **摘要恢复不许再哈希一次** ✗（H-2③：盘上存的就是摘要 ✓）。
         let mut from_disk = TokenAuthority::new();
         let raw = CapabilityToken::generate();
         from_disk
@@ -471,9 +468,6 @@ mod tests {
 
     #[test]
     fn token_table_evicts_oldest_beyond_cap_and_says_so() {
-        // 审计 P2-1 的四层齐：变异①去掉 `trim_to_cap` ⇒ `len` 越界 ⇒ 第 2 断言红 ✓；
-        // 变异②让淘汰不返回计数（恒 0）⇒ 第「必须明说」断言红 ✓；
-        // 变异③淘汰**最新**而不是最旧 ⇒ FIFO 两条断言红 ✓。
         let mut authority = TokenAuthority::new();
         let mut issued = Vec::new();
         for _ in 0..MAX_TOKENS_PER_DOCUMENT {
@@ -497,7 +491,6 @@ mod tests {
             authority.principal_of(&extra).is_some(),
             "新签的那枚自己当然有效"
         );
-        // 淘汰必须同时清 `order` 队列 ⇒ 腾出的位置让下一次签发**不再**淘汰 ✓。
         assert!(authority.revoke(&extra), "吊销活的令牌必须返回 true");
         let (again, evicted) = authority.issue("human:fifo", Role::Editor);
         assert_eq!(evicted, 0, "吊销腾出位置后，签发不许淘汰");
@@ -506,7 +499,6 @@ mod tests {
 
     #[test]
     fn restored_table_is_trimmed_to_cap_too() {
-        // 盘上遗留的超限表（旧版本写的）在 restore 时也当场收敛 ✓。
         let mut authority = TokenAuthority::new();
         for _ in 0..MAX_TOKENS_PER_DOCUMENT + 8 {
             let token = CapabilityToken::generate();

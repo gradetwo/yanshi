@@ -69,7 +69,6 @@ fn ink_pixels_never_exceeds_the_stamp_area_and_is_positive_for_an_opaque_stroke(
     let ink = thick["ink_footprint_pixels"]
         .as_u64()
         .expect("ink_footprint_pixels 必须存在（名字要量它真正量的东西）");
-    // **别名必须与主字段同值** ✓（第 808 轮；外部 D192 的改名建议）
     assert_eq!(
         thick["ink_pixels"], thick["ink_footprint_pixels"],
         "`ink_pixels` 只是兼容别名，值必须与 `ink_footprint_pixels` 相同"
@@ -85,7 +84,6 @@ fn ink_pixels_never_exceeds_the_stamp_area_and_is_positive_for_an_opaque_stroke(
         "`ink_pixels`({ink}) 不可能超过 `painted_pixels`({painted})：{thick}"
     );
 
-    // ③ 细笔：印章面积必须随 size 变（证明两个字段都在随参数动 ✓）
     let thin = stroke(&mut workspace, "o_thin", 1.5);
     assert_eq!(thin["ok"], json!(true), "{thin}");
     let thin_painted = thin["painted_pixels"].as_u64().expect("painted_pixels");
@@ -166,7 +164,6 @@ fn colour_alpha_multiplies_into_opacity() {
         "o_no_a",
         json!({"r": 200, "g": 20, "b": 20}),
     );
-    // **a=1（a=255）行为不变** ✓：与不给 `a` 逐项相同。
     for field in [
         "painted_pixels",
         "ink_footprint_pixels",
@@ -183,7 +180,6 @@ fn colour_alpha_multiplies_into_opacity() {
         "o_a110",
         json!({"r": 200, "g": 20, "b": 20, "a": 110}),
     );
-    // **a<1 真透明** ✓：印章几何不变，墨量与色差都变小。
     // **读画布笔刷的 `painted_pixels` 允许 ≤2 像素的掩膜量化差**（D4b 跟进）：
     // `paint_brush` 的防幽灵掩膜只留「落过颜料或改动 >3 级」的像素；
     // P-19 把掩膜遍的 deposit alpha 同样乘 0.43，晕边上 2 个改动 ≤3 级的像素
@@ -221,11 +217,6 @@ fn colour_alpha_multiplies_into_opacity() {
         half_array["ink_mass"], half["ink_mass"],
         "数组式 a=110 的墨量应与对象式相同：{half_array} vs {half}"
     );
-    // **a=0：按既有零墨规矩拒绝，不落墨也不留原子** ✓ —— 有效 opacity 是 0 ⇒
-    // raster 零像素 ⇒ `paint_brush` 的 `painted == 0` 前置条件触发 ✓（与显式
-    // `opacity: 0` 同款，不是 P-19 新立的规矩 ✓）。"全透明"在这里的意思就是
-    // "什么都不落下"；拒绝的文案必须说清是 opacity 为 0（P-19 补的分支 ✓），
-    // 不能再让人去"加长路径" ✓。
     let stroke_log_total = |workspace: &mut Workspace| -> u64 {
         let mut ctx = ToolContext::new(workspace, "doc_inkpx", "human:1", "s")
             .with_owner(true)
@@ -269,7 +260,6 @@ fn colour_alpha_multiplies_into_opacity() {
         total_before,
         "被拒的 a=0 笔不应留原子：{clear}"
     );
-    // **`color.a` 不再进 warnings** ✓：半透明那笔的警告里不许再有"被忽略"。
     if let Some(warnings) = half["warnings"].as_array() {
         assert!(
             warnings
@@ -278,7 +268,6 @@ fn colour_alpha_multiplies_into_opacity() {
             "color.a 已生效，不应再报被忽略：{half}"
         );
     }
-    // **`color_to.a` 仍被忽略** ✓：渐变末端 alpha 没处放 ⇒ 警告保留。
     let mut ctx = ToolContext::new(&mut ws_grad, "doc_inkpx", "human:1", "s")
         .with_owner(true)
         .with_wait_for_render(true, 4_000);
@@ -320,7 +309,6 @@ fn max_channel_delta_names_the_regime_it_was_measured_in() {
     let mut ctx = ToolContext::new(&mut workspace, "doc_inkpx", "human:1", "s")
         .with_owner(true)
         .with_wait_for_render(true, 4_000);
-    // `8B_Pencil` 不读画布 ⇒ `fed_base=false` ⇒ `white_base`
     let out = registry.call(
         &mut ctx,
         "brush_stroke",
@@ -335,8 +323,6 @@ fn max_channel_delta_names_the_regime_it_was_measured_in() {
     assert_eq!(out["ok"], json!(true), "{out}");
     let regime = out["delta_regime"].as_str().unwrap_or_default();
     let fed = out["fed_base"].as_bool().unwrap_or(false);
-    // **三值**（第 810 轮）：吃底图 ⇒ `canvas_base`；否则**读到文档背景** ⇒
-    //   `document_background_base`；连背景都没有才 `white_base` ✓。
     let expected = if fed {
         "canvas_base"
     } else {
@@ -447,8 +433,6 @@ fn swatch_items_carry_the_same_ink_fields_as_a_committed_stroke() {
     let mut ctx = ToolContext::new(&mut workspace, "doc_inkpx", "human:1", "s")
         .with_owner(true)
         .with_wait_for_render(true, 4_000);
-    // **颜色参数名是 `colors`（数组），元素是 `{r,g,b,a}` 或 `#RRGGBB`** ✓
-    //   （上一轮我传 `color` 与 `[[r,g,b,a]]` 都被拒 ✓ —— 报错信息里写着可用参数 ✓）
     let out = registry.call(
         &mut ctx,
         "swatch_brush_strokes",
@@ -485,17 +469,12 @@ fn swatch_items_carry_the_same_ink_fields_as_a_committed_stroke() {
             ["canvas_base", "document_background_base", "white_base"].contains(&regime),
             "swatch 项的 delta_regime 必须是三值之一，实测 {regime:?}：{item}"
         );
-        // 足迹必须 ≤ 印章面积（与提交路径同一条恒等式 ✓）
         if let Some(painted) = item["painted_pixels"].as_u64() {
             assert!(
                 footprint <= painted,
                 "足迹不可能超过印章面积（footprint={footprint}, painted={painted}）：{item}"
             );
         }
-        // **不透明的笔刷 ⇒ 足迹必须 > 0** ✓（第 863 轮）
-        //   **⇒ 为什么加**：原来只断"字段在"与"≤ 印章面积" ✓
-        //     ⇒ 一个**恒为 0** 的 `ink_footprint_pixels` **照样通过** ✗（安慰剂 ✓）
-        //     ⇒ 这两支笔都是**不透明**的 ⇒ 足迹一定 > 0 ✓
         assert!(
             footprint > 0,
             "不透明的笔刷预览里，足迹必须 > 0（否则这个字段是恒零的安慰剂）：{item}"

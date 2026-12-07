@@ -1,24 +1,9 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `edit_path` 与服务端同答案** ✓（台账「第 六百七十 节」）。
 //
-// **装配手法 ✓**：前序**只在服务端**跑一遍 ✓ ⇒ 把服务端日志用 `GET /api/atoms` 原样播进本地文档 ✓
-//   （`tool-pwa-get-path` 同一手法 ✓）⇒ 两边 `head`／原子 seq／笔画对象**逐位同源** ✓；
-//   每个成功编辑都**回读 `get_path`** ✓ —— **写路径与读路径口径分裂**是一条独立的红 ✗。
 //
-// **它断什么 ✗**（每条都要能红 ✓）：
 //   §A `move_node`：锚点移动 ＋ **相连控制柄刚性平移** ✓（`c2`／`c1` 各验一次）、
-//      闭合首节点 ✓、越界／`to` 形态错误（少一元／含字符串／**多一元** ✓）；
-//   §B `insert_node`：直段拆两段（含 t 缺省 0.5 ✓）、三次段 de Casteljau 切分 ✓、
-//      **闭合回首虚拟段**（`segment = 段数` ✓）、越界／`t` 非开区间 ✓；
 //   §C `delete_node`：首／末／中间节点 ✓、**混合段合并规则**（直段那侧取被删锚点 ✓）、
-//     只剩一段拒绝 ✓；
-//   §D `set_handle`：直段升格（`Out` 取 2/3、`In` 取 1/3 ✓）、既有三次段直改 ✓、
-//     闭合首节点 `In`／末节点 `Out` 落成显式回首三次段 ✓、开放首/末的 `In`/`Out` 报错 ✓；
-//   §E 入口与寻址：缺参／未知算子／**算子白名单先于对象查找** ✓／对象不存在／已删／
-//     笔里塞 path 几何／矩形带 subpaths（两道几何守卫各自可观测 ✓）、`subpath` 负下标与越界 ✓；
-//   §F 写的是**一条可撤的 `supersede`** ✓：`revert_atoms` 之后 `get_path` 回到编辑前 ✓。
 //
-// **前提 ✗**：活服务端（`run-criteria-local.sh` ✓）＋ 不过期的真 wasm 内核（旧了 `exit(3)` ✓）。
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -243,11 +228,8 @@ await setup("P4 单段（B3 插点用）", "draw_shape",
 await setup("P9 单段（删节点会零段）", "draw_shape",
   shape("P9", pathData([140, 140], [line([160, 140])])));
 // **末锚点 ≠ start 的闭合子路径** ✓：P3 在 §D5 之后末锚点已回到 start ⇒ 回首线的 lerp
-//   **退化**（两端相等）⇒ 2/3 与 1/3 的差别**测不出来** ✗（首跑变异没红就是这么来的 ✓）。
 await setup("P10 闭合（末锚点 ≠ start）", "draw_shape",
   shape("P10", pathData([0, 0], [line([10, 0]), line([10, 10])], true)));
-// **类型守卫要能单独观测** ✓：笔的对象类型是 Stroke，但 `data` 里塞的是**合法 path 几何** ⇒
-//   只按几何判断就会误读成 200 ✗（与 get_path 判据同一手法 ✓）。
 await setup("P11 笔（塞 path 几何）", "draw_stroke",
   { layer_id: "L1", object_id: "P11",
     data: { points: [[0, 0], [10, 10]], size: 4, color: BLUE } });
@@ -255,7 +237,6 @@ await setup("P11 塞 path 几何", "replace_object_data", {
   object_id: "P11",
   data: { geometry: { kind: "path",
     subpaths: [{ start: [0, 0], segments: [line([10, 10])] }] } } });
-// **`geometry.kind` 守卫同理** ✓：对象是 Shape，但 kind 是 rect ⇒ 只有那道守卫能拒 ✓。
 await setup("P12 矩形（塞 subpaths）", "draw_shape",
   { layer_id: "L1", object_id: "P12",
     data: { geometry: { kind: "rect", bbox: { x: 0, y: 0, w: 5, h: 5 } }, color: BLUE } });
@@ -273,13 +254,11 @@ await setup("P7 待删", "draw_shape", shape("P7", pathData([0, 40], [line([20, 
 await setup("删 P7", "delete_object", { object_id: "P7" });
 await setup("P8 待编辑", "draw_shape", shape("P8", pathData([0, 70], [line([20, 70])])));
 
-// **前序播进本地 ✓**：此后两边日志同源 ✓（`head` 与原子顺序都对得上 ✓）。
 const seeded = await seedLocal(SERVER_DOC, TOKEN, LOCAL_DOC);
 check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
 
 // ══ §A move_node ════════════════════════════════════════════════════════════════
 {
-  // A1 中间节点：P1 节点 1 移到 (35, 25) ⇒ 相邻两段都是直段 ⇒ 只改终点。
   const body = await editCase("§A1 中间节点", {
     object_id: "P1", op: "move_node", subpath: 0, node: 1, to: [35, 25],
   }, {
@@ -290,14 +269,12 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   });
   check(body && same(body.bbox, { x: 10, y: 10, w: 40, h: 15 }),
     `§A1 bbox 应为控制点盒 10/10/40/15 ✗ ${show(body && body.bbox)}`);
-  // A2 三次段末端节点：P2 节点 1 移到 (60, 30) ⇒ 前一段的 c2 按同一位移平移。
   await editCase("§A2 三次段末端", {
     object_id: "P2", op: "move_node", subpath: 0, node: 1, to: [60, 30],
   }, {
     subpaths: [{ start: [10, 20], closed: false,
                  segments: [cubic([10, 60], [60, 70], [60, 30])] }],
   });
-  // A3 三次段首节点：P2 节点 0 移到 (20, 20) ⇒ 后一段的 c1 平移 (+10, 0)。
   await editCase("§A3 三次段首节点", {
     object_id: "P2", op: "move_node", subpath: 0, node: 0, to: [20, 20],
   }, {
@@ -327,8 +304,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
     object_id: "P1", op: "move_node", subpath: 0, to: [1, 2],
   });
   compareError("§A8 缺 node", s8, l8, 400, "invalid_argument");
-  // **三元 `to`** ✓：`[1]` 少一个时两边都靠「第二个不是有限数」拒掉 ⇒ **测不出两元检查** ✗；
-  //   多一个才只有 `length === 2` 能拒 ✓（首跑变异没红就是这么来的 ✓）。
   const [s9, l9] = await both("edit_path", {
     object_id: "P1", op: "move_node", subpath: 0, node: 1, to: [1, 2, 3],
   });
@@ -347,14 +322,11 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                             line([35, 25]), line([50, 10])] }],
     node_counts: [4],
   });
-  // B2 三次段 t=0.3：de Casteljau 切分（几何不变 ⇒ 总长不变）。
   const before = (await both("get_path", { object_id: "P2" }))[0].body;
   await editCase("§B2 三次段插点", {
     object_id: "P2", op: "insert_node", subpath: 0, segment: 0, t: 0.3,
   }, { new_node: 1, node_counts: [3] });
   const after = (await both("get_path", { object_id: "P2" }))[0].body;
-  // **∴ 容差 ✗**：切分后**两段各自展平**的采样点不同 ⇒ 折线总长会差 ~1e-5 相对量 ✓
-  //   （**∴ 几何同一 ✓ 不是逐字节同一 ✓**）⇒ 断「几乎不变」✓ 不断「逐位相等」✗。
   check(before && after && Math.abs(before.length - after.length) <= 1e-4 * Math.max(1, before.length),
     `§B2 切分是同一曲线 ⇒ 总长几乎不变 ✗ ${show(before && before.length)} → ${show(after && after.length)}`);
   // B3 t 缺省 0.5：P4 直段中点 (110,100)。
@@ -366,7 +338,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                  segments: [line([110, 100]), line([120, 100])] }],
   });
   // B4 闭合回首虚拟段（segment = 段数）：P3 从末节点 [0,20] 回首 [start]=[-5,-5]（A4 挪过）
-  //   ⇒ 追加显式直段到中点 [-2.5,7.5]。
   await editCase("§B4 闭合回首段", {
     object_id: "P3", op: "insert_node", subpath: 0, segment: 3, t: 0.5,
   }, {
@@ -396,7 +367,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
 
 // ══ §C delete_node ══════════════════════════════════════════════════════════════
 {
-  // C1 中间节点（直＋直 ⇒ 直）：P1 的节点 1（B1 插的 (16.25,13.75)）删掉 ⇒ 与节点 2 合并成 (35,25)。
   await editCase("§C1 直直合并", {
     object_id: "P1", op: "delete_node", subpath: 0, node: 1,
   }, {
@@ -404,7 +374,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                  segments: [line([35, 25]), line([50, 10])] }],
     node_counts: [3],
   });
-  // C2 首节点：P3 节点 0 删掉 ⇒ 新 start = (20,0)，段数 4 → 3。
   await editCase("§C2 删首节点", {
     object_id: "P3", op: "delete_node", subpath: 0, node: 0,
   }, {
@@ -413,7 +382,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                             line(lerp([0, 20], [-5, -5], 0.5))] }],
     node_counts: [4],
   });
-  // C3 末节点：P3 节点 3 删掉 ⇒ 丢掉最后一段。
   await editCase("§C3 删末节点", {
     object_id: "P3", op: "delete_node", subpath: 0, node: 3,
   }, {
@@ -422,7 +390,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
     node_counts: [3],
   });
   // C4 混合合并（入三出三，P2 在 §D 之前只有 B2 切出的两段）：
-  //   节点 1 ([28.64,47.36]) 删掉 ⇒ c1 取入段 c1 [20,32]，c2 取出段 c2 [60,58]，to [60,30]。
   await editCase("§C4 三三合并", {
     object_id: "P2", op: "delete_node", subpath: 0, node: 1,
   }, {
@@ -443,7 +410,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
 // ══ §D set_handle ═══════════════════════════════════════════════════════════════
 {
   // D1 直段 Out 升格：P4 节点 0 out → (110,90)（B3 之后段 0 = [100,100] → [110,100]）
-  //   ⇒ c2 取段上 2/3 点。
   await editCase("§D1 直段 Out 升格", {
     object_id: "P4", op: "set_handle", subpath: 0, node: 0, side: "out", to: [110, 90],
   }, {
@@ -452,7 +418,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                             line([120, 100])] }],
   });
   // D2 直段 In 升格：P4 节点 2 in → (100,110)（段 1 = [110,100] → [120,100]）
-  //   ⇒ c1 取段上 1/3 点，c2 = to。
   await editCase("§D2 直段 In 升格", {
     object_id: "P4", op: "set_handle", subpath: 0, node: 2, side: "in", to: [100, 110],
   }, {
@@ -460,14 +425,12 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                  segments: [cubic([110, 90], lerp([100, 100], [110, 100], 2 / 3), [110, 100]),
                             cubic(lerp([110, 100], [120, 100], 1 / 3), [100, 110], [120, 100])] }],
   });
-  // D3 既有三次段直改：C4 之后 P2 只剩一段（节点 0 / 1）⇒ 节点 0 out 改段 0 的 c1。
   await editCase("§D3 三次段 Out 直改", {
     object_id: "P2", op: "set_handle", subpath: 0, node: 0, side: "out", to: [20, 50],
   }, {
     subpaths: [{ start: [20, 20], closed: false,
                  segments: [cubic([20, 50], [60, 58], [60, 30])] }],
   });
-  // D4 末节点 in ⇒ 改末段（段 0）的 c2。
   await editCase("§D4 三次段 In 直改", {
     object_id: "P2", op: "set_handle", subpath: 0, node: 1, side: "in", to: [55, 65],
   }, {
@@ -522,9 +485,7 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
     ["§E7 对象不存在", { object_id: "NOPE", op: "move_node", subpath: 0, node: 0, to: [0, 0] }, 404, "reference_not_found"],
     ["§E8 不是 path（矩形）", { object_id: "P5", op: "move_node", subpath: 0, node: 0, to: [0, 0] }, 400, "invalid_argument"],
     ["§E9 不是 path（笔）", { object_id: "P6", op: "move_node", subpath: 0, node: 0, to: [0, 0] }, 400, "invalid_argument"],
-    // **入口校验先于一切** ✓：缺 subpath + 对象不存在 ⇒ 仍报缺参（不是 404）。
     ["§E10 入口校验优先", { object_id: "NOPE", op: "move_node", node: 0, to: [0, 0] }, 400, "invalid_argument"],
-    // **算子白名单先于对象查找** ✓：对象不存在 + 未知算子 ⇒ 报未知算子。
     ["§E11 算子白名单优先", { object_id: "NOPE", op: "explode", subpath: 0, node: 0, to: [0, 0] }, 400, "invalid_argument"],
   ];
   for (const [label, args, status, code] of cases) {
@@ -536,13 +497,10 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   });
   check(detailOf(sr) === detailOf(lr) && /未知的 edit_path 算子 explode/.test(String(detailOf(sr))),
     `§E11 文案应是未知算子 ✗ ${show(detailOf(sr))}`);
-  // **已删对象 ⇒ 404「已被删除」** ✓（P7 在前序里建好又删掉 ✓）。
   const [sd, ld] = await both("edit_path", {
     object_id: "P7", op: "move_node", subpath: 0, node: 0, to: [0, 0],
   });
   compareError("§E12 对象已删", sd, ld, 404, "reference_not_found");
-  // **两道几何守卫各自要能单独观测** ✓：P6／P5 的 `data` 里没有 path 几何 ⇒ 下游解析也会拒 ✗
-  //   ⇒ 关掉守卫**看不出差别** ✗（首跑变异没红就是这么来的 ✓）⇒ 用注入几何的 P11／P12 ✓。
   const [st, lt] = await both("edit_path", {
     object_id: "P11", op: "move_node", subpath: 0, node: 0, to: [0, 0],
   });
@@ -560,7 +518,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   await editCase("§F 一次编辑", {
     object_id: "P8", op: "move_node", subpath: 0, node: 1, to: [30, 70],
   }, {});
-  // **`list_atoms` 是倒序（服务端 `log().atoms().iter().rev()` ✓）** ⇒ 从**头**找最新 ✓。
   const lastSupersede = async (side) => {
     const args = { include_non_stroke: true, limit: 5000 };
     const atoms = side === "server" ? await callServer("list_atoms", args)

@@ -29,11 +29,7 @@ fn render_stroke(jitter: Option<f64>) -> Vec<u8> {
         "seed": 7,
     });
     if let Some(jitter) = jitter {
-        // **走既有的 `appearance.dynamics` 机制** ✓（不另起一套参数 ✗）。
         //
-        // **注意路径** ✓：是 **`appearance.dynamics`** ✓，不是顶层 `dynamics` ✗ ——
-        // 我第一版就写成了顶层 ✓ ⇒ "打开抖动"那条测试**测出来 16 vs 16** ✗ ⇒
-        // **一眼看出参数没生效** ✓（这正是"判据要能区分有没有生效"的价值 ✓）。
         data["appearance"] = json!({ "dynamics": { "color_jitter": jitter } });
     }
     let object = Object {
@@ -88,7 +84,6 @@ fn a_jitter_of_zero_is_byte_identical_to_no_jitter_key() {
 fn jitter_makes_the_stroke_more_colourful() {
     let plain = render_stroke(None);
     let jittered = render_stroke(Some(0.5));
-    // 数"不同的颜色"的个数 ✓（量化到 8 级 ✓，避开浮点噪声 ✓）。
     let shades = |rgba: &[u8]| -> usize {
         let mut seen = std::collections::BTreeSet::new();
         for pixel in rgba.chunks_exact(4) {
@@ -109,7 +104,6 @@ fn jitter_makes_the_stroke_more_colourful() {
         jittered_shades > plain_shades,
         "开了 color_jitter 之后同一笔里的颜色应当更花（不开 {plain_shades} vs 开 {jittered_shades}）"
     );
-    // **确定性** ✓：同输入 ⇒ 逐字节相同 ✓（D0 ✓）。
     assert_eq!(
         jittered,
         render_stroke(Some(0.5)),
@@ -122,7 +116,6 @@ fn jitter_makes_the_stroke_more_colourful() {
 fn jitter_wanders_around_the_target_without_drifting_away() {
     let plain = render_stroke(None);
     let jittered = render_stroke(Some(0.5));
-    // 只统计**上了墨**的像素 ✓（背景是纯白 ✓ ⇒ 把背景算进去会把均值拉跑 ✗ —— 这个坑我踩过 ✓）。
     let mean = |rgba: &[u8]| -> (f64, f64, f64) {
         let mut sums = (0.0, 0.0, 0.0);
         let mut count: f64 = 0.0;
@@ -143,7 +136,6 @@ fn jitter_wanders_around_the_target_without_drifting_away() {
     let (r0, g0, b0) = mean(&plain);
     let (r1, g1, b1) = mean(&jittered);
     eprintln!("  均值：不开 ({r0:.1}, {g0:.1}, {b0:.1}) ⇒ 开 ({r1:.1}, {g1:.1}, {b1:.1})");
-    // **每个通道的均值都不该跑超过 12 级** ✓（±0.5 的抖动幅度对 255 级来说很小 ✓）。
     for (name, plain_side, jittered_side) in [("r", r0, r1), ("g", g0, g1), ("b", b0, b1)] {
         assert!(
             (plain_side - jittered_side).abs() < 12.0,

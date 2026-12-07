@@ -24,8 +24,6 @@
 //!
 //! **∴ 变异（**已验证 ✓）★**：**只改**两份拷贝中的**一份**✗ ⇒ **∴ ① 或 ② 必红 ✓**
 
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, statSync, mkdtempSync, rmSync } from "node:fs";
@@ -69,7 +67,6 @@ for (const [a, b] of PAIRS) {
     check(same, `${a} 与 ${b} 必须**逐字节相同**`,
       same ? `${left.length} B` : `${left.length} B vs ${right.length} B`);
     if (!same) {
-      // **∴ 找出**第一处不同**✗（**∴ 便于**定位 ✓）** ✓✓
       const n = Math.min(left.length, right.length);
       let i = 0;
       while (i < n && left[i] === right[i]) i += 1;
@@ -83,10 +80,6 @@ for (const [a, b] of PAIRS) {
 /** **∴ ③④ 服务端路由与开关分发 ✗**（**∴ 起一个**临时服务 ✓）** ✓✓
  *  **∴ 找不到二进制就**如实跳过**✗（**∴ 不**假装通过 ✓）** ✓✓
  */
-// **★ 必须挑**最新构建的那个二进制 ✗ ★**（第 67 轮 ✓；**∴ 我**第一版踩到了 ✓）：
-//   **∴ 症状 ✗**：**我**刚构建了 **debug**✗（**∴ 它**含新路由 ✓）
-//     ⇒ **∴ 而**判据**挑了**旧的 `target/release`**✗ ⇒ **∴ 于是**报 **404** ✓**** ✓✓
-//   **∴ 修法**：**按** mtime**挑最新的 ✓**** ✓✓
 const binary = ["target/release/yanshi-serve", "target/debug/yanshi-serve"]
   .map((path) => {
     try { return { path, mtime: statSync(path).mtimeMs }; } catch { return null; }

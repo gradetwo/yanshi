@@ -77,7 +77,6 @@ fn corrupted_streams_are_refused_instead_of_decoded_partially() {
     let packed = zlib_compress(&raw);
     assert!(zlib_decompress(&packed).is_some(), "干净流必须解得出");
 
-    // ① 截断（丢掉最后 1 / 4 / 全部 adler32 字节 ✓）。
     for cut in [1usize, 4, 8] {
         let truncated = &packed[..packed.len() - cut];
         assert!(
@@ -85,7 +84,6 @@ fn corrupted_streams_are_refused_instead_of_decoded_partially() {
             "截断 {cut} 字节必须回 None"
         );
     }
-    // ② 改 adler32（最后一个字节翻转 ✓）。
     let mut tampered_adler = packed.clone();
     let last = tampered_adler.len() - 1;
     tampered_adler[last] ^= 0xFF;
@@ -93,7 +91,6 @@ fn corrupted_streams_are_refused_instead_of_decoded_partially() {
         zlib_decompress(&tampered_adler).is_none(),
         "adler32 被改必须回 None"
     );
-    // ③ 改 zlib 头（CMF 不再是 0x78 ✓）。
     let mut tampered_header = packed.clone();
     tampered_header[0] = 0x79;
     assert!(

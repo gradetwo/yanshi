@@ -1,25 +1,14 @@
 // **★★★ 「这个文件该不该改」 ✗ ★★★**（**第 609 轮 ✓；用户要求「为易错工作造工具」 ✓）
 //
-// **∴ 它解决什么 ✗**：**本会话最痛的坑之一是**改错文件**** ✗：
 //   **∴ 症状 ✗**：**改完 JS ⇒ `git commit` 报「无文件要提交，工作区干净」**
-//     ＋ **∴ 而** python 报 ok ＋ `node --check` 通过 ⇒ **∴ 文件**确实改了** ✓
-//       ⇒ **∴ 根因 ✗**：**`web/viewer-app.js` **被 `.gitignore` 忽略**（**它是**构建产物 ✓）
-//         ＋ **∴ 而**内核 JS 的**源**在 `crates/yanshi-http/assets/viewer-app.js`** ✓
-//           ⇒ **★ 所以：**改产物 ⇒ 不入库 ＋ 下次同步被覆盖**** ✓（**白干一轮 ✓）★
 //
-// **∴ 为什么再犯 ✗**：**目录里同名文件太多**（**`web/` 与 `crates/**/assets/` ✓）
 //   ＋ **∴ 而**「产物 vs 源」的规则**只在人脑里** ✓ ⇒ **∴ 所以**：**做成一问一答的工具** ✓ ★
 //
-// **∴ 用法 ✗**：
 //   node scripts/tool-which-source.mjs <路径>            # 判一个文件
-//   node scripts/tool-which-source.mjs --self-test        # 自检（**不读仓库 ✓）
 //
-// **∴ 退出码 ✗**：0 ＝ 该改（源）；1 ＝ **不该改**（产物 ⇒ 已给出源头 ✓）；3 ＝ 用法／自检错
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
-// **∴ 通用规则 ✗**：`web/<名字>` 的源头在 `crates/yanshi-http/assets/<名字>` ✓
-//   （**∴ 依据 ✗**：**`pwa-sync-viewer.mjs` 干的就是这件事** ✓）
 const SRC_OF_WEB = (name) => `crates/yanshi-http/assets/${name}`;
 
 function gitIgnored(p) {
@@ -78,7 +67,6 @@ export function judge(p) {
 
 const argv = process.argv.slice(2);
 if (argv.includes("--self-test")) {
-  // **∴ 自检（**不读仓库 ✓）✗：**只验**两条纯规则** ✓
   const webish = "web/viewer-app.js";
   const v = { ignored: true, path: webish };
   const src = SRC_OF_WEB(webish.slice(4));

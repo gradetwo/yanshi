@@ -67,7 +67,6 @@ fn segment_account_prints_without_probe_env_and_final_progress_line_appears() {
         .expect("ws")
         .with_assets_dir(Some(assets));
     // 小画布 + 3 笔可重放笔刷（`2B_pencil.myb` 在 `export_small` 里已被证明），
-    // 原子数 < 25 ⇒ 定期行只打 `进度 0/n`，末行只能是补打的那一行。
     ws.create_document(NewDocument::new("d", 640, 480), "human:1", "s")
         .expect("create");
     let registry = ToolRegistry::with_profiles(&Profile::ALL);
@@ -116,14 +115,11 @@ fn segment_account_prints_without_probe_env_and_final_progress_line_appears() {
     assert!(out.status.success(), "timelapse 必须成功：\n{stderr}");
     // ① **分段账默认打印**：五段（apply／shrink／render／scale／write）全在，
     //   不带 `YANSHI_TIMELAPSE_PROBE` 也一样。
-    //   **变异**：把分段账重新包回 `if probe` ⇒ 这条红。
     assert!(
         stdout.contains("分段账（ms）★ apply ") && stdout.contains("｜write "),
         "不带 YANSHI_TIMELAPSE_PROBE 也必须打五段分段账：\n{stdout}"
     );
     // ② **进度末行必现**：最后一行 `进度 X/Y` 必须是 `X == Y == 原子数`。
-    //   未修之前最后一行是定期行 `进度 0/{atoms}` ⇒ 这条红；
-    //   **变异**：删掉终行打印 ⇒ 又回到 `进度 0/{atoms}` ⇒ 红。
     let (numer, denom) = last_progress_line(&stderr).expect("至少要有一行进度");
     assert_eq!(
         (numer, denom),

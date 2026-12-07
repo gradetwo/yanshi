@@ -1,19 +1,9 @@
 #!/usr/bin/env node
-// **★ 校准的"自清理"不许吃掉调用前已有的内容 ✗ ★**（2026-10-16 ✓）
 //
-// **∴ 来源 ✗**：第三方 skill 的 CAL-CLEANUP 报告 ✓ ＋ **我本机独立复现** ✓：
-//   "创建 N 个标记和一次建层后，校准调用 `undo_last(count=N+1)` ✓；
-//    **undo_last 按绘制笔迹计数，建层不算一笔** ⇒ **可能额外撤掉调用前的内容** ✗"
 //   实测（修前）：
-//     调用前 L1 有 ["keep_me"] ⇒ `calibrate{cleanup:true}`（5 个标记 ⇒ count=6）⇒ 撤 6 笔
-//     ⇒ 事后 L1 = **[]** ✗（keep_me 被吃掉 ✓），而回执还报 `undone=0`／`passed=true` ✗ ★
 //
-// **∴ 判什么（两半都要 ✓ —— 只判"没吃掉"会被"什么都不做"骗过 ✗）**：
 //   ① **调用前的内容一个都不能少** ✓：对象（`keep_me` ✓）、图层数、锚点 ✓ 全部不变 ✓；
-//   ② **校准自己的东西必须清干净** ✓：`__calibration*` 图层在调用后**不在** ✓
-//      （既不吃用户的 ✓、也不留自己的 ✓）。
 //
-// **∴ 能红 ✓**：把清理改回 `undo_last{count: 标记数+1}` ⇒ ① 立刻红 ✓（本机修前实测就是这个形态 ✓）。
 //
 // 用法：node scripts/tool-calibrate-cleanup.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -77,7 +67,6 @@ console.log(`  调用后：对象 ${JSON.stringify(afterObjects)}｜图层 ${JSO
 
 const failures = [];
 if (!calibrated || calibrated.ok !== true) failures.push(`calibrate 本身没成功 ✗（${JSON.stringify(calibrated).slice(0, 140)}）`);
-// ① 调用前的内容一个都不能少 ✓
 if (JSON.stringify(beforeObjects) !== JSON.stringify(afterObjects)) {
   failures.push(`**调用前已有的对象被弄没了** ✗：${JSON.stringify(beforeObjects)} ⇒ ${JSON.stringify(afterObjects)}（**这正是那条 undo_last{count} 的病 ✓**）`);
 }
@@ -87,7 +76,6 @@ if (!Array.isArray(afterLayers) || afterLayers.includes("L1") === false) {
 if (JSON.stringify(beforeAnchors) !== JSON.stringify(afterAnchors)) {
   failures.push(`锚点变了 ✗：${JSON.stringify(beforeAnchors)} ⇒ ${JSON.stringify(afterAnchors)}`);
 }
-// ② 校准自己的东西要清干净 ✓
 const strays = (afterLayers || []).filter((id) => String(id).startsWith("__calibration"));
 if (strays.length) failures.push(`校准自己的图层没清掉 ✗：${JSON.stringify(strays)}（既不吃用户的、也不留自己的 ✓）`);
 

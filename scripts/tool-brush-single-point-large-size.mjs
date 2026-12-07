@@ -1,13 +1,7 @@
 #!/usr/bin/env node
-// **大笔刷的"单击"必须真的落下一枚 dab** ✓（第 640 轮；外部 `report.md` 的 D1）
 //
-// **⇒ 缺陷**：短笔触兜底位移写死 `4.0`，而引擎的 **dab 间距 ≈ size/4** ⇒
-//   `size=176` 时间距 44 ≫ 位移 4 ⇒ **一枚 dab 都不盖** ✗，而回执仍是 `ok:true`（静默无操作 ✗）。
-//   同一个语义在三处各写一个数（`paint_mask` 0.25×size、`brush_deposit_mask` 单点 4.0、多点阈值 4.0）✗。
 //
-// **⇒ 判据**：单点笔触 + **大 size**（这里用 64 ⇒ 间距 ≈16 ≫ 旧位移 4）⇒ `painted_pixels > 0` ✓。
 //
-// **变异**：把 `deposit_nudge` 改回 `4.0`（或让 `brush_deposit_mask` 用 4.0）⇒ 判据红 ✓。
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-brush-single-point-large-size.mjs <base> <doc> <token>");
@@ -29,7 +23,6 @@ if (layer.ok !== true && !String(layer.context?.detail ?? "").includes("已存�
 }
 const summary = await call("get_document", {});
 if (summary.ok === false || typeof summary.width !== "number") {
-  // **判据前提不成立（拿不到画布尺寸）⇒ 不可判，不是产品失败** ✓
   console.error(`  ⊘ 不可判：拿不到文档尺寸 ⇒ ${JSON.stringify(summary).slice(0, 140)}`);
   process.exit(3);
 }

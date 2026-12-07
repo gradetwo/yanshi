@@ -116,23 +116,6 @@ pub fn rect_coverage_clipped(bbox: Bbox, clip: &Bbox) -> Coverage {
     let width = (x1 - x0).max(0) as u32;
     let height = (y1 - y0).max(0) as u32;
     let mut data = Vec::with_capacity((width * height) as usize);
-    // **★★★ 预计算 `overlap_x` ✗ ★★★**（**第 683 轮 ✓；**目标第 11 条 ✓）
-    //   **∴ 为什么 ✗**：**`overlap_x` **只依赖 `px`**✗（**∴ 与 `py` 无关 ✓）
-    //     ＋ **∴ 而**原来它**在**内层循环**里**✗
-    //       ⇒ **∴ 于是**：**同一列**被重复计算 **height 次** ✓
-    //         ＋ **∴ 4K 上**约 **2160 次 × width** ✓
-    //   **∴ 逐位不变（**关键 ✓）✗**：**表达式**逐字相同**✗
-    //     ＋ **∴ 所以**同一个 `f64` 值** ⇒ **∴ 结果**逐位相同** ✓
-    //       ＋ **∴ 判据**：**既有全量渲染测试（**逐位一致 ✓）★
-    // **★★★ 同会话 A/B ✗ ★★★**（**第 684 轮 ✓；**第 679／680 轮的方法论要求 ✓）
-    //   **∴ 为什么 ✗**：**跨轮 / 跨会话的数字**不可比**✗
-    //     ＋ **∴ 而**第 682 轮证明**本画作 52／52 都是 Rect**✗
-    //       ⇒ **∴ 所以**这里的收益**必然**体现在端到端** ✓
-    //         ＋ **∴ 做法 ✗**：**在同一次调用里**再跑一遍**旧路**✗ ＋ **∴ 打印**两个耗时** ✓ ★
-    //   **∴ 计时用**门控时钟**✗ ★**（**∴ 第 681 轮的教训 ✓）：
-    //     **∴ `geometry.rs` **会编译到 wasm**✗
-    //       ＋ **∴ 而** wasm 判据**禁止未登记的**宿主时间 API** ✓
-    //         ⇒ **∴ 所以**用 `crate::probe::ProbeClock`** ✓ ★
     let ab_first = std::env::var_os("YANSHI_RENDER_PROBE").is_some()
         && !AB_DONE.swap(true, std::sync::atomic::Ordering::Relaxed);
     let ab_clock = if ab_first {
@@ -242,23 +225,10 @@ pub fn ellipse_coverage_clipped(bbox: Bbox, supersample: u32, clip: &Bbox) -> Co
     let ry = bbox.h / 2.0;
     let ss = supersample.max(1);
     let samples = (ss * ss) as f32;
-    // **★ 子样本偏移**提到循环外 ✗ ★**（第 208 轮 ✓；**CPU 成本调查 ✓）。
     //
-    // **∴ 为什么 ✗**：**实测**（**第 207 轮 ✓）证明**✗**：
     //   **∴ `primitive:Shape` **2.5 µs／像素**✗
-    //     ⇒ **∴ 而**量化是 **59 ns／像素** ⇒ **∴ 慢 **42 倍**** ✓
-    //   **∴ 而**这段内层循环**每子样本做**4 次浮点除法**✗
-    //     ⇒ **∴ 16 个子样本（**`ss = 4` ✓）⇒ **∴ 64 次除法／像素** ✓
-    //       ⇒ **∴ 那**正是**那 2.5 µs 的来源** ✓**** ✓✓
     //
-    // **★ 改法 ✗ ★**：**`(sx + 0.5) / ss` **与 `px` **无关**** ✗
-    //   ⇒ **∴ 与 `py` **同理** ✓
-    //   ⇒ **∴ 提到循环外**预计算** ✓**** ✓✓
     //
-    // **★ 为什么不改结果 ✗ ★**：**表达式**逐字相同**✗（**同一个浮点除法的**同一个值 ✓）
-    //   ⇒ **∴ 逐位**必然**相同** ✓（**∴ 判据**会验证 ✓）
-    //   **∴ 而**我**没有**把 `/ rx` 改成 `* (1/rx)`**✗ —— **∴ 那**会**改浮点结果** ✓
-    //     ⇒ **∴ 本轮**不做** ✓（**∴ 要做**必须先证明**逐位一致 ✓）** ✓✓
     let offs: Vec<f64> = (0..ss)
         .map(|i| (f64::from(i) + 0.5) / f64::from(ss))
         .collect();
@@ -299,27 +269,7 @@ pub fn polygon_coverage(points: &[(f64, f64)], supersample: u32) -> Coverage {
 
 /// 多边形覆盖率，只生成与 `clip` 相交的像素。
 pub fn polygon_coverage_clipped(points: &[(f64, f64)], supersample: u32, clip: &Bbox) -> Coverage {
-    // **∴ 生产路径走**快路**✗**（**∴ 内部快路径 ✓；**目标第 11 条 ✓）★
-    //   ＋ **∴ 旧路**保留为**真值**✗（**∴ 判据对拍用 ✓）⇒ **∴ 参数化而**不是**环境变量** ✓
-    //     （**∴ 因为**环境变量是**进程级**✗ ⇒ **∴ 在**并发测试**里有**竞态** ✓）★
     //
-    // **★★★ 同会话 A/B ✗ ★★★**（**第 681 轮 ✓；**第 679／680 轮的方法论要求 ✓）：
-    //   **∴ 为什么需要 ✗**：**跨轮探针数字**不可比**✗
-    //     （**∴ 因为**输入分布 ＋ 机器状态 ＋ 探针开销都在变 ✓）
-    //       ＋ **∴ 而**环境变量**跑两次 ＝ **两个会话**✗ ⇒ **∴ 依旧是**跨会话对比** ✓
-    //         ⇒ **★ 所以：**在**同一次渲染里**双测**✗ ★
-    //           ＋ **∴ 即**：**先跑快路（**结果送入渲染 ✓）⇒ **∴ 再**跑一次慢路**✗
-    //             ＋ **∴ 丢弃它的结果**✗（**∴ 仅作对照 ✓）
-    //               ＋ **∴ 打印**两个耗时** ✓
-    //                 ⇒ **∴ 从而**：**同进程 ＋ 同输入 ＋ 同机器状态** ⇒ **结论可信** ✓ ★
-    //   **∴ 代价 ✗**：**探针模式下**双倍计算**✗ ⇒ **∴ 但**生产路径**零影响** ✓ ★
-    // **∴ 计时必须用**门控时钟**✗ ★**（**第 681 轮判据抓出 ✓）：
-    //   **∴ 我**原来用**裸 `std::time::Instant`**✗
-    //     ＋ **∴ 而** `geometry.rs` **会编译到 wasm**✗
-    //       ⇒ **∴ 于是** `wasm_target_guard` **判据**当场红** ✓
-    //         ＋ **∴ 修法 ✗**：**用仓库既有的** `crate::probe::ProbeClock`** ✓
-    //           （**∴ 同形：`now()` ＋ `.elapsed().as_secs_f64()` ✓；
-    //             **∴ 它**已在 wasm 白名单里 ✓）★
     if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
         let t_fast = crate::probe::ProbeClock::now();
         let fast = polygon_coverage_clipped_impl(points, supersample, clip, false);
@@ -327,7 +277,6 @@ pub fn polygon_coverage_clipped(points: &[(f64, f64)], supersample: u32, clip: &
         let t_slow = crate::probe::ProbeClock::now();
         let slow = polygon_coverage_clipped_impl(points, supersample, clip, true);
         let d_slow = t_slow.elapsed();
-        // **∴ 先确认两条路**逐位一致**✗（**∴ 防止 A/B 本身说谎 ✓）★
         let same = fast.data.len() == slow.data.len()
             && fast
                 .data
@@ -384,32 +333,14 @@ pub fn polygon_coverage_clipped_impl(
     let height = (y1 - y0).max(0) as u32;
     let ss = supersample.max(1);
     let samples = (ss * ss) as f32;
-    // **★ 子样本偏移**提到循环外 ✗ ★**（第 209 轮 ✓；**与 `ellipse_coverage_clipped` 同一招 ✓）。
     //
-    // **∴ 为什么 ✗**：**实测**（**第 208 轮 ✓）**✗**：
     //   **∴ 对 ellipse 做同样的提升**⇒ **∴ `primitive:Shape` 合计 **−7.5%**** ✓
-    //     ⇒ **∴ 而**画作里**真正大量走的是**这一条（**polygon ✓）** ✓✓
-    //   **∴ 原来**每子样本**2 次除法**（**`(sx+0.5)/ss` ＋ `(sy+0.5)/ss` ✓）
-    //     ⇒ **∴ × **16 子样本 ⇒ **32 次除法／像素** ✓**** ✓✓
     //
-    // **★ 为什么逐位不变 ✗ ★**：**表达式**逐字相同**✗ ⇒ **∴ 同一个浮点除法的**同一个值** ✓
     //
-    // **★ 而**更大的成本**还没动 ✗ ★**：
-    //   **∴ `point_in_polygon` 对**每个子样本**遍历**全部顶点**✗（**O(n) ✓）
-    //     ⇒ **∴ 而**它**内部**每边**还有**一次除法**（**`t = (y - yi) / (yj - yi)` ✓）** ✓✓
-    //   **∴ 所以**总成本 ≈ **16 × n 次除法／像素** ✓
-    //   **∴ 下一步（**下一轮 ✓）**：**按行预计算**✗
-    //     ⇒ **∴ 因为** `y` **只**由 `py` 与 `sy` 决定**✗
-    //       ⇒ **∴ 于是**：**同一行**的**边判定**与**交点**可以**复用** ✓
-    //     **∴ 而**那**需要**重构 ✗ ⇒ **∴ 所以**本轮**只做**这个最小步** ✓**** ✓✓
     let offs: Vec<f64> = (0..ss)
         .map(|i| (f64::from(i) + 0.5) / f64::from(ss))
         .collect();
     let mut data = Vec::with_capacity((width * height) as usize);
-    // **★ 按行预计算阈值** ✗ ★**（第 210 轮 ✓；**∴ 从 O(16 × n) 降到 O(16 × log n) ✓）：
-    //   **∴ 因为** `y` **只**由 `py` 与 `sy` 决定**✗
-    //     ⇒ **∴ 而**阈值**只**依赖 `y`** ✓
-    //       ⇒ **∴ 于是**：**同一行**的**阈值表**可以**复用** ✓**** ✓✓
     let mut rows: Vec<Vec<Vec<f64>>> = Vec::with_capacity(height as usize);
     for py in 0..height {
         let mut per_sy = Vec::with_capacity(ss as usize);
@@ -419,24 +350,9 @@ pub fn polygon_coverage_clipped_impl(
         }
         rows.push(per_sy);
     }
-    // **★★★ 内部快路径 ✗ ★★★**（**第 676 轮 ✓；**目标第 11 条 ✓）
     //
-    // **∴ 依据 ✗**：**`inside_from_thresholds` 已经是 O(log n)**✗（**二分 ✓）
-    //   ＋ **∴ 所以**真正的成本是**调用次数**✗（**132 M 次 ＝ 8.3 M 像素 × 16 子样本 ✓）
-    //     ⇒ **∴ 而**关键洞察 ✗**：
-    //       **∴ 若**一个像素的**全部 16 个子样本都落在**同一阈值区间**✗
-    //         ＋ **∴ 那**么**每个子样本判定**相同**✗ ⇒ **∴ 平均恒为 **1.0** 或 **0.0**** ✓
-    //           ⇒ **★ 所以：**只需算 **1 次**就能代表全部 16 次** ✓ ★
     //
-    // **∴ 如何判定「同区间」 ✗**：**子样本的 x ∈ [lo, hi] ＝ [x0+px, x0+px+1]** ✓
-    //   ＋ **∴ 若**区间内**没有阈值**✗（**∴ 用**二分一次 ✓）⇒ **∴ 那**么**全部子样本**同区间** ✓
-    //     ＋ **∴ 边界判定**保守**✗（**∴ 宁可**多标 ⇒ **∴ 只是**多做 16 次 ⇒ **∴ 永远不会错** ✓）★
     //
-    // **∴ 逐位一致 ✗**：**同区间 ⇒ **1 次的判定**与**16 次的判定**逐个相同** ✓
-    //   ＋ **∴ 而** `hits` **的累加方式**不同**✗
-    //     （**∴ 1 次时**加 `ss as f32`／0.0；**16 次时**加 16 次 1.0／0.0 ✓）
-    //       ＋ **∴ 而**整数级 f32 加法**精确**✗（**∴ 16.0 可精确表示 ✓）
-    //         ⇒ **∴ 结果**逐位相同** ✓（**判据对拍验证 ✓）★
     for py in 0..height {
         for px in 0..width {
             let mut hits = 0.0f32;
@@ -444,13 +360,6 @@ pub fn polygon_coverage_clipped_impl(
             let hi = lo + 1.0;
             for sy in 0..ss {
                 let thresholds = &rows[py as usize][sy as usize];
-                // **∴ 区间内是否有阈值 ✗**（**二分一次 ✓）★
-                // **★★★ 注意：`slow` **必须**短路为 true**✗ ★★★**（**第 676 轮 ✓）
-                //   **∴ 我**第一版写的是 `!slow && {…}`**✗
-                //     ＋ **∴ 于是** `slow = true` **也走了快路** ✗
-                //       ⇒ **∴ 旧路**（真值）根本没跑** ⇒ **∴ 判据**当场红（**36040 个像素差异 ✓）★
-                //         ＋ **∴ 正确写法 ✗**：**`slow || {…}`** ✓
-                //           （**∴ slow ⇒ **必须**走 16 次 ⇒ **才能当真值** ✓）★
                 let has_crossing = slow || {
                     let i = thresholds.partition_point(|t| *t <= lo);
                     i < thresholds.len() && thresholds[i] <= hi
@@ -463,7 +372,6 @@ pub fn polygon_coverage_clipped_impl(
                         }
                     }
                 } else {
-                    // **∴ 同区间 ⇒ 一次判定代表全部 ✓** ★
                     let x = x0 as f64 + px as f64 + offs[0];
                     if inside_from_thresholds(x, thresholds) {
                         hits += ss as f32;
@@ -1079,7 +987,6 @@ mod tests {
         assert_eq!(nz.at_doc(20.0, 20.0), 1.0, "nonzero 同向嵌套中心应叠加");
         assert_eq!(eo.at_doc(5.0, 5.0), 1.0);
         assert_eq!(nz.at_doc(5.0, 5.0), 1.0);
-        // 反向嵌套：nonzero 绕向抵消 ⇒ 也挖洞。
         let nz_rev = rings_coverage_clipped(
             &[&outer[..], &inner_rev[..]],
             4,
@@ -1127,26 +1034,7 @@ fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<
     if radius == 0 || width == 0 || height == 0 {
         return data.to_vec();
     }
-    // **★ 按带处理 ✗★**（2026-10-15 ✓；`docs/design/vermeer-acceptance.md` §49 之补八十八 ✓）：
-    //   **∴ 为什么** ✗：原来一次要 **2 块整幅** `f32`（`cur` ✗ ＋ `tmp` ✗）✓
-    //     而 4K 下一块就是 **268 MB** ✗ ⇒ ⇒ 改成**按带**后，两块都只有
-    //     「**(带高 ＋ 2·radius) × 宽**」✓ ⇒ 工作集**线性缩小** ✓；
-    //   **∴ 为什么 halo 取 `2·radius`** ✗：本函数跑**两遍**（①横②纵 ✗）✓
-    //     ⇒ 第二遍的纵向要读到**第一遍输出**的 `±radius` 行 ✓ ⇒ 合起来需 `2·radius` ✓；
-    //   **∴ 为什么只写回**带内** ✗**：halo 行只是"**读过就算**"✓ —— 写回去会**多算** ✓
-    //     （它们会被别的带**正式**处理 ✓）；
-    //   **∴ 为什么这样**逐字节等价** ✓**：`box_blur_vertical` 的越界是**零填充** ✓，
-    //     而带内每一行要读的 `±radius` 都**落在切片内** ✓ ⇒ 越界分支**永不触发** ✓
-    //     ⇒ ⇒ 与整幅实现在**位**上完全一致 ✓（由黄金哈希 ＋ 等价性判据**双重**守住 ✓）。
     const BAND_ROWS: usize = 64;
-    // **★ 带高要随半径涨 ✗ 否则 halo 会被**重复算** ★**（2026-11-05 实测 ✓）
-    //   **∴ 成本模型 ✗**：每带要读 `2·halo = 4·radius` 行做上下文 ✓
-    //     ⇒ **每输出行的实际成本 = 1 + 4·radius / 带高** ✓
-    //     ⇒ **带高固定 64 时**：`radius 8 ⇒ 1.5×`、`radius 128 ⇒ 9×`（**实测 4K：143ms → 1186ms** ✓）
-    //   **∴ 修法** ✓：带高抬到 `4·radius`（内层两遍仍是 O(1)/像素 ✓，只是**少重复算** ✓）
-    //     ＋ **内存上限 1024 行**（4K 宽 ⇒ `1024×4096×4 B ≈ 16 MB`/块 ✓，与原来的设计同量级 ✓）
-    //       ⇒ `radius 128` 的时间从 **1186ms → ~260ms**（见 `docs/performance-notes.md` §12 ✓）
-    //   **∴ 数值不变** ✓：同一算法、只改分带边界 ⇒ 与参照实现**逐字节相同**（本文件的等价测试守着 ✓）。
     const MAX_BAND_ROWS: usize = 1024;
     let band_rows = (4 * radius)
         .max(BAND_ROWS)
@@ -1162,12 +1050,9 @@ fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<
         let mut cur = data[src_y0 * width..src_y1 * width].to_vec();
         let mut tmp = vec![0.0f32; cur.len()];
         for _ in 0..2 {
-            // ① 横：读 `cur`、写 `tmp` ✓（**每遍角色固定** ✓ —— 第 344 轮的错就是这里串了 ✓）
             box_blur_horizontal(&cur, &mut tmp, width, bh, radius);
-            // ② 纵：读 `tmp`、写 `cur` ✓
             box_blur_vertical(&tmp, &mut cur, width, bh, radius);
         }
-        // **只写回**带内** ✓**（去掉上下 halo ✓）
         let skip = (y0 - src_y0) * width;
         out[y0 * width..y1 * width].copy_from_slice(&cur[skip..skip + (y1 - y0) * width]);
         y0 = y1;
@@ -1212,7 +1097,6 @@ fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, 
     /// 每个分条的列数 ✓（32 列 × 8 字节 = 256 字节/行 ✓）。
     const COLUMN_STRIP: usize = 32;
     let inv = 1.0 / (2 * radius + 1) as f64;
-    // `prefix[y * bw + i]` = 第 `i` 列前 `y` 行之和 ✓（每个分条从头重建 ✓）。
     let mut prefix = vec![0.0f64; (height + 1) * COLUMN_STRIP];
     let mut x0 = 0usize;
     while x0 < width {
@@ -1220,10 +1104,8 @@ fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, 
         for slot in prefix[..bw].iter_mut() {
             *slot = 0.0;
         }
-        // ① 沿 y 累加前缀 ✓。
         for y in 0..height {
             let row = &src[y * width + x0..y * width + x0 + bw];
-            // 上一行的前缀在 `y * bw` ✓、本行写在 `(y + 1) * bw` ✓ ⇒ 两块不重叠 ✓。
             let (before, after) = prefix.split_at_mut((y + 1) * bw);
             let previous = &before[y * bw..y * bw + bw];
             let current = &mut after[..bw];
@@ -1231,7 +1113,6 @@ fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, 
                 *slot = accumulated + f64::from(*value);
             }
         }
-        // ② 用前缀差取窗口和 ✓（窗口全在图像外时 `lo == hi` ⇒ 精确 0 ✓）。
         for y in 0..height {
             let lo = y.saturating_sub(radius);
             let hi = (y + radius + 1).min(height);
@@ -1450,7 +1331,6 @@ mod feather_blur_tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         assert!(worst < 1e-5, "半径 40 超小图的最大偏差 {worst}");
-        // 窗口覆盖整幅图 ⇒ 所有输出相等 ✓（全图均值 ✓）。
         let first = fast[0];
         for (index, value) in fast.iter().enumerate() {
             assert!(
@@ -1480,7 +1360,6 @@ mod feather_blur_tests {
     fn blur_work_does_not_grow_with_radius() {
         let (w, h) = (192usize, 192usize);
         let data = asymmetric_pattern(w, h);
-        // 预热：把首次分配/缺页从计时里去掉 ✓。
         std::hint::black_box(box_blur_2d(&data, w, h, 8));
         std::hint::black_box(box_blur_2d(&data, w, h, 128));
         let mut best_small = f64::MAX;
@@ -1533,7 +1412,6 @@ pub fn feather_coverage(cov: &Coverage, radius_px: f64) -> Coverage {
     let grow = 2 * radius; // **等效半径** ✓（两遍盒式叠加 ✓）
     let (w, h) = (cov.width as usize, cov.height as usize);
     let (ow, oh) = (w + 2 * grow, h + 2 * grow);
-    // 原数据放进中心 ✓、四周补零 ✓（**补零是正确语义** ✓，第 345 轮 ✓）
     let mut padded = vec![0.0f32; ow * oh];
     for y in 0..h {
         let src = y * w;
@@ -1559,7 +1437,6 @@ mod feather_coverage_tests {
     use super::*;
 
     fn square() -> Coverage {
-        // 8×8 全覆盖 ⇒ 羽化后应"中间满、边缘渐变、外面有溢出" ✓
         Coverage {
             bbox: Bbox {
                 x: 100.0,
@@ -1632,7 +1509,6 @@ mod feather_coverage_tests {
     fn paint_spills_outside_the_original_box() {
         let f = feather_coverage(&square(), 2.0);
         let (ow, grow) = (f.width as usize, 4usize);
-        // 原方块左上角在 (grow, grow) ✓ ⇒ **它左上方一格**（原形状之外 ✓）应当 > 0 ✓
         let outside = f.data[(grow - 1) * ow + (grow - 1)];
         assert!(outside > 0.0, "形状之外应收到溢出 ⇒ {outside}");
         assert!(outside < 1.0, "溢出处不该是满覆盖 ⇒ {outside}");
@@ -1675,7 +1551,6 @@ mod box_blur_golden_tests {
         let data: Vec<f32> = (0..w * h)
             .map(|i| ((i * 37 % 251) as f32) / 251.0)
             .collect();
-        // **★ 自断言前提 ✗★**（§49 之补七十一 ✓）：输入必须**非平凡** ✓
         let nonzero = data.iter().filter(|v| **v != 0.0).count();
         assert!(
             nonzero > data.len() / 2,
@@ -1687,9 +1562,6 @@ mod box_blur_golden_tests {
         for v in &out {
             v.to_bits().hash(&mut hasher);
         }
-        // **★ 黄金常量：**实测**得来** ✓（`w=96 h=64 radius=5` ✓，
-        //   `data[i] = ((i*37 % 251) as f32)/251.0` ✓，`nonzero=6119` ✓）——
-        //   **不是手算** ✗；若将来要改输入 ✓，**必须重测**这个值 ✓ 并**同步改注释** ✓。
 
         assert_eq!(
             hasher.finish(),
@@ -1714,17 +1586,11 @@ mod box_blur_golden_tests {
             nonzero > data.len() / 2,
             "前提：输入必须非平凡（否则判据空洞 ✗）"
         );
-        // **★ 自断言"跨带" ✗★**（§49 之补九十二／九十七 ✓）：`h <= BAND_ROWS`
-        //   ⇒ 只走**一个带** ✗ ⇒ `halo` 从不参与 ✗ ⇒ 判据对带边界**完全瞎** ✗✓
-        //   （实测：把 `halo` 压到 `radius - 1` ✗ ⇒ 判据**照样绿** ✗）。
         assert!(
             h > 64,
             "前提：输入高度必须**跨过 BAND_ROWS（64）** ✗，否则判据对带边界是瞎的 ✗"
         );
         let radius = 3usize;
-        // **整幅**参考：把带高设成整幅高 ✓ ⇒ 与 `BAND_ROWS = 64` 的默认路径不同 ✓
-        //   ⇒ 这里直接比对**同一函数**在不同 `BAND_ROWS` 下的结果是不可能的 ✗
-        //     （常量编译期固定 ✓）⇒ ⇒ 因此**用朴素实现**做参考 ✓（见下 ✓）。
         let reference = naive_box_blur_2d(&data, w, h, radius);
         let got = box_blur_2d(&data, w, h, radius);
         assert_eq!(got.len(), reference.len(), "长度必须一致 ✓");

@@ -187,7 +187,6 @@ fn stroke_with_brush_params_exports_as_omitted() {
                "brush_params": {"dabs_per_actual_radius": 3, "dabs_per_basic_radius": 3}}),
     );
     let exported = export(&mut workspace, &doc_id, &root, "params");
-    // **配方真的记下来了** ✓（不只是导出碰巧对了 ✓）。
     let source = stroke_source(&root, "params");
     assert_eq!(
         source["brush_params"],
@@ -210,7 +209,6 @@ fn stroke_with_point_times_exports_as_omitted() {
     );
     let exported = export(&mut workspace, &doc_id, &root, "times");
     let source = stroke_source(&root, "times");
-    // **`times` 是原样克隆** ✓（第 4 元素是什么类型就存什么类型 ✓）⇒ 本测试传整数，断言用整数 ✓。
     assert_eq!(source["times"], json!([0, 100, 200]), "{source}");
     assert_proved(&exported, 1);
 }
@@ -258,7 +256,6 @@ fn update_stroke_keeps_the_proof() {
     );
     assert_eq!(updated["ok"], json!(true), "{updated}");
     let exported = export(&mut workspace, &doc_id, &root, "update");
-    // **换色后的新 `source` 仍带配方** ✓（旧重建丢 `brush_params` / `times` ✗）。
     let source = stroke_source(&root, "update");
     assert_eq!(
         source["brush_params"],
@@ -266,8 +263,6 @@ fn update_stroke_keeps_the_proof() {
         "{source}"
     );
     assert_eq!(source["times"], json!([0, 100, 200]), "{source}");
-    // **换色产生两张位图**（旧红 + 新绿）⇒ 两张都该被证明（新绿那张的配方在
-    // `supersede` 原子的 `data` 下，导出也要认那一处 ✓）；一张错即 `kept_* > 0` ✗。
     assert_proved(&exported, 2);
 }
 

@@ -1,13 +1,8 @@
 #!/usr/bin/env node
-// **`import_project` 必须报出「实际恢复了什么」** ✓（外部 §84 ✓）
-//   ⇒ **∴ 他们实测**✗**：`import_project` 返回 `ok=true` ✗ 而 `list_layers` 返回 `[]`**✗**
-//   ⇒ **∴ 于是**每一笔都报「图层 paint 不存在」✗ 而**笔数 0**✗**
-//   ⇒ **∴ 所以**：**∴ 返回值里必须有** `layers`**✗** ⇒ **∴ 否则**调用方**要**再查一次**✗ 才发现**✗** ✓
 const base = process.argv[2];
 const docId = process.argv[3] || "p1";
 if (!base) { console.error("用法: node scripts/tool-import-project-layers.mjs <base-url> [docId]"); process.exit(2); }
 const failures = [];
-// **临时目录要用统一的 `trackTemp`** ✓（**∴ 第 253 轮规矩 ✓**）⇒ **∴ 否则**每跑一次**泄漏一个**✗**
 import { trackTemp } from "./lib/temp-dirs.mjs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,8 +10,6 @@ import { join } from "node:path";
 const dir = trackTemp(mkdtempSync(join(tmpdir(), "import-layers-")));
 const pkg = `${dir}/p.yanshi`;
 
-// **`?role=owner`**：下面第②步是**跨文档**导入（目标 `${docId}x`）⇒ 第三方审计 P2-N1 的
-// 作用域闸会拒 editor 令牌（`ensure_doc_scope` ✓，与 MCP stdio 缺省对齐 ✓）。
 const created = await (await fetch(`${base}/api/documents?role=owner`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ doc_id: docId, width: 200, height: 200 }),
@@ -28,7 +21,6 @@ const call = async (tool, args) => (await fetch(`${base}/api/tools?doc=${docId}&
   body: JSON.stringify({ tool, arguments: args }),
 })).json();
 
-// **① 建两个具名图层 ＋ 画一笔** ✓
 await call("create_layer", { layer_id: "ground", name: "g" });
 await call("create_layer", { layer_id: "paint", name: "p" });
 await call("brush_stroke", {
@@ -38,7 +30,6 @@ await call("brush_stroke", {
 const exported = await call("export_project", { path: pkg });
 if (exported.ok !== true) { console.log(`  ✗ 导出失败 ⇒ 判据无效 ⇒ ${JSON.stringify(exported).slice(0, 160)}`); process.exit(3); }
 
-// **② 导入 ⇒ 返回值必须带 layers** ✓（§84 的核心）
 const imported = await call("import_project", { path: pkg, doc_id: `${docId}x` });
 console.log(`  导入 ⇒ ok=${imported.ok}｜layers=${JSON.stringify(imported.layers)}｜layers_count=${imported.layers_count}`);
 if (imported.ok !== true) failures.push("导入失败 ✗");

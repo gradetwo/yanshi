@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **★ 总超时守卫 ✗ ★**（2026-10-31）：**浏览器/CDP 起不来时本判据会**一直等**✗ ⇒
-//   **∴ 超时**报「自己跑不了」并退 3** ✓（**与产品失败区分 ✓**）；`unref()` ⇒ **跑完不被它拖住** ✓。
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -9,22 +7,8 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// **打开面板的文档列表**判据（产品负责人："文件里头打开那也很乱" ✗）。
 //
-// 这一条**必须**是真浏览器 ✓：被审判的是"渲染出来长什么样" ✓（行有没有名字 / 元信息 /
-// 明确的「打开」动作 ✓，空列表与读失败长得一不一样 ✓）—— 静态读源码答不了这个问题 ✗。
 //
-// 判据（每条都能红 ✓）：
-//   ① `#docList` 进入 `ready` 后：每一行都有**非空名字 + 非空元信息** ✓，
-//      元信息里有**尺寸**（`W×H` ✓）与**创建时间**（`YYYY-MM-DD HH:MM` ✓）；
-//   ② 每一行都有**明确的开打动作** ✓（`[data-action="open"]`，文字是「打开」✓），
-//      并且**只有一行**标着「当前」且就是当前文档 ✓；
-//   ③ 列表里**没有永远空着的白框** ✗：`GET /api/documents` 不回 `thumb_url` ✓
-//      ⇒ 原来的 `<img>` 只能是白的 ✓（这条判据钉住"要么真有图、要么别放图" ✓）；
-//   ④ 三种非就绪状态**互不相同且都能到** ✓：`loading` / `empty` / `error` ✓
-//      （用页内替换 `fetch` 的方式驱动 ✓ —— 不是"读源码里有没有这几个字" ✗）；
-//   ⑤ 点某一行的「打开」⇒ **真的切过去** ✓（`state.docId` 变成那一行 ✓、对话框收起 ✓）；
-//   ⑥ 零控制台错误 ✓。
 //
 // 用法：node scripts/browser-open-list.mjs "http://127.0.0.1:<port>/?doc=<id>&token=<token>" <server-base>
 const url = process.argv[2];
@@ -35,8 +19,6 @@ if (!url) {
   console.error("用法: node scripts/browser-open-list.mjs <viewer-url> [server-base]");
   process.exit(2);
 }
-// **★ CDP 连接守卫 ✗ ★**（2026-10-16 ✓）：浏览器没起来时这里会抛未捕获异常 ⇒ **退 1 ✗，看着像产品失败** ✗
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✓，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 let list;
 try {
   list = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((r) => r.json());
@@ -80,14 +62,6 @@ const send = (method, params = {}) =>
 const evaluate = async (expression) =>
   (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result
     ?.result?.value;
-// **★★★ 等待上限**必须可配置 ✗ ★★★**（**第 777 轮修；**CI 实测 ✓）
-//   **∴ 症状 ✗**（**CI ✓）★**：**`⏱ 等待超时：WASM 内核就绪`**✗
-//     ＋ **∴ 而**后续断言（**如**「设了 200% 但缩放仍在适配档」✓）**只是**后果** ✓ ★
-//   **∴ 根因 ✗**：**上限写死**（**本仓 11 处：**6×30000／4×25000／1×20000 ✓）✗
-//     ＋ **∴ 而** CI **的 runner **比开发机慢**✗ ⇒ **∴ 那些数字**都没有**产品依据** ✓ ★★
-//   **∴ 修法 ✗**：**统一读 `YANSHI_WAIT_MS`**✗ ＋ **∴ 默认 120 秒** ✓ ★
-//     ＋ **∴ 收益**：**判据测的是它真正要测的东西**（**产物是否就绪 ✓）而**不是**环境速度** ✓ ★
-//       ＋ **∴ 代价**：**真异常时要**多等**✗（**∴ 但**只在**真异常时** ✓）★
 const WAIT_MS = Number(process.env.YANSHI_WAIT_MS || 120000);
 const waitFor = async (expression, label, timeoutMs = WAIT_MS) => {
   const until = Date.now() + timeoutMs;
@@ -117,7 +91,6 @@ const check = async (label, ok, detail) => {
   }
 };
 
-// **先造第二份文档** ✓：只有一份的时候"点某一行的打开真的切过去"无从验证 ✓。
 if (serverBase) {
   await fetch(`${serverBase}/api/documents`, {
     method: "POST",
@@ -128,11 +101,6 @@ if (serverBase) {
 
 await send("Runtime.enable");
 await send("Page.enable");
-// **语言前提钉死** ✓（2026-11-17 加）：查看器首访会按**浏览器语言**自动选界面语言
-//（`?lang=` ＞ 已存选择 ＞ 检测 ＞ zh）⇒ 本判据断言的行内动作文字是中文（「打开」／「删除」）
-// ⇒ 导航带上产品自己的 `?lang=zh` 覆盖（读取链最高优先级 ✓），不再赌运行环境的浏览器
-// 语言（与 browser-pwa-undo 同一条纪律 ✓）。CI 实测教训：不钉时英文环境下删除按钮被
-// 译成 Delete ⇒ 「每一行都有明确的「删除」动作」红，而按钮本身一直在 ✗。
 await send("Page.navigate", { url: `${url}${url.includes("?") ? "&" : "?"}lang=zh` });
 await send("Page.reload", { ignoreCache: true });
 consoleLines.length = 0;
@@ -140,7 +108,6 @@ if (!(await waitFor("typeof window.yanshiFileMenu === 'object'", "查看器就�
   process.exit(3);
 }
 
-// ① 打开面板（走用户真的会走的那个按钮 ✓，不是直接调函数 ✗）。
 await evaluate(`document.getElementById("openDoc").click()`);
 const ready = await waitFor(
   `document.getElementById("docList").dataset.state === "ready"`,
@@ -202,7 +169,6 @@ check(
   JSON.stringify(currentRows),
 );
 
-// ④ 三种非就绪状态：用**页内替换 fetch** 驱动 ✓（不是"源码里有没有这几个字" ✗）。
 const stateOf = async (mode) => {
   const script = `(async () => {
     if (!window.__openListOriginalFetch) window.__openListOriginalFetch = window.fetch;
@@ -256,9 +222,6 @@ check(
 );
 await capture("open-list-states");
 
-// **状态测试会把列表清空**（最后一个状态是 `error` ✓）⇒ 点「打开」之前先**恢复真列表** ✓
-// —— 这一条我自己踩过 ✗：第一版直接去点那一行 ⇒ 行早就不在了 ⇒ 判据报"没切过去" ✗
-//（那看起来像产品坏了 ✓，其实是我把 DOM 换掉了 ✓）。
 await evaluate("refreshDocumentList()");
 await waitFor(
   `document.getElementById("docList").dataset.state === "ready"`,
@@ -266,7 +229,6 @@ await waitFor(
   20000,
 );
 
-// ⑤ **删除**：同一行上要有明确的删除动作 ✓，而且**必须先确认** ✓（不可逆动作 ✗）。
 if (serverBase) {
   await fetch(`${serverBase}/api/documents`, {
     method: "POST",
@@ -288,8 +250,6 @@ if (serverBase) {
   })()`);
   check("每一行都有明确的「删除」动作", deletable, "");
 
-  // ⑤a 删**正在看的**那一份 ⇒ 服务端必须拒绝，而且拒绝的理由要**显示在确认框里** ✓
-  //（界面不自己判"能不能删" ✓ —— 那会变成两套判断 ✗）。
   const clickDelete = (docId) => evaluate(`(() => {
     const row = document.querySelector('.doc-row[data-doc-id=' + JSON.stringify(${JSON.stringify(docId)}) + ']');
     const button = row && row.querySelector('[data-action="delete"]');
@@ -314,7 +274,6 @@ if (serverBase) {
   await evaluate(`document.getElementById("deleteCancel").click()`);
   await sleep(200);
 
-  // ⑤b 删**别的**作品 ⇒ 真的要删掉（列表里那一行消失 ✓）。
   await clickDelete("crit_open_list_victim");
   await sleep(200);
   const what = await evaluate(`document.getElementById("deleteWhat").textContent || ""`);
@@ -338,7 +297,6 @@ if (serverBase) {
   check("删除成功后确认框收起", deleteDialogClosed, "open=" + !deleteDialogClosed);
 }
 
-// ⑥ 点别的作品的「打开」⇒ 真的切过去。
 const targetRow = rows.rows.find((row) => row.docId !== rows.currentDoc);
 if (!targetRow) {
   check("列表里有一份**别的**作品可供切换", false, JSON.stringify(rows.rows.map((row) => row.docId)));

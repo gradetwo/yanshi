@@ -1,17 +1,11 @@
 #!/usr/bin/env node
-// **工程包里 blob 的命名必须**对明文**算哈希**（第 1344 轮；外部「白帧」换来的）
 //
-// **⇒ 为什么有这条** ✗：
-//   外部（apple2011）自己拼包 ⇒ 用**压缩后**的哈希命名 blob ⇒ 解压后核对不符
-//   ⇒ blob 被记到**错误的键** ⇒ 原子引用的哈希查不到 ⇒ `import_image` 不画 ⇒ **全白帧**
 //   （实测 1612 帧均值 255.0）
 //
-// **⇒ 断什么**（读**本仓自己导出**的包，不自己拼 ⇒ 保护的是**导出器的行为**）：
 //   ① `blobs.encoding` 必须存在且恰为 `zlib`
 //   ② 每个 blob 的**文件名**必须 == `sha256(zlib 解压后的字节)`
 //   ③ 每个 blob 的**内容**必须 != 明文（即**确实压缩了**；否则 `encoding: zlib` 是假的）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -37,7 +31,6 @@ const post = async (p, b, doc, tok) => {
 };
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 
-// **⇒ 造一个 8×8 的 PNG**（手写，不依赖外部库 ✓）
 const w = 8; const h = 8;
 const rawRows = Buffer.concat(Array.from({ length: h }, () => Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: w }, () => [200, 60, 60, 255]).flat())])));
 const png = (() => {
@@ -57,7 +50,6 @@ const png = (() => {
     chunk("IEND", Buffer.alloc(0)),
   ]);
 })();
-// **⇒ 写进工作区**（`put_blob` 只读工作区内 ✓）
 const imgPath = path.join(home, `pkg_probe_${stamp}.png`);
 (await import("node:fs")).writeFileSync(imgPath, png);
 
@@ -79,7 +71,6 @@ if (ex?.ok !== true) { console.error(`  ⊘ 不可判：export_project 失败 �
 const pkg = path.join(expDir, rel);
 if (!existsSync(pkg)) { console.error(`  ⊘ 不可判：找不到导出的包 ${pkg}`); process.exit(3); }
 
-// **⇒ 读 tar**：`tar` 在 CI 与开发机都有（timelapse 也依赖同一套）✓
 const list = execFileSync("tar", ["tf", pkg], { encoding: "utf8" }).split("\n").filter(Boolean);
 const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);

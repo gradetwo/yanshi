@@ -56,9 +56,7 @@ fn the_hash_comes_from_the_plaintext_while_the_file_holds_the_encoded_form() {
     let plain = b"the quick brown fox jumps over the lazy dog".repeat(64);
 
     let hash = store.put(&plain).expect("写入");
-    // ① **哈希来自明文** ✓ —— 这正是当初被装饰器破坏的那条 ✓
     assert_eq!(hash, BlobHash::from_bytes(&plain), "哈希必须对**明文**算");
-    // ② **落盘确实是编码后的** ✓（标记字节使长度 +1 ✓）
     let entries = store.list().expect("列出");
     let entry = entries
         .iter()
@@ -69,7 +67,6 @@ fn the_hash_comes_from_the_plaintext_while_the_file_holds_the_encoded_form() {
         plain.len() as u64 + 1,
         "落盘应当比明文多一个标记字节 ⇒ 编码**确实生效**"
     );
-    // ③ **读回来逐字节一致** ✓
     assert!(
         store.get(&hash).expect("读回") == plain,
         "读回必须逐字节一致"
@@ -81,7 +78,6 @@ fn the_hash_comes_from_the_plaintext_while_the_file_holds_the_encoded_form() {
 fn a_stored_form_the_codec_cannot_read_is_an_error_rather_than_garbage() {
     let dir = scratch("garbage");
     let _cleanup_2 = Cleanup(dir.clone());
-    // 先用"原样"写入（文件里就是明文 ✓），再用"标记"解码器去读 ⇒ 必须**报错** ✗
     let hash = {
         let plain_store = FsBlobStore::open(&dir).expect("打开");
         plain_store

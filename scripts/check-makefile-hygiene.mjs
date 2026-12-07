@@ -1,16 +1,8 @@
 #!/usr/bin/env node
 // **Makefile 的两条 hygiene 不许悄悄退化**（05 复审 L-2／L-3）
 //
-// **⇒ 背景**：L-2 ✗ — `.PHONY` 漏了 `serve`／`targets` ⇒ 哪天目录里出现同名文件
-//   ⇒ `make serve` 会**静默跳过**（看起来成功 ✓ 实际什么都没跑 ✗）。
-//   L-3 ✗ — `clean` 写死 `rm -rf dist` 而入口明明有 `OUT ?= dist` ⇒ `make OUT=… clean`
-//   **清错地方**（实测：`make -n clean OUT=/tmp/x` 原来打印 `rm -rf dist` ✗）。
 //
-// **⇒ 判什么**：① Makefile 里声明的每个**冒泡目标**都要出现在 `.PHONY` ✓；
-//   ② `clean` 的配方必须用 `$(OUT)` 而不是写死 `dist` ✓。
-//   ① 是**开集**断言（以后新增目标忘了 .PHONY 会当场红 ✓），不是快照数字 ✓。
 //
-// **⇒ 变异**：把 `.PHONY` 里的 `serve` 删掉 ⇒ ① 红 ✓；把 clean 换回 `rm -rf dist` ⇒ ② 红 ✓。
 import { readFileSync } from "node:fs";
 
 const failures = [];
@@ -56,7 +48,6 @@ for (const line of lines) {
   const m = line.match(reTarget);
   if (m && m[1] !== "Makefile") targets.push(m[1]);
 }
-// 集合为空 ⇒ 判据没在验东西（四层齐之「输入能触发」）。
 check(targets.length > 0, "能收集到目标清单", `实测 ${targets.length} 个`);
 
 const missing = targets.filter((t) => !phonySet.has(t));

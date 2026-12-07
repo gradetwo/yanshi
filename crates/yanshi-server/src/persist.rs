@@ -143,7 +143,6 @@ fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
                 use std::io::Write as _;
                 let _ = writeln!(file, "{own_pid}");
                 let _ = file.sync_all();
-                // 句柄写完 pid 就放掉：锁就是锁文件本身，`WriteLock` 只握路径 ✓。
                 drop(file);
                 let guard = std::sync::Arc::new(WriteLock {
                     path: lock_path.clone(),
@@ -157,7 +156,6 @@ fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 match read_lock_holder(&lock_path) {
                     Some(pid) if pid == own_pid => {
-                        // **本进程的另一线程正在注册** ✓：等一会，注册表里就会有它 ✓。
                         std::thread::sleep(std::time::Duration::from_millis(25));
                         continue;
                     }
@@ -165,12 +163,9 @@ fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
                         return Err(crate::tools::err_detail!(Conflict, format!("根目录 {} 已被进程 {pid} 占用：同一 root 同一时间只许一个写进程 ⇒ 请先停掉那个进程再开这一个；若那个进程已不存在却还报错，删掉 {} 后重试", root.display(), lock_path.display() )));
                     }
                     _ => {
-                        // **死 pid / 空文件 / 读不到**：创建与写 pid 之间有个小窗口 ✓ ⇒
-                        // 先等一会再读一次，仍无活着的持有者才当残留删掉 ✓。
                         std::thread::sleep(std::time::Duration::from_millis(25));
                         if let Some(pid) = read_lock_holder(&lock_path) {
                             if pid != own_pid && process_alive(pid) {
-                                // 活着的持有者刚写完 pid ⇒ 回到循环顶（下一轮报 Conflict）✓。
                                 continue;
                             }
                         }
@@ -265,10 +260,7 @@ impl FileStore {
         let root = root.into();
         fs::create_dir_all(root.join("docs")).map_err(|error| io_error(&root, error))?;
         fs::create_dir_all(root.join("blobs")).map_err(|error| io_error(&root, error))?;
-        // **悬空变更集**（设计 §12.4 ✓）：离线窗口可能跨服务重启 ✓ ⇒ 它必须落盘 ✓，
-        // 否则"用户离线期间的编辑"会在重启时凭空消失 ✗。
         fs::create_dir_all(root.join("stash")).map_err(|error| io_error(&root, error))?;
-        // **P-13：写锁** ✓ —— 跨进程第二把 `open` 在这里就失败（`Conflict` ✓），
         // 不等到 `append_atom` 才发现两个进程在双写 ✓。
         let write_lock = acquire_write_lock(&root)?;
         Ok(Self {
@@ -296,7 +288,6 @@ impl FileStore {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, error),
             )
         })?;
-        // **先写临时文件再改名** ✓（与本项目其它落盘一致 ✓）：中途失败不会留下半个文件 ✗。
         let temporary = path.with_extension("json.tmp");
         fs::write(&temporary, &encoded).map_err(|error| io_error(&temporary, error))?;
         fs::rename(&temporary, &path).map_err(|error| io_error(&path, error))
@@ -430,7 +421,6 @@ impl FileStore {
         let (_, path) = best?;
         let bytes = fs::read(&path).ok()?;
         let snapshot: yanshi_core::Snapshot = serde_json::from_slice(&bytes).ok()?;
-        // **必须校验** ✓：坏快照 ⇒ 当没有 ✓ ⇒ 回退全量读 ✓（绝不让打开失败 ✗）。
         if !snapshot.verify() {
             return None;
         }
@@ -516,7 +506,6 @@ impl FileStore {
         let shard_dir = self.snapshot_shard_dir(doc_id);
         fs::create_dir_all(&shard_dir).map_err(|error| io_error(&shard_dir, error))?;
         let bytes = assemble_snapshot_bytes(&shard_dir, snapshot)?;
-        // 先写临时文件再改名 ✓（与其它落盘一致 ✓）：中途失败不留半个快照 ✓。
         let temporary = path.with_extension("json.tmp");
         fs::write(&temporary, &bytes).map_err(|error| io_error(&temporary, error))?;
         fs::rename(&temporary, &path).map_err(|error| io_error(&path, error))?;
@@ -560,7 +549,6 @@ impl FileStore {
             // **复用前先验身份**：缓存句柄打开之后，落盘文件可能被外部删掉/替换
             // （如工作区目录被整删）⇒ 句柄指着已 unlink 的 inode，append 会"成功"
             // 写进谁也读不到的地方（静默丢数据）。路径不在了、或 Unix 上
-            // (dev, ino) 对不上 ⇒ 丢掉缓存、走下面的重开路径（create_dir_all + create
             // 会把目录与文件重新建出来，与不缓存时的按路径追加语义一致）。
             // 删文档/导入改写的失效仍由 close_journal_handle 显式负责，这里是兜底。
             if journal_file_is_current(file, &self.atoms_path(doc_id)) {
@@ -593,7 +581,6 @@ impl FileStore {
             .journal_handles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // `File` 在这里被 drop ⇒ close ✓（已 flush 过，无需再 sync ✓）。
         handles.remove(doc_id);
     }
 
@@ -682,14 +669,11 @@ impl FileStore {
                 continue;
             }
             if let Some((broken_index, message)) = &broken {
-                // 已经遇到坏行 ⇒ 只要**后面还有内容**，它就是"中间损坏" ⇒ 报错 ✓
-                //（与原来的"坏行不是最后一行就报错"**逐字等价** ✓）。
                 return Err(crate::tools::err_detail!(InvalidArgument, format!("原子日志第 {broken_index} 行损坏: {message}")));
             }
             match serde_json::from_str::<Atom>(trimmed) {
                 Ok(atom) => atoms.push(atom),
                 Err(error) => {
-                    // 先候选"尾部半行"✓ —— 到底算不算，要看**后面还有没有行** ✓（见上面的检查 ✓）。
                     broken = Some((index, error.to_string()));
                 }
             }
@@ -741,7 +725,6 @@ impl FileStore {
             }
             match serde_json::from_str::<Atom>(trimmed) {
                 Ok(atom) => {
-                    // **唯一的差别** ✓：只收 `seq > since` 的 ✓（快照已覆盖的那一段跳过 ✓）。
                     if atom.seq > since {
                         atoms.push(atom);
                     }
@@ -814,11 +797,6 @@ impl FileStore {
             actor: actor.to_owned(),
             role,
         });
-        // **磁盘侧同一条上限** ✓（审计 P2-1）：内存里 `TokenAuthority` 超限淘汰最早签发的，
-        // `meta.json` 也必须**只留最后 `MAX_TOKENS_PER_DOCUMENT` 条** ✗⇒ 否则本机无鉴权地
-        // 反复 `POST /api/documents` 仍能把文件撑大（**只增不减**就是这条审计的本体 ✓）。
-        // FIFO 口径与内存一致 ✓：两边都按「签发顺序」丢最旧 ⇒ 重启后 restore 进来的
-        // 就是内存里还活着的那一批 ✓。
         if meta.tokens.len() > crate::token::MAX_TOKENS_PER_DOCUMENT {
             let excess = meta.tokens.len() - crate::token::MAX_TOKENS_PER_DOCUMENT;
             meta.tokens.drain(0..excess);
@@ -1018,8 +996,6 @@ fn assemble_snapshot_bytes(shard_dir: &Path, snapshot: &yanshi_core::Snapshot) -
             let fingerprint = object_shard_fingerprint(object);
             let shard_path = shard_dir.join(format!("{fingerprint}.json"));
             if !shard_path.exists() {
-                // 只有新对象／改动过的对象才到这里 ✓：序列化一次并落分片 ✓
-                // （先写临时文件再改名 ✓，崩溃不留半个分片 ✓）。
                 let bytes = to_json(object)?;
                 let temporary = shard_path.with_extension("json.tmp");
                 fs::write(&temporary, &bytes).map_err(|error| io_error(&temporary, error))?;
@@ -1292,7 +1268,6 @@ mod tests {
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, "not json").unwrap(); // 第 2 行坏
         drop(file);
-        // **后面还有内容** ⇒ 它不是"崩溃残留的半行" ⇒ 必须报错 ✓
         store.append_atom("doc_1", &atom("a2", 2)).unwrap();
         let error = store.load_atoms("doc_1").unwrap_err();
         let text = format!("{error:?} {error}");
@@ -1333,7 +1308,6 @@ mod tests {
             })
             .unwrap();
         let token = CapabilityToken::generate();
-        // **meta 已存在 ⇒ 传进来的尺寸不参与** ✓（真正的尺寸从 `meta.json` 读 ✓）。
         store
             .record_token("doc_1", 64, 32, &token, "human:1", Role::Editor)
             .unwrap();
@@ -1350,12 +1324,6 @@ mod tests {
         let meta = store.load_meta("doc_1").unwrap().unwrap();
         assert_eq!(meta.tokens.len(), 1);
         assert_eq!(meta.tokens[0].role, Role::Owner);
-        // **★ `meta.json` **缺失**时不许凭空写 `0×0` ✗ ★**（2026-10-16 ✓）：
-        //   **∴ 旧行为 ✗**：`unwrap_or(DocumentMeta{ width: 0, height: 0, … })` ✓
-        //     ⇒ **∴ 于是**它把「我不知道尺寸」写成「尺寸是 0×0」✗ ⇒
-        //       **之后所有读 `meta.json` 的地方都跟着报 0×0** ✗
-        //       （真实用户报告：`yanshi-mcp` 报 0×0 而 `yanshi-serve` 报对 ✓）。
-        //   **∴ 判据 ✗**：删掉 meta 再记令牌 ⇒ 盘上写的必须是**调用方给的**真实尺寸 ✓。
         let root_missing = temp_root("meta-missing");
         let store_missing = FileStore::open(&root_missing).unwrap();
         let token_missing = CapabilityToken::generate();
@@ -1374,8 +1342,6 @@ mod tests {
 
     #[test]
     fn meta_json_token_table_stays_bounded() {
-        // 审计 P2-1 本体：`record_token` 原先**只增不减** ⇒ 本机反复签发能把 `meta.json`
-        // 撑大。变异：去掉 `record_token` 里的 drain ⇒ 这里断言红 ✓（表变 300 条）。
         let root = temp_root("meta-cap");
         let store = FileStore::open(&root).unwrap();
         for _ in 0..crate::token::MAX_TOKENS_PER_DOCUMENT + 44 {
@@ -1396,7 +1362,6 @@ mod tests {
 
     #[test]
     fn forget_token_removes_only_that_token_from_disk() {
-        // 变异：把 `retain` 删掉 ⇒ 第一次断言红（false）；把 `save_meta` 删掉 ⇒ 重读仍有 2 条。
         let root = temp_root("forget-token");
         let store = FileStore::open(&root).unwrap();
         let kept = CapabilityToken::generate();
@@ -1415,9 +1380,7 @@ mod tests {
             token_digest(kept.as_str()),
             "盘上留的是摘要（审计 H-2③），不是原文"
         );
-        // 再删一次 ⇒ 如实报 false ✓（不假装成功）。
         assert!(!store.forget_token("doc_1", revoked.as_str()).unwrap());
-        // 不存在的文档 ⇒ false（不新建 meta ✗）。
         assert!(!store.forget_token("doc_missing", revoked.as_str()).unwrap());
         assert!(store.load_meta("doc_missing").unwrap().is_none());
         let _ = fs::remove_dir_all(&root);
@@ -1426,7 +1389,6 @@ mod tests {
     #[test]
     fn tokens_are_persisted_as_digests_not_plaintext() {
         // 变异：`record_token` 里改回 `token: token.as_str().to_owned()`（审计 H-2③）
-        // ⇒ 第一条断言红（盘上出现原文）。
         let root = temp_root("token-digest");
         let store = FileStore::open(&root).unwrap();
         let token = CapabilityToken::generate();
@@ -1443,8 +1405,6 @@ mod tests {
         assert!(meta.tokens_hashed);
         assert_eq!(meta.tokens[0].token, token_digest(token.as_str()));
 
-        // **旧格式**（没有 `tokens_hashed` 字段、记录里是明文）⇒ 读到仍能恢复 ✓，
-        // 下一次写入**就地迁移**成摘要 ✓（否则升级后所有旧令牌立刻失效 ✗）。
         let dir = store.doc_dir("doc_legacy");
         fs::create_dir_all(&dir).unwrap();
         let legacy = CapabilityToken::generate();
@@ -1480,7 +1440,6 @@ mod tests {
                 .unwrap()
                 .tokens_hashed
         );
-        // 吊销旧格式的令牌也能按原文找到（内部先转摘要再比 ✓）。
         assert!(store.forget_token("doc_legacy", legacy.as_str()).unwrap());
         assert!(!store.forget_token("doc_legacy", legacy.as_str()).unwrap());
         let _ = fs::remove_dir_all(&root);
@@ -1522,8 +1481,6 @@ mod tests {
     /// 死 pid 那条红；删掉 `Drop` 的删文件 ⇒ 释放那条红）。
     #[test]
     fn second_open_in_the_same_process_shares_the_write_lock() {
-        // **同进程重复 open 共享同一把锁** ✓（测试与巡检常在同一进程里先后打开
-        // 同一个 root 读盘核对 ✓）⇒ 两把句柄都能写，锁文件只一份 ✓。
         let root = temp_root("lock-share");
         let first = FileStore::open(&root).unwrap();
         let second = FileStore::open(&root).unwrap();
@@ -1581,7 +1538,6 @@ mod tests {
     #[test]
     fn live_holder_pid_is_refused_with_a_conflict() {
         // 一个还活着的子进程的 pid：写进锁文件，模拟另一进程持有。
-        // （只杀自己拉起的测试进程，绝不碰其它进程 ✓。）
         let mut child = std::process::Command::new("sleep")
             .arg("30")
             .spawn()
@@ -1723,7 +1679,6 @@ mod tests {
             before.keys()
         );
 
-        // 只改动 obj_2（一次 supersede ⇒ 只有它的对象值变 ✓）。
         log.append(
             yanshi_core::Atom::new(
                 yanshi_core::AtomKind::Supersede,

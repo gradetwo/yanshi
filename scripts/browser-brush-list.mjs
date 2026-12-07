@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **★ 总超时守卫 ✗ ★**（2026-10-31）：**浏览器/CDP 起不来时本判据会**一直等**✗ ⇒
-//   **∴ 超时**报「自己跑不了」并退 3** ✓（**与产品失败区分 ✓**）；`unref()` ⇒ **跑完不被它拖住** ✓。
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -9,15 +7,7 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// **笔刷库：列表里直接带效果图** ✓ —— 真实用户实测诉求（原文 ✓）：
-// "笔刷这个列表里头都带个笔刷的效果图是不是更好，直接列表中就能找到想要的" ✓。
 //
-// **判据（都能红 ✓）**：
-//   ① 打开面板 ⇒ 必须列出**一批**笔刷（> 20 行 ✓；修复前根本没有这个面板 ✗）；
-//   ② **懒加载真的加载了图** ✓：滚进视口的行必须有 `src` ✓，而且**至少 3 张互不相同** ✓
-//      （没接上 ⇒ `loaded` 一直是 0 ✗；拿占位图糊弄 ⇒ `distinctPreviews` = 1 ✗）；
-//   ③ **点一行就换那支笔** ✓：`#brush` 的值与面板高亮都必须是那一行 ✓（只改一个 ⇒ 红 ✓）；
-//   ④ 零控制台错误 ✓。
 //
 // 用法：node scripts/browser-brush-list.mjs "http://127.0.0.1:<port>/?doc=<id>&token=<token>"
 const url = process.argv[2];
@@ -27,8 +17,6 @@ if (!url) {
   console.error("用法: node scripts/browser-brush-list.mjs <viewer-url>");
   process.exit(2);
 }
-// **★ CDP 连接守卫 ✗ ★**（2026-10-16 ✓）：浏览器没起来时这里会抛未捕获异常 ⇒ **退 1 ✗，看着像产品失败** ✗
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✓，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 let list;
 try {
   list = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((r) => r.json());
@@ -72,14 +60,6 @@ const send = (method, params = {}) =>
 const evaluate = async (expression) =>
   (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result
     ?.result?.value;
-// **★★★ 等待上限**必须可配置 ✗ ★★★**（**第 777 轮修；**CI 实测 ✓）
-//   **∴ 症状 ✗**（**CI ✓）★**：**`⏱ 等待超时：WASM 内核就绪`**✗
-//     ＋ **∴ 而**后续断言（**如**「设了 200% 但缩放仍在适配档」✓）**只是**后果** ✓ ★
-//   **∴ 根因 ✗**：**上限写死**（**本仓 11 处：**6×30000／4×25000／1×20000 ✓）✗
-//     ＋ **∴ 而** CI **的 runner **比开发机慢**✗ ⇒ **∴ 那些数字**都没有**产品依据** ✓ ★★
-//   **∴ 修法 ✗**：**统一读 `YANSHI_WAIT_MS`**✗ ＋ **∴ 默认 120 秒** ✓ ★
-//     ＋ **∴ 收益**：**判据测的是它真正要测的东西**（**产物是否就绪 ✓）而**不是**环境速度** ✓ ★
-//       ＋ **∴ 代价**：**真异常时要**多等**✗（**∴ 但**只在**真异常时** ✓）★
 const WAIT_MS = Number(process.env.YANSHI_WAIT_MS || 120000);
 const waitFor = async (expression, label, timeoutMs = WAIT_MS) => {
   const until = Date.now() + timeoutMs;
@@ -105,15 +85,11 @@ await send("Runtime.enable");
 await send("Page.enable");
 await send("Page.navigate", { url });
 await send("Page.reload", { ignoreCache: true });
-// **睡眠已删** ✓（第 900 轮 ✓）：下面 waitFor 已在正确地等 ✓，且等不到会 exit ✓。
-// **从这里开始才算我们的** ✓ —— 浏览器标签里可能还留着**上一次运行**的旧页面 ✓
-//（实测：它留下的 `ReferenceError: setupBrushLibrary is not defined` 被算到了本轮头上 ✗）。
 consoleLines.length = 0;
 if (!(await waitFor("typeof window.yanshi === 'object' && !!document.getElementById('brushLibrary')", "查看器就绪"))) {
   process.exit(3);
 }
 
-// ① 打开 ⇒ 必须有一批行 ✓（修复前没有这个面板 ✓）
 await evaluate("window.yanshi.openBrushLibrary()");
 await waitFor("window.yanshi.brushLibraryState().rows > 20", "笔刷列表渲染", 20000);
 let state = await evaluate("window.yanshi.brushLibraryState()");
@@ -124,7 +100,6 @@ if (!state.open || state.rows <= 20) {
   process.exit(1);
 }
 
-// ② 懒加载出图，且图必须**互不相同** ✓
 await waitFor("window.yanshi.brushLibraryState().loaded >= 5", "可见行的预览图", 25000);
 await waitFor("window.yanshi.brushLibraryState().distinctPreviews >= 3", "预览图互不相同", 25000);
 state = await evaluate("window.yanshi.brushLibraryState()");
@@ -144,12 +119,8 @@ if (state.distinctPreviews < 3) {
   await capture("brush-library-same-previews");
   process.exit(1);
 }
-// **再加一条更硬的** ✓：前两张预览图的**字节**必须不同 ✓
-//（只比 URL 会被"同一张图、不同 blob 地址"骗过 ✗ —— 这与本项目"判据要能红"的规矩一致 ✓）。
 const bytesDiffer = await evaluate(`(async () => {
   const rows = Array.from(document.querySelectorAll("#brushLibraryList .brush-lib-row"));
-  // **必须挑两支不同的笔刷** ✓ —— 第一版按 DOM 顺序取前两张 ✓，正好取到"同一支笔的两个入口"✗
-  //（那时列表里还有重复行 ✓）⇒ 报出"字节相同"✗ —— **是判据错了，不是产品错了** ✓（已修两处 ✓）。
   const byName = new Map();
   for (const row of rows) {
     const img = row.querySelector("img");
@@ -178,7 +149,6 @@ if (!bytesDiffer || !bytesDiffer.ok) {
 }
 const shot = await capture("brush-library-with-previews");
 
-// ③ 点一行 ⇒ 换那支笔 ✓（值 + 高亮必须一致 ✓）
 const picked = await evaluate(`(() => {
   const rows = Array.from(document.querySelectorAll("#brushLibraryList .brush-lib-row"));
   const current = document.getElementById("brush").value;

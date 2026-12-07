@@ -159,14 +159,12 @@ fn tone_record_roundtrip() {
     let record_json = serde_json::to_value(&first.record).unwrap();
     assert_eq!(record_json["tone"], json!("standard"));
     assert_eq!(record_json["tone_strength"], json!(1.0));
-    // 新记录重展开：凭 record 重建 options ⇒ 与首次展开逐位一致。
     let replay_options = options_from_record(&record_json);
     let replay = develop(&decoded.frame, &replay_options, &ctx).unwrap();
     assert_eq!(
         replay.rgb_linear, first.rgb_linear,
         "新记录重展开须与首次展开逐位一致"
     );
-    // 旧记录（删掉 tone 两字段）⇒ 反序列化为 Off / 0.0，重展开 ≡ off。
     let mut old_json = record_json.clone();
     old_json.as_object_mut().unwrap().remove("tone");
     old_json.as_object_mut().unwrap().remove("tone_strength");

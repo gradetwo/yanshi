@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-// **数组颜色的两种域必须都生效**（第 948 轮；外部 §145 的整组测试曾被它坑）
-//   `[r,g,b,a]`：全部 ≤ 1 ⇒ 线性；任一分量 > 1 ⇒ sRGB 字节 0-255
 //   陷阱：`[200,200,200,1]` 前三个走字节域、第四个 `1` 是线性域（想表达不透明）
-//   ⇒ 曾被当成「字节 1」= alpha 1/255 ≈ 全透明 ⇒ 合成后只剩背景 ⇒ 恒 255
-//   ⇒ 于是 `[200,…]` 与 `[100,…]` 给出**同一个结果**（两个不同输入同一输出 = 最强 bug 证据）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +9,6 @@ const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-color-array-domain.mjs <base-url>"); process.exit(2); }
 const doc = `dom-${process.pid}-${Date.now() % 100000}`;
 trackTemp(mkdtempSync(join(tmpdir(), "color-domain-")));
-// **前提失败必须 exit(3)**（第 1079 轮修，同 tool-medium-filter-covers-all）：
-//   无服务时 `fetch` 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗（336 轮那条要求 3）
 let created;
 try {
   created = await (await fetch(`${base}/api/documents`, {

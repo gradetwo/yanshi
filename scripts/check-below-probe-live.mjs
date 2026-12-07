@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-// **`YANSHI_BELOW_PROBE` 的探针文件必须真的被写、且格式可解析**（第 759 轮）
 //
-// **⇒ 为什么要有这条** ✗：最近几轮的渲染性能工作（`below`／`above` 缓存、`split`、`tiles_ok`）
-//   **全靠这个探针取证** ✓ —— 而它**一直只有"我在本机 grep 过"** ✓，**没有任何判据** ✗
-//   ⇒ 探针一旦静默失效（改名／不再写／字段消失）⇒ **下一次调查会以为"缓存一次都没命中"** ✓
-//   ⇒ 那正是本仓反复吃过的「我的测量比被测对象更容易错」✓。
 //
-// **⇒ 判据（运行时，不是结构检查）**：在**最小工程包**上跑一次 `yanshi-timelapse`（落盘模式 ✓，
-//   不需要 ffmpeg ✓），`YANSHI_BELOW_PROBE` 指向一个临时文件 ✓，然后断言：
-//   ① 文件**存在且非空** ✓；② 至少有一条 `split_ids` 行（切点证据 ✓）；
-//   ③ 至少有一条 `READ` 行，且它的 `n_tiles=` 是**数字** ✓（格式没漂 ✓）。
-// **⇒ 变异**：把探针那段 `write_all` 去掉 ⇒ ① 红 ✓。
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +14,6 @@ if (!existsSync(BIN)) {
 }
 
 const root = trackTemp(mkdtempSync(join(tmpdir(), "yanshi-probe-")));
-// **最小包**：一条 create_document ＋ 两条图层 ＋ 一笔 —— 与 `check-timelapse-produces-frames` 同形 ✓
 const W = 64, H = 64;
 const atoms = [
   { id: "a0", seq: 1, kind: "create_document", actor: "human:t", session: "s", timestamp: 0,

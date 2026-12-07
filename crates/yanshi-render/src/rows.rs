@@ -193,7 +193,6 @@ mod split_probe {
 
     #[test]
     fn f16_share_of_the_quantize_stage() {
-        // **∴ 规模**取 1024² ✗ ⇒ **∴ 419 万次** `quantize_f16` ✓（**∴ 比例**与 4K 同 ✓，**而**测试很快 ✓）
         let width = 1024usize;
         let rows = 1024usize;
         let pixels = width * rows;
@@ -203,10 +202,8 @@ mod split_probe {
         let mut destination = vec![0u8; pixels * 4];
         let bg: Option<crate::color::LinearRgba> = None;
 
-        // **∴ 热身 ✗**：`srgb_encode_table()` **是**懒构建**✗ ⇒ **∴ 不热身**会**把建表算进第一次** ✓
         encode_quantized_rows(&source, &mut destination, 0, rows, width, bg);
 
-        // **∴ ① 只测 f16 往返 ✗**（**与热循环**同样的 4 次调用 ✓）
         let t0 = Instant::now();
         let mut sink = 0.0f32;
         for pixel in source.chunks_exact(4) {
@@ -218,7 +215,6 @@ mod split_probe {
         let f16_only = t0.elapsed();
         black_box(sink);
 
-        // **∴ ② 测整条逐像素路 ✗**（**f16 ＋ 颜色表 ＋ 写 ✓）
         let t1 = Instant::now();
         encode_quantized_rows(&source, &mut destination, 0, rows, width, bg);
         let whole = t1.elapsed();
@@ -231,16 +227,7 @@ mod split_probe {
             whole.as_secs_f64() * 1000.0,
             share * 100.0
         );
-        // **★ 这里**不断言**任何东西 ✗ ★**（第 1405 轮定案）
         //
-        //   **⇒ 历史** ✗：这里曾断言 `share ∈ (0.05, 0.95)` ⇒ **CI 上量到 97.5% ⇒ 越界 ⇒ 红** ✗
-        //     （本机连跑都过 ⇒ **纯抖动** ⇒ 与本仓「时间断言不上共享 runner」的裁定冲突 ✓）
-        //   **⇒ 而我第一次的修法（改成 `f16_only > 0 && whole > 0`）被**自己的变异否掉**✗：
-        //     去掉 `black_box` 之后它**照样绿** ⇒ **那是安慰剂** ✗（AGENTS：不能红的断言不算断言）
-        //   **⇒ ⇒ 所以结论是**它不该是判据**：
-        //     **这是个**性能探针** ✓ —— 它的价值是**打印** f16 往返占整条的比例（文档 §14.1 用它判断
-        //     「要不要引入 SIMD」✓）⇒ **而比例随机器变** ⇒ **不能当通过/不通过** ✗
         //   **⇒ 要看就：**`cargo test -p yanshi-render --lib rows:: -- --nocapture` ✓
-        //     （若哪天循环真被优化掉，打印会是 `f16往返=0.000ms` ⇒ **看得见** ✓）
     }
 }

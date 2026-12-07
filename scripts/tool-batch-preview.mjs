@@ -1,11 +1,7 @@
 // **长批次中途的预览判据**（测试报告 §一.4）：`batch` 在一个循环里跑完，
 // 单线程服务下这期间别的写盘路径没有机会 ⇒ `render.png` 会冻结"整批时长"。
 // 新增 `preview_every_n_strokes` / `preview_interval_ms` 让**循环内部**周期性放行一次预览。
-// 判据（可计数 ⇒ 确定性 ✓）：① 每 4 个放行 ⇒ 12 个调用里应恰好 3 个子结果带预览；
-//                          ② `silent: true` ⇒ 0 个带预览（对照组，证明计数不是恒真）；
 //                          ③ 给了工作区路径时，顺便量 `render.png` 是否真的被写过（可选，跳过会打印）。
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-batch-preview.mjs <base-url>"); process.exit(2); }
@@ -23,8 +19,6 @@ const token = (await (await fetch(`${base}/api/documents`, {
 
 const strokeCall = (i) => ({ tool: "brush_stroke", arguments: { layer_id: "layer_default", brush: "100%_Opaque",
   points: [[10 + i * 4, 20, 0.8], [60 + i * 4, 80, 0.8]], size: 10, color: { r: 180, g: 40, b: 40, a: 255 } } });
-// **只看具体字段** ✓：以前扫整串 JSON ✗ ⇒ 任何含 "preview" 字样的字段都会命中 ✓
-// （CI 实测：silent 组也报 4/4 ✗）⇒ 改成"该字段存在且非 null" ✓。
 const withPreview = (result) => {
   const value = (result && result.preview !== undefined) ? result.preview : undefined;
   return value !== undefined && value !== null;
@@ -35,10 +29,6 @@ const workspace = process.env.YANSHI_WORKSPACE;
 const renderPath = workspace ? `${workspace}/docs/${doc}/render.png` : null;
 const mtimeBefore = renderPath ? (() => { try { return statSync(renderPath).mtimeMs; } catch { return null; } })() : null;
 
-// **必须连同 `silent: true` 一起用** ✓（第 329 轮更正 ✗）：`preview_every_n_strokes` 只在
-// 静默的批次里放行预览 ✓ —— D1（期 2 块 4）之后 `silent` 缺省就是 `true`，
-// 所以这里显式写 `silent: true` 是把"缺省静默"钉死、不是改行为 ✓；
-// 想在**不静默**的批次里看进展，传 `silent: false` + 这两个放行参数 ✓。
 const streamed = await call(doc, token, "batch", { silent: true, preview_every_n_strokes: 4,
   calls: Array.from({ length: 12 }, (_, i) => strokeCall(i)) });
 const results = (streamed && streamed.calls) || (streamed && streamed.results) || [];

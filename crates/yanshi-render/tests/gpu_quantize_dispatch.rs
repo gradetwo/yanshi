@@ -22,12 +22,6 @@ use yanshi_render::buffer::Buffer;
 
 #[test]
 fn dispatch_matches_the_pure_cpu_result_bit_for_bit() {
-    // **★★★ 尺寸必须**真的超过阈值** ✗ ★★★**（**第 760 轮修 ✓）
-    //   **∴ 原来的注释写「**30 000**」而**现实是 1 000 000** ✗ ★**：
-    //     ＋ **∴ 于是** 256×256 ＝ 65 536 **远低于阈值** ⇒ **∴ 断言**当场红** ✓ ★★
-    //       ＋ **∴ 而**它**逃过了所有门禁**✗ **∴ 因为门禁的 `test (gpu)` 被 `--quick` 跳过** ✓
-    //         ＋ **∴ 所以 ✗**：**这条判据**很久没被真的跑过** ✓ ※ **∴ 尺寸改为 1024²**
-    //           （**1 048 576 > 1 000 000 ⇒ **∴ 真的会走 GPU** ✓）★
     let (w, h) = (1024u32, 1024u32);
     assert!(
         (w * h) as usize >= yanshi_gpu::GPU_MIN_PIXELS,
@@ -45,12 +39,9 @@ fn dispatch_matches_the_pure_cpu_result_bit_for_bit() {
         }
     }
 
-    // **∴ 被测：**开了 feature ⇒ **可能**走 GPU（**∴ 由**规模 ＋ 适配器决定 ✓）**
     let got = b.to_rgba8_quantized(None);
 
-    // **★ 真值：**手工走 CPU 那条实现（**∴ 与主路径**同一函数** ✓）★**
     let mut want = vec![0u8; (w * h * 4) as usize];
-    // **∴ 用公开的 `pixels` 字段（**∴ 本 crate 内 ✓）
     yanshi_render::rows::encode_quantized_rows(
         &b.pixels, &mut want, 0, h as usize, w as usize, None,
     );

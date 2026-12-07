@@ -110,7 +110,6 @@ fn get_path_readback_and_roundtrip_identity() {
     assert_eq!(got["length"], json!(256.0), "{got}");
     assert_eq!(got["node_counts"], json!([4, 4]));
 
-    // 往返一：读回的 geometry 原样喂回 draw_shape ⇒ 逐像素一致。
     let removed = call(&mut workspace, "delete_object", json!({"object_id": "p1"}));
     assert_eq!(removed["ok"], json!(true), "{removed}");
     let redrawn = draw_path(&mut workspace, "p2", got["geometry"].clone());
@@ -118,7 +117,6 @@ fn get_path_readback_and_roundtrip_identity() {
     let img2 = render(&mut workspace);
     assert_eq!(img1, img2, "geometry 往返重建应逐像素一致");
 
-    // 往返二：读回的 d 字符串重建 ⇒ 逐像素一致。
     let removed = call(&mut workspace, "delete_object", json!({"object_id": "p2"}));
     assert_eq!(removed["ok"], json!(true), "{removed}");
     let redrawn = draw_path(
@@ -135,21 +133,18 @@ fn get_path_readback_and_roundtrip_identity() {
 fn get_path_errors_are_explicit() {
     let mut workspace = workspace();
     setup(&mut workspace);
-    // 不存在 ⇒ 明确报错、点名 id。
     let missing = call(&mut workspace, "get_path", json!({"object_id": "ghost"}));
     assert_ne!(missing["ok"], json!(true), "{missing}");
     assert!(
         missing.to_string().contains("ghost") && missing.to_string().contains("不存在"),
         "错误应点名 id 并说明不存在，实测：{missing}"
     );
-    // 不是 path 形状（白底 fill 是 shape/rect）⇒ 明确报错。
     let rect = call(&mut workspace, "get_path", json!({"object_id": "bg"}));
     assert_ne!(rect["ok"], json!(true), "{rect}");
     assert!(
         rect.to_string().contains("不是 path 形状"),
         "错误应说明不是 path 形状，实测：{rect}"
     );
-    // 已删除 ⇒ 明确报错。
     let drawn = draw_path(
         &mut workspace,
         "pd",
@@ -260,7 +255,6 @@ fn edit_path_insert_delete_set_handle_via_readback() {
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
     let before = render(&mut workspace);
 
-    // insert_node（直段中点）：几何逐位不变 ⇒ 渲染逐像素不变（强恒等）。
     let inserted = call(
         &mut workspace,
         "edit_path",
@@ -333,7 +327,6 @@ fn edit_path_insert_delete_set_handle_via_readback() {
         bad_handle.to_string().contains("没有 out 控制柄"),
         "{bad_handle}"
     );
-    // 对非 path 对象编辑 ⇒ 明确报错。
     let not_path = call(
         &mut workspace,
         "edit_path",
@@ -427,7 +420,6 @@ fn selection_by_object_id_matches_inline_and_errors_explicitly() {
         json!({"selection_id": "sel_ref"}),
     );
 
-    // 内联形态建同一选区 ⇒ 约束落笔逐像素一致。
     let inline = call(
         &mut workspace,
         "create_selection",
@@ -445,7 +437,6 @@ fn selection_by_object_id_matches_inline_and_errors_explicitly() {
         "引用建的选区与内联同几何建的选区应逐像素一致"
     );
 
-    // 坏 id ⇒ 明确报错、不静默回退（不存在 / 不是 path / 二选一）。
     let ghost = call(
         &mut workspace,
         "create_selection",

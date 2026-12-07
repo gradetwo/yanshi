@@ -1,46 +1,12 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `describe_canvas`／`delete_mask`／`create_mask` 重复守卫与服务端同答案** ✓（台账 §672）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   同一个请求分别打到真服务端与本地 `api-local` ✓ ⇒ 比解析后的 JSON ✓（断结构不断字节 ✓）。
-//   `describe_canvas` 的响应里 **RSS 两量是服务端-rooted** ✓（`server_rss_mb`／
-//   `bytes_per_atom_avg`）⇒ **比对时剥掉** ✓，本地那两份**单独断**它的哨兵值 ✓
-//   （`null`／`0` = 不可判 ⇒ 编个数字才是撒谎 ✓）。
-//   **∴ 三件事必须同时成立 ✗**：
-//   ① **全字段逐字节结构一致**（layers 的十个字段含 `kind`≡`type` 别名 ✓、
-//      selections **过滤墓碑** ✓、masks **不过滤** ✓ —— 服务端就是这么露出已删蒙版的 ⇒ 照抄 ✗ 不顺手修好 ✓）；
-//   ② **期望值由判据自己按输入算** ✗（每层对象数、本地 `estimated = 活对象×180`、服务端 `estimated` 只断整数≥0、
 //      selection/mask 的 mode/feather/invert/shape 回显、错误文案逐字）
-//      —— **∴ 不能只断「两边相等」**：两边同错时相等断言照样绿 ✓ ⇒ 安慰剂 ✓；
-//   ③ **恒等式** ✓：`counts.layers === layers.length`（selections／masks 同理）✓、
-//      本地 `Σ layers[].objects × 180 === estimated_memory_bytes` ✓、服务端 `estimated` 为整数≥0 ✓、`kind === type` ✓
-//      —— 每边各自验 ⇒ 「组合错」一次封住 ✓。
 //
-// **∴ 覆盖的面 ✗→✓**：
 //   §A 空文档（默认层身份／零对象／零估计）；§B 层与对象计数（建层、跨层移动、删对象）；
-//   §C `delete_layer` 级联（**层上的对象随层死 ⇒ 估计量变小 ✓** —— 这正是本地折叠里
-//      `killLayer` 那段的存在理由 ✗ 漏了它 §C 红 ✓）；§D 选区（回显＋墓碑过滤）；
 //   §E 蒙版生命周期（建 → 重复 409「蒙版 M_B 已存在」→ 删 → **墓碑仍列出** →
-//      **重删 404「引用的蒙版 M_B 不存在」**（权威是 `log.rs` 提交期引用检查，不是列候选形 ✗）
 //      → 重建被允许【墓碑不占 id】→ 删未知 404 同一句）；
-//   §F 入口校验（未知键／缺 mask_id／类型错 ⇒ 400 逐字 ✓）。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 起一个并把地址放进 argv[2] ✓）。
-//   拿不到 ⇒ `exit(3)`（判据前提不成立 ≠ 产品失败 ✓）。服务端拒绝前序 ⇒ 同样 `exit(3)` ✓。
 //
-// **∴ 变异（逐条对应第 N 层断言 ✓，实测记录见台账「第 六百七十二 节」）**：
-//   ① `estimated_memory_bytes` 恒 0 ⇒ §B／§C 本地恒等式红 ✓；
-//   ② selections 去掉墓碑过滤 ⇒ §D 两边不一致红 ✓；
-//   ③ masks 加上墓碑过滤（顺手「修好」服务端怪癖）⇒ §E「删后仍列出」红 ✓；
-//   ④ 去掉 `create_mask` 重复守卫 ⇒ §E 重复 409 本地 200 红 ✓；
-//   ⑤ 去掉 `delete_mask` 存在性检查 ⇒ §E 重删／删未知 404 变 200 红 ✓；
-//   ⑥ `delete_mask` 把「已删」也当存在（`!existing` 才 404）⇒ §E 重删红 ✓；
-//   ⑦ `killLayer` 不级联对象 ⇒ §C 恒等式与层缺席断言红 ✓；
-//   ⑧ `countInLayer` 无视 layer_id（数全部）⇒ §B 每层期望红 ✓；
-//   ⑨ 去掉 `kind` 别名 ⇒ §A/§B 全字段比对红 ✓；
-//   ⑩ masks 列表漏掉按 id 升序（用插入序）⇒ §E8 红 ✓
-//     （**∴ 建序刻意反着起 M_B 先／M_A 后 ⇒ 插入序与升序不同 ✓**；
-//      **原计划的「`mask_id ?? null` 改裸值」实测是**假变异**✗：`p2cState` 本就初始化 null ⇒ 行为不变 ⇒ 弃用 ✓**）。
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -262,7 +228,6 @@ await setup("O0 默认层", "draw_shape", { layer_id: "layer_default", object_id
 await setup("O1 层 LA", "draw_shape", { layer_id: "LA", object_id: "O1", data: rectData });
 await setup("O2 层 LA", "draw_shape", { layer_id: "LA", object_id: "O2", data: rectData });
 await setup("O3 层 LB", "draw_shape", { layer_id: "LB", object_id: "O3", data: rectData });
-// 移动 O2 ⇒ 期望 layer_default:1 ｜ LA:1 ｜ LB:2 ⇒ 本地 4 个活对象 ×180 = 720 ✓（服务端只断整数≥0）。
 await setup("把 O2 移到 LB", "set_property", { object_id: "O2", key: "layer_id", value: "LB" });
 await describeCase("§B 移动后计数", (who, b) => {
   check(JSON.stringify(objsOf(b)) === JSON.stringify({ layer_default: 1, LA: 1, LB: 2 }),
@@ -274,7 +239,6 @@ await describeCase("§B 移动后计数", (who, b) => {
       `${who} 服务端估计应为 ≥0 的整数（对象计数仍由 objsOf 断）✗ ${b.estimated_memory_bytes}`);
   }
 });
-// 删 O1 ⇒ LA:0 ｜ 3 个活对象 ⇒ 540 ✓（恒等式随删随验 ✓）。
 await setup("删 O1", "delete_object", { object_id: "O1" });
 await describeCase("§B2 删对象后计数", (who, b) => {
   check(JSON.stringify(objsOf(b)) === JSON.stringify({ layer_default: 1, LA: 0, LB: 2 }),
@@ -287,10 +251,6 @@ await describeCase("§B2 删对象后计数", (who, b) => {
   }
 });
 
-// ══ §C `delete_layer` 级联：层没了 ⇒ 层上的对象也随层死 ⇒ 估计量变小 ══
-// **∴ 这一段守的是本地折叠里 `killLayer` 的存在理由 ✗**：对象没有自己的墓碑 ✓
-//   （服务端是 `tombstone_layer` 给它们盖 `deleted_by` ⇒ 级联在删层那一刻发生 ✓）
-//   ⇒ **若本地漏了级联 ⇒ 层没了、对象计数还挂在估计里 ✗ ⇒ §C 恒等式与期望双双红 ✓**。
 await setup("删层 LB", "delete_layer", { layer_id: "LB" });
 await describeCase("§C 删层级联", (who, b) => {
   check(!idsOf(b).includes("LB"), `${who} LB 应从图层列表消失 ✗ ${show(idsOf(b))}`);
@@ -323,13 +283,11 @@ await describeCase("§D 两个选区", (who, b) => {
     `${who} SB 缺省应是 new／0／false ✗ ${show(sb)}`);
 });
 await setup("删选区 SB", "delete_selection", { selection_id: "SB" });
-// **∴ 选区删了就不列 ✓**（服务端有 `!is_deleted` 过滤 ⇒ 蒙版没有 ⇒ 两段口径**故意不同** ✓）
 await describeCase("§D2 选区删除后", (who, b) => {
   check(b.selections.length === 1 && b.selections[0].selection_id === "SA",
     `${who} 已删选区不应再列出 ✗ ${show(b.selections)}`);
 });
 
-// ══ §E 蒙版生命周期（含三个服务端怪癖的照抄 ✓） ══
 const MASK_SHAPE = { kind: "rect", bbox: { x: 5, y: 5, w: 10, h: 10 } };
 await setup("建蒙版 M_B", "create_mask", { mask_id: "M_B", shape: MASK_SHAPE });
 await describeCase("§E 建蒙版后", (who, b) => {
@@ -340,29 +298,22 @@ await describeCase("§E 建蒙版后", (who, b) => {
   check(b.masks.length === 0 || !("invert" in b.masks[0]),
     `${who} masks 项不应有 invert（服务端就没有 ✗ 照抄 ✓）`);
 });
-// E2 重复建 ⇒ 409「蒙版 M_B 已存在」✓（**服务端无 mode 门 ⇒ 一律拒 ✗ 与选区的「new 才撞」不同 ✓**）。
 {
   const [s, l] = await both("create_mask", { mask_id: "M_B", shape: MASK_SHAPE });
   compareError("§E2 重复建蒙版", s, l, 409, "precondition_failed", "蒙版 M_B 已存在");
 }
 await setup("建蒙版 M_A", "create_mask", { mask_id: "M_A", shape: MASK_SHAPE });
-// E3 删 M_B ⇒ 200 ✓，**而它继续被列出**（服务端 masks 不过滤 `is_deleted` ⇒ 照抄 ✓）：
-//   **∴ 为什么断「继续列出」而不是「消失」✗**：消失才是**分叉**（两边不一致 ⇒ §E4 比对红 ✓）。
 await setup("删蒙版 M_B", "delete_mask", { mask_id: "M_B" });
 await describeCase("§E3 删蒙版后仍列出", (who, b) => {
   check(b.masks.length === 2 && b.masks.some((x) => x.mask_id === "M_B"),
     `${who} 已删蒙版**应仍被列出**（服务端就是这么露出的 ✗ 顺手修好=分叉 ✓）${show(b.masks)}`);
 });
-// E5 重删已删的 ⇒ 404 ✓。**权威文案实测是提交期引用检查（`log.rs:565`）那一句 ✓**
-//   —— **不是** `fold.rs check_auxiliary_refs` 的「列候选」形 ✗（**前者先跑 ⇒ 后者永远轮不到 ✓**）。
 {
   const [s, l] = await both("delete_mask", { mask_id: "M_B" });
   compareError("§E5 重删已删蒙版", s, l, 404, "reference_not_found",
     "引用的蒙版 M_B 不存在");
 }
-// E6 **墓碑不占 id** ⇒ 删过的 M_B 可以重建 ✓（`fold.rs` 的守卫是 `mask_alive` 不是 `contains_key` ✓）。
 await setup("重建 M_B", "create_mask", { mask_id: "M_B", shape: MASK_SHAPE });
-// E7 删未知 ⇒ 404 ✓ **从未存在与已删同一句** ✓（`is_none_or` ⇒ 不区分 ✓）。
 {
   const [s, l] = await both("delete_mask", { mask_id: "NOPE" });
   compareError("§E7 删未知蒙版", s, l, 404, "reference_not_found",
@@ -373,7 +324,6 @@ await describeCase("§E8 蒙版终态", (who, b) => {
     `${who} 终态应恰好**按 id 升序**列出 M_A／M_B（建序是反的 ⇒ 漏 sort 就露馅 ✓） ✗ ${show(b.masks)}`);
 });
 
-// ══ §F 入口校验（逐字比 ✓） ══
 {
   const f1 = await both("describe_canvas", { foo: 1 });
   compareError("§F1 描述未知键", f1[0], f1[1], 400, "invalid_argument");

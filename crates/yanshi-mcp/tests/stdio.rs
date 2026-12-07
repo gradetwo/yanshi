@@ -79,7 +79,6 @@ fn temp_root(tag: &str) -> std::path::PathBuf {
 #[test]
 fn stdio_handshake_draw_render_and_persist() {
     let root = temp_root("e2e");
-    // **跑完即删** ✓（第 835 轮；守卫绑在**测试体内**、绑**辅助函数返回的子目录** ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -178,12 +177,7 @@ fn stdio_handshake_draw_render_and_persist() {
         "--root", &root_str, "--doc", "doc_it", "--width", "48", "--height", "48",
     ]);
     restarted.request("initialize", json!({}));
-    // **★ 第 247 轮：把"**缓存可直接用**"验得更死 ✗ ★**（**预览解耦之后 ✓）
     //   ＋ **∴ 语义变了 ✗**：**不写 `preview_size` ⇒ **首次读只报 `pending`**（**不阻塞 ✓）
-    //     ⇒ **∴ 想要图**必须**说出来**（**与 `tool-cold-open-budget.mjs` 的契约一致 ✓）★
-    //   ＋ **∴ 而且**这一条**本来就该**验两件事**✗**：
-    //     **∴ ① 有图**（**原来的断言 ✓）＋ **② **没有重渲**（**"缓存可直接用"的本意 ✓）★
-    //       ⇒ **∴ 若**只验 ① ✗ 那**重新渲一张**也能通过**✗ ⇒ **∴ 判据**抓不到"重启后不认缓存" ✓★★
     let document = restarted.call_tool("get_document", json!({ "preview_size": 256 }));
     assert_eq!(document["doc_id"], json!("doc_it"));
     assert_eq!(document["head_seq"], json!(3));
@@ -219,7 +213,6 @@ fn stdio_handshake_draw_render_and_persist() {
 #[test]
 fn new_document_honours_size_and_reports_created_for_fresh_ids() {
     let root = temp_root("newdoc");
-    // **跑完即删** ✓（第 835 轮；守卫绑在**测试体内**、绑**辅助函数返回的子目录** ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -243,7 +236,6 @@ fn new_document_honours_size_and_reports_created_for_fresh_ids() {
     process.request("initialize", json!({}));
     process.notify("notifications/initialized");
 
-    // ① 报告的三个尺寸：每个都用**全新 id** ⇒ 必须是"新建"，且三处尺寸一致。
     for (doc_id, width, height) in [
         ("fresh_3840", 3840u64, 2160u64),
         ("fresh_800", 800, 600),
@@ -265,7 +257,6 @@ fn new_document_honours_size_and_reports_created_for_fresh_ids() {
             (Some(width), Some(height)),
             "{made}"
         );
-        // 内存里的**真实尺寸** ✓（回执可能是照抄请求 ✓ ⇒ 要独立量一次 ✓）。
         let state = process.call_tool(
             "get_state",
             json!({"doc_id": doc_id, "preview_size": false, "include_objects": true}),
@@ -275,7 +266,6 @@ fn new_document_honours_size_and_reports_created_for_fresh_ids() {
             (Some(width), Some(height)),
             "{state}"
         );
-        // 磁盘 `meta.json` ✓。
         let meta_path = root.join("docs").join(doc_id).join("meta.json");
         let meta: Value = serde_json::from_str(
             &std::fs::read_to_string(&meta_path)
@@ -309,7 +299,6 @@ fn new_document_honours_size_and_reports_created_for_fresh_ids() {
     );
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
 
-    // ② 同 id、同样的尺寸 ⇒ 打开 ✓。
     let reopened = process.call_tool(
         "new_document",
         json!({"doc_id": "reuse", "width": 96, "height": 96}),
@@ -323,7 +312,6 @@ fn new_document_honours_size_and_reports_created_for_fresh_ids() {
         "{reopened}"
     );
 
-    // ④ **安全**：同 id、**不同的尺寸** ⇒ 不许被改尺寸 ✓、不许清空 ✓。
     let safe = process.call_tool(
         "new_document",
         json!({"doc_id": "reuse", "width": 640, "height": 480}),
@@ -335,7 +323,6 @@ fn new_document_honours_size_and_reports_created_for_fresh_ids() {
         (Some(96), Some(96)),
         "已存在的文档不许被改成 640×480：{safe}"
     );
-    // ③ 画过的东西还在 ✓ —— 用对象数说话 ✓。
     let state = process.call_tool(
         "get_state",
         json!({"doc_id": "reuse", "preview_size": false, "include_objects": true}),

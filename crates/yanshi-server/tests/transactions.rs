@@ -65,10 +65,8 @@ fn a_failed_write_inside_a_transaction_rolls_it_back() {
         let begun = registry.call(&mut ctx, "begin_transaction", &json!({}));
         assert_eq!(begun["ok"], json!(true), "{begun}");
         assert_eq!(begun["transaction"], json!(true), "{begun}");
-        // ① 一步**成功**的写 ✓。
         let drawn = registry.call(&mut ctx, "draw_stroke", &good_stroke("s1", 20.0));
         assert_eq!(drawn["ok"], json!(true), "{drawn}");
-        // ② 一步**失败**的写 ✓（空点列 ⇒ `draw_stroke` 拒绝 ✓）。
         let failed = registry.call(
             &mut ctx,
             "draw_stroke",
@@ -77,7 +75,6 @@ fn a_failed_write_inside_a_transaction_rolls_it_back() {
                              "color": {"r": 20, "g": 20, "b": 20, "a": 255}}}),
         );
         assert_eq!(failed["ok"], json!(false), "空点列应被拒绝：{failed}");
-        // ③ **回滚必须被报告** ✓（否则调用方以为只有这一步失败 ✗）。
         let rolled = failed
             .get("rolled_back")
             .cloned()
@@ -132,7 +129,6 @@ fn a_committed_transaction_keeps_its_atoms_as_one_changeset() {
         (changeset, ink(&mut workspace))
     };
     assert!(after > before, "收尾之后画面应保留（{before} → {after}）");
-    // **作为一个变更集整体撤销** ✓（这正是"事务同时是变更集"带来的好处 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let undone = registry.call(
@@ -178,7 +174,6 @@ fn a_failed_read_does_not_roll_back() {
             failed.get("rolled_back").is_none(),
             "读失败**不该**触发回滚：{failed}"
         );
-        // 事务仍然开着 ✓ ⇒ 还能继续写、还能正常收尾 ✓。
         let more = registry.call(&mut ctx, "draw_stroke", &good_stroke("s2", 60.0));
         assert_eq!(more["ok"], json!(true), "事务应仍然开着：{more}");
         let committed = registry.call(&mut ctx, "commit_transaction", &json!({}));
@@ -219,7 +214,6 @@ fn misuse_is_refused_with_a_reason() {
         );
         let begun = registry.call(&mut ctx, "begin_transaction", &json!({}));
         assert_eq!(begun["ok"], json!(true), "{begun}");
-        // 事务开着时再开**变更集**也应报错 ✓（它们共用同一个"打开"的槽位 ✓）。
         let changeset = registry.call(&mut ctx, "begin_changeset", &json!({}));
         assert_eq!(
             changeset["ok"],

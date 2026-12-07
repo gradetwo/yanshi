@@ -1,20 +1,9 @@
 #!/usr/bin/env node
-// **`export_png` 的路径守卫不许被 `..` 绕过**（第 1342 轮；外部 **X-01 P1 安全**）
 //
-// **⇒ 缺陷（我实测复现）**：
 //   `guarded_output_path` 的绝对路径分支只做 `Path::starts_with` 前缀匹配，**不归一化**
-//   ⇒ `/tmp/x/../../home/<user>/evil.png` 的组件前缀**确实是** `/tmp` ⇒ **放行**
-//   ⇒ 而 `fs::write` 会解释 `..` ⇒ **真的写到许可目录之外**（实测 `ok=true`、121 字节落盘）✗
 //
-// **⇒ 断什么**（5 条，覆盖「该拒的拒、该允的允、且拒绝时**没有**副作用）：
-//   ① `/tmp/x/../..` 穿越到家目录 ⇒ **必须拒**
-//   ② 许可外的绝对路径 ⇒ **必须拒**
-//   ③ 相对路径带 `..` ⇒ **必须拒**
-//   ④ 导出目录内的绝对路径 ⇒ **必须允**
-//   ⑤ 纯文件名 ⇒ **必须允**
 //   ⑥ ①②③ 拒绝之后，**越界位置不许有新文件**（拒绝必须是**真拒绝**，不是「写失败」）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -45,10 +34,8 @@ const exp = async (p) => {
   return x?.ok === true;
 };
 
-// **⇒ 越界目标**：家目录下的一个唯一名（①用穿越到它，②直接用绝对路径）
 const homeOut = path.join(os.homedir(), `dg_guard_${stamp}.png`);
 const homeOut2 = path.join(os.homedir(), `dg_guard2_${stamp}.png`);
-// **⇒ ① 的穿越写法**：`/tmp/x/../../<home 的相对部分>`（`/tmp` 下先建 `x`）
 const tmpX = "/tmp/x";
 try { (await import("node:fs")).mkdirSync(tmpX, { recursive: true }); } catch { /* 已有 */ }
 const homeRel = homeOut.replace(/^\//, "");
@@ -78,11 +65,6 @@ const accepted5 = await exp(`guard_ok_rel_${stamp}.png`);
 if (accepted5) ok("⑤ 纯文件名被接受");
 else bad("⑤ 纯文件名**必须**被接受");
 
-// ⑦ **系统临时目录内必须可写**（第 1347 轮；外部要的「规则稳定」）
-//   **⇒ 为什么单独断这条** ✗：外部的管线一直用 `/tmp/<RUN>/ws/exports/` 导出 ✓
-//     ⇒ 而它能过**不是因为 `--root`**，而是因为**允许根含系统临时目录** ✓
-//   ⇒ 若哪天这条被收紧（安全加固很自然会收紧它）⇒ **他们的管线会静默失败** ✗
-//   ⇒ 所以**用一条断言把它固定下来**：收紧就会红 ✓
 {
   const tmpDir = path.join(os.tmpdir(), `dg_guard_tmp_${stamp}`);
   try { (await import("node:fs")).mkdirSync(tmpDir, { recursive: true }); } catch { /* 已有 */ }

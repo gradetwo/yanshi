@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-// **「选区外零像素变化」判据** ✓（需求文档 P0-3 选区/蒙版 ✓）。
-// 文档给的理由很具体 ✓："想改脸，笔会画到背景上，只能靠坐标小心避开"✗。
 //
-// **先查了现状** ✓：`create_selection` / `delete_selection` / `list_selections` **都已有** ✓，
-// 但落笔路径里**只见画布越界、不见选区** ✗（`brush.rs` 里那个 `coverage(...)` 掩码更像**图层蒙版** ✓）
-// ⇒ 所以这条判据问的是："**建了选区之后，落笔真的会被裁住吗**" ✓。
 //
-// 判据（半边选区 + 一条横跨两半的笔触 ⇒ 答案确定 ✓）：
-//   ① 建一个只盖**左半**的矩形选区 ✓；
-//   ② 画一条**从最左到最右**的笔触 ✓；
-//   ③ **左半必须变** ✓（选区内的墨要落下 ✓）；
-//   ④ **右半必须一个字节都不变** ✓（选区外不许有墨 ✗）—— 这一条就是需求的核心 ✓。
 const base = process.argv[2];
 const docId = process.argv[3] || "sel1";
 if (!base) { console.error("用法: node scripts/tool-selection-clip.mjs <base-url> [docId]"); process.exit(2); }
@@ -37,17 +27,11 @@ const rightBefore = await shot(120, 80);
 const painted = await call("brush_stroke", {
   layer_id: "layer_default", brush: "classic-brush",
   points: [[10, 50, 0.6], [190, 50, 0.6]], size: 18, color: { r: 30, g: 60, b: 200, a: 255 },
-  // **显式裁剪** ✓：需求文档的接口就是 `brush_stroke(..., clip_to_selection)` ✓ ——
-  // 我上一版假设"建了选区就自动裁" ✗，那是**我自己的**设计选择 ✓，不是需求 ✓。
   clip_to_selection: "sel_judge",
 });
 if (painted.ok !== true) { console.log("  ✗ 落笔失败 ⇒ 判据无效 ⇒ " + JSON.stringify(painted.context || painted.error_code)); process.exit(1); }
 const leftAfter = await shot(10, 80);
 const rightAfter = await shot(120, 80);
-// **⇒ 取不到像素 ⇒ **前提不成立** ⇒ `exit 3`**（第 1616 轮；与 `tool-impasto-plateau` 同族）
-//   **⇒ 为什么**：原来 `exit(1)` ⇒ **CI 上看起来像"产品坏了"** ✗
-//     而它说的是"**量法没有对象**"（**例如服务没开 `--profile all`、`sample_colors` 不可用**）⇒
-//     **按本仓那条「判据的诚实在退出码」该是 3** ✓
 if (!leftBefore || !rightBefore || !leftAfter || !rightAfter) { console.log("  ⊘ 取不到像素 ⇒ **前提不成立**（**不是产品问题**）"); process.exit(3); }
 const changed = (a, b) => a.reduce((n, v, i) => (v !== b[i] ? n + 1 : n), 0);
 const leftDiff = changed(leftBefore, leftAfter);
@@ -61,8 +45,6 @@ if (selection.ok !== true) {
 }
 if (leftDiff === 0) failures.push("选区内也没落墨 ⇒ 判据无效或选区把整笔都挡了 ✗");
 if (rightDiff !== 0) failures.push(`选区外落了 ${rightDiff} 字节的墨 ⇒ 落笔没有认选区 ✗（需求的核心正是这一条）`);
-// **⑤ 传错名字时的报错必须可诊断** ✗**（外部 §77 表扬的正是这条 ✓**
-//    ⇒ **∴ 它**列出**全部现有选区**＋提示**也可用 `latest`**✗** ⇒ **∴ 而**没有**判据**守着**✗** ✓
 const badName = await call("brush_stroke", {
   layer_id: "layer_default", brush: "classic-brush",
   points: [[10, 50, 0.6], [190, 50, 0.6]], size: 18, color: { r: 30, g: 60, b: 200, a: 255 },

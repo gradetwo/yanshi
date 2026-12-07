@@ -42,10 +42,6 @@ fn stroke(data_extra: Value) -> Value {
 
 fn temp_file(name: &str) -> String {
     let dir = std::env::temp_dir().join(format!("yanshi_vector_test_{}", std::process::id()));
-    // **守卫不能放在这个辅助函数里** ✗（第 833 轮；CI 就是在这里红的 ✓）
-    //   **⇒ 缺陷**：`_cleanup` 在 `temp_file` 返回时立刻 drop ⇒ **把目录删了** ✗
-    //     ⇒ 后面 `export_png` 报 `写文件失败：…/vec.png ⇒ No such file or directory` ✓
-    //   **⇒ 修法**：守卫留给**测试函数**（它调用方 ✓），这里只返回路径 ✓。
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name).to_string_lossy().into_owned()
 }
@@ -55,7 +51,6 @@ fn vector_layer_end_to_end() {
     let doc = "doc_vec";
     let mut ws = workspace(doc);
 
-    // ① kind=vector 建层：返回与 list_layers 都如实报 vector（type 与 kind 同值 ✓）。
     let created = call(
         &mut ws,
         doc,
@@ -75,7 +70,6 @@ fn vector_layer_end_to_end() {
     assert_eq!(v1["type"], json!("vector"), "{v1}");
     assert_eq!(v1["kind"], json!("vector"), "{v1}");
 
-    // ② kind 与 type 冲突、不认识的 kind ⇒ 显式拒绝（不许猜 ✓）。
     let conflict = call(
         &mut ws,
         doc,
@@ -91,7 +85,6 @@ fn vector_layer_end_to_end() {
     );
     assert_eq!(banana["ok"], json!(false), "{banana}");
 
-    // ③ 老写法零变化：不带 type/kind 建层 ⇒ raster；type=vector 也行 ✓。
     let plain = call(&mut ws, doc, "create_layer", json!({"layer_id": "r1"}));
     assert_eq!(plain["layer_type"], json!("raster"), "{plain}");
     let by_type = call(
@@ -102,7 +95,6 @@ fn vector_layer_end_to_end() {
     );
     assert_eq!(by_type["layer_type"], json!("vector"), "{by_type}");
 
-    // ④ 矢量层上画 3 笔合法矢量笔 ✓。
     for (id, y) in [("s1", 40.0), ("s2", 100.0), ("s3", 180.0)] {
         let drawn = call(
             &mut ws,
@@ -117,7 +109,6 @@ fn vector_layer_end_to_end() {
         assert_eq!(drawn["ok"], json!(true), "{id}: {drawn}");
     }
 
-    // ⑤ 不可矢量化的笔参数 ⇒ 整笔拒绝、理由点名（jitter / 无 CSS 的混合模式 ✓）。
     let jittered = call(
         &mut ws,
         doc,
@@ -165,7 +156,6 @@ fn vector_layer_end_to_end() {
         "像素擦除同样应被守卫拦下：{guarded_erase}"
     );
 
-    // ⑦ 命中测试：s2 的脊线正中命中、正上方远处不命中 ✓。
     let hit = call(
         &mut ws,
         doc,
@@ -183,7 +173,6 @@ fn vector_layer_end_to_end() {
     );
     assert_eq!(miss["count"], json!(0), "{miss}");
 
-    // ⑧ 矢量橡皮竖切 s2：截成两段（原对象保留左段 + 新建一段）、其余两笔不动 ✓。
     let erased = call(
         &mut ws,
         doc,
@@ -203,7 +192,6 @@ fn vector_layer_end_to_end() {
     );
     let created_id = counts["created_object_ids"][0].as_str().unwrap().to_owned();
 
-    // 段的位置恒等式：原对象整段在切口左侧、新段整段在切口右侧 ✓。
     let original = call(&mut ws, doc, "get_object", json!({"object_id": "s2"}));
     let original_max_x = original["data"]["points"]
         .as_array()
@@ -240,9 +228,7 @@ fn vector_layer_end_to_end() {
     );
     assert_eq!(wrong_hit["ok"], json!(false), "{wrong_hit}");
 
-    // ⑩ 导出：PNG 正常落盘；SVG 里 4 笔全计入原生直出、事后转换 0 ✓。
     let png_path = temp_file("vec.png");
-    // **删目录的守卫绑在测试里** ✓（辅助函数返回时不能删 ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -265,7 +251,6 @@ fn vector_layer_end_to_end() {
     assert_eq!(svg["strokes_vector"], json!(0), "{svg}");
     assert_eq!(svg["strokes_raster"], json!(0), "{svg}");
 
-    // ⑪ 两次 export_svg 逐字节一致（确定性不回归 ✓）。
     let first_bytes = std::fs::read(&svg_path).unwrap();
     let svg_path2 = temp_file("vec2.svg");
     let svg2 = call(&mut ws, doc, "export_svg", json!({"path": svg_path2}));
@@ -274,8 +259,6 @@ fn vector_layer_end_to_end() {
     assert_eq!(first_bytes, second_bytes, "两次导出的 SVG 必须逐字节一致");
     assert!(!first_bytes.is_empty());
 
-    // ⑫ `export_svg` 回执带 `sha256`（与 `export_png` 对齐 ✓）：两次导出同一哈希，
-    //   且与落盘文件的实际哈希一致 ⇒ 调用方不必读文件就能断言确定性 ✓。
     let expect_sha256 = yanshi_core::BlobHash::from_bytes(&first_bytes).to_string();
     assert_eq!(svg["sha256"], json!(expect_sha256), "{svg}");
     assert_eq!(svg2["sha256"], json!(expect_sha256), "{svg2}");

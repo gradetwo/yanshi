@@ -153,7 +153,6 @@ fn a_deleted_selection_id_can_be_reused() {
     };
     assert_eq!(deleted["ok"], json!(true), "删除应成功：{deleted}");
 
-    // **删除必须是"列表里没有"** ✓（否则下面的重建就没有自相矛盾的参照物 ✓）。
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_selections", &json!({}))
@@ -164,7 +163,6 @@ fn a_deleted_selection_id_can_be_reused() {
         "删除后不该再列出该选区：{listed}"
     );
 
-    // 同一个 id **重建必须成功** ✓（本条就是回归点 ✗：修复前这里 ok:false）。
     let again = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -185,7 +183,6 @@ fn a_deleted_selection_id_can_be_reused() {
     };
     assert_eq!(relisted["count"], json!(1), "重建后应重新列出：{relisted}");
 
-    // 但**存活**的那一个仍须拒绝重名 ✗ —— 否则就是无声覆盖用户正在用的选区 ✓。
     let duplicate = {
         let mut ctx = context(&mut workspace);
         registry.call(

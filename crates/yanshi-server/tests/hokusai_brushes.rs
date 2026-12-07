@@ -28,7 +28,6 @@ fn brush_json(name: &str) -> String {
 fn a_vendored_mypaint_brush_parses() {
     let json = brush_json("2B_pencil.myb");
     let brush: Brush = myb::from_str(&json).expect("vendored 的 .myb 应当能解析");
-    // **往返** ✓：写回去还能再读回来 ✓（Hokusai 自称 round-trip safe ✓ ⇒ 这里只验"能读回"✓）。
     let again = myb::to_string_pretty(&brush).expect("应当能再序列化");
     let _: Brush = myb::from_str(&again).expect("序列化结果应当仍能解析");
 }
@@ -40,7 +39,6 @@ fn a_vendored_brush_actually_paints_onto_a_surface() {
     let brush: Brush = myb::from_str(&json).expect("应当能解析");
     let mut state = BrushState::default();
     let mut surface = MemSurface::new();
-    // 第一笔只播种位置 ✓（Hokusai 的语义 ✓），后续每笔才产生 dab ✓。
     let mut pressure = 0.0_f32;
     for step in 0..24 {
         let x = 30.0 + step as f32 * 6.0;

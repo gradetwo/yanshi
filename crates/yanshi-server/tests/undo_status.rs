@@ -51,7 +51,6 @@ fn undo_status_is_read_only_and_reports_a_number() {
     let mut ctx = context(&mut workspace);
     let before = atom_count(&mut ctx);
 
-    // ① 空文档 ⇒ 0（**不是** null、**不是**缺失）
     let first = registry().call(&mut ctx, "get_undo_status", &json!({}));
     let remaining = first
         .get("remaining_gestures")
@@ -62,7 +61,6 @@ fn undo_status_is_read_only_and_reports_a_number() {
         "空文档应当报 0 笔可撤销（实得 {remaining}）⇒ {first}"
     );
 
-    // ② 连查两次 ⇒ 完全相同（它不消耗任何东西）
     let second = registry().call(&mut ctx, "get_undo_status", &json!({}));
     assert_eq!(
         first.get("remaining_gestures"),

@@ -133,7 +133,6 @@ fn textured_fill_takes_each_pixel_from_the_source_instead_of_an_average() {
         .and_then(|texture| texture.get("source_gap_px"))
         .and_then(Value::as_f64)
         .unwrap_or_else(|| panic!("响应没说纹理生效：{filled}"));
-    // 两个矩形在 x 与 y 上各相距 24px ⇒ 欧氏距离 24√2。
     let expected = 24.0_f64.hypot(24.0);
     assert!(
         (gap - expected).abs() < 0.1,
@@ -160,7 +159,6 @@ fn textured_fill_takes_each_pixel_from_the_source_instead_of_an_average() {
         }
         out
     };
-    // x=34 ⇒ 源里 x=2 ⇒ **红**；x=60 ⇒ 源里 x=4 ⇒ **蓝**（8px 平铺 ✓）。
     let left = at(0);
     let right = at(1);
     assert!(
@@ -195,9 +193,6 @@ fn textured_fill_says_why_when_the_source_is_unimplemented_or_too_close() {
     let mut ctx = context(&mut workspace);
     let layer = first_layer(&mut ctx);
 
-    // ② **`region` 现在可实现**（第 2680 轮）⇒ 这里的负例换成"**缺 `source`**"：
-    //    静默当"没有纹理"仍是本仓头号病症 ✗ ⇒ 缺什么就要点名什么 ✓。
-    //    （`region` 的正例见本文件最后一条 `a_region_texture_snapshots_...` ✓）
     let region = json!({
         "layer_id": layer,
         "shape": {"type": "rect", "x": 32, "y": 32, "w": 32, "h": 32},
@@ -210,7 +205,6 @@ fn textured_fill_says_why_when_the_source_is_unimplemented_or_too_close() {
         "缺 `source` 时必须同时点名 region 与 source（缺什么就说缺什么）：{message}"
     );
 
-    // ③ 源离目标太近且 min_distance 要求更远 ⇒ 报错**点名** min_distance。
     let too_close = json!({
         "layer_id": layer,
         "shape": {"type": "rect", "x": 32, "y": 32, "w": 32, "h": 32},
@@ -230,8 +224,6 @@ fn textured_fill_says_why_when_the_source_is_unimplemented_or_too_close() {
         "错误必须点名 min_distance 与实测间距：{message}"
     );
 
-    // ④ **`min_distance_from_target` 是同一个东西的另一种拼写** ✓（外部提案里写的就是它 ✓）：
-    // 只收 `min_distance` 会让"照他们文档写"的调用**静默不拦** ✗ ⇒ 两种拼写都要生效 ✓。
     let alias = json!({
         "layer_id": layer,
         "shape": {"type": "rect", "x": 32, "y": 32, "w": 32, "h": 32},
@@ -254,8 +246,6 @@ fn textured_fill_says_why_when_the_source_is_unimplemented_or_too_close() {
 
 #[test]
 fn textured_fill_does_not_require_a_colour() {
-    // **传了 texture 就不该再要 `color`** ✓（外部第 12 次实测：「color 仍必填（被 texture 覆盖）」✗
-    // ⇒ 那个参数一个像素都用不到，却卡住调用 ✓）。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -292,9 +282,6 @@ fn textured_fill_does_not_require_a_colour() {
 
 #[test]
 fn a_png_texture_is_accepted_and_the_effective_mime_is_recorded() {
-    // **外部第 74 次实测的那个坑** ✓：拿 PNG 当 `texture.blob_hash`（且不写 mime_type）
-    // ⇒ 原来 `fill_region` 回 `ok:true`，**之后**渲染/导出才失败，错误里只有 blob_hash ✗。
-    // 现在：字节头是 PNG 签名 ⇒ **自动认出** ✓、把 `image/png` **写进文档** ✓、并**立刻**校验尺寸 ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let png = yanshi_render::png::encode_png(8, 8, &source_bytes()).expect("编码 PNG");
     let hash = workspace
@@ -336,7 +323,6 @@ fn a_png_texture_is_accepted_and_the_effective_mime_is_recorded() {
         Some("image/png"),
         "生效的 MIME 必须回显成 image/png（自动认出的结果）：{filled}"
     );
-    // **渲染侧也必须真能解** ✓：这条正是他们失败的下一步（渲染/导出时才解码）。
     let rendered = registry().call(
         &mut ctx,
         "render_region",
@@ -347,7 +333,6 @@ fn a_png_texture_is_accepted_and_the_effective_mime_is_recorded() {
         Some(true),
         "PNG 纹理的文档必须能渲染（他们的失败点就在这里）：{rendered}"
     );
-    // **而且要真的把源图颜色搬过来** ✓（否则"渲染成功"也可能只是形状被跳过 ⇒ 一片白 ✗）。
     let samples = registry().call(
         &mut ctx,
         "sample_colors",
@@ -383,7 +368,6 @@ fn a_png_texture_is_accepted_and_the_effective_mime_is_recorded() {
 
 #[test]
 fn a_truncated_raw_texture_is_rejected_here_with_the_byte_counts() {
-    // **早报错** ✓：字节数 ≠ w×h×4 时必须在 `fill_region` 就拒绝，并写出**两个数**与补救办法。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let truncated = vec![0u8; 100]; // 8×8×4 = 256 ⇒ 差 156 字节
     let hash = workspace
@@ -424,10 +408,6 @@ fn a_truncated_raw_texture_is_rejected_here_with_the_byte_counts() {
 
 #[test]
 fn a_path_shaped_texture_fill_only_covers_the_path_not_its_bbox() {
-    // **外部第 75 次的新发现** ✓：用 `rect` 填洞会把**洞外的像素**也刷掉
-    // （他们实测 ①=29.77 ⇒ 天空/草地被外包矩形盖掉 ✓）⇒ 要只填洞内必须用 **`path`** 形状 ✓。
-    // 本测试就是他们"下一步"要打的那一调：`fill_region(shape=path, texture=bitmap)` ✓，
-    // 并且**同时**验证"只盖 path、不盖它的外包矩形"（否则 rect 也过 ✓ ⇒ 又变成那个坑 ✗）。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -441,14 +421,6 @@ fn a_path_shaped_texture_fill_only_covers_the_path_not_its_bbox() {
     let mut ctx = context(&mut workspace);
     let layer = first_layer(&mut ctx);
     // 三角形 (16,16)-(56,16)-(36,56)：质心 ≈ (36,29) 在形内；
-    // **(52,48)** 在**外接盒内（16..56）但形外**（该 y 上三角形只占 x≈32..40）⇒ 这一条才有鉴别力✓。
-    // ⇒ 注意：**别取太靠边的点** —— `sample_colors` 会把"落在渲染区之外"的点标成
-    //   `outside:true` 且 `rgba:null` ✓（我第一次取 (70,70) 就是这样 ✗）。
-    // ⇒ 我第一版取的 **(34,34)** 其实**在三角形里**（它离顶点 (32,32) 很近）✗ ⇒ 断言写错了 ✓
-    //   （与第 904 轮那次「采样点落在矩形里」是同一类错 ✓ —— 采样点要**先算边界** ✓）。
-    // ⚠️ 文档是 **64×64**（本文件的 `new_document` 助手 ✓）⇒ **形状与采样点都必须落在里面** ✗
-    //   我第一版用了 (32,32)-(72,32)-(52,72) ＋ 采样 (68,55) ⇒ **点出了画布** ⇒
-    //   `sample_colors` 回 `outside:true`、`rgba:null` ✗（**又是"采样点先算边界"** ✓ —— 这次边界是**画布** ✓）。
     let triangle = json!({
         "kind": "path",
         "subpaths": [{
@@ -497,13 +469,11 @@ fn a_path_shaped_texture_fill_only_covers_the_path_not_its_bbox() {
         }
         out
     };
-    // ① **形内**必须吃到源纹理（红或蓝 ⇒ 只要不是白底就行）。
     let inside = rgba(0);
     assert!(
         inside[0] > 200 || inside[2] > 200,
         "三角形内部必须填上源纹理（红/蓝）⇒ 实测 {inside:?}"
     );
-    // ② **外接盒里、形外**的那一点必须**仍是白底** ⇒ 否则就是又用了 rect（他们踩的那个坑 ✗）。
     let corner = rgba(1);
     assert_eq!(
         corner,
@@ -550,13 +520,7 @@ fn repeated_pairs(row: &[[u64; 4]], period: usize) -> (usize, usize) {
 
 #[test]
 fn jitter_zero_tiles_exactly_and_jitter_one_breaks_the_period() {
-    // **外部第 76 次实测** ✓：`fill_region(shape=path, texture=bitmap)` 通了（①=0.33 ✓），
-    // 而**源块被原样平铺几十次 ⇒ 视觉上是「墙纸」** ✗ ⇒ 他们要 `texture.jitter` ✓。
     // 本判据钉两件**结构**事（不断像素数）：
-    //   ① `jitter` 缺省 ⇒ **横向 `period=8` 的每一对必须逐字节相同** ✓（= 旧行为，不许被扰动 ✓）
-    //   ② `jitter=1` ⇒ **至少有一对不再相同** ✓（= 周期真的被打散了 ✓）
-    // 两件事**成对**才有意义：只断 ② 的话，"永远加确定性噪声"也能过 ✗；
-    // 只断 ① 的话，"jitter 被忽略"也能过 ✗。
     for (jitter, expect_periodic) in [(None, true), (Some(1.0), false)] {
         let mut workspace = Workspace::in_memory(DocumentSettings::default());
         let hash = workspace
@@ -620,7 +584,6 @@ fn jitter_zero_tiles_exactly_and_jitter_one_breaks_the_period() {
 
 #[test]
 fn jitter_out_of_range_is_rejected_by_name() {
-    // 越界不许静默夹：渲染侧拒绝会变成 `unsupported` 警告 ＋ 一个像素都不画 ⇒ 那是静默降级 ✗。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -657,8 +620,6 @@ fn jitter_out_of_range_is_rejected_by_name() {
 
 #[test]
 fn a_small_source_block_warns_about_repeating_its_features() {
-    // **外部第 78 次实测的"图案重复"** ✓：`jitter` 生效了（错开网格 ✓），但**源块里的特征**
-    // （红花／裙摆残影）被**反复复制** ⇒ 他们的结论是「选源三原则：小 30~50px／同质／离洞 ≥25px」✓。
     // **工具能算的**：目标面积 ÷ 源面积 ≈ 要复制多少次 ✓ ⇒ **超过 ~12 次就提醒** ✓（只提醒、不改行为 ✓）。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
@@ -673,7 +634,6 @@ fn a_small_source_block_warns_about_repeating_its_features() {
     let mut ctx = context(&mut workspace);
     let layer = first_layer(&mut ctx);
 
-    // ① 大目标 ＋ 8×8 源 ⇒ 平铺约 150 次 ⇒ 必须**提醒**。
     let big = registry().call(
         &mut ctx,
         "fill_region",
@@ -716,7 +676,6 @@ fn a_small_source_block_warns_about_repeating_its_features() {
         "小源块铺进大目标必须提醒（特征会被复制 ＋ 给三条选源建议）⇒ {warnings:?}"
     );
 
-    // ② 小目标 ＋ 大源块 ⇒ **不许**出现这条提醒（否则提醒就没有鉴别力 ✗）。
     let small = registry().call(
         &mut ctx,
         "fill_region",
@@ -745,9 +704,6 @@ fn a_small_source_block_warns_about_repeating_its_features() {
 
 #[test]
 fn a_region_texture_snapshots_the_document_instead_of_being_unsupported() {
-    // **外部第 71~78 次一直撞的那条**「`texture.type:"region"` 未实现」✗：
-    // 他们真正要的是"**从已经有颜色的地方取纹理**"✓ ⇒ 现在把它**就地拍成位图** ✓
-    // （逐像素取源、平铺、`jitter`、`min_distance` 全部继承 ✓，而且**字节进了文档引用的 blob** ⇒ 重放确定 ✓）。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     {
         let mut ctx = context(&mut workspace);
@@ -808,7 +764,6 @@ fn a_region_texture_snapshots_the_document_instead_of_being_unsupported() {
         Some(true),
         "响应必须说明「这次是就地拍下来的」：{filled}"
     );
-    // **逐像素取源**：目标左半红、右半蓝（平均会变紫 ⇒ 这条红）。
     let samples = registry().call(
         &mut ctx,
         "sample_colors",
@@ -843,9 +798,6 @@ fn a_region_texture_snapshots_the_document_instead_of_being_unsupported() {
 
 #[test]
 fn a_misspelled_texture_key_is_rejected_with_the_available_ones() {
-    // **外部 `bug_report.md` BUG-15 残留**：子对象里的**拼写错误被静默忽略** ✗
-    // ⇒ 用户以为设了、其实没设 ✓（最典型：`blobhash` vs `blob_hash` ✓）。
-    // 本判据钉：**未知键必须响亮** ＋ 给出**可用键清单** ＋（拼写近的）**近似提示** ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -889,9 +841,6 @@ fn a_misspelled_texture_key_is_rejected_with_the_available_ones() {
 
 #[test]
 fn a_region_texture_keeps_the_jitter_knob() {
-    // **"旋钮原样带过去"必须有判据** ✓：`region` 转换时若不转发 `jitter`／`min_distance`，
-    // 用户会**静默失去护栏** ✗（这正是本仓最恨的那类）⇒ 本判据钉 `jitter` 这一半：
-    // 同源同目标，`jitter=0` ⇒ 相距 8px 的每一对相同 ✓；`jitter=1` ⇒ 至少一对不同 ✓。
     for (jitter, expect_periodic) in [(0.0, true), (1.0, false)] {
         let mut workspace = Workspace::in_memory(DocumentSettings::default());
         {
@@ -960,11 +909,6 @@ fn a_region_texture_keeps_the_jitter_knob() {
 
 #[test]
 fn a_region_texture_can_be_scoped_to_one_layer() {
-    // **外部第 80 次那类用法** ✓：`ref` 单独一层 ⇒ 想从**那一层**取纹理，
-    // 而**不想**把"自己画的底"也拍进去 ✓。`region` 原来只会拍**整幅合成** ✗。
-    // 构型：L_ref 上有**左红右蓝**；L_top 在**同一块区域**盖一层**绿** ⇒
-    //   · `layer_id:"L_ref"` ⇒ 目标必须是**红/蓝** ✓
-    //   · 不给 `layer_id` ⇒ 目标是**绿**（合成 ✓）⇒ 两条互相排斥 ⇒ 判据有鉴别力 ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     {
         let mut ctx = context(&mut workspace);
@@ -1019,7 +963,6 @@ fn a_region_texture_can_be_scoped_to_one_layer() {
         "前置：L_top 盖绿失败：{green}"
     );
 
-    // ① **按层取** ⇒ 红/蓝（不是绿 ✓）
     let scoped = registry().call(
         &mut ctx,
         "fill_region",
@@ -1060,9 +1003,6 @@ fn a_region_texture_can_be_scoped_to_one_layer() {
 
 #[test]
 fn a_misspelled_shape_key_is_rejected_too() {
-    // **实测过的静默忽略** ✗：`{"type":"rect","x":4,"y":4,"w":8,"h":8,"fether":3}`
-    // 在旧版上**返回 ok:true** ⇒ 用户以为羽化 3px 生效了，实际一个字都没读 ✓。
-    // （与 `bug_report.md` BUG-15 同族：拼错的键**不许**静默忽略 ✓）
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     {
         let mut ctx = context(&mut workspace);
@@ -1095,10 +1035,6 @@ fn a_misspelled_shape_key_is_rejected_too() {
 
 #[test]
 fn texture_mode_patch_synthesises_instead_of_tiling() {
-    // **外部第 81 次的正式需求**：平铺夹在「源块大 ⇒ 周期」与「源块小 ⇒ 块边界密集」之间 ✗
-    // ⇒ `mode:"patch"` 做**合成**（选块＋重叠过渡 ✓）。判据用**他们提的自相关思路**的构造版 ✓：
-    // ① `tile` ⇒ 相距 8px（源块宽）的采样对**全部相同** ✓（= 周期峰 ✓，对照组 ✓）；
-    // ② `patch` ⇒ **至少一对不同** ✓（没有周期峰 ✓），且目标**必须有墨**（不是空白 ✓）。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1163,12 +1099,6 @@ fn texture_mode_patch_synthesises_instead_of_tiling() {
 
 #[test]
 fn seam_min_error_makes_a_hard_cut_while_linear_blends() {
-    // **外部第 81 次点名要的 `seam:"min_error"`** ✓：重叠区不再按距离过渡 ✓
-    // （**按行贪心**地找"新块 vs 旧像素"SSD 最小的那一列切 ✓；带平滑约束的 DP 还没做 ✗）。
-    // **判据要断"缝的性质"，不是断"两次输出不同"** ✗ —— 后者会被"对象 id 不同 ⇒ 种子不同"
-    // 混淆 ✓（我第一版就是这么写的，变异**竟然通过** ⇒ 说明它根本没在验 seam ✓）。
-    // 源图只有**红/蓝**两种颜色 ⇒ **混合**（linear）会产生**中间色** ✓，
-    // 而**硬切**（min_error）只会出现红或蓝 ✓ ⇒ 数"非纯色像素"即可分辨 ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1212,7 +1142,6 @@ fn seam_min_error_makes_a_hard_cut_while_linear_blends() {
             .iter()
             .filter(|rgba| {
                 let inked = **rgba != [255, 255, 255, 255];
-                // 纯红 / 纯蓝 之外的有墨像素 = **混过色** ✓
                 inked && **rgba != [255, 0, 0, 255] && **rgba != [0, 0, 255, 255]
             })
             .count();
@@ -1232,7 +1161,6 @@ fn seam_min_error_makes_a_hard_cut_while_linear_blends() {
 
 #[test]
 fn a_tiny_patch_candidate_pool_warns_about_checkerboards() {
-    // **外部第 81 次实测**：源区 44×34 铺进 230×400 的洞 ⇒ **候选太少** ⇒ 棋盘格 ＋ 人形 ✗
     // ⇒ 工具必须**当场提醒**（只提醒、不改行为 ✓）：候选池 = `(w-patch+1)×(h-patch+1)` ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
@@ -1246,7 +1174,6 @@ fn a_tiny_patch_candidate_pool_warns_about_checkerboards() {
     }
     let mut ctx = context(&mut workspace);
     let layer = first_layer(&mut ctx);
-    // 8×8 源 ＋ patch 6 ⇒ 池只有 3×3 = 9 ⇒ 必须提醒 ✓
     let patch_fill = registry().call(
         &mut ctx,
         "fill_region",
@@ -1285,7 +1212,6 @@ fn a_tiny_patch_candidate_pool_warns_about_checkerboards() {
         joined.contains("候选池") && joined.contains("patch"),
         "候选池太小必须提醒（名字要能被搜到）⇒ {warnings:?}"
     );
-    // **对照组**：`mode:"tile"` **不许**出这条（提醒只属于 patch ✓）
     let tiled = registry().call(
         &mut ctx,
         "fill_region",
@@ -1318,9 +1244,6 @@ fn a_tiny_patch_candidate_pool_warns_about_checkerboards() {
 
 #[test]
 fn the_min_error_seam_stays_continuous_between_adjacent_rows() {
-    // **DP 的牙齿** ✓：外部第 81 次点名要 `seam:"min_error"` 就是为了**接缝连续**（不打折）✓。
-    // 按行贪心版**每行独立挑列** ⇒ 相邻行的切点可以**跳** ✗；DP 加了三邻域约束 ⇒ `|Δ| ≤ 1` ✓。
-    // 构型：源图红/蓝两色 ⇒ 每行从红切到蓝一次 ✓ ⇒ 切点列可直接量出来 ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1359,7 +1282,6 @@ fn the_min_error_seam_stays_continuous_between_adjacent_rows() {
         "应当成功：{filled}"
     );
 
-    // 切点 = 该行**第一次**与行首颜色不同的下标 ✓
     let cut_of = |row: &[[u64; 4]]| -> Option<usize> {
         let first = row.first().copied()?;
         row.iter().position(|rgba| *rgba != first)
@@ -1388,11 +1310,7 @@ fn the_min_error_seam_stays_continuous_between_adjacent_rows() {
 
 #[test]
 fn patch_mode_has_no_periodic_peak_at_several_shifts() {
-    // **外部第 81 次提议的第一条判据**（自相关）✓ 的构造版：
-    // 平铺在**源块宽的整数倍**位移上必然出现「峰」✓ ⇒ 而合成必须**在每个位移上都没有峰** ✓。
     // 判据断结构量：横向 32 个采样点在位移 **4 / 8 / 12** 上，
-    //   · `tile` ⇒ 位移 8 全同（= 峰）✓ 对照组
-    //   · `patch` ⇒ 三个位移上的**全同比都远低于 1** ✓（无峰）
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1431,8 +1349,6 @@ fn patch_mode_has_no_periodic_peak_at_several_shifts() {
             "mode={mode} 应当成功：{filled}"
         );
         let row = row_alpha_and_colour(&mut ctx, 6, y + 8, 24); // 全在填充区内 ✓（32 会吃到画布外的白 ✗）
-                                                                // **位移不能是块步长（`patch-overlap = 3`）的倍数** ✗：12 与 3 对齐 ⇒ 会与"块网格"混叠
-                                                                // ⇒ 那测的是网格，不是周期峰 ✓（实测：位移 12 上全同 1.0 ⇒ 判据自己假红 ✗）。
         [5usize, 7, 8, 11]
             .iter()
             .map(|shift| {
@@ -1465,8 +1381,6 @@ fn patch_mode_has_no_periodic_peak_at_several_shifts() {
 
 #[test]
 fn the_response_echoes_the_mode_and_seam_that_ran() {
-    // **"看起来设了、实际没生效"** ✗ 是这一场反复出现的形态 ✓ ⇒ 合成的两个旋钮也必须回显 ✓：
-    // 调用方要能从响应里分辨「跑的是平铺还是合成」「缝是 linear 还是 min_error」✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1526,11 +1440,7 @@ fn the_response_echoes_the_mode_and_seam_that_ran() {
 
 #[test]
 fn the_same_texture_and_region_synthesise_the_same_content_anywhere() {
-    // **同一源 ＋ 同一参数 ⇒ 同一图案** ✓（第 411 轮）：种子不再含对象 id ✓
-    //   ⇒ 这是外部第 81 次**第二条判据（形状泄漏）**的**前提** ✓：
-    //     圆与方各跑一次，**内部本该逐像素相同** ✓ ⇒ 不同才说明形状漏进了纹理 ✓。
     // 判据断结构量：同一文档里**两处不同位置**用**同一纹理同一参数**填，
-    // 取**相对位置一致**的两行 ⇒ 必须**逐像素相同** ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1580,12 +1490,6 @@ fn the_same_texture_and_region_synthesise_the_same_content_anywhere() {
 
 #[test]
 fn the_shape_does_not_leak_into_the_synthesised_texture() {
-    // **外部第 81 次提的第二条判据（形状泄漏）** ✓：
-    // 「把目标形状换成圆形与方形各跑一次 ⇒ 两次结果的**内部差异图**不许呈现目标形状」✓。
-    // **构造版**：同一个文档里，方形与圆形各填一次**同一纹理、同一参数** ✓；
-    // 取**相对 bbox 原点相同**的若干**内部**采样点 ✓ ⇒ 两边必须**逐像素相同** ✓
-    // （种子只由源＋参数决定 ✓；合成按 bbox 的固定网格推进 ✓ ⇒ 内部历史相同 ⇒ 输出必须相同 ✓）。
-    // **若形状漏进纹理**：两次内部的块选择会因"已填邻域不同"而分叉 ⇒ 采样点会不同 ⇒ 红 ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1624,7 +1528,6 @@ fn the_shape_does_not_leak_into_the_synthesised_texture() {
             "应当成功：{filled}"
         );
     };
-    // 方形 bbox 原点 (2,2)、圆形 bbox 原点 (34,2) ⇒ 相对原点相同的内部采样点 ✓
     fill(json!({"type": "rect", "x": 2, "y": 2, "w": 30, "h": 30}));
     fill(json!({"type": "ellipse", "cx": 49.0, "cy": 17.0, "rx": 15.0, "ry": 15.0}));
     let offsets = [(8i32, 8i32), (12, 10), (16, 14), (10, 18)];
@@ -1658,10 +1561,6 @@ fn the_shape_does_not_leak_into_the_synthesised_texture() {
 
 #[test]
 fn brightness_matching_is_refused_because_it_cannot_see_the_wall() {
-    // **第 435 轮：从"接受"退回"拒绝"** ✓ —— 依据是实测，不是口味 ✓：
-    // 探针打出同一次填充渲染**多趟**，**整层那一趟** `ref=true` ✓、**对象级那一趟** `ref=false` ✗，
-    // 而采样/导出读的是**后一趟** ⇒ 亮度项**实际不参与**（实测「开/关同数」85.0/85.0 ✗）。
-    // ⇒ 给它一个"看起来有用、实际不生效"的旋钮 ✗ 是本仓最恨的形态 ⇒ **拒绝并说清原因** ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1697,7 +1596,6 @@ fn brightness_matching_is_refused_because_it_cannot_see_the_wall() {
         message.contains("对象级") || message.contains("多趟"),
         "必须说清**为什么**（多趟渲染／对象级那趟读不到）⇒ {message}"
     );
-    // **对照组**：`false`/不传 ⇒ 照常可用 ✓
     let ok = registry().call(
         &mut ctx,
         "fill_region",
@@ -1722,9 +1620,6 @@ fn brightness_matching_is_refused_because_it_cannot_see_the_wall() {
 
 #[test]
 fn a_brightness_ramp_makes_the_synthesis_follow_it() {
-    // **外部第 82 次的核心判据** ✓（第 437 轮实现路线）：调用方给出亮度渐变 ⇒
-    // 合成结果必须**沿该渐变走** ✓ —— 量法：左半平均亮度 **<** 右半 ✓，
-    // 且两半各自的标准差 **> 0** ✓（**不许出现"一整块均匀亮度"** ✗ —— 那正是他们要避免的"人形"）。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1830,7 +1725,6 @@ fn a_non_numeric_brightness_ramp_bound_is_refused_at_commit() {
         detail.contains("at_start") && detail.contains("必须是数字"),
         "要点名字段与类型要求：{detail}"
     );
-    // 合法的数字边界照常通过（拒绝只针对**不是数**的 ✓）。
     let accepted = registry().call(
         &mut ctx,
         "fill_region",

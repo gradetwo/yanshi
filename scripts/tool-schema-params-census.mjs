@@ -13,7 +13,6 @@
 //      ∪ 工具名 ∪ 判据内显式 allowlist）；任一名字无处可落 ⇒ 红，并报工具名与位置。
 //      （两级帮助：语料取自 `GET /api/tools/{name}` 的完整契约，不是精简清单。）
 //   ② brush_params 全规范名试传：66 个规范名（动态取）+ 4 个语义别名，逐个经
-//      brush_stroke 的 brush_params 试传 ⇒ 都不再报"没有这个规范名"（直接证明
 //      校验接受集与文案口径一致；ok:true 为接受，零墨等其它失败也算接受——
 //      名字已过校验，画不画得出是另一回事）。
 //   ③ 期 1 动过的工具全在普查里：brush_stroke / medium_stroke / batch /
@@ -26,8 +25,6 @@
 //   ④ `dabs_per_radius` 在全表文案里 0 次出现（已知已修的例子，回归 guard）。
 //   ⑤ 恒等式：已分类 + 未分类 == 抽到的反引号名总数，且总数 > 0、未分类 == 0。
 //
-// **变异**：把 `dabs_per_radius` 加回 brush_params 文案 ⇒ ①④ 红；往任意文案里
-// 加一个假名（如 nosuch_param_xyz）⇒ ① 红；把候选名改成假名 ⇒ ② 红。
 //
 // 用法：node scripts/tool-schema-params-census.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);
@@ -69,7 +66,6 @@ const ALLOWLIST = {
     "base_value", "bytes_per_atom_avg", "server_rss_mb",
     // **报告 5/6 §2 #1 跟进**：`describe_canvas` 的回执字段 `estimated_memory_bytes`
     //   （`tools.rs` 写进回执 JSON；同工具的 `server_rss_mb`／`bytes_per_atom_avg`
-    //   已在 response 集里，同一类 ⇒ 按规则逐个补，不放通配）。
     "estimated_memory_bytes", "has_more",
     "next_offset", "next_since", "truncated", "thumb_url", "clamped_pixels",
     "effective_margin", "effective_sample_stride", "field_range",
@@ -79,24 +75,18 @@ const ALLOWLIST = {
     "image_skipped", "anchors", "clipped", "rendered_region",
     "requested_region", "tag_source", "tags", "warnings", "pressure_sensitive",
     "pressure_settings", "image_file",
-    // **P2-10（期 2）**：dodge_burn_setup 的回执字段（`masks` 里按角色的蒙版 id 数组）✓
     "mask_ids",
     // **D1（期 2b）**：`batch` 的 `stroke_evidence` 摘要字段 + 它组装的取证字段
-    //   （`ink_mass` / `max_channel_delta` 是 `brush_stroke` 回执本来的字段 ✓；
-    //    `paint_delta` 是 `medium_stroke` 回执的同义字段 ✓；此前都没进过文案）。
     "stroke_evidence", "ink_mass", "max_channel_delta", "paint_delta",
     // **P5（报告 4）**：`batch` 的顶层失败摘要字段 `failure_summary`
     //   （`tools.rs` 的 batch 回执 `"failure_summary": failure_summary`；
     //    同回执的 `stroke_evidence` 已在本组 ✓；它不是任何工具的参数名 ✓）。
     "failure_summary",
-    // **P3（paint-r4-p3）**：`get_stroke_log` 的回执字段 ✓（`tools.rs` 的
     //   `read_get_stroke_log` 回 `"entries"` 当页数组与 `"total"` live 笔数；
     //   同回执的 `next_offset`/`truncated` 已在本组 ✓；它俩不是任何工具的参数名 ✓）。
     "total", "entries",
-    // **P5（报告 3 期 E）**：`get_document` 的回执字段 ✓（`tools.rs` 的
     //   `read_get_document` 回 `"session_doc_id"` 会话当前文档、
     //   `"documents"` 全部文档清单与 `"documents_count"` 清单条数；
-    //   `documents` 也是 `list_documents` 回执的同名字段 ✓；三者都不是
     //   任何工具的参数名 ✓）。
     "session_doc_id", "documents", "documents_count",
   ]),
@@ -106,44 +96,22 @@ const ALLOWLIST = {
     "elevation", "dehaze", "brightness", "contrast", "brightness_contrast",
     "height_gain", "newest", "oldest", "desc", "false", "true", "image",
     // **P5（报告 4）**：JSON 字面量 `null`（batch summary 全成时为 `null`；
-    //   同组已有 `false`/`true` ✓，同一类字面量 ⇒ 逐个补，不放通配）。
     "null",
-    // **C 期（#50）**：`relief` 的 `height_source` 只收这两个枚举值 ✓
-    //   （`tools_effect.rs:268-280` 校验、非法值报错不静默回落 ✓）
     "alpha", "luminance",
   ]),
-  // **`fill_region` 的 `texture` 对象子键** ✓（vector-tracing v5.2 文案补了
   //   「region 类型会继承 `mode`/`patch`/`overlap`/`candidates`/`seam`/
-  //   `brightness_match`/`jitter`/`min_distance`」✓，逐条对过实现：
-  //   `tools.rs:4387-4464` 与 `tools_fill.rs` 真的读这些键 ✓ ⇒ 不是编出来的名字 ✗⇒✓）：
   field: new Set(["a", "time_ms", "overlap", "candidates", "seam", "brightness_match", "jitter", "min_distance",
-    // **v8（0020）**：`name_recipe` 是 `create_layer` 的 `metadata` 对象分量名 ✓
-    //   （`tools_retouch.rs` 真写它 ✓、默认层名按语言重渲染靠它 ✓）⇒ 同 `field` 类定义 ✓。
     "name_recipe"]),
-  // **滤镜/调整的参数键** ✓（第 1132 轮整合时补）：
-  //   `amount` 是 `add_filter`/`add_adjustment` 的 `params.amount` ✓
   //   ⇒ 它**不是**任何工具的顶层 inputSchema 属性（在 `params` 对象里）✗
-  //   ⇒ 旧分类器无处置 ⇒ 未分类 1 个 ⇒ 红 ✓
-  //   **⇒ 只放这一个** ✓：其余键（`black`/`white`/`gamma`/`ranges`…）若以后进文案，
-  //     也应按同一问句"它是引擎真有的键吗"补进来，不要放成通配 ✓。
-  //   **C 期（#50）**：`height_source` 是 `relief` 的 params 子键 ✓
-  //     （`tools_effect.rs:271` 真读它、`filter.rs:4006` 真用它）⇒ 同 `amount` 一类 ✓
   effectParam: new Set(["amount", "height_source"]),
-  // **P-19（期 7）**：`precondition_failed` 是**错误码** ✓（`error.rs` 的 `ErrorCode` 枚举 ✓、
-  //   零墨拒绝的回执字段）✗ 不是参数名 ⇒ brush_stroke 文案里那句"a=0 按零墨规矩拒绝"
-  //   在 inputSchema 里无处可落 ⇒ 按同一问句"它是引擎真有的东西吗"逐个补 ✓ **不要放成通配** ✓。
   errorCode: new Set(["precondition_failed"]),
   internal: new Set([
     "feed_base", "cp", "YANSHI_EXPORT_DIR", "canvas", "open", "close",
     "supersede",
     // **P5（报告 4）**：`batch` 干跑文案里的参数校验函数名 `validate_args`
     //   （`tools.rs` 的 `validate_args`，正常路径与 `validate_only` 干跑
-    //    共用同一套；同组已有 paint_brush 内部变量 `feed_base` ✓，
-    //    同一类引擎内部标识 ⇒ 逐个补，不放通配）。
     "validate_args",
-    // **反馈期 3（P3）**：`describe_canvas` 文案里的单笔光栅缓存上限环境变量 ✓
     //   （`vector.rs` 的 `VECTOR_RASTER_CACHE_ENV_VAR` 常量、文档打开时的缺省来源；
-    //   internal 类明文覆盖“环境变量”，先例是 `YANSHI_EXPORT_DIR` ✓）。
     "YANSHI_VECTOR_RASTER_CACHE_MB",
   ]),
 };
@@ -194,7 +162,6 @@ const main = async () => {
     process.exit(3);
   }
   // **两级帮助**：清单只发一句话摘要 + 裁剪版参数面，完整描述走详情路由
-  // `GET /api/tools/{name}`（与 `yanshi_help` 的 `names` 模式同一形状）⇒
   // 普查语料改从详情逐个取；名字与参数名集合仍从清单取（精简清单里这两样都在）。
   const details = [];
   for (const t of tools) {
@@ -224,8 +191,6 @@ const main = async () => {
     process.exit(3);
   }
   const brushNames = new Set(canonical);
-  // **滤镜/调整名动态取** ✓（第 1132 轮）：Y-06 的 schema 文案要写
-  //   「`saturation` 的恒等值是 1」⇒ `saturation` 是**引擎效果名** ✓，
   //   不是工具名、不是参数名 ⇒ 旧分类器无处置 ✗。从能力表动态取，不写死。
   const caps = await call("list_engine_capabilities", {});
   const effectNames = new Set([...(caps?.filters ?? []), ...(caps?.adjustments ?? [])]);

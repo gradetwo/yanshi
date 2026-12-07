@@ -45,11 +45,9 @@ fn comments_can_be_read_back_with_their_text() {
     assert_eq!(listed["ok"], json!(true), "{listed}");
     let comments = listed["comments"].as_array().expect("应返回 comments 数组");
     assert_eq!(comments.len(), 2, "两条评论都应读回来：{listed}");
-    // **最新的在前** ✓。
     assert_eq!(comments[0]["text"], json!(texts[1]), "{listed}");
     assert_eq!(comments[1]["text"], json!(texts[0]), "{listed}");
     assert_eq!(listed["count"], json!(2));
-    // `since_seq` 增量 ✓：拿最大的 seq 再查 ⇒ 应为空 ✓。
     let next = listed["next_since"].as_u64().expect("应回报 next_since");
     let incremental = {
         let mut ctx = context(&mut workspace);

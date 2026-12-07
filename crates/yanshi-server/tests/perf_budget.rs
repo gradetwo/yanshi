@@ -99,9 +99,6 @@ fn seed_workspace(root: &std::path::Path, strokes: usize) {
 fn perf_view_open_under_100ms() {
     for atoms in [120usize, 600] {
         let root = temp_root(&format!("open{atoms}"));
-        // **跑完即删** ✓（第 819 轮；`/tmp` 是 1.9 GB tmpfs ✓）
-        //   **⇒ 守卫必须绑**子目录**，不能绑 `std::env::temp_dir()` 本身** ✗
-        //     —— 我第一版就是这么写的，那会在 drop 时删掉整个 `/tmp` ✗（已回退 ✓）。
         struct Cleanup(std::path::PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -197,9 +194,6 @@ fn perf_view_open_under_100ms() {
 #[ignore = "性能预算验收：CI 用 --ignored 执行（6.2 打开即图片 / 14.5）"]
 fn perf_open_without_render_cache_does_not_replay() {
     let root = temp_root("nocache");
-    // **跑完即删** ✓（第 819 轮；`/tmp` 是 1.9 GB tmpfs ✓）
-    //   **⇒ 守卫必须绑**子目录**，不能绑 `std::env::temp_dir()` 本身** ✗
-    //     —— 我第一版就是这么写的，那会在 drop 时删掉整个 `/tmp` ✗（已回退 ✓）。
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -479,19 +473,10 @@ fn region_render_matches_the_design_budget_tiers() {
     let hit = best_of(5, || {
         let _ = workspace.render_region_raw("doc_tier", region).unwrap();
     });
-    // **命中档现在是真命中** ✓：本轮加了 §8.4 的区域字节缓存 ✓ ⇒ 同一区域、同一 HEAD 第二次起
-    // 直接返回已量化的 u8 ✓（实测 60.77ms → 约 0.07ms ✓）。**设计预算 < 10ms 据此达标** ✓。
     println!(
         "区域渲染 512² 缓存命中（最小）: raw {hit:?}｜PNG {hit_png:?}｜设计预算 raw < 10ms ⇒ **已达标** ✓（§8.4 区域字节缓存 ✓）"
     );
-    // **曾经的偏差（已解决 ✓）**：设计 14.10 要求缓存命中 < 10ms，而当时实测约 49–60ms（约 5×）✗。
-    // 曾经的分析（保留作历史 ✓）：每像素约 190ns、与像素数线性；其中 sRGB 传递函数占相当比例。
-    // **真正的解法不是放宽精度** ✓，而是**设计早写好的那条** ✓（§6.1 + §8.4）：
-    // "内存 tile 用 f16 线性 ✓，**持久缓存与网络传输用 u8（显示空间）**" ✓
-    // ⇒ 命中时直接给**已量化的字节** ✓，根本不必重量化 ✓。本轮就是这么做的 ✓
-    // ⇒ 实测 **60.77ms → 0.076ms** ✓，设计预算达标 ✓。
     //
-    // （下面这段旧分析里"52% 是 powf"是**查表之前**的结论 ✗，已被实测否掉 ✓，保留仅为追溯 ✓。）
     // 实测每像素约 190ns 且与像素数严格线性；其中约 52% 是 sRGB 传递函数的 `powf`
     // （每像素 3 次；262144 次调用实测 8.4ms，外推 25.3ms）。
     // 让它达标需要设计层面的取舍：放宽该路径到 D1（±1 LSB）以便用查找表、
@@ -506,9 +491,6 @@ fn region_render_matches_the_design_budget_tiers() {
 
     // 未命中简单：每次换一个区域，强制未命中，但内容简单（单层单形状）。
     //
-    // **本轮必须改测法** ✗：原来只轮换 3 个偏移 ✓ ⇒ `best_of(5)` 到第二轮就**全部命中缓存**了 ✗
-    // ⇒ 实测变成 107µs ✓ 而"未命中"的语义没了 ✗。现在每轮换一个**互不相同**的区域 ✓
-    //（2048² 画布里 512² 区域有 16 个位置 ✓ ⇒ 足够 5 轮真正的未命中 ✓）。
     let mut index = 0u32;
     let simple = best_of(5, || {
         index += 1;
@@ -559,7 +541,6 @@ fn region_render_matches_the_design_budget_tiers() {
         let _ = layer_id;
     }
     let mut index = 0u32;
-    // 同"未命中简单" ✓：每轮换一个**互不相同**的区域 ✓，否则第二轮起就命中缓存了 ✗。
     let complex = best_of(3, || {
         index += 1;
         let offset = f64::from(index) * 128.0;
@@ -972,12 +953,10 @@ fn diagnose_region_hit_cost() {
         )
         .unwrap();
     let region = Bbox::new(0.0, 0.0, 512.0, 512.0);
-    // ① 零层：纯管线（背景合成 + 量化）✓。
     let empty = best_of(5, || {
         let _ = workspace.render_region_raw("doc_diag", region).unwrap();
     });
     println!("  ① 512² 零层（纯管线）: {empty:?}");
-    // ② 逐层加内容 ✓：每层一个中等矩形 ✓。
     for count in 1..=10u32 {
         workspace
             .commit(
@@ -1016,7 +995,6 @@ fn diagnose_region_hit_cost() {
         });
         println!("  ② 512² {count} 层: {elapsed:?}");
     }
-    // ③ 尺寸线性 ✓：同一份内容拉到 1024² 与 256² ✓。
     for size in [256.0f64, 512.0, 1024.0] {
         let target = Bbox::new(0.0, 0.0, size, size);
         let elapsed = best_of(5, || {
@@ -1053,10 +1031,7 @@ fn region_byte_cache_is_correct_and_never_stale() {
     let region = Bbox::new(0.0, 0.0, 256.0, 256.0);
     let first = workspace.render_region_raw("doc_rb", region).unwrap();
     let after_first = workspace.region_cache_stats("doc_rb").unwrap();
-    // ① 同版本再渲染 ⇒ **必须命中** ✓，且**字节逐一相同** ✓。
     //
-    // **比哈希、不要比整个 Vec** ✗ —— 我第一版直接 `assert_eq!` 两段 256KB 字节 ✓，
-    // 失败时测试框架把 26 万个数全打了出来 ✗（淹没日志 ✓）。这个教训值得留一行 ✓。
     let second = workspace.render_region_raw("doc_rb", region).unwrap();
     let after_second = workspace.region_cache_stats("doc_rb").unwrap();
     assert_eq!((first.0, first.1), (second.0, second.1), "尺寸应一致 ✓");
@@ -1071,13 +1046,9 @@ fn region_byte_cache_is_correct_and_never_stale() {
         after_second.hits > after_first.hits,
         "第二次同区域渲染应命中缓存 ✓：{after_first:?} → {after_second:?}"
     );
-    // ② 提交一个**会改变这块区域**的原子 ⇒ 版本推进 ⇒ **不许再命中旧块** ✗。
     workspace
         .commit(
             "doc_rb",
-            // **用一条笔画来改内容** ✓ —— 我第一版给 `raster_patch` 塞了 `shape: rect` ✗，
-            // 而那种对象**根本不会被画** ✗ ⇒ 提交前后字节当然一样 ✓，
-            // 于是我把"测试写错了"误判成"缓存给了旧像素" ✗。笔画是**一定会画**的 ✓。
             Atom::new(
                 AtomKind::DrawStroke,
                 "human:1",
@@ -1101,7 +1072,6 @@ fn region_byte_cache_is_correct_and_never_stale() {
         yanshi_render::region_block::content_hash(&third.2),
         "文档变过之后必须重算 ✓ —— 若这里相等，说明缓存给了**旧像素** ✗（那是不可接受的）"
     );
-    // ③ 而新版本的那份也要能被缓存住 ✓（下一轮提交之前一直有效 ✓）。
     let after_third = workspace.region_cache_stats("doc_rb").unwrap();
     let _ = workspace.render_region_raw("doc_rb", region).unwrap();
     assert!(

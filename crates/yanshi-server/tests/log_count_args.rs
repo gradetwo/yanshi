@@ -65,7 +65,6 @@ fn a_negative_since_seq_is_rejected_instead_of_silently_meaning_zero() {
         json!("invalid_argument"),
         "错误码必须是 invalid_argument：{response}"
     );
-    // ② 整数浮点必须被当成整数 ✓
     let mut ctx = context(&mut workspace);
     let response = registry.call(&mut ctx, "get_log", &json!({"limit": 5.0}));
     assert_eq!(
@@ -73,7 +72,6 @@ fn a_negative_since_seq_is_rejected_instead_of_silently_meaning_zero() {
         json!(true),
         "limit: 5.0 应当被接受：{response}"
     );
-    // ③ 不传仍然正常 ✓
     let mut ctx = context(&mut workspace);
     let response = registry.call(&mut ctx, "get_log", &json!({}));
     assert_eq!(response["ok"], json!(true), "不传参数应当照常：{response}");
@@ -106,7 +104,6 @@ fn negative_count_arguments_are_rejected_on_blob_gc_too() {
         json!("invalid_argument"),
         "{response}"
     );
-    // 不传 ⇒ 照常（默认参数没被动过 ✓）
     let mut ctx = context(&mut workspace);
     let response = registry.call(&mut ctx, "blob_gc", &json!({"dry_run": true}));
     assert_eq!(

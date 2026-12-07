@@ -180,8 +180,6 @@ impl AtomLog {
     /// `missing documentation for an associated function` ✓ —— **AGENTS.md 那条坑的第 8 次** ✗✓
     /// （规矩：新增项必须插在**整段 `///` 之前** ✓，不能插在"文档与它描述的项之间" ✗）。
     pub fn with_atoms(mut atoms: Vec<Atom>) -> Result<Self> {
-        // 按 (seq, id) 排序，但**不在 key 里 clone id** ✓ —— 原先 `(a.seq, a.id.clone())`
-        // 会在每次比较时分配一个字符串 ✗（n log n 次）⇒ 大日志上纯属浪费 ✓。
         atoms.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         let mut log = Self::new();
         for atom in atoms {
@@ -199,9 +197,6 @@ impl AtomLog {
                 )
                 .with_atom(atom.id.clone()));
             }
-            // 已按 seq 升序 ✓ ⇒ 重复 seq **必然相邻** ✗ ⇒ 只看上一个即可 ✓
-            //（原先是 `log.atoms.iter().any(...)` ✗ ⇒ O(n²)：1050 原子 103 ms ✓，
-            //  而大文档的原子数会高一个量级 ✓）。
             if log
                 .atoms
                 .last()
@@ -257,10 +252,6 @@ impl AtomLog {
             let inserted = atom.id.clone();
             self.by_id.insert(inserted.clone(), index);
             self.atoms.insert(index, atom);
-            // **插在中间 ⇒ 从 `index` 起的那些下标都要 +1** ✓（`by_id` 是下标表 ✓）
-            //   **⇒ `>= index` 而不是 `> index`** ✓：被挤走的第一个元素**正好在** `index` 上 ✓
-            //     （第 756 轮判据抓到的实锤：用 `>` 时 `atom_layer` 停在下标 1 ⇒ 指向了别人 ✓）。
-            //   **⇒ 刚插入的那一条要跳过** ✓（它自己的下标就是 `index` ✓）。
             for (key, value) in self.by_id.iter_mut() {
                 if key != &inserted && *value >= index {
                     *value += 1;
@@ -293,18 +284,10 @@ impl AtomLog {
         self.validate_blobs(atom, commit)?;
         self.validate_primary_refs(atom, commit.state)?;
         self.validate_secondary_refs(atom, commit.state)?;
-        // **实例的成环检查必须在这里** ✓ —— 这里返回 `Err` 才是**拒绝提交** ✓。
         //
-        // 我第一版只把它放进 `fold::precondition` ✗ ⇒ 那一条**返回 Err 时只推一条警告并跳过** ✓
         //（见 `fold.rs` 的折叠循环 ✓）⇒ 原子被**静默丢弃** ✓、工具却返回 `ok: true` ✓，
-        // 表现为"链接没生效但也没报错" ✓（测试输出：`通过改写制造环必须被拒：… ok:true` ✓）。
-        // `fold::precondition` 的那一份**保留** ✓ 作为重放期的纵深防御 ✓
-        //（手工写进日志的环在折叠时也会被跳过并留下警告 ✓），但**判定提交与否的是这里** ✓。
         self.validate_instance_cycles(atom, commit.state)?;
-        // **图层父链成环也必须在这里挡** ✓（2026-10-28，审计 Batch 2）：
-        // 与实例成环同一条教训 ✓ —— 只放进 `fold::precondition` 的话，
         // `append_validated` 会**接受**它 ✓，工具返回 `ok: true` ✓，
-        // 而折叠时只推一条警告并跳过 ✗ ⇒ 正是「接受了却没用」✗。
         self.validate_layer_parent_cycles(atom, commit.state)?;
         self.validate_object_type(atom)?;
         self.validate_property_values(atom)?;
@@ -381,11 +364,6 @@ impl AtomLog {
         }
         // 蒙版 / 选区 / 风格的主实体引用（创建类原子要求尚不存在）。
         //
-        // **三条都必须用"存活"谓词** ✓（与上面 `CreateLayer` 同一条规则 ✓）：
-        // 折叠层保留**墓碑** ✓（删除可撤销的基础 ✓），原来这里写的是 `contains_key` ✓
-        // ⇒ 于是 `delete_selection`／`delete_mask` 之后**同一个 id 永远建不回来** ✗
-        //（真机复现：`list_selections` 说 0 条 ✓、`create_selection` 却回「选区 Q1 已存在」✗
-        // ⇒ 两句自相矛盾 ✓，而且没有任何出路 ✓ —— 只能整份文档重开 ✓）。
         if aux_ref_mode(atom.kind) == RefMode::MustNotExist {
             if let Some(mask_id) = crate::atom::payload_str(&atom.payload, "mask_id") {
                 let mode = crate::atom::payload_str(&atom.payload, "mode").unwrap_or("new");
@@ -407,8 +385,6 @@ impl AtomLog {
                 }
             }
             if let Some(selection_id) = crate::atom::payload_str(&atom.payload, "selection_id") {
-                // **`mode != "new"` 时允许已存在**（外部 `E1027`，第 773 轮）：`add`/`subtract`/
-                // `intersect` 的语义就是「改一个已有的选区」⇒ 若这里一律拒绝，那三个值永远不可达。
                 // 注意 `atom.payload` 里的 `mode` 是 `tools.rs` 写进去的，缺省即 `new`。
                 let mode = crate::atom::payload_str(&atom.payload, "mode").unwrap_or("new");
                 if mode == "new" && state.selection_alive(selection_id) {
@@ -437,8 +413,6 @@ impl AtomLog {
                     check_layer_exists(state, &atom.id, layer_id, atom.kind)?;
                 }
                 RefMode::MustNotExist => {
-                    // 与 `fold.rs` 的 CreateLayer 保持**同一条规则** ✓：墓碑 id 可复用 ✓
-                    //（否则这里先拒 ✓、那里后拒 ✓，两条路径又会长出不一致的提示 ✓）。
                     if state.layer_alive(layer_id) {
                         return Err(YanshiError::new(
                             ErrorCode::PreconditionFailed,
@@ -622,7 +596,6 @@ impl AtomLog {
             return Ok(());
         }
         let Some(declared) = atom.payload.get("type").and_then(serde_json::Value::as_str) else {
-            // 没写 `type` ⇒ 交给兜底 ✓（旧调用与 `DrawStroke` 一类不写类型的路径 ✓）。
             return Ok(());
         };
         let known = [
@@ -700,7 +673,6 @@ impl AtomLog {
                 }
             }
             "type" => {
-                // 分发口径与折叠层一致：有 `object_id` ⇒ 对象，否则 `layer_id` ⇒ 图层 ✓。
                 let object_side = atom.payload.get("object_id").is_some();
                 let known: &[&str] = if object_side {
                     &[
@@ -746,7 +718,6 @@ impl AtomLog {
             let Some(value) = atom.payload.get(key) else {
                 continue;
             };
-            // 整数（u64）或**整数值的浮点**都接受；其余拒绝 ✓。
             let whole = value
                 .as_u64()
                 .or_else(|| {
@@ -794,7 +765,6 @@ impl AtomLog {
     ///（它们需要像素级的语义 ✓，不是一条校验能覆盖的 ✓）—— 这是**已知缺口** ✓，
     /// 需要时单独讨论并记录 ✓，本片不擅自发明 ✗。
     fn validate_lock(&self, atom: &Atom, state: &DocumentState) -> Result<()> {
-        // **管理性属性**：允许在被锁对象上改"锁"与"可见性" ✓（解锁的唯一出路 ✓）。
         if atom.kind == AtomKind::SetProperty {
             let key = atom.payload.get("key").and_then(serde_json::Value::as_str);
             if matches!(key, Some("locked") | Some("visible")) {
@@ -806,7 +776,6 @@ impl AtomLog {
             .get("object_id")
             .and_then(serde_json::Value::as_str);
         if let Some(object_id) = targets_object {
-            // `Tombstone` 的对象可能仍在态里（墓碑 ✓）⇒ 只对**活着的**对象判锁 ✓。
             if let Some(object) = state.objects.get(object_id) {
                 let layer_locked = state
                     .layers
@@ -820,7 +789,6 @@ impl AtomLog {
                 } else {
                     return Ok(());
                 };
-                // `CreateObject` 用同一个 `object_id` 字段 ✓，但那时对象还不在态里 ✓ ⇒ 走下面的图层判定 ✓。
                 return Err(YanshiError::new(
                     ErrorCode::PermissionDenied,
                     ErrorContext::detail(format!(
@@ -829,14 +797,8 @@ impl AtomLog {
                 )
                 .with_atom(atom.id.clone()));
             }
-            // 对象**还不存在** ⇒ 说明这条原子要**新建**对象 ✓ ⇒ 检查它的目标图层是否被锁 ✓。
             //
-            // **这里我第一版写错了** ✗：我限定 `atom.kind == CreateObject` ✓，
             // 而实际上 `draw_stroke` / `draw_shape` / `fill` 等**隐式新建**对象的原子
-            // 种类**都不是** `CreateObject` ✗ ⇒ 测试立刻显示"落笔 ok:true" ✗
-            //（锁着的图层照样能画 ✓ —— 校验形同虚设 ✓）。
-            // **教训** ✓：判据要取**载荷的形状**（有 `object_id` + `layer_id` ✓），
-            // 而不是去枚举"我猜会是哪些原子种类" ✗ —— 后者永远会漏 ✓。
             if let Some(layer_id) = atom
                 .payload
                 .get("layer_id")
@@ -878,16 +840,8 @@ impl AtomLog {
                     )
                     .with_atom(atom.id.clone()));
                 };
-                // **可以撤销"撤销"本身** ✓（设计 793：`revert(revert(x)) ≡ reapply(x)` ✓）。
                 //
-                // 原先这里只允许"有状态效果的原子" ✓ ⇒ `Revert`/`Reapply` 不是 ✓ ⇒ **被拒** ✗，
-                // 于是设计那条恒等式**在提交层根本走不通** ✗（实测两句错误：
-                // `不能 revert 协作/历史原子 …（revert）` ✓ 与 `不能 reapply …（revert）` ✓），
-                // 而**折叠层却已经实现了**它 ✓（动作表按 target 取最新动作 ✓）—— 两层不一致 ✓。
                 //
-                // **用户已拍板：放开校验** ✓（2026-* 的裁决 ④ ✓）。放开范围刻意**只到历史原子** ✓：
-                // `Revert`/`Reapply` 允许 ✓；**协作原子**（评论/建议/标注 …）**仍然拒绝** ✗ ——
-                // 它们既不产生状态效果 ✓、也不是历史动作 ✓，撤销它们没有语义 ✓。
                 let revertible = target.kind.is_state_effect()
                     || matches!(target.kind, AtomKind::Revert | AtomKind::Reapply);
                 if !revertible {
@@ -1178,7 +1132,6 @@ fn check_object_exists(
     kind: AtomKind,
 ) -> Result<()> {
     match state.objects.get(object_id) {
-        // **列出可用对象** ✓（用户 §五-18 ✓）—— 否则调用方只能再调一次列表接口 ✓ 或乱试 ✗。
         None => Err(
             crate::error::missing_reference("对象", object_id, state.objects.keys())
                 .with_atom(atom_id.to_owned())
@@ -1201,7 +1154,6 @@ fn check_layer_exists(
     kind: AtomKind,
 ) -> Result<()> {
     match state.layers.get(layer_id) {
-        // **列出可用图层** ✓（用户举的例子正是图层 ✓）。
         None => Err(crate::error::missing_reference(
             "图层",
             layer_id,
@@ -1247,10 +1199,8 @@ mod tests {
         middle_b.seq = 4;
         log.adopt(vec![middle_a, middle_b]);
 
-        // ① `next_seq` 必须推到 max + 1 ✓
         assert_eq!(log.next_seq(), 6, "最大 seq 5 ⇒ next_seq 必须是 6");
         assert_eq!(log.len(), 4, "四条原子");
-        // ② 按 seq 取得到、且是对的那条 ✓
         assert_eq!(
             log.by_seq(3).map(|atom| atom.id.as_str()),
             Some("atom_mid_a")
@@ -1259,12 +1209,10 @@ mod tests {
             log.by_seq(4).map(|atom| atom.id.as_str()),
             Some("atom_mid_b")
         );
-        // ③ 原本在后面的那条仍在 seq 5 ✓
         assert_eq!(
             log.by_seq(5).map(|atom| atom.id.as_str()),
             Some("atom_layer")
         );
-        // ④ **`by_id` 必须跟着平移** ✓：`atom_layer` 原来在下标 1，插进两条后必须是下标 3 ✓
         assert_eq!(
             log.by_id.get("atom_layer").copied(),
             Some(3),
@@ -1278,7 +1226,6 @@ mod tests {
             Some("atom_layer"),
             "`by_id` 指错了原子"
         );
-        // ⑤ 再并入同 id ⇒ 幂等 ✓（不重复、号不动）
         let mut again = create_object().with_id("atom_mid_a");
         again.seq = 3;
         log.adopt(vec![again]);
@@ -1520,7 +1467,6 @@ mod tests {
         )
         .unwrap();
         let mut state = state_at_head(&log);
-        // 折叠会把 g1 的墓碑级联到 g2 ✓ —— 这里只要"id 空出来"✓，直接标 g1 已删 ✓。
         state.layers.get_mut("g1").unwrap().deleted_by = Some("atom_del_g1".to_owned());
         let ctx = CommitContext::new(&state, &none, "human:1", "session:a");
         let recreate = Atom::new(
@@ -1711,13 +1657,11 @@ mod audit_lock_tests_1440 {
     #[test]
     fn set_property_rejects_values_that_were_silently_defaulted() {
         let log = AtomLog::new();
-        // 旧行为：`"visible": "yes"` ⇒ unwrap_or(true) 静默**显示** ✗。
         assert!(
             log.validate_property_values(&set_prop(true, "visible", json!("yes")))
                 .is_err(),
             "非布尔的 visible 必须拒绝"
         );
-        // 旧行为：未知 type 静默兜底成 Stroke ✗（第 44 轮在 CreateObject 堵过，SetProperty 漏网）。
         assert!(
             log.validate_property_values(&set_prop(true, "type", json!("banana")))
                 .is_err(),
@@ -1728,7 +1672,6 @@ mod audit_lock_tests_1440 {
                 .is_err(),
             "未知图层类型必须拒绝"
         );
-        // 正例不许误伤 ✓。
         assert!(log
             .validate_property_values(&set_prop(true, "visible", json!(false)))
             .is_ok());
@@ -1741,7 +1684,6 @@ mod audit_lock_tests_1440 {
         assert!(log
             .validate_property_values(&set_prop(true, "z_index", json!(3)))
             .is_ok());
-        // z_index=1.5：折叠层 as_i64 ⇒ None ⇒ 静默保持旧值 ✗ ⇒ 提交层拒绝 ✓。
         assert!(log
             .validate_property_values(&set_prop(true, "z_index", json!(1.5)))
             .is_err());
@@ -1781,7 +1723,6 @@ mod audit_lock_tests_1440 {
         assert!(log
             .validate_document_size(&doc(json!(64.0), json!(64.0)))
             .is_ok());
-        // 缺省宽高保持旧兼容 ✓（由上层默认处理）。
         assert!(log
             .validate_document_size(&Atom::new(
                 AtomKind::CreateDocument,

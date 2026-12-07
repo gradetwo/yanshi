@@ -1,26 +1,17 @@
 #!/usr/bin/env node
 // **缺本体 blob 时 `export_timelapse` 必须失败、不产片；只缺派生 tile 时仍可出片**（B2）
 //
-// **⇒ 问题**：重放时缺本体 blob，渲染层 `fetch_raster_patch` 返回 `Ok(None)`、
 //   该块被跳过，告警只进临时文档的 `last_render_warnings`，而 `replay_frames`
-//   从不读它 ⇒ 缺本体也产出"看起来正常的缺块影片"。
 //
 // **判据**（同一份含真位图的文档，两臂）：
-//   ① 健康包重导入 ⇒ `export_timelapse` 成功 + `frames > 0` +
 //      `missing_body == 0`（回执带两栏数字）；
-//   ② 从包里剔掉**唯一**的本体 blob、重导入 ⇒ `export_timelapse` 失败 +
 //      `error_code == "reference_not_found"` + 报错里含 `missing_body=1`，
 //      且**不产片**（`.mp4` 与 `.part.mp4` 都不存在）。
 //
 // **构造**（与 `tool-export-missing-body.mjs` 同款，两个坑相同）：
 //   · 本体必须是**不可重放**的位图：直接 `import_image` 一张上传的 raw 图
-//     （无 `source` 配方）⇒ 打开时补不回来；笔触位图有配方，缺了会被重放补回来。
-//     区域 64×64 ⇒ 建 tile 索引（`payload.tiles` 在）。
 //   · 重导入必须走**全新 CAS 的第二个服务端**：同一个根里源文档的 blob
-//     本来就在共享存储里 ⇒ 剔掉也读得到 ⇒ 判据假绿。
 //
-// **变异**：把本体缺改成 tile 缺（分类翻转）⇒ ① 臂失败 ⇒ 红；
-//   把失败改成成功（照常产片）⇒ ② 臂 `ok` 与"不产片"两条全红。
 //
 // 用法：node scripts/tool-timelapse-missing-body.mjs <base> <doc> <token>
 installUncaughtGuard();
@@ -37,7 +28,6 @@ if (!base) {
   process.exit(2);
 }
 // **没有 ffmpeg 时不可判**：MCP 的 `export_timelapse` 开工前先探 ffmpeg，
-// 缺了它任何一臂都失败，与缺 blob 无关 ⇒ 按本仓规矩 exit(3)，不是产品失败。
 try {
   execFileSync("sh", ["-c", "command -v ffmpeg"], { stdio: "pipe" });
 } catch {
@@ -86,7 +76,6 @@ const resolveExported = (receipt, name) => {
 };
 const tarList = (pkg) => execFileSync("tar", ["-tf", pkg], { encoding: "utf8" }).split("\n").filter(Boolean);
 
-// **另起一个服务端 ⇒ 全新的 CAS**（`tool-import-project.mjs` 同款做法）。
 const spawnFreshServer = async () => {
   const serveBin =
     process.env.YANSHI_SERVE_BIN ||
@@ -127,7 +116,6 @@ const spawnFreshServer = async () => {
   return { base: address, root, stop };
 };
 
-// **① 源文档：上传一张 64×64 raw 图并导入 ⇒ 不可重放的本体 + tile 索引。**
 const src = `${tag}-src`;
 const srcToken = await makeDocAt(base, src);
 await callAt(base, src, srcToken, "create_layer", { layer_id: "L", name: "L" });
@@ -192,21 +180,18 @@ rmSync(join(strippedDir, bodyEntry));
 const strippedName = `${tag}-nobody.yanshi`;
 const strippedPath = join(exportDir, strippedName);
 // **重打 tar 必须按原条目名逐条列**：`-C dir .` 会带 `./` 前缀，
-// 导入端只认裸 `atoms.jsonl` ⇒ 那种包会被判"不是工程包"。
 const keptEntries = entries.filter((entry) => entry !== bodyEntry);
 execFileSync("tar", ["-cf", strippedPath, "-C", strippedDir, ...keptEntries], { stdio: "pipe" });
 if (tarList(strippedPath).includes(bodyEntry)) unjudgeable("剔 blob 失败：新包里本体 blob 还在");
 
 // **③ 全新 CAS 上：先跑缺本体臂** —— 顺序不能反：健康包一旦导入，它的本体
 //   blob 就进了这个 CAS 的共享存储，之后缺本体臂的原子提交时 blob 已在，
-//   失败就测不出来（实测：先跑健康臂 ⇒ 缺本体臂 ok=true 假绿）。
 const serverB = await spawnFreshServer();
 const baseB = serverB.base;
 try {
   const sessB = `${tag}-sess`;
   const sessBToken = await makeDocAt(baseB, sessB, 64, 64);
 
-  // **④ 缺本体包重导入 ⇒ 导出过程片失败 + 不产片。**
   const nobody = `${tag}-nobody`;
   const importedNobody = await callAt(baseB, sessB, sessBToken, "import_project", {
     path: strippedPath,
@@ -238,7 +223,6 @@ try {
     `② 缺本体 ⇒ 不留 .part.mp4 临时文件`,
   );
 
-  // **⑤ 健康包重导入 ⇒ 出片 + missing_body == 0。**
   const reimport = `${tag}-healthy`;
   const importedHealthy = await callAt(baseB, sessB, sessBToken, "import_project", {
     path: healthyPath,

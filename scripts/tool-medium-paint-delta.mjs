@@ -1,20 +1,6 @@
-// **`medium_stroke` 必须报**真正的落墨幅度** ✓（`paint_delta`）**
 //
-// **∴ 为什么加它 ✗**：`medium_stroke` 里**已经有** `max_channel_delta` ✗，但它的语义是
-//   **CPU 路 vs GPU 路的逐位差**✗（**∴ 恒 `Null` ✓，附 `max_channel_delta_note` ✓**）
-//   ⇒ **∴ 而 `brush_stroke` 的同名字段 ✗ 是**落墨幅度**✗（**∴ 薄涂 9 ✗／实心 255 ✓**）
-//   ⇒ **∴ 同名两个语义 ✗ ⇒ **∴ 报告方 §40 若走 `medium_stroke` 会拿到 `Null` ✗，
-//      而那**不是**"零幅度"✗** ⇒ **∴ 所以**加新名字 `paint_delta` ✓（**∴ 旧字段不动 ✓**）
 //
-// **∴ 断言（两条，都是确定性的 ✗）**：
-//   ① `paint_delta` 是 0..255 的整数 ✓
-//   ② `painted_pixels > 0` ⇒ **`paint_delta > 0`** ✗（**∴ 改了像素就不可能幅度为 0 ✓**）
-//   ⇒ **∴ 而**②**是承重的**✗** —— **∴ 若**恒 0 ✗ ⇒ **∴ 必红 ✓**
 //
-// **∴ 我特意没断"同色画两遍 ⇒ 第二遍幅度为 0"✗** —— **∴ 实测不成立 ✓**（**∴ 两遍都是 255 ✓**，
-//   水彩会叠加 ✓）⇒ **∴ 找不到强对照就不硬凑 ✓**（**∴ 这一场的纪律 ✓**）
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2] ?? "http://127.0.0.1:0";

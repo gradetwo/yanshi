@@ -74,7 +74,6 @@ fn repeated_rendering_keeps_the_preview_count_bounded() {
         let mut ctx = context(&mut workspace);
         registry().call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
     }
-    // 画一笔 ✓，然后**反复渲染** ✓（每次内容都不同 ✓ ⇒ 每次都产生新的 PNG ✓）。
     for round in 0..5 {
         {
             let mut ctx = context(&mut workspace);
@@ -88,7 +87,6 @@ fn repeated_rendering_keeps_the_preview_count_bounded() {
             .render_region("doc_pv", Bbox::new(0.0, 0.0, 64.0, 64.0))
             .expect("渲染应成功");
         assert_eq!(rendered.width, 64, "渲染尺寸应对 ✓");
-        // 每次渲染之后都不许超过级数封顶 ✓（旧的那份被淘汰 ✓）。
         let count = blob_count(&mut workspace);
         assert!(
             count <= PREVIEW_LEVELS,
@@ -99,7 +97,6 @@ fn repeated_rendering_keeps_the_preview_count_bounded() {
             "这正是真实工作区里 1912 个孤儿、1.07 GB 的来源 ✓"
         );
     }
-    // 而且**当前指针指向的那份必须还在** ✓（淘汰只淘汰被替换掉的 ✓）。
     let latest = workspace
         .document("doc_pv")
         .and_then(|document| document.latest_preview_url())

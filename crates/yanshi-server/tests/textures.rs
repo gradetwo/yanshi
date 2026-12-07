@@ -100,11 +100,7 @@ fn the_list_reports_name_size_and_usability() {
     let _cleanup_2 = Cleanup(root.clone());
     let cache = root.join("textures");
     std::fs::create_dir_all(&cache).unwrap();
-    // 8 位、非隔行、RGB ⇒ **真的能用** ✓（与解码器判据一致 ✓）。
     std::fs::write(cache.join("paper.png"), png_header(8, 2, 0)).unwrap();
-    // **灰度 PNG ⇒ 不能用** ✓ —— 钉住刚修的那个**真事故** ✗：
-    // `assets/textures/Paper003.png` 原本是灰度 ✓，却被按扩展名报成 `usable: true` ✗，
-    // 导入时被解码器拒绝 ✓（"只支持 8 位、非隔行的 RGB/RGBA PNG" ✓）。
     std::fs::write(cache.join("grey.png"), png_header(8, 0, 0)).unwrap();
     std::fs::write(cache.join("canvas.jpg"), vec![0u8; 99]).unwrap();
     std::fs::write(cache.join("NOTICE.md"), b"source: ambientCG, CC0").unwrap();
@@ -120,8 +116,6 @@ fn the_list_reports_name_size_and_usability() {
         .iter()
         .map(|entry| entry["name"].as_str().unwrap_or_default().to_owned())
         .collect();
-    // **隐藏文件与子目录不算纹理** ✓；**P-18：该不该列由扩展名定** ✓ ⇒
-    // `NOTICE.md` 与 `canvas.jpg` 不再进列表（夹具仍写它们 ✓ 当负对照：过滤被删就红 ✓）。
     assert_eq!(
         names,
         vec!["grey.png", "paper.png"],
@@ -142,13 +136,11 @@ fn the_list_reports_name_size_and_usability() {
         json!(true),
         "RGB PNG 应当可用：{got}"
     );
-    // **灰度 PNG 必须报不可用** ✓ —— 只看扩展名就会漏掉它 ✗。
     assert_eq!(
         by_name("grey.png")["usable"],
         json!(false),
         "灰度 PNG 解码器吃不了，必须说清：{got}"
     );
-    // P-18 起 `canvas.jpg`／`NOTICE.md` 已由上面的相等断言排除在列表外 ✓（不再断它们的 usable）。
 }
 
 /// **纯内存工作区：能列内置 ✓、但必须说清"不能导入"** ✗。
@@ -168,14 +160,11 @@ fn an_in_memory_workspace_lists_bundled_assets_but_says_importing_needs_a_root()
             "session:test",
         )
         .unwrap();
-    // **这里要调通用的那个** ✓（`list_assets` ✓）—— 它才有 `can_import` ✓；
-    // `list_textures` 是纹理专用的薄包装 ✓，字段更少 ✓（两者共用同一份实现 ✓）。
     let got = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_tex", "human:1", "session:test");
         registry().call(&mut ctx, "list_assets", &json!({ "kind": "texture" }))
     };
     assert_eq!(got["ok"], json!(true), "列举本身应当成功：{got}");
-    // **没有配置内置目录 ⇒ 空 ✓**，但**必须说清为什么** ✗（不能让人以为"就是没有" ✓）。
     let assets = got["assets"].as_array().cloned().unwrap_or_default();
     assert!(
         assets.is_empty(),
@@ -189,7 +178,6 @@ fn an_in_memory_workspace_lists_bundled_assets_but_says_importing_needs_a_root()
     let hint = got["hint"].as_str().unwrap_or_default();
     assert!(hint.contains("--root"), "提示要说清怎么修：{hint}");
 
-    // **导入必须被明确拒绝** ✓（而不是假装成功 ✗）—— 这才是纯内存模式真正的限制 ✓。
     let mut ctx = ToolContext::new(&mut workspace, "doc_tex", "human:1", "session:test");
     let imported = registry().call(
         &mut ctx,
@@ -242,13 +230,6 @@ fn the_assets_directory_resolves_to_something_real_or_says_what_it_tried() {
     );
     assert!(note.contains("资产目录"), "要把用的是哪个说出来：{note}");
 
-    // **给一个不存在的** ✓：要么解析到别的真实目录 ✓，要么说明"找过哪些" ✓ —— 两者都不算失败 ✓，
-    // **但"悄悄返回一个不存在又不说"就算失败** ✗。
-    // **给一个不存在的** ✓ —— 契约是三条里的一条 ✓（我第一版把第三条当成失败 ✗，其实它是**有意**的 ✓）：
-    // 1. 解析到另一个**真的存在**的目录 ✓（开发/发行布局 ✓）；
-    // 2. 返回**原值**并注明「未找到（找过：…）」✓ —— **保留调用方的意图** ✓，同时**不让他猜** ✓；
-    // 3. 返回 `None` ✓。
-    // **唯一不许发生的** ✓ 是"说找到了、其实不存在" ✗。
     let bogus = std::path::PathBuf::from("/nonexistent/yanshi-assets-does-not-exist");
     let (fallback, note) = resolve_assets_dir(Some(bogus.clone()), true);
     match fallback {
@@ -317,7 +298,6 @@ fn default_assets_dir_without_subdirs_falls_back_instead_of_failing_loudly() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建空资产目录");
     // 注意：故意不建 brushes/ 与 textures/，模拟缺省 `assets/` 恰好存在但无资产子目录。
-    // `explicit=false`（缺省）⇒ 不得走 loud 分支 ⇒ 必须回退到可执行文件旁的真实资产目录。
     let (resolved, note) = resolve_assets_dir(Some(root.clone()), false);
     assert!(
         !note.contains("不再静默回退"),

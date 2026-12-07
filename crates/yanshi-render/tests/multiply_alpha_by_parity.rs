@@ -1,18 +1,6 @@
-// **★★★ 判据：优化后的 `multiply_alpha_by` 必须与**朴素实现逐位一致** ✗ ★★★**（**第 642 轮 ✓）
 //
-// **∴ 朴素实现 ＝ **原实现照抄** ✗**（**∴ 它就是**真值** ✓）：
-//   **∴ 每像素 ✗**：`alpha = if mask_x < 0 || mask_y < 0 { 0.0 } else { mask.pixel(mx,my)[3] }`
-//     ＋ **∴ 然后** 4 个通道各乘 alpha** ✓ ★
 //
-// **∴ 必须逐位（**f32 位模式 ✓）✗**：**因为**优化把「逐像素取 alpha」换成了**直索引** ✗
-//   ＋ **∴ 若**等价性推导有误（**如**区间端点差一 ✓）⇒ **∴ 只有**部分像素**会差 ⇒ **∴ 必须**全比** ✓ ★
 //
-// **∴ 覆盖四种情形 ✗**：
-//   **∴ ① 同原点同尺寸（**快路径 ✓）
-//     ＋ **∴ ② 不同原点（**部分重叠 ⇒ 左右两侧清零 ✓）
-//       ＋ **∴ ③ mask 在左上方（**x_lo ＞ 0 ⇒ 左侧清零 ✓）
-//         ＋ **∴ ④ mask 在右下方（**x_hi ＜ width ⇒ 右侧清零 ✓）
-//           ＋ **∴ ⑤ mask 行完全在外（**整行清零 ✓）★
 use yanshi_render::buffer::Buffer;
 
 /// **∴ 一个布局用例 ✗**：**(dst 原点, mask 原点, dst 尺寸, mask 尺寸)** ✓
@@ -53,7 +41,6 @@ fn multiply_alpha_by_naive(dst: &mut Buffer, mask: &Buffer) {
 
 #[test]
 fn optimized_multiply_alpha_by_is_bit_exact_against_naive() {
-    // **∴ 五种布局 ✗**：(**dst 原点, mask 原点, dst 尺寸, mask 尺寸 ✓)★
     let cases: [Case; 5] = [
         ((0, 0), (0, 0), (64, 48), (64, 48)),   // ① 同原点同尺寸
         ((0, 0), (8, 6), (64, 48), (40, 30)),   // ② mask 在内部偏移
@@ -67,10 +54,8 @@ fn optimized_multiply_alpha_by_is_bit_exact_against_naive() {
         fill(&mut dst, 0x1234_5678 ^ (i as u32));
         let mut mask = Buffer::new(m_org.0, m_org.1, m_size.0, m_size.1);
         fill(&mut mask, 0x9e37_79b9 ^ (i as u32));
-        // **∴ A：朴素真值 ★
         let mut a = dst.clone();
         multiply_alpha_by_naive(&mut a, &mask);
-        // **∴ B：优化版 ★
         let mut b = dst.clone();
         b.multiply_alpha_by(&mask);
         let pa = a.pixels_mut().to_vec();

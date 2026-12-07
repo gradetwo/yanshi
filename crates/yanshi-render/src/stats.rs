@@ -688,23 +688,14 @@ mod tests {
         }
         let stats = image_stats_rgba8(&pixels, 100, 1);
         assert_eq!(stats.count, 100);
-        // p0.1：秩 ⌈0.1⌉ = 1 ⇒ 首桶 0。
         assert_eq!(stats.luma_p01, 0);
-        // p1：秩 1 ⇒ 0。
         assert_eq!(stats.luma_p1, 0);
-        // p5：秩 5 ⇒ 0 桶内 ⇒ 0。
         assert_eq!(stats.luma_p5, 0);
-        // p25：秩 25 ⇒ 累计 10（0 桶）< 25 ≤ 50（64 桶）⇒ 64。
         assert_eq!(stats.luma_p25, 64);
-        // p50：秩 50 ⇒ 64（累计 50 恰好）。
         assert_eq!(stats.luma_p50, 64);
-        // p75：秩 75 ⇒ 累计 80（128 桶）⇒ 128。
         assert_eq!(stats.luma_p75, 128);
-        // p95：秩 95 ⇒ 累计 80（128 桶）< 95 ≤ 100（255 桶）⇒ 255。
         assert_eq!(stats.luma_p95, 255);
-        // p99：秩 99 ⇒ 255。
         assert_eq!(stats.luma_p99, 255);
-        // p99.9：秩 100 ⇒ 255。
         assert_eq!(stats.luma_p999, 255);
         // clip：亮度 ≤2 者 10/100；≥253 者 20/100。
         assert!((stats.clip_low_ratio - 0.10).abs() < 1e-6);

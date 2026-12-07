@@ -95,7 +95,6 @@ fn batch_submit_is_faster_and_bit_identical() {
     });
     let layout = pipeline.get_bind_group_layout(0);
 
-    // **∴ 每块一对缓冲 ＋ 一个绑定组（**`CHUNKS` 份 ✓）
     let mut srcs = Vec::new();
     let mut dsts = Vec::new();
     let mut backs = Vec::new();
@@ -212,7 +211,6 @@ fn batch_submit_is_faster_and_bit_identical() {
         bat_out = outs;
     }
 
-    // **★ 逐位断言：批量与逐块必须**完全一样**** ✓
     assert_eq!(per_out.len(), bat_out.len());
     let mut diff = 0usize;
     for c in 0..CHUNKS {

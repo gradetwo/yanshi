@@ -1,37 +1,16 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **★ 缓存记账不许站在"已经拿到答案"与"把答案交给页面"中间 ★**（第八轮 ✓）
 //
-// **⇒ 缺陷怎么发现的** ✓：第七轮我把"SW 写缓存失败会不会让导航挂住"记成**未证明的假设** ✗
-//   这一轮先用 sabotage 探针问了一遍（实测记录见 `docs/surface-alignment.md` 登记 ㊹）✓：
 //   · `Cache.prototype.put` 永不 settle ⇒ 导航 **122 ms 照样 commit** ✓
-//     ⇒ 我原先猜的"写 tee 反压住导航"**被证伪** ✗；
 //   · `CacheStorage.prototype.open` 永不 settle ⇒ 导航**停在半路 ✓ 21 s 都没有 commit** ✗
-//     根因就是旧代码里那句 `const cache = await caches.open(CACHE)` ✓ 它夹在
-//     `const response = await fetch(request)` 与 `return response` **中间** ✓
-//     ⇒ 网络响应已经拿到了 ✓ 却因为"**开一个缓存**"而不给页面 ✓ 而页面上一句责任都没有 ✗；
 //   · `open` 直接抛 `QuotaExceededError` ⇒ 导航 commit ✓（外层 `catch` 走 `caches.match` 兜住了 ✓）
-//     ⇒ **抛错不致命 ✓ 挂起才致命** ✓ —— 而 ㊵ 那个现场（配额／Cache Storage 目录不可用）
-//       两种都可能 ✓ 所以这条**只能靠"别把它放在关键路径上"来守** ✗ try/catch 守不住挂起 ✓。
 //
-// **⇒ 本判据问什么** ✓（只问产品行为 ✗ 不问"我有没有写新 API"✓）：
 //   ① `open` 挂起时导航仍然 commit ✓ 且 commit 的是**真外壳**（不是错误页／空白页）✓；
-//   ② `open` 挂起时一次 blob 请求仍在有界时间内返回 ✓（blob 那一支是 cache-first ✓
-//      "读"本来就在回答之前 ⇒ 没法挪后 ✓ 修法是有界等待 ✓ 所以这里守的是"**不永远挂着**"✓）；
 //   ③ `put` 挂起时导航照样 commit ✓；
-//   ④ **不 sabotage 时写入照旧落地** ✓ ＋ 没有静默写失败 ✓
-//      （防止有人把修法做成"干脆不写缓存"✗ 那会让 ①②③ 全部假绿 ✓）。
 //
-// **⇒ 反假绿设计** ✓（本判据最容易骗自己的地方 ✗）：
-//   sabotage 打在 **SW 自己的全局**上 ✓ 只活在**那个 worker 实例**里 ✓ ⇒
 //   worker 若中途被回收 ✓ `open` 就**悄悄变回原生** ✓ 导航当然 commit ✓
-//   ⇒ 那是**仪器坏了**不是产品好 ✓ 所以**打完读回一次 ✓ 测完再读回一次** ✓
-//   任何一次不是"被换的实现"就判"无法判断"退 3 ✗ 并且还原后再测一次导航 ✓
 //   不 commit 说明影响跨轮残留 ✗ 同样退 3（不冒充产品失败 ✓）。
-//   退出码约定（AGENTS.md）：0 绿 ✓ 1 产品红 ✗ **3 判据自己的前提不成立** ✗
 //
-// **⇒ 变异（自我证明）** ✓：第八轮**在修复前的那一份构建上跑 ⇒ ①②③ 就是红的** ✓
-//   把 `open`/`put` 挪出响应路径后转绿 ✓（修复前的红 = 现成的变异证据 ✓ 不必再造）。
 //
 // 用法：node scripts/browser-sw-cache-not-on-critical-path.mjs <viewer-url> [base] [token] [cdpPort]
 import { sleep } from "./lib/criteria-harness.mjs";
@@ -85,20 +64,14 @@ async function main() {
     pending.set(id, res);
     ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
-  // **CDP 的 `Runtime.evaluate` 是双层 result** ✗（取错层 ⇒ 永远 `undefined` ✓
-  // 第八轮的探针就是这么把"sabotage 到底有没有生效"看成"没生效"的 ✓）
   const value = (r) => {
     const inner = (r && r.result) || {};
     if (inner.exceptionDetails) return { __throw: JSON.stringify(inner.exceptionDetails).slice(0, 200) };
     return (inner.result || {}).value;
   };
   const openTabs = [];
-  // **先声明再赋值** ✓：`finish()` 在前两条前提失败时就会被调用 ✓ 那时 `swEval` 还没定义 ✗
-  // ⇒ 直接 `const swEval = …` 会让 `finish` 踩到 TDZ ✓ 把"前提不成立"报成"判据抛异常"✗
   let swEval = null;
 
-  // **每个场景都用新标签** ✓：同一标签重复 `Page.navigate` 会被"同文档导航"短路 ✓
-  // 而新标签才真的走 SW 的 `fetch` 分支 ✗（旧标签可能命中浏览器的文档缓存 ⇒ 假绿 ✓）
   async function navigateFresh(label) {
     const t = await send("Target.createTarget", { url: "about:blank" });
     const targetId = t.result.targetId;
@@ -111,8 +84,6 @@ async function main() {
       eventWaiters.push({ method: "Page.frameStoppedLoading", sessionId: s, resolve: () => res("event") });
       setTimeout(() => res(null), NAV_COMMIT_MS);
     });
-    // **`Page.navigate` 自己也要 race** ✓：SW 不返回响应时这个调用**不 resolve** ✗
-    //（第八轮的探针就挂在这里 ✓ 于是整体超时把 sabotage 留在了运行中的浏览器里 ✗）
     const nav = send("Page.navigate", { url: base + "/" }, s);
     const how = await Promise.race([done, sleep(NAV_COMMIT_MS + 3000).then(() => null)]);
     await Promise.race([nav, sleep(2000).then(() => undefined)]);
@@ -123,7 +94,6 @@ async function main() {
     if (how) {
       out.ready = await ev("document.readyState");
       out.shell = await ev("(!!document.getElementById('effectsList') && document.title.length > 0)");
-      // **blob 与静态资产都在这个标签里问** ✓：blob 走 SW 的另一支（cache-first ✓）
       out.blob = await ev("(async()=>{const t0=Date.now();try{const r=await fetch('/api/blob/0000000000000000000000000000000000000000');" +
         "return {settled:true,status:r.status,ms:Date.now()-t0};}catch(e){return {settled:'threw',ms:Date.now()-t0,error:String(e&&e.message)};}})()");
       out.assetStatus = await ev("(async()=>{try{const r=await fetch(" + JSON.stringify(PROBE_ASSET) +

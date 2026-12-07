@@ -97,10 +97,6 @@ fn a_zero_degree_linear_gradient_runs_left_to_right() {
     );
     assert_eq!(made["ok"], json!(true), "{made}");
     let rgba = pixels(&mut workspace, &root.join("g.png"), 100, 20);
-    // **不要咬死精确值** ✗（我第一版就是这么写的 ✓ ⇒ 抓到的是 3 而不是 0 ✓）：
-    // 渐变的**最后一个像素**落在 `t = 99/100` ✓（跨度是整个区域 ✓）⇒ 本来就到不了纯终点色 ✓。
-    // **这不是 bug，是采样** ✓ ⇒ 判据应当说"**接近端点 + 中间单调**" ✓
-    //（这也正是"大面积背景"真正需要保证的性质 ✓：没有条带、没有噪声 ✓）。
     let left = pixel(&rgba, 100, 0, 10);
     let right = pixel(&rgba, 100, 99, 10);
     assert!(
@@ -116,7 +112,6 @@ fn a_zero_degree_linear_gradient_runs_left_to_right() {
         middle[0] > 100 && middle[0] < 155 && middle[2] > 100 && middle[2] < 155,
         "中点应当是两者之间（实测 {middle:?}）"
     );
-    // **同一行左右应当单调** ✓（"渐变"的定义 ✓；若有重叠或噪声就会破坏它 ✓）。
     let left = pixel(&rgba, 100, 10, 10)[0];
     let right = pixel(&rgba, 100, 90, 10)[0];
     assert!(left > right, "红色分量应当自左向右递减（{left} → {right}）");
@@ -145,7 +140,6 @@ fn ninety_degrees_runs_top_to_bottom() {
         json!(true)
     );
     let rgba = pixels(&mut workspace, &root.join("g.png"), 20, 100);
-    // 同上：端点附近就已经够 ✓（`t = 99/100` ⇒ 3 而不是 0 ✓）。
     let top = pixel(&rgba, 20, 10, 0);
     let bottom = pixel(&rgba, 20, 10, 99);
     assert!(top[0] > 245, "顶端应当接近起点色（实测 {top:?}）");
@@ -181,7 +175,6 @@ fn a_radial_gradient_starts_at_its_centre() {
         3,
         "中心应当是起点色",
     );
-    // **半径之外夹到终点色** ✓（角落离中心 ≈56 > 40 ✓）。
     close(
         pixel(&rgba, 80, 0, 0),
         [0, 0, 0, 255],
@@ -223,7 +216,6 @@ fn the_same_gradient_is_identical_twice() {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    // **同一份输入 ⇒ 同一个 blob 哈希** ✓（内容寻址存储 ✓ ⇒ 哈希相同就是逐字节相同 ✓）。
     assert!(!left.is_empty(), "{first}");
     assert_eq!(left, right, "同样的渐变两次应当产出完全相同的像素");
 }
@@ -255,12 +247,8 @@ fn a_region_fills_only_that_part() {
         "{made}"
     );
     let rgba = pixels(&mut workspace, &root.join("g.png"), 100, 60);
-    // **区域内**有颜色 ✓；**区域外**保持透明 ✓（只有那一块被填 ✓）。
     let inside = pixel(&rgba, 100, 20, 10);
     assert!(inside[0] > 200, "区域左端应当是起点色（实测 {inside:?}）");
-    // **区域外是"没被这一笔碰过"** ✓ —— 而画布的默认底色是**白** ✓，
-    // 所以我第一版断言"透明"是错的 ✗（实测 `[255,255,255,255]` ✓ ⇒ 那正是没被碰过的样子 ✓）。
-    // **判据应当是"与区域内的颜色不同"** ✓：只要没被渐变染上就对了 ✓。
     let outside = pixel(&rgba, 100, 90, 50);
     let inside_right = pixel(&rgba, 100, 59, 10);
     assert_ne!(
@@ -324,7 +312,6 @@ fn exporting_one_layer_leaves_the_other_layer_out() {
         )["ok"],
         json!(true)
     );
-    // 两层各画一条**实心**矩形 ✓（颜色差别要大 ✓，好判 ✓）。
     assert_eq!(
         call(
             &mut workspace,
@@ -349,7 +336,6 @@ fn exporting_one_layer_leaves_the_other_layer_out() {
         )["ok"],
         json!(true)
     );
-    // **先整幅导出一次** ✓ ⇒ 让区域缓存**先填满** ✓（不这么做就测不到"缓存串层" ✗）。
     let both = root.join("both.png");
     assert_eq!(
         call(
@@ -359,7 +345,6 @@ fn exporting_one_layer_leaves_the_other_layer_out() {
         )["ok"],
         json!(true)
     );
-    // **再只导红色那层** ✓。
     let only_red = root.join("red.png");
     let got = call(
         &mut workspace,

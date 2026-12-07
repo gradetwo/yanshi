@@ -1,16 +1,8 @@
 #!/usr/bin/env node
-// **`export_svg` 的 `flatten_opacity` 必须与引擎**逐通道一致**（第 1411 轮）
 //
-// **⇒ 为什么** ✗：引擎在**线性光**空间合成，而 SVG 的 `fill-opacity` 在**sRGB 空间**混合
-//   ⇒ 两者数学上不等 ⇒ 实测最坏差 **73 通道**（`check-svg-opacity-colour-space.mjs` 钉住）
 //   ⇒ 所以导出器提供 `flatten_opacity: true`：**先在线性空间压平到背景**，emit **不透明**色 ✓
 //
-// **⇒ 断什么**（端到端，不用光栅器 ✓）：
-//   ① 半透明矩形 + `flatten_opacity: true` ⇒ SVG 里的 `fill` **等于引擎采样值**（±1）
-//   ② 同一图形 + `flatten_opacity: false` ⇒ SVG 里**必须**是 `fill-opacity` 形式（现状保留 ✓）
-//   ③ 压平后**不许**再有 `fill-opacity`（否则又会被 sRGB 混合一次 ✗）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);
@@ -96,12 +88,7 @@ else bad(`② 不压平时应有 fill-opacity ⇒ 实测 ${String(rawRect).slice
 if (flatRect && !/fill-opacity/.test(flatRect)) ok("③ 压平后没有 fill-opacity（不会再被 sRGB 混合一次）");
 else bad(`③ 压平后不该有 fill-opacity ⇒ 实测 ${String(flatRect).slice(0, 90)}`);
 
-// ④ 半透明**描边**压不了 ⇒ 必须**出声**（第 1434 轮；补丁自己列的「已知界限：只压 fill」）
-//   **⇒ 为什么压不了** ✗：描边骑在形状边缘上 ⇒ 一半压在 fill、一半压在背景
-//     ⇒ **两个 backdrop** ⇒ 压成单色**必错一半** ✗（而 Q123 对 fill 的规矩正是「异质 ⇒ 不压」✓）
-//   **⇒ ⇒ 所以**判据断的不是"压平了"，而是"**如实说了**" ✓
 {
-  // 本判据的 `post` 已绑定到单一文档 ⇒ 用**新图层**隔离（不污染 ①–③ 的采样 ✓）
   {
     await post("create_layer", { layer_id: "SL", name: "SL" });
     await post("draw_shape", { layer_id: "SL", data: {

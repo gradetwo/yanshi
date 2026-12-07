@@ -1,20 +1,9 @@
 #!/usr/bin/env node
-// **`fill_region(texture=bitmap)` 必须逐像素取源位图** ✓（外部第 71–73 次报告要的那个能力）
 //
-// **为什么需要这条判据** ✗：纹理填充最容易的错法是"取全图平均色/单一颜色"✗ ——
-//   **结果仍然 `ok:true`、仍然填满了整块、仍然比纯色好看** ✓ ⇒ 正确性判据抓不到 ✗
-//   ⇒ 而对方的实测（`E1761`）正是"平均会让深处看不出纹理" ✓
-//   ⇒ **∴ 唯一能抓住它的构型**：源位图**左半红、右半蓝** ⇒ 目标区**必须同时含红与蓝** ✓
-//     （平均 ⇒ 整片紫 ⇒ 两条断言同时红 ✓）
 //
 // **判据（五条，成对才有意义）**：
 //   ① `texture={type:"bitmap",…}` 被接受（`ok:true`）
-//   ② 响应**回显** `texture.source_gap_px`（传了纹理却不说它生效 = 撒谎 ✗）
-//   ③ 源 8×8（左红右蓝）、目标 32×32 ⇒ 目标左/右各取到**红**/**蓝**
-//   ④ `type:"region"` **未实现** ⇒ 必须**报错并点名 region**（不许静默当"没有纹理" ✗）
-//   ⑤ `min_distance` 大于实际间距 ⇒ 必须**报错并点名**（对方的 `test1` 红褐竖痕护栏 ✓）
 //
-// **退出码**（第 336 轮）：0 通过｜1 产品失败｜3 判据自身前提不成立（不是产品问题）。
 import { Buffer } from "node:buffer";
 
 const [base] = process.argv.slice(2);
@@ -100,7 +89,6 @@ check(
   JSON.stringify(filled?.texture ?? null),
 );
 
-// 目标 x=34 ⇒ 源里 x=2 ⇒ 红；x=60 ⇒ 源里 x=4 ⇒ 蓝（8px 平铺 ✓）。
 const samples = (await call("sample_colors", { points: [[34, 36], [60, 36]] }))?.samples;
 if (!Array.isArray(samples) || samples.length !== 2) {
   console.error("  ⊘ 不可判：sample_colors 形状变了");
@@ -112,10 +100,6 @@ const [rr, , rb] = rgb(1);
 check(lr > 200 && lb < 60, "③ 目标**左**侧取到源的**红**半（平均会变紫 ⇒ 这条红）", `实测 [${rgb(0)}]`);
 check(rr < 60 && rb > 200, "④ 目标**右**侧取到源的**蓝**半（平均会变紫 ⇒ 这条红）", `实测 [${rgb(1)}]`);
 
-// ⑤ **`type:"region"` 现在可用**（从画布取纹理 ⇒ 就地拍成位图）＋ ⑤b 缺 `source` 才报错
-//   **⇒ 这条判据原来是「region 必须报错」** ✗ —— 它钉的是**当时**的缺口 ✓；
-//     能力实现之后**它会红**（CI 实测 shard 2/6 红在这里 ✓）⇒ **判据要跟着能力走** ✓，
-//     否则它就变成"阻止功能上线"的绊脚石 ✗。
 const regionFilled = await call("fill_region", {
   layer_id: layerId,
   shape: target,
@@ -138,7 +122,6 @@ check(
   `ok=${regionNoSource?.ok}｜${noSourceDetail}`,
 );
 
-// ⑥ `min_distance` 大于实际间距 ⇒ 必须报错并点名 min_distance。
 const tooClose = await call("fill_region", {
   layer_id: layerId,
   shape: target,
@@ -151,11 +134,6 @@ check(
   `ok=${tooClose?.ok}｜${closeDetail}`,
 );
 
-// ⑦⑧ **`jitter`（防「墙纸重复」，外部第 76 次要的那个旋钮）** ✓
-//   **为什么要在 JS 判据里也钉一遍** ✗：Rust 侧已有（`fill_region_texture.rs` ✓），
-//   而 CI 的 `criteria` 分片跑的是**真服务端 ＋ 真 HTTP** ✓ ⇒ 这里钉的是"**端到端**它真的生效" ✓。
-//   构型：源 8×8（左红右蓝）⇒ 目标 32×32 ⇒ **相距 8px 的两列**在 `jitter=0` 时必须**逐字节相同** ✓、
-//   在 `jitter=1` 时必须**至少有一对不同** ✓（两件事成对：只断后者，'永远加噪声'也能过 ✗）。
 const pairStats = async (jitter) => {
   const boot = await fetch(`${base}/api/documents`, {
     method: "POST",
@@ -206,11 +184,6 @@ check(
   jittered?.error ? detailOf(jittered.error) : `${jittered?.same}/${jittered?.total} 对相同`,
 );
 
-// ⑨⑩ **`mode:"patch"` 合成（外部第 81 次的正式需求）** ✓
-//   **为什么要在 JS 判据里也钉** ✗：Rust 侧已有（`fill_region_texture.rs` ✓），
-//   而 CI 的 `criteria` 跑的是**真服务端 ＋ 真 HTTP** ✓ ⇒ 这里钉的是"端到端真的走了合成" ✓。
-//   构型与 ⑦⑧ 相同（源 8×8 左红右蓝）⇒ **相距 8px 的对**在合成下**必须至少有一对不同** ✓
-//   （若静默退回平铺 ⇒ 全同 ⇒ 红 ✓），并且两条回显字段必须对得上 ✓。
 const patchStats = async () => {
   const boot = await fetch(`${base}/api/documents`, {
     method: "POST",

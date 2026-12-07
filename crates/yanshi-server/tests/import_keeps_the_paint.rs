@@ -66,7 +66,6 @@ fn an_imported_package_still_has_the_paint_in_it() {
     );
     assert_eq!(packed["ok"], json!(true), "{packed}");
 
-    // 非背景像素计数（背景是白 255 ⇒ 任何通道 < 250 就算"有墨"）
     let paint_pixels = |png: &[u8]| -> usize {
         let (_, _, rgba) = decode_png(png).expect("解 PNG");
         rgba.chunks_exact(4)
@@ -93,12 +92,6 @@ fn an_imported_package_still_has_the_paint_in_it() {
     let imported = restored
         .import_project(&bytes, Some("doc_paint"))
         .expect("import_project");
-    // **明确说出"像素是从哪条路来的"** ✓（第 860 轮）
-    //   **⇒ 为什么**：我三次变异（不装位图／不补位图／不拷 blob）都**没能让这条判据红** ✓
-    //     ⇒ 说明"导入后有墨"至少有**两条**通路 ✓ ⇒ 那就把两条的计数**断言出来** ✓
-    //       · `blobs` ＝ 从包里**拷进 store** 的 blob 数 ✓
-    //       · `blobs_replayed` ＝ 依据原子里的笔刷参数**重放**出来的 blob 数 ✓
-    //     ⇒ **两者之和必须 ≥ 1** ✓（否则"有墨"没有来源 ✓）
     let copied = imported["blobs"].as_u64().unwrap_or(0);
     let replayed = imported["blobs_replayed"].as_u64().unwrap_or(0);
     let unreplayable = imported["blobs_unreplayable"].as_u64().unwrap_or(0);
@@ -115,7 +108,6 @@ fn an_imported_package_still_has_the_paint_in_it() {
         .with_owner(true)
         .with_wait_for_render(true, 8_000);
     let after_path = root.join("after.png");
-    // **导入之前这个文件必须还不存在** ✓（证明它是这次导出写出来的，而不是我读了旧文件 ✓）
     assert!(
         !after_path.exists(),
         "after.png 在导入前就已存在 ⇒ 这条判据读的可能是旧文件"
@@ -126,9 +118,6 @@ fn an_imported_package_still_has_the_paint_in_it() {
         &json!({"path": after_path.to_string_lossy()}),
     );
     assert_eq!(reexported["ok"], json!(true), "{reexported}");
-    // **先证明"第二个文件是新的"** ✓（第 828 轮）：
-    //   **⇒ 为什么必须这句**：三次变异都不红 ⇒ 最可能的解释是**我把同一个文件读了两遍** ✗
-    //   ⇒ 所以先断：① 两个路径**不同**；② `after.png` 在导入**之前不存在** ✓（它必须是这次新写的 ✓）。
     assert_ne!(before_path, after_path, "两次导出必须写到不同的文件");
     assert!(before_path.exists(), "第一张必须存在");
     assert!(

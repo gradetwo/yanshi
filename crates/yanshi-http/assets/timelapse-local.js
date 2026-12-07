@@ -76,8 +76,6 @@
     } = opts || {};
 
     if (typeof WasmKernel !== "function") {
-      // **∴ 实测踩到 ✗**：**页面内核**还没就绪**时 `state.wasm` 是 `null`** ✓
-      //   ⇒ **∴ 与其抛一句**读属性失败**✗ 不如**说人话 ✗ 并给出下一步** ✓ ★
       throw new Error("页面的 WASM 内核还没就绪（等它加载完再点，或刷新一次）");
     }
     if (!width || !height) throw new Error("缺少文档真实尺寸（width/height）");
@@ -89,20 +87,8 @@
       throw error;
     }
 
-    // **★★★ 选一个**这台机器真能编**的编解码器 ✗ ★★★**（**第 250 轮 ✓）
     //
-    // **∴ 为什么要"选"而不是直接要 H.264 ✗**（**实测 ✓）★**：
-    //   ＋ **∴ CI 的浏览器是 `setup-chrome` 装的 **Chrome for Testing**✗
-    //     ⇒ **∴ 它**不带专有编解码器** ⇒ `avc1.640028` 的 `isConfigSupported`
-    //       **返回 unsupported** ✓（**∴ 而** headless Linux **没有 GPU** ⇒ **也没有
-    //         硬件编码器可退 ✓）⇒ **∴ 于是**：**那条路**在 CI 里根本走不通** ✓
-    //   ＋ **∴ 而** VP8／VP9 是 Chromium **一定自带**的（非专有 ✓）
-    //     ⇒ **∴ 任何 Chromium／Firefox／Safari 都能编** ✓ ★★
-    //   ＋ **∴ 且**交付说明自己就写了"Firefox 较晚 ⇒ 需 fallback" ✓
-    //     ⇒ **∴ 所以**这条路**不是权宜 ✗ 是**必需** ✓ ★★★
     //
-    // **∴ 取舍（**两面 ✓）**：**MP4／H.264** ⇒ 兼容性最好 ✓ 体积小 ✓（**能用就用 ✓）；
-    //   **WebM／VP9** ⇒ 哪都能编 ✓ 但部分老播放器／剪辑软件要转一道 ✗ ⇒ **∴ 兜底 ✓** ★
     const wantCodec = String(
       (opts && opts.codec) || globalThis.__YANSHI_TIMELAPSE_CODEC || "auto",
     ).toLowerCase();
@@ -186,7 +172,6 @@
     const every = Math.max(1, Math.floor(frameEvery));
     const total = atoms.length;
 
-    // **∴ ① 独立内核 ✗**：**不碰用户正在画的那个** ✓（**∴ 交付版这一点做对了 ✗ 保留 ✓）★
     onProgress(0, total, "准备");
     const kernel = new WasmKernel(
       `timelapse-${docId || "doc"}-${Date.now()}`,
@@ -196,7 +181,6 @@
       KERNEL_MEMORY,
     );
 
-    // **∴ ② 先把所有 blob 放进去 ✗**：**它们**按内容哈希寻址**✗ 先放先能用 ✓**
     const hashes = new Set();
     for (const atom of atoms) {
       const hash = atom && atom.payload && atom.payload.bitmap && atom.payload.bitmap.blob_hash;
@@ -215,8 +199,6 @@
       onProgress(loaded, hashes.size, "取位图");
     }
 
-    // **∴ ③ 编码器 ＋ 封装器 ✗**：**`avcC` 要等第一块编码结果才知道**✗
-    //    ⇒ **∴ 于是**：**封装器**延迟创建** ✓（**在第一个 `output` 里 ✓）★★
     const chunks = [];
     let muxer = null;
     let dropped = 0;
@@ -245,12 +227,9 @@
       height,
       bitrate: 8_000_000,
       framerate: fps,
-      // **∴ 见文件头：要 H.264 时必须显式要 AVCC ✗ 否则 MP4 里的样本是
-      //   Annex-B ⇒ 解不出来 ✓（**∴ WebM 那两档没有这个字段 ✓）★★
       ...chosen.extra,
     });
 
-    // **∴ ④ 逐 atom 重放 ✗ 每 N 个渲一帧 ✓** ★
     let encoded = 0;
     const canvas = new Uint8Array(width * height * 4);
     for (let i = 0; i < total; i++) {
@@ -264,7 +243,6 @@
       const isLast = i === total - 1;
       if ((i + 1) % every === 0 || isLast) {
         const rgba = kernel.render_region_rgba(0, 0, width, height);
-        // **∴ 透明像素要合到白底 ✗**（**∴ 否则编码出来是黑的 ✓）★
         for (let p = 0; p < canvas.length; p += 4) {
           const a = rgba[p + 3];
           if (a === WHITE) {
@@ -287,13 +265,11 @@
           codedHeight: height,
           timestamp,
         });
-        // **∴ 每 2 秒一个关键帧 ✗**（**∴ 与交付版同一策略 ✓ 便于拖动 ✓）★
         encoder.encode(frame, { keyFrame: encoded % (fps * 2) === 0 });
         frame.close();
         encoded += 1;
         onProgress(i + 1, total, "渲染");
       }
-      // **∴ 每 8 帧让一次主线程 ✗**（**∴ 否则进度条不动 ✗ 取消也点不动 ✓）★
       if (i % 8 === 7) await new Promise((resolve) => setTimeout(resolve, 0));
     }
 
@@ -306,9 +282,6 @@
     }
     if (!frames.length) throw new Error("一帧都没编出来 ⇒ 拿不到视频");
 
-    // **∴ ⑤ 组装 ✗**：**时长由相邻时间戳相减 ✗ 最后一帧沿用上一段 ✓** ★
-    //   ＋ **∴ 两个容器的**时间单位不同 ✗**（**MP4 用 timescale 刻度 ✓
-    //     WebM 用**毫秒**（TimestampScale=1e6 ✓））⇒ **∴ 所以**分两条各自算 ✓ ★★
     let finished;
     if (chosen.container === "mp4") {
       muxer = new globalThis.YanshiMp4({
@@ -352,8 +325,6 @@
   /** **导出并下载 ✗**（**∴ UI 用的就是它 ✓）★ */
   async function exportAndDownload(opts) {
     const result = await exportTimelapse(opts);
-    // **∴ 扩展名必须跟**实际容器**一致 ✗**（**∴ WebM 存成 .mp4**会让播放器按错
-    //   容器去解 ✓）⇒ **∴ 用 `result.container` 决定 ✓ ★★
     const ext = result.container === "webm" ? "webm" : "mp4";
     const name =
       (opts && opts.filename) ||

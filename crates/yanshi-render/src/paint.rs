@@ -335,7 +335,6 @@ mod tests {
         let brush = [1.0_f32, 0.0, 0.0, 1.0];
         let dest = [0.0_f32, 0.0, 1.0, 0.5];
 
-        // mixing = 0.5、wetness = 1、满墨 ⇒ 权重 0.5 的线性插值。
         let mut half = PaintReservoir::new(settings(1.0, 1.0, 0.5));
         let mixed = half.mix(brush, dest);
         approx(mixed[0], 0.5);
@@ -348,7 +347,6 @@ mod tests {
         let after: f32 = (0..4).map(|i| (mixed[i] - dest[i]).abs()).sum();
         assert!(after < before, "混色后应更靠近目标色：{after} !< {before}");
 
-        // mixing = 1、wetness = 1、满墨 ⇒ 权重 1，直接落到目标色。
         let mut full = PaintReservoir::new(settings(1.0, 1.0, 1.0));
         assert_eq!(full.mix(brush, dest), dest);
 

@@ -1,32 +1,8 @@
 #!/usr/bin/env node
-// **★ 内核包的**引用完整性**判据 ✗ ★**（**第 502 轮 ✓）
 //
-// **★★★ 它守的是一个**已发生的真 bug**** ★★★**：
-//   **∴ 症状 ✗**：**CI 的 PWA 真实浏览器判据报
-//     `Failed to fetch dynamically imported module: /wasm/yanshi_wasm.js`** ✓
-//     ＋ **∴ 而**文件**确实在**（**200｜text/javascript ✓）＋ **magic**也对** ✓
-//       ⇒ **∴ 于是**：**排查了很久** ✓ ★
-//   **∴ 真因 ✗**：**`wasm-bindgen --target web` 还会生成
-//     **`snippets/<crate>-<hash>/inline0.js`**** ✓
-//     ＋ **∴ 而** `yanshi_wasm.js` **内部**`import("./snippets/…")`** ✓
-//       ＋ **∴ 而** `pwa-sync-wasm.mjs` 原来**硬编码 4 个文件名**✗
-//         ⇒ **∴ 那个子文件**从不进 `web/wasm/`** ✓
-//           ⇒ **∴ 浏览器**import 主文件 ⇒ **∴ 内部 import 子文件 ⇒ 404** ✓
-//             ⇒ **★ 整个模块**求值失败**✗ ⇒ **∴ Chrome 报的却是**主文件** ✓ ★**** ✓✓
 //
-// **∴ 本判据做两件事 ✗**：
-//   ⇒ **∴ ① 引用扫描 ✗**：**从 `crates/yanshi-wasm/pkg/yanshi_wasm.js` 里
-//     抠出**相对引用**✗（`from "./x"`／`import("./x")`／`new URL("./x", …)` ✓）
-//     ＋ **∴ 断言**每个目标**在 `web/wasm/` 里都存在** ✓ ★
-//   ⇒ **∴ ② 同步脚本不许硬编码清单 ✗**：**它必须是**递归**的** ✓
-//     ⇒ **∴ 否则**：**下次 wasm-bindgen 换个输出结构**再漏一次** ✓ ★
 //
-// **∴ 用法 ✗**：
-//   ⇒ `node scripts/tool-wasm-pkg-refs.mjs` ✓
-//     ＋ `--self-test`：**自检（**证明两条断言都能红 ✓）
 //
-// **∴ 退出码 ✗**：0 通过｜1 产品缺陷｜2 用法错
-//   ｜**★ 3 判据自身跑不了**（**如本机没构建过 wasm ⇒ `pkg/` 不存在 ✓）★
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -56,7 +32,6 @@ export function extractRelativeRefs(source) {
 export function checkRefs({ refs, exists }) {
   const bad = [];
   for (const ref of refs) {
-    // **∴ `./x` ⇒ `x`（**相对 dst 根 ✓）
     const rel = ref.replace(/^\.\//, "");
     if (!exists(rel)) bad.push(`内核 JS 引用了 ${ref}，但它不在 ${DST}/ ⇒ **PWA 里会 404**`);
   }
@@ -66,7 +41,6 @@ export function checkRefs({ refs, exists }) {
 /** **∴ 检查同步脚本必须递归 ✗**（**纯函数 ✓）★ */
 export function checkSyncIsRecursive(source) {
   const bad = [];
-  // **∴ 不许再出现**硬编码的文件数组**✗**（**∴ 那**正是漏 snippets 的原因 ✓）★
   if (/const\s+files\s*=\s*\[/.test(source)) {
     bad.push("pwa-sync-wasm.mjs 里又出现了硬编码的 `const files = [...]` ⇒ **子目录会被漏**（正是本 bug 的成因）");
   }
@@ -120,7 +94,6 @@ if (process.argv.includes("--self-test")) {
     if (!ok) wrong += 1;
     console.log(`  ${ok ? "✓" : "✗"} ${c.name} ⇒ ${wentRed ? "红" : "绿"}（期望${c.wantRed ? "红" : "绿"}）`);
   }
-  // **∴ 同步脚本的两条 ✗**
   const syncCases = [
     { name: "递归（**正常 ✓）", src: 'import { readdirSync } from "node:fs"; const x = walk(src);', wantRed: false },
     { name: "★ 硬编码清单（**旧 bug ✓）", src: 'const files = ["a.js","b.wasm"]; for (const f of files) {}', wantRed: true },

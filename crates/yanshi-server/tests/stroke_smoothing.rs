@@ -27,7 +27,6 @@ fn registry() -> ToolRegistry {
 }
 
 fn workspace() -> Workspace {
-    // **要读得到 `.myb` 笔刷** ✓（`brush_stroke` 那两条走的是真实引擎 ✓，不造假 ✓）。
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =
         Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets));
@@ -119,7 +118,6 @@ fn draw_stroke_smooths_only_when_asked_and_keeps_the_points() {
         }
         data
     };
-    // **手工把那同一条曲线加密后传进去** ✓ —— 用来证明 `smooth: true` 走的正是那份插值 ✓。
     let manual = call(
         &mut workspace,
         "draw_stroke",
@@ -142,7 +140,6 @@ fn draw_stroke_smooths_only_when_asked_and_keeps_the_points() {
         assert_eq!(made["ok"], json!(true), "{made}");
     }
 
-    // ① **`smooth: false` 与"不给"逐字节相同** ✓（老调用方不受影响 ✓）。
     let sharp = layer_pixels(&mut workspace, "L_sharp");
     let explicit_false = layer_pixels(&mut workspace, "L_false");
     assert_eq!(
@@ -150,7 +147,6 @@ fn draw_stroke_smooths_only_when_asked_and_keeps_the_points() {
         "显式 false 与不传 smooth 必须给出同一幅画面 ✓"
     );
 
-    // ③ **控制点没被拉走** ✓：起点 (60,40) 周围那块墨必须一样 ✓。
     let start_sharp = ink_in(&sharp, 50, 30, 75, 55);
     let smoothed = layer_pixels(&mut workspace, "L_smooth");
     let start_smooth = ink_in(&smoothed, 50, 30, 75, 55);
@@ -160,7 +156,6 @@ fn draw_stroke_smooths_only_when_asked_and_keeps_the_points() {
         "平滑是**插值**（曲线过控制点 ✓）⇒ 起点那块**不该被拉走** ✗（实测 {start_sharp} vs {start_smooth}）"
     );
 
-    // ② **画面必须变** ✓ + ④ **与手工曲线逐字节相同** ✓。
     assert_ne!(sharp, smoothed, "给了 smooth ⇒ 画面必须变 ✗");
     let manual_pixels = layer_pixels(&mut workspace, "L_manual");
     assert_eq!(
@@ -168,7 +163,6 @@ fn draw_stroke_smooths_only_when_asked_and_keeps_the_points() {
         "`smooth: true` 必须就等于「把同一条曲线加密后传进去」✓（逐字节相同 ✓）"
     );
 
-    // **日志里存的仍是原始控制点** ✓（平滑只发生在渲染时 ✓ ⇒ 可随时关掉 ✓）。
     let stored = call(
         &mut workspace,
         "get_object",
@@ -222,12 +216,10 @@ fn brush_stroke_smooths_only_when_asked() {
     assert_eq!(manual["ok"], json!(true), "{manual}");
     let sharp_pixels = layer_pixels(&mut workspace, "L_brush_sharp");
     let smooth_pixels = layer_pixels(&mut workspace, "L_brush_smooth");
-    // ② **画面必须变** ✓（"参数被静默忽略" ✗ 会被这条当场抓住 ✓）。
     assert_ne!(
         sharp_pixels, smooth_pixels,
         "brush_stroke 的 smooth 必须真的改到画面 ✗（不许返回 ok 却什么都不变 ✗）"
     );
-    // ③ **控制点没被拉走** ✓。
     let start_sharp = ink_in(&sharp_pixels, 50, 30, 75, 55);
     let start_smooth = ink_in(&smooth_pixels, 50, 30, 75, 55);
     assert!(start_sharp > 0, "起点那块应当有墨 ✓");
@@ -235,13 +227,11 @@ fn brush_stroke_smooths_only_when_asked() {
         close_enough(start_sharp, start_smooth),
         "平滑是插值 ⇒ 起点那块**不该被拉走** ✗（实测 {start_sharp} vs {start_smooth}）"
     );
-    // ④ **与手工曲线逐字节相同** ✓（落笔前重采样 ✓ ⇒ 引擎收到的点序列一模一样 ✓）。
     let manual_pixels = layer_pixels(&mut workspace, "L_brush_manual");
     assert_eq!(
         manual_pixels, smooth_pixels,
         "brush_stroke 的 smooth 必须就等于「把同一条曲线加密后传进去」✓（逐字节相同 ✓）"
     );
-    // 而它与不平滑那条**必须不同** ✓（上面已经比过 ✓，这里再确认一次方向 ✓）。
     assert_ne!(manual_pixels, sharp_pixels, "手工曲线也必须与折线不同 ✓");
 }
 
@@ -262,8 +252,6 @@ fn the_default_is_still_not_smoothed() {
         }),
     );
     assert_eq!(made["ok"], json!(true), "{made}");
-    // **把它当成"折线"来量** ✓：不平滑时顶点 (150,160) 正下方那一小块应当有墨 ✓；
-    // 平滑之后那一块会**明显变少** ✓（曲线在那里被抹圆 ✓）。
     let pixels = layer_pixels(&mut workspace, "L");
     let apex = ink_in(&pixels, 140, 155, 161, 171);
     assert!(

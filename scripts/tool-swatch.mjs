@@ -1,21 +1,9 @@
 #!/usr/bin/env node
-// **★ swatch_brush_strokes：试笔触（P0 #6 · 附录五 ✓）★**（第 254 轮 ✓）
 //
-// **∴ 为什么 ✗**（**文档附录五 ✓）**：**`brush_preview` 这名字**误导**✗
-//   ⇒ **∴ AI 以为是"看笔刷外观"✗ 其实是"用这支笔画一条曲线试试" ✓
-//     ＋ **∴ 而且**不能批量**✗ ⇒ **∴ 试 3 个组合要 3 次调用 ✗ 试错成本高（要 undo ✓）** ✓ ★★
 //   ＋ **∴ 要的 ✗**：**新工具 `swatch_brush_strokes`（**画家术语 ✓）：
-//     **笔刷 × 颜色 × 路径**的**批量组合 ✗ 一次调用返回多张对比图 ✓
-//     ＋ **而且**不写文档、不生成 atom**✗ ⇒ **∴ 可以放心试 ✓）★★
 //
-// **∴ 判什么（**五条 ✓）★**：
 //   ① 工具存在 ✗ 且接受 `brushes[]`／`colors[]`／`paths[]` ✓
-//   ② **组合数 = 笔刷数 × 颜色数 × 路径数**（**∴ 一个都不能少 ✓）★★
-//   ③ **不污染文档** ✗**：调用前后**对象数必须完全不变** ✓（**∴ 这是"可放心试"的核心 ✓）★★★
-//   ④ 每条 swatch 都带**能取到的图**（`thumb_url` ⇒ HTTP 200 ✗ 且不是错误页 ✓）★
-//   ⑤ **确定性 ✗**：同样参数再调一次 ⇒ 图**逐字节相同** ✓（**硬约束"同输入同输出" ✓）★★
 //
-// **∴ 变异（**能红的根据 ✓）✗**：**把批量循环改成只跑第一个组合 ⇒ **② 立刻红** ✓ ★★★
 //
 // 用法：node scripts/tool-swatch.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -51,10 +39,7 @@ const main = async () => {
 
   const args = {
     // **∴ 别用纯揉合笔刷 ✗**（`Blender` 在空画布上什么都不沉积 ✓ 那是**预期**行为 ✓
-    //   ⇒ 产品对单个失败会如实记在该条上、继续跑其余 ✓）⇒ **∴ 这里用能沉积颜色的 ✓** ★
     // **`blending` 是涂抹类** ✗（第 1132 轮实测）：空画布上没有颜色可抹 ⇒ 4 条 precondition_failed
-    //   ⇒ A6 之后顶层 `ok=false` / HTTP 400 ⇒ 判据连 ② 都走不到 ✗。
-    //   ⇒ 换成三支**都能沉积**的（`Classic_Paint` / `2B_pencil` / `100%_Opaque`）✓。
     brushes: ["Classic_Paint", "2B_pencil.myb", "100%_Opaque"],
     colors: ["#2e4d8f", "#c8a06a"],
     paths: [
@@ -139,14 +124,8 @@ const main = async () => {
     process.exit(1);
   }
 
-  // **★ 问题 6：`preview_size`（大面积预览）★**（第 254 轮）
   //
-  //   **要证**：① `area` 的**真实覆盖率**明显高于 `single` ✓（这正是"覆盖力看得见" ✓）；
-  //   ② **缺省必须与显式 `single` 逐字节相同** ✓（缺省不变是硬要求 ✓）。
   //
-  //   **★ 一次教训（写在这里）★**：我第一版用**缩略图字节数**当"墨多"的代理 ✗ —— 实测
-  //   `area` 是 **1429** 字节、`single` 是 **2311** ✗ => **方向完全相反**（密集平涂压缩得更好 ✓）。
-  //   => **代理量被自己的判据否掉** ⇒ 改成**解码 PNG、量真像素** ✓（`decodePngRgba` 在下面）。
   const decodePngRgba = async (bytes) => {
     const { inflateSync } = await import("node:zlib");
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -220,8 +199,6 @@ const main = async () => {
       const alpha = pixels[i + 3];
       if (alpha < 8) continue;
       painted += 1;
-      // **★ 必须先按 alpha 合到白底（第 254 轮实测）★**：缩略图是**透明背景**的 ✗
-      //   => 直接读 RGB 会把"没画的地方"当成**黑色** ✗ => 两种模式都量出 255.0（饱和 ✗）。
       const a = alpha / 255;
       const luma =
         ((pixels[i] * a + 255 * (1 - a)) +
@@ -237,9 +214,7 @@ const main = async () => {
   const thumb = async (previewSize) => {
     const extra = previewSize ? { preview_size: previewSize } : {};
     // **★ 不能带 `args` 里的 `paths` ★**：本工具里"**显式 `paths` 优先于 `preview_size`**" ✓
-    //   => 带上 paths 的话 ⑥ 两条就变成**空操作**了（两次都用同一组点 ✗）。
     // **必须用"半透明"的设置**：100%_Opaque 无论几趟都全不透明 => 指标**饱和**（实测过：
-    //   single 与 area 都是 100% 覆盖 ✗）。用 opaque: 0.2 才能看出**叠加**。
     const replied = await call(doc, token, "swatch_brush_strokes", {
       brushes: ["Classic_Paint"],
       size: 40,

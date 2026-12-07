@@ -1,23 +1,8 @@
 #!/usr/bin/env node
-// **"描述承诺的类型"必须被 schema 接受**（第 843 轮）：外部报告 #10 实测的一条 ✗ ——
-// `fill_region` 的 `color` **描述写着支持 `#rrggbb`** ✓，而 `param!` 把类型声明成 **`Object`** ✗
-// ⇒ 调用方按描述传字符串 ⇒ **在 schema 层就被拒**（`expected object, got string` ✓），**走不到实现** ✓；
-// 而实现其实 `.and_then(Value::as_str)` ⇒ **它是支持字符串的** ✓ ⇒ **该改的是 schema** ✓。
 //
-// **为什么现有判据抓不到** ✗：`tool-param-parity.mjs` 比的是「声明的**参数名** vs 实现接受的**名字**」✓
-// ⇒ 它看不见「声明的**类型**比实现更窄」✗ —— 字符串在 schema 层就被挡下 ✓。
 //
-// **判据（能红 ✓，判的正是那个条件 ✓）**：
-//   ① 扫 `tools.rs` 里每一处 `param!("<名>", <类型>, <必填>, "<描述>")` ✓；
-//   ② 描述提到 `#rrggbb` 而类型是 `Object` ⇒ **红并点名** ✓；
-//   ③ 一处都扫不到 ⇒ **报错**（不许静默通过 ✗）；提到十六进制色的一处都没有 ⇒ **也报错** ✓；
-//   ④ **打印覆盖面** ✓。
-// 用法：node scripts/tool-color-schema.mjs（**静态检查 ✓，不需要服务端** ✓）
 import { readFileSync, readdirSync } from "node:fs";
 
-// **★ 拼全部 `tools*.rs`** ✓（第 1275 轮）：Phase 2 把 `param!` 分散到多个模块里
-//   ⇒ 只读 `tools.rs` 会「一处都没扫到」⇒ 而它**诚实报错**（不是静默通过）✓
-//   ⇒ 修法：目录枚举拼接 ✓
 const SRC_DIR = "crates/yanshi-server/src";
 const SRC = readdirSync(SRC_DIR)
   .filter((n) => /^tools.*\.rs$/.test(n))

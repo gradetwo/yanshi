@@ -1,10 +1,5 @@
 #!/usr/bin/env node
 // **`based_on` 必须继承上次参数、只覆盖本次传入的**（需求 v2 §2.1）
-//   ① 只改 size ⇒ 像素数必须变（说明 size 生效）
-//   ② 什么都不改 ⇒ 像素数必须与上次完全相同（说明其余都继承到了）
-//   ③ 改 points ⇒ bbox 必须移动（说明 points 生效）
-//   ④ 不存在的 based_on ⇒ 报错并列出已有的（不许静默忽略）
-//   ⑤ 既无 layer_id 又无 based_on ⇒ 报错（必填项没被放宽到"永远可选"）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

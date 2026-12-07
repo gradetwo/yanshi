@@ -1,45 +1,10 @@
 #!/usr/bin/env node
 // **判据：PWA 本地的 `analyze_region`／`estimate_dehaze`／`compare_with_reference`
-// 与服务端**同一请求、同一答案** ✓**（台账「第 六百六十二 节」）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   同一个请求分别打到真服务端与本地 `api-local` ✓ ⇒ 比解析后的 JSON ✓
-//   （整数严格、非整数 1e-12 相对误差 ✓；**不比字节** ✓）。
-//   三条独立期望由**判据自己算** ✗（**∴ 不能只断「两边相等」**：两边同错时相等照样绿 ✓）：
 //   ① **统计口径**：16³ 桶（计数 ＋ 桶内通道和）／整数除法回桶内均值／
-//      f64 亮度 `0.299r+0.587g+0.114b` 按除以像素再除以 255／冷暖按 `r>b` 与 `b>r` ✓；
-//   ② **裁剪口径 = 服务端 `clamp_region`** ✗（不是内核的 `clamp_to_canvas` ✓）：
-//      负坐标 `x=-4,w=20` **只覆盖 0..16（16 列 ✓）** ⇒ 像素数 256 而不是 400 ✓
-//      —— **∴ 这两个口径在负坐标上真的不同 ✓** ⇒ 判据自己算 256／192／64 ✓；
-//   ③ **暗通道估计**：`take = ceil(n×0.001)`、`sum` 累加的是**暗通道 min** ✗ 不是红通道、
-//      `dark_mean = 2688/3072 = 0.875`（f32 精确）⇒ `omega` 被 0.95 夹住 ✓。
-//   ④ **参考图比较**：参考图**由本地渲染的裸像素现场编成 PNG** ✓ ⇒ 两边 ΔE 必须**恰为 0** ✓
-//      （**∴ 这同时是**「本地渲染与服务端渲染逐像素一致**」的判据 ✓**）；
-//      黑参考图 ⇒ 均值/极值都 > 0；尺寸不一致／没设／不是 PNG／**CRC 坏** ⇒ 四种如实作答 ✓。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 起一个并把地址放进 argv[2] ✓）
-//   ＋ **不过期的真 wasm 内核**（`web/wasm/` 是构建产物 ✓ ⇒ 旧了就 `exit(3)` ✓，
-//   **前提不成立 ≠ 产品失败 ✓**；**陈旧内核会让每条像素判据去追上一版的缺陷 ✗**）。
 //
-// **∴ 变异（四层齐第④层 ✓ 逐条实测见台账「六百六十二」）**：
-//   ① `sum` 累加红通道（不是暗通道 min）⇒ §H `dark_channel_mean` 0.875／1 ⇒ 红 ✓；
 //   ② `p2cRenderRgba` 不先按 `clamp_region` 裁、直接把请求盒交给内核 ⇒ §D2 变 20×20 ⇒ 红 ✓；
-//   ③ 亮度系数 0.299→0.298 ⇒ §A／§B `avg_brightness` 不同 ⇒ 红 ✓；
-//   ④ 暖冷判据对调（`r<b`）⇒ §A `warm_pixels` 384／0 ⇒ 红 ✓；
-//   ⑤ `omega` 不夹上限 ⇒ 本地 1.125 vs 服务端 0.95 ⇒ 红 ✓；
-//   ⑥ 去掉参考图尺寸校验 ⇒ §I2 变 `ok:true`（且 `delta_e_mean:null`）⇒ 红 ✓；
-//   ⑦ 解码不校验 CRC ⇒ §I6 本地 `ok:true` 而服务端「不是能解码的 PNG」⇒ 红 ✓；
-//   ⑧ **去掉 `compare_with_reference` 的布尔类型校验** ⇒ §G3 本地 200 而服务端 400 ⇒ 红 ✓
-//      （**∴ 这条守的是「静默降级形态 4」✗**：`"yes"` 静默当没请求 ✓）；
-//   ⑨ **把 `omega` 输出改回 f32 最短小数**（`0.95`）⇒ 服务端 `0.949999988079071` ⇒ 红 ✓
-//      （**∴ 守的是「`json!` 把 f32 拓宽成 f64」这条序列化口径 ✓**）；
-//   ⑩ 不相交文案不补小数位（`100` 而不是 `100.0`）⇒ §E1 逐字不同 ⇒ 红 ✓；
-//   ⑪ `region` 解析文案改短 ⇒ §F3 逐字不同 ⇒ 红 ✓；
-//   ⑫ **把桩的 `put` 键退回 `id ?? hash ?? doc`**（漏 `prefs` 的 `key`）⇒
-//      `set_reference` 回 `ok:true` 而比较端读不到 ⇒ §I1–§I6 全红 ✓
-//      （**∴ 这条是**判据自身**的变异 ✗**：**∴ 桩不完备会造出「产品对、判据红」✓**）；
-//   ⑬ **盲区写明 ✓**：本 fixture 的 air 是三通道 1 ⇒ **阻尼（`damp_air_chromaticity`）
-//      在这一份输入上不可观测 ✗**（**∴ 它只在**非中性大气光**下才改数值 ✓**）。
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -168,8 +133,6 @@ function compareError(label, srv, loc, status, code, expectedDetail) {
 /** **成功响应逐字段比 ✓**：先断两边 200 ＋ 服务端确有这些字段 ✓，再逐字段比对 ✓。 */
 async function statsCase(label, tool, args, keys) {
   const [s, l] = await both(tool, args);
-  // **∴ 服务端的 `estimate_dehaze` 载荷没有 `ok` 字段 ✗**（`read_estimate_dehaze` ✓）
-  //   ⇒ **∴ 这里不能要求 `s.body.ok === true`**（那会把一条正确的实现判红 ✓）。
   check(s.status === 200 && s.body && s.body.ok !== false,
     `${label}：服务端应 200 ✗ 状态 ${s.status}｜${show(s.body)}`);
   check(l.status === 200 && l.body && l.body.ok === true,
@@ -194,7 +157,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
   "dominant_colors", "avg_brightness", "warm_pixels", "cool_pixels", "warm_cool_ratio"];
 
 // ══ §A 整幅：统计口径的独立期望 ══
-// 白底 64×48 = 3072 像素，其中 24×16 = 384 是红矩形 ⇒ 白 2688（share 0.875）。
 {
   const got = await statsCase("§A 整幅 analyze_region", "analyze_region",
     { region: { x: 0, y: 0, w: DOC_W, h: DOC_H } }, ANALYZE_KEYS);
@@ -214,17 +176,14 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
         check(second.r >= 250 && second.g <= 5 && second.b <= 5 && second.hex === "#ff0000",
           `§A（${who}）红矩形的桶内均值应≈#ff0000 ✗ 实测 ${show(second)}`);
       }
-      // **∴ 冷暖 ✗**：白底 r==b ⇒ 不进任何一边 ✓；只有矩形记暖 ✓。
       check(body.warm_pixels === 384 && body.cool_pixels === 0 && body.warm_cool_ratio === 1,
         `§A（${who}）暖/冷应为 384/0/1 ✗ 实测 ${show([body.warm_pixels, body.cool_pixels, body.warm_cool_ratio])}`);
-      // **∴ 亮度 ✗**：白 = 1、红 ≈ 0.299 ⇒ 均值 ≈ (2688 + 384×0.299)/3072 ≈ 0.912375 ✓。
       check(body.avg_brightness > 0.90 && body.avg_brightness < 0.93,
         `§A（${who}）avg_brightness 应≈0.9124 ✗ 实测 ${body.avg_brightness}`);
     }
   }
 }
 
-// ══ §B 只框住红矩形：均匀色 ⇒ 单桶、share 1、只算暖 ══
 {
   const got = await statsCase("§B 矩形区域", "analyze_region", { region: RECT }, ANALYZE_KEYS);
   if (got) {
@@ -255,7 +214,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
 }
 
 // ══ §D 裁剪口径 = 服务端 `clamp_region` ══
-// D1 小数盒 {8.5,8.5,23.5,15.5}：floor(8.5)=8、ceil(32)=32、ceil(24)=24 ⇒ **恰好**又是 24×16 ✓。
 {
   const got = await statsCase("§D1 小数盒取整", "analyze_region",
     { region: { x: 8.5, y: 8.5, w: 23.5, h: 15.5 } }, ["width", "height", "pixels", "warm_pixels", "dominant_colors"]);
@@ -266,8 +224,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
     }
   }
 }
-// D2 负坐标 {-4,-4,20,20}：x0=0、x1=ceil(16)=16 ⇒ **16×16（256 像素）**，其中左上 8×8 白、右下 8×8 红 ✓
-//    **∴ 内核自己的 `clamp_to_canvas` 会把 x 挪到 0 却保留 w=20 ⇒ 20×20 ✗** ⇒ 这一条专门守那个分歧 ✓。
 {
   const got = await statsCase("§D2 负坐标裁剪", "analyze_region",
     { region: { x: -4, y: -4, w: 20, h: 20 } }, ANALYZE_KEYS);
@@ -286,7 +242,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
   }
 }
 
-// ══ §E 不相交 ⇒ invalid_argument，文案逐字（含 Rust Debug 的小数位）══
 {
   const detail = (bbox) => "渲染区域 Bbox { x: " + bbox.x.toFixed(1) + ", y: " + bbox.y.toFixed(1)
     + ", w: " + bbox.w.toFixed(1) + ", h: " + bbox.h.toFixed(1) + " } 与文档 " + DOC_W + "×" + DOC_H + " 不相交";
@@ -305,7 +260,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
 {
   const f1 = await both("analyze_region", {});
   compareError("§F1 缺 region", f1[0], f1[1], 400, "invalid_argument", "缺少必填参数 region");
-  // **∴ 字符串走 `require_object` ⇒ 也是「缺少必填参数」✗ 不是「必须是 {x,y,w,h}」✓**。
   const f2 = await both("analyze_region", { region: "abc" });
   compareError("§F2 region 是字符串", f2[0], f2[1], 400, "invalid_argument", "缺少必填参数 region");
   const f3 = await both("analyze_region", { region: { x: 1 } });
@@ -314,17 +268,12 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
   const f4 = await both("analyze_region", { region: [1, 2, 3] });
   compareError("§F4 region 数组只有 3 项", f4[0], f4[1], 400, "invalid_argument",
     "region 必须是 {x,y,w,h} 或 [x,y,w,h]");
-  // **∴ 非数字项**（服务端 `as_f64` 失败 ⇒ 解析失败）✓
   const f5 = await both("analyze_region", { region: { x: "1", y: 2, w: 3, h: 4 } });
   compareError("§F5 region 含非数字", f5[0], f5[1], 400, "invalid_argument",
     "region 必须是 {x,y,w,h} 或 [x,y,w,h]");
 }
 
 // ══ §G compare_with_reference：缺省/null 不比较；非布尔值 400（不是静默当 false）══
-// **∴ 服务端 `ParamKind::Boolean` 严格 ✗**：`"yes"` **在派发前就被拒** ✓
-//   （`validate_args` ⇒「参数 compare_with_reference 类型应为 boolean，实际为 string」✓）。
-//   **∴ 本地旧写法 `=== true` 会静默当「没请求」✗** —— **∴ 那是静默降级形态 4 ✗**，
-//   **∴ 现在**两边都必须 400 且文案逐字相同 ✓。
 for (const [label, flag] of [["§G1 缺省", undefined], ["§G2 显式 null", null]]) {
   const args = flag === undefined ? { region: RECT } : { region: RECT, compare_with_reference: flag };
   const got = await statsCase(label, "analyze_region", args, ["comparison_with_reference"]);
@@ -345,8 +294,6 @@ for (const [label, flag] of [["§G1 缺省", undefined], ["§G2 显式 null", nu
 }
 
 // ══ §H estimate_dehaze：暗通道口径的独立期望 ══
-// 白 2688 像素暗通道 1、红 384 像素暗通道 0 ⇒ take=ceil(3072×0.001)=4 ⇒ 全白 ⇒ air=[1,1,1]；
-// dark_mean = 2688/3072 = **0.875**（f32 精确）；omega = clamp(0.6+0.875×0.6, 0.6, 0.95) = **0.95** ✓。
 {
   const got = await statsCase("§H estimate_dehaze", "estimate_dehaze", {},
     ["air", "dark_channel_mean", "suggested", "note"]);
@@ -357,9 +304,6 @@ for (const [label, flag] of [["§G1 缺省", undefined], ["§G2 显式 null", nu
       check(body.dark_channel_mean === 0.875,
         `§H（${who}）dark_channel_mean 应为 0.875 ✗ 实测 ${show(body.dark_channel_mean)}`
         + " ⇒ 很像累加了红通道而不是暗通道 min（白/红两色的红通道都是 255 ⇒ 均值会变 1）");
-      // **∴ omega 是 **f32 拓宽成 f64** 的数 ✗**（**服务端 `json!` ⇒ `Value::from(f32)` ✓**）
-      //   ⇒ **∴ 期望值是** `Math.fround(0.95)` 这条 f64**✗**（`0.949999988079071` ✓），
-      //   **∴ 不是**字面量 `0.95` ✗（那是 f32 最短往返小数的口径 ✓）。
       check(body.suggested && body.suggested.omega === Math.fround(0.95) && body.suggested.floor === 0.1,
         `§H（${who}）suggested 应为 {omega:${Math.fround(0.95)}, floor:0.1} ✗ 实测 ${show(body.suggested)}`);
       check(body.note === "把 air/omega/floor 传给 add_filter {filter_name: \"dehaze\"}；渲染逐像素确定性",
@@ -369,10 +313,6 @@ for (const [label, flag] of [["§G1 缺省", undefined], ["§G2 显式 null", nu
 }
 
 // ══ §I 参考图比较 ══
-// **∴ 参考图怎么来 ✗**：先用**本地内核**渲染矩形区域拿**裸 RGBA** ✓ ⇒ 现场编成 PNG ✓
-//   ⇒ 上传到**两边**（同一串字节 ⇒ 内容寻址 ⇒ 同一个 hash ✓）⇒ `set_reference` ✓
-//   ⇒ 再 `analyze_region{compare_with_reference:true}` ⇒ **两边 ΔE 都必须恰为 0** ✓
-//   （**∴ 它同时守着**「本地渲染 == 服务端渲染」✗ 逐像素 ✓）。
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -438,7 +378,6 @@ const uploadBoth = async (label, bytes) => {
   check(lRes.status === 200 && lBody && lBody.ok === true,
     `${label}：本地上传 blob 失败 ✗ ${lRes.status}｜${show(lBody)}`);
   const sHash = sBody && sBody.blob_hash, lHash = lBody && lBody.blob_hash;
-  // **∴ 内容寻址同源 ✓**：同一串字节两边必须得到同一个 hash ✓（SHA-256 前缀 `sha256:` ✓）。
   check(typeof sHash === "string" && sHash === lHash,
     `${label}：两边的 blob_hash 不同 ✗ 服务端 ${show(sHash)}｜本地 ${show(lHash)}`
     + " ⇒ 内容寻址的哈希口径分裂");
@@ -463,7 +402,6 @@ async function compareCase(label, region, inspect) {
   if (typeof inspect === "function") inspect(l, "本地");
 }
 
-// I1 自渲染参考图 ⇒ ΔE 恰为 0（同时守「本地渲染 == 服务端渲染」✓）
 let zeroPngHash = null;
 {
   const res = await localApi(new Request(`https://x/api/tools/render_region?doc=${LOCAL_DOC}`, {
@@ -489,7 +427,6 @@ let zeroPngHash = null;
   }
 }
 
-// I2 尺寸不一致 ⇒ 如实说“比不了”（**∴ 不是给 0 ✓**）
 {
   const expect = `参考图 ${RECT.w}x${RECT.h} 与区域 ${DOC_W}x${DOC_H} 尺寸不一致 ⇒ 无法逐像素比`;
   await compareCase("§I2 尺寸不一致", { x: 0, y: 0, w: DOC_W, h: DOC_H }, (cmp, who) => {
@@ -498,7 +435,6 @@ let zeroPngHash = null;
   });
 }
 
-// I3 黑参考图 ⇒ ΔE > 0（结构：非零且有上界），两边逐位一致 ✓
 {
   const png = solidPng(RECT.w, RECT.h, [0, 0, 0, 255]);
   const [sHash, lHash] = await uploadBoth("§I3 上传黑参考图", png);
@@ -512,7 +448,6 @@ let zeroPngHash = null;
   });
 }
 
-// I4 没设参考图 ⇒ 如实说（**∴ 两种说法都不许静默给 0 ✓**）
 {
   const c = await both("clear_reference", {});
   check(c[0].status === 200 && c[0].body && c[0].body.ok === true,
@@ -525,7 +460,6 @@ let zeroPngHash = null;
   });
 }
 
-// I5 参考图不是 PNG ⇒ 如实说
 {
   const [sHash, lHash] = await uploadBoth("§I5 上传非 PNG", Buffer.from([1, 2, 3, 4, 5]));
   await setReference("§I5 设非 PNG 参考图", sHash, lHash);
@@ -535,7 +469,6 @@ let zeroPngHash = null;
   });
 }
 
-// I6 CRC 坏块 ⇒ 服务端拒收整张图（**∴ 只有逐块校验 CRC 才挡得住 ✓**）
 if (zeroPngHash) {
   const png = pngWithBadCrc(zeroPngHash);
   const [sHash, lHash] = await uploadBoth("§I6 上传 CRC 坏图", png);

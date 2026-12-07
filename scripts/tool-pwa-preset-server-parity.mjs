@@ -1,28 +1,8 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的风格预设四端点 ⇒ 必须与服务端**同一份口径 ✓ ★**（第 2 批 ✓／台账「第 六百五十七 节」）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   本地把 `presets.rs` 的展开逻辑**重写了一遍 JS**✗ ⇒ **两份实现** ⇒ **唯一可信的说法是「同一输入同一输出」**✓
-//   ⇒ 所以这里**不读代码、只看行为**：**同一批请求分别打到真服务端与本地 `api-local` ✗**
-//   ⇒ **比对解析后的 JSON ✓**（**∴ 不比字节 ✓：serde 写 `2.0`／JS 写 `2` ⇒ 字节必不同 ✓**
-//     **∴ 断的是结构量 ✓**）。
-//   **∴ 连报错文案也比 ✓**（`context.detail` 逐字 ✓）——**参数写错时两边必须给同一句话**✓，
-//   否则调用方在 PWA 里看到的错误码／建议会和服务器上不同（**静默降级形态③ ✓**）。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 会起一个并把地址放进 argv[2] ✓）。
-//   **拿不到 ⇒ `exit(3)`（判据前提不成立 ≠ 产品失败 ✓）**。
 //
-// **∴ 变异（四层齐第④层 ✓ 下面每一条都实测过「改坏 ⇒ 退出码 1」✓）**：
-//   ① `p2ExpandPreset` 的中性值插值把 `strength` 换成 `1.0` ⇒ preview @0／@0.5 那一批红 ✓；
-//   ② 删掉 `list_presets` 分支的 `!__csClientMode()` 闸 ⇒ ⑩「没走代理」红 ✓；
-//   ③ 删掉 `preview_preset` 分支的同一道闸 ⇒ ⑩ 新增的那条红 ✓
-//      （**⇒ 正是它**逼出了这条断言**：第一版只测 `list_presets`，②③里的③删掉了判据照样全绿 ✗**）；
-//   ④ 关掉 `p2PresetSchemaCheck` 的「未知名」检查 ⇒ 拼错参数那几条红 ✓；
-//   ⑤ `apply_preset` 的确定性 `object_id` 改成随机 ⇒「第二次应全部走更新」红 ✓；
-//   ⑥ 把 `p2PresetLand` 的失败分支还原成「直接交回已读过的 Response」⇒ ⑦「读不出 JSON」红 ✓
-//      （**∴ 这条是**真 bug**：本地 409 的 body 被自己吃掉 ⇒ 调用方看不到原因 ✓ 已在本地修掉 ✓**）。
 //   ⑦ 把带 `render` 的本地分支改回「无条件 501 ＋ 理由写『本地渲染不出来』」⇒ ⑨ 那条理由正则红 ✓
-//      （**∴ 而 ⑨ 原来断的就是这个 ✗ 所以它是**把错的口径钉住**的那三条断言 ✗ 已跟权威改 ✓**）。
 process.on("uncaughtException", (error) => {
   console.error(String(error&&error.stack||error).slice(0,1200));
   process.exit(3);
@@ -81,12 +61,10 @@ if (!localCreated || localCreated.ok !== true) {
   process.exit(3);
 }
 
-// **② 比对器 ✓**（**∴ 断「解析后的结构」✗ 不断字节 ✓**）。
 const sortKeys = (v) => {
   if (Array.isArray(v)) return v.map(sortKeys);
   if (v && typeof v === "object") {
     const out = {};
-    // **键序不算差异 ✓**（服务端 Map 按排序输出、本地按声明序输出 ⇒ 只有**值**要相等 ✓）。
     for (const k of Object.keys(v).sort()) out[k] = sortKeys(v[k]);
     return out;
   }
@@ -136,10 +114,7 @@ function compare(label, srv, loc, shared, opts = {}) {
     check(lKeys.includes(k), `${label}：本地响应里没有字段「${k}」✗（虚报少给）`);
     check(deep(srv.body[k], loc.body[k]), `${label}：字段「${k}」两边不一致 ✗\n     服务端 ${JSON.stringify(srv.body[k]).slice(0, 260)}\n     本地     ${JSON.stringify(loc.body[k]).slice(0, 260)}`);
   }
-  // **`divergent`＝两边都有、但**含义**不同（已知且写进台账的差异 ✓）**：只断「都在」✗ 比值 ✗。
   //   **∴ 现在只有一项 ✗**：`created` ——服务端的 HTTP 层给**每个**工具响应无条件覆写 `created`／`opened`
-  //   （`server.rs` 的 `pre_create`）⇒ `apply_preset` 自己那个「建了几笔」的数字**被换成布尔**✓
-  //   ⇒ 本地没有那一层 ⇒ 给的是真数字 ✓。**∴ 所以调用方要读 `*_object_ids.length` ✗ 不许读 `created` ✓。**
   for (const k of divergent) {
     check(sKeys.includes(k) && lKeys.includes(k),
       `${label}：约定「两边都有但含义不同」的字段「${k}」有一边没给 ✗（服务端 ${sKeys.includes(k)}｜本地 ${lKeys.includes(k)}）`);
@@ -166,7 +141,6 @@ function compareError(label, srv, loc, code) {
   check(sDetail === lDetail, `${label}：错误文案不同 ✗\n     服务端 ${sDetail}\n     本地     ${lDetail}`);
 }
 
-// **③ 输入矩阵 ✓**（**∴ 预设 id／旋钮 id／取值全部从服务端响应里取 ✗ 不写死数字 ✓**（内核 ②：别写快照 ✓））。
 const libSrv = await callServer("list_presets", {});
 const libLoc = await callLocal("list_presets", {});
 compare("list_presets（全量）", libSrv, libLoc,
@@ -182,11 +156,6 @@ const withKnobs = presetsSrv.filter((p) => (p.knobs || []).length > 0);
 const knobPreset = withKnobs[0] || null;
 const first = presetsSrv[0] || {};
 
-// **③b `get_preset` 正向比对 ＋ 从**权威响应**里找「用 `black_and_white` 的那一套」✓**
-//   **∴ 不写死预设 id ✓**（内核 ②：库会变 ⇒ 判据自己找 ✓）。
-//   **∴ 找不到就**明说跳过**✗**（**「默认通过」是最坏的第四种诚实 ✗ ⇒ 跳过要说出来 ✓**）：
-//     实测 22 套里**零套**含 `black_and_white` 操作（`black_white` 那套走的是 `saturation:0` ✓）
-//     ⇒ 本地／服务端的那条 `amount` 中性规则**今天没有输入能触发** ⇒ 不虚报覆盖 ✓。
 let bwId = null;
 for (const id of presetIds) {
   const srv = await callServer("get_preset", { preset_id: id });
@@ -251,7 +220,6 @@ compareError("apply 缺 layer_id", await callServer("apply_preset", { preset_id:
 compareError("apply 未知预设", await callServer("apply_preset", { preset_id: "不存在的预设", layer_id: "layer_default" }),
   await callLocal("apply_preset", { preset_id: "不存在的预设", layer_id: "layer_default" }), "invalid_argument");
 
-// **④ 展开比对（三档 strength ＋ 只修正段 ＋ 旋钮两端）✓**
 const PREVIEW_SHARED = ["ok", "preset_id", "name_zh", "status", "strength", "include_correction",
                         "ops", "op_count", "notes", "preset_notes"];
 const previewCases = [];
@@ -268,7 +236,6 @@ for (const [label, args] of previewCases) {
   compare(label, await callServer("preview_preset", args), await callLocal("preview_preset", args),
     PREVIEW_SHARED, { serverOnly: ["created", "opened", "timings"], localOnly: ["server"] });
 }
-// **∴ 结构恒等式 ✓**（内核 ②：断关系而不是单点 ✓）：**「不含修正段」这一支必须真的少掉那几笔** ✓
 {
   const noCorr = await callLocal("preview_preset", { preset_id: presetIds[0], include_correction: false });
   const withCorr = await callLocal("preview_preset", { preset_id: presetIds[0] });
@@ -277,7 +244,6 @@ for (const [label, args] of previewCases) {
   check(withCorr.body.op_count === first.style_op_count + first.correction_op_count,
     `默认 preview 笔数（${withCorr.body.op_count}）应等于 style+correction（${first.style_op_count}＋${first.correction_op_count}）✗`);
 }
-// **∴ 输入必须真的制造出「旋钮覆盖」这一支 ✗**（**四层齐第②层 ✓：空集合上的 every 恒真 ✓**）。
 if (knobPreset) {
   const id = knobPreset.preset_id;
   const k = knobPreset.knobs[0];
@@ -286,7 +252,6 @@ if (knobPreset) {
   check(JSON.stringify(sortKeys(lo.body.ops)) !== JSON.stringify(sortKeys(hi.body.ops)),
     `旋钮「${k.id}」取 min 与取 max 展开完全相同 ⇒ 旋钮覆盖那一支根本没被执行（这几条比对在空转）✗`);
 }
-// **∴ 同样要确认「黑白 amount 中性值恒 0」那一支真的被执行到 ✗**（**否则上面的红/绿没有意义 ✓**）。
 if (bwId) {
   const a = await callLocal("preview_preset", { preset_id: bwId, strength: 0 });
   const b = await callLocal("preview_preset", { preset_id: bwId, strength: 1 });
@@ -301,7 +266,6 @@ if (bwId) {
   check(a0 !== a1, `黑白 amount 在 strength=0 与 1 时相同（都是 ${a0}）✗ ⇒ 「恒按中性 0 插值」那一支没被执行`);
 }
 
-// **⑤ 落成比对 ✗**（**各自一份文档 ⇒ 比对「落了什么」而不是「第几个原子」✓**）。
 const APPLY_SHARED = ["ok", "preset_id", "strength", "include_correction", "op_count",
                       "created_object_ids", "updated_object_ids", "revived_object_ids",
                       "revived", "updated"];
@@ -314,15 +278,12 @@ const apply1Srv = await callServer("apply_preset", { preset_id: presetIds[0], la
 const apply1Loc = await callLocal("apply_preset", { preset_id: presetIds[0], layer_id: LAYER });
 compare("apply 首次（全新建）", apply1Srv, apply1Loc, APPLY_SHARED,
   { serverOnly: APPLY_SERVER_ONLY, localOnly: APPLY_LOCAL_ONLY, divergent: ["created"] });
-// **恒等式 ✓**（**内核 ②：断关系而不是断单点 ✓**）：**回执里的计数必须与 id 数组自洽 ✗**。
 for (const [who, body] of [["服务端", apply1Srv.body], ["本地", apply1Loc.body]]) {
   check(body.updated === body.updated_object_ids.length && body.revived === body.revived_object_ids.length
     && body.op_count === body.created_object_ids.length + body.updated_object_ids.length + body.revived_object_ids.length,
     `${who}：apply 回执的计数与三段 id 数不自洽 ✗（op_count=${body.op_count}｜建 ${body.created_object_ids.length}／更 ${body.updated_object_ids.length}／活 ${body.revived_object_ids.length}）`);
 }
 // **★ 服务端缺陷留证 ✗**：HTTP 层对**每个**工具响应覆写 `created`／`opened` ⇒
-//   `apply_preset` 自己的「建了几笔」被换成布尔 ✓（**实测 `created:false` 而 `created_object_ids` 有 11 条 ✓**）
-//   ⇒ **∴ 判据不许比 `created` ✗**（两边含义不同：服务端布尔／本地数字 ✓）⇒ **调用方要读 `*_object_ids.length` ✓**。
 check(Array.isArray(apply1Srv.body.created_object_ids) && apply1Srv.body.created_object_ids.length > 0
   && apply1Srv.body.created === false,
   "服务端 apply 的 created 覆写行为变了（不再是布尔）⇒ 这条留证断言要跟权威一起改，不是改本地 ✗");
@@ -339,9 +300,6 @@ check(apply2Loc.body.updated_object_ids.length === apply2Loc.body.op_count
 
 compareError("apply 图层不存在", await callServer("apply_preset", { preset_id: presetIds[0], layer_id: "layer_不存在的层" }),
   await callLocal("apply_preset", { preset_id: presetIds[0], layer_id: "layer_不存在的层" }), "reference_not_found");
-// **⑥ 参数冲突也要逐字 ✗**（**∴ 这一支服务端在 `write_apply_preset` 里 ✓：同 id 已是别的类型／别的效果 ⇒ 拒绝覆盖 ✓**）。
-//   **∴ 必须用一套**还没落过**的预设 ✗**：`presetIds[0]` 已经被 ⑤ 落成过 ⇒ 它的确定性 id 已被**真对象**占住 ✓
-//   ⇒ 占位对象**建不进去** ⇒ 这一支在空转 ✓（第一版就是这么坏的：判据自己报「占位对象没建成功」✓）。
 const conflictPreset = presetIds.find((id) => id !== presetIds[0]);
 {
   const pv = await callServer("preview_preset", { preset_id: conflictPreset, strength: 1 });
@@ -349,7 +307,6 @@ const conflictPreset = presetIds.find((id) => id !== presetIds[0]);
   check(!!op0 && typeof op0.object_id === "string",
     `preview ${conflictPreset} 取不到第一条操作的 object_id ✗ ⇒ ⑥ 没法造「同 id 异类型」`);
   if (op0 && typeof op0.object_id === "string") {
-    // 预设那笔是 adjustment ⇒ 占位放 filter（反之亦然）⇒ 类型一致这一关必被拒 ✓
     const ph = op0.kind === "adjustment"
       ? { tool: "add_filter", args: { layer_id: LAYER, filter_name: "clarity", object_id: op0.object_id, params: { amount: 0.1 } } }
       : { tool: "add_adjustment", args: { layer_id: LAYER, adjustment_type: "exposure", object_id: op0.object_id, params: { ev: 0.1 } } };
@@ -362,13 +319,6 @@ const conflictPreset = presetIds.find((id) => id !== presetIds[0]);
     compareError("apply 撞上别的类型", srv2, loc2, "invalid_argument");
   }
 }
-// **⑦ 图层墓碑（存在但已删）✗**：**两阶段口径要分清 ✓** —— 第一阶段 `state.layers.contains_key` 放行 ✓
-//   （所以**不是** 404「图层不存在」✗），但**第二阶段落 `create_object` 时折叠层拒绝** ✓：
-//   实测服务端 **409／`precondition_failed`／「图层 X 已删除，create_object 被拒绝」** ✓
-//   ⇒ **本地必须同一状态码同一句话** ✓。
-//   **∴ 第一版判据把这里写成「两边都该接受」✗** —— 那是**我的期望**错，不是产品错 ✓
-//   （「我的测量比被测对象更容易错」再记一次 ✓）。
-//   **∴ 两边的层 id 取**同一个名字**✓**（错误文案里含层 id ⇒ 一边 `psrv-*`／一边 `ploc-*` 就永远比不出一致 ✗）。
 const DEAD_LAYER = "preset-dead";
 const deadPreset = presetIds.find((id) => id !== presetIds[0] && id !== conflictPreset);
 await callServer("create_layer", { layer_id: DEAD_LAYER, name: "要删的层" });
@@ -382,10 +332,6 @@ await callLocal("delete_layer", { layer_id: DEAD_LAYER });
   check(srv.status === 409,
     `服务端对「已删但存在」的图层给的状态码变了（实测 ${srv.status}）✗ ⇒ 判据口径要跟权威改，不是改本地`);
 }
-// **⑧ 跨层复活：对象随层删除 ⇒ 落到另一层应当「复活」而不是拒绝 ✗**（**`revive_effect_in_place` ✓**）。
-//   **∴ 输入要真的制造出「级联墓碑」✗**：先落到一层 ⇒ **再删那层**（`tombstone_layer` 级联把对象也标死 ✓）
-//   ⇒ 才叫「孤儿墓碑」✓。**第一版把顺序写成「先删层再落预设」** ⇒ 对象是在**死层上新建**的、
-//   **从未被级联** ⇒ 服务端与本地都报「全部更新」✓ ⇒ 判据自己的期望错了（**「我的测量比被测对象更容易错」第 N 次 ✓**）。
 const revivePreset = presetIds.find(
   (id) => ![presetIds[0], conflictPreset, deadPreset].includes(id));
 const REVIVE_LAYER = "preset-revive";
@@ -407,21 +353,13 @@ await callLocal("create_layer", { layer_id: REVIVE_LAYER, name: "复活测试层
 }
 
 // **⑨ `preview` 带 render ⇒ 本地这条只剩**两种诚实出口**✓**（**第 六百七十五 节改口径**）。
-//   **∴ 以前这里断的是「必须 501 ＋ 理由写着本地做不到」✗ 而那个理由是错的**✗
-//   （**单层裸像素早就有 `p2LayerScopeAtoms`；「临时文档」＝第二个内核实例 ✓**）⇒ 现在补成了真实现 ✓
-//   **∴ 而这份判据跑在 stub 环境**✗（**`pwa-node-stub.mjs` 没有真 wasm ⇒ 拿不到 `WasmKernel` ✓**）
 //   ⇒ **∴ 所以它只能断「出口的形态」**✗ **不能断像素**✓：**逐字节比对在 `tool-pwa-preset-render-parity.mjs`**
-//   （**「同一事实只写一处」✓**）。**红的情形**：那条 501 的理由又变回「本地渲染不出来」✗
-//   或者 200 却不带 `server:false`／缺图 ✗
-//   （**⇒ 调用方会把「内核没就绪」读成「产品做不到」⇒ 那正是形态③的反向 ✓**）。
 {
   const srv = await callServer("preview_preset", { preset_id: presetIds[0], layer_id: LAYER, render: { max_edge: 256 } });
   const loc = await callLocal("preview_preset", { preset_id: presetIds[0], layer_id: LAYER, render: { max_edge: 256 } });
   check(!!srv.body && srv.body.ok === true, `服务端这条本该成功 ✗ ${JSON.stringify(srv.body ? srv.body.context : null)}`);
   const reason = String((loc.body && (loc.body.reason || (loc.body.context && loc.body.context.detail))) || "");
   if (loc.status === 501) {
-    // **∴ 两个都算诚实出口 ✓**：**`kernel_unavailable`**（**这份桩里连 wasm 模块都取不到 ⇒ 第②步取源像素就报 ✓**）
-    //   与 **`not_implemented_locally`**（**模块取到了、但没有 `WasmKernel` ⇒ 临时文档建不起来 ✓**）。
     check(loc.body && (loc.body.error === "not_implemented_locally" || loc.body.error === "kernel_unavailable"),
       `本地这条 501 的错误码不是「内核没就绪」那两个 ✗（实测 ${JSON.stringify(loc.body && loc.body.error)}｜reason「${reason.slice(0, 120)}」）`);
     check(loc.body && loc.body.server === false, "本地 501 没标 server:false ✗ 调用方会以为是服务端给的");
@@ -437,7 +375,6 @@ await callLocal("create_layer", { layer_id: REVIVE_LAYER, name: "复活测试层
   }
 }
 
-// **⑩ C/S 客户端模式 ⇒ 必须**代理**到服务端，而不是用内联库**遮蔽**✗**（**静默降级形态③ ✓**）。
 {
   stub("window", { __pwaLocalOnly: false, yanshiStats: { token: TOKEN } });
   stub("fetch", (input, init) => {
@@ -445,8 +382,6 @@ await callLocal("create_layer", { layer_id: REVIVE_LAYER, name: "复活测试层
     return nativeFetch(url.startsWith("/") ? BASE + url + (url.includes("token=") ? "" : `&token=${TOKEN}`) : url, init);
   });
   const srv = await callServer("list_presets", {});
-  // **∴ 代理过去的 `doc` 查询串必须是**服务端存在的文档 ✗**（实测：服务端**以查询串优先** ✓ ——
-  //   查询串里的 doc 不存在 ⇒ 404「文档 … 未打开」✓，哪怕 body 里的 `doc_id` 是好的 ✗）。
   const res = await localApi(new Request(`https://x/api/tools/list_presets?doc=${SERVER_DOC}`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ doc_id: SERVER_DOC }),
@@ -457,9 +392,6 @@ await callLocal("create_layer", { layer_id: REVIVE_LAYER, name: "复活测试层
   check(!!(srv.body && srv.body.timings) && !!(loc && loc.timings),
     "C/S 模式这一条要比的是「两边都拿到服务端响应」✗（有一边没有 timings）");
   check(!loc || loc.server === undefined, "C/S 模式的响应不该带 server:false ✗（带了说明它其实是本地算的）");
-  // **∴ 每一条本地端点分支的 `!__csClientMode()` 闸都要**各有一条断言**✗**：
-  //   第一版只测 `list_presets` ⇒ **把 `preview_preset` 的闸删掉，判据照样全绿** ✗
-  //   （实测：M2 变异 ⇒ 退出码 0 ✓）—— **「变异粒度是断言不是判据」的又一次实例 ✓**。
   const resPreview = await localApi(new Request(`https://x/api/tools/preview_preset?doc=${SERVER_DOC}`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ doc_id: SERVER_DOC, preset_id: presetIds[0] }),

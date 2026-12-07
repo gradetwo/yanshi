@@ -46,10 +46,6 @@ fn blob_gc_refuses_instead_of_being_killed_when_the_estimate_exceeds_the_budget(
             .and_then(Value::as_str)
             .expect("新文档应有图层")
             .to_string();
-        // **造多少个原子才越过 1 MB 的测试预算 ⇒ 从 `BYTES_PER_ATOM` 现算** ✓
-        //（**内核 ②：别写死会过期的数** ✗ P8 把口径 300 KB 校到 100 KB 时，
-        //  原来写死的 `0..4` 就此恒不进闸 ⇒ **CI `test (stable)/(beta)` 双红** ✓
-        //  闸的判据是 `estimate > budget` ⇒ `budget/per_atom + 1` 个必然越过 ✓）
         let budget_bytes = 1_048_576u64; // 1 MB ⇒ 与下面 `YANSHI_GC_MEMORY_BUDGET_MB=1` 同一口径 ✓
         let need = budget_bytes / yanshi_server::service::BYTES_PER_ATOM + 1;
         for index in 0..need {
@@ -66,7 +62,6 @@ fn blob_gc_refuses_instead_of_being_killed_when_the_estimate_exceeds_the_budget(
     }
 
     let mut ctx = context(&mut workspace);
-    // ① 上限 1 MB ⇒ 必须**明确拒绝**（而不是被 OOM 杀）。
     std::env::set_var("YANSHI_GC_MEMORY_BUDGET_MB", "1");
     let refused = call(&mut ctx, "blob_gc", &json!({"dry_run": true}));
     assert_eq!(
@@ -98,7 +93,6 @@ fn blob_gc_refuses_instead_of_being_killed_when_the_estimate_exceeds_the_budget(
         "拒绝之后进程必须仍然可用（这正是「拒绝」相对「被杀」的全部意义）：{alive}"
     );
 
-    // ③ 把上限调大 ⇒ 同一个调用必须照常成功（闸不是「永远拒绝」✗）。
     std::env::set_var("YANSHI_GC_MEMORY_BUDGET_MB", "4096");
     let allowed = call(&mut ctx, "blob_gc", &json!({"dry_run": true}));
     assert_eq!(

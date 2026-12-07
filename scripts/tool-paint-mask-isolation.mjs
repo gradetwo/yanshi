@@ -1,9 +1,7 @@
 #!/usr/bin/env node
-// **`paint_mask` 的核心承诺：物理隔离，擦一个蒙版不碰别的图层**（第 741 轮）
 //  之前我写错过两次：① 以为 paint_mask 擦画面（其实它只改蒙版）；
 //  ② 以为蒙版外应当保留颜色（其实蒙版让图层**只在蒙版内可见**）。
 //  正确的最小测试：两个图层各铺色，只给 A 挂蒙版，用 paint_mask 改 A 的蒙版
-//  ⇒ **B 的像素一个都不许变**。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -61,12 +61,10 @@ fn a_sparse_myb_stroke_paints_a_continuous_band() {
         "brush_stroke",
         json!({
             "layer_id": "L", "object_id": "b1", "brush": "2B_pencil", "size": 24,
-            // **三点、间距很大** ✓（若不补间 ⇒ 三段离散圆点 ✗）。
             "points": [[40.0, 60.0, 0.4], [200.0, 120.0, 0.9], [360.0, 70.0, 0.4]]
         }),
     );
     assert_eq!(made["ok"], json!(true), "{made}");
-    // **补间的证据** ✓：步数远多于控制点数 ✓。
     let steps = made["steps"].as_u64().unwrap_or(0);
     assert!(steps > 100, "稀疏三点应当被细分成很多步：{made}");
     let painted = made["painted_pixels"].as_u64().unwrap_or(0);
@@ -98,7 +96,6 @@ fn the_same_stroke_is_byte_identical_twice() {
     let second = call(&mut workspace, "brush_stroke", second_args);
     assert_eq!(first["ok"], json!(true), "{first}");
     assert_eq!(second["ok"], json!(true), "{second}");
-    // **区域与像素数都要一致** ✓（对象 id 不同不影响墨 ✓）。
     assert_eq!(
         first["region"], second["region"],
         "同参数的落笔区域应当一致"
@@ -136,7 +133,6 @@ fn a_brush_imported_into_the_cache_shadows_the_bundled_one() {
     let _cleanup_4 = Cleanup(root.clone());
     let source = root.join("incoming");
     std::fs::create_dir_all(&source).unwrap();
-    // 从仓库里复制一支真笔刷 ✓ 换个名字导入 ✓。
     let origin =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/brushes/2B_pencil.myb");
     std::fs::copy(&origin, source.join("mine.myb")).unwrap();
@@ -151,7 +147,6 @@ fn a_brush_imported_into_the_cache_shadows_the_bundled_one() {
         json!({ "kind": "brush", "name": "mine.myb", "path": source.join("mine.myb").display().to_string() }),
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
-    // **导入过的那支能直接用** ✓（解析要走"缓存优先" ✓）。
     let made = call(
         &mut workspace,
         "brush_stroke",
@@ -186,13 +181,7 @@ fn a_brush_imported_into_the_cache_shadows_the_bundled_one() {
 /// 且**逐像素可复现** ✓（涂抹不是随机 ✓）。
 #[test]
 fn a_smudge_brush_is_deterministic_and_works_over_paint() {
-    // **判据改成"两个完全相同的输入 ⇒ 两份完全相同的画面"** ✓。
     //
-    // **为什么换掉旧写法** ✗：旧断言是"**同一个文档**里连调两次涂抹 ⇒ `painted_pixels` 相等" ✓，
-    // 而在新语义下这个数已经变成"**这一次真的改动了多少像素**" ✓ ——
-    // 第二次涂抹时画布**已经被抹过一次** ✓ ⇒ 改动数当然不同 ✓（那与"是不是随机"无关 ✗）。
-    // 旧写法之所以一直通过 ✓，恰恰是因为它数的是"**连底图一起复制进来的整个区域**" ✗
-    //（也就是本轮修掉的那个矩形 artifact ✓）⇒ 那个数恒定 ✓、什么都不能证明 ✗。
     let run = |name: &str| -> (u64, Vec<u8>) {
         let root = temp_dir(name);
         let _cleanup_5 = Cleanup(root.clone());
@@ -201,7 +190,6 @@ fn a_smudge_brush_is_deterministic_and_works_over_paint() {
             call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
             json!(true)
         );
-        // 先铺一层**有东西可抹**的底 ✓（`classic-knife` ✓）。
         let base = call(
             &mut workspace,
             "brush_stroke",
@@ -261,7 +249,6 @@ fn brush_stroke_accepts_a_colour_and_two_colours_differ() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
     );
-    // **两笔各画在一层上** ✓ —— 同层导出会互相稀释 ✗（这个坑我也踩过 ✓）。
     let paint =
         |workspace: &mut Workspace, object: &str, colour: serde_json::Value| -> (f64, f64, f64) {
             let layer = format!("L_{object}");
@@ -317,13 +304,11 @@ fn brush_stroke_accepts_a_colour_and_two_colours_differ() {
         "  颜色口径：红笔 R={:.1} G={:.1} B={:.1} ／ 蓝笔 R={:.1} G={:.1} B={:.1}",
         warm.0, warm.1, warm.2, cool.0, cool.1, cool.2
     );
-    // ① **两个不同的输入必须给出不同的输出** ✓（这条才是能红的判据 ✓）。
     let difference = (warm.0 - cool.0).abs() + (warm.2 - cool.2).abs();
     assert!(
         difference > 60.0,
         "红笔与蓝笔必须明显不同 ✗（实测差 {difference:.1} ⇒ 颜色没被采纳 ✗）"
     );
-    // ② **方向也要对** ✓（红笔 R 最大 ✓、蓝笔 B 最大 ✓）。
     assert!(
         warm.0 > warm.2 + 60.0,
         "红笔的 R 应当最大 ✓（实测 {:?}）",
@@ -350,7 +335,6 @@ fn brush_stroke_colours_without_a_size() {
     let root = temp_dir("colour_no_size");
     let _cleanup_7 = Cleanup(root.clone());
     let mut workspace = workspace(&root);
-    // 两笔各画一层 ✓（同层会互相稀释 ✗ —— 这个坑上面那条已经踩过 ✓）。
     let paint =
         |workspace: &mut Workspace, object: &str, colour: serde_json::Value| -> (usize, usize) {
             let layer = format!("L_{object}");
@@ -363,7 +347,6 @@ fn brush_stroke_colours_without_a_size() {
                 "brush_stroke",
                 json!({
                     "layer_id": layer, "object_id": object, "brush": "100%_Opaque",
-                    // **刻意不给 `size`** ✓ —— 缺省半径由 `.myb` 自己说了算 ✓。
                     "color": colour,
                     "points": [[30.0, 40.0, 0.9], [150.0, 40.0, 0.9]]
                 }),
@@ -380,8 +363,6 @@ fn brush_stroke_colours_without_a_size() {
                     &layer,
                 )
                 .expect("区域渲染应成功");
-            // **数"明确偏红 / 明确偏蓝"的像素** ✓（比另外两个通道高 40 ✓）——
-            // 白底（三个通道都高 ✓）与灰墨（都不高 ✓）都不会被算进去 ✓。
             let (mut red_ink, mut blue_ink) = (0usize, 0usize);
             for pixel in rgba.chunks_exact(4) {
                 let (r, g, b) = (
@@ -398,19 +379,16 @@ fn brush_stroke_colours_without_a_size() {
             }
             (red_ink, blue_ink)
         };
-    // **用十六进制写法** ✓ —— 同时钉住"Web 颜色选择器那种写法也要认" ✓。
     let (warm_red, warm_blue) = paint(&mut workspace, "nosize_warm", json!("#dc1e1e"));
     let (cool_red, cool_blue) = paint(&mut workspace, "nosize_cool", json!("#1e1edc"));
     eprintln!(
         "  不给 size 的颜色口径：红笔 偏红像素={warm_red} 偏蓝像素={warm_blue} ／ \
          蓝笔 偏红像素={cool_red} 偏蓝像素={cool_blue}"
     );
-    // ① **两个不同的输入 ⇒ 两个不同的输出** ✓（这条才是能红的判据 ✓）。
     assert!(
         warm_red > 0 && cool_blue > 0,
         "两种颜色都应当真的落到画面上 ✗（红笔偏红 {warm_red} ✓、蓝笔偏蓝 {cool_blue} ✓）"
     );
-    // ② **方向也要对** ✓：红笔不许有偏蓝像素 ✓、蓝笔不许有偏红像素 ✓。
     assert_eq!(
         (warm_blue, cool_red),
         (0, 0),
@@ -438,8 +416,6 @@ fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
     );
-    // 绿条放在**区域的上边缘**（笔触在 y=40 ✓、半径 3 ✓、区域 y=33..46 ✓）⇒ **笔尖碰不到它** ✓
-    // ⇒ 它出现在对象里就只可能是"被复制"✓，不可能是"被画到"✓。
     assert_eq!(
         call(
             &mut workspace,
@@ -464,9 +440,6 @@ fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
     );
     assert_eq!(made["ok"], json!(true), "{made}");
 
-    // ① 对象不许**把整个区域**都背进去 ✓
-    //（修复前 `painted_pixels` **正好等于区域面积** ✓ —— 每个像素都被复制了一份 ✗；
-    //  修复后它只数"这一笔真的碰过的像素" ✓ —— 墨当然仍占区域里的一部分 ✓，但那不再是"矩形复制"✓）。
     let area =
         made["region"]["w"].as_f64().unwrap_or(0.0) * made["region"]["h"].as_f64().unwrap_or(0.0);
     let painted = made["painted_pixels"].as_f64().unwrap_or(0.0);
@@ -476,7 +449,6 @@ fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
          —— 那正是「矩形 artifact」的来源 ✓"
     );
 
-    // ② 删掉底下的绿条 ⇒ 画面里不许留下矩形幽灵 ✓
     assert_eq!(
         call(
             &mut workspace,
@@ -529,7 +501,6 @@ fn a_smudge_brush_works_at_the_canvas_edge_too() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
     );
-    // **先把"可抹的东西"画在紧贴顶边的地方** ✓（`classic-knife` 不读画布 ⇒ 它自己画得出来 ✓）。
     let base = call(
         &mut workspace,
         "brush_stroke",
@@ -539,7 +510,6 @@ fn a_smudge_brush_works_at_the_canvas_edge_too() {
         }),
     );
     assert_eq!(base["ok"], json!(true), "{base}");
-    // **再在顶边抹一把** ✓ —— 它的区域一定越界（半径 15 ⇒ 想要 y=-7 起 ✓）⇒ 必须裁 ✓。
     let edge = call(
         &mut workspace,
         "brush_stroke",
@@ -556,10 +526,6 @@ fn a_smudge_brush_works_at_the_canvas_edge_too() {
     let edge_painted = edge["painted_pixels"].as_u64().unwrap_or(0);
     assert!(edge_painted > 0, "贴边的涂抹应当真的改动像素：{edge}");
 
-    // **画布中间做一遍同样的对照** ✓ ⇒ 两边都必须成立 ✓
-    //（"边缘与中间不一致" ✗ 才是要修的病 ✓）。
-    // **对照组也必须先有"可抹的东西"** ✗ —— 我第一版漏了这一步 ✓，
-    // 于是中间那次当然报"没东西可抹" ✓：那是**测试自己的问题** ✗，不是代码的 ✓（当场看出来 ✓）。
     let base_middle = call(
         &mut workspace,
         "brush_stroke",
@@ -582,7 +548,6 @@ fn a_smudge_brush_works_at_the_canvas_edge_too() {
         middle["painted_pixels"].as_u64().unwrap_or(0) > 0,
         "画布中间的涂抹应当真的改动像素：{middle}"
     );
-    // **同一个对象区域都不许越出画布** ✓（裁过之后才提交 ✓）。
     for value in [&edge, &middle] {
         let region = &value["region"];
         assert!(
@@ -612,7 +577,6 @@ fn brush_stroke_ramps_from_one_colour_to_another() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
     );
-    // ① 一笔从红到蓝 ✓（横向一条，便于按 x 切段 ✓）。
     let ramped = call(
         &mut workspace,
         "brush_stroke",
@@ -624,7 +588,6 @@ fn brush_stroke_ramps_from_one_colour_to_another() {
         }),
     );
     assert_eq!(ramped["ok"], json!(true), "{ramped}");
-    // ② **一个对象** ✓。
     let objects = call(&mut workspace, "list_objects", json!({}));
     assert_eq!(
         objects["count"],
@@ -637,7 +600,6 @@ fn brush_stroke_ramps_from_one_colour_to_another() {
         .unwrap()
         .render_region_raw(yanshi_core::Bbox::new(0.0, 0.0, 400.0, 200.0))
         .expect("区域渲染应成功");
-    // 沿 x 切 8 段 ✓，每段只看"有墨且不是白底"的像素 ✓。
     let mut reds = Vec::new();
     let mut blues = Vec::new();
     for band in 0..8 {
@@ -668,7 +630,6 @@ fn brush_stroke_ramps_from_one_colour_to_another() {
         "整笔必须**沿长度从红走到蓝** ✗（实测 红下降 {falling}/7 ✓、蓝上升 {rising}/7 ✓）"
     );
 
-    // ③ **不给 color_to ⇒ 与以前逐字节相同** ✓（"多色"是加法 ✓，不是改默认 ✗）。
     let plain = call(
         &mut workspace,
         "brush_stroke",
@@ -759,7 +720,6 @@ fn a_semi_transparent_stroke_stores_the_pure_colour_not_a_premultiplied_one() {
             .to_owned();
         let hash: yanshi_core::BlobHash = blob.parse().expect("blob 地址应当能解析");
         let pixels = workspace.store().get(&hash).expect("对象 blob 应当取得到");
-        // **最"有颜色"的那个像素** ✓：预乘错会让它的 RGB 跟着覆盖度一起变小 ✓。
         let mut best = (0i32, 0u8, [0u8; 3]);
         for pixel in pixels.chunks_exact(4) {
             let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
@@ -773,14 +733,12 @@ fn a_semi_transparent_stroke_stores_the_pure_colour_not_a_premultiplied_one() {
     let (r1, g1, b1, a1) = probe(&mut workspace, "thin", 24.0);
     let (r2, g2, b2, a2) = probe(&mut workspace, "thick", 60.0);
     eprintln!("  半透明笔触最饱和像素：细 {r1},{g1},{b1} a={a1} ／ 粗 {r2},{g2},{b2} a={a2}");
-    // ① **颜色是纯红** ✓（不是被覆盖度乘过的暗红 ✗）。
     for (r, g, b, a, label) in [(r1, g1, b1, a1, "细"), (r2, g2, b2, a2, "粗")] {
         assert!(
             r > 240 && g < 16 && b < 16,
             "{label}笔最饱和的像素应当是**纯红** ✗（实测 rgb=({r},{g},{b}) alpha={a} ⇒ 颜色被预乘进 RGB 了 ✓）"
         );
     }
-    // ② **两种深浅都要有自己的 alpha** ✓（否则这条判据本身就没在测"半透明" ✓）。
     assert!(
         a1 > 0 && a2 > 0,
         "两条笔触都应当有墨 ✓（实测 alpha {a1} / {a2}）"
@@ -836,15 +794,10 @@ fn brush_stroke_opacity_and_hardness_reach_the_engine() {
     let opaque = probe(&mut workspace, "full", json!({"opacity": 1.0}));
     let faint = probe(&mut workspace, "quarter", json!({"opacity": 0.25}));
     eprintln!("  opacity：1.0 ⇒ 平均 alpha {opaque:.1} ／ 0.25 ⇒ {faint:.1}");
-    // **阈值不能按"每 dab 的 opaque"去要求 1/4** ✗（实测 252.5 ⇒ 184.1 = 0.73 ✓）：
-    // 一条笔触上有**几十枚 dab 叠加** ✓ ⇒ 单枚 0.25 的不透明度会被**累积**回一大截 ✓（这是引擎的正确行为 ✓）。
-    // 判据取"**明显更淡**"（< 0.9×）✓ —— 参数被忽略时两者**逐字节相同** ⇒ 照样红 ✓。
     assert!(
         faint < opaque * 0.9,
         "opacity 0.25 必须明显淡于 1.0 ✗（实测 {opaque:.1} ⇒ {faint:.1}）"
     );
-    // **`hardness: 0.0` 会一枚 dab 都不落** ✓（实测：`precondition_failed`"没落下任何像素"✗）——
-    // 那是引擎对"完全软边"的真实行为 ✓，不是本测试要测的东西 ✗ ⇒ 取 0.3 与 1.0（两头都能落墨 ✓）。
     let hard = probe(&mut workspace, "hard", json!({"hardness": 1.0}));
     let soft = probe(&mut workspace, "soft", json!({"hardness": 0.3}));
     eprintln!("  hardness：1.0 ⇒ 平均 alpha {hard:.1} ／ 0.3 ⇒ {soft:.1}");
@@ -937,7 +890,6 @@ fn a_stroke_entirely_outside_the_canvas_says_so_instead_of_blaming_the_brush() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
     );
-    // 测试文档是 **400×200** ✓ ⇒ 这条笔迹（600..700, 400）整条都在画布外 ✓。
     let made = call(
         &mut workspace,
         "brush_stroke",
@@ -1074,7 +1026,6 @@ fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
             "points": [[cx, cy, 1.0]]
         }),
     );
-    // ① **先证明这一笔真的上了墨** ✓（否则下面三条全在空数组上恒真 ✗）。
     assert_eq!(made["ok"], json!(true), "画点应当成功：{made}");
     assert!(
         made["painted_pixels"].as_u64().unwrap_or(0) > 0,
@@ -1097,9 +1048,6 @@ fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
         if pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255 {
             continue; // 白底不是墨 ✓
         }
-        // **行主序 ✓**：`decode_png` 给的是 `y * width + x` ✓
-        //   （第一版这里写反成 `/ height` ⇒ 外框量出 91×200 ✗ 而**产品没错**✓
-        //   ⇒ 判据自己要先被测量 ✓）
         let x = (idx % width as usize) as u32;
         let y = (idx / width as usize) as u32;
         x0 = x0.min(x);
@@ -1118,25 +1066,19 @@ fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
         (y0 + y1) as f64 / 2.0,
         ink
     );
-    // ② **各向同性** ✓：宽高比必须接近 1 ✓（竖条实测 1.84 ✗ ⇒ 这条就是能红的地方 ✓）。
     assert!(
         f64::from(h) / f64::from(w) <= 1.35,
         "一枚「点」的外框必须近似正方 ✓（实测 {w}×{h} ⇒ 横向被压成一条竖线 ✗ 这是乐高积木的形状）"
     );
-    // ③ **中心不许漂** ✓：展开只能改形状 ✗ 不能把点画到别处去 ✓。
     let (mx, my) = ((x0 + x1) as f64 / 2.0, (y0 + y1) as f64 / 2.0);
     assert!(
         (mx - cx).abs() <= 3.0 && (my - cy).abs() <= 3.0,
         "点心必须在请求坐标 ±3px 内 ✓（实测心 ({mx:.1}, {my:.1}) vs 要求 ({cx}, {cy})）"
     );
-    // ④ **rescue 仍然有效** ✓：路径撑得起 dab ⇒ 补间步数不许退回个位数 ✗
-    //   （第一次改坏时实测步数不够 ⇒「这一笔没落下任何像素」✓ 这条钉住那个反例 ✓）。
     assert!(
         made["steps"].as_u64().unwrap_or(0) >= 20,
         "展开后的路径必须仍然撑得起 dab 间距 ✓（实测 {made}）"
     );
-    // **变异说明**：把展开改回 `(x, y±reach)` 那条竖线 ⇒ ② 红（比例 1.84 ✗）✓
-    //   把环半径改成 0 ⇒ ①④ 红 ✓（本判据三层各自能红 ✓）。
 }
 
 /// **P2-8：`#RRGGBBAA` 的半透明 alpha 被静默丢掉**（期 2 块 2）
@@ -1255,7 +1197,6 @@ fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
         json!(true)
     );
-    // 底：左红右蓝两笔（`classic-knife` 的 `smudge = 0` ⇒ 底笔自身不触发预算闸）。
     for (object, colour, x0, x1) in [
         (
             "base_r",
@@ -1281,7 +1222,6 @@ fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
         assert_eq!(made["ok"], json!(true), "底笔应当成功：{made}");
     }
     let base = render_all(&mut workspace, 9000.0, 300.0);
-    // 拆分落笔（调用方给组 id ⇒ 沿用它）。
     let split = call(
         &mut workspace,
         "brush_stroke",
@@ -1346,7 +1286,6 @@ fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
         zone_diff_count(&base, &split_pixels, 9000, 4300, 4700) > 100,
         "交界区应当被涂抹改动（拆分不是空转）"
     );
-    // 素 undo_last 只撤最后一段 ⇒ 组里还剩一段 ⇒ revert_group 只能再撤 1 段。
     let undone = call(&mut workspace, "undo_last", json!({ "count": 1 }));
     assert_eq!(undone["ok"], json!(true), "undo_last 应当成功：{undone}");
     let reverted = call(
@@ -1366,7 +1305,6 @@ fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
     );
     let restored = render_all(&mut workspace, 9000.0, 300.0);
     assert_eq!(restored, base, "整组撤完后画面应当回到涂抹前（逐字节）");
-    // 手动分段（同接点 4550）应当与自动拆分逐字节相同 ⇒
     // 自动拆分的后段喂到底图里确实含前段的墨（不是各抹各的底）。
     for (a, b) in [(200.0, 4550.0), (4550.0, 8900.0)] {
         let made = call(

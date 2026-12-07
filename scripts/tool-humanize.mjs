@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// **★ humanize：默认拟人，但显式压力者一位像素不动（P1 #11）★**（第 254 轮 ✓）
 //
 // **文档 P1 #11**：`brush_stroke` 加 `humanize`（**默认 true**）；硬约束
 // **`humanize:false` 时老行为逐字节不变**。**附录二**给了非对称起收笔包络（起 12%／行 60%／收 28%）。
@@ -7,14 +6,10 @@
 // **爆炸半径怎么控住**（设计决定）：**显式给了每个点的压力 => humanize 什么都不做**；
 // 只有"只给坐标"（压力缺省 0.5）时才套包络。
 //
-// **本判据只断言**可证明**的东西 ✗**（前两版栽在这里，写下来）：
 //   ＋ 第一版量**宽度**：`100%_Opaque` 的宽度由 size 决定、不吃压感 => ①④ 剖面完全一样，
 //     我误判"包络没生效"（那 0.75×/0.71× 只是**圆头几何**）。
 //   ＋ 第二版量**墨浓均值**：换 `Clouds` 后中段浓 0.008 而头 0.14，数值反而倒挂
 //     （斑驳笔刷的"有墨像素均值"没有意义）。
-//   => **∴ 结论 ✗**：**"包络的形状与不对称"交给 Rust 单测**（
-//      `tools::tests::humanize_envelope_is_asymmetric` —— 纯数据变换，决定性 ✓）；
-//      **本判据只守两条**端到端性质：**默认与关闭必须不同**、**显式压力时两者必须逐字节相同** ✓。
 //
 // 用法：node scripts/tool-humanize.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -57,9 +52,6 @@ const main = async () => {
     const replied = await call(doc, token, "brush_stroke", {
       layer_id: "L1",
       object_id: "stroke",
-      // **∴ 用 `Clouds` 而不是 `100%_Opaque` ✗**（第 254 轮实测 ✓）：
-      //   **`100%_Opaque` 的落墨**不吃压感**（宽度由 size 决定 ✓）⇒ **∴ 包络改了压力却看不出** ✓
-      //   **∴ 而 `Clouds` 吃**（实测默认 vs 关闭的画面**不同** ✓）★★
       brush: "Clouds",
       size: 48,
       opacity: 1.0,

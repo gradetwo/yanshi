@@ -95,10 +95,8 @@ impl Broadcaster {
     pub fn viewport_union(&self) -> Option<Bbox> {
         let mut union: Option<Bbox> = None;
         for subscriber in self.subscribers.values() {
-            // **有一个 `None` ⇒ 整体 `None`** ✓（保守规则 ✓，见上面文档 ✓）。
             let viewport = subscriber.viewport?;
             union = Some(match union {
-                // **复用已有的** `Bbox::union` ✓（`yanshi-core/src/conflict.rs:70` ✓）。
                 Some(current) => current.union(&viewport),
                 None => viewport,
             });
@@ -479,12 +477,10 @@ mod tests {
     #[test]
     fn viewport_union_is_conservative() {
         let mut broadcaster = Broadcaster::new();
-        // ① **零订阅者** ⇒ None ✓（没有信息 ⇒ 不淘汰 ✓）
         assert!(
             broadcaster.viewport_union().is_none(),
             "没有观看者 ⇒ 必须是 None ✓（不淘汰 ✓）"
         );
-        // ② **一个**声明了视口 ⇒ Some(它) ✓
         let a = broadcaster.subscribe("session:a", PushChannel::WebSocket);
         broadcaster.set_viewport(a, Some(Bbox::new(0.0, 0.0, 10.0, 10.0)), 1.0);
         let one = broadcaster
@@ -494,7 +490,6 @@ mod tests {
             one.x == 0.0 && one.y == 0.0 && one.w == 10.0 && one.h == 10.0,
             "单个观看者 ⇒ 并集就是它本身 ✓（实测 {one:?} ✗）"
         );
-        // ③ **两个都声明** ⇒ **并集** ✓（必须同时覆盖两块 ✓）
         let b = broadcaster.subscribe("session:b", PushChannel::WebSocket);
         broadcaster.set_viewport(b, Some(Bbox::new(20.0, 30.0, 10.0, 10.0)), 1.0);
         let both = broadcaster
@@ -504,13 +499,11 @@ mod tests {
             both.x <= 0.0 && both.y <= 0.0 && both.x + both.w >= 30.0 && both.y + both.h >= 40.0,
             "并集必须**同时覆盖**两块 ✓（实测 {both:?} ✗）"
         );
-        // ④ ★ **保守规则**：再来一个**没声明视口**的 ⇒ 必须变回 None ✓ ★
         let c = broadcaster.subscribe("session:c", PushChannel::WebSocket);
         assert!(
             broadcaster.viewport_union().is_none(),
             "**有人没声明视口 ⇒ 必须 None** ✓（那是「按需全量」✓ ⇒ 谁都不许淘汰 ✓）"
         );
-        // ⑤ 他一旦声明 ⇒ 又回到并集 ✓（证明上一条不是"永远 None" ✗）
         broadcaster.set_viewport(c, Some(Bbox::new(-5.0, -5.0, 1.0, 1.0)), 1.0);
         let again = broadcaster.viewport_union().expect("三人都声明 ⇒ Some ✓");
         assert!(
@@ -642,7 +635,6 @@ mod tests {
             !broadcaster.take_overflowed(web),
             "只丢数据流不算溢出（连接不该被断）"
         );
-        // 软上限之后控制流仍然入队 ✓（这是"只丢数据流"的证据 ✓）。
         broadcaster.publish_atom(&atom(AtomKind::Comment, 1, "a1"));
         assert_eq!(broadcaster.queued(web), QUEUE_DATA_LIMIT + 1);
         let drained = broadcaster.drain(web);
@@ -695,7 +687,6 @@ mod tests {
             broadcaster.publish_job_finished(format!("job_{seq}"), "committed");
         }
         assert_eq!(broadcaster.queued(web), QUEUE_HARD_LIMIT);
-        // 再来一条控制流 ⇒ 挤掉一条数据流（不是溢出 ✓）。
         broadcaster.publish_job_finished("job_evict", "committed");
         assert_eq!(broadcaster.queued(web), QUEUE_HARD_LIMIT, "上限仍被钉住");
         assert_eq!(

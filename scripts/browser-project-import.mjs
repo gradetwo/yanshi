@@ -1,10 +1,6 @@
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 //! **★ 工程包**导出 ⇒ 导入**的端到端判据 ✗ ★**（第 73 轮 ✓；
 
-// **★ 总超时守卫 ✗ ★**（2026-10-16 ✓）：**本判据要连 CDP 浏览器** ✓ ⇒ 浏览器起不来时它可能**一直等**
-//   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
-//   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -57,7 +53,6 @@ const check = (ok, label, detail) => {
   if (!ok) failures.push(label + (detail ? "：" + detail : ""));
 };
 
-// **∴ 用**仓内的静态服务**✗（**∴ 不**再自己写一份 ✓）** ✓✓
 const PORT = 8813;
 const server = spawn("node", ["scripts/serve-web.mjs", String(PORT), "web"], { stdio: "ignore" });
 const base = `http://127.0.0.1:${PORT}`;
@@ -118,7 +113,6 @@ await send("Page.enable");
 await send("Network.enable");
 await send("Network.setCacheDisabled", { cacheDisabled: true });
 
-// **∴ 打开 PWA ✗**（**∴ 它是**localOnly ⇒ 一律本地 ✓）** ✓✓
 await send("Page.navigate", { url: `${base}/index.html` });
 for (let i = 0; i < 120; i += 1) {
   await sleep(250);
@@ -128,7 +122,6 @@ await sleep(3000);
 const stats = await evaluate("JSON.stringify(window.yanshiStats || {})");
 console.log(`  页面状态：${String(stats).slice(0, 160)}`);
 
-// **★ ① + ② 建文档、画一笔、导出工程包 ✗ ★**
 const setup = await evaluate(`(async () => {
   const tool = async (name, args) => {
     const res = await fetch("/api/tools/" + name, { method: "POST",
@@ -136,10 +129,6 @@ const setup = await evaluate(`(async () => {
     return await res.json();
   };
   try {
-    // **★ 用**页面已有的文档**✗ ★**（第 73 轮 ✓；**∴ 我**第一版踩到了 ✓）：
-    //   **∴ PWA 打开时**已经建了默认文档**✗ ⇒ **∴ 再** create_document
-    //     ⇒ **∴ 回**"**文档已存在，重复 create_document ✓"（'ok:false' ✓）
-    //       ⇒ **∴ 我**那条断言**是**多余的** ✓**** ✓✓
     const docId = (window.yanshiStats || {}).docId || null;
     const listed = await tool("list_layers", {});
     const layers = (listed && listed.layers) || [];
@@ -154,7 +143,6 @@ const setup = await evaluate(`(async () => {
       points: [[40, 40, 0.8], [90, 70, 0.9], [150, 120, 1.0]],
     });
     const exported = await tool("export_project", {});
-    // **★ 导出回的是**blob URL** ✗ ★**（**∴ 所以**必须去**取文本 ✓）** ✓✓
     let projectText = null;
     if (exported && typeof exported.url === "string") {
       try { projectText = await (await fetch(exported.url)).text(); } catch (error) {
@@ -184,8 +172,6 @@ if (!setupValue) {
   process.exit(1);
 }
 console.log(`  导出：ok=${setupValue.exportOk}｜键=${(setupValue.exportKeys || []).join(",")}`);
-// **∴ `localOnly` 模式下**文档 id 不在 `yanshiStats.docId`**✗
-//   （**∴ 它**由内核持有 ✓）⇒ **∴ 所以**这里改看**导出结果里的 `doc_id`**✓
 check(typeof setupValue.exportDocId === "string",
   "导出必须报出它属于哪个文档（**`doc_id` 字段 ✓）", String(setupValue.exportDocId));
 check(setupValue.strokeOk === true,
@@ -209,7 +195,6 @@ try {
 console.log(`  工程包大小：${projectText.length} B｜原子数：${exportedAtoms}`);
 check(exportedAtoms > 0, "工程包里必须有原子", String(exportedAtoms));
 
-// **★ ③ + ④ 按前端的**三步协议**导入回去 ✗ ★**
 const imported = await evaluate(`(async () => {
   const text = ${JSON.stringify(projectText)};
   const bytes = new TextEncoder().encode(text);
@@ -236,7 +221,6 @@ const imported = await evaluate(`(async () => {
     const done = await json(await fetch(finishUrl, { method: "POST" }));
     let listed = null;
     if (done && done.ok === true) {
-      // **∴ 用**刚导入的文档**换一次 token 并列原子 ✗（**∴ 证明**它**真的落库了 ✓）** ✓✓
       const doc = await json(await fetch("/api/documents", { method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ doc_id: done.doc_id, width: 256, height: 256 }) }));

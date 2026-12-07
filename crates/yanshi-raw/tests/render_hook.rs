@@ -8,7 +8,6 @@ use yanshi_raw::DevelopOptions;
 #[test]
 fn render_hook_develops_synthetic_dng() {
     // 中性场景夹具（与 decode_smoke 同法：逐通道 DN 与 AsShotNeutral
-    // [0.58, 1, 0.72] 以 k=50 整数成比例）⇒ 展开为中性常数 50/15871。
     let dn = [541u16, 562, 548];
     let spec = SyntheticDng {
         mosaic: (0..64)

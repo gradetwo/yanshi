@@ -63,11 +63,9 @@ if (files.length === 0) {
 /** **∴ 从一份日志里抽出**一个配置的**账**** ✓（**∴ 与** `tool-render-cost-accounts.mjs` 的输出格式对齐 ✓）*/
 function parseOne(text) {
   const out = { adapter: null, wall: null, cpu: null, mad: null, ci: null, stages: null, delta: null, blobs: null, rounds: null };
-  // **∴ 适配器（**必须打印 ⇒ **∴ 报告器**自己再强调一次 ✓）★
   const ad = /适配器\s*＝\s*(adapter:[^\s]+)/.exec(text);
   if (ad) out.adapter = ad[1];
   const disabled = /适配器\s*＝\s*disabled_by_flag/.test(text);
-  // **∴ 账行 ✗**：**`| GPU | gpu（--gpu on） | 1295／1452／1665 | [a–b] | 129 | … |`
   const row = /\|\s*GPU\s*\|\s*gpu[^|]*\|\s*([\d.]+)[／/]([\d.]+)[／/]([\d.]+)\s*\|\s*\[?([^|\]]*)\]?\s*\|\s*([\d.]+)\s*\|/.exec(text);
   if (row) {
     out.wall = { min: Number(row[1]), median: Number(row[2]), max: Number(row[3]), ci: row[4].trim(), mad: Number(row[5]) };
@@ -86,7 +84,6 @@ function parseOne(text) {
   const rr = /有效轮数[^|]*\|\s*(\d+)\s*\|/.exec(text);
   if (rr) out.rounds = Number(rr[1]);
   out.disabled = disabled && !out.adapter;
-  // **∴ 核显口径 ✗**：**只报 CPU 占用**✗ 而**不比墙钟** ✓
   const cpuOnlyRow = /\|\s*CPU\s*\|\s*cpu[^|]*\|\s*[\d.]+[／/]([\d.]+)[／/][\d.]+\s*\|[^|]*\|\s*[\d.]+\s*\|\s*([\d.]+)[／/]([\d.]+)[／/]([\d.]+)/.exec(text);
   if (cpuOnlyRow) out.cpuOnly = { median: Number(cpuOnlyRow[2]) };
   return out;
@@ -106,11 +103,6 @@ if (reports.length === 0) {
   process.exit(1);
 }
 
-// **∴ 分段合计**必须**现算** ✗ ★**（**第 805 轮；**我自己踩的 ✓）
-//   ＋ **∴ 我**第一版把它存成 `out.stagesTotal`**✗
-//     ⇒ **∴ 而** `{ ...parseOne() }` 的展开会**带上它**✗ 可**打印却出 undefined**
-//       ⇒ **∴ 于是**假收益检测**拿到 NaN**✗ ⇒ **∴ 它**在该报警时说了"一致"** ✓ ★★★
-//         ＋ **∴ 所以**：**一律**现算**✗ **不存派生字段** ✓
 const stagesTotal = (r) => (r.stages ? r.stages.upload + r.stages.submit + r.stages.readback : null);
 const fmt = (v, d = 0) => (v === null || v === undefined || Number.isNaN(v) ? "—" : Number(v).toFixed(d));
 
@@ -156,9 +148,6 @@ for (let i = 1; i < withBoth.length; i += 1) {
   }
 }
 if (withBoth.length < 2) {
-  // **★★★ 「无法判定」必须是一个**显式结论** ✗ ★★★**（**第 805 轮 ✓）
-  //   ＋ **∴ 为什么 ✗**：**只有一份日志（**或**缺分段 ✓）⇒ **∴ 我**什么也**不能判**
-  //     ＋ **∴ 而**说"一致／没有假收益"**✗ ⇒ **∴ 那**是**把"没测"说成"测了"** ✓ ★★
   const missing = reports.filter((r) => r.wall === null).map((r) => r.label);
   const noStages = reports.filter((r) => stagesTotal(r) === null).map((r) => r.label);
   console.log(`  · **∴ 无法判定 ✗**：带墙钟 **＋** 分段的日志只有 ${withBoth.length} 份（**需要 ≥2 ✓）`);

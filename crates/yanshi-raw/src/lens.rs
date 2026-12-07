@@ -159,7 +159,6 @@ pub fn interpolate_vignetting(
     }
     let mut aperture_assumed = false;
     let mut distance_assumed = false;
-    // 目标光圈：缺失 ⇒ 任一可用档（取最小光圈值档，行为确定）。
     let target_ap = match aperture {
         Some(a) if a > 0.0 => a,
         _ => {
@@ -170,7 +169,6 @@ pub fn interpolate_vignetting(
                 .fold(f32::INFINITY, f32::min)
         }
     };
-    // 目标距离：缺失 ⇒ 最大距离档（无穷远近似，设计定版）。
     let target_dist = match distance {
         Some(d) if d > 0.0 => d,
         _ => {
@@ -775,7 +773,6 @@ mod tests {
         let entries = vig_grid();
         let got = interpolate_vignetting(&entries, 18.0, None, None).unwrap();
         assert!(got.aperture_assumed && got.distance_assumed);
-        // 缺光圈取最小档 4、缺距离取最大档 10 ⇒ k1 = 0.18 + 0.2 + 0.1。
         assert!((got.pa[0] - 0.48).abs() < 1e-5, "实得 {}", got.pa[0]);
     }
 
@@ -802,7 +799,6 @@ mod tests {
         // 范围外钳到端档。
         let clamped = interpolate_distortion(&entries, 100.0);
         assert_eq!(clamped.ptlens, Some([0.0, 0.0, 0.0]));
-        // 只有 poly3 ⇒ 跳过并留痕，绝不误读成 ptlens。
         let poly = vec![DistortionEntry {
             focal: 24.0,
             model: "poly3".into(),
@@ -835,7 +831,6 @@ mod tests {
 
     #[test]
     fn barrel_distortion_needs_crop_above_one() {
-        // 强桶形（a 负大）：输出角点采样会越出源图 ⇒ scale > 1。
         let model = WarpModel::PtlensTca {
             ptlens: [-0.2, 0.0, 0.0],
             tca: None,

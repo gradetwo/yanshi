@@ -101,7 +101,6 @@ fn brush_package(n: usize) -> (Vec<String>, Vec<(String, Vec<u8>)>) {
             json!({
                 // **`"type": "raster_patch"` 不可省**：缺了它折叠层把对象当默认
                 // `Stroke`（`fold.rs` 的 `parse_object_type` 兜底），`parse_stroke`
-                // 得不到点 ⇒ 包围盒未知 ⇒ 脏区退化成整层 ⇒ 段路脏区并集的变异
                 // （只记最后一个 atom）测不出来（实测：单原子脏区即整幅 16 tile）。
                 // 真实包（`gen_e2_pkg.py`）带这个字段，测试包必须同形。
                 "type": "raster_patch",
@@ -190,7 +189,6 @@ fn segment_replay_matches_atomic_frame_for_frame() {
 fn segment_with_revert_falls_back_and_still_matches() {
     let (mut atoms, blobs) = brush_package(600);
     // revert 放在第 301 个原子（seq 301，目标是第 300 笔 `p297`）：
-    // 它落在第 2 段（251..500）里 ⇒ 该段整段回退逐原子。
     let target = "p297";
     atoms.insert(300, atom("r0", 301, "revert", json!({"target": target})));
     // 插入后 seq 要重排（`apply_atom` 要求连续 seq）。
@@ -212,9 +210,7 @@ fn segment_with_revert_falls_back_and_still_matches() {
     {
         assert_eq!(a, b, "含 revert 的包：第 {index} 帧必须逐字节相同");
     }
-    // **回退确被执行**：含 revert 的段（250 个原子）整段回退逐原子 ⇒
     // 增量步数应为段内原子数级（≈250），而不是快路的每段 1 次；若判定被
-    // 恒取假（快路），增量步数只有 2 ⇒ 这条红。
     let (inc, _reb, _full, _replayed) = counters;
     assert!(
         inc > 100,
@@ -254,7 +250,6 @@ fn segment_with_declare_head_falls_back_and_still_matches() {
     {
         assert_eq!(a, b, "含 declare_head 的包：第 {index} 帧必须逐字节相同");
     }
-    // **切分确被执行**：同 revert 臂（250 原子的段回退逐原子 ⇒ 增量步数 >100）。
     let (inc, _reb, _full, _replayed) = counters;
     assert!(
         inc > 100,

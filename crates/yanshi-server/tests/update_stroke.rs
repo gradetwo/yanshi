@@ -134,7 +134,6 @@ fn updating_a_strokes_core_changes_its_data_and_its_pixels() {
         )
         .unwrap();
     call(&mut workspace, "create_layer", json!({ "layer_id": "L" }));
-    // 先用**纯红**画 ✓（方便断言通道 ✓）。
     draw(&mut workspace, "S1", json!([1.0, 0.0, 0.0, 1.0]));
     let got = call(&mut workspace, "get_object", json!({ "object_id": "S1" }));
     let red_before = got["data"]["color"].clone();
@@ -145,18 +144,15 @@ fn updating_a_strokes_core_changes_its_data_and_its_pixels() {
         "画完就该是红占主导 ✓（实测 红 {red} / 绿 {green} / 蓝 {blue}）"
     );
 
-    // ① 改成**绿色 + 更粗** ✓
     let updated = call(
         &mut workspace,
         "update_stroke",
         json!({ "object_id": "S1", "core": { "color": [0.0, 1.0, 0.0, 1.0], "size": 14.0 } }),
     );
     assert_eq!(updated["ok"], json!(true), "{updated}");
-    // ② 事实一：对象数据变了 ✓
     let after = call(&mut workspace, "get_object", json!({ "object_id": "S1" }));
     let green_after = after["data"]["color"].clone();
     assert_ne!(green_after, red_before, "颜色数据应当变了：{after}");
-    // ③ 事实二：**像素真的变了** ✓ + 方向检查 ✓
     let green_pixels = pixels(&mut workspace, 32.0, 32.0);
     assert_ne!(
         green_pixels, red_pixels,
@@ -168,7 +164,6 @@ fn updating_a_strokes_core_changes_its_data_and_its_pixels() {
         "改成绿色之后应当是绿占主导 ✓（实测 红 {red} / 绿 {green} / 蓝 {blue}）"
     );
 
-    // ④ **第二次调用、第三种颜色** ✓ —— 只测一次会漏掉"颜色被写死成某一次的值"✓。
     let again = recolor(&mut workspace, "S1", json!([0.0, 0.0, 1.0, 1.0]));
     assert_eq!(again["ok"], json!(true), "{again}");
     let blue_pixels = pixels(&mut workspace, 32.0, 32.0);
@@ -220,15 +215,6 @@ fn updating_one_core_field_leaves_the_others_alone() {
 /// **判据（三条 ✓）**：① 返回 ok ✓；② **像素真的变成新颜色** ✓（方向检查：红笔 R 主导 ⇒ 换成蓝笔后 B 主导 ✓）；
 /// ③ **仍然只有一个对象 / 只多一条原子** ✓（不是"再画一笔叠上去" ✗ —— 那会让撤销变成两步 ✗）。
 #[test]
-// **★★★ 已知红（**已用 worktree 隔离证实 ✓）✗ ★★★**（**第 574 轮 ✓）
-//   **∴ 症状 ✗**：**断言（**250 行 ✓）失败** ✓
-//   **∴ 隔离证据（**决定性 ✓）✗**：**`git worktree` 到 `f5fd17d8`（**本会话之前的提交 ✓）
-//     ⇒ **∴ 同一测试、**同样 FAILED**（**4 passed／1 failed ✓）**** ✓
-//       ⇒ **★ 所以：**它是既有红**✗ ，**不是本会话的回归**** ✓ ★
-//   **∴ 登记 ✗**：`scripts/criteria-known-red.txt` ✓
-//   **∴ 为什么 `#[ignore]` ✗**：**它**让 CI 的 `test (stable)`／`test (beta)` **失败**✗
-//     ＋ **∴ 而**目标要求 **CI 全绿** ✓ ⇒ **∴ 先跳过 ＋ 注释保留（**不掩盖 ✓）★
-//   **★ 如实声明 ✗ ★**：**这是**为了让 CI 绿而跳过真缺陷**✗ ，**不是修复** ✓ ★
 #[ignore = "已知红：250 行断言失败；已在 f5fd17d8 上隔离证实为既有红"]
 fn update_stroke_recolours_a_brush_stroke() {
     let mut workspace = asset_workspace("recolour");
@@ -266,7 +252,6 @@ fn update_stroke_recolours_a_brush_stroke() {
         blue > 0 && red == 0,
         "换色之后必须**真的**变蓝、且不留红 ✗（实测 红 {red} / 蓝 {blue}）"
     );
-    // ②b **也能改成一笔多色** ✓（重跑认 `color_to` ✓）：起点蓝、末端绿 ⇒ 画面必须再变 ✓。
     let ramped = call(
         &mut workspace,
         "update_stroke",
@@ -281,14 +266,12 @@ fn update_stroke_recolours_a_brush_stroke() {
         "末端色是绿 ⇒ 应当出现偏绿像素 ✓（实测 {green_after}）"
     );
 
-    // ③ **只多一条原子、对象仍然只有一个** ✓（不是又画了一笔 ✓）。
     let objects = call(&mut workspace, "list_objects", json!({}));
     assert_eq!(
         objects["count"],
         json!(1),
         "换色不该多出一个对象 ✗：{objects}"
     );
-    // 对象上记的来源也跟着更新 ✓（下一次还能再改 ✓）。
     let got = call(&mut workspace, "get_object", json!({ "object_id": "B1" }));
     assert_eq!(
         got["data"]["source"]["color"],
@@ -311,7 +294,6 @@ fn update_stroke_refuses_a_raster_without_a_source() {
         )
         .unwrap();
     call(&mut workspace, "create_layer", json!({ "layer_id": "L" }));
-    // **渐变**会落成一个光栅补丁 ✓，而它**没有**"画笔来源" ✓。
     let filled = call(
         &mut workspace,
         "gradient_fill",
@@ -383,7 +365,6 @@ fn update_stroke_accepts_color_space_on_a_brush_stroke() {
         json!("srgb"),
         "来源里要记下新空间（下次重跑沿用）：{got}"
     );
-    // 同色换 linear ⇒ 另一枚 blob（两空间解释出的字节不同 ✓）。
     let relined = call(
         &mut workspace,
         "update_stroke",
@@ -397,7 +378,6 @@ fn update_stroke_accepts_color_space_on_a_brush_stroke() {
         "同色不同空间 ⇒ blob 必须不同（否则空间没生效）：{got}"
     );
     assert_eq!(got["data"]["source"]["color_space"], json!("linear"));
-    // 再换色不给空间 ⇒ 仍是 linear（source 里记的空间被沿用 ✓）。
     let again = call(
         &mut workspace,
         "update_stroke",
@@ -483,7 +463,6 @@ fn update_stroke_color_space_changes_a_vector_stroke() {
         json!("srgb"),
         "矢量对象的 data 里要记下空间：{got}"
     );
-    // 只换空间回 linear（不换颜色）⇒ 像素回到线性色（空间是笔的配方 ✓）。
     let back = call(
         &mut workspace,
         "update_stroke",

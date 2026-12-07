@@ -8,15 +8,9 @@
 use super::*;
 
 pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> Result<()> {
-    // **★ 滤镜别名也要放行 ★**（第 1000+ 轮 ✓）： 早已把
-    // ／ 映射到  ✓（），
-    // 但  这个**被  对账**的常量里只列了  ✗
-    // ⇒ **∴ 直接给常量加名字会破坏契约（实测 CI 红 ✓）⇒ **∴ 在这一层放行 ✓**，
-    // **∴ 常量保持 14 ✓、 也能接受别名 ✓。**
     let aliased = kind == EffectKind::Filter && matches!(name, "emboss" | "impasto");
     // **调整别名也要放行**（2026-10-21 包 B）：`vibrance_natural` 是内核 `from_name`
     // 保留的 Vibrance 旧别名（已落存文档靠它渲染）；规范名 `vibrance` 本就在白名单里。
-    // 此前别名被这一关拒绝 ⇒ 报「内核未实现」⇒ 真 Vibrance 两条路都不可达 ✗。
     let aliased = aliased || (kind == EffectKind::Adjustment && name == "vibrance_natural");
     if !kind.supported().contains(&name) && !aliased {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("内核未实现该{}：{name}；支持 {}", match kind { EffectKind::Adjustment => "调整类型", EffectKind::Filter => "滤镜", }, kind.supported().join(" / ") )));
@@ -77,7 +71,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         (EffectKind::Adjustment, "shadows_highlights") => {
             &[("shadows", -1.0, 1.0), ("highlights", -1.0, 1.0)]
         }
-        // Presence 三件套（包 D）：统一单参数 amount −1..1，0 = 恒等（与 shadows_highlights 同口径 ✓）。
         (EffectKind::Adjustment, "dehaze") => &[("amount", -1.0, 1.0)],
         (EffectKind::Adjustment, "clarity") => &[("amount", -1.0, 1.0)],
         (EffectKind::Adjustment, "texture") => &[("amount", -1.0, 1.0)],
@@ -123,18 +116,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             }
         }
     }
-    // **未知参数键必须**报错**，不许静默忽略 ✓**（第 1516 轮；外部实测被它坑过 ✗）
-    //   **⇒ 他们的原话**：「我试 `black_point` 时它**接受了但什么都没做**」
-    //     ⇒ **「接受但无效」比「拒绝」更难查** ✓（与本仓「静默降级」同一族）
-    //   **⇒ ⇒ 只在这个效果的键表**非空**时检查** ✓：`curves`／`color_balance` 等的表是空的
-    //     （它们的参数是嵌套结构或在别处校验）⇒ **不能一律拒** ✗
-    //   **⇒ ⇒ ⇒ 而 `levels` 额外接受 `channel`** ⇒ 也算已知键 ✓
     if !checks.is_empty() {
-        // **非数值键的全局白名单** ✓（第 1519 轮修：第一版只写了 `levels` 的 `channel`，
-        //   ⇒ **`dehaze` 的 `air` 被误拒** ⇒ `test (stable)` 红了两条 ✗）。
-        //   **⇒ 这些键是**数组/结构**（`air: [r,g,b]`、`points`、`matrix`、`weights`…），
-        //     `checks` 表只收**数值**键，所以它们天然不在表里 ✓
-        //   **⇒ ⇒ 而"白名单"必须覆盖**所有滤镜读过的键**（`params.get(...)` 的并集）✓
         const NON_NUMERIC: &[&str] = &[
             "adjust",
             "air",
@@ -170,7 +152,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         for key in object.keys() {
             let known = checks.iter().any(|(k, _, _)| k == key) || extra.contains(&key.as_str());
             if !known {
-                // **只列**本效果自己的数值键** ✓（第 1519 轮修：第一版把 25 个全局键全列出来 ⇒ 太吵）
                 let mut allowed: Vec<&str> = checks.iter().map(|(k, _, _)| *k).collect();
                 allowed.sort_unstable();
                 return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 不认识参数 `{key}`（**不会静默忽略**）⇒ 数值键：{}；另有若干数组类键（如 air／points／matrix／weights）按各自说明使用", allowed.join(" / ") )));
@@ -193,7 +174,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     if name == "dehaze" && kind == EffectKind::Filter {
         // 大气光必须是调用方给定的 [r,g,b]（滤镜内部不做全局估计，否则分块 != 整幅）。
         // **只限滤镜版**：调整版 dehaze（包 D）在渲染层内估计大气光、不收 air 参数，
-        // 若不分 kind 拦截，调整版会被误要求 air（vibrance 式跨层口径不一致）✗。
         let air = object.get("air").ok_or_else(|| {
             crate::tools::err_detail!(InvalidArgument, "dehaze 需要 air: [r,g,b]（可用 estimate_dehaze 估计）")
         })?;
@@ -253,7 +233,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         }
     }
     if name == "lens" || name == "perspective" {
-        // auto_crop 若给出必须是布尔（**静默降级**形态④：非法输入看起来正常 ✗）。
         if let Some(value) = object.get("auto_crop") {
             if !value.is_boolean() {
                 return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 auto_crop 必须是布尔，得到 {value}")));
@@ -368,7 +347,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             }
         }
         // D2-2b：ranges 结构校验——档名白名单、每档一个乘子、域 [0, 2]；
-        // 未知档名/非数字/越界 ⇒ 报错且零落账（调用方在落成前全量校验）。
         if let Some(ranges) = object.get("ranges") {
             let Some(ranges_obj) = ranges.as_object() else {
                 return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 ranges 必须是对象"));
@@ -387,7 +365,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         }
     }
     // 期 4 D2-3：hsl 的 ranges 结构校验——档名白名单、三键数值域；
-    // 未知档名/未知键 ⇒ 报错且零落账（调用方在落成前全量校验）。
     if name == "hsl" {
         if let Some(ranges) = object.get("ranges") {
             let Some(ranges_obj) = ranges.as_object() else {
@@ -527,7 +504,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     }
     if name == "color_lut" {
         // 给了 path：文件内容由 add/update 路径上的 resolve_lut_path 解析校验
-        // （preview 走同一校验函数但不读盘 ⇒ 在这里放行 path 本身）。
         let has_path = object.get("path").and_then(Value::as_str).is_some();
         let size = object.get("size").and_then(Value::as_u64);
         let table = object.get("table").and_then(Value::as_array);
@@ -630,7 +606,6 @@ mod presence_validation_tests {
 
     #[test]
     fn bw_ranges_unknown_key_rejected() {
-        // D2-2b：未知档名/非数字/越界值 ⇒ 报错（落成前全量校验 ⇒ 零落账）。
         assert!(
             validate_effect(
                 EffectKind::Adjustment,
@@ -689,7 +664,6 @@ mod presence_validation_tests {
 
     #[test]
     fn hsl_ranges_unknown_key_rejected() {
-        // 期 4 D2-3：未知档名/未知键/越界值 ⇒ 报错（落成前全量校验 ⇒ 零落账）。
         assert!(
             validate_effect(
                 EffectKind::Adjustment,
@@ -766,7 +740,6 @@ mod presence_validation_tests {
 
     #[test]
     fn adjustment_dehaze_does_not_require_air_but_filter_dehaze_does() {
-        // **回归守卫**：air 必填检查若不分 kind，调整版 dehaze 会被误拒（vibrance 式口径不一致）✗。
         assert!(
             validate_effect(EffectKind::Adjustment, "dehaze", &json!({"amount": 0.5})).is_ok(),
             "调整版 dehaze 不应要求 air"

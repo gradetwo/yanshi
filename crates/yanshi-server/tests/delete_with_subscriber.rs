@@ -36,8 +36,6 @@ fn a_live_subscriber_blocks_deletion_until_it_goes_away() {
         )
         .expect("create_document");
 
-    // ① 开一个实时通道 ⇒ 删除必须被拒 ✓
-    //   `PushChannel` 是**枚举**（`WebSocket`／`Poll`／`InProcess` ✓）而不是可构造的通道 ✓
     let subscriber = {
         let document = workspace.document_mut("doc_sub").expect("已打开");
         document.subscribe("session:viewer", PushChannel::InProcess)
@@ -54,7 +52,6 @@ fn a_live_subscriber_blocks_deletion_until_it_goes_away() {
         "拒绝的文案应当说清「有连接在用」，实测：{text}"
     );
 
-    // ② 释放订阅 ⇒ 删除必须成功 ✓
     {
         let document = workspace.document_mut("doc_sub").expect("已打开");
         document.broadcaster_mut().unsubscribe(subscriber);

@@ -51,7 +51,6 @@ fn every_tool_name_used_in_the_repo_exists_in_the_registry() {
         .collect();
     assert!(registered.len() > 27, "注册表应包含核心层之外的扩展工具");
 
-    // **来源就是"页面源代码"** ✓ —— (A)① 之后**主脚本是独立资产** ✓，而 `viewer.rs` 只剩骨架 ✗
     // ⇒ **∴ 骨架里已无任何工具调用 ✓** ⇒ 把它留在列表里会让"每个来源都应有工具调用"这条断言误报 ✗
     //（本轮实测：`viewer.rs 里应至少调用一个工具` ✓）⇒ **∴ 只列真正的页面源 ✓**。
     let sources = [

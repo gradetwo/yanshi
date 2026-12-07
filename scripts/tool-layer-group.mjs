@@ -1,21 +1,6 @@
 #!/usr/bin/env node
-// **★ 图层组：组不透明度／可见性**向下继承** ✗ ★**（**第 252 轮 ✓）
 //
-// **∴ 判什么（**四条 ✗ 成对 ⇒ 有区分力 ✓）★**：
-//   **∴ ① 组不透明度 ✗**：**建组 ⇒ 把 3 层移进去 ⇒ 组设 0.5** ⇒ **渲染结果必须与
-//     "**同样 3 层 ✗ 每层各设 0.5 ✗ 不建组**"**逐像素相同** ✓
-//     ＋ **∴ 前提（**写在明处 ✓）✗**：**三层的墨**不许重叠**（**∴ 否则"组 0.5"与
-//       "逐层 0.5"在数学上**本来就不等** ✗ —— **∴ 那不是产品错 ✗ 是判据设计错** ✓）★★
-//   **∴ ② 组可见性 ✗**：**组设 `visible:false` ⇒ **它下面的三层全消失**
-//     （**∴ 画面上那三条带必须变回背景 ✓）★
-//   **∴ ③ 撤销 ✗**：`undo_last` **一次 ⇒ 回到 ① 那张图**（**∴ 结构与像素一起回 ✓）★
-//   **∴ ④ 有效样本 ✗**：**先要**真画上墨**✗ 且**三条带位置不重叠** ✓
-//     （**∴ 否则"全白图"天然满足 ① ✗ 判据会假绿** ✓）★★
 //
-// **∴ 现状（**本轮读代码 ✓）✗**：**模型早有**（`Layer.parent_id` ＋
-//   `LayerType::LayerGroup` ✓）✗ **`create_layer` 也收 `type`／`parent_id`** ✓
-//     ＋ **∴ 而** `update_layer` 的 `patch` **不收 `parent_id`** ✗
-//       ⇒ **∴ 所以**："**把已有图层移进组**"这一步**可能缺失** ✓ ⇒ **∴ 本判据**先把它问出来** ✓
 //
 // 用法：node scripts/tool-layer-group.mjs <base-url>
 const base = process.argv[2];
@@ -111,7 +96,6 @@ const main = async () => {
     return ok;
   };
 
-  // **∴ A 组：建 3 层 ＋ 一条带 ✗ 再建组并把三层移进去** ✓
   const a = await makeDoc("group");
   const b = await makeDoc("flat");
   if (!a || !b) {
@@ -126,7 +110,6 @@ const main = async () => {
     process.exit(3);
   }
 
-  // **∴ 建组 ✗**（**`create_layer` 收 `type: layer_group` ✓）★
   const group = await call(a.doc, a.token, "create_layer", {
     layer_id: "G1",
     name: "G1",
@@ -137,7 +120,6 @@ const main = async () => {
     console.error(`❌ 判不了：建不了图层组（${JSON.stringify(group).slice(0, 200)}）⇒ 退出码 3`);
     process.exit(3);
   }
-  // **∴ 把三层移进组 ✗**（**∴ 这一步就是本判据要问的 ✓）★
   const moved = [];
   for (const layerId of ["L0", "L1", "L2"]) {
     moved.push(await call(a.doc, a.token, "update_layer", { layer_id: layerId, patch: { parent_id: "G1" } }));
@@ -150,7 +132,6 @@ const main = async () => {
     console.error("   ⇒ 这是产品的真实缺口（`update_layer` 的 patch 不收 `parent_id`）");
     process.exit(1);
   }
-  // **∴ 组不透明度 0.5 ✗** ／ **∴ B 组：三层各 0.5 ✗ 不建组** ✓
   const setGroup = await call(a.doc, a.token, "update_layer", { layer_id: "G1", patch: { opacity: 0.5 } });
   if (!setGroup || setGroup.ok !== true) {
     console.error(`❌ 判不了：设不了组不透明度（${JSON.stringify(setGroup).slice(0, 160)}）⇒ 退出码 3`);
@@ -166,7 +147,6 @@ const main = async () => {
   if (diff === null) bad.push("① 取不回两张图（判据自己坏了）");
   else if (diff !== 0) bad.push(`① 组不透明度 0.5 应等于逐层 0.5 ✗（实测最大通道差 ${diff}）`);
 
-  // **∴ ② 组隐藏 ⇒ 三条带消失 ✗** ✓
   const hideReply = await call(a.doc, a.token, "update_layer", {
     layer_id: "G1",
     patch: { visible: false },
@@ -177,13 +157,6 @@ const main = async () => {
     bad.push(`② 组隐藏后它下面三层应全部消失 ✗（还有 ${bandsInked(hidden)} 条带在）`);
   }
 
-  // **★★★ ③ 撤销：**必须用 `revert_changeset` ✗ 不是 `undo_last`** ✓ ★★★**
-  //   ＋ **∴ 为什么（**第 252 轮自我纠正 ✓）**：**`undo_last` 自己写着
-  //     "**结构改动不在这里撤**（**建层／删层／重排 ✓）⇒ 用 `revert` 或 `revert_changeset`**"
-  //     ＋ **∴ 而**图层属性（**可见性／不透明度／parent_id ✓）**属于**结构改动** ✓
-  //       ＋ **∴ 它**还会**如实报出**跳过了哪些（`ignored_non_content_atoms` ✓）
-  //         ⇒ **∴ 所以**：**那**不是静默缺陷 ✗ 是**有意的边界** ✓
-  //           ＋ **∴ 我上一轮**把它当缺陷登记进了台账 ✗ ⇒ **∴ 本轮**撤回那条登记** ✓
   //             （**∴ 教训 ✗**：**先读被调工具的**自述**✗ 再判它对不对** ✓）★★★
   const changesetId = hideReply && (hideReply.changeset_id || hideReply.changeset);
   if (!changesetId) {

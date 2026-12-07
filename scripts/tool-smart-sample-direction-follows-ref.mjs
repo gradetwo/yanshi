@@ -1,19 +1,7 @@
 #!/usr/bin/env node
-// **`smart_sample` 的笔触方向必须**跟着参考图的等明度线**（第 1423 轮；外部 §213）
 //
-// **⇒ 外部报的缺陷** ✗：三组独立实验（画布差 3.3 倍、`ref_bbox` 三种写法、`samples/size` 三组）
-//   ⇒ **笔触全是竖条** ⇒ 他排除参数后判定「方向场只有垂直」✓（判断正确 ✓）
-// **⇒ 根因（源码）**：`let horizontal = sw >= sh;` ⇒ **方向只由形状长宽比决定**，
-//   **与参考图毫无关系** ✗ ⇒ 高位画布（如 600×1066）必然全竖条 ✓
-// **⇒ ⇒ 而 summary 承诺**「自动生成**顺应等明度线**的多尺度笔触…**方向取等明度切向**」✗✗
-//   ⇒ **文档对、代码错**（本场第三次：`fill_region.opacity`、掩膜遍时间基、这里 ✓）
 //
-// **⇒ 断什么**（**同一张高位画布**，只换参考图的**渐变方向** ⇒ 笔触方向必须**翻转**）：
-//   ① 纵向渐变（等明度线**横**）⇒ 墨的**纵向**变化 > 横向变化（横条）
-//   ② 横向渐变（等明度线**竖**）⇒ **横向**变化 > 纵向变化（竖条）
-//   **⇒ ⇒ 只验 ① 会漏**：如果方向被写死成"横"，① 也对 ✓ 但 ② 会红 ⇒ **两条一起才封住两个方向** ✓
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -75,10 +63,6 @@ const post = async (doc, tok, tool, args) => {
   return r.json();
 };
 
-// **⇒ 量什么**：**笔触自己的方向**（`get_stroke_log` 的 `first_point`/`last_point`）✓
-//   **⇒ 不能量什么** ✗：**墨的方差** —— 我第一次就是这么写的，而它**被参考图自身的梯度污染**
-//     （纵向渐变的参考图，墨本来就纵向变化大 ⇒ 与笔触方向无关）⇒ **变异没让判据变红** ⇒ 安慰剂 ✗
-//     ⇒ 当场发现并换成结构量 ✓（这正是「判据自己也要被测」的又一次实例）
 const measure = async (tag, ref) => {
   const doc = `ssd_${tag}_${stamp}`;
   const made = await (await fetch(`${base}/api/documents`, {
@@ -117,14 +101,12 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// ① 纵向渐变（等明度线横）⇒ 笔触应**多数是横的**
 if (a.horiz > a.vert) {
   ok(`① 纵向渐变 ⇒ 横笔占多数（横 ${a.horiz} / 竖 ${a.vert}，共 ${a.total} 笔）`);
 } else {
   bad(`① 纵向渐变（等明度线横）⇒ 笔触应横着走 ⇒ 实测横 ${a.horiz} / 竖 ${a.vert}，共 ${a.total} 笔`);
 }
 
-// ② 横向渐变（等明度线竖）⇒ 笔触应**多数是竖的**
 if (b.vert > b.horiz) {
   ok(`② 横向渐变 ⇒ 竖笔占多数（横 ${b.horiz} / 竖 ${b.vert}，共 ${b.total} 笔）`);
 } else {

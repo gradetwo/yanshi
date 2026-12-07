@@ -47,16 +47,8 @@ fn new_document_leaves_exactly_one_default_layer() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let registry = registry();
 
-    // **★ 不要预建文档 ✗ ★**（第 305 轮的更正 ✓）：
-    //   **∴ 我**第一版**先调了 `create_document`**✗
-    //     ⇒ **∴ 而** `new_document` **对**已存在的 doc_id** 只**「打开」**✗
-    //       （**∴ 见** `tools.rs`：「**该 doc_id 已存在 ⇒ 本次是**打开**」 ✓）
-    //         ⇒ **★ 所以**它**根本不走创建路径**✗ ⇒ **∴ 那个 bug**不会出现** ✓ ★**** ✓✓
     //   **∴ 现在**：**直接**调 `new_document` 工具**✗ ⇒ **∴ 于是**它**必须**自己建文档** ✓
     //
-    // **∴ 变异点（**本轮实测 ✓）★**：
-    //   **∴ `patch -p1 -R < yanshi-duplicate-layer.patch`**✗（**∴ 恢复显式建层 ✓）
-    //     ⇒ **∴ 本判据**必红** ✓（**∴ 而**加 `create_document` 时**它不会红** ✓）** ✓✓
     //
     // **★ 被测：直接调 `new_document` 工具 ✗ ★**（**∴ 不预建 ⇒ 走**创建**路径 ✓）
     let created = {
@@ -80,14 +72,11 @@ fn new_document_leaves_exactly_one_default_layer() {
     };
     let layers = listed["layers"].as_array().cloned().unwrap_or_default();
 
-    // **★ ① 恰好一个 ✗ ★**（**∴ bug 时是**两个都叫「图层 1」** ✓）
     assert_eq!(
         layers.len(),
         1,
         "**∴ 新建文档必须只有 1 个图层** ✗（**∴ bug 时是 2 个 ✓）：{listed}"
     );
-    // **★ ② id 必须是 `layer_default` ✗ ★**（**∴ bug 时是 `layer_1`** ✓）
-    //   ⇒ **∴ 这一条**才是**变异检验**能抓住的** ✓（**∴ 第 303 轮的教训 ✓）**
     assert_eq!(
         layers[0]["layer_id"],
         json!("layer_default"),

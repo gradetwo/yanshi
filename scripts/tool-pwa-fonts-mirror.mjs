@@ -1,39 +1,8 @@
 #!/usr/bin/env node
-// **★ PWA 的字体必须是**镜像**✗ 不是**追加**✗ 也不是**旧文件堆积** ✓ ★**（第 745 轮 ✓；**实测换来的 ✓**）
 //
-// **∴ 它守的三件事 ✗**（**同一处的**同步代码 ✗ **两条**是当场**复现出来的**✓）：
-//   **① `@font-face` 引用的文件必须在包里**✓（**`url("/fonts/Inter.ttf")` ✓**）
-//     ⇒ **∴ 否则**离线时**字体 404 ⇒ 静默回退**✓ ⇒ **症状是**「字体没生效」✗ 而**不是**「缺文件」✓
-//       （**内核 5 ✗ 失败没有信号 ✓**）
-//   **② `web/fonts` 必须与 `assets/fonts` 逐字节相同 ✗ 且**不许有**源里没有的文件**✓**
-//     ⇒ **∴ 原来 ✗**：**只拷**不删**⇒ 上游删掉的字体**在 `web/` 里赖着不走**✓（**镜像变追加 ✓**）
-//   **③ 同步**源里没有字体时**必须**跑完**✗ 并**说清是 0 个**✓**（**不许**炸在中途 ✗ 也不许**冒充**✓**）
-//     **∴ 实测原状 ✗**（**两条都是临时镜像里跑出来的 ✓**）：
-//       · 源空 ＋ `web/fonts` 有旧文件 ⇒ 打印 **`OK: 预置字体 2 个`**✓ ——**本次一个都没拷**✗
-//         那 2 个是**上一次留下的**（**外部 §71 ✗「做了 0 次」冒充「做了 2 次」✓**）
-//       · `web/fonts` 不存在 ⇒ **`ENOENT … scandir 'web/fonts'`**✓ **退出码 1**✓
-//         ⇒ **∴ 而**它**已经跑过**大半（**拷贝 ＋ 索引 ✓**）⇒ **打戳那步没做**✓ ⇒ **产物半新半旧**✓
-//   **∴ 为什么 CI 一直没抓到 ✗**（**内核 1 ✓**）：**没有任何判据**碰字体 ✓
-//     （**`grep -ln 'web/fonts' scripts/*.mjs`** 只有**同步脚本自己**✓）
 //
-// **∴ 断的是**关系**✗ 不是**快照** ✓**（**内核 ② ✓**）：**不写**「字体应有 2 个」**✓
-//   ⇒ **两边都从**仓库**算出来**✗ ⇒ **换机器**✗ **换时间**✗ 结果**同一个 ✓**
 //
-// **∴ 变异（**已逐条实测 ✓**）**：
-//   ①**把 `web/fonts/Inter.ttf` 改名** ⇒ 「CSS 引用的都在包里」＋「源里的都在包里」
-//     ＋「不许有源里没有的」**三条一起红**✓ 退出码 1
-//   ②**往 `web/fonts` 里塞一个源里没有的文件** ⇒ 「镜像不是追加」红 ✓
-//   ③**改一个字体的内容**（**截掉尾巴 ✓）** ⇒ 「逐字节相同」红 ✓（**名字对而内容旧 ✗ 等于没部署 ✓**）
-//   ④**把同步脚本的字体段退回原来那五行**（**逐字退回 ✗ 实测 ✓**）⇒ **5 条红**✓ 退出码 1
-//     · **A 两条**：**退出码 1**（**`ENOENT … scandir 'web/fonts'`✓**）＋ 目录根本没建 ✓
-//     · **B 两条**：那句**原样**是 **`OK: 预置字体 2 个`**✓（**而本次源里 0 个 ✓**）＋ 残留两个文件 ✓
-//     · **C 一条**：**没有**「本次同步 N 个」那一句 ✓（**旧文案不报本次 ✗ 所以正向对照也该红 ✓**）
-//   ⑤**去掉同步脚本里「先 `rmSync` 清空目标」那一行**（**其余保持修好 ✓）**
-//     ⇒ **A/C 全绿 ✗ 只有 B 的「残留清空」红**✓
-//     ⇒ **∴ 所以**：**「跑成功」与「报真话」都不足以证明**它是**镜像**✗
-//       **必须**有一条专门问「上一次的残留去哪了**」✓**
 //
-// **∴ 用法 ✗**：`node scripts/tool-pwa-fonts-mirror.mjs`
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, realpathSync, lstatSync, unlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -57,7 +26,6 @@ const check = (ok, label, detail) => {
 };
 const digest = (f) => createHash("sha256").update(readFileSync(f)).digest("hex").slice(0, 12);
 
-// **∴ 前提 ✗**：**缺任何一个 ⇒ 判据自己坏了**✗ ⇒ **退出码 3**（**不冒充产品失败 ✓**）
 for (const need of [SRC, DST, CSS, SYNC]) {
   if (!existsSync(need)) {
     console.error(`✗ 缺少 ${need} ⇒ 前提不成立（不是产品失败）⇒ 退出码 3`);
@@ -90,42 +58,15 @@ check(bytesDiffer.length === 0, "同名字体**逐字节相同**（**名字对�
 
 console.log("");
 console.log("③ 行为：源里**没有**字体时 ⇒ 同步必须**跑完**＋**如实报 0**＋**不许留旧文件**（**内核 5 ✗ 三个形态一起压 ✓**）：");
-// **∴ 自己造那两个「CI 造不出来」的输入 ✗**（**四层齐的第 ② 层 ✓**）：
-//   **场景 A**：**空源 ＋ 目标目录不存在**✓
-//     ⇒ **∴ 原来 ✗**：`mkdirSync` **写在循环里**⇒ **一个都没拷时目录根本没建**✓
-//       ⇒ **∴ 于是**后面 `readdirSync(FONT_DST)` **抛 ENOENT**✓ ⇒ **整个同步崩在中途**✓（**退出码 1 ✓**）
-//       ⇒ **∴ 而**它**已经跑过**拷贝与索引 ⇒ **只剩**打戳没做**✓ ⇒ **产物半新半旧**✓★**** ✓✓
-//   **场景 B**：**空源 ＋ 目标目录里留着上一次的字体**✓（**这才是那句「冒充」的现场 ✓**）
-//     ⇒ **∴ 原来 ✗**：**报的是**目的地的文件数**✓ ⇒ 打印 **`OK: 预置字体 2 个`**✓
-//       而**本次一个都没拷**✗ 那 2 个是**上一次留下的**（**外部 §71 ✗「做了 0 次」冒充「做了 2 次」✓**）
-//     ⇒ **∴ 而且**：旧代码**只拷不删**✓ ⇒ 源里删掉的字体**在 `web/` 里赖着不走**✓（**镜像变追加 ✓**）
-//   **∴ 为什么两个场景都要 ✗**：**A 断「不崩」✗ B 断「不谎」✓** ——**它们是同一段代码的两种坏法**✗
-//     **只测 A** 就放过了**「跑成功但报假数」**✓（**那比崩**更危险**，因为**它绿着 ✓**）
 const T = trackTemp(mkdtempSync(join(tmpdir(), "pwa-fonts-")));
 
-// **自带一个假介质 ✗ 不许继承真目录**✓（第 746 轮：干净 clone 上实测换来的 ✓）
-//   **∴ 环境事实**：`assets/mediums/*.wasm` **是发布流水线建的**✓（干净签出里只有 `README.md`✓）
-//     ⇒ **CI 的判据 job 会先跑 `node scripts/mediums-sync.mjs`**✓ **但一台没跑过的机器上不会**✓
-//   **∴ 于是**：同步脚本在**镜像**里以 `ERROR: 一个介质插件都没同步` **exit 1**✓
-//     ⇒ 那**不是产品失败 ✗ 是环境的缺前提**✓ ⇒ 却以**红**报出来 ✗（**违反本仓「前提不成立要用不同退出码」✓**）
-//   **∴ 解法**：**判据自己造那个前提**（§四百六十五「输入自造 ✗ 不靠机器」同族 ✓）：
-//     把 `assets/mediums` 换成**镜像里的真目录 ＋ 一个假 .wasm**✓（**本判据只管字体／展示图段 ✓**
-//     ⇒ **假介质的内容没有任何断言依赖它 ✓**）⇒ **换机器结果不变** ✓✓
 const seedMediums = (dir) => {
   const target = join(dir, "assets", "mediums");
   const trunk = realpathSync(resolve("assets", "mediums"));
   const st = lstatSync(target, { throwIfNoEntry: false });
   if (st && st.isSymbolicLink()) {
-    // **叶子本身是链接**⇒ `unlinkSync` **只断开链接**✓（**实测**：`rmSync(链接, {recursive:true})`
-    //   也只删链接 ✓ —— 两种写法在这里等价，用 `unlinkSync` 是因为**它按定义不跟随链接**✓）
     unlinkSync(target);
   } else {
-    // **硬闸：不许经过符号链接落到仓库真的 `assets/mediums`**✗（**第 746 轮踩过 ✓**）
-    //   **∴ 那次怎么坏的**：镜像里写的是 `symlinkSync(resolve("assets"), TC/assets)` ⇒
-    //     链接在**父级** ⇒ `TC/assets/mediums` 解析到**真目录** ⇒ 那个 `rmSync`
-    //     删的是**主干的文件**（`assets/mediums/README.md` ＋ 6 个 `.wasm` ✗ 事后 `git status` 才抓到 ✓）
-    //   **∴ 而判据照样报「12 条全绿」**✗ ——**破坏发生在断言之外的路径上 ⇒ 断言看不见 ✓**
-    //   **∴ 所以**：**动任何可能落到主干的路径之前，先把 realpath 算出来比一比**✓（**内核 ③ ✓**）
     const real = existsSync(target) ? realpathSync(target)
                                     : realpathSync(resolve(target, "..")) + "/mediums";
     if (real === trunk) {
@@ -161,7 +102,6 @@ const runMirror = (dir) => {
     out: (run.stdout || "") + (run.stderr || "") };
 };
 try {
-  // **场景 A ✗**：空源 ＋ **目标目录不存在**（**压「崩在中途」那条 ✓**）
   buildMirror(T, { withFonts: false });
   const a = runMirror(T);
   const aTail = a.out.split("\n").filter((x) => x.trim()).slice(-2).join(" / ").slice(0, 180);
@@ -174,7 +114,6 @@ try {
     dirA === null ? "目录根本没建 ⇒ 就是那个 ENOENT 的根 ✓"
       : (dirA.length ? `里面还有 ${dirA.join(",")} ⇒ 那是上一次的残留 ✓` : "目录在、且空 ✓"));
 
-  // **场景 B ✗**：空源 ＋ **目标目录里留着上一次的字体**（**压「报假数」与「不删旧」两条 ✓**）
   const TB = trackTemp(mkdtempSync(join(tmpdir(), "pwa-fonts-stale-")));
   try {
     buildMirror(TB, { withFonts: true });
@@ -192,14 +131,8 @@ try {
       after.length ? `残留：${after.join(",")} ⇒ 包里有、源里没有 ⇒ 部署出去就是**多带一份**✓` : "残留清空 ✓");
   } finally { rmSync(TB, { recursive: true, force: true }); }
 
-  // **场景 C ✗（正向对照 ✓）**：**源正常** ⇒ 报的数**必须等于源里的名单**✗
-  //   **∴ 为什么要有这条 ✗**：A/B 只压「空源」✗ **漏拷**（**源有 3 个而只拷到 2 个 ✓）**
-  //     **要靠「报出的数 == 源名单长度**」**才看得见 ✓**
   const TC = trackTemp(mkdtempSync(join(tmpdir(), "pwa-fonts-ok-")));
   try {
-    // **不再 `symlinkSync(resolve("assets"), TC/assets)`**✗（**第 746 轮：那一版把主干的
-    //   `assets/mediums/` 清空了**——链接在父级 ⇒ `TC/assets/mediums` 就是**真目录**✓）
-    //   ⇒ **规则**：**凡是要被写的路径**，它上面**一个指向仓库的链接都不许有**✓ ⇒ 逐条链接 ✓
     mkdirSync(join(TC, "assets"), { recursive: true });
     for (const e of readdirSync(resolve("assets"))) {
       if (e === "mediums") continue;                       // 这一条由 `seedMediums` 自己造 ✓
@@ -207,9 +140,6 @@ try {
     }
     symlinkSync(resolve("crates"), join(TC, "crates"));
     cpSync(resolve("web"), join(TC, "web"), { recursive: true });
-    // 这一支链接的是**整个 `assets/`**⇒ 介质也在里面 ⇒ **只把介质那一条换成自造的假前提**✓
-    //（**实测**：`rmSync(链接, {recursive:true})` **只删链接**、**不动真目录**✓
-    //  ⇒ 所以 `seedMediums` 用在「链接了整个 assets」的镜像上也**不会碰仓库**✓ 第 746 轮当场验过）
     seedMediums(TC);
     rmSync(join(TC, "web", "fonts"), { recursive: true, force: true });
     const c = runMirror(TC);

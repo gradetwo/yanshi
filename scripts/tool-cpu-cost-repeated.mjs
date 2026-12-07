@@ -1,27 +1,11 @@
 #!/usr/bin/env node
-// **★ 重复测量的 CPU 成本** ✗ ★**（第 212 轮 ✓；**∴ 先立测量方法，再判优化 ✓）。
 //
-// **∴ 为什么要它 ✗**：**实测**（**第 211 轮 ✓）证明**✗**：
-//   **∴ 同一份代码**两次测得 **14721.4 ms** 与 **13309.4 ms**
-//     ⇒ **∴ 差 **9.6%**** ✓
-//   **∴ 而**我**当时**用一个**单次测量**（**15819.6 vs 14721.4 ＝ +7.5%**）
-//     ⇒ **∴ 判定**一个改动**更慢**✗ ⇒ **∴ 于是**回退** ✓
-//       ⇒ **★ 而**那个判定**不成立** ✓ ★**** ✓✓
-//   **⇒ ∴ 所以**：**任何小于噪声的差异**✗ ⇒ **∴ 必须**重复测量** ✓**** ✓✓
 //
-// **★ 口径 ✗ ★**：**每轮都是**冷帧**✗
 //   ⇒ **∴ 做法**：**每轮**删掉 `<root>/docs/<doc>/render.{png,seq}`**✗
-//     ⇒ **∴ 并**重启服务** ✓（**∴ 因为**服务会**把渲染结果写回 root ✓）** ✓✓
-//   **∴ 为什么不用暖帧 ✗**：**∴ 冷首帧**才是**用户可感知的**那个数** ✓**** ✓✓
 //
-// **∴ 输出 ✗**：**每项**给**中位数 ＋ 最小／最大**✗
-//   ⇒ **∴ 于是**：**读者**能看出**噪声区间** ✓
-//     ⇒ **∴ 而**「**差异 < 区间**」时**不许**宣称收益** ✓**** ✓✓
 //
 // 用法：node scripts/tool-cpu-cost-repeated.mjs [--rounds N] [--doc <id>]
 
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { spawn, spawnSync } from "node:child_process";
@@ -35,20 +19,10 @@ const arg = (name, dflt) => {
 };
 const ROUNDS = Number(arg("--rounds", 3));
 const DOC = arg("--doc", "art_60301188_4k_monet_sunrise");
-// **★★★ 不许硬编码**绝对路径** ✗ ★★★**（**第 771 轮修；**CI 实测 ✓）
-//   **∴ 症状 ✗**（**CI ✓）★**：
-//     `✗ tool-cpu-cost-repeated.mjs｜第 1 轮 ✗ ENOENT: no such file or directory,
 //      open '/home/crow/yanshi-tmp/real-cold/docs/art_60301188_4k_monet_sunrise…'`
-//   **∴ 根因 ✗**：**缺省值**写死了**开发机上的一个绝对路径**✗
-//     ＋ **∴ 于是**：**在任何别的机器（**包括 CI ✓）上**必然 ENOENT** ✓ ★★
 //   **∴ 修法 ✗**：**优先环境变量**✗ ＋ **∴ 缺省用**标准临时目录**（**∴ 与**其余工具一致 ✓）★
-//     ＋ **∴ 并**在**根目录不存在时**明确跳过**✗（**∴ 而不是**报一个 ENOENT ✓）
 const ROOT = arg("--root", process.env.YANSHI_REAL_COLD_ROOT || join(tmpdir(), "yanshi-real-cold"));
 if (!existsSync(ROOT)) {
-  // **★★★ 缺夹具 ⇒ **必须 exit 3** ✗ ★★★**（**2026-11-04 轮修 ✓）
-  //   **∴ 原来**写 `process.exit(0)`**✗ ⇒ **∴ 于是**「一条断言都没跑」**报绿**✗
-  //     ⇒ **∴ 那是**假绿**✗**：CI 里永远绿，**这条判据从没跑过** ✓
-  //   **∴ 现在**：`⊘ 不可判` ＋ `exit(3)`（**运行器认 3 ＝ 本次没验 ✓，不当产品失败 ✓）
   console.error(`  ⊘ 不可判：冷启动夹具目录不存在（${ROOT}）⇒ 本次没验，不能报绿`);
   console.error("     ⇒ 需要时设 YANSHI_REAL_COLD_ROOT 或传 --root 指向真实夹具");
   process.exit(3);
@@ -87,7 +61,6 @@ const parseProbe = (line) => {
 
 const runs = [];
 for (let round = 1; round <= ROUNDS; round += 1) {
-  // **∴ 清缓存 ⇒ 保证是冷帧 ✓**
   for (const name of ["render.png", "render.seq"]) {
     const p = join(ROOT, "docs", DOC, name);
     try { rmSync(p, { force: true }); } catch { /* 本来就不在 */ }
@@ -97,8 +70,6 @@ for (let round = 1; round <= ROUNDS; round += 1) {
     stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, YANSHI_RENDER_PROBE: "1" },
   });
-  // **★ 必须收尾 ✗ ★**（2026-10-16 ✓）：它起的是**长期服务** ⇒ 判据退出后不杀它 ⇒
-  //   进程一直活着 ⇒ **CI 的 step 可能一直等 ⇒ 分片永不结束** ✗（"11 绿 0 红却到不了终态"同形 ✓）。
   process.on("exit", () => { try { proc.kill(); } catch { /* 已退出 */ } });
   let stderr = "";
   proc.stderr.on("data", (b) => { stderr += b.toString(); });

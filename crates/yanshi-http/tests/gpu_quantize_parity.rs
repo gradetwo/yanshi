@@ -97,7 +97,6 @@ fn f16_bits_to_f32(bits: u32) -> f32 {
 
 fn q16(v: f32) -> f32 { return f16_bits_to_f32(f32_to_f16_bits(v)); }
 
-// **∴ 纯查表 ✗**（**∴ 与 `color.rs::encode_with_table` 同形 ✓）
 fn encode(v: f32) -> f32 {
     let c = clamp(v, 0.0, 1.0);
     let idx = u32(round(c * f32(params.lut_len - 1u)));
@@ -151,7 +150,6 @@ fn gpu_quantize_matches_cpu_bit_for_bit() {
         }
     };
 
-    // **∴ 输入 ✗**：**覆盖 alpha=0／负值／超范围／极小 alpha ＋ 伪随机** ✓
     let mut pix: Vec<[f32; 4]> = vec![
         [1.0, 0.0, 0.0, 1.0],
         [0.0, 0.0, 0.0, 0.0],
@@ -171,14 +169,12 @@ fn gpu_quantize_matches_cpu_bit_for_bit() {
     }
     let n = pix.len();
 
-    // **∴ 真值 ✗**：**CPU 的 `to_rgba8_quantized`** ✓
     let mut buf = yanshi_render::buffer::Buffer::new(0, 0, n as u32, 1);
     for (i, p) in pix.iter().enumerate() {
         buf.set_pixel(i as u32, 0, *p);
     }
     let want: Vec<u8> = buf.to_rgba8_quantized(None);
 
-    // **∴ LUT ✗**：**上传 CPU 的同一张表** ✓
     let lut = yanshi_render::color::srgb_encode_table();
     let flat: Vec<f32> = pix.iter().flat_map(|p| p.iter().copied()).collect();
 
@@ -213,7 +209,6 @@ fn gpu_quantize_matches_cpu_bit_for_bit() {
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    // **∴ uniform 要对齐 16 B ✓**
     let params: [u32; 4] = [n as u32, lut.len() as u32, 0, 0];
     let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -290,13 +285,6 @@ fn gpu_quantize_matches_cpu_bit_for_bit() {
             max_delta = max_delta.max(d);
         }
     }
-    // **★ 两本账（**用户第 594 轮 ✓）✗ ★**（第 279 轮 ✓）：
-    //   **∴ 为什么必须 ✗**：**只报墙钟会**误导**✗ ⇒ **∴ 必须**同时报 CPU 占用** ✓**** ✓✓
-    //   **∴ 本测的边界（**如实 ✓）✗**：**两条路**都在**同一个进程里** ✓
-    //     ⇒ **∴ 所以**：**「CPU 占用账」在这里**退化为**CPU 路自己的耗时** ✓
-    //       ⇒ **∴ 完整的 CPU 占用账**要**服务端接上之后**用 `/proc` 量** ✓（**∴ 见计划档 ✓）** ✓✓
-    //   **∴ 且 ✗**：**本机 `TIMESTAMP_QUERY = true`**（**第 274 轮 ✓）
-    //     ⇒ **∴ 将来**可用 GPU **内部**计时**✗ ⇒ **∴ 比墙钟**更稳** ✓**** ✓✓
     const RUNS: usize = 5;
     let mut cpu_ms = Vec::new();
     let mut gpu_ms = Vec::new();

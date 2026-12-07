@@ -136,7 +136,6 @@ fn converting_a_stroke_to_a_path_keeps_the_picture_identical() {
         "转换之后**逐像素**必须一致（节点取原采样点、控制柄留空 ⇒ 贝塞尔退化成直线 ✓）",
     );
 
-    // 原笔迹应已 tombstone ✓、路径在 ✓（两步归一个变更集 ✓ ⇒ 可一次整体撤销 ✓）。
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_objects", &json!({}))
@@ -206,10 +205,7 @@ fn a_curved_path_renders_along_the_curve() {
         )
         .unwrap();
     let registry = registry();
-    // 造路径的**正当**途径 ✓：先落一笔 ✓ ⇒ `convert_to_path` ✓ ⇒ `set_property` 改 `nodes` ✓
     //（`create_object` 是**原子种类、不是工具** ✓ —— 我第一版在这里写了个空壳函数 ✗
-    // 结果两边都是空背景、断言"应当不同"自然失败 ✓。教训：**测试里的辅助函数不能是空壳** ✗，
-    // 它会让断言在"什么都没发生"的世界上通过或失败 ✓。）
     let straight_nodes = json!([
         {"x": 10.0, "y": 70.0, "in": [0.0, 0.0], "out": [0.0, 0.0]},
         {"x": 110.0, "y": 70.0, "in": [0.0, 0.0], "out": [0.0, 0.0]}
@@ -235,7 +231,6 @@ fn a_curved_path_renders_along_the_curve() {
             &json!({"object_id": "s1", "path_id": "p1"}),
         );
         assert_eq!(converted["ok"], json!(true), "{converted}");
-        // 先确认零柄 ⇒ 直线 ✓（中段贴在 y≈70 ✓）。
         let set = registry.call(
             &mut ctx,
             "set_property",
@@ -262,7 +257,6 @@ fn a_curved_path_renders_along_the_curve() {
         diff(&straight, &curved).is_some(),
         "带控制柄的路径必须与折线路径渲染不同（否则说明控制柄被忽略了）"
     );
-    // **曲线的中段应当被拉起来** ✓（y 更小 ✓）：上方有墨 ✓、原来那条直线所在处空了 ✓。
     assert!(
         ink(&mut workspace, 52.0, 28.0) > 0,
         "曲线中段应在上方有墨（控制柄把曲线拉上去了 ✓）"
@@ -307,8 +301,6 @@ fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
         );
         assert_eq!(converted["ok"], json!(true), "{converted}");
     }
-    // 给中间节点加上控制柄 ✓（直接改数据：用 `set_property` 写 nodes ✓）——简化：只用零柄 ✓，
-    // 此时"反转不改变画面"仍然成立 ✓；而**控制柄交换**这条逻辑由下面的人工节点快照验证 ✓。
     let before = pixels(&mut workspace);
     let reversed = {
         let mut ctx = context(&mut workspace);
@@ -324,12 +316,7 @@ fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
         json!("path"),
         "应当按路径语义处理：{reversed}"
     );
-    // **反转后的画面差异必须极小** ✓：实测 **24 字节**（49152 中的 6 个像素 ✓）。
     //
-    // 为什么不是**零** ✓：反转改变了**落笔顺序** ✓，重叠印章的合成顺序随之变化 ✓
-    //（这是光栅化的固有性质 ✓，不是 bug ✓）。所以这里断言一个**很紧的容差** ✓，
-    // 并**把实测值写在断言里** ✓ —— 一旦差异变大（例如控制柄没交换 ✓、几何变了 ✓），
-    // 这条断言会立刻失败 ✓，而不是被"容差"悄悄放过 ✗。
     let after = pixels(&mut workspace);
     if let Some((first, count)) = diff(&before, &after) {
         assert!(
@@ -338,7 +325,6 @@ fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
         );
     }
 
-    // 节点顺序确实反了 ✓。
     let nodes = nodes_of(&mut workspace, "p1");
     assert_eq!(nodes.len(), 7, "节点数不变：{nodes:?}");
     assert_eq!(
@@ -347,8 +333,6 @@ fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
         "首节点应是原来的末节点：{nodes:?}"
     );
 
-    // **控制柄必须被交换** ✓ —— 这条才是真正拦住"只反转节点、忘了交换 in/out"那个静默 bug 的断言 ✓。
-    //（零柄节点的 in/out 相等 ✓ ⇒ 交换是平凡的 ✓，所以必须用**非零柄**来验 ✓。）
     {
         let mut ctx = context(&mut workspace);
         let set = registry.call(
@@ -370,7 +354,6 @@ fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
     }
     let swapped = nodes_of(&mut workspace, "p1");
     assert_eq!(swapped.len(), 3, "{swapped:?}");
-    // 反转前末节点是 {in:[9,10], out:[11,12]} ✓ ⇒ 反转后它成了首节点 ✓，且 **in/out 互换** ✓。
     assert_eq!(swapped[0]["x"], json!(106.0), "{swapped:?}");
     assert_eq!(
         swapped[0]["in"],
@@ -425,7 +408,6 @@ fn closing_a_path_sets_the_flag_and_is_idempotent() {
         nodes_before,
         "置 `closed` 标志**不该**增加节点（追加节点会多出一段零长度曲线 ✗）"
     );
-    // 幂等 ✓。
     let again = {
         let mut ctx = context(&mut workspace);
         registry.call(

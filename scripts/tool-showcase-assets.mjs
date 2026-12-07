@@ -1,33 +1,10 @@
 #!/usr/bin/env node
-// **★ 作品展示资产不许烂掉 ✓ ★**（2026-10-16 ✓）
 //
-// **∴ 为什么要有它 ✗**：展示图被放进了 **README（中英两版）** 与 **应用首页** ✓ ——
-//   三处都靠**同一个相对路径** `showcase/<name>.png` ✓ ⇒ 只要有人**改名/删图/挪目录** ✗
-//   就会**静默**变成裂图 ✗（README 与应用都不会报错 ✓）⇒ **∴ 这里把它钉住** ✓。
 //
-// **∴ 第 745 轮补上第 ⑤ 条 ✗「反向」**（**原来只断**单向 ✓ 而**历史 bug 恰恰在反方向**✓**）：
-//   **∴ 原来 ✗**：只断「**名单里每一张**都被三处引用」✓ ⇒ **「三处引用了名单外的图」**这一类**看不见**✓
-//     ——**实测**：两版 README 各引用一张 `ballet-reference-study-4k.png`✓ 而它**不在名单里**✓
-//     ⇒ **删掉它 ⇒ 本判据照样绿**✓ 而 README 上是**裂图**✓（**内核 1 ✗「有判据」≠「覆盖了」✓**）
-//   **∴ 而**`.gitignore:68` 记的**正是**同一个 bug 的上一次：`web/showcase/` **曾被忽略**✗
-//     ⇒ **本地文件都在 ✗ 远端 404**✓ ⇒ **所以第 ⑤ 条除了查存在 ✗ 还查「被 git 跟踪」**✓
-//   **∴ 两面 ✓**：收益＝**引用侧也不再能自由漂移**✓（**改名／删图／漏跟踪三种都红 ✓**）；
-//     **代价 ✗**：判据现在**依赖 `git ls-files`**（**拿不到 ⇒ `exit(3)` ✓ 不冒充绿 ✓**）
 //
-// **∴ 判什么（四条 ✓）**：
-//   ① 名单里的图**都在**、都是**合法 PNG**（自己解析签名 ＋ IHDR ✓，不引依赖 ✗）、且**不是巨图** ✓
-//      （放的是 900px 的展示副本 ⇒ 单张 ≤ 400 KB ✓，原图 6–25 MB ✗ 不进仓库 ✓）；
-//      **∴ 这条上限只管名单里的**展示副本**✓**；仓库自带那张 6.0 M 原图（README 直接用 ✓）
-//      **不归它管**✓ ⇒ 第 ⑤ 条**如实报大小但不判红**✓（**那是上游的决定 ✗ 不是我能替它定的**✓）
-//   ② **两版 README** 都引用了**每一张** ✓；
-//   ③ **应用首页**（`web/index.html` ✓）也引用了**每一张** ✓；
-//   ④ **真的去服务端 fetch 名单里每一个 URL** ✓（`/showcase/<name>` ⇒ 200 ＋ 字节数与本地一致 ✓）。
 //
-// **∴ 能红 ✓**：删掉任一张图、或把它从任一版 README／首页里去掉 ⇒ 立刻红 ✓。
 //
 // 用法：node scripts/tool-showcase-assets.mjs [base-url]
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync, statSync } from "node:fs";
@@ -38,21 +15,9 @@ const SHOWCASE = [
   "degas-four-dancers-oil.png",
 ];
 const MAX_BYTES = 400 * 1024; // 900px 展示副本的量级 ✓（原图 6–25 MB ✗）
-// **∴ 图住在哪 ✗**：**单一源是 `assets/showcase/`** ✓（服务端也从它发 ✓ 见 `server.rs::showcase_asset` ✓）；
-//   `web/showcase/` 由 `pwa-sync-viewer.mjs` 从源拷过去 ✓ **但它不是**纯导出产物 ✗**（第 745 轮核正 ✓）：
-//   它**故意入库**✓（**`.gitignore` 里那条是被注释掉的**✓ 理由「README 的图在 GitHub 上 404」✓）
-//   ⇒ **∴ 于是**它里面**可以**有源里没有的图 ✓（**README 直接引用的那一张 ✓**）⇒ 第 ⑤ 条据此**不判红**
 const SOURCE_DIR = "assets/showcase";
 const WEB_DIR = "web/showcase";
 const readers = ["README.md", "README.zh-CN.md"];
-// **★ 页面要查**两个地方** ✗ ★**（2026-10-16 ✓；**CI 教会我的** ✓）：
-//   **∴ 症状 ✗**：我第一版只查 `web/index.html` ✓ ⇒ **本机绿、CI 红** ✗，而**不是**判据乱报 ✓ ——
-//     CI 会**重新生成** `web/index.html`（`yanshi-serve --export-viewer-html` ＋ 注入 ✓，
-//     见 `scripts/pwa-sync-viewer.mjs` ✓）⇒ **∴ 手改那一份会被覆盖** ✗ ⇒ 我的块没了 ✓ ★
-//   **∴ 真相 ✗**：页面的**单一源**是 `crates/yanshi-http/src/viewer.rs` ✓（服务端渲的就是它 ✓）；
-//     `web/index.html` 只是**导出产物** ✓（但它**故意入库** ✓ —— 缺了它 `wrangler deploy` 会 404 ✓，
-//     见 `.gitignore:70` ✓）。
-//   ⇒ **∴ 两处都查** ✓：源里必须有 ✓（否则下次导出就丢 ✗）；产物若在，也必须有 ✓。
 const sources = [
   ["crates/yanshi-http/src/viewer.rs", "showcase/"],   // 单一源 ✓（服务端页面）
   ["web/index.html", "showcase/"],                      // 导出产物 ✓（故意入库的那一份）
@@ -88,7 +53,6 @@ for (const name of SHOWCASE) {
     bad.push(`${path} 有 ${(size / 1024).toFixed(0)} KB > ${MAX_BYTES / 1024} KB ⇒ 展示副本不该这么大`);
   }
   console.log(`  ${name}：${info.width}×${info.height}｜${(size / 1024).toFixed(0)} KB ✓`);
-  // ② 两版 README 都要引用它 ✓
   for (const reader of readers) {
     if (!existsSync(reader)) {
       bad.push(`${reader} 不存在`);
@@ -97,7 +61,6 @@ for (const name of SHOWCASE) {
     const text = readFileSync(reader, "utf8");
     if (!text.includes(`web/showcase/${name}`)) bad.push(`${reader} 没有引用 ${path}`);
   }
-  // ③ **源**与**导出产物**都要引用它 ✓（只查产物 = 会被 CI 的重新导出打脸 ✗；只查源 = 产物可能没跟上 ✗）
   for (const [file, prefix] of sources) {
     if (!existsSync(file)) {
       bad.push(`${file} 不存在`);
@@ -109,10 +72,6 @@ for (const name of SHOWCASE) {
   }
 }
 
-// **★ ④ 真的去服务端取一次 ✗ ★**（2026-10-16 ✓；**这一条是补上我自己的漏** ✓）：
-//   **∴ 我漏了什么 ✗**：第一版只查"三处引用了没有" ✓ ⇒ **本机全绿** ✓ 而**服务端首页里四张图全 404** ✗
-//     —— 因为图只放进了**导出目录** `web/` ✗，而**服务端发的是它自己的资产树** ✓（`assets/` ✓）。
-//   ⇒ **∴ 判据必须**两条腿走路**✗**：**文件在不在** ✓ ＋ **URL 取不取得到** ✓（两本账 ✓）。
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (base) {
   for (const name of SHOWCASE) {
@@ -135,9 +94,6 @@ if (base) {
   console.log("  （没给 base-url ⇒ 跳过第 ④ 条 HTTP 自检 ✓；CI 里会给 ✓）");
 }
 
-// **★ ⑤ 反向：谁引用了就必须存在 ✗（README 那一份还要**被 git 跟踪**）✓ ★**（第 745 轮 ✓）
-//   **∴ 断的是**方向**✗ 不是**数量**✓：①②③ 断「**名单 → 引用**」✓
-//     ⇒ **∴ 组合盲区**正是「**引用 → 名单**」✓（**加了张图不写进名单 ✗ 或把图删了 ⇒ 全绿 ✓**）
 console.log("");
 console.log("⑤ 反向：三处引用的每一张都必须**在**（README 那一份还要**被 git 跟踪**）：");
 const tracked = (() => {

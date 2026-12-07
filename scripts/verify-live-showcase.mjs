@@ -1,30 +1,8 @@
 #!/usr/bin/env node
-// **★ 部署后核对：线上**首页显示的那几张**作品展示图必须真的能取到 ✗ ★**（2026-10-16 ✓；2026-10-28 两次纠正 ✓）
 //
-// **∴ 为什么单独一支 ✗**：`tool-showcase-assets.mjs` 已经会在**本地服务**上逐张抓这些 URL ✓
-//   （200 ＋ 字节数与 `assets/showcase/` 逐值相同 ✓）；但**部署到线上**之后 **没有任何东西核对过线上那份** ✗
-//   ⇒ 本脚本补它 ✓。
 //
-// **★ 2026-10-28：它自己坏了，两处都已在下面修掉 ✗ ★**
-//   ① **名单曾是手抄的副本** ✗：`4f9de7b0`（10-17）删了两张展示图、同步改了 `tool-showcase-assets.mjs`，
-//      但**漏改本文件的四张清单** ⇒ 本地缺 `degas-rehearsal-morning.png` ⇒ 每次 `exit 3`（判不了）✗。
-//      ⇒ **∴ 现在**名单**从 `web/index.html` 的 `<img src="showcase/…">` 提取** ✓ ——
-//        它是"线上到底该显示哪几张"的**唯一来源** ✓，不再有第二份清单可以漂移 ✓。
-//   ② **origin 曾是 `yanshi.wangda.today`** ✗ —— 那是**官网**（首页 HTML 完全不同、图在 `/assets/showcase/`）；
-//      PWA 部署在 **`yanshi-online.wangda.today`**（`wrangler.toml` 的 `routes` ＋ 部署步骤的摘要都这么写 ✓）。
-//      ⇒ **∴ 现在**缺省 origin 改成 PWA 那个 ✓。
-//   **★ 顺带钉住一个真陷阱 ✗**：PWA 的静态托管用 `not_found_handling = "single-page-application"`
-//     ⇒ **∴ 缺文件也返回 HTTP 200**（`content-type: text/html`，正文是 index.html）✗
-//     ⇒ **∴ 所以**只查状态码会**假绿** ✗ ⇒ **∴ 必须**同时查 PNG magic ＋ 字节数 ✓（见 `isPng`）。
 //
-// **∴ 退出码（按本仓约定 ✓）**：
-//   * **连不上／DNS 失败** ⇒ **3** ✓（"**我判不了**" ✗ —— 网络问题不该冒充"线上内容错" ✗）；
-//   * **HTTP 非 200 ／ 不是 PNG ／ 字节数与本地不一致** ⇒ **1** ✓（**这就是 CD 失败** ✓，要响亮 ✓）；
-//   * 全对 ⇒ 0 ✓。
 //
-// **∴ 重试** ✓（2026-10-28）：本 job 现在**跟着部署跑**（`pwa.yml` 的 `verify-live`）⇒
-//   刚部署完的几秒内，边缘可能还在发旧版本（旧版本里根本没有这些图 ⇒ SPA 回落到 index.html ✗）
-//   ⇒ **∴ 每张图最多试 5 次、间隔 3 秒** ✓；**全部尝试都连不上**才退 3（网络问题）✓。
 //
 // **用法**：node scripts/verify-live-showcase.mjs [origin]      （缺省 https://yanshi-online.wangda.today）
 import { sleep } from "./lib/criteria-harness.mjs";

@@ -35,7 +35,6 @@ fn asking_for_a_huge_preview_says_what_you_actually_got() {
     }
     let mut ctx = context(&mut workspace);
 
-    // ① 要 1024 ⇒ 必须**明说**实际给了 256。
     let capped = call(&mut ctx, "get_document", &json!({"preview_size": 1024}));
     assert_eq!(
         capped.get("preview_size_capped").and_then(Value::as_bool),
@@ -67,7 +66,6 @@ fn asking_for_a_huge_preview_says_what_you_actually_got() {
         "警告必须点名**三档**并给出替代工具 ⇒ 实测 {warnings:?}"
     );
 
-    // ② 要 128 ⇒ 没夹，就**不许**出现 `preview_size_capped`（说了才叫说 ✓）。
     let exact = call(&mut ctx, "get_document", &json!({"preview_size": 128}));
     assert!(
         exact.get("preview_size_capped").is_none(),

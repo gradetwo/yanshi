@@ -1,24 +1,8 @@
 #!/usr/bin/env node
-// **★ points 支持 time_ms：让引擎用**真实时间**算速度（P0 #3 ✓）★**（第 254 轮 ✓）
 //
-// **∴ 现状（**读代码 ✓）✗**：**`points` 只有 `[x,y,pressure]`**✗
-//   ＋ **∴ 而引擎**早就接受时间** ✓**：`hokusai_core::Brush::stroke_to(…, dtime: f64)` 的文档原话是
-//     **"dtime is seconds since the previous call"** ✓ ⇒ **∴ 是**服务端**✗ 一直传**恒定
-//     `STEP_SECONDS = 0.01`**（`stamp_stroke_from` 的两处调用 ✓）✓
-//       ⇒ **∴ 于是**速度只能靠**几何反演**✗ 与文档抱怨的完全一致 ✓ ★★★
-//   ＋ **∴ 所以这条**几乎不用写引擎** ✗ 只需把真实时间**透传下去** ✓（**又是"别重复造轮子" ✓）★
 //
-// **∴ 怎么让"时间真的起作用"**可观测**✗**：**用 MyPaint 里**按时间出 dab** 的设置
-//   **`dabs_per_second`** ✓（**通过 P0 #4 的 `brush_params` 设 ✓）✗
-//     ⇒ **∴ 同一段几何 ✗ 时间间隔大 ⇒ dab 数少 ⇒ 墨明显少** ✓ ★★★
 //
-// **∴ 判什么（**三条 ✓）★**：
-//   ① 同一段几何 ✗ `time_ms` 间隔 500ms 的墨量必须**明显少于**间隔 10ms 的 ✓（**同参数、同几何 ✓）★
-//   ② 两条的**墨量差**要够大（**≥2× ✓）⇒ 否则"时间没透传"与"透传了但没影响"分不开 ✓
-//   ③ **不传 `time_ms`** 时，画面必须与今天**逐字节相同**（**兼容约束 ✓）★★
 //
-// **∴ 变异（**能红的根据 ✓）✗**：**把 `time_ms` 解析删掉（**永远用 STEP_SECONDS ✓）
-//   ⇒ **∴ ① 的两次必然**逐字节相同**⇒ 立刻红** ✓ ★★★
 //
 // 用法：node scripts/tool-time-ms.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -35,8 +19,6 @@ const call = async (doc, token, tool, args) =>
     })
   ).json();
 
-// **★ 可观测量必须符合引擎语义 ✗ ★**（**第 254 轮自查修 ✓）**：
-//   ＋ **∴ 我第一版用"一直在移动的笔画"比时间 ✗** ⇒ **两次逐字节相同**✓
 //     ＋ **原因**：MyPaint 的 `dabs_per_second` 是**停笔时**按时间补 dab，而移动中的 dab 由
 //       **距离**决定（`dabs_per_basic_radius`）=> **一直在动的笔画看不出时间差别**。
 //   ＋ **第三版（本版，在 Rust 测试里先验证过）**：用 **`Clouds.myb` +
@@ -69,7 +51,6 @@ const main = async () => {
     }
     const token = created.token;
     await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
-    // **∴ 笔画保持移动 ✗ 只有时间间隔变** ✓（**组合与 Rust 测试里验证过的一致 ✓）
     const points = [];
     for (let i = 0; i < 12; i += 1) {
       points.push([40 + i * 18, 60 + (i % 3) * 6, 1.0, i * stepMs]);
@@ -119,16 +100,9 @@ const main = async () => {
     );
     process.exit(1);
   }
-  // **∴ 只断言"必须不同" ✗ 不断言墨量方向** ✓：**速度对墨量的影响方向取决于 `.myb` 的
-  //   输入映射 ✓ —— **∴ 那是笔刷自己的事 ✗ 不是这条判据该规定的** ✓ ★
-  // **★ 问题 1（P0）：`time_ms` 对"不吃时间"的笔刷必须**明确报警**，不许静默无效果 ★**
   //
-  // 新功能实测的反馈：传了 `time_ms` 但笔刷不按时间出 dab ⇒ **静默无效果** ✗
   //（只有配了 `dabs_per_second` / `speed1_*` 的笔刷才吃时间戳）。
   // **④** 用一支**不吃时间**的笔刷（`100%_Opaque`，不给 `brush_params`）传 `time_ms`
-  //     ⇒ 返回值**必须带 `warning`** ✓，而且画面必须与"不传 `time_ms`"**逐字节相同** ✓
-  //    （警告归警告，行为不变 ✓ —— 向后兼容 ✓）。
-  // **⑤** 那支配了 `dabs_per_second` 的笔刷 ⇒ **不许**报这个 warning ✓（否则是误报 ✗）。
   const probeStroke = async (tag, brush, brushParams, times) => {
     const doc = `tm_${tag}_${Date.now().toString(36)}`;
     const created = await (
@@ -179,10 +153,6 @@ const main = async () => {
     { speed1_slowness: 1.0, speed1_gamma: 1.0, dabs_per_second: 200.0 },
     true,
   );
-  // **★ ⑥ 用 `brush_params` 把它**改成**时间敏感（真机报告 P0 #1）★**
-  //   `100%_Opaque` 磁盘上的 `dabs_per_second` 是 **0** ✗，但调用方用 `brush_params`
-  //   把它设成了 200 ✓ => 这时**不该再警告** ✓。
-  //   我的第一版警告只看**磁盘上的原始值** ✗ => **误报**（用户最想骂的那条 ✓）。
   const overridden = await probeStroke(
     "ovr",
     "100%_Opaque",
@@ -215,10 +185,6 @@ const main = async () => {
         "警告却仍说「这支笔刷不按时间出 dab」⇒ 判断没合并 `brush_params` 覆盖 ✗（真机报告 P0 #1）",
     );
   }
-  // **★ 不再断言"画面完全相同"（实测教训）★**：`100%_Opaque.myb` 的 `dabs_per_second` 是 0
-  //   （不按时间出 dab ✓），但它的 `speed1_gamma`/`speed1_slowness` **非零** ✓
-  //   => 时间仍会通过**速度映射**影响笔迹 ✓ => 画面**会**变 ✓，而那**不是 bug** ✓。
-  //   所以这条只**记录事实**，不作判红依据 ✓（判红的是"该报警却没报" ✗）。
   console.log(
     `  ④ 参考：不传/传 time_ms 的指纹 ${plainWithout.fingerprint} / ${plainWith.fingerprint}` +
       `${plainWith.fingerprint === plainWithout.fingerprint ? "（相同）" : "（不同 —— 由 speed1_* 造成，正常 ✓）"}`,

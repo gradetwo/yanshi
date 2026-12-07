@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **★ 总超时守卫 ✗ ★**（2026-10-31）：**浏览器/CDP 起不来时本判据会**一直等**✗ ⇒
-//   **∴ 超时**报「自己跑不了」并退 3** ✓（**与产品失败区分 ✓**）；`unref()` ⇒ **跑完不被它拖住** ✓。
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -9,17 +7,7 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// **画布手感与图层选择的浏览器验收** ✓ —— 三条都是**真实用户实测报告**的问题 ✓：
 //
-//   ① **滚轮/触摸板不再误触缩放** ✗（用户："web 画布很容易不小心就被放大缩小"✓，
-//      要求"只有点击放大缩小键或输入具体数值才变化"✓）⇒ 滚轮现在**只平移** ✓；
-//      **判据**：滚轮之后 `displayScale` **必须不变** ✓（接回缩放就红 ✓）；而视口**必须动** ✓（它得干活 ✓）。
-//   ② **状态栏的百分比输入框能缩放** ✓（"输入具体数值"那个入口 ✓）；
-//      **判据**：输入 200 ⇒ `displayScale` ≈ 2.0 ✓（即"1 文档像素显示成 2 个 CSS 像素"✓）。
-//   ③ **新建图层后自动选中它** ✗（用户："新建图层后…图层列表看还是选中老的"✓）；
-//      **判据**：既有 state（`state().layerId` ✓）**也有面板高亮**（`.layer-row.selected` ✓）——
-//      只查 state 会漏掉这次的 bug ✓（旧代码 state 是对的 ✗、面板是老的 ✗）。
-//   ④ 全程**零控制台错误** ✓。
 //
 // 用法：node scripts/browser-canvas-handfeel.mjs "http://127.0.0.1:<port>/?doc=<id>&token=<token>"
 const url = process.argv[2];
@@ -29,8 +17,6 @@ if (!url) {
   console.error("用法: node scripts/browser-canvas-handfeel.mjs <viewer-url>");
   process.exit(2);
 }
-// **★ CDP 连接守卫 ✗ ★**（2026-10-16 ✓）：浏览器没起来时这里会抛未捕获异常 ⇒ **退 1 ✗，看着像产品失败** ✗
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✓，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 let list;
 try {
   list = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((r) => r.json());
@@ -74,14 +60,6 @@ const send = (method, params = {}) =>
 const evaluate = async (expression) =>
   (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result
     ?.result?.value;
-// **★★★ 等待上限**必须可配置 ✗ ★★★**（**第 777 轮修；**CI 实测 ✓）
-//   **∴ 症状 ✗**（**CI ✓）★**：**`⏱ 等待超时：WASM 内核就绪`**✗
-//     ＋ **∴ 而**后续断言（**如**「设了 200% 但缩放仍在适配档」✓）**只是**后果** ✓ ★
-//   **∴ 根因 ✗**：**上限写死**（**本仓 11 处：**6×30000／4×25000／1×20000 ✓）✗
-//     ＋ **∴ 而** CI **的 runner **比开发机慢**✗ ⇒ **∴ 那些数字**都没有**产品依据** ✓ ★★
-//   **∴ 修法 ✗**：**统一读 `YANSHI_WAIT_MS`**✗ ＋ **∴ 默认 120 秒** ✓ ★
-//     ＋ **∴ 收益**：**判据测的是它真正要测的东西**（**产物是否就绪 ✓）而**不是**环境速度** ✓ ★
-//       ＋ **∴ 代价**：**真异常时要**多等**✗（**∴ 但**只在**真异常时** ✓）★
 const WAIT_MS = Number(process.env.YANSHI_WAIT_MS || 120000);
 const waitFor = async (expression, label, timeoutMs = WAIT_MS) => {
   const until = Date.now() + timeoutMs;
@@ -107,14 +85,10 @@ await send("Runtime.enable");
 await send("Page.enable");
 await send("Page.navigate", { url });
 await send("Page.reload", { ignoreCache: true }); // **必须忽略缓存** ✓（见 scripts/README.md ✓）
-// ⚠️ **这里不需要固定睡眠** ✗（第 896 轮 ✓，**类别③：等待多余 ⇒ 直接去掉** ✓）：
-// **下一行已经在正确地等** ✓ —— `waitFor(… "查看器就绪")` ✓ 并且**等不到就 `exit(3)`** ✓
-//（**"等不到要有自己的失败信息"** ✓，正是要提倡的形态 ✓）⇒ 1.6 秒纯属多余 ✓，删掉它。
 if (!(await waitFor("typeof window.yanshi === 'object' && !!document.getElementById('board')", "查看器就绪"))) {
   process.exit(3);
 }
 
-// ① 滚轮只平移、不缩放 ✓
 const beforeWheel = await evaluate(`(() => {
   const s = window.yanshi.state();
   return { scale: s.zoom, userZoom: s.userZoom, viewport: s.viewport || null };
@@ -141,24 +115,13 @@ console.log(
   `  ① 滚轮：displayScale ${beforeWheel.scale} → ${afterWheel.scale}` +
     `（用户缩放 ${beforeWheel.userZoom} → ${afterWheel.userZoom}，视口位移 ${panned === null ? "?" : panned}）`,
 );
-// **判据落在"用户缩放"上** ✓：`displayScale = fit × userZoom` ✓ —— 而 `fit` 会随**可用区域**变
-//（换行/状态栏高度/窗口尺寸 ✓）⇒ 拿 `displayScale` 当判据会把"布局重排"误判成"滚轮缩放了" ✗。
 if (afterWheel.userZoom !== beforeWheel.userZoom) {
   console.error("❌ 滚轮改变了缩放 ⇒ 触摸板/滚轮误触又会放大缩小 ✗");
   await capture("wheel-zoomed-failed");
   process.exit(1);
 }
 const shotWheel = await capture("wheel-pans-not-zooms");
-// **放大之后再滚一次** ✓：`fit` 时整幅可见 ⇒ 视口**无处可移** ✓（位移 0 是正确行为 ✗ 不是 bug ✓）。
-// 所以"滚轮会平移"这条判据必须在**放得下不去**的尺度上量 ✓。
 
-// ② 状态栏百分比输入框能缩放 ✓
-// **② 之前必须先等布局稳定** ✓ —— displayScale = fit × userZoom ✓，而 fit 随可用区域变 ✓：
-//   实测失败（main run 40836360543，head 6b91fca2）：布局未定型时输入 300% ⇒ handler 按旧 fit 0.5879
-//   算出 userZoom = 3/0.5879 = 5.103 ✓，随后文档载入/布局定型触发 clampViewport ⇒ fit 长到 2.4667 ⇒
-//   displayScale = 5.103 × 2.4667 = 12.587 ✗，输入框自己都回填成 1259% ✗ —— 断言 (2.5, 3.6) 于是红 ✓。
-//   ∴ 输入之前先等「舞台矩形＋文档尺寸＋displayScale」两次读取（间隔 300ms）全等 ✓；
-//   超时（8 秒）不跳过：按原流程继续断言（退化为旧行为，不静默丢覆盖 ✓），断言本身仍是裁判 ✓。
 const layoutSnapshot = async () =>
   evaluate(`(() => {
     const b = document.getElementById("board");
@@ -206,12 +169,6 @@ if (!(afterInput > 2.5 && afterInput < 3.6)) {
   process.exit(1);
 }
 
-// ①b **放大之后再滚一次滚轮：用户缩放仍然必须不变** ✓。
-//     **判据只用 `userZoom`** ✓ —— 实测发现 `displayScale` 会**自己变** ✗
-//     （`displayScale = fit × userZoom` ✓，而 `fit` 随**可用区域**变 ✓：
-//      同一页面里实测 board 从 344×311 变成 300×150 ✗ ⇒ 画布会**自己缩放** ✓）。
-//     ⇒ 那是**另一件事**（很可能正是用户说的"每一笔结束能感受到画布抖动" ✗），
-//       本轮**不当成"滚轮缩放"的证据** ✗，如实记下 ✓（下一步：把画布舞台尺寸从面板内容里解耦 ✓）。
 const viewportBeforePan = await evaluate("window.yanshi.state()");
 await evaluate(`(() => {
   const board = document.getElementById("board");
@@ -233,11 +190,9 @@ if (afterPan.userZoom !== viewportBeforePan.userZoom) {
 }
 const shotPan = await capture("wheel-noop-zoomed");
 
-// ③ 新建图层 ⇒ **状态与面板高亮都必须落到新图层** ✓
 const beforeLayer = await evaluate("window.yanshi.state().layerId");
 const rowsBefore = await evaluate("document.querySelectorAll('.layer-row').length");
 await evaluate("document.getElementById('layerAdd').click()");
-// **等面板真的多出一行** ✓（不是睡固定时长 ✗ —— 那会在慢机器上冤判 ✓）。
 await waitFor(`document.querySelectorAll('.layer-row').length > ${rowsBefore}`, "图层行增加", 8000);
 const logTail = await evaluate(`(() => {
   const lines = Array.from(document.querySelectorAll("#log .line, #log div"));
@@ -268,11 +223,6 @@ if (layerState.selected !== layerState.current) {
 }
 const shotLayer = await capture("new-layer-selected");
 
-// ⑤ **画一笔之后，用户缩放不许变** ✓（用户："每一笔结束能感受到画布的一个更新和抖动"✗）。
-//    真因：预览图加载完成的那个回调用**无条件** `state.zoom = 1` ✓ ⇒ 画布自己缩放回整幅 ✗。
-//    **判据**：先放大到 300% ✓，用**真实拖动**画一笔 ✓，然后 `userZoom` **必须一动不动** ✓
-//    （`displayScale` 只作诊断 ✓ —— `displayScale = fit × userZoom` ✓，而 `fit` 会随布局重排动 ✗，
-//     把它当判据会冤判成"缩放变了" ✗；这一点本轮实测过 ✓）。
 const beforeStroke = await evaluate("window.yanshi.state()");
 await evaluate(`(async () => {
   const board = document.getElementById("board");

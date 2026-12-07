@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 //
-// **★ 总超时守卫 ✗ ★**：浏览器/CDP 起不来时本判据会一直等 ⇒ 超时**报「自己跑不了」并退 3**
-//   （与产品失败区分；`unref()` ⇒ 跑完不被它拖住）。
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -10,23 +8,11 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 120000));
 __judgeTimeout.unref();
 
-// **PWA 的撤销/重做必须真的能用** ✓（2026-11-05 ✓）
 //
-// **∴ 守的是什么** ✗：静态 PWA 里画完一笔之后，
 //   ① 状态栏必须写「可撤销 ≥ 1 笔」（不是 0），且撤销按钮**可用**；
-//   ② 点撤销 ⇒ 画布上的墨必须**真的消失**；
 //   ③ 撤完之后重做那一格必须变成 ≥ 1、重做按钮可用。
 //
-// **∴ 为什么需要它** ✗：这条链在 2026-11-05 之前**整条是断的** ✓ ——
-//   本地 `draw_stroke` 的响应是 `{ok:true, atoms:[{id:…}]}` ✓
-//   而前端只读 `value.atom_id` ✗ ⇒ `afterMutation(null)` ⇒ 撤销栈不涨、也不刷新只读状态 ✓
-//   ⇒ **画完一笔界面仍写「可撤销 0 笔」、撤销按钮永远是灰的** ✓
-//   ⇒ 创作者**画完不能撤销** ✓（而 `get_undo_status` 一直如实回 2 ⇒ 界面与事实不一致 ✗）。
-//   **∴ 这条判据要能在**恢复旧写法时变红**✗**：把 `responseAtomIdOf(value)` 换回
-//   `value.atom_id` ⇒ ① 直接失败（退出码 1）✓。
 //
-// **∴ 前提**：查的是**静态 PWA**（`__pwaLocalOnly`）—— 只有它走本地 `draw_stroke`。
-//   `run-criteria.sh` 会给 `browser-*` 一个 viewer URL（有静态 PWA 时就是它 ✓）。
 //
 // 用法：node scripts/browser-pwa-undo.mjs <viewer-url> [base] [token] [cdpPort]
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
@@ -57,7 +43,6 @@ const send = (method, params) => new Promise((resolve) => {
   ws.send(JSON.stringify({ id, method, params: params || {} }));
 });
 // **`Runtime.evaluate` 必须同时给两个开关**（AGENTS.md）：只给 `returnByValue` 时
-// async 表达式会**静默返回 `{}`** ⇒ 判据会误判成产品 bug。
 const evaluate = async (expression) => {
   const reply = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const details = reply?.result?.exceptionDetails;
@@ -72,17 +57,11 @@ await send("Page.enable");
 
 const docId = "pwa-undo-" + Date.now().toString(36);
 const sep = url.includes("?") ? "&" : "?";
-// **语言前提钉死** ✓（2026-11-17 加）：查看器首访会按**浏览器语言**自动选界面语言
-//（`?lang=` ＞ 已存选择 ＞ 检测 ＞ zh）⇒ 本判据断言的状态栏文案是中文（「可撤销 N 笔」）
-// ⇒ 用产品自己的 `?lang=zh` 覆盖（读取链最高优先级 ✓）把前提写死，不再赌运行环境的
-// 浏览器语言（与 browser-i18n 钉 locale 同一条纪律 ✓）。CI 实测教训：不钉时英文环境下
-// 状态栏是 "0 strokes undoable / 0 redoable" ⇒ 本判据红在文案上，而撤销栈本身完全正常 ✗。
 await send("Page.navigate", { url: `${url}${sep}doc=${docId}&token=local&render=client&lang=zh` });
 for (let i = 0; i < 80; i += 1) {
   await sleep(250);
   try { if (await evaluate('document.readyState === "complete" && !!document.getElementById("board")')) break; } catch (_) { /* 还没就绪 */ }
 }
-// **内核必须真的起来**（笔走本地内核；没起来时手势会被吞掉 ⇒ 那是前提，不是结论）。
 let kernelReady = false;
 for (let i = 0; i < 80; i += 1) {
   if (await evaluate("!!(window.yanshi && window.yanshi.kernelStats && window.yanshi.kernelStats())")) { kernelReady = true; break; }
@@ -166,7 +145,6 @@ if (afterPaint.undoDisabled !== false) {
   failures.push(`画完一笔后撤销按钮仍不可用（disabled=${JSON.stringify(afterPaint.undoDisabled)}）⇒ 创作者画完不能撤销 ✗`);
 }
 
-// ② 点撤销 ⇒ 墨必须**真的**消失（不是只改一行字）。
 await evaluate(`(() => { const b = document.querySelector('button[data-tool="undo"]'); if (b) b.click(); return !!b; })()`);
 let afterUndo = null;
 let inkAfterUndo = inkAfterPaint;

@@ -1,15 +1,7 @@
 #!/usr/bin/env node
 // **PWA 本地层「声明参数」的行为级判据**（2026-11-04）。
 //
-// **为什么需要它** ✗：`check-three-way-alignment.mjs` 的「声明参数本地未读」与
-//   `check-pwa-local-params.mjs` 的白名单都只是**静态**判据 ✓
-//   —— 它们只能证明「参数名在文件里出现过」✗，**证明不了行为变了** ✓。
-//   本判据在 node 里真的执行 `web/api-local.js` 的 `makeLocalApi` ✓，对每个已接的参数
 //   断言三件事：
-//     (a) **不传 ⇒ Rust 缺省行为**（缺省值必须与服务端一致，不是「本地以前那样」✓）；
-//     (b) **传非缺省值 ⇒ 输出可观察地不同**（否则它只是「读了但没用」✗）；
-//     (c) **非法值 ⇒ 400 `invalid_argument` 形状**（`error`／`error_code`／`context.detail` ✓）。
-//   外加**恒等式**（内核 ②：单点断言只对一次输入成立 ✓）。
 //
 // **覆盖的参数**（6 个工具 / 12 个参数 ✓）：
 //   · `batch.slim_receipt`                → `tools.rs:23591`
@@ -25,7 +17,6 @@
 //   · `export_png.return_image`           → `tools_io.rs:429`（`wants_return_image`）
 //   · `export_png.max_px`                 → `tools_io.rs:429`（`explicit_max_px`）
 //
-// **不测什么**：不测像素（`brush_preview` 用注入的假内核 ⇒ 只验「图怎么给、给多大」✓；
 //   抹匀的暗化是共享 Rust 渲染器 `render.rs:1260` 的事，本地只负责把 `deposit` 写进原子 ✓）。
 //
 // 退出码：0 = 全绿｜1 = 断言红｜3 = 判据前提不成立（自身出错／环境缺失，不是产品问题）
@@ -45,7 +36,6 @@ stub("location", { origin: "https://yanshi-online.wangda.today",
 stub("document", { fonts: { forEach() {} } });
 stub("navigator", { gpu: undefined });
 stub("window", { fetch: () => Promise.resolve(new Response("{}", { status: 200 })) });
-// `brush_preview` 的 `thumb_url` 走 `URL.createObjectURL`（node 里没有 ✓ ⇒ 打桩 ✓）。
 try {
   if (typeof URL.createObjectURL !== "function") {
     URL.createObjectURL = () => "blob:stub";
@@ -56,17 +46,14 @@ const base = pathToFileURL(`${process.cwd()}/web/`).href;
 const api = await import(base + "api-local.js");
 const { open } = await import(base + "store.js");
 
-// ---- 假内核（`brush_preview` 只要一条「画出了 RGBA」的路 ✓）----
 api.__setLocalApiLoadersForTest({
   wasm: async () => ({
     default: async () => {},
     // **`brush_preview` 只要一条「画出了 RGBA」的路 ✓；`render_region`／`export_png`
-    //   还要内核的折叠与裸像素出口 ✓**（判据只验「图怎么给、给多大」✓，不验真像素 ✓）。
     WasmKernel: class {
       constructor(doc, tile, w, h) { this.doc = doc; this.w = w; this.h = h; }
       load_atoms_json() { return "{}"; }
       render_region_png(_x, _y, w, h) {
-        // **非空字节即可 ✓**（本判据不解码 PNG ✓；只断「有没有字节／走哪条出口」✓）。
         return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, w & 255, h & 255]);
       }
       render_region_rgba(_x, _y, w, h) {
@@ -82,7 +69,6 @@ api.__setLocalApiLoadersForTest({
   }),
   brushLocal: async () => ({
     fetchBrushText: async () => "#stub myb",
-    // **签名照 `brush-local.js:124`**：`paintWithKernel(kernel, req)` ✓（两个参数 ✓）。
     paintWithKernel: async (_kernel, { region }) => {
       const out = new Uint8Array(region.w * region.h * 4);
       for (let i = 0; i < out.length; i += 4) {
@@ -106,8 +92,6 @@ const get = (path) => local(new Request(`https://x${path}`));
 const jpost = async (path, body) => {
   const res = await post(path, body);
   const text = await res.text();
-  // **非 JSON 回执 ⇒ 如实标出来 ✓**（不让 `.json()` 抛成 `exit(3)` —— **那是产品回归 ✓**，
-  //   不是判据自身出错 ✓；下面按 `body.ok` 断言 ⇒ 会红成 `exit(1)` ✓）。
   let parsed;
   try { parsed = JSON.parse(text); }
   catch { parsed = { __non_json: text.slice(0, 80) }; }
@@ -152,7 +136,6 @@ check(slim.body.omitted_calls === slim.body.executed && slim.body.omitted_calls 
   `omitted=${slim.body.omitted_calls} executed=${slim.body.executed}`);
 check(slim.body.omitted_calls + slim.body.results.length === slim.body.executed,
   "恒等式：omitted_calls + results.length === executed");
-// **执行照旧** ✓：slim 只砍回执，子调用照常落笔 ✓。
 const layersAfter = await (await get(`/api/tools/list_layers?doc=${DOC}`)).json();
 const layerIds = (layersAfter.layers || []).map((l) => l.layer_id);
 check(layerIds.includes("L_c") && layerIds.includes("L_d"),
@@ -322,7 +305,6 @@ check(noSuchMask.status === 404 && noSuchMask.body.error_code === "reference_not
   "from_mask 指向不存在的蒙版 ⇒ 404 ＋ 逐字「蒙版 nope 不存在」",
   `${noSuchMask.status} ${noSuchMask.body.reason}`);
 
-// **墓碑不参与 "latest"** ✓（服务端 `filter(|s| !s.is_deleted())` ✓）。
 await jpost(`/api/tools/delete_selection?doc=${DOC}`, { selection_id: "s_from_mask" });
 const maskAfterTombstone = await jpost(`/api/tools/create_mask?doc=${DOC}`,
   { mask_id: "m_latest2", from_selection: "latest" });
@@ -369,7 +351,6 @@ check(JSON.stringify(rrRet.body.scaled_from) === JSON.stringify([rrRw, rrRh])
   "缩小必须说出来：scaled_from 是原尺寸、max_px 回显 8",
   `${JSON.stringify(rrRet.body.scaled_from)} max_px=${rrRet.body.max_px}`);
 
-// **`max_px` 单独传 ⇒ 只校验、不改出口** ✓（与服务端「max_px 只在回图时生效」同义 ✓）。
 const rrMaxOnly = await post(`/api/tools/render_region?doc=${DOC}`,
   { region: rrRegion, max_px: 8 });
 const rrMaxOnlyBytes = new Uint8Array(await rrMaxOnly.arrayBuffer());
@@ -434,7 +415,6 @@ check(exBig.body.bytes === exPlain.body.bytes
 
 const exMaxOnly = await jpost(`/api/tools/export_png?doc=${DOC}`,
   { ...exBase, max_px: 8 });
-// **`url` 是 `URL.createObjectURL` 生成的唯一地址 ✓**（node 里每次不同 ✓）⇒ 比较时把它归一 ✓。
 const withoutUrl = (body) => JSON.stringify({ ...body, url: typeof body.url });
 check(withoutUrl(exMaxOnly.body) === withoutUrl(exPlain.body),
   "只传 max_px ⇒ 回执与不传逐字相同（max_px 只在回图时生效）",
@@ -451,8 +431,6 @@ for (const [label, patch] of [
 }
 
 // ============ ⑦ export_png.lod／deterministic ============
-// **∴ 为什么要这一段 ✗**：UI 的「导出分辨率」下拉就在发 `lod` ✓，而本地原来**收下不读** ✗
-//   ⇒ 用户选 1/2 仍拿到全尺寸 ✓（静默降级 ✓）。这里钉住：**尺寸真的按 2^lod 变** ✓。
 console.log("\n⑦ export_png.lod／deterministic");
 const exLod1 = await jpost(`/api/tools/export_png?doc=${DOC}`, { ...exBase, lod: 1 });
 check(exLod1.body.ok === true && exLod1.body.width === 60 && exLod1.body.height === 45,

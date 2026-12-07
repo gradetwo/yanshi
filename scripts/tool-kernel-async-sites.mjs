@@ -1,28 +1,11 @@
 #!/usr/bin/env node
-// **★ 内核的 4 个调用点必须走**异步**路 ✗ ★**（**第 548 轮 ✓；目标第 8 条 ✓）
 //
-// **∴ 目标第 8 条原文 ✗**：「把内核其余 **4 处**调用点（`drawKernelRegion`／
 //   `drawKernelBoxDirect`／`pickColorAt`／`composeFullDocumentCanvas`）迁移到异步 GPU 路
 //   （**需先把外层函数变 `async`**，级联到调用方）」
 //
-// **∴ 实测（**本仓 ✓）✗**：**这 4 个都是**JS 函数**✗，在
-//   `crates/yanshi-http/assets/viewer-app.js` ✓（**另有 `web/index.html` 旧副本 ✓）
-//     ⇒ **∴ 而**它们现在**都是同步的** ✓
-//       ⇒ **∴ 所以**：**本判据**现在必然红** ✓（**∴ 那**正是"第 8 条未完成"的机器可读形式 ✓）★
 //
-// **∴ 为什么要先立它 ✗**：**第 8 条**在本机不可编译验证**✗
-//   （**`/usr/lib/rustlib` 里**没有 `wasm32` 的 std**✗ ＋ **没有 `rustup`** ✓）
-//     ⇒ **∴ 而** CI **已经在构建 wasm**（`ci.yml:143／147`，**含 `--features gpu` ✓）
-//       ⇒ **∴ 所以**：**把"完成条件"写成本判据 ⇒ **∴ 改完就能红→绿 ＋ CI 兜编译** ✓ ★
 //
-// **∴ 它断言什么 ✗**：
-//   ⇒ **∴ ① 四个函数**都必须是 `async`** ✓
-//   ⇒ **∴ ② 它们的**调用点**必须 `await`**（**∴ 且**不在注释里 ✓）
-//   ⇒ **∴ ③ 三个自我检查 ✗**：**文件存在／四个函数都能找到／至少有一个调用点** ✓
-//     （**∴ 否则**判据自己坏了 ⇒ **∴ exit 3**✗，**与产品缺陷区分** ✓）★
 //
-// **∴ 用法 ✗**：`node scripts/tool-kernel-async-sites.mjs`｜`--self-test`
-// **∴ 退出码 ✗**：0 通过（**第 8 条已完成 ✓）｜1 产品未完成（**红 ✓）
 //   ｜2 用法错｜3 判据自身跑不了
 
 import { existsSync, readFileSync } from "node:fs";
@@ -37,7 +20,6 @@ const SITES = [
 
 /** **∴ 纯函数：判断一个函数是否 async ✗**（**∴ 自检能直接喂假源码 ✓）★ */
 export function isAsyncFn(source, name) {
-  // **∴ 允许 `async function name(`／`async function name (` 两种写法 ✓
   const re = new RegExp(`(^|[^\\w.])async\\s+function\\s+${name}\\s*\\(`, "m");
   return re.test(source);
 }
@@ -53,7 +35,6 @@ export function callSites(source, name) {
     const re = new RegExp(`(^|[^\\w.])${name}\\s*\\(`, "g");
     let m;
     while ((m = re.exec(line)) !== null) {
-      // **∴ 定义行不算调用点 ✓
       if (/function\s+$/.test(line.slice(0, m.index + 1))) continue;
       out.push({ line: i + 1, text: trimmed, awaited: /await\s*$/.test(line.slice(0, m.index + m[0].length - name.length - 1).trimEnd()) || /\bawait\s/.test(line.slice(0, m.index)) });
     }
@@ -102,29 +83,12 @@ export function hasRepaintCallback(source) {
 
 /** **∴ 纯函数：收集问题 ✗**（**∴ 自检可直喂 ✓）★ */
 export function problems(source, only = SITES) {
-  // **∴ `only` 是**可选的** ✗ ★**（**第 799 轮；**自检抓到的 ✓）
-  //   **∴ 为什么需要它 ✗**：**`problems()` 缺省检查全部 4 个函数**✗
-  //     ＋ **∴ 而**自检**只喂一个小样本**（**`pickColorAt` ✓）
-  //       ⇒ **∴ 于是**它**报**「找不到函数 drawKernelRegion」等 3 条** ✓
-  //         ＋ **∴ 而**那**是**判据自身的输入检查**✗（**∴ 它**本身是对的 ✓）★
-  //   **∴ 所以 ✗**：**给出 `only` ⇒ **∴ 自检**喂小样本 ✗ 而**真实运行**仍查全部 4 个** ✓ ★
   const found = [];
   for (const name of only) {
     if (!new RegExp(`function\\s+${name}\\s*\\(`).test(source)) {
       found.push(`判据自身的输入不完整：找不到函数 ${name}`);
       continue;
     }
-    // **★★★ 第 799 轮：**按用户裁定的 route 乙重写** ✗ ★★★**
-    //   **∴ 用户裁定（**第 576 轮 ② ＋ 选项表 ✓）★**：
-    //     ＋ **∴ route 乙 ✗**：**异步结果 ＋ **回调触发重绘**✗ ＋ **调用方 **0 改动**** ✓
-    //   **∴ 与本判据原来的口径（**甲 ✓）的差别 ✗**：
-    //     ＋ **∴ 甲断言① ✗**：**函数必须是 `async`**
-    //       ⇒ **∴ 而**乙只要求**返回可等待物**✗ ⇒ **∴ `async` 只是**一种实现** ✓ ★
-    //     ＋ **∴ 甲断言② ✗**：**调用点必须 `await`**（**级联到调用方 ✓）
-    //       ⇒ **∴ 而**乙要求**调用方 0 改动**✗ ⇒ **∴ 所以**调用点**必须**不 `await`**** ✓ ★★
-    //         ＋ **∴ 那**正是两条口径**方向相反**的地方** ✓
-    //   **∴ 乙的第三条（**新增 ✓）★**：**必须有**重绘回调**✗
-    //     ＋ **∴ 因为**异步结果**必须**最终到达屏幕**✗ ⇒ **∴ 否则**"异步"就等于"不画"** ✓ ★★★
     if (!returnsAwaitable(source, name)) {
       found.push(`${name} 没有返回可等待物（Promise／thenable）⇒ **按乙的第 8 条未完成**`);
     }
@@ -133,7 +97,6 @@ export function problems(source, only = SITES) {
     if (sites.length === 0) {
       found.push(`判据自身的输入异常：${name} 没有任何调用点`);
     } else if (awaited.length > 0) {
-      // **∴ 乙要求**调用方 0 改动**✗ ⇒ **∴ 一旦有调用点 await ⇒ **∴ 那**就动了调用方** ✓ ★★
       found.push(
         `${name} 有 ${awaited.length} 个调用点 **await 了**（**行 ${awaited.map((s) => s.line).join("／")}**）` +
           `⇒ **调用方被改动**✗ 与 route 乙（**调用方 0 改动**）不符`,
@@ -147,10 +110,6 @@ export function problems(source, only = SITES) {
 }
 
 if (process.argv.includes("--self-test")) {
-  // **★★★ 自检 ＋ 变异都按**乙**的口径重写** ✗ ★★★**（**第 799 轮 ✓）
-  //   **∴ 乙的三个条件 ✗**：**① 返回可等待物 ② 调用点**不 await** ③ 有重绘回调** ✓
-  //   **∴ 为什么自检也要改 ✗**：**它**原来喂的是甲的形状**✗
-  //     ＋ **∴ 于是**它**会**放过乙的红**✗ ⇒ **∴ 那**就是"判据没有牙"** ✓ ★
   const ONLY = ["pickColorAt"]; // **∴ 自检只喂一个小样本 ✓**
   const REPAINT = "function requestRepaint() {}\n";
   const sync = `function pickColorAt(event) {\n  return 1;\n}\npickColorAt(e);\n${REPAINT}`;
@@ -169,11 +128,6 @@ if (process.argv.includes("--self-test")) {
   let red = 0;
   console.log("  ── 自检：按 **route 乙** 的三个条件都要能红能绿 ──");
   for (const c of cases) {
-    // **∴ 过滤要**按期望**而不是按函数名 ✗**（**第 799 轮；**自检抓到的 ✓）★
-    //   ＋ **∴ 我原来写 `filter((m) => m.includes("pickColorAt"))`**✗
-    //     ＋ **∴ 而**「无法到达屏幕」是**全局消息**✗ ⇒ **∴ 它**不含 `pickColorAt`
-    //       ⇒ **∴ 于是**被过滤掉 ⇒ **∴ 自检**误报「判据没有牙」** ✓ ★★
-    //         ＋ **∴ 所以**：**直接看**全部问题**✗ 而**不是先过滤** ✓
     const got = problems(c.src, ONLY);
     const hit = c.want === "clean" ? got.length === 0 : got.some((m) => m.includes(c.want));
     if (!hit) {
@@ -184,10 +138,6 @@ if (process.argv.includes("--self-test")) {
     if (got.length > 0) red += 1;
     console.log(`  ✓ ${c.name} ⇒ ${got.length > 0 ? "红" : "绿"}（**符合预期 ✓）`);
   }
-  // **∴ 三个变异（**乙的口径 ✓）★**：
-  //   ⇒ **∴ ①** **在好的形状上**加一个 `await`**✗ ⇒ **∴ 必须**报「调用方被改动」** ✓
-  //     ⇒ **∴ ②** **把 `Promise` 换成普通返回值**✗ ⇒ **∴ 必须**报「可等待物」** ✓
-  //       ⇒ **∴ ③** **删掉重绘回调**✗ ⇒ **∴ 必须**报「无法到达屏幕」** ✓
   const muts = [
     { name: "加一个 await", src: okB.replace("pickColorAt(e);", "await pickColorAt(e);"), want: "调用方被改动" },
     { name: "Promise ⇒ 普通返回", src: okB.replace("return new Promise((r) => r(1));", "return 1;"), want: "可等待物" },
@@ -224,10 +174,6 @@ if (missing.length > 0) {
   process.exit(3);
 }
 const found = problems(source);
-// **★ 传递闭包规模（**第 556 轮 ✓）★**：**「级联到调用方」到底有多大**
-//   ⇒ **∴ 为什么必须报它 ✗**：**实测 ＝ **148 个函数****（**79 变 async ＋ 69 加 await ✓）
-//     ＋ **∴ 而那**远超"4 处调用点"的表述**✗
-//       ⇒ **∴ 所以**：**决策时需要一眼看到它** ✓ ★
 function asyncClosure(src) {
   const lines = src.split("\n");
   const defs = new Map();

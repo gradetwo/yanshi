@@ -103,7 +103,6 @@ fn default_band_count_is_capped_and_explicit_is_honoured() {
         default_out.stats.parallel_chunks
     );
 
-    // **② 显式 4 ⇒ 必须被尊重。**
     let mut explicit_renderer =
         Renderer::new(TileGrid::new(256, state.width, state.height).unwrap()).with_max_workers(4);
     let explicit_out = explicit_renderer
@@ -118,7 +117,6 @@ fn default_band_count_is_capped_and_explicit_is_honoured() {
         "**调用方显式设的带数**必须被尊重 ✗；实测 {} ⇒ **∴ 说明**夹取**误伤了**显式设置 ✓",
         explicit_out.stats.parallel_chunks
     );
-    // **∴ 且**：**显式路径**的像素必须与默认**逐字节相同** ✗（**∴ 带数**只影响**怎么算** ✓）** ✓✓
     assert_eq!(
         default_out.rgba8.len(),
         explicit_out.rgba8.len(),

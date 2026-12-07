@@ -67,9 +67,7 @@ const GRAIN_MEAN: f32 = 0.925;
 ///（这是"`texture = 0` 逐字节不变"的前提 ✓）。
 #[inline]
 fn oil_pattern(dx: f32, dy: f32, radius: f32, cos_a: f32, sin_a: f32) -> (f32, f32) {
-    // 圆形笔尖的软边 ✓。
     let edge = (1.0 - (dx * dx + dy * dy).sqrt() / radius).clamp(0.0, 1.0);
-    // 鬃毛：沿垂直方向的条纹 ⇒ 油画刷痕 ✓（方向由 seed 固定 ✓）。
     let across = dx * cos_a + dy * sin_a;
     let ridge = ((across / radius) * BRISTLES * 0.5 + 0.5).fract();
     let bristle = 0.55 + 0.45 * (3.0 * ridge * ridge - 2.0 * ridge * ridge * ridge);
@@ -121,7 +119,6 @@ fn oil_flat_coverage(
     if weight_sum > 0.0 {
         coverage_sum / weight_sum
     } else {
-        // `pressure = 0` ⇒ 每一像素的权重都是 0 ⇒ 整枚 dab 全透明 ✓ ⇒ 目标取什么都一样 ✓。
         BRISTLE_MEAN
     }
 }
@@ -192,21 +189,14 @@ fn bristle_angle(state: &mut u64) -> f32 {
 /// 返回写入的字节数（`size * size * 4` ✓）。
 fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
-    // 且 `MAX_DAB >= 1` ⇒ 不会触发 `clamp` 的 `max < min` panic。
     let size = size.clamp(1, MAX_DAB);
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;
-    // SAFETY：单线程 wasm，只读写自己声明的固定缓冲 ✓。
     unsafe {
         let input = &*core::ptr::addr_of!(INPUT);
         let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
         let (dst_r, dst_g, dst_b, _dst_a) = (input[4], input[5], input[6], input[7]);
         let load = input[8];
         let wetness = input[9];
-        // 纹理强度 ✓：**纯增量**字段 ✓ —— 旧宿主只写前 10 个槽 ⇒ 这里是 0.0 ⇒ 下面两处
-        // `toward_mean` 退化为恒等 ✓ ⇒ 与改动前逐字节相同 ✓。
-        // 先夹到 0..=1 ✓（要求里的"低于 0 按 0、高于 1 按 1" ✓）；
-        // NaN 单独按 0.0 处理 ✓：`clamp` 对 NaN 返回 NaN ✓ ⇒ 整枚 dab 的 alpha 都会被
-        // `as u8` 的饱和转换打成 0 ✗（宿主写坏一个槽就整笔画不出来 ✗ —— 不值得 ✓）。
         let texture = input[10].clamp(0.0, 1.0);
         let texture = if texture.is_nan() { 0.0 } else { texture };
         if load <= 0.0 || tip_a <= 0.0 {
@@ -214,12 +204,8 @@ fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
         }
         let radius = size as f32 / 2.0;
         let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
-        // 每笔一次"鬃毛方向"，由 seed 决定 ⇒ 同一笔条纹一致、可复现 ✓。
         let bristle_angle = bristle_angle(&mut state);
         let (sin_a, cos_a) = (bristle_angle.sin(), bristle_angle.cos());
-        // **第一遍（只在 `texture > 0` 时跑）**：量这枚 dab 自己**夹过之后**的加权平均覆盖电平 ✓。
-        // `texture = 0` 时取占位值即可 ✓ —— 反正下面 `toward_mean(.., 0.0)` 是恒等 ✓
-        // ⇒ 默认路径既不多跑一遍、也不改变任何一位 ✓。
         let flat_level = if texture > 0.0 {
             oil_flat_coverage(size, radius, cos_a, sin_a, pressure, load)
         } else {
@@ -239,23 +225,13 @@ fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                     dab[index + 3] = 0;
                     continue;
                 }
-                // **纹理强度**削的第一项：条纹**对比** ✓ ——
-                // 向**这枚 dab 自己的**等效电平收 ✓（不是向常数、更不是向 1.0 提亮 ✗）。
                 let bristle = toward_mean(bristle, flat_level, texture);
-                // 干湿边缘：靠近外沿略深（堆料边缘 ✓），内部略浅 ✓。
                 let rim = 1.0 - edge;
                 let body = bristle * (0.75 + 0.45 * rim);
-                // 混色：湿画法里笔尖被目标色按湿度拉过去 ✓。
                 let pull = (wetness * 0.65).clamp(0.0, 0.95);
                 let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
                 let coverage = (edge.sqrt() * body * pressure * load).clamp(0.0, 1.0);
-                // 颗粒：极轻的随机扰动 ⇒ 颜料不是塑料感 ✓（同 seed 可复现 ✓）。
                 let grain = 1.0 - 0.15 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
-                // **纹理强度**削的第二项：逐像素**噪点对比** ✓（同上，向均值收 ✓）。
-                // 关键约束 ✓：上面那一次 `splitmix64` **一次都不能省** ✗ ——
-                // 省掉它会挪动后续所有像素的随机流 ✓ ⇒ 连 `texture = 0.0` 都不再逐字节相同 ✗
-                //（这是整处改动里最脆的一点 ✓：纹理强度只允许**缩放已抽到的随机数** ✓，
-                //  绝不允许改变抽取的**次数** ✓）。
                 let grain = toward_mean(grain, GRAIN_MEAN, texture);
                 let index = ((y * size + x) * 4) as usize;
                 dab[index] = ((mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0)) as u8;
@@ -268,13 +244,8 @@ fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     size * size * 4
 }
 
-// **导出名的平台分叉** ✓（这是让"六个插件能链进同一个二进制"的关键 ✓）：
 //
-// * **wasm 构建照旧导出 ABI 名** ✓（`yanshi_dab` 等 ✓）—— **已发布的契约一个字节不改** ✓；
-// * **原生构建导出唯一名** ✓（`yanshi_oil_dab` 等 ✓）—— 六个插件的符号因此不再冲突 ✓，
-//   服务端于是能把它们**全部链进来** ✓（真实用户 P1-3 要的正是这件事 ✓）。
 //
-// 之所以不直接把旧名改掉 ✗：那会**破坏浏览器端的官方 ABI** ✓ —— 没必要 ✓。
 
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
@@ -348,8 +319,6 @@ pub extern "C" fn yanshi_oil_dab(seed: u32, size: u32, pressure_milli: u32) -> u
     oil_dab_body(seed, size, pressure_milli)
 }
 
-// **本 crate 的第一批测试** ✓ —— 它们钉住的正是这次改动最容易悄悄破坏的三件事 ✓：
-// 「旧宿主逐字节不变」✓、「纹理拉高确实更平」✓、「同一输入永远同一字节」✓。
 
 #[cfg(test)]
 mod tests {
@@ -411,7 +380,6 @@ mod tests {
         }
         let written = oil_dab_body(seed, size, pressure_milli);
         assert_eq!(written, size * size * 4, "落墨字节数应当是 size²×4");
-        // SAFETY：刚写完的固定缓冲 ✓，长度由上面那行核对过 ✓。
         unsafe {
             core::slice::from_raw_parts(core::ptr::addr_of!(DAB) as *const u8, written as usize)
                 .to_vec()
@@ -461,7 +429,6 @@ mod tests {
     /// 平滑度度量二：**alpha 的标准差** ✓（要求里提到的另一种度量 ✓，当佐证 ✓）。
     /// 它含软边那一份不变的方差 ✓ ⇒ 期望的下降幅度会比度量一小 ✓，但方向必须一致 ✓。
     fn alpha_std_dev(bytes: &[u8], size: u32) -> f64 {
-        // 按下标取 alpha ✓（不用 `chunks_exact(4)` ✓ —— clippy 会建议改用 `as_chunks` ✓，
         // 而 `as_chunks` 在这个工具链上还没稳定 ✗ ⇒ 不值得为一个测试引 nightly ✓）。
         let alphas: Vec<f64> = (0..bytes.len() / 4)
             .map(|pixel| bytes[pixel * 4 + 3] as f64)
@@ -486,7 +453,6 @@ mod tests {
             "texture 缺席（旧宿主不写第 11 槽）必须与显式 0.0 逐字节相同"
         );
 
-        // ABI：纯增量 ⇒ 长度长了一个 f32、版本**不动** ✓。
         assert_eq!(INPUT_FLOATS, 11, "输入缓冲涨到 11 个 f32");
         assert_eq!(
             oil_input_len_body(),
@@ -605,7 +571,6 @@ mod tests {
             let before = mean_alpha(&render(seed, size, pressure_milli, None));
             let after = mean_alpha(&render(seed, size, pressure_milli, Some(1.0)));
             let shift = (after - before) / before * 100.0;
-            // 颗粒的样本噪声随 1/size 走 ✓：`size ≥ 16` ⇒ 0.5% 足够 ✓；更小的就得放宽 ✓。
             let tolerance = if size >= 16 { 0.5 } else { 3.0 };
             eprintln!(
                 "  [ink] seed={seed} size={size} pressure={pressure_milli}: \

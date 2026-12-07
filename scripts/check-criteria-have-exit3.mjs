@@ -1,28 +1,11 @@
 #!/usr/bin/env node
-// **判据自己的诚实**：两个检查面（① 第 1082 轮；② 2026-11-04 轮）
 //
 // **检查面 ①**：用了 `fetch(` 的判据必须有 `process.exit(3)`
-//   **∴ 依据（336 轮）**：判据面对「条件不满足」只有三种诚实回应
 //     ① 通过（假称查过）② 跳过并说出来 ③ **不同退出码（exit(3)）**
-//     ⇒ 而「默认通过」是第四种 ⇒ 看起来像查了 ⇒ **最危险** ✗
-//   **∴ 为什么需要**：无服务时 `fetch` **抛异常** ⇒ uncaught ⇒ node 退出码 **1**
-//     ⇒ 于是「判据前提不成立」被报成「**产品失败**」✗（本机实测 1079 轮）
-//   **∴ 为什么是静态**：真跑一遍不适合作提交门；而「用了 fetch 却没 exit(3)」是
-//     **必要不充分**条件 —— 能抓住绝大多数，且**很快** ✓
 //
 // **检查面 ②**：正文出现「不可判语义」措辞，且**同一段落、向后 300 字符内**出现
-//   单独的 `process.exit(0)` 或 `return;` ⇒ 不合格
-//   **∴ 为什么要加**：① 只看 `fetch(` ⇒ 有 4 条判据在**一条断言都没跑**时
 //     用 `process.exit(0)` 报绿（缺 `sharp`／缺冷启动夹具／缺 `.yanshi` 工程／
-//     只有 debug 二进制）⇒ 它们别的分支里写着 `exit(3)` ⇒ ① 抓不到 ✗
-//     ⇒ 这四条**已经从 exit(0) 改成 `⊘ 不可判` ＋ exit(3)** ✓
-//     ⇒ 本检查面是让这类问题**以后不能再悄悄回来** ✓
-//   **∴ 为什么是静态**：真跑要起服务／浏览器，成本高；而「不可判措辞 ＋ exit(0)」
-//     正是这一类的**共性形态**，静态就能认 ✓
 //
-// **∴ 两条纪律**：
-//   1. **宁漏不误报**：`exit(0)` 是文件最后一条代码（整份判据已跑完）⇒ 不算假绿；
-//      措辞与 `exit(0)` 之间已出现 `process.exit(3)`（配对已存在）⇒ 不算假绿
 //   2. **例外必须带理由，且条目必须存在**（过期条目报红 —— 与 check-pwa-local-params.mjs 同规）
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,7 +15,6 @@ const files = readdirSync(dir).filter((f) => /^(tool|mcp)-.*\.mjs$/.test(f)).sor
 
 let failed = false;
 
-// ===== 检查面 ①：fetch( ⇒ 必须有 process.exit(3)（逻辑未改）=====
 const bad = [];
 let withFetch = 0;
 for (const f of files) {
@@ -57,8 +39,6 @@ if (bad.length) {
   console.log(`  ✓ ${withFetch} 个用 fetch( 的判据都有 process.exit(3)（前提失败不会被误报成产品失败）`);
 }
 
-// ===== 检查面 ②：不可判措辞 ＋ exit(0)／return; ⇒ 假绿 =====
-// **∴ 措辞集合**用实词（不用宽泛的 `skip`）⇒ 减少误报 ✓
 const UNJUDGEABLE = [
   "跳过",
   "不可判",
@@ -71,7 +51,6 @@ const UNJUDGEABLE = [
   "⊘",
 ];
 
-// **∴ 显式例外**：每条**必须**带一句理由；文件不存在 ⇒ 过期 ⇒ 报红 ✓
 const EXCEPTIONS = new Map([
   [
     "tool-pwa-live-smoke.mjs",
@@ -117,7 +96,6 @@ for (const f of allFiles) {
     offset += line.length + 1;
   }
 
-  // 只认**单独成行**的 exit(0)／return; ⇒ 注释里的 `process.exit(0)` 不会被当成代码 ✓
   const exits = [];
   lines.forEach((line, i) => {
     if (/^\s*process\.exit\(0\)\s*;?\s*$/.test(line)) {
@@ -152,7 +130,6 @@ for (const f of allFiles) {
           continue;
         }
         // exit 之后是否只剩空白与收尾括号（= 文件最后一条代码），**并且**这之前真的跑过断言
-        // ⇒ 只看「在最后」不够：一个只有「打印不可判 ＋ exit(0)」的文件也在最后 ✗
         const newlineAt = src.indexOf("\n", exit.pos);
         const tail = newlineAt < 0 ? "" : src.slice(newlineAt + 1);
         const tailIsCode = tail
@@ -172,7 +149,6 @@ for (const f of allFiles) {
   });
 }
 
-// 同一行关键词命中同一处 exit 会重复（例如「不适用」与「跳过」同行）⇒ 去重
 const unique = [];
 const seen = new Set();
 for (const h of hits) {

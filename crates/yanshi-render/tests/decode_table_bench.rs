@@ -1,8 +1,4 @@
-// **★ A/B：取表一次 vs 每次取表 ✗ ★**（**第 723 轮 ✓；外部补丁的收益验证 ✓）
 //
-// **∴ 补丁声称 ~15% ✗**：**`u8x4_to_linear_premul` 每像素走 3 次 `OnceLock` 原子检查** ✓
-//   ＋ **∴ 而**循环外取一次表 ⇒ **∴ 省掉那 3 次** ✓
-//     ＋ **∴ 本基准**直接量这个差别**✗ ⇒ **∴ 从而**验证／否证那 15%** ✓ ★
 //
 // **∴ 用法 ✗**：`cargo test -p yanshi-render --release --test decode_table_bench -- --ignored --nocapture` ★
 use std::time::Instant;
@@ -13,7 +9,6 @@ use yanshi_render::color::{
 #[test]
 #[ignore = "基准：用 --ignored 显式运行"]
 fn decode_table_versus_repeated_lookup() {
-    // **∴ 512² ＝ 262 144 像素 ✓（**∴ 与补丁注释同规模 ✓）
     let pixels: Vec<[u8; 4]> = (0..262_144u32)
         .map(|i| {
             let b = i.wrapping_mul(2_654_435_761);
@@ -21,7 +16,6 @@ fn decode_table_versus_repeated_lookup() {
         })
         .collect();
     const ROUNDS: usize = 5;
-    // **∴ ① 旧路：每像素每次取表 ✓
     let mut best_old = f64::INFINITY;
     for _ in 0..ROUNDS {
         let t = Instant::now();
@@ -36,7 +30,6 @@ fn decode_table_versus_repeated_lookup() {
             best_old = d;
         }
     }
-    // **∴ ② 新路：循环外取表一次 ✓
     let mut best_new = f64::INFINITY;
     for _ in 0..ROUNDS {
         let table = srgb_decode_table();

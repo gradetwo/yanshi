@@ -141,7 +141,6 @@ fn validate_operand(rings: &[Vec<Point>], which: &str) -> Result<Vec<Vec<Point>>
                 cleaned.len()
             )));
         }
-        // 全共线 ⇒ 面积恒零、没有内部：退化环明确拒绝（自交环的点
         // 不全共线，不受此限）。
         let p0 = cleaned[0];
         let p1 = *cleaned
@@ -587,7 +586,6 @@ fn fallback_coincident(
     // 域集合相同，环组任选其一都对）。
     match mode {
         BooleanMode::Union | BooleanMode::Intersect => {
-            // 边界重合 ⇒ 两区域要么同集要么一空；非空一侧即结果。
             let a_area = rings_evenodd_area(a);
             if a_area > 0.0 {
                 Ok(a.to_vec())
@@ -740,7 +738,6 @@ mod tests {
 
     #[test]
     fn circle_rect_quarter_intersection_within_one_percent() {
-        // 圆心在矩形角上、r=50 ⇒ 交集 = 四分之一圆。
         let a = vec![circle_ring(0.0, 0.0, 50.0, 0.15)];
         let b = vec![rect_ring(0.0, 0.0, 100.0, 100.0)];
         let analytic = std::f64::consts::PI * 2500.0 / 4.0;
@@ -770,12 +767,10 @@ mod tests {
             "带孔交集应 4200，实得 {got}（{out:?}）"
         );
         // A − B = 左半 (50×100=5000) 减洞左半 (20×40=800) = 4200。
-        // 洞被 B 切开、在 x=50 处敞成缺口 ⇒ 结果是 1 条环（不是保孔）。
         let out = run(a.clone(), b, BooleanMode::Subtract).expect("差集应成功");
         let got = rings_evenodd_area(&out);
         assert!((got - 4200.0).abs() < 1e-6, "带孔差集应 4200，实得 {got}");
         assert_eq!(out.len(), 1, "洞被切开后应为 1 环，实得 {out:?}");
-        // 真保孔差集：B 只切左上角、不碰洞 ⇒ 面积 10000−1600−400=8000、仍 2 环。
         let corner = vec![rect_ring(0.0, 0.0, 20.0, 20.0)];
         let out = run(a, corner, BooleanMode::Subtract).expect("保孔差集应成功");
         let got = rings_evenodd_area(&out);
@@ -815,9 +810,7 @@ mod tests {
         let out =
             run(sq.clone(), sq.clone(), BooleanMode::Subtract).expect("重合差集应成功（空集）");
         assert!(out.is_empty(), "重合差集应为空集，实得 {out:?}");
-        // 空环组 ⇒ 明确报错。
         assert!(run(vec![], sq.clone(), BooleanMode::Union).is_err());
-        // 全共线退化环 ⇒ 明确报错。
         let flat = vec![vec![(0.0, 0.0), (5.0, 0.0), (10.0, 0.0)]];
         assert!(run(flat, sq.clone(), BooleanMode::Union).is_err());
         // 自交蝴蝶结（evenodd = 两三角形，各 25）：与自己并集 = 50。

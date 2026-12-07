@@ -1,30 +1,12 @@
 #!/usr/bin/env node
 // **判据：PWA 本地 `preview_preset{render}` ⇒ 必须与服务端**渲同一张图 ✓ ★**（第 六百七十五 节）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   这条端点以前是**诚实 501**✗，理由写着「本地没有临时文档、没有单层裸像素通道」✓
-//   **∴ 而那个理由是错的**✗（**单层裸像素在本地早已成立 ✓ `p2LayerScopeAtoms`；
-//     「临时文档」= 第二个内核实例 ✓**）⇒ 所以补成了真实现 ⇒ **两份实现**（Rust 的
 //   `render_preview_image` ／ JS 的 `p2PresetRenderPreview`）⇒ 唯一可信的说法还是「同一输入同一输出」✓
-//   ⇒ **∴ 这里不比代码 ✗ 比像素 ✓**（**解码后逐字节比 ✓ 不是比 base64 ✓**——PNG 编码本身
-//     两边一致，但**断「解析后的像素」才与产品语义同层 ✓**）。
 //
-// **∴ 数字分两类 ✓**（AGENTS「判据里的数字分两类」✓）：文档尺寸／`max_edge`／采样点是**判据自己造的输入**✓
-//   能写死；`image_width`／`image_height`／`ops_applied` 是**被测系统决定的**✗ ⇒ **一律与服务端比 ✓**
-//   （**权威在对方 ⇒ 判据不写死它 ✓**）。
 //
-// **∴ 像素容差为什么存在 ✗**（**不是「差不多就行」✓**）：
-//   · **纯 adjustment 的预设 ⇒ 断**逐字节全等**（实测 0 处不同 ✓）**；
-//   · **含 noise／film_grain 的预设 ⇒ 断「不同字节 ≤ 0.5% ∧ 单通道最大差 ≤ 2」**（实测 81/480000、差 1 ✓）
-//     ——那 1 位来自 f32 舍入落在 8bit 量化边界上 ✗ 不是算法不同 ✓
-//   ⇒ **∴ 所以容差只给「已知来源的那一类」✓ 不是全局放宽 ✓**（**全局放宽＝安慰剂 ✗**）。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 起并把地址放进 argv[2] ✓）
-//   **＋ 真内核 wasm**（`kernelStaleness` ✓）。拿不到 ⇒ `exit(3)`（判据前提不成立 ≠ 产品失败 ✓）。
 //
-// **∴ 变异（四层齐第④层 ✓ 逐条实测 ⇒ 全部退出码 1 ✓）**：改法与实测退出码记在台账「第 六百七十五 节」✓
 //   （**⇒ 变异脚本是一次性临时工具 ✗ 跑完就删 ⇒ 所以这里只指台账，不指一个将来不存在的文件名 ✓**）
-//   **⇒ 每条变异改完先过 ESM 语法闸 ✗ 否则「语法崩」会伪装成「断言红」✓（台账「第 六百七十四 节」的规矩 ✓）**。
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -96,7 +78,6 @@ if (!localDoc || localDoc.ok !== true) {
   process.exit(3);
 }
 
-// ---- 装配：两边**同一串字节**的位图（代理图的输入必须同源 ✓）----
 const raw = Buffer.alloc(IMG_W * IMG_H * 4);
 for (let y = 0; y < IMG_H; y++) for (let x = 0; x < IMG_W; x++) {
   const i = (y * IMG_W + x) * 4;
@@ -110,7 +91,6 @@ const sUp = await nativeFetch(`${BASE}/api/blob?doc=${encodeURIComponent(SERVER_
 const lUp = await localApi(new Request(`https://x/api/blob?doc=${LOCAL_DOC}`,
   { method: "POST", headers: { "content-type": "application/octet-stream" }, body: raw })).then((r) => r.json());
 check(sUp.ok === true && lUp.ok === true, `两边的 blob 上传必须都成功 ✗ 服务端 ${show(sUp)}｜本地 ${show(lUp)}`);
-// **内容寻址同源 ✓**（同一串字节 ⇒ 同一个哈希 ⇒ 代理图的字节口径没有分裂 ✓）
 check(typeof sUp.blob_hash === "string" && sUp.blob_hash === lUp.blob_hash,
   `两边上传同一串字节却拿到不同哈希 ✗ 服务端 ${show(sUp.blob_hash)}｜本地 ${show(lUp.blob_hash)}`);
 const LAYER = "layer_default";
@@ -177,13 +157,10 @@ const previewBoth = async (label, args, opts) => {
     `${label}：状态不是 200 ✗ 服务端 ${srv.status}｜本地 ${loc.status}（${show(srv.body)}｜${show(loc.body)}）`);
   check(!!srv.body && srv.body.ok === true && !!loc.body && loc.body.ok === true,
     `${label}：有一边 ok≠true ✗ 服务端 ${show(srv.body && srv.body.context)}｜本地 ${show(loc.body && (loc.body.reason || loc.body.context))}`);
-  // **∴ 结构字段：`image_width`／`image_height`／`ops_applied`／`scale_notes` 两边必须相等 ✓**
-  //   （**这些数量由被测系统决定 ⇒ 判据不写死 ✗ 与服务端比 ✓**）。
   for (const key of ["image_width", "image_height", "ops_applied", "scale_notes"]) {
     check(srv.body && loc.body && srv.body[key] === loc.body[key],
       `${label}：字段「${key}」两边不一致 ✗ 服务端 ${show(srv.body && srv.body[key])}｜本地 ${show(loc.body && loc.body[key])}`);
   }
-  // **∴ 键集：本地多给的键必须是**写明白的那三个 ✓**（**少给服务端有的键 ⇒ 红 ✓**）。
   const sKeys = new Set(Object.keys(srv.body || {}));
   const extra = Object.keys(loc.body || {}).filter((k) => !sKeys.has(k) && k !== "name_zh" && k !== "preset_id");
   check(extra.every((k) => ["server", "source_layer", "proxy", "format_fallback"].includes(k)),
@@ -214,21 +191,15 @@ const previewBoth = async (label, args, opts) => {
   return [srv, loc];
 };
 
-// **① 纯 adjustment 的预设 ⇒ 逐字节全等 ✗**（**这是最强的一条 ✓ 没有容差 ✓**）。
 const [pure1Srv, pure1Loc] = await previewBoth(`全等（${pureId}@png512）`,
   { preset_id: pureId, layer_id: LAYER, render: { max_edge: 512, format: "png" } }, { exact: true });
 check(pure1Srv.body.image_format === "png" && pure1Loc.body.image_format === "png",
   `显式要 png 时两边格式必须都是 png ✗ 服务端 ${show(pure1Srv.body.image_format)}｜本地 ${show(pure1Loc.body.image_format)}`);
 check(Array.isArray(pure1Loc.body.warnings) && pure1Loc.body.warnings.length === 0,
   `本地的 warnings 必须是空数组 ✗（**键在 ✓ 但内容要说清**——本地没有「临时文档删失败」这一类状态 ✓）实测 ${show(pure1Loc.body.warnings)}`);
-// **∴ 尺寸 = 文档尺寸（`max_edge` 512 > 400 ⇒ 不降采样 ✓**——**判据自己造的输入 ⇒ 能写死 ✓**）。
 check(pure1Srv.body.image_width === DOC_W && pure1Srv.body.image_height === DOC_H,
   `不降采样时代理尺寸应当等于文档尺寸 ✗ 服务端给的是 ${pure1Srv.body.image_width}×${pure1Srv.body.image_height}（文档 ${DOC_W}×${DOC_H}）`);
 
-// **② 效果必须**落到像素上 ✗**（**这条才是抓住「合成原子被折叠层丢弃」的那一条 ✓**）：
-//   **∴ 为什么不能只比两边 ✓**：上面那次实例复用的 bug ⇒ 两边**都**返回陈旧图时比不出东西 ✗
-//   （实测：本地第二条预览拿到的是**第一条**的图，而服务端那时是对的 ✓）
-//   ⇒ **∴ 要断「同一边的 strength 0 与 strength 1 必须不同」✗ 并且两边的差值相等 ✓**。
 const decode = (r) => decodePng(Buffer.from(r.body.image_base64, "base64"));
 const SAMPLE = { x: INK.x + (INK.w >> 1), y: INK.y + (INK.h >> 1) };
 const at = (img, x, y) => {
@@ -249,9 +220,6 @@ const [g1Srv, g1Loc] = await previewBoth(`容差（${grainId}@strength1）`,
     + " ⇒ 合成的 adjustment/filter 原子**根本没进渲染**（折叠层丢弃／z 序把它压到位图下面 ✓）");
 }
 
-// **③ 连续两次预览 ⇒ 第二次不许拿到第一次的陈旧状态 ✗**（**实例复用的直接判据 ✓**）：
-//   **∴ 输入怎么造 ✓**：**同一个代理尺寸**（同一 scratchId ✓）**换一套预设**（像素必然不同 ✓）⇒
-//   **∴ 复用实例 ⇒ 第二次返回第一次的图 ⇒ 与服务端不等 ✓ 必红 ✓**（实测：修之前正是这样 ✗）。
 {
   const otherId = ids.find((pid) => pid !== grainId && pid !== pureId) || pureId;
   const [a0] = await previewBoth(`复用（${grainId} 第二次）`,
@@ -267,7 +235,6 @@ const [g1Srv, g1Loc] = await previewBoth(`容差（${grainId}@strength1）`,
   void b1;
 }
 
-// **④ 盒式降采样的口径 ✗**（**长边 128 ⇒ 400×300 → 128×96 ✓ 与服务端比 ✓ 不写死自己算的数 ✓**）。
 {
   const [dSrv, dLoc] = await previewBoth(`降采样（${pureId}@128）`,
     { preset_id: pureId, layer_id: LAYER, render: { max_edge: 128, format: "png" } }, { exact: true });
@@ -280,7 +247,6 @@ const [g1Srv, g1Loc] = await previewBoth(`容差（${grainId}@strength1）`,
     `本地 proxy.max_edge 要回显请求里的那个数 ✗（实测 ${show(dLoc.body.proxy.max_edge)}）`);
 }
 
-// **⑤ JPEG 缺省 ⇒ 本地如实按 png 回带 ＋ 明说 ✗**（**唯一的真能力缺口 ✓ 不许假装 ✓**）。
 {
   const srv = await callServer("preview_preset", { preset_id: pureId, layer_id: LAYER, render: { max_edge: 256 } });
   const loc = await callLocal("preview_preset", { preset_id: pureId, layer_id: LAYER, render: { max_edge: 256 } });
@@ -290,7 +256,6 @@ const [g1Srv, g1Loc] = await previewBoth(`容差（${grainId}@strength1）`,
     `缺省格式：服务端 jpeg／本地 png 的分工变了 ✗ 实测 ${show(srv.body.image_format)}｜${show(loc.body.image_format)}`);
   check(typeof loc.body.format_fallback === "string" && /JPEG/.test(loc.body.format_fallback),
     `本地按 png 回带时**必须**用 format_fallback 说清原因 ✗（缺了就是「假装是服务端那份」——静默降级形态③ ✓）实测 ${show(loc.body.format_fallback)}`);
-  // **∴ 几何必须仍然相等 ✓**（**差的只是编码 ✗ 不是尺寸 ✗**）。
   check(srv.body.image_width === loc.body.image_width && srv.body.image_height === loc.body.image_height,
     `png 回带改变了代理几何 ✗ 服务端 ${srv.body.image_width}×${srv.body.image_height}｜本地 ${loc.body.image_width}×${loc.body.image_height}`);
 }
@@ -314,12 +279,6 @@ for (const [label, render] of BAD_RENDERS) {
   check(srv.status !== 200, `${label}：这一条输入两边都接受了 ✗（判据的输入没能触发拒绝 ⇒ 断言会恒绿 ✓）`);
 }
 
-// **⑦ 源图层「没有墨」的三种形态 ⇒ 服务端实测**全都 200 ＋ 一张底色图 ✓**（第 六百七十五 节实测纠正）。
-//   **∴ 为什么会错 ✗**：`document.rs:1657` 那句 400 的**触发条件是渲染缓冲区为空**✗
-//   **而单层渲染照样画出整幅底色 ⇒ 缓冲区永远非空 ✓**（**「图层不存在」走不到那句错误 ✗**）。
-//   ⇒ **∴ 断言**：三种形态两边状态／ok／结构字段／像素**逐字节全等** ✓
-//     ＋ **一条「它真的按图层筛过」的恒等式**：空层那张图必须**与有墨层那张不同** ✗
-//     （**若本地把「藏掉其余活层」的合成分支丢了 ⇒ 空层会渲出有墨层的样子 ⇒ 这条红 ✓**）。
 for (const label of ["从未有过的层", "存在但是空的层", "已删除的层"]) {
   const layerId = label === "从未有过的层" ? "layer_never_" + UNIQ
     : label === "存在但是空的层" ? "layer_empty" : "layer_gone";
@@ -338,7 +297,6 @@ for (const label of ["从未有过的层", "存在但是空的层", "已删除�
   await previewBoth(`${label}（无墨层要渲成底色图）`,
     { preset_id: pureId, layer_id: layerId, render: { max_edge: 256, format: "png" } }, { exact: true });
 }
-// **∴ 「筛过层」那一条 ✗**：同一 `max_edge` 下，有墨层与空层的预览必须**不同** ✓。
 {
   const inked = await callServer("preview_preset", { preset_id: pureId, layer_id: LAYER, render: { max_edge: 256, format: "png" } });
   const empty = await callServer("preview_preset", { preset_id: pureId, layer_id: "layer_empty", render: { max_edge: 256, format: "png" } });
@@ -355,16 +313,12 @@ for (const label of ["从未有过的层", "存在但是空的层", "已删除�
       `服务端**有墨层与空层渲出同一张图** ✗（不同字节 ${show(dInkEmptyS)}）⇒ 图层作用域没筛住，这一节的对照失效 ✓`);
     check(dInkEmptyL && !dInkEmptyL.sizeMismatch && dInkEmptyL.diff > 0,
       `本地**有墨层与空层渲出同一张图** ✗（不同字节 ${show(dInkEmptyL)}）⇒ 「藏掉其余活层」那条合成分支丢了（形态③：静默把整幅文档当成这一层 ✓）`);
-    // **∴ 关系（不是单点 ✓）**：两边「筛住的幅度」应当是同一个量级（**全等已在 ⑦ 比过像素 ✓
-    //   ⇒ 这里比的是「不同字节数」这个派生量相等 ✓**）。
     check(dInkEmptyS && dInkEmptyL && !dInkEmptyS.sizeMismatch && !dInkEmptyL.sizeMismatch
       && dInkEmptyS.diff === dInkEmptyL.diff,
       `两边「有墨 vs 无墨」的差异字节数不同 ✗ 服务端 ${show(dInkEmptyS && dInkEmptyS.diff)}｜本地 ${show(dInkEmptyL && dInkEmptyL.diff)}`);
   }
 }
 
-// **⑧ 预览**不写任何东西 ✗**（**形态③的守卫 ✓**：临时文档必须是**真的临时**——
-//   用户文档的原子日志一条都不能多 ✓）。
 {
   const sAtoms = await nativeFetch(`${BASE}/api/atoms?doc=${encodeURIComponent(SERVER_DOC)}&since=0&token=${TOKEN}`).then((r) => r.json());
   const lAtoms = await localApi(new Request(`https://x/api/atoms?doc=${LOCAL_DOC}`)).then((r) => r.json());
@@ -381,8 +335,6 @@ for (const label of ["从未有过的层", "存在但是空的层", "已删除�
     `本地预览往用户文档的日志里写了 ${lAfter.atoms.length - lBefore} 条原子 ✗（临时文档必须是**第二个实例**，不是**第二个文档**✓）`);
   check(sAfter.atoms.length === sBefore,
     `服务端预览也写了原子 ✗（${sAfter.atoms.length - sBefore} 条）⇒ 这条判据的**对照**坏了，先查权威实现 ✓`);
-  // **∴ 临时实例也不能把合成原子留在 IndexedDB ✓**（**上面 `!lBefore` 只断「权威日志」✗
-  //   这里断「本地文档折叠出来的对象表里没有 `preset:*`」✓**）。
   const objects = await callLocal("list_objects", { layer_id: LAYER });
   const leaked = (objects.body && objects.body.objects || [])
     .filter((o) => typeof o.name === "string" && o.name.startsWith("preset:"));
@@ -390,14 +342,6 @@ for (const label of ["从未有过的层", "存在但是空的层", "已删除�
     `本地文档里出现了 ${leaked.length} 个名字以 preset: 开头的对象 ✗ ⇒ 预览的合成原子漏进了用户文档（应当只在临时实例里 ✓）`);
 }
 
-// **⑨ 「一次调用＝一个实例＝一次释放」这条纪律要能被数出来 ✗**（**结构量，不是像素 ✓**）。
-//   **∴ 为什么还要这一节 ✗**：第 ③ 节比的是**图**（**复用实例 ⇒ 拿到陈旧图 ✓**）⇒
-//   而**「忘了 `free()`」不改变任何一张图**✗ ⇒ 它只会**每拖一次滑杆漏一个 wasm 实例**✓
-//   **∴ 所以**像素断言**看不见**这个缺陷 ⇒ **必须**换成数出来的**恒等式** ✓：
-//   **`新建实例数 === 预览调用数`** ＆ **`free 次数 === 新建实例数`** ✓
-//   （**⇒ 这两条同时抓住两种坏：把临时实例做成缓存 ⇒ 前者红 ✗ 删掉 `finally free()` ⇒ 后者红 ✗**）。
-//   **∴ 做法 ✓**：**换掉注入给 `api-local` 的 wasm 模块**（**同一个已加载的 glue ⇒ 只是套一层计数子类 ✓**
-//   **不重新 initSync ⇒ 不会引入第二份 wasm 内存这种新变量 ✓**）。
 {
   const api = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/api-local.js").href);
   if (typeof api.__setLocalApiLoadersForTest !== "function") {
@@ -427,8 +371,6 @@ for (const label of ["从未有过的层", "存在但是空的层", "已删除�
     `本地 ${CALLS} 次预览新建了 ${ctor} 个内核实例 ✗（**应当每次一个**：多于＝每步建两个，少于＝实例被缓存复用）`);
   check(freed === ctor,
     `建了 ${ctor} 个实例却只 free 了 ${freed} 个 ✗ ⇒ 「临时文档」在本地泄漏 wasm 内存（服务端删失败只留痕，本地连删都没删）`);
-  // **∴ 恒等式的另一半 ✓**：**用户文档自己的实例**不该被卷进这一次次新建 ⇒ 用「再来一次不同参数」验
-  //   （**代理尺寸变了 ⇒ scratchId 变了 ⇒ 仍旧是「一次一实例」✓**）。
   const before2 = { ctor, freed };
   await callLocal("preview_preset", { preset_id: pureId, layer_id: LAYER, render: { max_edge: 128, format: "png" } });
   check(ctor === before2.ctor + 1 && freed === before2.freed + 1,

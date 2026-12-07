@@ -1,17 +1,8 @@
 #!/usr/bin/env node
 // **P2-10：`dodge_burn_setup` 的 `mask_ids` 标注 dodge/burn 角色**（期 2 块 2）
 //
-// **⇒ 缺陷**：`mask_ids` 只有数组、无角色——调用方只能按 `[dodge, burn]` 顺序猜 ✗；
-//   复用路径上数组还是按 id 排过的集合，顺序更不可靠 ✗。
 //
-// **⇒ 判据**：
-//   ① 新建 curves 组 ⇒ `masks.dodge == mask_ids[0]`、`masks.burn == mask_ids[1]` ✓；
-//   ② 二次调用（already_exists）⇒ 同一张映射 ✓（复用路径按名认角色）；
-//   ③ gray 组 ⇒ `masks` 两格都是 null，且 `mask_ids` 为空 ✓；
-//   ④ `mask_ids` 数组本身保留（兼容）✓。
 //
-// **变异**：`masks` 两格对调 ⇒ ① 红 ✓；复用路径不给 `masks` ⇒ ② 红 ✓。
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-dodge-burn-masks.mjs <base>");

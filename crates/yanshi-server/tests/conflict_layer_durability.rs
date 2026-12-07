@@ -42,7 +42,6 @@ fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> 
 #[test]
 fn the_conflict_layer_survives_a_reopen_from_disk() {
     let root = temp_root("reopen");
-    // **跑完即删** ✓（第 835 轮；守卫绑在**测试体内**、绑**辅助函数返回的子目录** ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -90,14 +89,12 @@ fn the_conflict_layer_survives_a_reopen_from_disk() {
             .and_then(serde_json::Value::as_str)
             .expect("错误里应带冲突图层 id")
             .to_owned();
-        // 基线里内存**已经**有这枚图层（服务端建好并广播过 ✓）——症状只剩磁盘没跟上 ✗。
         let state = workspace.document("doc_c").expect("文档应开着").state();
         assert!(
             state.layers.contains_key(&conflict_layer_id),
             "冲突图层应先存在于内存（这是广播与回执承诺的形状 ✓）"
         );
     }
-    // **模拟重启**：同一 root 重建工作区 ⇒ 磁盘是权威 ✓。
     {
         let _ = root;
         let mut workspace = Workspace::with_file_store(root.clone(), DocumentSettings::default())
@@ -121,7 +118,6 @@ fn the_conflict_layer_survives_a_reopen_from_disk() {
 #[test]
 fn reopening_then_committing_appends_only_the_new_atom() {
     let root = temp_root("append_only");
-    // **跑完即删** ✓（第 835 轮；守卫绑在**测试体内**、绑**辅助函数返回的子目录** ✓）
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -146,13 +142,10 @@ fn reopening_then_committing_appends_only_the_new_atom() {
                 .commit("doc_w", atom, "human:a", true)
                 .expect("建层应成功");
         }
-        // **只建了文档、一笔未提交** ✓：`create_document` 原子也必须已经落盘 ✓
-        // （变异：去掉建文档处的 `flush_journal` ⇒ 这里重开就报"不存在" ✗ ⇒ 本测试红 ✓）。
         workspace
             .create_document(NewDocument::new("doc_v", 16, 16), "human:a", "session:a")
             .expect("建第二份文档应成功");
     }
-    // **重启 + 重开 + 再提交一枚** ✓。
     let mut workspace = Workspace::with_file_store(root.clone(), DocumentSettings::default())
         .expect("重启工作区应能建");
     workspace
@@ -168,7 +161,6 @@ fn reopening_then_committing_appends_only_the_new_atom() {
     workspace
         .commit("doc_w", extra, "human:a", true)
         .expect("重开后的提交应成功");
-    // **直接读磁盘** ✓（不经内存 ✓）：行数与 seq 唯一性都断在**权威文件**上 ✓。
     let on_disk = FileStore::open(&root)
         .expect("文件存储应能打开")
         .load_atoms("doc_w")

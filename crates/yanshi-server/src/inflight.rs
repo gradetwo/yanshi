@@ -227,7 +227,6 @@ impl InflightRegistry {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<InflightOp>>> {
-        // 毒锁不 panic ✓：登记表是**观察用**的 ✓，一个线程 panic 不该让服务再也接不了活 ✗。
         self.ops.lock().unwrap_or_else(|error| error.into_inner())
     }
 }

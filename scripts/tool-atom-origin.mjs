@@ -1,18 +1,8 @@
 #!/usr/bin/env node
-// **原子的来源必须可机械复核**：`kind` 是**存储形态**，`origin` 才是**来源** ✓（第 642 轮；外部 D5）
 //
-// **⇒ 他们的实测**：一幅 8K 画的 **39,354 条笔触原子 `kind` 全是 `"import_image"`** ✗
-//   ⇒ 用它做"严禁导入参考图"的证明，会把"画出来的 38k 笔"误判成"导入了一张图" ✓。
 //
-// **⇒ 判据**：
-//   ① 画一笔（`brush_stroke`）⇒ 那条原子的 `origin` 必须是 **`drawn`** ✓（**不管 `kind` 是什么** ✓）；
-//   ② 建图层那类记账原子 ⇒ `origin` 必须是 **`system`** ✓；
-//   ③ 每条原子都必须带 `origin` 字段（不许缺 ⇒ 缺失会让调用方又退回去看 `kind` ✗）。
-//   ④ `import_image` 导入一张图 ⇒ 对应原子的 `origin` 与 `stored_origin` 都必须是 **`imported`** ✓
 //      （`put_blob` 先造 blob，再 `import_image`；导入臂与 ① 的 drawn 臂互为对照）。
 //
-// **变异**：把 `origin` 恒写成 `"imported"`（或删掉该字段）⇒ ① / ③ 红 ✓；
-//   把 import 的 `origin` 写成 `"drawn"` ⇒ ④ 红 ✓。
 import { writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import zlib from "node:zlib";
@@ -68,8 +58,6 @@ const drawn = atoms.filter((atom) => atom.origin === "drawn");
 if (drawn.length === 0) {
   fail(`刚画的那一笔没有 origin=drawn ⇒ 来源不可机械复核（清单：${atoms.map((a) => `${a.kind}/${a.origin}`).slice(0, 6).join(", ")}）`);
 }
-// **新原子必须把来源写进原子本身** ✓（第 659 轮；外部 D5 的后半句）
-//   ⇒ `stored_origin` 是**落账时写死的**值；老日志为 null（只有派生兜底 ✓）
 const storedMissing = drawn.filter((atom) => atom.stored_origin !== "drawn");
 if (storedMissing.length > 0) {
   fail(
@@ -80,8 +68,6 @@ const system = atoms.filter((atom) => atom.origin === "system");
 if (system.length === 0) {
   fail(`建图层那类记账原子没有 origin=system ⇒ 来源分类不成立`);
 }
-// **④ 导入臂**：`import_image` 导入一张图 ⇒ 对应原子 `origin` 与 `stored_origin` 都必须是 `imported`
-//   ⇒ 构造法与 `tool-import-blob-decodable.mjs` 同款：先写一张 8×8 纯红 PNG 到 root，
 //     `put_blob` 造 blob，再 `import_image`。
 const exportDir = process.env.YANSHI_EXPORT_DIR;
 if (!exportDir) {

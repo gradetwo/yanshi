@@ -34,7 +34,6 @@ fn rows_quantized_pixel_matches_the_bulk_encoder() {
     let (width, height) = (23usize, 17usize);
     let source = pattern(width, height, 31);
     let table = srgb_encode_table();
-    // **∴ 两种背景都要测 ✗**（**∴ 它们走**不同的分支** ✓）★
     let backgrounds = [
         None,
         Some([0.1f32, 0.2, 0.3, 1.0]),

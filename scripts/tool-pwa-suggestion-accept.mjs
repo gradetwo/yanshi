@@ -1,40 +1,14 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的建议预览／接受与服务端**同一请求、同一答案** ✓**（台账「第 六百六十四 节」）。
 //
-// **∴ 它测什么 ✗**（**内核 ①：断言必须能证明自己能红 ✓**）：
-//   同一个请求分别打到真服务端与本地 `api-local` ✓ ⇒ 比解析后的 JSON ✓（断结构不断字节 ✓）。
-//   **∴ 每一面都有判据自己算的那一份 ✗**（**∴ 不能只断「两边相等」**：两边同错时相等照样绿 ✓）：
 //   ① **`preview_suggestion` 逐步全字段**：`index/tool/class/affects/estimated_region/
-//      layer_id/object_id/valid/error` 与聚合量 `estimated_dirty/estimated_region/notes` ✓
-//      ⇒ **`error` 必须是 `Some("…")` 形态** ✓（`format!("{:?}", Option<String>)` ✓）；
 //   ② **预检四类错误逐字**：未知工具／只读工具／参数缺失／效果名与范围／引用顺序 ✓；
-//   ③ **预检**不按本地实现裁剪** ✓**：`revert_to_seq`（服务端 mutating；batch8 时本地 501、batch11 已落地）在预览里仍 `valid:true` ✓
-//      —— **∴ 若按本地 get 裁剪 ⇒ 它会变 invalid ⇒ 红 ✓**（旧判据用 `try_stroke` ✗ ——
-//      它在服务端是**只读** ⇒ 本来就该 invalid ✗ ⇒ 拿它测这一面等于测错对象 ✓）；
-//   ④ **`suggestion_id` 路径 ✗ 与 `patch` 路径等价**（同一边内自比 ✓），
-//      且 `suggestion_id` 的三种错误逐字（不存在／不是建议／两者都缺）✓；
 //   ⑤ **接受成功 = 逐步重放 ＋ `accept_suggestion` 原子**：`applied_atom_ids` 的
-//      **条数与对应日志 kind 序列**（`create_layer`→`draw_shape`）两边相同 ✓，
 //      `resolved_annotations:[]`、`pending_annotations:0` ✓；
-//   ⑥ **重复接受幂等**（`already_accepted:true`、`applied_atom_ids:[]`、note 逐字 ✓）；
-//   ⑦ **已拒绝 ⇒ 409 逐字**（把各自的原子 id 代进去 ✓）；
-//   ⑧ **预检拒收 ⇒ 404 顺序文案逐字 ＋ 两边零原子**（**不写半条** ✓）；
-//   ⑨ **运行期失败的两条诚实口径**（**如实登记差异 ✗ 不是缺陷 ✓**）：
-//      补丁 `[create_layer L4, create_layer L4]` 第二步在运行期 409 ⇒
-//      服务端**留下第一步的部分应用**（L4 存在 ✓）；本地**回滚**（L4 不存在 ✓、
-//      `rolled_back:true`、日志多一条 `revert` ✓）——**两边错误文案相同** ✓；
 //   ⑩ **批量接受**：`accepted/failed/pending_annotations` ＋ 五项逐项
-//      （成功／已接受／已拒绝／不存在／非字符串）✓ ＋ 空表与 65 条的闸门逐字 ✓；
 //   ⑪ **`list_suggestions` 的冲突口径与服务端同源**（`suggestion_scope`＋`scopes_conflict`）：
-//      「同对象」「整文档」两类冲突都被检出 ✓（**∴ 旧的简化模型会漏整文档级 ⇒ 红 ✓**）；
 //   ⑫ **表漂移**：`gen-pwa-tool-specs.mjs --check` 必须退出 0（207 条工具的
-//      `mutating`／参数表自证与服务端一致 ✓）。
 //
-// **∴ 前提 ✗**：需要**活着的服务端**（`run-criteria-local.sh` 起一个并把地址放进 argv[2] ✓）
-//   ＋ **不过期的真 wasm 内核**（旧了就 `exit(3)` ✓，**前提不成立 ≠ 产品失败 ✓**）。
 //
-// **∴ 本地多出的诚实字段**（`server:false`／`local_replay_note`／`rolled_back*`）**不比** ✗
-//   —— 它们是「本地做到了什么」的额外说明 ✓；**共有的字段一律逐字比** ✓。
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -240,11 +214,7 @@ const MIXED_PATCH = [
   { tool: "draw_shape", arguments: { layer_id: "L2", object_id: "S3", bogus: 1,
     data: RECT(50, 10, 6, 6, [1, 1, 0, 1]) } },
   { tool: "draw_shape", arguments: { object_id: "S4", data: RECT(10, 50, 4, 4, [0, 1, 1, 1]) } },
-  // **预检不按本地实现裁剪 ✓**（第 ③ 面 ✓）。样本演变如实记 ✗→✓：
   // **∴ 必须选**服务端 mutating 的工具 ✗：`try_stroke` 在服务端是**只读** ✓
-  //   ⇒ 预检本来就该判它 invalid ✗（旧判据拿它当「本地 501」样本 ⇒ 测错了对象 ✓）；
-  //   `revert_to_seq` 服务端 `mutating: true` ✓——**batch8 写本判据时本地还没有它的端点（501）**，
-  //   **batch11 已在本地落地**（`api-local.js` P2c-57）⇒ 这一条现在断的是**两边预检同口径不裁剪** ✓。
   { tool: "revert_to_seq", arguments: { seq: 1 } },
 ];
 const previewByPatch = async (side, patch) => side === "server"
@@ -289,7 +259,6 @@ check(typeof lSugId === "string" && lSugId.length > 0, `§B 本地 suggest 没�
   const [sById, lById] = [await callServer("preview_suggestion", { suggestion_id: sSugId }),
     await localCall("preview_suggestion", { suggestion_id: lSugId })];
   const [sByPatch, lByPatch] = [await previewByPatch("server", P_ACCEPT), await previewByPatch("local", P_ACCEPT)];
-  // **同一边内自比：按 id 取到的 patch 必须与直接给 patch 同形**（`suggestion_id` 除外）✓
   const norm = (body) => { const v = stripLocal(body); if (v) v.suggestion_id = "<suggestion>"; return v; };
   check(same(norm(sById.body), norm(sByPatch.body)),
     `§B 服务端：preview(id) 与 preview(patch) 不同 ✗\n     id    ${show(norm(sById.body))}\n     patch ${show(norm(sByPatch.body))}`);
@@ -406,7 +375,6 @@ check(typeof lAcceptAtom === "string" && lAcceptAtom.length > 0, `§C 本地没�
   check(s.body && l.body && s.body.note === l.body.note, `§D note 两边不同 ✗ 服务端 ${show(s.body && s.body.note)}｜本地 ${show(l.body && l.body.note)}`);
 }
 
-// ══ §E 已拒绝的建议 ⇒ 409（文案代入各自的原子 id）══════════════════════════════
 const [sSugR, lSugR] = await both("suggest", { patch: [{ tool: "create_layer", arguments: { layer_id: "L5", name: "层 L5" } }],
   summary: "T-REJECT", priority: 5 });
 const sSugRId = sSugR.body && sSugR.body.suggestion_id;
@@ -427,7 +395,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
     `建议 ${lSugRId} 已被拒绝（原子 ${lRejAtom}），不能接受已拒绝的建议`);
 }
 
-// ══ §F 预检拒收 ⇒ 404 顺序文案 ＋ 两边零原子 ═══════════════════════════════════
 {
   const [sSugF, lSugF] = await both("suggest", {
     patch: [{ tool: "draw_shape", arguments: { layer_id: "ghost2", object_id: "S7", data: RECT(2, 2, 3, 3, [1, 1, 1, 1]) } }],
@@ -438,7 +405,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
     await localCall("preview_suggestion", { suggestion_id: lId })];
   check(sPv.body && sPv.body.applicable === false && sPv.body.invalid_steps === 1,
     `§F 预检应报 1 步无效 ✗ ${show(sPv.body)}`);
-  // **∴ 两边的 `suggestion_id` 必然不同 ✗**（各自日志里的原子 id ✓）⇒ 投影掉再比其余字段 ✓
   const normF = (body) => { const v = stripLocal(body); if (v) v.suggestion_id = "<suggestion>"; return v; };
   check(same(normF(sPv.body), normF(lPv.body)),
     `§F 预检两边不同（投影 suggestion_id 后）✗\n     服务端 ${show(normF(sPv.body))}\n     本地   ${show(normF(lPv.body))}`);
@@ -462,7 +428,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
     summary: "T-RUNTIME", priority: 5 });
   const sId = sSugG.body && sSugG.body.suggestion_id;
   const lId = lSugG.body && lSugG.body.suggestion_id;
-  // 静态预检看不到「运行期撞已有图层」⇒ 两边都必须说 applicable ✓
   const [sPv, lPv] = [await callServer("preview_suggestion", { suggestion_id: sId }),
     await localCall("preview_suggestion", { suggestion_id: lId })];
   check(sPv.body && sPv.body.applicable === true && sPv.body.invalid_steps === 0,
@@ -524,7 +489,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
     return { ok: false, suggestion_id: item.suggestion_id,
       error_code: item.error_code ?? null, detail: item.detail ?? null, error: item.error ?? null };
   };
-  // **∴ 投影要带上 `error:null`／`detail:null` ✓**（`proj` 两个键都出 ✓ ⇒ 期望也得有 ✓）
   const want = [
     { ok: true, suggestion_id: sBId, applied: 1, resolved: 0 },
     { ok: true, suggestion_id: sSugId, applied: 0, resolved: 0 },
@@ -569,8 +533,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
   const [s, l] = [await callServerBare("list_suggestions", { limit: 500 }),
     await localCall("list_suggestions", { limit: 500 })];
   check(s.status === 200 && l.status === 200, `§I list_suggestions 应为 200 ✗ 服务端 ${s.status}｜本地 ${l.status}`);
-  // **∴ 先取**全表** ✗**（冲突另一方可能是 T- 开头的非 J- 建议 ✓ —— 旧判据只映射 J- ⇒
-  //   另一端点落到**各自的原子 id** 上 ⇒ 两边永不相同 ✗ ⇒ 假红 ✓）。
   const allOf = (body) => (body && Array.isArray(body.suggestions) ? body.suggestions : []);
   const smAll = allOf(s.body), lmAll = allOf(l.body);
   const mine = (items) => items
@@ -588,7 +550,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
     const nameOf = new Map(allItems.map((item) => [item.suggestion_id, item.summary]));
     return (body && Array.isArray(body.conflicts) ? body.conflicts : [])
       .map((c) => {
-        // **∴ 一对冲突只看**无序集合** ✗**（谁先谁后由 id 排序决定 ✓ ⇒ 旧判据要求固定顺序 ⇒ 假红 ✓）
         const pair = [nameOf.get(c.suggestion_id) || c.suggestion_id,
           nameOf.get(c.conflicts_with) || c.conflicts_with].sort();
         return `${pair[0]}|${pair[1]}|${c.reason}`;

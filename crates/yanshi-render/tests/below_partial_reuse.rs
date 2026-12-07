@@ -54,7 +54,6 @@ fn document() -> DocumentState {
     state.width = 512;
     state.height = 512;
     state.background = json!({"r": 255, "g": 255, "b": 255, "a": 255});
-    // **∴ 内容要**横跨两格 ✗**（**x 到 100 ✓）⇒ **∴ 于是**"**缺的那一格**"**也有内容 ✓**** ✓✓
     let content = json!({"geometry": {"kind": "rect",
                                       "bbox": {"x": 8.0, "y": 8.0, "w": 292.0, "h": 120.0}},
                          "color": {"r": 20, "g": 40, "b": 80, "a": 200}});
@@ -98,7 +97,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
     let state = document();
     let store = MemoryBlobStore::new();
     let mut renderer = Renderer::new(TileGrid::new(64, state.width, state.height).unwrap());
-    // **∴ 活动层 ＝ 最上层 ⇒ **below ＝ 下面两层 ✓**（**非空 ✓）** ✓✓
     renderer.set_active_layer(Some("layer_top".to_owned()));
 
     // **① 只渲左上 1 格。**
@@ -144,17 +142,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
         s.below_tiles_measured, s.below_tiles_wanted, s.below_tiles_available, s.below_tiles_reused
     );
 
-    // **★ 三数**自洽性**：恒等式 `available + missing == wanted` ✗ ★**（第 180 轮 ✓）：
-    //   **∴ 为什么它必然成立 ✗**：**实现**对**每一个想要的格**✗
-    //     ⇒ **∴ 恰好**给 `available`**✗、**或**给 `missing`**✗ **加一** ✓**** ✓✓
-    //       （**∴ 在 `tiles` 里 ⇒ available ✓；**在 `empty` 里 ⇒ available ✓；
-    //        **两者都不在 ⇒ missing ✓）** ✓✓
-    //     ⇒ **★ 所以**：**它是**实现的**不变量**✗，**不是**某个场景的巧合 ✓ ★**** ✓✓
-    //   **∴ 为什么必须有它 ✗**：**目标里记着一个**旧读数**✗
-    //     ⇒ `available=20 < wanted=32` **而** `missing=0`**✗
-    //       ⇒ **∴ 20+0 ≠ 32** ✗ ⇒ **★ 那个读数**违反本恒等式** ✓ ★**** ✓✓
-    //         ⇒ **∴ 所以**：**它**只能来自**两次取锁**的旧实现 ✓（**第 16 轮已修 ✓）** ✓✓
-    //   **∴ 它**不写死格数**✗ ⇒ **∴ tile 常量一变**它**照样**有意义 ✓ ★**** ✓✓
     assert_eq!(
         s.below_tiles_available + s.below_tiles_missing,
         s.below_tiles_wanted,
@@ -171,9 +158,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
         "这次渲染**必须**做过 below 判定 ✗；实测没做过 ⇒ **∴ 要么**这条判据构造不对 ✗，\
          **要么**这个区域走的是「不可缓存」的路 ✓（**∴ 那样后面全是空转 ✓）"
     );
-    // **∴ 这里**不写死格数 ✗**（**第 6 轮教训 ✓）：**tile 尺寸是**实现的常量**✗
-    //   ⇒ **∴ 判据**一旦写死 ✗**，**常量一变**它就**测我的假设**✗，**而不是**测实现 ✓**** ✓✓
-    //   **∴ 只断言**场景前提 ✗**：**"**缓存里有格 ✓、**而**不够 ✓"** ✓**** ✓✓
     assert!(
         s.below_tiles_wanted > 0,
         "这次渲染**应当**想要至少 1 格 ✗；实测 0 ⇒ **∴ 它**根本没做 below 判定 ✓"
@@ -190,7 +174,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
         s.below_tiles_available,
         s.below_tiles_wanted
     );
-    // **★ 这一条就是"**部分复用**"本身 ✗ ★**：**有一格**就必须用那一格 ✓**** ✓✓
     assert!(
         s.below_tiles_reused > 0,
         "缓存里有 {} 格能用（想要 {} 格）⇒ **∴ 必须**用上它们 ✗ —— \
@@ -202,7 +185,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
         s.below_tiles_reused
     );
 
-    // **③ 安全网：部分复用**不许**改变像素 ✗**（**∴ 与全新渲染器逐字节比 ✓）** ✓✓
     let mut fresh = Renderer::new(TileGrid::new(64, state.width, state.height).unwrap());
     fresh.set_active_layer(Some("layer_top".to_owned()));
     let f = fresh
@@ -217,10 +199,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
         f.rgba8.len(),
         "两次渲染的像素数**必须**相同 ✓"
     );
-    // **★ 差异的形状（**先报出来再断言 ✓）★**（第 11 轮 ✓）：
-    //   **∴ 为什么先报 ✗**：**"**不一致 ✓"**这三个字**定位不了任何东西 ✓**
-    //     ⇒ **∴ 至少要**差异数 ＋ 首像素 ＋ **按 tile 的分布 ✓**** ✓✓
-    // **∴ 从渲染结果里拿不到缓存内部 ✗ ⇒ **∴ 用公开的 want_bbox 反推覆盖 ✓**（**第 11 轮 ✓）** ✓✓
     let acc_debug = r.stats.below_want_bbox;
     if r.rgba8 != f.rgba8 {
         let w = r.width as usize;
@@ -241,7 +219,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
             "像素差异：{} 字节｜首差异在像素 ({px},{py})｜图 {}x{}",
             diff_bytes, r.width, r.height
         );
-        // **∴ 按 tile 统计 ✗**（**tile = 256 ⇒ 看**哪些块错了 ✓）** ✓✓
         let mut by_tile: std::collections::BTreeMap<(usize, usize), usize> =
             std::collections::BTreeMap::new();
         for i in 0..(r.rgba8.len() / 4) {
@@ -250,7 +227,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
                 *by_tile.entry((x / 256, y / 256)).or_insert(0) += 1;
             }
         }
-        // **∴ 缓存 tile 的**实际覆盖**也要看 ✗**（**∴ 若**它比 256 小 ⇒ **∴ 预填会**留下没人算的格 ✓）** ✓✓
         eprintln!("  accumulation 盒 = {:?}", acc_debug);
         for (k, n) in &by_tile {
             eprintln!("  错块 tile({},{}) ⇒ {} 像素", k.0, k.1, n);

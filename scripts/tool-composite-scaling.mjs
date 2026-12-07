@@ -1,23 +1,11 @@
 #!/usr/bin/env node
-// **★ 合成成本必须与"下方层数"解耦 ✓ ★**（目标第 4 条：below 缓存 ✓；用户要求"所有环节实时性都重要" ✓）
 //
-// **它判什么** ✓：**只改**最上面那层**⇒ 合成成本**不得随层数增长**✗。
-//   ⇒ **∴ 判据**：`preview_ms(32 层) ≤ 2 × preview_ms(1 层)` ✓（**比值，不是绝对值** ✗ —— 绝对值依赖机器 ✓）。
 //
-// **为什么单独立一条** ✗：`tool-below-reuse.mjs` 判的是**语义计数**（`/health.below_reuse` 自增 ✓），
-//   而**用户能感到的是**墙钟** ✗ ⇒ **∴ 两条互补 ✓**（设计 §5 的 C3 ＋ 本条 C6 ✓）。
 //
-// **今天的预期** ✗（第 457 轮基线 ✓）：**实测 1／4／16／32 层：`preview`（合成）24.8 → 50.1 ms** ⇒
-//   **∴ 比值 ≈ 2.0 ⇒ 卡在**边界**✗ ⇒ **∴ 本判据**当前多半是红的 ✓**（below 缓存未实现 ✓）。
 //
-// **变异** ✗（实现后 ✓）：**让"只改当前层"也清空 below** ⇒ 比值回到 ~2.0 ⇒ **必红 ✓**。
 //
-// **转绿条件** ✓：**实现 below 缓存（tile 粒度 ✓、六类例外整条不走 ✓）** ⇒ 32 层与 1 层**接近**
-//   ⇒ 比值 ≤ 2.0 ⇒ 变绿 ✓。
 //
 // 用法：node scripts/tool-composite-scaling.mjs <base-url>
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -38,7 +26,6 @@ const layerIds = (n) => {
   return ids;
 };
 
-// 一个尺寸测一次：建 n 层 ⇒ 只改最上层 ⇒ 取 get_document 的 preview_ms
 const measure = async (doc, token, n) => {
   const ids = layerIds(n);
   for (const id of ids) {
@@ -48,9 +35,6 @@ const measure = async (doc, token, n) => {
   const samples = [];
   const boxes = [];
   for (let i = 0; i < 6; i++) {
-    // **只改最上面那层** ✓ —— 下面那些层**一动不动** ✓ ⇒ below 缓存应当可以复用 ✓
-    // **★ 每次落在**同一处** ✓ ★**（第 461 轮查明的关键 ✓）：**below 缓存按**区域**键 ✗** ⇒
-    // **∴ 若每笔换位置 ⇒ 脏区随之变化 ⇒ **缓存永远不可能命中 ✗****
     //（**∴ 我第 459 轮把缓存挂在 `render_region` 里**本该生效 ✗，而探针**每次挪位置**✗ ⇒ 假阴性 ✓）。
     const stroke = await call(doc, token, "brush_stroke", {
       layer_id: top, brush: "100%_Opaque", size: 12,
@@ -95,9 +79,6 @@ const main = async () => {
     console.error("❌ 取不到 preview_ms ⇒ 判据无效 ⇒ 不许当通过 ✗");
     process.exit(1);
   }
-  // **★ 先判**语义**✗**（第 458 轮实测 ✓）：**比值**区分力不足 ✗** ——
-  // **∴ 1 层 5.0 ms／32 层 8.7 ms ⇒ 1.73×** ✓ **恰好卡在 2.0× 之下 ⇒ 判据**误绿 ✗**，
-  // **∴ 而 `/health.below_reuse` = **0** ✓ ⇒ **∴ 一次复用都没有 ✓** ⇒ **∴ 语义才是硬凭证 ✓**。
   const belowReuse = Number(h.below_reuse ?? -1);
   if (belowReuse === 0) {
     console.error("❌ 只改当前层 6 次之后 `/health.below_reuse` 仍为 **0** ⇒ 下方合成**一次都没被复用** ✗" +

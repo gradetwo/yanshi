@@ -67,9 +67,7 @@ fn moving_a_master_invalidates_the_instances_that_reference_it() {
         vec!["mirror".to_owned()],
         "master 的反向依赖应包含实例"
     );
-    // 实例自己也要能查到它的依赖来源 ✓（反向查询只回答"谁依赖我" ✓，这是它的用途 ✓）。
 
-    // 移动 master ✓（实例会**跟着**移动 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let moved = registry.call(
@@ -93,7 +91,6 @@ fn moving_a_master_invalidates_the_instances_that_reference_it() {
         "应给出精确几何脏区（而不是整层/整幅兜底）：{dirty:?}"
     );
     let bbox = dirty.bbox.expect("几何脏区应有包围盒");
-    // **旧位置**（master 与原实例位置 ✓）与**新位置**（都下移 80 ✓）都必须被覆盖 ✓。
     let covers = |x: f64, y: f64| {
         x >= bbox.x - 1.0
             && y >= bbox.y - 1.0
@@ -107,7 +104,6 @@ fn moving_a_master_invalidates_the_instances_that_reference_it() {
         "**实例旧位置**应被覆盖（这正是传播要解决的问题）：{bbox:?}"
     );
     assert!(covers(140.0, 100.0), "实例新位置应被覆盖：{bbox:?}");
-    // 而且**不是整层** ✓：脏区应当明显小于整幅 ✓（实例的精度换来的就是这一点 ✓）。
     let layer = Bbox::new(0.0, 0.0, 256.0, 256.0);
     assert!(
         bbox.w * bbox.h < layer.w * layer.h * 0.5,
@@ -169,7 +165,6 @@ fn changing_an_instance_itself_is_precise() {
         "实例改动也应是几何脏区：{dirty:?}"
     );
     let bbox = dirty.bbox.expect("应有包围盒");
-    // 覆盖旧位置（local_transform 处 ✓）与新位置（override 之后 ✓）。
     assert!(bbox.y <= 24.0, "应覆盖实例的旧位置：{bbox:?}");
     assert!(
         bbox.y + bbox.h >= 100.0,

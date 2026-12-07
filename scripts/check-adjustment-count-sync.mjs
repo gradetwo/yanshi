@@ -1,18 +1,11 @@
 #!/usr/bin/env node
 // **调整数量的三处必须一致**：`filter.rs` 的数组长度｜`docs/tools.md` 的标题｜运行时 `counts.adjustments`
 //
-// **⇒ 为什么有这条** ✗（第 1353 轮）：
-//   这个数字在**三个地方**各写一遍 ⇒ 而**改一处忘两处**是这一场反复出现的漂移族
-//   （`63` 那个数字我在 4 个地方改了 4 次 ✗）。⇒ 用一条判据把三处绑在一起 ✓
 //
-// **⇒ 断什么**：
 //   ① `crates/yanshi-render/src/filter.rs` 的 `ADJUSTMENT_NAMES: [&str; N]` 能解析出 N
 //   ② `docs/tools.md` 的 `## Adjustments (M)` 的 M 能解析出
 //   ③ **N === M**
-//   ④ 若给了 BASE（服务在跑）⇒ 再验运行时 `list_engine_capabilities.counts.adjustments === N`
-//      （没给 BASE ⇒ ④ 记「未验」，**不算通过也不算失败** ✓）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { readFileSync, existsSync } from "node:fs";
 
 const FILTER = "crates/yanshi-render/src/filter.rs";
@@ -46,9 +39,6 @@ else bad(`③ 必须一致 ⇒ 代码 ${codeN}、文档 ${docN}`);
 const base = process.argv[2];
 if (base) {
   try {
-    // **⇒ `doc_id` 必须自己留着用** ✓（第 1353 轮修）：原先读 `d.doc_id`，
-    //   而建文档的响应**不含** `doc_id` ⇒ URL 变成 `?doc=&token=…` ⇒ 服务端拒绝
-    //   ⇒ 于是 ④ **静默降级成「未验」** ✗ —— 那正是我在打的那个模式 ✗
     const docId = `adj_${Date.now()}`;
     const r = await fetch(`${base}/api/documents`, {
       method: "POST", headers: { "content-type": "application/json" },
@@ -62,7 +52,6 @@ if (base) {
       const rr = await fetch(`${base}/api/tools/list_engine_capabilities?doc=${docId}&token=${tok}`, {
         method: "POST", headers: { "content-type": "application/json" }, body: "{}",
       });
-      // **⇒ `counts` 在**顶层**，不在 `context` 里** ✓（第 1353 轮实测：
       //   响应顶层 keys 是 `adjustments`/`blend_modes`/`counts`/… ⇒ `context` 里没有）
       const body = await rr.json();
       const live = body?.counts?.adjustments ?? body?.context?.counts?.adjustments;

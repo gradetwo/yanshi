@@ -220,7 +220,6 @@ fn path_selection_subtract_merge_uses_bitmap_boolean() {
     assert_eq!(created["ok"], json!(true), "{created}");
 
     // subtract 一个 path 圆：走既有位图布尔合并（修复前 shape_json_bbox 不认
-    // path ⇒ 合并返回空 ⇒ 这里会报「空选区」错）。
     let merged = create_selection(
         &mut workspace,
         "s",
@@ -246,7 +245,6 @@ fn path_selection_subtract_merge_uses_bitmap_boolean() {
     );
     // 合并内容断言（走 list 的面积：bitmap 面积是解 blob 数非零像素，精确口径）：
     // 期望 ≈ 矩形 96×96 − 圆 π·18² ≈ 8198。若 path 覆盖率仍落进全选分支，
-    // 合并结果为空会先在上面报错；若 path 覆盖率恒 0，面积会是 9216 ⇒ 这里红。
     // 注：合并后位图选区的**渲染裁剪**不在本用例范围——已用对照实验确认：
     // 素的 rect−rect subtract 合并在本测试 harness 下落笔同样被全面抑制
     // （changed=0），是与本包无关的既存行为（见包内 README）。
@@ -296,7 +294,6 @@ fn transform_selection_moves_and_rotates_path_exactly() {
     };
 
     // 平移 (10, 5)：全部坐标点精确平移（修复前 selection_shape_bbox 不认
-    // path ⇒ transform 直接报「无法解析包围盒」）。
     let moved = {
         let reg = registry();
         let mut ctx = context(&mut workspace);
@@ -367,7 +364,6 @@ fn transform_selection_moves_and_rotates_path_exactly() {
 
 // ---------------------------------------------------------------------------
 // F2：create_selection 的 path 选区直收 `d`（此前只认 subpaths，带 d 的
-// 形状在渲染期被 parse_path_subpaths 判非法 ⇒ 静默退化成空选；v8 实测
 // 只能先建蒙版中转）。入口转 subpaths（与 create_mask 同口径，只用既有
 // parse_svg_d 一份解析器），落库只存结构化形态。
 // ---------------------------------------------------------------------------
@@ -490,7 +486,6 @@ fn path_selection_d_argument_errors() {
     let mut workspace = workspace();
     let _baseline = setup(&mut workspace);
 
-    // d 与 subpaths 同给 ⇒ 二选一报错。
     let both = create_selection(
         &mut workspace,
         "sel_both",
@@ -504,7 +499,6 @@ fn path_selection_d_argument_errors() {
         "错误应说明二选一，实测：{both}"
     );
 
-    // d 语法坏 ⇒ 入口报错（带字符位置），不静默落库成空选。
     let bad = create_selection(
         &mut workspace,
         "sel_bad",
@@ -517,7 +511,6 @@ fn path_selection_d_argument_errors() {
         "错误应指明 d 非法，实测：{bad}"
     );
 
-    // kind=path 既无 d 也无 subpaths ⇒ 入口报错，不再静默退化成空选。
     let empty = create_selection(&mut workspace, "sel_none", json!({"kind": "path"}), "new");
     assert_ne!(empty["ok"], json!(true), "无载荷应失败：{empty}");
 }

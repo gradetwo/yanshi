@@ -1,16 +1,8 @@
 #!/usr/bin/env node
-// **混过色的像素，导出必须等于渲染；且 linear 与 rgb 必须不同** ✓（第 653 轮；色彩 Phase 1）
 //
-// **⇒ 为什么这样造**：第 652 轮实测 —— **一笔不透明的笔**完全覆盖背景 ⇒ 混色模式**看不出差别** ✗。
-//   这里照 `tool-color-mixing.mjs` 的做法：**同一处先黄后蓝两笔** ⇒ 蓝色笔要**和已有的黄混**
-//   ⇒ 混色模式才真的参与计算 ✓。
 //
-// **⇒ 判据三条**：
 //   ① 两条带子重叠处的像素：`render_region` **精确等于** `export_png` 解出来的 ✓；
-//   ② `linear` 与 `rgb` 两条带子的重叠像素**必须不同**（差 ≥ 8）✓；
-//   ③ 两条带子都必须**真的被画到**（与背景差 ≥ 8）✓。
 //
-// **变异**：把 `ColorMixing::Linear` 实现成与 `Rgb` 相同 ⇒ ② 红 ✓。
 import { existsSync, readFileSync } from "node:fs";
 import { decodePng } from "./lib/png.mjs";
 
@@ -28,7 +20,6 @@ const fail = (message) => {
   console.error(`  ✗ ${message}`);
   process.exit(1);
 };
-// **颜色一律用数组** ✓（第 652 轮的教训：对象下标是 undefined ⇒ 差值 NaN ⇒ 恒 false）
 const BACKGROUND = [128, 128, 128];
 const distance = (left, right) =>
   Math.abs(left[0] - right[0]) + Math.abs(left[1] - right[1]) + Math.abs(left[2] - right[2]);
@@ -61,8 +52,6 @@ const x0 = Math.round(docW * 0.2);
 const x1 = Math.round(docW * 0.8);
 const size = Math.max(8, Math.round(docH * 0.3));
 for (const band of bands) {
-  // **一笔渐变（黄 → 蓝）** ✓：照 `tool-color-mixing.mjs` 的做法 —— 混色发生在**渐变中段** ✓
-  //   （我前两版用"两笔叠加"，但后一笔**完全覆盖**前一笔 ⇒ 只剩纯蓝，测不到混色 ✗）
   const drawn = await call("brush_stroke", {
     layer_id: "layer_default",
     brush: "100%_Opaque",
@@ -86,8 +75,6 @@ if (!file || !existsSync(file)) {
   console.error(`  ⊘ 不可判：拿不到导出的 PNG（path=${JSON.stringify(file)}）`);
   process.exit(3);
 }
-// **用手写解码器，不用 ffmpeg** ✓（第 662 轮）：CI 上**没有 ffmpeg** ✗ ⇒
-//   `spawnSync("ffmpeg")` 会 `ENOENT` ⇒ 判据假红 ✓（这一条就是这么被 CI 抓到的 ✓）。
 const decodedPng = decodePng(readFileSync(file));
 const pixelAt = (image, x, y) => {
   const at = (y * image.width + x) * image.channels;

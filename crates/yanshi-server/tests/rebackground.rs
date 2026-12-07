@@ -217,7 +217,6 @@ fn rebackground_replays_and_reverts() {
     assert_eq!(changed["ok"], json!(true), "{changed}");
     let atom_id = changed["atom_id"].as_str().unwrap_or_default().to_owned();
     assert!(!atom_id.is_empty(), "回执必须给底色原子的 id：{changed}");
-    // **重放**：从头折叠整条日志 ⇒ 底色必须与在线状态逐字一致。
     let (atoms, live_background) = {
         let document = workspace.document("doc_bg").unwrap();
         (

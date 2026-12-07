@@ -3,21 +3,16 @@
 //
 // **与 `tool-anchors.mjs` 的区别** ✗：那一条测的是 **P1 ⑫ 视觉锚点**（`brush_stroke{anchor_mode:"data"}`
 // 在缩略图旁边回结构化坐标 ✓，每次落笔一次性 ✓）；**这一条**测的是**文档级、命名、持久**的锚点 ✓
-// （Muse 的方案 ✓：起稿时把关键点定死 ✓，之后所有会话引用同一组坐标 ✓）。**两个都要在** ✓。
 //
 // **要证的四件事**：
 //   ① `set_anchor` 之后 `get_anchors` 能读回**同一坐标** ✓（含可选 `note` ✓）；
-//   ② 同名再设 = **覆盖** ✓（不是新增一条 ✗）；
 //   ③ **不跨文档泄漏** ✗（A 文档的锚点不该出现在 B 文档 ✓）；
 //   ④ **删不存在的锚点必须报错** ✓ —— 这一条是**实测抓出来的 bug** ✓：
 //      折叠是**容错**的 ✓（原子 `precondition` 失败只产生 `FoldWarning` ✗，工具调用照样 `ok=true` ✗）
 //      => 第一版只靠 `fold::precondition` 里的检查 ⇒ "删不存在的锚点"返回 **`ok=true`** ✗✗
 //      ⇒ 改成在**工具层先查**（且错误里**列出已有锚点** ✓）。
 //
-// **没在这里证、但人工端到端证过的一条** ✓：**重启服务后坐标不变** ✓
 //   （实测：设 left_eye/right_eye/nose_tip ⇒ 杀进程重启 ⇒ `get_anchors` 返回
-//    `{"left_eye":{"x":268.0,"y":286.0},"nose_tip":{"x":333.0,"y":352.0},"right_eye":{"x":402.0,"y":281.0}}` ✓）——
-//   判据运行器只有**一个**服务进程 ✓，重启不在它能力范围内 ✗ ⇒ 如实写在这里 ✓，不冒充 ✓。
 //
 // 用法：node scripts/tool-named-anchors.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -56,7 +51,6 @@ const main = async () => {
   const [docA, tokenA] = await newDoc("a");
   const [docB, tokenB] = await newDoc("b");
 
-  // ① 写三个（其中两个带 note ✓）
   const wanted = [
     ["left_eye", 268.0, 286.0, "外眼角偏 2px"],
     ["right_eye", 402.0, 281.0, null],
@@ -101,7 +95,6 @@ const main = async () => {
   console.log(`  ③ 另一份文档 count=${other.count}`);
   if (other.count !== 0) bad.push(`③ 锚点泄漏到别的文档了（应 0，实际 ${other.count}）✗`);
 
-  // ④ 删不存在的必须报错（实测抓出来的 bug ✓）
   const gone = await call(docA, tokenA, "delete_anchor", { name: "left_eye" });
   const missing = await call(docA, tokenA, "delete_anchor", { name: "left_eye" });
   console.log(

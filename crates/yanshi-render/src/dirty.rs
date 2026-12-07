@@ -192,17 +192,7 @@ pub fn plan_dirty(
             "{} 改变有效集，按结构 dirty 保守全量失效",
             atom.kind
         )),
-        // **建文档不失效任何像素** ✓（第 646 轮，实测驱动）：那一刻画布**还没有内容** ✓
-        //   ⇒ 之前这里 `full()` ⇒ 这一份"整幅脏"会**一直留到第一次出帧** ✗
-        //   ⇒ 在 `4608×8192` 上第一帧就要渲 37.7 M px（× 图层数）⇒ 外部实测"卡在 `进度 0/209`" ✓。
-        //   ⇒ 现在 `none()`：空白帧由 `Timeline` 的"只建过文档/图层 ⇒ 填背景"那条路负责 ✓，
-        //     第一个真正落下的对象会失效**它自己的区域** ✓。
         AtomKind::CreateDocument => DirtySet::none(),
-        // **新建一个"空图层"不改画面 ⇒ 不许整幅失效** ✓（第 646 轮，实测驱动）
-        //   **⇒ 症状**：`create_layer` 走 `whole_document` ⇒ 在 `4608×8192` 上**第一次出帧就要渲整幅** ✗
-        //   ⇒ 实测（8 图层＋散布贴图）：**1024×768 只要 1.2 s**，而 **4608×8192 连 1 帧都 >120 s** ✓
-        //   ⇒ 而外部那个包**开局就连建 8 个图层** ⇒ 第一帧 = 整幅 × 8 层 ⇒ 正是他们"卡在 `进度 0/209`" ✓。
-        //   **⇒ 判据**：新图层**没有对象** ⇒ `none()` ✓；**已有对象**（或重排）⇒ 保守整幅 ✓。
         AtomKind::CreateLayer => {
             let layer_id = atom.layer_id();
             let has_objects = layer_id.is_some_and(|id| !state.objects_in_layer(id).is_empty());
@@ -220,15 +210,10 @@ pub fn plan_dirty(
             // 是"其下方的对象"，窄闭包可算但须证明不漏刷，另议（Y-08 Q5）。
             DirtySet::whole_document(state, format!("{} 改变图层内对象结构", atom.kind))
         }
-        // 选区改变"其后的对象如何渲染"（路线 A：约束落笔）⇒ **必须整文档失效** ✓。
-        // 此前它与 mask/style 一起落到 `none()` ✗ ⇒ 建立选区后画面不更新 ✓，
-        // 删除选区后画面也**永远停在裁剪后的版本** ✓✓（真实浏览器验收发现的缺口 ✓）。
         AtomKind::CreateSelection => {
             DirtySet::whole_document(state, "create_selection 改变后续对象的渲染范围")
         }
-        // 单独创建蒙版/风格不改变渲染（要等 `set_property` 挂上去 ✓，那条已按结构属性处理 ✓）。
         AtomKind::CreateMask | AtomKind::CreateStyle => DirtySet::none(),
-        // 删除选区/蒙版/风格会改变其作用范围 ⇒ 整文档失效 ✓（保守但正确 ✓）。
         AtomKind::Tombstone
             if atom.payload.get("selection_id").is_some()
                 || atom.payload.get("mask_id").is_some()
@@ -260,9 +245,6 @@ pub fn plan_dirty(
             dirty_for_object(state, previous, atom, "结构/几何修改")
         }
         // **改已有文档底色 ⇒ 整幅失效** ✓：底色是每块 tile 复合的基底（`render.rs`
-        // 的 `options.background.or_else(|| parse_background(&state.background))` ✓），
-        // 没有「只脏一块」的说法 ✗ ⇒ 落到 `_ => none()` 就会让缓存 tile 继续用旧底色
-        // 出帧（改了底色画面却不动的静默退化 ✗）⇒ 必须显式全量 ✓。
         AtomKind::BakeLayer => {
             DirtySet::whole_document(state, "bake_layer 替换整层图元（基底 Blob 换新）")
         }
@@ -270,7 +252,6 @@ pub fn plan_dirty(
             DirtySet::whole_document(state, "bake_document 逐层替换图元（各层基底 Blob 换新）")
         }
         AtomKind::SetBackground => DirtySet::whole_document(state, "set_background 改变文档底色"),
-        // **几何（路线三）⇒ 整幅失效**：画布尺寸变了、全部对象变换复合了，
         // 没有「只脏一块」的说法，落到按对象/按层失效会让缓存 tile 继续用旧
         // 尺寸与旧变换出帧（改了画布画面却不动的静默退化）。
         AtomKind::ResizeCanvasBounds
@@ -285,13 +266,8 @@ pub fn plan_dirty(
             if atom.object_id().is_some() {
                 dirty_for_object(state, previous, atom, "几何修改")
             } else if let Some(region) = exact_bitmap_region(&atom.payload) {
-                // **像素已经烘焙成位图、且 payload 给了精确区域 ⇒ 只失效该区域** ✓。
                 //
-                // 此前这里一律 `dirty_for_layer`（整层失效）✗ ⇒ 一次 `brush_stroke` 会把
                 // 整个图层（4K 下约 135 个 tile）全部标脏、并在每个 tile 上重新复合该层
-                // 全部对象 ⇒ 单笔耗时随对象数线性增长（实测 1.5s 基线 + 0.073s/对象）✗。
-                // 而这类 atom 的 payload 里本来就带着栅格化结果的 `region`（已含笔尖半径）✓
-                // ⇒ 用它做 `DirtyKind::Geometry` 即可，正确性不依赖对象数 ✓。
                 DirtySet::geometry(region, format!("{kind} 精确区域"))
             } else {
                 dirty_for_layer(state, atom.layer_id(), format!("{kind} 影响整层"))
@@ -311,9 +287,6 @@ pub fn plan_dirty_with_log(
     if !matches!(atom.kind, AtomKind::Revert | AtomKind::Reapply) {
         return plan_dirty(state, previous, atom);
     }
-    // **★ 迭代而不是递归 ✗ ★**（2026-10-28，审计 Batch 2）：
-    // `revert(revert(x)) ≡ reapply(x)` ✓（设计 5.4 ✓）⇒ 目标可以是另一个 revert ✓
-    // ⇒ 一条**手工构造**的日志能有任意深的链 ✗ ⇒ 递归版会被栈溢出打穿 ✓。
     let mut current = atom;
     let mut hops = 0usize;
     loop {
@@ -327,14 +300,10 @@ pub fn plan_dirty_with_log(
             return DirtySet::full("撤销 declare_head 起点变化，全量失效");
         }
         if !matches!(target.kind, AtomKind::Revert | AtomKind::Reapply) {
-            // **∴ 放大一次就够 ✓**：上面那条"结构 → 结构"的映射是**幂等**的 ✓
-            // （Geometry → Structure → Structure ✓；None → Full → Full ✓）
-            // ⇒ K 层嵌套与 1 层的结果**逐字段相同** ✓，只有原因文案按层数区分 ✓。
             return amplify_revert(plan_dirty(state, previous, target), hops + 1, target.kind);
         }
         hops += 1;
         if hops > MAX_REVERT_DEPTH {
-            // **∴ 这里不 panic ✗**：脏区宁大勿小 ✓ ⇒ 全量失效 ＋ 说清原因 ✓。
             return DirtySet::full(format!(
                 "撤销链超过 {MAX_REVERT_DEPTH} 层（疑似成环）⇒ 全量失效"
             ));
@@ -394,16 +363,8 @@ fn dirty_for_object(
         return dirty_for_layer(state, atom.layer_id(), reason);
     };
     if let Some(object) = state.objects.get(object_id) {
-        // **实例要按 master 解析** ✓（`object_bbox_in` ✓，与渲染同一口径 ✓）。
-        // 此前这里用只吃 `&Object` 的 `object_bbox` ✗ ⇒ 实例的包围盒**未知** ✓
-        // ⇒ 落进下面的"整层失效"兜底 ✓：**正确但很粗** ✓（一个实例动一下，整层都要重渲染 ✓）。
         if let Some(bbox) = object_bbox_in(state, object) {
             if bbox.w > 0.0 && bbox.h > 0.0 {
-                // **几何变化必须同时失效"旧位置"** ✓ —— 否则移动后原处会留下残影 ✗。
-                // 用户实测：移动对象后画布旧位置不刷新 ✓（缩略图是整幅重绘所以正常 ✓）。
-                // 这里取**旧包围盒与新包围盒的并集** ✓：多失效一点是安全的 ✓，少失效则会留下脏像素 ✗。
-                // 旧位置也要用**带状态**口径 ✓（实例按 master 解析 ✓）——
-                // 注意闭包里 `previous` 是 `Option` ✓，要显式解一层 ✓。
                 let old_bbox = previous.and_then(|previous_state| {
                     previous_state
                         .objects
@@ -411,11 +372,6 @@ fn dirty_for_object(
                         .and_then(|old| object_bbox_in(previous_state, old))
                 });
                 let union = old_bbox.map(|old| union_bbox(old, bbox)).unwrap_or(bbox);
-                // **master 改动要传播到引用它的实例** ✓（设计 544：
-                // "结构 dirty 的传播闭包包括实例引用 master 的传播" ✓）。
-                // 现在实例有了精确包围盒 ✓ ⇒ 必须**主动**把它们并进来 ✓，
-                // 否则下面的兜底不再触发 ✓ 而实例的旧像素会留在屏幕上 ✗
-                //（"兜底"与"精度"是**一对**改动 ✓：只做精度、不做传播 = 引入残影 ✗）。
                 let mut union = union;
                 for dependent in dependents_of(state, object_id) {
                     if let Some(bbox) = state
@@ -437,11 +393,8 @@ fn dirty_for_object(
                         }
                     }
                 }
-                // **mask 反向依赖** ✓（二期 mask 源 = path）：对象被蒙版以
-                // `object_id` 引用时，宿主图层的像素是它的函数 ⇒ 宿主图层
                 // 包围盒一并失效（与实例 dependents 同理，现/旧两态都查）。
                 // 只失效对象自身 bbox 会少报：蒙版失效、羽化外扩等情形下
-                // 宿主层受影响区域大于 path 自身包围盒 ⇒ 增量渲染留旧像 ✗。
                 if let Some(host_bbox) = mask_host_bbox(state, object_id) {
                     union = union_bbox(union, host_bbox);
                 }
@@ -474,7 +427,6 @@ fn dirty_for_object(
     if let Some(previous) = previous {
         if let Some(object) = previous.objects.get(object_id) {
             if let Some(bbox) = object_bbox(object) {
-                // 同上：被删对象若是蒙版的 path 源，宿主图层一并失效 ✓。
                 let mut union = bbox;
                 if let Some(host_bbox) = mask_host_bbox(state, object_id) {
                     union = union_bbox(union, host_bbox);
@@ -586,9 +538,7 @@ fn mask_host_bbox(state: &DocumentState, object_id: &str) -> Option<Bbox> {
 /// 由渲染侧再加工（例如 `fill_region` 的 `feather` 模糊、滤镜外扩），真实受影响范围会
 /// **大于** `region` ✗ ⇒ 那样必须继续走"整层失效"这条保守路径 ✓，否则会留下陈旧像素。
 fn exact_bitmap_region(payload: &Value) -> Option<Bbox> {
-    // 像素已烘焙：payload 里有 `bitmap`（`brush_stroke` / `import_image` 等）✓。
     payload.get("bitmap")?;
-    // 渲染侧还会再加工的参数一旦出现，就不敢只失效 `region` ✗。
     if payload.get("feather").is_some() {
         return None;
     }
@@ -661,9 +611,6 @@ fn dirty_for_tombstone(
                 });
             }
         }
-        // **mask 反向依赖** ✓（二期 mask 源 = path）：被删对象是蒙版的
-        // path 源时，蒙版随之失效（渲染侧告警并不再施加）⇒ 宿主图层的
-        // 内容整体改变 ⇒ 宿主图层的对象与包围盒一并进结构 dirty；
         // 现/旧两态都查（引用关系在哪一态成立都算）。
         for source in [Some(state), previous].into_iter().flatten() {
             for host in mask_host_layers_of(source, object_id) {
@@ -845,7 +792,6 @@ pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> B
         {
             affected.push(master.to_owned());
         }
-        // 5) 当前对象被蒙版引用作 path 源 ⇒ 宿主图层的全部对象
         //（蒙版覆盖率是它的函数，宿主层整体都是下游）。
         for host in mask_host_layers_of(state, &current) {
             for hosted in state.objects_in_layer(&host) {
@@ -940,7 +886,6 @@ mod tests {
         let empty_bytes =
             json!({"blob_hash": "sha256:00", "size": 4, "mime_type": "image/x-yanshi-raw"});
 
-        // ① 像素已烘焙 + 给了精确 region ⇒ 只失效该区域 ✓。
         let exact = atom(
             AtomKind::ImportImage,
             "a_img_exact",
@@ -964,7 +909,6 @@ mod tests {
             "精确区域不应把整层对象都标脏，实际 {plan:?}"
         );
 
-        // ② 同一形状但**没有 bitmap**（渲染侧还会再加工，如羽化）⇒ 必须保守回退整层 ✓。
         let conservative = atom(
             AtomKind::ImportImage,
             "a_img_loose",
@@ -1253,11 +1197,9 @@ mod tests {
             vec!["layer_2".to_owned()]
         );
         assert!(mask_host_layers_of(&state, "host_obj").is_empty());
-        // 蒙版已删除 ⇒ 不再是宿主关系。
         let mut dead_mask = state.clone();
         dead_mask.masks.get_mut("mask_1").unwrap().deleted_by = Some("a9".to_owned());
         assert!(mask_host_layers_of(&dead_mask, "path_src").is_empty());
-        // 形状不是 path 引用（rect 蒙版）⇒ 不构成跨对象引用。
         let mut rect_mask = state.clone();
         rect_mask.masks.get_mut("mask_1").unwrap().shape =
             json!({"kind": "rect", "bbox": {"x": 0, "y": 0, "w": 5, "h": 5}});
@@ -1291,7 +1233,6 @@ mod tests {
             tiles.contains(&TileKey::new(2, 2)),
             "宿主对象所在 tile (2,2) 必须失效，实际 {tiles:?}"
         );
-        // 无变更前状态（`previous = None`）时，宿主失效只能靠现态反查 ⇒
         // 这条专杀「只并旧态宿主」的变异（现态那半被摘掉时必然红）。
         let dirty_no_previous = plan_dirty(&state, None, &atom);
         let bbox = dirty_no_previous.bbox.expect("几何失效必须给 bbox");
@@ -1439,7 +1380,6 @@ mod tests {
             plan.reason
         );
 
-        // 1 层时仍是旧文案 ✓（迭代版不许改变可观测输出 ✗）。
         let one = plan_dirty_with_log(&state, Some(&state), &log, log.get("a_r0").unwrap());
         assert!(
             one.reason.contains("无几何线索"),

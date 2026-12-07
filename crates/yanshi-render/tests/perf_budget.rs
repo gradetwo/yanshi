@@ -156,17 +156,7 @@ fn perf_tile_render_is_clipped_to_the_target_buffer() {
     });
     println!("（裁剪前实测：单块 81.7ms、区域 145ms）");
 
-    // **预算判据：单块用宽松绝对上界 ✓、区域用"相对单块"的倍数 ✓**。
     //
-    // **为什么改** ✓（本轮重任务里它红了 ✗）：原来的 `区域 < 200ms` 是**绝对预算** ✗ ——
-    // 注释里我自己就写着"留余量给共享 CI 抖动" ✓，说明当时就知道它依赖机器 ✗，只是余量不够 ✓
-    //（本机实测 **212ms** ✗）。
-    // ⇒ **绝对时间预算是脆弱断言** ✗：它同时会被"机器快慢"与"缓存命中"骗过 ✓ ——
-    // 与本轮另一条（`instance_scaling` 的"渲染应当真的花了时间" ✗）是**同一类病** ✓。
-    // **修法** ✓：单块保留**宽松**绝对上界 ✓（150ms ✓，仍能抓住 3 倍级退化 ✓）；
-    // 区域改成**相对单块的倍数** ✓ —— 9 块**次线性**是正确的 ✓（本机实测 212/51.6 ≈ **4.1×** ✓），
-    // 上界取 **6×** ✓ ⇒ 真正该抓的"超线性"退化 ✓ 仍然抓得住 ✓，而机器快慢不再决定红绿 ✓。
-    // 绝对数字照旧**打印** ✓（留作基线 ✓）。目标值仍记在 implementation-notes：
     // 单块要进 10ms 以内还需要「笔触采样按 tile 裁剪」。
     let region_ratio = region.as_secs_f64() / tile.as_secs_f64().max(1e-6);
     assert!(
@@ -569,7 +559,6 @@ fn diagnose_quantise_cost() {
     let side = 512usize;
     let pixels = side * side;
 
-    // ① 纯量化：把 f32 像素写成 u8（含 sRGB 编码查表 ✓）。
     let mut buffer = Buffer::new(0, 0, side as u32, side as u32);
     for y in 0..side {
         for x in 0..side {
@@ -585,7 +574,6 @@ fn diagnose_quantise_cost() {
         quantise.as_nanos() as f64 / pixels as f64
     );
 
-    // ② 含 allocate：新建缓冲 + 填 + 量化 ✓。
     let allocate = best_of(5, || {
         let mut fresh = Buffer::new(0, 0, side as u32, side as u32);
         for y in 0..side {
@@ -601,7 +589,6 @@ fn diagnose_quantise_cost() {
         allocate.as_nanos() as f64 / pixels as f64
     );
 
-    // ③ 单个像素访问器：`pixel(x, y)` 每次都要做边界检查与下标算术 ✓。
     let access = best_of(5, || {
         let mut sum = 0.0f32;
         for y in 0..side as u32 {

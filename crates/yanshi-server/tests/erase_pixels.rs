@@ -99,7 +99,6 @@ fn erase_reduces_alpha_along_the_stroke() {
         after < before,
         "擦除后底色像素必须减少：{before} → {after}（此前橡皮完全不生效）"
     );
-    // 笔迹中心应被擦透（露出白背景 ⇒ 不再是底色）。
     let centre = green_pixels(&mut workspace, 120.0, 120.0, 16.0, 16.0);
     assert_eq!(centre, 0, "笔迹中心应被完全擦除（仍是底色的像素 {centre}）");
     // 远离笔迹的角落不受影响。

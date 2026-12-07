@@ -1,16 +1,7 @@
 #!/usr/bin/env node
-// **`export_svg(validate:true)` 不许**过度拒绝**：正常笔必须转矢量**（第 1429 轮）
 //
-// **⇒ 为什么需要** ✗：Q2 给 `validate` 加了 **P95 判据**（`normal_p95 ≤ max(0.35px, 0.08·r)`）⇒
-//   判据变严 ⇒ **风险是"什么笔都被打回位图"** ⇒ 那样矢量导出就白做了 ✗
-//   **⇒ ⇒ 而补丁作者自己也把这条列为"未验"**：「validate_failed 率变化…未跑大样本统计」✓
 //
-// **⇒ 断什么**（**结构量** ✓）：对**直 / 弧 / 之字 / 压力渐变**四种**正常**笔，
-//   `validate:true` 导出后 **`strokes_raster === 0`** 且 **`strokes_vector === 笔数`** ✓
-//   **⇒ 极短笔**（12 px / size 5）**允许**回退，但**必须计数**（`validate_failed === 1`）✓
-//     ⇒ 那一条**证明**判据真的在起作用（不是恒真）✓ —— 否则这条判据可能只是"从没触发过" ✗
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-export-svg-validate-not-overrejecting.mjs <base>");
@@ -65,17 +56,10 @@ for (const [label, points, size] of cases) {
   const r = await run(label.replace(/\W/g, ""), points, size);
   if (!r) { bad(`${label}：调用或导出失败（判据自身前提不成立）`); continue; }
   checked += 1;
-  // **⇒ 一笔可以产出**多条**矢量路径** ✓（分层 tier：plateau + deep ⇒ 2 条；三段更高 ✓）
-  //   ⇒ 所以断「**位图 0 且矢量 ≥ 1**」，**不是**「矢量恰好 1」✗（我第一版就是这么写的 ⇒ 弯线红 ✗）
   if (r.raster === 0 && r.vector >= 1) ok(`${label} ⇒ 矢量 ${r.vector}、位图 0（没被过度拒绝）`);
   else bad(`${label} ⇒ 应全部转矢量，实测矢量 ${r.vector}、位图 ${r.raster}、validate_failed ${r.failed}`);
 }
 
-// 反证：**软边笔必须仍被拒**（第 1440 轮换的）
-//   **⇒ 为什么换** ✗：原来那条反证用「12 px / size 5 极短笔」⇒ 而第 1440 轮把细笔（r<3）
-//     改判胶囊恒等式后，**它现在会通过** ⇒ 那条反证失效（会误报"判据从没触发过"）✗
-//   **⇒ ⇒ 改成**软边笔**（`hardness 0.3`）：它的 `normal_p95` 实测 **0.76**（线 0.52）⇒
-//     **必然**被拒 ✓ ⇒ 证明闸门真的会拒，不是恒真 ✓
 {
   const d = await newDoc("softedge");
   if (!d) {
@@ -91,8 +75,6 @@ for (const [label, points, size] of cases) {
       const g = await post(d.doc, d.tok, "export_svg", { path: `vno_soft_${stamp}.svg`, validate: true });
       const ras = g?.strokes_raster ?? 0;
       const failed = g?.validate_failed ?? 0;
-      // **⇒ 软边的回退理由**不是 `validate_failed`**（它走的是原生导出自己的软边判据 ⇒
-      //   `raster_reasons.soft_edge`）⇒ 所以断言"**被拒且理由被计数**"，不限定是哪一条理由 ✓
       const reasons = g?.raster_reasons || {};
       const counted = failed >= 1 || Object.keys(reasons).length > 0;
       if (ras >= 1 && counted) {
@@ -106,7 +88,6 @@ for (const [label, points, size] of cases) {
   }
 }
 
-// ① 细笔（r < 3）现在也必须转矢量（第 1440 轮：改判胶囊恒等式）
 {
   const d = await newDoc("thin3");
   if (!d) {

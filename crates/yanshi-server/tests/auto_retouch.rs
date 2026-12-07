@@ -188,7 +188,6 @@ fn auto_retouch_rerun_updates_in_place() {
         !applied_ids.is_empty(),
         "合成图上至少应落成一个对象：{first}"
     );
-    // applied id 互不重复（变异：id 去确定性化 ⇒ 第二跑必多对象 ⇒ 红）。
     let mut sorted = applied_ids.clone();
     sorted.sort();
     sorted.dedup();
@@ -367,7 +366,6 @@ fn auto_retouch_default_layer_resolution() {
         "缺省应选中含位图的图层而非空层"
     );
 
-    // 全文档无位图层：新建空文档调用 ⇒ 明确拒绝（此处不用 workspace()
     // helper：本函数内已有同名局部变量遮蔽 helper 函数名）。
     let root2 = temp_dir("default_empty");
     let _cleanup = TempCleanup(root2.clone());

@@ -220,11 +220,9 @@ impl TailFollower {
     pub fn poll(&mut self) -> Result<Polled> {
         let mut out = Polled::default();
         let Ok(mut file) = File::open(&self.path) else {
-            // 文件还没出现（新文档 ✓）⇒ **不是错误** ✓：下次再看 ✓。
             return Ok(out);
         };
         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        // **纪律 3** ✓：变短 ⇒ 截断/换文件 ⇒ 从头跟 ✓（并把 `last_seq` 的门交给下面按 seq 判定 ✓）。
         if len < self.offset {
             self.offset = 0;
         }
@@ -235,7 +233,6 @@ impl TailFollower {
             self.offset = 0;
             return Ok(out);
         }
-        // **★ 带上限地读（2026-10-15 ✓）★**：最多 `MAX_POLL_BYTES` ✓ ⇒ 不再一次吃下整段新增 ✓。
         let mut buf = vec![0u8; MAX_POLL_BYTES];
         let read = match file.read(&mut buf) {
             Ok(read) => read,
@@ -245,14 +242,9 @@ impl TailFollower {
             return Ok(out);
         }
         buf.truncate(read);
-        // **纪律 1** ✓：只消费到**最后一个 `\n`** —— 后面那截可能是半行 ✓。
         let complete: &[u8] = match buf.iter().rposition(|b| *b == b'\n') {
             Some(last_nl) => &buf[..=last_nl],
             None => {
-                // **★ 病态：整块都没有换行（2026-10-15 ✓）★**
-                //   若"什么都不消费"⇒ 每次只读同样大小 ⇒ **永远卡在同一处** ✗
-                //   ⇒ 所以：**读满了上限就整块跳过并计数** ✓（不致命 ✓、也不把进程带崩 ✗）；
-                //     没读满 ⇒ 只是"半行还没写完" ✓ ⇒ 等下一次 ✓（正常情形 ✓）。
                 if read < MAX_POLL_BYTES {
                     return Ok(out);
                 }
@@ -269,14 +261,12 @@ impl TailFollower {
             let line = String::from_utf8_lossy(raw);
             match serde_json::from_str::<Atom>(&line) {
                 Ok(atom) => {
-                    // **纪律 2** ✓：只收"没见过的" ⇒ 幂等 ✓ ＋ 挡住自己的写入 ✓。
                     if atom.seq > self.last_seq {
                         self.last_seq = atom.seq;
                         out.atoms.push(atom);
                     }
                 }
                 Err(_) => {
-                    // **纪律 4** ✓：坏行跳过并计数 ✓，不致命 ✓。
                     out.skipped += 1;
                 }
             }
@@ -310,9 +300,7 @@ mod tests {
         let first = f.poll().unwrap();
         assert_eq!(first.atoms.len(), 1, "第一行应当被收到");
         assert_eq!(f.last_seq(), 1);
-        // 第二次没有新东西 ✓（幂等 ✓）
         assert!(f.poll().unwrap().atoms.is_empty(), "没有新行时不该重复收");
-        // 对方追加 ✓
         let mut fh = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -337,7 +325,6 @@ mod tests {
         std::fs::write(&path, half).unwrap(); // 没有换行 ⇒ 半行
         let mut f = TailFollower::new(&path);
         assert!(f.poll().unwrap().atoms.is_empty(), "半行不该被消费");
-        // 对方写完了 ✓
         std::fs::write(&path, format!("{full}\n")).unwrap();
         let done = f.poll().unwrap();
         assert_eq!(done.atoms.len(), 1, "写完之后应当收到");
@@ -380,7 +367,6 @@ mod tests {
         .unwrap();
         let mut f = TailFollower::new(&path);
         assert_eq!(f.poll().unwrap().atoms.len(), 2);
-        // 整体重写（更短 ✓）＋ 一行坏的 ✓
         std::fs::write(&path, format!("not json\n{}\n", atom_line(7, "a7"))).unwrap();
         let again = f.poll().unwrap();
         assert_eq!(again.atoms.len(), 1, "重写之后应当重新收到 seq 7");
@@ -400,7 +386,6 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("atoms.jsonl");
         let _ = std::fs::remove_file(&path);
-        // 造一段**大于上限**的合法日志 ✓（每行约 300 字节 ⇒ 约 1.5 万行 ✓）。
         let line = atom_line(1, "a1");
         let per_line = line.len() + 1;
         let target = MAX_POLL_BYTES + MAX_POLL_BYTES / 2;
@@ -420,7 +405,6 @@ mod tests {
             first.atoms.len(),
             count
         );
-        // 反复 poll 直到吃完 ✓（每次都有进展 ✓）
         let mut total = first.atoms.len();
         for _ in 0..64 {
             let more = f.poll().unwrap();
@@ -444,13 +428,11 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("atoms.jsonl");
         let _ = std::fs::remove_file(&path);
-        // 一整块都**没有换行** ✓（病态：某进程写了一个超大"行"却一直没结束 ✓）。
         std::fs::write(&path, "x".repeat(MAX_POLL_BYTES)).unwrap();
         let mut f = TailFollower::new(&path);
         let first = f.poll().unwrap();
         assert_eq!(first.skipped, 1, "读满上限又无换行 ⇒ 应当计一次跳过 ✓");
         assert!(f.last_seq() == 0, "没有合法原子 ✓");
-        // **关键**：它**前进了** ✓ ⇒ 后面追加的正常内容必须能被看到 ✓（不卡死 ✓）。
         let mut fh = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)

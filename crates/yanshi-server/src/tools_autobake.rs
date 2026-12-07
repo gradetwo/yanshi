@@ -259,7 +259,6 @@ pub(crate) fn evaluate_auto_bake(
     // ---- 软线：已启用、未受阻、计数在 [软线, 硬线) 且本次越线未报过；同样一次最多一层 ----
     // 已过硬线的层不归软线管：它的去向由硬线门禁决定（skipped＋原因，或 baked）；
     // 硬线去重返回 None 时若落进软线，会把「已过硬阈值但被门禁拦下」说成
-    // 「已过软线，硬阈值时自动 bake」⇒ 文案与事实相反。
     let mut soft: Vec<(u64, String)> = Vec::new();
     for row in &layer_rows {
         if row.enabled
@@ -410,8 +409,6 @@ fn bake_selected_layer(
     });
     match render_and_commit_bake(ctx, layer_id, false, Some("auto"), Some(trigger)) {
         Ok(performed) => {
-            // **回执读数是烘焙之后的值** ✓：base_section_read 的契约是「调用方不必再查
-            // 一遍状态」⇒ 传烘焙前的 counts 会把刚折叠掉的 2048 笔仍算进
             // document_unbaked（baked 节里这个数就与真相相反）。
             let mut counts_after = counts.clone();
             if let Ok(document) = ctx.workspace.document_mut(&ctx.doc_id) {

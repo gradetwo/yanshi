@@ -58,7 +58,6 @@ impl StrokeGeometry {
         if points.is_empty() {
             None
         } else {
-            // **默认关闭** ✓（老文档逐字节不变 ✓）；由调用方显式打开 ✓。
             let smooth = value
                 .get("smooth")
                 .and_then(Value::as_bool)
@@ -107,7 +106,6 @@ pub fn catmull_rom_smooth(points: &[StrokePoint], subdivisions: usize) -> Vec<St
     if points.len() < 3 || subdivisions < 2 {
         return points.to_vec();
     }
-    // 端点按"反射"补一对控制点 ✓ ⇒ 首尾段也能弯曲 ✓，且**端点本身保持不动** ✓。
     let mut control: Vec<StrokePoint> = Vec::with_capacity(points.len() + 2);
     control.push(StrokePoint {
         x: 2.0 * points[0].x - points[1].x,
@@ -131,11 +129,9 @@ pub fn catmull_rom_smooth(points: &[StrokePoint], subdivisions: usize) -> Vec<St
             &control[index + 2],
             &control[index + 3],
         );
-        // 只输出每段的**内部**采样 ✓（段端点由相邻段负责 ✓）。
         for step in 1..subdivisions {
             let t = step as f64 / subdivisions as f64;
             let (t2, t3) = (t * t, t * t * t);
-            // 均匀 Catmull-Rom ✓：
             //   0.5 * (2*b + (-a + c) t + (2a - 5b + 4c - d) t² + (-a + 3b - 3c + d) t³)
             let interp = |a: f64, b: f64, c: f64, d: f64| -> f64 {
                 0.5 * ((2.0 * b)
@@ -285,13 +281,11 @@ impl BrushSpec {
         if let Some(min_ratio) = value.get("min_size_ratio").and_then(Value::as_f64) {
             spec.min_size_ratio = min_ratio.clamp(0.0, 1.0);
         }
-        // **∴ 对称从对象的 `data` 读 ✗**（**∴ 于是**它**随原子重放 ✗ 不是隐藏状态** ✓）★
         if let Some(symmetry) = value.get("symmetry").and_then(Value::as_str) {
             spec.symmetry = Symmetry::from_name(symmetry);
         }
         if let Some(color) = value.get("color") {
             // **显式空间**（P2-9）：`data.color_space` 是 `update_stroke` 写进来的原话；
-            // 不给 / 不认 ⇒ `None` ⇒ 既有量级切换（与 `parse_spec_color_with_space` 同口径）。
             let space = value
                 .get("color_space")
                 .and_then(Value::as_str)
@@ -341,12 +335,7 @@ impl StrokeAppearance {
         let curves = crate::curve::StrokeCurves::from_appearance(appearance);
         let dynamics = crate::dynamics::Dynamics::from_appearance(appearance);
         let paint = crate::paint::PaintSettings::from_appearance(appearance);
-        // **注意**：曲线模块的 `is_identity_or_constant` 含义是"**不是变化曲线**" ✗，
-        // 而不是"没有效果" ✓ —— 常量 0.4 的曲线会实打实地改变笔触粗细 ✓。
-        // 第一版据此判断 `active`，结果"常量曲线"被当成无外观、纹理也被漏掉 ✓（两个测试当场抓到 ✗）。
-        // 因此这里只把**恰好等于恒等曲线**（常量 1.0）视为无效果 ✓。
         let identity = crate::curve::Curve::constant(1.0);
-        // 湿笔参数只要有一项非 0 就算"有外观" ✓（`paint_load = 0` 表示无限墨 ⇒ 无效果 ✓）。
         let paint_active = paint.paint_load > 0.0 || paint.wetness > 0.0 || paint.mixing > 0.0;
         let active = paint_active
             || !dynamics.is_noop()
@@ -377,11 +366,6 @@ pub fn stamp_stroke_configured(
     appearance: Option<&StrokeAppearance>,
     coverage: Option<&dyn Fn(f64, f64) -> f32>,
 ) -> usize {
-    // **★★★ 第 251 轮 ✗：不带画布的老入口 ✗ ★★★**
-    //   ＋ **∴ 为什么留它 ✗**：**调用点里有一大批是**测试**✗（**∴ 它们都没开对称 ✓）
-    //     ⇒ **∴ 于是**：**留着它 ⇒ 那些调用点**一个都不用改** ✓（**∴ 改动面小 ⇒ 好回退 ✓）★
-    //   ＋ **∴ 而**风险（**没用上对称却静默忽略 ✓）用**断言**挡住 ✗**：
-    //     ⇒ **∴ 谁**开了对称还走老入口 ⇒ **∴ 测试里**当场炸** ✓（**∴ 而不是"画出来少一半" ✓）★★
     debug_assert_eq!(
         brush.symmetry,
         Symmetry::None,
@@ -400,8 +384,6 @@ pub fn stamp_stroke_configured_on(
     canvas: (u32, u32),
 ) -> usize {
     let spacing = brush.spacing_pixels();
-    // **可选的笔迹平滑** ✓ —— 只发生在**渲染时** ✓，点序列本身不动 ✓（见 `catmull_rom_smooth` ✓）。
-    // 细分 8 段足够 ✓：之后还会按 `spacing` 重新采样 ✓ ⇒ 再多只是白做功 ✓。
     const SMOOTH_SUBDIVISIONS: usize = 8;
     let smoothed;
     let source: &[StrokePoint] = if stroke.smooth {
@@ -416,7 +398,6 @@ pub fn stamp_stroke_configured_on(
         .collect();
     // **间距曲线**（`spacing_curve`）：只在外观有效且曲线非恒等时走变间距采样；
     // 其余情况走原 `dashed_line`（恒等曲线下变间距采样与它逐点相同，但不换路径
-    // ⇒ 老文档的采样相位由回归测试原样守住）。
     let stamps = match appearance {
         Some(appearance)
             if appearance.active
@@ -429,13 +410,6 @@ pub fn stamp_stroke_configured_on(
         }
         _ => dashed_line(&samples, spacing, brush.dash),
     };
-    // **★★★ 对称：把每个印章**在镜像位置再盖一遍** ✗ ★★★**（**第 251 轮 ✓）
-    //   ＋ **∴ 点序列**一个字节都不改**✗ 只是**多喂一批镜像坐标**给盖章 ✓
-    //     ⇒ **∴ 于是**：**压力／间距／抖动**全跟着原样** ✓（**∴ 镜像 dab 的压力
-    //       等于原 dab ✓ —— 判据里那一条正是它 ✓）★
-    //   ＋ **∴ 轴 ✗**：**`x' = 宽 − x`**（竖直中线 ✓）／**`y' = 高 − y`**（水平 ✓）
-    //     ＋ **∴ 为什么不是 `宽−1−x` ✗**：**文档坐标**连续 ✗ 像素中心在 `k+0.5`**
-    //       ⇒ **∴ `宽 − x`**才是关于画布中线的镜像** ✓（**判据做逐像素镜像比对 ✓）★★
     let stamps = if brush.symmetry == Symmetry::None {
         stamps
     } else {
@@ -447,7 +421,6 @@ pub fn stamp_stroke_configured_on(
         out
     };
     let Some(appearance) = appearance.filter(|appearance| appearance.active) else {
-        // 无外观：保持旧路径（含选区裁剪分支 ✓）。
         return match coverage {
             Some(coverage) => stamp_samples_clipped(buffer, brush, &stamps, coverage),
             None => stamp_samples(buffer, brush, &stamps),
@@ -464,7 +437,6 @@ fn stamp_samples_with_appearance(
     appearance: &StrokeAppearance,
     coverage: Option<&dyn Fn(f64, f64) -> f32>,
 ) -> usize {
-    // **∴ 计时这一段 ✗**（**第 246 轮 ✓）：**只累加**印章本身**✗ 不含调用方的别的活** ✓
     let _t_stamp = StampTimer(if stamp_probe_on() {
         Some(crate::probe::ProbeClock::now())
     } else {
@@ -473,17 +445,13 @@ fn stamp_samples_with_appearance(
     let base_radius = brush.size / 2.0;
     let base_alpha = brush.color[3] * brush.flow as f32 * brush.opacity as f32;
     let mut drawn = 0usize;
-    // 载体墨量 / 湿度 / 混色的状态（整笔一份 ⇒ 沿笔迹耗尽 ✓，且完全确定 ✓）。
     let mut reservoir = crate::paint::PaintReservoir::new(appearance.paint);
     let mut previous: Option<(f64, f64)> = None;
     for (index, (x, y, pressure)) in stamps.iter().enumerate() {
-        // 湿度耗墨：与上一枚印章之间的**距离**成正比 ✓（点按不耗墨 ✓、连续拖动更耗墨 ✓）。
         if let Some((px, py)) = previous {
             reservoir.advance((((x - px) * (x - px)) + ((y - py) * (y - py))).sqrt());
         }
         previous = Some((*x, *y));
-        // ① 曲线：**尺寸/不透明度按笔迹进度**采样 ✓（`size_curve` 是"沿笔迹塑形" ✓，
-        // 详见 `modulate_shape` 的说明 ✓）；**压力**另有其道 ✓（下面 ①b ✓）。
         let progress = if stamps.len() > 1 {
             index as f64 / (stamps.len() - 1) as f64
         } else {
@@ -494,13 +462,7 @@ fn stamp_samples_with_appearance(
                 .curves
                 .modulate_shape(base_radius, base_alpha, progress);
         // ①a **流量曲线**：`base_alpha` 里已含 `brush.flow`（标量），这里再乘
-        // progress 处的 `flow_curve` 乘子 ⇒ 「起笔浓、收笔淡」的流量塑形。
-        // 恒等曲线时乘子恒 1.0 ⇒ alpha 逐位不变。
         let alpha = alpha * appearance.curves.flow_scale(progress);
-        // ①b **压力 → 粗细**：与不带 appearance 的路径用**同一条规则** ✓ ——
-        // 此前这里完全没施加 ✗ ⇒ 只要给一个 `appearance`（哪怕只加了纹理 ✓）
-        // 就会**静默关掉**压力响应 ✓（子 agent 实测：同一组点列，无 appearance 时 38→14px ✓，
-        // 仅加一个纹理后变成 38→38px ✓）。"加纹理改变了几何"是最难察觉的一类 bug ✓。
         let p = if pressure.is_finite() {
             pressure.clamp(0.0, 1.0)
         } else {
@@ -516,20 +478,17 @@ fn stamp_samples_with_appearance(
         if radius <= 0.0 || alpha <= 0.0 {
             continue;
         }
-        // ② 载墨量与湿度：逐印章耗墨 ⇒ 沿笔迹衰减 ✓（`paint_load = 0` 时恒为 1 ✓）。
         let load = reservoir.consume();
         let alpha = alpha * load;
         if alpha <= 0.0 {
             continue;
         }
-        // ③ 动力学：逐印章、由 (seed, index) 派生 ⇒ 可复现 ✓。
         let params = appearance
             .dynamics
             .stamp_params(index as u64, *x, *y, radius, alpha);
         if params.radius <= 0.0 || params.alpha <= 0.0 {
             continue;
         }
-        // ④ 纹理：按**文档坐标**调制 alpha ⇒ 跨块一致 ✓。
         let alpha = appearance
             .dynamics
             .texture
@@ -537,14 +496,7 @@ fn stamp_samples_with_appearance(
         if alpha <= 0.0 {
             continue;
         }
-        // ⑤ 混色：把**目标处已有颜色**按 `mixing × 当前湿度` 混进笔尖 ✓（只读一次 ⇒ 确定 ✓）。
-        // **颜色抖动（破色）** ✓ —— 真实用户 §六-13 的原话：
-        // "笔触支持 `color_jitter`（**在给定色相邻范围内随机取色** ✓，模拟手调色的不均匀 ✓）" ✓。
         //
-        // **位置** ✓：施加在**每枚印章的笔尖色**上 ✓（不是整笔一次 ✓）——
-        // 油画的"破色"正是**同一笔里颜色轻微游走** ✓，整笔一次就只是换了个颜色 ✗。
-        // **确定性** ✓：由 `(seed, index)` 派生 ✓ ⇒ 同一份文档重放**逐像素一致** ✓。
-        // **缺省 0 时整段不执行** ✓（不是"乘 0" ✓）⇒ 老文档**一个像素都不变** ✓。
         let jittered = if appearance.dynamics.color_jitter > 0.0 {
             jitter_color(
                 [brush.color[0], brush.color[1], brush.color[2]],
@@ -599,7 +551,6 @@ fn stamp_samples_with_appearance(
 
 /// 把笔迹整段盖章（无外观参数、无选区裁剪）✓ —— 等价于 [`stamp_stroke_configured`] 的两个 `None` ✓。
 pub fn stamp_stroke(buffer: &mut Buffer, brush: &BrushSpec, stroke: &StrokeGeometry) -> usize {
-    // **∴ 同上 ✗：不带画布的老入口留给（一大批判据里的）调用点 ✓ 并用断言挡住误用** ✓ ★
     debug_assert_eq!(
         brush.symmetry,
         Symmetry::None,
@@ -721,7 +672,6 @@ pub fn brush_is_pure_eraser(brush: &hokusai::Brush) -> bool {
         && !reads(hokusai::BrushSetting::Posterize)
 }
 
-// **★★★ 净室揉合：把"后方"的颜料拖进当前 dab（P0 #1 carried_color）★★★**（第 254 轮）
 //
 // **为什么自己写而不是改内核**（决策与证据都在这）：
 //   * 需求文档 P0 #1 要"脏笔拾取 ⇒ 湿画法（Blender 复活，只能 Source-Over 的问题）"；
@@ -759,15 +709,12 @@ pub fn smudge_dab(
         return 0;
     }
     let amount = amount.clamp(0.0, 1.0) as f32;
-    // **方向未知（第一枚 dab）=> 直接返回 0（只播种、不动）**（第 254 轮定稿）
     //   曾经写成"平移 0 做原地混匀"，但**平移 0 时每个像素采样的就是它自己** =>
     //   `out = dst*(1-a) + dst*a = dst` => **数学上必然是空操作**（测试也是这样红的）。
     //   => 物理上也对：第一枚 dab 后面没有"后方颜料"可拖 => 什么都不该发生。
     if direction.0 == 0.0 && direction.1 == 0.0 {
         return 0;
     }
-    // **拖曳长度 ≤ 0 ⇒ 采样即自身**：与上面同理，`out = dst*(1-a) + dst*a = dst`，
-    // 数学上必然是空操作 ⇒ 直接返回，不写任何像素（`oil-01-paint` 的 `smudge_length`
     // 是 0：这支笔此前每步都在为一次空操作付全部 `powf` 成本）。
     if length_px <= 0.0 {
         return 0;
@@ -789,7 +736,6 @@ pub fn smudge_dab(
     if x1 < x0 || y1 < y0 {
         return 0;
     }
-    // **★★★ 必须两趟：先读、再写 ★★★**（第 254 轮实测修）
     //   第一版是"一趟里直接读采样点"，但采样点会落到**别的 tile**，而一趟里只有当前
     //   tile 可读 => 我加了"跨 tile 就跳过"的保守分支 => 结果**在 tile 边界上完全失效**
     //   （64px 的 tile 边界到处都在）。单测当场把它钉住：色边界造在 x=64 => 红没被拖出来。
@@ -825,7 +771,6 @@ pub fn smudge_dab(
         }
     }
     let mut touched = 0usize;
-    // **★★★ 预乘空间直接插值（D 期修：项 14＋项 15 同根）★★★**
     //   tile 像素是 fix15 **预乘**值（vendor `tile.rs`：premultiplied alpha）⇒
     //   涂抹混合必须在预乘空间做：`out = dst*(1-a) + src*a`，四通道同式。
     //   旧实现把预乘值当直通色，先 sRGB 解码再混合、写回时却不再乘回 alpha：
@@ -960,7 +905,6 @@ pub fn stamp_samples_clipped(
     stamps: &[(f64, f64, f64)],
     coverage: &dyn Fn(f64, f64) -> f32,
 ) -> usize {
-    // **∴ 计时这一段 ✗**（**第 246 轮 ✓）：**只累加**印章本身**✗ 不含调用方的别的活** ✓
     let _t_stamp = StampTimer(if stamp_probe_on() {
         Some(crate::probe::ProbeClock::now())
     } else {
@@ -989,7 +933,6 @@ pub fn stamp_samples_clipped(
         if alpha <= 0.0 {
             continue;
         }
-        // 先按印章中心快速跳过完全在选区外的印章 ✓，再**逐像素**施加覆盖度 ✓。
         if coverage(cx, cy) <= 0.0 {
             continue;
         }
@@ -1016,7 +959,6 @@ pub fn stamp_samples_from(
     stamps: &[(f64, f64, f64)],
     base_index: u64,
 ) -> usize {
-    // **∴ 计时这一段 ✗**（**第 246 轮 ✓）：**只累加**印章本身**✗ 不含调用方的别的活** ✓
     let _t_stamp = StampTimer(if stamp_probe_on() {
         Some(crate::probe::ProbeClock::now())
     } else {
@@ -1245,18 +1187,6 @@ fn for_each_covered_pixel(
     let hard_edge = radius * hardness.clamp(0.0, 1.0);
     let soft_span = (radius - hard_edge).max(1e-6);
     let radius_squared = radius * radius;
-    // **★★★ 纯 CPU 侧优化 ①：硬边判定改用**平方比较**✗ ★★★**（**第 588 轮 ✓）
-    //   **∴ 原来的浪费 ✗**：**每个覆盖到的像素**都算一次 `distance_squared.sqrt()`**
-    //     ＋ **∴ 而**其中**硬边内**的像素（`distance <= hard_edge` ✓）
-    //       **∴ 只需要**coverage ＝ 1.0**✗ ⇒ **∴ 那个 sqrt **白算了**** ✓
-    //   **∴ 现在 ✗**：**硬边判定用 `distance_squared <= hard_edge_squared`**
-    //     ＋ **∴ 于是**：**只有**软边带**的像素才算 sqrt** ✓
-    //   **∴ 等价性（**必须说清 ✓）✗**：**对**非负**值，
-    //     `sqrt(d²) <= h` **⟺** `d² <= h²`** ✓
-    //       ＋ **∴ 但**浮点上：**`h*h` 有一次舍入**✗
-    //         ⇒ **∴ 所以**：**边界上**理论上可能差一个 ulp** ✓
-    //           ⇒ **★ 所以：**必须由**逐位一致判据守门**✗
-    //             （**∴ 若红 ⇒ **立即回退** ✓）★
     let hard_edge_squared = hard_edge * hard_edge;
 
     for local_y in start_y..=end_y {
@@ -1269,7 +1199,6 @@ fn for_each_covered_pixel(
             if distance_squared > radius_squared {
                 continue;
             }
-            // **∴ 硬边内**不算 sqrt**✗（**∴ 那**是**本轮唯一的算法改动** ✓）★
             let coverage = if distance_squared <= hard_edge_squared {
                 1.0
             } else {
@@ -1511,18 +1440,8 @@ pub(crate) fn draw_stamp_with_pressure(
 
 #[cfg(test)]
 mod dab_quantisation_impact {
-    // **★★★ 度量：半径量化对掩膜的**影响有多大** ✗ ★★★**（**第 725 轮 ✓）
     //
-    // **∴ 为什么必须量它 ✗**（**判据第一次跑暴露的事实 ✓）：
-    //   **∴ 缓存键把半径**量化到 0.5 px**✗**（**`(radius * 2.0).round()` ✓）
-    //     ＋ **∴ 于是**：**缓存**用 round 后的半径**算掩膜** ✓
-    //       ＋ **∴ 所以**：**它与**未量化的直接计算**必然**不同**✗
-    //         ＋ **∴ 而那**是一个**真实的取舍**✗ ★**：
-    //           **∴ 换取**掩膜复用（**补丁实测 40–50× ✓）✗
-    //             ＋ **∴ 代价**半径最多差 **0.25 px** ✓
-    //               ＋ **∴ 所以**：**必须**把代价量化**✗ ⇒ **∴ 从而**让取舍可判定** ✓ ★
     //
-    // **∴ 本判据只**报告**✗ 不**断言相等**✗（**∴ 因为**两者**本来就不该相等 ✓）★
     use super::*;
 
     #[test]
@@ -1546,10 +1465,8 @@ mod dab_quantisation_impact {
                         size_diff_count += 1;
                     }
                     worst_size = worst_size.max(size_delta);
-                    // **∴ 逐点比（**坐标系对齐到左下角 ✓）
                     let n = (ew.min(qw) as usize) * (eh.min(qh) as usize);
                     for i in 0..n {
-                        // **∴ 显式转 f64 ✗**（**∴ 掩膜是 f32 ⇒ **∴ 编译器**当场指出 ✓）★
                         let d = f64::from((exact[i] - quant[i]).abs());
                         if d > worst_cov {
                             worst_cov = d;
@@ -1561,14 +1478,10 @@ mod dab_quantisation_impact {
         println!(
             "  ★ 半径量化影响（{cases} 组）：尺寸不同的 {size_diff_count} 组｜最大尺寸差 {worst_size} 格｜最大 coverage 差 {worst_cov:.6}"
         );
-        // **∴ 断言**有界**✗（**∴ 而不是**相等 ✓）：
-        //   **∴ 尺寸差 ≤ 2 格**✗（**∴ 半径±0.25 ⇒ 直径±0.5 ⇒ **∴ 每边至多 1 格 ✓）
-        //     ＋ **∴ coverage 差 ≤ 0.5**✗（**∴ 量化只在边界附近改变覆盖 ✓）★
         assert!(
             worst_size <= 2,
             "半径量化的尺寸影响应当 ≤ 2 格（实测 {worst_size}）"
         );
-        // **∴ 上界 1.0 ✗**（**∴ 第 726 轮：**边界像素可以从 0 跳到 1**✗ 而**用户已裁定接受 ✓）
         assert!(
             worst_cov <= 1.0,
             "半径量化的 coverage 影响应当 ≤ 1.0（实测 {worst_cov:.6}）"
@@ -1593,15 +1506,12 @@ mod dab_cache_ab {
     #[test]
     #[ignore = "基准：用 --ignored 显式运行"]
     fn dab_cache_ab() {
-        // **∴ 场景 ✗**：**同一套参数**连续盖章**（**∴ 即** MCP／鼠标：**压力恒定 ＋ 半径不变 ✓）
-        //   ＋ **∴ 那**正是**缓存命中率最高的场景**✗ ⇒ **∴ 所以**它**给出**收益上界** ✓ ★
         let buffer = Buffer::new(0, 0, 512, 512);
         const STAMPS: usize = 4000;
         let on = std::env::var_os("YANSHI_DAB_CACHE").is_none_or(|v| v != "0");
         let t = Instant::now();
         let mut total = 0.0f64;
         for i in 0..STAMPS {
-            // **∴ 半径固定 ＋ 压力恒定 ⇒ **∴ 缓存**必然命中** ✓（**∴ 除第一次 ✓）
             let cx = 100.0 + (i % 64) as f64;
             let cy = 100.0 + (i % 37) as f64;
             stamp_mask_cached((buffer.origin().0, buffer.origin().1, buffer.width(), buffer.height(), buffer.step()), cx, cy, 12.0, 0.75, 0.5, |_, _, coverage| {
@@ -1645,7 +1555,6 @@ mod dab_cache_invariants {
     fn drive_into_pressure_mode(cache: &mut DabCache) {
         for i in 0..(PRESSURE_WINDOW * 2) {
             let p = if i % 2 == 0 { 0.1 } else { 0.9 };
-            // **∴ 用**合法参数**（**∴ 半径 ≥ 小笔刷阈值 ⇒ 若未进模式**就会走缓存 ✓）★
             let _ = cache.get_or_compute(12.0, 0.75, 0.0, 0.0, p);
         }
     }
@@ -1654,7 +1563,6 @@ mod dab_cache_invariants {
     fn clear_returns_every_field_to_the_fresh_state() {
         let mut cache = DabCache::new();
         drive_into_pressure_mode(&mut cache);
-        // **∴ 前提：**确实进了压感模式**✗（**∴ 否则本判据**测不到东西 ✓）★
         assert!(
             cache.in_pressure_mode(),
             "前提不成立：驱动后应当进入压感模式（否则本判据无法验证 clear 的行为）"
@@ -1677,13 +1585,11 @@ mod dab_cache_invariants {
             0,
             "clear 之后小笔刷 bypass 计数必须归零"
         );
-        // **∴ `hit_rate()` 在无采样时的取值（**分母为 0 ✓）**也一并钉住 ✓
         let rate = cache.hit_rate();
         assert!(
             rate.is_finite(),
             "clear 之后 hit_rate() 必须是有限数（实测 {rate}）"
         );
-        // **∴ 而**清空后**再次**用**恒定压力** ⇒ **∴ 必须**重新**走缓存**（**∴ 不再 bypass ✓）★
         let mut hits_or_misses = 0usize;
         for _ in 0..(PRESSURE_WINDOW * 2 + 4) {
             let _ = cache.get_or_compute(12.0, 0.75, 0.0, 0.0, 0.5);
@@ -1748,7 +1654,6 @@ mod tests {
         assert_eq!(none_drawn, 0, "覆盖度 0 不应画任何印章");
         assert_eq!(ink(&none), 0, "覆盖度 0 不应留下任何墨");
 
-        // 只覆盖第一个印章所在区域 ⇒ 只画那一个。
         let mut half = Buffer::new(0, 0, 20, 16);
         let half_drawn = stamp_samples_clipped(&mut half, &brush, &stamps, &|x, _| {
             if x < 10.0 {
@@ -1985,7 +1890,6 @@ mod tests {
             worst, 0.0,
             "垂直对称下左右必须**逐位**相等（实测最大差 {worst}）"
         );
-        // **对照**：关掉对称 ⇒ 不该镜像相等 ✓
         let (plain_drawn, plain) = render(Symmetry::None);
         assert_eq!(plain_drawn, 1, "关掉对称只盖一个章");
         assert!(
@@ -2054,8 +1958,6 @@ fn size_curve_shapes_the_stroke_along_its_progress() {
         flow: 1.0,
         ..Default::default()
     };
-    // **用文档推荐的 `points: [[x, y], …]` 形式** ✓ —— 每点压力默认 **1.0** ✓，
-    // 正是曲线被塌缩成 `curve(1)` 的那条路径 ✓（子 agent 的探针就是这个形状 ✓）。
     let geometry = StrokeGeometry::from_value(&json!({
         "points": (0..=40).map(|i| json!([10.0 + i as f64 * 4.0, 60.0])).collect::<Vec<_>>()
     }))
@@ -2068,7 +1970,6 @@ fn size_curve_shapes_the_stroke_along_its_progress() {
     let drawn = stamp_stroke_configured(&mut buffer, &brush, &geometry, Some(&appearance), None);
     assert!(drawn > 0, "应画出印章");
 
-    // 量**每一列的墨迹高度** ✓：起点应远高于终点 ✓（锥形 ✓）。
     let column_height =
         |x: u32| -> usize { (0..120).filter(|y| buffer.pixel(x, *y)[3] > 0.01).count() };
     let start = (12..14).map(column_height).max().unwrap_or(0);
@@ -2172,7 +2073,6 @@ fn an_appearance_does_not_disable_the_pressure_response() {
         flow: 1.0,
         ..Default::default()
     };
-    // 压力 1.0 → 0.2 的斜坡 ✓（`{x, y, pressure}` 形式 ✓）。
     let geometry = StrokeGeometry::from_value(&json!({
         "points": (0..=40)
             .map(|i| {
@@ -2199,16 +2099,11 @@ fn an_appearance_does_not_disable_the_pressure_response() {
         "不带 appearance 时应随压力收细（{plain:?}）"
     );
 
-    // **只加一个纹理** ✓（`dynamics` 的纹理调制 alpha ✓，不该影响几何 ✓）。
     let textured_appearance = StrokeAppearance::from_data(&json!({
         "appearance": { "texture": { "kind": "grain", "scale": 3.0, "strength": 0.5, "seed": 1 } }
     }));
     let textured = measure(Some(&textured_appearance));
     assert!(textured.0 > 0, "带纹理时仍应画出墨");
-    // **判据用"终点明显窄于起点"** ✓（而不是某个固定倍数 ✓）：
-    // 纹理本身会调制 alpha ✓ ⇒ 用透明度阈值量出的"高度"会被它影响 ✓
-    //（实测：不带 appearance 40→0 ✓、只加纹理 40→26 ✓，**都**在收细 ✓）。
-    // 而 bug 的形态是 **40→40** ✗（压力响应被静默关掉 ✓）⇒ 这条判据能抓住它 ✓。
     assert!(
         (textured.1 as f64) <= textured.0 as f64 * 0.8,
         "只加纹理不应关掉压力响应（{textured:?}，不带 appearance 时是 {plain:?}）"
@@ -2244,7 +2139,6 @@ mod smoothing_tests {
             points[points.len() - 1],
             "终点必须原样保留"
         );
-        // 原控制点应当**仍然落在平滑后的路径上** ✓（Catmull-Rom 是插值样条 ✓，不是逼近 ✓）。
         for control in &points {
             let nearest = smoothed
                 .iter()
@@ -2265,7 +2159,6 @@ mod smoothing_tests {
     fn smoothing_rounds_a_sharp_corner_without_flattening_it() {
         let points = vec![point(0.0, 0.0), point(10.0, 10.0), point(20.0, 0.0)];
         let smoothed = catmull_rom_smooth(&points, 16);
-        // 只看第一段内部（不含端点 ✓）。
         let first_leg: Vec<&StrokePoint> = smoothed
             .iter()
             .filter(|sample| sample.x > 0.5 && sample.x < 9.5)
@@ -2298,7 +2191,6 @@ mod smoothing_tests {
         )
         .expect("应能解析");
         assert!(opted.smooth, "显式打开应生效");
-        // **点序列本身不被改写** ✓ —— 两种情况下点完全相同 ✓。
         assert_eq!(
             legacy.points, opted.points,
             "平滑只发生在渲染时，不改写点序列"
@@ -2317,10 +2209,6 @@ mod smoothing_tests {
             })
             .collect();
         let smoothed = catmull_rom_smooth(&zigzag, 8);
-        // **用"最大转角"而不是"转角之和"** ✓ —— 我第一版用求和 ✗，结果平滑后**更大** ✓
-        //（原始 24.36、平滑 27.40 弧度 ✓）：因为平滑后的采样点**多得多** ✓，
-        // 每个平缓的小转角都计入总和 ✓ ⇒ 求和根本不是"平滑度"的度量 ✗。
-        // 平滑度的定义是"**没有急拐**" ✓ ⇒ 取最大转角 ✓。
         let turning = |points: &[StrokePoint]| -> f64 {
             let mut worst = 0.0f64;
             for window in points.windows(3) {
@@ -2385,18 +2273,11 @@ mod smoothing_tests {
         let (plain_count, plain_top) = ink(false);
         let (smooth_count, smooth_top) = ink(true);
         assert!(plain_count > 0 && smooth_count > 0, "两种都应有墨");
-        // **断言"接线确实生效"** ✓：开关改变渲染结果 ✓（否则无从验证它有没有接上 ✓）。
         //
-        // 我第一版写的是"平滑后拐角被削圆 ⇒ 墨迹顶端更低" ✗ —— **实测反了** ✓
-        //（不平滑 4、平滑 3 ✓）。原因值得记下 ✓：**均匀 Catmull-Rom 是插值样条 ✓，
-        // 在尖角处会"过冲"** ✓ ⇒ 它并不"把角削圆" ✗，而是把角**穿过**并向外鼓一点 ✓。
-        // 所以"削圆"不是一个成立的判据 ✓；真正成立的是下面这条**几何**判据 ✓。
         assert!(
             plain_count != smooth_count || plain_top != smooth_top,
             "平滑开关必须改变渲染结果（两者完全相同：{plain_count}/{plain_top}）"
         );
-        // 另一个不经渲染的对照 ✓：两种路径的墨量**数量级**应当接近 ✓
-        //（平滑只改插值 ✓，不该让整笔明显变粗或变细 ✗）。
         let ratio = smooth_count as f64 / plain_count as f64;
         assert!(
             (0.6..1.6).contains(&ratio),
@@ -2617,15 +2498,6 @@ impl DabCache {
         let key: DabKey = (
             (radius * 2.0).round().max(0.0) as u32,
             (hardness.clamp(0.0, 1.0) * 100.0).round() as u8,
-            // **★★★ 必须是 `floor` 而不是 `round() & 3` ✗ ★★★**（**第 727 轮 ✓）
-            //   **∴ 原来的 bug ✗**：**相位 0.9**✗ ⇒ **`round(3.6) = 4`**✗ ⇒ **`& 3 = 0`** ✓
-            //     ＋ **∴ 于是**：**0.9 与 0.0**被当成同一个键**✗ ⇒ **∴ 掩膜**差近 1 px** ✓
-            //       ＋ **∴ 而**那**正是**「**反转路径后曲线变了**」的根因** ✓ ★
-            //         ＋ **∴ 修法 ✗**：**`floor`**✗ ⇒ **∴ 相位 0.9 ⇒ 3 ⇒ 取回 0.75** ✓
-            //           ＋ **∴ 而** `floor` 与 `round` **都是 4 档**✗ ⇒ **∴ 命中率**不变** ✓ ★
-            //             ＋ **∴ 即**：**零代价修复** ✓ ★
-            // **∴ 注意 ✗**：**`sub_x ∈ [0,1)`**✗（**∴ 它是**小数部分 ✓）
-            //   ＋ **∴ 所以** `floor(sub*4)` **必然 ∈ 0..3**✗ ⇒ **∴ 不需要** `& 3` ✓ ★
             ((sub_x * 4.0).floor() as u8).min(3),
             ((sub_y * 4.0).floor() as u8).min(3),
         );
@@ -3062,11 +2934,8 @@ mod dab_cache_tests {
     }
 }
 
-// **★ 净室揉合的单测（P0 #1）★**（第 254 轮）
 //
 // **为什么要单测而不是只靠端到端判据**：揉合是**纯几何 ＋ 固定公式**的像素变换
-// => 单测能把它钉得**决定性**、且一红就知道是它（端到端会被笔刷的其它设置搅浑 ✓，
-// 本轮已经在 `humanize` 上吃过一次这个亏 ✓）。
 //
 // **场景**：左半红（220,30,30）、右半白（255,255,255）；笔尖**从红往白走**（方向 +x）
 // => 采样点落在**后方**（红区）=> 边界处的 dab 必须把**红拖进白区**。
@@ -3180,7 +3049,6 @@ mod smudge_tests {
     fn smudge_with_zero_length_is_a_noop() {
         let split = 64;
         let mut surface = surface_with_edge(split);
-        // 拖曳长度 0 ⇒ 每个像素采样的就是它自己 ⇒ `out = dst`，数学上必然是空操作。
         // 这条断言钉的是**语义**，不是早返本身：去掉早返、走完整循环，结果仍是 0 像素
         // 被改 —— 早返只是省掉那趟循环的成本（`oil-01-paint` 的 `smudge_length` 是 0，
         // 此前每步都在为这次空操作付全部 `powf` 成本）。

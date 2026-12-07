@@ -90,7 +90,6 @@ fn document(with_selection: bool) -> DocumentState {
     state.background = json!({"r": 255, "g": 255, "b": 255, "a": 255});
     state.layers.insert("layer_1".to_owned(), layer("layer_1"));
 
-    // ① 底色（在选区**之前**创建 ⇒ 不应被裁剪）。
     let mut background = base_object(
         "obj_a_background",
         "layer_1",
@@ -123,7 +122,6 @@ fn document(with_selection: bool) -> DocumentState {
         state.selections.insert("sel_1".to_owned(), selection);
     }
 
-    // ③ 横贯整幅的笔画（在选区**之后**创建 ⇒ 应被裁剪）。
     let mut stroke = base_object(
         "obj_z_stroke",
         "layer_1",

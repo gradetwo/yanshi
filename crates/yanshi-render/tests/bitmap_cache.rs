@@ -98,15 +98,10 @@ fn the_decoded_bitmap_cache_never_changes_pixels() {
     let side = 256u32;
     let (state, store) = background_document(side);
     let grid = TileGrid::new(side, 64, 64).unwrap();
-    // **整幅**比较 ✓：缓存里任何一个字节被改坏都必须被抓住 ✓
-    //（只比一小块的话，坏在块外的变异会静默通过 ✗ —— 本条第一版正是这样漏过一次 ✓）。
     let whole = Bbox::new(0.0, 0.0, side as f64, side as f64);
 
     // ① 冷缓存：同一台渲染器第一次渲染整幅。
     //
-    // **强制串行** ✗：并行分块下，"第一次渲染"里会**同时**发生未命中与命中 ✓（各块抢锁 ✓）
-    // ⇒ 冷/热两条路径在一次渲染里就混在一起 ✓ ⇒ 变异会变得不可判定 ✗。
-    // 串行 ⇒ 冷渲染是纯未命中（只用刚解出来的字节 ✓）、热渲染是纯命中 ✓，判据才干净 ✓。
     let mut reused = Renderer::new(grid.clone()).with_max_workers(1);
     let cold = reused.render_region(&state, &store, whole).unwrap().rgba8;
     assert_eq!(
@@ -115,7 +110,6 @@ fn the_decoded_bitmap_cache_never_changes_pixels() {
         "第一次渲染应当只解压一个补丁"
     );
 
-    // ② 先渲染一小块（同一张背景补丁 ⇒ 必须命中缓存 ✓），再渲染整幅。
     let elsewhere = Bbox::new(120.0, 140.0, 16.0, 16.0);
     let _ = reused.render_region(&state, &store, elsewhere).unwrap();
     assert_eq!(

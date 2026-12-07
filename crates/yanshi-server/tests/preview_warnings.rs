@@ -62,8 +62,6 @@ fn document_preview_reports_patches_it_could_not_draw() {
         call(&mut source, doc, "create_layer", json!({"layer_id": "L"}))["ok"],
         json!(true)
     );
-    // **故意用读画布的笔刷** ✓（`oil-01-paint` 的 `smudge > 0` ✓）：导入端重放不出它 ✓
-    // ⇒ 包里那条 blob 被抠掉之后，就是**真缺** ✓。
     let made = call(
         &mut source,
         doc,
@@ -82,7 +80,6 @@ fn document_preview_reports_patches_it_could_not_draw() {
     );
     assert_eq!(exported["ok"], json!(true), "{exported}");
 
-    // 抠掉那条 blob ⇒ 真缺。
     let bytes = std::fs::read(&pack).expect("读回包");
     let mut entries = read_tar(&bytes).expect("解包");
     let dropped = entries
@@ -131,9 +128,7 @@ fn document_preview_reports_patches_it_could_not_draw() {
         "`preview` 字段丢了告警 ⇒ 客户端看不到：{as_json}"
     );
 
-    // **"文档自己也记下了"必须单独断言**（第 1099 轮：我亲手变异发现这里没有独立判据）。
     // 证据：把 `document.rs` 里 4 处 `last_render_warnings = ...unsupported.clone()` 换成
-    // `Vec::new()`，上面两条断言**仍然全绿** ⇒ 那 4 处赋值当时**没有任何判据在看**。
     // 它们是**裸像素出口**（`render_region` 的调用方）唯一能拿到的告警来源，所以必须有人守。
     let recorded = restored
         .document(doc)

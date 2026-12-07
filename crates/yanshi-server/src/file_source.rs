@@ -184,19 +184,11 @@ pub fn resolve_local_path(
         None => false,
     };
     if !inside_root {
-        // **两种情形说两句不同的话** ✓（外部第 10 轮实测：给了 `--root` 却被告知"无根工作区" ✗，
-        // 而且末尾把同一个路径打印两遍 `A ⇒ A` ✗ ⇒ 读起来像"从哪到哪的转换失败" ✓）。
-        // **错误码也分两半** ✓（第 1440 轮）：**越界**是调用方给错了参数 ⇒ `invalid_argument` ✓；
-        // **没配 root** 是**服务端缺前置条件** ⇒ `precondition_failed` ✓ —— 与内核 `asset_dir`
-        // 同一口径 ✓（`textures.rs` 的旧断言钉的正是它 ✓；两种失败的**出路**不同 ✓，
-        // 调用方的处置也不同 ✗：一个改参数 ✓、一个只能改部署 ✓）。
         match root {
             Some(_root) => {
                 return Err(YanshiError::new(
                     ErrorCode::InvalidArgument,
                     ErrorContext::detail(format!(
-                        // **不回报服务端路径** ✓（审计 L-2：`--root` 与解析后的绝对路径
-                        // 都属安装目录信息 ✗）。调用方知道自己传的是什么 ✓ ⇒ 照样能照做 ✓。
                         "path 必须落在工作区根目录之内：收到 {raw}（把文件放到 --root 指定的目录之下再传）"
                     )),
                 ));
@@ -331,7 +323,6 @@ fn url_host_port(url: &str) -> Option<(String, u16)> {
     let scheme = url_scheme(url)?;
     let rest = url.strip_prefix(&format!("{scheme}://"))?;
     let authority = rest.split(['/', '?', '#']).next()?;
-    // userinfo 不参与寻址（`user:pass@host` ⇒ 取 `@` 之后 ✓）。
     let authority = authority.rsplit('@').next().unwrap_or(authority);
     let default_port = if scheme == "https" { 443 } else { 80 };
     if let Some(stripped) = authority.strip_prefix('[') {
@@ -420,7 +411,6 @@ pub fn fetch_url_with(
     let mut hops = 0u32;
     loop {
         ensure_public_fetch_target(&current)?;
-        // 每跳都验 ✓（重定向到内网也挡 ✓）。
         let mut response = match agent.get(&current).call() {
             Ok(response) => response,
             Err(error) => {
@@ -508,8 +498,6 @@ pub fn fetch_url_with(
                 }
             }
         }
-        // **magic 复核**（设计 4.3）：声明 image/* 却认不出任何已知图片签名 ⇒
-        // 类型不符拒收；认得出但与声明不符 ⇒ 以实测为准、只标注。
         // application/octet-stream 是「调用方自称不透明字节」，不做硬拒
         // （put_blob 是通用入库端，PSD 等字节也从这条路走，签名表认得出就标注）。
         let detected = detect_format(&bytes);
@@ -574,7 +562,6 @@ mod tests {
             std::env::temp_dir().join(format!("yanshi-file-source-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("pic.bin"), b"from-root").unwrap();
-        // **诱饵文件名必须唯一** ✓：写进进程 CWD（本仓根）时不能撞上真实文件 ✓
         let decoy = std::env::current_dir()
             .unwrap()
             .join(format!("yanshi_cwd_decoy_{}.bin", std::process::id()));
@@ -675,7 +662,6 @@ mod tests {
 
     #[test]
     fn ssrf_blocklist_covers_private_loopback_and_link_local() {
-        // 变异：把 `fetch_ip_is_forbidden` 改成恒 false ⇒ 本测试红 ✓。
         use std::net::IpAddr;
         for text in [
             "127.0.0.1",
@@ -686,7 +672,6 @@ mod tests {
             "192.168.1.1",
             "169.254.169.254",
             "0.0.0.0",
-            // 0.0.0.0/8「本机网络」整块（不止 0.0.0.0）：合法贴图 URL 永远不落在 0/8 ⇒ 失败即封闭
             "0.1.2.3",
             "0.255.255.255",
             "100.64.0.1",
@@ -736,7 +721,6 @@ mod tests {
 
     #[test]
     fn fetch_url_refuses_link_local_metadata_endpoint_before_connecting() {
-        // 输入能触发第 2 层 ✓：地址在**连接之前**就被拒（不会真的发请求 ✓）。
         if allow_private_url_fetch() {
             return;
         }

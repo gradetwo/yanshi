@@ -105,40 +105,19 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     } else {
         require_object(args, "shape")?.clone()
     };
-    // **未知形状当场拒绝** ✓（第 778 轮；外部报告「创建成功 ⇒ 之后找不到」）
     //   **⇒ 现象**：`create_selection(shape.kind=spiral)` 回 `ok=true` ✗ ⇒ 而**没有任何工具认领它**
-    //     （`clip_to_selection` 找不到 bbox ⇒ 报「一支都没有」✓）⇒ 调用方**以为建好了** ✓。
-    //   **⇒ 为什么不是"把 rect/ellipse 也报错"** ✗：它们**真的能用** ✓
-    //     （`tools_brush.rs:417-440` 已为 rect 的 `w`/`h` 与 ellipse 的 `cx/cy/rx/ry` 算 bbox ✓，
-    //     第 901／911 轮 ✓）⇒ 关掉它们会砍掉一个能用的功能 ✗。
-    //   **⇒ 所以只拒绝"真的没人认领"的形状** ✓ —— 已知集合：`rect`／`ellipse`／`polygon`／`bitmap` ✓。
     if from_mask_shape.is_none() {
         let kind = shape
             .get("kind")
             .or_else(|| shape.get("type"))
             .and_then(Value::as_str)
             .unwrap_or("rect");
-        // **已知集合必须与渲染层的解析分支逐一对齐** ✓（第 790 轮；CI 抓到的）
-        //   **⇒ 缺陷（我第 778 轮引入的）**：我只列了 `rect`／`ellipse`／`polygon`／`bitmap` ✗
-        //     ⇒ 把 **`path`**（按 `object_id` 引用的曲线路径 ✓）和 **`lasso`**、
-        //     **`circle`**（`selection.rs:215` 会把 `circle` 归一成 `ellipse` ✓）一起拒了 ✓
-        //     ⇒ `path_data_a1` 的 `selection_by_object_id_matches_inline_and_errors_explicitly` 红 ✓。
-        //   **⇒ 教训**：**"未知形状"的名单只能从渲染层的分支抄** ✓（`selection.rs:215-266` ✓），
-        //     不许凭印象写 ✓ —— 否则"防静默"的检查自己造新的静默失败 ✓。
         const KNOWN: [&str; 6] = ["rect", "ellipse", "circle", "polygon", "lasso", "path"];
         if !KNOWN.contains(&kind) && kind != "bitmap" {
             return Err(crate::tools::err_detail!(InvalidArgument, format!("未知的选区形状 {kind:?} ⇒ 可用：rect／ellipse／polygon／bitmap （**建一个没人认领的选区比报错更坏**：之后 `clip_to_selection` 只会说「一支都没有」，看起来像调用方传错了 id）" )));
         }
     }
 
-    // **★ `bitmap` 选区必须补 `bbox` ★**（第 1609 轮；外部 `E1742` 的**第三处**）
-    //   **⇒ 现象**：`create_mask(shape.kind=bitmap)` ✓、`from_mask` ✓、`list_selections` ✓
-    //     **而裁剪 `clip_coverage` 恒 0**（**`ok=true` 但一个像素不落**）✗
-    //   **⇒ ⇒ 根因**：渲染层 `SelectionShape::parse_geom` 的 `bitmap` 分支**要求 `shape.bbox`**
-    //     （**没 bbox ⇒ `SelectionGeom::Empty` ⇒ coverage 0**）✗
-    //     而**掩膜的 shape 只有 `{kind, blob_hash}`** ⇒ **`from_mask` 克隆后也没有 bbox** ✗
-    //   **⇒ ⇒ ⇒ 所以**：**位图选区在这里补 `bbox`** —— 优先用掩膜给的尺寸，
-    //     没有就用**整幅**（**位图掩膜按约定覆盖全画布**）✓
     let bitmap_kind = shape
         .get("kind")
         .or_else(|| shape.get("type"))
@@ -172,15 +151,6 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     }
     // **`bbox` 的两种写法必须在入口归一**（实测缺陷 ✓）：工具面别处到处是**数组**包围盒
     // （`export_png`/`render_region` 的 `region: [0,0,64,64]` ✓、位图选区的 `shape.bbox` ✓）
-    // ⇒ 调用者把它写进 rect 选区是**必然会发生的**事。
-    // 而 `tools_brush.rs` 的裁剪入口先 `shape.get("bbox")` **拿到数组就当对象用** ✓
-    // ⇒ `bbox.get("x")` 在数组上恒 `None` ⇒ `unwrap_or(0.0)` ⇒
-    // **选区包围盒变成贴在原点的 0×0** ✓ ⇒ 与笔迹矩形求交为空 ⇒ 覆盖度全 0 ⇒
-    // **整笔印章被跳过** ✗。表现是：`create_selection` 回 `ok: true` ✓、
-    // `list_selections` 里 `area: 0` ✓、之后每一笔带 `clip_to_selection` 的墨**全被吃掉** ✗
-    // —— 与 `erase{region}` 同一类：**契约承诺了形状，读取方只认另一种写法** ✓。
-    // 修在**入口**而不是四处读取方 ⇒ 落库形态与旧数据一致 ✓、回放逐字节不变 ✓；
-    // 数组长度/数值非法时**明确拒绝**，不再静默存一个永远框不住东西的空选区 ✗。
     normalize_bbox_shape(&mut shape)?;
     // F2：kind=path 的选区形状在入口处理 `d` 语法糖（与 `create_mask` 同
     // 口径，只用既有 `parse_svg_d` 一份解析器）：d 转 subpaths 并摘掉
@@ -199,7 +169,6 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     // `validate_mask_path_shape`，不许写第二套）、坏 id 明确报错不静默回退。
     // 与蒙版的差别只在落库形态：蒙版在渲染期按引用现解（`mask_path_coverage`
     // 拿得到文档状态），而选区覆盖率走无状态的 `SelectionShape::from_value`
-    // ⇒ 引用在这里**展开成内联 subpaths 快照**落库（另记 `resolved_from`
     // 留痕来源），渲染口径因此与内联写法逐像素同源；被引用对象之后再改，
     // 本选区不跟随（要跟随请用 create_mask 的引用形态）。
     if path_kind && shape.get("object_id").is_some() {
@@ -289,17 +258,11 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
             payload["patches"] = Value::Array(patches.clone());
         }
     }
-    // **`mode != "new"` 时合并尚未实现**（第 807 轮，外部 §136 反馈）：
     // 落盘是 `state.selections.insert(…)`（覆盖式），而 spec 承诺的是「组合」。
-    // ⇒ 外部原话：「它现在会『静默不生效』（比报错更危险）」。
-    // ⇒ 所以这里**明确拒绝**，而不是让他以为合并成功了。
     //   （真正的布尔合并见 docs/design/brush-capability-gap.md 三百二十七节的 4 步清单，
     //     第 1、4 步已完成，第 2、3 步待做。）
-    // **`mode != "new"` 时做位图布尔合并**（第 825 轮，台账三百二十七节第 2、3 步）。
     // 三条 mode **同一条路线**（不许分叉）：光栅化旧形状 → 光栅化新形状 → 按 mode 合成 →
     // L8 PNG → 注册 → 把 payload 的 shape 换成 `{kind:"bitmap", bbox, blob}`。
-    // ⇒ 为什么必须位图：`subtract` 的结果是「带洞的矩形」、`add` 是「两个分离矩形」，
-    //   都不是矩形 ⇒ 解析式只能覆盖 `intersect` 的 1/3（见台账三百二十七节的补充）。
     if mode != "new" {
         let state = document_state(ctx)?;
         if let Some(existing) = state.selections.get(&selection_id) {
@@ -317,7 +280,6 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
                 payload["merged_from"] = json!(mode);
                 payload["merged_bytes"] = json!(png_len);
             } else {
-                // 两者都空 ⇒ 合成之后也是空。**明说**，不要留一个空位图让人误读。
                 return Err(crate::tools::err_detail!(InvalidArgument, format!("mode={mode} 的合并结果是**空选区**（两个形状没有重叠或都是空的）⇒ 没有可提交的选区。若你要的是清空，请用 delete_selection。" )));
             }
         }
@@ -344,12 +306,6 @@ pub(super) fn write_delete_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
 ///   ⇒ 调用方必须看第二个返回值，不许把 0 当成「空选区」（**静默降级**那条规矩）。
 pub(super) fn selection_area_px(ctx: &mut ToolContext<'_>, shape: &Value) -> (f64, bool) {
     let kind = shape.get("kind").and_then(Value::as_str).unwrap_or("");
-    // **`bbox` 对象写法与平铺写法都要读** ✓（缺陷 ✓）：原来只读平铺 `w`/`h`
-    // ⇒ 而渲染层 `selection::parse_bbox` **两种都认** ✓ ⇒
-    // 于是 `{kind:"rect", bbox:{x,y,w,h}}` 这种**完全合法、裁剪也确实生效** ✓ 的选区
-    // 在 `list_selections` 里报 `area: 0` ✗ ⇒ 调用者据此判断"选区是空的"并被误导 ✗
-    // （我就是这样一路追到 `clip_to_selection` 的 ✓）。
-    // 报 0 比不报更糟：它长得像一个**诊断结论** ✓。
     let source = shape.get("bbox").filter(|v| v.is_object()).unwrap_or(shape);
     let num = |key: &str| source.get(key).and_then(Value::as_f64).unwrap_or(0.0);
     match kind {
@@ -404,8 +360,6 @@ pub(super) fn selection_area_px(ctx: &mut ToolContext<'_>, shape: &Value) -> (f6
                 None => (0.0, false),
             }
         }
-        // **多边形选区的面积** ✓（`bug_report.md` BUG-06 那一族：**报 0 比不报更糟** ✗ ——
-        //   它长得像"这个选区是空的" ✓）。用**鞋带公式** ✓（顶点按顺序 ✓，绝对值的一半 ✓）。
         "polygon" | "lasso" => {
             let Some(points) = shape.get("points").and_then(Value::as_array) else {
                 return (0.0, false);
@@ -444,7 +398,6 @@ pub(super) fn selection_area_px(ctx: &mut ToolContext<'_>, shape: &Value) -> (f6
     }
 }
 
-// ===== 同族追加（第 1272 轮）：transform_selection + select_opaque_pixels =====
 
 /// 对 `[x, y]` 形式的 JSON 坐标点原地施加仿射（非该形态的值不动）。
 fn affine_json_point(value: &mut Value, apply: &dyn Fn(f64, f64) -> (f64, f64)) {

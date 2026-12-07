@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// **`stroke_taper` 必须让墨量变小**（第 710 轮实测它反而大 8.7%）
-//  收锋的语义是「两头变细」⇒ 整笔墨面积必须**小于**不加 taper 的那一笔。
 //  用网格采样量面积（不数单列像素：dab 是 aspect=5.46 的椭圆，单列量不准）。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,14 +22,7 @@ const call = (tool, args) => fetch(`${base}/api/tools?doc=${doc}&token=${token}`
 
 const pts = [];
 for (let y = 150; y <= 250; y += 2) for (let x = 55; x <= 345; x += 2) pts.push([x, y]);
-// **★ 每次测量必须用**独立文档**** ✓（第 1356 轮；这条判据原先**污染了自己**）
-//   **⇒ 原错** ✗：`k0` 与 `k1` 建在**同一个 `doc`** 里 ⇒ 数 `k1` 时 **`k0` 的墨还在**
-//     ⇒ 于是「taper 的墨面积」其实是**两笔叠加** ⇒ 恒大于 `plain` ⇒
-//     ⇒ **判据把「正确行为」报成缺陷**，而那条缺陷被写进 `AGENTS.md` 与 known-red 名单 ✗
-//   **⇒ 实测（独立文档）**：`plain=5034`｜`taper=4447`｜比 **0.883** ⇒ **taper 确实让墨变小** ✓
-//   **⇒ ⇒ 这与第 916 轮那个「一个判据里多个 case 共用一个文档」是同一个坑** ⇒ 又一次 ✓
 const ink = async (layer, extra) => {
-  // **新文档**（每次一份 ⇒ 互不污染 ✓）
   const fresh = `${doc}_${layer}`;
   const made = await (await fetch(`${base}/api/documents`, {
     method: "POST", headers: { "content-type": "application/json" },

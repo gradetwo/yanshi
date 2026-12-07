@@ -1,19 +1,7 @@
 #!/usr/bin/env node
-// **★ 笔刷库缩略图必须是**真 PNG** ✗ ★**（2026-11-05 实测 ✓）
 //
-// **∴ 为什么需要这条判据** ✗：`generate-brush-previews.mjs` 的回退路径曾经把
-//   对象的 **`image/x-yanshi-raw`（RGBA 裸字节）**直接写成 `<name>.myb.png` ✓
-//   ⇒ 浏览器里显示 **30/185 个破图** ✓（`file` 说 `data`，开头 64 字节全 0 ✓）
-//   ⇒ 而生成脚本照样打印「生成 185 张 ✓」✗ —— **失败没有信号** ✓（本仓唯一的对手 ✓）。
 //
-// **∴ 判据（五条，都能红 ✓）**：
-//   ① `index.json` 在 ✓（不在 ⇒ 前提不成立 ⇒ exit 3，不冒充产品失败 ✓）
-//   ② 每个 `files` 映射到的文件都存在 ✓
-//   ③ 每个文件都是 **PNG**（magic `89 50 4E 47 0D 0A 1A 0A` ✓）
-//   ④ 每个 PNG 的 IHDR 宽高都 > 0 ✓（只认头 24 字节 ✓，不引依赖 ✓）
-//   ⑤ 目录里没有**没登记**的 `.png` ✓（文件名与 index 必须一致 ✓；多了 ⇒ 有孤儿 ✓）
 //
-// **变异**：把任意一张的前 8 字节清零 ⇒ ③ 红；删一张 ⇒ ② 红；多放一张没登记的 ⇒ ⑤ 红。
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 

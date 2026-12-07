@@ -192,7 +192,6 @@ fn silent_batch_draw_stroke_reports_nulls_with_a_note() {
     assert_eq!(made["ok"], json!(true), "{made}");
     let result = &made["calls"][0]["result"];
     assert_eq!(result["ok"], json!(true), "{result}");
-    // 五项字段在位（键存在）但为 null（不是缺失 ⇒ 调用方不用猜“支不支持”）。
     for key in [
         "painted_pixels",
         "painted_pixels_clipped",

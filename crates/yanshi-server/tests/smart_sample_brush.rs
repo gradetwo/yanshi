@@ -31,7 +31,6 @@ fn smart_sample_accepts_the_brush_argument_its_handler_reads() {
         .expect("create_document");
     let registry = registry();
     let mut ctx = context(&mut workspace);
-    // 参数不一定齐（ref／shape 是必填 ✓）—— **但失败原因不许是"不接受 brush"** ✓
     let response = registry.call(
         &mut ctx,
         "smart_sample",

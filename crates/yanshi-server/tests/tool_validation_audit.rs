@@ -46,7 +46,6 @@ fn bogus_id_cases() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             json!({"order": ["no_such_layer"]}),
             vec!["reference_not_found", "invalid_argument"],
         ),
-        // `reorder_objects` 先查图层存在（不存在 ⇒ reference_not_found）。
         (
             "reorder_objects",
             json!({"layer_id": "no_such_layer", "order": []}),
@@ -413,7 +412,6 @@ fn update_effect_on_wrong_object_type_points_to_the_right_tool() {
         &json!({"layer_id": "layer_1", "object_id": "fx_adjustment", "adjustment_type": "exposure", "params": {"ev": 0.2}}),
     );
     assert_eq!(adjustment["ok"], json!(true), "{adjustment}");
-    // update_adjustment 打 filter 对象 ⇒ 指路 update_filter。
     let wrong = registry.call(
         &mut ctx,
         "update_adjustment",
@@ -425,7 +423,6 @@ fn update_effect_on_wrong_object_type_points_to_the_right_tool() {
         detail.contains("请用 update_filter"),
         "报错必须指路：{wrong}"
     );
-    // update_filter 打 adjustment 对象 ⇒ 指路 update_adjustment。
     let wrong = registry.call(
         &mut ctx,
         "update_filter",
@@ -504,7 +501,6 @@ fn update_object_toggles_enabled_and_echoes_it() {
     // 缺省启用。
     let listed = registry.call(&mut ctx, "list_effects", &json!({}));
     assert_eq!(listed["effects"][0]["enabled"], json!(true), "{listed}");
-    // 停用 ⇒ 两处回显都变 false。
     let toggled = registry.call(
         &mut ctx,
         "update_object",
@@ -516,7 +512,6 @@ fn update_object_toggles_enabled_and_echoes_it() {
     assert_eq!(listed["effects"][0]["enabled"], json!(false), "{listed}");
     let got = registry.call(&mut ctx, "get_object", &json!({"object_id": "fx_bypass"}));
     assert_eq!(got["enabled"], json!(false), "{got}");
-    // 再启用 ⇒ 回来。
     let toggled = registry.call(
         &mut ctx,
         "update_object",

@@ -97,7 +97,6 @@ impl WasmKernel {
         match crate::brush::paint(request_json) {
             Ok(rgba) => rgba,
             Err(reason) => {
-                // **失败也要能说出为什么** ✓ —— 门面当年有这条通道 ✓，我第一版丢了它 ✗。
                 crate::brush::set_error(&reason);
                 Vec::new()
             }
@@ -185,25 +184,11 @@ impl WasmKernel {
     ///   **∴ `render_backend` ✗**：**本内核**实际**用了什么**✗（**∴ 那是**我们的行为** ✓）
     ///   ⇒ **★ 两者**绝不许混淆** ✗ ⇒ **∴ 否则**就是**假装** ✓ ★**** ✓✓
     pub fn backend_report_json(&self) -> String {
-        // **∴ 探测 `navigator.gpu` ✗**（**∴ 零新依赖 ✓）：
-        //   **∴ 用** `extern "C"` 声明**✗ ⇒ **∴ 不引入 `js-sys`／`web-sys`** ✓
-        //     ⇒ **∴ 于是**：**内核体积**几乎不受影响** ✓（**∴ 按第 591 轮裁定 ✓）★**** ✓✓
         let in_page = page_has_webgpu();
         json!({
-            // **∴ 实际后端 ✗**：**内核现在**就是 CPU** ✓（**∴ 不谎报 ✓）
             "render_backend": "cpu",
-            // **∴ 页面能力 ✗**：**与「**我们用了什么**」分开 ✓
             "webgpu_in_page": in_page,
-            // **∴ 我们用了 GPU 吗 ✗**：**恒 false** ✓（**∴ 如实 ✓）
             "webgpu_used_by_kernel": false,
-            // **★ 为什么没用（**三种情形要分开 ✓）✗ ★**（**第 482 轮 ✓）：
-            //   **∴ ①** 页面**没有** `navigator.gpu`**✗ ⇒ **∴ 那是**页面的能力问题** ✓
-            //   **∴ ②** **本次内核构建**没有 `gpu` feature**✗
-            //     ⇒ **∴ 那是**产物问题**✗（**∴ 第 480 轮**加了那个 feature ✓）
-            //       ⇒ **∴ 而**它**是**默认状态** ✓ ★**** ✓✓
-            //   **∴ ③** 有 feature**✗ ⇒ **∴ 那就**不是「**没接**」了**✗
-            //     ⇒ **∴ 而是**「**导出了，但前端还没调它**」 ✓
-            //       ⇒ **∴ 两者**绝不许混为一谈** ✓（**∴ 否则**又是含糊 ✓）★**** ✓✓
             "webgpu_unused_reason": if !in_page {
                 "navigator_gpu_absent"
             } else if !cfg!(feature = "gpu") {
@@ -467,7 +452,6 @@ pub fn quantize_reference_rgba(pixels: &[f32]) -> Vec<u8> {
     if count == 0 {
         return Vec::new();
     }
-    // **∴ 用一个**1×count 的缓冲**✗ ⇒ **∴ 走**与内核相同的量化 ✓**** ✓✓
     let mut buffer = yanshi_render::Buffer::new(0, 0, count as u32, 1);
     buffer.pixels_mut().copy_from_slice(&pixels[..count * 4]);
     buffer.to_rgba8_quantized(None)
@@ -509,9 +493,6 @@ mod tests {
         ] {
             let tile = kernel.render_region_rgba(x, y, w, h);
             let direct = kernel.render_region_direct_rgba(x, y, w, h);
-            // **这是判据，不是测量**（第 1341 轮 ✓）：两路**必须逐字节一致** ✓。
-            // 依据（2026-10-07 实测 ✓）：三个代表性区域（整幅 / 中段 / 小片）都是**差异 0 字节** ✓
-            // ⇒ 所以"改成走 tile 组合"是**安全的**，而这条断言就是那次改动的护栏 ✓。
             let first_diff = tile.iter().zip(direct.iter()).position(|(a, b)| a != b);
             let differing = tile
                 .iter()
@@ -650,7 +631,6 @@ mod tests {
 #[cfg(feature = "gpu")]
 #[wasm_bindgen]
 pub async fn gpu_probe_async() -> String {
-    // **∴ 用一条**最小 LUT**✗（**∴ 只为**建设备 ✓）
     let lut = yanshi_render::color::srgb_encode_table();
     match yanshi_gpu::Quantizer::new_async(&lut[..]).await {
         Ok(q) => json!({
@@ -684,7 +664,6 @@ pub async fn gpu_quantize_async(pixels: Vec<f32>, count: usize) -> Vec<u8> {
             return out;
         }
     }
-    // **∴ 回退 CPU ✗**（**∴ 与纯 CPU 路**逐字节相同** ✓）
     let mut buffer = yanshi_render::Buffer::new(0, 0, count as u32, 1);
     buffer.pixels_mut().copy_from_slice(&pixels[..count * 4]);
     buffer.to_rgba8_quantized(None)

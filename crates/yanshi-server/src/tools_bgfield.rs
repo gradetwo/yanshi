@@ -80,7 +80,6 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
             if f == 0.0 {
                 continue;
             }
-            // 先取出枢轴行（避免同时借用 `a` 的两行 ✗）
             let pivot: Vec<f64> = a[col].iter().skip(col).copied().collect();
             for (k, slot) in a[row].iter_mut().enumerate().skip(col) {
                 *slot -= f * pivot[k - col];
@@ -102,8 +101,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         .get("degree")
         .and_then(Value::as_u64)
         .unwrap_or(2)
-        // **`degree=0` 允许** ✓（第 1458 轮）：它只有常数项 ⇒ **等于"用掩膜外的均值填满"** ✓
-        //   ⇒ 这是个**合理的用途**（不要任何渐变、只要"和周围一致的平均色"）✗ 之前被 `clamp(1,3)` 挡掉 ✗
         .clamp(0, 3) as u32;
     let stride = args
         .get("sample_stride")
@@ -118,7 +115,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
 
     let (bx0, by0, bx1, by1) = parsed.bbox;
     let (mw, mh) = ((bx1 - bx0).max(1.0), (by1 - by0).max(1.0));
-    // **采样区**：掩膜 bbox 外扩 `margin` 倍 ⇒ 拟合有足够"环外"样本 ✓
     let mx = (mw * margin_frac).max(16.0);
     let my = (mh * margin_frac).max(16.0);
     let (doc_w, doc_h) = ctx
@@ -140,12 +136,8 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
     }
 
     let n = term_count(degree);
-    // 正规方程 AᵀA c = Aᵀb（每通道一套 b，共用 AᵀA ✓）
     let mut ata = vec![vec![0.0f64; n]; n];
     let mut atb = [vec![0.0f64; n], vec![0.0f64; n], vec![0.0f64; n]];
-    // **样本自身的波动**（第 1475 轮；外部 §224 提出「绝对阈值在低对比图上偏严」）
-    //   ⇒ 一个**绝对**灰度阈值不可能同时适合**高对比**与**低对比**的底 ✓
-    //   ⇒ ⇒ 所以同时报 `sample_std` 与**无量纲**的 `residual_ratio = rms / std` ✓
     let mut sum = [0.0f64; 3];
     let mut sumsq = [0.0f64; 3];
     let mut samples = 0usize;
@@ -157,7 +149,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         let gy = (idx / rw as usize) as f64;
         let dx = sx0 + gx + 0.5;
         let dy = sy0 + gy + 0.5;
-        // 只取**掩膜外**的像素 ✓（掩膜内是要被填掉的区域）
         if parsed.contains(dx, dy) {
             continue;
         }
@@ -221,7 +212,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         (sq[2] / samples as f64).sqrt(),
     ];
 
-    // **样本标准差**（总体，按通道）✓
     let sample_std = {
         let n_f = samples as f64;
         let mut sd = [0.0f64; 3];
@@ -232,22 +222,14 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         sd
     };
 
-    // **铺进掩膜内**：只在掩膜 bbox 内建图，掩膜外的像素**全透明**（这样 import_image 只覆盖掩膜 ✓）
     let (ow, oh) = (mw.ceil() as u32, mh.ceil() as u32);
     if ow == 0 || oh == 0 {
         return Err(crate::tools::err_detail!(InvalidArgument, "掩膜 bbox 为空".to_owned()));
     }
     let mut out = vec![0u8; (ow as usize) * (oh as usize) * 4];
     let mut filled = 0usize;
-    // **填出来的场是不是**几乎单色**（第 1451 轮；外部 `§222`）
-    //   **⇒ 为什么** ✗：他们报「对象存在但渲染空白」⇒ 我复现后发现**对象真的画了、画的是纯白**
-    //     ⇒ 因为**掩膜外的样本本来就是白的** ⇒ 拟合出 255 ⇒ `mean 255 / std 0` ⇒ **看起来像没画** ✗
-    //   **⇒ ⇒ 所以**：把"场几乎单色"这件事**说出来** ⇒ 调用方立刻知道"不是没画，是画成了单色" ✓
     let mut lo = u8::MAX;
     let mut hi = u8::MIN;
-    // **过冲被夹紧的像素数**（第 1470 轮；与 `field_uniform` 同一类诊断）
-    //   **⇒ 为什么** ✗：高阶多项式**会过冲** ⇒ 值可能 < 0 或 > 255 ⇒ 我**静默 clamp** ✗
-    //     ⇒ 调用方看到"填进去了"，却不知道**有多少像素被改过值** ⇒ 与 `§222` 同类 ✓
     let mut clamped = 0usize;
     for oy in 0..oh {
         for ox in 0..ow {
@@ -268,10 +250,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
                 for (k, r) in row.iter().enumerate().take(n) {
                     pred += coeffs[c][k] * r;
                 }
-                // **故意不采纳 clippy 的 `!(-0.5..=255.5).contains(&pred)`** ✗（第 740 轮实测）：
-                //   两种写法只在 **NaN** 上不同（`NaN < -0.5 ⇒ false`、`NaN > 255.5 ⇒ false` ⇒
-                //   现式**不把 NaN 记进 `clamped`**；而 `contains` 对 NaN 返回 false ⇒ 改写**会多记** ✓）。
-                //   本函数对 NaN 的既有语义是「**不算被夹回**」⇒ 现式才保得住 ✓（改完行为就变 ✗）。
                 #[allow(clippy::manual_range_contains)]
                 if pred < -0.5 || pred > 255.5 {
                     clamped += 1;
@@ -293,7 +271,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         return Err(crate::tools::err_detail!(InvalidArgument, "掩膜内没有一个像素（形状太小或不在画布内）".to_owned()));
     }
 
-    // 落成位图对象（与 import_image 同一条路径 ✓）
     let png = encode_png(ow, oh, &out).ok_or_else(|| {
         crate::tools::err_detail!(InvalidArgument, "PNG 编码失败".to_owned())
     })?;
@@ -302,11 +279,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         ctx,
         &json!({
             "layer_id": layer_id,
-            // **默认 id 必须**每次唯一** ✓（第 1448 轮修）
-            //   **⇒ 原缺陷** ✗：写死成 `bgfield_{doc}` ⇒ **同一文档第二次调用报「对象已存在」** ✗
-            //     ⇒ 于是"先试 degree 1 再试 3"这种**正常用法**直接失败 ✗（判据 ⑤ 当场抓到 ✓）
-            //   **⇒ 修法**：带上文档的 `head_seq`（单调递增 ⇒ 唯一）✓
-            //     调用方给了 `object_id` 就用它的 ✓
             "object_id": args
                 .get("object_id")
                 .and_then(Value::as_str)
@@ -327,12 +299,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
             "region": { "x": bx0, "y": by0, "width": ow, "height": oh },
         }),
     )?;
-    // **`import_image` 的失败必须**传播** ✓（第 1474 轮）
-    //   **⇒ 为什么** ✗：我原来把它的结果原样塞进 `placed` 就返回 `ok: true` ⇒
-    //     若它失败（图层类型不接受位图、blob 不可解码…）⇒ 我会**报成功而什么都没画** ✗
-    //     ⇒ 那正是 `§222` 那一类"静默"的另一种形状 ✓
-    //   **⇒ ⇒ 诚实说明**：**我构造不出**能触发它的 API 场景（矢量层实测也成功 ✓）⇒
-    //     所以这条是**防御性**的：**不触发则行为不变**，触发则**给出真实原因** ✓
     if placed.get("ok").and_then(Value::as_bool) != Some(true) {
         let why = placed
             .get("context")
@@ -342,7 +308,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         return Err(crate::tools::err_detail!(InvalidArgument, format!("拟合完成但**落位失败** ⇒ {why}（图层 {layer_id} 可能不接受位图对象）" )));
     }
 
-    // **`warnings` 必须在 `json!` 之前算好** ✗（`json!` 里不能写语句块 ⇒ 第 1470 轮又踩一次）
     let mut warnings: Vec<String> = Vec::new();
     if (hi.saturating_sub(lo)) < 2 {
         warnings.push(format!(
@@ -366,15 +331,10 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
     Ok(json!({
         "ok": true,
         "degree": degree,
-        // **生效值也报出来** ✓（第 1472 轮）：`sample_stride`/`margin` 被 `clamp` 时**原来静默** ✗
-        //   ⇒ 与 `degree` 一致（它本来就报**生效值**）⇒ 让调用方**看得见夹紧** ✓
-        // **改名成 `effective_*`** ✓（第 1478 轮；**外部的直觉**：`sample_stride`/`margin` 看起来像**输入**）
-        //   ⇒ 响应里它们是**生效值**（可能被夹紧过）⇒ 名字**必须**说清这一点 ✓
         "effective_sample_stride": stride,
         "effective_margin": margin_frac,
         "samples": samples,
         "residual_rms": [rms[0], rms[1], rms[2]],
-        // **相对残差（无量纲）** ⇒ 高对比与低对比**可比** ✓（第 1475 轮）
         "sample_std": [sample_std[0], sample_std[1], sample_std[2]],
         "residual_ratio": [
             if sample_std[0] > 1e-9 { rms[0] / sample_std[0] } else { 0.0 },

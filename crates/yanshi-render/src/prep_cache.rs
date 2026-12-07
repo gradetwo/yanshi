@@ -406,15 +406,12 @@ fn link_of(object: &Object) -> PrepChainLink {
 /// 缺失／已删、超深）⇒ `None`（今日原路径同样画不出东西，不缓存无害）。
 pub fn prep_key_for(state: &DocumentState, object: &Object) -> Option<PrepCacheKey> {
     // 无版本对象不缓存（与 `fp_cache` 同例）：版本是 data 的唯一覆盖信号，
-    // 没有它就不能断言"内容没变"（`?` 在此即"无版本 ⇒ 整键为 None"）。
     let _ = object.current_version.as_ref()?;
     let head = link_of(object);
     if object.object_type != ObjectType::Instance {
         return Some(PrepCacheKey::Plain(head));
     }
     // 快照路径：`sync_policy: none` 时 `resolve_instance` 先于链行走返回
-    // 快照（`data.snapshot`），master 后改不影响它 ⇒ 只跟自身。
-    // 无快照时 `resolve_instance` 返回 `None` ⇒ 不缓存。
     if object.data.get("sync_policy").and_then(Value::as_str) == Some("none") {
         if object.data.get("snapshot").is_some() {
             return Some(PrepCacheKey::InstanceSnapshot(head));
@@ -450,8 +447,6 @@ pub fn compute_prep_entry(state: &DocumentState, object: &Object) -> PrepEntry {
             Some((master_primitive, transform)) => {
                 transform_primitive(master_primitive, &transform)
             }
-            // **master 不可用（不存在/已删/成环）⇒ 什么都不画** ✓，
-            // 但**不报错** ✓：日志顺序允许先建实例后建 master ✓，补齐后自动恢复 ✓。
             None => Primitive::Unsupported {
                 reason: "实例的 master 当前不可用".to_owned(),
             },

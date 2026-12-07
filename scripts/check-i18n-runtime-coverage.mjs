@@ -1,47 +1,14 @@
 #!/usr/bin/env node
-// **运行期可见文案的英文覆盖：静态棘轮**（第 1381 轮 ✓）
 //
-// **⇒ 这类缺陷是怎么暴露的** ✗：CI 上 `browser-layer-lock.mjs` 红了 ——
-//   `refuseLockedLayer` 的 `log(…, "#c33")` 在英文模式下把整句中文写进了 `#stageNotice` 浮层 ✓。
-//   两个人肉修了那一句（补 `m42` ✓），而**同类还有一百来处** ✗ —— 它们**没有判据**，
-//   ⇒ 只能等下一次有人在浏览器里恰好切到英文、恰好触发那条错误 ✓（靠运气 ✗）。
 //
-// **⇒ 为什么 `#c33` / `forceNotice` 是「用户可见」** ✓（读实现，不是猜 ✓）：
 //   `viewer-app.js` 的 `function log(line, cls, forceNotice)` 里一行是
 //     `if (cls === "#c33" || forceNotice === true) stageNotice(line);`
-//   ⇒ 凡走 `#c33`（错误色）或显式 `forceNotice === true` 的行，**同时**写进 `#stageNotice` 浮层 ✓。
-//   而 `#stageNotice` 是**唯一**在 `#log` 折叠时仍一定看得见的报错去处 ✓（该函数自己的注释写着 ✓）。
-//   ⇒ 所以这三层里出现中文，`lang=en` 下就是**用户面前的中文** ✗。
-//   `stageNotice(<中文>)` 直调同理（它本身就是那块浮层 ✓）。
 //
-// **⇒ 静态解析，不开浏览器** ✓：判据只读两个资产文件 + 词表，结论与机器无关 ✓。
 //
-// **⇒ 判什么（三层，逐层打印计数）**：
-//   ① `log(<中文…>, …, "#c33")`  —— 中文且**没有任何词条覆盖** ⇒ 缺口 ✓
-//   ② `log(<中文…>, …, …, true)` —— `forceNotice === true`，同上口径 ✓
-//   ③ `stageNotice(<中文…>)` 直调，同上口径 ✓
-//   「被覆盖」= **整句**在 `I18N_EN_TEXT` 里 ✓，**或**能被 `viewer-app.js` 里某条 `mNN` 句式命中 ✓。
-//   ⚠ 只查 `I18N_EN_TEXT` ＋ `mNN`，**不查** `I18N_EN_ATTR` / `I18N_EN_ATTR_PATTERNS` ✗：
-//     那两张表由**属性路径**（`translateAttr`）消费 ✓，而这三层写的是**文本节点** ✓
-//     ⇒ 拿属性词条来「覆盖」文本是一句谎话（同 AGENTS.md「核对我们断的是同一个取值集合」✓）。
 //
-// **⇒ 拼了数据的句子怎么判**（这是本判据的关键 ✓，不许因为插值就跳过 ✗）：
-//   把 `+` / 模板串拆成**片段**：字面量原样拼 ✓，动态片段换成**占位 `1`** ✓
-//   （`1` 同时能被 `(\d+)` / `(\S+)` / `(.+)` 吃下 ✓）；
-//   动态片段**内部**出现的字符串字面量另算一种候选 ✓（`what || "这一步"` ⇒ 候选取 `"这一步"` ✓，
-//   这样 `m42` 的 `(画布上的一笔|移动对象|这一步)` 才配得上 ✓）。候选按笛卡尔积展开，上限 16 组 ✓。
-//   ⇒ 全部候选都配不上 ⇒ **缺口** ✓（不再有「因为插值所以判不了」的例外 ✓）。
-//   ⇒ 唯一进「动态」桶的是 **`log(message, "#c33")` 这种 arg0 里一个字符串字面量都没有** 的调用 ✓：
-//     它的文案在别处拼好（函数参数）⇒ 静态看不到 ⇒ 单独计数并**打印**出来 ✓，**不计入缺口** ✓（不静默丢 ✓）。
 //
-// **⇒ 棘轮** ✓：`UNCOVERED_CEILING` 是**判据自己造的期望值**（只许降 ✓），不是被测系统的数量
-//   （AGENTS.md「判据里的数字分两类」✓）。改它必须写理由 ✓（同 `check-index-html-byte-budget.mjs` ✓）。
 //
-// **⇒ 允许名单** `scripts/i18n-runtime-allowlist.txt`：只登记「确实是开发者可见、不该翻」的 ✓，
-//   每条必须带原因 ✓，且**过期就红** ✓（名单里指的缺口已经没了／覆盖了 ⇒ 删掉那一行 ✓；
-//   同 `check-pwa-local-params.mjs` 的「无过期条目」✓）。
 //
-// **⇒ 变异**（验它能红 ✓）：把 `UNCOVERED_CEILING` 减 1 ⇒ 退出码 1 ✓；还原 ⇒ 0 ✓。
 //
 // 用法：node scripts/check-i18n-runtime-coverage.mjs
 // 退出码：0 = 缺口 ≤ 棘轮且名单不过期｜1 = 缺口变多／名单过期或没写原因｜3 = 前提不成立（不可判）
@@ -53,21 +20,7 @@ const I18N = "crates/yanshi-http/assets/i18n.js";
 const ALLOWLIST = "scripts/i18n-runtime-allowlist.txt";
 
 // 棘轮上界（基线 2026-11-04：三层合计缺口 **135** 条 = `#c33` 131 ＋ `forceNotice` 4 ＋ `stageNotice` 0）。
-//   上一次是 136（`#c33` 132）⇒ 补 `m43`（`没有 WASM 内核，无法自检`）后降 1 ✓。
-// ⇒ 这个数**只许降** ✓：每修一批就把 `UNCOVERED_CEILING` 改到新的实测值 ✓。
-// ⇒ **要涨**必须①抬值 ②在提交信息里写清「谁涨了多少、为什么、打算什么时候修」✓
-//   —— 让膨胀**必须被看见** ✓（这就是本判据的全部目的 ✓，同 `check-index-html-byte-budget.mjs` ✓）。
-// 数它用 `I18N_COVERAGE_VERBOSE=1 node scripts/check-i18n-runtime-coverage.mjs`（清单条数就是它 ✓）。
-// 基线怎么来的：`browser-layer-lock.mjs` 红在锁定层那句（已补 `m42` ✓）⇒ 顺着 `log()` 的实现
-//   发现「`#c33` / `forceNotice` 都进 `#stageNotice` 浮层」⇒ 把那一类**全部**扫了一遍 ✓。
-//   ⇒ 与「105 行」的关系：那个数是**行**口径（`grep` 一行里同时有 `log(` 与 `#c33`，实测 111 行）；
-//     本条是**调用**口径（多行调用按 1 处算 ✓）⇒ 132 比 111 多出的部分是**跨行**的那几句 ✓。
 // 2026-11-05：PWA 打开"本地还没有的 doc"时要补写 `create_document`（否则内核认为文档 0×0、
-//   画布全白）⇒ 补写结果要留痕 ⇒ 新增一条 `#c33` 诊断日志 ⇒ 缺口 135→**136**。
-//   **∴ 为什么补词条而不抬棘轮 ✗**：本资产开头写明"日志与诊断**不翻译**（它们是给人看的长句）"✓
-//   ⇒ 这条注定进不了词表 ✓；而它带**动态尺寸/失败原因**（`1024×1024`、内核给的 detail ✓）
-//   ⇒ 也不适合造句式 ✓。**∴ 抬 1 条并留下理由**（判据自己的提示允许这条路 ✓）。
-//   **∴ 想把它降回去**：把那两条日志并进已有的「错误 …」通用形状，或等这批诊断统一改写。
 const UNCOVERED_CEILING = 136;
 
 const failures = [];
@@ -81,8 +34,6 @@ const undecidable = (why) => {
 };
 
 // ---------------------------------------------------------------- 源码扫描工具
-// 只做「够用」的扫描 ✓：字符串 / 模板串（含 `${}`）/ 注释 / 正则字面量 ✓。
-// ⇒ 不引第三方解析器（AGENTS.md 依赖原则 ✓ 这里收益不抵代价 ✓）。
 const isWordChar = (c) => /[A-Za-z0-9_$]/.test(c);
 
 function skipQuoted(src, i) {
@@ -165,9 +116,6 @@ function findCalls(src, name) {
       let k = j;
       while (k < src.length && /\s/.test(src[k])) k++;
       const before = prevSignificant(src, i);
-      // 调用点：名字后面紧跟 `(`，且前面不是 `.`（排除 `x.log(`）也不是 `function`（排除定义 ✓）
-      // ⚠ 判 `function` 要拿**上一个词** ✓ —— 拿「从上一个词末尾到这里的空白」只会得到空白 ✗
-      //   （那个 bug 让 `function stageNotice(text)` 的定义被当成调用点 ✓，第 1381 轮实测 ✓）
       if (word === name && src[k] === "(" && before !== "." && prevWord !== "function") {
         out.push({ start: i, argStart: k + 1, argEnd: matchParen(src, k), text: src.slice(i, k) });
       }
@@ -339,12 +287,9 @@ try { i18nSource = readFileSync(I18N, "utf8"); } catch {
   undecidable(`读不到 i18n 词条文件 ${I18N}`);
 }
 
-// `log()` 的定义必须真在，并且语义必须还是「#c33 / forceNotice ⇒ 浮层」✓
-//   ⇒ 这三条是本判据的**前提** ✓：少了任何一条，「这三层用户可见」就不再成立 ⇒ 应当判不了 ✓。
 const logDef = /function\s+log\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)\s*\)/.exec(viewer);
 if (!logDef) undecidable(`在 ${VIEWER} 里找不到 \`function log(line, cls, forceNotice)\` 定义`);
 const [, clsName, noticeName] = logDef;
-// ⚠ `{` 要按**花括号**配对（`matchParen` 只认圆括号 ⇒ 那会让 body 落到函数外面 ✗）
 const logBodyStart = viewer.indexOf("{", logDef.index);
 const logBodyEnd = skipBraced(viewer, logBodyStart);
 const logBody = viewer.slice(logBodyStart, logBodyEnd);
@@ -355,7 +300,6 @@ if (!new RegExp(`${clsName}\\s*===\\s*"#c33"`).test(logBody) ||
 const stageNoticeDef = /function\s+stageNotice\s*\(/.exec(viewer);
 if (!stageNoticeDef) undecidable(`在 ${VIEWER} 里找不到 \`function stageNotice(\`) 定义`);
 
-// 词表：真跑（不是正则抄一份 ✓）
 let tables;
 try {
   tables = new Function(`${i18nSource}\nreturn { TEXT: I18N_EN_TEXT, ATTR: I18N_EN_ATTR };`)();
@@ -368,7 +312,6 @@ if (!tables || typeof tables.TEXT !== "object" || tables.TEXT === null) {
 const exactDict = tables.TEXT;
 const attrDict = tables.ATTR && typeof tables.ATTR === "object" ? tables.ATTR : {};
 
-// `mNN` 句式表：从 `const mNN = /…/.exec(zh);` 抽出来当场 `new RegExp` ✓
 const patterns = [];
 {
   const re = /\bconst\s+(m\d+)\s*=\s*\//g;
@@ -415,8 +358,6 @@ for (const call of logCalls) {
   collect(call, isC33 ? "c33" : "force", args[0]);
 }
 for (const call of noticeCalls) {
-  // `log()` 肚子里那句 `stageNotice(line)` 是**通道本身** ✓ —— 它只是把 log 的那一行转过去，
-  //   文案归上面那一层管 ✓ ⇒ 这里跳过，不重复记一次（否则每个 `#c33` 行都会多出一条噪声 ✓）。
   if (call.start > logBodyStart && call.start < logBodyEnd) continue;
   const args = splitTopLevel(viewer.slice(call.argStart, call.argEnd), ",");
   if (args.length === 0) continue;
@@ -441,8 +382,6 @@ for (const record of records) {
   uncovered.push(record);
 }
 
-// 缺口指纹：`kind:hash8` —— **不用行号** ✗（行号会随无关改动漂移，内核 ② ✓）
-//   基线用 `candidates[0]`（= 全部动态槽取 `1` 的那一组，**最稳定**的一组 ✓）。
 const fingerprint = (record) =>
   `${record.kind}:${createHash("sha1").update(`${record.kind}|${record.candidates[0]}`).digest("hex").slice(0, 8)}`;
 for (const gap of uncovered) gap.key = fingerprint(gap);
@@ -473,8 +412,6 @@ const staleAllow = [...allowed.keys()].filter((key) => !gapKeys.has(key));
 const counted = uncovered.filter((g) => !allowed.has(g.key));
 
 // ---------------------------------------------------------------- 按原因分类
-// ⇒ 分类**只用来读**（给后续分批修的人看 ✓），不参与判定 ✓ —— 所以它宁可粗，不要假精确 ✓。
-// 分类的**顺序就是优先级** ✓（一句里可能同时出现「服务端」和「导出」，归到更靠前的那类 ✓）。
 const REASON_RULES = [
   [/内核|WASM|WebGPU|合成|指纹|自检/, "本地内核与渲染诊断"],
   [/导入|上传|介质|PSD 导入|示例画面/, "导入与上传"],

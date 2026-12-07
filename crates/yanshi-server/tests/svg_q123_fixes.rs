@@ -154,7 +154,6 @@ fn tag_fill(tag: &str) -> Option<[u8; 3]> {
     let rest = &tag[start..];
     let hex_len = rest.find('"')?;
     let hex = &rest[..hex_len];
-    // srgb_hex 会把 #rrggbb 压成 #rgb（每字节两 nibble 相等时 ✓）⇒ 两种都要认。
     if hex.len() == 3 {
         let mut out = [0u8; 3];
         for (i, slot) in out.iter_mut().enumerate() {
@@ -182,7 +181,6 @@ fn stroke_opacity_is_applied_once_not_twice() {
     let (w, _h, rgba) = export_png_pixels(&mut workspace, "doc_q3", "q3");
     let idx = (180 * w as usize + 240) * 4;
     let center = [rgba[idx], rgba[idx + 1], rgba[idx + 2]];
-    // 平台 alpha = 1 − (1 − 0.5)^4 = 0.9375（spacing 0.25 ⇒ 覆盖数 K = 4 ✓）。
     // 双算时单 dab alpha 变 0.25、平台 0.6836、中心是 (219, 156, 156)。
     let expected = mix_bytes([200, 40, 40], [255, 255, 255], 0.9375);
     assert_eq!(expected, [204, 81, 81], "公式锚点先自检：{expected:?}");
@@ -210,7 +208,6 @@ fn flatten_opacity_flattens_stroke_tiers_cumulatively() {
             "压平后的 path 不许再带 fill-opacity（会被 sRGB 二次混合）：{tag}"
         );
     }
-    // 第 1 层（环）：A₁ = 单 dab 0.5；第 2 层（平台）：A₂ = 0.9375（累积 ✓）。
     let ring = tag_fill(&tags[0]).expect("环层应有 fill");
     assert_rgb_near(
         ring,
@@ -225,7 +222,6 @@ fn flatten_opacity_flattens_stroke_tiers_cumulatively() {
         1,
         "平台层累积压平色",
     );
-    // 不压平 ⇒ 保留 fill-opacity 形式（现状不许被压平逻辑顺手改掉 ✓）。
     let (_raw, svg_raw) = export_svg_text(&mut workspace, "doc_q1", "q1raw", false);
     let raw_tags = path_tags(&svg_raw);
     assert_eq!(raw_tags.len(), 2, "{raw_tags:?}");
@@ -240,7 +236,6 @@ fn flatten_opacity_flattens_stroke_tiers_cumulatively() {
 fn flatten_opacity_uses_the_real_backdrop() {
     let mut workspace = workspace();
     make_doc(&mut workspace, "doc_q1b", 480, 360);
-    // 整幅蓝矩形垫底（文档背景仍是白 ⇒ 若误用背景字段会得到白底压平色 ✗）。
     let rect = call(
         &mut workspace,
         "doc_q1b",
@@ -309,7 +304,6 @@ fn flatten_opacity_shape_stays_exact() {
     assert_eq!(rect["ok"], json!(true), "{rect}");
     let (exported, svg) = export_svg_text(&mut workspace, "doc_q1s", "q1s", true);
     assert_eq!(exported["shapes_flattened"], json!(1), "{exported}");
-    // 背景 rect 也是 <rect> ⇒ 按坐标找形状那个（x="40" ✓）。
     let start = svg.find("<rect x=\"40\"").expect("应有形状 rect 元素");
     let tag = &svg[start..svg[start..].find("/>").map(|i| start + i + 2).unwrap()];
     assert!(

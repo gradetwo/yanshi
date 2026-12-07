@@ -156,7 +156,6 @@ fn list_atoms_total_agrees_with_stroke_log_total() {
     let log = stroke_log(&mut workspace, json!({"limit": 10}));
     assert_eq!(log["total"], json!(1), "{log}");
 
-    // 缺省视图：draw 笔没有 `source` ⇒ 全被藏掉（既有行为，本期不动）。
     let atoms_default = call(&mut workspace, "list_atoms", json!({"limit": 10}));
     assert_eq!(atoms_default["total"], json!(0), "{atoms_default}");
     assert_eq!(

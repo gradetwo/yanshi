@@ -27,10 +27,8 @@ pub(super) fn write_import_psd(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     })?;
     let bytes = ctx.workspace.store().get(&parsed)?;
     let (width, height, rgba) = yanshi_render::psd::decode_psd(&bytes).map_err(|error| {
-        // **原样回报解析器的原因** ✓ —— 它已经写得足够具体 ✓（"位深 16 不支持" 之类 ✓）。
         crate::tools::err_detail!(InvalidArgument, format!("PSD 解析失败：{}", error.message))
     })?;
-    // **blob 先行** ✓：先把合成图写进存储 ✓，再提交引用它的原子 ✓。
     let composite = ctx.workspace.store().put(&rgba)?;
     let mut import_args = json!({
         "layer_id": args.get("layer_id").cloned().unwrap_or(Value::Null),
@@ -83,7 +81,6 @@ pub(super) fn write_import_psd(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
 ///   ＋ **∴ 合成图 ✗**：**用 `render_region_raw`（**整幅 ✓）**—— **∴ 与 PSD 惯例一致 ✓
 ///     （**"能被 Photoshop 打开"至少要有它 ✓）★
 pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **∴ 先把要用的字段**拷成自有值** ✗ 再放开对文档的可变借用** ✓（**渲染要可变 ✓）★
     /// **∴ 一层要用的字段 ✗**（**`clippy::type_complexity` ✓）★
     /// （**`id ✗ name ✗ 类型 ✗ 可见 ✗ 不透明度 ✗ 混合 ✗ 父 ✗ z` ✓）★
     type LayerRow = (
@@ -118,27 +115,23 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
         (state.width, state.height, rows)
     };
     let bbox = yanshi_core::Bbox::new(0.0, 0.0, f64::from(doc_w), f64::from(doc_h));
-    // **∴ 逐层单渲 ✗ 组不渲**（**组自己没有像素 ✓）★
     let mut pixels: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
     let mut rendered_layers = 0usize;
     for (id, _name, kind, _visible, _opacity, _blend, _parent, _z) in &snapshot {
         if kind.contains("group") {
             continue;
         }
-        // **∴ 渲染要 `&mut` ✗ 所以用 `document_mut`**（**`document` 给的是 `&` ✓）★
         let document = ctx.workspace.document_mut(&ctx.doc_id)?;
         let (w, h, rgba) = document.render_region_layer_rgba(bbox, id)?;
         debug_assert_eq!((w, h), (doc_w, doc_h));
         pixels.insert(id.clone(), rgba);
         rendered_layers += 1;
     }
-    // **∴ 合成图（**整幅 ✓）★
     let composite = {
         let document = ctx.workspace.document_mut(&ctx.doc_id)?;
         let (_w, _h, rgba) = document.render_region_raw(bbox)?;
         rgba
     };
-    // **∴ 组装自有类型的图层树 ✗**（**∴ 服务端**不许出现 `ag-psd` 的类型** ✓ ★
     //   —— **∴ 库被关在 `yanshi_render::psd` 里 ✓ 换库不波及工具层 ✓）★★
     let make_layer = |id: &str,
                       name: &str,
@@ -165,7 +158,6 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
             children: kids.unwrap_or_default(),
         }
     };
-    // **∴ 组的成员从顶层摘出来 ✗ 挂到组的 children 上** ✓（**Phase 1：一层 ✓）★
     let group_ids: Vec<String> = snapshot
         .iter()
         .filter(|(_, _, kind, ..)| kind.contains("group"))
@@ -186,16 +178,6 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
             _ => children_of.entry(String::new()).or_default().push(layer),
         }
     }
-    // **★★★ roots 必须**按 z 序**生成 ✗ 不能"先所有组 ✗ 再所有顶层"** ✓ ★★★**
-    //   ＋ **∴ 我第一版就是这么写的 ✗**（**一个循环挑组 ✗ 另一个循环挑顶层 ✓）**
-    //     ⇒ **∴ 于是**：**组**掉到最底层**（**红层反而在上面 ✓）★
-    //       ＋ **∴ 症状极具误导性 ✗**：**导回来以后**组内那一层在合成里**看不见** ✓
-    //         （**∴ 被**它上面的默认图层**压住 ✓ ✗ 而**它自己**有内容** ✓）
-    //         ＋ **∴ 我先后改了**only_layer ✗ 组属性 ✗ z 槽位 ✗ 三处
-    //           **∴ 数字**一字不差（25.80／49.0% ✓）⇒ **∴ 说明**都没动到这个顺序** ✓
-    //             ＋ **∴ 教训 ✗**：**症状在同一处反复出现而不变 ⇒ **先怀疑**没被改到的那一环** ✓ ★★★
-    //   ＋ **∴ 现在 ✗**：**按 z 序**走一遍 snapshot**✗ 遇到组就**把它收集好的 children 一起带出** ✓
-    //     ＋ **∴ 是别人孩子的层跳过**（**它们已经在组里了 ✓）★
     let mut roots: Vec<yanshi_render::psd::PsdOutLayer> = Vec::new();
     for (id, name, kind, visible, opacity, blend, parent, _z) in &snapshot {
         let is_child_of_group = parent
@@ -236,7 +218,6 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
     // **出参 path 形态**（设计文档第 4 章 4.2/4.5）：给了 `output_path` 就把同一份
     // 字节再落一份到磁盘（守卫与 export_png 共用 `guarded_output_path`），
     // 响应只多 `path`/`mime_type`/`overwritten` 三个元数据字段，不回字节；
-    // 不给 ⇒ 响应与旧行为逐字一致（blob_hash + yanshi:// url）。
     if let Some(raw_path) = optional_str(args, "output_path") {
         let target = guarded_output_path(&raw_path)?;
         let overwritten = target.exists();
@@ -260,7 +241,6 @@ pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
         crate::tools::err_detail!(InvalidArgument, format!("PSD 图层树解析失败：{}", error.message))
     })?;
     let prefix = optional_str(args, "name_prefix").unwrap_or_default();
-    // **∴ z 序接在**现有图层之后**✗ 按 PSD 顺序自下而上** ✓ ★
     let mut next_z = {
         let state = document_state(ctx)?;
         state
@@ -292,21 +272,7 @@ pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
             }
         }
     }
-    // **★★★ z 序要**按 PSD 的层序**✗ 不是遍历顺序** ✓ ★★★**（**第 253 轮实测修 ✓）
     //
-    // **∴ 我第一版错在哪 ✗**：**按**遍历顺序**逐个 +1**✗（**组 → 它的子层 → 下一个顶层 ✓）
-    //   ＋ **∴ 于是**：**组内子层拿到的 z **比后一个顶层还小** ✗
-    //     ⇒ **∴ 它**被那个顶层盖住** ✓★
-    //   ＋ **∴ 症状极具误导性 ✗**：**层本身**有内容**（**用"把导回来的文档再导出一次
-    //     ＋ ImageMagick 拆层"证明 ✓）✗ 而**合成里看不到** ✓
-    //       ⇒ **∴ 差点误判成"像素没导进来"** ✓（**∴ 实际是**叠放次序** ✓）★★
-    //   ＋ **∴ 现在 ✗**：**每个顶层占一个**槽**（间距 `ROOT_SLOT` ✓）
-    //     ＋ **∴ 子层留在**自己组的槽内**（`组的 z + 1 …` ✓）**
-    //       ⇒ **∴ "组那一段"整体落在 PSD 给它的位置** ✓ 且**组内顺序也保住** ✓ ★★
-    // **∴ 试过又撤回的方案（**记下来 ✓）✗**：**给顶层留**大间距**（如 1024 ✓）
-    //   让子层待在槽里** ✗ ⇒ **∴ 实测**数字**一字不差** ✓
-    //     （**∴ 因为**渲染只看**相对次序** ✗ 而两种编号的相对次序**完全一样** ✓）
-    //       ⇒ **∴ 撤回 ✗ 只留连续编号** ✓ ★★
     fn walk(
         ctx: &mut ToolContext<'_>,
         nodes: &[yanshi_render::psd::PsdLayerNode],
@@ -324,7 +290,6 @@ pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
             } else {
                 "raster"
             };
-            // **∴ 这一层自己的 z ✗**：**子层要用它当基准 ✓** ★
             let node_z = *next_z;
             write_create_layer(
                 ctx,
@@ -339,11 +304,7 @@ pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
             *next_z += 1;
             if node.is_group {
                 stats.groups += 1;
-                // **★★★ 组也要设属性 ✗ ★★★**（**第 253 轮实测修 ✓**）
                 //   ＋ **∴ 我第一版只对**非组**设了 opacity／visible／blend** ✗
-                //     ⇒ **∴ 于是**：**导回来的组**恒定 100%／可见** ✓
-                //       ＋ **∴ 被**往返判据**抓住 ✗**：**平均通道差 25.8（**正好差一倍 ✓）★★
-                //         ⇒ **∴ 教训 ✗**：**"**组只建不设**"**看起来无害 ✗ 实则**丢属性** ✓ ★★★
                 write_update_layer(
                     ctx,
                     &json!({
@@ -356,7 +317,6 @@ pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
                 )?;
             } else {
                 stats.layers += 1;
-                // **∴ 属性 ✗**：**不透明度／可见性／混合模式**（**映射已保证词表合法 ✓）★
                 write_update_layer(
                     ctx,
                     &json!({
@@ -397,13 +357,6 @@ pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
             }
             stats.names.push(name);
             if !node.children.is_empty() {
-                // **∴ 子层用自己的计数器 ✗ 从"组的 z + 1"开始 ✗ 步长 1** ✓
-                //   ⇒ **∴ 它们**不会跑到下一个顶层的上面去** ✓ ★★
-                // **∴ 连续编号 ✗**：**组的子层接着它往下编** ✓
-                //   ＋ **∴ 为什么不再用大间距 ✗**：**实测 ✗** **间距 1024 ⇒ **红层变淡**
-                //     （`[238,189,189]` ✗ 源是 `[220,30,30]` ✓）⇒ **∴ 怀疑**渲染器的
-                //       **三段分解**（"**层的 opacity 决定**上方**各层透不透**" ✓）
-                //       **对 z 的**连续性**有预期** ✓ ⇒ **∴ 改用连续编号后复验** ✓ ★★
                 let mut child_z = node_z + 1;
                 walk(
                     ctx,

@@ -1,24 +1,9 @@
 #!/usr/bin/env node
-// **★ 服务端真字体：`list_fonts` ＋ `draw_text{font:<族名>}`（字体方案 Phase 3 ✓）★**（**第 254 轮 ✓）
 //
-// **∴ 现状（**读代码 ✓）✗**：**内核只把 `font` 字段**存进对象数据**✗
-//   ＋ **∴ 渲染时**无论什么值都用内嵌的 16×16 位图图集**✗（**`font_atlas::Atlas::builtin()` ✓）
-//     ⇒ **∴ 于是**：**服务端（**MCP／无头 ✓）**选字体**完全没有效果** ✓ ★★
 //
-// **∴ Phase 3 的设计（**不碰内核 ✗ 不让 wasm 背依赖 ✓）★**：
-//   **∴ 服务端**自己栅格化**（`fontdb` 枚举 ＋ `ab_glyph` 光栅化 ✓）⇒ 产出位图 ⇒ `import_image`** ✓
-//     ⇒ **∴ 与 Phase 1 的 Web 路径**完全同构** ✓（**∴ 内核与 wasm 一行不改 ✓）★★
 //
-// **∴ 判什么（**四条 ✓）★**：
-//   ① `list_fonts` 能列出**至少两支**可用字体（**∴ 判据**自己从它挑**✗ 不写死族名 ✓）★
-//   ② 同一个字符串 ✗ 用**两支不同**的真实字体画 ⇒ **墨迹指纹必须不同** ✓ ★★★
-//   ③ 两次都**真的画上了**（**∴ 否则"都画不上"也会相同 ⇒ 假绿 ✓）★
-//   ④ `font:"builtin"` **仍然可用** ✗ 且与真字体**不同**（**∴ 老路径零回归 ✓）★
 //
-// **∴ 变异（**能红的根据 ✓）✗**：**把 `font` 参数忽略掉（**永远走内置图集 ✓）
-//   ⇒ **∴ ② 立刻红** ✓
 //
-// **∴ 本判据**不做**什么 ✗**：**不判**字形好不好看**✗ **不判**具体字体文件 ✓**（**只判"参数真的起作用" ✓）★
 //
 // 用法：node scripts/tool-draw-text-font.mjs <base-url>
 const base = process.argv[2];
@@ -55,11 +40,7 @@ const main = async () => {
     process.exit(3);
   }
 
-  // **① 枚举系统字体** ✓
   const fonts = await call(doc, token, "list_fonts", {});
-  // **★ 约定：**缺功能 ⇒ **红（exit 1）**✗ 不是"判不了"（退 3）** ✓ ★**（**第 254 轮自查修 ✓）
-  //   ＋ **∴ 为什么 ✗**：**退 3 的意思是"**判据自己跑不了**✗ 而不是"**产品还没做** ✓
-  //     ＋ **∴ 若**这里退 3 ✗ ⇒ **∴ 缺 `list_fonts` 这件产品缺口**会**蒙混过关** ✓ ★★
   if (!fonts || fonts.ok !== true) {
     console.error(`❌ ① 服务端没有字体枚举入口（list_fonts 不成立：${JSON.stringify(fonts).slice(0, 180)}）`);
     process.exit(1);
@@ -72,7 +53,6 @@ const main = async () => {
     process.exit(3);
   }
 
-  // **∴ 取墨迹指纹 ✗**（**∴ 按对象 bbox 取样 ✗ 只数墨 ✓ 不看整幅 ✓）★
   const fingerprintOf = async (objectId) => {
     const objects = await call(doc, token, "list_objects", {});
     const target = ((objects && (objects.objects || objects.items)) || []).find(
@@ -117,12 +97,6 @@ const main = async () => {
     return { replied, measured };
   };
 
-  // **★★★ 不能只试"排序后的头两支" ✗ ★★★**（**第 254 轮实测 ✓）
-  //   ＋ **∴ 踩到的坑 ✗**：**我原来取 `unique[0]`／`unique[1]`**✗ **而**这台机器上前两支是
-  //     `AR PL KaitiM Big5` 与 `AR PL KaitiM GB`**✗ —— **同一设计的不同编码** ✓
-  //     ⇒ **∴ 它们画 "FontAB" **真的逐字节相同**✓ ⇒ **∴ 判据**误报"font 没生效"** ✓ ★★
-  //   ＋ **∴ 所以 ✗**：**最多试 6 支 ✗ 只要出现**两种以上**指纹就算"参数真的起作用"** ✓
-  //     ＋ **∴ 而**变异（忽略 font ✓）⇒ **六支全同 ⇒ 只有 1 种 ⇒ 仍然红** ✓ ★★★
   const samples = unique.slice(0, 6);
   const drawn = [];
   for (let i = 0; i < samples.length; i += 1) {
@@ -150,7 +124,6 @@ const main = async () => {
     console.error(`❌ ${bad.length} 项没成立：${bad.join("｜")}`);
     process.exit(1);
   }
-  // **∴ 成功文案要**如实**✗ 不能说"头两支不同"**✓（**∴ 它们可能真是同一设计 ✓）★
   console.log(
     `✓ 服务端真字体生效：试了 ${samples.length} 支出现 ${distinct.size} 种不同墨迹，builtin 仍可用且与它们不同`,
   );

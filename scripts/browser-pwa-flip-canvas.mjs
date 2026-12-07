@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 //
-// **★ 总超时守卫 ✗ ★**：浏览器/CDP 起不来时本判据会一直等 ⇒ 超时**报「自己跑不了」并退 3**。
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -9,19 +8,9 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 120000));
 __judgeTimeout.unref();
 
-// **PWA 的 `flip_canvas`（整幅左右翻）必须真的翻** ✓（2026-11-05）
 //
-// **∴ 守的是什么** ✗：本地层以前**没有这条路由** ✓（`not_implemented_locally` ⇒ 501）
-//   ⇒ 创作者/Agent 在只有浏览器的部署里**翻不了画布** ✓（服务端有、本地没有 = 三方缺口 ✓）。
 //
-// **∴ 三条断言（每条都能单独变红 ✓）**：
-//   ① **翻之前**：墨在**左半边**（`left > right`）✓ —— 前提，不成立就不可判 ✓；
-//   ② **翻之后**：墨搬到**右半边** ✓（`right > left`）且总量基本不变（≥ 九成 ✓，
-//      镜像不会增减墨 ⇒ 少一大截说明整块被裁掉了 ✓）；
-//   ③ **日志里真有 `flip_canvas` 原子** ✓ —— 不是"画布被别的东西重画了一遍"✓。
 //
-// **∴ 为什么不用"两次截图逐字节相等"** ✗：镜像后的画布与"逐字节取反"不是同一件事 ✓
-//   （抗锯齿、坐标取整都会差 ✓）⇒ 判**搬没搬过去**才是这条路由的语义 ✓。
 //
 // 用法：node scripts/browser-pwa-flip-canvas.mjs <viewer-url>
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
@@ -81,7 +70,6 @@ if (!kernelReady) {
   process.exit(3);
 }
 
-// **墨的左右分布** ✓：按"非背景像素"数，左右各一半视口 ✓。
 const HALVES = `(() => {
   const b = document.getElementById("board");
   const ctx = b.getContext("2d");
@@ -112,7 +100,6 @@ const paint = await evaluate(`(async () => {
   const size = document.getElementById("size");
   if (size) size.value = "40";
   await new Promise((r2) => setTimeout(r2, 250));
-  // **竖着画在左半边** ✓（镜像后左右可分辨 ✓；上下不受影响 ✓）。
   fire("pointerdown", 0.22, 0.25);
   for (let i = 1; i <= 10; i += 1) {
     fire("pointermove", 0.22, 0.25 + 0.05 * i);
@@ -174,7 +161,6 @@ if (!after || after.total <= 200) {
   }
 }
 
-// ③ **日志里真有那个原子** ✓
 const atoms = await evaluate(`(async () => {
   try {
     const log = await window.yanshiCallTool("get_log", {});

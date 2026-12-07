@@ -1,18 +1,8 @@
 #!/usr/bin/env node
-// **`medium_stroke` 的 `texture`：声明必须是**数字 0..1**，且只有 `oil` 真的用它**（第 1412 轮）
 //
-// **⇒ 外部的请求** ✗：「我从错误信息里看到 `texture` 存在，但文档没写取值」⇒ **我去查，发现更糟：**
-//   · spec 里声明成 **`String`** 且说明写着「**暂不支持**（只接受缺省/smooth）」✗
-//   · 而实现一直按**数字**读：`args.get("texture").and_then(Value::as_f64)` ⇒ **然后 clamp(0,1)** ✗
-//   ⇒ **所以「声明」与「实现」不符** ⇒ 传 `"smooth"` 会被当成 None（数字读失败）⇒ **静默变 0** ✗
 //
-// **⇒ 断什么**：
 //   ① `GET /api/tools` 里 `medium_stroke.texture` 的类型**必须是 number**（不是 string）
-//   ② 传 `"smooth"`（旧说明暗示的取值）⇒ **必须被拒**（`ok=false`），不许静默当 0
-//   ③ **`oil` 的产物随 `texture` 改变**（0 vs 1 的导出字节不同 ✓）
-//   ④ **打印**其余五种介质是否改变（实测**都不变** ⇒ 这是**能力边界**，如实打印，不断言）
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 

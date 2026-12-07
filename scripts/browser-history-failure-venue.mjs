@@ -1,42 +1,12 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **判据：历史卡（`#history`）与撤销/重做在失败时，必须说清「哪条路 + 哪个码」** ✓。
 //
-// **抓的是哪一类缺口** ✓（第七轮效果卡 ⑩b/⑩d 的**同族第四、五格** ✓）：
-//   ① **历史卡那一格** ✗：`refreshHistory()` 的失败分支只念
 //        `读取失败：` + `value.error_code || "unknown"`
-//      ⇒ 与服务端回执**同卡不同话** ✗ —— 同一份回执在效果卡上带责任归属（`读取失败（服务端）：…` ✓），
-//        在历史卡上却是**裸码** ✓ ⇒ 用户分不清"服务端读不到"还是"本机没这端点" ✓；
-//   ② **撤销/重做那两句** ✗（`:4456` / `:4482` 附近）：同样只读 `error_code` ✓
-//      ⇒ 回执若把码放在 `error`（本地那一臂的格子名 ✓）⇒ 日志念成「撤销失败：unknown」✗
-//      —— **页面自己把答案丢了** ✓（`failureCode()` 两个格子都读 ✓，同一文件里就有 ✓）。
-//   **⇒ 本判据喂的是"真的失败回执"** ✓ 不是文案抽查 ✗：在**任何页面脚本之前**给
-//      `window.fetch` 包一层桩（`Page.addScriptToEvaluateOnNewDocument` ✓，与
-//      `browser-layer-lock` 同一条手法 ✓ —— 第 6 轮实测 `Fetch.enable` **一条都拦不到** ✗），
 //      只拦三个工具：`get_log`／`undo_last`／`redo_last` ✓，其余原样转发 ✓。
-//      **桩自己也被检查** ✓：命中次数当**前提** ⇒ 一次没接到 ⇒ `exit(3)` ✓ 不冒充产品绿 ✗。
 //
-// **钉住的八件事**（⓪~⑦ ✓）：
-//   ⓪ 前提：桩注入成功且**真的接到** `get_log` ✓；历史卡在「历史」tab 里**可见** ✓
-//      （折叠卡里的字对用户等于没说 ✗）；撤销按钮**可用**（夹具那一笔真在服务端算数 ✓）
-//      ⇒ 拿不到任何一条 ⇒ 判据自身失效 ⇒ `exit(3)` ✓；
-//   ① `get_log` 失败 ⇒ 卡上那句**逐字**是 `读取失败（服务端）：intercepted_read_failure` ✓
-//      —— 带 venue ✓、带**具体码** ✓；红的就是现在那句 `读取失败：intercepted_read_failure` ✗
-//      （同一句话在**本地那一臂**也得跟着变 ⇒ 这是 `refusalVenue()` 的活 ✓ 不是写死"服务端" ✓）；
-//   ② 那句里**不许出现** `unknown` ✓（回执明明给了码 ✓）；
-//   ③ 撤销失败（回执把码放在 `error` ✓ 本地那一臂的形状 ✓）⇒ `#log` 某行含
-//      `撤销失败：intercepted_undo_failure` ✓ 且全日志**不含** `撤销失败：unknown` ✗；
 //   ④ 同一颗按钮在**不注入**时**真的能撤**（撤销成功那行 + 判据自己问 `get_undo_status`
-//      数字 1→0 ✓）⇒ 证明 ③ 测的就是那条真路径 ✓ 不是给按钮伪造的失败 ✓；
-//   ⑤ 重做失败同理（`重做失败：intercepted_redo_failure` ✓ 不含 `unknown` ✗）；
-//   ⑥ 撤掉注入 ⇒ 点「重新读取」⇒ 列表**真有行** ✓ 卡上那句话**退场** ✓（失败态不是钉子 ✗）；
-//   ⑦ 英文模式 ⇒ **整句**是 `Read failed (the server): intercepted_read_failure` ✓
-//      且**零汉字** ✓（`m40` 词条 `viewer-app.js:14086` 已在 ✓ 本轮只借它 ✓ 不新增；
-//      `m19` 的裸句 `Read failed: …` 正是红的那一半 ⇒ ① 与 ⑦ 合起来把"venue 不许丢"钉死 ✓）。
 //
 // **口径**：导航 URL 钉死 `render=server` ✓（本条测的是走服务端那条路 ✓）；自建文档 ✓
-// （夹具＝一层 ＋ 一块填充 ⇒ 历史里有原子、撤销计数＝1 ✓，跑完不碰别的文档 ✓）；
-// 前提取不到 ⇒ `exit(3)` ✓（AGENTS.md：环境问题不许判成产品红 ✓）。
 //
 // 用法：node scripts/browser-history-failure-venue.mjs <viewer-url> [cdp-port]
 import { setTimeout as sleep } from "node:timers/promises";
@@ -139,11 +109,8 @@ async function evaluate(expression) {
 }
 
 // ---------- 注入桩：只拦 get_log / undo_last / redo_last ----------
-// **为什么拦在 `window.fetch`** ✓：`callTool` → `fetchOrLocal` → `fetch` 是产品的真路径 ✓
 // （`fetchOrLocal` 里只读工具会做"网络优先 + 本地兜底"✓ 而桩回的是**成功的 HTTP 200** ⇒
 //  走进它自己的 `response.json()` ⇒ **它就是一次普通的工具失败** ✓ 与真实服务端回执同形 ✓）。
-// **`get_log` 的失败开关跨重载** ✓：英文那一臂要重新导航一次 ✗ ⇒ 桩从 `localStorage` 记的
-// `"0"/"1"` 里读 ✓（缺省＝失败 ✓）⇒ 恢复那一臂改成 `"0"` 即可 ✓ 不必拆桩重装 ✓。
 const KEY = "yanshiJudgeFailGetLog";
 const STUB_SOURCE = `(() => {
   const KEY = ${JSON.stringify(KEY)};
@@ -273,7 +240,6 @@ async function waitFor(regex, tries = 80) {
   return await logText();
 }
 
-// ③ 撤销失败：回执把码放在 `error`（本地那一臂的格子名）⇒ 页面必须念出来 ✓
 await evaluate(`(() => { window.__judgeStub.failUndo = true; return 1; })()`);
 const undoClick = await clickTool("undo");
 if (undoClick !== "clicked") premiseFail("找不到撤销按钮");
@@ -292,7 +258,6 @@ if (/撤销失败：unknown/.test(String(afterUndoFail || ""))) {
   bad("③ 全日志里仍有「撤销失败：unknown」", String(afterUndoFail || "").slice(-200));
 }
 
-// ④ 同一颗按钮在**不注入**时真的能撤 ⇒ ③ 测的就是真路径 ✓（判据自己问服务端要数字 ✓）
 await evaluate(`(() => { window.__judgeStub.failUndo = false; return 1; })()`);
 await clickTool("undo");
 const afterUndoReal = await waitFor(/已撤销 \d+ 笔/);
@@ -322,7 +287,6 @@ if (!redoFailLine) {
   ok("⑤ 重做失败念的是「重做失败：intercepted_redo_failure」✓");
 }
 
-// ---------- ⑥ 撤掉注入 ⇒ 列表真的回来 ----------
 await evaluate(`(() => {
   localStorage.setItem(${JSON.stringify(KEY)}, "0");
   window.__judgeStub.failGetLog = false;

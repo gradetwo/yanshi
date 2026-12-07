@@ -108,20 +108,15 @@ impl Default for McpOptions {
         Self {
             root: None,
             assets_dir: Some(std::path::PathBuf::from("assets")),
-            // 缺省不是用户给过的 ⇒ `false`（`parse_args` 在 CLI / 环境变量给值时才置 `true` ✓）。
             assets_dir_explicit: false,
             doc_id: "default".to_owned(),
             width: 1024,
             height: 1024,
-            // **缺省 = `default` 常用集** ✓（Wang 2026-10-24 裁定：「增加一个 default
             // 作为和 ALL 区分，ALL 包含系统所有功能和工具，default 只包含常用的」✓）：
-            // = `Profile::DEFAULT`（Core/History/Changeset/Retouch/Annotation/Collab/Conflict/Structure + Photo）✓。
-            // `--profile all` 仍是全量（`IMPLEMENTED`）✓，与缺省不再同义 ✓。
             profiles: Profile::DEFAULT.to_vec(),
             wait_for_render: true,
             wait_budget_ms: 500,
             inline_images: true,
-            // **默认关** ✓（用户裁定 ✓）—— 判据 `mcp-watch-external` 的**负对照**就靠这一格 ✓。
             watch: false,
         }
     }
@@ -190,8 +185,6 @@ impl McpOptions {
                 other => return Err(format!("未知参数 {other}")),
             }
         }
-        // **优先级：CLI > 环境变量 > 缺省 `"assets"`** ✓ —— 环境变量只在 CLI
-        // 没给 `--assets-dir` 时生效（`Default` 已给缺省 `"assets"` ✓）。
         if !assets_dir_from_cli {
             if let Ok(env_dir) = std::env::var("YANSHI_ASSETS_DIR") {
                 if !env_dir.is_empty() {
@@ -250,14 +243,7 @@ impl Server {
     pub fn new(options: McpOptions) -> Result<Self, String> {
         let settings = DocumentSettings::default();
         let workspace = match &options.root {
-            // **回退必须留痕**（第 1440 轮审计）：文档注释承诺「给出警告」而原来没给 ⇒
-            // 静默降级。with_file_store 失败 ⇒ 记住 root 和原因，
-            // 走 diagnostics 环（`log_lines` 可取）＋ stderr 两处可见 ✓。
             //
-            // **P-13：写锁冲突不回退内存** ✓ —— `Conflict` 只能出自写锁
-            // （`with_file_store` 里其它失败都是 `ResourceExhausted` ✓）⇒
-            // 第二进程若静默回退内存 ✓，它的写就全丢了 ✓（比"重复原子"更坏的
-            // 静默丢数据 ✗）⇒ 直接启动失败，让调用方看见 ✓。
             Some(root) => match Workspace::with_file_store(root.clone(), settings.clone()) {
                 Ok(workspace) => workspace,
                 Err(err) if err.code == yanshi_core::ErrorCode::Conflict => {
@@ -273,11 +259,7 @@ impl Server {
             },
             None => Workspace::in_memory(settings),
         }
-        // **与 HTTP 用同一个默认** ✓：内置纹理随仓库与发行包走 ✓。
         // **这条正是"MCP 与 Web 都要能用"的落法** ✓ —— 两边都经**工具层** ✓ ⇒ 结果一致 ✓。
-        // **与 HTTP 用同一个解析器** ✓（真实用户报告 ✓：相对路径 `assets` 换个工作目录就找不到 ✓）。
-        // **找不到 ⇒ 启动失败** ✓（B3 ✓）：`--no-assets` 不存在于 MCP 侧，
-        // 资产目录是必需品 ⇒ `None` 没有"显式不要"的合法情形 ✓。
         .with_assets_dir(match yanshi_server::service::resolve_assets_dir(
             options.assets_dir.clone(),
             options.assets_dir_explicit,
@@ -289,9 +271,6 @@ impl Server {
             }
             (None, note) => return Err(note),
         });
-        // **启动即记一行** ✓：MCP stdio 模式的 stderr 会被客户端丢掉 ✗ ⇒
-        // 这一行是"这个进程是什么时候、以什么身份起来的"的**唯一**证据 ✓，
-        // 会随下一次 `collect_diagnostics` 一起交出去 ✓。
         yanshi_server::diagnostics::log_line(format!(
             "{SERVER_NAME} {SERVER_VERSION} 启动（commit {}，root={}，doc={}，profiles={:?}，wait_for_render={}）",
             option_env!("YANSHI_COMMIT").unwrap_or("unknown"),
@@ -449,33 +428,23 @@ impl Server {
             .unwrap_or(&self.options.doc_id)
             .to_owned();
         // **自己建文档的工具不替它预建** ✗（真实缺陷 ✓ 2026-10-06 ✓）：
-        // 这里原先**无条件**按 CLI 默认尺寸（`--width/--height`，缺省 1024×1024 ✓）
         // `open_or_create` 参数里的 `doc_id` ✓ ⇒ `new_document` 想建的"全新 id"到工具里
         // **已经存在** ✗ ⇒ 工具走"打开"分支 ✓ ⇒ 尺寸被丢掉（实测恒 1024×1024 ✗），
-        // 新 id 还被报成 `opened:true` ✗。判据见 `tests/stdio.rs` ✓。
         // 判据由工具自己声明 ✓（`ToolSpec::creates_own_document` ✓）—— 一处定义 ✓。
         let pre_create = !self
             .registry
             .get(name)
             .is_some_and(|spec| spec.creates_own_document());
         // **只读工具不替调用方建文档** ✓（第 636 轮；外部 `report.md` 的 D10 ✓）
-        //   ⇒ 拼错的 `doc_id` 会**建出一份空文档再回它** ✗（审计会被误导读成"画是空的" ✓）
-        // **默认文档仍按需创建** ✓，只拦"点名了别的 id 且它不存在"的情形 ✓（外部 D10 ✓）
         if pre_create
             && self.workspace.document(&doc_id).is_none()
             && doc_id != self.options.doc_id
             && !self.registry.get(name).is_some_and(|spec| spec.mutating)
         {
-            // **走 `open_document` 的错误出口** ✓（内存没有 ⇒ 它会去磁盘找 ⇒ 都没有 ⇒
-            // `reference_not_found` ✓）——与下面 `open_or_create` 失败**同一条回执形状** ✓
             if let Err(error) = self.workspace.open_document(&doc_id) {
                 return Ok(tool_error(&error.to_response()));
             }
         }
-        // **B6：写路径建文档要回显** ✓：`open_or_create` 之前快照存在性（内存或磁盘任一存在即真 ✓，
-        //   见 `Workspace::document_exists` ✓）—— 返回值（`&mut Document`）不带新建／打开信息 ✓，
-        //   只能调用前快照 ✓。`new_document`／`import_project`（`pre_create == false`）跳过 ✓：
-        //   它们自带 `created`／`opened`，入口不覆盖 ✓。
         let existed = pre_create && self.workspace.document_exists(&doc_id);
         if pre_create {
             let spec = yanshi_server::NewDocument::new(
@@ -491,18 +460,11 @@ impl Server {
             }
         }
 
-        // **让"显式点名的文档"成为会话活跃文档** ✓（用户报告 2.2 ✓ 会话级上下文锁定 ✗）：
-        // 老行为是"每次都回落到 CLI 的 `--doc`"✗ ⇒ `new_document(second)` 之后 **仍画在 first** ✗
-        // （判据 `scripts/mcp-document-switch.mjs` 用**磁盘**复现过 ✓：图层落在 `first/atoms.jsonl` ✗）
-        // ⇒ 客户端画第二幅只能**重启进程** ✗，与"MCP 是常驻服务"的设计初衷相悖 ✓。
         // 现在：只要这次调用**显式**给了 `doc_id` ✓（`new_document` ✓、或任何带该参数的工具 ✓），
-        // 它就**粘住**成为后续调用的缺省 ✓ —— 这同时给了报告建议③一个可用的"切换"手段 ✓。
         if arguments.get("doc_id").and_then(Value::as_str).is_some() {
             self.options.doc_id = doc_id.clone();
         }
 
-        // **事实必须在借出 `&mut self.workspace` 之前收齐** ✓（否则 `self.workspace.len()`
-        // 会与那次可变借用冲突 ✓ —— 编译器替我们挡住了一次"边借边读" ✓）。
         let open_documents = self.workspace.len();
         let facts = yanshi_server::SurfaceFacts {
             surface: "mcp".to_owned(),
@@ -540,7 +502,6 @@ impl Server {
         .with_owner(true)
         .with_wait_for_render(self.options.wait_for_render, self.options.wait_budget_ms)
         // **告诉工具层"这个面是什么"** ✓：`collect_diagnostics` 的 build/config/extra 全从这里来 ✓
-        // ⇒ 包内条目与 HTTP 面**不会漂移** ✓（各写一份必然漂移 ✗）。
         .with_diagnostics_facts(facts);
 
         let mut result = self.registry.call(&mut context, name, &arguments);
@@ -642,12 +603,6 @@ pub fn tool_result(value: Value, inline_images: bool) -> Value {
                 map.remove("image");
             }
         }
-        // **★ 每项里的图也要交出去** ✓（外部复测 `QX-G01` ✓）★
-        //   ⇒ **∴ 他们实测**✗**：`swatch_brush_strokes` 在 stdio 下**3 个 URL、0 个 image 块**✗**
-        //      ⇒ **∴ 而**单刷 `brush_preview(include_image=true)` **返回 1 个 image 块**✓**
-        //   ⇒ **∴ 根因**✗**：**∴ 这里**只从**顶层**✗ 取图**✗** ⇒ **∴ 而** `swatch` 的图在**每项**✗ 里**✗** ✓✓
-        //   ⇒ **∴ 那**正是**「**跨层级**」**✗（**∴ 第 10 条 ✓**）：**∴ 顶层**没有**✗** ≠ **每项**没有**✗**
-        //   ⇒ **∴ 所以**：**∴ 顶层取不到**✗ 时**✗** ⇒ **∴ 再看**每项**✗** ⇒ **∴ 有上限**✗（**∴ 不塞爆响应 ✓**）
         if content.is_empty() {
             const MAX_ITEM_IMAGES: usize = 8;
             for item in text_value
@@ -674,7 +629,6 @@ pub fn tool_result(value: Value, inline_images: bool) -> Value {
                     .unwrap_or("image/png");
                 content.push(json!({"type": "image", "data": data, "mimeType": mime}));
             }
-            // **∴ 交出去了就要**说清**✗**：**∴ 每项**的 `image` **移走**✗（**∴ 不然体积翻倍 ✓**）
             if !content.is_empty() {
                 if let Some(list) = text_value.get_mut("swatches").and_then(Value::as_array_mut) {
                     for item in list.iter_mut() {
@@ -692,9 +646,6 @@ pub fn tool_result(value: Value, inline_images: bool) -> Value {
             }
         }
     }
-    // **诊断包要作为 MCP 的二进制内容块交出去** ✓（与 `image` 同一条规矩 ✓）：
-    // `archive_base64` 是 zip 的全部字节 ✓ ⇒ 转成 `resource` 内容块 ✓（`blob` 就是 base64 ✓），
-    // 并从 text 里**移走** ✓ —— 不然同一条消息里它要出现两遍 ✓（响应体积翻倍 ✗）。
     if let Some(archive) = text_value
         .get("archive_base64")
         .and_then(Value::as_str)
@@ -773,9 +724,6 @@ fn top_level_request_id(prefix: &[u8]) -> Option<Value> {
         }
         i
     }
-    // i 指向开引号；返回（内容起，内容止，闭引号后）。截断、裸控制字符 ⇒ None。
-    // 注意：`\"` 与 `\\` 各越 2 字节 ⇒ 转义引号不会误当终结符；`\uXXXX` 里的数字不含
-    // 引号 ⇒ 不用特殊处理（`\"` 已是最危险的情形）。
     fn string_span(bytes: &[u8], mut i: usize) -> Option<(usize, usize, usize)> {
         if bytes.get(i) != Some(&b'"') {
             return None;
@@ -797,7 +745,6 @@ fn top_level_request_id(prefix: &[u8]) -> Option<Value> {
         }
         None
     }
-    // 把一段字符串内容里的转义解开；非法转义、非法 hex ⇒ None。
     fn unescape(span: &[u8]) -> Option<String> {
         let mut out: Vec<u8> = Vec::new();
         let mut i = 0usize;
@@ -834,7 +781,6 @@ fn top_level_request_id(prefix: &[u8]) -> Option<Value> {
         }
         String::from_utf8(out).ok()
     }
-    // 跳过一个 JSON 值（i 指向值首）；截断 ⇒ None。对象/数组按括号计数，串内括号不算。
     fn skip_value(bytes: &[u8], mut i: usize) -> Option<usize> {
         i = skip_ws(bytes, i);
         match bytes.get(i)? {
@@ -881,7 +827,6 @@ fn top_level_request_id(prefix: &[u8]) -> Option<Value> {
             }
         }
     }
-    // 解析 id 值：字符串或整数；小数/指数/字面量/截断 ⇒ None。
     fn parse_id_value(bytes: &[u8], i: usize) -> Option<Value> {
         match bytes.get(i)? {
             b'"' => {
@@ -947,20 +892,12 @@ pub fn serve<R: Read, W: Write>(
     mut writer: W,
     options: McpOptions,
 ) -> std::io::Result<()> {
-    // **P-20：父死子死** ✓（看门线程，见上 ✓）。
     #[cfg(unix)]
     spawn_parent_watchdog();
-    // **先把 `--watch` 需要的东西取出来** ✓（`Server::new` 会把 `options` **拿走** ✗ ⇒ 之后就取不到了 ✓）。
     let watch_on = options.watch;
     let watch_root = options.root.clone();
     let watch_doc = options.doc_id.clone();
     let mut server = Server::new(options).map_err(std::io::Error::other)?;
-    // **★ `--watch`（2026-10-15 ✓）：每行处理前先看原子日志有没有前进 ✓ ★**
-    //   **语义** ✓（用户裁定）：别的进程直接往 `docs/<doc>/atoms.jsonl` 追加的内容，本进程也要看得见 ✓；
-    //     **增量解析** ✓（`TailFollower` 只读新增的那段 ✓）；冲突**最后写赢** ✓；**不监视 blob** ✗。
-    //   **落地** ✓：轮询到前进 ⇒ **重载该文档**（磁盘当真相 ✓）——
-    //     不走"增量折叠" ✗，理由是 `seq` 一致性 ✗（见 `Workspace::reload_document` 的文档 ✓）。
-    //   **默认关** ✗：`options.watch == false` 时**一行都不多做** ✓（判据的负对照就靠这一格 ✓）。
     let mut follower: Option<yanshi_core::watch::TailFollower> = None;
     if watch_on {
         if let Some(root) = watch_root.clone() {
@@ -972,18 +909,9 @@ pub fn serve<R: Read, W: Write>(
         }
     }
     let mut reader = BufReader::new(reader);
-    // **每行必须有长度上限** ✓（第 739 轮；外部审计 S-08）
-    //   **⇒ 缺陷**：`reader.lines()` **无上限** ✗ ⇒ 一个不带换行的 10 GB 输入就能让
-    //     MCP 进程**把内存吃光** ✓（HTTP 层早有 `read_line_bounded` 的 64 KiB 口径 ✓，
-    //     两条路**一道门有锁、一道没有** ✓ —— 本仓反复吃过的「两条路径漂移」✓）。
-    //   **⇒ 判据**：超限的一行 ⇒ 丢弃该行并写一条 JSON-RPC 错误回执
     //     （码 -32600，文案说清 65536 上限与"拆成更小的 batch"），serve 继续循环、不退出
     //     （P-1，paint-fix-p3）；排空本身另设丢弃上限，行尾一直不来才返回 Err
     //     （`mcp_line_cap`）。
-    //   **⇒ 回执 id**：以前只能写 null（整行已丢）⇒ 按 id 等回执的客户端永远等不到它
-    //     ⇒ 静默挂起（2026-10-29 成本重测实测）；真实请求的 id 总在行首，前 64 KiB
-    //     已缓冲 ⇒ 从前缀里取顶层 id 放进回执（取不到时仍回 null，与旧行为一致）。
-    //   **⚠ 不用 `reader.lines()`** ✓：它在超限前就已经把整行读进内存了 ✗。
     const MAX_LINE: usize = 64 * 1024;
     // **P-1（paint-fix-p3）**：超限行的丢弃上限 —— 排空剩余字节时行尾一直不来也不能无限等；
     // 超过该量仍无行尾时返回 Err（进程退出，旧行为只留给这种病态输入）。
@@ -1028,8 +956,6 @@ pub fn serve<R: Read, W: Write>(
             break;
         }
         if over_limit {
-            // 超限行的 id 以前只能写 null（整行已丢）⇒ 按 id 等回执的客户端永远等不到它
-            // ⇒ 静默挂起；但 id 总在行首，前 64 KiB 已缓冲 ⇒ 从前缀里取顶层 id 放进回执，
             // 取不到（无 id / 垃圾行）时仍回 null，与旧行为一致。
             let reply_id = top_level_request_id(&bytes).unwrap_or(Value::Null);
             let response = json!({
@@ -1047,12 +973,10 @@ pub fn serve<R: Read, W: Write>(
             continue;
         }
         let line = String::from_utf8_lossy(&bytes).into_owned();
-        // **每行之前**先 poll 一次 ✓（`serve` 是"轮到我们了"的地方 ✓，不需要额外线程 ✓）。
         if let Some(tail) = follower.as_mut() {
             if let Ok(polled) = tail.poll() {
                 if !polled.atoms.is_empty() || polled.skipped > 0 {
                     let doc_id = watch_doc.clone();
-                    // 失败也不致命 ✓（下一行还会再试 ✓）；但**不吞掉**：写进 stderr ✓。
                     if let Err(error) = server.workspace_mut().reload_document(&doc_id) {
                         eprintln!("yanshi-mcp --watch: 重载 {doc_id} 失败: {error}");
                     }
@@ -1114,9 +1038,6 @@ mod tests {
         let tools = response["result"]["tools"].as_array().unwrap();
         // **不要硬编码工具数量** ✗ —— 本轮新增 `replace_object_data` 时，
         // 这里写死的 27 直接让测试变红 ✓，而它真正想守的是"MCP 暴露的工具与注册表一致" ✓。
-        // 因此改成两条**真正的**断言：与注册表逐一对应 ✓，以及一个宽松的下界（防止空列表假过 ✓）。
-        // **缺省 profile = `default` 常用集** ✓（Wang 2026-10-24 裁定 ✓）
-        //   ⇒ **∴ 对照基准**也要是** `Profile::DEFAULT` ✓（与 `McpOptions::default()` 同一份组成 ✓）。
         let registry: Vec<String> =
             yanshi_server::ToolRegistry::with_profiles(yanshi_server::Profile::DEFAULT.as_ref())
                 .tools()
@@ -1541,7 +1462,6 @@ mod tests {
     /// 变异（删掉 `log_line` 那一步）⇒ 本测试红 ✓。
     #[test]
     fn file_store_fallback_warns_instead_of_failing_silently() {
-        // root 指到一个**普通文件**：`FileStore::open` 想在其下建目录 ⇒ ENOTDIR ⇒ 失败。
         let root = std::env::temp_dir().join(format!(
             "yanshi-mcp-fallback-{}.not-a-dir",
             std::process::id()
@@ -1577,7 +1497,6 @@ mod tests {
     #[test]
     fn write_lock_conflict_fails_startup_instead_of_falling_back_to_memory() {
         // 一个还活着的子进程的 pid：写进锁文件，模拟另一进程持有这个 root。
-        // （只杀自己拉起的测试进程，绝不碰其它进程 ✓。）
         let mut child = std::process::Command::new("sleep")
             .arg("30")
             .spawn()
@@ -1587,7 +1506,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".yanshi-write.lock"), format!("{live_pid}\n")).unwrap();
-        // `unwrap_err` 不能用：它要求 `Server: Debug`，而 `Server` 没派生它 ✓。
         let error = match Server::new(McpOptions {
             root: Some(root.clone()),
             doc_id: "doc_locked".to_owned(),
@@ -1689,7 +1607,6 @@ mod tests {
                 ]
             }),
         );
-        // A6 不变：有子调用失败 ⇒ isError 真、顶层 ok 假、text 块保留。
         assert_eq!(result["isError"], json!(true));
         assert_eq!(result["content"][0]["type"], json!("text"));
         let text_receipt = text_of(&result);

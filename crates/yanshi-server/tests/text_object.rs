@@ -91,8 +91,6 @@ fn draw_text_renders_pixels_at_the_given_position() {
         "文本应从给定位置 (10,10) 开始（实测首个有墨像素在 ({fx},{fy})）"
     );
     // 单字符 5×7、scale=1 的 'A' 共 18 个像素 —— 注意要在**文字所在位置**取样
-    //（我第一次把取样框开在原点，得到 0 ✗，又是一次度量位置写错）。
-    // 取 5px 宽的框 ⇒ 只含 'A'（'B' 从 x≈15 开始；我第一次用 8px 宽把 'B' 也框进来了 ✗）。
     let (one, _) = ink(&mut workspace, 10.0, 10.0, 5.0, 8.0);
     assert_eq!(
         one, 18,
@@ -172,12 +170,8 @@ fn cjk_text_renders_through_the_embedded_atlas() {
         fx >= 8 && fy >= 8,
         "CJK 文本应从给定位置开始（实测首个有墨像素在 ({fx},{fy})）"
     );
-    // 三个字 × 16×16 格（size 32 ⇒ 图集缩放 `round(32/16) = 2` ⇒ 每字 32×32 ✓）。
     //
     // **行为有意改变（已显式改写）** ✓：此前 render 分支先把磅值换算成 5×7 的缩放
-    // （`round(size/7) = 5` ✓）再交给图集 ✓，图集又按 16 除一次 ⇒ 实际缩放恒为 1 ✓，
-    // 三个字只画出 **182** 个像素 ✗（子 agent 报的"字号对 CJK 无效" ✓）。
-    // 修复后图集按 `round(32/16) = 2` ✓ ⇒ 实测 **728** ✓（约 4 倍，与缩放平方一致 ✓）。
     assert!(
         (600..900).contains(&count),
         "三个 CJK 字的像素数应在实测量级内（实际 {count}；修复前是 182 ✓）"
@@ -215,7 +209,6 @@ fn text_stays_an_editable_object() {
     let (before_count, _) = ink(&mut workspace, 0.0, 0.0, 200.0, 96.0);
     assert!(before_count > 0, "先画出文本（前置条件）");
 
-    // 用 `supersede` 换掉对象的数据 —— 这是设计规定的"修改内容"机制 ✓。
     let atom = Atom::new(
         AtomKind::Supersede,
         "human:web",
@@ -244,7 +237,6 @@ fn text_stays_an_editable_object() {
     );
     assert!(after_count > 0, "替换后的 CJK 文本应渲染出像素");
 
-    // ② 对象类型仍是 `text` ✓（不是位图补丁）⇒ 文字保持可编辑 ✓。
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_objects", &json!({}))
@@ -284,8 +276,6 @@ fn replace_object_data_edits_text_through_the_tool() {
             &mut ctx,
             "draw_text",
             &json!({"layer_id": "L", "object_id": "t_tool",
-                    // 用**红色**：本文件的 `ink` 助手数的是红色像素 ✓
-                    //（第一版写成蓝色 ⇒ 前置条件直接为 0 ✗，又一次度量口径不一致 ✓）。
                     "data": {"text": "AB", "font": "builtin", "size": 21.0,
                              "color": {"r": 255, "g": 0, "b": 0, "a": 255},
                              "position": [8.0, 8.0], "align": "left"}}),
@@ -313,7 +303,6 @@ fn replace_object_data_edits_text_through_the_tool() {
         "工具替换文本数据后渲染应改变（此前 {before_count}，之后 {after_count}）"
     );
 
-    // 对象仍是 `text` ✓（可编辑 ✓），且对象 id 未变 ✓（是"替换数据"而不是新建对象）。
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_objects", &json!({}))
@@ -356,7 +345,6 @@ fn replace_object_data_validates_its_arguments() {
         &json!({"object_id": "x", "data": 3}),
     );
     assert_eq!(wrong_type["ok"], json!(false), "{wrong_type}");
-    // 不存在的对象：由折叠层按"无孤儿引用"拒绝 ✓。
     let missing_object = registry.call(
         &mut ctx,
         "replace_object_data",

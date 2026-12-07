@@ -127,7 +127,6 @@ fn export_either_succeeds_fully_or_fails_without_a_trace() {
     );
     if ffmpeg_available() {
         assert_eq!(result["ok"], json!(true), "{result}");
-        // atoms = create + layer + 6 shape = 8；step 2 ⇒ 帧点 {2,4,6,8} = 4 帧。
         assert_eq!(result["frames"], json!(4), "{result}");
         assert_eq!(result["job_status"], json!("committed"), "{result}");
         let bytes = std::fs::metadata(&out).unwrap().len();
@@ -326,7 +325,6 @@ fn e2e_real_encode_matches_probe_and_stage_renders() {
     );
     assert_eq!(exported["ok"], json!(true), "{exported}");
 
-    // atoms 共 12；frame_every=7 ⇒ 抓帧点 {7, 12}：第 1 帧 = 阶段一终局，第 2 帧 = 全终局。
     let video = dir.join("process.mp4");
     let result = call(
         &mut workspace,
@@ -365,7 +363,6 @@ fn e2e_real_encode_matches_probe_and_stage_renders() {
         "时长应 ≈ 2 帧 / 30fps：{duration}"
     );
 
-    // 内容对位：视频帧均值 ≈ 对应阶段 PNG 均值（H.264 有损 ⇒ 用宽松界）。
     let stage_mean = png_mean_rgb(&std::fs::read(&stage_png).unwrap());
     let final_mean = png_mean_rgb(&std::fs::read(&final_png).unwrap());
     let frame0 = frame_mean_rgb(&video, 0, &dir);
@@ -452,7 +449,6 @@ fn e2e_thousand_atom_document_timing() {
     );
     let elapsed = started.elapsed();
     assert_eq!(result["ok"], json!(true), "{result}");
-    // atoms = 1 + 1 + 1100 = 1102；step 10 ⇒ floor(1102/10)=110 个整点 + 终局 = 111 帧。
     assert_eq!(result["frames"], json!(111), "{result}");
     assert_eq!(result["elapsed_ms"], result["elapsed_ms"], "{result}");
     eprintln!(
@@ -515,7 +511,6 @@ fn export_timelapse_receipt_carries_segment_ms() {
         json!({"path": out.display().to_string(), "frame_every": 2}),
     );
     assert_eq!(result["ok"], json!(true), "{result}");
-    // atoms = create + layer + 6 shape = 8；step 2 ⇒ 帧点 {2,4,6,8} = 4 帧。
     assert_eq!(result["frames"], json!(4), "{result}");
     let elapsed = result["elapsed_ms"]
         .as_u64()
@@ -537,7 +532,6 @@ fn export_timelapse_receipt_carries_segment_ms() {
         json!(0),
         "MCP 路无原子级 shrink ⇒ shrink_ms 恒为 0：{result}"
     );
-    // **P-14：五段账补齐** ✓ —— `scale`/`write` 在 MCP 路不存在 ⇒ null（不编数字冒充 ✓）。
     // 先断键存在：缺键时 `result[field]` 也会返回 Null，单断 `is_null()` 是安慰剂。
     for field in ["scale_ms", "write_ms"] {
         assert!(

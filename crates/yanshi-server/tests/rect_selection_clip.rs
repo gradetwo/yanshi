@@ -103,10 +103,6 @@ fn every_shape_the_renderer_supports_can_be_created() {
             "sel_lasso",
             json!({"kind": "lasso", "points": [[4, 4], [40, 4], [40, 40]]}),
         ),
-        // **`path` 不在这一条里** ✓：它要求被引用的对象**本身是 `kind=path`** ✓
-        //   （`draw_shape` 建的 ✓）⇒ 那一支已由 `path_data_a1` 的
-        //   `selection_by_object_id_matches_inline_and_errors_explicitly` 覆盖 ✓
-        //   （它在我把 `path` 补进名单之后就是绿的 ✓）。
     ] {
         let mut ctx =
             ToolContext::new(&mut workspace, "doc_shapes", "human:1", "s").with_owner(true);

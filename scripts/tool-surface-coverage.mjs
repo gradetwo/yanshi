@@ -1,26 +1,12 @@
 #!/usr/bin/env node
-// **三个面的覆盖面对账**（第 803 轮）：服务端 `/api/tools`（注意：它反映的是起服时的 profile，
-// CI 里起的是缺省服务 ⇒ 它是**缺省面**，不是全量面；全量面要另取 `--profile all`，见下面全量面注释）✓、
-// MCP 各 profile ✓、
 // 以及查看器实际调用的工具 ✓ —— 各自**实际暴露了什么**，而不是"应该一致"✓。
 //
-// **为什么需要它** ✗（第 802 轮的实测 ✓）：
-//   ① `MCP ⊆ HTTP` 这个方向是干净的 ✓（MCP 独有 = 0 ✓），但**反过来差 68 个** ✓ ——
-//      即 `profiles: ["core"]` 只暴露了 136 个里的 **一半** ✗，而 Web 查看器**真的在调**其中一批
 //      （`clone_stamp` / `heal_stamp` / `smudge` / `liquify_pinch` / `create_mask` / `create_selection` /
-//       `duplicate_layer` / `create_annotation` / `checkpoint` ✓）⇒ **同一份文档，人能做、Agent 看不到** ✓；
-//   ② `Profile::Core` 的数量注释与文档头都写着「27 个」✗，而**实际是 68 个** ✓；
-//   ③ **没有任何判据在对账"覆盖面"** ✗ ⇒ ①② 长期无人发现 ✓。
 //
-// **判据（每条都能红 ✓）**：
 //   ① `MCP ⊆ HTTP`：任何 profile 里出现的工具，都必须在 `/api/tools` 里 ✓；
 //   ② **每个 profile 单独启用时，必然包含 core 的全部工具** ✓（`with_profiles` 总是并入 Core ✓）；
-//   ③ **声明 profile 集合必须与判据覆盖的集合一致** ✓（`/api/tools` 多出一个新 profile ⇒ 红 ✓，
-//      否则新 profile 会**静默不被对账** ✗ —— 与"判据静默不运行"同一类病 ✓）；
 //   ④ **源码里每一处「核心层 … N 个」都必须等于实际 core 数量** ✓（今天两处都写 27 ⇒ 修好后为 68 ✓）；
-//   ⑤ **打印每个面的覆盖面** ✓ —— 让"绿"带上"覆盖了多少" ✓（第 800 轮的规矩 ✓）。
 //
-// 用法：node scripts/tool-surface-coverage.mjs <server-base>   （runner 会给 <base> <doc> <token> ✓）
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
@@ -32,9 +18,7 @@ const TOOLS_RS = "crates/yanshi-server/src/tools.rs";
 let bad = 0;
 const fail = (message) => { bad += 1; console.log("  ✗ " + message); };
 
-// **二进制新鲜度检查** ✓（第 514 轮实测）：判据用 `--list-tools` 读的是 **已编好的** 二进制，
 // 若它比 `tools.rs` 旧，判据会读到**过期**的工具清单 —— 我为此连续误判三轮（89 vs 90）。
-// ⇒ 过期就用**退出码 3** 报出来（与"产品失败"区分开 ✓）。
 {
   const { statSync } = await import("node:fs");
   try {
@@ -57,26 +41,17 @@ const toolsFor = (profiles) => {
   return { set: new Set(JSON.parse(out).tools.map((t) => t.name)), raw: JSON.parse(out) };
 };
 
-// ① 权威全集：`/api/tools`（它同时声明了有哪些 profile ✓）
 const catalog = await fetch(base.replace(/\/+$/, "") + "/api/tools").then((r) => r.json());
 const http = new Set((catalog.tools || []).map((t) => t.name));
 const declaredProfiles = (catalog.profiles || []).map(String);
 if (http.size === 0) { console.error("  ✗ /api/tools 没返回任何工具 ⇒ 判据无法运行（不是通过）"); process.exit(1); }
 
 const core = toolsFor(["core"]);
-// **全量面**：`--profile all`（全部已实现组，不含 semantic）✓ —— 指南里「`--profile all` 开启全部组」
-// 那句话说的就是这个面 ⇒ ⑥ 的文档数要跟它对，而不是跟 HTTP 面对。
-// **为什么不能跟 HTTP 面对**（Study 一案实测）：CI 起的是缺省服务 ⇒ `/api/tools` 只给缺省面
 // （222，不含 Study 专属工具），而 `--profile all` 给 223；拿缺省面去卡「全部组」那句话，
-// 两判据就互斥（check-tool-counts 量全量面要 223，本判据量缺省面要 222）⇒ 必须按句子的所指面取数。
 const full = toolsFor(["all"]);
 const perProfile = new Map(declaredProfiles.map((p) => [p, toolsFor([p]).set]));
 
 // ② 每个 profile 单独启用时，必然包含 core 的全部工具 ✓
-//   **⇒ 例外：`photo`** ✓（第 931 轮；照片预设系列的 **F-profiles** 设计 ✓）：
-//     「`ALL` 永为全注册表；`DEFAULT` 是 curated 常用集；白名单**仅收窄显式子集请求**」✓
-//     ⇒ 所以 `photo` 单独启用时**故意**不含 core 全部 ✓ —— 那是**设计**，不是缺陷 ✓
-//     ⇒ **变异**：把这条例外删掉 ⇒ 判据立刻红并点名 photo ✓（说明例外是**被检查的** ✓）
 const CURATED_SUBSETS = new Set(["photo", "svg"]);
 for (const profile of declaredProfiles) {
   if (CURATED_SUBSETS.has(profile)) continue;
@@ -95,17 +70,11 @@ for (const profile of declaredProfiles) {
   }
 }
 
-// ④ 声明 profile 集合 vs 判据覆盖的集合 ✓（避免新 profile 静默不被对账 ✗）
 // 介质 workflow 预设（oil/watercolor/sketch/ink/pastel）也会出现在 /api/tools 里，
-// 且它们会自动展开成功能组（见 with_profiles），所以也要被对账 ✓。
 const KNOWN_PROFILES = [
   "core", "history", "changeset", "retouch", "conflict", "annotation", "collab", "structure",
   "oil", "watercolor", "sketch", "ink", "pastel",
-  // **`photo`** ✓（第 931 轮）：照片预设系列的 **curated 子集** ✓ ⇒ 只做**声明覆盖**对账 ✓
-  //   ⇒ 它的"不含 core"由 ② 的例外**显式允许** ✓ ⇒ 不是静默放过 ✓
   "photo",
-  // **`svg`** ✓（2026-10-24 裁定加入的 workflow 预设 ✓）：与 `photo` 同族 ——
-  //   `tools.rs` 的白名单收窄逻辑**点名** Photo/Svg 两个预设 ✓ ⇒ 同一例外 ✓。
   "svg",
 ];
 const unaccounted = declaredProfiles.filter((p) => !KNOWN_PROFILES.includes(p));
@@ -130,11 +99,7 @@ if (mentions.length === 0) {
 
 // ⑥ **文档里写死的工具数也必须等于实测** ✓（第 807 轮 ✓）：这类数字会**静默过时** ✗ ——
 // 实测过一次：网站的落地页与两份指南都写着「114 个工具（core 46 个）」✗，而真实是 136 / 68 ✓
-//（那是我把过时数字**从 README 一起搬进指南**时发现的 ✗ ⇒ 搬运也会搬运错误 ✓）。
-// ⇒ 找不到那句话就**报错**（不许静默通过 ✗ —— 改写了措辞等于**检查消失了** ✓）。
-// ⇒ **所指面必须对上句子**（Study 一案的教训）：指南那句说的是 `--profile all` ⇒ 它的总数
 // 必须跟**全量面**（`full.set.size`）对；跟 HTTP 面（缺省服务，缺 Study）对就是量错面，
-// 会跟 check-tool-counts（量全量面）互斥 ⇒ 两判据同一句话各要一个数，永远合不拢。
 const docClaims = [
   { file: "docs/guide.md", re: /(\d+) tools against the (\d+) that core alone gives/ },
   // ⚠️ 中文那句里「个工具」与「（」之间夹着 `**`（粗体标记 ✓）⇒ 正则必须容忍它 ✓。
@@ -149,8 +114,6 @@ for (const { file, re } of docClaims) {
     continue;
   }
   docChecked += 1;
-  // ⚠️ **局部名不要用 `core`/`all`** ✗：`core` 是外层的 `{ set, raw }` ✓、`all` 是全局 ✓
-  // ⇒ 遮蔽过一次，`core.set` 当场变成读一个数字 ⇒ `TypeError` ✓（**跑一次才发现的 ✓**）。
   const [, claimedTotal, claimedCore, sentence] = [m[0], Number(m[1]), Number(m[2]), m[0]];
   if (claimedTotal !== full.set.size || claimedCore !== core.set.size) {
     fail(`${file} 写「${sentence.trim()}」，而实测是全量 ${full.set.size} / core ${core.set.size}（HTTP 面缺省服务是 ${http.size}，那是缺省面、不是这句话的面）`);
@@ -159,7 +122,6 @@ for (const { file, re } of docClaims) {
 
   // **Web 面**（目标 (C)②）：查看器实际调用的工具必须在 HTTP 面里。
   // **为什么能红**：viewer-app.js 里每出现一个 callTool(name)，而 name 不在 /api/tools 里，
-  // 就是「界面能调、服务端没有」⇒ 用户点下去必失败。（2026-10-07 首次对账：这个方向当时是空的。）
   const WEB_JS = "crates/yanshi-http/assets/viewer-app.js";
   const web = new Set(
     (readFileSync(WEB_JS, "utf8").match(/callTool\("([a-z_0-9]+)"/g) || [])
@@ -226,7 +188,6 @@ for (const { file, re } of docClaims) {
   console.log(`  Web 面：${web.size} 个工具（viewer 实际调用）｜任何 profile 都拿不到的 ${webNoProfile.length} 个（记录，不判）` +
     (webNoProfile.length > 0 ? `：${webNoProfile.join("、")}` : ""));
 
-// ⑥ 打印覆盖面 ✓（让"绿"带上"覆盖了多少" ✓）
 console.log(`  HTTP 面：${http.size} 个工具｜声明 profile：${declaredProfiles.join("、")}`);
 console.log(`  全量面（--profile all）：${full.set.size} 个工具（指南「全部组」那句话跟这个面对）`);
 console.log(`  MCP 默认（core）：${core.set.size} 个 ⇒ 覆盖 HTTP 的 ${(100 * core.set.size / http.size).toFixed(1)}%`);

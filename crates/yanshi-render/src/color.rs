@@ -574,9 +574,6 @@ pub fn parse_spec_color_with_space(
     }
     match space {
         ColorSpace::Srgb => {
-            // **分量全 ≤ 1 ⇒ 先 `v*255` 取整，再走既有字节分支**（含 `a=1.0` 按不透明
-            // 处理的那条特殊情形 ⇒ 复用 `parse_spec_color`，不另写一份字节解析）。
-            // 已有分量 > 1 ⇒ 本来就是字节写法 ⇒ 直接走既有解析。
             if numbers.iter().all(|component| *component <= 1.0) {
                 // **不夹紧**：负分量要留给字节分支的范围校验去拒绝（夹紧会把它静默吃成 0）。
                 let bytes: Vec<Value> = numbers
@@ -640,13 +637,6 @@ pub fn parse_spec_color(value: &serde_json::Value) -> Option<LinearRgba> {
                     }
                     Some(raw.round() as u8)
                 };
-                // ★ **混合域的陷阱**（第 948 轮实测）：`[200,200,200,1]`
-                //   前三个通道是**字节域**（200）⇒ 走本分支；
-                //   而第 4 个 `1` 是**线性域**（用户想表达「不透明」）⇒
-                //   若直接按字节解释 ⇒ alpha = 1/255 ⇒ **几乎全透明** ⇒
-                //   合成后只剩背景 ⇒ 采样恒为 (255,255,255) ✗
-                //   ⇒ 于是 `[200,…]` 与 `[100,…]` **给出同一个结果** ⇒ 外部 §145 的整组测试失效。
-                //   ⇒ 修：**RGB 走字节分支、且 a 恰好是 1.0 时，按「不透明」= 255 处理** ✓
                 let alpha_raw = numbers.get(3).copied().unwrap_or(255.0);
                 let alpha_byte = if alpha_raw == 1.0 { 255 } else { byte(3, 255)? };
                 let bytes = [byte(0, 0)?, byte(1, 0)?, byte(2, 0)?, alpha_byte];
@@ -671,10 +661,6 @@ pub fn parse_spec_color(value: &serde_json::Value) -> Option<LinearRgba> {
             }
         }
         Value::Object(map) => {
-            // **未知键必须拒绝** ✗（真实报告 ✓，2026-10-03 ✓）：`from:{color:"#FF0000"}` 这种写法
-            // 以前会**静默变成黑色** ✓ —— `r`/`g`/`b` 全部取默认 0 ✓、`ok` 还是 `true` ✓
-            // ⇒ 调用方拿到一张**全黑**的图却以为成功了 ✗（比报错危险得多 ✓）。
-            // 与"参数被静默忽略"是本项目的头号病症 ✓ ⇒ 这里**按名拒绝** ✓，
             // 由调用方给出"可用写法"的错误信息 ✓（三个工具共用这一个解析器 ✓，一处修好全都受益 ✓）。
             for key in map.keys() {
                 if !matches!(key.as_str(), "r" | "g" | "b" | "a") {
@@ -682,9 +668,7 @@ pub fn parse_spec_color(value: &serde_json::Value) -> Option<LinearRgba> {
                 }
             }
             // **对象分支的域切换**（对象浮点修）：与数组分支同一条规则——
-            // 任一分量 > 1 ⇒ 字节域，否则线性域。修前这里恒走字节：`{0.5,0.5,0.5}`
             // 被 round 成 (1,1,1) 近黑，且 `a: 1.0` 被当成 1/255 近透明；
-            // 注册表却承诺"任一分量 > 1 即按字节，否则按 0..1 的比例" ⇒ 静默降级。
             // 非数字的 present 值必须整体拒绝（旧行为）：缺键才取缺省，
             // 现值不是数字不能当成缺键，否则 `{"r": "red"}` 会静默变成黑色。
             let raw = |key: &str| -> Option<Option<f64>> {
@@ -697,7 +681,6 @@ pub fn parse_spec_color(value: &serde_json::Value) -> Option<LinearRgba> {
             let (r, g, b, a) = (raw("r")?, raw("g")?, raw("b")?, raw("a")?);
             let present: Vec<f64> = [r, g, b, a].into_iter().flatten().collect();
             if present.iter().any(|component| *component > 1.0) {
-                // 字节域：`a` 恰好 1.0 ⇒ 不透明（与数组分支的混合域特例同一条）。
                 let byte = |value: Option<f64>, default: u8| -> Option<u8> {
                     let raw = value.unwrap_or(default as f64);
                     if !(0.0..=255.0).contains(&raw) {
@@ -846,7 +829,6 @@ mod spec_color_tests {
             parse_spec_color(&json!([0.5, 0.5, 0.5])).unwrap(),
             "对象浮点与数组浮点必须等价"
         );
-        // a=1.0 ⇒ 不透明，不是 1/255。
         let with_alpha =
             parse_spec_color(&json!({"r": 0.5, "g": 0.25, "b": 0.0, "a": 1.0})).unwrap();
         assert_eq!(with_alpha, [0.5, 0.25, 0.0, 1.0]);
@@ -891,7 +873,6 @@ mod spec_color_tests {
     /// 把 `None` 改成 `Srgb` ⇒ 缺省臂红）。
     #[test]
     fn color_space_explicit_srgb_matches_bytes() {
-        // srgb 浮点 [0.45,0.38,0.30] ⇒ 与字节 [115,97,77] **逐位相同**。
         let srgb = parse_spec_color_with_space(&json!([0.45, 0.38, 0.30]), Some(ColorSpace::Srgb))
             .unwrap();
         let bytes = parse_spec_color(&json!([115, 97, 77])).unwrap();
@@ -899,13 +880,11 @@ mod spec_color_tests {
             srgb, bytes,
             "srgb 浮点臂必须与字节臂逐位相同：{srgb:?} vs {bytes:?}"
         );
-        // srgb + 已是字节的数组 ⇒ 与不传时同一条路。
         assert_eq!(
             parse_spec_color_with_space(&json!([115, 97, 77]), Some(ColorSpace::Srgb)).unwrap(),
             bytes,
             "srgb + 字节数组 ⇒ 就是字节分支"
         );
-        // srgb + 4 元浮点：alpha 1.0 ⇒ 不透明（复用字节分支的特殊情形）。
         let with_alpha =
             parse_spec_color_with_space(&json!([0.45, 0.38, 0.30, 1.0]), Some(ColorSpace::Srgb))
                 .unwrap();
@@ -917,7 +896,6 @@ mod spec_color_tests {
 
     #[test]
     fn color_space_explicit_linear_passes_through() {
-        // linear + 浮点 ⇒ 与不传时相同（量级切换的线性分支）。
         let linear =
             parse_spec_color_with_space(&json!([0.45, 0.38, 0.30]), Some(ColorSpace::Linear))
                 .unwrap();
@@ -926,7 +904,6 @@ mod spec_color_tests {
             parse_spec_color(&json!([0.45, 0.38, 0.30])).unwrap(),
             "linear + 浮点 ⇒ 就是既有线性分支"
         );
-        // linear + 分量 > 1 ⇒ **不 reroute 到字节分支**：原样直通。
         let big =
             parse_spec_color_with_space(&json!([200.0, 100.0, 50.0]), Some(ColorSpace::Linear))
                 .unwrap();
@@ -944,7 +921,6 @@ mod spec_color_tests {
 
     #[test]
     fn color_space_default_is_magnitude_switch() {
-        // 不传 ⇒ 就是 parse_spec_color 本身（缺省行为一位不动）。
         for value in [
             json!([0.45, 0.38, 0.30]),
             json!([115, 97, 77]),
@@ -1060,11 +1036,7 @@ pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     } else {
         delta / max
     };
-    // **⚠️ 引擎要的是 0..1 的"圆周分数"，不是度数** ✗ —— 这是**查到源码才定下的** ✓：
     // `hokusai-core-0.3.0/src/color.rs` 里 `hsv_to_rgb` 第一行就是 `let h = (hsv.h.rem_euclid(1.0)) * 6.0;`
-    // ⇒ 传**度数**（0..360 ✓）会被 `rem_euclid(1.0)` 整除 ✓
-    // ⇒ **除不尽的小数部分才是色相** ✓ ⇒ 我传 60（黄 ✓）与 240（蓝 ✓）都得到 **0.0 = 红色** ✗ ✓
-    // —— 这正是实测"黄和蓝都画成红"的**确切原因** ✓（不是随机 ✓，是**整除余数** ✓）。
     (hue / 360.0, sat, max)
 }
 
@@ -1116,11 +1088,9 @@ pub fn hsl_to_srgb(h_deg: f64, s: f64, l: f64) -> [u8; 3] {
 /// ΔE 必须在**感知均匀**的空间里算 ✓ ⇒ 先把线性 RGB 变成 Lab ✓（线性值是本仓库的通用表示 ✓）。
 pub fn linear_to_lab(linear: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = linear;
-    // sRGB 基色 + D65：RGB → XYZ ✓
     let x = 0.4124 * r + 0.3576 * g + 0.1805 * b;
     let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let z = 0.0193 * r + 0.1192 * g + 0.9505 * b;
-    // D65 白点 ✓
     let (xn, yn, zn) = (0.95047_f32, 1.0_f32, 1.08883_f32);
     let f = |t: f32| {
         if t > 0.008_856 {
@@ -1149,13 +1119,11 @@ pub fn lab_to_linear(lab: [f32; 3]) -> [f32; 3] {
             (t - 16.0 / 116.0) / 7.787
         }
     };
-    // D65 白点 ✓（与 linear_to_lab 同一组 ✓）。
     let (x, y, z) = (
         0.95047_f32 * finv(fx),
         1.0_f32 * finv(fy),
         1.08883_f32 * finv(fz),
     );
-    // XYZ → 线性 sRGB（linear_to_lab 里那个矩阵的逆 ✓）。
     [
         3.2406 * x - 1.5372 * y - 0.4986 * z,
         -0.9689 * x + 1.8758 * y + 0.0415 * z,
@@ -1291,8 +1259,6 @@ pub fn mix_colors(mode: ColorMixing, a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] 
             [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
         }
         ColorMixing::Linear => {
-            // **sRGB 字节 ⇒ linear ⇒ 插值 ⇒ 回 sRGB** ✓（物理正确的混色）
-            //   ⇒ 「红 + 蓝各 50%」给出 `(0.590, 0.100, 0.590)`（而不是 sRGB 空间的 `(0.450, …, 0.450)`）
             let to_lin = |c: u8| srgb_to_linear(f32::from(c) / 255.0);
             let mix = |x: u8, y: u8| {
                 let lx = to_lin(x);
@@ -1370,10 +1336,7 @@ mod pigment_mixing_tests {
     }
 }
 
-// **★ 介质渐变用的那对颜色：`pigment` 与 `rgb` 必须不同 ★**（第 254 轮）
 //
-// 背景：端到端判据 `tool-medium-color-mixing.mjs` 报"pigment 与 rgb **逐字节相同**" ✗。
-// 库本身有测试（黄+蓝差别很大 ✓），但**判据用的那对颜色**（低饱和的暖黄 → 冷蓝）没被钉过
 // => 这里把它钉住：如果这条红了，说明**这对颜色**在光谱路径上退化了（例如 K-S 反解失败后回落 rgb）。
 #[cfg(test)]
 mod medium_gradient_mixing_tests {
@@ -1399,8 +1362,6 @@ mod mixed_domain_probe {
     use super::parse_spec_color;
     use serde_json::json;
 
-    // ★ 字节数组的**契约**（第 954 轮探针转成断言）：
-    //   a=1 ⇒ 不透明；200 与 100 必须反解成不同的线性值（同值 = 幅度被吃）。
     //   注意：这条测不出「下游那处 alpha 修复」的变异 —— 那个修复影响不在这层。
     #[test]
     fn byte_array_alpha_and_magnitude_are_sane() {
@@ -1461,7 +1422,6 @@ mod linear_mixing_tests {
             "线性混色的蓝分量必须大于 sRGB：linear={linear:?} srgb={srgb:?}"
         );
 
-        // **量级**：预期差 ~35 级（8-bit）⇒ 允许 ±6（不同取整/输入微差）
         let d = i32::from(linear[0]) - i32::from(srgb[0]);
         assert!(
             (29..=41).contains(&d),

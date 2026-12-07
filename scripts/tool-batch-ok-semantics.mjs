@@ -1,21 +1,14 @@
 #!/usr/bin/env node
 // **批量顶层 `ok` 即全成**（A6 方案 ①，Wang 2026-10-25 裁定）：
-//   顶层 `ok` 与 `all_ok` 一致 —— 整批全成才是 `ok:true`；部分失败 ⇒ `ok:false`
 //   + `error` 指路 `failed_calls`；`swatch` 同款（`ok` == `all_ok`）。
 //   （此前：顶层 `ok` 只表示「请求跑完了」，一批里 17 笔全被打回仍 `ok:true` ——
 //    外部 agent 只读 `ok` 就以为成功了，`fail_count=1` 被漏看。）
 //
 // **判据**：
-//   ① 一批里 1 笔失败 ⇒ 顶层 `ok:false` + `all_ok:false` + `fail_count==1`
 //      + `error` 提到 `failed_calls` + 恒等式 `ok_count + fail_count == count`
 //      （HTTP 上部分失败现在返回 **400** 状态码 —— `call` helper 照常读 JSON 体，
 //       不把非 200 当传输失败；`fetch` 本来就不抛错，直接 `response.json()`）；
-//   ② 全合法批 ⇒ `ok:true` + `all_ok:true`（HTTP 200）；
-//   ③ swatch 部分失败 ⇒ 顶层 `ok:false` + `all_ok:false`（HTTP 400）；
-//   ④ swatch 全成 ⇒ `ok:true` + `all_ok:true`。
 //
-// **变异**：把 batch 的 `ok` 恒写 `true` ⇒ ① 红；把 `error` 指路删掉 ⇒ ① 红；
-//   把 swatch 的 `ok` 恒写 `true` ⇒ ③ 红；把 `fail_count` 恒写 0 ⇒ ① 的恒等式红。
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-batch-ok-semantics.mjs <base> <doc> <token>");
@@ -55,7 +48,6 @@ const legal = {
     [110, 70, 0.8],
   ],
 };
-// **`preview` 是 `medium_stroke` 没有的参数** ⇒ 必须被拒（而不是被忽略）
 // —— 与 `tool-batch-reports-failed-subcalls.mjs` 同一个造失败办法。
 const illegal = { ...legal, points: [[30, 60, 0.8], [60, 70, 0.8]], preview: false };
 

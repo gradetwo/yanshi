@@ -96,8 +96,6 @@ fn an_empty_appearance_is_byte_identical_to_no_appearance() {
     );
     let empty = render(&mut empty_workspace);
 
-    // **不要**在断言里直接比较整个像素数组 ✗ —— 失败时会把 buffer 全打印出来（输出爆掉 ✓）。
-    // 改为比较差异字节数与校验和 ✓，失败信息也因此可读 ✓。
     let differing = plain
         .iter()
         .zip(empty.iter())

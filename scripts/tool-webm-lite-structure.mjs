@@ -59,7 +59,6 @@ for (const f of frames) muxer.addSample(f.bytes, f.ts, f.key);
 const webm = muxer.finish();
 check(webm instanceof Uint8Array && webm.length > 0, "产物是 Uint8Array 且非空", `${webm.length} 字节`);
 
-// **∴ 一个极简 EBML 读法 ✗**：**ID 原样 1–4 字节 ✓ 长度是 VINT ✓** ✓
 const readVint = (buf, at) => {
   const first = buf[at];
   if (first === undefined || first === 0) return null;
@@ -75,12 +74,6 @@ const elements = (buf, start = 0, end = buf.length) => {
   const out = [];
   let at = start;
   while (at < end) {
-    // **★ EBML 的 ID 长度看**首字节的前导位**✗ ★**（**第 250 轮修 ✓）：
-    //   **∴ 规则 ✗**：`1xxxxxxx` ⇒ 1 字节 ✗ `01xxxxxx` ⇒ 2 ✗ `001xxxxx` ⇒ 3 ✗
-    //     `0001xxxx` ⇒ 4 ✓（**∴ 与 VINT 同一套前导位 ✓）
-    //   **∴ 我第一版怎么错的 ✗**：**枚举"哪些 ID 是几字节"**✗ ⇒ **∴ 一漏就**整段错位** ✓
-    //     **∴ 实测后果 ✗**：`0x2AD7B1`（**3 字节 ✓）被当成 2 字节 ⇒ **`TimestampScale`
-    //       **"缺失"**✗ ⇒ **∴ 判据**冤枉了产品** ✓（**`0x23E383` 同样是 3 字节 ✓）★★
     let idLen = 1;
     while (idLen <= 4 && (buf[at] & (1 << (8 - idLen))) === 0) idLen++;
     if (idLen > 4) break;
@@ -154,7 +147,6 @@ if (tracks) {
   }
 }
 
-// **★★★ ④ 帧字节 ✗**：**把每个 SimpleBlock 的负载切开 ✗ 逐字节比** ✓ ★★★
 const clusters = segKids.filter((b) => hex(b.id) === "1f43b675");
 check(clusters.length >= 1, "至少有一个 Cluster", `${clusters.length} 个`);
 const seen = [];
@@ -171,7 +163,6 @@ for (const cluster of clusters) {
       allEqual = false;
       continue;
     }
-    // **∴ 头 4 字节 ✗**：`[0x81][int16 相对时间戳][flags]` ✓
     const track = payload[0];
     const relative = (payload[1] << 8) | payload[2];
     const flags = payload[3];

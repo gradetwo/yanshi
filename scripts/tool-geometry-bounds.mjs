@@ -1,22 +1,11 @@
 #!/usr/bin/env node
-// **画布几何的入参判界** ✓（第 1364 轮实测：`crop_canvas` 传 `x=1e19` 会**静默
 // 把画布裁成 1×1** —— f64→i64 的 `as` 饱和到 `i64::MAX`，release 下 `x + w`
-// 回绕成负数 ⇒ 越界请求**看起来成功** ✗ ⇒ 断的是「拒绝」+「画布不变」✓）
 //
 // **判据**：
-//   ① 越界 / 负数 / 非整数 crop ⇒ `ok:false` ＋ `invalid_argument`，画布尺寸不变；
-//   ② 合法 crop ⇒ 画布变成区域尺寸；
 //   ③ extend 负边距 / 全零 / 溢出边距 ⇒ 拒绝，尺寸不变；合法 extend ⇒ 尺寸相加；
-//   ④ scale 巨大比例 / 未开 non_uniform 的非均匀 ⇒ 拒绝，尺寸不变；
-//   ⑤ `resize_canvas_bounds` 的 `width = 2^32+300` ⇒ 拒绝（修前 `as u32` 折回
-//      300 ⇒ 看起来成功），`0` / 超单边上限同样拒绝；
-//   ⑥ rotate 非 90° 倍数 ⇒ 拒绝；90° ⇒ 宽高互换。
 //
 // **变异**（改坏实现必须红）：
-//   · crop 判界改回 `x + w <= old_width`（去掉 checked_add）⇒ ① 的 1e19 臂变 ok ⇒ 红；
 //   · extend 去掉 checked_add ⇒ ③ 的溢出臂变 ok ⇒ 红；
-//   · resize 改回 `as u32` ⇒ ⑤ 的 2^32+300 臂变 ok（尺寸 300）⇒ 红；
-//   · scale 去掉 f64 判界 ⇒ ④ 的巨大比例臂变 ok ⇒ 红。
 const [base] = process.argv.slice(2);
 if (!base) { console.error("用法: node scripts/tool-geometry-bounds.mjs <base-url>"); process.exit(3); }
 

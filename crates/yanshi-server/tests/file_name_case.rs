@@ -51,7 +51,6 @@ fn no_directory_holds_two_names_differing_only_by_case() {
         files.len()
     );
 
-    // **按（所在目录的小写形式 + 文件名的小写形式）分组** ✓ —— 键相同的组就是冲突 ✓。
     let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for path in &files {
         let dir = path

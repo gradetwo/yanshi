@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **`export_book_pngs` 必须**按页序**各导出一页 PNG** ✓（外部复测 `QX-G02` 的第一步 ✓）
-//   ⇒ **∴ 判据**✗：**3 个文档**✗（**∴ 各画一笔不同颜色、各不同尺寸 ✓**）⇒ **∴ 导出 ✓**
-//   ⇒ **∴ 断言**✗：**文件数 = 3**✗**｜**∴ 命名有序**✗**｜**∴ 每页尺寸 = 该文档尺寸**✗** ⇒ **∴ 不许**合并成一页**✗**
-//   ⇒ **∴ 变异**✗：**漏掉一页**✗ ⇒ **∴ 必红**✗** ✓
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,18 +41,15 @@ const result = await (await fetch(`${base}/api/tools?doc=${pages[0].doc}&token=$
 console.log(`  export_book_pngs ⇒ ok=${result.ok}｜count=${result.count}｜dir=${result.dir}`);
 if (result.ok !== true) failures.push(`工具失败 ⇒ ${JSON.stringify(result).slice(0, 150)}`);
 
-// **① 文件数 = 文档数** ✓（**∴ 不许**合并成一页**✗**）
 const files = readdirSync(outDir).filter((n) => n.endsWith(".png")).sort();
 console.log(`  目录里 ${files.length} 个 PNG：${files.join("｜")}`);
 if (files.length !== pages.length) failures.push(`文件数 ${files.length} ≠ 文档数 ${pages.length} ⇒ 有页没导出 ✗`);
 
-// **② 命名有序** ✓（**∴ `p00`／`p01`／`p02` ✓**）
 const expected = pages.map((_, index) => `p${String(index).padStart(2, "0")}.png`);
 for (const name of expected) {
   if (!files.includes(name)) failures.push(`缺 ${name} ⇒ 命名不按页序 ✗`);
 }
 
-// **③ 每页尺寸 = 该文档尺寸** ✓（**∴ 从返回的 pages 里核对 ✓**）
 const reported = result.pages ?? [];
 for (const [index, page] of pages.entries()) {
   const got = reported[index];

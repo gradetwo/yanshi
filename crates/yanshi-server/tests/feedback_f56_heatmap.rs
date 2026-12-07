@@ -390,7 +390,6 @@ fn brush_strokes_report_exact_receipt_ink_per_cell() {
     assert_eq!(map["rows"], json!(2), "{map}");
     assert_eq!(map["total_strokes"], json!(2), "{map}");
     assert_eq!(map["strokes_without_ink"], json!(0), "{map}");
-    // **数据级恒等式**：区域盖住整幅画布 ⇒ 热力图墨量之和等于两笔回执墨量之和，
     // 且每格墨量精确等于对应那笔的回执值（不是“大于 0”这种安慰剂断言）。
     assert_eq!(
         map["total_ink_mass"],

@@ -27,8 +27,6 @@ impl Drop for TempCleanup {
 
 fn workspace(doc: &str) -> (Workspace, TempCleanup) {
     // 落盘工作区：`put_blob` 需要持久化存储，`in_memory` 工作区写 blob 会
-    // `PreconditionFailed`（"用 --root 启动才有"）⇒ 种子用的位图/子集入库
-    // 必须走 file store ✓（与 auto_retouch / auto_backtest 同例 ✓）。
     let root =
         std::env::temp_dir().join(format!("yanshi_text_prov_{}_{}", doc, std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -147,9 +145,7 @@ fn create_vector_layer(ws: &mut Workspace, doc: &str) {
 }
 
 fn create_raster_layer(ws: &mut Workspace, doc: &str) {
-    // 种子走 `import_image`（光栅通路，矢量图层守卫会拦）⇒ 种子层必须是光栅层 ✓；
     // 生产 `draw_text` 写在矢量层，但导出侧的 Text 臂按对象遍历、与图层类型无关
-    //（正常混合的图层都走逐对象路）⇒ 种子层类型不影响导出断言 ✓。
     let created = call(
         ws,
         doc,
@@ -178,7 +174,6 @@ fn text_exports_as_real_text_element() {
     );
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
 
-    // 溯源真的落进对象数据（`get_object` 读回 ⇒ 字段全 ✓）。
     let got = call(&mut ws, doc, "get_object", json!({"object_id": "t1"}));
     assert_eq!(got["ok"], json!(true), "{got}");
     let prov = &got["data"]["text_provenance"];
@@ -210,9 +205,7 @@ fn text_exports_as_real_text_element() {
         "左对齐应为 start 锚点"
     );
     assert!(!text.contains("<image"), "真文本对象不应再嵌位图");
-    // **变异**：把 Text 臂改成永远回退 ⇒ `texts_vector` 变 0、`images_embedded` 变 1 ⇒ 本单测红 ✓。
 
-    // 两次导出逐字节一致（确定性 ✓）。
     let path2 = guard.0.join("prov1b.svg");
     let receipt2 = call(
         &mut ws,
@@ -256,7 +249,6 @@ fn same_subset_is_embedded_only_once() {
         "同一子集只应嵌一次 @font-face"
     );
     assert_eq!(text.matches("<text ").count(), 2, "两个对象各出一行 <text>");
-    // **变异**：去重表改成每次都插 ⇒ `@font-face` 变 2 ⇒ 本单测红 ✓。
 }
 
 #[test]
@@ -284,7 +276,6 @@ fn text_with_xml_special_chars_is_escaped() {
     );
     assert!(!text.contains("A&B"), "裸 & 不应出现在 SVG 里");
     assert!(!text.contains("<C>"), "裸 <C> 不应出现在 SVG 里");
-    // **变异**：把转义 helper 换成原样输出 ⇒ 裸字符断言红 ✓。
 }
 
 #[test]
@@ -355,7 +346,6 @@ fn plain_bitmap_without_provenance_is_untouched() {
     let doc = "doc_text_prov_6";
     let (mut ws, guard) = workspace(doc);
     create_raster_layer(&mut ws, doc);
-    // 不带溯源的普通位图导入（旧文档同形 ✓）。
     let mut db = fontdb::Database::new();
     db.load_fonts_dir(repo_fonts_dir());
     let layout = yanshi_server::fonts::layout_text(&db, "Hello", "Inter", 40.0, "left")

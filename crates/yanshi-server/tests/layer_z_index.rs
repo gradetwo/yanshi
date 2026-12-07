@@ -68,7 +68,6 @@ fn update_layer_can_move_a_layer_to_the_top_with_z_index() {
         "前置：L2（z_index=5）应在最上 ⇒ 实测 {before:?}"
     );
 
-    // **一次 `update_layer` 把 L1 顶到最上** ✓（这正是不许改 `z_index` 时的死路）。
     let moved = call(
         &mut ctx,
         "update_layer",
@@ -85,7 +84,6 @@ fn update_layer_can_move_a_layer_to_the_top_with_z_index() {
         vec!["layer_default", "L2", "L1"],
         "改完 `z_index` 之后顺序必须真的变（L1 到顶）⇒ 实测 {after:?}"
     );
-    // **恒等式**：图层集合不变、只是顺序变 ⇒ 排序后应与改前相同。
     let mut sorted_before = before.clone();
     let mut sorted_after = after.clone();
     sorted_before.sort();

@@ -18,10 +18,6 @@ use yanshi_core::Bbox;
 ///
 /// **∴ 安全性 ✗**：**LUT 是全局常量 ⇒ 同一个 quantizer 可以复用** ✓
 ///   ＋ **∴ `--gpu off` 在调用它**之前**就返回**✗ ⇒ **∴ 那个模式**不碰缓存** ✓ ★**** ✓✓
-// **★ 必须加 cfg 门 ✗ ★**（**第 512 轮实测 ✓）
-//   **∴ 为什么 ✗**：**没加它 ⇒ `cargo test --workspace`（**无 feature ✓）
-//     报 `cannot find module or crate yanshi_gpu`** ✓
-//     ＋ **∴ 那**正是那条门禁存在的意义**（**抓非 feature 构建 ✓）★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub(crate) fn quantizer_cache() -> &'static std::sync::Mutex<Option<yanshi_gpu::Quantizer>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<yanshi_gpu::Quantizer>>> =
@@ -457,19 +453,6 @@ impl Buffer {
         for y in start_y..end_y as u32 {
             let local_y = (doc_y0 + y as i64 - self.origin_y) as u32;
             let row = (y * coverage.width) as usize;
-            // **★★★ 索引递增 ＋ 切片迭代 ✗ ★★★**（**第 686 轮 ✓；**目标第 11 条 ✓）
-            //   **∴ 为什么 ✗**：**原来每像素都要**✗：
-            //     **∴ ① `coverage.data[row + x as usize]`**✗（**∴ 一次加 ＋ 一次边界检查 ✓）
-            //       ＋ **∴ ② `local_x = (doc_x0 + x as i64 - self.origin_x) as u32`**✗
-            //         （**∴ 一次减法 ＋ 一次转 u32 ✓）
-            //           ⇒ **∴ 而**两者**都只随 `x` **线性变化**✗ ⇒ **∴ 可以**递增／迭代** ✓
-            //   **∴ 改法 ✗**：
-            //     **∴ ① 用**切片迭代**✗（**∴ 省掉 `row + x` ＋ 边界检查 ✓）
-            //       ＋ **∴ ② `local_x` **按 `dx` 递增**✗（**∴ 省掉减法 ＋ 转 u32 ✓）
-            //   **∴ 逐位一致（**关键 ✓）✗**：**算术表达式**逐字不变**✗
-            //     ＋ **∴ 只**改了**取覆盖率与算 `local_x` 的方式** ✓
-            //       ＋ **∴ `local_x` 的初值与步长**与原来**完全等价** ✓
-            //         （**∴ `doc_x0 + x - origin_x` ⇒ `dx` 从 0 起，**初值 ＝ start_x 处** ✓）★
             let row_start = row + start_x as usize;
             let row_end = row + end_x as usize;
             let local_x0 = (doc_x0 + start_x as i64 - self.origin_x) as u32;
@@ -480,9 +463,7 @@ impl Buffer {
                 let local_x = local_x0 + dx as u32;
                 let alpha = base[3] * coverage_value * opacity;
                 let source = premultiply([base[0], base[1], base[2], alpha]);
-                // **★★★ 显式复现 `over` 的两个边界分支 ✗ ★★★**（**第 678 轮判据实测 ✓）
                 if alpha <= 0.0 {
-                    // **∴ `over` 返回 backdrop ⇒ 不改动 ✓
                 } else if alpha >= 1.0 {
                     self.set_pixel(local_x, local_y, source);
                 } else if mode == BlendMode::Normal {
@@ -531,7 +512,6 @@ impl Buffer {
                 let alpha = base[3] * coverage_value * opacity;
                 let source = premultiply([base[0], base[1], base[2], alpha]);
                 if alpha <= 0.0 {
-                    // **∴ `over` 返回 backdrop ⇒ 不改动 ✓
                 } else if alpha >= 1.0 {
                     self.set_pixel(local_x, local_y, source);
                 } else if mode == BlendMode::Normal {
@@ -599,11 +579,9 @@ impl Buffer {
                     texel[1].clamp(0.0, 1.0),
                     texel[2].clamp(0.0, 1.0),
                 ];
-                // **羽化只乘 alpha** ⇒ 颜色本身不被任何背景污染 ✓
                 let alpha = texel[3].clamp(0.0, 1.0) * coverage_value * opacity;
                 let source = premultiply([rgb[0], rgb[1], rgb[2], alpha]);
                 if alpha <= 0.0 {
-                    // `over` 返回 backdrop ⇒ 不改动 ✓
                 } else if alpha >= 1.0 {
                     self.set_pixel(local_x, local_y, source);
                 } else if mode == BlendMode::Normal {
@@ -657,7 +635,6 @@ impl Buffer {
                 let alpha = texel[3].clamp(0.0, 1.0) * coverage_value * opacity;
                 let source = premultiply([rgb[0], rgb[1], rgb[2], alpha]);
                 if alpha <= 0.0 {
-                    // `over` 返回 backdrop ⇒ 不改动 ✓
                 } else if alpha >= 1.0 {
                     self.set_pixel(local_x, local_y, source);
                 } else if mode == BlendMode::Normal {
@@ -760,8 +737,6 @@ impl Buffer {
             return;
         }
         // **只遍历与自身相交的行列**：过去整块补丁（例如覆盖全画布的 import_image）在每个
-        // 分块里都被完整扫一遍，逐像素才发现越界 ⇒ 分块渲染时成本 `∝ 补丁面积`（不是 `∝ 相交面积`）。
-        // 被跳过的迭代在旧实现里本来就因越界而不写任何像素 ⇒ 结果逐字节相同。
         let col_start = (self.origin_x - x).max(0);
         let row_start = (self.origin_y - y).max(0);
         let col_end = (self.origin_x + self.width as i64 - x).min(width as i64);
@@ -1132,10 +1107,7 @@ impl Buffer {
         background: Option<[u8; 4]>,
         workers: Option<usize>,
     ) -> (Vec<u8>, usize) {
-        // **背景解码与查表都提到循环外、并改按行块写入** ✓（全部**逐位等价** ✓）：
-        // 原来每像素都要①重解一次背景（4 次 `powf` ✗）②过一次 `OnceLock` ✗
         // ③走一次 `extend_from_slice`（容量检查 ✗）⇒ 512² 下是 26 万次 × 3 类开销 ✗。
-        // 实测这三项都不改变任何像素 ✓，只是把它们从内层循环里搬出去 ✓。
         let bg_linear = background.map(crate::color::background_linear_premul);
         let table = crate::color::srgb_encode_u8_table();
         let bg_u8 = bg_linear.map(|bg| crate::color::linear_premul_to_u8x4_u8lut(table, bg));
@@ -1186,7 +1158,6 @@ impl Buffer {
         };
         #[cfg(target_arch = "wasm32")]
         {
-            // wasm32 没有共享内存线程 ⇒ 串行（与并行版逐字节相同）。
             let _ = workers;
             encode(0, height, &mut out);
             return (out, 0);
@@ -1287,27 +1258,9 @@ impl Buffer {
         match blob {
             Some(b) => b.to_owned(),
             None => {
-                // **★★★ 全量 128 位 FNV-1a ✗ ★★★**（**第 543 轮 ✓；目标第 7 条 ✓）
                 //
-                // **∴ 原实现的两个缺陷（**判据已证实 ✓）✗**：
-                //   ⇒ **∴ ① 抽样 ✗**：**`step ＝ len/4096`**✗
-                //     ⇒ **∴ 4K ⇒ step ＝ 8064**✗ ⇒ **∴ 只看到约 4096 个 f32 中的第 0 个**
-                //       ⇒ **∴ 于是**：**改一个**没被抽到的像素 ⇒ **∴ 键**不变** ✓
-                //         ⇒ **★ 后果 ✗**：**第二个不同内容**误判为"已核对"
-                //           ⇒ **∴ 跳过核对 ＋ `delta` 假装 0**（**假绿 ✓）★
-                //   ⇒ **∴ ② 64 位 ✗**：**碰撞概率 2⁻⁶⁴**✗
-                //     ⇒ **∴ 而**抽样把有效抗碰撞强度**进一步**大幅削弱** ✓ ★
                 //
-                // **∴ 现在 ✗**：**遍历**每个像素**✗（**不抽样 ✓）
-                //   ＋ **∴ 用**128 位 FNV-1a**✗（**u128 ＋ 官方 128 位素数 ✓）
-                //     ⇒ **∴ 所以**：**碰撞概率 ~2⁻¹²⁸** ✗
-                //       ＋ **∴ 且**长度也进键（**∴ 防**截断／补零 ✓）★
                 //
-                // **∴ 两面（**如实 ✓）✗**：
-                //   ⇒ **∴ 收益 ✗**：**消除抽样盲区 ＋ 抗碰撞强度 2⁻⁶⁴ ⇒ 2⁻¹²⁸** ✓
-                //     ＋ **∴ 代价 ✗**：**现在要**遍历全部像素**✗
-                //       （**∴ 4K ⇒ 8.29 M 次 xor ＋ 乘 ⇒ **∴ 单线程估计数毫秒 ✓）
-                //         ⇒ **∴ 而**全量核对是**逐字节比对 ＋ 上传／读回** ⇒ **∴ 比它贵得多** ✓ ★
                 const FNV128_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
                 const FNV128_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
                 let mut h: u128 = FNV128_OFFSET;
@@ -1320,17 +1273,8 @@ impl Buffer {
         }
     }
 
-    // **★★★ 必须门控 gpu feature ✗ ★★★**（**第 565 轮 ✓）
-    //   **∴ 为什么 ✗**：**这个函数**整段依赖 `yanshi_gpu`**✗
-    //     （`Quantizer::new`／`should_use_gpu_on` ✓）
     //     ＋ **∴ 且**它调用 `Self::note_backend` 与 `quantizer_cache()`**✗
-    //       ⇒ **∴ 而**那两者**都在 `#[cfg(feature = "gpu")]` 下** ✓
-    //         ⇒ **∴ 于是**：**无 feature 构建**8 个错误**✗
     //           （**E0433 `yanshi_gpu`／E0425 `quantizer_cache`／E0599 `note_backend` ✓）
-    //             ⇒ **★ 症状 ✗**：**CI 的 `criteria` 分片**连续失败 6＋ 次**** ✓ ★
-    //   **∴ 教训（**如实 ✓）✗**：**我第 46–48 轮只跑了 `--features gpu`**
-    //     ⇒ **∴ 漏了**plain 构建**✗ ⇒ **∴ 所以**：**每轮必须先跑
-    //       `cargo check --workspace --all-targets`（**不带 feature ✓）★
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     pub(crate) fn try_quantize_on_gpu_keyed(
         &self,
@@ -1338,64 +1282,26 @@ impl Buffer {
         background: Option<[u8; 4]>,
         blob: Option<&str>,
     ) -> Option<Vec<u8>> {
-        // **★ 先**悲观地记成 CPU ✗ ★**（第 323 轮 ✓）：
-        //   **∴ 因为**后面任何一步失败**都会**回退 CPU**✗
-        //     ⇒ **∴ 只有**走到最后并逐位通过**才改成 `Gpu`** ✓**** ✓✓
         Self::note_backend(crate::Backend::Cpu);
-        // **★ 先查 `--gpu off` ✗ ★**（**第 461 轮 ✓；**目标第 7 条 ✓）：
-        //   **∴ 为什么 ✗**：**原来**渲染路**不查模式**✗
-        //     ⇒ **∴ 于是**：**`--gpu off` **照样用 GPU** ✓
-        //       ⇒ **★ 所以**：**那个参数**说了假话** ✓ ★**** ✓✓
         if crate::gpu_disabled() {
             return None;
         }
         let lut = crate::color::srgb_encode_table();
-        // **★★★ 进程级缓存 ✗ ★★★**（**第 512 轮实测 ✓）
         //
-        // **∴ 原来的缺陷（**真性能 bug ✓）✗**：**这里**每次渲染都调 `Quantizer::new(lut)`**
-        //   ⇒ **∴ 而**它内部会 `wgpu::Instance::new(…)` ＋ `request_adapter(…)`
-        //     （**`yanshi-gpu/src/lib.rs:271-273` ✓）
-        //     ⇒ **∴ 实测代价 ✗**：**≈ **32 ms**（**核显／Vulkan ✓）★
-        //       ＋ **★ 更糟 ✗ ★**：**下面的阈值判断**必须先拿到 `device_class`**
-        //         ⇒ **∴ 而**拿它**必须先建 quantizer** ✓
-        //           ⇒ **∴ 所以**：**即使最终走 CPU 路**（**小图 ✓）✗
-        //             ，**那 32 ms 也已经付了** ✓
-        //             ⇒ **∴ 实测 ✗**：**8 100 px 时**纯 CPU 3.2 ms ✗
         //               vs `--gpu on` 34.9 ms**（**∴ 而** `backend` 仍是 `cpu` ⇒ **∴ 白付 ✓）★
         //
-        // **∴ 为什么缓存安全 ✗**：**LUT 是**全局常量**（`srgb_encode_table()` ✓）
-        //   ⇒ **∴ 同一个 LUT ⇒ 同一个 quantizer** ✓
-        //   ＋ **∴ `--gpu off` 的检查在**上面**✗ ⇒ **∴ 那个模式**不碰缓存** ✓
         //
-        // **∴ 失败不缓存 ✗**：**∴ 于是**下次会**重试** ✓
-        //   （**∴ 失败罕见且吵闹** ⇒ **∴ 重试代价可接受 ✓）★
         let cache = quantizer_cache();
-        // **∴ 用 `unwrap_or_else` 而不是 `match` ✗**：**clippy 会要求把
-        //   `match … { Ok(g) => g, Err(p) => p.into_inner() }` 换成 `?`** ✓
-        //   ＋ **∴ 而**这里**不能**用 `?`**（**中毒锁要**继续用**而不是**向上抛 ✓）★
-        // **★ 创建那一段**抽去了 `ensure_quantizer` ✗ ★**（**第 246 轮 ✓）：
-        //   **∴ 因为**滤镜路**也要能**在第一次使用时创建它**✗
-        //     ⇒ **∴ 而**两处各写一遍 ⇒ **∴ 迟早**漂移** ✓ ★★
         if !ensure_quantizer(lut) {
             return None;
         }
         let guard = cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // **∴ 用 `?` ✗**：**clippy 指出 `match … { Some(q) => q, None => return None }`
-        //   就是 `?`** ✓（**∴ 函数返回 `Option` ⇒ `?` 合法 ✓）★
         let quantizer = guard.as_ref()?;
-        // **★ 按**适配器等级**判规模 ✗ ★**（第 322 轮 ✓）：
-        //   **∴ 独显 10 000／集成·虚拟·**CPU 软件渲染** 30 000** ✓（**第 320 轮 ✓）
-        //   **∴ 若**不够大**✗ ⇒ **∴ 返回 `None`**✗ ⇒ **∴ 于是**走 CPU** ✓（**∴ 而不是**静默 ✓）**
-        //   **∴ 且**：**软件渲染（**`Cpu` ✓）**永远**用保守档** ✓（**∴ 第 318 轮的教训 ✓）**
-        // **∴ ③ 阈值 ✗**：**用合成**专用**的（**∴ 不是**量化**的 ✓）★
         if count < COMPOSITE_MIN_PIXELS {
             return None;
         }
-        // **★ 背景也要**交给 GPU** ✗ ★**（**第 459 轮 ✓；**目标第 8 条 ✓）：
-        //   **∴ 因为**服务端**默认白底**✗（**`document.rs:58` ✓）
-        //     ⇒ **∴ 若不传**✗ ⇒ **∴ 那**主路径**永远用不上 GPU** ✓ **** ✓✓
         let bg_linear = background.map(crate::color::background_linear_premul);
         let gpu = match quantizer.quantize(&self.pixels, count, bg_linear) {
             Ok(v) => v,
@@ -1404,84 +1310,25 @@ impl Buffer {
                 return None;
             }
         };
-        // **★ 诊断开关：跳过逐位核对 ✗ ★**（**第 474 轮 ✓；**先测量再改 ✓）：
-        //   **∴ 为什么加它 ✗**：**第 473 轮查明**✗**：
-        //     **∴ 走 GPU 时**必然**再算一遍 CPU 真值 ＋ 一次 O(n) 全量比对** ✓
-        //       ⇒ **∴ 于是**：**GPU 的**时间收益**被这笔成本吃掉** ✓
-        //         ⇒ **∴ 而**「**甲方案**（每个 blob 只验一次 ✓）」能省多少** ✗
-        //           ⇒ **∴ 只有**测出来**才知道** ✓ ★**** ✓✓
-        //   **∴ 语义 ✗**：**`YANSHI_GPU_SKIP_VERIFY=1`**✗
-        //     ⇒ **∴ 跳过** CPU 对照 ＋ 比对**✗ ⇒ **∴ 直接**信任 GPU 结果** ✓
-        //       ＋ **∴ 未设**（**默认 ✓）⇒ **∴ 行为**与原来**一字不差** ✓ ★**** ✓✓
-        //   **∴ 安全（**如实 ✓）✗**：**它**只是**测量用**✗
-        //     ⇒ **∴ 不许**在**产品默认路径**上打开** ✓
-        //       ＋ **∴ 而**「**逐位一致**」的承诺**要求默认必须核对** ✓ ★**** ✓✓
-        // **★ 方案甲：算键 ⇒ 验过就跳过核对 ✗ ★**（**第 477 轮 ✓）
-        //   **∴ 为什么还要内容哈希 ✗**（**第 476 轮的结构结论 ✓）**：
-        //     **∴ blob 哈希**只存在于**对象级那一条路**上**✗
-        //       ⇒ **∴ 而**两条量化路**都拿不到它** ✓
-        //         ⇒ **∴ 所以**：**键退化成**像素内容的快速哈希** ✓
-        //           ⇒ **∴ 于是**：**不需要**接口扩展**✗ ＋ **覆盖**两条路** ✓ ★**** ✓✓
-        //   **∴ 代价（**如实 ✓）✗**：**64 位哈希**有极小碰撞概率**✗
-        //     ⇒ **∴ 那**会让**第二个不同内容跳过核对** ✓
-        //       ＋ **∴ 而**在本场景（**同一文档的位图 ✓）**可接受** ✓ ★**** ✓✓
         let verify_key: String = self.verify_key_with(blob);
         if crate::blob_verified(&verify_key) {
-            // **∴ 验过的内容 ⇒ **跳过核对**✗ ⇒ **∴ `delta` 报**真的核过**的结果** ✓ ★**** ✓✓
             Self::note_backend(crate::Backend::Gpu);
             crate::set_render_delta(Some(0));
             return Some(gpu);
         }
-        // **★★★ 纯路线（**用户第 5 轮裁定 ✓）★★★**
         //
-        // **∴ 用户的原话 ✗**：**「纯 CPU 和纯 GPU 路线也解耦，支持切换和 fallback 就可以。
         //   **不要混用**。两边纯路线都各自优化可以到位后再考虑协同，各自做擅长的，
-        //   **同时中间协同的开销能解耦压到极低」** ✓ ★
         //
-        // **∴ 这条裁定**直接推翻了原来的做法 ✗**：
-        //   **∴ 原来 ✗**：**GPU 算 ＋ **CPU 真值逐帧核对**✗
-        //     ⇒ **∴ 而**实测显示：**那一步占了 **81.6%** 的时间** ✓（**第 498 轮 ✓）
-        //       ⇒ **★ 所以**：**那**正是用户说的"混用"**✗ ⇒ **∴ 必须**移出运行时** ✓ ★**** ✓✓
         //
-        // **∴ 现在的分工 ✗**：
-        //   ⇒ **∴ 运行时（**纯 GPU ✓）✗**：**GPU 自己算完就交**✗ ⇒ **∴ 不比对** ✓
-        //     ＋ **∴ 逐位一致 ✗**：**由**判据**保证**✗（**∴ 起两个服务 ＋ 比输出图 ✓）
-        //       ⇒ **∴ 那是**离线测试**✗ ，**不是**每帧成本** ✓ ★**** ✓✓
-        //     ＋ **∴ 回退 ✗**：**只在**能力检测失败／GPU 真报错**时回 CPU** ✓
-        //       ⇒ **∴ 而**那**不是**逐帧比对** ✓（**∴ 开销**极低 ✓）★**** ✓✓
         //
-        // **∴ 两个开关（**默认纯 GPU ✓）✗**：
-        //   ⇒ **∴ 默认 ✗**：**不核对**✗ ⇒ **∴ `max_channel_delta` 报 `null`** ✓
-        //     （**∴ 诚实：**没比过**✗ ⇒ **∴ 不许**报 0** ✓）★
-        //   ＋ **∴ `YANSHI_GPU_VERIFY=1` ✗**：**显式要求核对** ✓（**∴ 供判据用 ✓）
-        //     ＋ **∴ `YANSHI_GPU_SKIP_VERIFY=1` ✗**：**保留**（**∴ 显式跳过 ✓；**与默认等价 ✓）★
         let force_skip = std::env::var_os("YANSHI_GPU_SKIP_VERIFY").is_some();
         let opt_in_verify = std::env::var_os("YANSHI_GPU_VERIFY").is_some();
         if force_skip || !opt_in_verify {
             Self::note_backend(crate::Backend::Gpu);
-            // **★ 不许撒谎 ✗ ★**（**第 474 轮 ✓；**第 498 轮随纯路线裁定重申 ✓）：
-            //   **∴ 纯 GPU 路线**不做运行时核对**✗ ⇒ **∴ 没有**比对过** ✓
-            //     ⇒ **∴ 所以**：**`max_channel_delta` 必须报 `null`** ✓
-            //       ＋ **∴ 不许**写 `0`**✗（**∴ 那**读起来像「**比过且一致**」 ✓）★**** ✓✓
-            //   **∴ 逐位一致的**证据在哪 ✗**：**在判据里**✗
-            //     （**∴ 起 `--gpu off` 与 `--gpu on` 两个服务 ⇒ **比输出图** ✓）★
             crate::set_render_delta(None);
             return Some(gpu);
         }
-        // **★ 逐位核对（**∴ 与 CPU 真值比 ✓）★**
         //
-        // **∴ 分段④计时 ✗ ★**（**第 498 轮 ✓）：
-        //   ⇒ **∴ 这一段**全在 CPU 上**✗（**重算整幅 ＋ 逐字节比较 ✓）
-        //     ＋ **∴ 它**正是"**算得贵**"那一半的候选** ✓
-        //       ⇒ **∴ 量出来 ⇒ 才能和前三段比** ✓ ★**** ✓✓
-        // **★ 宿主时间 API 必须只出现在非 wasm 分支 ✗ ★**（**第 512 轮被 `wasm_target_guard` 抓到 ✓）
-        //   **∴ 为什么 ✗**：**那个判据**用白名单**登记「**面向 wasm 的源码**里
-        //     **宿主时间 API**（`Instant::now()` ✓）的出现次数」** ✓
-        //     ＋ **∴ 而**我第 498 轮在这里加计时时**没登记**✗
-        //       ⇒ **∴ 于是**：**计数从 0 变 1 ⇒ **判据红** ✓ ★
-        //   **∴ 修法选择 ✗**：**不登记白名单**✗（**∴ 那**只是记账 ✓）
-        //     ⇒ **∴ 而是**用 `#[cfg(not(target_arch = "wasm32"))]` **真的把它排除在 wasm 之外** ✓
-        //       （**∴ wasm 上**本来就不走这条 GPU 验证路** ✓）★
         #[cfg(not(target_arch = "wasm32"))]
         let t_verify = crate::probe::ProbeClock::now();
         let (width, height) = (self.width as usize, self.height as usize);
@@ -1490,25 +1337,6 @@ impl Buffer {
             eprintln!("GPU 结果长度不符 ⇒ 回退 CPU");
             return None;
         }
-        // **★★★ 抽检哨兵（**原来重算整幅 ✓）✗ ★★★**（**第 760 轮 ✓；**目标第 11 条 ✓）
-        //   **∴ 为什么改 ✗**（**本仓库两条 GPU 路径的**口径不一致** ✓）★**：
-        //     **∴ 合成路 ✗**：**抽 256 点 ⇒ **成本 0.02%** ⇒ **∴ 默认**开启核对** ✓
-        //       ＋ **∴ 而**量化路**原来 ✗**：**`encode_quantized_rows` **重算整幅** ✗
-        //         ＋ **∴ 成本 ≈ CPU 全量**✗ ⇒ **∴ 于是**只能**默认关闭** ✓ ★★
-        //           ＋ **∴ 同一个「**逐位一致**」承诺，两条路**默认态度不同** ✗ ⇒ **∴ 那**不是口味问题** ✓
-        //   **∴ 现在 ✗**：**抽 256 个像素下标**✗（**步长 7919 质数 ⇒ **∴ 分散 ＋ 不与结构共振 ✓）
-        //     ＋ **∴ 每点**由 `encode_quantized_pixel` **单点重算**（**O(1) ✓）
-        //       ＋ **∴ 逐字节比 4 个通道** ✓（**∴ 与合成哨兵**同形 ✓）★★
-        //   **∴ 为什么抽检够用 ✗**（**与合成／blur 同一论证 ✓）★**：
-        //     **∴ GPU 的偏差**若存在**✗ ⇒ **∴ 它**来自**累加顺序／f16 舍入／fma** ✓
-        //       ＋ **∴ 那是**系统性的**✗ ⇒ **∴ 抽检**必然打中** ✓
-        //         ＋ **∴ 而不是**等一个罕见的随机单点错误** ✓ ★
-        //   **∴ 代价（**如实写 ✓）✗**：**核对面从**全量**变成**抽样** ✗
-        //     ＋ **∴ 所以**：**`max_channel_delta ＝ Some(0)` 的含义**现在是
-        //       **「**抽到的 256 点逐字节相同**」**✗ 而**不是**「**全幅都相同**」 ✓ ★★
-        //         ＋ **∴ 全幅逐字节一致的证据**在哪**✗**：**仍在**判据里** ✓
-        //           （**`gpu_quantize_dispatch::dispatch_matches_the_pure_cpu_result_bit_for_bit` ✓
-        //             ＋ **流水线级**的 `--gpu off` vs `--gpu on` 比图 ✓）★
         let table = crate::color::srgb_encode_table();
         let step = 7919usize;
         let mut sampled = 0usize;
@@ -1527,7 +1355,6 @@ impl Buffer {
             sampled += 1;
             index += step;
         }
-        // **∴ 记下核对耗时 ✗**（**∴ 在**任何返回之前**都记 ⇒ 早退也能量到 ✓）★
         #[cfg(not(target_arch = "wasm32"))]
         crate::set_verify_micros(t_verify.elapsed().as_micros() as u64);
         if bad > 0 {
@@ -1536,16 +1363,8 @@ impl Buffer {
             );
             return None;
         }
-        // **★ 只有**走到这里**（**逐位通过 ✓）才记成 GPU**✗ ★**（第 323 轮 ✓）：
-        //   ⇒ **∴ 于是**：**`/health` 报 `gpu` 时**一定是**真的用了 GPU** ✓
-        //     ⇒ **∴ 且**：**结果**与 CPU **逐位相同** ✓（**∴ 上面刚验过 ✓）** ✓✓
         Self::note_backend(crate::Backend::Gpu);
-        // **∴ 渲染路**真的比过**✗ ⇒ **∴ 记 `Some(0)`** ✓（**第 452 轮 ✓）
-        //   **∴ 因为**上面已逐字节核对通过**✗ ⇒ **∴ 差值**恒为 0** ✓
-        //     ＋ **∴ 于是**：**`/health` 的 `max_channel_delta` **只**在
-        //       **真的比过**时**才有值** ✓ ★**** ✓✓
         crate::set_render_delta(Some(0));
-        // **★ 记下这个键已验过 ✗ ★**（**第 477 轮 ✓；**方案甲 ✓）
         crate::mark_blob_verified(&verify_key);
         Some(gpu)
     }
@@ -1556,23 +1375,9 @@ impl Buffer {
     /// ⇒ **∴ 而** GPU 结果**必须与 CPU 逐位相同** ✗ ⇒ **∴ 否则**回退 CPU** ✓
     #[must_use]
     pub fn to_rgba8_quantized(&self, background: Option<[u8; 4]>) -> Vec<u8> {
-        // **★ GPU 分派 ✗ ★**（第 306 轮 ✓；**目标第 7／8 条 ✓）：
-        //   **∴ 三条都满足才走 GPU ✗**：**① feature 开 ✓ ② 规模够 ✓ ③ 适配器可用 ✓**
-        //   **∴ 否则**：**一律**走原来的 CPU 路** ✓（**∴ 真值恒在 CPU ✓）** ✓✓
-        // **★ 去掉「**只在无背景时试 GPU**」的限制 ✗ ★**（**第 459 轮 ✓；**目标第 8 条 ✓）：
-        //   **∴ 原来 ✗**：**`if background.is_none()`**✗
-        //     ⇒ **∴ 而**服务端**默认白底** ✓ ⇒ **∴ 于是** GPU **永远用不上** ✓
-        //       （**∴ 第 457 轮实测：**两本账两行**都是 `cpu`** ✓）
-        //   **∴ 现在 ✗**：**背景也传下去**✗
-        //     ⇒ **∴ 于是**：**主路径**也能用 GPU** ✓ ★**** ✓✓
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
         {
             let count = (self.width as usize) * (self.height as usize);
-            // **∴ 规模判断**移进 `try_quantize_on_gpu`** ✗（**第 322 轮 ✓）：
-            //   **∴ 因为**阈值**要**先知道适配器等级**✗ ⇒ **∴ 而**那**建了 `Quantizer` 才知道** ✓
-            //     **∴ 代价 ✗**：**小图也会建一次 `Quantizer`**✗
-            //       ⇒ **∴ 那**是**一次设备获取**✗ ⇒ **∴ 但**只在 `--features gpu` 的构建里** ✓
-            //         **∴ 且**：**它**不读回数据**✗ ⇒ **∴ 成本**远低于**一次量化** ✓**** ✓✓
             if let Some(out) = self.try_quantize_on_gpu(count, background) {
                 return out;
             }
@@ -1580,23 +1385,7 @@ impl Buffer {
 
         let width = self.width as usize;
         let height = self.height as usize;
-        // **★ 这里**不再**清 `None` ✗ ★**（**第 452 轮 ✓；**方案乙 ✓）：
-        //   **∴ 第 451 轮的错 ✗**：**在 CPU 路上**无条件写 `None`**✗
-        //     ⇒ **∴ 而**渲染流程里**可能**先 GPU 成功**✗
-        //       ＋ **∴ 之后**另一块／小区域**走 CPU 路** ✓
-        //         ⇒ **∴ 于是**：**`None` **覆盖了** `Some(0)`** ✓
-        //           ⇒ **∴ 症状**（**第 451 轮实测** ✓）：
         //             `backend = gpu` **而** `max_channel_delta = null`** ✓ ★**** ✓✓
-        //   **∴ 现在 ✗**：**只在**真的尝试过 GPU 时**才更新那个字段**✗
-        //     ⇒ **∴ 即**：**`None` **只是**进程启动时的初值** ✓
-        //       ＋ **∴ 第一次**GPU 成功后**它**恒为 `0`** ✓
-        //         ⇒ **∴ 语义 ✗**：**它**变成**「**曾经比过且一致**」**✗
-        //           ⇒ **∴ 而**那**仍**满足判据**✗
-        //             （**∴ 判据要的是**「**没比过 ⇒ `null`**」 ✓）★**** ✓✓
-        //   **∴ 代价（**如实 ✓）✗**：**它**不再是「**最近一次**」**✗
-        //     ⇒ **∴ 而是**「**曾经比过**」** ✓
-        //       ＋ **∴ 若要**恢复「**最近一次**」✗ ⇒ **∴ 应**把清零点**移进
-        //         **`try_quantize_on_gpu` 的**失败分支**（**方案甲 ✓）★**** ✓✓
         let mut out = vec![0u8; width * height * 4];
         if width == 0 || height == 0 {
             return out;
@@ -1691,7 +1480,6 @@ impl Buffer {
             && self.step == mask.step;
         let mask_w = mask.width as usize;
         if same_origin_and_size {
-            // **∴ 快路径 ✗**：**无任何越界检查 ⇒ **连续遍历** ✓ ★
             for (dst_px, mask_px) in self
                 .pixels
                 .chunks_exact_mut(4)
@@ -1704,7 +1492,6 @@ impl Buffer {
             }
             return;
         }
-        // **∴ 一般路径 ✗**：**行级算越界 ⇒ 行内算有效区间** ✓ ★
         // **期 4 `lod`**：行／列都按文档坐标换算（各自除以自己的 step）；文档行不在
         // 掩膜格点上时整行 alpha ＝ 0；`step == 1` 时与今天逐字等价。
         for y in 0..self.height {
@@ -1715,26 +1502,13 @@ impl Buffer {
                 || mask_y_rel % mask_step != 0
                 || mask_y_rel / mask_step >= mask.height as i64
             {
-                // **∴ 整行 alpha ＝ 0**（**与原逻辑等价 ✓）★
                 let row = (y as usize) * (self.width as usize) * 4;
                 let end = row + (self.width as usize) * 4;
                 for value in self.pixels[row..end].iter_mut() {
-                    // **★★★ 必须是 `*= 0.0` 而不是 `= 0.0` ✗ ★★★**（**第 642 轮判据抓到 ✓）
-                    //   **∴ 原因 ✗**：**原实现是** `*value *= alpha`（alpha ＝ 0 ✓）**✗
-                    //     ＋ **∴ 而**当 value 是 **−0.0** 或 **NaN** 时**两者不同**
-                    //       （**`-0.0 * 0.0 = -0.0`**✗ 而** `= 0.0`**✓；
-                    //        **`NaN * 0.0 = NaN`**✗ 而** `= 0.0`** ✓）
-                    //         ⇒ **∴ 于是**逐位对比**红** ✓ ★
                     *value *= 0.0;
                 }
                 continue;
             }
-            // **∴ 行内有效区间 ✗**：**mask_x ∈ [0, mask.width)** ✓
-            //   **★★★ 注意 ✗ ★★★**：**`x_lo`／`x_hi` 是**self 坐标**✗
-            //     ＋ **∴ 访问 `mask.pixels` 时必须**再减 `base_dx`**✗
-            //       （**`base_dx = mask.origin_x − self.origin_x` ✓）
-            //         ＋ **∴ 第 642 轮的 bug ✗**：**我漏了这一步** ✗
-            //           ⇒ **∴ 判据（**对拍朴素实现 ✓）当场抓到越界** ✓ ★
             // **期 4 `lod`**：`x_lo`／`x_hi` 是 self **局部**坐标（文档坐标除以 self.step
             // 再向格点对齐）；`step == 1` 时与今天逐字等价。
             let mask_y = mask_y_rel / mask_step;
@@ -1744,14 +1518,12 @@ impl Buffer {
                 self.step as i64,
             ));
             let row = (y as usize) * (self.width as usize) * 4;
-            // **∴ 区间左侧（**alpha ＝ 0 ✓）★
             if x_lo > 0 {
                 let end = row + (x_lo as usize) * 4;
                 for value in self.pixels[row..end].iter_mut() {
                     *value *= 0.0;
                 }
             }
-            // **∴ 区间右侧（**alpha ＝ 0 ✓）★
             if x_hi < self.width as i64 {
                 let start = row + (x_hi.max(0) as usize) * 4;
                 let end = row + (self.width as usize) * 4;
@@ -1761,13 +1533,11 @@ impl Buffer {
                     }
                 }
             }
-            // **∴ 有效区间内 ✗**：**直索引取 alpha** ✓ ★
             if x_hi > x_lo {
                 let mask_row = (mask_y as usize) * mask_w * 4;
                 let dst_start = row + (x_lo as usize) * 4;
                 let n = (x_hi - x_lo) as usize;
                 for i in 0..n {
-                    // **∴ mask 内局部 x ✗**：文档坐标换算（须落在掩膜格点上，否则 alpha ＝ 0）★
                     // **期 4 `lod`**：`step == 1` 时 `rel / 1` 与旧式 `x_lo + i − base_dx` 相同。
                     let doc_x = self.origin_x + (x_lo + i as i64) * self.step as i64;
                     let rel = doc_x - mask.origin_x;
@@ -1800,8 +1570,6 @@ impl Buffer {
         self.height = height;
         self.step = step.max(1);
         let len = width as usize * height as usize * 4;
-        // 先清空再按新长度填充：`resize` 从 len = 0 长到 len ⇒ **每个元素都被写入 0.0**。
-        // 容量足够时 `Vec` 不会重新分配 ⇒ 这正是池化的收益来源。
         self.pixels.clear();
         self.pixels.resize(len, 0.0);
     }
@@ -1852,12 +1620,10 @@ mod tests {
         assert_eq!(buffer.pixel(9, 9), [0.0; 4]);
     }
 
-    // **⇒ `fill_coverage_sampled` 的三条语义**（第 1621 轮；外部 `texture=` 的验收规格）
     #[test]
     fn fill_coverage_sampled_takes_each_pixel_from_the_sampler() {
         let mut buffer = Buffer::new(0, 0, 4, 2);
         let coverage = Coverage::new_aligned(Bbox::new(0.0, 0.0, 4.0, 2.0), 1.0);
-        // **左红右蓝**：采样器按**文档 x** 决定 ⇒ **平铺/最近邻的地基** ✓
         buffer.fill_coverage_sampled(
             &coverage,
             |x, _y| {
@@ -1882,7 +1648,6 @@ mod tests {
     #[test]
     fn fill_coverage_sampled_feathers_only_the_alpha() {
         let mut buffer = Buffer::new(0, 0, 2, 1);
-        // 覆盖率先半 0.0、后半 1.0 ⇒ 模拟羽化边界（**覆盖率是唯一被乘进 alpha 的量**）
         let mut coverage = Coverage::new_aligned(Bbox::new(0.0, 0.0, 2.0, 1.0), 1.0);
         coverage.data[0] = 0.0;
         coverage.data[1] = 1.0;
@@ -1959,11 +1724,6 @@ mod tests {
 
 #[cfg(test)]
 mod quantize_parallel_tests {
-    // **★ 并行与串行必须**逐位相同**✗ ★**（**第 530 轮 ✓）
-    //   **∴ 为什么必须有它 ✗**：**渲染主路刚改成走并行**✗
-    //     ⇒ **∴ 而**并行若改变任何像素 ⇒ **∴ 那就是**真缺陷** ✓
-    //       ＋ **∴ 所以**：**同一次渲染，用 1 个 worker 与 4 个 worker
-    //         必须**逐字节相同** ✓ ★
     use super::*;
 
     fn pattern(w: u32, h: u32) -> Vec<f32> {
@@ -1973,7 +1733,6 @@ mod quantize_parallel_tests {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            // **∴ 造**合法的预乘线性像素**✗**：**色 ≤ alpha ✓
             let alpha = if i % 4 == 3 {
                 ((state >> 24) as f32) / 255.0
             } else {
@@ -2012,18 +1771,10 @@ mod quantize_parallel_tests {
 
 #[cfg(all(test, feature = "gpu"))]
 mod verify_key_tests {
-    // **★ 核对键必须**分辨只差一个像素的内容**✗ ★**（**第 543 轮 ✓；目标第 7 条 ✓）
     //
-    // **∴ 为什么 ✗**：**兜底键是**抽样 FNV-1a 64 位**（`step = len/4096` ✓）
-    //   ⇒ **∴ 4K ⇒ step ＝ 8064**✗ ⇒ **∴ 只抽到约 4096 个 f32 中的第 0 个**
-    //     ⇒ **∴ 于是**：**改一个**没被抽到的像素**✗ ⇒ **∴ 键**不变** ✓
-    //       ⇒ **★ 后果 ✗**：**第二个不同内容**误判成"已核对过"
-    //         ⇒ **∴ 于是**它**跳过核对**✗ 而 `delta` 仍报 **0**（**假绿**）★
     //
-    // **∴ 判据 ✗**：**两个只差一个像素的输入 ⇒ 键必须**不同**** ✓ ★
     use super::*;
 
-    // **∴ 该钩子依赖 gpu 专属的 `verify_key_with` ✗ ⇒ **∴ 必须同样门控** ✓（**第 565 轮 ✓）
     impl Buffer {
         fn verify_key_for_tests(&self) -> String {
             self.verify_key_with(None)
@@ -2041,41 +1792,23 @@ mod verify_key_tests {
 
     #[test]
     fn the_verify_key_distinguishes_a_single_changed_pixel() {
-        // **∴ 4K 量级 ⇒ 抽样步长 > 1**（**∴ 那**正是弱点所在 ✓）
         let len = 4 * 1024 * 1024;
         let base = buffer_with(len, None);
         let a = base.verify_key_for_tests();
-        // **∴ 挑一个**不在抽样点上**的索引 ✗**：step ＝ len/4096 ⇒ 索引 1 一定不被抽到 ✓
         let mutated = buffer_with(len, Some(1));
         let b = mutated.verify_key_for_tests();
         assert_ne!(
             a, b,
             "只差一个像素（索引 1）的输入必须有**不同的核对键** ⇒ 否则会**误跳过核对**并误报 delta=0"
         );
-        // **∴ 同内容 ⇒ 同键**（**∴ 确定性 ✓）
         assert_eq!(a, buffer_with(len, None).verify_key_for_tests());
     }
 }
 
-// **★★★ 融合方法：一次遍历完成「不透明度 ＋ 合成」✗ ★★★**（**第 637 轮 ✓）
 //
-// **∴ 为什么需要它 ✗**（**第 636 轮定位 ✓）：
 //   **∴ 渲染路径原来走三步 ✗**（**render.rs:2007–2013 ✓）：
-//     **∴ ①** `if clipping { layer.multiply_alpha_by(&accumulation) }` —— **整层遍历**
-//       ＋ **∴ ②** `layer.multiply_alpha(opacity)` —— **整层遍历**
-//         ＋ **∴ ③** `accumulation.composite(&layer, mode, 1.0)` —— **整层遍历**
-//           ⇒ **∴ 4K 每层 33.2 M 个 f32 × 3 遍**✗ ⇒ **∴ 内存流量 ≈ 265 MB × 3** ✓
-//             ＋ **∴ 而 ①② **不在任何探针内** ⇒ **∴ 正是「未归类 426 ms」的主因** ✓ ★
 //
-// **∴ 为什么**不带 clip 参数 ✗**（**实测的借用难题 ✓）：
-//   **∴ clipping 时 `mask` **就是 `self`（accumulation ✓）**✗
-//     ＋ **∴ 而**融合需要 `&mut self` **又**要读 `self` ⇒ **∴ 借用冲突** ✓
-//       ⇒ **∴ 所以拆成两步 ✗**：
-//         **∴ 有 clipping ⇒ 先 `multiply_alpha_by` 再调本方法**（**省 1 遍 ✓）
-//           ＋ **∴ 无 clipping ⇒ 直接调本方法**（**省 2 遍 ✓）★
 //
-// **∴ 逐位一致的条件 ✗**：**乘法顺序与 `multiply_alpha` 完全相同**✗
-//   ＋ **∴ 即** 4 个通道各乘一次 factor（**其中 factor 已 clamp ✓）★
 impl Buffer {
     /// **★ 一次遍历：不透明度 ＋ 以 `mode` 合成到自身 ✗ ★**
     ///
@@ -2101,12 +1834,6 @@ impl Buffer {
     ///   **∴ 口径**未定**✗ —— **∴ 用户要裁定**「**逐位一致**是**每帧核对**还是**只验一次**」 ✓
     ///     ＋ **∴ 所以**本函数**不自行**加核对** ✓
     ///       ＋ **∴ 而**逐位一致**由**测试**保证**✗（**∴ `layer_composite_parity` ＋ **同会话 A/B ✓）★
-    // **★★★ 门控必须与 `quantizer_cache` 一致 ✗ ★★★**（**第 730 轮：**CI 抓到 ✓）
-    //   **∴ 症状 ✗**：**wasm32 ＋ gpu 构建**报**
-    //     `cannot find function quantizer_cache in this scope`** ✓
-    //     ＋ **∴ 因为** `quantizer_cache` 的门控是 `all(gpu, not(wasm32))`**✗
-    //       ＋ **∴ 而**下面这三处**只写了 `feature = "gpu"`** ✓ ⇒ **∴ 于是** wasm32 下**引用不存在的函数** ✓ ★
-    //         ＋ **∴ 而**本机**没有 wasm32 目标**✗ ⇒ **∴ 本地**永远测不到**✗ **∴ 只有 CI 能抓** ✓ ★
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     /// **★★★ CPU 的**单点真值**：给定目标像素，算出它**应该**是什么 ✗ ★★★**（**第 756 轮 ✓）
     ///
@@ -2209,10 +1936,6 @@ impl Buffer {
         true
     }
 
-    // **∴ `cfg` 标注必须回到这个函数上 ✗**（**第 756 轮我插入新函数时切断了它 ✓）★
-    //   **∴ 症状 ✗**：**不带 `gpu` feature 编译时**报**
-    //     `cannot find function quantizer_cache`／`yanshi_gpu`／`gpu_mode_code`** ✓
-    //     ＋ **∴ 因为**本函数体**直接**引用那些 feature-only 的项** ✓ ★
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     fn gpu_composite_with_layer(
         &self,
@@ -2221,7 +1944,6 @@ impl Buffer {
         opacity: f32,
     ) -> Option<Vec<f32>> {
         gpu_composite_note("进入 gpu_composite_with_layer");
-        // **∴ ① 原点与尺寸必须**完全对齐** ✓
         if layer.origin_x != self.origin_x
             || layer.origin_y != self.origin_y
             || layer.width != self.width
@@ -2232,17 +1954,13 @@ impl Buffer {
         if self.width == 0 || self.height == 0 {
             return None;
         }
-        // **∴ ② 取已初始化的 GPU 实例 ✓
         let cache = quantizer_cache().lock().ok()?;
         let quantizer = cache.as_ref()?;
-        // **∴ ③ 阈值 ✓（**∴ 与量化同源 ⇒ **∴ 单一来源 ✓）
         let count = (self.width as usize).saturating_mul(self.height as usize);
         if !yanshi_gpu::should_use_gpu_on(quantizer.device_class(), count) {
             return None;
         }
-        // **∴ ④ 显式映射 mode ✓（**∴ 绝不用 `as u32` ✓）
         let code = gpu_mode_code(mode)?;
-        // **∴ ⑤ 调内核 ✓（**∴ `None` ⇒ **∴ 调用方回退 ✓）
         let out = quantizer.composite_with_mode(&layer.pixels, &self.pixels, code, opacity);
         match &out {
             Some(_) => {
@@ -2261,58 +1979,9 @@ impl Buffer {
     ///
     /// **∴ GPU 分支（**见下方注释 ✓）✗**：**条件不满足 ⇒ `None` ⇒ **回退本 CPU 路** ✓ ★
     pub fn composite_with_layer(&mut self, layer: &Buffer, mode: crate::BlendMode, opacity: f32) {
-        // **★★★ GPU 合成接线 ✗ ★★★**（**第 689 轮 ✓；**目标第 11 条 ✓）
-        //   **∴ 为什么可以接线 ✗**：**环境（**第 687／688 轮 ✓）：
-        //     **∴ ① GPU 合成内核**已实现**✗（`composite_normal`／`composite_with_mode` ✓）
-        //       ＋ **∴ ② 逐位判据**已就绪**✗（`layer_composite_parity` ✓）
-        //         ＋ **∴ ③ 内核契约**已含回退**✗（`mode > 9 ⇒ None` ⇒ **∴ 调用方**回退 CPU ✓）
-        //   **∴ 接线条件（**窄但够用 ✓）✗**：
-        //     **∴ ① 原点对齐 ＋ 尺寸相同**✗（**∴ 内核假设两块同起点同尺寸 ✓）
-        //       ＋ **∴ ② 像素数 ≥ 阈值**✗（`should_use_gpu_on` ✓）
-        //         ＋ **∴ ③ GPU 可用**✗（`quantizer_cache` ✓）
-        //   **∴ 核对 ＋ 回退 ✗**：**仅 `YANSHI_GPU_VERIFY` 时**与 CPU 真值逐位对拍**✗
-        //     ＋ **∴ 不同 ⇒ **不采用 GPU 结果** ⇒ **∴ 走下面的 CPU 路** ✓ ★
-        //   **∴ 为什么必须**显式映射 mode**✗ ★**：
-        //     **∴ CPU 顺序 ✗**：Normal0 Multiply1 Screen2 **Overlay3** Darken4 Lighten5 Add6 Subtract7 Difference8 ColorDodge9
-        //       ＋ **∴ GPU 编码 ✗**：0 Normal 1 Multiply 2 Screen **3 ColorDodge** 4 Overlay …
-        //         ⇒ **∴ 两者**顺序不同**✗ ⇒ **∴ 用 `as u32` **会把 Overlay 当成 ColorDodge** ✓
-        //           ＋ **∴ 所以**必须有**显式表** ✓（**∴ 第 636 轮的警告 ✓）★
-        // **★★★ 默认**关闭** ✗ ★★★**（**第 691 轮实测 ✓）
-        //   **∴ 为什么默认关闭 ✗**：**实测 GPU 合成**比 CPU 三步**慢**✗：
-        //     **∴ 256×256 ⇒ **0.24×**（**慢 4.2× ✓）｜**1920×1080 ⇒ **0.80×**（**慢 25% ✓）
-        //       ＋ **∴ 原因 ✗**：**每次调用**要**上传 src ＋ dst ＋ 下载结果**✗
-        //         （**∴ `Vec<f32>` 新分配 ⇒ **无池化** ✓）
-        //           ＋ **∴ 而** CPU **只在内存里跑 ⇒ **无传输** ✓
-        //             ⇒ **∴ 所以**：**传输是瓶颈**✓（**∴ 与第 662 轮量化的结论一致 ✓）
-        //               ＋ **★ 所以 ✗**：**默认**走 CPU**✗
-        //                 ＋ **∴ 只有**显式设 `YANSHI_GPU_COMPOSITE=1`**才走 GPU ✓
-        //                   ＋ **∴ 而**真正的 GPU 收益**需要**层缓冲**驻留显存**✗ ⇒ **∴ 那**是**大架构改动** ✓ ★
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
         if std::env::var_os("YANSHI_GPU_COMPOSITE").is_some() {
             if let Some(out) = self.gpu_composite_with_layer(layer, mode, opacity) {
-                // **★★★ 抽检哨兵：**逐位一致**才采用 GPU 结果 ✗ ★★★**（**第 756 轮 ✓）
-                //   **∴ 为什么在这里做 ✗**：**这一刻**同时**拿得到**两样东西** ✓ ★
-                //     **∴ ① `out`**✗：**GPU 的输出**（**∴ 尚未写回 `self` ✓）
-                //       ＋ **∴ ② `self` **仍未被覆盖**✗ ⇒ **∴ 它**就是**CPU 真值的来源** ✓ ★
-                //         ＋ **∴ 若**写回之后再核**✗ ⇒ **∴ 那时**真值已经被覆盖** ⇒ **∴ 核不了** ✓ ★
-                //   **∴ 抽多少 ✗**：** 256 个散布点**✗（**∴ 步长 7919 质数 ✓；**与 `filter.rs` 同一形态 ✓）★
-                //     ＋ **∴ 每点**由 `cpu_composite_pixel` **单点重算**（**O(1) ✓）
-                //       ＋ **∴ 逐通道**比 `to_bits()`**✗（**∴ 不是**比近似值 ✓）★
-                //   **∴ 任一不符 ⇒ **不采用**✗ ⇒ **∴ 落到下面的 CPU 路** ✓
-                //     ＋ **∴ 并**记一次失败**✗（`COMPOSITE_SENTINEL_FAILURES` ⇒ **∴ 供判据与诊断 ✓）★
-                //   **∴ 为什么**默认不做**✗**：** 256 次单点重算**虽便宜**✗
-                //     ＋ **∴ 而**它是**纯附加成本**✗ ⇒ **∴ 用 `YANSHI_GPU_VERIFY` 把关** ✓
-                //       ＋ **∴ 从而**默认路径**一行也不多跑** ✓ ★
-                // **★★★ 默认**开启核对** ✗ ★★★**（**第 757 轮实测 ✓）
-                //   **∴ 依据（**实测 ✓）✗**：**哨兵成本**占 CPU 全量合成
-                //     **256² 0.02%｜1024² 0.02%｜2048² 0.01%** ✓
-                //     ＋ **∴ 而**门槛是 ≤ 5%**✗ ⇒ **∴ 实测**小 500 倍** ✓ ★★
-                //       ＋ **∴ 所以**：「**每帧核对**」**在成本上是**免费的** ✓
-                //         ＋ **∴ 不必**降级为「**冷启动只验一次**」 ✓（**∴ 那是**用户问过的口径 ✓）★
-                //   **∴ 而**「**逐像素回退**」**仍然不可行**✗（**∴ 它要**每个像素的真值 ⇒ CPU 全量 ✓）
-                //     ＋ **∴ 两者不矛盾 ✗**：**核对**可以**每帧**✗ 而**回退粒度**是**整帧** ✓ ★
-                //   **∴ 关闭开关 ✗**：**显式设 `YANSHI_GPU_VERIFY=0` ⇒ **跳过核对** ✓
-                //     ＋ **∴ 默认（**未设或无其他值 ✓）⇒ **核对开启** ✓ ★
                 let verify = std::env::var("YANSHI_GPU_VERIFY").map_or(true, |v| v != "0");
                 let agrees = !verify
                     || self.composite_sentinel_agrees(&out, layer, mode, opacity.clamp(0.0, 1.0));
@@ -2327,15 +1996,12 @@ impl Buffer {
         for y in 0..layer.height {
             for x in 0..layer.width {
                 let pixel = layer.pixel(x, y);
-                // **∴ 照抄 `multiply_alpha` ✗**：**4 个通道各乘一次** ✓
-                //   ＋ **∴ 不落地到 `layer` 的内存 ⇒ **∴ 省一遍整层遍历** ✓ ★
                 let scaled = [
                     pixel[0] * factor,
                     pixel[1] * factor,
                     pixel[2] * factor,
                     pixel[3] * factor,
                 ];
-                // **∴ 照抄 `composite` 的跳过与坐标逻辑** ✓（期 4：步长感知，见 `composite`）
                 if scaled[3] <= 0.0 && mode == crate::BlendMode::Normal {
                     continue;
                 }
@@ -2385,10 +2051,6 @@ pub fn gpu_mode_code(mode: crate::BlendMode) -> Option<u32> {
         B::Add => 7,
         B::Subtract => 8,
         B::Difference => 9,
-        // **⇒ 期 4 新增的两种混合模式** ✓（第 932 轮；**GPU 特性构建**在这里报 `E0004` ✓）
-        //   **⇒ 为什么返回 `None`** ✗：GPU 的 mode 编码表**只有 0..9** ✓ 而着色器端没有对应分支 ✓
-        //     ⇒ 硬塞一个编码 ⇒ **渲染出错的颜色** ✗ 比"不走 GPU"糟得多 ✓
-        //   **⇒ 所以**：`None` ⇒ 调用方走 **CPU 合成** ✓（正确性优先 ✓；性能另说 ✓）
         B::SoftLight | B::LinearLight => return None,
     })
 }
@@ -2416,18 +2078,7 @@ pub fn reset_composite_sentinel_failures() {
     COMPOSITE_SENTINEL_FAILURES.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-// **★★★ 只在 `gpu` feature 下存在 ✗ ★★★**（**第 761 轮；**CI 抓到的真错误 ✓）
-//   **∴ 症状 ✗**：**CI 的 clippy（**`cargo clippy --workspace --all-targets`**✗
-//     **不带** `--features gpu`** ✓）报**：
-//     `error: function gpu_composite_note is never used` ＋ `-D dead-code implied by -D warnings`** ✓
-//   **∴ 根因 ✗**：**它**只在 `#[cfg(all(feature = "gpu", …))]` **的函数里被调用** ✓
-//     ＋ **∴ 而**无 feature 时**✗ ⇒ **∴ 它**就成了**孤立项** ✓ ★
-//       ＋ **∴ 我**本地**一直跑 `--features gpu`**✗ ⇒ **∴ 于是**那个配置**从未验过** ✓ ★★
 //   **∴ 修法选择 ✗**：**加 `#[cfg(...)]`**✗ 而**不是** `#[allow(dead_code)]`** ✓
-//     ＋ **∴ 因为**：**那个函数**本来就只服务于 GPU 路**✗
-//       ＋ **∴ 于是** `cfg` **表达的是**真实意图**✗ 而 **`allow` **只是**让它闭嘴** ✓ ★
-//         ＋ **∴ 代价（**两面都写 ✓）✗**：**每个「**只在 gpu 下用**」的项**都要**记得加 cfg**✗
-//           ＋ **∴ 换取**：**两种 feature 组合**都编译**✗ ⇒ **∴ 而** CI 正是查**无 feature 那一侧** ✓ ★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 fn gpu_composite_note(reason: &str) {
     if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
@@ -2459,16 +2110,6 @@ fn gpu_composite_note(reason: &str) {
 #[cfg(feature = "gpu")]
 const COMPOSITE_MIN_PIXELS: usize = 1_000_000;
 
-// **★ 为什么允许 `dead_code` ✗ ★**（**第 723 轮 ✓）：
-//   **∴ 症状 ✗**：**纯 lib 构建下** clippy 报**「**`static GPU_COMPOSITE_CALLS` is never used**」** ✓
-//     ＋ **∴ 而**真相 ✗**：**它在**生产路径里**自增**✗（**第 1257 行 ✓）
-//       ＋ **∴ 但**「**读**」只在**判据里**✗（**`gpu_composite_calls()` ✓）
-//         ＋ **∴ 于是**：**clippy 把**「**只写不读**」**判为 dead_code** ✓
-//           ＋ **∴ 而**它**在**测试构建下**不报**✗（**∴ 因为**那里有读 ✓）★
-//   **∴ 为什么不用 `#[cfg(test)]` ✗**：**两个 pub fn **是**对外 API**✗
-//     ＋ **∴ 别的 crate**（**如 `yanshi-http` 的判据 ✓）**要用** ✓
-//       ＋ **∴ 若** cfg 掉**✗ ⇒ **∴ 会**破坏那些判据** ✓ ★
-//         ＋ **∴ 所以**：**`allow` ＋ **写明用途**✗ 是**正确表达**✗ 而**不是**掩盖** ✓ ★
 #[allow(dead_code)]
 static GPU_COMPOSITE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -2493,12 +2134,6 @@ pub fn reset_gpu_composite_calls() {
 ///
 /// # Errors
 /// **∴ 返回 `Err` ✗**：**GPU 不可用时**返回错误文本**（**调用方决定是否回退 ✓）★
-// **★★★ 门控必须与 `quantizer_cache` 一致 ✗ ★★★**（**第 730 轮：**CI 抓到 ✓）
-//   **∴ 症状 ✗**：**wasm32 ＋ gpu 构建**报**
-//     `cannot find function quantizer_cache in this scope`** ✓
-//     ＋ **∴ 因为** `quantizer_cache` 的门控是 `all(gpu, not(wasm32))`**✗
-//       ＋ **∴ 而**下面这三处**只写了 `feature = "gpu"`** ✓ ⇒ **∴ 于是** wasm32 下**引用不存在的函数** ✓ ★
-//         ＋ **∴ 而**本机**没有 wasm32 目标**✗ ⇒ **∴ 本地**永远测不到**✗ **∴ 只有 CI 能抓** ✓ ★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub fn init_gpu_quantizer(lut: Vec<f32>) -> Result<(), String> {
     let cache = quantizer_cache();
@@ -2506,13 +2141,11 @@ pub fn init_gpu_quantizer(lut: Vec<f32>) -> Result<(), String> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if guard.is_none() {
-        // **∴ 用 `?` ✗**（**clippy 要求 ✓）：**`Err(e) => return Err(e)` 正是 `?`** ✓ ★
         *guard = Some(yanshi_gpu::Quantizer::new(&lut)?);
     }
     Ok(())
 }
 
-// **★ `copy_region_into` 与 `crop` 逐字节等价（内存修的接口判据）★**（第 254 轮）
 //
 // **为什么这条"有牙"**：内存修的前提是"把 `crop` 换成 `pool.acquire` + `copy_region_into`
 // **不改画面**" => 必须**逐字节**证明等价。同时要证明：尺寸不匹配时返回 `false`（不猜不越界）、
@@ -2650,7 +2283,6 @@ mod copy_region_tests {
         }
         assert_eq!(buffer.pixel(0, 1), [0.2, 0.2, 0.2, 0.5]);
         assert_eq!(buffer.pixel(1, 1), [0.0; 4]);
-        // opacity 缩放强度：s=255 × opacity 0.5 ⇒ keep 0.5。
         buffer.set_pixel(1, 1, [0.8, 0.8, 0.8, 0.8]);
         buffer.erase_rgba8(1, 1, 1, 1, &[0, 0, 0, 255], 0.5);
         assert_eq!(buffer.pixel(1, 1), [0.4, 0.4, 0.4, 0.4]);

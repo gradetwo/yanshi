@@ -79,7 +79,6 @@ fn add_adjustment(
 /// 别名的参数域与规范名一致（amount=9 必须被拒）。
 #[test]
 fn vibrance_end_to_end_is_reachable_and_roundtrips() {
-    // 对照组：saturation(amount=1) 是恒等 ⇒ 中心像素就是填充色本身。
     let mut ws_sat = workspace();
     doc_with_low_saturation_fill(&mut ws_sat, "doc_sat");
     let base = center_pixel(&mut ws_sat, "doc_sat");
@@ -107,7 +106,6 @@ fn vibrance_end_to_end_is_reachable_and_roundtrips() {
         "低饱和色的蓝通道应被 vibrance 明显拉开：{vibrance_pixel:?} vs 基线 {base:?}"
     );
 
-    // 读回：list_effects 给出的名字就是 vibrance；拿它在新文档里再提交 ⇒ 渲染逐像素相同。
     let registry = make_registry();
     let readback_name = {
         let mut ctx = context(&mut ws_vib, "doc_vib");
@@ -219,7 +217,6 @@ fn get_histogram_scopes_report_exact_buckets() {
     assert_eq!(right["summary"]["r"]["median"], json!(255));
 
     // 图层作用域：走既有单层渲染出口（`render_region_raw_layer`）——它仍合成在文档
-    // 背景上（本例黑底）⇒ 左半是黑（r=0、a=255）、右半是白；与文档作用域的区别在
     // 「别的图层不参与」。断它实测的精确口径，不按想象中的透明口径写。
     let layer = call(&mut ws, json!({"layer_id": "L"}));
     assert_eq!(layer["scope"], json!("layer"));

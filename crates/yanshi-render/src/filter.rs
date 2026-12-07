@@ -89,9 +89,7 @@ impl AdjustmentKind {
             "color_balance" => Some(Self::ColorBalance),
             "split_toning" => Some(Self::SplitToning),
             // **规范名就是 `vibrance`**（与 `as_str`／`ADJUSTMENT_NAMES`／工具层校验三处一致 ✓）。
-            // 此前 `"vibrance"` 被并入 `Saturation` ⇒ 真 Vibrance 只能用这个别名到达，
             // 而别名不在工具层白名单里 ⇒ 两条路都不可达 ✗（2026-10-21 修图实测）。
-            // `vibrance_natural` 保留为别名：已用它落存的文档渲染不变 ✓。
             "vibrance" | "vibrance_natural" => Some(Self::Vibrance),
             "black_and_white" => Some(Self::BlackAndWhite),
             "channel_mixer" => Some(Self::ChannelMixer),
@@ -236,8 +234,6 @@ impl AdjustmentKind {
                     .and_then(Value::as_f64)
                     .unwrap_or(0.5)
                     .clamp(0.0, 1.0) as f32;
-                // 与 `denoise` 内部同式：Y 引导半径 (1 + detail·8)、两趟 ⇒ ×2；
-                // 色度半径 (color·12)、一趟 ⇒ ×1。两者并行路径取大 ✓。
                 let y_reach = if luminance > 0.0 {
                     2 * (1.0 + detail * 8.0).round() as u32
                 } else {
@@ -251,7 +247,6 @@ impl AdjustmentKind {
                 y_reach.max(c_reach)
             }
             Self::Dehaze => {
-                // 透射率图方框模糊半径 4（一趟）⇒ 与滤镜版同口径取 8（含余量 ✓）。
                 let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
                 if amount == 0.0 {
                     0
@@ -260,7 +255,6 @@ impl AdjustmentKind {
                 }
             }
             Self::Clarity => {
-                // 引导滤波两趟方框（mean 与 a/b 各一趟）⇒ 2×半径(16) ✓。
                 let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
                 if amount == 0.0 {
                     0
@@ -269,7 +263,6 @@ impl AdjustmentKind {
                 }
             }
             Self::Texture => {
-                // 同上，半径 3 ⇒ 2×3 ✓。
                 let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
                 if amount == 0.0 {
                     0
@@ -415,7 +408,6 @@ impl FilterKind {
             Self::Dehaze => 8,
             // 胶片颗粒逐像素（块坐标）计算，无邻域。
             Self::FilmGrain => 0,
-            // 浮雕读 ±1 邻域（`alpha_at(x±1, y±1)`）⇒ 必须申报 1，
             // 否则分带/区域渲染在块边界少看一列，与整幅结果不一致（接缝）。
             Self::Relief => 1,
             _ => 0,
@@ -437,7 +429,6 @@ fn bw_output(input: [f32; 3], gray: f32, tint: Option<[f32; 3]>, amount: f32) ->
             [gray, gray, gray]
         }
     };
-    // 混合方向：amount = 0 ⇒ 输入、amount = 1 ⇒ 黑白结果（反了则两端断言都红）。
     let mut out = input;
     for i in 0..3 {
         out[i] = input[i] * (1.0 - amount) + bw[i] * amount;
@@ -471,7 +462,6 @@ pub fn black_and_white_with_ranges(
         for (weight, range) in band_weights.iter().zip(ranges.iter()) {
             band_mix += weight * range.clamp(0.0, 2.0);
         }
-        // 乘子按饱和度缩放：灰像素 s = 0 ⇒ 乘子恒 1（不动点）；全饱和像素吃满档效应。
         let multiplier = 1.0 + s * (band_mix - 1.0);
         let gray = gray * multiplier;
         *color = bw_output(input, gray, tint, amount);
@@ -820,7 +810,6 @@ fn selective_weights(d: [f32; 3]) -> [f32; 9] {
     // 明度三档：按设计的 0.25/0.75 锚点回归本意——blacks 在 L ≤ 0.25
     // 满权、0.375 归零；whites 在 L ≥ 0.75 满权、0.625 起升；neutrals
     // 取余（三档单位分解）。纯 PS 标度在 L = 0.4 给 blacks 0.2 ≠ 0，
-    // 与设计探针「0.4 近灰入 neutrals」冲突 ⇒ 以设计探针为准。
     let lightness = (max + min) / 2.0;
     let blacks = ((0.375 - lightness) / 0.125).clamp(0.0, 1.0);
     let whites = ((lightness - 0.625) / 0.125).clamp(0.0, 1.0);
@@ -1485,7 +1474,6 @@ pub fn hsl_with_ranges(
             range_sat_factor += weight * (offset.saturation.clamp(-100.0, 100.0) / 100.0);
             range_light += weight * (offset.lightness.clamp(-100.0, 100.0) / 100.0);
         }
-        // 全零偏移 ⇒ 逐位不动（不经过 decompose/compose 的浮点往返）。
         if hue_shift == 0.0
             && saturation == 1.0
             && lightness == 0.0
@@ -1618,7 +1606,6 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
         "r" => color[0] = monotone_curve(&sorted, color[0].clamp(0.0, 1.0)),
         "g" => color[1] = monotone_curve(&sorted, color[1].clamp(0.0, 1.0)),
         "b" => color[2] = monotone_curve(&sorted, color[2].clamp(0.0, 1.0)),
-        // **Lab 明度曲线** ✓：只动 L，a/b 原样 ⇒ 提亮不偏色（RGB 曲线做不到 ✓）。
         "l" => {
             let lab = crate::color::linear_to_lab(*color);
             let new_l = monotone_curve(&sorted, (lab[0] / 100.0).clamp(0.0, 1.0)) * 100.0;
@@ -1627,14 +1614,11 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
             color[1] = back[1].clamp(0.0, 1.0);
             color[2] = back[2].clamp(0.0, 1.0);
         }
-        // **HSL 色相曲线** ✓：输入色相（0..1）→输出色相，自动回绕 ✓。
-        // 无彩像素（s=0）组装回去仍是灰 ⇒ 曲线动不了它 ✓（符合直觉 ✓）。
         "h" => {
             let (h, s, l) = hsl_decompose(color);
             let new_h = monotone_curve(&sorted, h).rem_euclid(1.0);
             *color = hsl_compose(new_h, s, l);
         }
-        // **HSL 饱和度曲线** ✓。
         "s" => {
             let (h, s, l) = hsl_decompose(color);
             let new_s = monotone_curve(&sorted, s.clamp(0.0, 1.0));
@@ -1911,7 +1895,6 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
                 let per_channel = (straight[channel] - air[channel]) / t + air[channel];
                 recovered[channel] = 0.65 * per_channel + 0.35 * lum_recovered;
             }
-            // 修正四：前景中性再锚定（近中性输入 + 高透射 ⇒ 增益拉回亮度）。
             let chroma_in = straight[0].max(straight[1]).max(straight[2])
                 - straight[0].min(straight[1]).min(straight[2]);
             if chroma_in <= 0.03 && t >= 0.5 {
@@ -2036,14 +2019,7 @@ pub fn vignette(
 
 // **几何重采样底座**（照片修图三模块共用；专家咨询路线：零依赖自研）。
 //
-// 关键口径（只此一处 ✓）：
-// - 插值永远在**预乘 RGBA** 上直接做（**严禁先除 alpha**：透明区的黑会污染半透明边缘 ✓）；
-// - 双三次负瓣用**最内圈 2×2 的 min/max 钳制**（消灭 ringing；SDR 下保证 RGB≥0、0≤A≤1 ✓）；
-// - 逆映射（遍历输出像素找源坐标），越界采样点写透明（不做边缘复制——warp 的语义是移动像素 ✓）。
 //
-// **⇒ 为什么是 `//` 而不是 `///`**：这一段是**模块级说明**，它下面紧跟的是
-//   `sample_edge_clamped` 的**自己的** doc ⇒ 两个 doc 块之间有空行 ⇒ clippy 报
-//   `empty line after doc comment`（第 1314 轮实测）✗
 
 /// 边界复制采样（供双三次取 4×4 邻域用；**只在内核邻域内**用，越界策略由 warp 层决定 ✓）。
 fn sample_edge_clamped(buffer: &Buffer, sx: i64, sy: i64) -> [f32; 4] {
@@ -2088,7 +2064,6 @@ pub fn sample_catmull_rom(buffer: &Buffer, x: f32, y: f32) -> [f32; 4] {
         }
         out[c] = wy[0] * row[0] + wy[1] * row[1] + wy[2] * row[2] + wy[3] * row[3];
     }
-    // **2×2 内圈钳制**（专家路线）：中心 4 像素的 min/max ⇒ 负瓣超调被剪掉 ✓。
     let (mut lo, mut hi) = ([f32::INFINITY; 4], [f32::NEG_INFINITY; 4]);
     for row in px.iter().take(3).skip(1) {
         for cell in row.iter().take(3).skip(1) {
@@ -2263,14 +2238,12 @@ fn geo_source_for(
     dy: f32,
 ) -> (f32, f32, f32) {
     let (wf, hf) = frame;
-    // auto_crop：绕画面中心缩放（s=1 ⇒ 恒等 ✓）。
     let (u, v) = (0.5 + (dx / wf - 0.5) / scale, 0.5 + (dy / hf - 0.5) / scale);
     let (px, py) = match hom {
         Some(hom) => hom.map(u, v),
         None => (u * wf, v * hf),
     };
     let (_, _, r2) = lens_normalized(px, py, wf, hf);
-    // k1=k2=0 ⇒ 直通（避免归一化往返的 f32 舍入破坏恒等的逐位精确 ✓）。
     let (gx, gy) = if lens.k1 != 0.0 || lens.k2 != 0.0 {
         let (cx, cy) = (wf / 2.0, hf / 2.0);
         let (nx, ny, _) = lens_normalized(px, py, wf, hf);
@@ -2298,7 +2271,6 @@ fn geo_auto_crop_scale(quad: Option<[[f32; 2]; 4]>, lens: &LensParams, frame: (f
             let sy = (hf / edge(1, 2)).min(hf / edge(0, 3));
             scale = scale.max(sx.min(sy));
         }
-        // 桶形畸变把边缘像素向外推 ⇒ 放大裁掉透明边（四角因子取大 ✓）。
         for (px, py) in [(0.0, 0.0), (wf, 0.0), (wf, hf), (0.0, hf)] {
             let (_, _, r2) = lens_normalized(px, py, wf, hf);
             scale = scale.max(1.0 + lens.k1 * r2 + lens.k2 * r2 * r2);
@@ -2339,10 +2311,8 @@ fn merged_geo_warp(
     let (ox, oy) = buffer.origin();
     let reader = Buffer::from_f32(ox, oy, w, h, &snapshot)
         .expect("merged_geo_warp：快照尺寸与原 Buffer 一致");
-    // 窗口原点（文档坐标，f64 框 ⇒ 取 f32 与 vignette 的口径一致 ✓）。
     let bbox = buffer.bbox();
     let (fox, foy) = (bbox.x as f32, bbox.y as f32);
-    // 源文档坐标 → 窗口本地坐标后判界（窗口外 ⇒ 透明，与旧整幅语义一致 ✓）。
     let in_window =
         |sx: f32, sy: f32| sx >= 0.0 && sy >= 0.0 && sx <= (w - 1) as f32 && sy <= (h - 1) as f32;
     for y in 0..h {
@@ -2355,13 +2325,11 @@ fn merged_geo_warp(
                 continue;
             }
             let base = sample_catmull_rom(&reader, lx, ly);
-            // 暗角 gain（源半径 r2 ✓）。
             let gain = 1.0 / (1.0 + v1 * r2 + v2 * r2 * r2);
             let sample_channel = |ch: usize, tca: f32| {
                 if tca == 1.0 {
                     base[ch]
                 } else {
-                    // TCA 缩放在文档坐标里绕画面中心做，再换回窗口本地坐标采样 ✓。
                     let (sx, sy) = (cx + (gx - cx) * tca - fox, cy + (gy - cy) * tca - foy);
                     if in_window(sx, sy) {
                         sample_catmull_rom(&reader, sx, sy)[ch]
@@ -2479,11 +2447,6 @@ fn geo_displacement_bound(
             }
         }
     }
-    // **★ 不用 `.hypot(`** ✓（第 1335 轮；`tool-kernel-determinism` 抓到）
-    //   **为什么**：`.hypot` 是**各平台各自实现**的浮点函数 ⇒ wasm 与 native 可能给不同位
-    //     ⇒ 而这里算的是 **padding 上界** ⇒ 差一个 ulp 就可能让分带边界不同 ⇒ **画面不一致** ✗
-    //   **修法**：`sqrt` 是 IEEE **要求正确舍入**的 ⇒ `(a*a + b*b).sqrt()` 逐位确定 ✓
-    //   **为什么不会溢出**：`a`/`b` 是 `画幅 / 33` ⇒ 量级 10¹ 量级 ⇒ 平方和远小于 `f32::MAX` ✓
     let cell = {
         let ca = wf / GRID as f32;
         let cb = hf / GRID as f32;
@@ -2592,7 +2555,6 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
             b[i] = (pix[2] / a).max(0.0).sqrt();
         }
     }
-    // Y / Cb / Cr（BT.601 式，作用于 √ 空间 ✓）。
     let mut y = vec![0.0f32; n];
     let mut cb = vec![0.0f32; n];
     let mut cr = vec![0.0f32; n];
@@ -2601,7 +2563,6 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
         cb[i] = 0.5 * (b[i] - y[i]) / 0.886 + 0.5;
         cr[i] = 0.5 * (r[i] - y[i]) / 0.701 + 0.5;
     }
-    // Y 保边降噪（luminance = 混合权重 k + ε 缩放，同向驱动：越大越平滑，专家映射 ✓）。
     if luminance > 0.0 {
         let radius = (1.0 + detail * 8.0).round() as u32;
         let epsilon = 1e-4 + luminance * 5e-3;
@@ -2626,8 +2587,6 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
         let bb = (yy + 1.772 * (cb[i] - 0.5)).max(0.0);
         let a = alpha[i];
         let base = i * 4;
-        // **钳到 alpha**（守预乘不变量 `rgb ≤ alpha` ✓，与 sharpen/glow/clarity 同纪律 ✓）：
-        // √ 空间 YCbCr 逆变换对高色度像素能推出 rr > 1 ⇒ rr²·a 超过 a ✗。
         out[base] = (rr * rr * a).clamp(0.0, a);
         out[base + 1] = (gg * gg * a).clamp(0.0, a);
         out[base + 2] = (bb * bb * a).clamp(0.0, a);
@@ -2830,8 +2789,6 @@ pub fn texture_adjustment(buffer: &mut Buffer, amount: f32) {
 ///（实测：换过去会让 `the_falloff_stays_bounded` 红 ✓）。
 /// **若要合并**：先统一边界语义 ✓，并接受蒙版输出会变 ✗。
 pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
-    // **★ 上限在这里 ✗ 而不是调用方 ★**（2026-10-28，审计 Batch 2）：
-    // 直接写进日志的载荷／别的调用方都能传任意值 ⇒ 一道闸盖住全部入口 ✓。
     let radius = clamp_blur_radius(radius);
     let passes = clamp_blur_passes(passes);
     if radius == 0 {
@@ -2860,51 +2817,8 @@ pub fn gaussian_blur(buffer: &mut Buffer, sigma: f32) {
     if sigma <= 0.0 {
         return;
     }
-    // **∴ 核长度 = ceil(3σ) ⇒ σ 必须限** ✓（2026-10-28，审计 Batch 2）：
-    // `σ = f32::MAX` 时 `(σ * 3.0) as i32` 饱和成 `i32::MAX` ⇒ `radius * 2 + 1` 溢出 ✗
-    // （debug panic／release 退化成巨容量分配 ✓）⇒ 限成常量窗口 ✓（GPU 分支也用同一个值 ✓）。
     let sigma = sigma.min(MAX_BLUR_SIGMA);
-    // **★★★ GPU 分支（**滤镜 GPU 化 ✓）✗ ★★★**（**第 700 轮 ✓；用户第 82 轮的方向 ✓）
-    //   **∴ 第 699 轮实测收益 ✗**（**含传输 ✓）：
-    //     **∴ 1080p σ=2 ⇒ **2.0×**｜σ=8 ⇒ **3.6×**** ✓
-    //       ＋ **∴ 4K σ=2 ⇒ **1.5×**｜σ=8 ⇒ **1.1×**** ✓
-    //         ⇒ **∴ 全部档位**正向** ✓ ★
-    //   **★★★ 第 246 轮**复测（**∴ 上面那组数**已经过期**✗ ★★★**）
-    //     ＋ **∴ 环境 ✗**：**`deviceName = NVIDIA L4`｜`driverInfo 580.82.07`｜
-    //       `adapter:Vulkan:DiscreteGpu` ✓
     //     ＋ **∴ 跑法 ✗**：`cargo test -p yanshi-render --release --features gpu
-    //       --test gpu_blur_parity -- --ignored --nocapture` ✓（**∴ 它**是 `#[ignore]` 的 ✓）
-    //     ＋ **∴ 读数（**中位，**含传输 ✓）✗**：
-    //       **∴ 1080p σ=2 ⇒ **4.53×**（**CPU 153.5 ⇒ GPU 33.9 ms ✓）
-    //         ＋ **∴ 1080p σ=8 ⇒ **7.29×**（**442.6 ⇒ 60.7 ✓）
-    //         ＋ **∴ 4K σ=2 ⇒ **2.04×**（**598.0 ⇒ 293.7 ✓）
-    //         ＋ **∴ 4K σ=8 ⇒ **7.54×**（**1665.2 ⇒ 221.0 ✓）
-    //           ⇒ **∴ 四档**全部正向 ✗ 而且**比旧数大得多** ✓
-    //     ＋ **∴ 所以 ✗**：**阈值那段的"依据"要按**新数**重读** ✓
-    //       ⇒ **∴ 而**今天**仍然**保留 2 M**✗ —— **∴ 因为**用户第 246 轮的**短期口径**
-    //         是**保守**（**∴ "**只让**超大模糊走 GPU**" ✓）✗
-    //         ＋ **∴ 而**新数说明**交点**在 2.07 M **以下** ✗
-    //           ⇒ **∴ 待办 ✗**：**把基准**扩到 2 M 以下的尺寸**✗ ⇒ **∴ 找到**真交点**
-    //             ⇒ **∴ 那时才**能决定**降不降阈值** ✓（**∴ 先测再改 ✓）★★
-    //   **∴ 阈值为什么是 2 M ✗**（**据第 699 轮的数选 ✓）：
-    //     **∴ 1080p（**2.07 M ✓）⇒ **2.0–3.6×**✗ 而** 4K（**8.29 M ✓）⇒ 1.1–1.5×** ✓
-    //       ＋ **∴ 而**小图上**传输（**~15 ms ✓）**盖过收益**✗（**∴ 第 79／84 轮同类现象 ✓）
-    //         ＋ **∴ 所以**：**只有 ≥ 2 M 像素才走 GPU**✗
-    //           ＋ **∴ 小于它 ⇒ CPU 本来就快**✗（**∴ 1080p σ=2 的 CPU 才 124 ms ✓）★
-    //   **★ 用户第 246 轮的裁定 ✗ ★**：**GPU 只做**真正适合**的三件事**✗
-    //     ⇒ **∴ ①** 笔刷渲染 ✗ **∴ ②** 画布呈现（**缩放／旋转／平移的贴屏 ✓）✗
-    //       **∴ ③** **滤镜（**本条 ✓）** ✓
-    //     ＋ **∴ 而**合成那条线**已归档** ✗（**∴ 实测 0.54–0.56× ✗ 负收益 ✓）★
-    //   **∴ 回退 ✗**：**GPU 不可用／返回 `None` ⇒ **∴ 直接落到下面的 CPU 路** ✓ ★
-    //   **∴ 逐位口径 ✗**：**GPU 与 CPU 在 **u8 上差 0.0011%**✗（**∴ 1 LSB ✓；**第 698 轮 ✓）
-    //     ＋ **∴ 所以**：**严格逐位的调用方**必须自行回退**✗（**∴ 口径待用户裁定 ✓）★
-    // **∴ 同样必须**与实现一致的门控 ✗**（**第 729 轮 ✓）★
-    // **★ 第 246 轮：门槛**按已有的设备等级**分档 ✗ ★**（**用户裁定 ✓）
-    //   ＋ **∴ 已经缓存里有设备 ✗** ⇒ **∴ 用它的等级**的档**（**∴ 不额外创建 ✓）
-    //     ＋ **∴ 缓存还是空 ✗** ⇒ **∴ 先用**保守档**判**✗
-    //       ⇒ **∴ 于是**：**不会**为了一个小图**去创建设备**（**∴ 那**要 ~32 ms ✓）★
-    //         ＋ **∴ 而**代价说清 ✗**：**独显的**低门槛**要等设备**已经被别的操作创建**
-    //           之后才生效** ✓（**∴ 典型：**输出量化（≥1 M px ✓）会先创建它 ✓）★★
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     {
         let count = (buffer.width() as usize).saturating_mul(buffer.height() as usize);
@@ -3322,10 +3236,6 @@ pub const ADJUSTMENT_NAMES: [&str; 26] = [
 /// 内核支持的滤镜名。
 pub const FILTER_NAMES: [&str; 15] = [
     "box_blur",
-    // **`blur` 是 `box_blur` 的**别名** ✓**（第 1513 轮；外部实测发现它**到不了**）：
-    //   `FilterKind::from_name` 认 `"box_blur" | "blur"` ✓，而**这个白名单漏了 `blur`** ✗
-    //   ⇒ 于是 `blur` 会报「内核未实现该滤镜：blur」⇒ **有实现却用不了** ✓
-    //   **⇒ 这正是本文件下面注释警告过的那个坑**（「漏了就会报内核未实现」）✓
     "blur",
     "gaussian_blur",
     "motion_blur",
@@ -3753,8 +3663,6 @@ pub fn apply_adjustment(
                 .get("lightness")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0) as f32;
-            // 期 4 D2-3：无 `ranges` 键 ⇒ 走现行标量路，逐位不变（分支在分发处
-            // 判断，不许新代码路径碰老行为）；有 ⇒ 走显示编码空间的逐通道路。
             match params.get("ranges").and_then(Value::as_object) {
                 None => hsl(&mut adjusted, hue, saturation, lightness),
                 Some(ranges_obj) => {
@@ -3793,8 +3701,6 @@ pub fn apply_adjustment(
                 fixed_floats(params.get("tint"), 3).map(|values| [values[0], values[1], values[2]]);
             // 无 amount 键的老文档 = 1.0 = 现行像素（存量零影响）；越界由函数内钳制。
             let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-            // D2-2b：无 `ranges` 键 ⇒ 走现行三权路，逐位不变（分支在分发处
-            // 判断，不许新代码路径碰老行为）；有 ⇒ 走 8 档权重路。
             match bw_ranges(params) {
                 None => black_and_white(&mut adjusted, bw_weights(params), tint, amount),
                 Some(ranges) => black_and_white_with_ranges(
@@ -4015,9 +3921,6 @@ pub fn relief_with_height_source(
         azimuth_deg.to_radians(),
         elevation_deg.clamp(1.0, 89.0).to_radians(),
     );
-    // **必须用 `libm`**（本仓 D0 规矩：内核要"两端同源" ⇒ 不许出现各平台各自实现的浮点函数 ✗）。
-    // **实测踩到**：我第一版用了 std 的 `.cos()/.sin()` ⇒ `tool-kernel-determinism.mjs` 当场红：
-    // "内核里出现了 1 处『各平台各自实现』的浮点调用" ✓。`.sqrt()` 是允许的（IEEE 要求正确舍入）✓。
     let light = [
         libm::cosf(el) * libm::cosf(az),
         libm::cosf(el) * libm::sinf(az),
@@ -4065,20 +3968,7 @@ pub fn relief_with_height_source(
             let (nx, ny) = (-dhdx, -dhdy);
             let norm = (nx * nx + ny * ny + 1.0).sqrt();
             let dot = (nx * light[0] + ny * light[1] + light[2]) / norm;
-            // **★ 减掉"常数环境项"（第 254 轮实测修）★**
-            //   `dot` 里含 `light[2] = l_z ≈ 0.707`（**与坡面朝向无关** ✗）=> 直接乘进因子会让
-            //   **整幅一律提亮** ✗：实测 `strength = 5` 时均值 0.5 ⇒ 0.703（+41%）而对比塌掉 ✗。
-            //   **减掉它** => 平面（`nx = ny = 0`、`norm = 1`）处 `tilt` **正好为 0** ✓
-            //   => `strength` 只放大"**坡面朝向带来的差**" ✓（浮雕该有的样子 ✓）。
-            //   **这是一次行为变更** ✓：所有用过 `relief` 的画面都会变（原来偏"整体提亮" ✗，
-            //   现在偏"真浮雕" ✓）—— 判据 `relief_ambient_tests` 守"均值不漂 ＋ 效果存在" ✓。
-            // **★ 要减的是"同一归一化下的平面响应" `light[2] / norm`（不是 `light[2]`）★**
-            //   我第一版减了 `light[2]` ⇒ **过度修正**（判据当场红：均值 0.5000 ⇒ **0.2841**，
-            //   变成"整体压暗" ✗）。原因：倾斜面上 `norm > 1` ⇒ `light[2]/norm < light[2]`
-            //   ⇒ 平均 `tilt` 变负 ✗。
             //   减 `light[2] / norm` 之后：`tilt = (nx·lx + ny·ly + lz)/norm − lz/norm`
-            //   **正好等于纯坡面项 `(nx·lx + ny·ly) / norm`** ✓ ⇒ 平面处恒为 0 ✓，
-            //   斜坡处只反映"迎光/背光" ✓。
             let tilt = dot - light[2] / norm;
             let factor = (1.0 + strength * tilt).clamp(0.0, 4.0);
             let base = (y as usize * width as usize + x as usize) * 4;
@@ -4314,9 +4204,7 @@ const GPU_BLUR_MIN_PIXELS_DISCRETE: usize = 307_200;
 #[must_use]
 fn gpu_blur_min_pixels(class: yanshi_gpu::DeviceClass) -> usize {
     match class {
-        // **∴ 有 L4 实测背书 ✓（**0.31 M 起每一档都赢 ✓）
         yanshi_gpu::DeviceClass::Discrete => GPU_BLUR_MIN_PIXELS_DISCRETE,
-        // **∴ 其余**没有实测**✗ ⇒ **∴ 保守档** ✗ ＋ **∴ 而不是**"看起来也行" ✓ ★★
         _ => GPU_BLUR_MIN_PIXELS,
     }
 }
@@ -4435,69 +4323,29 @@ pub fn blur_degraded() -> bool {
 }
 
 /// **∴ 尝试用 GPU 做高斯模糊 ✗**（**失败 ⇒ `None` ⇒ 调用方回退 CPU ✓）★**（**第 700 轮 ✓）
-// **★★★ 门控必须**与 `quantizer_cache` 一致 ✗ ★★★**（**第 729 轮：**CI 抓到 ✓）
-//   **∴ 症状 ✗**：**wasm32 ＋ gpu 构建**报**
-//     `cannot find function quantizer_cache in module crate::buffer`** ✓
-//     ＋ **∴ 因为** `quantizer_cache` 的门控是
-//       `all(feature = "gpu", not(target_arch = "wasm32"))`**✗
-//       ＋ **∴ 而**本函数**只写了 `feature = "gpu"`**✗ ⇒ **∴ 于是**在 wasm32 下**引用了不存在的函数** ✓ ★
-//         ＋ **∴ 而**本机**没有 wasm32 目标**✗ ⇒ **∴ 本地**永远测不到**✗
-//           ＋ **★ 所以：**只有 CI 能抓到它**✗ ⇒ **∴ 而那**正是目标第 13 条的价值** ✓ ★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 fn try_gpu_gaussian_blur(buffer: &Buffer, sigma: f32) -> Option<Vec<f32>> {
-    // **∴ 复用**同一个 GPU 实例**✗（**∴ 不重复初始化 ⇒ **∴ 不重复付设备创建成本 ✓）★
-    // **∴ 降级期内**直接放弃 GPU**✗（**∴ 从而**避免连续慢帧 ✓）★
-    //   **∴ 递减在这里做 ✗**：**每次**尝试**（**无论成功失败 ✓）都消耗一帧冷却** ✓
-    //     ＋ **∴ 从而**：**冷却**必然在 60 次尝试后结束**✗ ⇒ **∴ 不会**永久降级 ✓ ★
     let remaining = GPU_BLUR_COOLDOWN.load(std::sync::atomic::Ordering::Relaxed);
     if remaining > 0 {
         GPU_BLUR_COOLDOWN.store(remaining - 1, std::sync::atomic::Ordering::Relaxed);
         return None;
     }
-    // **★★★ 第 246 轮：**别等量化路来创建设备**✗ ★★★**（**用户裁定 ✓）
-    //   ＋ **∴ 用户裁定（**原文 ✓）✗**：**「**如果有 gpu 用 ✗ 那么就**打开 gpu
-    //     能加速且确实有收益的功能**」 ✓
-    //   ＋ **∴ 缺口（**本仓的**渲染顺序**决定它是真的 ✓）★**：
-    //     **∴ 渲染**先画对象／滤镜**✗ **最后**才量化输出** ✓
-    //       ⇒ **∴ 而**创建量化器的**只有**量化路**✗
-    //         ⇒ **∴ 于是**：**第一帧的大滤镜**看到空缓存 ⇒ **∴ 回退 CPU** ✓
-    //           ⇒ **∴ 明明有 GPU ✗ 而**它**要等到**第二帧**才用得上** ✓ ★★
-    //   ＋ **∴ 修法 ✗**：**用与量化路**同一个**get-or-create**✗（`ensure_quantizer` ✓）
-    //     ⇒ **∴ 而**它**内部**已经查了 `gpu_disabled()`**✗
-    //       ⇒ **∴ 所以**：**`--gpu off` **不会**因此创建设备** ✓ ★★
     if !crate::buffer::ensure_quantizer(crate::color::srgb_encode_table()) {
         return None;
     }
     let cache = crate::buffer::quantizer_cache();
     let guard = cache.lock().ok()?;
     let quantizer = guard.as_ref()?;
-    // **∴ 量**墙钟**✗**（**∴ 超预算 ⇒ **降级 ✓）★
     let started = crate::probe::ProbeClock::now();
     let out = quantizer.blur_gaussian(buffer.pixels(), buffer.width(), buffer.height(), sigma)?;
     let elapsed_ms = started.elapsed().as_millis();
     if elapsed_ms > gpu_blur_budget_ms() {
-        // **∴ 超预算 ✗**：**本帧结果**仍然使用**✗（**∴ 数据已算好 ⇒ **∴ 丢弃是浪费 ✓）
-        //   ＋ **∴ 但**标记**降级**✗ ⇒ **∴ 之后 60 帧**不再试 GPU** ✓ ★
         GPU_BLUR_DEGRADES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         GPU_BLUR_COOLDOWN.store(
             GPU_BLUR_COOLDOWN_FRAMES,
             std::sync::atomic::Ordering::Relaxed,
         );
     }
-    // **★★★ 抽检哨兵（**裁定 ② 的档 B ✓）✗ ★★★**（**第 701 轮 ✓）
-    //   **∴ 为什么是**抽检**而不是**全量核对**✗ ★**（**决定性算术 ✓）：
-    //     **∴ 「**每帧全量核对**」需要** CPU 真值**✗ ⇒ **∴ 总成本 ＝ GPU ＋ CPU** ✓
-    //       ＋ **∴ 实测 ✗**：**4K σ=2 ⇒ CPU 608 ms ＋ GPU 416 ms ＝ **1024 ms****✗
-    //         ⇒ **★ 1.7× **慢于**纯 CPU**（**∴ 608 ms ✓）★** ⇒ **∴ 收益**变成**负的** ✓
-    //           ＋ **∴ 所以**：**核对成本 ≈ 主计算 ⇒ **只能抽检** ✓ ★
-    //   **∴ 抽检做法 ✗**：
-    //     **∴ 采样 **256 个**分散点**✗（**∴ 用**质数步长避免与图像结构共振 ✓）
-    //       ＋ **∴ 每个点**在 CPU 上**单点重算**✗（**∴ O(r²) ⇒ **∴ 256 点**远小于全量 ✓）
-    //         ＋ **∴ 任一不符 ⇒ **返回 `None` ⇒ **∴ 调用方**回退整帧 CPU** ✓
-    //           ＋ **∴ 并**记一次失败**✗（**∴ 供判据与诊断 ✓）★
-    //   **∴ 为什么抽检够用 ✗**：**GPU 的偏差**若存在**✗
-    //     ＋ **∴ 它**来自**累加顺序／fma**✗ ⇒ **∴ 那是**系统性的**⇒ **∴ 抽检**必然打中** ✓
-    //       ＋ **∴ 而**不是**罕见的随机单点错误** ✓ ★
     let width = buffer.width();
     let height = buffer.height();
     let kernel = gaussian_kernel(sigma)?;
@@ -4583,7 +4431,6 @@ fn gaussian_pixel_at(
     let mut acc = [0.0f32; 4];
     for (ki, &w_y) in kernel.iter().enumerate() {
         let sy = (y as i64 + ki as i64 - radius).clamp(0, height as i64 - 1) as u32;
-        // **∴ 该行的**水平值**✗（**∴ 对 4 个通道分别算 ✓）★
         let mut row = [0.0f32; 4];
         for (kj, &w_x) in kernel.iter().enumerate() {
             let sx = (x as i64 + kj as i64 - radius).clamp(0, width as i64 - 1) as u32;
@@ -4601,13 +4448,7 @@ fn gaussian_pixel_at(
 
 #[cfg(all(test, feature = "gpu"))]
 mod sentinel_tests {
-    // **★ 抽检哨兵的**参考实现**必须与**整帧 CPU 路径**在 f32 上**逐位相同**** ✗ ★
-    //   （**第 701 轮 ✓）
     //
-    //   **∴ 为什么必须验它 ✗**：**哨兵**在 GPU 结果上**抽样比对**✗
-    //     ＋ **∴ 而**它的**参考值**来自 `gaussian_pixel_at` **单点重算** ✓
-    //       ＋ **∴ 若**它与整帧路径**不等价**✗ ⇒ **∴ 哨兵**要么**误报**（**∴ 收益归零 ✓）
-    //         ＋ **∴ 要么**漏报真偏差** ✓ ⇒ **∴ 所以**必须独立验证 ✓ ★
     use super::*;
 
     #[test]
@@ -4675,12 +4516,10 @@ mod tests {
             (pixel[0] - 1.8).abs() < 1e-5 && (pixel[2] + 0.2).abs() < 1e-5,
             "{pixel:?}"
         );
-        // 刻度探针：显示中灰 0.5（线性 ≈0.2140）+ brightness 0.5 ⇒ 显示 0.75。
         let mut buffer = filled([0.214_041_14, 0.214_041_14, 0.214_041_14, 1.0]);
         brightness_contrast(&mut buffer, 0.5, 1.0);
         let shown = srgb_encode_extended(buffer.pixel(0, 0)[0]);
         assert!((shown - 0.75).abs() < 0.01, "中灰显示应 +0.25：{shown}");
-        // 枢轴不动点：显示 0.5 在纯对比下不动；显示 0.75、contrast 0.5 ⇒ 0.625。
         let mut buffer = filled([0.214_041_14, 0.214_041_14, 0.214_041_14, 1.0]);
         brightness_contrast(&mut buffer, 0.0, 2.0);
         let shown = srgb_encode_extended(buffer.pixel(0, 0)[0]);
@@ -5954,7 +5793,6 @@ mod tests {
     /// `gaussian_blur` 里的 `sigma.min(MAX_BLUR_SIGMA)` ⇒ 对应那条 `assert_eq!` 红 ✓。
     #[test]
     fn oversized_filter_params_are_clamped_to_the_declared_caps() {
-        // 方框模糊：半径与趟数都超限 ⇒ 与"显式上限"逐位相同 ✓。
         let mut huge = filled([0.25, 0.5, 0.75, 1.0]);
         huge.set_pixel(1, 1, [1.0, 1.0, 1.0, 1.0]);
         let mut capped = huge.clone();
@@ -5974,7 +5812,6 @@ mod tests {
         ));
         assert_eq!(huge.pixels, capped.pixels, "超限半径／趟数必须夹到上限");
 
-        // 高斯模糊：核长度 = ceil(3σ) ⇒ σ 超限必须夹住（否则 i32 饱和 + 容量溢出 ✗）。
         let mut huge = filled([0.5, 0.5, 0.5, 1.0]);
         huge.set_pixel(1, 1, [1.0, 1.0, 1.0, 1.0]);
         let mut capped = huge.clone();
@@ -6027,9 +5864,7 @@ mod tests {
 
     #[test]
     fn curves_lightness_channel_brightens_without_hue_shift() {
-        // **Lab 明度曲线**：L 提高，a/b（色相）基本不动 ✓ —— 这是 RGB 曲线做不到的 ✓。
         // 注：用砖红而非纯红——纯红提亮 +27 会超色域被 clamp 剪掉，a/b 漂移是正确的色域裁剪，
-        // 不是曲线错（实测 L 84 a 8.2 b 20.2 全程在色域内 ✓）。
         let mut buffer = filled([0.4, 0.25, 0.15, 1.0]);
         let before = crate::color::linear_to_lab([0.4, 0.25, 0.15]);
         curves(&mut buffer, &[(0.0, 0.0), (0.5, 0.8), (1.0, 1.0)], "l");
@@ -6047,8 +5882,6 @@ mod tests {
 
     #[test]
     fn curves_hue_channel_rotates_hue() {
-        // **HSL 色相曲线**：青（h=1/2）→ 黄绿（h=1/4）✓。
-        // 用青不用绿：绿的 s=1.0 和 h=1/3 在某些曲线下撞车，测不出"动的是 h 还是 s"（变异验证教训 ✓）。
         let mut buffer = filled([0.0, 0.5, 0.5, 1.0]);
         curves(&mut buffer, &[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)], "h");
         let p = buffer.pixel(0, 0);
@@ -6061,7 +5894,6 @@ mod tests {
 
     #[test]
     fn curves_saturation_channel_desaturates_to_gray() {
-        // **HSL 饱和度曲线**：全压到 0 ⇒ 灰，明度不变 ✓。
         let mut buffer = filled([0.8, 0.2, 0.1, 1.0]);
         let (.., l_before) = super::hsl_decompose(&[0.8, 0.2, 0.1]);
         curves(&mut buffer, &[(0.0, 0.0), (1.0, 0.0)], "s");
@@ -6088,7 +5920,6 @@ mod tests {
 
     #[test]
     fn hsl_helpers_are_inverse_of_each_other() {
-        // **分解/组装互逆** ✓ —— hsl() 重构后行为不变的依据 ✓。
         for color in [
             [1.0, 0.0, 0.0],
             [0.2, 0.5, 0.8],
@@ -6108,14 +5939,12 @@ mod tests {
 
     #[test]
     fn red_eye_corrects_red_eye_pixel_only() {
-        // **红眼型像素**（R 远高于 G/B）⇒ R 压到 max(G,B)，G/B 不动 ✓。
         let mut buffer = filled([0.85, 0.08, 0.06, 1.0]);
         red_eye(&mut buffer, 1.0, 2.0);
         let p = buffer.pixel(0, 0);
         assert!((p[0] - 0.08).abs() < 0.01, "「R 应压到 0.08：{p:?}」");
         assert_eq!(p[1], 0.08, "「G 不动」");
         assert_eq!(p[2], 0.06, "「B 不动」");
-        // **皮肤与砖红**：R 高但 G/B 不低 ⇒ 一个不动 ✓（误伤红物体是这个调整的头号事故 ✗）。
         for color in [[0.76, 0.57, 0.45], [0.6, 0.25, 0.15], [0.75, 0.2, 0.25]] {
             let mut buffer = filled([color[0], color[1], color[2], 1.0]);
             red_eye(&mut buffer, 1.0, 2.0);
@@ -6130,11 +5959,9 @@ mod tests {
 
     #[test]
     fn red_eye_strength_zero_is_identity_and_half_is_halfway() {
-        // strength=0 ⇒ 恒等 ✓（哪怕红眼型像素 ✓）。
         let mut buffer = filled([0.85, 0.08, 0.06, 1.0]);
         red_eye(&mut buffer, 0.0, 2.0);
         assert_eq!(buffer.pixel(0, 0)[0], 0.85, "「strength=0 应恒等」");
-        // strength=0.5 ⇒ 压制量减半 ✓（线性插值 ✓）。
         let mut buffer = filled([0.85, 0.08, 0.06, 1.0]);
         red_eye(&mut buffer, 0.5, 2.0);
         let p = buffer.pixel(0, 0);
@@ -6147,7 +5974,6 @@ mod tests {
     #[test]
     fn adjustment_kind_names_roundtrip_with_red_eye() {
         // `red_eye` 进了 ALL 与 ADJUSTMENT_NAMES（全量往返由 coloradj_tests 的
-        // `adjustment_kind_names_roundtrip` 覆盖，这里只钉新增这一项，避免同一事实写两处 ✓）。
         assert_eq!(
             AdjustmentKind::from_name("red_eye"),
             Some(AdjustmentKind::RedEye),
@@ -6363,15 +6189,11 @@ mod relief_tests {
     }
 }
 
-// **★ `relief` 不该"整体提亮"（第 254 轮实测发现的设计缺陷）★**
 //
 // **实测背景**（400×300、软边厚涂堆、`height_gain: 24`）：`strength` 越大，画面**均值一路涨**
-// （0→240.6、5→251.7、10→252.0）而**对比反而塌**（标准差 37.8 → 11.4 → 10.8）✗。
 // **根因**：明度因子 `1 + strength·(n·l)` 里的 `n·l` 含**常数环境项** `l_z = light[2] ≈ 0.707`
-// ⇒ 每一项都被乘上 `1 + 0.707·strength` ⇒ **一律提亮** ✗（不是只有迎光坡提亮）。
 //
 // **本判据要的两条**：
-//   ① **均值不漂**：`strength = 5` 与 `strength = 0` 的平均亮度差 ≤ 2（实测 +11 ⇒ **今天必红** ✓）；
 //   ② **对比不塌**：`strength = 5` 的标准差不低于 `strength = 0` 的 0.9 倍
 //      （浮雕应当**增强**局部明暗，而不是把它抹平）。
 #[cfg(test)]
@@ -6423,14 +6245,11 @@ mod relief_ambient_tests {
         let mut strong = base.clone();
         relief(&mut strong, 135.0, 45.0, 5.0, 24.0);
         let (strong_mean, strong_sd) = stats(&strong);
-        // **★ 容差必须紧 ★**：这里的 luma 是 **0..1** 单位 ⇒ 0.05 已经是"5% 的漂移" ✓
-        //   （我第一版写成 `<= 2.0` ⇒ 在 0..1 单位里等于**不设限** ✗ ⇒ 判据空转、当场假绿 ✗）。
         assert!(
             (strong_mean - base_mean).abs() <= 0.05,
             "`strength = 5` 把整幅提亮了（均值 {base_mean:.4} ⇒ {strong_mean:.4}，容差 0.05）—— \
              `n·l` 里的常数环境项 `light[2]` 必须减掉，否则 `strength` 一大就过曝 ✗"
         );
-        // **浮雕的"效果存在"**：不是所有像素都停在底色上 ✓（否则"均值不漂"可以靠"什么都不做"骗过去 ✗）。
         let base = bump(64, 32);
         let mut mid = base.clone();
         relief(&mut mid, 135.0, 45.0, 1.0, 24.0);
@@ -6808,7 +6627,6 @@ mod coloradj_tests {
         );
         assert_eq!(red[0], red[1], "红块输出必须三通道同值");
         assert_eq!(red[1], red[2], "红块输出必须三通道同值");
-        // 绿块：乘子恒 1 ⇒ 逐位等于现行三权路。
         let mut legacy = Buffer::new(0, 0, 1, 1);
         legacy.set_pixel(0, 0, [0.05, 0.6, 0.05, 1.0]);
         black_and_white(&mut legacy, [0.2126, 0.7152, 0.0722], None, 1.0);
@@ -6852,7 +6670,6 @@ mod coloradj_tests {
         let mut ranges = [1.0f32; 8];
         ranges[0] = 0.0; // reds（oranges 保持 1.0）
         black_and_white_with_ranges(&mut buffer, [0.2126, 0.7152, 0.0722], None, 1.0, &ranges);
-        // 基础灰 0.2126 + 0.7152×0.05087 ≈ 0.24898，乘子 0.5 ⇒ 约 0.124。
         let out = buffer.pixel(0, 0);
         assert!(
             (out[0] - 0.124).abs() < 0.01,
@@ -8003,21 +7820,18 @@ mod coloradj_tests {
     /// 0（或删掉 `.max(...)`）⇒ 本测试红。
     #[test]
     fn selective_color_whites_floor_reaches_bright_saturated_pixels() {
-        // 唇口类：span 0.35、L 0.775 ⇒ whites 满权 1.0、q = 1。
         let w = selective_weights([0.95, 0.75, 0.60]);
         assert!(
             (w[6] - 0.20).abs() < 1e-6,
             "亮饱和像素的 whites 权重应被保底到 ε=0.20，实得 w[6]={}",
             w[6]
         );
-        // 中饱和：span 0.25、L 0.725 ⇒ whites 0.8、q = 1 ⇒ w[6] = 0.16。
         let w = selective_weights([0.85, 0.70, 0.60]);
         assert!(
             (w[6] - 0.16).abs() < 1e-6,
             "whites 0.8 的亮饱和像素 w[6] 应为 0.16，实得 {}",
             w[6]
         );
-        // 门下像素不动：span 0.04、L 0.8 ⇒ whites 1.0、q = 0.5 ⇒
         // (1−q) = 0.5 > ε，保底不触发，w[6] 与现行一致为 0.5。
         let w = selective_weights([0.82, 0.80, 0.78]);
         assert!(
@@ -8267,7 +8081,6 @@ mod photoretouch_tests {
 
     #[test]
     fn warp_identity_map_is_exact() {
-        // **恒等映射 ⇒ 逐位相同**（双三次在整数坐标精确命中中心像素 ✓）。
         let before = gradient();
         let mut after = before.clone();
         warp_buffer(&mut after, |x, y| (x, y));
@@ -8277,8 +8090,6 @@ mod photoretouch_tests {
     #[test]
     fn catmull_clamp_kills_ringing() {
         // **2×2 钳制**：相邻两 HDR 亮点 (1,2)/(2,2)=2.0；在 (1.5, 2.0) 采样，
-        // 原双三次给出 2×(0.5625+0.5625) = 2.25（超调 +12.5%，手算 ✓）；
-        // 内圈 2×2 的 max=2 ⇒ 钳后恰为 2.0 ✓。
         let mut buffer = Buffer::new(0, 0, 5, 5);
         buffer.set_pixel(1, 2, [2.0, 2.0, 2.0, 1.0]);
         buffer.set_pixel(2, 2, [2.0, 2.0, 2.0, 1.0]);
@@ -8292,7 +8103,6 @@ mod photoretouch_tests {
 
     #[test]
     fn heckbert_rectangle_is_identity() {
-        // **矩形四边形 ⇒ 恒等单应**（网格点逐一比对，容差 1e-4 ✓）。
         let w = 8.0f32;
         let q = [[0.0, 0.0], [w, 0.0], [w, w], [0.0, w]];
         let hom = unit_square_to_quad(q).expect("矩形不应退化");
@@ -8312,7 +8122,6 @@ mod photoretouch_tests {
 
     #[test]
     fn heckbert_matches_independent_dlt() {
-        // **Heckbert 闭式 == 独立 DLT 求解**（8×8 高斯消元，f64；两种不同算法族 ✓）。
         let q = [[1.0, 0.0], [9.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let heck = unit_square_to_quad(q).expect("梯形不应退化");
         let dlt = dlt_solve(q);
@@ -8344,7 +8153,6 @@ mod photoretouch_tests {
             }
             m.swap(col, pivot);
             assert!(m[col][col].abs() > 1e-12, "DLT 退化");
-            // **`pivot` 先复制**（第 1314 轮）：否则 `m[row]` 与 `m[col]` 同时可变借用 ⇒ 编不过 ✓
             let pivot = m[col];
             for (row, mrow) in m.iter_mut().enumerate() {
                 if row != col {
@@ -8364,7 +8172,6 @@ mod photoretouch_tests {
 
     #[test]
     fn convex_rejects_concave_quad() {
-        // **凹四边形（箭镞）⇒ 拒绝且 buffer 不动** ✓。
         let dart = [[0.0, 0.0], [4.0, 4.0], [8.0, 0.0], [4.0, 1.0]];
         assert!(!quad_is_convex(dart), "箭镞四边形应判为凹");
         let before = gradient();
@@ -8378,14 +8185,12 @@ mod photoretouch_tests {
             (8.0, 8.0)
         ));
         assert_eq!(before.pixels(), after.pixels());
-        // 凸四边形（矩形）放行 ✓。
         let rect = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
         assert!(quad_is_convex(rect));
     }
 
     #[test]
     fn radial_distort_grid_matches_f64_reference() {
-        // **100 点网格 vs f64 独立参考实现，误差 <1e-5**（专家核验法：比坐标映射，不比整图 ✓）。
         let (k1, k2) = (0.15f64, -0.05f64);
         for iy in 0..10 {
             for ix in 0..10 {
@@ -8405,7 +8210,6 @@ mod photoretouch_tests {
 
     #[test]
     fn perspective_identity_quad_is_exact() {
-        // **恒等四边形 ⇒ warp 逐位相同**（auto_crop 在恒等时恰为 1 ✓）。
         let before = gradient();
         let mut after = before.clone();
         let rect = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
@@ -8444,8 +8248,6 @@ mod photoretouch_tests {
     #[test]
     fn perspective_on_window_matches_full_frame() {
         // **子缓冲（分带窗口）与整幅必须同算一件事**（缺陷：warp 曾按带本地坐标解释
-        // quad/归一化 ⇒ 并行分带输出交替白带 ✓）。画幅 64×48、quad 顶边下拉；
-        // 窗口 = 行 8..48；比较位移+采样足迹都在窗口内的行（16..44），须逐位一致 ✓。
         let quad = [[0.0, 8.0], [64.0, 4.0], [64.0, 48.0], [0.0, 48.0]];
         let canvas = (64.0, 48.0);
         let mut full = pattern_window(0, 0, 64, 48);
@@ -8466,7 +8268,6 @@ mod photoretouch_tests {
     #[test]
     fn perspective_identity_on_window_is_exact() {
         // **恒等 quad 在窗口上也必须逐位恒等**（窗口原点 ≠ 0 时旧实现按本地尺寸
-        // 归一化 ⇒ 采样点整体错位 ✓）。
         let canvas = (64.0, 48.0);
         let quad = [[0.0, 0.0], [64.0, 0.0], [64.0, 48.0], [0.0, 48.0]];
         let before = pattern_window(0, 16, 64, 32);
@@ -8486,9 +8287,6 @@ mod photoretouch_tests {
 
     #[test]
     fn lens_on_window_matches_full_frame() {
-        // **镜头畸变同理**：中心/半径按画幅算 ⇒ 窗口与整幅在足迹内逐位一致
-        // （k1=0 时旧实现恰好也是恒等、测不出来；k1≠0 才现形 ✓）。
-        // 画幅 64×64、k1=0.25（角点位移 ~11px）；窗口 = 行 12..64；比较行 26..50 ✓。
         let canvas = (64.0, 64.0);
         let mut full = pattern_window(0, 0, 64, 64);
         lens_correction(&mut full, 0.25, 0.0, 1.0, 1.0, 0.0, false, canvas);
@@ -8507,8 +8305,6 @@ mod photoretouch_tests {
 
     #[test]
     fn adjustment_padding_covers_geometry_and_denoise() {
-        // **padding 申报必须盖住真实位移**（关系断言 ✓）：渲染器据此把子缓冲窗口
-        // 外扩到装得下源像素；申报不足 ⇒ 采样判越界写透明（白带回归 ✓）。
         let frame = (200.0, 150.0);
         let identity = AdjustmentKind::Perspective.padding(
             &serde_json::json!({"quad": [[0, 0], [200, 0], [200, 150], [0, 150]]}),
@@ -8559,7 +8355,6 @@ mod photoretouch_tests {
 
     #[test]
     fn lens_identity_params_do_nothing() {
-        // **默认镜头参数 ⇒ 恒等**（k1=k2=0、tca=1、vignette=0、auto_crop 的 scale=1 ✓）。
         let before = gradient();
         let mut after = before.clone();
         lens_correction(&mut after, 0.0, 0.0, 1.0, 1.0, 0.0, true, (8.0, 8.0));
@@ -8568,9 +8363,7 @@ mod photoretouch_tests {
 
     #[test]
     fn lens_distortion_moves_edge_pixel_outward() {
-        // **桶形畸变（k1>0）把边缘像素向外推**：顶部亮点经逆映射后采样位置更靠上（手算值 ✓）。
         // (8,2)：中心(8,8)，rmax=√128≈11.314；r²=((2−8)/11.314)²=0.2812；f=1+0.5×0.2812=1.1406；
-        // src_y = 8+(2−8)×1.1406 = 1.156 ⇒ 输出 (8,2) 采自 (8,1.16)，亮点被搬走 ✓。
         let mut buffer = Buffer::new(0, 0, 16, 16);
         buffer.set_pixel(8, 2, [1.0, 1.0, 1.0, 1.0]);
         lens_correction(&mut buffer, 0.5, 0.0, 1.0, 1.0, 0.0, false, (16.0, 16.0));
@@ -8583,7 +8376,6 @@ mod photoretouch_tests {
 
     #[test]
     fn denoise_zero_params_is_exact_identity() {
-        // **luminance=0 && color=0 ⇒ 提前返回，逐位相同** ✓。
         let before = gradient();
         let mut after = before.clone();
         denoise(&mut after, 0.0, 0.5, 0.0);
@@ -8592,7 +8384,6 @@ mod photoretouch_tests {
 
     #[test]
     fn denoise_flat_noise_is_smoothed() {
-        // **平坦区脉冲噪点被拉回**，而远处平坦像素纹丝不动（引导滤波 var=0 ⇒ q=mean ✓）。
         let mut buffer = Buffer::filled(0, 0, 32, 32, [0.5, 0.5, 0.5, 1.0]);
         buffer.set_pixel(16, 16, [0.9, 0.9, 0.9, 1.0]);
         denoise(&mut buffer, 1.0, 0.5, 0.0);
@@ -8604,7 +8395,6 @@ mod photoretouch_tests {
 
     #[test]
     fn denoise_preserves_step_edge() {
-        // **强边缘保持**：0.2/0.8 台阶，降噪后边两侧差值仍 > 0.4（引导滤波 var≫ε ⇒ a≈1 ✓）。
         let mut buffer = Buffer::new(0, 0, 8, 8);
         for y in 0..8 {
             for x in 0..8 {
@@ -8665,7 +8455,6 @@ mod presence_tests {
 
     #[test]
     fn presence_zero_amount_is_exact_identity() {
-        // **amount = 0（直调与 apply_adjustment 两条路）⇒ 逐位不变** ✓。
         let before = pattern_buffer();
         for apply in [
             dehaze_adjustment as fn(&mut Buffer, f32),
@@ -8695,7 +8484,6 @@ mod presence_tests {
     #[test]
     fn presence_names_agree_in_all_four_places() {
         // **四处一致**：enum 变体 / as_str / from_name / ADJUSTMENT_NAMES（服务端
-        // EffectKind::supported 直接取 ADJUSTMENT_NAMES ⇒ 它就是服务端校验名单的单一来源 ✓）。
         let cases = [
             (AdjustmentKind::Dehaze, "dehaze"),
             (AdjustmentKind::Clarity, "clarity"),
@@ -8720,7 +8508,6 @@ mod presence_tests {
 
     #[test]
     fn presence_padding_is_declared_and_zero_when_off() {
-        // **邻域调整必须申报 padding**（关系断言 ✓）：关 ⇒ 0；开 ⇒ clarity > texture > 0。
         let frame = (200.0, 150.0);
         let off = serde_json::json!({"amount": 0.0});
         let on = serde_json::json!({"amount": 1.0});
@@ -8779,7 +8566,6 @@ mod presence_tests {
 
     #[test]
     fn dehaze_amount_monotonically_restores_fog_contrast() {
-        // **单调性**：正 amount 越大，雾图 R 通道标准差（对比度）越大；负值则更低 ✓。
         let base = foggy_scene();
         let c0 = std_of(&base, 0);
         let mut previous = c0;
@@ -8816,7 +8602,6 @@ mod presence_tests {
 
     #[test]
     fn clarity_amount_monotonically_raises_midband_energy() {
-        // **中频带 = blur(2) 与 blur(16) 之差的能量**；正 clarity 应单调抬升、负值压低 ✓。
         let base = midband_sample();
         let e0 = band_energy(&base, 2, 16);
         let mut previous = e0;
@@ -8837,7 +8622,6 @@ mod presence_tests {
             "clarity 负值应压中频能量：{} vs 原始 {e0}",
             band_energy(&softened, 2, 16)
         );
-        // 平坦区不动（detail = 0 ⇒ 任意 amount 逐位恒等）✓。
         let flat = Buffer::filled(0, 0, 32, 32, [0.5, 0.5, 0.5, 1.0]);
         let mut after = flat.clone();
         clarity_adjustment(&mut after, 1.0);
@@ -8860,7 +8644,6 @@ mod presence_tests {
 
     #[test]
     fn texture_amount_monotonically_raises_highband_energy() {
-        // **高频带 = blur(1) 与 blur(4) 之差的能量**；正 texture 应单调抬升、负值压低 ✓。
         let base = highband_sample();
         let e0 = band_energy(&base, 1, 4);
         let mut previous = e0;
@@ -8881,7 +8664,6 @@ mod presence_tests {
             "texture 负值应压高频能量：{} vs 原始 {e0}",
             band_energy(&smoothed, 1, 4)
         );
-        // **尺度选择性（关系断言）**：texture 对高频带的相对提升应大于对中频带的相对提升 ✓。
         let mid0 = band_energy(&base, 2, 16);
         let mut after = base.clone();
         texture_adjustment(&mut after, 1.0);
@@ -9011,7 +8793,6 @@ mod presence_tests {
                 blurred[(y * w as i32 + x) as usize] = acc / ksum;
             }
         }
-        // 图案只沿 x 变化，纵向高斯为恒等 ⇒ 只做横向一趟即可。
         let mut e_ref = 0.0f64;
         for (i, yv) in src.iter().enumerate() {
             let detail = yv - blurred[i];
@@ -9054,7 +8835,6 @@ mod audit_lock_tests_1440 {
     /// 变异：把 `(rr*rr*a).clamp(0.0, a)` 改回 `rr*rr*a` ⇒ 本测试红 ✓。
     #[test]
     fn denoise_keeps_premultiplied_invariant() {
-        // 红块紧贴青块的高色度跳变，alpha 取 0.6（不变量必须对任意 alpha 成立 ✓）。
         let mut buffer = Buffer::new(0, 0, 32, 32);
         for y in 0..32 {
             for x in 0..32 {
@@ -9066,7 +8846,6 @@ mod audit_lock_tests_1440 {
                 buffer.set_pixel(x, y, [color[0], color[1], color[2], 0.6]);
             }
         }
-        // color=1 ⇒ 内部 chroma_r = 12（大半径抹除，正是能把 rr 推出 1 的参数 ✓）。
         denoise(&mut buffer, 0.5, 0.5, 1.0);
         for chunk in buffer.pixels().chunks_exact(4) {
             let a = chunk[3];

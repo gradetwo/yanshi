@@ -286,11 +286,7 @@ pub fn state_at(log: &AtomLog, n: Seq, cache: &mut StateAtCache) -> Result<State
         truncate_warnings(&mut warnings);
         suppressed.extend(folded.suppressed.iter().cloned());
 
-        // **写回缓存时必须用"累积到本层为止"的有效集与警告**，而不是本层的**局部**集合 ✗：
         // 缓存条目会被当作链上"已算好的尾状态"复用（阶段一的 `cache.memo.get(&cursor)`），
-        // 那里要的是"seq ≤ 该 seq 的全部有效集/警告"✓。此前存的是局部集合 ⇒ 复用时
-        // **少报**内层的撤销与警告 ✗ ⇒ `state@seq` 的结果取决于缓存里恰好有什么 ✗
-        //（实测：同一份日志在 upto=33 处给出 `{}` 与 `{"…"}` 两个不同的有效集 ✓）。
         cache.insert(StateAt {
             seq: level.upto,
             origin_seq: level.from,
@@ -301,13 +297,7 @@ pub fn state_at(log: &AtomLog, n: Seq, cache: &mut StateAtCache) -> Result<State
     }
 
     // `origin_seq` = `H_n.seq`，即 **seq ≤ n 中最近一次 `declare_head`**（模块文档的
-    // 定义）⇒ 取**最外**一层，而不是 `declare_head` 链最里面那一层。
     //
-    // **这曾经取决于缓存内容** ✗：阶段一沿着链向内走，命中缓存就提前停下 ⇒ 链长 > 1
-    // 时"命中缓存 ⇒ 只压入最外层"、"没命中 ⇒ 一路走到最内层"，两种情况下这里给出的
-    // `origin_seq` 不同（实测同一份日志 32 vs 10 ✓）。而缓存是旁路、不该改变语义 ✓
-    //（`state@seq` 的结果必须可复现 ✓）。`log.rs` 的提交期校验用的是
-    // `state.eval_origin_seq()`（= `declare_head.seq`，也是"最近一层"✓）⇒ 取最外层才一致 ✓。
     let origin_seq = levels.first().map(|level| level.from).unwrap_or(0);
     if levels.is_empty() {
         state.head_seq = state.head_seq.max(n);
@@ -562,7 +552,6 @@ impl IncrementalFolder {
             self.last = Some(head);
             return self.full_fold(log, n, true);
         }
-        // 跟踪头没有状态本体（上一轮是 `fold_from()` 步）⇒ 快路径没有 base 可折，
         // 只能完整求值；结果与完整求值逐字段一致，只是多一次全量。
         let Some(state) = head.state else {
             self.last = Some(head);
@@ -733,7 +722,6 @@ impl IncrementalFolder {
         let changed = match self.actions.extend(slice, log, origin) {
             Some(changed) => changed,
             None => {
-                // "撤销撤销"：级联长度不定 ⇒ 整表重算，取差集。
                 let rebuilt =
                     EffectiveActions::from_atoms(log.range_exclusive_inclusive(origin, n));
                 let changed: Vec<AtomId> = self
@@ -747,8 +735,6 @@ impl IncrementalFolder {
             }
         };
 
-        // 二、撤销状态翻转 ⇒ 所有 seq ≥ 翻转点的旧状态都**作废**（它们当时把被翻转的
-        //     原子折进去了）⇒ 立刻从缓存与还原点阶梯里剔除，避免拿陈旧状态当起点。
         if let Some(flip) = changed
             .iter()
             .filter_map(|id| log.get(id).map(|atom| atom.seq))
@@ -773,7 +759,6 @@ impl IncrementalFolder {
         };
 
         // 四、续折：从"变化点之前最近的还原点"重新折叠，而不是从 seq 0。
-        //     找不到还原点 ⇒ 回完整求值。
         let base = self.resume_before(earliest, origin)?;
         Some(FoldPlan::Rebase(Box::new(base)))
     }
@@ -915,15 +900,12 @@ impl IncrementalFolder {
     /// 本体，`fold_from()` 路径不保留（状态本体由调用方持有）。
     fn full_fold(&mut self, log: &AtomLog, n: Seq, retain: bool) -> Result<StateAt> {
         self.actions = EffectiveActions::from_atoms(log.atoms_upto(n));
-        // 整条区间内没有 `declare_head` ⇒ 完整求值就是"从空白折 (0, n]" ⇒ 顺手
         // 在**同一趟**里留下还原点阶梯（每多一个点只多一次深拷贝，不多扫一趟）。
-        // **为什么必须顺手留**：打开 1050 原子工程后完整求值只给一个终态 ⇒ 阶梯是空的 ⇒
         // 之后第一次撤销又要从 0 重来（实测完整求值 ~103ms、续折 ~20ms）。
         let span = log.range_exclusive_inclusive(0, n);
         let result = if span.iter().any(|atom| atom.kind == AtomKind::DeclareHead) {
             let result = state_at(log, n, &mut self.cache)?;
             if result.origin_seq != self.origin {
-                // 求值起点跳变 ⇒ 旧还原点不再适用。
                 self.stride.clear();
                 self.origin = result.origin_seq;
             }
@@ -1329,7 +1311,6 @@ mod tests {
             ),
         );
         let engine = FoldEngine::new();
-        // DH1 的 base 落在 seq 7 ⇒ 链底尾巴是 (0, 7]，包含上面那条 revert。
         push(
             &mut log,
             engine
@@ -1344,7 +1325,6 @@ mod tests {
                 json!({"object_id": "obj_4", "data": {"v": 2}}),
             ),
         );
-        // DH2 的 base = `a_super4`（seq 9）⇒ 它是链上的一个"内层 upto"。
         push(
             &mut log,
             engine
@@ -1743,7 +1723,6 @@ mod tests {
         assert_eq!(folder.full_steps(), 1, "打开只应完整求值一次");
         let base_incremental = folder.incremental_steps();
         // 取"已折叠区间里最靠后的若干个**仍然有效**的建对象原子"当撤销目标：
-        // 既落在旧区间（旧实现据此判 false ⇒ 全量重放），又不是 revert/reapply 本身。
         let suppressed = EffectiveActions::from_atoms(log.atoms())
             .suppressed()
             .clone();
@@ -1917,7 +1896,6 @@ mod tests {
             );
             folder.fold_head(&log).unwrap();
         }
-        // ① 撤销 seq 最小的那个原子（`create_document`）⇒ 起点 ≥ 它的旧状态全部作废。
         let doc_id = log.by_seq(1).unwrap().id.clone();
         push(
             &mut log,
@@ -1981,7 +1959,6 @@ mod tests {
             seed: 0x9E37_79B9_7F4A_7C15,
             steps: 1200,
             blob_bytes: 0,
-            // 事故日志**没有** `declare_head`（求值起点不跳变）⇒ 这一条必须照着来。
             snapshot_window: 0,
             revert_permille: 300,
             sampling_permille: 20,

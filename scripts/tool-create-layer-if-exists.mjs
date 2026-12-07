@@ -1,15 +1,6 @@
 #!/usr/bin/env node
-// **`create_layer(..., if_exists="reuse")` 必须真的复用，缺省仍报错** ✓
 //
-// **∴ 为什么需要它 ✗**：报告 §31① —— 他们每次启动都 `create_layer("subject_paint")` ✓
-//   并用 `try/except: pass` 吞掉失败 ✓ ⇒ **∴ 于是 stderr 每次都打印 `precondition_failed` ✗**
-//   ⇒ **∴ 而它与"真失败"✗ 无法区分 ✓** ⇒ **∴ 所以给一个**显式**的复用选项 ✓**
 //
-// **∴ 判据 ✓**：
-//   ① 首次建 ⇒ `ok: true` ✓
-//   ② **缺省**重名 ⇒ `ok: false` ＋ `error_code: precondition_failed` ✓（**∴ 不改既有语义 ✓**）
-//   ③ `if_exists="reuse"` ⇒ `ok: true` ＋ `reused: true` ✓
-//   ④ **图层数不变**✗（**∴ 关键 ✓：复用不等于又建一层 ✓**）
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);

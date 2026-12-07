@@ -90,7 +90,6 @@ fn try_stroke_honors_color_space() {
         json!("linear"),
         "缺省浮点臂回显应为 linear：{def}"
     );
-    // **行为真有区别** ✓：回显换词不够，区域图的字节必须不同 ✓。
     assert_ne!(
         srgb["image"], def["image"],
         "srgb 与缺省两臂的区域图必须不同（否则参数没生效）"
@@ -168,8 +167,6 @@ fn try_stroke_based_on_inherits_color_space() {
         second["image"], first["image"],
         "同色同空间 ⇒ 次笔区域图应与首笔逐字节相同"
     );
-    // **继承的空间必须真的生效** ✓：再试一笔不带空间的（缺省线性），它的图必须与次笔不同 ✓
-    //（只断"次笔回显是 srgb"不够 —— 回显读的是参数，参数被忽略时回显照样写 srgb ✗）。
     let third = call(
         &mut workspace,
         "try_stroke",
@@ -207,7 +204,6 @@ fn brush_preview_honors_color_space() {
         json!("srgb_bytes"),
         "srgb 浮点臂回显应为 srgb_bytes：{srgb}"
     );
-    // 白底：(115,97,77) ⇒ max 255−77 = 178。
     let srgb_delta = srgb["max_channel_delta"].as_u64().unwrap_or(0);
     assert!(
         (173..=183).contains(&srgb_delta),
@@ -227,7 +223,6 @@ fn brush_preview_honors_color_space() {
         }),
     );
     assert_eq!(linear["applied"]["color_space"], json!("linear"));
-    // 白底：(179,166,149) ⇒ max 255−149 = 106。
     let linear_delta = linear["max_channel_delta"].as_u64().unwrap_or(0);
     assert!(
         (101..=111).contains(&linear_delta),

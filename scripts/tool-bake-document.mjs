@@ -183,7 +183,6 @@ try {
   const objsA1 = await A.must("list_objects", { layer_id: "L1" }, "A 列 L1 对象");
   check((objsA1.objects || []).length === 1 && (objsA1.objects || [])[0].object_id === "baked:L1", "门一 压平后 L1 层内只剩 baked:L1", JSON.stringify(objsA1.objects).slice(0, 200));
 
-  // ---- 门一b：再压平 ⇒ 全 no-op；新笔后只 L1 重压平 ----
   const d1again = await A.call("bake_document", {});
   check(d1again.status === "no_op_all_already_baked" && d1again.bake_atom_seq === null, "门一b 再压平 ⇒ no_op_all_already_baked 且无新原子", `${d1again.status}`);
   check((d1again.layers || []).find((l) => l.layer_id === "L1").blob_hash === l1.blob_hash, "门一b no-op 不产生新 Blob（L1 哈希不变）", "");
@@ -325,7 +324,6 @@ try {
   await E.must("export_project", { path: pathA7, blob_bundle_mode: "all_history" }, "E 导出 all_history");
   const listA7 = tarList(pathA7);
   check(listA7.some((l) => l.includes(blobTarPath(hEA))), "门七 all_history 含历史文档基底（hEA）", "");
-  // 跨机导入 frontier 包：直接打开当前态；再撤销当前压平 ⇒ 历史基底缺失 ⇒ 守卫拦截。
   const port2 = port + 1000;
   const ROOT2 = trackTemp(mkdtempSync(join(tmpdir(), "bakedoc-imp-")));
   const base2 = `http://127.0.0.1:${port2}`;
@@ -443,14 +441,5 @@ try {
 }
 
 // **变异点**（改坏实现必须红）：
-//   · 折叠期 flatten 消费去掉（两臂不清 mask_id）⇒ D11 两处压平前后渲染不一致红
 //     （二次作用使掩膜区像素差远超 ±1，容差不掩盖此 bug；容差改回逐字节则
 //     门一/门二/D11/D13 全红——证明容差是 8 位基底机制必需，不是放水）；
-//   · compute_bake_horizon 不含 BakeDocument 条目 ⇒ 门三隐藏层对象数检查红、门六拦截红；
-//   · bake_document 回执 layers[] 不按 Z 序 ⇒ 门一 Z 序检查红；
-//   · 门禁改成只写 warnings 不报错 ⇒ 门四两处 is_error 检查红；
-//   · frontier 扫描不含 BakeDocument 条目 ⇒ 门七 frontier 含 hEA 红；
-//   · 撤销守卫有效集不含 BakeDocument 条目 ⇒ 门六 revert 成功红、门七导入后撤销成功红；
-//   · 有效可见性改成本层 visible ⇒ D13 C1 入围 applied、跳过清单无 C1 红；
-//   · 组层无自有对象计入跳过清单 ⇒ D13 G3 两表均无检查红；
-//   · 单原子改多原子（每层一原子）⇒ 门二撤销单原子后仍有基底红、门一 bake_atom_seq 链红。

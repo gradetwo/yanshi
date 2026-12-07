@@ -119,27 +119,15 @@ pub const MAX_RETAINED_PER_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 /// 数会重蹈 2026-10-15 的覆辙）。
 pub const MAX_RETAINED_LARGE_BUFFERS: usize = 1;
 
-// **★ 保留字节的绝对上限 —— **试过、已撤**（第 254 轮 A/B 实测）★**
 //
 // **当时为什么加**：预算公式只有下界 ＋ 并发 × 单块 => 全幅渲染时
 // `begin_render_with(chunks, 2)` 会把预算算到 ~2.1 GB（4K 单块 268 MB × chunks × 2），
 // 担心大画布把成百 MB–GB 级缓冲长期扣住。于是加了 `MAX_RETAINED_BYTES = 384 MiB`。
 //
-// **★ A/B 实测（同机、同一份 4K＋4 层真实素材场景、中位数、热身剔除）★**：
 //   * **有上限**：墙钟 **519.9 ms**｜进程 CPU **510.0 ms**｜预热 **41.0 s**｜峰值 RSS **1567 MB**
 //   * **无上限**：墙钟 ** 47.0 ms**｜进程 CPU ** 40.0 ms**｜预热 ** 3.4 s**｜峰值 RSS **1573 MB**
-//   => **∴ 11 倍 CPU 回归 ✗ 而内存**一点没省**（1573 vs 1567 MB，属噪声 ✓）★★★
-//   => **∴ 结论 ✗**：**上限会让**归还的块被丢弃**✗ 于是每层都要重新分配 268 MB 的 f32 缓冲**
-//      （4K × 4 层 ⇒ 十几次 malloc/free 与 page fault ✓）
-//      ⇒ **∴ 它换来的是**保留量的有界性**✗ 代价却是渲染路径的 11 倍 ✗ 且**对那笔
-//        "同时在用"的内存账毫无帮助** ✓ ⇒ **∴ 撤掉 ✓** ★★★
 //
-// **★ 教训（写在这里，别再犯）★**：
-//   ＋ 判断"某个上限无害"不能只靠推理（"它只管保留、不该影响在用"）—— **必须两本账量** ✓。
-//     我上一轮量到的是"**没变省**"（909 ⇒ 895 MB ✓），当时**没有**同时量墙钟/CPU 的 A/B，
-//     于是把一个 11 倍回归留在了 main 上 ✓。
 //   ＋ 真正的解在别处（见 `docs/design/render-memory-account.md` 的旋钮 1/2/3：
-//     按内存预算夹 `chunks`、工作缓冲 f32⇒f16、真正的分带合成 ✓）。
 
 // 池的保留上限（个数 + 字节预算的下界）。
 #[derive(Debug, Clone, Copy)]
@@ -309,7 +297,6 @@ impl BufferPool {
     /// `workers` 会被夹到 `1..=max_buffers`（并发数不可能超过池愿意保留的个数上限）。
     /// 不在渲染路径上的直接取用方（例如单元测试）不调用它 ⇒ 并发数保持默认 `1`。
     pub fn begin_render(&self, workers: usize) {
-        // **∴ 旧签名保留 ✗**：**默认"**每并发一块 ✓"**✗ ⇒ **∴ 既有的调用方／判据**零改动 ✓**** ✓✓
         self.begin_render_with(workers, 1);
     }
 
@@ -347,14 +334,7 @@ impl BufferPool {
     /// 预算公式（调用方已持有锁）。
     fn byte_budget(&self, inner: &PoolInner) -> usize {
         let concurrency = self.concurrency.load(Ordering::SeqCst).max(1);
-        // **★ 少算的那一维 ✗ ★**（第 22 轮 ✓）：**每并发**同时在借几块** ✓
         let per_worker = self.buffers_per_worker.load(Ordering::SeqCst).max(1);
-        // **★ 预算公式 ✗ ★**（第 22 轮 ✓）：**下界（`min_bytes`）与"并发 × 每并发块数 ×
-        //   本轮最大请求"取大 ✓ ⇒ **够用**就保留 ✓
-        //   ＋ **∴ 曾经在这里再用一个绝对上限夹"别囤" ✗ 已经**撤掉**（第 254 轮 A/B ✓）**：
-        //     实测**墙钟 47.0 ⇒ 519.9 ms（11 倍）✗ 而 RSS 1573 ⇒ 1567 MB（等于没省）**
-        //     ⇒ **∴ 原因 ✗**：**上限让**归还的块被丢弃**✗ 每层都要重新分配 268 MB 的 f32 缓冲**
-        //     ⇒ **∴ 有条界性诉求的话 ✗ 请走"按内存预算夹 `chunks`"那条路（见
         //       `docs/design/render-memory-account.md` 旋钮 1 ✓），**不要再夹保留量** ✗ ★★★
         self.limits.min_bytes.max(
             inner
@@ -413,7 +393,6 @@ impl BufferPool {
                 let (pooled_id, mut buffer) = inner.free.swap_remove(index);
                 if inner.in_use.contains(&pooled_id) {
                     // 正确实现里空闲表不含在借 id；真出现说明归还逻辑把在借缓冲放回了池
-                    // ⇒ 记一次冲突（判据会红），但不在渲染热路径 panic。
                     inner.counters.alias_violations += 1;
                 }
                 inner.retained_bytes = inner.retained_bytes.saturating_sub(buffer.capacity_bytes());
@@ -459,7 +438,6 @@ impl BufferPool {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !inner.in_use.remove(&id) {
-            // 归还了一个不在借的 id（重复归还 / 从未借出）⇒ 记账冲突。
             inner.counters.alias_violations += 1;
         }
         inner.counters.released += 1;
@@ -474,23 +452,8 @@ impl BufferPool {
         let count_ok = inner.free.len() < self.limits.max_buffers.max(1);
         let bytes_ok =
             inner.free.is_empty() || inner.retained_bytes.saturating_add(bytes) <= budget;
-        // **★★ 2026-10-15：这里**试过"按尺寸分级"（超过 64 MiB 就不保留）⇒ **已回退** ✗ ★★**
-        //   **账目** ✓：4K 内存预算判据确实从 **872 MB 降到 621 MB** ✓、判据转绿 ✓；
-        //   但 **CI 的 `tool-stroke-latency-4k.mjs` 变红** ✗（`88a748ff` 那次是 11/11 全绿 ✓
-        //   ⇒ 那是**我的改动引入的** ✓）—— 因为 4K 下图层缓冲不再保留 ⇒
-        //   **每次都要重新分配 268 MB** ✓ ⇒ **CPU／延迟**吃到这笔账 ✓。
-        //   **本机测不出** ✗：本机同一判据是 **中位 23.9 ms／预算 100 ms**（4 倍余量 ✓）
-        //   ⇒ 而 CI runner 更慢 ⇒ 在那边就超了 ✓ ⇒ **只有 CI 能看见这笔代价** ✓。
-        //   **判决** ✓：**硬约束优先** ✗ —— 「4K 一笔 ≤ ~100 ms」是**用户硬要求** ✓，
-        //   而内存预算只是一条**可登记的**判据 ✓ ⇒ ⇒ **回退**这项改动 ✓，
         //   把 `tool-render-memory-budget.mjs` 退回**已知红**（诚实 ✓）。
-        //   **下一版要做的事** ✓：找一个**不牺牲复用**的峰值削减法 ——
-        //   例如保留**一张**整幅（沿用本文件既有的"至少保留一张"例外 ✓）、
-        //   或**边合成边释放**（把峰值降在**持有**那一侧，而不是靠"不保留" ✗）✓；
-        //   并且**验证必须包含 `tool-stroke-latency-4k.mjs`** ✓（本轮漏了它 ✗）。
-        //   **★ 2026-10-26（RSS 修复 paint-rss）已落地"保留一张"这半 ✓ ★**：见下面的
         //   `large_ok`——超过 64 MiB 的缓冲最多保留一张（`MAX_RETAINED_LARGE_BUFFERS`），
-        //   第 2 张起丢弃；"一张都不留"那半仍是禁区（延迟硬约束 ✓）。小缓冲不受此限。
         let large_ok = bytes <= MAX_RETAINED_PER_BUFFER_BYTES
             || inner
                 .free
@@ -613,7 +576,6 @@ mod tests {
     /// ⇒ 第二轮出现新建 ⇒ 红。
     #[test]
     fn byte_budget_covers_every_concurrent_worker() {
-        // 64×64 像素 × 16 B = 64 KiB/张；下界给 0 ⇒ 预算完全由并发 × 工作集决定。
         let pool = BufferPool::with_limits(MAX_POOLED_BUFFERS, 0);
         let per_buffer = 64 * 64 * 16;
         pool.begin_render(4);

@@ -1,22 +1,7 @@
 #!/usr/bin/env node
-// **★ 4K 整幅渲染的内存预算（第 ④ 项 ✓）★**（**第 254 轮 ✓）
 //
-// **∴ 为什么盯这条账目 ✗**（**实测归因 ✓ 见下 ✓）**：
-//   ＋ **∴ 本机实测（**4K ＋ 4 层真实素材，`web/samples/*.png` ✓）**：
-//     **∴ 空载 4 MB｜4K 空文档 5 MB（**懒分配 ✓）｜导入 4 层小素材后 151 MB
-//     **∴ 整幅 4K 渲染之后 **1052 MB**✗ —— **∴ 而**像素只有 67 MB** ⇒ **~13×** ✓ ★★
-//   ＋ **∴ 出处（**读代码 ✓）✗**：**渲染的工作缓冲是 **f32**（`buffer.rs`：`vec![0.0; w*h*4]` ✓）
-//     ⇒ **∴ 4096² 一个缓冲就是 **268 MB**✗ ⇒ **∴ 三四个就是那 ~900 MB** ✓ ★★
-//   ＋ **∴ 为什么这条最值钱 ✗**：**8K 是 4K 的 4 倍像素 ⇒ 光这条路就要 ~3.6 GB**✗
-//     ⇒ **∴ 这正是记录在案、从未修的 DEF-03（8K OOM ×3）** ✓ ★★★
 //
-// **∴ 判什么 ✗**：**4K ＋ 4 层真实素材，整幅渲染**那一步的 **RSS 增量**必须 ≤ 预算** ✓
-//   ＋ **∴ 用**增量**而不是绝对值 ✗**：**∴ 基线（空文档＋导入 ✓）本来就有几十 MB ✓
-//     ＋ **∴ 增量才是"这一步自己的账" ✓**（**∴ 与 CPU 那边同一个口径 ✓）★★
-//   ＋ **∴ 数据来源 ✗**：**`GET /health` 的 `rss_bytes`** ✓（**实测它在 ✓ —— 所以这条
-//     **不必**新增 API ✓，也不必读 `/proc` ✓ 能当 `tool-*` 判据跑 ✓）★★
 //
-// **∴ 变异（**能红的根据 ✓）✗**：**把工作缓冲改回**每帧新分配**（或者预算调小 ✓）⇒ 立刻红** ✓
 //
 // 用法：node scripts/tool-render-memory-budget.mjs <base-url> [预算 MB]
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -24,9 +9,6 @@ if (!base) {
   console.error("用法: node scripts/tool-render-memory-budget.mjs <base-url> [预算 MB]");
   process.exit(2);
 }
-// **∴ 预算怎么定的 ✗**：**像素 67 MB ✓ ⇒ 工作缓冲合理上限按**4 倍像素**算 ≈ 268 MB** ✓
-//   ＋ **∴ 再加基线几十 MB ＋ 编码器一份 ⇒ 取 **800 MB** 留足余量** ✓
-//     ＋ **∴ 现状 1561 MB 峰值 ⇒ **红得很远**✓（**∴ 优化后再收紧这个数 ✓）★★
 const BUDGET_MB = Number(process.argv[3] || "800");
 const SAMPLES = ["sample-oil", "sample-watercolor", "sample-lake", "sample-yanshi"];
 
@@ -71,8 +53,6 @@ const main = async () => {
     }
     const layer = `R${i}`;
     await call(doc, token, "create_layer", { layer_id: layer, name: layer });
-    // **∴ 必须用上传响应里的 `{blob_hash,size,mime_type}` ✗**（**服务端已把 PNG 解码成
-    // 原始像素 ✓ ⇒ **上传 PNG 的字节数会被判成"PNG 解码失败" ✓）—— 第 189 轮的坑 ✓ ★★
     const up = await (
       await fetch(`${base}/api/blob?doc=${doc}&token=${token}`, {
         method: "POST",

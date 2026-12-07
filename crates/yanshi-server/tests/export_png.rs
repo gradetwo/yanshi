@@ -74,14 +74,11 @@ fn exporting_a_large_canvas_writes_a_real_png() {
     );
     assert_eq!(exported["height"], json!(600), "{exported}");
     assert_eq!(exported["scaled"], json!(false), "{exported}");
-    // ① **文件真的存在** ✓ ② **字节数与返回一致** ✓
     let bytes = std::fs::read(&path).expect("导出文件应当存在");
     assert_eq!(bytes.len() as u64, exported["bytes"].as_u64().unwrap_or(0));
-    // ③ **它是真 PNG** ✓：用项目**自己的**解码器读回来 ✓（零依赖 ✓，也顺带验了编码器 ✓）。
     let (width, height, rgba) = yanshi_render::png::decode_png(&bytes).expect("应当是合法 PNG");
     assert_eq!((width, height), (800, 600), "PNG 尺寸应当一致");
     assert_eq!(rgba.len(), 800 * 600 * 4, "像素数应当一致");
-    // ④ **画的东西真的在里面** ✓：至少有一个像素偏红 ✓（不是一张空图 ✓）。
     let reddish = rgba
         .chunks_exact(4)
         .filter(|pixel| pixel[0] > 120 && pixel[1] < 120)
@@ -98,7 +95,6 @@ fn exporting_a_large_canvas_writes_a_real_png() {
 fn the_export_size_can_be_asked_for() {
     let mut workspace = workspace();
     setup(&mut workspace);
-    // ① 显式宽高 ✓
     let path = temp_path("exact");
     let _ = std::fs::remove_file(&path);
     let exported = {
@@ -120,7 +116,6 @@ fn the_export_size_can_be_asked_for() {
     assert_eq!((width, height), (200, 150));
     let _ = std::fs::remove_file(&path);
 
-    // ② `max_edge` ✓：800×600 限到 400 ⇒ 400×300 ✓（等比 ✓）
     let path2 = temp_path("edge");
     let _ = std::fs::remove_file(&path2);
     let limited = {
@@ -164,8 +159,6 @@ fn bad_arguments_are_refused_with_a_reason() {
         ),
         (
             // **审计驱动的话术变更**：`/proc/...` 现在在**更早**的路径守卫处就被拒了
-            //（第三方代码审计 P0 #1：导出原先能写任意路径 ⇒ 现在只允许导出目录与系统临时目录）。
-            // 该用例的**本意**（坏路径必须被拒、且给出原因）不变 ✓，只是原因换了措辞 ✓。
             "路径在允许目录之外",
             json!({"path": "/proc/definitely/not/writable/x.png"}),
             "拒绝写",
@@ -206,13 +199,11 @@ fn export_rejection_names_the_effective_export_dir() {
     };
     assert_eq!(refused["ok"], json!(false), "{refused}");
     let detail = refused["context"]["detail"].as_str().unwrap_or_default();
-    // ① 旧句一字不动 ✓
     assert!(
         detail.contains("拒绝写 /proc/definitely/not/writable/x.png：只能写进导出目录（缺省 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录"),
         "旧句应当保留：{detail}"
     );
     // ② 新值：当前生效导出目录的绝对路径（缺省 ./exports 按进程工作目录解析；
-    // 环境变量若已设置则按它解析；只读环境变量，不改它 ⇒ 不干扰同二进制其他测试 ✓）。
     let expected = match std::env::var("YANSHI_EXPORT_DIR") {
         Ok(dir) => {
             let path = std::path::PathBuf::from(dir);
@@ -282,7 +273,6 @@ fn a_full_frame_export_refreshes_the_render_cache() {
         )
     };
     assert_eq!(exported["ok"], json!(true), "{exported}");
-    // ① **缓存文件存在** ✓，② **它的 seq 追上了 head** ✓
     let cache_png = root.join("docs").join("doc_cache").join("render.png");
     let cache_seq = root.join("docs").join("doc_cache").join("render.seq");
     assert!(
@@ -300,7 +290,6 @@ fn a_full_frame_export_refreshes_the_render_cache() {
         cached, head,
         "缓存的 seq 必须追上 head ⇒ 否则它还是过期的 ✗"
     );
-    // ③ **缓存里不是空白** ✓（这正是用户看到的那张空图 ✓）
     let bytes = std::fs::read(&cache_png).expect("缓存应当可读");
     let (width, height, rgba) = yanshi_render::png::decode_png(&bytes).expect("应当是合法 PNG");
     assert_eq!((width, height), (240, 180));
@@ -331,7 +320,6 @@ fn a_full_frame_export_refreshes_the_render_cache() {
 fn lod_is_read_and_reported() {
     let mut workspace = workspace();
     setup(&mut workspace);
-    // ① `lod: 1`：800×600 ⇒ 400×300，`scaled` 必须真 ✓
     let path = temp_path("lod1");
     let _ = std::fs::remove_file(&path);
     let exported = {
@@ -371,7 +359,6 @@ fn lod_is_read_and_reported() {
     let (w, h, rgba) = yanshi_render::png::decode_png(&bytes).expect("应当是合法 PNG");
     assert_eq!((w, h), (400, 300), "PNG 尺寸必须与回执一致");
     assert_eq!(rgba.len(), 400 * 300 * 4, "像素数恒等式 len == w*h*4");
-    // ② `lod: 0` 与不给 `lod`：与今天相同（`scaled` 假、`lod` 回显 0 ✓）
     for args in [
         json!({ "path": temp_path("lod0").to_string_lossy(), "lod": 0 }),
         json!({ "path": temp_path("loddef").to_string_lossy() }),
@@ -413,8 +400,6 @@ fn lod_rejects_out_of_range_and_fractional() {
             json!({ "path": path.to_string_lossy(), "lod": -1 }),
             "不小于 0 的整数",
         ),
-        // **小数在更早的 schema 层就被拒**（`ParamKind::Integer` 的类型检查）⇒
-        // 文案是「类型应为 integer」，但错误码同样是 `invalid_argument` ✓。
         (
             "lod: 1.5 小数",
             json!({ "path": path.to_string_lossy(), "lod": 1.5 }),
@@ -504,7 +489,6 @@ fn lod_cache_hit_identity() {
     let second = export(&mut workspace, 1);
     assert_eq!(second["ok"], json!(true), "{second}");
     let stats_second = workspace.region_cache_stats("doc_png").unwrap();
-    // ① 第二次命中：hits +1 ✓
     assert_eq!(
         stats_second.hits,
         stats_first.hits + 1,
@@ -512,7 +496,6 @@ fn lod_cache_hit_identity() {
         stats_first.hits,
         stats_second.hits
     );
-    // ② 告警一致 ✓ 且字节相同 ✓（命中返回的是同一条目 ✓）
     assert_eq!(
         first["warnings"], second["warnings"],
         "命中时的告警必须与第一次一致"
@@ -520,7 +503,6 @@ fn lod_cache_hit_identity() {
     let second_bytes = std::fs::read(temp_path(&format!("cache_lod1_{}", std::process::id())))
         .expect("第二次导出应当落盘");
     assert_eq!(first_bytes, second_bytes, "命中必须返回同一份字节");
-    // ③ 中间插一次 `lod: 0`：不同键 ⇒ 不命中（hits 不变 ✓），再导 `lod: 1` 又命中 +1 ✓
     let _zero = export(&mut workspace, 0);
     let stats_after_zero = workspace.region_cache_stats("doc_png").unwrap();
     assert_eq!(

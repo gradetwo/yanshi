@@ -1,47 +1,15 @@
 #!/usr/bin/env node
-// **★ 随仓库发出的可平铺纹理资产（P1 ⑦ 的另一条路 ✓）★**（2026-10-15 ✓）
 //
-// **为什么有这条判据** ✗：`assets/textures/` 是**运行时缓存**（联网抓取 ✓、**不在 git 里** ✗）
-// ⇒ **离线与发布包拿不到纹理** ✗ ⇒ 所以另有一套**随仓库发出**的小瓦片（`assets/tileable/` ✓）。
-//   ⇒ 而"随仓库发出"这件事必须**有人守** ✓：文件在不在 ✓、是不是 PNG ✓、大不大 ✓、
-//     以及——**最要紧的**——它**还平不平铺** ✓（有人换成一张普通照片，那就白搭 ✗）。
 //
-// **判据（三条，都能红 ✓）**：
-//   ① 至少 2 张 `*.png` ✓，且每张 ≤ 64 KB ✓（随仓库发的东西不能胖 ✓）；
-//   ② 每张都是**自写解码器能读的 PNG**（8 位、无隔行、颜色类型 0/2/4/6 ✓）
-//      —— 本仓库只解 PNG、且是**自己写的**解码器 ✓ ⇒ 这条是"发出去能不能用"的前提 ✓；
-//   ③ **可平铺** ✓ —— 用**接缝的二阶差**比（2026-10-15 改严 ✓）：
-//      **为什么不用一阶差** ✗：一阶差（相邻两列的绝对差之和 ✓）会被**很均匀的**纹理骗过去 ✓
-//      —— 实测：把一张平滑纸的中心**裁剪**出 128² ✓（**根本不平铺** ✗），
-//      它的一阶边缘差仍在"内部 ×3"以内 ⇒ **判据没红** ✗ ⇒ 那样等于没牙 ✗。
-//      **二阶差** ✓ 看的是**曲率**：接缝处
-//        `|2·p(0,c) − p(w−1,c) − p(1,c)|`（列 0 的左右邻居是 w−1 与 1 ✓）
-//        与内部的 `|2·p(x,c) − p(x−1,c) − p(x+1,c)|` 比 ✓
-//      ⇒ **平滑但不能平铺**的图在接缝处一定有"折角" ✗ ⇒ 红 ✓。
-//      **阈值**：接缝 ≤ max(6, 内部 × 4) ✓。
 //
-// **变异（能红的根据 ✓）**：把任意一张换成 `assets/textures/` 里的**原图**（1024² 照片 ✓）
-//   ⇒ ②（体积 > 64 KB ✓）与 ③（边缘差远大于内部 ✓）**都会红** ✓。
 //
-// 用法：node scripts/tool-tileable-textures.mjs [忽略的参数，例如 harness 传的 base URL] ✓
-//   **仓库根从判据自身的位置推** ✓ ⇒ 传什么进来都不影响 ✓。
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 
-// **★ 仓库根：从**判据自身的位置**推 ✓（2026-10-15 修 ✓）★**
-//   **为什么必须这样** ✗：CI 的 harness 会按统一约定传**第一个参数 = base URL** ✓
-//   （`scripts/run-criteria.sh` ✓），而我第一版把第一个参数当**仓库根** ✗
-//   ⇒ 于是它拿到 `http://127.0.0.1:7884` 去拼路径 ✓ ⇒ `ENOENT` ⇒ **退出 3**
-//   ⇒ ⇒ **在 CI 上它永远"跑不了"** ✗ —— 是我本机那次回归扫抓到它的 ✓。
-//   **做法** ✓（照 `tool-release-launcher.mjs` 的先例 ✓：**用它自己文件的位置**解析 ✓，
-//   这样从任何 cwd 跑都对 ✓，也不受 harness 传参约定影响 ✓）。
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
-// **★ 位置（2026-10-15 改 ✓）★**：这 4 张**搬进了 `assets/textures/`** ✓ ——
-//   因为引擎的 `list_textures` **只列那个目录 ＋ 工作区缓存** ✓
-//   ⇒ 放在别的目录里**引擎看不见** ✗（那它们就不是"可用纹理"了 ✗）。
 const dir = join(root, "assets", "textures");
 const WANTED = [
   "TilePaperFine128.png",
@@ -117,7 +85,6 @@ function edgeStats(img) {
   const { w, h, ch, px } = img;
   const stride = w * ch;
   const at = (x, y, c) => px[y * stride + x * ch + c];
-  // 内部：所有列（去掉两端 ✓）的列向二阶差平均值 ✓
   let innerTot = 0;
   let innerN = 0;
   for (let x = 1; x < w - 1; x += 1) {
@@ -129,7 +96,6 @@ function edgeStats(img) {
     }
   }
   const innerX = innerN ? innerTot / innerN : 0.001;
-  // 接缝：列 0 的左右邻居是 w-1 与 1 ✓；列 w-1 的左右邻居是 w-2 与 0 ✓
   let seamX = 0;
   let seamXN = 0;
   for (let y = 0; y < h; y += 1) {
@@ -140,7 +106,6 @@ function edgeStats(img) {
     }
   }
   const lr = seamXN ? seamX / seamXN : 0;
-  // 同理按行 ✓
   let innerY = 0;
   let innerYN = 0;
   for (let y = 1; y < h - 1; y += 1) {
@@ -175,8 +140,6 @@ try {
 }
 
 const fails = [];
-// **★ 只守这 4 张具名瓦片** ✓：同目录里还有 ambientCG 的 1024² 大图（0.6–2 MB ✓）
-//   ⇒ 不能拿 64 KB 的限制去套它们 ✗（那不是这条判据的对象 ✓）。
 const missing = WANTED.filter((f) => !present.includes(f));
 if (missing.length) fails.push(`① 缺少瓦片：${missing.join("、")} ⇒ 引擎里就少了这几张可用纹理 ✗`);
 const files = present;

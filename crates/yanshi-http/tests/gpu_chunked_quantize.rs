@@ -117,7 +117,6 @@ fn chunked_quantize_matches_the_whole_cpu_result() {
             return;
         }
     };
-    // **★ 断言硬约束：单绑定上限必须够一块用 ✓**
     let cap = adapter.limits().max_storage_buffer_binding_size as usize;
     println!("  单绑定上限 ＝ {cap} B（{} MiB）", cap / 1048576);
 
@@ -131,7 +130,6 @@ fn chunked_quantize_matches_the_whole_cpu_result() {
     };
     let lut = yanshi_render::color::srgb_encode_table();
 
-    // **∴ 总量：**让**每块 4 MiB**（**远低于上限 ✓）⇒ **∴ 于是**块数由 n 决定 ✓
     let n: usize = 1_000_000;
     const CHUNK_BYTES: usize = 4 * 1024 * 1024;
     let per_chunk = CHUNK_BYTES / 16; // **每像素 16 B（**4 × f32 ✓）
@@ -147,7 +145,6 @@ fn chunked_quantize_matches_the_whole_cpu_result() {
         })
         .collect();
 
-    // **∴ CPU 真值（**整幅 ✓）
     let mut b = yanshi_render::buffer::Buffer::new(0, 0, n as u32, 1);
     for (i, p) in pix.iter().enumerate() {
         b.set_pixel(i as u32, 0, *p);
@@ -175,7 +172,6 @@ fn chunked_quantize_matches_the_whole_cpu_result() {
     });
     queue.write_buffer(&lut_buf, 0, as_bytes(lut));
 
-    // **★ 一次 encoder ＋ 一次 Wait（**批量 ✓），**而**每块独立绑定**（**≤ 上限 ✓）**
     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     let mut backs = Vec::new();
     let mut chunks = 0usize;
@@ -249,7 +245,6 @@ fn chunked_quantize_matches_the_whole_cpu_result() {
         chunks += 1;
         done += take;
     }
-    // **∴ 一次提交 ＋ 一次等待 ✓**
     queue.submit(Some(enc.finish()));
     let _ = device.poll(wgpu::PollType::Wait);
 

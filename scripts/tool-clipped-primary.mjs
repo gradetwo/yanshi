@@ -1,18 +1,14 @@
 #!/usr/bin/env node
 // **`painted_pixels_clipped` 是主口径，`painted_pixels` 只是裁剪前的面积**（A3）
 //
-// **⇒ 问题**：`painted_pixels` 是裁剪前的铺开面积（印章面积），用它算覆盖率会高估；
 //   位图选区裁剪时可能一个像素都不落而回执照样 `ok:true`。
 //   并存方案：保留 `painted_pixels`，新增同值字段 `painted_pixels_raw`；
 //   registry 的 summary 写明"覆盖率/落墨量以 clipped 为准"。
 //
 // **判据**：
-//   ① 选区裁掉一半的笔 ⇒ `painted_pixels_clipped` 约为 `painted_pixels` 的一半
 //      （相对关系断言，不写死像素数；对称笔迹，左右两半等长）；
 //   ② `painted_pixels_raw` 与 `painted_pixels` 同值。
 //
-// **变异**：`painted_pixels_clipped` 改成 raw 值 ⇒ ① 红（比值 ≈ 1，不进一半区间）；
-//   `painted_pixels_raw` 改成 clipped 值 ⇒ ② 红 ✓。
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-clipped-primary.mjs <base> <doc> <token>");
@@ -41,7 +37,6 @@ const layer = await call("create_layer", { layer_id: "layer_clipped", name: "cli
 if (layer.ok !== true && !String(layer.context?.detail ?? "").includes("已存在")) {
   fail(`create_layer ⇒ ${JSON.stringify(layer).slice(0, 120)}`);
 }
-// 左半选区（320×240 文档的左半 0..160），一笔横贯整幅 ⇒ 左右等长，对称裁一半
 const sel = await call("create_selection", {
   selection_id: "s-half",
   shape: { kind: "rect", x: 0, y: 0, w: 160, h: 240 },

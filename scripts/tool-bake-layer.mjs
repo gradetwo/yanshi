@@ -3,8 +3,6 @@
 //
 // 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
 //   ① 纯绘画层一次成功 + 回执必填字段 + collapsed_primitives 分项；
-//   ② 再 bake 一次 ⇒ no_op_already_baked（不产生新原子与新 Blob）；
-//   ③ 空层 ⇒ no_op_empty_layer；
 //   ④ 含文本/矢量默认 is_error，显式 allow_rasterize_editable 后成功且回执含
 //      TEXT_RASTERIZED / VECTOR_RASTERIZED（LOSSY_EDITABILITY）审计条目；
 //   ⑤ 越界图元默认 is_error，显式 allow_clip_off_canvas 后成功且回执含
@@ -98,11 +96,9 @@ try {
   check(b1.blob_byte_len > 0 && b1.dimensions && b1.dimensions.width === 256 && b1.dimensions.height === 256, "① 回执 blob 尺寸与画布 1:1", `${b1.blob_byte_len}B ${JSON.stringify(b1.dimensions)}`);
   check(b1.collapsed_primitives && b1.collapsed_primitives.strokes === 2, "① collapsed_primitives.strokes=2", JSON.stringify(b1.collapsed_primitives));
   check(b1.superseded_atom_count >= 2 && b1.retained_atom_count >= 0, "① superseded/retained 计数", `sup=${b1.superseded_atom_count} ret=${b1.retained_atom_count}`);
-  // 注：up_to_seq = bake 提交前的 head；bake_atom_seq = head+1 ⇒ 上界应为 bake_atom_seq-1。
   check(b1.superseded_seq_range[1] === b1.bake_atom_seq - 1, "① superseded_seq_range[1] == bake_atom_seq-1", JSON.stringify(b1.superseded_seq_range));
   check(Array.isArray(b1.warnings) && b1.warnings.length === 0, "① 纯绘画层 warnings 为空", JSON.stringify(b1.warnings));
 
-  // ---- ② 再 bake ⇒ no_op ----
   const b1again = await call("bake_layer", { layer_id: "L1" });
   check(b1again.status === "no_op_already_baked", "② 再 bake ⇒ no_op_already_baked", `status=${b1again.status}`);
   check(b1again.blob_hash === b1.blob_hash, "② no_op 不产生新 Blob（哈希不变）", `${b1again.blob_hash} vs ${b1.blob_hash}`);
@@ -174,7 +170,6 @@ try {
   const histFiles = findBlobFile(ROOT, b1.blob_hash);
   check(histFiles.length >= 1, "⑦ 能在 CAS 里找到历史 Bake Blob 文件", histFiles.join(","));
   for (const f of histFiles) rmSync(f, { force: true });
-  // Undo 当前 Bake（b1b）⇒ 恢复后生效的是历史 Bake b1，其 Blob 已删 ⇒ 必须被拦截。
   const undoHist = await call("revert", { atom_id: b1b.bake_atom_id });
   check(undoHist.ok === false && /MISSING_HISTORICAL_BLOB_ON_UNDO/.test(JSON.stringify(undoHist)), "⑩ Undo 缺历史 Blob 被原子级拦截", JSON.stringify(undoHist).slice(0, 240));
   // 状态不变：再列对象仍为再 bake 后的基底。
@@ -352,13 +347,6 @@ try {
 }
 
 // **变异点**（改坏实现必须红）：
-//   · bake_layer 门禁改成只写 warnings 不报错 ⇒ ④⑤ 红；
-//   · fold 的 horizon 预扫描去掉 ⇒ ② 再 bake 后层内对象数 ≠ 1（⑥ 对象检查）红；
-//   · BakedBase 渲染缺 Blob 时跳过画空白 ⇒ ⑦ 恢复前渲染不报错（本判据经 Undo 拦截间接覆盖；
 //     直接渲染缺 Blob 由 render.rs 分支的 Err 覆盖，单测 baked_base 分支断言）；
-//   · frontier 不过滤历史 Bake ⇒ ⑨ frontier 含 b1b 红；
-//   · Undo 拦截去掉 ⇒ ⑩ revert 成功红；
-//   · 导入 error 策略改成放行 ⇒ ⑪ 默认导入成功红。
 //   · append_rebake 分支改成 strict 拒绝 ⇒ ⑧b append 调用红；
 //     append 时改写历史 Bake 原子（而非追加）⇒ ⑧b“历史行全保留、只多
-//     一行”红；strict 改成静默追加 ⇒ ⑧b“strict 后日志逐字节不变”红。

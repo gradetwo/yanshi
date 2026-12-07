@@ -1,20 +1,9 @@
 #!/usr/bin/env node
-// **`import_image` 导入的位图必须**真的画出来** ✓（第 1224 轮；外部 §176 报的 P0）
 //
-// **∴ 它守的两个 bug**（都是「静默不生效」）：
-//   ① 净荷缺 `region`/`width`/`height` ⇒ `parse_raster_patch` 返回 `Unsupported`
-//      ⇒ 对象建成了（`describe_canvas` 能数到 `objects=1`）、`ok:true`、`dirty_bbox` 也对
-//      ⇒ **但渲染器跳过它** ⇒ 导出 PNG 里一个像素都没有 ✗
 //   ② 手写的 blob 文件必须是 **RenderCodec 格式**（`[0x00][TAG][body]`，TAG=0 原始字节），
-//      不是裸 PNG ⇒ 否则 `decode` 返回 `None` ⇒ 「无法按当前存储编码解出」✗
 //
-// **∴ 为什么这条判据必须端到端**：上面两个 bug 里，**任何一个**都会让
-//   `ok:true` 而像素为 0 ⇒ 所以断言不能只看 `ok`，**必须解码导出的 PNG 数像素** ✓
 //
-// **∴ 它怎么拿到服务端 root**：`run-criteria-local.sh` / `run-criteria.sh` 都设
-//   `YANSHI_EXPORT_DIR="$ROOT/exports"` ⇒ 所以 `root = dirname(YANSHI_EXPORT_DIR)` ✓
 //
-// **∴ 变异**：把 `import_image` 净荷里的 `region` 删掉 ⇒ ②③ 必红 ✓
 import { decodePng } from "./lib/png.mjs";
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -122,7 +111,6 @@ if (exported.ok !== true) {
   check(false, `③ export_png ⇒ ok=${exported.ok}`);
 } else {
   const buf = readFileSync(join(exportDir, outName));
-  // **共用解码器** ✓（第 662 轮：原来这里内联 40 行 ⇒ 与判定逻辑重复 ⇒ 抽到 `lib/png.mjs` ✓）
   const image = decodePng(buf);
   const out = image.data;
   const bpp = image.channels;
@@ -130,7 +118,6 @@ if (exported.ok !== true) {
   for (let i = 0; i < out.length; i += bpp) {
     if (out[i] > 150 && out[i + 1] < 100 && out[i + 2] < 100) red += 1;
   }
-  // **期望值 64 是判据自己造的**（8×8）⇒ 可以写死 ✓
   check(red === W * H, `③ 导出的 PNG 里红块像素 = ${red}（应为 ${W * H}）`);
   try { rmSync(join(exportDir, outName)); } catch { /* 清理失败不影响判据 */ }
 }

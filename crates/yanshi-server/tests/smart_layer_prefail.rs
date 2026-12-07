@@ -217,7 +217,6 @@ fn smart_fill_inner_strokes_skip_render_by_default() {
         "shape": {"type": "rect", "x": 10, "y": 10, "w": 40, "h": 30},
         "color": [0.8, 0.2, 0.2, 1.0],
     });
-    // ① **缺省** ✓：内层只落原子、不等渲染 ⇒ `preview_calls == 0` ✓。
     let made = {
         let mut ctx = context(&mut workspace);
         registry().call(&mut ctx, "smart_fill", &args)
@@ -231,7 +230,6 @@ fn smart_fill_inner_strokes_skip_render_by_default() {
         "缺省时内层笔触不应产生预览阶段记数（否则每笔都在等脏区渲染）：{made:?}"
     );
     // ② **显式 `wait_for_render: true`** ✓：恢复逐笔等渲染 ⇒ 至少一次预览记数 ✓
-    //    —— 这条同时证明注册表声明的这个参数**真的被 handler 读了** ✓。
     let mut args_true = args.clone();
     args_true["wait_for_render"] = json!(true);
     let made = {

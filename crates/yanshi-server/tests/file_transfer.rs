@@ -117,7 +117,6 @@ fn serve(routes: Vec<(&'static str, u16, &'static str, Vec<u8>)>) -> String {
                 .unwrap_or("/")
                 .to_owned();
             if path == "/blackhole" {
-                // 接了连接但永不回话 ⇒ 客户端必须在总时限内报超时，而不是挂死。
                 std::thread::sleep(std::time::Duration::from_secs(5));
                 continue;
             }
@@ -152,8 +151,6 @@ fn serve(routes: Vec<(&'static str, u16, &'static str, Vec<u8>)>) -> String {
 
 #[test]
 fn put_blob_three_channels_land_on_the_same_hash() {
-    // **SSRF 默认封私网** ✓（审计 M-1）⇒ 本文件的夹具全是 127.0.0.1 回环服务器 ✓
-    // ⇒ 显式走文档里给的本机调试旁路 ✓（只影响本测试进程，且本二进制没有「必须拒绝」的判据 ✓）。
     std::env::set_var("YANSHI_ALLOW_PRIVATE_URL_FETCH", "1");
     let root = temp_dir("putblob3");
     let _cleanup_1 = Cleanup(root.clone());
@@ -271,7 +268,6 @@ fn put_blob_accepts_file_over_old_64mib_cap() {
 #[test]
 fn fetch_follows_redirects_and_classifies_failures() {
     use yanshi_server::file_source::{fetch_url, fetch_url_with};
-    // 同上：夹具在 127.0.0.1 ⇒ 显式打开本机调试旁路 ✓（审计 M-1 的 SSRF 默认封私网）。
     std::env::set_var("YANSHI_ALLOW_PRIVATE_URL_FETCH", "1");
     let base = serve(vec![
         ("/img.png", 200, "image/png", png_bytes()),
@@ -361,7 +357,6 @@ fn import_asset_accepts_base64_and_rejects_mixed_sources() {
         "导入字节数应与源一致：{by_b64}"
     );
 
-    // 同一份字节再走 blob 通道 ⇒ 两条记录的字节数必须相等（恒等式）。
     let put = call(&mut ws, "put_blob", json!({ "data_base64": PNG_B64 }));
     let by_blob = call(
         &mut ws,

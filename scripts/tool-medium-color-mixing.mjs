@@ -1,17 +1,9 @@
 #!/usr/bin/env node
-// **★ 介质路径的 `color_to` / `color_mixing` 判据（P1 缺口修复）★**（第 254 轮）
 //
 // **缺口来自端到端验收**：`scripts/tool-vermeer-study.mjs` 实测报出
-// "`medium_stroke` 不接受参数 `color_mixing`" ✗ —— P2 ⑯ 的光谱混色当时只接进了
-// `brush_stroke` 的 `color_to` 渐变，**介质路径（油画/水彩/马克笔/铅笔）画不出渐变** ✗。
 //
 // **本判据要证三条**：
-//   ① 给了 `color_to` ⇒ 画面**真的出现渐变**（近端色 ≠ 远端色）；
-//   ② `color_mixing: "pigment"` 与 `"rgb"` 的**结果必须不同**（光谱混色真的接上了 ✓）；
-//   ③ **不给 `color_mixing`（缺省）与显式 `"rgb"` 必须逐字节相同** ⇒ "默认就好用、老行为不变" ✓。
 //
-// **变异（能红的根据）**：把 `medium_point_colors` 的接线改回 `None` ⇒ ① 红（没有渐变）；
-// 把 `mixing` 写死成 `Rgb` ⇒ ② 红；把缺省改成 `Pigment` ⇒ ③ 红。
 //
 // 用法：node scripts/tool-medium-color-mixing.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -60,9 +52,6 @@ const paint = async (tag, extra) => {
     size: 40,
     load: 0.6,
     wetness: 0.3,
-    // **饱和**的黄 → 蓝：rgb 混出灰、pigment（K/S）混出绿 —— 差别大，才**量得到** ✓。
-    //   （第 254 轮实测教训：我先用了一对**低饱和**的暖黄/冷蓝 ⇒ 中段 rgb 与 pigment 只差 ±1 个色阶
-    //    ⇒ 经过插件的混色/量化**被抹平** ⇒ 判据②红，而**接线其实是对的** ✗。颜色要选得让差异活下来 ✓。）
     color: { r: 255, g: 255, b: 0, a: 255 },
     color_to: { r: 0, g: 0, b: 255, a: 255 },
     points: [

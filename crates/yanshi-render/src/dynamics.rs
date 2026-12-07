@@ -129,7 +129,6 @@ impl Dynamics {
             spacing_variance: clamp_unit(read_f32(dynamics, "spacing_variance")),
             count: read_count(dynamics),
             opacity_jitter: clamp_unit(read_f32(dynamics, "opacity_jitter")),
-            // **扩展键** ✓ `color_jitter`：0 = 关 ✓（缺省 ✓，与既有一致 ✓）。
             color_jitter: clamp_unit(read_f32(dynamics, "color_jitter")),
             seed,
             texture,
@@ -687,7 +686,6 @@ mod tests {
 
     #[test]
     fn pinned_values_for_seed_one_index_three() {
-        // 写死数值：seed=1、index=3、size_variance=1、基础半径 10 ⇒ 半径必须精确等于此值。
         // 该断言由具体数值构成，任何改变派生顺序或公式的改动都会被抓住。
         let dynamics = Dynamics::from_appearance(&json!({
             "seed": 1,

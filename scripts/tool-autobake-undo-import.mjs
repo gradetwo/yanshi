@@ -2,9 +2,7 @@
 // **auto-bake Undo 拦截与跨机导入组**（bake 二期 item 2，设计 §9 决定 12 与 origin 规则）。
 //
 // 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
-//   ① Undo 拦截（自动 Bake）：revert 一个被自动 Bake 剪枝的内容原子 ⇒ 回执 ok
 //      且附 bake_folded、bake_atom_seq（等于自动 Bake 的 seq），不是错误；
-//   ② Undo 不拦截（未剪枝原子）：revert 一个 bake 后新画的原子 ⇒ 回执无 bake
 //      附带字段（正常 revert）；
 //   ③ Undo 拦截（手动 Bake）：同一守卫对期 1 手动 Bake 同样生效（守卫与 kind 无关）；
 //   ④ 跨机导入：自动 Bake 的 origin 与 trigger 随 atoms.jsonl 走，导入后状态里
@@ -40,9 +38,6 @@ async function startServer(envOn) {
   if (envOn) env.YANSHI_AUTO_BAKE_ENABLED = "1";
   else delete env.YANSHI_AUTO_BAKE_ENABLED;
   // **随机端口可能撞上别的进程**（判据被超时/杀掉时本判据自己 spawn 的 serve
-  // 不会被 'exit' 处理器回收）⇒ 撞上时我们 spawn 的进程绑定失败直接退出，而
-  // 那个陌生进程的 /health 照样回 200 ⇒ 后续调用全打到它身上（它的 ROOT 里
-  // 可能已有 ab_imp2）⇒ 假红「文档 ab_imp2 已经存在」。所以两件事都要核对：
   // ① 我们 spawn 的进程还活着；② 它是刚建的空工作区（文档列表为空）。
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const port = 18700 + Math.floor(Math.random() * 120);
@@ -199,9 +194,3 @@ try {
 }
 
 // **变异点**（改坏实现必须红）：
-//   · write_history_atom 不附 bake 注脚 ⇒ ①③ 的 bake_folded 断言红；
-//   · 守卫只认手动 Bake（按 origin 过滤）⇒ ① 的自动 Bake 注脚断言红；
-//   · 导入时丢弃 origin／trigger ⇒ ④ 的来源／触发断言红；
-//   · 缺自动 Bake Blob 时豁免 ⇒ ④ 默认拒绝断言红；
-//   · recover 忽略 layer_id（只报 ok+recovered:0）⇒ ⑤ 层名臂红；
-//   · recover 不解析 target_seq（字符串被静默当缺省）⇒ ⑤ 类型臂红。

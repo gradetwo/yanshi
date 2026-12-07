@@ -1,14 +1,5 @@
-// **★★★ 判据：融合版 `composite_with_layer` 必须与「三步」**逐位一致** ✗ ★★★**（**第 637 轮 ✓）
 //
-// **∴ 为什么必须**逐位**而不只是 u8 ✗**：
-//   **∴ 融合的风险是**乘法顺序**✗（**∴ 必须**先乘 opacity，与 `multiply_alpha` 相同 ✓）
-//     ＋ **∴ 而**顺序错了**可能小到 u8 空间看不出来**✗
-//       ⇒ **★ 所以：**必须在 f32 空间比**（**比 u8 更严 ✓）★
 //
-// **∴ 两条路径（**都要测 ✓）✗**：
-//   **∴ A（**三步，真值 ✓）✗**：`[clip?] multiply_alpha_by ⇒ multiply_alpha ⇒ composite(…, 1.0)`
-//     ＋ **∴ B（**融合 ✓）✗**：`[clip?] multiply_alpha_by ⇒ composite_with_layer(layer, mode, opacity)` ✓
-//       ＋ **∴ 断言 ✗**：**两者的 f32 **位模式**完全相同** ✓ ★
 use yanshi_render::blend::BlendMode;
 use yanshi_render::buffer::Buffer;
 
@@ -18,7 +9,6 @@ fn fill(buf: &mut Buffer, seed: u32) {
         st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let a = ((st >> 9) & 0xff) as f32 / 255.0;
         let b = ((st >> 17) & 0xff) as f32 / 255.0;
-        // **∴ 预乘不变式 ✗**：**rgb ≤ alpha**（**与真实像素一致 ✓）★
         px.copy_from_slice(&[a * b, a * (1.0 - b), a * 0.5, a]);
     }
 }
@@ -49,7 +39,6 @@ fn fused_layer_composite_is_bit_exact_against_three_steps() {
                 let mut mask = Buffer::new(0, 0, w, h);
                 fill(&mut mask, 0x0bad_f00d);
                 let clip = clip_on.then_some(&mask);
-                // **∴ A：三步（**真值 ✓）★
                 let mut a = acc.clone();
                 let mut layer_a = layer.clone();
                 if let Some(m) = clip {
@@ -57,14 +46,12 @@ fn fused_layer_composite_is_bit_exact_against_three_steps() {
                 }
                 layer_a.multiply_alpha(opacity);
                 a.composite(&layer_a, mode, 1.0);
-                // **∴ B：融合（**有 clip 时先做那一步 ✓）★
                 let mut b = acc.clone();
                 let mut layer_b = layer.clone();
                 if let Some(m) = clip {
                     layer_b.multiply_alpha_by(m);
                 }
                 b.composite_with_layer(&layer_b, mode, opacity);
-                // **∴ 逐位比较（**f32 位模式 ✓）★
                 let pa = a.pixels_mut().to_vec();
                 let pb = b.pixels_mut().to_vec();
                 let mism = pa

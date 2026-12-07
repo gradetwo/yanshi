@@ -62,7 +62,6 @@ fn a_locked_layer_refuses_edits_and_says_why() {
         let locked = registry.call(&mut ctx, "lock_layer", &json!({"layer_id": "L"}));
         assert_eq!(locked["ok"], json!(true), "{locked}");
     }
-    // 各种"改内容"的操作都应被拒绝 ✓。
     let cases: Vec<(&str, serde_json::Value)> = vec![
         (
             "落笔",
@@ -107,7 +106,6 @@ fn a_locked_layer_refuses_edits_and_says_why() {
             "{label} 的错误应提到锁定：{detail}"
         );
     }
-    // **图层自己的管理属性仍然可以改** ✓（锁的是内容 ✓，不是图层的管理属性 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let renamed = registry.call(
@@ -120,7 +118,6 @@ fn a_locked_layer_refuses_edits_and_says_why() {
             json!(true),
             "锁定不该妨碍改名/可见性/不透明度：{renamed}"
         );
-        // **解锁必须可行** ✓（否则这个功能就是单向陷阱 ✓）。
         let unlocked = registry.call(&mut ctx, "unlock_layer", &json!({"layer_id": "L"}));
         assert_eq!(unlocked["ok"], json!(true), "{unlocked}");
         let visible = registry.call(
@@ -130,7 +127,6 @@ fn a_locked_layer_refuses_edits_and_says_why() {
         );
         assert_eq!(visible["ok"], json!(true), "{visible}");
     }
-    // 解锁之后又能画了 ✓。
     let after = draw(&mut workspace, &registry, "s3");
     assert_eq!(after["ok"], json!(true), "解锁后应能继续编辑：{after}");
 }
@@ -156,7 +152,6 @@ fn a_locked_object_refuses_edits_but_can_be_unlocked() {
             &json!({"object_id": "s1", "key": "locked", "value": true}),
         );
         assert_eq!(locked["ok"], json!(true), "{locked}");
-        // 改内容 ⇒ 拒绝 ✓。
         let refused = registry.call(
             &mut ctx,
             "set_property",
@@ -170,14 +165,12 @@ fn a_locked_object_refuses_edits_but_can_be_unlocked() {
                 .contains("对象自身已锁定"),
             "{refused}"
         );
-        // **改可见性仍然允许** ✓（管理性属性 ✓）。
         let visible = registry.call(
             &mut ctx,
             "set_property",
             &json!({"object_id": "s1", "key": "visible", "value": false}),
         );
         assert_eq!(visible["ok"], json!(true), "可见性不该被锁挡住：{visible}");
-        // **解锁** ✓。
         let unlocked = registry.call(
             &mut ctx,
             "set_property",

@@ -87,8 +87,6 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
             "色彩模式 {mode} 不支持（只支持 RGB=3；灰度/CMYK/索引色请先转换）"
         )));
     }
-    // **跳过三段：色彩模式数据 ✓、图像资源 ✓、图层与蒙版信息 ✓** ——
-    // 每段都是 "长度 + 数据" ✓（图层段长度可能为奇数 ✓，所以按 4 字节对齐 ✓）。
     let mut at = 26usize;
     let color_mode_len =
         u32_at(bytes, at).ok_or_else(|| PsdError::new("色彩模式数据段截断"))? as usize;
@@ -100,7 +98,6 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
     if at + 2 > bytes.len() {
         return Err(PsdError::new("合成图段截断（缺少压缩方式）"));
     }
-    // **合成图** ✓：压缩方式 + 数据 ✓。
     let compression = u16_at(bytes, at).ok_or_else(|| PsdError::new("缺少压缩方式"))?;
     at += 2;
     let pixels = (width as usize)
@@ -108,7 +105,6 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
         .ok_or_else(|| PsdError::new("尺寸过大"))?;
     let channels16 = channels.clamp(1, 4) as usize;
     let raw: Vec<u8> = match compression {
-        // 0 = 原始 ✓
         0 => {
             let need = pixels * channels16;
             let slice = bytes
@@ -116,7 +112,6 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
                 .ok_or_else(|| PsdError::new("合成图数据不足（原始压缩）"))?;
             slice.to_vec()
         }
-        // 1 = RLE ✓（每行每通道一条 PackBits 流 ✓，长度表在前 ✓）
         1 => {
             let rows = height as usize * channels16;
             let mut lengths = Vec::with_capacity(rows);
@@ -148,7 +143,6 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
     if raw.len() < pixels * channels16 {
         return Err(PsdError::new("合成图数据不足（解压后）"));
     }
-    // **PSD 是"逐通道平面"存储** ✓（先所有红 ✓、再所有绿 ✓……）⇒ 这里交错成 RGBA ✓。
     let mut rgba = vec![255u8; pixels * 4];
     for index in 0..pixels {
         let r = raw[index];
@@ -196,7 +190,6 @@ fn packbits_row(row: &[u8], out: &mut Vec<u8>) -> Result<(), PsdError> {
                 .get(at)
                 .ok_or_else(|| PsdError::new("PackBits 重复段截断"))?;
             at += 1;
-            // clippy 提示用 `repeat_n` ✓（更直白 ✓，行为一致 ✓）。
             out.extend(core::iter::repeat_n(value, count as usize));
         }
     }
@@ -226,7 +219,6 @@ pub fn encode_psd(
     out.extend_from_slice(&0u32.to_be_bytes()); // 图像资源 ✓
     out.extend_from_slice(&0u32.to_be_bytes()); // 图层与蒙版 ✓
     out.extend_from_slice(&compression.to_be_bytes());
-    // 逐通道平面 ✓
     let count = (width * height) as usize;
     let mut planes: Vec<Vec<u8>> = Vec::new();
     for channel in 0..channels as usize {
@@ -241,7 +233,6 @@ pub fn encode_psd(
             out.extend_from_slice(plane);
         }
     } else {
-        // RLE ✓：先把每行压缩 ✓，再写长度表 ✓、再写数据 ✓。
         let mut rows: Vec<Vec<u8>> = Vec::new();
         for plane in &planes {
             for row in plane.chunks(width as usize) {
@@ -273,7 +264,6 @@ fn packbits_encode(row: &[u8]) -> Vec<u8> {
             at += run;
             continue;
         }
-        // 原样段 ✓：一直取到"下一处 3 连"或 128 个为止 ✓。
         let start = at;
         while at < row.len() && at - start < 128 {
             let mut ahead = 1usize;
@@ -327,7 +317,6 @@ mod tests {
         let mut rgba = Vec::new();
         for y in 0..4u32 {
             for x in 0..40u32 {
-                // 大段同色 ✓ + 少量杂色 ✓ ⇒ 同时走到 PackBits 的"重复"与"原样"两支 ✓。
                 let v = if (x / 10 + y) % 2 == 0 {
                     40
                 } else {
@@ -340,7 +329,6 @@ mod tests {
         let (w, h, decoded) = decode_psd(&psd).expect("应能解析");
         assert_eq!((w, h), (40, 4));
         assert_eq!(decoded, rgba, "RLE 也必须逐像素相同 ✓");
-        // 顺带确认"真的压到了" ✓（否则这条测试就名不副实 ✗）。
         assert!(
             psd.len() < 40 * 4 * 3 + 200,
             "RLE 应当明显小于原始：{} 字节",
@@ -364,52 +352,37 @@ mod tests {
     #[test]
     fn unsupported_inputs_are_refused_with_reasons() {
         let rgba = sample(2, 2);
-        // ① 位深 16 ⇒ 拒绝 ✓
         let mut deep = encode_psd(2, 2, &rgba, 3, 0);
         deep[22..24].copy_from_slice(&16u16.to_be_bytes());
         let error = decode_psd(&deep).unwrap_err();
         assert!(error.message.contains("位深"), "{}", error.message);
-        // ② 色彩模式 CMYK(4) ⇒ 拒绝 ✓
         let mut cmyk = encode_psd(2, 2, &rgba, 4, 0);
         cmyk[24..26].copy_from_slice(&4u16.to_be_bytes());
         let error = decode_psd(&cmyk).unwrap_err();
         assert!(error.message.contains("色彩模式"), "{}", error.message);
-        // ③ 版本 2 ⇒ 拒绝 ✓
         let mut v2 = encode_psd(2, 2, &rgba, 3, 0);
         v2[4..6].copy_from_slice(&2u16.to_be_bytes());
         let error = decode_psd(&v2).unwrap_err();
         assert!(error.message.contains("版本"), "{}", error.message);
-        // ④ 压缩方式 2（ZIP）⇒ 拒绝 ✓
         let mut zipped = encode_psd(2, 2, &rgba, 3, 0);
         let tail = zipped.len() - (2 * 2 * 3) - 2;
         zipped[tail..tail + 2].copy_from_slice(&2u16.to_be_bytes());
         let error = decode_psd(&zipped).unwrap_err();
         assert!(error.message.contains("压缩"), "{}", error.message);
-        // ⑤ 不是 PSD ✓
         let error = decode_psd(b"not a psd at all, really not").unwrap_err();
         assert!(
             error.message.contains("签名") || error.message.contains("太短"),
             "{}",
             error.message
         );
-        // ⑥ 截断的文件 ✓
         let full = encode_psd(8, 8, &sample(8, 8), 3, 0);
         let error = decode_psd(&full[..full.len() / 2]).unwrap_err();
         assert!(!error.message.is_empty());
     }
 }
 
-// **★★★ 第 253 轮：从 PSD 读**图层树** ✗ ★★★**（**用户建议的第 ③ 项 ✓）
 //
-// **∴ 为什么用 `ag-psd` ✗**（**按 AGENTS.md 的两面 ✓）**：**图层记录／通道数据／RLE／
-//   `luni`（**Unicode 名 ✓）／`lsct`（**组的分节符 ✓）／engine data** ✗ **手写是一两周量级** ✓
-//     ＋ **∴ 它的代价 ✗**：**只多 `flate2`（**而它按默认特性又带进 `miniz_oxide`
-//       ＋ `simd-adler32` ＋ `adler2` ✓ —— **实测 `cargo tree` 见提交信息 ✓）★
-//     ＋ **∴ 风险 ✗**：**它自称 "**vibe-coded port**"**✗ 文档 43% ✓
-//       ⇒ **∴ 所以**：**判据必须拿**真文件**（**本机 ImageMagick 生成 ✓
-//         ＋ **PSD 自带的压平合成图**当答案键 ✓）验过才算数 ✓ ★★
 //
-// **∴ 这一层的作用 ✗**：**把库的类型**关在 `psd.rs` 里**✗ 服务端只见本仓的小结构** ✓
 //   ⇒ **∴ 于是**：**换库／改库**不会波及工具层** ✓（**∴ 也**好测 ✓）★★
 
 /// **★ PSD 里的一层（**或一组 ✓）✗ ★**（**第 253 轮 ✓；**只留要映射的字段 ✓）★
@@ -584,8 +557,6 @@ fn out_to_ag(layer: &PsdOutLayer) -> ag_psd::psd::Layer {
         left: Some(0.0),
         bottom: Some(f64::from(layer.height)),
         right: Some(f64::from(layer.width)),
-        // **∴ 组的默认混合要写**穿透** ✗**（**∴ 本仓的 `normal` 组若写成 Normal ⇒
-        //   在 Photoshop 里会**把组隔离**✗ 与 yanshi 的语义不符 ✓）★★
         blend_mode: Some(if layer.is_group && layer.blend == "normal" {
             ag_psd::psd::BlendMode::PassThrough
         } else {
@@ -647,11 +618,6 @@ pub fn write_layer_tree(
 
 /// **读一个 PSD 的**图层树** ✗ ★**（**第 253 轮 ✓；**压平那条路仍走 [`decode_psd`] ✓）★
 pub fn read_layer_tree(bytes: &[u8]) -> Result<PsdLayerTree, PsdError> {
-    // **∴ 默认**不读**图层像素 ✗**（**实测：`pixels.len() == 0` ✓）⇒ **∴ 于是**显式要** ✓
-    //   ＋ **∴ 而**合成都也要（**判据要拿 PSD 自带的压平合成图当答案键 ✓）★
-    // **∴ 关键开关是 `use_image_data` ✗**（**读侧源码 `reader.rs:1123` ✓）：
-    //   **∴ 只有 `Some(true)` 时才把图层像素解到 `image_data`** ✓
-    //     ＋ **∴ 而**只设 `skip_layer_image_data: Some(false)` **不够** ✗（**实测：仍 0 字节 ✓）★
     let options = ag_psd::psd::ReadOptions {
         use_image_data: Some(true),
         skip_layer_image_data: Some(false),
@@ -720,7 +686,6 @@ mod layer_tree_probe {
             },
             ..Default::default()
         };
-        // **∴ 自下而上 ✗ A ✗ B ✗ 组（内含 C）✗ 隐藏的 D** ✓
         let a = rect(0.0, 0.0, 32, 64, [224, 32, 32, 255], "红");
         let b = rect(32.0, 0.0, 32, 64, [32, 64, 224, 255], "蓝");
         let c = rect(0.0, 32.0, 64, 16, [32, 200, 64, 255], "组内绿");
@@ -736,13 +701,10 @@ mod layer_tree_probe {
             },
             ..Default::default()
         };
-        // **∴ 隐藏层 ✗**：**它的属性用来验映射（**不透明度 0.5 ✓ 混合 multiply ✓）✗
-        //   而**它不进合成** ⇒ **∴ 答案键**不用管它** ✓ ★
         let mut d = rect(48.0, 48.0, 16, 16, [200, 200, 32, 255], "隐藏层");
         d.hidden = Some(true);
         d.opacity = Some(0.5);
         d.blend_mode = Some(BlendMode::Multiply);
-        // **∴ 合成图 ＝ 透明画布 ＋ A ＋ B ＋ C（**全是整数 over ✓ 无误差 ✓）★
         let mut composite = vec![0u8; 64 * 64 * 4];
         let mut paint = |x: f64, y: f64, w: u32, h: u32, rgba: [u8; 4]| {
             for row in 0..h {

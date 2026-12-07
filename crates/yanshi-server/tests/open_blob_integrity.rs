@@ -86,7 +86,6 @@ fn opening_a_document_reports_blobs_that_went_missing() {
         );
     }
 
-    // ② **带外删除**（模拟手删目录／换机／备份不全）⇒ 再打开必须报出来。
     workspace.store().remove(&parsed).expect("删 blob");
     let mut ctx = context(&mut workspace);
     let reopened = call(
@@ -124,10 +123,6 @@ fn opening_a_document_reports_blobs_that_went_missing() {
 
 #[test]
 fn opening_a_document_also_reports_missing_texture_blobs() {
-    // **覆盖面**：`blob_integrity` 不能只覆盖蒙版 ✓ —— **纹理**引用的 blob 同样要报 ✓。
-    // 这一条是本轮"探针"的副产品：我先想证明"缺件时渲染会告警"✗，实测发现**同进程内**解码缓存命中
-    // ⇒ 不重新解码 ⇒ 也不重复告警 ✓（缓存按 blob 内容键 ✓，**不是缺陷** ✓，是它该做的 ✓）。
-    // ⇒ 于是把这条转成**打开时扫描**的覆盖面判据 ✓（那里没有缓存问题 ✓）。
     let mut workspace = workspace();
     let source = vec![180u8; 8 * 8 * 4];
     let hash = workspace

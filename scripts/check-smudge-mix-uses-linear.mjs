@@ -1,13 +1,7 @@
 #!/usr/bin/env node
-// **涂抹混合必须走**共享的线性函数**（第 1309 轮；Phase 1 的接线判据）
 //
-// **⇒ 为什么单测不够** ✗：
 //   `phase1_smudge_mix` 测的是**函数本身**（`mix_smudge_linear` 的数学）。
-//   ⇒ 而**它不检查 `stroke.rs` 有没有调它** ⇒ 若有人把 `stroke.rs` 改回**内联 sRGB 公式**，
-//     **单测照样全绿**（函数还在，只是没人用了）✗
-//   ⇒ 所以「接线」必须单独有一条判据 ✓
 //
-// **⇒ 断什么**（五条；①–④＝wasm 侧，⑤＝服务端侧）：
 //   ① `vendor/hokusai-core/src/color.rs` 定义 `pub fn mix_smudge_linear`
 //   ② 那个函数体内**同时**出现 `srgb_to_linear` 与 `linear_to_srgb`（局部往返）
 //   ③ `vendor/hokusai-core/src/stroke.rs` **调用** `mix_smudge_linear`
@@ -98,16 +92,9 @@ if (inline.length === 0) {
 //   **为什么改口径**（不是放宽，是跟着权威实现走；内核②「同一事实只写一处」的判据侧表现）：
 //   · 旧 ⑤ 断「函数体里出现 gamma 往返（`srgb_to_linear`／`linear_to_srgb`／fix15 查表）」——
 //     那是「把 tile 值当**直通 sRGB** 解码后线性混合」时代的接线守卫。
-//   · 而 D 期实测证明那个前提**本身是错的**：tile 存的是 fix15 **预乘**值 ⇒
-//     解码混合再编码写回**不乘回 alpha** ⇒ 读回（反预乘除 alpha）后直通色被放大
 //     （墨 60→84、复利到白 = 纸色底淡色扇弧；同色异 alpha 64→92 = 淡隙条纹）。
-//   · 新实现 = **预乘空间的四通道凸组合**（`d*(1-a)+s*a` 四通道同式、无 gamma 变换）⇒
-//     结果恒在两输入之间、不可能超调；不透明像素上预乘=直通 ⇒ 与旧实现两端逐位一致。
 //   · 行为面已有真守卫：brush.rs 两条新回归（透明源保色／同色异 alpha 保色，旧码双红）＋
 //     `tool-smudge-deposit`／`tool-smudge-drags-color`。**本条 ⑤ 守的是「别把 gamma 往返改回来」**
-//     ——单测抓不到「函数还在、没人调」那一类，文本接线判据抓得到 ✓
-//   ⇒ 断两件事：**(a)** 凸组合接线在（每通道 `f32::from(d) * (1.0 - amount) + f32::from(s) * amount`）；
-//     **(b)** 函数体内**没有** gamma 往返调用（出现即红 ⇒ 变异：把 mix 换回 decode/encode ⇒ 必红 ✓）。
 const DAB = "crates/yanshi-render/src/brush.rs";
 if (!existsSync(DAB)) {
   console.error(`  ⊘ 不可判：找不到 ${DAB}`);

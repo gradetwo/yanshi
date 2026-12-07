@@ -842,7 +842,6 @@ impl Kernel {
         self.state = folded.state;
         // 脏区：段内逐原子规划，**按 tile 键取并集**——与逐原子路逐 tile 相等。
         // 注意不能先并 `DirtySet` 再一次 `apply_dirty`：`DirtySet::union`
-        // 并的是 bbox，散落补丁的段并集 bbox 近乎整幅 ⇒ 会把没碰过的 tile
         // 也失效、帧重渲整幅。`apply_dirty` 本身只做缓存失效（不渲染），
         // 逐原子调一次的代价是 O(脏 tile) 的集合操作，不进平方项。
         // （段首态作 `previous`；中间态才脏的 tile 在末态里也不脏——帧只渲
@@ -955,19 +954,14 @@ impl Kernel {
     /// **∴ 区域无效** ⇒ **∴ 返回 `KernelError`** ✓
     #[cfg(feature = "gpu")]
     pub async fn render_region_rgba_async(&mut self, region: Bbox) -> Result<Vec<u8>, KernelError> {
-        // **∴ ① 渲染（**与同步路完全一样 ✓）
         let rendered = self
             .renderer
             .render_region(&self.state, &self.store, region)
             .map_err(render_error)?;
-        // **∴ ② 惰性建量化器（**只一次 ✓）
         if self.gpu_quantizer.is_none() {
             let lut = yanshi_render::color::srgb_encode_table();
             self.gpu_quantizer = yanshi_gpu::Quantizer::new_async(&lut[..]).await.ok();
         }
-        // **∴ ③ 有量化器 ＋ 有未量化 buffer ⇒ 试 GPU ✗；**否则回退 CPU** ✓
-        //   **∴ 为什么还要看 `buffer` ✗**：**纯填充路**没有它**✗（**`Option` ＝ `None` ✓）
-        //     ⇒ **∴ 于是**：**那条路**直接用 `rgba8`** ✓ ★**** ✓✓
         let gpu_pair = (self.gpu_quantizer.as_ref(), rendered.buffer.as_ref());
         if let (Some(quantizer), Some(buffer)) = gpu_pair {
             let width = buffer.width() as usize;
@@ -983,8 +977,6 @@ impl Kernel {
                 .quantize_async(buffer.as_f32(), count, bg_linear)
                 .await
             {
-                // **∴ 逐位核对（**∴ 与 CPU 真值比 ✓）★**
-                //   ⇒ **∴ 不一致 ⇒ **不用它**✗ ⇒ **∴ 不许**交出不同的像素** ✓
                 let mut want = vec![0u8; count * 4];
                 yanshi_render::rows::encode_quantized_rows(
                     buffer.as_f32(),
@@ -999,7 +991,6 @@ impl Kernel {
                 }
             }
         }
-        // **∴ 回退 CPU ✗**（**∴ 与纯 CPU 路**逐字节相同** ✓）
         Ok(rendered.rgba8)
     }
 
@@ -1928,8 +1919,6 @@ mod direct_render_tests {
     #[test]
     fn imported_raster_patch_pixels_render_locally() {
         let mut kernel = Kernel::new("doc_1", 256, 320, 240, DEFAULT_MEMORY_LIMIT).unwrap();
-        // **走浏览器那条装载路径** ✓（`load_atoms_json` ✓，不是 `apply_atom_json` ✓）——
-        // 两者在内核里是不同的代码 ✓，而离线落笔的前提是"页面就是这么把日志装进来的" ✓。
         kernel
             .load_atoms_json(
                 &json!([{"id": "01AAAAAAAAAAAAAAAAAAAAAAAA01", "seq": 1, "kind": "create_document",
@@ -1942,8 +1931,6 @@ mod direct_render_tests {
             .unwrap();
         let layer = kernel.state().alive_layers().first().map(|l| l.id.clone());
         let layer_id = layer.expect("create_document 必须留下一个可画图层");
-        // **先渲染一次** ✓ —— 浏览器里画布在装载时就渲染过 ✓ ⇒ tile 缓存是热的 ✓；
-        // 少了这一步，测试就绕过了"落笔之后必须让缓存失效"这条真实前提 ✗（实测能骗过测试 ✓）。
         let before = kernel
             .render_region(Bbox::new(0.0, 0.0, 320.0, 240.0))
             .unwrap();

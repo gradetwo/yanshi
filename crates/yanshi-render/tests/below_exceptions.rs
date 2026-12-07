@@ -68,26 +68,17 @@ fn document(exception: Option<&str>) -> DocumentState {
     );
     let mut top = layer("layer_top", 1);
     match exception {
-        // **④ 剪贴蒙版 ✓**：**用下方内容的 alpha 裁剪本层 ⇒ 不是层的函数 ✗**。
         Some("clipping") => top.clipping_mask = true,
-        // **① 非可分离混合 ✓**：**结果依赖下方已合成的像素 ✗**。
         Some("behind") => top.blend_mode = "behind".to_owned(),
-        // **③ 组不透明度 ≠ 1 ✓**：**它不能分配到各层 ⇒ below 的边界会算错 ✗**。
         Some("group_opacity") => {
             top.layer_type = LayerType::LayerGroup;
             top.opacity = 0.5;
         }
-        // **② 穿透组 ✓（**只用 `parent_id` ✓）**：**∴ 单独走这一条 ✗**
         //   ⇒ **∴ 于是**：**变异 `render.rs` 的 `parent_id.is_some()` 那一处 ⇒ **∴ 本条**必红 ✓**** ✓✓
-        //   **∴ 为什么需要它 ✗**（第 950 轮实测 ✓）：**`group_opacity` 用例**同时**设了
-        //     `LayerGroup` ✗ ⇒ **∴ 它**也会命中 `is_group`**✗**
-        //       ⇒ **∴ 变异其中一处**时**另一处**仍然生效 ✓ ⇒ **∴ 那一处**看起来**无牙 ✓**** ✓✓
-        //       ⇒ **∴ 所以**：**必须**有一个**只**靠 `parent_id` 的用例 ✓**** ✓✓
         Some("parent_group") => top.parent_id = Some("group_outer".to_owned()),
         _ => {}
     }
     state.layers.insert("layer_top".to_owned(), top);
-    // **⑤ 读画布类笔刷 ✓**：**它读下方像素 ⇒ 该层渲染本身就是 below 的函数 ✗**
     //   ⇒ **∴ 判据走的是"**对象数据里出现 `smudge` 等字样**" ✓（**照 `render.rs` 的既有实现 ✓）**。
     let mut top_object = object("rect_top", "layer_top", 0, content);
     if exception == Some("canvas_brush") {
@@ -120,7 +111,6 @@ fn exceptions_never_reuse_below() {
         reused
     };
 
-    // **★ 防空转 ✗**：**控制组**必须**真的**复用 ✓ ⇒ **∴ 否则**后面全是空转 ✓**** ✓✓
     let control = measure("控制组（无例外）", None);
     assert!(
         control > 0,
@@ -128,7 +118,6 @@ fn exceptions_never_reuse_below() {
          实测增量 0 ⇒ **∴ 要么**判据构造不对 ✗，**要么**缓存根本没工作 ✓"
     );
 
-    // **★ 四条例外 ✗**：**各自**必须**完全不复用 ✓ ★**** ✓✓
     for (label, kind) in [
         ("剪贴蒙版", "clipping"),
         ("非可分离混合 behind", "behind"),

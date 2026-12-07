@@ -294,8 +294,6 @@ fn alive_view(state: &DocumentState) -> AliveView {
             .alive_objects()
             .iter()
             .filter(|object| {
-                // **两层都要放行** ✓：对象自己没锁 ✓、且它所在的图层也没锁 ✓
-                //（锁定校验正是这么判的 ✓ ⇒ 生成器必须与它一致 ✓，否则又会生成注定被拒的原子 ✗）。
                 !object.locked
                     && state
                         .layers
@@ -544,8 +542,6 @@ fn build_atom(
             )
         }
         Op::DrawStroke => {
-            // **只往未锁定的图层里落笔** ✓（锁定强制会合法拒绝写到锁层的原子 ✓，
-            // 而生成器不该制造注定被拒的原子 ✓ —— 见 `AliveView` 的说明 ✓）。
             let layer_id = rng.pick(&model.unlocked_layers).unwrap_or_default();
             Atom::new(
                 AtomKind::DrawStroke,
@@ -570,8 +566,6 @@ fn build_atom(
             )
         }
         Op::SetPropertyObject => {
-            // **先选 key、再选目标** ✓ —— 顺序很关键 ✓：`locked` 这个 key **必须**能作用于
-            // 已经锁上的对象 ✓，否则永远解不开锁 ✓（而其它属性只能改未锁定的 ✓）。
             let (key, value) = match rng.below(3) {
                 0 => ("visible", json!(rng.permille(500))),
                 1 => ("locked", json!(rng.permille(500))),
@@ -591,7 +585,6 @@ fn build_atom(
             )
         }
         Op::SetPropertyLayer => {
-            // 图层的这三个属性都**不涉及锁** ✓ ⇒ 一律只改未锁定的图层 ✓
             //（图层锁也有 `lock_layer`/`unlock_layer` 两个专门工具 ✓，fuzz 由它们覆盖 ✓）。
             let layer_id = rng.pick(&model.unlocked_layers).unwrap_or_default();
             let (key, value) = match rng.below(3) {

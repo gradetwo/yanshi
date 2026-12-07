@@ -223,7 +223,6 @@ fn two_imports_verify_as_missing_body_0_missing_derived_2() {
         referenced,
         "referenced == present_and_referenced + missing_total + omitted：{report}"
     );
-    // 样本包没有孤儿 blob ⇒ 任务书那条 `referenced == present + missing_total` 也成立。
     assert_eq!(
         report["present"], report["present_and_referenced"],
         "样本包不应有孤儿 blob：{report}"
@@ -255,7 +254,6 @@ fn two_imports_verify_as_missing_body_0_missing_derived_2() {
         derived, tiles,
         "missing_derived 必须恰好是那两个 tile 索引：{report}"
     );
-    // **朴素口径对照**：只认 `blob_hash`/`blobs` ⇒ 必须报缺 0（它漏掉了 tiles）。
     let atoms = atoms_of(&pack);
     let entries = read_tar(&std::fs::read(&pack).unwrap()).unwrap();
     let present: BTreeSet<String> = entries
@@ -287,7 +285,6 @@ fn dropping_a_body_blob_flips_missing_body_and_completeness() {
     let (mut workspace, pack) = sample_pack(&root, "doc_vp");
     let before = verify(&mut workspace, "doc_vp", &pack);
     assert_eq!(before["complete"], json!(true), "{before}");
-    // **手工把一个本体 blob 抠掉** ✓（模拟"包传丢了 / 被裁过" ✓）。
     let bytes = std::fs::read(&pack).expect("读回");
     let mut entries = read_tar(&bytes).expect("读回");
     let dropped = entries
@@ -369,7 +366,6 @@ fn replayable_brush_bitmaps_are_omitted_not_missing() {
     assert_eq!(report["ok"], json!(true), "{report}");
     assert_eq!(report["complete"], json!(true), "{report}");
     assert_eq!(report["missing_body"], json!(0), "{report}");
-    // **两笔各一个 tile 索引**（笔触包围盒 ≥ 64px ⇒ `import_image` 建索引）：
     // 派生缺 2 个是对的——索引由可重放配方重建，不算缺本体。
     assert_eq!(report["missing_derived"], json!(2), "{report}");
     assert_eq!(report["missing_total"], json!(2), "{report}");
@@ -430,7 +426,6 @@ fn export_failure_deletes_the_target() {
         )["ok"],
         json!(true)
     );
-    // ① `export_project` 叫一个不存在的文档 ⇒ 失败，哨兵必须被删。
     let target_a = root.join("stale_a.yanshi");
     std::fs::write(&target_a, b"old export").expect("哨兵");
     let failed = call(
@@ -441,7 +436,6 @@ fn export_failure_deletes_the_target() {
     );
     assert_eq!(failed["ok"], json!(false), "{failed}");
     assert!(!target_a.exists(), "失败时目标路径不许留下旧文件：{failed}");
-    // ② `export_png` 参数非法（只给 width 不给 height）⇒ 失败，哨兵必须被删。
     let target_b = root.join("stale_b.png");
     std::fs::write(&target_b, b"old png").expect("哨兵");
     let failed_png = call(
@@ -455,7 +449,6 @@ fn export_failure_deletes_the_target() {
         !target_b.exists(),
         "失败时目标路径不许留下旧文件：{failed_png}"
     );
-    // ③ 正例：成功导出 ⇒ 文件必须留着（守卫解除）。
     let target_c = root.join("good.yanshi");
     let exported = export_to(&mut workspace, "doc_p212", &target_c, true);
     assert_eq!(exported["ok"], json!(true), "{exported}");
@@ -640,7 +633,6 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
         omitted, absent,
         "omitted 必须恰好是包内缺失的不同本体哈希集（去重）：{report}"
     );
-    // **真包对照**：同一文档 `include_bitmaps: true` ⇒ 逐字节自含。
     let full_pack = root.join("p5_full.yanshi");
     let full_exported = export_to(&mut workspace, "doc_p5", &full_pack, true);
     assert_eq!(full_exported["ok"], json!(true), "{full_exported}");

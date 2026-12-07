@@ -154,7 +154,6 @@ fn one_bad_atom_stashes_the_whole_batch_without_touching_the_log() {
         !submitted["reason"].as_str().unwrap_or_default().is_empty(),
         "{submitted}"
     );
-    // **日志头一动不动** ✓ —— 这是"整批"的核心断言 ✓（逐条提交会悄悄进两条 ✗）。
     assert_eq!(head(&mut workspace), before, "搁置时日志头不该前进");
     let listed = {
         let mut ctx = context(&mut workspace);
@@ -168,9 +167,6 @@ fn one_bad_atom_stashes_the_whole_batch_without_touching_the_log() {
         json!(1),
         "§897：blob 与原子一起打包：{entry}"
     );
-    // **断言要"点名"** ✓：不是在找某个英文小写词 ✓（我第一版就是这么写的 ✗，
-    // 而实际原因是中文"图层 NO_SUCH_LAYER 在当前 HEAD 中不存在" ✓ ⇒ 当场失败 ✓）。
-    // 直接要求原因里出现**那一条的具体对象名** ✓ —— 这才叫"说清哪一条不过" ✓。
     assert!(
         entry["reason"]
             .as_str()
@@ -209,7 +205,6 @@ fn apply_stash_replays_and_keeps_the_stash_when_it_still_fails() {
             .to_owned()
     };
     assert!(!stash_id.is_empty(), "应拿到悬空变更集 id");
-    // ① 世界**还没**修好 ⇒ 重放失败 ✓，但**必须原样保留** ✓。
     let still_failing = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "apply_stash", &json!({ "stash_id": stash_id }))
@@ -229,7 +224,6 @@ fn apply_stash_replays_and_keeps_the_stash_when_it_still_fails() {
         json!(1),
         "失败之后它仍应在列表里：{listed}"
     );
-    // ② 把缺的图层补上 ⇒ 重放成功 ✓、悬空变更集消失 ✓。
     {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "MISSING"}));
@@ -293,7 +287,6 @@ fn discarding_a_stash_keeps_its_blobs() {
         json!(1),
         "应如实报告留下了几个 blob：{discarded}"
     );
-    // **blob 仍在 CAS 里** ✓（§899 ✓）—— 这条断言是"丢弃 ≠ 抹掉历史"的硬证据 ✓。
     let hash: yanshi_core::BlobHash = blob.parse().expect("blob 哈希应可解析");
     assert!(
         workspace.store().exists(&hash),

@@ -69,7 +69,6 @@ fn importing_a_psd_brings_in_its_composite() {
     };
     assert_eq!(imported["ok"], json!(true), "{imported}");
     assert_eq!(imported["source"]["format"], json!("psd"), "{imported}");
-    // **像素必须对** ✓：渲染整幅 ✓，与源 RGBA 逐像素比 ✓。
     let rendered = workspace
         .document_mut("doc_psd")
         .unwrap()
@@ -86,10 +85,8 @@ fn importing_a_psd_brings_in_its_composite() {
             );
         }
     }
-    // **合成图确实落了库** ✓（blob 先行的证据 ✓）。
     //
     // **从对象数据里取哈希** ✓，不猜工具返回值的字段路径 ✗ —— 我第一版猜 `imported["bitmap"]` ✗
-    // ⇒ 取到空串 ⇒ 断言失败 ✓（同一类错误本会话已经犯过 ✓）。对象数据是**既有且稳定**的来源 ✓。
     let object_hash = {
         let state = workspace.document_mut("doc_psd").unwrap().state().clone();
         state

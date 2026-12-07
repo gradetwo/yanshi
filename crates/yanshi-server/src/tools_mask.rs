@@ -20,19 +20,12 @@ use super::*;
 pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let mask_id = require_str(args, "mask_id")?;
     let mut points = parse_brush_points(args)?;
-    // **★ 第 1188 轮恢复**：补丁把这段 nudge 删了（说「已下沉到 brush_deposit_mask」）✗
-    //   ⇒ 而实测 `paint_mask_paint_restores_content` 回归：`mode:"erase"` + 单点 ⇒
     //     `deposited: false`（`note: 笔刷沉积为空，未提交原子`）
-    //   ⇒ 所以「下沉」没有覆盖 `paint_mask` 的这条路径 ⇒ **恢复原 nudge** ✓
     //   （补丁在 `brush_deposit_mask` 里加的兜底**保留**：两处都兜比一处更稳，
-    //    且都只在「单点」时触发 ⇒ 不会重复加位移，因为 `write_paint_mask` 恢复后
-    //    points.len() 已是 2 ⇒ `brush_deposit_mask` 不再走 len==1 分支 ✓）
-    // 单点笔触：引擎按 dab 间距（≈ size/4）落笔，零位移下不沉积 ⇒
     // 补一段短位移保证单点即落一枚 dab（位移 < 笔刷半径，视觉上仍是点）。
     if points.len() == 1 {
         let (x, y, p) = points[0];
         let size = args.get("size").and_then(Value::as_f64).unwrap_or(20.0);
-        // **统一口径** ✓（第 640 轮；外部 D1）：三处各写一个数 ⇒ 大笔刷那两处必然失效 ✗
         let nudge = crate::tools::deposit_nudge(size);
         points.push((x + nudge, y, p));
     }
@@ -137,7 +130,6 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let region_height = region.height;
     let region_x0 = region.x0;
     let region_y0 = region.y0;
-    // `paint_mask` 这条路**没有真实时间戳** ⇒ 传空切片（= 老行为，逐字节不变）✓
     let rgba = brush_deposit_mask(&brush, size, &points, region, &[]);
     let mut deposit = vec![0u8; region_width * region_height];
     for (index, pixel) in rgba.chunks_exact(4).enumerate() {
@@ -649,8 +641,6 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             s.clone()
         }
     } else {
-        // **没给 `from_selection` 时 `shape` 才是必填** ✓：两条出路都要说出来 ✓
-        // （只说「缺少必填参数 shape」会把「我其实想从选区转」的人带到错方向 ✓）。
         if args.get("shape").and_then(Value::as_object).is_none() {
             return Err(crate::tools::err_detail!(InvalidArgument, "缺少 shape（几何），或改用 from_selection（传 selection_id 或 \"latest\" 从已有选区转换，此时形状/羽化/反选/位图一并克隆）" .to_owned()));
         }
@@ -676,7 +666,6 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     // 不许落库之后才在渲染层发现形状是坏的。
     if effective_kind == "path" {
         // `d` 语法糖（与 draw_shape normalize 同口径）：d 在入口转 subpaths
-        // 并摘掉；与 subpaths 同给 ⇒ 二选一报错；语法坏 ⇒ 这里就报
         // （带字符位置），不静默落库。
         if let Some(d) = shape.get("d").and_then(Value::as_str).map(str::to_owned) {
             if shape.get("subpaths").is_some() {
@@ -843,7 +832,6 @@ fn hue_window(hue: f32, sat: f32, center: f32, width: f32, smoothness: f32) -> f
     } else if d >= half {
         0.0
     } else {
-        // 此处必有 half > inner（inner < d < half ⇒ smoothness > 0 且 half > 0），除法安全。
         1.0 - smoothstep01((d - inner) / (half - inner))
     }
 }
@@ -1000,7 +988,6 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
     let grid = bake_range_grid(&source, width as usize, height as usize, &range, invert);
     let matched = grid.iter().filter(|&&v| v > 0).count();
     let mean = grid.iter().map(|&v| f64::from(v)).sum::<f64>() / (grid.len() as f64 * 255.0);
-    // blob 先落（原子引用它；放 blob 失败 ⇒ 零原子）。
     let png =
         yanshi_render::png::encode_png_l8(width, height, &grid).expect("内存 PNG 编码不会失败");
     let blob_hash = ctx.workspace.put_blob(&png)?;

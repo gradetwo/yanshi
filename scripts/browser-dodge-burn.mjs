@@ -1,66 +1,25 @@
 #!/usr/bin/env node
 // criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端工具 dodge_burn_setup；本地没这个端点）
-// **判据：减淡加深（`dodge_burn_setup`）在查看器里必须说真话、并且真的建得出** ✓。
 //
 // **抓的是哪一类缺口** ✓：这工具早前在页面上**零入口**（`grep -c dodge_burn crates/yanshi-http/`
 // 命中 **0** ✗）⇒ 局部提亮/压暗只能靠 Agent 调工具 ✗。补上卡片之后，新的风险换成
-// **"界面说的话与服务端的事实不同源"** ✓ 而这一族缺陷本轮是真刀真枪抓出来的（见下）✓：
-//   ① 灰层当年铺的是 50% 显示灰 **128** ✗ 而本引擎 `soft_light` 在**线性缓冲**上做 ⇒
-//      中性字节是 **188** ⇒ "点一下建组"这一步自己就把 128 的底色压到 **97**（整幅暗 31 级 ✓）；
-//   ② `mode=curves` 建组后**画面一动不动**（当时调整对象只作用于自己图层的缓冲 ✓）
-//      却回 `ok: true` ⇒ 静默 ✗ 当时服务端回 `effective:false` ✓ 界面把这句摆在卡片上 ✓；
-//      **第六轮翻转** ✓：上游 `302d414d`「纯调整层渲染时先用下方内容播种」之后 curves
-//      **真的改得到画面** ⇒ 服务端回 `effective:true` ✓ 界面那句 ⚠ 于是要**跟着撤** ✗
-//      留着它就成了新的谎 ✓ 本条 ⑦ 现在钉的就是"页面必须与同一时刻的回执同源"✓；
-//   ③ 组名、层数、中性字节这些数**只能来自服务端回执** ✓ 界面自己拼一个"看起来对"的字符串 ✗
-//      就变成第二个真值（下一轮服务端改名 ⇒ 界面还在念旧的 ✓）；
-//   ④ **本条判据第一次跑红抓到的东西**（不是先验写进去的 ✗）：`tools_retouch.rs` 的**复用分支**
-//      整格漏掉 `mode` ⇒ 英文模式下界面念出 `Reusing existing group … · method undefined` ✓
-//      ⇒ 而"页面 == 回执"那种比对**看不见它**（回执本来就缺那一格 ✓ 两边一起缺 ✓）
-//      ⇒ 修在服务端（复用回执照**磁盘**报实际那条路 ✓ 顺带修掉"灰组被请求成 curves 时
-//      回执说它改不到画面"那个方向反了的谎 ✓）＋界面兜一句`未知` ✓
-//      ⇒ 判据里那条 `③b` 与 `方法 gray` 的正则就是它的守卫 ✓。
-// ⇒ 所以本条**不断言像素本身**（那是 `tool-dodge-burn-effective.mjs` 的活 ✓），
-//   它断言的是**页面上写出来的每一个数都能在同一时刻从服务端读回来** ✓ 以及**该拦的路径真没出门** ✓。
 //
 // **钉住的九件事**：
-//   ① 卡在位 ✓ 「源图层」下拉的 id 序列与 `list_layers` **逐一等**（顺序也等 ✓）；
 //   ② 「这次会发生什么」那句**预测**（将新建组 `「前缀 · 减淡加深」`、放在源上方）
-//      按下去之后**服务端事实照着它兑现**：预测念的是**显示名**（界面按命名配方拼 ✓）
-//      ⇒ 落盘组层名只能是词干 `p2`、`metadata.name_recipe` 配方在位、落盘数据里
-//      **没有**成品名字符串 ✓ 且组的 `z_index` 是**紧贴源之上**的那一档 ✓；
-//   ③ 回执行 `#dodgeBurnInfo` 的**整串**由服务端回执拼出来 ⇒ 判据把同一组参数**再直调一次**
-//      （复用路径 ⇒ 字段与首次一致 ✓）⇒ 逐位对上：组 id、层数与 id、对象数与 id、蒙版角色、中性字节 ✓；
-//   ④ 灰层法建组后 `sample_colors` 的底色**仍是同一个数**（≤1 LSB ✓ 界由 `tool-*` 那条实测给 ✓）
-//      ⇒ "点一下不会把画弄黑"这件事在**页面走的这条路径**上也成立 ✓；
-//   ⑤ 建完的新组与灰层必须**回到下拉里**（结构改动后界面自己刷新 ✓ 不许让人刷新页面 ✓）；
-//   ⑥ 中点越界（`curves` + 1.5）⇒ **就地拒绝**：`#dodgeBurnInfo` 念出区间 ✓ **零新原子** ✓ **零新层** ✓；
-//   ⑦ `curves` 合法中点 ⇒ 卡片**必须与回执同一口径**：服务端回 `effective=true` ✓ 页面上就
-//      **不许**出现「不会改变画面」⚠（也不许念 curves 根本没有的「中性字节」✓）
-//      而服务端的逐字 `note` 必须**同时**躺在 `#log` 里 ✓（界面不复述 ✗ 也不丢 ✓）；
-//   ⑧ 同名二次点击 ⇒ 页面念"复用既有组" ✓ 服务端层数与原子数**一个都没多** ✓；
-//   ⑨ 切英文 ⇒ ②/③/⑥ 那三行动态句子**整句翻译**（组名的固定尾巴翻 ✓ 用户自己填的前缀不翻 ✓）
-//      且**不出现汉字**；`created`/`opened` 这两格 HTTP 层字段**不许被念成"建了几层"** ✓；全程 0 条 JS 错误 ✓。
 //
 // **口径**：每个场景用各自的组名前缀 ⇒ 断言互不干扰 ✓；导航 URL 上**钉死** `render=server` ✓
 //（`run-criteria.sh` 对 browser-* 统一注入 `&render=client` ✗ 而本条走的是服务端工具 ⇒
-// 已把它加进那条**例外名单** ✓；判据自己也再显式带一次 ✓ 双保险 ✓）；
-// 前提取不到 ⇒ **判据自己失效** ⇒ `process.exit(3)` ✓（AGENTS.md：不许把环境问题判成产品红 ✓）。
 //
 // 用法：node scripts/browser-dodge-burn.mjs <viewer-url> [cdp-port]
 //   例：node scripts/browser-dodge-burn.mjs http://127.0.0.1:15900?doc=x&token=y 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
-// **★ 总超时守卫 ✗ ★**（本仓约定 ✓）：要连 CDP 浏览器 ⇒ 起不来时会**一直等** ✗ 拖住 CI 分片 ✓。
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 180000);
 
 const url = process.argv[2];
-// **★ 端口优先读环境变量 ✗ ★**（`browser-reference-overlay.mjs` 那处教训 ✓）：
-//   `run-criteria.sh` 给 browser-* 传 `<viewer-url> <cdpPort>` ⇒ argv[3] 是端口 ✓；
-//   但手工跑时常把 doc URL 整个丢在 argv[3] ✗ ⇒ 只认纯数字 ✓ 否则退回 9333 ✓。
 const port = process.env.CDP_PORT || (/^\d+$/.test(process.argv[3] || "") ? process.argv[3] : "9333");
 const base = url ? new URL(url).origin : "http://127.0.0.1:15900";
 if (!url) {
@@ -89,7 +48,6 @@ const callTool = async (tool, args) => fetch(
 const SRC = "SRC";
 const made = await callTool("create_layer", { layer_id: SRC, name: "底" });
 if (!made.ok) { console.error("❌ 判据前提失败：建源图层 ⇒ " + JSON.stringify(made).slice(0, 200)); process.exit(3); }
-// **平涂 128** ✓：底色就在中性点上 ⇒ 铺错灰（当年那个 128 ✗）会立刻把这一格压到 97 ✓ 露出来 ✓。
 const filled = await callTool("fill", { layer_id: SRC, data: { color: "#808080", region: { x: 0, y: 0, w: 200, h: 150 } } });
 if (!filled.ok) { console.error("❌ 判据前提失败：铺底色 ⇒ " + JSON.stringify(filled).slice(0, 200)); process.exit(3); }
 const atomCount = async () => Number((await callTool("get_log", {})).count || 0);
@@ -168,7 +126,6 @@ const gotoLang = async (lang) => {
     await sleep(250);
   }
   if (!booted) { console.error("❌ 判据前提失败：开机后「源图层」下拉没装着至少 2 个图层（lang=" + lang + "）"); process.exit(3); }
-  // **有界等待这条前提** ✓（登记 ⑰ 同族 ✓）：单次读可能读到**上一次导航留下的页面** ✗。
   let on = null;
   for (let i = 0; i < 80; i += 1) {
     on = await evaluate(`(() => {
@@ -241,7 +198,6 @@ const trioAndRead = async (nameValue) => {
 
 await gotoLang("zh");
 
-// ---------- ① 卡片在位 ✓ 下拉与服务端图层清单逐一对应 ----------
 const shell = await cardText();
 if (!(await evaluate(`!!document.getElementById("cardDodgeBurn") && !!document.getElementById("dodgeBurnRun")`))) {
   bad("减淡加深卡或「建组」按钮不在页面上");
@@ -291,10 +247,6 @@ if (!direct.ok || direct.already_exists !== true) {
   console.error("❌ 判据前提失败：直调复用路径没回 already_exists ⇒ " + JSON.stringify(direct).slice(0, 200)); process.exit(3);
 }
 const ids = (key) => ((direct[key] && direct[key].join) ? direct[key].join(",") : "无");
-// **`方法` 那一格取回执的 `mode`** ✓（本轮实测：漏它 ⇒ 界面念 `方法 undefined` ✗
-//  判据如果**自己把 "gray" 写死**在期望串里 ✗ 就只会红在"页面少一个词"上 ✗ 看不出是**回执漏格** ✓
-//  ⇒ 这里让期望串跟着回执走 ✗ 回执漏 ⇒ 期望串也缺 ⇒ 于是**比对齐了但两边都是 undefined** ✗
-//  所以再补一条**独立**的断言：`direct.mode === "gray"` ✓ 漏格当场红 ✓ 见 ③b ✓）
 const expectLine = "已建组 " + direct.group_id + " · 方法 " + direct.mode + " · 层 " + (direct.layer_ids || []).length + " 个（" + ids("layer_ids") + "）"
   + " · 对象 " + (direct.object_ids || []).length + " 个（" + ids("object_ids") + "）"
   + " · 蒙版 减淡 " + (direct.masks?.dodge || "无") + " · 加深 " + (direct.masks?.burn || "无")
@@ -335,21 +287,12 @@ if (/0\.05–0\.95/.test(read.info || "") && (await atomCount()) === atomsBefore
   bad("中点越界没被就地拒绝", { page: read.info, atoms: atomsBefore6 + "→" + (await atomCount()), layers: layersBefore6 + "→" + (await layerRows()).length });
 }
 
-// ---------- ⑦ curves：这条路**改得到画面** ⇒ 卡片照回执念，界面不许自己留旧的 ⚠ ----------
-// 第五轮在这里钉的是"effective=false 必须摆在卡片上"✓ 而**那句话本身随着上游 `302d414d`
-// （纯调整层渲染时先用下方内容播种）变成了假的** ⇒ 断言**翻向** ✓ 翻完仍在问同一件事：
-// **页面上那一句必须与服务端同一时刻的回执同源** ✓
-// 于是三件都要问：① 服务端说 `effective=true` ✓ 页面就**不许**出现「不会改变画面」⚠
-// （谁把旧的 ⚠ 按 `mode` 硬编码在界面上 ✗ 这条红 ✓）；② curves 组没有灰层 ⇒ 页面不许念
-// 「中性字节」✓（念了就是界面自己拼的第二真值 ✗）；③ 服务端那句逐字 `note` 必须**完整**
-// 躺在 `#log` 里 ✓ 界面不复述 ✗ 但一个字都不许丢 ✓。
 await setMid("dodgeBurnDodge", "0.62");
 await setMid("dodgeBurnBurn", "0.38");
 await setName("p7");
 await run();
 read = await waitForInfo("方法 curves");
 const curvesDirect = await callTool("dodge_burn_setup", { layer_id: SRC, name: "p7", mode: "curves", dodge_mid: 0.62, burn_mid: 0.38 });
-// 服务端**自己**的 fresh 回执（换个组名另建一套 ⇒ `note` 与名字无关 ✓ 于是可比 ✗ 判据不抄文案）。
 const curvesFresh = await callTool("dodge_burn_setup", { layer_id: SRC, name: "p7f", mode: "curves", dodge_mid: 0.62, burn_mid: 0.38 });
 read = await cardText();
 if (curvesDirect.ok !== true) {
@@ -382,9 +325,6 @@ if (read.current === "组名 " + GROUP + " 已存在 ⇒ 这次会复用既有�
 else bad("同名组的预测句没改口", { page: read.current });
 await run();
 read = await waitForInfo("复用既有组 ");
-// **`方法 gray` 必须在复用那一句里** ✓（本轮实测红过一次：复用回执漏 `mode` ⇒ 界面念
-// "方法 undefined" ✓ 上面几条断言**全都看不见** ✓ 因为它们比的是"页面 == 回执"✗
-// 而回执本身就缺那一格 ✓ ⇒ 必须**单独点名要求这一格在场** ✓）。
 if (/^复用既有组 \S+ · 方法 gray · /.test(read.info || "") && (await atomCount()) === atomsBefore8 && (await layerRows()).length === layersBefore8) {
   ok("二次点击真的复用：页面念「复用既有组」，服务端层数与原子数一个没多", { page: (read.info || "").slice(0, 40) });
 } else {

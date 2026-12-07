@@ -46,18 +46,6 @@ const server = createServer((request, response) => {
     return;
   }
   if (pathname.endsWith("/")) pathname += "index.html";
-  // **★ 静态服务也要有 `/health` ✗ ★**（第 83 轮 ✓；**CI 的真根因换来的 ✓）：
-  //   **∴ 为什么 ✗**：**`browser-*` 判据**会**先查 `/health`**✗
-  //     ⇒ **∴ 而**静态服务**原来**回 **404** ✗
-  //       ⇒ **∴ 于是**：**判据**判"**内核未就绪 ✓" ⇒ **∴ 红 ✓**** ✓✓
-  //     **∴ 实测（**CI 日志 ✓）✗**：`browser-kernel-perf` 报
-  //       "**内核未就绪（**服务端 `/health` 的 wasm 是否为 true？✓"** ✓**** ✓✓
-  //   **∴ 如实的内容 ✗**：**静态部署**确实**有 wasm 产物**（**`/wasm/*.js` ⇒ 200 ✓）
-  //     ⇒ **∴ `wasm: true`**✗；**而**它**没有服务端**✗ ⇒ **∴ `server: false`** ✓**** ✓✓
-  //     ⇒ **∴ 于是**：**判据**看到的**和线上一致 ✓**** ✓✓
-  // **∴ 参数名是 `response`**✗，**不是 `res`** ✗**（第 83 轮 ✓；**∴ 我**踩到了 ✓）：
-  //   **∴ 症状 ✗**：**我**写 `res.writeHead`**✗ ⇒ **∴ 抛** ReferenceError**✗
-  //     ⇒ **∴ 被**外层 catch**吃掉**✗ ⇒ **∴ 于是**回 **"not found"** ✓**** ✓✓
   if (pathname === "/health") {
     response.writeHead(200, { "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store" });
@@ -68,12 +56,6 @@ const server = createServer((request, response) => {
       max_channel_delta_note: "静态部署没有服务端 ⇒ 未做 GPU／CPU 比对（§6.3）" }));
     return;
   }
-  // **★ favicon 三条路由 ✗ ★**（第 65 轮 ✓；**CI 的 404 换来的 ✓）：
-  //   **∴ `web/index.html`**引用了** `/favicon.svg` 与 `/favicon.png`**✗
-  //     ⇒ **∴ 而 `web/` 里**没有**它们 ✓（**∴ 线上**由**服务端路由**提供 ✓）
-  //       ⇒ **∴ 于是**：**本地静态服务**会 **404** ✗
-  //         ⇒ **∴ 判据**报"**有 4xx／5xx ✓" ⇒ **∴ 失败 ✓**** ✓✓
-  //   **∴ 映射**照抄 `server.rs:710-713`**✗ ⇒ **∴ 于是**本地与线上**行为一致 ✓**** ✓✓
   const FAVICON = {
     "/favicon.svg": "brand/svg/icon-light.svg",
     "/favicon.png": "brand/png/favicon-32.png",
@@ -81,7 +63,6 @@ const server = createServer((request, response) => {
   };
   if (FAVICON[pathname]) pathname = "/" + FAVICON[pathname];
   const file = resolve(join(root, normalize(pathname)));
-  // **∴ 越界检查 ✗**：**解析后的绝对路径**必须**仍在 root 下** ✓**** ✓✓
   if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) {
     response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     response.end("not found");
@@ -89,20 +70,8 @@ const server = createServer((request, response) => {
   }
   response.writeHead(200, {
     "content-type": TYPES[extname(file)] || "application/octet-stream",
-    // **∴ 判据**不希望被缓存**✗（**∴ 我**们自己**管 SW 的戳 ✓）** ✓✓
     "cache-control": "no-store",
   });
-// **★ 静态部署必须**替换 SW 的构建占位符** ✗ ★**（第 165 轮 ✓；**离线旧页面换来的 ✓）：
-    //   **∴ 症状 ✗**：**静态部署**里**缓存名**恒为 `yanshi-shell-__BUILD_ID__`**✗
-    //     ⇒ **∴ 因为**本服务器**从不**替换它** ✓（**实测：**出现 0 次 ✓）** ✓✓
-    //     ⇒ **★ 于是**：**SW 缓存**永不失效** ✗**
-    //       ⇒ **∴ 用户**离线时**永远**拿到**第一次那份** ✗**** ✓✓
-    //       ⇒ **∴ 老用户**要**手工清缓存**才能更新** ✓ ★**** ✓✓
-    //   **∴ 而**真实的服务端**早就**替换它**✗（**`BUILD_ID_TEXT` ✓）
-    //     ⇒ **∴ 所以**本修法**只是**让**静态部署与它对齐** ✓**** ✓✓
-    //   **∴ 做法**：**用** `viewer-app.js` **的 mtime** 当构建戳**✗
-    //     ⇒ **∴ 于是**：**每次部署**（**文件变了 ✓）**缓存名**都变** ✓
-    //       ＋ **∴ 同一个构建内**恒定**（**∴ 不**反复失效 ✓）** ✓✓
     const body = readFileSync(file);
     if (basename(file) === "service-worker.js") {
       let stamp = "0";

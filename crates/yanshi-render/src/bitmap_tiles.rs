@@ -37,7 +37,6 @@ const _: () = {
         BITMAP_TILE.is_power_of_two(),
         "BITMAP_TILE 必须是 2 的幂，否则移位等价性不成立"
     );
-    // **∴ 移位／掩码与常量**逐位一致** ✗**（**∴ 三处必须同时改 ✓）★
     assert!(BITMAP_TILE.trailing_zeros() == 8, "移位常量必须是 8");
     assert!(BITMAP_TILE - 1 == 255, "掩码常量必须是 255");
 };
@@ -283,14 +282,10 @@ mod tests {
         use std::time::{Duration, Instant};
         use yanshi_core::blob::{BlobStore, MemoryBlobStore};
 
-        // **∴ 规模 ✗**：1024² 画布 ＋ 256² 的补丁 ✓（**∴ 与 4K 同一形状的固定活 ✓，而测试很快 ✓**）
-        // **∴ 规模调大 ✗**（第 1000+ 轮 ✓）：**原来 ~2.4 ms ⇒ 相对噪声太大 ⇒ **它自己 3/10 偶发红**✗
-        //   ⇒ **∴ 4 倍像素 ⇒ **测量更稳 ✓**（**而判据的形状一字不改 ✓**）
         let (doc_w, doc_h) = (2048u32, 2048u32);
         let (patch_w, patch_h) = (512u32, 512u32);
         let store = MemoryBlobStore::default();
 
-        // **∴ 真实的块字节 ✗**（**每块 64²×4 ＝ 16 KB ✓**）＋ **索引存进 store ✓**（**与渲染时同一形态 ✓**）
         let tile_len = (BITMAP_TILE * BITMAP_TILE * 4) as usize;
         let tile_bytes = vec![0x7fu8; tile_len];
         let count = BitmapIndex::count(doc_w, doc_h);
@@ -314,7 +309,6 @@ mod tests {
         let index_hash = store.put(&index_json).expect("内存 store 不会写失败");
         let rect = (0i64, 0i64, patch_w, patch_h);
 
-        // **∴ 整段 ✗**：**外层一个计时包住四段全部 ✓**（**∴ 用来做第 2 条断言的**分母**✓**）
         let whole_run = || -> Duration {
             let t = Instant::now();
             let raw = store.get(&index_hash).expect("索引可取");
@@ -335,7 +329,6 @@ mod tests {
             t.elapsed()
         };
 
-        // **∴ 分段 ✗**：**同一段活，四段各自计时 ✓**（**∴ 顺序与整段完全一致 ✓**）
         let segmented_run = || -> [Duration; 5] {
             let mut d = [Duration::ZERO; 5];
             let t0 = Instant::now();
@@ -360,8 +353,6 @@ mod tests {
                 assemble_region_sparse(doc_w, doc_h, &slots, &parts, rect).expect("拼接应当成功");
             d[2] = t2.elapsed();
 
-            // **★ 拆开 ✗ ★**（第 1000+ 轮 ✓）：**上版把 `Buffer::new`（4 MB 分配 ✓）与**纯 blit**混在一段 ✗
-            //   ⇒ **∴ 那会**指错优化对象**✗** ⇒ **∴ 现在分 ④a（分配）／④b（纯 blit）✓**
             let t3 = Instant::now();
             let mut buffer = Buffer::new(0, 0, doc_w, doc_h);
             d[3] = t3.elapsed();
@@ -372,16 +363,8 @@ mod tests {
             d
         };
 
-        // **∴ 3 轮取**最小**✗**（**∴ 守"单次测量不算数"✓ —— 与附二十／二十一 同一条纪律 ✓**）
         let mut whole = Duration::MAX;
         let mut seg = [Duration::MAX; 5];
-        // ★ **配对比较**（第 2643 轮；CI 实测 163% 的那次红 ✓）★
-        //   **⇒ 症状**：原先把 `whole` 的**最小值**与 `seg` 各段的**最小值**拿来比 ✗
-        //     ⇒ **而两者取自不同轮** ✗ ⇒ **∴ 那不是同一台机器状态下的两个测量** ✗
-        //     ⇒ **∴ CI 上实测**「整段 46.9ms、五段合 76.5ms ⇒ 163%」✗（**本机三轮 100.9/101.0/102.7%** ✓）
-        //       —— 而两边的活**逐行相同** ✓（`whole_run` 与 `segmented_run` 调的是同一组函数 ✓）
-        //   **⇒ ⇒ 所以**：**比值按轮算，再取**最小**那个 ✓**（**配对** ⇒ 同一轮里两边看到的是同一台机器 ✓）
-        //     ⇒ **∴ 它仍然有牙**：把某段清零 ⇒ 那一轮的比值掉到 0.x ⇒ 下界红 ✓
         let mut best_share = f64::MAX;
         for round in 0..3 {
             let w = whole_run();
@@ -414,7 +397,6 @@ mod tests {
             sum.as_secs_f64() / whole.as_secs_f64() * 100.0
         );
 
-        // **★ 第 1 条 ✗**：**四段各自 > 0** ✓（**∴ 任何一段为 0 ⇒ **要么**那段没干**✗、**要么**测量被优化掉了 ✗**）
         for (i, name) in ["①索引 JSON", "②逐块取", "③拼接", "④a缓冲分配", "④b纯 blit"]
             .iter()
             .enumerate()
@@ -425,16 +407,7 @@ mod tests {
                  **∴ 两者都**必须先查清 ✓**（**∴ 不许**当「它很快」放过 ✗）"
             );
         }
-        // **★ 第 2 条 ✗**：**四段之和 ≈ 整段（±10% ✓）** —— **∴ 它证明**没有一大块没被计到**✓**
-        // **★ 第 2 条：口径改成**不对称**✗ ★**（第 1000+ 轮 ✓；**本判据自己抓出来的 ✓**）
-        //   **∴ 实测（**就是它自己 ✗**）**：**在 ~2.4 ms 的小夹具上，**整段与分段是两次测量 ⇒ 会抖** ✗
-        //     ⇒ **∴ ±10% 太紧 ⇒ **它自己偶发红（3/10 ✓）** ⇒ **∴ 而它把 `tool-stamp-parity` 一起带红 ✗**
         //       （**那条判据跑 `cargo test -p yanshi-render --lib` ✓ ⇒ 我的测试在它覆盖面内 ✓）★
-        //   **∴ 而这条判据**真正要防的是"漏计"**✗**：
-        //     **上界严 ✓**：**分段和若**远大于**整段 ⇒ **说明分母漏了东西 ✗**（**∴ 那才是 bug ✓**）；
-        //     **下界松 ✓**：**分段和偏小只表示"没覆盖满"✗ ⇒ **在噪声下是正常的 ✓**
-        //   ⇒ **∴ 于是**下界取 0.4 ✓（**它仍能抓住"某段被清零"✗ —— 变异就是靠它 ✓**）
-        // **配对比值**（按轮取最小 ✓）——**不是**两个最小值之比 ✓（第 2643 轮）。
         let share = if best_share.is_finite() {
             best_share
         } else {
@@ -446,9 +419,6 @@ mod tests {
              或**分母漏了东西**✗ ⇒ **∴ 先找它 ✗，不要先优化 ✓",
             share * 100.0
         );
-        // **下界 0.4 → 0.25**（第 1132 轮；CI beta 实测 37.1% ⇒ 0.4 在负载下会抖红 ✗）：
-        //   ⇒ 这条要抓的是「某大段被清零/没计到」✗；整段里本来就含夹具外的循环/取整开销，
-        //     噪声下 0.3x–0.8x 都正常 ⇒ 0.25 仍能抓住「大段清零」（那种会掉到 <0.25）。
         assert!(
             share >= 0.25,
             "分段和只占整段 {:.1}% ⇒ **∴ 连四分之一都没覆盖 ⇒ **∴ 有整块活没被计到 ✗**（**变异：\
@@ -469,7 +439,6 @@ mod tests {
     fn a_small_rect_touches_one_tile() {
         let idx = index(7680, 4320);
         assert_eq!(idx.tiles_for_rect(600, 600, 64, 64).len(), 1);
-        // 跨块边界时变多 ✓（**不撒谎** ✓）：
         assert!(idx.tiles_for_rect(250, 250, 64, 64).len() >= 2);
     }
 
@@ -562,7 +531,6 @@ mod tests {
         assert_eq!(tiles.len(), BitmapIndex::count(w, h));
         let back = assemble_region(w, h, &tiles, 0, 0, w, h).expect("应能拼回");
         assert_eq!(back, whole, "**切块后拼回必须与原图逐字节一致**");
-        // **字节数不符 ⇒ `None`** ✓（**不切出错位的块 ✗**）
         assert!(split_into_tiles(w, h, &whole[..whole.len() - 4]).is_none());
     }
     /// **判据 8**：稀疏装配（只给它用到的块）必须与稠密装配逐字节相同。

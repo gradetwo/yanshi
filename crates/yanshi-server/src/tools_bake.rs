@@ -80,7 +80,6 @@ impl BakedBlobCandidate {
 pub(crate) fn all_valid_baked_blobs(atoms: &[Atom]) -> Vec<BakedBlobCandidate> {
     let suppressed = yanshi_core::fold::compute_suppressed(atoms);
     // append_rebake 会追加一条带 `replaces_bake_seq` 的新 Bake；被它取代的旧
-    // Bake 必须退出有效集，否则旧原子的 expected 哈希永远缺失 ⇒ 每次 recover
     // 都对同一条重放并再追加一条（日志无界增长、strict 永久报错）。
     let replaced: std::collections::BTreeSet<u64> = atoms
         .iter()
@@ -530,7 +529,6 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         ..
     } = render_and_commit_bake(ctx, &layer_id, flatten_mask, Some("manual"), None)?;
     let mut value = finish_mutation(ctx, &result, None)?;
-    // auto-bake：手动 bake 成功 ⇒ 清该层受阻态与跳过原因（设计 §9 决定 10：
     // 手动 bake 证明该层可 bake，下次内容调用不必再被旧失败拦着）。
     super::tools_autobake::clear_auto_bake_blocked_for_layer(ctx, &layer_id);
     // ---- 回执（必填字段 + 警告分级）----
@@ -1252,7 +1250,6 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
         }));
     }
     // auto-bake 受阻态清除（bake 二期 item 2，设计 §9 决定 10）：recover 成功是
-    // 显式自愈动作 ⇒ 清掉全部存活层的 blocked 与跳过原因；下次内容调用重新尝试
     // bake，仍失败则重新受阻（清除本身不掩盖故障）。
     super::tools_autobake::clear_auto_bake_blocked_all(ctx);
     Ok(json!({

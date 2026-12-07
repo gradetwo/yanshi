@@ -265,10 +265,6 @@ pub fn draw_text_clipped(
     coverage: &dyn Fn(f64, f64) -> f32,
 ) -> u32 {
     let font = BitmapFont::builtin();
-    // 图集路径（含 ASCII 之外的字符时使用）✓ —— 设计 1175「首版仅 Latin/CJK 基础」✓。
-    // 纯 ASCII 仍走内置 5×7 ✓：既有行为**逐字节不变** ✓（既有测试因此全部保持 ✓）。
-    // 注意忽略**控制字符**（ 不在 5×7 表里 ✓ —— 第一版没排除它，
-    // 结果连 "A\nB" 都被判成"含非 ASCII"而走了图集 ✗，像素数从 38 变 22 ✓）。
     if text
         .chars()
         .any(|ch| !ch.is_control() && font.glyph(ch).is_none())
@@ -333,7 +329,6 @@ pub fn draw_text_clipped(
                             if local_x >= buffer_width || local_y >= buffer_height {
                                 continue;
                             }
-                            // 覆盖度在**像素中心**取样 ✓（与其它图元一致 ✓）。
                             let selection =
                                 coverage(document_x as f64 + 0.5, document_y as f64 + 0.5)
                                     .clamp(0.0, 1.0);
@@ -1210,7 +1205,6 @@ fn draw_atlas_text(
     let advance = i64::from(cell * scale);
     let line_height = i64::from(cell * scale + scale);
 
-    // 宽度：按最长行的**字符数**估算（图集等宽 ✓；图集缺失的字符也按整格算 ✓）。
     let mut text_width = 0u32;
     for line in text.split('\n') {
         text_width = text_width.max(line.chars().count() as u32 * cell * scale);
@@ -1235,9 +1229,6 @@ fn draw_atlas_text(
         let line_y = origin_y + line_index as i64 * line_height;
         let mut pen_x = origin_x;
         for ch in line.chars() {
-            // **空白字符只推进、不落笔** ✓ —— 生成器会跳过空位图（空格就是空位图 ✓），
-            // 于是图集里没有它 ✓ ⇒ 原先会回退成 `?` ✗（子 agent 实测："偃师 Yanshi 示例" 里
-            // 空格与破折号都显示成 `?` ✓）。缩进/换行语义由**推进**表达 ✓，不该画出任何字形 ✓。
             if ch.is_whitespace() {
                 pen_x += advance;
                 continue;
@@ -1249,7 +1240,6 @@ fn draw_atlas_text(
                 for col in 0..cell {
                     let lit = match bitmap {
                         Some(bitmap) => crate::font_atlas::Atlas::pixel(bitmap, col, row),
-                        // 图集里没有：回退到内置 `?` 字形（5×7 放大到本格 ✓）
                         None => {
                             let Some(rows) = fallback.glyph(FALLBACK_CHAR) else {
                                 continue;
@@ -1356,7 +1346,6 @@ mod tests {
             large > small * 2,
             "字号翻倍后墨迹应显著增多（小 {small} → 大 {large}）"
         );
-        // 5×7 路径也仍然响应字号 ✓（回归 ✓）。
         let ascii_small = ink_count(&draw_sized("AB", 14.0));
         let ascii_large = ink_count(&draw_sized("AB", 42.0));
         assert!(
@@ -1371,8 +1360,6 @@ mod tests {
         let with_space = ink_count(&draw_sized("中 文", 32.0));
         let without = ink_count(&draw_sized("中文", 32.0));
         assert!(with_space > 0, "应画出像素");
-        // 不画 `?` ⇒ 墨迹量应与"去掉空格但位置前移"接近 ✓：这里只要求**不显著增多** ✓
-        //（若把空格画成 `?`，墨迹会明显多出一整格 ✓）。
         assert!(
             with_space <= without,
             "空格不应画出 `?`（含空格 {with_space} 应 ≤ 无空格 {without}）"
@@ -1395,7 +1382,6 @@ mod tests {
                     }
                 }
             }
-            // 墨迹从 (4,4) 起 ✓ ⇒ 右下界约为 4 + 尺寸 ✓；允许一格（含行距）误差 ✓。
             let cell = if uses_atlas(text) {
                 crate::font_atlas::CELL * atlas_scale_for_size(size)
             } else {
@@ -1559,10 +1545,6 @@ mod tests {
         assert_eq!(buffer.pixel(1, 7)[3], 0.0);
         assert_eq!(buffer.pixel(1, 8)[3], 1.0); // 'B' 第 0 行 "11110" 的第 1 列有墨
 
-        // **行为有意改变（已显式改写）** ✓：此前非 ASCII 也走内置 5×7 ⇒ 回退成 5×7 的 `?`（38 像素）✗；
-        // 现在**含 ASCII 之外字符的字符串走内嵌图集**（16×16 ✓）⇒ 图集里没有的字符按 `?` 字形
-        // **映射到 16×16** 回退（实测 20 个亮点 ✓）。理由：设计 1175/1287 要求内嵌字体覆盖基础 CJK ✓，
-        // 而纯 ASCII 仍走内置 5×7 ✓（上方的 18+20=38 断言即证明 ASCII 路径未变 ✓）。
         let mut fallback = Buffer::new(0, 0, 8, 8);
         let fallback_drawn = draw_text(
             &mut fallback,
@@ -1578,7 +1560,6 @@ mod tests {
             fallback_drawn, 20,
             "含非 ASCII 的字符串走图集路径（实测 20 个亮点）"
         );
-        // 纯 ASCII 的 `?` 仍走内置 5×7 ⇒ 与旧行为一致（38 像素）。
         let mut ascii_reference = Buffer::new(0, 0, 8, 8);
         let ascii_drawn = draw_text(
             &mut ascii_reference,
@@ -1590,8 +1571,6 @@ mod tests {
             "left",
             0.0,
         );
-        // 纯 ASCII 的 ? 仍走内置 5x7（5x7 字形最多 35 格）；8x8 缓冲里实测 9 个亮点 ✓。
-        // （我一度把 38 记到这里 ✗ —— 那是 "A\nB" 那条的数值 ✓，测试如实报出 9 ✓。）
         assert_eq!(ascii_drawn, 9, "ASCII 问号仍应走内置 5x7 路径");
     }
 

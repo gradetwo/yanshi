@@ -1,12 +1,8 @@
 // **混合模式清单判据**（测试报告 §三.4）：工具层原先**硬编码 7 个模式** ✗，
 // 而渲染层能解析 10 个（并把清单放在 `BlendMode::NAMES` ✓）⇒ **工具会拒绝内核懂的模式** ✗。
 // 判据三件事：
-//   ① `color_dodge` 必须被接受 ✓（**新增的模式** ✓）；
 //   ② `difference` 必须被接受 ✓（**它一直能解析、却不在工具白名单里** ✗ —— 这条守的正是"漂移" ✓）；
-//   ③ 对照组：一个真正不存在的模式**必须报错** ✓（否则 ① ② 就可能是"什么都不校验" ✓）。
 // 能红：把工具的 ALLOWED 改回硬编码 7 个 ⇒ ① ② 立刻红 ✓。
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];

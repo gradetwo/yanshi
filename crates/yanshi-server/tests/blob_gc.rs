@@ -112,7 +112,6 @@ fn a_blob_referenced_only_by_the_log_is_history_and_never_collectible() {
         let undone = registry().call(&mut ctx, "revert", &json!({ "atom_id": atom }));
         assert_eq!(undone["ok"], json!(true), "{undone}");
     }
-    // TTL 给 0 ✓：若它被当成孤儿 ✓，就会"立即可回收" ✓ ⇒ 那样断言会立刻失败 ✓。
     let listed_report = report(&mut workspace, 0);
     assert!(
         !listed(&listed_report, "active", &blob),
@@ -200,7 +199,6 @@ fn collection_requires_confirmation_and_never_touches_active_or_history() {
             &json!({"atom_id": history["atom_id"].as_str().unwrap_or_default()}),
         );
     }
-    // ① 想删但没确认 ⇒ 明确报错 ✓（不是静默什么都不做 ✗）。
     let refused = {
         let mut ctx = context(&mut workspace);
         registry().call(
@@ -217,7 +215,6 @@ fn collection_requires_confirmation_and_never_touches_active_or_history() {
             .contains("confirm"),
         "错误应说明缺 confirm：{refused}"
     );
-    // ② 确认 ⇒ 回收 ✓。
     let collected = {
         let mut ctx = context(&mut workspace);
         registry().call(

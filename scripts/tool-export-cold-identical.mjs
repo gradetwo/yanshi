@@ -1,9 +1,7 @@
 #!/usr/bin/env node
-// **D08 的完整判据：冷打开后导出必须与热导出逐字节一致**（第 768 轮）
 //  现有的 `tool-export-reopen-identical.mjs` 只覆盖「同进程内两次导出」，
 //  真正的 D08（「不连续瓦片缓存被重复混合，热导出与冷打开灰度不同」）要**重启进程**才验得到。
 //  做法：起服务 → 画 4 笔不连续笔画 → 导出 A → **杀进程** → 用同一 --root 重启 →
-//        打开同一 doc → 导出 B ⇒ A 与 B 的 sha256 必须相同。
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -13,10 +11,6 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { trackTemp } from "./lib/temp-dirs.mjs";
 
-// **⇒ 两种入口都收** ✓（第 1430 轮）：
-//   · 给**二进制路径** ⇒ 用它（本判据要自己 spawn、还要中途重启 ⇒ 必须是路径）
-//   · 给 **URL**（`run-criteria-local.sh` 统一传的是 URL）⇒ **回退到 `target/release/yanshi-serve`**
-//     本来这里直接 `spawn(url)` ⇒ `ENOENT` ⇒ 长期 `exit 3`「本机不可判」✗（判据自己从未真正跑过 ✗）
 let bin = process.argv[2];
 if (!bin || /^https?:\/\//.test(bin)) {
   bin = join(process.cwd(), "target", "release", "yanshi-serve");
@@ -36,9 +30,7 @@ const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex").sl
 async function boot() {
   const proc = spawn(bin, ["--root", root, "--doc", DOC, "--width", "300", "--height", "300",
     "--bind", `127.0.0.1:${PORT}`], { stdio: "ignore", detached: false });
-  // **必须接 `error` 事件**（第 801 轮，CI 实测）：`spawn` 失败（路径不存在／不可执行）时
   // 不接就会冒泡成未捕获异常 —— CI 日志里是 `node:events:497`，退出码 1，
-  // **看起来像产品失败**。而它是「判据自身的前提不成立」⇒ 必须 exit(3) 并说清。
   let spawnError = null;
   proc.on("error", (e) => { spawnError = e; });
   for (let i = 0; i < 60; i += 1) {

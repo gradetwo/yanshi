@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // **D08 验收判据**（《山海同心》交付包 P1）：
 //  「不连续瓦片缓存被重复混合，热导出与冷打开灰度不同」
-//  ⇒ 同一份文档，**热导出**（刚画完就导）与**冷打开后导出**（重新加载进程）的 PNG 必须逐字节相同。
 //  这里用「同一进程内 export → 多次读取 → 再 export」近似冷热对比；真正的冷开放在 CI 里另测。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

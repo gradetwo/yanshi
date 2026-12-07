@@ -1,28 +1,13 @@
 #!/usr/bin/env node
-// **PWA 橡皮擦能力边界（Y26-001 路线 B）** ✗ —— 一条**差分包**，断的是「服务端能擦 / 本地如实不擦」这个**分歧本身** ✓
 //
-// **∴ 为什么单独开一条 ✗**：`tool-pwa-local-write-guards.mjs`（§A～§E）用的是**纯 node 桩**（`bootPwaLocalApi`）
-//   ⇒ 它**不需要真内核** ✓（全是图层／对象／选区的折叠语义）。而本条要跑**真 wasm 门面**的
-//   `brush_is_pure_eraser` ⇒ 必须 `bootLocalWithRealKernel` ＋ **内核新鲜度闸**（旧 ⇒ `exit(3)`）。
-//   ⇒ **∴ 所以不并进 §A～§E**：那会把那五条**无关用例**绑死在「wasm 必须重建」上 ✗（一 stale 就整片 `exit(3)`，丢覆盖 ✓）。
 //
-// **∴ 三段各断什么 ✗**（**每段都能红**，见下「变异」）：
 //   §1 服务端：铺一层墨后画**纯橡皮** ⇒ `200/ok` ＋ 该对象带 `data.blend:"erase"`（走 destination-out 擦除 ✓）；
-//   §2 wasm 门面：**真内核**里判 `Hard_Eraser` ⇒ `pure_eraser:true`、`100%_Opaque` ⇒ `false`、非 .myb ⇒ `ok:false`
 //      ⇒ 证明**本地守卫读的这把尺子与服务端同源**（`yanshi_render::brush::brush_is_pure_eraser` ✓）；
 //   §3 本地 JS 守卫：`web/api-local.js` 的 `brush_stroke`/`draw_stroke` 落笔分支里，在真正 `paintWithKernel` **之前**
-//      必须有一道「纯橡皮 ⇒ `501 not_implemented_locally` 且**没有写入任何原子**」的闸（读 §2 那个门面值 ⇒ 纯橡皮就回 501）。
 //
-// **∴ 为什么 §3 是「结构＋位置」而不是端到端 501 ✗**：落笔分支走 `paintWithKernel`（要 `.myb` 光栅 ＋ fetch `/brushes/…`）
-//   ⇒ node 里**跑不到那一步**（`brush-local.js` 不在内核接缝里，见 `pwa-node-kernel.mjs` 只注入 `wasm`）。
-//   ⇒ **∴ 于是**把「决策的输入」交给 §2（门面对纯橡皮**确实**回 `true` ✓）、把「读到 true 就 501、且写在落笔之前」交给 §3 ✓
-//     —— 两段合起来 = 「纯橡皮不会在这里被静默画成覆盖」✓。**两面（AGENTS 第 3 条）**：
-//     **收益**：不碰 shipped 的落笔分支、不扩接缝面 ✓；**代价**：§3 是位置断言，不是端到端 501 ✓。
 //
-// **∴ 变异（每条都验过能红 ✓）**：
 //   · §1：把 `tools_brush.rs` 的 `is_erase` 门变成恒假 ⇒ 对象不带 `blend:"erase"` ⇒ §1 红 ✓；
 //   · §2：改坏 `yanshi_render::brush::brush_is_pure_eraser`（如去掉 eraser 判定）⇒ 门面对 `Hard_Eraser` 回 `false` ⇒ §2 红 ✓；
-//   · §3：删掉落笔分支里那道 501 守卫 ⇒ 「是纯橡皮」串不在「分支→落笔」窗口内 ⇒ §3 红 ✓。
 import { pathToFileURL } from "node:url";
 import { readFileSync } from "node:fs";
 
@@ -33,7 +18,6 @@ if (!BASE || !/^https?:\/\//.test(BASE)) {
   process.exit(3);
 }
 
-// **内核新鲜度闸 ✓**（照 `tool-pwa-atom-log.mjs` 同一口径 ✗）：web/wasm 比源码旧 ⇒ 测到的是上一版内核 ✗ ⇒ `exit(3)`。
 const kernelLib = await import(pathToFileURL(process.cwd() + "/scripts/lib/pwa-node-kernel.mjs").href);
 const staleness = kernelLib.kernelStaleness();
 if (!staleness.fresh) {
@@ -70,7 +54,6 @@ const mybFile = (name) => readFileSync(`${process.cwd()}/assets/brushes/${name}`
 // **════ §1 服务端：纯橡皮笔触 ⇒ 擦除路（对象带 blend:"erase"）════**
 {
   await callServer("create_layer", { layer_id: "L1", name: "橡皮层" });
-  // 先铺一层不透明红墨 ⇒ 橡皮才有东西可擦（纯橡皮在空层上 `painted=0`，走的是「无墨诊断」那条，不是擦除对象 ✓）。
   const ink = await callServer("brush_stroke", {
     layer_id: "L1", brush: "100%_Opaque.myb", points: [[30, 30, 1], [120, 90, 1]], size: 40, color: "#ff0000",
   });
@@ -90,7 +73,6 @@ const mybFile = (name) => readFileSync(`${process.cwd()}/assets/brushes/${name}`
     blend = got.body && got.body.data && got.body.data.blend;
   }
   if (blend !== "erase") {
-    // 回退：整层里找一个带 erase 的对象（服务端把擦除对象 id 挪到别处也不放过 ✓）。
     const ls = await callServer("list_objects", {});
     for (const o of ((ls.body && ls.body.objects) || [])) {
       const g = await callServer("get_object", { object_id: o.object_id });
@@ -117,7 +99,6 @@ const mybFile = (name) => readFileSync(`${process.cwd()}/assets/brushes/${name}`
   if (typeof k.free === "function") k.free();
 }
 
-// **════ §3 本地 JS 守卫：落笔分支里、真正落笔之前的「纯橡皮 ⇒ 501、不写原子」════**
 {
   const apiSrc = readFileSync(`${process.cwd()}/web/api-local.js`, "utf8");
   const branch = apiSrc.indexOf('path === "/api/tools/brush_stroke"');

@@ -1,11 +1,8 @@
 #!/usr/bin/env node
 // 台账的「节号」是 append-only 而**两个作者各自数自己的** ⇒ 必然撞（第 746 轮第三次踩中）
-//   而这一件事一直只靠人 grep ⇒ 是「规矩要能自检」的欠账，本条把它钉成判据
-// 默认读主干台账；`YANSHI_LEDGER=<路径>` 可换输入 ⇒ 变异不必弄脏主干
 import { readFileSync, writeFileSync } from "node:fs";
 
 const LEDGER = process.env.YANSHI_LEDGER || "docs/design/brush-capability-gap.md";
-// 已登记的撞号：主干本来就有的两处上游漂移（第 745 轮登记，不在我族范围）
 const KNOWN_DUP = ["一百五十九", "一百六十"];
 
 const fail = [];
@@ -67,7 +64,6 @@ function emitCn(n) {
 }
 
 // 节头 = 以「## 」开头的行；号必须是「中文数字 + 、」
-// **∴ 不用 `(\S+)、`**：那样 `\S+` 会一路吞到**最后一个**顿号，把标题本身当成号（实测过）
 const allHeaders = text.split("\n").filter((l) => l.startsWith("## "));
 if (allHeaders.length === 0) {
   console.log("  ⊘ 不可判：这份输入里一条「^## 」也没有 ⇒ 判据前提不成立（不是产品失败）");
@@ -80,7 +76,6 @@ for (const line of allHeaders) {
   if (m) headers.push({ num: m[1], title: m[2] });
 }
 
-// ① 每条节头都带「中文数字号 + 非空标题」（带不出的那条**不进**后面三条的分母 ⇒ 必须当场红）
 const malformed = allHeaders.filter(
   (l) => !/^## [零一二三四五六七八九十百千]+、.+$/u.test(l)
 );
@@ -89,8 +84,6 @@ check(
   `每条「^## 」都是「中文数字、标题」（实测 ${allHeaders.length} 条里 ${malformed.length} 条不是${malformed.length ? "：" + malformed.slice(0, 3).map((l) => l.slice(0, 24)).join("｜") : ""}）`
 );
 // ①b 解析器自测：1..999 每个整数 encode→parse 必须回到原值
-//    **∴ 为什么不是「收到的号都解析得出」**：那条在正则筛过之后**恒绿**（解析不出的一类已被①拦下）
-//    ⇒ 恒绿的断言是安慰剂（第 261 轮），所以换成**对尺子本身的测量**
 const rt = [];
 for (let n = 1; n < 1000; n++) {
   const s = emitCn(n);
@@ -111,34 +104,22 @@ check(
   `未登记的撞号为 0（总撞号 ${dups.length}｜已登记 ${dups.length - fresh.length}｜新增 ${fresh.length}${fresh.length ? "：" + fresh.join("｜") + " ⇒ 整体顺移或显式登记理由" : ""}）`
 );
 
-// ②b 登记的撞号必须**仍然**撞着（「登记」也是一次快照 ⇒ 上游修好后这条名单会变陈旧 ✓）
 const staleReg = KNOWN_DUP.filter((n) => (counts.get(n) || 0) < 2);
 check(
   staleReg.length === 0,
   `已登记的撞号仍然撞着（名单 ${KNOWN_DUP.length} 条｜已过期 ${staleReg.length}${staleReg.length ? "：" + staleReg.join("｜") + " ⇒ 它们已经不撞了，从名单里删掉" : ""}）`
 );
-// ③ 交叉引用指的号必须真存在（重编号时漏改一处 ⇒ 指向不存在的东西）
-//    **∴ 要带两侧边界**：台账里嵌着 `grep '^## [零一二三四五六七八九十百千]+、'` 这种**命令原文**，
 //    不加边界会把它读成一条引用（实测过）
 const known = new Set(counts.keys());
 const NUM = "[零一二三四五六七八九十百千]";
 const refs = [];
 for (const m of text.matchAll(new RegExp(`§\\s*(${NUM}{2,6})(?!${NUM})`, "g"))) refs.push(m[1]);
 for (const m of text.matchAll(new RegExp(`\\[\\s*(${NUM}{2,6})(?!${NUM})\\s*\\]`, "g"))) refs.push(m[1]);
-// **「第 133 节」这种**阿拉伯数字**引用也要查** ✓（第 913 轮；补上外部补丁包登记的那条残余 ✓）
-//   **⇒ 两处都要动** ✗（第 912 轮白试两次的教训 ✓）：
-//     ① `NUM` 是**中文数字类** ✗ ⇒ 阿拉伯数字用 `\d{1,4}` 单独抓 ✓
 //     ② `known` 的键是**中文数字** ✓ ⇒ 用**已有的 `emitCn`**（第 47 行 ✓）转回中文再查 ✓
-//   **⇒ 变异**：把台账里某处「第 N 节」写成不存在的号 ⇒ 必红 ✓（下一轮验 ✓）。
 for (const m of text.matchAll(new RegExp(`第\\s*(\\d{1,4})\\s*节`, "g"))) {
   const cn = emitCn(Number(m[1]));
   if (cn) refs.push(cn);
 }
-// **⇒ 描述"旧写法写错了"的句子里，被引号包住的形状**不该算引用** ✅（第 970 轮）
-//   **⇒ 实测** ✗：第 963 轮我为了说明「把轮号当节号写」这件事，引用了那个形状 ⇒
-//     判据把它当真引用 ⇒ 报「悬空 1」⇒ **自己的判据被自己的说明绊倒** ✗（连踩两次 ✓）
-//   **⇒ 判法**：**同一行**里出现「引用／原文／写成」且该引用**紧跟在「或『之后** ⇒ 视为**说明** ✓
-//   **⇒ 变异**：删掉这个过滤 ⇒ 台账里那句说明又会被报悬空 ⇒ 红 ✓（下面 `--self-test` 可复核 ✓）
 const explainedIn = (source, index) => {
   const lineStart = source.lastIndexOf("\n", index) + 1;
   const lineEnd = source.indexOf("\n", index);
@@ -147,13 +128,6 @@ const explainedIn = (source, index) => {
   return /引用|原文|写成/.test(line) && /[「『]/.test(before);
 };
 const explained = (index) => explainedIn(text, index);
-// **⇒ 自测**（第 972 轮）：让"说明性引号"这条过滤**能红** ✓
-//   **⇒ 为什么需要** ✗：台账里已经没有被它救的那种句子 ⇒ **删掉过滤也不红** ✗
-//     ⇒ 那条改动就**无法证明自己必要** ✓ ⇒ 用三段小字符串把它钉住 ✓
-//   **⇒ 断言**：① 悬空且**没**引用标记 ⇒ **算引用**（会被报 ✗）
-//             ② 悬空但在「引用」行里且紧跟「 ⇒ **不算**（被跳过 ✓）
-//             ③ 指向真节 ⇒ 没人管 ✓
-//   **⇒ 变异**：把过滤删掉 ⇒ ② 会变成"算引用" ⇒ 本自测**红** ✓
 if (process.argv.includes("--self-test")) {
   const cases = [
     ["悬空且无标记", "见 §907 那段", "907", false],
@@ -187,7 +161,6 @@ check(
   `每个「§号」与「[号]」都指向真存在的节（引用 ${refs.length} 处｜悬空 ${dangling.length}${dangling.length ? "：" + [...new Set(dangling)].slice(0, 5).join("｜") : ""}）`
 );
 
-// ④ 号与整数互转一致（单向读法会把「四百七十」与「四百七」混成一类 ⇒ 测量本身先被测量）
 const roundBad = headers
   .filter((h) => {
     const n = parseCn(h.num);
@@ -199,18 +172,8 @@ check(
   `节号双向互转一致（实测 ${roundBad.length} 个不 round-trip${roundBad.length ? "：" + roundBad.slice(0, 3).join("｜") : ""}）`
 );
 
-// ⑦ **`§数字` 的棘轮**：那种写法**不能**被检查（两套编号混用 ✓ 第 914 轮查明 ✓）
 //   ⇒ **唯一能做的**：**不许再增长** ✓（棘轮 ✓ —— 与 `check-vendor-determinism-ratchet` 同一形态 ✓）
-//   ⇒ **变异**：往台账里再加一处 `§数字` ⇒ 红 ✓
-// **⇒ 但**明确标了出处的**不算**：`外§N`／`他们§N`／`对方§N` ✅（第 916 轮）
-//   **⇒ 为什么**：那是**外部报告的节号** ✓ 与台账无关 ✓ ⇒ 允许写 ✓ 而**未标注**的才算盲区 ✓
-//   **⇒ 于是有了一条**可执行的改写方向**：把 `§N` 写成 `外§N` ⇒ **棘轮基数不会涨** ✓
-//     （棘轮本身**不降** —— 降要靠把旧的那些逐个改标 ✓ 那是后续的活 ✓）
 const DIGIT_REF_UNMARKED = /(?<!外|他们|对方)§[0-9]/g;
-// **⇒ 基数存在文件里，而不是写在代码里** ✅（第 918 轮）
-//   **⇒ 为什么** ✗：写死在代码里 ⇒ 想降就得改代码 ✓ 而"棘轮只降不升"这件事**没人核** ✗
-//     ⇒ 改成：**文件里是上次的记录** ✓；**本次更少 ⇒ 自动写回更小的值** ✓（self-tightening ✓）
-//     ⇒ **本次更多 ⇒ 红** ✓ ⇒ **于是"只降不升"由判据自己保证** ✓。
 const RATCHET_FILE = "scripts/criteria-ledger-digit-refs.json";
 let DIGIT_REF_RATCHET = 430;
 try {
@@ -219,7 +182,6 @@ try {
   console.log(`  ⊘ 读不到棘轮基数文件（${RATCHET_FILE}）⇒ 用内建值 ${DIGIT_REF_RATCHET}`);
 }
 const digitRefs = (text.match(DIGIT_REF_UNMARKED) || []).length;
-// **自动收紧**：本次更少 ⇒ 写回更小的基数 ✓（棘轮只降不升 ✓）
 if (digitRefs < DIGIT_REF_RATCHET) {
   try {
     writeFileSync(RATCHET_FILE, JSON.stringify({ unmarked_digit_refs: digitRefs }, null, 0) + "\n");
@@ -235,7 +197,6 @@ check(
 );
 
 const maxN = Math.max(...headers.map((h) => parseCn(h.num) || 0));
-// 恒等式：跑到的断言数必须等于设计数 —— 少跑一条就是「绿了却什么也没验」✓
 if (ran !== EXPECTED) {
   console.log(`  ⊘ 不可判：应当跑 ${EXPECTED} 条断言，实际跑到 ${ran} 条 ⇒ 判据自己坏了，不是产品失败`);
   process.exit(3);

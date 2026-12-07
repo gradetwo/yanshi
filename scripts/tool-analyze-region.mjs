@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// **`analyze_region` 判据** ✓（需求文档 P2-10 区域色彩分析 ✓）。
-// 文档要的是 `{dominant_colors, avg_brightness, warm_cool_ratio}` ✓ —— 用来让 AI **先看再画** ✓。
 // **现在必然红** ✓（工具不存在 ✓）—— 先写判据、先看红 ✓。
-// 判据（用**已知**的输入 ✓，所以"正确答案"是确定的 ✓）：
-//   ① 把一块区域填成**纯红** ✓ ⇒ 主色第一项必须是**红**（r 明显大于 g/b ✓）；
-//   ② 把另一块填成**纯蓝** ✓ ⇒ 主色第一项必须是**蓝** ✓（换个方向再验一次 ✓，防"永远回红"✗）；
-//   ③ `avg_brightness` 与 `warm_cool_ratio` 必须**在合理范围内** ✓（否则字段形同虚设 ✗）；
-//   ④ 红块的 `warm_cool_ratio` 应当**高于**蓝块 ✓（暖冷比要有区分度 ✓）。
 const base = process.argv[2];
 const docId = process.argv[3] || "ar1";
 if (!base) { console.error("用法: node scripts/tool-analyze-region.mjs <base-url> [docId]"); process.exit(2); }
@@ -27,7 +20,6 @@ const paint = async (layer, color, region) => {
   if (!filled.ok) return "填充失败：" + JSON.stringify((filled.context || {}).detail);
   return null;
 };
-// 左半红、右半蓝（**用已知输入** ✓ ⇒ 正确答案确定 ✓）
 const left = { x: 0, y: 0, w: 100, h: 150 };
 const right = { x: 100, y: 0, w: 100, h: 150 };
 const err1 = await paint("red_layer", { r: 220, g: 20, b: 20, a: 255 }, left);

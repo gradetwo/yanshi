@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 //
-// **★ 总超时守卫 ✗ ★**：浏览器/CDP 起不来时本判据会一直等 ⇒ 超时**报「自己跑不了」并退 3**。
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -9,21 +8,10 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 120000));
 __judgeTimeout.unref();
 
-// **PWA 的 `resize_canvas_bounds`：改画布边界必须真的改，而且内容不能被清空** ✓（2026-11-05）
 //
-// **∴ 守的是什么** ✗：本地层以前**没有这条路由** ✓（501）⇒ 浏览器部署里改不了画布尺寸 ✓。
-//   加它比 `flip_canvas` 多一步：**尺寸得先"折"出来** ✓
-//   （`p2FoldDocSize` 读最后一条带 `new_width/new_height` 的原子 ✓），
-//   否则内核仍按 `create_document` 的旧尺寸建 ⇒ 画布与文档对不上 ✓。
 //
-// **∴ 四条断言**：
-//   ① `get_document` 报的是**新尺寸** ✓（`refreshThumb` 读它 ⇒ 画布板子才会跟着变 ✓）；
-//   ② `board.width/height` 真的变成新尺寸 ✓（backing store 必须重建 ✓）；
-//   ③ 画布上**仍有墨** ✓（改边界不缩放内容 ⇒ 原内容要留着 ✓；被清空就是数据丢失 ✗）；
-//   ④ 原子日志里有 `resize_canvas_bounds` ✓（不是"板子被别的东西改了" ✓）。
 //   ＋ 一条负对照：给 `anchor` 必须**明确拒绝** ✓（服务端 `reject_anchor` 同句 ✓，不静默忽略）。
 //
-// **∴ 变异**：把 `p2FoldDocSize` 从 `get_document` 里去掉 ⇒ ① 红（仍报旧尺寸）✓。
 //
 // 用法：node scripts/browser-pwa-resize.mjs <viewer-url>
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
@@ -83,7 +71,6 @@ if (!kernelReady) {
   process.exit(3);
 }
 
-// **先画一笔** ✓：改边界之后"还有墨"才说明内容没被清空 ✓。
 const paint = await evaluate(`(async () => {
   const b = document.getElementById("board");
   const r = b.getBoundingClientRect();
@@ -155,7 +142,6 @@ const neg = await evaluate(`(async () => {
 })()`);
 console.log("  负对照（给 anchor）：" + JSON.stringify(neg).slice(0, 220));
 
-// **改边界** ✓ 640×480（比 1024 小 ⇒ 超出部分渲染时裁掉 ✓）。
 const resized = await evaluate(`(async () => {
   try {
     const v = await window.yanshiCallTool("resize_canvas_bounds", { width: 640, height: 480 });
@@ -180,7 +166,6 @@ if (!neg || neg.ok !== false || !neg.text || !neg.text.includes("不接受 ancho
   failures.push(`给 anchor 必须明确拒绝（"不接受 anchor"）✗（实测 ${JSON.stringify(neg).slice(0, 160)}）`);
 }
 
-// **等文档尺寸与画布板子都跟上** ✓（有界 10 秒 ✓）。
 let after = null;
 for (let i = 0; i < 40; i += 1) {
   await sleep(250);

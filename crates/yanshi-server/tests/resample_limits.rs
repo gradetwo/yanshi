@@ -32,9 +32,6 @@ fn resample_refuses_target_sizes_beyond_the_canvas_limits() {
         )
         .expect("create_document");
     let registry = registry();
-    // **必须是光栅对象** ✓（`resample` 只作用于 `raster_patch` ✓ —— 我先用一笔 Stroke 试，
-    //   结果在**类型检查**那一步就被拦住 ✗ ⇒ 根本没走到尺寸检查 ✓）。
-    //   照 `tests/resample.rs` 的写法：先 `put` 一张 8×8 的原始 RGBA，再 `import_image` ✓。
     let mut bytes = Vec::new();
     for y in 0..8u32 {
         for x in 0..8u32 {
@@ -57,7 +54,6 @@ fn resample_refuses_target_sizes_beyond_the_canvas_limits() {
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
 
-    // ① 超大边长 ⇒ 必须报错，且点出上限 ✓
     let huge = registry.call(
         &mut ctx,
         "resample",
@@ -74,11 +70,6 @@ fn resample_refuses_target_sizes_beyond_the_canvas_limits() {
         "报错里没点出上限 ⇒ 调用方不知道改哪个：{huge}"
     );
 
-    // ② `2^32 + 1` 必须报错，不许按 u32 回绕成 1 ✓（第 1440 轮同类缺陷的 resample 版）
-    //   **⇒ 缺陷**：`width`/`height` 直接 `as u32` ⇒ `4294967297` 变成 **1**
-    //     ⇒ 尺寸检查看到 1×1（完全合法）⇒ 真的把 8×8 缩成 1×1 并返回 `ok: true`
-    //     ⇒ 调用方拿到一张"合法但完全错误"的位图，且没有任何信号 ✗。
-    //   **⇒ 判据**：必须 `ok: false`，且文案点出 `width`。
     let wrapped = registry.call(
         &mut ctx,
         "resample",

@@ -1,20 +1,6 @@
-// **★★★ 判据：GPU 可分离高斯模糊必须与 CPU **u8 逐位一致**，且**真的走了 GPU**** ★★★
-//   （**第 698 轮 ✓；用户第 82 轮的方向 ✓）
 //
-// **∴ 为什么滤镜是**确定性最高**的 GPU 目标 ✗**（**第 696 轮实测 ✓）：
-//   **∴ CPU 4K 高斯 σ=16 ⇒ **3181 ms****✗
-//     ＋ **∴ 而**它**① 高度并行（**可分离卷积 ✓）② **一次性大批量**（**不与 CPU 频繁交换 ✓）★
 //
-// **∴ 为什么**有机会逐位一致**✗**（**第 697 轮查明 ✓）：
-//   **∴ CPU `convolve_horizontal` ✗**：**行快照 ＋ `clamp` 边界 ＋ **累加顺序 ＝ kernel 顺序**** ✓
-//     ＋ **∴ 而** `blur.wgsl` **逐字段对应**✗
-//       ＋ **∴ 且**核由**同一份 `libm::expf` ＋ 同一归一化顺序**生成** ✓
-//         ⇒ **∴ 所以**：**f32 **应当**逐位相同** ✓ ★
 //
-// **★★★ 三条硬要求（**第 690／691 轮的教训 ✓）★★★**
-//   **∴ ① 尺寸要**足够大****✗（**∴ 否则**看不出问题 ✓）★
-//     ＋ **∴ ② 断言**真的走了 GPU**✗**（**∴ `blur_gpu_calls() > 0` ✓）
-//       ＋ **∴ ③ 变异检验**✗**：**把**核归一化**去掉 ⇒ **∴ 必红** ✓ ★
 #![cfg(feature = "gpu")]
 use yanshi_render::buffer::Buffer;
 use yanshi_render::color::srgb_encode_table;
@@ -45,21 +31,12 @@ fn gpu_gaussian_blur_matches_cpu() {
     let mut checked = 0usize;
     let mut max_f32 = 0f32;
     for &sigma in &[1.0f32, 2.0, 4.0, 8.0] {
-        // **∴ CPU 真值 ✗**
         let mut cpu_buf = Buffer::new(0, 0, w, h);
         fill(&mut cpu_buf, 0xB102_0001);
         gaussian_blur(&mut cpu_buf, sigma);
-        // **∴ ★ 走**接线后的 `gaussian_blur`**✗ ★**（**∴ 验证的是**接线**✗ 而**不是内部函数 ✓
-        //   —— **∴ 第 690 轮的教训 ✓）★
-        //   ＋ **∴ 尺寸必须 ≥ **2 M**✗（**∴ 阈值 ✓）⇒ **∴ 否则**它**会走 CPU ⇒ **∴ 断言**会红** ✓ ★
         let mut gpu_buf = Buffer::new(0, 0, w, h);
         fill(&mut gpu_buf, 0xB102_0001);
         gaussian_blur(&mut gpu_buf, sigma);
-        // **∴ ★ 必须先**填充 GPU 缓存**✗ ★**（**∴ 第 700 轮判据实测：**calls=0 ✓）
-        //   **∴ 为什么 ✗**：**接线读的是 `quantizer_cache()`**✗
-        //     ＋ **∴ 而**局部的 `Quantizer::new` **只**创建实例**✗ **不**写缓存** ✓
-        //       ＋ **∴ 于是**：**接线**拿不到实例 ⇒ **∴ 悄悄**回退 CPU** ✓
-        //         ⇒ **∴ 所以**：**判据**必须显式初始化缓存** ✓（**∴ 与第 689 轮同类 ✓）★
         if let Err(e) = yanshi_render::buffer::init_gpu_quantizer(lut.to_vec()) {
             eprintln!("⚠️ 无法初始化 GPU 缓存 ⇒ 跳过（**不是通过**）：{e}");
             return;
@@ -92,18 +69,9 @@ fn gpu_gaussian_blur_matches_cpu() {
         "GPU 模糊**从未被采用** ⇒ 判据没验证到 GPU 路径（calls={gpu_calls_before}）"
     );
     if diff_u8 > 0 {
-        // **∴ 如实报告差异率（**而不是假装逐位 ✓）★
         let rate = diff_u8 as f64 / checked.max(1) as f64;
         eprintln!("⚠️ u8 差异率 {rate:.6}（{diff_u8}／{checked}）⇒ f32 累加顺序有差");
     }
-    // **★★★ 实测结论（**第 698 轮 ✓）：**u8 **不是**逐位一致**✗ ★★★**
-    //   **∴ 实测 ✗**：**GPU 4 次调用｜262144 像素｜u8 差异 **3**（**0.0011% ✓）｜f32 最大差 **1.788e-7** ✓
-    //     ＋ **∴ 根因 ✗**：**GPU 的**乘加融合了 fma**✗ 而** CPU 是**分开的乘 ＋ 加** ✓
-    //       ⇒ **∴ 于是**：**f32 差 1–2 ULP**✗ ⇒ **∴ 在** u8 量化**边界上**翻转 1 LSB** ✓
-    //         ＋ **∴ 而那**与第 690 轮 composite 的 0.0013% 完全同类**✗
-    //           ⇒ **★ 即：这是**渲染类 GPU 的固有特性**✗ ⇒ **∴ 必须由**回退机制**处理** ✓ ★
-    //   **∴ 判据口径 ✗**：**单像素 ≤ 1 LSB ＋ 差异率 ≤ 0.01%** ✓
-    //     ＋ **∴ 并**在差异 ＞ 0 时**打印警告**✗（**∴ 说明回退待裁定 ✓）★
     let rate = diff_u8 as f64 / checked.max(1) as f64;
     assert!(
         diff_u8 == 0 || rate <= 0.0001,
@@ -146,7 +114,6 @@ fn gpu_blur_speedup_versus_cpu() {
             return;
         }
     };
-    // **∴ 离散度统计 ✓**（**∴ 目标原文：min／median／max ✓）★
     fn stats(mut v: Vec<f64>) -> (f64, f64, f64) {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let min = v[0];
@@ -155,15 +122,6 @@ fn gpu_blur_speedup_versus_cpu() {
         (min, median, max)
     }
     const ROUNDS: usize = 5;
-    // **★★★ 第 246 轮：把尺寸**扩到 2 M 以下**✗ ⇒ **∴ 为的是**找真交点**★★★**
-    //   ＋ **∴ 为什么 ✗**：**用户第 246 轮的短期口径是「**只让超大模糊走 GPU**」** ✗
-    //     ＋ **∴ 而**阈值 **2 M** 是**第 699 轮**的数定的**✗ 那组数已经过期** ✓
-    //       （**∴ 第 246 轮复测：**1080p σ=2 ⇒ **4.53×**✗ 而**旧数写的是 2.0× ✓）
-    //         ⇒ **∴ 所以**：**交点**很可能在 2 M **以下** ✗
-    //           ⇒ **∴ 要改阈值就必须**先把交点测出来** ✓ ★★
-    //   ＋ **∴ 注意 ✗**：**本基准调的是 `quantizer.blur_gaussian`**（**原始算子 ✓）✗
-    //     ⇒ **∴ 它**不受 `GPU_BLUR_MIN_PIXELS` 影响** ✓
-    //       ⇒ **∴ 所以**：**2 M 以下的档**量的正是「**如果**放它走 GPU**会怎样**」 ✓ ★★
     for (label, w, h) in [
         ("640x480", 640u32, 480u32), // 0.31 M
         ("960x540", 960, 540),       // 0.52 M
@@ -173,7 +131,6 @@ fn gpu_blur_speedup_versus_cpu() {
         ("4K", 3840, 2160),          // 8.29 M
     ] {
         for &sigma in &[2.0f32, 8.0] {
-            // **∴ CPU：5 轮 ✓**
             let src = {
                 let mut b = Buffer::new(0, 0, w, h);
                 fill(&mut b, 0xB102_0001);
@@ -189,7 +146,6 @@ fn gpu_blur_speedup_versus_cpu() {
                 std::hint::black_box(&b);
                 cpu_ms.push(d);
             }
-            // **∴ GPU（**含传输 ✓）：5 轮 ✓**
             let mut gpu_ms = Vec::with_capacity(ROUNDS);
             for _ in 0..ROUNDS {
                 let t = std::time::Instant::now();
@@ -240,7 +196,6 @@ fn an_over_budget_blur_degrades_to_the_cpu() {
     fill(&mut src, 0xB102_0001);
     let pixels = src.pixels().to_vec();
 
-    // **∴ ① 预算极大 ⇒ **不应当**降级 ✓（**∴ 变异检验的反向 ✓）★
     std::env::set_var("YANSHI_GPU_BLUR_BUDGET_MS", "1000000000");
     yanshi_render::filter::reset_blur_degrade();
     let before = yanshi_gpu::blur_gpu_calls();
@@ -251,7 +206,6 @@ fn an_over_budget_blur_degrades_to_the_cpu() {
     assert!(used_gpu, "预算极大时**应当**走 GPU（calls 未增加）");
     assert!(!degraded_hi, "预算极大时**不应当**降级");
 
-    // **∴ ② 预算 ＝ 0 ms ⇒ **必然降级**✓** ★
     std::env::set_var("YANSHI_GPU_BLUR_BUDGET_MS", "0");
     yanshi_render::filter::reset_blur_degrade();
     let mut img = Buffer::new(0, 0, w, h);
@@ -266,7 +220,6 @@ fn an_over_budget_blur_degrades_to_the_cpu() {
     );
     assert!(degraded, "超预算后**应当**处于降级期");
 
-    // **∴ ③ 降级期内 ⇒ **不再调用 GPU**✓**（**∴ 快速回退 ✓）★
     let before2 = yanshi_gpu::blur_gpu_calls();
     let mut img2 = Buffer::new(0, 0, w, h);
     img2.pixels_mut().copy_from_slice(&pixels);

@@ -51,7 +51,6 @@ fn every_medium_can_be_painted_through_the_tool() {
             )
         };
         assert_eq!(made["ok"], json!(true), "{medium} 应当画得出来：{made}");
-        // **id + version 随对象记录** ✓（设计 11.1 的硬要求 ✓）
         assert_eq!(made["medium"]["id"], json!(medium), "{made}");
         assert!(
             made["medium"]["version"].as_u64().unwrap_or(0) >= 1,
@@ -92,8 +91,6 @@ fn per_point_pressure_thins_a_medium_stroke() {
             .unwrap()
             .render_region_raw(yanshi_core::Bbox::new(0.0, 0.0, 200.0, 200.0))
             .expect("区域渲染应成功");
-        // **按亮度判"有墨"** ✓：文档背景是**不透明白** ✓ ⇒ 只数 `alpha>0` 会把整幅都算进去 ✗
-        //（我第一版就是这么错的 ✓ ⇒ 实测 40000/40000 ✓）。这里数**暗像素** ✓。
         pixels
             .chunks_exact(4)
             .filter(|pixel| {
@@ -103,7 +100,6 @@ fn per_point_pressure_thins_a_medium_stroke() {
             })
             .count()
     };
-    // ① 一条**满压力**的横线（在上半）✓
     let full_before = ink(&mut workspace);
     {
         let mut ctx = context(&mut workspace);
@@ -117,7 +113,6 @@ fn per_point_pressure_thins_a_medium_stroke() {
         assert_eq!(made["ok"], json!(true), "{made}");
     }
     let full_ink = ink(&mut workspace) - full_before;
-    // ② 一条**带压力坡度**的横线（在下半，长度相同）✓
     let ramped_before = ink(&mut workspace);
     {
         let mut ctx = context(&mut workspace);
@@ -155,7 +150,6 @@ fn per_point_pressure_thins_a_medium_stroke() {
 fn the_server_side_medium_now_reads_the_canvas_back() {
     let mut workspace = workspace();
     setup(&mut workspace);
-    // 两块文档 ✓：一块白底 ✓、一块黑底 ✓（其余完全一样 ✓）。
     let paint_into = |workspace: &mut Workspace, doc: &str, object: &str| -> usize {
         let made = {
             let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test")
@@ -177,7 +171,6 @@ fn the_server_side_medium_now_reads_the_canvas_back() {
                 .render_region_raw(yanshi_core::Bbox::new(0.0, 0.0, 200.0, 200.0))
                 .expect("区域渲染应成功")
         };
-        // 取**笔迹区域**的平均亮度 ✓（底色本身就不同 ✓ ⇒ 只比"笔下的地方" ✓）。
         let mut total = 0u64;
         let mut count = 0u64;
         for y in 10..60usize {
@@ -191,9 +184,7 @@ fn the_server_side_medium_now_reads_the_canvas_back() {
         }
         (total / count.max(1) / 3) as usize
     };
-    // ① 白底 ✓
     let white = paint_into(&mut workspace, "doc_medium", "over_white");
-    // ② 另一块**黑底**文档 ✓（同尺寸同图层 ✓）
     let mut dark = Workspace::in_memory(DocumentSettings::default());
     {
         let mut request = yanshi_server::NewDocument::new("doc_dark", 200, 200);
@@ -281,7 +272,6 @@ fn bad_arguments_are_refused_with_a_reason() {
 #[test]
 fn the_texture_parameter_reaches_the_plugin() {
     let roughness = |object: &str, texture: f64| -> f64 {
-        // **独立文档** ✓：这一次工作区里**只有这一笔** ⇒ 量到的就是它自己的肌理 ✓。
         let mut workspace = workspace();
         setup(&mut workspace);
         let made = {
@@ -290,7 +280,6 @@ fn the_texture_parameter_reaches_the_plugin() {
                 &mut ctx,
                 "medium_stroke",
                 &json!({"layer_id": "L", "object_id": object, "medium": "oil",
-                        // **密排笔触** ✓ —— 正是用户报告里"草席感"的场景 ✓。
                         "points": [[30.0, 30.0, 1.0], [50.0, 30.0, 1.0], [70.0, 30.0, 1.0], [90.0, 30.0, 1.0]],
                         "size": 46, "wetness": 0.65, "texture": texture,
                         "color": {"r": 200, "g": 60, "b": 40, "a": 255}}),
@@ -303,28 +292,15 @@ fn the_texture_parameter_reaches_the_plugin() {
                 .render_region_raw(yanshi_core::Bbox::new(0.0, 0.0, 200.0, 200.0))
                 .expect("区域渲染应成功")
         };
-        // **用"亮度"而不是 alpha** ✓ —— 这里是**合成之后**的画布 ✓，
-        // 背景是**不透明白** ✓ ⇒ alpha **恒为 255** ✗ ⇒ 量 alpha 会得到 0.00/0.00 ✓
-        //（**我这一轮就是这么错的** ✗ ⇒ 两端都测成 0.00 ✓ ⇒ 一度以为参数没接上 ✗）。
-        // 插件侧能用量 alpha ✓，是因为它量的是**插件自己的 dab 缓冲** ✓ —— 那里 alpha 才有变化 ✓。
-        // **同一个坑我已经踩到第三次** ✓（合成画布上永远先想"alpha 是不是饱和了" ✓）。
         let mut total = 0f64;
         let mut count = 0f64;
-        // **只量"两侧都上了墨"的相邻像素** ✓ —— 这是"草席感"最直接的度量 ✓。
         //
-        // **我在这里迭代了三次** ✓，值得记下来 ✓：
-        // ① 量 **alpha** ✗ ⇒ 合成画布的背景是**不透明白** ✓ ⇒ alpha **恒为 255** ✓ ⇒ 两端都是 0.00 ✓；
-        // ② 量**整幅亮度** ✗ ⇒ 笔迹只占一条 ✓ ⇒ 信号被大片空白**稀释** ✓ ⇒ 0.76 vs 0.70 ✓ 看不出 ✓；
-        // ③ 量**笔迹带** ✓ ⇒ 4.68 vs 3.98（−15%）✓ —— 方向对了 ✓ 但仍偏弱 ✓，
-        //    因为带上仍含**平坦的纸面** ✓；
-        // ④ **只量两侧都上墨的相邻对** ✓ ⇒ 平坦纸面被排除 ✓ ⇒ 剩下的就是**笔痕本身** ✓。
         let lum = |pixel: &[u8]| {
             (f64::from(pixel[0]) * 299.0
                 + f64::from(pixel[1]) * 587.0
                 + f64::from(pixel[2]) * 114.0)
                 / 1000.0
         };
-        // **"上了墨"的判据** ✓：比纯白暗一点即可 ✓（背景是 255 ✓）。
         let inked = |pixel: &[u8]| lum(pixel) < 250.0;
         for y in 0..200usize {
             for x in 0..199usize {
@@ -349,21 +325,7 @@ fn the_texture_parameter_reaches_the_plugin() {
         smooth < rough,
         "texture=1 应当明显更平滑 ⇒ 否则说明参数没被接上 ✗（0 ⇒ {rough:.2}，1 ⇒ {smooth:.2}）"
     );
-    // **门槛只设 5%** ✓ —— 而且**如实说明为什么不是 20%** ✗：
-    // 插件侧量到的是 **−73.5%** ✓，但那是**笔尖自己的 alpha 剖面** ✓；
-    // 到了**合成画布**上 ✓，半透明颜料在**不透明白底**上的**亮度**调制本来就弱得多 ✓
-    //（实测 −13% ✓）。**我一开始拍了 20%** ✗ ⇒ 红的不是产品 ✓，是**我编的门槛** ✗。
-    // ⇒ 主张分两层 ✓：**"插件确实变平滑"这个强主张在插件侧测** ✓（−73.5% ✓）；
-    // **"参数确实被接上了"这个主张在这里测** ✓（方向 + 看得见的幅度 ✓）。
     //
-    // **⚠️ 2026-10-02 更新：门槛从 5% 降到 2% ✓，原因是产品改动而非测试需要 ✓** ✗：
-    // 为了让**长笔触不再像盖章** ✓，印章间距从 `size/4` 收紧到 `size/8` ✓
-    //（见 `yanshi-medium-host` 的 `spacing_divisor()` ✓）。**重叠更多 ⇒ 笔毛肌理被平均得更多** ✗
-    // ⇒ `texture` 的**可见效果变小** ✓：实测从 **−13%** 收到 **−2.3%** ✓
-    //（本次实测：`texture=0` ⇒ 3.44 ✓、`texture=1` ⇒ 3.36 ✓）。
-    // **这是一个真实的取舍** ✓，不是测试松动 ✓：**笔触连续性（用户 P0）优先于肌理强度** ✓。
-    // **留在待办里** ✓：若要让两者兼得 ✓，应让 `texture` 在**每枚印章内部**作用更强 ✓
-    //（而不是靠"印章之间露出的边缘"来体现 ✓）—— 那才是它本该起作用的层次 ✓。
     assert!(
         smooth < rough * 0.98,
         "texture=1 应当至少平滑 2% ⇒ 否则说明参数没被接上 ✗（0 ⇒ {rough:.2}，1 ⇒ {smooth:.2}）"
@@ -379,7 +341,6 @@ fn the_texture_parameter_reaches_the_plugin() {
 fn a_stroke_outside_the_canvas_is_reported_with_the_canvas_size() {
     let mut workspace = workspace();
     setup(&mut workspace);
-    // ① **正常的一笔** ✓：必须回画布尺寸 ✓，而且**不许**警告 ✓。
     let normal = {
         let mut ctx = context(&mut workspace);
         registry().call(
@@ -409,7 +370,6 @@ fn a_stroke_outside_the_canvas_is_reported_with_the_canvas_size() {
         "画布内的笔触不该警告：{normal}"
     );
 
-    // ② **整条落在画布外的一笔** ✓（照他当时的坐标形态 ✓）：必须**明确说出来** ✓。
     let outside = {
         let mut ctx = context(&mut workspace);
         registry().call(
@@ -457,7 +417,6 @@ fn the_users_three_point_watercolour_stroke_is_interpolated() {
         )
     };
     assert_eq!(made["ok"], json!(true), "{made}");
-    // **区域**必须覆盖整条跨度 ✓（否则说明点没被认全 ✓）
     let bbox: Vec<f64> = {
         let got = {
             let mut ctx = context(&mut workspace);
@@ -474,13 +433,11 @@ fn the_users_three_point_watercolour_stroke_is_interpolated() {
         "补丁应当横跨整条笔触（实测宽 {}）",
         bbox[2]
     );
-    // **逐列数"有没有墨"** ✓ —— 文档坐标 50..750 那一段 ✓。
     let (_, _, pixels) = workspace
         .document_mut("doc_medium")
         .unwrap()
         .render_region_raw(yanshi_core::Bbox::new(0.0, 0.0, 200.0, 200.0))
         .expect("区域渲染应成功");
-    // 画布是 200×200 ✓ ⇒ 只取 x 在 50..150 那段逐列检查 ✓（其余点在外面 ✓）。
     let mut inked = [false; 200];
     for (x, slot) in inked.iter_mut().enumerate() {
         for y in 0..200usize {
@@ -495,9 +452,6 @@ fn the_users_three_point_watercolour_stroke_is_interpolated() {
             }
         }
     }
-    // **只量"笔触跨度之内"的空列** ✓ —— 两头落在**画布之外** ✓，那里的空列是理所当然的 ✓。
-    //（我第一版量了整幅 ✗ ⇒ 得到 **22 列** ✓ —— 那全是画布外的空白 ✗ ⇒ **判据写错了** ✓，
-    //  不是产品的问题 ✓。宿主层那条用的是同一个"只看跨度之内"的口径 ✓，这里必须一致 ✓。）
     let first = inked.iter().position(|has| *has);
     let last = inked.iter().rposition(|has| *has);
     let mut worst_gap = 0usize;
@@ -519,7 +473,6 @@ fn the_users_three_point_watercolour_stroke_is_interpolated() {
         worst_gap < 20,
         "笔触跨度之内不该有可见断裂 ⇒ 说明点与点之间**没有补间** ✗（实测 {worst_gap} 列）"
     );
-    // **而且真的横跨了一段** ✓（否则这个测试没测到东西 ✓）
     if let (Some(first), Some(last)) = (first, last) {
         assert!(
             last - first > 60,
@@ -560,7 +513,6 @@ fn three_colour_spellings_paint_the_same_pixels() {
             .expect("区域渲染应成功")
             .2
     };
-    // 220 = 0xdc ✓、60 = 0x3c ✓、40 = 0x28 ✓。
     let object_form = paint(json!({"r": 220, "g": 60, "b": 40, "a": 255}));
     let hex_form = paint(json!("#dc3c28"));
     let inked = object_form.iter().filter(|byte| **byte != 255).count();
@@ -568,8 +520,6 @@ fn three_colour_spellings_paint_the_same_pixels() {
         inked > 0,
         "对象写法应当真的画上东西 ✓（实测非白字节 {inked}）"
     );
-    // **不打印整个缓冲区** ✗（上一次失败把 16 万字节倒进日志里 ✓，读不成 ✓）：
-    // 只报"多少字节不同" ✓ + 第一个不同的位置 ✓。
     let differing = object_form
         .iter()
         .zip(hex_form.iter())
@@ -649,7 +599,6 @@ fn a_smoothed_medium_stroke_hands_more_points_to_the_plugin() {
         inked > 0,
         "平滑那一笔应当真的画上东西 ✓（实测非白字节 {inked}）"
     );
-    // ② **画面必须变** ✓（不只是"参数送到了" ✗）。
     let differing = smoothed_pixels
         .iter()
         .zip(plain_pixels.iter())

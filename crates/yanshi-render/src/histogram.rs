@@ -145,8 +145,6 @@ mod tests {
         assert_eq!(summary.mean, 127.5);
         assert_eq!(summary.min, 0);
         assert_eq!(summary.max, 255);
-        // 下分位口径：p5 的 rank=⌈0.4⌉=1 ⇒ 0；中位数 rank=⌈4⌉=4 ⇒ 累计在 0 桶恰达 4 ⇒ 0；
-        // p95 的 rank=⌈7.6⌉=8 ⇒ 255。
         assert_eq!(summary.p5, 0);
         assert_eq!(summary.median, 0);
         assert_eq!(summary.p95, 255);
@@ -176,7 +174,6 @@ mod tests {
         assert_eq!(summary.mean, 127.5);
         assert_eq!(summary.min, 0);
         assert_eq!(summary.max, 255);
-        // rank：p5=⌈12.8⌉=13 ⇒ 值 12；中位数 rank=128 ⇒ 值 127；p95 rank=⌈243.2⌉=244 ⇒ 值 243。
         assert_eq!(summary.p5, 12);
         assert_eq!(summary.median, 127);
         assert_eq!(summary.p95, 243);

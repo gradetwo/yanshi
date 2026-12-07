@@ -155,8 +155,6 @@ impl Default for HttpOptions {
             height: 1024,
             // Web 查看器/人类客户端的缺省工具组。
             //
-            // **历史教训（保留备查）**：这份缺省曾经少了 `changeset` 组 ✗（真机验收抓到的）：
-            // 查看器已经有「变更集」面板，而组不在缺省里 ⇒ 点「开始变更集」只会得到
             // 「**未知工具 begin_changeset（当前 profile 未启用或不存在）**」✗ ——
             // **界面做了、工具没放行**，正是本项目"内核/工具先行"纪律要防的事。
             // `Changeset` 在现行常用集里，这一类回归不会重演（有测试钉死）。
@@ -174,16 +172,13 @@ impl Default for HttpOptions {
             profiles: Profile::DEFAULT.to_vec(),
             max_connections: 64,
             push_interval_ms: 25,
-            // **默认关** ✗（用户裁定 ✓）—— serve 侧判据 `serve-watch-ws.mjs` 的**负对照**靠它 ✓。
             watch: false,
             rewrite_blob_urls: true,
             // 默认指向仓库内 `wasm-bindgen --target web` 的输出目录（相对当前工作目录）。
             wasm_dir: Some(PathBuf::from("crates/yanshi-wasm/pkg")),
             brand_dir: Some(PathBuf::from("assets/brand")),
             medium_dir: Some(PathBuf::from("assets/mediums")),
-            // 门面是**构建产物** ✓（与 `crates/yanshi-wasm/pkg` 同一性质 ✓）⇒ 缺省指向 target 里那份 ✓。
             assets_dir: Some(PathBuf::from("assets")),
-            // 缺省不是用户给过的 ⇒ `false`（`parse_args` 在 CLI / 环境变量给值时才置 `true` ✓）。
             assets_dir_explicit: false,
             cache_bust: None,
             export_viewer_html: None,
@@ -227,16 +222,10 @@ impl HttpOptions {
                 "--no-mediums" => options.medium_dir = None,
                 "--no-brand" => options.brand_dir = None,
                 "--root" => options.root = Some(value_of("--root")?.into()),
-                // **★ GPU 模式 ✓ ★**（第 606 轮 ✓；**部署矩阵 ＋ GPU 优先决策 ✓**）：
-                // auto（默认）⇒ GPU 优先 ＋ 不可用则 CPU ✓；on ⇒ 要求 GPU ✓；off ⇒ 人为强制 CPU ✓。
-                // **⚠️ 现状 ✗**：**还没有 GPU 后端 ⇒ 任何模式的实际后端都是 cpu ✓**；
                 // **∴ `/health` 会如实报出 `gpu_mode` 与 `render_backend` ✗ ⇒ 不撒谎 ✓**。
                 "--export-viewer-html" => {
                     options.export_viewer_html = Some(value_of("--export-viewer-html")?.into());
                 }
-                // **★ `--cache-bust` ✗ ★**（第 408 轮 ✓）：**一传 ⇒ 全部缓存失效** ✓
-                //   **∴ 两种写法都支持 ✗**：`--cache-bust`（**自动用时间戳 ✓）
-                //     ＋ `--cache-bust=<token>`（**用你给的 ✓）
                 "--cache-bust" => {
                     options.cache_bust = Some(String::new()); // 空串 ⇒ 启动时补时间戳
                 }
@@ -248,10 +237,7 @@ impl HttpOptions {
                     if !matches!(mode.as_str(), "auto" | "on" | "off") {
                         return Err(format!("--gpu 只接受 auto／on／off（收到 {mode}）"));
                     }
-                    // **★ 同步告知渲染层 ✗ ★**（**第 461 轮 ✓；**目标第 7 条 ✓）：
-                    //   **∴ 为什么 ✗**：**`GPU_MODE` **只在本 crate 内被读**✗
                     //     ⇒ **∴ 而**渲染在 `yanshi-render`** ✓
-                    //       ⇒ **∴ 所以**：**`--gpu off` **必须**同时告诉它** ✓ ★**** ✓✓
                     yanshi_render::set_gpu_disabled(mode == "off");
                     let _ = GPU_MODE.set(mode);
                 }
@@ -285,15 +271,11 @@ impl HttpOptions {
                 other => return Err(format!("未知参数 {other}")),
             }
         }
-        // **★ 构建期导出路径 ✓ ★**（第 636 轮 ✓）：**∴ 它**不改服务端行为 ✗**
-        //（**∴ 只有显式给参数才走 ✓**）⇒ **∴ 写完即退出 ✓**，**不启动监听 ✓**。
         if let Some(path) = options.export_viewer_html.as_ref() {
             std::fs::write(path, crate::viewer::page_with_read_tools())
                 .map_err(|error| format!("写静态页失败 {path:?}：{error}"))?;
             std::process::exit(0);
         }
-        // **优先级：CLI > 环境变量 > 缺省 `"assets"`** ✓ —— 环境变量只在 CLI
-        // 既没给 `--assets-dir`、也没给 `--no-assets` 时生效 ✓。
         if !assets_dir_from_cli {
             if let Ok(env_dir) = std::env::var("YANSHI_ASSETS_DIR") {
                 if !env_dir.is_empty() {
@@ -537,8 +519,6 @@ impl Drop for ServerHandle {
 /// **放在这里** ✓：`--version` 与健康接口**共用同一个字符串** ✓ ⇒ 两边永远一致 ✓（否则又会出现
 /// "`--version` 说的和接口说的不一样"✗ 这种最让人怀疑自己眼睛的问题 ✓）。
 pub fn build_identity() -> String {
-    // **报产品名而不是 crate 名** ✓：crate 叫 `yanshi-http` ✓，而用户认的是 **Yanshi** ✓
-    //（第一版打出来是 `yanshi-http 0.1.0` ✓ —— 那会让人以为装错了东西 ✗）。
     format!(
         "yanshi {} (commit {}, built {})",
         env!("CARGO_PKG_VERSION"),
@@ -558,34 +538,17 @@ pub fn build_short() -> String {
 
 /// 启动服务（`bind` 支持端口 0，便于测试）。
 pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
-    // **★ 存下 `--cache-bust` ✗ ★**（第 408 轮 ✓）：**SW 路由**拿不到 options**✗
-    //   ⇒ **∴ 所以**在这里**存一次**✗ ⇒ **∴ 于是**路由能算缓存名后缀** ✓
-    //     **∴ 空串 ⇒ **启动时**取时间戳** ✗ ⇒ **∴ 每次运行**都换缓存名** ✓ ★**** ✓✓
-    // **∴ 只有**真的传了**才设置 ✗**（第 409 轮 ✓ 实测修 ✓）：
-    //   **∴ 原来的写法 ✗**：`unwrap_or_default()` ⇒ **∴ `None` **也变成**空串**✗
-    //     ⇒ **∴ 于是** `cache_bust_suffix()` **以为**用户传了 `--cache-bust`** ✓
-    //       ⇒ **∴ 于是**「**不带参数**」也带上时间戳**✗ ⇒ **∴ 默认行为**被改变** ✓ ★**** ✓✓
-    //   **∴ 修法 ✗**：**只在 `Some` 时设置**✗ ⇒ **∴ 于是** `CACHE_BUST.get()` **返回 `None`** ✓
-    //     ⇒ **∴ 默认（**不传 ✓）**缓存名**不加后缀** ✓ ★**** ✓✓
     if let Some(token) = options.cache_bust.clone() {
         let _ = CACHE_BUST.set(token);
     }
     let settings = DocumentSettings::default();
-    // **同一个「资产目录」被两处读，而只有一处解析过** ✓（缺陷 F ✓ 本机实测 ✓）：
     //   工具层走 `resolve_assets_dir` ⇒ 换工作目录启动也找得到资产 ✓；
     //   而 `GET /brand/*`、`/brush-previews/*`、`/textures/*`、`/fonts/*` **直接读**
-    //   `options.assets_dir` / `options.brand_dir` ⇒ 那还是**相对当前工作目录**的缺省值 ✗
-    //   ⇒ **∴ 在仓库外启动 ⇒ 查看器的品牌图、全部笔刷缩略图、全部纸纹静默 404** ✗
-    //     （浏览器只留一行 console，创作者看不出「素材区为什么是空的」⇒ 本库唯一的对手 ✓）。
-    // 修法：把解析结果**写回 `options`** ⇒ 两处读同一个绝对路径 ✓（不再两套口径 ✓）；
-    // 品牌与介质目录跟着资产根走，**只在仍是缺省值时**替换 ⇒ 不覆盖用户显式 `--brand-dir` ✓。
     let (assets_resolved, assets_note) = yanshi_server::service::resolve_assets_dir(
         options.assets_dir.clone(),
         options.assets_dir_explicit,
     );
     yanshi_server::diagnostics::log_line(format!("  {assets_note}"));
-    // **给了资产路径却找不到 ⇒ 启动失败** ✓（B3，与 MCP 同规则 ✓）；
-    // `--no-assets`（`assets_dir` 为 `None`）显式不要资产时允许 `None` ✓。
     if options.assets_dir.is_some() && assets_resolved.is_none() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -595,10 +558,6 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
     if options.assets_dir.is_some() {
         options.assets_dir = assets_resolved.clone();
     }
-    // **⇒ 与 `HttpOptions::default()` 比，而不是与字面量比** ✅（第 1122 轮，质量修正）：
-    //   ⇒ 原来写的是 `PathBuf::from("assets/brand")` ⇒ **缺省值一变就静默失效** ✗
-    //     （比较恒假 ⇒ 品牌/介质目录**不再跟随资产根** ⇒ 又回到"仓库外启动 404"那个缺陷 ✓）
-    //   ⇒ 现在从 `Default` 取 ⇒ **缺省值改了这里跟着改** ✓（单一来源 ✓）
     let defaults = HttpOptions::default();
     for (dir, sub, default) in [
         (&mut options.brand_dir, "brand", defaults.brand_dir.clone()),
@@ -612,9 +571,6 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
             *dir = assets_resolved.as_ref().map(|root| root.join(sub));
         }
     }
-    // **P-13：写锁冲突不回退内存** ✓（与 MCP 的 `Server::new` 同规则 ✓）——
-    // `Conflict` 只能出自写锁 ⇒ 第二进程直接启动失败，让调用方看见 ✓；
-    // 其它失败仍回退内存（旧行为 ✓）。
     let workspace = match &options.root {
         Some(root) => match Workspace::with_file_store(root.clone(), settings.clone()) {
             Ok(workspace) => workspace,
@@ -631,7 +587,6 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
     // **内置纹理目录接进工具层** ✓ ⇒ `list_textures` 会同时报内置与缓存 ✓，
     // 而 MCP 与查看器**都**经工具层 ✓ ⇒ 两边一致 ✓（用户那条硬要求 ✓）。
     .with_assets_dir(assets_resolved);
-    // **启动即记一行** ✓：`--bind 0.0.0.0` 这种部署细节、
     // 以及"这是哪个 commit"——都从这一刻起进环形缓冲 ✓，随诊断包一起交出去 ✓。
     yanshi_server::diagnostics::log_line(format!(
         "yanshi-serve 启动：{}｜bind={}｜root={}｜profiles={:?}｜assets_dir={:?}",
@@ -650,7 +605,6 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
         options.assets_dir,
     ));
     let registry = ToolRegistry::with_profiles(&options.profiles);
-    // **登记表的共享句柄要在工作区进锁之前拿到** ✓（同一张表 ✓，见 `ServerState::inflight` ✓）。
     let inflight = Arc::clone(workspace.inflight());
     let state = Arc::new(ServerState {
         workspace: Mutex::new(workspace),
@@ -680,9 +634,6 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
                 >= accept_state.options.max_connections
             {
                 let mut stream = stream;
-                // **写超时也护住 503 这条路** ✓（审计 P1-N1）：拒绝响应虽小 ✓，
-                // 但 accept 线程是**单线程**的 ✓ —— 一个"只发请求不读响应"的客户端
-                // 卡在这次 write 上 ⇒ 后续所有连接都进不来 ✗ ⇒ 整站拒绝服务 ✗。
                 stream
                     .set_write_timeout(Some(std::time::Duration::from_secs(10)))
                     .ok();
@@ -715,13 +666,6 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream) -> std::io::Res
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(30)))
         .ok();
-    // **响应补写超时** ✓（第三方审计 P1-N1）：此前**全仓没有任何 set_write_timeout** ✓
-    // —— 请求体读完后读超时从此不再起作用 ✓，客户端只要**停止读 socket** ✓，
-    // 处理线程就**永久阻塞在 write 上** ✗：max_connections（缺省 64）个慢读连接
-    // ＝ 整站拒绝服务 ✗，且攻击者保持不关就**无限期持续** ✗。
-    // 语义：单次 write 超过 10 秒即视为对端不读 ⇒ 按写失败走现有 `?` 路径关闭连接 ✓，
-    // 连接槽随之回收 ✓（无需新增状态；WS 升级后同一条 socket ⇒ 推送写同样受护 ✓）。
-    // 配套判据（transport 形态）：开满 64 个只发请求不读响应的连接 ⇒
     // 第 65 个 `GET /health` 必须在写超时窗口内拿到 200（旧行为：永久 503）。
     stream
         .set_write_timeout(Some(std::time::Duration::from_secs(10)))
@@ -737,14 +681,7 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream) -> std::io::Res
         };
         state.requests.fetch_add(1, Ordering::Relaxed);
         if request.is_websocket_upgrade() {
-            // ★ **WS 升级后不该继承 HTTP 的空闲读超时 ✗** ★**（外部复测 QY-D05 ✓）
             //
-            // **∴ 他们实测 ✓**：**∴ 空闲连接 3/3 在 **30.016～30.026 秒**✗ 收到 **TCP EOF ✗
-            //   而**没有 close 帧** ✓** ⇒ **∴ 而**页面显示「已断开」＋ 重连 ✓
-            // **∴ 根因 ✓**：**∴ `:511` 给 TCP 流设了 30 秒**读超时**✗**（**∴ 为 HTTP keep-alive ✓**）
-            //   ⇒ **∴ 而**升级到 WS 时**把同一条流**交给 `handle_websocket`✗ ⇒ **∴ 超时**没清**✗** ✓
-            // **∴ 所以 ✓**：**∴ 清掉它 ✗** ⇒ **∴ WS 自己负责**心跳／失活**✗**（**∴ 协议层 ping/pong ✓**）
-            // **∴ 而**读超时是 **socket 级**✗ ⇒ **∴ 两侧共享 ✓ ⇒ **∴ 清一次就够 ✓** ✓
             writer.set_read_timeout(None).ok();
             return handle_websocket(state, request, writer, reader);
         }
@@ -815,8 +752,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     // 效果目录（只读）：给查看器/客户端列出**内核支持**的调整与滤镜名。
-    // 之所以不给参数默认值：默认值由内核在缺参时决定，抄一份到别处必然与内核漂移 ✗；
-    // 调用方不传 params 即得到内核默认值，随后用 `list_effects` 读回实际生效的参数 ✓。
     // 设计未规定该端点（10.2 只规定了工具），属于查看器所需的只读支撑接口，已记录在实现说明。
     if path == "/api/effects" {
         if method != "GET" {
@@ -848,13 +783,7 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
             _ => method_not_allowed(request, "GET, POST"),
         };
     }
-    // **工程包导入** ✓：浏览器把用户电脑上的 `.yanshi` **字节**交给服务端 ✓。
     //
-    // **为什么必须在 `strip_prefix("/api/documents/")` 之前** ✗：那条前缀路由会把
-    // `/api/documents/import` 当成"文档 id 叫 import" ✓ ⇒ 走到 `document_summary` ✗
-    //（GET 200/404、POST 405），表现为"导入路由不存在" ✓。
-    // 这不是假想的坑 ✓：本项目已经因为"两条路由前缀互相遮蔽"翻过一次车 ✓
-    // ⇒ 这里同时用注释与判据把它钉住 ✓（判据里有一条正对着它 ✓）。
     if path == "/api/documents/import" {
         return match method {
             "POST" => import_document(state, request),
@@ -866,15 +795,10 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
             // **`GET /api/tools` = 工具清单** ✓（本轮补 ✓）。
             //
             // **为什么必须有** ✗：外部绘画 agent 实测——HTTP 侧**没有**任何工具清单 ✓、
-            // `docs/tools.md` 是设计散文（没有参数表 ✗）⇒ 它只能去读 **11,834 行** `tools.rs` 拿参数名 ✗；
             // 而同一个引擎的 MCP `tools/list` **明明有**全部工具的清单 ✓
-            // ⇒ 这是"Web 与 MCP 不一致"里最贵的一条 ✓。
             // （两级帮助：清单只发一句话摘要 + 裁剪版参数面，完整契约走 `yanshi_help` 或
             // `GET /api/tools/{name}`。）
-            // **清单与 MCP 逐字相同** ✓：都调 `ToolRegistry::tools_list_json` ✓（在 yanshi-server 里 ✓）
-            // ⇒ **一处定义、两处使用** ✗（各写一份必然漂移 ✓）。
             "GET" => match tools_list_query(request) {
-                // 查询参数非法是调用方错误 ⇒ 400 并说清原因（不静默忽略）。
                 Ok(query) => Response::json(200, &state.registry.tools_list_filtered(&query)),
                 Err(response) => response,
             },
@@ -883,8 +807,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     // **诊断包** ✓（P0 事故复盘：事发时柜台是空的 ✗）—— 采集实现与 MCP 工具**同一份** ✓
-    //（`yanshi_server::diagnostics::collect` ✓）⇒ 包内条目不会漂移 ✓。
-    // **只读** ✓：viewer 令牌也能取 ✓（出事了却只有 owner 能取证 = 没有取证能力 ✓）。
     if path == "/api/diagnostics" {
         return match method {
             "GET" => diagnostics_route(state, request),
@@ -909,9 +831,7 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
             _ => method_not_allowed(request, "GET, POST"),
         };
     }
-    // **`/assets-index.json`：前端 `list_assets` / `list_textures` 读的索引** ✓。
     // 必须**在服务端生成**：它原来只由 `scripts/pwa-sync-viewer.mjs` 写进 `web/`，
-    // 而 `yanshi-serve` 不托管 `web/` ⇒ 两个端点一直走 501 `index_missing` ✓。
     if path == "/assets-index.json" {
         return match method {
             "GET" => assets_index(state),
@@ -928,20 +848,12 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     if let Some(file) = path.strip_prefix("/samples/") {
-        // **示例画面** ✓（随仓库发布 ✓）：换一台机器也能打开示例看到内容 ✓。
-        // 用**白名单**而不是拼路径 ✓（与品牌资源同一考虑 ✓）。
         let file = decode_asset_segment(file);
         return match method {
             "GET" => sample_asset(&file),
             _ => method_not_allowed(request, "GET"),
         };
     }
-    // **★ `/palettes/` 静态路由 ✗ ★**（2026-11-05 实测 ✓）：
-    //   **∴ 症状 ✗**：C/S 客户端渲染时 `api-local.js` 的 `list_palette_colors` 会
-    //     `fetch("/palettes/<name>")` ✓，而服务端**没有这条路由** ✗ ⇒ 404
-    //     ⇒ 日志 `错误 palette_not_found：open-color.json ⇒ HTTP 404` ✓、调色板面板空 ✓
-    //     （`list_palette_colors` 的 API 本身是好的 ✓ —— 只有这条**直取文件**的路缺 ✓）。
-    //   **∴ 与 `/textures/`、`/fonts/`、`/mediums/` 同一形状** ✓（资产根就是 `--assets-dir` ✓）。
     if let Some(file) = path.strip_prefix("/palettes/") {
         let file = decode_asset_segment(file);
         return match method {
@@ -950,8 +862,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     if let Some(file) = path.strip_prefix("/textures/") {
-        // **纹理缩略图** ✓（目标 (b) ✓）：界面里要显示预览 ✓，
-        // 而浏览器不能直接读服务器上的文件 ✓ ⇒ 得像介质那样**由服务端发** ✓。
         let file = decode_asset_segment(file);
         return match method {
             "GET" => texture_asset(state, &file),
@@ -959,12 +869,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     if let Some(file) = path.strip_prefix("/showcase/") {
-        // **★ 作品展示图 ✓ ★**（2026-10-16 ✓）：页面上那四幅德加习作 ✓ ——
-        //   **∴ 为什么必须由服务端发 ✗**：它们是**随版本走的资产** ✓（`assets/showcase/` ✓），
-        //     而**浏览器读不到服务器上的文件** ✓ —— 与 `/textures/`、`/fonts/`、`/mediums/` **同一形状** ✓。
-        //   **∴ 我踩过的坑 ✗**：第一版我只把图放进静态站目录（`web/` ✓）⇒
-        //     **服务端渲染的首页里那四张图全 404** ✗（`web/` 是**导出产物** ✓、不在服务端的资产树里 ✓）
-        //     ⇒ **∴ 判据现在会**真的去 fetch 这四个 URL**✗**（`scripts/tool-showcase-assets.mjs` ✓）✓。
         let file = decode_asset_segment(file);
         return match method {
             "GET" => showcase_asset(state, &file),
@@ -972,8 +876,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     if let Some(file) = path.strip_prefix("/fonts/") {
-        // **★ 预置字体（字体方案 Phase 2）★**：`@font-face` 的 `src: url("/fonts/…")` 由服务端发 ✓
-        // （**∴ 浏览器读不到服务器上的文件 ✓) —— 与 `/textures/`、`/mediums/` **同一形状** ✓。
         let file = decode_asset_segment(file);
         return match method {
             "GET" => font_asset(state, &file),
@@ -981,7 +883,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     if let Some(file) = path.strip_prefix("/mediums/") {
-        // 笔刷介质插件（设计 11.1）：宿主实例化 wasm 插件时来取 ✓。
         let file = decode_asset_segment(file);
         return match method {
             "GET" => medium_asset(state, &file),
@@ -997,7 +898,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     if let Some(file) = path.strip_prefix("/brushes/") {
-        // **`.myb` 文本** ✓（浏览器拿它喂门面 ✓）—— 与 `/mediums/` **同一条白名单规矩** ✓。
         let file = decode_asset_segment(file);
         return match method {
             "GET" => brush_text_asset(state, &file),
@@ -1014,14 +914,10 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
     // 浏览器默认来取 favicon：SVG 走 icon-light（512 viewBox，缩到 16px 依然清晰），
     // PNG/ICO 走 assets/brand/png 里预先渲染好的尺寸。
     // **离线优先 PWA 的两条路由**（目标 (A)① 第一步）：
-    //  `/service-worker.js` ⇒ 缓存外壳 ⇒ **服务端不在时页面仍能打开**；`/manifest.webmanifest` ⇒ 可安装。
     if path == "/service-worker.js" {
         return match method {
             "GET" => {
                 // **注入构建标识** ✓（`build.rs` 已把 commit 编进来 ✓ ⇒ 新构建 ⇒ 新缓存名 ✓）。
-                // **★ 后缀来自 `--cache-bust` ✗ ★**（第 408 轮 ✓）：
-                //   **∴ 传了它 ✗** ⇒ **∴ 缓存名**带唯一后缀** ⇒ **∴ 浏览器**必然重装外壳** ✓
-                //     ⇒ **∴ 于是**「**改了代码却看不出变化**」**不再可能** ✓ ★**** ✓✓
                 let build_id = format!("{BUILD_ID}{}", cache_bust_suffix());
                 let body = SERVICE_WORKER_JS.replace("__BUILD_ID__", &build_id);
                 Response::bytes(200, "text/javascript; charset=utf-8", body.into_bytes())
@@ -1030,8 +926,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
             _ => method_not_allowed(request, "GET"),
         };
     }
-    // **(A)①：拆出来的两个资产必须有**可路由的 URL** ✓** —— 否则它们只是"编译进二进制"✗，
-    // SW 也就**无法把它们作为独立资源预缓存** ✗（**离线外壳的完整性靠这个** ✓）。
     if path == "/viewer.css" {
         return match method {
             "GET" => Response::bytes(
@@ -1052,8 +946,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
             _ => method_not_allowed(request, "GET"),
         };
     }
-    // **★ `/i18n.js`（NEW-H1 瘦身的双语词表）**：与 `/viewer-app.js` 同一口径 ✓
-    //   —— **由同一个二进制内嵌发**（`include_str!` ✓）⇒ 页面的 script src 都是同源自包含 ✓。
     if path == "/i18n.js" {
         return match method {
             "GET" => Response::bytes(
@@ -1064,9 +956,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
             _ => method_not_allowed(request, "GET"),
         };
     }
-    // **★ 过程视频三份资产（本轮瘦身外链）**：与 `/i18n.js` 同一口径 ✓
-    //   —— 页面以 `<script src=>` 按 mp4→webm→timelapse 顺序引用它们（传统脚本、文档序执行 ✓），
-    //   SW 把它们列进外壳预缓存 ⇒ 服务端与离线两种部署都拿得到 ✓。
     if path == "/mp4-lite.js" {
         return match method {
             "GET" => Response::bytes(
@@ -1097,7 +986,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
             _ => method_not_allowed(request, "GET"),
         };
     }
-    // **★ C/S 本地渲染模式**：`api-local.js` + `store.js` 是 PWA 本地 API 的实现，
     //   C/S 前端在"关闭服务器渲染"时复用它们（`callTool` 走本地 WASM）。
     //   与 `viewer-app.js` 同样内嵌，保證单二进制部署。
     if path == "/api-local.js" {
@@ -1120,23 +1008,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
             _ => method_not_allowed(request, "GET"),
         };
     }
-    // **★ `brush-local.js` 也必须在这里**✗ ★**（第 384 轮 ✓；**实测根因 ✓）：
-    //   **∴ 症状 ✗**：**判据**落笔**永远画不出墨**✗（**在线也一样 ✓）**：
-    //     **∴ `brush_tool` 返回 `stroke_failed`**✗
-    //       ⇒ **∴ `reason = "Failed to fetch dynamically imported module: /brush-local.js"`** ✓
-    //         ⇒ **∴ 于是** `import("/brush-local.js")` **404** ✓
-    //           ⇒ **∴ 落笔链路**第一步就断** ✓ ★**** ✓✓
-    //   **∴ 为什么以前没暴露 ✗**：**它**走的是**磁盘 `--assets-dir assets`**✗
-    //     ⇒ **∴ 而** `assets/brush-local.js` **不存在** ✓
-    //       ⇒ **∴ 于是** 404** ✓
-    //         ⇒ **∴ 而** PWA（**Cloudflare ✓）**有它**✗ ⇒ **∴ 所以**只有**服务端模式**中招** ✓ ★**** ✓✓
-    //   **∴ 修法 ✗**：**与 `api-local.js`／`store.js` **同样内嵌**✗
-    //     ⇒ **∴ 于是**单二进制部署**也带上它** ✓ ★**** ✓✓
-    //   **∴ 两面（**AGENTS.md 第 3 条 ✓）★**：
-    //     **∴ 收益 ✗**：**服务端模式**终于能落笔**✗ ⇒ **∴ 内核路径**可用** ✓**** ✓✓
-    //     **∴ 代价 ✗**：**二进制**多约 6 KB**✗（**∴ 可忽略 ✓）
-    //       ＋ **∴ 且**：**`crates/yanshi-http/assets/brush-local.js` **必须与 `web/` 同步** ✗
-    //         ⇒ **∴ 否则**两边漂移** ✓ ⇒ **∴ 所以**要**加一条判据守住** ✓ ★**** ✓✓
     if path == "/brush-local.js" {
         return match method {
             "GET" => Response::bytes(
@@ -1170,11 +1041,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
         };
     }
     if let Some(id) = path.strip_prefix("/api/documents/") {
-        // **关闭与删除是两件事，所以是两条路** ✗（产品负责人要的是**真删** ✓）：
-        // `POST /api/documents/<id>/close` ⇒ 只放下内存 ✓（磁盘上还在 ✓，再打开就回来 ✓）；
-        // `DELETE /api/documents/<id>?confirm=<id>` ⇒ **不可逆地删掉磁盘上的文档目录** ✓。
-        // 以前 `DELETE` 走的是**关闭** ✓ —— 那正是"子 agent 报成 bug"的那条 ✓：
-        // 一个方法名叫 DELETE 却只关内存 ✓，谁都读不出这个语义 ✓ ⇒ 现在各归各位 ✓。
         if let Some(id) = id.strip_suffix("/close") {
             return match method {
                 "POST" => close_document(state, request, id),
@@ -1228,7 +1094,6 @@ fn health(state: &ServerState, request: &Request) -> Response {
         expected_api_key().as_deref(),
         provided_api_key(request).as_deref(),
     ) {
-        // **不许静默少报字段** ✓：说清为什么少报、怎么取完整信息 ✓。
         return Response::json(
             200,
             &json!({
@@ -1282,93 +1147,36 @@ fn health(state: &ServerState, request: &Request) -> Response {
                     )
                 })
                 .collect::<serde_json::Map<_, _>>(),
-            // **位图缓存的命中率** ✓（第 93 轮 ✓，纯观测 ✓）—— tile 缓存与它**是两套** ✓
-            //（前者缓存"渲染出的 tile"✓，后者缓存"解码后的位图"✓）⇒ **∴ 要分开看** ✓。
             // ⚠️ 教训 ✓：**`json!` 里不能写语句块** ✗（`unexpected end of macro invocation` ✓）⇒ **∴ 照 `cache_stats` 写成函数调用** ✓。
             "bitmap_cache": bitmap_cache_stats(state),
-            // **∴ 区域字节缓存的计数 ✗**（**∴ 给判据一个**与机器无关**的复用读数 ✓）★
             "region_cache": region_cache_stats(state),
             "below_reuse": below_reuse_count(state),
-            // below 的另外两个累计读数（第 342 轮，纯观测）：只有 below_reuse 时，
             // 判据分不清「真的没命中」与「没走 below 路径」。
             "below_missing": below_missing_count(state),
             "below_wanted": below_wanted_count(state),
-            // **`by_sig` 分组数与峰值**（第 254 轮，纯观测）。
             "below_groups": below_groups_count(state),
             "below_groups_peak": below_groups_peak_count(state),
-            // **★ 渲染后端必须**如实报出** ✓ ★**（第 602 轮 ✓；**部署矩阵 ＋ GPU 优先决策 ✓**）：
-            // **∴ 现在**没有 GPU 后端 ✗**（**∴ 全部走 CPU ✓**）⇒ **∴ 这里**永远**如实写 `cpu` ✓**
-            // **★ 而**"**环境有没有 GPU**"**是另一个问题**✗ ⇒ **∴ 见下面的 `gpu_probe` ✓ ★**
-            //（**∴ 不许因为"用户要求 GPU 优先"就写成 `gpu` ✗** —— **∴ 那是撒谎 ✓**）。
             // **∴ 将来加 GPU 后端时 ✓**：**把这两行改成**从实际后端读**✗**（**如 `renderer.backend()` ✓**），
-            // **并**在 `--gpu=off` 时仍报 `cpu` ✓****。
-            // **★★ 第 258 轮我犯的错（**如实记 ✓）★★**：
-            //   **∴ 我**把这两行**改成**由 `gpu_probe()` 决定**✗
             //     ⇒ **∴ 于是**：`render_backend` **报了 `gpu`** ✓
-            //       ⇒ **★ 而**渲染**实际仍然**是纯 CPU** ✗ ⇒ **∴ 那**是**一个新的撒谎** ✓ ★**** ✓✓
-            //         （**∴ 目标第 7 条：**不许假装用了 GPU** ✓）
-            //   ⇒ **★ 所以**：**我**把「**假的没有**」换成了「**假的有**」**✗
             //     ⇒ **∴ 已**改回**：**`render_backend` **只报**真实后端** ✓ ★**** ✓✓
             //
-            // **∴ 正确的分工 ✗ ★**：
             //   **∴ `render_backend` ✗**：**渲染**真的用了什么**✗
-            //     ⇒ **∴ 现在**只有 CPU** ⇒ **∴ 必须**恒为 `cpu`** ✓（**∴ 直到**GPU 后端真的接上 ✓）** ✓✓
-            //   **∴ `gpu_probe` ✗**：**环境**有没有 GPU**✗（**∴ 那**是**探测结果** ✓）
             //     ⇒ **∴ 与 `render_backend` **分开报** ✓**** ✓✓
-            // **★ 第 323 轮：**改成**动态读取** ✗ ★**（**目标第 7 条 ✓）：
             //   **∴ 它**读的是 `yanshi-render` 的**进程级记录点**✗
-            //     ⇒ **∴ 而**那个记录点**只在**真的走完 GPU 路 ＋ 逐位核对通过**后才被设成 `gpu`** ✓
             //       ⇒ **★ 所以**：**`render_backend` **不可能**假装** ✓ ★**** ✓✓
-            //   **∴ 没有 `gpu` feature 时 ✗**：**记录点**恒为 `cpu`** ✓
-            //     ⇒ **∴ 于是**：**默认构建**仍报 `cpu`** ✓（**∴ 与**引入 GPU 前**一致 ✓）** ✓✓
-            //   **∴ 小输入时 ✗**：**规模不够 ⇒ 走 CPU**✗ ⇒ **∴ 记录点**也是 `cpu`** ✓
-            //     ⇒ **∴ 于是**：**它**如实反映**这一次**实际用了什么** ✓**** ✓✓
             "render_backend": yanshi_render::last_backend().as_str(),
             "gpu_probe": {
                 "available": gpu_probe().0,
                 "reason": gpu_probe().1,
             },
-            // **★ 名字要说实话 ✗ ★**（**第 463 轮 ✓；**第 446 轮发现 ✓）：
-            //   **∴ 原来的错 ✗**：**字段名叫 `gpu_unavailable_reason`**✗
-            //     ⇒ **∴ 而**它在**GPU **可用时**也写内容** ✓
-            //       （**∴ 如** `adapter:Gl:IntegratedGpu:…:device=true` ✓）
-            //         ⇒ **∴ 于是**：**读者**会**误以为 GPU 不可用** ✓ ★**** ✓✓
-            //   **∴ 现在 ✗**：**新增 `gpu_adapter_note`**✗（**它**是**能力描述** ✓）
-            //     ＋ **∴ 而**第 466 轮**6 个脚本已迁到新名**✗
-            //       ⇒ **∴ 于是**：**弃用别名**已删除** ✓
-            //         ＋ **∴ 收益**：**字段不再重复** ✗ ＋ **∴ 语义**唯一** ✓
-            //           ＋ **∴ 代价（**如实 ✓）✗**：**外部消费者**若读旧名**会**取不到** ✓
-            //             ⇒ **∴ 而**那是**一次**有意的破坏性改名** ✓（**∴ 已入档 ✓）★**** ✓✓
             "gpu_adapter_note": gpu_probe().1,
-            // **★ §6.3 的 ④ ✗ ★**（第 35 轮 ✓）：**必须报出**后端 ＋ 最大通道差**✗
-            //   **∴ 而**这里**没有 GPU** ✗ ⇒ **∴ 没有比较发生过 ✓**
-            //     ⇒ **★ 所以 `max_channel_delta` 报 `null` ✗**（**不是 0 ✓）**★**
-            //       **∴ 用 0**会**撒谎**✗（**它**读起来像"**比过且一致 ✓"）** ✓✓
-            // **★ §6.3 的 ④：**报出后端 ＋ `max_channel_delta`** ✗ ★**（第 292 轮 ✓）：
-            //   **∴ 以前**恒为 `null`**✗（**∴ 对 —— **因为**从没比过** ✓）
-            //     ⇒ **∴ 现在**：**`--features gpu` ＋ 有适配器时**真的跑一次自检**✓
-            //       ⇒ **∴ 于是**：**报出**真实的通道差**（**∴ 0 表示逐位相同 ✓）** ✓✓
-            //   **∴ 而**没有 feature 时 ⇒ **∴ 仍然 `null`** ✗
-            //     ⇒ **∴ 那**是**诚实的**（**∴ 因为**确实没比过 ✓）** ✓✓
-            // **★ `max_channel_delta` **只**反映**渲染路** ✗ ★**（**第 451 轮 ✓；**目标第 4 条 ✓）：
-            //   **∴ 原来 ✗**：**它**永远来自**自检**✗（**`gpu_selfcheck_delta()` ✓）
-            //     ⇒ **∴ 于是**：**没渲染时**也报 `0`**✗
-            //       ⇒ **∴ 判据**读成**「**恒 0 冒充**」** ✓
-            //         ⇒ **∴ 而**那**正是**目标第 4 条**禁止的** ✓
-            //   **∴ 现在 ✗**：**它**只反映**渲染路**真的比过**的差值**✗
-            //     ⇒ **∴ 没比过 ⇒ `null`** ✓（**∴ 那就是**判据要的** ✓）
-            //       ＋ **∴ 自检的差值**另立字段**（**`selfcheck_max_channel_delta` ✓）★**** ✓✓
             "max_channel_delta": render_delta_json(),
-            // **★ 主机侧分段计时 ✗ ★**（**第 498 轮 ✓）
             //   **∴ 为什么放这里 ✗**：**判据与测量工具**只用 REST** ✓
-            //   **∴ 语义 ✗**：**`gpu_stage_calls` ＝ 0 ⇒ **四个数都不可读**** ✓
-            //     （**∴ 不许**把 0 当成"没花时间" ✓）★
             "gpu_stage_upload_us": stage_timing_json()["upload_us"].clone(),
             "gpu_stage_submit_us": stage_timing_json()["submit_us"].clone(),
             "gpu_stage_readback_us": stage_timing_json()["readback_us"].clone(),
             "gpu_stage_verify_us": stage_timing_json()["verify_us"].clone(),
             "gpu_stage_gpu_us": stage_timing_json()["gpu_us"].clone(),
-            // **∴ GPU 侧拷贝（**第 246 轮 ✓）✗ —— **∴ 它**不并进上面几段**（**不能相加 ✓）★
             "gpu_stage_copy_us": stage_timing_json()["copy_us"].clone(),
             "gpu_stage_calls": stage_timing_json()["calls"].clone(),
         "verified_blobs": stage_timing_len(),
@@ -1376,8 +1184,6 @@ fn health(state: &ServerState, request: &Request) -> Response {
             "max_channel_delta_note": gpu_selfcheck_note(),
             // **∴ `gpu_mode` ＝ 请求的模式 ✗；`render_backend` ＝ 实际后端 ✓**（分开报 ✓）。
             "gpu_mode": GPU_MODE.get().cloned().unwrap_or_else(|| "auto".to_owned()),
-            // **降级要可见** ✓（真实用户报的第 2 条 ✓）：9p/NFS 上 fsync 不被支持 ✓
-            // ⇒ blob 仍写得进去 ✓，但**掉电安全没有保证** ✓ ⇒ 这一项就让使用者看得见 ✓。
             "blob_fsync": if state
                 .workspace
                 .lock()
@@ -1479,8 +1285,6 @@ fn below_wanted_count(state: &ServerState) -> serde_json::Value {
 fn gpu_adapter_probe() -> (bool, String) {
     fn block_on<F: std::future::Future>(fut: F) -> F::Output {
         use std::task::{Context, Poll};
-        // **∴ 用标准库的 no-op waker ✗**（**第 266 轮 ✓；**clippy `manual_noop_waker` ✓）：
-        //   **∴ 我**原来手写了一个 `Wake` 实现**✗ ⇒ **∴ 而** `Waker::noop()` **已足够** ✓**** ✓✓
         let waker = std::task::Waker::noop();
         let mut cx = Context::from_waker(waker);
         let mut fut = Box::pin(fut);
@@ -1495,11 +1299,6 @@ fn gpu_adapter_probe() -> (bool, String) {
     match block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
         Ok(a) => {
             let info = a.get_info();
-            // **★ 再要一个**设备** ✗ ★**（第 270 轮 ✓）：
-            //   **∴ 为什么 ✗**：**adapter** 只说明**有可用 GPU** ✗
-            //     ⇒ **∴ 而**要**真的能算**✗ ⇒ **∴ 必须**拿到 `Device` ＋ `Queue`** ✓**** ✓✓
-            //   **∴ 代价 ✗**：**多一次**初始化**（**∴ 首次**几十 ms ✓）
-            //     ＋ **∴ 它**同样只在 `--features gpu` 下编译** ✓**** ✓✓
             let device_ok = block_on(a.request_device(&wgpu::DeviceDescriptor::default()))
                 .map(|(_, _)| true)
                 .unwrap_or(false);
@@ -1554,13 +1353,7 @@ fn stage_timing_json() -> serde_json::Value {
         "submit_us": submit,
         "readback_us": readback,
         "verify_us": verify,
-        // **★ 目标第 9 条后半：GPU 自己量的时间（**微秒 ✓）★**（**第 601 轮 ✓）
-        //   **∴ 语义 ✗**：**它不是 host 墙钟**✗ ⇒ **∴ 而**是 GPU 时间戳的差** ✓
-        //     ＋ **∴ 只有**探针开启 ＋ 适配器支持**才有值**✗ ⇒ **∴ 否则**如实为 0** ✓ ★
         "gpu_us": gpu,
-        // **★ GPU 侧拷贝的时间（**微秒 ✓）✗ ★**（**第 246 轮 ✓；待办 2b ✓）
-        //   ＋ **∴ 它**单独一个字段**✗ 而**不并进上面那几段** ✓ —— **∴ 因为**它
-        //     **就在** `readback_us` 窗口里**✗ ⇒ **∴ 相加**就是重复计** ✓ ★★
         "copy_us": yanshi_render::gpu_copy_timing(),
         "calls": calls,
     })
@@ -1584,10 +1377,6 @@ fn gpu_selfcheck_delta() -> serde_json::Value {
 fn gpu_selfcheck_note() -> String {
     match crate::gpu_policy::selfcheck::run() {
         Some(r) => format!(
-            // **★ 文案要说清**哪本账** ✗ ★**（**第 453 轮 ✓；**目标第 4／8 条 ✓）：
-            //   **∴ 因为** `max_channel_delta` **现在**只反映**渲染路**✗
-            //     ⇒ **∴ 而**自检另立 `selfcheck_max_channel_delta`** ✓
-            //       ⇒ **∴ 所以**：**本字段**必须**明说**它是**自检的** ✓ **** ✓✓
             "本条是**自检**的差值（{} 像素与 CPU 真值逐位对比）；\
              **渲染路**的差值在 `max_channel_delta`；**渲染路未做比对时为 null**（§6.3）",
             r.pixels
@@ -1602,7 +1391,6 @@ fn gpu_selfcheck_note() -> String {
 }
 
 fn gpu_probe() -> (bool, String) {
-    // **∴ ① `--gpu off` ✗**：**用户明确关掉** ⇒ **∴ `cpu` 是**正确的**✗，**而**原因**必须**说明是关掉的** ✓
     let mode = GPU_MODE.get().map(String::as_str).unwrap_or("auto");
     if mode == "off" {
         return (false, "disabled_by_flag".to_owned());
@@ -1617,7 +1405,6 @@ fn gpu_probe() -> (bool, String) {
             }
         }
     }
-    // **∴ ③ 找已绑驱动的卡 ✗**：`/sys/class/drm/card*/device/driver` ✓
     let mut has_bound_driver = false;
     if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
         for entry in entries.flatten() {
@@ -1652,7 +1439,6 @@ fn bitmap_cache_stats(state: &ServerState) -> serde_json::Value {
         return json!({"error": "工作区锁中毒"});
     };
     let (hits, misses) = workspace.bitmap_cache_hits_misses();
-    // **未命中字节** ✓（第 133 轮 ✓）：判"小区域有没有整幅解码"看**字节** ✓，不是次数 ✓。
     let missed_bytes = workspace.bitmap_cache_missed_bytes();
     json!({"hits": hits, "misses": misses, "missed_bytes": missed_bytes})
 }
@@ -1667,8 +1453,6 @@ fn cache_stats(state: &ServerState) -> serde_json::Value {
         "used_bytes": used_bytes,
         "evictions": evictions,
         "misses": misses,
-        // **命中数** ✓（第 25 轮 ✓）：与 `misses` 一起才能算**命中率** ✓
-        //（此前只有 misses ✗ ⇒ 缓存有效性不可观测 ✓）。
         "hits": hits,
         "pixel_bytes_estimate": workspace.pixel_bytes_estimate(),
     })
@@ -1685,12 +1469,6 @@ fn rss_bytes() -> Option<u64> {
 }
 
 fn list_documents(state: &ServerState, request: &Request) -> Response {
-    // **列举全部文档要同一道闸** ✓（第三方代码审计 P0-1 的帮凶半边）：
-    // 原先 `GET /api/documents` **无鉴权**返回**所有 doc_id** ✗ ⇒ 与旧版
-    // 「`POST ?role=viewer` 对**任意已存在文档**免密钥发只读令牌」✗ 拼成
-    // 「先枚举、再逐个读」的完整链 ✓。本服务是**回环本机 / 对外带密钥**同一口径 ✓
-    // （`require_write_access` ✓：回环＋本机 Origin 照常 ✓，对外或外来 Origin 要 `YANSHI_API_KEY` ✓）。
-    // 泄露的是**标识**不是内容 ✗ ⇒ 用写闸而不是"永远拒绝"，本机前端不受影响 ✓。
     if let Some(response) = require_write_access(state, request) {
         return response;
     }
@@ -1713,9 +1491,6 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
         .and_then(Value::as_str)
         .unwrap_or(&state.options.doc_id)
         .to_owned();
-    // 「另存为副本」：`copy_from` + `from_token`（源文档的令牌，用于鉴权 ✓）。
-    // 设计未规定文档命名/重命名 ✗ —— 文档以 doc_id 为主键 ✓，用户确认采用可逆的
-    // 「另存为副本」（新 id、原文档保留 ✓；真改名会牵动日志/持久化/令牌，不可逆 ✗）。
     if let Some(from) = body.get("copy_from").and_then(Value::as_str) {
         let from = from.to_owned();
         let from_token = body
@@ -1727,15 +1502,9 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             .and_then(Value::as_str)
             .unwrap_or("human:web")
             .to_owned();
-        // **另存为副本会**签发 Editor 令牌**✓ ⇒ 与主路径同一道入口闸** ✓
-        // （第三方代码审计 P0-1：原先副本分支**从不查密钥**✓ 也不查**源令牌的角色**✗
-        // ⇒ 一条**只读分享链接**就能把整份文档复制成**可编辑**的新文档 ✗ ——
-        // 这是"读权限升级成写权限"的现成梯子 ✗）。
         if let Some(response) = require_write_access(state, request) {
             return response;
         }
-        // 源文档必须用**它自己的令牌**授权（目标文档的令牌管不到源文档 ✓），
-        // 并且**源令牌的角色必须可编辑**（`can_edit` 单一出处 ✓，只读 ⇒ 只读 ✓）。
         let source = match authorize_with_token(state, &from, from_token) {
             Ok(principal) => principal,
             Err(response) => return response,
@@ -1767,11 +1536,6 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
                     "copied_atoms": copied, "copy_from": from}),
         );
     }
-    // **宽高必须显式校验，不许静默回退、也不许截断** ✓（第 730 轮；外部审计 S-06 第 ② 项）
-    //   **⇒ 缺陷**：原来 `.and_then(Value::as_u64).unwrap_or(默认)` ＋ `as u32` ✗
-    //     ① 传 `"width": "big"` 或负数 ⇒ **静默用 1024** ✓（调用方以为生效 ✓）；
-    //     ② 传 `"width": 5000000000` ⇒ `as u32` **回绕**成一个小数字 ✗ ⇒ 建出一个"合法"但错误的画布 ✓。
-    //   **⇒ 判据**：非法值必须 400 且说清原因 ✓（`transport` 里那条 ✓）。
     let dimension = |key: &str, default: u32| -> Result<u32, String> {
         match body.get(key) {
             None | Some(Value::Null) => Ok(default),
@@ -1799,14 +1563,7 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
         .to_owned();
     // 12.7：打开文档返回内嵌 token 的 URL。
     //
-    // **Phase 5：角色权限** ✓ —— 打开时可指定角色，缺省 `editor` ✓。
-    // 设计只写了「Phase 5 扩展为 owner/editor/viewer」✓、**没有规定发放策略** ✗
-    // ⇒ 这里做一个**最小且可预期**的选择 ✓ 并记档 ✓：**调用方显式声明角色** ✓、缺省 editor ✓。
-    // **不擅自发明"谁是 owner"** ✗（那是权限管理策略 ✓，留给后续 ✓）；
-    // 但 `owner` 必须**可选** ✓，否则 `can_revert_others` 那条能力**永远用不上** ✗。
     //
-    // **角色先解析、再过闸** ✓：未知角色该报的是"角色不认识"（400 ✓），
-    // 不该被密钥拒绝（412/403 ✗）盖掉真正的原因 ✓。
     let requested_role = match request.param("role").unwrap_or("editor") {
         "viewer" => Role::Viewer,
         "editor" => Role::Editor,
@@ -1818,21 +1575,12 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             ))
         }
     };
-    // **所有角色过同一道闸，且过闸在 `open_or_create` 之前** ✓（第三方代码审计 P0-1）：
-    // ① 原先只有 `editor/owner` 过闸 ✗ ⇒ **绑对外时 `role=viewer` 对任意已存在文档免密钥**
-    //    签发**只读令牌** ✓ —— 而 `GET /?doc=&token=` **渲染整幅 PNG** ⇒ 这是**内容泄露** ✗
-    //    （P0 级），不是"只读所以无害" ✗；
-    // ② `open_or_create` 原先跑在闸**之前** ✗ ⇒ 被拒的请求也把文档**落盘建出来了** ✗
-    //    （未授权者可在对外服务上无限建文档 ✓ 磁盘 DoS ✗）。
-    // **回环 + 本机 Origin 两者都照常放行** ✓（本机开发/探针/判据行为不变 ✓）；
-    // 外来 Origin（DNS rebinding ✓ 第 1440 轮）与绑对外同一口径：**要 `YANSHI_API_KEY`** ✓。
     if let Some(response) = require_write_access(state, request) {
         return response;
     }
     let Ok(mut workspace) = state.workspace.lock() else {
         return internal("工作区锁中毒");
     };
-    // **★ `POST /api/documents` 必须能设底色（P1 #14 纸张底纹）★**（第 254 轮实测补）
     //
     // 需求 P1 #14 要"画布初始化铺 #faf7f0 暖米色"。`new_document` **工具**早就支持
     // `background`（spec 在 tools.rs:2707、落到 CreateDocument 原子在 document.rs:445），
@@ -1853,9 +1601,6 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
     if let Err(error) = workspace.open_or_create(spec, &actor, "session:web") {
         return Response::from_error(&error);
     }
-    // （闸与角色解析已**前移**到 `open_or_create` 之前 ✓，见上；此处直接签发令牌 ✓）
-    // **`tokens_evicted`（审计 P2-1）** ✓：令牌表有上限 ⇒ 超限淘汰最早签发的；
-    // **不许静默** ⇒ 回执里明说刚丢了几枚（被淘汰的链接再用是 403，显式失败 ✓）。
     let (token, evicted) = match workspace.issue_token(&doc_id, &actor, requested_role) {
         Ok(pair) => pair,
         Err(error) => return Response::from_error(&error),
@@ -1870,9 +1615,6 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
             "doc_id": doc_id,
             "token": token.as_str(),
             "tokens_evicted": evicted,
-            // **回显尺寸**（真实回归报告）：它请求 800×600、读到的是 1024×1024 ⇒ 报"尺寸被静默忽略" ✗。
-            // 真相是：它**量的是别的文档**（会话/命令行那个 1024×1024）✓ —— 但响应不回显尺寸，
-            // 就没人能从回执里自证 ✓ ⇒ 补上这两项，让"我建的是多大"**一眼可验** ✓。
             "width": width,
             "height": height,
             "url": format!("/?doc={doc_id}&token={token}"),
@@ -1895,7 +1637,6 @@ fn origin_is_local(origin: &str) -> bool {
         .map(|(h, _)| h)
         .unwrap_or(authority);
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    // **与 Host 白名单共用同一条回环判定** ✓（一份实现 ✓，避免两边漂移 ✗）。
     is_loopback_host(host)
 }
 
@@ -1983,7 +1724,6 @@ fn require_write_access(state: &ServerState, request: &Request) -> Option<Respon
         None => Some(Response::from_error(&YanshiError::new(
             ErrorCode::PreconditionFailed,
             ErrorContext::detail(if foreign_browser {
-                // 绑的是回环但请求带着**外来 Origin** ⇒ rebinding/转发的形状 ✗。
                 "本服务绑在回环上，但这个请求带着外来的 Origin（DNS rebinding 与浏览器反代都是这个形状）\
                      ⇒ 匿名签发写权限令牌只留给**本机 Origin** 的请求。两条出路：\
                      ① 本机用 ⇒ 直接开 http://127.0.0.1 或 http://localhost；\
@@ -2032,9 +1772,6 @@ fn is_safe_upload_id(id: &str) -> bool {
 
 /// 缺省的**单会话累计**上限（2 GiB ✓ —— 夹具包约 349 MB ⇒ 默认值不许卡住正常导入 ✗）。
 const DEFAULT_MAX_IMPORT_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-// **这条守卫放在编译期** ✓：写成测试里的 `assert!` 会被 clippy 判成
-// `assertions_on_constants`（「断一个恒真的常量」✗ 而 CI 是 `-D warnings` ⇒ 直接红 ✓），
-// 而且**运行时才红**比**编不过**晚一步 ✗。
 const _: () = assert!(DEFAULT_MAX_IMPORT_TOTAL_BYTES > 349 * 1024 * 1024);
 
 /// 单个上传会话的累计字节上限：环境变量 `YANSHI_MAX_IMPORT_TOTAL_BYTES` 覆盖，
@@ -2147,10 +1884,7 @@ fn import_begin(root: &std::path::Path) -> Response {
             "ok": true,
             "upload_id": upload_id,
             "received": 0,
-            // **单片上限照实说** ✓：客户端据此切片 ✓（猜一个数就会撞上 32 MiB 的墙 ✗）。
             "max_chunk_bytes": crate::http::MAX_BODY_BYTES,
-            // **累计上限也照实说** ✓：客户端据此在**超限前**响亮失败 ✓
-            // ⇒ 而不是传完几百片、到收尾才撞墙 ✗（那时重传一次的代价最大 ✓）。
             "max_total_bytes": max_import_total_bytes(),
         }),
     )
@@ -2187,9 +1921,6 @@ fn import_chunk(request: &Request, root: &std::path::Path, upload_id: &str) -> R
             )),
         ));
     }
-    // **累计上限在追加前查** ✓：写完再拒 ⇒ 磁盘已经被这一片撑过 ✗ 且偏移也随之前进 ✗
-    //（客户端会陷入"续传还是超限"的死循环 ✗）。拒绝时**一个字节都不写** ✓：
-    // 下一片按原偏移续传仍然成立 ✓。
     let projected = received.saturating_add(request.body.len() as u64);
     let cap = max_import_total_bytes();
     if projected > cap {
@@ -2235,15 +1966,10 @@ fn import_finish(state: &ServerState, request: &Request, upload_id: &str) -> Res
             )),
         ));
     };
-    // **收尾是终态** ✓：无论成不成，临时文件都删掉 ✓（留着只会变成一个"看起来还在传"的僵尸 ✗）。
     let _ = std::fs::remove_file(&path);
     if bytes.is_empty() {
         return crate::http::bad_request("上传内容为空 ⇒ 这不是一个 .yanshi 工程包");
     }
-    // **非法 doc_id 在门口就拒** ✓（审计 P3 #3）：`?doc_id=` 此前不校验 ✗ ——
-    // 非法 id 在内存以原始串建文档 ✓、落盘走 `docs/_invalid` 兑底 ✓
-    // ⇒ 两个非法 id 串扰 ✓ 且 HTTP 无法精确删除 ✗。与 `duplicate_document`
-    // 同一份白名单（`FileStore::validate_doc_id` ✓）⇒ 400 拒绝 ✓。
     let doc_id = match request.param("doc_id") {
         None => None,
         Some(raw) => {
@@ -2334,11 +2060,6 @@ fn document_summary(state: &ServerState, request: &Request, doc_id: &str) -> Res
     let Ok(workspace) = state.workspace.lock() else {
         return internal("工作区锁中毒");
     };
-    // **★ 摘要也要回显尺寸** ✓ —— 与建文档那条**对称**（`:1515` 早就有了）✓
-    //   ⇒ **∴ 第 392 轮实测**✗**：`GET /api/documents/<id>` 的 keys 只有 `document`／`ok`**✗**
-    //      ⇒ **∴ 于是**调用方**拿不到**尺寸**✗** ⇒ **∴ 只能**再调 `get_document`**✗** ✓✓
-    //   ⇒ **∴ 而**建文档那条**的注释**✗ 已经写着「**补上这两项，让「我建的是多大」一眼可验**」✗**
-    //      ⇒ **∴ 所以**读那条**该**同样**✓**
     let size = workspace
         .document(doc_id)
         .map(|document| (document.state().width, document.state().height));
@@ -2381,7 +2102,6 @@ fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
         return internal("工作区锁中毒");
     };
     // **与工具面同一条规矩：文档没打开就按需创建** ✓ ——
-    // 否则"新文档"在 Web 面会 404、在 MCP 面却能出包 ✓ ⇒ 两面的条目对不上 ✗。
     if workspace.document(&doc_id).is_none() {
         let spec = NewDocument::new(doc_id.clone(), state.options.width, state.options.height);
         if let Err(error) = workspace.open_or_create(spec, "local:http", "session:http") {
@@ -2410,7 +2130,6 @@ fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
             format!("attachment; filename=\"yanshi-diagnostics-{doc_id}.zip\""),
         )
         .with_header("Cache-Control", "no-store")
-        // **把条目名也放在头里** ✓：不看包体也能一眼对账两个面的条目是否一致 ✓。
         .with_header(
             "X-Yanshi-Diagnostics-Entries",
             bundle.entry_names().join(","),
@@ -2503,10 +2222,6 @@ fn close_document(state: &ServerState, request: &Request, doc_id: &str) -> Respo
         Ok(principal) => principal,
         Err(response) => return response,
     };
-    // **viewer 不许 close** ✓（审计 P3 #2）：关闭只是把文档从内存放下 ✓，但
-    // viewer 令牌能把自己的**查看会话**当武器 ✓ —— POST 一下就把**他人正在编辑**的
-    // 内存态文档逐出 ✓（干扰型 ✗）。关闭是**控制面动作** ✓ ⇒ 与 `cancel_operation`
-    // 同一口径：只许有编辑权的角色 ✓（viewer 页面从不调 close ✓，实测无消费者 ✓）。
     if !principal.role.can_edit() {
         return crate::http::forbidden(format!(
             "该 token 的角色是 {} ⇒ 不允许关闭文档（关闭会影响正在编辑的会话）",
@@ -2517,8 +2232,6 @@ fn close_document(state: &ServerState, request: &Request, doc_id: &str) -> Respo
         return internal("工作区锁中毒");
     };
     let closed = workspace.close_document(doc_id);
-    // 让**响应说实话** ✓：明确给出 `persisted` ✓（它依旧出现在 `GET /api/documents` 里 ✓，
-    // 那是**设计内的持久化行为** ✓ —— 重新打开展示作品正是需求 ✓）。
     let persisted = workspace
         .list_documents()
         .map(|documents| documents.iter().any(|summary| summary.doc_id == doc_id))
@@ -2554,8 +2267,6 @@ fn delete_document(state: &ServerState, request: &Request, doc_id: &str) -> Resp
     match request.param("confirm") {
         Some(confirm) if confirm == doc_id => {}
         Some(confirm) => {
-            // **先建字符串再返回** ✓：直接写在 `return` 里会让 rustfmt 在这两种写法之间**来回摆** ✗
-            //（`cargo fmt --check` 因此永远不绿 ✓ —— 那不是风格问题，是它真的不收敛 ✓）。
             let detail = format!(
                 "confirm={confirm} 与要删的文档 {doc_id} 不一致 ⇒ 删除不可逆，请把文档 id 原样再写一遍"
             );
@@ -2632,17 +2343,11 @@ fn blob_upload(state: &ServerState, request: &Request) -> Response {
         .header("content-type")
         .unwrap_or("application/octet-stream")
         .to_owned();
-    // **PNG 在这里解码成原始 RGBA** ✓（设计 791 行：「`import_image`（JPEG/PNG/WebP →
-    // 像素图层对象…）」✓）。
     //
     // 为什么放在**上传端点**而不是工具里 ✓：工具接收的是 **blob 描述符** ✓（`{blob_hash, size,
-    // mime_type}` ✓），像素已经入库 ✓ ⇒ 在这里归一化 ⇒ **下游一行都不用改** ✓
     //（工具 ✓、介质路径 ✓、缩略图 ✓ 全都照旧吃 raw ✓）。
     //
-    // **边界写清楚 ✓**：认 **PNG 与 JPEG** ✓。JPEG 走外部 `jpeg-decoder` 依赖 ✓（本轮新增，
     // 详见 `crates/yanshi-render/src/jpeg.rs` 头注与补丁 README「新增外部依赖」一节 ✓）。
-    // WebP 的解码器不在本仓库自研范围内 ✓ ⇒ **显式拒绝并说明** ✓。界面不受影响 ✓：
-    // 它用浏览器的 `createImageBitmap` 解码任意格式 ✓ 后上传 raw ✓（见 `importLocalImage` ✓）。
     let mut mime_type = declared_mime.clone();
     let mut body = request.body.clone();
     let mut decoded_from = Value::Null;
@@ -2652,7 +2357,6 @@ fn blob_upload(state: &ServerState, request: &Request) -> Response {
     // **相机 RAW 在上传端只识别、不展开**（设计 5.3，RAW 第二包）：识别走
     // 字节探针（经 render 挂接点），**先于声明 mime 的分派**——RAW 文件常被
     // 声明成 image/x-dcraw／octet-stream 甚至误报 image/tiff，字节说了算。
-    // 命中 ⇒ **原样存入**（body 不动）、mime 改报 rawsrc、decoded_from 给
     // `{"format":"raw", ...}` 概要；展开留给取图侧凭对象 raw_develop 记录。
     // feature 关时探针恒 None，本端点行为与基线逐字一致。
     if encoded_original {
@@ -2705,8 +2409,6 @@ fn blob_upload(state: &ServerState, request: &Request) -> Response {
     };
     match workspace.store().put(&body) {
         Ok(hash) => {
-            // **上传即登记** ✓（审计 P1 存量 5.5）：上传者拿到的 hash 回头就要读回
-            //（预览／入图 ✓）⇒ 记产出者为本文档，读回时放行 ✓（不登记会被引用集闸拦住 ✓）。
             if encoded_original {
                 if let Err(reason) =
                     record_reference_source(state, &workspace, &doc_id, &hash.to_string())
@@ -2841,15 +2543,6 @@ fn blob_by_hash(state: &ServerState, request: &Request, hash: &str) -> Response 
     if !store.exists(&hash) {
         return crate::http::not_found(format!("blob {hash} 不存在"));
     }
-    // **每文档令牌只能读自己文档的 blob** ✓（审计 P1 存量 5.5）：CAS 是**全工作区共享**的 ✓
-    // —— 此前读侧只验「任一文档的有效令牌」✗ ⇒ 拿文档 A 的令牌就能读文档 B 的画布内容 ✗
-    //（tile／位图全在 CAS 里 ⇒ 跨文档内容泄露 ✗）。放行口径（与 `ensure_doc_scope` 同形 ✓）：
-    // ① **owner** 令牌：跨文档全读 ✓（本地传输缺省就是 owner ⇒ MCP/测试行为不变 ✓）；
-    // ② **日志引用集**：blob 被**本授权文档**的原子引用 ✓ —— viewer/editor 拉自己文档的
-    //    tile／位图全走这条 ✓（引用集按 (doc_id, head_seq) 缓存 ✓）；
-    // ③ **派生登记**：blob 是本授权文档当场产出的（导出包 ✓／预览 PNG ✓ —— 不在日志里 ✓，
-    //    改写 `yanshi://blob/<hash>` 时已登记 ✓）⇒ 浏览器下载流不被误伤 ✓。
-    // 三臂都不中 ⇒ 403 ✓（不是 404：blob 确实存在，只是**没授权给你** ✓）。
     let allowed = principal.role == Role::Owner
         || state.blob_referenced(&workspace, &doc_id, &hash)
         || state.derived_for_doc(&hash.to_string(), &doc_id)
@@ -2861,10 +2554,7 @@ fn blob_by_hash(state: &ServerState, request: &Request, hash: &str) -> Response 
         ));
     }
     match store.get(&hash) {
-        // **content-type 必须按魔数说话** ✓（三方对照实测的红点 ✓）：
-        // CAS 里存的不一定是 PNG —— HTTP 上传会把图片**归一化成裸 RGBA** ✓、
         // `put_blob` 工具**原样存字节** ✓ ⇒ 以前一律标 `image/png` ✗
-        // 等于让 `<img>` 对着裸像素流"看起来有图、实际永远解不开" ✓（静默失败 ✗）。
         Ok(bytes) => Response::bytes(200, sniff_blob_mime(&bytes), bytes)
             .with_header("Cache-Control", "public, max-age=31536000, immutable"),
         Err(error) => Response::from_error(&error),
@@ -2893,8 +2583,6 @@ fn tool_route(state: &ServerState, request: &Request) -> Response {
         return crate::http::bad_request("请求体不是合法 JSON");
     };
     let Some(name) = body.get("tool").and_then(Value::as_str) else {
-        // **说清两种写法** ✗（外部 agent 实测：它把平铺参数发到 `/api/tools` ✓ ⇒ 只拿到
-        // "缺少 tool 字段" ✓ ⇒ 完全猜不到这个服务有两条路 ✓，以为是自己参数写错 ✓）。
         return crate::http::bad_request(
             "缺少 tool 字段。本服务有**两种**调用写法：\
              ① POST /api/tools 的请求体是 {\"tool\": \"<工具名>\", \"arguments\": {…参数…}}；\
@@ -2966,20 +2654,12 @@ fn tool_call_with(
     };
     // **角色检查已经下沉到工具层** ✓（`ToolRegistry::call` ✓）⇒ 这里**不再重复** ✗。
     //
-    // **为什么删掉** ✓：这段原来只堵住 `/api/tools/*` ✓，而 **WebSocket** 是**另一个入口** ✗
-    // ⇒ 两处各写一份 ⇒ **必然漏一个** ✓ —— 实测漏的正是 WS ✓：
     // 同一个 viewer 令牌、同一个工具 ✓：`HTTP ⇒ permission_denied` ✓ 而 `WebSocket ⇒ ok:true` ✗。
-    // **一处生效、全部受益** ✓ —— 这是本项目一贯的做法 ✓。
     if arguments.get("doc_id").is_none() {
         arguments["doc_id"] = json!(doc_id);
     }
 
-    // **控制面：三件事必须在取工作区锁之前办** ✓（外部测试报告 P1）。
     //
-    // 报告的事故链是：客户端 300 s 超时 ⇒ 服务端仍在跑、**文档仍被独占** ⇒ 用户分不清
-    // "慢"与"挂死" ⇒ 重试 ⇒ **重复落笔**（真实事故：seq 477/478 的孤儿原子 ✗）。
-    // 若"忙不忙"也要先拿工作区锁才能问 ✓，第二个请求就只会**排队等** ✗ —— 那正是原现象 ✓。
-    // ⇒ `busy` 拒绝 / `cancel_operation` / `get_inflight` 都在这里回答 ✓（用的是同一张登记表 ✓）。
     if let Some((status, value)) = control_plane(state, principal.role, &doc_id, name, &arguments) {
         return Response::json(status, &value);
     }
@@ -2989,24 +2669,16 @@ fn tool_call_with(
     };
     // 文档尚未打开时按需创建（与 MCP 一致）。
     // **自己建文档的工具不替它预建** ✓（与 MCP 共用同一条规矩 ✓，判据见
-    // `ToolSpec::creates_own_document` ✓）：HTTP 这边通常已经过 `authorize` ⇒ 目标多在内存里 ✓、
-    // 这一句多半不生效 ✓，但**两个入口必须同一套规矩** ✓ —— 各写一套必然漂移 ✗。
     // **★ 只读工具**不许**替调用方建文档** ★**（第 636 轮；外部 `report.md` 的 D10 ✓）
     //   **症状**：`get_document({"doc_id": "test2"})` 对一个**拼错/不存在**的 id
-    //   **不报错**，而是**建一份空文档**再回它 ✓ ⇒ 审计时看起来"这份画就是空的" ✗，
-    //   而且**改动了工作区**（`list_documents` 里从此多了这个 id）✗。
     //   **修法**：非变更型工具遇到未打开的文档 ⇒ **`reference_not_found`** ✓（**不创建** ✓）。
-    //   判据：`tool-unknown-doc-is-not-created.mjs`（第 637 轮补 ✓）。
     let pre_create = !state
         .registry
         .get(name)
         .is_some_and(|spec| spec.creates_own_document());
     if pre_create && workspace.document(&doc_id).is_none() {
-        // **只对"调用方自己点名的、不是默认文档"的 id 才拒绝** ✓（第 643 轮修正上一轮的过头）
         //   ⇒ 上一轮我把**所有**只读工具都拦成 `reference_not_found` ⇒ **弄坏了既有契约** ✗：
         //     MCP 的 `end_to_end_draw_render_and_poll` 与判据 `mcp-swatch-inline-images` 都会
-        //     **在空工作区上先 `get_document`**（文档按需创建 ✓）⇒ CI 两处红 ✗。
-        //   ⇒ 正确口径：**默认文档**（`--doc` / 服务配置里那个）仍按需创建 ✓；
         //     **任何别的 id**（拼错的、不存在的）⇒ 只读工具**报错** ✓（这正是外部 D10 ✓）。
         let mutating = state.registry.get(name).is_some_and(|spec| spec.mutating);
         let is_default_doc = doc_id == state.options.doc_id;
@@ -3026,9 +2698,6 @@ fn tool_call_with(
             );
         }
     }
-    // **B6：写路径建文档要回显** ✓（与 MCP 入口同一份规矩）：`open_or_create` 之前快照存在性
-    //   （内存或磁盘任一存在即真 ✓）—— 返回值不带新建／打开信息，只能调用前快照 ✓。
-    //   `new_document`／`import_project`（`pre_create == false`）跳过：它们自带字段，不覆盖 ✓。
     let existed = pre_create && workspace.document_exists(&doc_id);
     if pre_create && workspace.document(&doc_id).is_none() {
         let spec = NewDocument::new(doc_id.clone(), state.options.width, state.options.height);
@@ -3037,8 +2706,6 @@ fn tool_call_with(
         }
     }
     let owner = principal.role.can_revert_others();
-    // **诊断事实在这里也挂上** ✓：`POST /api/tools/collect_diagnostics` 与
-    // `GET /api/diagnostics` **必须给出同一份包** ✓ ⇒ 两条路共用 `web_diagnostics_facts` ✓。
     let diagnostics_facts = web_diagnostics_facts(state, request, &principal, workspace.len());
     let mut context = ToolContext::new(
         &mut workspace,
@@ -3063,11 +2730,7 @@ fn tool_call_with(
     } else {
         value
     };
-    // **派生产物登记** ✓（审计 P1 存量 5.5）：响应里改写出的 `/api/blob/<hash>`
-    // 是本次会话文档当场产出的（导出包／预览）⇒ 记下产出者，读回时放行 ✓。
     state.record_derived_blobs(&value, &doc_id);
-    // **B6：写路径建文档要回显** ✓：`registry.call` 之后、状态映射之前插字段 ✓
-    //   （`created` = 本次调用前不存在 ⇒ 刚才是入口替调用方建的 ✓）。
     if pre_create {
         if let Value::Object(map) = &mut value {
             map.insert("created".to_owned(), json!(!existed));
@@ -3081,7 +2744,6 @@ fn tool_call_with(
             Some("permission_denied") => 403,
             Some("reference_not_found") | Some("job_not_found") => 404,
             Some("precondition_failed") | Some("conflict") => 409,
-            // 与 `http.rs::from_error` 保持同一套映射 ✓（busy/cancelled ⇒ 409 ✓）。
             Some("busy") | Some("cancelled") => 409,
             Some("resource_exhausted") | Some("degraded") => 503,
             Some("job_pending") => 202,
@@ -3116,14 +2778,10 @@ fn control_plane(
         .get("doc_id")
         .and_then(Value::as_str)
         .unwrap_or(doc_id);
-    // **越界判定只挡它要挡的那两个动作** ✓（第 1440 轮审计；`tool-session-semantics`
     // 把它加在函数入口时误伤了 `new_document`——新建文档的 `doc_id` 本来就该是**别的**
-    // 文档 ⇒ 门禁挪到 `get_inflight`／`cancel_operation` 两个分支里）。
     // 单一实现仍与工具层共用（`token::ensure_doc_scope` ✓，规矩各写一份必然漂移 ✗）。
     match name {
         "get_inflight" => {
-            // **每文档令牌不许越界** ✓（第 1440 轮审计）：`doc_id` 是**入参** ✗ ⇒ 不设限时
-            // 拿文档 A 的 editor 令牌就能枚举**任意文档**的在飞操作 ✗。
             if let Err(error) = yanshi_server::ensure_doc_scope(doc_id, role, wanted) {
                 return Some((403, error.to_response()));
             }
@@ -3146,7 +2804,6 @@ fn control_plane(
             ))
         }
         "cancel_operation" => {
-            // **同上**：打断的必须是**自己文档**的在飞操作（跨文档要 owner token ✓）。
             if let Err(error) = yanshi_server::ensure_doc_scope(doc_id, role, wanted) {
                 return Some((403, error.to_response()));
             }
@@ -3169,7 +2826,6 @@ fn control_plane(
                 json!({
                     "ok": true,
                     "doc_id": wanted,
-                    // **协作式**：`cancelled: true` 只表示"请求已受理" ✓（不是"已经停了" ✗）。
                     "cancelled": info.is_some(),
                     "inflight": info,
                 }),
@@ -3212,7 +2868,6 @@ fn request_origin(state: &ServerState, request: &Request) -> Option<String> {
     if bind.is_empty() {
         return None;
     }
-    // **bind 是「监听全部」时它不是一个客户端能用的主机** ⇒ 别回显 `0.0.0.0` ✗。
     bind_host(bind)?;
     Some(format!("http://{bind}"))
 }
@@ -3266,7 +2921,6 @@ fn split_host_port(value: &str) -> Option<(&str, Option<&str>)> {
         None => Some((value, None)),
         Some((name, port)) => {
             if port.contains(':') {
-                // 未加方括号的 IPv6 ⇒ 主机与端口分不开 ⇒ 不认 ✗。
                 return None;
             }
             port.parse::<u16>().ok().filter(|port| *port != 0)?;
@@ -3293,11 +2947,9 @@ fn is_loopback_host(name: &str) -> bool {
 /// —— CI 上 16 个 `transport` 集成测试与 `tool-import-project` 当场红 ✓。
 fn bind_host_part(bind: &str) -> &str {
     if let Some(rest) = bind.strip_prefix('[') {
-        // `[::1]:8080` 或 `[::1]` ⇒ 取方括号里的主机。
         return rest.split_once(']').map(|(host, _)| host).unwrap_or(bind);
     }
     if bind.matches(':').count() > 1 {
-        // 未加方括号的 IPv6（没有端口）⇒ 整串就是主机。
         return bind;
     }
     bind.split_once(':').map(|(host, _)| host).unwrap_or(bind)
@@ -3342,12 +2994,6 @@ fn rewrite_blob_urls(
     /// 没传就保持原来的相对路径 ✓（向后兼容 ✓）。
     fn rewrite_string(text: &str, doc_id: &str, token: Option<&str>) -> Option<String> {
         let hash = text.strip_prefix("yanshi://blob/")?;
-        // **★ `*_url` 必须**保持相对**（2026-10-15 的教训）★**：我第一版把它改成绝对 URL ✗
-        //   => **既有消费者全坏** ✗ —— 很多判据/client 写的是 `base + url` ✓ ⇒ 立刻变成
-        //   `http://hosthttp://host/api/blob/…` ⇒ `ERR_INVALID_URL` ✗（CI 里四条笔刷判据同时红 ✓，
-        //   本地也复现了同样的 URL ✓）。**结论**：**绝不改已有字段的语义** ✗。
-        //   用户要的是"**不用自己拼 host**" ✓ => 由下面的 `walk` **另加**一个
-        //   `{key}_absolute` 字段 ✓（新增 ✓、不动老的 ✓）。
         let mut url = format!("/api/blob/{hash}?doc={doc_id}");
         if let Some(token) = token {
             url.push_str(&format!("&token={token}"));
@@ -3369,12 +3015,6 @@ fn rewrite_blob_urls(
             Value::Object(map) => {
                 let mut out = serde_json::Map::with_capacity(map.len());
                 for (key, item) in map {
-                    // **★ `*_url` 的**绝对**兄弟字段（真机报告 P1 #1）★**：老字段保持相对 ✓，
-                    //   另给 `{key}_absolute` ✓（有 origin 才给 ✓）—— 这样"不用自己拼 host" ✓
-                    //   而**任何既有消费者都不受影响** ✓（本次最大的教训 ✓）。
-                    // **先改写，再据"改写后的值"加兄弟字段** ✓ —— 我第一次写成"改写前检查
-                    //   `/api/blob/` 前缀" ✗，而那时值还是 `yanshi://blob/…` ⇒ 前缀永不匹配 ⇒
-                    //   `*_absolute` **一个都没出现** ✗（实测当场抓到 ✓）。
                     let walked = walk(item, doc_id, token, origin);
                     if let (Some(origin), Value::String(text)) = (origin, &walked) {
                         if key.ends_with("_url") && text.starts_with("/api/blob/") {
@@ -3511,7 +3151,6 @@ fn wasm_asset(state: &ServerState, file: &str) -> Response {
     if file.contains("..") || file.contains('\\') {
         return crate::http::bad_request("非法资源名");
     }
-    // **∴ 两条合法形态 ✗**：**顶层白名单**✗ ／ **`snippets/…` 内联脚本** ✓ ★
     let content_type = if let Some((_, ct)) = ALLOWED.iter().find(|(name, _)| *name == file) {
         *ct
     } else if is_snippet_asset(file) {
@@ -3553,11 +3192,6 @@ const SAMPLE_FILES: [&str; 6] = [
     "sample-yanshi.png",
 ];
 
-// **已退休** ✓（(A)③ ✓）：这里原来是 `GET /brush-module.wasm` 与它的处理函数 ✓ ——
-// 它把**第二份实现**（`.myb` 门面 ✓）发给浏览器 ✓，供拖动期的本地笔刷预览用 ✓。
-// 预览现在走**共享内核** ✓（`state.wasm.paint_brush` ✓，一份实现 ✓）⇒ 这条路由**没有存在意义**了 ✓
-// ⇒ 连同 `--brush-wasm` / `--no-brush-wasm` 与那个选项字段一并删除 ✓
-//（**留说明而不是留空白** ✓ —— 空白会让人以为"少了个端点"✗，与过时的描述一样误导 ✓）。
 
 /// `GET /brushes/{file}.myb`：把**笔刷文本**发给浏览器 ✓。
 ///
@@ -3570,14 +3204,6 @@ fn brush_text_asset(state: &ServerState, file: &str) -> Response {
     let Some(root) = state.options.assets_dir.as_ref() else {
         return crate::http::not_found("这一份服务端没有配置资产目录（--assets-dir）");
     };
-    // **★ 磁盘名兼容 ✗ ★**（第 803 轮 ✓；**用户部署驱动 ✓**）：
-    //   **∴ 背景 ✗**：**Cloudflare 的 assets manifest **要求路径是 URI 编码形式 ✗**
-    //   （**错误码 10304 ✓）⇒ **∴ 于是**同步脚本把**带 `#`／`%` 的笔刷**落盘成
-    //   **编码名（**`8B_Pencil%231.myb` ✓）⇒ **∴ 而**本函数**先做了**百分号解码 ✗**
-    //     ⇒ **∴ 于是**它**去找解码名（**`8B_Pencil#1.myb` ✓）⇒ **∴ 磁盘上没有 ⇒ **∴ 404 ✓****
-    //   ⇒ **∴ 现在**：**解码名不存在时，**按**同一规则**再编码一次**重试 ✗**
-    //     ⇒ **∴ 于是**：**本地（**磁盘编码名 ✓）与 CDN **同时可用 ✓**
-    //       ＋ **∴ 若**将来**磁盘还原成原名 ✗**，**第一条路径**又会命中 ✓**** ✓✓
     let mut path = root.join("brushes").join(file);
     if !path.exists() {
         let encoded = file.replace('%', "%25").replace('#', "%23");
@@ -3588,9 +3214,7 @@ fn brush_text_asset(state: &ServerState, file: &str) -> Response {
     }
 
     match std::fs::read(&path) {
-        // `.myb` 就是 JSON ✓ ⇒ 报 `application/json` ✓（浏览器按文本读 ✓）。
         Ok(bytes) => {
-            // **顺带告诉浏览器"这支笔会不会读画布"** ✓（第 68 轮定 ✓）：会读的**不能**本地预览 ✓
             //（门面没有 base 输入 ⇒ 起点不同 ⇒ 预览会漂 ✗）。判定用**工具层那一个函数** ✓。
             let reads_canvas = std::str::from_utf8(&bytes)
                 .map(yanshi_server::tools::myb_text_reads_the_canvas)
@@ -3652,7 +3276,6 @@ fn sample_asset(file: &str) -> Response {
     let path = std::path::PathBuf::from(dir).join(file);
     match std::fs::read(&path) {
         Ok(bytes) => Response::bytes(200, "image/png", bytes)
-            // 画面随版本走 ✓ ⇒ 可以长缓存 ✓。
             .with_header("Cache-Control", "public, max-age=31536000, immutable"),
         Err(_) => crate::http::not_found(format!("示例画面缺失：{}", asset_label(&path))),
     }
@@ -3726,23 +3349,19 @@ fn palette_asset(state: &ServerState, file: &str) -> Response {
 }
 
 fn texture_asset(state: &ServerState, file: &str) -> Response {
-    // **只接受直接位于目录下的 `.png`** ✓（挡 `..`、`/`、其它扩展名 ✓ ⇒ 不会把仓库任意文件暴露出去 ✓）。
     if file.contains("..") || file.contains('/') || file.contains('\\') || !file.ends_with(".png") {
         return crate::http::bad_request("非法纹理名（只接受纹理目录下的 *.png）");
     }
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    // **缓存优先** ✓。
     if let Some(root) = state.options.root.as_ref() {
         candidates.push(root.join("textures").join(file));
     }
-    // **内置其次** ✓。
     if let Some(assets) = state.options.assets_dir.as_ref() {
         candidates.push(assets.join("textures").join(file));
     }
     for path in &candidates {
         if let Ok(bytes) = std::fs::read(path) {
             return Response::bytes(200, "image/png", bytes)
-                // **纹理是随版本走的资产** ✓ ⇒ 可以长缓存 ✓。
                 .with_header("Cache-Control", "public, max-age=31536000, immutable");
         }
     }
@@ -3798,7 +3417,6 @@ fn medium_asset(state: &ServerState, file: &str) -> Response {
     let path = dir.join(file);
     match std::fs::read(&path) {
         Ok(bytes) => Response::bytes(200, "application/wasm", bytes)
-            // 插件产物不可变（按 id + version 引用）⇒ 可长期缓存 ✓。
             .with_header("Cache-Control", "public, max-age=31536000, immutable"),
         Err(_) => crate::http::not_found(format!(
             "介质插件缺失：{}（先运行 make build-medium）",
@@ -3853,7 +3471,6 @@ fn assets_index(state: &ServerState) -> Response {
             "medium": index_json(&mediums),
         }),
     )
-    // 与 `/api/effects` 同口径：动态目录内容不该被浏览器缓存住 ✓。
     .with_header("Cache-Control", "no-cache")
 }
 
@@ -3960,11 +3577,7 @@ fn atom_list(state: &ServerState, request: &Request) -> Response {
     if let Err(response) = authorize(state, request, &doc_id) {
         return response;
     }
-    // **查询参数非法要 400，不许静默回退** ✓（第 737 轮；外部审计 S-09）
-    //   **⇒ 缺陷**：`.and_then(parse().ok()).unwrap_or(默认)` ✗ ⇒ `?since=abc` 被当成 0、
     //     `?limit=-1` 被当成 10000 ✓ ⇒ 调用方以为自己在"从某处续读"或"只要 N 条" ✓
-    //     而实际拿到的是**默认值的结果** ✓（静默降级形态 4 ✓）。
-    //   **⇒ 判据**：`transport` 里那两条（400 且点名字段 ✓）。
     let parse_query = |key: &str, default: u64| -> Result<u64, String> {
         match request.param(key) {
             None => Ok(default),
@@ -4021,10 +3634,7 @@ fn atom_submit(state: &ServerState, request: &Request) -> Response {
         Err(response) => return response,
     };
     // **`/api/atoms` 是直写端点，绕过了工具面的 mutating 闸** ✓（第三方代码审计 P0-2）：
-    // `ToolRegistry::call` 在入口按 `spec.mutating && !role.can_edit()` 挡写 ✓（tools.rs:953），
     // 但本端点直接 `workspace.commit` ✗ ⇒ viewer 令牌照样能经此处改文档 ✗。
-    // 补**同一个谓词**（`can_edit` 单一出处 ✓），且**排在 `open_or_create` 之前** ✓
-    // —— 只读令牌不许替调用方**落盘建文档** ✓。
     if !principal.role.can_edit() {
         return Response::from_error(&YanshiError::new(
             ErrorCode::PermissionDenied,
@@ -4071,7 +3681,6 @@ fn atom_submit(state: &ServerState, request: &Request) -> Response {
                 request.token().as_deref(),
                 origin.as_deref(),
             );
-            // **派生产物登记** ✓（同 tool_route ✓）：上传/提交响应里的 blob URL 也记产出者 ✓。
             state.record_derived_blobs(&value, &doc_id);
             Response::json(200, &value)
         }
@@ -4125,10 +3734,6 @@ fn origin_is_acceptable(origin: &str, request: &Request) -> bool {
     let Some(origin_host) = host_of(origin) else {
         return false;
     };
-    // **回环判定必须走 IpAddr 解析** ✓（审计 P3 #1）：`starts_with("127.")` 是前缀匹配 ✗
-    // ⇒ `127.0.0.1.evil.com` 会被当成回环放行 ✗ —— 与 `origin_is_local` 的严格口径
-    //（`IpAddr::parse + is_loopback` ✓）不一致 ✗。统一后：evil 域名解析不成 IP ✓
-    // ⇒ 落到下面的 Host 同源比较 ✓ ⇒ 与本服务 Host 不一致 ⇒ 拒 ✓。
     let loopback = origin_host.eq_ignore_ascii_case("localhost")
         || origin_host
             .parse::<std::net::IpAddr>()
@@ -4149,12 +3754,6 @@ fn handle_websocket(
     mut writer: TcpStream,
     mut reader: BufReader<TcpStream>,
 ) -> std::io::Result<()> {
-    // **跨站 WebSocket 必须拒绝** ✓（第三方代码审计 #9：升级处理从不看 `Origin` ⇒ CSWSH）。
-    // 严重度如实说明 ✓：下面**已有 token 鉴权**（`authorize` ✓）⇒ 攻击者拿不到令牌仍进不来 ✓
-    //（所以审计"静默窃取画布"的说法偏重 ✗）；但令牌是放在 **URL** 里的 capability ✓
-    //（会进浏览历史 / 日志 / Referer ✓）⇒ **再加一道 Origin 白名单是划算的** ✓。
-    // 规则（够用且可解释 ✓）：**没有 `Origin` ⇒ 放行** ✓（非浏览器客户端：探针 / curl / MCP ✓ 本就没有 ✓）；
-    // **有 `Origin` ⇒ 其 host 必须是本机或与本服务自己的 `Host` 一致** ✓，否则 403 并说明原因 ✓。
     if let Some(origin) = request.header("origin") {
         if !origin_is_acceptable(origin, &request) {
             return Response::from_error(&YanshiError::new(
@@ -4194,25 +3793,12 @@ fn handle_websocket(
     writer.write_all(handshake.as_bytes())?;
     writer.flush()?;
     writer.set_nodelay(true).ok();
-    // **★ 慢客户端（审计 P1-3）★**：没有写超时 ⇒ 对端不读时 `write_frame` 会**无限期阻塞**
-    //   ⇒ 推送线程卡死、队列无界增长 ⇒ 一条不读的连接就能拖垮内存 ✓。
-    //   10 秒足够写完一次正常大小的帧（事件已按队列上限钉住 ✓）。
     writer
         .set_write_timeout(Some(std::time::Duration::from_secs(10)))
         .ok();
 
     // 订阅推送（6.8）：控制流全局、数据流按视口过滤。
     let session = format!("session:ws:{}", yanshi_core::Ulid::new().encode());
-    // **★ 它必须可更新（2026-10-15 ✓）：`reload_document` 会把旧 `Document`（连同订阅者与它的队列）
-    //   一起丢掉** ✗ ⇒ 重载之后要**重新订阅** ✓，并且下面的 `drain` 必须用**新的** id ✓
-    //   （`Broadcaster::subscribe` **不幂等** ✗：同一 session 也会拿到新 id ✓）。
-    // **`subscriber` 必须在读写两个线程之间共享** ✓（第 736 轮；外部审计 S-05）
-    //   **⇒ 缺陷**：它是 `u64`（`Copy`）✓ ⇒ `move` 闭包捕获的是**副本** ✗
-    //     ⇒ `--watch` 重载后 pusher 里那句 `subscriber = document.subscribe(…)`
-    //     **只改了闭包里的副本** ✗ ⇒ ① 客户端之后的 `subscribe{viewport}` 打在**旧 id** 上（`applied: false`）✓；
-    //     ② 断开时 `unsubscribe(旧 id)` ⇒ **新 id 永久留在 Broadcaster** ✓
-    //     ⇒ `active_subscribers() > 0` ⇒ **`delete_document` 永久报「文档正在使用中」** ✗。
-    //   **⇒ 修法**：`Arc<AtomicU64>` ⇒ 两个线程看**同一个值** ✓（审计的建议 ✓）。
     let subscriber = {
         let Ok(mut workspace) = state.workspace.lock() else {
             return Ok(());
@@ -4233,7 +3819,6 @@ fn handle_websocket(
     };
 
     let subscriber_cell = Arc::new(std::sync::atomic::AtomicU64::new(subscriber));
-    // **闭包里用这一份** ✓；主线程继续用 `subscriber_cell` ✓
     let push_subscriber = Arc::clone(&subscriber_cell);
     let closed = Arc::new(AtomicBool::new(false));
     let write_stream = Arc::new(Mutex::new(writer.try_clone()?));
@@ -4243,10 +3828,6 @@ fn handle_websocket(
     let push_closed = Arc::clone(&closed);
     let push_writer = Arc::clone(&write_stream);
     let push_doc = doc_id.clone();
-    // **★ `--watch`（2026-10-15 ✓）：本条连接的"日志跟随器" ✓ ★**
-    //   **对齐到当前 head** ✗✓（`new_after` ✓）：连接建立时**不重放历史原子** ✗
-    //     —— 否则客户端一连上就会收到整部历史 ✓（那不是 `--watch` 的意思 ✓）。
-    //   **默认关** ✗：`watch == false` ⇒ `None` ⇒ 循环里**一次都不多做** ✓（负对照靠这一格 ✓）。
     let mut watch_tail = if state.options.watch {
         state.options.root.clone().map(|root| {
             let log = root.join("docs").join(push_doc.clone()).join("atoms.jsonl");
@@ -4270,12 +3851,7 @@ fn handle_websocket(
     let pusher = thread::spawn(move || {
         while !push_closed.load(Ordering::SeqCst) && !push_state.shutdown.load(Ordering::SeqCst) {
             thread::sleep(interval);
-            // **★ `--watch`：每拍先看原子日志有没有前进（2026-10-15 ✓）★**
-            //   前进 ⇒ **重载该文档**（磁盘当真相 ✓）⇒ **照 `document.rs:869` 的用法**
-            //   `publish_atom` ✓ ⇒ 下面那段 drain 自然把它发出去 ✓（**不新写发送逻辑** ✗）。
             if let Some(tail) = watch_tail.as_mut() {
-                // **★ 静默丢弃是唯一的对手 ✗**（照 `yanshi-mcp/src/lib.rs` 的同一段循环 ✓）★**
-                //   `poll()` 的 `Err` 以前被 `if let Ok(…)` 吃掉 ✗ ⇒ 跟随器坏了**没有任何痕迹** ✗
                 match tail.poll() {
                     Err(error) => {
                         eprintln!(
@@ -4283,9 +3859,6 @@ fn handle_websocket(
                         );
                     }
                     Ok(polled) => {
-                        // **`skipped > 0` 与 `atoms` 非空同权** ✓（MCP 侧就是 `|| polled.skipped > 0` ✓）：
-                        //   `poll()` **已经推进了 `offset`/`last_seq`** ⇒ 坏行再也拿不回来 ✗
-                        //   ⇒ 只有**重载**（磁盘当真相 ✓）能把内存状态拉回与日志一致 ✓。
                         if !polled.atoms.is_empty() || polled.skipped > 0 {
                             if polled.skipped > 0 {
                                 eprintln!(
@@ -4295,24 +3868,18 @@ fn handle_websocket(
                             }
                             if let Ok(mut workspace) = push_state.workspace.lock() {
                                 if let Err(error) = workspace.reload_document(&push_doc) {
-                                    // **失败不静默** ✓（MCP 侧同样 `eprintln!` ✓）：下一拍还会再试 ✓
                                     eprintln!(
                                         "yanshi-serve --watch: 重载 {push_doc} 失败: {error}"
                                     );
                                 } else if let Ok(document) = workspace.document_mut(&push_doc) {
-                                    // **重载丢了订阅者** ✗ ⇒ 重新订阅 ✓ 并**更新 id** ✓
-                                    //   （用**同一个 `session`** ✓：这样语义上还是"同一条连接" ✓）
                                     let fresh =
                                         document.subscribe(&session, PushChannel::WebSocket);
-                                    // **写进共享格子** ✓（不是线程副本 ✗）
                                     push_subscriber
                                         .store(fresh, std::sync::atomic::Ordering::SeqCst);
                                     for atom in &polled.atoms {
                                         document.broadcaster_mut().publish_atom(atom);
                                     }
                                 } else {
-                                    // **重载成功却取不到文档** ⇒ 同样要说出来 ✓（否则下一段 drain 直接 `break` ✓
-                                    //   而**没有任何解释** ✗）；控制流不变 ✓。
                                     eprintln!(
                                         "yanshi-serve --watch: 重载后取不到文档 {push_doc}（可能已被删除）"
                                     );
@@ -4331,8 +3898,6 @@ fn handle_websocket(
                 };
                 let subscriber = push_subscriber.load(std::sync::atomic::Ordering::SeqCst);
                 let events = document.broadcaster_mut().drain(subscriber);
-                // **★ 慢客户端（审计 P1-3）★**：队列越过硬上限 ⇒ 该订阅者读不动 ✓
-                //   ⇒ 丢弃这批（几乎全是陈旧数据流 ✓）并断开连接 ✓ —— 客户端重连后重新同步 ✓。
                 let overflowed = document.broadcaster_mut().take_overflowed(subscriber);
                 (events, overflowed)
             };
@@ -4345,9 +3910,7 @@ fn handle_websocket(
             }
             for event in events {
                 let payload = json!({"type": "event", "event": event}).to_string();
-                // **写锁收敛到单帧** ✓（审计 P1-3）：`write_frame` 可能阻塞到**写超时** ✓
                 //   持锁跨整批会把**读循环的响应**（pong / 工具 ack）一起卡住 ✗；
-                //   每帧各自上锁 ⇒ 帧之间读循环能插进来 ✓，而单帧本身仍不会被拆开 ✓。
                 let Ok(mut stream) = push_writer.lock() else {
                     push_closed.store(true, Ordering::SeqCst);
                     break;
@@ -4358,9 +3921,6 @@ fn handle_websocket(
                 }
             }
         }
-        // **推送线程的**任何**退出路径都要收掉这条连接** ✓（审计 P1-3）：
-        //   写失败／溢出／文档消失 ⇒ 之前只置 `push_closed` ✓，而**读循环仍阻塞在 `read_message`**
-        //   ⇒ 连接与订阅**永久挂着** ✗。`shutdown` 让读循环立刻返回 ⇒ 走下面的退订清理 ✓。
         if let Ok(stream) = push_writer.lock() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
@@ -4396,8 +3956,6 @@ fn handle_websocket(
             &write_stream,
             &doc_id,
             &principal.actor,
-            // **角色必须传下去** ✗ —— 这里此前只传了 actor ✓，
-            // 于是 WS 分支**无从知道**调用者是谁 ✓ ⇒ 只好**无条件**当 owner ✗（那就是漏洞 ✓）。
             principal.role,
             subscriber_cell.load(std::sync::atomic::Ordering::SeqCst),
             &request_value,
@@ -4443,18 +4001,7 @@ fn handle_ws_message(
                         let applied = document
                             .broadcaster_mut()
                             .set_viewport(subscriber, viewport, zoom);
-                        // **★ 视口变了 ⇒ 按**保守并集**淘汰服务端 tile 缓存（2026-10-15 ✓）★**
-                        //   **判据** ✓：`scripts/tool-viewport-evict-server.mjs`（**先红后绿** ✓，
-                        //     红的那次实测见 §49 之补五十一 ✓：`cache_used_bytes` 2097152 不动 ✗）。
-                        //   **保守规则** ✗✓：**只在"所有订阅者都声明了视口"时才淘汰** ✓
-                        //     （`viewport_union()` 返回 `None` ⇒ **一个都不淘汰** ✓）；
-                        //   **为什么** ✗：推送过滤对 `None` 的语义是「**未声明视口：按需全量**」✓
-                        //     ⇒ 淘汰必须与它一致 ✓ —— 否则"你以为没人看"的那部分，
-                        //       恰恰是那个**没声明视口**的人要的 ✗（§49 之补二十四 ✓）。
-                        //   **为什么用并集而不是"某一个订阅者"** ✗：按单个视口淘汰会扔掉
-                        //     别人还要用的 tile ✗ —— 那正是 `a152e034` 弄红 8 条的根因 ✓。
                         if let Some(union) = document.broadcaster().viewport_union() {
-                            // 返回值先不用 ✗（判据读的是 `get_document` 暴露的那两个读数 ✓）。
                             let _ = document.evict_cache_outside(&union);
                         }
                         applied
@@ -4480,9 +4027,6 @@ fn handle_ws_message(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let result = {
-                // **控制面与 busy 检查先于工作区锁** ✓（P1）：与 HTTP 入口**同一份判定** ✓ ——
-                // WebSocket 曾经绕过了角色检查 ✗（见 `ToolRegistry::call` 的说明 ✓），
-                // 所以这里不再各写一份 ✓。
                 match control_plane(state, role, doc_id, name, &arguments) {
                     Some((_, value)) => value,
                     None => {
@@ -4496,8 +4040,6 @@ fn handle_ws_message(
                         };
                         let mut context =
                             ToolContext::new(&mut workspace, doc_id, actor, "session:ws")
-                                // **别再无条件 owner** ✗（**这就是那个漏洞** ✓）：
-                                // `owner` 的语义是"**可跨 actor 撤销**" ✓ ⇒ 它只应对 `Owner` 为真 ✓；
                                 // 而"**能不能改文档**"由工具层按 `role.can_edit()` 判 ✓ ⇒ 两者**各司其职** ✓。
                                 .with_owner(matches!(role, Role::Owner))
                                 .with_role(role)
@@ -4532,7 +4074,6 @@ fn rewrite_blob_urls_value(
         // 这条路径没有请求上下文（工具层内部用）=> 保持**相对路径** ✓（传 `None` ✓）。
         let value = rewrite_blob_urls(value, doc_id, None, None);
         // **派生产物登记** ✓（审计 P1 存量 5.5）：WS 工具响应里的导出/预览 URL 同样记产出者 ✓
-        //（浏览器拿到 URL 后仍是走 HTTP GET 读回 ⇒ 闸在那一侧 ✓）。
         state.record_derived_blobs(&value, doc_id);
         value
     } else {
@@ -4637,7 +4178,6 @@ mod origin_tests {
     /// `YANSHI_PUBLIC_ORIGIN` ✓；形状不合法一律不信 ✗。
     #[test]
     fn host_reflection_trusts_only_loopback_bind_and_declared_origin() {
-        // 变异：让 `host_is_trusted` 恒返回 `true` ⇒ 后两条 `evil.example` 断言红 ✓。
         let bind = "127.0.0.1:8080";
         assert!(host_is_trusted("localhost:9000", bind));
         assert!(host_is_trusted("LOCALHOST", bind));
@@ -4780,7 +4320,6 @@ mod tests {
         for sub in ["palettes", "textures", "brushes", "mediums"] {
             std::fs::create_dir_all(base.join(sub)).unwrap();
         }
-        // `bytes` 是**文件字节数** ✓（生成器用 `statSync(full).size` ✓ ⇒ 不是字符数、不是别的）。
         let write = |sub: &str, name: &str, len: usize| {
             std::fs::write(base.join(sub).join(name), vec![b'x'; len]).unwrap();
         };
@@ -4789,7 +4328,6 @@ mod tests {
         write("textures", "t.png", 11);
         write("brushes", "b.myb", 5);
         write("mediums", "m.wasm", 13);
-        // 子目录不算资产 ✓（生成器用 `isFile()` 过滤 ✓）。
         std::fs::create_dir_all(base.join("palettes").join("nested")).unwrap();
 
         let mut state = state();
@@ -4808,7 +4346,6 @@ mod tests {
         assert_eq!(value["brush"], json!([{ "name": "b.myb", "bytes": 5 }]));
         assert_eq!(value["medium"], json!([{ "name": "m.wasm", "bytes": 13 }]));
 
-        // **缺失目录 ⇒ 空数组** ✓（不是 500、不是整个响应失败 ✓）。
         state.options.assets_dir = Some(base.join("does-not-exist"));
         state.options.medium_dir = None;
         let response = route(&state, &request("GET", "/assets-index.json"));
@@ -4818,7 +4355,6 @@ mod tests {
             assert_eq!(value[key], json!([]), "{key} 缺失时必须是空数组 ✓");
         }
 
-        // 只读 ✓：别的方法不能把它当上传口。
         assert_eq!(
             route(&state, &request("POST", "/assets-index.json")).status,
             405
@@ -4837,7 +4373,6 @@ mod tests {
                 "应拒绝非法介质名：{bad}"
             );
         }
-        // 合法名字（文件不存在）⇒ 404 而不是 400 ✓ —— 上限不是「一律拒绝」。
         assert_eq!(medium_asset(&state, "missing.wasm").status, 404);
     }
 
@@ -4981,7 +4516,6 @@ mod tests {
                 < serde_json::to_string(&body).expect("序列化").len(),
             "清单条目必须严格短于详情"
         );
-        // 未知名字 ⇒ 404 + 候选。
         let unknown = route(&state, &request("GET", "/api/tools/frobnicate_canvas"));
         assert_eq!(unknown.status, 404, "未知工具名必须 404");
         assert!(
@@ -5035,7 +4569,6 @@ mod tests {
     fn uploading_a_png_stores_normalised_raw_pixels() {
         let state = state();
         let token = editor_token(&state, "doc_png");
-        // 用**真实编码器**产出的夹具 ✓（PIL/zlib ✓，含 dynamic Huffman ✓）。
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../yanshi-render/tests/fixtures/large_rgb.png");
         let png = std::fs::read(&path).unwrap_or_else(|error| panic!("读取夹具 {path:?}：{error}"));
@@ -5046,7 +4579,6 @@ mod tests {
         png_request.body = png.clone();
         let uploaded = body_json(&route(&state, &png_request));
         assert_eq!(uploaded["ok"], json!(true), "{uploaded}");
-        // **归一化必须可见** ✓：报告来源格式 ✓、尺寸 ✓，并且入库的是 raw ✓。
         assert_eq!(
             uploaded["decoded_from"]["format"],
             json!("png"),
@@ -5065,7 +4597,6 @@ mod tests {
             "入库的应是解好的 RGBA：{uploaded}"
         );
 
-        // ② **坏 PNG 必须明确报错** ✓，而不是入库一堆垃圾 ✓。
         let mut broken_request = request("POST", &format!("/api/blob?doc=doc_png&token={token}"));
         broken_request
             .headers
@@ -5074,7 +4605,6 @@ mod tests {
         let broken = route(&state, &broken_request);
         assert_eq!(broken.status, 400, "坏 PNG 应当是 400：{broken:?}");
 
-        // ③ **JPEG/WebP 显式拒绝** ✓（本仓库只自研了 PNG 解码器 ✓，零外部依赖 ✓）。
         let mut jpeg_request = request("POST", &format!("/api/blob?doc=doc_png&token={token}"));
         jpeg_request
             .headers
@@ -5183,14 +4713,12 @@ mod tests {
             json!(true)
         );
 
-        // ① 没有源文档令牌 ⇒ 必须被拒绝（目标文档的令牌管不到源文档）。
         let mut create = request("POST", "/api/documents");
         create.body =
             serde_json::to_vec(&json!({"doc_id": "doc_copy_bad", "copy_from": "doc_src"})).unwrap();
         let denied = body_json(&route(&state, &create));
         assert_eq!(denied["ok"], json!(false), "缺少源令牌应被拒绝：{denied}");
 
-        // ② 带上源令牌 ⇒ 成功，并返回副本自己的令牌。
         let mut create = request("POST", "/api/documents");
         create.body = serde_json::to_vec(&json!({
             "doc_id": "doc_copy_ok", "copy_from": "doc_src", "from_token": token
@@ -5408,8 +4936,6 @@ mod tests {
             Some("k"),
             Some("K")
         ));
-        // **临时端口（0）也是回环** ✓：测试与 `--bind 127.0.0.1:0` 都靠它 ✓
-        // （按 Host 头的「端口不许为 0」规则套过来 ⇒ CI 上 16 个集成测试当场红 ✗）。
         assert!(health_detail_allowed("127.0.0.1:0", None, None));
         assert!(health_detail_allowed("[::1]:0", None, None));
         assert!(!health_detail_allowed("0.0.0.0:0", None, None));
@@ -5573,7 +5099,6 @@ mod tests {
             "list": ["yanshi://blob/sha256:def"],
             "other": "yanshi://doc/1",
         });
-        // **不给 origin ⇒ 保持相对路径** ✓（这一条单测断的就是相对形式 ✓）
         let rewritten = rewrite_blob_urls(value, "doc_1", Some("tok"), None);
         assert_eq!(
             rewritten["preview"]["thumb_url"],
@@ -5737,7 +5262,6 @@ mod tests {
             Some(100),
             "begin 要把累计上限照实说 ⇒ 客户端才能在超限前响亮失败"
         );
-        // 0 + 60 ≤ 100 ⇒ 收。
         let first = import_chunk(
             &chunk_request(&upload_id, 0, vec![7u8; 60]),
             &root,
@@ -5750,7 +5274,6 @@ mod tests {
             String::from_utf8_lossy(&first.body)
         );
         assert_eq!(body_json(&first)["received"].as_u64(), Some(60));
-        // 60 + 60 = 120 > 100 ⇒ 拒，且错误要说清上限与调整办法 ✓。
         let second = import_chunk(
             &chunk_request(&upload_id, 60, vec![7u8; 60]),
             &root,
@@ -5763,7 +5286,6 @@ mod tests {
             "错误要说出调什么：{refused}"
         );
         assert!(refused.contains("100"), "错误要说出上限：{refused}");
-        // **拒后偏移没动** ✓：60 + 10 ≤ 100 ⇒ 原样续传成功。
         let third = import_chunk(
             &chunk_request(&upload_id, 60, vec![7u8; 10]),
             &root,
@@ -5834,7 +5356,6 @@ mod tests {
             .expect("控制面应直接回答");
             assert_eq!(status, 403, "{role:?} 不许枚举全部文档");
         }
-        // **自己文档内的都照旧** ✓：viewer 可查自己文档 ✓，editor 可取消自己文档 ✓。
         let (status, body) =
             control_plane(&state, Role::Viewer, "doc_a", "get_inflight", &json!({}))
                 .expect("控制面应直接回答");
@@ -5848,7 +5369,6 @@ mod tests {
         )
         .expect("控制面应直接回答");
         assert_eq!(status, 200, "自己文档的取消不许被拦");
-        // **owner ⇒ 跨文档照旧可用** ✓（运维口径保留 ✓）。
         let (status, _) = control_plane(
             &state,
             Role::Owner,
@@ -5900,7 +5420,6 @@ mod tests {
                 .expect("请求不应为空");
             route(&state, &request)
         };
-        // **本地 Origin 照旧放行** ✓（本机浏览器就是这个形状 ✓）。
         for origin in [
             "http://localhost:8080",
             "http://127.0.0.1:8080",
@@ -5909,13 +5428,11 @@ mod tests {
             let response = post(Some(origin));
             assert_eq!(response.status, 200, "本地 Origin {origin} 不许被拦");
         }
-        // **非浏览器（不带 Origin）照旧放行** ✓（curl ✓／探针 ✓／判据 ✓ 全是这个形状 ✓）。
         assert_eq!(
             post(None).status,
             200,
             "不带 Origin 的客户端（curl）不许被拦"
         );
-        // **外来 Origin 即使在回环上也拒** ✓，且错误要给出两条出路 ✓。
         let response = post(Some("http://evil.example:8080"));
         assert_ne!(response.status, 200, "外来 Origin 不许匿名拿到签发");
         let text = String::from_utf8_lossy(&response.body).into_owned();

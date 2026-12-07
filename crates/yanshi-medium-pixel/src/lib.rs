@@ -47,26 +47,17 @@ fn pixel_dab_ptr_body() -> usize {
 /// **完全确定、且与 `seed` 无关** ✓ —— 像素笔刷没有"鬃毛/颗粒"这类需要随机的东西 ✓。
 fn pixel_dab_body(_seed: u32, size: u32, pressure_milli: u32) -> u32 {
     // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
-    // 且 `MAX_DAB >= 1` ⇒ 不会触发 `clamp` 的 `max < min` panic。
     let size = size.clamp(1, MAX_DAB);
-    // 压力只决定"**画不画**" ✓（像素画没有半透明深浅 ✓ hmm: 轻微压力仍应落笔 ✓）——
-    // 阈值取很低即可 ✓：像素笔刷的手感来自"要么有一个像素、要么没有" ✓。
     let paints = pressure_milli > 0;
-    // SAFETY：单线程 wasm，只读写自己声明的固定缓冲 ✓。
     unsafe {
         let input = &*core::ptr::addr_of!(INPUT);
         let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
         let load = input[8];
         let dab = &mut *core::ptr::addr_of_mut!(DAB);
         if !paints || load <= 0.0 || tip_a <= 0.0 {
-            // 不落笔时也要**清零** ✓：缓冲区是所有调用共用的 ✓，
-            // 留着上一次的像素会被宿主当成这一笔的结果 ✗（内核按返回长度读取 ✓）。
-            // 用切片填充而不是下标循环 ✓（clippy 的 `needless_range_loop` 会指出
-            // "循环变量只用来索引" ✓，而这里本来就该写成整段清零 ✓）。
             dab[..((size * size * 4) as usize)].fill(0);
             return 0;
         }
-        // **精确的笔尖色** ✓（不做任何混色/噪声/边缘衰减 ✓）。
         let r = (tip_r.clamp(0.0, 1.0) * 255.0).round() as u8;
         let g = (tip_g.clamp(0.0, 1.0) * 255.0).round() as u8;
         let b = (tip_b.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -81,13 +72,8 @@ fn pixel_dab_body(_seed: u32, size: u32, pressure_milli: u32) -> u32 {
     size * size * 4
 }
 
-// **导出名的平台分叉** ✓（这是让"六个插件能链进同一个二进制"的关键 ✓）：
 //
-// * **wasm 构建照旧导出 ABI 名** ✓（`yanshi_dab` 等 ✓）—— **已发布的契约一个字节不改** ✓；
-// * **原生构建导出唯一名** ✓（`yanshi_pixel_dab` 等 ✓）—— 六个插件的符号因此不再冲突 ✓，
-//   服务端于是能把它们**全部链进来** ✓（真实用户 P1-3 要的正是这件事 ✓）。
 //
-// 之所以不直接把旧名改掉 ✗：那会**破坏浏览器端的官方 ABI** ✓ —— 没必要 ✓。
 
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]

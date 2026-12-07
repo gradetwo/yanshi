@@ -69,7 +69,6 @@ fn partial_failure_batch_carries_a_minimal_top_level_summary() {
         json!(true)
     );
     let mut calls: Vec<_> = (0..10).map(stroke_call).collect();
-    // 两笔故意失败（下标 4 与 7），首条失败是下标 4 那笔 ⇒ 摘要必须取首条，不是任一条 ✓。
     calls[4]["arguments"]["brush"] = json!("不存在的笔刷.myb");
     calls[7]["arguments"]["brush"] = json!("也不存在的笔刷.myb");
     let made = call(
@@ -77,7 +76,6 @@ fn partial_failure_batch_carries_a_minimal_top_level_summary() {
         "batch",
         json!({ "calls": calls, "silent": true }),
     );
-    // ③ 既有语义不动 ✓。
     assert_eq!(
         made["ok"],
         json!(false),
@@ -97,7 +95,6 @@ fn partial_failure_batch_carries_a_minimal_top_level_summary() {
         .as_array()
         .expect("failed_calls 必须是数组");
     assert_eq!(failed.len(), 2, "{made}");
-    // ① 摘要存在且内容与 failed_calls 首条一致 ✓。
     let summary = &made["failure_summary"];
     assert!(
         summary.is_object(),
@@ -136,7 +133,6 @@ fn partial_failure_batch_carries_a_minimal_top_level_summary() {
             .contains("不存在的笔刷"),
         "原因概要应写明是哪支笔刷失败：{made}"
     );
-    // ① 极小：摘要键集合恰为这 5 个，不复制 failed_calls 全量 ✓。
     let mut keys: Vec<&str> = summary
         .as_object()
         .unwrap()
@@ -170,7 +166,6 @@ fn all_success_batch_has_a_clean_null_summary() {
         "batch",
         json!({ "calls": calls, "silent": true }),
     );
-    // ③ 既有语义不动 ✓。
     assert_eq!(made["ok"], json!(true), "{made}");
     assert_eq!(made["all_ok"], json!(true), "{made}");
     assert_eq!(made["ok"], made["all_ok"], "ok 与 all_ok 必须恒等：{made}");
@@ -182,7 +177,6 @@ fn all_success_batch_has_a_clean_null_summary() {
         json!([]),
         "全成批 failed_calls 应为空数组：{made}"
     );
-    // ② 全成批摘要为空值语义干净 ✓（null，与同回执 warnings 的空值语义一致）。
     assert_eq!(
         made["failure_summary"],
         json!(null),

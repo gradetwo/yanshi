@@ -30,11 +30,6 @@
 ///   ⇒ 本判据**结束前必须 `clear_reference`** ✓ 否则破图会留在别人的截图里 ✓（本轮就是这么发现的 ✓）。
 /// - 先清 `localStorage` 里的 `yanshi.reference.*` ✓ 否则本机缓存会让 `<img>` 解得开 ⇒ 判据空转 ✓。
 
-// **★ 总超时守卫 ✗ ★**（本仓约定 ✓ 与 `browser-reference-overlay.mjs` 同族 ✓）：本判据要连 CDP 浏览器
-//   ⇒ 浏览器没起来时它可能**一直等** ✗（把 CI 的判据分片拖到跑不完 ✓）。外层 `run-criteria.sh` 给
-//   browser-* 的是 `timeout 240` ✓ ⇒ **内层必须落在它之下** ✓（否则外层先砍 ⇒ 124 ⇒ 红绿不分 ✗）。
-//   **超时还要清偏好** ✓：参考图记在**全局一个文件**里 ✓ 半途挂掉会把「解不开的参考图」
-//   留给后面**所有**判据的截图 ✗（本轮这个缺陷就是这么被发现的 ✓）。
 let fixture = null;
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
@@ -49,9 +44,6 @@ const fs = await import("node:fs/promises");
 const zlib = await import("node:zlib");
 
 const url = process.argv[2];
-// **★ 端口优先读环境变量 ✗ ★**（`browser-reference-overlay.mjs:20-25` 同一处教训 ✓）：
-//   `run-criteria.sh` 给 browser-* 传 `<viewer-url> <server-base> <token> <cdpPort>` ✓
-//   ⇒ argv[3] 是个 URL ✗ 拿它当端口 ⇒ 拼出坏 URL ⇒ CI 里**恒红**（本轮自查发现 ✓）。
 const port = process.env.CDP_PORT || (/^\d+$/.test(process.argv[3] || "") ? process.argv[3] : "9333");
 if (!url) {
   console.error("用法: node scripts/browser-reference-decode.mjs <viewer-url> [cdp-port]");
@@ -67,7 +59,6 @@ const bad = (label, detail) => {
 };
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
-// ---------- 夹具：一张**真 PNG** 走 `put_blob` ⇒ 存储里就是裸像素 ✓ ----------
 function tinyPng(w, h, rgba) {
   const crcTable = [];
   for (let n = 0; n < 256; n += 1) {
@@ -122,12 +113,6 @@ const callTool = async (tool, args) => fetch(
 ).then((r) => r.json());
 
 const png = tinyPng(8, 8, [220, 40, 40, 255]);
-// **夹具走的是查看器自己那条上传路** ✓（`POST /api/blob` ✓ 不是 `put_blob` ✓）：
-// 实测 `POST /api/blob` 把 PNG **解码成裸 RGBA 再入库** ✓（8×8 ⇒ `size:256` ✓
-// `mime_type: image/x-yanshi-raw` ✓）⇒ `GET /api/blob/…` 回 `application/octet-stream` ✗
-// ⇒ `<img>` 解不开 ✓ 这才是破图的那条路 ✓。
-// （`put_blob` 存的是**原字节** ✓ 直接给 `<img>` 解得开 ✓ —— 第一版夹具误用了它 ⇒
-//   判据在"解得开"的路径上空转 ✗ 本轮改成上面这条 ✓。）
 const put = await fetch(`${base}/api/blob?doc=${encodeURIComponent(docId)}&token=${encodeURIComponent(token)}`,
   { method: "POST", headers: { "content-type": "image/png" }, body: png }).then((r) => r.json());
 const blobHash = put.blob_hash;
@@ -136,11 +121,6 @@ if (!(put.decoded_from && put.decoded_from.format === "png")) {
   console.error("❌ 判据前提失败：上传没有走解码入库（`decoded_from` = " + JSON.stringify(put.decoded_from) + "）⇒ 破图路径不复现");
   process.exit(3);
 }
-// **实测这一步** ✓：取回来的到底是什么（判据不能假设产品行为 ✗）。
-// **URL 里那个冒号不许被编码掉** ✓：`sha256:…` 走 `encodeURIComponent` ⇒ `%3A` ⇒
-//   服务端按"路径里没这个哈希"回一段 **JSON 错误**（实测 102 字节 `application/json` ✓）⇒
-//   而"不是 image/png"看起来正好等于"解不开" ✓ 判据就**为错误的原因打了绿勾** ✗
-//   ——那比不判还坏 ✓ 所以这里既比 content-type **也比字节数** ✓（裸 RGBA ⇒ 必为 `w*h*4` ✓）。
 const blobUrl = `${base}/api/blob/${blobHash}?doc=${encodeURIComponent(docId)}&token=${encodeURIComponent(token)}`;
 const blobHead = await fetch(blobUrl);
 const blobBytes = Buffer.from(await blobHead.arrayBuffer());
@@ -210,16 +190,12 @@ async function evaluate(expression) {
   return body.result ? body.result.value : undefined;
 }
 const capture = async (name) => {
-  // **截图前切到「素材」tab 并把参考图卡滚到眼前** ✓（这张卡 `data-panel="assets"` ✓
-  //   默认显示的是「绘制」✓ ⇒ 不切 tab 就永远拍不到它 ✓ 那"真实截图检查"就是空的 ✓）。
   await evaluate(`(() => {
     const tab = document.querySelector('#rightTabs button[data-tab="assets"]');
     if (tab) tab.click();
     return 1;
   })()`);
   await sleep(200);
-  // **滚到这张卡并**确认到位**（重试到布局稳定 ✓）**：页面在开机／`resync` 之后会重排右侧面板 ✓
-  //   一次 `scrollTop` 会被抹掉 ✗（实测：英文模式那张截图拍到的是「对象」卡 ✓）。
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const landed = await evaluate(`(() => {
       const card = document.getElementById("cardReference");
@@ -245,17 +221,10 @@ const capture = async (name) => {
 
 await send("Runtime.enable");
 await send("Page.enable");
-// **把窗口撑到常见桌面尺寸** ✓（默认 800×600 时右侧面板只有 ~84px 高 ✓ 卡片根本拍不全 ✓
-//   ⇒ "真实截图检查"会拍成一排按钮 ✓ 看不出界面好坏 ✓）。
 await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 await send("Log.enable");
-// 进文档前先清**本机参考图缓存** ✓（`yanshi.reference.<hash>` ✓）：
-// 留着它 ⇒ `<img>` 拿 dataURL ✓ 解得开 ✓ ⇒ 破图那条路根本没跑 ✓ 判据就成了空转 ✗。
 // **★ 导航 URL 上钉死 `render=server` ✗ ★**（本轮 CI 接线自查发现 ✓）：
 //   `run-criteria.sh` 给 browser-* 一族**统一加 `&render=client`** ✓ 而 `viewer-app.js:83-88` 里
-//   **URL 参数优先级在 `localStorage` 之上** ✗ ⇒ 光擦存储擦不掉它 ✓ 页面照样走本地内核 ✓
-//   ⇒ 本判据**经服务端 API 写下去的状态**（图层/原子/偏好）在页面上**读不回来** ✓
-//   测的就不再是它要测的那一半 ✓（本机手工跑不带这个参数 ⇒ 看不出来 ✗ CI 里恒红 ✓）。
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(700);
@@ -273,11 +242,6 @@ await evaluate(`(() => {
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&render=server&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
 // **前提：页面确实在「服务器渲染」那一侧** ✓（与 `browser-fill-region`／`browser-blend-modes` 同款 ✓）：
-//   本判据的参考图是**经服务端 API** 写进偏好的 ✓ 而偏好有**两份存储**（服务端 `preferences.json` ✓
-//   与本地内核的 IndexedDB `prefs` ✓）⇒ 页面若跑在本地模式就读不到 ⇒ 后面每条断言都在判一个**空场景** ✗
-//   ⇒ 与其判错对象 ⇒ 不如报「前提不成立」退 3 ✓。
-//   **★ 必须有界地等 ✗ ★**（本轮实测踩到 ✓）：`loadEventFired` 可能来自**上一次**导航 ✓
-//   而勾选框的 `checked` 是脚本执行时才赋值的 ✓ ⇒ 只读一次会读到**还没换页的旧文档** ✓
 //   （旧页是别的判据留下的 `render=client` ⇒ 恒 false ⇒ 假红 ✗）⇒ 这里等到**真状态** ✓ 或超时 ✓。
 let serverRenderOn = null;
 for (let i = 0; i < 80; i += 1) {
@@ -332,7 +296,6 @@ if (!overlay.decode) {
   process.exit(3);
 }
 
-// ---------- ① 解不开 ⇒ 这一层必须真的看不见 ----------
 if (overlay.decode === "failed" && overlay.display === "none") {
   ok(`① 裸像素解不开 ⇒ 叠加层收起（display=none ✓ 尺寸 ${JSON.stringify(overlay.box)}）`, { decode: overlay.decode });
 } else if (overlay.decode === "ok") {
@@ -378,10 +341,6 @@ if (!cjk.test(String(en.alt || ""))) ok(`④ alt 跟着翻了 ✓`, { alt: en.al
 else bad(`④ 英文模式下 alt 还是中文 ⇒ 画布上那个占位符就是中文`, { alt: en.alt });
 await capture("en-04-collapsed-english");
 
-// ---------- ⑤ 重新上传（本会话有原图）⇒ 必须真的看得见 ----------
-// **图在页面里用 canvas 现做** ✓（不复用上面那个手写 PNG ✗）：手写编码器**服务端解得开** ✓
-//   而 chromium 的 `createImageBitmap` **不认** ✓（实测 `InvalidStateError: The source image could not be decoded` ✓）
-//   ⇒ 判据不该拿自家编码器的兼容性去测产品 ✓ canvas 出来的 PNG 一定是浏览器认的 ✓。
 const uploaded = await evaluate(`(async () => {
   const input = document.getElementById("referenceFile");
   if (!input) return "NO-INPUT";
@@ -417,9 +376,6 @@ if (visible.decode === "ok" && visible.display !== "none" && visible.box.w > 4 &
 }
 await capture("en-05-visible-after-upload");
 
-// ---------- ⑥ 外部（Agent）清掉参考图 ⇒ 页面下一次刷新必须收起这一层 ----------
-// 偏好改动**不产生原子** ⇒ 服务端没有 head 变化也不广播 ✗ ⇒ 页面只能在自己刷新时重读 ✓
-//（`clearReferenceImage` 走的就是 `resize` 监听这条路 ✓ 判据用同一条 ✓）。
 const cleared = await callTool("clear_reference", {});
 await evaluate(`(() => { window.dispatchEvent(new Event("resize")); return 1; })()`);
 let gone = false;

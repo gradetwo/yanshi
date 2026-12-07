@@ -1,38 +1,17 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **判据：「用服务端渲染」勾选框在首帧就必须说真话** ✓（第九轮 ✓）。
 //
 // **抓的是哪一类缺口** ✓：`#useServerRender` 的初值原本只在 `setupFileMenu()` 里赋值 ✓
 // （`viewer-app.js` 的 `useServerRenderBox.checked = serverRenderPreferred()` ✓），
-// 而那条链是 `boot()` → `warmKernel()` → `setupAssetPanels()` ✓ ⇒ **要等启动尾部的网络** ✗
-// ⇒ **∴ 默认（服务端渲染 ✓）时首帧画的是**空框 ✗ 而标签写着"默认开启" ✓
-// ⇒ **屏幕自相矛盾** ✗（实测：首绘 52 ms 时 `checked=false` ✓，≈230 ms 才变 true ✓；
-//   慢网／慢设备下这段窗口按启动尾部的时间拉长 ✗）。
 //
 // **修法** ✓：模板在 `#useServerRender` 之后**同步**定下初值 ✓（`viewer.rs` 内联脚本 ✓），
 // 三档顺序与 `serverRenderPreferred()` 逐档一致 ✓（本地专用／URL `?render`／存量偏好／缺省开 ✓）。
-// **∴ 本判据**把"首帧"做成**可观察的事实** ✗：在**任何页面脚本之前**装记录器
-// （`Page.addScriptToEvaluateOnNewDocument` ✓；第 6 轮实测 `Fetch.enable` 拦不到 ✗），
-// 在 `DOMContentLoaded` 与**之后第一帧 `requestAnimationFrame`** 各读一次勾选框 ✓。
 //
-// **钉住的六件事**（⓪~⑤ ✓）：
-//   ⓪ 前提：记录器装进页面 ✓、勾选框在 DCL 时**存在且可见** ✓、启动真的走到
-//      `setupFileMenu()`（`#fileMenuBody` 有子节点 ✓）⇒ 任何一条拿不到 ⇒ `exit(3)` ✓；
-//   ① 缺省（无参数、无偏好）⇒ DCL 时**已勾上** ✓（红的就是现在这格：`false` ✗）；
-//   ② 存量偏好 `"1"` ⇒ DCL 已勾上 ✓（同一族 ✓）；
 //   ③ `?render=server` 压过存量 `"0"` ⇒ DCL 已勾上 ✓；
 //   ④ `?render=client` 压过存量 `"1"` ⇒ DCL **未勾** ✓（**修复不许把这一档也说成服务端** ✗）；
-//   ⑤ 存量偏好 `"0"` ⇒ DCL 未勾 ✓；并且每一档**启动后**的勾选状态仍等于首帧 ✓
-//      （`setupFileMenu()` 的二次对账不许把首帧的答案翻掉 ✗）。
-//   ⑥ 本地专用（`__pwaLocalOnly = true` ✓，存量 `"1"` 也不许翻 ✓）⇒ DCL 未勾 ✓、
-//      启动后**禁用** ✓、勾选框**仍然存在** ✓（红的是现在这格：说明文字用
-//      `label.textContent = …` 写 ⇒ **把勾选框节点一起抹掉** ✗ ⇒ 界面上只剩一句话 ✓）、
-//      且"（本部署无服务端，不可用）"的说明**可见** ✓。
 //
-// **口径**：五档逐档导航（同一个自建文档 ✓ `t_box_<ts>` ✓）；每档在 `document-start`
 // 里**播种** `localStorage["yanshi.serverRender"]` ✓（清／"0"／"1" ✓），跑完**还原**原值 ✓
 // （`browser-render-switch` 的教训：localStorage 按源共享 ✗）。
-// 前提取不到 ⇒ `exit(3)` ✓；产品不对 ⇒ `exit(1)` ✓。
 //
 // 用法：node scripts/browser-render-box-truth.mjs <viewer-url> [base] [token] [cdp-port]
 import { setTimeout as sleep } from "node:timers/promises";
@@ -66,7 +45,6 @@ const premiseFail = (why, detail) => {
 
 const STORAGE_KEY = "yanshi.serverRender";
 
-// ---------- 夹具：自建文档（不碰别的文档 ✓）----------
 const docId = "t_box_" + Date.now().toString(36).slice(-6);
 const opened = await fetch(`${base}/api/documents`, {
   method: "POST",
@@ -116,7 +94,6 @@ async function evaluate(expression) {
   return body.result ? body.result.value : undefined;
 }
 
-// ---------- 记录器：在任何页面脚本之前装（每次导航都重装 ✓）----------
 const RECORDER = `(() => {
   const rec = window.__boxTruth = { events: [] };
   const snap = (why) => {
@@ -187,7 +164,6 @@ async function waitFor(expression, timeoutMs) {
   return last;
 }
 
-// ---------- 读出原始偏好（收尾要还原 ✓）----------
 await send("Page.navigate", { url: `${base}/?v=setup-${Date.now()}` });
 await waitFor(`document.readyState === "complete"`, 15000);
 const originalStored = await evaluate(`(() => { try { return localStorage.getItem(${JSON.stringify(STORAGE_KEY)}); } catch (error) { return "err"; } })()`);
@@ -222,7 +198,6 @@ for (let index = 0; index < cases.length; index += 1) {
   if (c.render) qs.set("render", c.render);
   await send("Page.navigate", { url: `${base}/?${qs.toString()}` });
 
-  // 等到：DCL 记录在、启动真的走到 setupFileMenu（勾选框的二次对账点 ✓）
   let read = null;
   const started = Date.now();
   while (Date.now() - started < 25000) {
@@ -256,7 +231,6 @@ for (let index = 0; index < cases.length; index += 1) {
     ok(`② ${tag}：DCL 后第一帧勾选框 = ${firstRaf.checked} ✓`);
   }
 
-  // 两次对账之间有没有被改回去 / 改过头（修复不许把客户端那一档也说成服务端 ✗）
   const flips = [];
   let prev = null;
   for (const e of read.rec) {
@@ -266,8 +240,6 @@ for (let index = 0; index < cases.length; index += 1) {
   }
   const finalExpected = read.stats && read.stats.kernelLoadFailures > 0 ? true : c.initial;
   if (c.expectDisabled) {
-    // **本地专用那一档的红点** ✗：现在的产品用 `label.textContent = …` 写说明 ⇒
-    // 把 `<input>` 节点**一起抹掉** ✗ ⇒ 启动后勾选框**不存在** ✓（截图里只剩一句话 ✓）。
     if (!read.box) {
       bad(`③ ${tag}：启动后勾选框**消失了** ✗（说明文字把节点一起抹掉）`, {
         hint: read.hint, label: read.label, flips, wasmState: read.wasmState,
@@ -325,7 +297,6 @@ if (restored !== originalStored) {
 }
 
 if (pageErrors.length) {
-  // 正常五档已在逐档断言里判过红 ✓；这里只把总数打出来 ✓（localOnly 模拟那档不算 ✗）
   console.log(`  ⓘ 页面异常总数（含 localOnly 模拟）：${pageErrors.length}`);
 } else {
   ok("页面零 JS 异常 ✓");

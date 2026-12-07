@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 // **`fill` / `draw_stroke` 等 write_draw 系列必须收 `label`**（外部 §113 清单第 2 项：
 // 他们的 fill 出错同样难查，E815 查了两轮才定位）
-//   ① fill 带 label ⇒ 能按 label 查到，且种类是 fill
-//   ② draw_stroke 带 label ⇒ 同样能查到
-//   ③ 不带 label ⇒ 查不到（不许把空标签也列出来）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,7 +49,6 @@ const byDraw = await call("list_atoms", { label: DS, include_non_stroke: true })
 console.log(`  按 label 查 draw_stroke ⇒ ${byDraw.count} 条`);
 if (Number(byDraw.count) !== 1) failures.push(`draw_stroke 带 label 应查到 1 条，实测 ${byDraw.count} ✗`);
 
-// ③ 不带 label ⇒ 查不到空标签
 const none = await call("list_atoms", { label: "", include_non_stroke: true });
 console.log(`  空标签查询 ⇒ ${none.count} 条`);
 if (Number(none.count) !== 0) failures.push(`查空标签应得 0 条，实测 ${none.count} ✗`);

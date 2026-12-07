@@ -31,7 +31,6 @@ fn clearing_a_reference_that_was_never_set_says_so() {
     let mut ctx = ToolContext::new(&mut workspace, "doc_ref", "human:1", "s")
         .with_owner(true)
         .with_wait_for_render(true, 4_000);
-    // ① 没设过 ⇒ cleared 必须是 **false**
     let first = registry.call(&mut ctx, "clear_reference", &json!({}));
     assert_eq!(first["ok"], json!(true), "没设过也不算错：{first}");
     assert_eq!(
@@ -39,7 +38,6 @@ fn clearing_a_reference_that_was_never_set_says_so() {
         json!(false),
         "从没设过参考图 ⇒ `cleared` 必须是 **false**（不许假报成功）：{first}"
     );
-    // ② 设过 ⇒ true
     let put = registry.call(
         &mut ctx,
         "put_blob",
@@ -59,7 +57,6 @@ fn clearing_a_reference_that_was_never_set_says_so() {
         json!(true),
         "设过参考图之后清掉 ⇒ `cleared` 必须是 true：{second}"
     );
-    // ③ 再清一次 ⇒ 又回 false（幂等且如实）
     let third = registry.call(&mut ctx, "clear_reference", &json!({}));
     assert_eq!(
         third["cleared"],

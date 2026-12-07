@@ -88,7 +88,6 @@ fn draw_path(workspace: &mut Workspace, registry: &ToolRegistry, object_id: &str
         &json!({"object_id": "seed", "path_id": object_id}),
     );
     assert_eq!(converted["ok"], json!(true), "{converted}");
-    // 四个节点、两端带**向外**的控制柄 ✓ ⇒ 切开后两半各自仍有曲率 ✓。
     let set = registry.call(
         &mut ctx,
         "set_property",
@@ -140,7 +139,6 @@ fn splitting_a_path_keeps_the_total_ink() {
     let right = nodes_of(&mut workspace, "p2");
     assert_eq!(left.len(), 3, "{left:?}");
     assert_eq!(right.len(), 2, "{right:?}");
-    // 切口节点的归属 ✓：左半末节点的 `out` 归零 ✓、右半首节点的 `in` 归零 ✓（`in`/`out` 各留一半 ✓）。
     assert_eq!(
         left[2]["out"],
         json!([0.0, 0.0]),
@@ -166,7 +164,6 @@ fn splitting_a_path_keeps_the_total_ink() {
         "切口处两半共享同一个节点位置 ✓"
     );
 
-    // **墨量之和** ✓（容许几个像素的落笔顺序差异 ✓，实测见断言信息 ✓）。
     let after = ink(&mut workspace);
     let delta = (after as i64 - before as i64).abs();
     assert!(
@@ -174,7 +171,6 @@ fn splitting_a_path_keeps_the_total_ink() {
         "两半墨量之和应等于原墨量（原 {before}、后 {after}、差 {delta}）"
     );
 
-    // 一个变更集 ✓ ⇒ 一次可整体撤销 ✓。
     let changeset = split["changeset_id"]
         .as_str()
         .unwrap_or_default()
@@ -222,7 +218,6 @@ fn split_refuses_the_cases_the_design_does_not_define() {
         );
         assert_eq!(refused["ok"], json!(false), "{label} 不该能切：{refused}");
     }
-    // 闭合之后拒绝 ✓，并且错误里说清**为什么**（需要两刀 ✓）。
     {
         let mut ctx = context(&mut workspace);
         let closed = registry.call(
@@ -255,7 +250,6 @@ fn split_refuses_the_cases_the_design_does_not_define() {
 /// **`merge` 的接缝被平滑** ✓：控制柄按弦长 1/3 对齐 ✓，且**渲染与 `join` 不同** ✓。
 #[test]
 fn merging_paths_smooths_the_seam_unlike_joining() {
-    // 两份完全相同的文档 ✓：一份 `join` ✓、一份 `merge` ✓ ⇒ 只差接缝处理 ✓。
     let build = |op: &str| -> (usize, Vec<u8>, Vec<serde_json::Value>) {
         let mut workspace = workspace();
         workspace
@@ -269,11 +263,7 @@ fn merging_paths_smooths_the_seam_unlike_joining() {
         {
             let mut ctx = context(&mut workspace);
             registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
-            // 两条各两个节点的**折线**路径 ✓（接缝处原本是折角 ✓）。
             for (id, nodes) in [
-                // **两端都要留出"相邻节点"** ✓ —— 切线对齐要取**相邻段的方向** ✓
-                // ⇒ 接缝两侧各需至少一个邻居 ✓（我第一版每边只有两个节点 ✗ ⇒
-                // 去重后接缝之后没有邻居 ✓ ⇒ 只能退化用弦方向 ✓、测不到切线对齐 ✓）。
                 (
                     "a",
                     json!([
@@ -281,11 +271,6 @@ fn merging_paths_smooths_the_seam_unlike_joining() {
                     {"x": 35.0, "y": 45.0, "in": [0.0, 0.0], "out": [0.0, 0.0]},
                     {"x": 60.0, "y": 50.0, "in": [0.0, 0.0], "out": [0.0, 0.0]}]),
                 ),
-                // **B 必须与 A 不共线** ✓ —— 我第一版让两条线段斜率相同（都 30/50 ✓）
-                // ⇒ 接缝处**本来就没有折角** ⇒ 平滑之后曲线不变 ⇒ 渲染相同 ✓，
-                // "merge 与 join 应当不同"的断言自然失败 ✗。
-                // **教训** ✓：测"平滑/过渡"这类效果时，测试数据必须**真的有折角** ✓，
-                // 否则测的是一个恒等式 ✓。
                 (
                     "b",
                     json!([
@@ -330,16 +315,10 @@ fn merging_paths_smooths_the_seam_unlike_joining() {
     };
     let (join_ink, join_pixels, join_nodes) = build("join");
     let (merge_ink, merge_pixels, merge_nodes) = build("merge");
-    // **3 个节点** ✓：两条路径的端点在 (60,50) **重合** ✓ ⇒ 拼接时**去重** ✓
-    //（我第一版断言 4 ✓ ⇒ 但那是"留下一个零长度段"的旧行为 ✓，测试当场指出预期要跟着改 ✓）。
     assert_eq!(join_nodes.len(), 5, "3 + 3 − 1（去重）= 5：{join_nodes:?}");
     assert_eq!(merge_nodes.len(), 5, "{merge_nodes:?}");
 
-    // **接缝控制柄** ✓ —— 期望值**从数据推导** ✓（不写死数字 ✓）。
     //
-    // `seam` = **B 的首节点下标** ✓：A 有两个节点 ✓ ⇒ 去重后 B 的首节点在 **index 2** ✓
-    //（我第一版把 seam 当成 1 ✗ ⇒ 断言查到了 A 的首节点上 ✓、自然不等 ✓ ——
-    //  这类"下标差一"的错误正是**断言要打印上下文**才好看出来的 ✓）。
     let seam = 3usize;
     let last = &merge_nodes[seam - 1];
     let first = &merge_nodes[seam];
@@ -353,11 +332,8 @@ fn merging_paths_smooths_the_seam_unlike_joining() {
     let (bx, by) = xy(first);
     let chord = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
     assert!(chord > 1e-9, "接缝弦长不该为零：{merge_nodes:?}");
-    // **切线对齐（G1 连续）** ✓：方向取自**相邻段** ✓（进入接缝 = 前一节点 → 接缝 ✓、
-    // 离开接缝 = 接缝 → 后一节点 ✓），长度取弦长 1/3 ✓。期望值**从数据推导** ✓，不写死数字 ✓。
     //
     // 我第一版把期望写成"沿弦的 1/3" ✗ —— 而工具当时也正是那么做的 ✓ ⇒ 断言通过 ✓，
-    // 但渲染与 `join` **逐像素相同** ✓（弦上的控制点只能表达直线 ✓）⇒ 下一条断言当场揭穿 ✓。
     let (px, py) = xy(&merge_nodes[seam - 2]);
     let (qx, qy) = xy(&merge_nodes[seam + 1]);
     let dir = |dx: f64, dy: f64| {
@@ -389,11 +365,9 @@ fn merging_paths_smooths_the_seam_unlike_joining() {
         "merge 应设接缝入柄：{merge_nodes:?}"
     );
 
-    // **渲染确实不同** ✓（这是"两个名字给了两种语义"的证据 ✓）。
     let (first, count) = diff(&join_pixels, &merge_pixels)
         .unwrap_or_else(|| panic!("merge 与 join 的渲染应当不同（否则两个名字就是多余的）"));
     assert!(count > 0, "差 {count} 字节（首个 #{first}）");
-    // **墨量应几乎不变** ✓：接缝被平滑只是把折角变成弧线 ✓（弧线略短于折线 ✓）。
     let delta = (merge_ink as i64 - join_ink as i64).abs();
     assert!(
         delta <= 40,
@@ -439,7 +413,6 @@ fn merge_refuses_strokes_instead_of_silently_joining() {
             detail.contains("merge 只作用于路径"),
             "错误应说清原因：{detail}"
         );
-        // `join` 对笔迹仍然可用 ✓（现有行为不变 ✓）。
         let joined = registry.call(
             &mut ctx,
             "path_edit",

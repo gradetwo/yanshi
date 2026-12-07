@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 // **D04 验收判据**（《山海同心》交付包 P1）：非法 `anchor_mode` 必须**报错且一个原子都不写**。
-//  那条缺陷是「报错后仍写入笔触」⇒ 静默降级的一种。修完后两条都要成立：
 //   ① 返回 ok=false ② 原子数**不变**（不能"报了错但还是画了"）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +32,6 @@ const r = await call("brush_stroke", {
   anchor_mode: "definitely-not-a-mode",
 });
 // **只数笔迹原子**（缺省 `include_non_stroke: false`）：带上非笔迹原子会把测试自己
-// 之前产生的 `create_document` / `create_layer` 也算进来，看起来像"报错后还是画了"（第 605 轮踩过）。
 const added = await call("list_atoms", { limit: 500, since_seq: seqBefore });
 console.log(`  非法 anchor_mode ⇒ ok=${r.ok}｜新增原子=${added.count}`);
 console.log(`    错误信息：${(r.context || {}).detail ?? (r.error ?? "(无)")}`);

@@ -1,56 +1,25 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **判据：图层列表的「混合模式」下拉必须与内核那份清单同源** ✓。
 //
-// **本轮为什么加它** ✓（第 3 轮频率分离的**实机截图**里看出来的 ✗ 不是读代码读出来的 ✓）：
 // `list_layers` 报高频层 `blend_mode = linear_light` ✓ 而图层列表那一行的下拉**显示「正常」**✓
-// —— 同一份事实两个读数 ✓ 正是本项目禁止的静默 ✗。
-// 根因实测 ✓：界面写死了 **7** 个选项（第 1131 轮加的 ✓ `viewer-app.js` 的旧 `modeLabels`）✗
 // 而内核 `BlendMode::NAMES` 已经是 **13** 个 ✓（`subtract` / `difference` / `color_dodge` /
-// `linear_light` / `soft_light` / `linear_dodge` 六种**在界面上根本不存在** ✓）⇒
-// `<select>` 找不到匹配项就退回第一项 ⇒ **谎报成「正常」**✓（实测：13 层各设一种模式 ✗
-// 页面只有前 7 种显示对 ✓ 后 6 种全说"正常"✓）。
-// 顺带一个更坏的后果 ✓：那 6 层的下拉 `value` 是 `normal` ⇒ 人在下拉里"随手选回正常"时 ✓
-// 界面以为没变 ✗ 而服务端其实被改写了 ✓（**看不见的改动**✓）。
 //
-// **钉住的六件事**（每条都断言**服务端事实** ✗ 不是页面上有几行字 ✓）：
 //   ① **选项集合 = 内核集合**：`list_engine_capabilities.blend_modes` 与界面 option 的 value
-//      **不多不少** ✓（界面自己多一项内核不认的 ✗ 同样是漂移 ✓）；
-//   ② **逐模式显示同源**：13 种模式各建一层并写进服务端 ✓ 页面那行的 `value` 与服务端
 //      `blend_mode` 逐字相等 ✓ 显示的文案也不许是「正常」✓ 且 13 条文案互不相同（防"全显示同一个"✓）；
-//   ③ **写回同源**：在页面上把一行改成 `soft_light` ⇒ 服务端真的变成 `soft_light` ✓
-//      重画后仍显示它 ✓（读对写不对 / 写对读不对 ✗ 都逃不过这条 ✓）；
-//   ④ **本轮那条回归**：`frequency_separation` 建出的高频层在列表里显示「线性光」✓ 不是「正常」✓；
-//   ⑤ **英文模式同源**：13 个选项在英文下 0 条中文残留 ✓（清单长了而词条没长 ✗ 就是另一处静默 ✓）；
-//   ⑥ 全程 0 条页面 JS 错误 ✓。
 //
-// **本判据测不到的一条**（写在这里 ✗ 不假装测过 ✓）：界面那个"当前值不在清单里就补一项"的兜底
 // 走的是**载入老/外来文档**那条路（内核渲染层对未知值是**宽容**的 ✓ `blend.rs:112` ✓）。
 // HTTP 侧三条写路径都会拒绝未知值 ✓ 实测：`create_layer` 干脆不接受 `blend_mode` 参数 ✓
-// `update_layer` / `set_property` 报 `不支持的混合模式 hard_mix ⇒ 可用：…`✓ ⇒ 判据无法从接口造出这个状态 ✓
-// 只能靠 ①② 保证"清单本身不漏"✓。
 //
-// **前提取不到 ⇒ 判据自己失效 ⇒ `process.exit(3)`** ✓（AGENTS.md：不许把环境问题判成产品红 ✓）：
 //   · 这个 chromium profile 的 `localStorage` 是**按源共享**的 ✓ 残留 `yanshi.serverRender="0"`
-//     会让 ③ 那次写回改走 `api-local.js` ✓ 判据就会拿"本地路由的失败"当产品结论 ✗（同类假红实测过 ✓）
-//     ⇒ 先擦干净 ✓ 再**核实**「服务器渲染」确实生效 ✓；
-//   · 服务端**自己拒绝它列出的模式** ⇒ 那是服务端的事 ✗ 不该由界面判据背 ⇒ 也走 `exit(3)` ✓。
 // 用法：node scripts/browser-blend-modes.mjs <viewer-url> [cdp-port]
 import { setTimeout as sleep } from "node:timers/promises";
 
-// **★ 总超时守卫 ✗ ★**（本仓约定 ✓）：本判据要连 CDP 浏览器 ⇒ 起不来时会**一直等** ✗ 拖住 CI 分片 ✓。
-//   外层给 browser-* 的是 `timeout ${BROWSER_TIMEOUT:-420}` ⇒ 内层落在它之下 ✓（180 s ✓）。
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 180000);
 
-// 用法与同目录那几条 `browser-*` 一致 ✓：第二个参数是**端口号**（不是 URL ✗ 传 URL 会拼出坏 URL ✓）。
 const url = process.argv[2];
-// **★ 但 `run-criteria.sh` 传的 argv[3] 是 server-base ✗ ★**（`browser-reference-overlay.mjs:20-25`
-//   同一处教训 ✓）：那一族拿到的四个位置参数是 `<viewer-url> <server-base> <token> <cdpPort>` ✓
-//   ⇒ 端口**优先读环境变量** ✓ 只有 argv[3] 确实是数字时（本机手工传参 ✓）才用它 ✗
-//   否则 CI 里拼出 `http://127.0.0.1:http://…/json/list` ⇒ **恒红**（本轮自查发现 ✓）。
 const port = process.env.CDP_PORT || (/^\d+$/.test(process.argv[3] || "") ? process.argv[3] : "9333");
 const base = url ? new URL(url).origin : "http://127.0.0.1:15900";
 if (!url) {
@@ -84,7 +53,6 @@ if (!caps.ok || !serverModes || serverModes.length < 8) {
 }
 const baseLayer = ((await callTool("list_layers", {})).layers || [])[0].layer_id;
 if (!baseLayer) { console.error("❌ 判据前提失败：拿不到初始图层"); process.exit(3); }
-// 每种模式一层 ✓ 由服务端自己写 ✓（判据不替服务端"假设"它接受什么 ✓）。
 const modeLayer = {};
 for (const mode of serverModes) {
   const id = "layer_mode_" + mode;
@@ -104,7 +72,6 @@ for (const mode of serverModes) {
 }
 ok("夹具就位：内核 " + serverModes.length + " 种模式各自成层且服务端读回一致", { modes: serverModes.length });
 
-// **本轮那条回归的夹具**：真做一次频率分离 ✓ 高频层就是 `linear_light` ✓。
 const sepLayer = "layer_sep";
 const madeSep = await callTool("create_layer", { layer_id: sepLayer, name: "分离夹具" });
 if (!madeSep.ok) { console.error("❌ 判据前提失败：建分离夹具 ⇒ " + JSON.stringify(madeSep).slice(0, 180)); process.exit(3); }
@@ -160,19 +127,14 @@ async function evaluate(expression) {
   }
   return body.result ? body.result.value : undefined;
 }
-// **先把这个 profile 的偏好擦干净** ✓（`localStorage` 按源共享 ✗ 见文件头 ✓）。
 // **★ 导航 URL 上钉死 `render=server` ✗ ★**（本轮 CI 接线自查发现 ✓）：
 //   `run-criteria.sh` 给 browser-* 一族**统一加 `&render=client`** ✓ 而 `viewer-app.js:83-88` 里
-//   **URL 参数优先级在 `localStorage` 之上** ✗ ⇒ 光擦存储擦不掉它 ✓ 页面照样走本地内核 ✓
-//   ⇒ 本判据**经服务端 API 写下去的状态**（图层/原子/偏好）在页面上**读不回来** ✓
-//   测的就不再是它要测的那一半 ✓（本机手工跑不带这个参数 ⇒ 看不出来 ✗ CI 里恒红 ✓）。
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(700);
 await evaluate(`(() => { localStorage.removeItem("yanshi.serverRender"); localStorage.removeItem("yanshi.lang"); return 1; })()`);
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&render=server&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
-// **只按模式层的数量兜底** ✓（图层组的行**有没有**下拉不算 ✗ 那不是本判据要判的事 ✓）。
 const wantRows = serverModes.length;
 let booted = false;
 for (let i = 0; i < 80; i += 1) {
@@ -188,8 +150,6 @@ if ((await evaluate(`document.documentElement.lang`)) !== "zh-CN") {
   console.error("❌ 判据前提失败：界面没落在中文（实为 " + JSON.stringify(await evaluate(`document.documentElement.lang`)) + "）");
   process.exit(3);
 }
-// **★ 有界等待这条前提 ✗ ★**（登记 ⑰ 同族 ✓）：`Page.loadEventFired` 可能属于**上一次**导航 ✓
-//   ⇒ 导航后**单次**读勾选会读到**旧页面**的状态 ✗（实测同一条判据一次绿、一次假 `exit 3` ✓）。
 //   **∴ 等前提、不等结论** ✓：轮询到「勾选 = true」**且当前 URL 确实带着 `render=server`** 才认 ✓。
 let serverRenderOn = null;
 for (let i = 0; i < 80; i += 1) {
@@ -209,7 +169,6 @@ if (serverRenderOn !== true) {
 /** 页面上一行的下拉：`value` + 当前显示的文案 + 全部 option 的 value。 */
 const readRow = (layerId) => evaluate(`(() => {
   const rows = Array.from(document.querySelectorAll("#layerList select.layer-blend"));
-  // **按 title 认行** ✓：图层名可能重名（判据建的层就叫 mode-xxx ✓ 但人建的会撞 ✓）✗
   // 而 renderLayerPanel 把 layer_id 写进了 .layer-name 的 title ✓ ⇒ 这是唯一不会撞的键 ✓。
   const hit = rows.find((s) => {
     const row = s.closest(".layer-row") || s.parentElement;
@@ -247,8 +206,6 @@ for (const mode of serverModes) {
   if (row.missing || row.value !== mode) wrongValue.push([mode, row.missing ? "no-row" : row.value]);
   else {
     labelsSeen.set(mode, row.label);
-    // **「正常」是 `<select>` 找不到匹配项时的退路** ✓ ⇒ 除 `normal` 自己以外 ✗
-    // 任何模式显示成「正常」就是那条谎 ✓（判据别把合法值当缺陷报 ✗ 那是自己的毛病 ✓）。
     if (!row.label || (mode !== "normal" && row.label === "正常")) wrongLabel.push([mode, row.label]);
   }
 }

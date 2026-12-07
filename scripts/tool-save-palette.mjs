@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **`save_palette` 判据** ✓（需求文档 P1-5 ✓：调色板管理 ✓）。
-// **先查清了现状** ✓：**读**的那一侧已经有了（`list_palette_colors` ✓ + 资产 `kind: palette` ✓），
-// 但**写**的一侧没有 ✗ ⇒ 缺口正是"把一份调色板**存下来、按名字再取回**" ✓。
-// 判据 ✓：存进去 ⇒ 取回来**逐项一致**（颜色分量与顺序都不能变 ✓）；再存一次同名 ⇒ **覆盖而不是报错** ✓。
 const base = process.argv[2];
 const docId = process.argv[3] || "pal1";
 if (!base) { console.error("用法: node scripts/tool-save-palette.mjs <base-url> [docId]"); process.exit(2); }
@@ -37,9 +33,6 @@ if (read.ok !== true) failures.push("取回失败 ⇒ " + JSON.stringify((read.c
 else if (back.length !== colors.length) failures.push(`取回 ${back.length} 项 ≠ 存入 ${colors.length} 项`);
 else {
   const near = (a, b) => Math.abs((a ?? 0) - (b ?? 0)) <= 1;
-  // **只比 RGB** ✓ —— 仓库的调色板格式**不带 alpha** ✗（`.gpl` 是 GIMP 的三元组 ✓；
-  // open-color 那种 `.json` 也只有十六进制 ✓）⇒ 要求往返保住 alpha 是**要求格式承载不了的东西** ✗
-  // ⇒ 判据改为：**RGB 必须一致** ✓，并**显式记下**"alpha 不在格式里" ✓（而不是假装它保住了 ✗）。
   for (let i = 0; i < colors.length; i += 1) {
     const got = back[i] || {};
     if (!near(got.r, colors[i].r) || !near(got.g, colors[i].g) || !near(got.b, colors[i].b)) {
@@ -51,7 +44,6 @@ else {
   }
   console.log("  说明：`.gpl` 与 open-color 的 `.json` 都是 **RGB-only** ⇒ alpha 不参与往返（判据不要求它 ✓）");
 }
-// 再存一次同名 ⇒ 必须**覆盖**而不是报错 ✓（用户会反复改一版调色板 ✓）
 const again = await call("save_palette", { name, colors: colors.slice(0, 1) });
 if (again.ok !== true) failures.push("同名再存一次失败 ⇒ 应当覆盖而不是报错");
 else {

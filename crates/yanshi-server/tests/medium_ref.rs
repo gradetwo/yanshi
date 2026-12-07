@@ -116,8 +116,6 @@ fn an_installed_or_upgraded_medium_does_not_change_existing_renders() {
         "记录介质不应改变渲染（内核尚无该插件 ⇒ 仍走通用光栅笔刷 ✓）；差异字节 {differing}"
     );
 
-    // "升级" = 同一对象上换一个更高的版本号 ⇒ 旧对象仍按**它自己记录的版本**渲染 ✓，
-    // 而当前实现根本不让升级改写历史对象 ✓（要么新建对象，要么显式替换数据 ✓）。
     let mut upgraded = fresh();
     stroke(
         &mut upgraded,

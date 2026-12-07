@@ -50,7 +50,6 @@ fn duplicating_a_layer_copies_its_objects_and_sits_directly_above() {
     let registry = registry();
     {
         let mut ctx = context(&mut workspace);
-        // 底层 L1（两个对象 ✓）、上层 L2 ✓。
         for layer in ["L1", "L2"] {
             let created = registry.call(
                 &mut ctx,
@@ -93,7 +92,6 @@ fn duplicating_a_layer_copies_its_objects_and_sits_directly_above() {
     );
     assert_eq!(duplicated["name"], json!("L1 副本"), "{duplicated}");
 
-    // ① **连对象一起** ✓：新图层上的对象数 = 2 ✓，且数据与原对象一致 ✓。
     let state = workspace.document_mut("doc_dup").unwrap().state().clone();
     let copied: Vec<&yanshi_core::state::Object> = state
         .objects
@@ -117,7 +115,6 @@ fn duplicating_a_layer_copies_its_objects_and_sits_directly_above() {
         );
     }
 
-    // ② **正好在原图层上方** ✓（自下而上：L1, L1copy, L2 ✓）。
     let after = layer_order(&mut workspace, &registry);
     assert_eq!(
         after,
@@ -130,7 +127,6 @@ fn duplicating_a_layer_copies_its_objects_and_sits_directly_above() {
         "副本应插在原图层**正上方**（而不是最顶或最底，也不该与 L2 撞号）"
     );
 
-    // ③ **一次撤销** ✓：副本图层与它的对象都消失 ✓，顺序复原 ✓。
     let changeset = duplicated["changeset_id"]
         .as_str()
         .unwrap_or_default()
@@ -186,7 +182,6 @@ fn duplicating_a_locked_layer_works_and_keeps_the_lock() {
         );
         let locked = registry.call(&mut ctx, "lock_layer", &json!({"layer_id": "L1"}));
         assert_eq!(locked["ok"], json!(true), "{locked}");
-        // **复制被锁的图层 → 应当成功** ✓（读操作 ✓，与"改内容"不同 ✓）。
         let duplicated = registry.call(
             &mut ctx,
             "duplicate_layer",
@@ -197,7 +192,6 @@ fn duplicating_a_locked_layer_works_and_keeps_the_lock() {
             json!(true),
             "复制不该被锁挡住：{duplicated}"
         );
-        // 副本**保留**锁定 ✓（忠实复制 ✓）。
         let listed = registry.call(&mut ctx, "list_layers", &json!({}));
         let copy = listed["layers"]
             .as_array()
@@ -209,7 +203,6 @@ fn duplicating_a_locked_layer_works_and_keeps_the_lock() {
             json!(true),
             "副本应忠实保留锁定状态：{copy}"
         );
-        // 而**改副本内容**仍然要被锁挡住 ✓（说明副本的锁是真锁 ✓）。
         let refused = registry.call(
             &mut ctx,
             "draw_shape",

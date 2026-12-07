@@ -48,7 +48,6 @@ fn encoding_then_decoding_round_trips_exactly() {
 /// ② **真实编码器产出的 PNG** ✓ —— 含 **dynamic Huffman** ✓ 与自适应 filter ✓。
 #[test]
 fn a_real_encoders_png_decodes_to_the_expected_pixels() {
-    // `large_rgb.png`：64×64 RGB ✓，生成公式是测试里可复算的 ✓（见夹具生成脚本的注释 ✓）。
     let bytes = fixture("large_rgb.png");
     let (width, height, rgba) = decode_png(&bytes).expect("真实编码器的 PNG 应能解开");
     assert_eq!((width, height), (64, 64));
@@ -71,17 +70,14 @@ fn a_real_encoders_png_decodes_to_the_expected_pixels() {
         }
     }
 
-    // RGB（无 alpha 通道 ✓）⇒ 解码后 alpha 必须是**不透明** ✓，而不是 0 ✓。
     let (_, _, rgb_only) = decode_png(&fixture("gradient_rgb.png")).expect("RGB PNG 应能解开");
     assert!(
         rgb_only.chunks_exact(4).all(|pixel| pixel[3] == 255),
         "RGB PNG 解码后 alpha 应为 255"
     );
 
-    // RGBA ✓：**半透明必须保留** ✓（否则导入会丢掉透明度 ✗）。
     let (_, _, with_alpha) = decode_png(&fixture("flat_rgba.png")).expect("RGBA PNG 应能解开");
     assert_eq!(with_alpha.len(), 6 * 5 * 4);
-    // 生成的图：x < 3 不透明、x ≥ 3 为 96 ✓。
     for y in 0..5usize {
         for x in 0..6usize {
             let index = (y * 6 + x) * 4;
@@ -98,13 +94,11 @@ fn a_real_encoders_png_decodes_to_the_expected_pixels() {
 /// ③ **不支持的形态必须显式拒绝** ✓ —— 返回 `Ok` 却画出半张图是本项目最忌的"静默错误" ✗。
 #[test]
 fn unsupported_or_corrupt_pngs_are_refused() {
-    // 16 位深 ✓。
     assert!(
         decode_png(&fixture("sixteen_bit.png")).is_none(),
         "16 位应被拒绝"
     );
 
-    // **CRC 损坏** ✓：改一个像素字节，块 CRC 就对不上 ✓。
     let mut broken = fixture("large_rgb.png");
     let idat = broken
         .windows(4)
@@ -114,11 +108,9 @@ fn unsupported_or_corrupt_pngs_are_refused() {
     broken[target] ^= 0xFF;
     assert!(decode_png(&broken).is_none(), "CRC 损坏应被拒绝");
 
-    // 截断 ✓。
     let truncated = &fixture("large_rgb.png")[..40];
     assert!(decode_png(truncated).is_none(), "截断应被拒绝");
 
-    // 根本不是 PNG ✓。
     assert!(decode_png(b"not a png at all").is_none(), "非 PNG 应被拒绝");
     assert!(decode_png(&[]).is_none(), "空输入应被拒绝");
 }

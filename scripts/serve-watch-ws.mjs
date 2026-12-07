@@ -1,19 +1,8 @@
 #!/usr/bin/env node
-// **判据（serve 侧 ✓）：`yanshi-serve --watch` ⇒ 外部直接追加的原子，必须**推**给已连接的 WS 客户端** ✓
 //
-// **用户裁定（2026-10-15 ✓）**：`yanshi-serve` 与 `yanshi-mcp` 都加 `--watch`（**默认关** ✗）；
-// 监视 `--root/docs/*/atoms.jsonl` ✓；**增量解析** ✓；冲突**最后写赢** ✓；不监视 blob ✗。
-// **MCP 侧** 已由 `scripts/mcp-watch-external.mjs` 守住 ✓；**本条守 serve／WS 那一半** ✓。
 //
-// **为什么不用浏览器** ✓（2026-10-15 实测 ✓）：Node **v26 原生带 `WebSocket`** ✓
-// ⇒ 不必 CDP ✗、不必 chromium ✗ ⇒ 也避开了本仓浏览器判据偶发的"内核就绪超时" ✗
-//   （见已知红台账里 `browser-export-full-document.mjs` 那条 ✓）。
 //
-// **怎么跑** ✓：`node scripts/serve-watch-ws.mjs [<base-url>（本判据自起服务 ⇒ 该参数忽略 ✓）]`
-//   **退出码**：0 通过 ✓｜1 **产品不达标**（含"`--watch` 尚不存在" ✓）｜3 **判据自身跑不了** ✓
 //
-// **两头都看** ✓：① **带 `--watch`** ⇒ 外部追加 ⇒ **1.5 s 内**必须收到一帧、其中出现该原子 id ✓；
-//               ② **负对照**（不加 `--watch` ✓）⇒ **不许**收到它 ✓。
 import { sleep } from "./lib/criteria-harness.mjs";
 import os from "node:os";
 import path from "node:path";
@@ -38,8 +27,6 @@ async function health(base) {
 
 /** 起一个服务；`watch` 为真时加 `--watch` ✓；返回 {child, base, root, logOf, token, doc, ws, frames} */
 async function startSide(port, watch, tag) {
-  // **不写死本机路径** ✗✓（2026-10-15 ✓）：CI 的 runner 不是 crow ✓ ⇒
-  //   写死会让 `mkdir` 直接 EACCES ✗（实测：criteria shard 3/6 就红在这 ✓）。
   const root =
     process.env.YANSHI_WATCH_DIR || path.join(os.tmpdir(), "yanshi-watch-" + tag);
   rmSync(root, { recursive: true, force: true });
@@ -49,9 +36,6 @@ async function startSide(port, watch, tag) {
   if (watch) argv.push("--watch");
   const child = spawn(BIN, argv, { stdio: ["ignore", "pipe", "pipe"] });
 
-  // **∴ 兜底 ✗**：**∴ 判据中途抛错也要收掉这个子进程 ✓**
-  //   ⇒ **∴ 因为**正常路径的 kill 不会执行 ✗ ⇒ **∴ 实测漏过一个活了 **3 小时 56 分**的 serve ✗**
-  //   ⇒ **∴ 所以**每个 spawn 都挂一条 exit 监听 ✓（**∴ 已死的进程 kill 抛错 ⇒ catch 掉 ✓**）
   process.on("exit", () => { try { child.kill("SIGKILL"); } catch { /* 已经没了 */ } });
 
   let stderr = "";
@@ -59,7 +43,6 @@ async function startSide(port, watch, tag) {
   const base = "http://127.0.0.1:" + port;
   for (let i = 0; i < 40; i++) { if (await health(base)) break; await sleep(250); }
   if (!(await health(base))) {
-    // **区分两头** ✓：认不出 `--watch` ⇒ **产品红** ✓；否则判据自身坏了 ✓
     const why = stderr.replace(/\s+/g, " ").slice(0, 240);
     child.kill();
     if (/unknown|unexpected|invalid|usage|用法|--watch/i.test(why)) {
@@ -135,7 +118,6 @@ function appendForeign(side, doc, id) {
   return log;
 }
 
-// ── ① 带 `--watch` ✓ ──
 console.log("① 带 `--watch`：外部追加必须**推**出来 ✓");
 const a = await startSide(7871, true, "on");
 const tokenA = await tokenFor(a);
@@ -153,7 +135,6 @@ note(seenA, "带 `--watch` 时，外部追加 1.5 s 内被推给 WS 客户端 �
 wsA.ws.close();
 a.child.kill();
 
-// ── ② 负对照 ✓：不加 `--watch` ──
 console.log("② 负对照（默认关 ✗）：外部追加**不许**被推出来 ✓");
 const b = await startSide(7872, false, "off");
 const tokenB = await tokenFor(b);

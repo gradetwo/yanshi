@@ -31,10 +31,6 @@ pub(crate) fn take_error() -> String {
 
 #[derive(Deserialize)]
 pub(crate) struct Colour {
-    // **`a` 目前不参与笔刷设置** ✓（颜色走 `ColorH/S/V` ✓，alpha 由 `.myb` 自己的不透明度曲线管 ✓）
-    // —— 留着它是为了**收下调用方的完整写法** ✓（与服务端同一套颜色形状 ✓），
-    // 但**读都不读**会让 clippy 报"从未读取"✗ ⇒ 这里显式说明 ✓，而不是把字段删掉 ✗
-    //（删掉会让"传了 alpha 却没用"变成**静默** ✓ —— 那正是本项目最反对的 ✓）。
     #[allow(dead_code)]
     r: u8,
     g: u8,
@@ -92,9 +88,6 @@ pub(crate) struct Base {
 ///（配方里已经写明 ✓）—— 等门面接进查看器时一并做 ✓，本轮先让它跑起来 ✓，
 /// 并把这件事**记在案** ✓（两份实现必然漂移是本项目的头号病 ✓）。
 pub(crate) fn colour_to_hsv(colour: &Colour) -> (f32, f32, f32) {
-    // **只留一处实现** —— 与服务端**同一个函数**（第 36 轮收拢 ✓）。
-    // **不要再除以 360** ✗：那一处回的**已经是 0–1 的圆周分数** ✓（它自己除了 360 ✓）。
-    // 第 73 轮就是在这里多除了一次 ✗ ⇒ 蓝被画成红 ✓ ⇒ 15 组判据里只有 blue 三组红 ✓。
     yanshi_render::color::rgb_to_hsv(colour.r, colour.g, colour.b)
 }
 
@@ -134,7 +127,6 @@ pub(crate) fn configure(mut brush: hokusai::Brush, request: &PaintRequest) -> ho
     }
     if let Some(diameter) = request.size {
         if diameter > 0.0 {
-            // **`ln` 不是 log2** ✓（与服务端逐字一致 ✓ —— 这里差一点、画面就整体不一样 ✓）。
             brush.set(
                 hokusai::BrushSetting::Radius,
                 hokusai::SettingValue::constant(libm::log(diameter / 2.0) as f32),
@@ -151,26 +143,15 @@ pub(crate) fn stamp(
     surface: &mut hokusai::tile_mem::MemSurface,
     points: &[[f64; 3]],
 ) -> usize {
-    // **★ K-01（第三轮复审 P0）：这里必须算 `stroke_total_length`** ✓
     //   **问题**：原来只有服务端的 `prime_stroke_total_length` 算它，**wasm 侧没有**
-    //     ⇒ `hokusai::BrushState::stroke_total_length` 在 wasm 里恒 `0.0`
-    //     ⇒ `hokusai-core/src/stroke.rs:462` 的 `if state.stroke_total_length > 1e-…` 不成立
-    //     ⇒ **`pressure_shape` / `stroke_taper` 在 wasm 里不生效** ⇒ 双宿主输出不一致 ✗
     //   **修法**：调 `yanshi_core::stroke_length::total_length`（与服务端**同一个函数**）
-    //     ⇒ 同一事实只写一处 ⇒ 两宿主不可能再漂移 ✓
-    //   **注意**：`points` 是 `&[[f64; 3]]`（wasm 侧的数组形式，不是元组）⇒ 先转成元组切片。
-    //     转换不可避免（两个 crate 的签名不同），但**算法只有一份** ✓
     let tuple_points: Vec<(f64, f64, f64)> = points.iter().map(|p| (p[0], p[1], p[2])).collect();
     state.stroke_total_length = yanshi_core::stroke_length::total_length(&tuple_points);
     const STEP_SECONDS: f64 = 0.01;
-    // **运行时输入 dump**（第 249 轮）：把"我读代码得出的输入清单"换成"实际输入" ✓。
-    // 受已有开关控制 ⇒ 默认不打 ✓。
     if std::env::var_os("YANSHI_OPEN_TIMING").is_some() {
         let radius = brush.get(hokusai::BrushSetting::Radius).base_value;
         let opaque = brush.get(hokusai::BrushSetting::Opaque).base_value;
         let hard = brush.get(hokusai::BrushSetting::Hardness).base_value;
-        // **间距类设置**（第 278 轮）：服务端自己的错误信息点过名 ——
-        // `dabs_per_basic_radius == 0` ⇒ 间距趋于无穷 ⇒ **一枚印章都不落** ✓。
         let dabs_basic = brush
             .get(hokusai::BrushSetting::DabsPerBasicRadius)
             .base_value;
@@ -186,7 +167,6 @@ pub(crate) fn stamp(
     for point in points {
         let (x, y, pressure) = (point[0], point[1], point[2]);
         match previous {
-            // 第一笔只**播种位置** ✓（Hokusai 的语义 ✓）。
             None => {
                 brush.stroke_to(
                     state,
@@ -209,16 +189,6 @@ pub(crate) fn stamp(
                     let ix = px + (x - px) * t;
                     let iy = py + (y - py) * t;
                     let ip = pp + (pressure - pp) * t;
-                    // **与服务端同形的绕法**（第 279 轮 ✓）：`dx`/`dy` **乘 0** ⇒ 恒为 0 ✓。
-                    // **为什么** ✗：实测（第 277-278 轮 ✓）—— 同一个请求、同样 **21 步** ✓、
-                    // 逐字段相同的设置 ✓，而**服务端的 surface 有 2887 个非零像素** ✓、
-                    // **内核一枚都没有** ✗；两段函数体的全文 diff 只差这一处 ✓
-                    // ⇒ **∴ 带非零 `dx`/`dy` 的 `stroke_to` 在这个 hokusai 版本下一枚印章都不落** ✓。
-                    // 服务端**早就在这里乘 0** ✓（它连 `let _ = (last_x, last_y);` 都写了 ✓，
-                    // 说明是**有意**的 ✓）⇒ **∴ 内核要对齐它** ✓，否则"两边同笔同结果"永远不成立 ✓。
-                    // **代价两面** ✓：收益＝门面终于落墨 ✓、两端分歧消除 ✓；
-                    // 代价＝**失去方向/倾斜敏感** ✗ —— 但**服务端一直如此** ✓
-                    // ⇒ 这是"**与现状一致**"✓，不是"新增牺牲" ✓。
                     let dx = 0.0 * (ix - last_x);
                     let dy = 0.0 * (iy - last_y);
                     let _ = (last_x, last_y);
@@ -259,13 +229,11 @@ pub(crate) fn read_back(surface: &hokusai::tile_mem::MemSurface, region: &Region
                 Some(tile) => {
                     let pixel = tile[in_y][in_x];
                     let alpha15 = u32::from(pixel[3]);
-                    // **dump 同一像素的 fix15 值**（第 256 轮）：区域偏移 115（第 1 行第 27 列）。
                     if row == 1 && column == 27 && std::env::var_os("YANSHI_OPEN_TIMING").is_some()
                     {
                         eprintln!("fix15_dump side=kernel pixel={:?}", pixel);
                     }
                     let straight = |channel: u16| -> u8 {
-                        // **`checked_div`** ✓（clippy 要求 ✓，语义与"除零给 0"一致 ✓）。
                         (u32::from(channel) * 32767)
                             .checked_div(alpha15)
                             .map(|value| (value.min(32767) >> 7) as u8)
@@ -298,18 +266,9 @@ pub(crate) fn paint(request_json: &str) -> Result<Vec<u8>, String> {
     let brush = hokusai::myb::from_str(&request.myb)
         .map_err(|error| format!("不是能解析的 .myb：{error}"))?;
     let brush = configure(brush, &request);
-    // **必须用 `default()`，与服务端逐字一致** ✓（第 58 轮实测的血泪 ✓）：
-    // 服务端写的是 `hokusai::BrushState::default()` ✓，而 crate 注释写明
-    // **"libmypaint seeds its per-brush PRNG with `1000`; matching it here"** ✓
-    // ⇒ 默认种子 = **1000** ✓。我第一版写成 `new(1)` ✗ ⇒ 随机抖动（`offset_by_random` 一类 ✓）
-    // 走了**完全不同的序列** ✓ ⇒ 与 `spray` / `2B_pencil` 比出 **6243 个不同字节、最大通道差 255** ✗，
-    // 而 `100%_Opaque`（不吃随机）**0 个不同字节** ✓ —— 这个对照正好把根因钉死 ✓。
     let mut state = hokusai::BrushState::default();
     let mut surface = hokusai::tile_mem::MemSurface::new();
-    // **喂底图**（与服务端 `tools.rs` 同一段循环与同一套换算 ✓）：
-    // 尺寸不符就**不喂** ✗（宁可"这次没底图"，也不要**错位**地抹 ✓）。
     if let Some(base) = request.base.as_ref() {
-        // **调共享实现** ✓（原先这里有一段 40 行的循环副本 ✗）。
         let region = &request.region;
         let _ = yanshi_render::brush::feed_base(
             &mut surface,

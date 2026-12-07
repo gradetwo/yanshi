@@ -202,9 +202,7 @@ impl Timeline {
                         self.background = [channel("r"), channel("g"), channel("b"), channel("a")];
                     }
                 }
-                // 建图层不影响"画面还是背景色"这一点 ✓
                 Some("create_layer") => {}
-                // 其它任何 kind 都可能改像素 ⇒ 以后一律走真渲染 ✓
                 Some(_) | None => self.only_document_and_layers = false,
             }
         }
@@ -219,7 +217,6 @@ impl Timeline {
         self.note_atom_json(atom_json);
         let out = self.kernel.apply_atom_json(atom_json)?;
         for key in self.kernel.last_dirty_tiles() {
-            // **∴ 只**记下 tile 坐标 ✗ 不在这里算 bbox** ✓（**∴ 出帧时才按行并 run ✓）★
             self.dirty.insert((key.x, key.y));
         }
         Ok(out)
@@ -265,14 +262,6 @@ impl Timeline {
     ///     ⇒ **∴ 收益**只剩 18%** ✓ ⇒ **∴ 所以**改成**逐条 run** ✓ ★★
     pub fn frame(&mut self) -> Result<&[u8], KernelError> {
         let mut dirty = std::mem::take(&mut self.dirty);
-        // **★ 第一帧必须**全幅**画，否则没被脏区覆盖的 tile 永远是 0（= 纯黑）**✗ ★**（第 925 轮）
-        //   **⇒ 症状** ✗：`art` 第 131／132 次报的 5 块纯黑矩形 ✓ —— **用他给的包在本机复现** ✓
-        //     `末帧像素 656640｜纯黑 43008 = 6.55%` ✓ 并定位到 **5 个矩形**（`y=0..127` 整条 等 ✓）
-        //   **⇒ 根因** ✗：缓冲初值是 `vec![0u8]`（黑 ✓），**只有** `only_document_and_layers` 那条路
-        //     会用背景色填满 ✓ ⇒ 若**第一帧之前就 apply 过真原子**（`import_image` 等 ✓）
-        //     ⇒ `have_frame == false` 而 `dirty` 只有那几笔的 tile ⇒ 其余 tile **保持 0** ✗
-        //   **⇒ 改法**：`!have_frame` ⇒ 把**所有 tile** 当脏 ⇒ 整幅渲一次 ✓（代价：多一帧整幅 ✓）
-        //   **⇒ 实测（同一个包、只差这一处）**：`纯黑 6.55% ⇒ 0.00%` ✓
         if !self.have_frame {
             let tx = self.doc_w.div_ceil(self.tile);
             let ty = self.doc_h.div_ceil(self.tile);
@@ -282,7 +271,6 @@ impl Timeline {
                 }
             }
         }
-        // **记录这一帧的脏区**（像素口径）⇒ 缩小那步可以只更新对应输出像素 ✓
         self.last_dirty_px = if dirty.is_empty() {
             None
         } else {
@@ -303,8 +291,6 @@ impl Timeline {
                 (y1 + 1).saturating_mul(self.tile).min(self.doc_h),
             ))
         };
-        // **★ 只建过文档/图层 ⇒ 这一帧就是背景色 ⇒ 不要渲整幅 ★**（第 620 轮）
-        //   ⇒ 4608×8192 上**每帧 ~27 s** ⇒ 前两帧直接省掉 ✓（外部第 92 次的"卡死"就是这两帧起步 ✓）
         //   ⇒ 判据 `blank_frames_are_background_not_full_renders`（`incremental_matches_full.rs` ✓）
         if self.only_document_and_layers {
             let pixel = self.background;
@@ -316,9 +302,6 @@ impl Timeline {
             return Ok(&self.frame);
         }
         if dirty.is_empty() {
-            // **★ 没有任何变化 ⇒ 复用上一帧，别整幅重渲 ★**（第 624 轮）
-            //   ⇒ 旧行为：**空脏区也渲整幅** ✗ ⇒ 收尾那一帧白花 **~27 s**（4608×8192）✓
-            //   ⇒ 判据 `a_frame_with_no_changes_reuses_the_last_one`（`incremental_matches_full.rs` ✓）
             if self.have_frame {
                 self.reused_frames += 1;
                 return Ok(&self.frame);
@@ -330,12 +313,7 @@ impl Timeline {
             self.have_frame = true;
             return Ok(&self.frame);
         }
-        // **先把脏 tile 合成"行内连续段"，再把**跨行相同的段**并成矩形** ✓（第 675 轮，实测驱动）
-        //   **⇒ 症状**：外部那个包里每帧 **72 条 run**、每条只有 **1 行高**（一张 `import_image`
         //     脏 8×8 tile ⇒ 被拆成 **8 条 1 行高的 run** ✗）⇒ 每条 run 都要一次 `render_region`，
-        //     而每次的固定开销（`建立`≈0.7 ms）就白付一次 ✓（v2 探针：10996 次渲染 / 21 帧 ✓）。
-        //   **⇒ 修法**：同一 `(x0,x1)` 在**相邻行**上重复出现时，向上并成一个**矩形区域** ✓
-        //     ⇒ 一张 8×8 的贴图变成 **1 次**渲染而不是 8 次 ✓，而**不多渲任何像素** ✓。
         let mut runs: Vec<(u32, u32, u32)> = Vec::new(); // (y, x0, x1)
         let rows: BTreeSet<u32> = dirty.iter().map(|(_, y)| *y).collect();
         for y in rows {
@@ -354,8 +332,6 @@ impl Timeline {
                 runs.push((y, start, end));
             }
         }
-        // **贪心并矩形**：先按 (y, x0) 排序，再向下吸收"同一 (x0,x1) 且在下一行"的段 ✓
-        //   ⇒ 只在**完全相同**的列区间上合并 ⇒ **不会**为了合并而多渲像素 ✓。
         let mut merged: Vec<(u32, u32, u32, u32)> = Vec::new(); // (y0, y1, x0, x1)
         let mut index = 0usize;
         while index < runs.len() {
@@ -399,7 +375,6 @@ impl Timeline {
         let (rows, cols) = match self.last_dirty_px {
             None => ((0, out_h), (0, out_w)),
             Some((x0, y0, x1, y1)) => {
-                // 输出行 oy 覆盖源行 [y0', y1')：与脏区相交才算 ✓
                 let mut row_lo = out_h;
                 let mut row_hi = 0u32;
                 for oy in 0..out_h {
@@ -458,26 +433,10 @@ impl Timeline {
                 let s = (src_row + col * 4) as usize;
                 let d = (dst_row + col * 4) as usize;
                 if s + 4 <= rendered.rgba8.len() && d + 4 <= self.frame.len() {
-                    // **★ 必须按 alpha 合成（`over`），不能直接覆盖 ★**（第 1575 轮；外部实测）
-                    //   **⇒ 他们的最小复现**：参考底图（满幅不透明）+ 1 笔 + 抽帧 ⇒
-                    //     **实测那一帧是"底图 + 笔 + 该笔补丁的白色矩形"** ✗
-                    //   **⇒ ⇒ 根因**：`brush_stroke` 落库的是 `import_image` 的**位图补丁**，
-                    //     RGBA 里**笔之外是 `a=0`** ⇒ 而这里原来 `copy_from_slice` **整段覆盖**
-                    //     ⇒ **底图被 `a=0` 替换成透明** ⇒ **编码成图/视频时就变白** ✗
-                    //   **⇒ ⇒ ⇒ 所以**改成**标准 `over`**（非预乘）：
                     //     `out_a = sa + da·(1-sa)`、`out_c = (sc·sa + dc·da·(1-sa)) / out_a`
-                    //     ⇒ **透明区透出底图**，**不透明区盖住底图** ✓
-                    //   **⇒ ⇒ ⇒ ⇒ 而帧初值是**全零**（透明）⇒ `over` 在透明底上也正确** ✓
                     let mut src = [0u8; 4];
                     src.copy_from_slice(&rendered.rgba8[s..s + 4]);
-                    // **合成基准是"背景色"，不是"上一帧"** ✓（第 712 轮；外部审计 R-05）
-                    //   **⇒ 缺陷**：原来 `over(上一帧, 渲染结果)` ✗ ⇒ 渲染结果**变透明**时
-                    //     （擦除／对象消失 ✓）`over` 看到 `a=0` **直接跳过** ⇒ **旧像素留在帧里** ✗
-                    //     ⇒ 视频里就是**残影** ✓；半透明对象每次重渲还会**叠加加深** ✓（同一根因 ✓）。
                     //   **⇒ 为什么基准该是背景**：`render_region` 返回的是「这一区域**现在**应该长什么样」✓
-                    //     ⇒ 它该**盖住**旧像素，而不是**叠在**旧像素上 ✓。
-                    //   **⇒ 判据**：`incremental_matches_full::hiding_a_layer_clears_its_pixels_instead_of_leaving_a_ghost`
-                    //     （不传 `background` 的文档 ＋ 画一块绿 ＋ `erase` ⇒ 像素必须回到白 ✓）。
                     let base = self.background;
                     self.frame[d..d + 4].copy_from_slice(&over_pixel(base, src));
                 }
@@ -658,7 +617,6 @@ mod scaled_bench {
         let full = std::time::Instant::now();
         scale_rgb_region(&src, (sw, sh), &mut out, (ow, oh), (0, oh), (0, ow));
         let full_ms = full.elapsed().as_secs_f64() * 1000.0;
-        // 一个 256×256 的脏区（源像素）⇒ 输出行列各约 53 格
         let (row0, row1, col0, col1) = (0u32, 53u32, 0u32, 53u32);
         let dirty = std::time::Instant::now();
         scale_rgb_region(

@@ -73,7 +73,6 @@ fn warned(out: &serde_json::Value) -> bool {
 #[test]
 fn time_insensitive_brush_warns_only_once_per_session_per_brush() {
     let mut workspace = setup("once");
-    // 同一会话同一笔刷连画 5 笔 ⇒ 警告只出现 1 次（第 1 笔）。
     let mut warnings = 0;
     for index in 0..5 {
         let out = stroke(
@@ -97,7 +96,6 @@ fn time_insensitive_brush_warns_only_once_per_session_per_brush() {
     }
     assert_eq!(warnings, 1, "同一会话同一笔刷连画 5 笔，警告应只出现 1 次");
 
-    // 换会话 ⇒ 重新报一次（新调用方可能没见过首次警告）。
     let out = stroke(
         &mut workspace,
         "s2",
@@ -108,7 +106,6 @@ fn time_insensitive_brush_warns_only_once_per_session_per_brush() {
     assert_eq!(out["ok"], json!(true), "{out}");
     assert!(warned(&out), "换会话应重新报一次：{out}");
 
-    // `brush_params` 把 `dabs_per_second` 设成 200 ⇒ 这支笔按时间出 dab ⇒ 0 次警告。
     let out = stroke(
         &mut workspace,
         "s3",
@@ -122,7 +119,6 @@ fn time_insensitive_brush_warns_only_once_per_session_per_brush() {
         "dabs_per_second 设成 200 后不应再警告：{out}"
     );
 
-    // 换一支 `dabs_per_second > 0` 的笔刷（`1pixel` 是 79.69）⇒ 0 次警告。
     let out = stroke(&mut workspace, "s4", "o_other_brush", "1pixel", None);
     assert_eq!(out["ok"], json!(true), "{out}");
     assert!(!warned(&out), "按时间出 dab 的笔刷不应警告：{out}");

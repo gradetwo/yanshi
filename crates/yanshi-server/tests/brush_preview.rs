@@ -54,7 +54,6 @@ fn preview_pixels(workspace: &mut Workspace, thumbnail_url: &str) -> (u32, u32, 
 fn dominant(pixels: &[u8]) -> (usize, usize, usize) {
     let (mut red, mut green, mut blue) = (0, 0, 0);
     for pixel in pixels.chunks_exact(4) {
-        // **只看有墨的像素** ✓（预览的其余部分是透明的 ✓，会把均值拉平 ✗ —— 老坑 ✓）。
         if pixel[3] < 200 {
             continue;
         }
@@ -105,7 +104,6 @@ fn two_brushes_give_two_different_previews() {
             "{name} 的预览应当给 blob 地址（Web 直接 <img> ✓）：{value}"
         );
     }
-    // **两个不同的输入 ⇒ 两个不同的输出** ✓（这条才是能红的判据 ✓）。
     assert_ne!(
         pencil["blob_hash"], opaque["blob_hash"],
         "两支不同的笔刷必须给出不同的预览 ✗（预览没跟着笔刷走？）"
@@ -201,7 +199,6 @@ fn include_image_returns_a_real_png_for_mcp() {
     assert_eq!(got["ok"], json!(true), "{got}");
     assert_eq!(got["image"]["mime_type"], json!("image/png"), "{got}");
     let data = got["image"]["data"].as_str().unwrap_or_default();
-    // **PNG 的 base64 前缀** ✓（`\x89PNG\r\n\x1a\n` ✓）—— 不解码也能证明"这是一张 PNG"✓。
     assert!(
         data.starts_with("iVBORw0KGgo"),
         "内嵌的应当是 PNG 的 base64：{}",
@@ -217,7 +214,6 @@ fn include_image_returns_a_real_png_for_mcp() {
 #[test]
 fn a_smudge_brush_explains_why_its_preview_is_empty() {
     let mut workspace = workspace();
-    // `ramon-Knife` 是涂抹类（`smudge = 1.0` ✓）—— 空画布上它**本来就什么都不出** ✓。
     let got = call(
         &mut workspace,
         "brush_preview",
@@ -260,7 +256,6 @@ fn list_assets_labels_every_brush_with_a_category() {
             .find(|asset| asset["name"].as_str().unwrap_or("").starts_with(prefix))
             .and_then(|asset| asset["category"].as_str().map(str::to_owned))
     };
-    // **已知前缀** ✓（`assets/brushes` 里这四类都在 ✓）。
     for (prefix, expected) in [
         ("classic-", "classic"),
         ("deevad-", "deevad"),
@@ -273,7 +268,6 @@ fn list_assets_labels_every_brush_with_a_category() {
             "{prefix} 应当落在分类 {expected}"
         );
     }
-    // **没有前缀的** ✓（例如 `Flat2#1` / `2B_pencil` ✓）⇒ 「其他」✓。
     let without_prefix = assets
         .iter()
         .find(|asset| {

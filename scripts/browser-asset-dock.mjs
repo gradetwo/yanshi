@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **★ 总超时守卫 ✗ ★**（2026-10-31）：**浏览器/CDP 起不来时本判据会**一直等**✗ ⇒
-//   **∴ 超时**报「自己跑不了」并退 3** ✓（**与产品失败区分 ✓**）；`unref()` ⇒ **跑完不被它拖住** ✓。
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -9,15 +7,8 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// **素材浮层**的浏览器验收 ✓（用户："画笔区快捷方式、点开浮出来" ✓）。
 //
-// 判据（每条都能红 ✓）：
-//   ① 打开前，两张卡在**它们原来的父节点**里 ✓（记下来 ✓）；
 //   ② 点工具条上的「素材」⇒ 两张卡**搬进浮层** ✓、浮层可见 ✓；
-//   ③ **搬过去还能用** ✓：点浮层里的色块 ⇒ **笔刷色真的变了** ✓
-//      —— 这条正是"上一版把面板弄空 / 交互失效"的**反面** ✓（搬的是**节点本身** ✓，不是重建 ✓）；
-//   ④ 点「收起」⇒ 两张卡**回到原来的父节点、顺序不变** ✓、浮层隐藏 ✓；
-//   ⑤ 全程**零控制台错误** ✓。
 //
 // 用法：node scripts/browser-asset-dock.mjs "http://127.0.0.1:<port>/?doc=<id>&token=<token>"
 const url = process.argv[2];
@@ -27,8 +18,6 @@ if (!url) {
   console.error("用法: node scripts/browser-asset-dock.mjs <viewer-url>");
   process.exit(2);
 }
-// **★ CDP 连接守卫 ✗ ★**（2026-10-16 ✓）：浏览器没起来时这里会抛未捕获异常 ⇒ **退 1 ✗，看着像产品失败** ✗
-//   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✓，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 let list;
 try {
   list = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((r) => r.json());
@@ -71,14 +60,6 @@ const send = (method, params = {}) =>
 const evaluate = async (expression) =>
   (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result
     ?.result?.value;
-// **★★★ 等待上限**必须可配置 ✗ ★★★**（**第 777 轮修；**CI 实测 ✓）
-//   **∴ 症状 ✗**（**CI ✓）★**：**`⏱ 等待超时：WASM 内核就绪`**✗
-//     ＋ **∴ 而**后续断言（**如**「设了 200% 但缩放仍在适配档」✓）**只是**后果** ✓ ★
-//   **∴ 根因 ✗**：**上限写死**（**本仓 11 处：**6×30000／4×25000／1×20000 ✓）✗
-//     ＋ **∴ 而** CI **的 runner **比开发机慢**✗ ⇒ **∴ 那些数字**都没有**产品依据** ✓ ★★
-//   **∴ 修法 ✗**：**统一读 `YANSHI_WAIT_MS`**✗ ＋ **∴ 默认 120 秒** ✓ ★
-//     ＋ **∴ 收益**：**判据测的是它真正要测的东西**（**产物是否就绪 ✓）而**不是**环境速度** ✓ ★
-//       ＋ **∴ 代价**：**真异常时要**多等**✗（**∴ 但**只在**真异常时** ✓）★
 const WAIT_MS = Number(process.env.YANSHI_WAIT_MS || 120000);
 const waitFor = async (expression, label, timeoutMs = WAIT_MS) => {
   const until = Date.now() + timeoutMs;
@@ -103,15 +84,12 @@ const capture = async (name) => {
 await send("Runtime.enable");
 await send("Page.enable");
 await send("Page.navigate", { url });
-// **强制重新取页面** ✓（旧页面会让探针看到旧行为 ✓，见 scripts/README.md ✓）。
 await send("Page.reload", { ignoreCache: true });
-// **睡眠已删** ✓（第 899 轮 ✓）：下一行 `waitFor` 已在正确地等 ✓，且**等不到会 exit** ✓。
 if (!(await waitFor("typeof window.yanshiDock === 'object'", "浮层入口就绪"))) process.exit(3);
 if (!(await waitFor("document.querySelectorAll('#paletteSwatches button').length > 0", "调色板色块装载"))) {
   process.exit(3);
 }
 
-// ① 打开前：卡在原位 ✓
 const before = await evaluate(`(() => ({
   where: window.yanshiDock.where(),
   homes: window.yanshiDock.homes(),
@@ -128,7 +106,6 @@ if (before.chips < 2) {
   process.exit(1);
 }
 
-// ② 点「素材」⇒ 卡片搬进去 ✓
 await evaluate("document.getElementById('assetFloat').click()");
 if (!(await waitFor("window.yanshiDock.isOpen()", "浮层打开"))) process.exit(1);
 const opened = await evaluate(`(() => ({
@@ -143,7 +120,6 @@ if (!opened.visible || !opened.where.every((place) => place === "assetDockBody")
   process.exit(1);
 }
 
-// ③ **搬过去还能用** ✓：点一个与当前笔刷色不同的色块 ⇒ 笔刷色必须变 ✓
 const colourBefore = await evaluate("(document.getElementById('color') || {}).value");
 const clicked = await evaluate(`(() => {
   const current = (document.getElementById('color') || {}).value;
@@ -162,7 +138,6 @@ if (!clicked || String(colourBefore).toLowerCase() === String(colourAfter).toLow
 }
 const shotPick = await capture("asset-dock-pick");
 
-// ④ 收起 ⇒ 卡片回原位、顺序不变 ✓
 await evaluate("document.getElementById('assetDockClose').click()");
 if (!(await waitFor("!window.yanshiDock.isOpen()", "浮层收起"))) process.exit(1);
 const closed = await evaluate(`(() => ({

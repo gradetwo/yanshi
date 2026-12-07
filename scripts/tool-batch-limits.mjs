@@ -1,10 +1,4 @@
-// **P2-7**：batch 上限与分段 ✓。
-//   ① 501 个调用 ⇒ 硬拒（`invalid_argument`，文案指路"拆成多个 batch" ✓）；
-//   ② 500 个调用 ⇒ 通过，且 `segments_completed == 5`（500/100 ✓）、`stopped_early == false` ✓；
-//   ③ 250 个调用 ⇒ `segments_completed == 2`（完整跑完的段数，向下取整 ✓）。
 //   水位提前停（`stopped_early: true`）在这里**测不到**（真实阈值 RSS > 4 GiB /
-//   MemAvailable < 512MB 在判据机上触发不了 ✓）⇒ 谓词由 Rust 单测守着，真实阈值靠大文档对照实测 ✓。
-// **前提失败必须 exit(3)**：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 3（不可判，不是产品失败）。
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -23,7 +17,6 @@ const listCalls = (n) => Array.from({ length: n }, () => ({ tool: "list_layers",
 const failures = [];
 const detailOf = (made) => (made && made.context && made.context.detail) || "";
 
-// ① **501 个调用** ⇒ 硬拒 ✓。
 {
   const made = await call(doc, token, "batch", { calls: listCalls(501) });
   const detail = detailOf(made);
@@ -33,7 +26,6 @@ const detailOf = (made) => (made && made.context && made.context.detail) || "";
   else if (!detail.includes("500") || !detail.includes("拆成多个 batch")) failures.push("超限文案应当给出上限并指路拆分：" + detail.slice(0, 120));
 }
 
-// ② **500 个调用** ⇒ 通过，5 段，不提前停 ✓。
 {
   const made = await call(doc, token, "batch", { calls: listCalls(500) });
   console.log(`  500 调用 ⇒ ok=${made && made.ok}｜segments_completed=${made && made.segments_completed}｜stopped_early=${made && made.stopped_early}｜count=${made && made.count}`);
@@ -43,7 +35,6 @@ const detailOf = (made) => (made && made.context && made.context.detail) || "";
   else if (made.count !== 500) failures.push(`子结果数应 == 500，实为 ${made.count}`);
 }
 
-// ③ **250 个调用** ⇒ 2 个完整段 ✓。
 {
   const made = await call(doc, token, "batch", { calls: listCalls(250) });
   console.log(`  250 调用 ⇒ ok=${made && made.ok}｜segments_completed=${made && made.segments_completed}`);

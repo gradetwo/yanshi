@@ -1,73 +1,12 @@
 #!/usr/bin/env node
 // criterion-target: server  ## 运行器据此决定是否注入 render=client（主体测服务端 add/update/delete + render_region 指纹；本地臂自己走「URL 不带 render」）
-// **判据：调整/滤镜卡（`#cardEffects`）在卡上写下的每一句结论，都必须能被服务端同一时刻的事实复现** ✓。
 //
-// **抓的是哪一类缺口** ✓：这张卡过去的回执是「已应用 X」——**一句界面自己下的结论** ✗
-// 本轮实测它不可信（`/tmp/yanshi-web-r7/probe-noop.mjs` 把 26 个调整逐个建→量→删 ✓ 全绿可复现）：
-//   ① 26 个调整里 **17 个在缺省参数 `{}` 下整幅合成逐字节不变**（`calibrate_primaries` 就是其一 ✓）
-//      ✓ 7 个默认就动画面 ✓ 另 2 个（`color_lut`／`perspective`）**连 `{}` 都建不出来** ⇒ 服务端直接拒 ✗
-//      ⇒ 同一句「已应用」底下两种事实长得一模一样 ✗（写文档时把这三个数加总回 26 才发现原先
-//      把"被拒的两个"算进了空操作 ⇒ 17+7+2=26 ✓ 名单与数字必须自洽 ✓）；
-//   ② **参数名拼错服务端照单收下**（`{"redhue":50}` ⇒ `ok:true` ✓ 原样存着 ✓ 画面一字不动 ✗）
-//      —— 内核只校验它**认识**的键 ✓ 于是"成功"与"没效果"之间的落差全被那句回执吞掉 ✓；
-//   ③ 效果**只进不出** ✗ 空操作叠五次也撤不掉 ✓（`delete_object` 实测能删效果对象并复原画面 ✓）。
 // ⇒ 修复把"动没动"交给**服务端整幅合成的指纹**（`render_region` 只读 ✓ 不产生原子 ✓）与
-//   `sample_colors` 的合成读数 ✓ 取样窗口取自 `list_objects` 的对象外框 ✓。
-// **本条判据因此不读文案通顺不通顺** ✗ 它每一件都要**自己独立再测一遍** ✓
-// 页面说的话与服务端的事实**不许有两个真值** ✓（与减淡加深那条同一口径 ✓）。
 //
-// **钉住的十四件事**（⓪~⑩ 加 ③′、③″ 与 ⑩d ✓）：
-//   ⓪ 卡在位 ✓ 折叠时点标题能展开 ✓ 展开后 `#effectInfo` 与「应用」按钮**真的可见** ✓
-//      （写在 `display:none` 里的结论对界面用户等于没说 ✓）；效果名列表来自服务端目录 ✓
-//      判据只要求本轮要用的 `calibrate_primaries` 与 `invert` 在场 ✗ 不写死总数 ✓；
 //   ① 真参数（`red_hue:80`）⇒ 页面说「画面确实动了」**同时**判据自己直调 `render_region`
-//      也测到哈希变了 ✓（谁把结论硬编码成"没变"当场红 ✓）；
-//   ② 页面报的那个「实测 (x,y) = [前] → [后]」**逐位对得上判据的独立读数** ✓：
-//      坐标必须落在**内容外框**内（夹具把 40×40 的红放在 (540,340) ⇒ 文档中心是白的 ✓
-//      谁退回均匀网格就取不到这个坐标 ✓ 当场红 ✗）、前值等于**应用前**判据在同一点的读数 ✓
-//      后值等于**应用后**判据再读一次的读数 ✓（界面不许自己算色 ✗）；
-//   ③ 拼错参数名 ⇒ 页面必须说「逐字节没变 ⇒ 空操作」✓ 而对象照样存着（回读原样 ✓）
-//      ⇒ "服务端收了"与"画面动了"是两件事 ✓ 卡上必须分开说 ✓；
-//   ③′ **那句「空操作」说明只在它成立时挂在屏幕上** ✓（★ 第七轮看真截图才补的 ✗
-//      原先它一直挂着 ⇒「画面确实动了」与「未写入」底下都跟着它 ⇒ 三种状态两种说假话 ✓
-//      只降亮度挡不住 ✗）⇒ 在 ①′（动了）③′（空操作）⑥′（被拒）⑦′（没出门）四个状态各问一次
-//      **可见性** ✓ 不问文案 ✓（"该说的时候才说"是一条屏幕事实 ✗ 不是措辞问题 ✓）；
-//   ③″ **屏幕上那句必须短 ✓ 而那两条「为什么」必须还在**（★ 同轮 `ui-text-density` 红出来的 ✓ 见 docs ㊴）：
-//      模板级密度判据只读 `viewer.rs` ✗ 看不见运行时改写的可见文本 ✓ 更看不见"为了过判据直接删掉" ✗
-//      ⇒ 这里在**渲染后的元素上**两头都问：可见文本 < 24 个汉字 ✓ 而 `title` 里那句原因（含
-//      「内核只校验它认识的键」✓ 中英两种都算 ✓）必须还挂着 ⇒ **搬家 ≠ 失忆** ✓；
-//   ④ 删掉那个空操作 ⇒ 页面说「它原本就没参与画面」✓ 删掉真效果 ⇒ 页面说「动了」且
-//      **指纹回到判据记下的基线** ✓ 内容处读数复原 ✓（"删了"两个字不算交代 ✗）；
-//   ⑤ 缺省参数就动的 `invert {}` ⇒ 页面必须说「动了」✓（挡住"一律报空操作"那种反向偷懒 ✗）；
-//   ⑥ 越界的**真**参数（`red_hue:150`）⇒ 页面说「未写入：服务端拒绝了这一步（错误码 invalid_argument…）」
-//      ✓ 原子数、效果数、指纹**一个都没动** ✓ 而服务端的逐字中文 `detail` **只在 `#log`** ✓
-//      卡上不复述（免得英文界面夹整句中文 ✓）；
-//   ⑦ 参数框非法 JSON ⇒ 卡上说「没有发送请求、没有写入任何改动」✓ 而判据核对：原子数、
-//      效果数、指纹确实一根汗毛都没动 ✓（先拦后送 ✗ 这话必须写在卡上而不只是日志 ✓）；
-//   ⑧ 点一行进入"编辑它"⇒ 按钮文案换「更新这个」✓ 参数框自动装着**它现在的参数** ✓
-//      更新后说「已更新」✓ **效果数一个没多**（更新不是新建 ✓）✓ 回读参数是新值 ✓；
-//   ⑨ 英文模式 ⇒ 回执行**整句翻译且零汉字** ✓「删」按钮与行 tooltip 零汉字 ✓
-//      数字（坐标、RGBA、效果数）仍是服务端那一个 ✓；全程 0 条 JS 错误 ✓。
-//   ⑩ 关掉「服务器渲染」⇒ 这条路拿不到服务端指纹 ✓ 页面**不许**宣称"动了/没动"任何一种结论 ✗
-//      只能说「没法验证」或「本地内核没有这个端点」✓（本机内核不可用时这条如实标注为跳过 ✗ 不假装测过 ✓）；
-//   ⑩b **失败的责任要说给这一笔实际走过的那条路**（本轮判据第一次跑红抓到的真 bug ✗）：
-//      关掉服务端渲染后请求落在**本地内核**上 ✓ 而卡上原来把**所有**失败都写成
-//      "**服务端**拒绝了这一步" ⇒ 读的人被送去翻服务端日志 ✓ 该看的却在本地内核 ✗。
-//      这一臂点名禁止「服务端拒绝」四字 ✓ 而 ⑥ 继续钉住它 ⇒ 两臂合起来才把"话跟着路走"钉死 ✓
-//      （单看任何一臂都抓不到 ✓ 只比对"页面 == 回执"也抓不到 ✓ 两边一起说服务端 ✓）；
-//      同族还有 **⑩c**：码的格子在服务端叫 `error_code` ✓ 在本地叫 `error` ✓ 卡片原先只读前者
-//      ⇒ 本地那一臂念成「错误码 unknown」✗ 而日志里（页面**通用**失败分支写的 ✓ 另一条代码路径 ✓）
-//      明明写着具体的码 ⇒ 判据拿日志那个码与卡上那句比 ✓ 谁漏读谁红 ✓。
-//      同族第三条 **⑩d**（★ 第二次看真截图抓到的 ✗ 与 ⑩b 只差"另一格"）：回执行说实话了 ✓ 而
 //      **清单那一格**只念「读取失败：endpoint_not_local」⇒ 一个裸码 ✗ 同一张卡上一句说责任一句不说 ✓
-//      人只能猜是"服务端读不到"还是"本机没这端点" ⇒ 现在那一句也走同一对 `refusalVenue()`／
-//      `failureCode()` ✓ 断言钉"带 venue 且带具体码"✓ 而那一格若念出清单或空着 ⇒ **判据前提变了**
-//      ⇒ 按本文件口径 `exit(3)` ✓ 既不判成产品红也不判成绿 ✓（静态截图看不到"这一格会不会变红"✓
-//      只有真去看那张图才会发现它一直在说半句话 ✓）。
 //
 // **口径**：导航 URL 钉死 `render=server` ✓（本条测的是服务端工具 ✗ 已加进 `run-criteria.sh`
-// 的例外名单 ✓）；每个场景用完就用卡上的「删」清干净 ⇒ 断言互不干扰 ✓；
-// 前提取不到 ⇒ **判据自己失效** ⇒ `process.exit(3)` ✓（AGENTS.md：不许把环境问题判成产品红 ✓）。
 //
 // 用法：node scripts/browser-effect-card-truth.mjs <viewer-url> [cdp-port]
 //   例：node scripts/browser-effect-card-truth.mjs http://127.0.0.1:15900 9490
@@ -94,8 +33,6 @@ const bad = (label, detail) => {
 const skip = (label, detail) => console.log("· 跳过（环境前提）：" + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 
 // ---------- 一次性文档 + 夹具 ----------
-// **内容故意不在文档中心** ✓（1200×800 的文档里只放一块 40×40 的红在 (540,340) ✓）：
-// 均匀网格取样会全落在白底上 ⇒ "画面没动"的谎就这么来的 ✓ 断言 ② 专门钉它 ✗。
 const DOC_W = 1200;
 const DOC_H = 800;
 const RECT = { x: 540, y: 340, w: 40, h: 40 };
@@ -122,7 +59,6 @@ const filled = await callTool("fill_region", {
 });
 if (!filled.ok) { console.error("❌ 判据前提失败：铺内容 ⇒ " + JSON.stringify(filled).slice(0, 200)); process.exit(3); }
 
-// ---------- 判据自己的服务端仪器（界面说的话一律拿它们复现 ✓）----------
 const atoms = async () => Number((await callTool("get_log", {})).count || 0);
 const effects = async () => (((await callTool("list_effects", {})).effects) || []);
 const fingerprint = async () => (await callTool("render_region", { region: REGION })).blob_hash;
@@ -247,9 +183,6 @@ const gotoLang = async (lang, options = {}) => {
     console.error("❌ 判据前提失败：语言没落在 " + lang + "（实为 " + JSON.stringify(langNow) + "）");
     process.exit(3);
   }
-  // **本地那一臂不按图层前提收口** ✓：关掉服务端渲染后 ✗ 页面用的是**本地内核自己的文档状态**
-  // （IndexedDB ✓ 与服务端那一份分叉 ✓）⇒ 那里没有夹具的 `ART` 层 ✓ 切不到它不算产品红 ✗
-  // 这一臂只问一件事：**没有服务端指纹的时候，页面有没有装作验证过**✓。
   if (options.needLayer !== false) await useLayer(ART);
 };
 /** **把当前编辑图层切到夹具那一层** ✓：效果挂在 `state.layerId` 上（与用户切图层同一条路径 ✓）。
@@ -282,10 +215,7 @@ const setField = (id, value) => evaluate(`(() => {
 const openCard = () => evaluate(`(() => {
   const card = document.getElementById("cardEffects");
   if (!card) return JSON.stringify({ missing: true });
-  // **v8 起折叠卡有两套折叠** ✓：docker 的 collapsed（工作区预设在开机时按标题折，
-  //   那时 h2 还在）＋渐进披露的 is-folded（h2 已被 .fold-head 取代 ✗ 点 h2 必然抛错）。
   //   collapsed 对折叠卡**没有点击路径可解**（.fold-head 自己也被 collapsed 的 CSS 藏掉）
-  //   ⇒ 照 browser-ui-check 的先例直接清类；is-folded 走真实路径（点 .fold-head）。
   const wasCollapsed = card.classList.contains("is-folded") || card.classList.contains("collapsed");
   if (card.classList.contains("collapsed")) card.classList.remove("collapsed");
   if (card.classList.contains("is-folded")) { const head = card.querySelector(".fold-head"); if (head) head.click(); }
@@ -306,9 +236,6 @@ const cardText = () => evaluate(`(() => {
   const list = q("effectsList");
   return JSON.stringify({
     info: t("effectInfo"),
-    // **清单那一格的整体文本** ✓：读取失败时它不是行列表而是一句话（rows 那一项就空了 ✓）
-    // ⇒ 判据要问那句"谁没读到"就必须看见整格文本 ✓（⑩d ✓ 第七轮第二次看真截图补的 ✗）。
-    //（注意：这段在模板字符串里 ⇒ **不能出现反引号** ✓ 会把整段截断 ✗ 本轮踩过一次）
     listText: list ? String(list.textContent || "").trim() : null,
     applyLabel: t("effectApply"),
     params: q("effectParams") ? q("effectParams").value : null,
@@ -345,7 +272,6 @@ function checkNote(read, expectVisible, tag) {
 function checkNoteWhy(read, tag) {
   const cjk = ((read.noteText || "").match(/[\u4e00-\u9fff]/g) || []).length;
   const why = read.noteTitle || "";
-  // **两种语言都算**（英文模式下这个 `title` 已被 `I18N_EN_ATTR` 换掉 ✓ 不许因为它翻了就报红）
   const kept = why.includes("内核只校验它认识的键") || why.includes("only validates keys it recognises");
   if (cjk < 24 && kept) {
     ok(tag + " 屏幕上只剩短句（实测 " + cjk + " 个汉字 ✓ 密度合格）而「为什么」还在（`title` " + why.length + " 字 ⇒ 是搬家不是删掉）",
@@ -500,7 +426,6 @@ if (!oid1) {
 if (shown1 && /obj=obj_/.test(shown1.text) && /α=/.test(shown1.text)) ok("清单行把对象号与不透明度都念出来（`opacity=0` 那种「挂着但没生效」藏不住 ✓）", { row: shown1.text.slice(0, 70) });
 else bad("清单行没把服务端那个对象号念回来（行内「删」也就无处可点）", { server: oid1, rows: rows1.map((r) => r.text.slice(0, 40)) });
 
-// ---------- ④a 用行内「删」清场：删掉真效果 ⇒ 指纹回到基线 ----------
 {
   const del = await deleteRow(oid1);
   if (del !== 1) bad("行内「删」按钮没点到", { state: del });
@@ -517,7 +442,6 @@ else bad("清单行没把服务端那个对象号念回来（行内「删」也�
   else bad("删完服务端还留着效果对象", { left: (await effects()).length });
 }
 
-// ---------- ③ 拼错参数名：收了、存着、画面不动 ⇒ 卡上必须说"空操作" ----------
 await setField("effectParams", "{}");
 const before3 = { hash: await fingerprint(), atoms: await atoms(), effects: (await effects()).length };
 read = await runApply("calibrate_primaries", '{"redhue": 50}', "已新建");
@@ -577,8 +501,6 @@ if (refused && after6.hash === before6.hash && after6.atoms === before6.atoms &&
 } else {
   bad("⑥ 拒绝路径不符（话不对，或其实动了服务端状态）", { page: read.info, hash: before6.hash + "→" + after6.hash, atoms: before6.atoms + "→" + after6.atoms, effects: before6.effects + "→" + after6.effects });
 }
-// **服务端的逐字中文 `detail` 两头都要问** ✓：日志里必须找得回来（一个字都不许丢 ✗）
-// 而卡上不许贴它（贴了就成了英文界面夹整句中文 ✗ 与减淡加深那条同一口径 ✓）。
 const logHasDetail = /red_hue 必须在/.test(read.log || "");
 if (logHasDetail && !/必须在/.test(read.info || "")) {
   ok("⑥ 服务端的逐字中文 detail 完整留在 `#log` ✓ 卡上不复述（英文界面不夹整句中文 ✓）", { log: (read.log || "").match(/red_hue 必须在[^\n]{0,60}/)[0] });
@@ -586,7 +508,6 @@ if (logHasDetail && !/必须在/.test(read.info || "")) {
   bad("⑥ 拒绝原因两头都不对（日志丢了 detail，或卡上贴了整句中文）", { log: (read.log || "").slice(-140), page: read.info });
 }
 
-// ---------- ⑦ 非法 JSON：先拦后送 ⇒ 卡上说没出门，判据核对确实没出门 ----------
 await setField("effectParams", "{");
 const before7 = { hash: await fingerprint(), atoms: await atoms(), effects: (await effects()).length };
 await clearInfo();
@@ -605,7 +526,6 @@ if (after7.hash === before7.hash && after7.atoms === before7.atoms && after7.eff
   bad("⑦ 非法 JSON 却说没发送，服务端状态却动了", { atoms: before7.atoms + "→" + after7.atoms, effects: before7.effects + "→" + after7.effects });
 }
 
-// ---------- ⑧ 点行编辑 ⇒ 「更新这个」：改它而不是再建一个 ----------
 await setField("effectParams", "{}");
 read = await runApply("calibrate_primaries", '{"red_hue": 80}', "已新建");
 const row8 = (await cardText()).rows.find((r) => /calibrate_primaries/.test(r.text));
@@ -673,12 +593,6 @@ if (enRow) {
 // ---------- ⑩ 关掉服务器渲染：拿不到指纹就不许宣称结论 ----------
 // **走真实用户那条路** ✓：URL **不带** `render` 参数 ⇒ 「服务器渲染」勾选框说了算 ✓
 // 带着 `render=server` 去点勾选是没用的 ✗（`serverRenderPreferred()` 里 **URL 那一层盖过
-// `localStorage`** ✓ 首轮实测点完 reload 又被拉回服务端 ⇒ "本地那一臂"根本没跑到 ✓
-// 那是判据自己走错门 ✗ 不是产品红 ✓）。
-// **还有一个坑** ✓：勾选框的 `checked` 与 `change` 监听是 `setupFileMenu()` 里才挂的 ✗
-// 静态 HTML 里它是**未勾**的 ⇒ boot 跑完之前点它**什么也不会发生** ✓
-// 于是这里先把偏好钉成"开"（`"1"` ✓）⇒ **勾选框亮起来**就是"监听已挂上"的确定信号 ✓
-// （"开机完成前那个勾选框跟实际路由不一致"这件事本身也记进报告 ✓）。
 await evaluate(`(() => { try { localStorage.setItem("yanshi.serverRender", "1"); } catch (error) {} return 1; })()`);
 await gotoLang("zh", { render: "none", needLayer: false });
 let wired = false;
@@ -709,20 +623,9 @@ if (!wired) {
     read = await runApply("calibrate_primaries", '{"red_hue": 80}', /已新建|未写入|本地内核|没法验证/);
     const claim = read.info && /画面确实动了|这一笔对画面是空操作/.test(read.info);
     if (claim) bad("⑩ 关掉服务端渲染后，页面在没有服务端指纹的情况下宣称了结论", { page: read.info });
-    // **⑩b 责任要说给走过的那条路**（本轮实测抓出来的真 bug ✗）：关掉「服务器渲染」后
-    // 请求走的是**本地内核** ✓ 而回执句原先把**所有**失败都写成"**服务端**拒绝了这一步" ✗
-    // ⇒ 读的人去翻服务端日志 ✓ 该看的却在本地内核 ✓ 而"页面 == 回执"那种比对**看不见它**
-    //（两边都写着服务端 ✓）。所以这一臂必须**点名禁止**「服务端拒绝」这四个字 ✗
-    // 同时 ⑥（服务端那一臂）继续钉住「服务端拒绝」⇒ 两臂合起来才把"话跟着路走"钉死 ✓。
     else if (read.info && /服务端拒绝/.test(read.info)) bad("⑩b 这一笔走的是本地内核，页面却把失败说成「服务端拒绝」⇒ 把人送去翻服务端的日志", { page: read.info });
     else if (read.info && /没法验证画面动没动|本地内核没有这个端点|本地内核拒绝了这一步/.test(read.info)) ok("⑩ 本地那一臂：页面只说「本地内核…」或「没法验证」✓ 不装作验证过、也不冤枉服务端", { page: read.info.slice(0, 70) });
     else bad("⑩ 本地那一臂的回执句不在诚实话里", { page: read.info });
-    // **⑩c 错误码要念响应里真有的那一个**（同一轮实测抓出来的 ✓）：服务端把码放在
-    // `error_code` ✓ 本地内核那一臂放在 `error` ✓（`api-local.js` 的 `p2Bad` 形状 ✓）。
-    // 卡片原先只读 `error_code` ⇒ 本地那一臂念成 `unknown` ✗ 而**同一页面**的通用失败分支
-    // 两个都读 ⇒ 日志里明明白白写着具体的码 ⇒ **同一事件两个码** ✗。
-    // 判据不写死码名 ✓ 从日志里那个**通用分支**写的句子取码 ✓ 再要求卡上那句与它同一个串 ✓
-    //（比对的是两条**独立**的代码路径 ⇒ 卡片退回只读 `error_code` 就红 ✓）。
     const cardCode = (/错误码 (\S+)/.exec(read.info || "") || [])[1];
     const genericCodes = [...String(read.log || "").matchAll(/错误 (\S+?)：/g)].map((mm) => mm[1]);
     if (cardCode && cardCode !== "unknown" && genericCodes.includes(cardCode)) {
@@ -730,17 +633,7 @@ if (!wired) {
     } else if (cardCode) {
       bad("⑩c 卡上的错误码与日志不同源（界面漏读了响应里的码）", { card: cardCode, log: [...new Set(genericCodes)].slice(-4) });
     }
-    // **⑩d 清单那一格也要说清是"谁"没读到**（第七轮 ★ 第二次看真截图抓到的 ✗）：`10` 那张上 ✓
-    // 回执行已经说实话（「未写入：**本地内核**拒绝了这一步」✓ ⑩b 的成果）✓ 而**紧接底下那一行**是
     // 「读取失败：endpoint_not_local」⇒ 一个**裸码** ✗ 同一张卡上同一件事 ✓ 一句说责任一句不说 ✓
-    // 人只能猜是"服务端读不到我的效果"还是"本机压根没这端点"（后者才是事实 ✓ 见登记 ⑬/㉟）⇒
-    // 现在那一句走 ⑩b 那同一对 `refusalVenue()`／`failureCode()` ✓ 这条断言钉它。
-    // **三种屏幕状态各有说法**（不留"什么都没发生也算通过"的空档 ✓ 与第六轮 ㉛ 同族规矩）：
-    //   ① 那句是「读取失败…」⇒ 本条**有东西可问** ✓ 必须同时带 venue 与具体码 ✓ 否则产品红；
-    //   ② 那格念出了效果清单 ⇒ **本地内核答得出 `list_effects`** ⇒ 与「本地没有这个端点」矛盾 ✓
-    //      这不是产品红而是**判据前提变了** ⇒ 按本文件口径走 `exit(3)`（AGENTS.md：不许把环境／
-    //      前提问题判成产品红 ✓ 也不许把它判成产品绿 ✓）；
-    //   ③ 那格空着 ⇒ 同样问不到东西 ⇒ `exit(3)` ✓ 不静默绿。
     const listLine = String(read.listText || "");
     if (/^读取失败/.test(listLine)) {
       const codeInList = (/：(\S+)$/.exec(listLine) || [])[1] || "";

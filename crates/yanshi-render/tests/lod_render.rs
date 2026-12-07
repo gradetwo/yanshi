@@ -62,7 +62,6 @@ fn document() -> DocumentState {
     state.width = 64;
     state.height = 64;
     state.background = json!({"r": 255, "g": 255, "b": 255, "a": 255});
-    // 期望「先加的对象在下面」⇒ z_index **大的在下面**（与 `above_cache.rs` 同一口径 ✓）
     state.layers.insert("L0".to_owned(), layer("L0", 20));
     state.layers.insert("L1".to_owned(), layer("L1", 10));
     state.layers.insert("L2".to_owned(), layer("L2", 0));

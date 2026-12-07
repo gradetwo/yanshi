@@ -1,17 +1,8 @@
 #!/usr/bin/env node
-// **`fit_background_field`**：掩膜外的像素拟合成平滑场、铺进掩膜内（第 1447 轮；外部功能请求）
 //
 // **⇒ 它解决什么** ✓：外部在做「只画背景」⇒ 他要「一个工具直接把掩膜外像素拟合成平滑背景场并铺上」
-//   ⇒ 而这个需求在本仓**也出现过**：`smart_sample` 用 8×8 的场近似参考图 ⇒ 他刚诊断出
-//   「插值点太少 ⇒ 必然斑块/竖纹」（`E1408`）⇒ **多项式场没有格点 ⇒ 结构上不可能有折痕** ✓
 //
-// **⇒ 断什么**（**结构量** ✓）：
-//   ① 掩膜内的一整块**白色**必须**被替换**（不能残留 255）⇒ 证明"真的铺进去了" ✓
-//   ② 填充结果**平滑**：沿一条线逐点灰度，**相邻差**的最大值必须**小**（阶梯底 ⇒ 拟合值连续）✓
-//   ③ **残差被报出来**（`residual_rms` 是三个数）⇒ 调用方能判断 degree 够不够 ✓
-//   ④ 反证：掩膜外的像素**不许**被改动（取掩膜外一点，前后灰度相同）✓
 //
-// **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-fit-background-field.mjs <base>");
@@ -48,7 +39,6 @@ const r = await post("fit_background_field", {
   layer_id: "L", mask: { type: "rect", x: 120, y: 80, w: 160, h: 140 }, degree: 2, sample_stride: 2 });
 // **⇒ 工具在**合法输入**下报错 = **产品失败**（红），不是"不可判"** ✗
 //   **⇒ 为什么**：我第一版在这里 `exit(3)` ⇒ 而变异（不填像素 ⇒ 工具报"掩膜内没有一个像素"）
-//     ⇒ 判据只报"不可判" ⇒ **变异证明不了任何东西** ✗（当场被变异抓住 ✓）
 if (r?.ok !== true) {
   console.error(`  ✗ fit_background_field 在合法输入上失败 ⇒ ${String((r?.context || {}).detail || "").slice(0, 120)}`);
   process.exit(1);
@@ -95,10 +85,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
 }
 
 // ⑤ **degree 真的在起作用**：1 的残差必须 **>** 3 的残差（同一份数据）
-//   **⇒ 为什么这条重要** ✗：前四条只证明"填进去了"，**没证明"拟合在拟合"** ⇒
-//     把 `degree` 写死成 2 也能全过 ✗ ⇒ 这条**封住它** ✓
-//   **⇒ ⇒ 实测**：degree 1 ⇒ 73.5、2 ⇒ 39.7、3 ⇒ **36.6** ⇒ **单调下降** ✓
-//   **⇒ ⇒ ⇒ 而 `degree=9` 必须**夹到 3**（返回里 `degree` 是**生效值** ⇒ 调用方看得见 ✓）
 {
   const doc2 = `bgf2_${stamp}`;
   const made2 = await (await fetch(`${base}/api/documents`, {
@@ -138,12 +124,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-// ⑥ **单色场必须**说出来**（第 1451 轮；外部 `§222` 的根因）
-//   **⇒ 外部报的** ✗：「对象存在但渲染 100% 空白」⇒ 我复现后发现**对象真的画了、画的是纯白** ⇒
-//     **掩膜外的样本本来就是白的** ⇒ 拟合出 255 ⇒ `mean 255 / std 0` ⇒ **看起来像没画** ✗
-//   **⇒ ⇒ 所以**判据断两件事**：
-//     ① **空白层**（掩膜外全白）⇒ `field_uniform === true` **且** `warnings` 非空 ⇒ **说得出来** ✓
-//     ② **渐变层**（掩膜外有明暗）⇒ `field_uniform === false` **且** `warnings` 为空 ⇒ **不许狼来了** ✓
 {
   const docW = `bgf_white_${stamp}`;
   const madeW = await (await fetch(`${base}/api/documents`, {
@@ -169,7 +149,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
     } else {
       bad(`⑥ 空白层的场是单色 ⇒ 必须 field_uniform=true 且给出 warning ⇒ 实测 ${JSON.stringify(w?.field_range)}、uniform=${w?.field_uniform}`);
     }
-    // ② 渐变层不许误报（**自带一个渐变文档** ⇒ 不依赖 ⑤ 块的局部变量 ✓）
     const docG = `bgf_grad_${stamp}`;
     const madeG = await (await fetch(`${base}/api/documents`, {
       method: "POST", headers: { "content-type": "application/json" },
@@ -191,10 +170,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
     }
     const g2 = await pG("fit_background_field", {
       layer_id: "L", mask: { type: "rect", x: 120, y: 80, w: 160, h: 140 }, degree: 2 });
-    // **只查「单色」这一类** ✗→✓（第 1470 轮）：
-    //   **⇒ 我原来的断言**要求 `warnings` **完全为空** ⇒ 而**这条渐变阶梯底 degree 2 也会过冲**
-    //     （实测 **35361** 个通道被夹紧）⇒ **过冲警告是对的** ⇒ **原来是断言太严** ✓
-    //   **⇒ ⇒ 所以**只断言「**没有单色警告**」+「uniform=false」 ✓（关注点分离 ✓）
     const uniformityWarned = Array.isArray(g2?.warnings)
       && g2.warnings.some((x) => /单色/.test(String(x)));
     if (g2?.field_uniform === false && !uniformityWarned) {
@@ -205,14 +180,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-// ⑦ **`degree=0` = 用掩膜外的均值填充**（第 1458 轮）
-//   **⇒ 为什么要有它** ✓：有人**不想要任何渐变**、只要"和周围一致的平均色" ⇒ 0 阶多项式**正好**是这个 ✓
-//     （之前被 `clamp(1,3)` 静默挡掉 ⇒ 用户拿到的是**平面**而不是**均值** ⇒ 不对但看不出来 ✗）
-//   **⇒ ⇒ 断什么**（**两个结构量**）：
-//     ① `field_uniform === true` **且** `field_range` 两端相等 ⇒ "填的是单值" ✓
-//     ② **残差 = 样本标准差**：rms 必须 **> 40**（我的阶梯底实测 76.5）⇒ 若 `clamp` 又回到 1，
-//        rms 会掉到 73 附近（同样高 ✗）⇒ **所以再加**：`degree=0` 的 rms 必须 **≥** `degree=2` 的 rms ✓
-//        （恒等式优于单点 ✓：阶数越低，残差**不可能更小**）
 {
   const docZ = `bgf_d0_${stamp}`;
   const madeZ = await (await fetch(`${base}/api/documents`, {
@@ -255,15 +222,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-// ⑧ **`sample_stride` 与 `margin` 必须**真的被读**（第 1460 轮；AGENTS 那条问句）
-//   **⇒ 为什么** ✗：两个参数**都写在 spec 里**，但**前七条断言一条也没证明它们被读过** ⇒
-//     **把它们静默忽略**（写死 stride=2、margin=0.25）⇒ **前七条照样全过** ✗
-//   **⇒ ⇒ 实测**（同一构型只改一个参数）：
-//     · `stride` 1 → 8 ⇒ **samples 112000 → 1780（~63×）**
-//     · `margin` 0 → 1.0 ⇒ **samples 22784 → 52000（2.3×）**
-//   **⇒ ⇒ ⇒ 断言**（**比值/方向**，不是写死的数字 ✓）：
-//     ① `samples(stride=8)` **<** `samples(stride=1) / 10`（步长 8 倍 ⇒ 样本至少少一个量级）
-//     ② `samples(margin=1.0)` **>** `samples(margin=0.0)`（外扩更大 ⇒ 样本更多）
 //     ③ **恒等式**：`rms(stride=1)` **≤** `rms(stride=8)`（样本多不可能拟合更差）
 {
   const docS = `bgf_par_${stamp}`;
@@ -313,10 +271,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-// ⑨ **掩膜形状与**解析面积**相符（第 1464 轮；四种形状）
-//   **⇒ 为什么** ✓：只断言 `filled > 0` 证明不了"掩膜被**忠实**使用" ⇒ 填充数**等于**解析面积才行 ✓
-//   **⇒ ⇒ 实测**（半径 60 的圆 ⇒ π·60² = **11310**，实测 **11304**；椭圆 70×50 ⇒ **10996**，实测 **11004**）⇒ **误差 ~0.1%** ✓
-//   **⇒ ⇒ ⇒ 断言**（**恒等式**，不是写死的数）：`filled` 与解析面积的**相对误差 < 2%**
 {
   const docC = `bgf_circ_${stamp}`;
   const madeC = await (await fetch(`${base}/api/documents`, {
@@ -350,7 +304,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
     } else {
       bad(`⑨ 圆的填充像素数应与解析面积相符 ⇒ 实测 ${got} vs ${analytic.toFixed(0)}（误差 ${(rel * 100).toFixed(1)}%）`);
     }
-    // 多边形（矩形顶点）⇒ 面积应精确等于 120x100
     const poly = await pC("fit_background_field", {
       layer_id: "L", degree: 2,
       mask: { type: "polygon", points: [[140, 100], [260, 100], [260, 200], [140, 200]] } });
@@ -365,11 +318,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-// ⑩ **过冲必须**说出来**（第 1470 轮；与「单色场」同一类诊断）
-//   **⇒ 为什么** ✗：三阶多项式在**陡边**上**必然过冲**（值跑出 0-255）⇒ 我**静默 clamp** ✗
-//     ⇒ 调用方以为"填的是拟合值"，实际**部分像素是夹紧值** ⇒ 与 `§222` 同类的静默 ✓
-//   **⇒ ⇒ 实测**：陡边（一半 0、一半 255）+ `degree=3` ⇒ **`clamped_pixels=1893`** ✓
-//     （`degree=1` 与平滑底 ⇒ **0** ⇒ 所以它不是恒真 ✓）
 {
   const docO = `bgf_over_${stamp}`;
   const madeO = await (await fetch(`${base}/api/documents`, {
@@ -400,7 +348,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
     } else {
       bad(`⑩ 陡边 + degree 3 应过冲并报出 ⇒ 实测 clamped=${o3?.clamped_pixels}、warnings=${JSON.stringify(o3?.warnings)}`);
     }
-    // 反证：平缓底 + degree 1 ⇒ 不许瞎报
     const o1 = await pO("fit_background_field", { layer_id: "L", mask: maskO, degree: 1, margin: 0.5 });
     if ((o1?.clamped_pixels ?? -1) === 0) {
       ok(`⑩ 反证：degree 1 在同一个底上 clamped_pixels=0（不是恒真）`);
@@ -410,10 +357,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-// ⑪ **被夹紧的参数必须**报生效值**（第 1472 轮）
-//   **⇒ 为什么** ✗：`degree` 一直报生效值 ✓，但 `sample_stride`（>16 夹到 16）与 `margin`（>2 夹到 2）
-//     **原来静默** ⇒ 调用方以为用了自己给的值 ✗（与 `§222` 同类：**静默降级**）
-//   **⇒ ⇒ 实测**：请求 `degree=9 / stride=99 / margin=9.0` ⇒ 生效 **3 / 16 / 2.0** ✓
 {
   const docE = `bgf_eff_${stamp}`;
   const madeE = await (await fetch(`${base}/api/documents`, {
@@ -447,15 +390,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-// ⑫ **样本波动与相对残差**必须报出，且**比值不等于 1**（第 1475 轮；外部 §224 的提问）
-//   **⇒ 外部问**：`< 15` 的绝对阈值在**低对比**图上是否偏严？
-//   **⇒ ⇒ 实测（同一条二次曲线，只缩放对比）**：
-//     高对比 0..255 ⇒ `rms=30.6`、`std=79.5` ⇒ **ratio 0.385**
-//     低对比 100..140 ⇒ `rms=24.1`、`std=30.0` ⇒ **ratio 0.804**
-//   **⇒ ⇒ ⇒ 所以**：**比值也不能归一化**（低对比**更难**拟合 ⇒ 相对误差**更大**）✓
-//     ⇒ 而外部 `test1`（`std 13.5`、`rms 11`）比值也是 **0.81** ⇒ **与他们判为可接受的情形同量级** ✓
-//   **⇒ ⇒ ⇒ ⇒ 结论**：**没有单一判据** —— `< 15` 的**绝对**阈值是**对的**（误差的**可感知性**是绝对的），
-//     而 `sample_std` / `residual_ratio` 只是**额外语境** ⇒ 断言只查"报出来了"与"比值合理"，不查阈值 ✓
 {
   const docRt = `bgf_ratio_${stamp}`;
   const madeRt = await (await fetch(`${base}/api/documents`, {
@@ -495,11 +429,7 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-// ⑬ **响应里每个业务字段都必须在说明里提到**（第 1480 轮；外部 §226 的教训）
-//   **⇒ 为什么** ✗：我两次靠**记忆**补说明（先漏 5 个、后又漏 4 个）⇒ 而**记忆不可靠** ✓
 //   **⇒ ⇒ 所以**这条判据**程序化**地查：取详情路由 `GET /api/tools/fit_background_field` 的 `description`（完整契约），跑一次工具，
-//     把响应的业务字段（去掉标准变更字段）逐个在 `description` 里找 ⇒ **有一个找不到就红** ✓
-//   **⇒ ⇒ ⇒ 实测**：之前漏的 4 个（`samples`/`filled_pixels`/`mask_bbox`/`placed`）⇒ 补上后 **0 个漏** ✓
 {
   // **两级帮助**：完整描述走详情路由（精简清单里的一句话摘要放不下全部业务字段名，读清单会误报漏字段）。
   const spec = await (await fetch(`${base}/api/tools/fit_background_field`)).json();
@@ -528,10 +458,8 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
     const rr = await pD("fit_background_field", {
       layer_id: "L", mask: { type: "rect", x: 150, y: 100, w: 100, h: 80 }, degree: 2 });
     // 标准变更字段不算业务字段
-    // **`created` / `opened` 是入口层框架字段** ✓（第 1132 轮整合 B6）：
     //   ⇒ MCP/HTTP 在**会预建文档**的工具回执里插它们（`created:!existed` / `opened:existed`）
     //     ⇒ 它们回答"这次调用是不是新建/打开了一份文档"，不是这个工具的业务输出 ✓
-    //     ⇒ 与 `doc_id`/`actor`/`session`（C2）同类：**全局写一次**（`docs/tools.md`）✓
     //       ⇒ 不是每个工具的 description 各写一遍（203 个工具 × 2 个字段 ✗）
     const standard = new Set(["ok", "timings", "atom_id", "changeset_id", "head",
       "dirty_bbox", "object_id", "layer_id", "objects", "created", "opened"]);

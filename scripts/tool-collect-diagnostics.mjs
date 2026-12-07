@@ -1,25 +1,9 @@
 #!/usr/bin/env node
-// **诊断包：MCP 面与 Web 面的条目必须完全一致**（判据 5：parity ✓）。
 //
-// 根要求（产品负责人）：**一个实现、两个面** ✓ —— 只在一个面上有的能力算**没做完** ✗。
-// 这条判据真的把两个面都跑一遍 ✓：
-//   ① Web 面：`GET /api/diagnostics?doc=&token=` ⇒ **真的收下一个 zip 文件** ✓；
-//   ② MCP 面：spawn `target/debug/yanshi-mcp` ⇒ `tools/call collect_diagnostics`（带 `path`）✓
-//      ⇒ **真的收下一个 zip 文件** ✓（不是只看它自报的 `entries` 数组 ✓ —— 那只能证明它自己说了什么 ✓）；
-//   ③ 两侧都用**真的 zip 读取器**（Python 的 `zipfile` ✓）列出条目 ✓，再逐字比对 ✓。
 //
-// **为什么断言"条目名"而不是"字节"** ✓：两个面本来就该带上各自的事实（MCP 的 transport=stdio ✓、
-// Web 的 bind ✓），字节因此不可能相同 ✓；会漂移的是**条目清单** ✓，那才是"内容不能分叉"的落点 ✓。
 //
-// **能红**（都实测过 ✓）：
-//   * 把 `ENTRY_NAMES` 里任一条目在某一面单独去掉/改名 ⇒ 两侧清单不等 ⇒ 红 ✓；
-//   * 把 `GET /api/diagnostics` 路由删掉 ⇒ Web 面拿不到 zip ⇒ 红 ✓；
-//   * 把 `collect_diagnostics` 从注册表/分发里去掉 ⇒ MCP 面调用报错 ⇒ 红 ✓；
-//   * 把 zip 写成非 zip ⇒ `zipfile` 打不开 ⇒ 红 ✓。
 //
 // 用法（runner 会给 <base> <doc> <token>）：node scripts/tool-collect-diagnostics.mjs <base> <doc> <token>
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { spawn, execFileSync } from "node:child_process";
@@ -43,8 +27,6 @@ const check = (ok, label, detail) => {
   if (!ok) bad += 1;
 };
 
-// **必须与 `crates/yanshi-server/src/diagnostics.rs` 的 `ENTRY_NAMES` 逐字一致** ✓。
-// 这里**故意抄一份** ✓：抄的一份与实现分叉 ⇒ 本判据红 ✓（而不是"跟着实现一起改"就永远绿 ✗）。
 const REQUIRED = [
   "README.txt", "build.json", "config.json", "surface.json", "document.json",
   "atoms.jsonl", "atoms.meta.json", "warnings.json", "timings.json",
@@ -99,9 +81,6 @@ const mcpZip = join(work, "mcp.zip");
 const child = spawn(MCP_BIN, ["--root", root, "--doc", doc, "--width", "200", "--height", "150"],
   { stdio: ["pipe", "pipe", "pipe"] });
 
-// **∴ 兜底 ✗**：**∴ 判据中途抛错也要收掉这个子进程 ✓**
-//   ⇒ **∴ 因为**正常路径的 kill 不会执行 ✗ ⇒ **∴ 实测漏过一个活了 **3 小时 56 分**的 serve ✗**
-//   ⇒ **∴ 所以**每个 spawn 都挂一条 exit 监听 ✓（**∴ 已死的进程 kill 抛错 ⇒ catch 掉 ✓**）
 process.on("exit", () => { try { child.kill("SIGKILL"); } catch { /* 已经没了 */ } });
 
 let stdout = "";

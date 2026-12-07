@@ -1,20 +1,8 @@
 #!/usr/bin/env node
-// **笔刷动力学读写判据** ✓（第 1000+ 轮）：`get_brush_settings` / `set_brush_setting`。
 //
-// **为什么必须有这条** ✗：引擎（`hokusai`）实现了 **66 项** MyPaint 动力学 ✓，而 MCP 侧此前只有
 // `size`/`opacity`/`hardness`/`color` 四个旋钮 ✗。这两个工具是"agent 能不能控制笔速、手抖、
-// 一笔内变色、厚涂涂抹"的唯一入口 ✓ ⇒ **它坏了，等于那 59 项又回到不可控** ✗。
 //
-// **四条断言**（每条都能红 ✓）：
-//   ① `count` 必须等于引擎的权威项数 **66** ✓（**∴ 遍历写错、或硬编码成 43 ⇒ 红** ✓）；
-//   ② 已知项必须读得到（`smudge` 的 `base_value` 是数字 ✓）；
-//   ③ **设一项 ⇒ 读回一致** ✓，且**另一项不变** ✓（**∴ setter 写错键 ⇒ 红** ✓）；
-//   ④ **未知设置名必须报错** ✓（**∴ 静默成功 ⇒ 红** ✓）；
-//   ⑤ **清理：把写过的项改回原值，并当场读回核对** ✓ —— 本判据写的是**工作区笔刷缓存** ✓，
-//      而 `resolve_asset` 先查缓存 ⇒ **覆盖文件会对同工作区后续所有判据生效** ✗。
-//      实测（2026-10-28）：它把 `100%_Opaque`（`names[0]`）的 `smudge` 写成 0.375 后不还原 ⇒
 //      同分片的 `tool-export-idempotent` 把该笔所有笔触判成 `reads_canvas` ⇒ `omitted=0` ⇒ **CI 红、本机单独跑绿** ✗。
-//      还原失败时**本判据当场红** ✓，而不是给下游留一个查不到根的怪红 ✗。
 //
 // 用法：node scripts/tool-brush-settings.mjs <server-base> <doc-id> <token>
 const [base, doc, token] = process.argv.slice(2);
@@ -31,7 +19,6 @@ const call = async (name, args) => {
   });
   return { status: response.status, body: await response.json() };
 };
-// 挑一支真实存在的笔刷（不硬编码名字 ✗ —— 资产会变 ✓）
 let brush = null;
 {
   const listed = await call("list_brushes", {});
@@ -61,7 +48,6 @@ const smudge = before.body.settings?.smudge?.base_value;
 check(typeof smudge === "number", `smudge 的 base_value 是数字（读到 ${smudge}）`);
 const radius = before.body.settings?.radius_logarithmic?.base_value;
 check(typeof radius === "number", `radius_logarithmic 的 base_value 是数字（读到 ${radius}）`);
-// ③ 设一项 ⇒ 读回一致；另一项不变
 const target = Math.abs((smudge ?? 0) - 0.375) < 1e-9 ? 0.625 : 0.375;
 const written = await call("set_brush_setting", { brush, setting: "smudge", value: target });
 check(written.status === 200 && written.body.ok === true, `set_brush_setting 成功（HTTP ${written.status}）`);
@@ -76,7 +62,6 @@ check(
 // ④ 未知设置名必须报错
 const bogus = await call("set_brush_setting", { brush, setting: "definitely_not_a_setting", value: 1 });
 check(bogus.status !== 200, `未知设置名被拒（HTTP ${bogus.status}）`);
-// ⑤ 清理：把 ③ 写过的 smudge 改回原值，并当场读回核对（**放在 `if (bad)` 之前** ⇒ 前面哪怕有断言红，也照样还原 ✓）
 if (typeof smudge === "number") {
   const restore = await call("set_brush_setting", { brush, setting: "smudge", value: smudge });
   check(restore.status === 200 && restore.body.ok === true, `清理：写回原 smudge=${smudge} 成功（HTTP ${restore.status}）`);

@@ -79,13 +79,11 @@ fn unparseable_geometry_is_refused_loudly_and_leaves_nothing_behind() {
                 }),
             )
         };
-        // ① **明确报错** ✗（而不是 ok:true ✗）
         assert_eq!(
             refused["ok"],
             json!(false),
             "「{label}」应当被明确拒绝，实测：{refused}"
         );
-        // ② **原因要能教人写对** ✓（提到 geometry 或 kind 这类关键词 ✓）
         let detail = refused["context"]["detail"].as_str().unwrap_or_default();
         assert!(
             detail.contains("geometry")
@@ -94,7 +92,6 @@ fn unparseable_geometry_is_refused_loudly_and_leaves_nothing_behind() {
                 || detail.contains("points"),
             "「{label}」的拒绝原因应当说明该写什么，实测：{detail}"
         );
-        // ③ **不留空对象** ✓（这是原症状里最坑的一点 ✓：报错之前它已经落库了 ✗）
         assert_eq!(
             object_count(&mut workspace),
             before,
@@ -150,7 +147,6 @@ fn the_documented_geometry_forms_still_work() {
         };
         let bbox = got["bbox"].as_array().cloned().unwrap_or_default();
         assert_eq!(bbox.len(), 4, "「{label}」应当有真实的 bbox：{got}");
-        // **不能是零面积** ✓（原症状就是零面积 ✓）
         let w = bbox[2].as_f64().unwrap_or(0.0);
         let h = bbox[3].as_f64().unwrap_or(0.0);
         assert!(w > 0.0 && h > 0.0, "「{label}」的 bbox 不应为零面积：{got}");
@@ -173,13 +169,11 @@ fn the_flat_bbox_spelling_really_draws() {
             &mut ctx,
             "draw_shape",
             &json!({"layer_id": "L", "object_id": "flat",
-                    // **扁平写法** ✓：四个字段直接写在 geometry 上 ✓
                     "data": {"geometry": {"kind": "rect", "x": 8, "y": 10, "w": 40, "h": 30},
                              "color": {"r": 10, "g": 10, "b": 10, "a": 255}}}),
         )
     };
     assert_eq!(made["ok"], json!(true), "{made}");
-    // ① 包围盒非零 ✓
     let got = {
         let mut ctx = context(&mut workspace);
         registry().call(&mut ctx, "get_object", &json!({ "object_id": "flat" }))
@@ -193,7 +187,6 @@ fn the_flat_bbox_spelling_really_draws() {
         bbox[2] > 30.0 && bbox[3] > 20.0,
         "包围盒应当是画上去的尺寸：{bbox:?}"
     );
-    // ② **真的落了墨** ✓（这条才排除了"接受但空白" ✗）
     let inked = {
         let (_, _, pixels) = workspace
             .document_mut("doc_shape")

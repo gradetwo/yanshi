@@ -1,23 +1,9 @@
 #!/usr/bin/env node
-// **★ 混合变更集的撤销：协作原子不许把"画布撤销"整条搞坏 ✗ ★**（2026-10-16 ✓）
 //
-// **∴ 来源 ✗**：第三方那 90 KB 本地补丁里的一处 ✓ —— `revert_changeset_atoms` 收集目标原子时**加了**
-//   `.filter(|atom| !atom.kind.is_collab())` ✓，注释写着：
-//     "评论/标注没有可撤销的画布状态；跳过它们才能完整撤销混合变更集" ✓
-//   ⇒ **∴ 反推**不带这一条时：**一个变更集里既有画笔原子又有评论原子（collab ✓）** ⇒
-//     **撤销会坏** ✗（要么报错 ✓，要么**画布没被撤销干净** ✗）。
-//   **∴ 事实核对 ✗**：`AtomKind::is_collab()` ＝ `Comment | Suggest | AcceptSuggestion | RejectSuggestion` ✓；
 //     **评论**由工具 `comment{text}` 写 ✓（**是原子 ✓**）——**注意别跟 `create_annotation` 搞混 ✗**：
 //     后者自述"**独立 append-only 通道，不进原子日志**" ✓ ⇒ 它**不在**变更集里 ✓。
 //
-// **∴ 判什么（三条 ✓，两本账 ✓）**：
-//   ① 一个变更集里**真的**同时有画笔原子与评论原子 ✓（没混成就**退 3** ✓，不许当"通过" ✗）；
-//   ② `revert_changeset` 必须 `ok=true` ✓；
-//   ③ **画布必须逐字节回到"落笔之前"** ✓（这是"撤销干净"的唯一硬证据 ✓ ——
-//      不是看回执说你撤了几条 ✓）。
 //
-// **∴ 能红 ✓**：把 `revert_changeset_atoms` 的那个 collab 过滤器去掉 ⇒ ①成立而 ②/③ 红 ✓
-//   （本机实测过修前形态 ✓）。
 //
 // 用法：node scripts/tool-revert-changeset-mixed.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -83,7 +69,6 @@ const committed = await call(token, "commit_changeset", {});
 const changeset = (stroke.changeset_id || (committed && committed.changeset_id) || "").toString();
 console.log(`  ① begin/commit 变更集 ⇒ brush={ok:${stroke.ok}, changeset:${String(stroke.changeset_id).slice(0, 18)}…}｜comment={ok:${commented && commented.ok}}｜commit={ok:${committed && committed.ok}}`);
 
-// 组里到底有几条、都是什么 kind ✓（**没混成就退 3** ✓）
 const log = await call(token, "get_log", {});
 const atoms = (log && (log.atoms || log.items)) || [];
 const group = Array.isArray(atoms)
@@ -126,7 +111,6 @@ if (objectsAfter !== null && objectsBefore !== null && objectsAfter !== objectsB
   failures.push(`对象数没回到落笔前：${objectsBefore} ⇒ ${objectsAfter} ✗`);
 }
 
-// **④ 评论必须**还在** ✓**（撤销画布**不该**顺手删掉评论 ✓ —— 它们是独立通道 ✓）
 const logAfter = await call(token, "get_log", {});
 const atomsAfter = (logAfter && (logAfter.atoms || logAfter.items)) || [];
 const commentsAfter = Array.isArray(atomsAfter)

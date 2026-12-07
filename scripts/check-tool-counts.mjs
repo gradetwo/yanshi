@@ -2,34 +2,19 @@
 // **工具计数文字的防滞后判据** ✓（2026-10-29 加）。
 //
 // **它补的是什么** ✓：rebackground 带入主干后，合入树注册表是 209 工具 / 128 core，
-// **而计数文字只改了指南** ✗ ⇒ 漏了 docs/tools.md、tool-examples.md、tools.rs 两处注释 ✗
-// ⇒ CI 四项（test 双版的 documented_tool_counts_match_the_registry、1/6、2/6）全因此红 ✗
 // ⇒ 事后才补跟进提交 ✗。**教训**：带入合入两支各加一工具时，必须按合入树实测总数**全处扫一遍** ✗，
-// 不能只改指南 ✗。**⇒ 所以**这条判据在提交前就把全处扫一遍 ✓，而不是等 CI 红 ✗。
 //
-// **实测方法** ✓：每次运行从注册表源码**现数**，绝不写死总数 ✓。
-//   · 总数 = `crates/yanshi-server/src/tools_registry.rs` 里 `ALL_TOOLS` 数组体的 `ToolSpec {` 条目数 ✓；
-//   · core 数 = 其中 `profile: Profile::Core` 的条目数 ✓。
-//   **⇒ 依据**：`ToolRegistry::full()` = `with_profiles(ALL)` = 全量；`with_profiles([Core])`
-//   就是按 `tool.profile` 过滤（tools.rs 的 `tools()`）⇒ 静态计数与编译后计数同口径 ✓。
 //   **⇒ feature 无关**：文件里仅有的两个 `#[cfg]` 只换 import_image 的参数表，注释明言「工具总数不变」✓
-//   ⇒ 静态计数不随 `--features raw` 变化 ✓。
 //   **⇒ 与 CI 判据同源**：tools.md 主行复用 `tool_inventory.rs` 的锚点法（`core tools` / `tools in total`
 //   首次出现处向前找最近数字）；tools.rs 注释复用 `tool-surface-coverage.mjs` 的
 //   `/核心层[^\n]*?(\d+)\s*个/g` 全量匹配法 ⇒ 两边不会各说各话 ✓。
 //
-// **只检查、不自动改写** ✓：各处格式不同（英文 prose、中文 prose、代码注释）✗
 // ⇒ 自动改写有 corrupt prose 的风险 ✗ ⇒ 脚本只报 mismatch（文件、锚点、实测值、现值），改数由人做 ✓。
 //
 // **检查表维护规则** ✓：新增计数点时，只需在下面的 `CHECKS` 里加一行（文件 + 锚点解析）✓，
 // 不要另起一份实现 ✓。**锚点找不到时判据必须红**（格式变了 ⇒ 不能静默通过 ✓，
-// 与 `tool-surface-coverage.mjs` 的「找不到说明就红」同理 ✓）。
 //
-// **不在表里的数** ✓（扫全树后有意排除，见包说明）：
 //   · `tools_registry.rs` 的 64/128/256 档位、128–2048、128px 缩略图、128 底色 ⇒ 参数／像素值，不是工具数 ✗；
-//   · `implementation-notes.md` 等历史轮次叙述里的旧数（27/49/52/113…）⇒  dated 叙述，不是现行声明 ✗；
-//   · tools.md 注里「HTTP 面实测 206 个（2026-10-26 注册表实测）」⇒ 带日期的探针记录，验它要活服务，不属静态检查 ✗；
-//   · `tool-examples-doc.mjs` 的模板行 ⇒ 它**生成**计数，不是声明计数；被它生成的文档行在表里 ✓。
 import { readFileSync } from "node:fs";
 
 const REGISTRY = "crates/yanshi-server/src/tools_registry.rs";

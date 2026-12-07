@@ -169,7 +169,6 @@ fn stress_document(size: u32, feathered_mask: bool) -> DocumentState {
         ),
     );
 
-    // multiply 层：两个圆 + 高斯模糊（作用于其下方内容 ⇒ 需要真实邻域）。
     for (index, (cx, cy)) in [(s * 0.30, s * 0.25), (s * 0.70, s * 0.75)]
         .iter()
         .enumerate()
@@ -236,7 +235,6 @@ fn stress_document(size: u32, feathered_mask: bool) -> DocumentState {
         ),
     );
 
-    // 蒙版：`feathered_mask = true` 时带羽化（滑动窗口方框模糊 ⇒ D1）。
     state.masks.insert(
         "mask_1".to_owned(),
         Selection {
@@ -268,7 +266,6 @@ fn renderers(size: u32, budget: usize) -> (Renderer, Renderer) {
 /// 判决 1：并行与串行**逐字节相同**（整幅 + 每个 tile）。
 #[test]
 fn parallel_and_serial_render_byte_identical() {
-    // 不含滑动窗口方框模糊 ⇒ 渲染是 D0（逐字节），判据可以要求"完全相同"。
     let state = stress_document(320, false);
     let store = MemoryBlobStore::new();
     let (mut serial, mut parallel) = renderers(320, 32 * 1024 * 1024);
@@ -450,7 +447,6 @@ fn parallel_stats_match_serial() {
         serial.stats.objects_culled, parallel.stats.objects_culled,
         "被裁对象数"
     );
-    // 告警集合相同（顺序可能不同 ⇒ 比集合）。
     let mut left = serial.stats.unsupported.clone();
     let mut right = parallel.stats.unsupported.clone();
     left.sort();
@@ -531,7 +527,6 @@ fn perf_parallel_speedup_same_run() {
         "2048² 分块压力文档：串行 {serial:?}｜并行 {parallel:?}｜加速 {ratio:.2}×（{cores} 核，{parallel_chunks} 块）"
     );
     // 阈值刻意保守：分块有"每块都要外扩 padding"的固有重复行，且这一步是**内存带宽**敏感
-    // （量化也是），核越多越受带宽限制 ⇒ 4 核上远不到 4×。这条断言只抓"并行基本没生效"。
     assert!(
         ratio >= 1.3,
         "并行应至少快 1.3×（同一次运行的比值）：{ratio:.2}×（串行 {serial:?} / 并行 {parallel:?}）"
@@ -553,13 +548,6 @@ fn thread_code_is_cfg_gated_out_of_wasm() {
     let mut wasm_ranges = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
     for (index, line) in lines.iter().enumerate() {
-        // **★ 接受可见性前缀 ✗ ★**（**第 489 轮 ✓）：
-        //   **∴ 原来 ✗**：**只认**裸 `mod parallel_impl {`**✗
-        //     ⇒ **∴ 而**第 486 轮**把模块改成** `pub(crate) mod`** ✓
-        //       （**∴ 因为**内核的异步 GPU 量化路**要**取渲染层的**未量化 Buffer** ✓）
-        //         ⇒ **∴ 于是**：**本条断言**误报** ✗
-        //           ⇒ **∴ 修法 ✗**：**用**后缀匹配**✗
-        //             ＋ **∴ 且**：**仍**要求**是模块声明** ✓ ★**** ✓✓
         let trimmed = line.trim();
         if !(trimmed == "mod parallel_impl {"
             || trimmed == "pub(crate) mod parallel_impl {"
@@ -632,7 +620,6 @@ fn thread_code_is_cfg_gated_out_of_wasm() {
 
     // **共享的行并行设施（`src/rows.rs`）适用同一约定**：所有 `std::thread` 必须落在
     // `#[cfg(not(target_arch = "wasm32"))]` 门控的执行器函数体里，别处一处都不许有。
-    // 变异：把执行器的 `#[cfg]` 去掉，或在 rows.rs 别处新增一处 `std::thread` ⇒ 判红。
     let rows_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/rows.rs");
     let rows_text = std::fs::read_to_string(&rows_path).expect("应能读到 rows.rs");
     let rows_lines: Vec<&str> = rows_text.lines().collect();
@@ -653,7 +640,6 @@ fn thread_code_is_cfg_gated_out_of_wasm() {
         gate, "#[cfg(not(target_arch = \"wasm32\"))]",
         "行并行执行器必须整体 cfg 掉 wasm"
     );
-    // 执行器函数体的行范围（花括号配对；签名跨行 ⇒ 从第一处 `{` 起算）。
     let mut depth = 0i32;
     let mut started = false;
     let mut executor_end = executor;
@@ -767,31 +753,13 @@ fn bitmap_patch_is_read_once_per_render_even_when_banded() {
 
     assert_eq!(serial_gets, 1, "串行渲染同一份位图应只读一次");
     assert!(b.stats.parallel_chunks >= 2, "应走并行");
-    // **★ 并行下**允许未命中重复解码** ✗ ★**（第 236 轮 ✓；**∴ 与第 868 轮的设计**一致 ✓）。
     //
-    // **∴ 为什么改 ✗**：**那条断言守的是**旧行为****✗（**实测第 235 轮 ✓）：
     //   **∴ 第 868 轮**有意**把 `decode()` **移出锁** ✗**（`render.rs:407–415` ✓）：
-    //     **"**原来的错：`decode()` 在**锁内**执行 ⇒ **4 条带**并发**✗
-    //       ⇒ **∴ 只有一条**能**持锁解码** ⇒ **∴ 它们**完全**串行 ✓**
-    //     **"**现在：**锁内**只查一次（**命中就返回 ✓）
-    //       ⇒ **∴ 未命中时**在**锁外**解码** ⇒ **∴ 多条带**可**并行**读盘／解码 ✓**
-    //     **"**代价（**如实 ✓）：**未命中时**可能**重复解码**✗
-    //       （**两个条带**同时**解同一块 ✓）** ✓✓
-    //   ⇒ **∴ 所以**：**「**并行只读一次**」**不再成立** ✓
-    //     ⇒ **★ 而**它**时序相关**✗ ⇒ **∴ 于是**有时绿、有时红**（**不稳定 ✓）★**** ✓✓
     //
-    // **∴ 改法 ✗**：**改成守**真正要守的两条**✗**：
-    //   **∴ ①** **未命中的重复**不得超过 **worker 数**（**∴ 这里 4 ✓）
-    //     ⇒ **∴ 那**排除了**「**缓存完全失效**」（**∴ 那**会**读很多次 ✓）** ✓✓
-    //   **∴ ②** **★ 热了之后**再渲染**必须** 0 次额外读**✗ ★**
-    //     ⇒ **∴ 那**才是**缓存的意义** ✓（**∴ 而**且**与时序无关** ✓）** ✓✓
-    // **∴ 变异点 ✗**：**把 `BitmapCache` **整个去掉**✗
-    //   ⇒ **∴ 第二次**会**再读** ⇒ **∴ ②** 必红** ✓**** ✓✓
     assert!(
         (1..=4).contains(&parallel_gets),
         "并行未命中允许重复解码（锁外解码的设计），但不得超过 worker 数；实测 {parallel_gets} 次"
     );
-    // **★ ② 热缓存** ✗：**同一份文档**第二次并行渲染**✗ ⇒ **∴ 必须** 0 次额外读** ✓
     store.reset();
     let _ = parallel.render_document(&state, &store).unwrap();
     let warm_gets = store.gets();
@@ -971,14 +939,7 @@ fn buffer_pool_budget_covers_every_concurrent_worker() {
     let state = banded_document(W, H, LAYERS);
     let store = MemoryBlobStore::new();
     let grid = TileGrid::new(256, W, H).unwrap();
-    // ★ **预算必须**装得下 WORKERS 块带缓冲 ✗ ★**（CI 上 red 的原因 ✓，第五十七节第 ② 条 ✓）
-    //   ⇒ **∴ 场景需要 ✓**：`band_bytes × WORKERS`（**∴ `4096 × 769 × 16 × 4` ≈ **192 MB** ✓**）
     //   ⇒ **∴ 而原来给的是 **32 MB**✗ ⇒ **∴ 差 6 倍 ⇒ renderer 按预算**降级**✗ ⇒
-    //     `parallel_workers < 4` ⇒ **∴ 断言「真的并行到 4 个 worker」必红 ✗**
-    //   ⇒ **∴ 实测 ✓**：**本机（4 核、内存足）绿 ✓，CI（`nproc=4` 但内存小 ✓）红 ✗**
-    //   ⇒ **∴ 所以这是**测试的假设错**✗，不是产品 bug ✓**
-    //   ⇒ **∴ 改法 ✓**：把预算提到够 4 块（`64 MB × WORKERS` ✓）⇒ **∴ 仍能抓原来的回归 ✓**
-    //     （**∴ 回归是"归还规则只按**固定 192 MB**✗ 而不是**按 worker 数**✗"✓ ⇒ **∴ 与预算大小无关 ✓**）
     let mut renderer =
         Renderer::with_budget(grid, 64 * 1024 * 1024 * WORKERS).with_max_workers(WORKERS);
 
@@ -987,29 +948,6 @@ fn buffer_pool_budget_covers_every_concurrent_worker() {
         first.stats.parallel_workers, WORKERS,
         "判据要求真的并行到 {WORKERS} 个 worker（否则工作集只有一份，机制不成立）"
     );
-    // ★★ 这里断的是**关系**，不是「首层恰好新建 4 块」（第 114 轮 CI 复盘改成 ✓）** ★★
-    //   **∴ 旧断言错在哪 ✗**：`allocated == WORKERS` 实际断的是**线程交错**——
-    //     「4 个 worker 都在任何人归还之前取完」。而租约在**每层迭代结束**就 Drop ✓，
-    //     于是只要有一个 worker 落后整整一层，它要的那块就能复用别人刚还的 ⇒
-    //     `allocated` **变小**（**产品没坏，是池在正常工作 ✓**）。
-    //   **∴ 实测 ✗**：同一份 Rust（batch14 **零 Rust 改动**✓）**本机绿**、
-    //     **CI 红在 `分配/复用 = 3/5`**（**3 + 5 = 8 = LAYERS × WORKERS**✓** ⇒ 取用总数没变 ✓，
-    //     只是新/旧的分界随调度挪了一格 ✓**）⇒ **∴ 与 `tool-dwell` 同一族 ✗（跨不了机器 ✓）**
-    //   **∴ 真正要守的是什么 ✓**：**冷池新建不得超过并发 worker 数** ✓ ＋ 上面那条恒等式 ✓
-    //     （**∴ 注意 ✗**：固定 192 MB 那个**历史回归不在这里露馅**——冷轮本来就新建 4 块 ✓ ⇒
-    //      **它红在热轮那条 `allocated == 0`** ✓（下面变异 ① 实测 ✓）⇒ 所以上界守的是
-    //      **「每次取用都新建」那一类**（变异 ② ✓）**，不是「每层丢一块」那一类 ✓**）
-    //   **∴ 本机复现不出来 ✗（如实记 ✓）**：`taskset -c 0`（单核强制串行 ✓）＋ 6 个 nice-19 负载 ✓
-    //     都仍绿 ⇒ CI 那一格交错**没能在本机撞出来** ✓
-    //     ⇒ **∴ 这恰恰说明**「恰好 4 块」**不是**可依赖的性质 ✗ ⇒ 所以改成关系 ✓
-    //   **∴ 变异 ✗**（**四条都真跑过 ✓，红在哪一条按实测写 ✓**）：
-    //     ① **归还规则改回固定 192 MB** ⇒ 冷轮上界**没红**（冷轮本来就新建 4 块 ✓）⇒
-    //        **红在热轮**那条 `allocated = 1 ≠ 0` ✓（**回归是在第二轮露出来的 ✓**）
-    //     ② `acquire` **跳过空闲表** ⇒ 红在下面这条上界（**实测 `分配/复用 = 8/0`** ✓）
-    //     ③ **复用不记账** ⇒ 红在恒等式（**实测 `4/0`，总数 4 ≠ 8** ✓）
-    //     ⇒ **∴ 原来那条 `reused >= (LAYERS−1) × WORKERS` 已删 ✓**：恒等式 ＋ 上界
-    //       **蕴含**它（`allocated ≤ 4` 且 `allocated + reused = 8` ⇒ `reused ≥ 4` ✓）
-    //       ⇒ **∴ 它单独不会红 ✗ ⇒ 是装饰**（内核 ①：断言要能红 ✓）
     assert!(
         first.stats.layer_buffers_allocated <= WORKERS,
         "冷池新建的缓冲不得超过并发 worker 数（{WORKERS}）：超过了 ⇒ 保留预算装不下并发工作集，\
@@ -1018,7 +956,6 @@ fn buffer_pool_budget_covers_every_concurrent_worker() {
         first.stats.layer_buffers_reused
     );
     // **恒等式**（每次取用非新即旧，而取用次数 = 合成的层数 × 并发 worker 数）：
-    //   ⇒ 这条**与机器无关** ✓，且能抓住「计数漏了／重了」那一类错 ✗
     assert_eq!(
         first.stats.layer_buffers_allocated + first.stats.layer_buffers_reused,
         first.stats.layers * first.stats.parallel_workers,
@@ -1028,7 +965,6 @@ fn buffer_pool_budget_covers_every_concurrent_worker() {
     );
     drop(first);
 
-    // **热池**：池里已经躺着上一轮归还的全部并发工作集 ⇒ 本轮必须零新建。
     let second = renderer.render_document(&state, &store).unwrap();
     assert_eq!(
         second.stats.layer_buffers_allocated,
@@ -1039,21 +975,9 @@ fn buffer_pool_budget_covers_every_concurrent_worker() {
         second.stats.layer_buffers_allocated,
         second.stats.layer_buffers_reused
     );
-    // **★ 暖轮**必须命中 `below` 缓存 ✗ ★**（第 932 轮 ✓；**修一条**过时的期望 ✓**）：
-    //   **∴ 原来的断言错在哪 ✗**：**它要求**暖轮**复用 `LAYERS × WORKERS` ＝ 8 次** ✗
-    //     ⇒ **∴ 那**假设暖轮**仍合成全部层** ✓ —— **∴ 而**"**不重算下方合成**"**
-    //       正是 `below` 缓存**存在的理由** ✓（**目标第 4 条 ✓）** ✓✓
-    //   **∴ 实测（**决定性 ✓）**：
     //     ```
     //     DIAG_WARM below_reuse_count=4｜parallel_workers=4｜allocated=0｜reused=4
-    //               layers_composited=★1★｜LAYERS=2 ✓
     //     ```
-    //     ⇒ **∴ 暖轮**只合成 **1 层** ✗（**下方那层**被 `below` 缓存**跳过 ✓）**
-    //       ⇒ **∴ 取用**＝ 1 × 4 ＝ **4** ✓（**∴ 与观察一致 ✓）** ✓✓
-    //   **∴ 所以 ✗**：**改成断言**"**只合成不在 `below` 缓存里的那些层**" ✓
-    //     ⇒ **∴ 缺省活动层 ⇒ 下方层数 ＝ `LAYERS − 1` ✓ ⇒ **∴ 期望**＝ `(LAYERS − (LAYERS − 1)) × WORKERS` ＝ 4 ✓**** ✓✓
-    //   **∴ 变异 ✗**：**让 `below` 缓存不命中**（**如**改 `sig`／清缓存 ✓）
-    //     ⇒ **∴ 暖轮取用**回到 8 ✗** ⇒ **∴ 本条**必红 ✓（**∴ 且**下面那条 `below_reuse_count > 0` 也会红 ✓）** ✓✓
     assert!(
         renderer.below_reuse_count() > 0,
         "暖轮必须命中 below 缓存（否则下方合成被白算一遍）"
@@ -1071,7 +995,6 @@ fn buffer_pool_budget_covers_every_concurrent_worker() {
     );
 
     // **有界**（判据 2 的大画布版本）：预算由并发推导，但它仍是一个上界——
-    // N 块并发缓冲之和就是整幅 ⇒ 池留不下超过"一次渲染的工作集"。
     let pool = renderer.buffer_pool().stats();
     assert_eq!(pool.alias_violations, 0, "借出/归还的 id 记账不得冲突");
     let frame_bytes = W as usize * H as usize * 16;
@@ -1309,17 +1232,14 @@ fn to_rgba8_is_byte_identical_across_worker_counts() {
 /// 红；去掉"行数够切"那一项 ⇒ 16384×1 也起 1 个 worker ⇒ 红；逐字改回 ⇒ 绿。
 #[test]
 fn to_rgba8_threshold_selects_the_serial_and_parallel_paths() {
-    // 阈值以下：64² = 4096 px < 128² = 16384 px ⇒ 即使给 4 个 worker 也不启线程。
     let small = rgba8_probe_buffer(64, 64, 1);
     let (_, small_blocks) = small.to_rgba8_blocks(None, Some(4));
     assert_eq!(small_blocks, 0, "小图必须走串行路径");
 
-    // 恰好在阈值上：128² = 16384 px ⇒ 走并行（判据是 `<` 阈值，不是 `<=`）。
     let edge = rgba8_probe_buffer(128, 128, 2);
     let (_, edge_blocks) = edge.to_rgba8_blocks(None, Some(4));
     assert_eq!(edge_blocks, 4, "阈值上的图应切成 4 块");
 
-    // 明显大于阈值 ⇒ 走并行。
     let large = rgba8_probe_buffer(512, 300, 3);
     let (_, large_blocks) = large.to_rgba8_blocks(None, Some(4));
     assert_eq!(large_blocks, 4, "大图应切成 4 块");
@@ -1328,17 +1248,13 @@ fn to_rgba8_threshold_selects_the_serial_and_parallel_paths() {
     let (_, forced_serial) = large.to_rgba8_blocks(None, Some(1));
     assert_eq!(forced_serial, 0, "workers=Some(1) 必须走串行");
 
-    // **宽而只有一行**：像素数够了（16384 = 128²），但按行只能切出 1 块 ⇒ 没有并行可言，
-    // 起线程是纯开销 ⇒ 必须走串行（阈值不只按像素数，还要求行数够切）。
     let single_row = rgba8_probe_buffer(16_384, 1, 4);
     let (_, single_row_blocks) = single_row.to_rgba8_blocks(None, Some(4));
     assert_eq!(single_row_blocks, 0, "只有一行时不应起线程");
-    // 两行就能切成 2 块 ⇒ 走并行（同一像素量级，区别只在行数）。
     let two_rows = rgba8_probe_buffer(16_384, 2, 5);
     let (_, two_rows_blocks) = two_rows.to_rgba8_blocks(None, Some(4));
     assert_eq!(two_rows_blocks, 2, "两行应切成 2 块");
 
-    // 空缓冲：没有像素可算 ⇒ 0 块，输出也是空的。
     let empty = yanshi_render::Buffer::new(0, 0, 0, 0);
     let (bytes, empty_blocks) = empty.to_rgba8_blocks(None, Some(4));
     assert!(bytes.is_empty());
@@ -1357,7 +1273,6 @@ fn a_small_region_reads_only_the_tiles_it_needs() {
         .map(|i| (i % 251) as u8)
         .collect();
     let blob = yanshi_core::blob::stage_blob(&store, &pixels, "image/x-yanshi-raw").unwrap();
-    // **建分块索引** ✓（切块 ⇒ 逐块存 ⇒ 写索引 blob ✓）
     let parts = yanshi_render::bitmap_tiles::split_into_tiles(side, side, &pixels).unwrap();
     let mut hashes = Vec::with_capacity(parts.len());
     for part in &parts {
@@ -1418,9 +1333,7 @@ fn tiled_and_plain_bitmaps_render_identically() {
         .map(|i| ((i * 7 + 13) % 251) as u8)
         .collect();
     let store = CountingStore::new();
-    // ① **整幅存的版本** ✓
     let plain = yanshi_core::blob::stage_blob(&store, &pixels, "image/x-yanshi-raw").unwrap();
-    // ② **分块 ＋ 索引的版本** ✓（**同一批像素 ✓**）
     let parts = yanshi_render::bitmap_tiles::split_into_tiles(side, side, &pixels).unwrap();
     let mut hashes = Vec::with_capacity(parts.len());
     for part in &parts {
@@ -1444,7 +1357,6 @@ fn tiled_and_plain_bitmaps_render_identically() {
         "application/json",
     )
     .unwrap();
-    // ③ **两份文档：除 bitmap 之外完全相同** ✓
     let build = |data: serde_json::Value| {
         let mut state = stress_document(side, false);
         state.objects.insert(
@@ -1463,7 +1375,6 @@ fn tiled_and_plain_bitmaps_render_identically() {
     let grid = || TileGrid::new(64, side, side).unwrap();
     let mut r1 = Renderer::with_budget(grid(), 64 * 1024 * 1024).with_max_workers(1);
     let mut r2 = Renderer::with_budget(grid(), 64 * 1024 * 1024).with_max_workers(1);
-    // ④ **跨块边界的区域** ✓（250,250,300,260 ⇒ 覆盖 2×2 块 ✓）
     let region = Bbox::new(250.0, 250.0, 300.0, 260.0);
     let a = r1.render_region(&plain_state, &store, region).unwrap();
     let b = r2.render_region(&tiled_state, &store, region).unwrap();

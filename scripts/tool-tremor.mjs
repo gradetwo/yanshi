@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// **★ 生理颤动 tremor（P1 #8 的最后一块）：带限 1D value noise ★**（第 254 轮）
 //
 // **需求文档 P1 #8**："2–5Hz 手腕 + 8–12Hz 震颤的 1D value noise"。
 //

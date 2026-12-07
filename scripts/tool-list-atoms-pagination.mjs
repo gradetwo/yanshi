@@ -1,16 +1,11 @@
 #!/usr/bin/env node
-// **`list_atoms` 必须能翻页，且满页时要说"可能还有"** ✓（第 636 轮；外部 `report.md` 的 D7）
 //
 // **⇒ 症状（他们的实测）**：`limit` 上限 500、倒序、**没有 `offset`**、回执**没有 `total`/`truncated`**
-//   ⇒ 一幅 39,354 笔的画被"证明"成 500 笔 ✗（`provenance.py` 真被骗过 ✓）。
 //
-// **⇒ 判据三件事**：
 //   ① 满页（`count == limit`）⇒ `truncated` 与 `has_more` 都必须是 `true` ✓；
 //   ② `offset` 真的翻页：用 `offset = 0,step,2*step…` 逐页取 `atom_id`，
 //      **不许有重复**、且**取到的条数必须等于一次取大 limit 拿到的条数** ✓；
-//   ③ 最后一页不满 ⇒ `truncated` 必须是 `false` ✓。
 //
-// **变异**：让 `read_list_atoms` 忽略 `offset`（`let offset = 0`）⇒ ② 出现重复 ⇒ 红 ✓。
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-list-atoms-pagination.mjs <base> <doc> <token>");
@@ -30,7 +25,6 @@ const fail = (message) => {
   process.exit(1);
 };
 
-// 造 6 个原子（图层足够；`list_atoms` 默认只列笔迹 ⇒ 加 `include_non_stroke`）
 const layer = await call("create_layer", { layer_id: "layer_default", name: "l" });
 const layerDetail = String(layer.context?.detail ?? "");
 if (layer.ok !== true && !layerDetail.includes("已存在")) fail(`create_layer ⇒ ${JSON.stringify(layer).slice(0, 120)}`);

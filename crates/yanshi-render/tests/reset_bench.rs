@@ -1,11 +1,5 @@
-// **★★★ 微基准：池复用时的三种清零写法 ✗ ★★★**（**第 668 轮 ✓）
 //
-// **∴ 背景 ✗**：**`Buffer::reset` 用 `clear() ＋ resize(len, 0.0)`**✗
-//   ＋ **∴ 注释自述「每个元素都被写入 0.0」** ⇒ **∴ 那**是**逐元素写** ✓
-//     ＋ **∴ 而**探针量到**每层池命中 2 ms**✗（**∴ 4K 分带 2400×700 ✓）
-//       ⇒ **∴ 所以**值得比三种写法** ✓ ★
 //
-// **∴ 注意 ✗**：**`black_box` 在停表之后** ＋ **触碰数据**（**第 661 轮修正 ✓）★
 use std::time::Instant;
 
 const LEN: usize = 2400 * 700 * 4; // **∴ 4K 分带的图层缓冲 ✓
@@ -16,23 +10,19 @@ fn bench_reset_zeroing() {
     let mut a = Vec::new();
     let mut b = Vec::new();
     let mut c = Vec::new();
-    // **∴ 预分配（**模拟池已持有容量 ✓）
     let mut keep: Vec<f32> = Vec::with_capacity(LEN);
     for _ in 0..rounds {
-        // **∴ ① 现状：clear ＋ resize(len, 0.0) ✓
         let t = Instant::now();
         keep.clear();
         keep.resize(LEN, 0.0);
         let d1 = t.elapsed().as_secs_f64() * 1000.0;
         a.push(d1);
-        // **∴ ② fill(0.0)（**先保证长度 ✓）★
         let t = Instant::now();
         keep.clear();
         keep.resize(LEN, 0.0); // 长度补足
         keep.fill(0.0);
         let d2 = t.elapsed().as_secs_f64() * 1000.0;
         b.push(d2);
-        // **∴ ③ vec![0.0; len]（**calloc ✓）
         let t = Instant::now();
         let fresh = vec![0.0f32; LEN];
         let d3 = t.elapsed().as_secs_f64() * 1000.0;

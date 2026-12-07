@@ -1,20 +1,7 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `vector_hit_test` 与服务端同答案** ✓（台账「第 六百六十八 节」）。
 //
-// **∴ 装配手法 ✗**：本地 `brush_stroke` 在 node 里跑不了（要浏览器的 `brush-local.js` ✓）
-//   ⇒ 先在真服务端建矢量层／落笔／改属性 ✓ ⇒ 用 `GET /api/atoms` 取完整原子喂进本地 ✓
-//   （与 `tool-pwa-atom-log`／`tool-pwa-revert-to-seq` 同一手法 ✓，是**判据装配**不是产品路径 ✓）。
 //
-// **∴ 它断什么 ✗**（每条都要能红 ✓）：
-//   §A 基本几何：笔在／笔外／容差（clearance ≤ tolerance ✓）／两条命中按 clearance 升序 ✓；
-//   §A2 压力剖面：半径 = size/2 × (min_ratio + (1−min_ratio)·p) ✓（中点压力 0.5 ⇒ 6.25／7.5 ✓）、
-//       `smooth` 走**有效脊线**（Catmull-Rom 采样 ✓）、单点笔按点距 ✓；
-//   §A3 只查 `Stroke`：图形／组**不数** ✓、隐藏对象**照查** ✓、几何坏掉照样算 `strokes_examined` ✓；
-//   §B 七种入口错误逐字 ＋ `tolerance:null`（＝缺省 0 ✓）＋ 入口校验**先于**图层查找 ✓；
-//   §C 已删图层仍解析得类型（读 0 ✓）；**建层被撤** ⇒ 404 ✓；
-//   §D 字段集合（顶层 8 ＋ `ok`、命中 4 个键）与 `count === hits.length` ✓。
 //
-// **∴ 前提 ✗**：活服务端（`run-criteria-local.sh` ✓）＋ 不过期的真 wasm 内核（旧了 `exit(3)` ✓）。
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -200,8 +187,6 @@ async function makeCase(key, ops, prepare) {
     stroke("S2", { points: [[10, 50], [90, 50]], size: 10, color: RED }),
     stroke("S3", { points: [[50, 0], [50, 30]], size: 4, color: RED }),
   ]);
-  // A1 笔心：S1 距离 0、半径 10、余量 −10 ⇒ 命中；S3 也穿过 (50,10)（余量 −2）⇒ 两笔都命中，
-  // S1 余量更小排前；S2 余量 35 ⇒ 容差 0 不命中。
   const [s1, l1] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 50, y: 10 });
   compareBody("§A1 笔心", s1, l1);
   check(s1.body && s1.body.count === 2 && s1.body.hits[0].object_id === "S1"
@@ -210,30 +195,25 @@ async function makeCase(key, ops, prepare) {
   check(s1.body && s1.body.hits[0].distance === 0 && s1.body.hits[0].radius === 10
     && s1.body.hits[0].clearance === -10,
   `§A1 距离／半径／余量应 0／10／−10 ✗ ${show(s1.body && s1.body.hits[0])}`);
-  // A2 笔外（S2 余量 1）：容差 0 ⇒ 无命中。
   const [s2, l2] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 50, y: 56 });
   compareBody("§A2 笔外 tol=0", s2, l2);
   check(s2.body && s2.body.count === 0, `§A2 容差 0 应无命中 ✗ ${show(s2.body)}`);
-  // A3 同一点容差 2 ⇒ 命中（余量 1 ≤ 2 ✓）—— 容差**真的被读**。
   const [s3, l3] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 50, y: 56, tolerance: 2 });
   compareBody("§A3 笔外 tol=2", s3, l3);
   check(s3.body && s3.body.count === 1 && s3.body.hits[0].object_id === "S2"
     && s3.body.tolerance === 2,
   `§A3 容差 2 应命中 S2 且回显 tolerance ✗ ${show(s3.body)}`);
-  // A4 两笔同时命中（S1 余量 −10、S3 余量 −2）⇒ 按余量升序。
   const [s4, l4] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 50, y: 12 });
   compareBody("§A4 两条命中排序", s4, l4);
   check(s4.body && same(s4.body.hits.map((h) => h.object_id), ["S1", "S3"]),
     `§A4 命中应按余量升序 [S1,S3] ✗ ${show(s4.body && s4.body.hits.map((h) => h.object_id))}`);
   check(s4.body && s4.body.hits[0].clearance <= s4.body.hits[1].clearance,
     `§A4 余量应非降 ✗ ${show(s4.body && s4.body.hits)}`);
-  // A5 缺省容差与 `tolerance:null` 同答（服务端把 null 当「未提供」✓）。
   const [s5, l5] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 50, y: 10, tolerance: null });
   compareBody("§A5 tolerance=null", s5, l5);
   check(s5.body && s5.body.tolerance === 0, `§A5 null 容差应按 0 ✗ ${show(s5.body && s5.body.tolerance)}`);
   check(s5.body && s5.body.strokes_examined === 3,
     `§A5 三笔都应被查 ✗ ${show(s5.body && s5.body.strokes_examined)}`);
-  // A6 小数坐标（回显照原值 ✓）。
   const [s6, l6] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 50.5, y: 10.25 });
   compareBody("§A6 小数坐标", s6, l6);
 }
@@ -242,13 +222,9 @@ async function makeCase(key, ops, prepare) {
 {
   const ctx = await makeCase("a2", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
-    // P1 中点压力 0.5 ⇒ 半径 = 10 × (0.25 + 0.75×0.5) = 6.25 ✓（缺省 min_size_ratio 0.25）。
     stroke("P1", { points: [[10, 10, 0], [90, 10, 1]], size: 20, color: RED }),
-    // P2 同压力、min_size_ratio 0.5 ⇒ 半径 = 10 × (0.5 + 0.5×0.5) = 7.5 ✓。
     stroke("P2", { points: [[10, 30, 0], [90, 30, 1]], size: 20, color: RED, min_size_ratio: 0.5 }),
-    // P3 平滑折线：有效脊线是 Catmull-Rom 采样（不是存储点列 ✓）。
     stroke("P3", { points: [[10, 60], [40, 80], [70, 60]], size: 8, smooth: true, color: RED }),
-    // P4 单点笔：按点距 ✓。
     stroke("P4", { points: [[120, 20]], size: 10, color: RED }),
   ]);
   const [s1, l1] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 50, y: 10 });
@@ -263,9 +239,6 @@ async function makeCase(key, ops, prepare) {
   const p2 = (s2.body && s2.body.hits || []).find((h) => h.object_id === "P2");
   check(p2 && Math.abs(p2.radius - 7.5) < 1e-9,
     `§A2 P2 中点半径应为 7.5（min_size_ratio 0.5）✗ ${show(p2)}`);
-  // 查询点取平滑脊线的 t=0.5 采样（(25, 72.5) ⇒ 距离 0、半径 4、余量 −4 ✓）；
-  // 同一坐标到**原始折线**的距离约 2.08 ⇒ 若 smooth 被忽略，距离／余量两条就红 ✓
-  // （折线弯度 2.44 < 半径 4 ⇒ 命中集合分不出来，只能断距离 ✓）。
   const [s3, l3] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 25, y: 72.5 });
   compareBody("§A2 smooth 有效脊线", s3, l3);
   const p3 = (s3.body && s3.body.hits || []).find((h) => h.object_id === "P3");
@@ -287,18 +260,13 @@ async function makeCase(key, ops, prepare) {
 {
   const ctx = await makeCase("a3", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
-    // S1 被盖住查询点 ⇒ 若它被当成笔迹，`strokes_examined` 会多 1。
     stroke("S1", { points: [[10, 10], [90, 10]], size: 20, color: RED }),
-    // SH1 是**图形**（DrawShape ⇒ Shape ✓）—— 只写 bbox、没有 points。
     ["draw_shape", { layer_id: "V1", object_id: "SH1",
                      data: { geometry: { kind: "rect", bbox: { x: 40, y: 0, w: 20, h: 30 } },
                              color: [0, 0, 1, 1] } }],
-    // G1 是**组**（CreateObject + type:group ✓）。
     ["create_group", { group_id: "G1", layer_id: "V1" }],
-    // S2 的几何随后被替换成**没有 points** 的数据 ⇒ 仍算「查过」但不出命中 ✓。
     stroke("S2", { points: [[10, 40], [90, 40]], size: 10, color: RED }),
     ["replace_object_data", { object_id: "S2", data: { size: 10 } }],
-    // S1 隐藏 —— 服务端 `objects_in_layer` **不过滤可见性** ⇒ 照查 ✓。
     ["set_property", { object_id: "S1", key: "visible", value: false }],
   ]);
   const [s, l] = await ctx.both("vector_hit_test", { layer_id: "V1", x: 50, y: 10 });
@@ -332,22 +300,18 @@ async function makeCase(key, ops, prepare) {
     ["§B7 图层组", { layer_id: "G1", x: 1, y: 1 }, "invalid_argument", 400],
     ["§B8 蒙版层", { layer_id: "M1", x: 1, y: 1 }, "invalid_argument", 400],
     ["§B9 容差为负", { layer_id: "V1", x: 1, y: 1, tolerance: -1 }, "invalid_argument", 400],
-    // **入口校验先于图层查找** ✓：层不存在**也**先报缺 x ✓（服务端 `validate_args` 在 dispatch 之前 ✓）。
     ["§B10 入口校验优先", { layer_id: "NOPE" }, "invalid_argument", 400],
   ];
   for (const [label, args, code, status] of errors) {
     const [s, l] = await ctx.both("vector_hit_test", args);
     compareError(label, s, l, code, status);
   }
-  // 服务端的三种图层类型名照 Rust `Debug`（Raster／LayerGroup／Mask ✓）—— 判据自己点名 ✓。
   const [sr] = await ctx.both("vector_hit_test", { layer_id: "R1", x: 1, y: 1 });
   check(detailOf(sr) === "图层 R1 是 Raster 图层、不是矢量图层 => 矢量工具不作用于它（建矢量层请用 create_layer 的 kind 参数传 vector）",
     `§B6 文案不对 ✗ ${show(detailOf(sr))}`);
 }
 
-// ══ §C 已删图层仍可查（读 0）；建层被撤 ⇒ 404 ═════════════════════════════════════
 {
-  // C1：删层后服务端仍从 `state.layers.get()` 解析得类型 ⇒ 200、0 笔（对象随层死 ✓）。
   const ctx = await makeCase("c1", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
     stroke("S1", { points: [[10, 10], [90, 10]], size: 20, color: RED }),
@@ -359,7 +323,6 @@ async function makeCase(key, ops, prepare) {
     `§C1 已删图层应读到 0 笔 0 命中（不是 404）✗ ${show(s.body)}`);
 }
 {
-  // C2：建层被 revert ⇒ 层不在状态里 ⇒ 404（`p2LayerTypeFold` 跳过被中和的 create ✓）。
   const ctx = await makeCase("c2", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
     stroke("S1", { points: [[10, 10], [90, 10]], size: 20, color: RED }),

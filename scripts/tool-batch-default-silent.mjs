@@ -1,8 +1,3 @@
-// **D1（期 2 块 4）**：`batch` 的 `silent` 缺省改为 `true` ⇒ 不写 `silent` 时子结果不带预览 ✓。
-//   三臂：① 缺省（不写）⇒ 0 个带预览；② 显式 `silent: true` ⇒ 0 个；
-//   ③ 显式 `silent: false` ⇒ 每个都带预览（"没把预览整个删掉"的护栏 ✓）。
-//   恒等式：`ok_count + fail_count == 调用数`，且 `all_ok == (fail_count == 0)` ✓。
-// **前提失败必须 exit(3)**：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 3（不可判，不是产品失败）。
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -44,11 +39,8 @@ const checkBatch = async (label, extra, expectedPreviews) => {
   return made;
 };
 
-// ① **缺省（不写 silent）** ⇒ D1 之后缺省就是静默 ⇒ 0 个带预览 ✓。
 await checkBatch("缺省", {}, 0);
-// ② **`silent: true`** ⇒ 0 个 ✓。
 await checkBatch("silent: true", { silent: true }, 0);
-// ③ **`silent: false`** ⇒ 显式关掉 ⇒ 4 个都带预览 ✓ —— 这条是"没把功能删掉"的护栏 ✓。
 await checkBatch("silent: false", { silent: false }, 4);
 
 if (failures.length) { console.log("  ✗ batch 缺省静默不合格："); for (const f of failures) console.log("     - " + f); process.exit(1); }

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// **`GET /api/documents/<id>` 必须报出文档尺寸** ✓
-//   ⇒ **∴ 第 392 轮实测**✗**：它返回的 keys 只有 `document`／`ok`**✗** ⇒ **∴ `width=None`**✗**
 //   ⇒ **∴ 而** `get_document` **工具**✗ 返回真的 `width`／`height`**✗** ⇒ **∴ 两者**不同**✗** ✓
 //   ⇒ **∴ 所以**：**∴ 调用方**读 `GET`**✗ 拿不到尺寸**✗** ⇒ **∴ 只能**再调一个工具**✗** ✓✓
 const base = process.argv[2];
@@ -18,7 +16,6 @@ const call = async (tool, args) => (await fetch(`${base}/api/tools?doc=${docId}&
   body: JSON.stringify({ tool, arguments: args }),
 })).json();
 
-// **① `GET` 的摘要必须带尺寸** ✓
 const summary = await (await fetch(`${base}/api/documents/${docId}?token=${token}`)).json();
 console.log(`  GET 摘要 ⇒ keys=${JSON.stringify(Object.keys(summary))}｜width=${summary.width}｜height=${summary.height}`);
 if (summary.width !== 400 || summary.height !== 300) {

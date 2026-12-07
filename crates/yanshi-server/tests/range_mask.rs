@@ -325,7 +325,6 @@ fn range_mask_rejects_bad_params_without_atoms() {
             "拒绝时零原子落账：head_seq {before} → {after}"
         );
     }
-    // 不存在的源图层 ⇒ reference_not_found，同样零原子。
     let before = head_seq(&workspace, doc);
     let result = call(
         &mut workspace,
@@ -344,7 +343,6 @@ fn range_mask_rejects_bad_params_without_atoms() {
         "错误要说清缺什么：{result}"
     );
     assert_eq!(before, head_seq(&workspace, doc), "拒绝时零原子落账");
-    // 空层 ⇒ precondition_failed，同样零原子。
     let empty = call(
         &mut workspace,
         doc,
@@ -537,7 +535,6 @@ fn radial_gradient_mask_gates_exposure() {
         (corner_after - corner_before).abs() < 2.0,
         "四角应几乎不动（< 2）：{corner_before} → {corner_after}"
     );
-    // bbox 角区 (8..16, 8..16)：在框内、椭圆外（d≈1.18 > 1）⇒ 覆盖度 0；
     // 硬矩形回退会把它全提亮（+48），真渐变须不动。
     let box_corner_before = rect_mean(&reference, width, 8, 8, 16, 16);
     let box_corner_after = rect_mean(&after, width, 8, 8, 16, 16);
@@ -545,7 +542,6 @@ fn radial_gradient_mask_gates_exposure() {
         (box_corner_after - box_corner_before).abs() < 2.0,
         "bbox 角区（框内椭圆外）应几乎不动（< 2）：{box_corner_before} → {box_corner_after}"
     );
-    // 过渡带 (28..36, 48..52)：d≈0.75、falloff 0.5 ⇒ 覆盖度≈0.5 ⇒ 提亮≈+24；
     // 硬矩形回退给满量 +48、零覆盖给 0，两者都被本条拦住。
     let band_before = rect_mean(&reference, width, 28, 48, 36, 52);
     let band_after = rect_mean(&after, width, 28, 48, 36, 52);

@@ -57,7 +57,6 @@ fn run_batch(workspace: &mut Workspace, silent: Option<bool>) -> (bool, Vec<bool
         registry().call(&mut ctx, "batch", &args)
     };
     let ok = made["ok"] == json!(true);
-    // **键名是 `calls`** ✓（不是 `results` ✗ —— 我又猜了一次返回结构 ✓；照代码写 ✓）。
     let missing: Vec<bool> = made["calls"]
         .as_array()
         .map(|results| {
@@ -78,7 +77,6 @@ fn run_batch(workspace: &mut Workspace, silent: Option<bool>) -> (bool, Vec<bool
 #[test]
 fn a_silent_batch_skips_the_per_call_previews() {
     let mut workspace = workspace();
-    // ① **缺省（不写 silent）** ✓：D1 之后缺省就是静默 ⇒ 每个子结果都**不该**带预览 ✓。
     let (ok, missing) = run_batch(&mut workspace, None);
     assert!(ok, "缺省 batch 应当成功");
     assert_eq!(missing.len(), 2, "应当有两个子结果");
@@ -86,14 +84,12 @@ fn a_silent_batch_skips_the_per_call_previews() {
         missing.iter().all(|absent| *absent),
         "缺省静默时每个子结果都不该带预览：{missing:?}"
     );
-    // ② **`silent: true`** ✓：两个都**不该**带预览 ✓。
     let (ok, missing) = run_batch(&mut workspace, Some(true));
     assert!(ok, "静默 batch 应当成功（只是不预览 ✓，不是失败 ✗）");
     assert!(
         missing.iter().all(|absent| *absent),
         "静默时每个子结果都不该带预览：{missing:?}"
     );
-    // ③ **`silent: false`** ✓：显式关掉 ⇒ 每个子结果**都应当带预览** ✓ —— 这条是"没把功能删掉"的护栏 ✓。
     let (ok, missing) = run_batch(&mut workspace, Some(false));
     assert!(ok);
     assert!(
@@ -108,7 +104,6 @@ fn a_silent_batch_still_commits_the_work() {
     let mut workspace = workspace();
     let (ok, _) = run_batch(&mut workspace, Some(true));
     assert!(ok);
-    // 两块形状都应当在文档里 ✓（而且都带 atom_id ✓）
     for object in ["s1", "s2"] {
         let got = {
             let mut ctx = ToolContext::new(&mut workspace, "doc_silent", "human:1", "session:test")
@@ -118,7 +113,6 @@ fn a_silent_batch_still_commits_the_work() {
         };
         assert_eq!(got["ok"], json!(true), "{object} 应当真的落进文档：{got}");
     }
-    // **而且画出来了** ✓（不只是原子落了 ✓）
     let (_, _, pixels) = workspace
         .document_mut("doc_silent")
         .unwrap()

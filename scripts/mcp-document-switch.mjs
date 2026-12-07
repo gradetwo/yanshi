@@ -1,8 +1,5 @@
 #!/usr/bin/env node
 // **「新建文档后，后续工具必须作用在新文档上」判据** ✓（用户报告 2.2 ✓ MCP 会话级上下文锁定 ✗）。
-// 现象 ✓：`new_document` 回成功 ✓，但之后 `create_layer` 等**仍然画在启动参数 `--doc` 那个旧文档** ✗
-// ⇒ 客户端画第二幅画只能**重启 MCP 进程** ✗。
-// 判据 ✓：**不猜** ✓ —— 直接看磁盘：这个新图层到底落进了哪个文档的原子文件里 ✓。
 import { spawn } from "node:child_process";
 import { readFileSync, readdirSync, rmSync, mkdirSync } from "node:fs";
 const BIN = process.env.YANSHI_MCP_BIN || "target/debug/yanshi-mcp";
@@ -11,9 +8,6 @@ rmSync(root, { recursive: true, force: true });
 mkdirSync(root, { recursive: true });
 const child = spawn(BIN, ["--root", root, "--doc", "first", "--width", "120", "--height", "90"], { stdio: ["pipe", "pipe", "pipe"] });
 
-// **∴ 兜底 ✗**：**∴ 判据中途抛错也要收掉这个子进程 ✓**
-//   ⇒ **∴ 因为**正常路径的 kill 不会执行 ✗ ⇒ **∴ 实测漏过一个活了 **3 小时 56 分**的 serve ✗**
-//   ⇒ **∴ 所以**每个 spawn 都挂一条 exit 监听 ✓（**∴ 已死的进程 kill 抛错 ⇒ catch 掉 ✓**）
 process.on("exit", () => { try { child.kill("SIGKILL"); } catch { /* 已经没了 */ } });
 
 let buffer = ""; const seen = new Map();
@@ -46,9 +40,7 @@ const layer = await call("create_layer", { layer_id: "probe_layer", name: "探�
 console.log("  create_layer(probe_layer) ⇒ " + JSON.stringify((layer || {}).result || (layer || {}).error || {}).slice(0, 160));
 await new Promise((r) => setTimeout(r, 600));
 child.kill();
-// **看磁盘** ✓：哪个文档的原子文件里出现了 `probe_layer` ✓
 const hits = [];
-// 实测：文档在 `root/docs/<doc_id>/…` ✓（我先前只走了一层 ⇒ 当然找不到 ✓）
 const docsDir = root + "/docs";
 for (const name of readdirSync(docsDir)) {
   const path = docsDir + "/" + name;

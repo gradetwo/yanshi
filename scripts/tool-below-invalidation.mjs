@@ -1,20 +1,9 @@
 #!/usr/bin/env node
-// **★ 防撒谎判据（设计 §5 的 C4 ✓）★**：**改下方任何层 ⇒ below 缓存**必须**失效 ⇒ 输出必须变** ✓
 //
-// **它判什么** ✓（**三条断言，逐条可红 ✓**）：
-//   **① 改最**下层**⇒ 输出**必须变**** ✓（**∴ 若缓存把旧的下方合成冒充 ⇒ 输出不变 ⇒ 必红 ✓**）；
-//   **② 改最**上层**⇒ 输出**必须变**** ✓（**∴ 复用了 below ✓ 但当前层要重画 ✓**）；
-//   **③ 无改动再渲染 ⇒ 输出**必须完全一致**** ✓（**∴ 确定性 ✓，且不能"每次都变"✗**）。
 //
-// **为什么单独立一条** ✗：`tool-below-reuse.mjs` 判的是 C3（**只改当前层 ⇒ 要复用 ✓**），
-//   而本条判 **C4（**改下层 ⇒ 必须失效 ✓**）** —— **∴ 两条合起来才封住"撒谎"✗**。
 //
-// **今天的预期** ✓：**绿 ✓**（**∵ 指纹覆盖**层参数 ＋ 对象 `current_version`／`data` ＋ 蒙版 ＋ 色彩空间 ✓**）。
-// **变异** ✗：**让指纹**忽略下方层**（**如只算最上层 ✓**）⇒ 断言 ① 必红 ✓**。
 //
 // 用法：node scripts/tool-below-invalidation.mjs <base-url>
-// **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
-// ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -42,7 +31,6 @@ const main = async () => {
     points: [[100 + dx, 100, 1.0], [300 + dx, 300, 1.0]],
     color: { r: 20, g: 200, b: 90, a: 255 }, preview: false,
   });
-  // **取"渲染指纹"** ✓：`raw: true` 回的 `raw_url` 里带 blob 哈希 ✓（不必取像素 ✓）。
   const finger = async () => {
     const r = await call(doc, token, "render_region", { region, raw: true });
     return String(r.raw_url || r.preview_url || JSON.stringify(r).slice(0, 80));
@@ -51,14 +39,11 @@ const main = async () => {
   for (const id of ids) await stroke(id, 0);
   const h1 = await finger();
 
-  // **不做任何改动** ✓ ⇒ 断言 ③
   const h2 = await finger();
 
-  // **改最下层** ✓ ⇒ 断言 ①
   await stroke("B0", 12);
   const h3 = await finger();
 
-  // **改最上层** ✓ ⇒ 断言 ②
   await stroke("Btop", 24);
   const h4 = await finger();
 

@@ -3,7 +3,6 @@
 //
 // **⇒ 症状**：外层工具只把 `preview:false` 透传给内层 `write_brush_stroke`，
 //   **没透传 `wait_for_render`** ⇒ 客户端想关也关不了（框架级参数不让传）✗
-//   ⇒ 实测 `smart_texture` **22.4 ms/笔** vs 直接 `brush_stroke` **6.6 ms/笔**（**3.4×**）。
 //
 // **⇒ 判据**：`smart_texture {wait_for_render: false}` 必须**被接受**（旧行为：`invalid_argument`
 //   「不接受参数 wait_for_render」✗），且**真的落下笔触**（`ok_count>0`）✓。
@@ -32,11 +31,8 @@ const layer = await call("create_layer", { layer_id: "layer_default", name: "l" 
 if (layer.ok !== true && !String(layer.context?.detail ?? "").includes("已存在")) {
   fail(`create_layer ⇒ ${JSON.stringify(layer).slice(0, 120)}`);
 }
-// **画布尺寸从 `get_document` 读** ✓（第 639 轮实测：判据曾在 64×64 的 `_bootstrap` 上
-//   用 200×200 的矩形 ⇒ 落笔全在画布外 ⇒ 39 笔全失败 ✗ ⇒ 那是**判据的错**，不是产品 ✓）
 const summary = await call("get_document", {});
 if (summary.ok === false || typeof summary.width !== "number") {
-  // **判据前提不成立（拿不到画布尺寸）⇒ 不可判** ✓
   console.error(`  ⊘ 不可判：拿不到文档尺寸 ⇒ ${JSON.stringify(summary).slice(0, 140)}`);
   process.exit(3);
 }

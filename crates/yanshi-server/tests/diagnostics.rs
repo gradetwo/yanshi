@@ -150,14 +150,12 @@ fn archive_is_a_real_zip_with_every_required_entry() {
     let bundle = diagnostics::collect(&ws, &request(doc, facts)).expect("采集应当成功");
     let zip = bundle.zip().expect("打包应当成功");
 
-    // ① 体积有上限 ✓（硬要求：截断而不是无界增长 ✓）。
     assert!(
         zip.len() <= diagnostics::MAX_ARCHIVE_BYTES,
         "zip {} 字节超过上限 {}",
         zip.len(),
         diagnostics::MAX_ARCHIVE_BYTES
     );
-    // ② 真实读取器能打开，且条目清单**逐字**等于**规格里抄来的**清单 ✓。
     let entries = unzip(&zip);
     let expected: Vec<String> = REQUIRED_ENTRIES
         .iter()
@@ -168,13 +166,11 @@ fn archive_is_a_real_zip_with_every_required_entry() {
         expected,
         "包内条目必须与规格清单逐字一致（两面的条目由此不漂移）"
     );
-    // 规格清单与实现里的公开常量也必须一致 ✓（两处都写下来 ⇒ 任何一处被改都会红 ✓）。
     assert_eq!(
         diagnostics::ENTRY_NAMES,
         REQUIRED_ENTRIES,
         "公开的 ENTRY_NAMES 必须等于规格清单"
     );
-    // ③ 文档元数据真的有这次的内容 ✓。
     let document: Value = serde_json::from_slice(entry(&entries, "document.json")).expect("JSON");
     assert_eq!(document["doc_id"], json!(doc));
     assert_eq!(document["width"], json!(320));
@@ -187,14 +183,12 @@ fn archive_is_a_real_zip_with_every_required_entry() {
         document["atoms"].as_u64().unwrap_or(0) >= 2,
         "原子数应 ≥2：{document}"
     );
-    // ④ 原子日志是 JSONL，且每行都是合法 JSON ✓。
     let atoms = String::from_utf8_lossy(entry(&entries, "atoms.jsonl")).into_owned();
     assert!(!atoms.trim().is_empty(), "原子日志不应为空");
     for line in atoms.lines() {
         serde_json::from_str::<Value>(line)
             .unwrap_or_else(|error| panic!("原子行不是 JSON：{error}"));
     }
-    // ⑤ 包内 README 要**逐条说明**每个条目 ✓（"不在场的人靠它就能看懂" ✓）。
     let readme = String::from_utf8_lossy(entry(&entries, "README.txt")).into_owned();
     for name in REQUIRED_ENTRIES {
         assert!(readme.contains(name), "README 没说明条目 {name}");
@@ -214,11 +208,9 @@ fn stderr_ring_is_bounded_and_pre_collection_lines_are_in_the_archive() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     diagnostics::clear_logs();
-    // 先灌爆环：容量之外的行**必须**被丢掉 ✓。
     for index in 0..(diagnostics::LOG_RING_CAPACITY + 50) {
         diagnostics::log_line(format!("flood-{index}"));
     }
-    // 再写一条**唯一**哨兵（它在采集之前写出 ✓ ⇒ 必须出现在包里 ✓）。
     let sentinel = "SENTINEL-BEFORE-COLLECT-9f3a";
     diagnostics::log_line(format!("这是采集前写下的一行：{sentinel}"));
 
@@ -284,7 +276,6 @@ fn archive_contains_no_tokens_secrets_or_home_paths() {
     diagnostics::clear_logs();
     let secret = "SUPER-SECRET-a1b2c3d4e5";
     let home = "/home/alice/private/yanshi";
-    // **负向对照**：先证明"这段输入里确实有机密" ✓ —— 否则"包里没有"可能只是因为压根没放进去 ✓。
     let logged = format!("Authorization: Bearer {secret} ｜ root={home}");
     diagnostics::log_line(&logged);
     assert!(
@@ -312,7 +303,6 @@ fn archive_contains_no_tokens_secrets_or_home_paths() {
     let bundle = diagnostics::collect(&ws, &request(doc, facts)).expect("采集应当成功");
     let zip = bundle.zip().expect("打包应当成功");
 
-    // ① **先扫真实 zip 字节** ✓（压缩后的字节里也不许出现 ✓）。
     assert!(
         !contains_bytes(&zip, secret.as_bytes()),
         "机密出现在 zip 的原始字节里"
@@ -325,7 +315,6 @@ fn archive_contains_no_tokens_secrets_or_home_paths() {
         !contains_bytes(&zip, b"/home/alice"),
         "家目录的用户名出现在 zip 的原始字节里"
     );
-    // ② 再逐条扫**解压后**的内容 ✓（压缩可能把串拆开，所以两条都要 ✓）。
     let entries = unzip(&zip);
     for (name, bytes) in &entries {
         let text = String::from_utf8_lossy(bytes);
@@ -336,7 +325,6 @@ fn archive_contains_no_tokens_secrets_or_home_paths() {
             "条目 {name} 里有 Bearer 令牌"
         );
     }
-    // ③ 去密报告要如实 ✓，且无害内容不被误伤 ✓。
     let privacy: Value = serde_json::from_slice(entry(&entries, "privacy.json")).expect("JSON");
     assert!(
         privacy["secrets_replaced"].as_u64().unwrap_or(0) >= 1,
@@ -371,8 +359,6 @@ fn skipped_patch_warnings_are_in_the_archive() {
         call(&mut source, doc, "create_layer", json!({"layer_id": "L"}))["ok"],
         json!(true)
     );
-    // **故意用"读画布"的笔刷** ✓（`oil-01-paint` 的 `smudge > 0` ✓）：导入端重放不出它 ✓
-    // ⇒ 那条 blob 被抠掉之后就是**真缺** ✓。
     let made = call(
         &mut source,
         doc,
@@ -391,7 +377,6 @@ fn skipped_patch_warnings_are_in_the_archive() {
     );
     assert_eq!(exported["ok"], json!(true), "{exported}");
 
-    // 抠掉一条 blob ⇒ 真缺。
     let bytes = std::fs::read(&pack).expect("读回包");
     let mut tar = read_tar(&bytes).expect("解包");
     let dropped = tar
@@ -453,7 +438,6 @@ fn skipped_patch_warnings_are_in_the_archive() {
         .and_then(|value| value["skipped_patch_count"].as_u64())
         .unwrap_or(0);
     assert!(count >= 1, "skipped_patch_count 应当 ≥1：{warnings}");
-    // 包内 README 也要把这件事说出来 ✓（"不在场的人"先看 README ✓）。
     let readme = String::from_utf8_lossy(entry(&entries, "README.txt")).into_owned();
     assert!(
         readme.contains("渲染告警") || readme.contains("被跳过"),

@@ -137,13 +137,11 @@ fn preview_record_serde_defaults_to_full_tier_for_legacy_records() {
         &RecordContext::default(),
     )
     .expect("全档展开");
-    // 本包写出的 record 带字段（null）⇒ 解析回 None。
     let value = serde_json::to_value(&image.record).expect("record 可序列化");
     assert_eq!(value["developed_max_edge"], serde_json::Value::Null);
     let parsed: yanshi_raw::RawDevelopRecord =
         serde_json::from_value(value.clone()).expect("record 可解析");
     assert_eq!(parsed.developed_max_edge, None);
-    // 旧记录（字段整把缺失）⇒ 同样解析为 None = 全档。
     let mut legacy = value;
     legacy
         .as_object_mut()

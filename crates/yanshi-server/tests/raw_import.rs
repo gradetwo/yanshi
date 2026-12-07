@@ -185,7 +185,6 @@ fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
     assert_eq!(meta["date_time_original"], json!("2026:10:21 12:34:56"));
     assert_eq!(meta["orientation"], json!(1));
     assert_eq!(meta["cfa"], json!("RGGB"));
-    // D5：缺省 off + 识别到镜头 ⇒ warnings 必须点名镜头与未启用。
     let warnings = imported["warnings"].as_array().expect("应有 warnings");
     assert!(
         warnings
@@ -339,7 +338,6 @@ fn raw_options_on_non_raw_blob_and_illegal_values_are_loud_errors() {
 #[test]
 fn lens_correction_auto_records_unmatched_without_blocking() {
     // 第四包起镜头库已接入：夹具镜头（FixtureOptics）不在打包子集
-    // 里 ⇒ lens_match=unmatched。第二包时此处断言 db_unavailable，
     // 行为变化来自第四包落地，断言随之更新；不阻断导入的口径不变。
     let mut workspace = memory_workspace();
     create_layer(&mut workspace);
