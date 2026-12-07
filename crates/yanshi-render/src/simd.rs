@@ -368,6 +368,44 @@ unsafe fn add_scaled_row_avx2(dst: &mut [f32], src: &[f32], weight: f32) {
     }
 }
 
+
+/// Convert a slice of `f32` values into IEEE-754 binary16 bit patterns (`u16`).
+/// Uses hardware `AVX + F16C` (`vcvtps2ph`, 8 floats per instruction) on x86_64.
+pub fn f32_slice_to_f16_bits(src: &[f32]) -> Vec<u16> {
+    let mut out = vec![0u16; src.len()];
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_f16c() && src.len() >= 8 {
+            // SAFETY: runtime AVX + F16C check passed; `out.len() == src.len()`.
+            unsafe { f32_slice_to_f16_bits_f16c(src, &mut out) };
+            return out;
+        }
+    }
+    for (d, &s) in out.iter_mut().zip(src.iter()) {
+        *d = crate::half::f32_to_f16_bits(s);
+    }
+    out
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx", enable = "f16c")]
+unsafe fn f32_slice_to_f16_bits_f16c(src: &[f32], dst: &mut [u16]) {
+    use std::arch::x86_64::*;
+
+    let len = src.len();
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let v = _mm256_loadu_ps(src.as_ptr().add(i));
+        let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+        _mm_storeu_si128(dst.as_mut_ptr().add(i) as *mut __m128i, h);
+        i += 8;
+    }
+    while i < len {
+        *dst.get_unchecked_mut(i) = crate::half::f32_to_f16_bits(*src.get_unchecked(i));
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,5 +443,13 @@ mod tests {
         encode_quantized_row_simd(&src, &mut dst_simd, table, Some(bg), bg_bytes);
         encode_quantized_row_scalar(&src, &mut dst_scalar, table, Some(bg), bg_bytes);
         assert_eq!(dst_simd, dst_scalar);
+    }
+
+    #[test]
+    fn f32_slice_to_f16_bits_matches_scalar_bitwise() {
+        let src: Vec<f32> = (0..131).map(|i| (i as f32 - 65.0) * 0.03125).collect();
+        let simd = f32_slice_to_f16_bits(&src);
+        let scalar: Vec<u16> = src.iter().map(|&v| crate::half::f32_to_f16_bits(v)).collect();
+        assert_eq!(simd, scalar);
     }
 }

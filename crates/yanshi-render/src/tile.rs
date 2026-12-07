@@ -59,7 +59,7 @@ impl Tile {
         if data.len() != (size * size * 4) as usize {
             return None;
         }
-        let pixels: Vec<u16> = data.iter().map(|value| f32_to_f16_bits(*value)).collect();
+        let pixels = crate::simd::f32_slice_to_f16_bits(data);
         let maybe_opaque = pixels.chunks_exact(4).any(|p| p[3] != 0);
         Some(Self {
             key,

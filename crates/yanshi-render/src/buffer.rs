@@ -450,6 +450,30 @@ impl Buffer {
         if end_x <= start_x as i64 || end_y <= start_y as i64 {
             return;
         }
+        let eff_alpha = base[3] * opacity;
+        if eff_alpha <= 0.0 {
+            return;
+        }
+        if mode == BlendMode::Normal {
+            let self_w = self.width as usize;
+            let local_x0 = (doc_x0 + start_x as i64 - self.origin_x) as usize;
+            let count = (end_x - start_x as i64) as usize;
+            for y in start_y..end_y as u32 {
+                let local_y = (doc_y0 + y as i64 - self.origin_y) as usize;
+                let row = (y * coverage.width) as usize;
+                let cov_row = &coverage.data[row + start_x as usize..row + end_x as usize];
+                let dst_start = (local_y * self_w + local_x0) * 4;
+                crate::simd::blend_stroke_row(
+                    &mut self.pixels[dst_start..dst_start + count * 4],
+                    cov_row,
+                    base[0],
+                    base[1],
+                    base[2],
+                    eff_alpha,
+                );
+            }
+            return;
+        }
         for y in start_y..end_y as u32 {
             let local_y = (doc_y0 + y as i64 - self.origin_y) as u32;
             let row = (y * coverage.width) as usize;
@@ -466,8 +490,6 @@ impl Buffer {
                 if alpha <= 0.0 {
                 } else if alpha >= 1.0 {
                     self.set_pixel(local_x, local_y, source);
-                } else if mode == BlendMode::Normal {
-                    self.blend_at(local_x, local_y, source);
                 } else {
                     self.blend_mode(local_x, local_y, source, mode);
                 }
@@ -1992,38 +2014,7 @@ impl Buffer {
                 COMPOSITE_SENTINEL_FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        let factor = opacity.clamp(0.0, 1.0);
-        for y in 0..layer.height {
-            for x in 0..layer.width {
-                let pixel = layer.pixel(x, y);
-                let scaled = [
-                    pixel[0] * factor,
-                    pixel[1] * factor,
-                    pixel[2] * factor,
-                    pixel[3] * factor,
-                ];
-                if scaled[3] <= 0.0 && mode == crate::BlendMode::Normal {
-                    continue;
-                }
-                let document_x = layer.origin_x + x as i64 * layer.step as i64;
-                let document_y = layer.origin_y + y as i64 * layer.step as i64;
-                let local_x = document_x - self.origin_x;
-                let local_y = document_y - self.origin_y;
-                if local_x < 0 || local_y < 0 {
-                    continue;
-                }
-                let self_step = self.step as i64;
-                if local_x % self_step != 0 || local_y % self_step != 0 {
-                    continue;
-                }
-                let (local_x, local_y) =
-                    ((local_x / self_step) as u32, (local_y / self_step) as u32);
-                if local_x >= self.width || local_y >= self.height {
-                    continue;
-                }
-                self.blend_mode(local_x, local_y, scaled, mode);
-            }
-        }
+        self.composite(layer, mode, opacity);
     }
 }
 
