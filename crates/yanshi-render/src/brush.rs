@@ -378,9 +378,14 @@ pub fn stamp_stroke_configured_on(
         let min_y = origin_y as f64 - max_radius - 1.0;
         let max_x = (origin_x + (buffer.width() as i64 - 1).max(0) * step) as f64 + 1.0 + max_radius + 1.0;
         let max_y = (origin_y + (buffer.height() as i64 - 1).max(0) * step) as f64 + 1.0 + max_radius + 1.0;
+        let effective_spacing = if step > 1 {
+            spacing.max(step as f64 * 0.5)
+        } else {
+            spacing
+        };
         let (visible_stamps, total_stamps) = crate::geometry::dashed_line_clipped(
             &samples,
-            spacing,
+            effective_spacing,
             brush.dash,
             min_x,
             min_y,

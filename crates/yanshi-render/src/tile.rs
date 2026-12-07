@@ -122,10 +122,8 @@ impl Tile {
         );
         debug_assert_eq!(src.len() % 4, 0, "write_row_f32: 长度必须是 4 的倍数");
         let base = ((y * self.size + x0) * 4) as usize;
-        for (offset, value) in self.pixels[base..base + src.len()].iter_mut().zip(src) {
-            *offset = f32_to_f16_bits(*value);
-        }
-        if src.chunks_exact(4).any(|p| p[3] != 0.0) {
+        crate::simd::f32_slice_to_f16_bits_into(src, &mut self.pixels[base..base + src.len()]);
+        if !self.maybe_opaque && src.chunks_exact(4).any(|p| p[3] != 0.0) {
             self.maybe_opaque = true;
         }
     }

@@ -254,30 +254,30 @@ unsafe fn encode_quantized_row_f16c(
     let mut i = 0usize;
     let mut qbuf = [0.0f32; 8];
     let mut has_prev = false;
-    let mut prev_src = [0.0f32; 4];
-    let mut prev_dst = [0u8; 4];
+    let mut v_prev = _mm256_setzero_ps();
+    let mut prev_u64 = 0u64;
+    let bg_u32 = u32::from_ne_bytes(bg_bytes);
+    let bg_u64 = (bg_u32 as u64) | ((bg_u32 as u64) << 32);
 
     if let Some(bg) = bg_linear {
         while i + 8 <= len {
-            let sp = &src[i..i + 8];
-            let p0 = [sp[0], sp[1], sp[2], sp[3]];
-            let p1 = [sp[4], sp[5], sp[6], sp[7]];
-            if has_prev && p0 == prev_src && p1 == prev_src {
-                dst[i..i + 4].copy_from_slice(&prev_dst);
-                dst[i + 4..i + 8].copy_from_slice(&prev_dst);
+            let v = _mm256_loadu_ps(src.as_ptr().add(i));
+            if has_prev && _mm256_movemask_ps(_mm256_cmp_ps(v, v_prev, _CMP_EQ_OQ)) == 0xFF {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, prev_u64);
                 i += 8;
                 continue;
             }
+            let sp = &src[i..i + 8];
+            let p0 = [sp[0], sp[1], sp[2], sp[3]];
+            let p1 = [sp[4], sp[5], sp[6], sp[7]];
             let p0_zero = p0[3] == 0.0 && p0[0] == 0.0 && p0[1] == 0.0 && p0[2] == 0.0;
             let p1_zero = p1[3] == 0.0 && p1[0] == 0.0 && p1[1] == 0.0 && p1[2] == 0.0;
             if p0_zero && p1_zero {
-                dst[i..i + 4].copy_from_slice(&bg_bytes);
-                dst[i + 4..i + 8].copy_from_slice(&bg_bytes);
-                prev_src = p1;
-                prev_dst = bg_bytes;
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, bg_u64);
+                v_prev = _mm256_setzero_ps();
+                prev_u64 = bg_u64;
                 has_prev = true;
             } else {
-                let v = _mm256_loadu_ps(src.as_ptr().add(i));
                 let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
                 let q = _mm256_cvtph_ps(h);
                 _mm256_storeu_ps(qbuf.as_mut_ptr(), q);
@@ -295,8 +295,9 @@ unsafe fn encode_quantized_row_f16c(
                 };
                 dst[i..i + 4].copy_from_slice(&b0);
                 dst[i + 4..i + 8].copy_from_slice(&b1);
-                prev_src = p1;
-                prev_dst = b1;
+                v_prev = _mm256_set_ps(p1[3], p1[2], p1[1], p1[0], p1[3], p1[2], p1[1], p1[0]);
+                let b1_u32 = u32::from_ne_bytes(b1);
+                prev_u64 = (b1_u32 as u64) | ((b1_u32 as u64) << 32);
                 has_prev = true;
             }
             i += 8;
@@ -390,19 +391,28 @@ unsafe fn add_scaled_row_avx2(dst: &mut [f32], src: &[f32], weight: f32) {
 
 /// Convert a slice of `f32` values into IEEE-754 binary16 bit patterns (`u16`).
 /// Uses hardware `AVX + F16C` (`vcvtps2ph`, 8 floats per instruction) on x86_64.
-pub fn f32_slice_to_f16_bits(src: &[f32]) -> Vec<u16> {
-    let mut out = vec![0u16; src.len()];
+/// In-place conversion of `src` (`f32`) into `dst` (`u16` binary16 bit patterns) using AVX+F16C.
+#[inline]
+pub fn f32_slice_to_f16_bits_into(src: &[f32], dst: &mut [u16]) {
+    debug_assert_eq!(src.len(), dst.len());
     #[cfg(target_arch = "x86_64")]
     {
         if has_f16c() && src.len() >= 8 {
-            // SAFETY: runtime AVX + F16C check passed; `out.len() == src.len()`.
-            unsafe { f32_slice_to_f16_bits_f16c(src, &mut out) };
-            return out;
+            // SAFETY: runtime AVX + F16C check passed; `dst.len() == src.len()`.
+            unsafe { f32_slice_to_f16_bits_f16c(src, dst) };
+            return;
         }
     }
-    for (d, &s) in out.iter_mut().zip(src.iter()) {
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
         *d = crate::half::f32_to_f16_bits(s);
     }
+}
+
+/// Convert a slice of `f32` values into IEEE-754 binary16 bit patterns (`u16`).
+/// Uses hardware `AVX + F16C` (`vcvtps2ph`, 8 floats per instruction) on x86_64.
+pub fn f32_slice_to_f16_bits(src: &[f32]) -> Vec<u16> {
+    let mut out = vec![0u16; src.len()];
+    f32_slice_to_f16_bits_into(src, &mut out);
     out
 }
 
