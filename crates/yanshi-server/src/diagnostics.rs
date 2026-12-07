@@ -52,7 +52,7 @@ use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Map, Value};
-use yanshi_core::{ErrorCode, ErrorContext, Result, YanshiError};
+use yanshi_core::Result;
 
 use crate::archive::TarEntry;
 use crate::service::Workspace;
@@ -634,14 +634,7 @@ impl DiagnosticsBundle {
     pub fn zip_with_limit(&self, max_archive_bytes: usize) -> Result<Vec<u8>> {
         let bytes = write_zip(&self.entries)?;
         if bytes.len() > max_archive_bytes {
-            return Err(YanshiError::new(
-                ErrorCode::ResourceExhausted,
-                ErrorContext::detail(format!(
-                    "诊断包 {:#} 字节超过上限 {} 字节 ⇒ 拒绝交出无界归档（请报告：裁剪逻辑没生效）",
-                    bytes.len(),
-                    max_archive_bytes
-                )),
-            ));
+            return Err(crate::tools::err_detail!(ResourceExhausted, format!("诊断包 {:#} 字节超过上限 {} 字节 ⇒ 拒绝交出无界归档（请报告：裁剪逻辑没生效）", bytes.len(), max_archive_bytes )));
         }
         Ok(bytes)
     }
@@ -656,10 +649,7 @@ fn write_zip(entries: &[TarEntry]) -> Result<Vec<u8>> {
     use zip::CompressionMethod;
 
     let to_error = |error: zip::result::ZipError| {
-        YanshiError::new(
-            ErrorCode::Degraded,
-            ErrorContext::detail(format!("打 zip 失败：{error}")),
-        )
+        crate::tools::err_detail!(Degraded, format!("打 zip 失败：{error}"))
     };
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default()
@@ -670,10 +660,7 @@ fn write_zip(entries: &[TarEntry]) -> Result<Vec<u8>> {
             .start_file(entry.path.clone(), options)
             .map_err(to_error)?;
         writer.write_all(&entry.bytes).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::Degraded,
-                ErrorContext::detail(format!("写 zip 内容失败：{error}")),
-            )
+            crate::tools::err_detail!(Degraded, format!("写 zip 内容失败：{error}"))
         })?;
     }
     let cursor = writer.finish().map_err(to_error)?;

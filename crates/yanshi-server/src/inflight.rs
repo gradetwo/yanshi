@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use yanshi_core::{ErrorCode, ErrorContext, YanshiError};
+use yanshi_core::YanshiError;
 
 /// 一个正在运行的变更操作。
 #[derive(Debug)]
@@ -88,16 +88,7 @@ impl InflightOp {
     /// 调用方两次查询之间它**在变大** ⇒ 服务端在动 ✓（报告里最缺的正是这个观察点 ✓）。
     pub fn busy_error(&self, now: i64) -> YanshiError {
         let info = self.info(now);
-        YanshiError::new(
-            ErrorCode::Busy,
-            ErrorContext::detail(format!(
-                "文档 {} 上已有在飞的变更操作 {}（已运行 {} ms）⇒ 这次请求被拒绝 ✓。\
-                 **不要盲目重试** ✗：你无法知道上一次超时的请求是否已经落笔 ✓\
-                 ⇒ 先 `get_inflight` 看它是否还在跑 ✓，或等它结束后核对 `head` 再决定 ✓；\
-                 确实要中止它 ⇒ `cancel_operation` ✓",
-                self.doc_id, self.tool, info.running_ms
-            )),
-        )
+        crate::tools::err_detail!(Busy, format!("文档 {} 上已有在飞的变更操作 {}（已运行 {} ms）⇒ 这次请求被拒绝 ✓。**不要盲目重试** ✗：你无法知道上一次超时的请求是否已经落笔 ✓⇒ 先 `get_inflight` 看它是否还在跑 ✓，或等它结束后核对 `head` 再决定 ✓；确实要中止它 ⇒ `cancel_operation` ✓", self.doc_id, self.tool, info.running_ms ))
         .with_extra("status", serde_json::json!("busy"))
         .with_extra("inflight", serde_json::json!(info))
     }
@@ -105,14 +96,7 @@ impl InflightOp {
     /// **5.7 的 `cancelled` 错误** ✓：带上"是哪个操作、跑了多久" ✓。
     pub fn cancelled_error(&self, now: i64) -> YanshiError {
         let info = self.info(now);
-        YanshiError::new(
-            ErrorCode::Cancelled,
-            ErrorContext::detail(format!(
-                "操作 {} 已被取消（安全点检查，已运行 {} ms）⇒ 不再提交新的原子 ✓。\
-                 已经落下的原子不会自动消失 ⇒ 先核对 `head` 与响应里的 `rolled_back` ✓",
-                self.tool, info.running_ms
-            )),
-        )
+        crate::tools::err_detail!(Cancelled, format!("操作 {} 已被取消（安全点检查，已运行 {} ms）⇒ 不再提交新的原子 ✓。已经落下的原子不会自动消失 ⇒ 先核对 `head` 与响应里的 `rolled_back` ✓", self.tool, info.running_ms ))
         .with_extra("status", serde_json::json!("cancelled"))
         .with_extra("inflight", serde_json::json!(info))
     }

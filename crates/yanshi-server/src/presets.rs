@@ -145,7 +145,7 @@ pub(super) struct ExpandedOp {
 }
 
 fn preset_err(detail: String) -> YanshiError {
-    YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(detail))
+    crate::tools::err_detail!(InvalidArgument, detail)
 }
 
 /// 加载预设库：内置打底；`YANSHI_PRESET_DIR` 若已设置，读其中同名文件按 id 合并
@@ -1155,10 +1155,7 @@ pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     // ---- 第一阶段：全量校验（这一段一个原子都不提交）----
     let state = document_state(ctx)?;
     if !state.layers.contains_key(&layer_id) {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("图层 {layer_id} 不存在")),
-        )
+        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
         .with_layer(layer_id.clone()));
     }
     let alive: BTreeMap<String, &yanshi_core::Object> = state

@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
-use yanshi_core::{AtomId, ErrorCode, ErrorContext, Result, SessionId, YanshiError};
+use yanshi_core::{AtomId, Result, SessionId, YanshiError};
 
 /// Job 标识。
 pub type JobId = String;
@@ -357,22 +357,12 @@ impl JobManager {
 }
 
 fn not_found(id: &str) -> YanshiError {
-    YanshiError::new(
-        ErrorCode::JobNotFound,
-        ErrorContext::detail(format!("job {id} 不存在或已被清理")),
-    )
+    crate::tools::err_detail!(JobNotFound, format!("job {id} 不存在或已被清理"))
     .with_extra("job_id", serde_json::json!(id))
 }
 
 fn invalid_transition(id: &str, from: JobStatus, to: JobStatus) -> YanshiError {
-    YanshiError::new(
-        ErrorCode::JobNotFound,
-        ErrorContext::detail(format!(
-            "job {id} 状态 {} 不能转换为 {}",
-            from.as_str(),
-            to.as_str()
-        )),
-    )
+    crate::tools::err_detail!(JobNotFound, format!("job {id} 状态 {} 不能转换为 {}", from.as_str(), to.as_str() ))
     .with_extra("job_id", serde_json::json!(id))
     .with_extra("status", serde_json::json!(from.as_str()))
 }
@@ -429,10 +419,7 @@ mod tests {
     fn fail_records_error_response_shape() {
         let mut manager = JobManager::new(300);
         let id = manager.submit("inpaint_region", "session:a", 0);
-        let error = YanshiError::new(
-            ErrorCode::Degraded,
-            ErrorContext::detail("本地推理端点不可用"),
-        );
+        let error = crate::tools::err_detail!(Degraded, "本地推理端点不可用");
         manager.fail(&id, &error, 10).unwrap();
         let job = manager.get(&id, 1_000).unwrap();
         let recorded = job.error.unwrap();

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use yanshi_core::blob::{BlobStore, MemoryBlobStore, DELETE_DOCUMENT_BLOB_GRACE_SECONDS};
-use yanshi_core::{Atom, Bbox, ChangesetId, ErrorCode, ErrorContext, Result, Seq, YanshiError};
+use yanshi_core::{Atom, Bbox, ChangesetId, Result, Seq};
 use yanshi_render::thumb::ThumbKind;
 
 use crate::document::{
@@ -487,18 +487,10 @@ fn parse_gimp_palette(text: &str) -> Vec<PaletteColor> {
 /// **解析 Open Colors 那种 JSON** ✓（键 ⇒ 十六进制串 ✓ 或**串数组** ✓）—— 与 `assets/palettes/open-color.json` 一致 ✓。
 fn parse_open_color_json(text: &str) -> Result<Vec<PaletteColor>> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("不是合法 JSON：{error}")),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("不是合法 JSON：{error}"))
     })?;
     let object = value.as_object().ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "JSON 调色板的最外层应当是对象：键是颜色名，值是十六进制色号，或是一串色号",
-            ),
-        )
+        crate::tools::err_detail!(InvalidArgument, "JSON 调色板的最外层应当是对象：键是颜色名，值是十六进制色号，或是一串色号")
     })?;
     let mut colors = Vec::new();
     for (key, entry) in object {
@@ -565,12 +557,7 @@ fn asset_layout(kind: &str) -> Result<(&'static str, &'static [&'static str])> {
         "texture" => ("textures", &["png"] as &[&str]),
         "palette" => ("palettes", &["json", "kpl", "gpl", "txt"] as &[&str]),
         other => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "未知资产种类 {other} ⇒ 可用：brush / texture / palette"
-                )),
-            ))
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("未知资产种类 {other} ⇒ 可用：brush / texture / palette" )))
         }
     })
 }
@@ -655,10 +642,7 @@ fn asset_file_name(name: &str) -> Result<String> {
         || clean.contains('\\')
         || clean.contains("..")
     {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("资产文件名不合法：{name}")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("资产文件名不合法：{name}")));
     }
     Ok(clean.to_string())
 }
@@ -671,10 +655,7 @@ fn read_texture_dir(path: &std::path::Path) -> Result<Vec<(String, u64)>> {
         Err(error) => {
             // **`ErrorCode` 里没有 Io** ✗ ⇒ 读不到用 ReferenceNotFound ✓，
             // 与 `export_project` 读原子日志失败时保持一致 ✓。
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("读不到纹理目录 {}：{error}", path.display())),
-            ));
+            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("读不到纹理目录 {}：{error}", path.display())));
         }
     };
     for entry in entries.flatten() {
@@ -994,10 +975,7 @@ impl Workspace {
     /// **它内部会过 `RenderCodec::encode`** ⇒ 所以调用方**不需要**知道编码格式 ✓
     pub fn put_blob(&mut self, bytes: &[u8]) -> Result<String> {
         let persist = self.persist.as_ref().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail("工作区没有持久化存储 ⇒ 不能写 blob（用 --root 启动才有）"),
-            )
+            crate::tools::err_detail!(PreconditionFailed, "工作区没有持久化存储 ⇒ 不能写 blob（用 --root 启动才有）")
         })?;
         // **★ 不要在这里 encode**（第 1236 轮纠正第 1228 轮的错）
         //   **第 1228 轮我写的**：`let stored = encode_for_storage(bytes); put(&stored)`
@@ -1064,18 +1042,7 @@ impl Workspace {
         // 估算口径 = 模块级 BYTES_PER_ATOM（与 C2 文档预算闸共用一份）。
         let estimate = (unloaded_atoms + loaded_atoms).saturating_mul(BYTES_PER_ATOM);
         if estimate > budget_bytes {
-            return Err(YanshiError::new(
-                ErrorCode::ResourceExhausted,
-                ErrorContext::detail(format!(
-                    "blob_gc 需要把所有文档载入内存来算引用闭包 ⇒ 估算 **{} MB**（{} 个原子 × ≈100 KB/原子）\
-                     超过本服务的上限 **{} MB** ⇒ **已拒绝，进程不会被 OOM 杀掉**。\
-                     出路：① 先 `close_document` 掉不用的文档再跑；② 分阶段跑（关掉一批、跑一次）；\
-                     ③ 真的只需要**计划**时，给 `dry_run:true` 也要走同一条闸（本函数就是它）",
-                    estimate / (1_024 * 1_024),
-                    unloaded_atoms + loaded_atoms,
-                    budget_bytes / (1_024 * 1_024),
-                )),
-            ));
+            return Err(crate::tools::err_detail!(ResourceExhausted, format!("blob_gc 需要把所有文档载入内存来算引用闭包 ⇒ 估算 **{} MB**（{} 个原子 × ≈100 KB/原子）超过本服务的上限 **{} MB** ⇒ **已拒绝，进程不会被 OOM 杀掉**。出路：① 先 `close_document` 掉不用的文档再跑；② 分阶段跑（关掉一批、跑一次）；③ 真的只需要**计划**时，给 `dry_run:true` 也要走同一条闸（本函数就是它）", estimate / (1_024 * 1_024), unloaded_atoms + loaded_atoms, budget_bytes / (1_024 * 1_024), )));
         }
         for doc_id in &known {
             if !self.documents.contains_key(doc_id) {
@@ -1322,10 +1289,7 @@ impl Workspace {
             let text = serde_json::to_string_pretty(&self.preferences(None))
                 .unwrap_or_else(|_| "{}".to_owned());
             std::fs::write(&path, text).map_err(|error| {
-                YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(format!("写不进偏好文件 {}：{error}", path.display())),
-                )
+                crate::tools::err_detail!(PreconditionFailed, format!("写不进偏好文件 {}：{error}", path.display()))
             })?;
         }
         // **同步"钉住的 blob"** ✓（第 301 轮 ✓，A① 的收尾 ✓）：
@@ -1477,36 +1441,18 @@ impl Workspace {
         const MAX_CANVAS_EDGE: u32 = 16_384;
         const MAX_CANVAS_PIXELS: u64 = 1 << 28;
         if spec.width > MAX_CANVAS_EDGE || spec.height > MAX_CANVAS_EDGE {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "画布单边上限 {MAX_CANVAS_EDGE}（请求 {}×{}）⇒ 超过就必然 OOM，所以在这里拒绝",
-                    spec.width, spec.height
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("画布单边上限 {MAX_CANVAS_EDGE}（请求 {}×{}）⇒ 超过就必然 OOM，所以在这里拒绝", spec.width, spec.height )));
         }
         let pixels = u64::from(spec.width).saturating_mul(u64::from(spec.height));
         if pixels > MAX_CANVAS_PIXELS {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "画布总像素上限 {MAX_CANVAS_PIXELS}（请求 {}×{} = {pixels}）⇒ 超过就必然 OOM，所以在这里拒绝",
-                    spec.width, spec.height
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("画布总像素上限 {MAX_CANVAS_PIXELS}（请求 {}×{} = {pixels}）⇒ 超过就必然 OOM，所以在这里拒绝", spec.width, spec.height )));
         }
         if self.documents.contains_key(&doc_id) {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("文档 {doc_id} 已打开")),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 已打开")));
         }
         if let Some(persist) = &self.persist {
             if !persist.load_atoms(&doc_id)?.is_empty() {
-                return Err(YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(format!("文档 {doc_id} 已存在于磁盘")),
-                ));
+                return Err(crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 已存在于磁盘")));
             }
         }
         // **★ C2 预算闸（RSS 修复 paint-rss）：新建也是"装入" ★**：
@@ -1737,20 +1683,7 @@ impl Workspace {
         if status.total_bytes > status.hard_bytes {
             let journal: u64 = status.documents.iter().map(|doc| doc.journal_bytes).sum();
             let retained: u64 = status.documents.iter().map(|doc| doc.retained_bytes).sum();
-            return Err(YanshiError::new(
-                ErrorCode::ResourceExhausted,
-                ErrorContext::detail(format!(
-                    "会话内存量度 {} MB（磁盘原子日志 {} MB＋渲染保留 {} MB，分 {} 份文档）\
-                     超过硬闸上限 {} MB（YANSHI_SESSION_MEMORY_HARD_MB）⇒ 本次提交已拒绝，\
-                     已有工作不受影响。出路：① 先 close_document 掉不用的文档；\
-                     ② 调高 YANSHI_SESSION_MEMORY_HARD_MB；③ 分段后重试",
-                    status.total_bytes / (1_024 * 1_024),
-                    journal / (1_024 * 1_024),
-                    retained / (1_024 * 1_024),
-                    status.documents.len(),
-                    status.hard_bytes / (1_024 * 1_024),
-                )),
-            ));
+            return Err(crate::tools::err_detail!(ResourceExhausted, format!("会话内存量度 {} MB（磁盘原子日志 {} MB＋渲染保留 {} MB，分 {} 份文档）超过硬闸上限 {} MB（YANSHI_SESSION_MEMORY_HARD_MB）⇒ 本次提交已拒绝，已有工作不受影响。出路：① 先 close_document 掉不用的文档；② 调高 YANSHI_SESSION_MEMORY_HARD_MB；③ 分段后重试", status.total_bytes / (1_024 * 1_024), journal / (1_024 * 1_024), retained / (1_024 * 1_024), status.documents.len(), status.hard_bytes / (1_024 * 1_024), )));
         }
         Ok(())
     }
@@ -1780,20 +1713,7 @@ impl Workspace {
             .total_bytes
             .saturating_add(avg.saturating_mul(atom_count as u64));
         if projected > status.hard_bytes {
-            return Err(YanshiError::new(
-                ErrorCode::ResourceExhausted,
-                ErrorContext::detail(format!(
-                    "整批 {} 条原子预估提交后会话内存将达 {} MB（当前 {} MB＋预估增量 {} MB），\
-                     超过硬闸上限 {} MB（YANSHI_SESSION_MEMORY_HARD_MB）⇒ 整批已拒绝，\
-                     一条原子未落盘。出路：① 先 close_document 掉不用的文档；\
-                     ② 调高 YANSHI_SESSION_MEMORY_HARD_MB；③ 拆小批次后重试",
-                    atom_count,
-                    projected / (1_024 * 1_024),
-                    status.total_bytes / (1_024 * 1_024),
-                    projected.saturating_sub(status.total_bytes) / (1_024 * 1_024),
-                    status.hard_bytes / (1_024 * 1_024),
-                )),
-            ));
+            return Err(crate::tools::err_detail!(ResourceExhausted, format!("整批 {} 条原子预估提交后会话内存将达 {} MB（当前 {} MB＋预估增量 {} MB），超过硬闸上限 {} MB（YANSHI_SESSION_MEMORY_HARD_MB）⇒ 整批已拒绝，一条原子未落盘。出路：① 先 close_document 掉不用的文档；② 调高 YANSHI_SESSION_MEMORY_HARD_MB；③ 拆小批次后重试", atom_count, projected / (1_024 * 1_024), status.total_bytes / (1_024 * 1_024), projected.saturating_sub(status.total_bytes) / (1_024 * 1_024), status.hard_bytes / (1_024 * 1_024), )));
         }
         Ok(())
     }
@@ -1895,21 +1815,7 @@ impl Workspace {
                     "内存预算：估算总量超过 YANSHI_DOC_MEMORY_BUDGET_MB 上限",
                 ),
                 None => {
-                    return Err(YanshiError::new(
-                        ErrorCode::ResourceExhausted,
-                        ErrorContext::detail(format!(
-                            "打开文档 {incoming_doc_id} 后已载入文档估算内存将达 {} MB\
-                             （已载入 {} MB + 待载入约 {} MB），超过上限 {} MB\
-                             （YANSHI_DOC_MEMORY_BUDGET_MB），且其余已载入文档都在使用中\
-                             （inflight / 打开的 changeset / transaction）无法卸载\
-                             ⇒ 已拒绝，避免进程被 OOM 杀掉。\
-                             出路：先 close_document 掉不用的文档，或调高预算。",
-                            (loaded_estimate + incoming_estimate) / (1_024 * 1_024),
-                            loaded_estimate / (1_024 * 1_024),
-                            incoming_estimate / (1_024 * 1_024),
-                            budget_bytes / (1_024 * 1_024),
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(ResourceExhausted, format!("打开文档 {incoming_doc_id} 后已载入文档估算内存将达 {} MB（已载入 {} MB + 待载入约 {} MB），超过上限 {} MB（YANSHI_DOC_MEMORY_BUDGET_MB），且其余已载入文档都在使用中（inflight / 打开的 changeset / transaction）无法卸载⇒ 已拒绝，避免进程被 OOM 杀掉。出路：先 close_document 掉不用的文档，或调高预算。", (loaded_estimate + incoming_estimate) / (1_024 * 1_024), loaded_estimate / (1_024 * 1_024), incoming_estimate / (1_024 * 1_024), budget_bytes / (1_024 * 1_024), )));
                 }
             }
         }
@@ -2034,10 +1940,7 @@ impl Workspace {
             // **★ 有快照时尾巴可以是空的** ✗✓：只按 `atoms.is_empty()` 判会把**好文档误报成不存在** ✗
             //   ⇒ 判据是"**既没尾巴、也没快照**" ✓（`§49 之补十六` ✓）。
             if atoms.is_empty() && base.is_none() {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("文档 {doc_id} 不存在")),
-                ));
+                return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 不存在")));
             }
             if timing {
                 mark("before_doc_open");
@@ -2329,10 +2232,7 @@ impl Workspace {
     /// `new_document` 缺陷排查一开始就被它误导 ✓（描述与实现相反，正是本项目最忌讳的一类 ✗）。
     pub fn document_mut(&mut self, doc_id: &str) -> Result<&mut Document> {
         self.documents.get_mut(doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {doc_id} 未打开")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
         })
     }
 
@@ -2394,10 +2294,7 @@ impl Workspace {
             || doc_id.contains('\\')
             || doc_id.contains("..")
         {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("文档 id 不合法：{doc_id:?}")),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("文档 id 不合法：{doc_id:?}")));
         }
         let subscribers = self
             .documents
@@ -2405,21 +2302,13 @@ impl Workspace {
             .map(|document| document.broadcaster().len())
             .unwrap_or(0);
         if subscribers > 0 {
-            return Err(YanshiError::new(
-                ErrorCode::Conflict,
-                ErrorContext::detail(format!(
-                    "文档 {doc_id} 正在使用中（{subscribers} 个实时连接）⇒ 先关掉正在打开它的标签页 / 客户端，再删除"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(Conflict, format!("文档 {doc_id} 正在使用中（{subscribers} 个实时连接）⇒ 先关掉正在打开它的标签页 / 客户端，再删除" )));
         }
         let dir = self.persist.as_ref().map(|persist| persist.doc_dir(doc_id));
         let persisted = dir.as_ref().map(|path| path.exists()).unwrap_or(false);
         let in_memory = self.documents.contains_key(doc_id);
         if !in_memory && !persisted {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {doc_id} 不存在 ⇒ 没有可删除的东西")),
-            ));
+            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 不存在 ⇒ 没有可删除的东西")));
         }
         // **引用计数必须在删之前算** ✗：文档目录一删，它的日志就读不出来了 ✓
         //（`document_blob_roots` 要读它 ✓）。
@@ -2471,13 +2360,7 @@ impl Workspace {
                 // **先删磁盘、再摘内存** ✓：磁盘删失败就**什么都没变** ✓
                 //（反过来的话会留下"内存里没了、磁盘上还在"的半截状态 ✗）。
                 std::fs::remove_dir_all(dir).map_err(|error| {
-                    YanshiError::new(
-                        ErrorCode::PreconditionFailed,
-                        ErrorContext::detail(format!(
-                            "删不掉文档目录 {}：{error} ⇒ 文档保持原样（没有半删状态）",
-                            dir.display()
-                        )),
-                    )
+                    crate::tools::err_detail!(PreconditionFailed, format!("删不掉文档目录 {}：{error} ⇒ 文档保持原样（没有半删状态）", dir.display() ))
                 })?;
             }
         }
@@ -2877,10 +2760,7 @@ impl Workspace {
         doc_id: &str,
     ) -> Result<yanshi_render::region_block::RegionBlockStats> {
         let document = self.document(doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {doc_id} 未打开")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
         })?;
         Ok(document.region_cache_stats())
     }
@@ -3155,18 +3035,10 @@ impl Workspace {
         missing_blob_policy: &str,
     ) -> Result<Value> {
         if !matches!(missing_blob_policy, "error" | "replay_and_heal") {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("missing_blob_policy 只接受 error（默认）或 replay_and_heal"),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "missing_blob_policy 只接受 error（默认）或 replay_and_heal"));
         }
         let Some(persist) = self.persist.clone() else {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(
-                    "工程包导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它",
-                ),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, "工程包导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它"));
         };
         let entries = crate::archive::read_tar(bytes)?;
         let mut atoms_text: Option<String> = None;
@@ -3209,21 +3081,12 @@ impl Workspace {
             // **其余（`BUILD-INFO` / `README.txt`）忽略** ✓ —— 它们是给人看的 ✓，不影响还原 ✓。
         }
         let Some(atoms_text) = atoms_text else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "这不是一个工程包：里面没有 atoms.jsonl ⇒ 实际内容：{}",
-                    names.join(" / ")
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("这不是一个工程包：里面没有 atoms.jsonl ⇒ 实际内容：{}", names.join(" / ") )));
         };
         // **目标 id** ✓：调用方给的优先 ✓，否则用 meta.json 里记的 ✓。
         let meta: Option<DocumentMeta> = match &meta_text {
             Some(text) => Some(serde_json::from_str(text).map_err(|error| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("包里的 meta.json 解析不了：{error}")),
-                )
+                crate::tools::err_detail!(InvalidArgument, format!("包里的 meta.json 解析不了：{error}"))
             })?),
             None => None,
         };
@@ -3231,23 +3094,13 @@ impl Workspace {
             .map(str::to_owned)
             .or_else(|| meta.as_ref().map(|m| m.doc_id.clone()))
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "既没给 doc_id，包里也没有 meta.json ⇒ 无法确定要导入成哪个文档",
-                    ),
-                )
+                crate::tools::err_detail!(InvalidArgument, "既没给 doc_id，包里也没有 meta.json ⇒ 无法确定要导入成哪个文档")
             })?;
         // **只导入、绝不覆盖** ✗（不可逆的事不做 ✓）。
         // 判据与 `new_document` 的"已存在 ⇒ 打开"**共用** [`Workspace::document_exists`] ✓
         //（内存 ✓ 或磁盘 ✓ 都算存在 ✓）—— 两处各写一份必然漂移 ✗。
         if self.document_exists(&doc_id) {
-            return Err(YanshiError::new(
-                ErrorCode::Conflict,
-                ErrorContext::detail(format!(
-                    "文档 {doc_id} 已经存在 ⇒ **不会覆盖** ✗ ⇒ 请换一个 doc_id（或先把它删掉 / 移走 ✓）"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(Conflict, format!("文档 {doc_id} 已经存在 ⇒ **不会覆盖** ✗ ⇒ 请换一个 doc_id（或先把它删掉 / 移走 ✓）" )));
         }
         // **先把 blob 落进内容寻址存储并逐个核对** ✓（不符就整体拒绝 ✓，不留半成品 ✓）。
         //
@@ -3265,24 +3118,10 @@ impl Workspace {
             match blob_encoding.as_deref() {
                 Some(PACKAGE_BLOB_ENCODING) => {}
                 Some(other) => {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "包里的 blobs.encoding 是「{other}」⇒ 这个版本只认「{PACKAGE_BLOB_ENCODING}」\
-                             ⇒ 拒绝导入（硬猜会把坏字节悄悄导入 ✗）"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("包里的 blobs.encoding 是「{other}」⇒ 这个版本只认「{PACKAGE_BLOB_ENCODING}」⇒ 拒绝导入（硬猜会把坏字节悄悄导入 ✗）" )));
                 }
                 None => {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "包里有 {} 个 blob，却没有 blobs.encoding ⇒ 拒绝导入 ✗：\
-                             不猜编码（默认按明文读会把「字节解释错了」变成「看起来导入成功」✗）。\
-                             本版本导出的包一律带 `blobs.encoding: {PACKAGE_BLOB_ENCODING}` ✓",
-                            blobs.len()
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("包里有 {} 个 blob，却没有 blobs.encoding ⇒ 拒绝导入 ✗：不猜编码（默认按明文读会把「字节解释错了」变成「看起来导入成功」✗）。本版本导出的包一律带 `blobs.encoding: {PACKAGE_BLOB_ENCODING}` ✓", blobs.len() )));
                 }
             }
         }
@@ -3290,25 +3129,14 @@ impl Workspace {
         for (hex, blob_bytes) in &blobs {
             let plain: Vec<u8> = if blob_encoding.as_deref() == Some(PACKAGE_BLOB_ENCODING) {
                 yanshi_render::png::zlib_decompress(blob_bytes).ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "工程包里的 blob {hex} 声明是 zlib，但解不开（流坏了或被截断）⇒ 拒绝导入"
-                        )),
-                    )
+                    crate::tools::err_detail!(InvalidArgument, format!("工程包里的 blob {hex} 声明是 zlib，但解不开（流坏了或被截断）⇒ 拒绝导入" ))
                 })?
             } else {
                 blob_bytes.clone()
             };
             let hash = self.store.put(&plain)?;
             if hash.hex().to_ascii_lowercase() != *hex {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "工程包里的 blob 坏了：路径写着 {hex}，但内容的哈希是 {} ⇒ 拒绝导入",
-                        hash.hex()
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("工程包里的 blob 坏了：路径写着 {hex}，但内容的哈希是 {} ⇒ 拒绝导入", hash.hex() )));
             }
             restored += 1;
         }
@@ -3341,12 +3169,7 @@ impl Workspace {
                     })
                     .collect::<Vec<_>>()
                     .join("；");
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!(
-                        "工程包缺有效压平基底 Blob ⇒ 拒绝导入（missing_blob_policy=error）：{list} ⇒ 用 missing_blob_policy=replay_and_heal 从原子日志重放自愈，或经 put_blob 上传 Blob 后重试"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(ReferenceNotFound, format!("工程包缺有效压平基底 Blob ⇒ 拒绝导入（missing_blob_policy=error）：{list} ⇒ 用 missing_blob_policy=replay_and_heal 从原子日志重放自愈，或经 put_blob 上传 Blob 后重试" )));
             }
             let mut healed: Vec<serde_json::Value> = Vec::new();
             let mut replayed_atom_count = 0usize;
@@ -3376,20 +3199,11 @@ impl Workspace {
                     let (w, h, rgba) =
                         temp.render_layer_bake_base(&bake.layer_id, bake.flatten_mask)?;
                     let png = yanshi_render::png::encode_png(w, h, &rgba).ok_or_else(|| {
-                        YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail("导入自愈 PNG 编码失败 ⇒ 拒绝导入"),
-                        )
+                        crate::tools::err_detail!(InvalidArgument, "导入自愈 PNG 编码失败 ⇒ 拒绝导入")
                     })?;
                     let actual_hash = yanshi_core::BlobHash::from_bytes(&png);
                     if actual_hash.to_string() != bake.blob_hash {
-                        return Err(YanshiError::new(
-                            ErrorCode::PreconditionFailed,
-                            ErrorContext::detail(format!(
-                                "导入自愈哈希不一致（strict）：图层 {} bake_seq {} 期望 {}，重建 {} ⇒ 拒绝写入与导入",
-                                bake.layer_id, bake.bake_seq, bake.blob_hash, actual_hash
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(PreconditionFailed, format!("导入自愈哈希不一致（strict）：图层 {} bake_seq {} 期望 {}，重建 {} ⇒ 拒绝写入与导入", bake.layer_id, bake.bake_seq, bake.blob_hash, actual_hash )));
                     }
                     store.put(&png)?;
                     healed.push(serde_json::json!({
@@ -3408,16 +3222,10 @@ impl Workspace {
         // 但导入失败/重试时会指向一个"半写"的日志 ✓ ⇒ 统一在改写前失效 ✓。
         persist.close_journal_handle(&doc_id);
         std::fs::create_dir_all(&dir).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("建不了文档目录 {}：{error}", dir.display())),
-            )
+            crate::tools::err_detail!(PreconditionFailed, format!("建不了文档目录 {}：{error}", dir.display()))
         })?;
         std::fs::write(dir.join("atoms.jsonl"), atoms_text.as_bytes()).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("写不进原子日志：{error}")),
-            )
+            crate::tools::err_detail!(PreconditionFailed, format!("写不进原子日志：{error}"))
         })?;
         if let Some(meta) = &meta {
             // **元数据要写成"这次导入的那个 id"** ✓（第 728 轮；外部审计 S-04）
@@ -3582,20 +3390,12 @@ impl Workspace {
     /// 而**工具**负责把它**列出来**给 MCP 与 Web 用 ✓（能力在工具层 ⇒ 两边同时可用 ✓）。
     pub fn texture_cache_dir(&self, dir: Option<&str>) -> Result<std::path::PathBuf> {
         let Some(persist) = self.persist.as_ref() else {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(
-                    "纹理缓存需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它们",
-                ),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, "纹理缓存需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它们"));
         };
         // **子目录名要挡住路径穿越** ✗（`..` 或绝对路径都不该能指到工作区之外 ✓）。
         let name = dir.unwrap_or("textures");
         if name.is_empty() || name.contains("..") || name.starts_with('/') || name.contains('\\') {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("纹理缓存目录名不合法：{name}")),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("纹理缓存目录名不合法：{name}")));
         }
         Ok(persist.root().join(name))
     }
@@ -3679,43 +3479,22 @@ impl Workspace {
             .map(|(_, ext)| ext.to_ascii_lowercase())
             .unwrap_or_default();
         if !extensions.contains(&extension.as_str()) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{kind} 不接受 .{extension} ⇒ 可用扩展名：{}",
-                    extensions.join(" / ")
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("{kind} 不接受 .{extension} ⇒ 可用扩展名：{}", extensions.join(" / ") )));
         }
         if bytes.is_empty() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{name} 是空文件 ⇒ 没有可导入的内容")),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 是空文件 ⇒ 没有可导入的内容")));
         }
         let dir = self.asset_dir(kind)?;
         std::fs::create_dir_all(&dir).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("建不了资产目录 {}：{error}", dir.display())),
-            )
+            crate::tools::err_detail!(PreconditionFailed, format!("建不了资产目录 {}：{error}", dir.display()))
         })?;
         let target = dir.join(&clean);
         // **默认不许覆盖** ✗：静默覆盖会毁掉用户已有的资产 ✓ ⇒ 要覆盖必须**明说** ✓。
         if target.exists() && !overwrite {
-            return Err(YanshiError::new(
-                ErrorCode::Conflict,
-                ErrorContext::detail(format!(
-                    "{} 已存在 ⇒ 想替换请传 overwrite: true（不会静默覆盖 ✓）",
-                    target.display()
-                )),
-            ));
+            return Err(crate::tools::err_detail!(Conflict, format!("{} 已存在 ⇒ 想替换请传 overwrite: true（不会静默覆盖 ✓）", target.display() )));
         }
         std::fs::write(&target, bytes).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("写不进 {}：{error}", target.display())),
-            )
+            crate::tools::err_detail!(PreconditionFailed, format!("写不进 {}：{error}", target.display()))
         })?;
         let _ = sub;
         Ok(target)
@@ -3757,10 +3536,7 @@ impl Workspace {
             }
             head.join(" / ")
         };
-        Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("找不到 {kind} 「{clean}」⇒ 可用的有：{shown}")),
-        ))
+        Err(crate::tools::err_detail!(ReferenceNotFound, format!("找不到 {kind} 「{clean}」⇒ 可用的有：{shown}")))
     }
 
     /// **读一个调色板的颜色** ✓（`.gpl` / `.kpl` / `.json` ✓）—— **MCP 与 Web 共用这一个入口** ✓。
@@ -3776,10 +3552,7 @@ impl Workspace {
     pub fn palette_colors(&self, name: &str) -> Result<Vec<PaletteColor>> {
         let path = self.resolve_asset("palette", name)?;
         let text = std::fs::read_to_string(&path).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("读不到调色板 {}：{error}", path.display())),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("读不到调色板 {}：{error}", path.display()))
         })?;
         let extension = path
             .extension()
@@ -3789,22 +3562,11 @@ impl Workspace {
             "gpl" | "kpl" => parse_gimp_palette(&text),
             "json" => parse_open_color_json(&text)?,
             other => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "还不支持解析 .{other} ⇒ 目前支持 gpl / kpl / json"
-                    )),
-                ))
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("还不支持解析 .{other} ⇒ 目前支持 gpl / kpl / json" )))
             }
         };
         if colors.is_empty() {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!(
-                    "{} 里没解析出任何颜色 ⇒ 多半不是这两种格式",
-                    path.display()
-                )),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, format!("{} 里没解析出任何颜色 ⇒ 多半不是这两种格式", path.display() )));
         }
         // **不在内核里截断** ✓：截断与"截断了没有"都归**工具层**报 ✓
         // ⇒ 内核只负责"这个文件里有什么" ✓（职责分开 ⇒ 不会出现"截了却没说" ✗）。
@@ -3815,12 +3577,7 @@ impl Workspace {
     pub fn asset_dir(&self, kind: &str) -> Result<std::path::PathBuf> {
         let (sub, _) = asset_layout(kind)?;
         let Some(persist) = self.persist.as_ref() else {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!(
-                    "{kind} 的导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, format!("{kind} 的导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它" )));
         };
         Ok(persist.root().join(sub))
     }
@@ -3860,12 +3617,7 @@ impl Workspace {
         blob_bundle_mode: &str,
     ) -> Result<(Vec<u8>, ExportStats)> {
         if !matches!(blob_bundle_mode, "frontier" | "all_history") {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "blob_bundle_mode 只接受 frontier（默认：完整原子日志 + 当前折叠必需的活跃 Blob）或 all_history（连同被新 Bake 或 Undo 遮蔽的历史 Blob 全量打包）",
-                ),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "blob_bundle_mode 只接受 frontier（默认：完整原子日志 + 当前折叠必需的活跃 Blob）或 all_history（连同被新 Bake 或 Undo 遮蔽的历史 Blob 全量打包）"));
         }
         // **F2：纯内存工作区也能导出工程包** ✓（2026-11-16 实测缺口）。
         //
@@ -3890,10 +3642,7 @@ impl Workspace {
         _e3("start");
         let atoms_text = match &dir {
             Some(dir) => std::fs::read_to_string(dir.join("atoms.jsonl")).map_err(|error| {
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("读不到原子日志 {doc_id}: {error}")),
-                )
+                crate::tools::err_detail!(ReferenceNotFound, format!("读不到原子日志 {doc_id}: {error}"))
             })?,
             // 纯内存：从内存日志逐条序列化（与盘上同一 `to_string` 口径 ✓）。
             None => self.in_memory_atoms_jsonl(doc_id)?,
@@ -4168,10 +3917,7 @@ impl Workspace {
         //  回执与 `BUILD-INFO` 里的 `kept_no_recipe_reasons` 分类计数 ✓，不再需要环境变量 ✗。）
         for hash_text in &wanted {
             let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("日志里有一个不合法的 blob 引用：{hash_text}")),
-                )
+                crate::tools::err_detail!(InvalidArgument, format!("日志里有一个不合法的 blob 引用：{hash_text}"))
             })?;
             // **先判定，再读字节** ✓（第 20 轮 ✓）：这一行原先在**判定之前** ✗
             // ⇒ 即使这张位图随后被**省掉**（`omitted` ✓），也先把**整张位图的字节**
@@ -4296,10 +4042,7 @@ impl Workspace {
             // 无论存储里在不在，都先计入本栏；存储缺失的那部分另由 `missing_derived` 数。
             derived_not_packaged += 1;
             let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("日志里有一个不合法的 tile 引用：{hash_text}")),
-                )
+                crate::tools::err_detail!(InvalidArgument, format!("日志里有一个不合法的 tile 引用：{hash_text}"))
             })?;
             if !store.exists(&hash) {
                 missing_derived += 1;
@@ -4309,12 +4052,7 @@ impl Workspace {
         // tar 字节此刻还没组装（`write_tar` 在后面的 `Ok` 里 ✓）、文件还没写 ✓、
         // CAS 也还没入 ✓ ⇒ 不留半成品包 ✓。只缺派生时照常往下走 ✓。
         if missing_body > 0 {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!(
-                    "工程包缺本体 blob ⇒ 无法导出（missing_body={missing_body}，missing_derived={missing_derived}）⇒ 补齐被引用的本体 blob 再导出；只缺派生 tile 时仍可导出"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("工程包缺本体 blob ⇒ 无法导出（missing_body={missing_body}，missing_derived={missing_derived}）⇒ 补齐被引用的本体 blob 再导出；只缺派生 tile 时仍可导出" )));
         }
         // **机读行（期 2 块 3，D2）**：`verify_package` 的 `omitted≠missing`
         // 判定要读它们 —— `include_bitmaps` 决定「省掉」合不合法，
@@ -4412,10 +4150,7 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     /// 空洞不静默：跳过的 `seq` 会像落盘路径一样写 stderr ✓（不假装日志连续 ✓）。
     fn in_memory_atoms_jsonl(&self, doc_id: &str) -> Result<String> {
         let document = self.documents.get(doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {doc_id} 未打开")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
         })?;
         let head = document.log().head_seq();
         let mut text = String::new();
@@ -4423,10 +4158,7 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             match document.log().by_seq(seq) {
                 Some(atom) => {
                     let line = serde_json::to_string(atom).map_err(|error| {
-                        YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!("原子序列化失败: {error}")),
-                        )
+                        crate::tools::err_detail!(InvalidArgument, format!("原子序列化失败: {error}"))
                     })?;
                     text.push_str(&line);
                     text.push('\n');
@@ -4704,16 +4436,10 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                 // 浅探针：只读 meta.json，不读原子、不折叠 ⇒ 无效/缺失令牌在这里就被拒，
                 // 后面的全量打开只有已认证的请求才能触发。
                 let Some(token) = token else {
-                    return Err(YanshiError::new(
-                        ErrorCode::PermissionDenied,
-                        ErrorContext::detail("缺少 capability token"),
-                    ));
+                    return Err(crate::tools::err_detail!(PermissionDenied, "缺少 capability token"));
                 };
                 if !self.token_known_on_disk(doc_id, token)? {
-                    return Err(YanshiError::new(
-                        ErrorCode::PermissionDenied,
-                        ErrorContext::detail("capability token 无效或已吊销"),
-                    ));
+                    return Err(crate::tools::err_detail!(PermissionDenied, "capability token 无效或已吊销"));
                 }
                 // 令牌确实落过盘 ⇒ 这时才付全量打开的代价。
                 // **如实说边界**：浅探针防的是「**无效令牌免费触发重活**」；
@@ -4722,10 +4448,7 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             }
         }
         let document = self.document(doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {doc_id} 未打开")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
         })?;
         document.authorize(token, transport, fallback_actor)
     }
@@ -4937,10 +4660,7 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     /// 文档摘要 JSON（`get_document` 工具用）。
     pub fn summary_json(&self, doc_id: &str) -> Result<Value> {
         let document = self.document(doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {doc_id} 未打开")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
         })?;
         let state = document.state();
         // **只数"存活"的图层/对象/选区** ✓ —— 折叠层**保留墓碑** ✓（`deleted_by` ✓，
@@ -5078,10 +4798,7 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
 
     pub(crate) fn flush_journal(&mut self, doc_id: &str) -> Result<()> {
         let not_open = || {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {doc_id} 未打开")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
         };
         let head = self
             .documents

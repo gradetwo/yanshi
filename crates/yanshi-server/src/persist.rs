@@ -26,7 +26,7 @@ use std::io::BufRead;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use yanshi_core::blob::FsBlobStore;
-use yanshi_core::{Atom, ErrorCode, ErrorContext, Result, Seq, YanshiError};
+use yanshi_core::{Atom, Result, Seq, YanshiError};
 
 /// 文件存储布局。
 #[derive(Debug, Clone)]
@@ -162,15 +162,7 @@ fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
                         continue;
                     }
                     Some(pid) if process_alive(pid) => {
-                        return Err(YanshiError::new(
-                            ErrorCode::Conflict,
-                            ErrorContext::detail(format!(
-                                "根目录 {} 已被进程 {pid} 占用：同一 root 同一时间只许一个写进程 \
-                                 ⇒ 请先停掉那个进程再开这一个；若那个进程已不存在却还报错，删掉 {} 后重试",
-                                root.display(),
-                                lock_path.display()
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(Conflict, format!("根目录 {} 已被进程 {pid} 占用：同一 root 同一时间只许一个写进程 ⇒ 请先停掉那个进程再开这一个；若那个进程已不存在却还报错，删掉 {} 后重试", root.display(), lock_path.display() )));
                     }
                     _ => {
                         // **死 pid / 空文件 / 读不到**：创建与写 pid 之间有个小窗口 ✓ ⇒
@@ -190,14 +182,7 @@ fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
             Err(error) => return Err(io_error(&lock_path, error)),
         }
     }
-    Err(YanshiError::new(
-        ErrorCode::ResourceExhausted,
-        ErrorContext::detail(format!(
-            "根目录 {} 的写锁多次重试仍抢不到（{}）⇒ 请确认没有另一进程在用这个 root",
-            root.display(),
-            lock_path.display()
-        )),
-    ))
+    Err(crate::tools::err_detail!(ResourceExhausted, format!("根目录 {} 的写锁多次重试仍抢不到（{}）⇒ 请确认没有另一进程在用这个 root", root.display(), lock_path.display() )))
 }
 
 /// 文档元数据（meta.json）。
@@ -367,10 +352,7 @@ impl FileStore {
     /// · 不许以 `-`/`.` 开头（避免掩盖文件）
     pub fn validate_doc_id(doc_id: &str) -> Result<()> {
         let bad = |why: &str| {
-            Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("doc_id {doc_id:?} 不合法：{why}")),
-            ))
+            Err(crate::tools::err_detail!(InvalidArgument, format!("doc_id {doc_id:?} 不合法：{why}")))
         };
         if doc_id.is_empty() {
             return bad("不能为空");
@@ -556,10 +538,7 @@ impl FileStore {
         let path = self.atoms_path(doc_id);
         let mut file = self.journal_handle(doc_id)?;
         let line = serde_json::to_string(atom).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("原子序列化失败: {error}")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("原子序列化失败: {error}"))
             .with_atom(atom.id.clone())
         })?;
         writeln!(file, "{line}").map_err(|error| io_error(&path, error))?;
@@ -705,10 +684,7 @@ impl FileStore {
             if let Some((broken_index, message)) = &broken {
                 // 已经遇到坏行 ⇒ 只要**后面还有内容**，它就是"中间损坏" ⇒ 报错 ✓
                 //（与原来的"坏行不是最后一行就报错"**逐字等价** ✓）。
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("原子日志第 {broken_index} 行损坏: {message}")),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("原子日志第 {broken_index} 行损坏: {message}")));
             }
             match serde_json::from_str::<Atom>(trimmed) {
                 Ok(atom) => atoms.push(atom),
@@ -761,10 +737,7 @@ impl FileStore {
                 continue;
             }
             if let Some((broken_index, message)) = &broken {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("原子日志第 {broken_index} 行损坏: {message}")),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("原子日志第 {broken_index} 行损坏: {message}")));
             }
             match serde_json::from_str::<Atom>(trimmed) {
                 Ok(atom) => {
@@ -785,10 +758,7 @@ impl FileStore {
         fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
         let path = self.meta_path(&meta.doc_id);
         let text = serde_json::to_string_pretty(meta).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("元数据序列化失败: {error}")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("元数据序列化失败: {error}"))
         })?;
         fs::write(&path, text).map_err(|error| io_error(&path, error))?;
         Ok(())
@@ -800,10 +770,7 @@ impl FileStore {
         match fs::read_to_string(&path) {
             Ok(text) => {
                 let meta = serde_json::from_str(&text).map_err(|error| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("元数据解析失败: {error}")),
-                    )
+                    crate::tools::err_detail!(InvalidArgument, format!("元数据解析失败: {error}"))
                 })?;
                 Ok(Some(meta))
             }
@@ -983,10 +950,7 @@ fn push_json_field(out: &mut Vec<u8>, first: &mut bool, name: &str, value_bytes:
 fn assemble_snapshot_bytes(shard_dir: &Path, snapshot: &yanshi_core::Snapshot) -> Result<Vec<u8>> {
     fn to_json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
         serde_json::to_vec(value).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("快照序列化失败: {error}")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("快照序列化失败: {error}"))
         })
     }
     let state = &snapshot.state;
@@ -1253,10 +1217,7 @@ fn object_shard_fingerprint(object: &yanshi_core::Object) -> String {
 }
 
 fn io_error(path: &Path, error: std::io::Error) -> YanshiError {
-    YanshiError::new(
-        ErrorCode::ResourceExhausted,
-        ErrorContext::detail(format!("持久化 IO 失败 {:?}: {error}", path)),
-    )
+    crate::tools::err_detail!(ResourceExhausted, format!("持久化 IO 失败 {:?}: {error}", path))
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ use yanshi_core::{
         MAX_FOLD_WARNINGS,
     },
     Atom, AtomId, AtomKind, AtomLog, Bbox, BlobHash, ChangesetId, CommitContext, DocumentState,
-    ErrorCode, ErrorContext, FoldEngine, HeadBase, IncrementalFolder, Result, Seq, Snapshot,
+    ErrorCode, FoldEngine, HeadBase, IncrementalFolder, Result, Seq, Snapshot,
     SnapshotBase, SnapshotDecision, SnapshotStore, StateAt, YanshiError,
 };
 use yanshi_render::dirty::{plan_dirty_with_log, DirtyKind, DirtySet};
@@ -859,10 +859,7 @@ impl Document {
         let width = self.state.width.max(1);
         let height = self.state.height.max(1);
         TileGrid::new(self.settings.tile_size, width, height).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("非法 tile 边长 {}", self.settings.tile_size)),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("非法 tile 边长 {}", self.settings.tile_size))
         })
     }
 
@@ -1704,12 +1701,7 @@ impl Document {
         self.renderer.set_only_layer(previous);
         let rendered = rendered?;
         if rendered.rgba8.is_empty() {
-            return Err(yanshi_core::YanshiError::new(
-                yanshi_core::ErrorCode::ReferenceNotFound,
-                yanshi_core::ErrorContext::detail(format!(
-                    "图层 {layer_id} 渲染出来是空的 ⇒ 它可能不存在，或它里面什么都没有"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 渲染出来是空的 ⇒ 它可能不存在，或它里面什么都没有" )));
         }
         // **这条出口也带告警** ✓（它同样返回裸像素 ✓）。
         self.note_render_stats(&rendered.stats);
@@ -3002,10 +2994,7 @@ impl Document {
     /// 渲染状态查询（6.7 `get_render_status`）。
     pub fn render_status(&self, atom_id: &str) -> Result<RenderStatus> {
         let atom = self.log.get(atom_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("原子 {atom_id} 不在日志中")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("原子 {atom_id} 不在日志中"))
             .with_atom(atom_id.to_owned())
         })?;
         Ok(RenderStatus {
@@ -3418,7 +3407,7 @@ fn preview_url(hash: &BlobHash) -> String {
 }
 
 fn internal(detail: &str) -> YanshiError {
-    YanshiError::new(ErrorCode::ResourceExhausted, ErrorContext::detail(detail))
+    crate::tools::err_detail!(ResourceExhausted, detail)
 }
 
 /// **把重复的 `seq` 重编号**（第 1505 轮；外部 `§238` 的数据丢失事故）。

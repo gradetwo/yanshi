@@ -14,7 +14,7 @@
 
 // **错误类型与 `Result` 别名都来自 `yanshi_core`** ✓（与 `persist.rs` / `service.rs` 同一行 ✓
 // —— 本模块原本只写不读 ✓，所以从没引过它们 ✓；加读取器就得引 ✓）。
-use yanshi_core::{ErrorCode, ErrorContext, Result, YanshiError};
+use yanshi_core::Result;
 
 /// 一个待写入的文件 ✓（路径 + 内容 ✓）。
 #[derive(Debug, Clone)]
@@ -133,23 +133,12 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
         }
         let computed: u64 = copy.iter().map(|byte| u64::from(*byte)).sum();
         if recorded != computed {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "工程包损坏：第 {} 个文件的校验和不符（记录 {recorded}，实算 {computed}）",
-                    entries.len() + 1
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("工程包损坏：第 {} 个文件的校验和不符（记录 {recorded}，实算 {computed}）", entries.len() + 1 )));
         }
         // ② 名字（可能拆成 prefix + name ✓）
         let typeflag = header[156];
         if matches!(typeflag, b'L' | b'x' | b'g') {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "工程包里用了 GNU 长名 / PAX 扩展 ⇒ 本项目不写也不用它们，拒绝解析（宁可拒绝，也不静默读错）",
-                ),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "工程包里用了 GNU 长名 / PAX 扩展 ⇒ 本项目不写也不用它们，拒绝解析（宁可拒绝，也不静默读错）"));
         }
         let size = parse_octal(&header[124..136])? as usize;
         let name = trim_nul(&header[..100]);
@@ -161,13 +150,7 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
         };
         offset += 512;
         if offset + size > bytes.len() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "工程包被截断：{path} 声明 {size} 字节，但后面只剩 {}",
-                    bytes.len() - offset
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("工程包被截断：{path} 声明 {size} 字节，但后面只剩 {}", bytes.len() - offset )));
         }
         let data = &bytes[offset..offset + size];
         let padding = (512 - size % 512) % 512;
@@ -177,12 +160,7 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
             continue;
         }
         if !matches!(typeflag, 0 | b'0') {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "工程包里有一个不支持的条目类型（typeflag={typeflag}）⇒ 只支持普通文件与目录"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("工程包里有一个不支持的条目类型（typeflag={typeflag}）⇒ 只支持普通文件与目录" )));
         }
         entries.push(TarEntry {
             path,
@@ -190,10 +168,7 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
         });
     }
     if entries.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("这不是一个工程包（里面一个文件都没有）"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "这不是一个工程包（里面一个文件都没有）"));
     }
     Ok(entries)
 }
@@ -206,10 +181,7 @@ fn parse_octal(field: &[u8]) -> Result<u64> {
         return Ok(0);
     }
     u64::from_str_radix(text, 8).map_err(|_| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("工程包头部里有一个不是八进制的字段：{text:?}")),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("工程包头部里有一个不是八进制的字段：{text:?}"))
     })
 }
 

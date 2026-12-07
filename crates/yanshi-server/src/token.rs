@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::fmt::Write as _;
-use yanshi_core::{ActorId, ErrorCode, ErrorContext, Result, SessionId, YanshiError};
+use yanshi_core::{ActorId, Result, SessionId};
 
 /// 令牌长度（十六进制字符数）：64 字符 = 256 bit。
 pub const TOKEN_HEX_LEN: usize = 64;
@@ -66,10 +66,7 @@ impl CapabilityToken {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
         if !valid {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("capability token 必须是 64 位小写十六进制"),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "capability token 必须是 64 位小写十六进制"));
         }
         Ok(Self(text.to_owned()))
     }
@@ -127,13 +124,7 @@ pub fn ensure_doc_scope(authorized: &str, role: Role, wanted: &str) -> Result<()
     if wanted == authorized || role == Role::Owner {
         return Ok(());
     }
-    Err(YanshiError::new(
-        ErrorCode::PermissionDenied,
-        ErrorContext::detail(format!(
-            "本 token 只授权文档「{authorized}」⇒ 跨文档查询／取消在飞操作需要 owner token（请求的是「{wanted}」，当前角色是 {}）",
-            role.as_str()
-        )),
-    ))
+    Err(crate::tools::err_detail!(PermissionDenied, format!("本 token 只授权文档「{authorized}」⇒ 跨文档查询／取消在飞操作需要 owner token（请求的是「{wanted}」，当前角色是 {}）", role.as_str() )))
 }
 
 /// 传输类型：决定鉴权豁免与推送通道分工（6.7 / 12.7）。
@@ -335,19 +326,13 @@ impl TokenAuthority {
             });
         }
         let Some(token) = token else {
-            return Err(YanshiError::new(
-                ErrorCode::PermissionDenied,
-                ErrorContext::detail("缺少 capability token"),
-            ));
+            return Err(crate::tools::err_detail!(PermissionDenied, "缺少 capability token"));
         };
         self.tokens
             .get(&token_digest(token.as_str()))
             .cloned()
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::PermissionDenied,
-                    ErrorContext::detail("capability token 无效或已吊销"),
-                )
+                crate::tools::err_detail!(PermissionDenied, "capability token 无效或已吊销")
             })
     }
 }

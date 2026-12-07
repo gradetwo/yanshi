@@ -56,7 +56,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::Value;
-use yanshi_core::{ErrorCode, ErrorContext, Result, YanshiError};
+use yanshi_core::Result;
 
 /// 一条引用在日志里某次出现时的类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -363,10 +363,7 @@ pub fn verify_package_bytes(
     let entries = crate::archive::read_tar(bytes)?;
     let atoms_entry = entries.iter().find(|entry| entry.path == "atoms.jsonl");
     let Some(atoms_entry) = atoms_entry else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("包里根本没有 atoms.jsonl ⇒ 这不是一个可重放的工程包".to_owned()),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "包里根本没有 atoms.jsonl ⇒ 这不是一个可重放的工程包".to_owned()));
     };
     let atoms_text = String::from_utf8_lossy(&atoms_entry.bytes).into_owned();
     // **引用集按文本口径**（与 `check_package.py` 的 `scanned` 同口径）：
