@@ -72,15 +72,7 @@ fn call_on_with(
 /// `timings` 的字段名（10.1 的附加对象 ✓）。
 ///
 /// **`render_ms` / `png_ms` 是导出路径的两相** ✓（其余工具恒为 0 ✓）；它们**必须在这里** ✓ ——
-/// `other_ms` 是"总时长 − 已量各相" ✓ ⇒ 若把新两相漏在这张表外 ✗，
-/// `sum_of_phases` 就会比 `total_ms` **少掉这两相** ✓ ⇒ ③ 的和式判据当场变红 ✓
-///（这正是"新相加进来、残差要相应缩小"这条约束的判据形式 ✓）。
 ///
-/// **`preview_ms` 同样必须在这张表里** ✗（本轮新增 ✓，同一个理由 ✓）：
-/// 它是落笔路径上"文档级预览 ＋ 响应区域预览"两段墙钟 ✓（带背景层的文档上，
-/// 那个恒定 ~11 s 的固定开销就落在这里 ✓，见 `tests/background_stroke_cost.rs` ✓）。
-/// 漏掉它 ⇒ 这条和式判据立刻红 ✓ —— 那正是它该有的反应 ✓
-/// ⇒ 本轮把数组从 7 个补到 8 个 ✓。
 const PHASES: [&str; 8] = [
     "prep_ms",
     "raster_ms",
@@ -124,10 +116,6 @@ fn sum_of_measured_phases(timings: &Value) -> f64 {
 
 /// **判据（P2）**：写路径响应带 `timings` ✓，且**各相之和 == 报告的总时长** ✓。
 ///
-/// **怎么变红** ✗（两条都实测过 ✓）：
-/// * 去掉附 `timings` 的那两处（`dispatch` 与 `ToolRegistry::call` ✓）⇒ 键缺失 ⇒ 第一条断言失败 ✓；
-/// * 把残差算错（`other_ms` 直接用 `total` 而不是 `total - 已量各相` ✓）⇒
-///   各相之和**大于** `total_ms` ⇒ 第三条断言失败 ✓（实测 sum=2031.8 vs total=1897.7 ✓）。
 #[test]
 fn a_write_response_carries_a_self_consistent_timing_breakdown() {
     let root = temp_dir("timings");
@@ -197,9 +185,7 @@ fn a_write_response_carries_a_self_consistent_timing_breakdown() {
 /// **判据（P1）**：同文档已有在飞变更操作时，**第二个变更请求被拒绝**（`busy` ✓），
 /// 而且**没有被执行** ✓（图层没有真的建出来 ✓）；**只读工具照常** ✓。
 ///
-/// **怎么变红** ✗：
 /// * 把 `ToolRegistry::call` 里的 `begin` 去掉 ⇒ 第二次调用返回 `ok:true` ⇒ 第二条断言失败 ✓；
-/// * 把忙判定写成"别的文档"（例如 `doc_id != ctx.doc_id` ✓）⇒ 同样变红 ✓；
 /// * 把只读工具也拦掉 ⇒ 最后一条断言失败 ✓。
 #[test]
 fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
@@ -267,8 +253,6 @@ fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
 
 /// **判据（P1）**：`get_inflight` 能看到在飞操作 ✓，`cancel_operation` 置位取消标志 ✓。
 ///
-/// **怎么变红** ✗：让 `cancel_operation` 只回 `cancelled:true` 而不真的置位 ✓
-///（例如误用 `info()` 而不调用 `request_cancel()` ✓）⇒ 最后一条断言失败 ✓。
 #[test]
 fn inflight_state_is_observable_and_cancel_is_actually_requested() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -339,13 +323,7 @@ fn a_viewer_cannot_cancel_someone_elses_operation() {
 }
 
 /// **判据（P1）**：取消标志被置位后，`batch` 在**下一个安全点**停手，
-/// 并把它**已经落下的那一批整体回滚** ✓ —— 不留"一半的批次" ✗。
 ///
-/// 批次是：`create_layer(L_first)` ⇒ `cancel_operation`（自己取消自己 ✓，确定性 ✓）
-/// ⇒ `create_layer(L_second)`。第三个子调用之前必须停 ✓，第一个必须被撤销 ✓。
-///
-/// **怎么变红** ✗：去掉 `write_batch` 循环顶部的 `ctx.check_cancelled()` ⇒
-/// 第二个图层真的会被建出来、响应 `ok:true` ⇒ 前两条断言失败 ✓。
 #[test]
 fn a_cancelled_batch_stops_and_rolls_its_changeset_back() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -401,10 +379,7 @@ fn a_cancelled_batch_stops_and_rolls_its_changeset_back() {
 // ---------------------------------------------------------------------------
 
 /// **判据（P1 相关）**：`batch` / `scatter_strokes` 必须说清自己是
-/// **同步做完**还是**把活留到了下一次渲染** ✓。
 ///
-/// **怎么变红** ✗：把 `execution` 字段去掉 ⇒ 第一条断言失败 ✓；
-/// 或永远报 `"synchronous"` ⇒ 推迟那一档失败 ✓。
 #[test]
 fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
     let root = temp_dir("deferred");
@@ -520,30 +495,9 @@ fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
 // ---------------------------------------------------------------------------
 
 /// **判据（导出两相，② + ③）**：一次真实 `export_png` 的报告里
-/// `render_ms` 与 `png_ms` **真的被量到** ✓（不是只多两个恒为 0 的字段 ✗），
-/// 而且**残差不该吞掉几乎全部导出时间** ✓。
 ///
-/// **为什么需要它** ✓（本轮开工时的实测 ✓）：4K / debug 导出（`/tmp/cold4k`、`parrot-4k-bold` ✓）
-/// 的读数是 `total_ms=246176.9` 而 **`other_ms=246176.9`** ✓ —— 渲染与编码全被残差吞掉 ✗
-/// ⇒ 一条读数分不清"慢在渲染"还是"慢在编码" ✗。本判据要能当场抓住这种读数 ✓。
-///
-/// **阈值从哪来** ✓（不是拍的 ✓）：同一台机器上，本测试这份 **800×600 / debug / 内存工作区**
-/// 的导出实测（`--nocapture` 打印在下面 ✓）：
 /// `total_ms=1027.474`、`render_ms=755.328`、`png_ms=271.845`、`other_ms=0.294`
-/// ⇒ `render+png` 占 **99.97%** ✓、残差占 **0.03%** ✓；而**旧代码**下这两相是 0 ✗
-///（占 0% ✓、残差占 100% ✗）。
-/// ⇒ 阈值取 **0.5** 是"比实测低 ~50 个百分点"的**保守线** ✓：
-/// 它抓得住"两相没被量到"（0% ✗）与"两相被别的开销盖过一半以上"（<50% ✗）✓，
-/// 抓不住"渲染与编码**之间**的比例是否合理" ✓（那不在本判据的目的内 ✓，
-/// 比例要由读数的人按 4K 实测判断 ✓）。
 ///
-/// **怎么变红** ✗（两条都实测过 ✓，且是**直接**跑本测试文件 ✓）：
-/// * 去掉 `write_export_png` 里的 `ctx.time(Phase::Render, …)` 与 `Phase::Png` ⇒
-///   两相为 0.0 ⇒ ①②③ 全红 ✓（旧读数 `other_ms == total_ms` 正是这一条要抓的 ✓）；
-/// * 把 `report()` 里的 `other_us` 写回 `total_us`（残差不减已量各相 ✓）⇒
-///   各相之和大于总时长 ⇒ 既有判据红 ✓ **且**本判据的 ③ 红 ✓
-///   （实测 `other` 占比 = 1，而 `render_ms/png_ms` 仍非零 ⇒ ② 反而绿 ✓ ——
-///   这正是判据 ③ 相对判据 ② 的独立覆盖：盯住残差字段本身算错 ✓）。
 #[test]
 fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
     const MIN_RENDER_PLUS_PNG_SHARE: f64 = 0.5;
@@ -631,9 +585,6 @@ fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
 
 /// **真实 4K 导出的读数探针**（**默认 ignore** ✓，只在有真实工程时手动跑 ✓）。
 ///
-/// 与 `coldstart_measure.rs` 同规矩 ✓：**只打印读数、不设性能门槛** ✓
-///（数字随机器与构建档变化 ✓ ⇒ 不做断言 ✓，只断言调用成功 ✓）。
-///
 /// 用法：
 /// ```text
 /// YANSHI_COLD_DOC_ROOT=/tmp/cold4k YANSHI_COLD_DOC_ID=parrot-4k-bold \
@@ -641,8 +592,6 @@ fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
 ///     measure_real_4k_export_timings -- --ignored --nocapture
 /// ```
 ///
-/// **为什么留这枚探针** ✓：本轮的验收读数（4K / debug / 3840×2160 ✓）就是它跑出来的 ✓
-/// ⇒ 下次有人报"导出慢"时可以直接重跑同一份读数 ✓，而不必再从外部反推 ✓。
 #[test]
 #[ignore = "需要真实 4K 工程（约 4 分钟 / debug），手动运行"]
 fn measure_real_4k_export_timings() {

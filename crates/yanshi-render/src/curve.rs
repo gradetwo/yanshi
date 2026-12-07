@@ -70,7 +70,6 @@ impl PartialEq for Curve {
 /// - 割线斜率 `δ_k = (y_{k+1} − y_k) / h_k`，先钳到 ±1e4：去重后 `h_k` 仍可极小，
 ///   不钳会让 δ 爆大并在调和平均里传播 Inf / NaN。
 /// - 端点取单侧割线：`m_0 = δ_0`、`m_{n−1} = δ_{n−2}`。
-/// - 内点：相邻割线异号或任一为 0 ⇒ `m_k = 0`（局部极值处导数为零是保单调的关键）；
 ///   否则用 Fritsch–Butland 调和平均 `m_k = (w1 + w2) / (w1/δ_{k−1} + w2/δ_k)`，
 ///   其中 `w1 = 2h_k + h_{k−1}`、`w2 = h_k + 2h_{k−1}`（`h` 为相邻区间宽）。
 /// - N=2 时 `m_0 = m_1 = δ_0`，Hermite 退化为直线。
@@ -156,8 +155,6 @@ impl Curve {
 
     /// 求值：Fritsch–Carlson 单调三次插值（PCHIP）。
     ///
-    /// - `t <=` 首点 `t` ⇒ 首点值；`t >=` 末点 `t` ⇒ 末点值；
-    /// - `t` 非有限（NaN / ±Inf）⇒ 首点值；
     /// - 返回值 clamp 到 `0..1`，且不越出所在区间两端控制点的值域（零过冲）；
     /// - N=2 走线性公式，与 PCHIP 前的历史实现逐位一致。
     pub fn eval(&self, t: f32) -> f32 {
@@ -251,7 +248,6 @@ pub struct StrokeCurves {
     /// 流量曲线（progress 驱动）：逐 stamp 调制 `BrushSpec::flow`（乘子）。
     pub flow: Curve,
     /// 间距曲线（progress 驱动）：逐 stamp 调制采样步长（乘子，1 = 原间距，
-    /// 越小越密；曲线值域 0..1 ⇒ 只能加密、不能稀疏，与其余曲线的口径一致）。
     pub spacing: Curve,
 }
 
@@ -301,16 +297,6 @@ impl StrokeCurves {
 
     /// 把**尺寸与不透明度曲线**作用到基础半径/alpha 上，采样参数是**笔迹进度** ✓。
     ///
-    /// **为什么需要这个入口（设计未规定，此处记录选择 ✓）**：
-    /// README 说这些曲线用于"塑造笔触" ✓，而子 agent 实测：用文档推荐的
-    /// `points: [[x, y], …]` 形式时（每点压力默认 1.0 ✓），[`Self::modulate`] 会把曲线一律
-    /// 采样在 `curve(1)` ✗ ⇒ 一条写了 `size_curve: [[0,1],[0.5,0.5],[1,0.1]]` 的"锥形"笔迹
-    /// 画出来是**等宽**的 ✓（实测 40px 笔刷得到均匀 4px 色带 ✓）。
-    ///
-    /// 因此明确区分两个输入 ✓：
-    /// * **进度 `progress ∈ [0,1]`** ⇒ 驱动 `size_curve` / `opacity_curve` ✓（"沿笔迹塑形" ✓）；
-    /// * **压力 `pressure ∈ [0,1]`** ⇒ 驱动 `pressure_curve` ✓，并作为 `pressure_size` /
-    ///   `min_size_ratio` 的输入（由调用方施加 ✓，两条盖章路径**必须一致** ✓）。
     pub fn modulate_shape(&self, base_radius: f64, base_alpha: f32, progress: f64) -> (f64, f32) {
         let t = if progress.is_finite() {
             progress.clamp(0.0, 1.0) as f32

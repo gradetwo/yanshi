@@ -119,7 +119,6 @@ pub fn url_scheme(text: &str) -> Option<&str> {
 }
 
 /// 三来源互斥判定（设计 4.2 定版）：`given` 是本次实际给了的来源名
-/// （如 `["path", "data_base64"]`），多于一个 ⇒ `InvalidArgument`，
 /// 文案逐项列出给了哪些、只能给一个。不存在「谁优先」——同给就是错。
 pub fn check_exclusive(given: &[&str]) -> Result<()> {
     if given.len() > 1 {
@@ -138,7 +137,6 @@ pub fn check_size(what: &str, len: usize, cap: usize) -> Result<()> {
 }
 
 /// 解析 `data_base64` 参数：纯 base64 正文（设计 4.2：不带 `data:` 前缀，
-/// 带了明确报错并指明去掉前缀）；解码失败 ⇒ `InvalidArgument` 并说清原因。
 /// 解出的字节同样过体积上限。
 pub fn decode_base64_param(args: &Value, key: &str, cap: usize) -> Result<Option<Vec<u8>>> {
     let Some(text) = args.get(key).and_then(Value::as_str) else {
@@ -156,7 +154,6 @@ pub fn decode_base64_param(args: &Value, key: &str, cap: usize) -> Result<Option
 
 /// 本地路径解析（设计 4.4：沿用 `put_blob` 第 1230/1232 轮已落地的沙箱，
 /// 本函数是那套口径的唯一实现，`put_blob` 与后续工具共用）：
-/// 拒 `..` 组件 ⇒ canonicalize ⇒ 必须落在工作区 root 之内 ⇒ 读字节并过上限。
 /// 相对路径相对 root 解析（工具文档口径：相对 --root），不相对进程 CWD——
 /// 否则 root 内的文件读不到、CWD 下的同名文件会被误读（2026-10-23 实测缺陷）。
 /// 无 root 的工作区不支持 path 形态，明确报错（不静默回退到别处读）。
@@ -222,7 +219,6 @@ pub fn detect_format(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// `Content-Type` 与 magic 实测是否相符（设计 4.3）：声明 `image/png` 而
-/// 实测 jpeg ⇒ 不符（以实测为准）；声明 `application/octet-stream` 不参与比对。
 fn content_type_mismatch(content_type: Option<&str>, detected: Option<&str>) -> bool {
     let Some(ct) = content_type else {
         return false;
@@ -341,8 +337,6 @@ fn url_host_port(url: &str) -> Option<(String, u16)> {
 
 /// 拉取前校验目标主机 ✓：解析出的**任何**地址落在私网/环回/链路本地 ⇒ 拒绝 ✓。
 ///
-/// **每一跳都调** ✓（重定向到内网同样挡住 ✓）。解析后再连接仍有 DNS rebinding 的时间窗 ✗，
-/// 但本仓的 URL 入口需要编辑器令牌 ✓，这一层是纵深防御（审计 M-1 的建议口径 ✓）。
 fn ensure_public_fetch_target(url: &str) -> Result<()> {
     if allow_private_url_fetch() {
         return Ok(());

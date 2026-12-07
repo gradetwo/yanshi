@@ -123,8 +123,6 @@ const WB_MIN_CANDIDATES: usize = 100;
 /// 教训的制度化，不随重设计废止；阈值 0.84 由阶段 2 复核。
 const WB_SATURATION_EDGE: f32 = 0.84;
 /// C1 阶段 1（S1+S2）：锚点集质量门——锚点召回率低于此值 ⇒ 置信 low
-/// （定值，C1 阶段 3 标定：0.4 使 forest 满权重 ⇒ ΔT 0.160 出带；
-/// 0.6 使 bathroom 召回 0.5695 < 0.6 且饱和 ⇒ 整组跳过）。
 const WB_ANCHOR_MIN_INLIER_RATIO: f32 = 0.5;
 /// C1 阶段 1（S1+S2）：锚点集质量门——色度散布（MAD）高于此值 ⇒
 /// 置信 low（定值，C1 阶段 3 标定：落在 beamcreek 0.1225 与
@@ -524,7 +522,6 @@ fn estimate_exposure(stats: &ImageStats, scene: &SceneFlags) -> (f32, Confidence
 }
 
 /// 色阶估计：曝光缩放后的黑/白点。百分位是单调变换下的分位数（显示
-/// 编码单调 ⇒ 显示 p0.2 = 编码(线性 p0.2)），故直接用线性 p0.2/p99.8
 /// × 2^ev、不必重排样本；钳制与中性/钉死判定仍在线性域做（端点物理
 /// 位置与旧口径一致），**发射时才编码成显示值**（期 2 A1：内核 levels
 /// 已改显示口径，auto 须发显示值，否则黑点会被再压约 12×）。
@@ -735,7 +732,6 @@ fn wb_gains_from_anchor_chroma(chroma_median: [f32; 2]) -> [f32; 3] {
 /// 增益反解走分轴 `invert_wb_gains`：T 只看 R/B 比、Ti 只看 G/√(RB) 比，
 /// 各轴独立（阶段 1 的联合 Gauss–Newton 修正已取消，见该函数注）。
 /// 置信分轴（S3）：锚点集质量（数 / 召回率 / 散布）是两轴共用的证据，
-/// 质量低 ⇒ 两轴各收缩 0.5；G2 饱和是逐轴的证据，饱和轴收缩 0.25、
 /// 另一轴不受影响；舞台收缩逐轴取更小者。组置信 high 当且仅当质量好且
 /// 两轴皆未饱和。
 /// 置信重定义（取代现行三量触发）：锚点数 < 100 / 召回率低 / 散布大 ⇒ low；
@@ -918,7 +914,6 @@ fn estimate_color(stats: &ImageStats, scene: &SceneFlags) -> (f32, f32, String) 
 /// 细节估计：clarity（微对比 E 对目标 E*）、texture（高频比对目标
 /// R*），同式 clamp；去雾（暗通道均值）挂本组。
 /// 返回 (clarity, texture, dehaze, rationale)；clarity/texture 为 None
-/// 时表示画面近乎平坦 ⇒ 该两项跳过（去雾仍可独立落成）。
 fn estimate_detail(
     stats: &ImageStats,
     scene: &SceneFlags,
@@ -1002,7 +997,6 @@ struct SharpenEstimate {
 
 /// 降噪与锐化估计（σ̂ + ISO 先验）。
 /// 返回 (denoise, sharpen, rationale)；denoise 为 None ⇒ 降噪对象
-/// 跳过（σ̂ 与 ISO 皆无）；sharpen 为 None ⇒ 锐化对象跳过
 /// （σ̂ > 0.28 时锐化只会放大噪声）。
 fn estimate_noise(
     inputs: &EstimateInputs,
@@ -1490,7 +1484,6 @@ fn resolve_default_layer(state: &yanshi_core::DocumentState) -> Result<String> {
 }
 
 /// 目标层 ISO 先验：该层 alive `raster_patch` 对象的
-/// `data["raw_meta"]["iso"]`（首个可读到的正整数；无 ⇒ None）。
 fn resolve_iso(state: &yanshi_core::DocumentState, layer_id: &str) -> Option<u32> {
     for object in state.alive_objects() {
         if object.layer_id != layer_id || object.object_type != ObjectType::RasterPatch {
@@ -2242,7 +2235,6 @@ mod tests {
     }
 
     /// 色阶取曝光缩放后百分位：同一统计、两个 ev ⇒ 黑白点跟着动
-    /// （变异：色阶用缩放前百分位 ⇒ 两组相同 ⇒ 红）。
     /// 期 2 A1 改写：发射的是**显示值**（线性百分位编码后发出）——
     /// ev=0：线性黑 0.02 → 显示 0.1517、白 0.9 → 0.9547；
     /// ev=1：线性黑 0.04 → 显示 0.2209、白钳 1.0。
@@ -2282,8 +2274,6 @@ mod tests {
     /// [1.1073, 0.9966, 0.9060] 的分轴反解为 (T, Ti) ≈ (0.286, 0.017)，
     /// 联合反解在此目标上给出 (0.288, 0.037)（Ti 被共模残差拖带
     /// +0.020），故精确值断言同时是分轴/联合的判别器。
-    /// （变异：改回联合反解 ⇒ Ti ≈ 0.037 ⇒ 红；T 公式系数 0.35 改
-    /// 0.30 ⇒ T ≈ 0.333 ⇒ 红。）
     #[test]
     fn wb_inversion_reproduces_kernel_gains() {
         let target = [1.1073f32, 0.9966, 0.9060];
@@ -2318,7 +2308,6 @@ mod tests {
     /// 见 `estimate_wb`；本测试由 `wb_log_chromaticity_trigger_shrinks`
     /// 改写，口径变更记入提交说明，不许静默放宽）。
     /// 对照组（散布 0）应 high + 全额；触发组（散布 0.3 > 0.15 门）
-    /// 应 low + 权重 0.5（变异：散布门被删 ⇒ 触发组 high ⇒ 红）。
     #[test]
     fn wb_anchor_quality_trigger_shrinks() {
         // 锚点色度中位 (0, ln 0.8)：目标增益 [0.928, 0.928, 1.161]，
@@ -2355,8 +2344,6 @@ mod tests {
     }
 
     /// 场景收缩无隐藏台阶：同置信域内统计微扰 ⇒ 曝光输出微扰
-    /// （变异：任一硬跳过被塞进非单色场景 ⇒ 第二组输出跳变 ⇒ 红）；
-    /// 单色 ⇒ 白平衡跳过且原因非空（设计保留的唯一硬跳过）。
     #[test]
     fn scene_shrinkage_no_hidden_steps() {
         let scene = SceneFlags::default();
@@ -2404,7 +2391,6 @@ mod tests {
     }
 
     /// 饱和度底稿修正：S̄=0.55 时 saturation 应为 1.0 + 负向修正
-    /// （0.928），不是底稿的 −0.072（变异：丢 +1.0 ⇒ 负值 ⇒ 红，
     /// 且负值过不了 validate_effect 的 [0, 8] 域）。
     #[test]
     fn saturation_is_multiplier_not_delta() {
@@ -2420,7 +2406,6 @@ mod tests {
     }
 
     /// 细节公式形：E 低于目标 ⇒ clarity 为正且在域内；E 高于目标
-    /// ⇒ clarity 为负；平坦 ⇒ clarity/texture 跳过（plan 层断言）。
     #[test]
     fn detail_formula_shape() {
         let low_e = stats_with(|stats| {
@@ -2567,9 +2552,7 @@ mod tests {
     }
 
     /// T_mid 标定（C5-6）：01244 实测数（P50=0.0438、P99.5=0.2612、
-    /// P99=0.25，宽亮区锚 P99.5）⇒ 中位分支 0.09/0.0438=2.055 ⇒
     /// ev=1.039（旧 T_mid 0.12 时为 1.453，过曝 0.8 档；变异：T_mid
-    /// 改回 0.12 ⇒ 1.453 ⇒ 红）。
     #[test]
     fn t_mid_recalibrated_mid_branch() {
         let stats = stats_with(|stats| {
@@ -2586,8 +2569,6 @@ mod tests {
 
     /// 去雾上限止血（C3/A-04）：01242 实测 dark_mean=0.224 ⇒ 均值公式
     /// (0.224−0.04)×1.2=0.221，钳到上限 0.15（旧上限 0.45 时放任 0.221，
-    /// 金 0.03；A-04 的 0.421 同理不可再现。变异：上限改回 0.45 ⇒
-    /// 0.221 ⇒ 红）；colorcast 实测 dark_mean=0.072 ⇒ 0.0384，上限下
     /// 不着——回测 road 门全靠该值在撑（金配方该处用分区 WB），本期不
     /// 动触发只压上限正是为此。触发改看 dark_p10 的重设计推迟到期 4
     /// （与 C1 WB 同批，见常量注释与 p3a-DESIGN.md）。
@@ -2627,8 +2608,6 @@ mod tests {
     }
 
     /// 暖调豁免（A-05）：S̄=0.55 且暖色相占多数 ⇒ saturation 留 1.0；
-    /// 同 S̄ 但主导冷色相 ⇒ 仍按原式回落 0.928（变异：豁免被删 ⇒ 暖调组
-    /// 也给 0.928 ⇒ 红）。
     #[test]
     fn warm_exemption_skips_saturation_cut() {
         let warm = stats_with(|stats| {
@@ -2659,9 +2638,7 @@ mod tests {
     /// [0.0018, 0.0015, 0.0009] 的 (u, v) = (ln 1.2, ln 0.6) ≈
     /// (0.182, −0.511)，反解双顶钳制边 (−0.850, 0.765)）+ 锚点集过小
     /// ⇒ 质量低 + 饱和 ⇒ 跳过整组，reason 点名 G2 与锚点事实；`plan_auto`
-    /// 的 skipped 项须原样带出该 reason（变异：跳过被删 ⇒ 落成 ⇒ 红；
     /// G2 门被删 ⇒ 质量低单触 low + 0.5 落成 ⇒ 红；小锚点门被删 ⇒
-    /// G2 单触 low + 0.25 落成 ⇒ 红）。
     /// 口径变更（记入提交说明）：G1 的 0.005 锚点下限已由信号带下沿
     /// 接替（§6.5 复核），本测试的"双触"现为"锚点质量低 + G2 饱和"。
     #[test]
@@ -2718,9 +2695,6 @@ mod tests {
     }
 
     /// 护栏 §6.4-2：锚点质量好 + 反解双顶钳制边 ⇒ G2 单触 ⇒ 强制
-    /// low + 权重 0.25，rationale 点名 G2（变异：G2 门被删 ⇒ high +
-    /// (−0.850, 0.850) 全额落成 ⇒ 红；权重 0.25 被改回 0.5 ⇒
-    /// (−0.425, 0.425) ⇒ 红）。
     #[test]
     fn wb_guardrail_clamp_only_forces_low_quarter_weight() {
         // 锚点色度中位 (0, ln 0.3)：几何均值归一 ⇒ 目标增益
@@ -2796,8 +2770,6 @@ mod tests {
     /// 锚点质量低（护栏 0.5）+ 舞台低（0.2）⇒ 0.2；G2 + 锚点质量低
     /// ⇒ 护栏跳过整组（§6.3 G1+G2 组合处置的新锚点形态——反解已饱和
     /// 且锚点不可信时任何落成值都是错的）。
-    /// （变异：取更小者被改成只取护栏 ⇒ 第二组给 0.5 ⇒ 红；被改成
-    /// 只取舞台 ⇒ 第一组给 0.5 ⇒ 红；跳过被删 ⇒ 第三组落成 ⇒ 红。）
     #[test]
     fn wb_guardrail_stage_takes_min_weight() {
         let stats = stats_with(|stats| {
@@ -2851,12 +2823,9 @@ mod tests {
     }
 
     /// R5 `wb_sodium_no_clamp_high_confidence`：钠灯合成统计（B 锚点
-    /// ≈0、目标 B 增益 ≈7.4×）⇒ 不以 high 置信顶到钳制边落成。
     /// 两档（皆为合格）：(A) 统计层诚实路径——钠灯像素过不了 Planck
     /// 门，锚点集为空 ⇒ `wb_no_neutral_anchor` 跳过（D-WB3）；
     /// (B) 估计层应力——锚点色度中位 (0, ln 0.05) 迫使反解双顶钳制边
-    /// ⇒ low + 权重 0.25 落成，rationale 点名 G2 饱和
-    /// （变异：去掉饱和检测 ⇒ (B) high + (−0.850, 0.850) 全额 ⇒ 红；
     /// 去掉空锚点跳过 ⇒ (A) 落成 ⇒ 红）。
     #[test]
     fn wb_sodium_no_clamp_high_confidence() {
@@ -2904,7 +2873,6 @@ mod tests {
     /// rationale 里点名，不能静默跳变。单色跳过部分沿用既有断言
     /// `scene_shrinkage_no_hidden_steps`，此处不重复。
     /// 口径变更（记入提交说明）：旧"G1 下限"显式台阶现为"锚点数 100 门"。
-    /// （变异：估计值改成常量 ⇒ 两组输出相同 ⇒ 红；门触发不点名 ⇒
     /// 第二组 rationale 无"锚点质量低" ⇒ 红。）
     #[test]
     fn wb_confidence_uses_anchor_set() {
@@ -2991,13 +2959,10 @@ mod tests {
     // 落地删除，不留 `todo!` 占位。
 
     /// R6 `wb_decoupled_axes`（C1 阶段 2，S3 落地）：合成锚点（R/B 证据
-    /// 足、G 证据缺）⇒ T 轴正常落成、Ti 轴精确为 0 且 rationale 分轴写明。
     /// 锚点 (u, v) = (0.2, −0.2)：u + v = 0 ⇒ 无 G 方向偏色（目标增益
     /// G/√(RB) = 1）；分轴反解 T ≈ −0.564、Ti = 0。阶段 1 的联合反解
     /// 在此锚点上给出 Ti ≈ +0.089（Gauss–Newton 步把共模残差倒进 Ti），
     /// 是 T→Ti 的拖带；分轴反解消除它。
-    /// （变异：改回联合反解 ⇒ Ti ≈ 0.089 ⇒ 红；T 公式改回 (R−B)/0.7
-    /// 初值 ⇒ T ≈ −0.575 ⇒ 红。）
     #[test]
     fn wb_decoupled_axes_r6() {
         let stats = stats_with(|stats| {
@@ -3033,8 +2998,6 @@ mod tests {
     /// 落成——一轴饱和不拖带另一轴（阶段 1 的共享权重会把 Ti 也压到
     /// 0.25）。锚点 (u, v) = (0.2468, −0.3668)：R/B 比迫使 T 顶到
     /// −0.85，G/√(RB) 比给出 Ti ≈ 0.200。
-    /// （变异：权重改回共享 ⇒ Ti = 0.05 ⇒ 红；饱和检测改回整组 ⇒
-    /// Ti 也 0.25 ⇒ 红。）
     #[test]
     fn wb_decoupled_axes_single_axis_saturation() {
         let stats = stats_with(|stats| {
@@ -3070,9 +3033,6 @@ mod tests {
     /// 偏差随 |Ti| 增大而增大——这是分轴的已知代价，不是 bug）。
     /// 合成统计经 `estimate_wb` 全程（锚点中位 → 目标增益 → 分轴反解 →
     /// 权重），两档的反解皆未饱和、质量好，权重 1.0 不掩盖偏差。
-    /// （变异：T 公式系数 0.35 改 0.30 ⇒ 温和档 T 偏差在 (0.25, 0.25)
-    /// 处达 0.031 ⇒ 红；Ti 公式系数 0.15 改 0.10 ⇒ 温和档 Ti 偏差
-    /// 达 0.107 ⇒ 红；偏差界放宽到 0.1 ⇒ 极值档不再钉住实测值 ⇒ 红。）
     #[test]
     fn wb_synthetic_bias_decoupled() {
         // 已知 (T0, Ti0) 的内核增益 → 锚点色度中位 (u, v) 的逆映射：
@@ -3143,9 +3103,7 @@ mod tests {
     }
 
     /// p3b-2 tone：shadows 触发用曝光前 p25（解耦）。合成：linear_p25
-    /// =0.015、ev=1.0 ⇒ 曝光前显示 p25=0.128 < 0.16 < 曝光后 0.190，
     /// 旧公式（曝光后）给 0，新公式给 (0.16−0.128)/0.16×0.3≈0.0593。
-    /// 变异：触发改回曝光后 p25 ⇒ shadows=0 ⇒ 红。
     #[test]
     fn tone_shadows_uses_pre_exposure_p25() {
         let stats = stats_with(|stats| {
@@ -3165,10 +3123,6 @@ mod tests {
     }
 
     /// p3b-2 tone：highlights 审美压基底 −0.25 + clip 分档附加。
-    /// clip=0 ⇒ −0.25（金亮而不爆也压）；clip=0.01 ⇒ −0.30；
-    /// clip=0.0725 ⇒ −0.45；夜景 ⇒ 0（clip 再大也归零）。
-    /// 变异：基底删掉 ⇒ clip=0 时 highlights=0 ⇒ 红；分档改回
-    /// 旧档位（−0.3/−0.18）⇒ clip=0.0725 时 −0.3 ≠ −0.45 ⇒ 红。
     #[test]
     fn tone_highlights_aesthetic_base_and_clip_tiers() {
         let no_scene = SceneFlags::default();
@@ -3214,7 +3168,6 @@ mod tests {
     /// 欠曝（p25=0.00381、clip=0）：L=0.0194、C=0.045；过曝
     /// （p25=0.009638、clip=0.0725）：L=0.0390、C=0.1527。
     /// 另断关系：y 单调增、y(0.25)>0.25（暗 lift）、y(1)<1（顶压）。
-    /// 变异：L/C 公式常量化 ⇒ 控制点 y 偏离 ⇒ 红。
     #[test]
     fn curves_rgb_lift_and_top_formula() {
         let under = stats_with(|stats| {
@@ -3272,10 +3225,6 @@ mod tests {
     }
 
     /// p3b-2 C4：逐通道顶端门限与下拉。过曝 channel_clip_high
-    /// [0.0832, 0.0733, 0.0987] ⇒ r D=0.0915、b D=0.1086（G 通道
-    /// 不发——金 r/b 顶端下拉，G 恒等）；全通道 clip ≤ 0.02 ⇒ 不发。
-    /// 变异：门限 0.02 改 0 ⇒ 全通道都发 ⇒ 红；系数 1.1 改 1.0 ⇒
-    /// D 值偏离 ⇒ 红。
     #[test]
     fn curves_channel_top_gate_and_pull_down() {
         let over = stats_with(|stats| {
@@ -3316,11 +3265,6 @@ mod tests {
     }
 
     /// p3b-2 A-03：黑点用线性 p0.1 + 中性门限 0.001。p0.1=0.0015、
-    /// ev=0 ⇒ 发显示黑 ≈0.0194（旧 p0.2 公式在 p02=0 时给 0）；
-    /// p0.1=0.0005 且白点顶 ⇒ 跳过（旧公式在 p02=0.02 时会发）；
-    /// p0.1=0.005（新门限之上、旧门限之下）⇒ 落成 ≈0.0610。
-    /// 变异：统计量改回 p0.2 ⇒ 第一组黑 0 ⇒ 红；门限改回 0.01 ⇒
-    /// 第三组变 None ⇒ 红。
     #[test]
     fn levels_black_uses_p01() {
         let dark = stats_with(|stats| {
@@ -3359,7 +3303,6 @@ mod tests {
 
     /// p3b-2 scale_params：curves 按点向恒等线插值缩放。strength=0.5
     /// 时 y' = x + (y−x)×0.5；strength=0 时全回恒等。
-    /// 变异：删掉 curves 分支 ⇒ strength=0.5 时点不动 ⇒ 红。
     #[test]
     fn scale_params_curves_interpolates_toward_identity() {
         let mut params = json!({"channel": "rgb", "points": [[0, 0], [0.25, 0.3], [0.5, 0.5], [0.75, 0.7], [1, 0.9]]});
@@ -3392,8 +3335,6 @@ mod tests {
     }
 
     /// p3b-2 plan_auto：curves 组在 WB 之后、色彩之前落成；GROUPS
-    /// 共 8 组且含 curves。变异：删掉 curves 块 ⇒ 无 auto_curves ⇒
-    /// 红；挪到色彩后 ⇒ 顺序断言红。
     #[test]
     fn plan_auto_curves_after_wb_before_color() {
         assert_eq!(GROUPS.len(), 8, "GROUPS 应为 8 组");

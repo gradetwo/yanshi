@@ -155,10 +155,6 @@ fn the_documented_geometry_forms_still_work() {
 
 /// **扁平写法真的能画** ✓（真实用户第二次报告 ✓）。
 ///
-/// **用户原话** ✓："矩形需要 `{kind:"rect", bbox:{x,y,w,h}}` 而非扁平的 `{kind:"rect", x,y,w,h}`，
-/// 虽有错误提示引导，但初始学习成本较高" ✓。
-/// **本测试证的是"能画"而不只是"不报错"** ✓ —— 这正是最初 P0 的教训 ✓：
-/// **"接受却画不出来"比"直接拒绝"更坏** ✗。
 #[test]
 fn the_flat_bbox_spelling_really_draws() {
     let mut workspace = workspace();

@@ -29,14 +29,10 @@ fn blob_count(workspace: &mut Workspace) -> usize {
 }
 
 /// 文档里存在的**预览缓存槽** ✓ —— **三个** ✓，我第一版只数了两个 ✗（于是"第 2 轮 3 份"被我误判成泄漏 ✗）：
-/// ① 区域预览 `last_render_blob` ✓；② 文档级缩略图 `document_thumbnail` ✓；③ 最近缩略图槽 `last_thumb_blob` ✓。
-/// 局部渲染只更新 ① ✓ ⇒ ①②可以**同时**存在 ✓（缩略图那份必须留着 ✓，否则客户端 404 ✗）。
 const PREVIEW_LEVELS: usize = 3;
 
 /// **存储契约** ✓：`remove` 之后 `list` 里不许再有它 ✓。
 ///
-/// 单列成一条 ✓，是因为"淘汰没生效"有两种可能 ✓：**我的淘汰逻辑** ✗ 还是**存储的 remove** ✗。
-/// 分清责任比猜快 ✓（实测：这条契约是好的 ✓，问题在我的测试期望 ✓）。
 #[test]
 fn removing_a_blob_takes_it_out_of_the_listing() {
     let workspace = workspace();

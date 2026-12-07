@@ -94,12 +94,6 @@ fn list_atoms_only_reports_truncation_when_something_is_left() {
 
 /// **`list_atoms` 必须给出过滤之后的匹配总数**（第 779 轮；外部 `qoder` 报告 D7）
 ///
-/// **⇒ 他们的实测**：`list_atoms(limit=2000)` ⇒ `returned=500 total=None truncated=True`
-/// ⇒ **只看得见最新 500 条**、回执**不说总数** ⇒ 大图审计跑出「500 笔 PASS」的假象 ✓。
-///
-/// **⇒ 判据**：3 条原子、`limit=1` ⇒ `count=1` **且 `total=3`** ✓（`truncated=true` ✓）；
-/// 再 `limit=10` ⇒ `count=3`、**`total=3`**、`truncated=false` ✓。
-/// **⇒ 变异**：把 `total` 换成 `count`（或省略）⇒ 第一条 `total=1≠3` ⇒ 红 ✓。
 #[test]
 fn list_atoms_reports_the_total_number_of_matches() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_total_{}", std::process::id()));
@@ -160,13 +154,6 @@ fn list_atoms_reports_the_total_number_of_matches() {
 }
 
 /// **`hidden_non_stroke`：缺省过滤藏掉的非笔迹原子要数出来** ✓
-/// **⇒ 缺陷**：28 个 shape 的文档缺省调用 `total=0` ⇒ 调用方误判「drive 没落下」
-///   ⇒ 重驱 ⇒ 叠加（#6）✗。回执只说 `total`，不说「被藏掉了多少」✗。
-/// **⇒ 判据**：3 笔真笔刷 + 2 个记账原子 ⇒ 缺省 `total=3` 且 `hidden_non_stroke=2` ✓；
-///   加 `include_non_stroke=true` ⇒ `total=5` 且 `hidden_non_stroke=0` ✓；
-///   不变量 `total + hidden_non_stroke == 全量 total` ✓。
-/// **⇒ 变异**：把计数挪到过滤器之前 ⇒ 框外／已撤销的非笔迹原子也被数进来 ⇒ 数字虚高 ⇒ 红 ✓
-///   （本测试无框选／撤销，变异由口径注释守住；数字本身由下面三条断言钉死 ✓）。
 #[test]
 fn list_atoms_reports_hidden_non_stroke() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_hidden_{}", std::process::id()));
@@ -250,13 +237,8 @@ fn brush_call(
 
 /// **P2-4：`total` 只数过滤后的匹配，页满之后记账原子不许混进来**（期 2 块 1）
 ///
-/// **⇒ 缺陷**：`read_list_atoms` 里"收到 limit+1 条就不再收"的判断放在**全部过滤器之前** ⇒
 ///   页满之后所有原子都被**无过滤**计入 `matched`：无 offset 时 `limit=20` 很快填满，随后
-///   记账原子（建文档／建图层）也被数进 `total`，实测虚高 +3/+4 ✗。
 ///
-/// **⇒ 判据**：3 笔真笔刷 + 记账原子，`limit=1`（缺省只列笔迹）⇒ `count=1` **且 `total=3`** ✓；
-///   再逐页翻完 ⇒ 各页条数之和 `== total` 且 `atom_id` 无重无漏 ✓。
-/// **⇒ 变异**：把"不再收"的判断移回过滤器之前 ⇒ `total=5`（2 个记账原子被数进来）⇒ 红 ✓。
 #[test]
 fn list_atoms_total_counts_only_filtered_atoms() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_p24_{}", std::process::id()));
@@ -339,9 +321,6 @@ fn list_atoms_total_counts_only_filtered_atoms() {
 
 /// **D3：上限 500 → 5000，600 笔文档一次取完**（期 2 块 1）
 ///
-/// **⇒ 判据**：600 笔真笔刷、`limit=2000` ⇒ `count=600`、`total=600`、`truncated=false` ✓；
-///   `offset` 翻页（每页 200）各页条数之和 `== 600` 且无重无漏 ✓。
-/// **⇒ 变异**：上限改回 500 ⇒ `count=500`、`truncated=true` ⇒ 红 ✓；
 ///   `total` 改成恒等于返回条数 ⇒ 小页上 `total=1≠600` 红（见上一条）✓。
 #[test]
 fn list_atoms_limit_5000_returns_600_strokes() {

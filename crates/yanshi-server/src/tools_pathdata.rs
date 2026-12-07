@@ -25,8 +25,6 @@ pub(super) struct LoadedPath {
 }
 
 /// 按 `object_id` 寻址一个 path 形状对象（与 `create_mask` 的 object_id
-/// 引用**同一口径**）：不存在 / 已删除 ⇒ `ReferenceNotFound` 并点名 id；
-/// 存在但不是 path 形状 ⇒ `InvalidArgument` 并点名 id。绝不静默回退。
 pub(super) fn load_path_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<LoadedPath> {
     let state = document_state(ctx)?;
     let Some(object) = state.objects.get(object_id) else {
@@ -89,7 +87,6 @@ fn pathdata_index(args: &Value, key: &str) -> Result<usize> {
 ///
 /// 返回的是对象**本地坐标**几何（不含 `object.transform`，与 `get_object`
 /// 的 `data` 同一口径）：结构化 `subpaths`、可直接塞回 `draw_shape` 的
-/// `geometry`、等价 SVG `d`（最短往返数字 ⇒ 再解析逐位一致）、控制点
 /// 包围盒 `bbox`、展平总长 `length`（闭合含回首段）、每条子路径的
 /// `node_counts`（`edit_path` 的节点下标口径 = 段数 + 1）。
 pub(super) fn read_get_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {

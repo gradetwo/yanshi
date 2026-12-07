@@ -54,8 +54,6 @@ fn stroke(
 }
 
 /// **落盘工作区 ＋ 仓库里的 `assets/`**✓（**同 `brush_stroke.rs` 的做法 ✓）**：
-/// **∴ 必须指资产目录 ✗** —— 否则**一支笔刷都解析不出来**✗
-///   （**∴ 实测**：`找不到 brush「100%_Opaque.myb」⇒ 共 0 支` ✓）★
 fn workspace() -> (Workspace, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!("yanshi_scope_{}", std::process::id()));
     let _cleanup_1 = Cleanup(root.clone());

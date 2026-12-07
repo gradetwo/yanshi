@@ -19,12 +19,6 @@ pub const TOKEN_HEX_LEN: usize = 64;
 
 /// **每个文档的令牌上限**（审计 P2-1）。
 ///
-/// **为什么必须有上限** ✗：`POST /api/documents` 每调一次都签发一枚新令牌 ✓，
-/// 而 `meta.json` 的令牌表原先**只增不减** ⇒ 本机（无鉴权）反复调用就能把文件撑大 ✗；
-/// 更糟的是每次签发都要**整文件重写** ⇒ 总量 O(n²) 的磁盘写 ✓。
-/// **超过上限 ⇒ 淘汰最早签发的那枚** ✓（审计建议的 LRU 近似 ✓）：
-/// 被淘汰的链接再用会拿到 403（显式失败 ✓，不是静默放行 ✓），
-/// 签发方从响应的 `tokens_evicted` 得知**刚刚发生了淘汰** ✓。
 pub const MAX_TOKENS_PER_DOCUMENT: usize = 256;
 
 /// 文档级 capability token。
@@ -35,14 +29,6 @@ pub struct CapabilityToken(String);
 impl CapabilityToken {
     /// 生成新令牌：**256 bit 全部来自 OS CSPRNG** ✓（32 字节 ⇒ 64 位小写十六进制）。
     ///
-    /// 旧实现用 `RandomState` 对「进程内计数器 ＋ 当前毫秒」做 SipHash ✗（审计 P1-5.2）——
-    /// 密钥固定后输出完全由两个可预测输入决定 ⇒ 观测少量令牌即可预测后续令牌 ✗，
-    /// 而 token 是本项目**唯一的授权凭据** ✗。`getrandom` 直通 OS 熵源
-    ///（Linux `getrandom(2)`／macOS `getentropy`／Windows `BCryptGenRandom`）⇒ 与进程状态、
-    /// 时间、签发顺序完全无关 ✓。
-    ///
-    /// **熵源不可用 ⇒ panic** ✓：capability 模型下宁可不签发，
-    /// 也不能静默回退成可预测令牌 ✗。
     pub fn generate() -> Self {
         let mut bytes = [0u8; TOKEN_HEX_LEN / 2];
         getrandom::fill(&mut bytes)
@@ -113,13 +99,8 @@ impl Role {
 
 /// **每文档令牌不许越界到别的文档** ✓（第 1440 轮审计 · **单一实现** ✓ ——
 /// 工具层 `get_inflight`/`cancel_operation` 与控制面 `control_plane` **都调这一份** ✓，
-/// 各写一份必然漂移 ✗ 是本仓反复踩过的老坑 ✓）。
 ///
 /// **洞的形状** ✗：`doc_id` 是这些工具的**入参** ✓ ⇒ 拿着文档 A 的一个 editor 令牌
-/// 就能**枚举／打断任意文档**的在飞操作 ✗ —— 12.x 的按文档授权模型在这里被入参绕开 ✗。
-/// **规矩不是新发明的** ✓：跨边界（跨 actor ✓、跨文档 ✓）只有 **Owner** ✓ ——
-/// 与 [`Role::can_revert_others`]（12.5）同形 ✓。
-/// 本地传输（MCP ✓／嵌入式 ✓）的角色缺省就是 `Owner` ⇒ **行为不变** ✓。
 pub fn ensure_doc_scope(authorized: &str, role: Role, wanted: &str) -> Result<()> {
     if wanted == authorized || role == Role::Owner {
         return Ok(());
@@ -196,12 +177,8 @@ impl Session {
 
 /// 令牌的查表键：`SHA-256(token)`（64 位小写十六进制）✓（审计 M-2）。
 ///
-/// **为什么键不存令牌原文** ✗：`BTreeMap` 按 `Ord` 查表 ⇒ 比较在**第一个不同的字节**
 /// 就返回 ✗ ⇒ 单次查表的耗时随「与真实键共享的前缀长度」变化 ⇒ 逐字节可测的旁路 ✓；
-/// 而且明文凭证本不该在服务端内存里多躺一份 ✓。摘要定长 32 字节 ⇒ 一次比较 ✓，
-/// 像空间仍是 2^256 ✓（令牌本身就是 OS 熵 ⇒ L-1 ✓）。
 ///
-/// **持久层也用这一份** ✓（审计 H-2③：`meta.json` 存摘要而不是明文 ✓）。
 pub(crate) fn token_digest(token: &str) -> String {
     let mut key = String::with_capacity(TOKEN_HEX_LEN);
     for byte in Sha256::digest(token.as_bytes()) {
@@ -282,8 +259,6 @@ impl TokenAuthority {
 
     /// 按**已存的摘要**恢复令牌 ✓（审计 H-2③：`meta.json` 里只有摘要 ✓）。
     ///
-    /// 摘要形状与令牌相同（64 位小写十六进制）⇒ 借用同一个 [`CapabilityToken::parse`]
-    /// 做形状校验 ✓；存进去**不再哈希一次** ✗（否则重启后原文对不上 ✓）。
     pub fn restore_digest(&mut self, digest: &str, actor: &str, role: Role) -> Result<()> {
         let digest = CapabilityToken::parse(digest)?.as_str().to_owned();
         self.insert(

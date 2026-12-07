@@ -206,9 +206,6 @@ fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
 
 /// **重做：把最近撤掉的那一笔恢复回来** ✓（`redo_last` ✓ —— 设计的 `revert(revert(x)) ≡ reapply(x)` ✓）。
 ///
-/// **判据** ✓：三笔 ⇒ 全撤 ⇒ 空白 ✓；再重做一笔 ⇒ **恰好回到"只有一笔"的画面** ✓（逐字节 ✓）。
-/// **另外** ✓：撤到底之后**再撤**必须报"没有可撤的" ✗（不能对已经撤过的原子再撤一次而报成功 ✓ ——
-/// 我第一版正是那样 ✓，实测日志里多出一条**没有任何效果的** revert ✗）。
 #[test]
 fn redo_last_brings_back_exactly_one_gesture() {
     let root = temp_dir("redo");
@@ -313,11 +310,6 @@ fn redo_last_brings_back_exactly_one_gesture() {
 
 /// **蒙版涂抹也算"一笔"** ✓ —— 实测逼出来的回归（网页里"撤销"按钮撤错了对象 ✓）。
 ///
-/// ** bug 长这样** ✓：`paint_mask` 落的是 `UpdateMask` 原子 ✓，它的 payload 带 `mask_id` 而**没有
-/// `object_id`** ✓ ⇒ 归并"笔"时它被当成**结构原子跳过** ✗ ⇒ 用户点"撤销最后一笔" ✓
-/// 撤的却是**更早的那条笔迹** ✓ —— 整个内容消失 ✓，而刚涂的蒙版纹丝不动 ✗。
-/// **判据（像素 ✓）**：涂一笔 ⇒ 撤销 ⇒ 画面必须**逐字节回到"涂之前"** ✓（内容还在 ✓），
-/// 重做 ⇒ 再**逐字节回到"涂之后"** ✓。
 #[test]
 fn undo_last_reverts_the_mask_stroke_itself() {
     let root = temp_dir("mask_stroke");

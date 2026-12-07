@@ -32,7 +32,6 @@ fn one_pixel(pixel: [f32; 4]) -> Buffer {
 }
 
 /// **★ 黄金向量 ✗ ★**：**每条都写明**为什么这个期望值是对的 ✓**，
-///   **而**不是"**从实现抄一个数 ✓" ✓。
 #[test]
 fn quantization_matches_hand_checked_golden_bytes() {
     assert_eq!(

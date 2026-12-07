@@ -16,12 +16,7 @@ use super::*;
 /// **P2-6（期 2 块 4）**：`smart_*` 前置图层校验 —— fail-fast。
 ///
 /// **为什么必须在工具层先查** ✓：折叠是**容错**的 ⇒ 图层不存在时，`write_brush_stroke`
-///   只在**落笔提交**时才报 `ReferenceNotFound` ✗ ⇒ 一个 `smart_hatch_follow` 要先算完
-///   1259 笔（`raster_ms=41586`）才报错 ⇒ **50s 空烧** ✗（probe2 实测）。
-///   在这里先查 ⇒ 不存在的 `layer_id` **秒级**报错 ✓，一笔都不算 ✓。
-/// **错误码与落笔时一致** ✓（`ReferenceNotFound`）⇒ 调用方按同一码处理 ✓；
 ///   文案附现有图层（照 `write_delete_anchor` 的写法 ✓），免得调用方再查一遍 ✓。
-/// **位置** ✓：各 `smart_*` 的**第一行**（在选区缓存预热与任何计算之前 ✓）。
 fn require_smart_layer_alive(ctx: &mut ToolContext<'_>, layer_id: &str) -> Result<()> {
     let (alive, existing) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
@@ -45,12 +40,7 @@ fn require_smart_layer_alive(ctx: &mut ToolContext<'_>, layer_id: &str) -> Resul
 
 /// **P2-6**：内层笔触缺省不等渲染 ✓ —— `preview:false` 只省 PNG 编码，不省每笔的
 ///   脏区渲染（`finish_mutation` 里 `preview:false` 的 else 支仍跑
-///   `render_region_complete_jobs`，且记进 `preview_ms` ✓）；tex_fold 66 笔
-///   `preview_ms=180021`（占墙钟 94%）正是这段 ✓ —— 定位清单写「内层不关预览」是
 ///   旧假设：`preview:false` 自 2026-10-22 起已在 7 处内层调用里，probe2 的 180s
-///   仍发生在它之后 ⇒ 靶点是每笔等渲染，不是编码 ✓。
-///   缺省 `false` ⇒ 内层只落原子、不等渲染 ✓；调用方显式传 `wait_for_render:true` 可恢复 ✓。
-///   （`ctx` 随本次调用丢弃，不必还原 ✓。）
 fn set_inner_wait_for_render(ctx: &mut ToolContext<'_>, args: &Value) {
     ctx.set_wait_for_render(
         args.get("wait_for_render")
@@ -2115,8 +2105,6 @@ pub(super) fn texture_target_strokes(
 /// 实测 CV≈0.21，达不到专家自检清单的 CV∈[0.35, 0.75]（谷底 0.35 的 floor 吃掉了
 /// 对比度，形不成「石斑簇群 + 留白呼吸区」）；而专家文字版是「`rng.next_f64() < M(x,y)`
 /// 时才落笔」（M∈[0,1] 直接做保留概率，无 floor）。此处采用调和式
-/// `keep_prob = wave^(2·cluster)`：cluster=0 时指数为 0 → 恒 1（canvas 不过滤 ✓）；
-/// cluster 增大时对比度单调增强；stone 在 200×200 下 CV 稳定在 0.46~0.65 ✓。
 /// 频率取 1 周期/区域（专家代码 `*2.0` 在 4×4 子格尺度下被平均掉，CV 仍 <0.35；
 /// 「低频」本意即周期越大越好）。
 // 纹理种子收集需要 rng/profile/尺寸/网格/簇参数等 10 个入参；拆成结构体只是把参数搬个家。
@@ -2935,10 +2923,6 @@ pub(super) struct BilinearOklabField {
 
 /// **Catmull-Rom 四个权重**（C¹ 连续）✓（第 1443 轮）
 ///
-/// **⇒ 为什么** ✗：双线性是**分段线性** ⇒ 采样线处一阶导跳变 ⇒ **折痕/竖纹** ✗
-///   （外部 `E1408` 的机制诊断正确 ✓）
-/// **⇒ ⇒ 只在 `sample_lab` 上换** ✓ —— `sample_at` 内部就调它，rgb 只走这一条路 ✓
-/// **⇒ ⇒ ⇒ 代价**：4 点 → **16 点/次**，且会**过冲** ⇒ 索引夹紧 + 调用处夹到合法区间 ✓
 fn catmull_rom_weights(t: f32) -> [f32; 4] {
     let t2 = t * t;
     let t3 = t2 * t;
@@ -3124,14 +3108,8 @@ impl BilinearOklabField {
 
 /// 读取参考源的 RGBA8 像素。
 /// `ref_src`：文档内参考图层 `layer_id`，或 `blob_hash`（`sha256:…`），或 PNG 文件路径。
-/// **把整幅 RGBA 裁到 `region`** ✓（第 1422 轮；外部 §213）
 ///
-/// **⇒ 为什么需要** ✗：`read_reference_rgba` 的**图层**分支走 `render_region_raw_layer`
 ///   ⇒ 天然只拿 `region` ✓；而 **blob 与文件**分支原来 `decode_png` 后**直接整幅返回**
-///   ⇒ **`ref_bbox` 对它们完全无效** ✗✗
-///   **⇒ 实测**（外部）：同一 shape、`ref_bbox` 给**像素**与给**归一化**两种写法
-///     ⇒ 结果**逐字节一致**（164.7 / 1.02 / 0.62 完全相同）⇒ 那就说明它被忽略了 ✓
-/// **⇒ ⇒ 所以**在这里裁**，让三条参考来路**行为一致** ✓
 fn crop_rgba_to_region(
     w: u32,
     h: u32,
@@ -3199,7 +3177,6 @@ pub(super) fn read_reference_rgba(
 
 /// Pass 2 目标笔数：随面积缩放（报告问题 #6）。
 ///
-/// 一支肌理笔约盖 `len_mult × size²` 像素 ⇒ 盖住 `density` 比例面积约需
 /// `area × density / (len_mult × size²)` 支；钳制到 [40, 3000]：下限保小画布
 /// 仍有肌理，上限防超大画布或极小 size 时笔数爆炸。旧式 `40 + 80×density`
 /// 与面积无关，大画布上必然稀疏（1620×1920、size=26、density=0.55 时仅 84 支）。
@@ -3213,7 +3190,6 @@ fn pass2_target(area: f64, density: f64, len_mult: f64, size: f64) -> usize {
 ///
 /// `tangent` 给定点返回单位切向，`None` 表示平坦（回退调用方给的每笔 `fallback` 方向）。
 /// 每步按“与上一步点积 ≥ 0”定向切向，避免折返；出界时截断到边界并停。
-/// 旧行为是整条笔只取中心一点方向 ⇒ 长直笔 ⇒ 粗场与平坦区上成规则竖条；
 /// 行走后每步重取切向，笔触沿等明度线弯曲，竖条即破。
 fn trace_iso_walk(
     tangent: impl Fn(f64, f64) -> Option<(f64, f64)>,
@@ -3724,7 +3700,6 @@ pub(super) fn erase_shape_runs(
 ///
 /// 不经过选区栈（不提交 CreateSelection 原子，不污染 `state.selections`），
 /// 直接构造内存中的形状判定，用紧密蛇形扫描线生成一条擦除路径，
-/// 合并为单次 `AtomKind::Erase` 提交 ⇒ 1 个 Tool Call = 1 个 Undo 原子。
 pub(super) fn write_smart_erase_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     // **P2-6**：先验图层（fail-fast，见 `require_smart_layer_alive`）。
@@ -4380,7 +4355,6 @@ pub(super) fn derive_stroke_color(
 /// ============================================================================
 /// RGBA → Alpha 预乘的 4D 感知向量 `(αL, 2αa, 2αb, α)`。
 ///
-/// 全透明像素（`α = 0`）恒为零向量 ⇒ 任意两个全透明像素的距离恒为 0，
 /// 点空白背景不会只选出一半（naive 灾难 #2）。
 #[inline]
 pub(super) fn rgba_to_oklaba(r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
@@ -5425,7 +5399,6 @@ mod tests {
     }
 
     /// P-8：`wand_thresholds` 的 ΔE_max 标定值（分诊验收：t=0.25 → 0.1456，
-    /// t=0.45 → 0.3346）。变异：改二次曲线系数 ⇒ 红。
     #[test]
     fn wand_thresholds_de_max_values() {
         let (de_max, de_in, de_out, de_max_sq) = wand_thresholds(0.25);
@@ -5453,7 +5426,6 @@ mod tests {
     /// 左半 A=(200,180,160)，右半 B=(150,130,110)，t=0.35。
     /// 前置（用真实函数算）：d_seed(B) ≤ de_in（作核会是 255），
     /// 步 A→B > de_step。旧行为（无链）右半全 255；新行为右半只剩 1px
-    /// AA 环（x=5），x=6..9 为 0。变异：删链式条件 ⇒ x=6..9 变 255 ⇒ 红。
     #[test]
     fn chain_stops_at_step_edge() {
         let a = [200u8, 180, 160];
@@ -5498,7 +5470,6 @@ mod tests {
     /// P-8 链式生长：步步可跨的平滑渐变应被填满（步限不能过紧）。
     ///
     /// 20×1 行，A=(200,180,160) 线性插值到 C=(160,140,120)，t=0.35。
-    /// 每步 ≈ 0.007 < de_step，全部在 de_in 内。变异：de_step=0 ⇒ 只剩种子 ⇒ 红。
     #[test]
     fn chain_fills_smooth_gradient() {
         let a = [200u8, 180, 160];
@@ -5544,7 +5515,6 @@ mod tests {
     /// 每步 ≈ 0.018 < de_step（链允许），但 d_seed 超过 de_max 的像素不选中。
     /// 恒等式：mask==255 的个数 = d_seed ≤ de_in 的个数；洪水在第一个非核
     /// 像素处停下，环外像素一律为 0（1px 环的设计，见 scanline 注释）。
-    /// 变异：删球条件 ⇒ 洪水越过环继续长，环外像素变非 0 ⇒ 红。
     #[test]
     fn ball_caps_drift() {
         let a = [200u8, 180, 160];
@@ -5614,9 +5584,6 @@ mod tests {
     /// 12×12，竖带 A=(200,180,160) 在 x=4..7，两侧是 B=(150,130,110)，
     /// 种子 (5,6) 在带内，t=0.35。核区间在内部（xl=4），扫描的 xl-1 列
     /// (x=3) 是环像素（B 色）。旧代码以本行同列 (3,6)（环，B 色）当父色，
-    /// 步为 0 ⇒ (3,ny) 成核，洪水沿环列漏进左侧 B 区；修后父色取核区间
-    /// 内最近的核像素 (4,6)（A 色），步 0.1658 > de_step ⇒ 拦住。
-    /// 变异：把 `x.clamp(xl, xr)` 改回 `x` ⇒ 左侧 B 区变 255 ⇒ 红。
     #[test]
     fn chain_run_start_parent_must_be_core() {
         let a = [200u8, 180, 160];
@@ -5656,7 +5623,6 @@ mod tests {
     }
 
     /// P-8：contiguous=false（全图色彩范围选取）不受链式步限影响。
-    /// 同 step-edge 图像，右半应在球内被选中。变异：链式误用于非连通 ⇒ 红。
     #[test]
     fn noncontiguous_ignores_chain() {
         let a = [200u8, 180, 160];
@@ -5707,7 +5673,6 @@ mod tests {
     /// 报告问题 #6：等明度行走在环形切向场上应弯曲（锚点偏离首尾弦），而非直线。
     ///
     /// 切向场取圆心 (0, 0) 的环向切向 `(-y, x)/r`；从 (50, 0) 出发、半程 60、
-    /// 每半程 8 步。变异：行走退回直线（只取中心方向）⇒ 弦偏离断言红。
     #[test]
     fn iso_walk_curves_on_circular_field() {
         let tangent = |x: f64, y: f64| -> Option<(f64, f64)> {
@@ -5760,7 +5725,6 @@ mod tests {
     }
 
     /// 报告问题 #6：平坦回退方向的旋转正确（黄金角散布的前提）。
-    /// 变异：旋转公式符号写反 ⇒ 本测试红。
     #[test]
     fn rotate_dir_quarter_turns() {
         let (x, y) = rotate_dir((1.0, 0.0), std::f64::consts::FRAC_PI_2);

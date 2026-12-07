@@ -252,7 +252,6 @@ fn discard_drops_both_and_merge_only_closes_the_conflict() {
 }
 
 /// **参数校验要点** ✓：未知手段 ✓、缺 `formal_layer_id`（keep_ours ✓）、缺 `opponent_atom_id` ✓、
-/// 没有冲突图层时 ✓ —— 都要**明确报错** ✓，而不是悄悄做点什么 ✗。
 #[test]
 fn resolve_conflict_validates_its_arguments() {
     let mut workspace = workspace();

@@ -31,13 +31,10 @@ pub(super) fn require_vector_layer(ctx: &ToolContext<'_>, layer_id: &str) -> Res
 
 /// **矢量笔触的写侧校验**（`draw_stroke` 落到矢量图层时 ✓）：只接受能被
 /// 脊线 + 剖面**完整表示**的笔参数；表示不了的逐项列出、整笔拒绝 ✓
-/// （不接受一半、丢掉一半 ✗——那正是静默降级 ✓）。
 ///
 /// 接受：size/color/opacity/flow/hardness/spacing/pressure_size/
-/// min_size_ratio/seed/dash/smooth/points（dash 的间断由 dab 簇天然表达 ✓）。
 /// 拒绝：无 CSS 对应的混合模式（add/subtract）、不认识的混合模式名、
 /// appearance（曲线/动力学/纹理/载墨）、jitter > 0、symmetry ≠ none、
-/// medium（介质笔走位图通路、不是脊线对象 ✗）。
 pub(super) fn validate_vector_stroke_data(layer_id: &str, data: &Value) -> Result<()> {
     let mut violations: Vec<String> = Vec::new();
     if let Some(mode_name) = data.get("blend_mode").and_then(Value::as_str) {
@@ -84,7 +81,6 @@ pub(super) fn validate_vector_stroke_data(layer_id: &str, data: &Value) -> Resul
 
 /// **光栅通路工具落到矢量图层的守卫**（在 `dispatch_inner` 入口统一拦 ✓）：
 /// 这些工具按像素工作（介质笔/像素擦除/蒙版涂抹/smart 像素族/位图导入），
-/// 对矢量图层执行等于把矢量语义**静默**换成像素语义 ✗ ⇒ 显式拒绝并指路。
 /// 只拦带顶层 `layer_id` 且能查到图层的调用（查不到 ⇒ 交给工具自己报错 ✓）。
 pub(super) fn vector_layer_tool_guard(
     tool: &str,
@@ -122,7 +118,6 @@ pub(super) fn vector_layer_tool_guard(
 }
 
 /// 把点列参数解析成几何（复用渲染端的解析 ⇒ 接受 `[[x, y, pressure?], …]`
-/// 与 `[{x, y, pressure}, …]` 两种写法、与 `draw_stroke` 同口径 ✓）。
 fn parse_points_arg(args: &Value, key: &str) -> Result<Vec<yanshi_render::brush::StrokePoint>> {
     let raw = args.get(key).ok_or_else(|| missing(key))?;
     let geometry = yanshi_render::brush::StrokeGeometry::from_value(&json!({ "points": raw }))
@@ -145,7 +140,6 @@ fn points_to_value(points: &[yanshi_render::brush::StrokePoint]) -> Value {
 /// **矢量橡皮**（脊线截断 ✓）：擦除轨迹 + 半径扫过的带内的脊线区段被切掉，
 /// 一笔可被截成多段（首段以 `supersede` 写回原对象、其余段新建对象、
 /// 整笔擦光的走 tombstone ✓）。逐笔结果计数如实返回；橡皮没碰到的笔
-/// **不产生任何原子** ✓。
 pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_vector_layer(ctx, &layer_id)?;
@@ -249,7 +243,6 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 }
 
 /// **矢量笔触命中测试**（只读 ✓）：给定文档坐标点，返回该矢量图层里
-/// 所有被命中的笔触（按余量升序、同余量按 id 稳定排序 ⇒ 确定性 ✓）。
 /// 判定 = 点到脊线的距离 ≤ 该点剖面半径 + tolerance（工具面缺省 0 ✓）。
 pub(super) fn read_vector_hit_test(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;

@@ -308,7 +308,6 @@ fn demosaic_bayer(
 /// `rgb[here] = center` 同口径，保证高光天花板语义不被插值稀释）。
 /// 插值核为距离加权同色均值，权重 `1/(1+d²)` 纯算术、无超越函数
 /// （守本包 libm 纪律）；边界 reflect-101（与 Bayer 路同）。
-/// 窗口边长取 period+1：任意此大小的窗必含一整周期 ⇒ 目标通道采样
 /// 必存在（X-Trans 6×6 内 R／B 各 8 格、G 20 格）。
 /// `kind`（MHC／Bilinear 固定核）是 Bayer 专用标定，本路不消费。
 /// 已知边界：细密高频纹理的分辨力弱于 Markesteijn 类 X-Trans 专用
@@ -320,11 +319,9 @@ fn demosaic_bayer(
 /// (a) **相位抽表**（C3-a）：CFA 周期内 period² 种相位，每相位每
 /// 目标通道预compute tap 表 `[(dx, dy, w)]`，**按现行 dy/dx 升序
 /// 排列**——内部区域（整窗不越界）直索引累加，与旧路加法次序逐项
-/// 相同 ⇒ 同平台逐位一致；边界带（reflect 会改变 tap 的实际
 /// 通道归属，表覆盖不了）保留逐 tap 现算的慢路，口径与旧实现
 /// 逐字对齐。(b) **行带并行**（C3-b）：两趟都按输出行切带，
 /// `std::thread::scope` 并行；带间只读共享输入、无跨像素归约
-/// ⇒ 与带数无关地逐位一致。wasm 目标整条切除线程路、标量兜底。
 fn demosaic_grid(plane: &[f32], width: usize, height: usize, cfa: &CfaGrid) -> Vec<f32> {
     demosaic_grid_impl(
         plane,
@@ -363,7 +360,6 @@ type PhaseTaps = [Vec<(isize, isize, f32)>; 3];
 
 /// 预compute 全部相位的 tap 表。权重表达式与旧路逐字相同
 /// （`1.0 / (1.0 + (dx*dx + dy*dy) as f32)`）。Quick 集先按
-/// d²≤5 过滤；某（相位，通道）过滤后为空 ⇒ 回退该（相位，
 /// 通道）的全窗表（差分面没有同色采样时不许编造 0 值）。
 fn build_phase_taps(cfa: &CfaGrid, set: GridTapSet) -> Vec<PhaseTaps> {
     let period = cfa.period();
@@ -409,7 +405,6 @@ fn build_phase_taps(cfa: &CfaGrid, set: GridTapSet) -> Vec<PhaseTaps> {
 
 /// 慢路（边界带专用，与旧实现逐字同口径）：reflect 坐标下逐 tap
 /// 现算通道归属与采样。`diff` = 差分面（采样 − G 面）；Quick 集
-/// 过滤后无 tap ⇒ 整窗重扫（与抽表的回退口径一致）。
 #[allow(clippy::too_many_arguments)]
 fn grid_weighted_slow(
     plane: &[f32],
@@ -679,7 +674,6 @@ pub const HIGHLIGHT_TAU_0: f32 = 0.92;
 pub const HIGHLIGHT_MU_REF_FLOOR: f32 = 1e-4;
 
 /// 色度门控过渡带下界（本包定版，依据见 `highlight_recover` 门控注释）：
-/// 相对色度断言量 κ ≤ 本值 ⇒ 门全开（允许 desat）。
 pub const HIGHLIGHT_GATE_CHROMA_LO: f32 = 0.48;
 
 /// 色度门控过渡带上界：κ ≥ 本值 ⇒ 门全关（色度可恢复，禁止 desat）。
@@ -710,10 +704,6 @@ fn highlight_terms(value: f32, ceiling: f32) -> (f32, f32) {
 /// 门控定版（附录 A15：触发不许只数饱和通道个数）：先由 3×3 窗口内
 /// **未饱和样本的天花板归一化均值** m_c（u 加权；某通道在窗口内无未
 /// 饱和样本时取像素自身 Ĩ_c = I_c/T_c，那时该通道已饱和、自身值 ≥
-/// 天花板）算相对色度断言量 κ = 1 − min_c m_c / max_c m_c。κ 小 ⇒
-/// 存活证据断言的颜色接近中性，观测到的色差主要是差分裁剪伪影 ⇒
-/// 许 desat；κ 大 ⇒ 存活通道明确断言强色度、色度走向可由邻域连续
-/// 恢复 ⇒ 禁 desat。过渡带 [0.48, 0.62] 由 W2 两组对偶夹具的 κ 实测
 /// 分布定版：浅色天空（a2′）κ = 0.442/0.318/0.194（t = 1.8/2.2/2.6）
 /// 全在带下，深蓝渐变（a2）κ = 0.648–0.780（t ∈ [2.0, 3.2]）全在带
 /// 上，带宽落在两组分布之间的空白区。
@@ -1320,7 +1310,6 @@ pub fn composite_color_matrix(
 // ---------------------------------------------------------------------------
 
 /// ⑨ 出口截零 + 有限性守门。`f32::max` 在一侧为 NaN 时返回另一侧，
-/// 故 NaN 在此被 0 吃掉、不会出门；+Inf 截零后仍非有限 ⇒ 响亮报错。
 pub fn clamp_exit(values: &mut [f32]) -> Result<()> {
     for (i, v) in values.iter_mut().enumerate() {
         *v = v.max(0.0);
@@ -1451,8 +1440,6 @@ fn downscale_dimensions(width: usize, height: usize, max_edge: u32) -> (usize, u
 
 /// C1-b 预览档的链尾降采样：面积加权盒式滤波把三元组平面压到
 /// 长边 ≤ `max_edge`。新尺寸用整数口径（dim × edge ÷ max_dim，
-/// 向下取整、至少 1）⇒ 长边恰为 edge、短边不越界；逐输出像素对
-/// 源矩形做面积加权平均，f64 累加且求和次序固定（行→列）⇒
 /// 确定性（NF1：只用算术，不用超越函数）。输入长边已 ≤ edge
 /// 时原样返回（档位仍由 `assemble_record` 记进 record——记的是
 /// 「按预览档展开」这件事实，不只是「缩了」）。

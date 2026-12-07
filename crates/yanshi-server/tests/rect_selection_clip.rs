@@ -16,12 +16,6 @@ use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolReg
 
 /// **不可用的形状必须当场报错，而不是"创建成功、之后找不到"**（第 778 轮；外部建议的后半句）
 ///
-/// **⇒ 外部原话**：「在 `create_selection` 遇到 `rect`/`ellipse` 时直接报错（而不是"创建成功"）」——
-/// 这条建议的前提是 rect 真的不可用 ✓。**实测（上一条判据）它在当前 tip 上可用** ✓
-/// ⇒ 所以**不该**把它改成报错 ✓（那会把一个能用的功能关掉 ✓）。
-/// **⇒ 但有一个形状真的不可用**：未知 `kind` ✓ ⇒ 它**必须当场报错** ✓，
-///   否则就是"建成功、之后无人认领"的同一类坑 ✓。本判据钉住这一点 ✓。
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -59,13 +53,6 @@ fn an_unknown_selection_shape_is_refused_at_creation() {
 
 /// **已知形状的名单必须覆盖渲染层的每一个分支**（第 790 轮；CI 抓到我漏了 `path`）
 ///
-/// **⇒ 缺陷（我第 778 轮引入的）**：我当时只列了 `rect`／`ellipse`／`polygon`／`bitmap`
-/// ⇒ **`path`（按 `object_id` 引用的曲线路径）被拒** ⇒ `path_data_a1` 那个测试红 ✓
-/// ⇒ 也就是说：**"防静默"的检查自己造了新的静默失败** ✓。
-///
-/// **⇒ 判据**：渲染层支持的形状**逐个**都能建出来 ✓ —— `circle`（会被归一成 `ellipse` ✓）、
-/// `lasso`（与 `polygon` 同支 ✓）、`path`（引用对象 ✓）⇒ 三个都必须 `ok=true` ✓。
-/// **变异**：把 `KNOWN` 退回四项 ⇒ `path`／`lasso` 被拒 ⇒ 红 ✓。
 #[test]
 fn every_shape_the_renderer_supports_can_be_created() {
     let root = std::env::temp_dir().join(format!("yanshi_shapes_{}", std::process::id()));

@@ -33,8 +33,6 @@ fn collect(dir: &Path, taken: &mut Vec<PathBuf>) {
 
 /// **同一目录下，不许有两个文件名只差大小写** ✓。
 ///
-/// **只看同一目录** ✓ 是有意的：`a/Pen.myb` 与 `b/pen.myb` **不冲突** ✓
-///（路径整体不同 ✓），而 `a/Pen.myb` 与 `a/pen.myb` **在 macOS 上就是同一个文件** ✗。
 #[test]
 fn no_directory_holds_two_names_differing_only_by_case() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

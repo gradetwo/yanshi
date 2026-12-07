@@ -29,8 +29,6 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 
 /// **打出来的包：结构齐全、而且里面的预览是"画的"** ✓。
 ///
-/// **最后一条是与用户那四个包的关键区别** ✓：他手工 zip 时装进去的是**过期的缓存** ✓
-///（实测 `render.seq` 5–6 ✓ vs 原子 97–217 ✓）⇒ 四个包的预览**全是空白** ✗。
 #[test]
 fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
     let root = temp_dir("export");
@@ -155,7 +153,6 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
 
 /// **纯内存工作区也能导出完整工程包** ✓（补丁 0002 的行为变更）。
 ///
-/// 此前这里钉的是「没有落盘工作区时明确拒绝」✗ —— 但权威日志在内存里
 /// 本来就有（`Document::log()` 是折叠的唯一来源），拒绝没有必要：
 /// 内存模式正是最适合跑大画布的路径。补丁改为内存序列化出包，
 /// 本测试随之改钉新行为：导出成功 + 用 `verify_package` 判完整

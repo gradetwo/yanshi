@@ -44,7 +44,6 @@ fn pixel_dab_ptr_body() -> usize {
 
 /// 落一个点 ✓。返回写入字节数（`size * size * 4` ✓）。
 ///
-/// **完全确定、且与 `seed` 无关** ✓ —— 像素笔刷没有"鬃毛/颗粒"这类需要随机的东西 ✓。
 fn pixel_dab_body(_seed: u32, size: u32, pressure_milli: u32) -> u32 {
     // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
     let size = size.clamp(1, MAX_DAB);

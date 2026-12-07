@@ -17,8 +17,6 @@ use yanshi_server::diagnostics::{self, DiagnosticsRequest, Limits, SurfaceFacts}
 use yanshi_server::{DocumentSettings, Workspace};
 
 /// **碰全局 stderr 环的测试必须串行** ✓：环是**进程级**的 ✓（那正是它能救命的性质 ✓），
-/// 而 cargo 默认并发跑测试 ✓ ⇒ 不串行的话，一个测试的 `clear_logs` 会把另一个的哨兵洗掉 ✗。
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -30,8 +28,6 @@ static RING_TESTS: Mutex<()> = Mutex::new(());
 
 /// **这条判据自己抄一份必需条目清单** ✓（**不**引用 `ENTRY_NAMES` ✓）。
 ///
-/// **为什么故意抄** ✗：若拿实现里的常量当期望值 ✓，那"把实现里的条目删掉"会**同时**改期望 ✓
-/// ⇒ 判据永远绿 ✓ —— 那是自欺 ✓。抄一份 ⇒ **实现与规格分叉就红** ✓。
 const REQUIRED_ENTRIES: &[&str] = &[
     "README.txt",
     "build.json",
@@ -81,7 +77,6 @@ fn request(doc: &str, facts: SurfaceFacts) -> DiagnosticsRequest {
 }
 
 /// **把 zip 读成一个 map** ✓ —— 用**真的 zip 读取器**（`zip` crate ✓），
-/// 而不是我们自己写的解析 ✓ ⇒ "能被真实读取器打开"这件事是**被证明**的 ✓。
 fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))
         .expect("zip 必须能被真实读取器打开");
@@ -110,8 +105,6 @@ fn names_of(entries: &[(String, Vec<u8>)]) -> Vec<String> {
 
 /// **判据 1：归档被产出、能被真实 zip 读取器读、且包含每一条必需条目** ✓。
 ///
-/// **能红**：把 `ENTRY_NAMES` 里任一名字（或 `collect` 里对应的 `push`）去掉 ⇒ 红 ✓；
-/// 把 `write_zip` 的 `CompressionMethod::Deflated` 改坏 ⇒ 读取器打不开 ⇒ 红 ✓。
 #[test]
 fn archive_is_a_real_zip_with_every_required_entry() {
     let root = temp_dir("c1");
@@ -200,8 +193,6 @@ fn archive_is_a_real_zip_with_every_required_entry() {
 
 /// **判据 2：采集之前的 stderr 行出现在包里；缓冲不会无界增长** ✓。
 ///
-/// **能红**：把 `LogRing::push` 里的容量裁剪去掉 ⇒ `log_stats().len` 会超过容量 ⇒ 红 ✓；
-/// 把 `collect` 里 `stderr.log` 那个条目去掉 ⇒ 找不到哨兵行 ⇒ 红 ✓。
 #[test]
 fn stderr_ring_is_bounded_and_pre_collection_lines_are_in_the_archive() {
     let _guard = RING_TESTS
@@ -266,8 +257,6 @@ fn stderr_ring_is_bounded_and_pre_collection_lines_are_in_the_archive() {
 
 /// **判据 3：归档里不出现令牌 / 机密 / 家目录路径 —— 断言在真实字节上** ✓。
 ///
-/// **能红**：把 `collect` 里那段 `for entry in &mut entries { … redactor.text … }` 去掉 ⇒
-/// 哨兵会留在条目里 ⇒ 红 ✓；把 `Redactor::replace_home` 去掉 ⇒ `/home/alice` 出现 ⇒ 红 ✓。
 #[test]
 fn archive_contains_no_tokens_secrets_or_home_paths() {
     let _guard = RING_TESTS
@@ -345,10 +334,6 @@ fn archive_contains_no_tokens_secrets_or_home_paths() {
 
 /// **判据 4：补丁被跳过时，告警出现在包里** ✓。
 ///
-/// 情形照 `preview_warnings.rs` 造 ✓（仓库已经知道怎么造"不可读的 blob" ✓）：
-/// 导出工程包 ⇒ 抠掉一条 blob ⇒ 导入 ⇒ 渲染 ⇒ `warnings.json` 必须报出缺哪一个 blob ✓。
-///
-/// **能红**：把 `collect` 里 `warnings.json` 的 `last_render_warnings` 去掉 ⇒ 红 ✓。
 #[test]
 fn skipped_patch_warnings_are_in_the_archive() {
     let root = temp_dir("c4src");
@@ -450,11 +435,6 @@ fn skipped_patch_warnings_are_in_the_archive() {
 
 /// **判据 5（结构那一半）：条目清单与"哪个面"无关** ✓。
 ///
-/// 两个面各填各的 `SurfaceFacts` ✓，条目名必须**逐字相同** ✓ ——
-/// 这是"MCP 与 Web 不会漂移"在 Rust 侧的守卫 ✓；
-/// **跨真实两面的那一半**在 `scripts/tool-collect-diagnostics.mjs` ✓（它真的起 MCP 进程与 HTTP 路由 ✓）。
-///
-/// **能红**：让 `collect` 按 `surface` 增删条目 ⇒ 红 ✓。
 #[test]
 fn entry_list_does_not_depend_on_the_surface() {
     let root = temp_dir("c5");
@@ -497,12 +477,6 @@ fn entry_list_does_not_depend_on_the_surface() {
 
 /// **体积上限真的会裁；裁完"自述与实物"必须一致** ✓。
 ///
-/// 这条守两件事：① 归档**有界**（硬要求 ✓）；② `atoms.meta.json` 不许在裁剪之后
-/// 还写着裁剪前的条数 ✓ —— 一个自称"包含 1000 条"而实际只有 400 条的包，
-/// **比没有元数据更坏** ✗（它会让复盘的结论建立在错数字上 ✓）。
-///
-/// **能红**：把 `trim_to_budget` 里更新 `atoms.meta.json` 那段去掉 ⇒ `included` 与
-/// `atoms.jsonl` 的行数不等 ⇒ 红 ✓；把裁剪循环去掉 ⇒ `content_bytes` 超上限 ⇒ 红 ✓。
 #[test]
 fn oversized_content_is_trimmed_and_metadata_stays_consistent() {
     let root = temp_dir("c6");

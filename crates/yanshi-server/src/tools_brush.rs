@@ -11,7 +11,6 @@ use super::*;
 /// **真实传感器输入**（`brush_stroke` 的 `sensors` 参数）✓。
 ///
 /// 此前宿主把 `stroke_to` 的 xtilt/ytilt 恒喂 0、引擎又把 `viewzoom` /
-/// `barrel_rotation` 写死 0 ⇒ 19 个输入里 7 个是死的（C1 现状清单 §3 实测）。
 /// 本结构把四路真实信号带进来：xtilt/ytilt 走 `stroke_to` 的既有参数，
 /// viewzoom / barrel_rotation 走 `hokusai::Brush` 的宿主字段（不进 `.myb`）。
 /// **缺省全 0 = 历史行为逐位一致**（引擎注释与回归测试守住）。
@@ -65,16 +64,7 @@ fn color_has_alpha(value: &Value) -> bool {
 
 /// **`color.a` 折成的透明度系数** ✓（P-19：把 `a` 乘进有效 opacity ✓）。
 ///
-/// **口径与颜色解析一致** ✓：
-/// * 对象式 `{a}` 按 0..255 字节（与 `parse_colour_value` 同款；浮点 `a` 解析器同样不认 ✓）；
-/// * 数组 4 元按 `parse_spec_color` 的量级切换：任一分量 > 1 ⇒ 字节域
-///   （`a == 1.0` 例外按不透明，第 948 轮的陷阱同款处理 ✓）；全 ≤ 1 ⇒ 线性域，`a` 直接是 0..1；
 /// * `color_space: "linear"` 时数组不做量级切换，`a` 直接是 0..1（与
-///   `parse_spec_color_with_space` 的 Linear 分支同款 ✓）。
-/// * hex 写法（`#RRGGBBAA`）**不在这里** ✓：它的 alpha 仍按 P2-8 只警告、不生效 ✓，
-///   别把两个口径混在一起 ✓。
-/// * 无 `a` ⇒ `None`（不碰 opacity ✓）；`a = 255` / `1.0` ⇒ `Some(1.0)` ⇒ 调用方跳过设置 ✓
-///   （与修前逐位相同，连 `.myb` 里 `opaque` 随压力的曲线都不动 ✓）。
 fn color_alpha_factor(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -109,14 +99,9 @@ fn color_alpha_factor(
 /// **画一段并提交** ✓（反馈期 4：涂抹预算闸自动拆分的落点 ✓）。
 ///
 /// 原先 `write_brush_stroke` 里“单次 `paint_brush` → 单次提交”的一段，原样抽出：
-/// 选区裁剪、位图对称合并、blob 落库、`write_import_image` 提交全在里面 ⇒
-/// 单笔与拆分段走**同一段代码**，不存在“拆分专用落笔路”与主路漂移的可能 ✓。
 /// 调用方责任：
-/// * 每段提交前必须重设 `ctx.pending_group_id`（`commit` 里 `take()` 只取走一次 ⇒
 ///   不重设就只有首段带组）；本函数在提交前统一设成 `seg_group_id`（`Some` 时），
-///   单笔调用传 `None` ⇒ 沿用主函数开头已设的调用方 `group_id`，行为一位不动 ✓。
 /// * `seg_points_source` 记该段的**落笔后点列**（拆分点列是变换后的最终点列，
-///   无法可靠映回变换前控制点；`smooth` 记 `seg_smooth`，拆分段一律 `false` ⇒
 ///   重放时不再对已平滑点列二次平滑，见 `write_brush_stroke` 的拆分分支注释）。
 #[allow(clippy::too_many_arguments)]
 fn paint_and_commit_brush_segment(
@@ -759,7 +744,6 @@ struct BrushSegmentPainted {
 /// **拆分决策** ✓（反馈期 4）：返回 `Some` 当且仅当同时满足——
 /// * 探针笔刷（`size` + `brush_params` 覆盖后）按 `check_smudge_budget` 本会 Err；
 /// * 可达 `drag + size/2 + 2 ≤ MAX_EFFECT_PADDING`（期 2 新上限，当前值 512，
-///   这里直接读渲染常量、不另写一个数 ⇒ 期 2 改上限时此处自动跟上）；
 /// * 拆分计划成立，且每段重算成本 ≤ 预算（否则不拆）。
 ///
 /// 其余一切情形返回 `None` ⇒ 主函数走原单笔路，行为一位不动：
@@ -1686,7 +1670,6 @@ impl PrimShape {
 
 /// **涂抹笔触的成本预算** ✓（P-4）：`smudge > 0` 且拖曳长度 > 0 的笔，印章成本 ≈
 /// 路径长 × 半径² × k（每步在 `(2r)²` 盘里逐像素涂抹；k 由修后实测标定，见下）。
-/// 预测超过 30 秒 ⇒ 报 `invalid_argument`（不静默跑 7 分钟），并写明数值与改法。
 pub(super) const SMUDGE_BUDGET_MS: f64 = 30_000.0;
 /// 标定（2026-10-28，修后，yanshi-4）：watercolor-02 size 100/200/300 给
 /// 2.57e-4～2.71e-4 ms/px³；取 3.5e-4 留约 30% 余量（盖住压力导致的半径上浮）。
@@ -1706,7 +1689,6 @@ pub(super) const SMUDGE_SPLIT_SAFETY: f64 = 0.9;
 /// 超过它的长笔不是“涂抹一笔”，而是调用方该分批的作业。
 pub(super) const SMUDGE_SPLIT_MAX_SEGMENTS: usize = 64;
 /// **拆分段长下限** ✓（反馈期 4）：段长上限低于它 ⇒ 段比一枚 dab 间距还短，
-/// 拆出来可能是 0-dab 空段 ⇒ 不拆分，保留原 Err 路径。
 pub(super) const SMUDGE_SPLIT_MIN_SEGMENT_PX: f64 = 100.0;
 
 /// **拆分计划** ✓（反馈期 4）：超预算长笔按预算切成的段数。
@@ -1723,7 +1705,6 @@ pub(super) fn smudge_split_segment_limit_px(radius_px: f64) -> f64 {
 
 /// **拆分计划** ✓（反馈期 4；纯函数，可单测）：
 /// * 预算内 ⇒ `None`（不拆分，走原单笔路）；
-/// * 段长上限 < 下限，或段数 > 上限 ⇒ `None`（退化，保留原 Err 路径）；
 /// * 否则 `Some`（段数 = 向上取整，段长 = 路径均分 ⇒ 每段成本 ≤ 预算 × 0.9）。
 pub(super) fn smudge_split_plan(path_len_px: f64, radius_px: f64) -> Option<SmudgeSplitPlan> {
     if path_len_px <= 0.0 || radius_px <= 0.0 {
@@ -1763,7 +1744,6 @@ pub(super) fn smudge_reach_px(brush: &hokusai::Brush) -> Option<f64> {
 
 /// **按累计弧长均分点列** ✓（反馈期 4；纯函数，可单测）：
 /// 每段 = 接点（起）＋ 段内全部原点 ＋ 接点（止）；相邻段**共享接点**
-/// （接点坐标与压力线性插值 ⇒ 不留缝隙，折线不被拉直）；
 /// 零长腿（连续重复点）跳过，不除零；`segments < 2` 或总长 0 ⇒ 原样返回一整段。
 pub(super) fn split_points_by_arclength(
     points: &[(f64, f64, f64)],
@@ -1819,7 +1799,6 @@ pub(super) fn split_points_by_arclength(
 }
 
 /// **点列时间按同一弧长切分** ✓（反馈期 4；与点列切分同接点、同插值）：
-/// 长度与点列不对齐（平滑改了点数时）⇒ `None`（调用方改传空切片 ⇒ 距离步进老行为）。
 pub(super) fn split_dtimes_by_arclength(
     points: &[(f64, f64, f64)],
     dtimes: &[f64],
@@ -1850,12 +1829,8 @@ pub(super) fn brush_points_path_len_px(points: &[(f64, f64, f64)]) -> f64 {
 }
 
 /// **每步涂抹量（D 期，项 14）**：`stamp_stroke_from` 每 2px 插值步调一次
-/// `smudge_dab`，而引擎每 dab 间距才盖一枚 dab ⇒ 旧实现把一名义量施加了
-/// `间距 / 2px` 倍（水彩 size 300：间距 18.75px ⇒ 约 9.4 倍），且每像素累计
-/// 步数 = 直径 / 2px 随半径增长 ⇒ 大笔拖曳更重（探针列均变异系数 size 300
 /// 为 0.38、size 600 为 0.76 的尺寸 scaling 根源）。
 /// 归一：`amount_step = 1 - (1 - amount)^(2 / spacing)`，使每 dab 间距内的
-/// 累计拖曳恰为一名义量（与间距无关 ⇒ 与尺寸无关；`amount = 0/1` 时恒等）。
 /// `spacing` 取引擎 `count_dabs_to` 的同一口径：`dpar / actual_radius +
 /// dpbr / base_radius`（`dabs_per_second` 项：三支涉事笔刷皆为 0，见 .myb；
 /// 其它笔刷若有时间项，本式只计距离项，量取下界，不放大）。
@@ -2490,7 +2465,6 @@ pub(super) fn paint_brush(
 
 /// **笔触风格** ✓（AI 画家需求 P2-8）：**只改压感/位置，不碰渲染** ✓。
 /// **缺省（没给 `style`）⇒ 原样返回** ⇒ 老行为**逐字节不变** ✓（本仓库的老规矩 ✓）。
-/// `sketchy` 的抖动由**确定性 PRNG** 生成 ✓（同输入 ⇒ 同结果 ✓，否则与本仓库底线冲突 ✗）。
 pub(super) fn apply_brush_style(
     mut points: Vec<(f64, f64, f64)>,
     args: &Value,

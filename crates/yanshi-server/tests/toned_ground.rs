@@ -276,7 +276,6 @@ fn artwork_above_the_ground_is_untouched() {
 }
 
 /// **非法颜色大声报错、不静默铺底** ✓：不传、缺通道、越界、非整数、非对象 ⇒
-/// 全部 `ok:false` + `invalid_argument`，且事后没有底色层 ✓。
 #[test]
 fn missing_or_invalid_color_is_a_loud_error() {
     let root = temp_dir("badcolor");

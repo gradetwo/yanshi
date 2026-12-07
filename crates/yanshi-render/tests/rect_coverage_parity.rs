@@ -81,12 +81,6 @@ fn precomputed_overlap_x_is_bit_identical() {
 
 /// **∴ 变异检验 ✗**：**忽略边界分数**（**把 overlap_x 当成恒 1 ✓）⇒ **∴ 必红** ✓
 ///
-/// **∴ 为什么换掉「去掉 clamp」✗**（**第 683 轮实测 ✓）：
-///   **∴ 那个变异**检不出**✗（**实测 `false` ✓）
-///     ＋ **∴ 因为** `clipped_grid` **已把范围限制在 bbox ∩ clip 内**✗
-///       ⇒ **∴ 于是** overlap **恒在 [0,1]** ⇒ **∴ clamp**从不生效** ✓
-///         ＋ **∴ 所以**：**clamp**是**防御性的**✗ ⇒ **∴ 而**它**不是**有效变异点** ✓ ★
-///           ＋ **∴ 改用**「忽略 overlap_x」**✗ ⇒ **∴ 对**非整数 bbox **必红** ✓ ★
 #[test]
 fn ignoring_the_boundary_fraction_changes_the_result() {
     let bbox = Bbox::new(100.3, 50.7, 200.4, 120.2);

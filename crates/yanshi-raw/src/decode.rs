@@ -349,7 +349,6 @@ fn rect_ltrb(rect: &Rect) -> [usize; 4] {
 /// 由全幅 CFA 在裁后帧上推导 CFA 网格，并用探针点校验周期性
 /// （设计 5.2 推广，ISSUE-3）。支持任意方阵周期：Bayer（2×2，须命中
 /// 四排列之一，严格性与旧口径一致）与 X-Trans（6×6）同路；非方阵、
-/// 含非 RGB 通道、探针不符 ⇒ 明确拒绝，不许硬套解马赛克。
 fn derive_cfa(
     raw: &RawImage,
     ax: usize,
@@ -454,7 +453,6 @@ fn derive_cfa(
 /// 电平等于全幅相位 ((ax+x)%N, (ay+y)%N) 处的电平（两边同为 N-周期）。
 /// 源数组须按其自报的 RepeatDim (src_w × src_h) 解释：与 CFA 同周期
 /// （N×N）时逐相位换算；1×1 时全相位广播同值；其余形状与目标周期
-/// 对不齐 ⇒ 响亮报错，不许猜（旧 2×2 口径是本函数的 N=2 特例）。
 fn remap_levels(
     full: &[f32],
     src_w: usize,
@@ -544,7 +542,6 @@ fn map_file_meta(
 /// EXIF IFD，再用 rawler 自家的 `parse_makernote`（ARW／PEF 解码器内部
 /// 同款调用，`OffsetMode::Absolute`）解析厂商块。`bytes` 是完整文件字节
 /// （解析器要在文件绝对偏移上取外联值，`Cursor` 复用它）。
-/// 读不到 EXIF IFD／无 MakerNote／块过短／解析失败 ⇒ `None`（无校验，
 /// 与今日一致）；失败只丢校验，不丢解码。`model` 只用于 Pentax 表选择
 /// 与 ILCE-7M5/7RM6 的偏移修正，Sony 表选择看块首字节、自识别。
 fn read_makernote_orientation(
@@ -575,7 +572,6 @@ fn read_makernote_orientation(
 
 /// 已解析的 MakerNote IFD → 厂商方向（EXIF 式 1/3/6/8），纯函数。
 /// Sony 优先（0x9400 加密块），其次 Pentax ShotInfo 0x0226、LevelInfoK3III
-/// 0x022b；三者皆无或值非法 ⇒ `None`。
 fn makernote_orientation_from_ifd(mn_ifd: &rawler::formats::tiff::IFD, model: &str) -> Option<u16> {
     if let Some(blob) = undefined_bytes(mn_ifd, 0x9400) {
         if let Some(v) = sony_camera_orientation(blob, model) {
@@ -617,7 +613,6 @@ fn undefined_bytes(mn_ifd: &rawler::formats::tiff::IFD, tag: u16) -> Option<&[u8
 /// −1（Tag9400c 0x001e Hook 注明），`CameraOrientation` 落在 0x0028。
 /// 老 DSLR 表 Tag9400 的 0x0018（掩码 0x30）／NEX 初代 0x0016（掩码 0xc0）
 /// 在现行 ExifTool 里未接线，不做。首字节未识别／块太短／值不在 1／3／6／8
-/// ⇒ `None`。
 /// 实证（2026-10-25，`p2/probe_9400.py`）：ILCE-6000×2 首字节 0x23、
 /// 解密[0x0029]=1；ILCE-7RM3 首字节 0x26、解密[0x0029]=8，均与 IFD0 一致。
 fn sony_camera_orientation(blob: &[u8], model: &str) -> Option<u16> {
@@ -673,7 +668,6 @@ fn is_pentax_shotinfo_model(model: &str) -> bool {
 
 /// Pentax ShotInfo（MakerNote 标签 0x0226，ExifTool Pentax.pm）：字节 1
 /// 是方向传感器读数——0x10 横／0x20 转 180／0x30 转 90 CW／0x40 转 270 CW；
-/// 0x50／0x60（朝上／朝下）无 EXIF 等价 ⇒ 无信号。块短于 2 字节 ⇒ `None`。
 fn pentax_shotinfo_orientation(block: &[u8]) -> Option<u16> {
     match block.get(1) {
         Some(0x10) => Some(1),
@@ -686,7 +680,6 @@ fn pentax_shotinfo_orientation(block: &[u8]) -> Option<u16> {
 
 /// Pentax LevelInfoK3III（MakerNote 标签 0x022b，仅 K-3 Mark III）：
 /// 字节 1：0 横／1 转 270 CW／2 转 180／3 转 90 CW；4／5（朝上／朝下）
-/// 无 EXIF 等价 ⇒ 无信号。
 fn pentax_levelinfo_orientation(block: &[u8]) -> Option<u16> {
     match block.get(1) {
         Some(0) => Some(1),
@@ -700,9 +693,6 @@ fn pentax_levelinfo_orientation(block: &[u8]) -> Option<u16> {
 /// 方向冲突警告（期 2 Y-02，纯函数）。**只警告、不改取值**：IFD0 是标准
 /// 字段，编辑器旋转只改 IFD0 不改 MakerNote，单一样本（原文件未随附、
 /// 无法独立验真）不足以翻转胜负——合并计划 D-3 批的也是「交叉校验 +
-/// 冲突进 warnings」。两路都合法且不同 ⇒ 冲突警告；EXIF 缺失／非法且
-/// MakerNote 与回退值不同 ⇒ 追加提示（应用值仍是回退值）；一致或
-/// MakerNote 无信号 ⇒ `None`。
 fn orientation_conflict_note(
     exif: Option<u16>,
     maker: Option<u16>,
@@ -725,8 +715,6 @@ fn orientation_conflict_note(
 /// rawler 0.7.2 的 `RawImage.orientation` 只对 DNG／QTK 可信（构造器
 /// 写死 Normal、两解码器回填），其余格式的真值在
 /// `metadata.exif.orientation`。EXIF 值合法（1–8）即采用；缺失或
-/// 非法 ⇒ 回退解码器字段（`Unknown` 经 `orientation_u8` 兜底为 1）。
-/// 纯函数 ⇒ 解析口径可单测钉死，不依赖任何真文件。
 fn resolve_orientation(raw_orientation: Orientation, exif_tag: Option<u16>) -> u32 {
     match exif_tag {
         Some(v) if (1..=8).contains(&v) => u32::from(v),
@@ -820,12 +808,10 @@ fn has_raw_magic(bytes: &[u8]) -> bool {
 /// 口径 = **magic 签名 ∧ 解码器认得出**，两条都过才算：
 /// - magic 只认 RAW 容器签名（TIFF 家族含 RW2／ORF 变体签名／FUJIFILMCCD-RAW／CR3 的 ftyp crx）；
 /// - 再让 rawler 的解码器查找认一次——普通 TIFF 位图（截图等）魔数相同但
-///   解码器不认 ⇒ 不命中，不许把位图误判成 RAW 存成 rawsrc（存了读不出
 ///   比当场拒绝更糟，NF2）。
 ///
 /// 命中后顺带给出机型概要（上传端 `decoded_from` 的原料）：元数据取不到
 /// 时 make/model 给 `None`，识别本身不失败（设计 5.7：像素才是主语）。
-/// 不命中 ⇒ `None`（调用方按「不是 RAW」走既有路径，不报错）。
 pub fn probe_raw(bytes: &[u8]) -> Option<crate::frame::RawProbe> {
     if !has_raw_magic(bytes) {
         return None;

@@ -77,16 +77,12 @@ fn layer_pixels(workspace: &mut Workspace, layer: &str) -> Vec<u8> {
 
 /// 两个计数"足够接近" ✓（差 ≤5% ✓）—— 用于"曲线仍然过控制点 ✓、没被拉走" ✓。
 ///
-/// **为什么不要求逐像素相同** ✗（我第一版就是这么写的 ✓，实测差 1..2 个像素 ✓）：
-/// Catmull-Rom 保**点** ✓（曲线过它 ✓）但**不保方向** ✓ ⇒ 起点附近那一小段会微微拐弯 ✓
-/// ⇒ 那一块的墨会差一两个像素 ✓ —— 那是**正确行为** ✗，不是缺陷 ✓。
 fn close_enough(a: usize, b: usize) -> bool {
     let (a, b) = (a as i64, b as i64);
     (a - b).abs() * 20 <= a.max(b)
 }
 
 /// 统计某个矩形里"有墨"的像素数 ✓ —— **墨 = 不是白底** ✓（`render_region_raw_layer` 会把图层
-/// 合成到文档背景上 ✓ ⇒ 只数 alpha 会把整幅都算进去 ✗ —— 实测 300×200 = 60000 ✗，第一版就是这么错的 ✓）。
 fn ink_in(pixels: &[u8], x0: usize, y0: usize, x1: usize, y1: usize) -> usize {
     let mut count = 0;
     for y in y0..y1 {
@@ -236,7 +232,6 @@ fn brush_stroke_smooths_only_when_asked() {
 }
 
 /// **平滑只认"碰过画布"的那条路** ✓：同一条笔触两次调用（一次平滑一次不平滑）
-/// 必须给出**不同**的像素 ✓ —— 这条与上一条互补 ✓：它证明**默认行为没被改** ✓。
 #[test]
 fn the_default_is_still_not_smoothed() {
     let mut workspace = workspace();

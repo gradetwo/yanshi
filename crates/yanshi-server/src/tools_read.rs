@@ -11,7 +11,6 @@
 use super::*;
 
 /// **`analyze_region`**（AI 画家需求 P2-10 ✓）：**纯读** ✓ —— 取像素走**既有的**
-/// `ctx.workspace.render_region_raw` ✓（与 `render_region(raw:true)` 同一条路 ✓，不另写渲染 ✗）。
 pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let region = parse_bbox(require_object(args, "region")?)?;
     let (width, height, pixels) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
@@ -152,9 +151,6 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
 /// **`get_histogram`**（包 B，2026-10-21）：**纯读** —— 返回数值直方图，不回图。
 ///
 /// 作用域三选一（缺省 = 整文档渲染结果）：
-/// * 只给 `layer_id` ⇒ 只渲染那一层（走 `render_region_raw_layer`，不污染文档级缓存 ✓）；
-/// * 只给 `region` ⇒ 整文档渲染后取该区域；
-/// * 两者都给 ⇒ 该图层在该区域内的像素；都不给 ⇒ 整幅画布。
 ///
 /// 统计口径在内核 `yanshi_render::histogram` 一处：每通道 256 桶 + 亮度桶
 /// （整数 Rec.601）+ 摘要（均值/极值/p5/中位数/p95，下分位口径）。
@@ -684,8 +680,6 @@ pub(super) fn read_get_checkpoints(ctx: &mut ToolContext<'_>) -> Result<Value> {
 /// 已撤销原子按最近一次动作排除）；墨量是烘焙位图 tile 的逐像素 alpha 求和
 /// （与 `brush_stroke` 回执的 `ink_mass` 同口径：Σalpha），只覆盖带 tile 的笔。
 /// **口径缺口必须明说**：`medium_stroke` 经 `write_import_image` 提交的是无
-/// `source` 的 `ImportImage` 原子，日志扫描看不见它 ⇒ 介质笔不在热力图里；
-/// `draw_stroke` 笔无 tile ⇒ 只计笔数与点数，墨量不含它们（缺口以
 /// `strokes_without_ink` 计数明示，不以 0 冒充“没用墨”）。
 /// **不改 `analyze_region`**：那只读最终像素颜色，本工具读笔触归属，两者互补。
 pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {

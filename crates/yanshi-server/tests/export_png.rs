@@ -183,8 +183,6 @@ fn bad_arguments_are_refused_with_a_reason() {
 }
 
 /// **拒绝文案要打印当前生效导出目录的绝对路径** ✓（反馈报告 2 期 4）：
-/// 旧文案只给规则与改法、不给当前值 ⇒ 调用方仍要猜“现在到底是哪个目录” ✗；
-/// 新文案保留旧句、末尾追加当前导出目录绝对路径 ✓（沙箱策略不动 ✓）。
 #[test]
 fn export_rejection_names_the_effective_export_dir() {
     let mut workspace = workspace();
@@ -228,11 +226,6 @@ fn export_rejection_names_the_effective_export_dir() {
 
 /// **整幅导出要顺手刷新"打开即图片"缓存** ✓（真实用户工程包里那张**空 `render.png`** 的根因 ✓）。
 ///
-/// **他四个包实测** ✓：缓存 `render.seq` 是 **5–6** ✓，而原子最高 **97–217** ✓
-/// ⇒ 缓存停在**刚建文档时的空白** ✗ ⇒ 包里那份预览是空的 ✓。
-/// **根因** ✓：缓存只在"整幅渲染 / 文档级缩略图"时更新 ✓，而导出走 `render_region_raw` ✓ **绕过缓存** ✗。
-///
-/// **本测试** ✓：画完之后整幅导出 ⇒ 缓存必须**追上 head** ✓、而且**不是空白** ✓。
 #[test]
 fn a_full_frame_export_refreshes_the_render_cache() {
     let root = std::env::temp_dir().join(format!("yanshi_cache_{}", std::process::id()));
@@ -311,11 +304,6 @@ fn a_full_frame_export_refreshes_the_render_cache() {
 
 /// **期 4 `lod`**：`export_png` 的回执必须**真的读 `lod`** ✓（不是只在 schema 里声明 ✓）。
 ///
-/// **∴ 为什么要有这条 ✗**：`lod` 若被静默忽略 ⇒ 回执照样回显 `lod: 1`（写死）或
-///   `lod: 0`（缺省）✓，而画面仍是全分辨率 ✗ —— **回执撒谎**（静默降级形态 ✓）。
-///   **∴ 所以**：断**尺寸**（`width`/`height` 真的减半 ✓）＋ 断**恒等式**
-///   （`len == w*h*4` ✓、`scaled` 规则 ✓）—— 尺寸是 `lod` 被读过的**证据** ✓。
-///   **变异**：把 `render_region_raw_with_lod` 的 `lod` 写死成 0 ⇒ `width` 仍 800 ⇒ 红 ✓。
 #[test]
 fn lod_is_read_and_reported() {
     let mut workspace = workspace();
@@ -462,10 +450,7 @@ fn region_fully_outside_is_refused() {
 }
 
 /// **期 4 缓存**：同 `(region, lod, fingerprint)` 二次导出 ⇒ 命中 +1 且告警一致 ✓，
-/// 且 `lod: 0` 的条目**不得**替 `lod: 1` 命中（键含 lod 维 ✓）。
 ///
-/// **变异**：把 `BlockKey` 的 `lod` 维去掉 ⇒ 第二次 `lod: 1` 导出命中 `lod: 0` 的条目 ⇒
-/// 像素尺寸错（200×150 的位置上是 400×300 的字节）⇒ `width` 断言红 ✓。
 #[test]
 fn lod_cache_hit_identity() {
     let mut workspace = workspace();
@@ -520,10 +505,7 @@ fn lod_cache_hit_identity() {
 }
 
 /// **期 4 像素等价（server 路）**：`lod: 1` 的导出 ≈ 全幅同倍率 bilinear 下采样，
-/// 最大单通道差 ≤ 1（设计 §2 E1 验收 ② ✓）。
 ///
-/// **夹具**：`setup` 的矩形边全在偶数坐标（40/340/40/240）⇒ 点采样与 bilinear 在边处
-/// 数学上一致（见 `crates/yanshi-render/tests/lod_render.rs` 文件头的取舍说明 ✓）。
 /// 笔触/纹理等真实内容上的实测最大差见 8K 文档量测（包说明）。
 #[test]
 fn lod_pixel_equivalence_on_real_content() {
@@ -575,12 +557,7 @@ fn lod_pixel_equivalence_on_real_content() {
 }
 
 /// **P-3（期 1）＋反馈 5 第 7 项**：`export_png` 回执必须用一句话说清预览水位 ✓
-/// （旧行为：只给两个数字，调用方误读成"渲染不完整" ⇒ 白跑一遍重导 ✓；
-///  反馈 5：旧名 `rendered_seq` 在导出回执里误导 ⇒ 正名 `preview_watermark`，
-///  旧名只作已弃用别名留着，值与新名恒等 ⇒ 旧读法不断 ✓）。
 ///
-/// **变异**：删掉 `preview_watermark` 字段 ⇒ 本条红 ✓；
-/// 删掉 `rendered_seq` 别名 ⇒ 本条红 ✓；改动别名值使两值不等 ⇒ 本条红 ✓。
 #[test]
 fn export_png_receipt_names_preview_watermark_with_rendered_seq_alias() {
     let mut workspace = workspace();

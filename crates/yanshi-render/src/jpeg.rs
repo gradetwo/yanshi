@@ -19,8 +19,6 @@ pub fn is_jpeg(bytes: &[u8]) -> bool {
 }
 
 /// 扫段链找**主图**的 SOF0/1/2/3… 拿声明尺寸（不解码）。
-/// EXIF 缩略图藏在 APP1 的载荷**内部**（不是段链），所以第一个 SOF 就是主图 ✓。
-/// 找不到（流损坏/无 SOF）⇒ `None`。
 fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut i = 2usize; // 跳过 SOI
     while i + 4 <= bytes.len() {
@@ -56,7 +54,6 @@ fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// SOF 声明尺寸 **且通过上限闸** 才返回 `Some` ✓（闸门单独成函数 ⇒ 可被单测直接问 ✓，
-/// 不然「假 JPEG 反正解不开」会让拒绝断言变成安慰剂 ✗）。
 fn declared_size_within_limit(bytes: &[u8]) -> Option<(u32, u32)> {
     let (dw, dh) = declared_size(bytes)?;
     if dw == 0
@@ -72,7 +69,6 @@ fn declared_size_within_limit(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// JPEG → RGBA8（与 `crate::png::decode_png` 返回口径一致 ✓）。
 ///
-/// EXIF 方向在内部自动应用 ✓ ⇒ 调用方拿到的就是**摆正了**的像素 ✓。
 pub fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if !is_jpeg(bytes) {
         return None;
@@ -420,9 +416,6 @@ mod tests {
     }
 
     /// **防解压炸弹**：尺寸闸必须在 `Decoder::decode()` **之前**生效 ✓ ——
-    /// decode 内部按 SOF 直接分配，解码后再查已经晚了 ✗。
-    /// 闸**单独成谓词**并被直接问 ✓：变异「删掉上限检查」⇒ 本测试红 ✓
-    /// （若只断 `decode_jpeg(..).is_none()`，假文件本来就解不开 ⇒ 断言是安慰剂 ✗）。
     #[test]
     fn oversized_declared_jpeg_is_refused_before_decode() {
         assert_eq!(

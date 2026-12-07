@@ -22,7 +22,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
 }
 
 /// **同一个 `ctx` 连跑两批** ✓（第 724 轮）：这样「忘了还原」才**看得见** ✓ ——
-/// 每条调用都新建 `ctx` 的话，泄漏永远观察不到（我第一次就是这么写的 ✗）。
 fn draw_in_batch(ctx: &mut ToolContext<'_>, object_id: &str, message: Option<&str>) {
     let registry = registry();
     let mut args = json!({

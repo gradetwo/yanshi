@@ -114,11 +114,7 @@ fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::
 /// 关键构造：
 /// * 三层、其中两层带**非 normal 混合模式**与不透明度（顺序与逐像素合成必须保持）；
 /// * 一层是**剪贴蒙版**，一层带蒙版（`feathered_mask` 决定是否羽化）；
-/// * 一条**高斯模糊**（可分离卷积、固定求和顺序 ⇒ 分块无关）⇒ 块边界必须靠外扩拿到真邻居；
-/// * 一个**修图克隆**（`source_offset = [-64,-48]`）⇒ 块内像素要读**别处**的源像素；
-/// * 一个**未知滤镜**（整层对象）⇒ 每块都会产生同一条告警，合并必须去重（与串行一致）。
 ///
-/// `feathered_mask = true` 会引入蒙版羽化（滑动窗口方框模糊 ⇒ **项目已批准的 D1**），
 /// 只用于 D1 判据；判据 1 用 `false`。
 fn stress_document(size: u32, feathered_mask: bool) -> DocumentState {
     let mut state = DocumentState::empty();
@@ -350,7 +346,6 @@ fn parallel_offset_region_byte_identical() {
 }
 
 /// 项目**已批准**的 D1 例外：滑动窗口方框模糊（蒙版羽化 / glow / clarity / sharpen）
-/// 的求和顺序与窗口起点有关 ⇒ 分块与整幅之间可能有 ±1 LSB。
 ///
 /// 本条判据不是"要求逐字节相同"（那与 `filter.rs` 的既定决策冲突），而是：
 /// 差异必须**小且稀疏**，并且**只可能来自那个已登记的例外**。
@@ -536,7 +531,6 @@ fn perf_parallel_speedup_same_run() {
 /// 判据 3 的**静态**部分：`std::thread` 只允许出现在 `#[cfg(not(target_arch = "wasm32"))]`
 /// 门控的 `parallel_impl` 模块里；wasm 变体必须存在且**不含**线程代码。
 ///
-/// 变异：去掉 `#[cfg(not(target_arch = "wasm32"))]`（或在别处加一处 `std::thread`）⇒ 判红。
 /// 真正的运行时兜底由 `scripts/wasm-smoke.sh`（在 node 里真跑一次 wasm 渲染）提供。
 #[test]
 fn thread_code_is_cfg_gated_out_of_wasm() {
@@ -718,7 +712,6 @@ fn second_read_is_a_cache_hit_under_parallel_render() {
 /// 一块覆盖全画布的补丁会与每个分块相交；没有缓存时 `store.get`（文件存储还要读盘）
 /// 会被调用**块数次**。这里用计数存储把这件事变成**语义计数**（不是计时）。
 ///
-/// 变异：让并行分块不共享缓存（每块各建一个 / 传 `None`）⇒ 本判据红（4 次 ≠ 1 次）。
 #[test]
 fn bitmap_patch_is_read_once_per_render_even_when_banded() {
     let store = CountingStore::new();
@@ -781,11 +774,9 @@ fn bitmap_patch_is_read_once_per_render_even_when_banded() {
 /// **缓冲池判据 1（正确性）**：同一份文档，池化（默认）与**强制每层新建分配**两条
 /// 路径必须逐字节相同（整幅 `rgba8` + 每个 tile 的 f16 像素）。
 ///
-/// 强制新建走 `BufferPool::set_enabled(false)` ⇒ 取用点每次 `Buffer::new`，与改造前一致。
 /// 断言"池化确实发生了复用"是为了避免本条空转（两条都新建就没有证明力）。
 ///
 /// 变异：`Buffer::reset` 不再清零（去掉 `clear`，只留同长度下 no-op 的 `resize`）
-/// ⇒ 复用缓冲残留上一层像素 ⇒ 本判据红。
 #[test]
 fn buffer_pool_matches_fresh_allocation_byte_identical() {
     let state = stress_document(320, false);
@@ -823,8 +814,6 @@ fn buffer_pool_matches_fresh_allocation_byte_identical() {
 /// **缓冲池判据 2（资源，不是墙钟）**：一次全幅渲染里"分配 vs 复用"的计数必须是
 /// `1 / (层数 − 1)`——首层建池，其余每层复用；第二次渲染（热池）应当 **0 次新建**。
 ///
-/// 这正是"每层都新分配"会红的判据：变异为 `acquire` 跳过空闲表 ⇒
-/// `allocated == 层数`、`reused == 0` ⇒ 红。
 #[test]
 fn buffer_pool_reuses_one_allocation_across_all_layers() {
     let state = stress_document(320, false);
@@ -868,7 +857,6 @@ fn buffer_pool_reuses_one_allocation_across_all_layers() {
 }
 
 /// 造一份"每个 worker 的工作集很大"的文档：`width × height` 画布、`layers` 层，
-/// 每层只有一个 32×32 的矩形（内容成本与画布面积无关 ⇒ 差值只来自图层缓冲的分配）。
 fn banded_document(width: u32, height: u32, layers: usize) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_pool_budget".to_owned());
@@ -896,7 +884,6 @@ fn banded_document(width: u32, height: u32, layers: usize) -> DocumentState {
 
 /// **缓冲池判据 4（并发工作集 > 固定预算）——本条是"预算必须由真实并发需求推导"的核心判据**。
 ///
-/// 场景：`WORKERS = 4` 个并行 worker，画布 `4096×3076` ⇒ 每块 769 行。每个 worker 的
 /// 图层缓冲是 `4096 × 769 × 4 通道 × 4 B = 50_397_184 B ≈ 48.06 MiB`；4 块合计
 /// `201_588_736 B`，**比旧的固定预算 192 MiB = 201_326_592 B 多 256 KiB**。
 ///
@@ -907,13 +894,8 @@ fn banded_document(width: u32, height: u32, layers: usize) -> DocumentState {
 /// 把画布按比例缩到本机能承载的最小值（12.6 M 像素，刚越过阈值 0.25 MiB），worker 数
 /// 与报告一致（4）。阈值不可能靠"更小的画布"跨过——每块再小，4 块之和仍是整幅大小。
 ///
-/// 断言的**被判条件**：冷池新建的缓冲**不超过**并发 worker 数（上界 ✓，不是「恰好 4 块」✗ ——
-/// 新/旧的分界随线程交错挪动，见下面第一处断言前的 CI 复盘 ✓），且**每次取用非新即旧**
-/// （恒等式：分配 + 复用 = 合成层数 × 并发数 ✓）；热池（同一渲染器的第二轮）**一次新建都不该有**。
 /// 旧实现里空闲表最多留下
-/// `floor(192 MiB / 50.4 MiB) = 3` 块 ⇒ 第 4 块每层都被丢弃 ⇒ 每层重新分配一块 48 MiB，
 /// 即 5 层导出白白 churn 约 1.5 GB 的那个缺陷（**实测：这条回归是在热轮的
-/// `allocated == 0` 上露馅的 ✓，冷轮上界抓的是「每次取用都新建」那一类 ✓**）。
 ///
 /// 变异：把归还规则改回"只按固定 192 MiB 预算"（或让 `acquire` 跳过空闲表）⇒ 红。
 #[test]
@@ -1026,8 +1008,6 @@ fn buffer_pool_budget_covers_every_concurrent_worker() {
 /// 给其中一个写标记、另一个读不到；释放一个后重新借出的租约也不得与仍在借的那个重叠；
 /// 最后断言池的 `alias_violations == 0`（借出/归还的 id 记账冲突计数）。
 ///
-/// 变异：① 归还时去掉上限判断 ⇒ 保留数超过上限 ⇒ 红；
-/// ② 归还时不从在借集合移除 id ⇒ 下一次借出命中冲突 ⇒ `alias_violations != 0` ⇒ 红。
 #[test]
 fn buffer_pool_is_bounded_and_never_aliases_a_live_lease() {
     fn range(slice: &[f32]) -> (usize, usize) {
@@ -1176,12 +1156,9 @@ fn assert_bytes_identical(label: &str, left: &[u8], right: &[u8]) {
 
 /// **判据 4：`Buffer::to_rgba8` 的按行并行与串行逐字节相同**。
 ///
-/// 与判据 1 是同一条不变量（"块与块没有共享像素 ⇒ 怎么切都不改变字节"），只是对象从
 /// "整幅渲染"换成"输出量化"这条公开 API。强制串行的办法是 `workers = Some(1)`；
 /// `Some(4)` 与 `None`（可用核数）都必须与它逐字节相同。
 ///
-/// 变异演示：让并行分带**漏写一块**（或重叠写两次）⇒ `Some(4)` 与 `Some(1)` 的字节不同 ⇒
-/// 本判据红；逐字改回 ⇒ 绿（专题报告有 red/green 原文与 `cmp` 复原证明）。
 #[test]
 fn to_rgba8_is_byte_identical_across_worker_counts() {
     // 大（确定走并行）、奇数高（分带不整除）、小（确定走串行）、宽而一行（只能切 1 块）
@@ -1228,8 +1205,6 @@ fn to_rgba8_is_byte_identical_across_worker_counts() {
 /// 断言的是第二个返回值这个**语义计数**（`0` = 串行，`≥2` = 并行块数，沿用
 /// `RenderStats::parallel_chunks` 的口径），不是墙钟（墙钟会被机器负载骗过）。
 ///
-/// 变异演示：阈值改 `0` ⇒ 64² 也切成 4 块 ⇒ 红；阈值改 `usize::MAX` ⇒ 128²/512² 都串行 ⇒
-/// 红；去掉"行数够切"那一项 ⇒ 16384×1 也起 1 个 worker ⇒ 红；逐字改回 ⇒ 绿。
 #[test]
 fn to_rgba8_threshold_selects_the_serial_and_parallel_paths() {
     let small = rgba8_probe_buffer(64, 64, 1);
@@ -1262,9 +1237,6 @@ fn to_rgba8_threshold_selects_the_serial_and_parallel_paths() {
 }
 
 /// **判据（第 206 轮 ✓）**：**小区域渲染只应取用"覆盖它的那些块"** ✓ ——
-/// **整幅路**：为渲 64² 要读**整幅**（`side²×4` ＝ 1 MiB ✓）✗；
-/// **分块路**：只读**覆盖的那 1 块**（256 KiB ✓）✓ ⇒ **∴ 上限取 512 KiB ⇒ 可红 ✓**。
-/// **变异** ✗：让分块路取全部块 ⇒ 必红 ✓。
 #[test]
 fn a_small_region_reads_only_the_tiles_it_needs() {
     let side = 512u32;
@@ -1325,7 +1297,6 @@ fn a_small_region_reads_only_the_tiles_it_needs() {
 }
 
 /// **判据（第 208 轮 ✓）**：**同一批像素，存成分块（带索引 ✓）与存成整幅 ⇒ 渲染结果必须逐字节相同** ✓✓
-/// —— **∴ 这是"分块不许改画面"的硬守卫 ✓**（**变异** ✗：把区域坐标／块号弄错 ⇒ 必红 ✓）。
 #[test]
 fn tiled_and_plain_bitmaps_render_identically() {
     let side = 512u32;
@@ -1386,10 +1357,7 @@ fn tiled_and_plain_bitmaps_render_identically() {
 ///
 /// **为什么**：那次 `format!("{:?}{:?}")` 是每层每对象一次；实测 100 个位图对象让
 /// 一次 16×16 渲染的 `建立` 从 0.05 ms 涨到 6.09 ms。位图补丁（`import_image` 的产物）不可能
-/// 携带涂抹/水彩笔刷 ⇒ 必须能被跳过。
 ///
-/// **判据（结构量）**：2 个位图补丁 ＋ 1 个形状 ⇒ `objects_smudge_scanned == 1`（只扫形状）。
-/// **变异**：去掉 `RasterPatch` 跳过 ⇒ 变成 3 ⇒ 红。
 #[test]
 fn smudge_scan_skips_raster_patches() {
     let mut state = DocumentState::empty();
@@ -1438,10 +1406,6 @@ fn smudge_scan_skips_raster_patches() {
 /// **位图补丁的缓存指纹必须"内容变就变、且不付整份 JSON 格式化的代价"**（第 551 轮）。
 ///
 /// **判据（结构量）**：同一个补丁 ——
-/// ① 改 `region.x` ⇒ 指纹**必须变**（像素位置变了，缓存不许复用）；
-/// ② 改 `bitmap.blob_hash` ⇒ 指纹**必须变**；
-/// ③ 只在 `metadata` 里加东西 ⇒ 指纹**可以不变**（像素没变）；
-/// ④ 键集合超出已知集合（例如多一个 `opacity`）⇒ **必须退回** Debug 指纹（保守）。
 #[test]
 fn raster_patch_fingerprint_tracks_pixels_only() {
     let build = |region_x: f64, blob: &str, extra: Option<(&str, serde_json::Value)>| {
@@ -1483,10 +1447,6 @@ fn raster_patch_fingerprint_tracks_pixels_only() {
 }
 
 /// **建一个普通矩形对象 ⇒ 脏区必须是"那个矩形"，不是整幅**（第 580 轮，实测驱动）。
-///
-/// **为什么**：`yanshi-timelapse` 的合成包（2048×1536、tile 64 ⇒ 全画布 768 tile）实测
-/// **每帧脏区都是 768 tile**（`DirtyKind::Full ⇒ grid.all_keys()`）⇒ 增量出帧退化成每帧全渲染
-/// ⇒ 渲染量多 **48×**。外部第 87 次也把「纯 `import_image` 序列」列为怀疑对象。
 ///
 /// **变异**：让 `dirty_for_object` 对 `CreateObject` 直接返回 `dirty_for_layer(...)` ⇒ 红。
 #[test]
@@ -1540,7 +1500,6 @@ fn creating_a_small_object_dirties_only_its_bbox() {
 /// **改后 1.1 s / 16 帧 / 32 个脏 tile** —— 因为那份"整幅脏"一直留到第一次出帧，
 /// 让第一帧变成 37.7 M px × 图层数的整幅渲染。
 ///
-/// **变异**：把 `AtomKind::CreateDocument` 改回 `DirtySet::full(...)` ⇒ 红。
 #[test]
 fn creating_a_document_or_an_empty_layer_dirties_nothing() {
     use yanshi_core::{Atom, AtomKind};

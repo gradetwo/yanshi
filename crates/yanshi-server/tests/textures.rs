@@ -45,9 +45,6 @@ fn workspace(root: &std::path::Path) -> Workspace {
 
 /// **造一个头部合法的 PNG** ✓（33 字节就够 ✓ —— 可用性探测只读头 ✓）。
 ///
-/// **为什么必须有它** ✓：我第一版往 fixture 里写 `vec![0u8; 1234]` ✗
-/// ⇒ 新加的"**真读 PNG 头**"判定说它不能用 ✓ ⇒ 测试红了 ✓ —— **红得对** ✓：
-/// 产品说的是实话 ✓，是**测试的 fixture 在说谎** ✗。
 fn png_header(depth: u8, color: u8, interlace: u8) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
     bytes.extend_from_slice(&13u32.to_be_bytes());
@@ -86,14 +83,6 @@ fn an_empty_cache_is_an_empty_list_with_a_hint_not_an_error() {
 
 /// **列出来的东西** ✓：按名字排序 ✓、带上字节数 ✓、**并标明能不能直接用** ✓。
 ///
-/// **为什么 `usable` 重要** ✓：内核**只解 PNG** ✗（JPEG/WebP 会被**明确拒绝** ✓）
-/// ⇒ 与其让调用方试一次才知道 ✓，不如**列表里就说清** ✓
-///（与"错误里带可用选项"是同一规矩 ✓）。
-///
-/// **P-18 把这条规矩收窄到"本类文件"** ✓：**该不该列由扩展名定 ✓、能不能用由内容定 ✓**
-/// ⇒ `NOTICE.md`（说明文件 ⇒ 不再是"假纹理"✗）与 `canvas.jpg`（跨类文件 ⇒ 纹理侧不收 ✓）
-/// 都不再进列表；许可凭据不受影响 ✓（`fetch-textures` 照写 `NOTICE.md` ✓，文件在盘上 ✓）。
-/// 与 `assets_import.rs` 里钉住的口径同一份实现 ✓（一处改、三类一致 ✓）。
 #[test]
 fn the_list_reports_name_size_and_usability() {
     let root = temp_dir("list");
@@ -145,11 +134,7 @@ fn the_list_reports_name_size_and_usability() {
 
 /// **纯内存工作区：能列内置 ✓、但必须说清"不能导入"** ✗。
 ///
-/// **这里我改过一次行为，理由记下来** ✓：第一版是"纯内存 ⇒ 直接报错" ✓；
-/// 但有了**内置资产**之后 ✓，纯内存模式**仍然能列出内置的** ✓（它们在磁盘上 ✓）
 /// ⇒ 一律报错**过于严格** ✗。**可是**"静默返回空表"更坏 ✗ ——
-/// 用户会以为"就是没有资产" ✓（上一版 `list_assets` 正是把错误吞掉了 ✗，测试当场抓住 ✓）
-/// ⇒ 正确做法是：**列出来 ✓ + 用 `can_import` 与提示说清"要导入得给 --root"** ✓。
 #[test]
 fn an_in_memory_workspace_lists_bundled_assets_but_says_importing_needs_a_root() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -211,11 +196,6 @@ fn a_directory_name_cannot_escape_the_workspace() {
 
 /// **资产目录要能被解析成一个"真的存在"的目录** ✓（真实用户报告 ✓）。
 ///
-/// **为什么值得一条测试** ✓：用户换了一台机器跑 `make dev` ⇒ 笔刷下拉里只有"内置画笔" ✓、
-/// 调色板与纹理一片空白 ✗。我**原样复现**了原因 ✓：
-/// `--assets-dir` 缺省是**相对路径** `assets` ✓ ⇒ 换个工作目录启动就找不到 ✓ ⇒
-/// 三类内置资产的 `count` **全是 0** ✗（不是"功能没做" ✓，而是"没找到文件" ✗）。
-/// **判据** ✓：调用方给的路径存在 ⇒ **原样用它** ✓；不存在 ⇒
 /// **要么换成一个真的存在的** ✓、**要么在说明里写清找过哪些** ✓（不能悄悄返回一个空目录 ✗）。
 #[test]
 fn the_assets_directory_resolves_to_something_real_or_says_what_it_tried() {
@@ -247,8 +227,6 @@ fn the_assets_directory_resolves_to_something_real_or_says_what_it_tried() {
 }
 
 /// **显式给出的资产目录本身存在、但缺 brushes/ 与 textures/ 时，必须响亮失败** ✓
-///（报告问题 9 收窄版：旧路径残留但资产已搬走时，静默回退等于悄悄换了一套资产 ✗。
-/// 显式路径根本不存在时仍走旧回退链 —— 上一条测试已覆盖的契约 ✓。）
 #[test]
 fn explicit_existing_assets_dir_without_subdirs_fails_loudly() {
     use yanshi_server::service::resolve_assets_dir;
@@ -280,9 +258,7 @@ fn explicit_existing_assets_dir_without_subdirs_fails_loudly() {
 }
 
 /// **缺省值即使存在但缺 brushes/ 与 textures/，也不触发 loud 分支** ✓
-///（上一条的反面：`explicit=false` ⇒ 走回退链，解析到可执行文件旁布局的真实资产目录 ✓。
 /// 回归对象：`asset_paths_survive_foreign_cwd` —— 在 `crates/yanshi-http/` 这类自带
-/// `assets/`（放 js/css）但无资产子目录的目录里按缺省启动，服务必须起得来 ✓。）
 #[test]
 fn default_assets_dir_without_subdirs_falls_back_instead_of_failing_loudly() {
     use yanshi_server::service::resolve_assets_dir;

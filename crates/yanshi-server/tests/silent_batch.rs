@@ -73,7 +73,6 @@ fn run_batch(workspace: &mut Workspace, silent: Option<bool>) -> (bool, Vec<bool
 }
 
 /// **`silent: true` ⇒ 子结果不带预览** ✓；**不写这个键 ⇒ 缺省静默（D1 期 2 块 4）** ✓；
-/// **显式 `silent: false` ⇒ 恢复每笔带预览的旧行为** ✓。
 #[test]
 fn a_silent_batch_skips_the_per_call_previews() {
     let mut workspace = workspace();

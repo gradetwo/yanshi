@@ -36,35 +36,15 @@ pub struct FileStore {
     /// 「**无效令牌不触发全量日志读取**」（05 复审 NEW-C1）。
     load_atoms_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// 本进程持有的写锁（P-13；同进程的多次 `open` 共享同一把 ✓）。
-    /// 只为持有：字段本身不读，最后一把句柄 `drop` 时 `WriteLock::drop` 删锁文件 ✓。
     #[allow(dead_code)]
     write_lock: std::sync::Arc<WriteLock>,
     /// **按文档缓存的 `atoms.jsonl` 追加句柄** ✓（F1）。
     ///
-    /// `Arc` 是必须的 ✓：`FileStore` 会被 clone（服务端多处持副本 ✓）⇒ 若每个副本
-    /// 各持一份句柄表，同一文档就会有几个 `append` 句柄并存 ✓ —— 追加模式仍写 EOF ✓，
-    /// 但"关掉一处"就管不住另一处 ✗ ⇒ 共享一张表，语义只有一份 ✓。
     journal_handles: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, fs::File>>>,
 }
 
 /// **同一 root 同一时间只许一个写进程** ✓（paint-fix P-13）。
 ///
-/// **为什么要它** ✗：`FileStore::open` 与 `append_atom` 原来没有任何锁 ✓ ⇒
-/// 两个进程同 root 各写 10 笔 ⇒ 20 个笔触原子**全落下**、0 个锁错误 ✓（分诊已证实 ✓）⇒
-/// 内容重复的原子靠 ULID 去重拦不住（两个进程各发新 ULID ✓）。
-///
-/// **做法** ✓：`open` 时在 `<root>/.yanshi-write.lock` 上建**排他锁文件** ✓
-/// （`create_new`：已存在就抢不到 ✓），文件里写持有者的 pid ✓；持有期间
-/// `FileStore` 握着这把锁，`Drop` 时删掉锁文件 ✓（锁文件本身就是锁，句柄写完 pid 就放掉 ✓）。
-///
-/// **同进程重复 `open` 共享同一把锁** ✓：测试与巡检常在同一进程里先后打开
-/// 同一个 root（读盘核对、快照重开 ✓）⇒ 同进程的第二次 `open` 不报错 ✓，
-/// 而是共享已持有的那把锁 ✓（进程内注册表 `HELD_WRITE_LOCKS` ✓，`Weak` 持有 ⇒
-/// 最后一把句柄 `drop` 后锁文件才被删 ✓）。**锁防的是跨进程** ✓，不是同进程 ✓。
-///
-/// **崩溃残留靠 pid 恢复** ✓：进程被 `kill -9` 或 `process::exit` 弄死时 `Drop`
-/// 不跑 ✓ ⇒ 锁文件留在盘上 ✓ ⇒ 下一个 `open` 读到 pid 已死 ⇒ 删锁重试 ✓。
-/// 活着的持有者 ⇒ 报 `Conflict`，点名持有者 pid ✓（不静默回退，见 `Server::new` ✓）。
 struct WriteLock {
     path: PathBuf,
 }
@@ -84,7 +64,6 @@ impl Drop for WriteLock {
 }
 
 /// 进程内已持有的写锁（键 = 规范化后的 root 路径；`Weak` ⇒ 不拖住释放 ✓）。
-/// `HashMap::new` 不是常量 ⇒ 用 `LazyLock` 包一层（`Mutex::new` 本身是常量，但装不下它 ✓）。
 static HELD_WRITE_LOCKS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<WriteLock>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -100,8 +79,6 @@ fn read_lock_holder(path: &Path) -> Option<u32> {
 
 /// 这个 pid 的进程还活着吗。
 ///
-/// Linux：`/proc/<pid>` 存在即活着 ✓。其它系统：没有可移植的轻量判法 ⇒
-/// 按"活着"处理（fail closed：宁可报错等人工删锁，也不冒险双写 ✓）。
 fn process_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -116,11 +93,6 @@ fn process_alive(pid: u32) -> bool {
 
 /// 抢 `<root>` 的写锁（P-13）。
 ///
-/// * 同进程已持有 ⇒ 共享那把锁 ✓；
-/// * 锁文件已存在且持有者活着（且不是本进程）⇒ `Conflict`，点名持有者 pid ✓；
-/// * 持有者是本进程（另一线程正在注册）⇒ 等一会再查注册表 ✓；
-/// * 持有者已死 / 锁文件空 / 读不到 ⇒ 删锁重试 ✓（崩溃残留自愈 ✓）；
-/// * 多次重试仍抢不到 ⇒ 报错（不无限等 ✓）。
 fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
     let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let lock_path = root.join(WRITE_LOCK_FILE);
@@ -195,8 +167,6 @@ pub struct DocumentMeta {
     #[serde(default)]
     pub tokens: Vec<TokenRecord>,
     /// **令牌记录是否已存为摘要** ✓（审计 H-2③）。
-    /// **旧版本的 `meta.json` 没有这个字段** ⇒ `false` ⇒ 记录里的 `token` 是**明文** ✓
-    /// ⇒ 读取时按明文恢复 ✓、下次写入时**就地迁移**成摘要 ✓（`hash_legacy_tokens` ✓）。
     #[serde(default)]
     pub tokens_hashed: bool,
 }
@@ -205,7 +175,6 @@ pub struct DocumentMeta {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenRecord {
     /// **令牌原文**（旧版本）**或 SHA-256 摘要**（`tokens_hashed` 为真时 ✓）。
-    /// 新写入一律是摘要 ✓（审计 H-2③：盘上不留可直接使用的凭证 ✓）。
     pub token: String,
     /// 绑定 actor。
     pub actor: String,
@@ -215,8 +184,6 @@ pub struct TokenRecord {
 
 /// 把旧版本（明文）的令牌记录**就地**转成摘要 ✓（审计 H-2③）。
 ///
-/// **只在读到旧格式时改写** ✓：`tokens_hashed` 为真就说明已经是摘要 ⇒ 再哈希一次会把
-/// 凭证变成**谁都对不上**的东西 ✗ ⇒ 所以这里必须先看标记、再动手 ✓。
 fn hash_legacy_tokens(meta: &mut DocumentMeta) {
     if meta.tokens_hashed {
         return;
@@ -229,7 +196,6 @@ fn hash_legacy_tokens(meta: &mut DocumentMeta) {
 
 /// 缓存句柄是否仍指着 `path` 当前命名的那个文件。
 ///
-/// 路径不存在（被删）⇒ 否；路径在但句柄文件已被替换 ⇒ Unix 上比对
 /// (dev, ino)，对不上即否。非 Unix 平台只判存在性——删文档/导入改写的
 /// 替换路径已由 `close_journal_handle` 显式失效，这里只兜「整目录被删」。
 fn journal_file_is_current(file: &std::fs::File, path: &std::path::Path) -> bool {
@@ -295,8 +261,6 @@ impl FileStore {
 
     /// 删除一个悬空变更集的文件 ✓（重放成功或用户丢弃 ✓）。
     ///
-    /// **注意它不删 blob** ✓：§899 说 Stash 里的 blob 归**历史级保留、不被 GC** ✓ ——
-    /// 而"丢弃这个 Stash"只是不再重放它 ✓，不是"把历史抹掉" ✗（本项目也没有 GC ✓）。
     pub fn remove_stash(&self, stash_id: &str) -> Result<()> {
         let path = self.root.join("stash").join(format!("{stash_id}.json"));
         match fs::remove_file(&path) {
@@ -313,28 +277,16 @@ impl FileStore {
 
     /// CAS（`<root>/blobs`）。
     ///
-    /// **★ 必须带 `RenderCodec`** ✓（第 1236 轮查清的根因）
-    ///   **问题**：原来它只是 `FsBlobStore::open(...)` ⇒ 用**默认的 `PlainCodec`**（identity）
-    ///   ⇒ 而 `service.rs` 里**真正用于读写文档的那个 store** 是 `with_codec(RenderCodec)`
-    ///   ⇒ **同一份 blob 数据被两个 store 用不同的 codec 解释** ✗
     ///     · `PlainCodec::decode` 恒返回 `Some(bytes)` ⇒ **裸 PNG 也「能解码」**
     ///     · `RenderCodec::decode` 认 `[0x00][TAG]` 头 ⇒ **裸 PNG 返回 `None`**
-    ///   ⇒ ⇒ 于是**凡是走本函数的路径**（`put_blob` / `blob_decodable` / GC 统计）
-    ///        都看到「能解码」⇒ **与渲染路径相反** ✗
-    ///   ⇒ 这正是我 1202／1234／1235 三轮互相矛盾的**真正原因**（三个不同的观察点，
     ///     而它们背后是**两个不同的 store 实例**）
     ///
-    ///   **修法**：本函数也带 `RenderCodec` ⇒ 全仓只有**一种** blob 解释 ✓
     pub fn blob_store(&self) -> Result<FsBlobStore> {
         Ok(FsBlobStore::open(self.root.join("blobs"))?
             .with_codec(std::sync::Arc::new(crate::blob_codec::RenderCodec)))
     }
 
     /// **校验 `doc_id` 是否可以安全当目录名** ✓（2026-10-20 第三轮复审 **C-02**）。
-    ///
-    /// **为什么必须有** ✗：`doc_dir` 原来是**裸 `join`** ——
-    /// `self.root.join("docs").join(doc_id)` ⇒ 若 `doc_id` 含 `../`
-    /// ⇒ **创建/导入/打开三条路径都能写到任意目录** ✗（路径穿越）。
     ///
     /// **规则**（白名单，不是黑名单 —— 黑名单总会漏）：
     /// · 非空、长度 ≤ 128
@@ -393,11 +345,8 @@ impl FileStore {
     /// **★ 找这份文档"最新可用的快照"（待办 ① ✓，2026-10-15 ✓）★**
     ///
     /// **为什么返回 `Option` 而不是 `Result`** ✓：调用处（`open_document_inner` ✓）要的语义是
-    /// "**有就用、没有／坏了就算了**" ✓ —— 快照只是**加速** ✓。
     /// 若返回 `Result` ✗，调用处很容易写成 `?` ✗ ⇒ **一个坏快照就能让文档打不开** ✗（那是倒退 ✗）。
     ///
-    /// **语义** ✓：列 `docs/<doc>/` ✓ ⇒ 挑 `snapshot-<seq>.json` 里 **`seq` 最大**的那个 ✓
-    /// ⇒ 反序列化 ✓ ⇒ **`verify()`**（CRC ✓）⇒ 任一步失败一律 **`None`** ✓（**不报错、不 panic** ✓）。
     pub fn load_latest_snapshot(&self, doc_id: &str) -> Option<yanshi_core::Snapshot> {
         let dir = self.doc_dir(doc_id);
         let entries = fs::read_dir(&dir).ok()?;
@@ -429,73 +378,22 @@ impl FileStore {
 
     /// **★ 快照文件路径（待办 ① ✓）：`docs/<doc>/snapshot-<seq_at>.json` ★**
     ///
-    /// **为什么把 `seq_at` 放进文件名** ✓：这样"**文件是否存在**"就等于"**写没写过**" ✓
-    /// ⇒ 调用处**不需要任何新状态** ✓（见 `docs/design/vermeer-acceptance.md` §49 之补九 ✓）。
     fn snapshot_path(&self, doc_id: &str, seq_at: Seq) -> PathBuf {
         self.doc_dir(doc_id).join(format!("snapshot-{seq_at}.json"))
     }
 
     /// 快照分片目录：`docs/<doc>/snapshot-shards/`。
     ///
-    /// 每个分片是一份**单个对象**的序列化字节（`serde_json::to_vec(object)` ✓），
-    /// 文件名即其内容指纹（见 `object_shard_fingerprint` ✓），内容一律不可变 ✓ ——
-    /// 同一指纹的文件已存在就不再写 ✓（这正是增量复用的落点 ✓）。
-    /// 分片目录与 `snapshot-<seq>.json` 同级 ✓，`load_latest_snapshot` 的
-    /// `snapshot-<digits>.json` 匹配会跳过它 ✓（目录名不以 `.json` 结尾 ✓）。
     fn snapshot_shard_dir(&self, doc_id: &str) -> PathBuf {
         self.doc_dir(doc_id).join("snapshot-shards")
     }
 
     /// **★ 把一份快照写到盘上（待办 ① ✓）：幂等 ⇒ 已存在就返回 `false` ★**
     ///
-    /// **语义** ✓（与旧实现逐条一致 ✓）：
-    /// 写 `docs/<doc>/snapshot-<seq_at>.json` ✓，读回的字节仍能直接反序列化成
-    /// `yanshi_core::Snapshot` 且 `verify()` 通过 ✓（旧判据 `open_readout.rs` 的
-    /// 「文件存在＋读回 id 一致＋CRC 通过＋坏文件当没有」四条一律不动 ✓）；
-    /// **幂等** ✓：同一 `seq_at` 的文件已存在 ⇒ **不重写**、直接 `Ok(false)` ✓；
     /// 真写了 ⇒ `Ok(true)` ✓（返回 `bool` 是给调用处记账／打日志用的 ✓）。
-    /// **失败怎么办** ✓：**由调用处决定** ✗ —— 落盘失败**不该让提交失败** ✓
-    /// （快照只是**加速**用的 ✓）⇒ 调用处记 stderr ＋ 继续 ✓。
     ///
-    /// **★ 反馈 3 期 C：快照增量／分片（只削触发点暂停尖峰，不改单笔成本斜率 ✓）★**
-    ///
-    /// 旧实现每次触发都 `serde_json::to_vec(整个 Snapshot)` ✓ —— 状态本体
-    /// 61.6KB／笔 × 几千笔时，触发点一次要序列化＋写盘几百 MB ✓，这就是
-    /// 「快照触发点暂停尖峰」✓（分诊 §0 第 5 条已定性：它**不是**每笔 O(N) 成本 ✓，
-    /// 快照决策三门已把它摊薄到每 1000 原子／30 秒闲置／重原子才触发一次 ✓）。
-    /// 本期只动这一层 ✓：触发时**不再全量序列化** ✓，改成：
-    ///
-    /// * **分片** ✓：`state.objects` 按对象切分 ✓，每个对象先算内容指纹
     ///   （`object_shard_fingerprint`：全字段遍历哈希，**只走内存、不分配**
-    ///   JSON 字符串 ✓），指纹已在 `snapshot-shards/` 里 ⇒ **跳过该对象的
-    ///   序列化与写盘** ✓，直接复用分片字节拼进快照文件 ✓；
-    ///   只有新增／改动过的对象才序列化一次并落一个新分片 ✓。
-    /// * **增量** ✓：两次触发之间未动过的对象 ⇒ 零序列化、零分片写盘 ✓；
-    ///   分片按内容寻址、跨快照共享 ✓ ⇒ 磁盘总量反而比「每快照一份全量文件」
-    ///   的旧方案小 ✓（旧方案每份快照都存全量对象，新方案每个对象版本只存一次 ✓）。
-    /// * **兼容** ✓：拼出来的 `snapshot-<seq>.json` 仍是完整快照 JSON ✓，
-    ///   字段名与旧实现一致 ✓，旧文件照读 ✓；`load_latest_snapshot` **不动** ✓
-    ///   （仍读 `snapshot-<seq>.json` 并验 CRC ✓ —— 坏文件当没有的语义不动 ✓）。
     ///
-    /// **诚实边界** ✓（本期**不**承诺的 ✓）：
-    /// * 单笔成本斜率**不动** ✓：斜率来自每笔 fold＋raster（期 A／B 的域 ✓），
-    ///   本期只削触发点那一次的序列化量 ✓；
-    /// * `snapshot-<seq>.json` 本身仍是全量写盘 ✓（旧判据要求它存在且可读回 ✓，
-    ///   全量文件写不掉 ✓）—— 省掉的是**序列化 CPU**与**分片写盘量** ✓，
-    ///   文件写本身走页缓存、相对序列化是小头 ✓；
-    /// * 除 `objects` 外的状态字段（图层／选区／蒙版等小表 ✓）仍逐触发序列化 ✓
-    ///   —— 它们体量远小于对象表 ✓，且下文的字段表与 `DocumentState` 保持同步 ✓；
-    /// * 冷启动（分片目录为空，如换进程重开后第一次触发 ✓）仍需全量序列化一次 ✓，
-    ///   之后才进入增量态 ✓；
-    /// * 分片是**缓存**不是权威 ✓：权威永远是 `atoms.jsonl` ✓；分片损坏 ⇒
-    ///   拼出的快照 CRC 校验失败 ⇒ `load_latest_snapshot` 当没有 ⇒
-    ///   调用处回退全量重放 ✓（**绝不静默画错** ✓，只损失一次加速 ✓）。
-    ///
-    /// **字段表同步警告** ✓：`state` 除 `objects` 外的字段是逐字段手写拼装的 ✓
-    /// （为避开 `serde_json::to_value(整个 state)` 那次全量克隆 ✓）⇒
-    /// `DocumentState` 加字段时必须同步这里 ✓，否则新字段在快照里丢失 ⇒
-    /// 读回 CRC 失败 ⇒ 回退全量重放（**安全降级**，不是静默错 ✓，但会丢加速 ✓）——
-    /// 本期测试 `snapshot_round_trip_keeps_state_equal` 就是钉住这条的 ✓。
     pub fn save_snapshot(&self, doc_id: &str, snapshot: &yanshi_core::Snapshot) -> Result<bool> {
         let dir = self.doc_dir(doc_id);
         fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
@@ -519,8 +417,6 @@ impl FileStore {
     /// 4K 批量作画实测**每笔多付约 12 ms**（17.3 ms/笔 落盘 vs 4.5 ms/笔 纯内存，
     /// `crates/yanshi-server/src/persist.rs::append_atom` 为唯一写者）。
     /// 缓存 `append(true)` 句柄后每次只剩 `write + flush`：
-    /// 语义不变（每条原子写完即 flush ✓、中途失败靠 `journal_watermark` 断点续写 ✓、
-    /// 追加模式永远写在 EOF ✓ 不会被旧偏移覆盖 ✓）。
     /// **失效点**：删文档（`delete_document`）与导入改写（`import_project`）都先调
     /// [`Self::close_journal_handle`] —— 否则句柄会指着一个已被删除/被替换的 inode。
     pub fn append_atom(&self, doc_id: &str, atom: &Atom) -> Result<()> {
@@ -538,8 +434,6 @@ impl FileStore {
     /// 取（必要时建）某文档的追加句柄 ✓（F1）。
     ///
     /// 首次调用才付 `create_dir_all + open`；之后复用同一个 `append(true)` 句柄。
-    /// 句柄是 `File`（不是 `BufWriter`）⇒ 仍是"每条 flush 就落进页缓存"的既有语义 ✓，
-    /// 只是省掉 open/close —— 这正是实测里那 ~12 ms/笔的来源 ✓。
     fn journal_handle(&self, doc_id: &str) -> Result<std::fs::File> {
         let mut handles = self
             .journal_handles
@@ -573,9 +467,6 @@ impl FileStore {
 
     /// 丢掉某文档缓存的追加句柄 ✓（F1：删文档 / 导入改写之前必须调）。
     ///
-    /// 不丢的后果是**静默丢数据** ✗：`delete_document` 把目录整个删掉之后，
-    /// 缓存句柄还指着那个已经 unlink 的 inode ⇒ 后续 `append_atom` 会"成功"
-    /// 写进一个谁也读不到的空文件 ✓ —— 正是本仓点名的"静默降级"最坏形态。
     pub fn close_journal_handle(&self, doc_id: &str) {
         let mut handles = self
             .journal_handles
@@ -586,13 +477,6 @@ impl FileStore {
 
     /// 读取全部原子（忽略空行与损坏的尾行）。
     ///
-    /// **★ 流式读取（2026-10-15 ✓）★**：原来是 `fs::read_to_string` 把**整个文件**读成 `String`
-    /// ⇒ 大日志（几十～上百 MB）下峰值内存 ≈ **2× 文件大小** ✗（整文本 ＋ `Vec<Atom>` 同时活着 ✓）。
-    /// 现在逐行读 ✓ ⇒ 峰值 ≈ **1× 原子 ＋ 一行** ✓。
-    ///
-    /// 盘上最后一条原子的 `seq`（第 752 轮）：只读尾部 8 KiB 并解析最后一整行。
-    /// `atoms.jsonl` 可能几十 MB，所以不整份读。没有文件／空文件 ⇒ `None`。
-    /// 盘上 `atoms.jsonl` 的字节长度（不存在 ⇒ 0）。一次 `stat`，不读内容。
     pub(crate) fn journal_len(&self, doc_id: &str) -> Result<u64> {
         let path = self.atoms_path(doc_id);
         match fs::metadata(&path) {
@@ -636,11 +520,6 @@ impl FileStore {
     }
 
     /// **语义逐条保持** ✓（不许悄悄改行为 ✗）：
-    ///   * 文件不存在 ⇒ 空列表 ✓；
-    ///   * 跳过空行 ✓；
-    ///   * **只有最后一行**损坏才容忍 ✓ —— 判法改用"**它后面还有没有内容**" ✓
-    ///     （原来多跑一趟 `text.lines().count()` ✗，那在大文件上是一整遍额外扫描 ✓）；
-    ///   * 中间任何一行损坏 ⇒ 报错并指出**行号** ✓。
     pub fn load_atoms(&self, doc_id: &str) -> Result<Vec<Atom>> {
         self.load_atoms_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -683,18 +562,8 @@ impl FileStore {
 
     /// **★ 只读"某一 seq 之后"的原子（待办 ① 的"快照 ＋ 尾巴"要用 ✓，2026-10-15 ✓）★**
     ///
-    /// **为什么** ✗：`load_atoms` 会把**整份日志**读进来 ✓；有了**快照**之后 ✓，
-    /// 快照已经覆盖到某个 `seq_at` ✓ ⇒ 前面那一段**不必再读** ✓
     /// ⇒ ⇒ 本函数只返回 `seq > since` 的那些 ✓ ⇒ **打开时读入的原子数自然变小** ✓
-    /// （这正是 `Document::atoms_read_on_open` 观测的量 ✓，判据 `tests/open_readout.rs` 断言它 ✓）。
     ///
-    /// **语义与 `load_atoms` 逐条一致** ✓（只有一处不同：多了一道 `seq > since` 的门 ✓）：
-    ///   * 文件不存在 ⇒ 空列表 ✓；跳过空行 ✓；**只有最后一行**损坏才容忍 ✓（判法＝"后面还有没有内容" ✓）；
-    ///   * 中间任何一行损坏 ⇒ 报错并指出**行号** ✓；
-    ///   * **流式**逐行 ✓（峰值 ≈ 1× 原子 ＋ 一行 ✓）。
-    ///
-    /// **注意** ✓：`since = 0` 时它与 `load_atoms` **等价** ✓ —— 保留两个入口是为了不打断既有调用 ✓；
-    /// 将来可让 `load_atoms` 直接委托给本函数（那时只剩一份实现 ✓）。
     pub fn load_atoms_since(&self, doc_id: &str, since: Seq) -> Result<Vec<Atom>> {
         let path = self.atoms_path(doc_id);
         let file = match fs::File::open(&path) {
@@ -764,14 +633,6 @@ impl FileStore {
 
     /// 记录一个令牌。
     ///
-    /// **★ 尺寸必须由**调用方**给 ✗ ★**（**2026-10-16 ✓**）：`meta.json` **缺失**时，
-    /// 旧代码会**凭空写一份 `width: 0, height: 0`** ✗ —— 那是一个**谎** ✓：
-    /// 它把「**我不知道尺寸**」写成了「**尺寸是 0×0**」✗ ⇒ 之后**所有**读 `meta.json` 的地方
-    /// （例如 `list_documents` 的**未打开**分支 ✓）都跟着报 **0×0** ✗
-    /// —— 而这正是真实用户报告里 `yanshi-mcp` 报 0×0、`yanshi-serve` 报对的那条分叉 ✓。
-    ///
-    /// **∴ 为什么让调用方给 ✗**：调用方 [`crate::service::Workspace::issue_token`] **手里正拿着那份文档** ✓
-    /// ⇒ 尺寸是**已知的** ✓ ⇒ 传进来 ✓，**不要让持久层去猜** ✗（猜出来的 0 会被写进盘 ✓）。
     pub fn record_token(
         &self,
         doc_id: &str,
@@ -835,12 +696,6 @@ impl FileStore {
 
     /// **保存文档预览缓存**（`preview.png` + `preview.seq`）✓（冷启动复用专题）。
     ///
-    /// **为什么必须与 `render.png` 分开两个文件** ✗：两者的用途与代价完全不同 ✓ ——
-    /// `render.png` 是**整幅**导出缓存 ✓（4K 实测 6.7MB ✓，解码 **153.7s** ✓），
-    /// 只在"整幅区域渲染与 HEAD 一致"时才值得用 ✓；
-    /// `preview.png` 是**小的**文档预览 ✓（256² ✓，解码 ~1s ✓），是**增量预览的像素基座** ✓。
-    /// 若共用一份文件 ✗：写预览（256²）会**顶掉**整幅缓存 ✓、写整幅会**顶掉**预览基座 ✓
-    /// ⇒ 两条复用路径**互相破坏** ✗（实测正是如此 ✓）。
     pub fn save_preview(&self, doc_id: &str, seq: Seq, png: &[u8]) -> Result<PathBuf> {
         self.save_image_cache(doc_id, "preview", seq, png)
     }
@@ -903,7 +758,6 @@ impl FileStore {
 }
 
 /// 往已拼装的 JSON 对象里追加一个字段（`first` 管逗号 ✓；字段名是
-/// 写死的 ASCII 标识 ⇒ 直接加引号，不走转义 ✓）。
 fn push_json_field(out: &mut Vec<u8>, first: &mut bool, name: &str, value_bytes: &[u8]) {
     if !*first {
         out.push(b',');
@@ -918,13 +772,6 @@ fn push_json_field(out: &mut Vec<u8>, first: &mut bool, name: &str, value_bytes:
 
 /// 把一份快照拼成 `snapshot-<seq>.json` 的字节（反馈 3 期 C ✓）。
 ///
-/// `state.objects` 之外逐字段序列化（小表 ✓）；对象表按分片复用 ✓：
-/// 每个对象先算内容指纹 ⇒ 分片已存在就直接读分片字节拼入 ⇒
-/// 只有新增／改动过的对象才走一次 `serde_json::to_vec` 并落新分片 ✓。
-/// 拼出的字节与旧实现 `serde_json::to_vec(snapshot)` **语义等价** ✓
-/// （字段名／skip 规则与 `DocumentState`／`Snapshot` 的 derive 一致 ✓），
-/// 反序列化回来的 `Snapshot` 与原快照相等且 `verify()` 通过 ✓
-/// （本期测试 `snapshot_round_trip_keeps_state_equal` 钉住 ✓）。
 fn assemble_snapshot_bytes(shard_dir: &Path, snapshot: &yanshi_core::Snapshot) -> Result<Vec<u8>> {
     fn to_json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
         serde_json::to_vec(value).map_err(|error| {
@@ -1084,10 +931,6 @@ fn assemble_snapshot_bytes(shard_dir: &Path, snapshot: &yanshi_core::Snapshot) -
 
 /// 给 `serde_json::Value` 做带类型标签的哈希（指纹遍历用 ✓）。
 ///
-/// 标签＋长度前缀 ⇒ `1` 与 `"1"`、`[1, 2]` 与 `"12"` 不会撞到同一哈希 ✓；
-/// `serde_json::Map` 在本仓是不保序的 `BTreeMap` ⇒ 键按字典序遍历 ✓，确定性 ✓。
-/// （同一对象值在不同进程里若 Map 顺序不同 ⇒ 指纹不同 ⇒ 只损失一次复用 ✓，
-/// 绝不会复用错字节 ✓ —— 指纹是缓存键，不是身份证明 ✓。）
 fn fingerprint_value(hasher: &mut Sha256, value: &serde_json::Value) {
     use serde_json::Value;
     match value {
@@ -1144,13 +987,6 @@ fn fingerprint_opt_str(hasher: &mut Sha256, tag: u8, value: &Option<String>) {
 
 /// **单个对象的全部字段**内容指纹（SHA-256 十六进制 ✓，反馈 3 期 C ✓）。
 ///
-/// 覆盖 `Object` 的**每一个**字段 ✓ —— 包括 `versions`／`current_version`／
-/// `deleted_by`（版本链 ✓）与 `data`／`metadata`（`Value` 全遍历 ✓）：
-/// 只看版本链**不够** ✓（`apply_property_to_object` 改可见性／锁定／元数据时
-/// 不推版本 ✓），只看 `data` 也不够 ✓（图层／z 序／变换改动不走 `data` ✓）。
-/// 指纹是**缓存键** ✓：撞上（SHA-256 下可忽略 ✓）或分片损坏时，
-/// 拼出的快照过不了 `Snapshot::verify` ⇒ 加载回退全量重放 ✓，
-/// 权威 `atoms.jsonl` 不受影响 ✓（绝不静默画错 ✓）。
 fn object_shard_fingerprint(object: &yanshi_core::Object) -> String {
     let mut hasher = Sha256::new();
     fingerprint_str(&mut hasher, b'i', &object.id);
@@ -1255,10 +1091,6 @@ mod tests {
 
     /// **★ 中间损坏 ⇒ 必须报错，并指出行号（2026-10-15 补 ✓）★**
     ///
-    /// **为什么补它** ✗：原来只测了"**半行被容忍**"那一半 ✓ ⇒ 另一半
-    /// （「只有**最后一行**可以坏；**中间**坏了必须报错」✓）**没有测试** ✓ ——
-    /// 而流式改写（`fs::read_to_string` ⇒ `BufReader` 逐行 ✓）动的正是**这条判定** ✓
-    /// ⇒ 必须有东西钉住它 ✗（否则哪天悄悄变成"什么都容忍"也没人知道 ✓）。
     #[test]
     fn corrupt_middle_line_fails_with_the_line_number() {
         let root = temp_root("mid");
@@ -1276,9 +1108,6 @@ mod tests {
 
     /// **★ 末尾**完整的一行**坏（带换行）也被容忍 ✓ —— 流式改写的**等价性边界** ✓**
     ///
-    /// 旧实现按"**是不是最后一行**"判 ✓；新实现按"**后面还有没有内容**"判 ✓
-    /// ⇒ ⇒ 两者在"末尾整行坏（带 `\n`）"这一格上**必须一致** ✓（都容忍 ✓）。
-    /// **这一格最容易在改写时走偏** ✗（新实现若只看"行尾有没有 `\n`"就会**报错** ✗）⇒ 钉住它 ✓。
     #[test]
     fn corrupt_final_line_with_newline_is_tolerated() {
         let root = temp_root("fin");
@@ -1477,8 +1306,6 @@ mod tests {
     ///
     /// **四层齐**：实现（`open` 时建排他锁文件 + pid stale 检测）／输入能触发
     /// （同进程两把 `open`、死 pid 残留锁、活 pid 占锁）／断言（见下）／变异
-    /// （删掉 `acquire_write_lock` 的调用 ⇒ 活 pid 那条红；删掉 stale 恢复 ⇒
-    /// 死 pid 那条红；删掉 `Drop` 的删文件 ⇒ 释放那条红）。
     #[test]
     fn second_open_in_the_same_process_shares_the_write_lock() {
         let root = temp_root("lock-share");
@@ -1627,9 +1454,6 @@ mod tests {
 
     /// **期 C 收官：拼出的快照文件与旧全量格式语义等价** ✓。
     ///
-    /// 变异：把拼装里的对象表换成空表 ⇒ `back.state != snapshot.state` 红 ✓；
-    /// 把 `crc` 写错 ⇒ `back.verify()` 红 ✓；把 `seq_at` 写错 ⇒ 旧判据的
-    /// 文件名／读回口径红 ✓（三条各钉一处 ✓）。
     #[test]
     fn snapshot_round_trip_keeps_state_equal() {
         let root = temp_root("snap-shard-rt");
@@ -1661,9 +1485,6 @@ mod tests {
 
     /// **期 C 本体：未动过的对象不产生新分片，改动过的对象只增一个新分片** ✓。
     ///
-    /// 变异：改回旧全量序列化（不写分片）⇒ 分片数为 0，第一条断言红 ✓；
-    /// 指纹漏字段（如不含 `data`）⇒ 第二份快照复用旧分片 ⇒ 分片数不变、
-    /// 读回状态不等 ⇒ 第二组断言红 ✓（两条各钉一处 ✓）。
     #[test]
     fn snapshot_reuses_shards_for_unchanged_objects_only() {
         let root = temp_root("snap-shard-incr");
@@ -1715,9 +1536,6 @@ mod tests {
 
     /// **期 C 指纹：对象任一字段变 ⇒ 指纹必变** ✓（否则会复用错分片 ✓）。
     ///
-    /// 逐字段变异：`visible`（不推版本的属性改动 ✓）、`data`、`metadata`、
-    /// `z_index`、`layer_id` 各改一次 ⇒ 指纹每次都必须变 ✓；
-    /// 原对象克隆 ⇒ 指纹不变 ✓（否则每次触发都全量重写 ✓）。
     #[test]
     fn object_shard_fingerprint_covers_every_field() {
         let base: yanshi_core::Object = serde_json::from_value(json!({

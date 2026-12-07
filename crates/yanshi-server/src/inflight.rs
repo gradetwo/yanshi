@@ -84,8 +84,6 @@ impl InflightOp {
 
     /// **5.7 的 `busy` 错误** ✓：`retryable=false` ＋ 结构化上下文 ✓。
     ///
-    /// **为什么把 `running_ms` 放进上下文** ✓：这是"慢"与"挂死"的**唯一**区分依据 ✓ ——
-    /// 调用方两次查询之间它**在变大** ⇒ 服务端在动 ✓（报告里最缺的正是这个观察点 ✓）。
     pub fn busy_error(&self, now: i64) -> YanshiError {
         let info = self.info(now);
         crate::tools::err_detail!(Busy, format!("文档 {} 上已有在飞的变更操作 {}（已运行 {} ms）⇒ 这次请求被拒绝 ✓。**不要盲目重试** ✗：你无法知道上一次超时的请求是否已经落笔 ✓⇒ 先 `get_inflight` 看它是否还在跑 ✓，或等它结束后核对 `head` 再决定 ✓；确实要中止它 ⇒ `cancel_operation` ✓", self.doc_id, self.tool, info.running_ms ))
@@ -123,8 +121,6 @@ pub struct InflightInfo {
 
 /// 在飞变更操作的登记表（**自己的锁** ✓，见模块说明 ✓）。
 ///
-/// **必须由 `Arc` 持有** ✓：`begin` 的接收者是 `self: &Arc<Self>` ✓ ——
-/// 这样 RAII 句柄才能在 `Drop` 时注销自己 ✓。`Workspace` 正是这样持有的 ✓。
 #[derive(Debug, Default)]
 pub struct InflightRegistry {
     ops: Mutex<BTreeMap<String, Arc<InflightOp>>>,

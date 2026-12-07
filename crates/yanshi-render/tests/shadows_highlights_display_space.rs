@@ -31,7 +31,6 @@ const SAMPLE_X: [usize; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
 
 /// 独立复算的期望值：显示空间（0..1）里的一次 `toward()` 数学，
 /// 公式抄自 `filter.rs` 的**文档口径**（权重按明度、幅度 = 参数×权重×剩余距离×0.5），
-/// 不调用被测实现 ⇒ 实现改坏时这里不会跟着改坏。
 fn expected_display(v: f64, shadows: f64, highlights: f64) -> f64 {
     let toward = |amount: f64, weight: f64, value: f64| {
         let room = if amount >= 0.0 { 1.0 - value } else { value };
@@ -168,7 +167,6 @@ fn shadows_015_lifts_black_only_slightly() {
 }
 
 /// 高光分支同查：`highlights=-0.6` 的样本值 = 显示空间单次公式
-/// （基线在线性域算时白端只压到 ≈218，期望 178 ⇒ 基线为红）。
 #[test]
 fn highlights_minus_06_matches_single_display_application() {
     let (row, _std) = render_gradient(0.0, -0.6);

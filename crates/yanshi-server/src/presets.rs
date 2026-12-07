@@ -151,7 +151,6 @@ fn preset_err(detail: String) -> YanshiError {
 /// 加载预设库：内置打底；`YANSHI_PRESET_DIR` 若已设置，读其中同名文件按 id 合并
 /// （同 id 覆盖、新 id 追加，来源标 `external`）。
 ///
-/// **不许静默降级**：环境变量已设置但文件缺失/读不了/解析失败 ⇒ 直接报错并说清
 /// 缺的是哪个文件；绝不装作没设置过环境变量。
 pub(super) fn load_preset_library() -> Result<PresetLibrary> {
     let mut library: PresetLibrary = serde_json::from_str(BUILTIN_PRESETS_JSON)
@@ -189,7 +188,6 @@ pub(super) fn load_preset_library() -> Result<PresetLibrary> {
 }
 
 /// 库级校验：id 唯一、状态合法、操作类型在内核名单内、中性键是参数子集、
-/// 旋钮目标存在。任一不过 ⇒ 报错并指明是哪套预设、哪一项。
 fn validate_library(library: &PresetLibrary) -> Result<()> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for preset in &library.presets {
@@ -678,7 +676,6 @@ enum PreviewFormat {
 }
 
 /// 解析 `render` 参数：缺席 ⇒ 不渲染（None，老行为逐字不变）；
-/// 在场 ⇒ 严格校验（未知键/非法 max_edge/format 一律响亮拒绝，
 /// 不静默取缺省）。
 fn parse_preview_render(args: &Value) -> Result<Option<PreviewRender>> {
     let Some(render) = args.get("render") else {
@@ -782,7 +779,6 @@ pub fn box_downsample(
 }
 
 /// 尺度诚实标注（期 4 D2-1）：展开串里含尺度敏感操作 ⇒ 点名；
-/// 不含 ⇒ 空串（测试断“不含时为空”）。
 fn preview_scale_notes(ops: &[ExpandedOp]) -> String {
     let mut found: Vec<&str> = Vec::new();
     for op in ops {
@@ -1073,7 +1069,6 @@ pub(super) struct LandedOps {
 
 /// 按序落成一串已展开操作（新走 add、已有走 update、墓碑走 add 的
 /// 复活支路）。调用方须先做全量校验（apply 侧的第一阶段）；preview
-/// 渲染侧对全新临时文档调用，alive 为空 ⇒ 全走 add。
 /// 对象名由 namer 闭包给：apply/preview 传 preset 名闭包，期 4 D3
 /// 的 `auto_retouch` 传 object_id→中文组名查表闭包（落成循环仍只
 /// 有一份，不许为 auto 复制第二份）。
@@ -1141,7 +1136,6 @@ pub(super) fn land_expanded_ops(
 /// 效果名/图层一致，二期经 `write_add_effect` 的复活支路 Revert 墓碑 +
 /// 整组换新，响应以 `revived_object_ids` 点名——二次 apply 不再撞
 /// fold 的「已存在」整组失败。
-/// 任一校验不过 ⇒ 整组不落成，错误指明是哪套预设、哪一笔、什么错。
 pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let library = load_preset_library()?;
     let preset_id = require_str(args, "preset_id")?;
@@ -1378,8 +1372,6 @@ mod preset_expander_tests {
     }
 
     /// **黑白 op 的 strength 插值**（期 4 D2-2）：`amount` 的中性值恒为 0，
-    /// 即使数据里没有声明 `neutral.amount`；著录 0.8 时 strength 0.5 ⇒ 0.4、
-    /// strength 0 ⇒ 0（渲染逐位 = 基底，见 filter 层恒等断言）。
     #[test]
     fn preset_strength_interpolates_bw_amount() {
         let preset: StylePreset = serde_json::from_value(json!({

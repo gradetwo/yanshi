@@ -79,10 +79,6 @@ fn a_negative_since_seq_is_rejected_instead_of_silently_meaning_zero() {
 
 /// **`blob_gc.ttl_days` 与试画的 `margin` 同样不许静默**（第 717 轮；外部审计 S-01）
 ///
-/// **⇒ 缺陷**：`ttl_days: -1` 原来被 `unwrap_or(7)` **静默**当成 7 天 ✓
-///   （调用方以为"0 天＝立刻回收"，实际按 7 天算 ✗）；`margin: -8` 被当成 16 ✓。
-/// **⇒ 判据**：负数必须 `invalid_argument`；**不传**仍然 `ok` ✓。
-/// **变异**：改回 `optional_u64(...).unwrap_or(...)` ⇒ 红 ✓。
 #[test]
 fn negative_count_arguments_are_rejected_on_blob_gc_too() {
     let mut workspace = workspace();

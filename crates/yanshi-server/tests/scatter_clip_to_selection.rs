@@ -233,8 +233,6 @@ fn scatter_keeps_the_whole_dab_inside_the_polygon_not_just_the_anchor() {
 }
 
 /// **第 1440 轮审计**：`direction` 拼错（"digonal"/"45deg"）曾被 `.ok()` 吞掉 ⇒
-/// **静默退回 random** ✗。现在明确报错并列出可用形态 ✓。
-/// 变异（退回 `.ok().map(...)`）⇒ 第一段的 `Some(false)` 断言拿不到 ⇒ 红 ✓。
 #[test]
 fn scatter_direction_typo_is_refused_not_randomized() {
     let mut workspace = workspace();

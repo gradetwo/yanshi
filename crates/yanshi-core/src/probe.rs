@@ -38,8 +38,6 @@ impl ProbeClock {
     }
 
     /// **∴ 与另一个时刻的差 ✗**（**与 `Instant::duration_since` 同义 ✓）
-    ///   **∴ 为什么要补它 ✗**：**调用点里有一处用的是 `duration_since`**✗
-    ///     ＋ **∴ 所以**：**接口补齐 ⇒ 调用点一字不改** ✓
     #[inline]
     pub fn duration_since(&self, earlier: ProbeClock) -> std::time::Duration {
         self.0.duration_since(earlier.0)

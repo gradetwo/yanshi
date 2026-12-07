@@ -147,8 +147,6 @@ fn a_wrong_inverse_would_be_detected() {
 
 /// **∴ A/B：`blend_at` 相对 `blend` 的收益 ✗**（**第 678 轮 ✓）★
 ///
-/// **∴ 方法学 ✗**：**取多次最小值**✗（**∴ 对性能最稳 ✓）
-///   ＋ **∴ `black_box` 在停表之后**✗（**∴ 第 661 轮修正 ✓）★
 #[test]
 fn blend_at_beats_blend_mode_measurably() {
     let (w, h) = (1920u32, 1080u32);

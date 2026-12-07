@@ -50,17 +50,6 @@ const TILE_SIZE: u32 = 64;
 
 /// **`tiles` 解码索引 blob 的哈希集合** ✓（第 1130 轮；D172 闭环的**必要条件**）
 ///
-/// **⇒ 为什么必须把它们**排除在"必需 blob"之外** ✗**：
-///   `import_image` 的净荷里除了 `bitmap.blob_hash`（**像素本体** ✓）还有一个 `tiles`
-///   （**分块解码索引** ✓，`tools_bitmap.rs:304` 写的 ✓）。
-///   而渲染侧对索引的契约是「**索引缺失／块取不到 ⇒ 落回整幅解码**」✓（`render.rs:4350` ✓）
-///   ⇒ 所以包里没有 `tiles` **不会**让画面缺东西 ✓，只会慢一点 ✓。
-///   ⇒ 若把它算成"缺 blob" ⇒ 会把**完全可回放的包**判成不完整 ✗
-///     （本仓 `export_project` 的 `wanted` 只收 `refs.blobs` ✓，**不装** tiles ✓
-///      ⇒ **我们自己的包会被自己拒绝** ✗ —— 第 1130 轮实测就是这样 ✓）。
-///
-/// **⇒ 只认 `tiles` 这个键**（不按正则扫全文 ✓）—— 同一个哈希出现在别处**必须**照常算必需 ✓
-/// （`tiles` 指向的是**索引 JSON** ✓，与像素 blob 内容不同 ⇒ 实践中不会重合 ✓）。
 fn tile_index_hashes(atoms_text: &str) -> std::collections::BTreeSet<String> {
     fn walk(value: &Value, key: Option<&str>, out: &mut std::collections::BTreeSet<String>) {
         match value {
@@ -764,18 +753,10 @@ fn flush_segment(
 
 /// **∴ 渲一帧并送进 ffmpeg ✗**（**∴ 写成自由函数 ✗ 不用闭包 ✓）★
 ///
-/// **∴ 为什么不用闭包 ✗**：**闭包要同时可变借用 `kernel`／`stdin`／`frames`**✗
-///   ＋ **∴ 而**外面那圈循环**也在用 `kernel`**✗ ⇒ **∴ 借用检查**不会过** ✓
-///     ⇒ **∴ 于是**：**显式传参 ✗ 借用关系写在签名里 ✓** ★
-/// **★ 分段账 ✗**（**第 249 轮 ✓）：**四段纳秒 ＋ 每帧渲染耗时（**算中位 ✓）★
-///
 /// **∴ 为什么收成一个结构体 ✗**：**11 个参数**clippy 直接拒**✗（**`too_many_arguments` ✓）
-///   ＋ **∴ 而**我**不想用 `#[allow]` 盖住它**✗ ⇒ **∴ 于是**：**账目**本来就是一个东西** ✗
 ///     ⇒ **∴ 收成 `Account` ✗ 参数回到 8 个 ✓** ★★
-/// **★ 帧的几何 ✗**（**第 249 轮 ✓）：**源画布 ＋ 目标尺寸 ✓
 ///
 /// **∴ 为什么也收起来 ✗**：**`push_frame` 收到 8 个参数**clippy 仍然嫌多**✗（**7 是上限 ✓）
-///   ＋ **∴ 而**这四个数**本来就是一件事**（**一张帧的坐标变换 ✓）⇒ **∴ 于是**：**打包 ✓）
 ///     ⇒ **∴ 参数回到 5 个 ✓** ★
 #[derive(Clone, Copy)]
 struct Layout {
@@ -813,9 +794,6 @@ struct Account {
 
 /// **帧的去处** ✓（第 700 轮）：默认写进 `ffmpeg` 管道；设 `YANSHI_TIMELAPSE_RAW_DIR` 时**按帧落盘** ✓
 ///
-/// **⇒ 为什么要它** ✗：`check-timelapse-*.mjs` 那几条判据要 `ffmpeg`／`ffprobe` ✗
-/// ⇒ **CI 上没有** ⇒ 它们只能 `exit(3)` **跳过** ⇒ **CI 上一分覆盖都没有** ✗（第 663 轮记的账 ✓）。
-/// ⇒ 有了"落盘"这条，判据可以**只读文件**数帧／看颜色 ⇒ **在 CI 上真跑** ✓。
 enum FrameSink {
     /// 写进 `ffmpeg` 的 stdin（正常出片 ✓）。
     Pipe(ChildStdin),
@@ -884,26 +862,12 @@ fn push_frame(
 
 /// **没写出一帧就算失败** ✓（第 589 轮；外部第 86–88 次：`ffmpeg` 成功、mp4 只有 261 字节文件头）
 ///
-/// 抽成纯函数是为了**能测**：真实触发要等 ffmpeg 拒绝输入，本机复现不了 ✓
-/// （**变异**：把 `frames == 0` 的判断去掉 ⇒ 判据 `zero_frames_is_an_error` 红 ✓）。
 /// ffmpeg 的 stderr 落盘位置（与输出同目录，便于用户直接看）。
 /// 挑一个本机 ffmpeg **确实有**的编码器（`libx264` 优先，退回 `mpeg4`，再退回 `mpeg2video`）。
 ///
 /// **为什么**：外部报「261 字节空视频、exit 0」，而最常见的环境差异就是**没有 libx264 的 ffmpeg 构建**。
-/// 猜不如问：跑一次 `ffmpeg -hide_banner -encoders`，从输出里挑 ✓。
-/// **"慢到该建议开降采样"的最后一个判断** ✓（第 678 轮；外部第 98 次的教训 ✓）
-///
-/// **⇒ 为什么需要它**：他们把一个 **57 分钟没出帧**的重放当成"卡死" ✗ ——
-///   而真相是**像素 × 层**在算 ✓。现在默认路径也快多了，但**大画布仍然慢** ✓
-///   ⇒ 所以**在第一次出帧之后**给一句明确的建议，比让人盯着 `进度` 猜要好 ✓。
-///
-/// **⇒ 三个条件同时成立才提示**（避免打扰）：
-/// 1. **没开降采样**（`shrink == false`）✓；
-/// 2. **画布像素比输出像素大至少 4 倍**（否则省不了什么 ✓）；
-/// 3. **第一帧就超过 3 秒**（否则不值得提 ✓）。
 ///
 /// **⇒ 返回值**是**建议倍数**（≈ 像素比，取整 ✓），`None` ⇒ 不提示 ✓。
-/// **变异**：把条件 2 的阈值改成 `1.0`（或恒 `None`）⇒ 单元测试红 ✓。
 fn shrink_advice(doc_px: u64, out_px: u64, first_frame_ms: u128, shrink: bool) -> Option<u64> {
     if shrink || first_frame_ms <= 3_000 || out_px == 0 {
         return None;
@@ -933,9 +897,7 @@ fn pick_encoder() -> String {
 /// **真喂一帧给它**，看这个编码器在**这条命令形状**下能不能跑通（第 606 轮）。
 ///
 /// 用**与正式导出相同的输入形状**（`-f rawvideo -pix_fmt rgb24 -s WxH -i -`），
-/// 只是把输出 `-f null -` 丢掉 ⇒ 不会写文件，也不会污染用户的目录 ✓。
 ///
-/// **为什么必须真跑**：外部实测「编码器存在 ⇒ 仍然 261 字节」⇒ 存在性不是可用性 ✓。
 fn encoder_accepts_a_frame(encoder: &str) -> bool {
     const PROBE_W: u32 = 64;
     const PROBE_H: u32 = 64;
@@ -978,7 +940,6 @@ fn encoder_accepts_a_frame(encoder: &str) -> bool {
 
 /// **与编码器匹配的质量参数** ✓（第 1440 轮审计）：`-preset`/`-crf` 只有 x264 家族认 ✗，
 /// `mpeg4`/`mpeg2video` 要给 `-q:v`（2..31，越小越好的视觉质量档）。
-/// **探测与正式导出都从这里取** ⇒ 二者形状一致，不会再出现"探测通过、导出失败"✗。
 fn encoder_quality_args(encoder: &str) -> Vec<String> {
     match encoder {
         "libx264" => vec![
@@ -1060,12 +1021,7 @@ mod encoder_tests {
 
 /// **把一条原子改写成"按输出尺寸"的版本** ✓（第 630 轮，降采样回放）。
 ///
-/// 只处理三种原子（调用方已预先确认整包只含这三种 ✓）：
-/// - `create_document`：画布宽高改成 `play_w × play_h` ✓；
-/// - `create_layer`：原样 ✓；
-/// - `import_image`：`region` 按比例缩，**位图本身也按最近邻降采样**并重新入库 ✓；
 ///   `mime_type` 只支持 `image/x-yanshi-raw`，别的返回 `None` ⇒ 调用方按原样用会出错图，
-///   所以调用方在预检查里就该拦住，这里再兜一层 ✓。
 ///
 /// 返回 `None` ⇒ 这一行不能缩 ⇒ 调用方用原始行（**几何不再一致** ⇒ 因此只在预检查通过时才会走到这里 ✓）。
 #[allow(clippy::too_many_arguments)]
@@ -1240,7 +1196,6 @@ mod frame_count_tests {
     use super::ensure_frames_written;
 
     /// **判据**：0 帧必须报错；>0 帧必须通过（第 589 轮）。
-    /// **变异**：去掉 `frames == 0` 的判断 ⇒ 第一行断言会红。
     #[test]
     fn zero_frames_is_an_error() {
         assert!(
@@ -1260,7 +1215,6 @@ mod encoder_args_tests {
 
     /// **第 1440 轮审计的不变量**：x264 专属的 `-preset`/`-crf` **不许**出现在
     /// 非 x264 编码器的参数里（mpeg4 不认识 ⇒ 正式导出直接失败，而探测曾照样通过 ✗）。
-    /// 变异（把 `"mpeg4" | "mpeg2video"` 那臂改成复用 libx264 的 vec）⇒ 本测试红 ✓。
     #[test]
     fn non_x264_encoders_never_receive_x264_only_flags() {
         for encoder in ["mpeg4", "mpeg2video", "libopenh264"] {
@@ -1286,8 +1240,6 @@ mod shrink_advice_tests {
 
     /// **建议开降采样的三个条件** ✓（第 678 轮；外部把"慢"当成"卡死"那次换来的 ✓）
     ///
-    /// **变异**：把"画布/输出 ≥ 4 倍"这条去掉（或恒 `None`）⇒ 第一条断言红 ✓；
-    /// 把"第一帧 > 3 秒"这条去掉 ⇒ 第二条红 ✓。
     #[test]
     fn advice_appears_only_when_it_would_help() {
         assert_eq!(
@@ -1342,10 +1294,6 @@ mod even_dimension_tests {
 
 /// **把一个矩形按 `sx`／`sy` 缩到输出尺寸** ✓（第 838 轮）—— **按边缘取整** ✓
 ///
-/// **⇒ 为什么单独抽出来**：`shrink_atom` 是二进制里的私有函数 ✓
-/// ⇒ 不抽出来就**没有不启动整个程序就能量的入口** ✗ ⇒ 也就**写不出能红的判据** ✗。
-/// **⇒ 口径**：`x0' = round(x·sx)`、`x1' = round((x+w)·sx)`、`w' = max(1, x1' − x0')`（y 同理 ✓）
-/// ⇒ 相邻两块用**同一组边缘点** ✓ ⇒ **不会因为分别取整而差 1 px** ✓。
 pub(crate) fn scaled_rect(
     x: Option<f64>,
     y: Option<f64>,
@@ -1363,10 +1311,6 @@ pub(crate) fn scaled_rect(
 }
 
 /// **位图尺寸必须等于 `region` 的尺寸** ✓（第 839 轮）——
-/// 缝隙修好之后暴露出来的下一层：位图若仍按 `round(src·s)` 独立取整 ✓
-/// 就可能与**按边缘取整**的 `region` 差 1 px ✗ ⇒ 渲染时被拉伸或裁掉一列 ✓。
-/// **⇒ 判据**：对一组 `(src_w, s)` 组合，`scaled_rect` 给出的 `w` 与位图目标尺寸**必须相同** ✓。
-/// **⇒ 变异**：把位图尺寸改回 `round(src_w·s)` ⇒ 某些组合**差 1** ⇒ 红 ✓。
 #[cfg(test)]
 mod bitmap_matches_region_tests {
     use super::scaled_rect;
@@ -1418,9 +1362,6 @@ mod scaled_rect_tests {
 
     /// **相邻块必须首尾相接** ✓（`art` 待上游的「方尺缺口」）
     ///
-    /// **⇒ 判据**：把一串**紧邻**的块（`x = 0,3,6,…,30`、`w = 3` ✓）按若干缩放比缩一遍 ✓
-    /// ⇒ 每一对相邻块都必须 `x_i' + w_i' >= x_{i+1}'` ✓（相接或重叠 ✓，**不许留缝** ✓）。
-    /// **⇒ 变异**：把 `w'` 换回「`round(w·sx)` 独立取整」⇒ 某些缩放比下**留缝** ⇒ 红 ✓。
     #[test]
     fn adjacent_blocks_never_leave_a_seam() {
         let mut seams_new = 0usize;
@@ -1460,10 +1401,6 @@ mod scaled_rect_tests {
 
 /// **查表版最近邻必须与"每像素除法"版逐字节相同**（第 858 轮）
 ///
-/// **⇒ 为什么要这条**：把除法换成查表是**性能改动** ✓ ⇒ 唯一可接受的证明是**输出完全不变** ✓
-///   （"快了多少毫秒"是机器相关的，**不能**当判据 ✓）。
-/// **⇒ 判据**：对一组 `(src_w, src_h, dst_w, dst_h)`，查表版与参考版**逐字节相同** ✓。
-/// **⇒ 变异**：把 `x_map` 写成 `x * src_w / (dst_w + 1)` ⇒ 某些输入上不同 ⇒ 红 ✓。
 #[cfg(test)]
 mod nearest_scale_tests {
     /// **参考实现**：与改动前逐像素除法**一模一样** ✓

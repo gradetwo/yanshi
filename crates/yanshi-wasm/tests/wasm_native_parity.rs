@@ -20,7 +20,6 @@ use yanshi_core::{Bbox, BlobHash};
 use yanshi_wasm::Kernel;
 
 /// 摘要行前缀（`scripts/wasm-smoke.sh` 按它抓取 ✓；改动这里脚本会以
-/// "取不到原生摘要"失败 ✓，而不是静默跳过 ✓）。
 const RGBA_MARKER: &str = "YANSHI_PARITY_NATIVE_RGBA=";
 /// PNG 摘要行前缀。
 const PNG_MARKER: &str = "YANSHI_PARITY_NATIVE_PNG=";

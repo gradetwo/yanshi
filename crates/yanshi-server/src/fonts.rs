@@ -27,7 +27,6 @@ use std::sync::OnceLock;
 
 /// **∴ 字体库只建一次 ✗**（**`load_system_fonts` 是几十到几百毫秒量级 ✓）★
 ///
-/// **∴ `preload_dirs` 只在**第一次**调用时生效** ✓（**∴ 服务进程里 assets 目录不会变 ✓）★
 static DATABASE: OnceLock<fontdb::Database> = OnceLock::new();
 
 /// **★ 取（或建）字体库 ✗ ★**（**第 254 轮 ✓）★
@@ -58,8 +57,6 @@ pub fn families(db: &fontdb::Database) -> Vec<String> {
 /// **★ 把一行文本栅格化成 RGBA（**透明底 ✓）✗ ★**（**第 254 轮 ✓）★
 ///
 /// **∴ 返回 `(宽度, 高度, RGBA)` ✗**：**与 `import_image` 要的原始位图**同一形状** ✓
-///   （**∴ `mime_type: "image/x-yanshi-raw"` ✓**）★
-/// **∴ 找不到那支字体 ⇒ `None`** ✓（**∴ 调用方**如实报错**✗ 不静默退回位图** ✓）★★
 pub fn rasterize(
     db: &fontdb::Database,
     text: &str,
@@ -75,8 +72,6 @@ pub fn rasterize(
 /// **★ 一行文本的排字布局（**`rasterize`／子集化／溯源锚点共用 ✓）★**
 ///
 /// **∴ 为什么抽出来** ✓：**栅格化、子集化、基线锚点**三处都要同一套中间量
-/// （ascent／墨迹框／advance／画布尺寸 ✓）⇒ **各算一次**会漂移 ✗ ⇒ **所以**布局只算一次 ✓。
-/// **∴ 字段全是 `rasterize` 原来算过的量** ✓（**多出来的三项** `descent`／`units_per_em`／
 /// `line_height_units` 是锚点与有效字号要的 ✓；**排字与包围盒的公式一行没动** ✓）。
 pub struct TextLayout {
     /// 字体文件字节（`fontdb` 给的那份拷贝 ✓；子集化直接用它 ✓）。
@@ -119,9 +114,7 @@ pub struct TextLayout {
 
 /// **★ 排一行文本，返回布局（**不画像素 ✓）★**
 ///
-/// **∴ 与 `rasterize` 同源** ✓：**排字、量包围盒、对齐偏移**就是 `rasterize` 原来的前半段 ✓
 /// ⇒ **锚点与位图**不可能各说各话 ✓。
-/// **∴ 找不到那支字体 ⇒ `None`** ✓（**∴ 调用方**如实报错 ✓）。
 pub fn layout_text(
     db: &fontdb::Database,
     text: &str,
@@ -212,8 +205,6 @@ pub fn layout_text(
 
 /// **★ 按布局画 RGBA（**`rasterize` 的画图一半 ✓）★**
 ///
-/// **∴ 公式与原来逐行一致** ✓（**覆盖度取 max、直通 alpha、按 `offset_x` 平移 ✓**）：
-/// 布局里的字节解析过一次 ⇒ 这里再解析一定成功（`expect` 有据 ✓）。
 pub fn rasterize_layout(layout: &TextLayout, color: [u8; 4]) -> (u32, u32, Vec<u8>) {
     use ab_glyph::{Font, FontRef, ScaleFont};
     let font = FontRef::try_from_slice_and_index(&layout.bytes, layout.face_index)
@@ -265,14 +256,9 @@ pub fn rasterize_layout(layout: &TextLayout, color: [u8; 4]) -> (u32, u32, Vec<u
 }
 
 /// **★ 子集化上限（**设计 §2.1 ✓）**：**超过这个尺寸的子集不嵌入** ⇒ 回退 raster ✓
-/// （CJK 子集实测 ~38KB，离上限远 ✓；整文件嵌入是明确否决的退化 ✓）。
 pub const SUBSET_MAX_BYTES: usize = 512 * 1024;
 
 /// **★ OFL 授权 allowlist（**设计 §2.1 ✓）**：**只有这些族的子集可以嵌入 SVG ✓**
-/// （其余字体只栅格化、不嵌入 ⇒ 回退 raster、原因 `font_license_unknown` ✓）。
-/// **∴ 按族名匹配** ✓：**设计点名的就是这些字符串**（`draw_text{font:…}` 传的
-/// 就是族名 ✓）；**系统里同名不同许可的字体是理论风险**（`Fredoka` 本身就是
-/// OFL ✓；真撞上时回退方向是安全的——不嵌总比错嵌强 ✓）。
 pub fn is_subset_allowlisted(family: &str) -> bool {
     const ALLOWLIST: &[&str] = &[
         "Inter",
@@ -292,13 +278,6 @@ pub fn is_subset_allowlisted(family: &str) -> bool {
 
 /// **★ 给布局做 TTF 子集（**`allsorts` + `Minimal` profile ✓）★**
 ///
-/// **∴ 为什么是 allsorts + Minimal** ✓（2026-10-27 评估，见实现报告）：
-///   ＋ **收益**：纯 Rust、确定性（同一文本两次子集逐字节相同 ✓）、`Minimal` 含 OS/2 ⇒ Chromium
-///     OTS 通过 ✓；CFF 字体也保留 cmap（`@font-face` 必须 ✓）。
-///   ＋ **代价**：GPOS/GSUB 被丢掉 ⇒ 字距（kern）丢失（"Congrats!" 80pt 上 `r→a` −1.6px，
-///     CJK 不受影响 ✓）；产出是 TTF 子集不是 WOFF2（体积仍远小于上限 ✓）。
-/// **∴ 失败 ⇒ `None`** ✓（**∴ 调用方**回退 raster 并记原因 ✓，不静默 ✓）。
-/// **∴ 注意**：**`Pdf` profile 缺 OS/2 ⇒ Chromium 拒绝** ✗（实测 ✓）⇒ **必须用 `Minimal`** ✓。
 pub fn subset_layout(layout: &TextLayout) -> Option<Vec<u8>> {
     use allsorts::binary::read::ReadScope;
     use allsorts::font_data::FontData;
@@ -323,20 +302,13 @@ pub fn subset_layout(layout: &TextLayout) -> Option<Vec<u8>> {
 }
 
 /// **★ SVG 用的有效字号（**设计 §4.3 校准 ✓）★**：**`ab_glyph` 按行高缩放** ⇒
-/// `size` 是行高对应的磅值，不是 em ⇒ **SVG `font-size` 必须换算**
-/// （`size × upem ／ 行高`）⇒ 否则 Chromium 的字比引擎大 45%（CJK ✓）。
 pub fn effective_font_size(layout: &TextLayout) -> f32 {
     layout.size * layout.units_per_em / layout.line_height_units
 }
 
 /// **★ 文本锚点（**设计 §2.3 + §4.3 校准 ✓）★**
 ///
-/// **∴ 坐标系** ✓：**`position` 是 em-box 左上角**（位图 `region` 的原点 ✓）；
 /// **基线锚点** = `position + 画布内基线` ✓（`origin_x = 4.0 − min_x + offset_x`、
-/// `baseline_y = ascent − min_y + 4.0` ✓，`4.0` 是两侧各 2px 的边距 ✓）。
-/// **∴ 对齐** ✓：**`start` = 首字形原点**；**`middle` = 原点 + `advance/2`**；
-/// **`end` = 原点 + `advance`** ✓（2026-10-27 校准：`middle` 用画布中心会左偏 2px，
-/// 用 advance 中心才与引擎逐像素一致 ✓）。
 /// **∴ 返回 `(锚点 x, 基线 y, 锚名)`** ✓（**锚名进溯源、序列化时写 `text-anchor` ✓**）。
 pub fn text_anchor(
     layout: &TextLayout,

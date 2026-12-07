@@ -309,16 +309,12 @@ pub fn plan_import_with_db(
 /// 镜头解析总入口：返回 (lens_match 标签, 落账 profile, 执行 plan)。
 ///
 /// 优先级与状态机（设计 5.9 定版）：
-/// - `lens_override` 在场 ⇒ 手动路径：库里点名查，查无此镜响亮报错；
 ///   命中后仍以文件自带校正逐项优先（手动只定镜头身份，不覆盖文件
 ///   已声明的校正——那是相机厂对这支镜头的逐项裁决）。
-/// - `auto` ⇒ EXIF 镜头名匹配库；文件自带校正（OpcodeList2）逐项
 ///   优先、库补其余项；只有文件项、库未命中时同样成 plan，
 ///   lens_match 记 "matched"、出处记 file_opcode（五态里没有
 ///   「file」态，像素上确有校正生效时不许记 unmatched 骗人）。
-/// - 库整体为空（打包子集解析失败的灾难情形）且无文件项 ⇒
 ///   db_unavailable + warning，不阻断导入（沿用第二包口径）。
-/// - `off` ⇒ 只落痕（识别到镜头时 warning 点名「未启用」）。
 #[allow(clippy::too_many_arguments)]
 fn resolve_lens(
     decoded: &DecodedRaw,

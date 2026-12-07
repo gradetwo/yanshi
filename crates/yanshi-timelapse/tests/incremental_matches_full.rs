@@ -156,11 +156,9 @@ fn incremental_frames_match_a_full_render_byte_for_byte() {
 /// **判据**：`frame_rgb_scaled` 必须真的产出一帧（不能全零），且与「整幅缩小」逐字节相同。
 ///
 /// **为什么要有它**（外部第 86 次实测）：`f3bcde39` 把帧管线切到"只重算脏区"之后，
-/// `yanshi-timelapse` 跑完 **exit 0**，但 mp4 只有 **261 字节**、`ffprobe` 读不出流 ⇒
 /// **产出空帧却报成功**。那条路径当时只有纯函数判据（部分 == 整幅），**缺这一条**。
 ///
 /// **变异**：把 `frame_rgb_scaled` 里首次的 `last_dirty_px = None` 改成 `Some((0, 0, 0, 0))`
-/// ⇒ 一个输出像素都不写 ⇒ 全零 ⇒ 红。
 #[test]
 fn scaled_frame_is_never_empty() {
     let (dw, dh) = (64u32, 64u32);
@@ -207,10 +205,7 @@ fn scaled_frame_is_never_empty() {
 /// **新增一个小矩形 ⇒ 这一帧的脏区必须远小于整幅**（第 580 轮，实测驱动）。
 ///
 /// **为什么**：我一度用**键名写错的合成包**（`"kind": "shape"` 而不是 `"type": "shape"`）测出
-/// 「每帧 768 tile = 整幅」，于是误判"脏区机制坏了" ✗ —— 改正键名后**这条判据立刻绿** ✓
-/// ⇒ 现在它守的是：**别再把"我的测试数据写错"当成产品缺陷** ✓。
 ///
-/// **变异**：`plan_dirty` 对 `CreateObject` 退回 `dirty_for_layer`／`DirtySet::full` ⇒ 整幅 ⇒ 红。
 #[test]
 fn a_new_small_object_does_not_dirty_the_whole_canvas() {
     let (dw, dh) = (256u32, 256u32);
@@ -256,12 +251,6 @@ fn a_new_small_object_does_not_dirty_the_whole_canvas() {
 
 /// **只建过文档/图层 ⇒ 那一帧必须是背景色，且不算"整幅渲染"**（第 620 轮）。
 ///
-/// **为什么**：`create_document` / `create_layer` 是结构性失效 ⇒ 旧实现直接渲整幅 ✓
-/// ⇒ 4608×8192 上**每帧约 27 s** ⇒ 外部第 92 次的"卡死"就是这两帧起步 ✗
-/// ⇒ 现在直接按背景色填缓冲 ✓（3072² 的包实测 **25.3 s → 0.6 s** ✓）。
-///
-/// **变异**：去掉那条快路径 ⇒ `full_renders` 从 0 变 1 ⇒ 红 ✓；
-/// 背景色取错（比如恒白）⇒ 像素断言红 ✓。
 #[test]
 fn blank_frames_are_background_not_full_renders() {
     let (dw, dh) = (64u32, 64u32);
@@ -304,10 +293,6 @@ fn blank_frames_are_background_not_full_renders() {
 
 /// **没有任何变化的帧必须复用上一帧，不许整幅重渲**（第 624 轮）。
 ///
-/// **为什么**：旧实现「空脏区 ⇒ 渲整幅」✗ ⇒ 收尾那一帧白花 **~27 s**（4608×8192 实测）✓
-/// 而它和上一帧**逐字节相同** ✓ ⇒ 纯浪费 ✓。
-///
-/// **变异**：把复用那条去掉 ⇒ `full_renders` 从 1 变 2 ⇒ 红 ✓。
 #[test]
 fn a_frame_with_no_changes_reuses_the_last_one() {
     let (dw, dh) = (64u32, 64u32);
@@ -353,16 +338,8 @@ fn a_frame_with_no_changes_reuses_the_last_one() {
 
 /// **擦除之后不许留残影**（第 712 轮；外部审计 R-05）
 ///
-/// **⇒ 缺陷**：`blit` 把 `render_region` 的结果 **`over` 到上一帧**上 ✓
 ///   而 `render_region` 返回的是**所有可见图层的最终合成** ⇒ 某一区域**变透明**（对象被隐藏／
-///   被擦掉）时，`over` 遇到 `a=0` **直接跳过** ✗ ⇒ **旧像素留在帧里** ⇒ 视频里是**残影** ✓
-///   （半透明对象每次重渲还会**叠加加深** ✓ —— 同一个根因 ✓）。
 ///
-/// **⇒ 修法**：合成基准从「上一帧」换成 **`self.background`** ✓ —— 渲染结果是"这一区域现在应该长什么样"，
-///   所以它该**盖住**旧像素，而不是**叠在**旧像素上 ✓。
-///
-/// **⇒ 判据**：画一块不透明绿方块 ⇒ 帧中心是绿的 ✓；**隐藏那个图层** ⇒ 再取帧，
-///   同一像素必须回到**背景色**（不是绿）✓。**变异**：把基准改回上一帧 ⇒ 红 ✓。
 #[test]
 fn hiding_a_layer_clears_its_pixels_instead_of_leaving_a_ghost() {
     let (dw, dh) = (64u32, 64u32);

@@ -156,17 +156,8 @@ impl AtomLog {
     /// 由已带 seq 的原子恢复日志（服务端重启恢复、测试构造）。
     ///
     /// 原子按 seq 排序；id 与 seq 必须唯一。
-    /// **★ 从"某个起点之后"的原子建日志（待办 ① 的"快照 ＋ 尾巴"用 ✓，2026-10-15 ✓）★**
-    ///
-    /// **为什么需要它** ✗：`with_atoms` 会把 `next_seq` 算成"**最后一个原子 + 1**" ✓
-    /// （`log.rs:193` 的 `log.next_seq.max(atom.seq + 1)` ✓）——
-    /// **尾巴为空**时它停在 **1** ✗ ⇒ 下一次提交会**重用 `seq`** ✗
-    /// ⇒ 日志里出现**两个同 seq 的行** ✗ ⇒ 之后按 seq 的查找／折叠全错 ✗。
-    /// **⇒ 本构造器把 `next_seq` 抬到 `base_seq + 1`** ✓（`base_seq = 0` 时与 `with_atoms` 等价 ✓）。
     ///
     /// **注意** ✓：`head_seq()` **不**知道 `base_seq` ✗（空尾巴时仍返回 0 ✓）——
-    /// 那是**已知瑕疵** ✗：修它要动 **128 个调用方** ✗ ⇒ 留作**单独一笔** ✓
-    /// （见 `docs/design/vermeer-acceptance.md` §49 之补十四 ✓）。
     pub fn with_base_seq(base_seq: Seq, atoms: Vec<Atom>) -> Result<Self> {
         let mut log = Self::with_atoms(atoms)?;
         log.next_seq = log.next_seq.max(base_seq + 1);
@@ -175,10 +166,6 @@ impl AtomLog {
 
     /// **从一批原子建日志** ✓（会按 `(seq, id)` 排序 ✓、查重复 ✓、并把 `next_seq` 推到"末个 + 1" ✓）。
     ///
-    /// **为什么补这条注释** ✗：我插入 `with_base_seq` 时**只锚在函数签名那一行** ✓
-    /// ⇒ 把它**原有的文档注释"吃"进了我的新块** ✗ ⇒ `clippy -D warnings` 直接报
-    /// `missing documentation for an associated function` ✓ —— **AGENTS.md 那条坑的第 8 次** ✗✓
-    /// （规矩：新增项必须插在**整段 `///` 之前** ✓，不能插在"文档与它描述的项之间" ✗）。
     pub fn with_atoms(mut atoms: Vec<Atom>) -> Result<Self> {
         atoms.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         let mut log = Self::new();
@@ -235,11 +222,6 @@ impl AtomLog {
 
     /// **并入"别的写者"已经落盘的原子**（第 754 轮；台账三百三十的下一步）
     ///
-    /// **⇒ 为什么需要**：第 752 轮只把 `next_seq` 推上去 ⇒ **不再撞号** ✓，但另一个进程写的原子
-    /// **不进本进程的内存日志** ✗ ⇒ 要看到它们得**重新打开文档** ✓（`get_log` 看不到别人的一笔 ✓）。
-    /// **⇒ 做法**：保留它们**自己的 `seq`** ✓（不重新分配 ✗）、按 `seq` 插到正确位置 ✓、
-    /// 并把 `next_seq` 推到 `max + 1` ✓；`id` 已存在则**跳过**（幂等 ✓）。
-    /// **⇒ 判据**：`two_writers_seqs` 之后再加一条 —— 本进程的 `get_log` **必须看得到**那一笔 ✓。
     pub fn adopt(&mut self, extra: Vec<Atom>) {
         for atom in extra {
             if self.by_id.contains_key(&atom.id) {
@@ -462,11 +444,7 @@ impl AtomLog {
     }
 
     /// 图层父链成环（2026-10-28，审计 Batch 2）：`CreateLayer.parent_id` ✓ 与
-    /// `SetProperty(key="parent_id")` ✓ 两条入口共用 `fold::check_layer_parent_cycle` ✓。
     ///
-    /// **为什么创建入口也要查** ✗：`CreateLayer` 先按"存活"挡 id 冲突 ✓，
-    /// 但**墓碑不占 id** ✓ ⇒ 同一个 id 可以重建 ✓ —— 重建时它的旧 `parent_id` 不在载荷里 ✓，
-    /// 环是**经由别人的父链**绕回来的 ✓（先重排父链、再重建本图层 ✓）。
     fn validate_layer_parent_cycles(&self, atom: &Atom, state: &DocumentState) -> Result<()> {
         let parent = match atom.kind {
             AtomKind::CreateLayer => atom.payload.get("parent_id"),
@@ -584,12 +562,8 @@ impl AtomLog {
 
     /// **未知的对象类型必须被拒绝** ✓ —— 否则会被静默兜底成笔迹 ✗。
     ///
-    /// 这条规则来自第 44 轮的实测 ✓：`parse_object_type` 的兜底是 `Stroke` ✓
-    ///（对**没写 `type`** 的旧调用是合理的 ✓），但 `"path"` 这样**写了却没人认识**的类型
     /// 也会掉进去 ✓ ⇒ 对象建出来了、命令返回 ok ✓、渲染却是空的 ✗ ——
-    /// 两个看起来无关的失败（"逐像素差了 3042 字节" ✓ 与"没有 points" ✓）其实是同一个兜底造成的 ✓。
     ///
-    /// **为什么放在这一层** ✓：本项目反复吃过"守卫写错层"的亏 ✓ ——
     /// `fold::precondition` 返回 `Err` 只会**警告并跳过** ✓，只有这里的 `Err` 才**拒绝提交** ✓。
     fn validate_object_type(&self, atom: &Atom) -> Result<()> {
         if !matches!(atom.kind, AtomKind::CreateObject | AtomKind::ImportImage) {
@@ -626,14 +600,6 @@ impl AtomLog {
 
     /// **`set_property` 的值类型校验** ✓（第 1440 轮审计）。
     ///
-    /// 原来非法值在折叠层**静默取默认**：`"visible": "yes"` ⇒ `unwrap_or(true)`
-    /// 把对象**画成显示** ✗；`type: 未知串` ⇒ 静默换成 `Stroke` ✗ ——
-    /// 正是第 44 轮在 `CreateObject` 路上消灭的那类静默兜底，
-    /// 但 `SetProperty` 这条路**漏网** ✓（`validate_object_type` 只覆盖
-    /// `CreateObject|ImportImage` ✓）。
-    ///
-    /// **放在提交层** ✓（与 `validate_object_type` 同理由：`fold::precondition`
-    /// 的 `Err` 只警告并跳过 ✓，只有这里的 `Err` 才**拒绝提交** ✓）。
     fn validate_property_values(&self, atom: &Atom) -> Result<()> {
         if atom.kind != AtomKind::SetProperty {
             return Ok(());
@@ -707,9 +673,6 @@ impl AtomLog {
 
     /// **`create_document` 的宽高必须是有界整数** ✓（第 1440 轮审计）。
     ///
-    /// 折叠层原来是 `payload_u64(...).unwrap_or(0) as u32`：缺省 ⇒ **0 尺寸** ✗、
-    /// `2^32+N` ⇒ **截断成 N** ✗，全程无信号 ✓。写进日志前在这里拒绝；
-    /// **没写**宽高的旧调用保持兼容 ✓（由上层默认处理）。
     fn validate_document_size(&self, atom: &Atom) -> Result<()> {
         if atom.kind != AtomKind::CreateDocument {
             return Ok(());
@@ -746,24 +709,8 @@ impl AtomLog {
 
     /// **锁定必须被强制** ✓ —— 否则"锁定图层"只是个**点了没用的标签** ✗。
     ///
-    /// 开工前我查过：`locked` 只被**记录与回报** ✓（`state`、`list_layers`、`set_property` ✓），
-    /// 内核对它**没有任何检查** ✗ —— 也就是说锁了照样能画、能删 ✗。
-    /// 这正是本项目一路在消灭的那类"**静默失效**" ✓（看起来做完了、其实什么都没发生 ✗）。
-    ///
-    /// **放在这一层** ✓：本项目反复吃过"守卫写错层"的亏 ✓ ——
     /// `fold::precondition` 返回 `Err` 只**警告并跳过** ✓，只有 `validate_commit` 的 `Err` 才**拒绝提交** ✓。
     ///
-    /// **规则（尽量少而清楚 ✓）**：
-    /// * 原子若指向一个**已存在的对象** ✓，而该对象**自己**或**它所在图层**被锁定 ✓ ⇒ 拒绝 ✓；
-    /// * `CreateObject` 若指向一个**被锁定的图层** ✓ ⇒ 拒绝 ✓（锁住的图层不该长出新东西 ✓）；
-    /// * **例外：管理性属性** ✓ —— `set_property` 改 `locked` / `visible` 仍然允许 ✓，
-    ///   否则"解锁"永远做不到 ✓（这是**必须**留的出口 ✓）；
-    /// * **图层自身**的原子（改名 / 可见性 / 不透明度 / 顺序 ✓）不受图层锁影响 ✓
-    ///   —— 与常见图像软件一致 ✓（锁的是**内容** ✓，不是这个图层对象的管理属性 ✓）。
-    ///
-    /// **边界如实说明** ✓：`alpha_lock` / `clipping_mask` / `mask_id` 目前**只存不生效** ✓
-    ///（它们需要像素级的语义 ✓，不是一条校验能覆盖的 ✓）—— 这是**已知缺口** ✓，
-    /// 需要时单独讨论并记录 ✓，本片不擅自发明 ✗。
     fn validate_lock(&self, atom: &Atom, state: &DocumentState) -> Result<()> {
         if atom.kind == AtomKind::SetProperty {
             let key = atom.payload.get("key").and_then(serde_json::Value::as_str);
@@ -1006,11 +953,6 @@ impl AtomLog {
 
     /// **把 `next_seq` 至少推到 `seq`** ✓（第 752 轮；台账三百三十的**正确修法**）
     ///
-    /// **⇒ 为什么要它** ✗：另一个进程（有它自己的计数器 ✓）可能已经把日志写到更后面 ✓
-    /// ⇒ 本进程若照自己的 `next_seq` 分配 ⇒ **撞号** ✓ ⇒ 盘上出现重复 `seq` ✓
-    /// （打开时只能靠 `repair_duplicate_seqs` 补救 ✓）。
-    /// **⇒ 为什么不是"拒绝写"** ✗：第 749 轮试过 ✗ ⇒ 把**合法的两个写者**打回去了 ✓
-    /// （`tool-brush-parity-jitter` 就是这样红的 ✓）⇒ **只把号推上去**，不动已有原子 ✓。
     pub fn bump_next_seq_at_least(&mut self, seq: Seq) {
         if self.next_seq <= seq {
             self.next_seq = seq + 1;
@@ -1177,13 +1119,7 @@ mod tests {
     use serde_json::json;
 
     /// **`adopt` 的语义**（第 756 轮）：保留外来 `seq` ✓、插到正确位置 ✓、同 `id` 幂等 ✓、
-    /// `next_seq` 推到 `max + 1` ✓、`by_id` 下标**随插入平移** ✓。
     ///
-    /// **⇒ 为什么要"留空洞"** ✗：第 755 轮我把种子设成 1、2，并进来的 4、5 全在**末尾**
-    /// ⇒ 平移是**空操作** ⇒ 删掉平移那三行**也照样通过** ✓（变异 M-exit=0）⇒ 判据没鉴别力 ✗。
-    /// ⇒ 所以这里种子是 **1、5**（中间有洞 ✓），并进 **3、4** ⇒ 会插到**中间** ✓ ⇒ 平移不再是空操作 ✓。
-    ///
-    /// **变异**：删掉 `adopt` 里"`by_id` 下标平移"那三行 ⇒ 下面 ④ 红 ✓（实测过 ✓）。
     #[test]
     fn adopt_keeps_foreign_sequences_and_translates_indexes() {
         let mut first = create_doc();
@@ -1397,10 +1333,8 @@ mod tests {
 
     /// **父链成环必须在提交期被拒** ✓（2026-10-28，审计 Batch 2）。
     ///
-    /// 步骤：建 g1 ✓ → 把 g2 挂到 g1 下 ✓ → 想把 g1 挂到 g2 下 ✗。
     /// 每一步单看都合法 ✓，合起来成环 ✓ ⇒ 必须在**写入**时返回 `Err` ✓
     /// （只放进折叠期的话，原子被静默丢弃而工具返回 `ok: true` ✗）。
-    /// **变异**：删掉 `validate_layer_parent_cycles` 的调用 ⇒ 本测试拿到 `ok` ⇒ 红 ✓（实测过 ✓）。
     #[test]
     fn commit_rejects_a_parent_id_rewrite_that_closes_a_cycle() {
         let mut log = log_with_head();
@@ -1440,8 +1374,6 @@ mod tests {
     }
 
     /// **重建墓碑 id 时也要挡环** ✓（2026-10-28，审计 Batch 2）：`CreateLayer` 的
-    /// **另一条**入口 ✓ —— 墓碑不占 id ✓，所以 `g1` 可以重建 ✓；
-    /// 但 `g2.parent` 仍指着 `g1` ✓ ⇒ 重建 `g1` 时把它挂到 `g2` 下就成环 ✓。
     #[test]
     fn commit_rejects_recreating_a_layer_under_its_own_descendant() {
         let mut log = log_with_head();
@@ -1653,7 +1585,6 @@ mod audit_lock_tests_1440 {
     }
 
     /// **提交层必须拒绝会被折叠层静默吞掉的非法值** ✓（第 1440 轮审计）。
-    /// 变异：把 `validate_property_values` 的对应分支改成直接 `Ok(())` ⇒ 红 ✓。
     #[test]
     fn set_property_rejects_values_that_were_silently_defaulted() {
         let log = AtomLog::new();
@@ -1690,7 +1621,6 @@ mod audit_lock_tests_1440 {
     }
 
     /// **create_document 宽高**：0、负数、小数尺寸、`2^32` 截断形态都要拒绝 ✓，
-    /// 合法整数与整数值浮点放行 ✓（不误伤现有 JSON 里写 `64.0` 的调用 ✓）。
     #[test]
     fn create_document_rejects_unusable_dimensions() {
         let log = AtomLog::new();

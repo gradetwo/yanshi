@@ -148,7 +148,6 @@ fn downsampled_luma(rgba: &[u8], w: u32, h: u32) -> (usize, usize, Vec<f64>) {
 }
 
 /// 渲染分析：Sobel 强梯度像素数，及其中的水平梯度占比。
-/// 竖条纹 ⇒ 边缘竖直 ⇒ 梯度几乎全水平（占比近 1）；斜带 + 圆 ⇒ 方向分散。
 fn stripe_metrics(lum: &[f64], sw: usize, sh: usize) -> (usize, f64) {
     let mut strong = 0usize;
     let mut horizontal = 0usize;

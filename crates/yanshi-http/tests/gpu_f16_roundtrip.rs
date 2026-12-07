@@ -27,7 +27,6 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 /// **∴ 与 `half.rs::f32_to_f16_bits` **逐字对应**** ✓（**∴ 但**用**位运算**写成 WGSL 可编译的形式 ✓）。
-/// **∴ 注意 ✗**：**WGSL 没有 `u16`**✗ ⇒ **∴ 全程用 `u32`**，**只在最后取值** ✓**** ✓✓
 const WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read> src: array<u32>;
 @group(0) @binding(1) var<storage, read_write> dst: array<u32>;

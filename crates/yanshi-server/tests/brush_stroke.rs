@@ -46,7 +46,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
 }
 
 /// **一笔 .myb 笔刷真的落下墨** ✓，而且**稀疏控制点之间被补间了** ✓
-///（用户正是在介质那边报过"离散盖章" ✗ ⇒ 这里用同一判据把它钉住 ✓）。
 #[test]
 fn a_sparse_myb_stroke_paints_a_continuous_band() {
     let root = temp_dir("continuous");
@@ -158,27 +157,6 @@ fn a_brush_imported_into_the_cache_shadows_the_bundled_one() {
 
 /// **关于"某些笔刷画不出来"这条旧测试** ✓ —— 它被**证据推翻了** ✗，所以删掉 ✓。
 ///
-/// 它原先断言：`ramon-Knife` 画不出东西 ✓，且报错里要提到 `dabs_per_basic_radius` ✗。
-/// **后来逐字段对比发现** ✓：它画不出来的真正原因是 **`smudge = 1.0`**（涂抹类 ✓），
-/// 而 `dabs_per_basic_radius = 0` 只是**同一时期的巧合** ✓ —— 于是那条断言**把巧合当成因果** ✗。
-/// **教训** ✓：**"报错里提到某个字段"不等于"那个字段是原因"** ✗；
-/// 一条测试如果建立在**错误的理论**上 ✓，它会**一直绿着**并把错误的理论固化成"事实" ✗ ✓。
-/// **涂抹类笔刷：证据支持得住的那几条** ✓（我把探针换成了真正站得住的判据 ✓）。
-///
-/// **实测记录（都不带猜测 ✓）**：
-/// 1. 喂底图**之前** ⇒ 空白画布上 `ramon-Knife` 出 **0** 像素 ✓（于是"它画不出来" ✓）；
-/// 2. 喂了**空底图**之后 ⇒ 同一支笔刷出 **6472** 个非白像素 ✓（画布 400×200 ✓）；
-/// 3. 画布上**先有颜色**再抹 ⇒ 出像素 ✓ 且画面被改动 ✓。
-///
-/// **列表后面必须有空行** ✓（clippy 的 `doc list item without indentation` 今天已抓我三次 ✓ ——
-/// 它其实一直在替我**保持文档可读** ✓）。
-///
-/// **结论** ✓：喂底图让涂抹**在"有东西可抹"时真的能用** ✓；
-/// 而它在**空白处会画上笔刷自己的颜色** ✓ —— 那是 **Hokusai 涂抹模式与透明底混合的结果** ✓，
-/// **是一种合理的实现** ✓（不少软件如此 ✓），**我没有把它硬改成"空白必不出墨"** ✗ ——
-/// 那属于**替证据下结论** ✓（"看起来不像我以为的样子就改掉它" ✗）。
-/// **因此这里断言的是可以站住的三件事** ✓：有颜色可抹时能用 ✓、两次同样调用逐字节一致 ✓、
-/// 且**逐像素可复现** ✓（涂抹不是随机 ✓）。
 #[test]
 fn a_smudge_brush_is_deterministic_and_works_over_paint() {
     //
@@ -235,11 +213,6 @@ fn a_smudge_brush_is_deterministic_and_works_over_paint() {
 
 /// **`brush_stroke` 能设颜色** ✓（AI 实测报的 P0 缺口 ✓）—— **判据必须是"两色不同"** ✗。
 ///
-/// **我上一版为什么不算数** ✗：只画了**一笔红的** ✓ ⇒ 它**无法区分**"用了我的颜色" ✓
-/// 与"**无论给什么都画红色**" ✗ ✓ —— 而事实恰恰是后者 ✓（实测黄/蓝都成了红 ✗）。
-/// **根因（查引擎源码得到的 ✓）**：`hsv_to_rgb` 里 `h` 是 **0..1 的圆周分数** ✗，
-/// 而我传的是**度数** ⇒ `rem_euclid(1.0)` 把 60 与 240 都变成 0 ✗ ⇒ **全红** ✓。
-/// ⇒ 本判据的形状改成"**两个不同的输入 ⇒ 两个不同的输出**" ✓，**它才可能红** ✓。
 #[test]
 fn brush_stroke_accepts_a_colour_and_two_colours_differ() {
     let root = temp_dir("colour");
@@ -323,13 +296,9 @@ fn brush_stroke_accepts_a_colour_and_two_colours_differ() {
 
 /// **`color` 与 `size` 相互独立** ✓ —— **只给颜色、不给 `size`** 时颜色也必须生效 ✓。
 ///
-/// **修的是什么** ✗（同类病症又一例 ✓）：颜色覆盖此前**嵌在 `if let Some(diameter)` 里面** ✓
 /// ⇒ 只给 `color` 不给 `size` 时颜色被**静默丢掉** ✗：返回 `ok` ✓、画面用的是 `.myb` 自带色 ✗
 /// —— 正是"返回 ok 却没有效果" ✓。判据与上一条同形 ✓：
-/// **同一支笔刷、都不给 `size`、两种颜色 ⇒ 两张图必须一张是红、一张是蓝** ✓ + **方向检查** ✓。
 ///
-/// **为什么按"主色像素数"量、而不按均值** ✗：`100%_Opaque` 不给 `size` 时缺省半径很小 ✓
-/// ⇒ 墨只占几个像素 ✓，均值被白底拉平（实测差只有 26.5 ✗）⇒ 那是**不能红**的判据 ✗（老坑 ✓）。
 #[test]
 fn brush_stroke_colours_without_a_size() {
     let root = temp_dir("colour_no_size");
@@ -398,15 +367,6 @@ fn brush_stroke_colours_without_a_size() {
 
 /// **笔触不许把"区域矩形"烘进对象** ✓ —— 用户报的「`Flat2#1` 画叶子出矩形 artifact」的确切形状 ✓。
 ///
-/// **机理** ✓：涂抹 / 平头笔刷要把**画布现有像素**喂进引擎 ✓ ⇒ 落笔后 `surface` 里**整个区域**都有像素 ✓；
-/// 而读回时若把 surface **原样全部**导出 ✓，那"笔触的包围矩形"就被当成**新对象**提交 ✓
-/// ⇒ 删掉底下的东西之后，画面里留下一块**直角矩形幽灵** ✗（实测：`painted_pixels` **正好等于区域面积** ✓）。
-///
-/// **判据两条** ✓（都能红 ✓，都实测过 ✓）：
-/// ① **对象不许背着整个区域** ✓：`painted_pixels` 必须**远小于**区域面积
-///    （实测：修复前 `1596/1596` ✗ ⇒ 修复后 `113/1596` ✓）；
-/// ② **删掉底下的绿条 ⇒ 不许留下"矩形幽灵"** ✓：绿条那两行里"仍像绿条颜色"的像素必须很少
-///    （实测：修复前 `155/160` ✗ ⇒ 修复后 `6/160` ✓）。
 #[test]
 fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
     let root = temp_dir("no_bake");
@@ -486,12 +446,6 @@ fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
 
 /// **靠近画布边缘的涂抹必须照样能用** ✓ —— 区域越界时要**裁到画布内** ✓，而不是整块跳过 ✗。
 ///
-/// **修的是什么** ✗（第 33 轮实测撞见 ✓）：`render_region_raw` 会把越界的区域**裁到画布内** ✓
-/// ⇒ 回来的尺寸与请求的尺寸对不上 ✓ ⇒ 旧代码**直接跳过喂底图** ✓（只打一行"底图尺寸不符"✓）
-/// ⇒ **涂抹退化成"没有东西可抹"** ✗ —— 而它在画布中间完全正常 ✓（边缘与中间**语义不一致** ✓）。
-///
-/// **判据** ✓：同一条涂抹在**画布边缘**与在**画布中间**都必须真的改动像素 ✓
-/// （修复前：边缘那次会以 `precondition_failed` 失败 ✓ ⇒ 能红 ✓）。
 #[test]
 fn a_smudge_brush_works_at_the_canvas_edge_too() {
     let root = temp_dir("smudge_edge");
@@ -560,14 +514,6 @@ fn a_smudge_brush_works_at_the_canvas_edge_too() {
 
 /// **一笔多色（Loaded Brush）** ✓ —— 用户："一笔一色，花瓣渐变只能分两笔，交界硬" ✗。
 ///
-/// **做法** ✓：把路径按弧长切段 ✓、**每段换一次笔刷颜色** ✓，而 `surface` 与 `BrushState`
-/// **一路共用** ✓ ⇒ 出来的还是**一条笔迹** ✓（不是"两笔拼起来"✗ —— 那会多一个对象 ✗、交界也硬 ✗）。
-///
-/// **判据（三条都能红 ✓）**：
-/// ① **沿长度颜色真的在变** ✓：把笔迹切成 8 段，红分量必须**单调下降**、蓝分量**单调上升** ✓
-///    （每一对相邻段至少各有 4 处严格变化 ✓ ⇒ "整笔一个色" ✗ 与"到某处突然跳一下" ✗ 都不算 ✓）；
-/// ② **仍然只有一个对象** ✓（"分两笔画"✗ 会变成两个 ✓）；
-/// ③ **不给 `color_to` ⇒ 与以前逐字节相同** ✓（老调用方不受影响 ✓）。
 #[test]
 fn brush_stroke_ramps_from_one_colour_to_another() {
     let root = temp_dir("ramp");
@@ -685,14 +631,6 @@ fn brush_stroke_refuses_colour_to_without_colour() {
 
 /// **半透明笔触必须存"纯色 + 低 alpha"** ✓ —— 不许把颜色按覆盖度**预乘**进 RGB ✗。
 ///
-/// **真 bug（外部 MCP 报告指出 ✓，本轮定位到根因 ✓）**：Hokusai 的 tile 是
-/// **预乘** RGBA（其 crate 文档 `brushmodes.rs` 第 4-7 行明说 ✓），而我们存对象/blob 用的是
-/// **直通** RGBA8 ✓ ⇒ 直接把预乘值当直通 ✗ ⇒ 每个半透明 dab 的颜色被自己的覆盖度**乘了第二次** ✓
-/// ⇒ 叠到白底就"颜色被洗掉、发灰" ✗（`Round` 笔刷纯红实测：最饱和像素是 `(70,0,0) alpha=70` ✗）。
-///
-/// **判据（能红 ✓，且与"多深"无关 ✓）**：同一支笔刷、同一个颜色、**两种深浅**（大小或压力不同 ✓）
-/// ⇒ 对象里**最饱和的像素**必须是**同一个纯色** ✓（红 ⇒ `(255,0,0)` ✓），
-/// 而 alpha 允许不同 ✓ —— 预乘错会把两者一起拉低 ✓ ⇒ 一红就抓住 ✓。
 #[test]
 fn a_semi_transparent_stroke_stores_the_pure_colour_not_a_premultiplied_one() {
     let root = temp_dir("premultiply");
@@ -746,14 +684,8 @@ fn a_semi_transparent_stroke_stores_the_pure_colour_not_a_premultiplied_one() {
 }
 
 /// **`brush_stroke` 的 `opacity` / `hardness` 真的进到引擎** ✓ ——
-/// 外部绘画 agent 实测痛点（原文 ✓）："`draw_stroke` 有 hardness + opacity，**`brush_stroke` 没有**
-/// ⇒ 要 MyPaint 物理和要可控透明度**无法同时满足**"✗ —— 它只能放弃笔刷引擎、改用 `draw_stroke` 画云 ✓。
 ///
 /// **判据（两条都能红 ✓，都不看"返回 ok"✗）**：
-/// ① `opacity` 0.25 与 1.0 ⇒ 对象 blob 的**平均 alpha** 必须显著下降 ✓（笔触变淡 ✓）；
-/// ② `hardness` 0.3 与 1.0 ⇒ 软边的**平均 alpha 更低** ✓（同样的墨摊在更宽的过渡上 ✓）；
-///    （`hardness: 0.0` 在本引擎上**一枚 dab 都不落** ✓ ⇒ 那档不用来当判据 ✓，如实写在这里 ✓）。
-/// 把落笔时那两处 `brush.set` 去掉 ⇒ 两者**逐字节相同** ⇒ 两条都当场红 ✓（实测过 ✓）。
 #[test]
 fn brush_stroke_opacity_and_hardness_reach_the_engine() {
     let root = temp_dir("opacity_hardness");
@@ -808,15 +740,7 @@ fn brush_stroke_opacity_and_hardness_reach_the_engine() {
 }
 
 /// **落笔位置就是调用方要的位置** ✓ —— 外部 MCP 报告连着两轮说"坐标非线性偏移"✗，
-/// 而我这边量到的质心与请求**逐点吻合** ✓（见 `docs/design/implementation-notes.md` 第 41 轮 ✓）。
 ///
-/// **这条判据的意义** ✓：把"坐标映射"这件事**钉死** ⇒ 将来真出现偏移（差一个视口原点、
-/// DPI 缩放、区域裁剪……✓）会**当场红** ✓，而不用再靠外部报告的两次互相矛盾的数字来猜 ✓。
-///
-/// **判据** ✓（都是绝对断言 ✓，不看 `ok` ✗）：
-/// ① 三点笔迹 (150,100)→(170,100)→(190,100)、size 24（测试文档是 400×200 ✓）
-///    ⇒ 墨的**质心必须落在 (170,100) ± 3px** ✓；
-/// ② 墨的**包围盒**必须落在 `x ∈ [130,215]`、`y ∈ [80,122]` ✓（= 笔迹 ± 半个笔尖 ✓）。
 #[test]
 fn a_stroke_lands_exactly_where_the_caller_asked() {
     let root = temp_dir("lands_where_asked");
@@ -876,11 +800,6 @@ fn a_stroke_lands_exactly_where_the_caller_asked() {
 
 /// **整条笔迹在画布外 ⇒ 必须报"坐标在画布外"，不许报"换一支笔刷"** ✗。
 ///
-/// **为什么专门测这个** ✓：外部 MCP 报告**连着两轮**把"坐标非线性偏移"当 bug 报 ✓，
-/// 而它量到的很可能是**被画布裁掉一半的墨** ✗ —— 因为当时这种情况会一路走到
-/// "这一笔没落下任何像素" ✓，再被那句"换一支笔刷"✗ 引到**坐标以外**的方向 ✓。
-/// **判据** ✓（措辞级 ✓，能红 ✓）：错误里必须出现**画布尺寸**与**笔迹范围** ✓，
-/// 且**不许**出现"换一支笔刷"✗（把修复前的消息接回去 ⇒ 当场红 ✓）。
 #[test]
 fn a_stroke_entirely_outside_the_canvas_says_so_instead_of_blaming_the_brush() {
     let root = temp_dir("outside_canvas");
@@ -917,12 +836,7 @@ fn a_stroke_entirely_outside_the_canvas_says_so_instead_of_blaming_the_brush() {
 }
 
 /// **`classic-knife` 在全硬度／全不透明下必须真的落墨，且硬度必须被读**（第 1098 轮；外部 `qoder` 的 D12）
-/// ⇒ 他报「`hardness=1.0` ＋ `opacity=1.0` ⇒ 一笔不落，仍 `ok=true`」（2026-10-21）
-/// ⇒ 实测：`hardness=1.0` ⇒ **6494 px**、`hardness=0.2` ⇒ **3237 px** ⇒ **D12 不成立** ✓
-/// ⇒ 两条断言各自防一件事：
 ///   ① `painted > 0` ⇒ 防「合法参数 + 成功回执 + 零产出」这种**静默失败** ✗
-///   ② `soft < hard` ⇒ 证明 `hardness` **真的被读**（若被忽略，两者相等 ⇒ 红 ✓）
-/// **变异**：把覆盖率里 `hardness` 的用法改成常量 ⇒ ② 变红 ✓（相等）／把整笔改成零覆盖 ⇒ ① 变红 ✓
 #[test]
 fn classic_knife_paints_at_full_hardness_and_reads_hardness() {
     let root = temp_dir("d12_knife");
@@ -959,9 +873,6 @@ fn classic_knife_paints_at_full_hardness_and_reads_hardness() {
 }
 
 /// **诊断（不是判据）**：`painted_pixels == 0` 时，回执**有没有**说明原因？
-/// ⇒ 外部 `qoder` 的 **D139**：引擎只在 **0 dab** 时说"这笔没落下任何像素" ✗
-///   而"**有 dab、覆盖 0 像素**"时**什么都不说** ⇒ 静默区是 (size, 色偏移) 的**二维区域** ✓
-/// ⇒ 本探针扫一张小网格，按 **(size, 颜色)** 打印 `painted` 与回执里**是否带解释字段** ✓
 #[test]
 fn d139_silent_zero_coverage_grid() {
     let root = temp_dir("d139_grid");
@@ -999,14 +910,6 @@ fn d139_silent_zero_coverage_grid() {
 
 /// **★ 退化成一枚点的笔触必须是「圆斑」而不是「竖条」✗ ★**（外部第 12 轮 · 缺陷 H ✓）
 ///
-/// **事故**：`brush_stroke` 对「所有点同坐标」的笔触会**自动展开**成 rescue 点列 ✓
-/// （真机报告 P2 #1 ✓ 这条本身是对的 ✓），但展开出来的是**一条竖线** ✗
-/// ⇒ 实测 `2B_pencil`／`size=24` 的「点」墨迹外框 **46×84**（宽高比 1.84 ✗）
-/// ⇒ 几万笔点彩＝一整片乐高积木 ✗ **而每一笔都回 `ok:true`** ✓（本仓唯一的对手 ✓）。
-///
-/// **为什么断形状而不断 `painted_pixels`** ✓：后者**能被廉价满足**（一条竖线也「上了色」✓）
-/// ⇒ 按纪律「一条指标若能被廉价满足就不能单独验收」✗ ⇒ 这里断**外框宽高比**与**中心**✓。
-/// **为什么不读 `region`** ✗：`region` 按 64px 瓦片量化 ⇒ 竖条和圆斑会报同一个框 ✓ 判不出来 ✓。
 #[test]
 fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
     let root = temp_dir("dot_shape");
@@ -1083,12 +986,6 @@ fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
 
 /// **P2-8：`#RRGGBBAA` 的半透明 alpha 被静默丢掉**（期 2 块 2）
 ///
-/// **⇒ 缺陷**：画笔颜色只取 RGB（`brush_color_to_srgb_bytes` 回 `[u8; 3]`）⇒ 8 位 hex 的
-///   alpha 在此丢掉；B4 的回显只认对象式 `a` 键与数组 4 元，hex 写法没信号 ✗。
-///
-/// **⇒ 判据**：半透明 `#ff000080` ⇒ 回执 `warnings` 里有 alpha 被忽略的信号 ✓；
-///   不透明 `#ff0000ff` 与 6 位 `#ff0000` ⇒ 没有这条信号（没损失信息，不许误报）✓。
-/// **⇒ 变异**：`hex_alpha_dropped` 恒回 `None` ⇒ 半透明臂红 ✓。
 #[test]
 fn hex_alpha_warns_only_when_semi_transparent() {
     let root = temp_dir("hex_alpha");
@@ -1184,9 +1081,7 @@ fn zone_diff_count(a: &[u8], b: &[u8], canvas_w: usize, x0: usize, x1: usize) ->
 /// **反馈期 4（5.2）**：超预算长涂抹自动拆成一段组、一次 `revert_group` 全收回、
 /// 素 `undo_last` 只撤最后一段（不是整组撤销的等价物）、后段喂得到前段的墨。
 /// 几何（`ramon-Knife`：`smudge = 1.0`、`smudge_length = 0.5`）：
-/// size 200（半径 100）⇒ 拖曳 50px、可达 50 + 100 + 2 = 152 ≤ 512（期 2 新上限）；
 /// 直线 200→8900（8700px）⇒ 预测 8700 × 100² × 3.5e-4 = 30,450ms > 30,000ms 预算 ⇒
-/// 段长上限 7714px ⇒ 拆 2 段（每段 4350px、约 15,225ms）。
 /// 本测试跑两遍等长涂抹（拆分一次 + 手动分段一次），墙钟约一分钟，属定向测试。
 #[test]
 fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
@@ -1421,7 +1316,6 @@ fn in_budget_smudge_stroke_is_not_split() {
 }
 
 /// **反馈期 4（5.2）**：可达超限仍走原 Err（不拆分、不跑光栅，快拒）。
-/// size 1000（半径 500）⇒ 拖曳 0.5 × 500 = 250，可达 250 + 500 + 2 = 752 > 512；
 /// 500px 路径预测 43,750ms > 30,000ms 预算 ⇒ 原预算 Err（不是拆分错）。
 #[test]
 fn reach_over_cap_smudge_still_errors_without_splitting() {
@@ -1451,7 +1345,6 @@ fn reach_over_cap_smudge_still_errors_without_splitting() {
 }
 
 /// **反馈期 4（5.2）**：段数超上限仍走原 Err（不拆分、不跑光栅，快拒）。
-/// size 200 时段长上限约 7714px、段数上限 64 ⇒ 52 万 px 折线要 68 段 ⇒ 不拆分。
 #[test]
 fn too_many_segments_smudge_still_errors_without_splitting() {
     let root = temp_dir("smudge_split_too_many");

@@ -43,11 +43,7 @@ use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **★ 临时目录的**守卫**✗ ★**（**第 529 轮 ✓）
 ///
-/// **∴ 原来的缺陷（**真缺陷 ✓）✗**：**`temp_dir` 只在**建之前**清理** ✓
-///   ＋ **∴ 建完从不删**✗ ⇒ **∴ 于是**：**跑一次测试就留一个目录** ✓
-///     ⇒ **∴ 实测 ✗**：**累积到 **245 个**以 `yanshi_` 开头的目录**（**每个 ~1.2 MB ✓）★
 /// **∴ 修法 ✗**：**返回一个 Drop 守卫**✗（**∴ 不引依赖 ✓）
-///   ⇒ **∴ 测试结束（**含 panic ✓）时**自动删除** ✓ ★
 struct TempRoot(std::path::PathBuf);
 
 impl TempRoot {
@@ -147,13 +143,6 @@ fn missed_bytes(workspace: &Workspace) -> u64 {
 
 /// **判据 1（语义）**：背景补丁**只解压一次** ✓，后续每一笔最多只解压一个新补丁 ✓。
 ///
-/// **为什么这条能红** ✗：把 [`yanshi_render::render::Renderer`] 的位图缓存改回
-/// "每次渲染新建一份" ✓（即回到本案修复前的行为 ✓）⇒ 每一笔都要重新解压整幅背景 ✓
-/// ⇒ 下面 `now - previous <= 1` 当场变红 ✓（实测修复前每笔多解 2 次：文档级预览一次 ＋
-/// 响应区域预览一次 ✓）。
-///
-/// **两次画布尺寸都跑** ✓（256² 与 512²）：断言的形式与画布面积**无关** ✓ ——
-/// 修复前那个成本 ∝ 画布面积 ✓，所以"与面积无关的常数 1"正是"不再随面积增长"的机器化 ✓。
 #[test]
 fn the_background_patch_is_decoded_once_not_per_stroke() {
     for side in [256u32, 512u32] {
@@ -181,20 +170,7 @@ fn the_background_patch_is_decoded_once_not_per_stroke() {
 }
 
 /// **判据 2（成本上界，与调度无关）**：预热之后，一笔**解出来的明文字节**
-/// 必须**严格小于背景补丁本身** ✓。
 ///
-/// **阈值就是背景那张图的字节数** ✓（自校准 ✓）：它由 `side²×4` 直接算出 ✓，
-/// 不依赖机器、不依赖档位 ✓ —— "一笔重新解出的数据量小于一整张背景"这句话本身
-/// 就是"它不再为每一笔重做一次整幅工作"的机器化 ✓。
-///
-/// **为什么这条能红** ✗：把跨渲染缓存关掉（回到修复前 ✓）⇒ 文档级预览与响应区域预览
-/// **两次**都要重新解出整幅背景 ✓ ⇒ `delta ≥ 2 × 背景字节 > 背景字节` ⇒ 当场红 ✓。
-/// 修复后实测：4K 工程包（release）上第一笔之后每笔只多解出 ≈ 23 KiB 的新墨 ✓，
-/// 而背景是 33.2 MiB ✓ —— 差六个数量级 ✓。
-///
-/// **两次画布尺寸都跑** ✓（256² 与 512²）：断言的上界**随笔号不增长** ✓ ——
-/// 修复前那个成本 ∝ 画布面积（＝背景字节数 ✓），所以"一笔 < 一张背景"正是
-/// "不随面积重复出现"的形式 ✓。
 #[test]
 fn a_warm_stroke_never_decodes_a_canvas_sized_blob() {
     for side in [256u32, 512u32] {
@@ -222,9 +198,6 @@ fn a_warm_stroke_never_decodes_a_canvas_sized_blob() {
 
 /// **判据 3（阶段计时）**：`preview_ms` 真的有值 ✓，且残差**不再是主导** ✓。
 ///
-/// **为什么这条能红** ✗：把 `finish_mutation` 里的
-/// `ctx.time(Phase::Preview, …)` 两处删掉 ✓ ⇒ `preview_ms` 恒为 0 ✓，
-/// 而预览那段时间会退回残差 ✓ ⇒ `other_ms` 独占 `total_ms` ✓ ⇒ 两条断言同时红 ✓。
 #[test]
 fn a_background_stroke_populates_the_preview_phase() {
     let root = temp_dir("phases");

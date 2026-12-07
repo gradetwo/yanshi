@@ -117,9 +117,6 @@ fn coldstart_connection_costs() {
 
 /// **只测"把整幅 4K 图当预览基座"的固定成本**：解码 + 转线性 + 降采样。
 ///
-/// 它决定了设计方向 ✓：实测 `decode_png` **153.7s** ＋ u8→线性 **26.4s**
-/// ＝ **183.6s**（debug ✓）⇒ **比整幅重渲染（122s）还贵** ✗
-/// ⇒ **∴ 预览基座只能用小的 256² 图** ✓（解码 ~1s ✓）。
 #[test]
 #[ignore = "需要真实 4K 工程，手动运行"]
 fn persisted_full_frame_decode_cost() {

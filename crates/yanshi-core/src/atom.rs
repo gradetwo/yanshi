@@ -330,19 +330,12 @@ pub enum AtomKind {
     /// **★ 命名锚点：新增/更新一个（真机报告 2026-10-15）★**。
     ///
     /// 载荷：`{name, x, y, note?}` ✓。锚点存在**文档状态**里（见 `DocumentState::anchors` ✓）
-    /// ⇒ 随原子日志持久化 ✓ ⇒ **跨会话、跨重启都不漂移** ✓（这正是要解决的问题 ✓）。
     SetAnchor,
     /// **★ 命名锚点：删除一个 ★**。载荷：`{name}` ✓。
     /// **单独一个变体而不是在 `SetAnchor` 里加 `removed` 标志** ✗：删除与写入在**撤销**
-    /// 语义上是两件事 ✓ ⇒ 分开才能在日志里各自回退 ✓。
     DeleteAnchor,
     /// 改已有文档的底色（`rebackground` 工具）。
     ///
-    /// 载荷：`{background: {r, g, b, a}}`，与 `CreateDocument` 的 `background` 同形 ✓。
-    /// 只改 `DocumentState::background`，不动图层、对象与画布尺寸 ⇒ 折叠、重放、
-    /// 撤销/恢复都与其它状态原子同一条路 ✓；**绝不**走内存改状态不落原子的捷径
-    /// （重开即丢的静默退化 ✗）。与新建文档时给底色（`CreateDocument`）互补：
-    /// 那个只在建文档那一刻生效，这个只改**已有**文档的底色 ✓。
     SetBackground,
     /// 几何（路线三）：只改画布尺寸，内容不动。
     ///
@@ -679,7 +672,6 @@ pub struct Atom {
     ///
     /// **与 `label` 的区别**：`label` 是**名字**（人读，可重复，靠它筛的是"同名的笔"）；
     /// `group_id` 是**身份**（机器读，默认取一个 ULID，一个组可以跨多个 label）。
-    /// ⇒ 「按部位找笔」用 `label`；「一次撤销同一次操作产生的所有笔」用 `group_id`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
     /// 所属变更集。
@@ -739,7 +731,6 @@ impl Atom {
     /// **记上笔迹标签** ✓（外部需求 `try_stroke` v2 §4.2 ✓）。
     ///
     /// **为什么是链式而不是构造器参数** ✗：构造器**已有多个调用点** ✓，
-    /// 改签名要**全部**动 ✗ ⇒ **∴ 而**链式**零破坏** ✓（**∴ 与 `with_id` 同一写法 ✓**）。
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());

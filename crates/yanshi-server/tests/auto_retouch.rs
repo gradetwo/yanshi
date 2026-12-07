@@ -13,7 +13,6 @@ use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
-/// **⇒ 为什么** ✗：`/tmp` 是 **1.9 GB tmpfs** ✓ ⇒ 漏删会把 `bash` 都撑死 ✗
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -530,7 +529,6 @@ fn auto_allows_untouched_raw_default_exposure_and_neutralizes_it() {
 /// P-01 M2：auto 落成打包——一次 `auto_retouch` 只渲一次终态预览，且
 /// 落成的对象集（组/id/类型/参数）与 `dry_run` 计划逐项一致；重跑
 /// （全部走更新路径）同样只渲一次。判据用 `timings.preview_calls`
-///（语义计数，与墙钟无关 ⇒ 跨机器稳定）；缺省曝光置零路径也包进来
 ///（置零本身不许再多一次预览）。
 #[test]
 fn auto_retouch_batched_landing_single_preview() {

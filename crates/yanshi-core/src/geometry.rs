@@ -10,7 +10,6 @@ use serde_json::Value;
 
 /// 把带枢轴的变换折成纯 2×3 矩阵：`T(pivot) · M · T(-pivot)`。
 ///
-/// 与渲染层 `flatten` 同一约定 ⇒ 折叠期合成与渲染期逐层施加逐位一致。
 pub fn flatten_transform(transform: &Transform) -> [f64; 6] {
     let m = transform.matrix;
     let (px, py) = (transform.pivot[0], transform.pivot[1]);

@@ -84,9 +84,6 @@ pub const MAX_TIMING_RECORDS: usize = 32;
 
 /// **固定容量的 stderr 环形缓冲** ✓。
 ///
-/// **为什么必须是环** ✗：MCP stdio 模式的 stderr 会被客户端丢掉 ✓ ⇒
-/// 若不自己留一份，事发之后**一个字都没有** ✗；而"留一份"若不做上限 ✓，
-/// 一个跑几天的常驻服务就会把内存吃光 ✗ ⇒ 固定容量 + 覆盖最旧 ✓。
 #[derive(Debug)]
 struct LogRing {
     lines: VecDeque<String>,
@@ -148,7 +145,6 @@ fn log_ring() -> &'static Mutex<LogRing> {
 /// **写一行服务端日志** ✓ —— 同时进环形缓冲 ✓ 与真实 stderr ✓。
 ///
 /// 服务端自己的诊断输出都应该走这里 ✓（启动信息 ✓、工具失败 ✓、panic 摘要 ✓）；
-/// 直接 `eprintln!` 的行**进不了归档** ✗（见模块头"采集不到的东西" ✓）。
 pub fn log_line(text: impl AsRef<str>) {
     let text = text.as_ref();
     if let Ok(mut ring) = log_ring().lock() {
@@ -214,12 +210,6 @@ fn append_panic_log(path: &std::path::Path, line: &str) {
 
 /// 安装 panic hook：把 panic 摘要转进环形缓冲，再交给原来的 hook ✓。
 ///
-/// **为什么要装** ✓：panic 是"进程没了、什么都没留下"的最坏情形 ✓；
-/// 转一份摘要进环 ✓ ⇒ 下一次采集至少能看到"它为什么倒的" ✓。
-/// **幂等** ✓：重复调用只装一次 ✓。
-/// **文件兜底** ✓：设了 `YANSHI_PANIC_LOG` 时，摘要除进环与 stderr 外，再
-/// best-effort 追加进该文件一行 ✓ ⇒ 进程死后仍留一行可查 ✓；未设时不写文件 ✓。
-/// 该文件是操作员本地文件，不进共享诊断包；行里可能含 panic 自带的路径，分享前自行检查 ✓。
 pub fn install_panic_hook() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
@@ -255,7 +245,6 @@ fn tool_ring() -> &'static Mutex<VecDeque<ToolRecord>> {
 
 /// **记下一条工具结果** ✓（由 [`crate::tools::ToolRegistry::call`] 在收口处调用 ✓）。
 ///
-/// 只留最近 [`MAX_TIMING_RECORDS`] 条 ✓ —— 与 stderr 同样的道理：**固定容量、覆盖最旧** ✓。
 pub fn record_tool_result(tool: &str, response: &Value) {
     let record = ToolRecord {
         tool: tool.to_owned(),
@@ -549,9 +538,6 @@ impl Default for Limits {
 
 /// **某一个面在采集时提供的、只有它自己知道的事实** ✓。
 ///
-/// **为什么把它做成数据而不是让采集函数去问环境** ✗：两个面拿不到同一份东西 ✓
-///（MCP 有 `McpOptions` ✓、Web 有 `HttpOptions` 与 `ServerState` ✓）⇒
-/// 由面自己填好 ✓、采集函数只负责**统一组织与去密** ✓ —— 这样包内条目才会一致 ✓。
 #[derive(Debug, Clone, Default)]
 pub struct SurfaceFacts {
     /// 哪个面发起的（`mcp` / `web` / `tool` / `embed` ✓）。
@@ -632,8 +618,6 @@ impl DiagnosticsBundle {
 
 /// **打包成 zip** ✓（DEFLATE ✓，固定权限 ✓）。
 ///
-/// 取舍见模块头：用成熟 crate 而不是手写 zip 容器 ✓ —— zip 的中央目录、CRC 与
-/// 读取器兼容是**容易写错且错了很难发现**的地方 ✓。
 fn write_zip(entries: &[TarEntry]) -> Result<Vec<u8>> {
     use zip::write::SimpleFileOptions;
     use zip::CompressionMethod;
@@ -663,7 +647,6 @@ fn write_zip(entries: &[TarEntry]) -> Result<Vec<u8>> {
 
 /// 包内条目的固定清单 ✓（**两个面逐字相同** ✓ —— 这就是"条目不会漂移"的落点 ✓）。
 ///
-/// 顺序固定 ✓；两个面产出的 `entry_names()` 必须与它一致 ✓（判据断言 ✓）。
 pub const ENTRY_NAMES: &[&str] = &[
     "README.txt",
     "build.json",
@@ -683,7 +666,6 @@ pub const ENTRY_NAMES: &[&str] = &[
 
 /// **采集**：把两个面共用的那一份证据收齐 ✓（**唯一的实现** ✓）。
 ///
-/// 只读 ✓：不改文档、不写原子 ✓ —— 只读调用方（viewer 令牌）也能用 ✓。
 pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<DiagnosticsBundle> {
     let doc_id = request.doc_id.as_str();
     let limits = request.limits;
@@ -1180,7 +1162,6 @@ fn halve_entry(entries: &mut [TarEntry], path: &str) {
 
 /// **按固定顺序裁剪**：缩略图 → 原子 → stderr ✓，每一步都记进说明 ✓。
 ///
-/// **为什么顺序固定** ✗：不固定就不可复现 ✓，而"同样的输入裁出不同的包"会让复盘更难 ✓。
 fn trim_to_budget(
     entries: &mut [TarEntry],
     atom_lines: &mut Vec<String>,
@@ -1462,7 +1443,6 @@ mod tests {
     }
 
     /// **能红**：把 `append_panic_log` 里的 `append(true)` 改成 `truncate(true)` ⇒
-    /// 第二行覆盖第一行 ⇒ 红 ✓。
     #[test]
     fn panic_log_appends_lines() {
         let path =

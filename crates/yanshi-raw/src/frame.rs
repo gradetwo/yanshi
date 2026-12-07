@@ -338,7 +338,6 @@ pub struct AppliedLensProfile {
     pub tca: Option<serde_json::Value>,
     pub crop_scale_applied: f32,
     /// 画幅换算比 s = C_cal / C_img（标定画幅 / 本图画幅，设计 5.9.3）；
-    /// 旧记录无此字段 ⇒ `None`，重建时按 s=1 处理（与当时的恒 None
     /// profile 一起出现时不生效，因为旧记录 profile 本身为 None）。
     #[serde(default)]
     pub crop_ratio: Option<f32>,
@@ -400,7 +399,6 @@ pub struct RawDevelopRecord {
     pub applied_lens_profile: Option<AppliedLensProfile>,
     /// 本次展开的档位（C1-b，期 2）：`Some(edge)` = 按预览档展开
     /// （输出长边被压到 ≤ edge），`None` = 全档。旧记录无此字段
-    /// ⇒ `serde(default)` 解析为 `None` = 全档，与旧回放口径一致。
     /// 取图侧重展开时凭它复原档位、渲染缓存凭它分键——预览与
     /// 成品永不共用一份缓存。
     #[serde(default)]
@@ -498,11 +496,9 @@ pub struct DecodedRaw {
     /// 调用方应并入展开注记一起呈现，不许丢弃（NF2）。
     pub notes: Vec<String>,
     /// 本图画幅的裁切系数 C_img：由 EXIF 35mm 等效焦距 / 实际焦距
-    /// 推出（两者齐备时）；取不到 ⇒ `None`，镜头画幅换算按 s=1 并
     /// 在导入注记中注明（不许编一个数字进去）。
     pub crop_factor: Option<f32>,
     /// 文件自带镜头校正（DNG OpcodeList2 中本引擎认得的两项；
-    /// 解码期在 `decode` 解析，非 DNG / 无此标签 ⇒ `None`）。
     pub file_lens: Option<FileLensCorrection>,
 }
 
@@ -638,7 +634,6 @@ pub struct RawProbe {
 
 /// `raw_meta` 回显（设计 5.7 字段清单）：回显与对象 metadata **共用同一份
 /// 解析结果**——由 [`crate::decode::raw_meta`] 从同一次解码产物组装，
-/// 禁止两处各解析一遍。字段缺失 ⇒ 该键为 `null`（JSON 侧），不整表失败。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RawMeta {
     pub make: Option<String>,

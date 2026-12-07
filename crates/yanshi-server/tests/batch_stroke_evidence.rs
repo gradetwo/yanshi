@@ -65,7 +65,6 @@ fn stroke_call(i: u32) -> serde_json::Value {
 }
 
 /// 读一笔摘要的四个取证字段；任一字段不是数值就 panic（`null` 必须红 ✓，
-/// 不是「没值也行」✗—— 字段缺失时实现给 `null`，断言在这里把它当红 ✓）。
 fn four_fields(entry: &serde_json::Value) -> (bool, u64, u64, u64) {
     let landed = entry["landed"]
         .as_bool()

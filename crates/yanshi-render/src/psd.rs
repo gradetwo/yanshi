@@ -53,8 +53,6 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 
 /// **解析 PSD，取出合成图** ✓ ⇒ `(宽, 高, RGBA8)` ✓。
 ///
-/// 只支持"8 位 / RGB / 版本 1"这一类 ✓ —— 也就是 99% 的实际 PSD ✓；
-/// 其余一律**明确报错** ✗（见模块说明 ✓）。
 pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
     if bytes.len() < 26 {
         return Err(PsdError::new("文件太短，不像 PSD"));
@@ -170,7 +168,6 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
 }
 
 /// **PackBits 一行** ✓（PSD 的 RLE 就是它 ✓）：控制字节 n 的语义 ——
-/// `0..=127` ⇒ 后面 `n+1` 个字节原样 ✓；`-127..=-1` ⇒ 后面 1 个字节重复 `1-n` 次 ✓；`-128` ⇒ 跳过 ✓。
 fn packbits_row(row: &[u8], out: &mut Vec<u8>) -> Result<(), PsdError> {
     let mut at = 0usize;
     while at < row.len() {
@@ -198,7 +195,6 @@ fn packbits_row(row: &[u8], out: &mut Vec<u8>) -> Result<(), PsdError> {
 
 /// **写一个最小可用的 PSD** ✓ —— **只给测试与往返自检用** ✗（本项目**不产出** PSD ✓，只读 ✓）。
 ///
-/// 有它才能做**往返测试** ✓（写出去 ✓、读回来 ✓、逐像素比对 ✓）⇒ 这比"拿一个现成 PSD 手工核对"更能守住回归 ✓。
 pub fn encode_psd(
     width: u32,
     height: u32,
@@ -403,7 +399,6 @@ pub struct PsdLayerNode {
     /// 可见（**库给的是 `hidden` ⇒ **取反 ✓）★
     pub visible: bool,
     /// **混合模式 ✗**（**映射进本仓的 11 个词 ✗ 对不上的落 `normal` 并记进
-    /// [`PsdLayerTree::unmapped_blends`] ✓ 不静默** ✓）★
     pub blend: String,
     /// 是不是图层组（**库用 `children` 表示 ✓）★
     pub is_group: bool,
@@ -430,9 +425,6 @@ pub struct PsdLayerTree {
 
 /// **把 `ag-psd` 的混合模式映射到本仓词表 ✗**（**显式匹配 ✗ 不靠 `Debug` 名** ✓）★
 ///
-/// **∴ 为什么不用 `format!("{:?}")` ✗**：**那**看起来省事 ✗ 但**库一改枚举名就**静默
-/// 落到别的模式** ✓ ⇒ **∴ 现在**：**显式 `match` ⇒ **库改版会**编译失败**（**响 ✓）
-///   ＋ **∴ 对不上的**落 `normal` ✗ 但**记进 `unmapped_blends` ⇒ **不静默** ✓ ★★
 fn map_blend(mode: ag_psd::psd::BlendMode) -> Option<&'static str> {
     use ag_psd::psd::BlendMode as M;
     Some(match mode {
@@ -506,8 +498,6 @@ fn layer_to_node(layer: &ag_psd::psd::Layer, unmapped: &mut Vec<String>) -> PsdL
 
 /// **★ 要写出去的一层 ✗ ★**（**第 253 轮 ✓）：**与 `PsdLayerNode` 对称 ✓
 ///
-/// **∴ 为什么另立一个类型 ✗**：**写的时候只关心**要带出去的字段** ✓
-///   ＋ **∴ 而**"库的类型"只允许出现在本模块里 ⇒ **∴ 服务端**见不到 `ag-psd`** ✓ ★★
 #[derive(Debug, Clone, PartialEq)]
 pub struct PsdOutLayer {
     /// 图层名 ✓。
@@ -588,8 +578,6 @@ fn out_to_ag(layer: &PsdOutLayer) -> ag_psd::psd::Layer {
 
 /// **★ 把一棵（自有类型的）图层树**写成 PSD 字节** ✗ ★**（**第 253 轮 ✓）★
 ///
-/// **∴ `composite` 必填 ✗**：**PSD 惯例上带压平合成图**✗ 而**别的软件（**含
-///   Photoshop ✓）**打开时**先读它** ✓ ⇒ **∴ 少它 ⇒ **"能打开"都成问题** ✓ ★★
 #[must_use]
 pub fn write_layer_tree(
     width: u32,
@@ -649,11 +637,6 @@ mod layer_tree_probe {
     use ag_psd::psd::{BlendMode, Layer, LayerAdditionalInfo, PixelData, Psd};
 
     /// **∴ 夹具用 **ag-psd 自己写**✗ 因为：**ImageMagick 写的 PSD **混合键是字节倒序** ✗
-    ///   ＋ **∴ 实测 ✗**：**它的键位置上是 `mron`**（**规格要 `norm` ✓）⇒
-    ///     **∴ ag-psd**拒绝它是对的**（`Invalid blend mode: 'mron'` ✓）★
-    ///       ＋ **∴ 所以 ✗**：**拿它当夹具 ⇒ **会冤枉库** ✓（**我一开始就差点这么干 ✓）★★
-    ///   ＋ **∴ 代价（**如实 ✓）✗**：**自写夹具 ⇒ **"能读 Photoshop 原文件"这件事
-    ///     **证据不足** ✗（**∴ 需要一份**真 Photoshop 文件** ✗ 这轮**没拿到** ✓）★
     fn solid(width: u32, height: u32, rgba: [u8; 4]) -> PixelData {
         let mut data = Vec::with_capacity((width * height * 4) as usize);
         for _ in 0..(width * height) {
@@ -667,9 +650,6 @@ mod layer_tree_probe {
     }
 
     /// **∴ 夹具的布局要**让答案键可精确算出** ✗ ★**（**第 253 轮 ✓）：
-    ///   ＋ **∴ 全不透明 ✗ 互不重叠（除被上层完全盖住 ✓）✗ 且**隐藏层不进合成**
-    ///     ⇒ **∴ 于是**：**"PSD 自带的压平合成图"**只需要整数 over**✗ 没有浮点混合误差** ✓
-    ///       ⇒ **∴ 判据**拿它当答案键时 ⇒ **∴ 差值只来自**量化／四舍五入** ✓ ★★
     fn fixture() -> Vec<u8> {
         let rect = |x: f64, y: f64, w: u32, h: u32, rgba: [u8; 4], name: &str| Layer {
             top: Some(y),
@@ -734,9 +714,6 @@ mod layer_tree_probe {
     }
 
     /// **∴ 生成可提交的夹具 ✗**（**第 253 轮 ✓）：**跑一次把 `fixture()` 写到
-    /// `tests/data/psd/agpsd-two-layers.psd`** ✗ 供**服务端判据**当输入** ✓
-    ///   ＋ **∴ 为什么用自写而不是 ImageMagick 的 ✗**：**后者的混合键是**字节倒序**
-    ///     （**实测 ✓）⇒ **∴ ag-psd**（正确地）拒绝它** ✓ ★
     #[test]
     fn write_fixture_for_criteria() {
         let bytes = fixture();

@@ -1554,17 +1554,6 @@ fn invalid_colors_are_rejected_and_byte_arrays_paint_correctly() {
 
 /// 极简 PNG 解码 ✓ —— **直接复用内核的解码器** ✓（`yanshi_render::png::decode_png` ✓）。
 ///
-/// **有意改写** ✓（第三次 ✓）：这里原先只认 deflate 的 **stored（未压缩）块** ✓，
-/// 后来跟着编码器改成"**固定 Huffman + LZ77** 的手写解压"（RFC 1951 §3.2.6 ✓）；
-/// 第 1183 轮编码器换成 `flate2`＋`zlib-rs`（级别 7 ⇒ **dynamic Huffman** ✓）✗
-/// ⇒ 只认固定 Huffman 的手写解压**必须**跟着换 ✓。
-///
-/// **为什么不再手写一份** ✗：测试里的"独立解压器"只有在它**自己也会随编码器一起演进**时才有价值 ✓；
-/// 本轮之后块类型由第三方决定 ✓ ⇒ 再抄一遍 RFC 只会得到**第二个会腐烂的实现** ✗。
-/// 别的服务端判据（`export_png.rs` / `brush_preview.rs` / `gradient_fill.rs` ✓）早就直接用
-/// `yanshi_render::png::decode_png` ✓ —— 这里与它们对齐 ✓；
-/// 编码器本身的独立验证改由**外部产物**承担 ✓（`png_decode.rs` 的 PIL 夹具 ✓、
-/// `deflate_backward_compat.rs` 里**旧编码器**写下的夹具 ✓）。
 fn decode_png(bytes: &[u8]) -> (usize, usize, Vec<u8>) {
     let (width, height, pixels) =
         yanshi_render::png::decode_png(bytes).expect("必须是内核能解的 PNG");

@@ -71,7 +71,6 @@ pub struct PrepChainLink {
     /// `transform.matrix` 的位表示。
     pub matrix: [u64; 6],
     /// `transform.pivot` 的位表示（旧指纹与旧 `fp_cache` 键都漏了它，
-    /// 而 `transform_primitive` 会把枢轴折进矩阵 ⇒ 枢轴变化必须换键）。
     pub pivot: [u64; 2],
     /// `data` 的结构哈希（无分配遍历，见 [`hash_data_value`]；64 位碰撞
     /// 概率与本仓既有的 `region_fingerprint` 同级，可接受）。
@@ -120,16 +119,13 @@ pub struct PrepCacheStats {
 
 /// **早裁包围盒条目**（见 `Renderer::early_bbox`）。
 ///
-/// **为什么不复用 [`PrepCacheKey`]**：那个键含 `data` 的结构哈希 ⇒ 建键本身
 /// 要遍历整份 `data`。而早裁的意义正是**在建键之前**把不可能相交的对象剔掉，
 /// 所以这张表用一个**便宜**的指纹：
 ///
 /// * `current_version` —— `fold` 里一切 `data` 写入（`replace_object_data`、
 ///   `set_property`、`Fill`/`Erase`/`Retouch`/`Supersede`…）都先经
 ///   `supersede_object`（`crates/yanshi-core/src/fold.rs:2384`）把
-///   `current_version` 推成新原子 id ⇒ **版本变 ⇔ 内容变**是真实原子流的保证；
 /// * `matrix`/`pivot` 位表示 —— 唯一**不**推版本的写入是 `transform`
-///   （`Move`/`Transform` 的组变换直写矩阵）⇒ 必须入键；
 /// * `object_type` —— 类型不在 `data` 里，`parse_object` 按类型分派。
 ///
 /// **这与 `Renderer::cached_fingerprint`（`render.rs:1944`）已有的键是同一个假设**
@@ -137,7 +133,6 @@ pub struct PrepCacheStats {
 ///
 /// **已知残余（两面）**：手写状态若复用同 id ＋ 同版本而换不同 `data`
 /// （测试 helper `object()` 固定写 `current_version = "a1"`），这里会读到旧盒子
-/// ⇒ 可能多裁。所以调用方只在这个盒子**能证明不相交**时才裁，
 /// 且 `None`（解析失败／退化几何）一律不裁 —— 未实现类型仍能产生告警。
 #[derive(Debug, Clone)]
 struct EarlyBbox {
@@ -269,8 +264,6 @@ impl PrepCache {
     }
 
     /// **早裁查表**：命中 ⇒ 返回**同一版本／变换下**算过的盒子
-    /// （`Some(None)` ＝ 那个对象本来就没有盒子 ⇒ 调用方不裁）；
-    /// 未命中／指纹不符 ⇒ `None`（调用方现算后 [`Self::store_bbox`]）。
     pub fn lookup_bbox(&self, object: &Object) -> Option<Option<Bbox>> {
         let entry = self.bboxes.get(&object.id)?;
         if early_bbox_matches(entry, object) {
@@ -319,8 +312,6 @@ pub fn prep_cache_enabled_from_env() -> bool {
 
 /// `data` 的结构哈希：无分配递归遍历（不经过 `Debug` 格式化字符串，
 /// 故远廉于旧 `region_fingerprint` 的每对象格式化）。
-/// 数字按类型分流（整数与浮点 `1` 与 `1.0` 哈希不同 ⇒ 只丢共享、不错判）；
-/// 对象按 `serde_json::Map` 的迭代序（缺省 `BTreeMap` ⇒ 有序、确定）。
 fn hash_data_value(value: &Value) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -403,7 +394,6 @@ fn link_of(object: &Object) -> PrepChainLink {
 /// 与 [`resolve_instance`] 逐支镜像：快照路径先于链行走返回，链行走
 /// 每次取 `master_ref.object_id`、查 `state.objects`、判已删、遇实例继续、
 /// 遇最终 master 停止，上限 64 层。任一支失败（无 `master_ref`、master
-/// 缺失／已删、超深）⇒ `None`（今日原路径同样画不出东西，不缓存无害）。
 pub fn prep_key_for(state: &DocumentState, object: &Object) -> Option<PrepCacheKey> {
     // 无版本对象不缓存（与 `fp_cache` 同例）：版本是 data 的唯一覆盖信号，
     let _ = object.current_version.as_ref()?;

@@ -404,7 +404,6 @@ pub fn build_plan_and_profile(
 
 /// 取图期重建 ＋ **点名丢了哪几项**（第 1440 轮审计）。
 ///
-/// 原 `plan_from_applied` 只说「三项全不可重建 ⇒ `None`」⇒ **部分**失败时
 /// 剩下那一项照样成 `Some`，被丢的那项（例如记为 `file_opcode` 却解析不出
 /// 参数的暗角）**没人知道** ⇒ 重放悄悄改了像素。返回的 `dropped` 逐项点名，
 /// 调用方必须把它变成可见警告（不许吞掉）。
@@ -505,7 +504,6 @@ pub fn plan_from_applied_report(
 
 /// 取图期重建：凭落账 profile 还原 plan（与导入期同一套折算）。
 /// profile 残缺到无法重建任一项 ⇒ 返回能重建的部分；三项全无 ⇒ None。
-/// **需要知道丢了哪几项的调用方用 `plan_from_applied_report`**（第 1440 轮）。
 pub fn plan_from_applied(profile: &AppliedLensProfile) -> Option<LensCorrectionPlan> {
     plan_from_applied_report(profile).0
 }
@@ -675,7 +673,6 @@ pub fn warp_source_coord(
 /// 自动裁剪 scale（语义对齐 render `geo_auto_crop_scale`：只放大
 /// ≥ 1、让 warp 后的采样不越出源图）。算法：在画面周界与对角射线
 /// 上密采样输出点，二分找最小 scale 使全部通道的源坐标落回源图
-/// 内（含 0.5px 采样边距）；恒等 warp ⇒ 恰 1.0。上限 4.0：病态
 /// 参数到顶仍越界时按上限执行、采样端 reflect 兜底（不许无限找）。
 pub fn auto_crop_scale(model: &WarpModel, width: usize, height: usize) -> f32 {
     let in_bounds = |scale: f32| -> bool {

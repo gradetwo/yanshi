@@ -34,7 +34,6 @@ pub const DEFAULT_ORPHAN_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// **为什么需要它**：`delete_document` 按**本进程**可见的引用集删 blob——
 /// 别的服务刚 `put`、还没 `import` 的 blob，在这里是"零引用"，一删对方的
 /// `import_image` 就取不到文件（双服务同 root 的 A2 并行梯度事故）。
-/// put→import 的窗口在驱动里是秒级 ⇒ 60 秒留足余量；超过门槛的 blob
 /// （正常情形：文档建了很久、blob 早已入库）照删，删文档立刻还空间的行为不变。
 /// 被门槛拦下的新鲜 blob 不丢：它成了孤儿，由 TTL GC（默认 7 天）回收。
 pub const DELETE_DOCUMENT_BLOB_GRACE_SECONDS: i64 = 60;
@@ -74,14 +73,6 @@ impl BlobEntry {
 
 /// **blob 的存储编码** ✓ —— 让存储层能压/解，同时**不破坏内容寻址** ✓。
 ///
-/// **为什么需要它**（用户实测 + 我踩过的坑 ✓）：包里 91% 是**未压缩的原始 RGBA** ✓ ⇒ 存储时压一下能省约 5 倍 ✓。
-/// 但压缩**必须由存储层自己做** ✓：`put` **先**用**明文**算哈希 ✓、**再**决定怎么写 ✓。
-/// 曾经在 server 侧用一个装饰器"先压再交给内层" ✗ ⇒ 内层对**压缩流**算哈希 ✗
-/// ⇒ 导入端按**明文**对账时**对不上** ✗（实测：导入用户的真实包被拒 ✓）。
-/// 所以这里把它做成**存储自带的一层** ✓，而**不是**外部的包装 ✓。
-///
-/// 实现放在调用方（如 `yanshi-server` ✓）⇒ **core 不需要依赖 render** ✓，
-/// 也就不会形成依赖环 ✓。
 pub trait BlobCodec: Send + Sync + std::fmt::Debug {
     /// 明文 ⇒ 落盘字节（**必须是** [`BlobCodec::decode`] 能还原的形式 ✓）。
     fn encode(&self, plain: &[u8]) -> Vec<u8>;
@@ -108,32 +99,16 @@ impl BlobCodec for PlainCodec {
 pub trait BlobStore: Send + Sync {
     /// **本存储是否遇到过"文件系统不支持 fsync"** ✓（真实用户报的第 2 条 ✓）。
     ///
-    /// 缺省 `false` ✓；文件系统 CAS 在遇到 `ENOTSUP` 时会置位 ✓。
-    /// **它存在的意义是"让降级可见"** ✓ —— 数据仍然可靠地写得进去 ✓，
-    /// 但**掉电安全没有保证** ✓ ⇒ 使用者有权知道 ✓（由 `/health` 的 `blob_fsync` 报出 ✓）。
     fn unsupported_sync(&self) -> bool {
         false
     }
 
     /// 写入内容并返回哈希（同哈希幂等去重）。
     ///
-    /// **语义**：写入对掉电安全 ✓（实现里 `fsync` ✓；**不支持的文件系统会降级并被看见** ✓，
-    /// 见 `unsupported_sync` ✓ 与 `/health` 的 `blob_fsync` ✓）。
     fn put(&self, bytes: &[u8]) -> Result<BlobHash>;
 
     /// **写入"可重建的缓存"内容** ✓（第 1400 轮 ✓）：**内容寻址与去重语义与 `put` 完全相同** ✗，
-    /// 但**允许实现跳过落盘同步** ✗ ⇒ **∴ 因为**调用方按契约**可以重新生成它** ✓
-    /// （**∴ 目前唯一的调用方**＝文档缩略图：设计 `:572`✗ 说它是**缓存** ✗ ⇒ **∴ 改为**按需产生 ✓）。
     ///
-    /// **为什么需要它** ✗：`put` 的 `fsync` 是**对外的持久性承诺** ✗
-    /// ⇒ **∴ 而**为**可重建**的东西付这个成本**没有收益** ✗
-    /// ⇒ **∴ 所以**把"是否承诺持久"变成**调用方的选择** ✗ ⇒ **∴ 而不是**全局削弱 ✓。
-    ///
-    /// **默认实现就是 `put`** ✓ ⇒ **∴ 所以**已有实现**不必改** ✗
-    /// ⇒ **∴ 而**只有**文件存储**会覆盖它（**∴ 第 1401 轮 ✓**）** ✓。
-    ///
-    /// ⚠️ **契约**：**∴ 存进来的东西**崩溃后可能不在** ✗ ⇒ **∴ 所以**调用方
-    /// **必须能重建它** ✗ ⇒ **∴ 不得**用它存**权威数据**（**∴ 原子日志 ✗／**∴ 位图 ✓**）** ✓✓
     fn put_cache(&self, bytes: &[u8]) -> Result<BlobHash> {
         self.put(bytes)
     }
@@ -155,12 +130,8 @@ pub trait BlobStore: Send + Sync {
 
     /// **降冷：把热区的 blob 移入冷归档** ✓（设计 §6.3 的后台迁移 ✓）。
     ///
-    /// **默认实现是"不做"** ✓ —— 不是所有存储都有冷热之分 ✓（内存存储就没有 ✓）；
-    /// 默认空实现让"没有冷层"这件事**显式** ✓，而不是让调用方去猜 ✗。
     /// 返回 `(迁移条数, 迁移字节数)` ✓（设计要求可观测 ✓）。
     ///
-    /// **zstd 压缩暂缓** ✗：设计写的是"冷归档 **+ zstd**" ✓ —— 引入压缩库是一次**依赖决策** ✓
-    ///（本项目迄今只依赖 `wasm-bindgen` ✓）⇒ 这一轮只做**目录分层** ✓，压缩留给专门一轮 ✓。
     fn demote(&self, _hashes: &[BlobHash]) -> Result<(usize, u64)> {
         Ok((0, 0))
     }
@@ -438,21 +409,15 @@ pub struct FsBlobStore {
     root: PathBuf,
     /// **这台机器上 fsync 是否不被支持** ✓（真实用户报的第 2 条 ✓：9p/NFS 上 `ENOTSUP` ✗）。
     ///
-    /// **为什么要记下来** ✓：降级是**必要的**（否则任何写操作都失败 ✗），
-    /// 但**不能静默** ✗ ⇒ 这个标记由 `/health` 报出来 ✓ ⇒ 使用者能知道
-    /// "我的数据落在了一个不保证掉电安全的文件系统上" ✓。
     unsupported_sync: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// **冷归档目录** ✓：与热区**同构** ✓（`<root>/cold/sha256/xx/yy/<hex>` ✓）⇒ 迁移就是"改名" ✓。
-    /// 设计里它还有一层 zstd 压缩 ✓ —— **暂缓** ✓（依赖决策 ✓，见 trait 说明 ✓）。
     cold: PathBuf,
     /// **存储编码** ✓：缺省原样 ✓；`yanshi-server` 会注入"仓库自带 deflate"那一版 ✓
-    /// ⇒ **哈希仍对明文算** ✓（详见 [`BlobCodec`] ✓）。
     codec: std::sync::Arc<dyn BlobCodec>,
 }
 
 impl FsBlobStore {
     /// **注入存储编码** ✓（builder 风格 ✓：必须在 `Arc` 包装**之前**调用 ✓）。
-    /// 传入的实现由调用方提供（如 `yanshi-server` 用仓库自带的 deflate ✓）⇒ core 不依赖 render ✓。
     pub fn with_codec(mut self, codec: std::sync::Arc<dyn BlobCodec>) -> Self {
         self.codec = codec;
         self
@@ -481,15 +446,12 @@ impl FsBlobStore {
 
     /// **本存储是否遇到过"文件系统不支持 fsync"** ✓（真实用户报的第 2 条 ✓）。
     ///
-    /// 一旦为真 ✓，说明**掉电安全没有保证** ✓（数据仍然写得进去 ✓，只是没有 fsync 兜底 ✓）。
-    /// 由 `/health` 暴露 ✓ —— **降级可以接受，静默降级不可以** ✗。
     pub fn unsupported_sync(&self) -> bool {
         self.unsupported_sync
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// blob 的最终路径：`<root>/sha256/<ab>/<cd>/<hex>`。
-    /// **冷归档里的路径** ✓（与热区同构 ✓）。
     pub fn cold_path_of(&self, hash: &BlobHash) -> PathBuf {
         let hex = hash.hex();
         self.cold
@@ -551,17 +513,11 @@ impl FsBlobStore {
 
 /// **判断一个 fsync 错误是否属于"文件系统不支持"** ✓（真实用户报的第 2 条 ✓）。
 ///
-/// **为什么单独一个函数** ✓：这是**策略** ✓（哪些错误可以降级 ✓、哪些必须失败 ✗）⇒
-/// **必须能单独测** ✓ —— 否则本地没有 9p 挂载就永远测不到这条路径 ✗。
-///
-/// **判据** ✓：`ErrorKind::Unsupported` ✓（Rust 对 ENOTSUP/EOPNOTSUPP 的映射 ✓）
-/// 或**原始 errno 95** ✓（各版本映射不一定一致 ⇒ 两条都认 ✓）。
 fn is_unsupported_sync(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::Unsupported || error.raw_os_error() == Some(95)
 }
 
 /// 尽力同步 ✓：`Ok(true)` = 同步成功 ✓；`Ok(false)` = **文件系统不支持 ⇒ 降级** ✓；
-/// `Err` = **其它错误照旧失败** ✗（磁盘满 / 权限 / IO 错都不能放过 ✓）。
 fn sync_or_degrade(file: &fs::File) -> std::io::Result<bool> {
     match file.sync_all() {
         Ok(()) => Ok(true),
@@ -598,8 +554,6 @@ impl BlobStore for FsBlobStore {
     }
 
     /// **缓存内容：跳过落盘同步** ✓（第 1402 轮 ✓）。内容寻址与去重语义**完全不变** ✓
-    /// ⇒ **∴ 差别只在**不调 `sync_or_degrade`** ✗ ⇒ **∴ 所以**崩溃后它**可能缺失** ✗
-    /// ⇒ **∴ 而**调用方**必须**能重建它 ✓（**∴ 契约见 trait 上的 `put_cache` ✓**）。
     fn put_cache(&self, bytes: &[u8]) -> Result<BlobHash> {
         self.put_inner(bytes, false)
     }
@@ -652,8 +606,6 @@ impl BlobStore for FsBlobStore {
 
     /// **降冷：热区 ⇒ 冷归档** ✓（设计 §6.3 的后台迁移 ✓）。
     ///
-    /// **为什么是"改名"而不是"复制 + 删"** ✓：同一文件系统内改名是原子的 ✓
-    /// ⇒ 不会出现"复制了一半、两端都不完整"的窗口 ✗。
     fn demote(&self, hashes: &[BlobHash]) -> Result<(usize, u64)> {
         let mut moved = 0usize;
         let mut bytes = 0u64;
@@ -684,7 +636,6 @@ impl BlobStore for FsBlobStore {
 }
 
 /// **`FsBlobStore` 的固有实现** ✓（第 1402 轮 ✓）：**Rust 不允许在 `impl Trait for Type`
-/// 里定义非 trait 方法** ✗（`E0407` 实测 ✓）⇒ **∴ 所以 `put_inner` 放在这里 ✓**。
 impl FsBlobStore {
     /// **`put` 与 `put_cache` 的共同实现** ✓：`sync` 决定是否调 `sync_or_degrade` ✓。
     fn put_inner(&self, bytes: &[u8], sync: bool) -> Result<BlobHash> {
@@ -821,12 +772,6 @@ mod tests {
 
     /// **`put_cache` 必须与 `put` 有完全相同的语义** ✓（第 60+ 轮 ✓，判据先行 ✓）。
     ///
-    /// **为什么先立它** ✗：导出的 tar 满足 `put_cache` 的契约（"**可重建**"✓ ——
-    /// 它由**原子日志 ＋ 重放**完全决定 ✓），所以**下一步要**把导出改走 `put_cache` ✓
-    /// ⇒ 省掉那 **~1.2 s 的 fsync** ✗（实测 724 KB ⇒ 1224/1247 ms ✓）。
-    /// **∴ 但**那次改动会**削弱持久性** ✗ ⇒ **∴ 所以**先钉住"**削弱**的只是持久性" ✓：
-    /// **内容寻址 ✓、去重 ✓、可读 ✓、字节相等 ✓、同哈希只落一份 ✓** —— **一样都不许变** ✗。
-    /// **变异** ✓（打在**被judged的那一处** ✗）：让 `put_cache` **不写**或**换一个哈希** ✗ ⇒ 本判据必红 ✓。
     #[test]
     fn put_cache_has_identical_semantics_to_put() {
         let dir = std::env::temp_dir().join(format!("yanshi-putcache-{}", std::process::id()));
@@ -1004,8 +949,6 @@ mod tests {
 
     /// **降冷之后仍能按需取回** ✓（设计 §6.3：历史 blob "保留，可按需取回" ✓）。
     ///
-    /// 这条是冷热分层最要紧的不变量 ✓：**分层不许让任何数据变得读不到** ✗ ——
-    /// 时间旅行、reapply、Stash 重放都要从归档里把像素取回来 ✓（慢路径 ✓，但必须成功 ✓）。
     #[test]
     fn demoted_blobs_are_still_readable_and_counted_once() {
         let dir = std::env::temp_dir().join(format!("yanshi-cold-{}", std::process::id()));
@@ -1054,7 +997,6 @@ mod sync_policy_tests {
 
     /// **降级策略：只放过"不支持"，其余照旧失败** ✓（真实用户报的第 2 条 ✓）。
     ///
-    /// 这条**不需要 9p 挂载也能测** ✓ —— 因为它测的是**策略** ✓，不是文件系统 ✓。
     #[test]
     fn unsupported_sync_is_degraded_but_other_errors_are_not() {
         let unsupported = std::io::Error::from_raw_os_error(95);

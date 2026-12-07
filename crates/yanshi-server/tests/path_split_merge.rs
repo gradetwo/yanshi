@@ -103,7 +103,6 @@ fn draw_path(workspace: &mut Workspace, registry: &ToolRegistry, object_id: &str
 
 /// **切开之后两半的墨量之和 = 原来的墨量** ✓ —— 这条守住"控制柄按归属分" ✓。
 ///
-/// 只反转节点、不做归属分配（或把控制柄一股脑留给一侧 ✓）都会让曲线变形 ✓ ⇒ 墨量不再相等 ✓。
 #[test]
 fn splitting_a_path_keeps_the_total_ink() {
     let mut workspace = workspace();

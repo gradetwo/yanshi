@@ -15,7 +15,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 /// 包内 `atoms.jsonl` 的非空行数 —— 与 `main.rs` 的 `atom_lines` 同口径
-///（去空行后计数 ⇒ 进度分母 `atom_lines.len().min(end_idx)` 在缺省 end 下就是它）。
 fn count_atoms_in_package(pack: &std::path::Path) -> usize {
     let bytes = std::fs::read(pack).expect("读包");
     let entries = yanshi_server::archive::read_tar(&bytes).expect("解 tar");

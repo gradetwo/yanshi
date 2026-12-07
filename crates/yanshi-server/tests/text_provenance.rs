@@ -17,7 +17,6 @@ use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 
 /// 临时目录守卫（本仓规矩：用了 `temp_dir()` 就必须有 Drop 守卫 ✓，
-/// `check-tests-clean-temp` 会抓——声明 + 调用点绑定缺一不可 ✓）。
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -73,10 +72,7 @@ fn repo_fonts_dir() -> std::path::PathBuf {
 }
 
 /// 用仓库预置字体 Inter 种一个带溯源的位图对象（与 `draw_text{font=Inter}` 的
-/// 净荷同形：位图 blob + region + `text_provenance` ✓）。
 ///
-/// `with_subset=true` ⇒ 子集入库、溯源带 `subset_blob`；否则 `subset_blob` 为
-/// null、`fallback_reason` 按传入的值记（`None` ⇒ null）。
 #[allow(clippy::too_many_arguments)]
 fn seed_text(
     ws: &mut Workspace,

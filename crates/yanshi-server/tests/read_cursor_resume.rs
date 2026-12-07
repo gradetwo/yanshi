@@ -57,8 +57,6 @@ fn array(value: &Value, key: &str) -> Vec<Value> {
 
 /// ① **照着 `next_since` 轮询，一条都不能丢** ✓。
 ///
-/// **输入制造出它要检查的情况** ✓：5 条评论、`limit:2` ⇒ 必然截断 ✓
-/// （原来只有 2 条被交付、游标却跳到全局最大 ⇒ 其余 3 条永久消失 ✗）。
 #[test]
 fn polling_the_comment_cursor_delivers_every_comment() {
     let mut workspace = workspace_with_document();

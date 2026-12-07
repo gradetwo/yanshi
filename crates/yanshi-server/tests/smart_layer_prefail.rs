@@ -53,8 +53,6 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 /// 落盘工作区 + 资产目录指向**仓库里的 `assets/`** ✓ —— 接线测试要真的落笔 ⇒
-/// 内存工作区里没有笔刷（`calligraphy` 都找不到 ⇒ 笔触一条都落不下 ✗）。
-/// fail-fast 测试不需要笔刷 ⇒ 仍用内存工作区（快 ✓）。
 fn workspace_with_assets(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -71,9 +69,6 @@ fn workspace_with_assets(root: &std::path::Path) -> Workspace {
 }
 
 /// **fail-fast 断言** ✓：不存在的图层 ⇒ `reference_not_found`，且错误里列出现有图层 ✓。
-///   **注意** ✓：旧路径（内层笔触落盘时 fold 才查图层）也会报同一个错误码 ✓ ⇒
-///   只断错误码**变异不红** ✗ ⇒ 必须断错误文本里的「落笔前校验」标记 —— 那是前置校验独有的 ✓，
-///   证明错误来自落笔**前**、不是算完才报 ✓。
 fn assert_missing_layer_rejected(tool: &str, args: serde_json::Value) {
     let mut workspace = workspace();
     let mut ctx = context(&mut workspace);
@@ -206,7 +201,6 @@ fn smart_select_rejects_missing_layer_before_flooding() {
 }
 
 /// **内层预览缺省关** ✓：缺省调 `smart_fill` ⇒ 不产生任何一次预览阶段记数 ✓；
-/// 显式 `wait_for_render: true` ⇒ 每笔内层笔触都等渲染 ⇒ `preview_calls > 0` ✓。
 #[test]
 fn smart_fill_inner_strokes_skip_render_by_default() {
     let root = temp_dir("wiring");

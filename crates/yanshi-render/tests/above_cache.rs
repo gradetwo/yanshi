@@ -141,14 +141,6 @@ fn a_hit_on_the_above_cache_skips_the_layers_it_already_holds() {
 
 /// **空白 tile 也算"缓存里有"**（第 715 轮；外部审计 R-01 第 ② 项）
 ///
-/// **⇒ 缺陷**：写侧把**整块为空**的 tile 记进 `fresh_empty`（**不进 `c.tiles`** ✓），
-///   而读侧 `above_ready` **只查 `c.tiles`** ✗ ⇒ 只要上方层在区域里**有一块是空的**
-///   （比如上方层只覆盖左半边 ✓），`above_ready` **恒 `false`** ✗ ⇒ **上方缓存永远不命中** ✓（白算 ✓）。
-///
-/// **⇒ 夹具**：活动层仍在中间（半透明 ✓），但**上方层只画左半边** ✓
-///   ⇒ 区域右半边那块 above tile 是**空的** ✓。
-/// **⇒ 判据**：连渲两次 ⇒ `above_reuse_count` **必须增长** ✓。
-///   **变异**：把 `above_ready` 里的 `|| c.empty.contains(t)` 去掉 ⇒ 计数不涨 ⇒ 红 ✓。
 #[test]
 fn an_empty_above_tile_still_counts_as_cached() {
     let mut state = document();
@@ -186,12 +178,6 @@ fn an_empty_above_tile_still_counts_as_cached() {
 
 /// **`clear_all_caches` 必须连 `above` 一起清**（第 761 轮；外部审计 R-07 的**运行时判据**）
 ///
-/// **⇒ 为什么以前只能做结构检查** ✗：`above` 只在「`split` 那层**半透明**」时才启用 ✓，
-///   而当时仓库里**没有**这样的夹具 ⇒ 连渲两次 `above_reuse_count` 是 `0 ⇒ 0` ⇒ 断言恒真 ✗。
-/// **⇒ 现在有了**：本文件第 1 条测试造的夹具（3 层、活动层 `opacity: 0.5`）**真会命中 above** ✓
-///   ⇒ 于是这一条可以**跑起来**：命中 → 清缓存 → **不许再命中** ✓。
-/// **⇒ 判据**：② 之后 `above_reuse_count` **不再增长** ✓。
-/// **变异**：去掉 `clear_all_caches` 里清 `self.above` 的三行 ⇒ 计数继续涨 ⇒ 红 ✓。
 #[test]
 fn clearing_caches_stops_the_above_cache_from_hitting() {
     let state = document();

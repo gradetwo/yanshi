@@ -27,9 +27,6 @@
 //! **∴ 下一步（**未做 ✓）★**：**若要**两头都好**✗ ⇒ **∴ 按适配器类型选阈值** ✓
 
 /// **★ 阈值现在住在 `yanshi-gpu` ✗ ★**（第 304 轮 ✓）：
-///   **∴ 为什么搬 ✗**：**`yanshi-render` **也要**用它**✗（**∴ 分派点在那里 ✓）
-///     ⇒ **∴ 若**两边各存一份**✗ ⇒ **∴ 会**不一致** ✓
-///       ⇒ **∴ 所以**：**单一来源 ＝ `yanshi_gpu::GPU_MIN_PIXELS`** ✓**** ✓✓
 #[cfg(feature = "gpu")]
 pub use yanshi_gpu::GPU_MIN_PIXELS;
 
@@ -138,9 +135,6 @@ pub mod selfcheck {
     }
 
     /// **★ 委托给**独立 crate** ✗ ★**（第 301 轮 ✓）：
-    ///   **∴ 第 300 轮**把 GPU 层单独成 `yanshi-gpu`**✗
-    ///     ⇒ **∴ 所以这里**不再**自己建管线、**也不**再带一份 WGSL** ✓
-    ///       ⇒ **∴ 于是**：**只有一份五步实现** ✓（**∴ 与**测试**同一份 ✓）** ✓✓
     fn try_run() -> Result<Option<Report>, String> {
         let lut = yanshi_render::color::srgb_encode_table();
         let quantizer = match yanshi_gpu::Quantizer::new(lut) {

@@ -55,10 +55,7 @@ fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::
 
 /// 截断复现文档：底色满幅矩形 + 一层同尺寸强对比矩形，其蒙版是纵贯带界的椭圆。
 ///
-/// 椭圆中心 `(w/2, 650)`、竖半径 200 ⇒ 在中心列上蒙版为 1 的区间是 y∈(450, 850)，
 /// 下过渡边（y=850）落在带 0 缓冲边（700+128=828）之外、模糊窗口（y=699 时
-/// 上沿 899）之内 ⇒ 带 0 的模糊在该列上拿不到 850 之后的真值，只能复制 828 行；
-/// 串行则看到真值。羽化 400 ⇒ 半径 200、声明外扩 201（> 128，被钳）。
 fn truncation_document(width: u32, height: u32, feather: f64) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_band_truncation".to_owned());

@@ -22,8 +22,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
 
 /// 区域内**红字**像素数与其首个位置。
 ///
-/// 注意：文档默认是**白色背景** ✓，按"亮像素"计数会把背景一起算进去 ✗
-///（本次就因此误判"写文本前区域应为空"失败 ✓）。因此按**文字颜色**判定 ✓。
 fn ink(
     workspace: &mut Workspace,
     x: f64,
@@ -180,9 +178,6 @@ fn cjk_text_renders_through_the_embedded_atlas() {
 
 /// 文本是**可编辑的文本对象** ✓（不是烘焙进像素的位图 ✓）。
 ///
-/// 设计 4.2 把 `Text` 列为对象类型之一 ✓、5.2 把「修改内容」交给 `supersede` ✓
-/// （设计里"改颜色 = supersede"是同一机制 ✓）。本用例证明：**换掉对象的 `data` 之后，
-/// 渲染跟着变** ✓，且对象类型仍是 `text` ✓ —— 即文字始终是日志里的一个对象 ✓。
 #[test]
 fn text_stays_an_editable_object() {
     let mut workspace = workspace();

@@ -24,8 +24,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
 
 /// 统计区域内**仍是底色**（偏绿）的像素数。
 ///
-/// 注意：不能用"不透明像素数"来判断擦除 ✗ —— `render_region_raw` 会把图层合成到**白色背景**上，
-/// 被擦掉的区域变成"白色不透明"，不透明计数因此不变 ✓（我第一次就是这么写错的）。
 fn green_pixels(workspace: &mut Workspace, x: f64, y: f64, w: f64, h: f64) -> usize {
     let (_, _, pixels) = workspace
         .render_region_raw("doc_erase", Bbox::new(x, y, w, h))
@@ -111,11 +109,7 @@ fn erase_reduces_alpha_along_the_stroke() {
 }
 
 /// `data.region` 这一族写法是 `erase` 自己在 registry 里承诺的参数形状
-/// （`{region,hardness,opacity}`）⇒ 它必须**真的擦掉像素**，而且不能把整层标脏 ✓。
 ///
-/// 此前：`region` 原样进原子 ⇒ `parse_object` 见 `points` 为空判成 `Unsupported`
-/// ⇒ `ok: true` 而零像素 ✗；又因包围盒未知退化成 `dirty_for_layer`（结构失效、
-/// 包围盒＝整层＝整幅）⇒ 8K 实测一次 200×120 的擦除花 8.6 s 重绘全画布 ✗。
 #[test]
 fn erase_by_region_paints_and_dirties_only_that_region() {
     let mut workspace = workspace();

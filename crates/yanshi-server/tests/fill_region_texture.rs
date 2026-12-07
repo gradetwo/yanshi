@@ -60,7 +60,6 @@ fn first_layer(ctx: &mut ToolContext<'_>) -> String {
 /// 调用一个**必须失败**的工具，返回错误文案（**文案要说清原因** ✓ 不是"出错了" ✗）。
 ///
 /// **两条失败路都要认** ✓：工具错误既可能以 `{"ok":false, "context":{"detail":…}}` 返回，
-/// 也可能 panic ✓ —— 只认一种就会把"其实成功了"读成"报错了" ✗。
 fn expect_error(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> String {
     let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         registry().call(ctx, name, args)
@@ -1681,9 +1680,6 @@ fn a_brightness_ramp_makes_the_synthesis_follow_it() {
 }
 
 /// **第 1440 轮审计**：`at_start`/`at_end` **给了但不是数**（"auto"）曾被提交层
-/// `if let Some(as_f64)` 跳过 ⇒ 提交成功、渲染静默吃默认 0/255 ✗。
-/// 现在提交层与渲染层同口径：**存在即必须是数** ✓。
-/// 变异（退回 `if let Some(v) = ..as_f64`）⇒ 第一段的 `Some(false)` 拿不到 ⇒ 红 ✓。
 #[test]
 fn a_non_numeric_brightness_ramp_bound_is_refused_at_commit() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

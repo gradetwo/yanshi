@@ -13,16 +13,11 @@ use yanshi_raw::{AppliedLensProfile, RawDevelopRecord};
 
 /// **① 显式写 `lens_correction:"off"` 又给 `lens_override` ⇒ 必须报错** ✓
 ///
-/// 旧行为：`resolve_lens` 的 off 早退条件写着「且没给 override」⇒
-/// override 一在场就**跳过 off**，照样查库、照样改像素 ⇒
 /// **用户显式关校正的意图被静默吃掉**（静默降级第 4 形态：非法组合看起来正常）。
 ///
 /// ⚠ **只判显式写过的那个 `off`**：`lens_correction` 的缺省本身就是 `Off`，
 /// 而「只给 `lens_override`」正是第四包的手动点名路径（`lens_pkg4.rs:208` 断言它
-/// 必须成功）⇒ 拿缺省值当矛盾会把合法输入一起拒掉。所以这一条同时是
 /// **过度严格**的回归保险。
-/// 变异：删掉 `import.rs` 里那段矛盾检查 ⇒ 红 ✓；把判据写成按缺省值判
-/// （`parsed.lens_correction == Off`）⇒ 最后那条「只给 override」的断言红 ✓
 #[test]
 fn off_with_override_is_rejected_instead_of_secretly_correcting() {
     let err = parse_raw_options(Some(&json!({
@@ -61,7 +56,6 @@ fn off_with_override_is_rejected_instead_of_secretly_correcting() {
 }
 
 /// 造一份「暗角记为 `file_opcode` 但 opcode 里没有可用参数、
-/// 畸变走库」的 profile ⇒ 暗角**重建不出来**，畸变**重建得出**。
 fn half_broken_profile() -> AppliedLensProfile {
     serde_json::from_value(json!({
         "source_db": "fixture",
@@ -83,9 +77,7 @@ fn half_broken_profile() -> AppliedLensProfile {
 /// **② 部分重建失败必须点名丢了哪一项** ✓
 ///
 /// 旧 `plan_from_applied` 只在**三项全丢**时返回 `None` ⇒ 像上面这种
-/// 「畸变重建成功、暗角重建失败」照样得 `Some` ⇒ 暗角校正**静默消失**，
 /// 重放像素与导入当时不同却没有任何信号。
-/// 变异：把 `lens.rs` 里 `dropped` 的两处 push 删掉 ⇒ ② 红 ✓
 #[test]
 fn partially_rebuildable_plan_names_the_item_it_lost() {
     let profile = half_broken_profile();
@@ -187,8 +179,6 @@ fn record_with(lens_match: Option<&str>, with_profile: bool) -> RawDevelopRecord
 /// **③ `lens_match` 声称施加过校正、却没有 profile ⇒ 必须点名矛盾** ✓
 ///
 /// 旧代码在这种情况下走「无校正」分支且**不警告**（只有「有 profile 但三项全丢」
-/// 才警告）⇒ 记录与像素互相矛盾而调用方无信号。
-/// 变异：删掉 `frame.rs::replay_gaps` 的第一个 match 分支 ⇒ 红 ✓
 #[test]
 fn record_claiming_correction_without_profile_is_flagged() {
     for label in ["matched", "manual"] {
@@ -223,7 +213,6 @@ fn record_claiming_correction_without_profile_is_flagged() {
 
 /// **④ 出处不许编造** ✓：有 profile 却缺 `lens_match` ⇒ 点名「record_unspecified」，
 /// 而不是旧版的 `unwrap_or("matched")` 凭空写一次出处。
-/// 变异：把 `replay_gaps` 的第二个分支删掉 ⇒ 红 ✓
 #[test]
 fn missing_provenance_is_named_not_invented() {
     let gaps = record_with(None, true).replay_gaps();
@@ -276,7 +265,6 @@ fn record_json(mutate: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value
 }
 
 /// **⑤ 「声称校正却无参数」必须出现在取图警告里** ✓
-/// 变异：删掉 `render.rs` 的 `warnings.extend(record.replay_gaps())` ⇒ 红 ✓
 #[test]
 fn replay_warning_reaches_the_render_side_when_profile_is_missing() {
     let bytes = fixture_bytes();
@@ -296,7 +284,6 @@ fn replay_warning_reaches_the_render_side_when_profile_is_missing() {
 }
 
 /// **⑥ 部分丢失的那一项要被点名到警告里** ✓
-/// 变异：删掉 `render.rs` 里 `for item in dropped` 那段 ⇒ 红 ✓
 #[test]
 fn partially_dropped_lens_item_is_named_in_the_replay_warnings() {
     let bytes = fixture_bytes();
@@ -321,7 +308,6 @@ fn partially_dropped_lens_item_is_named_in_the_replay_warnings() {
 }
 
 /// **⑦ 缺出处时回写记录的标签是 `record_unspecified`，不是编造的 `matched`** ✓
-/// 变异：把 `render.rs` 的 `unwrap_or("record_unspecified")` 改回 `unwrap_or("matched")` ⇒ 红 ✓
 #[test]
 fn replay_records_unknown_provenance_instead_of_inventing_matched() {
     let bytes = fixture_bytes();
@@ -345,7 +331,6 @@ fn replay_records_unknown_provenance_instead_of_inventing_matched() {
 }
 
 /// **⑧ 无记录时的警告要说清用了哪一档高光** ✓（缺省是 `floor`，而导入契约是 `chroma`）
-/// 变异：把 `render.rs` 里那句警告的 `{highlight}` 部分删掉 ⇒ 红 ✓
 #[test]
 fn missing_record_warning_names_the_highlight_mode() {
     let bytes = fixture_bytes();

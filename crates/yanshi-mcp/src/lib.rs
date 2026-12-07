@@ -67,11 +67,9 @@ pub struct McpOptions {
     /// 持久化根目录（`None` 表示纯内存）。
     pub root: Option<std::path::PathBuf>,
     /// 资产目录（`--assets-dir` / `YANSHI_ASSETS_DIR` / 缺省 `"assets"`）——
-    /// 启动时由 `resolve_assets_dir` 解析，找遍候选无一命中 ⇒ `Server::new` 失败。
     pub assets_dir: Option<std::path::PathBuf>,
     /// **这条路径是不是用户真的给过的** ✓（`--assets-dir` / `YANSHI_ASSETS_DIR` ✓，不是缺省 `"assets"` ✓）：
     /// 缺省值即使在当前目录存在但缺 `brushes/` / `textures/` 子目录，也**不**触发
-    /// `resolve_assets_dir` 的 loud 分支，而是走回退链（与 HTTP 侧同一规则 ✓）。
     pub assets_dir_explicit: bool,
     /// 默认文档 id（工具参数里的 `doc_id` 优先）。
     pub doc_id: String,
@@ -83,12 +81,7 @@ pub struct McpOptions {
     pub profiles: Vec<Profile>,
     /// 是否等待渲染（`wait_for_render`，6.7）。
     ///
-    /// **等的是"这一笔的脏区"那一次渲染** ✓（性能专题本轮澄清 ✓）——
     /// 它保证返回时该原子 `rendered == true` 且 `job_status == "committed"` ✓。
-    /// **不等那张 256² 文档级缩略图** ✗：它是缓存，按需产生 ✓
-    ///（`get_document` 会发现它落后并当场重建 ✓；在那之前
-    /// `get_render_status.thumbnail_current` 为 `false` ✓ —— 调用方看得见 ✓）。
-    /// 8K 实测：默认（同步）单笔 39.5 s vs `--no-wait` 95.1 ms，**逐像素一致** ✓。
     pub wait_for_render: bool,
     /// 等待预算（毫秒）。
     pub wait_budget_ms: u64,
@@ -96,10 +89,6 @@ pub struct McpOptions {
     pub inline_images: bool,
     /// **★ 是否监视 `--root/docs/*/atoms.jsonl`（`--watch`，默认 false ✗）★**
     ///
-    /// **语义** ✓（用户 2026-10-15 裁定）：别的进程直接往原子日志追加的内容，本进程也要**看得见** ✓；
-    /// **增量解析** ✓；冲突用**最后写赢** ✓（不做合并 ✗）；**不监视 blob** ✗。
-    /// **落地方式** ✓（设计定案 ✓）：轮询到日志前进 ⇒ **重载该文档**（磁盘当真相 ✓）——
-    /// 不走"增量折叠" ✗，理由是 `seq` 一致性 ✗（详见台账里 `mcp-watch-external` 那条 ✓）。
     pub watch: bool,
 }
 
@@ -236,9 +225,7 @@ pub struct Server {
 
 impl Server {
     /// 以选项构造（文件存储失败时回退内存并给出警告；**写锁冲突例外**，P-13：
-    /// 同一 root 已被另一进程占用时直接启动失败，不回退内存 ✓）。
     ///
-    /// **资产目录找不到 ⇒ 失败** ✓（B3：空笔刷库启动即报错 ✓）——
     /// 返回的错误信息就是 `resolve_assets_dir` 的注记串（含找过的路径 ✓）。
     pub fn new(options: McpOptions) -> Result<Self, String> {
         let settings = DocumentSettings::default();
@@ -316,7 +303,6 @@ impl Server {
     /// 工具清单（不建工作区、不解析资产目录；`--list-tools` 用）。
     ///
     /// **为什么单列** ✓：`--list-tools` 只列工具名 ⇒ 不该因为资产目录找不到而失败 ✓
-    ///（`main.rs` 的 `--list-tools` 分支走这里，不走 `Server::new` ✓）。
     pub fn tools_list_for(profiles: &[Profile]) -> Value {
         ToolRegistry::with_profiles(profiles).tools_list_json()
     }
@@ -331,8 +317,6 @@ impl Server {
 
     /// 工具清单（`tools/list`）。
     ///
-    /// **与 HTTP 的 `GET /api/tools` 是同一份** ✓ —— 两边都调注册表那一个函数 ✗
-    ///（各写一份必然漂移 ✓；外部 agent 实测就是靠 MCP 这份才发现 HTTP 侧缺清单 ✓）。
     pub fn tools_list(&self) -> Value {
         self.registry.tools_list_json()
     }
@@ -546,9 +530,6 @@ fn tool_error(response: &Value) -> Value {
 
 /// 采集诊断时要抹掉的机密值（环境里的密钥都要洗掉 ✓）。
 ///
-/// **为什么列一串环境变量名** ✓：诊断包会带上"生效配置" ✓，
-/// 而这些值是**部署时**从环境注入的 ✓ ⇒ 采集时按同一批名字读出来当机密 ✓，
-/// 去密器会把它们在**所有条目**里替换成占位串 ✓（见 `diagnostics::redact_text` ✓）。
 fn diagnostics_secrets() -> Vec<String> {
     let mut secrets = Vec::new();
     for key in [
@@ -681,13 +662,6 @@ pub fn tool_result(value: Value, inline_images: bool) -> Value {
 
 /// **P-20：父死子死** ✓ —— `serve` 起始拉一个看门线程 ✓。
 ///
-/// **为什么要它** ✗：`serve` 循环只认 stdin EOF 与写响应失败 ✓ ⇒ 父进程被杀后 ✓，
-/// 子进程还会把管道里排队的请求跑完才退出 ✓（分诊实测：又多落 17 笔才以 Broken pipe 退出 ✓）。
-/// **做法** ✓：记下起始父进程号，每 200 ms 比一次，变了就打一行 stderr 后 `exit(0)` ✓
-/// （父进程已死，继续服务没有意义 ✓；`exit(0)` 是干净退出，不是崩溃 ✓）。
-/// **误退边界** ✓：父进程一开始就是 init（ppid 1）时，号一直是 1 ⇒ 不误退 ✓；
-/// 正常父进程活着时号不变 ✓ ⇒ 不误退 ✓。只在 unix 上生效（非 unix 无 `getppid` ✓）。
-/// **stdin 阻塞读不影响检测** ✓：看门线程独立轮询，不等主循环 ✓。
 #[cfg(unix)]
 fn spawn_parent_watchdog() {
     let parent = std::os::unix::process::parent_id();
@@ -707,13 +681,9 @@ fn spawn_parent_watchdog() {
 
 /// 从已缓冲的行前缀里取出顶层 JSON-RPC `id`（超限行错误回执用）。
 ///
-/// **为什么要它**：P-1 以前超限行回执 id 只能写 null（整行已丢）⇒ 按 id 等回执的
-/// 客户端（release 版 `mcp.py` 的 `_recv(rid)`）永远等不到匹配行 ⇒ 两侧互等、0 CPU、
 /// 无报错的静默挂起（2026-10-29 成本重测实测：65,400 字节过、65,700 字节挂）。
 /// 但真实请求的 id 总在行首（`{"jsonrpc":"2.0","id":…,"method":…,"params":…}`），
-/// 前 64 KiB 已缓冲 ⇒ 从前缀里取出来放进回执，客户端就能匹配到并大声报错，会话还活着。
 /// **只认深度 1 的 `id` 键**：params 里嵌套的 `id` 不是请求 id，拿它当回执 id 会把
-/// 错误安到别的请求上（变异：改成首次出现 ⇒ 嵌套 id 测试红）。
 /// 找不到（无 id / 垃圾行 / 值不完整 / 整数溢出）时返回 None，调用方回 null，与旧行为一致。
 /// 残留口径：id 在 64 KiB 之后才出现时（params 写在 id 前面）仍回 null——盖它的办法
 /// 在客户端（null id 错误也当报错处理），见包说明。
@@ -1459,7 +1429,6 @@ mod tests {
     }
 
     /// 第 1440 轮审计：文件存储失败曾**静默**回退内存 ⇒ 承诺的「警告」必须有信号。
-    /// 变异（删掉 `log_line` 那一步）⇒ 本测试红 ✓。
     #[test]
     fn file_store_fallback_warns_instead_of_failing_silently() {
         let root = std::env::temp_dir().join(format!(
@@ -1491,9 +1460,6 @@ mod tests {
 
     /// P-13（paint-fix-p7）：写锁冲突时 `Server::new` 必须**启动失败**，不回退内存。
     ///
-    /// **为什么不能回退** ✗：第二进程若静默回退内存 ✓，它的写就全丢了 ✓
-    /// （比"重复原子"更坏的静默丢数据 ✗）⇒ `Conflict` 只出自写锁 ⇒ 直接 `Err` ✓。
-    /// 变异：删掉 `Conflict` 那个分支 ⇒ 本测试红（`Server::new` 又回退内存成功）。
     #[test]
     fn write_lock_conflict_fails_startup_instead_of_falling_back_to_memory() {
         // 一个还活着的子进程的 pid：写进锁文件，模拟另一进程持有这个 root。
@@ -1529,8 +1495,6 @@ mod tests {
 
     /// P-11（paint-fix-p3）：重复 initialize 只加 note，不改变行为 ——
     /// 两次与三次 initialize 之后 batch 全部成功，fail_count 是 0。
-    /// 变异：删掉 note ⇒ 第二次 initialize 的断言红；把重复 initialize 改成报错 ⇒
-    /// 第二次 initialize 的断言红；删掉 batch 的放行 ⇒ batch 断言红。
     #[test]
     fn repeated_initialize_only_adds_a_note_and_batch_still_works() {
         let mut server = server();

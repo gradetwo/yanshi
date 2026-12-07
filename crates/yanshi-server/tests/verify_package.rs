@@ -192,8 +192,6 @@ fn sample_pack(root: &std::path::Path, doc: &str) -> (Workspace, std::path::Path
 
 /// **样本包（2 笔）⇒ `missing_body==0` + `missing_derived==2` + 恒等式** ✓。
 ///
-/// 变异：分类器把 `tiles` 当成本体 ⇒ `missing_body` 变 2、`missing_derived` 变 0 ⇒ 红；
-/// 把文本口径改成只扫 `blob_hash` ⇒ `referenced` 塌掉、恒等式红 ✓。
 #[test]
 fn two_imports_verify_as_missing_body_0_missing_derived_2() {
     let root = temp_dir("sample");
@@ -276,8 +274,6 @@ fn two_imports_verify_as_missing_body_0_missing_derived_2() {
 
 /// **剔一个真在用本体 ⇒ `missing_body` +1 且 `complete` 翻转** ✓。
 ///
-/// 变异：分类器把本体算成派生 ⇒ `missing_body` 不动、`missing_derived` +1 ⇒ 红；
-/// 把 `complete` 写成恒 `true` ⇒ 翻转断言红 ✓。
 #[test]
 fn dropping_a_body_blob_flips_missing_body_and_completeness() {
     let root = temp_dir("tamper");
@@ -329,8 +325,6 @@ fn dropping_a_body_blob_flips_missing_body_and_completeness() {
 /// 索引：`missing_derived == 2` 是对的（索引由可重放配方重建，不算缺本体），
 /// `missing_total == 2`、`omitted == 2`、`complete == true`。
 ///
-/// 变异：把 `omitted` 算进 `missing_total` ⇒ 恒等式红；把 `include_bitmaps`
-/// 的判定去掉 ⇒ 省掉的位图被算成 `missing_body` ⇒ `complete` 翻转 ⇒ 红。
 #[test]
 fn replayable_brush_bitmaps_are_omitted_not_missing() {
     let root = temp_dir("omitted");
@@ -410,8 +404,6 @@ fn replayable_brush_bitmaps_are_omitted_not_missing() {
 
 /// **P2-12：导出失败删目标文件**（旧的也不留，免得冒充新产物）；成功时文件留着。
 ///
-/// 变异：把守卫的 `Drop` 删掉 ⇒ 哨兵文件还在 ⇒ 红；把 `disarm` 删掉 ⇒
-/// 成功导出也删文件 ⇒ 正例红 ✓。
 #[test]
 fn export_failure_deletes_the_target() {
     let root = temp_dir("p212");
@@ -459,13 +451,10 @@ fn export_failure_deletes_the_target() {
 /// **第 4 轮第 3 期口径簇 · 油画 P-5 回归**：同一批笔触原子，三处口径必须
 /// 各说各的、且核包只认净荷不认包络 —— `atoms.jsonl` 与 `list_atoms` 的 kind
 /// 全为 `import_image`，`get_stroke_log` 的 kind 全为 `brush`，而 `verify_package`
-/// 按 `payload.source.kind + origin` 判：缺省包 ⇒ `complete` 为真、
 /// `missing_body` 为 0、`omitted` 恰好等于包内缺失的不同本体哈希数
 /// （去重计数，不是笔数）；导出回执 `package_self_contained` 为假（包依赖
 /// import 重放，不是逐字节自含），而 `include_bitmaps: true` 的包为真。
 ///
-/// 变异：核包改按包络 kind 名判 ⇒ 笔触全被当成照片导入 ⇒ `missing_body` > 0、
-/// `complete` 翻转 ⇒ 红；`omitted` 按笔数计 ⇒ 与去重后的缺失哈希集对不上 ⇒ 红。
 #[test]
 fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
     let root = temp_dir("p5");
@@ -649,7 +638,6 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
 /// **导出校验回执附 live 笔数（无撤销）**：`stroke_count` 必须等于
 /// `get_stroke_log` 的 `total`，`stroke_reverted_excluded` 为 0。
 ///
-/// 变异：笔数栏恒 0 ⇒ 与 `total` 的相等断言红；把排除数算进 live ⇒
 /// 无撤销时仍过、有撤销那条才红（两条互补）。
 #[test]
 fn verify_package_reports_live_stroke_count_without_revert() {
@@ -784,7 +772,6 @@ fn verify_package_stroke_count_excludes_reverted_strokes() {
 /// （用户照片，无生成参数）本体缺失是**真实丢失** —— 全量包里抠掉照片本体 ⇒
 /// `missing_body == 1`、`complete` 为假；且那条原子的 `origin` 为 `imported`。
 ///
-/// 变异：核包把照片也当可重放 ⇒ `missing_body` 归 0、`complete` 翻回真 ⇒ 红。
 #[test]
 fn photo_body_loss_is_real_not_replayable() {
     let root = temp_dir("photo");
@@ -831,13 +818,10 @@ fn photo_body_loss_is_real_not_replayable() {
 }
 
 /// **第 4 轮第 3 期口径簇 · 水彩 P2 反证边界（导入侧）**：照片本体缺失在
-/// 导入时也必须出声 —— 全新工作区（CAS 为空）导入抠掉照片本体的包 ⇒
 /// `blobs_unreplayable == 1`（按引用原子数），而不是 `ok` 背后的静默 0。
 /// 根因：`materialize_pending_replayable_blobs` 从前只对有 `source` 的原子
 /// 计数，无 `source` 的照片 / 媒体原子直接跳过。
 ///
-/// 变异：把无配方分支改回 `continue` ⇒ `blobs_unreplayable` 变 0 ⇒ 红；
-/// 在同一工作区重导（CAS 早有本体）⇒ 计数同样变 0 ⇒ 本测试特意用全新
 /// 工作区，免得旧 blob 命中掩盖缺失。
 #[test]
 fn photo_body_loss_surfaces_as_unreplayable_on_import() {
@@ -874,10 +858,7 @@ fn photo_body_loss_surfaces_as_unreplayable_on_import() {
 }
 
 /// **第 4 轮第 3 期口径簇 · 老日志派生**：缺省包的原子行去掉 `payload.origin`
-/// （模拟 `origin` 落账之前的老日志）⇒ 核包仍按 `source` 带笔刷名派生为
-/// `drawn` ⇒ `omitted` 与 `complete` 不变。
 ///
-/// 变异：派生分支丢掉 ⇒ 老日志的笔触全翻成 `missing_body` ⇒ 红。
 #[test]
 fn stripped_origin_on_old_log_still_derives_drawn() {
     let root = temp_dir("oldlog");
@@ -948,8 +929,6 @@ fn stripped_origin_on_old_log_still_derives_drawn() {
 /// **第 4 轮第 3 期口径簇 · `get_stroke_log` 计数**：缺省只返 50 条，
 /// 计数必须读 `total`（或传 `limit` 翻页），不能数 `entries` 条数。
 ///
-/// 变异：缺省 limit 被改大 ⇒ `returned` 变 60 ⇒ 红；`total` 被改成页内数 ⇒
-/// `total` 变 50 ⇒ 红。
 #[test]
 fn stroke_log_default_page_is_50_and_total_counts_all() {
     let root = temp_dir("slog");

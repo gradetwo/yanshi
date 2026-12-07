@@ -38,18 +38,12 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 
 /// **★ 进程 CPU 时间（秒）★**：`getrusage(RUSAGE_SELF)` 的 utime+stime ✓
 ///
-/// **★ 这是 Unix 专属，Windows 上编不过（2026-10-15 实测 ✓）★**：
-/// 它原先写着"**macOS／Linux 通用**" ✓ —— 那句话**漏了 Windows** ✗，
-/// 而 Windows 的 `libc` crate **根本没有** `rusage`／`getrusage`／`RUSAGE_SELF` ✓
-/// ⇒ 多平台发布时 **`windows-x86_64` 那一档在 Build 就红** ✗：
 /// ```
 /// error[E0425]: cannot find type `rusage` in crate `libc`
 /// error[E0425]: cannot find function `getrusage` in crate `libc`
 /// error: could not compile `yanshi-http` (bin "gpu_quantize_bench")
 /// ```
 /// ⇒ 用 `#[cfg(unix)]` 分开 ✓：非 Unix 返回 **`None`** ✓（**不是** `0.0` ✗ ——
-/// 0 会被读成"CPU 时间真的是 0" ✓，而真相是"**这个平台量不了**" ✓ ⇒ 调用方据此**明说** ✓，
-/// 这也是本仓库"不许静默"的一贯做法 ✓）。
 #[cfg(unix)]
 fn proc_cpu_seconds() -> Option<f64> {
     unsafe {

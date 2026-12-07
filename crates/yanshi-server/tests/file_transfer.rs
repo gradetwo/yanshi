@@ -18,9 +18,6 @@ use std::path::{Path, PathBuf};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 1×1 透明 PNG（标准测试图，正文带 `=` 填充，顺带覆盖填充解码路径）。
-/// **跑完即删临时目录** ✓（第 821 轮；`/tmp` 是 1.9 GB tmpfs ✓）
-/// **⇒ 只绑每个测试自己的 `root`** ✓ —— `exports_root()` 是**进程级共享**目录（`Once` ✓）
-///   ⇒ 给它绑守卫会在某个测试结束时删掉别的测试还要用的东西 ✗
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {

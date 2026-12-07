@@ -87,7 +87,6 @@ fn pixels(workspace: &mut Workspace, width: f64, height: f64) -> Vec<u8> {
 
 /// **各通道占主导的像素数** ✓（通道 ≥200 且比另外两个通道高 60 ✓ ⇒ 只看**明确的主色** ✓）。
 ///
-/// 这是"能红"的形状 ✓：颜色写死成某一色 ⇒ 另外两个计数必然为 0 ✓ ⇒ 判据当场抓住 ✓。
 fn dominant(pixels: &[u8]) -> (usize, usize, usize) {
     let (mut red, mut green, mut blue) = (0, 0, 0);
     for pixel in pixels.chunks_exact(4) {
@@ -208,12 +207,8 @@ fn updating_one_core_field_leaves_the_others_alone() {
 /// **画笔落下的笔触必须能真换色** ✓ —— 用户报的 P0 的**正面判据** ✓。
 ///
 /// **修的是什么** ✗：光栅补丁的颜色**烘进像素** ✓ ⇒ 以前只改 `data.color` ⇒ 返回 `ok` 而**像素一点没变** ✗
-///（我上一轮把这种"假成功"改成**明确拒绝** ✓ —— 那只是不再骗人 ✗，颜色还是改不了 ✗）。
-/// 现在落笔时**把来源（笔刷 / 原始控制点 / size / color / smooth）留在对象上** ✓
-/// ⇒ `update_stroke` 用新颜色**重放同一条笔迹** ✓ ⇒ 新 blob ✓、一条 `Supersede` 换掉 ✓。
 ///
 /// **判据（三条 ✓）**：① 返回 ok ✓；② **像素真的变成新颜色** ✓（方向检查：红笔 R 主导 ⇒ 换成蓝笔后 B 主导 ✓）；
-/// ③ **仍然只有一个对象 / 只多一条原子** ✓（不是"再画一笔叠上去" ✗ —— 那会让撤销变成两步 ✗）。
 #[test]
 #[ignore = "已知红：250 行断言失败；已在 f5fd17d8 上隔离证实为既有红"]
 fn update_stroke_recolours_a_brush_stroke() {
@@ -325,11 +320,6 @@ fn update_stroke_refuses_a_raster_without_a_source() {
 
 /// **P2-9：`update_stroke` 认 `color_space`（光栅重跑）** ✓
 ///
-/// 判据 ✓：① 换色 + `color_space:"srgb"` ⇒ 新 blob 哈希与线性臂不同（重跑真的按新空间解释了颜色 ✓）；
-/// ② `source.color_space` 记成 `"srgb"`；③ 再换色不给空间 ⇒ 仍按 srgb 解释（新空间已记进 source ✓）。
-///
-/// **为什么不断画布像素** ✗：光栅重跑的像素不落地是**既有已知红**（`update_stroke_recolours_a_brush_stroke`
-/// 已 `#[ignore]`：换色后画布仍是旧色、红 3662 / 蓝 0，本期不修）⇒ 本测试只断"重跑产出了什么"
 ///（blob 哈希 + source 记录），不断"画布显示了什么"；矢量路径的像素断言见下一条测试。
 #[test]
 fn update_stroke_accepts_color_space_on_a_brush_stroke() {
@@ -398,7 +388,6 @@ fn update_stroke_accepts_color_space_on_a_brush_stroke() {
 
 /// **P2-9：`update_stroke` 非法 `color_space` ⇒ `invalid_argument`** ✓
 ///
-/// 两条路共用入口校验：光栅重跑与矢量路径都在写进 `data` 之前拒绝 ✓。
 #[test]
 fn update_stroke_rejects_an_unknown_color_space() {
     let mut workspace = workspace();
@@ -427,8 +416,6 @@ fn update_stroke_rejects_an_unknown_color_space() {
 
 /// **P2-9：`update_stroke` 的 `color_space` 在矢量笔迹上生效** ✓
 ///
-/// 判据 ✓：缺省浮点色 ⇒ (179,166,149)；换色 + `color_space:"srgb"` ⇒ (115,97,77)；
-/// `data.color_space` 记成 `"srgb"`（渲染侧 `BrushSpec::from_value` 读它 ✓）。
 #[test]
 fn update_stroke_color_space_changes_a_vector_stroke() {
     let mut workspace = workspace();

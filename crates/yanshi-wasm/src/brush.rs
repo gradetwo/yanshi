@@ -11,7 +11,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// **最后一次失败的原因** ✓ —— 门面当年有独立的错误通道 ✓，我第一版把它丢了 ✗
-/// ⇒ "失败 = 空" ✗ ⇒ **说不出为什么** ✓（而本仓库最反对这个 ✗）⇒ 现在补回来 ✓。
 static LAST_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// 记下原因 ✓（由下面的 `paint` 在失败时调用 ✓）。
@@ -66,11 +65,6 @@ pub(crate) struct PaintRequest {
     region: Region,
     /// **底图**（第 209 轮）：目标区域现有的像素 ✓，行优先 RGBA8 ✓。
     ///
-    /// **为什么必须有** ✗：涂抹类（`smudge=1`）与混合类笔刷**靠抹开画布上已有的颜色** ✓
-    /// ⇒ 服务端会先 `render_region_raw` 取底图再喂进 `surface` ✓；门面原先只建**空** surface ✗
-    /// ⇒ 这类笔刷**永远**没东西可抹 ✓ ⇒ 判据实测：`smudge` 被服务端直接拒绝
-    /// （"这一笔没落下任何像素"✓），而有底图时又是两边输入不等价 ✓（实测 386/796 条"差异" ✓）。
-    /// **喂进去的方式与服务端逐字一致** ✓：按 64×64 tile 写，`<< 7` 把 0..255 映回 fix15 ✓。
     base: Option<Base>,
 }
 
@@ -84,9 +78,6 @@ pub(crate) struct Base {
 
 /// **颜色 → HSV** ✓（与服务端 `brush_color_to_hsv` 同一条数学 ✓）。
 ///
-/// **⚠ 这里是一份**拷贝** ✗**：正确做法是把它挪进 `yanshi-render` 让两边共用 ✓
-///（配方里已经写明 ✓）—— 等门面接进查看器时一并做 ✓，本轮先让它跑起来 ✓，
-/// 并把这件事**记在案** ✓（两份实现必然漂移是本项目的头号病 ✓）。
 pub(crate) fn colour_to_hsv(colour: &Colour) -> (f32, f32, f32) {
     yanshi_render::color::rgb_to_hsv(colour.r, colour.g, colour.b)
 }
@@ -290,15 +281,7 @@ pub(crate) fn paint(request_json: &str) -> Result<Vec<u8>, String> {
 }
 
 /// **可选平滑** ✓ —— 与服务端 `brush_stroke.smooth` **同一条实现** ✓
-///（`yanshi_render::brush::catmull_rom_smooth` ✓、同一个细分数 `SMOOTH_SUBDIVISIONS` ✓）。
 ///
-/// **内核为什么要导出它** ✓：离线落笔要在浏览器里复现服务端那一笔 ✓，而服务端
-/// `write_brush_stroke` 的顺序是**先平滑 ⇒ 再算区域 ⇒ 再落笔** ✓（见 `tools.rs` ✓）
-/// ⇒ 少了这一步，同一笔在离线与在线会走**不同的点列** ✗（区域也随之不同 ⇒ 不再逐字节相同 ✓）。
-///
-/// **压力先夹到 0..1** ✓ —— 与服务端 `parse_brush_points` 逐字一致 ✓
-///（那一步同样影响平滑结果 ✓，不夹就会在极值上分叉 ✓）。
-/// 收 `[[x, y, pressure], ...]` ✓ ⇒ 回同形状的 JSON 数组 ✓；解析失败回 `Err(原因)` ✓。
 pub(crate) fn smooth_points_json(points_json: &str) -> Result<Value, String> {
     let raw: Vec<[f64; 3]> =
         serde_json::from_str(points_json).map_err(|error| format!("点列不是合法 JSON：{error}"))?;

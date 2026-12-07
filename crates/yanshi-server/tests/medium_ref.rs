@@ -91,7 +91,6 @@ fn a_medium_descriptor_is_recorded_with_the_object() {
 }
 
 /// **不变量**：安装/升级插件**不会**改写旧对象的渲染 ✓ ——
-/// 无插件时同一笔触与不带 medium 的渲染**逐字节一致** ✓（版本钉在对象上 ✓）。
 #[test]
 fn an_installed_or_upgraded_medium_does_not_change_existing_renders() {
     let mut plain = fresh();

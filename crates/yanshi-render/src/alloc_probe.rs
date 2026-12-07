@@ -26,8 +26,6 @@ pub enum AllocPoint {
     PoolRelease,
 
     /// `Buffer` 被丢弃（`Drop`）—— **绕过池那条路的「释放侧」** ✓
-    /// （池那侧早有 `PoolRelease` ✓ ⇒ 补上这一半之后 ✓
-    ///  `buffer_fresh − buffer_release` ＝ **当前活着**的字节数 ✓）。
     BufferRelease,
     /// 其他显式登记的点（当前未用，留位）。
     Other,

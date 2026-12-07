@@ -71,7 +71,6 @@ fn setup_layer(workspace: &mut Workspace) {
 }
 
 /// **① 淡色笔 ⇒ `max == 2` 且分布全是 2** ✓（分诊复现的原样输入）。
-/// **① 淡色笔 ⇒ `max == 2`、`delta_median == 2`、`delta_p90/p99 == 2** ✓
 /// （D4b 后 canvas_base 口径；Y26 后画前合成参照，实测值见文件头注）。
 #[test]
 fn pale_wash_reports_small_uniform_delta() {
@@ -107,9 +106,6 @@ fn pale_wash_reports_small_uniform_delta() {
 
 /// **② 软笔深色大笔 ⇒ `max == 255` 而 `median < 255`** ✓（median 不是 max 的别名）。
 ///
-/// 大笔（size 60）的 dab 间距大 ⇒ 两点直线撑不满间距时反馈期 1 会兜底落一枚 dab
-/// （带提示，不再拒）⇒ 为画出完整笔形，点列仍每 15px 加密一个点，让路径达到间距的数倍。
-/// 另：`hardness == 0.0` 时这支笔一墨不出（探针实测，四个 size 全拒）⇒ 用 0.5。
 #[test]
 fn soft_dark_stroke_median_is_below_max() {
     let mut workspace = workspace("soft");

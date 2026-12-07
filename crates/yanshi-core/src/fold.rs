@@ -56,7 +56,6 @@ pub enum WarningKind {
 ///
 /// 此前警告向量无限累积：增量折叠每折一次就把历史警告全拷一份
 /// （`chain_warnings`），提交回执每笔又全量序列化一次
-/// （`warnings_to_json`）⇒ 每笔成本随 N 线性增长。滚动上限把
 /// 两处都钉死在 O(上限)；回执只丢最旧的警告，最新警告总在。
 /// 上限必须在**所有**累积路径上一致施加（`state_at`、`ladder_fold`、
 /// `chain_warnings`），否则增量折叠与冷重放的警告会分歧（测试钉住）。
@@ -173,7 +172,6 @@ pub fn atom_needs_previous_state(kind: AtomKind) -> bool {
 /// 或含任一需要"提交前状态"的结构类原子（[`atom_needs_previous_state`]）
 /// 时，段折叠的保守脏区并集不再可信——段内一次差分可能漏掉中间态才脏的
 /// tile（`move` 的旧位置、被删对象的旧包围盒都只在逐原子差分里出现）
-/// ⇒ 整段回退逐原子 `apply`／`commit`，正确性与逐原子路径完全相同。
 pub fn segment_needs_atomic_path(atoms: &[Atom]) -> bool {
     atoms
         .iter()
@@ -526,12 +524,6 @@ fn tombstone_error(kind: &str, id: &str) -> YanshiError {
 /// **"不存在"必须说清"有哪些"** ✓（真实用户 §五-18 的原话：
 /// "图层不存在时返回 reference_not_found 但不说可用图层有哪些" ✓）。
 ///
-/// **为什么值得** ✓：调用方（尤其 agent ✓）拿到 `{kind} {id} 不存在` 只能**猜** ✓
-/// ⇒ 要么再调一次列表接口 ✓、要么乱试几个 id ✗。把可用值直接放进报错 ✓ ⇒ **一次就能自纠** ✓。
-///
-/// **上限 8 个** ✓：长文档可能有几百个图层 ✓ ⇒ 报错**不能变成一屏** ✗
-///（那会让真正的错因被淹没 ✓ —— 本轮刚在一条打印整幅像素的测试上吃过这个亏 ✓）；
-/// 超出就省略号收尾 ✓。**空集合单独说** ✓：`（当前没有任何图层）` 比列一串空值有用得多 ✓。
 fn missing_error<'a, I>(kind: &str, id: &str, available: I) -> YanshiError
 where
     I: IntoIterator<Item = &'a String>,
@@ -1896,9 +1888,6 @@ fn object_data(kind: AtomKind, payload: &Value) -> Value {
 
 /// 解析实例**最终** master 的 `data` 与**合成变换** ✓，供 `sync_policy: none` 做快照 ✓。
 ///
-/// **必须与渲染口径一致** ✓（`yanshi-render` 的 `resolve_instance` ✓）：
-/// 变换次序是 master 自身 → 每层 `local_transform` → 实例自身 ✓，`pivot` 先折进矩阵再相乘 ✓。
-/// 两处若各算一套 ✓，快照出来的画面就会与"跟随"时**不一样** ✗（用户一改策略画面就跳 ✓）。
 fn resolve_master_snapshot(
     state: &DocumentState,
     instance_id: &str,
@@ -1959,9 +1948,6 @@ fn resolve_master_snapshot(
 
 /// **实例的成环检查** ✓（设计 9.3「循环引用检测：拒绝创建并返回错误」✓）。
 ///
-/// 顺着 `master` 的链往上走 ✓：走到 `object_id` 自己 ⇒ 成环 ✓（含**自引用** ✓）；
-/// 走过已经访问过的节点 ⇒ 链本身成环 ✓；超过 64 层 ⇒ 也按环处理 ✓（纵深防御 ✓）。
-/// **只在这里判定** ✓ ⇒ 创建实例 ✓ 与改写 `master_ref` ✓ 两条入口行为必然一致 ✓。
 pub(crate) fn check_instance_cycle(
     state: &DocumentState,
     object_id: &str,
@@ -2008,21 +1994,10 @@ pub(crate) fn check_instance_cycle(
 }
 
 /// **图层父链的成环检查** ✓（2026-10-28，审计 Batch 2）：`parent_id` 由载荷直接写入 ✓
-/// ⇒ 不挡的话 `A.parent=B` ＋ `B.parent=A` 就是一个环 ✗ ——
-/// 删除级联（`tombstone_layer` ✓）、`violations()` 与渲染侧的组遍历都要走父链 ✓，
-/// 环会让它们**无限走**（`tombstone_layer` 实测会无限增长 `targets` ✗）。
 ///
-/// **只在这里判定** ✓（与 `check_instance_cycle` 同形 ✓）：创建图层 ✓ 与 `SetProperty` 改写 ✓
-/// 两条入口共用一份 ✓。**自引用**（`parent == 自己` ✓）、**走到自己** ✓、**父链本身已环** ✓、
-/// **超过 64 层** ✓ 都按环拒绝 ✓（纵深防御与实例侧同口径 ✓）。
-///
-/// **∴ 两道闸都调它（与 `check_instance_cycle` 同形 ✓）**：
 /// **提交期**在 `log::AtomLog::validate_layer_parent_cycles` ✓（那里返回 `Err` 才是**拒绝提交** ✓），
-/// **重放期**在这里的 `precondition` ✓（手工写进日志的环会被跳过并留下警告 ✓）。
 /// 只有重放期那一份是不够的 ✗：`precondition` 失败只记警告 ⇒ 原子被静默丢弃而工具返回 `ok: true` ✗。
 ///
-/// **∴ 为什么写入闸之外 `violations()` 仍保留环检测 ✗**：
-/// 它还得能指认**旧数据**里的环 ✓ ⇒ 两者不冲突 ✓。
 pub(crate) fn check_layer_parent_cycle(
     state: &DocumentState,
     layer_id: &str,
@@ -2062,8 +2037,6 @@ pub(crate) fn check_layer_parent_cycle(
 }
 /// 解析**平移**形式的组变换 ✓：`{dx, dy}` ✓（设计与 `move_object` 的增量命名一致 ✓）。
 ///
-/// 其它形式（一般仿射矩阵 ✓）**显式拒绝** ✓ —— 它们需要设计 9.2 的派生解析 ✓，
-/// 属于下一步 ✓；静默忽略会让用户以为生效了 ✗。
 fn group_translation(value: &Value) -> Option<(f64, f64)> {
     let dx = value.get("dx").and_then(Value::as_f64)?;
     let dy = value.get("dy").and_then(Value::as_f64)?;
@@ -2678,8 +2651,6 @@ mod tests {
     /// **坏 `patches` 不许被静默丢弃** ✓（第 710 轮；外部审计 R-13）
     ///
     /// **⇒ 判据**：`create_selection` 带上**格式错误**的 `patches` ⇒ `apply` 必须返回
-    ///   `InvalidArgument` ✓；`patches` 缺失或为 `null` ⇒ 仍是空 `Vec`（老日志兼容 ✓）。
-    /// **变异**：把解析改回 `.ok()`（静默丢弃）⇒ 第一条红 ✓。
     #[test]
     fn a_malformed_patches_chain_is_rejected_not_silently_dropped() {
         use super::*;
@@ -2720,7 +2691,6 @@ mod tests {
 
     /// 选区也能被 tombstone 删除（`apply` 的 Tombstone 分支支持 selection_id ✓）。
     /// 这条测试是为了定位一个真实症状：工具层提交了 `{"selection_id": ...}` 的 tombstone，
-    /// 日志里也确实有该原子，但选区的 `deleted_by` 仍是 None ✗。
     #[test]
     fn tombstone_marks_a_selection_deleted() {
         let mut atoms = Vec::new();
@@ -2757,12 +2727,6 @@ mod tests {
     }
 
     /// **墓碑不该占用 id** ✓（真机复现的 bug ✓）：
-    /// `delete_selection` 之后 ✓ `list_selections` 报 0 条 ✓（正确 ✓）——
-    /// 但用**同一个 id** 再 `create_selection` 却回「选区 Q1 已存在」✗
-    /// ⇒ 两句自相矛盾 ✓、而且**没有任何出路**（只能弃用整个文档 ✓）。
-    /// 根因是这里的检查写成了 `contains_key` ✓ ⇒ **把墓碑也算成占用** ✗；
-    /// 而 `CreateLayer` 早就改成"只与存活的冲突" ✓（见本文件 `CreateLayer` 的注释 ✓）——
-    /// **本条测试锁住"同一个教训不能只学一次"** ✓（蒙版／风格同形 ✓）。
     #[test]
     fn a_deleted_selection_or_mask_frees_its_id_for_reuse() {
         let mut atoms = chain();
@@ -2995,10 +2959,6 @@ mod tests {
 
     /// **revert(reapply(x)) ≡ 维持 x 被抑制** ✓（第 1440 轮审计锁）。
     ///
-    /// 提交层已允许 `revert` 指向 `Reapply` ✓（`log.rs` 的 `revertible` ✓），
-    /// 但折叠层原来**无条件登记** Reapply ⇒ `draw→revert→reapply→revert(reapply)`
-    /// 折完笔画**仍生效** ✗（撤销按钮按下去没有效果 —— undo/redo 不对称 ✓）。
-    /// 变异：把 `Reapply` 分支的 `revert_of_reapply` 体检删掉 ⇒ 本测试红 ✓。
     #[test]
     fn revert_of_reapply_suppresses_target_again() {
         let mut atoms = chain();
@@ -3040,7 +3000,6 @@ mod tests {
     }
 
     /// G-03 bypass：`SetProperty` 能开关 `enabled`；缺省启用；非法值保持旧值。
-    /// 变异：把 `apply_property_to_object` 的 enabled 分支删掉 ⇒ 红 ✓。
     #[test]
     fn set_property_enabled_toggles_bypass() {
         let mut atoms = chain();
@@ -3079,7 +3038,6 @@ mod tests {
     }
 
     /// **非布尔的属性值不许翻转状态** ✓（第 1440 轮审计锁）。
-    /// 变异：把 `apply_property_to_object` 的 visible 分支改回 `unwrap_or(true)` ⇒ 红 ✓。
     #[test]
     fn set_property_invalid_bool_keeps_old_value() {
         let mut atoms = chain();
@@ -3425,10 +3383,6 @@ mod tests {
 
     /// **父链成环的改写必须在折叠期被跳过** ✓（2026-10-28，审计 Batch 2）。
     ///
-    /// 提交闸（`log.rs` 的 `validate_layer_parent_cycles` ✓）挡新原子 ✓；
-    /// 这一条守的是**重放期** ✓：别的客户端／旧数据直接写进日志的环不许产生状态效果 ✓。
-    /// **变异**：删掉 `precondition` 里 `parent_id` 那一段 ⇒ `g1.parent_id` 变成 `Some("g2")` ⇒
-    /// 第一条断言红 ✓（实测过 ✓）。
     #[test]
     fn a_parent_id_rewrite_that_closes_a_cycle_is_skipped_by_the_fold() {
         let mut atoms = chain();
@@ -3478,7 +3432,6 @@ mod tests {
 
     /// **旧数据里的环不许把删除拖死** ✓（2026-10-28，审计 Batch 2）。
     ///
-    /// `tombstone_layer` 按父链收集后代 ✓；没有 `seen` 时环会让 `targets` **无限增长** ✗。
     /// **变异**：把 `seen.insert(...)` 去掉 ⇒ 本测试**不返回**（实测：10 秒后仍在跑，被 `timeout` 杀掉 ✓）。
     #[test]
     fn tombstoning_over_a_preexisting_parent_cycle_terminates() {
@@ -3518,9 +3471,6 @@ mod tests {
     }
 
     /// **成环检查自己的四条出口** ✓（2026-10-28，审计 Batch 2）：
-    /// 走到自己 ✓、父链本身已环 ✓、深度爆掉 ✓、正常 64 层放行 ✓。
-    /// **变异**：删掉 `visited` 判重 ⇒ 「父链本身已环」那条会变成走上限／死循环 ✗；
-    /// 删掉深度上限 ⇒ 65 层那条不报错 ⇒ 红 ✓。
     #[test]
     fn check_layer_parent_cycle_rejects_cycles_and_depth_bombs() {
         let mut atoms = chain();
@@ -4429,11 +4379,6 @@ mod tests {
 
     /// **几何原子的新尺寸不许按 `u32` 回绕**（第 1440 轮 `create_document` 同类缺陷的几何版）。
     ///
-    /// **⇒ 缺陷**：`apply_geometry` 用 `payload_u64(...) as u32` 取 `new_width/new_height`，
-    ///   而 `precondition` 只检查 `< 1` ✗ ⇒ `2^32 + 1` 截断成 **1** 后通过检查
-    ///   ⇒ 画布被悄悄改成 **1×1**，没有任何警告（状态看起来完全合法 ✗）。
-    /// **⇒ 判据**：门禁阶段就拒绝，且折叠后画布**保持原尺寸**（原子被跳过而不是改坏状态）。
-    /// **变异**：把 `precondition` 里的上界判断删掉 ⇒ 本测试红（状态变成 1×1）。
     #[test]
     fn geometry_new_size_beyond_u32_is_rejected_not_wrapped() {
         let mut atoms = chain();

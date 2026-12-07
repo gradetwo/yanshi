@@ -167,7 +167,6 @@ fn limited_objects(state: &DocumentState, kind: yanshi_core::atom::AtomKind) -> 
 /// 快照实例（`sync_policy: none`）在内容移动的几何操作下必须先拒绝：
 ///
 /// 它的内容已冻结在快照里、不跟随 master，而折叠层对实例不复合变换
-/// （内容经由 master 移动）⇒ 快照实例会被落在原地。显式拒绝，不静默错位。
 fn reject_snapshot_instances(state: &DocumentState) -> Result<()> {
     let stuck: Vec<&str> = state
         .objects

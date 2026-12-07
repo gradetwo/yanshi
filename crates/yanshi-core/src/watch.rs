@@ -138,18 +138,10 @@ use crate::state::DocumentState;
 
 /// **★ 单次 `poll` 最多读多少字节（2026-10-15 加 ✓）★**
 ///
-/// **为什么** ✗：原来 `read_to_end` 把"自上次以来的**全部**新增"一次读进一个 `Vec` ✓
-/// ⇒ 若轮询停了很久、期间涨了 100 MB ⇒ **那一次吃 100 MB** ✗（大日志场景 ✓）。
-/// 现在按块读 ✓：**内存上限 ＝ 本常数** ✓，剩下的留给**下一次** poll ✓（天然背压 ✓）。
-/// **取 4 MiB** ✓：常见间隔下根本读不满 ✓；真读满了，下一次 poll 继续 ✓，
-/// 延迟只差一个周期 ✓（实测一次 poll ≈ 16 µs ✓）。
 pub const MAX_POLL_BYTES: usize = 4 * 1024 * 1024;
 
 /// **★ 尾部跟随器（可替换 ✓）★**
 ///
-/// 用法 ✓：`new(path)` ⇒ 周期性 `poll()`（收新原子 ✓／或 `apply_new()` 直接套进状态 ✓）。
-/// **不持有文件句柄** ✓（每次 `open` 一次 ✓）—— 换来的是"**换文件/截断**"也能正确跟上 ✓，
-/// 而代价只是一次 `open` ＋ 一次 `stat` ✓（轮询周期级别 ✓ 可忽略 ✓）。
 #[derive(Debug, Clone)]
 pub struct TailFollower {
     path: PathBuf,
@@ -172,7 +164,6 @@ pub struct Polled {
 
 impl TailFollower {
     /// 从**头**开始跟 ✓（第一次轮询会把已有原子全收进来 ✓ ⇒
-    /// 调用方若已经有内存状态 ✓，应当**先** `new_at(path, last_seq)` ✗ 或自行忽略 ✓）。
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
@@ -183,7 +174,6 @@ impl TailFollower {
     }
 
     /// 从**已知的 `seq` 之后**开始跟 ✓（两个进程启动时最常用 ✓：
-    /// 自己已经加载到 `last_seq` ✓ ⇒ 只关心**之后**的新原子 ✓）。
     pub fn new_after(path: impl Into<PathBuf>, last_seq: Seq) -> Self {
         Self {
             path: path.into(),
@@ -378,8 +368,6 @@ mod tests {
 
     /// **★ ⑥ 超过单次上限的一大段 ⇒ 要**跨多次 poll**吃完（2026-10-15 ✓）★**
     ///
-    /// **守什么** ✗：`MAX_POLL_BYTES` 是"**单次内存上限**" ✓ ⇒ 一次 poll **不许**把整段吃进内存 ✓，
-    /// 剩下的必须留给下一次 ✓（这正是修掉"漏久了会一次吃 100 MB"✗ 的方式 ✓）。
     #[test]
     fn a_gap_larger_than_the_cap_is_consumed_across_polls() {
         let dir = std::env::temp_dir().join(format!("yanshi-watch-cap-{}", std::process::id()));
@@ -420,8 +408,6 @@ mod tests {
 
     /// **★ ⑦ 整块都没有换行的病态输入 ⇒ 跳过 ＋ 计数 ＋ **必须前进**（不许卡死 ✓）★**
     ///
-    /// **守什么** ✗：若"找不到换行就什么都不消费" ✓，那么每次只读同样大小 ⇒ **永远卡在同一处** ✗
-    /// ⇒ 所以读满上限时必须**整块跳过并计数** ✓，让后面的正常内容仍能被看到 ✓。
     #[test]
     fn a_full_block_without_any_newline_is_skipped_and_does_not_wedge() {
         let dir = std::env::temp_dir().join(format!("yanshi-watch-nowedge-{}", std::process::id()));

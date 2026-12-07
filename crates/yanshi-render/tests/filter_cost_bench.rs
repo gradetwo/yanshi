@@ -34,11 +34,6 @@ fn bench<F: FnMut(&mut Buffer)>(label: &str, w: u32, h: u32, rounds: usize, mut 
 
 /// **∴ 这是**基准**⇒ **默认跳过** ✓**（**第 698 轮教训 ✓）★
 ///
-/// **∴ 为什么必须 `#[ignore]` ✗**（**实测代价 ✓）：
-///   **∴ 门禁的是** debug 构建**✗ ⇒ **∴ 而**模糊是**纯计算**
-///     ⇒ **∴ debug 下**可能慢 20–50×** ⇒ **∴ 实测**：**它让门禁跑了 17:41 仍未结束** ✓
-///
-/// **∴ 用法 ✗**：`cargo test --release -- --ignored` ★
 #[test]
 #[ignore = "基准：用 cargo test --release -- --ignored 显式运行"]
 fn filter_costs() {

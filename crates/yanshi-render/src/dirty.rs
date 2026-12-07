@@ -314,14 +314,11 @@ pub fn plan_dirty_with_log(
 
 /// `revert`／`reapply` 链的最大解包层数 ✓（2026-10-28，审计 Batch 2）。
 ///
-/// **∴ 为什么需要上限 ✗**：合法日志里链深 ≤ 日志长度 ✓，但**手工构造**的日志可以任意深 /
 /// 成环 ✓ ⇒ 不设上限就会死循环或耗尽栈 ✓。超过上限时返回**全量失效** ✓（保守但正确 ✓）。
 pub const MAX_REVERT_DEPTH: usize = 64;
 
 /// 撤销/恢复都会改变有效集：放大为结构 dirty ✓，但保留目标的 bbox ✓。
 ///
-/// `hops` 只影响**原因文案** ✓（`None`／`Geometry` 在 2 层以上时会被再放大一档 ✓，
-/// 与递归版逐字一致 ✓）；`kind`／`objects`／`bbox` 与层数无关 ✓。
 fn amplify_revert(inner: DirtySet, hops: usize, target_kind: AtomKind) -> DirtySet {
     match inner.kind {
         DirtyKind::None => {
@@ -443,7 +440,6 @@ fn dirty_for_object(
 
 /// **反向依赖** ✓：哪些对象在（传递地）引用 `object_id` 作为 master ✓（设计 544 的传播闭包 ✓）。
 ///
-/// 带深度上限 ✓（纵深防御 ✓）：折叠层已经挡住成环 ✓，但这里宁可不查也不递归 ✓。
 pub fn dependents_of(state: &DocumentState, object_id: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut frontier: Vec<String> = vec![object_id.to_owned()];
@@ -491,7 +487,6 @@ fn mask_referenced_object(shape: &Value) -> Option<&str> {
 /// **反向依赖**：哪些图层挂着「以 `object_id` 为 path 源」的蒙版 ✓。
 ///
 /// 宿主图层的像素是被引用对象的函数（蒙版覆盖率经 `mask_path_coverage`
-/// 由被引用对象产生）⇒ 被引用对象变更/删除时，宿主图层必须一并失效——
 /// 与实例依赖 master 同理（[`dependents_of`]）。引用关系没有索引：
 /// 文档规模小，按本模块的保守约定每次扫描 `state.masks` + `state.layers`
 /// 即可；已删除的蒙版/图层不产生渲染效果，不算宿主。
@@ -534,9 +529,7 @@ fn mask_host_bbox(state: &DocumentState, object_id: &str) -> Option<Bbox> {
 
 /// **精确区域**：仅当 atom 的像素**已经烘焙成位图**、且 payload 给了 `region` 时返回它。
 ///
-/// 为什么加"已烘焙位图"这个前提 ✓：`region` 只描述**位图本身**的范围；若该 atom 的效果
 /// 由渲染侧再加工（例如 `fill_region` 的 `feather` 模糊、滤镜外扩），真实受影响范围会
-/// **大于** `region` ✗ ⇒ 那样必须继续走"整层失效"这条保守路径 ✓，否则会留下陈旧像素。
 fn exact_bitmap_region(payload: &Value) -> Option<Bbox> {
     payload.get("bitmap")?;
     if payload.get("feather").is_some() {
@@ -829,8 +822,6 @@ pub fn invalidated_tiles(grid: &TileGrid, state: &DocumentState, dirty: &DirtySe
 mod tests {
     /// 选区是"结构性"的：建立与删除都必须**整文档失效** ✓。
     ///
-    /// 曾经的缺口（真实浏览器验收发现）：两者都落到 `DirtySet::none()` ✗ ⇒
-    /// 建立选区后画面不更新 ✓、删除选区后画面**永远停在裁剪后的版本** ✓✓。
     #[test]
     fn selection_atoms_invalidate_the_whole_document() {
         let mut state = DocumentState::empty();
@@ -870,13 +861,7 @@ mod tests {
     use yanshi_core::{Layer, LayerType, Object, ObjectType, Transform};
 
     /// **精确位图区域**：当 atom 的像素**已经烘焙成位图**、且 payload 给了 `region` 时，
-    /// 失效范围必须**只是那个区域** ✓（性能专题，第 1039 轮）。
     ///
-    /// 为什么这条重要 ✓：此前这类 atom（`brush_stroke` 走的正是 `ImportImage` ✓）一律整层失效 ✗
-    /// ⇒ 4K 下一次落笔要把整层都标脏并重新复合该层全部对象 ⇒ 单笔随对象数线性变慢 ✓。
-    ///
-    /// **变异判据** ✓：把 `exact_bitmap_region` 那一支去掉（退回 `dirty_for_layer`）⇒
-    /// 下面 `kind` / `bbox` / `objects` 三条断言**必然红** ✓。
     #[test]
     fn an_exact_bitmap_import_only_invalidates_its_own_region() {
         let state = state_with_layers();
@@ -1188,7 +1173,6 @@ mod tests {
     }
 
     /// **mask 反向查找**：只有「存活蒙版 × 存活图层 × path 引用」三者齐备
-    /// 才算宿主关系 ✓（变异：把任一过滤去掉 ⇒ 后两条断言红 ✓）。
     #[test]
     fn mask_host_layers_reverse_lookup() {
         let state = state_with_path_mask();
@@ -1208,9 +1192,7 @@ mod tests {
 
     /// **改被引用 path ⇒ 宿主图层标脏** ✓（二期遗留限制的正题）。
     ///
-    /// **变异判据** ✓：去掉 `dirty_for_object` 里的 mask 反向依赖 ⇒
     /// 脏区只剩 path 旧∪新 (0,0)-(30,30)，宿主对象 (90,90)-(110,110)
-    /// 与它的 tile (2,2) 都不在内 ⇒ 两条断言必然红 ✓。
     #[test]
     fn moving_a_mask_referenced_path_dirties_the_host_layer() {
         let previous = state_with_path_mask();
@@ -1243,10 +1225,8 @@ mod tests {
     }
 
     /// **对象已不在现态（删除走的不是 tombstone 原子）时**，`dirty_for_object`
-    /// 的已删除分支同样要并入宿主图层 ✓（与精确分支同理的镜像代码，
     /// 单独一条断言守它，防镜像漏改）。
     ///
-    /// **变异判据** ✓：摘掉已删除分支里的宿主并入 ⇒ 断言红 ✓。
     #[test]
     fn moving_a_deleted_mask_referenced_path_dirties_the_host_layer() {
         let previous = state_with_path_mask();
@@ -1263,11 +1243,7 @@ mod tests {
     }
 
     /// **删被引用对象 ⇒ 宿主图层进结构 dirty** ✓：蒙版随之失效（渲染侧
-    /// 告警并不再施加，二期已有集成断言），宿主层内容整体改变 ⇒ 增量
-    /// 路径必须在这里把它标脏，否则旧像留在 tile 缓存里 ✗。
     ///
-    /// **变异判据** ✓：去掉 tombstone 里的 mask 反向依赖 ⇒ `host_obj`
-    /// 不在 dirty 集里 ⇒ 第一条断言红 ✓。
     #[test]
     fn tombstoning_a_mask_referenced_path_dirties_the_host_layer() {
         let previous = state_with_path_mask();
@@ -1289,10 +1265,7 @@ mod tests {
     }
 
     /// **结构属性改到被引用对象 ⇒ 闭包要走到宿主图层** ✓（`visible` 等
-    /// 结构键走 `structure_closure`，它此前只认实例/组/master ✗）。
     ///
-    /// **变异判据** ✓：去掉闭包第 5 条 ⇒ 闭包只剩种子与同层对象 ⇒
-    /// `host_obj` 缺席 ⇒ 断言红 ✓。
     #[test]
     fn structural_property_on_a_mask_referenced_path_reaches_the_host_layer() {
         let state = state_with_path_mask();
@@ -1341,8 +1314,6 @@ mod tests {
     }
 
     /// `revert` 链是**迭代**解包的 ✓（2026-10-28，审计 Batch 2）：3 层嵌套不递归 ✓，
-    /// 最终落到目标的 dirty 上并**放大一次** ✓。
-    /// **变异**：把 `hops + 1` 改成 `1`（永远按"一层"处理文案）⇒ 本条最后一条断言红 ✓。
     #[test]
     fn a_nested_revert_chain_resolves_iteratively() {
         let mut log = AtomLog::new();
@@ -1389,9 +1360,7 @@ mod tests {
     }
 
     /// **超深／成环的 revert 链不许死循环或爆栈** ✓（2026-10-28，审计 Batch 2）：
-    /// 手工构造 100 层 ⇒ 超过 `MAX_REVERT_DEPTH` ⇒ 全量失效 ＋ 原因说清 ✓。
     /// **变异**：删掉 `hops > MAX_REVERT_DEPTH` 那段 ⇒ 跑到链尾正常返回 ⇒
-    /// 本条对"超过"的断言红 ✓（实测过 ✓）。
     #[test]
     fn a_revert_chain_deeper_than_the_cap_falls_back_to_full() {
         let mut log = AtomLog::new();

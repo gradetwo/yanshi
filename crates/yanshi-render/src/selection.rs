@@ -1293,30 +1293,24 @@ pub struct DecodedBitmapMask {
 /// 查表绑定（`coverage(x,y)` 内零锁、零哈希、零解码）。写入侧（`write_smart_select`）
 /// 在生成位图时注册；渲染准备阶段（`ensure_bitmap_masks_registered`）对 fold
 /// 重放 / 跨进程的情形从存储按需解码注册，保证重载后不静默退化为空选区。
-/// 渲染是分块并行的 ⇒ `Mutex`（与 `MaskCache` 同一口径）。
 static BITMAP_MASK_REGISTRY: std::sync::LazyLock<Mutex<HashMap<String, Arc<DecodedBitmapMask>>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// **位图掩膜注册表的条数上限** ✓（第三轮复审 **N3B-01**，P1）
 ///
-/// **为什么必须有** ✗：注册表原来是**只增不减**（`register_bitmap_mask` 只有 `insert`，
 /// 没有 remove / 预算 / LRU）⇒ 4K 画布单条约 **16 MB**，而布尔合并每次产出新 blob 条目
-/// ⇒ **服务端长会话内存耗尽**；wasm 32 位固定堆下可直接 abort 实例 ✗
 ///
-/// **为什么是 8 条**：4K 一条 ~16 MB ⇒ 8 条 ~128 MB ⇒ 已经是「一个桌面进程可接受的上限」；
 /// 而正常用法同时引用的位图选区很少超过 3–4 条（作者面板最多同时显示几个文档）。
 pub const MAX_REGISTERED_MASKS: usize = 8;
 
 /// 注册顺序（FIFO 淘汰用）。与 `BITMAP_MASK_REGISTRY` **同锁序**：
 /// 两个 `lock()` 都在 `register_bitmap_mask` 里、且顺序固定（先 REGISTRY 后 ORDER），
-/// 别处不锁 ORDER ⇒ 无死锁。
 static REGISTRY_ORDER: std::sync::LazyLock<Mutex<Vec<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// 把解码后的位图掩膜注册进全局表（写时 / 渲染准备阶段调用）。
 ///
 /// **超上限时淘汰最旧的一条**（FIFO，不是 LRU —— 「存活期长但不再用」的条目先走，
-/// 而重载会按需重新解码 ⇒ 代价是一次 `store.get`，不是错误）。
 pub fn register_bitmap_mask(blob_hash: String, mask: Arc<DecodedBitmapMask>) {
     let mut guard = BITMAP_MASK_REGISTRY.lock().expect("位图选区注册表锁中毒");
     let mut order = REGISTRY_ORDER.lock().expect("位图选区注册顺序锁中毒");
@@ -1469,7 +1463,6 @@ pub fn ensure_bitmap_masks_registered(
 
 /// 蒙版编译缓存：按 `mask.id` 存 `(指纹, 编译结果)`。
 ///
-/// 渲染是分块并行的（`thread::scope`），同一蒙版会被多块同时查询 ⇒ `Mutex`。
 /// 指纹用 `Selection::hash_fingerprint`（`Debug` 字符串位图化后会爆炸）。
 #[derive(Debug, Default)]
 pub struct MaskCache {
@@ -2810,7 +2803,6 @@ mod bitmap_mask_registry_tests {
     /// 而预热返回值（解不开的名单）为空——丢像素没有任何信号。
     ///
     /// 机制链：`render_region_with_lod` 对全部位图选区调一次
-    /// `ensure_bitmap_masks_registered`；注册表上限 8 条 ⇒ 第 9 条注册时
     /// 淘汰最旧的一条；随后 `from_value` 对被淘汰的 blob 绑定 `mask = None`
     /// ⇒ 覆盖率恒 0 ⇒ 该选区裁剪到的对象一个像素不落，而渲染仍返回成功。
     #[test]

@@ -870,13 +870,6 @@ fn bilinear_field_samples_center_correctly() {
 
 /// **格点边界处**不许有折痕**（第 1443 轮；外部 `E1408` 的根治判据）
 ///
-/// **⇒ 为什么** ✗：双线性是**分段线性** ⇒ 格点边界处**一阶导跳变** ⇒ 画出来是**折痕/竖纹** ✗
-/// **⇒ ⇒ 怎么量**（**第一版是安慰剂，这是第二版** ✗）：
-///   第一版量的是**割线斜率之差** ⇒ 而它被**二次曲率**主导（`Δslope ≈ f'' · eps`）
-///   ⇒ **bilinear 与 bicubic 都能过** ⇒ 变异不变红 ⇒ **换掉** ✓
-/// **⇒ ⇒ ⇒ 正确量法**：**二阶差分**（`Δ²`）在**结点**与**格内**的**比值**
-///   ⇒ 分段线性在**格内** `Δ² ≈ 0`、在**结点** `Δ²` 突跳 ⇒ **比值很大** ✗
-///   ⇒ C¹ 插值两处都小 ⇒ **比值 ≈ 1** ✓
 #[test]
 fn field_has_no_crease_at_cell_boundary() {
     let (w, h, s) = (24usize, 4usize, 4usize);
@@ -987,10 +980,6 @@ fn erase_runs_invert_covers_outside() {
 
 /// **两套形状词汇不得互相兜底** ✓（实测事故 ✗）。
 ///
-/// `draw_shape` 用 `{"kind":"rect","bbox":{x,y,w,h}}` ✓，smart_* 用**平铺**的
-/// `{"type":"rect","x":…,"w":…}` ✓。把前者喂给 `smart_erase_shape` 时它**静默**
-/// 兜底成 `(0,0,100,100)` ⇒ 擦掉左上角一小块、还回 `ok:true` ✗
-///（本仓 4K 临摹时真的踩了一次 ✓：`erased_runs:9`、`dirty_bbox:[-12,-12,124,120]`✓）
 #[test]
 fn shape_from_the_other_vocabulary_is_rejected_not_defaulted() {
     for bad in [
@@ -1177,8 +1166,6 @@ fn stroke_path_plan_skips_zero_length_and_counts_closed_loop() {
 
 /// **第 1440 轮审计**：`color_lut` 的 `path` 曾直接 `read_to_string` ✗ ⇒
 /// root 之外的任意绝对路径都能读。现在与 `put_blob`/`import_asset` 同一沙箱
-/// （`file_source::resolve_local_path` 唯一实现 ✓）。
-/// 变异（退回 `read_to_string`）⇒ root 外文件被读进来 ⇒ 本测试红 ✓。
 #[test]
 fn color_lut_path_must_stay_inside_the_workspace_root() {
     let pid = std::process::id();
@@ -1234,7 +1221,6 @@ fn color_lut_path_must_stay_inside_the_workspace_root() {
 /// **dry_brush 小笔宽绝对像素下限**：映射层给偏移与半径抖动加下限
 /// （偏移 σ ≥ 1.5 px、半径抖动 σ ≥ 1.0 px），使 3–6 px 笔的飞白可见；
 /// 大笔宽时相对量已超下限，原值不变。
-/// 变异（去掉下限）⇒ size 3 那格的 offset 回到 0.1575 ⇒ 红 ✓。
 #[test]
 fn dry_brush_small_width_gets_absolute_pixel_floor() {
     // size 3、v=0.35：相对量 0.1575/0.1925 被下限抬起
@@ -1285,8 +1271,6 @@ fn dry_brush_small_width_gets_absolute_pixel_floor() {
 }
 
 /// **第 1440 轮审计**：`edge` 曾 `_ => {}` 把拼错的/非字符串的值**静默当 "hard"** ✗
-///（静默降级形态四）。现在只认 hard/soft/lost，其余**报错并列出可用值** ✓。
-/// 变异（退回 `_ => {}` 吞掉）⇒ 前两段的 `unwrap_err` 拿不到错 ⇒ 红 ✓。
 #[test]
 fn edge_intent_rejects_unknown_values_with_allowed_list() {
     assert!(merge_intent_brush_params(&json!({ "edge": "hard" })).is_ok());
@@ -1317,8 +1301,6 @@ fn edge_intent_rejects_unknown_values_with_allowed_list() {
 
 
 /// `get_inflight`／`cancel_operation` 的 `doc_id` 是**入参** ✓ ⇒ 不设限时，
-/// 一支文档 A 的 editor 令牌就能**枚举／打断任意文档**的在飞操作 ✗
-///（12.x 的按文档授权被入参绕开 ✓）。规矩与 12.5 同形：跨边界只有 **Owner** ✓。
 #[test]
 fn inflight_tools_refuse_cross_document_targets_for_non_owner_tokens() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -1357,7 +1339,6 @@ fn inflight_tools_refuse_cross_document_targets_for_non_owner_tokens() {
 
 /// `ensure_object_slot` 必须分清三态（期 1 E-b）：Absent 走新建、
 /// Alive 走更新、Tombstoned 走复活——三态混同正是「同 id 删后不能
-/// 重建」的根源。变异：把 Tombstoned 判回 Alive/Absent ⇒ 本条红。
 #[test]
 fn ensure_object_slot_distinguishes_three_states() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -1464,8 +1445,6 @@ fn whitelist_trigger_only_for_explicit_subsets() {
 
 /// **落笔顶层结论的判定顺序**（A1/B1）：四臂全覆盖 + 边界。
 ///
-/// 判定顺序钉死：`clipped == 0` ⇒ `clipped_empty`；`ink_footprint == 0` ⇒ `zero_ink`；
-/// `max_delta == 0` ⇒ `invisible_on_background`；其余 ⇒ `painted`。
 /// `landed` 为真当且仅当 reason 是 `painted`。
 #[test]
 fn landed_reason_four_arms() {
@@ -1526,8 +1505,6 @@ fn landed_reason_precedence_and_boundaries() {
 
 /// `color_space_of` 三臂（A5）：与 `parse_spec_color` 的量级切换**同一条规则** ✓。
 ///
-/// 浮点数组／浮点对象（任一分量都不 > 1）⇒ `linear`；字节数组／字节对象（任一分量 > 1）⇒
-/// `srgb_bytes`；hex 字符串 ⇒ `hex`。
 #[test]
 fn color_space_of_three_arms() {
     assert_eq!(
@@ -1561,7 +1538,6 @@ fn color_space_of_three_arms() {
 /// `applied_echo_values` 回显的是**传入的值**，不是写死的缺省（A5）。
 ///
 /// **变异**：把回显恒写缺省（`wait_for_render` 恒 `true`、`wait_budget_ms` 恒 500）
-/// ⇒ 下面这组非缺省输入立刻红 ✓。
 #[test]
 fn applied_echo_values_echoes_given_values_not_defaults() {
     let applied = applied_echo_values(
@@ -1628,7 +1604,6 @@ fn applied_echo_values_omits_color_space_without_color() {
 
 /// `parse_color_space_arg` 只认两个值（C1）：非法值报错并列出允许值；不传 / null ⇒ None。
 ///
-/// **变异**：非法值回落到 `None`（不报错）⇒ 下面 `unwrap_err` 拿不到错 ⇒ 红 ✓。
 #[test]
 fn parse_color_space_arg_accepts_only_srgb_and_linear() {
     use yanshi_render::color::ColorSpace;
@@ -1684,8 +1659,6 @@ fn parse_color_space_arg_accepts_only_srgb_and_linear() {
 /// 与报告 4 P4 分工：P4 要求空间缺省，本判据要求空间显式 linear，两谓词空间不交，合入后
 /// 同一笔永不因这两项得两条 warning。
 ///
-/// **变异**：判据恒报 ⇒ 显式 srgb 臂、同族臂、单色臂红；判据恒不报 ⇒ 两触发臂红；
-/// 文案删「混写」或「linear」任一词 ⇒ 文案臂红。
 #[test]
 fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
     use yanshi_render::color::ColorSpace;
@@ -1782,8 +1755,6 @@ fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
 
 /// 报告 4 P4：`default_linear_color_warning` 只在「不传空间 + 浮点色走线性」时报。
 ///
-/// **变异**：判据恒报 ⇒ 显式 srgb 臂与字节臂红；判据恒不报 ⇒ 缺省浮点臂红；
-/// 文案删「线性」或「更亮」任一词 ⇒ 文案臂红。
 #[test]
 fn default_linear_color_warning_only_for_default_float_linear() {
     use yanshi_render::color::ColorSpace;
@@ -1843,7 +1814,6 @@ fn default_linear_color_warning_only_for_default_float_linear() {
 /// 对象式 / hex 传了显式空间也不认领它。
 ///
 /// **变异**：回显恒写 `color_space_of` 的推导（无视显式参数）⇒ srgb 臂红；
-/// 回显恒写 `"srgb_bytes"` ⇒ linear 臂与 hex 臂红。
 #[test]
 fn applied_echo_values_effective_space_with_explicit_param() {
     use yanshi_render::color::ColorSpace;
@@ -1890,7 +1860,6 @@ fn applied_echo_values_effective_space_with_explicit_param() {
 }
 
 /// **P2-7**：batch 水位谓词（纯函数）—— 每条分支都要能红 ✓。
-///   变异：把 `>` 改成 `>=`（边界）或把阈值改大 ⇒ 对应断言红 ✓。
 #[test]
 fn batch_watermark_fires_on_high_rss() {
     let reason = batch_watermark_reason_for(Some(4 * 1024 + 1), Some(8 * 1024));
@@ -1942,7 +1911,6 @@ fn batch_watermark_fails_open_when_unreadable() {
 }
 
 /// **A 期（paint-r2-A）**：水位缺省 4096 不变 —— 解析口径本身可单测，不碰进程环境变量 ✓。
-///   变异：把缺省改大 ⇒ 缺省断言红；把 `filter(>= 1)` 删掉 ⇒ 0 值断言红 ✓。
 #[test]
 fn batch_rss_limit_defaults_to_4096_and_rejects_bad_values() {
     assert_eq!(
@@ -1973,9 +1941,6 @@ fn batch_rss_limit_defaults_to_4096_and_rejects_bad_values() {
 }
 
 /// **报告 5 第 8 项**：压力档位分档 —— 档位只由 RSS 对静态限额的比值定，
-///   阈值处（50% / 75% / 100%）两侧各一值，档位名取自回执字段 `memory_pressure` 的取值集合 ✓。
-///   变异：任一阈值改动 ⇒ 对应边界断言红；`unknown` 改成 `low` ⇒ 读不到断言红；
-///   分母改成写死 4096 ⇒ 覆盖限额断言红 ✓。
 #[test]
 fn batch_memory_pressure_level_tiers_at_boundaries() {
     assert_eq!(batch_memory_pressure_level(None, 4096), "unknown");
@@ -1998,7 +1963,6 @@ fn batch_memory_pressure_level_tiers_at_boundaries() {
 }
 
 /// **A 期**：环境变量覆盖生效 —— 显式水位版谓词：同一 RSS 在旧水位下不触发、在覆盖水位下触发 ✓。
-///   变异：谓词忽略传入水位、仍用 4096 ⇒ 第二个断言红 ✓。
 #[test]
 fn batch_watermark_override_limit_takes_effect() {
     assert_eq!(
@@ -2049,7 +2013,6 @@ fn batch_declares_slim_receipt_optional_boolean() {
 
 /// **D1（期 2b）：`batch_stroke_evidence` 的字段归一** ✓。
 ///
-/// 断的是**组装逻辑本身**（不经过 `batch` 的循环 ✓）：brush 回执原样取四字段、
 /// medium 回执由同义字段归一、非笔触不编数字、失败带完整 `error`、缺失字段给 `null`。
 #[test]
 fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
@@ -2292,7 +2255,6 @@ fn create_layer_stops_at_the_per_document_cap() {
 
 /// **P-4（涂抹预算）**：预测模型在标定锚点上分得清「预算内」与「预算外」。
 /// 变异：把 `SMUDGE_COST_PER_PX3_MS` 改小一个量级 ⇒ 650 那笔不再超预算，本测试红；
-/// 把 `SMUDGE_BUDGET_MS` 改大十倍 ⇒ 同样红。
 #[test]
 fn smudge_budget_model_splits_the_calibration_anchors() {
     use super::tools_brush::smudge_stroke_cost_ms;
@@ -2313,9 +2275,6 @@ fn smudge_budget_model_splits_the_calibration_anchors() {
 
 /// **反馈期 4（5.2 涂抹自动拆分）**：拆分阈值按期 2 新上限 512 校准（不是旧 128），
 /// 每段成本皆在预算内；退化情形不拆分（保留原 Err 路径）。
-/// 变异：把 `SMUDGE_SPLIT_SAFETY` 改成 1.0 ⇒ 报告量级段成本断言红；
-/// 把 `SMUDGE_SPLIT_MAX_SEGMENTS` 改成 100 ⇒ 超长路径断言红；
-/// 把上限常量改回 128 ⇒ 首行断言红（期 2 已放宽到 512）。
 #[test]
 fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
     use super::tools_brush::{
@@ -2428,10 +2387,7 @@ fn smudge_reach_uses_drag_plus_radius_plus_two_against_cap_512() {
 }
 
 /// **D 期（项 14）**：每步涂抹量归一到每 dab 间距一名义量。
-/// 水彩 size 300（半径 150，dpar 2 + dpbr 6 ⇒ 间距 18.75px、每间距 9.375 步）：
-/// 名义 0.3 ⇒ 每步约 0.0372，且 `(1-步量)^(间距/2)` 恰回 0.7（累计一名义量）。
 /// 变异：把指数写成 `spacing / 2`（倒置）⇒ 第二组断言红；把 helper 改回返回原量
-/// ⇒ 第一组断言红。
 #[test]
 fn smudge_step_amount_normalises_per_dab_interval() {
     use super::tools_brush::smudge_step_amount;
@@ -2472,11 +2428,7 @@ fn smudge_step_amount_normalises_per_dab_interval() {
 
 /// **P-4 跟进（水彩 s36 洗白）**：净室的涂抹量与拖曳长度都读求值后值，
 /// 只计 `brush_radius` 那条映射。小尺寸（半径 18，ln≈2.89，正好落在
-/// 曲线的 2.89 拐点上）时：smudge 0.3+0.65 ⇒ 0.95，长度 0.03+0.07 ⇒ 0.10；
 /// 大尺寸（半径 150，ln≈5.01，落在 3.91～6.0 的 0 平段上）时曲线给 0
-/// ⇒ 0.3／0.03 不变。
-/// 变异：把 helper 改回只读 `base_value` ⇒ 第一、二组断言红；把任一曲线的
-/// 增量改成 0 ⇒ 对应那组红；把 `Radius` 的输入值换成别处 ⇒ 两组都红。
 #[test]
 fn radius_evaluated_value_reads_the_brush_radius_curves() {
     use hokusai::BrushSetting;
@@ -2532,7 +2484,6 @@ fn radius_evaluated_value_reads_the_brush_radius_curves() {
 ///
 /// 口径：直方图只统计改了的像素（`hist[0]` 不进分位数）；分位数是“累计 ≥ total×pct
 /// 的最小 d”；一个像素都没改时三值全 0。
-/// **变异** ✓：把分位数改成恒返 255 ⇒ 第一、第二条红；把 `skip(1)` 改成全算 ⇒
 /// 第一条红（median 变 0，因为未改的像素占多数）。
 #[test]
 fn delta_distribution_quantiles_follow_the_documented_rule() {
@@ -2565,7 +2516,6 @@ fn delta_distribution_quantiles_follow_the_documented_rule() {
 ///
 /// `wet_round` 的 `smudge`：`base_value = 0`，但 `pressure` 曲线把它推到约 1.0；
 /// 引擎的涂抹门（`stroke.rs` 的 `smudge_mapping_active`）认“`base != 0` 或有输入”，
-/// 服务端旧判定只认 `base_value` ⇒ `fed_base=false`，引擎涂抹只能采本笔自己的墨，
 /// 叠盖的笔触各成扁平胶囊，胶囊轮廓在密集重叠下织成环形网格（干笔软边加抖动不成囊，故无环）。
 #[test]
 fn reads_canvas_counts_curve_driven_smudge() {
@@ -2625,8 +2575,6 @@ fn reads_canvas_counts_curve_driven_smudge() {
 ///
 /// 口径：触发值是 dab 间距，目标值是 1.5× 间距；等于触发值不延长（正常笔画不动）；
 /// 起笔处不动；单点／零长点列沿 +x 延长；末段为零长时沿最后一段非零方向延长。
-/// **变异** ✓：把 `>=` 改成 `>` ⇒ “等于间距”那条红；把方向取成最后两点（可能零长）
-/// ⇒ “末段零长”那条红；把目标值改成触发值 ⇒ “极短路径”那条总长断言红。
 #[test]
 fn extend_short_path_geometry() {
     let path_len = |points: &[(f64, f64, f64)]| -> f64 {
@@ -2687,11 +2635,8 @@ fn extend_short_path_geometry() {
 /// **反馈期 1（3.6a）：短路径延长后引擎至少落一枚 dab** ✓（落笔层实测）。
 ///
 /// 口径：`100%_Opaque`、size 400（半径 200，dabs_per_basic_radius 2.18、
-/// dabs_per_actual_radius 2.2、dabs_per_second 0）⇒ dab 间距 ≈ 45.7px；
 /// 两点 4.2px 的原路径不延长时 0 像素，延长到 1.5× 间距后 > 0 像素。
 /// 这条直接证明“轻点至少落一枚 dab”，不是只证几何延长。
-/// **变异** ✓：把 `paint_brush` 的兜底删掉 ⇒ 集成测试那条红；把延长目标改回
-/// 间距以下 ⇒ 本条红（延长后仍 0 像素）。
 #[test]
 fn short_stroke_extension_lands_at_least_one_dab() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/brushes/");
@@ -2756,7 +2701,6 @@ fn short_stroke_extension_lands_at_least_one_dab() {
 ///    满不透明）读回 alpha 必须为 255 且 painted == 1。修前：32768 >> 7 = 256 转 u8 回绕成 0，
 ///    读回 alpha 为 0，本层红（变异实测已证）。
 /// ② 落墨实测（端到端 sanity，不单独担回归）：`100%_Opaque` 全不透明硬笔、压力 1.0
-///   满压落墨 ⇒ 笔迹中心像素 (100,100)（dab 盘深内）读回 alpha 必须为 255，且非零像素 > 0。
 ///   变异实测：本层修前也绿——盘内 tile alpha 落在 [32640,32767]，未触 32768 回绕阈值；
 ///   真正打满 32768 的是 1pixel 硬笔路径（定位探针实测），故回归由 ① 担。
 /// 注意：只断言“存在 alpha == 255 的像素”是不够的——边缘半覆盖像素的 fix15 落在
@@ -3386,7 +3330,6 @@ fn geometry_resample_all_default_collapses_to_one_pixel() {
 
 /// **纯橡皮判定**（Y26-001 路线 B）：只有 `eraser` 恒 1、无输入曲线、且三混色臂
 /// 都不拾取画布时才算纯橡皮 —— 此时引擎净效果是纯 alpha 缩放，擦除系数才可算。
-/// 变异：把 `base_value < 1.0` 改成 `<= 1.0` ⇒ 第一断言红；删掉任一混色臂 ⇒ 对应断言红。
 #[test]
 fn pure_eraser_predicate_covers_the_trigger_and_its_exclusions() {
     use hokusai::{BrushInput, BrushSetting, InputMapping};
@@ -3435,7 +3378,6 @@ fn pure_eraser_predicate_covers_the_trigger_and_its_exclusions() {
 /// **#13 第一批：`brush_params` 描述表**（与 `BrushSetting::ALL` 同步生成）。
 ///
 /// 断三条（缺一不可）：
-/// ① 键集合 == 注册表集合（注册表新增字段而语义表未同步 ⇒ 行数先对不上）；
 /// ② 每行都有语义（无“语义待补”标记 —— 标记出现即表未同步）；
 /// ③ 缺省值 == 空笔刷实测值（不是手抄数）。
 #[test]

@@ -336,7 +336,6 @@ fn operations_that_need_an_unspecified_path_model_are_refused() {
 
 /// **`convert_to_path` 作为算子时，与独立工具同一条路** ✓（用户会把笔迹当"路径"转 ✓）。
 ///
-/// 此前这个算子是**拒绝**的 ✗，理由写的是"路径 ⇒ 路径没有意义" ✓ —— 理由本身没错 ✓，
 /// 但**笔迹 ⇒ 路径**恰恰是它该做的事 ✓ ⇒ 拒绝是过度限制 ✗。现在委托给独立工具 ✓。
 #[test]
 fn the_convert_to_path_operator_delegates_to_the_tool() {

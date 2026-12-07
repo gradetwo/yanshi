@@ -38,7 +38,6 @@ fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> 
 }
 
 /// **冲突图层要经得起"重启"** ✓：错误回执里给出 `conflict_layer_id` ⇒ 客户端会往它重提交 ✓
-/// ⇒ 它必须进了**磁盘日志** ✗不是只在内存里存在一次会话 ✓（落盘工作区的权威是磁盘 ✓）。
 #[test]
 fn the_conflict_layer_survives_a_reopen_from_disk() {
     let root = temp_root("reopen");
@@ -110,11 +109,6 @@ fn the_conflict_layer_survives_a_reopen_from_disk() {
 
 /// **重开之后的第一次提交只许追加** ✗新原子 ✓，**不许把历史重写一遍** ✗（第 1440 轮 ✓）。
 ///
-/// **为什么单独一条** ✓：水位落盘要求"打开时把水位推到 HEAD" ✓
-/// —— 漏了那一步的失败方式是**重复追加**（每条历史原子再进 `atoms.jsonl` 一遍 ✓）✗
-/// 上面那条测试拦不住它（重复行反而让冲突图层"还在" ✓）。
-/// **恒等式口径** ✓：`磁盘行数 == 内存原子数` 且 **seq 无重复** ⇒ 与具体原子数无关 ✓
-/// （内核 ②：断关系 ✗不断快照数字 ✓）。
 #[test]
 fn reopening_then_committing_appends_only_the_new_atom() {
     let root = temp_root("append_only");

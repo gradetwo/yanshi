@@ -13,7 +13,6 @@
 /// 折线的总弧长（`f32` 累加，与原来的 `.windows(2).map(...).sum::<f32>()` 逐位一致）。
 ///
 /// **为什么保持 `f32` 累加顺序**：`pressure_shape` 是**浮点敏感**的（收锋曲线），
-/// 改成 `f64` 再转会让已通过的量测漂移 ⇒ 这里**不改精度**，只改**位置**（从 server 移到 core）。
 pub fn total_length(points: &[(f64, f64, f64)]) -> f32 {
     points
         .windows(2)

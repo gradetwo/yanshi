@@ -394,9 +394,7 @@ pub(super) fn validate_mask_path_shape(ctx: &mut ToolContext<'_>, shape: &Value)
 /// `create_mask` 的形状 kind 白名单校验（D1-b）+ 渐变 kind 的形状参数校验。
 ///
 /// 渲染层对未知 kind 静默退化为覆盖全部（`SelectionGeom::parse_geom` 的安全侧选择，
-/// 选区路径需要它）；但蒙版入口必须把拼错的名字拦下来，否则「拼错 kind ⇒ 全画布
 /// 蒙版」是静默降级。渐变 kind 的参数同样在入口验完（与 kind=path 同例：
-/// 建得出来 ⇒ 渲得出）。
 fn validate_mask_shape_kind(kind: &str, shape: &Value) -> Result<()> {
     let invalid = |message: String| {
         crate::tools::err_detail!(InvalidArgument, message)
@@ -486,11 +484,8 @@ fn shape_point_ok(point: Option<&Value>) -> bool {
 /// 渲染层 `parse_geom` 只认两组写法：`bbox` 对象（`{x, y, w|width, h|height}`）
 /// 或顶层 `x/y/w/h`；其余写法一律不被采纳——
 /// - `x0/y0/x1/y1`（角点式）：图层蒙版渲染（`parse_shape_coverage`）读不到
-///   bbox ⇒ 零面积矩形 ⇒ 全 0（字面零覆盖，盒上探针实测）；
 /// - `cx/cy/rx/ry`（SVG 椭圆式）：选区路径会归一成 bbox，但蒙版入口没有归一
-///   ⇒ 图层蒙版渲染同样读不到 bbox ⇒ 全 0；另注意选区/CompiledMask 路径
 ///   对同一形状会退化为覆盖全部（两路径口径不一致，入口校验把两门一并关上）；
-/// - 零/负/非有限宽高：`has_area` 为假 ⇒ 以前静默退化为空。
 ///   三者都是「`ok=true` 但蒙版不是调用方要的形状」，故在入口具名报错。
 ///   只验显式 `shape`：`from_selection` 克隆来的形状是选区路径已认的合法形态
 ///   （选区本就接受 `cx/cy/rx/ry`），那条门的归一缺口另案处理，本函数不拦它；

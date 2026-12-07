@@ -202,14 +202,7 @@ fn stdio_handshake_draw_render_and_persist() {
 /// **为什么必须走真进程** ✗：缺陷**不在工具里** ✓。工具的存在判据是"内存里有没有" ✓，
 /// 而 MCP 入口在调工具**之前**就用 CLI 缺省尺寸（`--width/--height` ✓）`open_or_create`
 /// 了参数里的 `doc_id` ✓ ⇒ 新 id 到工具里时**已经存在** ✗ ⇒ 走"打开"分支 ✓、
-/// 尺寸丢掉（实测恒 1024×1024 ✗）、新 id 被报成 `opened:true` ✗。
-/// 直接用 `ToolRegistry` 调（`crates/yanshi-server/tests/new_document.rs` ✓）**绕过了入口** ✓
-/// ⇒ 那种判据今天是绿的 ✓ 而真进程是红的 ✗ —— 所以这条必须走 stdio ✓。
 ///
-/// 判据分四段 ✓：① 报告的三个尺寸各用**全新 doc_id** ✓ ⇒ 回执、内存、磁盘 `meta.json`
-/// 三处都必须等于请求值 ✓；② 同 id 再建 ⇒ `opened:true`/`created:false` 且**尺寸不变** ✓；
-/// ③ 画过的东西**还在** ✓（内容没被清空 ✓）；④ 给一个**不同**的尺寸 ⇒ 老文档
-/// **不许被改尺寸** ✓（安全约束 ✓）。
 #[test]
 fn new_document_honours_size_and_reports_created_for_fresh_ids() {
     let root = temp_root("newdoc");

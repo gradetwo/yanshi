@@ -553,7 +553,6 @@ fn radial_gradient_mask_gates_exposure() {
 }
 
 /// `create_mask` 拒绝未知 kind 与坏的渐变参数，零原子落账。
-/// 变异：白名单被删（未知 kind 落库）⇒ 本条红；feather 检查被删 ⇒ 本条红。
 #[test]
 fn create_mask_rejects_unknown_kind_and_bad_gradients() {
     let root = temp_dir("reject_mask");

@@ -165,7 +165,6 @@ fn flatten_cubic_into(
 /// - `closed=true` 时末尾回到 `start`（与末点距离 > 1e-9 才追加），输出可直接当闭合环；
 ///   `closed=false` 不回首。
 /// - 退化：`segments` 为空 ⇒ 返回 `[start]`（入库校验已拒绝空段，这里只作防御）；
-///   控制点全重合的 C 段 L=0 ⇒ N=1，只输出 `to`，不除零。
 /// - `tol <= 0` 或非有限 ⇒ 按 [`FLATTEN_TOL`] 处理（纯函数层不报错，校验在工具 / 解析层）。
 pub fn flatten_subpath(sub: &Subpath, tol: f64) -> Vec<(f64, f64)> {
     let tol = if tol.is_finite() && tol > 0.0 {
@@ -485,7 +484,6 @@ pub fn subpaths_to_svg_d(subpaths: &[Subpath]) -> String {
 
 /// 路径总长：各子路径在生产容差 [`FLATTEN_TOL`] 下展平后的折线长之和。
 ///
-/// 闭合子路径的展平点列含回首点 ⇒ 回首段长度计入总长（与「这条路径
 /// 描一圈有多长」的直觉一致）。纯函数、同输入同输出（逐位）。
 pub fn subpaths_total_length(subpaths: &[Subpath]) -> f64 {
     subpaths
@@ -539,7 +537,6 @@ pub fn move_path_node(sub: &mut Subpath, node: usize, to: (f64, f64)) -> Result<
 ///   （末节点 → `start`），把插值点落成一段显式直段追加在末尾，
 ///   回首点从此是该新节点（`closed` 不变）。
 ///
-/// `t` 不在 (0, 1) 开区间、段下标越界 ⇒ 报错、不动数据。
 pub fn insert_path_node(sub: &mut Subpath, segment: usize, t: f64) -> Result<usize, String> {
     if !t.is_finite() || t <= 0.0 || t >= 1.0 {
         return Err(format!(
@@ -590,12 +587,10 @@ pub fn insert_path_node(sub: &mut Subpath, segment: usize, t: f64) -> Result<usi
 ///
 /// - 节点 0：丢掉第一段，`segments[0]` 的终点成为新 `start`（`closed` 不变）。
 /// - 末节点：丢掉最后一段（闭合时回首段改为从新末节点隐式连回 `start`）。
-/// - 中间节点：相邻两段合并成一段——两段都是直段 ⇒ 直段；任一段是三次
 ///   段 ⇒ 三次段，其 `c1` 取入段的 `c1`（入段是直段时取**被删锚点**），
 ///   `c2` 取出段的 `c2`（出段是直段时取**被删锚点**），即合并段的曲线
 ///   仍朝被删点弯过去（形状会变，这是删锚点的固有语义，不假装无损）。
 ///
-/// 子路径只剩一段时拒绝（删完会剩零段、违反入库校验）；下标越界 ⇒ 报错。
 pub fn delete_path_node(sub: &mut Subpath, node: usize) -> Result<(), String> {
     let anchors = node_anchors(sub);
     if node >= anchors.len() {
@@ -646,17 +641,13 @@ pub fn delete_path_node(sub: &mut Subpath, node: usize) -> Result<(), String> {
 
 /// 设置一个节点一侧的控制柄到 `to`（绝对坐标）。
 ///
-/// - 该侧的段已是三次段 ⇒ 直接改对应控制点（`In` 改上一段 `c2`，
 ///   `Out` 改下一段 `c1`）。
-/// - 该侧的段是直段 ⇒ 升格为三次段：给定的柄落在 `to`，另一侧控制点
 ///   取该段的 1/3（`In` 侧升格时是 `c1`）/ 2/3（`Out` 侧升格时是 `c2`）
 ///   线性插值点——即未动的那一侧保持贴着原直线，曲线只朝给定柄弯。
 /// - 闭合子路径首节点的 `In` / 末节点的 `Out` 作用于隐式回首段：把回首
 ///   段落成一段显式三次段（终点 = `start`）追加在末尾，未给的一侧控制
 ///   点按同一 1/3 / 2/3 规则取在回首直线上。
-/// - 开放子路径首节点的 `In`、末节点的 `Out` 不存在 ⇒ 明确报错。
 ///
-/// `to` 非有限或下标越界 ⇒ 报错、不动数据。
 pub fn set_path_handle(
     sub: &mut Subpath,
     node: usize,

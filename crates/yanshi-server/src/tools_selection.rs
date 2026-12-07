@@ -8,19 +8,8 @@
 use super::*;
 
 /// 把 `rect`／`ellipse`／`circle` 选区形状里的**数组写法** `bbox: [x, y, w, h]`
-/// 归一成**平铺写法** `x, y, w, h` ✓（并摘掉 `bbox`）。
-///
-/// **为什么是平铺、不是对象**：同一个 shape 会被**四处**读，四处的口径还各不相同 ✓
-/// * 渲染层 `selection::parse_bbox` ⇒ `bbox` 对象 **或** 平铺 ✓
-/// * 服务端 `tools::selection_shape_bbox` ⇒ `bbox` 对象 **或** 平铺 ✓
-/// * 裁剪入口 `tools_brush.rs` 的 `alive` 包围盒 ⇒ `bbox` 对象 **或** 平铺 ✓
-/// * 面积上报 `selection_area_px` ⇒ **只读平铺 `w`/`h`** ✗
-///
-/// ⇒ 只有**平铺**这一种能同时满足四处 ✓（对象写法会让 `area` 恒为 0，
-///   而数组写法会让前三处全部读不到 ⇒ 见调用点的说明）。
 ///
 /// 只碰这三种形状：`bitmap` 的 `bbox` **本来就该是数组**（`selection_shape_bbox` 的
-/// `"bitmap"` 分支按 `arr.get(i)` 读 ✓）⇒ 归一它会改坏语义 ✓ 所以必须跳过。
 fn normalize_bbox_shape(shape: &mut Value) -> Result<()> {
     let kind = shape
         .get("kind")
@@ -64,10 +53,6 @@ fn normalize_bbox_shape(shape: &mut Value) -> Result<()> {
 }
 
 /// 创建蒙版：内核按形状覆盖率调制图层 alpha（支持羽化与反选）。
-/// 选区语义（设计 4.4）：用户确认采用**路线 A「约束落笔」** ✓ ——
-/// 选区只约束**之后新落笔**的像素 ✓，不改写已有内容 ✓，删掉选区后已画内容**保持不变** ✓
-/// （因为约束是在渲染期按日志重新计算的 ✓）。设计只给了数据模型与类型清单、
-/// 未规定其对落笔的作用，这一语义是用户拍板的，已记入 implementation-notes ✓。
 pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let selection_id = require_str(args, "selection_id")?;
     // Q2：`from_mask` 一键转换（传 mask_id）：克隆该蒙版的 shape/feather/invert/blobs/patches。
@@ -299,7 +284,6 @@ pub(super) fn write_delete_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
 /// 选区面积（像素）与其是否**只能取近似**。
 ///
 /// `selection.shape` 是落盘后的 JSON（`rect`／`polygon`／`bitmap`），不是 `SelectionShape`
-/// ⇒ 这里按 `kind` 分支算：
 /// - `rect`：`w * h`，**精确**
 /// - `ellipse`：`π * (w/2) * (h/2)`，**精确**（相对解析式）
 /// - 其余（`polygon`／`bitmap`）：**算不出来** ⇒ 返回 `(0.0, false)`

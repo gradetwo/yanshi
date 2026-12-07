@@ -41,8 +41,6 @@ fn shape(x: f64, y: f64) -> serde_json::Value {
 
 /// **实例画出 master 的像素** ✓，并且 `local_transform` 把它**挪开** ✓。
 ///
-/// 这条同时验证了变换的**合成次序** ✓：master 自身的 transform → `local_transform` → 实例自身 ✓
-///（次序错了画面就会跑到别处 ✓，而"有没有画出来"是抓不住次序错的 ✓，所以这里量**两个位置** ✓）。
 #[test]
 fn an_instance_renders_its_master_at_the_local_transform() {
     let mut workspace = workspace();
@@ -157,14 +155,6 @@ fn cycles_are_rejected_at_commit_time() {
 
 /// **master 被删除之后：实例不画、不崩** ✓ —— 这是真实会发生的场景 ✓（删掉被引用的对象 ✓）。
 ///
-/// **设计未规定 ⇒ 记录选择 ✓**：把实例的引用保留 ✓、渲染时解析不到就**什么都不画** ✓，
-/// 而不是自动删除实例 ✗（那是无痕的破坏 ✗）也不是报错 ✗（一次删除会让整幅渲染失败 ✓）。
-/// 这与"**日志决定渲染**"一致 ✓：引用是一条**声明** ✓，能不能解析取决于当前 head ✓。
-///
-/// 顺带说明一条本轮的边界 ✓：我原本写的场景是"先建实例、后建 master" ✗ ——
-/// 那**不被设计允许** ✓：12.2 的补丁顺序协议要求**引用在写入时就必须存在** ✓
-/// （折叠层报"对象 later 在当前 HEAD 中不存在" ✓）。测试要按设计的规则写 ✓，
-/// 不能拿一个设计不允许的顺序去证明一个自己想要的结论 ✓。
 #[test]
 fn an_instance_whose_master_was_deleted_draws_nothing_and_does_not_fail() {
     let mut workspace = workspace();
@@ -229,8 +219,6 @@ fn an_instance_whose_master_was_deleted_draws_nothing_and_does_not_fail() {
 
 /// **脱离实例：位置不变、此后不再跟随** ✓（设计 9.4 `detach_instance` ✓）。
 ///
-/// 两条都要验 ✓：脱离**当刻**画面必须不变 ✓（否则用户点一下就跳一下 ✓），
-/// 而脱离**之后** master 再动就不该带走它 ✓（否则"脱离"没有意义 ✓）。
 #[test]
 fn detaching_an_instance_keeps_it_put_and_stops_it_following() {
     let mut workspace = workspace();
@@ -297,7 +285,6 @@ fn detaching_an_instance_keeps_it_put_and_stops_it_following() {
 }
 
 /// **改写实例指向的 master** ✓（设计 9.4 `link_to_master` ✓），
-/// 以及**通过改写制造环必须被拒** ✓ —— 这是本轮新增的那道折叠层防线 ✓。
 #[test]
 fn linking_an_instance_to_another_master_works_and_cycles_are_refused() {
     let mut workspace = workspace();
@@ -374,7 +361,6 @@ fn linking_an_instance_to_another_master_works_and_cycles_are_refused() {
 }
 
 /// **`get_resolved_state` 让解析可观测** ✓（设计 9.2 ✓），
-/// 而且它报的包围盒必须**来自与渲染同一个函数** ✓ ⇒ 读到的就是画出来的 ✓。
 #[test]
 fn the_resolved_state_reports_the_master_and_the_rendered_bbox() {
     let mut workspace = workspace();
@@ -448,10 +434,6 @@ fn the_resolved_state_reports_the_master_and_the_rendered_bbox() {
 
 /// **`sync_policy: none` 冻结、`all` 恢复跟随** ✓（设计 9.1/9.4 ✓）。
 ///
-/// 三条都要验 ✓：
-/// ① 改成 `none` 的**那一刻画面必须不变** ✓（快照口径若与渲染口径不一致 ✓，用户一改策略画面就跳 ✗）；
-/// ② master 之后移动，**冻结的实例不动** ✓；
-/// ③ 改回 `all`，实例**立刻跟上** master 的当前位置 ✓。
 #[test]
 fn a_none_sync_policy_freezes_an_instance_and_all_resumes_it() {
     let mut workspace = workspace();
@@ -526,7 +508,6 @@ fn a_none_sync_policy_freezes_an_instance_and_all_resumes_it() {
 }
 
 /// **`update_override` 只动这一个实例** ✓（设计 9.3/9.4 ✓）：
-/// 覆盖变换加在最外 ✓ ⇒ 实例移开 ✓、**master 留在原地** ✓、链接本身不变 ✓（`link_to_master` 之后仍有效 ✓）。
 #[test]
 fn an_override_moves_only_that_instance() {
     let mut workspace = workspace();
@@ -702,10 +683,6 @@ fn the_dependency_graph_reports_both_directions() {
 }
 
 /// **同一文档里连续脱离两次必须都能成功** ✓ —— 这是上一轮我自己标出的缺陷 ✓：
-/// 默认 id 写成 `detached_<doc_id>` ✗ ⇒ 第二次撞 id ✓，
-/// 而**撞 id 的失败发生在"新建"那一步** ✓ ⇒ 用户看到"报错"，但**实例其实已经被 tombstone** ✗
-///（因为脱离是两步原子 ✓）⇒ 数据状态与提示不符 ✓。这里把两件事都钉住 ✓：
-/// 两次都成功 ✓、且各自的 id 不同 ✓。
 #[test]
 fn detaching_twice_in_one_document_works() {
     let mut workspace = workspace();
@@ -788,8 +765,6 @@ fn detaching_twice_in_one_document_works() {
 
 /// **脱离的两步必须共用一个变更集** ✓（设计 5.6/§793 ✓）—— 这样"半成品"能**一次整体撤销** ✓。
 ///
-/// 如实说明边界 ✓：变更集**不提供自动回滚** ✗（设计没这么说、实现也是逐条提交 ✓），
-/// 它提供的是**可恢复性** ✓（一条 `revert_changeset` 就能把两步一起撤回 ✓）。
 #[test]
 fn detaching_puts_both_atoms_in_one_changeset() {
     let mut workspace = workspace();

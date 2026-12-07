@@ -103,16 +103,8 @@ fn a_package_missing_a_referenced_blob_says_so() {
 
 /// **`SHRINK=1` 必须说清「画会变」**（第 794 轮；外部 `qoder` 的 **D188**）
 ///
-/// **⇒ 他们的实测**：`test1` 跑完 115 帧，**末帧与交付画差 `16.40 lv` 均值、`81.43%` 像素差 > 1 lv**，
-///   而**中帧 `14.93 lv` 反而更近** ⇒ 片子越到结尾离作品越远 ✓
-///   ⇒ 而 banner **只报「渲染量约降 57×」，不报画会变** ✗。
-///
-/// **⇒ 根因**（他们读码＋普查，我核过）：`brush_stroke` 最终走 `import_image` 的 `ctx.commit` ✓
 ///   ⇒ journal 里**一笔 = 一块像素**、**没有笔刷参数可供缩** ✓ ⇒ 这条路径只能把**每一块**
-///   最近邻降采样 ✓ ⇒ **与"把整幅画缩一遍"不是同一件事** ✓。
 ///
-/// **⇒ 判据**：带 `YANSHI_TIMELAPSE_SHRINK=1` 跑真二进制 ⇒ stderr 必须出现「**画会变**」✓。
-/// **变异**：去掉那段警告 ⇒ 只剩「渲染量约降 N×」⇒ 红 ✓。
 #[test]
 fn the_shrink_path_says_the_picture_will_change() {
     let dir = std::env::temp_dir().join(format!("yanshi_shrink_{}", std::process::id()));
@@ -173,10 +165,7 @@ fn the_shrink_path_says_the_picture_will_change() {
 /// **`--max-dim` 必须真的改输出尺寸**（第 795 轮；外部 `qoder` D188 的建议）
 ///
 /// **⇒ 为什么要有参数**：`MAX_W/MAX_H` 写死 1920×1080 ⇒ 8192 高的画布只能落 `0.13184` ✓
-/// ⇒ 笔触肌理在过程视频里看不见 ✓（他们的场景是审片 ✓）。分辨率该由**用途**决定 ✓。
 ///
-/// **⇒ 判据**：同一份 2560×2160 的包，默认跑 ⇒ banner 里输出 `1920×1080`-级 ✓；
-/// 带 `--max-dim 512` 跑 ⇒ banner 里输出**不超过 512** ✓（且仍是偶数 ✓）。
 /// **变异**：忽略该参数（用回常量）⇒ 第二条仍报大到 1000+ ⇒ 红 ✓。
 #[test]
 fn the_max_dim_flag_changes_the_output_size() {
@@ -253,15 +242,6 @@ fn the_max_dim_flag_changes_the_output_size() {
 
 /// **`shrink` 的时间不许算进 `apply`**（第 804 轮；外部 `art` 第 121 次 / `qoder` D188）
 ///
-/// **⇒ 我自己的仪器缺陷**：`t_apply` 原来把 `shrink_atom`（每块位图最近邻降采样 ✓）也算进去 ✗
-/// ⇒ `SHRINK=1` 下的「apply ms/atom」**混进降采样成本** ✓ ⇒ 他们那条 O(n²) 里至少一部分是这个 ✓。
-///
-/// **⇒ 判据**：分段账里必须**同时有 `apply` 与 `shrink`** ✓，且带位图的包在 `SHRINK=1` 下
-/// **`shrink` > 0 ms** ✓。
-/// **⚠ 上一轮我为什么没写成**：那段横幅在 **`if probe`** 里 ✓（`main.rs:628` ✓）
-/// ⇒ `probe` 来自 **`YANSHI_TIMELAPSE_PROBE=1`** ✓ ⇒ 不设它**根本没有这一行** ✓
-/// ⇒ 判据必红且原因是"没打印" ✗ —— **这一条就是那次教训的修复** ✓。
-/// **⇒ 变异**：把 `shrink` 并回 `apply` ⇒ 第一条红 ✓。
 #[test]
 fn shrink_time_is_accounted_separately_from_apply() {
     let dir = std::env::temp_dir().join(format!("yanshi_shrink_acct_{}", std::process::id()));
@@ -362,15 +342,6 @@ fn shrink_time_is_accounted_separately_from_apply() {
 
 /// **只缺 `tiles` 解码索引 ⇒ **不许**致命**（第 1130 轮；D172 闭环的必要条件）
 ///
-/// **⇒ 为什么**：`tiles` 是**分块解码索引** ✓，渲染侧的契约是「索引缺失／块取不到 ⇒ **落回整幅**」✓
-///   （`render.rs:4350` ✓）⇒ 所以缺它**不会**让画面缺内容 ✓，只会慢一点 ✓。
-///   ⇒ 而本仓 `export_project` 的 `wanted` **只收 `refs.blobs`** ✓ ⇒ **自产包永远不带 tiles** ✓
-///     ⇒ 若把它算成"缺 blob" ⇒ **拒绝自己的包** ✗
-///       （第 1130 轮 `real_package_shrinks` 实测：6 个引用里 3 个是 tiles ⇒ `rc=2` ✗）。
-///
-/// **⇒ 判据（三条）**：① `rc=0` ✓ ② 「缺 blob」是 **0 个** ✓
-///   ③ 「tiles 索引缺失」**仍要可见**（不许因为这个豁免而变成静默 ✗）✓
-/// **⇒ 变异**：把 `tile_index_hashes` 的排除去掉 ⇒ ① 变 `rc=2` ⇒ 红 ✓。
 #[test]
 fn a_missing_tile_index_alone_is_not_fatal() {
     let dir = std::env::temp_dir().join(format!("yanshi_tile_only_{}", std::process::id()));

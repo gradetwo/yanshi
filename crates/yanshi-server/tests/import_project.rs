@@ -253,10 +253,6 @@ fn a_blob_whose_content_does_not_match_its_hash_is_refused() {
 
 /// **有 blob 却没有 `blobs.encoding` ⇒ 拒绝** ✓（**不做"默认按明文读"的静默兜底** ✗）。
 ///
-/// **为什么这条必须存在** ✗：导出曾经写**明文** ✓、而本地 CAS 只认编解码器 ✓
-/// ⇒ 把包解开到 `--root/` **根本读不出图** ✗（导出与读回**不对称** ✓）。
-/// 若读端给一个"没有清单就按明文读"的兜底 ✗ ⇒ 那个缺陷**永远不会被发现** ✓
-/// —— 它会把"字节解释错了"变成"导入成功" ✗。⇒ **一种格式，显式声明，否则拒绝** ✓。
 #[test]
 fn a_package_with_blobs_but_no_encoding_manifest_is_refused() {
     let root = temp_dir("no_manifest");
@@ -293,16 +289,6 @@ fn a_package_with_blobs_but_no_encoding_manifest_is_refused() {
 
 /// **`import_project` 指定新 `doc_id` 时，元数据必须落在新文档的目录**（第 728 轮；外部审计 S-04）
 ///
-/// **⇒ 缺陷**：包里的 `meta.json` 里 `doc_id` 是**原文档**的 ✓ ⇒ `save_meta` 按它定位目录 ✗
-///   ⇒ **新文档的元数据写进原文档的目录** ✓ ⇒ 两个文档的 `meta.json` 互相覆盖（跨文档污染 ✓，无信号 ✓）。
-///
-/// **⇒ 实测坐标**（第 728 轮，先量后改 ✓）：导出包 `entries` 含 `meta.json` ✓；
-///   落盘布局是 `docs/<doc_id>/` ✓。
-///
-/// **⇒ 判据**：源文档 `doc_src` ⇒ 导出 ⇒ 导入成 `doc_copy` ⇒
-///   ① `docs/doc_copy/meta.json` **必须存在**且里面的 `doc_id` 是 `doc_copy` ✓；
-///   ② `docs/doc_src/meta.json`（**目标根下**）不许被写成 `doc_copy` ✓。
-/// **变异**：去掉 `meta.doc_id = doc_id.clone()` ⇒ ① 红 ✓（meta 落在 doc_src 目录里）。
 #[test]
 fn importing_under_a_new_id_writes_meta_into_the_new_document_directory() {
     let root_a = temp_dir("meta728_a");

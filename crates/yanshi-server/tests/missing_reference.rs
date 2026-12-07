@@ -104,8 +104,6 @@ fn a_missing_layer_with_no_layers_says_so_plainly() {
 
 /// **可用值不能把报错变成一屏** ✓（长文档里可能有几百个图层 ✓）。
 ///
-/// **顺带记下一个既有语义** ✓：**父图层不存在不是"拒绝"** ✓ 而是 `ok: true` +
-/// 一条 **`cascade_invalidation` 警告** ✓（所以本测试断言的是**警告文本** ✓，不是错误码 ✓ ——
 /// 我第一版按"拒绝"写 ✓ ⇒ 断言全错 ✗ ⇒ **读代码不如先看真实返回** ✓）。
 #[test]
 fn the_list_of_available_ids_is_capped() {

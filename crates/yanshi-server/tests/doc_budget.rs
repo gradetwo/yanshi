@@ -18,7 +18,6 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
-/// **⇒ 为什么** ✗：`/tmp` 是 **1.9 GB tmpfs** ✓ ⇒ 漏删会把 `bash` 都撑死 ✗
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -79,7 +78,6 @@ fn set_budget_mb(mb: u64) {
 }
 
 /// **待载入文档的原子口径估算**（RSS 修复 paint-rss）：预算闸算"待载入"时
-/// 只读磁盘原子数（位图/渲染缓存尚未产生，按 0）⇒ 这里必须取
 /// `estimated_bytes - retained_bytes`，不能直接拿另一份已载入文档的
 /// `estimated_bytes` 当入量——后者含渲染侧保留量（4K 文档可达数百 MB），
 /// 会把预算算大、闸不触发（2026-10-26 本文件首测即因此红过）。
@@ -298,7 +296,6 @@ fn closed_document_reopens_identical() {
 
 /// **RSS 修复 paint-rss：预算闸也接在新建上**.
 ///
-/// 修前闸只在 `open_document_inner` 里，新建走 `create_document` 全程绕闸 ⇒
 /// 连续新建 30 个文档、预算 2GB 也一次不触发卸载，直接顶到 OOM（定位报告
 /// §5 第 3 条）。本判据钉住：预算恰好"卸一份即达标"时，新建一份必须卸载
 /// 最久未用的空闲文档（而不是等打开时才卸、更不是直接放行到 OOM）。
@@ -352,7 +349,6 @@ fn doc_budget_evicts_lru_idle_document_on_create() {
 /// 本判据直接钉住「已载入文档的原子部分估算 = 原子数 × 100 KB」
 /// （渲染保留量已由 `atoms_only_estimate` 剔除）。
 ///
-/// 变异验证：把 `BYTES_PER_ATOM` 改回 300 KB ⇒ 本测试立刻红。
 #[test]
 fn doc_budget_per_atom_estimate_is_calibrated_to_100k() {
     let _guard = ENV_LOCK.lock().unwrap();

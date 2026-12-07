@@ -30,7 +30,6 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// 脊线上一点的**剖面半径**（与盖章路径 `stamp_samples_from` 的
-/// `size_scale` 算法逐字一致：压力只缩放半径 ✓）。
 pub fn spine_radius(brush: &BrushSpec, pressure: f64) -> f64 {
     let scale = if brush.pressure_size {
         let p = pressure.clamp(0.0, 1.0);
@@ -42,9 +41,7 @@ pub fn spine_radius(brush: &BrushSpec, pressure: f64) -> f64 {
 }
 
 /// 笔触的**有效脊线**：`smooth` 时是渲染端实际使用的 Catmull-Rom 采样
-/// （与盖章同源 ✓），否则是存储点列本身。
 ///
-/// 命中/截断都作用在有效脊线上——否则平滑笔的命中范围会与画面对不上 ✗。
 pub fn effective_spine(geometry: &StrokeGeometry) -> Vec<StrokePoint> {
     if geometry.smooth {
         crate::brush::catmull_rom_smooth(&geometry.points, crate::brush::SMOOTH_SUBDIVISIONS)
@@ -179,10 +176,8 @@ pub fn hit_test(brush: &BrushSpec, geometry: &StrokeGeometry, query: Pt, toleran
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpineErase {
     /// 截断后剩余的脊线段列（每段 ≥ 1 个点 ✓；空 = 整笔被擦除 ✓）。
-    /// **未触及时**这里是原始存储点列（一段、逐点相同 ✓），见 `changed`。
     pub pieces: Vec<Vec<StrokePoint>>,
     /// 这一笔是否真的被改动（橡皮带完全没碰到 ⇒ `false`，
-    /// 调用方据此**不重写对象**，保持其原子历史干净 ✓）。
     pub changed: bool,
     /// 被擦除的采样数（只统计细分采样过的段；见 [`erase_spine`] 的采样说明 ✓）。
     pub samples_erased: usize,
@@ -191,18 +186,13 @@ pub struct SpineErase {
 }
 
 /// **矢量橡皮：按脊线截断**——擦除轨迹（折线）半径 `eraser_radius` 扫过的带
-/// （带宽 = 擦除半径 + 笔触自身剖面半径）内的脊线区段被切掉 ✓。
 ///
 /// 算法：
 /// - 与擦除带**肯定不相交**的脊线段（段到擦除折线的最短距离 > 带宽上限）
-///   **逐字保留**原顶点——擦不到的笔触连点列都不动 ✓；
 /// - 可能相交的段按 `≤ eraser_radius/2`（钳制在 `[0.1, 1.0]` px）细分采样，
 ///   逐采样判定 `dist(采样, 擦除折线) ≤ eraser_radius + 该点剖面半径`，
-///   状态切换处用二分把切点定位到 `≤ 0.02` px，切点作为新段端点插入 ✓；
-/// - 剩余采样按连续性分组为段；单点段合法（一枚 dab 的点笔 ✓）。
 ///
 /// `smooth` 笔触先物化有效脊线再截断（截断结果应由调用方以 `smooth = false`
-/// 落盘——采样已经把曲线物化了，再平滑会二次弯曲 ✗）。
 pub fn erase_spine(
     brush: &BrushSpec,
     geometry: &StrokeGeometry,
@@ -339,7 +329,6 @@ pub fn erase_spine(
 
 /// taper 尖端位置（与 `svg.rs` 的同名私有函数同算法——那边不公开，
 /// 这里按公开的 `SvgDab` 字段复刻一份：起收笔处半径 `< 1.5px` 的极值点
-/// ⇒ 拟合的强制分段点，防止三次拟合抹圆笔锋 ✓）。
 fn native_taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
     let mut tips = Vec::new();
     for cluster in clusters {
@@ -369,10 +358,8 @@ fn native_taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
 }
 
 /// **原生矢量笔触的 SVG 直出**：只走解析路线（dab 序列复刻 → 解析包络线 →
-/// RDP/Schneider 拟合），**从不把笔触光栅化再提轮廓** ✓——这是它与
 /// Phase 1 `svg::export_stroke`（路线乙，含 alpha 场兜底）的根本区别。
 ///
-/// 分类（任一不过线 ⇒ `Raster` + 机器可读原因，调用方如实计数、不静默 ✓）：
 /// 外观（曲线/动力学/纹理）启用、混合模式无 CSS 对应、抖动 > 0、对称镜像、
 /// 软边（与 Phase 1 同判据：`hardness < 0.75` 且 fringe > 2px）、脊线自交
 /// （包络线表达不了自交处的叠色）、任一簇拟合失败。
@@ -466,9 +453,6 @@ pub fn export_stroke_native(
 
 /// 对象数据的指纹（FNV-1a over 规范 JSON 串 + 变换参数的位模式 ✓）。
 ///
-/// 用途：[`VectorRasterCache`] 的失效键——对象数据或变换任一变化 ⇒
-/// 指纹变化 ⇒ 该笔重栅格化；两者都不变 ⇒ 缓存必然仍有效（同一份输入
-/// 走同一条盖章路径 ⇒ 同一份像素 ✓，由缓存测试以逐像素断言守住 ✓）。
 pub fn stroke_fingerprint(data: &Value, transform: &[f64]) -> u64 {
     fn write_hash(hash: &mut u64, bytes: &[u8]) {
         for byte in bytes {
@@ -512,7 +496,6 @@ pub const VECTOR_RASTER_CACHE_ENV_VAR: &str = "YANSHI_VECTOR_RASTER_CACHE_MB";
 pub const VECTOR_RASTER_CACHE_DEFAULT_BYTES: usize = usize::MAX;
 
 /// 解析上限文本（单位 MB）：空、非法、0 ⇒ 缺省（无上限）；正整数 ⇒ MB 换算字节。
-/// 纯函数（不读环境），供测试直接断言解析口径 ✓。
 pub fn parse_vector_raster_cache_bytes(text: Option<&str>) -> usize {
     text.and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|mb| *mb >= 1)
@@ -533,11 +516,7 @@ struct CacheEntry {
 /// **矢量图层的单笔光栅缓存**（冻结前缀 + 活跃尾部增量的落点 ✓）。
 ///
 /// 以 `(图层 id, 对象 id)` 为键缓存每笔的光栅（紧凑包围盒缓冲、文档坐标
-/// 原点 ✓）；渲染矢量图层时，已提交笔触从缓存合成、只有新增/被改的笔
-/// 才重新走引擎盖章路径。图层/文档未变 ⇒ 第二遍渲染盖章数为 0 ✓
-/// （由测试以 [`VectorRasterStats`] 断言 ✓）。
 ///
-/// **字节上限与 LRU 逐出（反馈期 3 ✓）**：旧实现是无界 `HashMap`——每新增
 /// 一笔就多一表项，只能靠删对象或关文档释放，这正是“内存只增不减、close
 /// 再 open 才释放”的无界分量（tile／区域／位图／缓冲池早已有界 LRU）。
 /// 现加 `max_bytes`：缺省无上限（旧行为不变）；`YANSHI_VECTOR_RASTER_CACHE_MB`
@@ -545,7 +524,6 @@ struct CacheEntry {
 /// 字节达标或只剩刚放进的一块（单块超预算仍保留，与区域缓存同例——缓存
 /// “有”比“全无”好，超预算的块不挤光别的块）。逐出只影响速度：被逐条目
 /// 下次渲染走同一条盖章路径重算（指纹门控不变），像素与冷路径逐位相同，
-/// 绝不静默丢像素 ✓。
 pub struct VectorRasterCache {
     entries: HashMap<(String, String), CacheEntry>,
     /// LRU 顺序：队首最旧、队尾最新；命中与插入都把键移到队尾 ✓。
@@ -644,8 +622,6 @@ impl VectorRasterCache {
     }
 
     /// 取一笔的光栅：指纹一致 ⇒ 命中直接返回缓存（不盖章 ✓）；
-    /// 否则走引擎盖章路径（[`svg::render_stroke_buffer`]，与渲染器同源 ✓）
-    /// 重新光栅化并入缓存。笔完全在画布外 ⇒ `None`（无可缓存之物 ✓）。
     pub fn get_or_raster(
         &mut self,
         key: (&str, &str),
@@ -688,7 +664,6 @@ impl VectorRasterCache {
     }
 
     /// 淘汰某图层中不在 `alive` 集合里的对象条目（对象被删/被擦除替换时
-    /// 由调用方在渲染前同步 ✓，防缓存无限增长与幽灵条目 ✓）。
     pub fn retain_layer_objects(&mut self, layer_id: &str, alive: &HashSet<String>) {
         let removed: Vec<(String, String)> = self
             .entries
@@ -707,7 +682,6 @@ impl VectorRasterCache {
     }
 
     /// 清空（文档切换/关闭时 ✓）。计数（命中／未命中／逐出）是累计证据面，
-    /// 清空不重置，只清条目与字节账 ✓。
     pub fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
@@ -716,7 +690,6 @@ impl VectorRasterCache {
 }
 
 /// 混合模式是否可被原生矢量笔触使用（写侧校验与导出分类共用同一张表：
-/// 有 CSS 对应即可 ✓；`Add`/`Subtract` 无对应 ⇒ 不可 ✓）。
 pub fn native_blend_supported(mode: BlendMode) -> bool {
     svg::blend_css(mode).is_some()
 }

@@ -59,8 +59,6 @@ fn call(
 
 /// **判据 ①** ✓：`export_project` 给出的地址，取回来就是**同一个包**（逐字节 + 哈希 + 能解包）。
 ///
-/// 一次导出同时要 `path` 与 `url` ✓ ⇒ 磁盘字节是"那个包"的独立副本 ✓ ——
-/// 两份字节来自**同一次** `export_project` ✓（不是打两次再比 ✓：那样两边一起错也测不出来 ✗）。
 #[test]
 fn the_returned_url_resolves_to_the_exact_package_bytes() {
     let root = temp_dir("download");
@@ -172,9 +170,6 @@ fn the_returned_url_resolves_to_the_exact_package_bytes() {
 
 /// **判据 ③ 的服务端一半** ✓：**用下载路径产出的字节**导入到一个全新工作区 ⇒ 成功。
 ///
-/// **为什么"下载路径产出的字节"要说清楚** ✗：如果直接从 `path` 读磁盘文件再导入 ✓，
-/// 那测的是"导出到文件"这条老路 ✓ —— 而这一轮的新东西是 **CAS 里那份**（浏览器拿到的就是它 ✓）。
-/// ⇒ 这里只从 `url` 的哈希取字节 ✓，一个字节都不碰 `path` ✓。
 #[test]
 fn the_bytes_behind_the_url_import_into_a_fresh_workspace() {
     let root = temp_dir("download_import");

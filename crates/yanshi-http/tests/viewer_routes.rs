@@ -83,14 +83,6 @@ fn every_url_the_viewer_requests_is_a_route_the_server_serves() {
 
 /// **(A)① 收尾判据** ✓：SW 的 `SHELL` 里**每一项都必须在服务端有出处** ✓。
 ///
-/// 为什么必须有一条 ✓：拆出资产后，若只把 URL 写进 `SHELL` 却**忘了加路由** ✗，
-/// SW 里的 `cache.add(url).catch(() => undefined)` 会**静默吞掉失败** ✓ ⇒
-/// **离线打开时样式/脚本缺失** ✗，而**日志上什么都看不到** ✗ ⇒ **∴ 靠这条结构性守卫 ✓**。
-///
-/// **变异判据** ✓：往 `SHELL` 里加一个服务端不存在的路径（如 `/nope.js`）⇒ 红 ✓。
-///
-/// 说明 ✓：这里做的是**源码级**检查（服务端文本里是否出现该路径 ✓）；
-/// 端到端版本（真的发一次请求看 200 ✓）留作后续加强 ✓。
 #[test]
 fn every_shell_entry_is_served_by_the_server() {
     let sw = read("crates/yanshi-http/assets/service-worker.js");
@@ -116,10 +108,6 @@ fn every_shell_entry_is_served_by_the_server() {
 
 /// **(A)② 离线回退的不变量** ✓：主脚本里出现的"离线清单"路径，**必须也在 SW 的 `SHELL` 里** ✓。
 ///
-/// 为什么 ✓：回退本身若依赖一个**没被预缓存**的 URL ✗，那它**在离线时同样失败** ✗ ⇒
-/// 回退就是**假的** ✓（看起来写了、实际不工作 ✗）⇒ **∴ 必须有这条不变量 ✓**。
-///
-/// **变异判据** ✓：把 `SHELL` 里的 `/brush-previews/index.json` 删掉 ⇒ 红 ✓。
 #[test]
 fn the_offline_fallback_manifest_is_itself_precached() {
     let app = read("crates/yanshi-http/assets/viewer-app.js");
@@ -137,17 +125,6 @@ fn the_offline_fallback_manifest_is_itself_precached() {
 
 /// **特殊字符笔刷名：查看器与 SW 预缓存必须用同一个编码 URL** ✓。
 ///
-/// **为什么不只靠 HTTP 那条判据** ✓：HTTP 那条只量"服务端**能**把编码名发出来" ✓；
-/// 若查看器仍写 `"/brushes/" + name + ".myb"`（不编码 ✗）或 SW 仍写字面 `#` ✗，
-/// 浏览器端依然取不到 ✓ ⇒ 这条把"两端同码"钉住 ✓（沿用本文件的源码级检查法 ✓，不另起装置 ✓）。
-///
-/// **判定三条** ✓：① 查看器的笔刷 URL 由 `brushAssetUrl` 唯一拼出 ✓，且必过 `encodeURIComponent` ✓；
-/// ② `SHELL` 里所有 `/brushes/` 条目都**不含字面 `#`** ✓，且百分号解码后都对应磁盘上真实文件 ✓
-///（SW 预缓存若指向不存在的 URL，`cache.add` 会被 `.catch` 静默吞掉 ✗ ⇒ 离线时少笔 ✗）；
-/// ③ 九支带 `#` 的笔刷在 `SHELL` 里**正好**是 `%23` 形式 ✓。
-///
-/// **变异判据** ✓：去掉查看器的 `encodeURIComponent` ⇒ 红 ✓；
-/// 把 `SHELL` 里任一条 `%23` 改回字面 `#` ⇒ 红 ✓。
 #[test]
 fn brush_urls_are_percent_encoded_on_both_sides() {
     let app = read("crates/yanshi-http/assets/viewer-app.js");

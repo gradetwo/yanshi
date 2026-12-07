@@ -43,7 +43,6 @@ pub(crate) const MAX_DECODE_EDGE: u32 = 65535;
 
 /// 解码尺寸上限 —— **总像素**（= `yanshi-server::service` 的 `MAX_CANVAS_PIXELS = 1 << 28`）。
 /// **为什么放在解码入口而不是只在建画布时查**：位图可以在进画布之前先被解码
-/// ⇒ 没有这道闸，几百 KB 的 IDAT 就能按 IHDR 声明放大成 GB 级分配（解压炸弹）。
 pub(crate) const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
 /// IDAT（zlib 流本体）累计字节上限。deflate 实测最大压缩比在 1000 倍量级，
@@ -52,32 +51,12 @@ const MAX_IDAT_BYTES: usize = 256 * 1024 * 1024;
 
 /// zlib **压缩级别** ✓（写死的常量 ✓ ⇒ 同一份输入永远得到同一串字节 ✓）。
 ///
-/// **为什么是 7** ✓（实测决定 ✓，不是"默认值" ✓）：`zlib-rs` 的级别表照抄 zlib-ng ✓
-/// —— **级别 0–6 走 `deflate_medium`** ✗（zlib-ng 的快速折中 ✓），
-/// **级别 7–9 才是 `deflate_slow`** ✓（`src/deflate/algorithm/mod.rs` 的 `CONFIGURATION_TABLE` ✓：
-/// 7 = `good 8 / lazy 32 / nice 128 / chain 256` ✓，9 = `32 / 258 / 258 / 4096` ✓）。
-/// 本仓库的主要负载是**绘画作品**（大片平色 + 重复纹理 ✓）——
-/// 在 4K 平色语料（33.18 MB ✓）上实测（release ✓）：
-/// **级别 6 = 832 182 字节** ✗、**级别 7 = 500 933 字节** ✓、级别 9 = 479 523 字节 ✓；
-/// 耗时 254 ms / 355 ms / 747 ms ✓，而**被替换掉的手写编码器是 738 454 字节 / 612 ms** ✓。
-/// 也就是说：级别 7 比级别 6 **小 40%** ✓、比手写实现**小 32%** ✓、还**快约 1.7×** ✓；
-/// 级别 9 只再小 4% ✗ 却要两倍时间 ✗。
-/// 对**照片型**素材（`Cardboard001.png` 1024² ✓ 高熵 ✓）三个级别相差不到 1% ✓
-/// ⇒ 由"绘画型"这一主要负载拍板 ✓。
-///
-/// **内存与级别无关** ✓：窗口/哈希表/前驱表的大小由窗口位数与 `mem_level` 决定 ✓，
 /// 级别只改搜索参数 ✓ —— `deflate_memory.rs` 实测 1 MiB 与 16 MiB 输入的新增峰值 ✓。
 ///
-/// **改它就会改变输出字节** ✗ ⇒ 必须连同 `deflate_determinism.rs` 的黄金摘要一起改 ✓，
-/// 不许顺手调 ✓（那正是"内容寻址/导出可复现"赖以成立的东西 ✓）。
 const DEFLATE_LEVEL: u32 = 7;
 
 /// 输出缓冲的**预留上限** ✓（1 MiB ✓）。
 ///
-/// **为什么要有上限** ✗：旧实现按 `raw.len() / 4` 预留 ✓ —— 那是"输出大概多长"的猜测 ✓，
-/// 会让**压缩期内存跟着输入长度涨** ✗，而本轮的目标正是"新增内存与输入长度无关" ✓。
-/// 绘画作品（大片平色 + 重复纹理 ✓）压到约 2% ✓ ⇒ 1 MiB 足够省掉绝大多数扩容 ✓；
-/// 真压不动的数据由 `Vec` 自己按需增长 ✓（分摊 O(1) ✓，而且**必须**存得下输出 ✓）。
 const DEFLATE_RESERVE_MAX: usize = 1 << 20;
 
 /// 把 8 位 RGBA 像素编码为 PNG。
@@ -165,8 +144,6 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
 
 /// 用给定级别压一段字节 ✓（zlib 容器 ✓，RFC 1950 ✓）。
 ///
-/// `level = 0` 就是**stored（未压缩）块** ✓ —— 旧的手写 `zlib_stored` 用它兜底 ✓，
-/// 现在由同一个编码器产出 ✓（少一份需要维护的手写实现 ✓）。
 fn zlib_at_level(raw: &[u8], level: u32) -> Vec<u8> {
     let reserve = (raw.len() / 4 + 64).min(DEFLATE_RESERVE_MAX);
     let mut encoder = ZlibEncoder::new(Vec::with_capacity(reserve), Compression::new(level));
@@ -176,17 +153,12 @@ fn zlib_at_level(raw: &[u8], level: u32) -> Vec<u8> {
 
 /// **压缩一段字节**（zlib 容器 ✓，级别 6 ✓）—— 给 blob 存储与 PNG 复用 ✓。
 ///
-/// **确定性** ✓：级别与策略是常量 ✓，`zlib-rs` 无随机/时间/浮点 ✓
-/// ⇒ 同一输入在任何平台都得到同一串字节 ✓（判据见 `deflate_determinism.rs` ✓）。
 pub fn zlib_compress(raw: &[u8]) -> Vec<u8> {
     zlib_at_level(raw, DEFLATE_LEVEL)
 }
 
 /// **压一遍，不划算就用 stored 块** ✓（stored 本身也是合法 zlib ✓）⇒ 对**不可压数据不膨胀** ✓
-///（最多多约 11 字节 ✓：2 字节 zlib 头 + 每 65535 字节 5 字节块头 + 4 字节 adler ✓）。
 ///
-/// 为什么需要它 ✓：deflate 对**已压过的 PNG/JPEG、随机噪声**会**轻微膨胀** ✓
-/// ⇒ 存储层必须走这个入口 ✓，而不是 [`zlib_compress`] ✓。
 pub fn zlib_compress_best(raw: &[u8]) -> Vec<u8> {
     let packed = zlib_compress(raw);
     if packed.len() < raw.len() {
@@ -198,14 +170,6 @@ pub fn zlib_compress_best(raw: &[u8]) -> Vec<u8> {
 
 /// **解压输出的硬上限** ✓（**防解压炸弹** ✓，2026-10-28）：**1 GiB ＋ 1 MiB** ✓。
 ///
-/// **∴ 口径从哪来 ✗**：本仓**允许解码**的最大图像是 [`MAX_DECODE_PIXELS`]（`1 << 28` 像素，
-/// 且解码器只收 `bit_depth = 8` ＋ 非隔行 ⇒ 每像素 ≤ 4 字节 ✓）
-/// ⇒ 原始扫描线 = **像素 × 4 ＋ 高度**（每行一个 filter 字节 ✓）≤ `1 GiB ＋ 65535` ✓
-/// ⇒ 再加 1 MiB 余量 ⇒ **合法的最大图不会被误判成炸弹** ✓。
-///
-/// **∴ 为什么必须有它 ✗**：上传端只限制**压缩字节**（缺省 256 MiB ✓）
-/// ⇒ 一个几 MB 的 zlib 流可以 inflate 成几十 GB ✗ ⇒ 进程被 OOM 杀掉 ✓
-/// （本机 3.8 GiB 内存，见 AGENTS.md 的实测账 ✓）。
 pub const MAX_INFLATE_BYTES: u64 = (1 << 30) + (1 << 20);
 
 const _: () = assert!(MAX_INFLATE_BYTES >= MAX_DECODE_PIXELS * 4 + MAX_DECODE_EDGE as u64);
@@ -213,21 +177,12 @@ const _: () = assert!(MAX_INFLATE_BYTES < (1 << 31));
 
 /// **解压** [`zlib_compress`] 的输出 ✓；不是 zlib 流就回 `None` ✓（调用方据此按原样处理 ✓）。
 ///
-/// **错误映射** ✓：`flate2`/`zlib-rs` 的错误、zlib 头不合法、adler32 不匹配、
-/// 流被截断 —— 全部映射成同一个 `None` ✓，与旧实现对外**语义一致** ✓
-///（`blob_compression.rs` 的"不是 zlib 流必须被拒绝"✓ 与"载荷被改坏必须被 adler32 抓住"✓ 守着 ✓）。
-///
-/// **完整性** ✓：`zlib-rs` 在流结束时会校验 adler32 ✓；这里另外要求**整段输入都被消费** ✓
-/// —— 旧实现把**最后 4 字节**当 adler32 ✓ ⇒ "有效 zlib + 垃圾尾巴"会被它拒绝 ✓，
-/// 这条严格性保留 ✓（不回退成"解出前缀就算成功" ✗）。
-///
 /// **∴ 上限**：输出超过 [`MAX_INFLATE_BYTES`] ⇒ `None` ✓（**不返回前 1 GiB 冒充成功** ✗）。
 pub fn zlib_decompress(stream: &[u8]) -> Option<Vec<u8>> {
     zlib_decompress_capped(stream, MAX_INFLATE_BYTES)
 }
 
 /// [`zlib_decompress`] 的本体 ✓；`max_out` 参数化**只为让判据用小上限做变异** ✓
-/// （不可能为测炸弹真解 1 GiB ✓）。
 fn zlib_decompress_capped(stream: &[u8], max_out: u64) -> Option<Vec<u8>> {
     if stream.len() < 6 || stream[0] != 0x78 {
         return None;
@@ -249,24 +204,10 @@ fn zlib_decompress_capped(stream: &[u8], max_out: u64) -> Option<Vec<u8>> {
 
 /// Adler-32 分块累加的安全块长上限 ✓。
 ///
-/// **`5552` 是最大的安全值** ✓：块内 `b` 的上界是
-/// `255·n(n+1)/2 + (n+1)·(65521-1)` ✓ —— `n = 5552` 时约 `4.29e9` ✓，还塞得进 `u32` ✓；
-/// `n = 5553` 就会越过 `u32::MAX` ✗（zlib 用的也是同一个常数 ✓）。
-/// **`adler_chunk_bound_is_the_largest_safe_one` 直接对这条上界断言** ✓
-/// ⇒ 谁把常数改大一步 ✓，那条判据立刻红 ✓。
 const ADLER_CHUNK_MAX: usize = 5552;
 
 /// zlib 使用的 Adler-32 校验。
 ///
-/// **它现在不参与压缩/解压路径** ✓（adler32 由 `zlib-rs` 在流内校验 ✓），
-/// 但它是本 crate 的**公开 API** ✓（`lib.rs` 有再导出 ✓，测试也用它当参照 ✓）
-/// ⇒ 保留，且行为逐位不变 ✓。
-///
-/// **分块累加，而不是每字节取模** ✓（上一轮的性能修复 ✓）：原先每个字节做两次 `% 65521` ✓
-/// ⇒ 4K 导出的 33 MiB 要算 **6600 万次取模** ✗。
-/// 现在按 `ADLER_CHUNK_MAX` 分块 ✓，块内只做加法 ✓、每块末尾各取模一次 ✓。
-/// **结果逐位不变** ✓：模运算对加法可分配 ✓，块内不取模只是把取模推迟 ✓
-/// —— `adler32_chunked_matches_the_reference` 用逐字节实现当参照守住这条 ✓。
 pub fn adler32(bytes: &[u8]) -> u32 {
     const MOD: u32 = 65_521;
     let mut a: u32 = 1;
@@ -289,15 +230,9 @@ pub fn adler32(bytes: &[u8]) -> u32 {
 
 /// **png 解码** ✓（设计 791 行：`import_image` 接受 JPEG/PNG/WebP ✓）。
 ///
-/// **为什么值得写** ✓：浏览器端已经能用 `createImageBitmap` 解码任意格式 ✓，
 /// 所以**界面**这条路不缺 ✓；缺的是**工具/API**这条路 ✗ ——
-/// 设计明写 `import_image` 接受 PNG ✓，而服务端此前只收**原始 RGBA** ✗
-///（界面是自己先解成 raw 再上传的 ✓，把这个缺口遮住了 ✓）。
 ///
-/// **支持范围（边界写清楚 ✓）**：8 位、颜色类型 **6（RGBA ✓）与 2（RGB ✓）**、
-/// 无隔行 ✓、五种 filter 全支持 ✓、deflate 三种块类型全支持 ✓（由 `zlib-rs` 提供 ✓）。
 /// 其它情况一律返回 `None` ✓ —— 由调用方给出**明确错误** ✓，
-/// 而不是画出半张图 ✗（"静默错误"是本项目反复吃亏的地方 ✓）。
 ///
 /// 返回 `(宽, 高, RGBA8)` ✓。
 /// PNG 块解析结果（`decode_png` 与 `decode_png_l8` 共用）。
@@ -482,7 +417,6 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
 
 /// 解码 PNG（8 位 RGB/RGBA），返回 (宽, 高, RGBA 字节)。
 ///
-/// **只支持 8 位、无隔行、RGB/RGBA** ✓（其余显式拒绝 ✓）。
 pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let parsed = parse_png_chunks(bytes)?;
     if parsed.bit_depth != 8 || parsed.interlace != 0 {
@@ -518,7 +452,6 @@ pub fn decode_png_l8(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// 编码 8 位灰度 PNG（color type 0、无隔行、filter 0）。
-/// 与 `encode_png` 同压缩级别、同策略 ⇒ 同一份输入永远得到同一串字节 ✓。
 pub fn encode_png_l8(width: u32, height: u32, gray8: &[u8]) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;
@@ -592,10 +525,7 @@ mod tests {
     }
 
     /// **分块上界判据**：`ADLER_CHUNK_MAX` 必须是**最大的**安全块长 ✓ ——
-    /// 它本身不溢出 `u32` ✓，再加 1 就必须溢出 ✓。这条把实现里的常数与文档里的推导绑在一起 ✓。
     ///
-    /// **能红** ✓：把常数从 `5552` 改成 `5553` ⇒ 第一条断言当场失败 ✓
-    ///（`4.296e9 > u32::MAX` ✓，变异验证见提交信息 ✓）。
     #[test]
     fn adler_chunk_bound_is_the_largest_safe_one() {
         const BASE_MINUS_ONE: u64 = 65_520;
@@ -616,11 +546,6 @@ mod tests {
 
     /// **分块累加判据**：新的"块内不取模"必须与旧的"逐字节取模"**完全相等** ✓。
     ///
-    /// 长度刻意取在 `NMAX = 5552` 的两侧 ✓（0 / 5551 / 5552 / 5553 / 2×5552±1 ✓），
-    /// 并用**全 255** 这种让块内 `b` 取到最大值的数据 ✓ —— 分块上界推导错了就会溢出/不等 ✓。
-    ///
-    /// **能红** ✓：把 `NMAX` 改成 `5553`（越过安全上界 ✓）⇒ 全 255 长输入的块内 `b`
-    /// 在 release 下回绕 ✗、结果与参照不同 ✓（变异验证见提交信息 ✓）。
     #[test]
     fn adler32_chunked_matches_the_reference() {
         /// 旧实现（逐字节取模）✓，作为参照 ✓。
@@ -818,7 +743,6 @@ mod tests {
     }
 
     /// **必须真的压缩** ✓ —— 子 agent 报的 G4：导出 2,458,493 字节 ≈ 原始 RGBA ✗（约 20× 膨胀 ✓）。
-    /// 这里对同一份像素比较"级别 6"与"stored 基线"（级别 0 ✓）。
     #[test]
     fn compression_beats_the_stored_baseline() {
         let raw = sample_image();
@@ -839,7 +763,6 @@ mod tests {
     }
 
     /// **输出的 PNG 必须仍然合法** ✓：结构完整 ✓、IDAT 解压后正是"每行 filter 0 + 该行 RGBA" ✓，
-    /// 且**同一输入编两次必须逐字节相同** ✓。
     #[test]
     fn the_encoded_png_still_carries_the_expected_scanlines() {
         let (width, height) = (40u32, 30u32);
@@ -878,7 +801,6 @@ mod tests {
     }
 
     /// **多出来的尾巴必须被拒绝** ✓（旧实现把最后 4 字节当 adler32 ✓ ⇒ 同样拒绝 ✓）——
-    /// 这是本轮换用第三方解码器时**最容易悄悄放松**的一条 ✓。
     #[test]
     fn trailing_bytes_after_the_zlib_stream_are_rejected() {
         let mut stream = zlib_compress(b"hello zlib, hello zlib, hello zlib");
@@ -951,14 +873,6 @@ mod png_bench {
 
     /// **★ 四种 filter 的端到端判据 ✗ ★**（第 1000+ 轮 ✓）：
     ///
-    /// **为什么必须加这一条** ✗（实测 ✓）：**现有的 12 条 `png` 判据**对反滤波**没有牙**✗ ——
-    /// 我把 `Average`（filter 3）的 `/2` 去掉（**合法且语义错** ✓），测试**仍然 12 passed**✗
-    /// ⇒ **∴ 在那 12 条下面优化反滤波（占真 4K 的 **54%**✗）⇒ **改错了也没有判据告诉我**✗✓
-    /// ⇒ **∴ 所以先补这一条 ✓，它的**变异有牙**：同样去掉 `/2` ⇒ **本条必红**✓。
-    ///
-    /// **为什么不是循环论证** ✓：**这里用**前向滤波**（PNG 编码侧的标准公式）构造扫描线 ✓，
-    /// **再断言解码结果等于**原始像素**（存在单独的 `PIXELS` 里 ✓）—— 两条独立路径互校 ✓，
-    /// **∴ 不是拿解码器自己的反滤波去算期望 ✓。
     #[test]
     fn every_png_filter_type_round_trips_to_the_original_pixels() {
         const W: usize = 4;
@@ -1043,8 +957,6 @@ mod png_bench {
     }
 
     /// 拼一个 **CRC 全部正确**的 PNG：签名 + IHDR(声明 `w×h`) + IDAT + IEND ✓。
-    /// CRC 正确 ⇒ 「被拒绝」只能来自**尺寸闸/长度闸**，不会误由 CRC 通过 ✓
-    /// （四层齐的第 2 层：输入制造的正是它要检查的情况 ✓）。
     fn crafted_png(width: u32, height: u32, color_type: u8, idat: &[u8]) -> Vec<u8> {
         let mut png: Vec<u8> = SIGNATURE.to_vec();
         let mut chunk = |kind: &[u8; 4], payload: &[u8]| {
@@ -1073,8 +985,6 @@ mod png_bench {
     }
 
     /// **防解压炸弹 ①**：IHDR 声明的边长/总像素超上限 ⇒ 在分配前就 `None` ✓。
-    /// 变异：把尺寸闸删掉 ⇒ 这两条必须红 ✗（第二条会尝试 4 GB 级 `with_capacity`，
-    /// 所以断言只验 `None`；闸在 ⇒ 秒回 ✓）。
     #[test]
     fn huge_declared_png_is_refused_at_the_header_gate() {
         let idat = zlib_of(&[0u8; 16]);
@@ -1098,8 +1008,6 @@ mod png_bench {
     }
 
     /// **防解压炸弹 ②**：inflate 输出超过 IHDR 声明所需 ⇒ `None` ✓。
-    /// 旧行为：`read_to_end` 先把**全部**解压字节吃进内存，再只取前缀（静默接受 ✗）；
-    /// 现在限读 `expected+1` 并要求**恰等于** ⇒ 小 IDAT 放大不成大内存 ✓。
     #[test]
     fn inflated_output_beyond_declared_size_is_refused() {
         let bomb = zlib_of(&[0u8; 1024 * 1024]);

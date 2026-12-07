@@ -110,7 +110,6 @@ fn one_atom_records_the_bitmap_and_the_medium_descriptor() {
 }
 
 /// **兼容性守卫** ✓：与老的"导入 + `replace_object_data`"两步相比，
-/// **渲染相关字段逐字一致** ✓（`bitmap`/`region`/`width`/`height` ✓），只是多了描述符 ✓。
 #[test]
 fn the_one_atom_form_matches_the_old_two_step_form_on_every_rendering_field() {
     let mut one = workspace();

@@ -64,7 +64,6 @@ const T_H: usize = 48;
 
 /// 已知场 E（二次曲面 ⇒ 轴向拉普拉斯为解析常数）：
 /// E = 0.25 + 0.08u + 0.06v + 0.30(u²+v²)，u=x/47、v=y/47。
-/// 轴向拉普拉斯 lapE = −2(qx+qy)，qx=qy=0.30/47² ⇒ 常数。
 fn known_field(x: usize, y: usize) -> f32 {
     let u = x as f32 / 47.0;
     let v = y as f32 / 47.0;

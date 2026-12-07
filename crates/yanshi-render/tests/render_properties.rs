@@ -371,14 +371,7 @@ proptest! {
 }
 
 /// **移动**同样要满足"失效 tile 覆盖所有变化像素" ✓ —— 用户实测的残影就是这么来的 ✗：
-/// 脏区规划只用**新**包围盒 ✓，于是**旧位置**的像素被改回背景却没被失效 ✗，
-/// 画布留着残影 ✓（缩略图整幅重绘所以正常 ✓）。
 ///
-/// 这条守卫此前不存在 ✗ —— 原有的 `dirty_set_covers_every_changed_pixel` 只随机做 `DrawStroke` ✓，
-/// 从没覆盖过 `Move` ✓，所以这个 bug 从属性测试里溜了过去 ✓。
-///
-/// 写成确定性的循环（而不是 proptest 宏）✓：覆盖几个 seed × 几个位移即可稳定复现 ✓，
-/// 且不必纠结宏的语法位置 ✓（第一版就因为把宏测试追加到 `proptest!` 块外而编译失败 ✗）。
 #[test]
 fn dirty_set_covers_both_ends_of_a_move() {
     let mut checked = 0usize;

@@ -526,7 +526,6 @@ pub(crate) fn clear_auto_bake_blocked_all(ctx: &mut ToolContext<'_>) {
 }
 
 /// update_layer 改了 auto_bake 系设置后清除该层的受阻态与跳过原因
-/// （设置变了 ⇒ 门禁输入变了 ⇒ 下次内容调用重新评估，不过期的旧原因不该再拦）。
 pub(crate) fn clear_auto_bake_state_for_settings_change(ctx: &mut ToolContext<'_>, layer_id: &str) {
     clear_auto_bake_blocked_for_layer(ctx, layer_id);
 }

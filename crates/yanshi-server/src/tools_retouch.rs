@@ -29,7 +29,6 @@ use crate::service::Workspace;
 /// 设计原界 2/255 只在中高调成立；近黑强细节处 8 位 HF 字节的步进
 /// 经线性光 ×2 与暗部 EOTF 斜率（≈12.92）放大后可达约 16 LSB，
 /// 这是字节网格的物理极限，不是公式错误——自检界按实测放宽，
-/// 但仍远小于公式改坏时的误差（去掉 /2 ⇒ 误差直达 1.0 量级）。
 const FS_MAX_ERROR: f32 = 20.0 / 255.0;
 /// 频率分离重建均值容差（实测修正：全幅渐变严苛图上均值 2.08 LSB，
 /// 故门限取 3——门限的职责是抓住公式改坏（均值会到 30+ 量级），
@@ -43,13 +42,6 @@ const FS_RADIUS_RANGE: (f64, f64) = (1.0, 64.0);
 const DB_MID_RANGE: (f64, f64) = (0.05, 0.95);
 /// 本引擎 `soft_light` 的**中性字节**（灰层法用它铺底）。
 ///
-/// W3C 柔光闭式的中性点是 `Cs = 0.5`（见 `blend.rs` 的 `SoftLight` ✓
-/// 与 `blend_soft_light_ps_reference_values` ✓），而混合发生在**线性缓冲**上 ⇒
-/// 中性字节是「线性 0.5 编码回显示」= **188**，不是 50% 显示灰的 128 ✓
-/// （与同文件 `linear_light` 的高频中性同一个数 ✓）。
-///
-/// **实测**（15900 服务端 ✓ 底色 60/128/200/255/0 与一个彩色底各一点 ✓）：
-/// 铺 188 ⇒ 逐点与铺之前**完全相同** ✓；铺 128 ⇒ `128 → 97`（**整幅压暗 31 级** ✗）。
 const DB_NEUTRAL_GRAY: u8 = 188;
 //
 // （`fix(render): seed adjustment-only layers from the content below`）把这件事改了：
@@ -139,19 +131,15 @@ fn fs_check_rebuild_table() -> &'static [u8; 65536] {
 /// 陡峭段放大——HF 在中灰处 1 字节步进 ≈ 0.005 线性值，经线性光
 /// ×2 再经暗部斜率 ≈12.92 编码后可达 16 LSB（合成图实测：源 0、
 /// LF 42–140 的条纹像素重建为 15–16）。而钳制平台的存在使邻字节
-/// 常常能精确重建（上例中 185 字节 ⇒ 输出钳制到 0 ⇒ 精确）。
 /// 所以：先取最近编码字节，若它重建误差 > 2 LSB，则在 ±2 窗内
-/// 按重建误差最小重选（窗内含原字节 ⇒ 逐像素永不比最近编码差）。
 /// 即使如此，字节网格的物理极限仍在：近黑强细节处仍可能有数
 /// LSB 残差——自检界与响应字段如实反映这一点，不虚报 2 LSB。
 ///
 /// 自检用引擎自己的 [`blend_pixel`]（linear_light）把烘焙字节重新
-/// 合成一遍，与源字节逐像素比对；超容差 ⇒ 直接 Err（不许静默
 /// 落一个重建不回来的组）。
 /// 误差统计口径：只计**全不透明邻域**像素（源 alpha 255 且模糊后
 /// alpha 255）——半透明邻域的组 alpha 本就无法精确保持，计入只会
 /// 制造假失败；占比随结果回带，调用方一眼可见统计覆盖了多少。
-/// 零合格像素 ⇒ PreconditionFailed（见自检段）。
 ///
 /// `fs_bake` 的输出：低频/高频烘焙字节 + 重建误差统计 + 分段耗时（P2-14）。
 #[derive(Debug)]
@@ -322,7 +310,6 @@ fn dodge_burn_name_recipe(base_name: &str) -> Value {
 }
 
 /// 旧格式组名（命名配方上线前落盘的成品名）：旧工程里的组只有这个名字、
-/// 没有配方 ⇒ 认组时两种形状都要认（旧工程不叠第二套）；显示侧不迁移、
 /// 原样显示（界面同口径）。
 fn legacy_dodge_burn_group_name(base_name: &str) -> String {
     format!("「{base_name} · 减淡加深」")
@@ -347,7 +334,6 @@ fn group_base_name(state: &yanshi_core::DocumentState, args: &Value, layer_id: &
 
 /// 新图层原子（CreateLayer；不给 z_index ⇒ fold 自动取存活最大 +1，
 /// 组内按原子顺序自下而上排布）。
-/// 期 4 D2-1 起供预设预览的临时文档共用（pub(super) ⇒ tools 树内可见）。
 pub(super) fn create_layer_atom(
     ctx: &ToolContext<'_>,
     layer_id: &str,
@@ -376,7 +362,6 @@ pub(super) fn create_layer_atom(
 
 /// 位图对象原子（CreateObject + raster_patch；与 import_image 同形，
 /// 但这里直接落原子以便与组同属一个 changeset）。
-/// 期 4 D2-1 起供预设预览的临时文档共用（pub(super) ⇒ tools 树内可见）。
 pub(super) fn raster_patch_atom(
     ctx: &ToolContext<'_>,
     object_id: &str,
@@ -566,7 +551,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
 
 /// 减淡加深建组：curves 变体建两个带全黑蒙版的曲线层；gray 变体建
 /// 一个 50% 灰 soft_light 层。重复调用同组（按命名配方认，兼容旧格式
-/// 成品名）⇒ already_exists，不叠第二套。组层落盘只存词干名 + 配方，
 /// 显示名由界面按当前语言拼（见 [`dodge_burn_name_recipe`]）。
 pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
@@ -901,7 +885,6 @@ mod retouch_tests {
 
     /// 变异守卫（独立重算）：测试自己用引擎 blend_pixel 把烘焙字节
     /// 重新合成，与源图比对——即使工具内的自检被改成恒过，本条
-    /// 仍能抓住烘焙公式被改坏（例如 H 的 /2 被去掉 ⇒ 误差爆）。
     #[test]
     fn fs_bake_recomposites_via_engine_blend() {
         let (width, height) = (64, 48);
@@ -989,7 +972,6 @@ mod retouch_tests {
     /// P2-14：三张 FS 查表与原函数逐项相同（全 65536 项，不抽检）。
     ///
     /// 表项既然就是原函数的值，查表只是省掉重复计算；本条把"逐项相同"钉死：
-    /// 任一表项算错（索引错位、公式抄错）⇒ 本条红。`fs_bake` 的端到端测试
     /// （误差界 + 独立重算）是第二道网。
     #[test]
     fn fs_lookup_tables_match_original_functions() {

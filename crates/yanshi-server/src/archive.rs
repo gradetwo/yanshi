@@ -91,14 +91,6 @@ fn split_path(path: &str) -> (Option<String>, String) {
 
 /// **读一个 tar** ✓（与 `write_tar` 配对的 ustar 读取器 ✓，**零依赖** ✓）。
 ///
-/// **为什么必须校验校验和** ✗：工程包是用户**手上来回拷**的东西 ✓
-///（用户当初正是**手工 zip** 过一版 ✓）⇒ 损坏是**现实情况** ✓ ⇒
-/// 校验和不对就**明确拒绝** ✓，而不是"读出一堆乱码再往下走" ✗
-///（"看起来成功了、其实内容坏了" 比"读不了"糟糕得多 ✓）。
-///
-/// **只认自己写得出的东西** ✓：普通文件（`typeflag` 为 `0` 或 `\0` ✓）与目录（`5` ✓，跳过 ✓）；
-/// 遇到 **GNU 的长名 / PAX 扩展**（`L` / `x` / `g` ✓）⇒ **明确报错** ✗ ——
-/// 我们从不写它们 ✓，装作看得懂只会**静默解析错** ✗。
 pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
     let mut entries = Vec::new();
     let mut offset = 0usize;
@@ -186,8 +178,6 @@ mod tests {
 
     /// **写出来的 tar 必须能被系统 `tar` 打开** ✓ —— 这是"格式对不对"的唯一真判据 ✓。
     ///
-    /// **为什么不在 Rust 里自己解析一遍** ✗：那只是**自证** ✓ —— 我按自己的理解写 ✓ 再按自己的理解读 ✓
-    /// 两边一起错也测不出来 ✓。**用系统的 `tar`** ✓（GNU tar ✓）才是**独立**的判据 ✓。
     #[test]
     fn the_tar_we_write_is_readable_by_system_tar() {
         let dir = std::env::temp_dir().join(format!("yanshi_tar_{}", std::process::id()));

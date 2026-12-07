@@ -30,8 +30,6 @@ pub struct StrokeGeometry {
     pub points: Vec<StrokePoint>,
     /// 渲染时是否做 **Catmull-Rom 平滑** ✓（默认 **false** ✓ ⇒ 既有文档逐字节不变 ✓）。
     ///
-    /// **点序列本身不会被改写** ✓ —— 平滑只发生在**渲染时** ✓
-    /// ⇒ 日志里存的仍是原始采样 ✓、可以随时关掉 ✓、也可以以后换更好的插值 ✓。
     pub smooth: bool,
 }
 
@@ -69,15 +67,6 @@ impl StrokeGeometry {
 
 /// **按"给定色相邻范围"抖动一枚印章的颜色** ✓（真实用户 §六-13 的"破色" ✓）。
 ///
-/// **语义逐字照用户的话** ✓：**在给定色相邻范围内随机取色** ✓ ——
-/// 三通道各自独立地加上一个**有界的**偏移 ✓（幅度 = `jitter × 0.5` ✓），
-/// 偏移**有正有负** ✓ ⇒ 颜色在目标色周围**游走** ✓，而**均值仍落在目标色上** ✗（不会整体偏色 ✓）。
-///
-/// **为什么三通道独立、不做 HSV** ✓：破色的直觉是"同一管颜料里掺了一点旁边的色" ✓，
-/// 三通道小幅独立游走**就是这个效果** ✓；而 HSV 转来转去**多一堆代码** ✓、
-/// 还要处理色相环绕的边界 ✗ ⇒ **收益不值这个复杂度** ✓（记在这里，方便以后要改时知道取舍 ✓）。
-///
-/// **确定性** ✓：种子由 `(seed, index)` 派生 ✓ ⇒ 同输入同输出 ✓（D0 的要求 ✓）。
 fn jitter_color(color: [f32; 3], jitter: f32, seed: u64, index: u64) -> [f32; 3] {
     let mut rng = crate::Prng::new(seed ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let amount = jitter * 0.5;
@@ -89,19 +78,10 @@ fn jitter_color(color: [f32; 3], jitter: f32, seed: u64, index: u64) -> [f32; 3]
 }
 
 /// **平滑的细分数** ✓ —— 渲染层（`data.smooth` ✓）与工具层（`brush_stroke` 的 `smooth` ✓）
-/// 用**同一个值** ✗（两处各写一个数必然漂移 ✓）。每段曲线被细分成多少小段 ✓。
 pub const SMOOTH_SUBDIVISIONS: usize = 8;
 
 /// **可选的笔迹平滑（Catmull-Rom 重采样）** ✓ —— 默认**关闭** ✓。
 ///
-/// 为什么做成可选而不是默认 ✓：本项目的不变量是"**日志里的原子决定渲染**" ✓
-/// ⇒ 改变插值方式会**改变既有文档的观感** ✗（第 28 轮在 `oil.wasm` 上遇到过同类取舍 ✓）。
-/// 因此默认 `smooth = false` ✓ ⇒ 老文档**逐字节不变** ✓；新笔迹由调用方显式打开 ✓。
-/// **记录下来的仍然是原始采样点** ✓ —— 平滑只发生在**渲染时** ✓ ⇒ 无损 ✓、可随时关掉 ✓。
-///
-/// 这也是本架构里"**矢量**"的含义 ✓（设计 11.1 的矢量介质 ✓）：
-/// 笔迹几何存在日志里 ✓、按视图**重新栅格化** ✓ ⇒ 放大不会像位图那样糊 ✓；
-/// 而插件介质是在落笔时**烘焙像素** ✓ ⇒ 两者是**不同类**的东西 ✓。
 pub fn catmull_rom_smooth(points: &[StrokePoint], subdivisions: usize) -> Vec<StrokePoint> {
     if points.len() < 3 || subdivisions < 2 {
         return points.to_vec();
@@ -152,13 +132,7 @@ pub fn catmull_rom_smooth(points: &[StrokePoint], subdivisions: usize) -> Vec<St
 
 /// **★ 对称模式 ✗ ★**（**第 251 轮 ✓）：**画一笔 ⇒ 自动在**镜像位置**再盖一遍** ✓
 ///
-/// **∴ 为什么做在**盖章层**✗**（**而**不是改点序列／存成两个对象 ✓）★**：
 ///   ＋ **∴ 借鉴成熟软件 ✗**：**Krita／Procreate 的对称都是**工具态**✗
-///     **不写进笔迹数据** ✓ ⇒ **∴ 于是**：**撤销一笔／清画布 ⇒ 对称跟着走 ✓** ★
-///   ＋ **∴ 而**本仓盖章**只有一条路径**（它自己注明"三条路径很容易漂移 ✗ 栽过一次" ✓）
-///     ⇒ **∴ 插在这里**一处就够** ✓ ★★
-///   ＋ **∴ 代价（**如实 ✓）✗**：**镜像轴要**画布尺寸**✗ ⇒ **∴ 它必须**由调用方给**
-///     （**∴ 不能拿 `buffer.bbox()` ✗** —— **∴ 分块渲染时那只是**一块 tile** ✓）★★
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Symmetry {
     /// 关（缺省 ✓）。
@@ -248,7 +222,6 @@ impl BrushSpec {
     ///
     /// `color` 可以是 `[r, g, b, a]`（线性直通）或 `{"r": 0-255, "g": ..., "b": ..., "a": ...}`（sRGB 字节）。
     /// `color_space`（P2-9，与 `update_stroke` 的 `core.color_space` 同名）显式改写数组的解释：
-    /// `"srgb"` ⇒ 0..1 浮点数组按 sRGB 字节解释，`"linear"` ⇒ 按线性直通；不给 ⇒ 既有量级切换。
     pub fn from_value(value: &Value) -> Self {
         let mut spec = Self::default();
         if let Some(size) = value.get("size").and_then(Value::as_f64) {
@@ -308,8 +281,6 @@ impl BrushSpec {
 /// 返回值是实际产生的 stamp 数，便于可观测性与测试。
 /// 笔触的**外观参数**（设计 808 行 `advanced.appearance` 的子集）✓。
 ///
-/// 由已交付的三个模块组成 ✓（曲线 / 动力学 / 纹理 ✓），并在这里接进盖章路径 ✓。
-/// **没有任何 appearance 时**整条路径与接线前**逐字节一致** ✓ —— 由回归测试守住 ✓
 /// （`no_appearance_is_byte_identical_to_the_previous_path`）。
 #[derive(Debug, Clone, Default)]
 pub struct StrokeAppearance {
@@ -356,9 +327,6 @@ impl StrokeAppearance {
 
 /// **统一**的笔触盖章路径 ✓：可选外观参数（曲线/动力学/纹理）+ 可选选区覆盖度 ✓。
 ///
-/// 之所以只保留一条路径：此前"整段盖章"与"增量盖章"存在语义差异 ✓，
-/// 加上选区裁剪需要另一条分支 ✓，三条路径很容易漂移 ✓（本会话已因此栽过一次 ✓）。
-/// 现在渲染侧统一走这里 ✓，`appearance = None` 且 `coverage = None` 时行为与旧路径**逐字节一致** ✓。
 pub fn stamp_stroke_configured(
     buffer: &mut Buffer,
     brush: &BrushSpec,
@@ -590,17 +558,7 @@ pub fn stamp_stroke_incremental(
 }
 
 /// 把预先生成的采样盖章到缓冲（抖动序号从 0 起，与一次性整段一致）。
-/// **把底图像素喂进引擎的 surface**（第 242 轮）：**两端共用这一处** ✓。
 ///
-/// **为什么要抽出来**：这段循环原先有**两份**（服务端 `tools.rs` 与内核 `brush.rs` ✓）
-/// ⇒ 而"两份实现必然漂移"是本项目记录过的**头号病** ✓。搬到这里 ⇒ 两端都调它 ✓。
-///
-/// **做法与原先逐字一致** ✓：
-/// - 按 **64×64** 的 tile 取块（`tile_request_start` / `tile_request_end` ✓）；
-/// - 只写落在 `region` 内的像素 ✓；
-/// - **RGBA8 ⇒ fix15**：`u16::from(byte) << 7`（与读回的 `>> 7` 对称 ✓）。
-///
-/// **尺寸不符就不写** ✗：宁可"这次没有底图" ✓，也不要**错位**地抹 ✓。
 pub fn feed_base(
     surface: &mut hokusai::tile_mem::MemSurface,
     x0: i32,
@@ -647,17 +605,12 @@ pub fn feed_base(
 
 /// **这支笔刷是不是纯橡皮**（Y26-001 路线 B）：`eraser` 恒为 1 且无输入曲线，
 /// 且 smudge / colorize / posterize 三臂都不拾取画布色 —— 此时引擎对每枚 dab
-/// 的净效果是纯粹的 alpha 缩放（`color_a = 0` ⇒ 两条引擎分支都只乘 `opa_b`），
 /// 落笔 surface 与喂入的底图之间只有 alpha 在变，擦除系数 `s = 1 - surf_a/base_a`
-/// 才可干净地算出来。混色臂一旦活动，surface 就是颜色混合物，s 算不干净 ⇒
 /// 不走擦除路（保持老行为：喂底图、source-over 提交，擦除被稀释但不丢色）。
 /// `particules_eraser`（eraser 0 + pressure 输入）与 `Eraser.myb`（smudge 1.0）都不满足。
 /// lock_alpha 不排除：`color_a = 0` 时引擎跳过 lock_alpha 分支（`brushmodes.rs:282`），
 /// 它对纯橡皮是惰性的。
 ///
-/// **判定只有这一处** ✗（原在 `yanshi-server/src/tools.rs` ✓；**收拢进 `yanshi-render`** ⇒
-/// 服务端与服务端 wasm 门面共用同一把尺子 ✗ —— **∴ 否则本地判「纯橡皮」、服务端判「非纯橡皮」**
-/// 就会分叉 ✓，正是本仓库最反对的「两份实现必然漂移」✓）。
 pub fn brush_is_pure_eraser(brush: &hokusai::Brush) -> bool {
     let eraser = brush.get(hokusai::BrushSetting::Eraser);
     if eraser.base_value < 1.0 || !eraser.inputs.is_empty() {
@@ -832,12 +785,6 @@ pub fn smudge_dab(
 
 /// **★★★ 印章热循环的**累计纳秒**✗ ★★★**（**第 246 轮 ✓；用户裁定「先量笔触占比」✓）
 ///
-/// **∴ 为什么要它 ✗**：**探针里的 `印章累计` **只数个数**✗ 不记时间** ✓
-///   ⇒ **∴ 于是**：**"一笔 50 ms 里**落笔占多少**"**答不上来** ✓
-///     ＋ **∴ 而**那**正是**用户裁定要的那个分母／分子** ✓ ★★
-///
-/// **∴ 门控 ✗**：**只在 `YANSHI_RENDER_PROBE` 开着时**读时钟**✓
-///   ＋ **∴ 而**环境变量**每进程读一次**（`OnceLock` ✓）⇒ **∴ 生产路**零开销** ✓ ★
 static STAMP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// **∴ 探针开着吗 ✗**（**∴ 只读一次环境 ✓）★
@@ -860,10 +807,6 @@ pub fn reset_stamps_ns() {
 
 /// **★ 印章计时的**守卫**✗ ★**（**∴ 离开作用域即累加 ✓）**（**第 246 轮 ✓）
 ///
-/// **∴ 为什么用守卫 ✗**（**∴ 而**不是在 `drawn` 前手写一遍 ✓）★**：
-///   **∴ 那三个函数**都有多处 `return` 与 `continue`**✗
-///     ⇒ **∴ 手写**迟早漏一处**✗（**∴ 而**漏了**不会报错 ✗ 只会**少算时间** ✓）★★
-///       ＋ **∴ 所以**：**让 `Drop` 负责**✗ ⇒ **∴ 每条出口**都被算上** ✓ ★★
 struct StampTimer(Option<crate::probe::ProbeClock>);
 
 impl Drop for StampTimer {
@@ -885,20 +828,14 @@ fn note_stamp_time(started: crate::probe::ProbeClock) {
 
 /// **把一行 dab 盖到缓冲区上**（服务端与服务端预览共用 ✓；参数与语义保持原样 ✓）。
 ///
-/// **∴ 注 ✗**：**第 246 轮**把上面的印章计时设施插在了这里**✗
-///   ⇒ **∴ 于是**它的**原注释一度被吃掉**✓（**∴ 缺文档 ⇒ `missing_docs` 警告 ✓）⇒ **∴ 已补回** ✓ ★
 pub fn stamp_samples(buffer: &mut Buffer, brush: &BrushSpec, stamps: &[(f64, f64, f64)]) -> usize {
     stamp_samples_from(buffer, brush, stamps, 0)
 }
 
 /// 与 [`stamp_samples_from`] 相同，但按**选区覆盖度**衰减每个印章的强度 ✓。
 ///
-/// 这是"选区约束落笔"（路线 A）的落地方式：**把覆盖度折进印章本身** ✓，
-/// 因此**从不触碰选区外的像素** ✓ —— 既不改写已有内容 ✓，也与渲染是整幅还是分次（脏区）无关 ✓✓
-/// （上一轮用"事后还原绘制前像素"的写法在分次渲染下会把已有内容抹掉 ✗，原因见
 /// `docs/design/implementation-notes.md`）。
 ///
-/// `coverage(x, y)` 按**文档坐标**给出 0..1；覆盖度 ≤ 0 的印章**直接跳过** ✓。
 pub fn stamp_samples_clipped(
     buffer: &mut Buffer,
     brush: &BrushSpec,
@@ -1145,7 +1082,6 @@ pub fn stamp_samples_from(
 /// 遍历一个圆形笔刷印章覆盖到的像素，回调 `(local_x, local_y, coverage)`。
 ///
 /// `draw_stamp`（画）与 `erase_stamp`（擦）必须**共用同一套衰减数学** ——
-/// 否则橡皮与画笔的形状会不一致，而且两份实现会各自漂移 ✓。
 ///
 /// 注意：当前热路径已切换到 DabCache 掩膜（[`stamp_mask_cached`]），此函数保留
 /// 作为数学定义的参考实现（`compute_dab_mask` 的注释以它为准），暂不删除。
@@ -1219,8 +1155,6 @@ fn for_each_covered_pixel(
 
 /// 擦除印章：按覆盖度**扣除 alpha**（预乘语义下的 destination-out）。
 ///
-/// 预乘 RGBA 下「擦除」= 四通道同乘 `(1 - coverage × strength)` ✓ ——
-/// 颜色随之等比缩小，因此不会留下颜色残留 ✓。
 pub fn erase_stamp(
     buffer: &mut Buffer,
     center_x: f64,
@@ -1242,8 +1176,6 @@ pub fn erase_stamp(
 
 /// 与 [`erase_stamp`] 相同，但**逐像素**乘以选区覆盖度 ✓ —— 选区外一个像素都不擦 ✓。
 ///
-/// 为什么擦除也要受约束：不受约束时，选区激活期间擦除会擦掉选区**外**的内容 ✓ ——
-/// 那是**数据丢失** ✓，而不是功能缺失 ✓。
 #[allow(clippy::too_many_arguments)]
 pub fn erase_stamp_clipped(
     buffer: &mut Buffer,
@@ -1316,10 +1248,6 @@ pub(crate) fn erase_stamp_clipped_with_pressure(
 
 /// 与 [`draw_stamp`] 相同，但**逐像素**乘以选区覆盖度 ✓。
 ///
-/// 为什么必须逐像素：按"印章中心"取覆盖度时 ✓，中心落在选区内、
-/// 半径却伸到选区外的印章仍会把墨画到外面 ✗（实测越界 160 个像素，
-/// 全部集中在 x=37..39 与 88 一带 ✓ = 笔刷半径外溢 ✓）。
-/// 逐像素施加后，**选区外一个像素都不会被写到** ✓✓。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_stamp_clipped(
     buffer: &mut Buffer,
@@ -1491,13 +1419,6 @@ mod dab_quantisation_impact {
 
 /// **★ 组件级 A/B：掩膜缓存的收益 ✗ ★**（**第 731 轮 ✓）
 ///
-/// **∴ 为什么单测它 ✗**（**而不是端到端 ✓）：
-///   **∴ 端到端的加速比**还取决于**掩膜计算在整条盖章管线里的占比** ✓
-///     ＋ **∴ 而那**是**补丁作者自己声明的限定**（**「**端到端加速取决于盖章管线占比**」✓）★
-///       ＋ **∴ 所以**：**本基准**只量**掩膜这一层**✗ ⇒ **∴ 从而**给出**上界** ✓
-///         ＋ **∴ 而**端到端**必须**另量** ✓（**∴ 如实 ✓）★
-///
-/// **∴ 用法 ✗**：`cargo test -p yanshi-render --release -- --ignored --nocapture dab_cache_ab`
 #[cfg(test)]
 mod dab_cache_ab {
     use super::*;
@@ -1529,24 +1450,6 @@ mod dab_cache_ab {
 
 /// **★★★ 不变量判据：`clear()` 之后一切状态必须**等价于新建** ✗ ★★★**（**第 742 轮 ✓）
 ///
-/// **∴ 为什么需要它 ✗**（**第 739–741 轮用同一套方法查外部补丁换来的 ✓）★**：
-///   **∴ 背景 ✗**：`DabCache` **有 **11 个状态字段**✗ 而**变更点**散布在 6 个方法里** ✓
-///     ＋ **∴ 而**第 741 轮在 `Tile` 上**正好抓到**一个**同类缺陷**✗
-///       （**∴ `write_row_f32` **漏更新** `maybe_opaque` ✓）★
-///         ＋ **∴ 所以**：**同一个模式**值得**在 `DabCache` 上**再查一遍** ✓ ★
-///   **∴ 本轮查的结果 ✗**（**否定结果，如实记录 ✓）★**：
-///     **∴ `clear()` **已经**在末尾调用 `self.end_stroke()`**✗（**第 1872 行 ✓）
-///       ＋ **∴ 而** `end_stroke()` **重置** `pressure_len`／`pressure_pos`／`pressure_mode`** ✓
-///         ＋ **∴ 所以**：**压力状态**不会**跨 `clear()` 残留** ✗ ⇒ **∴ 没有**缺陷** ✓ ★
-///           ＋ **∴ 而** `pressure_window` **的**数据**没有清**✗ 但**无害**✗ ★**：
-///             **∴ 因为** `pressure_len == 0` **⇒ **∴ 窗口「**未满」**⇒ **∴ `note_pressure` **不判定** ✓ ★
-///
-/// **∴ 本判据守什么 ✗**：**若**将来有人在 `clear()` 里**删掉** `end_stroke()`**✗
-///   ＋ **∴ 或**新增一个状态字段却忘了在 `clear()` 里重置**✗
-///     ＋ **⇒ 本判据**必红** ✓ ★
-///
-/// **∴ 变异检验（**已做 ✓）✗**：**删掉** `clear()` 里的 `self.end_stroke();`
-///   ⇒ **∴ 本判据**必红**（**∴ 压力状态残留 ✓）★
 #[cfg(test)]
 mod dab_cache_invariants {
     use super::*;
@@ -1847,17 +1750,6 @@ mod tests {
 
     /// **★★★ 对称模式 ✗ 判据（**第 251 轮 ✓）★★★**
     ///
-    /// **∴ 判什么 ✗**：**垂直对称盖一笔 ⇒ 画布**左右两半逐位相等** ✓
-    ///   ＋ **∴ 且**先要一个**有效样本**✗（**盖上了几个章 ＋ 画布上有像素 ✓）——
-    ///     **∴ 否则**一张**全黑/全空**的图**天然满足镜像相等** ✗ ⇒ **∴ 判据会假绿** ✓ ★★
-    ///   ＋ **∴ 对照 ✗**：**关掉对称 ⇒ **左右不该相等** ✓（**∴ 排除"恒真" ✓）★★
-    ///
-    /// **∴ 为什么用**整数坐标**✗**：**镜像 `宽 − x` 在整数点上**精确**✗
-    ///   ＋ **∴ 而**f32 的分数部分在非整数点上**可能有末位差** ✓
-    ///     ⇒ **∴ 这条判据要的是"**逐位相等**"✗ 所以取整数点** ✓（**如实 ✓）★
-    ///
-    /// **∴ 变异（**能红的根据 ✓）✗**：**去掉镜像展开**（**或把轴写成 `宽−1−x` ✓）
-    ///   ⇒ **∴ 本判据**必红** ✓ ★★
     #[test]
     fn vertical_symmetry_mirrors_pixels_exactly() {
         let (w, h) = (64u32, 48u32);
@@ -1942,9 +1834,6 @@ mod tests {
 }
 
 /// **`size_curve` 必须沿笔迹塑形，而不是被压力塌缩** ✓ —— 子 agent 报的 #8：
-/// 用文档推荐的 `points: [[x, y], …]` 形式（每点压力默认 1.0 ✓）时，
-/// 曲线被采样在 `curve(1)` ✗ ⇒ 写了锥形曲线却画出**等宽**色带 ✓
-/// （实测：40px 笔刷 + `size_curve: [[0,1],[0.5,0.5],[1,0.1]]` 得到均匀 4px ✗）。
 #[test]
 fn size_curve_shapes_the_stroke_along_its_progress() {
     use crate::buffer::Buffer;
@@ -2058,8 +1947,6 @@ fn flow_curve_fades_alpha_along_progress() {
 }
 
 /// **加上 `appearance` 不能静默改变几何** ✓ —— 子 agent 报的 #9：
-/// 同一组带压力斜坡的点 ✓，不带 appearance 时 38→14px 会收细 ✓，
-/// 而**只加一个纹理**之后就变成 38→38px ✗（压力响应被静默关掉 ✓）。
 #[test]
 fn an_appearance_does_not_disable_the_pressure_response() {
     use crate::buffer::Buffer;
@@ -2122,7 +2009,6 @@ mod smoothing_tests {
     }
 
     /// **端点必须原样保留** ✓ —— 平滑只该影响中间 ✓，
-    /// 否则笔迹会在起止处"缩进去" ✓（用户能一眼看出来 ✓）。
     #[test]
     fn smoothing_keeps_the_endpoints_exactly() {
         let points = vec![
@@ -2153,8 +2039,6 @@ mod smoothing_tests {
     }
 
     /// **平滑要真的把折角"削圆"** ✓ —— 否则这个开关等于没做事 ✓。
-    /// 用一个直角折线：原始折线在拐点处到达 (10,10) ✓，平滑路径应当**低于**它 ✓（切角 ✓），
-    /// 但仍**高于**两端连线 ✓（不能塌成直线 ✓）。
     #[test]
     fn smoothing_rounds_a_sharp_corner_without_flattening_it() {
         let points = vec![point(0.0, 0.0), point(10.0, 10.0), point(20.0, 0.0)];
@@ -2198,7 +2082,6 @@ mod smoothing_tests {
     }
 
     /// **"平滑"的定义要落到可量的东西上** ✓：把每段的**方向变化**加起来 ✓，
-    /// 平滑后的总转角必须**明显更小** ✓（折线在每个采样点都会拐一下 ✓，样条则连续 ✓）。
     #[test]
     fn smoothing_reduces_the_total_turning() {
         let zigzag: Vec<StrokePoint> = (0..=12)

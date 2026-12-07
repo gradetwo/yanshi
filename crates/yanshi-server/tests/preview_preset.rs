@@ -14,7 +14,6 @@ use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
-/// **⇒ 为什么** ✗：`/tmp` 是 **1.9 GB tmpfs** ✓ ⇒ 漏删会把 `bash` 都撑死 ✗
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -185,7 +184,6 @@ fn preview_preset_render_returns_image_and_cleans_up() {
 
 /// 代理尺度一致性：原生即 ≤ max_edge 的小图，preview 渲染（png）与
 /// 真 apply 后整幅渲染逐像素相等——守“同一份展开 + 同一份落成”；
-/// 展开器或落成循环被复制改坏一处 ⇒ 本条红。
 #[test]
 fn preview_preset_render_matches_apply_at_proxy_scale() {
     let root = temp_dir("match");

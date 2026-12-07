@@ -7,7 +7,6 @@ use yanshi_raw::frame::RecordContext;
 use yanshi_raw::{decode_bytes, develop, record_context, CfaGrid, CfaPattern, DevelopOptions};
 
 /// 中性场景的夹具：马赛克逐通道 DN 与 AsShotNeutral [0.58, 1, 0.72] 成比例
-/// （k=50 ⇒ R/G/B 位 DN = 512 + [29, 50, 36]，整数精确成比例），
 /// 展开后应为中性常数 v = 50/15871。把马赛克写成跨通道常数不是中性场景
 /// （链会正确地渲染成一个非中性色——第一版测试在此被实测纠正过）。
 fn neutral_fixture() -> SyntheticDng {

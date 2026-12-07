@@ -178,16 +178,7 @@ pub struct RenderedPreview {
     pub tiles: usize,
     /// **★ 显示空间 u8 RGBA（**行主序 ✓）✗ ★**（**第 528 轮 ✓；目标第 11 条 ✓）
     ///
-    /// **∴ 为什么必须带上它 ✗**：**它**在 `Document::render_region` 里**本来就在手**✗
-    ///   （**紧挨着 `encode_png(…, &rendered.rgba8)` ✓）
     ///   ＋ **∴ 而**原来**返回时把它丢了** ✓
-    ///     ⇒ **∴ 于是**：**`read_render_region` 为了拿像素做缩略图**✗
-    ///       **又调了一次 `render_region_raw_active`** ✓
-    ///         ⇒ **★ 实测：一个带图请求把 4K 区域**渲染了 2 次**** ✓
-    ///           ＋ **∴ 而** `png_ms ≈ 1012 ms` ＝ **那第 2 次** ✓（**占该请求 ~47% ✓）★
-    /// **∴ 为什么是 `Option` ✗**：**另外 4 个构造点**手上没有像素** ✓
-    ///   ⇒ **∴ 填 `None` ⇒ **∴ 不改变它们的语义** ✓
-    ///     ＋ **∴ 且** `#[serde(skip)]` ⇒ **∴ 它**不进 JSON**（**∴ 不污染对外契约 ✓）★
     #[serde(skip)]
     pub rgba8: Option<Vec<u8>>,
     /// 缩略图类型（缩略图预览时填写）。
@@ -202,11 +193,6 @@ pub struct RenderedPreview {
 
 /// **文档预览自"已知基座"以来累积的脏区** ✓（冷启动复用专题）。
 ///
-/// 为什么要三态、而不是原来那个 `Option<Bbox>` ✗：`None` 原来**同时**表示两件相反的事 ✓——
-/// ① "冷启动，不知道哪里变了" ⇒ 必须整幅 ✗；② "刚刚整幅渲染过，没有残留脏区" ✓。
-/// 于是**刚渲染完紧接着又被要求渲染**时 ✓，`None` 会让它**再整幅渲染一遍** ✗
-///（复用持久化像素时这是致命的 ✓：一次打开就退化成整幅 ✗）。
-/// 三态把这两件事分开 ✓：只有 [`PreviewDirty::Unknown`] 才允许退回整幅 ✓。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PreviewDirty {
     /// 冷启动/求值起点跳变 ⇒ 不知道哪里变过 ⇒ 只能整幅渲染。
@@ -220,7 +206,6 @@ enum PreviewDirty {
 impl PreviewDirty {
     /// **累积**（提交路径与冷启动基座共用同一套语义 ✓）。
     ///
-    /// `Unknown` 会**吸收**一切 ✓（保守方向）——这正是"不确定就整幅"的落点 ✓。
     fn merged(self, other: Self) -> Self {
         match (self, other) {
             (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
@@ -232,15 +217,12 @@ impl PreviewDirty {
 }
 
 /// 把 dirty 规划结果折算成预览脏区（与提交路径此前的口径**逐字一致** ✓）。
-/// 预览落后超过这个步数时，[`Document::dirty_since`] 不再逐原子扫描（第 191 轮）。
 ///
 /// 判据：`dirty_since_returns_unknown_when_preview_is_far_behind` ——
-/// 删掉用它的那个 `if` ⇒ 该测试红。
 pub(crate) const DIRTY_SCAN_LIMIT: u64 = 64;
 
 /// **只在测试里存在的扫描步数计数器**（第 192 轮）。
 ///
-/// **为什么需要它**：判据要能区分"走上限早退"与"走满扫描" ✓。
 /// 只看返回值不行 —— 样本在没有上限时也会返回 `Unknown` ✓（第 191 轮实测 ✓）。
 #[cfg(test)]
 pub(crate) static DIRTY_SCAN_STEPS: std::sync::atomic::AtomicUsize =
@@ -260,13 +242,6 @@ pub(crate) fn dirty_scan_steps() -> usize {
 
 /// **该原子**确定不会改变任何像素**吗** ✓（第 223 轮 ✓）—— **保守白名单** ✓。
 ///
-/// **为什么要它** ✗：`planned_preview_dirty` 只见 `DirtyKind::Structure` ＋ 无 bbox ✓
-/// ⇒ **一律判 `Unknown` ⇒ 整幅重渲** ✗ ⇒ **实测"8K 新建空层"的 `preview_ms` ＝ 11093.968 ms** ✗✓
-///（**而建空层只改元数据 ✓，像素一个都没动 ✓**）。
-///
-/// **为什么用白名单而非新 `DirtyKind` 细分** ✓：细分要**每个原子**显式声明"是否影响像素" ✗
-/// ⇒ **漏标即撒谎** ✗；**白名单只列**确定安全**者 ✓ ⇒ **默认仍重渲** ✓
-/// ⇒ **∴ 收益是"省掉确定可省的" ✓，而**正确性不依赖它**** ✓✓。
 fn atom_cannot_change_pixels(kind: yanshi_core::atom::AtomKind) -> bool {
     use yanshi_core::atom::AtomKind;
     matches!(
@@ -276,13 +251,9 @@ fn atom_cannot_change_pixels(kind: yanshi_core::atom::AtomKind) -> bool {
 }
 
 /// **变更后预览的长边上限** ✓（P-01 M1 ✓）：每次变更后的文档级预览改为降采样渲染 ✓，
-/// 长边不超过这个值 ✓（查看器与精修流本来就看这个尺寸 ✓）；全幅只在导出／像素读数时算 ✓。
-/// 取样步长是 2 的幂（期 4 的 `lod`）⇒ 实际长边取 `≤ 1600` 的最大档位（如 6064 → 1516）✓。
 pub(crate) const PREVIEW_MAX_EDGE: u32 = 1600;
 
 /// **预览降采样档位** ✓（P-01 M1 ✓）：满足 `ceil(长边 / 2^lod) ≤ PREVIEW_MAX_EDGE`
-/// 的最小 `lod`，上 cap 3（`render_region_with_lod` 的上限 ✓）。
-/// 小区域／小画布 → 0（与今天全分辨率行为一致 ✓）。
 pub(crate) fn preview_lod_for(bbox: Bbox) -> u32 {
     let longest = bbox.w.max(bbox.h).max(0.0);
     let mut lod = 0u32;
@@ -360,102 +331,51 @@ pub struct Document {
     /// 最近一次任意渲染结果（可能只是 dirty 区域，10.1 `preview` 用它）。
     last_render_blob: Option<BlobHash>,
     /// **★ 整幅缓存命中次数 ✗ ★**（第 796 轮 ✓；**目标第 4 条 ✓**）：
-    ///   **∴ 为什么要它 ✗**：**`full_frame_render` 命中时**根本不进渲染器 ✗**
-    ///   ⇒ **∴ 于是** **tile 级 `below_reused`／`above_reused`** 在那条路上**永远为假 ✓**
-    ///   ⇒ **∴ 这个计数**才是**用户实际走的快路径**的指标 ✓**（**∴ 判据**要用它 ✓）**。
     full_frame_hits: u64,
     /// **★ 打开时从磁盘**读入**的原子数（2026-10-15 ✓；待办 ① 的判据要它 ✓）★**
-    ///   **为什么** ✗：判据要断言"打开**读了什么**"而不是"花了多久" ✓
-    ///   （时间／内存都易抖 ✗ ⇒ 那种断言在 CI 与本机之间不可比 ✓，见 §49 之补 ✓）。
-    ///   **有了它** ✓：让"加载走**快照 ＋ 尾巴**"之后这个数**自然变小** ✓；
-    ///   **变异**（退化成全量读）⇒ 它变大 ⇒ 判据**红** ✓ —— 这就是这条读数的用处 ✓。
-    ///   **写入点** ✓：`Workspace::open_document_inner` 构造完 `Document` 后写一次 ✓
-    ///   （款式照 `open_ms` ✓：**只在真加载那条路上写** ✓）。
     atoms_read_on_open: u64,
     /// 文档级缩略图（覆盖整幅画布），6.2/7.3「打开即图片」用它。
     document_thumbnail: Option<BlobHash>,
     /// 上述缩略图对应的 seq（用于判定是否已落后于 HEAD）。
     document_thumbnail_seq: Seq,
     /// **★★★ 第 247 轮：**这份文档的预览是否**已经推迟过一次**✗ ★★★**
-    ///   ＋ **∴ 它解决什么 ✗**（**判据 `tool-preview-defer.mjs` 的两段 ✓）**：
-    ///     **∴ ① 首次读 ⇒ **不许阻塞**✗ ⇒ **∴ 只报 `pending` ＋ 起一次推迟** ✓；
-    ///       ＋ **∴ ② 之后的读 ⇒ **必须能拿到图**（**"慢的仍然要算" ✓）**
-    ///         ⇒ **∴ 就地材料化 ⇒ **∴ 这**需要知道"是不是首次"** ✓ ★★
-    ///   ＋ **∴ 为什么放在文档上 ✗**：**"首次"是**每份文档**的属性**✗
-    ///     ＋ **∴ 而**它**不进任何响应**✗ ⇒ **∴ 只影响服务端的两条分支** ✓ ★
     preview_deferred: bool,
     /// **缓存文档级缩略图的像素** ✓（性能专题，第 1040 轮）。
     ///
-    /// 增量预览必须拿得到"上一版像素" ✓：只重新渲染变过的区域，再把它刷进对应块 ✓；
-    /// 若每次都从 `Thumb::new` 开始 ✗，未刷新的块就会是空白 ✗。256² RGBA ＝ 256KB/文档 ✓。
     document_thumb: Option<Thumb>,
     /// **自"已知基座"以来累积的文档脏区** ✓（`Unknown` ＝ 需要整幅重算 ✓）。
     preview_dirty: PreviewDirty,
     /// **持久化的整幅渲染** ✓（磁盘 `render.png` 且尺寸 == 画布 ✓）—— 它可以在
-    /// `seq == HEAD` 时**直接充当"整幅区域渲染"的结果** ✓，不必重算 ✗（冷启动复用专题）。
     ///
-    /// **必须是整幅** ✗：`render.png` 也可能是 256² 缩略图 ✓ ⇒ 那种只能做增量预览的像素基座 ✓，
     /// 绝不能拿去回答"给我整幅 3840×2160" ✗（那会把 256² 的图当成整幅返回 ✓ —— 分辨率都不对 ✗）。
     full_frame_render: Option<BlobHash>,
     /// 上述整幅渲染对应的 seq（**与 HEAD 比对**，落后就不许当缓存用 ✗）。
     full_frame_render_seq: Seq,
     /// **真正整幅渲染画布的次数** ✓（判据用语义计数 ✓，不看墙钟 ✗）。
     ///
-    /// 复用持久化像素的全部价值就是让它**保持 0** ✓ ⇒ 一旦有人把某条路径改回整幅 ✗，
-    /// 判据立刻变红 ✓，不需要在慢机器上等 140 秒 ✗。
     full_canvas_renders: usize,
     /// **钉住的 blob** ✓（第 301 轮 ✓，A① 的收尾 ✓）：任何自动回收路径都**不许删**这些 ✓。
     ///
-    /// **为什么需要** ✗（用**调用栈**实测定位 ✓）：
-    /// 参考图是**用 `render_region` 产出**的 ✓ ⇒ 它天然落在"预览缓存"的管理范围里 ✓
-    /// ⇒ `evict_replaced_previews` 在**下一次渲染**时会把"被替换掉的旧预览"删掉 ✗
-    /// ⇒ 而那个旧预览**已经被用户设成参考图** ✓ ⇒ **∴ 参考图从磁盘消失** ✓✓
     /// （调用栈：`write_fill_region` → `finish_mutation` → `render_region` →
-    ///   `evict_replaced_previews` → `FsBlobStore::remove` ✓）。
-    /// ⇒ 症状正是"设了参考图 ✓、过一会儿就没了 ✗" —— **数据丢失**一类 ✓。
-    /// **谁填**：服务端在偏好变化时同步 ✓（参考图是**工作区级**的 ✓ ⇒ 每个文档都要记 ✓）。
     pinned_blobs: std::collections::BTreeSet<yanshi_core::BlobHash>,
     /// **文档级预览渲染**（`render_document_preview` 真正渲染了像素）的次数 ✓（判据用语义计数 ✓）。
     ///
-    /// **为什么单列一个计数** ✗：`full_canvas_renders` 只在"整幅"时 +1 ✓ ⇒ 暖文档上
-    /// `render_document_preview` 只重渲染**缩略图块**（远小于整幅 ✓）⇒ 它**数不到** ✗。
-    /// 而外部 4K/8K 报告指认的固定开销正是"提交收尾同步跑一次文档级预览" ✓ ——
-    /// 判据需要能看见"这一笔到底有没有跑那一次" ✓，且**与画布面积、与墙钟都无关** ✓
-    ///（暖文档上的那一次是块渲染 ✓，冷文档上的那一次是整幅 ✓，两者都该被数到 ✓）。
     document_preview_renders: usize,
     /// **缩略图**渲染次数 ✓（第 66 轮 ✓，**纯观测** ✓）。
     ///
-    /// **为什么要它** ✗：保存点**无条件**调 `document.thumbnail(Doc256)` ✓，
-    /// 而那次调用会**自己整幅渲染一遍** ✗ ⇒ 实测 **+1241 ms**（4K ✓）／8K 更大 ✓
-    /// ⇒ **∴ 它违反本目标第 3 条**："**缩略图按需生成**" ✓。
-    /// **∴ 要靠它做判据** ✓：**重复保存时该计数不得增长** ✓（**变异**：去掉跳过去掉 ⇒ 计数增长 ⇒ 判据红 ✓）。
     document_thumbnail_renders: usize,
     /// **本次打开花了多少毫秒** ✓（第 71 轮 ✓）—— **回应真实用户报的"可观测性缺口"** ✗：
-    /// 15MB 文档冷加载实测 **2.2 s** ✓，而 `timings.total_ms` 只有 **1.7 ms** ✗
     /// ⇒ **∴ 因为加载发生在**工具开始之前**✗** ⇒ **∴ 物理上装不进 `total_ms`** ✓
-    /// ⇒ **∴ 它必须是一个独立读数** ✓（"**上一次打开花了多少**" ✓）。
     open_ms: u64,
     /// **最近一份缩略图缓存槽** ✓（不管哪一级 ✓）—— 每次写缩略图都要淘汰它替换掉的那份 ✓。
     ///
-    /// **为什么需要它** ✓：真实工作区实测 **2161 个 blob 里 1912 个是孤儿、共 1.07 GB（约 95%）** ✗，
-    /// 主源正是**每次提交都生成一份缩略图、写了新的却没删旧的** ✓ ——
-    /// 我第一版只给"文档级缩略图"做了淘汰 ✗ ⇒ 别的级别照旧泄漏 ✓（测试用"渲染多轮后数一数"当场抓住 ✓）。
     last_thumb_blob: Option<BlobHash>,
     /// **区域字节缓存** ✓（设计 §8.4 的 RegionBlock ✓）—— 命中时直接给已量化的 u8 ✓。
     ///
-    /// 实测动机 ✓：512² 区域命中时，仅"f16 线性 → u8 显示空间"的重量化就要 **18.9ms／72ns 每像素** ✗，
-    /// 而**零层纯管线**已占 30.5ms ✗（约七成 ✓，内容每层只加 1.3ms ✓）。
-    /// 设计 §6.1 说"内存 tile 用 f16 线性 ✓，**持久缓存与网络传输用 u8（显示空间）**" ✓
-    /// ⇒ 命中就该给字节 ✓，不必重量化 ✓。
     region_cache: yanshi_render::region_block::RegionBlockCache,
     /// **最近一次渲染里"被跳过的东西"** ✓（工程包体积专题 ✓）。
     ///
-    /// **为什么必须记** ✗：渲染器现在**不因为缺一个 blob 就整幅失败** ✓（`render.rs` 的
-    /// `Primitive::RasterPatch` ✓：跳过 + 记 `RenderStats::unsupported` ✓）——
-    /// 但**裸像素那条出口**（`render_region_raw` ✓，`patch` / `export_png` 都走它 ✓）
     /// 的返回类型是个三元组 ✓，**没有地方带告警** ✗ ⇒ 跳过就会变成**静默的不完整画面** ✗
-    /// —— 那正是不能接受的那一种 ✓。⇒ 把告警**挂在文档上** ✓，
-    /// 裸像素出口的调用方渲染完读一次即可 ✓（[`Document::last_render_warnings`] ✓）。
     last_render_warnings: Vec<String>,
     /// **最近一次渲染里缺失的本体 blob 哈希**（期 2 块 3，P2-11）。
     ///
@@ -464,50 +384,21 @@ pub struct Document {
     /// 靠它判定「缺的是本体还是派生」，不解析告警文本。
     last_missing_blobs: Vec<String>,
     /// **★ 最近一次渲染的 below tile 账目 ✗ ★**（第 2 轮 ✓；**纯观测 ✓）：
-    /// `(想要几格, 缓存里已有几格, 实际用上几格)` ✓。
     ///
-    /// **∴ 为什么要它 ✗**：**"**命中 ✓／"未命中 ✓"**说不清**"**差几格 ✓"**✗
-    ///   ⇒ **∴ 而**"**部分复用**"要修的**正是那个差 ✓ ⇒ **∴ 先把差**量出来 ✓**** ✓✓
-    /// **∴ 不撒谎 ✗**：**每次**渲染都**覆盖**它 ✗**（**不保留旧值 ✓）**
-    ///   ⇒ **∴ 于是**读它的人**不会**看到**上一次的数 ✓**** ✓✓
-    /// **★ 最近一次 below 账目的**原子快照** ✗ ★**（第 24 轮 ✓）：
-    /// `(想要, 已有, 用上, 缺)` —— **∴ 四个数**必须**来自**同一次渲染**✗
-    ///   ⇒ **∴ 于是**：**读的人**不会**看到"**三数来自不同渲染 ✓"的混合 ✓**** ✓✓
-    /// **∴ 为什么把 `missing` 也放进来 ✗**：**实测**（**第 15／16 轮 ✓）出现
-    ///   `available=10 < wanted=16` **而** `missing=0`**✗ ⇒ **∴ 追查发现**
-    ///   **`missing`**根本**没被暴露**✗ ⇒ **∴ 脚本**读 `?? 0` ⇒ **∴ 恒 0 ✓
-    ///     ⇒ **★ 所以**：**"**矛盾 ✓"**是**我自己造的假象 ✓ ★**** ✓✓
     last_below_tiles: (usize, usize, usize, usize),
     /// **打开这一份文档时重放回来的位图数** ✓（`export_project` 省掉的那些 ✓）。
     ///
-    /// **为什么记在文档上** ✓：补的动作发生在 `Workspace::open_document` ✓，
-    /// 而 `import_project` 要把"补了几条"写进响应 ✓ ⇒ 记在这里，两边不必各算一遍 ✓。
     replayed_blobs: usize,
     /// **打开这一份文档时"**补不回来**"的位图数 ✗**（第 942 轮 ✓；**修静默丢弃 ✓）：
-    ///   **∴ 为什么必须记 ✗**：**补回时**要**比对哈希 ✗**（`service.rs:2179` ✓）——
-    ///     **∴ 不符就**不写**✗（**对的：绝不把另一张图塞进那个哈希 ✓）**；
-    ///     **∴ 而**那条**只在**导出侧**被计入 `kept_mismatch` ✗**
-    ///       ⇒ **∴ 导入侧**原来**一声不响 ✗** ⇒ **∴ 从导入者视角**这**不可见 ✓**
-    ///         ⇒ **∴ 于是**：**用户**只会看到"**少了一笔**"**✗，**而**不知道**为什么 ✓**** ✓✓
-    ///   **∴ 现在**：**它**在这里计数 ✗** ⇒ **∴ `import_project`** 把它**写进响应 ✓**
-    ///     ⇒ **∴ 打开一个包**立刻知道**有几笔没补回来 ✓**** ✓✓
     unreplayable_blobs: usize,
     created_at: i64,
     last_snapshot_seq: Seq,
     last_snapshot_at: i64,
     commits: u64,
     /// **已落盘的日志前缀水位** ✓（第 1440 轮审计 ✓）：`atoms.jsonl` 里**已有**的最大 `seq` ✓，
-    /// ⇒ `Workspace::flush_journal` 只补 `journal_watermark + 1 ..= head_seq` 的那些 ✓。
     ///
-    /// **为什么必须有它** ✗：旧落盘路径**只在提交成功时**写 `result.seq` 那一条 ✗
     /// ⇒ 而**冲突拒绝**这条失败路径在返回 Err **之前**已把冲突图层原子追加进日志 ✓
-    /// ⇒ 那条原子**永远不落盘** ✗ ⇒ 重开后冲突图层凭空消失 ✗（数据丢失一类 ✓）。
-    /// **按"日志里新增了什么"落盘**（而不是"这次提交回了什么 seq"）✓
-    /// ⇒ 任何追加路径（系统原子 ✓、失败路径原子 ✓）都被同一条咽喉覆盖 ✓。
     ///
-    /// **初始化** ✓：新建文档 = 0（初始原子由 `flush_journal` 落盘 ✓）；
-    /// 从磁盘打开 = `head_seq`（日志本来就在盘上 ✓）⇒ 漏初始化只会**重复追加**（可见 ✗）
-    /// 而不是**漏写**（静默 ✗）—— 这个方向是故意选的 ✓。
     journal_watermark: Seq,
     /// auto-bake 运行时态（bake 二期 item 2）：只在内存，见 `AutoBakeRuntime`。
     auto_bake_runtime: AutoBakeRuntime,
@@ -569,20 +460,8 @@ impl Document {
 
     /// **★ 从"快照 ＋ 尾巴"打开文档（待办 ① ✓，2026-10-15 ✓）★**
     ///
-    /// **为什么需要它** ✗：`rebuild()`（`document.rs:646` ✓）第一句就是
-    /// `self.state = self.folder.fold_head(&self.log)?.state;` ✓ —— 它**从零折、覆盖状态** ✗
-    /// ⇒ ⇒ "先把快照状态塞进去、再 `rebuild()`"**不成立** ✗ ✓（见 §49 之补十二 ✓）。
-    /// 正确的做法是用 **`yanshi_core::fold_atoms(base, atoms)`** ✓（`fold.rs:289` ✓）
-    /// —— 从给定状态**续折**一段原子 ✓。
-    ///
     /// **参数** ✓：
-    ///   * `base = None` ⇒ **退化成老 `open` 的行为** ✓（从头折 ✓、与今天逐字一样 ✓）；
-    ///   * `base = Some((seq_at, state))` ⇒ 从快照恢复出来的那个状态起折 ✓，
-    ///     而 `tail` 里只放 **`seq > seq_at`** 的那些原子 ✓（`FileStore::load_atoms_since` ✓）。
     ///
-    /// **★ 注意：这里必须自己做 `rebuild()` 的另外两件事** ✓ ——
-    /// 它除了折状态 ✓，还会设 `render_watermark` ✓ 并按状态**重建渲染器** ✓；
-    /// 漏掉渲染器的话 ✓，会留着 `Self::empty` 给的 **1×1 网格** ✗ ⇒ 之后一渲染就错 ✗。
     pub fn open_from_snapshot(
         store: Arc<dyn BlobStore>,
         doc_id: impl Into<String>,
@@ -746,13 +625,11 @@ impl Document {
     }
 
     /// 设落盘水位 ✓（`flush_journal` 每写完一条前进一步 ✓ ⇒ 中途失败可续写 ✗ 不重复 ✓；
-    /// 文档注册进工作区时初始化为 `head_seq` ✓ —— 从磁盘读的日志不必再写回去 ✓）。
     pub(crate) fn set_journal_watermark(&mut self, seq: Seq) {
         self.journal_watermark = seq;
     }
 
     /// **★ 整幅缓存命中次数 ✗ ★**（第 796 轮 ✓）：**∴ 它是**用户实际走的快路径**的指标 ✓**
-    ///   （**∴ 而** tile 级 `below_reused` 在**那条路上**不会变 ✓）。
     pub const fn full_frame_hits(&self) -> u64 {
         self.full_frame_hits
     }
@@ -814,10 +691,6 @@ impl Document {
 
     /// 重新折叠整篇日志（打开文档、恢复、调试用）。
     ///
-    /// **走 `folder` 而不是一次性 `FoldEngine::fold`** ✓（冷启动专题）：两者算出的状态完全一样 ✓，
-    /// 但 `FoldEngine::fold` 用的是**临时**缓存 ✗ ⇒ `self.folder.last` 仍是 `None` ✓
-    /// ⇒ **打开后的第一次提交又会全量重放一遍** ✗（实测 494 atom ≈ 30ms ×2 ✓）。
-    /// 走 `folder` ⇒ 打开这一次顺带把增量折叠器**预热**好 ✓ ⇒ 首笔提交只折叠新增区间 ✓。
     pub fn rebuild(&mut self) -> Result<()> {
         self.folder = IncrementalFolder::new();
         self.state = self.folder.fold_head(&self.log)?.state;
@@ -837,11 +710,9 @@ impl Document {
     }
 
     /// 提交原子（服务端权威路径）。
-    /// **把 `next_seq` 至少推到 `seq`** ✓（第 752 轮；台账三百三十的正确修法）
     ///
     /// 谁调它：`Workspace::sync_next_seq_from_disk`，每次提交分配 `seq` 之前。
     /// 为什么只推号、不拒绝：见 `AtomLog::bump_next_seq_at_least` 的注释
-    /// （第 749 轮"拒绝第二个写者"把 `tool-brush-parity-jitter` 弄红了）。
     pub fn bump_next_seq_at_least(&mut self, seq: u64) {
         self.log.bump_next_seq_at_least(seq);
     }
@@ -857,13 +728,7 @@ impl Document {
     }
 
     /// 以指定 actor 提交，可选 owner 权限（跨 actor revert，12.5）。
-    /// **预览渲染的计数**（只读 ✓）：`(走了渲染的次数, 其中整幅的次数)` ✓。
     ///
-    /// **为什么要有出口** ✗（第 274 轮 ✓）：`document_preview_renders` / `full_canvas_renders`
-    /// 的注释写着它们是"**这条路真的走了**"的凭证 ✓、判据用它 ✓ ——
-    /// 但它们是**私有字段、且不进任何响应** ✗ ⇒ **判据根本读不到** ✓
-    /// ⇒ 于是第 273 轮那条"空白文档冷启动不再整幅光栅化"的优化**没有能红的判据** ✗。
-    /// ⇒ 这里给它一个只读出口 ✓，判据即可断言"**空文档的冷启动预览不增加这个计数**" ✓
     pub fn preview_render_counts(&self) -> (usize, usize) {
         (self.document_preview_renders, self.full_canvas_renders)
     }
@@ -871,11 +736,6 @@ impl Document {
     /// **★ 标记「预览已推迟过一次」✗ 并返回**之前**是否已推迟**✗ ★**（**第 247 轮 ✓）
     ///
     /// **∴ 返回值的语义 ✗**：**`false` ＝ **这一次是首次**（**∴ 调用方**只报 `pending` ✓）**｜
-    /// **`true` ＝ **之前已经推迟过**（**∴ 调用方**这次**就地材料化** ✓）★
-    ///   ⇒ **∴ 于是**：**首次不阻塞 ＋ 之后仍能拿到图**两件事**同时成立** ✓ ★★
-    ///     ＋ **∴ 依据 ✗**：**判据 `tool-preview-defer.mjs` 的两段就是这样写的** ✓
-    ///       （**① 首次 < 50 ms／`pending`／`first_preview_ms=0`／无 `thumb_url` ✓
-    ///        ② 等过宽限期 ⇒ `ready` ＋ 有图 ✗ 并允许**就地生成** ✓）★★
     pub fn mark_preview_deferred(&mut self) -> bool {
         let already = self.preview_deferred;
         self.preview_deferred = true;
@@ -895,16 +755,7 @@ impl Document {
     }
 
     /// 提交一个原子（可指定 changeset 归属与跨 actor 权限）。
-    /// **整批预校验** ✓（设计中 §12.4 的"离线编辑重连"要用它 ✓）。
     ///
-    /// **为什么需要它** ✓：§897 要求"校验失败 ⇒ 原子及其 blob **一起**打包进 Stash" ✓ ——
-    /// 也就是**整批要么全进日志、要么一条都不进** ✓。而 `commit_as` 是**逐条**的 ✓
-    /// ⇒ 直接循环提交的话 ✓，第三条失败时前两条**已经进日志了** ✗ ⇒ 那就不是"打包"而是"半途而废" ✗。
-    ///
-    /// **做法** ✓：在**状态的副本**上增量折叠并逐条校验 ✓ ——
-    /// 注意必须**增量** ✗：离线批次里的原子会互相引用 ✓（后一条引用前一条建的对象 ✓），
-    /// 若把每条都对着"批次之前的状态"校验 ✓ 就会**误判**成引用不存在 ✗。
-    /// 用状态副本而不是日志副本 ✓ 是因为折叠结果才是校验的输入 ✓（便宜得多 ✓）。
     pub fn validate_batch(&self, atoms: &[Atom], actor: &str, owner: bool) -> Result<()> {
         let mut state = self.state.clone();
         for atom in atoms {
@@ -925,8 +776,6 @@ impl Document {
 
     /// 以指定 actor 提交一条原子 ✓（`commit` 是它的简写 ✓）。
     ///
-    /// **`needs_previous_state` 那一支** ✓：有些原子的校验要"提交前的状态" ✓（`previous` ✓），
-    /// 折叠器据此做前后对比 ✓ —— 不需要的原子就不克隆状态 ✓（省一次大拷贝 ✓）。
     pub fn commit_as(
         &mut self,
         atom: Atom,
@@ -944,11 +793,7 @@ impl Document {
     }
 
     /// **`commit_as` 的带计时版本** ✓（外部测试报告 P2）：把折叠 ✓ / 脏区 ✓ / 日志 ✓
-    /// 三段分别量出来 ✓，填进 `phases` ✓。
     ///
-    /// **为什么不改 `commit_as` 的签名** ✗：它被测试与内部大量调用 ✓ ⇒
-    /// 改签名会为了**一个观察功能**去动所有调用方 ✗；加一个 `_timed` 兄弟、老的转调它 ✓
-    /// 是本项目一贯的做法 ✓（`commit` / `commit_changeset` 同理 ✓）。
     pub fn commit_as_timed(
         &mut self,
         mut atom: Atom,
@@ -1437,13 +1282,7 @@ impl Document {
     }
 
     /// 渲染区域并输出 PNG 到 CAS（7.5：返回 URL 而非 base64）。
-    /// **★ 区域字节缓存的**查**✗ ★**（**第 247 轮抽出来 ✓：**两条路共用一份实现 ✓）
     ///
-    /// **∴ 为什么必须抽出来 ✗**：**第 247 轮要给**单层渲染**也接上它**✗
-    ///   ＋ **∴ 若**各写一份**✗ ⇒ **∴ 两份**迟早漂移**（**本仓记过的头号病 ✓）★
-    /// **∴ 版本不符 ⇒ 不命中 ✗**（**`RegionBlockCache::get` 自己判 ✓）⇒ **∴ 绝不给旧像素** ✓ ★
-    /// **∴ 命中 ⇒ 顺手清告警 ✗**：**带告警的渲染**从不进缓存**（**见 put ✓）⇒
-    ///   **∴ 命中就等价于"完整"** ✓（**与原来那句注释同义 ✓）★
     fn region_block_get(
         &mut self,
         key: yanshi_render::region_block::BlockKey,
@@ -1465,10 +1304,6 @@ impl Document {
 
     /// **★ 区域字节缓存的**存**✗ ★**（**第 247 轮 ✓）
     ///
-    /// **∴ 两条硬规矩（**都从原来那份注释搬过来 ✓）✗**：
-    ///   **∴ ① 不完整的画面**绝不进缓存**✗ —— 缓存里没有"告警"这一维 ⇒
-    ///     **∴ 一旦缓存了 ✗ 之后命中就会把缺块的图**当成完整的**发出去**（**且无提示 ✓）★
-    ///   **∴ ② 用"请求的键"存**✗（**不是渲染后的尺寸 ✓）—— 查与存不一致 ⇒ **永不命中** ✓ ★
     fn region_block_put(
         &mut self,
         key: yanshi_render::region_block::BlockKey,
@@ -1563,17 +1398,10 @@ impl Document {
 
     /// **只渲染某一层** ✓（单图层导出 ✓）—— **刻意绕过区域字节缓存** ✗。
     ///
-    /// **为什么必须绕过** ✗：那张缓存的键是**（区域, 版本）** ✓，**不含图层** ✗
     /// ⇒ 一旦复用 ✓，就可能把**别的图层**的像素当成这一层的返回 ✓ ——
-    /// 这正是"**缓存键少了一个维度**"的经典 bug ✓，而且它**只在缓存命中时**发作 ✓（最难查的一类 ✓）。
-    /// **代价可以接受** ✓：逐层导出是**低频且刻意**的操作 ✓ ⇒ 直接算 ✓，不冒这个险 ✓。
-    /// **★ 渲染区域，并指定"当前层"作为三段分解的切点 ✓ ★**（**目标第 4 条 ✓**；第 521 轮 ✓）。
     ///
-    /// **为什么要单独一个方法** ✗：**`render_region_raw` 有 7 处调用**✗** ⇒
     /// **∴ 给它加参数会波及全部 ✗** ⇒ **∴ 用变体 ⇒ 只有需要它的那一处改 ✓**。
     ///
-    /// **∴ 必然还原** ✓（**照 [`Self::render_region_raw_layer`] 的写法 ✓**）：
-    /// **∴ 否则"切点"会**泄漏**到之后的每一次渲染 ✗ ⇒ **∴ 那就等于**撒谎**✓**。
     pub fn render_region_raw_active(
         &mut self,
         bbox: Bbox,
@@ -1600,7 +1428,6 @@ impl Document {
     }
 
     /// **只渲染某一层 ✓**（**单图层导出 ✓**）：**临时把渲染器切成"只画一层"✓，
-    /// 渲染后**必然还原**✓**（**否则那个开关会泄漏到下一次渲染 ✗**）。
     /// **⚠️ 返回值**：**`(宽, 高, 原始 RGBA8 ✓)`** —— **∴ 与 [`Self::render_region_raw`] 同形 ✓**。
     pub fn render_region_raw_layer(
         &mut self,
@@ -1676,12 +1503,6 @@ impl Document {
 
     /// **只渲染某一层里的一个对象子集** ✓（SVG 导出的位图回退段用 ✓）。
     ///
-    /// 做法与 [`Self::render_region_raw_layer`] 同构 ✓：临时拼一份过滤后的
-    /// 状态（**目标层里不在 `keep` 的对象一律标不可见** ✓），`only_layer`
-    /// 限定该层后走正常渲染 ⇒ 与生产路径**同一套合成语义**、不另写渲染器 ✓。
-    /// 其他层对象保持原样是**有意的** ✓：实例对象的 master 可能在别的层，
-    /// 渲染器解析实例时要能找到它（它本身不直接出图，被 `only_layer` 挡住 ✓）。
-    /// 不走区域缓存（键里没有对象子集这个维度 ✗ ⇒ 复用必串图 ✓）。
     pub fn render_layer_objects_subset(
         &mut self,
         bbox: Bbox,
@@ -1725,7 +1546,6 @@ impl Document {
     /// 通道。返回 `Some(c)` 当且仅当：有颜料像素（alpha > 0 —— relief 自身
     /// 的门与此同值）非空，且全部有颜料像素的 alpha（钳到 0..1，与 relief 的
     /// `alpha_at` 同口径）逐位相等。此时高度场处处无梯度，`height_source=alpha`
-    /// 的 relief 在数学上必为零效果（`tilt` 恒 0 ⇒ 因子恒 1），不是采样启发式。
     /// 其余情形（空子集／alpha 有起伏）返回 `None`。f32 缓冲缺失时退到 u8
     /// alpha 恒定判定（生产渲染路恒为 `Some`，此分支只防未来路径改动）。
     /// **探针不记账**：不调用 `note_render_stats`，不改动“最近一次渲染”的
@@ -1769,14 +1589,6 @@ impl Document {
 
     /// **最近一次渲染里被跳过的东西** ✓（裸像素出口的告警通道 ✓，见字段说明 ✓）。
     ///
-    /// **为什么不是一个 `Result`** ✗：缺一个补丁**不该**让整幅渲染失败 ✓
-    ///（一条丢了的笔触不该让整张画都出不来 ✓）⇒ 像素照给 ✓、告警挂在这里 ✓、
-    /// 由调用方一起报给用户 ✓（`render_region` 那条路本来就把告警放进 `warnings` ✓）。
-    /// **★ 把一次渲染的账目**就地记下** ✗ ★**（第 2 轮 ✓）。
-    ///
-    /// **∴ 为什么收成一个函数 ✗**：**告警 ＋ tile 账目**必须**同时更新**✗
-    ///   ⇒ **∴ 若**各出口**各写各的**✗ ⇒ **∴ 迟早**漏掉一处 ⇒ **∴ 那一处就会**报旧值** ✓**
-    ///     ⇒ **★ 那正是"**lazy 变成撒谎 ✓"的经典形态 ✓ ★**** ✓✓
     fn note_render_stats(&mut self, stats: &RenderStats) {
         self.last_render_warnings = stats.unsupported.clone();
         self.last_missing_blobs = stats.missing_blobs.clone();
@@ -1816,7 +1628,6 @@ impl Document {
     }
 
     /// **"**补不回来**"的位图数 ✓**（第 942 轮 ✓）—— **∴ 必须**如实报出 ✗**
-    /// （**∴ 静默丢弃**是本仓头号病根 ✓）。
     pub const fn unreplayable_blobs(&self) -> usize {
         self.unreplayable_blobs
     }
@@ -1854,9 +1665,6 @@ impl Document {
 
     /// **解码位图缓存的统计** ✓（判据据此断言"同一块补丁没有被重复解码" ✓）。
     ///
-    /// `misses` 就是真正 `store.get` + 解码的次数 ✓ ⇒
-    /// "带背景层的文档上，第 2 笔起不能再出现背景的解码"这句话可以被**直接断言** ✓，
-    /// 而不必靠墙钟读数去猜 ✓。
     pub fn bitmap_cache_stats(&self) -> yanshi_render::render::BitmapCacheStats {
         self.renderer.bitmap_cache_stats()
     }
@@ -1874,10 +1682,6 @@ impl Document {
 
     /// **收集当前仍被缓存指针引用的 blob** ✓（淘汰时的"保留名单" ✓）。
     ///
-    /// **`full_frame_render` 必须在这个名单里** ✗ —— 这一条是被实测抓住的 ✓：
-    /// 整幅渲染落盘后它是"整幅区域渲染的缓存" ✓，而**下一次增量预览会把
-    /// `last_render_blob` 指向新的 256² 图** ✓ ⇒ 若这里不保留它 ✓，它就会被当孤儿删掉 ✗
-    /// ⇒ 整幅请求再也命中不了缓存 ✓、退回整幅重渲染（实测 227s ✗）。
     fn cached_preview_hashes(&self) -> std::collections::BTreeSet<BlobHash> {
         let mut keep = std::collections::BTreeSet::new();
         for slot in [
@@ -1896,21 +1700,6 @@ impl Document {
 
     /// **淘汰被替换掉的预览 blob** ✓（缓存语义 ✓，设计 §6.4"分层缓存" ✓）。
     ///
-    /// **为什么必须做** ✓：预览/缩略图是**缓存** ✓（不是被原子引用的内容 ✓），
-    /// 但它们**写进了 CAS** ✓ ⇒ 每一份都是**孤儿** ✓ ⇒ 实测真实工作区里
-    /// **2161 个 blob 中有 1912 个是孤儿、共 1.07 GB（约 95%）** ✗，
-    /// 而单个体积中位 55 KB ✓、每次提交产生约一份 ✓ ⇒ 每天上百 MB ✗。
-    /// 一处小疏忽（"写新的"却没"删旧的" ✓）在**每笔提交**上复利 ✓ ⇒ 就成了最大的一块占用 ✗。
-    ///
-    /// **判据** ✓：只有当旧 blob **不再被任何"最新"指针引用**时才删 ✓ ——
-    /// 缩略图与"最后一次渲染"可能指向**同一份** ✓（整幅渲染同时更新两者 ✓）⇒ 那就不能删 ✗。
-    ///
-    /// **判据用"集合"，不用逐个特判** ✓ —— 这一条是被测试逼出来的 ✗：
-    /// 我第一版逐个检查"旧的还是不是某个指针" ✓，而**整幅渲染会同时更新区域预览与文档缩略图** ✓
-    /// ⇒ 下一个渲染来淘汰时 ✓，看到"旧 blob 还是文档缩略图"就**放过了** ✗——
-    /// 可那份缩略图**刚刚已经被换掉** ✓。表现为：**每次渲染都多留一份** ✗
-    ///（测试实测 301B → 502B → 651B → 806B 一路累积 ✓）。
-    /// 正确的一般形式是 ✓：**先更新全部指针** ✓，再淘汰"旧集合里、已不在保留集合中"的那些 ✓。
     fn evict_replaced_previews(&self, previous: &std::collections::BTreeSet<BlobHash>) {
         let keep = self.cached_preview_hashes();
         for old in previous {
@@ -1928,13 +1717,10 @@ impl Document {
     ///
     /// 与 [`Self::render_region`] 的区别（**三处禁区**，见 `p01-AUDIT-M1.md`）：
     /// * 脏区按 `preview_lod_for` 档位渲染（24MP 上 1516 边），不经过全分辨率中间缓冲；
-    /// * **不晋升 `full_frame_render`** ✓：降采样图绝不能冒充整幅缓存 ——
     ///   下一次真全幅请求（`current_full_frame_preview`）不命中，照常真渲染；
-    /// * **不写磁盘 `render.png`** ✓（那是 `Workspace::render_region` 的事）——
     ///   降采样图写进去会让重开时的整幅缓存校验失效（尺寸 ≠ 画布）。
     ///
     /// 256² 文档缩略图照常从这次渲染刷新（与 `render_document_preview` 同源），
-    /// `document_thumbnail` 仍与 HEAD 一致 ⇒ `get_document` 不触发全幅重渲染。
     /// 像素读数与导出不受影响（它们走 `render_region_raw`，现渲）。
     pub fn render_region_preview(&mut self, bbox: Bbox) -> Result<RenderedPreview> {
         yanshi_render::begin_render();
@@ -1984,25 +1770,8 @@ impl Document {
 
     /// 渲染区域并编码为 PNG 写入 CAS（7.2）；整幅覆盖时同时更新文档级缩略图。
     ///
-    /// **冷启动复用** ✓（14.5 / 本专题）：若请求覆盖整幅画布 ✓、且磁盘上那份**整幅**渲染
     /// 对应的 seq **正好等于 HEAD** ✓，直接把它当作本次结果返回 ✓ —— 不重渲染 ✗。
-    /// 这是**纯缓存命中** ✓：同一份像素、同一个 blob ✓ ⇒ 输出逐字节相同 ✓。
-    /// 落后一个 seq 都不许命中 ✗（那是"拿旧图冒充 HEAD" ✗）——见 `full_frame_render_seq` 比对。
-    /// **渲染该区域并完成 job，但不编码、不落盘** ✓（第 5 轮 ✓，P0 预览解耦 ✓）。
     ///
-    /// **为什么要有它** ✗：连续作画时**每一笔**都要编一张预览 PNG ✓ ⇒ 单笔里 **~130 ms** 花在
-    /// `encode_png` 上（4K、`Clouds.myb`、`size 180`、5 点长笔触；实测 `preview_ms` 116~148 ms ✓）。
-    /// 而 `finish_mutation` 里"要不要渲染"与"要不要给调用方 PNG"是**两件事** ✓：
-    /// job 的完成（渲染水位 ✓）**必须**照旧 ✓，但那**不需要**一张 PNG ✓。
-    ///
-    /// **为什么不去掉 `finish_mutation` 的渲染** ✗（我试过，实测更差 ✓）：那样长笔触会掉进 job 分支
-    /// ⇒ 整幅 4K 预览 ⇒ **962 ms/笔** ✗（比原来的 264 ms 更差 ✓）。
-    /// **∴ 这条路复用同一条便宜的脏区渲染** ✓，**只省掉最后的编码与落盘** ✓。
-    ///
-    /// **代价两面** ✗：收益＝每笔省下编码（实测 88 ns/px ✓）与一次 CAS 写入 ✓；
-    /// 代价＝这一笔**不产出预览 blob** ⇒ `last_render_blob` / 文档缩略图**不更新** ✗
-    /// ⇒ 查看器要看到画面得等下一次"要预览"的调用（或 `export_png` / `get_document` ✓）。
-    /// **∴ 只在调用方明确不要图时才走这里** ✓（默认行为一个字节不变 ✓）。
     pub fn render_region_complete_jobs(&mut self, bbox: Bbox) -> Result<()> {
         let region = bbox;
         // 整幅 + 缓存命中：与 `render_region` 一样**必须走完渲染收尾** ✓（否则漏掉 job 完成 ✗），
@@ -2027,8 +1796,6 @@ impl Document {
 
     /// 渲染区域、写入渲染缓存并返回可展示的预览（含 PNG blob 与取回地址）。
     ///
-    /// **与 [`Self::render_region_complete_jobs`] 的区别** ✓：这条会**编码 PNG 并落盘** ✓，
-    /// 且会更新 `last_render_blob` / 文档缩略图 / 整幅缓存 ✓；那条只渲染并完成 job ✓。
     pub fn render_region(&mut self, bbox: Bbox) -> Result<RenderedPreview> {
         //     ⇒ **∴ 于是** `render_backend` **变成**「**曾经用过**」** ✓
         //         ⇒ **∴ 于是**：**`render_backend` ＝ **最近一次渲染**的后端** ✓ ★**** ✓✓
@@ -2108,12 +1875,8 @@ impl Document {
     /// **★ 只渲染**某一层**，返回**裸 RGBA** ✗ ★**（**第 253 轮 ✓；**PSD 分层导出用 ✓）
     ///
     /// **∴ 为什么加它 ✗**：**同族的 `render_region_layer_preview`**返回的是**PNG blob**
-    ///   （**`rgba8: None` ✓ —— **它**为省内存**不把裸像素带出来 ✓）✗
-    ///     ＋ **∴ 而**写 PSD 需要**裸 RGBA**（**库要的是通道数据 ✓）⇒ **∴ 所以**：
     ///       **照那条写一条**只差返回类型**的** ✓（**∴ 不重复造渲染路径 ✗ 只复用 ✓）★★
     ///
-    /// **∴ 同样的关键一步 ✗**：**渲完**必须把 `only_layer` 还原**✗
-    ///   （**∴ 否则**那个开关会**泄漏到下一次渲染**✗ ⇒ **∴ 别人**莫名其妙只看到一层** ✓）★
     pub fn render_region_layer_rgba(
         &mut self,
         bbox: Bbox,
@@ -2130,18 +1893,6 @@ impl Document {
 
     /// **★ 单层缩略图预览 ✗ ★**（第 185 轮 ✓；**PWA 实测 P1-2 的后端一半 ✓**）。
     ///
-    /// **∴ 为什么不复用 [`Self::render_region`] ✗ ★**：**那条路会**更新文档级状态**✗**
-    /// （`last_render_blob` ✓／`document_thumbnail` ✓／`full_frame_render` ✓）
-    /// ⇒ **∴ 于是**一张「**只有一层**」的图会被**当成**文档缩略图** ✗（**污染** ✓）
-    ///   ⇒ **★ 所以**：**它**不是**「**一行级**」**的改动**✓（**∴ 与**上游补丁 README **的说法不同 ✓）**。
-    ///
-    /// **∴ 本方法只做四件事 ✗**：**隔离一层 ⇒ 渲染 ⇒ 编码 PNG ⇒ 存 CAS** ✓
-    ///   ⇒ **∴ 而****不碰**任何**文档级指针** ✓（**∴ 因为**它是**附属信息** ✓）。
-    ///
-    /// **∴ 且**：**不调 `note_render_stats`** ✗ —— **∴ 因为**那个槽**承载的是**"**这一次请求**"**的账目**✗
-    ///   （**`below_tiles_*` 等 ✓）⇒ **∴ 若**每张缩略图都去记一笔 ✗ ⇒
-    ///     **∴ 就会**污染**那些**账目**✗ ⇒ **∴ 而**好几条判据**正**读它们 ✓**** ✓✓
-    ///   ⇒ **∴ 替代**：**告警**直接**从 `stats.unsupported` **取 ✓（**∴ 不**经共享槽 ✓）** ✓✓
     pub fn render_region_layer_preview(
         &mut self,
         bbox: Bbox,
@@ -2177,19 +1928,7 @@ impl Document {
 
     /// **P2-7**：按缩略图块行分带刷新缩略图 —— 首层峰值的修法 ✓。
     ///
-    /// **靶点** ✓：每文档第一次 `create_layer` 时 `render_document_preview` 曾同时握着
     /// 两块全幅 f32 缓冲（`linear_premul_from_u8x4` 的返回值 + `Buffer::from_f32` 内部的
-    /// `to_vec` 全拷，4K 上约 460MB ⇒ 实测 HWM 468MB）✓。
-    /// **修法** ✓：每带只转 32 个缩略图像素行对应的渲染行（4K 上约 400 行 ⇒ f32 约 25.6MB），
-    /// 用 `Buffer::from_f32_vec`（move，不拷）建小 Buffer，逐带调 `update_blocks_from_region` ✓。
-    /// **带与带重叠一行** ✓：某缩略图像素的源窗口 `ceil` 可能恰好取到带界那一行 ⇒
-    /// 重叠保证它仍在带内（否则那一行的平均会少算一行 ⇒ 与整幅结果差 1 LSB）✓。
-    /// **像素等价性** ✓：带内映射与整幅调用同一套公式（`update_blocks_from_region` 内部算，
-    /// 带的 `source_doc` 按渲染像素密度反推）⇒ 同一文档两种走法算出的 `thumb.rgba8` 逐字节相同
-    /// （测试 `document_preview_thumb_banded_matches_whole` 守着 ✓ —— 若验出 1 LSB 差异，
-    /// 退回只做 `from_f32_vec` 的 move 语义（峰值约 256MB），见那条测试的注释 ✓）。
-    /// **stats 恢复** ✓：`update_blocks_from_region` 每调一次就重写 `stats` ⇒ 全部带跑完后
-    /// 把合计值恢复成整幅调用会给的值（`blocks_rendered` = 脏块总数，`source_pixels` = 区域像素数 ✓）。
     fn refresh_thumb_banded(
         thumb: &mut Thumb,
         render: &RegionRender,
@@ -2259,17 +1998,13 @@ impl Document {
     /// 从一次区域渲染刷新 256² 文档缩略图并更新文档级预览指针（P-01 M1 抽出）。
     ///
     /// `render_document_preview` 的缩略图刷新步骤：块平均按渲染像素密度反推
-    /// （`refresh_thumb_banded`），与渲染分辨率无关 ⇒ LOD 渲染与全分辨率渲染
     /// 走同一段代码，缩略图语义不变。
     /// 只刷新 256² 像素基座（`document_thumb`）并写 `last_thumb_blob`；
-    /// **`document_thumbnail` / `document_thumbnail_seq` 的提升是调用方的事** ✓
     /// （`render_region` 的 7.3 规则：只有覆盖整幅画布的渲染才是「文档级」预览，
-    /// 局部 dirty 渲染不算 ⇒ 局部变更后预览绝不能把缩略图指针推到 HEAD，
     /// 否则 `ensure_document_thumbnail` 会误判"磁盘基座已新鲜"而跳过落盘，
     /// 破掉冷启动复用的"落后基座 + 增量补齐"前提——`coldstart_reuse` 判据 1 守着）。
     /// `last_render_blob` 也由调用方按自己的渲染结果写（缩略图路是 256 blob，
     /// LOD 预览路是 LOD blob）。
-    /// **淘汰不在这里** ✓：必须等调用方把全部指针更新完再淘汰（见 `render_region`
     /// 的注释 —— 提前淘汰会把「仍被旧指针指着」的 blob 误留下来）。
     /// 返回（缩略图 blob，边长，PNG 字节数）—— 调用方填 `RenderedPreview` 用。
     fn refresh_thumb_from_render(
@@ -2300,10 +2035,6 @@ impl Document {
     ///
     /// 与 [`Self::render_region`] 的区别：不落盘整幅 PNG。显式导出仍走 `render_region`。
     ///
-    /// **冷启动复用** ✓（本专题）：`document_thumb` 可以由
-    /// [`Self::restore_persisted_render`] **从磁盘 `render.png` 恢复** ✓ ⇒
-    /// 打开后的第一次预览只需重渲染 `(持久化 seq, HEAD]` 的脏区 ✓，
-    /// 而不是整幅 4K ✗（实测整幅 122s vs 增量区域 ≪ 1s ✓）。
     pub fn render_document_preview(&mut self) -> Result<RenderedPreview> {
         //
         // 旧实现每次都 `render_thumbnail(…, None)` ✗ —— 它为了得到一张 **256²** 的小图，
@@ -2413,10 +2144,6 @@ impl Document {
 
     /// **与 HEAD 一致的持久化整幅渲染** ✓（若存在）—— 可直接当成一次整幅区域渲染的结果 ✓。
     ///
-    /// 三条准入条件缺一不可 ✓（任何一条不满足都必须退回真渲染 ✗）：
-    /// 1. 有整幅缓存 ✓（`render.png` 的尺寸必须**恰好等于画布** ✗ —— 256² 缩略图不算 ✓）；
-    /// 2. `full_frame_render_seq == HEAD` ✓（**落后一个 seq 都不许用** ✗ —— 那是拿旧图冒充新图 ✗）；
-    /// 3. blob 仍在 CAS 里 ✓（预览是缓存 ✓，可能已被淘汰 ✓）。
     fn current_full_frame_preview(&mut self) -> Result<Option<RenderedPreview>> {
         let head = self.log.head_seq();
         let Some(blob) = self.full_frame_render.clone() else {
@@ -2451,18 +2178,6 @@ impl Document {
 
     /// **恢复"持久化的整幅渲染"** ✓（服务端打开文档时调用；14.5「打开即图片」✓）。
     ///
-    /// 旧实现（`mark_rendered`）只恢复了**一个 blob 指针** ✗ ⇒ 缩略图序列号落在旧 seq 上 ✓
-    /// ⇒ `document_thumbnail_is_current()` 为假 ✓ ⇒ 新连接**又把整幅渲染一遍** ✗。
-    ///
-    /// 这里多记一件事 ✓：**如果那张图就是整幅画布** ✓（从 PNG 头读尺寸 ✓，**不解码像素** ✗），
-    /// 就把它记成"整幅区域渲染的缓存" ✓ ⇒ 与 HEAD 一致时可直接命中 ✓（见
-    /// [`Self::current_full_frame_preview`] ✓）。
-    ///
-    /// **为什么不顺手解码成预览基座** ✗：实测这份 4K 图 `decode_png` **153.7s**
-    /// ＋ u8→线性 26.4s ＝ **183.6s**（debug ✓），比整幅重渲染（122s）**还贵** ✗
-    /// ⇒ 拿它当预览基座是**负优化** ✗。预览基座改由**小的** `preview.png`（256² ✓）负责 ✓，
-    /// 那张解码只要 ~1s ✓ —— 见 [`Self::restore_persisted_preview`] ✓。
-    ///
     /// 返回是否把它认成了"整幅渲染缓存" ✓。
     pub fn restore_persisted_render(&mut self, seq: Seq, blob: BlobHash, png: &[u8]) -> bool {
         let seq = seq.min(self.log.head_seq());
@@ -2485,14 +2200,8 @@ impl Document {
 
     /// **恢复"持久化的文档预览"** ✓（小的 256² 图；预览像素基座的**唯一**来源 ✓）。
     ///
-    /// 它把"上次预览时的像素"接回来 ✓，并算出 `(seq, HEAD]` 的脏区 ✓ ⇒
-    /// 这次预览只重渲染**那一块** ✓，而不是整幅 ✗。
-    ///
-    /// **只在"基座 + 脏区 = HEAD"可证时接受** ✗：尺寸不是 256²、解不出像素、
     /// 或脏区不确定 ⇒ 返回 `false` ✓ 并保持 `document_thumb = None` ✓（退回整幅 ✓，正确性优先 ✓）。
     ///
-    /// **为什么必须是小图** ✗：整幅 4K 的解码实测 153.7s（见上 ✓）⇒ 复用它是负优化 ✓；
-    /// 256² 的解码 ~1s ✓ ⇒ 这一条是"复用"能否成立的分水岭 ✓。
     pub fn restore_persisted_preview(&mut self, seq: Seq, blob: BlobHash, png: &[u8]) -> bool {
         let seq = seq.min(self.log.head_seq());
         let Some((width, height)) = png_dimensions(png) else {
@@ -2522,9 +2231,7 @@ impl Document {
 
     /// `(from, HEAD]` 的累积脏区 ✓（冷启动复用：持久化基座 seq → HEAD ✓）。
     ///
-    /// **逐原子**调用 `plan_dirty_with_log` ✓（与提交路径**同一套口径** ✓）——
     /// 它对 `revert`/`reapply` 会归约到目标原子的 dirty ✓，对"无几何线索"会保守返回整幅 ✓。
-    /// 因此这里的结论与"逐笔提交累积出来的脏区"**逐字一致** ✓。
     fn dirty_since(&self, from: Seq) -> PreviewDirty {
         let head = self.log.head_seq();
         if from >= head {
@@ -2583,11 +2290,6 @@ impl Document {
 
     /// **缩略图渲染**的次数 ✓（第 69 轮 ✓）—— 结构性证据 ✓，与墙钟无关 ✓。
     ///
-    /// **判据为什么需要它** ✗：保存点**无条件**调 `document.thumbnail(Doc256)` ✓，
-    /// 而它会**自己整幅渲染一遍** ✗（实测 **+1241 ms**／4K ✓，8K 更大 ✓）
-    /// ⇒ **∴ 它违反第 3 条**"缩略图按需生成" ✓。
-    /// **∴ 回归判据要问的是**："**重复保存时，这一次渲染有没有再跑一遍**" ✓
-    /// —— 而不是"花了多少毫秒" ✗。
     pub fn thumbnail_render_count(&self) -> usize {
         self.document_thumbnail_renders
     }
@@ -2614,32 +2316,17 @@ impl Document {
 
     /// **文档级缩略图是否已经是最新** ✓（第 75 轮 ✓）—— 保存点据此**跳过**重复生成 ✓。
     ///
-    /// **为什么需要它** ✗：保存点**无条件**调 `thumbnail(Doc256)` ✓，而它会**整幅渲染**
-    /// 一遍 ✗ ⇒ 实测（真实 4K ✓）**`thumbnail_renders` 每次导出 +1** ✓（1 → 2 → 3 ✓，
-    /// 而画面**零变化** ✗）⇒ 每次白付 **~1.07 s** ✗（8K ~9 s ✗）。
-    /// **∴ 判据** ✓："**无变化时重复导出 ⇒ `thumbnail_renders` 不得增长**" ✓（**今天红 ✓**）；
-    /// 配"**有变化之后必须更新**" ✓（否则可以用"永不更新"骗过前一条 ✓）。
-    /// **仅供探针** ✓（第 86 轮 ✓）：读出当前 `document_thumbnail` 的哈希 ⇒ 量它到底是整幅还是 256² ✓。
-    /// **位图缓存的命中／未命中** ✓（第 93 轮 ✓，**纯观测** ✓ —— 不参与任何渲染决策 ✓）。
-    ///
-    /// **为什么需要它** ✗：整幅渲染的 **600 ms** 花在 720 个对象的 `raster` 上 ✓
-    /// ⇒ **∴ 要判断"缓存是否已足够有效"** ⇒ 必须先看到**命中率** ✓
-    ///（**∴ 不许先改** ✗：若命中率已高 ⇒ 那 600 ms 是**对象光栅化的固有成本** ✓，改缓存无益 ✓）。
     pub fn bitmap_cache_hits_misses(&self) -> (usize, usize) {
         let stats = self.renderer.bitmap_cache_stats();
         (stats.hits, stats.misses)
     }
 
     /// **位图缓存未命中时解出的明文字节之和** ✓（第 133 轮 ✓，**纯观测** ✓）。
-    /// **为什么它比"次数"有用** ✓：**一次整幅 4K 背景 ＝ 33.2 MiB** ✓，**一枚小补丁几十 KiB** ✓
-    /// ⇒ **∴ 判"小区域有没有整幅解码"要看**字节**，不是次数** ✓✓。
     pub fn bitmap_cache_missed_bytes(&self) -> u64 {
         self.renderer.bitmap_cache_stats().missed_bytes
     }
 
     /// **仅供探针** ✓（第 86 轮 ✓）：读出当前 `document_thumbnail` 的哈希 ⇒ 量它到底是整幅还是 256² ✓。
-    /// （修复记录：插入位图统计时把本函数的注释"抢"走了 ✗ ⇒ `missing-docs` 报错 ✓ ⇒ 已补 ✓。）
-    /// **below 复用次数** ✓（第 95 轮 ✓，纯观测 ✓）：判"这一笔有没有复用下方的合成" ✓。
     pub fn below_reuse_count(&self) -> usize {
         self.renderer.below_reuse_count()
     }
@@ -2655,34 +2342,22 @@ impl Document {
     }
 
     /// **★ `above` 复用次数 ✓ ★**（第 702 轮 ✓，**纯观测 ✓**）：**∴ 与 `below` 同一条链 ✓**
-    /// ⇒ **∴ 判据据此断言"半透明层的上方合成被复用了"✗**（**目标第 4 条 ✓**）。
     pub fn above_reuse_count(&self) -> usize {
         self.renderer.above_reuse_count()
     }
 
     /// **（第 95 轮补）** 本项在插入 below 计数时被"抢走"了注释 ✗ ⇒ 按其作用补回 ✓。
-    /// ⚠️ 规律（本会话第 7 次 ✗）：**在某一项之前插入 ⇒ 会挪走它的文档注释** ✓（`-D missing-docs` 每次都能抓住 ✓）。
     pub fn doc_thumbnail_hash_for_probe(&self) -> Option<yanshi_core::BlobHash> {
         self.document_thumbnail.clone()
     }
 
     /// **文档级缩略图是否已经是最新** ✓（保存点据此**跳过**重复生成 ✓）。
-    /// （插入探针时这行注释被我"抢"给了新函数 ✗ ⇒ clippy 的 `missing-docs` 当场报错 ✓ —— 已补 ✓。）
     pub fn doc_thumbnail_is_current(&self) -> bool {
         self.document_thumbnail.is_some() && self.document_thumbnail_seq == self.render_watermark
     }
 
     /// **文档级预览渲染**的次数 ✓（`render_document_preview` 真正渲染像素的次数 ✓；
-    /// 判据用语义计数 ✓，不看墙钟 ✗）。
     ///
-    /// **判据为什么需要它** ✗：外部 4K/8K 报告的根因陈述是"提交收尾同步重算了一遍
-    /// 文档级预览（只为一张 256² 缩略图）" ✓ ⇒ 回归判据要问的是
-    /// **"这一笔有没有跑那次渲染"** ✓ —— 而不是"花了多少毫秒" ✗
-    ///（debug 下同一段能差 3-5 倍 ✓，见 `tests/background_stroke_cost.rs` 的记录 ✓）。
-    ///
-    /// 与 [`Self::full_canvas_render_count`] 的分工 ✓：那一个只数**整幅** ✓
-    ///（冷启动 / 复用持久化像素专题用它 ✓），暖文档上的块渲染它数不到 ✗；
-    /// 这一个数**这条路走没走** ✓，与区域大小无关 ✓。
     pub const fn document_preview_render_count(&self) -> usize {
         self.document_preview_renders
     }
@@ -2698,15 +2373,8 @@ impl Document {
     }
 
     /// 生成缩略图并输出 PNG 到 CAS（7 章）。
-    /// **快路径** ✓（第 87 轮 ✓）：若槽里那份图**远大于**目标尺寸（实测 4K 整幅 PNG ＝ **800 KiB** ✓），
-    /// 直接把它**降采样**成目标缩略图 ✓ ⇒ **省掉整幅重渲** ✗。
-    ///
-    /// **为什么划算** ✗（实测为据 ✓）：整幅渲染 4K ＝ **1 821 ms** ✗（图层 600 ＋ 合成 531 ＋ 量化 414 ＋ 裁剪 182 ✓）；
-    /// 而本路径 ＝ **解码 PN​G ＋ 830 万次逐像素转换（＋81 ms ✓）＋ `update_full` 缩放（＋34 ms ✓）** ✓
-    /// （与 `render_thumbnail` 走**同一个** `update_full` ✓ ⇒ **∴ 像素来源同、缩放同 ⇒ 无画质取舍** ✓）。
     ///
     /// **∴ 只在"真的更大"时才走** ✓（否则原路更省 ✓）；**槽为空 ⇒ 返回 `None`** ✓
-    ///（第 1 次导出就是这种 ✓ ⇒ **仍走原路渲染 ✓，绝不跳过** ✗ —— **否则缩略图缺失 ✓**）。
     fn fast_document_thumb(&self, kind: ThumbKind, target: Option<Bbox>) -> Option<Thumb> {
         if target.is_some() || !kind.is_document_level() {
             return None;
@@ -2761,9 +2429,6 @@ impl Document {
 
     /// **生成（或刷新）指定种类的缩略图** ✓，并把结果登记进文档 ✓。
     ///
-    /// **第 87 轮起** ✓：若是**文档级**且**没有指定 target** ✓，会先试"**由已有整幅图降采样**"的快路径 ✓
-    /// （省掉整幅重渲 ✗）；**快路径不适用时走原路渲染** ✓（**绝不跳过** ✗）。
-    /// （修复记录：插入助手时把本函数的注释"抢"走了 ✗ ⇒ `missing-docs` 报错 ✓ ⇒ 已补 ✓。）
     pub fn thumbnail(&mut self, kind: ThumbKind, target: Option<Bbox>) -> Result<RenderedPreview> {
         self.document_thumbnail_renders += 1;
         let thumb: Thumb = match self.fast_document_thumb(kind, target) {
@@ -2852,18 +2517,8 @@ impl Document {
 
     /// **★ 标记「该文档需要生成预览」 ✓ ★**（第 586 轮 ✓；**异步预览设计第 ② 步 ✓**）。
     ///
-    /// **做法** ✓：**在既有作业队列里排一个 `kind == "preview"` 的作业 ✗** ⇒
-    /// **∴ 于是**下一次**提交收尾**的 [`Self::run_pending_jobs`]（**它只要 `pending()` 非空
-    /// 就会调 `render_document_preview()` ✓**）**就会把预览渲出来 ✓** —— **∴ 完全复用现有机质 ✓，
-    /// 不新起一套 ✓**，**且**两条既有契约（**`completed == [job_id]` ✓；渲染水位随提交推进 ✓**）
-    /// **不受影响 ✓**（**∴ 因为收尾那行渲染**原样保留 ✓**）。
-    ///
     /// **∴ 去重 ✓**：**已有未完成的 `preview` 作业 ⇒ 直接返回 `false` ✓，不重复入队 ✓**
-    /// （**∴ 避免同一文档排一堆作业 ✗**）。
     ///
-    /// **⚠️ 何时调用** ✓：**只在**读路径**发现"首次需要缩略图"且**愿意等下一次提交**时 ✓**；
-    /// **∴ 而**若调用方**只读不编辑**✗ ⇒ **∴ 提交收尾**永不到来 ✗** ⇒ **∴ 调用方必须**自带兜底 ✗
-    /// （**如超过一小段时间后**就地同步生成 ✓**）** ⇒ **∴ 见设计文档第八节 ✓**。
     pub fn mark_preview_pending(&mut self, session: yanshi_core::ids::SessionId) -> bool {
         if self.jobs.pending().iter().any(|job| job.kind == "preview") {
             return false;
@@ -2949,37 +2604,19 @@ impl Document {
     }
 
     /// 最近一次快照结论（可观测性 / 测试）。
-    /// **★ 按视口淘汰 tile 缓存（待办 ② 的接线用 ✓，2026-10-15 ✓）★**
     ///
-    /// **为什么在这里加一层** ✗：`TileCache::evict_outside_viewport`（`tile.rs:577` ✓）
-    /// 挂在 `Renderer` 上 ✓，而 `Document` 的 `renderer` 字段是**私有**的 ✓
-    /// ⇒ 调用方（`yanshi-http` 的 WS 处理）够不到 ✗ ⇒ 这里开一个**只做转发**的口子 ✓
-    /// （`Renderer::cache_mut` 早就是 `pub` ✓ ⇒ **引擎已有的不做第二遍** ✓）。
-    ///
-    /// **调用方必须传"保守视口"** ✗✓：**所有订阅者视口的并集** ✓
-    /// —— 按**单个**订阅者淘汰会把别人还要用的 tile 扔掉 ✗（`a152e034` 的教训 ✓，
-    /// 见 `docs/design/vermeer-acceptance.md` §49 之补二十四 ✓）。
     pub fn evict_cache_outside(&mut self, viewport: &Bbox) -> usize {
         self.renderer.cache_mut().evict_outside_viewport(viewport)
     }
 
     /// **★ 取"最新可用的快照"（待办 ① 的加载路径要用 ✓，2026-10-15 ✓）★**
     ///
-    /// **为什么** ✗：快照是 `Document` 自己**造**的（`snapshot_now` ✓）⇒ 但**落盘／读盘**
-    /// 得由同时拥有 `FileStore` 的 `Workspace` 做 ✓（`Document` 只有 `Arc<dyn BlobStore>` ✓，
-    /// 够不到 `docs/<doc>/` ✗）⇒ ⇒ 所以这里只暴露一个**只读**入口 ✓。
-    /// **语义** ✓：直接转发 `SnapshotStore::latest_usable()` ✓（`snapshot.rs:317` ✓）——
-    /// 它已经处理了"哪些快照是可用的" ✓（不必在这里重判 ✗）。
     pub fn latest_usable_snapshot(&self) -> Option<&yanshi_core::Snapshot> {
         self.snapshots.latest_usable()
     }
 
     /// **按 `now` 决定要不要打快照** ✓（只转发引擎的 `snapshot_decision` ✓）。
     ///
-    /// **为什么补这条注释** ✗：我插入 `latest_usable_snapshot` 时**只锚在函数签名那一行** ✓
-    /// ⇒ 把它**原有的文档注释"吃"进了我的新块** ✗ ⇒ `clippy -D warnings` 直接报
-    /// `missing documentation for a method` ✓ —— **AGENTS.md 里那条坑的第 7 次** ✗✓
-    /// （"新增函数必须插在整段 `///` **之前**，不能插在文档与它描述的项之间" ✓）。
     pub fn snapshot_decision(&self, now: i64) -> SnapshotDecision {
         yanshi_core::snapshot::snapshot_decision(
             &self.log,
@@ -3051,7 +2688,6 @@ impl Document {
 
     /// **设置钉住的 blob** ✓（第 301 轮 ✓）：服务端在偏好变化时调用 ✓。
     ///
-    /// 参考图是**工作区级**的 ✓ ⇒ 每个文档都要记 ✓（否则"另一个文档触发回收"也会删掉它 ✗）。
     pub fn set_pinned_blobs(&mut self, pinned: std::collections::BTreeSet<yanshi_core::BlobHash>) {
         self.pinned_blobs = pinned;
     }
@@ -3135,11 +2771,6 @@ fn clamp_to_document(bbox: Bbox, doc: Bbox) -> Bbox {
 
 /// **把脏区外扩到它触及的那些缩略图块** ✓（冷启动复用专题）。
 ///
-/// **为什么必须外扩** ✗：`Thumb::update_blocks_from_region` 会把块内的**每一个缩略图像素**
-/// 映射回文档坐标再采样 ✓ ⇒ 若 `source_doc` 只是**部分的**脏区 ✓，块里"脏区之外"的采样点
-/// 会被 `clamp` 到边界像素 ✗ ⇒ 刷出来的缩略图与"整幅重算"**不一致** ✓（边界上差几个像素 ✓）。
-/// 外扩之后 ✓，每个被刷新的块的文档范围**完整落在**渲染区域内 ✓ ⇒ 采样点全部落在缓冲区内 ✓
-/// ⇒ 与整幅重算**逐像素一致** ✓（判据里有逐字节比对 ✓）。
 fn expand_to_thumb_blocks(thumb: &Thumb, dirty: Bbox, doc: Bbox) -> Bbox {
     let content = thumb.content_box(doc);
     if content.w <= 0.0 || content.h <= 0.0 {
@@ -3169,8 +2800,6 @@ fn expand_to_thumb_blocks(thumb: &Thumb, dirty: Bbox, doc: Bbox) -> Bbox {
 
 /// u8（显示空间、直通 alpha）→ f32（线性、预乘）✓ —— 与渲染路径 `u8x4_to_linear_premul` **同一口径** ✓。
 ///
-/// 单独抽出来是为了**一次转换整块像素** ✓：旧的逐像素 `set_pixel` 在 4K 上是 830 万次带边界
-/// 检查的调用 ✗（实测 u8→线性这一步在 4K 上 **26.4s**，debug ✓）。
 fn linear_premul_from_u8x4(rgba8: &[u8]) -> Vec<f32> {
     let mut pixels = Vec::with_capacity(rgba8.len());
     for pixel in rgba8.chunks_exact(4) {
@@ -3183,9 +2812,6 @@ fn linear_premul_from_u8x4(rgba8: &[u8]) -> Vec<f32> {
 
 /// 只读 PNG 头里的宽高 ✓（**不解码像素** ✗）。
 ///
-/// 为什么要这一步 ✗：磁盘上的 `render.png` **可能是 256² 缩略图，也可能是整幅 4K** ✓，
-/// 而"能不能拿它回答整幅请求"完全取决于这个尺寸 ✓。整幅解码要 **153.7s**（debug ✓）
-/// ⇒ 判断尺寸**绝不能**顺带解码 ✗（PNG 的 IHDR 就在偏移 16 的 8 个字节 ✓）。
 pub(crate) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
@@ -3209,10 +2835,6 @@ fn internal(detail: &str) -> YanshiError {
 
 /// **把重复的 `seq` 重编号**（第 1505 轮；外部 `§238` 的数据丢失事故）。
 ///
-/// **⇒ 为什么允许"重编号"而不是拒绝** ✗：`seq` 重复意味着**顺序不可判定**，
-///   但**拒绝**的后果是**整份文档打不开**（外部实测：一个坏原子挡住导出与删层，1 小时工作不可用）✗
-/// **⇒ ⇒ 所以**取舍是：**保留全部原子**、把重复的**推到 `max+1`**，并**打一条明确的警告** ✓
-/// **⇒ ⇒ ⇒ 判据**：`repair_duplicate_seqs` **不改非重复原子**、**不改原子内容**（只改 `seq`）✓
 fn repair_duplicate_seqs(mut atoms: Vec<yanshi_core::Atom>) -> Vec<yanshi_core::Atom> {
     use std::collections::HashSet;
     let mut seen: HashSet<yanshi_core::Seq> = HashSet::new();
@@ -3257,11 +2879,6 @@ mod tests {
 
     /// **重复 `seq` 必须能修**（第 1505 轮；外部 `§238` 的数据丢失事故）
     ///
-    /// **⇒ 断什么**（结构量）：
-    ///   ① 修完之后**没有任何重复 `seq`** ✓
-    ///   ② **非重复原子一个都没动**（`seq` 与 `id` 逐位相同）✓
-    ///   ③ **原子总数不变**（**不丢东西** —— 这正是这次修复的意义）✓
-    ///   ④ 被重编号的那个**推到 `max+1` 之后**，而不是随便一个数 ✓
     #[test]
     fn repair_duplicate_seqs_keeps_every_atom_and_only_renumbers() {
         let mut atoms = drawing_atoms();
@@ -3317,7 +2934,6 @@ mod tests {
 
     /// 预览降采样档位表（P-01 M1）：档位由长边决定，与短边无关。
     ///
-    /// 变异方向：把 `PREVIEW_MAX_EDGE` 改大／把 `lod < 3` 的 cap 改小 ⇒
     /// 6064 那一行先红（档位变 1 或 3）。
     #[test]
     fn preview_lod_for_caps_long_edge_at_1600() {
@@ -3334,7 +2950,6 @@ mod tests {
     ///
     /// 判据打在被判条件本身：删掉 `dirty_since` 里用 `DIRTY_SCAN_LIMIT` 的那个 `if`
     /// ⇒ 这个测试红（它会走满扫描，返回的不是 `Unknown`）。
-    /// 后半段是反例方向：落后为 0 ⇒ 必须是 `Clean`，防止判据退化成"永远 Unknown"。
     #[test]
     fn dirty_since_returns_unknown_when_preview_is_far_behind() {
         let mut document = document();
@@ -3623,15 +3238,7 @@ mod tests {
 
     /// **P2-7**：分块刷新缩略图必须与整幅刷新**逐字节相同** ✓。
     ///
-    /// **⇒ 为什么必须逐字节** ✓：缩略图是用户看到的图 —— 差 1 LSB 也是"改了画面" ✗，
-    /// 而分块只该省内存、不该改像素 ✓。
-    /// **⇒ 怎么做** ✓：同一份合成 `RegionRender`（梯度 + 棋盘高频内容，专治平均窗口），
     /// 分别走整幅路（`Buffer::from_f32` + `update_blocks_from_region`）与分带路
-    /// （`refresh_thumb_banded`），比 `thumb.rgba8` 与 `stats` ✓。
-    /// **⇒ 覆盖** ✓：4K（首层峰值的尺寸）/ 2K / 非正方形奇数尺寸 / 小尺寸 / 局部区域
-    /// （增量 `Region` 路，`region != doc_size` ✓）。
-    /// **⇒ 若这条红了** ✓：说明分带映射与整幅映射在某处差了 1 LSB ⇒ **退回只做
-    /// `from_f32_vec` 的 move 语义**（峰值约 256MB，仍比 468MB 好）⇒ 不要调松断言 ✗。
     #[test]
     fn document_preview_thumb_banded_matches_whole() {
         fn synthetic_render(width: u32, height: u32) -> RegionRender {

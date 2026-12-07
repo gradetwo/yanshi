@@ -49,7 +49,6 @@ fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
 
 /// **两层文档** ✓：下层有内容（**∴ 它是"**下方**" ✓）**，上层是**活动层**（**∴ 它是"**当前**" ✓）**。
 ///
-/// `exception` 决定**在上层**制造哪一种例外 ✓（`None` ⇒ **控制组** ✓）。
 fn document(exception: Option<&str>) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_c5".to_owned());
@@ -90,13 +89,6 @@ fn document(exception: Option<&str>) -> DocumentState {
 
 /// **★ C5：六类例外各自"不许走缓存" ✗ ★**（**一个测试内**顺序测量 ✓）。
 ///
-/// **∴ 为什么必须**合起来 ✗ ★**（第 950 轮实测 ✓）：
-///   **`below_reuse_count()`**是**进程级**计数**✗（**它**由**自由函数
-///   `note_below_reuse()` 递增 ✓）⇒ **∴ 多个 `#[test]`**会**并行**跑 ✗**
-///     ⇒ **∴ 于是**：**一个用例**看到的次数**包含**别的用例的贡献 ✓
-///       （**实测**：**"**首次渲染不可能复用**"**当场被打破 ✗ —— `实测 4` ✓）** ✓✓
-///   ⇒ **∴ 所以**：**合为一个测试 ✗、**每段取**增量**✓**
-///     ⇒ **∴ 于是**：**无论计数器**是全局还是每实例 ✗，**结论**都成立 ✓**** ✓✓
 #[test]
 fn exceptions_never_reuse_below() {
     let measure = |label: &str, exception: Option<&str>| -> usize {

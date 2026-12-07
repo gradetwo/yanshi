@@ -79,7 +79,6 @@ fn every_tool_name_used_in_the_repo_exists_in_the_registry() {
 ///
 /// 注意：多数工具（`fill`、`create_mask`、`move_object` 等）是由 `state.tool` **变量**传入的，
 /// 因此这里只断言确实以字面量出现的那些 ✓；动态名字来自内核工具目录与 `state.tool`，
-/// 由 `every_tool_name_used_in_the_repo_exists_in_the_registry` 覆盖字面量部分 ✓。
 #[test]
 fn the_viewer_still_calls_its_literal_tools() {
     let root = repo_root();

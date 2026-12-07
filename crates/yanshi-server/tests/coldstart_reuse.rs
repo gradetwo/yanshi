@@ -127,12 +127,8 @@ fn full_render_reference(workspace: &mut Workspace) -> Vec<u8> {
 }
 
 /// **判据 1**：持久化预览落后 HEAD 时，它仍要作为**增量基座**被复用
-/// ⇒ 新连接的第一次文档预览**只渲染脏区**，且结果与整幅重算**逐字节一致**。
 ///
-/// **怎么变红** ✗：把 `ensure_document_thumbnail` 的 256² 分支改回
-/// `self.thumbnail(doc_id, kind, None)`（旧行为）⇒ 计数变成 1 ⇒ 第一条断言失败；
 /// 或者让 `restore_persisted_preview` 不建像素基座（`document_thumb = None`）
-/// ⇒ 同样退回整幅 ✗。
 #[test]
 fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canvas() {
     let root = temp_root("reuse");
@@ -229,9 +225,7 @@ fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canva
 }
 
 /// **判据 2**：持久化**整幅**渲染与 HEAD **一致**时，整幅 `render_region` **直接命中**那份缓存
-/// ⇒ 一次画布渲染都不发生，且输出**逐字节相同**。
 ///
-/// **怎么变红** ✗：删掉 `render_region` 里的 `current_full_frame_preview()` 快路径
 /// （或让 `current_full_frame_preview` 恒返回 `None`）⇒ 计数变成 1 ⇒ 第一条断言失败。
 #[test]
 fn current_persisted_full_frame_is_served_without_rendering() {
@@ -288,11 +282,6 @@ fn current_persisted_full_frame_is_served_without_rendering() {
 
 /// **判据 2 的反例（负例）**：持久化渲染**落后** HEAD 时**绝不许**把它当成 HEAD 返回 ✗。
 ///
-/// 这是"复用"最容易出的 bug：少比一个 seq ⇒ 用户看到的是**旧画面** ✓，
-/// 而且**只在缓存碰巧落后时**发作 ✓（最难查的一类 ✓）。
-///
-/// **怎么变红** ✗：把 `current_full_frame_preview` 里的
-/// `self.full_frame_render_seq != head` 判断删掉（只留 `is_some()`）⇒
 /// 落后的旧图被当成 HEAD 返回 ⇒ `assert_ne!` 与计数断言同时失败 ✓。
 #[test]
 fn stale_persisted_render_is_never_served_as_the_current_canvas() {
@@ -353,12 +342,9 @@ fn stale_persisted_render_is_never_served_as_the_current_canvas() {
 }
 
 /// **判据 3**：磁盘上的 `render.png` 也可能是 **256² 缩略图**
-/// ⇒ 它**只能**当"打开即图片"的指针 ✓，**绝不能**拿去回答"给我整幅画布" ✗
 ///（那会返回一张 256² 的图，分辨率都不对 ✗）。
 ///
-/// **怎么变红** ✗：把 `restore_persisted_render` 里的
 /// `(width, height) != (self.state.width, self.state.height)` 尺寸判断删掉
-/// （只按"文件存在"就认成整幅）⇒ 整幅请求会命中 256² 的 blob ⇒ 尺寸断言失败 ✓。
 #[test]
 fn persisted_thumbnail_is_not_mistaken_for_a_full_frame_render() {
     let root = temp_root("thumb");

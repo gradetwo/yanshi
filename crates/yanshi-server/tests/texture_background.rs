@@ -190,10 +190,6 @@ fn bad_arguments_report_the_available_choices() {
 }
 
 /// **"指定了非空图层"的警告必须真的会响** ✓ —— 这条测试的存在有原因 ✓：
-/// 我第一版用 `layer["object_count"]` 判"图层里有没有东西" ✗，
-/// 而 `list_layers` 给的是 **`objects` 数组** ✓、**没有** `object_count` ✗
-/// ⇒ `unwrap_or(0)` ⇒ **警告永远不会触发** ✗ ✓（"加了却永远不生效" ✓）。
-/// **判据** ✓：同层已有对象 ⇒ 回应里必须有 `warning` ✓；空图层 ⇒ **不该**有 ✓（免得天天喊狼来了 ✓）。
 #[test]
 fn the_warning_about_a_non_empty_layer_actually_fires() {
     let root = temp_dir("warn");
@@ -247,8 +243,6 @@ fn the_warning_about_a_non_empty_layer_actually_fires() {
 
 /// **给了 `region` ⇒ 只铺那一块，而且当"补丁"而不是"背景"** ✓。
 ///
-/// **两种用法的区别必须明确** ✓：整幅铺底会**自建一层并沉到最底** ✓；
-/// 而一块补丁**不能**沉底 ✗ —— 否则它一定会盖错东西 ✓。
 #[test]
 fn a_region_makes_a_patch_that_does_not_get_pushed_to_the_bottom() {
     let root = temp_dir("patch");

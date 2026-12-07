@@ -369,7 +369,6 @@ fn transform_selection_moves_and_rotates_path_exactly() {
 // ---------------------------------------------------------------------------
 
 /// 与 `circle_subpath(64, 64, 30)` 等价的 d 字符串（同一 kappa 常数、同一批
-/// 坐标，f64 最短往返格式 ⇒ 解析回的 f64 与 JSON 数字逐位相同）。
 fn circle_d_64_30() -> String {
     const KAPPA: f64 = 0.552_284_749_830_79;
     let (cx, cy, r) = (64.0_f64, 64.0_f64, 30.0_f64);

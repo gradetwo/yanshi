@@ -25,27 +25,14 @@ pub enum ShapeKind {
 
 /// **修图（Retouch）引擎侧真正实现的种类** ✓（第 1000+ 轮 ✓）。
 ///
-/// **为什么要有这个常量** ✗：这 4 个名字此前**只散落在渲染器的四个字符串比较里**
-/// （`kind != "clone_stamp" && …`）✗ ⇒ **∴ 既没法导出给 MCP，也没法防漂移** ✗。
-/// **∴ 现在渲染器与 MCP 都引用这一处 ✓**。
 pub const RETOUCH_KINDS: [&str; 4] = ["clone_stamp", "heal", "smudge", "erase"];
 
 /// **液化（Liquify）引擎侧真正实现的模式** ✓（第 1000+ 轮 ✓）。
 ///
-/// `push`（推力）／`twirl`（旋转）／`pinch`（收缩，负强度即膨胀 ✓）——
-/// 此前只写在文档注释与一个 `.unwrap_or("push")` 里 ✗ ⇒ **∴ 提成常量，供 MCP 导出 ✓**。
 pub const LIQUIFY_KINDS: [&str; 3] = ["push", "twirl", "pinch"];
 
 /// **纹理填充的来源**（`fill_region(texture=…)` 的**对象**形态 ✓）。
 ///
-/// **为什么是对象而不是字符串** ✓（外部第 71 次报告 ✓）：要「**从源区域取纹理**」✓，
-/// 而一个名字表达不了"从哪块区域取" ✗ ⇒ 规格只能是对象 ✓。
-///
-/// **第一版只做位图来源** ✓（`type = "bitmap"` ✓）：源是一张已上传的 blob ✓，
-/// 按 [`ShapeTexture::source`] 这块矩形铺在文档坐标里 ✓，目标像素**按最近源像素**取样 ✓。
-/// **不许全图平均** ✗ —— 外部实测（`E1761`）：平均会让深处**看不出纹理** ✓。
-/// `type = "region"`（从某图层的某形状取）**尚未实现** ⇒ 解析期响亮 `Unsupported` ✓，
-/// **不静默当"没有纹理"** ✗（那是本仓头号病症 ✓）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShapeTexture {
     /// 源位图的 blob 哈希（内容寻址 ✓，与 `raster_patch` 同一条解码路 ✓）。
@@ -59,9 +46,6 @@ pub struct ShapeTexture {
     /// MIME（解码分派用 ✓；缺省 `image/x-yanshi-raw` ✓，与 `raster_patch` 一致 ✓）。
     pub mime_type: String,
     /// **纹理合成模式** ✓（外部第 81 次的正式需求）：
-    /// `"tile"`（缺省 = 平铺 ＋ `jitter` ✓）或 `"patch"`（**Efros-Freeman 式合成** ✓：
-    /// 左→右／上→下填块 ✓、每块 `candidates` 个候选取**重叠区最小 SSD** ✓、
-    /// 重叠区**线性过渡**（`seam:"min_error"` 的 DP 切缝**还没做** ✗ → 见台账「三百八十九」）。
     pub mode: String,
     /// `patch` 模式的块边长（像素 ✓；缺省 **24** ✓）。
     pub patch: u32,
@@ -70,21 +54,13 @@ pub struct ShapeTexture {
     /// `patch` 模式每块试几个候选（缺省 **200** ✓）。
     pub candidates: u32,
     /// **调用方给的亮度渐变参考** ✓（外部第 82 次的正式需求；第 436 轮定下的路线）：
-    /// `{axis:"x"|"y", at_start, at_end}` ⇒ 目标 bbox 内沿该轴从 `at_start` 线性变到 `at_end`（0..=255）✓
-    /// ⇒ quilt 用它做"该位置的参考亮度" ✓（**不依赖跨趟缓冲** ✓）。
     pub brightness_ramp: Option<(String, f32, f32)>,
     /// **按位置匹配源亮度** ✓（外部第 82 次的正式需求）：候选块的平均亮度要贴近
-    /// **该位置下方的图层内容**的平均亮度 ✓ ⇒ 左右渐变的墙也能合成 ✓（缺省 `false` = 不匹配 ✓）。
     pub brightness_match: bool,
     /// `patch` 模式的重叠怎么缝：`"linear"`（缺省）/ `"min_error"`（**按行最小误差切** ✓）。
     pub seam: String,
     /// **每块平铺的随机位移强度** ✓（`0.0..=1.0`，缺省 **0** = 原样平铺 ✓）。
     ///
-    /// **为什么需要它**（外部第 76 次实测 ✗）：源块（`60×40` 的天空 / `90×60` 的草地）按原样平铺
-    /// ⇒ **几十次重复 ⇒ 视觉上是"墙纸"** ✗ ⇒ 他们要的是 `{"jitter": 0.3}` ✓。
-    /// **⇒ 语义**：**每个平铺块**整体平移 `±jitter/2 × 源块边长` ✓
-    /// （由**块坐标的整数哈希**决定 ✓ ⇒ 同输入同输出、跨平台一致 ✓，不用 RNG 状态 ✓）。
-    /// **⇒ `0` ⇒ 逐字节等同于原来的平铺** ✓（判据：`jitter=0` 的两块必须完全一致 ✓）。
     pub jitter: f64,
 }
 
@@ -118,10 +94,8 @@ pub enum Primitive {
         /// 形状种类。
         kind: ShapeKind,
         /// **羽化半径（像素）** ✓：0 = 不羽化 ✓（缺省 ✓）。
-        /// 由渲染侧在"描述 → 覆盖率"处套用 ✓（见 `render.rs` 的 `feather_coverage` 调用 ✓）。
         feather: f64,
         /// **纹理来源** ✓：`None` ⇒ 纯色填充 ✓（**缺省 ⇒ 逐字节不变** ✓，硬要求 ✓）；
-        /// `Some` ⇒ 填充色**每个像素从源位图取** ✓（见 [`ShapeTexture`] ✓）。
         texture: Option<ShapeTexture>,
         /// 形状外接盒（文档坐标）。
         bbox: Bbox,
@@ -133,7 +107,6 @@ pub enum Primitive {
         /// 填充规则（仅 `kind = Path` 有意义；缺省 evenodd）。
         fill_rule: FillRule,
         /// 载荷里是否显式给了填充色（仅 `kind = Path` 有意义）：
-        /// 开放路径无填充色 ⇒ 纯描边；有填充色 ⇒ 按隐式闭合填充（SVG 语义）。
         /// 其余 kind 恒为 true（形状总是填充，存量语义）。
         has_fill: bool,
         /// 填充色（直通线性）。
@@ -145,8 +118,6 @@ pub enum Primitive {
     },
     /// 文本（设计 4.2：`text` / `font` / `size` / `color` / `align`）。
     ///
-    /// 内核目前只有**内置 5×7 ASCII 位图字体**（路线 A 的最小切片 ✓）：
-    /// `font` 字段被接受但暂时只有内置字体一种实现 ✓；CJK 字体子集是后续项 ✓
     /// （设计 1175/1287 行要求"内嵌开源字体子集"，属多轮工程，已记录）。
     Text {
         /// 文本内容（`\n` 换行）。
@@ -196,7 +167,6 @@ pub enum Primitive {
         /// MIME 类型（内核目前只支持 `image/x-yanshi-raw`）。
         mime_type: String,
         /// **分块索引哈希** ✓（第 181 轮 ✓）：有它 ⇒ 渲染**只解覆盖请求区域**的块 ✓
-        /// （**没有它 ⇒ 走原路整幅** ✓ —— 旧工程零改动 ✓）。
         tiles: Option<String>,
         /// RAW 展开记录（`data.raw_develop`，相机 RAW 导入时落账）：对象层
         /// **不透明透传**——只验「是对象」这一形态，不理解展开参数语义
@@ -204,7 +174,6 @@ pub enum Primitive {
         /// 非 RAW 对象恒 `None`，行为与旧工程逐位一致。
         raw_develop: Option<Value>,
         /// 合成算子（`data.blend`，Y26-001 路线 B）：缺省 `SourceOver`；
-        /// `"erase"` ⇒ `Erase`（系数缓冲按 destination-out 合成）。
         /// 未知值在解析时响亮 `Unsupported`，绝不静默当 source-over。
         blend: PatchBlend,
     },
@@ -251,7 +220,6 @@ pub enum Primitive {
         /// 涂抹半径（仅 `smudge` 使用：每 stamp 沿笔迹后退多少像素采样）。
         smudge_length: f64,
         /// **沉积量**（0..1，缺省 0 ＝ 只拖不补）✓：`> 0` 时把被拖过去的色往**更实**压一点 ✓
-        /// （**∴ 压的是颜色**，不是 alpha ✗ —— `base` 恒为 1，改 alpha 恒等 ✓）。
         deposit: f64,
     },
     /// 基础液化：把笔迹范围内的像素按方向推开（推力）。
@@ -568,18 +536,11 @@ pub fn parse_object(object: &Object) -> Primitive {
 
 /// 每段三次贝塞尔的**固定细分数** ✓。
 ///
-/// **记录选择** ✓：设计没有规定路径如何栅格化 ✓。这里取固定细分（而不是自适应容差 ✓），
-/// 因为它的**成本可预测**且**完全确定** ✓（与全项目的确定性要求一致 ✓）；
-/// 代价是极长的曲线段会用较多采样点 ✓（固定 16 段足够平滑，见测试 ✓）。
-/// 若将来需要更省或更精确，可以换成按弦长自适应 ✓ —— 那会改变渲染结果 ✓，
-/// 因此必须与"插件/路径版本"一类机制一起考虑 ✓（就像第 28 轮 `oil.wasm` 的取舍 ✓）。
 const PATH_SUBDIVISIONS: usize = 16;
 
 /// **把路径铺平成折线** ✓（`nodes[{x,y,in,out}]` + `closed` ⇒ 点序列 ✓）。
 ///
-/// 相邻节点之间是三次贝塞尔 ✓：`P(t) = (1-t)³·A + 3(1-t)²t·(A+out_A) + 3(1-t)t²·(B+in_B) + t³·B` ✓，
 /// 其中 `in`/`out` 是**相对节点的偏移** ✓（与常见钢笔工具一致 ✓）。
-/// **零柄 ⇒ 退化成直线** ✓ ⇒ 与同点列的笔迹**逐点一致** ✓（`convert_to_path` 的往返测试就靠这条 ✓）。
 pub fn flatten_path(nodes: &[Value], closed: bool) -> Vec<(f64, f64)> {
     let parsed: Vec<(f64, f64, f64, f64, f64, f64)> = nodes
         .iter()
@@ -648,10 +609,7 @@ pub fn flatten_path(nodes: &[Value], closed: bool) -> Vec<(f64, f64)> {
 
 /// **路径对象** ✓（设计 792 与 11.1「矢量」所依赖的类型 ✓）。
 ///
-/// **渲染策略（记录选择 ✓）**：把节点铺平成折线 ✓，然后**复用笔迹图元** ✓ ——
 /// 于是笔刷参数、`appearance`、选区约束、脏区与命中测试**全部自动继承** ✓，
-/// 而"分辨率无关"这件事本来就由"**几何存日志、按视图重新栅格化**"提供 ✓
-///（这正是第 30 轮把矢量与光栅介质区分开时写下的结论 ✓）。
 fn parse_path(data: &Value) -> Primitive {
     let Some(nodes) = data.get("nodes").and_then(Value::as_array) else {
         return Primitive::Unsupported {
@@ -979,8 +937,6 @@ fn parse_shape(data: &Value) -> Primitive {
 
 /// 解析 `texture` 对象 ✓（见 [`ShapeTexture`] ✓）。
 ///
-/// **每一条拒绝都说清缺什么** ✓：纹理是"看起来对、但什么都没发生"的高危区 ✓
-/// （§本仓头号病症：静默降级 ✓），所以这里**不吞**任何畸形 ✓。
 fn parse_shape_texture(value: &Value) -> Result<ShapeTexture, String> {
     let object = value.as_object().ok_or_else(|| {
         "texture 必须是对象（{type:\"bitmap\", blob_hash, source:{x,y,w,h}, width, height}）"
@@ -1222,26 +1178,14 @@ pub fn parse_color(value: &Value) -> LinearRgba {
 /// 该包围盒用于几何 dirty 传播（设计文档 6.6）：调用方取其并集作为失效区域。
 /// 把对象的仿射 `transform` 施加到**图元几何**上。
 ///
-/// 之前内核**完全不读 `object.transform`** ✗（`object_bbox` 的注释写着"尚未进入内核"），
 /// 因此 `move_object` / `transform_object` 返回 `ok: true` 却**没有任何视觉效果** ✓。
-/// 这里在解析之后统一施加一次，覆盖所有绘制分支 ✓。
 ///
-/// 纯平移之外的旋转/缩放只对**点集**精确（笔触/形状/修图点列 ✓）；
 /// 位图补丁（`RasterPatch`）：纯平移折进原点，其余仿射复合进图元的
-/// `transform`、由渲染期一次采样（与 BakedBase 同口径），折叠期不重采样 ✓。
-/// **实例解析** ✓ —— 设计 9.2 `resolve_object` 的第一步 ✓。
 ///
 /// 返回"master 的图元 + 依次施加的变换" ✓，调用方按 [`transform_primitive`] 逐层施加即可 ✓：
-/// 先 master 自己的 `transform` ✓、再 `master_ref.local_transform` ✓、最后实例自身的 `transform` ✓。
 ///
-/// **设计未规定的两处，记录选择 ✓**：
-/// * `override` 与 `sync_policy`（除 `all` 外）本片**不支持** ✓ —— 它们需要 9.3 的缓存与依赖图 ✓，
 ///   因此在**工具层**创建时就明确拒绝 ✓（见 `create_instance` ✓），而不是默默忽略 ✓；
-/// * **master 不存在时不报错、也不画** ✓：日志顺序允许"先建实例、后建 master" ✓，
-///   解析不到就什么都不画 ✓，master 补齐后**自动恢复** ✓ —— 这是"日志决定渲染"的直接推论 ✓。
 ///
-/// 循环引用**在折叠层就被挡住** ✓（见 `fold.rs` ✓）；这里仍带一个**深度上限** ✓，
-/// 作为纵深防御 ✓：万一有环漏过来 ✓，渲染也不能无限递归 ✓（宁可不画 ✓）。
 pub fn resolve_instance(
     state: &yanshi_core::DocumentState,
     object: &Object,
@@ -1316,10 +1260,6 @@ fn transform_from_value(value: &Value) -> Transform {
 
 /// 变换合成 ✓：`outer ∘ inner` ⇒ 先用 `inner` 再用 `outer` ✓。
 ///
-/// 两者都带 `pivot` ✓，因此这里**只在矩阵层面合成** ✓，并把 `pivot` 归零 ✓ ——
-/// 语义上等价于"先绕 inner.pivot 施加 inner ✓，再绕 outer.pivot 施加 outer" ✓
-/// 吗？**不等价** ✗。所以这里把 pivot 折进矩阵 ✓：`M' = T(p) · M · T(-p)` ✓，
-/// 再相乘 ✓ ⇒ 与逐层施加**完全一致** ✓（这正是 `transform_primitive` 的做法 ✓）。
 fn compose_transform(outer: &Transform, inner: &Transform) -> Transform {
     let outer_matrix = flatten(outer);
     let inner_matrix = flatten(inner);
@@ -1341,12 +1281,6 @@ fn compose_transform(outer: &Transform, inner: &Transform) -> Transform {
 
 /// **带状态的包围盒** ✓ —— 实例要按 master 解析 ✓，所以包围盒必须能拿到 [`DocumentState`] ✓。
 ///
-/// 这一步**不能推迟** ✗（我原本想留下一轮 ✓）：渲染循环按**包围盒裁剪** ✓，
-/// 而实例的 `parse_object` 本身没有几何 ✗ ⇒ 用旧口径得到的是空包围盒 ⇒ **实例永远被裁掉** ✓
-/// （实测："实例应在 local_transform 指定的位置画出 master（实测 0）" ✓）。
-///
-/// 做法刻意从简 ✓：构造一个"**master 的副本 + 合成后的变换**"的临时对象 ✓，
-/// 交给已有的 [`object_bbox`] ✓ ⇒ 包围盒口径与渲染口径**必然一致** ✓（不会两处各算一套 ✓）。
 pub fn object_bbox_in(state: &yanshi_core::DocumentState, object: &Object) -> Option<Bbox> {
     if object.object_type != yanshi_core::ObjectType::Instance {
         return object_bbox(object);
@@ -1726,7 +1660,6 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
 
 /// 对象的包围盒（文档坐标）；无法判定时返回 None。
 ///
-/// 先施加对象变换，再按**变换后**的图元算包围盒 ⇒ 剔除与命中测试都跟着走 ✓
 ///（查看器的「移动」工具正是用 list_objects 的 bbox 做命中测试 ✓）。
 pub fn object_bbox(object: &Object) -> Option<Bbox> {
     bbox_of_primitive(&transform_primitive(
@@ -2482,8 +2415,6 @@ mod tests {
     }
 
     /// 文本**已经实现**（路线 A 最小切片：内置 5×7 ASCII 位图字体 ✓），
-    /// 因此把它从"未实现类型"里移出，并**正向断言**它解析成 `Primitive::Text` ✓
-    /// —— 这里不是为了让测试变绿而放宽，而是因为断言描述的是旧状态 ✗，必须显式改写 ✓。
     #[test]
     fn text_parses_into_the_text_primitive() {
         let parsed = parse_object(&object(
@@ -2679,8 +2610,6 @@ mod tests {
         }
     }
     /// 第 1440 轮审计：`at_start`/`at_end` **存在但非数**曾被 `unwrap_or(默认)` 静默
-    /// 当成"没给" ⇒ 调用方以为传了自己的起止亮度，渲染实际吃 0/255 默认 ✓。
-    /// 变异（退回 `and_then(as_f64).unwrap_or(..)`）⇒ `expect_err` 拿不到错 ⇒ 红 ✓。
     #[test]
     fn brightness_ramp_non_numeric_value_is_refused_not_defaulted() {
         let hash = format!("sha256:{}", "b".repeat(64));

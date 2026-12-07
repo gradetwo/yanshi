@@ -67,7 +67,6 @@ pub struct CommitReport {
     /// 归属的日志序号。
     pub seq: u64,
     /// dirty 类别（`none` / `geometry` / `structure` / `full` ✓）——
-    /// **与 [`ApplyReport`] 同一个口径** ✓；离线落笔出问题时，这一项是"为什么整幅都脏"的唯一线索 ✓。
     pub dirty_kind: String,
     /// 触发脏区的原因（可观测性 ✓）—— 与 `DirtySet.reason` 逐字相同 ✓。
     pub dirty_reason: String,
@@ -216,12 +215,6 @@ pub struct Kernel {
     store: HostBlobStore,
     /// **★ 缓存的 GPU 量化器 ✗ ★**（**第 487 轮 ✓；**目标第 6 条 ✓）
     ///
-    /// **∴ 为什么要缓存 ✗**：**`Quantizer::new_async` **每次都要建设备 ＋ 编译管线**✗
-    ///   ⇒ **∴ 那**很贵** ✓（**∴ 本机实测：**首次约 2.4 s ✓）
-    ///     ＋ **∴ 所以**：**只能**建一次**✗ ⇒ **∴ 之后**复用** ✓ ★**** ✓✓
-    ///
-    /// **∴ 失败语义 ✗**：**建不出来 ⇒ 保持 `None`**✗
-    ///   ⇒ **∴ 于是**：**渲染路**自动回退 CPU** ✓（**∴ 不静默 ✓，**因为**它**不改后端上报** ✓）★**** ✓✓
     #[cfg(feature = "gpu")]
     gpu_quantizer: Option<yanshi_gpu::Quantizer>,
     viewport: Bbox,
@@ -516,7 +509,6 @@ impl Kernel {
     ///
     /// 返回 `CommitReport`（与 `apply_atom` 的 `dirty_bbox` 同形），调用方据此只重绘脏区。
     ///
-    /// 历史缺陷：早期实现假定了"覆盖层的像素已经盖章进 tile"因而不重绘 ✗。这在覆盖层
     /// 与提交原子落在**不同图层**时不成立（新建图层后落笔），于是落笔后按 tile 渲染拿到的是
     /// 旧内容，表现为"每次操作后画布空白、刷新或重做才可见"。现在与 `apply_atom` 走同一条
     /// 失效路径（`plan_dirty_with_log` + `apply_dirty`），不再依赖该假设。
@@ -937,18 +929,6 @@ impl Kernel {
     }
 
     /// 渲染区域（乐观渲染 / 校正渲染都用它）。
-    ///
-    /// **★ 异步渲染（**GPU 量化路 ✓）✗ ★**（**第 487 轮 ✓；**目标第 6 条 ✓）
-    ///
-    /// **∴ 与同步版的差别 ✗**：**只有**量化那一步**不同**✗
-    ///   ⇒ **∴ 即**：**渲染**完全一样**✗（**同一份 `Renderer::render_region` ✓）
-    ///     ＋ **∴ 而**量化**走 `quantize_async`**✗ ⇒ **∴ 在 wasm 上**真的 await** ✓
-    ///       ＋ **∴ 失败（**或没有 `gpu` feature ✓）⇒ **回退** `to_rgba8_quantized`** ✓
-    ///         ⇒ **∴ 于是**：**与纯 CPU 路**逐字节相同** ✓ ★**** ✓✓
-    ///
-    /// **∴ 为什么必须有这个 `async` 版本 ✗**：**本平台是**单线程事件循环**✗
-    ///   ⇒ **∴ 同步等待**会**死锁** ✓（**第 470 轮实测 ✓）
-    ///     ＋ **∴ 所以**：**只有 `async` 一条路** ✓ ★**** ✓✓
     ///
     /// # Errors
     /// **∴ 区域无效** ⇒ **∴ 返回 `KernelError`** ✓
@@ -1751,7 +1731,6 @@ mod preview_commit_tests {
     /// 回归（用户实际报告）：**在第二个图层上落笔后，画布不能变空白**。
     ///
     /// 走的是浏览器真实路径：`extend_preview_stroke` 增量盖章 → `commit_preview` 落笔。
-    /// 早期 `commit_preview` 假定"覆盖层像素已经盖章进 tile"因而不失效 tile ✗，
     /// 当覆盖层与提交原子不在同一图层时不成立 —— 落笔后按 tile 渲染读到旧内容。
     #[test]
     fn stroke_committed_on_the_second_layer_stays_visible() {
@@ -1910,12 +1889,7 @@ mod direct_render_tests {
     }
 
     /// **离线落笔那条路必须真的画出像素** ✓ —— 这是 `viewer-app.js` 的 `paintBrushOffline` 的内核一侧：
-    /// `blob_put`（blob 先行 ✓）⇒ `commit_preview` 一条与**服务端同形**的 `import_image` 原子 ✓
-    /// ⇒ `render_region` 必须把那块像素画出来 ✓。
     ///
-    /// **为什么值一条测试** ✗：这条链在浏览器里失败过一次 ✓ —— `blob_put` 调 `now_ms()` ✓，
-    /// 而它在 `wasm32-unknown-unknown` 上 panic ✓ ⇒ 内核对象被毒化、后续调用全废 ✗
-    ///（宿主上不会暴露 ✓ ⇒ 只有这条测试 + 浏览器判据合起来才钉得住 ✓）。
     #[test]
     fn imported_raster_patch_pixels_render_locally() {
         let mut kernel = Kernel::new("doc_1", 256, 320, 240, DEFAULT_MEMORY_LIMIT).unwrap();

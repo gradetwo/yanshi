@@ -100,8 +100,6 @@ fn backdate(path: &std::path::Path, secs: u64) {
 /// **刚 put 的 blob 不得随文档删除而被删** ✓：
 ///
 /// 别的服务刚 `put`、还没 `import` 的 blob，在删文档的服务看来是"零引用"；
-/// 删了它，对方的 `import_image` 就取不到文件 ✗ ⇒ 新鲜的必须留下来 ✓
-///（当孤儿，由 TTL GC 回收 ✓）。
 #[test]
 fn fresh_blob_survives_delete_document() {
     let root = temp_root("fresh");
@@ -129,7 +127,6 @@ fn fresh_blob_survives_delete_document() {
 }
 
 /// **旧 blob 照删** ✓：年龄门槛只拦新鲜的，不拦正常回收 ✓
-///（删文档立刻还空间的行为不能丢 ✓）。
 #[test]
 fn old_blob_is_still_deleted() {
     let root = temp_root("old");

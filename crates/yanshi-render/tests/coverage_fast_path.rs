@@ -58,8 +58,6 @@ fn polygon_coverage_fast_path_is_bit_identical_to_the_slow_path() {
 
 /// **∴ 变异检验 ✗**：**若**边界判定失效（**全部像素只判 1 次 ✓）⇒ **∴ 结果**必然不同** ✓
 ///
-/// **∴ 做法 ✗**：**用一个**只在**有阈值穿过**时才算 16 次的**等价实现**✗ **去掉边界保护**：
-///   **∴ 即**对所有像素都用 `offs[0]` 判定 ✓（**∴ 这就是**变异体 ✓）
 #[test]
 fn dropping_the_boundary_guard_changes_the_result() {
     let pts = star_points();
@@ -87,8 +85,6 @@ fn dropping_the_boundary_guard_changes_the_result() {
 
 /// **∴ A/B：内部快路径的收益 ✗**（**第 676 轮 ✓）★
 ///
-/// **∴ 方法学 ✗**：**取**多次最小值**✗（**∴ 对性能最稳 ✓）
-///   ＋ **∴ 计时**不含 `black_box` 读**✗（**∴ 第 661 轮修正 ✓）★
 #[test]
 fn fast_path_is_meaningfully_faster() {
     let pts = star_points();

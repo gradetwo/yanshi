@@ -101,13 +101,6 @@ fn a_package_with_a_tombstone_keeps_the_same_document_state() {
 
 /// **往返之后重渲染必须逐像素相同**（第 801 轮；外部 qoder D174 的**像素**那一半）
 ///
-/// **⇒ 为什么不用 `export_png`** ✗：导入后它很可能直接给**包里带来的 `render.png`** ✓
-///   ⇒ 那比较的是"缓存搬没搬" ✗，不是"重放出来一样不一样" ✓（第 798 轮实测：变异不红 ✓）。
-/// **⇒ 这里绕开缓存**：直接拿**折叠后的 `DocumentState`** 交给 `Renderer::render_region` ✓
-///   ⇒ 比的是**引擎从状态渲出来的像素** ✓。
-///
-/// **⇒ 判据**：同尺寸同一 bbox 渲两次（源文档 vs 导入后的文档）⇒ **逐字节相同** ✓。
-/// **变异**：导入时丢掉 tombstone ⇒ 被删的层又活了 ⇒ 像素不同 ⇒ 红 ✓。
 #[test]
 fn a_round_tripped_document_renders_the_same_pixels() {
     use std::sync::Arc;

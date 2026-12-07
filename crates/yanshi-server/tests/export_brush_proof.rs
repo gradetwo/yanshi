@@ -43,8 +43,6 @@ impl Drop for Cleanup {
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 /// 返回工作区、根目录与文档 id（**每条测试的文档 id 都不同** ✓ ——
-/// 导出结果缓存是进程内的，键含 `doc_id` + `head_seq` ⇒ 同名文档会互相命中缓存、
-/// 后一条测试拿到前一条的包 ✗，实测三条测试因此读到别人的原子 ✓）。
 fn workspace(name: &str) -> (Workspace, std::path::PathBuf, String) {
     let root = std::env::temp_dir().join(format!("yanshi_p2_proof_{name}_{}", std::process::id()));
     let _cleanup = Cleanup(root.clone());
@@ -129,8 +127,6 @@ fn atoms_of(root: &std::path::Path, name: &str) -> Vec<serde_json::Value> {
 
 /// **包里最后一笔笔触的 `source`** ✓（`update_stroke` 后是合并后的那份 ✓）。
 ///
-/// **原子结构** ✓：笔触原子是 `kind == "import_image"`、`source` 在 `payload` 下；
-/// `update_stroke` 的 `supersede` 原子、`source` 在 `payload.data` 下 ✓。
 fn stroke_source(root: &std::path::Path, name: &str) -> serde_json::Value {
     let atoms = atoms_of(root, name);
     let found = atoms.iter().rev().find(|a| {
@@ -153,7 +149,6 @@ fn stroke_source(root: &std::path::Path, name: &str) -> serde_json::Value {
 }
 
 /// **回执恒等式** ✓：`blob_count` 只计**装进包的** blob ✓（`omitted` 的不装、
-/// 缺失的也不装 ✓）⇒ 装进包的 = 以 `kept_mismatch` / `kept_no_recipe` 留下的 ✓。
 fn assert_receipt_identity(receipt: &serde_json::Value) {
     let mismatch = receipt["kept_mismatch"].as_u64().unwrap();
     let no_recipe = receipt["kept_no_recipe"].as_u64().unwrap();

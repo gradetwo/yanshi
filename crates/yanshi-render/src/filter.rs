@@ -173,11 +173,8 @@ impl AdjustmentKind {
 
     /// 该调整在子缓冲（分带/区域）渲染时需要的窗口外扩（像素）。
     ///
-    /// 逐像素调整为 0；**降噪**是邻域运算（引导滤波两趟方框 ⇒ 2×半径；色度模糊 1×半径）；
     /// **镜头/透视**是全图逆映射：输出像素的源位置可偏离自身，须按
     /// [`geo_displacement_bound`] 的位移上界 + 双三次采样足迹（±2）外扩，
-    /// 否则源像素不在窗口里、采样被判越界写透明（曾表现为并行分带下的交替白带 ✓）。
-    /// `canvas` 是整幅画面的文档尺寸（位移按它换算成像素 ✓）。
     pub fn padding(&self, params: &Value, canvas: (f64, f64)) -> u32 {
         let frame = (canvas.0 as f32, canvas.1 as f32);
         match self {
@@ -277,10 +274,6 @@ impl AdjustmentKind {
 
 /// **方框模糊半径的硬上限** ✓（2026-10-28，审计 Batch 2）：4096 px ✓。
 ///
-/// **∴ 为什么在实现里限 ✗**：`radius` 决定每行初值累加的长度 ✓、`passes` 是整幅工作的乘数 ✓
-/// ⇒ 不受信的载荷能让一次提交占用任意长 CPU ✗。限在 `box_blur` 里 ⇒ **所有调用方**
-/// （`apply_filter` ✓ `sharpen` ✓ `glow`／`clarity` ✓）共用同一道 ✓，不会漏 ✓。
-/// 4096 远大于画布常用半径（4K 的半宽也不过 2048 ✓）⇒ 正常作品不受影响 ✓。
 pub const MAX_BLUR_RADIUS: u32 = 4096;
 
 /// 方框模糊趟数上限 ✓（超过 4 趟在视觉上已无可分辨差别 ✓）。
@@ -369,8 +362,6 @@ impl FilterKind {
 
     /// 该滤镜需要的邻域半径（像素）。
     ///
-    /// **∴ 与实现用同一组上限 ✓**（2026-10-28，审计 Batch 2）：声明值必须**不小于**实际邻域 ✓，
-    /// 否则分带渲染少看一圈 ⇒ 接缝 ✗（见 `render::band_padding_for` 的说明 ✓）。
     pub fn padding(&self, params: &Value) -> u32 {
         let radius = params
             .get("radius")
@@ -472,11 +463,7 @@ pub fn black_and_white_with_ranges(
 /// （输出 `gray × tint`），无 `tint` 时三通道同值；再按 `amount` 与输入混合
 /// （`out = mix(input, bw_result, amount)`，期 4 D2-2）。
 ///
-/// `amount` 钳 [0,1]：`amount = 0` ⇒ **逐位** = 输入（恒等）；
-/// `amount = 1` ⇒ 逐位 = 现行实现输出（存量零影响：无 amount 键的老文档 = 1.0）。
-///
 /// 断言应写**关系**而不是单点 ✓：灰像素（r=g=b）且 `Σw = 1` 时原样返回；
-/// 纯红配 `weights=[1,0,0]` ⇒ 输出 = 红通道值 ✓。
 pub fn black_and_white(
     buffer: &mut Buffer,
     weights: [f32; 3],
@@ -493,7 +480,6 @@ pub fn black_and_white(
 
 /// **通道混合器**：`out_i = Σ_j M[i][j]·in_j + K[i]`，输出钳制 [0,1]。
 ///
-/// 单位阵 + 零常数 ⇔ 恒等 ✓（这一条同时封住「行列写反」与「常数漏加」两类错 ✓）。
 pub fn channel_mixer(buffer: &mut Buffer, matrix: [[f32; 3]; 3], constants: [f32; 3]) {
     for_each_straight_color(buffer, |color| {
         let input = *color;
@@ -521,7 +507,6 @@ pub fn gradient_map(buffer: &mut Buffer, stops: &[(f32, [f32; 3])]) {
 }
 
 /// 色带取样：`stops` 须按位置升序、至少 2 个；区间外钳制到端点色
-/// ⇒ 横坐标恰为 0／1 时**精确**命中端点 stop ✓。
 fn gradient_sample(stops: &[(f32, [f32; 3])], x: f32) -> [f32; 3] {
     let first = stops[0];
     if x <= first.0 {
@@ -594,20 +579,14 @@ fn magenta_aware_gap(gap: f32, magenta: f32) -> f32 {
 
 /// **阴影/高光恢复**：`shadows`／`highlights` 各 -1..1，0 = 不动（恒等 ✓）。
 ///
-/// 掩码按**显示空间（sRGB 编码）明度**：暗部权重 `(1−L)²`、高光权重 `L²` ⇒ 白色处暗部权重**恰好 0**、
-/// 黑色处高光权重**恰好 0**（不是近似 ✓）⇒
-/// 「shadows>0 只提暗部」「highlights<0 只压高光」两条性质精确成立 ✓。
 /// 显示亮度朝目标端移动 `参数 × 权重 × 剩余距离 × 0.5` ⇒ 移动量不超过半程、永不越界 ✓
 ///（期 2 A2 起亮度比回写：亮度先动、三通道等比跟随，见下）。
 ///
 /// **作用空间（缺陷修复）**：权重与幅度是按**显示参照值**标定的（参数语义即
 /// 「0.15 只把黑抬到约 0.075」），而缓冲是**线性光**——旧实现直接在线性域套这套
-/// 数学：sRGB 0.5 在线性域只有 0.214、0.75 只有 0.522 ⇒ 主体色调全挤在低线性区、
 /// `(1−L)²` 对几乎全图 ≈ 1、抬升被成倍放大，编码回显示后全图堆成近常数灰
 /// （实测：256 级渐变 `shadows=0.6` 输出 std 73.90→**31.43**、黑端 0→**149**；
 /// `shadows=0.15` 黑端抬到 **77** 而非应有的 19）。已排除「重复施加」：旧输出与
-/// 「线性域单次」模型逐点误差 0、与「两次」差达 21 ⇒ 每像素只施加了一次，病在空间。
-/// 现先把直通色编码到显示空间算权重与 `toward()`、再解码回线性写回 ⇒
 /// 渲染结果与文档数学**单次**一致；管线其余部分（线性合成）不动。
 /// **施加方式（photo-bugfix 期 2 A2：亮度比回写，原地替换逐通道 toward）**：
 /// 旧实现把 toward() 逐通道加在显示值上：三通道被拉向同一端点、通道差
@@ -617,7 +596,6 @@ fn magenta_aware_gap(gap: f32, magenta: f32) -> f32 {
 /// 亮度比 `r = luma'/luma` 等比缩放三通道显示值——通道比不变，相对饱和
 /// 与色相守恒，只有明度按原曲线提升（通则 2，`brightness_contrast`
 /// 同款机制）。参数、权重、剂量曲线全不动；灰像素上与旧实现逐位等价
-///（回归测试数值不变）。`luma = 0` 的纯黑像素无亮度可缩放 ⇒ 回退逐通道
 /// toward（黑位抬升行为不变）。编解码仍用钳制版 `linear_to_srgb` /
 /// `srgb_to_linear`（与旧实现一致，HDR 高光行为不动；扩展传递的评估
 /// 留后，不随本项改）。
@@ -884,7 +862,6 @@ fn selective_apply_display(d: [f32; 3], ranges: &[[f32; 4]; 9]) -> [f32; 3] {
 /// 3. 有效偏移在显示值上经 CMYK 剩余量（相对）模型施加：
 ///    `v' = v + δ·(δ ≥ 0 ? 1 − v : v)`——纯红的 c 恒为 0 时 reds 的
 ///    cyan 滑杆仍生效（旧注记的静默失效防线保留），被改分量钳 [0, 1]；
-/// 4. 逆矩阵回线性 sRGB。全零 ranges 或像素有效偏移为零 ⇒ 逐位恒等。
 pub fn selective_color(buffer: &mut Buffer, ranges: &[[f32; 4]; 9]) {
     if ranges.iter().all(|range| *range == [0.0; 4]) {
         return;
@@ -930,10 +907,8 @@ fn cmyk_to_rgb_display(cmyk: [f32; 4]) -> [f32; 3] {
 }
 
 /// **颜色 LUT**（纯函数 ✓，不碰文件系统）：`table` 为 `size³ × 3` 扁平表、
-/// **红最快**（与 `.cube` 的 `LUT_3D_SIZE` 数据顺序一致 ✓），逐像素三线性插值。
 /// 表的解析与形状校验在工具层完成（参数写入文档前）；
 /// 形状不符（`size < 2` 或长度不对）时原样返回——渲染层对历史文档不许炸，
-/// 与 `curves` 控制点不足时同口径 ✓。
 pub fn color_lut(buffer: &mut Buffer, size: u32, table: &[f32]) {
     let size = size as usize;
     if size < 2 || table.len() != size * size * size * 3 {
@@ -1011,7 +986,6 @@ fn corner_weight(offset: usize, frac: f32) -> f32 {
 ///    是影调映射后像素的线性亮度（w = 0.2126/0.7152/0.0722）。比值在
 ///    同一量纲（线性）里取——灰像素上它与逐通道显示映射**恰好等价**
 ///    （刻度探针因此精确成立），彩色像素上只缩放亮度、色相由原像素
-///    决定。`L ≤ 0`（纯黑/负亮度像素）时无亮度可缩放 ⇒ 回退逐通道
 ///    解码（黑位抬升 brightness 仍生效）；`L'' ≤ 0` 时比值钳 0（压黑）。
 ///
 /// 参数契约不变：brightness ∈ [−1, 1]，contrast ∈ [0, 8]（越界在工具层
@@ -1083,7 +1057,6 @@ pub fn invert(buffer: &mut Buffer) {
 /// 换线性（7b62936 的 6 套线性值已随本期翻回显示尺度；retro_film 0.02 本
 /// 就是显示意图，不动）。单通道模式（`r`/`g`/`b`）只编解码该通道。
 /// HDR：编码前不钳 `[0, 1]`（通则 1），显示值高于白点的归一化仍钳 1 再解码，
-/// 与旧线性版「高于白点 ⇒ 白点」的边界行为一致。
 pub fn levels_channel(buffer: &mut Buffer, black: f32, white: f32, gamma: f32, channel: &str) {
     let black = black.clamp(0.0, 0.999);
     let white = white.clamp(black + 1e-3, 1.0);
@@ -1242,7 +1215,6 @@ pub fn color_balance(
 ///
 /// 期 5 Q1-c 口径（设计 §2 第 4 条）：权重取自 **sRGB 亮度 Y'**（显示空间，
 /// 通道先扩展编码再加权），着色在显示空间做，解码回线性后按**线性亮度比回写**
-/// （恢复原亮度，只留色度变化；黑像素亮度为 0 ⇒ 着色后仍为黑）。
 /// 权重仍用 smoothstep 在 `mid ± 0.25` 之间过渡（`mid = 0.5 + balance × 0.25`），
 /// 因此权重单调、确定，且 `balance` 的语义直观（正值把分界推向亮部）。
 /// 输出域钳 [0,1] 与旧内核一致（显示指涉域；HDR 负值与旧内核同处理）。
@@ -1292,10 +1264,6 @@ pub fn split_toning(
 
 /// **红眼消除** ✓：只动「红眼型」像素 ⇒ 把 R 压向 max(G,B) ✓。
 ///
-/// **判别**：红度 `r / (g + b + ε)` ✓ —— 闪光灯瞳孔的 R 相对 G+B 可达 5 倍以上 ✓；
-/// 皮肤 ~0.75、唇色 ~1.7、砖红 ~1.5 ⇒ 阈值默认 2.0 时**普通红色物体一个都不动** ✓。
-/// 权重从阈值起线性升到 2×阈值满权（软过渡，避免边缘光晕 ✓）。
-/// `strength` 0..1 缩放压制量（0 = 恒等 ✓）；`threshold` 红度比阈值。
 pub fn red_eye(buffer: &mut Buffer, strength: f32, threshold: f32) {
     let strength = strength.clamp(0.0, 1.0);
     let threshold = threshold.clamp(0.5, 10.0);
@@ -1324,7 +1292,6 @@ pub fn posterize(buffer: &mut Buffer, levels: u32) {
 }
 
 /// **RGB → HSL 分解**（h/s/l 都是 0..1 的分数）✓ —— `hsl` 调整与 `curves` 的 h/s 通道共用 ✓，
-/// 口径只此一处 ✗（两边各算一遍必然漂移 ✓）。
 fn hsl_decompose(color: &[f32; 3]) -> (f32, f32, f32) {
     let (r, g, b) = (color[0], color[1], color[2]);
     let max = r.max(g).max(b);
@@ -1411,7 +1378,6 @@ pub struct HslRangeOffset {
 /// 色相角的三角窗权重（期 4 D2-3）：权重在档中心为 1、向两侧线性衰减、
 /// **在相邻中心处恰好到 0**（中点两档各半——设计自家的边界测试定版；
 /// 若按「半宽 = 相邻中心距的一半」字面算，中点两档权重同为 0、归一化除零，
-/// 与该测试冲突 ⇒ 以测试为准）。权重和恒为 1（仍做归一化，防浮点漂移）。
 fn hsl_range_weights(hue_degrees: f32) -> [f32; 8] {
     let h = hue_degrees.rem_euclid(360.0);
     let mut weights = [0.0f32; 8];
@@ -2084,7 +2050,6 @@ pub fn sample_catmull_rom(buffer: &Buffer, x: f32, y: f32) -> [f32; 4] {
 }
 
 /// **逆映射遍历器**：对输出画布每个像素用 `map` 求源坐标并采样写回。
-/// 越界源坐标写透明；**先读快照再写**（避免自反馈，见 blur_horizontal 的同源教训 ✓）。
 pub fn warp_buffer(buffer: &mut Buffer, map: impl Fn(f32, f32) -> (f32, f32)) {
     let (w, h) = (buffer.width(), buffer.height());
     if w == 0 || h == 0 {
@@ -2218,7 +2183,6 @@ fn lens_normalized(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32) {
 }
 
 /// **径向畸变多项式**（Brown-Conrady/PTLens 族）：`r_src = r_dst·(1+k1·r²+k2·r⁴)`，
-/// 在归一化坐标上求值（纯函数，单元测试在 100 点网格上与 f64 参考实现比对 ✓）。
 fn radial_distort(nx: f32, ny: f32, k1: f32, k2: f32) -> (f32, f32) {
     let r2 = nx * nx + ny * ny;
     let f = 1.0 + k1 * r2 + k2 * r2 * r2;
@@ -2226,9 +2190,7 @@ fn radial_distort(nx: f32, ny: f32, k1: f32, k2: f32) -> (f32, f32) {
 }
 
 /// **几何逆映射的坐标链**（`merged_geo_warp` 的逐像素计算与
-/// [`AdjustmentKind::padding`] 的位移上界评估**共用同一份**，避免两处各写一遍后漂移 ✓）：
 /// 文档坐标的输出像素 → （自动裁剪缩放 → 单应（若有）→ 镜头多项式）→ 源文档坐标，
-/// 并附源位置的归一化半径平方（暗角 gain 用 ✓）。
 fn geo_source_for(
     hom: Option<&UnitSquareToQuad>,
     lens: &LensParams,
@@ -2257,7 +2219,6 @@ fn geo_source_for(
 }
 
 /// **自动裁剪的缩放系数**（MVP 启发式，只放大不缩小；恒等情形恰为 1 ✓）。
-/// 与坐标链分开算是因为位移上界评估也要先拿到它 ✓。
 fn geo_auto_crop_scale(quad: Option<[[f32; 2]; 4]>, lens: &LensParams, frame: (f32, f32)) -> f32 {
     let (wf, hf) = frame;
     let mut scale = 1.0f32;
@@ -2282,15 +2243,11 @@ fn geo_auto_crop_scale(quad: Option<[[f32; 2]; 4]>, lens: &LensParams, frame: (f
 
 /// **透视+镜头合并逆映射**（专家链路，一次采样 ✓）：
 /// `(x_out,y_out) → H（若透视）→ (x_undist,y_undist) → 代入正向畸变多项式 D(·) →
-/// (x_src,y_src) → 一次采样`。**不需要求畸变多项式的逆** ✓（逆映射顺着物理畸变方向走 ✓）。
 /// TCA：R/B 在同一链路里按系数缩放源坐标独立采样（Catmull-Rom 的 2×2 钳制即局部钳制，
-/// 专家方案：防高光彩边震荡 ✓）。暗角 gain 在线性光、按**源位置**半径乘（重采样之前 ✓）。
 ///
 /// **坐标口径（缺陷修复）**：`quad`、画面中心、归一化半径都按**整幅画面**（`canvas`）的
 /// 文档坐标定义；`buffer` 只是这幅画面的一个窗口（分带/区域渲染时它是子缓冲，
 /// `buffer.bbox()` 给出窗口原点）。旧实现把子缓冲当整幅图（按带高归一化、quad 按带本地
-/// 坐标解释）⇒ 并行分带时每带下半采样越界写透明、输出交替白带。
-/// 窗口外的源像素不在本缓冲里 ⇒ 写透明；渲染器按 [`AdjustmentKind::padding`]
 /// 申报的位移上界外扩窗口，正常参数下需要的源像素都在窗口内 ✓。
 fn merged_geo_warp(
     buffer: &mut Buffer,
@@ -2354,7 +2311,6 @@ fn merged_geo_warp(
 
 /// **镜头校正**（手动参数；单次逆映射 ✓）。`k1/k2` 畸变、`tca_r/tca_b` 色差、
 /// `vignette_strength` 暗角、`auto_crop` 自动裁剪。
-/// `canvas` 是整幅画面的文档尺寸（子缓冲渲染时几何中心/半径按它算，见 `merged_geo_warp` ✓）。
 #[allow(clippy::too_many_arguments)]
 pub fn lens_correction(
     buffer: &mut Buffer,
@@ -2384,8 +2340,6 @@ pub fn lens_correction(
 
 /// **透视校正**（四角拖拽 MVP）。`quad` 为源四边形（顺序 q0..q3 对应矩形四角，
 /// **文档坐标**），必须凸（工具层已校验；这里复核，`false` = 拒绝且不动 ✓）。
-/// `k1/k2` 可选：与镜头畸变合并一次采样（专家链路 ✓）。
-/// `canvas` 是整幅画面的文档尺寸（子缓冲渲染时 quad 按它解释，见 `merged_geo_warp` ✓）。
 pub fn perspective_warp(
     buffer: &mut Buffer,
     quad: [[f32; 2]; 4],
@@ -2419,8 +2373,6 @@ pub fn perspective_warp(
 ///
 /// 算法：在画面上取 33×33 网格逐点走 [`geo_source_for`] 同一条坐标链（含 TCA 的
 /// 额外采样点），取最大值后加「一格对角线 + 1px」余量（坐标链是光滑映射，
-/// 格内峰值不会离格点太远 ✓）。渲染器据此把子缓冲窗口外扩到装得下全部源像素；
-/// 上界超过渲染器的外扩上限时它会显式告警（不静默不一致 ✓）。
 fn geo_displacement_bound(
     hom: Option<&UnitSquareToQuad>,
     lens: &LensParams,
@@ -2456,7 +2408,6 @@ fn geo_displacement_bound(
 }
 
 /// **标量方框模糊**（单通道 `Vec<f32>` 版；与 `box_blur` 同一边界语义：clamp 复制 ✓）。
-/// 供引导滤波的均值计算用（复用已有基建，专家路线 ✓）。
 fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     if radius == 0 || w == 0 || h == 0 {
         return;
@@ -2502,7 +2453,6 @@ fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
 }
 
 /// 自引导滤波（guided filter，p=I）：`q = mean(a)·I + mean(b)`，
-/// `a = var/(var+ε)`、`b = mean−a·mean`。半径无关 O(N)（专家路线 ✓）。
 fn guided_filter_self(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32) {
     let n = (w * h) as usize;
     let mut mean_i = y.to_vec();
@@ -2595,8 +2545,6 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
 }
 
 /// **大气光估计（调整层内版）**：暗通道最亮的 0.1% 像素的平均直通色
-/// （与 [`estimate_atmospheric_light`] 同口径，只是数据源是 `Buffer` 的直通色 ✓）。
-/// 排序换成 512 桶直方图取阈值（O(N)、无大额分配；排序版在 1200×800 上是主要瓶颈 ✗）。
 /// 无不透明像素时退回近白雾色 `[0.95; 3]`。
 fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
     const BINS: usize = 512;
@@ -2662,7 +2610,6 @@ fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
 /// [`estimate_air_from_buffer`] 在**当前缓冲内**估计，`omega = amount × 0.95`、
 /// 透射率下限名义 0.1（期 3 A4-3 后有效下限为动态值，见 [`dehaze`] 文档）。
 /// **与滤镜版的口径差**：滤镜版要求调用方给 `air` 以保证
-/// 分块 == 整幅；调整版在缓冲内估计 ⇒ 跨 tile 的大气光可能不同（README 已标注，
 /// 这是与 Lightroom 全图估计实现的主要差距之一）。
 /// 负值反向加雾：直通色朝大气光混合 `|amount| × 0.6`，对比单调下降（可做雾效/柔化背景）。
 pub fn dehaze_adjustment(buffer: &mut Buffer, amount: f32) {
@@ -2697,10 +2644,8 @@ pub fn dehaze_adjustment(buffer: &mut Buffer, amount: f32) {
 ///    **显示中灰**；`new_Y' = Y' + amount·detail·weight`；
 /// 4. **亮度比回写**：`scale = new_Y' / Y'`（Y' > 0 时），直通线性色等比
 ///    缩放——保色相、且**不钳 [0, 1]**（HDR 细节增强后仍是 HDR）。
-///    Y' ≤ 0 的像素（纯黑/负亮度）无亮度可缩放 ⇒ 不动（其 detail 在
 ///    平坦黑场里恒为 0，数学上一致）。
 ///
-/// `amount` −1..1（0 = 逐位恒等 ✓；负值压细节 ⇒ 柔化）。半径/epsilon
 /// 数值不变（epsilon 的量纲随平面换成 Y'——这正是刻度重标定的一部分）。
 fn guided_detail_adjust(
     buffer: &mut Buffer,
@@ -2767,8 +2712,6 @@ fn guided_detail_adjust(
 /// **局部对比调整（Presence Clarity）**：`amount` −1..1，0 = 逐位恒等 ✓。
 ///
 /// 大半径（16）自引导滤波保边细节 + 中间调加权 `1 − (2ŷ − 1)²`（ŷ 为显示
-/// 明度 Y'，期 3 A4-1：掩模中心在显示中灰；中间调最强、极暗/极亮抑制防光晕 ✓）。
-/// 正值增强中频局部对比；负值压中频 ⇒ 柔化（Orton 柔光的那一半靠它近似 ✓）。
 pub fn clarity_adjustment(buffer: &mut Buffer, amount: f32) {
     guided_detail_adjust(buffer, amount, 16, 0.005, true);
 }
@@ -2783,11 +2726,6 @@ pub fn texture_adjustment(buffer: &mut Buffer, amount: f32) {
 
 /// 可分离方框模糊（`passes` 趟近似高斯；边缘按 clamp 复制）。
 /// 水平/垂直方框模糊（滑动窗口，O(1)/像素；见文件内 `blur_horizontal` 的说明）。
-/// **⚠️ 这不是唯一的方框模糊**（✓，第 371 轮 ✓）：`geometry::feather_coverage` 自带一份，
-/// 因为**羽化需要"向外补零"的边界语义** ✓（输出 bbox 外扩、扩出来的一圈是 0 ✓），
-/// 而本函数按自己的通用策略处理边界 ✗ ⇒ **两者不能直接互换** ✓
-///（实测：换过去会让 `the_falloff_stays_bounded` 红 ✓）。
-/// **若要合并**：先统一边界语义 ✓，并接受蒙版输出会变 ✗。
 pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
     let radius = clamp_blur_radius(radius);
     let passes = clamp_blur_passes(passes);
@@ -2801,8 +2739,6 @@ pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
 }
 
 /// 方框模糊半径的夹取 ✓（抽成函数只为让判据能**直接证明上限** ✓ ——
-/// 在 4×4 的缓冲上半径 4096 与 `u32::MAX` 的输出**相同** ✗（都覆盖整行 ✓），
-/// 光靠像素比对证明不了"夹到了 4096" ✓）。
 fn clamp_blur_radius(radius: u32) -> u32 {
     radius.min(MAX_BLUR_RADIUS)
 }
@@ -2908,7 +2844,6 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
 ///
 /// 设计决策（设计方已批准）：模糊族放宽到 **D1（±1 LSB）**，以换取这里的复杂度下降。
 /// 朴素实现每像素累加 `2r+1` 个抽头（O(radius)/像素）；实测 `clarity` 半径 64 在 512² 上要 288ms。
-/// 滑动窗口只维护一个运行和：进入窗口加一个、离开窗口减一个 ✓。
 ///
 /// **D0 边界**：浮点求和顺序改变，因此**分块渲染与整幅渲染之间**可能出现 ±1 LSB 的极少数像素差
 /// （窗口起点不同 → 累积误差不同）。计算内核的其余部分（几何、混合、折叠、笔触、量化、tile 数据）
@@ -3004,7 +2939,6 @@ fn convolve_horizontal_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) 
 /// 水平卷积的行带实现：`pixels` 是连续若干行的 f32 切片（行主序，每像素 4 个 f32）。
 ///
 /// 每行先快照再写回（与串行版同一读后写顺序）；每输出像素的抽头累加顺序与串行版
-/// 相同 ⇒ 逐位不变。行与行之间无依赖 ⇒ 行带怎么切都不改变任何字节。
 fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], radius: i32) {
     let row_len = width * 4;
     let rows = pixels.len() / row_len;
@@ -3107,8 +3041,6 @@ fn convolve_vertical_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
 
 /// 垂直卷积的行带实现：从整幅输入快照 `snapshot` 读、往 `out_pixels` 的连续行写。
 ///
-/// 串行版是逐列快照：写列 x′ 不影响读列 x（读/写集不交），且列内快照在写之前取 ⇒
-/// 整幅快照与逐列快照读到的值相同；每输出像素的抽头累加顺序与串行版相同 ⇒ 逐位不变。
 /// 快照是一份整幅 f32 副本（4K 上约 205MB 瞬时，纵向并行换取；横向不需要它）。
 fn convolve_vertical_band(
     out_pixels: &mut [f32],
@@ -3256,10 +3188,6 @@ pub const FILTER_NAMES: [&str; 15] = [
 
 /// **守卫：`from_name` 认识的每个名字都必须在 `FILTER_NAMES` 里** ✓
 ///
-/// **⇒ 为什么需要**（第 1513 轮）：`blur` 曾经**只在 `from_name` 里、不在白名单里** ✗
-///   ⇒ 于是它报「内核未实现该滤镜：blur」⇒ **有实现却到不了** ✓
-/// **⇒ ⇒ 而这条守卫是**双向**的**：白名单里的每个名字也必须 `from_name` 认 ✓
-/// **⇒ ⇒ ⇒ 判据断的是**两个集合相等**（结构量），不是数量 ✓
 #[cfg(test)]
 mod name_whitelist_tests {
     use super::*;
@@ -3328,7 +3256,6 @@ fn fixed_floats(value: Option<&Value>, len: usize) -> Option<Vec<f32>> {
 }
 
 /// 黑白 8 档权重（D2-2b）：`ranges` 对象每档一个乘子，域 [0, 2]、缺省 1.0；
-/// 无 `ranges` 键 ⇒ `None`（分发处走现行三权路）。
 fn bw_ranges(params: &Value) -> Option<[f32; 8]> {
     let ranges_obj = params.get("ranges")?.as_object()?;
     let mut ranges = [1.0f32; 8];
@@ -3403,7 +3330,6 @@ fn solve_3x3_cols(cols: &[[f64; 3]; 3], rhs: [f64; 3]) -> Option<[f64; 3]> {
 ///   θ = 0.5 × hue slider（1 单位 = 0.5°）；亮度求解后得新原色矩阵 B，
 ///   H = A⁻¹·B（A 为标准 sRGB 矩阵）。H 精确守白（行和 = 1）。
 /// - 饱和度矩阵 S：色相取 0，只动饱和度；`f = 1 + sat/100` 缩放色度向量，
-///   列 = 固定亮度 × 线性新原色再 sRGB 编码；`sat = −100` ⇒ 该原色塌到亮度灰。
 /// - T = S·H（先转色相、后调饱和）。全零参数短路返回精确单位阵。
 pub fn calibrate_primaries_matrix(params: &Value) -> [[f32; 3]; 3] {
     const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -3887,7 +3813,6 @@ pub fn relief(
 
 /// 应用一个滤镜对象；返回是否被识别。
 /// 应用一个滤镜对象；返回是否被识别。
-/// **★ 厚涂浮雕（P2 #15）：用**高度场**给明度加光向偏置 ★**（第 254 轮）
 ///
 /// **需求 P2 #15**："高度场（厚涂浮雕：法向 + 光源的明度偏置）"。
 ///
@@ -3992,7 +3917,6 @@ pub fn relief_with_height_source(
 
 /// 应用一个滤镜对象；返回是否被识别。
 ///
-/// **注**（第 254 轮）：这条注释今天被"新增函数插在它和函数之间"坑过**两次** ——
 /// 一次是 `smooth_stroke_points`（tools.rs），一次就是这里。**规矩**：新增函数要插在
 /// **整段文档注释之前**，不能插在"文档与函数之间"。
 pub fn apply_filter(
@@ -4167,39 +4091,16 @@ pub fn display_byte_to_linear(byte: u8) -> f32 {
 
 /// **∴ 滤镜走 GPU 的**最小像素数（**保守档 ✓）✗**（**第 700 轮 ✓；目标：滤镜 GPU 化 ✓）★
 ///
-/// **∴ 为什么是 2 M ✗**（**据第 699 轮实测 ✓）：
-///   **∴ 1080p（**2.07 M ✓）⇒ GPU **2.0–3.6×**✗
-///     ＋ **∴ 4K（**8.29 M ✓）⇒ GPU **1.1–1.5×** ✓
-///       ＋ **∴ 而**小图上**传输的固定成本（**~15 ms ✓）**会盖过收益** ✓
-///         ⇒ **∴ 所以**：**低于 2 M 像素时**CPU 本来就快**✗ ⇒ **∴ 不值得**冒传输风险** ✓ ★
-///
-/// **★★★ 第 246 轮：它**降级成"保守档"**✗ 而**不是**唯一门槛**★★★**（**用户裁定 ✓）
-///   ＋ **∴ 用户裁定（**第 246 轮 ✓）✗**：**阈值**按适配器分档** ✓
-///   ＋ **∴ 依据 ✗**（**L4 实测 ✗ 5 轮取中位 ✗ GPU 含传输 ✓）**：
-///     **∴ 640×480（**0.31 M ✓）⇒ σ=2 **3.53×**｜σ=8 **11.52×** ✓
-///       ＋ **∴ 960×540 ⇒ **3.81×／12.34×**✗ **1280×720 ⇒ **2.01×／12.14×**** ✓
-///         ＋ **∴ 1600×900 ⇒ **1.64×／3.61×**✗ **1080p ⇒ **2.57×／6.46×**✗ **4K ⇒ **1.85×／5.24×**** ✓
-///           ⇒ **★ 每一档**都是正向 ✗ 连最小的 0.31 M 都赢 ⇒ **∴ 交点**在 0.31 M 以下** ✓ ★★
-///   ＋ **∴ 所以 ✗**：**独显**降到**实测过的最小尺寸**✗（**307 200 ＝ 640×480 ✓）
-///     ＋ **∴ 而**集成／虚拟／**软件渲染**没有实测**✗ ⇒ **∴ 它们**继续用这个 2 M 保守档** ✓
-///       ⇒ **∴ 那**正是本仓的纪律**：**不许把没量过的东西当收益** ✓ ★★
 #[cfg(feature = "gpu")]
 const GPU_BLUR_MIN_PIXELS: usize = 2_000_000;
 
 /// **∴ 独显档：实测过的**最小仍赢**尺寸 ✗**（**第 246 轮 ✓）★
 ///
-/// **∴ 为什么取**实测点本身**✗ 而**不再往下探** ✓**：
-///   **∴ 640×480 是**这轮量到的最小尺寸**（**3.53×／11.52× ✓）
-///     ⇒ **∴ 比它更小的区间**没有数据**✗
-///       ⇒ **∴ 所以**：**门槛**就设在数据边界上**✗ ⇒ **∴ 门槛以上的每一个尺寸**都**有实测背书** ✓ ★★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 const GPU_BLUR_MIN_PIXELS_DISCRETE: usize = 307_200;
 
 /// **★ 模糊的规模门槛：**按适配器等级分档**✗ ★**（**第 246 轮 ✓；用户裁定 ✓）
 ///
-/// **∴ 为什么不能一个常数 ✗**：**同一个 2 M**对**独显是**过保守**✗
-///   （**∴ 整段 0.31–2 M 白丢 1.6–12 倍 ✓）＋ **∴ 对**核显**又**没有依据** ✓ ★
-///     ⇒ **∴ 所以**：**分档 ✗ 而**且**每档都要有实测或明确说"没有"** ✓ ★★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[must_use]
 fn gpu_blur_min_pixels(class: yanshi_gpu::DeviceClass) -> usize {
@@ -4211,10 +4112,6 @@ fn gpu_blur_min_pixels(class: yanshi_gpu::DeviceClass) -> usize {
 
 /// **∴ 当前缓存设备的**模糊门槛**✗**（**`None` ＝ 还没有设备 ✓）**（**第 246 轮 ✓；判据用 ✓）
 ///
-/// **∴ 为什么要暴露它 ✗**：**判据**没法**自己知道适配器是独显还是核显**✗
-///   ⇒ **∴ 而**"0.52 M 该不该走 GPU"**完全取决于那个等级** ✓
-///     ⇒ **∴ 于是**：**判据**按这个值来判断**✗ ⇒ **∴ 两个方向**都能有牙** ✓ ★★
-///       （**∴ 独显：**门槛低 ⇒ **必须走** ✗ **核显：**门槛高 ⇒ **必须不走** ✓）★★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 #[must_use]
@@ -4222,11 +4119,6 @@ pub fn blur_min_pixels_for_cached_device() -> Option<usize> {
     crate::buffer::quantizer_device_class().map(gpu_blur_min_pixels)
 }
 ///
-/// **∴ 它守什么 ✗**（**∴ 两条都能红 ✓）★**：
-///   **∴ ①** 独显档**必须**低于**保守档** ✗
-///     ⇒ **∴ 否则**"分档"是句空话**✗（**∴ 而**用户裁定要的正是**独显放宽** ✓）；
-///   **∴ ②** 独显档**必须**是**实测过的最小尺寸**（**307 200 ✓）✗
-///     ⇒ **∴ 谁**改了它**✗ 或**把没量过的等级也放开**✗ ⇒ **∴ 本判据**必红** ✓ ★★
 #[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
 mod blur_threshold_tests {
     use super::*;
@@ -4260,18 +4152,10 @@ mod blur_threshold_tests {
 
 /// **∴ GPU 单帧的**时间预算**（**毫秒 ✓）✗**（**第 706 轮 ✓）★
 ///
-/// **∴ 为什么需要 ✗**（**第 90 轮实测 ✓）：
-///   **∴ 核显的 GPU 时间**极不稳定**✗（**∴ 4K σ=2 ⇒ **434–2362 ms**，5.4× ✓）
-///     ＋ **∴ 而**最坏情况**比 CPU **慢 3.6×****✗（**∴ 2362 vs 671 ms ✓）
-///       ＋ **∴ 所以**：**「**中位 1.30×**」**掩盖了慢帧** ✓
 ///         ＋ **∴ 对策 ✗**：**给 GPU 一个**墙钟预算**✗
 ///           ＋ **∴ 超预算 ⇒ **本帧结果仍用（**数据已算好 ✓）但**标记降级**✗
-///             ＋ **∴ 降级期内**直接走 CPU**✗ ⇒ **∴ 从而**避免连续慢帧 ✓ ★
 ///
-/// **∴ 取值的依据（**第 90 轮实测 ✓）**：
 ///   **∴ 1080p σ=2 ⇒ **70–152 ms****✗（**∴ 中位 80 ✓）⇒ **∴ 预算 150 ms ⇒ **偶尔降级 ✓（**∴ 合理 ✓）
-///     ＋ **∴ 4K σ=8 ⇒ **907–2312 ms****✗ ⇒ **∴ 必然降级 ⇒ **自动走 CPU** ✓
-///       ⇒ **★ 即：**4K 的大图模糊自动退回 CPU**✗ ⇒ **∴ 避免最坏 0.28×** ✓ ★
 #[cfg(feature = "gpu")]
 const GPU_BLUR_BUDGET_MS: u128 = 150;
 
@@ -4287,9 +4171,6 @@ fn gpu_blur_budget_ms() -> u128 {
 
 /// **∴ 降级期的长度（**帧数 ✓）✗**（**第 706 轮 ✓）
 ///
-/// **∴ 为什么是 60 ✗**：**约**一秒（**60 fps ✓）
-///   ＋ **∴ 从而**：**慢帧后**有一秒**不再试 GPU**✗（**∴ 避免**连续卡顿 ✓）
-///     ＋ **∴ 而**一秒后再试**✗ ⇒ **∴ 若**已恢复 ⇒ **∴ 自然回到 GPU** ✓ ★
 #[cfg(feature = "gpu")]
 const GPU_BLUR_COOLDOWN_FRAMES: u32 = 60;
 
@@ -4373,7 +4254,6 @@ fn try_gpu_gaussian_blur(buffer: &Buffer, sigma: f32) -> Option<Vec<f32>> {
 
 /// **∴ 抽检哨兵**失败**的次数 ✗**（**第 701 轮 ✓）★
 ///
-/// **∴ 语义 ✗**：**0 ⇒ **没发现偏差** ✓（**∴ 不是**"没核对" ✓ —— **∴ 只有**真跑过哨兵**才可能为 0 ✓）★
 static BLUR_SENTINEL_FAILURES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -4389,7 +4269,6 @@ pub fn reset_blur_sentinel_failures() {
 }
 
 /// **∴ 与 `gaussian_blur` **同一份**核 ✗**（**∴ 公式 ＋ 归一化顺序逐字相同 ✓）★
-/// **∴ P2-14**：测试也要用它搭串行对照核 ⇒ 门控放宽到 `gpu 或 test`（生产
 /// 非 gpu 构建仍不编译它，不留死代码）。
 #[cfg(any(feature = "gpu", test))]
 #[must_use]
@@ -4413,10 +4292,6 @@ fn gaussian_kernel(sigma: f32) -> Option<Vec<f32>> {
 
 /// **∴ 单点 CPU 重算 ✗**（**∴ 抽检哨兵用 ⇒ **O(r²) 而不是 O(全帧 ✓）★
 ///
-/// **∴ 与 `gaussian_blur` 的等价性 ✗**：
-///   **∴ ① 先**水平**（**每个 ky 一行 ✓）**＋ **∴ ② 再**垂直**✗
-///     ＋ **∴ 边界**clamp**✗（**∴ 与 `convolve_*` 相同 ✓）
-///       ＋ **∴ 累加顺序**＝ kernel 顺序**✗（**∴ 相同 ✓）★
 #[cfg(feature = "gpu")]
 #[must_use]
 fn gaussian_pixel_at(
@@ -4504,7 +4379,6 @@ mod tests {
     /// 期 3 A1 改写（原 `brightness_and_contrast_are_linear_in_straight_space`
     /// 断言的是旧线性公式 `(c·k + b).clamp(0,1)`，语义已被甲案原地替换）：
     /// 新断言钉**显示枢轴口径**——中灰刻度探针、枢轴不动点、HDR 不钳、
-    /// 亮度比回写的通道比恒等（hue 防护）。变异：改回线性公式 ⇒ 刻度
     /// 探针（旧式同输入给 +0.468 显示位移）与 HDR 探针立刻红。
     #[test]
     fn brightness_contrast_uses_display_pivot_semantics() {
@@ -4904,7 +4778,6 @@ mod tests {
     /// A4-2 显示刻度探针（设计 §2 A4-2）：乘子在显示空间施加——均匀
     /// 显示中灰 0.5 图、角落满衰减（t=1）且 strength=0.3（乘子 0.7）时
     /// 角落显示输出 = 0.5 × 0.7 = 0.35 ± 0.01。旧线性乘子同输入给
-    /// enc(0.2140×0.7) ≈ 0.430 ⇒ 变异回线性立刻红。中心（t=0）逐位不动。
     #[test]
     fn vignette_multiplies_in_display_space() {
         let mut buffer = Buffer::new(0, 0, 4, 4);
@@ -5172,7 +5045,6 @@ mod tests {
     /// A4-3 修正一的直接断言：dehaze 内部先阻尼大气光 ⇒ 传原始色度
     /// air 与传手工阻尼后的 air，恢复输出应一致（容差 2e-3：阻尼在
     /// 阻尼后的点上再作用有 ~5e-4 的不动点漂移）。变异：去掉内部
-    /// 阻尼 ⇒ 两路输出按 1/t 放大分叉 ⇒ 红。
     #[test]
     fn dehaze_damps_air_chromaticity_internally() {
         let make = || {
@@ -5453,7 +5325,6 @@ mod tests {
 
     /// 期 5 Q1-c：权重取自 sRGB Y' 而非线性亮度——线性中灰 0.5（Y' ≈ 0.735）
     /// 在新口径下落入高光侧（黄胜），旧口径下两色均分（R ≈ B）。
-    /// 变异：权重改回线性亮度 ⇒ R ≈ B ⇒ 红。
     #[test]
     fn split_toning_weights_follow_display_luma() {
         let mut buffer = Buffer::new(0, 0, 1, 1);
@@ -5464,7 +5335,6 @@ mod tests {
     }
 
     /// 期 5 Q1-c：亮度恢复——纯黑像素着色后仍为黑（亮度 0 乘任何比仍为 0）。
-    /// 变异：去掉亮度恢复 ⇒ 黑被阴影色染蓝 ⇒ 红。
     #[test]
     fn split_toning_black_stays_black() {
         let mut buffer = Buffer::new(0, 0, 1, 1);
@@ -5580,7 +5450,6 @@ mod tests {
 
     /// A2 HDR：显示值 > 1 的通道偏移按显示刻度足额施加（旧实现先钳 1.0
     /// 再加线性偏移，相对位移被腰斩且结果 ≤ 1）。变异：施加前加回
-    /// clamp(0,1) ⇒ 本断言红。
     #[test]
     fn color_balance_applies_full_offset_to_hdr_pixels() {
         let mut buffer = filled([0.8, 0.8, 3.0, 1.0]);
@@ -5649,7 +5518,6 @@ mod tests {
 
     /// **作用空间（回归，期 2 A1）**：显示意图 `black=0.06` 必须把显示 0.06
     /// 压成黑、而显示 0.27 只压到 `(0.27−0.06)/(1−0.06)`。旧线性口径下
-    /// 显示 0.27（线性 0.059）会被同一个 0.06 黑点压成 0 ⇒ 红。
     #[test]
     fn levels_black_point_is_in_display_space() {
         let gray = |display: f32| {
@@ -5787,10 +5655,7 @@ mod tests {
     }
 
     /// **超大滤镜参数必须被夹到上限** ✓（2026-10-28，审计 Batch 2）：
-    /// `radius: u64::MAX`／`sigma: f64::MAX` 走 `apply_filter` 不许 panic／不许无界工作 ✓，
-    /// 结果必须与**显式传上限**逐位相同 ✓。
     /// **变异**：删掉 `box_blur` 里的 `radius.min(MAX_BLUR_RADIUS)`，或
-    /// `gaussian_blur` 里的 `sigma.min(MAX_BLUR_SIGMA)` ⇒ 对应那条 `assert_eq!` 红 ✓。
     #[test]
     fn oversized_filter_params_are_clamped_to_the_declared_caps() {
         let mut huge = filled([0.25, 0.5, 0.75, 1.0]);
@@ -5833,8 +5698,6 @@ mod tests {
     }
 
     /// **夹取函数本身就是上限** ✓（2026-10-28，审计 Batch 2）：
-    /// 像素比对证明不了半径上限（4×4 上 4096 与 `u32::MAX` 输出相同 ✗）⇒ 直接断函数 ✓。
-    /// **变异**：把 `.min(MAX_BLUR_RADIUS)` 改成 `.min(MAX_BLUR_RADIUS / 2)` ⇒ 第一条红 ✓。
     #[test]
     fn blur_param_clamps_are_the_declared_constants() {
         assert_eq!(clamp_blur_radius(u32::MAX), MAX_BLUR_RADIUS);
@@ -5844,8 +5707,6 @@ mod tests {
     }
 
     /// **padding 与实现同口径** ✓（2026-10-28，审计 Batch 2）：超限参数下声明值
-    /// 必须等于"上限 × 趟数"，**不许回绕成小值** ✗（回绕 ⇒ 分带少看邻域 ⇒ 接缝 ✗）。
-    /// **变异**：删掉 `padding` 里的 `.min(MAX_BLUR_RADIUS)` ⇒ 第一条红 ✓（实测过 ✓）。
     #[test]
     fn oversized_params_padding_matches_the_caps() {
         assert_eq!(
@@ -5993,8 +5854,6 @@ mod tests {
     /// P2-14：并行高斯卷积与串行逐位相同（分带/快照不改任何字节）。
     ///
     /// 两臂：① 生产入口 `gaussian_blur`（大图上走并行分带）对串行两向卷积；
-    /// ② 行带函数本身（手动切两带，不依赖核数 ⇒ 单核机器上也验得到带内数学）。
-    /// 变异：任一带函数改累加顺序/边界钳制 ⇒ 逐位比较立刻红。
     #[test]
     fn gaussian_blur_parallel_matches_serial_bitwise() {
         // 256×192（49152 像素 ≥ PARALLEL_MIN_PIXELS），内容含渐变、硬边、HDR 与半透明。
@@ -6080,7 +5939,6 @@ mod tests {
 ///   ③ 只作用在有颜料的地方（空白保持透明、不上色）；
 ///   ④ 确定性（同参数逐位相同），且**整体亮度不该被抬走**（浮雕是有方向偏置，不是全局提亮）。
 ///
-/// **★ 为什么样本必须是"隆起"而不是"线性坡面" ★**（本会话实测教训）：
 /// 恒定斜率的坡面**每一点法向相同** => 亮度差只在**边缘**出现 => 拿"左右亮度差"去量
 /// 其实是在量噪声（实测右光 −0.0063／左光 −0.0285，两次同号，我差点以为符号写反）。
 /// 只有**隆起**才有"迎光坡 vs 背光坡"的对比。
@@ -6609,8 +6467,6 @@ mod coloradj_tests {
     }
 
     /// **reds 档只动红块**（D2-2b）：红块（编码色相 0°）灰度被压、绿块
-    /// （编码色相 120°）逐位不变。变异：权重窗写成全宽 ⇒ 绿块被动 ⇒ 红；
-    /// 实现忽略 ranges ⇒ 红块不动 ⇒ 红。
     #[test]
     fn bw_range_reds_only_moves_reds() {
         let mut ranges = [1.0f32; 8];
@@ -6660,8 +6516,6 @@ mod coloradj_tests {
     }
 
     /// **档间边界混合**（D2-2b）：编码色相 15°（红/橙正中）的像素，
-    /// reds=0 与 oranges=1 各半权重 ⇒ 档混合 0.5、乘子 0.5（编码饱和度 1），
-    /// 灰度为基础灰的一半。变异：改成硬分档 ⇒ 乘子为 0 或 1 ⇒ 红。
     #[test]
     fn bw_range_boundary_blends() {
         let mut buffer = Buffer::new(0, 0, 1, 1);
@@ -6678,7 +6532,6 @@ mod coloradj_tests {
     }
 
     /// **灰像素对任意 ranges 不动**（D2-2b）：灰像素饱和度为 0 ⇒ 乘子恒 1。
-    /// 变异：乘子不乘饱和度 ⇒ 灰像素吃 reds 权重 ⇒ 红。
     #[test]
     fn bw_ranges_gray_pixels_unaffected() {
         let mut ranges = [1.0f32; 8];
@@ -6716,8 +6569,6 @@ mod coloradj_tests {
     }
 
     /// **ranges 路的 tint 与 amount 顺序与现行一致**（D2-2b，收尾共用）：
-    /// 红块 reds=0 ⇒ 灰约 0.071，tint [0.5, 1.0, 0.5] ⇒ [0.035, 0.071, 0.035]，
-    /// amount=0.5 ⇒ 与输入的中点（手算常数，容差 ±0.001）。
     #[test]
     fn bw_ranges_compose_with_tint_and_amount() {
         let mut ranges = [1.0f32; 8];
@@ -6772,8 +6623,6 @@ mod coloradj_tests {
     }
 
     /// **reds 档只动红块**（期 4 D2-3）：红块（编码色相 0°）饱和上升、
-    /// 绿块（编码色相 120°）逐位不变。变异：权重窗写成全宽 ⇒ 绿块被动 ⇒ 红；
-    /// 实现忽略 ranges ⇒ 红块不动 ⇒ 红。
     #[test]
     fn hsl_range_reds_only_moves_reds() {
         let mut buffer = Buffer::new(0, 0, 2, 1);
@@ -6807,8 +6656,6 @@ mod coloradj_tests {
     }
 
     /// **档间边界混合**（期 4 D2-3）：编码色相 15°（红/橙正中）的像素，
-    /// reds +30° 与 oranges +10° 各半权重 ⇒ 偏移为均值 +20°，输出色相 35°±2°。
-    /// 变异：改成硬分档 ⇒ 偏移为 30° 或 10° ⇒ 红。
     #[test]
     fn hsl_range_boundary_blends() {
         let mut buffer = Buffer::new(0, 0, 1, 1);
@@ -6915,7 +6762,6 @@ mod coloradj_tests {
     }
 
     /// 只动色相 ⇒ 每行行和 = 1（白精确守恒），含全部 ±100 档与组合极端；
-    /// 矩阵元有限且有界（max|T| ≤ 3）。变异：删掉亮度求解 ⇒ 行和立刻偏离 1。
     #[test]
     fn calibrate_primaries_hue_only_preserves_white() {
         for params in [
@@ -6941,7 +6787,6 @@ mod coloradj_tests {
     }
 
     /// 只动饱和度 ⇒ 蓝 sat −100 时纯蓝变亮度灰、纯红/纯绿不动；白出钉死文档值。
-    /// 变异：饱和度改走亮度求解 ⇒ 纯红变黑（设计文档 §2.3 否决的 (A) 构造）。
     #[test]
     fn calibrate_primaries_blue_sat_minus_100_grays_blue() {
         let matrix = calibrate_primaries_matrix(&json!({"blue_sat": -100.0}));
@@ -6986,8 +6831,6 @@ mod coloradj_tests {
     }
 
     /// 色相方向（sat = 0）：蓝 hue −100 ⇒ 蓝列 XYZ 色度角 ≈188.7°；
-    /// 红 hue +25 ⇒ 红列 ≈12.8°（LR 方向约定：负值色相角减小）。
-    /// 变异：旋转方向写反 ⇒ 两角各偏约 100°/25°，立刻红。
     #[test]
     fn calibrate_primaries_hue_direction_matches_lr_convention() {
         // 标准 sRGB 矩阵 A：列向量 → XYZ。
@@ -7217,7 +7060,6 @@ mod coloradj_tests {
     /// **作用空间（回归）**：缓冲是线性光、本函数的数学按显示值标定 ⇒
     /// 显示值 0.5（线性 `srgb_to_linear(0.5)`）过 `shadows=0.6` 后，**显示值**必须等于
     /// 单次公式 `0.5 + 0.6×(1−0.5)²×(1−0.5)×0.5 = 0.5375`（±0.004）。
-    /// 基线（在线性域直接算）给出线性 ≈0.360 ⇒ 显示 ≈0.634，与期望差 0.097 ⇒ 红。
     #[test]
     fn shadows_highlights_math_is_in_display_space() {
         let linear = srgb_to_linear(0.5);
@@ -7232,7 +7074,6 @@ mod coloradj_tests {
 
     /// **亮度比回写（回归，期 2 A2）**：彩色像素过 s_h 后通道比与相对饱和
     /// 不变，只有明度按原曲线提升。旧逐通道 toward 下相对饱和会从 1.5 跌
-    /// 到约 0.85 ⇒ 红。探针：显示 (0.5, 0.2, 0.1)，shadows=+0.6、
     /// highlights=−0.6 双向同开（目标亮度 0.2566→0.3748，比值 1.46）。
     #[test]
     fn shadows_highlights_preserves_chroma_ratios() {
@@ -7283,7 +7124,6 @@ mod coloradj_tests {
     }
 
     /// **软拐点 gap 四档钉死（magenta-fix，设计文档 §4.3(a)）**：
-    /// r=1.5/2.0/2.456/4.429 ⇒ g=1.50/1.7917/1.9041/2.0650（容差 1e-3）。
     /// 注：设计文档 §2.5 写的 "2.07" 是 2.065 的两位小数显示取整，测试钉精确值。
     #[test]
     fn shadows_highlights_soft_knee_gap_four_grades() {
@@ -7319,7 +7159,6 @@ mod coloradj_tests {
     /// 偏离 1.0 至多 0.5·ulp(1.5)/h ≈ 6e-5，实测 4.7e-5）；右割线在
     /// h=1e-3 时为 0.99857，与 1.0 的差 ≈ |g''|·h/2 ≈ 1.43e-3
     ///（g''(1.5+) = −2·0.7²/0.7³ ≈ −2.86），极限为 1.0。
-    /// 硬 min(2.0) 在此处导数从 1 突变为 0 ⇒ 该测试会红。
     #[test]
     fn shadows_highlights_soft_knee_is_c1_at_knee() {
         let h = 1e-3f32;
@@ -7337,7 +7176,6 @@ mod coloradj_tests {
 
     /// **品红调制因子值（A2 后续 ③）**：t(m) 在 m ≤ 0 时恒为 1、m = M0 处恰为 0.5、
     /// m = 2·M0 处为 0.2、m ≫ M0 时趋近 0。若实现漏掉 m ≤ 0 分支（对负 m 也套
-    /// 平方公式），t(−0.01) 会变成 0.2 而非 1 ⇒ 此处红。
     #[test]
     fn shadows_highlights_magenta_gap_factor_values() {
         let m0 = SHADOWS_HIGHLIGHTS_MAGENTA_M0;
@@ -7359,7 +7197,6 @@ mod coloradj_tests {
     /// **m ≤ 0 逐位一致（A2 后续 ③）**：红/灰像素（m ≤ 0）在 ratio > 1.5 的提亮侧，
     /// 输出与未调制的软拐点回写逐位一致（容差 1e-5，覆盖 f32 的 sRGB 往返噪声）。
     /// 每组至少要有一个像素真正参与对照（空集恒真防线）；若实现对 m<0 也调制，
-    /// 红像素输出会偏离 ⇒ 此处红。
     #[test]
     fn shadows_highlights_magenta_modulation_is_identity_for_nonpositive_m() {
         let probes = [
@@ -7396,7 +7233,6 @@ mod coloradj_tests {
     ///（m = +0.04 ≫ M0，t ≈ 0.015），shadows=+0.4 下输出的通道离差应不到
     /// 未调制的软拐点回写的六成（gap_eff ≈ 1.016 vs gap ≈ 2.02，离差比
     /// = gap_eff/gap ≈ 0.50；门限取 0.6 留 f32 余量），而输出亮度仍等于
-    /// target_luma（容差 1e-3）。若实现漏掉调制，离差与对照相等 ⇒ 此处红。
     #[test]
     fn shadows_highlights_magenta_pixel_lift_reduced() {
         let display = [0.10f32, 0.05, 0.09];
@@ -7531,7 +7367,6 @@ mod coloradj_tests {
     }
 
     /// **判据 A（magenta-fix §4.3(b)）**：无噪合成色卡，shadows=+0.4，
-    /// rel_sat0=0.40，三档保持率门限 L=0.25/0.10/0.05 ⇒ ≥98%/≥75%/≥40%。
     /// （按公式算得约 100%/77%/46%；门限取设计值。）
     #[test]
     fn shadows_highlights_color_card_retention() {
@@ -7553,7 +7388,6 @@ mod coloradj_tests {
 
     /// **渐变带一阶差分（magenta-fix §4.3(a) Q6-1）**：L∈[0,0.35]、
     /// rel_sat=0.30 的无噪平滑渐变，shadows=+0.4；rel_sat(L) 的分窗斜率
-    /// 应连续递减、中间窗不塌陷（硬 min(2.0) 在中间窗塌到 ≈0.01 ⇒ 红）。
     #[test]
     fn shadows_highlights_gradient_slope_has_no_hard_kink() {
         let n = 71usize;
@@ -7614,7 +7448,6 @@ mod coloradj_tests {
     /// **luma→0 连续性（magenta-fix §4.3(a) Q6）**：luma=1e-6 的近黑彩像素
     /// 与 luma=0 的纯黑像素，shadows=+0.4 下输出应在 1e-3 内连续
     ///（目标值均为 target_luma ≈ 0.2）。现行代码在此处把微小非零通道
-    /// 炸到 ≈0.34 ⇒ 该测试在旧代码上红。
     #[test]
     fn shadows_highlights_luma_zero_continuity() {
         let near_black = run_sh_display([2e-6, 1e-6, 0.5e-6], 0.4, 0.0);
@@ -7664,7 +7497,6 @@ mod coloradj_tests {
     }
 
     /// reds 加 cyan ⇒ 纯红的 R 被大幅吃掉；纯绿在 reds 档权重为 0 ⇒ 不动。
-    /// 期 3 A3 改写：旧实现是线性硬分类（纯红 100% 入 reds ⇒ R < 0.01）；
     /// 新实现 Melissa 显示口径下纯红的 reds 差值权重 ≈ 0.66（余下 0.34 在
     /// yellows），R 降至 ≈0.031——断言按新公式手算值改写（< 0.05）。
     #[test]
@@ -7710,7 +7542,6 @@ mod coloradj_tests {
 
     /// A3 Melissa 往返：矩阵对（含 HDR 与负值）往返 ≈ 恒等；白点 (1,1,1)
     /// 在 ProPhoto 线性里仍是 (1,1,1)（行和自检）。变异：矩阵写错一位
-    /// ⇒ 白点或往返断言红。
     #[test]
     fn selective_color_melissa_round_trip_is_identity() {
         let inverse = mat3_inverse(&SRGB_TO_PROPHOTO).expect("常量矩阵可逆");
@@ -7737,8 +7568,6 @@ mod coloradj_tests {
 
     /// A3 路由探针：33–36° 暖黄（显示 (0.85, 0.55, 0.15)）在新口径下
     /// yellows 为主权重——单独动 yellows 的 y 与单独动 reds 的 y，效果
-    /// 之比应 ≥ 1.2（手算权重 0.571/0.429 ⇒ ≈1.33）。旧线性硬分类把该
-    /// 像素整档吞进 reds（yellows 恒为 0）⇒ 变异回旧分类立刻红。
     #[test]
     fn selective_color_warm_yellow_routes_mainly_to_yellows() {
         let pixel = [
@@ -7764,7 +7593,6 @@ mod coloradj_tests {
 
     /// A3 均匀探针：显示 0.35 与 0.65 两灰（关于 0.5 对称 ⇒ neutrals
     /// 权重同为 0.8）加 neutrals c=+0.4，显示 CMYK 的 c 槽位移应相等
-    /// （≈0.32）。旧线性分类下两灰的档归属/权重不同 ⇒ 位移不等。
     #[test]
     fn selective_color_neutrals_offset_is_uniform_across_lightness() {
         let delta_c = |display_gray: f32| {
@@ -7786,8 +7614,6 @@ mod coloradj_tests {
 
     /// A3 参照带：同参数（reds c +0.3）在 Melissa 口径下的 Δ 应小于
     /// 直接在 sRGB 显示空间施加的 Δ，比值落在专家所述的参照带内
-    /// （去掉矩阵往返偏大约 35–50% ⇒ 比值 ≈ 0.67–0.74；断言放宽为
-    /// [0.55, 0.85]）。变异：去掉矩阵往返 ⇒ 比值 = 1 ⇒ 红。
     #[test]
     fn selective_color_prophoto_round_trip_damps_delta_into_reference_band() {
         let ranges = ranges_with(0, [0.3, 0.0, 0.0, 0.0]);
@@ -7817,7 +7643,6 @@ mod coloradj_tests {
     /// 白档保底（O4）：亮饱和像素的 whites 权重不再被门控精确截到零。
     /// 唇口类像素（Melissa span ≥ 0.08 且 lightness > 0.625）：现行
     /// w[6] = 0，改后 w[6] = ε·whites（ε=0.20）。变异：把保底改回
-    /// 0（或删掉 `.max(...)`）⇒ 本测试红。
     #[test]
     fn selective_color_whites_floor_reaches_bright_saturated_pixels() {
         let w = selective_weights([0.95, 0.75, 0.60]);
@@ -7843,7 +7668,6 @@ mod coloradj_tests {
 
     /// 九档权重和恒为 1（O4 仍须保的不变量；保底多出来的权重从色相
     /// 档扣，构造保证）。灰／暗／亮饱和／中饱和各取一点。变异：色相
-    /// 档仍乘 q 而不按余量分配 ⇒ 和 ≠ 1，本测试红。
     #[test]
     fn selective_color_weights_sum_to_one() {
         for d in [
@@ -7870,9 +7694,7 @@ mod coloradj_tests {
     }
 
     /// 白档保底的功能证明：whites M+ 现在能动亮饱和像素。现行门控
-    /// 下该像素的 w[6]=0 且色相档 ranges 全零 ⇒ 偏移为零 ⇒ 输出逐
     /// 位等于输入；改后 whites M+1.0 生效，绿通道被压下。变异：保
-    /// 底改回 0 ⇒ 输出恒等，本测试红。
     #[test]
     fn selective_color_whites_magnet_moves_bright_saturated_pixel() {
         // 显示值 [0.95, 0.75, 0.60]：唇口类亮饱和像素。
@@ -8063,7 +7885,6 @@ mod coloradj_tests {
 /// **照片修图三模块测试**（warp 底座／Heckbert 单应／凸校验／镜头畸变／降噪）。
 ///
 /// 断言口径（AGENTS.md 内核 1/2）：恒等式与关系断言优先，不写死像素数；
-/// 每条断言都经过变异验证（改坏实现必须红 ✓）。
 #[cfg(test)]
 mod photoretouch_tests {
     use super::*;
@@ -8437,7 +8258,6 @@ mod presence_tests {
     }
 
     /// 带通能量：`mean((blur_small(I) − blur_large(I))²)`（R 通道；用方框模糊实现，
-    /// 与被测的引导滤波是不同算法族 ⇒ 不是同义反复 ✓）。
     fn band_energy(buffer: &Buffer, small: u32, large: u32) -> f32 {
         let mut lo = buffer.clone();
         box_blur(&mut lo, small, 2);
@@ -8705,7 +8525,6 @@ mod presence_tests {
     /// 均值、与平面无关），响应比只由掩模权重与回写导数决定：新口径
     /// ≈ 0.020 vs 0.015（中 > 高）；旧线性平面下掩模中心在线性 0.5
     /// ≈ 显示 0.735，两对权重排位反转（≈0.0147 vs 0.0217，中 < 高）
-    /// ⇒ 变异回线性平面红。**大落差不行**：eps 与方差的相互作用会
     /// 把排位搅乱（第一版 0.2 落差探针实测抓不住线性变异，教训）。
     #[test]
     fn clarity_midtone_mask_is_centered_on_display_midgray() {
@@ -8719,7 +8538,6 @@ mod presence_tests {
 
     /// A4-1 HDR 探针：线性 0.8（Y' ≈ 0.906）/ 2.0（Y' ≈ 1.354）灰阶对——
     /// 边界低侧（掩模权重 > 0）必须有响应；高侧深处保持 2.0 不被钳回
-    /// [0, 1]（旧实现明度钳 1 ⇒ 高侧先被压成 1.0）。Y' ≥ 1 区域掩模
     /// 权重为 0 是**设计语义**（clarity 抑制高光防光晕），不是钳制伪影：
     /// 断言区分两者——值原样保留（2.0）而非被压平（1.0）。
     #[test]
@@ -8819,8 +8637,6 @@ mod audit_lock_tests_1440 {
     use serde_json::json;
 
     /// **relief 的邻域是 ±1**（`alpha_at(x±1, y±1)` ✓），但 padding 的 match
-    /// 原来没有 Relief 臂 ⇒ 落 `_ => 0` ✗ ⇒ 分带渲染在块边界少看一列、与整幅不一致。
-    /// 变异：删掉 `Self::Relief => 1` 那条臂 ⇒ 本测试红 ✓。
     #[test]
     fn relief_declares_the_neighbourhood_it_reads() {
         assert_eq!(
@@ -8831,8 +8647,6 @@ mod audit_lock_tests_1440 {
     }
 
     /// **预乘不变量 `rgb ≤ alpha`**：√ 空间 YCbCr 逆变换对高色度跳变能推出 rr > 1
-    /// ⇒ 旧实现 `rr*rr*a` 不钳 ✗（sharpen/glow/clarity 都钳了，唯独这里漏了）。
-    /// 变异：把 `(rr*rr*a).clamp(0.0, a)` 改回 `rr*rr*a` ⇒ 本测试红 ✓。
     #[test]
     fn denoise_keeps_premultiplied_invariant() {
         let mut buffer = Buffer::new(0, 0, 32, 32);

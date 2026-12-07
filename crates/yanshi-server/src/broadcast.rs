@@ -27,7 +27,6 @@ pub const QUEUE_DATA_LIMIT: usize = 256;
 
 /// 单个订阅者队列的**硬上限**（事件数）。
 ///
-/// 队列被**控制流**占满（已挤不出可丢弃的数据流）⇒ 该订阅者已被判定为「读不动」⇒
 /// 标记溢出并由推送线程断开连接（客户端重连后重新同步）。上限本身把慢客户端的
 /// 内存占用钉住（审计 P1-3）。
 pub const QUEUE_HARD_LIMIT: usize = 1024;
@@ -84,14 +83,7 @@ impl Broadcaster {
     ///
     /// **★ 保守规则 ★**：**只要有一个订阅者没声明视口（`None`）⇒ 返回 `None`** ✓；
     /// **零订阅者**也返回 `None` ✓（没有信息 ⇒ 不淘汰 ✓，安全优先 ✓）
-    /// ⇒ ⇒ 调用处的语义因此只有两种 ✓：`Some(vp)` ⇒ 按它淘汰 ✓；`None` ⇒ **什么都不淘汰** ✓。
     ///
-    /// **为什么必须这样** ✗：推送过滤那边对 `None` 的语义是「**未声明视口：按需全量**」✓
-    /// ⇒ 淘汰**必须与它一致** ✓ —— 否则"你以为没人看"的那部分，
-    /// 恰恰是那个**没声明视口**的人要的 ✗（`docs/design/vermeer-acceptance.md` §49 之补二十四 ✓）。
-    ///
-    /// **为什么用并集而不是"某一个订阅者"** ✗：按单视口淘汰会把**别人还要用的** tile 扔掉 ✗
-    /// —— 那正是判据报的「平移回来之后画面变了 ✗」，也是 `a152e034` 弄红 8 条的原因 ✓。
     pub fn viewport_union(&self) -> Option<Bbox> {
         let mut union: Option<Bbox> = None;
         for subscriber in self.subscribers.values() {
@@ -390,10 +382,6 @@ impl Broadcaster {
 
     /// 入队；返回是否真的排进去了（被上限丢掉的事件不计入投递）。
     ///
-    /// **策略**（审计 P1-3）：数据流（tile / 缩略图）先丢 ✓ —— 客户端可以按需重取 ✓；
-    /// **控制流不丢** ✗ —— 丢一个原子会让客户端折叠状态与服务端静默不一致 ✗。
-    /// 硬上限被控制流占满时，先**挤掉一条更旧的数据流**再入队 ✓；
-    /// 连一条数据流都挤不出去（队列里全是原子）⇒ 标记溢出、由推送线程断开连接 ✓。
     fn enqueue(&mut self, id: SubscriberId, event: BroadcastEvent) -> bool {
         let Some(queue) = self.queues.get_mut(&id) else {
             return false;
@@ -471,9 +459,6 @@ mod tests {
 
     /// **★ `viewport_union` 的**保守规则**（2026-10-15 ✓）★**
     ///
-    /// 这条规则是整个视口淘汰设计的**要害** ✗✓：`None`（有人没声明视口）的语义是
-    /// 「**未声明视口：按需全量**」✓ ⇒ 此时**谁都不许淘汰** ✓
-    /// ⇒ 否则"你以为没人看"的那部分，恰恰是那个没声明视口的人要的 ✗（§49 之补二十四 ✓）。
     #[test]
     fn viewport_union_is_conservative() {
         let mut broadcaster = Broadcaster::new();
@@ -610,8 +595,6 @@ mod tests {
 
     /// **慢客户端（审计 P1-3）**：数据流排队到上限就被丢，**控制流不丢**。
     ///
-    /// **为什么控制流不能丢** ✗：客户端折叠状态靠全部原子 ✓ ⇒ 丢一个原子会让
-    /// 本地状态与服务端**静默**不一致 ✗（数据流丢了可以按需重取 ✓）。
     #[test]
     fn queue_drops_data_flow_before_control_flow() {
         let mut broadcaster = Broadcaster::new();

@@ -36,12 +36,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
 
 /// **整幅铺一次底色** ⇒ **∴ 于是**文档级缩略图**被替换** ✓（**并**淘汰**上一份 ✓）**。
 ///
-/// **∴ 为什么不能用小笔画 ✗**（第 952 轮实测 ✓）：**文档级缩略图**只在
-/// **整幅覆盖**时更新 ✓（`document.rs:1197` 的注释 ✓）⇒ **∴ 小笔画**只覆盖局部 ✗**
-///   ⇒ **∴ 于是**：**上一份**仍在"**当前**"集合里 ✗** ⇒ **∴ 它**不进 `previous`**
-///     ⇒ **∴ 淘汰**根本不会发生 ✓**** ✓✓
-///   ⇒ **∴ 而**我**第一版**正是这样 ✗** ⇒ **∴ 对照组**（**不钉住 ✓）**竟然**还活着 ✓**
-///     ⇒ **★ 那条防空转断言**当场抓住 ✓**（**`实测它还在` ✓）** ★**** ✓✓
 fn full_canvas_fill(workspace: &mut Workspace, object_id: &str, red: u8) {
     let mut ctx = context(workspace);
     let filled = registry().call(

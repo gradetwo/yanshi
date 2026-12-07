@@ -48,7 +48,6 @@ const TIMELAPSE_JOB_TTL_SECONDS: i64 = 3600;
 
 /// **缺 ffmpeg 时的错误**（所有者裁定：报错 + 安装提醒，不降级）。
 ///
-/// 文案是契约的一部分：必须明说缺的是 ffmpeg、并给出三平台的装法 ⇒
 /// 调用方（人或 agent）照着做就能解，不必再猜。
 fn missing_ffmpeg_error() -> YanshiError {
     crate::tools::err_detail!(PreconditionFailed, "导出过程视频需要 ffmpeg（H.264 编码），但在 PATH 里找不到 ffmpeg ⇒ 先安装再重试：Debian/Ubuntu：sudo apt install ffmpeg；macOS：brew install ffmpeg；Windows：winget install Gyan.FFmpeg（或从 ffmpeg.org 下载并把 bin 目录加入 PATH）")
@@ -56,7 +55,6 @@ fn missing_ffmpeg_error() -> YanshiError {
 
 /// **探测 ffmpeg 是否可用**（编码开始前调用一次）。
 ///
-/// 只认「能不能启动」：`NotFound` ⇒ 上面的缺失错误；其它启动失败也如实报，
 /// 不把环境问题伪装成别的东西。
 fn probe_ffmpeg() -> Result<()> {
     probe_ffmpeg_program("ffmpeg")
@@ -82,7 +80,6 @@ fn probe_ffmpeg_program(program: &str) -> Result<()> {
 ///
 /// 优先级：显式 `frame_every` ＞ `duration_sec` 反推（目标帧数 = fps × 时长）。
 /// 之后还要过 `max_frames` 这一关：预计帧数超上限就把步长加大到刚好装得下
-/// ⇒ 过程完整、只是更粗（与「截断」是两回事，最后一帧永远在计划里）。
 fn compute_step(
     total_atoms: usize,
     frame_every: Option<u64>,
@@ -108,7 +105,6 @@ fn compute_step(
 /// **抓帧计划**：提交完第 k 个 atom 后抓帧的 k 列表（1-based、升序、去重）。
 ///
 /// 与 Web 端同一规则：`k % step == 0` 或 k 是最后一个 atom。
-/// 计划里恒含 `total_atoms` ⇒ 最后一帧是终态（哪怕步长把它跳过去）。
 fn plan_capture_counts(total_atoms: usize, step: usize) -> Vec<usize> {
     let mut counts = Vec::new();
     if total_atoms == 0 {
@@ -143,7 +139,6 @@ fn output_size(doc_w: u32, doc_h: u32, width_cap: u32) -> (u32, u32) {
 
 /// **一帧像素：RGBA 合成到白底、转 rgb24**（与 Web 端同语义）。
 ///
-/// 文档背景之外的透明像素若直接送 yuv 会变黑 ⇒ Web 端早已定调合白底，
 /// 服务端跟齐，避免同一文档两端导出观感不同。
 fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len() / 4 * 3);
@@ -202,7 +197,6 @@ fn ffmpeg_args(
 }
 
 /// **ffmpeg 子进程**：帧从 stdin 灌入；stderr 必须有专线线程抽干
-/// （ffmpeg 的进度日志很能写，主线程只写不读会把管道撑满 ⇒ 双向死锁）。
 struct FfmpegSink {
     child: Child,
     stdin: ChildStdin,
@@ -298,15 +292,11 @@ struct ReplayOutcome {
     /// 重放时被临时内核拒收的 atom（照 Web 端口径：警告 + 跳过，不中断导出）。
     warnings: Vec<String>,
     /// **缺本体 blob 的个数** ✓（B2 ✓）：重放渲染时报"缺少 blob"的本体引用数 ✓，
-    /// 加上提交时因本体 blob 不在存储里被拒的原子数 ✓（见重放循环的 `Err` 分支 ✓）。
     missing_body: usize,
     /// **缺派生 tile 的个数** ✓（B2 ✓）：重放渲染时报"缺少 blob"的派生引用数 ✓，
-    /// 加上提交时因派生 tile 不在存储里被拒的原子数 ✓
-    ///（实测里 tile 缺是静默落回整幅路的 ✓，这一栏通常是 0 ✓，但口径必须在 ✓）。
     missing_derived: usize,
     /// **E3：重放分段账（ms）** —— `apply` 是 `commit_as` 喂原子的累计耗时，
     /// `render` 是 `render_region_raw` 的累计耗时，`shrink` 是原子级降采样耗时。
-    /// MCP 重放全分辨率应用原子、没有原子级 shrink ⇒ `shrink_ms` 恒为 0
     /// （帧缩放到输出尺寸的 resample 对应二进制的 `scale` 段，不在这三段内）。
     apply_ms: u64,
     render_ms: u64,
@@ -327,10 +317,6 @@ enum BlobSource {
 /// **按值扫原子日志，给每个 blob 哈希标出来源** ✓（B2 ✓）。
 ///
 /// 走法与 `check_package.py` 的 `blob_refs` 相同：递归走 JSON，路径里含
-/// `tiles` ⇒ 派生，含 `bitmap`／`refs`／`mask`／`patch` ⇒ 本体，其余 ⇒ 其它；
-/// 一个哈希出现在多处时**本体胜出** ✓（与脚本同款聚合 ✓）。
-/// 不猜键名 ✓ —— 任何 `sha256:`＋64 位十六进制的字符串值都算引用 ✓
-///（只认 `blob_hash` 键的朴素写法会把 `payload.tiles` 整个漏掉 ✓，正是脚本 C3 的教训 ✓）。
 fn classify_blob_refs(atoms: &[Atom]) -> std::collections::HashMap<String, BlobSource> {
     fn walk(
         value: &serde_json::Value,
@@ -417,11 +403,8 @@ fn extract_hex64(text: &str) -> Vec<String> {
 ///
 /// 画面维护在一块**持久帧缓冲**里：首帧整幅渲染；之后每帧只渲「上次抓帧
 /// 以来所有 atom 的 `dirty_bbox` 并集」（外扩 1px 防抗锯齿接缝），贴回缓冲。
-/// 任一 atom 没给 `dirty_bbox`（全幅变更，如建文档/建层）⇒ 该帧回退整幅。
-/// 这与产品增量预览用的是同一套脏区规划 ⇒ 帧的正确性与预览同源。
 ///
 /// `sink` 拿到的是**已合成白底、已缩放到输出尺寸**的 rgb24 字节；
-/// 生产路径接 [`FfmpegSink`]，单测接计数假 sink ⇒ 帧管线逻辑与编码器解耦，
 /// **测试不需要 ffmpeg**（所有者裁定：CI 不为这个功能装 ffmpeg）。
 #[allow(clippy::too_many_arguments)]
 fn replay_frames(
@@ -973,8 +956,6 @@ mod tests {
     /// `rebuild()` 已做一次空全量折叠，3 段各一次增量），`replayed_atoms ≈ N`。
     ///
     /// **变异**：把 `commit_segment_as` 快路里的 `work_state` 推进去掉
-    /// （校验总看段首态）⇒ 第二段起引用新建图层的原子被拒 ⇒ 终态不等 ⇒ 红；
-    /// 把段末一次 `fold` 改成每原子一次 ⇒ `incremental_steps` 回到 N 量级 ⇒ 红。
     #[test]
     fn commit_segment_as_matches_commit_as_and_counts_folds_by_segment() {
         let store = std::sync::Arc::new(yanshi_core::MemoryBlobStore::new());

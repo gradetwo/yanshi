@@ -64,17 +64,6 @@ use yanshi_server::{
 
 /// **★★★ RAII 临时目录：**Drop **时删除** ✗ ★★★**（**第 754 轮 ✓）
 ///
-/// **∴ 原来的缺陷 ✗**（**实测：`/tmp` 累积 545 个条目 / 40 MB ✓）★**：
-///   **∴ 原代码 ✗**：**先 `remove_dir_all(&path)`**✗ 而**路径含
-///     `process::id()` ＋ 纳秒时间戳** ✓
-///     ＋ **∴ 于是**：**每次**都是**全新路径**✗ ⇒ **∴ 那次删除**永远删不到东西** ✓
-///       ＋ **∴ 而**真正 `create_dir_all` **出来的目录**✗ **从未**被删** ⇒ **∴ 每次泄漏约 1.3 MB** ✓ ★★
-/// **∴ 为什么用 RAII（**而不是**测试末尾显式删** ✓）✗**：
-///   **∴ 断言失败会 panic**✗ ⇒ **∴ 测试末尾那行**根本**不会执行** ✓
-///     ＋ **∴ 而** `Drop` **在 unwind **时**照样运行** ✓ ⇒ **∴ 失败时也清理** ✓ ★
-/// **∴ 为什么实现 `Deref<Target = Path>` ✗**：**5 个调用点**都写 `let root = temp_dir(…)`**✗
-///   ＋ **∴ 有了 Deref**✗ ⇒ **∴ `&root` **在需要** `&Path` **处**自动 deref** ✓
-///     ＋ **∴ 于是**调用点**一行都不用改** ✓ ★
 struct TempDir(std::path::PathBuf);
 
 impl Drop for TempDir {
@@ -216,41 +205,12 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 
 /// **判据 1（语义计数）**：一笔"没有请求文档级预览"的笔触，**一次文档级预览都不跑** ✓。
 ///
-/// **三种调用形态都验** ✓（它们都**没有**向服务端要"刷新那张 256² 缩略图"✓）：
-/// * `wait_for_render=false`：调用方**明确说不要渲染** ✓ ⇒ 连**任何**渲染都不许发生 ✓；
-/// * `wait_for_render=true`（缺省）：调用方要的是**这一笔的渲染** ✓ ⇒ 响应里的 `preview`
-///   就是它 ✓，而**文档级预览**（缩略图那一次）不该被顺带跑掉 ✗；
-/// * `silent=true`：调用方说"批量静默提交" ✓ —— 连响应里的预览都不要 ✓，
-///   那就更不该为它跑一次文档级预览 ✗（它此前**照样跑** ✗）。
-///
-/// 另外单独钉一条 ✗：`silent=true` 打**轻型原子**（没有 job 要跑 ✓，例如 `draw_shape` ✓）时，
-/// **一个像素都不该渲染** ✓ —— `silent` 的初衷就是"批量静默提交**不**产生额外 IO"✓，
-/// 修这一轮时很容易顺手写成"静默也渲一下、只是不放进响应"✗
-///（我第一版就是这样的：它会降低重型笔触的成本 ✓，却把轻型原子的成本**加上去** ✗）。
 /// 它的红法：把 `caller_render_wanted` 里的 `!ctx.silent || result.job_id.is_some()`
-/// 改成恒 `true` ✓ ⇒ `missed_bytes` 增长 ⇒ 当场红 ✓。
 ///
-/// **为什么用计数而不是墙钟** ✗：debug 档下 512² 的一次 preview 里"缩略图编码 / 图层合成"
-/// 等固定开销占比很大 ✓，同机重复跑能差 3-5 倍 ✓（`background_stroke_cost.rs` 记录过
-/// 5.05 与 0.45 两个比值 ✓）。`document_preview_render_count()` 是**"这条路走没走"** ✓，
-/// 与区域大小、与机器、与档位都无关 ✓。
-///
-/// **怎么变红（实测过，见本轮报告）** ✗：
 /// * 在 `finish_mutation` 的脏区渲染**之前**恢复那次急切的文档级预览
-///   （`let _ = ctx.workspace.document_mut(&ctx.doc_id)?.run_pending_jobs()?;` ✓）——
-///   这就是改动前的顺序与效果 ✓ ⇒ **形态二、三立刻红** ✓
-///   （计数 +1 ✓）。**必须放在前面** ✗：放在脏区渲染之后就晚了 ✓ ——
 ///   `run_pending_jobs` 见 `jobs.pending()` 已空会**直接返回** ✓ ⇒ 计数不动 ✓，
-///   变异因而"看起来没生效" ✓（这一条踩过一次，记在这里 ✓）。
 /// * 形态一（`wait_for_render=false`）红于**去掉**脏区渲染外面的
-///   `if ctx.wait_for_render` 那一层 ✓ ⇒ 解出的明文字节数 > 0 ✓（真的渲染了东西 ✓）。
 /// * 轻型 ＋ 静默那一段红于**去掉** `!ctx.silent || result.job_id.is_some()` 这个条件
-///   （`caller_render_wanted` 只剩 `preview_region.is_some()` ✓）
-///   ⇒ 红在"静默的轻型原子居然推进了渲染水位"✓。
-/// * **对照段落自己也会抓空转** ✗：我第一版拿 `missed_bytes` 当"渲染过没有"的探测器 ✓，
-///   而 `draw_stroke` 是**矢量**原子 ✓ ⇒ 渲染它**不需要解压任何位图补丁** ✗
-///   ⇒ 探测器全程不动 ✓、正题那条断言就成了空转 ✓ —— 对照当场红 ✓
-///   （现在改用**渲染水位**：它才是"有没有渲染过"的定义式 ✓）。
 #[test]
 //   **∴ 症状 ✗**：**`wait_for_render=false` 时断言 `timings.preview_ms == 0`（**287 行 ✓）失败****
 //     ＋ **∴ 不是**修复**✗ ⇒ **∴ 修它需要**先弄清 `wait_for_render=false` 为何仍记 `preview_ms`** ✓ ★
@@ -438,27 +398,7 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
 // ---------------------------------------------------------------------------
 
 /// **判据 2（逐字节）**：把缩略图延后到**被请求时**再产生 ✓，
-/// 最终**像素**与最终**缩略图**都与改动前**逐字节相同** ✓。
 ///
-/// **参照物怎么造** ✓（不靠"我觉得应该一样" ✓）：
-/// * `eager` 文档：每落一笔就用 `wait_for_render=false` 提交 ✓（**不渲染** ✓），
-///   然后**手动**调 `Document::render_document_preview()` ✓ ——
-///   那正是改动前 `run_pending_jobs()` 在提交收尾做的事**同一句** ✓
-///   ⇒ 它的缩略图 = **改动前的行为** ✓（每笔刷一次 ✓，块的刷新顺序与当时一致 ✓）；
-/// * `lazy` 文档：同样的笔用**缺省**（`wait_for_render=true`）落 ✓（本轮的新路径 ✓），
-///   中间**一个缩略图都不产生** ✓，最后**一次性**要一张 ✓。
-///
-/// 然后比两样东西 ✓：最终**整幅像素**（`render_region_raw` ✓）与最终**256² 缩略图 PNG** ✓。
-/// **为什么这两样一起比** ✗：只比像素会漏掉"缩略图块被按错误的顺序/区域刷新"✓
-///（`Thumb::update_blocks_from_region` 的边界 clamp 就是这类错 ✓）；
-/// 只比缩略图会漏掉"文档本身画错了"✓。
-///
-/// **怎么变红（实测过）** ✗：让 `ensure_document_thumbnail` 无条件信任缓存
-/// （把 `if document.document_thumbnail_is_current()` 改成 `if true` ✓）——
-/// 这就是"拿旧图冒充 HEAD" ✓ ⇒ `lazy` 交回的是**落笔之前**那张缩略图 ✓
-/// ⇒ 逐字节比较当场红 ✓（尺寸相同 ✓，所以尺寸断言抓不到它 ✗，只有逐字节能 ✓）。
-/// 上半段还会先红在"延后 ⇒ 必须**可见地**落后"那条断言上 ✓（`is_current() == false` ✓）——
-/// 那一条是**可见性**的守卫 ✓：滞后可以 ✓，**偷偷说自己是最新的**不行 ✗。
 #[test]
 fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
     let root_eager = temp_dir("criterion2_eager");
@@ -607,19 +547,10 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
 // ---------------------------------------------------------------------------
 
 /// **判据 3（契约没被偷偷削弱）**：`wait_for_render=true` 返回时 ✓：
-/// ① `job_status == "committed"` ✓、② 该原子 `render_status.rendered == true` 且
-/// `rendered_seq == head_seq` ✓、③ 响应里的 `preview` **就是当前文档那一片像素** ✓
-/// （用一个独立的 `render_region` 再渲一次 ✓，**内容寻址的 blob 地址必须相同** ✓）。
-///
-/// ③ 是这条判据的要害 ✗："渲染完成"如果只是把某个计数器往前挪 ✓，调用方拿到的图却可以是
-/// **上一次的** ✗ —— 那正是本专题要避免的"用旧图冒充"✓。内容寻址让"像素是否相同"
-/// 变成一次字符串比较 ✓，不需要解码 PNG ✓。
 ///
 /// **怎么变红（实测过）** ✗：让 `finish_mutation` **提前返回** ——
 /// 在函数开头插一句
 /// `if ctx.wait_for_render { return Ok(commit_response(result, None, Some("submitted"), Vec::new())); }`
-/// ⇒ `preview` 是 `null` ✓、`job_status` 是 `submitted` ✓、水位没推进 ⇒ `rendered == false` ✓
-/// ⇒ 三条断言全红 ✓（实测红在①的 `job_status` ✓）。
 #[test]
 fn wait_for_render_true_still_returns_after_the_render_is_complete() {
     let root = temp_dir("criterion3");
@@ -703,23 +634,14 @@ fn wait_for_render_true_still_returns_after_the_render_is_complete() {
 
 /// **判据 4 的"点名"** ✓（不另写第三套 harness ✗）：
 ///
-/// * 跨渲染位图缓存的语义计数（**本专题之前的那一半**，必须保持绿 ✓）：
 ///   `cargo test -p yanshi-server --test background_stroke_cost`
-///   —— `the_background_patch_is_decoded_once_not_per_stroke` ✓、
-///   `a_warm_stroke_never_decodes_a_canvas_sized_blob` ✓、
-///   `a_background_stroke_populates_the_preview_phase` ✓；
-/// * 服务端/内核**逐位一致**（离线/在线同一份像素 ✓）：
 ///   `cargo test -p yanshi-server --test render_parity`；
-/// * **计时不变式**（各相 ＋ 残差 == `total_ms` ✓）：
 ///   `cargo test -p yanshi-server --test timings_and_cancel`；
-/// * job 完成 / 渲染水位两条契约（**它们正是第 1038 轮挡住"直接删掉渲染"的那两条** ✓）：
 ///   `cargo test -p yanshi-server document::tests::heavy_atoms_create_jobs_and_render_completes_them`
 ///   与 `service_flow::jobs_ttl_cancel_and_render_watermark`；
 /// * 缩略图"落后就重建、绝不拿旧图冒充"：
 ///   `service_flow::document_thumbnail_is_cover_whole_canvas_not_the_last_region`。
 ///
-/// 这条测试自己只做一件事 ✓：把上面那张清单**钉在代码里** ✓ ——
-/// 有人删掉某条判据时，至少这里还留着"本专题靠哪些判据守着"的答案 ✓。
 #[test]
 fn criterion_four_names_the_existing_harnesses_instead_of_writing_a_third_one() {
     let named = [

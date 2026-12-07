@@ -30,7 +30,6 @@ fn term_count(degree: u32) -> usize {
 
 /// 二维单项式基（归一化坐标 `u,v ∈ [0,1]`）在下标 `i` 处的值。
 ///
-/// 顺序：`1, u, v, u², uv, v², u³, u²v, uv², v³`（三角序 ✓）。
 #[inline]
 fn basis(i: usize, u: f64, v: f64) -> f64 {
     // 把线性下标展开成 (a,b)，a+b ≤ degree：按行枚举

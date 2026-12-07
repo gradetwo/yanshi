@@ -10,8 +10,6 @@ use yanshi_core::blob::{BlobCodec, BlobStore, FsBlobStore};
 use yanshi_core::BlobHash;
 
 /// 给每个 blob 前面加一个标记字节 ⇒ "落盘 ≠ 明文"**可验证** ✓（长度会 +1 ✓）。
-/// **跑完即删临时目录／文件** ✓（第 820 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// **⇒ 绑的必须是**子目录或文件**，**绝不**是 `std::env::temp_dir()` 本身 ✓（那会删掉整个 `/tmp` ✗）。
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {

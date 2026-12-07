@@ -52,7 +52,6 @@ fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
 }
 
 /// **∴ 画布要**足够大** ✗**：**并行门槛是 `128 × 128` 像素 ✗**（`PARALLEL_MIN_PIXELS` ✓）
-///   ⇒ **∴ 用 1024×512 ＝ 524288 像素**✗ ⇒ **∴ 远超门槛 ⇒ **∴ 会走并行路径 ✓**** ✓✓
 fn document() -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_bands".to_owned());
@@ -73,8 +72,6 @@ fn document() -> DocumentState {
 }
 
 /// **★ 判据 ✗ ★**：
-///   **① 默认 ⇒ 带数 ≤ `DEFAULT_BAND_CAP`** ✗**（**实测最优 ✓）**
-///   **② 显式 4 ⇒ 必须**真的用 4** ✗**（**用户的明确选择**不许**被默认值吃掉 ✓）** ✓✓
 #[test]
 fn default_band_count_is_capped_and_explicit_is_honoured() {
     let state = document();

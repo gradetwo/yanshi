@@ -235,8 +235,6 @@ pub fn percent_decode(text: &str) -> String {
 /// 百分号解码**路径段**：与 [`percent_decode`] 的唯一区别是 `+` **保持字面**。
 ///
 /// **为什么必须有它**：浏览器把 URL 路径里会改变含义的字符编成 `%XX`
-///（`#` ⇒ `%23`、`%` ⇒ `%25`、`+` ⇒ `%2B`），服务端要在**文件名白名单/穿越守卫之前**
-/// 把路径段还原，且必须按**路径**的规矩还原 —— 若沿用查询串那套（`+` ⇒ 空格），
 /// `blend%2Bpaint.myb` 会先被还原成 `blend+paint.myb` 再被当成 `blend paint.myb`。
 /// 非法序列（如 `100%_Opaque` 里的 `%_O`）原样保留，与查询串同一套宽容规则。
 pub fn percent_decode_path(text: &str) -> String {
@@ -442,11 +440,8 @@ fn invalid(message: &str) -> io::Error {
 
 /// **有上限地读一行**（第 1440 轮审计）。
 ///
-/// `BufRead::read_line` 会把一行**无限**攒进内存 ⇒ 对**永远不发换行**的慢滴客户端，
 /// "读完才检查长度"✗ 检查的是已经涨爆的缓冲 ✓。这里读到 `cap + 1` 字节就**止损返回**
-/// （调用方原有的 `len > MAX_LINE_BYTES` 判据照常生效 ✓）。
 /// 返回值 =（本次消费的字节数，行文本）；0 表示对端在空行前关闭（与 `read_line` 同义 ✓）。
-/// 非 UTF-8 按替换字符处理（头部键值随后只做 ASCII 小写比较 ✓，不该因脏字节断连 ✗）。
 fn read_line_bounded<R: BufRead>(reader: &mut R, cap: usize) -> io::Result<(usize, String)> {
     let mut bytes: Vec<u8> = Vec::new();
     let mut one = [0u8; 1];
@@ -631,9 +626,6 @@ mod tests {
     }
 
     /// 第 1440 轮审计：**慢滴超长行不再把整段读进内存** ✓。
-    /// 判据：请求行是 1 MiB 个 `A`、**永不换行** ⇒ 解析必须报错，
-    /// 而且**消费掉的字节数**必须停在 `MAX_LINE_BYTES + 1` 附近 ✓。
-    /// 变异（退回 `read_line`）⇒ 它会把 1 MiB 全部读完才报同一个错 ⇒ position 红 ✓。
     #[test]
     fn an_endless_slow_drip_line_is_stopped_at_the_cap() {
         let flood = vec![b'A'; 1024 * 1024];
@@ -664,7 +656,6 @@ mod tests {
     }
 
     /// 哨兵：正常请求照常解析（换行、空行、头部、EOF 语义与 `read_line` 一致 ✓）。
-    /// 变异（`read_line_bounded` 提前截断正常行）⇒ 这条红 ✓。
     #[test]
     fn ordinary_requests_still_parse() {
         let mut cursor = std::io::Cursor::new(b"GET /a?b=c HTTP/1.1\r\nHost: x\r\n\r\n".to_vec());
@@ -675,7 +666,6 @@ mod tests {
     }
 
     /// **CL 与 TE 同时出现必须被拒** ✓（审计 P2-N2 回归判据；RFC 7230 §3.3.3）。
-    /// 变异（删掉互斥闸、回退成「CL 命中即用」）⇒ 这条红 ✓。
     #[test]
     fn cl_plus_te_is_rejected_as_a_smuggling_shape() {
         let raw = b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 13\r\n\
@@ -687,9 +677,6 @@ mod tests {
     }
 
     /// **重复 Content-Length 一律拒绝** ✓（审计 P2-N2 回归判据）。
-    /// 相等值也拒 ✓：取首（nginx 形状）与本解析器旧取尾（BTreeMap 覆盖形状）
-    /// 对 body 边界的判断分歧正是走私面 ⇒ 唯一安全答案是**都不取** ✓。
-    /// 变异（回退成 BTreeMap 静默取后值）⇒ 这条红 ✓。
     #[test]
     fn duplicate_content_length_is_rejected_even_when_equal() {
         let equal = b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\

@@ -143,13 +143,8 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 ///
 /// **为什么单列一条** ✗：入口（MCP ✓）现在**不再**替"自建文档"的工具预建目标 ✓
 /// ⇒ 工具若只用 `document_mut`（**只在内存里找** ✗）判断"是否存在" ✓，
-/// 就会漏掉"磁盘上有、这次进程还没打开" ✓ ⇒ 转去 `create_document` ✓
-/// 而它在磁盘那一层**拒绝** ✗ ⇒ 用户拿到"已存在于磁盘"的错误 ✗，
-/// 而不是"这次是打开、内容没动" ✓。
 ///
 /// **安全约束** ✓：本工具**绝不清空、绝不改尺寸** ✓ —— 请求里给**不同**的尺寸也必须原样不动 ✓
-///（"给我一块干净画布"请换新 doc_id ✓）。这正是判据 `import_project` 那条
-/// "只导入、绝不覆盖"的同一件事 ✓。
 #[test]
 fn an_on_disk_document_is_opened_and_never_resized() {
     let root = temp_dir("disk");
@@ -426,13 +421,7 @@ fn in_memory_workspace_reports_in_memory_root_id() {
 
 /// **`doc_id` 就是目录名 ⇒ 必须过同一份白名单（路径穿越）**。
 ///
-/// **⇒ 缺陷**：`new_document` 是唯一没调用 `FileStore::validate_doc_id` 的建文档入口 ✗
-///   （HTTP 边界、`open_document`、`import_project`、`duplicate_document` 都调了 ✓）。
-///   `try_stroke` 用 `attempt_root().join(&ctx.doc_id)` 落盘 ⇒ `../escape` 能写到
 ///   `/tmp/yanshi-attempts` **之外**；持久层则会在 `doc_dir` 的 `debug_assert!` 上**直接 panic**
-///   （debug 构建）或静默改道到 `docs/_invalid`（release）✗。
-/// **⇒ 判据**：非法 id 必须在建文档之前被拒，且不许真的建出文档。
-/// **变异**：删掉 `create_document` 里的那行 `validate_doc_id` ⇒ 本测试红（`ok:true`）。
 #[test]
 fn new_document_rejects_doc_ids_that_escape_the_workspace() {
     let mut workspace = workspace();

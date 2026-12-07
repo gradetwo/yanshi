@@ -90,7 +90,6 @@ fn an_empty_document_is_refused_with_a_clear_reason() {
 }
 
 /// **双世界不变量**：有 ffmpeg ⇒ 成功 + 非空文件 + job 已 committed；
-/// 没 ffmpeg ⇒ 明确的缺失错误（含安装提醒）+ 不留任何文件（含 .part）。
 #[test]
 fn export_either_succeeds_fully_or_fails_without_a_trace() {
     let mut workspace = workspace_with_doc("doc_dual", 320, 240);
@@ -464,14 +463,10 @@ fn e2e_thousand_atom_document_timing() {
 }
 
 /// **E3：`export_timelapse` 回执回传分段账（apply／render／shrink 三段 ms）**。
-/// P-14 再补 `scale_ms`／`write_ms`（MCP 路无此两段 ⇒ null），凑齐五段账。
 ///
 /// **四层齐**：实现（`ReplayOutcome` 三段 + 回执三字段）／输入能触发
 /// （有 ffmpeg 时 6 形状真编码一趟）／断言（三字段是 u64、apply＋render
-/// ≤ 总 `elapsed_ms`、shrink 恒为 0）／变异（回执里删任一字段 ⇒ `is_u64`
-/// 红；计时改纳秒上报 ⇒ 「≤ elapsed」红）。
 /// 没 ffmpeg 时跳过（缺失路径已由常驻用例覆盖）；小工作量下 apply／render
-/// 可能为 0 ms ⇒ 这里不断 `> 0`（强断言在 `tools_timelapse` 的单元测试里）。
 #[test]
 fn export_timelapse_receipt_carries_segment_ms() {
     if !ffmpeg_available() {

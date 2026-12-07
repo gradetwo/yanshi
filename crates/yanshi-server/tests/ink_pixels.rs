@@ -102,21 +102,6 @@ fn ink_pixels_never_exceeds_the_stamp_area_and_is_positive_for_an_opaque_stroke(
 
 /// **`color.a` 乘进整笔 opacity** ✓（P-19，paint-fix 期 7）。
 ///
-/// **⇒ 旧判据只钉住"现在的行为"** ✓：`a = 0` 与 `a = 255` 的 `ink_pixels` **相同** ✓
-///   ⇒ 那是第 786→788 轮"接受但不生效"的记录 ✓，本轮修法落地后它**必须改** ✓
-///   （判据原文自己写着"一旦有人把它改成乘进 opacity，本判据会红" ✓）。
-///
-/// **⇒ 新行为**：`a=255` 与不给 `a` 逐项相同（与修前逐位一致 ✓）；`a=110` 真透明
-/// （`ink_mass` 与 `max_channel_delta` 都比不透明那笔小 ✓）；`a=0` 按既有零墨规矩
-/// 被拒（`precondition_failed`，与显式 `opacity: 0` 同款 ✓），什么都不落下、也不留原子 ✓；
-/// 拒绝文案必须说清是 opacity 为 0，不能误导去"加长路径" ✓。
-/// **⇒ 为什么不用 `ink_footprint_pixels` 断 `a=110`** ✗：它数的是 alpha 非零的像素 ✓ ⇒
-/// 半透明时足迹几何基本不变、只有 alpha 变小 ✓ ⇒ 真透明的量是 `ink_mass`（Σalpha ✓，
-/// 随 opacity 线性变）与 `max_channel_delta` ✓。
-/// **⇒ 变异**：把乘法去掉 ⇒ `a=0` 那笔又成功落下（`ok=true`，足迹回到 270）⇒ 拒绝那格红 ✓；
-/// 把零 opacity 文案分支删掉 ⇒ 文案回到"加长路径" ⇒ 含 `opacity 是 0` 那格红 ✓；
-/// 把 `factor < 1.0` 的跳过删掉 ⇒ `a=255` 与不给 `a` 的字段仍相等（系数 1.0 恒等 ✓，
-/// 这一格抓不到，但 `a=110` 那格照样红 ✓）。
 #[test]
 fn colour_alpha_multiplies_into_opacity() {
     // **每笔一个独立文档**（D4b 跟进）：8B_Pencil#1 是读画布笔刷，
@@ -295,13 +280,6 @@ fn colour_alpha_multiplies_into_opacity() {
 
 /// **`max_channel_delta` 必须说清自己在哪个 regime 下量的**（第 808 轮；外部 `qoder` D193）
 ///
-/// **⇒ 他们的实测**：`reads_canvas=false` 的一支**先把补丁合成到白底**再与 255 比 ✓
-/// ⇒ 在**非白底文档**上 `delta = (255 − patch_rgb) × alpha/255` ✓
-/// ⇒ 一笔导出 PNG 差 0 像素的笔，这里**报正数** ✗ ⇒ **不能当 zero-ink 阈值** ✓。
-///
-/// **⇒ 判据**：回执里 `delta_regime` 必须存在，且**与 `fed_base` 一致** ✓
-/// （`fed_base=false` ⇒ `white_base`；`true` ⇒ `canvas_base`）✓。
-/// **变异**：把 `delta_regime` 写成常量 `"canvas_base"` ⇒ 第一条红 ✓。
 #[test]
 fn max_channel_delta_names_the_regime_it_was_measured_in() {
     let mut workspace = setup("regime");
@@ -340,14 +318,6 @@ fn max_channel_delta_names_the_regime_it_was_measured_in() {
 
 /// **`max_channel_delta` 在没有基准时必须比**文档背景**，不是恒白 255**（第 809 轮）
 ///
-/// **⇒ 他们的建议 (i)**（`qoder` 的 D193／D194）：「无基准时比 `state.background` 的实测背景而不是 255」✓
-/// **⇒ 缺陷的量级**：灰底（128）文档上
-///   · 一笔**纯白**笔 —— 真实改变 = `|255 − 128| = 127` ✓，旧算法（白底比）报 **0** ✗；
-///   · 一笔**什么都没改**的笔 —— 旧算法报 **127** ✗ ⇒ **符号都反了** ✓。
-///
-/// **⇒ 判据**：灰底 128 的文档上画一笔**纯白** ⇒ `max_channel_delta` 必须 **≥ 120**（真改变）✓；
-/// 而同一文档上画一笔**与背景同色**（128 灰）⇒ 必须 **≤ 2** ✓（它真的没改变什么）。
-/// **变异**：改回恒白 255 ⇒ 第一条报 0、第二条报 127 ⇒ 两条都红 ✓。
 #[test]
 fn the_channel_delta_compares_against_the_document_background() {
     for (tag, doc, color, expect_low, weight_of_expectation) in [
@@ -420,12 +390,6 @@ fn the_channel_delta_compares_against_the_document_background() {
 
 /// **预览回执与提交回执用同一套字段**（第 832 轮；外部 §7 第 10 条"没有公共词汇"）
 ///
-/// **⇒ 缺陷**：`swatch_brush_strokes` 每项没有 `ink_footprint_pixels`／`delta_regime` ✗
-///   而 `brush_stroke` 两个都有 ✓ ⇒ 同一个问题两条路径两套字段 ✗。
-///
-/// **⇒ 判据**：每个 `ok` 的 swatch 项都必须有
-///   ① `ink_footprint_pixels` ② `ink_pixels` 别名（同值）③ `delta_regime`（三值之一）✓。
-/// **变异**：删掉 swatch 里那三行 ⇒ 红 ✓。
 #[test]
 fn swatch_items_carry_the_same_ink_fields_as_a_committed_stroke() {
     let mut workspace = setup("swatch_ink");

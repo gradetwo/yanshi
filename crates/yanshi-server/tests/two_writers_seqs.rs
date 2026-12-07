@@ -146,12 +146,6 @@ fn two_writers_on_the_same_root_do_not_duplicate_sequences() {
 
 /// **删掉文档后，"上次看到的盘上长度"也必须被清掉**（第 767 轮）
 ///
-/// **⇒ 缺陷（第 762 轮我自己引入的）**：`disk_len_seen` 按 `doc_id` 记 ✓ ⇒ 删除后条目留着 ✗
-/// ⇒ ① 小内存泄漏；② **同 id 重建后，若新文件长度恰好等于旧长度 ⇒ 缓存命中 ⇒ 跳过读盘**
-/// ⇒ **漏掉别的写者的原子**（低概率、静默 ✓）。
-///
-/// **⇒ 判据**：建两个带持久化的文档（各有一次提交 ⇒ 各有条目 ✓）⇒ 删掉一个 ⇒
-/// 条目数必须**减一** ✓。**变异**：去掉 `self.disk_len_seen.remove(doc_id)` ⇒ 条目数不变 ⇒ 红 ✓。
 #[test]
 fn deleting_a_document_clears_its_journal_length_cache() {
     let root = std::env::temp_dir().join(format!("yanshi_disklen_{}", std::process::id()));

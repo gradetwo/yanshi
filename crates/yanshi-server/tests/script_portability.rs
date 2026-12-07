@@ -105,12 +105,6 @@ fn dollar_variables_never_touch_non_ascii_text() {
 
 /// **`scripts/*.sh` 与 `Makefile` 不许用 bash 4+ 独有特性**（第 1018 轮新加）
 ///
-/// **∴ 起因**：第 1017 轮我发现 `watch-ci.sh` 里写了 `declare -A` ✗
-///   ⇒ 那是 **bash 4+** 的关联数组 ⇒ macOS 自带的 bash **3.2** 会直接报
-///     `declare: -A: invalid option` ⇒ 脚本**跑不起来** ✗
-///   ⇒ 而这条测试**当时只查**「`$VAR` 紧跟非 ASCII」⇒ **抓不到它** ✗
-///
-/// **∴ 所以**补上这张表：凡是 macOS bash 3.2 不支持／行为不同的写法，一律禁止 ✓
 #[test]
 fn scripts_avoid_bash4_only_features() {
     // (子串, 人话) —— 用**纯子串**匹配（不引 regex 依赖）

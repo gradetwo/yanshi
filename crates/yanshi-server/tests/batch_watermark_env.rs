@@ -47,7 +47,6 @@ fn run_batch(workspace: &mut Workspace, count: usize) -> serde_json::Value {
 
 /// 当前文档预算（MB）：与服务端 `memory_budget_bytes` 同口径（缺省 2048），
 ///
-/// 只用于算期望值，不参与实现 ✓。
 fn expected_doc_budget_mb() -> u64 {
     std::env::var("YANSHI_DOC_MEMORY_BUDGET_MB")
         .ok()

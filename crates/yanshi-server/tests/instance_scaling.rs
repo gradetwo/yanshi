@@ -71,12 +71,6 @@ fn build(master_size: f64, instances: usize) -> (Workspace, ToolRegistry) {
 
 /// 量 `rounds` 次整幅渲染的**中位数** ✓（中位数比平均更抗噪 ✓，CI 机器上尤其重要 ✓）。
 ///
-/// **每轮故意差一个像素** ✓（`512 + round` ✓）：工作量**完全相同** ✓，
-/// 但**不会命中上一轮的区域缓存** ✓。
-///
-/// **为什么必须这样** ✓（本轮修的真问题 ✓）：原版每轮请求**同一个** bbox ✓ ⇒
-/// `render_region_raw` 的区域缓存直接命中 ✓ ⇒ 第 2、3 轮只要 **0 ms** ✓ ⇒ 中位数就是 **0** ✗
-/// ⇒ 于是那条"渲染应当真的花了时间"的断言必然失败 ✗（它不是产品回归 ✓，是**测量方法**不对 ✓）。
 fn median_full_render_ms(workspace: &mut Workspace, rounds: usize) -> f64 {
     let mut timings: Vec<f64> = Vec::new();
     for round in 0..rounds {
@@ -95,8 +89,6 @@ fn median_full_render_ms(workspace: &mut Workspace, rounds: usize) -> f64 {
 
 /// **渲染真的产出了像素** ✓ —— 用**内容**而不是"花没花时间"做健全性判据 ✓。
 ///
-/// **为什么换掉计时断言** ✓：渲染被缓存后**完全可能 0 ms** ✓ ⇒
-/// "花了时间"**不是正确性属性** ✗；而"**画面上真的有东西**" ✓ 才是 ✓。
 fn rendered_pixels(workspace: &mut Workspace) -> usize {
     let (_, _, rgba) = workspace
         .render_region_raw("doc_scaling", Bbox::new(0.0, 0.0, 512.0, 512.0))
@@ -121,8 +113,6 @@ fn many_small_instances_do_not_dominate_the_frame_cost() {
 }
 
 /// **记录触发条件** ✓：大 master 的实例子集明显更贵 ✓ —— 这正是设计 9.3 的 master 缓存
-/// 将来要解决的场景 ✓。这里**不断言"贵"** ✓（那会变成对当前实现的抱怨 ✓），
-/// 只**打印实测值** ✓ 供 CI 日志留痕 ✓：将来做缓存时，拿这条基线对比收益 ✓。
 #[test]
 #[ignore = "长跑性能作业（CI 的 --ignored）"]
 fn a_large_master_makes_instances_measurably_expensive() {

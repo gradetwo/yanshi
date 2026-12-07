@@ -32,9 +32,6 @@ fn pixels(workspace: &mut Workspace) -> Vec<u8> {
 
 /// **差异摘要** ✓：`(首个不同字节下标, 不同字节数)` ✓，完全一致时 `None` ✓。
 ///
-/// **为什么要它** ✓：我第一版直接 `assert_eq!(before, after)` ✗ ⇒ 失败时打印了几兆字节的像素 ✓
-/// （128×96×4 = 49152 字节的向量 ×2 ⇒ 输出被撑爆 ✓，真正有用的信息被淹掉 ✗）。
-/// 断言大缓冲区时**只报差异摘要** ✓，是本项目该有的默认做法 ✓。
 fn diff(left: &[u8], right: &[u8]) -> Option<(usize, usize)> {
     if left == right {
         return None;
@@ -193,7 +190,6 @@ fn converting_a_stroke_to_a_path_keeps_the_picture_identical() {
 }
 
 /// **曲线真的画在曲线上** ✓：控制柄把中段拉起来 ⇒ 曲线在中段**上方**有墨 ✓，
-/// 而同一批节点在**零柄**（直线）时中段贴在 y≈70 ✓ ⇒ 两者渲染**不同** ✓。
 #[test]
 fn a_curved_path_renders_along_the_curve() {
     let mut workspace = workspace();

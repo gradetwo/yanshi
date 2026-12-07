@@ -77,7 +77,6 @@ pub fn medium_names() -> String {
 ///
 /// **为什么要这个结构** ✓：clippy 报 `paint_stroke_over` **参数 8 个超限** ✗。
 /// 而"允许它"（`#[allow(...)]`）只是把问题藏起来 ✗ —— 这些参数**本来就同属一组** ✓
-///（笔尖大小 / 颜色 / 载墨 / 湿度 / 纹理 ✓）⇒ 打包成一个结构 ✓ 既过 lint ✓ 也更好读 ✓。
 // **注意**：这里**不能再有 `Copy`** 了 —— `point_colors` 是 `Option<Vec<_>>`（P1 缺口修复）。
 #[derive(Clone, Debug)]
 pub struct StrokeSettings {
@@ -92,12 +91,9 @@ pub struct StrokeSettings {
     /// **纹理强度** ✓（0..=1 ✓；`0.0` 与"宿主不写它"逐字节等同 ✓）。
     pub texture: f64,
     /// **每一点的笔尖色（可选；P1 缺口修复）**：给 `Some` 时**按点**决定 dab 的颜色
-    /// （长度应与 `points` 一致；短了就回落到 `color` ✓）。
     ///
     /// **为什么放在这里而不是在 host 里混色**：混色（含 P2 ⑯ 的光谱 K/S）住在
     /// `yanshi-render::color`，而本 crate **刻意不依赖 `yanshi-render`**
-    /// （那会把整个内核连同滤镜/瓦片拖进介质宿主 ✗）=> 于是由**调用方**（server，
-    /// 它本来就依赖内核 ✓）先算好每点颜色，这里只负责"按点用色" ✓。
     pub point_colors: Option<Vec<[f32; 4]>>,
 }
 
@@ -128,8 +124,6 @@ pub struct DabInput {
     pub wetness: f32,
     /// **纹理强度** ✓（0..=1 ✓；真实用户报告"油画纹理过重"✓）。
     ///
-    /// **只有上报 `input_len >= 44` 的插件收得到** ✓ ⇒ v2 插件**不受影响** ✓；
-    /// `0.0` 与"宿主根本不写它"**逐字节等同** ✓（插件侧用金标哈希证明过 ✓）。
     pub texture: f32,
 }
 
@@ -152,9 +146,6 @@ fn floats_of(input: DabInput) -> [f32; 11] {
 
 /// 一笔介质里**相邻两枚印章的间距** ✓（真实用户反馈调过一次 ✓）。
 ///
-/// **它决定"像笔触"还是"像盖章"** ✓：间距为 `size/4` 时圆盘只重叠四分之三 ✓
-/// ⇒ 边缘呈**扇贝状** ✗ ⇒ 看起来是一串圆点 ✓；收紧到 `size/8` 后边缘明显更平 ✓。
-/// **单独抽成函数** ✓：这样它能被**测试直接量** ✓（量边缘起伏 ✓），而不是只能靠眼睛看 ✓。
 pub const fn spacing_divisor() -> f64 {
     8.0
 }
@@ -168,7 +159,6 @@ pub fn dab_size_for(size: f64, pressure: f64) -> u32 {
 /// 把宿主上下文写进插件的输入缓冲 ✓（v2 插件才有 ✓）。
 ///
 /// # Safety
-/// 调用方必须持有 `MEDIUM_LOCK` ✓，且传入的指针/长度来自**同一个插件** ✓。
 unsafe fn write_input(ptr: usize, len: u32, input: DabInput) {
     let floats = floats_of(input);
     let buffer = std::slice::from_raw_parts_mut(ptr as *mut f32, (len / 4) as usize);
@@ -198,8 +188,6 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 
 /// 六个介质各一个四行小函数 ✓ —— **比宏更直白** ✓，也不用跟宏的卫生性规则较劲 ✗。
 ///
-/// 每个函数调的都是该插件**唯一的原生导出** ✓（`yanshi_oil_dab` 等 ✓）
-/// ⇒ 六个插件的符号因此**互不冲突** ✓ ⇒ 它们能同时链进同一个二进制 ✓。
 fn oil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
     unsafe {
@@ -285,7 +273,6 @@ fn example_dab(seed: u32, size: u32, pressure: u32, _input: DabInput) -> Option<
 /// 插件 ABI（`dab(medium, seed, size, pressure, input)`）**只收 seed**、没有画布坐标
 /// => 所以**画布锚定的正确做法是把 seed 换成画布坐标的整数哈希**，而不是改 ABI。
 ///
-/// **性质（由单测守）**：同（介质, 坐标, 尺寸）⇒ 同种子；坐标不同/介质不同 ⇒ 种子不同；
 /// 纯整数哈希、无浮点、无随机 => 符合"内核两端同源"（见 `scripts/tool-kernel-determinism.mjs`）。
 ///
 /// **量化**：坐标按 1px 格取整（亚像素抖动不该换种子）。
@@ -315,8 +302,6 @@ pub fn canvas_seed(medium_id: &str, x: f64, y: f64, size: u32) -> u32 {
 /// 画**一枚** dab ⇒ `(像素个数, RGBA 字节)` ✓。
 ///
 /// **注意这不是边长** ✗：插件返回的 `written` 是 `size²×4` **字节** ✓ ⇒ `written/4` 是**像素个数** ✓；
-/// **边长要开平方** ✓ —— 我第一版直接拿像素个数当边长 ✓ ⇒ 自检 `side*side*4` 必然失败 ✗
-/// ⇒ 表现成"一笔都没落上" ✓（而插件其实一切正常 ✓）。**这类"单位搞错"只有打印出来才看得见** ✓。
 pub fn dab(
     medium: &MediumSpec,
     seed: u32,
@@ -371,23 +356,7 @@ fn composite_over(
 /// **一整笔介质** ✓：折线走一遍 ✓，每个采样点盖一枚 dab ✓。
 ///
 /// 返回 `(区域的文档坐标包围盒, 该区域的直通 RGBA8)` ✓ ⇒ 交给 `import_image` 就是**一条原子** ✓，
-/// 与浏览器端提交的东西**同形** ✓（渲染、回放、撤销全都复用 ✓）。
-/// **在"已知底色"之上画一笔** ✓ —— `base` 是**同一块区域**的直通 RGBA8（`None` = 没有底色 ✓）。
 ///
-/// **这就是用户报告的第 2 条** ✓："笔触交汇处主要为静态透明度叠加 ✓，
-/// 缺乏掠过未干底色时的流体取样与拖曳混色" ✗。
-///
-/// **语义照浏览器端** ✓（不发明新东西 ✓）：客户端在**每枚 dab** 之前读的是
-/// `sourceCanvas.getImageData(destX, destY, 1, 1)` ✓ 并把它塞进 `input[4..8]` 当 `target` ✓
-/// ⇒ 也就是**读落笔前画布上那一点的颜色** ✓ ⇒ 插件的混色于是有了真实来源 ✓。
-///
-/// **与浏览器端一处细微差别（如实记 ✓）**：客户端取那枚 dab 的**放置点**像素 ✓，
-/// 这里取**笔尖中心**像素 ✓ ⇒ 最多差**一个像素** ✓，语义相同（"笔下的颜色" ✓），
-/// 但**不承诺逐像素一致** ✗（介质本来就是 **D2** ✓）。
-/// **这一笔会覆盖哪块区域** ✓（外扩一个笔尖半径 ✓）。
-///
-/// **为什么单独暴露** ✓：要回读画布做混色 ✓，调用方就必须**先按同一块区域把画布渲染出来** ✓
-/// ⇒ 区域必须**先于绘制可知** ✓；而且**只能有一份实现** ✗（各算一次必然漂移 ⇒ 采样与落笔错位 ✓）。
 pub fn plan_region(points: &[(f64, f64, f64)], size: f64) -> Result<(Bbox, usize, usize)> {
     if points.is_empty() {
         return Err(YanshiError::new(
@@ -430,8 +399,6 @@ pub fn plan_region(points: &[(f64, f64, f64)], size: f64) -> Result<(Bbox, usize
 
 /// **没有底色可读时的入口** ✓ —— 保持原语义（混色退化为笔尖自身 ✓）。
 ///
-/// **为什么保留它** ✓：多数调用方（含既有测试 ✓）只想要"画一笔" ✓，不该被迫准备底色 ✓；
-/// 而**有能力回读画布的调用方**（服务端 ✓）走 `paint_stroke_over` ✓。
 pub fn paint_stroke(
     medium_name: &str,
     points: &[(f64, f64, f64)],
@@ -658,8 +625,6 @@ mod tests {
     }
 
     /// **六个介质的 `max_dab` 都是 512** ✓（P-4：`size` 420 必须真的落成 420 宽，不再夹到 64）。
-    /// 变异：把任一 `max_dab` 改回 64 ⇒ 第一组断言红；把 `paint_stroke` 里的
-    /// `.min(medium.max_dab)` 删掉 ⇒ 插件内仍夹到 64，实测带宽断言红。
     #[test]
     fn all_mediums_allow_a_512_dab() {
         assert_eq!(MEDIUMS.len(), 6);
@@ -710,7 +675,6 @@ mod probe_tests {
     use super::*;
 
     /// **最小往返** ✓：把上下文写进插件的输入缓冲 ✓，再**从同一地址读回来** ✓。
-    /// 用来区分"写没写进去"与"插件逻辑不接受" ✓。
     #[test]
     fn the_input_buffer_round_trips() {
         let _guard = lock();
@@ -765,8 +729,6 @@ mod readback_tests {
     /// **回读画布真的改变了结果** ✓ —— 这就是用户报告的第 2 条 ✓。
     ///
     /// 判据 ✓：同一笔、同样的参数 ✓，**只换底色**（黑 vs 白 ✓）
-    /// ⇒ 高湿度下插件会**把笔尖色朝底色拉** ✓ ⇒ 两者的平均色**必须明显不同** ✓。
-    /// 若相同 ✗ ⇒ 说明 `target` 根本没被用上 ✓（那就还是"静态透明度叠加" ✗）。
     #[test]
     fn reading_the_canvas_back_changes_the_mix() {
         let points = vec![(30.0, 30.0, 1.0), (50.0, 36.0, 1.0), (70.0, 42.0, 1.0)];
@@ -898,12 +860,6 @@ mod stroke_continuity_tests {
 
     /// **"像笔触"还是"像一串盖章"** ✓ —— 用**边缘起伏**来量 ✓（真实用户反馈 ✓）。
     ///
-    /// **为什么换判据** ✓：我此前的判据是"相邻两枚印章**中间有没有空列**" ✗ ——
-    /// 而**相互重叠的圆盘当然没有空列** ✓ ⇒ 那个判据**永远会通过** ✓ ⇒
-    /// 用户抱怨的"**离散的盖章圆点**" ✓ 它**根本没测到** ✗ ✓。
-    /// **换成一个直接度量** ✓：沿笔触**上边缘**逐列取"第一行有墨的 y" ✓，
-    /// 其 **max−min** 就是**扇贝的深度** ✓ ——
-    /// 间距 `size/4` 时它会很**深** ✗（一眼看出圆盘 ✓）；收紧后应显著变**浅** ✓。
     #[test]
     fn a_stroke_is_continuous_without_bare_patches() {
         let points = vec![(0.0, 60.0, 0.6), (140.0, 60.0, 0.8), (280.0, 60.0, 0.6)];
@@ -965,13 +921,6 @@ mod interpolation_tests {
 
     /// **稀疏控制点也要画出连成一气的笔触** ✓ —— 这是"一塌糊涂"最要命的一条 ✓。
     ///
-    /// **用户的画法** ✓：把 `points` 当**笔触控制点** ✓（一道长笔触只给三五个点 ✓）。
-    /// 而修之前 ✓，**每个点只盖一枚印章** ✗ ⇒ 画出来是**一串孤立的椭圆** ✓
-    ///（他的"暮色海崖"工程包就是这样 ✓：点给得密的笔触连成线 ✓，其余全是一个个印章 ✓）。
-    ///
-    /// **判据用"笔迹框内的上墨比例"** ✓：它直接对应"**中间有没有断开**" ✓ ——
-    /// 断开的印章串 ✗ 比例低 ✓；连成一体 ✓ 比例高 ✓。
-    ///（不用 alpha ✓：合成画布上背景是不透明白 ✓ ⇒ alpha 恒 255 ✗ —— 这个坑我踩过多次 ✓。）
     #[test]
     fn sparse_control_points_still_paint_a_continuous_stroke() {
         let points = vec![(20.0, 40.0, 1.0), (180.0, 40.0, 1.0)];
@@ -1082,7 +1031,6 @@ mod canvas_seed_tests {
     }
 
     /// **ABI 性质（这条是"画布锚定"成立的另一半）**：同样的 (介质, seed, size, pressure, input)
-    /// 必须产出**逐字节相同**的 dab => 那么"seed 由画布坐标决定"就等价于"颗粒由画布坐标决定" ✓。
     #[test]
     fn seed_fully_determines_the_dab() {
         let medium = spec("watercolor").expect("水彩");

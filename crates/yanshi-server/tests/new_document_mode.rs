@@ -270,7 +270,6 @@ fn invalid_mode_is_refused_loudly() {
 }
 
 /// **reset 遵循与 delete_document 相同的权限闸** ✓：editor 不能跨文档删，
-/// 但删自己的会话文档可以（doc_id 相等即放行 ✓）。
 #[test]
 fn reset_mode_honours_the_delete_scope_gate() {
     let mut workspace = workspace();

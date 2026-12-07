@@ -79,7 +79,6 @@ fn every_medium_can_be_painted_through_the_tool() {
 
 /// **压力真的影响介质笔触** ✓（按点给压力 ⇒ 上墨更少 ✓ —— 与内核笔迹同一条语义 ✓）。
 ///
-/// **判据用"渲染出来的墨量差"** ✓，不是"补丁字节数" ✗ —— 后者只反映区域大小 ✓
 ///（我第一版就是拿它当依据 ✓，而返回里根本没有那个字段 ✗ ⇒ 又是"猜返回结构" ✗）。
 #[test]
 fn per_point_pressure_thins_a_medium_stroke() {
@@ -139,13 +138,6 @@ fn per_point_pressure_thins_a_medium_stroke() {
 
 /// **服务端会回读画布做混色** ✓（真实用户报告的第 2 条 ✓）。
 ///
-/// **这条测试原来是反的** ✗：我当时如实写着"服务端不回读画布 ✓，混色退化为笔尖自身" ✓，
-/// 并断言"它照样是一条 `import_image` 补丁" ✓ —— 那是**如实记录缺陷** ✓，不是期望 ✓。
-/// 现在回读做上了 ✓ ⇒ 断言必须**翻过来** ✓：
-/// **同一笔、只换已有底色 ⇒ 落下来的像素必须明显不同** ✓。
-///
-/// **判据为什么要用"两幅文档对比"** ✓：混色是**相对底色**的效应 ✓，
-/// 只看一幅图分不出"真混色"与"静态叠加" ✗ ⇒ 必须**控制变量** ✓。
 #[test]
 fn the_server_side_medium_now_reads_the_canvas_back() {
     let mut workspace = workspace();
@@ -256,19 +248,7 @@ fn bad_arguments_are_refused_with_a_reason() {
 ///
 /// **为什么在工具层再测一遍** ✓：插件侧的测试（`yanshi-medium-oil` ✓）证明的是**插件**对 ✓；
 /// 而用户走的是 `medium_stroke` ✓ ⇒ 参数**有没有被接上**是**另一件事** ✗
-///（这一路我已经栽过：能力存在 ≠ 调用方够得着 ✓，就像当初的介质本身 ✓）。
 ///
-/// **判据** ✓：同一笔、只改 `texture` ✓ ⇒ **平滑度必须明显提高** ✓
-///（用"水平相邻 alpha 的平均绝对差"衡量 ✓，与插件侧同一口径 ✓）。
-///
-/// **★ 第 1440 轮：每次测量用独立文档 ✓**（与第 916／1356 轮同一个坑的第三次发现 ✓）：
-/// 旧写法把 `texture=0` 与 `texture=1` **同一坐标叠在同一层** ✗ ⇒
-/// 第二次量的是**两笔叠加的合成画面** ✗ —— 前一笔的墨污染后一笔的采样 ✓。
-/// 当年它靠旧 `bristle_angle` 的随机角**碰巧**拉开了 13% 的差距 ✓；
-/// 本修复把角掩回 0..=π 后（每枚 dab 都变 ✓）** realized 角重抽** ✗ ⇒ 叠加测量翻向 ✗
-/// ⇒ 红的是**测量的混淆** ✗，不是产品 ✗（插件侧 `texture_reduces_grain` 始终绿 ✓）。
-/// **改法只治根**：两次各用**全新工作区** ⇒ 同一 `canvas_seed`（同坐标同尺寸 ⇒ 同角 ✓）⇒
-/// **唯一变量回到 `texture` 本身** ✓。门槛**没有松动**（仍是 2% ✓）。
 #[test]
 fn the_texture_parameter_reaches_the_plugin() {
     let roughness = |object: &str, texture: f64| -> f64 {
@@ -334,8 +314,6 @@ fn the_texture_parameter_reaches_the_plugin() {
 
 /// **画布尺寸每次都回；越界过半就明确警告** ✓（真实用户画作的**头号原因** ✓）。
 ///
-/// **他的实测** ✓：一条笔触的范围是 `x=-45, y=-45, w=1114, h=100` ✓，而画布只有 **1024×1024** ✓
-/// ⇒ 四处越界 ✓、画面四边被裁 ✓、中间大片空白 ✓ ⇒ 他形容"一塌糊涂" ✓。
 /// **工具此前从不告诉他画布多大** ✗ ⇒ 调用方只能猜 ✓ ⇒ 猜错就整幅错位 ✓。
 #[test]
 fn a_stroke_outside_the_canvas_is_reported_with_the_canvas_size() {
@@ -392,13 +370,7 @@ fn a_stroke_outside_the_canvas_is_reported_with_the_canvas_size() {
 
 /// **照用户报告的原参数，在工具层验插值** ✓（他说"依然是离散的盖章圆点" ✗）。
 ///
-/// **为什么这条必须存在** ✓：我此前的插值证据只在**宿主层**（`yanshi-medium-host` ✓：
-/// 两点相距 160px、笔尖 24 ⇒ 最长空列 2 列 ✓），而你走的是 **`medium_stroke`** ✓ ⇒
-/// **层的差别正是"能力存在"与"调用方够得着"的差别** ✗ —— 这个坑我在本项目里已经栽过好几次 ✓
-///（介质本身 ✓、`texture` ✓、吸管 ✓）⇒ 所以**必须在你用的那一层测** ✓。
-///
 /// **照抄他的参数** ✓：`watercolor`、三点 `[[50,150],[400,150],[750,150]]`、`size:80`、`texture:1` ✓。
-/// 判据 ✓：沿笔触中线，**连续空列**不得超过笔尖的很小一部分 ✓（断了的话会是几十列 ✓）。
 #[test]
 fn the_users_three_point_watercolour_stroke_is_interpolated() {
     let mut workspace = workspace();
@@ -482,14 +454,7 @@ fn the_users_three_point_watercolour_stroke_is_interpolated() {
 }
 
 /// **介质也收三种颜色写法** ✓（`{r,g,b,a}` / `[r,g,b,(a)]` / `"#RRGGBB"` ✓）——
-/// 与画笔、形状、笔迹**同一个解析器** ✗（三条路各写一套，用户就得多记三套 ✓，
-/// 而"三套系统机制不清晰"正是用户报过的 ✓）。
 ///
-/// **判据** ✓：**同一个颜色、两种写法 ⇒ 画面必须逐字节相同** ✓
-///（这比"两种都能跑通"强得多 ✗ —— 它同时钉住"hex 解析对不对" ✓ 与"老写法没被改坏" ✓）。
-///
-/// **量法** ✓：每种写法各用**一个全新的文档**（`object_id` / 图层都干净 ✓）——
-/// 若把两笔放进同一个文档 ✓，插件可能按对象 id 播种 ✗ ⇒ 两笔本就不同 ✓，那会**冤判**成"hex 解析错" ✓。
 #[test]
 fn three_colour_spellings_paint_the_same_pixels() {
     let paint = |colour: serde_json::Value| -> Vec<u8> {
@@ -537,18 +502,7 @@ fn three_colour_spellings_paint_the_same_pixels() {
 
 /// **介质也认 `smooth`** ✓（与画笔 / `draw_stroke` **同一个实现** ✓）。
 ///
-/// **判据** ✓：`smooth: true` ⇒ **交给插件的点数必须显著变多** ✓
-///（插件那条路的结果里直接带 `dabs` = 收到的点数 ✓）——
-/// 没接上时它等于控制点数 ✓ ⇒ **能红** ✓。
-///
-/// **判据两条** ✓（都能红 ✓）：① 交给插件的点数**显著变多** ✓；② **画面必须变** ✓
-///（"两个不同的输入 ⇒ 两个不同的输出" ✓ —— 这条才是本项目认的形状 ✓）。
-/// 实测：`dabs 5 ⇒ 33` ✓、像素**不同 29775 字节** ✓；把插件的 smooth 关掉 ⇒ ① **当场红** ✓。
-///
-/// **记一条我自己踩的坑** ✗：我第一次测这条判据时得到"像素 0 字节不同" ✗，
-/// 差点写下"介质这条路上平滑看不见"这种**错的结论** ✗ ——
 /// 真因是**我的临时关闭补丁根本没打上** ✗（锚点在三个工具里都一样 ✓ ⇒ `assert count == 1` 拦住了 ✓，
-/// 而我把"没打上"当成了"打了也没差别" ✓）。**判据报"没差别"时，先怀疑判据本身** ✓。
 #[test]
 fn a_smoothed_medium_stroke_hands_more_points_to_the_plugin() {
     let paint = |points: serde_json::Value, smooth: bool| -> (u64, Vec<u8>) {
@@ -611,9 +565,7 @@ fn a_smoothed_medium_stroke_hands_more_points_to_the_plugin() {
 }
 
 /// **P2-8（介质笔触臂）**：`medium_stroke` 的 `color`／`color_to` 同样只取 RGB ⇒
-/// `#RRGGBBAA` 的半透明 alpha 被静默丢掉（`color` 只认对象式 `a`，`color_to` 只取 RGB）⇒
 /// 进 `warnings`，与 `brush_stroke` 同一条信号。
-/// **⇒ 变异**：`hex_alpha_dropped` 恒回 `None` ⇒ 半透明臂红 ✓。
 #[test]
 fn medium_stroke_warns_on_semi_transparent_hex_alpha() {
     let mut workspace = workspace();
@@ -657,8 +609,6 @@ fn medium_stroke_warns_on_semi_transparent_hex_alpha() {
 }
 
 /// **P-4（P-7）：`size` 420 真的落成 420 宽** ✓ —— 六个介质的 `max_dab` 从 64 提到 512 之前，
-/// `size_used` 被夹到 64，带宽恒 64（回执已明示夹紧，`dirty_bbox` 却按请求值算，第 1416 轮修过一半）。
-/// **⇒ 变异**：任一插件的 `MAX_DAB` 改回 64 ⇒ `size_used` 回 64，本测试红；宿主表改回 64 ⇒ 同样红。
 #[test]
 fn medium_stroke_size_420_is_really_420_wide() {
     let mut workspace = workspace();
@@ -717,7 +667,6 @@ fn medium_stroke_size_420_is_really_420_wide() {
 /// 必须出现一条警告，写明请求值、夹紧后 `size_used` 与上限 512；不夹紧时
 /// 不触发。夹紧行为与 `size_used` 本身不动（500→500、512→512、700→512、
 /// 1024→512，与分诊探针一致）。
-/// **⇒ 变异**：删掉夹紧警告逻辑 ⇒ 700/1024 两臂红；把警告改成无条件 ⇒
 /// 500/512 两臂红。
 #[test]
 fn medium_stroke_warns_on_top_level_when_size_is_clamped() {

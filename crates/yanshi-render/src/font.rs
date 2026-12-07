@@ -142,9 +142,6 @@ pub fn atlas_scale_for_size(size: f64) -> u32 {
 
 /// 这份文本走**图集**路径吗 ✓（含 ASCII 之外的**可打印**字符 ⇒ 是 ✓；控制字符忽略 ✓）？
 ///
-/// 与 `draw_text` 内部的分流判据**必须完全一致** ✓ —— 度量与绘制若各判一次，
-/// 就会出现"包围盒说一个尺寸、实际画另一个尺寸" ✗（正是子 agent 报的 #3 ✓：
-/// CJK 文本包围盒 510×119 而实际墨迹 92×14 ✓ ⇒ 脏区过小 ⇒ 画布与缩略图/导出不一致 ✓）。
 pub fn uses_atlas(text: &str) -> bool {
     let font = BitmapFont::builtin();
     text.chars()
@@ -181,8 +178,6 @@ fn text_scale_for_size_local(size: f64) -> u32 {
 }
 
 /// **按尺寸绘制** ✓（`size` 是磅值 ✓，不是缩放 ✓）—— 分流与缩放都在这里决定 ✓，
-/// 调用方不必（也不该 ✗）先自行换算 ✓：此前 render 分支先算 `round(size/7)` ✓，
-/// 图集路径又按 16 除一次 ✓ ⇒ 含 CJK 的文本缩放恒为 1 ✗（子 agent 报的 #1 ✓）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_sized(
     buffer: &mut Buffer,
@@ -223,7 +218,6 @@ pub fn draw_text_sized(
 }
 
 /// 用内置 5×7 ASCII 字体绘制 ✓（`scale` 是**缩放倍数** ✓；含 CJK 时请用 [`draw_text_sized`] ✓，
-/// 它按路径决定缩放 ✓ —— 直接传 5×7 的缩放给图集路径会造成双重缩放 ✗）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text(
     buffer: &mut Buffer,
@@ -250,8 +244,6 @@ pub fn draw_text(
 
 /// 与 [`draw_text`] 相同，但**逐像素**乘以选区覆盖度 ✓（选区外一个像素都不写 ✓）。
 ///
-/// 与笔触/擦除/形状一致：覆盖度在**像素中心**取样 ✓
-/// （用左边界取样会让选区边界那一列被多算进去 ✗ —— 形状那边实测多出一整列 ✓）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_clipped(
     buffer: &mut Buffer,
@@ -1159,8 +1151,6 @@ const GLYPH_ART: [&str; GLYPH_COUNT] = [
 
 /// 用**内嵌图集**（16×16 ✓）绘制文本：用于含 ASCII 之外字符的字符串 ✓。
 ///
-/// 与 ASCII 路径的差别：单元是 16×16 ✓、缩放为 `round(size / 16)` ✓（最小 1 ✓）；
-/// 图集里**没有**的字符回退到内置 `?` 字形 ✓（再没有就跳过 ✓，绝不 panic ✓）。
 #[allow(clippy::too_many_arguments)]
 fn draw_atlas_text_with_scale(
     buffer: &mut Buffer,

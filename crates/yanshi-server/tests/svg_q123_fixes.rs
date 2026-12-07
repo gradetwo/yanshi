@@ -15,7 +15,6 @@ use serde_json::{json, Value};
 use yanshi_server::{NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录／文件** ✓（第 820 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// **⇒ 绑的必须是**子目录或文件**，**绝不**是 `std::env::temp_dir()` 本身 ✓（那会删掉整个 `/tmp` ✗）。
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -61,7 +60,6 @@ fn temp_path(name: &str, ext: &str) -> std::path::PathBuf {
 }
 
 /// sRGB 字节色在 linear 空间按 alpha 混到另一个 sRGB 字节色上、再编码回字节
-/// （与引擎合成同式 ⇒ 期望值从公式算、不写死快照 ✓）。
 fn mix_bytes(fg: [u8; 3], bg: [u8; 3], alpha: f64) -> [i32; 3] {
     let mut out = [0i32; 3];
     for ch in 0..3 {

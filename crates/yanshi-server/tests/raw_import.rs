@@ -373,7 +373,6 @@ fn lens_correction_auto_records_unmatched_without_blocking() {
 /// B4 结构化回显（photo-bugfix-p1）：`lens_match` 与
 /// `lens_correction_applied` 必须在 `import_image` 响应顶层可读（驱动
 /// gating 用），而不只藏在 `raw_develop` 记录与 warnings 文本里。夹具
-/// 镜头不在子集里 ⇒ `unmatched` + 未施加校正；不阻断口径不变。
 #[test]
 fn lens_match_and_correction_applied_are_top_level_fields() {
     let mut workspace = memory_workspace();

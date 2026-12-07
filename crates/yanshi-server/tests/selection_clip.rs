@@ -499,13 +499,7 @@ fn a_selection_clips_retouch() {
 
 /// **数组写法的选区必须和对象写法等价**（补丁 E 的回归用例 ✓）。
 ///
-/// 症状（实测 ✓）：`shape: {kind:"rect", bbox:[40,0,48,128]}` ⇒ `create_selection` 回
-/// `ok: true` ✓、`list_selections` 里 `area: 0` ✓、随后**任何**带 `clip_to_selection`
-/// 的落墨**一个像素都不留** ✗ —— 连完全落在选区里的那一笔也被吃掉 ✗。
-/// 根因：`tools_brush.rs` 拿到 `bbox` 后按对象读 `x/y/w/h` ⇒ 在数组上全是 `None`
-/// ⇒ `unwrap_or(0.0)` ⇒ 选区包围盒退化成**贴在原点的 0×0** ⇒ 覆盖度恒 0。
 /// 工具面别处（`export_png`/`render_region` 的 `region`、位图选区的 `bbox`）用的
-/// **正是数组写法** ⇒ 这不是冷门输入，是必然会写出来的形状 ✓。
 #[test]
 fn an_array_bbox_selection_clips_rather_than_eating_every_stroke() {
     let mut workspace = workspace();

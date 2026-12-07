@@ -23,11 +23,6 @@ use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **缺省导出的体积上界** ✓ —— 站在"日志只有几十 KB"这一边 ✓。
 ///
-/// 真实 4K 工程（365 MB）的实测结论**不是**这个数 ✗：那份文档里 **19 条介质笔触
-/// （142.1 MiB）根本没有 `source`** ✓、**369/376 条带 `source` 的笔触用的是读画布的笔刷**
-/// （`oil-03-paint.myb` 的 `smudge = 0.9` ✓）⇒ **重放不出来** ✓ ⇒ 两者都必须照装 ✓。
-/// 这条界**只对"笔触全部可重放"的文档**成立 ✓（下面造的正是这种 ✓）。
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -183,9 +178,6 @@ fn every_package_blob_round_trips_through_the_package_codec() {
 
 /// **(b) 缺省导出不装可重放位图、包在界内，且导入重放后画面逐像素等于原图** ✓。
 ///
-/// 变异（两种都会红 ✓）：
-/// * 把"省略可重放位图"去掉 ⇒ `blobs/` 回来了 ⇒ 体积断言与"零 blob"断言当场红 ✓；
-/// * 把重放写错（例如忘了 `smooth` / 用错颜色）⇒ **逐像素相同**那条红 ✓。
 #[test]
 fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
     let root = temp_dir("small");
@@ -421,8 +413,6 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
 
 /// **(c) 读画布的笔刷必须照装** ✓ —— 变异：把 `brush_reads_the_canvas` 那一条判据去掉 ⇒ 红 ✓。
 ///
-/// **为什么这条最重要** ✗：省掉它就是"打开是错的画" ✓（`oil-01-paint` 的 `smudge = 0.4` ✓
-/// ⇒ 烘出来的像素取决于落笔时底下是什么 ✓ ⇒ `source` 不是重放配方 ✓）。
 #[test]
 fn a_canvas_reading_brush_blob_is_never_omitted() {
     let root = temp_dir("smudge");
@@ -476,13 +466,7 @@ fn a_canvas_reading_brush_blob_is_never_omitted() {
 
 /// **(f) 配方"重跑得出来吗"必须**真的比哈希** ✗ —— 不是"有配方就信" ✓。
 ///
-/// **做法** ✓：直接提交一张**伪造**的位图 ✓，却给它配一份**看起来完全正常**的笔刷配方 ✓
-/// （`2B_pencil` + 点列 + size + color ✓ —— 也就是**非**读画布、**完全可重放**的那种 ✓）。
-/// 重跑一遍当然画不出那张伪造位图 ✓ ⇒ 导出必须**照装**它 ✓。
-///
 /// **变异**：把导出里那句 `BlobHash::from_bytes(&replayed) == hash` 改成永远为真
-/// （或整条去掉 ✓）⇒ 伪造位图被省掉 ⇒ 包里没有它 ⇒ 本条红 ✓
-/// —— **这正是判据 (c) 做不到的那一种单点变异** ✓（(c) 被"读画布"那条判据挡住了 ✓，走不到这里 ✓）。
 #[test]
 fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
     let root = temp_dir("fake_recipe");
@@ -565,9 +549,7 @@ fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
 
 /// **(d) 真缺一个 blob 时：文档照开、渲染不整体失败、告警说清缺了谁** ✓。
 ///
-/// 变异：把渲染里那句"跳过 + 记 `unsupported`"改回 `store.get(&blob)?` ⇒ 渲染整体报错 ⇒ 红 ✓。
 /// **P2-11（期 2 块 3）改了后半段**：`render_region` 仍降级出图 + 告警（渲染
-/// 路的契约不变），但 `export_png` 纳入 B2 —— 缺本体 ⇒ 失败、不产图
 /// （旧断言 `ok: true` 已随行为变更改掉；`export_png` 的 `warnings`
 /// 仍在，只缺派生 tile 时才走它）。
 #[test]
@@ -677,10 +659,7 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
 }
 
 /// **(e) `--root` 还原那条路也必须能读回包里的 blob** ✓ —— 这是**产品实际用的**那条路
-/// （README：把包解开到 `<root>/` ✓），而它**不经过 `import_project`** ✗。
 ///
-/// **它同时是"又写回明文"的探针** ✓：本地 CAS（`FsBlobStore` ＋ `RenderCodec` ✓）只按
-/// **编解码器**读 blob ✓ ⇒ 导出若写明文 ✓，这里 `open_document` 就会因为解不开而失败 ✓
 /// 或返回错字节 ⇒ 逐像素比对红 ✓。变异：把 `export_project` 的 `zlib_compress_best` 去掉 ⇒ 红 ✓。
 #[test]
 fn a_package_restores_through_root_and_renders_identically() {

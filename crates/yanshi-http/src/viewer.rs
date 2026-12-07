@@ -12,7 +12,6 @@
 
 /// 查看器页面（HTML + CSS + JS）。
 /// **发页面时把只读工具清单注入进去** ✓ —— 来源是 `yanshi-server` 的 `ALL_TOOLS` ✓，
-/// 取 `!spec.mutating` ✓ ⇒ **权威、自动、不会漏** ✓（这比手写白名单强的地方就在这里 ✓）。
 pub fn page_with_read_tools() -> String {
     let names: Vec<String> = yanshi_server::tools::ALL_TOOLS
         .iter()
@@ -25,10 +24,6 @@ pub fn page_with_read_tools() -> String {
 }
 
 /// **查看器整页** ✓（原样 ✓；发出去时会把只读工具清单注入 `__READ_TOOLS__` ✓ —— 见上面那个函数 ✓）。
-/// 注意 ✓：我这个函数是**插在它之前**的 ✓ ⇒ 一度把它的文档注释"抢"走了 ✗ ⇒ `clippy -D warnings` 当场红 ✓。
-/// **整页 HTML 的头部** ✓（`<!DOCTYPE html> … <link>` ✓）——**样式表自 NEW-H1 瘦身第二步起外链** ✗
-/// 不再内联（`/viewer.css` 由**同一二进制** `include_str!` 路由发出 ✓ 单二进制部署照样自包含 ✓
-/// 与 `/i18n.js` 同一条口径 ✓）。
 const PAGE_HEAD: &str = r##"<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -41,7 +36,6 @@ const PAGE_HEAD: &str = r##"<!DOCTYPE html>
 <link rel="stylesheet" href="/viewer.css" />"##;
 
 /// **整页 HTML 的尾部** ✓（`</head> … </html>` ✓）。
-/// **`</head>` … 主脚本 `<script>`** ✓（与 `PAGE_TAIL_B` 之间夹的是**独立可打包的 JS 资产** ✓）。
 const PAGE_TAIL_A: &str = r##"</head>
 <body>
 <header>
@@ -1226,13 +1220,7 @@ const PAGE_TAIL_B: &str = r##"</script>
 
 /// **整页模板** ✓ —— **瘦身后**：CSS、双语词表与三份过程视频资产都走**同源外链**
 /// （`/viewer.css`／`/i18n.js`／`/mp4-lite.js`／`/webm-lite.js`／`/timelapse-local.js`，
-/// 均由本二进制 `include_str!` 发 ✓，引用写在 `PAGE_TAIL_A` 尾部 ✓）；
-/// **主脚本仍内联**（(A)① 守卫钉住：页面里须有一块逐字节等于 `viewer-app.js` ✓）。
-/// 外链是**传统脚本**、按文档顺序执行 ⇒ 加载顺序仍是依赖顺序
-/// （`mp4-lite` 先、`timelapse-local` 后、主脚本最后 ✓），运行时语义不变 ✓。
 ///
-/// ⚠️ 这里**必须用拼接、不能用 `format!`** ✗ —— JS 里全是花括号 ✗，格式化会把它们当占位符 ✓
-/// （真正的占位符只有 `__READ_TOOLS__` / `__BUILD_ID__` ✓，用 `.replace` 替换 ✓）。
 fn page_template() -> String {
     let raw = [
         PAGE_HEAD,
@@ -1247,10 +1235,7 @@ fn page_template() -> String {
 /// **合成时剥离 HTML 注释** ✓（本轮瘦身）—— 标记常量里的说明注释是**给读源码的人看的文档**，
 /// 随页面出厂只占字节（实测三段常量里 77 段、约 38 KB）。源头一个字不动，只剥**发出形态**：
 /// 逐段扫描，`<script>…</script>` 区块**原样保留**（脚本内容不是标记，里面的 `<!--` 形
-/// 字符串不许碰 ✓）；区块外遇 `<!--` 就删到最近的 `-->`；**扫不到收尾就把余下原文照抄**
-/// （失败方向是「没瘦下来」，不是「把页面删坏」✓）。
 /// 行为不变的依据：HTML 注释不产生 DOM 节点、不影响渲染与脚本执行；剥离不增删任何空白
-/// （注释两侧原有的换行/缩进原样保留 ⇒ 行内布局不变 ✓）。
 fn strip_html_comments(template: &str) -> String {
     let bytes = template.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1286,7 +1271,6 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// 页面长度（测试与可观测性）。
-/// **独立样式表资产的对外出口** ✓（(A)①：让"可打包产物"同时**可路由 / 可预缓存** ✓）。
 pub fn stylesheet() -> &'static str {
     include_str!("../assets/viewer.css")
 }
@@ -1298,8 +1282,6 @@ pub fn app_script() -> &'static str {
 
 /// **★ 极简 MP4 封装器资产 ✗ ★**（**第 249 轮 ✓）
 ///
-/// **∴ 为什么单独一个出口 ✗**：**它要能被判据**单独读到**✗ 也能被**预缓存**
-/// （**离线 PWA ✓）—— **∴ 与 CSS／主脚本**同一条规矩** ✓ ★
 pub fn mp4_script() -> &'static str {
     include_str!("../assets/mp4-lite.js")
 }
@@ -1315,16 +1297,11 @@ pub fn timelapse_script() -> &'static str {
 }
 
 /// **★ 双语词表资产 ✗ ★**（05 复审 NEW-H1 瘦身第一步 ✓）：**这三张表约 910 行 / 77 KB**✗
-///   从主脚本挪出来 ⇒ **以**传统脚本**外链**先于主脚本加载 ✓
-///   ⇒ **∴ 三份 `const` 落在**共享的全局词法环境**✓ 主脚本照常引用 ✗ **运行时语义不变** ✓
-///   ＋ **∴ 为什么单独立一条 `pub fn`**：**同一个二进制**用 `include_str!` 发 ✓（`server.rs` 的
-///     `/i18n.js` 路由 ✓）⇒ **单二进制部署**照样自包含 ✓（页面的 `<script src=` 都是**同源绝对路径** ✓）
 pub fn i18n_script() -> &'static str {
     include_str!("../assets/i18n.js")
 }
 
 /// 页面长度（测试与可观测性）✓ —— **⚠️ 插入新函数时别把它的文档注释抢走** ✗
-///（`viewer.rs` 顶部那条警告说的就是这件事 ✓：插在它之前 ⇒ 注释会挂到新函数上 ⇒ `clippy -D warnings` 红 ✓）。
 pub fn page_len() -> usize {
     page_template().len()
 }
@@ -1333,8 +1310,6 @@ pub fn page_len() -> usize {
 mod tests {
 
     /// **(A)①：主脚本是独立可打包资产** ✓ —— 断言 ① 资产文件存在 ✓；
-    /// ② 生成页面里**有一个 `<script>` 块逐字节等于**该资产 ✓
-    /// （**变异：把资产拼到 `<script>` 之外、或漏拼 ⇒ 红** ✓）。
     #[test]
     fn the_main_script_is_a_separate_packable_asset() {
         let path = std::path::Path::new("assets/viewer-app.js");
@@ -1360,13 +1335,7 @@ mod tests {
     }
 
     /// **★★★ 过程视频的三份资产是**外链**资产 ✗ ★★★**（第 249 轮立的是「独立成块内联」；
-    /// 本轮瘦身改外链，形态照 NEW-H1 的 CSS／词表 ✓）
     ///
-    /// **∴ 为什么要单独立一条 ✗**：**它们不是主脚本**✗ 但主脚本**依赖它们的加载顺序** ✓
-    ///   ＋ **∴ 而**传统脚本按文档顺序执行 ✓ ⇒ **引用在、顺序对**，运行时语义就与内联时一致 ✓
-    ///     ⇒ **∴ 症状**若引用丢了／顺序错了**不是报错** ✗ 而是**点下按钮才说"模块没加载"** ✓
-    ///       ⇒ **∴ 所以**要有一条**静态就能红**的判据 ✓
-    ///         （**变异 ✗ 删掉任一 `<script src=>` 引用、或把引用挪到主脚本之后 ⇒ 本测试红** ✓）★★
     #[test]
     fn the_timelapse_assets_are_external_assets_loaded_before_the_main_script() {
         let page = page_template();
@@ -1409,10 +1378,6 @@ mod tests {
     }
 
     /// **合成时剥 HTML 注释** ✓（本轮瘦身）—— 断言 ① 标记里的注释被剥、标记本体不动 ✓；
-    /// ② `<script>` 区块内的 `<!--` 形文字**不许动**（那是脚本内容，不是标记注释 ✓）；
-    /// ③ 没收尾的注释把原文照抄（失败方向是「没瘦下来」，不是「删坏页面」✓）；
-    /// ④ 整页层面：源头注释里的独有句子不在发出页里、它描述的标记还在 ✓
-    /// （**变异：去掉 `page_template` 里的剥离调用 ⇒ ④ 红 ✓；剥离器误伤脚本 ⇒ ② 红 ✓**）。
     #[test]
     fn html_comments_are_stripped_at_composition_time() {
         assert_eq!(
@@ -1439,10 +1404,6 @@ mod tests {
     }
 
     /// **(A)①＋NEW-H1 第二步：CSS 是独立可打包资产，且页面以 `<link>` 引用它** ✓ ——
-    /// 断言 ① 资产文件存在 ✓ 且与 `stylesheet()` 出口逐字节一致 ✓；
-    /// ② 页面 head 里有 `<link rel="stylesheet" href="/viewer.css" />` ✓ 且**不再有** `<style>` 块 ✓
-    /// （**变异：删 link ⇒ 红 ✓；把 CSS 挪回内联 ⇒ ② 的后半红 ✓**——
-    ///   同一事实只写一处：CSS 只在资产里存在一份，页面靠引用拿 ✗ 不复制）。
     #[test]
     fn the_stylesheet_is_a_separate_packable_asset() {
         let path = std::path::Path::new("assets/viewer.css");
@@ -1468,8 +1429,6 @@ mod tests {
     }
 
     /// **(NEW-H1 瘦身)：双语词表是独立外链资产** ✓ —— 断言 ① 资产文件存在且与出口逐字节一致 ✓；
-    /// ② 页面以 `<script src="/i18n.js">` 引用它，且**在主脚本之前** ✓
-    /// （**变异：删引用 ⇒ 红 ✓；把引用挪到主脚本之后 ⇒ 红 ✓；把三张表挪回 `viewer-app.js` ⇒ 红 ✓**）。
     #[test]
     fn the_i18n_dictionary_is_an_external_asset_loaded_before_the_main_script() {
         let path = std::path::Path::new("assets/i18n.js");

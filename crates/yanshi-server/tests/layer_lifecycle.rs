@@ -120,10 +120,6 @@ fn a_deleted_layer_id_can_be_reused_but_stays_unusable_until_recreated() {
 
 /// **`if_exists="reuse"` 不得把墓碑说成「复用成功」** ✓。
 ///
-/// 实测（同一份日志、同一个 id ✓）：删掉 `detail` 之后再
-/// `create_layer {if_exists: "reuse"}` 回的是 `ok: true, reused: true` ✓，
-/// 但 `list_layers` **不列**它 ✗ —— 于是随后**每一笔**都撞
-/// 「图层 detail 已删除」✗，而调用方手里拿着的是一句**成功**。
 #[test]
 fn if_exists_reuse_recreates_a_tombstone_instead_of_reporting_a_lie() {
     let mut workspace = workspace();

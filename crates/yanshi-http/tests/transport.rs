@@ -13,7 +13,6 @@ use yanshi_http::server::{serve, HttpOptions};
 use yanshi_http::ws::{encode_client_frame, read_frame_any, Frame, OpCode};
 
 /// 每个请求用一条新连接（服务端一律 `Connection: close`）。
-/// **跑完即删临时目录** ✓（第 818 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -606,9 +605,6 @@ fn websocket_pushes_control_flow_globally_and_data_flow_by_viewport() {
 
 /// **慢客户端（审计 P1-3）**：队列越过硬上限 ⇒ 推送线程断开连接，读循环不再永久挂着。
 ///
-/// **为什么直接在测试里打 `broadcaster`** ✓：要**确定性地**填满队列，必须挡住推送线程的
-/// `drain` ⇒ 在**同一把工作区锁**里发完 `QUEUE_HARD_LIMIT + 1` 个事件 ✓，它拿不到锁 ✓。
-/// 靠「客户端不读、冲刷内核发送缓冲」来填队列会**依赖缓冲大小** ✗（跨机器不稳 ✗）。
 #[test]
 fn websocket_overflow_disconnects_a_stalled_subscriber() {
     let handle = start_server();
@@ -1091,15 +1087,7 @@ fn brand_assets_are_served_from_the_configured_directory() {
 ///
 /// **为什么值得一条测试**（真实 bug）：`8B_Pencil#1.myb` / `arrow#1.myb` / `Fan#1.myb` /
 /// `Flat2#1.myb` / `Fountain_SF#1.myb` / `Fount-offset#1.myb` / `HalfTone#1.myb` /
-/// `HalfToneCMY#1.myb` / `Round#1.myb` 这九支随仓库发布 ✓。`#` 在 URL 里是**片段起点** ✗
-/// ⇒ 浏览器真正发出的请求是 `/brushes/8B_Pencil`（后缀被丢掉）✗；查看器因此必须编成 `%23` ✓，
-/// 而服务端必须在文件名校验**之前**把 `%23` 解回 `#` ✓。两侧缺一，这九支笔刷就**一支都取不到** ✓
-/// —— 其中 `Flat2#1` 正是用户报过"画出来是矩形伪影"的那支 ✓。
 ///
-/// **判据为什么用编码后的 URL** ✓：浏览器发出去的就是编码形式 ✓；用字面 `#` 发请求
-/// 反而会被服务端当成普通字符而**碰巧命中** ✓（原始 TCP 客户端不做片段剥离 ✓）⇒
-/// 那就不算在量这个 bug ✗。**变异判据**：去掉服务端的 `asset_segment` 解码 ⇒ 红 ✓；
-/// 去掉查看器的 `encodeURIComponent` ⇒ 结构性判据（`viewer_routes.rs`）红 ✓。
 #[test]
 fn hash_named_brushes_are_served_over_the_http_asset_route() {
     // 与 JS `encodeURIComponent` 同一套不转义集合（字母数字 + `-_.!~*'()`）。
@@ -1202,9 +1190,6 @@ fn hash_named_brushes_are_served_over_the_http_asset_route() {
 
 /// **被服务的查看器脚本必须是"编好码的那一份"** ✓（`include_str!` 管道 ✓）。
 ///
-/// 源码级判据（`viewer_routes.rs`）只证明**磁盘上**的 JS 对 ✓；而页面用的是**编译进二进制**的那份 ✗
-/// ⇒ 不重新 `cargo build --workspace --bins`，服务端发出去的还是旧脚本 ✓（本项目为此反复翻车 ✓）。
-/// 这条直接 `GET /viewer-app.js` ✓ ⇒ 把"改动真的到了浏览器"钉住 ✓。
 #[test]
 fn the_served_viewer_script_encodes_brush_names() {
     let handle = start_server();
@@ -1232,13 +1217,8 @@ fn the_served_viewer_script_encodes_brush_names() {
 /// **穿越守卫在百分号解码之后仍必须拦住所有坏名字** ✓（含编码形式）。
 ///
 /// 结构与已有的 `wasm_assets_are_served_from_the_configured_directory` /
-/// `brand_assets_are_served_from_the_configured_directory` 相同（自建临时资产目录 + 原始 TCP 客户端 ✓），
-/// 不另起一套测试装置 ✓。
 ///
-/// **关键点**：解码发生在守卫**之前** ✓ ⇒ `%2e%2e` 会被还原成 `..` 并被**同一条**规则拒掉 ✓
-///（即解码只会让守卫更严 ✗→✓）。这里在 `brushes/` 之外放一个 `outside.myb` 哨兵 ✓：
 /// 若去掉守卫，`/brushes/%2e%2e%2foutside.myb` 会被还原成 `../outside.myb`，
-/// `join` 之后正好读到哨兵 ⇒ **哨兵被发出来** ⇒ 判据红 ✓。这就是"去掉守卫就红"的变异点 ✓。
 #[test]
 fn brush_asset_route_rejects_encoded_traversal() {
     let mut root = std::env::temp_dir();
@@ -1293,7 +1273,6 @@ fn brush_asset_route_rejects_encoded_traversal() {
 /// ⇒ 一个 viewer 令牌**照样能经 `/api/tools/*` 改文档** ✗。本轮把检查放到工具入口 ✓，
 /// 并且**跟着工具自己声明的 `mutating` 标记走** ✓（"哪些工具会改状态"只有一处定义 ✓）。
 ///
-/// **三条事实** ✓：① 改状态的被拒 ✓；② **读类照常可用** ✓（只读角色不是"什么都干不了" ✓）；
 /// ③ **同一个工具换个 editor 令牌就成功** ✓ —— 证明被拒的原因是**角色** ✓，不是工具 ✓。
 #[test]
 fn a_viewer_token_can_read_but_not_mutate() {
@@ -1375,8 +1354,6 @@ fn an_unknown_role_is_refused_rather_than_defaulted() {
 
 /// **`/health` 必须报出"这是哪个构建"** ✓（用户提的排查建议 ✓ —— 拿到一个服务时最先要问的 ✓）。
 ///
-/// **为什么用测试钉住** ✓：这件事一旦被改掉 ✓，排查的人就只剩"问构建者"一条路 ✗ ✓；
-/// 而且 `--version` 与 `/health` **必须说同一句话** ✓（两处不一致最让人怀疑自己的眼睛 ✗）。
 #[test]
 fn the_health_endpoint_reports_which_build_is_running() {
     let server = start_server();
@@ -1409,11 +1386,6 @@ fn the_health_endpoint_reports_which_build_is_running() {
 
 /// **`GET /api/atoms` 的查询参数非法必须 400**（第 737 轮；外部审计 S-09）
 ///
-/// **⇒ 缺陷**：`.and_then(parse().ok()).unwrap_or(默认)` ✗ ⇒ `?since=abc` 被静默当成 0、
-///   `?limit=-1` 被当成 10000 ✓ ⇒ 调用方以为自己在续读／限量，实际拿到默认值的结果 ✓。
-///
-/// **⇒ 判据**：`since=abc` 与 `limit=-1` 都必须 **400**（且点名字段 ✓）；合法查询仍 **200** ✓。
-/// **变异**：把解析改回静默回退 ⇒ 第一条红 ✓。
 #[test]
 fn atoms_endpoint_rejects_malformed_query_parameters() {
     let handle = start_server();
@@ -1449,13 +1421,6 @@ fn atoms_endpoint_rejects_malformed_query_parameters() {
 
 /// **服务端下发的 Service Worker 必须已把 `__BUILD_ID__` 换成具体构建号**（第 760 轮）
 ///
-/// **⇒ 为什么要有这条运行时判据** ✗：`check-service-worker-roles.mjs` 只看**源码** ✓
-/// （资产里**保留**占位符 ✓、静态副本**有**具体戳 ✓）⇒ 它**证明不了**"服务端真的替换了" ✓
-/// ⇒ 占位符若被原样下发（或在服务端那侧被抹掉而不再注入）⇒ **缓存名永不变化** ✗
-/// ⇒ 「改了代码却看不出变化」正是这一条要防的 ✓。
-///
-/// **⇒ 判据**：`GET /service-worker.js` ⇒ 200 ✓、正文**不含** `__BUILD_ID__` ✓、
-/// 且含 `yanshi-shell-` ＋ 一段**数字**（构建号 ✓）。
 #[test]
 fn the_served_service_worker_has_its_build_id_substituted() {
     let handle = start_server();
@@ -1488,15 +1453,6 @@ fn the_served_service_worker_has_its_build_id_substituted() {
 
 /// **超过 `MAX_BODY_BYTES` 的请求必须在读体之前就被拒**（第 774 轮）
 ///
-/// **⇒ 为什么值得一条判据**：`http.rs:127` 用 `Content-Length` **先判断**再分配 ✓ ——
-/// 若把它改成"先读再判"或干脆去掉 ⇒ **一个 5 GB 的 `Content-Length` 会让服务端先分配 5 GB** ✓
-/// ⇒ 用户看到的是**服务被杀**，而不是一个 400/413 ✓（正是最该挡住的那类失败 ✓）。
-///
-/// **⇒ 判据**：发一个 `Content-Length: 33554433`（32 MiB ＋ 1 ✓）但**不发送正文** ✓
-/// ⇒ 服务端必须**立刻**回错（不等待 32 MiB 正文 ✓）—— 这里只读 `Content-Length`、
-/// 一条字节都不写 ⇒ 若实现是"先读再判"，本测试会**卡住到超时** ✓（那也是红 ✓）。
-///
-/// **变异**：把 `if length > MAX_BODY_BYTES` 改成 `false` ⇒ 服务端会等正文 ⇒ 超时／错码不符 ⇒ 红 ✓。
 #[test]
 fn an_oversized_content_length_is_refused_before_any_body_is_read() {
     use std::io::Write as _;
@@ -1527,14 +1483,9 @@ fn an_oversized_content_length_is_refused_before_any_body_is_read() {
 
 /// **`Transfer-Encoding: chunked` 必须被明确拒绝，而不是"当空体"处理**（第 775 轮）
 ///
-/// **⇒ 风险**：`http.rs:132` 写着「暂不支持 chunked 请求体」并报错 ✓ —— 若哪天它改成
 /// "**当作没有正文**"（看起来更宽容 ✓）⇒ 客户端以为工具收到了数据 ✓
-/// ⇒ **实际什么都没传进去** ✗ ⇒ 这正是「**静默降级**」的一种 ✓（失败没有信号 ✓）。
 ///
-/// **⇒ 判据**：发 `Transfer-Encoding: chunked`（带一个合法分块）✓
-/// ⇒ 必须**回错或关连接** ✓，**不许 200** ✓。**变异**：把那条 `return Err(...)` 删掉
 /// ⇒ 请求体被当空 ⇒ 服务端回 400（缺参数）而不是"不支持 chunked" ⇒ 响应码仍非 200 ✗
-/// ⇒ **所以本判据还要断"文案或状态与'不支持'一致"** ✓（见下）。
 #[test]
 fn chunked_request_bodies_are_refused_rather_than_treated_as_empty() {
     use std::io::Write as _;
@@ -1567,12 +1518,6 @@ fn chunked_request_bodies_are_refused_rather_than_treated_as_empty() {
 /// **viewer 令牌不许经 `/api/atoms` 写文档** ✓（第三方代码审计 P0-2）。
 ///
 /// **漏洞的形状** ✗：工具入口 `ToolRegistry::call` 早就按 `mutating && !can_edit` 挡写 ✓，
-/// 但 `/api/atoms` 是**直调 `workspace.commit` 的旁路** ✗ ⇒ viewer 令牌照样能改 ✗。
-/// **三条事实** ✓（与 `a_viewer_token_can_read_but_not_mutate` 同一套证法 ✓）：
-/// ① viewer 提交 ⇒ 403 `permission_denied` 且**点名角色** ✓；
-/// ② 日志**一条没多** ✓（拒绝发生在写入之前 ✓，不是"写 succeeded 再回滚"✗）；
-/// ③ **同一个原子**换 editor 令牌 ⇒ 200 ✓ —— 证明被拒的原因是**角色** ✓，不是原子形状 ✓。
-/// 变异：删掉 `atom_submit` 里的 `can_edit` 闸 ⇒ ① 变 200、② 变 count+1 ⇒ 红 ✓。
 #[test]
 fn a_viewer_token_cannot_submit_atoms() {
     let server = start_server();
@@ -1633,13 +1578,6 @@ fn a_viewer_token_cannot_submit_atoms() {
 
 /// **只读链接不许"另存为副本"升级成可编辑文档** ✓（第三方代码审计 P0-1 的升级梯 ✗）。
 ///
-/// **漏洞的形状** ✗：副本分支给**新文档**签发 **Editor** 令牌 ✓，却只看
-/// `from_token` **能不能过 authorize** ✗ —— viewer 也是"能过" ✓ ⇒
-/// 一条只读分享链接 ⇒ 整份内容复制进一个**自己拿着 editor 令牌**的新文档 ✗。
-/// **两条**都要钉住 ✓：① 源令牌是 viewer ⇒ 403 且点名角色 ✓、副本**没被建出来** ✓
-/// （`ensure`：拒绝发生在 `duplicate_document` 之前 ✗⇒✓）；② editor 令牌照旧成功 ✓
-/// （证明被拒的原因是**角色** ✓，不是副本机制本身坏了 ✗）。
-/// 变异：删掉源角色检查 ⇒ ① 变 200 ⇒ 红 ✓。
 #[test]
 fn a_viewer_link_cannot_be_copied_into_an_editable_document() {
     let server = start_server();
@@ -1706,17 +1644,6 @@ fn a_viewer_link_cannot_be_copied_into_an_editable_document() {
 }
 
 /// **外来 Origin 在回环上也拿不到任何令牌、任何文档名** ✓（第三方代码审计 P0-1 ＋
-/// 第 1440 轮 DNS rebinding 口径的**补全** ✓：上一轮只把 **editor/owner** 纳入了
-/// 「外来 Origin ⇒ 要密钥」✓，`role=viewer` **整条绕过** ✗ —— 而 viewer 令牌经
-/// `GET /?doc=&token=` **渲染整幅 PNG** ⇒ 是**内容泄露** ✗ 不是"只读所以无害" ✗。
-/// 另外「`open_or_create` 跑在闸**之前**」✗ 也被修掉：被拒的请求不许把文档建到盘上 ✓。
-/// **四条断言** ✓：
-/// ① 外来 Origin ＋ `role=viewer` 开**新**文档 ⇒ 拒 ✓；
-/// ② 被拒的文档**不在列表里** ✓（证明闸在 `open_or_create` **之前** ✗⇒✓；
-///    变异：把闸挪回 `open_or_create` 之后 ⇒ 此条红 ✓）；
-/// ③ 外来 Origin 的 `GET /api/documents` ⇒ 拒 ✓（枚举泄露补口 ✓）；
-/// ④ **同样本机 Origin**（不带 `Origin:` 头）照常 200 ✓ —— 证明 ①③ 的拒绝
-///    原因是 **Origin** ✓，不是端点坏了 ✗（回环开发流/判据不受影响 ✓）。
 #[test]
 fn a_foreign_origin_cannot_mint_tokens_or_enumerate_documents() {
     let server = start_server();
@@ -1776,9 +1703,6 @@ fn a_foreign_origin_cannot_mint_tokens_or_enumerate_documents() {
 /// **编辑令牌不许跨文档删除** ✓（第三方审计 P2-N1 回归判据）。
 ///
 /// `delete_document` 工具的 `document_id` 是**要删的那一份** ✓，
-/// 与会话 `doc_id` 分离 ✓ ⇒ 此前它没有任何作用域校验 ✗ ——
-/// 拿文档 A 的 editor 令牌就能真删文档 B ✗。修复后挂 `ensure_doc_scope` ✓
-/// ⇒ 跨文档 403 ✓；删**自己**的文档照常 ✓（`ensure_doc_scope` 的相等臂 ✓）。
 #[test]
 fn editor_token_cannot_delete_another_document_via_tool() {
     let handle = start_server();
@@ -1822,12 +1746,7 @@ fn editor_token_cannot_delete_another_document_via_tool() {
 
 /// **blob 跨文档读必须被拒** ✓（审计 P1 存量 5.5 回归判据）。
 ///
-/// CAS 是全工作区共享的 ✓ —— 修复前读侧只验「任一文档的有效令牌」✗ ⇒
-/// 拿文档 A 的令牌就能读文档 B 的画布内容（tile／位图全在 CAS 里 ✗）。
-/// 修复后三臂放行：owner 直通 ✓、本文档日志引用集 ✓、本文档派生产物 ✓。
-///
 /// **变异即红** ✓：删掉引用集/派生闸 ⇒ ② 返回 200（B 的内容跨文档泄露）✓；
-/// 误伤派生通道 ⇒ ① 红（上传读回被拦）✓。
 #[test]
 fn a_blob_of_document_b_is_not_readable_with_document_a_token() {
     let mut root = std::env::temp_dir();

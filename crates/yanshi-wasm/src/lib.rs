@@ -43,30 +43,13 @@ fn envelope(result: Result<Value, KernelError>) -> String {
 
 /// **★ 页面里有没有 `navigator.gpu` ✗ ★**（**第 444 轮 ✓；**零新依赖 ✓）
 ///
-/// **∴ 为什么这样写 ✗**：**要读 `navigator.gpu`**✗
-///   ⇒ **∴ 而**引入 `web-sys`／`js-sys` **会**增大内核体积** ✓
-///     ⇒ **∴ 所以**：**用 `extern "C"` **直接声明**那两个**最小的接口** ✓
-///       ⇒ **∴ 于是**：**零新依赖**✗ ＋ **体积**几乎不增** ✓ ★**** ✓✓
-///
-/// **∴ 两面 ✗**：
-///   **∴ 收益 ✗**：**不引入 `web-sys`**✗（**∴ 那个 crate**很大 ✓）
-///   **∴ 代价 ✗**：**手写绑定**✗ ⇒ **∴ 要**自己保证签名正确** ✓
-///     ⇒ **∴ 而**范围**极小**✗（**∴ 只**读一个属性 ✓）★**** ✓✓
-///
 /// **∴ 失败**不假装** ✗**：**任何一步拿不到** ⇒ **∴ 返回 `false`** ✓
-///   （**∴ 那是**「**页面没有 WebGPU**」的**安全默认** ✓）
 fn page_has_webgpu() -> bool {
     js_page_has_webgpu()
 }
 
 /// **★ 内联一小段 JS ✗ ★**（**第 444 轮 ✓；**零新 crate ✓）
 ///
-/// **∴ 为什么用 `inline_js` ✗**：**要读 `navigator.gpu`**✗
-///   ⇒ **∴ 而** `wasm-bindgen` **本身**不做**属性访问** ✓
-///     ⇒ **∴ 两条路 ✗**：
-///       **∴ 甲**：**引 `js-sys`／`web-sys`**✗ ⇒ **∴ 体积**增加** ✓
-///       **∴ 乙（**选它 ✓）✗**：**内联一行 JS** ✗ ⇒ **∴ 零新 crate** ✓
-///     ⇒ **★ 所以**：**选乙**✗ ⇒ **∴ 代价**是**一小段 JS**会**打进产物** ✓（**∴ 极小 ✓）★**** ✓✓
 #[wasm_bindgen(inline_js = r#"
 export function __yanshi_page_has_webgpu() {
   try {
@@ -91,7 +74,6 @@ pub struct WasmKernel {
 #[wasm_bindgen]
 impl WasmKernel {
     /// 新建内核：`doc_id`、tile 尺寸（32/64/128/256/512）、画布宽高、内存硬上限（字节）。
-    /// **笔刷预览** ✓（(A)③：把门面那件事搬进内核 ⇒ **一份实现** ✓）。
     /// 收一段 JSON 请求 ⇒ 成功返回像素 ✓；失败返回 `undefined` ✓（**与"零长度成功"可区分** ✓）。
     pub fn paint_brush(&self, request_json: &str) -> Vec<u8> {
         match crate::brush::paint(request_json) {
@@ -109,16 +91,7 @@ impl WasmKernel {
     }
 
     /// **这支笔刷是不是纯橡皮** ✓（Y26-001 路线 B ⇒ **本地能力边界要能自己判**✓）：
-    /// 收 `.myb` 全文 ⇒ 回 `{"ok":true,"pure_eraser":bool}` ✓、
-    /// 解析失败 ⇒ `{"ok":false,…}`（与内核其余导出同一信封 ✓）。
     ///
-    /// **∴ 为什么导出它 ✗**：服务端对纯橡皮走 destination-out 擦除（`blend:"erase"` ✓），
-    ///   而本地内核**没有那套系数缓冲**✗ ⇒ 若照旧写 `import_image` 原子 ⇒
-    ///   「擦除」被**静默降级**成「覆盖」✓（本仓库头号对手 ✓）。
-    /// **∴ 本地做法 ✗**：落笔前先问这一句 ⇒ 纯橡皮 ⇒ 明确 `501 not_implemented_locally`
-    ///   且**一个原子都不写**✓（与分歧④「选区合并」同一能力边界模式 ✓）。
-    /// **∴ 判定只有这一处**✗：走 `yanshi_render::brush::brush_is_pure_eraser`✓
-    ///   （**与服务端共用同一把尺子**✓ ⇒ 两边不可能判岔 ✓）。
     pub fn brush_is_pure_eraser(&self, myb: &str) -> String {
         envelope(
             hokusai::myb::from_str(myb)
@@ -128,12 +101,7 @@ impl WasmKernel {
     }
 
     /// **可选平滑** ✓ —— 与服务端 `brush_stroke.smooth` **同一条实现** ✓
-    ///（`yanshi_render::brush::catmull_rom_smooth` ✓、同一个细分数 ✓）。
     ///
-    /// 收 `[[x, y, pressure], ...]` ✓ ⇒ 成功回 `{"ok":true,"points":[…]}` ✓、
-    /// 失败回 `{"ok":false,…}`（5.7 形状 ✓ —— 与内核其余导出同一套信封 ✓）。
-    /// **为什么离线落笔要它** ✓：服务端是**先平滑 ⇒ 再算区域 ⇒ 再落笔** ✓
-    /// ⇒ 离线要复现同一笔，必须走**同一个**平滑 ✓（见 `crate::brush::smooth_points_json` 的说明 ✓）。
     pub fn smooth_stroke_json(&self, points_json: &str) -> String {
         envelope(
             crate::brush::smooth_points_json(points_json)
@@ -168,21 +136,6 @@ impl WasmKernel {
 
     /// **★ 如实上报本内核用了**哪个渲染后端** ✗ ★**（**第 444 轮 ✓；**目标第 7 条 ✓）
     ///
-    /// **∴ 为什么必须有它 ✗**：**目标第 7 条**说**「**`render_backend` 必须报**实际**后端**」 ✓
-    ///   ⇒ **∴ 而**服务端早就有**这条**✗（**`/health` 的 `render_backend` ✓）
-    ///     ⇒ **∴ 而**浏览器内核**此前**完全没有能力上报** ✓（**第 444 轮实测：0 处引用 ✓）
-    ///       ⇒ **∴ 于是**：「**不许假装用了 GPU**」这条**在浏览器侧**无从校验** ✓
-    ///         ⇒ **★ 所以**：**本函数**补上它** ✓ ★**** ✓✓
-    ///
-    /// **∴ 现在的如实答案 ✗**：**`"cpu"`** ✓
-    ///   **∴ 因为**内核**尚未**接 WebGPU**✗（**∴ 三个硬阻塞见
-    ///     **`yanshi-gpu::supports_sync_init` 的文档 ✓）
-    ///     ⇒ **∴ 所以**：**`webgpu_used_by_kernel` **恒 `false`**** ✓（**∴ 如实 ✓）★**** ✓✓
-    ///
-    /// **∴ 与 `webgpu_in_page` 的区别（**关键 ✓）★**：
-    ///   **∴ `webgpu_in_page` ✗**：**页面**有没有 `navigator.gpu`**✗（**∴ 那是**浏览器的能力** ✓）
-    ///   **∴ `render_backend` ✗**：**本内核**实际**用了什么**✗（**∴ 那是**我们的行为** ✓）
-    ///   ⇒ **★ 两者**绝不许混淆** ✗ ⇒ **∴ 否则**就是**假装** ✓ ★**** ✓✓
     pub fn backend_report_json(&self) -> String {
         let in_page = page_has_webgpu();
         json!({
@@ -220,16 +173,6 @@ impl WasmKernel {
 
     /// **★ 异步渲染区域（**GPU 量化路 ✓）✗ ★**（**第 487 轮 ✓；**目标第 6 条 ✓）
     ///
-    /// **∴ 为什么必须是 `async` ✗**：**本平台是**单线程事件循环**✗
-    ///   ⇒ **∴ 同步等待**会**死锁** ✓（**第 470 轮实测 ✓）
-    ///     ＋ **∴ 所以**：**只有 `async` 一条路** ✓ ★**** ✓✓
-    ///
-    /// **∴ 与同步版的关系 ✗**：**渲染**完全一样**✗（**同一份 `Renderer::render_region` ✓）
-    ///   ＋ **∴ 只有**量化那一步**不同** ✓
-    ///     ＋ **∴ 失败 ⇒ 回退 CPU**✗ ⇒ **∴ 与纯 CPU 路**逐字节相同** ✓ ★**** ✓✓
-    ///
-    /// **∴ 只在 `gpu` feature 下导出 ✗**：**默认产物**没有它** ✓
-    ///   ⇒ **∴ 前端**必须先查 `typeof`** ✓（**∴ 与 `gpu_probe_async` 同一约定 ✓）★**** ✓✓
     #[cfg(feature = "gpu")]
     #[wasm_bindgen]
     pub async fn render_region_rgba_async(&mut self, x: f64, y: f64, w: f64, h: f64) -> Vec<u8> {
@@ -422,7 +365,6 @@ impl WasmKernel {
 /// **原生对照入口**（第 245 轮）：把 `brush::paint` 暴露给**本机测试**。
 ///
 /// **为什么需要它**：`paint_brush` 是 wasm-bindgen 门面上的**方法**，而本机测试
-/// 造不出那个门面（它要 JS 环境）⇒ 于是"wasm 与 x86_64 是否逐字节一致"这个
 /// 唯一能判定笔刷差异**是否可修**的问题**无法实测**。
 ///
 /// **它只转发**：不改变任何行为，不参与浏览器路径。
@@ -434,17 +376,6 @@ pub fn paint_brush_bytes_for_test(request_json: &str) -> Option<Vec<u8>> {
 
 /// **★ 内核真值：把**线性预乘 f32 像素**量化成 u8 RGBA ✗ ★**（第 60 轮 ✓）。
 ///
-/// **∴ 为什么它必须**由内核自己**给出 ✗ ★**（**∴ 我**自己的教训换来的 ✓）：
-///   **∴ 我**的 GPU 一致性判据**原来**用一个**页面侧重写**的参考**✗
-///     （**先**`Math.fround`（**f32⇒f32，**错 ✓）⇒ **∴ 于是**报出**0 差异**的**假象 ✓；
-///      **后**`Math.f16round`（**真 f16 ✓）⇒ **∴ 结论**翻转成 **1.5% 差 1** ✓）** ✓✓
-///     ⇒ **∴ 所以**：**"**与某个参考一致 ✓"**这个判据 ✗**
-///       ⇒ **∴ 必须**先证明**那个参考**就是**真值 ✓**** ✓✓
-///   **∴ 本函数**走的正是**内核自己的**那条路 ✗**
-///     （**`yanshi_render::Buffer::to_rgba8_quantized`**✗ ＝ **f16 往返 ＋ 4097 项查表 ✓）
-///     ⇒ **∴ 所以**：**GPU 与它比**才**有意义 ✓**** ✓✓
-///
-/// **∴ 形状 ✗**：**入参**是**线性预乘 f32 的 RGBA 平铺数组**✗
 ///   （**`pixels.len() % 4 == 0` ✓）⇒ **∴ 返回**等长的 u8 RGBA ✓**
 #[wasm_bindgen]
 pub fn quantize_reference_rgba(pixels: &[f32]) -> Vec<u8> {
@@ -462,8 +393,6 @@ mod tests {
     use super::*;
 
     /// **测量**两条区域渲染路径的字节关系（**∴ 只测量、不断言 ✓** ⇒ 第 1340 轮定位到
-    /// 判据量的是 tile 组合 ✗、而拖动走的是 scratch 直绘 ✗ ⇒ **∴ 所以改路前先问**：
-    /// **∴ 同一区域两条路的像素**是否逐字节一致**✗？** ⇒ **∴ 一致才能安全改 ✓**）。
     #[test]
     fn region_paths_agree_byte_for_byte() {
         let mut kernel = WasmKernel::new("doc_m", 32, 64, 64, DEFAULT_MEMORY_LIMIT as f64).unwrap();
@@ -617,17 +546,8 @@ mod tests {
 
 /// **★ 内核的**异步 GPU 探测**✗ ★**（**第 480 轮 ✓；**目标第 6 条 ✓）
 ///
-/// **∴ 为什么必须是 `async` ✗**：**本平台是**单线程事件循环**✗
-///   ⇒ **∴ 同步 `block_on` **会**死锁** ✓（**第 470 轮实测过 ✓）
-///     ⇒ **★ 所以 ✗ ★**：**这里**只调 `new_async`**✗
-///       ＋ **∴ 让**浏览器的事件循环**来推进** ✓ ★**** ✓✓
-///
 /// **∴ 返回 ✗**：**一段 JSON**✗（**∴ 含**`ok`／`adapter`／`error` ✓）
-///   ＋ **∴ 而**它**不谎报**✗：**失败**就把**原因**写出来** ✓ ★**** ✓✓
 ///
-/// **∴ 与 `backend_report_json` 的关系 ✗**：**那条**报**内核实际用的后端**（**`cpu` ✓）
-///   ＋ **∴ 这条**只**探测**适配器**✗ ⇒ **∴ 它**不改变**`render_backend`** ✓
-///     ⇒ **∴ 于是**：**探测**与**实际使用**分开** ✓ ★**** ✓✓
 #[cfg(feature = "gpu")]
 #[wasm_bindgen]
 pub async fn gpu_probe_async() -> String {
@@ -650,10 +570,8 @@ pub async fn gpu_probe_async() -> String {
 
 /// **★ 内核的**异步 GPU 量化**✗ ★**（**第 480 轮 ✓）
 ///
-/// **∴ 输入 ✗**：**`pixels` ＝ 归一化 f32 的 RGBA 序列**✗（**长度 ＝ count × 4 ✓）
 ///   ⇒ **∴ 返回 ✗**：**量化后的 RGBA8 字节** ✓
 ///
-/// **∴ 失败语义 ✗**：**回退 CPU**✗（**∴ 用**本仓库既有的 `to_rgba8_quantized` ✓）
 ///   ⇒ **∴ 且**：**返回值**与 CPU 路**逐字节相同** ✓（**∴ 由 crate 内部核对 ✓）★**** ✓✓
 #[cfg(feature = "gpu")]
 #[wasm_bindgen]

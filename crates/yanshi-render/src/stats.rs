@@ -33,7 +33,6 @@ pub const WB_ANCHOR_LUMA_BAND: (f32, f32) = (0.02, 0.5);
 
 /// C1 阶段 1（S2）：Planck 前置门 δ——候选像素先过 Planck 轴距离门
 /// 再进锚点集；定值 0.12（C1 阶段 3 标定：δ=0.08 使 bathroom 召回
-/// 0.35 < 0.5 且饱和 ⇒ 整组跳过；δ=0.16 在 lo=0.03 时破 forest、
 /// 01242 Ti 恶化）。
 /// Planck 轴为过 D65 白点的直线近似（Q2 已决：沿用直线近似，不引
 /// CIE 1931 表；δ 标定时把近似误差算进裕量）。
@@ -66,7 +65,6 @@ pub const WB_ANCHOR_LOG_FLOOR: f32 = 0.005;
 
 /// C1 阶段 1：色度直方图口径——(u, v) ∈ [−5.2, 5.2]（通道 ∈
 /// [0.005, 0.75] 时比值 ∈ [1/150, 150]，ln ∈ [−5.01, 5.01]，留裕量），
-/// 桶宽 0.001 ⇒ 中位误差 ≤ 0.0005（见 R4 的近似误差断言）。
 const WB_CHROMA_HIST_LO: f32 = -5.2;
 const WB_CHROMA_HIST_WIDTH: f32 = 0.001;
 const WB_CHROMA_HIST_BINS: usize = 10400;
@@ -616,8 +614,6 @@ fn hf_ratio(pixels: &[u8], width: usize, height: usize) -> f32 {
 /// 注意：本估计须在**全分辨率**像素上算——盒式降采样会把噪声
 /// 压掉数倍（分辨率相关的因子，κ 吸收不了），代理图只用于其余
 /// 统计；工具层在降采样前取全幅像素调本函数。
-/// 图像过小（任一方向无 stride-3 三元组）⇒ None；MAD 为零
-/// （无噪声平坦图）⇒ Some(0.0)，不是 None。
 pub fn noise_sigma_rgba8(pixels: &[u8], width: u32, height: u32, kappa: f32) -> Option<f32> {
     let w = width as usize;
     let h = height as usize;
@@ -703,7 +699,6 @@ mod tests {
     }
 
     /// 线性百分位：半黑半白图的线性中位应为 decode(0.5) 与 1 的
-    /// 下分位——50 黑（线性 0）+ 50 白（线性 1）⇒ P50 = 0。
     #[test]
     fn linear_percentiles_half_black_half_white() {
         let mut pixels = Vec::new();
@@ -724,7 +719,6 @@ mod tests {
 
     /// 暗通道 p10：灰阶分布 0×5、100×45、200×50 ⇒ p10 取第 10 个样本
     /// （下分位口径，秩 ⌈10⌉ = 10）= 100/255；均值 145/255 作对照
-    /// （变异：p10 用均值代替 ⇒ 0.569 ≠ 0.392 ⇒ 红）。
     #[test]
     fn dark_p10_low_percentile_shape() {
         let mut pixels = Vec::new();
@@ -748,8 +742,6 @@ mod tests {
 
     /// 注入 σ 已知的高斯噪声到平坦图：新估计（Anscombe + stride-3
     /// 二阶差分，κ = 1.0）的 σ̂ 误差 ≤ ±20%；变异：换回 demosaic
-    /// 后 MAD 法 ⇒ 读数掉到真值 0.32–0.45 倍 ⇒ 红（专家结论钉死）。
-    /// 变异 2：κ 改回 1.25 ⇒ 读数恰好高估 25% ⇒ 红（κ 的取值
     /// 由本测试钉死，不许凭专家数改回）。
     #[test]
     fn noise_sigma_recovers_injected() {
@@ -811,7 +803,6 @@ mod tests {
 
     /// R1 `wb_anchor_is_per_pixel`（C1 阶段 1）：左半纯黑块 + 右半
     /// 中性灰阶（微暖）⇒ 新锚点色度 = 右半灰阶的中位色度，与黑块无关
-    /// （变异：改回逐通道独立 p2.5 ⇒ 黑块通道混入 ⇒ 红；信号带下沿
     /// 被拿掉 ⇒ 黑块仍进不了锚点（通道 < 对数地板），故本测试另断言
     /// 锚点数恰为右半像素数，黑块一粒未进）。
     #[test]
@@ -881,8 +872,6 @@ mod tests {
 
     /// R3 `wb_planck_prefilter_excludes_green`（C1 阶段 1）：绿林合成图
     /// （暗部纯绿 + 中部中性灰）⇒ 锚点集不含暗部绿像素，锚点色度中位
-    /// ≈ (0, 0)（变异：去掉 Planck 前置门 ⇒ 绿像素进入 ⇒ 中位 u ≈
-    /// −1.36 ⇒ 红；去掉信号带 ⇒ 绿像素仍在带内，须由 Planck 门拦，
     /// 本测试同时断言召回率恰为 0.5，证明绿像素被门拦在分母里）。
     #[test]
     fn wb_planck_prefilter_excludes_green() {
@@ -912,7 +901,6 @@ mod tests {
     /// R4 `wb_anchor_stats_streaming_exact`（C1 阶段 1）：已知分布小图，
     /// 流式直方图聚合的 (u, v) 中位与散布与暴力全量计算一致（容差：
     /// 中位 ≤ 0.001、散布 ≤ 0.002，皆为桶宽量级；变异：直方图桶宽
-    /// 放大 10 倍 ⇒ 中位误差超容差 ⇒ 红）。
     #[test]
     fn wb_anchor_stats_streaming_exact() {
         let mut pixels = Vec::new();

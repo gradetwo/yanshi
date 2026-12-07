@@ -54,7 +54,6 @@ fn splitmix64(state: &mut u64) -> u64 {
 /// 生成一个"点"：`seed` 驱动、`radius` 控制软边 ✓。
 ///
 /// 返回写入的字节数（`size * size * 4` ✓）；宿主据此读取缓冲 ✓。
-/// **不使用任何导入函数** ⇒ 无法触网、无法读时钟 ✓。
 fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
     // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
     let size = size.clamp(1, MAX_DAB);

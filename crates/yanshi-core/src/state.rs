@@ -39,8 +39,6 @@ impl Transform {
     /// 是否为单位变换。
     /// 施加变换到一点：`p' = pivot + M·(p − pivot)`。
     ///
-    /// 设计只给了 `transform: {matrix, pivot}`（第 167 行）✓、未规定应用细节 ✓ ——
-    /// 这里采用通用语义（先平移去枢轴、乘矩阵、再平移回枢轴）✓，并记录为设计未规定项 ✓。
     pub fn apply_point(&self, x: f64, y: f64) -> (f64, f64) {
         let [a, b, c, d, e, f] = self.matrix;
         let dx = x - self.pivot[0];
@@ -177,11 +175,7 @@ pub enum ObjectType {
     Group,
     /// **路径**（设计 792 的 `path_edit` 与 11.1 的「矢量」所依赖的对象类型 ✓）。
     ///
-    /// **设计未规定路径对象的形状 ⇒ 记录选择** ✓（用户已裁决走"新增 `ObjectType::Path`"这条 ✓）：
-    /// `data.nodes` 为 `[{x, y, in: [dx, dy], out: [dx, dy]}]` ✓（每个节点带一进一出两个控制柄 ✓，
     /// 与常见钢笔工具一致 ✓），`data.closed` 为布尔 ✓；相邻节点之间是**三次贝塞尔** ✓。
-    /// 笔触样式（`size`/`color`/`hardness`/`appearance` ✓）与笔迹**共用同一套字段** ✓ ——
-    /// 因为渲染时它会**铺平成折线并复用笔迹路径** ✓（见 `yanshi-render` 的 `parse_path` ✓），
     /// 于是笔刷参数、appearance、选区约束**全部自动继承** ✓，不需要第二套光栅器 ✓。
     Path,
 }
@@ -213,11 +207,7 @@ pub struct Object {
     pub id: ObjectId,
 
     /// **★ 加入顺序（2026-10-15 加 ✓）★**：来自创建它的那个原子的 `seq` ✓
-    /// —— **同层内排序的稳定依据** ✓（原来退化到按 `id`（用户可见的对象名 ✗）
-    /// ⇒ 后加的对象会被排到前面 ⇒ **被先加的盖住** ✗，见 `docs/design/vermeer-acceptance.md` §29 ✓）。
     ///
-    /// **`#[serde(default)]`** ✓ ⇒ **老文档逐字节不变** ✓（缺省 0 ✓ ⇒ 与原先"按 id"的顺序不同 ✗，
-    /// 但那种文档本来也没有这个信息 ✓；新写的对象一律有真值 ✓）。
     #[serde(default)]
     pub seq: crate::ids::Seq,
     /// 所属图层（权威归属，设计文档 4.1）。
@@ -487,15 +477,9 @@ pub struct DeclareHead {
 
 /// **★ 命名锚点（真机报告 2026-10-15：跨会话"错位"的解药）★**
 ///
-/// **问题**：每个新会话都**重新目测**估算五官位置 ⇒ 草稿层与彩色层**必然漂移** ✗
-///（用户的根因分析 ✓，并已在 Railway 上验证"MCP 坐标系本身没有 bug" ✓）。
-///
-/// **做法**：把"关键点"**存进文档**（而不是存在 AI 的记忆或 /tmp 里 ✓）：
 /// 起稿阶段 `set_anchor` 定死左眼/右眼/鼻尖/嘴角 ✓，之后**所有会话**（以及**重启之后** ✓）
 /// 都用 `get_anchors` 读回**同一组坐标** ✓，不许重新估算 ✓。
 ///
-/// **持久性从哪来** ✓：它挂在 [`DocumentState`] 上 ⇒ 随**原子日志**走 ✓
-/// ⇒ `/tmp` 被清空也**不会丢** ✓（用户明确要求的一条 ✓）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Anchor {
     /// 画布坐标 x（逻辑像素 ✓，与 `points` 同一坐标系 ✓）。
@@ -527,9 +511,6 @@ pub struct DocumentState {
     pub background: Value,
     /// **★ 命名锚点（2026-10-15 真机报告）★**：`名称 => 坐标`，随文档持久化 ✓。
     ///
-    /// `serde(default)` ＋ `skip_serializing_if` 是**必须的** ✓：
-    /// 老文档里没有这个键 ⇒ 反序列化要成空表 ✓；空表时**不写这个键** ⇒
-    /// **既有文档逐字节不变** ✓（本仓的"默认行为不变"纪律 ✓）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub anchors: BTreeMap<String, Anchor>,
     /// 介质。
@@ -591,25 +572,9 @@ impl Default for DocumentState {
 
 /// **图层的内容指纹** ✓（第 99 轮 ✓）—— **纯函数** ✓，目标第 4 条（懒合成）的**失效信号** ✓。
 ///
-/// **它解决什么** ✗：below 缓存要问"**下方那些层的内容变了没有**" ✓，
-/// 而全局 `head_seq` **太粗**（任何改动都会变 ⇒ 缓存永不命中 ✗）；
-/// `Layer.updated_by` **太窄**（只在改图层**元数据**／重排时写，**画一笔不写它** ✗）。
-///
-/// **∴ 而真正的版本在 `Object` 上** ✓：`current_version` ＝ **当前生效的那个原子** ✓
-/// ⇒ **∴ 每改一笔都会推进它** ✓。
-///
-/// **组成** ✓：
-/// * 每个**存活对象**的 `(id, current_version, z_index, visible, deleted_by)` ✓（**排序后**喂进哈希 ✓）；
 /// * 加上**层自身**的属性：`z_index`／`visible`／`opacity`／`blend_mode`／`clipping_mask`／
-///   `mask_id`／`medium` ✓ —— 它们改了 below 也必须失效 ✓。
 ///
-/// **用什么哈希** ✓：**FNV-1a 64** ✓ —— **无依赖** ✓、**确定** ✓（同输入同输出 ✓）、**与平台无关** ✓。
-///
-/// **⚠️ 它是什么、不是什么** ✗：它是**相等性判据** ✓（"没变"可复用 ✓），
-/// **不是**安全哈希 ✗（**不用于内容寻址** ✓）；**∴ 碰撞是可接受的** ✓（碰撞只会让缓存少命中 ✓，
 /// **但绝不会让结果错** ✗？**——错** ✗：碰撞 ⇒ **误判"没变" ⇒ 返回旧像素 ⇒ 撒谎** ✗✓）
-/// ⇒ **∴ 所以它由 `current_version`（原子 id ✓）主导** ✓，而原子 id **全局唯一** ✓
-/// ⇒ **∴ 实际碰撞概率可忽略** ✓；**⚠️ 但准则要写明这一取舍** ✓（见设计文档 ✓）。
 pub fn layer_content_fingerprint(state: &DocumentState, layer_id: &str) -> u64 {
     /// FNV-1a 64 的**偏移基**与**质数** ✓（标准值 ✓）。
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -729,11 +694,6 @@ impl DocumentState {
 
     /// 选区是否存活（未被 tombstone 删除）。
     ///
-    /// **为什么必须有它** ✓：`CreateSelection` 的「不许重名」检查原来写的是
-    /// `selections.contains_key(id)` ✗ ⇒ **墓碑也算占用** ✓ ——
-    /// 删掉一个选区之后，同一个 id **永远再也建不回来** ✗
-    ///（实测：`list_selections` 报 0 条 ✓，`create_selection` 却回「选区 Q1 已存在」✗
-    /// ⇒ 两句互相矛盾 ✓，与 `CreateLayer` 早已修好的那条教训同形 ✓）。
     pub fn selection_alive(&self, selection_id: &str) -> bool {
         self.selections
             .get(selection_id)

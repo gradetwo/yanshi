@@ -4,7 +4,6 @@
 use yanshi_render::buffer::Buffer;
 
 /// **∴ 一个布局用例 ✗**：**(dst 原点, mask 原点, dst 尺寸, mask 尺寸)** ✓
-///   **∴ 定义别名 ✗**（**∴ 否则** `clippy::type_complexity` 会报 ✓）★
 type Case = ((i64, i64), (i64, i64), (u32, u32), (u32, u32));
 
 fn fill(buf: &mut Buffer, seed: u32) {

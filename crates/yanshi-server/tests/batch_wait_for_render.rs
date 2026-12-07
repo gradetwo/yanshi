@@ -170,7 +170,6 @@ fn batch_wait_wrong_type_is_rejected_as_a_type_error() {
 
 /// **`preview: false` 不漏给下一个子调用**：前一笔是 `brush_stroke(preview: false)`，
 /// 后一笔是不带 `preview` 的 `draw_shape`（`silent: false` 让预览可见）。
-/// 漏了 ⇒ 后一笔的回执没有 `preview`（基线行为，红）；隔离了 ⇒ 有 `preview`（绿）。
 #[test]
 fn preview_does_not_leak_to_the_next_subcall() {
     let root = temp_dir("preview_leak");

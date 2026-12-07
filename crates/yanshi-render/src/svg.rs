@@ -28,10 +28,6 @@ pub type Pt = (f64, f64);
 
 /// 把一个数按 **0.01 定点** 写进字符串（SVG 坐标专用 ✓）。
 ///
-/// **为什么不用 `format!("{:.2}")`** ✗：标准库浮点格式化在边界值上受尾数
-/// 影响、还会输出 `-0.00` ⇒ 跨平台字节可能漂移 ✗。
-/// 本函数先缩放取整成 `i64` 再拼字符 ⇒ 全平台逐字节一致 ✓，
-/// 且自动把 `12.00` 缩成 `12`、`0.50` 缩成 `.5` ✓。
 pub fn fmt_num(value: f64) -> String {
     let scaled = (value * 100.0).round() as i64;
     if scaled == 0 {
@@ -76,10 +72,7 @@ pub fn srgb_hex(linear_rgb: [f32; 3]) -> String {
 
 /// 混合模式 → CSS `mix-blend-mode` 名（**映射不上的返回 `None`** ⇒ 调用方回退位图 ✓）。
 ///
-/// 本引擎共 12 种（[`BlendMode::ALL`] ✓）：其中 `add`（线性减淡）、`subtract`
-/// 与 `linear_light` **没有 CSS 对应值**（Figma 也不支持 `feComposite` 拼法）⇒ `None` ✓。
 /// 专家答复里的映射表还列了 `exclusion`／`color_burn`／`hard_light`，
-/// **本引擎没有这三种** ⇒ 不在表里（以代码为准 ✓）；`soft_light` 期 4 已补 ⇒ 有对应值 ✓。
 pub fn blend_css(mode: BlendMode) -> Option<&'static str> {
     match mode {
         BlendMode::Normal => Some("normal"),
@@ -101,7 +94,6 @@ pub fn blend_css_name(name: &str) -> Option<&'static str> {
 }
 
 /// 单枚 dab 的导出几何（**只有中心与半径** ✓：本引擎通用光栅笔的 dab 是圆 ✓；
-/// 椭圆 dab 只出现在介质笔路径里，而介质笔一律回退位图 ⇒ 这里不需要长宽比 ✓）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SvgDab {
     /// 中心 x（文档坐标）。
@@ -113,18 +105,14 @@ pub struct SvgDab {
 }
 
 /// 单枚 dab 的 alpha（**整笔恒定** ✓：`color.a × flow × opacity`，
-/// 与 `stamp_samples_from` 的算法逐字一致 ✓）。
 pub fn dab_alpha(brush: &BrushSpec) -> f64 {
     f64::from(brush.color[3]) * brush.flow * brush.opacity
 }
 
 /// 笔触中心线的**稳态累积 alpha**（把这一笔填成一条路径时该用的 `fill-opacity`）。
 ///
-/// **公式来自实测校准**（见模块头 ✓）：覆盖数 `K = 2·r / spacing_px`
-/// （`r = size/2` 时即 `1/spacing` ✓），下限 1（dab 不重叠时就是单枚 alpha ✓）：
 /// `α_eff = 1 − (1 − a)^K`，`a` 为 [`dab_alpha`]。
 /// **没有**专家公式里的 `min(opacity, …)` 上限 —— 本引擎实测能累积到远超
-/// `opacity`（`o=0.2, spacing=0.05` 时实测 `0.9885`）✓。
 pub fn effective_alpha(brush: &BrushSpec) -> f64 {
     let a = dab_alpha(brush).clamp(0.0, 1.0);
     if a <= 0.0 {
@@ -146,12 +134,7 @@ pub fn effective_alpha(brush: &BrushSpec) -> f64 {
 ///
 /// 与 `stamp_stroke_configured_on` 的**无外观、无选区**路径逐字同构：
 /// 平滑（`smooth` 时 Catmull-Rom 8 段）→ [`dashed_line`] 按 `spacing_pixels`
-/// 采样 → 逐枚施加与 `stamp_samples_from` 相同的抖动（`Prng::derive(seed, index)` ✓）
-/// 与压力半径（`min_size_ratio + (1−ratio)·p` ✓），半径 ≤ 0 的跳过 ✓。
 ///
-/// **簇**：虚线（`dash`）的间断与**对称镜像**都会产生几何上分离的 dab 群 ⇒
-/// 相邻 dab 距离 `> 1.5 × spacing_px` 处断簇 ✓；镜像 dab 群单独成簇
-/// （顺序与原群一致 ✓，与引擎「原群后追加镜像群」的顺序对应 ✓）。
 pub fn stroke_dab_clusters(
     brush: &BrushSpec,
     geometry: &StrokeGeometry,
@@ -233,8 +216,6 @@ pub fn stroke_dab_clusters(
 
 /// 脊线（平滑后采样点列）的**自交次数**（非相邻线段对的交点数 ✓）。
 ///
-/// 用于分类（`> 2` ⇒ 走 alpha 场兜底 ✓）与半透明双层判定 ✓。
-/// 端点相接的相邻段不计 ✓；共线重叠按不交计（导出场景里无害 ✓）。
 pub fn spine_self_intersections(points: &[Pt]) -> usize {
     let mut count = 0usize;
     let n = points.len();
@@ -288,13 +269,8 @@ pub fn signed_area(loop_pts: &[Pt]) -> f64 {
 
 /// **路线 A：解析广义包络线** —— 由一簇 dab 生成闭合轮廓点列（不重复首点 ✓）。
 ///
-/// 圆截面公式（专家 P0-1 的矩阵式在 `a = b = r` 时的化简 ✓）：
 /// 第 `i` 枚 dab 的切向 `T_i` 取中心差分，半径变化率
 /// `r'_i = (r_{i+1} − r_{i−1}) / |C_{i+1} − C_{i−1}|`；
-/// `|r'_i| ≥ 1`（后圆吞没前圆，常见于顿笔）⇒ 跳过该 dab 的包络点 ✓；
-/// 否则左右包络点在方向角 `atan2(T_i) ± arccos(−r'_i)` 处、距中心 `r_i` ✓。
-/// 两侧各自过**尖点过滤**（新线段与上一段反向 `dot < −0.2` 的候选点丢弃 ✓），
-/// 首尾以半圆端帽（10 段采样）闭合 ✓。
 pub fn envelope_contour(dabs: &[SvgDab]) -> Vec<Pt> {
     if dabs.is_empty() {
         return Vec::new();
@@ -465,8 +441,6 @@ fn cap_arc(dab: SvgDab, from: Pt, to: Pt, tangent: Pt, start: bool) -> Vec<Pt> {
 
 /// 把一笔**单独**渲染进紧凑包围盒缓冲，取它的 alpha 场（路线 C 的原料 ✓）。
 ///
-/// 直接走引擎自己的盖章路径（`stamp_stroke_configured_on` ✓）⇒ 场里包含
-/// DabCache 掩膜量化等**引擎真实行为**，提的轮廓与实际渲染同源 ✓。
 /// 返回 `(缓冲, 文档坐标包围盒 (x, y, w, h))`；笔完全在画布外时返回 `None` ✓。
 pub fn render_stroke_buffer(
     brush: &BrushSpec,
@@ -511,11 +485,7 @@ pub fn render_stroke_buffer(
 /// 由 alpha 场提等值轮廓（**路线 C：亚像素 Marching Squares** ✓）。
 ///
 /// `field` 是行主序的 alpha 值（节点 `(i, j)` 对应文档坐标
-/// `(origin_x + i + 0.5, origin_y + j + 0.5)` 的像素中心采样 ✓）；
-/// 场外补一圈 0 ⇒ 所有轮廓必然闭合 ✓。
-/// 边交点按线性插值定位（亚像素 ✓）；鞍点（case 5/10）按中心值决定配对 ✓。
 /// 返回的轮廓点列已平移到文档坐标、且按**包含深度**归一化了方向
-/// （偶深度正面积、奇深度负面积 ⇒ `nonzero` 填充规则下孔洞成立 ✓）。
 pub fn marching_squares(
     field: &[f32],
     width: usize,
@@ -752,7 +722,6 @@ pub fn rdp(points: &[Pt], eps: f64) -> Vec<Pt> {
 }
 
 /// 同 [`rdp`] 的保留判据、但返回**保留点的下标**（拟合分段要把稀疏点映射回
-/// 原始稠密链 ⇒ 误差必须在稠密点上量，见 [`fit_closed_contour_eps`] 的注释 ✓）。
 fn rdp_indices(points: &[Pt], eps: f64) -> Vec<usize> {
     if points.len() <= 2 {
         return (0..points.len()).collect();
@@ -792,21 +761,10 @@ fn rdp_indices(points: &[Pt], eps: f64) -> Vec<usize> {
 
 /// 拟合容差按笔触有效半径 `radius` 的**相对调度**（2026-10-21 复测 Q2 ✓）。
 ///
-/// **外扩的实测机制**（逐环二分定位 ✓）：原始 MS 环本身准（最大法向偏差
 /// 0.46px），坏在拟合 —— ① 误差只在 RDP 稀疏点上量、而 RDP 删光了直线段
-/// 内点 ⇒ 一条 cubic 横跨「弧＋直线＋弧」的下垂无人测量（已在
-/// [`fit_closed_contour_eps`] 改为稠密点拟合 ✓）；② 即便处处测量，
 /// `ε_fit = 0.6px` 对 size 40 的笔是半径的 3%、对 size 7 的笔（`r = 3.5`）
-/// 却是 **17%** ⇒ 小笔的端帽/拐角被许可外鼓到 0.6px（外部实测
-/// `E_support = 0.31`、距脊线 4.02px 处被填全色而引擎为白 ✓）。
-/// ⇒ 容差必须随 `r` 缩放：
 /// `eps_rdp = (0.04·r).clamp(0.05, 0.20)`、`eps_fit = (0.07·r).clamp(0.10, 0.60)`。
-/// （系数 0.07 是实测定的 ✓：0.10 时文档级 `E_support = 0.1546`、恰在判据线
-/// `0.08 + 0.25/r ≈ 0.151` 外侧；0.07 时 0.1365、留出一成余量 ✓；
-/// 代价是小笔段数再增约 25%（780 → 1970 段/200 笔），大笔被上限钳住不受影响 ✓。）
-/// 下限防 Marching Squares 的亚像素量化噪声被当成几何特征（段数暴增 ✓）、
 /// 上限使 `r ≥ 5`（RDP）／`r ≥ 8.6`（Schneider）时与旧固定值**逐字一致**
-/// ⇒ 大笔的段数与形状不回归（size 40 实测段数 284 → 298、+4.9% ✓）。
 pub fn fit_tolerances(radius: f64) -> (f64, f64) {
     let r = radius.max(0.0);
     ((0.04 * r).clamp(0.05, 0.20), (0.07 * r).clamp(0.10, 0.60))
@@ -814,17 +772,13 @@ pub fn fit_tolerances(radius: f64) -> (f64, f64) {
 
 /// 把一条闭合轮廓点列拟合成三次 Bézier 轮廓（**导出管线的主拟合入口** ✓）。
 ///
-/// 流程（专家 P0-2 ✓）：RDP 预抽稀 → 转角 `> 55°` 的点与
 /// `forced` 位置（taper 尖端等）作**强制分段点** → 逐段 Schneider 拟合
 /// （Newton 重参数化 ≤ 4 轮 ✓）。容差是旧固定值（RDP `ε=0.20px`、
-/// Schneider `0.6px`）⇒ 新代码请用按半径调度的 [`fit_closed_contour_r`] ✓。
-/// 起点取离质心最远的轮廓点 ⇒ 输出稳定（确定性 ✓）。
 pub fn fit_closed_contour(loop_pts: &[Pt], forced: &[Pt]) -> Option<FittedContour> {
     fit_closed_contour_eps(loop_pts, forced, 0.20, 0.6)
 }
 
 /// 同 [`fit_closed_contour`]，但容差按笔触有效半径 `radius` 相对调度
-/// （见 [`fit_tolerances`] ✓）。`forced` 强制分段点逻辑与容差无关、不受影响 ✓。
 pub fn fit_closed_contour_r(loop_pts: &[Pt], forced: &[Pt], radius: f64) -> Option<FittedContour> {
     let (eps_rdp, eps_fit) = fit_tolerances(radius);
     fit_closed_contour_eps(loop_pts, forced, eps_rdp, eps_fit)
@@ -1124,7 +1078,6 @@ pub fn flatten_contour(contour: &FittedContour) -> Vec<Pt> {
 }
 
 /// 一组闭合轮廓 → SVG `d` 属性（相对命令 + 同命令字母省略 ✓；
-/// 坐标全走 [`fmt_num`] 定点格式化 ⇒ 字节确定 ✓）。
 pub fn contours_path_data(contours: &[FittedContour]) -> String {
     let mut out = String::new();
     for contour in contours {
@@ -1203,9 +1156,7 @@ pub fn buffer_to_premult(buffer: &Buffer) -> PremultImage {
 /// **解析覆盖率光栅化**（验收度量专用 ✓）：把若干填充层
 /// （展平轮廓组 + 直通色 + 不透明度）按序 source-over 合成。
 ///
-/// 覆盖率算法（梯形有向面积法的等价实现 ✓）：非边界像素用中心点绕数判定
 /// （0 或满覆盖）；边界像素把每个轮廓**裁剪到像素方格**后取鞋带面积求和
-/// ⇒ 亚像素级精确、天然支持自交与孔洞（`nonzero` 语义 ✓）。
 pub fn rasterize_filled(
     layers: &[FillLayer<'_>],
     origin: (i64, i64),
@@ -1300,7 +1251,6 @@ fn winding_number(point: Pt, loops: &[Vec<Pt>]) -> i32 {
 }
 
 /// 轮廓裁剪到像素方格 `[px, px+1] × [py, py+1]` 后的有向面积
-/// （Sutherland–Hodgman ✓；整像素被包含时恰为 ±1 ✓）。
 fn clipped_signed_area(loop_pts: &[Pt], px: f64, py: f64) -> f64 {
     let mut poly: Vec<Pt> = loop_pts.to_vec();
     // 四条边依次裁：x ≥ px、x ≤ px+1、y ≥ py、y ≤ py+1。
@@ -1352,38 +1302,22 @@ pub struct StrokeMetrics {
     pub e_geom: f64,
     /// 支撑集误差：`alpha > 0.05` 的像素集合的对称差 / 并集（2026-10-21 Q2 新增 ✓）。
     ///
-    /// **为什么单加这一条** ✗：`E_geom` 是面积比 ⇒ 小笔（size 7）的轮廓外扩
-    /// 0.5px 在整幅面积下只贡献百分之几 ⇒ 外扩整片实心填错也测不出来
-    /// （外部实测小笔 `E_support = 0.31` 时 `E_geom` 只有 0.05–0.09、照样「通过」✗）。
-    /// **判据线** `0.08 + 0.25 / r` 在**带 AA 的文档级渲染**下验收（冒烟实测 ✓）；
     /// 本结构由内部二值光栅化算出时另有采样地板（像素中心采样 vs 参考的
-    /// AA `> 0.05` ⇒ 完美轮廓在 size 7 孤立短笔上也有 ≈0.13–0.17）⇒
-    /// 它在 [`Self::passes`] 里只**并列报告**、不单独否决（见彼处注释 ✓）。
     pub e_support: f64,
     /// 轮廓法向偏差 P95（px，2026-10-21 Q2 新增 ✓）：拟合轮廓采样点到脊线
     /// （dab 中心连线）的距离与该处理论半径之差的绝对值的 95 分位。
-    /// 只由 [`validate_stroke`] 计算（需要笔刷/几何上下文 ✓）；直接调
-    /// [`stroke_metrics`] 时为 0、`radius` 也为 0 ⇒ 两条新判据不启用 ✓。
     pub normal_p95: f64,
     /// 验收对象的有效半径（dab 半径中位数 ✓）；0 = 未知（见上 ✓）。
     pub radius: f64,
     /// 参与 `e_interior` 统计的内域像素数（**防真空** ✓：边缘带把全图吃光时
-    /// 这个数会暴露 ⇒ `e_interior = 0` 不再能冒充「完美」✗）。
     pub interior_px: usize,
 }
 
 impl StrokeMetrics {
     /// 合格线（专家给定 ✓）：`E_interior ≤ 0.12` 且 `E_geom ≤ 0.15`；
-    /// `radius` 已知时**并列**追加法向偏差判据（小笔外扩在旧两条下不可见 ✓）：
     /// P95 ≤ `max(0.35px, 0.08·r)`。
     ///
-    /// `E_support` **不**在这里否决 ✗：内部候选图是二值光栅化（像素中心采样）、
-    /// 参考支撑是 AA `alpha > 0.05` ⇒ 两者的采样约定差给孤立小笔留了
-    /// ≈0.13–0.17 的地板（轮廓完美也降不下去）⇒ 拿 `0.08 + 0.25/r` 在这里
-    /// 卡会把**所有** size 7 上下的笔无条件打回位图、与拟合质量无关 ⇒
-    /// 那条判据改在带 AA 的文档级渲染下验收（基线 0.31 与目标 0.151 同口径 ✓），
     /// 本结构只负责把它**算出来并列报告**（`normal_p95` 与它一起出现在
-    /// 每次验收的 Debug 输出里 ✓）。
     pub fn passes(&self) -> bool {
         //     `normal_p95` 量的是「拟合轮廓到脊线的距离 vs 理论半径」= **胶囊恒等式**，
         if self.radius > 0.0 && self.radius < 3.0 {
@@ -1403,14 +1337,6 @@ impl StrokeMetrics {
 
 /// 比较参考图（引擎渲染）与候选图（SVG 重光栅化），算验收度量 ✓。
 ///
-/// **为什么不用逐像素 MSE** ✗（专家警告 ✓）：细线偏移 0.3px 就会在边缘
-/// 产生巨大的逐像素差、把好拟合误判成坏 ⇒ 边缘像素从内部误差里剔除，
-/// 几何偏差单独由 `E_geom` 承担 ✓。**边缘的定义**：任一图中 alpha 在
-/// 3×3 邻域内跳变 `> 0.05` 的像素、再膨胀一圈（≈ ±1.5px ✓）——阈值必须
-/// 低到能抓住**多级 alpha 爬坡**（半透明笔的累积台阶可低至 1/16 ✓）：
-/// 实测教训：阈值 0.2 时台阶 0.1875 的爬坡带漏进内域 ⇒ 一支几何正确的
-/// 双层笔被误判 `E_interior = 0.1875` 回退（2026-10-20 端到端冒烟实测 ✓）。
-/// 两图尺寸/原点必须一致（调用方保证 ✓）。
 pub fn stroke_metrics(reference: &PremultImage, candidate: &PremultImage) -> StrokeMetrics {
     debug_assert_eq!(reference.width, candidate.width);
     debug_assert_eq!(reference.height, candidate.height);
@@ -1508,7 +1434,6 @@ pub fn stroke_metrics(reference: &PremultImage, candidate: &PremultImage) -> Str
 
 /// 对一笔已生成的矢量层做**事后验收**：引擎单笔渲染 vs SVG 重光栅化 ✓。
 ///
-/// `layers` 是 `(拟合轮廓组, 该层 fill-opacity)` ✓（双层时两项 ✓）。
 /// 笔在画布外（渲染不出参考图）时返回 `None` ⇒ 调用方按「无法验收」处理 ✓。
 pub fn validate_stroke(
     brush: &BrushSpec,
@@ -1544,10 +1469,6 @@ pub fn validate_stroke(
 /// 轮廓法向偏差 P95（见 [`StrokeMetrics::normal_p95`] ✓）。
 ///
 /// 把每个拟合轮廓的展平采样点投影到**脊线**（dab 中心按落笔序连成的折线、
-/// 半径在相邻 dab 间线性插值 ✓）：偏差 `|投影距离 − 该处理论半径|`。
-/// 端帽采样点投影落在首/末 dab 中心（`t` 钳到端点 ✓）⇒ 端帽的外鼓/内缩
-/// 正好被这一条量到 —— 这正是 Q2 要治的病灶 ✓。多簇（虚线/镜像）时簇间
-/// 跳段也参与投影：端帽点到跳段端点的距离 ≈ 其半径 ⇒ 不系统性放大 ✓。
 /// 无 dab 或无采样点时返回 0（该笔没有可量的轮廓 ⇒ 由其他判据兜底 ✓）。
 fn contour_normal_p95(
     brush: &BrushSpec,
@@ -1638,7 +1559,6 @@ pub fn stroke_spine(geometry: &StrokeGeometry) -> Vec<Pt> {
 }
 
 /// taper 尖端位置（起收笔处半径 `< 1.5px` 的极值点 ⇒ 拟合的强制分段点 ✓，
-/// 防止三次拟合把锋利的笔锋抹圆（专家 P0-2 ✓））。
 fn taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
     let mut tips = Vec::new();
     for cluster in clusters {
@@ -1669,7 +1589,6 @@ fn taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
 
 /// 一笔的**有效半径** `r`（拟合容差调度与验收判据共用同一个定义 ✓）：
 /// 全部 dab 半径的**中位数** —— 对 taper 收尖与压力变化稳健（均值会被
-/// 个别大 dab 拉偏、最大值更甚 ✓）；无 dab 时退回 `size / 2`。
 fn stroke_radius_median(brush: &BrushSpec, geometry: &StrokeGeometry, canvas: (u32, u32)) -> f64 {
     let mut radii: Vec<f64> = stroke_dab_clusters(brush, geometry, canvas)
         .iter()
@@ -1684,8 +1603,6 @@ fn stroke_radius_median(brush: &BrushSpec, geometry: &StrokeGeometry, canvas: (u
 }
 
 /// 一组点列轮廓 → 拟合轮廓（拟合失败的单个轮廓丢弃 ⇒ 计数由调用方的
-/// 度量验收兜底，不在这里静默吞整笔 ✓）。容差按这一笔的有效半径 `radius`
-/// 调度（见 [`fit_tolerances`] ✓）。
 fn fit_loops(loops: &[Vec<Pt>], forced: &[Pt], radius: f64) -> Vec<FittedContour> {
     loops
         .iter()
@@ -1740,11 +1657,8 @@ fn field_contours_abs(
 }
 
 /// **一笔的导出主入口**：分类（专家 P1-3 ✓）→ 轮廓提取（A 主 C 兜底 ✓）
-/// → 简化拟合 ⇒ [`StrokeExport`]。
 ///
 /// 分类顺序即判定函数：外观（曲线/动力学/纹理/载墨）→ 不可映射混合 →
-/// 软边三档 → 极淡反复涂抹 ⇒ 位图；其余按脊线形态选 A/C、
-/// 半透明自交走双等值层（专家 P0-实1 ✓）。
 pub fn export_stroke(
     brush: &BrushSpec,
     geometry: &StrokeGeometry,
@@ -1981,8 +1895,6 @@ fn has_sharp_fold(clusters: &[Vec<SvgDab>]) -> bool {
 }
 
 /// 橡皮（`Retouch` 的 `erase`）的掩码轮廓：把擦除 dab 序列当作一笔普通
-/// 笔触走 alpha 场提轮廓（引擎的擦除间距是 `size × 0.15` ⇒ 这里用等价的
-/// 临时笔刷复刻 ✓）。`strength` 是单枚擦除强度（`opacity` ✓）；
 /// 返回 `(轮廓组, 累积擦除强度)` ⇒ 调用方据此生成 SVG mask ✓。
 pub fn erase_mask_contours(
     points: &[Pt],
@@ -2086,7 +1998,6 @@ mod tests {
     }
 
     /// 往返自检：序列化出的 path 文本按 SVG 语义重新解析、采样，
-    /// 几何必须与原轮廓一致（守链式增量那个 bug ✓：段终点会偏出 100+px）。
     #[test]
     fn path_data_round_trips_geometry() {
         // 一段长直线边：起点 (365.5, 50)，终点 (42.7, 49.3)，控制点在 1/3、2/3 处。
@@ -2164,7 +2075,6 @@ mod tests {
     }
 
     /// **校准恒等式**：`effective_alpha` 的公式必须与引擎实测一致（≤ 0.01）✓。
-    /// 公式若被改坏（例如指数写回专家的 0.5/spacing）⇒ 这里立刻红 ✓。
     #[test]
     fn effective_alpha_matches_engine_measurement() {
         for (spacing, opacity) in [

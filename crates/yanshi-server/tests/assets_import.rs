@@ -209,11 +209,7 @@ fn an_unknown_kind_lists_the_supported_ones() {
 }
 
 /// **随发行包发布的资产必须真的可用** ✓ —— 这条守卫如果早存在 ✓，
-/// `Paper003.png`（灰度 PNG ✓ 被报成可用 ✗，导入时被解码器拒绝 ✗）**当时就会红** ✓。
 ///
-/// **它读的是仓库里的 `assets/`** ✓（不是临时目录 ✓）⇒ 测的是**我们真正会发出去的东西** ✓。
-/// 判据只针对**该类的主扩展名** ✓（`.png` / `.myb` / `.gpl` / `.json` ✓）——
-/// 同目录的 `NOTICE.md`、`LICENSE-CC0.txt` 是**说明文件** ✓，不该被当成资产 ✗。
 #[test]
 fn every_bundled_asset_is_actually_usable() {
     let root = temp_dir("bundled_usable");
@@ -267,7 +263,6 @@ fn every_bundled_asset_is_actually_usable() {
 ///
 /// **四层齐**：实现（`list_assets` 里按 `asset_layout` 的扩展名过滤）／输入能触发
 /// （仓库 `assets/brushes` 里本来就有 `CASE-NOTES.md` 与 `LICENSE-CC0.txt` 两份
-/// 说明文件 ✓）／断言（见下）／变异（删掉过滤 ⇒ `CASE-NOTES.md` 回到列表里 ⇒ 红）。
 #[test]
 fn list_assets_only_lists_files_with_the_kinds_extension() {
     let root = temp_dir("p18_filter");
@@ -362,8 +357,6 @@ fn list_assets_only_lists_files_with_the_kinds_extension() {
 
 /// **第 1440 轮审计**：`import_asset` 的 `path` 曾直接 `std::fs::read` ✗ ⇒
 /// root 之外的任意绝对路径都能读、也没有体积上限。现在走 `put_blob` 同一份沙箱
-/// （`file_source::resolve_local_path` ✓：拒 `..`、canonicalize 后必须在 root 内、过上限）。
-/// 变异（退回裸 `fs::read`）⇒ root 外文件被导入成功 ⇒ 本测试红 ✓。
 #[test]
 fn a_path_source_respects_the_same_sandbox_as_put_blob() {
     let root = temp_dir("sandbox");
@@ -429,18 +422,11 @@ fn a_path_source_respects_the_same_sandbox_as_put_blob() {
 
 /// **服务端自己的写路径不许借用 `path` 通道**（第 1440 轮：我自己引入的回归，必须有判据守着）。
 ///
-/// **∴ 背景**：`set_brush_dynamics`／`set_brush_setting`／`save_palette` 原先的手法是
-/// 「把正文写进 `std::env::temp_dir()` ⇒ 再拿那个**绝对路径**喂给 `import_asset` 的 `path`」✗。
-/// 而 `path` 是**外部调用方**的通道，带工作区 root 沙箱（上一条测试守的就是它 ✓）
 /// ⇒ 沙箱一落地，**服务端自己的三个工具就被自己拒了** ✗
-/// （判据 `tool-brush-dynamics`／`tool-save-palette`／`tool-example-acceptance` 当场红 ✓）。
 ///
-/// **∴ 这一条断两件事**（缺一不可）：
 /// ① 三个工具在**有 root 的工作区**上照常成功 ⇒ 证明它们不再需要那条通道 ✓；
 /// ② 调用**之后**系统临时目录里没有本进程留下的 `yanshi-brush-*`／`yanshi-palette-*`
-///    ⇒ 证明旧手法（每次留一个文件、从不删 ✓）真的没回来，而不只是「绕过了检查」 ✓。
 ///
-/// **∴ 变异**：把 `persist_brush_json` 改回 `"path": 临时文件` ⇒ ① 与 ② **同时**红 ✓。
 #[test]
 fn the_server_writing_tools_do_not_borrow_the_path_channel() {
     let root = temp_dir("internal_round_trip");

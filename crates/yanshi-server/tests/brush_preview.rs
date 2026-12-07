@@ -230,11 +230,7 @@ fn a_smudge_brush_explains_why_its_preview_is_empty() {
 /// **`list_assets` 的笔刷必须带分类** ✓（用户："只返回名字，无缩略图/分类" ✗）。
 ///
 /// **为什么分类放在工具层** ✓：查看器下拉里的分组与 MCP 拿到的是**同一份** ✗
-/// （两边各算一套前缀必然漂移 ✓ —— 本项目在"两份实现"上栽过多次 ✓）。
-/// **缩略图不在这里发** ✓：201 支一次全画是肉眼可见的浪费 ✗ ⇒ 按需 `brush_preview` ✓。
 ///
-/// **判据（三条 ✓）**：① 每一支都有非空 `category` ✓；② **已知前缀落对应分类** ✓；
-/// ③ **没有前缀的落「其他」** ✓（不许静默变成空串 ✗）。
 #[test]
 fn list_assets_labels_every_brush_with_a_category() {
     let mut workspace = workspace();

@@ -116,7 +116,6 @@ fn a_wet_stroke_fades_along_its_length() {
 }
 
 /// 混色：把**目标处已有颜色**按 `mixing × 湿度` 混进笔尖 ✓ ——
-/// 在黑底上用红色笔、`mixing = 1`，落墨应明显被底色拉红 ✓。
 #[test]
 fn mixing_pulls_the_destination_colour_into_the_brush() {
     let setup = |workspace: &mut Workspace| {

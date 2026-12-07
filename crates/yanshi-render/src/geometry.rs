@@ -172,8 +172,6 @@ static AB_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// **★ 旧路副本（**仅供探针 A/B ✓）✗ ★**（**第 684 轮 ✓）
 ///
-/// **∴ 与快路的唯一差别 ✗**：**`overlap_x` **每像素重算** ✗（**∴ 不做预计算 ✓）
-///   ＋ **∴ 两者必须**逐位一致**✗ ⇒ **∴ 由 `rect_coverage_parity` 判据对拍** ✓ ★
 #[must_use]
 fn rect_coverage_clipped_slow(bbox: Bbox, clip: &Bbox) -> Coverage {
     if bbox.w <= 0.0 || bbox.h <= 0.0 {
@@ -298,9 +296,6 @@ pub fn polygon_coverage_clipped(points: &[(f64, f64)], supersample: u32, clip: &
 
 /// **★ `polygon_coverage_clipped` 的参数化实现 ✗ ★**（**第 676 轮 ✓）
 ///
-/// **∴ `slow` ✗**：**true ＝ 旧路（**每子样本都判定 ✓）｜**false ＝ 内部快路径** ✓
-///   ＋ **∴ 两者必须**逐位一致**✗ ⇒ **∴ 由 `polygon_coverage_fast_path` 判据对拍** ✓ ★
-///
 /// # Errors
 /// **∴ 不返回 `Err`** ✓
 #[must_use]
@@ -410,22 +405,6 @@ pub fn point_in_polygon(x: f64, y: f64, points: &[(f64, f64)]) -> bool {
 
 /// **★ 固定 `y` 时各条跨 y 的边与水平线的**交点 x** ✗ ★**（第 210 轮 ✓；**CPU 成本调查 ✓）。
 ///
-/// **∴ 为什么要它 ✗**：**实测**（**第 209 轮 ✓）**✗**：
-///   **∴ `primitive:Shape` 仍占 **16952.7 ms CPU**✗
-///     ⇒ **∴ 每像素 ≈ **2.0 µs**（**量化 59 ns ⇒ **还差 34×**** ✓）** ✓✓
-///   **∴ `point_in_polygon` **对每个子样本遍历全部顶点**✗（**O(n) ✓）
-///     ⇒ **∴ 16 子样本 ⇒ **16 × n 次运算／像素** ✓**** ✓✓
-///   **∴ 而**其中**只有最后一次比较用到 `x`** ✗
-///     ⇒ **∴ 所以**：**`y` 一定 ⇒ **阈值也就一定** ✓
-///       ⇒ **∴ 于是**：**同一行**可以**复用** ✓ ★**** ✓✓
-///
-/// **★ 逐位等价 ✗ ★**：
-///   **∴ 原实现**：**每有一边的阈值 > x** ⇒ **∴ 就**翻转一次** ✓
-///     ⇒ **∴ 所以**：**`inside` ⇔ 「**阈值 > x 的个数**为奇数**」** ✓
-///   **∴ 本函数**算**同一个表达式**✗（**`xi + t * (xj - xi)`** 逐字相同 ✓）
-///     ⇒ **∴ 于是**：**阈值**逐位相同** ✓
-///       ⇒ **∴ 而**排序**只改**遍历顺序**✗ ⇒ **∴ 计数**与顺序无关** ✓
-///         ⇒ **∴ 结果**逐位一致** ✓（**判据会验证 ✓）** ✓✓
 fn edge_thresholds_at(y: f64, points: &[(f64, f64)]) -> Vec<f64> {
     let mut out = Vec::new();
     let count = points.len();
@@ -448,9 +427,6 @@ fn edge_thresholds_at(y: f64, points: &[(f64, f64)]) -> Vec<f64> {
 
 /// **★ 用**已排序的阈值**判定内外 ✗ ★**（**与 `point_in_polygon` **逐位等价** ✓）。
 ///
-/// **∴ 做法 ✗**：**二分**找到**第一个 > x 的位置**✗
-///   ⇒ **∴ 于是**：**它右边**的个数**就是**翻转次数** ✓
-///     ⇒ **∴ 奇数 ⇒ 内** ✓**** ✓✓
 fn inside_from_thresholds(x: f64, thresholds: &[f64]) -> bool {
     let first_greater = thresholds.partition_point(|t| *t <= x);
     (thresholds.len() - first_greater) % 2 == 1
@@ -501,7 +477,6 @@ fn inside_from_signed_thresholds(
 /// 多环覆盖率（path 形状填充专用，曲线/路径一期 §4.4）。
 ///
 /// 几何语义与 [`polygon_coverage_clipped`] 相同：同样的超采样、同样的逐行阈值
-/// 预计算、同样的「像素横档内无穿越 ⇒ 整档同判」快路径（保守判定，只会多算不会错算）。
 /// 区别只有两点：输入是多个环（逐环以末点连回首点收尾，开放环即隐式闭合，
 /// 与 SVG 填充一致）、内外判定按 `rule` 走。老的单环 evenodd 路径一字未动（回归红线）。
 #[must_use]
@@ -1010,25 +985,6 @@ mod tests {
 
 /// **可分离盒式模糊**（横纵各两遍 ≈ 高斯 ✓）—— 供 `fill_region` 羽化使用 ✓（测试报告 §二.1 ✓）。
 ///
-/// **边界语义（第 345 轮 ✓）**：向外**补零** ✓ —— 羽化的输出 bbox 会外扩 ✓，扩出来的一圈本该是 0 ✓
-/// ⇒ **不要**改成边界复制 ✗（那会撑住边缘 ⇒ 羽化就没了 ✗）。
-///
-/// **写法（第 344/345 轮 ✓ + 本轮性能修复 ✓）**：滑窗**加/减** O(1)/像素版本**快但错** ✗
-///（窗口和没维护住 ⇒ 整行被糊 ✗，被 `the_falloff_stays_bounded` 抓住 ✓）。
-/// 本轮把它换成**前缀和**的 O(1)/像素版本 ✓ —— 不是"再赌一次滑窗" ✓：
-/// 前缀和 `prefix[hi] - prefix[lo]` **按定义**等于窗口内元素之和 ✓ ⇒ 没有可维护错的窗口和 ✓；
-/// 且**全零窗口 ⇒ `prefix[hi] == prefix[lo]` ⇒ 精确 `0.0`** ✓（滑窗的加/减会漂移出伪非零 ✗
-/// ⇒ 会当场打破 `the_falloff_stays_bounded` 的 `assert_eq!(.., 0.0)` ✗）。
-/// **旧朴素实现保留为测试参照** ✓：`box_blur_2d_reference`（`#[cfg(test)]` ✓）是语义金标准 ✓，
-/// `separable_blur_matches_the_naive_reference` 用它守住"可分离 == 朴素" ✓。
-///
-/// **为什么之前是 O(w·h·r)** ✗：一维盒式的内层 `for k in 0..(2r+1)` 让每像素要读 `2r+1` 个样本 ✗
-/// ⇒ 4K 画布上 `feather = 180`（`radius = 180` ✓、外扩后 4560×2880 ✓）实测 **112.9s** ✗
-///（release ✓，同一台机器 ✓）。现在每像素 O(1) ✓ ⇒ 同一输入 **0.760s** ✓，**约 149×** ✓。
-///
-/// **⚠️ 等效影响半径 = `2 × radius`** ✓（第 347 轮 ✓）—— **两遍盒式叠加**的结果 ✓
-/// ⇒ 调用方**外扩 bbox 时必须按 `2 × radius` 算** ✗（按 `radius` 算会**切掉外半边** ✗）。
-///
 /// **`radius == 0` ⇒ 原样返回** ✓ ⇒ 调用方据此保证"半径 0 ⇒ 逐字节不变" ✓。
 fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
     if radius == 0 || width == 0 || height == 0 {
@@ -1062,12 +1018,6 @@ fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<
 
 /// 横向零填充盒式模糊的一遍 ✓（读 `src`、写 `dst` ✓）：**每像素 O(1)** ✓。
 ///
-/// `out[x] = (Σ src[clamp(x-radius,0) ..= clamp(x+radius,width-1)]) / win` ✓，越界当 0 ✓
-/// —— 等价于 `(prefix[hi] - prefix[lo]) / win` ✓（`prefix[i]` = 前 `i` 个元素之和 ✓）。
-///
-/// **前缀和必须用 `f64`** ✗：`f32` 在 4K 宽度（4560）上累加会漂移 ✓；而 `f64` 的舍入
-/// （约 `1e-13` 量级 ✓）远小于参照比较的容差 ✓。中间结果仍按每遍四舍五入回 `f32` ✓
-/// ⇒ 与朴素实现的差异只在最后一个 ulp 量级 ✓（由参照测试守住 ✓）。
 fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
     let inv = 1.0 / (2 * radius + 1) as f64;
     let mut prefix = vec![0.0f64; width + 1];
@@ -1090,9 +1040,6 @@ fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize
 
 /// 纵向零填充盒式模糊的一遍 ✓（读 `src`、写 `dst` ✓）：**每像素 O(1)** ✓。
 ///
-/// 按 `COLUMN_STRIP` 列分条 ✓：条内**逐行顺序**读写 ✓ ⇒ 一条 cache line 的 16 个 `f32`
-/// 全部用上 ✓（若按列逐个遍历 ✓，每读 1 个 `f32` 都要拉一条 cache line ✗ ⇒ 浪费 15/16 ✗）。
-/// 条内的 `prefix` 只有 `(height+1) × COLUMN_STRIP` 个 `f64` ✓（4K 高约 0.7 MiB ✓，住二级缓存 ✓）。
 fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
     /// 每个分条的列数 ✓（32 列 × 8 字节 = 256 字节/行 ✓）。
     const COLUMN_STRIP: usize = 32;
@@ -1132,7 +1079,6 @@ mod feather_blur_tests {
     use super::box_blur_2d;
 
     /// **32×32 画布 + 中心 12×12 方块**（x,y ∈ 10..22）✓ ⇒ **四周留 10 像素** ✓，
-    /// 满足第 345–347 轮攒下的规则：边距 > `2·radius` = 4 ✓、边长 12 ≥ `4·radius` = 8 ✓。
     fn block_on_canvas() -> (Vec<f32>, usize, usize) {
         let (w, h) = (32usize, 32usize);
         let mut data = vec![0.0f32; w * h];
@@ -1171,7 +1117,6 @@ mod feather_blur_tests {
     }
 
     /// **有界**：离方块 **> `2·radius` = 4** 像素处**严格为 0** ✓
-    /// —— 第 347 轮的教训：按 `radius` 判会**误判**（角点离 3 像素时本来就该有值 ✓）。
     #[test]
     fn the_falloff_stays_bounded() {
         let (data, w, h) = block_on_canvas();
@@ -1193,11 +1138,7 @@ mod feather_blur_tests {
     }
 
     /// **参照实现（语义金标准）** ✓：本轮性能改动**之前**的朴素内层循环 ✓，
-    /// 逐字保留 ✓ —— 只用于测试 ✓（`#[cfg(test)]` ✓）。**不要**拿它当生产实现 ✗
-    ///（4K + `feather = 180` 实测 112.9s ✓，见 `box_blur_2d` 的文档 ✓）。
     ///
-    /// 它是"**可分离前缀和 == 朴素二维**"这条判据的另一端 ✓：
-    /// 谁改错了边界 / 窗口 / 归一化 / 轴向 ✓，比较都会红 ✓。
     fn box_blur_2d_reference(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
         if radius == 0 || width == 0 || height == 0 {
             return data.to_vec();
@@ -1246,9 +1187,6 @@ mod feather_blur_tests {
 
     /// **核心正确性判据**：可分离前缀和实现 == 朴素二维参照（同一容差内 ✓）。
     ///
-    /// 容差取 `1e-4` ✓：前缀和用 `f64` 累加 ✓、朴素用 `f32` 累加 ✓ ⇒ 差异只在最后几个 ulp ✓
-    ///（实测最大偏差约 `1e-6` ✓）。**能红** ✓：边界 `lo/hi` 差一、忘记除以窗口、
-    /// 或把横纵两遍接反 ✓ ⇒ 偏差是 O(1) 级 ✓，远超容差 ✓（见提交信息里的变异验证 ✓）。
     #[test]
     fn separable_blur_matches_the_naive_reference() {
         for (w, h) in [(37usize, 23usize), (16, 16), (1, 64), (64, 1)] {
@@ -1271,10 +1209,6 @@ mod feather_blur_tests {
     }
 
     /// **★ 多带 ＋ 大半径** ✗ ★（2026-11-05 ✓）：带高随半径涨之后，**长图会被切成多条带** ✓
-    /// ⇒ 每条带的 `halo` 读法与写回偏移必须与**整幅**等价 ✓。
-    /// **∴ 为什么原来的等价测试抓不到 ✗**：那组只到 `radius 8`、图最大 64 行 ⇒ **永远只有一条带** ✓
-    /// （带高 `max(64, 4r)` ＝ 64 或 32 ⇒ 64 行的图一条带就吃完了 ✓）⇒ 带边界代码**没被测过** ✗。
-    /// **∴ 选了会切 2–4 条的尺寸** ✓（`band_rows` 分别是 80／132／200 ⇒ 200 行切成 3 条 ✓）。
     #[test]
     fn multi_band_blur_matches_the_reference() {
         for (w, h, radius) in [(23usize, 200usize, 20usize), (17, 257, 33), (64, 300, 50)] {
@@ -1316,8 +1250,6 @@ mod feather_blur_tests {
     }
 
     /// **边界半径 >> 图像**：窗口比图像还大 ⇒ 每个输出的窗口都覆盖**整幅图** ✓
-    /// ⇒ 所有输出必然相等（都是全图均值 ✓）—— 这条同时验证越界夹取 ✓、
-    /// `lo == hi` 的精确零逻辑不会误伤在界内的窗口 ✓，以及横纵两遍的轴向 ✓。
     #[test]
     fn radius_larger_than_the_image_matches_the_reference() {
         let (w, h) = (6usize, 5usize);
@@ -1341,21 +1273,7 @@ mod feather_blur_tests {
     }
 
     /// **语义判据（复杂度）**：同一张图、**同一次运行**里比较 `radius = 8` 与 `radius = 128`
-    /// 的耗时之比 ✓。前缀和 ⇒ 每像素 O(1) ⇒ 比值应 ≈ 1 ✓；
-    /// 朴素 O(r) 内层循环 ⇒ 比值 ≈ (2×128+1)/(2×8+1) = 257/17 ≈ **15×** ✗。
-    /// 阈值取 **4×** ✓（距正确实现与错误实现都有数倍余量 ✓）。
     ///
-    /// **★ 带高与 halo 的关系 ✗ ★**（2026-11-05 ✓）：`box_blur_2d` 按带处理 ✓，
-    /// 每带要多读 `2·halo = 4·radius` 行做上下文 ✓ ⇒ 带高固定 64 时 `radius 8` 的
-    /// 每像素成本是 1.5×、`radius 128` 是 **9×**（4K 实测 **143ms → 1186ms** ✓）。
-    /// 现在带高随半径涨（`4·radius`，上限 1024 行）⇒ 两者都 ≈2×；
-    /// **实测比值 0.75**（大半径的带更大，反而每像素更省 ✓），4K 的 128 半径从
-    /// **1186ms 降到 272ms** ✓（`docs/performance-notes.md` §12 ✓）。
-    /// 所以这条断言现在**离阈值更远** ✓，而不是靠放宽阈值过关 ✗。
-    ///
-    /// **为什么是比值** ✗：绝对毫秒随机器、debug/release、编译器版本漂移 ✓
-    ///（同一份工作 debug 慢约 10× ✓）⇒ 绝对上界会变成"机器快慢"的判据而不是复杂度的判据 ✗。
-    /// **能红** ✓：把 `box_blur_2d` 换回 `box_blur_2d_reference` ⇒ 比值约 15 ✓，这条立刻红 ✓。
     #[test]
     fn blur_work_does_not_grow_with_radius() {
         let (w, h) = (192usize, 192usize);
@@ -1383,25 +1301,8 @@ mod feather_blur_tests {
 
 /// **羽化**：把已有覆盖率做一次模糊 ⇒ **边缘产生渐变** ✓（测试报告 §二.1 ✓）。
 ///
-/// **为什么要外扩 bbox（✓，第 343 轮定 ✓）**：羽化让颜色**溢出到形状之外** ✓
-/// ⇒ 输出 `bbox` 必须**四周各外扩 `grow`** ✓，原数据放进中心、**四周补零** ✓。
-/// **不这么做**的话只留下"内半边" ✗ ⇒ 结果是"**看起来羽化了、其实只向内淡出**" ✗
-/// —— 而**这种假实现能骗过"边缘出现中间值"的简单判据** ✗。
-///
-/// **`grow` 用 `2 × radius`** ✓（第 347 轮 ✓）：`box_blur_2d` 是**两遍**盒式 ✓，
-/// **等效影响半径是 `2 × radius`** ✗ ⇒ 按 `radius` 外扩会**切掉外半边** ✗。
-///
 /// **`radius_px <= 0` ⇒ 原样返回** ✓ ⇒ `feather` 缺省 0 时**逐字节不变** ✓（调用方据此保证 ✓）。
 ///
-/// **⚠️ 为什么不复用 `crate::filter::box_blur`**（✓，第 371 轮实测 ✓）：
-/// 两者在**边界策略**上不同，而边界策略对羽化是**语义**不是细节 ✗：
-/// * 这里**向外补零** ✓ —— 输出 bbox 外扩后，**扩出来的一圈必须是 0** ✓
-///   （否则只留下"内半边" ⇒ 看起来羽化了、其实只向内淡出 ✗）；
-/// * `filter::box_blur` 是**给蒙版/滤镜用的通用模糊** ✓，边界处按它自己的策略处理 ✗。
-///
-/// **实测**：把这里改调它 ⇒ `the_falloff_stays_bounded` 当场红 ✓（232 过 / 1 红 ✓）
-/// ⇒ **不要合并** ✓；**要复用，先让两边边界语义一致** ✓，而那会改蒙版的输出 ✗。
-/// **裁剪到文档**：由**调用方**负责 ✓ —— 这里只做几何 ✓（渲染层知道文档边界，几何层不知道 ✓）。
 pub fn feather_coverage(cov: &Coverage, radius_px: f64) -> Coverage {
     // 写成 is_nan() || <= 0.0 而不写 !(x > 0.0)：后者触发 clippy::neg_cmp_op_on_partial_ord，
     // 而两者对 NaN 的行为一致（NaN 时都按「原样返回」处理）。
@@ -1462,7 +1363,6 @@ mod feather_coverage_tests {
     }
 
     /// **最小非零羽化（半径 1）**：外扩 `2 × 1` ✓、紧贴形状外的一格出现中间值 ✓
-    /// —— 边界 off-by-one 与"忘记外扩"都会在这条上红 ✓。
     #[test]
     fn the_smallest_feather_is_radius_one() {
         let f = feather_coverage(&square(), 1.0);
@@ -1477,7 +1377,6 @@ mod feather_coverage_tests {
     }
 
     /// **半径远大于网格**：不得 panic ✓、尺寸按 `2 × radius` 外扩 ✓、结果有限且非负 ✓。
-    /// 这是"窗口比图还大"的越界夹取在**羽化这一层**的证据 ✓（底层另有 `radius_larger_than_the_image_*` ✓）。
     #[test]
     fn a_radius_larger_than_the_grid_is_handled() {
         let f = feather_coverage(&square(), 64.0);
@@ -1493,7 +1392,6 @@ mod feather_coverage_tests {
     }
 
     /// **bbox 四周各外扩 `2 × radius`** ✓ —— **这是"外半边不会被切掉"的几何证据** ✓
-    ///（第 343 轮：不外扩 ⇒ 假羽化 ✗；按 `radius` 扩 ⇒ 切掉外半边 ✗）。
     #[test]
     fn the_box_grows_by_twice_the_radius() {
         let f = feather_coverage(&square(), 2.0);
@@ -1504,7 +1402,6 @@ mod feather_coverage_tests {
     }
 
     /// **外侧确实出现了非零** ✓ —— 羽化**溢出到形状之外**的直接证据 ✓
-    ///（**只有这一侧能否证"只向内淡出"的假实现** ✗）。
     #[test]
     fn paint_spills_outside_the_original_box() {
         let f = feather_coverage(&square(), 2.0);
@@ -1531,20 +1428,6 @@ mod box_blur_golden_tests {
 
     /// **★ `box_blur_2d` 的黄金哈希探针（2026-10-15 ✓）★**
     ///
-    /// **为什么** ✗（§49 之补八十六 ✓）：要把它改成「按带处理」以缩小工作集 ✓
-    /// ⇒ 而"新实现 == 旧实现"✗ 是**同义反复** ✓（旧实现一删就没依据 ✓）
-    /// ⇒ ⇒ **改用黄金哈希** ✓：**固定输入** ⇒ **输出哈希** ⇒ 断言常量 ✓。
-    ///
-    /// **★ 常量是**实测**来的** ✓★**（先用 `println!` 跑一次抄下来 ✓，再钉成断言 ✓）——
-    /// **不是手算** ✗；**改输入必须重测** ✓ 并同步改注释 ✓。
-    /// **输入（必须记下来 ✓，否则将来没人能重算 ✓）**：
-    ///   * `w = 96, h = 64` ✓（**非平凡** ✓：既不是 1×1 ✓ 也不是全零 ✓）；
-    ///   * `data[i] = ((i * 37 % 251) as f32) / 251.0` ✓（**确定性** ✓、**无随机** ✓）；
-    ///   * `radius = 5` ✓。
-    ///
-    /// **★ 为什么用 `DefaultHasher` 而不是 `sha2` ✗★**：`sha2` **不是** `yanshi-render`
-    ///   的依赖 ✗（实测：加它会编译失败 ✓）⇒ 用 **std** 的 ✓ ⇒ **零新依赖** ✓
-    ///   （用途只是"**钉住同一份字节**"✗ ⇒ 非加密强度**够用** ✓）。
     #[test]
     fn box_blur_2d_output_is_pinned() {
         let (w, h) = (96usize, 64usize);
@@ -1571,10 +1454,6 @@ mod box_blur_golden_tests {
     }
     /// **★ 带处理与整幅**逐字节等价**（2026-10-15 ✓）★**
     ///
-    /// **为什么** ✗（§49 之补八十八 ✓）：按带改动的**唯一风险在边界** ✗
-    /// ⇒ ⇒ 单靠一个哈希不够 ✓ ⇒ 这里用**极端带高**逐一验证 ✓：
-    ///   `1` 行 ✓（最碎 ✓）、`3` ✓、`height` ✓（整幅 ✓）、`height + 5` ✓（超过整幅 ✓）。
-    /// **★ 自断言前提 ✗★**：输入必须**非平凡** ✓（§49 之补七十一 ✓）。
     #[test]
     fn box_blur_2d_banded_matches_whole_frame() {
         let (w, h) = (37usize, 135usize);
@@ -1603,8 +1482,6 @@ mod box_blur_golden_tests {
     }
 
     /// **朴素参照实现** ✓（**只用于判据** ✗，不参与产品路径 ✓）：
-    /// 直接按定义做零填充盒式模糊 ✓ 两遍 ✓ —— 与 `box_blur_*` 的浮点顺序不同 ✓
-    /// ⇒ 所以上面用 **1e-6 容差** ✓（不是逐字节 ✓；逐字节那层由黄金哈希守 ✓）。
     fn naive_box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
         let mut cur = data.to_vec();
         let mut tmp = vec![0.0f32; cur.len()];

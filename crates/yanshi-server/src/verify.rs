@@ -131,7 +131,6 @@ pub fn hash_from_str(raw: &str) -> Option<String> {
 /// **一条引用路径的类别**（与 `check_package.py` 的 `classify` 逐字等价）。
 ///
 /// 路径是点分键路径（数组记 `[]`，如 `.payload.tiles`、`.refs.blobs[]`）：
-/// 含 `tiles` ⇒ 派生；否则含 `bitmap`/`refs`/`mask`/`patch` ⇒ 本体；
 /// 否则其它。**注意顺序**：`tiles` 优先于本体子串（与 py 同序）——
 /// 同一哈希在别处还有本体出现时，由 `resolve_class` 的本体胜出兜底。
 fn classify_path(path: &str) -> RefClass {
@@ -179,7 +178,6 @@ pub fn collect_classes(value: &Value, path: &str, out: &mut BTreeMap<String, BTr
 ///
 /// `payload` 走 `payload` 前缀的 JSON  walk（路径形如
 /// `payload.bitmap.blob_hash`）；`refs.blobs` 里的哈希是结构化引用，
-/// 直接记本体（`collect_refs` 只收 `blob_hash`/`blob` 键 ⇒ 里面没有 tile）。
 pub fn collect_atom_classes(
     payload: &Value,
     refs_blobs: &[String],
@@ -353,8 +351,6 @@ pub fn count_live_strokes(atoms_text: &str) -> (usize, usize) {
 /// `is_replayable`：判断一条引用净荷是否带可重放笔刷配方
 /// （调用方传 `brush_source_is_replayable` 那条判定；本模块不碰工作区）。
 /// 缺席本体 blob 的判定顺序见模块头：① `BUILD-INFO` 的 `missing_blobs`
-/// 清单 ⇒ `missing_body`；② `include_bitmaps: false` 且每条引用净荷都
-/// 可重放 ⇒ `omitted`；③ 其余 ⇒ `missing_body`。
 pub fn verify_package_bytes(
     bytes: &[u8],
     is_replayable: &dyn Fn(&Value) -> bool,
@@ -504,7 +500,6 @@ mod tests {
     }
 
     /// **分类器与 `check_package.py` 同口径**：`tiles` ⇒ 派生，
-    /// `refs.blobs` / `bitmap.blob_hash` ⇒ 本体，本体胜出，未知 ⇒ 本体。
     #[test]
     fn classifier_matches_the_python_rule() {
         let tile = "c".repeat(64);
@@ -559,7 +554,6 @@ mod tests {
     /// **第 4 轮第 3 期口径簇的回调口径**（与 `write_verify_package` 的回调同款，
     /// 减去「笔刷不读画布」那条工作区判定 —— 本模块不碰工作区）：
     /// `source.kind == "brush"` 且 `origin == "drawn"`（无 `origin` 时按
-    /// `source` 带笔刷名派生为 `drawn`）⇒ 可重建；其余 ⇒ 真缺。
     fn r3_replayable(payload: &Value) -> bool {
         let origin_drawn = match payload.get("origin").and_then(Value::as_str) {
             Some(origin) => origin == "drawn",
@@ -578,7 +572,6 @@ mod tests {
     }
 
     /// **包络 kind 不作判定依据 + 去重计数**：3 笔笔触共享同一本体哈希、
-    /// 包络 kind 全是 `import_image`、缺省包（`include_bitmaps: false`）⇒
     /// `omitted == 1`（不是 3 笔），`missing_body == 0`，`complete` 为真。
     fn brush_atom(hash: &str, origin: Option<&str>) -> Value {
         let mut payload = json!({
@@ -629,7 +622,6 @@ mod tests {
     }
 
     /// **origin 门**：同一哈希被 3 笔引用，其中 1 笔 `origin == "imported"` ⇒
-    /// 该哈希不再是「每条引用都可重放」⇒ `missing_body == 1`，`complete` 为假。
     #[test]
     fn imported_origin_blocks_omitted() {
         let hash = "b".repeat(64);
@@ -647,7 +639,6 @@ mod tests {
     }
 
     /// **照片真缺**：`import_image` 工具导入的用户照片（无 `source`、无生成参数、
-    /// `origin == "imported"`）本体缺失 ⇒ `missing_body`，不是 `omitted`。
     #[test]
     fn photo_body_loss_is_missing_not_omitted() {
         let hash = "c".repeat(64);
@@ -690,7 +681,6 @@ mod tests {
     }
 
     /// **撤销口径与恒等式**：`revert` 掉一笔 ⇒ live −1、排除 +1、和不变；
-    /// 随后 `reapply` ⇒ 回到 live；`revert` 非笔触原子不影响两栏。
     #[test]
     fn live_stroke_count_excludes_reverted_and_reapply_restores() {
         let base = [

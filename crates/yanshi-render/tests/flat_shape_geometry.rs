@@ -73,15 +73,6 @@ fn a_flat_geometry_shape_renders_pixels() {
 
 /// **羽化必须在形状之外产生过渡** ✓（第 607 轮 ✓，设计要求第 343 轮 ✓）。
 ///
-/// **坐标来自真实对象** ✓：`object_with_flat_geometry()` 的矩形是
-/// `x ∈ [20, 80]`、`y ∈ [30, 70]` ✓（**扁平写法 ✓**）⇒ 取样点据此选 ✓：
-/// **内部 (50, 50) ✓、左外 8 像素 (12, 50) ✓、右侧远处 (120, 50) ✓**（**离边 40 > 2×16 = 32 ✓**）。
-///
-/// **这条判据要能被"构造端读错键"顶红** ✓：羽化过**三站** ——
-/// **写入（`tools.rs` 放进 `geometry` ✓）→ 构造（`object.rs` 建 `Primitive::Shape` ✓）
-/// → 使用（`render.rs:798` 的 `if feather > 0.0` ✓）**；**构造端曾只读 `data` 顶层** ✗
-/// ⇒ `feather` 恒为 0 ⇒ **外扩从不发生** ✗，而**当时 `cargo test --workspace` 全绿** ✓
-/// —— **因为没有一条断言覆盖"geometry 里的羽化有没有传到 Primitive"** ✗。
 #[test]
 fn a_feathered_shape_spreads_outside_its_bbox() {
     let store = MemoryBlobStore::new();
@@ -119,15 +110,6 @@ fn a_feathered_shape_spreads_outside_its_bbox() {
 
 /// **同一个羽化形状、同一个像素：整幅渲染与窄区域渲染必须逐字节相同** ✓（第四轮 ✓）。
 ///
-/// **实测到的缺陷** ✗：羽化半径 2 的 100×80 方块，中心（离四条边都 ≥40 像素 ⇒ 应当满覆盖 ✓）
-/// 在**整幅**渲染下 α=255 ✓ 而只请求**一行**（100×1）时 α=194 ✓ 请求 8 行时 255 ✗
-/// ⇒ **同一个文档在页面上pan/zoom 或按 tile 分块渲染时，羽化填充的浓度会跟着视口变** ✗✗
-/// （`render_region` 的调用方正是查看器与脏 tile 缓存 ✓）。
-/// **真因** ✓：`render.rs` 把覆盖率网格**裁到"本次要写的缓冲"**（性能优化：范围收窄 ✓）
-///   ＋ 而 `feather_coverage` 把自己网格的**边界当形状外补零** ✓ ⇒ 被裁掉的相邻行变成 0 ✗
-///   ⇒ 模糊把"区域的边"误读成"形状的边" ✓ 内部因此被冲淡 ✗。
-///   代码里原先断言"整层范围不改变结果"（理由：形状外覆盖率恒为 0 ✓）——**那句话在羽化之后不成立** ✗
-///   因为补零发生在**裁剪之后** ✓ 裁到哪儿就等于在哪儿造了一条假边 ✓。
 #[test]
 fn a_feathered_shape_renders_identically_in_a_narrow_region_and_in_the_full_document() {
     let store = MemoryBlobStore::new();

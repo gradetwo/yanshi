@@ -20,10 +20,6 @@ use yanshi_wasm::{Kernel, KernelError};
 
 /// **RGBA8 → RGB24 ＋ 盒平均缩小，但只算"受影响的那块输出像素"**（第 556 轮）。
 ///
-/// **为什么可以只算一块**：每个输出像素只由**它自己那块源像素**决定 ⇒ 子集与全量
-/// **逐字节相同** ✓（判据 `scaled_region_matches_full` 守着）。`frame()` 本来就是增量的
-/// （只渲脏 tile），缺的只是"只更新对应的输出像素" ⇒ 每帧成本 ∝ 脏面积，而不是整幅。
-///
 /// `out_rows` / `out_cols` 是**输出空间**的行、列范围（左闭右开）。
 pub fn scale_rgb_region(
     src: &[u8],
@@ -122,21 +118,14 @@ pub struct Timeline {
     scaled_dims: (u32, u32),
     /// **★★★ 两次出帧之间累计的脏 tile **集合** ✗ ★★★**（**第 249 轮续 ✓）
     ///
-    /// **∴ 为什么不是"并集的 bbox" ✗**（**实测换来的 ✓）**：
-    ///   ＋ **∴ 前一版**存并集 bbox**✗ ⇒ **∴ 而**散落的 10 笔 ⇒ **它们的 bbox**几乎等于整幅** ✓
-    ///     ⇒ **∴ 于是**：**每帧渲了 8.4 个 tile ✗ 而画布只有 12 个** ⇒ **∴ 收益**只剩 18%** ✓
-    ///   ＋ **∴ 现在 ✗**：**存集合 ✗ 出帧时按行并成 run**✗ ⇒ **∴ 渲的量**与"**改了多少像素**"
-    ///     成正比** ✓ ★★★
     dirty: BTreeSet<(u32, u32)>,
     /// **画布背景色** ✓（从 `create_document` 里记下来 ✓）：还没放过任何对象时，
-    /// 出帧就是**一块背景色** ✓ ⇒ 不必为它渲整幅 ✓（第 620 轮；4608×8192 上省 ~27 s/帧 ✓）。
     background: [u8; 4],
     /// **已经出过至少一帧** ✓ —— 没有变化时可复用上一帧，不必整幅重渲 ✓（第 624 轮）。
     have_frame: bool,
     /// **没有变化而复用上一帧的次数** ✓（账用 ✓）。
     reused_frames: u64,
     /// **有没有出现过"非 建文档/建图层"的原子** ✓ —— 没有 ⇒ **帧就是背景色** ✓
-    /// （保守：只要来过一个别的 kind 就置 false ✓，之后一律走真渲染 ✓）。
     only_document_and_layers: bool,
     /// **∴ 统计：**整幅渲染了几次／脏区渲染了几次／脏区覆盖了多少 tile** ✓（**账用 ✓）★
     full_renders: u64,
@@ -210,9 +199,6 @@ impl Timeline {
 
     /// **吃一个 atom ✗ 并把它的脏 tile 并进待渲集合** ✓ ★
     ///
-    /// **∴ 为什么在这里并 ✗**：**内核报的是**这一个 atom**脏了哪些 tile**✗
-    ///   ＋ **∴ 而**两次出帧之间可能吃了**很多**个 atom**✗ ⇒ **∴ 只取最后一个**会漏内容 ✓
-    ///     ⇒ **∴ 于是**：**自己并 ✗ 不假设内核替我们累积** ✓ ★★
     pub fn apply(&mut self, atom_json: &str) -> Result<Value, KernelError> {
         self.note_atom_json(atom_json);
         let out = self.kernel.apply_atom_json(atom_json)?;
@@ -253,13 +239,6 @@ impl Timeline {
 
     /// **出一帧 ✗ 返回持久缓冲的 RGBA8（**整幅 ✓）★
     ///
-    /// **∴ 逻辑 ✗**：**有脏 tile ⇒ **按行并成 run**✗ 逐条渲 ＋ blit** ✓
-    ///   ＋ **∴ 没有脏信息（**比如第一帧 ✓）⇒ **整幅渲 ＋ 覆盖** ✓
-    ///     ＋ **∴ 出完帧 ⇒ **清空集合**（**缓冲已经是最新的 ✓）★
-    ///
-    /// **∴ 为什么不取"并集的 bbox" ✗**（**上一版就是这么写的 ✓）**：**散落的 10 笔
-    ///   并集 bbox 几乎等于整幅**✗ ⇒ **∴ 实测**每帧渲 8.4 个 tile ✗ 画布才 12 个** ✓
-    ///     ⇒ **∴ 收益**只剩 18%** ✓ ⇒ **∴ 所以**改成**逐条 run** ✓ ★★
     pub fn frame(&mut self) -> Result<&[u8], KernelError> {
         let mut dirty = std::mem::take(&mut self.dirty);
         if !self.have_frame {
@@ -361,8 +340,6 @@ impl Timeline {
     /// **出一帧"降采样后的 RGB24"**（第 556 轮）：内部只更新**脏区对应的输出像素** ✓。
     ///
     /// **为什么快**：整幅缩小一次要 ~3.9 s（`4608×8192 → 960×1707` 实测），而每帧真正变的
-    /// 只是几个 tile ⇒ 只重算那几个输出像素即可。**子集与全量逐字节相同**（判据
-    /// `scaled_region_matches_full` 守着 ✓）。
     pub fn frame_rgb_scaled(&mut self, out_w: u32, out_h: u32) -> Result<&[u8], KernelError> {
         self.frame()?;
         if self.scaled_dims != (out_w, out_h)
@@ -470,12 +447,8 @@ impl Timeline {
 
 /// **一个像素的 `over` 合成**（非预乘 RGBA）✓ —— 第 1575 轮抽成**纯函数**，于是**可单测** ✓
 ///
-/// **⇒ 为什么要它**：外部实测「参考底图 + 1 笔」抽帧后**出现该笔补丁的白色矩形** ✗
-///   ⇒ 根因是这里原来**直接覆盖** ⇒ 笔补丁的 `a=0` 区**把底图替换成透明** ✓
-/// **⇒ ⇒ 语义**：
 ///   * `src.a == 0` ⇒ **原样返回 dst**（透明的东西不该改变任何像素）✓
 ///   * `src.a == 255` ⇒ **原样返回 src**（不透明的东西完全盖住）✓
-///   * 其余 ⇒ `out_a = sa + da·(1-sa)`、`out_c = (sc·sa + dc·da·(1-sa)) / out_a` ✓
 #[must_use]
 pub fn over_pixel(dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
     let sa = f32::from(src[3]) / 255.0;
@@ -507,7 +480,6 @@ mod tests {
     use super::over_pixel;
 
     /// **透明像素不许改变底图** ✓ —— 这正是外部那个"白色矩形"的形状：
-    /// 笔补丁的 `a=0` 区若被覆盖，底图就没了 ✗
     #[test]
     fn transparent_source_leaves_destination_untouched() {
         let dst = [40, 90, 160, 255];
@@ -567,7 +539,6 @@ mod scaled_tests {
     }
 
     /// **判据**：只算"受影响的那块输出像素"必须与**全量缩小**逐字节相同（截取对应子块比较）。
-    /// **变异**：把 `out_rows`/`out_cols` 的边界改成开区间（少算一行/一列）⇒ 该子块与全量不同 ⇒ 红。
     #[test]
     fn scaled_region_matches_full() {
         for (sw, sh, ow, oh) in [

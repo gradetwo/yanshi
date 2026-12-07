@@ -78,7 +78,6 @@ fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::
 }
 
 /// 構造文檔：一支 80px 大筆觸縱貫全幅（必跨所有 band 邊界），
-/// 帶 appearance（油彩 reservoir，有限墨量 + 紋理），無濾鏡/羽化 ⇒ padding = 0。
 fn banding_document(size: u32) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_banding_repro".to_owned());

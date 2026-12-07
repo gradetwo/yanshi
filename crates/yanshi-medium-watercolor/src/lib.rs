@@ -211,7 +211,6 @@ mod tests {
     use super::*;
 
     /// 第 1440 轮审计：`unit_interval` 必须是**良态**的 0..=1 ✓。
-    /// 变异（去掉 `as u32` 掩码）⇒ u64 直接 `as f32` 冲到 ~4.3e9 ⇒ 本测试红 ✓。
     #[test]
     fn unit_interval_stays_in_zero_one() {
         let mut state = 0x1234_5678_9abc_def0_u64;
@@ -225,8 +224,6 @@ mod tests {
     }
 
     /// 角度是**圆上的坐标**：`-0.001` 与 `-0.001 + τ` 是同一条射线 ⇒ 扰动必须相同 ✓。
-    /// 修复前负角不折回 0..τ（且 `× 1000 as u64` 把负值**饱和成 0** ⇒ 整个左半边
-    /// 共用一个桶 ✗），等价格线给出不同扰动 ⇒ 本测试红 ✓。
     #[test]
     fn edge_wobble_is_periodic_in_angle() {
         let tau = core::f32::consts::TAU;
@@ -242,7 +239,6 @@ mod tests {
     }
 
     /// `edge_wobble` 的输出范围 ✓（0..=1 ⇒ 调用方乘 0.28 加 0.72 落在 0.72..=1.0 ✓）。
-    /// 与上面两条不同，这条**修复前也能过** ⇒ 只当哨兵，不充数 ✓。
     #[test]
     fn edge_wobble_output_bounded() {
         for seed in 0..32_u64 {

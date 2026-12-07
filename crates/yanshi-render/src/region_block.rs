@@ -28,7 +28,6 @@ pub struct BlockKey {
     /// 区域宽（设计 §8.4 的 `size` ✓ —— 在"方形小块"的用法里宽高相等 ✓）。
     pub w: u32,
     /// 区域高 ✓ —— **区域级用法必须有它** ✗：请求的 bbox 会被裁剪到画布内 ✓，
-    /// 只按宽做键会让"被裁剪过的请求"与"存进去的那份"**永不匹配** ✗（我第一版就是这么写的 ✗）。
     pub h: u32,
     /// **期 4 `lod`**：取样档位（0 = 全分辨率）。键的 `w`/`h` 是**该档位的输出像素数**
     /// （`ceil(请求宽 / 2^lod)`），不是文档像素——否则 `lod: 1` 的 50×50 与
@@ -36,12 +35,7 @@ pub struct BlockKey {
     /// 也不能串）。判据：同 `(region, lod, fingerprint)` 二次导出命中。
     pub lod: u32,
     /// **★★★ 第 247 轮：**这块字节是**哪个图层范围**渲出来的 ✗ ★★★**
-    ///   ＋ **∴ 为什么必须进键 ✗**（**`render_region_raw_layer` 的注释写着 ✓）**：
-    ///     **∴ 只画一层 ⇒ **像素与整幅合成不同**✗
     ///       ＋ **∴ 若**与整幅共用一个键**✗ ⇒ **∴ 命中时会把**别的图层的像素**当成这一层的返回** ✓
-    ///         ⇒ **∴ 那正是"**缓存键少了一个维度**"的经典 bug ✗ 而且**只在命中时发作** ✓ ★★
-    ///   ＋ **∴ 取值 ✗**：**`0` ＝ **全幅合成**（**含 `active_layer` 切点那条 ✓ —— 它只改
-    ///     "**重算哪些**"✗ **不改像素 ✓）｜**非 0 ＝ **某一层 id 的稳定哈希**（`layer_scope()` ✓）★
     pub scope: u64,
 }
 
@@ -69,8 +63,6 @@ impl BlockKey {
 
     /// **把键限定到「只渲染某一层」**✗ ★（**第 247 轮 ✓）
     ///
-    /// **∴ 用法 ✗**：`BlockKey::from_bbox(..).with_scope(BlockKey::layer_scope(id))` ✓
-    /// **∴ 而**全幅那条**不要调它**✗（**`scope` 保持 0 ✓）★
     #[must_use]
     pub fn with_scope(mut self, scope: u64) -> Self {
         self.scope = scope;
@@ -79,8 +71,6 @@ impl BlockKey {
 
     /// **图层 id ⇒ 稳定的 scope 值 ✗**（**FNV-1a 64 ✓，与 `content_hash` 同一套常数 ✓）
     ///
-    /// **∴ 为什么必须是稳定哈希 ✗**：**跨进程／跨重启**都要**同 id ⇒ 同值**✗
-    ///   ⇒ **∴ 不能用 `DefaultHasher`**（**它**每次运行可能不同**✓）★
     /// **∴ 且**绝不允许返回 `0`**✗（**那是"全幅"的保留值 ✓）⇒ **∴ 撞上 0 就换成 1** ✓ ★★
     #[must_use]
     pub fn layer_scope(layer_id: &str) -> u64 {
@@ -129,7 +119,6 @@ pub struct RegionBlockStats {
 
 /// **区域字节缓存** ✓（容量按块数计 ✓；`version_atom` 变了即视为失效 ✓）。
 ///
-/// **★ 字节上限（RSS 修复 paint-rss，2026-10-26）★**：只按块数封顶是漏洞——
 /// 全幅块 4K 是 33MB、8K 是 132MB，16 块可达 528MB。现为**块数 + 字节双上限**
 /// （缺省 `DEFAULT_MAX_BYTES = 64 MiB`）：超字节时按版本最旧淘汰；单块本身超
 /// 预算时仍保留这一块（与 `BufferPool` 的"至少保留一张"同理——缓存"有"比"全无"
@@ -152,7 +141,6 @@ pub const DEFAULT_REGION_BLOCK_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 impl RegionBlockCache {
     /// 新建 ✓（`capacity` 是**块数**上限 ✓，至少 1 ✓；字节上限取缺省
-    /// [`DEFAULT_REGION_BLOCK_MAX_BYTES`] ✓）。
     pub fn new(capacity: usize) -> Self {
         Self::new_with_byte_budget(capacity, DEFAULT_REGION_BLOCK_MAX_BYTES)
     }
@@ -179,7 +167,6 @@ impl RegionBlockCache {
     }
 
     /// 当前所有块的字节之和 ✓（C2 预算闸的估算口径之一，见
-    /// `Document::renderer_retained_bytes` ✓）。
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -190,7 +177,6 @@ impl RegionBlockCache {
     }
 
     /// 取一块 ✓：**版本必须完全一致** ✓，否则视为未命中 ✓
-    ///（版本不同 ⇒ 文档变过 ⇒ 缓存里的字节可能过期 ✗ —— 宁可重算 ✓，绝不给旧像素 ✗）。
     pub fn get(&mut self, key: BlockKey, version: u64) -> Option<&RegionBlock> {
         if let Ok(path) = std::env::var("YANSHI_REGION_PROBE") {
             use std::io::Write;
@@ -232,7 +218,6 @@ impl RegionBlockCache {
     }
 
     /// 淘汰版本锚最旧的一块（确定性：并列时按键序 ✓，不用 HashMap 的随机序 ✗）。
-    /// `except` 指定的键不参与（`put` 的字节淘汰不能把刚放进的块自己汰掉 ✓）。
     /// 返回是否真淘汰了一块。
     fn evict_oldest(&mut self, except: Option<BlockKey>) -> bool {
         let victim = self
@@ -258,7 +243,6 @@ impl RegionBlockCache {
     }
 
     /// 放一块 ✓（超容量时按**版本最旧**淘汰 ✓；超字节上限时同样淘汰，
-    /// 直到字节达标或只剩刚放进的这一块 ✓）。
     pub fn put(&mut self, block: RegionBlock) {
         if let Ok(path) = std::env::var("YANSHI_REGION_PROBE") {
             use std::io::Write;
@@ -324,16 +308,9 @@ pub fn content_hash(bytes: &[u8]) -> String {
 }
 
 /// **★ 区域指纹 ✓ ★**（第 465 轮 ✓，#1 第一期重构为每层子哈希结构）：
-/// **把"影响像素的东西"全进哈希 ✓**，用它**代替裸 `head_seq`** ✗。
-///
-/// **为什么** ✗（外部黑盒报告 2026-10-09 ✓）：**子区域重复渲染 531 → 426 → 347 ms（~1.5× ✗）**
-/// 而**全文档**有 ~350× ✓ —— **∴ 根因**是**本缓存的 `version` 用了**裸 `head_seq()`**✗**
-/// ⇒ **∴ 序号一变（**哪怕只改**最上面那层**✓**）⇒ **该块立即失效 ⇒ 每次重渲 ✗** ✓。
 ///
 /// **结构（#1 第一期）**：文档指纹＝色彩空间＋底色＋各层子哈希（按层 id 排序组合）
 /// ＋选区集合（Debug 串排序后哈希）；每层子哈希＝层参数＋蒙版结构化指纹＋
-/// 该层各对象的小元组（按对象 id 排序）。**只改 B 层 ⇒ A 层子哈希不变**
-/// （由 [`layer_fingerprint`] 单独可验），文档指纹仍变 ⇒ 旧块不命中。
 ///
 /// **相对旧函数的两处有意差异**（哈希值本身会变，但区域缓存只在内存内用，
 /// 旧条目顶多一次未命中，不涉及落盘兼容）：
@@ -343,7 +320,6 @@ pub fn content_hash(bytes: &[u8]) -> String {
 ///   要消的那一笔。**等价性口径**：旧函数能检出的变化（内容、重排、层参数、
 ///   蒙版、选区、底色）新函数全能检出，见本模块测试。
 /// * 补上 `transform.pivot`：旧函数只哈希矩阵，而 `transform_primitive` 会把
-///   枢轴折进矩阵 ⇒ 只改枢轴时旧指纹漏检（画面会变、缓存却命中旧块），
 ///   新函数检出（属正确性收紧）。
 ///
 /// **诚实限定**：纯函数形态下没有可信的层变化信号（`Layer.updated_by` 只在
@@ -356,7 +332,6 @@ pub fn content_hash(bytes: &[u8]) -> String {
 /// 层参数与旧函数同一集合：`id`、`updated_by`、`blend_mode`、`opacity`、
 /// `visible`、`clipping_mask`、`mask_id`、蒙版结构化指纹（`state.masks`）。
 /// 每对象贡献＝`(id, z_index, current_version, transform 矩阵＋枢轴位表示)`：
-/// `z_index` 必须在内（重排只改 `z`、不走 supersede ⇒ 版本不变，Y-08 期 4
 /// R10 的教训）；`data` 不在内（版本已覆盖，见上）。
 pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core::Layer) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -392,12 +367,7 @@ pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core
 }
 
 /// **文档指纹**：色彩空间＋底色＋各层子哈希（按层 id 排序）＋选区集合。
-/// **★ 必须覆盖**全部层** ✓ ★**（第 474 轮 **C4 判据当场抓住 ✓**）：
-/// **∴ 我曾让这里**排除最上层**✗（**为了让"只改当前层"命中 ✓**）⇒ **∴ 而 `region_cache` 存的是
 /// **整块渲染结果**（**含所有层 ✓**）⇒ **∴ 排除上层 ⇒ 改上层后**返回旧块 ✗ ⇒ **＝ 撒谎 ✓**
-///（**实测**：`h3 == h4` ✗ —— **改最上层后 `raw_url` 哈希没变 ✓**）。
-/// **∴ 正解** ✓：**块指纹**必须覆盖全部层 ✓**；**要"只重画当前层" ⇒ **应当把 **below 缓存
-/// 接进块渲染 ✓**（**分段复用 ✓**），**而**不是**让块指纹忽略上层 ✗**。
 pub fn region_fingerprint(state: &yanshi_core::DocumentState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -488,7 +458,6 @@ mod tests {
     }
 
     /// **只改 `z_index`，指纹必须变（Y-08 期 4，R10）**：重排只改 z，
-    /// 不走 supersede ⇒ `current_version` 不变 ⇒ 旧指纹会把重排后的
     /// 渲染当成缓存命中，发旧像素（"排了但画面不动"）。
     #[test]
     fn fingerprint_changes_when_only_z_index_changes() {
@@ -556,7 +525,6 @@ mod tests {
     }
 
     /// **只改底色，指纹必须变（`rebackground`）**：底色是复合基底 ⇒ 改它不改
-    /// 指纹 ⇒ 区域字节缓存命中旧底色的块 ⇒ 「改了底色画面却不动」。
     /// （本工具集成测试当场抓住：改底色后中心像素仍是白 ✗。）
     #[test]
     fn fingerprint_changes_when_only_background_changes() {
@@ -608,7 +576,6 @@ mod tests {
 
     /// **RSS 修复 paint-rss：字节上限淘汰最旧的块，且 `bytes()` 与内容一致**。
     ///
-    /// 变异：去掉 `put` 末尾的字节淘汰循环 ⇒ 第三块放进后 `bytes()` 仍是 3 MiB ⇒ 红。
     #[test]
     fn byte_budget_evicts_the_oldest_block() {
         // 预算 2 MiB；每块 1 MiB（512×512×4 B）。
@@ -766,7 +733,6 @@ mod tests {
     }
 
     /// **只改枢轴指纹必须变**（#1 第一期收紧旧缺口）：旧函数只哈希矩阵，
-    /// 而 `transform_primitive` 会把枢轴折进矩阵 ⇒ 只改枢轴时旧指纹漏检。
     #[test]
     fn fingerprint_detects_pivot_only_change() {
         let mut state = tb_state();

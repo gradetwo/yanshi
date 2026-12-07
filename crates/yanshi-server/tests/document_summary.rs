@@ -12,7 +12,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 821 轮；`/tmp` 是 1.9 GB tmpfs ✓）
-/// **⇒ 守卫绑 `root`（已经 `push` 过子目录 ✓）**，绑的是**子目录**而不是 `/tmp` 本身 ✓。
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -30,7 +29,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
 }
 
 /// **删除之后两个口径必须一致** ✓ —— 这正是子 agent 的复现路径 ✓：
-/// 建若干图层与对象 ⇒ 删掉一部分 ⇒ 同时读 `get_document` 与 `list_*` ✓。
 #[test]
 fn the_document_summary_counts_live_entities_only() {
     let mut workspace = workspace();
@@ -139,12 +137,6 @@ fn the_document_summary_counts_live_entities_only() {
 
 /// **关掉的文档也必须报出真实计数** ✓（回归测试 ✓ —— 修复前这里恒为 0 ✓）。
 ///
-/// **这条测试的来历值得写下来** ✓：列表接口对**未打开的文档**曾经**写死 `layers: 0, objects: 0`** ✗
-///（因为计数原本只从内存里的态读 ✓）。后果很实在 ✗：我按列表里的"对象数 = 0"挑选要清理的空文档 ✓
-/// ⇒ 把有 **56** 个对象的水彩示例与有 **260** 个对象的笔刷示例当成空文档清掉了 ✗
-///（我当时的另一个测量 `get_document` 明明说有 56 ✓ —— **两个来源矛盾时我没有先对账就动手** ✗；
-/// 幸好用的是**移动到备份**而不是删除 ✓，已全部恢复 ✓）。
-/// 现在两条路径用**同一套折叠** ✓ ⇒ 口径一致 ✓，不会再出现"一个说有、一个说 0" ✓。
 #[test]
 fn closed_documents_report_their_real_counts() {
     let mut root = std::env::temp_dir();
@@ -207,11 +199,6 @@ fn closed_documents_report_their_real_counts() {
 
 /// **三条路的计数必须是同一个数** ✓（打开中 / 关闭后 / `get_document` ✓）。
 ///
-/// **这条用例的来历** ✓：用户报告"示例打开都是空白" ✓，我去量 `default` 文档 ✓，
-/// 发现**同一瞬间**列表说"241 个对象" ✗、而 `list_objects` 说"0 个" ✓ ——
-/// 根因是列表对**已打开**的文档直接数 `state.objects.len()` ✓（**含墓碑** ✗），
-/// 而我上一轮只修了**未打开**那一路 ✓ ⇒ 两条路又不一致 ✓。
-/// **教训** ✓：同一个事实只应有一处算法 ✓；"两处各算一遍"迟早会分叉 ✓。
 #[test]
 fn list_and_summary_agree_on_live_counts_for_open_and_closed_documents() {
     let mut root = std::env::temp_dir();

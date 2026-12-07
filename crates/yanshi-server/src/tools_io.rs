@@ -240,29 +240,6 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
 
 /// **`export_png`** ✓ —— 把整幅（或指定区域）渲染成 PNG **落盘** ✓。
 ///
-/// **为什么需要它** ✓（真实用户报的 §P2-6 ✓）：`render_region` 的 `include_image` **上限 512px** ✗
-///（`preview.width <= 512 && preview.height <= 512` ✓），超了只回一个 `yanshi://blob/...` ✗
-/// —— 那是**伪协议** ✓，进程外**取不到** ✗（用户原话 ✓）。
-/// ⇒ agent 既不能抠 base64 ✓、也拿不到文件 ✓ —— 导出这一步**实际上没有出口** ✗。
-///
-/// **零件其实都齐** ✓，缺的只是把它们接起来 ✓：
-/// `render_region_raw` ✓（取像素 ✓）＋ `yanshi_core::resample::resample_rgba` ✓（缩放 ✓）
-/// ＋ `yanshi_render::png::encode_png` ✓（`flate2`＋`zlib-rs` ✓）。
-///
-/// **语义** ✓：`mutating: false` ✓ —— 它**不改文档** ✓；但**它会写文件** ✓
-/// ⇒ 这一点写进了 tools.md ✓，不假装它"只是读" ✗。
-/// **`export_book_pngs`** ✓：把多个文档**按顺序**各导出一页 PNG ✓（外部复测 `QX-G02` ✓）。
-///
-/// **为什么先做 PNG 序列、不直接做 PDF** ✗（第 426 轮的决定 ✓）：
-/// PDF 要新依赖（`printpdf` 或手写嵌入器 ✓），而「多页」这件事的**判据**只要
-/// 「**文件数 = 文档数** ＋ **命名有序** ＋ **每页尺寸 = 文档尺寸**」✓ ⇒
-/// **∴ 它**零依赖、可先判 ✓ ⇒ **∴ 而** PDF **由**这串 PNG **拼**出来 ✓。
-///
-/// **顺序就是页序** ✓：`doc_ids` 的**下标**决定文件名（`p00`／`p01`… ✓），不排序 ✗
-/// ⇒ **∴ 于是**调用方**能**用数组表达「封面 → 第 1 页 → …」✓。
-///
-/// **每页用**该文档自己的**全幅** ✓（不是调用方 `ctx.doc_id` 的尺寸 ✗）⇒
-/// **∴ 所以**不同尺寸的页面**各自**原尺寸导出 ✓（书页可以不一致 ✓）。
 pub(super) fn write_export_book_pngs(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let doc_ids: Vec<String> = match args.get("doc_ids").and_then(Value::as_array) {
         Some(list) => list
@@ -563,9 +540,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
 }
 
 /// XML 文本转义（`<text>` 内容与属性值共用 ✓）：`& < > " '` 都转义、控制字符
-/// （`\t\n\r` 之外）直接去掉（SVG 里它们是非法的 ✓）。
-/// **∴ 没有现成 helper** ✓（**全仓搜过**：`tools_io` 与 `svg` 里都没有转义函数 ✓）⇒
-/// **新写一个**（**带单测** ✓）。
 fn xml_escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -601,7 +575,6 @@ struct TextProvenance {
     /// 子集 blob 哈希（`sha256:<hex>` ✓；`None` ⇒ 无子集、回退位图 ✓）。
     subset_blob: Option<String>,
     /// draw 时记下的回退原因（`font_license_unknown`／`subset_too_large`／
-    /// `font_unavailable` ✓；`None` ⇒ 未回退 ✓）。
     fallback_reason: Option<String>,
 }
 
@@ -616,7 +589,6 @@ enum TextProvenanceState {
 }
 
 /// 读 `object.data["text_provenance"]`（get-with-default ✓：缺字段 ⇒ `Broken`，
-/// 不 panic、不静默 ✓）。
 fn classify_text_provenance(data: &Value) -> TextProvenanceState {
     use TextProvenanceState::{Absent, Broken, Usable};
     let Some(prov) = data.get("text_provenance") else {
@@ -681,7 +653,6 @@ fn classify_text_provenance(data: &Value) -> TextProvenanceState {
 }
 
 /// 子集 blob 哈希 ⇒ `@font-face` 的族名（`Yanshi-<sha8>` ✓）。
-/// **∴ 哈希格式不对 ⇒ `None`** ✓（**∴ 调用方回退位图** ✓，不 panic ✓）。
 fn subset_family_name(subset_blob: &str) -> Option<String> {
     let hex = subset_blob.strip_prefix("sha256:")?;
     if hex.len() < 8 || !hex.chars().take(8).all(|c| c.is_ascii_hexdigit()) {
@@ -691,7 +662,6 @@ fn subset_family_name(subset_blob: &str) -> Option<String> {
 }
 
 /// `@font-face` 定义（包进 `<style>` 再进 `<defs>` ✓——`@font-face` 裸放在 `<defs>`
-/// 里是无效的 ✓，必须包 `<style>` ✓）。
 fn font_face_def(family: &str, subset_base64: &str) -> String {
     format!(
         "<style>@font-face{{font-family:\"{family}\";src:url(data:font/ttf;base64,{subset_base64}) format('truetype');}}</style>"
@@ -938,11 +908,8 @@ struct SvgCounts {
     /// `flatten_opacity` 下压平成功的形状数（2026-10-21 Q1 ✓）。
     shapes_flattened: u32,
     /// backdrop 异质（通道跨度 > 4/255）⇒ 拒绝单色压平、回退位图的对象数
-    /// （笔触+形状合计 ✓；理由另见 `raster_reasons` 的
-    /// `flatten_heterogeneous_backdrop` ✓）。
     flatten_heterogeneous_raster: u32,
     /// 想压平但资格不成立（图层组非 plain／backdrop 不可信／取不到）的
-    /// 对象数 ⇒ 保留 `fill-opacity` 形式发出、**不**用近似色静默糊 ✓。
     flatten_skipped: u32,
     /// **半透明描边压不了**（描边骑在边缘上 ⇒ 两个 backdrop ⇒ 压成单色必错一半 ⇒ 不压、只计数）
     flatten_stroke_skipped: u32,
@@ -957,9 +924,7 @@ impl SvgCounts {
 
 /// 把一段已渲染的 RGBA8 裁到 alpha 非零的紧凑包围盒、编码成一个 [`SvgNode::Image`]。
 ///
-/// 区域原点 `(rx, ry)` 是这段像素在文档坐标里的左上角 ✓。
 /// 整段全透明 ⇒ 返回 `None`（调用方已按对象计数，不会静默丢内容：
-/// 全透明段本来就没有可见内容 ✓）。
 fn svg_image_node(rx: i64, ry: i64, w: u32, h: u32, rgba: &[u8]) -> Option<SvgNode> {
     let (w_us, h_us) = (w as usize, h as usize);
     if rgba.len() < w_us * h_us * 4 {
@@ -1002,7 +967,6 @@ fn svg_image_node(rx: i64, ry: i64, w: u32, h: u32, rgba: &[u8]) -> Option<SvgNo
 /// sRGB 字节像素的 source-over（在 linear 空间合成、再编码回字节 ✓）。
 ///
 /// `fg`/`bg` 都是直通（非预乘）RGBA8；返回值同格式。引擎在 linear f32
-/// 里合成 ⇒ 这里除了每步的 u8 量化（≤1/255）外与引擎同式 ✓。
 fn srgb_over_px(fg: [u8; 4], bg: [u8; 4]) -> [u8; 4] {
     let fa = f32::from(fg[3]) / 255.0;
     let ba = f32::from(bg[3]) / 255.0;
@@ -1024,7 +988,6 @@ fn srgb_over_px(fg: [u8; 4], bg: [u8; 4]) -> [u8; 4] {
 }
 
 /// 把一块图层本地像素（透明底 RGBA8、原点在文档坐标 `origin` ✓）以
-/// `opacity` 盖到整幅 backdrop 上（`export_svg` 的 below 追踪用 ✓）。
 fn composite_layer_into_below(
     below: &mut [[u8; 4]],
     canvas: (usize, usize),
@@ -1072,10 +1035,8 @@ enum BackdropAssessment {
 /// 取某个压平候选**下方**的真实 backdrop 并判均质 ✓。
 ///
 /// 做法：把候选之前的同层对象（`prior`）在 `region` 内做一次子集渲染
-/// （生产渲染器 ⇒ 含橡皮/混合/实例的真实前缀、不是近似 ✗），逐支撑像素
 /// 与已追踪的下层合成结果 `below` 做 over，再统计通道跨度与 linear 均值。
 /// 跨度按**合成后**的 sRGB 字节算：≤ 4 视为均质（压平误差 ≤ ~2 通道、
-/// 与引擎的 AA 边缘误差同量级 ✓）。
 #[allow(clippy::too_many_arguments)]
 fn assess_backdrop(
     ctx: &mut ToolContext<'_>,
@@ -1138,19 +1099,10 @@ fn assess_backdrop(
 
 /// **`export_svg`** ✓ —— 把文档导出成**矢量 + 位图混合 SVG** 落盘 ✓。
 ///
-/// 路线乙（专家咨询定版 ✓）：通用光栅笔触走算法转矢量
-/// （`yanshi_render::svg`：包络线/alpha 场轮廓 → RDP + Schneider 拟合 ✓）；
 /// 转不动的内容（纹理/介质/软边/调整/液化等）按**紧凑包围盒 PNG** 回退，
-/// 以原 z 序嵌回 ⇒ 同层其余笔仍是可编辑矢量 ✓。
-/// 图层混合不可映射（add/subtract）或带蒙版/剪贴的图层整层回退 ✓。
-/// 橡皮（硬边）走 SVG mask、不整层栅格化 ✓。
 ///
 /// **账目**：每笔/每层的去向都在返回值里计数（`strokes_vector` /
-/// `strokes_raster` + `raster_reasons` / `layers_rasterized` …）⇒
-/// 「导出了但少东西」永远有数字可查、不静默 ✓。
 /// **矢量图层**（路线甲 Phase 2）的笔触走原生直出（`vector::export_stroke_native`：
-/// 解析包络、无光栅化中间步），单列 `strokes_vector_native` 与事后转矢量分开记账 ✓。
-/// `validate: true` 时逐笔跑边缘容忍度量验收，不过线的自动回退位图 ✓。
 pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_render::svg as svgx;
     let path = guarded_output_path(&require_str(args, "path")?)?;

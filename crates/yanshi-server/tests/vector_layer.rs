@@ -265,7 +265,6 @@ fn vector_layer_end_to_end() {
 }
 
 /// 对照组：**raster** 图层的笔在 export_svg 里仍走事后转换
-/// （`strokes_vector`），原生直出计数恒 0 —— 两个计数口径不许串 ✓。
 #[test]
 fn raster_layer_strokes_stay_on_the_posthoc_route() {
     let doc = "doc_raster_contrast";

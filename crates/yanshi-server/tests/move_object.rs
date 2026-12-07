@@ -104,11 +104,7 @@ fn move_object_shifts_rendered_pixels_and_bbox() {
 }
 
 /// **移动后旧位置必须被失效并重绘** ✓ —— 用户实测：移动对象后画布**旧位置不刷新** ✗
-/// （留下残影 ✓），而缩略图（整幅重绘 ✓）正常 ✓。
 ///
-/// 根因：脏区规划只用**新状态**的包围盒 ✗（`dirty_for_object` ✓），
-/// 移动时旧位置从未进入失效集合 ✓。本用例直接断言**旧位置的像素变回背景** ✓，
-/// 这类"只看对象属性、不看旧像素"的断言缺口 ✓ 正是 bug 溜过去的原因 ✓。
 #[test]
 fn moving_an_object_clears_the_pixels_it_left_behind() {
     let mut workspace = workspace();
@@ -170,10 +166,7 @@ fn moving_an_object_clears_the_pixels_it_left_behind() {
 }
 
 /// **`delta` 是增量、`transform` 是绝对值** ✓ —— 子 agent 报的 #6：
-/// `delta{dx:30}` → 130 ✓，再 `delta{dx:10}` → **110** ✗（期望 **140** ✓，前面那一步被丢掉了 ✓）。
 ///
-/// 两者的名字本就说明语义 ✓：`delta` = 增移 ✓ ⇒ 与对象**当前**变换复合 ✓（这只能在折叠层做 ✓，
-/// 因为只有它知道当前状态 ✓）；`transform` = 绝对 ✓ ⇒ 直接赋值 ✓。
 #[test]
 fn successive_deltas_compose_instead_of_replacing() {
     let mut workspace = workspace();
@@ -247,7 +240,6 @@ fn successive_deltas_compose_instead_of_replacing() {
 
 /// **对象必须能回到原点** ✓ —— 子 agent 报的 #7：
 /// `move_object {delta:{0,0}}` / 单位矩阵都返回 ok 却**不改包围盒** ✗
-/// （折叠层用 `if !transform.is_identity()` 把单位变换丢掉了 ✓）。
 #[test]
 fn an_identity_transform_returns_the_object_to_the_origin() {
     let mut workspace = workspace();

@@ -60,7 +60,6 @@ struct CalImage {
     /// 画布（rawpy `sizes` 宽高，未换轴；探针口径——`drive.native_dims` 的
     /// `raw.sizes` + flip 换轴。rawler 的 `decode_bytes` 帧尺寸与 rawpy
     /// `sizes` 在多数图上一致，唯 beamcreek 差 24px（6024 vs 6048），
-    /// 画布不同 ⇒ 降采样网格错位 ⇒ 暗图带计数差 0.55%（实测），故画布
     /// 必须用探针口径，不能用帧尺寸。方向换轴（5–8）运行时按
     /// `decode_bytes` 的 orientation 做，与探针的 flip 换轴同义。
     /// 注意：`raw_dims.py` 量的不是 `sizes`（它是另一口径），不许用它。）

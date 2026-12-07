@@ -26,17 +26,6 @@ fn run(command: &str, args: &[&str]) -> Option<String> {
 
 /// **算 `assets/` 的内容指纹** ✓（第 408 轮 ✓；**零依赖 ✓，只用 `std` ✓）。
 ///
-/// **∴ 为什么需要它 ✗**：**SW 的缓存名是** `yanshi-shell-<BUILD_ID>`** ✓
-///   ⇒ **∴ 而 `BUILD_ID` **原来只有 commit** ✓
-///     ⇒ **∴ 于是**：**同一个 commit 内改资产**（**`viewer-app.js`／`brush-local.js`／
-///       `service-worker.js` ✓）**不会换缓存名** ✓
-///       ⇒ **∴ 浏览器**继续用**旧外壳**✗ ⇒ **∴ 改了代码却看不出变化** ✓ ★**** ✓✓
-///
-/// **∴ 做法 ✗**：**递归**列出 `assets/` 下的文件**✗
-///   ⇒ **∴ 按**相对路径**排序**（**∴ 保证**顺序稳定 ✓）
-///     ⇒ **∴ 把**路径 ＋ 长度 ＋ 内容**喂进 `DefaultHasher`** ✓
-///       ⇒ **∴ 输出** 8 位十六进制** ✓ ★**** ✓✓
-///   **∴ 任何**内容变化**都会**改变它** ✓ ⇒ **∴ 缓存名**随之改变** ✓
 fn assets_fingerprint(dir: &str) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};

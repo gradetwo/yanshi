@@ -15,7 +15,6 @@ use yanshi_server::persist::FileStore;
 use yanshi_server::{Document, DocumentSettings, Workspace};
 
 /// **跑完即删临时目录／文件** ✓（第 820 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// **⇒ 绑的必须是**子目录或文件**，**绝不**是 `std::env::temp_dir()` 本身 ✓（那会删掉整个 `/tmp` ✗）。
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -68,7 +67,6 @@ fn atoms_read_on_open_equals_the_whole_log_without_a_snapshot() {
 }
 
 /// **`load_atoms_since` 本身的行为** ✓（待办 ① 的"尾巴"就是靠它 ✓）：
-/// 只收 `seq > since` 的那些 ✓ ⇒ `since = 0` 时与 `load_atoms` **等价** ✓。
 #[test]
 fn load_atoms_since_returns_only_the_tail() {
     let root = temp_root("since7");
@@ -101,7 +99,6 @@ fn load_atoms_since_returns_only_the_tail() {
 }
 
 /// **待办 ① 第②步（落盘）** ✓：`FileStore::save_snapshot` 真写盘 ✓、**幂等** ✓、
-/// 而且**读回来能过程序自己的 CRC 校验** ✓（`Snapshot::verify` ✓）。
 #[test]
 fn save_snapshot_is_idempotent_and_lands_on_disk() {
     let root = temp_root("snapw");
@@ -149,9 +146,6 @@ fn save_snapshot_is_idempotent_and_lands_on_disk() {
 
 /// **待办 ① 第②′步（行为）** ✓：**显式产出快照之后再提交一次** ⇒ 盘上**必须出现**快照文件 ✓。
 ///
-/// 这一条正是 §49 之补十 那个缺口的补丁 ✓ —— 端到端探针显示"建文档 ＋ 一颗原子"时
-/// **没有快照文件** ✓，那是因为**根本没有快照被产出** ✓（策略要 1000 颗原子 ✓）；
-/// 本测试**显式**产出 ✓（`snapshot_now` ✓）⇒ 提交时钩子**必须**把它写到盘上 ✓。
 #[test]
 fn a_commit_after_a_snapshot_writes_it_to_disk() {
     let root = temp_root("snapcommit");
@@ -199,19 +193,8 @@ fn a_commit_after_a_snapshot_writes_it_to_disk() {
 }
 
 /// **待办 ① 第③步（最强的一条）** ✓：**"快照 ＋ 尾巴"开出来的文档，
-/// 必须与"从头折"开出来的文档**逐字段一致** ✓** —— 不然快照就是**错的加速** ✗。
 ///
-/// 这也是"**先折后装**"（§49 之补十二 ✓）与"**别忘重建渲染器**"（1×1 网格那个坑 ✗）的守卫 ✓。
-/// **★ 曾经红过（2026-10-15 ✓）：它测出了一个真缺陷 ✗，现已修 ✓ ★**
-///
-/// **当时红在哪** ✓：`fast.log().head_seq()` 是 **0** ✗（快路的 `AtomLog` 里**只有尾巴** ✓ ⇒
-/// 而 `snapshot_now` 是在 **HEAD** 处打的 ✓ ⇒ 尾巴**是空的** ✗）
-/// —— 更要紧的是 **`next_seq` 退成 1** ✗ ⇒ 下一次提交会**重用 `seq`** ✗（**真危险** ✗）。
-/// **修法** ✓：`AtomLog::with_base_seq(seq_at, tail)` ✓（§49 之补十四 ✓）。
-/// **断言改成"要紧的两件"** ✓（**不是**为迁就实现而放宽 ✗，而是原先**断言错了重点** ✗✓）：
-///   ① **状态逐字段一致** ✓；② **之后提交的那颗 `seq` 恰为 `seq_at + 1`** ✓（**不撞** ✓）。
 /// **`head_seq()` 对空尾巴仍返回 0** ✗ —— **已知瑕疵** ✓（修它要动 **128 个调用方** ✗ ⇒ 单独一笔 ✓）
-/// ⇒ 所以这里**故意不再断言它** ✓，并留一行 `let _ = slow_head;` 说明原因 ✓。
 #[test]
 fn fast_open_matches_a_full_open() {
     let root = temp_root("fastopen");
@@ -283,8 +266,6 @@ fn fast_open_matches_a_full_open() {
 
 /// **待办 ① 第③″-a 步** ✓：`load_latest_snapshot` —— "**有就用、没有／坏了就算了**" ✓。
 ///
-/// **它把的是加载路径的**正确性关** ✗：坏快照**绝不能**让文档打不开 ✓
-/// ⇒ 所以它**必须** `verify()`（CRC ✓）⇒ 校验不过一律 `None` ✓（调用处随即回退全量读 ✓）。
 #[test]
 fn load_latest_snapshot_returns_the_newest_one() {
     let root = temp_root("latest");
@@ -334,7 +315,6 @@ fn load_latest_snapshot_returns_the_newest_one() {
 
 /// **★ 待办 ① 的收官判据（第 2 段）★** ✓：**有快照时，打开文档读入的原子数必须变少** ✓。
 ///
-/// 这是"**用户要的那件事**" ✓：前面每一步各自有判据 ✓，本条断言它们**合起来真的省了读取量** ✓。
 #[test]
 fn opening_with_a_snapshot_reads_less() {
     let root = temp_root("shrinks");

@@ -40,7 +40,6 @@ fn make_workspace() -> Workspace {
 }
 
 /// **档位恒等式**（与实现同一阈值定义：<50% low、<75% moderate、<100% high、≥100% critical）——
-/// 断的是“回执档位与回执 RSS + 回执限额三者自洽”，不是单点抄值 ✓。
 fn expected_level(rss_mb: u64, limit_mb: u64) -> &'static str {
     let ratio_x100 = rss_mb as u128 * 100 / limit_mb as u128;
     if ratio_x100 >= 100 {
