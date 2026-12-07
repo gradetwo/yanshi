@@ -1040,7 +1040,6 @@ pub fn stamp_samples_from(
     if has_pixels
         && brush.blend_mode == BlendMode::Normal
         && !brush.pressure_size
-        && step == 1
         && dab_cache_enabled()
     {
         let bw = buffer.width() as i64;
@@ -1051,6 +1050,8 @@ pub fn stamp_samples_from(
         let cb = color[2];
         let ca = color[3];
         let pixels = buffer.pixels_mut();
+        let use_phase_slots = radius >= SMALL_BRUSH_RADIUS;
+        let mut phase_slots: [Option<(Vec<f32>, usize, usize)>; 16] = Default::default();
         DAB_CACHE.with(|cell| {
             let mut cache = cell.borrow_mut();
             for (offset, (x, y, pressure)) in stamps.iter().enumerate() {
@@ -1073,33 +1074,82 @@ pub fn stamp_samples_from(
                 let y0 = (cy - radius).floor() as i64;
                 let x1 = (cx + radius).ceil() as i64;
                 let y1 = (cy + radius).ceil() as i64;
-                let lx0 = (x0 - origin_x).max(0);
-                let ly0 = (y0 - origin_y).max(0);
-                let lx1 = (x1 - origin_x).min(bw - 1);
-                let ly1 = (y1 - origin_y).min(bh - 1);
+                let (lx0, ly0, lx1, ly1) = if step == 1 {
+                    (
+                        (x0 - origin_x).max(0),
+                        (y0 - origin_y).max(0),
+                        (x1 - origin_x).min(bw - 1),
+                        (y1 - origin_y).min(bh - 1),
+                    )
+                } else {
+                    (
+                        crate::buffer::div_ceil_i64(x0 - origin_x, step).max(0),
+                        crate::buffer::div_ceil_i64(y0 - origin_y, step).max(0),
+                        (x1 - origin_x).div_euclid(step).min(bw - 1),
+                        (y1 - origin_y).div_euclid(step).min(bh - 1),
+                    )
+                };
                 if lx1 < lx0 || ly1 < ly0 {
                     continue;
                 }
                 let sub_x = (cx - radius) - x0 as f64;
                 let sub_y = (cy - radius) - y0 as f64;
-                let (mask, w, h) = cache.get_or_compute(radius, brush.hardness, sub_x, sub_y, *pressure as f32);
-                let w = *w as usize;
-                let h = *h as usize;
-                let ly_start = ly0.max(y0 - origin_y);
-                let ly_end = ly1.min(y0 + h as i64 - 1 - origin_y);
-                let lx_start = lx0.max(x0 - origin_x);
-                let lx_end = lx1.min(x0 + w as i64 - 1 - origin_x);
-                if ly_start > ly_end || lx_start > lx_end {
-                    continue;
-                }
-                let mx_start = (origin_x + lx_start - x0) as usize;
-                let count = (lx_end - lx_start + 1) as usize;
-                for ly in ly_start..=ly_end {
-                    let my = (origin_y + ly - y0) as usize;
-                    let mask_row = &mask[my * w + mx_start..my * w + mx_start + count];
-                    let dst_start = ((ly as usize) * bw_usize + (lx_start as usize)) * 4;
-                    let dst_row = &mut pixels[dst_start..dst_start + count * 4];
-                    crate::simd::blend_stroke_row(dst_row, mask_row, cr, cg, cb, ca);
+                let (mask_slice, w, h): (&[f32], usize, usize) = if use_phase_slots && !cache.pressure_mode {
+                    let sxq = ((sub_x * 4.0) as usize).min(3);
+                    let syq = ((sub_y * 4.0) as usize).min(3);
+                    let slot_idx = (sxq << 2) | syq;
+                    if phase_slots[slot_idx].is_none() {
+                        let (m, mw, mh) = cache.get_or_compute(radius, brush.hardness, sub_x, sub_y, *pressure as f32);
+                        phase_slots[slot_idx] = Some((m.clone(), *mw as usize, *mh as usize));
+                    }
+                    let (ref m, mw, mh) = phase_slots[slot_idx].as_ref().unwrap();
+                    (m.as_slice(), *mw, *mh)
+                } else {
+                    let (m, mw, mh) = cache.get_or_compute(radius, brush.hardness, sub_x, sub_y, *pressure as f32);
+                    (m.as_slice(), *mw as usize, *mh as usize)
+                };
+                if step == 1 {
+                    let ly_start = ly0.max(y0 - origin_y);
+                    let ly_end = ly1.min(y0 + h as i64 - 1 - origin_y);
+                    let lx_start = lx0.max(x0 - origin_x);
+                    let lx_end = lx1.min(x0 + w as i64 - 1 - origin_x);
+                    if ly_start > ly_end || lx_start > lx_end {
+                        continue;
+                    }
+                    let mx_start = (origin_x + lx_start - x0) as usize;
+                    let count = (lx_end - lx_start + 1) as usize;
+                    for ly in ly_start..=ly_end {
+                        let my = (origin_y + ly - y0) as usize;
+                        let mask_row = &mask_slice[my * w + mx_start..my * w + mx_start + count];
+                        let dst_start = ((ly as usize) * bw_usize + (lx_start as usize)) * 4;
+                        let dst_row = &mut pixels[dst_start..dst_start + count * 4];
+                        crate::simd::blend_stroke_row(dst_row, mask_row, cr, cg, cb, ca);
+                    }
+                } else {
+                    for ly in ly0..=ly1 {
+                        let my = origin_y + ly * step - y0;
+                        if my < 0 || my >= h as i64 {
+                            continue;
+                        }
+                        let row_off = (my as usize) * w;
+                        let dst_row_base = (ly as usize) * bw_usize;
+                        for lx in lx0..=lx1 {
+                            let mx = origin_x + lx * step - x0;
+                            if mx < 0 || mx >= w as i64 {
+                                continue;
+                            }
+                            let cov = mask_slice[row_off + (mx as usize)];
+                            if cov > 0.0 {
+                                let a = ca * cov;
+                                let inv = 1.0 - a;
+                                let idx = (dst_row_base + (lx as usize)) * 4;
+                                pixels[idx] = cr * a + pixels[idx] * inv;
+                                pixels[idx + 1] = cg * a + pixels[idx + 1] * inv;
+                                pixels[idx + 2] = cb * a + pixels[idx + 2] * inv;
+                                pixels[idx + 3] = a + pixels[idx + 3] * inv;
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -2549,15 +2599,19 @@ impl DabCache {
         self.note_pressure(pressure);
         if self.pressure_mode {
             self.pressure_bypasses += 1;
-            let mask = compute_dab_mask(radius, hardness, sub_x, sub_y);
-            self.scratch = Some(mask);
+            let entry = self.scratch.get_or_insert_with(|| (Vec::new(), 0, 0));
+            let (w, h) = compute_dab_mask_into(&mut entry.0, radius, hardness, sub_x, sub_y);
+            entry.1 = w;
+            entry.2 = h;
             return self.scratch.as_ref().unwrap();
         }
-        // Guard 1: 小笔刷直接计算，不走缓存。
+        // Guard 1: 小笔刷直接计算，复用 scratch 缓冲避免每 dab 堆分配。
         if radius < SMALL_BRUSH_RADIUS {
             self.bypasses += 1;
-            let mask = compute_dab_mask(radius, hardness, sub_x, sub_y);
-            self.scratch = Some(mask);
+            let entry = self.scratch.get_or_insert_with(|| (Vec::new(), 0, 0));
+            let (w, h) = compute_dab_mask_into(&mut entry.0, radius, hardness, sub_x, sub_y);
+            entry.1 = w;
+            entry.2 = h;
             return self.scratch.as_ref().unwrap();
         }
         let key: DabKey = (
@@ -2769,20 +2823,28 @@ fn stamp_mask_cached(
 }
 
 /// 计算单个印章的覆盖度掩膜（与 `for_each_covered_pixel` 的数学定义一致）。
-fn compute_dab_mask(radius: f64, hardness: f64, sub_x: f64, sub_y: f64) -> (Vec<f32>, u32, u32) {
+fn compute_dab_mask_into(
+    mask: &mut Vec<f32>,
+    radius: f64,
+    hardness: f64,
+    sub_x: f64,
+    sub_y: f64,
+) -> (u32, u32) {
     let hard_edge = radius * hardness.clamp(0.0, 1.0);
     let soft_span = (radius - hard_edge).max(1e-6);
     let radius_squared = radius * radius;
     let hard_edge_squared = hard_edge * hard_edge;
 
     let size = (radius * 2.0).ceil() as u32 + 2;
-    let mut mask = Vec::with_capacity((size * size) as usize);
+    mask.clear();
+    mask.reserve((size * size) as usize);
 
     for my in 0..size {
+        let dy = my as f64 - radius - sub_y + 0.5;
+        let dy2 = dy * dy;
         for mx in 0..size {
             let dx = mx as f64 - radius - sub_x + 0.5;
-            let dy = my as f64 - radius - sub_y + 0.5;
-            let distance_squared = dx * dx + dy * dy;
+            let distance_squared = dx * dx + dy2;
             let coverage = if distance_squared > radius_squared {
                 0.0
             } else if distance_squared <= hard_edge_squared {
@@ -2795,7 +2857,13 @@ fn compute_dab_mask(radius: f64, hardness: f64, sub_x: f64, sub_y: f64) -> (Vec<
             mask.push(coverage as f32);
         }
     }
-    (mask, size, size)
+    (size, size)
+}
+
+fn compute_dab_mask(radius: f64, hardness: f64, sub_x: f64, sub_y: f64) -> (Vec<f32>, u32, u32) {
+    let mut mask = Vec::new();
+    let (w, h) = compute_dab_mask_into(&mut mask, radius, hardness, sub_x, sub_y);
+    (mask, w, h)
 }
 
 #[cfg(test)]

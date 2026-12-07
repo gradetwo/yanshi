@@ -316,6 +316,58 @@ unsafe fn encode_quantized_row_f16c(
     }
 }
 
+
+/// Contiguous row multiply-accumulate: `dst[i] += src[i] * weight`.
+/// Uses IEEE-754 `mul` + `add` (no FMA) so it is bit-identical to scalar accumulation.
+#[inline]
+pub fn add_scaled_row(dst: &mut [f32], src: &[f32], weight: f32) {
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slices have identical lengths.
+            unsafe { add_scaled_row_avx2(dst, src, weight) };
+            return;
+        }
+    }
+    add_scaled_row_scalar(dst, src, weight);
+}
+
+#[inline]
+fn add_scaled_row_scalar(dst: &mut [f32], src: &[f32], weight: f32) {
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        *d += s * weight;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_scaled_row_avx2(dst: &mut [f32], src: &[f32], weight: f32) {
+    use std::arch::x86_64::*;
+
+    let len = dst.len();
+    let vw = _mm256_set1_ps(weight);
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let s0 = _mm256_loadu_ps(src.as_ptr().add(i));
+        let s1 = _mm256_loadu_ps(src.as_ptr().add(i + 8));
+        let d0 = _mm256_loadu_ps(dst.as_ptr().add(i));
+        let d1 = _mm256_loadu_ps(dst.as_ptr().add(i + 8));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_add_ps(d0, _mm256_mul_ps(s0, vw)));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i + 8), _mm256_add_ps(d1, _mm256_mul_ps(s1, vw)));
+        i += 16;
+    }
+    while i + 8 <= len {
+        let s0 = _mm256_loadu_ps(src.as_ptr().add(i));
+        let d0 = _mm256_loadu_ps(dst.as_ptr().add(i));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_add_ps(d0, _mm256_mul_ps(s0, vw)));
+        i += 8;
+    }
+    if i < len {
+        add_scaled_row_scalar(&mut dst[i..], &src[i..], weight);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

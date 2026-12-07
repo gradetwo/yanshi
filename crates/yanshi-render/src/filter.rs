@@ -3000,74 +3000,79 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
 /// （窗口起点不同 → 累积误差不同）。计算内核的其余部分（几何、混合、折叠、笔触、量化、tile 数据）
 /// 仍是 D0 逐字节；服务端与客户端仍完全一致（同一份代码）。
 fn blur_horizontal(buffer: &mut Buffer, radius: u32) {
-    let width = buffer.width();
-    let height = buffer.height();
-    if width == 0 {
+    let width = buffer.width() as usize;
+    let height = buffer.height() as usize;
+    if width == 0 || height == 0 {
         return;
     }
-    let window = (radius * 2 + 1) as f32;
+    let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
     let radius = radius as i64;
     let last = width as i64 - 1;
+    let row_len = width * 4;
+    let pixels = buffer.pixels_mut();
+    let mut row = vec![0.0f32; row_len];
     for y in 0..height {
-        // 行快照（与朴素实现一致：先读后写，避免自反馈）。
-        let row: Vec<[f32; 4]> = (0..width).map(|x| buffer.pixel(x, y)).collect();
+        let out_row = &mut pixels[y * row_len..(y + 1) * row_len];
+        row.copy_from_slice(out_row);
         let mut acc = [0.0f32; 4];
-        // 初始窗口：覆盖 [-radius, +radius]（越界按边界复制）。
         for offset in -radius..=radius {
-            let pixel = row[offset.clamp(0, last) as usize];
-            for channel in 0..4 {
-                acc[channel] += pixel[channel];
-            }
+            let base = (offset.clamp(0, last) as usize) * 4;
+            acc[0] += row[base];
+            acc[1] += row[base + 1];
+            acc[2] += row[base + 2];
+            acc[3] += row[base + 3];
         }
         for x in 0..width {
-            let mut out = acc;
-            for value in out.iter_mut() {
-                *value /= window;
-            }
-            buffer.set_pixel(x, y, out);
-            // 滑到下一个像素：移除最左、加入最右。
-            if (x as i64) + 1 < width as i64 {
-                let leaving = row[(x as i64 - radius).clamp(0, last) as usize];
-                let entering = row[(x as i64 + radius + 1).clamp(0, last) as usize];
-                for channel in 0..4 {
-                    acc[channel] += entering[channel] - leaving[channel];
-                }
+            let dst = x * 4;
+            out_row[dst] = acc[0] * inv_window;
+            out_row[dst + 1] = acc[1] * inv_window;
+            out_row[dst + 2] = acc[2] * inv_window;
+            out_row[dst + 3] = acc[3] * inv_window;
+            if x + 1 < width {
+                let leave = ((x as i64 - radius).clamp(0, last) as usize) * 4;
+                let enter = ((x as i64 + radius + 1).clamp(0, last) as usize) * 4;
+                acc[0] += row[enter] - row[leave];
+                acc[1] += row[enter + 1] - row[leave + 1];
+                acc[2] += row[enter + 2] - row[leave + 2];
+                acc[3] += row[enter + 3] - row[leave + 3];
             }
         }
     }
 }
 
-/// 垂直方向方框模糊（滑动窗口；与 [`blur_horizontal`] 同一决策与同一 D1 边界）。
+/// 垂直方向方框模糊（行主序滑动窗口，连续内存访问替代逐列跳跃）。
 fn blur_vertical(buffer: &mut Buffer, radius: u32) {
-    let width = buffer.width();
-    let height = buffer.height();
-    if height == 0 {
+    let width = buffer.width() as usize;
+    let height = buffer.height() as usize;
+    if width == 0 || height == 0 {
         return;
     }
-    let window = (radius * 2 + 1) as f32;
+    let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
     let radius = radius as i64;
     let last = height as i64 - 1;
-    for x in 0..width {
-        let column: Vec<[f32; 4]> = (0..height).map(|y| buffer.pixel(x, y)).collect();
-        let mut acc = [0.0f32; 4];
-        for offset in -radius..=radius {
-            let pixel = column[offset.clamp(0, last) as usize];
-            for channel in 0..4 {
-                acc[channel] += pixel[channel];
-            }
+    let row_len = width * 4;
+    let snapshot = buffer.pixels().to_vec();
+    let pixels = buffer.pixels_mut();
+    let mut acc = vec![0.0f32; row_len];
+    for offset in -radius..=radius {
+        let sy = offset.clamp(0, last) as usize;
+        let src = &snapshot[sy * row_len..(sy + 1) * row_len];
+        for (a, &s) in acc.iter_mut().zip(src.iter()) {
+            *a += s;
         }
-        for y in 0..height {
-            let mut out = acc;
-            for value in out.iter_mut() {
-                *value /= window;
-            }
-            buffer.set_pixel(x, y, out);
-            if (y as i64) + 1 < height as i64 {
-                let leaving = column[(y as i64 - radius).clamp(0, last) as usize];
-                let entering = column[(y as i64 + radius + 1).clamp(0, last) as usize];
-                for channel in 0..4 {
-                    acc[channel] += entering[channel] - leaving[channel];
-                }
+    }
+    for y in 0..height {
+        let dst = &mut pixels[y * row_len..(y + 1) * row_len];
+        for (d, &a) in dst.iter_mut().zip(acc.iter()) {
+            *d = a * inv_window;
+        }
+        if y + 1 < height {
+            let leave_y = (y as i64 - radius).clamp(0, last) as usize;
+            let enter_y = (y as i64 + radius + 1).clamp(0, last) as usize;
+            let leave = &snapshot[leave_y * row_len..(leave_y + 1) * row_len];
+            let enter = &snapshot[enter_y * row_len..(enter_y + 1) * row_len];
+            for ((a, &e), &l) in acc.iter_mut().zip(enter.iter()).zip(leave.iter()) {
+                *a += e - l;
             }
         }
     }
@@ -3075,48 +3080,60 @@ fn blur_vertical(buffer: &mut Buffer, radius: u32) {
 
 /// 水平卷积的串行实现（原实现原样保留；wasm 与小图回退都走它）。
 fn convolve_horizontal_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
-    let width = buffer.width();
-    let height = buffer.height();
-    for y in 0..height {
-        let row: Vec<[f32; 4]> = (0..width).map(|x| buffer.pixel(x, y)).collect();
-        for x in 0..width {
-            let mut acc = [0.0f32; 4];
-            for (index, weight) in kernel.iter().enumerate() {
-                let source_x = x as i64 + index as i64 - radius as i64;
-                let clamped = source_x.clamp(0, width as i64 - 1) as usize;
-                let pixel = row[clamped];
-                for channel in 0..4 {
-                    acc[channel] += pixel[channel] * weight;
-                }
-            }
-            buffer.set_pixel(x, y, acc);
-        }
+    let width = buffer.width() as usize;
+    if width == 0 || buffer.height() == 0 {
+        return;
     }
+    convolve_horizontal_band(buffer.pixels_mut(), width, kernel, radius);
 }
 
 /// 水平卷积的行带实现：`pixels` 是连续若干行的 f32 切片（行主序，每像素 4 个 f32）。
 ///
 /// 每行先快照再写回（与串行版同一读后写顺序）；每输出像素的抽头累加顺序与串行版
 /// 相同 ⇒ 逐位不变。行与行之间无依赖 ⇒ 行带怎么切都不改变任何字节。
-#[cfg(not(target_arch = "wasm32"))]
 fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], radius: i32) {
     let row_len = width * 4;
     let rows = pixels.len() / row_len;
+    let r_usize = radius.max(0) as usize;
     let mut snapshot = vec![0.0f32; row_len];
+    let inner_start = r_usize.min(width);
+    let inner_end = width.saturating_sub(r_usize).max(inner_start);
+    let inner_floats = (inner_end - inner_start) * 4;
     for r in 0..rows {
         snapshot.copy_from_slice(&pixels[r * row_len..(r + 1) * row_len]);
         let out_row = &mut pixels[r * row_len..(r + 1) * row_len];
-        for x in 0..width {
-            let mut acc = [0.0f32; 4];
-            for (index, weight) in kernel.iter().enumerate() {
-                let source_x = x as i64 + index as i64 - radius as i64;
-                let clamped = source_x.clamp(0, width as i64 - 1) as usize;
-                let pixel = &snapshot[clamped * 4..clamped * 4 + 4];
-                for channel in 0..4 {
-                    acc[channel] += pixel[channel] * weight;
-                }
+        out_row.fill(0.0);
+        for (index, &weight) in kernel.iter().enumerate() {
+            let delta = index as i64 - radius as i64;
+            // Left clamped border
+            for x in 0..inner_start {
+                let clamped = (x as i64 + delta).clamp(0, width as i64 - 1) as usize;
+                let sp = &snapshot[clamped * 4..clamped * 4 + 4];
+                let dp = &mut out_row[x * 4..x * 4 + 4];
+                dp[0] += sp[0] * weight;
+                dp[1] += sp[1] * weight;
+                dp[2] += sp[2] * weight;
+                dp[3] += sp[3] * weight;
             }
-            out_row[x * 4..x * 4 + 4].copy_from_slice(&acc);
+            // Unclamped interior: contiguous AVX2 multiply-accumulate
+            if inner_floats > 0 {
+                let src_x0 = (inner_start as i64 + delta) as usize;
+                crate::simd::add_scaled_row(
+                    &mut out_row[inner_start * 4..inner_end * 4],
+                    &snapshot[src_x0 * 4..src_x0 * 4 + inner_floats],
+                    weight,
+                );
+            }
+            // Right clamped border
+            for x in inner_end..width {
+                let clamped = (x as i64 + delta).clamp(0, width as i64 - 1) as usize;
+                let sp = &snapshot[clamped * 4..clamped * 4 + 4];
+                let dp = &mut out_row[x * 4..x * 4 + 4];
+                dp[0] += sp[0] * weight;
+                dp[1] += sp[1] * weight;
+                dp[2] += sp[2] * weight;
+                dp[3] += sp[3] * weight;
+            }
         }
     }
 }
@@ -3165,23 +3182,13 @@ fn convolve_horizontal(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
 
 /// 垂直卷积的串行实现（原实现原样保留；wasm 与小图回退都走它）。
 fn convolve_vertical_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
-    let width = buffer.width();
-    let height = buffer.height();
-    for x in 0..width {
-        let column: Vec<[f32; 4]> = (0..height).map(|y| buffer.pixel(x, y)).collect();
-        for y in 0..height {
-            let mut acc = [0.0f32; 4];
-            for (index, weight) in kernel.iter().enumerate() {
-                let source_y = y as i64 + index as i64 - radius as i64;
-                let clamped = source_y.clamp(0, height as i64 - 1) as usize;
-                let pixel = column[clamped];
-                for channel in 0..4 {
-                    acc[channel] += pixel[channel] * weight;
-                }
-            }
-            buffer.set_pixel(x, y, acc);
-        }
+    let width = buffer.width() as usize;
+    let height = buffer.height() as usize;
+    if width == 0 || height == 0 {
+        return;
     }
+    let snapshot = buffer.pixels().to_vec();
+    convolve_vertical_band(buffer.pixels_mut(), &snapshot, width, height, 0, kernel, radius);
 }
 
 /// 垂直卷积的行带实现：从整幅输入快照 `snapshot` 读、往 `out_pixels` 的连续行写。
@@ -3189,7 +3196,6 @@ fn convolve_vertical_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
 /// 串行版是逐列快照：写列 x′ 不影响读列 x（读/写集不交），且列内快照在写之前取 ⇒
 /// 整幅快照与逐列快照读到的值相同；每输出像素的抽头累加顺序与串行版相同 ⇒ 逐位不变。
 /// 快照是一份整幅 f32 副本（4K 上约 205MB 瞬时，纵向并行换取；横向不需要它）。
-#[cfg(not(target_arch = "wasm32"))]
 fn convolve_vertical_band(
     out_pixels: &mut [f32],
     snapshot: &[f32],
@@ -3203,19 +3209,13 @@ fn convolve_vertical_band(
     let rows = out_pixels.len() / row_len;
     for r in 0..rows {
         let y = row_start + r;
-        for x in 0..width {
-            let mut acc = [0.0f32; 4];
-            for (index, weight) in kernel.iter().enumerate() {
-                let source_y = y as i64 + index as i64 - radius as i64;
-                let clamped = source_y.clamp(0, height as i64 - 1) as usize;
-                let base = (clamped * width + x) * 4;
-                let pixel = &snapshot[base..base + 4];
-                for channel in 0..4 {
-                    acc[channel] += pixel[channel] * weight;
-                }
-            }
-            let dst = &mut out_pixels[(r * width + x) * 4..(r * width + x) * 4 + 4];
-            dst.copy_from_slice(&acc);
+        let out_row = &mut out_pixels[r * row_len..(r + 1) * row_len];
+        out_row.fill(0.0);
+        for (index, &weight) in kernel.iter().enumerate() {
+            let source_y = y as i64 + index as i64 - radius as i64;
+            let clamped = source_y.clamp(0, height as i64 - 1) as usize;
+            let src_row = &snapshot[clamped * row_len..(clamped + 1) * row_len];
+            crate::simd::add_scaled_row(out_row, src_row, weight);
         }
     }
 }
