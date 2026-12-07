@@ -34,13 +34,7 @@ fn normalize_bbox_shape(shape: &mut Value) -> Result<()> {
         return Ok(());
     };
     let reject = |why: String| {
-        Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "shape.bbox 数组写法必须是 [x, y, w, h] 四个有限数且 w、h > 0（{why}）；\
-                 或者用平铺写法 {{kind, x, y, w, h}} ✓"
-            )),
-        ))
+        Err(crate::tools::err_detail!(InvalidArgument, format!("shape.bbox 数组写法必须是 [x, y, w, h] 四个有限数且 w、h > 0（{why}）；或者用平铺写法 {{kind, x, y, w, h}} ✓" )))
     };
     if array.len() != 4 {
         return reject(format!("得到 {} 个数", array.len()));
@@ -83,10 +77,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
         if let Some(mask_id) = optional_str(args, "from_mask") {
             let state = document_state(ctx)?;
             let mask = state.masks.get(&mask_id).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("蒙版 {mask_id} 不存在")),
-                )
+                crate::tools::err_detail!(ReferenceNotFound, format!("蒙版 {mask_id} 不存在"))
             })?;
             let blobs: Vec<String> = mask.blobs.iter().map(|b| b.to_string()).collect();
             let patches: Vec<Value> = mask
@@ -136,14 +127,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
         //     不许凭印象写 ✓ —— 否则"防静默"的检查自己造新的静默失败 ✓。
         const KNOWN: [&str; 6] = ["rect", "ellipse", "circle", "polygon", "lasso", "path"];
         if !KNOWN.contains(&kind) && kind != "bitmap" {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "未知的选区形状 {kind:?} ⇒ 可用：rect／ellipse／polygon／bitmap \
-                     （**建一个没人认领的选区比报错更坏**：之后 `clip_to_selection` 只会说\
-                     「一支都没有」，看起来像调用方传错了 id）"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("未知的选区形状 {kind:?} ⇒ 可用：rect／ellipse／polygon／bitmap （**建一个没人认领的选区比报错更坏**：之后 `clip_to_selection` 只会说「一支都没有」，看起来像调用方传错了 id）" )));
         }
     }
 
@@ -184,12 +168,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     if shape.get("kind").and_then(Value::as_str).is_none()
         && shape.get("type").and_then(Value::as_str).is_none()
     {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "shape 必须带 kind（rect/ellipse/polygon/path），from_mask 时可省略".to_owned(),
-            ),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "shape 必须带 kind（rect/ellipse/polygon/path），from_mask 时可省略".to_owned()));
     }
     // **`bbox` 的两种写法必须在入口归一**（实测缺陷 ✓）：工具面别处到处是**数组**包围盒
     // （`export_png`/`render_region` 的 `region: [0,0,64,64]` ✓、位图选区的 `shape.bbox` ✓）
@@ -225,12 +204,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     // 本选区不跟随（要跟随请用 create_mask 的引用形态）。
     if path_kind && shape.get("object_id").is_some() {
         if shape.get("subpaths").is_some() || shape.get("d").is_some() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "shape 的 object_id 与 subpaths / d 只能给一个（二选一）".to_owned(),
-                ),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "shape 的 object_id 与 subpaths / d 只能给一个（二选一）".to_owned()));
         }
         validate_mask_path_shape(ctx, &shape)?;
         let object_id = shape
@@ -261,16 +235,10 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     if path_kind && shape.get("object_id").is_none() {
         if let Some(d) = shape.get("d").and_then(Value::as_str).map(str::to_owned) {
             if shape.get("subpaths").is_some() {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("shape 的 d 与 subpaths 只能给一个（二选一）".to_owned()),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "shape 的 d 与 subpaths 只能给一个（二选一）".to_owned()));
             }
             let subpaths = super::tools_pathd::parse_svg_d(&d).map_err(|reason| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("shape 的 d 非法：{reason}")),
-                )
+                crate::tools::err_detail!(InvalidArgument, format!("shape 的 d 非法：{reason}"))
             })?;
             if let Some(obj) = shape.as_object_mut() {
                 obj.insert("subpaths".to_owned(), subpaths);
@@ -278,10 +246,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
             }
         }
         yanshi_render::object::parse_path_subpaths(&shape).map_err(|reason| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("shape 的 path 非法：{reason}")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("shape 的 path 非法：{reason}"))
         })?;
     }
     let feather = args
@@ -294,19 +259,11 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
                 .unwrap_or(0.0)
         });
     if !(0.0..=512.0).contains(&feather) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("feather 必须在 [0, 512] 内，得到 {feather}")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("feather 必须在 [0, 512] 内，得到 {feather}")));
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     if !["new", "add", "subtract", "intersect"].contains(&mode.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "mode 必须是 new/add/subtract/intersect，得到 {mode}"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 必须是 new/add/subtract/intersect，得到 {mode}" )));
     }
     let mut payload = json!({
         "selection_id": selection_id,
@@ -347,10 +304,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
         let state = document_state(ctx)?;
         if let Some(existing) = state.selections.get(&selection_id) {
             if existing.is_deleted() {
-                return Err(YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(format!("选区 {selection_id} 已删除，无法 mode={mode}")),
-                ));
+                return Err(crate::tools::err_detail!(PreconditionFailed, format!("选区 {selection_id} 已删除，无法 mode={mode}")));
             }
             let old_json = existing.shape.clone();
             let new_json = shape.clone();
@@ -364,13 +318,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
                 payload["merged_bytes"] = json!(png_len);
             } else {
                 // 两者都空 ⇒ 合成之后也是空。**明说**，不要留一个空位图让人误读。
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "mode={mode} 的合并结果是**空选区**（两个形状没有重叠或都是空的）\
-                         ⇒ 没有可提交的选区。若你要的是清空，请用 delete_selection。"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("mode={mode} 的合并结果是**空选区**（两个形状没有重叠或都是空的）⇒ 没有可提交的选区。若你要的是清空，请用 delete_selection。" )));
             }
         }
     }
@@ -529,25 +477,16 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
             .collect();
         ordered.sort_by(|a, b| a.1.created_by.as_str().cmp(b.1.created_by.as_str()));
         ordered.last().map(|(k, _)| (*k).clone()).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail("没有可变换的选区".to_owned()),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, "没有可变换的选区".to_owned())
         })?
     } else {
         selection_id_in.to_owned()
     };
     let sel = state.selections.get(&selection_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("选区 {selection_id} 不存在")),
-        )
+        crate::tools::err_detail!(ReferenceNotFound, format!("选区 {selection_id} 不存在"))
     })?;
     if sel.is_deleted() {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("选区 {selection_id} 已删除")),
-        ));
+        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("选区 {selection_id} 已删除")));
     }
 
     // ---- 参数 ----
@@ -572,20 +511,14 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         })
         .unwrap_or((1.0, 1.0));
     if !sx.is_finite() || !sy.is_finite() || sx == 0.0 || sy == 0.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("scale 必须是非零有限值".to_owned()),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "scale 必须是非零有限值".to_owned()));
     }
     let rotate_deg = args
         .get("rotate_deg")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
     if !rotate_deg.is_finite() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("rotate_deg 必须是有限值".to_owned()),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "rotate_deg 必须是有限值".to_owned()));
     }
     let theta = rotate_deg.to_radians();
 
@@ -596,12 +529,7 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         .and_then(Value::as_str)
         .unwrap_or("rect");
     let bbox = selection_shape_bbox(&shape).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "选区 {selection_id} 的形状无法解析包围盒（kind={kind}）"
-            )),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("选区 {selection_id} 的形状无法解析包围盒（kind={kind}）" ))
     })?;
     // pivot 缺省为包围盒中心。
     let (px, py) = args
@@ -636,16 +564,10 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
             == "bitmap"
         {
             let blob = shape.get("blob").and_then(Value::as_str).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("选区 {selection_id} 是位图选区但缺少 blob")),
-                )
+                crate::tools::err_detail!(InvalidArgument, format!("选区 {selection_id} 是位图选区但缺少 blob"))
             })?;
             let src_mask = yanshi_render::selection::get_bitmap_mask(blob).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("选区 {selection_id} 的位图 blob 未注册：{blob}")),
-                )
+                crate::tools::err_detail!(ReferenceNotFound, format!("选区 {selection_id} 的位图 blob 未注册：{blob}"))
             })?;
             let (bx0, _, _, _) = bbox;
             (
@@ -704,16 +626,10 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         let (ix0, iy0) = (nx0.floor() as i32, ny0.floor() as i32);
         let (iw, ih) = ((nx1 - nx0).ceil() as i32, (ny1 - ny0).ceil() as i32);
         if iw <= 0 || ih <= 0 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("变换后选区面积为 0".to_owned()),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "变换后选区面积为 0".to_owned()));
         }
         let inv = invert_affine(&m).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("变换矩阵退化（行列式为 0），无法求逆".to_owned()),
-            )
+            crate::tools::err_detail!(InvalidArgument, "变换矩阵退化（行列式为 0），无法求逆".to_owned())
         })?;
         // 源位图是 bbox 原点为 (src_ox, src_oy) 的裁剪块；源坐标 = 逆矩阵(目标画布坐标) - 原点。
         let mut out = vec![0u8; (iw as usize) * (ih as usize)];
@@ -803,12 +719,7 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         // ---- 几何轨：含旋转 → 顶点左乘矩阵 ----
         // rect → 4 顶点 polygon；ellipse → 64 顶点 polygon；polygon 直接变换顶点。
         let pts = selection_shape_points(&shape, bbox).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "选区 {selection_id} 的形状不支持旋转变换（kind={kind}）"
-                )),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("选区 {selection_id} 的形状不支持旋转变换（kind={kind}）" ))
         })?;
         let new_pts: Vec<Value> = pts
             .iter()
@@ -875,10 +786,7 @@ pub(super) fn write_select_opaque_pixels(ctx: &mut ToolContext<'_>, args: &Value
     });
     let min_alpha = args.get("min_alpha").and_then(Value::as_f64).unwrap_or(0.0);
     if !(0.0..=1.0).contains(&min_alpha) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("min_alpha 必须在 [0, 1] 内，得到 {min_alpha}")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("min_alpha 必须在 [0, 1] 内，得到 {min_alpha}")));
     }
     let binarize = args
         .get("binarize")
@@ -900,21 +808,11 @@ pub(super) fn write_select_opaque_pixels(ctx: &mut ToolContext<'_>, args: &Value
         .workspace
         .render_region_raw_layer(&ctx.doc_id, region, &layer_id)
         .map_err(|e| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("读取图层 {layer_id} 像素失败：{e}")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("读取图层 {layer_id} 像素失败：{e}"))
         })?;
     let (rw, rh) = (rw as usize, rh as usize);
     if raw.len() < rw * rh * 4 {
-        return Err(YanshiError::new(
-            ErrorCode::Degraded,
-            ErrorContext::detail(format!(
-                "render_region_raw_layer 返回字节不足：{rw}x{rh} 需要 {}，实际 {}",
-                rw * rh * 4,
-                raw.len()
-            )),
-        ));
+        return Err(crate::tools::err_detail!(Degraded, format!("render_region_raw_layer 返回字节不足：{rw}x{rh} 需要 {}，实际 {}", rw * rh * 4, raw.len() )));
     }
 
     // coverage = alpha 直接映射（关键：不做硬二值化）。

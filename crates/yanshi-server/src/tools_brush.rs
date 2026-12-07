@@ -30,30 +30,17 @@ pub(super) struct BrushSensors {
 /// 从 `sensors` 参数对象解析并校验（越界**报错**，不静默夹紧 —— 与 pressure 同纪律）。
 pub(super) fn brush_sensors_from_value(value: &Value) -> Result<BrushSensors> {
     let Some(obj) = value.as_object() else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "sensors 必须是对象 {xtilt, ytilt, twist_deg, viewzoom}（都可省略）".to_string(),
-            ),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "sensors 必须是对象 {xtilt, ytilt, twist_deg, viewzoom}（都可省略）".to_string()));
     };
     let field = |key: &str, lo: f64, hi: f64| -> Result<f32> {
         match obj.get(key) {
             None | Some(Value::Null) => Ok(0.0),
             Some(raw) => {
                 let Some(v) = raw.as_f64() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("sensors.{key} 必须是数字")),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("sensors.{key} 必须是数字")));
                 };
                 if !v.is_finite() || !(lo..=hi).contains(&v) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "sensors.{key} 必须在 {lo}..{hi}（给了 {v}）⇒ 越界不静默夹紧"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("sensors.{key} 必须在 {lo}..{hi}（给了 {v}）⇒ 越界不静默夹紧" )));
                 }
                 Ok(v as f32)
             }
@@ -416,21 +403,7 @@ fn paint_and_commit_brush_segment(
             alive.iter().find(|(name, _)| name == &id).cloned()
         };
         let Some((name, bbox)) = picked else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!(
-                    "找不到可裁剪的选区 {id} ⇒ 现有：{}（也可用 \"latest\" 取最新那个 ✓）",
-                    if alive.is_empty() {
-                        "（一个都没有 ✓）".to_string()
-                    } else {
-                        alive
-                            .iter()
-                            .map(|(name, _)| name.clone())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }
-                )),
-            ));
+            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("找不到可裁剪的选区 {id} ⇒ 现有：{}（也可用 \"latest\" 取最新那个 ✓）", if alive.is_empty() { "（一个都没有 ✓）".to_string() } else { alive .iter() .map(|(name, _)| name.clone()) .collect::<Vec<_>>() .join(", ") } )));
         };
         let clip = yanshi_core::Bbox::new(x0 as f64, y0 as f64, width as f64, height as f64);
         // 第二层：覆盖度按形状分派 ✓（原来硬编码矩形 ✗）
@@ -532,12 +505,7 @@ fn paint_and_commit_brush_segment(
                             );
                             // **解不开就响亮报错** ✓（第 2665 轮：原来静默 ⇒ `ok:true` 而一个像素不落 ✗）
                             if let Some(blob) = report.failed.first() {
-                                return Err(YanshiError::new(
-                                    ErrorCode::InvalidArgument,
-                                    ErrorContext::detail(format!(
-                                        "位图选区的蒙版 blob 解不开：{blob} ⇒ 支持 **8 位灰度 PNG**、**RGBA PNG（取 alpha）**、**raw RGBA（w×h×4，取 alpha）**、**raw L8（w×h）**；raw 形态必须在 shape 里给 `width`/`height` ✓ —— 以前这里**静默**当成「什么都没选」⇒ `ok:true` 而一个像素不落 ✗"
-                                    )),
-                                ));
+                                return Err(crate::tools::err_detail!(InvalidArgument, format!("位图选区的蒙版 blob 解不开：{blob} ⇒ 支持 **8 位灰度 PNG**、**RGBA PNG（取 alpha）**、**raw RGBA（w×h×4，取 alpha）**、**raw L8（w×h）**；raw 形态必须在 shape 里给 `width`/`height` ✓ —— 以前这里**静默**当成「什么都没选」⇒ `ok:true` 而一个像素不落 ✗" )));
                             }
                             let shape =
                                 yanshi_render::selection::SelectionShape::from_selection(sel);
@@ -1002,13 +970,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     // Validate output options before rasterization or committing a stroke.
     let anchor_mode = optional_str(args, "anchor_mode").unwrap_or_else(|| "data".to_owned());
     if anchor_mode != "data" {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "anchor_mode 只支持 data（缺省）—— {anchor_mode} 还没实现：\
-                 dual（两张图：干净 ＋ 带 Overlay）需要额外的缩略图合成通道，已记录在需求文档 P1 #12"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("anchor_mode 只支持 data（缺省）—— {anchor_mode} 还没实现：dual（两张图：干净 ＋ 带 Overlay）需要额外的缩略图合成通道，已记录在需求文档 P1 #12" )));
     }
     // **笔迹标签**：`brush_stroke` 最终走 `write_import_image` 的 `ctx.commit` ⇒ 那里会取走它 ✓。
     ctx.pending_label = optional_str(args, "label");
@@ -1104,12 +1066,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     //   **⇒ ⇒ 所以**在这里就拒绝**并说清范围 ✓（负值同样）
     if let Some(raw) = args.get("opacity").and_then(Value::as_f64) {
         if !(0.0..=1.0).contains(&raw) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "opacity 必须在 0..1（给了 {raw}）⇒ 越界不再静默夹紧；0 = 全透明，1 = 全不透明"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("opacity 必须在 0..1（给了 {raw}）⇒ 越界不再静默夹紧；0 = 全透明，1 = 全不透明" )));
         }
     }
     // **落笔之前先问"这条笔迹在画布上吗"** ✗（本轮新增 ✓）。
@@ -1136,15 +1093,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let entirely_outside = x1 <= 0 || y1 <= 0 || x0 >= doc_width || y0 >= doc_height;
     let clipped = x0 < 0 || y0 < 0 || x1 > doc_width || y1 > doc_height;
     if entirely_outside {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-            "整条笔迹都在画布**外面** ⇒ 一枚 dab 都不会落上 ✓。画布是 {doc_width}×{doc_height} \
-             （原点在**左上角** ✓，坐标就是**文档像素** ✓），而这条笔迹的范围是 \
-             x {x0}..{x1}、y {y0}..{y1}（含笔尖半径）⇒ 把坐标挪进画布内即可 ✓ \
-             —— 这不是笔刷的问题 ✗，**别去换笔刷** ✓"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("整条笔迹都在画布**外面** ⇒ 一枚 dab 都不会落上 ✓。画布是 {doc_width}×{doc_height} （原点在**左上角** ✓，坐标就是**文档像素** ✓），而这条笔迹的范围是 x {x0}..{x1}、y {y0}..{y1}（含笔尖半径）⇒ 把坐标挪进画布内即可 ✓ —— 这不是笔刷的问题 ✗，**别去换笔刷** ✓" )));
     }
     // **可选平滑** ✓（`smooth: true` ⇒ 把控制点当 **Catmull-Rom 样条** ✓）——
     // 与 `draw_stroke` 的 `data.smooth` **同一个实现** ✓；不给 ⇒ **逐字节不变** ✓（老调用方不受影响 ✓）。
@@ -1255,12 +1204,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     //   `pigment` => 光谱 K/S 混色（黄+蓝=绿，而不是灰）。
     let color_mixing = match optional_str(args, "color_mixing") {
         Some(name) => yanshi_render::color::ColorMixing::parse(&name).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "未知 color_mixing {name} ⇒ 可用：rgb（缺省）/ linear（物理正确混色）/ pigment（光谱颜料）"
-                )),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("未知 color_mixing {name} ⇒ 可用：rgb（缺省）/ linear（物理正确混色）/ pigment（光谱颜料）" ))
         })?,
         None => yanshi_render::color::ColorMixing::Rgb,
     };
@@ -2301,19 +2245,7 @@ pub(super) fn check_smudge_budget(
         .sum();
     let predicted_ms = smudge_stroke_cost_ms(path_len, radius_px);
     if predicted_ms > SMUDGE_BUDGET_MS {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "这一笔涂抹成本太高：预测约 {:.0} 秒（路径 {:.0} px × 半径 {:.0} px，预算 30 秒）⇒ \
-                 涂抹笔刷的印章成本随半径平方增长。改法（任选）：把 size 从 {:.0} 改小，\
-                 或把路径拆成几笔，或把 brush_params.smudge_length 改小。\
-                 （smudge = {smudge_amount}，拖曳长度 {drag_length:.1} px）",
-                predicted_ms / 1000.0,
-                path_len,
-                radius_px,
-                size.unwrap_or(radius_px * 2.0),
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("这一笔涂抹成本太高：预测约 {:.0} 秒（路径 {:.0} px × 半径 {:.0} px，预算 30 秒）⇒ 涂抹笔刷的印章成本随半径平方增长。改法（任选）：把 size 从 {:.0} 改小，或把路径拆成几笔，或把 brush_params.smudge_length 改小。（smudge = {smudge_amount}，拖曳长度 {drag_length:.1} px）", predicted_ms / 1000.0, path_len, radius_px, size.unwrap_or(radius_px * 2.0), )));
     }
     Ok(())
 }
@@ -2388,10 +2320,7 @@ pub(super) fn paint_brush(
     }
     if let Some(diameter) = size {
         if diameter <= 0.0 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("size 必须大于 0"),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "size 必须大于 0"));
         }
         // **`SettingValue` 是个结构体，不是枚举** ✗ —— 构造器是 `constant(f32)` ✓
         //（我第一版猜了 `Float(..)` ✓ ⇒ 编译器当场指出 ✓）。
@@ -2626,13 +2555,7 @@ pub(super) fn paint_brush(
         // ⇒ 猜错就是"界面里看到的和画出来的不一样" ✗ ⇒ 明确要求 ✓（错误里说清 ✓）。
         Some(color_to) => {
             let Some(from) = color else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "要给 color_to（一笔多色）就必须同时给 color ✓：起点色不猜 —— \
-                         不给的话只能拿 .myb 自带色当起点 ✗，画面会与调用方以为的不一样 ✓",
-                    ),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "要给 color_to（一笔多色）就必须同时给 color ✓：起点色不猜 —— 不给的话只能拿 .myb 自带色当起点 ✗，画面会与调用方以为的不一样 ✓"));
             };
             let from_bytes = brush_color_to_srgb_bytes_with_space(from, color_space)?;
             let to_bytes = brush_color_to_srgb_bytes_with_space(color_to, color_space)?;
@@ -2961,46 +2884,19 @@ pub(super) fn paint_brush(
         // 不论 opaque 值；非涂抹笔刷且有效 opacity 为 0 时仍走下面的 P-19 透明诊断 ✓。
         let smudge = brush.get(hokusai::BrushSetting::Smudge).base_value;
         if smudge > 0.0 {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!(
-                    "这一笔没落下任何像素 ⇒ 笔刷「{name}」是**涂抹类**（smudge={smudge}）✓：\
-                     它靠**抹开画布上已有的颜色**工作 ⇒ 这块区域上大概**还没有颜色**可抹 ✓。\
-                     **怎么改（三条，按省事排序）**：\
-                     ① **先铺底色再抹** —— 用一支不透明的笔刷（如 `100%_Opaque`）在这块地方画一笔，\
-                        然后再用这支涂抹笔刷抹 ✓（湿画法里「先铺后揉」就是这个顺序 ✓）；\
-                     ② **用 `swatch_brush_strokes` 试它之前，也先铺一层底色** ✓（swatch 不写文档 ⇒ 铺底色那笔可以随便画 ✓）；\
-                     ③ 换一块**已经有颜色**的区域试，或换一支 **非涂抹**（`smudge = 0`）的笔刷 ✓。"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, format!("这一笔没落下任何像素 ⇒ 笔刷「{name}」是**涂抹类**（smudge={smudge}）✓：它靠**抹开画布上已有的颜色**工作 ⇒ 这块区域上大概**还没有颜色**可抹 ✓。**怎么改（三条，按省事排序）**：① **先铺底色再抹** —— 用一支不透明的笔刷（如 `100%_Opaque`）在这块地方画一笔，然后再用这支涂抹笔刷抹 ✓（湿画法里「先铺后揉」就是这个顺序 ✓）；② **用 `swatch_brush_strokes` 试它之前，也先铺一层底色** ✓（swatch 不写文档 ⇒ 铺底色那笔可以随便画 ✓）；③ 换一块**已经有颜色**的区域试，或换一支 **非涂抹**（`smudge = 0`）的笔刷 ✓。" )));
         }
         // **P-19：有效 opacity 是 0 时，零墨是调用方要的透明，不是不够长** ✓ ——
         // `color.a=0` / `opacity: 0` 都会把 `Opaque` 压到 0 ⇒ 一枚 dab 都不会有墨 ✓ ⇒
         // 这时若还报"加长路径"，就是误导（照着改也改不好 ✓）。先说清真正原因 ✓。
         let opaque = brush.get(hokusai::BrushSetting::Opaque).base_value;
         if opaque <= 0.0 {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(
-                    "这一笔没落下任何像素 ⇒ 有效 opacity 是 0（`color.a=0` 或 `opacity: 0`）✓：\
-                     透明度为 0 的笔本来就不会落墨 ✓，不是路径太短、也不是笔刷不对 ✓。\
-                     **想要墨** ⇒ 把 `color.a` / `opacity` 设大；**想要的就是透明** ⇒ 这笔不用画 ✓。"
-                        .to_owned(),
-                ),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, "这一笔没落下任何像素 ⇒ 有效 opacity 是 0（`color.a=0` 或 `opacity: 0`）✓：透明度为 0 的笔本来就不会落墨 ✓，不是路径太短、也不是笔刷不对 ✓。**想要墨** ⇒ 把 `color.a` / `opacity` 设大；**想要的就是透明** ⇒ 这笔不用画 ✓。" .to_owned()));
         }
         // 橡皮在空 surface 上不会增加 alpha；不能由零墨推断路径太短。
         // 这里修正恢复建议，不冒充已经补齐跨对象的 MyPaint 橡皮合成。
         if brush.get(hokusai::BrushSetting::Eraser).base_value > 0.0 {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!(
-                    "笔刷「{name}」启用了 eraser，但这次没有产生可提交的擦除结果。\
-                     这不能证明路径太短，继续加长路径不是可靠的恢复办法。\
-                     请先确认目标图层已有颜料；若仍无变化，请用专用 erase 工具\
-                     （data.points/size/hardness/opacity）擦除同一图层，并保留本次参数供排查。"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, format!("笔刷「{name}」启用了 eraser，但这次没有产生可提交的擦除结果。这不能证明路径太短，继续加长路径不是可靠的恢复办法。请先确认目标图层已有颜料；若仍无变化，请用专用 erase 工具（data.points/size/hardness/opacity）擦除同一图层，并保留本次参数供排查。" )));
         }
         // **说清原因，并给出路** ✓（"错误里要能照着改" 是本项目的既定规矩 ✓）。
         //
@@ -3094,10 +2990,7 @@ pub(super) fn paint_brush(
                 None => "试试给 size，或换一支笔刷 ✓".to_owned(),
             }
         };
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("这一笔没落下任何像素 ⇒ 笔刷「{name}」{hint}")),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, format!("这一笔没落下任何像素 ⇒ 笔刷「{name}」{hint}")));
     }
     Ok(BrushPaint {
         name,
@@ -3149,11 +3042,6 @@ pub(super) fn apply_brush_style(
             }
             Ok(points)
         }
-        other => Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "未知笔触风格 {other} ⇒ 可用：confident / sketchy（不给 = 原样 ✓）"
-            )),
-        )),
+        other => Err(crate::tools::err_detail!(InvalidArgument, format!("未知笔触风格 {other} ⇒ 可用：confident / sketchy（不给 = 原样 ✓）" ))),
     }
 }

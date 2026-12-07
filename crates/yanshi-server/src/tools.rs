@@ -30,6 +30,17 @@ use crate::job::JobStatus;
 use crate::service::{DocThumbSize, Workspace};
 use crate::timings::{CommitPhases, Phase, ToolTimings};
 
+/// Compact constructor for `YanshiError::new(ErrorCode::$code, ErrorContext::detail(...))`.
+macro_rules! err_detail {
+    ($code:ident, $msg:expr) => {
+        yanshi_core::YanshiError::new(
+            yanshi_core::ErrorCode::$code,
+            yanshi_core::ErrorContext::detail($msg),
+        )
+    };
+}
+pub(crate) use err_detail;
+
 /// 工具分层（10.2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -141,10 +152,7 @@ impl Profile {
             "svg" => Self::Svg,
             "study" => Self::Study,
             other => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("未知 profile {other}")),
-                ))
+                return Err(err_detail!(InvalidArgument, format!("未知 profile {other}")))
             }
         })
     }
@@ -237,10 +245,7 @@ impl Profile {
             }
         }
         if out.is_empty() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("--profile 不能为空 ⇒ 例如 core 或 all"),
-            ));
+            return Err(err_detail!(InvalidArgument, "--profile 不能为空 ⇒ 例如 core 或 all"));
         }
         Ok(out)
     }
@@ -1099,13 +1104,7 @@ impl ToolRegistry {
         // **判据用工具自己声明的 `mutating`** ✓：哪些工具会改状态**只有一处定义** ✓
         // ⇒ 权限跟着它走 ✓，**不会漏** ✓、也**不会误伤只读工具** ✓。
         if spec.mutating && !ctx.role.can_edit() {
-            return error_response(&YanshiError::new(
-                ErrorCode::PermissionDenied,
-                ErrorContext::detail(format!(
-                    "该 token 的角色是 {}，不允许调用会改动文档的工具 {name}（读类工具不受限）",
-                    ctx.role.as_str()
-                )),
-            ));
+            return error_response(&err_detail!(PermissionDenied, format!("该 token 的角色是 {}，不允许调用会改动文档的工具 {name}（读类工具不受限）", ctx.role.as_str())));
         }
         if let Err(error) = validate_args(spec, args) {
             let error = if name == "brush_stroke" {
@@ -1519,10 +1518,7 @@ const NO_PARAMS: &[ParamSpec] = &[];
 
 fn args_object(args: &Value) -> Result<&Map<String, Value>> {
     args.as_object().ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("工具参数必须是 JSON 对象"),
-        )
+        err_detail!(InvalidArgument, "工具参数必须是 JSON 对象")
     })
 }
 
@@ -1532,10 +1528,7 @@ fn require_array(args: &Value, key: &str) -> Result<Vec<Value>> {
         .and_then(Value::as_array)
         .cloned()
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("缺少必需参数 {key}（应为数组）")),
-            )
+            err_detail!(InvalidArgument, format!("缺少必需参数 {key}（应为数组）"))
         })
 }
 
@@ -1585,13 +1578,7 @@ fn optional_count(args: &Value, key: &str) -> Result<Option<u64>> {
             return Ok(Some(number as u64));
         }
     }
-    Err(YanshiError::new(
-        ErrorCode::InvalidArgument,
-        ErrorContext::detail(format!(
-            "参数 {key} 必须是不小于 0 的整数（它是计数／序号，不能是负数或小数），得到 {value}；\
-             要「从头开始」就**别传这个参数**（缺省即 0），传 0 也可以"
-        )),
-    ))
+    Err(err_detail!(InvalidArgument, format!("参数 {key} 必须是不小于 0 的整数（它是计数／序号，不能是负数或小数），得到 {value}；要「从头开始」就**别传这个参数**（缺省即 0），传 0 也可以")))
 }
 
 fn optional_bool(args: &Value, key: &str) -> Option<bool> {
@@ -1919,27 +1906,16 @@ fn normalize_shape_bbox(data: &mut Value) {
 /// 后者会让人以为是自己画错了 ✗，前者一句话就解决了 ✓。
 fn validate_shape_geometry(data: &Value) -> Result<()> {
     let geometry = data.get("geometry").ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "形状缺少 geometry ✓：应形如 {\"kind\":\"rect\",\"bbox\":{\"x\":0,\"y\":0,\"w\":40,\"h\":30}}",
-            ),
-        )
+        err_detail!(InvalidArgument, "形状缺少 geometry ✓：应形如 {\"kind\":\"rect\",\"bbox\":{\"x\":0,\"y\":0,\"w\":40,\"h\":30}}")
     })?;
     let geometry = geometry.as_object().ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("geometry 必须是对象 ✓（含 kind 与其尺寸字段）"),
-        )
+        err_detail!(InvalidArgument, "geometry 必须是对象 ✓（含 kind 与其尺寸字段）")
     })?;
     let kind = geometry
         .get("kind")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("geometry 缺少 kind ✓：可用 rect / ellipse / polygon / path"),
-            )
+            err_detail!(InvalidArgument, "geometry 缺少 kind ✓：可用 rect / ellipse / polygon / path")
         })?;
     match kind {
         "rect" | "ellipse" => {
@@ -1972,20 +1948,10 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
                 }
             });
             let Some((_, _, w, h)) = bbox else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{kind} 形状需要 geometry.bbox ✓，形如 {{\"x\":0,\"y\":0,\"w\":40,\"h\":30}} 或 [0,0,40,30]"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("{kind} 形状需要 geometry.bbox ✓，形如 {{\"x\":0,\"y\":0,\"w\":40,\"h\":30}} 或 [0,0,40,30]")));
             };
             if !(w > 0.0 && h > 0.0) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{kind} 形状的 bbox 宽高必须大于 0 ✓（实测 w={w}、h={h}）"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("{kind} 形状的 bbox 宽高必须大于 0 ✓（实测 w={w}、h={h}）")));
             }
         }
         "polygon" => {
@@ -1995,12 +1961,7 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
                 .map(|points| points.len())
                 .unwrap_or(0);
             if count < 3 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{kind} 形状需要 geometry.points ✓（至少 3 个 [x,y] 点，实测 {count} 个）"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("{kind} 形状需要 geometry.points ✓（至少 3 个 [x,y] 点，实测 {count} 个）")));
             }
         }
         "path" => {
@@ -2010,24 +1971,13 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
             // 说话：语法错误带字符位置，语义错误仍走下面同一份校验。
             if let Some(d_value) = geometry.get("d") {
                 if geometry.get("subpaths").is_some() {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(
-                            "path 几何的 d 与 subpaths 只能给一个（二选一）".to_owned(),
-                        ),
-                    ));
+                    return Err(err_detail!(InvalidArgument, "path 几何的 d 与 subpaths 只能给一个（二选一）".to_owned()));
                 }
                 let Some(d_str) = d_value.as_str() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("path 几何的 d 必须是字符串".to_owned()),
-                    ));
+                    return Err(err_detail!(InvalidArgument, "path 几何的 d 必须是字符串".to_owned()));
                 };
                 let subpaths = parse_svg_d(d_str).map_err(|reason| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("path 几何非法：{reason}")),
-                    )
+                    err_detail!(InvalidArgument, format!("path 几何非法：{reason}"))
                 })?;
                 let mut synthesized = serde_json::Map::new();
                 synthesized.insert("subpaths".to_owned(), subpaths);
@@ -2037,10 +1987,7 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
                 if let Err(reason) =
                     yanshi_render::object::parse_path_subpaths(&Value::Object(synthesized))
                 {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("path 几何非法：{reason}")),
-                    ));
+                    return Err(err_detail!(InvalidArgument, format!("path 几何非法：{reason}")));
                 }
                 return Ok(());
             }
@@ -2048,19 +1995,11 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
             // 校验通过 ⇒ 渲染层必然解析得出，不会出现「工具说 ok、画出来是空」。
             let geometry_value = Value::Object(geometry.clone());
             if let Err(reason) = yanshi_render::object::parse_path_subpaths(&geometry_value) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("path 几何非法：{reason}")),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("path 几何非法：{reason}")));
             }
         }
         other => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "未知的形状 kind：{other} ✓（可用 rect / ellipse / polygon / path）"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("未知的形状 kind：{other} ✓（可用 rect / ellipse / polygon / path）")));
         }
     }
     Ok(())
@@ -2073,10 +2012,7 @@ fn validate_colors(data: &Value) -> Result<()> {
                 continue;
             }
             if let Some(message) = yanshi_render::color::color_error(value) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("data.{key} {message}")),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("data.{key} {message}")));
             }
         }
     }
@@ -2084,10 +2020,7 @@ fn validate_colors(data: &Value) -> Result<()> {
 }
 
 fn missing(key: &str) -> YanshiError {
-    YanshiError::new(
-        ErrorCode::InvalidArgument,
-        ErrorContext::detail(format!("缺少必填参数 {key}")),
-    )
+    err_detail!(InvalidArgument, format!("缺少必填参数 {key}"))
 }
 
 /// `brush_stroke` 缺 `layer_id` 时的报错：在原句后附当前文档的存活图层 id 列表
@@ -2154,10 +2087,7 @@ fn parse_bbox(value: &Value) -> Result<Bbox> {
             }
         }
     }
-    Err(YanshiError::new(
-        ErrorCode::InvalidArgument,
-        ErrorContext::detail("region 必须是 {x,y,w,h} 或 [x,y,w,h]"),
-    ))
+    Err(err_detail!(InvalidArgument, "region 必须是 {x,y,w,h} 或 [x,y,w,h]"))
 }
 
 fn document_state(ctx: &mut ToolContext<'_>) -> Result<DocumentState> {
@@ -2665,10 +2595,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "unlock_layer" => write_lock_layer(ctx, args, false),
         "list_brushes" => read_list_brushes(ctx, args),
         "collect_diagnostics" => read_collect_diagnostics(ctx, args),
-        other => Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("工具 {other} 尚未实现")),
-        )),
+        other => Err(err_detail!(InvalidArgument, format!("工具 {other} 尚未实现"))),
     }
 }
 
@@ -2686,38 +2613,23 @@ fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .get("points")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("缺少 points ⇒ 形如 [[120,64], [200,80]]（画布坐标，像素）"),
-            )
+            err_detail!(InvalidArgument, "缺少 points ⇒ 形如 [[120,64], [200,80]]（画布坐标，像素）")
         })?;
     let mut points: Vec<(f64, f64)> = Vec::with_capacity(raw_points.len());
     for (index, point) in raw_points.iter().enumerate() {
         let pair = point.as_array().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}] 应为 [x,y]，实际 {point}")),
-            )
+            err_detail!(InvalidArgument, format!("points[{index}] 应为 [x,y]，实际 {point}"))
         })?;
         let x = pair.first().and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}][0] 不是数字")),
-            )
+            err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字"))
         })?;
         let y = pair.get(1).and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}][1] 不是数字")),
-            )
+            err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字"))
         })?;
         points.push((x, y));
     }
     if points.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("points 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "points 不能为空"));
     }
     let (mut ax, mut ay) = (f64::INFINITY, f64::INFINITY);
     let (mut bx, mut by) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -2804,12 +2716,7 @@ fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 fn read_sample_color(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let number = |key: &str| -> Result<f64> {
         args.get(key).and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "缺少 {key}（画布坐标，像素 ⇒ 例如 {{\"x\": 120, \"y\": 64}}）"
-                )),
-            )
+            err_detail!(InvalidArgument, format!("缺少 {key}（画布坐标，像素 ⇒ 例如 {{\"x\": 120, \"y\": 64}}）"))
         })
     };
     let (x, y) = (number("x")?, number("y")?);
@@ -2844,10 +2751,7 @@ fn read_sample_color(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 /// 而"类型不对"要给的**不是**泛泛的 invalid_argument，而是**指名道姓说哪个字段** ✓。
 fn require_f64(args: &Value, key: &str) -> Result<f64> {
     args.get(key).and_then(Value::as_f64).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{key} 必须是数值")),
-        )
+        err_detail!(InvalidArgument, format!("{key} 必须是数值"))
     })
 }
 
@@ -2855,10 +2759,7 @@ fn require_f64(args: &Value, key: &str) -> Result<f64> {
 fn write_set_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let name = require_str(args, "name")?;
     if name.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("name 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "name 不能为空"));
     }
     let x = require_f64(args, "x")?;
     let y = require_f64(args, "y")?;
@@ -2879,25 +2780,10 @@ fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     //   （端到端当场抓到 ✓）。⇒ 想在**调用方**看到错误，就得在这里自己查 ✓。
     {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         if !document.state().anchors.contains_key(&name) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "找不到锚点 {name} ⇒ 现有锚点：{}",
-                    document
-                        .state()
-                        .anchors
-                        .keys()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("找不到锚点 {name} ⇒ 现有锚点：{}", document .state() .anchors .keys() .cloned() .collect::<Vec<_>>() .join(", "))));
         }
     }
     let result = ctx.commit(AtomKind::DeleteAnchor, json!({ "name": name }))?;
@@ -2915,10 +2801,7 @@ fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (width, height) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         (
             document.state().width as f64,
@@ -2926,10 +2809,7 @@ fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         )
     };
     if width <= 0.0 || height <= 0.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("画布尺寸为 0 ⇒ 先建文档"),
-        ));
+        return Err(err_detail!(InvalidArgument, "画布尺寸为 0 ⇒ 先建文档"));
     }
     let size = args
         .get("size")
@@ -2960,10 +2840,7 @@ fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         ],
     };
     if expected.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("points 解析后为空 ⇒ 每项要是 [x, y]"),
-        ));
+        return Err(err_detail!(InvalidArgument, "points 解析后为空 ⇒ 每项要是 [x, y]"));
     }
     // **图层名要每次唯一** ✓（实测发现 ✗）：我第一版固定用 `__calibration` ⇒ **第二次调用**
     //   时那个图层已被上一次的清理**墓碑化** ✗ ⇒ `create_layer` 同名失败 ⇒ `calibrate` 不幂等 ✗
@@ -3120,10 +2997,7 @@ fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 /// **★ 命名锚点：读全部 ★** —— 从**文档状态**读 ✓（所以跨会话、跨重启都在 ✓）。
 fn read_get_anchors(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let anchors = document.state().anchors.clone();
     Ok(json!({
@@ -3441,36 +3315,22 @@ fn validate_medium(data: &Value) -> Result<()> {
         return Ok(());
     };
     let object = medium.as_object().ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("medium 必须是对象，形如 {\"id\": \"oil\", \"version\": 1}"),
-        )
+        err_detail!(InvalidArgument, "medium 必须是对象，形如 {\"id\": \"oil\", \"version\": 1}")
     })?;
     let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
     if id.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("medium.id 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "medium.id 不能为空"));
     }
     if !id
         .chars()
         .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-')
     {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "medium.id 只允许字母、数字、点、下划线与连字符，得到 {id}"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("medium.id 只允许字母、数字、点、下划线与连字符，得到 {id}")));
     }
     match object.get("version").and_then(Value::as_u64) {
         Some(version) if version >= 1 => {}
         _ => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("medium.version 必须是 ≥1 的整数"),
-            ))
+            return Err(err_detail!(InvalidArgument, "medium.version 必须是 ≥1 的整数"))
         }
     }
     Ok(())
@@ -3578,13 +3438,7 @@ fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         None => match args.get("tool").and_then(Value::as_str) {
             Some(tool) => tool.to_string(),
             None => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "缺少 name（要查的工具名，如 `stroke_path`；也接受 `tool` 这个写法）"
-                            .to_string(),
-                    ),
-                ));
+                return Err(err_detail!(InvalidArgument, "缺少 name（要查的工具名，如 `stroke_path`；也接受 `tool` 这个写法）" .to_string()));
             }
         },
     };
@@ -3593,15 +3447,7 @@ fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let Some(spec) = specs.iter().find(|spec| spec.name == name) else {
         // **给错名字要**有用**：列出最接近的 3 个** ✓（**不猜、不说"不存在"就完** ✗）
         let near = nearest_tool_names(name);
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!(
-                "没有工具叫 `{name}` ⇒ 最接近的候选：{} ⇒ \
-                 **要看全部**用 `GET /api/tools`（HTTP）或 `tools/list`（MCP）的精简清单；\
-                 要某工具的完整参数面与示例 ⇒ `yanshi_help` 或 `GET /api/tools/{{name}}`",
-                near.join("／")
-            )),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("没有工具叫 `{name}` ⇒ 最接近的候选：{} ⇒ **要看全部**用 `GET /api/tools`（HTTP）或 `tools/list`（MCP）的精简清单；要某工具的完整参数面与示例 ⇒ `yanshi_help` 或 `GET /api/tools/{{name}}`", near.join("／"))));
     };
     let required: Vec<&str> = spec
         .params
@@ -3674,44 +3520,19 @@ fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let topic = args.get("topic").and_then(Value::as_str);
     let full = args.get("full").and_then(Value::as_bool).unwrap_or(true);
     match (names, topic) {
-        (Some(_), Some(_)) => Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "`names` 与 `topic` 二选一：要么查 1–3 个工具的完整契约（`names`），要么取一组工具的指引（`topic`）"
-                    .to_string(),
-            ),
-        )),
-        (None, None) => Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "缺少 `names` 或 `topic`：`names: [\"brush_stroke\"]` 查完整契约，`topic: \"core\"` 取一组工具的指引（core／history／changeset／retouch／conflict／annotation／collab／structure／photo）"
-                    .to_string(),
-            ),
-        )),
+        (Some(_), Some(_)) => Err(err_detail!(InvalidArgument, "`names` 与 `topic` 二选一：要么查 1–3 个工具的完整契约（`names`），要么取一组工具的指引（`topic`）" .to_string())),
+        (None, None) => Err(err_detail!(InvalidArgument, "缺少 `names` 或 `topic`：`names: [\"brush_stroke\"]` 查完整契约，`topic: \"core\"` 取一组工具的指引（core／history／changeset／retouch／conflict／annotation／collab／structure／photo）" .to_string())),
         (Some(names), None) => {
             let list = names.as_array().ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "`names` 必须是工具名数组，如 `[\"brush_stroke\"]`".to_string(),
-                    ),
-                )
+                err_detail!(InvalidArgument, "`names` 必须是工具名数组，如 `[\"brush_stroke\"]`".to_string())
             })?;
             if list.is_empty() || list.len() > 3 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("`names` 只能 1–3 个工具，得到 {} 个", list.len())),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("`names` 只能 1–3 个工具，得到 {} 个", list.len())));
             }
             let mut tools = Vec::new();
             for name in list {
                 let name = name.as_str().ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(
-                            "`names` 里的每一项都必须是工具名字符串".to_string(),
-                        ),
-                    )
+                    err_detail!(InvalidArgument, "`names` 里的每一项都必须是工具名字符串".to_string())
                 })?;
                 // 未知名字：响亮报错，不静默跳过（与 explain_tool 同一套候选逻辑）。
                 let Some(spec) = tools_registry::ALL_TOOLS
@@ -3719,14 +3540,7 @@ fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                     .find(|spec| spec.name == name)
                 else {
                     let near = nearest_tool_names(name);
-                    return Err(YanshiError::new(
-                        ErrorCode::ReferenceNotFound,
-                        ErrorContext::detail(format!(
-                            "没有工具叫 `{name}` ⇒ 最接近的候选：{} ⇒ \
-                             **要看全部**用 `GET /api/tools`（HTTP）或 `tools/list`（MCP）的精简清单",
-                            near.join("／")
-                        )),
-                    ));
+                    return Err(err_detail!(ReferenceNotFound, format!("没有工具叫 `{name}` ⇒ 最接近的候选：{} ⇒ **要看全部**用 `GET /api/tools`（HTTP）或 `tools/list`（MCP）的精简清单", near.join("／"))));
                 };
                 if full {
                     tools.push(tool_full_value(name).expect("刚查到在注册表里"));
@@ -3738,12 +3552,7 @@ fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         }
         (None, Some(topic)) => {
             if args.get("full").filter(|value| !value.is_null()).is_some() {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "`full` 只与 `names` 联用：`topic` 模式下不要给 `full`".to_string(),
-                    ),
-                ));
+                return Err(err_detail!(InvalidArgument, "`full` 只与 `names` 联用：`topic` 模式下不要给 `full`".to_string()));
             }
             topic_help(topic)
         }
@@ -3827,10 +3636,7 @@ fn topic_help(topic: &str) -> Result<Value> {
                 .collect(),
         ),
         _ => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("未知 topic `{topic}` ⇒ 可用的 topic：{TOPICS}")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("未知 topic `{topic}` ⇒ 可用的 topic：{TOPICS}")));
         }
     };
     Ok(json!({
@@ -4110,10 +3916,7 @@ fn read_get_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let include_history = optional_bool(args, "include_history").unwrap_or(false);
     let state = document_state(ctx)?;
     let object = state.objects.get(&object_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("对象 {object_id} 不存在")),
-        )
+        err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
         .with_object(object_id.clone())
     })?;
     let mut value = summary_object(object);
@@ -4393,12 +4196,7 @@ fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     }
     if let Some(max_bytes) = optional_count(args, "max_bytes")? {
         if max_bytes < 64 * 1024 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "max_bytes 太小（至少 65536）⇒ 诊断包至少要装得下 README 与元数据",
-                ),
-            ));
+            return Err(err_detail!(InvalidArgument, "max_bytes 太小（至少 65536）⇒ 诊断包至少要装得下 README 与元数据"));
         }
         limits.max_archive_bytes = max_bytes as usize;
         // **内容上限给 zip 留出余量** ✓：deflate 对 JSON/PNG 最多只加极少头部开销 ✓，
@@ -4445,10 +4243,7 @@ fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         Some(raw) => {
             let path = guarded_output_path(&raw)?;
             std::fs::write(&path, &zip).map_err(|error| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("写诊断包失败：{} ⇒ {error}", path.display())),
-                )
+                err_detail!(InvalidArgument, format!("写诊断包失败：{} ⇒ {error}", path.display()))
             })?;
             value["archive_path"] = json!(path);
         }
@@ -4499,24 +4294,14 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         match kind {
             "raster" => Ok("raster"),
             "vector" => Ok("vector"),
-            other => Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "kind=「{other}」不认识：只收 raster / vector（图层组与蒙版请用 type ✓）"
-                )),
-            )),
+            other => Err(err_detail!(InvalidArgument, format!("kind=「{other}」不认识：只收 raster / vector（图层组与蒙版请用 type ✓）"))),
         }
     };
     let layer_type = match (optional_str(args, "kind"), optional_str(args, "type")) {
         (Some(kind), Some(explicit)) => {
             let mapped = map_kind(&kind)?;
             if mapped != explicit {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "kind=「{kind}」与 type=「{explicit}」不一致 ⇒ 说清你要哪种图层"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("kind=「{kind}」与 type=「{explicit}」不一致 ⇒ 说清你要哪种图层")));
             }
             Some(mapped.to_owned())
         }
@@ -4526,12 +4311,7 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                 explicit.as_str(),
                 "raster" | "vector" | "layer_group" | "mask"
             ) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "type=「{explicit}」不认识：只收 raster / vector / layer_group / mask"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("type=「{explicit}」不认识：只收 raster / vector / layer_group / mask")));
             }
             Some(explicit)
         }
@@ -4561,10 +4341,7 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     //   （本项目最忌"接受了却没用"✗ ⇒ 与其静默丢掉，不如当场说清楚 ✓）。
     if let Some(value) = args.get("metadata") {
         let object = value.as_object().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("metadata 必须是对象（例如 {\"name_recipe\": {...}}）"),
-            )
+            err_detail!(InvalidArgument, "metadata 必须是对象（例如 {\"name_recipe\": {...}}）")
         })?;
         payload["metadata"] = Value::Object(object.clone());
     }
@@ -4615,13 +4392,7 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         })
         .unwrap_or(0);
     if alive_layers >= MAX_LAYERS_PER_DOC {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "文档 {} 已有 {alive_layers} 个存活图层（上限 {MAX_LAYERS_PER_DOC}）⇒ 先删掉不用的图层再建 ✓",
-                ctx.doc_id
-            )),
-        ));
+        return Err(err_detail!(PreconditionFailed, format!("文档 {} 已有 {alive_layers} 个存活图层（上限 {MAX_LAYERS_PER_DOC}）⇒ 先删掉不用的图层再建 ✓", ctx.doc_id)));
     }
     let result = ctx.commit(AtomKind::CreateLayer, payload)?;
     let region = region_of(&result);
@@ -4687,22 +4458,10 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     // **报错列出可用值** ✓（与"错误里带可用选项"同一规矩 ✓）。
     if let Some(value) = patch.get("blend_mode") {
         let name = value.as_str().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "blend_mode 必须是字符串 ⇒ 可用：{}",
-                    yanshi_render::blend::BlendMode::NAMES.join(" / ")
-                )),
-            )
+            err_detail!(InvalidArgument, format!("blend_mode 必须是字符串 ⇒ 可用：{}", yanshi_render::blend::BlendMode::NAMES.join(" / ")))
         })?;
         if yanshi_render::blend::BlendMode::parse(name).is_none() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "不支持的混合模式 {name} ⇒ 可用：{}",
-                    yanshi_render::blend::BlendMode::NAMES.join(" / ")
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("不支持的混合模式 {name} ⇒ 可用：{}", yanshi_render::blend::BlendMode::NAMES.join(" / "))));
         }
     }
     // **★★★ `parent_id` 必须**先校验** ✗ ★★★**（**第 252 轮 ✓；照 `blend_mode` 那条先例 ✓）
@@ -4715,10 +4474,7 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     if let Some(value) = patch.get("parent_id") {
         if !value.is_null() {
             let parent = value.as_str().ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("parent_id 必须是字符串（图层组 id）或 null（移出组）"),
-                )
+                err_detail!(InvalidArgument, "parent_id 必须是字符串（图层组 id）或 null（移出组）")
             })?;
             let state = document_state(ctx)?;
             let target = state
@@ -4726,35 +4482,20 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                 .get(parent)
                 .filter(|l| !l.is_deleted())
                 .ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::ReferenceNotFound,
-                        ErrorContext::detail(format!("父图层组 {parent} 不存在")),
-                    )
+                    err_detail!(ReferenceNotFound, format!("父图层组 {parent} 不存在"))
                 })?;
             if target.layer_type != yanshi_core::LayerType::LayerGroup {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{parent} 的类型是 {:?} ⇒ parent_id 只能指向 layer_group",
-                        target.layer_type
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("{parent} 的类型是 {:?} ⇒ parent_id 只能指向 layer_group", target.layer_type)));
             }
             if parent == layer_id {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("图层不能以自己为父"),
-                ));
+                return Err(err_detail!(InvalidArgument, "图层不能以自己为父"));
             }
             // **∴ 从候选父往上走 ✗ 撞见自己 ⇒ 成环** ✓（**∴ 走之前先限深 ✗ 免得死循环 ✓）★
             let mut cursor = target.parent_id.clone();
             let mut hops = 0;
             while let Some(up) = cursor {
                 if up == layer_id {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("{parent} 已经在 {layer_id} 里面 ⇒ 会成环")),
-                    ));
+                    return Err(err_detail!(InvalidArgument, format!("{parent} 已经在 {layer_id} 里面 ⇒ 会成环")));
                 }
                 hops += 1;
                 if hops > 64 {
@@ -4783,12 +4524,7 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     ] {
         if let Some(value) = patch.get(key) {
             if value.as_bool().is_none() {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{key} 必须是布尔（auto-bake 层开关与预授权只接受 true/false）"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("{key} 必须是布尔（auto-bake 层开关与预授权只接受 true/false）")));
             }
         }
     }
@@ -4804,10 +4540,7 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         }
     }
     if atoms.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("patch 中没有可修改的图层属性"),
-        ));
+        return Err(err_detail!(InvalidArgument, "patch 中没有可修改的图层属性"));
     }
     let changeset = Changeset::new_id();
     let results = ctx.commit_changeset(atoms, changeset.clone())?;
@@ -4869,16 +4602,10 @@ fn write_duplicate_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (source, objects, order) = {
         let state = document_state(ctx)?;
         let Some(layer) = state.layers.get(layer_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("图层 {layer_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在")));
         };
         if layer.is_deleted() {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("图层 {layer_id} 已被删除")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("图层 {layer_id} 已被删除")));
         }
         // 该图层上的**存活对象** ✓，按 (z_index, id) 升序 ✓（与渲染顺序一致 ✓）。
         let mut objects: Vec<DupObject> = state
@@ -4928,10 +4655,7 @@ fn write_duplicate_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         });
     // 新顺序：副本插在原图层**后一位** ✓（= 正上方 ✓）。
     let position = order.iter().position(|id| id == &layer_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("图层 {layer_id} 不在存活图层序列里")),
-        )
+        err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不在存活图层序列里"))
     })? + 1;
     let mut target_order = order.clone();
     target_order.insert(position, new_layer_id.clone());
@@ -5043,10 +4767,7 @@ fn write_reorder_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         .map(str::to_owned)
         .collect();
     if ids.len() != order.len() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("order 必须全部是图层 id 字符串"),
-        ));
+        return Err(err_detail!(InvalidArgument, "order 必须全部是图层 id 字符串"));
     }
     // 工具层先校验完整性，给出比折叠级联失效更友好的错误（5.3 要求完整目标 z 序）。
     let state = document_state(ctx)?;
@@ -5057,14 +4778,7 @@ fn write_reorder_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         .collect();
     let provided: BTreeSet<String> = ids.iter().cloned().collect();
     if alive != provided {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "order 必须是全部存活图层的完整顺序（期望 {} 个，实际 {} 个）",
-                alive.len(),
-                provided.len()
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("order 必须是全部存活图层的完整顺序（期望 {} 个，实际 {} 个）", alive.len(), provided.len())));
     }
     let result = ctx.commit(AtomKind::ReorderLayers, json!({ "order": ids }))?;
     finish_mutation(ctx, &result, None)
@@ -5080,18 +4794,12 @@ fn write_reorder_objects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         .map(str::to_owned)
         .collect();
     if ids.len() != order.len() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("order 必须全部是对象 id 字符串"),
-        ));
+        return Err(err_detail!(InvalidArgument, "order 必须全部是对象 id 字符串"));
     }
     // 工具层先校验完整性，给出比折叠级联失效更友好的错误（与 reorder_layers 同口径）。
     let state = document_state(ctx)?;
     if !state.layer_alive(layer_id.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("图层 {layer_id} 不存在")),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在")));
     }
     let alive: Vec<String> = state
         .objects_in_layer(layer_id.as_str())
@@ -5099,40 +4807,17 @@ fn write_reorder_objects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         .map(|object| object.id.clone())
         .collect();
     if alive.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("图层 {layer_id} 没有对象，无可重排")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("图层 {layer_id} 没有对象，无可重排")));
     }
     let alive_set: BTreeSet<String> = alive.iter().cloned().collect();
     let provided: BTreeSet<String> = ids.iter().cloned().collect();
     if ids.len() != provided.len() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("order 含重复对象 id（重排须携带完整目标 z 序，不许重复）"),
-        ));
+        return Err(err_detail!(InvalidArgument, "order 含重复对象 id（重排须携带完整目标 z 序，不许重复）"));
     }
     if alive_set != provided {
         let missing: Vec<&String> = alive_set.difference(&provided).collect();
         let extra: Vec<&String> = provided.difference(&alive_set).collect();
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "order 必须是图层 {layer_id} 全部存活对象的完整顺序（期望 {} 个，实际 {} 个；缺失：{}；多余：{}）",
-                alive_set.len(),
-                provided.len(),
-                missing
-                    .iter()
-                    .map(|id| id.as_str())
-                    .collect::<Vec<_>>()
-                    .join("、"),
-                extra
-                    .iter()
-                    .map(|id| id.as_str())
-                    .collect::<Vec<_>>()
-                    .join("、"),
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("order 必须是图层 {layer_id} 全部存活对象的完整顺序（期望 {} 个，实际 {} 个；缺失：{}；多余：{}）", alive_set.len(), provided.len(), missing .iter() .map(|id| id.as_str()) .collect::<Vec<_>>() .join("、"), extra .iter() .map(|id| id.as_str()) .collect::<Vec<_>>() .join("、"))));
     }
     let result = ctx.commit(
         AtomKind::ReorderObjects,
@@ -5232,21 +4917,13 @@ fn write_draw_text_with_font(
     let data = require_object(args, "data")?;
     let text = data.get("text").and_then(Value::as_str).unwrap_or_default();
     if text.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("data.text 不能为空（真字体那条路也要有文本 ✓）"),
-        ));
+        return Err(err_detail!(InvalidArgument, "data.text 不能为空（真字体那条路也要有文本 ✓）"));
     }
     // **∴ 真字体路径只支持单行** ✓：**含 `\n` 时响亮拒绝**（设计 §2.3 ✓）——
     // 以前会静默产出 `.notdef` 行为的位图（`rasterize` 按原样排字、换行符无字形 ⇒
     // 空白），现在报错（响亮化，不是回归 ✓；工具描述要写清 ✓）。
     if text.contains('\n') {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "真字体路径只支持单行文本（含换行符 \\n 时响亮拒绝 ⇒ 多行请分行调用，或用 font=builtin）",
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "真字体路径只支持单行文本（含换行符 \\n 时响亮拒绝 ⇒ 多行请分行调用，或用 font=builtin）"));
     }
     let size = data
         .get("size")
@@ -5270,12 +4947,7 @@ fn write_draw_text_with_font(
     let db = crate::fonts::database(&[std::path::PathBuf::from("assets/fonts")]);
     // **∴ 布局只算一次** ✓（**栅格化／子集／锚点共用**，见 `fonts::layout_text` ✓）。
     let layout = crate::fonts::layout_text(db, text, family, size, &align).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!(
-                "找不到字体族「{family}」⇒ 先用 list_fonts 看有哪些可用（builtin 是内置位图图集 ✓）"
-            )),
-        )
+        err_detail!(ReferenceNotFound, format!("找不到字体族「{family}」⇒ 先用 list_fonts 看有哪些可用（builtin 是内置位图图集 ✓）"))
     })?;
     let (width, height, rgba) = crate::fonts::rasterize_layout(&layout, color);
     // **★ 文本溯源（**设计 §2.3 ✓）：**draw 时算好的基线锚点 + subset blob** ✓ ★**
@@ -5371,10 +5043,7 @@ fn require_non_empty_points(args: &Value) -> Result<()> {
         return Ok(());
     };
     if points.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("data.points 不能为空数组"),
-        ));
+        return Err(err_detail!(InvalidArgument, "data.points 不能为空数组"));
     }
     Ok(())
 }
@@ -5392,13 +5061,7 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             json!([0.0, 0.0, 0.0, 255.0])
         }
         None => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "缺少 color（{r,g,b,a} 或 #rrggbb）⇒ 纯色填充必填；给了 texture 时可省略"
-                        .to_string(),
-                ),
-            ));
+            return Err(err_detail!(InvalidArgument, "缺少 color（{r,g,b,a} 或 #rrggbb）⇒ 纯色填充必填；给了 texture 时可省略" .to_string()));
         }
     };
     // **纹理填充** ✓（外部第 71 次报告 ✓：`texture` 从**字符串**升级成**对象** ✓）。
@@ -5436,28 +5099,13 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                         .and_then(Value::as_u64)
                         .unwrap_or(200);
                     if !(4..=256).contains(&patch) {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "texture.patch 必须在 4..=256（像素），得到 {patch}"
-                            )),
-                        ));
+                        return Err(err_detail!(InvalidArgument, format!("texture.patch 必须在 4..=256（像素），得到 {patch}")));
                     }
                     if overlap >= patch {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "texture.overlap 必须小于 patch（否则块无法推进），得到 overlap={overlap} / patch={patch}"
-                            )),
-                        ));
+                        return Err(err_detail!(InvalidArgument, format!("texture.overlap 必须小于 patch（否则块无法推进），得到 overlap={overlap} / patch={patch}")));
                     }
                     if !(1..=4096).contains(&candidates) {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "texture.candidates 必须在 1..=4096，得到 {candidates}"
-                            )),
-                        ));
+                        return Err(err_detail!(InvalidArgument, format!("texture.candidates 必须在 1..=4096，得到 {candidates}")));
                     }
                     // **`seam` 只认 `linear`（= 当前的按距离过渡 ✓）** ✓
                     //   `min_error`（DP 找最小误差切缝 ✓，外部第 81 次点名要的）**还没实现** ✗
@@ -5468,33 +5116,17 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                         // **`min_error` 已实现**（按行最小误差切 ✓；带平滑的 DP 见台账）✓
                         Some("min_error") => {}
                         Some(other) => {
-                            return Err(YanshiError::new(
-                                ErrorCode::InvalidArgument,
-                                ErrorContext::detail(format!(
-                                    "texture.seam 只能是 linear（min_error 尚未实现），得到 {other:?}"
-                                )),
-                            ));
+                            return Err(err_detail!(InvalidArgument, format!("texture.seam 只能是 linear（min_error 尚未实现），得到 {other:?}")));
                         }
                     }
                     // **`brightness_ramp` 校验** ✓（第 437 轮）：`axis` 只认 x/y，亮度 0..=255 ✓
                     if let Some(ramp) = value.get("brightness_ramp") {
                         let ramp = ramp.as_object().ok_or_else(|| {
-                            YanshiError::new(
-                                ErrorCode::InvalidArgument,
-                                ErrorContext::detail(
-                                    "texture.brightness_ramp 必须是对象 {axis, at_start, at_end}"
-                                        .to_string(),
-                                ),
-                            )
+                            err_detail!(InvalidArgument, "texture.brightness_ramp 必须是对象 {axis, at_start, at_end}" .to_string())
                         })?;
                         let axis = ramp.get("axis").and_then(Value::as_str).unwrap_or("x");
                         if axis != "x" && axis != "y" {
-                            return Err(YanshiError::new(
-                                ErrorCode::InvalidArgument,
-                                ErrorContext::detail(format!(
-                                    "texture.brightness_ramp.axis 只能是 x / y，得到 {axis:?}"
-                                )),
-                            ));
+                            return Err(err_detail!(InvalidArgument, format!("texture.brightness_ramp.axis 只能是 x / y，得到 {axis:?}")));
                         }
                         for name in ["at_start", "at_end"] {
                             match ramp.get(name) {
@@ -5507,21 +5139,11 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                                 Some(Value::Number(_)) => {
                                     let v = ramp[name].as_f64().unwrap_or(0.0);
                                     if !(0.0..=255.0).contains(&v) {
-                                        return Err(YanshiError::new(
-                                            ErrorCode::InvalidArgument,
-                                            ErrorContext::detail(format!(
-                                                "texture.brightness_ramp.{name} 必须在 0..=255（亮度），得到 {v}"
-                                            )),
-                                        ));
+                                        return Err(err_detail!(InvalidArgument, format!("texture.brightness_ramp.{name} 必须在 0..=255（亮度），得到 {v}")));
                                     }
                                 }
                                 Some(other) => {
-                                    return Err(YanshiError::new(
-                                        ErrorCode::InvalidArgument,
-                                        ErrorContext::detail(format!(
-                                            "texture.brightness_ramp.{name} 必须是数字（0..=255 亮度），得到 {other}"
-                                        )),
-                                    ));
+                                    return Err(err_detail!(InvalidArgument, format!("texture.brightness_ramp.{name} 必须是数字（0..=255 亮度），得到 {other}")));
                                 }
                             }
                         }
@@ -5536,29 +5158,14 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                         .and_then(Value::as_bool)
                         .unwrap_or(false)
                     {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(
-                                "texture.brightness_match（按位置的源亮度匹配）**暂不可用** \
-                                 ⇒ 实测：同一次填充会渲染**多趟**，**整层那一趟**能读到目标下方的墙 ✓、\
-                                 **对象级那一趟读不到**（自建缓冲）✗ ⇒ 而采样/导出读的是**后一趟** ✗ \
-                                 ⇒ 亮度项**实际不参与**（实测「开/关」结果完全相同 ✗）\
-                                 ⇒ 所以现在**拒绝**这个键，而不是给一个不生效的旋钮 ✗"
-                                    .to_string(),
-                            ),
-                        ));
+                        return Err(err_detail!(InvalidArgument, "texture.brightness_match（按位置的源亮度匹配）**暂不可用** ⇒ 实测：同一次填充会渲染**多趟**，**整层那一趟**能读到目标下方的墙 ✓、**对象级那一趟读不到**（自建缓冲）✗ ⇒ 而采样/导出读的是**后一趟** ✗ ⇒ 亮度项**实际不参与**（实测「开/关」结果完全相同 ✗）⇒ 所以现在**拒绝**这个键，而不是给一个不生效的旋钮 ✗" .to_string()));
                     }
                     match value.get("mode").and_then(Value::as_str) {
                         None | Some("tile") => {}
                         // **`patch` 已实现**（第 2770 轮；见 `render.rs::quilt_patches`）✓
                         Some("patch") => {}
                         Some(other) => {
-                            return Err(YanshiError::new(
-                                ErrorCode::InvalidArgument,
-                                ErrorContext::detail(format!(
-                                    "texture.mode 只能是 tile（patch 尚未实现），得到 {other:?}"
-                                )),
-                            ));
+                            return Err(err_detail!(InvalidArgument, format!("texture.mode 只能是 tile（patch 尚未实现），得到 {other:?}")));
                         }
                     }
                     let is_region = value.get("type").and_then(Value::as_str) == Some("region");
@@ -5621,38 +5228,19 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                                     }
                                     _ => "",
                                 };
-                                return Err(YanshiError::new(
-                                    ErrorCode::InvalidArgument,
-                                    ErrorContext::detail(format!(
-                                        "texture 里有未知键 `{key}`（{}{}）⇒ 可用键：{} ⇒ \
-                                         拼错的键**不会被静默忽略** ✓（静默忽略会让参数「看起来设了却没生效」✗）",
-                                        if is_region { "region 形态" } else { "bitmap 形态" },
-                                        hint,
-                                        allowed.join(" / ")
-                                    )),
-                                ));
+                                return Err(err_detail!(InvalidArgument, format!("texture 里有未知键 `{key}`（{}{}）⇒ 可用键：{} ⇒ 拼错的键**不会被静默忽略** ✓（静默忽略会让参数「看起来设了却没生效」✗）", if is_region { "region 形态" } else { "bitmap 形态" }, hint, allowed.join(" / "))));
                             }
                         }
                     }
                 }
                 other => {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "texture.type 只能是 bitmap 或 region，得到 {other:?}"
-                        )),
-                    ));
+                    return Err(err_detail!(InvalidArgument, format!("texture.type 只能是 bitmap 或 region，得到 {other:?}")));
                 }
             }
             Some(value.clone())
         }
         Some(other) => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "texture 必须是对象（{{\"type\":\"bitmap\",…}}）或缺省/\"smooth\"，得到 {other}"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("texture 必须是对象（{{\"type\":\"bitmap\",…}}）或缺省/\"smooth\"，得到 {other}")));
         }
     };
     // **`kind` 与 `type` 互为别名** ✓（`create_selection`／`draw_shape`／`smart_*` 都这样 ✓）——
@@ -5716,15 +5304,7 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                         "subpath" | "subPath" => " ⇒ 你是想写 `subpaths` 吗？",
                         _ => "",
                     };
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "shape 里有未知键 `{key}`{hint}（形态 {}）⇒ 可用键：{} ⇒ \
-                             这个键**不会被静默忽略** ✓（静默忽略会让参数「看起来设了却没生效」✗）",
-                            kind,
-                            SHAPE_KEYS.join(" / ")
-                        )),
-                    ));
+                    return Err(err_detail!(InvalidArgument, format!("shape 里有未知键 `{key}`{hint}（形态 {}）⇒ 可用键：{} ⇒ 这个键**不会被静默忽略** ✓（静默忽略会让参数「看起来设了却没生效」✗）", kind, SHAPE_KEYS.join(" / "))));
                 }
             }
         }
@@ -5772,10 +5352,7 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         }
         "polygon" => {
             let points = shape.get("points").cloned().ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("polygon 需要 points（[[x,y], …]）".to_string()),
-                )
+                err_detail!(InvalidArgument, "polygon 需要 points（[[x,y], …]）".to_string())
             })?;
             // **形状必须校验** ✓（第 3 轮 ✓，收口"静默成功" ✗）：
             // 原先这里**原样克隆 `points`** ✗ ⇒ 传 `[{x,y},…]`（字典点 ✓）会被**照收** ✓
@@ -5784,40 +5361,17 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             // ⇒ **∴ 这正是本仓头号病根"说成功了其实没按语义画"** ✓✓。
             // **∴ 现在响亮拒绝** ✓，并在错误体里**给出正确形状** ✓（调用方照抄即可 ✓）。
             let array = points.as_array().ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "polygon 的 points 必须是**数组的数组** `[[x, y], …]` ⇒ 收到的是 {points} ⇒ \
-                         字典点 `{{'x': …, 'y': …}}` 不受支持（以前会被静默接受、然后渲染器跳过 ⇒ \
-                         画面里「没有这个形状」而 API 却报 ok:true ✗）"
-                    )),
-                )
+                err_detail!(InvalidArgument, format!("polygon 的 points 必须是**数组的数组** `[[x, y], …]` ⇒ 收到的是 {points} ⇒ 字典点 `{{'x': …, 'y': …}}` 不受支持（以前会被静默接受、然后渲染器跳过 ⇒ 画面里「没有这个形状」而 API 却报 ok:true ✗）"))
             })?;
             if array.len() < 3 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "polygon 至少需要 3 个点（收到 {} 个）⇒ 形状 `[[x, y], …]`",
-                        array.len()
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("polygon 至少需要 3 个点（收到 {} 个）⇒ 形状 `[[x, y], …]`", array.len())));
             }
             for (index, point) in array.iter().enumerate() {
                 let pair = point.as_array().ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "points[{index}] 必须是 `[x, y]` 这类**两个数的数组** ⇒ 收到的是 {point}"
-                        )),
-                    )
+                    err_detail!(InvalidArgument, format!("points[{index}] 必须是 `[x, y]` 这类**两个数的数组** ⇒ 收到的是 {point}"))
                 })?;
                 if pair.len() < 2 || pair[0].as_f64().is_none() || pair[1].as_f64().is_none() {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "points[{index}] 必须是两个**数字** `[x, y]` ⇒ 收到的是 {point}"
-                        )),
-                    ));
+                    return Err(err_detail!(InvalidArgument, format!("points[{index}] 必须是两个**数字** `[x, y]` ⇒ 收到的是 {point}")));
                 }
             }
             json!({"kind": "polygon", "points": points, "feather": feather})
@@ -5840,21 +5394,10 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 existing.clone()
             } else if let Some(d) = shape.get("d").and_then(Value::as_str) {
                 crate::tools::parse_svg_d(d).map_err(|reason| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "`shape.d` 解析失败：{reason} ⇒ **路径语法**照 SVG 的 M/L/C/Q/H/V/Z \
-                             （支持小写相对命令）✓"
-                        )),
-                    )
+                    err_detail!(InvalidArgument, format!("`shape.d` 解析失败：{reason} ⇒ **路径语法**照 SVG 的 M/L/C/Q/H/V/Z （支持小写相对命令）✓"))
                 })?
             } else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "`shape.type` 是 path ⇒ **必须给 `d`（SVG 路径字符串）或 `subpaths`** ✓".to_owned(),
-                    ),
-                ));
+                return Err(err_detail!(InvalidArgument, "`shape.type` 是 path ⇒ **必须给 `d`（SVG 路径字符串）或 `subpaths`** ✓".to_owned()));
             };
             json!({
                 "kind": "path",
@@ -5864,13 +5407,7 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             })
         }
         other => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "未知形状 {other} ⇒ **`fill_region` 的 `shape` 接受 rect / ellipse / polygon / path** ✓\
-                     （path 给 `d` 或 `subpaths`，`fill_rule` 可选 evenodd/nonzero）"
-                )),
-            ))
+            return Err(err_detail!(InvalidArgument, format!("未知形状 {other} ⇒ **`fill_region` 的 `shape` 接受 rect / ellipse / polygon / path** ✓（path 给 `d` 或 `subpaths`，`fill_rule` 可选 evenodd/nonzero）")))
         }
     };
     // **opacity 乘进颜色的 a** ✓ —— 与 `scatter_strokes` 里同一套处理 ✓（颜色两种形态都收 ✓）。
@@ -5981,22 +5518,10 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 .get("source")
                 .and_then(yanshi_core::Bbox::from_value)
                 .ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(
-                            "texture.type=region 需要 source（{x,y,w,h}：从文档哪块取纹理）"
-                                .to_string(),
-                        ),
-                    )
+                    err_detail!(InvalidArgument, "texture.type=region 需要 source（{x,y,w,h}：从文档哪块取纹理）" .to_string())
                 })?;
             if source.w <= 0.0 || source.h <= 0.0 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "texture.source 面积为 0（宽高都要 > 0）⇒ region 取不到任何像素"
-                            .to_string(),
-                    ),
-                ));
+                return Err(err_detail!(InvalidArgument, "texture.source 面积为 0（宽高都要 > 0）⇒ region 取不到任何像素" .to_string()));
             }
             // **可选的 `layer_id`** ✓：给了就**只拍那一层** ✓，不给就拍**整幅合成** ✓
             //   —— 在"ref 单独一层"的用法里这个差别是**决定性**的 ✓
@@ -6056,12 +5581,7 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         texture_jitter = match spec.get("jitter").and_then(Value::as_f64) {
             Some(value) if (0.0..=1.0).contains(&value) => value,
             Some(value) => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "texture.jitter 必须在 0.0..=1.0（0 = 原样平铺，1 = 每块最多平移半块），得到 {value}"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("texture.jitter 必须在 0.0..=1.0（0 = 原样平铺，1 = 每块最多平移半块），得到 {value}")));
             }
             None => 0.0,
         };
@@ -6082,24 +5602,13 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                     .map(|(x, y, w, h)| yanshi_core::Bbox::new(x, y, w, h))
             })
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "纹理填充需要目标形状能解析出 bbox（rect/ellipse/polygon 都有）"
-                            .to_string(),
-                    ),
-                )
+                err_detail!(InvalidArgument, "纹理填充需要目标形状能解析出 bbox（rect/ellipse/polygon 都有）" .to_string())
             })?;
         let source = spec
             .get("source")
             .and_then(yanshi_core::Bbox::from_value)
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "texture 缺少 source（{x,y,w,h}，源矩形，文档坐标）".to_string(),
-                    ),
-                )
+                err_detail!(InvalidArgument, "texture 缺少 source（{x,y,w,h}，源矩形，文档坐标）".to_string())
             })?;
         let gap = rect_gap(&source, &target);
         // **两种拼写都收** ✓（他们提案里写的是 `min_distance_from_target` ✓，我先实现成了
@@ -6111,14 +5620,7 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             .unwrap_or(0.0)
             .max(0.0);
         if gap < min_distance {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "texture.source 离目标太近：间距 {gap:.1}px < min_distance {min_distance:.1}px ⇒ \
-                     会采到边缘过渡色（外部 `test1` 的红褐竖痕就是这么来的）⇒ 把 source 挪远，\
-                     或显式把 min_distance 调小（缺省 0 = 不拦）"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("texture.source 离目标太近：间距 {gap:.1}px < min_distance {min_distance:.1}px ⇒ 会采到边缘过渡色（外部 `test1` 的红褐竖痕就是这么来的）⇒ 把 source 挪远，或显式把 min_distance 调小（缺省 0 = 不拦）")));
         }
         texture_gap = Some(gap);
         // **平铺次数** ✓（外部第 78 次实测：`jitter` 生效了，但源块里的**特征图案**被反复复制 ✗）
@@ -6222,37 +5724,21 @@ fn validate_texture_blob(ctx: &mut ToolContext<'_>, spec: &mut Value) -> Result<
         .get("blob_hash")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("texture 缺少 blob_hash（源位图的内容哈希）".to_string()),
-            )
+            err_detail!(InvalidArgument, "texture 缺少 blob_hash（源位图的内容哈希）".to_string())
         })?
         .to_string();
     let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("texture.blob_hash 非法：{hash_text}")),
-        )
+        err_detail!(InvalidArgument, format!("texture.blob_hash 非法：{hash_text}"))
     })?;
     let bytes = ctx.workspace.store().get(&hash).map_err(|_| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!(
-                "texture.blob_hash 指向的 blob 不在存储里：{hash_text} ⇒ 先用 put_blob 上传"
-            )),
-        )
+        err_detail!(ReferenceNotFound, format!("texture.blob_hash 指向的 blob 不在存储里：{hash_text} ⇒ 先用 put_blob 上传"))
     })?;
     let (width, height) = (
         spec.get("width").and_then(Value::as_u64).unwrap_or(0) as usize,
         spec.get("height").and_then(Value::as_u64).unwrap_or(0) as usize,
     );
     if width == 0 || height == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "texture 缺少 width/height（源位图的像素尺寸，用来校验字节数 ✓）".to_string(),
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "texture 缺少 width/height（源位图的像素尺寸，用来校验字节数 ✓）".to_string()));
     }
     let declared = spec
         .get("mime_type")
@@ -6270,43 +5756,19 @@ fn validate_texture_blob(ctx: &mut ToolContext<'_>, spec: &mut Value) -> Result<
         "image/x-yanshi-raw" => {
             let want = width * height * 4;
             if bytes.len() != want {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "texture.blob_hash 的字节数与 raw RGBA 不符：按 {}×{}×4 应为 {want} 字节，                         实际 {} 字节 ⇒ 若这是一张 **PNG**，请给 `mime_type:\"image/png\"`                         （也可省略 mime，我会按文件头认出它 ✓）；否则请上传 raw RGBA",
-                        width,
-                        height,
-                        bytes.len()
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("texture.blob_hash 的字节数与 raw RGBA 不符：按 {}×{}×4 应为 {want} 字节，                         实际 {} 字节 ⇒ 若这是一张 **PNG**，请给 `mime_type:\"image/png\"`                         （也可省略 mime，我会按文件头认出它 ✓）；否则请上传 raw RGBA", width, height, bytes.len())));
             }
         }
         "image/png" => {
             let Some((pw, ph, _)) = yanshi_render::png::decode_png(&bytes) else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "texture.blob_hash 声明为 image/png 但**解不开**（{} 字节）⇒ 检查上传的字节",
-                        bytes.len()
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("texture.blob_hash 声明为 image/png 但**解不开**（{} 字节）⇒ 检查上传的字节", bytes.len())));
             };
             if (pw as usize, ph as usize) != (width, height) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "texture.blob_hash 的 PNG 尺寸是 {pw}×{ph}，与 width/height 声明的 {width}×{height} 不符"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("texture.blob_hash 的 PNG 尺寸是 {pw}×{ph}，与 width/height 声明的 {width}×{height} 不符")));
             }
         }
         other => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "texture.blob_hash 的 mime_type 只支持 image/x-yanshi-raw（raw RGBA）与 image/png，得到 {other}"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("texture.blob_hash 的 mime_type 只支持 image/x-yanshi-raw（raw RGBA）与 image/png，得到 {other}")));
         }
     }
     // **文档必须记录生效的 MIME** ✓（自动认出时写回去 ✓）。
@@ -6951,10 +6413,7 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
         // 复用既有的 `parse_bbox`：它同时接受 `{x,y,w,h}` 与 `[x,y,w,h]`
         //（`Bbox::from_value` 只认前者）。
         let bbox = parse_bbox(&region).map_err(|_| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("fill 的 region 必须是 {x,y,w,h} 或 [x,y,w,h]"),
-            )
+            err_detail!(InvalidArgument, "fill 的 region 必须是 {x,y,w,h} 或 [x,y,w,h]")
         })?;
         let object = data.as_object_mut().expect("data 已是对象");
         object.remove("region");
@@ -6978,13 +6437,7 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
             .is_some_and(|points| !points.is_empty());
         if !has_points {
             let Some(region) = data.get("region") else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "erase 需要 data.points（沿路径擦）或 data.region（矩形擦，\
-                         {x,y,w,h} 或 [x,y,w,h]）；两者都没有 ⇒ 这一笔什么也不会擦掉 ✗",
-                    ),
-                ));
+                return Err(err_detail!(InvalidArgument, "erase 需要 data.points（沿路径擦）或 data.region（矩形擦，{x,y,w,h} 或 [x,y,w,h]）；两者都没有 ⇒ 这一笔什么也不会擦掉 ✗"));
             };
             let size = data.get("size").and_then(Value::as_f64).unwrap_or(64.0);
             let points = region_erase_points(region, size)?;
@@ -7047,10 +6500,7 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
 /// `smart_erase_shape` 的取整口径一致 ✓。
 fn region_erase_points(region: &Value, size: f64) -> Result<Vec<(f64, f64)>> {
     let bbox = parse_bbox(region).map_err(|_| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("erase 的 data.region 必须是 {x,y,w,h} 或 [x,y,w,h]"),
-        )
+        err_detail!(InvalidArgument, "erase 的 data.region 必须是 {x,y,w,h} 或 [x,y,w,h]")
     })?;
     let step = (size / 2.0).max(1.0);
     let cols = (bbox.w / step).floor() as i64 + 1;
@@ -7058,16 +6508,7 @@ fn region_erase_points(region: &Value, size: f64) -> Result<Vec<(f64, f64)>> {
     // 上限是要紧的：区域擦除常被用来清掉半幅画，点数失控会把原子日志撑爆。
     const MAX_STAMPS: i64 = 40_000;
     if cols * rows > MAX_STAMPS {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "erase 的 region {}×{} 在 size {size} 下需要 {} 个盖章，超过上限 {MAX_STAMPS} \
-                 ⇒ 把 data.size 调大（间距 = size/2 ⇒ 点数按 1/size² 下降）或分几次擦 ✓",
-                bbox.w,
-                bbox.h,
-                cols * rows
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("erase 的 region {}×{} 在 size {size} 下需要 {} 个盖章，超过上限 {MAX_STAMPS} ⇒ 把 data.size 调大（间距 = size/2 ⇒ 点数按 1/size² 下降）或分几次擦 ✓", bbox.w, bbox.h, cols * rows)));
     }
     let mut out = Vec::with_capacity((cols * rows) as usize);
     for row in 0..rows {
@@ -7179,7 +6620,7 @@ fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<
         return Ok(None);
     };
     let invalid = |message: String| {
-        YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+        err_detail!(InvalidArgument, message)
     };
     let Some(guide) = guide.as_object() else {
         return Err(invalid(
@@ -7273,7 +6714,7 @@ fn apply_path_guide_xy(
 /// **不另写一条近似落笔路径**。多个 subpath 逐个成笔、顺序与输入一致。
 fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let invalid = |message: String| {
-        YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+        err_detail!(InvalidArgument, message)
     };
     let ref_id = optional_str(args, "path_object_id");
     let inline = args.get("subpaths");
@@ -7424,10 +6865,7 @@ fn write_replace_object_data(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
     let object_id = require_str(args, "object_id")?;
     let data = require_object(args, "data")?.clone();
     if !data.is_object() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("data 必须是对象"),
-        ));
+        return Err(err_detail!(InvalidArgument, "data 必须是对象"));
     }
     let mut payload = json!({"object_id": object_id, "data": data});
     if let Some(declared) = optional_str(args, "type") {
@@ -7454,10 +6892,7 @@ fn write_update_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         }
     }
     if atoms.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("patch 中没有可修改的对象属性；改笔用 update_stroke"),
-        ));
+        return Err(err_detail!(InvalidArgument, "patch 中没有可修改的对象属性；改笔用 update_stroke"));
     }
     let changeset = Changeset::new_id();
     let results = ctx.commit_changeset(atoms, changeset.clone())?;
@@ -7508,12 +6943,7 @@ fn ensure_stroke_restylable(kind: ObjectType, object_id: &str) -> Result<()> {
             "是修图对象（retouch / liquify）：没有可改的笔迹数据 ⇒ 请用对应工具重做"
         }
     };
-    Err(YanshiError::new(
-        ErrorCode::InvalidArgument,
-        ErrorContext::detail(format!(
-            "update_stroke 只作用于笔迹（stroke）与路径（path）；对象 {object_id} {otherwise}"
-        )),
-    )
+    Err(err_detail!(InvalidArgument, format!("update_stroke 只作用于笔迹（stroke）与路径（path）；对象 {object_id} {otherwise}"))
     .with_object(object_id.to_owned()))
 }
 
@@ -7540,7 +6970,7 @@ fn restyle_baked_brush_stroke(
 ) -> Result<Value> {
     let refuse = |why: String| {
         Err(
-            YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(why))
+            err_detail!(InvalidArgument, why)
                 .with_object(object_id.to_owned()),
         )
     };
@@ -7576,10 +7006,7 @@ fn restyle_baked_brush_stroke(
         .get("brush")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("对象 {object_id} 的来源里没有 brush")),
-            )
+            err_detail!(InvalidArgument, format!("对象 {object_id} 的来源里没有 brush"))
         })?
         .to_owned();
     // **重跑的配方 = 原 `source` + `core` 覆盖** ✓（P-2 / X-14）——
@@ -7687,10 +7114,7 @@ fn write_update_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     }
     let state = document_state(ctx)?;
     let object = state.objects.get(&object_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("对象 {object_id} 不存在")),
-        )
+        err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
         .with_object(object_id.clone())
     })?;
     // **先查类型** ✓ —— 否则下面会「写进 data、返回 ok、画面不动」✗（用户报的 P0 ✓）。
@@ -7722,10 +7146,7 @@ fn write_update_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     }
     if args.get("core").is_none() && args.get("preset").is_none() && args.get("advanced").is_none()
     {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("update_stroke 需要 core / preset / advanced 至少一项"),
-        ));
+        return Err(err_detail!(InvalidArgument, "update_stroke 需要 core / preset / advanced 至少一项"));
     }
     validate_colors(&data)?;
     let layer_id = object.layer_id.clone();
@@ -7771,10 +7192,7 @@ fn check_group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Result<()> 
     if state.objects.get(group_id).map(|object| object.object_type)
         != Some(yanshi_core::ObjectType::Group)
     {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("组 {group_id} 不存在（或不是对象组）")),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("组 {group_id} 不存在（或不是对象组）")));
     }
     Ok(())
 }
@@ -7797,10 +7215,7 @@ fn read_get_dependency_graph(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
     if !state.objects.contains_key(object_id.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("对象 {object_id} 不存在")),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
     }
     // **谁依赖我** ✓（反向传递闭包 ✓）—— 改动我时，这些对象的区域也要失效 ✓。
     let dependents = yanshi_render::dirty::dependents_of(&state, &object_id);
@@ -7841,26 +7256,15 @@ fn write_update_sync_policy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     let instance_id = require_str(args, "instance_id")?;
     let policy = require_str(args, "policy")?;
     if policy != "all" && policy != "none" {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "本片只支持 policy: all 或 none（收到 {policy}）—— partial 需要设计 9.3 的依赖图传播"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("本片只支持 policy: all 或 none（收到 {policy}）—— partial 需要设计 9.3 的依赖图传播")));
     }
     {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(instance_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("实例 {instance_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("实例 {instance_id} 不存在")));
         };
         if object.object_type != yanshi_core::ObjectType::Instance {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{instance_id} 不是实例")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{instance_id} 不是实例")));
         }
     }
     let result = ctx.commit(
@@ -7881,16 +7285,10 @@ fn write_update_override(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(instance_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("实例 {instance_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("实例 {instance_id} 不存在")));
         };
         if object.object_type != yanshi_core::ObjectType::Instance {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{instance_id} 不是实例")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{instance_id} 不是实例")));
         }
     }
     let value = match args.get("transform") {
@@ -7927,16 +7325,10 @@ fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (layer_id, master_data, transform) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(instance_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("实例 {instance_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("实例 {instance_id} 不存在")));
         };
         if object.object_type != yanshi_core::ObjectType::Instance {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{instance_id} 不是实例")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{instance_id} 不是实例")));
         }
         let layer_id = object.layer_id.clone();
         // 解析到 master 的**数据**与**合成变换** ✓（与渲染同一函数 ✓ ⇒ 口径一致 ✓）。
@@ -7946,22 +7338,13 @@ fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
             .and_then(|master_ref| master_ref.get("object_id"))
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("实例缺少 master_ref.object_id".to_owned()),
-                )
+                err_detail!(InvalidArgument, "实例缺少 master_ref.object_id".to_owned())
             })?;
         let Some(master) = state.objects.get(master_id) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("master {master_id} 不存在，无法脱离")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("master {master_id} 不存在，无法脱离")));
         };
         if master.is_deleted() {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("master {master_id} 已被删除，无法脱离")),
-            ));
+            return Err(err_detail!(PreconditionFailed, format!("master {master_id} 已被删除，无法脱离")));
         }
         // 合成变换 = 实例自身 ∘ local_transform ∘ master 自身 ✓（与 `resolve_instance` 同序 ✓）。
         let local = object
@@ -8023,22 +7406,13 @@ fn write_link_to_master(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     {
         let state = document_state(ctx)?;
         let Some(instance) = state.objects.get(instance_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("实例 {instance_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("实例 {instance_id} 不存在")));
         };
         if instance.object_type != yanshi_core::ObjectType::Instance {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{instance_id} 不是实例")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{instance_id} 不是实例")));
         }
         if !state.objects.contains_key(master_id.as_str()) {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("master {master_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("master {master_id} 不存在")));
         }
     }
     // 保留原有的 `local_transform` ✓（只换指向 ✓）。
@@ -8074,10 +7448,7 @@ fn read_get_resolved_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let (object_type, master_id, local_transform) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
         };
         (
             object.object_type,
@@ -8097,10 +7468,7 @@ fn read_get_resolved_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let bbox = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
         };
         yanshi_render::object::object_bbox_in(&state, object)
     };
@@ -8175,22 +7543,12 @@ fn write_create_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let master_id = require_str(args, "master_id")?;
     if let Some(override_value) = args.get("override") {
         if !override_value.is_null() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "本片不支持 instance.override（需要设计 9.3 的缓存与依赖图传播）".to_owned(),
-                ),
-            ));
+            return Err(err_detail!(InvalidArgument, "本片不支持 instance.override（需要设计 9.3 的缓存与依赖图传播）".to_owned()));
         }
     }
     if let Some(policy) = args.get("sync_policy").and_then(Value::as_str) {
         if policy != "all" {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "本片只支持 sync_policy: all（收到 {policy}）—— 需要设计 9.3 的依赖图传播"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("本片只支持 sync_policy: all（收到 {policy}）—— 需要设计 9.3 的依赖图传播")));
         }
     }
     // master 必须**已存在且不是实例之外的东西都行** ✓ —— 实例套实例是允许的 ✓（设计 9.2 会逐层解析 ✓），
@@ -8198,10 +7556,7 @@ fn write_create_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     {
         let state = document_state(ctx)?;
         if !state.objects.contains_key(master_id.as_str()) {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("master {master_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("master {master_id} 不存在")));
         }
     }
     let local_transform = args
@@ -8243,18 +7598,10 @@ fn write_create_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         let state = document_state(ctx)?;
         for member in &members {
             let Some(object) = state.objects.get(member) else {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("组成员 {member} 不存在")),
-                ));
+                return Err(err_detail!(ReferenceNotFound, format!("组成员 {member} 不存在")));
             };
             if object.object_type == yanshi_core::ObjectType::Group {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "本片不支持组嵌套（{member} 也是组）—— 需要设计 9.2 的派生解析"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("本片不支持组嵌套（{member} 也是组）—— 需要设计 9.2 的派生解析")));
             }
         }
     }
@@ -8281,16 +7628,10 @@ fn write_add_to_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
         };
         if object.object_type == yanshi_core::ObjectType::Group {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("本片不支持组嵌套（需要设计 9.2 的派生解析）".to_owned()),
-            ));
+            return Err(err_detail!(InvalidArgument, "本片不支持组嵌套（需要设计 9.2 的派生解析）".to_owned()));
         }
     }
     if !members.iter().any(|member| member == &object_id) {
@@ -8329,13 +7670,7 @@ fn write_set_group_transform(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
         delta.get("dx").and_then(Value::as_f64),
         delta.get("dy").and_then(Value::as_f64),
     ) else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "set_group_transform 需要 {delta: {dx, dy}}（本片只支持平移；一般仿射与嵌套组尚未实现）"
-                    .to_owned(),
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "set_group_transform 需要 {delta: {dx, dy}}（本片只支持平移；一般仿射与嵌套组尚未实现）" .to_owned()));
     };
     // 组自身的 `group_transform` 也**累积**同一个增量 ✓（便于读取与将来迁移到派生解析 ✓）：
     // 折叠层会把它作用到每个成员的 `transform` 上 ✓（见 `fold.rs` 的说明 ✓）。
@@ -8392,10 +7727,7 @@ fn node_xy(node: &Value) -> (f64, f64) {
 fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let at = args.get("at").and_then(Value::as_u64).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("split 需要 at（切开处的节点下标）".to_owned()),
-        )
+        err_detail!(InvalidArgument, "split 需要 at（切开处的节点下标）".to_owned())
     })? as usize;
     let right_id = args
         .get("right_id")
@@ -8405,16 +7737,10 @@ fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (layer_id, data, nodes, closed) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
         };
         if object.object_type != yanshi_core::ObjectType::Path {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{object_id} 不是路径（split 作用于路径的节点）")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{object_id} 不是路径（split 作用于路径的节点）")));
         }
         let nodes: Vec<Value> = object
             .data
@@ -8430,23 +7756,10 @@ fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         (object.layer_id.clone(), object.data.clone(), nodes, closed)
     };
     if closed {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "split 不支持闭合路径：闭合环在一个节点处切不开（需要两个切口），\
-                 而设计未规定第二个切口如何给出 ⇒ 这里明确拒绝，不擅自发明"
-                    .to_owned(),
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "split 不支持闭合路径：闭合环在一个节点处切不开（需要两个切口），而设计未规定第二个切口如何给出 ⇒ 这里明确拒绝，不擅自发明" .to_owned()));
     }
     if at == 0 || at + 1 >= nodes.len() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "at 必须是内部的节点下标（1..{}），两侧都要留节点",
-                nodes.len().saturating_sub(2)
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("at 必须是内部的节点下标（1..{}），两侧都要留节点", nodes.len().saturating_sub(2))));
     }
     let mut left = nodes[..=at].to_vec();
     let mut right = nodes[at..].to_vec();
@@ -8536,7 +7849,7 @@ fn simplify_closed_ring(ring: &[(f64, f64)], eps: f64) -> Vec<(f64, f64)> {
 /// **不删输入**，代价是轮廓精度受光栅分辨率限制（亚像素等值线 + simplify）。
 fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let invalid = |message: String| {
-        YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+        err_detail!(InvalidArgument, message)
     };
     // ---- 参数 ----
     let Some(ids) = args.get("object_ids").and_then(Value::as_array) else {
@@ -8609,10 +7922,7 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         let state = document_state(ctx)?;
         for id in &object_ids {
             let Some(object) = state.objects.get(id) else {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("对象 {id} 不存在")),
-                ));
+                return Err(err_detail!(ReferenceNotFound, format!("对象 {id} 不存在")));
             };
             if object.deleted_by.is_some() {
                 return Err(invalid(format!("对象 {id} 已被删除")));
@@ -8781,13 +8091,7 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         kept.push(simplified);
     }
     if kept.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓",
-                object_ids.join(", ")
-            )),
-        ));
+        return Err(err_detail!(PreconditionFailed, format!("布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓", object_ids.join(", "))));
     }
     // ---- 落成一个新形状对象（样式克隆第一个输入，与 path_boolean 同例） ----
     let points_total: usize = kept.iter().map(Vec::len).sum();
@@ -8896,7 +8200,7 @@ fn write_combine_shapes_vector(
     use yanshi_render::path::{flatten_subpath, FillRule, PathSeg, Subpath};
     use yanshi_render::polygon::BooleanMode;
     let invalid = |message: String| {
-        YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+        err_detail!(InvalidArgument, message)
     };
     let bool_mode = match mode {
         "union" => BooleanMode::Union,
@@ -8994,13 +8298,7 @@ fn write_combine_shapes_vector(
     let kept: Vec<Vec<(f64, f64)>> = match acc {
         Some((rings, _)) if !acc_empty => rings,
         _ => {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!(
-                    "布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓",
-                    object_ids.join(", ")
-                )),
-            ));
+            return Err(err_detail!(PreconditionFailed, format!("布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓", object_ids.join(", "))));
         }
     };
     // ---- 落成一个 path 形状对象（样式克隆第一个输入，与位图路线同例） ----
@@ -9093,12 +8391,7 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let other_id = require_str(args, "other_id")?;
     let mode_name = require_str(args, "mode")?;
     let Some(mode) = BooleanMode::parse(&mode_name) else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "未知的布尔模式 {mode_name}（可用：union / intersect / subtract / xor）"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("未知的布尔模式 {mode_name}（可用：union / intersect / subtract / xor）")));
     };
     let result_prefix = args
         .get("result_id")
@@ -9110,10 +8403,7 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         let state = document_state(ctx)?;
         let read = |id: &str| -> Result<Vec<(f64, f64)>> {
             let Some(object) = state.objects.get(id) else {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("对象 {id} 不存在")),
-                ));
+                return Err(err_detail!(ReferenceNotFound, format!("对象 {id} 不存在")));
             };
             match object.object_type {
                 yanshi_core::ObjectType::Path => {
@@ -9144,12 +8434,7 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                         .and_then(Value::as_str)
                         .unwrap_or("rect");
                     if kind != "polygon" {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "{id} 是 {kind} 形状 —— 布尔只支持多边形（请先 convert_to_shape）"
-                            )),
-                        ));
+                        return Err(err_detail!(InvalidArgument, format!("{id} 是 {kind} 形状 —— 布尔只支持多边形（请先 convert_to_shape）")));
                     }
                     Ok(object
                         .data
@@ -9159,12 +8444,7 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                         .map(|points| points.iter().map(point_xy).collect())
                         .unwrap_or_default())
                 }
-                other => Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{id} 是 {other:?} —— 布尔只作用于路径、笔迹或多边形形状"
-                    )),
-                )),
+                other => Err(err_detail!(InvalidArgument, format!("{id} 是 {other:?} —— 布尔只作用于路径、笔迹或多边形形状"))),
             }
         };
         let first = read(&object_id)?;
@@ -9175,21 +8455,10 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         (object.layer_id.clone(), first, second)
     };
     let rings = boolean(&first, &second, mode).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("布尔运算无法进行：{}", error.detail())),
-        )
+        err_detail!(InvalidArgument, format!("布尔运算无法进行：{}", error.detail()))
     })?;
     if rings.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "布尔结果为空集（{} 与 {} 的 {}）—— 空集没有可以落成对象的多边形",
-                object_id,
-                other_id,
-                mode.as_str()
-            )),
-        ));
+        return Err(err_detail!(PreconditionFailed, format!("布尔结果为空集（{} 与 {} 的 {}）—— 空集没有可以落成对象的多边形", object_id, other_id, mode.as_str())));
     }
     // 结果落成形状 ✓（多环 ⇒ 多个对象 ✓），并 tombstone 两个输入 ✓ —— 全部一个变更集 ✓。
     let changeset = yanshi_core::Changeset::new_id();
@@ -9297,10 +8566,7 @@ fn write_convert_to_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let (layer_id, data, object_type) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
         };
         (
             object.layer_id.clone(),
@@ -9324,22 +8590,11 @@ fn write_convert_to_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             .map(|points| points.iter().map(point_xy).collect())
             .unwrap_or_default(),
         other => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{object_id} 是 {other:?}（convert_to_shape 只接受路径或笔迹；形状无需再转）"
-                )),
-            ))
+            return Err(err_detail!(InvalidArgument, format!("{object_id} 是 {other:?}（convert_to_shape 只接受路径或笔迹；形状无需再转）")))
         }
     };
     if points.len() < 3 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "多边形至少需要三个顶点（当前 {} 个）—— 少于三个点转成形状没有面积可言",
-                points.len()
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("多边形至少需要三个顶点（当前 {} 个）—— 少于三个点转成形状没有面积可言", points.len())));
     }
     let min_x = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
     let min_y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
@@ -9402,32 +8657,18 @@ fn write_convert_to_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (layer_id, data) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
         };
         if object.object_type != yanshi_core::ObjectType::Stroke {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{object_id} 不是笔迹（本片的 convert_to_path 只从笔迹转换；路径转路径无需转换）"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{object_id} 不是笔迹（本片的 convert_to_path 只从笔迹转换；路径转路径无需转换）")));
         }
         (object.layer_id.clone(), object.data.clone())
     };
     let Some(points) = data.get("points").and_then(Value::as_array).cloned() else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{object_id} 没有 points")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{object_id} 没有 points")));
     };
     if points.len() < 2 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("路径至少需要两个节点".to_owned()),
-        ));
+        return Err(err_detail!(InvalidArgument, "路径至少需要两个节点".to_owned()));
     }
     let nodes: Vec<Value> = points
         .iter()
@@ -9490,10 +8731,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let (current, bbox) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
         };
         (
             object.transform,
@@ -9507,10 +8745,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             match (x, y) {
                 (Some(x), Some(y)) => (x, y),
                 _ => {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("anchor 需要 {x, y}".to_owned()),
-                    ))
+                    return Err(err_detail!(InvalidArgument, "anchor 需要 {x, y}".to_owned()))
                 }
             }
         }
@@ -9519,13 +8754,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         _ => match bbox {
             Some(bbox) => (bbox.x + bbox.w / 2.0, bbox.y + bbox.h / 2.0),
             None => {
-                return Err(YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(
-                        "对象当前没有可用的包围盒，无法推出缺省 anchor；请显式给出 anchor"
-                            .to_owned(),
-                    ),
-                ))
+                return Err(err_detail!(PreconditionFailed, "对象当前没有可用的包围盒，无法推出缺省 anchor；请显式给出 anchor" .to_owned()))
             }
         },
     };
@@ -9548,10 +8777,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             .get("degrees")
             .and_then(Value::as_f64)
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("rotate 需要 {degrees}".to_owned()),
-                )
+                err_detail!(InvalidArgument, "rotate 需要 {degrees}".to_owned())
             })?;
         let radians = degrees.to_radians();
         let (sin, cos) = (radians.sin(), radians.cos());
@@ -9560,10 +8786,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         let sx = scale.get("x").and_then(Value::as_f64).unwrap_or(1.0);
         let sy = scale.get("y").and_then(Value::as_f64).unwrap_or(sx);
         if sx.abs() < 1e-6 && sy.abs() < 1e-6 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("scale 不能两个方向都为 0（会把对象压成空）".to_owned()),
-            ));
+            return Err(err_detail!(InvalidArgument, "scale 不能两个方向都为 0（会把对象压成空）".to_owned()));
         }
         local = [sx, 0.0, 0.0, sy, 0.0, 0.0];
     } else if let Some(translate) = args.get("translate").filter(|value| !value.is_null()) {
@@ -9577,13 +8800,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         ];
     }
     if requested != 1 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "请给出 rotate / scale / translate **其中之一**（同时给多个会让叠加顺序变成没说清的事）"
-                    .to_owned(),
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "请给出 rotate / scale / translate **其中之一**（同时给多个会让叠加顺序变成没说清的事）" .to_owned()));
     }
     // 绕 anchor：`T(anchor) · op · T(-anchor)` ✓。
     let about_anchor = yanshi_core::Transform {
@@ -9621,12 +8838,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
                 )?;
             }
             if object.object_type == yanshi_core::ObjectType::Liquify {
-                return Err(YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(
-                        "液化对象未压平：transform_primitive 不变换液化网格，请先 bake_layer 固化液化后再变换",
-                    ),
-                ));
+                return Err(err_detail!(PreconditionFailed, "液化对象未压平：transform_primitive 不变换液化网格，请先 bake_layer 固化液化后再变换"));
             }
         }
     }
@@ -9698,10 +8910,7 @@ fn tombstone_atom_ids(document: &crate::document::Document, object_id: &str) -> 
 fn revive_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<Vec<String>> {
     let tombstones = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         tombstone_atom_ids(document, object_id)
     };
@@ -9727,10 +8936,7 @@ fn write_restore_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let object_id = require_str(args, "object_id")?;
     let (tombstones, state_present, alive) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let tombstones = tombstone_atom_ids(document, object_id.as_str());
         let state = document.state();
@@ -9743,18 +8949,10 @@ fn write_restore_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         (tombstones, present, alive)
     };
     if !state_present {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!(
-                "对象 {object_id} 从未存在过（日志里没有它的删除记录，也不在状态里）"
-            )),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 从未存在过（日志里没有它的删除记录，也不在状态里）")));
     }
     if tombstones.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("对象 {object_id} 没有被删除过，无需恢复")),
-        ));
+        return Err(err_detail!(PreconditionFailed, format!("对象 {object_id} 没有被删除过，无需恢复")));
     }
     if alive {
         return Ok(
@@ -9827,17 +9025,11 @@ fn atom_summary(atom: &yanshi_core::Atom) -> Value {
 fn read_get_object_history(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let state = document.state().clone();
     let Some(object) = state.objects.get(object_id.as_str()) else {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("对象 {object_id} 不存在")),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
     };
     let versions: Vec<String> = object.versions.clone();
     // 最近一次动作 ✓（一层 ✓）。
@@ -9936,10 +9128,7 @@ fn read_get_stroke_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     let group_filter = optional_str(args, "group_id");
     let newest_first = optional_str(args, "order").as_deref() == Some("newest");
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let mut all: Vec<Value> = Vec::new();
     // **已撤销的原子不进日志** ✓（X-5）：`Revert`/`Reapply` 原子的净荷是
@@ -10134,10 +9323,7 @@ fn read_find_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_filter = optional_str(args, "object_id");
     let layer_filter = optional_str(args, "layer_id");
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let matched: Vec<&yanshi_core::Atom> = document
         .log()
@@ -10201,18 +9387,12 @@ fn read_get_diff(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let from_seq = optional_count(args, "from_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(500).min(5000) as usize;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let head = document.head_seq();
     let to_seq = optional_count(args, "to_seq")?.unwrap_or(head);
     if to_seq < from_seq {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("to_seq {to_seq} 小于 from_seq {from_seq}")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("to_seq {to_seq} 小于 from_seq {from_seq}")));
     }
     let mut atoms: Vec<Value> = Vec::new();
     let mut by_kind: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
@@ -10257,10 +9437,7 @@ fn read_get_ancestors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
     if !state.objects.contains_key(object_id.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("对象 {object_id} 不存在")),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
     }
     let mut chain: Vec<Value> = Vec::new();
     let mut cursor = object_id.clone();
@@ -10288,10 +9465,7 @@ fn read_get_descendants(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
     if !state.objects.contains_key(object_id.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("对象 {object_id} 不存在")),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
     }
     let descendants = yanshi_render::dirty::dependents_of(&state, &object_id);
     Ok(json!({
@@ -10305,10 +9479,7 @@ fn read_get_descendants(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 fn read_get_changesets(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let limit = optional_count(args, "limit")?.unwrap_or(100).min(1000) as usize;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     // 按变更集聚合 ✓（保持日志顺序 ✓ ⇒ 同一个变更集里的原子序号是连续的 ✓，但不假设一定连续 ✓）。
     let mut order: Vec<String> = Vec::new();
@@ -10464,10 +9635,7 @@ fn collect_gestures(
 /// 查看器在**落笔之后**问一次它，就能把"撤销"按钮从禁用改成可用（**∴ 而空栈仍报 0 ⇒ 仍禁用 ✓**）。
 fn read_get_undo_status(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let (gestures, ignored) = collect_gestures(document, true);
     Ok(json!({
@@ -10487,10 +9655,7 @@ fn write_undo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     //    没有 object_id 的原子（例如文档级设定 ✓）各自成一笔 ✓。
     // 归并走共用辅助函数（与只读的撤销状态查询必须报同一个数）。
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let (gestures, ignored) = collect_gestures(document, true);
     if gestures.is_empty() {
@@ -10558,10 +9723,7 @@ fn write_redo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .max(1) as usize;
     // 归并走共用辅助函数（want_alive=false ⇒ 只要**已被撤掉**的那些 ✓）。
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let (gestures, ignored) = collect_gestures(document, false);
     if gestures.is_empty() {
@@ -10647,22 +9809,10 @@ fn write_set_reference(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     // **∴ 两个检查**：① 是合法 `BlobHash` ✓；② **那个 blob 真的在 store 里** ✓
     //（光能解析还不够 ✗ —— 一个语法正确但不存在的哈希同样会让后面的比较永远失败 ✗）。
     let parsed: yanshi_core::BlobHash = blob_hash.parse().map_err(|_| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "blob_hash 必须是 `sha256:<64 位十六进制>`（收到 `{blob_hash}`）⇒ \
-                 它会被逐字存进偏好，稍后 `analyze_region` 的 `compare_with_reference` 要用它解码参考图"
-            )),
-        )
+        err_detail!(InvalidArgument, format!("blob_hash 必须是 `sha256:<64 位十六进制>`（收到 `{blob_hash}`）⇒ 它会被逐字存进偏好，稍后 `analyze_region` 的 `compare_with_reference` 要用它解码参考图"))
     })?;
     if ctx.workspace.store().get(&parsed).is_err() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "blob_hash `{blob_hash}` 是合法格式，但**这个 blob 不在存储里** ⇒ \
-                 参考图存下来也永远比不了 ⇒ 先用 `render_region` / `export_png` 产出它"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("blob_hash `{blob_hash}` 是合法格式，但**这个 blob 不在存储里** ⇒ 参考图存下来也永远比不了 ⇒ 先用 `render_region` / `export_png` 产出它")));
     }
     let opacity = args
         .get("opacity")
@@ -10719,10 +9869,7 @@ fn write_set_preferences(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     //（编译器当场纠正 ✓ —— 这类"我以为的返回类型"这个项目已经栽过好几次 ✓）。
     let raw = require_object(args, "values")?;
     let values = raw.as_object().ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("values 必须是一个对象 {键: 值}"),
-        )
+        err_detail!(InvalidArgument, "values 必须是一个对象 {键: 值}")
     })?;
     let preferences = ctx.workspace.set_preferences(values)?;
     Ok(json!({
@@ -10736,10 +9883,7 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let changeset_id = require_str(args, "changeset_id")?;
     let (targets, already_reverted) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         // **撤销一个 revert ⇒ 用 `reapply`** ✓ —— 这正是设计 793 的原话
         //（`revert(revert(x)) ≡ reapply(x)` ✓），也是测试当场教给我的 ✓：
@@ -10775,12 +9919,7 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         // 我第一版把两者混成一个 `targets.is_empty()` ✗ ⇒ 明明存在、只是撤不动的变更集
         // 被报成"不存在" ✓，反而更误导 ✓。
         if found == 0 {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!(
-                    "变更集 {changeset_id} 不存在（日志里没有属于它的原子）"
-                )),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("变更集 {changeset_id} 不存在（日志里没有属于它的原子）")));
         }
         (targets, skipped_history)
     };
@@ -10829,12 +9968,7 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
 fn write_begin_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     match ctx.workspace.begin_changeset(&ctx.doc_id, &ctx.session) {
         Some(changeset) => Ok(json!({"ok": true, "changeset_id": changeset, "open": true})),
-        None => Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(
-                "本会话已经有一个打开的变更集：先 commit_changeset 或 abort_changeset".to_owned(),
-            ),
-        )),
+        None => Err(err_detail!(PreconditionFailed, "本会话已经有一个打开的变更集：先 commit_changeset 或 abort_changeset".to_owned())),
     }
 }
 
@@ -10860,12 +9994,7 @@ fn write_blob_gc(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let report = ctx.workspace.blob_lifecycle(ttl_days, now_ms)?;
     // **拒绝"想删但没确认"** ✓：明确告诉调用方少了什么 ✓，而不是静默什么都不做 ✗。
     if !dry_run && !confirm {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "回收是不可逆的：需要 dry_run: false **与** confirm: true 同时给".to_owned(),
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "回收是不可逆的：需要 dry_run: false **与** confirm: true 同时给".to_owned()));
     }
     let mut response = json!({
         "ok": true,
@@ -10921,24 +10050,15 @@ fn write_blob_gc(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 fn parse_offline_atoms(ctx: &ToolContext<'_>, args: &Value) -> Result<Vec<Atom>> {
     let entries = require_array(args, "atoms")?;
     if entries.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("atoms 不能为空".to_owned()),
-        ));
+        return Err(err_detail!(InvalidArgument, "atoms 不能为空".to_owned()));
     }
     let mut atoms = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let kind_value = entry.get("kind").cloned().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("atoms[{index}] 缺少 kind")),
-            )
+            err_detail!(InvalidArgument, format!("atoms[{index}] 缺少 kind"))
         })?;
         let kind: AtomKind = serde_json::from_value(kind_value).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("atoms[{index}] 的 kind 无法识别：{error}")),
-            )
+            err_detail!(InvalidArgument, format!("atoms[{index}] 的 kind 无法识别：{error}"))
         })?;
         let payload = entry.get("payload").cloned().unwrap_or_else(|| json!({}));
         let actor = entry
@@ -10976,10 +10096,7 @@ fn write_submit_offline(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let count = atoms.len();
     let validation = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         document.validate_batch(&atoms, &ctx.actor, ctx.owner)
     };
@@ -11055,17 +10172,11 @@ fn write_apply_stash(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .find(|stash| stash.id == stash_id)
         .cloned()
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("悬空变更集 {stash_id} 不存在")),
-            )
+            err_detail!(ReferenceNotFound, format!("悬空变更集 {stash_id} 不存在"))
         })?;
     {
         let document = ctx.workspace.document(&entry.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", entry.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", entry.doc_id))
         })?;
         if let Err(error) = document.validate_batch(&entry.atoms, &ctx.actor, ctx.owner) {
             return Ok(json!({
@@ -11111,10 +10222,7 @@ fn write_discard_stash(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value
             "atoms": entry.atoms.len(),
             "blobs_kept": entry.blob_refs.len(),
         })),
-        None => Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("悬空变更集 {stash_id} 不存在")),
-        )),
+        None => Err(err_detail!(ReferenceNotFound, format!("悬空变更集 {stash_id} 不存在"))),
     }
 }
 
@@ -11134,40 +10242,22 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let filter_name = optional_str(args, "filter").unwrap_or_else(|| "bilinear".to_owned());
     let filter = yanshi_core::resample::ResampleFilter::parse(&filter_name).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("未知滤镜 {filter_name}（可用 nearest / bilinear）")),
-        )
+        err_detail!(InvalidArgument, format!("未知滤镜 {filter_name}（可用 nearest / bilinear）"))
     })?;
     // ① 读对象 ✓：类型、位图、尺寸 ✓。
     let (data, source_width, source_height, source_hash) = {
         let state = document_state(ctx)?;
         let object = state.objects.get(object_id.as_str()).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            )
+            err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
         })?;
         if object.is_deleted() {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 已删除")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 已删除")));
         }
         if object.object_type != ObjectType::RasterPatch {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "resample 只作用于光栅对象（raster_patch）；{object_id} 的类型是 {:?}",
-                    object.object_type
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("resample 只作用于光栅对象（raster_patch）；{object_id} 的类型是 {:?}", object.object_type)));
         }
         let bitmap = object.data.get("bitmap").cloned().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("对象 {object_id} 没有 bitmap")),
-            )
+            err_detail!(InvalidArgument, format!("对象 {object_id} 没有 bitmap"))
         })?;
         let mime = bitmap
             .get("mime_type")
@@ -11175,22 +10265,13 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             .unwrap_or_default()
             .to_owned();
         if mime != "image/x-yanshi-raw" {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "resample 只接受原始 RGBA 位图（image/x-yanshi-raw）；{object_id} 的是 {mime} \
-                     —— 转码是另一件事，本工具不猜"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("resample 只接受原始 RGBA 位图（image/x-yanshi-raw）；{object_id} 的是 {mime} —— 转码是另一件事，本工具不猜")));
         }
         let hash = bitmap
             .get("blob_hash")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("对象 {object_id} 的 bitmap 缺少 blob_hash")),
-                )
+                err_detail!(InvalidArgument, format!("对象 {object_id} 的 bitmap 缺少 blob_hash"))
             })?
             .to_owned();
         let width = object
@@ -11204,10 +10285,7 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32;
         if width == 0 || height == 0 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("对象 {object_id} 的 width/height 缺失或为 0")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("对象 {object_id} 的 width/height 缺失或为 0")));
         }
         (object.data.clone(), width, height, hash)
     };
@@ -11221,14 +10299,7 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         match args.get(key).and_then(Value::as_u64) {
             None => Ok(None),
             Some(raw) => u32::try_from(raw).map(Some).map_err(|_| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "resample 的 {key} 是 {raw}，超过 u32 上限 {} ⇒ 不做\
-                         （按 u32 回绕会得到一个完全不同的尺寸）",
-                        u32::MAX
-                    )),
-                )
+                err_detail!(InvalidArgument, format!("resample 的 {key} 是 {raw}，超过 u32 上限 {} ⇒ 不做（按 u32 回绕会得到一个完全不同的尺寸）", u32::MAX))
             }),
         }
     };
@@ -11242,12 +10313,7 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             ((source_height as f64 * factor).round() as u32).max(1),
         ),
         _ => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "resample 需要 width 与 height，或 scale（二者之一，明确给 ✓）".to_owned(),
-                ),
-            ))
+            return Err(err_detail!(InvalidArgument, "resample 需要 width 与 height，或 scale（二者之一，明确给 ✓）".to_owned()))
         }
     };
     // **目标尺寸也必须受画布上限约束** ✓（第 729 轮；外部审计 S-06）
@@ -11260,45 +10326,24 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     const MAX_EDGE: u32 = 16_384;
     const MAX_PIXELS: u64 = 1 << 28;
     if target_w > MAX_EDGE || target_h > MAX_EDGE {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "resample 目标 {target_w}×{target_h} 超过画布单边上限 {MAX_EDGE} \
-                 ⇒ 这个尺寸必然 OOM，所以不做（要更大就分块）"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("resample 目标 {target_w}×{target_h} 超过画布单边上限 {MAX_EDGE} ⇒ 这个尺寸必然 OOM，所以不做（要更大就分块）")));
     }
     let pixels = u64::from(target_w) * u64::from(target_h);
     if pixels > MAX_PIXELS {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "resample 目标 {target_w}×{target_h} = {pixels} 像素，超过画布总像素上限 {MAX_PIXELS} \
-                 ⇒ 这个尺寸必然 OOM，所以不做（要更大就分块）"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("resample 目标 {target_w}×{target_h} = {pixels} 像素，超过画布总像素上限 {MAX_PIXELS} ⇒ 这个尺寸必然 OOM，所以不做（要更大就分块）")));
     }
     if target_w == 0 || target_h == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("目标尺寸不能为 0".to_owned()),
-        ));
+        return Err(err_detail!(InvalidArgument, "目标尺寸不能为 0".to_owned()));
     }
     if target_w == source_width
         && target_h == source_height
         && filter == yanshi_core::resample::ResampleFilter::Nearest
     {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("同尺寸 + nearest 是恒等变换 ⇒ 不提交无意义的原子".to_owned()),
-        ));
+        return Err(err_detail!(PreconditionFailed, "同尺寸 + nearest 是恒等变换 ⇒ 不提交无意义的原子".to_owned()));
     }
     // ③ 取像素、重采样、**先把新 blob 写进存储** ✓（blob 先行 ✓）。
     let source_hash: yanshi_core::BlobHash = source_hash.parse().map_err(|_| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("对象位图的 blob_hash 不是合法哈希".to_owned()),
-        )
+        err_detail!(InvalidArgument, "对象位图的 blob_hash 不是合法哈希".to_owned())
     })?;
     let source = ctx.workspace.store().get(&source_hash)?;
     let resampled = yanshi_core::resample::resample_rgba(
@@ -11310,14 +10355,7 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         filter,
     )
     .ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "位图与尺寸不符：像素 {} 字节，声明 {source_width}×{source_height}（应为 {} 字节）",
-                source.len(),
-                source_width as usize * source_height as usize * 4
-            )),
-        )
+        err_detail!(InvalidArgument, format!("位图与尺寸不符：像素 {} 字节，声明 {source_width}×{source_height}（应为 {} 字节）", source.len(), source_width as usize * source_height as usize * 4))
     })?;
     let new_hash = ctx.workspace.store().put(&resampled)?;
     // ④ 提交 `supersede` ✓：保留介质描述符 ✓，并记下"这份像素是重采样来的" ✓。
@@ -11385,13 +10423,7 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let resolution = require_str(args, "resolution")?;
     const RESOLUTIONS: [&str; 4] = ["keep_ours", "keep_theirs", "discard", "merge"];
     if !RESOLUTIONS.contains(&resolution.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "未知的 resolution {resolution}（可用：{}）",
-                RESOLUTIONS.join(" / ")
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("未知的 resolution {resolution}（可用：{}）", RESOLUTIONS.join(" / "))));
     }
     // **找到冲突图层** ✓：优先用调用方给的 ✓；否则找**唯一**的那个（多个就报错 ✓，不猜 ✗）。
     let conflict_layer_id = match optional_str(args, "conflict_layer_id") {
@@ -11413,21 +10445,10 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             match found.len() {
                 1 => found[0].clone(),
                 0 => {
-                    return Err(YanshiError::new(
-                        ErrorCode::ReferenceNotFound,
-                        ErrorContext::detail(
-                            "找不到冲突图层（metadata.conflict = true 的图层）".to_owned(),
-                        ),
-                    ))
+                    return Err(err_detail!(ReferenceNotFound, "找不到冲突图层（metadata.conflict = true 的图层）".to_owned()))
                 }
                 _ => {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "有 {} 个冲突图层，请用 conflict_layer_id 指明（不猜 ✗）",
-                            found.len()
-                        )),
-                    ))
+                    return Err(err_detail!(InvalidArgument, format!("有 {} 个冲突图层，请用 conflict_layer_id 指明（不猜 ✗）", found.len())))
                 }
             }
         }
@@ -11446,10 +10467,7 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let (ours, our_objects) = {
         let state = document_state(ctx)?;
         if !state.layers.contains_key(conflict_layer_id.as_str()) {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("冲突图层 {conflict_layer_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("冲突图层 {conflict_layer_id} 不存在")));
         }
         let objects: Vec<String> = state
             .objects
@@ -11458,10 +10476,7 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             .map(|object| object.id.clone())
             .collect();
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         // **排除系统原子** ✓：冲突图层本身是 `system:conflict` 建的 ✓ ⇒ 它不是"我方提交" ✗。
         let atoms: Vec<(String, AtomKind, Value)> = document
@@ -11479,20 +10494,10 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let opponent = optional_str(args, "opponent_atom_id");
     let formal = optional_str(args, "formal_layer_id");
     if matches!(resolution.as_str(), "keep_ours" | "discard") && opponent.is_none() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "{resolution} 需要 opponent_atom_id（冲突错误里带的是哪个原子 ✓）"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{resolution} 需要 opponent_atom_id（冲突错误里带的是哪个原子 ✓）")));
     }
     if resolution == "keep_ours" && formal.is_none() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "keep_ours 需要 formal_layer_id：我们的对象要移回哪个正式图层".to_owned(),
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "keep_ours 需要 formal_layer_id：我们的对象要移回哪个正式图层".to_owned()));
     }
     let changeset = yanshi_core::Changeset::new_id();
     let previous = ctx.changeset.replace(changeset.clone());
@@ -11613,22 +10618,14 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
 fn write_begin_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     match ctx.workspace.begin_transaction(&ctx.doc_id, &ctx.session) {
         Some(changeset) => Ok(json!({"ok": true, "changeset_id": changeset, "transaction": true})),
-        None => Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(
-                "本会话已经有一个打开的变更集或事务：先 commit/abort 收尾".to_owned(),
-            ),
-        )),
+        None => Err(err_detail!(PreconditionFailed, "本会话已经有一个打开的变更集或事务：先 commit/abort 收尾".to_owned())),
     }
 }
 
 /// **收尾当前事务** ✓：原子保留 ✓，且它们同属一个变更集 ⇒ 可作为一组撤销 ✓。
 fn write_commit_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.transaction(&ctx.doc_id, &ctx.session) else {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("本会话没有打开的事务（先 begin_transaction）".to_owned()),
-        ));
+        return Err(err_detail!(PreconditionFailed, "本会话没有打开的事务（先 begin_transaction）".to_owned()));
     };
     let atoms = changeset_atom_count(ctx, &changeset)?;
     ctx.workspace.close_transaction(&ctx.doc_id, &ctx.session);
@@ -11638,10 +10635,7 @@ fn write_commit_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<
 /// **收尾当前变更集** ✓：原子**保留** ✓，只是此后不再并入 ✓。
 fn write_commit_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.close_changeset(&ctx.doc_id, &ctx.session) else {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("本会话没有打开的变更集（先 begin_changeset）".to_owned()),
-        ));
+        return Err(err_detail!(PreconditionFailed, "本会话没有打开的变更集（先 begin_changeset）".to_owned()));
     };
     let atoms = changeset_atom_count(ctx, &changeset)?;
     Ok(json!({"ok": true, "changeset_id": changeset, "atoms": atoms, "open": false}))
@@ -11654,10 +10648,7 @@ fn write_commit_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Va
 /// 又能让"放弃"这件事本身**可再撤销** ✓（撤销归入一个新的变更集 ✓）。
 fn write_abort_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.close_changeset(&ctx.doc_id, &ctx.session) else {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("本会话没有打开的变更集（先 begin_changeset）".to_owned()),
-        ));
+        return Err(err_detail!(PreconditionFailed, "本会话没有打开的变更集（先 begin_changeset）".to_owned()));
     };
     // 先关闭再撤销 ✓：撤销自己也要归入**新的**变更集 ✓，绝不能并进正在被撤销的那个 ✗。
     let (reverted, revert_changeset_id) = revert_changeset_atoms(ctx, &changeset)?;
@@ -11670,10 +10661,7 @@ fn write_abort_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Val
 /// 数一个变更集里有多少条原子 ✓（只读 ✓）。
 fn changeset_atom_count(ctx: &ToolContext<'_>, changeset_id: &str) -> Result<usize> {
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     Ok(document
         .log()
@@ -11692,10 +10680,7 @@ fn revert_changeset_atoms(
 ) -> Result<(usize, yanshi_core::ChangesetId)> {
     let targets: Vec<String> = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         document
             .log()
@@ -11781,13 +10766,7 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             return write_convert_to_path(ctx, args);
         }
         other => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "未知的 path_edit 算子 {other}\
-                     （已实现：reverse / close / join / merge / split / convert_to_path / convert_to_shape / boolean）"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("未知的 path_edit 算子 {other}（已实现：reverse / close / join / merge / split / convert_to_path / convert_to_shape / boolean）")));
         }
     }
 
@@ -11806,10 +10785,7 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (object_type, mut points, data) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {object_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
         };
         // **路径与笔迹都支持** ✓（设计 792 的 `path_edit` 本就该作用于路径 ✓；
         // 笔迹是它的前身 ✓，两者的样式字段相同 ✓ ⇒ 两条分支共用算子语义 ✓）。
@@ -11833,12 +10809,7 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 (object.object_type, nodes, object.data.clone())
             }
             _ => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{object_id} 既不是笔迹也不是路径（path_edit 作用于它们的点/节点）"
-                    )),
-                ))
+                return Err(err_detail!(InvalidArgument, format!("{object_id} 既不是笔迹也不是路径（path_edit 作用于它们的点/节点）")))
             }
         }
     };
@@ -11846,14 +10817,7 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let is_path = object_type == yanshi_core::ObjectType::Path;
     if points.is_empty() {
         // 报错要说**这个对象该有什么** ✓（路径没有 nodes 与笔迹没有 points 是两件事 ✓）。
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(if is_path {
-                format!("{object_id} 没有 nodes")
-            } else {
-                format!("{object_id} 没有 points")
-            }),
-        ));
+        return Err(err_detail!(InvalidArgument, if is_path { format!("{object_id} 没有 nodes") } else { format!("{object_id} 没有 points") }));
     }
 
     // **路径与笔迹的算子语义不同** ✓ —— 这一点很容易做错 ✓：
@@ -11942,37 +10906,23 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let is_merge = op == "merge";
     let other_id = require_str(args, "other_id")?;
     if other_id == object_id {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("join 的两个对象不能是同一个".to_owned()),
-        ));
+        return Err(err_detail!(InvalidArgument, "join 的两个对象不能是同一个".to_owned()));
     }
     let other_points: Vec<Value> = {
         let state = document_state(ctx)?;
         let Some(other) = state.objects.get(other_id.as_str()) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("对象 {other_id} 不存在")),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("对象 {other_id} 不存在")));
         };
         // **join 的第二个对象必须与第一个同类** ✓ —— 路径接笔迹（或反之）没有明确语义 ✓，
         // 报错比"悄悄接上、样式来自第一个"诚实得多 ✓。
         if other.object_type != object_type {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{other_id} 与 {object_id} 不是同一类对象（join 要求同类：笔迹接笔迹、路径接路径）"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{other_id} 与 {object_id} 不是同一类对象（join 要求同类：笔迹接笔迹、路径接路径）")));
         }
         if !matches!(
             other.object_type,
             yanshi_core::ObjectType::Stroke | yanshi_core::ObjectType::Path
         ) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{other_id} 既不是笔迹也不是路径")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{other_id} 既不是笔迹也不是路径")));
         }
         let key = if other.object_type == yanshi_core::ObjectType::Path {
             "nodes"
@@ -11987,10 +10937,7 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             .unwrap_or_default()
     };
     if other_points.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{other_id} 没有 points")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{other_id} 没有 points")));
     }
     // **接缝处重合的节点要去重** ✓ —— 两条路径"对接着画"时端点常常**重合** ✓，
     // 直接拼接会留下一个**零长度段** ✓（节点重复 ✓、渲染无害但数据脏 ✓，
@@ -12029,12 +10976,7 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         // **`merge` 只对路径有意义** ✓：笔迹没有控制柄 ✓ ⇒ 若在这里静默等同于 `join`，
         // 调用方会以为"接缝平滑过了" ✗ —— 明确报错比静默降级诚实 ✓。
         if !is_path {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "merge 只作用于路径（笔迹没有控制柄，接缝无从平滑；请用 join）".to_owned(),
-                ),
-            ));
+            return Err(err_detail!(InvalidArgument, "merge 只作用于路径（笔迹没有控制柄，接缝无从平滑；请用 join）".to_owned()));
         }
         // **切线对齐（G1 连续）** ✓ —— 让接缝两侧的手柄各自**沿着相邻段的方向** ✓，
         // 而不是把手柄放在接缝弦上 ✗。
@@ -12122,10 +11064,7 @@ fn write_move_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         payload["transform"] = transform.clone();
     }
     if payload.get("transform").is_none() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("move_object 需要 delta 或 transform"),
-        ));
+        return Err(err_detail!(InvalidArgument, "move_object 需要 delta 或 transform"));
     }
     let result = ctx.commit(AtomKind::Move, payload)?;
     let region = region_of(&result);
@@ -12218,13 +11157,7 @@ fn read_get_inflight(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 /// 但它是控制面动作 ⇒ **只允许有编辑权的角色** ✓（viewer 令牌不能打断别人的落笔 ✓）。
 fn write_cancel_operation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if !ctx.role.can_edit() {
-        return Err(YanshiError::new(
-            ErrorCode::PermissionDenied,
-            ErrorContext::detail(format!(
-                "该 token 的角色是 {} ⇒ 不允许取消别人的操作（读类查询不受限）",
-                ctx.role.as_str()
-            )),
-        ));
+        return Err(err_detail!(PermissionDenied, format!("该 token 的角色是 {} ⇒ 不允许取消别人的操作（读类查询不受限）", ctx.role.as_str())));
     }
     let wanted = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
     // **每文档令牌不许越界** ✓（第 1440 轮审计：`can_edit` 只挡住"角色能不能取消" ✗
@@ -12261,16 +11194,10 @@ fn load_brush_json(ctx: &ToolContext<'_>, brush_name: &str) -> Result<(String, V
     let (name, _brush) = load_brush(ctx.workspace, brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
     let text = std::fs::read_to_string(&source).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("读不到笔刷 {}：{error}", source.display())),
-        )
+        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", source.display()))
     })?;
     let data: Value = serde_json::from_str(&text).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{name} 不是合法的 .myb JSON：{error}")),
-        )
+        err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb JSON：{error}"))
     })?;
     Ok((name, data))
 }
@@ -12289,12 +11216,7 @@ fn persist_brush_json(ctx: &mut ToolContext<'_>, name: &str, data: &Value) -> Re
     let bytes = serde_json::to_vec_pretty(data).map_err(|error| {
         // **序列化失败不能说「写好了」** ✓（静默降级第 5 形态）：原先 `unwrap_or_default()`
         // 把失败变成**零字节** ⇒ 于是拿空正文去 `overwrite: true` ⇒ **把那支笔刷清空了** ✗。
-        YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "{name} 的笔刷 JSON 序列化失败 ⇒ 未写入任何字节：{error}"
-            )),
-        )
+        err_detail!(PreconditionFailed, format!("{name} 的笔刷 JSON 序列化失败 ⇒ 未写入任何字节：{error}"))
     })?;
     write_import_asset(
         ctx,
@@ -12319,10 +11241,7 @@ fn read_get_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let (name, brush) = load_brush(ctx.workspace, &brush_name)?;
     if format == "myb" {
         let text = hokusai::myb::to_string_pretty(&brush).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("{name} 序列化 .myb 失败：{error}")),
-            )
+            err_detail!(PreconditionFailed, format!("{name} 序列化 .myb 失败：{error}"))
         })?;
         return Ok(json!({
             "ok": true,
@@ -12333,10 +11252,7 @@ fn read_get_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         }));
     }
     if format != "json" {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("format 只支持 json（缺省）/ myb（给了 {format}）")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("format 只支持 json（缺省）/ myb（给了 {format}）")));
     }
     let points_json = |points: &[(f32, f32)]| -> Value {
         json!(points
@@ -12407,62 +11323,34 @@ fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let setting_name = require_str(args, "setting")?;
     let input_name = require_str(args, "input")?;
     let setting = hokusai::BrushSetting::from_cname(&setting_name).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "未知笔刷设置 {setting_name} ⇒ 用 get_brush_dynamics 看全部 {} 项规范名",
-                hokusai::BrushSetting::ALL.len()
-            )),
-        )
+        err_detail!(InvalidArgument, format!("未知笔刷设置 {setting_name} ⇒ 用 get_brush_dynamics 看全部 {} 项规范名", hokusai::BrushSetting::ALL.len()))
     })?;
     if hokusai::BrushInput::from_cname(&input_name).is_none() {
         let known: Vec<&str> = hokusai::BrushInput::ALL.iter().map(|i| i.cname()).collect();
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "未知输入 {input_name} ⇒ 已知输入共 {} 个：{}",
-                known.len(),
-                known.join(" / ")
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("未知输入 {input_name} ⇒ 已知输入共 {} 个：{}", known.len(), known.join(" / "))));
     }
     let raw_points = args
         .get("points")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("points 必须是 [[输入值, 偏移], …] 数组".to_string()),
-            )
+            err_detail!(InvalidArgument, "points 必须是 [[输入值, 偏移], …] 数组".to_string())
         })?;
     if raw_points.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("points 至少要有一个点".to_string()),
-        ));
+        return Err(err_detail!(InvalidArgument, "points 至少要有一个点".to_string()));
     }
     let mut points: Vec<(f64, f64)> = Vec::with_capacity(raw_points.len());
     for (index, pair) in raw_points.iter().enumerate() {
         let pair = pair.as_array().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}] 必须是 [输入值, 偏移]")),
-            )
+            err_detail!(InvalidArgument, format!("points[{index}] 必须是 [输入值, 偏移]"))
         })?;
         let (Some(x), Some(y)) = (
             pair.first().and_then(Value::as_f64),
             pair.get(1).and_then(Value::as_f64),
         ) else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}] 必须是 [数字, 数字]")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("points[{index}] 必须是 [数字, 数字]")));
         };
         if !x.is_finite() || !y.is_finite() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}] 必须是有限数字")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("points[{index}] 必须是有限数字")));
         }
         points.push((x, y));
     }
@@ -12471,10 +11359,7 @@ fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (name, mut data) = load_brush_json(ctx, &brush_name)?;
     let (_, parsed) = load_brush(ctx.workspace, &brush_name)?;
     let Some(settings) = data.get_mut("settings").and_then(Value::as_object_mut) else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("这份 .myb 里没有 settings 对象".to_string()),
-        ));
+        return Err(err_detail!(InvalidArgument, "这份 .myb 里没有 settings 对象".to_string()));
     };
     let entry = settings
         .entry(setting_name.clone())
@@ -12483,10 +11368,7 @@ fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         entry["inputs"] = json!({});
     }
     let Some(inputs) = entry.get_mut("inputs").and_then(Value::as_object_mut) else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("settings.{setting_name} 里没有 inputs 对象")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("settings.{setting_name} 里没有 inputs 对象")));
     };
     let created = !inputs.contains_key(&input_name);
     inputs.insert(
@@ -12551,23 +11433,11 @@ fn write_apply_curve_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     };
     let Some((_, knots)) = SHAPES.iter().find(|(name, _)| *name == shape_key) else {
         let known: Vec<&str> = SHAPES.iter().map(|(name, _)| *name).collect();
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "未知曲线形状 {shape_name} ⇒ 可用：{}（另别名 ease-in-out = s-curve）",
-                known.join(" / ")
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("未知曲线形状 {shape_name} ⇒ 可用：{}（另别名 ease-in-out = s-curve）", known.join(" / "))));
     };
     let target = optional_str(args, "target").unwrap_or_else(|| "size_pressure".to_string());
     if !TARGETS.contains(&target.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "target 必须是七个语义键之一（{}）；任意 {{设置}}_{{输入}} 曲线用 set_brush_curve",
-                TARGETS.join(" / ")
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("target 必须是七个语义键之一（{}）；任意 {{设置}}_{{输入}} 曲线用 set_brush_curve", TARGETS.join(" / "))));
     }
     let points: Vec<Value> = knots.iter().map(|(x, y)| json!([x, y])).collect();
     let applied = write_set_brush_dynamics(
@@ -12597,16 +11467,10 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     let (name, _brush) = load_brush(ctx.workspace, &brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
     let text = std::fs::read_to_string(&source).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("读不到笔刷 {}：{error}", source.display())),
-        )
+        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", source.display()))
     })?;
     let mut data: Value = serde_json::from_str(&text).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{name} 不是合法的 .myb JSON：{error}")),
-        )
+        err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb JSON：{error}"))
     })?;
     // **三条曲线的落点** ✓（键路径来自真实 `.myb`：`settings[设置].inputs[输入]` ✓）
     // 真实 .myb 里只有 4 个设置带 inputs（oil-06-paint：opaque→speed1／opaque_multiply→pressure／
@@ -12638,40 +11502,25 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
                 pair.first().and_then(Value::as_f64),
                 pair.get(1).and_then(Value::as_f64),
             ) else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("{key} 的每一项都应当是 [输入值, 倍率]")),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("{key} 的每一项都应当是 [输入值, 倍率]")));
             };
             if factor <= 0.0 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("{key} 的倍率必须 > 0（收到 {factor}）")),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("{key} 的倍率必须 > 0（收到 {factor}）")));
             }
             // **倍率 ⇒ 对数偏移** ✓（行业口径 ✓，见 summary ✓）
             points.push(json!([at, factor.ln()]));
         }
         if points.is_empty() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{key} 一个点都没有 ⇒ 曲线没意义")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{key} 一个点都没有 ⇒ 曲线没意义")));
         }
         let Some(settings) = data.get_mut("settings").and_then(Value::as_object_mut) else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("这份 .myb 里没有 settings 对象".to_string()),
-            ));
+            return Err(err_detail!(InvalidArgument, "这份 .myb 里没有 settings 对象".to_string()));
         };
         let entry = settings
             .entry(setting.to_string())
             .or_insert_with(|| json!({"base_value": 0.0, "inputs": {}}));
         let Some(inputs) = entry.get_mut("inputs").and_then(Value::as_object_mut) else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("settings.{setting} 里没有 inputs 对象")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("settings.{setting} 里没有 inputs 对象")));
         };
         // **同名替换** ✓（不是叠加 ✗）；**其它输入与 `base_value` 原样保留** ✓。
         inputs.insert(input.to_string(), Value::Array(points));
@@ -12749,13 +11598,7 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         }
     }
     if applied.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "curve 里没有可识别的键 ⇒ 两种写法：① 七个语义键 size_pressure ／ opacity_pressure ／ tilt_size ／ size_speed ／ opacity_speed ／ opacity_multiply_pressure ／ smudge_stroke ✓；② **任意 `{设置}_{输入}`**（例 `radius_logarithmic_speed1`、`hardness_pressure`）✓ —— 设置名取自 MyPaint 动力学规范名（见 `docs/design/brush-params.md`），输入名沿用该笔 `inputs` 里的键 ✓"
-                    .to_string(),
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "curve 里没有可识别的键 ⇒ 两种写法：① 七个语义键 size_pressure ／ opacity_pressure ／ tilt_size ／ size_speed ／ opacity_speed ／ opacity_multiply_pressure ／ smudge_stroke ✓；② **任意 `{设置}_{输入}`**（例 `radius_logarithmic_speed1`、`hardness_pressure`）✓ —— 设置名取自 MyPaint 动力学规范名（见 `docs/design/brush-params.md`），输入名沿用该笔 `inputs` 里的键 ✓" .to_string()));
     }
     // **交给既有的资产导入（覆盖）** ✓ —— 走 `persist_brush_json`（与 `save_palette` 同一手法 ✓）。
     let imported = persist_brush_json(ctx, &name, &data)?;
@@ -12863,16 +11706,10 @@ fn read_get_brush_settings(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let (name, _brush) = load_brush(ctx.workspace, &brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
     let text = std::fs::read_to_string(&source).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("读不到笔刷 {}：{error}", source.display())),
-        )
+        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", source.display()))
     })?;
     let parsed = hokusai::myb::from_str(&text).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{name} 不是合法的 .myb：{error}")),
-        )
+        err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb：{error}"))
     })?;
     let raw: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
     let mut settings = serde_json::Map::new();
@@ -12909,49 +11746,28 @@ fn write_set_brush_setting(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let brush_name = require_str(args, "brush")?;
     let setting = require_str(args, "setting")?;
     let value = args.get("value").and_then(Value::as_f64).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("value 必须是数字".to_string()),
-        )
+        err_detail!(InvalidArgument, "value 必须是数字".to_string())
     })?;
     // **名字校验用引擎自己的映射** ✓（`.myb` 的官方标识符 ✓）
     let canonical = hokusai::BrushSetting::from_cname(&setting).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "未知笔刷设置 {setting} ⇒ 用 get_brush_settings 看可用名字（共 {} 项）",
-                hokusai::BrushSetting::ALL.len()
-            )),
-        )
+        err_detail!(InvalidArgument, format!("未知笔刷设置 {setting} ⇒ 用 get_brush_settings 看可用名字（共 {} 项）", hokusai::BrushSetting::ALL.len()))
     })?;
     let (name, _brush) = load_brush(ctx.workspace, &brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
     let text = std::fs::read_to_string(&source).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("读不到笔刷 {}：{error}", source.display())),
-        )
+        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", source.display()))
     })?;
     let mut data: Value = serde_json::from_str(&text).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{name} 不是合法的 .myb JSON：{error}")),
-        )
+        err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb JSON：{error}"))
     })?;
     let Some(settings) = data.get_mut("settings").and_then(Value::as_object_mut) else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("这份 .myb 里没有 settings 对象".to_string()),
-        ));
+        return Err(err_detail!(InvalidArgument, "这份 .myb 里没有 settings 对象".to_string()));
     };
     let entry = settings
         .entry(canonical.cname().to_string())
         .or_insert_with(|| json!({"base_value": 0.0, "inputs": {}}));
     let Some(slot) = entry.get_mut("base_value") else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("settings.{} 里没有 base_value", canonical.cname())),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("settings.{} 里没有 base_value", canonical.cname())));
     };
     *slot = json!(value);
     let imported = persist_brush_json(ctx, &name, &data)?;
@@ -12975,13 +11791,7 @@ fn write_set_layer_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         yanshi_render::blend::BlendMode::NAMES;
     let lowered = mode.to_ascii_lowercase();
     if !ALLOWED.contains(&lowered.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "未知混合模式 {mode} ⇒ 可用：{}",
-                ALLOWED.join(" / ")
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("未知混合模式 {mode} ⇒ 可用：{}", ALLOWED.join(" / "))));
     }
     let applied = write_set_property(
         ctx,
@@ -13005,10 +11815,7 @@ fn write_set_property(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     // 故先记布尔值供提交后的 warning 判据用。
     let is_layer = layer_id.is_some();
     if object_id.is_none() && layer_id.is_none() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("set_property 需要 object_id 或 layer_id"),
-        ));
+        return Err(err_detail!(InvalidArgument, "set_property 需要 object_id 或 layer_id"));
     }
     let mut payload = json!({"key": key, "value": value});
     if let Some(object_id) = object_id {
@@ -13095,7 +11902,7 @@ impl EffectKind {
 /// 返回 `(size, 扁平表)`，`size` 由调用方再限上限（本处只保证形状自洽）。
 fn parse_cube_lut(text: &str) -> Result<(u32, Vec<f32>)> {
     let err =
-        |detail: String| YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(detail));
+        |detail: String| err_detail!(InvalidArgument, detail);
     let mut size: Option<u32> = None;
     let mut domain_min: Option<[f32; 3]> = None;
     let mut domain_max: Option<[f32; 3]> = None;
@@ -13232,17 +12039,11 @@ fn resolve_lut_path(
         crate::file_source::max_upload_bytes(),
     )?;
     let text = String::from_utf8(bytes).map_err(|_| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("color_lut 的 path 不是 UTF-8 文本：{path}")),
-        )
+        err_detail!(InvalidArgument, format!("color_lut 的 path 不是 UTF-8 文本：{path}"))
     })?;
     let (size, table) = parse_cube_lut(&text)?;
     if size > 64 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("color_lut 的 LUT_3D_SIZE 不能超过 64，得到 {size}")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("color_lut 的 LUT_3D_SIZE 不能超过 64，得到 {size}")));
     }
     params.insert("size".to_owned(), json!(size));
     params.insert(
@@ -13493,14 +12294,7 @@ fn revive_effect_in_place(
         EffectKind::Filter => ObjectType::Filter,
     };
     if existing.object_type != want_type {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "对象 {object_id} 已被删除且不是{}对象（实际 {:?}），拒绝以复活名义改型；请先 restore_object 恢复或换 object_id",
-                kind.object_type(),
-                existing.object_type
-            )),
-        )
+        return Err(err_detail!(InvalidArgument, format!("对象 {object_id} 已被删除且不是{}对象（实际 {:?}），拒绝以复活名义改型；请先 restore_object 恢复或换 object_id", kind.object_type(), existing.object_type))
         .with_object(object_id.to_owned()));
     }
     let existing_name = existing
@@ -13510,12 +12304,7 @@ fn revive_effect_in_place(
         .unwrap_or_default()
         .to_owned();
     if existing_name != name {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "对象 {object_id} 已被删除且效果是「{existing_name}」，与本次要落的「{name}」不一致，拒绝复活改名；请先 restore_object 恢复或换 object_id"
-            )),
-        )
+        return Err(err_detail!(InvalidArgument, format!("对象 {object_id} 已被删除且效果是「{existing_name}」，与本次要落的「{name}」不一致，拒绝复活改名；请先 restore_object 恢复或换 object_id"))
         .with_object(object_id.to_owned()));
     }
     if existing.layer_id != layer_id {
@@ -13528,13 +12317,7 @@ fn revive_effect_in_place(
         // ⇒ 孤儿墓碑按调用方要的目标层落位 ✓（`Supersede` 本来就携带 `layer_id` ✓，
         //  折叠层照它改归属 ✓ —— 不是新发明的通道 ✓）。
         if state.layer_alive(&existing.layer_id) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "对象 {object_id} 已被删除且属于图层 {}（它还在），与本次目标图层 {layer_id} 不一致，复活不跨层；请先 restore_object 恢复后移层，或换 object_id",
-                    existing.layer_id
-                )),
-            )
+            return Err(err_detail!(InvalidArgument, format!("对象 {object_id} 已被删除且属于图层 {}（它还在），与本次目标图层 {layer_id} 不一致，复活不跨层；请先 restore_object 恢复后移层，或换 object_id", existing.layer_id))
             .with_object(object_id.to_owned()));
         }
     }
@@ -13635,16 +12418,10 @@ fn revive_effect_in_place(
 fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let items = require_array(args, "adjustments")?;
     if items.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("adjustments 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "adjustments 不能为空"));
     }
     if items.len() > 32 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("一次最多 32 项调整（收到 {}）", items.len())),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("一次最多 32 项调整（收到 {}）", items.len())));
     }
     let default_layer = optional_str(args, "layer_id");
     let state = document_state(ctx)?;
@@ -13677,29 +12454,17 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
             )
         };
         let Some(item_object) = item.as_object() else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "adjustments[{index}]（第 {} 项）必须是对象 {{adjustment_type, params, layer_id?}}",
-                    index + 1
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("adjustments[{index}]（第 {} 项）必须是对象 {{adjustment_type, params, layer_id?}}", index + 1)));
         };
         let item_args = Value::Object(item_object.clone());
         let layer_id = optional_str(&item_args, "layer_id")
             .or_else(|| default_layer.clone())
             .ok_or_else(|| {
-                wrap(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("缺少 layer_id（项内与顶层都没给）"),
-                ))
+                wrap(err_detail!(InvalidArgument, "缺少 layer_id（项内与顶层都没给）"))
             })?;
         if !state.layers.contains_key(&layer_id) {
             return Err(wrap(
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("图层 {layer_id} 不存在")),
-                )
+                err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
                 .with_layer(layer_id.clone()),
             ));
         }
@@ -13713,27 +12478,16 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         let object_id = optional_str(&item_args, "object_id")
             .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
         if !seen_ids.insert(object_id.clone()) {
-            return Err(wrap(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("object_id {object_id} 在配方内重复")),
-            )));
+            return Err(wrap(err_detail!(InvalidArgument, format!("object_id {object_id} 在配方内重复"))));
         }
         // 批量配方只收全新 id：存活撞名与墓碑撞名分开说清（期 1 E-b）——
         // 墓碑不是「已存在」，且它有复活出路，必须点名。
         match object_slot(&state, &object_id) {
             ObjectSlot::Alive => {
-                return Err(wrap(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("object_id {object_id} 已存在")),
-                )));
+                return Err(wrap(err_detail!(InvalidArgument, format!("object_id {object_id} 已存在"))));
             }
             ObjectSlot::Tombstoned => {
-                return Err(wrap(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "object_id {object_id} 已被删除（墓碑）；批量配方只收新 id——先用 restore_object 恢复，或用 add_adjustment 以同 id 复活并换新参数"
-                    )),
-                )));
+                return Err(wrap(err_detail!(InvalidArgument, format!("object_id {object_id} 已被删除（墓碑）；批量配方只收新 id——先用 restore_object 恢复，或用 add_adjustment 以同 id 复活并换新参数"))));
             }
             ObjectSlot::Absent => {}
         }
@@ -13826,10 +12580,7 @@ fn write_update_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind
     let patch = require_object(args, "params")?.clone();
     let state = document_state(ctx)?;
     let object = state.objects.get(&object_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("对象 {object_id} 不存在")),
-        )
+        err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
         .with_object(object_id.clone())
     })?;
     if object.object_type
@@ -13846,14 +12597,7 @@ fn write_update_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind
             ObjectType::Adjustment => "请用 update_adjustment",
             _ => "请用 update_filter / update_adjustment",
         };
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "{object_id} 不是{}对象（它是{}对象）；{pointer}",
-                kind.object_type(),
-                object_type_name(object.object_type)
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{object_id} 不是{}对象（它是{}对象）；{pointer}", kind.object_type(), object_type_name(object.object_type))));
     }
     let existing_name = object
         .data
@@ -14002,12 +12746,7 @@ pub(super) fn merge_selection_shapes(
     const MAX_MERGE_PIXELS: usize = 64 * 1024 * 1024; // 8192×8192 = 64 MB
     let pixels = w.saturating_mul(h);
     if pixels > MAX_MERGE_PIXELS {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "选区布尔合并的区域过大（{w}×{h} = {pixels} 像素）⇒ 拒绝；                 上限 {MAX_MERGE_PIXELS} 像素。请让两个选区靠近，或先各自裁到画布内"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("选区布尔合并的区域过大（{w}×{h} = {pixels} 像素）⇒ 拒绝；                 上限 {MAX_MERGE_PIXELS} 像素。请让两个选区靠近，或先各自裁到画布内")));
     }
     let mut out = vec![0u8; pixels];
     let mut any = false;
@@ -14098,28 +12837,19 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
     let layer_id = require_str(args, "layer_id")?;
     let points = require_array(args, "points")?;
     if points.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("修图至少需要一个点"),
-        ));
+        return Err(err_detail!(InvalidArgument, "修图至少需要一个点"));
     }
     let mut parsed: Vec<[f64; 2]> = Vec::with_capacity(points.len());
     for point in points {
         let pair = point.as_array().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("修图的 points 必须是 [[x,y], ...]"),
-            )
+            err_detail!(InvalidArgument, "修图的 points 必须是 [[x,y], ...]")
         })?;
         let x = pair.first().and_then(Value::as_f64);
         let y = pair.get(1).and_then(Value::as_f64);
         match (x, y) {
             (Some(x), Some(y)) => parsed.push([x, y]),
             _ => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("修图的点必须是数字"),
-                ))
+                return Err(err_detail!(InvalidArgument, "修图的点必须是数字"))
             }
         }
     }
@@ -14129,13 +12859,7 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
     let reach_limit = yanshi_render::MAX_EFFECT_PADDING as f64;
     let enforce_reach = |reach: f64, what: &str| -> Result<()> {
         if reach > reach_limit {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{what} 需要区域外扩 {reach:.0}px，超过内核上限 {reach_limit:.0}px；\
-                     超出后分块渲染取不到源像素，会导致客户端与服务端结果不一致"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{what} 需要区域外扩 {reach:.0}px，超过内核上限 {reach_limit:.0}px；超出后分块渲染取不到源像素，会导致客户端与服务端结果不一致")));
         }
         Ok(())
     };
@@ -14145,10 +12869,7 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
             .and_then(Value::as_f64)
             .unwrap_or(12.0);
         if !(0.5..=512.0).contains(&length) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("smudge_length 必须在 [0.5, 512] 内，得到 {length}")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("smudge_length 必须在 [0.5, 512] 内，得到 {length}")));
         }
         enforce_reach(length + size_hint / 2.0 + 2.0, "smudge_length 与 size 组合")?;
         (0.0, 0.0)
@@ -14157,10 +12878,7 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
         let dx = offset.first().and_then(Value::as_f64).unwrap_or(0.0);
         let dy = offset.get(1).and_then(Value::as_f64).unwrap_or(0.0);
         if dx == 0.0 && dy == 0.0 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("source_offset 不能是 [0,0]（那样只会自我复制）"),
-            ));
+            return Err(err_detail!(InvalidArgument, "source_offset 不能是 [0,0]（那样只会自我复制）"));
         }
         enforce_reach(
             dx.abs().max(dy.abs()) + size_hint / 2.0 + 2.0,
@@ -14200,34 +12918,19 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
                 || ax - half >= canvas_w
                 || ay - half >= canvas_h;
             if entirely_outside {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "这次 {retouch_type} 完全在画布**外面** ⇒ 不会有任何像素被揉到 ✓。画布是 {canvas_w}×{canvas_h}（原点在**左上角** ✓），而这条路径的范围是 x {}..{}、y {}..{}（含半径 {half}）",
-                        ax - half,
-                        bx + half,
-                        ay - half,
-                        by + half
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("这次 {retouch_type} 完全在画布**外面** ⇒ 不会有任何像素被揉到 ✓。画布是 {canvas_w}×{canvas_h}（原点在**左上角** ✓），而这条路径的范围是 x {}..{}、y {}..{}（含半径 {half}）", ax - half, bx + half, ay - half, by + half)));
             }
         }
     }
     if !(1.0..=1024.0).contains(&size) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("size 必须在 [1, 1024] 内，得到 {size}")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("size 必须在 [1, 1024] 内，得到 {size}")));
     }
     let hardness = args.get("hardness").and_then(Value::as_f64).unwrap_or(0.6);
     let opacity = args.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
     let deposit = args.get("deposit").and_then(Value::as_f64).unwrap_or(0.0);
     for (key, value) in [("hardness", hardness), ("opacity", opacity)] {
         if !(0.0..=1.0).contains(&value) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{key} 必须在 [0, 1] 内，得到 {value}")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{key} 必须在 [0, 1] 内，得到 {value}")));
         }
     }
     let object_id = optional_str(args, "object_id")
@@ -14273,26 +12976,17 @@ fn write_patch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let source = parse_bbox(require_object(args, "source_region")?)?;
     if source.w < 1.0 || source.h < 1.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("source_region 的宽高必须 ≥ 1"),
-        ));
+        return Err(err_detail!(InvalidArgument, "source_region 的宽高必须 ≥ 1"));
     }
     let target = require_array(args, "target")?;
     let tx = target.first().and_then(Value::as_f64);
     let ty = target.get(1).and_then(Value::as_f64);
     let (Some(tx), Some(ty)) = (tx, ty) else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("target 必须是 [x, y]"),
-        ));
+        return Err(err_detail!(InvalidArgument, "target 必须是 [x, y]"));
     };
     let opacity = args.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
     if !(0.0..=1.0).contains(&opacity) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("opacity 必须在 [0, 1] 内，得到 {opacity}")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("opacity 必须在 [0, 1] 内，得到 {opacity}")));
     }
     // 1) 抓取源像素（原始 RGBA8；不写渲染缓存）。
     let (width, height, pixels) = ctx.workspace.render_region_raw(&ctx.doc_id, source)?;
@@ -14357,10 +13051,7 @@ fn read_estimate_dehaze(ctx: &mut ToolContext<'_>) -> Result<Value> {
         raw_width, raw_height, &pixels,
     )
     .ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("像素数与尺寸不匹配，无法估计"),
-        )
+        err_detail!(InvalidArgument, "像素数与尺寸不匹配，无法估计")
     })?;
     // 雾越浓（暗通道均值越高）建议越强，但留出保守上限。
     let suggested_omega = (0.6 + dark_mean * 0.6).clamp(0.6, 0.95);
@@ -14377,18 +13068,12 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
     let layer_id = require_str(args, "layer_id")?;
     let points = require_array(args, "points")?;
     if points.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("liquify 至少需要一个点"),
-        ));
+        return Err(err_detail!(InvalidArgument, "liquify 至少需要一个点"));
     }
     let mut parsed: Vec<[f64; 2]> = Vec::with_capacity(points.len());
     for point in &points {
         let pair = point.as_array().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("liquify 的 points 必须是 [[x,y], ...]"),
-            )
+            err_detail!(InvalidArgument, "liquify 的 points 必须是 [[x,y], ...]")
         })?;
         match (
             pair.first().and_then(Value::as_f64),
@@ -14396,10 +13081,7 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
         ) {
             (Some(x), Some(y)) => parsed.push([x, y]),
             _ => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("liquify 的点必须是数字"),
-                ))
+                return Err(err_detail!(InvalidArgument, "liquify 的点必须是数字"))
             }
         }
     }
@@ -14409,10 +13091,7 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
         let dx = direction.first().and_then(Value::as_f64).unwrap_or(0.0);
         let dy = direction.get(1).and_then(Value::as_f64).unwrap_or(0.0);
         if dx == 0.0 && dy == 0.0 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("direction 不能是 [0,0]"),
-            ));
+            return Err(err_detail!(InvalidArgument, "direction 不能是 [0,0]"));
         }
         (dx, dy)
     } else {
@@ -14420,10 +13099,7 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
     };
     let size = args.get("size").and_then(Value::as_f64).unwrap_or(80.0);
     if !(2.0..=2048.0).contains(&size) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("size 必须在 [2, 2048] 内，得到 {size}")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("size 必须在 [2, 2048] 内，得到 {size}")));
     }
     let strength = args.get("strength").and_then(Value::as_f64).unwrap_or(0.5);
     // 收缩/膨胀需要符号，因此 pinch 允许负值。
@@ -14433,22 +13109,11 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
         (0.0, 2.0)
     };
     if !(low..=high).contains(&strength) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "{mode} 的 strength 必须在 [{low}, {high}] 内，得到 {strength}"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{mode} 的 strength 必须在 [{low}, {high}] 内，得到 {strength}")));
     }
     let liquify_reach = size / 2.0 + strength * size + 2.0;
     if liquify_reach > yanshi_render::MAX_EFFECT_PADDING as f64 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "size 与 strength 组合需要区域外扩 {liquify_reach:.0}px，超过内核上限 {}px",
-                yanshi_render::MAX_EFFECT_PADDING
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("size 与 strength 组合需要区域外扩 {liquify_reach:.0}px，超过内核上限 {}px", yanshi_render::MAX_EFFECT_PADDING)));
     }
     let object_id = optional_str(args, "object_id")
         .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
@@ -14543,42 +13208,24 @@ fn read_list_effects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 fn write_suggest(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let patch = require_array(args, "patch")?;
     if patch.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("patch 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "patch 不能为空"));
     }
     if patch.len() > 64 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("patch 步骤过多（{} > 64）", patch.len())),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("patch 步骤过多（{} > 64）", patch.len())));
     }
     for (index, step) in patch.iter().enumerate() {
         let Some(object) = step.as_object() else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("patch[{index}] 必须是对象")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("patch[{index}] 必须是对象")));
         };
         let Some(tool) = object.get("tool").and_then(Value::as_str) else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("patch[{index}] 缺少 tool")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("patch[{index}] 缺少 tool")));
         };
         if tool.trim().is_empty() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("patch[{index}] 的 tool 为空")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("patch[{index}] 的 tool 为空")));
         }
         if let Some(arguments) = object.get("arguments") {
             if !arguments.is_object() {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("patch[{index}] 的 arguments 必须是对象")),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("patch[{index}] 的 arguments 必须是对象")));
             }
         }
     }
@@ -14587,10 +13234,7 @@ fn write_suggest(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         None => 5,
         Some(value) if (0..=9).contains(&value) => value,
         Some(value) => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("priority 必须在 0..9 内，得到 {value}")),
-            ))
+            return Err(err_detail!(InvalidArgument, format!("priority 必须在 0..9 内，得到 {value}")))
         }
     };
     let annotation_id = optional_str(args, "annotation_id");
@@ -14645,35 +13289,20 @@ fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let suggestion_id = optional_str(args, "suggestion_id");
     let patch = if let Some(patch) = args.get("patch") {
         patch.as_array().cloned().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("patch 必须是数组"),
-            )
+            err_detail!(InvalidArgument, "patch 必须是数组")
         })?
     } else {
         let Some(suggestion_id) = suggestion_id.clone() else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("需要 suggestion_id 或 patch"),
-            ));
+            return Err(err_detail!(InvalidArgument, "需要 suggestion_id 或 patch"));
         };
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let atom = document.log().get(&suggestion_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("建议 {suggestion_id} 不在日志中")),
-            )
+            err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
         })?;
         if atom.kind != AtomKind::Suggest {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{suggestion_id} 不是建议（suggest）原子")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{suggestion_id} 不是建议（suggest）原子")));
         }
         atom.payload
             .get("patch")
@@ -14868,16 +13497,10 @@ fn check_single_step(
     objects: &mut BTreeSet<String>,
 ) -> Result<()> {
     let spec = registry.get(tool).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("未知工具 {tool}")),
-        )
+        err_detail!(InvalidArgument, format!("未知工具 {tool}"))
     })?;
     if !spec.mutating {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{tool} 是只读工具，不能作为补丁步骤")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{tool} 是只读工具，不能作为补丁步骤")));
     }
     validate_args(spec, args)?;
     preview_effect_check(tool, args)?;
@@ -14908,10 +13531,7 @@ fn preflight_patch(ctx: &mut ToolContext<'_>, patch: &[Value]) -> Result<()> {
     };
     for step in patch {
         let tool = step.get("tool").and_then(Value::as_str).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("补丁步骤缺少 tool"),
-            )
+            err_detail!(InvalidArgument, "补丁步骤缺少 tool")
         })?;
         let args = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
         check_single_step(&registry, tool, &args, &mut layers, &mut objects)?;
@@ -14957,24 +13577,14 @@ fn check_step_order(
     if !creates_layer && !deletes_layer {
         if let Some(layer_id) = layer_id {
             if !layers.contains(layer_id) {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!(
-                        "该步骤引用的图层 {layer_id} 在此时尚未创建（补丁顺序问题）"
-                    )),
-                ));
+                return Err(err_detail!(ReferenceNotFound, format!("该步骤引用的图层 {layer_id} 在此时尚未创建（补丁顺序问题）")));
             }
         }
     }
     if !creates_object && !deletes_object {
         if let Some(object_id) = object_id {
             if !objects.contains(object_id) {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!(
-                        "该步骤引用的对象 {object_id} 在此时不存在（补丁顺序问题）"
-                    )),
-                ));
+                return Err(err_detail!(ReferenceNotFound, format!("该步骤引用的对象 {object_id} 在此时不存在（补丁顺序问题）")));
             }
         }
     }
@@ -15182,16 +13792,10 @@ fn write_accept_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
 fn write_accept_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let ids = require_array(args, "suggestion_ids")?;
     if ids.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("suggestion_ids 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "suggestion_ids 不能为空"));
     }
     if ids.len() > 64 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("一次最多接受 64 条建议（收到 {}）", ids.len())),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("一次最多接受 64 条建议（收到 {}）", ids.len())));
     }
     let mut accepted = 0usize;
     let mut results = Vec::new();
@@ -15232,26 +13836,14 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     // 1) 取出建议的 patch（必须是一条 suggest 原子）。
     let (patch, annotation_id) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let atom = document.log().get(&suggestion_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("建议 {suggestion_id} 不在日志中")),
-            )
+            err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
             .with_atom(suggestion_id.clone())
         })?;
         if atom.kind != AtomKind::Suggest {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{suggestion_id} 是 {} 原子，不是建议（suggest）",
-                    atom.kind
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{suggestion_id} 是 {} 原子，不是建议（suggest）", atom.kind)));
         }
         let patch = atom
             .payload
@@ -15267,10 +13859,7 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
         (patch, annotation_id)
     };
     if patch.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("建议没有可重放的步骤"),
-        ));
+        return Err(err_detail!(InvalidArgument, "建议没有可重放的步骤"));
     }
     // 1.5) 状态闸门（设计未规定，此处记录决定）：
     //   * 已接受的建议 → **不再重复施加效果**，返回既有结果（`already_accepted: true`）。
@@ -15279,10 +13868,7 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     //   * 已拒绝的建议 → 拒绝接受（`precondition_failed`），避免状态自相矛盾。
     let (accepted_by, rejected_by) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let mut accepted_by = None;
         let mut rejected_by = None;
@@ -15310,12 +13896,7 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
         }));
     }
     if let Some(reject_atom) = rejected_by {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "建议 {suggestion_id} 已被拒绝（原子 {reject_atom}），不能接受已拒绝的建议"
-            )),
-        ));
+        return Err(err_detail!(PreconditionFailed, format!("建议 {suggestion_id} 已被拒绝（原子 {reject_atom}），不能接受已拒绝的建议")));
     }
     // 2) **全量预检**：任何一步不合法就整体拒绝，保证「要么全部落地、要么一步没写」。
     //    注册表用「所有已实现 profile 的并集」，与 HTTP 服务端默认集一致。
@@ -15327,10 +13908,7 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
         let tool = step.get("tool").and_then(Value::as_str).unwrap_or_default();
         let step_args = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let spec = registry.get(tool).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("patch[{index}] 引用了未知工具 {tool}")),
-            )
+            err_detail!(InvalidArgument, format!("patch[{index}] 引用了未知工具 {tool}"))
         })?;
         validate_args(spec, &step_args)?;
         let value = dispatch(spec, ctx, &step_args)?;
@@ -15350,10 +13928,7 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     let accept_atom = result.atom_id.clone();
     let (resolved, pending) = {
         let document = ctx.workspace.document_mut(&ctx.doc_id).map_err(|_| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let filter = AnnotationFilter {
             status: Some(AnnotationStatus::Pending),
@@ -15396,16 +13971,10 @@ fn write_reject_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
 fn write_reject_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let ids = require_array(args, "suggestion_ids")?;
     if ids.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("suggestion_ids 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "suggestion_ids 不能为空"));
     }
     if ids.len() > 64 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("一次最多拒绝 64 条建议（收到 {}）", ids.len())),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("一次最多拒绝 64 条建议（收到 {}）", ids.len())));
     }
     let reason = optional_str(args, "reason").unwrap_or_default();
     let mut rejected = 0usize;
@@ -15447,26 +14016,14 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
     //   测试发现：未知 id 竟然返回 ok。）
     {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let atom = document.log().get(suggestion_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("建议 {suggestion_id} 不在日志中")),
-            )
+            err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
             .with_atom(suggestion_id.to_owned())
         })?;
         if atom.kind != AtomKind::Suggest {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{suggestion_id} 是 {} 原子，不是建议（suggest）",
-                    atom.kind
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("{suggestion_id} 是 {} 原子，不是建议（suggest）", atom.kind)));
         }
     }
     // 状态闸门（与 `accept_one` 镜像，避免自相矛盾的历史）：
@@ -15474,10 +14031,7 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
     //   * 已接受 → `precondition_failed`（已采纳的建议不能被"拒绝"）。
     let (accepted_by, rejected_by) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let mut accepted_by = None;
         let mut rejected_by = None;
@@ -15504,12 +14058,7 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
         }));
     }
     if let Some(accept_atom) = accepted_by {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "建议 {suggestion_id} 已被接受（原子 {accept_atom}），不能拒绝已接受的建议；如需撤销请用 revert"
-            )),
-        ));
+        return Err(err_detail!(PreconditionFailed, format!("建议 {suggestion_id} 已被接受（原子 {accept_atom}），不能拒绝已接受的建议；如需撤销请用 revert")));
     }
     let result = ctx.commit(
         AtomKind::RejectSuggestion,
@@ -15518,10 +14067,7 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
     // 把引用该建议的标注一并置为 rejected（12.6：记录原因 + 状态更新）。
     let (rejected_annotations, pending) = {
         let document = ctx.workspace.document_mut(&ctx.doc_id).map_err(|_| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         // 过滤条件没有 suggestion_id 字段，按状态取回后在内存里筛（待处理标注数量很小）。
         let filter = AnnotationFilter {
@@ -15637,18 +14183,10 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             None | Some(Value::Null) => "open",
             Some(Value::String(value)) => match value.as_str() {
                 "open" | "create" | "reset" => value.as_str(),
-                _ => return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "mode 只能是 open / create / reset（缺省 open：已存在⇒打开，不存在⇒新建）",
-                    ),
-                )),
+                _ => return Err(err_detail!(InvalidArgument, "mode 只能是 open / create / reset（缺省 open：已存在⇒打开，不存在⇒新建）")),
             },
             Some(_) => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("mode 必须是字符串 open / create / reset（缺省 open）"),
-                ))
+                return Err(err_detail!(InvalidArgument, "mode 必须是字符串 open / create / reset（缺省 open）"))
             }
         };
     // **create / reset 的分支在打开语义之前定** ✓：只在 open_document 成功时才算"真的存在"
@@ -15660,12 +14198,7 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         && ctx.workspace.open_document(&doc_id).is_ok()
     {
         if mode == "create" {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!(
-                    "文档 {doc_id} 已存在 ⇒ 本次没有打开、也没有清空；要续画请用 mode=open（或不传 mode），要清空重建请用 mode=reset"
-                )),
-            ));
+            return Err(err_detail!(PreconditionFailed, format!("文档 {doc_id} 已存在 ⇒ 本次没有打开、也没有清空；要续画请用 mode=open（或不传 mode），要清空重建请用 mode=reset")));
         }
         crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &doc_id)?;
         ctx.workspace.delete_document(&doc_id)?;
@@ -15760,10 +14293,7 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     // 走到这里 ⇒ 确实要**新建**一块画布 ✓ ⇒ 尺寸缺了就给一句**能照做**的错 ✓。
     let need = |name: &str, value: Option<u32>| -> Result<u32> {
         value.ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("new_document 新建画布时需要 {name} ✓（例如 1024）；若只是想打开已存在的文档，本参数可不传 ✓")),
-            )
+            err_detail!(InvalidArgument, format!("new_document 新建画布时需要 {name} ✓（例如 1024）；若只是想打开已存在的文档，本参数可不传 ✓"))
         })
     };
     let mut request =
@@ -15778,13 +14308,7 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .map_err(|error| {
             let detail = error.context.detail.clone().unwrap_or_default();
             if detail.contains("已打开") {
-                YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(format!(
-                        "文档 {doc_id} 已经打开 ⇒ 换一个 doc_id 就是一块新画布（例如 {doc_id}-2）；\
-                         本工具不会清空已存在的文档"
-                    )),
-                )
+                err_detail!(PreconditionFailed, format!("文档 {doc_id} 已经打开 ⇒ 换一个 doc_id 就是一块新画布（例如 {doc_id}-2）；本工具不会清空已存在的文档"))
                 .with_atom(error.context.atom_id.clone().unwrap_or_default())
             } else {
                 error
@@ -15855,12 +14379,7 @@ fn parse_symmetry_arg(args: &Value) -> Result<yanshi_render::Symmetry> {
         "none" => Ok(yanshi_render::Symmetry::None),
         "vertical" => Ok(yanshi_render::Symmetry::Vertical),
         "horizontal" => Ok(yanshi_render::Symmetry::Horizontal),
-        other => Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "symmetry 只支持 none／vertical／horizontal（给了 {other}）"
-            )),
-        )),
+        other => Err(err_detail!(InvalidArgument, format!("symmetry 只支持 none／vertical／horizontal（给了 {other}）"))),
     }
 }
 
@@ -15982,32 +14501,18 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         .get("points")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("points 必须是数组：[[x,y], [x,y,pressure?], ...]"),
-            )
+            err_detail!(InvalidArgument, "points 必须是数组：[[x,y], [x,y,pressure?], ...]")
         })?;
     let mut points = Vec::with_capacity(raw_points.len());
     for (index, item) in raw_points.iter().enumerate() {
         let pair = item.as_array().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "第 {index} 个点不是数组 ⇒ 应形如 [x, y] 或 [x, y, pressure]"
-                )),
-            )
+            err_detail!(InvalidArgument, format!("第 {index} 个点不是数组 ⇒ 应形如 [x, y] 或 [x, y, pressure]"))
         })?;
         let x = pair.first().and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("第 {index} 个点缺 x")),
-            )
+            err_detail!(InvalidArgument, format!("第 {index} 个点缺 x"))
         })?;
         let y = pair.get(1).and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("第 {index} 个点缺 y")),
-            )
+            err_detail!(InvalidArgument, format!("第 {index} 个点缺 y"))
         })?;
         let pressure = pair.get(2).and_then(Value::as_f64).unwrap_or(1.0);
         points.push((x, y, pressure));
@@ -16567,10 +15072,7 @@ fn count_painted_and_delta(base: Option<&[u8]>, produced: &[u8]) -> PaintedDelta
 fn write_verify_package(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let path = require_str(args, "path")?;
     let bytes = std::fs::read(&path).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("读不到工程包 {path}：{error}")),
-        )
+        err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}"))
     })?;
     // **`omitted` 判定要真配方 + 真来源**（`verify` 模块只认回调，不碰工作区）：
     // 引用净荷同时满足两条才算可重建缺失（`omitted`，不进 `missing_body`）：
@@ -16633,10 +15135,7 @@ fn write_import_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         crate::ensure_doc_scope(&ctx.doc_id, ctx.role, target)?;
     }
     let bytes = std::fs::read(&path).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("读不到工程包 {path}：{error}")),
-        )
+        err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}"))
     })?;
     let missing_blob_policy =
         optional_str(args, "missing_blob_policy").unwrap_or_else(|| "error".to_owned());
@@ -16707,12 +15206,7 @@ fn write_release_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     //（HTTP 关闭路由同理：只许有编辑权的角色关它自己那份文档 ✓）。
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
     if !ctx.workspace.document_exists(&document_id) {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!(
-                "文档 {document_id} 不存在（内存里没有、磁盘上也没有），没有什么可放下"
-            )),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("文档 {document_id} 不存在（内存里没有、磁盘上也没有），没有什么可放下")));
     }
     let closed = ctx.workspace.close_document(&document_id);
     // Closing must not read and fold every unrelated persisted document just
@@ -16777,30 +15271,15 @@ fn write_reopen_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 /// **找不到就报错** ✓：静默成功会让调用方以为泄露的令牌已失效 ✗（审计的「静默降级」那一条）。
 fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if ctx.role != crate::token::Role::Owner {
-        return Err(YanshiError::new(
-            ErrorCode::PermissionDenied,
-            ErrorContext::detail(format!(
-                "吊销令牌只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来吊销）",
-                ctx.role.as_str()
-            )),
-        ));
+        return Err(err_detail!(PermissionDenied, format!("吊销令牌只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来吊销）", ctx.role.as_str())));
     }
     let raw = require_str(args, "token")?;
     let token = crate::token::CapabilityToken::parse(&raw).map_err(|_| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("token 形态不对（应为 64 位小写十六进制）"),
-        )
+        err_detail!(InvalidArgument, "token 形态不对（应为 64 位小写十六进制）")
     })?;
     let (removed, remaining) = ctx.workspace.revoke_token(&ctx.doc_id, &token)?;
     if !removed {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!(
-                "文档 {} 下没有这个令牌（可能已吊销，或它属于别的文档）",
-                ctx.doc_id
-            )),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("文档 {} 下没有这个令牌（可能已吊销，或它属于别的文档）", ctx.doc_id)));
     }
     Ok(ok_response(json!({
         "revoked": true,
@@ -16827,12 +15306,7 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let layer_id = require_str(args, "layer_id")?;
     let brush = require_str(args, "brush")?;
     let seed = args.get("seed").and_then(Value::as_u64).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "scatter_strokes 必须给 seed（同 seed ⇒ 同结果；不给就没法复现）".to_string(),
-            ),
-        )
+        err_detail!(InvalidArgument, "scatter_strokes 必须给 seed（同 seed ⇒ 同结果；不给就没法复现）".to_string())
     })?;
     let count = args
         .get("count")
@@ -16840,10 +15314,7 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         .unwrap_or(24.0)
         .clamp(1.0, 2000.0) as usize;
     let area = args.get("area").ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("缺少 area（应为 {x, y, w, h}）".to_string()),
-        )
+        err_detail!(InvalidArgument, "缺少 area（应为 {x, y, w, h}）".to_string())
     })?;
     let number = |key: &str, default: f64| area.get(key).and_then(Value::as_f64).unwrap_or(default);
     let (ax, ay, aw, ah) = (
@@ -16894,10 +15365,7 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         .cloned()
         .filter(|items| !items.is_empty())
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("palette 不能为空（给 [{r,g,b,a} 或 #rrggbb]）".to_string()),
-            )
+            err_detail!(InvalidArgument, "palette 不能为空（给 [{r,g,b,a} 或 #rrggbb]）".to_string())
         })?;
     let range = |key: &str, low: f64, high: f64| -> (f64, f64) {
         match args.get(key).and_then(Value::as_array) {
@@ -16925,12 +15393,7 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
             other
                 .parse::<f64>()
                 .map_err(|_| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "direction 不认识 {other:?} ⇒ 用 horizontal / vertical / random，或 0..360 的角度数字（度）"
-                        )),
-                    )
+                    err_detail!(InvalidArgument, format!("direction 不认识 {other:?} ⇒ 用 horizontal / vertical / random，或 0..360 的角度数字（度）"))
                 })?
                 .to_radians(),
         ),
@@ -17040,10 +15503,7 @@ fn write_gradient_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let layer_id = require_str(args, "layer_id")?;
     let brush = require_str(args, "brush")?;
     let size = args.get("size").and_then(Value::as_f64).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("size 必须是数字（像素）".to_string()),
-        )
+        err_detail!(InvalidArgument, "size 必须是数字（像素）".to_string())
     })?;
     let steps = args
         .get("steps")
@@ -17055,28 +15515,16 @@ fn write_gradient_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 
     let point_of = |key: &str| -> Result<(f64, f64, Value)> {
         let value = args.get(key).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("缺少 {key}（应为 {{x, y, color}}）")),
-            )
+            err_detail!(InvalidArgument, format!("缺少 {key}（应为 {{x, y, color}}）"))
         })?;
         let x = value.get("x").and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{key}.x 不是数字")),
-            )
+            err_detail!(InvalidArgument, format!("{key}.x 不是数字"))
         })?;
         let y = value.get("y").and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{key}.y 不是数字")),
-            )
+            err_detail!(InvalidArgument, format!("{key}.y 不是数字"))
         })?;
         let color = value.get("color").cloned().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{key}.color 缺失")),
-            )
+            err_detail!(InvalidArgument, format!("{key}.color 缺失"))
         })?;
         Ok((x, y, color))
     };
@@ -17092,13 +15540,7 @@ fn write_gradient_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     //   线性浮点要先 `linear_to_byte_exact` 回字节（与 `medium_stroke` 同一条换算 ✓）。
     let rgba_of = |value: &Value, key: &str| -> Result<([f64; 3], f64)> {
         let rgba = yanshi_render::color::parse_spec_color(value).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    yanshi_render::color::color_error(value)
-                        .unwrap_or_else(|| format!("{key} 颜色格式非法")),
-                ),
-            )
+            err_detail!(InvalidArgument, yanshi_render::color::color_error(value) .unwrap_or_else(|| format!("{key} 颜色格式非法")))
         })?;
         Ok((
             [
@@ -17181,20 +15623,14 @@ fn write_gradient_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     let to = parse_color_arg(args.get("to"), "to")?;
     let kind = optional_str(args, "kind").unwrap_or_else(|| "linear".to_string());
     if !matches!(kind.as_str(), "linear" | "radial") {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("未知渐变类型 {kind} ⇒ 可用：linear / radial")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("未知渐变类型 {kind} ⇒ 可用：linear / radial")));
     }
     let (canvas_width, canvas_height) = ctx
         .workspace
         .document(&ctx.doc_id)
         .map(|document| (document.state().width, document.state().height))
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("找不到文档 {}", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id))
         })?;
     // **区域** ✓：不给就整幅 ✓（画布尺寸 ✓）。
     let (target_x, target_y, width, height) = match args.get("region") {
@@ -17213,10 +15649,7 @@ fn write_gradient_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         None => (0, 0, canvas_width as usize, canvas_height as usize),
     };
     if width == 0 || height == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("文档尺寸是 0 ⇒ 填不了渐变"),
-        ));
+        return Err(err_detail!(PreconditionFailed, "文档尺寸是 0 ⇒ 填不了渐变"));
     }
 
     let angle_degrees = args.get("angle").and_then(Value::as_f64).unwrap_or(0.0);
@@ -17259,10 +15692,7 @@ fn write_gradient_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
                 // **转成区域内的相对坐标** ✓（渐变按区域算 ✓）。
                 (Some(x), Some(y)) => (x - target_x as f64, y - target_y as f64),
                 _ => {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("center 必须是 {x,y} 或 [x,y]"),
-                    ))
+                    return Err(err_detail!(InvalidArgument, "center 必须是 {x,y} 或 [x,y]"))
                 }
             }
         }
@@ -17362,29 +15792,16 @@ fn parse_hex_colour(text: &str) -> Option<[u8; 4]> {
 fn parse_colour_value(value: &Value, name: &str) -> Result<[u8; 4]> {
     if let Some(text) = value.as_str() {
         return parse_hex_colour(text).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{name} 的颜色 {text:?} 解析不了 ⇒ 给 #rgb / #rrggbb / #rrggbbaa 或 {{r,g,b,a}}（0..255）或 {{h,s,l}}（h 用度，s/l 用 0..1）"
-                )),
-            )
+            err_detail!(InvalidArgument, format!("{name} 的颜色 {text:?} 解析不了 ⇒ 给 #rgb / #rrggbb / #rrggbbaa 或 {{r,g,b,a}}（0..255）或 {{h,s,l}}（h 用度，s/l 用 0..1）"))
         });
     }
     let object = value.as_object().ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "{name} 必须是颜色对象 {{r,g,b,a}}（0..255）/ {{h,s,l}}（h 用度，s/l 用 0..1）或 #rrggbb 这样的字符串"
-            )),
-        )
+        err_detail!(InvalidArgument, format!("{name} 必须是颜色对象 {{r,g,b,a}}（0..255）/ {{h,s,l}}（h 用度，s/l 用 0..1）或 #rrggbb 这样的字符串"))
     })?;
     // **HSL 分支** ✓：有 `h` 键即按 HSL 理解（与 `r` 键互斥，`r` 优先以保旧行为 ✓）。
     if object.contains_key("h") && !object.contains_key("r") {
         let h = object.get("h").and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{name} 的 h 必须是数字（度，0..360）")),
-            )
+            err_detail!(InvalidArgument, format!("{name} 的 h 必须是数字（度，0..360）"))
         })?;
         // **s/l 宽容** ✓：> 1 按百分比（0..100）理解，否则按 0..1 ✓。
         let frac = |key: &str| {
@@ -17413,10 +15830,7 @@ fn parse_colour_value(value: &Value, name: &str) -> Result<[u8; 4]> {
 
 fn parse_color_arg(value: Option<&Value>, name: &str) -> Result<[u8; 4]> {
     let value = value.ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{name} 缺失 ⇒ 给 #rrggbb 或 {{r,g,b,a}}")),
-        )
+        err_detail!(InvalidArgument, format!("{name} 缺失 ⇒ 给 #rrggbb 或 {{r,g,b,a}}"))
     })?;
     parse_colour_value(value, name)
 }
@@ -17425,10 +15839,7 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     let texture = require_str(args, "texture")?;
     let mode = optional_str(args, "mode").unwrap_or_else(|| "tile".to_string());
     if !matches!(mode.as_str(), "tile" | "stretch" | "cover") {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("未知铺法 {mode} ⇒ 可用：tile / stretch / cover")),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("未知铺法 {mode} ⇒ 可用：tile / stretch / cover")));
     }
     // **可选区域** ✓：给了就只铺那一块 ✓（这是"纹理补丁"与"整幅背景"的**唯一区别** ✓）。
     // **裁剪到画布内** ✓ —— 区域超出画布没有任何意义 ✓，而且会白白生成一堆像素 ✗。
@@ -17449,10 +15860,7 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         .document(&ctx.doc_id)
         .map(|document| (document.state().width, document.state().height))
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("找不到文档 {}", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id))
         })?;
     // **目标尺寸** ✓：给了区域就是区域大小 ✓，否则整幅 ✓；
     // 还要**夹在画布内** ✓（区域可以超出去 ✓，但我们只铺真正落在画布上的部分 ✓）。
@@ -17467,35 +15875,20 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         None => (0, 0, canvas_width as usize, canvas_height as usize),
     };
     if width == 0 || height == 0 || canvas_width == 0 || canvas_height == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("文档尺寸是 0 ⇒ 铺不了背景"),
-        ));
+        return Err(err_detail!(PreconditionFailed, "文档尺寸是 0 ⇒ 铺不了背景"));
     }
 
     // **纹理同样走"缓存优先、内置其次"** ✓（与列举一致 ✓）。
     let path = ctx.workspace.resolve_asset("texture", &texture)?;
     let bytes = std::fs::read(&path).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("读不到纹理 {}：{error}", path.display())),
-        )
+        err_detail!(ReferenceNotFound, format!("读不到纹理 {}：{error}", path.display()))
     })?;
     let Some((tile_width, tile_height, tile_rgba)) = yanshi_render::png::decode_png(&bytes) else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "{} 不是能解码的 PNG ⇒ 本项目只解 8 位、非隔行的 RGB/RGBA ✓",
-                path.display()
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{} 不是能解码的 PNG ⇒ 本项目只解 8 位、非隔行的 RGB/RGBA ✓", path.display())));
     };
     let (tile_width, tile_height) = (tile_width as usize, tile_height as usize);
     if tile_width == 0 || tile_height == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{} 的尺寸是 0", path.display())),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{} 的尺寸是 0", path.display())));
     }
 
     let mut rgba = vec![0u8; width * height * 4];
@@ -17511,10 +15904,7 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
                 yanshi_core::resample::ResampleFilter::Bilinear,
             )
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail("把纹理拉伸到画布尺寸时重采样失败"),
-                )
+                err_detail!(PreconditionFailed, "把纹理拉伸到画布尺寸时重采样失败")
             })?;
         }
         "cover" => {
@@ -17531,10 +15921,7 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
                 yanshi_core::resample::ResampleFilter::Bilinear,
             )
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail("把纹理等比放大时重采样失败"),
-                )
+                err_detail!(PreconditionFailed, "把纹理等比放大时重采样失败")
             })?;
             let offset_x = (scaled_width.saturating_sub(width)) / 2;
             let offset_y = (scaled_height.saturating_sub(height)) / 2;
@@ -17576,10 +15963,7 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
                 .get("layer_id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::PreconditionFailed,
-                        ErrorContext::detail(format!("建背景图层之后没拿到 layer_id：{made}")),
-                    )
+                    err_detail!(PreconditionFailed, format!("建背景图层之后没拿到 layer_id：{made}"))
                 })?
                 .to_string();
             created_layer = Some(new_id.clone());
@@ -17704,32 +16088,17 @@ fn toned_ground_channel(color: &Value, key: &str, required: bool) -> Result<u8> 
     match color.get(key) {
         None => {
             if required {
-                Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "toned_ground 的 color 缺少 {key} ⇒ 给完整的 {{r,g,b,a}}（0..255 整数；a 可缺省为 255）"
-                    )),
-                ))
+                Err(err_detail!(InvalidArgument, format!("toned_ground 的 color 缺少 {key} ⇒ 给完整的 {{r,g,b,a}}（0..255 整数；a 可缺省为 255）")))
             } else {
                 Ok(255)
             }
         }
         Some(value) => {
             let number = value.as_i64().ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "toned_ground 的 color.{key} 必须是 0..255 的整数（给了 {value}）⇒ 小数、字符串、负数、超 255 都不收"
-                    )),
-                )
+                err_detail!(InvalidArgument, format!("toned_ground 的 color.{key} 必须是 0..255 的整数（给了 {value}）⇒ 小数、字符串、负数、超 255 都不收"))
             })?;
             if !(0..=255).contains(&number) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "toned_ground 的 color.{key} 越界（{number}）⇒ 只收 0..255，不静默夹紧"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("toned_ground 的 color.{key} 越界（{number}）⇒ 只收 0..255，不静默夹紧")));
             }
             Ok(number as u8)
         }
@@ -17739,21 +16108,10 @@ fn toned_ground_channel(color: &Value, key: &str, required: bool) -> Result<u8> 
 fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     // **颜色必填、严格校验** ✓：不传、非对象、缺通道、非整数、越界 ⇒ 全部明确报错 ✓。
     let color_value = args.get("color").ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "toned_ground 必须给 color（{r,g,b,a}，0..255 整数）⇒ 不给颜色不会静默铺底"
-                    .to_string(),
-            ),
-        )
+        err_detail!(InvalidArgument, "toned_ground 必须给 color（{r,g,b,a}，0..255 整数）⇒ 不给颜色不会静默铺底" .to_string())
     })?;
     if !color_value.is_object() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "toned_ground 的 color 必须是对象 {{r,g,b,a}}（给了 {color_value}）"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("toned_ground 的 color 必须是对象 {{r,g,b,a}}（给了 {color_value}）")));
     }
     let r = toned_ground_channel(color_value, "r", true)?;
     let g = toned_ground_channel(color_value, "g", true)?;
@@ -17765,20 +16123,10 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         None => 0.5,
         Some(value) => {
             let number = value.as_f64().ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "toned_ground 的 strength 必须是数字（给了 {value}）"
-                    )),
-                )
+                err_detail!(InvalidArgument, format!("toned_ground 的 strength 必须是数字（给了 {value}）"))
             })?;
             if !number.is_finite() || !(0.0..=1.0).contains(&number) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "toned_ground 的 strength 必须在 0..1（给了 {number}）⇒ 越界不再静默夹紧"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("toned_ground 的 strength 必须在 0..1（给了 {number}）⇒ 越界不再静默夹紧")));
             }
             number
         }
@@ -17786,12 +16134,7 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let seed = match args.get("seed") {
         None => 42,
         Some(value) => value.as_u64().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "toned_ground 的 seed 必须是非负整数（给了 {value}）"
-                )),
-            )
+            err_detail!(InvalidArgument, format!("toned_ground 的 seed 必须是非负整数（给了 {value}）"))
         })?,
     };
     let (canvas_width, canvas_height) = ctx
@@ -17799,16 +16142,10 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .document(&ctx.doc_id)
         .map(|document| (document.state().width, document.state().height))
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("找不到文档 {}", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id))
         })?;
     if canvas_width == 0 || canvas_height == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("文档尺寸是 0 ⇒ 铺不了底色".to_string()),
-        ));
+        return Err(err_detail!(PreconditionFailed, "文档尺寸是 0 ⇒ 铺不了底色".to_string()));
     }
     // **幂等：先删同名旧底色层** ✓（删整层 ⇒ 旧笔触一个不留 ⇒ 绝无叠加变暗 ✓）。
     // 同名层正常只有一个；同名多层（调用方手工改名撞上）也一并清掉 ⇒ 再生结果唯一 ✓。
@@ -17839,10 +16176,7 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .get("layer_id")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("建底色图层之后没拿到 layer_id：{made}")),
-            )
+            err_detail!(PreconditionFailed, format!("建底色图层之后没拿到 layer_id：{made}"))
         })?
         .to_string();
     let listed = read_list_layers(ctx)?;
@@ -17970,32 +16304,17 @@ fn rebackground_channel(color: &Value, key: &str, required: bool) -> Result<u8> 
     match color.get(key) {
         None => {
             if required {
-                Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "rebackground 的 color 缺少 {key} ⇒ 给完整的 {{r,g,b,a}}（0..255 整数；a 可缺省为 255）"
-                    )),
-                ))
+                Err(err_detail!(InvalidArgument, format!("rebackground 的 color 缺少 {key} ⇒ 给完整的 {{r,g,b,a}}（0..255 整数；a 可缺省为 255）")))
             } else {
                 Ok(255)
             }
         }
         Some(value) => {
             let number = value.as_i64().ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "rebackground 的 color.{key} 必须是 0..255 的整数（给了 {value}）⇒ 小数、字符串、负数、超 255 都不收"
-                    )),
-                )
+                err_detail!(InvalidArgument, format!("rebackground 的 color.{key} 必须是 0..255 的整数（给了 {value}）⇒ 小数、字符串、负数、超 255 都不收"))
             })?;
             if !(0..=255).contains(&number) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "rebackground 的 color.{key} 越界（{number}）⇒ 只收 0..255，不静默夹紧"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("rebackground 的 color.{key} 越界（{number}）⇒ 只收 0..255，不静默夹紧")));
             }
             Ok(number as u8)
         }
@@ -18007,32 +16326,15 @@ fn write_rebackground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     // 拦不住「没文档也返回 ok」✗ ⇒ 想在调用方看到错误，就得在这里自己查 ✓。
     let previous_background = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!(
-                    "文档 {} 未打开 ⇒ 先建文档或打开已有文档，再改底色",
-                    ctx.doc_id
-                )),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开 ⇒ 先建文档或打开已有文档，再改底色", ctx.doc_id))
         })?;
         document.state().background.clone()
     };
     let color_value = args.get("color").ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "rebackground 必须给 color（{r,g,b,a}，0..255 整数）⇒ 不给颜色不会静默改底"
-                    .to_string(),
-            ),
-        )
+        err_detail!(InvalidArgument, "rebackground 必须给 color（{r,g,b,a}，0..255 整数）⇒ 不给颜色不会静默改底" .to_string())
     })?;
     if !color_value.is_object() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "rebackground 的 color 必须是对象 {{r,g,b,a}}（给了 {color_value}）"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("rebackground 的 color 必须是对象 {{r,g,b,a}}（给了 {color_value}）")));
     }
     let r = rebackground_channel(color_value, "r", true)?;
     let g = rebackground_channel(color_value, "g", true)?;
@@ -18055,10 +16357,7 @@ fn write_save_palette(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let name = require_str(args, "name")?;
     let colors = require_array(args, "colors")?;
     if colors.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("colors 不能为空".to_string()),
-        ));
+        return Err(err_detail!(InvalidArgument, "colors 不能为空".to_string()));
     }
     let channel = |value: &Value, key: &str| value.get(key).and_then(Value::as_f64);
     let mut lines = String::from("GIMP Palette\nName: yanshi\nColumns: 0\n#\n");
@@ -18072,28 +16371,17 @@ fn write_save_palette(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         } else if let Some(text) = color.as_str() {
             let hex = text.trim_start_matches('#');
             if hex.len() != 6 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "第 {index} 项既不是 {{r,g,b}} 也不是 #rrggbb：{text}"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("第 {index} 项既不是 {{r,g,b}} 也不是 #rrggbb：{text}")));
             }
             let parse = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16);
             match (parse(0..2), parse(2..4), parse(4..6)) {
                 (Ok(r), Ok(g), Ok(b)) => (f64::from(r), f64::from(g), f64::from(b)),
                 _ => {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("第 {index} 项的十六进制读不出来：{text}")),
-                    ))
+                    return Err(err_detail!(InvalidArgument, format!("第 {index} 项的十六进制读不出来：{text}")))
                 }
             }
         } else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("第 {index} 项既不是 {{r,g,b}} 也不是 #rrggbb")),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("第 {index} 项既不是 {{r,g,b}} 也不是 #rrggbb")));
         };
         lines.push_str(&format!(
             "{:3} {:3} {:3}\tcolor{}\n",
@@ -18453,31 +16741,19 @@ fn brush_points_from_json(value: Option<&Value>) -> Result<Vec<(f64, f64, f64)>>
         .and_then(Value::as_array)
         .ok_or_else(|| missing("points"))?;
     if raw_points.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("points 不能为空 ⇒ 至少给一个 [x, y, pressure]"),
-        ));
+        return Err(err_detail!(InvalidArgument, "points 不能为空 ⇒ 至少给一个 [x, y, pressure]"));
     }
     // **点的解析复用既有惯例** ✓（`[x,y]` 或 `[x,y,pressure]` 都收 ✓）。
     let mut points: Vec<(f64, f64, f64)> = Vec::new();
     for (index, raw) in raw_points.iter().enumerate() {
         let pair = raw.as_array().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}] 不是数组 ⇒ 应为 [x, y, pressure]")),
-            )
+            err_detail!(InvalidArgument, format!("points[{index}] 不是数组 ⇒ 应为 [x, y, pressure]"))
         })?;
         let x = pair.first().and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}][0] 不是数字")),
-            )
+            err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字"))
         })?;
         let y = pair.get(1).and_then(Value::as_f64).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("points[{index}][1] 不是数字")),
-            )
+            err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字"))
         })?;
         let pressure_raw = pair.get(2).and_then(Value::as_f64).unwrap_or(0.5);
         // **★ 压力越界要**报错**，不许静默夹紧** ✓（第 1419 轮；外部 D-12）
@@ -18486,13 +16762,7 @@ fn brush_points_from_json(value: Option<&Value>) -> Result<Vec<(f64, f64, f64)>>
         //   **⇒ ⇒ 所以**越界即拒绝**，并把**第几个点、给了什么**写进错误里 ✓
         //   （与 `read_canvas: "yes"` 那条同族：非法输入不许看起来正常 ✓）
         if !(0.0..=1.0).contains(&pressure_raw) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "points[{index}] 的压力必须在 0..1（给了 {pressure_raw}）⇒ 越界不再静默夹紧，请改数字；\
-                     若想表示「最重」，用 1.0"
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("points[{index}] 的压力必须在 0..1（给了 {pressure_raw}）⇒ 越界不再静默夹紧，请改数字；若想表示「最重」，用 1.0")));
         }
         points.push((x, y, pressure_raw));
     }
@@ -18524,20 +16794,9 @@ pub(crate) fn color_space_from_value(
         Some(Value::String(text)) => match text.as_str() {
             "srgb" => Ok(Some(ColorSpace::Srgb)),
             "linear" => Ok(Some(ColorSpace::Linear)),
-            other => Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "color_space 只认「srgb」/「linear」（收到「{other}」）⇒ \
-                     「srgb」= 0..1 浮点数组按 sRGB 字节解释，「linear」= 浮点数组按线性直通"
-                )),
-            )),
+            other => Err(err_detail!(InvalidArgument, format!("color_space 只认「srgb」/「linear」（收到「{other}」）⇒ 「srgb」= 0..1 浮点数组按 sRGB 字节解释，「linear」= 浮点数组按线性直通"))),
         },
-        Some(other) => Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "color_space 必须是字符串「srgb」/「linear」（收到 {other}）"
-            )),
-        )),
+        Some(other) => Err(err_detail!(InvalidArgument, format!("color_space 必须是字符串「srgb」/「linear」（收到 {other}）"))),
     }
 }
 
@@ -18790,13 +17049,7 @@ fn brush_color_to_srgb_bytes_with_space(
 ) -> Result<[u8; 3]> {
     let rgba =
         yanshi_render::color::parse_spec_color_with_space(value, space).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    yanshi_render::color::color_error(value)
-                        .unwrap_or_else(|| "颜色格式非法".to_owned()),
-                ),
-            )
+            err_detail!(InvalidArgument, yanshi_render::color::color_error(value) .unwrap_or_else(|| "颜色格式非法".to_owned()))
         })?;
     Ok([
         yanshi_render::color::linear_to_byte_exact(rgba[0]),
@@ -19815,26 +18068,14 @@ fn load_brush(workspace: &Workspace, brush_name: &str) -> Result<(String, hokusa
                 None => "可用笔刷名见 list_assets{kind:\"brush\"}".to_owned(),
             };
             let _ = original;
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!(
-                    "找不到 brush「{name}」⇒ {hint}（名字可省 .myb、大小写不敏感 ✓；共 {} 支）",
-                    names.len()
-                )),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("找不到 brush「{name}」⇒ {hint}（名字可省 .myb、大小写不敏感 ✓；共 {} 支）", names.len())));
         }
     };
     let json_text = std::fs::read_to_string(&path).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("读不到笔刷 {}：{error}", path.display())),
-        )
+        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", path.display()))
     })?;
     let brush: hokusai::Brush = hokusai::myb::from_str(&json_text).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("{} 不是能解析的 .myb：{error}", path.display())),
-        )
+        err_detail!(InvalidArgument, format!("{} 不是能解析的 .myb：{error}", path.display()))
     })?;
     Ok((name, brush))
 }
@@ -20139,10 +18380,7 @@ pub(crate) fn replay_brush_paint(ctx: &mut ToolContext<'_>, source: &Value) -> R
         .get("brush")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("source 里没有 brush ⇒ 不能重放".to_owned()),
-            )
+            err_detail!(InvalidArgument, "source 里没有 brush ⇒ 不能重放".to_owned())
         })?
         .to_owned();
     let mut points = brush_points_from_json(source.get("points"))?;
@@ -20190,17 +18428,11 @@ pub(crate) fn replay_brush_paint(ctx: &mut ToolContext<'_>, source: &Value) -> R
         None | Some(Value::Null) => yanshi_render::color::ColorMixing::Rgb,
         Some(Value::String(name)) => {
             yanshi_render::color::ColorMixing::parse(name).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("source 里的 color_mixing 非法：{name}")),
-                )
+                err_detail!(InvalidArgument, format!("source 里的 color_mixing 非法：{name}"))
             })?
         }
         Some(_) => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("source 里的 color_mixing 必须是字符串".to_owned()),
-            ));
+            return Err(err_detail!(InvalidArgument, "source 里的 color_mixing 必须是字符串".to_owned()));
         }
     };
     paint_brush(
@@ -20451,18 +18683,12 @@ fn alias_scale(group_key: &str, name: &str) -> f32 {
 
 fn apply_brush_params(brush: &mut hokusai::Brush, params: &Value) -> Result<usize> {
     let object = params.as_object().ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("brush_params 必须是对象：{规范名: 数值}"),
-        )
+        err_detail!(InvalidArgument, "brush_params 必须是对象：{规范名: 数值}")
     })?;
     let mut applied = 0usize;
     for (key, value) in object {
         let number = value.as_f64().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("brush_params.{key} 必须是数值")),
-            )
+            err_detail!(InvalidArgument, format!("brush_params.{key} 必须是数值"))
         })? as f32;
         // **★ 语义别名 ✗ ★**（第 1000+ 轮 ✓）：`hand_jitter` 这类**组名**展开成 `.myb` 的真名组 ✓
         // ⇒ **∴ agent 不必记住全部规范名 ✓**；**∴ 而底层仍是同一套 `base_value` ⇒ 行为可判据 ✓**。
@@ -20497,13 +18723,7 @@ fn apply_brush_params(brush: &mut hokusai::Brush, params: &Value) -> Result<usiz
                         "elliptical_dab_ratio",
                     ];
                 }
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "brush_params 里没有「{key}」这个规范名（`.myb` 字段名）⇒ 相近的有：{}；完整清单见 list_brushes 的 params",
-                        hints.join("、")
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("brush_params 里没有「{key}」这个规范名（`.myb` 字段名）⇒ 相近的有：{}；完整清单见 list_brushes 的 params", hints.join("、"))));
             }
         }
     }
@@ -20673,28 +18893,10 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             }
             // 字符串但不认识 ⇒ 列出可用值；非字符串 ⇒ 说明类型。两种情形都给**不同的话** ✓。
             Some(other) => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "edge 只接受 hard/soft/lost，得到 \"{other}\"（可用值：hard=硬边、soft=羽化边、lost=消失边）"
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("edge 只接受 hard/soft/lost，得到 \"{other}\"（可用值：hard=硬边、soft=羽化边、lost=消失边）")));
             }
             None => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "edge 必须是字符串（hard/soft/lost），得到 {}",
-                        match edge {
-                            Value::Null => "null",
-                            Value::Bool(_) => "布尔",
-                            Value::Number(_) => "数字",
-                            Value::Array(_) => "数组",
-                            Value::Object(_) => "对象",
-                            _ => "文本",
-                        }
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("edge 必须是字符串（hard/soft/lost），得到 {}", match edge { Value::Null => "null", Value::Bool(_) => "布尔", Value::Number(_) => "数字", Value::Array(_) => "数组", Value::Object(_) => "对象", _ => "文本", })));
             }
         }
     }
@@ -20774,10 +18976,7 @@ pub fn precompute_clip_mask(
     selection_id: &str,
 ) -> Result<std::sync::Arc<PrecomputedClipMask>> {
     if selection_id == "combined" {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("precompute_clip_mask 暂不支持 combined（走慢路径）".to_owned()),
-        ));
+        return Err(err_detail!(InvalidArgument, "precompute_clip_mask 暂不支持 combined（走慢路径）".to_owned()));
     }
     let state = document_state(ctx)?;
     // 解析 id（含 "latest"；必须用 map 的 key）。
@@ -20789,19 +18988,13 @@ pub fn precompute_clip_mask(
             .collect();
         ordered.sort_by(|a, b| a.1.created_by.as_str().cmp(b.1.created_by.as_str()));
         ordered.last().map(|(k, _)| (*k).clone()).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail("没有可预热的选区".to_owned()),
-            )
+            err_detail!(ReferenceNotFound, "没有可预热的选区".to_owned())
         })?
     } else {
         selection_id.to_owned()
     };
     let sel = state.selections.get(&sel_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("选区 {sel_id} 不存在")),
-        )
+        err_detail!(ReferenceNotFound, format!("选区 {sel_id} 不存在"))
     })?;
 
     // 包围盒：feather 外扩，裁剪到画布。
@@ -20915,18 +19108,7 @@ fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
     // ⇒ 按 `kind` 一刀切会把它们误判成"错词汇" ✗（本轮 CI 上就是这么红的 ✓）。
     // 真正的事故形态是 `{"kind":"rect","bbox":{x,y,w,h}}` ⇒ **`bbox` 在** ⇒ 拒 ✓。
     if v.get("geometry").is_some() || v.get("bbox").is_some() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "{tool} 的 `shape` 用的是**平铺**形式：\
-                 {{\"type\":\"rect\",\"x\":…,\"y\":…,\"w\":…,\"h\":…}} \
-                 ／ {{\"type\":\"circle\",\"x\":…,\"y\":…,\"r\":…}} \
-                 ／ {{\"type\":\"polygon\",\"points\":[[x,y],…]}} ✓ \
-                 （`kind` 可以与 `type` 互换 ✓，但**不要**用 `bbox`／`geometry` ✗），\
-                 而这次收到的是 `draw_shape.geometry` 那一套 \
-                 ⇒ **不猜、不兜底成 (0,0,100,100)**（那会擦错地方还回 `ok:true` ✗）"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("{tool} 的 `shape` 用的是**平铺**形式：{{\"type\":\"rect\",\"x\":…,\"y\":…,\"w\":…,\"h\":…}} ／ {{\"type\":\"circle\",\"x\":…,\"y\":…,\"r\":…}} ／ {{\"type\":\"polygon\",\"points\":[[x,y],…]}} ✓ （`kind` 可以与 `type` 互换 ✓，但**不要**用 `bbox`／`geometry` ✗），而这次收到的是 `draw_shape.geometry` 那一套 ⇒ **不猜、不兜底成 (0,0,100,100)**（那会擦错地方还回 `ok:true` ✗）")));
     }
     // 缺 `type` 时的推断只认 path 的特征键（`d` / `subpaths`）：带它们却
     // 没有 type 的对象按 path 解析，**绝不**再静默吞成缺省 rect
@@ -21007,7 +19189,7 @@ fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
             // `subpaths`（结构化子路径）。校验只走渲染层同一份解析
             // （`object::parse_path_subpaths`），工具层不写第二套。
             let invalid = |message: String| {
-                YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+                err_detail!(InvalidArgument, message)
             };
             let d = v.get("d").and_then(Value::as_str);
             if d.is_some() && v.get("subpaths").is_some() {
@@ -21037,15 +19219,7 @@ fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
                 .map_err(|reason| invalid(format!("「{tool}」shape 的 path 非法：{reason}")))?;
             Ok(PrimShape::from_path(parsed.subpaths, parsed.fill_rule))
         }
-        _ => Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "「{tool}」不支持的 shape type：「{t}」（支持 rect/circle/ellipse/polygon/path；\
-                 path 两种给法：{{\"type\": \"path\", \"d\": \"M 10,10 C 40,0 60,40 90,30 Z\"}} \
-                 或只给 {{\"d\": \"M 10,10 C 40,0 60,40 90,30 Z\"}}（缺 type 时按 d/subpaths 特征键认 path），\
-                 也可给 subpaths 数组）"
-            )),
-        )),
+        _ => Err(err_detail!(InvalidArgument, format!("「{tool}」不支持的 shape type：「{t}」（支持 rect/circle/ellipse/polygon/path；path 两种给法：{{\"type\": \"path\", \"d\": \"M 10,10 C 40,0 60,40 90,30 Z\"}} 或只给 {{\"d\": \"M 10,10 C 40,0 60,40 90,30 Z\"}}（缺 type 时按 d/subpaths 特征键认 path），也可给 subpaths 数组）"))),
     }
 }
 
@@ -21551,19 +19725,10 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     let size = args.get("size").and_then(Value::as_f64).unwrap_or(24.0);
     // 缺省 24 ✓；`JSON` 里不会有 NaN ✓ ⇒ 直接比即可 ✓。
     if size <= 0.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("size 必须大于 0"),
-        ));
+        return Err(err_detail!(InvalidArgument, "size 必须大于 0"));
     }
     if size > 512.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "预览的 size 上限是 512 ✓（要给的是 {size}）—— 预览是「看这支笔长什么样」✓，\
-                 出图请用 brush_stroke + export_png ✓"
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("预览的 size 上限是 512 ✓（要给的是 {size}）—— 预览是「看这支笔长什么样」✓，出图请用 brush_stroke + export_png ✓")));
     }
     let points = match args.get("points") {
         Some(value) if !value.is_null() => parse_brush_points(args)?,
@@ -21606,10 +19771,7 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     )?;
     let (width, height) = (paint.width as u32, paint.height as u32);
     let png = yanshi_render::png::encode_png(width, height, &paint.rgba).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ResourceExhausted,
-            ErrorContext::detail(format!("预览尺寸 {width}×{height} 超出 PNG 编码能力")),
-        )
+        err_detail!(ResourceExhausted, format!("预览尺寸 {width}×{height} 超出 PNG 编码能力"))
     })?;
     let bytes = png.len();
     let hash = ctx.workspace.store().put(&png)?.to_string();
@@ -21697,10 +19859,7 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         let target = guarded_output_path(&raw_path)?;
         let overwritten = target.exists();
         std::fs::write(&target, &png).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("写文件失败：{} ⇒ {error}", target.display())),
-            )
+            err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", target.display()))
         })?;
         value["image_file"] = json!({
             "path": target.display().to_string(),
@@ -21784,12 +19943,7 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
     let brushes = names("brushes");
     let colors = names("colors");
     if brushes.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "brushes 不能为空（给一个字符串数组，如 [\"Blender\",\"blending\"]）",
-            ),
-        ));
+        return Err(err_detail!(InvalidArgument, "brushes 不能为空（给一个字符串数组，如 [\"Blender\",\"blending\"]）"));
     }
     let colors = if colors.is_empty() {
         vec![Value::Null]
@@ -21818,10 +19972,7 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
         Some(raw) => {
             let dir = guarded_output_path(&raw)?;
             std::fs::create_dir_all(&dir).map_err(|error| {
-                YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(format!("建不了输出目录 {}：{error}", dir.display())),
-                )
+                err_detail!(PreconditionFailed, format!("建不了输出目录 {}：{error}", dir.display()))
             })?;
             Some(dir)
         }
@@ -22136,16 +20287,10 @@ fn write_import_asset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             .get("blob_hash")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("blob 里缺少 blob_hash ⇒ 形如 {blob_hash,size,mime_type}"),
-                )
+                err_detail!(InvalidArgument, "blob 里缺少 blob_hash ⇒ 形如 {blob_hash,size,mime_type}")
             })?;
         let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("blob_hash 不合法：{hash_text}")),
-            )
+            err_detail!(InvalidArgument, format!("blob_hash 不合法：{hash_text}"))
         })?;
         ctx.workspace.store().get(&hash)?
     } else if let Some(bytes) = crate::file_source::decode_base64_param(
@@ -22290,13 +20435,7 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
     //   ⇒ 实测：同一个目录，`/abs/exports/a.png` ⇒ `ok=false`，而 `b.png` ⇒ `ok=true`
     //   ⇒ 而**两种写法本该等价**（文档就是这么承诺的）⇒ 所以提到分支**之前** ✓
     if let Err(error) = std::fs::create_dir_all(&root) {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "导出目录 {} 建不出来 ⇒ {error}（可用 YANSHI_EXPORT_DIR 指定一个可写目录）",
-                root.display()
-            )),
-        ));
+        return Err(err_detail!(PreconditionFailed, format!("导出目录 {} 建不出来 ⇒ {error}（可用 YANSHI_EXPORT_DIR 指定一个可写目录）", root.display())));
     }
     if normalized.is_absolute() {
         // **绝对路径只在两处放行** —— 导出目录内 ✓（`YANSHI_EXPORT_DIR` ✓）或**系统临时目录内** ✓。
@@ -22314,13 +20453,7 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
             let absolute_root = std::path::absolute(&normalized_root)
                 .map(|path| normalize_lexically(&path))
                 .unwrap_or_else(|_| normalized_root.clone());
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!(
-                    "拒绝写 {raw}：只能写进导出目录（缺省 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录；当前导出目录：{}",
-                    absolute_root.display()
-                )),
-            ));
+            return Err(err_detail!(PreconditionFailed, format!("拒绝写 {raw}：只能写进导出目录（缺省 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录；当前导出目录：{}", absolute_root.display())));
         }
         // **返回归一化后的路径** ✓：否则调用方拿到的还是带 `..` 的那个 ⇒ 下次 IO 又解释一遍 ✗
         return Ok(normalized);
@@ -22329,12 +20462,7 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
         .components()
         .any(|part| matches!(part, std::path::Component::ParentDir))
     {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "拒绝写 {raw}：路径里不许出现 ..（导出目录内的相对路径才行）"
-            )),
-        ));
+        return Err(err_detail!(PreconditionFailed, format!("拒绝写 {raw}：路径里不许出现 ..（导出目录内的相对路径才行）")));
     }
     Ok(root.join(candidate.strip_prefix("exports").unwrap_or(candidate)))
 }
@@ -22392,10 +20520,7 @@ impl Drop for DeleteTargetOnFailure {
 fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let group_id = require_str(args, "group_id")?;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let reverted: std::collections::HashSet<String> = document
         .log()
@@ -22438,16 +20563,10 @@ fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 /// 一句 `revert_to_seq` 比循环稳 ✓。
 fn write_revert_to_seq(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let target = optional_count(args, "seq")?.ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("seq 必填（撤销 seq 大于它的笔迹）"),
-        )
+        err_detail!(InvalidArgument, "seq 必填（撤销 seq 大于它的笔迹）")
     })?;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let reverted: std::collections::HashSet<String> = document
         .log()
@@ -22495,25 +20614,16 @@ fn write_revert_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             .iter()
             .map(|value| {
                 value.as_str().map(str::to_owned).ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("atom_ids 里每一项都要是字符串（原子 id）"),
-                    )
+                    err_detail!(InvalidArgument, "atom_ids 里每一项都要是字符串（原子 id）")
                 })
             })
             .collect::<Result<Vec<_>>>()?,
         None => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("atom_ids 必须是数组（原子 id 列表）"),
-            ))
+            return Err(err_detail!(InvalidArgument, "atom_ids 必须是数组（原子 id 列表）"))
         }
     };
     if ids.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("atom_ids 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "atom_ids 不能为空"));
     }
     let mut reverted: Vec<String> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
@@ -22546,17 +20656,11 @@ fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .get("strokes")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("strokes 必须是数组（每项一笔）"),
-            )
+            err_detail!(InvalidArgument, "strokes 必须是数组（每项一笔）")
         })?
         .clone();
     if strokes.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("strokes 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "strokes 不能为空"));
     }
     let mut results: Vec<Value> = Vec::new();
     let mut attempt_ids: Vec<String> = Vec::new();
@@ -22580,10 +20684,7 @@ fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 results.push(value);
             }
             Err(error) => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("第 {index} 笔试画失败：{error}")),
-                ))
+                return Err(err_detail!(InvalidArgument, format!("第 {index} 笔试画失败：{error}")))
             }
         }
     }
@@ -22640,25 +20741,16 @@ fn write_commit_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             .iter()
             .map(|value| {
                 value.as_str().map(str::to_owned).ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("attempt_ids 里每一项都要是字符串"),
-                    )
+                    err_detail!(InvalidArgument, "attempt_ids 里每一项都要是字符串")
                 })
             })
             .collect::<Result<Vec<_>>>()?,
         None => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("attempt_ids 必须是数组"),
-            ))
+            return Err(err_detail!(InvalidArgument, "attempt_ids 必须是数组"))
         }
     };
     if ids.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("attempt_ids 不能为空"),
-        ));
+        return Err(err_detail!(InvalidArgument, "attempt_ids 不能为空"));
     }
     let mut atom_ids: Vec<String> = Vec::new();
     for id in &ids {
@@ -22682,28 +20774,14 @@ fn write_discard_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let attempt_id = require_str(args, "attempt_id")?;
     cleanup_stale_attempt_dirs();
     let mut map = attempts().lock().map_err(|_| {
-        YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("尝试表锁失败"),
-        )
+        err_detail!(PreconditionFailed, "尝试表锁失败")
     })?;
     let known: Vec<String> = map.keys().take(5).cloned().collect();
     let Some(record) = map.get_mut(&attempt_id) else {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!(
-                "找不到尝试 {attempt_id} ⇒ 现有：{known:?}（先 try_stroke 再 discard_stroke）"
-            )),
-        ));
+        return Err(err_detail!(ReferenceNotFound, format!("找不到尝试 {attempt_id} ⇒ 现有：{known:?}（先 try_stroke 再 discard_stroke）")));
     };
     if record.status != "pending" {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "尝试 {attempt_id} 已经是 {} ⇒ 只有 pending 的能丢弃",
-                record.status
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("尝试 {attempt_id} 已经是 {} ⇒ 只有 pending 的能丢弃", record.status)));
     }
     record.status = "discarded";
     let meta = json!({
@@ -22781,28 +20859,14 @@ fn write_commit_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     let attempt_id = require_str(args, "attempt_id")?;
     let record = {
         let mut map = attempts().lock().map_err(|_| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail("尝试表锁失败"),
-            )
+            err_detail!(PreconditionFailed, "尝试表锁失败")
         })?;
         let known: Vec<String> = map.keys().take(5).cloned().collect();
         let Some(record) = map.get_mut(&attempt_id) else {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!(
-                    "找不到尝试 {attempt_id} ⇒ 现有：{known:?}（先 try_stroke 再 commit_stroke）"
-                )),
-            ));
+            return Err(err_detail!(ReferenceNotFound, format!("找不到尝试 {attempt_id} ⇒ 现有：{known:?}（先 try_stroke 再 commit_stroke）")));
         };
         if record.status != "pending" {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "尝试 {attempt_id} 已经是 {} ⇒ 同一次只能提交一次",
-                    record.status
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("尝试 {attempt_id} 已经是 {} ⇒ 同一次只能提交一次", record.status)));
         }
         record.status = "committed";
         AttemptRecord {
@@ -22822,13 +20886,7 @@ fn write_commit_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         }
     };
     if record.doc_id != ctx.doc_id {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "尝试 {attempt_id} 属于文档 {}，当前文档是 {}",
-                record.doc_id, ctx.doc_id
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("尝试 {attempt_id} 属于文档 {}，当前文档是 {}", record.doc_id, ctx.doc_id)));
     }
     let blob = ctx.workspace.store().put(&record.rgba)?;
     let import_args = json!({
@@ -22872,10 +20930,7 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
     if optional_str(raw_args, "based_on").is_none() {
         for key in ["layer_id", "brush", "points"] {
             if raw_args.get(key).is_none() {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("缺少必填参数 {key}（或给 based_on 从上次继承）")),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("缺少必填参数 {key}（或给 based_on 从上次继承）")));
             }
         }
     }
@@ -22883,21 +20938,13 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
     if let Some(base_id) = optional_str(raw_args, "based_on") {
         let base_params = {
             let map = attempts().lock().map_err(|_| {
-                YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail("尝试表锁失败"),
-                )
+                err_detail!(PreconditionFailed, "尝试表锁失败")
             })?;
             match map.get(&base_id) {
                 Some(record) => record.params.clone(),
                 None => {
                     let known: Vec<String> = map.keys().take(5).cloned().collect();
-                    return Err(YanshiError::new(
-                        ErrorCode::ReferenceNotFound,
-                        ErrorContext::detail(format!(
-                            "找不到 based_on 的尝试 {base_id} ⇒ 现有：{known:?}（先 try_stroke 再继承）"
-                        )),
-                    ));
+                    return Err(err_detail!(ReferenceNotFound, format!("找不到 based_on 的尝试 {base_id} ⇒ 现有：{known:?}（先 try_stroke 再继承）")));
                 }
             }
         };
@@ -22977,10 +21024,7 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
     let evicted = {
         let label = optional_str(args, "label");
         let mut map = attempts().lock().map_err(|_| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail("尝试表锁失败"),
-            )
+            err_detail!(PreconditionFailed, "尝试表锁失败")
         })?;
         map.insert(
             attempt_id.clone(),
@@ -23097,13 +21141,7 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
                     let target = guarded_output_path(raw_path)?;
                     let overwritten = target.exists();
                     std::fs::write(&target, &bytes).map_err(|error| {
-                        YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "写文件失败：{} ⇒ {error}",
-                                target.display()
-                            )),
-                        )
+                        err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", target.display()))
                     })?;
                     out["image_file"] = json!({
                         "path": target.display().to_string(),
@@ -23142,10 +21180,7 @@ fn payload_str(atom: &yanshi_core::Atom, key: &str) -> Option<String> {
 /// **`list_atoms`**：按 label／layer_id／brush／since_seq 筛原子，按 seq 倒序（新在前）。
 fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let limit = optional_count(args, "limit")?.unwrap_or(20).min(5000) as usize;
     let want_label = optional_str(args, "label");
@@ -23169,13 +21204,7 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let thumb_size = {
         let asked = optional_count(args, "thumb_size")?.unwrap_or(0);
         u32::try_from(asked).map_err(|_| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "thumb_size 太大（{asked}）⇒ 缩略图边长上限 {}（不许回绕成 0）",
-                    u32::MAX
-                )),
-            )
+            err_detail!(InvalidArgument, format!("thumb_size 太大（{asked}）⇒ 缩略图边长上限 {}（不许回绕成 0）", u32::MAX))
         })?
     };
     let include_non_stroke = args
@@ -23436,16 +21465,10 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 fn read_get_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let atom_id = require_str(args, "atom_id")?;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let atom = document.log().get(&atom_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("原子 {atom_id} 不在日志里")),
-        )
+        err_detail!(ReferenceNotFound, format!("原子 {atom_id} 不在日志里"))
     })?;
     Ok(json!({
         "atom_id": atom.id.to_string(),
@@ -23480,10 +21503,7 @@ fn read_list_comments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let actor = optional_str(args, "actor");
     let object_id = optional_str(args, "object_id");
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let mut comments = Vec::new();
     for atom in document.log().iter() {
@@ -23557,10 +21577,7 @@ fn read_list_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let limit = optional_count(args, "limit")?.unwrap_or(50).clamp(1, 500) as usize;
     let offset = optional_count(args, "offset")?.unwrap_or(0) as usize;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let log = document.log();
     // 先收集 accept/reject 的结果，再给建议打状态。
@@ -23686,10 +21703,7 @@ fn write_checkpoint(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let checkpoint_id = format!("ckpt_{}", yanshi_core::Ulid::new().encode());
     let anchor_seq = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         document.head_seq()
     };
@@ -23721,10 +21735,7 @@ fn write_declare_head(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         "atom" | "declare_head" => HeadBase::Atom(base_id.clone()),
         "checkpoint" => HeadBase::Checkpoint(base_id.clone()),
         other => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("base_type 必须是 atom 或 checkpoint，得到 {other}")),
-            ))
+            return Err(err_detail!(InvalidArgument, format!("base_type 必须是 atom 或 checkpoint，得到 {other}")))
         }
     };
     let reason = optional_str(args, "reason");
@@ -23732,10 +21743,7 @@ fn write_declare_head(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .workspace
         .document(&ctx.doc_id)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?
         .declare_head_atom(&ctx.actor, &ctx.session, base, reason.as_deref());
     let result = ctx
@@ -23969,12 +21977,7 @@ fn batch_validate_only(ctx: &ToolContext<'_>, registry: &ToolRegistry, calls: &[
             failed_calls.push(json!({
                 "index": call_index,
                 "name": Value::Null,
-                "error": error_response(&YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(
-                        "batch 子调用缺少 tool/name（validate_only 校验失败）",
-                    ),
-                )),
+                "error": error_response(&err_detail!(InvalidArgument, "batch 子调用缺少 tool/name（validate_only 校验失败）")),
             }));
             validated_calls.push(json!({"index": call_index, "tool": Value::Null, "ok": false}));
             continue;
@@ -23985,16 +21988,10 @@ fn batch_validate_only(ctx: &ToolContext<'_>, registry: &ToolRegistry, calls: &[
             .cloned()
             .unwrap_or_else(|| json!({}));
         let failure: Option<YanshiError> = if name == "batch" {
-            Some(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("batch 不允许嵌套"),
-            ))
+            Some(err_detail!(InvalidArgument, "batch 不允许嵌套"))
         } else {
             match registry.get(name) {
-                None => Some(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("batch 中的工具 {name} 不存在")),
-                )),
+                None => Some(err_detail!(InvalidArgument, format!("batch 中的工具 {name} 不存在"))),
                 Some(spec) => validate_args(spec, &arguments).err(),
             }
         };
@@ -24046,20 +22043,11 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let calls = require_object(args, "calls")?;
     let calls = calls.as_array().ok_or_else(|| missing("calls"))?;
     if calls.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("batch 至少需要一个调用"),
-        ));
+        return Err(err_detail!(InvalidArgument, "batch 至少需要一个调用"));
     }
     // **P2-7**：batch 上限（硬拒）—— 超了就拆成多个 batch（不要一次塞几千个调用进来 ✓）。
     if calls.len() > BATCH_MAX_CALLS {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "batch 一次最多 {BATCH_MAX_CALLS} 个调用，得到 {} ⇒ 拆成多个 batch 再调",
-                calls.len()
-            )),
-        ));
+        return Err(err_detail!(InvalidArgument, format!("batch 一次最多 {BATCH_MAX_CALLS} 个调用，得到 {} ⇒ 拆成多个 batch 再调", calls.len())));
     }
     // **P-10（paint-fix-p3）**：子调用的 doc_id 必须与本批一致 ——
     // 全部子调用共用固定 doc_id 的 ctx，子调用 doc_id 被 validate_args 放行又无人读取，
@@ -24074,13 +22062,7 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             .and_then(Value::as_str);
         if let Some(sub_doc_id) = sub_doc_id {
             if sub_doc_id != ctx.doc_id {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "batch 第 {call_index} 个子调用的 doc_id 是 {sub_doc_id}，与本批 doc_id {} 不一致 ⇒ 整批拒绝（一个 batch 只写一个文档；请把子调用拆到与本批 doc_id 相同的 batch 里）",
-                        ctx.doc_id
-                    )),
-                ));
+                return Err(err_detail!(InvalidArgument, format!("batch 第 {call_index} 个子调用的 doc_id 是 {sub_doc_id}，与本批 doc_id {} 不一致 ⇒ 整批拒绝（一个 batch 只写一个文档；请把子调用拆到与本批 doc_id 相同的 batch 里）", ctx.doc_id)));
             }
         }
     }
@@ -24199,10 +22181,7 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             ctx.batch_message = previous_message;
             ctx.set_wait_for_render(previous_wait);
             ctx.preview = previous_preview;
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("batch 不允许嵌套"),
-            ));
+            return Err(err_detail!(InvalidArgument, "batch 不允许嵌套"));
         }
         let arguments = call
             .get("arguments")
@@ -24254,10 +22233,7 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             },
             None => {
                 // 工具不存在也走这里 ⇒ 同样要留痕（第 1000+ 轮）。
-                let rendered = error_response(&YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("batch 中的工具 {name} 不存在")),
-                ));
+                let rendered = error_response(&err_detail!(InvalidArgument, format!("batch 中的工具 {name} 不存在")));
                 failed_calls.push(serde_json::json!({
                     "index": call_index,
                     "name": name,
@@ -24367,10 +22343,7 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     //   已提交的保留（append-only，不回滚 ✓），`calls` 里是已完成的子调用结果 ✓，
     //   调用方按 `completed_calls` / `total_calls` 续跑剩余部分 ✓。
     if let Some(reason) = stopped_early {
-        let mut response = error_response(&YanshiError::new(
-            ErrorCode::ResourceExhausted,
-            ErrorContext::detail(reason),
-        ));
+        let mut response = error_response(&err_detail!(ResourceExhausted, reason));
         response["stopped_early"] = json!(true);
         // **A 期**：触发回执同时报两个上限的当前值（只加字段，现有字段语义不动 ✓）。
         response["memory_limits"] = batch_memory_limits_json();
@@ -24663,13 +22636,7 @@ fn write_update_annotation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         None => false,
         Some(status) if status == "pending" => true,
         Some(other) => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "update_annotation 的 status 只支持 pending（重开），得到 {other}；\
-                     解决/拒绝请用 resolve_annotation / reject_annotation"
-                )),
-            ))
+            return Err(err_detail!(InvalidArgument, format!("update_annotation 的 status 只支持 pending（重开），得到 {other}；解决/拒绝请用 resolve_annotation / reject_annotation")))
         }
     };
     let document = ctx.workspace.document_mut(&ctx.doc_id)?;
@@ -24725,10 +22692,7 @@ fn annotation_filter(args: &Value) -> Result<AnnotationFilter> {
 fn read_list_annotations(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let filter = annotation_filter(args)?;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let annotations = document.annotations().list(&filter);
     Ok(json!({
@@ -24741,10 +22705,7 @@ fn read_list_annotations(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 fn read_get_annotation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let id = require_str(args, "annotation_id")?;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let annotation = document.annotations().get(&id)?;
     Ok(json!({
@@ -24813,10 +22774,7 @@ pub fn validate_args(spec: &ToolSpec, args: &Value) -> Result<()> {
                     ));
                 }
             }
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(detail),
-            ));
+            return Err(err_detail!(InvalidArgument, detail));
         }
     }
     for param in spec.params {
@@ -24844,15 +22802,7 @@ pub fn validate_args(spec: &ToolSpec, args: &Value) -> Result<()> {
             ParamKind::Any => true,
         };
         if !matches {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "参数 {} 类型应为 {}，实际为 {}",
-                    param.name,
-                    param.kind.json_type(),
-                    json_type_name(value)
-                )),
-            ));
+            return Err(err_detail!(InvalidArgument, format!("参数 {} 类型应为 {}，实际为 {}", param.name, param.kind.json_type(), json_type_name(value))));
         }
     }
     Ok(())

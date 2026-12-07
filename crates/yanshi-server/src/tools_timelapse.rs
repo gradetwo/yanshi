@@ -51,14 +51,7 @@ const TIMELAPSE_JOB_TTL_SECONDS: i64 = 3600;
 /// 文案是契约的一部分：必须明说缺的是 ffmpeg、并给出三平台的装法 ⇒
 /// 调用方（人或 agent）照着做就能解，不必再猜。
 fn missing_ffmpeg_error() -> YanshiError {
-    YanshiError::new(
-        ErrorCode::PreconditionFailed,
-        ErrorContext::detail(
-            "导出过程视频需要 ffmpeg（H.264 编码），但在 PATH 里找不到 ffmpeg ⇒ 先安装再重试：\
-             Debian/Ubuntu：sudo apt install ffmpeg；macOS：brew install ffmpeg；\
-             Windows：winget install Gyan.FFmpeg（或从 ffmpeg.org 下载并把 bin 目录加入 PATH）",
-        ),
-    )
+    crate::tools::err_detail!(PreconditionFailed, "导出过程视频需要 ffmpeg（H.264 编码），但在 PATH 里找不到 ffmpeg ⇒ 先安装再重试：Debian/Ubuntu：sudo apt install ffmpeg；macOS：brew install ffmpeg；Windows：winget install Gyan.FFmpeg（或从 ffmpeg.org 下载并把 bin 目录加入 PATH）")
 }
 
 /// **探测 ffmpeg 是否可用**（编码开始前调用一次）。
@@ -81,10 +74,7 @@ fn probe_ffmpeg_program(program: &str) -> Result<()> {
     {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(missing_ffmpeg_error()),
-        Err(error) => Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("启动 ffmpeg 探测失败：{error}")),
-        )),
+        Err(error) => Err(crate::tools::err_detail!(PreconditionFailed, format!("启动 ffmpeg 探测失败：{error}"))),
     }
 }
 
@@ -231,10 +221,7 @@ impl FfmpegSink {
                 if error.kind() == std::io::ErrorKind::NotFound {
                     missing_ffmpeg_error()
                 } else {
-                    YanshiError::new(
-                        ErrorCode::PreconditionFailed,
-                        ErrorContext::detail(format!("启动 ffmpeg 失败：{error}")),
-                    )
+                    crate::tools::err_detail!(PreconditionFailed, format!("启动 ffmpeg 失败：{error}"))
                 }
             })?;
         let stdin = child.stdin.take().expect("stdin 已设为 piped");
@@ -259,10 +246,7 @@ impl FfmpegSink {
 
     fn write_frame(&mut self, rgb: &[u8]) -> Result<()> {
         self.stdin.write_all(rgb).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("往 ffmpeg 写帧失败（编码器可能已退出）：{error}")),
-            )
+            crate::tools::err_detail!(PreconditionFailed, format!("往 ffmpeg 写帧失败（编码器可能已退出）：{error}"))
         })
     }
 
@@ -270,10 +254,7 @@ impl FfmpegSink {
     fn finish(mut self) -> Result<()> {
         drop(self.stdin);
         let status = self.child.wait().map_err(|error| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("等 ffmpeg 退出失败：{error}")),
-            )
+            crate::tools::err_detail!(PreconditionFailed, format!("等 ffmpeg 退出失败：{error}"))
         })?;
         let stderr = self
             .stderr_drain
@@ -283,13 +264,7 @@ impl FfmpegSink {
         if status.success() {
             Ok(())
         } else {
-            Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!(
-                    "ffmpeg 编码失败（{status}）。stderr 尾部：{}",
-                    stderr.trim()
-                )),
-            ))
+            Err(crate::tools::err_detail!(PreconditionFailed, format!("ffmpeg 编码失败（{status}）。stderr 尾部：{}", stderr.trim() )))
         }
     }
 }
@@ -645,12 +620,7 @@ fn replay_frames(
                 yanshi_core::resample::ResampleFilter::Bilinear,
             )
             .ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "帧缩放失败（{doc_w}×{doc_h} ⇒ {out_w}×{out_h}）"
-                    )),
-                )
+                crate::tools::err_detail!(InvalidArgument, format!("帧缩放失败（{doc_w}×{doc_h} ⇒ {out_w}×{out_h}）" ))
             })?
         };
         sink(&flatten_to_rgb24(&scaled))?;
@@ -667,13 +637,7 @@ fn replay_frames(
     // `.part.mp4` 并把 job 标失败 ✓，与既有的失败清理路同一条 ✓。
     // 只缺派生时照常返回 `Ok` ✓（两栏数字进回执 ✓）。
     if outcome.missing_body > 0 {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!(
-                "过程视频缺本体 blob ⇒ 无法导出（missing_body={}，missing_derived={}）⇒ 补齐被引用的本体 blob 再导出；只缺派生 tile 时仍可导出",
-                outcome.missing_body, outcome.missing_derived
-            )),
-        ));
+        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("过程视频缺本体 blob ⇒ 无法导出（missing_body={}，missing_derived={}）⇒ 补齐被引用的本体 blob 再导出；只缺派生 tile 时仍可导出", outcome.missing_body, outcome.missing_derived )));
     }
     Ok(outcome)
 }
@@ -711,10 +675,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     // 进度更新要拿 `document_mut` 时就不会撞借用）。
     let (atoms, store, settings, source_w, source_h) = {
         let document = ctx.workspace.document(&doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {doc_id} 未打开 ⇒ 无法导出过程视频")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开 ⇒ 无法导出过程视频"))
         })?;
         let state = document.state();
         (
@@ -727,19 +688,10 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     };
     // **空过程要说清**：只有 `create_document` 一个 atom ⇒ 没有任何过程可导。
     if atoms.len() <= 1 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "文档 {doc_id} 里还没有绘画过程（只有 {} 个 atom）⇒ 先画几笔再导出",
-                atoms.len()
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("文档 {doc_id} 里还没有绘画过程（只有 {} 个 atom）⇒ 先画几笔再导出", atoms.len() )));
     }
     if source_w == 0 || source_h == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("文档 {doc_id} 尺寸不可用（{source_w}×{source_h}）")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("文档 {doc_id} 尺寸不可用（{source_w}×{source_h}）")));
     }
 
     // **编码开始前探测 ffmpeg**（所有者裁定）：缺了在建 job、抓帧之前就响亮
@@ -813,25 +765,13 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         }
     };
     if outcome.frames == 0 {
-        let error = YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "文档 {doc_id} 重放后一帧都没抓到（{} 个 atom）⇒ 没有可导出的过程",
-                total
-            )),
-        );
+        let error = crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 重放后一帧都没抓到（{} 个 atom）⇒ 没有可导出的过程", total ));
         let _ = std::fs::remove_file(&tmp_path);
         fail_job(ctx, &error);
         return Err(error);
     }
     std::fs::rename(&tmp_path, &path).map_err(|error| {
-        let wrapped = YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "视频已编码但改名到 {} 失败：{error}",
-                path.display()
-            )),
-        );
+        let wrapped = crate::tools::err_detail!(PreconditionFailed, format!("视频已编码但改名到 {} 失败：{error}", path.display() ));
         fail_job(ctx, &wrapped);
         wrapped
     })?;

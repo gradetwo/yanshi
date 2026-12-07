@@ -16,10 +16,7 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let region = parse_bbox(require_object(args, "region")?)?;
     let (width, height, pixels) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
     if pixels.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("这块区域没有像素可分析".to_string()),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, "这块区域没有像素可分析".to_string()));
     }
     // 每通道高 4 位 ⇒ 16³ 个桶 ✓；同时累计每桶的通道**和** ✓（以便回"桶内平均色" ✓）。
     const SIDE: usize = 16;
@@ -80,10 +77,7 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             }
             Some(text) => {
                 let hash: yanshi_core::BlobHash = text.parse().map_err(|_| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("reference.blob_hash 不是合法哈希"),
-                    )
+                    crate::tools::err_detail!(InvalidArgument, "reference.blob_hash 不是合法哈希")
                 })?;
                 let bytes = ctx.workspace.store().get(&hash)?;
                 match yanshi_render::png::decode_png(&bytes) {
@@ -180,10 +174,7 @@ pub(super) fn read_get_histogram(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let state = document_state(ctx)?;
     if let Some(id) = layer_id.as_deref() {
         if !state.layers.contains_key(id) {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("图层 {id} 不存在")),
-            )
+            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {id} 不存在"))
             .with_layer(id.to_owned()));
         }
     }
@@ -205,10 +196,7 @@ pub(super) fn read_get_histogram(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     };
     ctx.time(Phase::Render, render_started);
     if pixels.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("这块作用域没有像素可统计".to_string()),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, "这块作用域没有像素可统计".to_string()));
     }
     let histogram = yanshi_render::histogram_rgba8(&pixels);
     let summary = |buckets: &[u64; 256]| {
@@ -310,12 +298,7 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         // **不静默忽略**：`output_path` 只适用于下面的预览形态（PNG 落盘）；
         // raw 形态回的是原始 RGBA blob，两者同给必须说清，而不是悄悄丢掉参数。
         if optional_str(args, "output_path").is_some() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "output_path 不适用于 raw 形态（raw 回的是原始 RGBA，不是 PNG 文件）；请去掉 raw，或改用 export_png 落盘",
-                ),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "output_path 不适用于 raw 形态（raw 回的是原始 RGBA，不是 PNG 文件）；请去掉 raw，或改用 export_png 落盘"));
         }
         // **★★★ 第 247 轮：**给 raw 路分段计时**✗ ★★★**（**∴ 因为缓存已经生效 ✗ 却还有 94 ms ✓）
         //   ＋ **∴ 实测（**上一轮 ✓）✗**：**同一请求连做三次 **609 → 94 → 99 ms**✗
@@ -583,10 +566,7 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         let png = ctx.workspace.store().get(&preview.blob_hash)?;
         let overwritten = target.exists();
         std::fs::write(&target, &png).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("写文件失败：{} ⇒ {error}", target.display())),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", target.display()))
         })?;
         value["image_file"] = json!({
             "path": target.display().to_string(),
@@ -706,10 +686,7 @@ pub(super) fn read_get_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let kind_filter = optional_str(args, "kind");
     let actor_filter = optional_str(args, "actor");
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     // **★ `order`：**最新的 N 条**且**从新到旧** ✗ ★**（第 187 轮 ✓；**PWA 实测 P2-4 ✓）：
     //   **∴ 为什么需要它 ✗**：**原来的 `.take(limit)` 跑在**升序**迭代器上**✗
@@ -879,28 +856,16 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         || region.w <= 0.0
         || region.h <= 0.0
     {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "region 的宽高必须大于 0（且坐标有限）；区域可部分在画布外，但不能是空盒"
-                    .to_string(),
-            ),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "region 的宽高必须大于 0（且坐标有限）；区域可部分在画布外，但不能是空盒" .to_string()));
     }
     let cell_size = match args.get("cell_size") {
         None | Some(Value::Null) => 64.0,
         Some(value) => value.as_f64().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("cell_size 必须是数字（画布像素，缺省 64）".to_string()),
-            )
+            crate::tools::err_detail!(InvalidArgument, "cell_size 必须是数字（画布像素，缺省 64）".to_string())
         })?,
     };
     if !cell_size.is_finite() || cell_size <= 0.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("cell_size 必须是有限正数（缺省 64）".to_string()),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "cell_size 必须是有限正数（缺省 64）".to_string()));
     }
     // **格数上限是防炸护栏**（约定值，不是引擎临界值）：`cell_size = 1` 扫 4K
     // 区域会炸出 1600 万格 ⇒ 超限就报错并指路调大 `cell_size`，不静默夹紧
@@ -908,20 +873,12 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let cols_f = (region.w / cell_size).ceil();
     let rows_f = (region.h / cell_size).ceil();
     if cols_f * rows_f > 10_000.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "网格 {cols_f}×{rows_f} 超过 10000 格上限 ⇒ 请调大 cell_size（当前 {cell_size}）"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("网格 {cols_f}×{rows_f} 超过 10000 格上限 ⇒ 请调大 cell_size（当前 {cell_size}）" )));
     }
     let cols = cols_f as usize;
     let rows = rows_f as usize;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     // **已撤销集合与 `get_stroke_log` 同规则**：按最近一次动作算，revert 之后
     // 又 reapply 回来的算 live。

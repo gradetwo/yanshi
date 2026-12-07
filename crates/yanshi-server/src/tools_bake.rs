@@ -37,10 +37,7 @@ use yanshi_core::{Atom, AtomKind, BlobHash};
 fn try_reserve_bytes(len: usize) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| {
-        YanshiError::new(
-            ErrorCode::ResourceExhausted,
-            ErrorContext::detail("BakeError::OutOfMemory：压平缓冲分配失败，原文档状态未改动"),
-        )
+        crate::tools::err_detail!(ResourceExhausted, "BakeError::OutOfMemory：压平缓冲分配失败，原文档状态未改动")
     })?;
     Ok(buf)
 }
@@ -200,10 +197,7 @@ fn replay_baked_blob(
     let mut input = try_reserve_bytes(rgba.len())?;
     input.extend_from_slice(&rgba);
     let png = yanshi_render::png::encode_png(w, h, &input).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("重放自愈 PNG 编码失败（无效尺寸或输出缓冲分配失败）"),
-        )
+        crate::tools::err_detail!(InvalidArgument, "重放自愈 PNG 编码失败（无效尺寸或输出缓冲分配失败）")
     })?;
     let hash = BlobHash::from_bytes(&png);
     Ok((png, hash))
@@ -335,35 +329,21 @@ pub(crate) fn render_and_commit_bake(
     let mut png_input = try_reserve_bytes(rgba.len())?;
     png_input.extend_from_slice(&rgba);
     let png = yanshi_render::png::encode_png(bw, bh, &png_input).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("bake_layer PNG 编码失败：日志未改动，可直接重试"),
-        )
+        crate::tools::err_detail!(InvalidArgument, "bake_layer PNG 编码失败：日志未改动，可直接重试")
     })?;
     // ---- 写 Blob 并校验（失败则日志零修改）----
     let blob_hash = ctx.workspace.store().put(&png)?;
     let stored = ctx.workspace.store().get(&blob_hash)?;
     if stored != png {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(
-                "bake_layer Blob 写回校验失败：存储内容与编码字节不一致，日志未改动",
-            ),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, "bake_layer Blob 写回校验失败：存储内容与编码字节不一致，日志未改动"));
     }
     if BlobHash::from_bytes(&png) != blob_hash {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail("bake_layer Blob 哈希校验失败：日志未改动"),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, "bake_layer Blob 哈希校验失败：日志未改动"));
     }
     // ---- 追加原子并更新内存折叠态 ----
     let (superseded_atom_count, superseded_min_seq) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let suppressed = yanshi_core::fold::compute_suppressed(document.log().atoms());
         let mut count = 0usize;
@@ -436,33 +416,19 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let allow_clip_off_canvas = optional_bool(args, "allow_clip_off_canvas").unwrap_or(false);
     let flatten_mask = optional_bool(args, "flatten_mask").unwrap_or(false);
     if args.get("reject_on_lossy").is_some() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "reject_on_lossy 已废弃：请用 allow_rasterize_editable / allow_clip_off_canvas（默认均为 false）",
-            ),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "reject_on_lossy 已废弃：请用 allow_rasterize_editable / allow_clip_off_canvas（默认均为 false）"));
     }
     // ---- 快照：层内对象分项计数 + 门禁判定（只读，不渲染）----
     let (canvas_w, canvas_h, layer_name, layer_mask, objects) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let state = document.state();
         let layer = state.layers.get(&layer_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("图层 {layer_id} 不存在")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
         })?;
         if layer.is_deleted() {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("图层 {layer_id} 已删除")),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 已删除")));
         }
         let objects: Vec<yanshi_core::Object> = state
             .objects_in_layer(&layer_id)
@@ -543,21 +509,10 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     }
     // ---- 门禁：默认拦截（工具错误，不是 warnings）----
     if (texts > 0 || vectors > 0) && !allow_rasterize_editable {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "图层 {layer_id} 含文本 {texts} 个、矢量 {vectors} 个：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 含文本 {texts} 个、矢量 {vectors} 个：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）" )));
     }
     if !clipped.is_empty() && !allow_clip_off_canvas {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "图层 {layer_id} 有 {} 个图元越界：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）",
-                clipped.len()
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 有 {} 个图元越界：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）", clipped.len() )));
     }
     // ---- 渲染 → 写 Blob → 校验 → 计数 → 提交（与 auto-bake 共用核）----
     // 手动 bake 写 origin="manual"（设计 §5.1 的两值之一；老原子无此字段，
@@ -686,22 +641,13 @@ pub(crate) fn guard_mask_link_not_flatten_baked(
 ) -> Result<()> {
     let atoms = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         document.log().atoms().to_vec()
     };
     if let Some(latest) = latest_effective_bake_for_layer(&atoms, layer_id) {
         if latest.flatten_mask {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "图层 {layer_id} 的掩膜已压进基底（bake_seq {}，flatten_mask=true）：掩膜编辑已拒绝，须先 revert 该 Bake 原子才能改掩膜",
-                    latest.bake_seq
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 的掩膜已压进基底（bake_seq {}，flatten_mask=true）：掩膜编辑已拒绝，须先 revert 该 Bake 原子才能改掩膜", latest.bake_seq )));
         }
     }
     Ok(())
@@ -720,12 +666,7 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let allow_clip_off_canvas = optional_bool(args, "allow_clip_off_canvas").unwrap_or(false);
     let flatten_mask = optional_bool(args, "flatten_mask").unwrap_or(false);
     if args.get("reject_on_lossy").is_some() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "reject_on_lossy 已废弃：请用 allow_rasterize_editable / allow_clip_off_canvas（默认均为 false）",
-            ),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "reject_on_lossy 已废弃：请用 allow_rasterize_editable / allow_clip_off_canvas（默认均为 false）"));
     }
     // ---- 快照：调用开始时只取一次文档头 seq + 全部层（含 live 对象）----
     struct LayerSnap {
@@ -739,10 +680,7 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     }
     let (canvas_w, canvas_h, document_up_to_seq, snaps, parents) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let state = document.state();
         let mut snaps: Vec<LayerSnap> = Vec::new();
@@ -928,13 +866,7 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         .map(|(idx, _)| snaps[*idx].id.as_str())
         .collect();
     if !gate_text_layers.is_empty() && !allow_rasterize_editable {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "待压平层含文本或矢量图元（层：{}）：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）",
-                gate_text_layers.join("、")
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("待压平层含文本或矢量图元（层：{}）：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）", gate_text_layers.join("、") )));
     }
     let gate_clip_layers: Vec<&str> = to_bake
         .iter()
@@ -942,13 +874,7 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         .map(|(idx, _)| snaps[*idx].id.as_str())
         .collect();
     if !gate_clip_layers.is_empty() && !allow_clip_off_canvas {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "待压平层有图元越界（层：{}）：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）",
-                gate_clip_layers.join("、")
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("待压平层有图元越界（层：{}）：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）", gate_clip_layers.join("、") )));
     }
     // ---- 逐层孤立渲染 + 写 Blob 并校验（失败则日志零修改）----
     struct BakedLayer {
@@ -972,33 +898,19 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         let mut png_input = try_reserve_bytes(rgba.len())?;
         png_input.extend_from_slice(&rgba);
         let png = yanshi_render::png::encode_png(bw, bh, &png_input).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("bake_document PNG 编码失败：日志未改动，可直接重试"),
-            )
+            crate::tools::err_detail!(InvalidArgument, "bake_document PNG 编码失败：日志未改动，可直接重试")
         })?;
         let blob_hash = ctx.workspace.store().put(&png)?;
         let stored = ctx.workspace.store().get(&blob_hash)?;
         if stored != png {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(
-                    "bake_document Blob 写回校验失败：存储内容与编码字节不一致，日志未改动",
-                ),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, "bake_document Blob 写回校验失败：存储内容与编码字节不一致，日志未改动"));
         }
         if BlobHash::from_bytes(&png) != blob_hash {
-            return Err(YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail("bake_document Blob 哈希校验失败：日志未改动"),
-            ));
+            return Err(crate::tools::err_detail!(PreconditionFailed, "bake_document Blob 哈希校验失败：日志未改动"));
         }
         let (superseded_atom_count, superseded_min_seq) = {
             let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-                )
+                crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
             })?;
             let suppressed = yanshi_core::fold::compute_suppressed(document.log().atoms());
             let mut count = 0usize;
@@ -1214,10 +1126,7 @@ fn optional_seq(args: &Value, key: &str) -> Result<Option<u64>> {
     match args.get(key) {
         None => Ok(None),
         Some(value) => value.as_u64().map(Some).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{key} 必须是非负整数 seq")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("{key} 必须是非负整数 seq"))
         }),
     }
 }
@@ -1235,20 +1144,14 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
     let on_hash_mismatch =
         optional_str(args, "on_hash_mismatch").unwrap_or_else(|| "strict".to_owned());
     if !matches!(on_hash_mismatch.as_str(), "strict" | "append_rebake") {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("on_hash_mismatch 只接受 strict（默认）或 append_rebake"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "on_hash_mismatch 只接受 strict（默认）或 append_rebake"));
     }
     let started = std::time::Instant::now();
     let store = ctx.workspace.store();
     // 先收齐待修复项（避免在遍历日志时持有文档借用）。
     let (atoms, candidates): (Vec<Atom>, Vec<BakedBlobCandidate>) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let atoms = document.log().atoms().to_vec();
         // 恢复面是全部未被抑制的 Bake（含历史基底），不是只取每层最新。
@@ -1262,10 +1165,7 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
                 .get(layer_id)
                 .is_some_and(|layer| !layer.is_deleted());
             if !alive {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("图层 {layer_id} 不存在或已删除")),
-                ));
+                return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在或已删除")));
             }
             candidates.retain(|c| &c.layer_id == layer_id);
         }
@@ -1288,10 +1188,7 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
         // 该 Bake 记录的 flatten_mask（单层载荷或文档条目），重放须同口径。
         let flatten_mask = candidate.flatten_mask;
         let hash: BlobHash = expected_hash.parse().map_err(|_| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("Bake 原子里的 blob_hash 非法：{expected_hash}")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("Bake 原子里的 blob_hash 非法：{expected_hash}"))
         })?;
         if store.exists(&hash) {
             continue;
@@ -1376,10 +1273,7 @@ pub(crate) fn guard_revert_missing_historical_blob(
 ) -> Result<()> {
     let (atoms, head_seq) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         (document.log().atoms().to_vec(), document.head_seq())
     };

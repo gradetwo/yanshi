@@ -13,16 +13,10 @@ pub(super) fn layer_type_of(
     layer_id: &str,
 ) -> Result<yanshi_core::LayerType> {
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let layer = document.state().layers.get(layer_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("图层 {layer_id} 不存在")),
-        )
+        crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
     })?;
     Ok(layer.layer_type)
 }
@@ -31,12 +25,7 @@ pub(super) fn layer_type_of(
 pub(super) fn require_vector_layer(ctx: &ToolContext<'_>, layer_id: &str) -> Result<()> {
     match layer_type_of(ctx, layer_id)? {
         yanshi_core::LayerType::Vector => Ok(()),
-        other => Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "图层 {layer_id} 是 {other:?} 图层、不是矢量图层 => 矢量工具不作用于它（建矢量层请用 create_layer 的 kind 参数传 vector）"
-            )),
-        )),
+        other => Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 是 {other:?} 图层、不是矢量图层 => 矢量工具不作用于它（建矢量层请用 create_layer 的 kind 参数传 vector）" ))),
     }
 }
 
@@ -89,13 +78,7 @@ pub(super) fn validate_vector_stroke_data(layer_id: &str, data: &Value) -> Resul
     if violations.is_empty() {
         Ok(())
     } else {
-        Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "矢量图层 {layer_id} 不接受这笔：{}",
-                violations.join("；")
-            )),
-        ))
+        Err(crate::tools::err_detail!(InvalidArgument, format!("矢量图层 {layer_id} 不接受这笔：{}", violations.join("；") )))
     }
 }
 
@@ -135,12 +118,7 @@ pub(super) fn vector_layer_tool_guard(
     ) {
         return None;
     }
-    Some(YanshiError::new(
-        ErrorCode::InvalidArgument,
-        ErrorContext::detail(format!(
-            "工具 {tool} 是光栅通路、不能作用于矢量图层 {layer_id}（无静默降级：本次调用未执行 ✓）。矢量层请用 draw_stroke 落笔、vector_erase 按脊线擦除"
-        )),
-    ))
+    Some(crate::tools::err_detail!(InvalidArgument, format!("工具 {tool} 是光栅通路、不能作用于矢量图层 {layer_id}（无静默降级：本次调用未执行 ✓）。矢量层请用 draw_stroke 落笔、vector_erase 按脊线擦除" )))
 }
 
 /// 把点列参数解析成几何（复用渲染端的解析 ⇒ 接受 `[[x, y, pressure?], …]`
@@ -149,10 +127,7 @@ fn parse_points_arg(args: &Value, key: &str) -> Result<Vec<yanshi_render::brush:
     let raw = args.get(key).ok_or_else(|| missing(key))?;
     let geometry = yanshi_render::brush::StrokeGeometry::from_value(&json!({ "points": raw }))
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("{key} 解析不出点列（要 [[x, y], …]、至少一点）")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("{key} 解析不出点列（要 [[x, y], …]、至少一点）"))
         })?;
     Ok(geometry.points)
 }
@@ -180,10 +155,7 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .and_then(Value::as_f64)
         .ok_or_else(|| missing("radius"))?;
     if radius < 0.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("radius 不能为负"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "radius 不能为负"));
     }
 
     // 先快照要处理的对象（提交原子会改状态、不能边读边写 ✓）。
@@ -298,10 +270,7 @@ pub(super) fn read_vector_hit_test(ctx: &mut ToolContext<'_>, args: &Value) -> R
         .ok_or_else(|| missing("y"))?;
     let tolerance = args.get("tolerance").and_then(Value::as_f64).unwrap_or(0.0);
     if tolerance < 0.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("tolerance 不能为负"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "tolerance 不能为负"));
     }
     let state = document_state(ctx)?;
     let mut strokes_examined = 0usize;

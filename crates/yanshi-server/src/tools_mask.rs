@@ -38,10 +38,7 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "paint".to_owned());
     if mode != "paint" && mode != "erase" {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("mode 必须是 paint/erase，得到 {mode}")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 必须是 paint/erase，得到 {mode}")));
     }
     // 目标灰度：mask_value 显式覆盖，否则 paint=1.0 / erase=0.0。
     let default_value = if mode == "paint" { 1.0 } else { 0.0 };
@@ -50,10 +47,7 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         .and_then(Value::as_f64)
         .unwrap_or(default_value);
     if !(0.0..=1.0).contains(&mask_value) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("mask_value 必须在 [0, 1] 内，得到 {mask_value}")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("mask_value 必须在 [0, 1] 内，得到 {mask_value}")));
     }
     let target_u8 = (mask_value * 255.0).round() as u8;
 
@@ -98,10 +92,7 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     );
     let size = args.get("size").and_then(Value::as_f64).unwrap_or(20.0);
     if size <= 0.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("size 必须大于 0，得到 {size}")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("size 必须大于 0，得到 {size}")));
     }
     brush.set(
         hokusai::BrushSetting::Radius,
@@ -183,10 +174,7 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         .get(&mask_id)
         .or_else(|| state.selections.get(&mask_id))
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("蒙版或选区 {mask_id} 不存在")),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("蒙版或选区 {mask_id} 不存在"))
         })?;
 
     // 32 笔快照合并：烘焙当前完整蒙版 + 本笔沉积为 ReplaceAll。
@@ -373,7 +361,7 @@ pub(super) fn write_delete_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
 /// （渲染层对失效引用另有告警兜底，防的是文档被其它方式改坏）。
 pub(super) fn validate_mask_path_shape(ctx: &mut ToolContext<'_>, shape: &Value) -> Result<()> {
     let invalid = |message: String| {
-        YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+        crate::tools::err_detail!(InvalidArgument, message)
     };
     let inline = shape.get("subpaths");
     let object_id = shape.get("object_id").and_then(Value::as_str);
@@ -393,20 +381,10 @@ pub(super) fn validate_mask_path_shape(ctx: &mut ToolContext<'_>, shape: &Value)
         (None, Some(id)) => {
             let state = document_state(ctx)?;
             let Some(object) = state.objects.get(id) else {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!(
-                        "shape.object_id 引用的对象 {id} 不存在"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(ReferenceNotFound, format!("shape.object_id 引用的对象 {id} 不存在" )));
             };
             if object.deleted_by.is_some() {
-                return Err(YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!(
-                        "shape.object_id 引用的对象 {id} 已被删除"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(ReferenceNotFound, format!("shape.object_id 引用的对象 {id} 已被删除" )));
             }
             match yanshi_render::object::parse_object(object) {
                 yanshi_render::object::Primitive::Shape {
@@ -429,7 +407,7 @@ pub(super) fn validate_mask_path_shape(ctx: &mut ToolContext<'_>, shape: &Value)
 /// 建得出来 ⇒ 渲得出）。
 fn validate_mask_shape_kind(kind: &str, shape: &Value) -> Result<()> {
     let invalid = |message: String| {
-        YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+        crate::tools::err_detail!(InvalidArgument, message)
     };
     match kind {
         // 解析器认的几何 kind 全集（`selection.rs parse_geom`）：circle/lasso 是
@@ -527,7 +505,7 @@ fn shape_point_ok(point: Option<&Value>) -> bool {
 ///   渲染层 `parse_geom` 与选区路径一律不动。
 fn validate_mask_rect_ellipse_fields(shape: &Value, kind: &str) -> Result<()> {
     let invalid = |message: String| {
-        YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+        crate::tools::err_detail!(InvalidArgument, message)
     };
     // “看起来像几何、但解析器不认”的字段：无论 bbox 是否有效，只要出现就说明
     // 调用方有字段没被采纳，必须点名，不能静默忽略（顶层与 bbox 对象内都查）。
@@ -646,19 +624,13 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     .collect();
                 ordered.sort_by(|a, b| a.1.created_by.as_str().cmp(b.1.created_by.as_str()));
                 ordered.last().map(|(k, _)| (*k).clone()).ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::ReferenceNotFound,
-                        ErrorContext::detail("没有可转换的选区".to_owned()),
-                    )
+                    crate::tools::err_detail!(ReferenceNotFound, "没有可转换的选区".to_owned())
                 })?
             } else {
                 sel_id_in
             };
             let sel = state.selections.get(&sel_id).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("选区 {sel_id} 不存在")),
-                )
+                crate::tools::err_detail!(ReferenceNotFound, format!("选区 {sel_id} 不存在"))
             })?;
             let blobs: Vec<String> = sel.blobs.iter().map(|b| b.to_string()).collect();
             let patches: Vec<Value> = sel
@@ -680,13 +652,7 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         // **没给 `from_selection` 时 `shape` 才是必填** ✓：两条出路都要说出来 ✓
         // （只说「缺少必填参数 shape」会把「我其实想从选区转」的人带到错方向 ✓）。
         if args.get("shape").and_then(Value::as_object).is_none() {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "缺少 shape（几何），或改用 from_selection（传 selection_id 或 \"latest\" 从已有选区转换，此时形状/羽化/反选/位图一并克隆）"
-                        .to_owned(),
-                ),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "缺少 shape（几何），或改用 from_selection（传 selection_id 或 \"latest\" 从已有选区转换，此时形状/羽化/反选/位图一并克隆）" .to_owned()));
         }
         require_object(args, "shape")?.clone()
     };
@@ -699,13 +665,7 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .or_else(|| shape.get("type").and_then(Value::as_str))
         .map(str::to_owned);
     let Some(effective_kind) = effective_kind else {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "shape 必须带 kind 或 type（rect/ellipse/polygon/path/bitmap/linear_gradient/radial_gradient），from_selection 时可省略"
-                    .to_owned(),
-            ),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "shape 必须带 kind 或 type（rect/ellipse/polygon/path/bitmap/linear_gradient/radial_gradient），from_selection 时可省略" .to_owned()));
     };
     if shape.get("kind").and_then(Value::as_str).is_none() {
         if let Some(obj) = shape.as_object_mut() {
@@ -720,16 +680,10 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         // （带字符位置），不静默落库。
         if let Some(d) = shape.get("d").and_then(Value::as_str).map(str::to_owned) {
             if shape.get("subpaths").is_some() {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("shape 的 d 与 subpaths 只能给一个（二选一）".to_owned()),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "shape 的 d 与 subpaths 只能给一个（二选一）".to_owned()));
             }
             let subpaths = super::tools_pathd::parse_svg_d(&d).map_err(|reason| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("shape 的 d 非法：{reason}")),
-                )
+                crate::tools::err_detail!(InvalidArgument, format!("shape 的 d 非法：{reason}"))
             })?;
             if let Some(obj) = shape.as_object_mut() {
                 obj.insert("subpaths".to_owned(), subpaths);
@@ -760,12 +714,7 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .and_then(Value::as_f64)
             .unwrap_or_else(|| from_sel.as_ref().map(|(_, f, _, _, _)| *f).unwrap_or(0.0));
         if effective_feather != 0.0 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "渐变遮罩（{effective_kind}）不收 feather（过渡带就是渐变本身），得到 feather={effective_feather}"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("渐变遮罩（{effective_kind}）不收 feather（过渡带就是渐变本身），得到 feather={effective_feather}" )));
         }
     }
     let feather = args
@@ -773,19 +722,11 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .and_then(Value::as_f64)
         .unwrap_or_else(|| from_sel.as_ref().map(|(_, f, _, _, _)| *f).unwrap_or(0.0));
     if !(0.0..=512.0).contains(&feather) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("feather 必须在 [0, 512] 内，得到 {feather}")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("feather 必须在 [0, 512] 内，得到 {feather}")));
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     if !["new", "add", "subtract", "intersect"].contains(&mode.as_str()) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "mode 必须是 new/add/subtract/intersect，得到 {mode}"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 必须是 new/add/subtract/intersect，得到 {mode}" )));
     }
     let mut payload = json!({
         "mask_id": mask_id,
@@ -957,7 +898,7 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
     let layer_id = require_str(args, "layer_id")?;
     let range_name = optional_str(args, "range").unwrap_or_else(|| "luminance".to_owned());
     let invalid = |message: String| {
-        YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(message))
+        crate::tools::err_detail!(InvalidArgument, message)
     };
     let number_in = |key: &str, lo: f64, hi: f64, default: Option<f64>| -> Result<f64> {
         match args.get(key).and_then(Value::as_f64) {
@@ -1021,10 +962,7 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
         .filter(|object| object.layer_id == layer_id)
         .collect();
     if layer_objects.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("图层 {layer_id} 没有任何对象 ⇒ 没有可采样的像素")),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 没有任何对象 ⇒ 没有可采样的像素")));
     }
     if layer_objects.iter().all(|object| {
         matches!(
@@ -1032,29 +970,14 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
             ObjectType::Adjustment | ObjectType::Filter
         )
     }) {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "图层 {layer_id} 只有调整/滤镜对象，没有可采样的像素"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 只有调整/滤镜对象，没有可采样的像素" )));
     }
     // 内存闸（C2 口径，沿 frequency_separation）：源图 4 B/px + 网格 1 B/px。
     let pixels = (canvas_w as u64).saturating_mul(canvas_h as u64);
     let estimated = pixels.saturating_mul(5);
     let budget = Workspace::memory_budget_bytes();
     if estimated > budget {
-        return Err(YanshiError::new(
-            ErrorCode::ResourceExhausted,
-            ErrorContext::detail(format!(
-                "范围遮罩估算内存 {} MB 超过文档内存预算 {} MB（{}×{} 像素 × 5 B/px）⇒ \
-                 拒绝烘焙（调大 YANSHI_DOC_MEMORY_BUDGET_MB 或先缩小画布）",
-                estimated / 1_024 / 1_024,
-                budget / 1_024 / 1_024,
-                canvas_w,
-                canvas_h,
-            )),
-        ));
+        return Err(crate::tools::err_detail!(ResourceExhausted, format!("范围遮罩估算内存 {} MB 超过文档内存预算 {} MB（{}×{} 像素 × 5 B/px）⇒ 拒绝烘焙（调大 YANSHI_DOC_MEMORY_BUDGET_MB 或先缩小画布）", estimated / 1_024 / 1_024, budget / 1_024 / 1_024, canvas_w, canvas_h, )));
     }
     // 渲染源图层（只拍这一层）。对象级空层检查在前；这里的
     // ReferenceNotFound / 全透明是兜底（渲染侧真空时仍拒绝，不烘焙
@@ -1067,20 +990,12 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
         {
             Ok(rendered) => rendered,
             Err(error) if error.code == ErrorCode::ReferenceNotFound => {
-                return Err(YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(format!(
-                        "图层 {layer_id} 渲染为空 ⇒ 它是空层或纯调整层，没有可采样的像素：{error}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 渲染为空 ⇒ 它是空层或纯调整层，没有可采样的像素：{error}" )));
             }
             Err(error) => return Err(error),
         };
     if source.chunks_exact(4).all(|pixel| pixel[3] == 0) {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("图层 {layer_id} 全幅透明 ⇒ 没有可采样的像素")),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 全幅透明 ⇒ 没有可采样的像素")));
     }
     let grid = bake_range_grid(&source, width as usize, height as usize, &range, invert);
     let matched = grid.iter().filter(|&&v| v > 0).count();

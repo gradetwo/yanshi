@@ -20,7 +20,7 @@ const MAX_CANVAS_EDGE: u32 = 16_384;
 const MAX_CANVAS_PIXELS: u64 = 1 << 28;
 
 fn invalid(detail: impl Into<String>) -> YanshiError {
-    YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(detail))
+    crate::tools::err_detail!(InvalidArgument, detail)
 }
 
 fn finite(value: f64, name: &str) -> Result<f64> {

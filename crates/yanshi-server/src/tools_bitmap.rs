@@ -161,13 +161,7 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     if let Some(obj) = bitmap.as_object() {
         for key in obj.keys() {
             if !BITMAP_KEYS.contains(&key.as_str()) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "bitmap 含未知键 `{key}`（只认 blob_hash/size/mime_type/width/height）⇒ \
-                     未知参数不会被静默忽略，请去掉它或先用 put_blob 入库"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("bitmap 含未知键 `{key}`（只认 blob_hash/size/mime_type/width/height）⇒ 未知参数不会被静默忽略，请去掉它或先用 put_blob 入库" )));
             }
         }
     }
@@ -176,14 +170,7 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .and_then(Value::as_str)
         .is_none_or(|hash| hash.is_empty())
     {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "bitmap 缺 blob_hash（或为空）⇒ 导入的位图没有可解码的 blob，\
-                 请先用 put_blob 把文件入库，再把返回的 blob_hash 填进 bitmap"
-                    .to_owned(),
-            ),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "bitmap 缺 blob_hash（或为空）⇒ 导入的位图没有可解码的 blob，请先用 put_blob 把文件入库，再把返回的 blob_hash 填进 bitmap" .to_owned()));
     }
     let region = parse_bbox(require_object(args, "region")?)?;
     let object_id = optional_str(args, "object_id")
@@ -323,15 +310,7 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             raw_import = Some(outcome);
         } else if let Some(options) = args.get("raw_options") {
             if !options.is_null() {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "raw_options 只能用于 RAW 源对象（bitmap.mime_type = {}），\
-                         本对象的 mime_type 是 {declared_mime}——展开参数不会被静默忽略，\
-                         请去掉 raw_options 或先把 RAW 文件经 put_blob 入库",
-                        yanshi_render::RAW_SOURCE_MIME
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("raw_options 只能用于 RAW 源对象（bitmap.mime_type = {}），本对象的 mime_type 是 {declared_mime}——展开参数不会被静默忽略，请去掉 raw_options 或先把 RAW 文件经 put_blob 入库", yanshi_render::RAW_SOURCE_MIME )));
             }
         }
     }
@@ -616,41 +595,23 @@ fn build_raw_import_plan(
         .and_then(Value::as_str)
         .unwrap_or("");
     let parsed: yanshi_core::BlobHash = hash.parse().map_err(|_| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("RAW 源 bitmap.blob_hash 非法：{hash}")),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("RAW 源 bitmap.blob_hash 非法：{hash}"))
     })?;
     let bytes = ctx.workspace.store().get(&parsed).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("RAW 源 blob 取不到（{hash}）：{error}")),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("RAW 源 blob 取不到（{hash}）：{error}"))
     })?;
     let decoded = yanshi_raw::decode_bytes(&bytes).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("RAW 源解码失败：{error}")),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("RAW 源解码失败：{error}"))
     })?;
     let mut plan = yanshi_raw::plan_import(&decoded, raw_options).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(error.to_string()),
-        )
+        crate::tools::err_detail!(InvalidArgument, error.to_string())
     })?;
     plan.record.source_blob = Some(hash.to_owned());
     let record_json = serde_json::to_value(&plan.record).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("raw_develop 记录序列化失败：{error}")),
-        )
+        crate::tools::err_detail!(PreconditionFailed, format!("raw_develop 记录序列化失败：{error}"))
     })?;
     let meta_json = serde_json::to_value(&plan.meta).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("raw_meta 序列化失败：{error}")),
-        )
+        crate::tools::err_detail!(PreconditionFailed, format!("raw_meta 序列化失败：{error}"))
     })?;
     let (developed_width, developed_height) = yanshi_raw::develop::developed_dimensions(
         plan.meta.width,

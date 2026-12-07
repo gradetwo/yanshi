@@ -19,26 +19,13 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     // 此前别名被这一关拒绝 ⇒ 报「内核未实现」⇒ 真 Vibrance 两条路都不可达 ✗。
     let aliased = aliased || (kind == EffectKind::Adjustment && name == "vibrance_natural");
     if !kind.supported().contains(&name) && !aliased {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "内核未实现该{}：{name}；支持 {}",
-                match kind {
-                    EffectKind::Adjustment => "调整类型",
-                    EffectKind::Filter => "滤镜",
-                },
-                kind.supported().join(" / ")
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("内核未实现该{}：{name}；支持 {}", match kind { EffectKind::Adjustment => "调整类型", EffectKind::Filter => "滤镜", }, kind.supported().join(" / ") )));
     }
     let Some(object) = params.as_object() else {
         if params.is_null() {
             return Ok(());
         }
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("params 必须是 JSON 对象"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "params 必须是 JSON 对象"));
     };
     let number = |key: &str| object.get(key).and_then(Value::as_f64);
     // 参数范围按内核的数学假设逐项校验。注意同名参数在不同效果里含义不同
@@ -132,12 +119,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     for (key, low, high) in checks {
         if let Some(value) = number(key) {
             if !(*low..=*high).contains(&value) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{name} 的 {key} 必须在 [{low}, {high}] 内，得到 {value}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 必须在 [{low}, {high}] 内，得到 {value}" )));
             }
         }
     }
@@ -191,14 +173,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 // **只列**本效果自己的数值键** ✓（第 1519 轮修：第一版把 25 个全局键全列出来 ⇒ 太吵）
                 let mut allowed: Vec<&str> = checks.iter().map(|(k, _, _)| *k).collect();
                 allowed.sort_unstable();
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "{name} 不认识参数 `{key}`（**不会静默忽略**）⇒ 数值键：{}；\
-                         另有若干数组类键（如 air／points／matrix／weights）按各自说明使用",
-                        allowed.join(" / ")
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 不认识参数 `{key}`（**不会静默忽略**）⇒ 数值键：{}；另有若干数组类键（如 air／points／matrix／weights）按各自说明使用", allowed.join(" / ") )));
             }
         }
     }
@@ -206,22 +181,12 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         if let Some(channel) = object.get("channel").and_then(Value::as_str) {
             // 分通道色阶：与 curves 同一套通道命名。
             if !["rgb", "r", "g", "b"].contains(&channel) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "levels 的 channel 只能是 rgb/r/g/b，得到 {channel}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("levels 的 channel 只能是 rgb/r/g/b，得到 {channel}" )));
             }
         }
         if let (Some(black), Some(white)) = (number("black"), number("white")) {
             if black >= white {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "levels 需要 black < white，得到 {black} / {white}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("levels 需要 black < white，得到 {black} / {white}" )));
             }
         }
     }
@@ -230,37 +195,20 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         // **只限滤镜版**：调整版 dehaze（包 D）在渲染层内估计大气光、不收 air 参数，
         // 若不分 kind 拦截，调整版会被误要求 air（vibrance 式跨层口径不一致）✗。
         let air = object.get("air").ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("dehaze 需要 air: [r,g,b]（可用 estimate_dehaze 估计）"),
-            )
+            crate::tools::err_detail!(InvalidArgument, "dehaze 需要 air: [r,g,b]（可用 estimate_dehaze 估计）")
         })?;
         let Some(array) = air.as_array() else {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("dehaze 的 air 必须是 [r,g,b]"),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "dehaze 的 air 必须是 [r,g,b]"));
         };
         if array.len() != 3 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("dehaze 的 air 必须是三个分量"),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "dehaze 的 air 必须是三个分量"));
         }
         for component in array {
             let Some(value) = component.as_f64() else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("dehaze 的 air 分量必须是数字"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "dehaze 的 air 分量必须是数字"));
             };
             if !(0.0..=1.0).contains(&value) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "dehaze 的 air 分量必须在 [0, 1] 内，得到 {value}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("dehaze 的 air 分量必须在 [0, 1] 内，得到 {value}" )));
             }
         }
     }
@@ -273,12 +221,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 .as_str()
                 .is_some_and(|text| matches!(text, "alpha" | "luminance"));
             if !ok {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "relief 的 height_source 只能是 alpha/luminance，得到 {value}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("relief 的 height_source 只能是 alpha/luminance，得到 {value}" )));
             }
         }
     }
@@ -294,31 +237,17 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 continue;
             };
             let Some(array) = value.as_array() else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("{name} 的 {key} 必须是 [r,g,b]")),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 必须是 [r,g,b]")));
             };
             if array.len() != 3 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("{name} 的 {key} 必须是三个分量")),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 必须是三个分量")));
             }
             for component in array {
                 let Some(value) = component.as_f64() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("{name} 的 {key} 分量必须是数字")),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 分量必须是数字")));
                 };
                 if !(-1.0..=1.0).contains(&value) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "{name} 的 {key} 分量必须在 [-1, 1] 内，得到 {value}"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 分量必须在 [-1, 1] 内，得到 {value}" )));
                 }
             }
         }
@@ -327,35 +256,20 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         // auto_crop 若给出必须是布尔（**静默降级**形态④：非法输入看起来正常 ✗）。
         if let Some(value) = object.get("auto_crop") {
             if !value.is_boolean() {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("{name} 的 auto_crop 必须是布尔，得到 {value}")),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 auto_crop 必须是布尔，得到 {value}")));
             }
         }
     }
     if name == "perspective" {
         // 四边形：4 个 [x, y]，必须凸（叉积同号；内核与工具层用同一判据 ✓）。
         let quad = object.get("quad").ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("perspective 需要 quad: [[x,y]×4]"),
-            )
+            crate::tools::err_detail!(InvalidArgument, "perspective 需要 quad: [[x,y]×4]")
         })?;
         let points = quad.as_array().ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("perspective 的 quad 必须是 4 个 [x,y]"),
-            )
+            crate::tools::err_detail!(InvalidArgument, "perspective 的 quad 必须是 4 个 [x,y]")
         })?;
         if points.len() != 4 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "perspective 的 quad 必须有 4 个点，得到 {}",
-                    points.len()
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("perspective 的 quad 必须有 4 个点，得到 {}", points.len() )));
         }
         let mut coords = [[0.0f64; 2]; 4];
         for (i, point) in points.iter().enumerate() {
@@ -363,17 +277,11 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 .as_array()
                 .filter(|array| array.len() == 2)
                 .ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("perspective 的 quad[{i}] 必须是 [x,y]")),
-                    )
+                    crate::tools::err_detail!(InvalidArgument, format!("perspective 的 quad[{i}] 必须是 [x,y]"))
                 })?;
             for (j, value) in pair.iter().enumerate() {
                 coords[i][j] = value.as_f64().ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("perspective 的 quad[{i}][{j}] 必须是数字")),
-                    )
+                    crate::tools::err_detail!(InvalidArgument, format!("perspective 的 quad[{i}][{j}] 必须是数字"))
                 })?;
             }
         }
@@ -382,72 +290,41 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             let (a, b, c) = (coords[i], coords[(i + 1) % 4], coords[(i + 2) % 4]);
             let cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
             if cross.abs() < 1e-9 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("perspective 的四边形必须严格凸（共线顶点不接受）"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "perspective 的四边形必须严格凸（共线顶点不接受）"));
             }
             if sign == 0.0 {
                 sign = cross.signum();
             } else if cross.signum() != sign {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("perspective 的四边形必须凸（检测到凹顶点）"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "perspective 的四边形必须凸（检测到凹顶点）"));
             }
         }
     }
     if name == "curves" {
         if let Some(channel) = object.get("channel").and_then(Value::as_str) {
             if !["rgb", "r", "g", "b", "l", "h", "s"].contains(&channel) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "curves 的 channel 只能是 rgb/r/g/b/l/h/s，得到 {channel}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("curves 的 channel 只能是 rgb/r/g/b/l/h/s，得到 {channel}" )));
             }
         }
         if let Some(points) = object.get("points") {
             let Some(points) = points.as_array() else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("curves 的 points 必须是 [[x,y], ...] 数组"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "curves 的 points 必须是 [[x,y], ...] 数组"));
             };
             if points.len() < 2 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("curves 至少需要两个控制点"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "curves 至少需要两个控制点"));
             }
             for point in points {
                 let Some(pair) = point.as_array() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("curves 的控制点必须是 [x,y]"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "curves 的控制点必须是 [x,y]"));
                 };
                 if pair.len() != 2 {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("curves 的控制点必须是 [x,y]"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "curves 的控制点必须是 [x,y]"));
                 }
                 for value in pair {
                     let Some(value) = value.as_f64() else {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail("curves 控制点必须是数字"),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, "curves 控制点必须是数字"));
                     };
                     if !(0.0..=1.0).contains(&value) {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "curves 控制点必须在 [0,1] 归一化空间，得到 {value}"
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, format!("curves 控制点必须在 [0,1] 归一化空间，得到 {value}" )));
                     }
                 }
             }
@@ -457,66 +334,36 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         // weights：三个数字即可（允许负权／大于 1 的权，只要有限）。
         if let Some(weights) = object.get("weights") {
             let Some(array) = weights.as_array().filter(|array| array.len() == 3) else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("black_and_white 的 weights 必须是三个分量"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 weights 必须是三个分量"));
             };
             for component in array {
                 let Some(value) = component.as_f64() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("black_and_white 的 weights 分量必须是数字"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 weights 分量必须是数字"));
                 };
                 if !value.is_finite() {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "black_and_white 的 weights 分量必须是有限数，得到 {value}"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 weights 分量必须是有限数，得到 {value}" )));
                 }
             }
         }
         // 期 4 D2-2：amount 可选，数字且在 [0,1] 内（越界报错，不静默钳制）。
         if let Some(amount) = object.get("amount") {
             let Some(value) = amount.as_f64() else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("black_and_white 的 amount 必须是数字"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 amount 必须是数字"));
             };
             if !value.is_finite() || !(0.0..=1.0).contains(&value) {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "black_and_white 的 amount 必须在 [0,1] 内，得到 {value}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 amount 必须在 [0,1] 内，得到 {value}" )));
             }
         }
         if let Some(tint) = object.get("tint") {
             let Some(array) = tint.as_array().filter(|array| array.len() == 3) else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("black_and_white 的 tint 必须是 [r,g,b]"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 tint 必须是 [r,g,b]"));
             };
             for component in array {
                 let Some(value) = component.as_f64() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("black_and_white 的 tint 分量必须是数字"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 tint 分量必须是数字"));
                 };
                 if !(0.0..=1.0).contains(&value) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "black_and_white 的 tint 分量必须在 [0,1] 内，得到 {value}"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 tint 分量必须在 [0,1] 内，得到 {value}" )));
                 }
             }
         }
@@ -524,36 +371,17 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         // 未知档名/非数字/越界 ⇒ 报错且零落账（调用方在落成前全量校验）。
         if let Some(ranges) = object.get("ranges") {
             let Some(ranges_obj) = ranges.as_object() else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("black_and_white 的 ranges 必须是对象"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 ranges 必须是对象"));
             };
             for (range_name, range_value) in ranges_obj {
                 if !yanshi_render::filter::HSL_RANGE_NAMES.contains(&range_name.as_str()) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "black_and_white 的 ranges 档名「{range_name}」不认识；可用：{}",
-                            yanshi_render::filter::HSL_RANGE_NAMES.join(" / ")
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 ranges 档名「{range_name}」不认识；可用：{}", yanshi_render::filter::HSL_RANGE_NAMES.join(" / ") )));
                 }
                 let Some(number) = range_value.as_f64() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "black_and_white 的 ranges.{range_name} 必须是数字"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 ranges.{range_name} 必须是数字" )));
                 };
                 if !number.is_finite() || !(0.0..=2.0).contains(&number) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "black_and_white 的 ranges.{range_name} 必须在 [0, 2] 内，得到 {number}"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 ranges.{range_name} 必须在 [0, 2] 内，得到 {number}" )));
                 }
             }
         }
@@ -563,56 +391,28 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     if name == "hsl" {
         if let Some(ranges) = object.get("ranges") {
             let Some(ranges_obj) = ranges.as_object() else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("hsl 的 ranges 必须是对象"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "hsl 的 ranges 必须是对象"));
             };
             for (range_name, range_value) in ranges_obj {
                 if !yanshi_render::filter::HSL_RANGE_NAMES.contains(&range_name.as_str()) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "hsl 的 ranges 档名「{range_name}」不认识；可用：{}",
-                            yanshi_render::filter::HSL_RANGE_NAMES.join(" / ")
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges 档名「{range_name}」不认识；可用：{}", yanshi_render::filter::HSL_RANGE_NAMES.join(" / ") )));
                 }
                 let Some(range_obj) = range_value.as_object() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("hsl 的 ranges.{range_name} 必须是对象")),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges.{range_name} 必须是对象")));
                 };
                 for (key, value) in range_obj {
                     let domain = match key.as_str() {
                         "hue" => (-180.0, 180.0),
                         "saturation" | "lightness" => (-100.0, 100.0),
                         other => {
-                            return Err(YanshiError::new(
-                                ErrorCode::InvalidArgument,
-                                ErrorContext::detail(format!(
-                                    "hsl 的 ranges.{range_name} 有未知键「{other}」；只收 hue / saturation / lightness"
-                                )),
-                            ));
+                            return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges.{range_name} 有未知键「{other}」；只收 hue / saturation / lightness" )));
                         }
                     };
                     let Some(number) = value.as_f64() else {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "hsl 的 ranges.{range_name}.{key} 必须是数字"
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges.{range_name}.{key} 必须是数字" )));
                     };
                     if !number.is_finite() || !(domain.0..=domain.1).contains(&number) {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "hsl 的 ranges.{range_name}.{key} 必须在 [{}, {}] 内，得到 {number}",
-                                domain.0, domain.1
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges.{range_name}.{key} 必须在 [{}, {}] 内，得到 {number}", domain.0, domain.1 )));
                     }
                 }
             }
@@ -621,57 +421,32 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     if name == "channel_mixer" {
         if let Some(matrix) = object.get("matrix") {
             let Some(rows) = matrix.as_array().filter(|array| array.len() == 3) else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("channel_mixer 的 matrix 必须是 3×3"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "channel_mixer 的 matrix 必须是 3×3"));
             };
             for row in rows {
                 let Some(columns) = row.as_array().filter(|array| array.len() == 3) else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("channel_mixer 的 matrix 必须是 3×3"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "channel_mixer 的 matrix 必须是 3×3"));
                 };
                 for value in columns {
                     let Some(number) = value.as_f64() else {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail("channel_mixer 的 matrix 必须是数字"),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, "channel_mixer 的 matrix 必须是数字"));
                     };
                     if !number.is_finite() {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "channel_mixer 的 matrix 必须是有限数，得到 {number}"
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, format!("channel_mixer 的 matrix 必须是有限数，得到 {number}" )));
                     }
                 }
             }
         }
         if let Some(constants) = object.get("constants") {
             let Some(array) = constants.as_array().filter(|array| array.len() == 3) else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("channel_mixer 的 constants 必须是三个分量"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "channel_mixer 的 constants 必须是三个分量"));
             };
             for component in array {
                 let Some(value) = component.as_f64() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("channel_mixer 的 constants 分量必须是数字"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "channel_mixer 的 constants 分量必须是数字"));
                 };
                 if !value.is_finite() {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "channel_mixer 的 constants 分量必须是有限数，得到 {value}"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("channel_mixer 的 constants 分量必须是有限数，得到 {value}" )));
                 }
             }
         }
@@ -687,18 +462,10 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         ] {
             if let Some(value) = object.get(key) {
                 let Some(number) = value.as_f64() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!("calibrate_primaries 的 {key} 必须是数字")),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("calibrate_primaries 的 {key} 必须是数字")));
                 };
                 if !number.is_finite() || !(-100.0..=100.0).contains(&number) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "calibrate_primaries 的 {key} 必须在 [-100, 100] 之间，得到 {number}"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("calibrate_primaries 的 {key} 必须在 [-100, 100] 之间，得到 {number}" )));
                 }
             }
         }
@@ -706,58 +473,30 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     if name == "gradient_map" {
         if let Some(stops) = object.get("stops") {
             let Some(array) = stops.as_array() else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("gradient_map 的 stops 必须是 [[位置,[r,g,b]],...] 数组"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 的 stops 必须是 [[位置,[r,g,b]],...] 数组"));
             };
             if array.len() < 2 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("gradient_map 的 stops 至少需要两个色标"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 的 stops 至少需要两个色标"));
             }
             for stop in array {
                 let Some(pair) = stop.as_array().filter(|pair| pair.len() == 2) else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("gradient_map 的色标必须是 [位置, [r,g,b]]"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 的色标必须是 [位置, [r,g,b]]"));
                 };
                 let Some(pos) = pair[0].as_f64() else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("gradient_map 色标位置必须是数字"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 色标位置必须是数字"));
                 };
                 if !(0.0..=1.0).contains(&pos) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "gradient_map 色标位置必须在 [0,1] 内，得到 {pos}"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("gradient_map 色标位置必须在 [0,1] 内，得到 {pos}" )));
                 }
                 let Some(color) = pair[1].as_array().filter(|color| color.len() == 3) else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("gradient_map 色标颜色必须是 [r,g,b]"),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 色标颜色必须是 [r,g,b]"));
                 };
                 for component in color {
                     let Some(value) = component.as_f64() else {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail("gradient_map 色标颜色分量必须是数字"),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 色标颜色分量必须是数字"));
                     };
                     if !(0.0..=1.0).contains(&value) {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "gradient_map 色标颜色分量必须在 [0,1] 内，得到 {value}"
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, format!("gradient_map 色标颜色分量必须在 [0,1] 内，得到 {value}" )));
                     }
                 }
             }
@@ -766,45 +505,21 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     if name == "selective_color" {
         if let Some(adjust) = object.get("adjust") {
             let Some(map) = adjust.as_object() else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("selective_color 的 adjust 必须是对象"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "selective_color 的 adjust 必须是对象"));
             };
             for (key, value) in map {
                 if !yanshi_render::SELECTIVE_COLOR_RANGES.contains(&key.as_str()) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "selective_color 的 adjust 未知色类 {key}；可选 {}",
-                            yanshi_render::SELECTIVE_COLOR_RANGES.join(" / ")
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("selective_color 的 adjust 未知色类 {key}；可选 {}", yanshi_render::SELECTIVE_COLOR_RANGES.join(" / ") )));
                 }
                 let Some(array) = value.as_array().filter(|array| array.len() == 4) else {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "selective_color 的 {key} 必须是 [c,m,y,k] 四个分量"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("selective_color 的 {key} 必须是 [c,m,y,k] 四个分量" )));
                 };
                 for component in array {
                     let Some(offset) = component.as_f64() else {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "selective_color 的 {key} 分量必须是数字"
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, format!("selective_color 的 {key} 分量必须是数字" )));
                     };
                     if !(-1.0..=1.0).contains(&offset) {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "selective_color 的 {key} 分量必须在 [-1,1] 内，得到 {offset}"
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, format!("selective_color 的 {key} 分量必须在 [-1,1] 内，得到 {offset}" )));
                     }
                 }
             }
@@ -819,55 +534,28 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         match (size, table) {
             (Some(size), Some(table)) => {
                 if !(2..=64).contains(&size) {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "color_lut 的 size 必须在 [2,64] 内，得到 {size}"
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("color_lut 的 size 必须在 [2,64] 内，得到 {size}" )));
                 }
                 let expected = (size as usize).pow(3) * 3;
                 if table.len() != expected {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(format!(
-                            "color_lut 的 table 长度应为 {expected}（size³×3），得到 {}",
-                            table.len()
-                        )),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, format!("color_lut 的 table 长度应为 {expected}（size³×3），得到 {}", table.len() )));
                 }
                 for component in table {
                     let Some(value) = component.as_f64() else {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail("color_lut 的 table 分量必须是数字"),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, "color_lut 的 table 分量必须是数字"));
                     };
                     if !(0.0..=1.0).contains(&value) {
-                        return Err(YanshiError::new(
-                            ErrorCode::InvalidArgument,
-                            ErrorContext::detail(format!(
-                                "color_lut 的 table 分量必须在 [0,1] 内，得到 {value}"
-                            )),
-                        ));
+                        return Err(crate::tools::err_detail!(InvalidArgument, format!("color_lut 的 table 分量必须在 [0,1] 内，得到 {value}" )));
                     }
                 }
             }
             (None, None) => {
                 if !has_path {
-                    return Err(YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail(
-                            "color_lut 需要 path（.cube 文件）或直接给 size + table",
-                        ),
-                    ));
+                    return Err(crate::tools::err_detail!(InvalidArgument, "color_lut 需要 path（.cube 文件）或直接给 size + table"));
                 }
             }
             _ => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("color_lut 的 size 与 table 必须成对出现"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "color_lut 的 size 与 table 必须成对出现"));
             }
         }
     }

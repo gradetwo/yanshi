@@ -833,10 +833,7 @@ fn req_string(args: &Value, key: &str) -> Result<String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("缺少必填字符串参数 {key}")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("缺少必填字符串参数 {key}"))
         })
 }
 
@@ -846,10 +843,7 @@ fn opt_usize(args: &Value, key: &str) -> Result<Option<usize>> {
         None | Some(Value::Null) => Ok(None),
         Some(v) => match v.as_u64() {
             Some(n) => Ok(Some(n as usize)),
-            None => Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("参数 {key} 须为非负整数")),
-            )),
+            None => Err(crate::tools::err_detail!(InvalidArgument, format!("参数 {key} 须为非负整数"))),
         },
     }
 }
@@ -860,10 +854,7 @@ fn opt_f64(args: &Value, key: &str) -> Result<Option<f64>> {
         None | Some(Value::Null) => Ok(None),
         Some(v) => match v.as_f64() {
             Some(n) => Ok(Some(n)),
-            None => Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("参数 {key} 须为数字")),
-            )),
+            None => Err(crate::tools::err_detail!(InvalidArgument, format!("参数 {key} 须为数字"))),
         },
     }
 }
@@ -884,92 +875,54 @@ pub(super) fn read_reference_trace_region(
     let polygon_given = polygon_raw.is_some_and(|p| !p.is_null());
     match (&mask_path, polygon_given) {
         (Some(_), true) => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("mask_path 与 polygon 二选一：同时给两者时不知道用哪块掩膜"),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "mask_path 与 polygon 二选一：同时给两者时不知道用哪块掩膜"));
         }
         (None, false) => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(
-                    "mask_path 与 polygon 必须给一个：工具不做颜色分割，掩膜须由调用方显式给出",
-                ),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "mask_path 与 polygon 必须给一个：工具不做颜色分割，掩膜须由调用方显式给出"));
         }
         _ => {}
     }
     let tensor_radius = opt_usize(args, "tensor_radius")?.unwrap_or(2);
     let dp_eps_fine = opt_f64(args, "dp_eps_fine")?.unwrap_or(2.0);
     if dp_eps_fine.is_nan() || dp_eps_fine <= 0.0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("dp_eps_fine 须大于 0"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "dp_eps_fine 须大于 0"));
     }
     let spur_prune_min_px = opt_usize(args, "spur_prune_min_px")?.unwrap_or(25);
     let cap = crate::file_source::max_upload_bytes();
     let root = ctx.workspace.root_path();
     let (image_bytes, _) = crate::file_source::resolve_local_path(&image_path, root, cap)?;
     let (iw, ih, image_rgba) = yanshi_render::png::decode_png(&image_bytes).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("image_path 不是可解码的 8 位非交错 RGB/RGBA PNG"),
-        )
+        crate::tools::err_detail!(InvalidArgument, "image_path 不是可解码的 8 位非交错 RGB/RGBA PNG")
     })?;
     let (iw, ih) = (iw as usize, ih as usize);
     let mask = if let Some(mp) = &mask_path {
         let (mask_bytes, _) = crate::file_source::resolve_local_path(mp, root, cap)?;
         let (mw, mh, mask_rgba) = yanshi_render::png::decode_png(&mask_bytes).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("mask_path 不是可解码的 8 位非交错 RGB/RGBA PNG"),
-            )
+            crate::tools::err_detail!(InvalidArgument, "mask_path 不是可解码的 8 位非交错 RGB/RGBA PNG")
         })?;
         if mw as usize != iw || mh as usize != ih {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "mask_path 尺寸 {}×{} 与 image_path 尺寸 {}×{} 不一致",
-                    mw, mh, iw, ih
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("mask_path 尺寸 {}×{} 与 image_path 尺寸 {}×{} 不一致", mw, mh, iw, ih )));
         }
         mask_from_rgba(&mask_rgba, iw, ih)
     } else {
         let arr = polygon_raw.and_then(Value::as_array).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("polygon 须为 [[x, y], …] 数组"),
-            )
+            crate::tools::err_detail!(InvalidArgument, "polygon 须为 [[x, y], …] 数组")
         })?;
         let mut polygon: Vec<(f64, f64)> = Vec::new();
         for pt in arr {
             let pair = pt.as_array().ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("polygon 的每一点须为 [x, y]"),
-                )
+                crate::tools::err_detail!(InvalidArgument, "polygon 的每一点须为 [x, y]")
             })?;
             if pair.len() != 2 {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("polygon 的每一点须恰为 [x, y] 两数"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "polygon 的每一点须恰为 [x, y] 两数"));
             }
             let (Some(x), Some(y)) = (pair[0].as_f64(), pair[1].as_f64()) else {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail("polygon 的坐标须为数字"),
-                ));
+                return Err(crate::tools::err_detail!(InvalidArgument, "polygon 的坐标须为数字"));
             };
             polygon.push((x, y));
         }
         if polygon.len() < 3 {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("polygon 至少需要 3 个点"),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, "polygon 至少需要 3 个点"));
         }
         fill_polygon(&polygon, iw, ih)
     };
@@ -983,12 +936,7 @@ pub(super) fn read_reference_trace_region(
         spur_prune_min_px,
     )
     .ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(
-                "掩膜内没有可提取的骨架：掩膜为空、最大连通域为空或骨架退化（直径路径不足 2 点）",
-            ),
-        )
+        crate::tools::err_detail!(InvalidArgument, "掩膜内没有可提取的骨架：掩膜为空、最大连通域为空或骨架退化（直径路径不足 2 点）")
     })?;
     let pts = |ps: &[(usize, usize)]| -> Vec<Value> {
         ps.iter()

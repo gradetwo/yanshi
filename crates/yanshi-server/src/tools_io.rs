@@ -32,10 +32,7 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
         None => ctx.doc_id.clone(),
     };
     if ctx.workspace.document(&doc_id).is_none() {
-        return Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {doc_id} 未打开 ⇒ 无法导出")),
-        ));
+        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开 ⇒ 无法导出")));
     }
     // **`include_bitmaps` 缺省 false** ✓：只省掉**能证明重放得出来**的位图 ✓（见 `export_project` ✓）。
     // `true` ⇒ **每个位图都装** ✓（老行为 ✓，排查"是不是我省错了"时用 ✓）。
@@ -146,10 +143,7 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     {
         let (behind, width, height) = {
             let document = ctx.workspace.document(&doc_id).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("文档 {doc_id} 未打开 ⇒ 无法落渲染缓存")),
-                )
+                crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开 ⇒ 无法落渲染缓存"))
             })?;
             (
                 document.render_watermark() < document.head_seq(),
@@ -231,10 +225,7 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     // **先落 `path`** ✓（老行为 ✓：写不进去要**响亮地失败** ✓，而不是回一个 URL 就当成功 ✓）。
     if let Some(path) = &path {
         std::fs::write(path, &tar).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("写文件失败：{} ⇒ {error}", path.display())),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
         })?;
     }
     // **再把同一份字节放进 CAS** ✓：`put` 是**内容寻址**的 ✓（同内容幂等去重 ✓），
@@ -352,58 +343,37 @@ pub(super) fn write_export_book_pngs(ctx: &mut ToolContext<'_>, args: &Value) ->
             .iter()
             .map(|value| {
                 value.as_str().map(str::to_owned).ok_or_else(|| {
-                    YanshiError::new(
-                        ErrorCode::InvalidArgument,
-                        ErrorContext::detail("doc_ids 里每一项都要是字符串（文档 id）"),
-                    )
+                    crate::tools::err_detail!(InvalidArgument, "doc_ids 里每一项都要是字符串（文档 id）")
                 })
             })
             .collect::<Result<Vec<_>>>()?,
         None => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("doc_ids 必须是数组（顺序就是页序）"),
-            ))
+            return Err(crate::tools::err_detail!(InvalidArgument, "doc_ids 必须是数组（顺序就是页序）"))
         }
     };
     if doc_ids.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("doc_ids 不能为空 ⇒ 一本书至少一页"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "doc_ids 不能为空 ⇒ 一本书至少一页"));
     }
     let dir = guarded_output_path(&require_str(args, "dir")?)?;
     std::fs::create_dir_all(&dir).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("建不了输出目录 {}：{error}", dir.display())),
-        )
+        crate::tools::err_detail!(PreconditionFailed, format!("建不了输出目录 {}：{error}", dir.display()))
     })?;
     let mut pages: Vec<Value> = Vec::new();
     for (index, doc_id) in doc_ids.iter().enumerate() {
         let (width, height, pixels) = {
             let document = ctx.workspace.document(doc_id).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("第 {index} 页的文档 {doc_id} 未打开")),
-                )
+                crate::tools::err_detail!(ReferenceNotFound, format!("第 {index} 页的文档 {doc_id} 未打开"))
             })?;
             let state = document.state();
             let region = yanshi_core::Bbox::new(0.0, 0.0, state.width as f64, state.height as f64);
             ctx.workspace.render_region_raw(doc_id, region)?
         };
         let png = yanshi_render::png::encode_png(width, height, &pixels).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!("第 {index} 页尺寸不可用（{width}×{height}）")),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("第 {index} 页尺寸不可用（{width}×{height}）"))
         })?;
         let path = dir.join(format!("p{index:02}.png"));
         std::fs::write(&path, &png).map_err(|error| {
-            YanshiError::new(
-                ErrorCode::PreconditionFailed,
-                ErrorContext::detail(format!("写不进 {}：{error}", path.display())),
-            )
+            crate::tools::err_detail!(PreconditionFailed, format!("写不进 {}：{error}", path.display()))
         })?;
         pages.push(json!({
             "index": index,
@@ -436,10 +406,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         Some(value) if !value.is_null() => parse_bbox(value)?,
         _ => {
             let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-                YanshiError::new(
-                    ErrorCode::ReferenceNotFound,
-                    ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-                )
+                crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
             })?;
             let state = document.state();
             yanshi_core::Bbox::new(0.0, 0.0, state.width as f64, state.height as f64)
@@ -452,12 +419,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         None => 0,
         Some(value) if value <= 3 => value as u32,
         Some(value) => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "lod 必须是 0..=3 的整数（收到 {value}）⇒ 0 = 全分辨率，1/2/3 逐档减半"
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("lod 必须是 0..=3 的整数（收到 {value}）⇒ 0 = 全分辨率，1/2/3 逐档减半" )));
         }
     };
     // **给了 `layer_id` ⇒ 只渲染那一层** ✓（用户报过的缺口 ✓）。
@@ -493,10 +455,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let missing_blobs = ctx.workspace.last_missing_blobs(&ctx.doc_id);
     if !missing_blobs.is_empty() {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-            )
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let mut classes: std::collections::BTreeMap<
             String,
@@ -527,31 +486,18 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             .cloned()
             .collect();
         if !missing_body.is_empty() {
-            return Err(YanshiError::new(
-                ErrorCode::ReferenceNotFound,
-                ErrorContext::detail(format!(
-                    "缺本体 blob {} 个（首个 {}）⇒ 这张 PNG 会缺一块，不产图；只缺派生 tile 时照常出图",
-                    missing_body.len(),
-                    missing_body[0]
-                )),
-            ));
+            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("缺本体 blob {} 个（首个 {}）⇒ 这张 PNG 会缺一块，不产图；只缺派生 tile 时照常出图", missing_body.len(), missing_body[0] )));
         }
     }
     if width == 0 || height == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("区域为空 ⇒ 没有可导出的像素"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "区域为空 ⇒ 没有可导出的像素"));
     }
     // **目标尺寸** ✓：显式宽高 ⇒ 用它；`max_edge` ⇒ 等比缩到最长边；都没给 ⇒ 原尺寸 ✓。
     let asked_width = optional_count(args, "width")?.map(|value| value as u32);
     let asked_height = optional_count(args, "height")?.map(|value| value as u32);
     let max_edge = optional_count(args, "max_edge")?.map(|value| value as u32);
     if max_edge.is_some() && (asked_width.is_some() || asked_height.is_some()) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("max_edge 与 width/height 二选一 ✓，不要同时给"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "max_edge 与 width/height 二选一 ✓，不要同时给"));
     }
     let (target_w, target_h) = match (asked_width, asked_height, max_edge) {
         (Some(w), Some(h), _) => (w, h),
@@ -565,10 +511,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         }
         (None, None, None) => (width, height),
         _ => {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail("width 与 height 要一起给 ✓（或改用 max_edge）"),
-            ))
+            return Err(crate::tools::err_detail!(InvalidArgument, "width 与 height 要一起给 ✓（或改用 max_edge）"))
         }
     };
     // **★ `deterministic: true`（第 1199 轮，外部 §164 请求）** ✓
@@ -586,13 +529,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if deterministic && (target_w != width || target_h != height) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "deterministic 模式不做缩放：源 {}×{}，目标 {target_w}×{target_h} ⇒ 请去掉 width/height/max_edge（缩放是逐行浮点重采样，是最可能的非确定源）",
-                width, height
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("deterministic 模式不做缩放：源 {}×{}，目标 {target_w}×{target_h} ⇒ 请去掉 width/height/max_edge（缩放是逐行浮点重采样，是最可能的非确定源）", width, height )));
     }
     let filter = if deterministic {
         yanshi_core::resample::ResampleFilter::Nearest
@@ -601,12 +538,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             None | Some("bilinear") => yanshi_core::resample::ResampleFilter::Bilinear,
             Some("nearest") => yanshi_core::resample::ResampleFilter::Nearest,
             Some(other) => {
-                return Err(YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!(
-                        "未知缩放算法 {other} ✓（可用 nearest / bilinear）"
-                    )),
-                ))
+                return Err(crate::tools::err_detail!(InvalidArgument, format!("未知缩放算法 {other} ✓（可用 nearest / bilinear）" )))
             }
         }
     };
@@ -621,12 +553,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         );
         ctx.time(Phase::Render, resample_started);
         resampled.ok_or_else(|| {
-            YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "缩放失败 ✓（{width}×{height} ⇒ {target_w}×{target_h}）"
-                )),
-            )
+            crate::tools::err_detail!(InvalidArgument, format!("缩放失败 ✓（{width}×{height} ⇒ {target_w}×{target_h}）" ))
         })?
     };
     // `encode_png` 对**不可用的尺寸**返回 `None` ✓ ⇒ 按"参数不合法"报 ✓（`ErrorCode` 里没有 Internal ✓）。
@@ -635,12 +562,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let png = yanshi_render::png::encode_png(target_w, target_h, &scaled);
     ctx.time(Phase::Png, png_started);
     let png = png.ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "PNG 编码失败 ✓（{target_w}×{target_h} 不可用 ⇒ 请给一个合理尺寸）"
-            )),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("PNG 编码失败 ✓（{target_w}×{target_h} 不可用 ⇒ 请给一个合理尺寸）" ))
     })?;
     // **整幅导出时顺手刷新渲染缓存** ✓（真实用户工程包里那张**空 `render.png`** 的根因 ✓）：
     // 缓存原本只在"整幅渲染 / 文档级缩略图"时更新 ✓，而导出走的是 `render_region_raw` ✓
@@ -663,10 +585,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                 .unwrap_or(f64::MAX);
     // **真的落盘** ✓：这是这个工具存在的理由 ✓（不是再给一个拿不到的 URL ✗）。
     std::fs::write(&path, &png).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("写文件失败：{} ⇒ {error}", path.display())),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
     })?;
     if covers_frame && lod == 0 && target_w == width && target_h == height {
         // 只在**原尺寸整幅**时写缓存 ✓（缩放过的图不该当成"打开即图片" ✗；
@@ -1365,18 +1284,12 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("文档 {} 未打开", ctx.doc_id)),
-        )
+        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let state = document.state().clone();
     let (canvas_w, canvas_h) = (state.width, state.height);
     if canvas_w == 0 || canvas_h == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail("画布尺寸为 0 ⇒ 没有可导出的内容"),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, "画布尺寸为 0 ⇒ 没有可导出的内容"));
     }
     let canvas = (canvas_w, canvas_h);
     // **`flatten_opacity`（第 1409 轮）** ✓：把半透明路径**在线性空间压平到 backdrop**再 emit 不透明色
@@ -2312,18 +2225,12 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|error| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("建输出目录失败：{} ⇒ {error}", parent.display())),
-                )
+                crate::tools::err_detail!(InvalidArgument, format!("建输出目录失败：{} ⇒ {error}", parent.display()))
             })?;
         }
     }
     std::fs::write(&path, &svg).map_err(|error| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("写文件失败：{} ⇒ {error}", path.display())),
-        )
+        crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
     })?;
     let render_warnings = ctx.workspace.last_render_warnings(&ctx.doc_id);
     // **半透明描边压不了** ⇒ 必须在 `warnings` 里说清（第 1434 轮）

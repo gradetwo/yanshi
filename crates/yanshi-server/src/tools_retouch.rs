@@ -13,7 +13,7 @@
 
 use serde_json::{json, Value};
 use yanshi_core::{
-    Atom, AtomKind, Bbox, Changeset, ErrorCode, ErrorContext, ObjectType, Result, YanshiError,
+    Atom, AtomKind, Bbox, Changeset, ErrorCode, ObjectType, Result,
 };
 use yanshi_render::{
     blend_pixel,
@@ -193,13 +193,7 @@ pub(super) struct FsBakeOutput {
 pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Result<FsBakeOutput> {
     let count = (width as usize).saturating_mul(height as usize);
     if source.len() != count * 4 {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "频率分离输入长度 {} 不是 {width}×{height}×4",
-                source.len()
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("频率分离输入长度 {} 不是 {width}×{height}×4", source.len() )));
     }
     let blur_start = std::time::Instant::now();
     let low = gaussian_blur_rgba8(source, width, height, sigma);
@@ -287,12 +281,7 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
     }
     let check_ms = check_start.elapsed().as_secs_f64() * 1000.0;
     if counted == 0 {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(
-                "图层没有全不透明像素（均匀半透明或全透明邻域）⇒ 频率分离无法重建，拒绝落组",
-            ),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, "图层没有全不透明像素（均匀半透明或全透明邻域）⇒ 频率分离无法重建，拒绝落组"));
     }
     let mean_error = sum_error / counted as f32;
     let opaque_ratio = if count > 0 {
@@ -301,14 +290,7 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
         0.0
     };
     if max_error > FS_MAX_ERROR || mean_error > FS_MEAN_ERROR {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "频率分离自检失败：重建最大误差 {max_error:.5}（限 {FS_MAX_ERROR:.5}）、\
-                 均值误差 {mean_error:.5}（限 {FS_MEAN_ERROR:.5}）⇒ 烘焙没有重建回源图，\
-                 拒绝落组（不留半套层）"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("频率分离自检失败：重建最大误差 {max_error:.5}（限 {FS_MAX_ERROR:.5}）、均值误差 {mean_error:.5}（限 {FS_MEAN_ERROR:.5}）⇒ 烘焙没有重建回源图，拒绝落组（不留半套层）" )));
     }
     Ok(FsBakeOutput {
         low,
@@ -341,14 +323,8 @@ pub(super) fn require_alive_layer(
     layer_id: &str,
 ) -> Result<()> {
     match state.layers.get(layer_id) {
-        None => Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("图层 {layer_id} 不存在")),
-        )),
-        Some(layer) if !state.layer_alive(layer_id) => Err(YanshiError::new(
-            ErrorCode::ReferenceNotFound,
-            ErrorContext::detail(format!("图层 {layer_id}（「{}」）已删除", layer.name)),
-        )),
+        None => Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))),
+        Some(layer) if !state.layer_alive(layer_id) => Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id}（「{}」）已删除", layer.name))),
         _ => Ok(()),
     }
 }
@@ -459,13 +435,7 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     let layer_id = require_str(args, "layer_id")?;
     let radius = args.get("radius").and_then(Value::as_f64).unwrap_or(8.0);
     if !radius.is_finite() || !(FS_RADIUS_RANGE.0..=FS_RADIUS_RANGE.1).contains(&radius) {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!(
-                "radius 必须在 [{}，{}] 内（高斯 sigma），得到 {radius}",
-                FS_RADIUS_RANGE.0, FS_RADIUS_RANGE.1
-            )),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("radius 必须在 [{}，{}] 内（高斯 sigma），得到 {radius}", FS_RADIUS_RANGE.0, FS_RADIUS_RANGE.1 )));
     }
     let state = document_state(ctx)?;
     require_alive_layer(&state, &layer_id)?;
@@ -480,10 +450,7 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
         .filter(|object| object.layer_id == layer_id)
         .collect();
     if layer_objects.is_empty() {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!("图层 {layer_id} 没有任何对象 ⇒ 没有可分离的像素")),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 没有任何对象 ⇒ 没有可分离的像素")));
     }
     if layer_objects.iter().all(|object| {
         matches!(
@@ -491,12 +458,7 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
             ObjectType::Adjustment | ObjectType::Filter
         )
     }) {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "图层 {layer_id} 只有调整/滤镜对象，没有可分离的像素"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 只有调整/滤镜对象，没有可分离的像素" )));
     }
     // 内存闸（C2 口径）：源图 + 低频 + 高频 ≈ 12 B/px，超预算 ⇒
     // ResourceExhausted 并给两个数字，不等 OOM killer 动手。
@@ -504,18 +466,7 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     let estimated = pixels.saturating_mul(FS_BYTES_PER_PIXEL);
     let budget = Workspace::memory_budget_bytes();
     if estimated > budget {
-        return Err(YanshiError::new(
-            ErrorCode::ResourceExhausted,
-            ErrorContext::detail(format!(
-                "频率分离估算内存 {} MB 超过文档内存预算 {} MB（{}×{} 像素 × {} B/px）⇒ \
-                 拒绝烘焙（调大 YANSHI_DOC_MEMORY_BUDGET_MB 或先缩小画布）",
-                estimated / 1_024 / 1_024,
-                budget / 1_024 / 1_024,
-                canvas_w,
-                canvas_h,
-                FS_BYTES_PER_PIXEL
-            )),
-        ));
+        return Err(crate::tools::err_detail!(ResourceExhausted, format!("频率分离估算内存 {} MB 超过文档内存预算 {} MB（{}×{} 像素 × {} B/px）⇒ 拒绝烘焙（调大 YANSHI_DOC_MEMORY_BUDGET_MB 或先缩小画布）", estimated / 1_024 / 1_024, budget / 1_024 / 1_024, canvas_w, canvas_h, FS_BYTES_PER_PIXEL )));
     }
     // 整幅源像素（只拍这一层；空层/纯调整层 ⇒ 渲染侧 ReferenceNotFound
     // 或全透明 ⇒ 一律转 PreconditionFailed 并说清缺什么）。
@@ -528,23 +479,13 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
         {
             Ok(rendered) => rendered,
             Err(error) if error.code == ErrorCode::ReferenceNotFound => {
-                return Err(YanshiError::new(
-                    ErrorCode::PreconditionFailed,
-                    ErrorContext::detail(format!(
-                        "图层 {layer_id} 渲染为空 ⇒ 它是空层或纯调整层，没有可分离的像素：{error}"
-                    )),
-                ));
+                return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 渲染为空 ⇒ 它是空层或纯调整层，没有可分离的像素：{error}" )));
             }
             Err(error) => return Err(error),
         };
     let render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
     if source.chunks_exact(4).all(|pixel| pixel[3] == 0) {
-        return Err(YanshiError::new(
-            ErrorCode::PreconditionFailed,
-            ErrorContext::detail(format!(
-                "图层 {layer_id} 全幅透明 ⇒ 没有可分离的像素（空层或纯调整层）"
-            )),
-        ));
+        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 全幅透明 ⇒ 没有可分离的像素（空层或纯调整层）" )));
     }
     // 烘焙（含自检；自检失败 ⇒ Err，零原子落账）。
     let baked = fs_bake(&source, width, height, radius as f32)?;
@@ -653,10 +594,7 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
     let layer_id = require_str(args, "layer_id")?;
     let mode = optional_str(args, "mode").unwrap_or_else(|| "curves".to_owned());
     if !matches!(mode.as_str(), "curves" | "gray") {
-        return Err(YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("mode 只收 curves / gray，得到 {mode}")),
-        ));
+        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 只收 curves / gray，得到 {mode}")));
     }
     let dodge_mid = args
         .get("dodge_mid")
@@ -665,13 +603,7 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
     let burn_mid = args.get("burn_mid").and_then(Value::as_f64).unwrap_or(0.38);
     for (key, value) in [("dodge_mid", dodge_mid), ("burn_mid", burn_mid)] {
         if !value.is_finite() || !(DB_MID_RANGE.0..=DB_MID_RANGE.1).contains(&value) {
-            return Err(YanshiError::new(
-                ErrorCode::InvalidArgument,
-                ErrorContext::detail(format!(
-                    "{key} 必须在 [{}，{}] 内（0.5 = 无效果），得到 {value}",
-                    DB_MID_RANGE.0, DB_MID_RANGE.1
-                )),
-            ));
+            return Err(crate::tools::err_detail!(InvalidArgument, format!("{key} 必须在 [{}，{}] 内（0.5 = 无效果），得到 {value}", DB_MID_RANGE.0, DB_MID_RANGE.1 )));
         }
     }
     let state = document_state(ctx)?;
