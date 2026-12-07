@@ -9,12 +9,11 @@
 //! **而报告顺带让我抓到一个真 bug** ✓：`difference` **本来就在**受支持清单里 ✓，
 //! 但 `from_name` 的匹配漏了它 ✗ ⇒ **写进去等于没写** ✗ ⇒ 本测试把它一起钉住 ✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

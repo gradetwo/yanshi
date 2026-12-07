@@ -14,6 +14,7 @@
 //
 // **两头都看** ✓：① **带 `--watch`** ⇒ 外部追加 ⇒ **1.5 s 内**必须收到一帧、其中出现该原子 id ✓；
 //               ② **负对照**（不加 `--watch` ✓）⇒ **不许**收到它 ✓。
+import { sleep } from "./lib/criteria-harness.mjs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -25,7 +26,6 @@ if (!existsSync(BIN)) {
   console.log("❌ 判不了：找不到 " + BIN + "（先 cargo build --release -p yanshi-http）⇒ 判据自身跑不了");
   process.exit(3);
 }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
 const note = (ok, msg) => { console.log((ok ? "  ✓ " : "  ✗ ") + msg); if (!ok) failures.push(msg); };
 

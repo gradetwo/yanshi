@@ -6,16 +6,12 @@
 //!
 //! 本测试覆盖工具层的创建 / 列出 / 删除与参数校验；**渲染期的裁剪**由渲染侧测试覆盖。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_sel", "human:1", "session:test")

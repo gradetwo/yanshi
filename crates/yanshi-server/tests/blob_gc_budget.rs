@@ -14,12 +14,11 @@
 //!
 //! **变异**：把闸去掉（或把上限改回写死的大值）⇒ ① 红（它直接成功了），③ 仍绿。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_gc_budget", "human:1", "session:test")
@@ -27,9 +26,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 #[test]
 fn blob_gc_refuses_instead_of_being_killed_when_the_estimate_exceeds_the_budget() {

@@ -5,6 +5,7 @@
 //   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
 //   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 //   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
+import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -43,7 +44,6 @@ ws.addEventListener("message", (event) => { const m = JSON.parse(event.data); if
 await new Promise((resolve) => ws.addEventListener("open", resolve));
 const send = (method, params = {}) => new Promise((resolve) => { const i = id++; pending.set(i, resolve); ws.send(JSON.stringify({ id: i, method, params })); });
 const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.result?.value;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 await send("Runtime.enable"); await send("Page.enable");
 await send("Page.navigate", { url }); await send("Page.reload", { ignoreCache: true }); await sleep(1800);
 // **先等文档就绪**（别的探针都有这一步；上一版漏了它 ⇒ 笔刷下拉只有 1 个占位项、一行都渲染不出来）。

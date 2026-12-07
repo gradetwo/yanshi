@@ -6,8 +6,10 @@
 //! A1/A2/B/C 四臂去量）。配方复用定位驱动的 R-5 配方（同种子、同笔、
 //! 同补丁坐标，笔数减到 8——保留量主要来自导出填满的缓存，与笔数弱相关）。
 //! 导出确定性（会话内逐字节相同）由 `export_png` 既有判据守，这里只量保留量。
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **单文档渲染侧常驻上限（RSS 修复 paint-rss，2026-10-26 实测标定）**：
 ///
@@ -27,9 +29,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_rss_{}_{}", name, std::process::id()));

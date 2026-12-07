@@ -13,17 +13,16 @@
 //! ① 蒙版**不透明**的那一半必须有墨（`painted_pixels_clipped > 0` ＋ 采样点非白）；
 //! ② 蒙版**透明**的那一半必须一点墨都没有（否则就是「按 bbox 裁剪」✗）。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 fn workspace() -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_bitmap_clip", "human:1", "session:test")
@@ -31,9 +30,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 /// 64×64 的蒙版位图：**左半不透明**（alpha 255）、**右半全透明**（alpha 0）。
 fn mask_bytes() -> Vec<u8> {

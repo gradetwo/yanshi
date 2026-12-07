@@ -4,8 +4,10 @@
 //!   · rawsrc 对象在关构建下 `blob_decodable=false` 如实报告。
 #![cfg(not(feature = "raw"))]
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -15,9 +17,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 #[test]
 fn import_image_params_match_the_baseline_exactly() {

@@ -6,16 +6,12 @@
 //!
 //! 本文件把这两件事都固定住：提交产物必须小；显式导出必须仍然给出整幅像素。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_preview", "human:1", "session:test")

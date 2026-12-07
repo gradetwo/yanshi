@@ -1,8 +1,10 @@
 //! 变更后预览降采样（P-01 M1）：大画布上变更的响应预览按档位渲染，
 //! 导出与像素读数不受影响，整幅缓存不被降采样图污染。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
 const W: u32 = 2048;
 const H: u32 = 1536;
@@ -16,13 +18,7 @@ impl Drop for Cleanup {
     }
 }
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc, "human:1", "session:test")

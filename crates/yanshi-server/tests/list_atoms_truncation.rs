@@ -12,6 +12,8 @@
 //!   · `expected = limit > 0 && limit < total`
 //!   · `truncated` 必须等于 `expected` ✓，且 `truncated` 与 `has_more` **一致** ✓
 //! **变异**：改回 `hits.len() >= limit`（且不截断列表）⇒ `limit == total` 那条红 ✓。
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
@@ -23,13 +25,7 @@ impl Drop for Cleanup {
     }
 }
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_la", "human:1", "session:test")

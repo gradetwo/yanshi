@@ -12,8 +12,10 @@
 //!   颜色在落笔时就烘进 blob ✓ ⇒ `data.color` **不参与渲染** ✗。
 //!   拒绝之前它返回 `ok` 却**一个像素都不动** ✗（实测 96000 字节逐字节相同 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -23,9 +25,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn asset_workspace(name: &str) -> Workspace {
@@ -50,9 +49,6 @@ fn asset_workspace(name: &str) -> Workspace {
     workspace
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_us", "human:1", "session:test")

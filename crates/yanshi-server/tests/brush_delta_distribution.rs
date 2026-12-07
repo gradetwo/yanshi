@@ -23,8 +23,10 @@
 //! 把直方图累加删掉 ⇒ ①②③④ 红（changed 变 0）；
 //! 把 `count_painted_and_delta` 的直方图删掉 ⇒ ③ 红。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -34,9 +36,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {

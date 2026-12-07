@@ -14,12 +14,11 @@
 //! 把 `reverted_excluded` 的累加删掉 ⇒ ② 红（恒等式破）；
 //! 把最近动作改成“只认 Revert”（不认 Reapply）⇒ ③ 红（`total` 仍是 1）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

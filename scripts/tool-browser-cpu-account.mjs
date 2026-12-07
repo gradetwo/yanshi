@@ -29,6 +29,7 @@ const __judgeTimeout = setTimeout(() => {
 //! **∴ 用法 ✗**：`node scripts/tool-browser-cpu-account.mjs [base-url] [--gpu]`
 //!   **∴ `--gpu`**✗：**加上 `--enable-unsafe-webgpu` 等标志再试一次 ✓**
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 
 // **★ 临时目录必须**自己收拾 ✗ ★**（第 53 轮 ✓；**∴ 用户报告 /tmp 被塞满 ✓）：
@@ -65,7 +66,6 @@ const argv = process.argv.slice(2);
 const wantGpu = argv.includes("--gpu");
 const base = String(argv.find((a) => !a.startsWith("--")) || "https://yanshi-online.wangda.today")
   .replace(/\/+$/, "");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cdpPort = 9700 + Math.floor(Math.random() * 200);
 const profile = trackTemp(`/tmp/browser-cpu-${cdpPort}`);
 

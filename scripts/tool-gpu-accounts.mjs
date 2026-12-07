@@ -28,6 +28,7 @@ const __judgeTimeout = setTimeout(() => {
 //!
 //! **∴ 用法 ✗**：`node scripts/tool-gpu-accounts.mjs <base-url> [--gpu] [--pixels N]`
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { rmSync } from "node:fs";
 
@@ -55,7 +56,6 @@ const pixelOption = argv.indexOf("--pixels");
 const PIXELS = pixelOption >= 0 ? Number(argv[pixelOption + 1]) : 1024 * 1024;
 const base = String(argv.find((a) => !a.startsWith("--") && !/^\d+$/.test(a))
   || "http://127.0.0.1:8899").replace(/\/+$/, "");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cdpPort = 9600 + Math.floor(Math.random() * 90);
 const profile = trackTemp(`/tmp/gpu-accounts-${cdpPort}`);
 

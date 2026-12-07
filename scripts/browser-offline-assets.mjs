@@ -26,6 +26,7 @@ const __judgeTimeout = setTimeout(() => {
 //
 // 前提（与其它 browser-* 一致 ✓）：`<viewer-url> <base> <token> [cdp-port]`，端口读 `CDP_PORT` ✓。
 // 用法：CDP_PORT=9490 node scripts/browser-offline-assets.mjs "http://127.0.0.1:13990/?doc=d&token=t"
+import { sleep } from "./lib/criteria-harness.mjs";
 import { readdirSync, statSync } from "node:fs";
 
 // **★ 离线判据**必须**用查看器（**静态 PWA ✓）✗ ★**（第 111 轮 ✓；**有诊断证据 ✓）：
@@ -46,7 +47,6 @@ if (!url) {
   console.error("用法: node scripts/browser-offline-assets.mjs <viewer-url> <base> <token> [cdpPort]");
   process.exit(2);
 }
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // **代表文件从磁盘上挑** ✓（不写死名字 ✗ —— 免得起重命名后判据变成谎话 ✓）。
 const pick = (dir, test) => {

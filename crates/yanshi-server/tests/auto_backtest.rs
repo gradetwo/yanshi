@@ -32,13 +32,12 @@
 //! 画布 = 展开尺寸（`decode_bytes` 帧尺寸 + EXIF orientation 换轴）；
 //! auto 调用缺省全部组、strength=1、默认图层解析。
 
+mod common;
+use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_backtest_{name}_{}", std::process::id()));
@@ -46,10 +45,6 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     path
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 /// 显示亮度桶（整数 Rec.601，与统计层同口径）⇒ p50 与 clip_hi。
 /// 全幅渲染上直接算（不降采样：clip_hi 经降采样会失真）。

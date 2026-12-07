@@ -28,6 +28,7 @@ const __judgeTimeout = setTimeout(() => {
 //!
 //! **∴ 用法 ✗**：`node scripts/browser-project-import.mjs`
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,7 +51,6 @@ for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(__signal, () => { __cleanupTemp(); process.exit(1); });
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
 const check = (ok, label, detail) => {
   console.log("  " + (ok ? "✓" : "✗") + " " + label + (detail ? "（" + detail + "）" : ""));

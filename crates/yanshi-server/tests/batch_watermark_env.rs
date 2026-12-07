@@ -17,12 +17,11 @@
 //! **⇒ 变异** ✓：把缺省改大 ⇒ ① 红；把回执字段删掉 ⇒ ①② 红；
 //!   把谓词改回硬编码 4096 ⇒ ② 的 `stopped_early` 断言红（1MB 覆盖失效 ⇒ 批跑完）✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn make_workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

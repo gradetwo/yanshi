@@ -17,10 +17,8 @@
 //
 // **∴ 变异 ✓**：让 confirm 分支不删 ⇒ ④ 红；让 demote 走 `ok:true` ⇒ ③ 红；
 //   让扫描把活跃算成孤儿 ⇒ ④⑤ 红（实测过前两条）。
-process.on("uncaughtException", (e) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(e).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
 
 const { makeIndexedDB } = await import(pathToFileURL(process.cwd() + "/scripts/lib/pwa-node-stub.mjs").href);

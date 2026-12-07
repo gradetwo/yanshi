@@ -32,6 +32,7 @@
 // **∴ 退出码 ✗**：0 逐位一致｜1 不一致（**产品缺陷 ✓）｜2 用法错
 //   ｜**★ 3 判据自身跑不了**（**如本机没有 GPU 路 ✓）★
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -196,7 +197,6 @@ if (!existsSync(binary)) {
   process.exit(3);
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function startServer(mode, port) {
   const work = trackTemp(mkdtempSync(join(tmpdir(), `pure-${mode}-`)));

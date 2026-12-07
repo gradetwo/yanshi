@@ -3,8 +3,10 @@
 //! 断言口径与 `photo_adjust_package.rs` 一致：精确数值/恒等与非恒等关系，
 //! 不许只断「不报错」。像素断言只断**方向/非恒等**，不断绝对像素值（跨机器稳定）。
 
+mod common;
+use common::{workspace};
 use serde_json::{json, Map, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 /// 内置首批预设 id 全表（与 `crates/yanshi-server/data/style-presets.json` 对账；
 /// 数据文件少一套或改名，这里先红）。
@@ -33,9 +35,6 @@ const PRESET_IDS: [&str; 22] = [
     "pastoral_cream",
 ];
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
 fn make_registry() -> ToolRegistry {
     ToolRegistry::with_profiles(&Profile::ALL)

@@ -3,13 +3,12 @@
 //! 与单元测试的分工：单元测试钉住烘焙公式与自检界；这里钉住工具落成
 //! ——组结构、渲染重建、空层拒绝零原子、蒙版全黑行为、灰层填充、幂等。
 
+mod common;
+use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 /// **⇒ 为什么** ✗：`/tmp` 是 **1.9 GB tmpfs** ✓ ⇒ 漏删会把 `bash` 都撑死 ✗
@@ -39,10 +38,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 /// 合成源图（64×48，全不透明）：水平渐变 + 高频竖条纹 + 纯色块。
 fn synthetic(width: u32, height: u32) -> Vec<u8> {

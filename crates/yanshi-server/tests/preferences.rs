@@ -4,8 +4,10 @@
 //! 所以它不是界面本地存储 ✗（`localStorage` 那种东西 MCP 端永远看不到 ✓）。
 //! **判据重点**：**重开工作区之后还在** ✓ —— 否则"收藏"只是本次会话的错觉 ✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -15,9 +17,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_pref_{}_{}", name, std::process::id()));

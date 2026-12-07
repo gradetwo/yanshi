@@ -21,12 +21,11 @@
 //! 回执）；把扫描改成“只认点列”⇒ 跨格笔的 `total_strokes` 去重测试红；把
 //! `strokes_without_ink` 改成恒 0 ⇒ 矢量笔测试红；把上限 10000 删掉 ⇒ 超限测试红。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

@@ -12,10 +12,8 @@
 //
 // **变异**：撤掉守卫（`hardness_new > 0.0 &&` 删掉）⇒ size 1–3 的格红。
 // **前提失败必须 exit(3)**：拿不到 token/建不了层 ⇒ 不可判，不是产品失败。
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-calligraphy-small-size.mjs <base-url>"); process.exit(2); }
 const doc = "csz_" + Date.now().toString(36);

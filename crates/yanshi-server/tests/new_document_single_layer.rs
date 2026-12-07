@@ -28,14 +28,13 @@
 //!
 //! `cargo test -p yanshi-server --test new_document_single_layer`
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 const DOC: &str = "doc_new";
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, DOC, "human:1", "session:test")

@@ -9,16 +9,12 @@
 //! * **与老的两次提交在渲染相关字段上逐字一致** ✓ —— 这条是**兼容性守卫** ✓：
 //!   对象数据决定怎么画 ✓，它必须没变 ✓（多出来的只是描述符键 ✓，而设计要求记下它 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_mi", "human:1", "session:test")

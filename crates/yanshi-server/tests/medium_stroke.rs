@@ -4,16 +4,12 @@
 //! **本测试证明** ✓：服务端**原生调用插件** ✓，产出与浏览器端**同形** ✓ ——
 //! 一条 `import_image` 补丁 ✓、对象上记着 `{id, version}` ✓、**像素真的非空且有层次** ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_medium", "human:1", "session:test")

@@ -5,16 +5,12 @@
 //! **修法** ✓：在共享的 `write_draw` 里校验 ✓ ⇒ **解析不了就明确报错** ✗，并且**不留空对象** ✓。
 //! **本测试就是那条复现** ✓（把"当时踩到的四种写法"逐个钉住 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_shape", "human:1", "session:test")

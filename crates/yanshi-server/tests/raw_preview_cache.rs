@@ -5,15 +5,14 @@
 //! （键稳定，不是靠永远 miss 装分开）。feature `raw` 开时编译。
 #![cfg(feature = "raw")]
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use yanshi_core::Bbox;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 /// **⇒ 为什么** ✗：`/tmp` 是 **1.9 GB tmpfs** ✓ ⇒ 漏删会把 `bash` 都撑死 ✗

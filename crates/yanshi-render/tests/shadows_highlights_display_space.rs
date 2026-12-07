@@ -18,9 +18,11 @@
 //! ② 输出 std 不塌（`shadows=0.6` 时 ≥ 45，期望 ≈54.6，基线 31.4 为红）；
 //! ③ 小参数 `shadows=0.15` 的黑端抬升 ≈19（基线 77 为红）。
 
+mod common;
+use common::{layer};
 use serde_json::json;
 use yanshi_core::blob::{BlobStore, MemoryBlobStore};
-use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
+use yanshi_core::state::{DocumentState, Object, ObjectType, Transform};
 use yanshi_render::{Renderer, TileGrid};
 
 const W: u32 = 256;
@@ -41,30 +43,6 @@ fn expected_display(v: f64, shadows: f64, highlights: f64) -> f64 {
         .clamp(0.0, 1.0)
 }
 
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 fn object(id: &str, ty: ObjectType, z: i64, data: serde_json::Value) -> Object {
     Object {

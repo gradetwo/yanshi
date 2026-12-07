@@ -3,16 +3,12 @@
 //! **为什么有这条测试** ✓：`begin/commit/abort/get_changesets/revert_changeset` 此前在查看器里**零引用** ✗
 //! ⇒ 用户拿不到"**成组撤销**"这个能力 ✓。先把行为钉死 ✓，再让它出现在界面上 ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_cs", "human:1", "session:test")

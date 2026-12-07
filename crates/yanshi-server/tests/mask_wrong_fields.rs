@@ -16,13 +16,12 @@
 //! （选区合法形态，那条门的归一缺口另案处理）。
 //! **已确认不碰的既有行为**：无 shape ⇒ 报错；`kind: "bbox"` ⇒ 报错（白名单拒）。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_mask_fields", "human:1", "session:test")
@@ -30,9 +29,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 fn expect_invalid(ctx: &mut ToolContext<'_>, args: &Value) -> String {
     let response = call(ctx, "create_mask", args);

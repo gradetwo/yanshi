@@ -5,9 +5,11 @@
 //! 都会**画不出来却看起来一切正常** ✗ ⇒ 那正是最初 P0 的病根 ✓。
 //! **"校验通过的写法一定能画"必须全局成立** ✓，不能只在某一个入口成立 ✗。
 
+mod common;
+use common::{layer};
 use serde_json::json;
 use yanshi_core::{
-    Bbox, DocumentState, Layer, LayerType, MemoryBlobStore, Object, ObjectType, Transform,
+    Bbox, DocumentState, MemoryBlobStore, Object, ObjectType, Transform,
 };
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::TileGrid;
@@ -38,30 +40,6 @@ fn object_with_flat_geometry() -> Object {
     }
 }
 
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 /// **扁平几何真的渲染出像素** ✓（不是"解析成功但一片空白" ✗）。
 #[test]

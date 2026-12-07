@@ -9,8 +9,10 @@
 //!   （第 k 层 emit 色 = 前 k 层依次合成后的颜色）＋**真实 backdrop 均质判据**
 //!   （异质底色不许用单色糊 ⇒ 回退位图并计数）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录／文件** ✓（第 820 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 /// **⇒ 绑的必须是**子目录或文件**，**绝不**是 `std::env::temp_dir()` 本身 ✓（那会删掉整个 `/tmp` ✗）。
@@ -22,13 +24,7 @@ impl Drop for Cleanup {
     }
 }
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc, "human:1", "session:test")

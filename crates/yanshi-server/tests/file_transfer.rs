@@ -9,11 +9,13 @@
 //!
 //! HTTP 一律走本文件内的 127.0.0.1 回环服务器（零外网依赖）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 1×1 透明 PNG（标准测试图，正文带 `=` 填充，顺带覆盖填充解码路径）。
 /// **跑完即删临时目录** ✓（第 821 轮；`/tmp` 是 1.9 GB tmpfs ✓）
@@ -34,9 +36,6 @@ fn png_bytes() -> Vec<u8> {
     yanshi_server::base64::decode(PNG_B64).expect("测试图 base64 必须可解")
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> PathBuf {
     let path =

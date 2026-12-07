@@ -7,41 +7,19 @@
 //! - **O(dirty) 渲染（6.2/6.6）**：dirty 集合之外的像素必须与重算结果完全一致。
 //! - **缓存淘汰安全（13.3）**：淘汰只影响性能，不影响像素。
 
+mod common;
+use common::{layer};
 use proptest::prelude::*;
 use serde_json::json;
 use std::collections::BTreeSet;
 use yanshi_core::blob::MemoryBlobStore;
-use yanshi_core::{Bbox, DocumentState, Layer, LayerType, Object, ObjectType, Transform};
+use yanshi_core::{Bbox, DocumentState, Object, ObjectType, Transform};
 use yanshi_render::dirty::plan_dirty;
 use yanshi_render::render::Renderer;
 use yanshi_render::thumb::{render_thumbnail, Thumb, ThumbKind};
 use yanshi_render::tile::{TileGrid, TileKey};
 use yanshi_render::Prng;
 
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 fn shape(id: &str, layer_id: &str, z: i64, bbox: [f64; 4], color: serde_json::Value) -> Object {
     Object {

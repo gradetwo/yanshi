@@ -16,10 +16,8 @@
 //   把 `for (const a of atoms || []) walk(a && a.payload, null);`
 //   换成   `for (const a of (atoms || []).filter(x => x && x.payload && x.payload.bitmap)) walk({ blob_hash: a.payload.bitmap.blob_hash }, null);`
 //   ⇒ **顶层引用看不见** ⇒ orphan 集合错 ⇒ **②③④⑥ 红 ✗**（**已实测 ✓**）
-process.on("uncaughtException", (e) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(e).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
 
 // **★ 最小 IndexedDB 桩 ✓**（照 `tool-pwa-api-behaviour.mjs` ✓；**本判据多要求一件：`delete` ✗**

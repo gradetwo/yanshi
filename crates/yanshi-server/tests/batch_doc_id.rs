@@ -11,12 +11,11 @@
 //! **⇒ 变异** ✓：删掉 `write_batch` 开头的 doc_id 校验 ⇒ ①③⑤ 红（笔落进错文档或
 //!   default）；把校验改成只警告不拒绝 ⇒ ①③⑤ 红。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// docA（512×512）与 docB（256×256），各建一层（`layer_docA` / `layer_docB`）。
 fn workspace() -> Workspace {

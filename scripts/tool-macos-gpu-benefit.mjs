@@ -39,6 +39,7 @@
 //   ｜**1 ＝ 约束不满足**✗｜**2 ＝ 环境／用法问题**✗
 //   ｜**★ 3 ＝ 判据自身跑不了**（**不是产品问题 ✓）★** —— **∴ 按 AGENTS.md ✓**
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { execSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -165,7 +166,6 @@ function readProc(pid) {
   });
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const median = (xs) => {
   const a = [...xs].sort((x, y) => x - y);
   if (a.length === 0) return 0;

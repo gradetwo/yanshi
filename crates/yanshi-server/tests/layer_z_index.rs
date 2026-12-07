@@ -9,12 +9,11 @@
 //!
 //! **判据断结构量**（顺序），不断像素：`list_layers` 的 `layer_id` 序列在改完 `z_index` 后必须变 ✓。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_zindex", "human:1", "session:test")
@@ -22,9 +21,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 /// `list_layers` 的图层 id 序列（自底向上）。
 fn order(ctx: &mut ToolContext<'_>) -> Vec<String> {

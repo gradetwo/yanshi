@@ -11,9 +11,11 @@
 //! - combine_shapes：union 面积对解析值（相对断言）、subtract 出带孔
 //!   path、intersect 空集报错、输入不被 tombstone。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -23,9 +25,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value {
     let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test")

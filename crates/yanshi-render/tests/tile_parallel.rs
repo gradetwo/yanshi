@@ -18,13 +18,15 @@
 //!
 //! 每个判据都做过**变异演示**（改坏被测条件 ⇒ 判红 ⇒ 逐字改回），见专题报告。
 
+mod common;
+use common::{layer};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use yanshi_core::atom::BlobHash;
 use yanshi_core::blob::{BlobEntry, BlobStore, MemoryBlobStore};
 use yanshi_core::{
-    Bbox, DocumentState, Layer, LayerType, Object, ObjectType, Result, Selection, Transform,
+    Bbox, DocumentState, Object, ObjectType, Result, Selection, Transform,
 };
 use yanshi_render::buffer_pool::{BufferPool, MAX_POOLED_BUFFERS, MIN_POOLED_BYTES};
 use yanshi_render::render::Renderer;
@@ -84,30 +86,6 @@ impl BlobStore for CountingStore {
     }
 }
 
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::Value) -> Object {
     Object {

@@ -17,12 +17,11 @@
 //! 把 `draw_evidence_capture` 的 silent 分支改成照常渲染 ⇒ ④ 红（字段变数值）；
 //! 把 `draw_evidence_compare` 的合成改成直接比 tile RGB ⇒ ② 红（白上画白报 255）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

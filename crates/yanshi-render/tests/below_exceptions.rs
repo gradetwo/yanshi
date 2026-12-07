@@ -15,36 +15,14 @@
 //! **∴ 变异 ✗**：**把 `render.rs` 里对应的那个 `except_seen = true;` 删掉** ✗**
 //!   ⇒ **∴ 对应那条**必红 ✗**（**∴ 而**控制组仍绿 ✓）** ✓✓
 
+mod common;
+use common::{layer};
 use serde_json::json;
 use yanshi_core::blob::MemoryBlobStore;
-use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
+use yanshi_core::state::{DocumentState, LayerType, Object, ObjectType, Transform};
 use yanshi_render::{Renderer, TileGrid};
 
 /// 最小图层（**照 `tile_parallel` 的既有写法 ✓**，**字段与 `Layer` 定义一一对应 ✓**）。
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 /// 最小对象（**同上 ✓**）。
 fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {

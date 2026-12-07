@@ -10,8 +10,10 @@
 //! ④ `brush_preview` srgb/linear 两臂 `max_channel_delta` 分开（白底 178 vs 106），
 //! 顶层 `color_space` 仍是 `"srgb"`（混色与输出的空间，不受参数影响 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -21,9 +23,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `try_stroke` / `brush_preview` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {

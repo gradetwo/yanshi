@@ -19,37 +19,15 @@
 //!   （包说明），不在本文件里用一个人为放宽的容差把它盖过去 ✓。
 //!   **变异**：步长取 `2^(lod+1)` ⇒ ② 的尺寸与像素全错 ⇒ 红 ✓；
 //!   步长只进串行路不进并行路 ⇒ 并行分带错位 ⇒ ② 红 ✓。
+mod common;
+use common::{layer};
 use serde_json::json;
 use yanshi_core::blob::MemoryBlobStore;
 use yanshi_core::resample::{resample_rgba, ResampleFilter};
-use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
+use yanshi_core::state::{DocumentState, Object, ObjectType, Transform};
 use yanshi_core::Bbox;
 use yanshi_render::{Renderer, TileGrid};
 
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 fn rect(id: &str, layer_id: &str, z: i64, bbox: (f64, f64, f64, f64), colour: [u8; 3]) -> Object {
     Object {

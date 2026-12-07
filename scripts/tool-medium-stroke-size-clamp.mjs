@@ -22,10 +22,8 @@
 //   ④ 请求 **上限之半** ⇒ 不夹紧且 `size_used` 等于请求（防「全都夹紧」的假阳性 ✓）
 //
 // **⇒ 退出码**：0 通过｜1 不符｜**3 不可判**
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-medium-stroke-size-clamp.mjs <base>");

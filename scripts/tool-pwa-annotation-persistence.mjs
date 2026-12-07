@@ -15,10 +15,8 @@
 //   `if (typeof localStorage !== "undefined" && !(last && last.persisted === false)) {`
 //   换回旧版   `if (typeof localStorage !== "undefined") {`
 //   ⇒ 配额失败后仍报 `localStorage` ⇒ **①③④ 必红 ✗**（**已实测 ✓**）
-process.on("uncaughtException", (e) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(e).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
 
 class MemStore {

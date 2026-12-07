@@ -8,8 +8,10 @@
 //! 与注册表里 9 只 smart_ 工具；每只都验三态（不请求无图／请求有图／
 //! 小 max_px 缩小受限）。旧 include_image 的行为另有单测钉住（全尺寸内嵌）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 本测试落盘的单个 png 的清理器：Drop 时删文件。
 /// 注意：测试写的是共享 /tmp 里的单个文件，不是私有临时目录，
@@ -22,9 +24,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn fresh_workspace(doc_w: u32, doc_h: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

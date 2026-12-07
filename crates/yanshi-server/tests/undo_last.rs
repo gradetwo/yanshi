@@ -5,8 +5,10 @@
 //! **撤掉的必须恰好是最后一笔** ✓ —— 前三笔的画面减去第三笔 ⇒ 与"只画前两笔"的画面**逐字节相同** ✓；
 //! 而"再撤一次没有可撤"必须**明说** ✗（不能静默成功 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -16,9 +18,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_undo_{}_{}", name, std::process::id()));

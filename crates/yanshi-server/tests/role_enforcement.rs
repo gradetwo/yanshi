@@ -11,13 +11,12 @@
 //!（HTTP / WS / MCP / batch 嵌套 ✓）⇒ **一处生效、全部受益** ✓。
 //! **本测试就在那一层验** ✓：构一个 viewer 上下文 ⇒ 改文档必须被拒 ✓；editor 上下文 ⇒ 必须能改 ✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
 use yanshi_server::token::Role;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

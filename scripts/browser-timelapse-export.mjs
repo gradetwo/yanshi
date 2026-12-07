@@ -2,6 +2,7 @@
 // criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 // **★ 总超时守卫 ✗ ★**（2026-10-31）：**浏览器/CDP 起不来时本判据会**一直等**✗ ⇒
 //   **∴ 超时**报「自己跑不了」并退 3** ✓（**与产品失败区分 ✓**）；`unref()` ⇒ **跑完不被它拖住** ✓。
+import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -79,7 +80,6 @@ const dlDir =
 //     ⇒ **∴ 需要更宽的机器**用环境变量调** ✓）★
 const WAIT_MS = Number(process.env.YANSHI_TIMELAPSE_WAIT_MS || 90000);
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
 const check = (ok, label, detail) => {
   console.log(`  ${ok ? "✓" : "✗"} ${label}${detail ? `（${detail}）` : ""}`);

@@ -8,16 +8,12 @@
 //!   （"点出是哪一个上限"——否则调用方不知道该改哪个 ✓）；
 //!   **对照**：正常的小尺寸重采样**不许**被这条拦住（防"修过头" ✓）。
 //! **变异**：删掉那段上限检查 ⇒ 第一条红（会真的去分配）✓。
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_rs", "human:1", "session:test")

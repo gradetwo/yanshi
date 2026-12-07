@@ -22,6 +22,7 @@ const __judgeTimeout = setTimeout(() => {
 //!   **∴ 不带 `--gpu`**✗：**本机**拿不到适配器 ⇒ **∴ 走 ③ 的路径 ✓**
 //!   **∴ 带 `--gpu`**✗：**加上 Vulkan 标志 ⇒ **∴ 走 ① ② ④ 的路径 ✓**** ✓✓
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 
 // **★ 临时目录必须**自己收拾 ✗ ★**（第 53 轮 ✓；**∴ 用户报告 /tmp 被塞满 ✓）：
@@ -58,7 +59,6 @@ const argv = process.argv.slice(2);
 const wantGpu = argv.includes("--gpu");
 const base = String(argv.find((a) => !a.startsWith("--")) || "http://127.0.0.1:8899")
   .replace(/\/+$/, "");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cdpPort = 9900 + Math.floor(Math.random() * 90);
 const profile = trackTemp(`/tmp/gpu-parity-${cdpPort}`);
 

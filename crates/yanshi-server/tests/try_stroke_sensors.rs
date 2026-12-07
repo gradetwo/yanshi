@@ -9,16 +9,12 @@
 //! **⇒ 判据**：带 `sensors` 调 `try_stroke` ⇒ **必须 `ok: true`** ✓；
 //!   且**缺省值不变**（不带 `sensors` 也 `ok: true` ✓）。
 //! **变异**：把注册表里那行 `param!("sensors", …)` 删掉 ⇒ 第一条红（`invalid_argument`）✓。
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_try", "human:1", "session:test")

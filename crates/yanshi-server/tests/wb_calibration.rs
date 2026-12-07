@@ -25,19 +25,18 @@
 //!
 //! 阈值定版后，本测试的缺省组合断言即为该定版的回归守卫。
 
-use serde_json::{json, Value};
+mod common;
+use common::call_owner as call;
+use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_render::stats::{image_stats_rgba8, image_stats_rgba8_with_params, WbAnchorParams};
 use yanshi_server::tools::box_downsample;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// 代理图长边上限（须与 `tools_auto.rs` 的 `PROXY_MAX_EDGE` 一致；
 /// 缺省组合钉住 R10 基线会捕获漂移）。
 const PROXY_MAX_EDGE: u32 = 1024;
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_cal_{name}_{}", std::process::id()));
@@ -52,10 +51,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 /// 标定图：金参考（有金 WB + 基线锚点表钉住）或回测触点（只打印）。
 struct CalImage {

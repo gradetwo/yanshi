@@ -5,12 +5,11 @@
 //! **只做一条路会有一边用不了** ✗ ⇒ 两条都要 ✓，且都汇进**同一个内核方法** ✓
 //!（`Workspace::import_asset` ✓）⇒ 校验、目录、覆盖语义**只有一份** ✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_asset_{}_{}", name, std::process::id()));

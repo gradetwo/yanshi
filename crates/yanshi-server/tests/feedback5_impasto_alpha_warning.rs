@@ -9,8 +9,10 @@
 //! 断言红；起伏案若画出来的 alpha 其实恒定，警告就会出现、断言红。
 //! 即每条断言的输入都真的制造了它要检查的情况。
 
+mod common;
+use common::call_owner as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是小 tmpfs，夹具留着会写满）。
 struct Cleanup(std::path::PathBuf);
@@ -20,9 +22,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_root(tag: &str) -> (std::path::PathBuf, Cleanup) {
     let path = std::env::temp_dir().join(format!("yanshi_f5imp_{}_{}", tag, std::process::id()));
@@ -48,10 +47,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 /// 一道横向满幅油彩笔（探针 P3 同款：`oil-01-paint`、压感恒定、色值轮换）。
 fn row_stroke(

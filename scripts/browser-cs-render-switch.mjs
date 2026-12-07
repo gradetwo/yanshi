@@ -27,6 +27,7 @@ __judgeTimeout.unref();
 //!
 //! **∴ 用法 ✗**：`node scripts/browser-cs-render-switch.mjs [--keep]`
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,7 +50,6 @@ for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(__signal, () => { __cleanupTemp(); process.exit(1); });
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const binary = ["target/debug/yanshi-serve", "target/release/yanshi-serve"]
   .map((path) => { try { return { path, m: statSync(path).mtimeMs }; } catch { return null; } })
   .filter(Boolean).sort((a, b) => b.m - a.m).map((e) => e.path)[0];

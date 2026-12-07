@@ -16,10 +16,8 @@
 //   **⇒ ⇒ ⇒ 所以**它登记在 `scripts/criteria-known-red.txt`** ✓（理由：「示例不可静态满足」）
 //   **⇒ ⇒ ⇒ ⇒ 若要根治**：把这类工具列成**显式例外表**（每条带理由），而不是整条判据永久红 ✓
 //     ⇒ 而**那需要**把例外表做成数据（现在是人读注释）⇒ 属后续工作 ✓
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-example-acceptance.mjs <server-base>"); process.exit(2); }
 // **`doc_id` 必须每次唯一** ✗ —— 原先写死 `"ea1"` ⇒ **第一次跑会新建它 ✓**，

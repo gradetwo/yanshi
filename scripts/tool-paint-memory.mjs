@@ -18,10 +18,8 @@
 //   PAINT_CPU_MS_PER_STROKE=… 超过则红（不设则只报告 ✓）
 // **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
 // ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
@@ -162,7 +160,6 @@ const keep = (chunk) => {
 child.stdout.on("data", keep);
 child.stderr.on("data", keep);
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sample = () => {
   const status = readFileSync("/proc/" + child.pid + "/status", "utf8");
   const rssKb = Number((status.match(/^VmRSS:\s+(\d+) kB/m) || [])[1] || 0);

@@ -17,17 +17,16 @@
 //! **变异**：把真零墨改回 `ok:true` ⇒ ③ 红（该拒绝的成了成功）；把兜底提示删掉 ⇒
 //! ② 红（诊断事实丢了）；把透明笔也兜底 ⇒ ③ 红（不该落墨的落了墨）。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 fn workspace() -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_zero_ink", "human:1", "session:test")
@@ -35,9 +34,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 fn detail_of(body: &Value) -> String {
     body.get("context")

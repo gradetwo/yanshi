@@ -8,17 +8,13 @@
 //! 本文件的断言刻意都落在**用户看得见的效果**上 ✓，而不是内部字段：
 //! 转换**不改变画面** ✓、曲线**真的画在曲线上** ✓、反转**不改变曲线形状** ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_pathobj", "human:1", "session:test")

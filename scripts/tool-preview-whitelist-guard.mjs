@@ -11,10 +11,8 @@
 // **变异** ✗：把"可见性"塞进白名单 ⇒ ② 必红 ✓；把白名单**取消** ⇒ ① 仍需成立（不红，但**性能**判据会红 ✓）。
 // **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
 // ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync } from "node:fs";
 // **★★★ 契约不匹配 ⇒ **回退到仓库里的 fixture** ✗ ★★★**（**第 771 轮修；**CI 实测 ✓）
 //   **∴ 症状 ✗**（**CI ✓）★**：

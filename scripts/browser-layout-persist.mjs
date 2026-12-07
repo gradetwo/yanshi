@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // criterion-target: client ## 运行器据此注入 render=client（测本地内核）
 // **★ 总超时守卫 ✗ ★**：浏览器/CDP 起不来时报「自己跑不了」并退 3（与产品失败区分）；`unref()` ⇒ 跑完不被它拖住。
+import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
 console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
 process.exit(3);
@@ -25,7 +26,6 @@ const url = process.argv[2];
 if (!url) { console.error("用法: node scripts/browser-layout-persist.mjs <viewer-url>"); process.exit(2);}
 const rawPort = process.env.CDP_PORT || process.argv[3] || "";
 const port = /^\d+$/.test(rawPort)? rawPort: "9222";
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let targets;
 try {

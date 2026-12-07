@@ -6,12 +6,11 @@
 //! 更新整组换新参数，响应点名 revived；复活与更新同属一个 changeset、
 //! 可整体撤销回墓碑态。
 
+mod common;
+use common::{workspace};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
 fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc, "human:1", "session:test")

@@ -4,10 +4,8 @@
 // 若成功 ⇒ 报告关于"无法在 MCP 内自愈"的结论需要修正 ✓；若失败 ⇒ 坐实缺口 ✓。
 // **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
 // ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-self-heal.mjs <base-url>"); process.exit(2); }
 const call = async (doc, token, tool, args) => {

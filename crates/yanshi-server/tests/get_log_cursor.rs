@@ -6,16 +6,12 @@
 //! **⇒ 恒等式**（不是单点 ✓）：**`next_since` = 本页 `seq` 的最大值，与 `order` 无关** ✓
 //!   —— "我已经看到哪了"只取决于**最大的那个序号** ✓。
 //! **变异**：改回 `atoms.last()` ⇒ `order: newest` 那条红 ✓（游标会比本页最大值小 ✓）。
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_gl", "human:1", "session:test")

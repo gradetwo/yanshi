@@ -10,17 +10,13 @@
 //! 反向之后**渲染结果会变** ✓，而且"深淡两端会互换" ✓ —— 这条断言比"点序反了"强得多 ✓
 //!（点序反了是**实现** ✓，深浅互换才是**用户看得见的效果** ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_path", "human:1", "session:test")

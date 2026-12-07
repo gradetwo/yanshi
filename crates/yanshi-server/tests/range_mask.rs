@@ -6,13 +6,12 @@
 //! 同图层中位于其下方的内容，独立调整层是空操作。
 //! 断言一律用关系量（选区内外均值之差、单调性、零原子），不断单点像素数。
 
+mod common;
+use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
@@ -41,10 +40,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 fn full_bbox(width: u32, height: u32) -> Bbox {
     Bbox::new(0.0, 0.0, width as f64, height as f64)

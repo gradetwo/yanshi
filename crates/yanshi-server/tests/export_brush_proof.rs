@@ -27,8 +27,10 @@
 //! ③ `restyle` 重建旧字段清单 ⇒ ④ 红；④ 共享重放改回 `brush_params=None` ⇒ ①②③④ 全红；
 //! ⑤ 导出只认净荷顶层 `source`（不认 `data` 下）⇒ ④ 红（新绿判 `no_source`）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -38,9 +40,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 /// 返回工作区、根目录与文档 id（**每条测试的文档 id 都不同** ✓ ——

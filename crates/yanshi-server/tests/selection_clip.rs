@@ -34,9 +34,11 @@
 //! 测试判据刻意**不依赖具体颜色** ✓：只比较"绘制前后哪些像素被改动" ✓，
 //! 并检查这些像素是否落在选区内 ✓（颜色数值随色彩管理变化，改动位置不会 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 fn workspace() -> Workspace {
     // **内置笔刷资产** ✓：本文件的裁剪断言要用 `2B_pencil` 落笔 ⇒ 得指向仓库 `assets/`
@@ -45,9 +47,6 @@ fn workspace() -> Workspace {
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_clip", "human:1", "session:test")

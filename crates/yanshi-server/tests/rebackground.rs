@@ -6,9 +6,11 @@
 //! ③ 冷重开后底色仍在（新进程级工作区 + 全量日志重放，不是内存状态 ✗）；
 //! ④ 原子重放与撤销往返一致（重放得新底色、撤销回旧底色、恢复又回新底色 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
 use yanshi_core::fold::fold_atoms;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（纹理背景测试同款 ✓；`/tmp` 是 tmpfs，夹具留着会写满 ✗）。
 struct Cleanup(std::path::PathBuf);
@@ -18,9 +20,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_rebg_{}_{}", name, std::process::id()));

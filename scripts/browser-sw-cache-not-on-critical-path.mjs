@@ -34,6 +34,7 @@
 //   把 `open`/`put` 挪出响应路径后转绿 ✓（修复前的红 = 现成的变异证据 ✓ 不必再造）。
 //
 // 用法：node scripts/browser-sw-cache-not-on-critical-path.mjs <viewer-url> [base] [token] [cdpPort]
+import { sleep } from "./lib/criteria-harness.mjs";
 const guard = setTimeout(() => {
   console.error("❌ 判据自身超时（连不上 CDP／浏览器没起来 ⇒ 不是产品问题）⇒ 退出码 3");
   process.exit(3);
@@ -58,7 +59,6 @@ const premise = (ok, label, detail) => {
   if (!ok && !voided) voided = label;
   return ok;
 };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
   const version = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json()).catch(() => null);

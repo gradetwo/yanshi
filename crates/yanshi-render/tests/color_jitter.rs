@@ -9,37 +9,15 @@
 //! ② 打开之后同一笔里的颜色**确实更花** ✓（不然等于没做 ✓）；③ 颜色**在目标色附近游走** ✓、
 //! **整体不跑偏** ✓（不然就是"换了颜色" ✗，不是"破色" ✓）。
 
+mod common;
+use common::{layer};
 use serde_json::json;
 use yanshi_core::{
-    DocumentState, Layer, LayerType, MemoryBlobStore, Object, ObjectType, Transform,
+    DocumentState, MemoryBlobStore, Object, ObjectType, Transform,
 };
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::TileGrid;
 
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 /// 画一条**宽笔**的横线 ✓，返回渲染结果 ✓。`jitter` 为 `None` 表示**根本不写这个键** ✓。
 fn render_stroke(jitter: Option<f64>) -> Vec<u8> {

@@ -10,12 +10,11 @@
 //!    （他的 `test1` 红褐竖痕就是采到了洞边缘的过渡色 ✓）；
 //! ④ 响应必须**回显** `source_gap_px`（传了纹理却不说它生效 = 撒谎 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_fill_texture", "human:1", "session:test")

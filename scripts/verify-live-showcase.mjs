@@ -27,6 +27,7 @@
 //   ⇒ **∴ 每张图最多试 5 次、间隔 3 秒** ✓；**全部尝试都连不上**才退 3（网络问题）✓。
 //
 // **用法**：node scripts/verify-live-showcase.mjs [origin]      （缺省 https://yanshi-online.wangda.today）
+import { sleep } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync } from "node:fs";
 
 const origin = (process.argv[2] || "https://yanshi-online.wangda.today").replace(/\/+$/, "");
@@ -45,7 +46,6 @@ if (!NAMES.length) {
 const isPng = (bytes) =>
   bytes.length > 8 &&
   bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const failures = [];
 for (const name of NAMES) {

@@ -35,12 +35,11 @@
 //! （`tests/render_parity.rs` 的服务端/内核 bit-exact ✓、`yanshi-render` 里
 //! `bitmap_cache.rs` 的"冷缓存 vs 热缓存逐字节相同" ✓）—— 缓存只搬字节、不改字节 ✓。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **★ 临时目录的**守卫**✗ ★**（**第 529 轮 ✓）
 ///

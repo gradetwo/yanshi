@@ -29,10 +29,8 @@
 //   抹匀的暗化是共享 Rust 渲染器 `render.rs:1260` 的事，本地只负责把 `deposit` 写进原子 ✓）。
 //
 // 退出码：0 = 全绿｜1 = 断言红｜3 = 判据前提不成立（自身出错／环境缺失，不是产品问题）
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
 
 const { makeIndexedDB } = await import(

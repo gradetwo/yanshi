@@ -11,16 +11,12 @@
 //! 例外是 `locked` / `visible` 这两个**管理性属性** ✓（否则永远解不开锁 ✓）；
 //! **图层自己的**改名/可见性/不透明度/顺序**不受**图层锁影响 ✓（锁的是内容 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_lock", "human:1", "session:test")

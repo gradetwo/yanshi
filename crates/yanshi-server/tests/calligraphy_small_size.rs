@@ -17,8 +17,10 @@
 //!
 //! **变异**：撤掉守卫（`hardness_new > 0.0 &&` 删掉）⇒ size 1–3 的格红。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（照 `tests/brush_stroke.rs` 的 `temp_dir`/`Cleanup` 写法）。
 struct Cleanup(std::path::PathBuf);
@@ -28,9 +30,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_callig_{}_{}", name, std::process::id()));

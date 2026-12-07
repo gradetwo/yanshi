@@ -11,9 +11,11 @@
 //!   与返回值的 `warnings: render_warnings` 去掉；
 //! * 或把 `PreviewInfo::to_json` 里新加的 `"warnings"` 键去掉。
 
-use serde_json::{json, Value};
+mod common;
+use common::call_owner as call;
+use serde_json::json;
 use yanshi_server::archive::{read_tar, write_tar};
-use yanshi_server::{DocumentSettings, PreviewInfo, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, PreviewInfo, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -23,9 +25,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -52,10 +51,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 #[test]
 fn document_preview_reports_patches_it_could_not_draw() {

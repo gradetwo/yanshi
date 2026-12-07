@@ -7,9 +7,11 @@
 //! 也接受 `{x,y,pressure}` 对象 ✓）⇒ **缺的是把它写出来** ✗，不是能力 ✗。
 //! 本测试把它**钉在代码里** ✓：以后谁把压力弄丢，这里会红 ✓。
 
+mod common;
+use common::{layer};
 use serde_json::json;
 use yanshi_core::{
-    DocumentState, Layer, LayerType, MemoryBlobStore, Object, ObjectType, Transform,
+    DocumentState, MemoryBlobStore, Object, ObjectType, Transform,
 };
 use yanshi_render::brush::StrokeGeometry;
 use yanshi_render::render::Renderer;
@@ -43,30 +45,6 @@ fn stroke_object(points: serde_json::Value, size: f64) -> Object {
     }
 }
 
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 fn render_with(object: Object) -> Vec<u8> {
     let store = MemoryBlobStore::new();

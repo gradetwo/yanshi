@@ -9,12 +9,11 @@
 //!    `preview_size_effective === 256`，且 `warnings` 里有一条**点名三档与替代工具** ✓；
 //! ② 要 128 ⇒ **不许**出现 `preview_size_capped`（夹了才说 ✓，没夹就别啰嗦 ✓）。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_preview_cap", "human:1", "session:test")
@@ -22,9 +21,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 #[test]
 fn asking_for_a_huge_preview_says_what_you_actually_got() {

@@ -6,8 +6,10 @@
 //! 而 `summary_json` 直接数 `state.objects.len()` ✗ ⇒ 把墓碑也算了进去 ✓。
 //! 同一个界面里两个数不一致 ✓，用户会以为数据坏了 ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 821 轮；`/tmp` 是 1.9 GB tmpfs ✓）
 /// **⇒ 守卫绑 `root`（已经 `push` 过子目录 ✓）**，绑的是**子目录**而不是 `/tmp` 本身 ✓。
@@ -19,13 +21,7 @@ impl Drop for Cleanup {
     }
 }
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_summary", "human:1", "session:test")

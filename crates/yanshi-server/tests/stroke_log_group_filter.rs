@@ -6,16 +6,12 @@
 //! **⇒ 判据**：两组笔（`group_id` 不同）⇒ 按其中一组筛，**只返回那一组** ✓；
 //!   不传 `group_id` ⇒ 两组都在 ✓（缺省行为不变 ✓）。
 //! **变异**：去掉那段 `if group_filter … { continue; }` ⇒ 第一条红（两组都回来）✓。
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_group", "human:1", "session:test")

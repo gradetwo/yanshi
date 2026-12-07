@@ -6,12 +6,11 @@
 //! **判据断结构量**：三角形 `(0,0)-(40,0)-(20,40)` ⇒ 鞋带面积 = `0.5 × 40 × 40 = 800` ✓，
 //! 且 `area_exact: true` ✓；顶点不足 3 个 ⇒ 仍报 `(0.0, false)`（**说"算不出来"**，不是假装 0 ✓）。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_poly_area", "human:1", "session:test")
@@ -19,9 +18,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 fn area_of(ctx: &mut ToolContext<'_>, selection_id: &str) -> (f64, bool) {
     let listed = call(ctx, "list_selections", &json!({}));

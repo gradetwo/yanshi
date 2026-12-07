@@ -6,16 +6,12 @@
 //! ④ mode=reset 在不存在时就是新建（不谎报 reset）；⑤ 非法 mode 报错且报出合法取值；
 //! ⑥ reset 遵循与 delete_document 相同的权限闸（editor 不能跨文档删）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace, session_doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, session_doc, "human:1", "session:test")

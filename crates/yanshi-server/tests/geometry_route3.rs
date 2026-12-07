@@ -4,12 +4,11 @@
 //! 另测显式拒绝（非 90° 旋转、非均匀缩放未开 flag、越界 crop、
 //! anchor 误用于 crop）与每操作撤销往返（`revert` 后尺寸与变换复原）。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_geometry_route3", "human:1", "session:test")
@@ -17,9 +16,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 fn ok(value: &Value, what: &str) -> Value {
     assert_eq!(

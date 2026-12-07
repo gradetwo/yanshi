@@ -4,19 +4,18 @@
 //! `loaded_documents()` 实测读出后反推预算值，不对原子数做
 //! 脆弱假设。env 是进程全局——本文件全部用例由一把 Mutex
 //! 串行化，并在结束时清掉 env。
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use yanshi_server::{
-    DocumentSettings, LoadedDocumentInfo, NewDocument, Profile, ToolContext, ToolRegistry,
+    DocumentSettings, LoadedDocumentInfo, NewDocument, ToolContext,
     Workspace,
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 /// **⇒ 为什么** ✗：`/tmp` 是 **1.9 GB tmpfs** ✓ ⇒ 漏删会把 `bash` 都撑死 ✗

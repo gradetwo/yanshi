@@ -25,29 +25,15 @@
 
 // **前提失败必须 exit(3)**（第 1084 轮）：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 1 ✗
 // ⇒ 按 336 轮那条：条件不满足应 exit(3)（不可判），不是 exit(1)（产品失败）
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard, sleep, findServeBinary } from "./lib/criteria-harness.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, existsSync, statSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trackTemp } from "./lib/temp-dirs.mjs";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const pick = () => {
-  const c = [];
-  for (const root of [process.env.CARGO_TARGET_DIR, "target"].filter(Boolean)) {
-    for (const k of ["release", "debug"]) {
-      const p = join(root, k, "yanshi-serve");
-      if (existsSync(p)) c.push(p);
-    }
-  }
-  c.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-  return c[0];
-};
-const BIN = pick();
+const BIN = findServeBinary();
 // **★ 打印选中的二进制 ✗ ★**（第 228 轮 ✓；**∴ 我踩过**旧二进制静默顶替** ✓）
 //   **∴ 为什么 ✗**：**第 173 轮实测**：**旧的 `target/release` **静默顶替**了新构建** ✗
 //     ⇒ **∴ 于是**：**判据**跑在旧代码上** ⇒ **∴ 修了也**不转绿** ✓**** ✓✓

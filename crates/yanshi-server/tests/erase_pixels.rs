@@ -8,17 +8,13 @@
 //! 修法：擦除归类为 `Retouch` 且 `retouch_type = "erase"`（折叠层补齐 ✓，因为查看器经
 //! `/api/atoms` 直提原子 ✓），渲染层按覆盖度扣除 alpha ✓（与画笔共用同一套衰减数学 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_erase", "human:1", "session:test")

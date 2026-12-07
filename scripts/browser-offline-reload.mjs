@@ -5,6 +5,7 @@
 //   （实测：CI 的判据分片被这种判据**拖到跑不完** ✗ ⇒ 我这边十几轮拿不到判定 ✓）。
 //   **∴ 本仓约定**（AGENTS.md）：「判据必须能说**我自己坏了** ✗，用**与产品失败不同的退出码**报出来 ✓（现用 exit(3) ✓）」
 //   ⇒ **∴ 超时就报「无法判断」并退 3** ✓ —— **不冒充产品失败** ✗、**也不永远挂着** ✗ ★
+import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -42,7 +43,6 @@ const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 //（全仓共 8 条这样写 ✓ —— **含"离线"全家** ✓ ⇒ 影响 A⑥ 的证据 ✓。）
 const port = process.env.CDP_PORT || "9333";
 if (!url) { console.error("用法: node scripts/browser-offline-reload.mjs <viewer-url> [cdpPort]"); process.exit(2); }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // **★ 历史：为什么曾经同时用两个 URL ✗ ★**（第 779 轮 ✓，现已被下面的改法取代 ✓）
 //   **∴ 当时** ✗：落笔用 `POST ${服务端 base}/api/tools/brush_stroke` ✓ 而导航用查看器 URL ✓
 //     ⇒ 无静态 PWA 时两者同源、能跑通 ✓ ⇒ 有静态 PWA 时 `/api/tools` 发到静态服务 ⇒ 明文 404 ✗

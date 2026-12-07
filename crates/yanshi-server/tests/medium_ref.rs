@@ -5,17 +5,13 @@
 //! 需要宿主侧的 WASM 运行时 ✓，属后续切片 ✓；但"旧文档渲染不被升级改写"这条不变量
 //! 必须**从第一天起**就成立 ✓，否则日后无法保证历史可复现 ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_medium", "human:1", "session:test")

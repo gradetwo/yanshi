@@ -3,17 +3,13 @@
 //! 硬性要求：**没有 `appearance` 时渲染与接线前逐字节一致** ✓ ——
 //! 这是本次接线的回归底线（本会话多次因"新路径与旧路径语义不同"踩坑 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_brush", "human:1", "session:test")

@@ -10,17 +10,13 @@
 //! 而局部区域的渲染**不会**更新缩略图 ✓ ⇒ 旧的那份**必须留着** ✓（否则缩略图会 404 ✗）。
 //! 所以正确的不变量是：**CAS 里的预览数不随渲染次数增长** ✓（被级数封顶 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_pv", "human:1", "session:test")

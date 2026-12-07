@@ -20,36 +20,14 @@
 //! **∴ 借鉴对应 ✗**：**Krita 的**LoD／分块**与 **GIMP 的**tile 化**都表明 ✗**
 //!   **并发粒度**不是**越细越好**✗（**∴ 内存带宽**是**共同约束 ✓）** ✓✓
 
+mod common;
+use common::{layer};
 use serde_json::json;
 use yanshi_core::blob::MemoryBlobStore;
-use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
+use yanshi_core::state::{DocumentState, Object, ObjectType, Transform};
 use yanshi_render::render::DEFAULT_BAND_CAP;
 use yanshi_render::{Renderer, TileGrid};
 
-fn layer(id: &str, z: i64) -> Layer {
-    Layer {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        layer_type: LayerType::Raster,
-        parent_id: None,
-        z_index: z,
-        blend_mode: "normal".to_owned(),
-        opacity: 1.0,
-        visible: true,
-        locked: false,
-        alpha_lock: false,
-        clipping_mask: false,
-        mask_id: None,
-        transform: Transform::IDENTITY,
-        medium: None,
-        style: None,
-        metadata: serde_json::Value::Null,
-        blobs: Vec::new(),
-        created_by: "a1".to_owned(),
-        updated_by: None,
-        deleted_by: None,
-    }
-}
 
 fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
     Object {

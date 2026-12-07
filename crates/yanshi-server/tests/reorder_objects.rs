@@ -5,18 +5,14 @@
 //! `brightness_contrast{brightness:0.1}`）——两者不交换（先反色再提亮
 //! 与先提亮再反色差两倍提亮量），是 R9 像素判据的最小对子。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::{json, Value};
 use yanshi_core::{AtomKind, Bbox};
 use yanshi_render::dirty::plan_dirty;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc, "human:1", "session:test")

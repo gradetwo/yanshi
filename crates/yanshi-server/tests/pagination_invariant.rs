@@ -9,16 +9,12 @@
 //!   **⚠ 我第一版写的是「truncated ⇔ 有 next_since」，被 `limit=5` 反例否掉了** ✓
 //!   （`next_since` 是**续读游标，总是给** ✓）⇒ 记录在此，别再写回去 ✓。
 //! **变异**：改回 `truncated: total > limit` ⇒ `limit: 0` 那条红 ✓。
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_pg", "human:1", "session:test")

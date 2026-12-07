@@ -15,10 +15,8 @@
 //
 // **变异**：任一表项算错 / 并行带改累加顺序 ⇒ 误差界或逐位对照红；删 `fs_timings`
 // ⇒ 本脚本红。**前提失败必须 exit(3)**：拿不到 token/建不了层 ⇒ 不可判，不是产品失败。
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-frequency-separation-timing.mjs <base-url>"); process.exit(2); }
 const doc = "fst_" + Date.now().toString(36);

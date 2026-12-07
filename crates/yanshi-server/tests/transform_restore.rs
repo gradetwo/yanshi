@@ -6,17 +6,13 @@
 //! ② **撤销 tombstone 能让对象复活** ✓（对象数 1 → 0 → 1 ✓）。
 //! 两件事都成立 ⇒ 这两个工具**不需要任何新机制** ✓，只需把既有能力包成清晰的入口 ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, ToolRegistry, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_tr", "human:1", "session:test")

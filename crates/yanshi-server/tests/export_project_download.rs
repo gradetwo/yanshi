@@ -17,9 +17,11 @@
 //! `store.put(&tar)` 换成 `store.put(&tar[..tar.len() - 1])`（或 `b"not a tar"` ✓）
 //! ⇒ "CAS 字节 = 磁盘字节" 与 `read_tar` 两条**当场红** ✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
 use yanshi_server::{
-    archive, DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace,
+    archive, DocumentSettings, NewDocument, ToolContext, Workspace,
 };
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
@@ -30,9 +32,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 造一个干净的临时目录（它先删同名目录 ⇒ 一个测试里只调一次）。
 fn temp_dir(name: &str) -> std::path::PathBuf {

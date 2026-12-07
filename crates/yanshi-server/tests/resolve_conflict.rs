@@ -9,17 +9,13 @@
 //! 原子型提交（像素补丁 ✓）**改投正式图层重提交** ✓。本用例用**对象型**提交（`import_image`
 //! + `sampling: true` ✓，§12.3 认这种 ✓）⇒ 能对"移回正式图层"做强断言 ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_rc", "human:1", "session:test")

@@ -9,12 +9,11 @@
 //! 会让回归测试变 flaky）：修前计数跳变已关闭文档数，修后一动不动。
 //! 末尾的重开断言是阳性对照——计数不是死的，0 才不是安慰剂。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
     let mut ctx = ToolContext::new(workspace, "target", "human:1", "session:test");

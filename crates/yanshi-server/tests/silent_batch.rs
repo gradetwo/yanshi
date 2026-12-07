@@ -10,12 +10,11 @@
 //! **D1（期 2 块 4）**：缺省改为静默 ⇒ 不写 `silent` 时子结果**不带**预览 ✓，
 //! 显式 `silent: false` 才恢复每笔带预览 ✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

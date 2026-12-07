@@ -5,18 +5,14 @@
 //! 本轮接入**路线 A 的最小切片**：内置 5×7 ASCII 位图字体（零依赖、无外部字体资产 ✓；
 //! CJK 字体子集属后续项 ✓，设计 1175/1287 行）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_core::{Atom, AtomKind};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_text", "human:1", "session:test")

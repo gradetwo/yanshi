@@ -8,16 +8,12 @@
 //! ① `batch` 带 `message` 画一笔 ⇒ 日志里那条的 `message` **等于**写入值 ✓；
 //! ② 再跑一个**不带** `message` 的批 ⇒ 那条的 `message` 必须是 `null` ✓（不许泄漏 ✓）。
 //! **变异**：让 handler 不读 `message` ⇒ ① 红 ✓；忘记还原 `ctx` ⇒ ② 红 ✓。
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_bmsg", "human:1", "session:test")

@@ -30,13 +30,15 @@
 //! ＝ **183.6s** ✓，比整幅重渲染（122s）还贵 ✗ ⇒ 那是**负优化** ✓。它只用来回答
 //! "给我整幅画布" ✓，而且**只在 `seq == HEAD` 时** ✓（只需读 PNG 头里的尺寸 ✓，不解码 ✗）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use yanshi_core::Bbox;
 use yanshi_render::thumb::ThumbKind;
 use yanshi_server::persist::FileStore;
 use yanshi_server::{
-    DocThumbSize, DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace,
+    DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace,
 };
 
 /// 判据用的文档 id。
@@ -56,9 +58,6 @@ fn file_workspace(root: &Path) -> Workspace {
         .expect("打开落盘工作区")
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn new_document(workspace: &mut Workspace) {
     workspace

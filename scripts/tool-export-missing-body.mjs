@@ -28,10 +28,8 @@
 //   把失败改成成功（照常产包）⇒ ② 臂 `ok` 与"不产包"两条全红。
 //
 // 用法：node scripts/tool-export-missing-body.mjs <base> <doc> <token>
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

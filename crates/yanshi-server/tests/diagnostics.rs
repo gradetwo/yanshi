@@ -6,13 +6,15 @@
 //! 每条断言都能红 ✓（怎么红写在各自的注释里 ✓）；它们都断言**语义**（条目清单 / 计数 /
 //! 真实字节里有没有某个串 ✓），不赌时序 ✓。
 
+mod common;
+use common::call_owner as call;
 use std::io::Read;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
 use yanshi_server::archive::{read_tar, write_tar};
 use yanshi_server::diagnostics::{self, DiagnosticsRequest, Limits, SurfaceFacts};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, Workspace};
 
 /// **碰全局 stderr 环的测试必须串行** ✓：环是**进程级**的 ✓（那正是它能救命的性质 ✓），
 /// 而 cargo 默认并发跑测试 ✓ ⇒ 不串行的话，一个测试的 `clear_logs` 会把另一个的哨兵洗掉 ✗。
@@ -47,9 +49,6 @@ const REQUIRED_ENTRIES: &[&str] = &[
     "privacy.json",
 ];
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_diag_{}_{}", name, std::process::id()));
@@ -72,10 +71,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 fn request(doc: &str, facts: SurfaceFacts) -> DiagnosticsRequest {
     DiagnosticsRequest {

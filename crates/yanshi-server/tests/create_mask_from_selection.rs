@@ -13,12 +13,11 @@
 //! ② 显式 `shape` 仍然优先（不因 ① 而破坏"两者都给时 shape 赢"的语义）；
 //! ③ 两者都不给 ⇒ 报错**同时点名** `shape` 与 `from_selection`（不要只说缺 shape）。
 
+mod common;
+use common::{registry, call_ctx as call};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_mask_from_sel", "human:1", "session:test")
@@ -26,9 +25,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 fn expect_error(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> String {
     let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

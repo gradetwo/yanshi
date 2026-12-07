@@ -10,12 +10,11 @@
 //! **∴ 字体** ✓：**仓库预置 `assets/fonts/Inter.ttf`**（`CARGO_MANIFEST_DIR` 相对路径 ✓，
 //! CI 与本机都有 ✓，不依赖系统字体 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 临时目录守卫（本仓规矩：用了 `temp_dir()` 就必须有 Drop 守卫 ✓，
 /// `check-tests-clean-temp` 会抓——声明 + 调用点绑定缺一不可 ✓）。

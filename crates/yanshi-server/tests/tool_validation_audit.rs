@@ -9,13 +9,11 @@
 //!    防止 `unwrap`/越界之类的崩溃；
 //! 2. **伪 id 表**：对每个接受实体 id 的工具传入不存在的 id，断言返回错误码。
 
+mod common;
+use common::{workspace};
 use serde_json::{json, Value};
-use yanshi_server::DocumentSettings;
 use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
 fn registry() -> ToolRegistry {
     // 全量 profile：审计要覆盖所有已实现工具。

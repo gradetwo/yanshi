@@ -21,12 +21,11 @@
 //!   把挂字段改成读 `MemAvailable` ⇒ ① 的同口径容差红（可用内存与 RSS 量级不同 ✓）；
 //!   删提前停路的挂字段调用 ⇒ ③ 红 ✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn make_workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

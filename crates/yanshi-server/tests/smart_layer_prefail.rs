@@ -11,12 +11,11 @@
 //! **⇒ 变异** ✓：逐个删掉某工具的校验 ⇒ 对应那条 fail-fast 测试红 ✓；
 //!   把 `set_inner_wait_for_render` 的缺省改回 `true` ⇒ ② 的缺省臂红、显式臂仍绿 ✓。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

@@ -6,12 +6,11 @@
 //! 的像素级验收）不在此文件：输入在仓库外，见 `auto_backtest.rs`
 //!（`YANSHI_AUTO_BACKTEST_DIR` 门控）。
 
-use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+mod common;
+use common::call_owner as call;
+use serde_json::json;
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 /// **⇒ 为什么** ✗：`/tmp` 是 **1.9 GB tmpfs** ✓ ⇒ 漏删会把 `bash` 都撑死 ✗
@@ -41,10 +40,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 /// 合成源图（64×48，全不透明）：水平渐变 + 高频竖条纹 + 纯色块
 ///（与 D1 集成测试同图，便于跨工具对照）。

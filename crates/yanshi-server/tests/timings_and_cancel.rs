@@ -11,9 +11,11 @@
 //! **本文件的判据全部是语义断言** ✓ —— 没有一条依赖挂钟阈值 ✓
 //!（"耗时 > 0"是"这一相真的被量到了"的存在性断言 ✓，不是性能门槛 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{
-    DocumentSettings, NewDocument, Profile, Role, ToolContext, ToolRegistry, Workspace,
+    DocumentSettings, NewDocument, Role, ToolContext, Workspace,
 };
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
@@ -24,9 +26,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_timing_{}_{}", name, std::process::id()));

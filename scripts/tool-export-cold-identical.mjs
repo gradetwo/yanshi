@@ -4,6 +4,7 @@
 //  真正的 D08（「不连续瓦片缓存被重复混合，热导出与冷打开灰度不同」）要**重启进程**才验得到。
 //  做法：起服务 → 画 4 笔不连续笔画 → 导出 A → **杀进程** → 用同一 --root 重启 →
 //        打开同一 doc → 导出 B ⇒ A 与 B 的 sha256 必须相同。
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +32,6 @@ const base = `http://127.0.0.1:${PORT}`;
 const DOC = "cold";
 
 const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 16);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function boot() {
   const proc = spawn(bin, ["--root", root, "--doc", DOC, "--width", "300", "--height", "300",

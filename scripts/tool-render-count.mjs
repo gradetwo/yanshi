@@ -25,6 +25,7 @@
 // **∴ 退出码 ✗**：0 通过｜1 产品缺陷（**渲染了多遍 ✓）｜2 用法错
 //   ｜**★ 3 判据自身跑不了**（**如二进制不存在 ✓）★
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -106,7 +107,6 @@ if (!existsSync(binary)) {
   process.exit(3);
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const work = trackTemp(mkdtempSync(join(tmpdir(), "rendercount-")));
 const logPath = join(work, "server.log");
 let child;

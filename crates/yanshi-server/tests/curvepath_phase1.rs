@@ -8,10 +8,12 @@
 //! - stroke_path：引用对象 / 内联 / 多子路径成笔、压感剖面在墨迹宽度上可见、
 //!   五种错误各带明确信息。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_render::path::{PathSeg, Subpath};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -21,9 +23,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 落盘工作区 + 仓库 assets 目录：brush_stroke 要读真 .myb、export_project 要落盘
 /// 原子日志，纯内存工作区两者都做不了（与 brush_stroke.rs / export_project.rs 同款脚手架）。

@@ -4,12 +4,11 @@
 //! 的笔参数必须整笔拒绝、光栅工具落到矢量层必须被守卫拦下、橡皮截断的
 //! 段数与计数必须对得上、SVG 导出必须把原生直出与事后转换分开记账 ✓。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace(doc: &str) -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

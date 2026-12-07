@@ -35,6 +35,7 @@ const __judgeTimeout = setTimeout(() => {
 //   **④ 内核预热 ✗**（`window.yanshiStats.wasm === true` ✓）**；
 //   **⑤ 真鼠标拖拽后画布像素**必须变化 ✗**（**∴ 这是"**画得上**"的定义 ✓）**；
 //   **⑥ 无**服务端渲染**误选 ✗**（**`__pwaLocalOnly` ⇒ **∴ 内核**不得被跳过 ✓）** ✓✓
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 
 // **★ 临时 profile 必须**自己收拾 ✗ ★**（第 64 轮 ✓；**用户那次 /tmp 满 ＋ 一堆 chromium ✓）：
@@ -62,7 +63,6 @@ for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(__signal, () => { __cleanupTemp(); process.exit(1); });
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // **★ base 的优先级 ✗ ★**（第 65 轮 ✓；**CI 的 `criteria shard` 换来的 ✓）：
 //   **∴ 症状 ✗**：**在 CI 的编排里**✗（`run-criteria.sh` ✓）**本判据拿到的是**API 服务 base**✗
 //     ⇒ **∴ 而**它**需要**一个**真正的查看器**✗（**静态 PWA ✓）

@@ -12,17 +12,13 @@
 //! 断言的落点 ✓：**"并入"看 `get_changesets` 的原子数** ✓、**"放弃"看画面回到原样** ✓ ——
 //! 都是用户/调用方**看得见**的量 ✓，不是内部字段 ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_cb", "human:1", "session:test")

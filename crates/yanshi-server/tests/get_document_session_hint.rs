@@ -8,16 +8,12 @@
 //! 注意：本文件**未在本段跑过**（盒子无空闲构建位，见交付包说明首行
 //! “测试待补”）；断言写给总协调在盒子空闲后补跑，不谎称已绿。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace, doc_id: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc_id, "human:1", "session:test")

@@ -8,18 +8,14 @@
 //! 而这恰好也要**同时**做传播 ✓：一旦实例有了精确包围盒 ✓，
 //! master 改动若**不**传播到实例 ✓，实例的旧像素就会留在屏幕上 ✗（精度与传播是一对改动 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind, Bbox};
 use yanshi_render::dirty::{dependents_of, plan_dirty, DirtyKind};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_idirty", "human:1", "session:test")

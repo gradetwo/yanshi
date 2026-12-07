@@ -5,17 +5,13 @@
 //! 往返恒等的口径是**渲染逐像素一致**（不是「不报错」）：读回的
 //! `geometry` 与 `d` 分别重建同一形状，三次渲染两两逐字节相等。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_a1", "human:1", "session:test")

@@ -3,6 +3,7 @@
 //
 // **★ 总超时守卫 ✗ ★**：浏览器/CDP 起不来时本判据会一直等 ⇒ 超时**报「自己跑不了」并退 3**
 //   （与产品失败区分；`unref()` ⇒ 跑完不被它拖住）。
+import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
@@ -31,7 +32,6 @@ __judgeTimeout.unref();
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 if (!url) { console.error("用法: node scripts/browser-pwa-undo.mjs <viewer-url>"); process.exit(2); }
 const port = process.env.CDP_PORT || process.argv[5] || "9333";
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let targets;
 try {

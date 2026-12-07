@@ -8,9 +8,11 @@
 //! layer_id、命中通用子工具参数 size、纯拼写错误 layerr_id）；export 测一
 //! 个存储里在、一个存储里不在的 tile 引用；笔刷测涂抹与非涂抹各一支。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::tools::ALL_TOOLS;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 跑完即删临时目录。
 struct Cleanup(std::path::PathBuf);
@@ -20,9 +22,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 落盘工作区 + 内置资产目录指向仓库里的 `assets/`（要画真笔刷）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {

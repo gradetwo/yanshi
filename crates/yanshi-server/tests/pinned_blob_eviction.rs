@@ -22,12 +22,11 @@
 //! **∴ 变异 ✗**：**删掉** `document.rs` 的 `if self.pinned_blobs.contains(old) { continue; }` ✗**
 //!   ⇒ **∴ `pinned_blob_survives`** 必红 ✗**（**而对照组仍绿 ✓）** ✓✓
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_pin", "human:1", "session:test")

@@ -13,11 +13,13 @@
 //!   （`export_project` 与 `export_png` 各一例），成功时文件留着。
 //! * `verify_package_rejects_a_non_package` —— 非包 / 缺 `atoms.jsonl` 响亮报错。
 
+mod common;
+use common::call_owner as call;
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use yanshi_server::archive::{read_tar, write_tar, TarEntry};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **跑完即删临时目录** ✓（`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -27,9 +29,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 造一个**干净的**临时目录 ✓ —— **它会先把同名目录删掉** ✗ ⇒ 一个测试里**只能调一次** ✓。
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -54,10 +53,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 /// 导一张 64×64 的纯色 raw 位图（≥64 ⇒ 建 tile 索引 ⇒ 原子里有 `payload.tiles`）。
 fn import_raw(

@@ -7,12 +7,11 @@
 //! 另有一条 `preview` 隔离判据：`brush_stroke` 的 `preview: false`
 //! 只写 `ctx` 不读回执，不隔离就会漏给下一个带预览回执的子调用。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **跑完即删临时目录**（`brush_stroke.rs` 同款）。
 struct Cleanup(std::path::PathBuf);

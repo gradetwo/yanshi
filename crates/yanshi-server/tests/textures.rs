@@ -8,8 +8,10 @@
 //! **本测试不联网** ✓ —— 它只往缓存目录里摆文件 ✓，然后断言"列得对不对" ✓。
 //! **联网那一段是脚本的事** ✓，不该让单元测试去依赖网络 ✗（否则它会随机变红 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -19,9 +21,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 干净的临时目录 ✓（**会先删同名目录** ✗ ⇒ 一个测试里只调一次 ✓）。
 fn temp_dir(name: &str) -> std::path::PathBuf {

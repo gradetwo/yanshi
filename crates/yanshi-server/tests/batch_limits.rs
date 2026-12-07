@@ -10,12 +10,11 @@
 //!
 //! **⇒ 变异** ✓：把 `BATCH_MAX_CALLS` 改大 ⇒ ① 红；把 `BATCH_SEGMENT_CALLS` 改成 50 ⇒ ② 红。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

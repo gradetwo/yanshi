@@ -14,8 +14,10 @@
 //! - 结构可见：导出图与参考图的亮度相关 > 0.4（ sanity 项，只防空白／颜色全错，
 //!   不作竖条纹的判据——旧逻辑颜色也采对，故相关系数本身不判竖条纹）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 本测试落盘文件的清理器：Drop 时删文件。
 /// 注意：测试写的是共享 /tmp 里的单个文件，不是私有临时目录，
@@ -28,9 +30,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn fresh_workspace(doc_w: u32, doc_h: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

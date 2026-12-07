@@ -19,6 +19,7 @@
 //
 // **∴ 退出码 ✗**：0 通过｜1 产品缺陷｜2 用法错｜**3 判据自身跑不了**（**AGENTS.md ✓）
 
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -145,7 +146,6 @@ if (has("--self-test")) {
 }
 
 // ───────────────────── 实测 ─────────────────────
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let base = opt("--base", null);
 let child = null;
 let work = null;

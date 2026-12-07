@@ -14,10 +14,12 @@
 //! **为什么单独一个文件** ✓：体积专题的取舍（省什么、绝不省什么 ✓）是**一组**判据 ✓，
 //! 分散进别的测试会看不出它们是**同一条约束的四个面** ✗。
 
+mod common;
+use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_core::{Bbox, BlobHash};
 use yanshi_server::archive::{read_tar, write_tar, TarEntry};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **缺省导出的体积上界** ✓ —— 站在"日志只有几十 KB"这一边 ✓。
 ///
@@ -35,9 +37,6 @@ impl Drop for Cleanup {
 
 const SMALL_PACKAGE_BOUND: usize = 256 * 1024;
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_small_{}_{}", name, std::process::id()));
@@ -61,10 +60,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
-    registry().call(&mut ctx, tool, &args)
-}
 
 /// 画一条**可重放**的笔触 ✓（`2B_pencil` 的 `smudge = 0` ⇒ 不读画布 ✓）。
 fn pencil_stroke(

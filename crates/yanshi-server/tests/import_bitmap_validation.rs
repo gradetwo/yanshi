@@ -5,8 +5,10 @@
 //! 修后：白名单 {blob_hash, size, mime_type, width, height} 之外的键 ⇒ 拒绝；
 //! 缺 blob_hash 或为空 ⇒ 拒绝；put_blob → import_image 的正确流程不受影响 ✓。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 /// **跑完即删** ✓（put_blob 要持久化存储 ⇒ 内存工作区写不了 blob，必须用文件工作区）。
 struct Cleanup(std::path::PathBuf);
@@ -23,9 +25,6 @@ fn workspace(root: &std::path::Path) -> Workspace {
         .with_assets_dir(Some(assets))
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_import_val", "human:1", "session:test")
@@ -33,9 +32,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 fn detail_of(body: &Value) -> String {
     body.get("context")

@@ -10,8 +10,10 @@
 //!
 //! **两条一起才有意义**：只断「外侧有墨」的话，"invert 被完全忽略"也能过 ✗。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 fn workspace() -> Workspace {
     // **内置笔刷资产**：与 `tests/selection_clip.rs` 同口径（否则「共 0 支」⇒ reference_not_found）。
@@ -19,9 +21,6 @@ fn workspace() -> Workspace {
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_invert_clip", "human:1", "session:test")
@@ -29,9 +28,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 #[test]
 fn an_inverted_selection_clips_the_inside_out_not_everything() {

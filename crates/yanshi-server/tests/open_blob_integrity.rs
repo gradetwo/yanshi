@@ -8,17 +8,16 @@
 //! ② 把它从存储里**删掉**再打开 ⇒ `missing == 1` 且 `missing_sample` 里有那个哈希 ✓；
 //! ③ **打开本身仍然成功**（`opened: true`）✓ —— 只报不修，不许因为缺件就打不开 ✓。
 
+mod common;
+use common::call_ctx as call;
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 fn workspace() -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_integrity", "human:1", "session:test")
@@ -26,9 +25,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-fn call(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-    registry().call(ctx, name, args)
-}
 
 fn mask_bytes() -> Vec<u8> {
     vec![255u8; 16 * 16 * 4]

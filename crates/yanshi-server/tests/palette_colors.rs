@@ -4,8 +4,10 @@
 //! 与工作区缓存里的（用户导入的 ✓）；**解析器要宽容但绝不骗人** ✗ ——
 //! 认不出的行跳过 ✓，可整份都认不出时必须**明确报错** ✓（而不是回一个空表让人以为"这个板是空的" ✗）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -15,9 +17,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_palette_{}_{}", name, std::process::id()));

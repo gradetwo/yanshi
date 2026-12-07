@@ -11,16 +11,12 @@
 //!   逐条提交的话第三条失败时前两条已经进日志 ✗，那不是打包而是半途而废 ✗；
 //! * **丢弃不删 blob** ✓（§899：Stash 的 blob 归历史级保留、不被 GC ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_st", "human:1", "session:test")

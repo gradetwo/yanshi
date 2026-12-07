@@ -6,6 +6,8 @@
 //!   j put_blob 通道 hash = 内容寻址 hash（与 store 直存一致）。
 #![cfg(feature = "raw")]
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use yanshi_core::Bbox;
@@ -20,9 +22,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn temp_dir(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_raw2_{}_{}", name, std::process::id()));

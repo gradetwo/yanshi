@@ -10,12 +10,11 @@
 //!    于是**静默回落到缺省**（`since_seq:-1` ⇒ 当成 0 ⇒ 返回全量 ✓）——
 //!    本仓把它列为静默降级形态 4（非法输入看起来正常 ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_cursor", "human:1", "session:test")

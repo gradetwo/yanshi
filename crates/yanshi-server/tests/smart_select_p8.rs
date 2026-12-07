@@ -12,12 +12,11 @@
 //!   ⇒ ① 红（0.1165 ≠ 0.1456）；删 `chain_step_delta_e` 字段 ⇒ ② 红
 //!   （字段缺失）；把 `WAND_CHAIN_STEP_RATIO` 改成 0.25 ⇒ ② 红。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

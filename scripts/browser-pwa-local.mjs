@@ -24,6 +24,7 @@ const __judgeTimeout = setTimeout(() => {
 //   **④ 快照缺失的 `render_region` ⇒ `needs_render` ✓**（**∴ 不拿旧图冒充 ✓**）。
 //
 // **变异** ✗：**把 `api-local.js` 的 501 分支去掉 ⇒ ③ 必红 ✓**（**与 node 行为级判据同源 ✓**）。
+import { sleep } from "./lib/criteria-harness.mjs";
 import { createServer } from "node:http";
 
 // **★ 临时 profile 必须**自己收拾 ✗ ★**（第 64 轮 ✓；**用户那次 /tmp 满 ＋ 一堆 chromium ✓）：
@@ -56,7 +57,6 @@ import { extname, join, normalize } from "node:path";
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
   ".wasm": "application/wasm", ".json": "application/json",
   ".webmanifest": "application/manifest+json", ".css": "text/css", ".svg": "image/svg+xml" };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // **① 静态服务器 ✓**（**root ＝ `web/` ✓**；**`file://` 下 module import 会被 CORS 拒 ✗ ⇒ 必须 http ✓**）
 const server = createServer(async (req, res) => {

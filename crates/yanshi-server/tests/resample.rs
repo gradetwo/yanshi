@@ -8,16 +8,12 @@
 //! 算法本身（最近邻 / 双线性 / 中心对齐 / 坏输入）由内核的单元测试覆盖 ✓；
 //! **本文件只验管道** ✓：blob 先落库 ✓、描述符保留 ✓、来源记录 ✓、参数校验 ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_rs", "human:1", "session:test")

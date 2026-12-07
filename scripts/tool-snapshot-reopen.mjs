@@ -16,6 +16,7 @@
 // **∴ 能红 ✓**：把 `service.rs` 的打开路径改回「快照 ＋ 尾巴」⇒ ②③ 立刻红 ✓（本机修前实测就是这个形态 ✓）。
 //
 // 用法：node scripts/tool-snapshot-reopen.mjs [--atoms 1100] [--keep]
+import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +36,6 @@ const BIN = process.env.YANSHI_SERVE_BIN || "target/debug/yanshi-serve";
 const PORT = 8600 + (process.pid % 300);
 const root = trackTemp(mkdtempSync(join(tmpdir(), "yanshi-snapshot-reopen-")));
 const DOC = "coldopen";
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const startServer = async () => {
   const child = spawn(BIN, ["--bind", `127.0.0.1:${PORT}`, "--root", root, "--doc", "boot",

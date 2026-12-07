@@ -5,17 +5,13 @@
 //! **Stroke** ✗ —— 填充对象于是被当作"没有 points 的笔触"解析，什么都不画 ✓。
 //! 修法：工具层把 `{color, region}` 规范化为矩形形状（`bbox`）并显式声明 `type: "shape"` ✓。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_fill", "human:1", "session:test")

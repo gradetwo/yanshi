@@ -12,12 +12,11 @@
 //! 迟早与真笔触漂移 ✓ ⇒ 判据①就是**同一支笔刷经两条路**必须给出同一支笔的样子 ✓
 //! （实现上两者共用 `paint_brush` ✓）。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 内存工作区 + **仓库里的 `assets/`** ✓（预览要真读 `.myb` ✓，不造假 ✓）。
 fn workspace() -> Workspace {

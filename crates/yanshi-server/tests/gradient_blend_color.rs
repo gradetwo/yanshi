@@ -8,8 +8,10 @@
 //!   `first_color`／`last_color` 三臂**逐字相同** ✓；`#RRGGBBAA` 的 alpha 进子笔颜色 ✓。
 //! **⇒ 变异**：把 `rgba_of` 换回只认对象+`#rrggbb` ⇒ 数组臂 `invalid_argument` 红 ✓；
 //!   alpha 改回只读对象 `a` ⇒ hex-8 臂的 `first_stroke.color.a` 不是 128 红 ✓。
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
@@ -19,9 +21,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（要画**真笔刷** ✓）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {

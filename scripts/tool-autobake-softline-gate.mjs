@@ -16,29 +16,15 @@
 // 用法：node scripts/tool-autobake-softline-gate.mjs
 //   （须先有新鲜的 target/release/yanshi-serve；见 run-criteria-local.sh）
 
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+installUncaughtGuard();
+import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trackTemp } from "./lib/temp-dirs.mjs";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const pick = () => {
-  const c = [];
-  for (const root of [process.env.CARGO_TARGET_DIR, "target"].filter(Boolean)) {
-    for (const k of ["release", "debug"]) {
-      const p = join(root, k, "yanshi-serve");
-      if (existsSync(p)) c.push(p);
-    }
-  }
-  c.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-  return c[0];
-};
-const BIN = pick();
+const BIN = findServeBinary();
 if (!BIN) {
   console.error("  ⊘ 判据前提不成立：找不到 target/release/yanshi-serve（先构建）");
   process.exit(3);
@@ -47,10 +33,6 @@ let failed = 0;
 const check = (ok, name, detail) => {
   console.log(`  ${ok ? "✓" : "✗"} **${name}**${detail ? `（${detail}）` : ""}`);
   if (!ok) failed += 1;
-};
-const failPre = (what, resp) => {
-  console.error(`  ⊘ 判据前提不成立：${what} ⇒ ${JSON.stringify(resp).slice(0, 300)}`);
-  process.exit(3);
 };
 
 const port = 18700 + Math.floor(Math.random() * 120);

@@ -18,12 +18,11 @@
 //!   `validate_only` 的注册表参数 ⇒ 入口 `validate_args` 拒掉该参数，
 //!   ①②④⑤ 全红。
 
+mod common;
+use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// docV（512×512）+ 一层 `L`。
 fn workspace() -> Workspace {

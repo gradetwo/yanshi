@@ -28,6 +28,7 @@ const __judgeTimeout = setTimeout(() => {
 //
 // 用法：node scripts/browser-project-download.mjs <viewer-url> [base] [token] [cdpPort] [downloadDir]
 //   `run-criteria.sh` 给 browser-* 传的是 `<viewer-url> <base> <token> <cdp-port>` ✓。
+import { sleep } from "./lib/criteria-harness.mjs";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 
@@ -43,7 +44,6 @@ if (!url) {
   );
   process.exit(2);
 }
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const failures = [];
 const check = (label, ok, detail) => {
   console.log((ok ? "  ✓ " : "  ✗ ") + label + (detail ? "｜" + detail : ""));

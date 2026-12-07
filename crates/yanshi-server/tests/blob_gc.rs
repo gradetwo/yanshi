@@ -13,16 +13,12 @@
 //! ② **暂不做 zstd 冷归档** ✓ —— 设计里"历史级 = 冷归档 + zstd" ✓，但那是**依赖决策** ✓，
 //! 不擅自引入 ✗（本版本只做分级与孤儿回收 ✓，即正确性最关键的那半 ✓）。
 
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_gc", "human:1", "session:test")

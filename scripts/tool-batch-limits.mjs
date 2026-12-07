@@ -5,10 +5,8 @@
 //   水位提前停（`stopped_early: true`）在这里**测不到**（真实阈值 RSS > 4 GiB /
 //   MemAvailable < 512MB 在判据机上触发不了 ✓）⇒ 谓词由 Rust 单测守着，真实阈值靠大文档对照实测 ✓。
 // **前提失败必须 exit(3)**：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 3（不可判，不是产品失败）。
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-batch-limits.mjs <base-url>"); process.exit(2); }
 const call = async (doc, token, tool, args) => {

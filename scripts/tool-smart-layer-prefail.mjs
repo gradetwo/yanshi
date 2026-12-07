@@ -9,10 +9,8 @@
 //   ③ 内层预览缺省关：缺省调 `smart_fill` ⇒ `timings.preview_calls == 0`（语义计数，与墙钟无关）；
 //      显式 `wait_for_render: true` ⇒ `preview_calls > 0`（证明这个参数真的被读了）。
 // **前提失败必须 exit(3)**：无服务时 fetch 抛异常 ⇒ uncaught ⇒ 退出码 3（不可判，不是产品失败）。
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-smart-layer-prefail.mjs <base-url>"); process.exit(2); }
 const call = async (doc, token, tool, args) => {

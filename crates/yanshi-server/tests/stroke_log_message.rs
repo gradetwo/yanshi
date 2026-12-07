@@ -8,16 +8,12 @@
 //!   并且**那个键真的来自原子**（不是常量 `null`）—— 用「同一批里两笔不同」证明不了，
 //!   所以这里只钉「键存在」，由变异（删掉那行 ⇒ 键消失）保证它测的是那段代码 ✓。
 //! **变异**：把 `"message": atom.message,` 删掉 ⇒ 第一条红 ✓。
+mod common;
+use common::{registry, workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_slog_msg", "human:1", "session:test")

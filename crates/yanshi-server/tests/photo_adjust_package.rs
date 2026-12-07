@@ -3,12 +3,11 @@
 //!
 //! 断言口径：精确数值与恒等/非恒等关系，不许只断「不报错」。
 
+mod common;
+use common::{workspace};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-fn workspace() -> Workspace {
-    Workspace::in_memory(DocumentSettings::default())
-}
 
 fn make_registry() -> ToolRegistry {
     ToolRegistry::with_profiles(&Profile::ALL)

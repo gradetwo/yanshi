@@ -54,14 +54,13 @@
 //!    `service_flow::jobs_ttl_cancel_and_render_watermark` ✓、
 //!    `service_flow::document_thumbnail_is_cover_whole_canvas_not_the_last_region` ✓。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{
-    DocThumbSize, DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace,
+    DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace,
 };
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// **★★★ RAII 临时目录：**Drop **时删除** ✗ ★★★**（**第 754 轮 ✓）
 ///

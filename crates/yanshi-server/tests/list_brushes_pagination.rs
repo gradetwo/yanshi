@@ -15,8 +15,10 @@
 //! 每条断言的输入都真实触发被查情况（非空集恒真）：裸调用总数先断言 > 0，
 //! 过滤用资产里确实有 11 支的 pencil（断言过滤后 ≥ 6 支才做切片对照）。
 
+mod common;
+use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 跑完即删临时目录。
 struct Cleanup(std::path::PathBuf);
@@ -26,9 +28,6 @@ impl Drop for Cleanup {
     }
 }
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&Profile::ALL)
-}
 
 /// 落盘工作区 + 内置资产目录指向仓库里的 `assets/`（要列真笔刷）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
