@@ -2,6 +2,7 @@
 //
 //
 //
+import { createDocClient } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-brush-out-of-range-args.mjs <base>");
@@ -9,18 +10,7 @@ if (!base) {
 }
 const stamp = Date.now();
 const doc = `oor_${stamp}`;
-const made = await (await fetch(`${base}/api/documents`, {
-  method: "POST", headers: { "content-type": "application/json" },
-  body: JSON.stringify({ doc_id: doc, width: 200, height: 200 }),
-})).json();
-const TOK = made.token;
-if (!TOK) { console.error("  ⊘ 不可判：建不出文档"); process.exit(3); }
-const post = async (tool, args) => {
-  const r = await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${TOK}`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args ?? {}),
-  });
-  return r.json();
-};
+const { made, token: TOK, post } = await createDocClient(base, doc, { width: 200, height: 200 });
 await post("create_layer", { layer_id: "L", name: "L" });
 
 const fails = [];
