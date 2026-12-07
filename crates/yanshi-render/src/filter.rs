@@ -11,7 +11,7 @@
 //! [`crate::render`] 会按文档内最大滤镜半径扩展渲染区域后再裁剪。
 
 use crate::buffer::Buffer;
-use crate::color::{linear_to_srgb, srgb_decode_extended, srgb_encode_extended, srgb_to_linear};
+use crate::color::{linear_to_srgb, srgb_decode_extended_fast, srgb_encode_extended_fast, srgb_to_linear};
 use crate::prng::Prng;
 use serde_json::Value;
 
@@ -443,9 +443,9 @@ pub fn black_and_white_with_ranges(
         let input = *color;
         let gray = weights[0] * color[0] + weights[1] * color[1] + weights[2] * color[2];
         let enc = [
-            srgb_encode_extended(color[0]),
-            srgb_encode_extended(color[1]),
-            srgb_encode_extended(color[2]),
+            srgb_encode_extended_fast(color[0]),
+            srgb_encode_extended_fast(color[1]),
+            srgb_encode_extended_fast(color[2]),
         ];
         let (h, s, _) = hsl_decompose(&enc);
         let band_weights = hsl_range_weights(h * 360.0);
@@ -731,18 +731,18 @@ fn mat3_inverse(m: &[[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
 fn melissa_encode(color: [f32; 3]) -> [f32; 3] {
     let pp = mat3_apply(&SRGB_TO_PROPHOTO, color);
     [
-        srgb_encode_extended(pp[0]),
-        srgb_encode_extended(pp[1]),
-        srgb_encode_extended(pp[2]),
+        srgb_encode_extended_fast(pp[0]),
+        srgb_encode_extended_fast(pp[1]),
+        srgb_encode_extended_fast(pp[2]),
     ]
 }
 
 /// [`melissa_encode`] 的逆（逆矩阵由调用方按整图算一次传入）。
 fn melissa_decode(d: [f32; 3], inverse: &[[f32; 3]; 3]) -> [f32; 3] {
     let pp = [
-        srgb_decode_extended(d[0]),
-        srgb_decode_extended(d[1]),
-        srgb_decode_extended(d[2]),
+        srgb_decode_extended_fast(d[0]),
+        srgb_decode_extended_fast(d[1]),
+        srgb_decode_extended_fast(d[2]),
     ];
     mat3_apply(inverse, pp)
 }
@@ -997,9 +997,9 @@ pub fn brightness_contrast(buffer: &mut Buffer, brightness: f32, contrast: f32) 
     }
     for_each_straight_color(buffer, |c| {
         let d = [
-            srgb_encode_extended(c[0]),
-            srgb_encode_extended(c[1]),
-            srgb_encode_extended(c[2]),
+            srgb_encode_extended_fast(c[0]),
+            srgb_encode_extended_fast(c[1]),
+            srgb_encode_extended_fast(c[2]),
         ];
         let lum_in = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let shifted = [
@@ -1007,17 +1007,17 @@ pub fn brightness_contrast(buffer: &mut Buffer, brightness: f32, contrast: f32) 
             (d[1] + brightness * 0.5 - 0.5) * contrast + 0.5,
             (d[2] + brightness * 0.5 - 0.5) * contrast + 0.5,
         ];
-        let lum_out = 0.2126 * srgb_decode_extended(shifted[0])
-            + 0.7152 * srgb_decode_extended(shifted[1])
-            + 0.0722 * srgb_decode_extended(shifted[2]);
+        let lum_out = 0.2126 * srgb_decode_extended_fast(shifted[0])
+            + 0.7152 * srgb_decode_extended_fast(shifted[1])
+            + 0.0722 * srgb_decode_extended_fast(shifted[2]);
         if lum_in > 0.0 {
             let ratio = (lum_out / lum_in).max(0.0);
             *c = [c[0] * ratio, c[1] * ratio, c[2] * ratio];
         } else {
             *c = [
-                srgb_decode_extended(shifted[0]),
-                srgb_decode_extended(shifted[1]),
-                srgb_decode_extended(shifted[2]),
+                srgb_decode_extended_fast(shifted[0]),
+                srgb_decode_extended_fast(shifted[1]),
+                srgb_decode_extended_fast(shifted[2]),
             ];
         }
     });
@@ -1062,9 +1062,9 @@ pub fn levels_channel(buffer: &mut Buffer, black: f32, white: f32, gamma: f32, c
     let white = white.clamp(black + 1e-3, 1.0);
     let inverse_gamma = 1.0 / gamma.max(1e-3);
     let map = |value: f32| {
-        let display = srgb_encode_extended(value);
+        let display = srgb_encode_extended_fast(value);
         let normalized = ((display - black) / (white - black)).clamp(0.0, 1.0);
-        srgb_decode_extended(libm::powf(normalized, inverse_gamma))
+        srgb_decode_extended_fast(libm::powf(normalized, inverse_gamma))
     };
     for_each_straight_color(buffer, |color| match channel {
         "r" => color[0] = map(color[0]),
@@ -1192,9 +1192,9 @@ pub fn color_balance(
     let highlights = highlights.map(clamp_component);
     for_each_straight_color(buffer, |color| {
         let d = [
-            srgb_encode_extended(color[0]),
-            srgb_encode_extended(color[1]),
-            srgb_encode_extended(color[2]),
+            srgb_encode_extended_fast(color[0]),
+            srgb_encode_extended_fast(color[1]),
+            srgb_encode_extended_fast(color[2]),
         ];
         let luma = (LUMA[0] * d[0] + LUMA[1] * d[1] + LUMA[2] * d[2]).clamp(0.0, 1.0);
         let shadow_weight = (1.0 - luma) * (1.0 - luma);
@@ -1206,7 +1206,7 @@ pub fn color_balance(
                 + highlights[channel] * highlight_weight)
                 * 0.25
                 * amount;
-            color[channel] = srgb_decode_extended(d[channel] + delta);
+            color[channel] = srgb_decode_extended_fast(d[channel] + delta);
         }
     });
 }
@@ -1237,9 +1237,9 @@ pub fn split_toning(
         let orig = *color;
         let orig_luma = LUMA[0] * orig[0] + LUMA[1] * orig[1] + LUMA[2] * orig[2];
         let d = [
-            srgb_encode_extended(orig[0]),
-            srgb_encode_extended(orig[1]),
-            srgb_encode_extended(orig[2]),
+            srgb_encode_extended_fast(orig[0]),
+            srgb_encode_extended_fast(orig[1]),
+            srgb_encode_extended_fast(orig[2]),
         ];
         let y = LUMA[0] * d[0] + LUMA[1] * d[1] + LUMA[2] * d[2];
         let t = ((y - (mid - 0.25)) / 0.5).clamp(0.0, 1.0);
@@ -1248,7 +1248,7 @@ pub fn split_toning(
         let mut lin = [0.0; 3];
         for channel in 0..3 {
             let tint = shadows[channel] * shadow_weight + highlights[channel] * highlight_weight;
-            lin[channel] = srgb_decode_extended(d[channel] + amount * tint);
+            lin[channel] = srgb_decode_extended_fast(d[channel] + amount * tint);
         }
         let new_luma = LUMA[0] * lin[0] + LUMA[1] * lin[1] + LUMA[2] * lin[2];
         let scale = if new_luma > 1e-6 {
@@ -1426,9 +1426,9 @@ pub fn hsl_with_ranges(
     let lightness = lightness.clamp(-1.0, 1.0);
     for_each_straight_color(buffer, |color| {
         let enc = [
-            srgb_encode_extended(color[0]),
-            srgb_encode_extended(color[1]),
-            srgb_encode_extended(color[2]),
+            srgb_encode_extended_fast(color[0]),
+            srgb_encode_extended_fast(color[1]),
+            srgb_encode_extended_fast(color[2]),
         ];
         let (h, s, l) = hsl_decompose(&enc);
         let weights = hsl_range_weights(h * 360.0);
@@ -1454,9 +1454,9 @@ pub fn hsl_with_ranges(
         let l = (l + lightness + range_light).clamp(0.0, 1.0);
         let composed = hsl_compose(h, s, l);
         *color = [
-            srgb_decode_extended(composed[0]),
-            srgb_decode_extended(composed[1]),
-            srgb_decode_extended(composed[2]),
+            srgb_decode_extended_fast(composed[0]),
+            srgb_decode_extended_fast(composed[1]),
+            srgb_decode_extended_fast(composed[2]),
         ];
     });
 }
@@ -1668,21 +1668,15 @@ pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
     }
     let mut blurred = buffer.clone();
     box_blur(&mut blurred, radius.clamp(1, 8), 1);
-    let width = buffer.width();
-    let height = buffer.height();
-    for y in 0..height {
-        for x in 0..width {
-            let source = buffer.pixel(x, y);
-            let low = blurred.pixel(x, y);
-            let alpha = source[3];
-            let mut out = [0.0f32; 4];
-            out[3] = alpha;
-            for channel in 0..3 {
-                let value = source[channel] + amount * (source[channel] - low[channel]);
-                out[channel] = value.clamp(0.0, alpha.max(0.0));
-            }
-            buffer.set_pixel(x, y, out);
-        }
+    for (dst, low) in buffer
+        .pixels_mut()
+        .chunks_exact_mut(4)
+        .zip(blurred.pixels().chunks_exact(4))
+    {
+        let max_c = dst[3].max(0.0);
+        dst[0] = (dst[0] + amount * (dst[0] - low[0])).clamp(0.0, max_c);
+        dst[1] = (dst[1] + amount * (dst[1] - low[1])).clamp(0.0, max_c);
+        dst[2] = (dst[2] + amount * (dst[2] - low[2])).clamp(0.0, max_c);
     }
 }
 
@@ -1734,37 +1728,32 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
         buffer.width(),
         buffer.height(),
     );
-    let width = buffer.width();
-    let height = buffer.height();
-    for y in 0..height {
-        for x in 0..width {
-            let pixel = buffer.pixel(x, y);
-            let alpha = pixel[3];
-            if alpha <= 0.0 {
-                continue;
-            }
-            let luma = LUMA[0] * pixel[0] + LUMA[1] * pixel[1] + LUMA[2] * pixel[2];
-            if luma > threshold * alpha {
-                highlights.set_pixel(x, y, pixel);
-            }
+    let mut any_highlight = false;
+    for (src, dst) in buffer
+        .pixels()
+        .chunks_exact(4)
+        .zip(highlights.pixels_mut().chunks_exact_mut(4))
+    {
+        let alpha = src[3];
+        if alpha > 0.0 && (LUMA[0] * src[0] + LUMA[1] * src[1] + LUMA[2] * src[2]) > threshold * alpha {
+            dst.copy_from_slice(src);
+            any_highlight = true;
         }
     }
-    // 2) 模糊高光（两趟方框近似高斯）。
+    if !any_highlight {
+        return;
+    }
     box_blur(&mut highlights, radius.clamp(1, 64), 2);
-    // 3) 加性合成。辉光同时增加 alpha（发光本身会让原本透明处出现光），
-    //    再按**合成后**的 alpha 钳制，从而既保持预乘不变量又能扩散到笔迹之外。
-    for y in 0..height {
-        for x in 0..width {
-            let source = buffer.pixel(x, y);
-            let bloom = highlights.pixel(x, y);
-            let alpha = (source[3] + bloom[3] * intensity).clamp(0.0, 1.0);
-            let mut out = [0.0f32; 4];
-            out[3] = alpha;
-            for channel in 0..3 {
-                out[channel] = (source[channel] + bloom[channel] * intensity).clamp(0.0, alpha);
-            }
-            buffer.set_pixel(x, y, out);
-        }
+    for (dst, bloom) in buffer
+        .pixels_mut()
+        .chunks_exact_mut(4)
+        .zip(highlights.pixels().chunks_exact(4))
+    {
+        let alpha = (dst[3] + bloom[3] * intensity).clamp(0.0, 1.0);
+        dst[0] = (dst[0] + bloom[0] * intensity).clamp(0.0, alpha);
+        dst[1] = (dst[1] + bloom[1] * intensity).clamp(0.0, alpha);
+        dst[2] = (dst[2] + bloom[2] * intensity).clamp(0.0, alpha);
+        dst[3] = alpha;
     }
 }
 
@@ -1993,7 +1982,7 @@ pub fn vignette(
             let inv_a = 1.0 / alpha;
             if p[0] == p[1] && p[1] == p[2] {
                 if p[0] != 0.0 {
-                    let v = crate::color::srgb_decode_extended_fast(crate::color::srgb_encode_extended_fast(p[0] * inv_a) * falloff) * alpha;
+                    let v = srgb_decode_extended_fast(srgb_encode_extended_fast(p[0] * inv_a) * falloff) * alpha;
                     p[0] = v;
                     p[1] = v;
                     p[2] = v;
@@ -2001,7 +1990,7 @@ pub fn vignette(
             } else {
                 for ch in 0..3 {
                     if p[ch] != 0.0 {
-                        p[ch] = crate::color::srgb_decode_extended_fast(crate::color::srgb_encode_extended_fast(p[ch] * inv_a) * falloff) * alpha;
+                        p[ch] = srgb_decode_extended_fast(srgb_encode_extended_fast(p[ch] * inv_a) * falloff) * alpha;
                     }
                 }
             }
@@ -2694,9 +2683,9 @@ fn guided_detail_adjust(
         let a = pixel[3];
         if a > 0.0 {
             let straight = [pixel[0] / a, pixel[1] / a, pixel[2] / a];
-            luma[i] = 0.2126 * srgb_encode_extended(straight[0])
-                + 0.7152 * srgb_encode_extended(straight[1])
-                + 0.0722 * srgb_encode_extended(straight[2]);
+            luma[i] = 0.2126 * srgb_encode_extended_fast(straight[0])
+                + 0.7152 * srgb_encode_extended_fast(straight[1])
+                + 0.0722 * srgb_encode_extended_fast(straight[2]);
         }
     }
     let mut base = luma.clone();
@@ -3220,6 +3209,8 @@ pub const FILTER_NAMES: [&str; 15] = [
 #[cfg(test)]
 mod name_whitelist_tests {
     use super::*;
+    #[allow(unused_imports)]
+    use crate::color::{srgb_decode_extended, srgb_encode_extended};
 
     #[test]
     fn from_name_and_filter_names_agree() {
@@ -4151,6 +4142,8 @@ pub fn blur_min_pixels_for_cached_device() -> Option<usize> {
 #[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
 mod blur_threshold_tests {
     use super::*;
+    #[allow(unused_imports)]
+    use crate::color::{srgb_decode_extended, srgb_encode_extended};
 
     #[test]
     fn the_blur_threshold_is_per_device_class_and_backed_by_measurement() {
@@ -4354,6 +4347,8 @@ fn gaussian_pixel_at(
 mod sentinel_tests {
     //
     use super::*;
+    #[allow(unused_imports)]
+    use crate::color::{srgb_decode_extended, srgb_encode_extended};
 
     #[test]
     fn the_sentinel_reference_matches_the_full_cpu_path() {
@@ -4397,6 +4392,8 @@ mod sentinel_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use crate::color::{srgb_decode_extended, srgb_encode_extended};
     use serde_json::json;
 
     fn filled(color: [f32; 4]) -> Buffer {
@@ -6357,6 +6354,8 @@ mod relief_height_source_tests {
 #[cfg(test)]
 mod coloradj_tests {
     use super::*;
+    #[allow(unused_imports)]
+    use crate::color::{srgb_decode_extended, srgb_encode_extended};
     use serde_json::json;
 
     fn filled(color: [f32; 4]) -> Buffer {
@@ -7917,6 +7916,8 @@ mod coloradj_tests {
 #[cfg(test)]
 mod photoretouch_tests {
     use super::*;
+    #[allow(unused_imports)]
+    use crate::color::{srgb_decode_extended, srgb_encode_extended};
 
     fn gradient() -> Buffer {
         let mut buffer = Buffer::new(0, 0, 8, 8);
@@ -8262,6 +8263,8 @@ mod photoretouch_tests {
 #[cfg(test)]
 mod presence_tests {
     use super::*;
+    #[allow(unused_imports)]
+    use crate::color::{srgb_decode_extended, srgb_encode_extended};
 
     fn pattern_buffer() -> Buffer {
         let mut buffer = Buffer::new(0, 0, 16, 16);
