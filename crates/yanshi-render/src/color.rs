@@ -224,31 +224,90 @@ pub fn srgb_encode_table() -> &'static [f32; SRGB_ENCODE_LUT_SIZE] {
     srgb_encode_lut()
 }
 
+/// Direct `[u8; 4097]` sRGB encode LUT (4 KiB, L1-resident; bit-identical to `encode_with_table` + u8 quantization).
+pub fn srgb_encode_u8_table() -> &'static [u8; SRGB_ENCODE_LUT_SIZE] {
+    static LUT: std::sync::OnceLock<[u8; SRGB_ENCODE_LUT_SIZE]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let ftable = srgb_encode_lut();
+        let mut out = [0u8; SRGB_ENCODE_LUT_SIZE];
+        for (dst, &v) in out.iter_mut().zip(ftable.iter()) {
+            *dst = (v * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8;
+        }
+        out
+    })
+}
+
+/// Fast LUT encode directly to `u8` without `roundf`/`floorf` libm calls.
+#[inline(always)]
+pub fn encode_u8_with_table(table: &[u8; SRGB_ENCODE_LUT_SIZE], value: f32) -> u8 {
+    let clamped = value.clamp(0.0, 1.0);
+    let index = (clamped * (SRGB_ENCODE_LUT_SIZE - 1) as f32 + 0.5) as usize;
+    table[index.min(SRGB_ENCODE_LUT_SIZE - 1)]
+}
+
 /// 用**已取好的表**做一次编码 ✓（与 [`linear_to_srgb_fast`] 逐位一致 ✓，只是省掉取表 ✓）。
-#[inline]
+#[inline(always)]
 pub fn encode_with_table(table: &[f32; SRGB_ENCODE_LUT_SIZE], value: f32) -> f32 {
     let clamped = value.clamp(0.0, 1.0);
-    let index = (clamped * (SRGB_ENCODE_LUT_SIZE - 1) as f32).round() as usize;
+    let index = (clamped * (SRGB_ENCODE_LUT_SIZE - 1) as f32 + 0.5) as usize;
     table[index.min(SRGB_ENCODE_LUT_SIZE - 1)]
 }
 
 /// 线性光预乘像素 → u8 RGBA（直通 alpha，显示空间）。
+#[inline]
 pub fn linear_premul_to_u8x4(pixel: LinearRgba) -> [u8; 4] {
+    linear_premul_to_u8x4_u8lut(srgb_encode_u8_table(), pixel)
+}
+
+/// Fast `linear_premul_to_u8x4` using the 4 KiB `[u8; 4097]` LUT.
+#[inline(always)]
+pub fn linear_premul_to_u8x4_u8lut(
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    pixel: LinearRgba,
+) -> [u8; 4] {
     let alpha = pixel[3].clamp(0.0, 1.0);
     if alpha <= 0.0 {
         return [0, 0, 0, 0];
     }
+    if alpha >= 1.0 {
+        return [
+            encode_u8_with_table(table, pixel[0]),
+            encode_u8_with_table(table, pixel[1]),
+            encode_u8_with_table(table, pixel[2]),
+            255,
+        ];
+    }
+    let inv_alpha = 1.0 / alpha;
     [
-        linear_to_byte(pixel[0] / alpha),
-        linear_to_byte(pixel[1] / alpha),
-        linear_to_byte(pixel[2] / alpha),
-        (alpha * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8,
+        encode_u8_with_table(table, pixel[0] * inv_alpha),
+        encode_u8_with_table(table, pixel[1] * inv_alpha),
+        encode_u8_with_table(table, pixel[2] * inv_alpha),
+        (alpha * 255.0 + 0.5) as u8,
     ]
+}
+
+/// Fast background composite using the 4 KiB `[u8; 4097]` LUT.
+#[inline(always)]
+pub fn composite_over_linear_u8lut(
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    pixel: LinearRgba,
+    bg: LinearRgba,
+) -> [u8; 4] {
+    let one_minus_alpha = 1.0 - pixel[3];
+    linear_premul_to_u8x4_u8lut(
+        table,
+        [
+            pixel[0] + bg[0] * one_minus_alpha,
+            pixel[1] + bg[1] * one_minus_alpha,
+            pixel[2] + bg[2] * one_minus_alpha,
+            pixel[3] + bg[3] * one_minus_alpha,
+        ],
+    )
 }
 
 /// **带表版本** ✓：与 [`linear_premul_to_u8x4`] 逐位一致 ✓（同一套算式 ✓），
 /// 只是把表当参数传进来 ✓ ⇒ 逐像素循环可以只取一次表 ✓（实测动机见 [`srgb_encode_table`] ✓）。
-#[inline]
+#[inline(always)]
 pub fn linear_premul_to_u8x4_with(
     table: &[f32; SRGB_ENCODE_LUT_SIZE],
     pixel: LinearRgba,
@@ -257,16 +316,13 @@ pub fn linear_premul_to_u8x4_with(
     if alpha <= 0.0 {
         return [0, 0, 0, 0];
     }
-    let byte = |value: f32| {
-        (encode_with_table(table, value) * 255.0 + 0.5)
-            .floor()
-            .clamp(0.0, 255.0) as u8
-    };
+    let inv_alpha = 1.0 / alpha;
+    let byte = |value: f32| (encode_with_table(table, value) * 255.0 + 0.5) as u8;
     [
-        byte(pixel[0] / alpha),
-        byte(pixel[1] / alpha),
-        byte(pixel[2] / alpha),
-        (alpha * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8,
+        byte(pixel[0] * inv_alpha),
+        byte(pixel[1] * inv_alpha),
+        byte(pixel[2] * inv_alpha),
+        (alpha * 255.0 + 0.5) as u8,
     ]
 }
 

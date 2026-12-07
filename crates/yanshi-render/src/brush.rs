@@ -7,7 +7,7 @@
 
 use crate::blend::BlendMode;
 use crate::buffer::Buffer;
-use crate::color::{premultiply, LinearRgba};
+use crate::color::LinearRgba;
 use crate::geometry::{dashed_line, dashed_line_variable};
 use crate::prng::Prng;
 use serde_json::Value;
@@ -1023,18 +1023,96 @@ pub fn stamp_samples_from(
         None
     });
     let radius = brush.size / 2.0;
-    let mut rng = Prng::new(brush.seed);
+    let alpha = brush.color[3] * brush.flow as f32 * brush.opacity as f32;
+    if alpha <= 0.0 || radius <= 0.0 {
+        return 0;
+    }
+    let (origin_x, origin_y) = buffer.origin();
+    let step = buffer.step() as i64;
+    let doc_min_x = origin_x as f64;
+    let doc_min_y = origin_y as f64;
+    let doc_max_x = (origin_x + (buffer.width() as i64 - 1).max(0) * step) as f64 + 1.0;
+    let doc_max_y = (origin_y + (buffer.height() as i64 - 1).max(0) * step) as f64 + 1.0;
+    let has_pixels = buffer.width() > 0 && buffer.height() > 0;
+    let color = [brush.color[0], brush.color[1], brush.color[2], alpha];
     let mut drawn = 0usize;
+
+    if has_pixels
+        && brush.blend_mode == BlendMode::Normal
+        && !brush.pressure_size
+        && step == 1
+        && dab_cache_enabled()
+    {
+        let bw = buffer.width() as i64;
+        let bh = buffer.height() as i64;
+        let bw_usize = bw as usize;
+        let cr = color[0];
+        let cg = color[1];
+        let cb = color[2];
+        let ca = color[3];
+        let pixels = buffer.pixels_mut();
+        DAB_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            for (offset, (x, y, pressure)) in stamps.iter().enumerate() {
+                let index = base_index as usize + offset;
+                let (mut cx, mut cy) = (*x, *y);
+                if brush.jitter > 0.0 {
+                    let mut stamp_rng = Prng::derive(brush.seed, index as u64);
+                    cx += stamp_rng.signed() as f64 * brush.jitter;
+                    cy += stamp_rng.signed() as f64 * brush.jitter;
+                }
+                drawn += 1;
+                if cx + radius < doc_min_x
+                    || cx - radius > doc_max_x
+                    || cy + radius < doc_min_y
+                    || cy - radius > doc_max_y
+                {
+                    continue;
+                }
+                let x0 = (cx - radius).floor() as i64;
+                let y0 = (cy - radius).floor() as i64;
+                let x1 = (cx + radius).ceil() as i64;
+                let y1 = (cy + radius).ceil() as i64;
+                let lx0 = (x0 - origin_x).max(0);
+                let ly0 = (y0 - origin_y).max(0);
+                let lx1 = (x1 - origin_x).min(bw - 1);
+                let ly1 = (y1 - origin_y).min(bh - 1);
+                if lx1 < lx0 || ly1 < ly0 {
+                    continue;
+                }
+                let sub_x = (cx - radius) - x0 as f64;
+                let sub_y = (cy - radius) - y0 as f64;
+                let (mask, w, h) = cache.get_or_compute(radius, brush.hardness, sub_x, sub_y, *pressure as f32);
+                let w = *w as usize;
+                let h = *h as usize;
+                let ly_start = ly0.max(y0 - origin_y);
+                let ly_end = ly1.min(y0 + h as i64 - 1 - origin_y);
+                let lx_start = lx0.max(x0 - origin_x);
+                let lx_end = lx1.min(x0 + w as i64 - 1 - origin_x);
+                if ly_start > ly_end || lx_start > lx_end {
+                    continue;
+                }
+                let mx_start = (origin_x + lx_start - x0) as usize;
+                let count = (lx_end - lx_start + 1) as usize;
+                for ly in ly_start..=ly_end {
+                    let my = (origin_y + ly - y0) as usize;
+                    let mask_row = &mask[my * w + mx_start..my * w + mx_start + count];
+                    let dst_start = ((ly as usize) * bw_usize + (lx_start as usize)) * 4;
+                    let dst_row = &mut pixels[dst_start..dst_start + count * 4];
+                    crate::simd::blend_stroke_row(dst_row, mask_row, cr, cg, cb, ca);
+                }
+            }
+        });
+        return drawn;
+    }
 
     for (offset, (x, y, pressure)) in stamps.iter().enumerate() {
         let index = base_index as usize + offset;
         let (mut cx, mut cy) = (*x, *y);
         if brush.jitter > 0.0 {
-            // 每个 stamp 独立的确定性抖动（序号跨帧连续，保证与一次性整段一致）。
             let mut stamp_rng = Prng::derive(brush.seed, index as u64);
             cx += stamp_rng.signed() as f64 * brush.jitter;
             cy += stamp_rng.signed() as f64 * brush.jitter;
-            let _ = &mut rng;
         }
         let size_scale = if brush.pressure_size {
             let p = pressure.clamp(0.0, 1.0);
@@ -1046,20 +1124,23 @@ pub fn stamp_samples_from(
         if stamp_radius <= 0.0 {
             continue;
         }
-        let alpha = brush.color[3] * brush.flow as f32 * brush.opacity as f32;
-        if alpha <= 0.0 {
-            continue;
+        if has_pixels
+            && cx + stamp_radius >= doc_min_x
+            && cx - stamp_radius <= doc_max_x
+            && cy + stamp_radius >= doc_min_y
+            && cy - stamp_radius <= doc_max_y
+        {
+            draw_stamp_with_pressure(
+                buffer,
+                cx,
+                cy,
+                stamp_radius,
+                brush.hardness,
+                color,
+                brush.blend_mode,
+                *pressure as f32,
+            );
         }
-        draw_stamp_with_pressure(
-            buffer,
-            cx,
-            cy,
-            stamp_radius,
-            brush.hardness,
-            [brush.color[0], brush.color[1], brush.color[2], alpha],
-            brush.blend_mode,
-            *pressure as f32,
-        );
         drawn += 1;
     }
     drawn
@@ -1215,30 +1296,32 @@ pub(crate) fn erase_stamp_clipped_with_pressure(
     if strength <= 0.0 {
         return;
     }
-    let mut updates: Vec<(u32, u32, [f32; 4])> = Vec::new();
     let (origin_x, origin_y) = buffer.origin();
-    let step = buffer.step() as f64;
+    let bw = buffer.width();
+    let bh = buffer.height();
+    let step_u32 = buffer.step();
+    let step = step_u32 as f64;
+    let strength_f32 = strength as f32;
     stamp_mask_cached(
-        buffer,
+        (origin_x, origin_y, bw, bh, step_u32),
         center_x,
         center_y,
         radius,
         hardness,
         pressure,
         |x, y, stamp_coverage| {
-            // **期 4 `lod`**：被采像素的文档中心是 `origin + local * step + 0.5`。
             let document_x = origin_x as f64 + x as f64 * step + 0.5;
             let document_y = origin_y as f64 + y as f64 * step + 0.5;
             let selection = coverage(document_x, document_y).clamp(0.0, 1.0);
             if selection <= 0.0 {
                 return;
             }
-            let keep = 1.0 - stamp_coverage * strength as f32 * selection;
+            let keep = 1.0 - stamp_coverage * strength_f32 * selection;
             if keep >= 1.0 {
                 return;
             }
             let pixel = buffer.pixel(x, y);
-            updates.push((
+            buffer.set_pixel(
                 x,
                 y,
                 [
@@ -1247,12 +1330,9 @@ pub(crate) fn erase_stamp_clipped_with_pressure(
                     pixel[2] * keep,
                     pixel[3] * keep,
                 ],
-            ));
+            );
         },
     );
-    for (x, y, pixel) in updates {
-        buffer.set_pixel(x, y, pixel);
-    }
 }
 
 /// 与 [`draw_stamp`] 相同，但**逐像素**乘以选区覆盖度 ✓。
@@ -1291,18 +1371,19 @@ pub(crate) fn draw_stamp_clipped_with_pressure(
     pressure: f32,
 ) {
     let use_fast_path = mode == BlendMode::Normal;
-    let mut updates: Vec<(u32, u32, LinearRgba)> = Vec::new();
     let (origin_x, origin_y) = buffer.origin();
-    let step = buffer.step() as f64;
+    let bw = buffer.width();
+    let bh = buffer.height();
+    let step_u32 = buffer.step();
+    let step = step_u32 as f64;
     stamp_mask_cached(
-        buffer,
+        (origin_x, origin_y, bw, bh, step_u32),
         center_x,
         center_y,
         radius,
         hardness,
         pressure,
         |x, y, stamp_coverage| {
-            // **期 4 `lod`**：被采像素的文档中心是 `origin + local * step + 0.5`。
             let document_x = origin_x as f64 + x as f64 * step + 0.5;
             let document_y = origin_y as f64 + y as f64 * step + 0.5;
             let selection = coverage(document_x, document_y).clamp(0.0, 1.0);
@@ -1313,16 +1394,14 @@ pub(crate) fn draw_stamp_clipped_with_pressure(
             if alpha <= 0.0 {
                 return;
             }
-            updates.push((x, y, premultiply([color[0], color[1], color[2], alpha])));
+            let source = [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha];
+            if use_fast_path {
+                buffer.blend_at(x, y, source);
+            } else {
+                buffer.blend_mode(x, y, source, mode);
+            }
         },
     );
-    for (x, y, source) in updates {
-        if use_fast_path {
-            buffer.blend_at(x, y, source);
-        } else {
-            buffer.blend_mode(x, y, source, mode);
-        }
-    }
 }
 
 /// 画一个圆形笔刷印章（按覆盖度合成颜色）。
@@ -1356,9 +1435,10 @@ pub(crate) fn draw_stamp_with_pressure(
     pressure: f32,
 ) {
     let use_fast_path = mode == BlendMode::Normal;
-    let mut updates: Vec<(u32, u32, LinearRgba)> = Vec::new();
+    let (origin_x, origin_y) = buffer.origin();
+    let geom = (origin_x, origin_y, buffer.width(), buffer.height(), buffer.step());
     stamp_mask_cached(
-        buffer,
+        geom,
         center_x,
         center_y,
         radius,
@@ -1369,16 +1449,14 @@ pub(crate) fn draw_stamp_with_pressure(
             if alpha <= 0.0 {
                 return;
             }
-            updates.push((x, y, premultiply([color[0], color[1], color[2], alpha])));
+            let source = [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha];
+            if use_fast_path {
+                buffer.blend_at(x, y, source);
+            } else {
+                buffer.blend_mode(x, y, source, mode);
+            }
         },
     );
-    for (x, y, source) in updates {
-        if use_fast_path {
-            buffer.blend_at(x, y, source);
-        } else {
-            buffer.blend_mode(x, y, source, mode);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1476,7 +1554,7 @@ mod dab_cache_ab {
             // **∴ 半径固定 ＋ 压力恒定 ⇒ **∴ 缓存**必然命中** ✓（**∴ 除第一次 ✓）
             let cx = 100.0 + (i % 64) as f64;
             let cy = 100.0 + (i % 37) as f64;
-            stamp_mask_cached(&buffer, cx, cy, 12.0, 0.75, 0.5, |_, _, coverage| {
+            stamp_mask_cached((buffer.origin().0, buffer.origin().1, buffer.width(), buffer.height(), buffer.step()), cx, cy, 12.0, 0.75, 0.5, |_, _, coverage| {
                 total += f64::from(coverage);
             });
         }
@@ -2420,8 +2498,13 @@ impl DabCache {
     /// 此时半径恒定，缓存本来就能命中，bypass 与否无区别。
     ///
     /// 确定性：固定窗口 + 固定阈值，同输入序列必得同判定。
+    #[inline]
     fn note_pressure(&mut self, pressure: f32) {
         let p = pressure.clamp(0.0, 1.0);
+        if self.pressure_len == PRESSURE_WINDOW && self.pressure_window[self.pressure_pos] == p {
+            self.pressure_pos = (self.pressure_pos + 1) % PRESSURE_WINDOW;
+            return;
+        }
         self.pressure_window[self.pressure_pos] = p;
         self.pressure_pos = (self.pressure_pos + 1) % PRESSURE_WINDOW;
         self.pressure_len = (self.pressure_len + 1).min(PRESSURE_WINDOW);
@@ -2567,8 +2650,14 @@ thread_local! {
 ///
 /// `pressure` 用于压感自动检测：恒定压力（鼠标/MCP）走缓存；
 /// 检测到压力连续变化（Wacom）时自动 bypass，整笔直接计算。
+#[inline(always)]
+fn dab_cache_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("YANSHI_DAB_CACHE").is_none_or(|v| v != "0"))
+}
+
 fn stamp_mask_cached(
-    buffer: &Buffer,
+    geom: (i64, i64, u32, u32, u32),
     center_x: f64,
     center_y: f64,
     radius: f64,
@@ -2576,71 +2665,104 @@ fn stamp_mask_cached(
     pressure: f32,
     mut visit: impl FnMut(u32, u32, f32),
 ) {
-    // **★★★ A/B 开关：关掉掩膜缓存 ⇒ 走**原热路径** ✗ ★★★**（**第 731 轮 ✓）
-    //   **∴ 为什么需要 ✗**（**用户选了「**收益优先**」✗ ⇒ **∴ 而**收益**至今**没量** ✓）：
-    //     **∴ 掩膜缓存的收益**必须**在同轮 A/B 里量**✗ ⇒ **∴ 所以**要一个**能关掉它的开关** ✓ ★
-    //   **∴ 关掉时**走 `for_each_covered_pixel`**✗（**∴ 那**正是**接线之前**的行为 ✓）★
-    //     ＋ **∴ 所以**：**两条路**能在**同一进程 ＋ 同一输入**下比较** ✓（**∴ 那**才可信 ✓）★
-    //   **∴ 注意 ✗**：**它的回调收 `f64`**✗ 而** `visit` 收 `f32`** ✓
-    //     ＋ **∴ 所以**：**这里**要一次 `as f32`**✗（**∴ 与**接线前**的转换**完全一致 ✓）★
-    if std::env::var_os("YANSHI_DAB_CACHE").is_some_and(|v| v == "0") {
-        for_each_covered_pixel(
-            buffer,
-            center_x,
-            center_y,
-            radius,
-            hardness,
-            |lx, ly, coverage, _, _| visit(lx, ly, coverage as f32),
-        );
+    let (origin_x, origin_y, bw_u32, bh_u32, step_u32) = geom;
+    let bw = bw_u32 as i64;
+    let bh = bh_u32 as i64;
+    if bw <= 0 || bh <= 0 {
         return;
     }
+    let step = step_u32 as i64;
     let x0 = (center_x - radius).floor() as i64;
     let y0 = (center_y - radius).floor() as i64;
-    let sub_x = (center_x - radius) - x0 as f64;
-    let sub_y = (center_y - radius) - y0 as f64;
-    // **★ 精确包围盒的上界（与原热路径一致） ✗ ★**（**第 728 轮 ✓）
     let x1 = (center_x + radius).ceil() as i64;
     let y1 = (center_y + radius).ceil() as i64;
-    let (origin_x, origin_y) = buffer.origin();
-    let bw = buffer.width() as i64;
-    let bh = buffer.height() as i64;
-    // **期 4 `lod`**：只访问取样格点（局部坐标遍历，文档坐标由格点算出）；`step == 1`
-    // 时访问的像素集合与今天相同（顺序也是行主序）。
-    let step = buffer.step() as i64;
-    let lx0 = crate::buffer::div_ceil_i64(x0 - origin_x, step).max(0);
-    let ly0 = crate::buffer::div_ceil_i64(y0 - origin_y, step).max(0);
-    let lx1 = (x1 - origin_x).div_euclid(step).min(bw - 1);
-    let ly1 = (y1 - origin_y).div_euclid(step).min(bh - 1);
+    let (lx0, ly0, lx1, ly1) = if step == 1 {
+        (
+            (x0 - origin_x).max(0),
+            (y0 - origin_y).max(0),
+            (x1 - origin_x).min(bw - 1),
+            (y1 - origin_y).min(bh - 1),
+        )
+    } else {
+        (
+            crate::buffer::div_ceil_i64(x0 - origin_x, step).max(0),
+            crate::buffer::div_ceil_i64(y0 - origin_y, step).max(0),
+            (x1 - origin_x).div_euclid(step).min(bw - 1),
+            (y1 - origin_y).div_euclid(step).min(bh - 1),
+        )
+    };
+    if lx1 < lx0 || ly1 < ly0 {
+        return;
+    }
+    if !dab_cache_enabled() {
+        let hard_edge = radius * hardness.clamp(0.0, 1.0);
+        let soft_span = (radius - hard_edge).max(1e-6);
+        let radius_squared = radius * radius;
+        let hard_edge_squared = hard_edge * hard_edge;
+        for ly in ly0..=ly1 {
+            let dy = (origin_y + ly * step) as f64 + 0.5 - center_y;
+            for lx in lx0..=lx1 {
+                let dx = (origin_x + lx * step) as f64 + 0.5 - center_x;
+                let d2 = dx * dx + dy * dy;
+                if d2 > radius_squared {
+                    continue;
+                }
+                let coverage = if d2 <= hard_edge_squared {
+                    1.0
+                } else {
+                    let t = 1.0 - (d2.sqrt() - hard_edge) / soft_span;
+                    (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0)
+                };
+                visit(lx as u32, ly as u32, coverage as f32);
+            }
+        }
+        return;
+    }
+    let sub_x = (center_x - radius) - x0 as f64;
+    let sub_y = (center_y - radius) - y0 as f64;
     DAB_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         let (mask, w, h) = cache.get_or_compute(radius, hardness, sub_x, sub_y, pressure);
         let w = *w as usize;
         let h = *h as usize;
-        // borrow 生效期间只读 mask、回调 visit（不碰 cache），无重入问题。
-        // **★★★ 遍历必须是**精确包围盒** ✗ ★★★**（**第 728 轮修正 ✓）
-        //   **∴ 原来的 bug ✗**：**按**掩膜尺寸**遍历**✗（**∴ `ceil(2r) + 2` ✓）
-        //     ＋ **∴ 而**原热路径用**精确包围盒**✗（**∴ `floor(cx-r) … ceil(cx+r)` ✓）
-        //       ＋ **∴ 于是**：**缓存路**多遍历 1–2 格 ⇒ **∴ 若**那格在圆内 ⇒ **∴ 就**多画一个像素** ✓
-        //         ＋ **∴ 实测 ✗**：**「**反转路径不改变曲线**」的不变量判据因此红** ✓ ★
-        //   **∴ 现在 ✗**：**范围照原路**✗ ＋ **∴ 掩膜**只当**覆盖度查表**✗
-        //     ＋ **∴ 掩膜不够大时**跳过**✗（**∴ 与原路"**超出即 0**"一致 ✓）★
-        if lx1 < lx0 || ly1 < ly0 {
-            return;
-        }
-        for ly in ly0..=ly1 {
-            let document_y = origin_y + ly * step;
-            let my = document_y - y0;
-            for lx in lx0..=lx1 {
-                let document_x = origin_x + lx * step;
-                let mx = document_x - x0;
-                if mx < 0 || my < 0 || mx >= w as i64 || my >= h as i64 {
+        if step == 1 {
+            let ly_start = ly0.max(y0 - origin_y);
+            let ly_end = ly1.min(y0 + h as i64 - 1 - origin_y);
+            let lx_start = lx0.max(x0 - origin_x);
+            let lx_end = lx1.min(x0 + w as i64 - 1 - origin_x);
+            if ly_start > ly_end || lx_start > lx_end {
+                return;
+            }
+            let mx_start = (origin_x + lx_start - x0) as usize;
+            let count = (lx_end - lx_start + 1) as usize;
+            for ly in ly_start..=ly_end {
+                let my = (origin_y + ly - y0) as usize;
+                let row = &mask[my * w + mx_start..my * w + mx_start + count];
+                let ly_u32 = ly as u32;
+                let lx_base = lx_start as u32;
+                for (dx, &coverage) in row.iter().enumerate() {
+                    if coverage > 0.0 {
+                        visit(lx_base + dx as u32, ly_u32, coverage);
+                    }
+                }
+            }
+        } else {
+            for ly in ly0..=ly1 {
+                let my = origin_y + ly * step - y0;
+                if my < 0 || my >= h as i64 {
                     continue;
                 }
-                let coverage = mask[(my as usize) * w + (mx as usize)];
-                if coverage <= 0.0 {
-                    continue;
+                let row_off = (my as usize) * w;
+                for lx in lx0..=lx1 {
+                    let mx = origin_x + lx * step - x0;
+                    if mx < 0 || mx >= w as i64 {
+                        continue;
+                    }
+                    let coverage = mask[row_off + (mx as usize)];
+                    if coverage > 0.0 {
+                        visit(lx as u32, ly as u32, coverage);
+                    }
                 }
-                visit(lx as u32, ly as u32, coverage);
             }
         }
     });

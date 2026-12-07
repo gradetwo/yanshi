@@ -359,7 +359,24 @@ pub fn render_thumbnail(
 ) -> Result<Thumb> {
     let region =
         target.unwrap_or_else(|| Bbox::new(0.0, 0.0, state.width as f64, state.height as f64));
-    let render = renderer.render_region(state, store, region)?;
+    let thumb_size = kind.size() as f64;
+    let max_dim = region.w.max(region.h);
+    let mut lod = 0u32;
+    while lod < 3 && (max_dim / (1u32 << (lod + 1)) as f64) >= thumb_size {
+        lod += 1;
+    }
+    let render = if lod > 0 {
+        renderer.render_region_with_lod(state, store, region, lod)?
+    } else {
+        renderer.render_region(state, store, region)?
+    };
+    let mut thumb = Thumb::new(kind);
+    if render.width == thumb.size && render.height == thumb.size {
+        thumb.rgba8.copy_from_slice(&render.rgba8);
+        thumb.stats.blocks_rendered = thumb.stats.blocks_total;
+        thumb.stats.source_pixels = (render.width * render.height) as usize;
+        return Ok(thumb);
+    }
     let mut buffer = Buffer::new(0, 0, render.width, render.height);
     let decode_table = crate::color::srgb_decode_table();
     for y in 0..render.height {
@@ -373,7 +390,6 @@ pub fn render_thumbnail(
             }
         }
     }
-    let mut thumb = Thumb::new(kind);
     thumb.update_full(&buffer, region);
     Ok(thumb)
 }

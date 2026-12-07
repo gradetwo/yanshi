@@ -387,6 +387,7 @@ impl Buffer {
     /// 直接索引的 source-over（调用方保证坐标已裁剪在缓冲区内）。
     ///
     /// 用于笔刷 stamping 等内层热路径：省去逐像素的边界判断与局部坐标换算。
+    #[inline(always)]
     pub fn blend_at(&mut self, x: u32, y: u32, source: LinearRgba) {
         debug_assert!(x < self.width && y < self.height, "blend_at 越界");
         let index = ((y * self.width + x) * 4) as usize;
@@ -400,6 +401,7 @@ impl Buffer {
     /// **单像素 destination-out**（Y26-001 路线 B，仿射采样路）：调用方保证
     /// 坐标已裁剪在缓冲区内。`strength` 已含 opacity（`s·opacity`），钳到 [0, 1]；
     /// 全部 4 个通道同乘 `(1 − strength)`（预乘表示下的 destination-out）。
+    #[inline(always)]
     pub fn erase_at(&mut self, x: u32, y: u32, strength: f32) {
         debug_assert!(x < self.width && y < self.height, "erase_at 越界");
         let keep = 1.0 - strength.clamp(0.0, 1.0);
@@ -670,9 +672,42 @@ impl Buffer {
     /// 以 `mode` 把整块 `source` 合成到自身对应位置（按文档坐标对齐）。
     pub fn composite(&mut self, source: &Buffer, mode: BlendMode, opacity: f32) {
         let factor = opacity.clamp(0.0, 1.0);
-        // **期 4 `lod`**：源像素的文档坐标是 `origin + local * source.step`；目标局部坐标
-        // 是 `(doc - self.origin) / self.step`，整除才落点（两路同原点同步长时恒成立，
-        // `step == 1` 时退化为今天的 1:1 映射）。
+        if factor <= 0.0 && mode == BlendMode::Normal {
+            return;
+        }
+        // Fast path: same step + aligned origin delta + Normal blend => contiguous row SIMD.
+        if mode == BlendMode::Normal && source.step == self.step {
+            let step = self.step as i64;
+            let dx = source.origin_x - self.origin_x;
+            let dy = source.origin_y - self.origin_y;
+            if dx % step == 0 && dy % step == 0 {
+                let off_x = dx / step;
+                let off_y = dy / step;
+                let x0 = (-off_x).max(0);
+                let y0 = (-off_y).max(0);
+                let x1 = (self.width as i64 - off_x).min(source.width as i64);
+                let y1 = (self.height as i64 - off_y).min(source.height as i64);
+                if x1 <= x0 || y1 <= y0 {
+                    return;
+                }
+                let cols = (x1 - x0) as usize;
+                let src_w = source.width as usize;
+                let dst_w = self.width as usize;
+                for sy in y0..y1 {
+                    let dy_idx = (sy + off_y) as usize;
+                    let sx_idx = x0 as usize;
+                    let dx_idx = (x0 + off_x) as usize;
+                    let src_start = (sy as usize * src_w + sx_idx) * 4;
+                    let dst_start = (dy_idx * dst_w + dx_idx) * 4;
+                    crate::simd::composite_normal_row(
+                        &mut self.pixels[dst_start..dst_start + cols * 4],
+                        &source.pixels[src_start..src_start + cols * 4],
+                        factor,
+                    );
+                }
+                return;
+            }
+        }
         for y in 0..source.height {
             for x in 0..source.width {
                 let pixel = source.pixel(x, y);
@@ -734,6 +769,7 @@ impl Buffer {
         if col_end <= col_start || row_end <= row_start {
             return;
         }
+        let decode_table = crate::color::srgb_decode_table();
         for row in row_start..row_end {
             for col in col_start..col_end {
                 let index = ((row * width as i64 + col) * 4) as usize;
@@ -748,11 +784,12 @@ impl Buffer {
                     rgba8[index + 2],
                     rgba8[index + 3],
                 ];
-                let mut pixel = crate::color::u8x4_to_linear_premul(bytes);
+                let mut pixel =
+                    crate::color::u8x4_to_linear_premul_with_table(decode_table, bytes);
                 for value in pixel.iter_mut() {
                     *value *= factor;
                 }
-                self.blend(local_x, local_y, pixel);
+                self.blend_at(local_x, local_y, pixel);
             }
         }
     }
@@ -1100,28 +1137,50 @@ impl Buffer {
         // ③走一次 `extend_from_slice`（容量检查 ✗）⇒ 512² 下是 26 万次 × 3 类开销 ✗。
         // 实测这三项都不改变任何像素 ✓，只是把它们从内层循环里搬出去 ✓。
         let bg_linear = background.map(crate::color::background_linear_premul);
-        let table = crate::color::srgb_encode_table();
+        let table = crate::color::srgb_encode_u8_table();
+        let bg_u8 = bg_linear.map(|bg| crate::color::linear_premul_to_u8x4_u8lut(table, bg));
         let width = self.width as usize;
         let height = self.height as usize;
         let mut out = vec![0u8; self.len().saturating_mul(4)];
         if width == 0 || height == 0 {
             return (out, 0);
         }
-        // 逐行取切片（与 `pixel(x, y)` 同源同值，只省掉每次的边界判断与下标算术）。
         let source: &[f32] = &self.pixels;
         let encode = |row_start: usize, rows: usize, line: &mut [u8]| {
-            for row in 0..rows {
-                let y = row_start + row;
-                let src = &source[y * width * 4..(y + 1) * width * 4];
-                let dst = &mut line[row * width * 4..(row + 1) * width * 4];
-                for x in 0..width {
-                    let base = x * 4;
-                    let pixel = [src[base], src[base + 1], src[base + 2], src[base + 3]];
-                    let bytes = match bg_linear {
-                        Some(bg) => crate::color::composite_over_linear_with(table, pixel, bg),
-                        None => crate::color::linear_premul_to_u8x4_with(table, pixel),
-                    };
-                    dst[base..base + 4].copy_from_slice(&bytes);
+            if let (Some(bg), Some(bg_bytes)) = (bg_linear, bg_u8) {
+                for row in 0..rows {
+                    let y = row_start + row;
+                    let src = &source[y * width * 4..(y + 1) * width * 4];
+                    let dst = &mut line[row * width * 4..(row + 1) * width * 4];
+                    for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                        let bytes = if sp[3] == 0.0 && sp[0] == 0.0 && sp[1] == 0.0 && sp[2] == 0.0 {
+                            bg_bytes
+                        } else {
+                            crate::color::composite_over_linear_u8lut(
+                                table,
+                                [sp[0], sp[1], sp[2], sp[3]],
+                                bg,
+                            )
+                        };
+                        dp.copy_from_slice(&bytes);
+                    }
+                }
+            } else {
+                for row in 0..rows {
+                    let y = row_start + row;
+                    let src = &source[y * width * 4..(y + 1) * width * 4];
+                    let dst = &mut line[row * width * 4..(row + 1) * width * 4];
+                    for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                        if sp[3] <= 0.0 {
+                            dp.copy_from_slice(&[0, 0, 0, 0]);
+                        } else {
+                            let bytes = crate::color::linear_premul_to_u8x4_u8lut(
+                                table,
+                                [sp[0], sp[1], sp[2], sp[3]],
+                            );
+                            dp.copy_from_slice(&bytes);
+                        }
+                    }
                 }
             }
         };

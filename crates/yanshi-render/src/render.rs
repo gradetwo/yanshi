@@ -1844,29 +1844,53 @@ impl Renderer {
     /// 键不可建（无版本对象、解析失败的实例）⇒ 不经缓存直接算。
     /// 锁只在查／插时持有，计算在锁外；两线程同算一条目时后者覆盖，
     /// 无害（同键内容必同：键已含版本、变换、data 哈希与类型）。
-    pub fn prep_entry(
+    /// Pre-parse all active objects in `state` into a [`crate::prep_cache::PreparedDocument`]
+    /// and warm `prep_cache` in a single lock acquisition.
+    pub fn prepare_document(
+        &self,
+        state: &yanshi_core::DocumentState,
+    ) -> crate::prep_cache::PreparedDocument {
+        if self.prep_cache_enabled {
+            if let Ok(mut cache) = self.prep_cache.lock() {
+                return cache.warm_document(state);
+            }
+        }
+        crate::prep_cache::PreparedDocument::from_state(state)
+    }
+
+    /// Zero-deep-clone version of [`Self::prep_entry`] returning `Arc<PrepEntry>`.
+    pub fn prep_entry_arc(
         &self,
         state: &yanshi_core::DocumentState,
         object: &yanshi_core::Object,
-    ) -> crate::prep_cache::PrepEntry {
+    ) -> std::sync::Arc<crate::prep_cache::PrepEntry> {
         if self.prep_cache_enabled {
             if let Some(key) = crate::prep_cache::prep_key_for(state, object) {
                 let hit = if let Ok(mut cache) = self.prep_cache.lock() {
-                    cache.lookup(&key)
+                    cache.lookup_arc(&key)
                 } else {
                     None
                 };
                 if let Some(entry) = hit {
                     return entry;
                 }
-                let entry = crate::prep_cache::compute_prep_entry(state, object);
+                let entry = std::sync::Arc::new(crate::prep_cache::compute_prep_entry(state, object));
                 if let Ok(mut cache) = self.prep_cache.lock() {
-                    cache.insert(key, entry.clone());
+                    cache.insert_arc(key, std::sync::Arc::clone(&entry));
                 }
                 return entry;
             }
         }
-        crate::prep_cache::compute_prep_entry(state, object)
+        std::sync::Arc::new(crate::prep_cache::compute_prep_entry(state, object))
+    }
+
+    /// 取单个对象的预处理结果（克隆版；热路径优先用 [`Self::prep_entry_arc`]）。
+    pub fn prep_entry(
+        &self,
+        state: &yanshi_core::DocumentState,
+        object: &yanshi_core::Object,
+    ) -> crate::prep_cache::PrepEntry {
+        (*self.prep_entry_arc(state, object)).clone()
     }
 
     /// **解码位图缓存的可观测读数** ✓（判据据此断言"同一块补丁没有被重复解码" ✓）。
@@ -2130,10 +2154,10 @@ impl Renderer {
             }
         }
         let t_reg_start = crate::probe::ProbeClock::now();
-        let probe_on_reg = std::env::var_os("YANSHI_RENDER_PROBE").is_some();
+        let probe_on_reg = env_render_probe();
         let _total = TotalTimer {
             started: t_reg_start,
-            label: format!("{}x{}", bbox.w as u32, bbox.h as u32),
+            label: if probe_on_reg { format!("{}x{}", bbox.w as u32, bbox.h as u32) } else { String::new() },
             on: probe_on_reg,
         };
         let region = clamp_region(state, &bbox)?;
@@ -2463,7 +2487,7 @@ impl Renderer {
         let mut _acc_timer = AccTimer {
             started: crate::probe::ProbeClock::now(),
             label: format!("{}x{}", region.w as u32, region.h as u32),
-            on: std::env::var_os("YANSHI_RENDER_PROBE").is_some(),
+            on: env_render_probe(),
             setup: None,
             after_loop: None,
             after_cache: None,
@@ -2729,7 +2753,7 @@ impl Renderer {
         // **★ 部分复用的"**只重算这一块 ✓" ✗ ★**（第 10 轮 ✓）：
         //   **∴ 为什么声明在这一层 ✗**：**层循环在**更深的作用域**里也要用它 ✓**** ✓✓
         // **★ 门控计时（第 551 轮）★**：band 内 ~1650 ms 未归入 ⇒ 先量 below 判定＋取用
-        let probe_below_on = std::env::var_os("YANSHI_RENDER_PROBE").is_some();
+        let probe_below_on = env_render_probe();
         let t_below = crate::probe::ProbeClock::now();
         let mut partial_below: Option<yanshi_core::Bbox> = None;
         let mut partial_below_regions: Vec<yanshi_core::Bbox> = Vec::new();
@@ -2922,7 +2946,7 @@ impl Renderer {
             //     ⇒ **∴ 于是**：**目标态**就是**默认打开 ✓**** ✓✓
             //   **∴ 关掉的方式 ✗**：`YANSHI_NO_PARTIAL_BELOW=1`** ✗**（**排查用 ✓）**
             //     ⇒ **∴ 于是**：**要对照"**旧行为 ✓"**时**不用改代码 ✓**** ✓✓
-            let partial_enabled = std::env::var_os("YANSHI_NO_PARTIAL_BELOW").is_none();
+            let partial_enabled = !env_no_partial_below();
             partial_below = if partial_enabled && cacheable && !ready && available > 0 {
                 stats.below_recompute_bbox.map(|(x, y, w, h)| {
                     yanshi_core::Bbox::new(x as f64, y as f64, w as f64, h as f64)
@@ -3372,7 +3396,7 @@ impl Renderer {
             );
 
             let d_mask = t_mask.elapsed();
-            if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
+            if env_render_probe() {
                 eprintln!(
                     "PROBE 每层 acquire={:?} 对象={:?} 蒙版={:?} 复用={}",
                     d_acquire,
@@ -3413,7 +3437,7 @@ impl Renderer {
             //   见 `docs/design/vermeer-acceptance.md` §23 ✓）⇒ 那我就得看**它有没有被合成进输出** ✓。
             //   **注意** ✓：`Buffer::pixel()` 收**局部**坐标 ✗（这格我上一轮踩过 ✗）
             //   ⇒ 采样点用**画布坐标减去 accumulation 的原点** ✓。
-            if std::env::var_os("YANSHI_TRACE_COMPOSITE").is_some() {
+            if env_trace_composite() {
                 let (sx, sy) = (277i64, 325i64); // 虹膜中心（画布坐标 ✓）
                 let b = accumulation.bbox();
                 let before = if sx >= b.x as i64
@@ -3463,7 +3487,7 @@ impl Renderer {
             //   **为什么** ✗：上一轮我只打了 `before` ✓、**没打 `after`** ✗ ⇒ 读到眼白就误判
             //   "颜料不在那个点" ✗（而并轨追踪已经证明**段带缓冲里有** ✓）。
             //   ⇒ **规矩**：探针放在被观察的改动**之后** ✓，且**之前与之后都要打** ✓。
-            if std::env::var_os("YANSHI_TRACE_COMPOSITE").is_some() {
+            if env_trace_composite() {
                 let (sx, sy) = (277i64, 325i64);
                 let b = accumulation.bbox();
                 let px = if sx >= b.x as i64
@@ -4320,7 +4344,7 @@ impl Renderer {
     /// 在层内容变化时付一次，后续同内容渲染零解析。
     fn layer_cull_plans(&self, layer: &Layer, order: &[&Object]) -> Vec<CullPlan> {
         // 关掉／锁中毒 ⇒ 全员 live，即改前逐对象现算路径。
-        let disabled = std::env::var_os("YANSHI_NO_LAYER_INDEX").is_some();
+        let disabled = env_no_layer_index();
         let mut guard = if disabled {
             None
         } else {
@@ -4410,7 +4434,7 @@ impl Renderer {
         // 设计未规定先后语义 ✓，已记入 implementation-notes ✓。
         // 覆盖范围：**笔触**已接入 ✓；形状/填充/文本/擦除尚未接入 ✓（如实记录，不是静默缺口 ✗）。
         let __order = state.objects_in_layer(&layer.id);
-        if std::env::var_os("YANSHI_TRACE_OBJECT_ORDER").is_some() {
+        if env_trace_object_order() {
             for (i, o) in __order.iter().enumerate() {
                 eprintln!(
                     "OBJ_ORDER layer={} #{i} id={} z={} type={:?} created_by={:?} meta_keys={:?}",
@@ -4476,30 +4500,22 @@ impl Renderer {
             //   **∴ 而**这里正是**那段**✗（**parse／transform／bbox ✓）**
             //     ⇒ **∴ 加上计时**⇒ **∴ 报告里**直接**看得出**是**哪一步** ✓ ★**** ✓✓
             let mut probe_prep = stage_probe::Stage::start();
-            let entry = self.prep_entry(state, object);
-            let primitive = entry.primitive;
+            let entry = self.prep_entry_arc(state, object);
             probe_objects.record("prep:parse+transform", probe_prep.stop());
             let affects_whole_layer = matches!(
-                primitive,
+                entry.primitive,
                 Primitive::Adjustment { .. }
                     | Primitive::Filter { .. }
                     | Primitive::Unsupported { .. }
             );
             let mut probe_bbox = stage_probe::Stage::start();
             if !affects_whole_layer {
-                // **实例的包围盒必须解析 master** ✓（否则实例会被当成空盒子裁掉 ✗，
-                // 实测："实例应在 local_transform 指定的位置画出 master（实测 0）" ✓）。
-                // 包围盒来自前置缓存条目：填充时由 `object_bbox_in` 原样算出，
-                // 与今日循环的裁剪口径同一函数、同一输入 ⇒ 行为不变。
                 let intersects = entry
                     .bbox
                     .map(|bbox| {
                         bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_buffer.bbox())
                     })
                     .unwrap_or(false);
-                // **★ 必须**先记再判 ✗ ★**（第 199 轮 ✓）：**∴ 记录点**若放在 `if !intersects` **之后**✗
-                //   ⇒ **∴ 被裁掉的对象**就**不记** ✓（**实测：**只记了 73 次，**而对象 468 ✓）**
-                //     ⇒ **∴ 于是**裁剪成本**全被漏掉** ✓ ⇒ **★ 那**正是要找的那一块 ✓ ★**
                 probe_objects.record("prep:bbox", probe_bbox.stop());
                 if !intersects {
                     track.culled.insert(object.id.clone());
@@ -4507,12 +4523,12 @@ impl Renderer {
                 }
             }
             track.rendered.insert(object.id.clone());
-            // 对象不透明度：`data.opacity`（缺省 1）。
             let opacity = object
                 .data
                 .get("opacity")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0) as f32;
+            let primitive = entry.primitive.clone();
             let probe_label = object_probe_label(object, &primitive);
             let mut probe_object_stage = stage_probe::Stage::start();
             match primitive {
@@ -4667,7 +4683,7 @@ impl Renderer {
                     //           ＋ **∴ 若**收窄失效 ⇒ **∴ 比值**≈ 1 ⇒ **∴ 判据**红** ✓ ★
                     //   **∴ 逐位一致 ✗**：**`fill_coverage` 只遍历「网格 ∩ 缓冲」**✗
                     //     ＋ **∴ 而**形状外的覆盖率**恒为 0** ⇒ **∴ 整层范围**不改变结果** ✓ ★
-                    let clip = if std::env::var_os("YANSHI_SHAPE_FULL_SCOPE").is_some() {
+                    let clip = if env_shape_full_scope() {
                         layer_bb
                     } else if feather > 0.0 {
                         // 羽化时不能裁到「本次要写的缓冲」：`feather_coverage` 把自己网格的**边界**
@@ -5192,7 +5208,7 @@ impl Renderer {
                             let stitched = (|| -> Option<Vec<u8>> {
                                 let hash: yanshi_core::atom::BlobHash =
                                     tiles.as_deref()?.parse().ok()?;
-                                if std::env::var_os("YANSHI_TRACE_CACHE_KEY").is_some() {
+                                if env_trace_cache_key() {
                                     eprintln!("TILE_PATH {hash}");
                                 }
                                 // **★ 分段计时（第 1000+ 轮 ✓）：`raster_patch` 的每对象固定开销到底在哪 ✗ ★**
@@ -5213,7 +5229,7 @@ impl Renderer {
                                 }
                                 {
                                     let __d = t_index.stop();
-                                    if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
+                                    if env_render_probe() {
                                         eprintln!("PROBE raster tile-index={:?}", __d);
                                     }
                                 }
@@ -5228,7 +5244,7 @@ impl Renderer {
                                 // **★ 重复度探针 ✗ ★**（第 1000+ 轮 ✓）：**∴ 要不要给取块加缓存 ✗，
                                 //   **完全取决于"同一块被取几次"**✓ ⇒ **∴ 先量它 ✓，别先猜 ✗**
                                 //   （**∴ 收益上限 ＝ 去重率 × 每块耗时 ✓**；**∴ 若几乎不重复 ⇒ 缓存没用 ✗**）
-                                if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
+                                if env_render_probe() {
                                     let mut seen: std::collections::HashMap<&str, u32> =
                                         std::collections::HashMap::new();
                                     for slot in &slots {
@@ -5246,7 +5262,7 @@ impl Renderer {
                                 }
                                 {
                                     let __d = t_parts.stop();
-                                    if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
+                                    if env_render_probe() {
                                         eprintln!("PROBE raster parts={:?}", __d);
                                     }
                                 }
@@ -5260,7 +5276,7 @@ impl Renderer {
                                 );
                                 {
                                     let __d = t_asm.stop();
-                                    if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
+                                    if env_render_probe() {
                                         eprintln!("PROBE raster assemble={:?}", __d);
                                     }
                                 }
@@ -5269,7 +5285,7 @@ impl Renderer {
                                 //   （`tiles_for_rect` ✓／逐块解码 ✓／`assemble_region_sparse` ✓／
                                 //    `assemble_region` ✓，见 `docs/design/vermeer-acceptance.md` §22 ✓）
                                 //   ⇒ 那就只剩"**数据是空的 / 算错了**"两种可能 ✓ ⇒ 把数据打出来 ✓。
-                                if std::env::var_os("YANSHI_TRACE_TILE_STITCH").is_some() {
+                                if env_trace_tile_stitch() {
                                     let part_info: Vec<String> = parts
                                         .iter()
                                         .map(|b| {
@@ -5320,7 +5336,7 @@ impl Renderer {
                                     }
                                     // **★ 采样必须在 blit **之后**（2026-10-15 实测：我第一次插在之前 ✗，
                                     //   于是读到 0 就误判"写不进去" ✗ —— 这是本会话第 2 次栽在同一处 ✓）★**
-                                    if std::env::var_os("YANSHI_TRACE_BLIT_JOIN").is_some() {
+                                    if env_trace_blit_join() {
                                         let (cx, cy) = (x0 + (rw / 2) as i64, y0 + (rh / 2) as i64);
                                         let mid = (((rh / 2) as usize) * (rw as usize)
                                             + (rw / 2) as usize)
@@ -5366,7 +5382,7 @@ impl Renderer {
                     }
 
                     // **★ 临时诊断 ✗ ★**（第 235 轮 ✓；**∴ 区分两个候选 ✓）
-                    if std::env::var_os("YANSHI_TRACE_CACHE_KEY").is_some() {
+                    if env_trace_cache_key() {
                         eprintln!("CACHE_KEY {blob}|{width}x{height}|{mime_type}");
                     }
                     // 缓存键含 raw_develop 记录本身：同一源 blob 挂不同展开
@@ -5412,7 +5428,7 @@ impl Renderer {
                     // **★ 命中缓存时这一段近似为 0 ✗ ★** ⇒ **∴ 它正是判"解码是否真被摊掉"的那一段 ✓**
                     {
                         let __d = t_decode.stop();
-                        if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
+                        if env_render_probe() {
                             eprintln!("PROBE raster decode={:?}", __d);
                         }
                     }
@@ -5556,14 +5572,14 @@ impl Renderer {
                     }
                     {
                         let __d = t_blit.stop();
-                        if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
+                        if env_render_probe() {
                             eprintln!("PROBE raster blit={:?}", __d);
                         }
                     }
                     // **P-3（期 1）**：整幅路画出像素 ⇒ 落回成功，注记直接丢掉，不进 `warnings` ✓
                     //   ⇒ 诊断仍可查：`YANSHI_TRACE_TILE_STITCH` 开着时打一行 ✓
                     if let Some(note) = tile_fallback_note.take() {
-                        if std::env::var_os("YANSHI_TRACE_TILE_STITCH").is_some() {
+                        if env_trace_tile_stitch() {
                             eprintln!("TILE_FALLBACK_OK {note}");
                         }
                     }
@@ -6981,7 +6997,7 @@ pub(crate) mod parallel_impl {
         //   **∴ 依据 ✗**：**每条带**同时持有「**累积缓冲 ✓」与「**当前层缓冲 ✓」
         //     ⇒ **∴ 预算**要**容下两者 ✓ ⇒ **∴ 否则**池**反复丢缓冲**（**§21 实测 ✓）** ✓✓
         // **★ 门控计时（第 539 轮）★**：把 band 之外的 668 ms 切开（缓冲池 vs 线程）
-        let probe_on_par = std::env::var_os("YANSHI_RENDER_PROBE").is_some();
+        let probe_on_par = env_render_probe();
         let t_pool = crate::probe::ProbeClock::now();
         renderer.buffer_pool.begin_render_with(chunks, 2);
         if probe_on_par {
@@ -7377,7 +7393,7 @@ mod stage_probe {
     /// 是否启用（环境变量只读一次）。
     pub fn enabled() -> bool {
         static ENABLED: OnceLock<bool> = OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var_os("YANSHI_RENDER_PROBE").is_some())
+        *ENABLED.get_or_init(super::env_render_probe)
     }
 
     /// **入口记录**（第 835 轮 ✓）：`report` 只有一处调用 ✓ ⇒ 分不开"一次请求两条渲染" ✗
@@ -7700,7 +7716,7 @@ pub fn shape_coverage_in(
     //   **∴ 为什么不用计时 API ✗**：**`render.rs` **会编译到 wasm**✗
     //     ＋ **∴ 而** `wasm_target_guard` **禁止**未登记的宿主时间 API** ✓
     //       ＋ **∴ 所以**这里**只用 `eprintln!`** ✓ ★
-    if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
+    if env_render_probe() {
         let (tag, covered) = match kind {
             ShapeKind::Rect => ("Rect", "rect"),
             ShapeKind::Ellipse => ("Ellipse", "ellipse"),
@@ -12099,4 +12115,64 @@ mod canvas_brush_marker_tests {
         assert!(!contains_marker("oi", "oil"));
         assert!(!contains_marker("crayon", "oil"));
     }
+}
+
+
+#[inline(always)]
+fn cached_env_flag(slot: &'static std::sync::OnceLock<bool>, key: &str) -> bool {
+    *slot.get_or_init(|| std::env::var_os(key).is_some())
+}
+
+#[inline(always)]
+fn env_render_probe() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_RENDER_PROBE")
+}
+
+#[inline(always)]
+fn env_trace_composite() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_TRACE_COMPOSITE")
+}
+
+#[inline(always)]
+fn env_trace_object_order() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_TRACE_OBJECT_ORDER")
+}
+
+#[inline(always)]
+fn env_trace_cache_key() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_TRACE_CACHE_KEY")
+}
+
+#[inline(always)]
+fn env_trace_tile_stitch() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_TRACE_TILE_STITCH")
+}
+
+#[inline(always)]
+fn env_trace_blit_join() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_TRACE_BLIT_JOIN")
+}
+
+#[inline(always)]
+fn env_no_layer_index() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_NO_LAYER_INDEX")
+}
+
+#[inline(always)]
+fn env_no_partial_below() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_NO_PARTIAL_BELOW")
+}
+
+#[inline(always)]
+fn env_shape_full_scope() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cached_env_flag(&V, "YANSHI_SHAPE_FULL_SCOPE")
 }

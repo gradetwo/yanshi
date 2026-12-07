@@ -47,6 +47,7 @@
 //! 存在渲染器字段里，不逐对象读环境变量）。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 use yanshi_core::{Bbox, DocumentState, Object, ObjectType};
@@ -158,11 +159,50 @@ fn early_bbox_matches(entry: &EarlyBbox, object: &Object) -> bool {
 /// 前置缓存本体（渲染器以 `Mutex` 持有，与 `below`/`above` 同例）。
 #[derive(Debug, Default)]
 pub struct PrepCache {
-    map: HashMap<PrepCacheKey, PrepEntry>,
+    map: HashMap<PrepCacheKey, Arc<PrepEntry>>,
     /// 早裁包围盒（见 [`EarlyBbox`]）：键＝对象 id。
     bboxes: HashMap<String, EarlyBbox>,
     hits: u64,
     misses: u64,
+}
+
+/// Pre-parsed document snapshot holding shared `Arc<PrepEntry>` values for all active objects.
+///
+/// Built once per `DocumentState` (via [`PreparedDocument::from_state`] or
+/// `Renderer::prepare_document`) so multi-tile / multi-band rendering avoids repeated
+/// JSON parsing and deep `Primitive` cloning.
+#[derive(Debug, Clone)]
+pub struct PreparedDocument {
+    entries: HashMap<String, Arc<PrepEntry>>,
+}
+
+impl PreparedDocument {
+    /// Pre-parse every active (non-deleted, visible, enabled) object in `state`.
+    pub fn from_state(state: &DocumentState) -> Self {
+        let mut entries = HashMap::with_capacity(state.objects.len());
+        for (id, object) in &state.objects {
+            if object.deleted_by.is_some() || !object.visible || !object.enabled {
+                continue;
+            }
+            entries.insert(id.clone(), Arc::new(compute_prep_entry(state, object)));
+        }
+        Self { entries }
+    }
+
+    /// Number of pre-parsed active objects.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no active objects were pre-parsed.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Look up a pre-parsed object entry by object ID (zero deep clone).
+    pub fn get(&self, object_id: &str) -> Option<&Arc<PrepEntry>> {
+        self.entries.get(object_id)
+    }
 }
 
 impl PrepCache {
@@ -171,13 +211,12 @@ impl PrepCache {
         Self::default()
     }
 
-    /// 查：命中 ⇒ 计数并返回克隆；未命中 ⇒ 计数并返回 `None`
-    /// （调用方现算后用 [`Self::insert`] 存入）。
-    pub fn lookup(&mut self, key: &PrepCacheKey) -> Option<PrepEntry> {
+    /// 查（零深拷贝 `Arc`）：命中 ⇒ 计数并返回共享引用；未命中 ⇒ 计数并返回 `None`。
+    pub fn lookup_arc(&mut self, key: &PrepCacheKey) -> Option<Arc<PrepEntry>> {
         match self.map.get(key) {
             Some(entry) => {
                 self.hits += 1;
-                Some(entry.clone())
+                Some(Arc::clone(entry))
             }
             None => {
                 self.misses += 1;
@@ -186,13 +225,47 @@ impl PrepCache {
         }
     }
 
-    /// 存：超限先整表清空再存（正确性不受影响，只多算一次；
-    /// 见模块文档：顺序全扫描下容量必须覆盖工作集才有暖收益）。
-    pub fn insert(&mut self, key: PrepCacheKey, entry: PrepEntry) {
+    /// 查：命中 ⇒ 计数并返回克隆；未命中 ⇒ 计数并返回 `None`。
+    pub fn lookup(&mut self, key: &PrepCacheKey) -> Option<PrepEntry> {
+        self.lookup_arc(key).map(|arc| (*arc).clone())
+    }
+
+    /// 存（共享 `Arc`）：超限先整表清空再存。
+    pub fn insert_arc(&mut self, key: PrepCacheKey, entry: Arc<PrepEntry>) {
         if self.map.len() >= PREP_CACHE_CAP {
             self.map.clear();
         }
         self.map.insert(key, entry);
+    }
+
+    /// 存：超限先整表清空再存（正确性不受影响，只多算一次；
+    /// 见模块文档：顺序全扫描下容量必须覆盖工作集才有暖收益）。
+    pub fn insert(&mut self, key: PrepCacheKey, entry: PrepEntry) {
+        self.insert_arc(key, Arc::new(entry));
+    }
+
+    /// Pre-warm both `map` and `bboxes` for every active object in `state` in a single lock.
+    pub fn warm_document(&mut self, state: &DocumentState) -> PreparedDocument {
+        let mut entries = HashMap::with_capacity(state.objects.len());
+        for (id, object) in &state.objects {
+            if object.deleted_by.is_some() || !object.visible || !object.enabled {
+                continue;
+            }
+            let arc = if let Some(key) = prep_key_for(state, object) {
+                if let Some(existing) = self.map.get(&key) {
+                    Arc::clone(existing)
+                } else {
+                    let computed = Arc::new(compute_prep_entry(state, object));
+                    self.store_bbox(object, computed.bbox);
+                    self.insert_arc(key, Arc::clone(&computed));
+                    computed
+                }
+            } else {
+                Arc::new(compute_prep_entry(state, object))
+            };
+            entries.insert(id.clone(), arc);
+        }
+        PreparedDocument { entries }
     }
 
     /// **早裁查表**：命中 ⇒ 返回**同一版本／变换下**算过的盒子

@@ -1,0 +1,357 @@
+#![allow(unsafe_code)]
+//! Runtime-dispatched SIMD kernels (x86_64 AVX2 / F16C) with portable scalar fallbacks.
+//!
+//! All kernels use standard IEEE-754 `mul` + `add` (never fused FMA) and round-to-nearest-even
+//! F16C conversions so outputs remain bit-identical across native x86_64 and wasm32.
+
+use crate::color::{
+    composite_over_linear_u8lut, linear_premul_to_u8x4_u8lut, LinearRgba, SRGB_ENCODE_LUT_SIZE,
+};
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn has_avx2() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn has_f16c() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("avx") && std::arch::is_x86_feature_detected!("f16c")
+    })
+}
+
+/// Premultiplied source-over compositing for a contiguous row of RGBA `f32` pixels:
+/// `dst = src * factor + dst * (1.0 - src.a * factor)` (skipping `src.a * factor <= 0.0`).
+#[inline]
+pub fn composite_normal_row(dst: &mut [f32], src: &[f32], factor: f32) {
+    debug_assert_eq!(dst.len(), src.len());
+    debug_assert_eq!(dst.len() % 4, 0);
+    if factor <= 0.0 || dst.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slices have identical lengths and valid alignment for unaligned loads/stores.
+            unsafe { composite_normal_row_avx2(dst, src, factor) };
+            return;
+        }
+    }
+    composite_normal_row_scalar(dst, src, factor);
+}
+
+#[inline]
+fn composite_normal_row_scalar(dst: &mut [f32], src: &[f32], factor: f32) {
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let sa = s[3] * factor;
+        if sa <= 0.0 {
+            continue;
+        }
+        let inv = 1.0 - sa;
+        d[0] = s[0] * factor + d[0] * inv;
+        d[1] = s[1] * factor + d[1] * inv;
+        d[2] = s[2] * factor + d[2] * inv;
+        d[3] = sa + d[3] * inv;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn composite_normal_row_avx2(dst: &mut [f32], src: &[f32], factor: f32) {
+    use std::arch::x86_64::*;
+
+    let len = dst.len();
+    let v_factor = _mm256_set1_ps(factor);
+    let v_one = _mm256_set1_ps(1.0);
+    let v_zero = _mm256_setzero_ps();
+    let mut i = 0usize;
+
+    while i + 8 <= len {
+        let s_raw = _mm256_loadu_ps(src.as_ptr().add(i));
+        let s = _mm256_mul_ps(s_raw, v_factor);
+        // Broadcast each pixel's alpha (lane 3 and lane 7) across its 4 lanes.
+        let sa = _mm256_permute_ps(s, 0xFF);
+        // Mask: lanes where sa > 0.0 (preserving exact scalar `if sa <= 0.0 { continue; }`).
+        let gt_zero = _mm256_cmp_ps(sa, v_zero, _CMP_GT_OQ);
+        if _mm256_movemask_ps(gt_zero) != 0 {
+            let d = _mm256_loadu_ps(dst.as_ptr().add(i));
+            let inv = _mm256_sub_ps(v_one, sa);
+            let blended = _mm256_add_ps(s, _mm256_mul_ps(d, inv));
+            let out = _mm256_blendv_ps(d, blended, gt_zero);
+            _mm256_storeu_ps(dst.as_mut_ptr().add(i), out);
+        }
+        i += 8;
+    }
+    if i < len {
+        composite_normal_row_scalar(&mut dst[i..], &src[i..], factor);
+    }
+}
+
+/// Premultiplied source-over stroke dab row blending:
+/// for each pixel with `cov > 0.0`, `a = ca * cov`, `dst = color * a + dst * (1 - a)`.
+#[inline]
+pub fn blend_stroke_row(dst: &mut [f32], mask_row: &[f32], cr: f32, cg: f32, cb: f32, ca: f32) {
+    debug_assert_eq!(dst.len(), mask_row.len() * 4);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && mask_row.len() >= 2 {
+            // SAFETY: runtime AVX2 check passed; slice lengths verified by debug_assert and loop bounds.
+            unsafe { blend_stroke_row_avx2(dst, mask_row, cr, cg, cb, ca) };
+            return;
+        }
+    }
+    blend_stroke_row_scalar(dst, mask_row, cr, cg, cb, ca);
+}
+
+#[inline]
+fn blend_stroke_row_scalar(dst: &mut [f32], mask_row: &[f32], cr: f32, cg: f32, cb: f32, ca: f32) {
+    for (&cov, d) in mask_row.iter().zip(dst.chunks_exact_mut(4)) {
+        if cov > 0.0 {
+            let a = ca * cov;
+            let inv = 1.0 - a;
+            d[0] = cr * a + d[0] * inv;
+            d[1] = cg * a + d[1] * inv;
+            d[2] = cb * a + d[2] * inv;
+            d[3] = a + d[3] * inv;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blend_stroke_row_avx2(
+    dst: &mut [f32],
+    mask_row: &[f32],
+    cr: f32,
+    cg: f32,
+    cb: f32,
+    ca: f32,
+) {
+    use std::arch::x86_64::*;
+
+    let n = mask_row.len();
+    let v_color = _mm256_set_ps(1.0, cb, cg, cr, 1.0, cb, cg, cr);
+    let v_one = _mm256_set1_ps(1.0);
+    let mut i = 0usize;
+
+    while i + 2 <= n {
+        let c0 = *mask_row.get_unchecked(i);
+        let c1 = *mask_row.get_unchecked(i + 1);
+        if c0 > 0.0 && c1 > 0.0 {
+            let a0 = ca * c0;
+            let a1 = ca * c1;
+            let v_a = _mm256_set_ps(a1, a1, a1, a1, a0, a0, a0, a0);
+            let v_inv = _mm256_sub_ps(v_one, v_a);
+            let src = _mm256_mul_ps(v_color, v_a);
+            let ptr = dst.as_mut_ptr().add(i * 4);
+            let d = _mm256_loadu_ps(ptr);
+            let out = _mm256_add_ps(src, _mm256_mul_ps(d, v_inv));
+            _mm256_storeu_ps(ptr, out);
+        } else {
+            if c0 > 0.0 {
+                let a = ca * c0;
+                let inv = 1.0 - a;
+                let base = i * 4;
+                dst[base] = cr * a + dst[base] * inv;
+                dst[base + 1] = cg * a + dst[base + 1] * inv;
+                dst[base + 2] = cb * a + dst[base + 2] * inv;
+                dst[base + 3] = a + dst[base + 3] * inv;
+            }
+            if c1 > 0.0 {
+                let a = ca * c1;
+                let inv = 1.0 - a;
+                let base = (i + 1) * 4;
+                dst[base] = cr * a + dst[base] * inv;
+                dst[base + 1] = cg * a + dst[base + 1] * inv;
+                dst[base + 2] = cb * a + dst[base + 2] * inv;
+                dst[base + 3] = a + dst[base + 3] * inv;
+            }
+        }
+        i += 2;
+    }
+    if i < n {
+        blend_stroke_row_scalar(&mut dst[i * 4..], &mask_row[i..], cr, cg, cb, ca);
+    }
+}
+
+/// Quantize a row of linear `f32` RGBA pixels to IEEE-754 f16 precision and encode to sRGB `u8`.
+/// Uses hardware `F16C` (`vcvtps2ph` + `vcvtph2ps`, 8 floats / 2 pixels per step) on x86_64.
+pub fn encode_quantized_row_simd(
+    src: &[f32],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    debug_assert_eq!(src.len(), dst.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_f16c() && src.len() >= 8 {
+            // SAFETY: runtime AVX + F16C check passed.
+            unsafe { encode_quantized_row_f16c(src, dst, table, bg_linear, bg_bytes) };
+            return;
+        }
+    }
+    encode_quantized_row_scalar(src, dst, table, bg_linear, bg_bytes);
+}
+
+#[inline]
+fn encode_quantized_row_scalar(
+    src: &[f32],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    if let Some(bg) = bg_linear {
+        for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            let bytes = if sp[3] == 0.0 && sp[0] == 0.0 && sp[1] == 0.0 && sp[2] == 0.0 {
+                bg_bytes
+            } else {
+                let pixel = [
+                    crate::half::quantize_f16(sp[0]),
+                    crate::half::quantize_f16(sp[1]),
+                    crate::half::quantize_f16(sp[2]),
+                    crate::half::quantize_f16(sp[3]),
+                ];
+                composite_over_linear_u8lut(table, pixel, bg)
+            };
+            dp.copy_from_slice(&bytes);
+        }
+    } else {
+        for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            if sp[3] <= 0.0 {
+                dp.copy_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let pixel = [
+                    crate::half::quantize_f16(sp[0]),
+                    crate::half::quantize_f16(sp[1]),
+                    crate::half::quantize_f16(sp[2]),
+                    crate::half::quantize_f16(sp[3]),
+                ];
+                dp.copy_from_slice(&linear_premul_to_u8x4_u8lut(table, pixel));
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx", enable = "f16c")]
+unsafe fn encode_quantized_row_f16c(
+    src: &[f32],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    use std::arch::x86_64::*;
+
+    let len = src.len();
+    let mut i = 0usize;
+    let mut qbuf = [0.0f32; 8];
+
+    if let Some(bg) = bg_linear {
+        while i + 8 <= len {
+            let sp = &src[i..i + 8];
+            let p0_zero = sp[3] == 0.0 && sp[0] == 0.0 && sp[1] == 0.0 && sp[2] == 0.0;
+            let p1_zero = sp[7] == 0.0 && sp[4] == 0.0 && sp[5] == 0.0 && sp[6] == 0.0;
+            if p0_zero && p1_zero {
+                dst[i..i + 4].copy_from_slice(&bg_bytes);
+                dst[i + 4..i + 8].copy_from_slice(&bg_bytes);
+            } else {
+                let v = _mm256_loadu_ps(src.as_ptr().add(i));
+                let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+                let q = _mm256_cvtph_ps(h);
+                _mm256_storeu_ps(qbuf.as_mut_ptr(), q);
+                let b0 = if p0_zero {
+                    bg_bytes
+                } else {
+                    composite_over_linear_u8lut(table, [qbuf[0], qbuf[1], qbuf[2], qbuf[3]], bg)
+                };
+                let b1 = if p1_zero {
+                    bg_bytes
+                } else {
+                    composite_over_linear_u8lut(table, [qbuf[4], qbuf[5], qbuf[6], qbuf[7]], bg)
+                };
+                dst[i..i + 4].copy_from_slice(&b0);
+                dst[i + 4..i + 8].copy_from_slice(&b1);
+            }
+            i += 8;
+        }
+    } else {
+        while i + 8 <= len {
+            let sp = &src[i..i + 8];
+            let p0_zero = sp[3] <= 0.0;
+            let p1_zero = sp[7] <= 0.0;
+            if p0_zero && p1_zero {
+                dst[i..i + 8].fill(0);
+            } else {
+                let v = _mm256_loadu_ps(src.as_ptr().add(i));
+                let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+                let q = _mm256_cvtph_ps(h);
+                _mm256_storeu_ps(qbuf.as_mut_ptr(), q);
+                let b0 = if p0_zero {
+                    [0, 0, 0, 0]
+                } else {
+                    linear_premul_to_u8x4_u8lut(table, [qbuf[0], qbuf[1], qbuf[2], qbuf[3]])
+                };
+                let b1 = if p1_zero {
+                    [0, 0, 0, 0]
+                } else {
+                    linear_premul_to_u8x4_u8lut(table, [qbuf[4], qbuf[5], qbuf[6], qbuf[7]])
+                };
+                dst[i..i + 4].copy_from_slice(&b0);
+                dst[i + 4..i + 8].copy_from_slice(&b1);
+            }
+            i += 8;
+        }
+    }
+
+    if i < len {
+        encode_quantized_row_scalar(&src[i..], &mut dst[i..], table, bg_linear, bg_bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composite_normal_row_matches_scalar_bitwise() {
+        let src: Vec<f32> = (0..68).map(|i| (i as f32 * 0.013) % 1.0).collect();
+        let mut dst_simd: Vec<f32> = (0..68).map(|i| ((i * 7) as f32 * 0.011) % 1.0).collect();
+        let mut dst_scalar = dst_simd.clone();
+        composite_normal_row(&mut dst_simd, &src, 0.75);
+        composite_normal_row_scalar(&mut dst_scalar, &src, 0.75);
+        assert_eq!(dst_simd, dst_scalar);
+    }
+
+    #[test]
+    fn blend_stroke_row_matches_scalar_bitwise() {
+        let mask: Vec<f32> = (0..19)
+            .map(|i| if i % 4 == 0 { 0.0 } else { (i as f32) / 20.0 })
+            .collect();
+        let mut dst_simd: Vec<f32> = (0..19 * 4).map(|i| (i as f32 * 0.017) % 1.0).collect();
+        let mut dst_scalar = dst_simd.clone();
+        blend_stroke_row(&mut dst_simd, &mask, 0.2, 0.5, 0.8, 0.65);
+        blend_stroke_row_scalar(&mut dst_scalar, &mask, 0.2, 0.5, 0.8, 0.65);
+        assert_eq!(dst_simd, dst_scalar);
+    }
+
+    #[test]
+    fn encode_quantized_row_simd_matches_scalar_bitwise() {
+        let table = crate::color::srgb_encode_u8_table();
+        let bg = crate::color::background_linear_premul([255, 255, 255, 255]);
+        let bg_bytes = linear_premul_to_u8x4_u8lut(table, bg);
+        let src: Vec<f32> = (0..68).map(|i| (i as f32 * 0.019) % 1.0).collect();
+        let mut dst_simd = vec![0u8; 68];
+        let mut dst_scalar = vec![0u8; 68];
+        encode_quantized_row_simd(&src, &mut dst_simd, table, Some(bg), bg_bytes);
+        encode_quantized_row_scalar(&src, &mut dst_scalar, table, Some(bg), bg_bytes);
+        assert_eq!(dst_simd, dst_scalar);
+    }
+}

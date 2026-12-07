@@ -79,7 +79,7 @@
 //! assert!(out.pixel(8, 8).unwrap()[0] < 200, "笔迹处比白底深");
 //! ```
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 /// **★ 「最近一次量化用了哪个后端」的记录点 ✗ ★**（第 323 轮 ✓；**目标第 7 条 ✓）。
@@ -121,6 +121,7 @@ pub mod render;
 /// **∴ 第 308 轮**放宽为 `pub`**✗ ⇒ **∴ 于是**：**判据**可以直接调**它**当作**CPU 真值**** ✓
 ///   （**∴ 而**主路径**用的**就是它**✗ ⇒ **∴ 不是**另写一套 ✓）** ✓✓
 pub mod rows;
+pub mod simd;
 pub mod selection;
 pub mod stats;
 pub mod svg;
