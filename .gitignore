@@ -65,6 +65,10 @@ web/mediums/
 web/viewer-app.js
 web/viewer.css
 web/service-worker.js
+web/api-local.js
+web/brush-local.js
+web/store.js
+web/i18n.js
 # **本轮瘦身外链的三份过程视频资产**：与 `web/viewer.css` 同类（`pwa-sync-viewer.mjs` 从
 # `crates/yanshi-http/assets/` 同步的生成物）⇒ 同样不入库，部署时由同步生成 ✓。
 web/mp4-lite.js

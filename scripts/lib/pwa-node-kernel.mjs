@@ -84,7 +84,7 @@ export async function realKernelModule() {
 /** **装配 ✓**：真内核算子注入 `__setLocalApiLoadersForTest` ⇒ 返回 `{ local, kernel }` ✓。 */
 export async function bootLocalWithRealKernel({ origin = "https://yanshi-local.test" } = {}) {
   const kernel = await realKernelModule();
-  const apiUrl = pathToFileURL(process.cwd() + "/web/api-local.js").href;
+  const apiUrl = pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/api-local.js").href;
   const api = await import(apiUrl);
   if (typeof api.__setLocalApiLoadersForTest !== "function") {
     throw new Error("web/api-local.js 没有 __setLocalApiLoadersForTest ⇒ 注入点没了");

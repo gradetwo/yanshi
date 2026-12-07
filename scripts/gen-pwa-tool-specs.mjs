@@ -34,7 +34,7 @@ const MODE = process.argv.includes("--write") ? "write"
   : "check";
 
 const REGISTRY = "crates/yanshi-server/src/tools_registry.rs";
-const TARGET = "web/api-local.js";
+const TARGET = "crates/yanshi-http/assets/api-local.js";
 const BEGIN = "// <gen:tool-specs>";
 const END = "// </gen:tool-specs>";
 

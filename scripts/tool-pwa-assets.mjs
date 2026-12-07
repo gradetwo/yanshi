@@ -125,7 +125,7 @@ console.log("  隔离：PWA 未占用 assets/ ⇒ 未影响现有 WEB ✓");
 
 // **★ 持久化层（IndexedDB）✓ ★**（第 613 轮 ✓；**部署矩阵 §4 ④ ✓**）：
 //   **∴ PWA 没有服务器端 ✗ ⇒ **∴ 工程持久化必须由浏览器自己扛 ✓** ⇒ **∴ 它必须存在 ✗**。
-const store = read("web/store.js");
+const store = read("crates/yanshi-http/assets/store.js");
 check(!!store, "web/store.js 缺失 ⇒ **∴ PWA 没有持久化层 ✗**（**刷新即丢 ✓**）");
 if (store) {
   check(/indexedDB/.test(store), "web/store.js 未使用 indexedDB ✗");
@@ -145,7 +145,7 @@ if (store) {
 // **★ 本地 API 适配层 ✓ ★**（第 614 轮 ✓；**用户"不影响现有 WEB" ✓**）：
 //   **∴ 它让**同一份 viewer**（`crates/yanshi-http/assets/viewer-app.js` ✓）两处都能跑 ✗
 //   ⇒ **∴ 现有 WEB 一个字节都不用改 ✓**（**判据断言下面这条"共享"关系 ✓**）。
-const api = read("web/api-local.js");
+const api = read("crates/yanshi-http/assets/api-local.js");
 check(!!api, "web/api-local.js 缺失 ⇒ **∴ PWA 无法复用现有前端 ⇒ 只能分叉 ✗**");
 if (api) {
   check(/window\.fetch\s*=/.test(api), "web/api-local.js 未覆写 window.fetch ⇒ **∴ 拦截不了 /api/* ✗**");
@@ -258,7 +258,7 @@ console.log("  笔刷：" + bs.length + " 支 ✓（含 " + encodedCount + " 支
 }
 // **★ 本地落笔模块 ✓ ★**（第 652 轮 ✓）：**∴ 它把"**取笔刷 ＋ 调内核 ＋ 报错**✗"收在一处 ✓**
 //   ⇒ **∴ 且**它是**纯新增**✗**（**不改现有路径 ✓**）⇒ **∴ 判据只断言它的**关键契约**存在 ✓**。
-const brushLib = read("web/brush-local.js");
+const brushLib = read("crates/yanshi-http/assets/brush-local.js");
 check(!!brushLib, "web/brush-local.js 缺失 ⇒ 无法本地落笔");
 if (brushLib) {
   check(brushLib.indexOf("paint_brush") >= 0, "未调用内核的 paint_brush");

@@ -23,7 +23,7 @@ const SOURCE = "crates/yanshi-server/data/style-presets.json";
 // **只改 `web/`**✓（**`crates/yanshi-http/assets/api-local.js` 是它的**逐字副本**✗ ⇒ 靠 `cp` ✓；
 //   **∴ 而「两份是不是同一份」由 `tool-pwa-preset-library-parity.mjs` 逐字比 ✓**
 //   （**本仓的 `tool-pwa-assets` 在 known-red 名单里 ⇒ **∴ 不能只靠它看守 ✓**）。
-const TARGETS = ["web/api-local.js"];
+const TARGETS = ["crates/yanshi-http/assets/api-local.js"];
 const BEGIN = "// <<P2_PRESET_RAW:begin>>";
 const END = "// <<P2_PRESET_RAW:end>>";
 

@@ -55,7 +55,7 @@ const LOCAL_DOC2 = `aloc2-${UNIQ}`;
 
 const { local: localApi } = await kernelLib.bootLocalWithRealKernel({ origin: BASE });
 const nativeFetch = globalThis.fetch;
-const storeLib = await import(pathToFileURL(process.cwd() + "/web/store.js").href);
+const storeLib = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/store.js").href);
 
 const createDoc = async (doc, w, h) => {
   const body = await nativeFetch(`${BASE}/api/documents`, {

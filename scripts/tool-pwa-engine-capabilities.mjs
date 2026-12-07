@@ -51,7 +51,7 @@ const check = (cond, msg) => { if (cond) okCount += 1; else bad.push(msg); };
 const UNIQ = "c" + Date.now().toString(36);
 const { local: localApi } = await kernelLib.bootLocalWithRealKernel({ origin: BASE });
 const nativeFetch = globalThis.fetch;
-const storeLib = await import(pathToFileURL(process.cwd() + "/web/store.js").href);
+const storeLib = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/store.js").href);
 
 const show = (value) => String(JSON.stringify(value)).slice(0, 400);
 function same(a, b) {

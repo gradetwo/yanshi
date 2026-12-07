@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const TARGET = "web/api-local.js";
+const TARGET = "crates/yanshi-http/assets/api-local.js";
 const ALLOWLIST = "scripts/pwa-local-ignored-params.txt";
 const BEGIN = "// <gen:tool-specs>";
 const END = "// </gen:tool-specs>";

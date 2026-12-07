@@ -91,7 +91,7 @@ const DOC_W = 128, DOC_H = 128;
 const boot = await kernelLib.bootLocalWithRealKernel({ origin: BASE });
 const localApi = boot.local;
 const { decodePng } = await import(pathToFileURL(process.cwd() + "/scripts/lib/png.mjs").href);
-const storeLib = await import(pathToFileURL(process.cwd() + "/web/store.js").href);
+const storeLib = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/store.js").href);
 const nativeFetch = globalThis.fetch;
 
 const createdBody = await nativeFetch(`${BASE}/api/documents`, {

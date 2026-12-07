@@ -399,7 +399,7 @@ for (const label of ["从未有过的层", "存在但是空的层", "已删除�
 //   **∴ 做法 ✓**：**换掉注入给 `api-local` 的 wasm 模块**（**同一个已加载的 glue ⇒ 只是套一层计数子类 ✓**
 //   **不重新 initSync ⇒ 不会引入第二份 wasm 内存这种新变量 ✓**）。
 {
-  const api = await import(pathToFileURL(process.cwd() + "/web/api-local.js").href);
+  const api = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/api-local.js").href);
   if (typeof api.__setLocalApiLoadersForTest !== "function") {
     console.log("⊘ 不可判：web/api-local.js 没有 __setLocalApiLoadersForTest ⇒ 注入点没了，这一节测不了（前提不成立）");
     process.exit(3);

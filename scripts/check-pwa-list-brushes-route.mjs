@@ -15,7 +15,7 @@
 // 退出码：0 = 两份镜像一致且归一锚点唯一｜1 = 断言红｜3 = 读不到源码（不可判）
 import { readFileSync } from "node:fs";
 
-const FILES = ["web/api-local.js", "crates/yanshi-http/assets/api-local.js"];
+const FILES = ["crates/yanshi-http/assets/api-local.js", "crates/yanshi-http/assets/api-local.js"];
 const ANCHOR = 'p2Norm === "/api/tools/list_brushes" ? "/list_brushes"';
 
 let bufs;

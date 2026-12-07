@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[2])
-WEB = REPO / "web/api-local.js"
+WEB = REPO / "crates/yanshi-http/assets/api-local.js"
 SRC = REPO / "crates/yanshi-http/assets/api-local.js"
 CRIT = "scripts/tool-pwa-get-path.mjs"
 

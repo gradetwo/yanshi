@@ -17,7 +17,7 @@
 // **∴ 变异**：把 `await done;` 删掉 ⇒ ③ 必红 ✓；把 `if (timedOut)` 那行删掉 ⇒ ④ 必红 ✓
 import { readFileSync } from "node:fs";
 
-const src = readFileSync("web/store.js", "utf8");
+const src = readFileSync("crates/yanshi-http/assets/store.js", "utf8");
 // 抽出 putAtom 函数体（从 `export async function putAtom` 到下一个顶层 `export` 或文件尾）
 const start = src.indexOf("export async function putAtom");
 if (start < 0) {

@@ -50,7 +50,7 @@ const LOCAL_DOC = `epl-${UNIQ}`;
 
 const { local: localApi } = await kernelLib.bootLocalWithRealKernel({ origin: BASE });
 const nativeFetch = globalThis.fetch;
-const storeLib = await import(pathToFileURL(process.cwd() + "/web/store.js").href);
+const storeLib = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/store.js").href);
 
 const created = await nativeFetch(`${BASE}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },

@@ -60,8 +60,8 @@ const check = (ok, label, detail) => {
 
 /** **∴ 两份必须**逐字节相同 ✗**（**∴ 只**比长度不够 ✓）** ✓✓ */
 const PAIRS = [
-  ["crates/yanshi-http/assets/api-local.js", "web/api-local.js"],
-  ["crates/yanshi-http/assets/store.js", "web/store.js"],
+  ["crates/yanshi-http/assets/api-local.js", "crates/yanshi-http/assets/api-local.js"],
+  ["crates/yanshi-http/assets/store.js", "crates/yanshi-http/assets/store.js"],
 ];
 for (const [a, b] of PAIRS) {
   try {

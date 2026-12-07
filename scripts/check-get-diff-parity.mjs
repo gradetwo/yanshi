@@ -14,7 +14,7 @@
 import { readFileSync } from "node:fs";
 
 const server = readFileSync("crates/yanshi-server/src/tools.rs", "utf8");
-const local = readFileSync("web/api-local.js", "utf8");
+const local = readFileSync("crates/yanshi-http/assets/api-local.js", "utf8");
 
 const serverBody = (() => {
   const at = server.indexOf("fn read_get_diff");

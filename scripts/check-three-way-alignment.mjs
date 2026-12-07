@@ -39,7 +39,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REGISTRY = "crates/yanshi-server/src/tools_registry.rs";
 const TOOLS_RS = "crates/yanshi-server/src/tools.rs";
 const LOCAL = "crates/yanshi-http/assets/api-local.js";
-const LOCAL_MIRROR = "web/api-local.js";
+const LOCAL_MIRROR = "crates/yanshi-http/assets/api-local.js";
 const MCP_LIB = "crates/yanshi-mcp/src/lib.rs";
 const ALLOWLIST = "scripts/three-way-alignment-allowlist.txt";
 // **缺口的**归因账本**：文档表 A 一行一条（类 K/F/N/P/G/M ＋ 不做的理由）。

@@ -234,7 +234,7 @@ check(fxServerHash === fxLocalHash,
 // **∴ 为什么比原子净荷而不是回执 ✗**：服务端 `import_psd` 的回执顶层**没有**
 //   `blob_hash`／`object_id`／`layer_id`（**实测 keys ✓** ⇒ 它们是 `finish_mutation` 信封的字段
 //   ＋ `source`）⇒ **权威形状是 `import_image` 原子的 payload** ✓（**`/api/atoms` 两边都读得到 ✓**）。
-const storeLib = await import(pathToFileURL(process.cwd() + "/web/store.js").href);
+const storeLib = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/store.js").href);
 const dbHandle = await storeLib.open();
 const sha256Of = (bytes) => "sha256:" + crypto.createHash("sha256").update(Uint8Array.from(bytes)).digest("hex");
 const readAtoms = async (where) => {

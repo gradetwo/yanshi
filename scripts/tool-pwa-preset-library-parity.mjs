@@ -17,7 +17,7 @@ import path from "node:path";
 
 const ROOT = process.cwd();
 const SOURCE = path.join(ROOT, "crates/yanshi-server/data/style-presets.json");
-const WEB = path.join(ROOT, "web/api-local.js");
+const WEB = path.join(ROOT, "crates/yanshi-http/assets/api-local.js");
 const ASSETS = path.join(ROOT, "crates/yanshi-http/assets/api-local.js");
 const BEGIN = "// <<P2_PRESET_RAW:begin>>";
 const END = "// <<P2_PRESET_RAW:end>>";
@@ -46,7 +46,7 @@ function extractInline(text, label) {
   return m[1];
 }
 
-const inline = extractInline(web, "web/api-local.js");
+const inline = extractInline(web, "crates/yanshi-http/assets/api-local.js");
 const inlineAssets = extractInline(assets, "assets/api-local.js");
 if (inline !== null) {
   // **① 与源文件逐字节相同 ✓**（**这是本判据的主断言 ✗ 其余都是它的护栏 ✓**）。
@@ -76,7 +76,7 @@ const declared = Number((web.match(/LOCAL_IMPLEMENTED\s*=\s*(\d+)/) || [])[1] ??
 const actual = ((web.match(/(?:url\.pathname|path) === "/g) || []).length);
 check(declared === actual,
   `LOCAL_IMPLEMENTED=${declared} 与机械重数的实现分支 ${actual} 不一致 ⇒ 虚报能力 ✗`
-  + `（数它：node -e 'const a=require("fs").readFileSync("web/api-local.js","utf8");`
+  + `（数它：node -e 'const a=require("fs").readFileSync("crates/yanshi-http/assets/api-local.js","utf8");`
   + `console.log(((a.match(/(?:url\\.pathname|path) === "/g)||[]).length))'）`);
 check(declared >= 0, `读不到 LOCAL_IMPLEMENTED 的数值 ✗（声明行被改写了？）`);
 
