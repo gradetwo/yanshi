@@ -29,7 +29,7 @@ fn set_inner_wait_for_render(ctx: &mut ToolContext<'_>, args: &Value) {
     );
 }
 
-pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+fn prepare_smart_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<(String, String)> {
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
     set_inner_wait_for_render(ctx, args);
@@ -37,6 +37,11 @@ pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     if !clip_sel.is_empty() {
         let _ = precompute_clip_mask(ctx, &clip_sel);
     }
+    Ok((layer_id, clip_sel))
+}
+
+pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let (layer_id, clip_sel) = prepare_smart_layer(ctx, args)?;
 
     let brush_name = optional_str(args, "brush").unwrap_or_else(|| "calligraphy".to_owned());
     let size = args.get("size").and_then(Value::as_f64).unwrap_or(15.0);
@@ -487,13 +492,7 @@ pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
 }
 
 pub(super) fn write_smart_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let layer_id = require_str(args, "layer_id")?;
-    require_smart_layer_alive(ctx, &layer_id)?;
-    set_inner_wait_for_render(ctx, args);
-    let clip_sel = optional_str(args, "clip_to_selection").unwrap_or_default();
-    if !clip_sel.is_empty() {
-        let _ = precompute_clip_mask(ctx, &clip_sel);
-    }
+    let (layer_id, clip_sel) = prepare_smart_layer(ctx, args)?;
 
     let brush_name = optional_str(args, "brush").unwrap_or_else(|| "calligraphy".to_owned());
     let size = args.get("size").and_then(Value::as_f64).unwrap_or(15.0);
@@ -934,13 +933,7 @@ pub(super) fn glaze_ellipse_layer_radii(rx: f64, ry: f64, inset_px: f64) -> Opti
 }
 
 pub(super) fn write_smart_glaze(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let layer_id = require_str(args, "layer_id")?;
-    require_smart_layer_alive(ctx, &layer_id)?;
-    set_inner_wait_for_render(ctx, args);
-    let clip_sel = optional_str(args, "clip_to_selection").unwrap_or_default();
-    if !clip_sel.is_empty() {
-        let _ = precompute_clip_mask(ctx, &clip_sel);
-    }
+    let (layer_id, clip_sel) = prepare_smart_layer(ctx, args)?;
 
     let brush_name = optional_str(args, "brush").unwrap_or_else(|| "watercolor_glazing".to_owned());
     let size = args.get("size").and_then(Value::as_f64).unwrap_or(15.0);
@@ -1342,13 +1335,7 @@ pub(super) fn write_smart_glaze(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
 }
 
 pub(super) fn write_smart_edge_soften(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let layer_id = require_str(args, "layer_id")?;
-    require_smart_layer_alive(ctx, &layer_id)?;
-    set_inner_wait_for_render(ctx, args);
-    let clip_sel = optional_str(args, "clip_to_selection").unwrap_or_default();
-    if !clip_sel.is_empty() {
-        let _ = precompute_clip_mask(ctx, &clip_sel);
-    }
+    let (layer_id, clip_sel) = prepare_smart_layer(ctx, args)?;
 
     let brush_name = optional_str(args, "brush").unwrap_or_else(|| "calligraphy".to_owned());
     let size = args
@@ -2261,13 +2248,7 @@ pub(super) fn plan_texture_strokes(
 }
 
 pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let layer_id = require_str(args, "layer_id")?;
-    require_smart_layer_alive(ctx, &layer_id)?;
-    set_inner_wait_for_render(ctx, args);
-    let clip_sel = optional_str(args, "clip_to_selection").unwrap_or_default();
-    if !clip_sel.is_empty() {
-        let _ = precompute_clip_mask(ctx, &clip_sel);
-    }
+    let (layer_id, clip_sel) = prepare_smart_layer(ctx, args)?;
 
     let brush_name = optional_str(args, "brush").unwrap_or_else(|| "calligraphy".to_owned());
     let size = args

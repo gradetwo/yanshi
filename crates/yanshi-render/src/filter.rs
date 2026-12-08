@@ -1352,46 +1352,66 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
 pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, samples: u32) {
     let distance = distance.clamp(0.0, MAX_MOTION_DISTANCE);
     let samples = samples.clamp(2, 64);
-    if distance <= 0.0 {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if distance <= 0.0 || w == 0 || h == 0 {
         return;
     }
-    let source = buffer.clone();
+    if nonzero_row_span(buffer.pixels(), w * 4, h).is_none() {
+        return;
+    }
+    let source = buffer.pixels().to_vec();
     let radians = angle_degrees.to_radians();
     let (dx, dy) = (libm::cosf(radians), libm::sinf(radians));
-    let width = buffer.width();
-    let height = buffer.height();
     let offsets: Vec<(f32, f32)> = (0..samples)
         .map(|i| {
             let t = (i as f32 / (samples - 1) as f32 - 0.5) * distance;
             (dx * t, dy * t)
         })
         .collect();
-    for y in 0..height {
-        for x in 0..width {
-            let mut sum = [0.0f32; 4];
-            for (offset_x, offset_y) in &offsets {
-                let sx = (x as f32 + offset_x).round().clamp(0.0, width as f32 - 1.0) as u32;
-                let sy = (y as f32 + offset_y)
-                    .round()
-                    .clamp(0.0, height as f32 - 1.0) as u32;
-                let pixel = source.pixel(sx, sy);
-                for channel in 0..4 {
-                    sum[channel] += pixel[channel];
+    let scale = 1.0 / samples as f32;
+    let max_x = (w - 1) as f32;
+    let max_y = (h - 1) as f32;
+    let row_len = w * 4;
+    parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        for (ry, dst_row) in band.chunks_exact_mut(row_len).enumerate() {
+            let y_f = (y0 + ry) as f32;
+            dst_row.fill(0.0);
+            for &(offset_x, offset_y) in &offsets {
+                let sy = (y_f + offset_y).round().clamp(0.0, max_y) as usize;
+                let src_row = &source[sy * row_len..(sy + 1) * row_len];
+                // For x + offset_x >= 0, `(x as f32 + offset_x).round() == x + (offset_x + 0.5).floor()`.
+                let ox_pos = (offset_x + 0.5).floor() as i64;
+                let neg_border = if offset_x < 0.0 { ((-offset_x).ceil() as usize).min(w) } else { 0 };
+                let x0 = neg_border.max((-ox_pos).clamp(0, w as i64) as usize);
+                let x1 = (w as i64 - ox_pos).clamp(0, w as i64) as usize;
+                let x1 = x1.max(x0);
+                for x in 0..x0 {
+                    let sx = (x as f32 + offset_x).round().clamp(0.0, max_x) as usize * 4;
+                    let dp = &mut dst_row[x * 4..x * 4 + 4];
+                    dp[0] += src_row[sx];
+                    dp[1] += src_row[sx + 1];
+                    dp[2] += src_row[sx + 2];
+                    dp[3] += src_row[sx + 3];
+                }
+                if x1 > x0 {
+                    let sx0 = (x0 as i64 + ox_pos) as usize * 4;
+                    let len = (x1 - x0) * 4;
+                    crate::simd::add_row(&mut dst_row[x0 * 4..x1 * 4], &src_row[sx0..sx0 + len]);
+                }
+                for x in x1..w {
+                    let sx = (x as f32 + offset_x).round().clamp(0.0, max_x) as usize * 4;
+                    let dp = &mut dst_row[x * 4..x * 4 + 4];
+                    dp[0] += src_row[sx];
+                    dp[1] += src_row[sx + 1];
+                    dp[2] += src_row[sx + 2];
+                    dp[3] += src_row[sx + 3];
                 }
             }
-            let scale = 1.0 / samples as f32;
-            buffer.set_pixel(
-                x,
-                y,
-                [
-                    sum[0] * scale,
-                    sum[1] * scale,
-                    sum[2] * scale,
-                    sum[3] * scale,
-                ],
-            );
+            for v in dst_row.iter_mut() {
+                *v *= scale;
+            }
         }
-    }
+    });
 }
 
 /// 锐化：非锐化掩模（`src + amount * (src - blur)`），预乘空间并保持 rgb ≤ alpha。
@@ -1669,11 +1689,12 @@ pub fn vignette(
     let origin = buffer.bbox();
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
-    let pixels = buffer.pixels_mut();
-    for y in 0..height {
+    let row_len = width * 4;
+    parallel_row_bands(buffer.pixels_mut(), width, height, |y0, band| {
+    for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+        let y = y0 + ry;
         let ny = ((origin.y + y as f64 - cy) * inv_max) as f32;
         let ny2 = ny * ny;
-        let row = &mut pixels[y * width * 4..(y + 1) * width * 4];
         for (x, p) in row.chunks_exact_mut(4).enumerate() {
             let alpha = p[3];
             if alpha <= 0.0 {
@@ -1706,6 +1727,7 @@ pub fn vignette(
             }
         }
     }
+    });
 }
 
 fn sample_edge_clamped(buffer: &Buffer, sx: i64, sy: i64) -> [f32; 4] {
