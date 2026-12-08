@@ -16,7 +16,7 @@ use yanshi_core::{
 use yanshi_render::dirty::{plan_dirty_with_log, DirtyKind, DirtySet};
 use yanshi_render::png::encode_png;
 use yanshi_render::render::{RegionRender, RenderStats, Renderer};
-use yanshi_render::thumb::{render_thumbnail, Thumb, ThumbKind, THUMB_BLOCK};
+use yanshi_render::thumb::{render_thumbnail, thumb_source_lod, Thumb, ThumbKind, THUMB_BLOCK};
 use yanshi_render::tile::{TileGrid, TileKey};
 use yanshi_render::Buffer;
 
@@ -221,15 +221,8 @@ fn atom_cannot_change_pixels(kind: yanshi_core::atom::AtomKind) -> bool {
     )
 }
 
-pub(crate) const PREVIEW_MAX_EDGE: u32 = 1600;
-
 pub(crate) fn preview_lod_for(bbox: Bbox) -> u32 {
-    let longest = bbox.w.max(bbox.h).max(0.0);
-    let mut lod = 0u32;
-    while lod < 3 && (longest / (1u32 << lod) as f64).ceil() > PREVIEW_MAX_EDGE as f64 {
-        lod += 1;
-    }
-    lod
+    thumb_source_lod(bbox)
 }
 
 fn planned_preview_dirty(dirty: &DirtySet) -> PreviewDirty {
@@ -1864,11 +1857,13 @@ impl Document {
                         })
                     }
                     None => {
+                        // LOD 按整幅文档选、不用脏区尺寸：源像素尺度必须与
+                        // 整幅缩略图一致，脏区平均才与整幅重算逐字节相同。
                         let rendered = self.renderer.render_region_with_lod(
                             &self.state,
                             &*self.store,
                             region,
-                            preview_lod_for(region),
+                            preview_lod_for(doc_size),
                         )?;
                         self.document_preview_renders += 1;
                         if covers_canvas(region, self.state.width, self.state.height) {

@@ -320,6 +320,21 @@ impl Thumb {
     }
 }
 
+/// 缩略图源渲染的 LOD：长边封顶 1600，与文档预览的脏区刷新共用同一档位。
+///
+/// 整幅缩略图与「基座 + 脏区」增量刷新必须从同一分辨率的源像素做同样的
+/// 区域平均（`update_blocks_from_region`），结果才能逐字节一致。若整幅路
+/// 按缩略图尺寸选 LOD 做点采样、脏区路按全分辨率平均，笔画边缘的覆盖率
+/// 必然分叉。因此两条路都调用本函数选 LOD，且都不走点采样直拷。
+pub fn thumb_source_lod(region: Bbox) -> u32 {
+    let longest = region.w.max(region.h).max(0.0);
+    let mut lod = 0u32;
+    while lod < 3 && (longest / (1u32 << lod) as f64).ceil() > 1600.0 {
+        lod += 1;
+    }
+    lod
+}
+
 /// 渲染一张缩略图（文档 / 图层 / 对象区域）。
 pub fn render_thumbnail(
     renderer: &mut Renderer,
@@ -330,24 +345,13 @@ pub fn render_thumbnail(
 ) -> Result<Thumb> {
     let region =
         target.unwrap_or_else(|| Bbox::new(0.0, 0.0, state.width as f64, state.height as f64));
-    let thumb_size = kind.size() as f64;
-    let max_dim = region.w.max(region.h);
-    let mut lod = 0u32;
-    while lod < 3 && (max_dim / (1u32 << (lod + 1)) as f64) >= thumb_size {
-        lod += 1;
-    }
+    let lod = thumb_source_lod(region);
     let render = if lod > 0 {
         renderer.render_region_with_lod(state, store, region, lod)?
     } else {
         renderer.render_region(state, store, region)?
     };
     let mut thumb = Thumb::new(kind);
-    if render.width == thumb.size && render.height == thumb.size {
-        thumb.rgba8.copy_from_slice(&render.rgba8);
-        thumb.stats.blocks_rendered = thumb.stats.blocks_total;
-        thumb.stats.source_pixels = (render.width * render.height) as usize;
-        return Ok(thumb);
-    }
     let mut buffer = Buffer::new(0, 0, render.width, render.height);
     let decode_table = crate::color::srgb_decode_table();
     for y in 0..render.height {
