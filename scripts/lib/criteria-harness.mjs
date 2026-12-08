@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export function installUncaughtGuard() {
@@ -49,4 +49,28 @@ export async function createDocClient(base, doc, { width = 288, height = 512, ..
     return r.json();
   };
   return { token, made, post, doc };
+}
+
+const __tempPaths = [];
+let __cleanupRegistered = false;
+function __cleanupTemp() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let left = 0;
+    for (const p of __tempPaths) {
+      try { rmSync(p, { recursive: true, force: true }); } catch { left += 1; }
+    }
+    if (left === 0) return;
+    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } catch {}
+  }
+}
+export function trackTemp(path) {
+  if (!__cleanupRegistered) {
+    __cleanupRegistered = true;
+    process.on("exit", __cleanupTemp);
+    for (const sig of ["SIGINT", "SIGTERM"]) {
+      process.on(sig, () => { __cleanupTemp(); process.exit(130); });
+    }
+  }
+  __tempPaths.push(path);
+  return path;
 }

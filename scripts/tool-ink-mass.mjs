@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)} ⇒ 退出码 3`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 process.on("unhandledRejection", (error) => {
   console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)} ⇒ 退出码 3`);
   process.exit(3);

@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-process.on("uncaughtException", (error) => {
-  console.error(`  ⊘ 脚本自身出错（不是产品问题）：${String(error).slice(0, 300)}`);
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 import { readFileSync, writeFileSync } from "node:fs";
 
 const SOURCE = "crates/yanshi-server/data/style-presets.json";

@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-process.on("uncaughtException", (error) => {
-  console.error(String((error && error.stack) || error).slice(0, 1200));
-  process.exit(3);
-});
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 import { pathToFileURL } from "node:url";
 
 const BASE = process.argv[2];
