@@ -2843,48 +2843,6 @@ fn convolve_vertical_band(
     }
 }
 
-fn convolve_vertical(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
-    let width = buffer.width() as usize;
-    let height = buffer.height() as usize;
-    if width == 0 || height == 0 {
-        return;
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        convolve_vertical_serial(buffer, kernel, radius);
-        return;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers <= 1
-            || width * height < crate::rows::PARALLEL_MIN_PIXELS
-            || crate::rows::split_bands(height as u32, workers).len() <= 1
-        {
-            convolve_vertical_serial(buffer, kernel, radius);
-            return;
-        }
-        let snapshot = buffer.pixels().to_vec();
-        let bands = crate::rows::split_bands(height as u32, workers);
-        let pixels = buffer.pixels_mut();
-        let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
-        let mut rest: &mut [f32] = pixels;
-        for (row_start, rows) in &bands {
-            let len = *rows as usize * width * 4;
-            let (head, tail) = rest.split_at_mut(len);
-            jobs.push((*row_start as usize, head));
-            rest = tail;
-        }
-        std::thread::scope(|scope| {
-            for (row_start, band) in jobs {
-                let snapshot = &snapshot;
-                scope.spawn(move || {
-                    convolve_vertical_band(band, snapshot, width, height, row_start, kernel, radius)
-                });
-            }
-        });
-    }
-}
 
 #[inline]
 fn for_each_straight_color(buffer: &mut Buffer, mut transform: impl FnMut(&mut [f32; 3])) {
