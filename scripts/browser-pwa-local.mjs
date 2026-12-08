@@ -4,26 +4,10 @@ const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-import { sleep } from "./lib/criteria-harness.mjs";
+import { sleep, trackTemp } from "./lib/criteria-harness.mjs";
 import { createServer } from "node:http";
 
 import { rmSync } from "node:fs";
-const __tempPaths = [];
-function trackTemp(path) { __tempPaths.push(path); return path; }
-function __cleanupTemp() {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    let left = 0;
-    for (const path of __tempPaths) {
-      try { rmSync(path, { recursive: true, force: true }); } catch { left += 1; }
-    }
-    if (left === 0) return;
-    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } catch { /* 忽略 */ }
-  }
-}
-process.on("exit", __cleanupTemp);
-for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.on(__signal, () => { __cleanupTemp(); process.exit(1); });
-}
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";

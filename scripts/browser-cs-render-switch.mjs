@@ -4,28 +4,11 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-import { sleep } from "./lib/criteria-harness.mjs";
+import { sleep, trackTemp } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-const __tempPaths = [];
-function trackTemp(path) { __tempPaths.push(path); return path; }
-function __cleanupTemp() {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    let left = 0;
-    for (const path of __tempPaths) {
-      try { rmSync(path, { recursive: true, force: true }); } catch { left += 1; }
-    }
-    if (left === 0) return;
-    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } catch { /* 忽略 */ }
-  }
-}
-process.on("exit", __cleanupTemp);
-for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.on(__signal, () => { __cleanupTemp(); process.exit(1); });
-}
 
 const binary = ["target/debug/yanshi-serve", "target/release/yanshi-serve"]
   .map((path) => { try { return { path, m: statSync(path).mtimeMs }; } catch { return null; } })

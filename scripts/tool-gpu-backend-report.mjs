@@ -1,25 +1,7 @@
 
 installUncaughtGuard();
-import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard, trackTemp } from "./lib/criteria-harness.mjs";
 import { rmSync } from "node:fs";
-
-const __tempPaths = [];
-function trackTemp(path) { __tempPaths.push(path); return path; }
-function __cleanupTemp() {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    let left = 0;
-    for (const path of __tempPaths) {
-      try { rmSync(path, { recursive: true, force: true }); }
-      catch { left += 1; }
-    }
-    if (left === 0) return;
-    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } catch { /* 忽略 */ }
-  }
-}
-process.on("exit", __cleanupTemp);
-for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.on(__signal, () => { __cleanupTemp(); process.exit(1); });
-}
 
 const looksLikeUrl = (value) =>
   typeof value === "string" && /^https?:\/\//.test(value);
