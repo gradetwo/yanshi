@@ -1,4 +1,3 @@
-//! **服务端 `verify_package` 的判据**（期 2 块 3，D2 + P2-12）。
 
 mod common;
 use common::temp_dir;
@@ -9,8 +8,6 @@ use serde_json::{json, Value};
 use yanshi_server::archive::{read_tar, write_tar, TarEntry};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **跑完即删临时目录** ✓（`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// 落盘工作区 + 指向仓库 `assets/`（判据测的就是真会发出去的那批笔刷 ✓）。
 fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -26,7 +23,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-/// 导一张 64×64 的纯色 raw 位图（≥64 ⇒ 建 tile 索引 ⇒ 原子里有 `payload.tiles`）。
 fn import_raw(
     workspace: &mut Workspace,
     doc: &str,
@@ -52,7 +48,6 @@ fn import_raw(
     )
 }
 
-/// 画一条**可重放**的笔触 ✓（`2B_pencil` 的 `smudge = 0` ⇒ 不读画布 ✓）。
 fn pencil_stroke(workspace: &mut Workspace, doc: &str, id: &str, points: &[[f64; 3]]) -> Value {
     let points: Vec<Value> = points.iter().map(|p| json!([p[0], p[1], p[2]])).collect();
     call(
@@ -85,7 +80,6 @@ fn verify(workspace: &mut Workspace, doc: &str, path: &std::path::Path) -> Value
     )
 }
 
-/// **朴素口径**（`check_package.py` 的 C3）：只认 `blob_hash`/`hash`/`blobs` 键。
 fn naive_hashes(value: &Value, out: &mut BTreeSet<String>) {
     match value {
         Value::Object(map) => {
@@ -138,7 +132,6 @@ fn atoms_of(pack: &std::path::Path) -> Vec<Value> {
         .collect()
 }
 
-/// 样本包：2 笔 import（各 64×64），`include_bitmaps: true`。
 fn sample_pack(root: &std::path::Path, doc: &str) -> (Workspace, std::path::PathBuf) {
     let mut workspace = workspace(root, doc, 128, 128);
     assert_eq!(
@@ -161,7 +154,6 @@ fn sample_pack(root: &std::path::Path, doc: &str) -> (Workspace, std::path::Path
     (workspace, pack)
 }
 
-/// **样本包（2 笔）⇒ `missing_body==0` + `missing_derived==2` + 恒等式** ✓。
 #[test]
 fn two_imports_verify_as_missing_body_0_missing_derived_2() {
     let root = temp_dir("sample");
@@ -240,7 +232,6 @@ fn two_imports_verify_as_missing_body_0_missing_derived_2() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **剔一个真在用本体 ⇒ `missing_body` +1 且 `complete` 翻转** ✓。
 #[test]
 fn dropping_a_body_blob_flips_missing_body_and_completeness() {
     let root = temp_dir("tamper");
@@ -284,7 +275,6 @@ fn dropping_a_body_blob_flips_missing_body_and_completeness() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **`omitted≠missing`**：可重放笔刷位图省掉不算缺，且算出的数与 `BUILD-INFO` 记数一致。
 #[test]
 fn replayable_brush_bitmaps_are_omitted_not_missing() {
     let root = temp_dir("omitted");
@@ -359,7 +349,6 @@ fn replayable_brush_bitmaps_are_omitted_not_missing() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **P2-12：导出失败删目标文件**（旧的也不留，免得冒充新产物）；成功时文件留着。
 #[test]
 fn export_failure_deletes_the_target() {
     let root = temp_dir("p212");
@@ -404,7 +393,6 @@ fn export_failure_deletes_the_target() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **第 4 轮第 3 期口径簇 · 油画 P-5 回归**：同一批笔触原子，三处口径必须
 #[test]
 fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
     let root = temp_dir("p5");
@@ -581,7 +569,6 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **导出校验回执附 live 笔数（无撤销）**：`stroke_count` 必须等于
 #[test]
 fn verify_package_reports_live_stroke_count_without_revert() {
     let root = temp_dir("strokecount");
@@ -636,7 +623,6 @@ fn verify_package_reports_live_stroke_count_without_revert() {
     );
 }
 
-/// **导出校验回执附 live 笔数（有撤销）**：撤掉一笔 ⇒ `stroke_count`
 #[test]
 fn verify_package_stroke_count_excludes_reverted_strokes() {
     let root = temp_dir("strokerevert");
@@ -708,7 +694,6 @@ fn verify_package_stroke_count_excludes_reverted_strokes() {
     );
 }
 
-/// **第 4 轮第 3 期口径簇 · 水彩 P2 反证边界**：真正的 `import_image` 工具导入
 #[test]
 fn photo_body_loss_is_real_not_replayable() {
     let root = temp_dir("photo");
@@ -754,7 +739,6 @@ fn photo_body_loss_is_real_not_replayable() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **第 4 轮第 3 期口径簇 · 水彩 P2 反证边界（导入侧）**：照片本体缺失在
 #[test]
 fn photo_body_loss_surfaces_as_unreplayable_on_import() {
     let root = temp_dir("photoloss");
@@ -789,7 +773,6 @@ fn photo_body_loss_surfaces_as_unreplayable_on_import() {
     let _ = std::fs::remove_dir_all(&fresh_root);
 }
 
-/// **第 4 轮第 3 期口径簇 · 老日志派生**：缺省包的原子行去掉 `payload.origin`
 #[test]
 fn stripped_origin_on_old_log_still_derives_drawn() {
     let root = temp_dir("oldlog");
@@ -856,7 +839,6 @@ fn stripped_origin_on_old_log_still_derives_drawn() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **第 4 轮第 3 期口径簇 · `get_stroke_log` 计数**：缺省只返 50 条，
 #[test]
 fn stroke_log_default_page_is_50_and_total_counts_all() {
     let root = temp_dir("slog");
@@ -898,7 +880,6 @@ fn stroke_log_default_page_is_50_and_total_counts_all() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **非包 / 缺 `atoms.jsonl` 响亮报错**（不静默、不当成"空包完整"）。
 #[test]
 fn verify_package_rejects_a_non_package() {
     let root = temp_dir("badpack");

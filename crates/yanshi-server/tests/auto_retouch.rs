@@ -1,4 +1,3 @@
-//! 期 4 D3 集成测试：`auto_retouch` 走真实工具注册表 + 落盘工作区。
 
 mod common;
 use common::temp_dir;
@@ -6,7 +5,6 @@ use common::call_owner as call;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -27,7 +25,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-/// 合成源图（64×48，全不透明）：水平渐变 + 高频竖条纹 + 纯色块
 fn synthetic(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height as usize {
@@ -51,7 +48,6 @@ fn synthetic(width: u32, height: u32) -> Vec<u8> {
     pixels
 }
 
-/// 建源图层并导入合成图，返回图层 id。
 fn setup_source(workspace: &mut Workspace, doc: &str, width: u32, height: u32) -> String {
     let layer = call(
         workspace,
@@ -92,7 +88,6 @@ fn auto_ids(workspace: &Workspace, doc: &str) -> Vec<String> {
     ids
 }
 
-/// dry_run 与 strength=0 都只报告、零原子（head_seq 不动、无 auto 对象）。
 #[test]
 fn auto_retouch_zero_strength_and_dry_run_commit_nothing() {
     let root = temp_dir("dry");
@@ -141,7 +136,6 @@ fn auto_retouch_zero_strength_and_dry_run_commit_nothing() {
     );
 }
 
-/// 落成一次 + 重跑：第二跑全部走更新路径，auto 对象数不变、无重复。
 #[test]
 fn auto_retouch_rerun_updates_in_place() {
     let root = temp_dir("rerun");
@@ -205,7 +199,6 @@ fn auto_retouch_rerun_updates_in_place() {
     );
 }
 
-/// C5-8（photo-bugfix-p1）：重跑时某组新跳过，旧 `auto_*` 对象不自动
 #[test]
 fn auto_retouch_rerun_skipped_names_stale_objects() {
     let root = temp_dir("stale");
@@ -279,7 +272,6 @@ fn auto_retouch_rerun_skipped_names_stale_objects() {
     );
 }
 
-/// 人工调过的层：无 force 拒绝（点名人工对象），有 force 放行。
 #[test]
 fn auto_retouch_refuses_manual_layer_without_force() {
     let root = temp_dir("manual");
@@ -322,7 +314,6 @@ fn auto_retouch_refuses_manual_layer_without_force() {
     assert_eq!(forced["ok"], json!(true), "{forced}");
 }
 
-/// 默认图层解析：缺省 layer_id 时取按 z 序首个含位图对象的图层；
 #[test]
 fn auto_retouch_default_layer_resolution() {
     let root = temp_dir("default");
@@ -369,7 +360,6 @@ fn auto_retouch_default_layer_resolution() {
     );
 }
 
-/// 组白名单：只请求 exposure 时 applied 只含曝光组；其余组逐对象
 #[test]
 fn auto_retouch_groups_whitelist_and_skipped() {
     let root = temp_dir("groups");
@@ -405,7 +395,6 @@ fn auto_retouch_groups_whitelist_and_skipped() {
     );
 }
 
-/// 非法参数一律报错：strength 越界、未知组、不存在的图层。
 #[test]
 fn auto_retouch_bad_args_rejected() {
     let root = temp_dir("badargs");
@@ -443,10 +432,8 @@ fn auto_retouch_bad_args_rejected() {
     assert_eq!(no_layer["error_code"], json!("reference_not_found"));
 }
 
-/// RAW 缺省曝光对象名（与 tools_bitmap.rs 的同名常量逐字一致）。
 const RAW_DEFAULT_NAME: &str = "RAW 缺省曝光（自动生成，可改可删）";
 
-/// 读文档状态里某对象的 params.ev（断言用；对象不存在时 panic）。
 fn object_ev(workspace: &Workspace, doc: &str, object_id: &str) -> f64 {
     let state = workspace.document(doc).unwrap().state().clone();
     let alive = state.alive_objects();
@@ -506,7 +493,6 @@ fn auto_allows_untouched_raw_default_exposure_and_neutralizes_it() {
     );
 }
 
-/// P-01 M2：auto 落成打包——一次 `auto_retouch` 只渲一次终态预览，且
 #[test]
 fn auto_retouch_batched_landing_single_preview() {
     let root = temp_dir("m2");

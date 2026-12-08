@@ -1,4 +1,3 @@
-//! 选区**约束落笔**（设计 4.4；语义由用户确认为路线 A）。
 
 mod common;
 use common::{registry};
@@ -24,7 +23,6 @@ fn render(workspace: &mut Workspace) -> Vec<u8> {
         .2
 }
 
-/// 返回与基准相比**被改动**的像素坐标集合。
 fn changed(base: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     for index in 0..now.len() / 4 {
@@ -165,7 +163,6 @@ fn without_a_selection_rendering_is_unchanged() {
     );
 }
 
-/// 形状/填充同样受选区约束 ✓（与笔触同一"逐像素覆盖度"模式 ✓）。
 #[test]
 fn a_selection_clips_a_fill_and_is_reversible() {
     let mut workspace = workspace();
@@ -234,7 +231,6 @@ fn a_selection_clips_a_fill_and_is_reversible() {
     );
 }
 
-/// 文本对象同样受选区约束 ✓（与笔触/擦除/形状同一"逐像素覆盖度"模式 ✓）。
 #[test]
 fn a_selection_clips_text() {
     let mut workspace = workspace();
@@ -303,7 +299,6 @@ fn a_selection_clips_text() {
     );
 }
 
-/// 液化同样受选区约束 ✓（按**增量**衰减 ⇒ 选区外逐字节不变 ✓、可逆 ✓）。
 #[test]
 fn a_selection_clips_liquify() {
     let mut workspace = workspace();
@@ -381,7 +376,6 @@ fn a_selection_clips_liquify() {
     );
 }
 
-/// 修图（仿制/修复/涂抹）同样受选区约束 ✓ —— 最后一个图元 ✓。
 #[test]
 fn a_selection_clips_retouch() {
     let mut workspace = workspace();
@@ -448,7 +442,6 @@ fn a_selection_clips_retouch() {
     );
 }
 
-/// **数组写法的选区必须和对象写法等价**（补丁 E 的回归用例 ✓）。
 #[test]
 fn an_array_bbox_selection_clips_rather_than_eating_every_stroke() {
     let mut workspace = workspace();
@@ -524,7 +517,6 @@ fn an_array_bbox_selection_clips_rather_than_eating_every_stroke() {
     );
 }
 
-/// **非法数组必须响**，不许静默存成一个永远框不住东西的空选区 ✗。
 #[test]
 fn a_malformed_array_bbox_is_rejected_not_stored() {
     let mut workspace = workspace();

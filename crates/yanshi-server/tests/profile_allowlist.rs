@@ -1,4 +1,3 @@
-//! Photo/Svg workflow 预设：白名单常量与三层组成口径的防漂移测试（F 项）。
 
 use std::collections::BTreeSet;
 
@@ -12,7 +11,6 @@ fn name_set(list: &[&'static str]) -> BTreeSet<&'static str> {
     list.iter().copied().collect()
 }
 
-/// 不变量 4（防漂移）：两份白名单逐名对账 —— 已注册、无重复、长度合设计 §7，
 #[test]
 fn photo_allowlist_names_all_registered() {
     let full = ToolRegistry::full();
@@ -73,7 +71,6 @@ fn photo_allowlist_names_all_registered() {
     }
 }
 
-/// 不变量 1：ALL 组成与 full() 恒为全量；`all` 简写（IMPLEMENTED）同为全量。
 #[test]
 fn all_and_full_never_narrow() {
     let full = ToolRegistry::full();
@@ -107,7 +104,6 @@ fn all_and_full_never_narrow() {
     );
 }
 
-/// 不变量 2（新口径）：缺省组成 DEFAULT 不触发收窄 —— 工具集为成员分层并集，
 #[test]
 fn default_composition_is_unnarrowed_and_panel_complete() {
     let default = ToolRegistry::with_profiles(&Profile::DEFAULT);
@@ -160,7 +156,6 @@ fn default_composition_is_unnarrowed_and_panel_complete() {
     }
 }
 
-/// 成员表钉死：DEFAULT / IMPLEMENTED / ALL 的成员逐项断言，
 #[test]
 fn composition_membership_is_pinned() {
     let expected_default = [
@@ -215,7 +210,6 @@ fn composition_membership_is_pinned() {
     );
 }
 
-/// 不变量 3（Photo）：显式 `[Photo]` 恰为 PHOTO_TOOLS 集合，一名不多一名不少。
 #[test]
 fn profile_photo_exposes_exactly_allowlist() {
     let registry = ToolRegistry::with_profiles(&[Profile::Photo]);
@@ -226,7 +220,6 @@ fn profile_photo_exposes_exactly_allowlist() {
     );
 }
 
-/// 不变量 3（Svg）：显式 `[Svg]` 恰为 SVG_TOOLS 集合。
 #[test]
 fn profile_svg_exposes_exactly_allowlist() {
     let registry = ToolRegistry::with_profiles(&[Profile::Svg]);
@@ -237,7 +230,6 @@ fn profile_svg_exposes_exactly_allowlist() {
     );
 }
 
-/// 不变量 3（混合）：显式混合按设计 §7 公式 —— 分层展开集 ∩ 白名单并集；
 #[test]
 fn explicit_mixes_follow_allowlist_intersection() {
     let photo = name_set(PHOTO_TOOLS);
@@ -285,7 +277,6 @@ fn explicit_mixes_follow_allowlist_intersection() {
     );
 }
 
-/// 设计 §7 的 summary 对账：显式预设的 profile_summary 计数 == 白名单长度。
 #[test]
 fn profile_summary_counts_match_allowlist_lengths() {
     let photo_summary = profile_summary(&ToolRegistry::with_profiles(&[Profile::Photo]));

@@ -158,7 +158,6 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
-/// 标准 CRC-32 (IEEE 802.3) 查找表（编译期常量，与 [`crc32`] 同表）。
 const CRC32_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0;

@@ -1,4 +1,3 @@
-//! **★ 回归判据：`new_document` 必须只产生**一个**默认图层 ✗ ★**（第 305 轮 ✓）。
 
 mod common;
 use common::{registry};

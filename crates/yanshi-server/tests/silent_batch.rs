@@ -1,4 +1,3 @@
-//! **批量静默提交** ✓（真实用户 §五-5 ✓）。
 
 mod common;
 use common::{registry};
@@ -24,7 +23,6 @@ fn workspace() -> Workspace {
     workspace
 }
 
-/// 跑一个 batch ✓，返回其中每个子结果的 `preview` 是否**缺失** ✓。
 fn run_batch(workspace: &mut Workspace, silent: Option<bool>) -> (bool, Vec<bool>) {
     let mut args = json!({
         "calls": [
@@ -61,7 +59,6 @@ fn run_batch(workspace: &mut Workspace, silent: Option<bool>) -> (bool, Vec<bool
     (ok, missing)
 }
 
-/// **`silent: true` ⇒ 子结果不带预览** ✓；**不写这个键 ⇒ 缺省静默（D1 期 2 块 4）** ✓；
 #[test]
 fn a_silent_batch_skips_the_per_call_previews() {
     let mut workspace = workspace();
@@ -86,7 +83,6 @@ fn a_silent_batch_skips_the_per_call_previews() {
     );
 }
 
-/// **静默只影响预览，不影响结果本身** ✓ —— 原子照样落、形状照样画 ✓。
 #[test]
 fn a_silent_batch_still_commits_the_work() {
     let mut workspace = workspace();

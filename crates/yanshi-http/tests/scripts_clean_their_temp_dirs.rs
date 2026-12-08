@@ -1,4 +1,3 @@
-//! **★★★ 判据：用 `mkdtempSync` 的脚本必须导入**共享清理模块** ✗ ★★★**（**第 763 轮 ✓）
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {

@@ -1,4 +1,3 @@
-//! `fill` 必须真的改变像素。
 
 mod common;
 use common::{registry, workspace};
@@ -22,7 +21,6 @@ fn ink(workspace: &mut Workspace, x: f64, y: f64) -> usize {
         .count()
 }
 
-/// 指定区域的填充：区域内出现颜色，区域外不受影响。
 #[test]
 fn fill_changes_pixels_inside_the_region_only() {
     let mut workspace = workspace();
@@ -61,7 +59,6 @@ fn fill_changes_pixels_inside_the_region_only() {
     assert_eq!(ink(&mut workspace, 180.0, 180.0), 0, "填充区域外不应被改动");
 }
 
-/// 不给 `region` 时填充整幅画布（用户直觉的「填充图层」）。
 #[test]
 fn fill_without_region_covers_the_whole_canvas() {
     let mut workspace = workspace();
@@ -90,7 +87,6 @@ fn fill_without_region_covers_the_whole_canvas() {
     assert!(ink(&mut workspace, 90.0, 90.0) > 0, "右下也是填充后的颜色");
 }
 
-/// `region` 也接受数组写法 `[x, y, w, h]`（工具层此前两种都接受但都不生效）。
 #[test]
 fn fill_region_accepts_array_form() {
     let mut workspace = workspace();
@@ -122,7 +118,6 @@ fn fill_region_accepts_array_form() {
     );
 }
 
-/// 撤销填充：`revert` 之后区域应重新变空（浏览器检查里这条断言不可靠，因此在这里定死）。
 #[test]
 fn reverting_a_fill_restores_the_previous_pixels() {
     let mut workspace = workspace();

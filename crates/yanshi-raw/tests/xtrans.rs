@@ -1,4 +1,3 @@
-//! ISSUE-3 判据：富士 X-Trans（6×6 CFA）解码与展开。
 
 use yanshi_raw::develop::{demosaic, normalize_mosaic};
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
@@ -7,7 +6,6 @@ use yanshi_raw::{
     decode_bytes, develop, CfaGrid, CfaPattern, Channel, Demosaic, DevelopOptions, RawFrame,
 };
 
-/// 富士 X-Trans 标准 6×6 排列（rawler 给出的 pattern 名原文）。
 const XTRANS_PATTERN: &str = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG";
 
 fn xtrans_grid() -> CfaGrid {

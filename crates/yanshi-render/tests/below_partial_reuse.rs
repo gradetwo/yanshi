@@ -1,4 +1,3 @@
-//! **★ 部分复用：缓存里**有几格**就必须**用上几格** ✗ ★**（第 5 轮 ✓；**阶段一第 1 项的红判据 ✓**）。
 
 mod common;
 use common::{layer};
@@ -7,9 +6,6 @@ use yanshi_core::blob::MemoryBlobStore;
 use yanshi_core::state::{DocumentState, Object, ObjectType, Transform};
 use yanshi_render::{Renderer, TileGrid};
 
-/// 最小图层（**照 `below_exceptions.rs` 的既有写法 ✓**）。
-
-/// 最小对象（**同上 ✓**）。
 fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
     Object {
         seq: 0,
@@ -32,7 +28,6 @@ fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
     }
 }
 
-/// **★ 三层文档 ✗ ★**：**下面两层有内容** ✗**，**最上层是活动层 ✓**。
 fn document() -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_partial".to_owned());
@@ -59,7 +54,6 @@ fn document() -> DocumentState {
     state
 }
 
-/// **★ 判据 ✗ ★**：**画布 512×512 ✗；below 的 tile 由 `BELOW_TILE` 决定** ✗（**与 `TileGrid` 的 64 无关 ✓）**
 #[test]
 fn partial_below_cache_reuses_the_tiles_it_has() {
     let state = document();

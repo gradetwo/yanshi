@@ -1,9 +1,7 @@
-//! **未知的选区形状必须当场报错，而不是"创建成功、之后没人认领"**（第 778 轮；外部报告）
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **不可用的形状必须当场报错，而不是"创建成功、之后找不到"**（第 778 轮；外部建议的后半句）
 #[test]
 fn an_unknown_selection_shape_is_refused_at_creation() {
     let root = std::env::temp_dir().join(format!("yanshi_rectsel_bad_{}", std::process::id()));
@@ -32,7 +30,6 @@ fn an_unknown_selection_shape_is_refused_at_creation() {
     );
 }
 
-/// **已知形状的名单必须覆盖渲染层的每一个分支**（第 790 轮；CI 抓到我漏了 `path`）
 #[test]
 fn every_shape_the_renderer_supports_can_be_created() {
     let root = std::env::temp_dir().join(format!("yanshi_shapes_{}", std::process::id()));

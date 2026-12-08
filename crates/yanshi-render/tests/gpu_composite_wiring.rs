@@ -6,7 +6,6 @@ use yanshi_render::buffer::{
 };
 use yanshi_render::color::{linear_premul_to_u8x4_with, srgb_encode_table};
 
-/// **∴ 确定性填充（**预乘不变式：rgb ≤ alpha ✓）★
 fn fill(buf: &mut Buffer, seed: u32) {
     let mut st = seed | 1;
     for px in buf.pixels_mut().chunks_exact_mut(4) {
@@ -17,7 +16,6 @@ fn fill(buf: &mut Buffer, seed: u32) {
     }
 }
 
-/// **∴ CPU 三步（**真值 ✓）★
 fn cpu_three_steps(
     layer: &Buffer,
     mode: BlendMode,
@@ -116,7 +114,6 @@ fn gpu_layer_composite_is_actually_taken_and_u8_exact() {
     }
 }
 
-/// **∴ 变异检验 ✗**：**尺寸低于阈值 ⇒ **计数必须为 0**** ✓
 #[test]
 fn below_the_threshold_the_gpu_path_is_not_taken() {
     let (w, h) = (96u32, 48u32); // ★ 4608 ＜ 30000 ★
@@ -134,7 +131,6 @@ fn below_the_threshold_the_gpu_path_is_not_taken() {
     assert_eq!(calls, 0, "低于阈值时不应走 GPU（calls={calls}）");
 }
 
-/// **★★★ A/B：GPU 合成相对 CPU 三步的**性能收益** ✗ ★★★**（**第 691 轮 ✓）
 #[test]
 fn gpu_composite_throughput_versus_cpu() {
     std::env::set_var("YANSHI_GPU_COMPOSITE", "1");
@@ -184,7 +180,6 @@ fn gpu_composite_throughput_versus_cpu() {
     }
 }
 
-/// **★★★ 收益判据：合成走 GPU**必须不慢于** CPU 三步** ✗ ★★★**（**第 246 轮 ✓；待办 3 ✓）
 #[test]
 #[ignore = "已知红：L4 上合成走 GPU 是 0.54–0.56×（负收益）；转绿要先融合传输或按操作分阈值"]
 fn gpu_composite_must_not_be_slower_than_the_cpu_three_steps() {

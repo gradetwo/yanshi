@@ -1,4 +1,3 @@
-//! 反馈报告 3 期 E（b）：`get_document` 回执里的提示字段。
 
 mod common;
 use common::{registry, workspace};
@@ -21,7 +20,6 @@ fn create(workspace: &mut Workspace, doc_id: &str, width: u32, height: u32) {
         .unwrap();
 }
 
-/// 两份文档并存时：`get_document` 的清单必须与 `list_documents` 逐项一致，
 #[test]
 fn get_document_reports_session_doc_and_full_document_list() {
     let mut workspace = workspace();
@@ -72,7 +70,6 @@ fn get_document_reports_session_doc_and_full_document_list() {
     assert_eq!(second["objects"], json!(0), "{summary}");
 }
 
-/// 只有一份文档时清单也必须在场（空集合上的断言恒真陷阱：count=1 才算在验）。
 #[test]
 fn get_document_hint_present_for_single_document() {
     let mut workspace = workspace();

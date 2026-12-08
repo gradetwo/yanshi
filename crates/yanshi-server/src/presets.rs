@@ -3,16 +3,12 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-/// 内置预设库（编译期嵌入；外挂目录同名文件可覆盖/新增，见 [`load_preset_library`]）。
 const BUILTIN_PRESETS_JSON: &str = include_str!("../data/style-presets.json");
 
-/// 外挂预设目录环境变量（仿镜头库的 `YANSHI_LENSFUN_DIR` 先例）。
 const PRESET_DIR_ENV: &str = "YANSHI_PRESET_DIR";
 
-/// 外挂目录里的预设文件名（与内置同一格式；按 `id` 覆盖或新增）。
 const PRESET_FILE_NAME: &str = "style-presets.json";
 
-/// 一条预设操作（修正段或风格段的一笔）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct PresetOp {
     /// `"adjustment"` 或 `"filter"`。
@@ -27,7 +23,6 @@ pub(super) struct PresetOp {
     pub neutral: Map<String, Value>,
 }
 
-/// 一个语义旋钮的映射目标：风格段第 `op` 笔的 `param` 参数。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct KnobTarget {
     /// 风格段操作下标（0 起）。
@@ -38,7 +33,6 @@ pub(super) struct KnobTarget {
     pub range: Vec<Value>,
 }
 
-/// 一个语义旋钮（如「暖度」「颗粒」）：调用方给一个标量，映射到少数具体参数。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct PresetKnob {
     /// 旋钮 id（调用方在 `knobs` 对象里用它）。
@@ -57,7 +51,6 @@ pub(super) struct PresetKnob {
     pub targets: Vec<KnobTarget>,
 }
 
-/// 一套预设的完整定义（数据，不是代码）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct StylePreset {
     /// 唯一 id（ASCII 小写下划线）。
@@ -90,7 +83,6 @@ pub(super) struct StylePreset {
     pub source: String,
 }
 
-/// 修正段（两段结构的第一段）：先校正到中性基线，再施加风格。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct CorrectionSegment {
     /// 基线种类：`full`（全量）或 `light`（轻校正，灰纱批次的教训）。
@@ -99,7 +91,6 @@ pub(super) struct CorrectionSegment {
     pub ops: Vec<PresetOp>,
 }
 
-/// 预设库（一个 JSON 文件的形状）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct PresetLibrary {
     /// 格式版本。
@@ -110,7 +101,6 @@ pub(super) struct PresetLibrary {
     pub presets: Vec<StylePreset>,
 }
 
-/// 展开后的一笔操作（已带确定性 `object_id`，可直接落成）。
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct ExpandedOp {
     /// 段：`correction` 或 `style`。
@@ -132,7 +122,6 @@ fn preset_err(detail: String) -> YanshiError {
     crate::tools::err_detail!(InvalidArgument, detail)
 }
 
-/// 加载预设库：内置打底；`YANSHI_PRESET_DIR` 若已设置，读其中同名文件按 id 合并
 pub(super) fn load_preset_library() -> Result<PresetLibrary> {
     let mut library: PresetLibrary = serde_json::from_str(BUILTIN_PRESETS_JSON)
         .map_err(|e| preset_err(format!("内置预设库解析失败（数据文件损坏）：{e}")))?;
@@ -168,7 +157,6 @@ pub(super) fn load_preset_library() -> Result<PresetLibrary> {
     Ok(library)
 }
 
-/// 库级校验：id 唯一、状态合法、操作类型在内核名单内、中性键是参数子集、
 fn validate_library(library: &PresetLibrary) -> Result<()> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for preset in &library.presets {
@@ -261,7 +249,6 @@ fn validate_library(library: &PresetLibrary) -> Result<()> {
     Ok(())
 }
 
-/// 在库里按 id 找预设；找不到 ⇒ 报错并列出全部可用 id（说清缺什么）。
 pub(super) fn find_preset<'a>(
     library: &'a PresetLibrary,
     preset_id: &str,
@@ -284,7 +271,6 @@ pub(super) fn find_preset<'a>(
         })
 }
 
-/// 递归插值：数字线性；数组逐分量（长度必须一致）；对象逐键（键集必须一致）；
 fn interpolate(recipe: &Value, neutral: &Value, t: f64, what: &str) -> Result<Value> {
     match (recipe, neutral) {
         (Value::Number(r), Value::Number(n)) => {
@@ -333,12 +319,10 @@ fn interpolate(recipe: &Value, neutral: &Value, t: f64, what: &str) -> Result<Va
     }
 }
 
-/// 旋钮映射的插值（range 两端之间按旋钮归一位置取；形状规则同 [`interpolate`]）。
 fn interpolate_range(low: &Value, high: &Value, t: f64, what: &str) -> Result<Value> {
     interpolate(high, low, t, what)
 }
 
-/// 把展开后的参数钳制到 `validate_effect` 的允许范围（插值/旋钮都可能越界；
 fn clamp_params(kind: &str, type_name: &str, params: &mut Value) {
     let checks: &[(&str, f64, f64)] = match (kind, type_name) {
         (_, "brightness_contrast") => &[("brightness", -1.0, 1.0), ("contrast", 0.0, 8.0)],
@@ -396,7 +380,6 @@ fn clamp_params(kind: &str, type_name: &str, params: &mut Value) {
     }
 }
 
-/// 把一套预设展开成操作清单（纯函数，不碰文档）。
 pub(super) fn expand_preset(
     preset: &StylePreset,
     strength: f64,
@@ -523,7 +506,6 @@ pub(super) fn expand_preset(
     Ok(ops)
 }
 
-/// 解析 `apply_preset` / `preview_preset` 的公共参数（strength / knobs / include_correction）。
 fn parse_expand_args(
     preset: &StylePreset,
     args: &Value,
@@ -560,7 +542,6 @@ fn parse_expand_args(
     Ok((strength, knobs, include_correction))
 }
 
-/// 预设的对外摘要（`list_presets` 用；不含完整配方，配方走 `get_preset`）。
 fn preset_summary(preset: &StylePreset) -> Value {
     json!({
         "preset_id": preset.id,
@@ -581,7 +562,6 @@ fn preset_summary(preset: &StylePreset) -> Value {
     })
 }
 
-/// `list_presets`：列预设摘要，可按 `tag`（标签）/ `subject`（适用题材子串）/ `status` 筛。
 pub(super) fn read_list_presets(_ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let library = load_preset_library()?;
     let tag = optional_str(args, "tag");
@@ -607,7 +587,6 @@ pub(super) fn read_list_presets(_ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }))
 }
 
-/// `get_preset`：返回一套预设的完整定义（含配方与 notes）及 strength=1 的展开预览。
 pub(super) fn read_get_preset(_ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let library = load_preset_library()?;
     let preset_id = require_str(args, "preset_id")?;
@@ -619,10 +598,8 @@ pub(super) fn read_get_preset(_ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     }))
 }
 
-/// 代理分辨率下效果与成品不同的操作（期 4 D2-1）：像素半径类
 const PREVIEW_SCALE_SENSITIVE_OPS: [&str; 3] = ["clarity", "texture", "glow"];
 
-/// `preview_preset` 的 `render` 参数（缺省 max_edge 512、format jpeg）。
 struct PreviewRender {
     /// 代理图长边上限（128–2048）。
     max_edge: u32,
@@ -630,7 +607,6 @@ struct PreviewRender {
     format: PreviewFormat,
 }
 
-/// 预览渲染的输出编码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewFormat {
     /// PNG（无损；与 apply 后渲染逐像素比对时用它）。
@@ -639,7 +615,6 @@ enum PreviewFormat {
     Jpeg,
 }
 
-/// 解析 `render` 参数：缺席 ⇒ 不渲染（None，老行为逐字不变）；
 fn parse_preview_render(args: &Value) -> Result<Option<PreviewRender>> {
     let Some(render) = args.get("render") else {
         return Ok(None);
@@ -738,7 +713,6 @@ pub fn box_downsample(
     (out, new_width, new_height)
 }
 
-/// 尺度诚实标注（期 4 D2-1）：展开串里含尺度敏感操作 ⇒ 点名；
 fn preview_scale_notes(ops: &[ExpandedOp]) -> String {
     let mut found: Vec<&str> = Vec::new();
     for op in ops {
@@ -758,7 +732,6 @@ fn preview_scale_notes(ops: &[ExpandedOp]) -> String {
     }
 }
 
-/// JPEG 编码（期 4 D2-1）：本仓此前只有 JPEG 解码、无编码器，预览
 fn encode_jpeg(width: u32, height: u32, rgba8: &[u8]) -> Result<Vec<u8>> {
     let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
     for pixel in rgba8.chunks_exact(4) {
@@ -774,7 +747,6 @@ fn encode_jpeg(width: u32, height: u32, rgba8: &[u8]) -> Result<Vec<u8>> {
     Ok(buf.into_inner())
 }
 
-/// 盒式降采样后的代理图（像素 + 尺寸成组传，避免渲染函数参数超限）。
 struct ProxyImage<'a> {
     /// 代理像素（显示编码 RGBA8）。
     pixels: &'a [u8],
@@ -784,7 +756,6 @@ struct ProxyImage<'a> {
     height: u32,
 }
 
-/// `preview_preset` 的渲染路径（期 4 D2-1）：取源图层整幅像素 → 盒式
 fn render_preview_in_temp_doc(
     ctx: &mut ToolContext<'_>,
     preset: &StylePreset,
@@ -855,7 +826,6 @@ fn render_preview_in_temp_doc(
     }))
 }
 
-/// 错误路径上把临时文档删除失败的警告拼进错误 detail（C5-9）。
 fn with_delete_warnings(mut error: YanshiError, warnings: &[String]) -> YanshiError {
     if warnings.is_empty() {
         return error;
@@ -870,7 +840,6 @@ fn with_delete_warnings(mut error: YanshiError, warnings: &[String]) -> YanshiEr
     error
 }
 
-/// 渲染路径的外层：取源像素、降采样、建临时文档、渲染，并在**所有
 fn render_preview_image(
     ctx: &mut ToolContext<'_>,
     preset: &StylePreset,
@@ -928,7 +897,6 @@ fn render_preview_image(
     Ok(rendered)
 }
 
-/// `preview_preset`：只展开、不落成、不渲染——返回操作清单供 agent 先看再调。
 pub(super) fn read_preview_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let library = load_preset_library()?;
     let preset_id = require_str(args, "preset_id")?;
@@ -979,7 +947,6 @@ pub(super) fn read_preview_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     Ok(response)
 }
 
-/// 操作的 kind 字符串 → 既有效果路径的 `EffectKind`。
 fn effect_kind_of(op: &ExpandedOp) -> Result<EffectKind> {
     match op.kind.as_str() {
         "adjustment" => Ok(EffectKind::Adjustment),
@@ -991,7 +958,6 @@ fn effect_kind_of(op: &ExpandedOp) -> Result<EffectKind> {
     }
 }
 
-/// 已展开操作串的落成结果（期 4 D2-1 抽出，供 `apply_preset` 与
 pub(super) struct LandedOps {
     /// 新建的对象 id。
     pub created: Vec<String>,
@@ -1003,7 +969,6 @@ pub(super) struct LandedOps {
     pub last: Option<Value>,
 }
 
-/// 按序落成一串已展开操作（新走 add、已有走 update、墓碑走 add 的
 pub(super) fn land_expanded_ops(
     ctx: &mut ToolContext<'_>,
     layer_id: &str,
@@ -1059,7 +1024,6 @@ pub(super) fn land_expanded_ops(
     })
 }
 
-/// `apply_preset`：展开 → **全量校验**（图层存在、每笔过 `validate_effect`、
 pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let library = load_preset_library()?;
     let preset_id = require_str(args, "preset_id")?;

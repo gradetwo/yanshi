@@ -1,4 +1,3 @@
-//! 渲染器级最小用例：选区「约束落笔」。
 
 use serde_json::json;
 use yanshi_core::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
@@ -53,7 +52,6 @@ fn base_object(id: &str, layer_id: &str, object_type: ObjectType, created_by: &s
     }
 }
 
-/// 文档：底色形状（最早）→ 选区 → 一条横贯整幅的笔画（最晚）。
 fn document(with_selection: bool) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_clip".to_owned());

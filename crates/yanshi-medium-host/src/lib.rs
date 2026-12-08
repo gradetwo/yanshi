@@ -3,7 +3,6 @@
 use std::sync::Mutex;
 use yanshi_core::{Bbox, ErrorCode, ErrorContext, Result, YanshiError};
 
-/// 调插件时的模块级锁 ✓（插件缓冲是全局的 ✓）。
 static MEDIUM_LOCK: Mutex<()> = Mutex::new(());
 
 /// 一个介质的元信息 ✓（**id + version 随对象记录** ✓ —— 设计 11.1 的硬要求 ✓）。
@@ -107,7 +106,6 @@ pub struct DabInput {
     pub texture: f32,
 }
 
-/// **归一化输入 → 10 个 f32** ✓。
 fn floats_of(input: DabInput) -> [f32; 11] {
     [
         input.tip[0],
@@ -135,7 +133,6 @@ pub fn dab_size_for(size: f64, pressure: f64) -> u32 {
     (scaled.round() as i64).max(2) as u32
 }
 
-/// 把宿主上下文写进插件的输入缓冲 ✓（v2 插件才有 ✓）。
 unsafe fn write_input(ptr: usize, len: u32, input: DabInput) {
     let floats = floats_of(input);
     let buffer = std::slice::from_raw_parts_mut(ptr as *mut f32, (len / 4) as usize);
@@ -144,7 +141,6 @@ unsafe fn write_input(ptr: usize, len: u32, input: DabInput) {
     }
 }
 
-/// 读回插件写好的 dab ✓。
 unsafe fn read_dab(written: u32, ptr: usize) -> Option<(u32, Vec<u8>)> {
     if written == 0 {
         return None;
@@ -153,14 +149,12 @@ unsafe fn read_dab(written: u32, ptr: usize) -> Option<(u32, Vec<u8>)> {
     Some((written / 4, bytes))
 }
 
-/// 拿一次锁 ✓（插件缓冲是全局的 ✓）。
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     MEDIUM_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 六个介质各一个四行小函数 ✓ —— **比宏更直白** ✓，也不用跟宏的卫生性规则较劲 ✗。
 fn oil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
     unsafe {
@@ -229,7 +223,6 @@ fn pixel_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u3
     }
 }
 
-/// **`example` 是 v1** ✓：它**没有**输入缓冲接口 ✓ ⇒ 不写上下文 ✓，只调 dab 与 dab_ptr ✓。
 fn example_dab(seed: u32, size: u32, pressure: u32, _input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
     unsafe {
@@ -277,7 +270,6 @@ pub fn dab(
     }
 }
 
-/// **源覆盖叠加** ✓（与浏览器端 `drawImage` 的默认行为一致 ✓ —— 直通 alpha ✓）。
 fn composite_over(
     dst: &mut [u8],
     src: &[u8],

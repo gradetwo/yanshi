@@ -1,15 +1,12 @@
-//! **★ 量化路径的**黄金向量**判据 ✗ ★**（第 38 轮 ✓；**阶段一第 2 项的**判据先行**✓）。
 
 use yanshi_render::buffer::Buffer;
 
-/// **∴ 造一个 1×1 的缓冲**✗（**∴ 逐像素**路径**与之无关 ✓）** ✓✓
 fn one_pixel(pixel: [f32; 4]) -> Buffer {
     let mut buffer = Buffer::new(0, 0, 1, 1);
     buffer.set_pixel(0, 0, pixel);
     buffer
 }
 
-/// **★ 黄金向量 ✗ ★**：**每条都写明**为什么这个期望值是对的 ✓**，
 #[test]
 fn quantization_matches_hand_checked_golden_bytes() {
     assert_eq!(

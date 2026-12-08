@@ -1,9 +1,7 @@
-//! **两个写者不能悄悄写出重复 `seq`**（第 748 轮；台账三百三十的「根因待定」）
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn workspace(root: &std::path::Path) -> Workspace {
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default()).expect("落盘工作区")
 }
@@ -129,7 +127,6 @@ fn two_writers_on_the_same_root_do_not_duplicate_sequences() {
     drop(first);
 }
 
-/// **删掉文档后，"上次看到的盘上长度"也必须被清掉**（第 767 轮）
 #[test]
 fn deleting_a_document_clears_its_journal_length_cache() {
     let root = std::env::temp_dir().join(format!("yanshi_disklen_{}", std::process::id()));

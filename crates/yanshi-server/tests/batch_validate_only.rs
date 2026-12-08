@@ -1,11 +1,9 @@
-//! **报告 4 小修：batch `validate_only` 干跑模式（opt-in，缺省关）**。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// docV（512×512）+ 一层 `L`。
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     workspace

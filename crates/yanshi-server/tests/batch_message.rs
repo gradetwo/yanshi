@@ -1,4 +1,3 @@
-//! **`batch.message` 必须真的写进原子**（第 724 轮；外部审计 S-02 第 ① 组）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
@@ -10,7 +9,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// **同一个 `ctx` 连跑两批** ✓（第 724 轮）：这样「忘了还原」才**看得见** ✓ ——
 fn draw_in_batch(ctx: &mut ToolContext<'_>, object_id: &str, message: Option<&str>) {
     let registry = registry();
     let mut args = json!({

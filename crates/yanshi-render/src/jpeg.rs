@@ -8,7 +8,6 @@ pub fn is_jpeg(bytes: &[u8]) -> bool {
     bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF
 }
 
-/// 扫段链找**主图**的 SOF0/1/2/3… 拿声明尺寸（不解码）。
 fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut i = 2usize; // 跳过 SOI
     while i + 4 <= bytes.len() {
@@ -41,7 +40,6 @@ fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// SOF 声明尺寸 **且通过上限闸** 才返回 `Some` ✓（闸门单独成函数 ⇒ 可被单测直接问 ✓，
 fn declared_size_within_limit(bytes: &[u8]) -> Option<(u32, u32)> {
     let (dw, dh) = declared_size(bytes)?;
     if dw == 0
@@ -139,7 +137,6 @@ pub fn exif_orientation(bytes: &[u8]) -> u8 {
     1
 }
 
-/// EXIF 载荷 → Orientation 值。不是 `Exif\0\0` 开头/格式不对 ⇒ None。
 fn parse_exif_orientation(payload: &[u8]) -> Option<u8> {
     if payload.len() < 6 || &payload[..6] != b"Exif\0\0" {
         return None;

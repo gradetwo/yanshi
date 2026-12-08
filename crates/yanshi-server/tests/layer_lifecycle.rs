@@ -1,4 +1,3 @@
-//! 图层的**生命周期**：删除之后，它的 id 应当能**重新使用** ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -18,7 +17,6 @@ fn square(_object_id: &str) -> serde_json::Value {
     })
 }
 
-/// 删除之后 id 可以复用 ✓；但**未重建**之前引用它仍然必须被拒 ✓（两件事都要成立 ✓）。
 #[test]
 fn a_deleted_layer_id_can_be_reused_but_stays_unusable_until_recreated() {
     let mut workspace = workspace();
@@ -107,7 +105,6 @@ fn a_deleted_layer_id_can_be_reused_but_stays_unusable_until_recreated() {
     }
 }
 
-/// **`if_exists="reuse"` 不得把墓碑说成「复用成功」** ✓。
 #[test]
 fn if_exists_reuse_recreates_a_tombstone_instead_of_reporting_a_lie() {
     let mut workspace = workspace();

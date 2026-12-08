@@ -1,4 +1,3 @@
-//! **★ C5：六类例外各自"不许走缓存" ✗ ★**（第 950 轮 ✓；**设计 §5 的 C5 ✓，**目标第 4 条明文 ✓）。
 
 mod common;
 use common::{layer};
@@ -7,9 +6,6 @@ use yanshi_core::blob::MemoryBlobStore;
 use yanshi_core::state::{DocumentState, LayerType, Object, ObjectType, Transform};
 use yanshi_render::{Renderer, TileGrid};
 
-/// 最小图层（**照 `tile_parallel` 的既有写法 ✓**，**字段与 `Layer` 定义一一对应 ✓**）。
-
-/// 最小对象（**同上 ✓**）。
 fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
     Object {
         seq: 0,
@@ -32,7 +28,6 @@ fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
     }
 }
 
-/// **两层文档** ✓：下层有内容（**∴ 它是"**下方**" ✓）**，上层是**活动层**（**∴ 它是"**当前**" ✓）**。
 fn document(exception: Option<&str>) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_c5".to_owned());
@@ -69,7 +64,6 @@ fn document(exception: Option<&str>) -> DocumentState {
     state
 }
 
-/// **★ C5：六类例外各自"不许走缓存" ✗ ★**（**一个测试内**顺序测量 ✓）。
 #[test]
 fn exceptions_never_reuse_below() {
     let measure = |label: &str, exception: Option<&str>| -> usize {

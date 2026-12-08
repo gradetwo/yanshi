@@ -1,4 +1,3 @@
-//! **★★★ 判据：量化的**单点真值**必须与**整幅编码器**逐字节一致 ✗ ★★★**（**第 759 轮 ✓）
 use yanshi_render::color::srgb_encode_table;
 use yanshi_render::rows::{encode_quantized_pixel, encode_quantized_rows};
 

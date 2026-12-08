@@ -1,4 +1,3 @@
-//! **P-12：draw_* 回执的像素取证字段** ✓
 
 mod common;
 use common::{registry};
@@ -17,7 +16,6 @@ fn workspace() -> Workspace {
     workspace
 }
 
-/// **非静默 ctx**（`wait_for_render=true` ⇒ 本次调用实际渲染 ⇒ 取证应给实数）。
 fn context(workspace: &mut Workspace) -> ToolContext<'_> {
     ToolContext::new(workspace, "doc_draw_ev", "human:1", "session:test")
         .with_owner(true)
@@ -29,7 +27,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 五项取证字段必须都是数值（`null` 在这里就是红，不是“没值也行”）。
 fn five_fields(value: &serde_json::Value) -> (u64, u64, u64, u64, String) {
     let painted = value["painted_pixels"]
         .as_u64()
@@ -50,7 +47,6 @@ fn five_fields(value: &serde_json::Value) -> (u64, u64, u64, u64, String) {
     (painted, clipped, footprint, delta, regime)
 }
 
-/// **① 黑线 ⇒ 五项数值、`max == 255`、`landed == true`** ✓。
 #[test]
 fn black_line_carries_numeric_evidence() {
     let mut workspace = workspace();
@@ -87,7 +83,6 @@ fn black_line_carries_numeric_evidence() {
     );
 }
 
-/// **② 白上画白 ⇒ `painted > 0` 而 `max == 0`** ✓（覆盖口径，不是“变了几个像素”）。
 #[test]
 fn white_on_white_reports_coverage_but_zero_delta() {
     let mut workspace = workspace();
@@ -115,7 +110,6 @@ fn white_on_white_reports_coverage_but_zero_delta() {
     );
 }
 
-/// **③ 形状与填充 ⇒ 同样带数值取证** ✓。
 #[test]
 fn shape_and_fill_carry_numeric_evidence() {
     let mut workspace = workspace();
@@ -155,7 +149,6 @@ fn shape_and_fill_carry_numeric_evidence() {
     assert_eq!(delta, 255, "{filled}");
 }
 
-/// **④ 静默 batch 里的 draw_stroke ⇒ 字段在位但为 null + note 点名“静默”** ✓。
 #[test]
 fn silent_batch_draw_stroke_reports_nulls_with_a_note() {
     let mut workspace = workspace();
@@ -201,7 +194,6 @@ fn silent_batch_draw_stroke_reports_nulls_with_a_note() {
     );
 }
 
-/// **⑤ `wait_for_render=false` ⇒ 字段为 null + note 点名** ✓。
 #[test]
 fn wait_for_render_false_reports_nulls_with_a_note() {
     let mut workspace = workspace();
@@ -230,7 +222,6 @@ fn wait_for_render_false_reports_nulls_with_a_note() {
     );
 }
 
-/// **⑥ 擦除 ⇒ 同样带数值取证** ✓（黑线被擦回白底 ⇒ max > 0）。
 #[test]
 fn erase_carries_numeric_evidence() {
     let mut workspace = workspace();

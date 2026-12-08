@@ -1,4 +1,3 @@
-//! 实例的**脏区传播**（设计 544："结构 dirty 的传播闭包包括实例引用 master 的传播"）。
 
 mod common;
 use common::{registry, workspace};
@@ -21,7 +20,6 @@ fn state_of(workspace: &mut Workspace) -> yanshi_core::DocumentState {
         .clone()
 }
 
-/// **master 移动 ⇒ 实例所在区域必须被失效** ✓，而且**不是整层兜底** ✓（精度 ✓）。
 #[test]
 fn moving_a_master_invalidates_the_instances_that_reference_it() {
     let mut workspace = workspace();
@@ -100,7 +98,6 @@ fn moving_a_master_invalidates_the_instances_that_reference_it() {
     );
 }
 
-/// **实例自身改动**也要给出精确脏区 ✓（此前会整层失效 ✓）。
 #[test]
 fn changing_an_instance_itself_is_precise() {
     let mut workspace = workspace();

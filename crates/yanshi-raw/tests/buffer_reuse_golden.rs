@@ -1,4 +1,3 @@
-//! C1-a 判据：展开缓冲复用（⑥ 原地矩阵 + ⑧ 前释放上游缓冲 + 方向
 
 use yanshi_raw::develop::{develop, develop_with_lens, LensExecution};
 use yanshi_raw::frame::{
@@ -18,7 +17,6 @@ fn fnv1a(values: &[f32]) -> u64 {
     hash
 }
 
-/// 确定性伪随机马赛克（LCG，原始计数域 0..16000）。
 fn lcg_mosaic(w: usize, h: usize, seed: u32) -> Vec<f32> {
     let mut state = seed;
     (0..w * h)

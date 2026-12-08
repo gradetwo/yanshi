@@ -1,4 +1,3 @@
-//! `import_psd` ✓（设计第 17 章的"PSD 只读导入" ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -38,7 +37,6 @@ fn pattern(width: u32, height: u32) -> Vec<u8> {
     rgba
 }
 
-/// **导入成功 ⇒ 合成图的像素进入文档** ✓（用 `render_region` 在**文档空间**逐像素比对 ✓）。
 #[test]
 fn importing_a_psd_brings_in_its_composite() {
     let mut workspace = workspace();
@@ -100,7 +98,6 @@ fn importing_a_psd_brings_in_its_composite() {
     );
 }
 
-/// **不支持的一律明确报错** ✗ —— 且**原因要传到工具层的返回值里** ✓。
 #[test]
 fn unsupported_psd_is_refused_with_a_reason() {
     let mut workspace = workspace();

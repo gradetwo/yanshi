@@ -1,4 +1,3 @@
-//! **MCP 的 stdio 循环必须给每行设上限**（第 739 轮；外部审计 S-08）
 use std::io::Cursor;
 use yanshi_mcp::{serve, McpOptions};
 

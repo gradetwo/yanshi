@@ -1,12 +1,8 @@
-//! **纯橡皮补丁端到端**（Y26-001 路线 B）：`brush_stroke` 用纯橡皮笔刷擦除
 mod common;
-///（由对象解析单测 + 既有回归覆盖，这里只验行为）。
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **测试结束即删掉临时目录**（`/tmp` 是 1.9 GB 的 tmpfs；判据 check-tests-clean-temp 要求）。
-/// **落盘工作区 + 仓库里的 `assets/`** —— `brush_stroke` 要从那儿读 `.myb` 笔刷。
 fn workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_erase_{name}_{}", std::process::id()));
     let _cleanup = common::DirCleanup(root.clone());
@@ -49,7 +45,6 @@ fn pixel(data: &[u8], x: usize, y: usize) -> [u8; 4] {
     ]
 }
 
-/// 建层 + 一条横贯的不透明底色带（给橡皮“有东西可擦”）。
 fn fresh_with_base(workspace: &mut Workspace) {
     assert_eq!(
         call(workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],
@@ -67,7 +62,6 @@ fn fresh_with_base(workspace: &mut Workspace) {
     assert_eq!(base["ok"], json!(true), "{base}");
 }
 
-/// **纯橡皮一笔变绿、渲染上真的少了墨、带外像素不动**。
 #[test]
 fn pure_eraser_stroke_turns_green_and_really_erases() {
     let mut workspace = workspace("green");
@@ -107,7 +101,6 @@ fn pure_eraser_stroke_turns_green_and_really_erases() {
     );
 }
 
-/// **擦除后同一层再画不透明笔 ⇒ 墨恢复**（erase 补丁在下的折叠顺序正确，
 #[test]
 fn opaque_pen_repaints_over_erased_region() {
     let mut workspace = workspace("repaint");

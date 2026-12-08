@@ -7,13 +7,11 @@ use yanshi_render::png::encode_png;
 
 use super::*;
 
-/// 多项式项数（degree ⇒ 项数）。
 #[inline]
 fn term_count(degree: u32) -> usize {
     ((degree + 1) * (degree + 2) / 2) as usize
 }
 
-/// 二维单项式基（归一化坐标 `u,v ∈ [0,1]`）在下标 `i` 处的值。
 #[inline]
 fn basis(i: usize, u: f64, v: f64) -> f64 {
     let mut idx = 0usize;
@@ -33,7 +31,6 @@ fn basis(i: usize, u: f64, v: f64) -> f64 {
     }
 }
 
-/// 高斯消元（列主元）解 `m x = b`；奇异时返回 `None`。
 fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
     for col in 0..n {
@@ -71,7 +68,6 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(b)
 }
 
-/// **`fit_background_field`** ✓
 pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let mask = args.get("mask").ok_or_else(|| {

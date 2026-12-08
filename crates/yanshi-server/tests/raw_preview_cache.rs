@@ -1,4 +1,3 @@
-//! C1-b 判据（期 2）：预览档与全档的渲染缓存必须分键——
 #![cfg(feature = "raw")]
 
 mod common;
@@ -9,7 +8,6 @@ use yanshi_core::Bbox;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {

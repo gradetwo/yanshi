@@ -1,10 +1,8 @@
-//! **`brush_stroke` 回执 `max_channel_delta` 必须与导出光栅同一口径**
 
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **跑完即删临时目录**（与 `ink_pixels` 同款；导出 PNG 落临时路径）。
 fn workspace(tag: &str) -> (Workspace, common::DirCleanup) {
     let root = std::env::temp_dir().join(format!(
         "yanshi_receipt_caliber_{tag}_{}",
@@ -39,7 +37,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     ToolRegistry::with_profiles(&Profile::ALL).call(&mut ctx, tool, &args)
 }
 
-/// 第 3 轮 p4d 几何的点列（量测脚本 `line_pts4` 的输出值；第 4 分量
 const GLAZING_POINTS: [[f64; 3]; 4] = [
     [150.0, 570.0, 0.496],
     [193.3, 590.0, 0.656],
@@ -53,7 +50,6 @@ const ROUND_BL_POINTS: [[f64; 3]; 4] = [
     [280.0, 330.0, 0.35],
 ];
 
-/// 一笔的回执 delta 与导出 PNG 对底色的最大 RGB 差必须在容差内。
 fn check_case(tag: &str, brush: &str, points: [[f64; 3]; 4]) {
     let (mut workspace, _cleanup) = workspace(tag);
     assert_eq!(
@@ -117,13 +113,11 @@ fn check_case(tag: &str, brush: &str, points: [[f64; 3]; 4]) {
     );
 }
 
-/// **glazing 案**：修复前回执 254、导出最大差 4 级（差 250 级）。
 #[test]
 fn glazing_receipt_delta_matches_export_raster() {
     check_case("glazing", "watercolor_glazing.myb", GLAZING_POINTS);
 }
 
-/// **Round_Bl 案**：修复前回执 205、导出最大差 18 级（差 187 级）。
 #[test]
 fn round_bl_receipt_delta_matches_export_raster() {
     check_case("roundbl", "Round_Bl.myb", ROUND_BL_POINTS);

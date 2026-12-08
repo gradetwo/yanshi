@@ -1,8 +1,6 @@
-//! **含 tombstone 的包往返之后，文档状态必须一致**（第 799 轮；外部 qoder 的 D174，换一个可判的量）
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
-/// **测试结束即删掉临时目录** ✓（第 814 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓）
 fn call(ws: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
     let registry = ToolRegistry::with_profiles(&Profile::ALL);
     let mut ctx = ToolContext::new(ws, "doc_ts", "human:1", "s")
@@ -82,7 +80,6 @@ fn a_package_with_a_tombstone_keeps_the_same_document_state() {
     );
 }
 
-/// **往返之后重渲染必须逐像素相同**（第 801 轮；外部 qoder D174 的**像素**那一半）
 #[test]
 fn a_round_tripped_document_renders_the_same_pixels() {
     use std::sync::Arc;

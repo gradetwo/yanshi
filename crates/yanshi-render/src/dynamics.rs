@@ -296,17 +296,12 @@ impl Texture {
     }
 }
 
-/// `noise` 的缺省特征尺度（像素）。
 const DEFAULT_NOISE_SCALE: f32 = 16.0;
-/// 纹理的缺省强度。
 const DEFAULT_STRENGTH: f32 = 1.0;
-/// `grain` 相对 `noise` 的频率倍数。
 const GRAIN_FREQUENCY: f32 = 4.0;
-/// 哈希乘法常量（与 [`Prng`] 同族的 splitmix64 常量，保持风格一致）。
 const HASH_A: u64 = 0xBF58_476D_1CE4_E5B9;
 const HASH_B: u64 = 0x94D0_49BB_1331_11EB;
 
-/// 种类缺省尺度。
 fn default_scale(kind: TextureKind) -> f32 {
     match kind {
         TextureKind::Grain => DEFAULT_NOISE_SCALE / GRAIN_FREQUENCY,
@@ -314,7 +309,6 @@ fn default_scale(kind: TextureKind) -> f32 {
     }
 }
 
-/// 解析纹理种类名（未知名返回 `None`）。
 fn parse_texture_kind(name: &str) -> Option<TextureKind> {
     match name.trim().to_ascii_lowercase().as_str() {
         "noise" => Some(TextureKind::Noise),
@@ -323,7 +317,6 @@ fn parse_texture_kind(name: &str) -> Option<TextureKind> {
     }
 }
 
-/// 读取 JSON 数字为 `f32`（整数与浮点都接受）。
 fn as_f32(value: &Value) -> Option<f32> {
     value.as_f64().and_then(|raw| {
         if raw.is_finite() {
@@ -334,7 +327,6 @@ fn as_f32(value: &Value) -> Option<f32> {
     })
 }
 
-/// 从可选对象读取 `f32` 字段。
 fn read_f32(object: Option<&Value>, key: &str) -> f32 {
     object
         .and_then(|object| object.get(key))
@@ -342,7 +334,6 @@ fn read_f32(object: Option<&Value>, key: &str) -> f32 {
         .unwrap_or_default()
 }
 
-/// 从可选对象读取布尔字段。
 fn read_bool(object: Option<&Value>, key: &str) -> bool {
     object
         .and_then(|object| object.get(key))
@@ -350,7 +341,6 @@ fn read_bool(object: Option<&Value>, key: &str) -> bool {
         .unwrap_or_default()
 }
 
-/// 读取 `count` 并钳制到 `1..=4`。
 fn read_count(object: Option<&Value>) -> u32 {
     object
         .and_then(|object| object.get("count"))
@@ -359,12 +349,10 @@ fn read_count(object: Option<&Value>) -> u32 {
         .unwrap_or(1)
 }
 
-/// 线性映射一个 `[0, 1)` 随机数到 `[low, high)`。
 fn unit_to(unit: f32, low: f32, high: f32) -> f32 {
     low + (high - low) * unit
 }
 
-/// 钳制到 `0..=1`（NaN 退化为 `0`）。
 fn clamp_unit(value: f32) -> f32 {
     if value.is_nan() {
         0.0
@@ -373,7 +361,6 @@ fn clamp_unit(value: f32) -> f32 {
     }
 }
 
-/// 钳制到 `>= min`（NaN 退化为 `min`）。
 fn clamp_min(value: f32, min: f32) -> f32 {
     if value.is_nan() {
         min
@@ -382,7 +369,6 @@ fn clamp_min(value: f32, min: f32) -> f32 {
     }
 }
 
-/// 钳制到 `low..=high`（NaN 退化为 `low`）。
 fn clamp_range(value: f32, low: f32, high: f32) -> f32 {
     if value.is_nan() {
         low
@@ -391,7 +377,6 @@ fn clamp_range(value: f32, low: f32, high: f32) -> f32 {
     }
 }
 
-/// 整数格点哈希（splitmix64 混合），保证跨平台一致的纯整数运算。
 fn lattice_hash(ix: i64, iy: i64, seed: u64) -> u32 {
     let mut z = (ix as u64)
         .wrapping_mul(HASH_A)
@@ -403,12 +388,10 @@ fn lattice_hash(ix: i64, iy: i64, seed: u64) -> u32 {
     (z >> 32) as u32
 }
 
-/// 格点值归一化到 `[0, 1)`（整数转 f64 精确，再降为 f32，故取值逐位确定）。
 fn lattice_value(ix: i64, iy: i64, seed: u64) -> f32 {
     (f64::from(lattice_hash(ix, iy, seed)) / 4_294_967_296.0) as f32
 }
 
-/// 取值噪声：整数格点哈希 + 平滑双线性插值，值域 `[0, 1]`。
 fn value_noise(x: f64, y: f64, frequency: f32, seed: u64) -> f32 {
     if frequency <= 0.0 || !x.is_finite() || !y.is_finite() {
         return 1.0;
@@ -440,12 +423,10 @@ fn value_noise(x: f64, y: f64, frequency: f32, seed: u64) -> f32 {
     lerp(top, bottom, ty).clamp(0.0, 1.0)
 }
 
-/// `f32` 双线性插值。
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// 平滑插值权重 `t²(3-2t)`（`f64` 计算，保证跨平台一致）。
 fn smoothstep(t: f64) -> f32 {
     let t = t.clamp(0.0, 1.0);
     (t * t * (3.0 - 2.0 * t)) as f32

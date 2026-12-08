@@ -1,4 +1,3 @@
-//! 设计 v3 的判据测试：每条都对着两份实证报告（VERIFY-Q1Q5／VERIFY-Q2Q3Q4）
 
 use yanshi_raw::develop::{
     apply_wb, composite_color_matrix, demosaic, normalize_mosaic, renormalized_wb_multipliers,
@@ -8,7 +7,6 @@ use yanshi_raw::{
     develop, CfaGrid, CfaPattern, Channel, Demosaic, DevelopOptions, RawError, RawFrame,
 };
 
-/// 现实量纲的双标定（与合成 DNG 夹具同源数值，D65／A 两端）。
 fn realistic_calibrations() -> Vec<CalibrationMatrix> {
     vec![
         CalibrationMatrix {
@@ -54,7 +52,6 @@ fn median(values: &mut [f32]) -> f32 {
 const T_W: usize = 48;
 const T_H: usize = 48;
 
-/// 已知场 E（二次曲面 ⇒ 轴向拉普拉斯为解析常数）：
 fn known_field(x: usize, y: usize) -> f32 {
     let u = x as f32 / 47.0;
     let v = y as f32 / 47.0;
@@ -66,7 +63,6 @@ fn lap_e_axial() -> f32 {
     -2.0 * (q + q)
 }
 
-/// 钨丝灯原生响应（R=1.9E、G=1.0E、B=0.45E）采样出的马赛克平面。
 fn tungsten_native_plane() -> Vec<f32> {
     let mut plane = vec![0.0f32; T_W * T_H];
     for y in 0..T_H {
@@ -82,7 +78,6 @@ fn tungsten_native_plane() -> Vec<f32> {
     plane
 }
 
-/// 量 (MHC − Bilinear) 在指定通道／指定采样位上除以 lapE 的中位比。
 fn correction_ratio(
     plane: &[f32],
     channel: Channel,

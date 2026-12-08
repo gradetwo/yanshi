@@ -14,27 +14,19 @@ use yanshi_render::{
 use super::{document_state, optional_str, require_str, ToolContext};
 use crate::service::Workspace;
 
-/// 频率分离重建容差（实测修正，见 [`fs_bake`] 的说明）：显示归一化单位。
 const FS_MAX_ERROR: f32 = 20.0 / 255.0;
-/// 频率分离重建均值容差（实测修正：全幅渐变严苛图上均值 2.08 LSB，
 const FS_MEAN_ERROR: f32 = 3.0 / 255.0;
-/// FS / D&B 烘焙内存系数：源图 + 低频 + 高频 ≈ 12 B/px（设计 D1-1）。
 const FS_BYTES_PER_PIXEL: u64 = 12;
-/// FS 半径合法域（设计 D1-1）。
 const FS_RADIUS_RANGE: (f64, f64) = (1.0, 64.0);
-/// D&B 曲线中点合法域（设计 D1-2：0.5 = 无效果）。
 const DB_MID_RANGE: (f64, f64) = (0.05, 0.95);
-/// 本引擎 `soft_light` 的**中性字节**（灰层法用它铺底）。
 const DB_NEUTRAL_GRAY: u8 = 188;
 
-/// 给定低频线性值与候选高频字节，走一遍 linear_light 重建，
 fn fs_rebuild_byte(low_linear: f32, high_byte: u8) -> u8 {
     let high_linear = srgb_decode_extended(high_byte as f32 / 255.0);
     let out = (low_linear + 2.0 * high_linear - 1.0).clamp(0.0, 1.0);
     (srgb_encode_extended(out).clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// FS 查表（P2-14）：三张 64K 字节表，把 `fs_bake` 里两轮逐像素 f32 循环
 fn fs_hf_nearest_table() -> &'static [u8; 65536] {
     static TABLE: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -86,7 +78,6 @@ fn fs_check_rebuild_table() -> &'static [u8; 65536] {
     })
 }
 
-/// 频率分离烘焙（纯函数，可单测）：源显示编码 RGBA8 ⇒（低频，高频，
 #[derive(Debug)]
 pub(super) struct FsBakeOutput {
     /// 低频层字节（显示编码 RGBA8）。
@@ -209,14 +200,12 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
     })
 }
 
-/// 显示空间曲线中点 ⇒ 内核线性空间曲线点（D1-2）。
 fn db_curve_points(mid_display: f64) -> Value {
     let x = srgb_decode_extended(0.5);
     let y = srgb_decode_extended(mid_display as f32);
     json!([[0.0, 0.0], [x, y], [1.0, 1.0]])
 }
 
-/// 目标层存在且存活，否则按名报错（FS / D&B / 范围遮罩共用）。
 pub(super) fn require_alive_layer(
     state: &yanshi_core::DocumentState,
     layer_id: &str,
@@ -228,17 +217,14 @@ pub(super) fn require_alive_layer(
     }
 }
 
-/// 减淡加深组的**命名配方**（落组层原子的 `metadata`，随工程持久化）：
 fn dodge_burn_name_recipe(base_name: &str) -> Value {
     json!({"name_recipe": {"kind": "dodge_burn", "base": base_name}})
 }
 
-/// 旧格式组名（命名配方上线前落盘的成品名）：旧工程里的组只有这个名字、
 fn legacy_dodge_burn_group_name(base_name: &str) -> String {
     format!("「{base_name} · 减淡加深」")
 }
 
-/// 这一层是不是 `base_name` 的减淡加深组：配方匹配（kind+base）或
 fn is_dodge_burn_group(layer: &yanshi_core::Layer, base_name: &str) -> bool {
     let recipe_hit = layer.metadata.get("name_recipe").is_some_and(|recipe| {
         recipe.get("kind").and_then(Value::as_str) == Some("dodge_burn")
@@ -247,14 +233,12 @@ fn is_dodge_burn_group(layer: &yanshi_core::Layer, base_name: &str) -> bool {
     recipe_hit || layer.name == legacy_dodge_burn_group_name(base_name)
 }
 
-/// 组名：显式 name 优先，否则用源图层名（D&B 幂等键与 FS 组名共用此规则）。
 fn group_base_name(state: &yanshi_core::DocumentState, args: &Value, layer_id: &str) -> String {
     optional_str(args, "name")
         .or_else(|| state.layers.get(layer_id).map(|layer| layer.name.clone()))
         .unwrap_or_else(|| "未命名".to_owned())
 }
 
-/// 新图层原子（CreateLayer；不给 z_index ⇒ fold 自动取存活最大 +1，
 pub(super) fn create_layer_atom(
     ctx: &ToolContext<'_>,
     layer_id: &str,
@@ -281,7 +265,6 @@ pub(super) fn create_layer_atom(
     )
 }
 
-/// 位图对象原子（CreateObject + raster_patch；与 import_image 同形，
 pub(super) fn raster_patch_atom(
     ctx: &ToolContext<'_>,
     object_id: &str,
@@ -311,7 +294,6 @@ pub(super) fn raster_patch_atom(
     )
 }
 
-/// 频率分离：把源图层烘焙成低频 / 高频两层 + 两层绘画空层，装进一个组。
 pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let radius = args.get("radius").and_then(Value::as_f64).unwrap_or(8.0);
@@ -458,7 +440,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     }))
 }
 
-/// 减淡加深建组：curves 变体建两个带全黑蒙版的曲线层；gray 变体建
 pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let mode = optional_str(args, "mode").unwrap_or_else(|| "curves".to_owned());

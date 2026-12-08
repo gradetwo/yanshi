@@ -1,4 +1,3 @@
-//! Blob 三级生命周期与孤儿回收（设计 §6.3 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -30,7 +29,6 @@ fn report(workspace: &mut Workspace, ttl_days: u64) -> serde_json::Value {
     value
 }
 
-/// 某个哈希是否在某一级的清单里 ✓（断言看**身份** ✓，不看计数 ✗）。
 fn listed(value: &serde_json::Value, level: &str, hash: &str) -> bool {
     value["hashes"][level]
         .as_array()
@@ -64,7 +62,6 @@ fn hash_of(text: &str) -> yanshi_core::BlobHash {
     text.parse().expect("哈希可解析")
 }
 
-/// **被日志引用的 blob ⇒ 活跃** ✓（不是孤儿 ✓）。
 #[test]
 fn a_referenced_blob_is_active_not_orphan() {
     let mut workspace = workspace();
@@ -83,7 +80,6 @@ fn a_referenced_blob_is_active_not_orphan() {
     );
 }
 
-/// **被 revert 掉、只剩日志引用 ⇒ 历史（保留、绝不可回收）** ✓ —— 设计里最要紧的那条 ✓。
 #[test]
 fn a_blob_referenced_only_by_the_log_is_history_and_never_collectible() {
     let mut workspace = workspace();
@@ -116,7 +112,6 @@ fn a_blob_referenced_only_by_the_log_is_history_and_never_collectible() {
     );
 }
 
-/// **Stash 里的原子也算根** ✓（否则离线编辑会在重连前被清掉 ✗）。
 #[test]
 fn a_stashed_atoms_blob_counts_as_a_root() {
     let mut workspace = workspace();
@@ -142,7 +137,6 @@ fn a_stashed_atoms_blob_counts_as_a_root() {
     );
 }
 
-/// **刚上传、还没被引用 ⇒ 孤儿；TTL 内不可回收，过期才可回收** ✓。
 #[test]
 fn an_unreferenced_blob_is_collectible_only_after_the_ttl() {
     let mut workspace = workspace();
@@ -165,7 +159,6 @@ fn an_unreferenced_blob_is_collectible_only_after_the_ttl() {
     );
 }
 
-/// **删除必须显式确认** ✓；确认后**只删可回收的孤儿** ✓，活跃与历史一个都不动 ✓。
 #[test]
 fn collection_requires_confirmation_and_never_touches_active_or_history() {
     let mut workspace = workspace();

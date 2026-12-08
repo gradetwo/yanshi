@@ -1,4 +1,3 @@
-//! `erase` 必须真的擦掉像素。
 
 mod common;
 use common::{registry, workspace};
@@ -12,7 +11,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 统计区域内**仍是底色**（偏绿）的像素数。
 fn green_pixels(workspace: &mut Workspace, x: f64, y: f64, w: f64, h: f64) -> usize {
     let (_, _, pixels) = workspace
         .render_region_raw("doc_erase", Bbox::new(x, y, w, h))
@@ -93,7 +91,6 @@ fn erase_reduces_alpha_along_the_stroke() {
     );
 }
 
-/// `data.region` 这一族写法是 `erase` 自己在 registry 里承诺的参数形状
 #[test]
 fn erase_by_region_paints_and_dirties_only_that_region() {
     let mut workspace = workspace();
@@ -159,7 +156,6 @@ fn erase_by_region_paints_and_dirties_only_that_region() {
     );
 }
 
-/// 既没给 `points` 也没给 `region` ⇒ 必须**报错**，不许 `ok: true` 空转 ✓。
 #[test]
 fn erase_without_points_or_region_is_rejected() {
     let mut workspace = workspace();

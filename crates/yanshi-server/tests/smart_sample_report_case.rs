@@ -1,11 +1,9 @@
-//! 报告问题 #6：`smart_sample` 在报告参数下不得出规则竖条纹。
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 本测试落盘文件的清理器：Drop 时删文件。
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {
@@ -35,7 +33,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 合成参考图像素：浅暖底 + 深色对角带 + 深色圆（与报告场景同构：平坦底 + 斜向结构 + 团块）。
 fn reference_rgba(w: u32, h: u32) -> Vec<u8> {
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     let (bw, bh) = (w as f64, h as f64);
@@ -61,13 +58,11 @@ fn reference_rgba(w: u32, h: u32) -> Vec<u8> {
     rgba
 }
 
-/// 合成参考图 PNG 字节（与 `reference_rgba` 同像素，PNG 编解码无损）。
 fn reference_png(w: u32, h: u32) -> Vec<u8> {
     let rgba = reference_rgba(w, h);
     yanshi_render::png::encode_png(w, h, &rgba).expect("合成参考图应当能编码")
 }
 
-/// 以报告参数跑一次 smart_sample，返回回执的 strokes 数。
 fn run_report_case(workspace: &mut Workspace, ref_path: &str, doc_w: u32, doc_h: u32) -> u64 {
     let response = call(
         workspace,
@@ -89,7 +84,6 @@ fn run_report_case(workspace: &mut Workspace, ref_path: &str, doc_w: u32, doc_h:
         .unwrap_or_else(|| panic!("smart_sample 应当回 strokes 数：{response}"))
 }
 
-/// 导出整幅并解码，返回 (w, h, rgba)。
 fn export_rgba(workspace: &mut Workspace, path_str: &str) -> (u32, u32, Vec<u8>) {
     let response = call(workspace, "export_png", json!({"path": path_str}));
     assert_eq!(
@@ -101,7 +95,6 @@ fn export_rgba(workspace: &mut Workspace, path_str: &str) -> (u32, u32, Vec<u8>)
     yanshi_render::png::decode_png(&bytes).expect("导出图应当是能解码的 PNG")
 }
 
-/// 4 倍块均值降采样后的亮度图。
 fn downsampled_luma(rgba: &[u8], w: u32, h: u32) -> (usize, usize, Vec<f64>) {
     let (sw, sh) = ((w / 4) as usize, (h / 4) as usize);
     let mut lum = vec![0f64; sw * sh];
@@ -127,7 +120,6 @@ fn downsampled_luma(rgba: &[u8], w: u32, h: u32) -> (usize, usize, Vec<f64>) {
     (sw, sh, lum)
 }
 
-/// 渲染分析：Sobel 强梯度像素数，及其中的水平梯度占比。
 fn stripe_metrics(lum: &[f64], sw: usize, sh: usize) -> (usize, f64) {
     let mut strong = 0usize;
     let mut horizontal = 0usize;
@@ -161,7 +153,6 @@ fn stripe_metrics(lum: &[f64], sw: usize, sh: usize) -> (usize, f64) {
     (strong, frac)
 }
 
-/// 两张亮度图（同尺寸）的 Pearson 相关系数。
 fn luma_correlation(a: &[f64], b: &[f64]) -> f64 {
     assert_eq!(a.len(), b.len());
     let n = a.len() as f64;

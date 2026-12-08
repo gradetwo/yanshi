@@ -119,7 +119,6 @@ pub fn parse_opcode_list2(bytes: &[u8]) -> (Option<FileLensCorrection>, Vec<Stri
     (has_any.then_some(out), notes)
 }
 
-/// WarpRectilinear 参数区解析：u32 N + N×6 f64 + 2 f64。
 fn parse_warp_rectilinear(params: &[u8]) -> Option<(Vec<WarpRectilinearSet>, [f32; 2])> {
     let n = be_u32(params, 0)? as usize;
     if !(n == 1 || n == 3) {
@@ -149,7 +148,6 @@ fn parse_warp_rectilinear(params: &[u8]) -> Option<(Vec<WarpRectilinearSet>, [f3
     Some((sets, center))
 }
 
-/// FixVignetteRadial 参数区解析：7 个 f64。
 fn parse_fix_vignette(params: &[u8]) -> Option<([f32; 5], [f32; 2])> {
     if params.len() < 56 {
         return None;

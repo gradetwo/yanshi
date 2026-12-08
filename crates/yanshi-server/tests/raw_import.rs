@@ -1,4 +1,3 @@
-//! RAW 第二包（入库链）判据，feature `raw` 开时编译：
 #![cfg(feature = "raw")]
 
 mod common;
@@ -9,7 +8,6 @@ use yanshi_core::Bbox;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng, SyntheticExif};
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn temp_dir(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_raw2_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -54,7 +52,6 @@ fn create_layer(workspace: &mut Workspace) {
     assert_eq!(created["ok"], json!(true), "{created}");
 }
 
-/// 带完整 EXIF 的 24×16 合成 DNG（马赛克为位置梯度，渲染比对才有分辨力）。
 fn fixture_bytes() -> Vec<u8> {
     let mosaic: Vec<u16> = (0..24 * 16)
         .map(|i| 600 + ((i * 37) % 14000) as u16)
@@ -79,7 +76,6 @@ fn fixture_bytes() -> Vec<u8> {
     write_synthetic_dng(&spec)
 }
 
-/// 中性灰场夹具（R12 Applied 用例专用）：均匀马赛克 + 单位色彩矩阵 +
 fn neutral_fixture_bytes() -> Vec<u8> {
     let mut spec = SyntheticDng {
         width: 24,
@@ -331,7 +327,6 @@ fn lens_correction_auto_records_unmatched_without_blocking() {
     );
 }
 
-/// B4 结构化回显（photo-bugfix-p1）：`lens_match` 与
 #[test]
 fn lens_match_and_correction_applied_are_top_level_fields() {
     let mut workspace = memory_workspace();
@@ -366,7 +361,6 @@ fn lens_match_and_correction_applied_are_top_level_fields() {
     );
 }
 
-/// B3 回显（photo-bugfix-p1）：声明 region 与方向换算后实际尺寸不匹配
 #[test]
 fn import_image_echoes_crop_and_padding_amounts() {
     let mut workspace = memory_workspace();
@@ -407,7 +401,6 @@ fn import_image_echoes_crop_and_padding_amounts() {
     );
 }
 
-/// Y-09 回显（photo-bugfix-p1）：`raw_develop` 记录此前只进对象数据，
 #[test]
 fn import_image_echoes_raw_develop() {
     let mut workspace = memory_workspace();
@@ -437,7 +430,6 @@ fn import_image_echoes_raw_develop() {
     assert_eq!(echoed["lens_match"], response["lens_match"], "{response}");
 }
 
-/// Y-04 警告（photo-bugfix-p1）：RAW 导入缺省烘焙 +0.5EV 是行为，
 #[test]
 fn import_image_warns_about_default_raw_exposure() {
     let mut workspace = memory_workspace();
@@ -493,7 +485,6 @@ fn import_image_warns_about_default_raw_exposure() {
     );
 }
 
-/// Y-01 白边回显（photo-bugfix-p1，D-1 回显部分）：留白（padded_px > 0）
 #[test]
 fn import_image_warns_about_white_edge_when_padded() {
     let mut workspace = memory_workspace();
@@ -552,7 +543,6 @@ fn registry_diff_is_exactly_the_raw_options_group() {
     );
 }
 
-/// 强红场夹具（Y-05 跳过分支用）：RGGB 相位上 R 拉满、G/B 贴黑电平——
 fn red_fixture_bytes() -> Vec<u8> {
     let mosaic: Vec<u16> = (0..24 * 16)
         .map(|i| {
@@ -574,7 +564,6 @@ fn red_fixture_bytes() -> Vec<u8> {
     write_synthetic_dng(&spec)
 }
 
-/// R12（Y-05）：合成 RAW 以 wb=auto 导入 ⇒ 响应带 `default_white_balance`，
 #[test]
 fn wb_auto_import_spawns_real_object() {
     let mut workspace = memory_workspace();
@@ -690,7 +679,6 @@ fn wb_auto_import_spawns_real_object() {
     assert_eq!(data2["raw_develop"]["wb"], json!("as_shot"));
 }
 
-/// R12（Y-05，跳过分支）：无近 Planck 锚点的有色场 ⇒ 不落对象，
 #[test]
 fn wb_auto_import_skips_honestly_without_neutral_anchor() {
     let mut workspace = memory_workspace();
@@ -730,7 +718,6 @@ fn wb_auto_import_skips_honestly_without_neutral_anchor() {
     assert_eq!(ids.len(), 2, "跳过时图层应只有位图 + 缺省曝光：{ids:?}");
 }
 
-/// R12（Y-05，不叠加）：wb=auto 导入后跑 auto（wb 组、无 force）⇒
 #[test]
 fn auto_retouch_zeroes_default_white_balance_instead_of_stacking() {
     let mut workspace = memory_workspace();

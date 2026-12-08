@@ -1,4 +1,3 @@
-//! A1 路径数据面端到端判据：`get_path` 读回往返恒等、`edit_path` 节点级
 
 mod common;
 use common::{registry, workspace};
@@ -25,7 +24,6 @@ fn render(workspace: &mut Workspace) -> Vec<u8> {
         .2
 }
 
-/// 建文档 + 图层 + 白底（后续形状画在白底上，比较不依赖缺省背景）。
 fn setup(workspace: &mut Workspace) {
     workspace
         .create_document(
@@ -46,7 +44,6 @@ fn setup(workspace: &mut Workspace) {
     assert_eq!(filled["ok"], json!(true), "{filled}");
 }
 
-/// 双环方框（外 48×48、内 16×16 洞，全直段）：bbox / 总长都可手算。
 fn donut_subpaths() -> Value {
     json!([
         {"start": [16.0, 16.0], "closed": true, "segments": [
@@ -151,7 +148,6 @@ fn get_path_errors_are_explicit() {
     );
 }
 
-/// 两个分离方框同一对象（局部性判据的素材）：A 在左上、B 在右下。
 fn two_squares() -> Value {
     json!([
         {"start": [8.0, 8.0], "closed": true, "segments": [
@@ -316,7 +312,6 @@ fn edit_path_insert_delete_set_handle_via_readback() {
     assert_ne!(not_path["ok"], json!(true), "{not_path}");
 }
 
-/// 圆弧近似圆（4 段三次）：选区等价判据的曲线素材（圆心 (64,64)、r=30）。
 fn circle_subpath() -> Value {
     const KAPPA: f64 = 0.552_284_749_830_79;
     let (cx, cy, r) = (64.0_f64, 64.0_f64, 30.0_f64);

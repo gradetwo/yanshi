@@ -1,4 +1,3 @@
-//! **工作区偏好** ✓（目标 ⑧-1：笔刷收藏 / 最近使用 ✓）。
 
 mod common;
 use common::temp_dir;
@@ -11,7 +10,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **合并写入 + 按 `null` 删除 + 按键取回** ✓（三条语义一次测清 ✓）。
 #[test]
 fn preferences_merge_delete_and_filter_by_key() {
     let root = temp_dir("merge");
@@ -70,7 +68,6 @@ fn preferences_merge_delete_and_filter_by_key() {
     );
 }
 
-/// **重开工作区之后偏好还在** ✓ —— 这条才是"收藏"的意思 ✓。
 #[test]
 fn preferences_survive_reopening_the_workspace() {
     let root = temp_dir("reopen");
@@ -99,7 +96,6 @@ fn preferences_survive_reopening_the_workspace() {
     );
 }
 
-/// **纯内存工作区：能用，但必须说清"不会留下"** ✗。
 #[test]
 fn an_in_memory_workspace_says_preferences_will_not_persist() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

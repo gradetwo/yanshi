@@ -1,12 +1,9 @@
-//! **报告 4 P5 残留极小项**：`batch` 部分失败时顶层给极小失败摘要。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（与 batch_stroke_evidence 同款：第 817 轮；`/tmp` 是小 tmpfs ✓）。
-/// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_bfs_{name}_{}", std::process::id()));
     let _cleanup = common::DirCleanup(root.clone());

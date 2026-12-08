@@ -1,4 +1,3 @@
-//! **`blob_gc` 的内存闸**（外部评测包 `B4`）：宁可**拒绝**，也不许被 OOM 杀掉。
 
 mod common;
 use common::call_ctx as call;

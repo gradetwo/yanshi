@@ -1,4 +1,3 @@
-//! 第五包判据（真色度恢复）：单通道饱和残粉的色度修复、高光层次
 
 use yanshi_raw::develop::{highlight_chroma_recover, highlight_recover};
 use yanshi_raw::frame::CalibrationMatrix;
@@ -6,7 +5,6 @@ use yanshi_raw::{
     develop, CfaGrid, CfaPattern, DevelopOptions, HighlightMode, RawFrame, RecordContext,
 };
 
-/// 与第三包判据同一套日光 WB（重归一化口径）：天花板 T = 0.98·w。
 const WB_DAY: [f32; 3] = [2.0, 1.0, 1.6];
 
 fn realistic_calibrations() -> Vec<CalibrationMatrix> {
@@ -30,7 +28,6 @@ fn realistic_calibrations() -> Vec<CalibrationMatrix> {
     ]
 }
 
-/// 传感器口径的观测：逐通道硬钳到 WB 天花板（与第三包判据同口径）。
 fn observe(truth: [f32; 3]) -> [f32; 3] {
     [
         truth[0].min(WB_DAY[0]),
@@ -208,7 +205,6 @@ fn develop_chroma_differs_only_in_saturated_region() {
     assert!(changed > 0, "过渡带内真色度恢复应实际改变像素");
 }
 
-/// reflect-101（与 develop.rs 的 `reflect_index` 同式：周期 2n−2，
 fn reflect_101(i: isize, n: usize) -> usize {
     if n == 1 {
         return 0;
@@ -222,7 +218,6 @@ fn reflect_101(i: isize, n: usize) -> usize {
     }
 }
 
-/// 旧全幅实现的逐字复刻（测试专用参照）。
 fn highlight_chroma_recover_full_frame_ref(
     rgb: &mut [f32],
     width: usize,

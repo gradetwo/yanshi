@@ -1,4 +1,3 @@
-//! **角色强制必须落在工具层** ✓（真实漏洞 ✓，本轮抓到并修好 ✓）。
 
 mod common;
 use common::{registry};
@@ -24,7 +23,6 @@ fn context<'a>(workspace: &'a mut Workspace, role: Role) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// **viewer 不得改文档** ✓ —— 这正是目标①的验收条款 ✓，而且**在工具层**成立 ✓（不只 HTTP ✓）。
 #[test]
 fn a_viewer_cannot_call_a_mutating_tool() {
     let mut workspace = workspace();
@@ -76,7 +74,6 @@ fn a_viewer_cannot_call_a_mutating_tool() {
     );
 }
 
-/// **editor 必须能改** ✓ —— 别把漏洞修成"谁都不能改" ✗。
 #[test]
 fn an_editor_can_still_edit() {
     let mut workspace = workspace();
@@ -87,7 +84,6 @@ fn an_editor_can_still_edit() {
     assert_eq!(made["ok"], json!(true), "editor 应当能改文档：{made}");
 }
 
-/// **owner 也能改** ✓，且只有 owner 能跨 actor 撤销 ✓（`owner` 与 `role` **各司其职** ✓）。
 #[test]
 fn an_owner_can_edit_and_revert_others() {
     let mut workspace = workspace();

@@ -1,4 +1,3 @@
-//! **"不存在"要说清"有哪些"** ✓（真实用户 §五-18 的原话 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -28,7 +27,6 @@ fn detail_of(value: &serde_json::Value) -> String {
         .to_owned()
 }
 
-/// **引用一个不存在的图层 ⇒ 报错必须列出已有的图层** ✓。
 #[test]
 fn a_missing_layer_lists_the_layers_that_do_exist() {
     let mut workspace = workspace();
@@ -66,7 +64,6 @@ fn a_missing_layer_lists_the_layers_that_do_exist() {
     );
 }
 
-/// **一个图层都没有时 ⇒ 单独说清楚** ✓（而不是给一句空的"现有："✓）。
 #[test]
 fn a_missing_layer_with_no_layers_says_so_plainly() {
     let mut workspace = workspace();
@@ -95,7 +92,6 @@ fn a_missing_layer_with_no_layers_says_so_plainly() {
     assert!(detail.contains("没有任何"), "空集合要单独说：{detail}");
 }
 
-/// **可用值不能把报错变成一屏** ✓（长文档里可能有几百个图层 ✓）。
 #[test]
 fn the_list_of_available_ids_is_capped() {
     let mut workspace = workspace();

@@ -1,4 +1,3 @@
-//! **文件传输双通道**（设计文档 `yanshi-RAW导入-需求与详细设计-20261021.md` 第 4 章）。
 
 mod common;
 use common::{registry};
@@ -8,7 +7,6 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 1×1 透明 PNG（标准测试图，正文带 `=` 填充，顺带覆盖填充解码路径）。
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -46,7 +44,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 笔刷类工具要能解析笔刷资产：与 tests/brush_preview.rs 同款的
 fn brush_workspace() -> Workspace {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =
@@ -61,7 +58,6 @@ fn brush_workspace() -> Workspace {
     workspace
 }
 
-/// 出参落盘守卫读 `YANSHI_EXPORT_DIR`——本测试二进制内统一指到临时目录
 fn exports_root() -> PathBuf {
     static ONCE: std::sync::Once = std::sync::Once::new();
     let dir = std::env::temp_dir().join(format!("yanshi_filexfer_exports_{}", std::process::id()));
@@ -79,7 +75,6 @@ fn detail(response: &Value) -> String {
         .to_owned()
 }
 
-/// 起一个只服务本测试的回环服务器；路由按 path 分发，线程随进程退出而亡。
 fn serve(routes: Vec<(&'static str, u16, &'static str, Vec<u8>)>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -223,7 +218,6 @@ fn put_blob_rejects_conflicts_and_bad_base64() {
     );
 }
 
-/// B2（photo-bugfix-p1）：缺省上限由 64MiB 上调至 256MiB 后，70MiB 文件
 #[test]
 fn put_blob_accepts_file_over_old_64mib_cap() {
     let root = temp_dir("putblob_big");

@@ -27,7 +27,6 @@ pub fn effective_spine(geometry: &StrokeGeometry) -> Vec<StrokePoint> {
     }
 }
 
-/// 点 `q` 到线段 `a→b` 的最近点参数与距离（`t ∈ [0, 1]` ✓）。
 fn segment_closest(a: Pt, b: Pt, q: Pt) -> (f64, Pt, f64) {
     let ab = (b.0 - a.0, b.1 - a.1);
     let len2 = ab.0 * ab.0 + ab.1 * ab.1;
@@ -41,7 +40,6 @@ fn segment_closest(a: Pt, b: Pt, q: Pt) -> (f64, Pt, f64) {
     (t, closest, (d.0 * d.0 + d.1 * d.1).sqrt())
 }
 
-/// 两线段的最短距离（相交 ⇒ 0 ✓）。
 fn segment_segment_distance(a: Pt, b: Pt, c: Pt, d: Pt) -> f64 {
     if segments_intersect(a, b, c, d) {
         return 0.0;
@@ -53,7 +51,6 @@ fn segment_segment_distance(a: Pt, b: Pt, c: Pt, d: Pt) -> f64 {
         .min(segment_closest(c, d, b).2)
 }
 
-/// 两线段是否相交（含端点相触与共线重叠 ⇒ 距离 0 的判定用 ✓）。
 fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
     fn cross(o: Pt, p: Pt, q: Pt) -> f64 {
         (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0)
@@ -79,7 +76,6 @@ fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
         || (d4.abs() <= 1e-12 && on_segment(a, d, b))
 }
 
-/// 点到折线的最短距离（折线只有一点时退化为点距 ✓）。
 fn polyline_distance(points: &[StrokePoint], q: Pt) -> f64 {
     if points.is_empty() {
         return f64::INFINITY;
@@ -294,7 +290,6 @@ pub fn erase_spine(
     }
 }
 
-/// taper 尖端位置（与 `svg.rs` 的同名私有函数同算法——那边不公开，
 fn native_taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
     let mut tips = Vec::new();
     for cluster in clusters {
@@ -456,7 +451,6 @@ pub fn parse_vector_raster_cache_bytes(text: Option<&str>) -> usize {
         .unwrap_or(VECTOR_RASTER_CACHE_DEFAULT_BYTES)
 }
 
-/// 从环境读上限（文档打开时由 [`VectorRasterCache::new`] 调一次 ✓）。
 fn vector_raster_cache_bytes_from_env() -> usize {
     parse_vector_raster_cache_bytes(std::env::var(VECTOR_RASTER_CACHE_ENV_VAR).ok().as_deref())
 }

@@ -1,4 +1,3 @@
-//! **`invert:true` 的选区拿来做裁剪**（外部评测包 B2）—— 覆盖度不许恒 0。
 
 mod common;
 use common::call_ctx as call;

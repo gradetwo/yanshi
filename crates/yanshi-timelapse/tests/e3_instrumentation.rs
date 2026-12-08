@@ -1,9 +1,7 @@
-//! **E3 timelapse 仪器正常化**：分段账默认打印、进度末行必现。
 
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// 包内 `atoms.jsonl` 的非空行数 —— 与 `main.rs` 的 `atom_lines` 同口径
 fn count_atoms_in_package(pack: &std::path::Path) -> usize {
     let bytes = std::fs::read(pack).expect("读包");
     let entries = yanshi_server::archive::read_tar(&bytes).expect("解 tar");
@@ -18,7 +16,6 @@ fn count_atoms_in_package(pack: &std::path::Path) -> usize {
         .count()
 }
 
-/// stderr 里所有 `进度 X/Y` 行的最后一行 —— 定期行只在 `i % 25 == 0` 打，
 fn last_progress_line(stderr: &str) -> Option<(usize, usize)> {
     stderr
         .lines()

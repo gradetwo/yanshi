@@ -1,9 +1,7 @@
-//! **P-16：`oil-06-paint` 的"不按时间出 dab"警告，同一会话同一笔刷只报一次**
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **测试结束即删掉临时目录** ✓（第 814 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓）
 fn setup(tag: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_warn_{tag}_{}", std::process::id()));
     let _cleanup = common::DirCleanup(root.clone());
@@ -23,7 +21,6 @@ fn setup(tag: &str) -> Workspace {
     workspace
 }
 
-/// 20 点四元点列，`time_ms` 递增（分诊复现同款输入）。
 fn timed_points() -> serde_json::Value {
     let points: Vec<serde_json::Value> = (0..20)
         .map(|index| json!([10.0 + index as f64 * 8.0, 100.0, 0.8, index as f64 * 50.0]))

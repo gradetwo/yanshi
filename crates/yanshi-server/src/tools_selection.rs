@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// 把 `rect`／`ellipse`／`circle` 选区形状里的**数组写法** `bbox: [x, y, w, h]`
 fn normalize_bbox_shape(shape: &mut Value) -> Result<()> {
     let kind = shape
         .get("kind")
@@ -45,7 +44,6 @@ fn normalize_bbox_shape(shape: &mut Value) -> Result<()> {
     Ok(())
 }
 
-/// 创建蒙版：内核按形状覆盖率调制图层 alpha（支持羽化与反选）。
 pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let selection_id = require_str(args, "selection_id")?;
     #[allow(clippy::type_complexity)]
@@ -248,7 +246,6 @@ pub(super) fn write_delete_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     finish_mutation(ctx, &result, region)
 }
 
-/// 选区面积（像素）与其是否**只能取近似**。
 pub(super) fn selection_area_px(ctx: &mut ToolContext<'_>, shape: &Value) -> (f64, bool) {
     let kind = shape.get("kind").and_then(Value::as_str).unwrap_or("");
     let source = shape.get("bbox").filter(|v| v.is_object()).unwrap_or(shape);
@@ -342,7 +339,6 @@ pub(super) fn selection_area_px(ctx: &mut ToolContext<'_>, shape: &Value) -> (f6
     }
 }
 
-/// 对 `[x, y]` 形式的 JSON 坐标点原地施加仿射（非该形态的值不动）。
 fn affine_json_point(value: &mut Value, apply: &dyn Fn(f64, f64) -> (f64, f64)) {
     if let Some(arr) = value.as_array_mut() {
         if arr.len() == 2 {
@@ -355,7 +351,6 @@ fn affine_json_point(value: &mut Value, apply: &dyn Fn(f64, f64) -> (f64, f64)) 
     }
 }
 
-/// 选区变换（`transform_selection`）：Q1 双轨制。
 pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let selection_id_in = require_str(args, "selection_id")?;
     let state = document_state(ctx)?;
@@ -637,7 +632,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
     }))
 }
 
-/// 按图层不透明像素建选区（`select_opaque_pixels`）：Q1。
 pub(super) fn write_select_opaque_pixels(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let selection_id = optional_str(args, "selection_id").unwrap_or_else(|| {

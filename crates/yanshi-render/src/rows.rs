@@ -1,17 +1,13 @@
 //! **行区间并行的公共设施**（只用标准库；`wasm32` 上线程代码整体不参与编译）。
 
-/// **并行任务的最小像素数**：低于它时线程创建与每块的固定开销盖过收益。
 pub(crate) const PARALLEL_MIN_PIXELS: usize = 128 * 128;
 
-/// **worker 上限**：避免在超高核数机器上把区域切得过碎、内存峰值失控。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_WORKERS: usize = 16;
 
-/// **渲染分块的最小行数**：块太薄时"每块都要重新解析对象/分配缓冲"的固定成本会反噬。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MIN_BAND_ROWS: u32 = 24;
 
-/// 把 `height` 行切成至多 `workers` 块（前面的块各多一行 ⇒ 覆盖完整、与调度无关的确定性切法）。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn split_bands(height: u32, workers: usize) -> Vec<(u32, u32)> {
     let count = workers.min(height as usize).max(1);
@@ -30,7 +26,6 @@ pub(crate) fn split_bands(height: u32, workers: usize) -> Vec<(u32, u32)> {
     bands
 }
 
-/// 把 `out`（`height` 行、每行 `row_bytes` 字节）按行切成至多 `workers` 个连续块，
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn for_each_band_mut(
     height: usize,
@@ -105,7 +100,6 @@ pub fn encode_quantized_pixel(
     }
 }
 
-/// **★ 「量化」这一段的**内部分布**✗ ★**（第 182 轮 ✓；**阶段一第 2 条的成本调查 ✓）。
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod split_probe {
     use super::*;

@@ -1,4 +1,3 @@
-//! **`.myb` 笔刷落笔** ✓（用户裁定采纳 Hokusai ✓；这是把 196 支现成笔刷接进来的那一步 ✓）。
 
 mod common;
 use common::temp_dir;
@@ -6,7 +5,6 @@ use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（测的就是**真会发出去的那批笔刷** ✓）。
 fn workspace(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -27,7 +25,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **一笔 .myb 笔刷真的落下墨** ✓，而且**稀疏控制点之间被补间了** ✓
 #[test]
 fn a_sparse_myb_stroke_paints_a_continuous_band() {
     let root = temp_dir("continuous");
@@ -57,7 +54,6 @@ fn a_sparse_myb_stroke_paints_a_continuous_band() {
     );
 }
 
-/// **同一笔两次 ⇒ 逐字节相同** ✓（确定性 ✓ —— 这是本项目的硬要求 ✓）。
 #[test]
 fn the_same_stroke_is_byte_identical_twice() {
     let root = temp_dir("determinism");
@@ -87,7 +83,6 @@ fn the_same_stroke_is_byte_identical_twice() {
     );
 }
 
-/// **找不到笔刷时，要列出可用的名字** ✓（调用方靠错误文本自我纠正 ✓）。
 #[test]
 fn an_unknown_brush_lists_what_is_available() {
     let root = temp_dir("unknown");
@@ -107,7 +102,6 @@ fn an_unknown_brush_lists_what_is_available() {
     );
 }
 
-/// **用户导入的笔刷要能覆盖内置的** ✓（缓存优先 ✓ —— 与列举时的优先级一致 ✓）。
 #[test]
 fn a_brush_imported_into_the_cache_shadows_the_bundled_one() {
     let root = temp_dir("shadow");
@@ -137,7 +131,6 @@ fn a_brush_imported_into_the_cache_shadows_the_bundled_one() {
     assert_eq!(made["brush"], json!("mine.myb"), "{made}");
 }
 
-/// **关于"某些笔刷画不出来"这条旧测试** ✓ —— 它被**证据推翻了** ✗，所以删掉 ✓。
 #[test]
 fn a_smudge_brush_is_deterministic_and_works_over_paint() {
     let run = |name: &str| -> (u64, Vec<u8>) {
@@ -191,7 +184,6 @@ fn a_smudge_brush_is_deterministic_and_works_over_paint() {
     );
 }
 
-/// **`brush_stroke` 能设颜色** ✓（AI 实测报的 P0 缺口 ✓）—— **判据必须是"两色不同"** ✗。
 #[test]
 fn brush_stroke_accepts_a_colour_and_two_colours_differ() {
     let root = temp_dir("colour");
@@ -273,7 +265,6 @@ fn brush_stroke_accepts_a_colour_and_two_colours_differ() {
     );
 }
 
-/// **`color` 与 `size` 相互独立** ✓ —— **只给颜色、不给 `size`** 时颜色也必须生效 ✓。
 #[test]
 fn brush_stroke_colours_without_a_size() {
     let root = temp_dir("colour_no_size");
@@ -340,7 +331,6 @@ fn brush_stroke_colours_without_a_size() {
     );
 }
 
-/// **笔触不许把"区域矩形"烘进对象** ✓ —— 用户报的「`Flat2#1` 画叶子出矩形 artifact」的确切形状 ✓。
 #[test]
 fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
     let root = temp_dir("no_bake");
@@ -418,7 +408,6 @@ fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
     );
 }
 
-/// **靠近画布边缘的涂抹必须照样能用** ✓ —— 区域越界时要**裁到画布内** ✓，而不是整块跳过 ✗。
 #[test]
 fn a_smudge_brush_works_at_the_canvas_edge_too() {
     let root = temp_dir("smudge_edge");
@@ -485,7 +474,6 @@ fn a_smudge_brush_works_at_the_canvas_edge_too() {
     }
 }
 
-/// **一笔多色（Loaded Brush）** ✓ —— 用户："一笔一色，花瓣渐变只能分两笔，交界硬" ✗。
 #[test]
 fn brush_stroke_ramps_from_one_colour_to_another() {
     let root = temp_dir("ramp");
@@ -574,7 +562,6 @@ fn brush_stroke_ramps_from_one_colour_to_another() {
     );
 }
 
-/// **只给 `color_to`、不给 `color` ⇒ 明确拒绝** ✓（起点色**不猜** ✗ —— 猜错就是"界面与画面不一致" ✓）。
 #[test]
 fn brush_stroke_refuses_colour_to_without_colour() {
     let root = temp_dir("ramp_no_from");
@@ -601,7 +588,6 @@ fn brush_stroke_refuses_colour_to_without_colour() {
     );
 }
 
-/// **半透明笔触必须存"纯色 + 低 alpha"** ✓ —— 不许把颜色按覆盖度**预乘**进 RGB ✗。
 #[test]
 fn a_semi_transparent_stroke_stores_the_pure_colour_not_a_premultiplied_one() {
     let root = temp_dir("premultiply");
@@ -654,7 +640,6 @@ fn a_semi_transparent_stroke_stores_the_pure_colour_not_a_premultiplied_one() {
     );
 }
 
-/// **`brush_stroke` 的 `opacity` / `hardness` 真的进到引擎** ✓ ——
 #[test]
 fn brush_stroke_opacity_and_hardness_reach_the_engine() {
     let root = temp_dir("opacity_hardness");
@@ -708,7 +693,6 @@ fn brush_stroke_opacity_and_hardness_reach_the_engine() {
     );
 }
 
-/// **落笔位置就是调用方要的位置** ✓ —— 外部 MCP 报告连着两轮说"坐标非线性偏移"✗，
 #[test]
 fn a_stroke_lands_exactly_where_the_caller_asked() {
     let root = temp_dir("lands_where_asked");
@@ -766,7 +750,6 @@ fn a_stroke_lands_exactly_where_the_caller_asked() {
     );
 }
 
-/// **整条笔迹在画布外 ⇒ 必须报"坐标在画布外"，不许报"换一支笔刷"** ✗。
 #[test]
 fn a_stroke_entirely_outside_the_canvas_says_so_instead_of_blaming_the_brush() {
     let root = temp_dir("outside_canvas");
@@ -802,7 +785,6 @@ fn a_stroke_entirely_outside_the_canvas_says_so_instead_of_blaming_the_brush() {
     );
 }
 
-/// **`classic-knife` 在全硬度／全不透明下必须真的落墨，且硬度必须被读**（第 1098 轮；外部 `qoder` 的 D12）
 #[test]
 fn classic_knife_paints_at_full_hardness_and_reads_hardness() {
     let root = temp_dir("d12_knife");
@@ -838,7 +820,6 @@ fn classic_knife_paints_at_full_hardness_and_reads_hardness() {
     );
 }
 
-/// **诊断（不是判据）**：`painted_pixels == 0` 时，回执**有没有**说明原因？
 #[test]
 fn d139_silent_zero_coverage_grid() {
     let root = temp_dir("d139_grid");
@@ -874,7 +855,6 @@ fn d139_silent_zero_coverage_grid() {
     }
 }
 
-/// **★ 退化成一枚点的笔触必须是「圆斑」而不是「竖条」✗ ★**（外部第 12 轮 · 缺陷 H ✓）
 #[test]
 fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
     let root = temp_dir("dot_shape");
@@ -949,7 +929,6 @@ fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
     );
 }
 
-/// **P2-8：`#RRGGBBAA` 的半透明 alpha 被静默丢掉**（期 2 块 2）
 #[test]
 fn hex_alpha_warns_only_when_semi_transparent() {
     let root = temp_dir("hex_alpha");
@@ -1002,7 +981,6 @@ fn hex_alpha_warns_only_when_semi_transparent() {
     );
 }
 
-/// **反馈期 4（5.2 涂抹自动拆分）的测试脚手架** ✓：与本文件既有 `workspace()` 同形，
 fn workspace_sized(root: &std::path::Path, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -1018,7 +996,6 @@ fn workspace_sized(root: &std::path::Path, width: u32, height: u32) -> Workspace
     workspace
 }
 
-/// **整幅渲染** ✓（返回 `(宽, 高, RGBA)`；与既有涂抹测试同一调用）。
 fn render_all(workspace: &mut Workspace, width: f64, height: f64) -> Vec<u8> {
     let (_w, _h, pixels) = workspace
         .document_mut("doc_brush")
@@ -1028,7 +1005,6 @@ fn render_all(workspace: &mut Workspace, width: f64, height: f64) -> Vec<u8> {
     pixels
 }
 
-/// **两幅图在 x 区间内不同的像素数** ✓（只比 RGB，alpha 不计）。
 fn zone_diff_count(a: &[u8], b: &[u8], canvas_w: usize, x0: usize, x1: usize) -> usize {
     assert_eq!(a.len(), b.len());
     let mut count = 0usize;
@@ -1041,7 +1017,6 @@ fn zone_diff_count(a: &[u8], b: &[u8], canvas_w: usize, x0: usize, x1: usize) ->
     count
 }
 
-/// **反馈期 4（5.2）**：超预算长涂抹自动拆成一段组、一次 `revert_group` 全收回、
 #[test]
 fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
     let root = temp_dir("smudge_split");
@@ -1180,7 +1155,6 @@ fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
     );
 }
 
-/// **反馈期 4（5.2）**：没给组 id 时服务端生成 `split_` 组 id，一次 `revert_group` 收回两段。
 #[test]
 fn over_budget_smudge_without_group_id_gets_server_split_group() {
     let root = temp_dir("smudge_split_generated");
@@ -1234,7 +1208,6 @@ fn over_budget_smudge_without_group_id_gets_server_split_group() {
     );
 }
 
-/// **反馈期 4（5.2）**：预算内短笔行为不变（不拆分、不带拆分字段）。
 #[test]
 fn in_budget_smudge_stroke_is_not_split() {
     let root = temp_dir("smudge_split_short");
@@ -1272,7 +1245,6 @@ fn in_budget_smudge_stroke_is_not_split() {
     );
 }
 
-/// **反馈期 4（5.2）**：可达超限仍走原 Err（不拆分、不跑光栅，快拒）。
 #[test]
 fn reach_over_cap_smudge_still_errors_without_splitting() {
     let root = temp_dir("smudge_split_reach");
@@ -1300,7 +1272,6 @@ fn reach_over_cap_smudge_still_errors_without_splitting() {
     assert!(got.get("split").is_none(), "被拒的笔不许带拆分字段：{got}");
 }
 
-/// **反馈期 4（5.2）**：段数超上限仍走原 Err（不拆分、不跑光栅，快拒）。
 #[test]
 fn too_many_segments_smudge_still_errors_without_splitting() {
     let root = temp_dir("smudge_split_too_many");

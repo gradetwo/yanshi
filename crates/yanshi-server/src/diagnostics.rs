@@ -31,7 +31,6 @@ pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 /// 记录最近多少次工具调用的耗时 + 告警 ✓。
 pub const MAX_TIMING_RECORDS: usize = 32;
 
-/// **固定容量的 stderr 环形缓冲** ✓。
 #[derive(Debug)]
 struct LogRing {
     lines: VecDeque<String>,
@@ -130,10 +129,8 @@ pub fn clear_logs() {
     }
 }
 
-/// panic 摘要的可选文件兜底：环境变量名 ✓（未设 ⇒ 不写文件，行为不变 ✓）。
 const PANIC_LOG_ENV: &str = "YANSHI_PANIC_LOG";
 
-/// 读 panic 日志文件路径：环境变量未设或空 ⇒ None ✓。
 fn panic_log_path() -> Option<std::path::PathBuf> {
     std::env::var(PANIC_LOG_ENV)
         .ok()
@@ -141,7 +138,6 @@ fn panic_log_path() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-/// panic 摘要 best-effort 追加进文件一行 ✓：所有失败静默忽略 ✓（hook 里再出
 fn append_panic_log(path: &std::path::Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -169,7 +165,6 @@ pub fn install_panic_hook() {
     });
 }
 
-/// 一条工具结果的观察记录 ✓。
 #[derive(Debug, Clone)]
 struct ToolRecord {
     tool: String,
@@ -228,7 +223,6 @@ pub fn clear_tool_results() {
 /// 抹除后的占位串 ✓（判据可以据此确认"这里被洗过" ✓）。
 pub const REDACTED: &str = "[已抹除]";
 
-/// JSON 里"名字一看就是机密"的键 ✓（**精确匹配** ✓，不做前缀匹配 ✗ —— 免得误伤 `keys` 之类 ✓）。
 const SECRET_KEYS: &[&str] = &[
     "token",
     "secret",
@@ -251,7 +245,6 @@ fn is_secret_key(key: &str) -> bool {
     SECRET_KEYS.contains(&lower.as_str())
 }
 
-/// 去密器：一次采集里累计洗掉了多少处 ✓。
 #[derive(Debug)]
 struct Redactor<'a> {
     secrets: Vec<&'a String>,
@@ -546,7 +539,6 @@ impl DiagnosticsBundle {
     }
 }
 
-/// **打包成 zip** ✓（DEFLATE ✓，固定权限 ✓）。
 fn write_zip(entries: &[TarEntry]) -> Result<Vec<u8>> {
     use zip::write::SimpleFileOptions;
     use zip::CompressionMethod;
@@ -930,7 +922,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
     })
 }
 
-/// 读当前缩略图（**不新渲染** ✓ —— 只读 CAS 里已有的那份 ✓）。
 fn read_thumbnail(
     workspace: &Workspace,
     doc_id: &str,
@@ -988,7 +979,6 @@ fn read_thumbnail(
     }
 }
 
-/// 取原子日志的 JSONL 行 + 总数 + head seq。
 fn atom_lines(workspace: &Workspace, doc_id: &str) -> (Vec<String>, usize, u64) {
     let Some(document) = workspace.document(doc_id) else {
         return (Vec::new(), 0, 0);
@@ -1020,14 +1010,12 @@ fn atom_lines(workspace: &Workspace, doc_id: &str) -> (Vec<String>, usize, u64) 
     (lines, log.len(), log.head_seq())
 }
 
-/// 原子行数组里第 `start` 条对应的 seq（拿不到就 `None` ✓）。
 fn first_seq_of(lines: &[String], start: usize) -> Option<u64> {
     let text = lines.get(start)?;
     let value: Value = serde_json::from_str(text).ok()?;
     value.get("seq").and_then(Value::as_u64)
 }
 
-/// 序列化 JSON 并套文本上限 ✓。
 fn to_json_bytes(value: &Value, max: usize, notes: &mut Vec<String>, name: &str) -> Vec<u8> {
     let bytes = serde_json::to_vec_pretty(value).unwrap_or_default();
     if bytes.len() <= max {
@@ -1047,7 +1035,6 @@ fn to_json_bytes(value: &Value, max: usize, notes: &mut Vec<String>, name: &str)
     .unwrap_or_default()
 }
 
-/// 把字符数（不是字节数）截到上限 ✓ —— UTF-8 边界安全 ✓。
 fn truncate_chars(text: &mut String, max_bytes: usize, suffix: &str) {
     if text.len() <= max_bytes {
         return;
@@ -1060,7 +1047,6 @@ fn truncate_chars(text: &mut String, max_bytes: usize, suffix: &str) {
     text.push_str(suffix);
 }
 
-/// 把 `atoms.jsonl` 再砍一半 ✓。
 fn halve_entry(entries: &mut [TarEntry], path: &str) {
     if let Some(entry) = entries.iter_mut().find(|entry| entry.path == path) {
         let text = String::from_utf8_lossy(&entry.bytes).into_owned();
@@ -1075,7 +1061,6 @@ fn halve_entry(entries: &mut [TarEntry], path: &str) {
     }
 }
 
-/// **按固定顺序裁剪**：缩略图 → 原子 → stderr ✓，每一步都记进说明 ✓。
 fn trim_to_budget(
     entries: &mut [TarEntry],
     atom_lines: &mut Vec<String>,
@@ -1172,7 +1157,6 @@ fn trim_to_budget(
     }
 }
 
-/// 生成包内 `README.txt` ✓ —— **一个不在场的人靠它就能看懂这次事故** ✓。
 fn build_readme(doc_id: &str, notes: &[String], trimmed: &[String]) -> String {
     let mut out = String::new();
     out.push_str("偃师 Yanshi —— 诊断包（collect_diagnostics）\n");
@@ -1248,7 +1232,6 @@ fn build_readme(doc_id: &str, notes: &[String], trimmed: &[String]) -> String {
     out
 }
 
-/// 每个条目的说明（README 与测试共用一份 ✓）。
 const ENTRY_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "README.txt",

@@ -1,4 +1,3 @@
-//! **`get_stroke_log.group_id` 必须真的筛**（第 721 轮；外部审计 S-02 第 ① 组）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;

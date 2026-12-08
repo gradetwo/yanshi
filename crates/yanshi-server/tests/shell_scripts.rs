@@ -1,9 +1,7 @@
-//! **脚本卫生** ✓：`scripts/*.sh` 里不允许出现"**被引用却从未赋值**"的变量 ✗。
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// 特殊变量与 shell 内置 ✓（出现在脚本里是正常的 ✓）。
 const SPECIAL: [&str; 10] = ["?", "@", "#", "$", "!", "-", "*", "0", "1", "2"];
 
 fn collect_scripts(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
@@ -20,7 +18,6 @@ fn collect_scripts(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// **是不是一个小写标识符** ✓（`foo` / `foo_bar` ✓；`Foo` / `FOO` 不算 ✓）。
 fn is_lower_name(name: &str) -> bool {
     !name.is_empty()
         && name

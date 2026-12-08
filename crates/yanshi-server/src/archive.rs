@@ -11,7 +11,6 @@ pub struct TarEntry {
     pub bytes: Vec<u8>,
 }
 
-/// 把一个字节串写成 tar 的八进制字段 ✓（宽度含结尾的 `NUL` ✓）。
 fn octal(value: u64, width: usize) -> Vec<u8> {
     let text = format!("{:0>width$o}", value, width = width - 1);
     let mut out = text.into_bytes();
@@ -58,7 +57,6 @@ pub fn write_tar(entries: &[TarEntry]) -> Vec<u8> {
     out
 }
 
-/// ustar 的路径拆分 ✓：`prefix`（≤155 ✓）+ `name`（≤100 ✓），在 `/` 处切 ✓。
 fn split_path(path: &str) -> (Option<String>, String) {
     if path.len() <= 100 {
         return (None, path.to_owned());
@@ -137,7 +135,6 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
     Ok(entries)
 }
 
-/// **读一个八进制字段** ✓（`write_tar` 的逆运算 ✓；允许前后是 `NUL` / 空格 ✓）。
 fn parse_octal(field: &[u8]) -> Result<u64> {
     let text = trim_nul(field);
     let text = text.trim();
@@ -149,7 +146,6 @@ fn parse_octal(field: &[u8]) -> Result<u64> {
     })
 }
 
-/// **去掉尾部 `NUL` 并转成字符串** ✓。
 fn trim_nul(field: &[u8]) -> String {
     let end = field
         .iter()

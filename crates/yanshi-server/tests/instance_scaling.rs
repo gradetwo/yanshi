@@ -1,4 +1,3 @@
-//! 实例的**渲染成本上界**（设计 9.3 的"实例共享 Master 渲染缓存"何时才值得做）。
 
 use serde_json::json;
 use yanshi_core::Bbox;
@@ -10,7 +9,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-/// 建一份文档：一个 `master_size²` 的方块，外加 `instances` 个实例 ✓。
 fn build(master_size: f64, instances: usize) -> (Workspace, ToolRegistry) {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     workspace
@@ -46,7 +44,6 @@ fn build(master_size: f64, instances: usize) -> (Workspace, ToolRegistry) {
     (workspace, registry)
 }
 
-/// 量 `rounds` 次整幅渲染的**中位数** ✓（中位数比平均更抗噪 ✓，CI 机器上尤其重要 ✓）。
 fn median_full_render_ms(workspace: &mut Workspace, rounds: usize) -> f64 {
     let mut timings: Vec<f64> = Vec::new();
     for round in 0..rounds {
@@ -63,7 +60,6 @@ fn median_full_render_ms(workspace: &mut Workspace, rounds: usize) -> f64 {
     timings[timings.len() / 2]
 }
 
-/// **渲染真的产出了像素** ✓ —— 用**内容**而不是"花没花时间"做健全性判据 ✓。
 fn rendered_pixels(workspace: &mut Workspace) -> usize {
     let (_, _, rgba) = workspace
         .render_region_raw("doc_scaling", Bbox::new(0.0, 0.0, 512.0, 512.0))
@@ -71,7 +67,6 @@ fn rendered_pixels(workspace: &mut Workspace) -> usize {
     rgba.chunks_exact(4).filter(|pixel| pixel[3] > 0).count()
 }
 
-/// 小 master 下，32 个实例不该让整幅渲染明显变慢 ✓（宽松上界 1.6× ✓，只为守退化 ✓）。
 #[test]
 #[ignore = "长跑性能作业（CI 的 --ignored）"]
 fn many_small_instances_do_not_dominate_the_frame_cost() {
@@ -87,7 +82,6 @@ fn many_small_instances_do_not_dominate_the_frame_cost() {
     );
 }
 
-/// **记录触发条件** ✓：大 master 的实例子集明显更贵 ✓ —— 这正是设计 9.3 的 master 缓存
 #[test]
 #[ignore = "长跑性能作业（CI 的 --ignored）"]
 fn a_large_master_makes_instances_measurably_expensive() {

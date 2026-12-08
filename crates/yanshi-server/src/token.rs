@@ -163,7 +163,6 @@ impl Session {
     }
 }
 
-/// 令牌的查表键：`SHA-256(token)`（64 位小写十六进制）✓（审计 M-2）。
 pub(crate) fn token_digest(token: &str) -> String {
     let mut key = String::with_capacity(TOKEN_HEX_LEN);
     for byte in Sha256::digest(token.as_bytes()) {

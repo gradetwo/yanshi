@@ -1,4 +1,3 @@
-//! 文本对象必须真的渲染出像素（设计 4.2 的 `Text`：text / font / size / color / align）。
 
 mod common;
 use common::{registry, workspace};
@@ -13,7 +12,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 区域内**红字**像素数与其首个位置。
 fn ink(
     workspace: &mut Workspace,
     x: f64,
@@ -118,7 +116,6 @@ fn text_alignment_shifts_the_start_column() {
     );
 }
 
-/// 含 CJK 的文本走**内嵌 OFL 位图图集** ✓（设计 1175/1287「内嵌开源字体子集，首版 Latin/CJK 基础」✓）。
 #[test]
 fn cjk_text_renders_through_the_embedded_atlas() {
     let mut workspace = workspace();
@@ -163,7 +160,6 @@ fn cjk_text_renders_through_the_embedded_atlas() {
     );
 }
 
-/// 文本是**可编辑的文本对象** ✓（不是烘焙进像素的位图 ✓）。
 #[test]
 fn text_stays_an_editable_object() {
     let mut workspace = workspace();
@@ -237,7 +233,6 @@ fn text_stays_an_editable_object() {
     );
 }
 
-/// `replace_object_data` 工具：把"改内容"从"自己构造原子"变成**正式入口** ✓。
 #[test]
 fn replace_object_data_edits_text_through_the_tool() {
     let mut workspace = workspace();
@@ -304,7 +299,6 @@ fn replace_object_data_edits_text_through_the_tool() {
     assert_eq!(listed["count"], json!(1), "不应新建对象：{listed}");
 }
 
-/// 参数校验：`data` 缺失或不是对象时必须报错 ✓（不留"静默接受"）。
 #[test]
 fn replace_object_data_validates_its_arguments() {
     let mut workspace = workspace();

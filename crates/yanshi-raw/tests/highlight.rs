@@ -1,15 +1,11 @@
-//! 第三包（高光恢复保底机制）判据测试：场景按实证报告 VERIFY-Q2Q3Q4 的
 
 use yanshi_raw::develop::{composite_color_matrix, highlight_recover, highlight_softness};
 use yanshi_raw::frame::{CalibrationMatrix, RecordContext, WbMode};
 use yanshi_raw::{develop, CfaGrid, CfaPattern, Demosaic, DevelopOptions, RawFrame};
 
-/// W2 的日光 WB（balanced 域观测模型 obs = min(true, w_c) 的 w）。
 const WB_DAY: [f32; 3] = [2.0, 1.0, 1.6];
-/// 对应中性坐标 n = 1/w（复合色彩链的输入）。
 const N_DAY: [f32; 3] = [0.5, 1.0, 0.625];
 
-/// Sony A7R III 双标定（rawler 数据库数值，与 Python 原型同源）。
 fn sony_calibrations() -> Vec<CalibrationMatrix> {
     vec![
         CalibrationMatrix {
@@ -31,7 +27,6 @@ fn sony_calibrations() -> Vec<CalibrationMatrix> {
     ]
 }
 
-/// 原型 M_day：复合色彩链在日光中性坐标下的总矩阵（升 f64 供 ΔE 渲染）。
 fn m_day() -> [[f64; 3]; 3] {
     let mut notes = Vec::new();
     let composite = composite_color_matrix(&sony_calibrations(), N_DAY, &mut notes).unwrap();
@@ -44,7 +39,6 @@ fn m_day() -> [[f64; 3]; 3] {
     m
 }
 
-/// 线性 sRGB → XYZ（发布值矩阵，与 develop 的 XYZ_D65_TO_SRGB 互逆）。
 const SRGB_TO_XYZ: [[f64; 3]; 3] = [
     [0.41239080, 0.35758434, 0.18048079],
     [0.21263901, 0.71516868, 0.07219232],
@@ -59,7 +53,6 @@ fn mat3_mul(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// balanced 相机 RGB → CIE Lab（经 M_day 与 sRGB→XYZ，白点 D65）。
 fn cam_to_lab(m: &[[f64; 3]; 3], cam: [f32; 3]) -> [f64; 3] {
     let srgb = mat3_mul(m, [cam[0] as f64, cam[1] as f64, cam[2] as f64]);
     let xyz = mat3_mul(&SRGB_TO_XYZ, srgb);
@@ -82,7 +75,6 @@ fn xyz_to_lab(xyz: [f64; 3]) -> [f64; 3] {
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
-/// CIEDE2000（Sharma 公式，角度量以弧度经 libm 计算）。
 fn delta_e00(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     let (l1, a1, b1) = (lab1[0], lab1[1], lab1[2]);
     let (l2, a2, b2) = (lab2[0], lab2[1], lab2[2]);
@@ -159,7 +151,6 @@ fn delta_e00(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     )
 }
 
-/// 场景某像素的 ΔE（恢复/硬钳输出 对 真值，各自经完整色彩链渲染）。
 fn pixel_delta_e(m: &[[f64; 3]; 3], out: [f32; 3], truth: [f32; 3]) -> f64 {
     delta_e00(cam_to_lab(m, out), cam_to_lab(m, truth))
 }
@@ -169,7 +160,6 @@ fn px(buf: &[f32], width: usize, x: usize, y: usize) -> [f32; 3] {
     [buf[o], buf[o + 1], buf[o + 2]]
 }
 
-/// 尺子自校验：ΔE00 对 Sharma 标准对前 6 组的最大误差 < 0.001。
 #[test]
 fn delta_e00_matches_sharma_reference_pairs() {
     let pairs: [([f64; 3], [f64; 3], f64); 6] = [
@@ -189,7 +179,6 @@ fn delta_e00_matches_sharma_reference_pairs() {
     }
 }
 
-/// 尺子自校验二：色彩链复现 W1 品红陷阱的原型输出 (2.72, 0.56, 1.85)。
 #[test]
 fn color_chain_reproduces_prototype_magenta_trap() {
     let m = m_day();
@@ -275,7 +264,6 @@ fn criterion1_large_saturated_field_neutral_and_not_amplified() {
     }
 }
 
-/// 判据 ① 的链上版：整帧饱和的马赛克经完整 develop 后输出严格中性；
 #[test]
 fn criterion1_full_develop_chain_neutralizes_saturated_frame() {
     let (w, h) = (32usize, 32usize);
@@ -680,7 +668,6 @@ fn criterion7_invalid_inputs_are_loud_errors() {
     assert!(highlight_recover(&mut img, 5, 4, WB_DAY, None).is_err());
 }
 
-/// 退化尺寸（1×1 全饱和）不许 panic 且收敛中性（reflect 窗口 = 自身）。
 #[test]
 fn degenerate_single_pixel_saturated() {
     let mut img = vec![WB_DAY[0], WB_DAY[1], WB_DAY[2]];

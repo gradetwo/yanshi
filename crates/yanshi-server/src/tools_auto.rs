@@ -14,155 +14,88 @@ use super::tools_effect::validate_effect;
 use super::{document_state, optional_str, write_update_effect, EffectKind, ToolContext};
 use crate::timings::Phase;
 
-/// 曝光中调目标（线性中位；夜景 0.08、雪景 0.18、
 const EXPOSURE_T_MID: f32 = 0.09;
-/// 曝光高光护栏目标（线性 P99.5，初值 0.95）。
 const EXPOSURE_T_CLIP: f32 = 0.95;
-/// 高光护栏锚点饱和门限：P99.5 ≥ 此值时锚点已触顶、失信息量，
 const EXPOSURE_ANCHOR_SATURATED: f32 = 0.98;
-/// 高光护栏小亮斑判据：P99 < 此比 × P99.5 时顶部 0.5% 是孤立亮斑
 const EXPOSURE_ANCHOR_PATCH_RATIO: f32 = 0.90;
-/// 小亮斑判据的下界（长尾保护）：P99 < 此比 × P99.5 时顶部 0.5%
 const EXPOSURE_ANCHOR_TAIL_MIN: f32 = 0.75;
-/// 曝光 ΔEV 钳制域。
 const EXPOSURE_EV_RANGE: (f32, f32) = (-1.5, 2.0);
-/// 夜景曝光上钳（保守）。
 const EXPOSURE_EV_NIGHT_MAX: f32 = 1.2;
-/// 判定「高光已 clip」的 clip_hi 门限（曝光置信低）。
 const EXPOSURE_CLIP_LOW_CONF: f32 = 0.08;
 
-/// 色阶黑/白钳制域（线性域）。
 const LEVELS_BLACK_RANGE: (f32, f32) = (0.0, 0.06);
-/// 色阶白钳制域（线性域）。
 const LEVELS_WHITE_RANGE: (f32, f32) = (0.72, 1.0);
 
-/// 影调 shadows 触发点（曝光后显示 p25）与 s_h 双向预算（§9.1）。
 const TONE_SHADOW_TRIGGER: f32 = 0.16;
-/// s_h 单向预算上限。
 const TONE_BUDGET: f32 = 0.3;
 
-/// 白平衡钳制域（内核 temperature/tint 域 [−1, 1] 内的保守域）。
 const WB_RANGE: (f32, f32) = (-0.85, 0.85);
-/// 白平衡锚点过少时的置信低门限（设计三触发之外的扩展，见估计器注）。
 const WB_MIN_CANDIDATES: usize = 100;
-/// 白平衡护栏 G2：钳制饱和检测边（C1 §6；钳制域 ±0.85，留 0.01 容差——
 const WB_SATURATION_EDGE: f32 = 0.84;
-/// C1 阶段 1（S1+S2）：锚点集质量门——锚点召回率低于此值 ⇒ 置信 low
 const WB_ANCHOR_MIN_INLIER_RATIO: f32 = 0.5;
-/// C1 阶段 1（S1+S2）：锚点集质量门——色度散布（MAD）高于此值 ⇒
 const WB_ANCHOR_MAX_SPREAD: f32 = 0.15;
 
-/// 色彩：vibrance 触发带（S̄ < 0.34 加 vibrance；S̄ > 0.50 减 saturation；
 const COLOR_VIBRANCE_TRIGGER: f32 = 0.34;
-/// 色彩：saturation 触发带上沿。
 const COLOR_SATURATION_TRIGGER: f32 = 0.50;
-/// 色彩：暖调豁免门限——S̄ > 0.50 时暖色相占比（hue_histogram 桶 0–5 与 35 号
 const COLOR_WARM_EXEMPT: f32 = 0.5;
-/// vibrance 系数与上限；肤色代理高时上限收紧。
 const COLOR_VIBRANCE_COEF: f32 = 1.6;
-/// vibrance 上限（常规）。
 const COLOR_VIBRANCE_MAX: f32 = 0.5;
-/// vibrance 上限（肤色代理 > 0.18 时）。
 const COLOR_VIBRANCE_SKIN_MAX: f32 = 0.3;
-/// 肤色代理门限（vibrance 收紧）。
 const COLOR_SKIN_VIBRANCE: f32 = 0.18;
-/// 肤色代理门限（细节肖像保护）。
 const DETAIL_SKIN_PORTRAIT: f32 = 0.25;
 
-/// 细节：微对比目标 E*（**未标定初值**，回测以三源 E 值 + 金 clarity
 const DETAIL_E_TARGET: f32 = 0.04;
-/// 细节：高频比目标 R*（**未标定初值**，同上）。
 const DETAIL_R_TARGET: f32 = 0.5;
-/// 细节：clarity 钳制域；肖像保护时上沿收紧。
 const DETAIL_CLARITY_RANGE: (f32, f32) = (-0.10, 0.30);
-/// 细节：clarity 肖像保护上沿。
 const DETAIL_CLARITY_PORTRAIT_MAX: f32 = 0.08;
-/// 细节：texture 钳制域。
 const DETAIL_TEXTURE_RANGE: (f32, f32) = (-0.15, 0.25);
-/// 细节：微对比量近零门限（画面近乎平坦 ⇒ clarity/texture 无意义）。
 const DETAIL_FLAT_E: f32 = 0.001;
 
-/// 去雾：暗通道均值触发点与系数、上限。
 const DEHAZE_TRIGGER: f32 = 0.04;
-/// 去雾系数。
 const DEHAZE_COEF: f32 = 1.2;
-/// 去雾上限。
 const DEHAZE_MAX: f32 = 0.15;
 
-/// 降噪：σ̂ → luminance 系数与上限；ISO 先验档位。
 const DENOISE_SIGMA_COEF: f32 = 20.0;
-/// 降噪 luminance 上限。
 const DENOISE_MAX: f32 = 0.8;
-/// 降噪 color = luminance × 系数；detail 为模式常数（不随强度缩放）。
 const DENOISE_COLOR_COEF: f32 = 1.5;
-/// 降噪 detail 模式常数。
 const DENOISE_DETAIL: f32 = 0.6;
-/// 锐化：amount = clamp(0.9 − σ̂ × 系数，域)；σ̂ 超门限 ⇒ 跳过锐化。
 const SHARPEN_BASE: f32 = 0.9;
-/// 锐化 σ̂ 系数。
 const SHARPEN_SIGMA_COEF: f32 = 2.2;
-/// 锐化 amount 域。
 const SHARPEN_RANGE: (f32, f32) = (0.25, 0.8);
-/// 锐化跳过门限（σ̂ > 此值 ⇒ 锐化只会放大噪声）。
 const SHARPEN_SKIP_SIGMA: f32 = 0.28;
-/// σ̂ 缺失时的锐化 amount（置信低）。
 const SHARPEN_NO_SIGMA: f32 = 0.4;
 
-/// 场景分类门限（设计 §5 D3）。
 const SCENE_MONOCHROME_S: f32 = 0.045;
-/// 舞台：最大色相桶占比门限。
 const SCENE_STAGE_HUE: f32 = 0.45;
-/// 舞台/夜景/雪景/逆光的显示 p50 门限（字节/255）。
 const SCENE_STAGE_P50: f32 = 0.25;
-/// 雪景 p50 门限。
 const SCENE_SNOW_P50: f32 = 0.78;
-/// 雪景 clip_hi 上限。
 const SCENE_SNOW_CLIP: f32 = 0.03;
-/// 夜景 p50 门限。
 const SCENE_NIGHT_P50: f32 = 0.07;
-/// 逆光 p5/p95/p50 门限（字节/255）。
 const SCENE_BACKLIT_P5: f32 = 0.05;
-/// 逆光 p95 门限。
 const SCENE_BACKLIT_P95: f32 = 0.90;
-/// 逆光 p50 区间。
 const SCENE_BACKLIT_P50: (f32, f32) = (0.3, 0.6);
 
-/// 代理图长边上限（设计 D3：统计在 ≤1024 代理上算；噪声例外，
 pub(super) const PROXY_MAX_EDGE: u32 = 1024;
 
-/// 组白名单（设计固定 8 组；去雾挂在细节组下，不另立组；曲线组 p3b-2
 const GROUPS: [&str; 8] = [
     "exposure", "levels", "tone", "wb", "curves", "color", "detail", "noise",
 ];
 
-/// 色阶黑点中性门限（线性标度；p3b-2 A-03：由 0.01 降为 0.001——
 const LEVELS_BLACK_NEUTRAL: f32 = 0.001;
 
-/// 影调高光审美压基底（p3b-2：金高光压是审美性的，clip=0 时金仍压
 const TONE_HIGHLIGHT_AESTHETIC_BASE: f32 = 0.25;
-/// 高光 clip 附加压（clip_high_ratio > 0.02 时附加）。
 const TONE_HIGHLIGHT_CLIP_HIGH: f32 = 0.20;
-/// 高光 clip 附加压（clip_high_ratio > 0.005 时附加）。
 const TONE_HIGHLIGHT_CLIP_MID: f32 = 0.05;
 
-/// 曲线暗端 lift 系数（p3b-2 C4：L = 系数 × 曝光前显示 p25）。
 const CURVES_LIFT_COEF: f32 = 0.40;
-/// 曲线暗端 lift 上限。
 const CURVES_LIFT_MAX: f32 = 0.05;
-/// 曲线顶端压缩基底（金共有的审美顶压，clip=0 的欠曝金顶压 −0.045）。
 const CURVES_TOP_BASE: f32 = 0.045;
-/// 曲线顶端压缩 clip 系数（C = 基底 + 系数 × sqrt(clip)，次线性——
 const CURVES_TOP_CLIP_COEF: f32 = 0.40;
-/// 曲线顶端压缩上限。
 const CURVES_TOP_MAX: f32 = 0.20;
-/// 逐通道曲线顶端门限（channel_clip_high 超过它才发该通道曲线）。
 const CURVES_CHANNEL_CLIP_GATE: f32 = 0.02;
-/// 逐通道曲线顶端下拉系数（D = 系数 × clip_c）。
 const CURVES_CHANNEL_TOP_COEF: f32 = 1.1;
-/// 逐通道曲线顶端下拉上限。
 const CURVES_CHANNEL_TOP_MAX: f32 = 0.12;
 
-/// 置信：高 ⇒ 权重 1；低 ⇒ 权重 0.5（设计「减半施加」统一规则）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Confidence {
     /// 高置信。
@@ -189,7 +122,6 @@ impl Confidence {
     }
 }
 
-/// 场景旗标（全部进 `scene_flags`；除单色外一律收缩、不硬跳过）。
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct SceneFlags {
     /// 单色（S̄ < 0.045）：wb/color 硬跳过的唯一保留情形。
@@ -227,7 +159,6 @@ impl SceneFlags {
     }
 }
 
-/// 估计输入（统计 + 全分辨率噪声 + ISO 先验）。
 struct EstimateInputs<'a> {
     /// 代理图统计。
     stats: &'a ImageStats,
@@ -237,7 +168,6 @@ struct EstimateInputs<'a> {
     iso: Option<u32>,
 }
 
-/// 一笔计划对象（收缩后、强度缩放前；工具层缩放后落成）。
 struct PlannedObject {
     /// 组名（8 组之一）。
     group: &'static str,
@@ -257,7 +187,6 @@ struct PlannedObject {
     rationale: String,
 }
 
-/// 一项跳过（每对象一项；未请求的组也逐项列出）。
 struct SkippedEntry {
     /// 组名。
     group: &'static str,
@@ -267,7 +196,6 @@ struct SkippedEntry {
     reason: String,
 }
 
-/// 一次估计的完整计划（工具层据此落成或报告）。
 struct AutoPlan {
     /// 计划对象（按落成顺序：曝光→色阶→影调→白平衡→色彩→细节→降噪）。
     objects: Vec<PlannedObject>,
@@ -277,7 +205,6 @@ struct AutoPlan {
     scene: SceneFlags,
 }
 
-/// 主导色相桶（桶号，占比）：色相直方图最大桶；并列时取小编号
 fn dominant_hue(stats: &ImageStats) -> (usize, f32) {
     stats.hue_histogram.iter().enumerate().fold(
         (0usize, 0.0f32),
@@ -291,7 +218,6 @@ fn dominant_hue(stats: &ImageStats) -> (usize, f32) {
     )
 }
 
-/// 场景分类（纯函数；门限见模块常量）。
 pub(super) fn classify_scene(stats: &ImageStats) -> SceneFlags {
     let p50 = stats.luma_p50 as f32 / 255.0;
     let p5 = stats.luma_p5 as f32 / 255.0;
@@ -309,17 +235,14 @@ pub(super) fn classify_scene(stats: &ImageStats) -> SceneFlags {
     }
 }
 
-/// 钳制辅助。
 fn clamp(value: f32, range: (f32, f32)) -> f32 {
     value.clamp(range.0, range.1)
 }
 
-/// 收缩：`w·估计 + (1−w)·先验`（统一规则；先验 = 该参数的中性值）。
 fn shrink(estimate: f32, neutral: f32, weight: f32) -> f32 {
     weight * estimate + (1.0 - weight) * neutral
 }
 
-/// 曝光估计：线性域闭式 ΔEV = log2(min(T_mid/P50, T_clip/P99.5))。
 fn estimate_exposure(stats: &ImageStats, scene: &SceneFlags) -> (f32, Confidence, String, f32) {
     let mut t_mid = EXPOSURE_T_MID;
     let mut target_note = String::new();
@@ -398,7 +321,6 @@ fn estimate_exposure(stats: &ImageStats, scene: &SceneFlags) -> (f32, Confidence
     (shrunk, confidence, rationale, transfer)
 }
 
-/// 色阶估计：曝光缩放后的黑/白点。百分位是单调变换下的分位数（显示
 fn estimate_levels(
     stats: &ImageStats,
     ev: f32,
@@ -435,7 +357,6 @@ fn estimate_levels(
     Some((black_out, white_out, white_pinned, rationale))
 }
 
-/// 曲线估计（p3b-2 C4：新增第 8 组）：全局 RGB S 曲线 + 逐通道顶端曲线。
 struct CurvesEstimate {
     /// RGB S 曲线 5 个控制点（[x, y]）。
     rgb_points: [[f32; 2]; 5],
@@ -492,7 +413,6 @@ fn estimate_curves(stats: &ImageStats) -> CurvesEstimate {
     }
 }
 
-/// 影调估计：曝光前显示 p25（p3b-2 解耦：shadows 量「暗部结构再立起来」，
 fn estimate_tone(
     stats: &ImageStats,
     ev: f32,
@@ -535,7 +455,6 @@ fn estimate_tone(
     (shrunk_shadows, shrunk_highlights, rationale)
 }
 
-/// 白平衡增益反推：由目标增益 ĝ 求 (T, Ti)，分轴比值反解（C1 阶段 2，S3）。
 fn invert_wb_gains(target: [f32; 3]) -> (f32, f32) {
     let (gr, gg, gb) = (target[0], target[1], target[2]);
     let rho = gr / gb;
@@ -545,7 +464,6 @@ fn invert_wb_gains(target: [f32; 3]) -> (f32, f32) {
     (clamp(temperature, WB_RANGE), clamp(tint, WB_RANGE))
 }
 
-/// `estimate_wb` 的出口：落成或跳过。跳过必带 reason（点名触发的门编号
 pub(super) enum WbOutcome {
     /// 落成：(temperature, tint, confidence, rationale)。
     Applied(f32, f32, Confidence, String),
@@ -553,7 +471,6 @@ pub(super) enum WbOutcome {
     Skipped(String),
 }
 
-/// 由锚点色度中位 (u, v) = (ln(R/G), ln(B/G)) 求目标增益（几何均值
 fn wb_gains_from_anchor_chroma(chroma_median: [f32; 2]) -> [f32; 3] {
     let (u, v) = (chroma_median[0], chroma_median[1]);
     [
@@ -563,7 +480,6 @@ fn wb_gains_from_anchor_chroma(chroma_median: [f32; 2]) -> [f32; 3] {
     ]
 }
 
-/// 白平衡估计（C1 阶段 2，S3：分轴反解 + 分轴置信；S1 逐像素色度锚 +
 pub(super) fn estimate_wb(stats: &ImageStats, scene: &SceneFlags) -> WbOutcome {
     if scene.monochrome {
         return WbOutcome::Skipped("单色画面，白平衡无物理意义".to_owned());
@@ -674,7 +590,6 @@ pub(super) fn estimate_wb(stats: &ImageStats, scene: &SceneFlags) -> WbOutcome {
     WbOutcome::Applied(shrunk_t, shrunk_ti, confidence, rationale)
 }
 
-/// 色彩估计：vibrance 优先（S̄ < 0.34 时加 vibrance，saturation 不动；
 fn estimate_color(stats: &ImageStats, scene: &SceneFlags) -> (f32, f32, String) {
     let mean_s = stats.mean_saturation;
     let mut vibrance = 0.0f32;
@@ -713,7 +628,6 @@ fn estimate_color(stats: &ImageStats, scene: &SceneFlags) -> (f32, f32, String) 
     (shrunk_v, shrunk_s, rationale)
 }
 
-/// 细节估计：clarity（微对比 E 对目标 E*）、texture（高频比对目标
 fn estimate_detail(
     stats: &ImageStats,
     scene: &SceneFlags,
@@ -774,7 +688,6 @@ fn estimate_detail(
     (clarity, texture, dehaze, rationale)
 }
 
-/// 降噪估计值（luminance 为主量；detail 为模式常数；color 由主量派生）。
 struct DenoiseEstimate {
     /// 主量。
     luminance: f32,
@@ -784,7 +697,6 @@ struct DenoiseEstimate {
     color: f32,
 }
 
-/// 锐化估计值。
 struct SharpenEstimate {
     /// 锐化量。
     amount: f32,
@@ -792,7 +704,6 @@ struct SharpenEstimate {
     radius: i64,
 }
 
-/// 降噪与锐化估计（σ̂ + ISO 先验）。
 fn estimate_noise(
     inputs: &EstimateInputs,
     scene: &SceneFlags,
@@ -871,7 +782,6 @@ fn estimate_noise(
     (denoise, sharpen, rationale)
 }
 
-/// 强度缩放：`中性 + (估计 − 中性) × strength`（denoise detail 与
 fn scale_params(type_name: &str, params: &mut Value, strength: f32) {
     let Some(map) = params.as_object_mut() else {
         return;
@@ -909,7 +819,6 @@ fn scale_params(type_name: &str, params: &mut Value, strength: f32) {
     }
 }
 
-/// 组装完整计划（纯函数；强度缩放不在此做，由工具层落成前做，
 fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
     let stats = inputs.stats;
     let scene = classify_scene(stats);
@@ -1234,12 +1143,10 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
     }
 }
 
-/// 工具错误辅助（InvalidArgument/PreconditionFailed/ReferenceNotFound）。
 fn auto_err(code: ErrorCode, detail: String) -> YanshiError {
     YanshiError::new(code, ErrorContext::detail(detail))
 }
 
-/// 默认源图层：按 z_index 升序，首个含 ≥1 个 alive `raster_patch`
 fn resolve_default_layer(state: &yanshi_core::DocumentState) -> Result<String> {
     let mut layers: Vec<_> = state.layers.values().collect();
     layers.sort_by_key(|layer| layer.z_index);
@@ -1258,7 +1165,6 @@ fn resolve_default_layer(state: &yanshi_core::DocumentState) -> Result<String> {
     ))
 }
 
-/// 目标层 ISO 先验：该层 alive `raster_patch` 对象的
 fn resolve_iso(state: &yanshi_core::DocumentState, layer_id: &str) -> Option<u32> {
     for object in state.alive_objects() {
         if object.layer_id != layer_id || object.object_type != ObjectType::RasterPatch {
@@ -1276,7 +1182,6 @@ fn resolve_iso(state: &yanshi_core::DocumentState, layer_id: &str) -> Option<u32
     None
 }
 
-/// RAW 缺省曝光豁免判定（期 4 D3 回测发现的缺口）：RAW 导入在源图层
 fn is_raw_default_exposure(object_type: ObjectType, data: &Value) -> bool {
     object_type == ObjectType::Adjustment
         && data.get("adjustment_type").and_then(Value::as_str) == Some("exposure")
@@ -1287,10 +1192,8 @@ fn is_raw_default_exposure(object_type: ObjectType, data: &Value) -> bool {
         )
 }
 
-/// 缺省白平衡的一对 (temperature, tint) 读数（可能缺失）。
 type WbPair = (Option<f64>, Option<f64>);
 
-/// 缺省白平衡对象的当前 params 与落成存值（豁免谓词与落成置零共用
 struct RawDefaultWbValues {
     current: WbPair,
     landed: WbPair,
@@ -1318,7 +1221,6 @@ fn raw_default_wb_values(data: &Value) -> RawDefaultWbValues {
     RawDefaultWbValues { current, landed }
 }
 
-/// RAW 缺省白平衡豁免判定（Y-05，`is_raw_default_exposure` 的同类扩展）：
 fn is_raw_default_white_balance(object_type: ObjectType, data: &Value) -> bool {
     if object_type != ObjectType::Adjustment
         || data.get("adjustment_type").and_then(Value::as_str) != Some("white_balance")
@@ -1334,7 +1236,6 @@ fn is_raw_default_white_balance(object_type: ObjectType, data: &Value) -> bool {
     matches!(landed, (Some(_), Some(_))) && current == landed
 }
 
-/// `auto_retouch`：统计 → 估计 →（校验 →）落成 → 报告。
 pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_arg = optional_str(args, "layer_id");
     let strength = args.get("strength").and_then(Value::as_f64).unwrap_or(1.0);

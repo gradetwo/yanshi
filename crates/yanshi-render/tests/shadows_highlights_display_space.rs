@@ -1,4 +1,3 @@
-//! **回归：`shadows_highlights` 的渲染结果必须是「显示空间单次 `toward()` 数学」**。
 
 mod common;
 use common::{layer};
@@ -11,7 +10,6 @@ const W: u32 = 256;
 const H: u32 = 64;
 const SAMPLE_X: [usize; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
 
-/// 独立复算的期望值：显示空间（0..1）里的一次 `toward()` 数学，
 fn expected_display(v: f64, shadows: f64, highlights: f64) -> f64 {
     let toward = |amount: f64, weight: f64, value: f64| {
         let room = if amount >= 0.0 { 1.0 - value } else { value };
@@ -45,7 +43,6 @@ fn object(id: &str, ty: ObjectType, z: i64, data: serde_json::Value) -> Object {
     }
 }
 
-/// 256 级灰渐变文档（raw 位图补丁）＋一个 `shadows_highlights` 调整对象，整幅渲染，
 fn render_gradient(shadows: f64, highlights: f64) -> (Vec<u8>, f64) {
     let mut rgba = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -122,7 +119,6 @@ fn assert_samples(row: &[u8], shadows: f64, highlights: f64) {
     }
 }
 
-/// ①＋②：`shadows=0.6` 的样本值 = 显示空间单次公式，且 std 不塌。
 #[test]
 fn shadows_06_matches_single_display_application_and_keeps_range() {
     let (row, std) = render_gradient(0.6, 0.0);
@@ -133,7 +129,6 @@ fn shadows_06_matches_single_display_application_and_keeps_range() {
     );
 }
 
-/// ③：`shadows=0.15` 只把黑端抬到约 0.075（字节 ≈19），不许漂到 ~79。
 #[test]
 fn shadows_015_lifts_black_only_slightly() {
     let (row, _std) = render_gradient(0.15, 0.0);
@@ -145,7 +140,6 @@ fn shadows_015_lifts_black_only_slightly() {
     );
 }
 
-/// 高光分支同查：`highlights=-0.6` 的样本值 = 显示空间单次公式
 #[test]
 fn highlights_minus_06_matches_single_display_application() {
     let (row, _std) = render_gradient(0.0, -0.6);

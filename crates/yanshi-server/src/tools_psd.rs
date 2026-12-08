@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// **只读导入 PSD 的合成图** ✓（设计第 17 章把它列为后续项 ✓ —— 这一轮实现 ✓）。
 pub(super) fn write_import_psd(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let blob_hash = require_str(args, "blob_hash")?;
     let parsed: yanshi_core::BlobHash = blob_hash.parse().map_err(|_| {
@@ -31,7 +30,6 @@ pub(super) fn write_import_psd(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     Ok(value)
 }
 
-/// **★★★ 按**图层树**导入 PSD ✗ ★★★**（**第 253 轮 ✓；**用户建议的第 ③ 项 ✓）
 pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     /// **∴ 一层要用的字段 ✗**（**`clippy::type_complexity` ✓）★
     type LayerRow = (

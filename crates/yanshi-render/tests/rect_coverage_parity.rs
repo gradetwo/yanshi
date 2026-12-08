@@ -2,7 +2,6 @@ use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::geometry::rect_coverage_clipped;
 
-/// **∴ 手工重放**旧路**✗**（**每像素重算 `overlap_x` ✓）—— **真值** ✓
 fn old_impl(bbox: Bbox, clip: &Bbox) -> (u32, u32, Vec<f32>) {
     let x0 = bbox.x.max(clip.x).floor() as i64;
     let y0 = bbox.y.max(clip.y).floor() as i64;
@@ -77,7 +76,6 @@ fn precomputed_overlap_x_is_bit_identical() {
     assert_eq!(diff, 0, "预计算 overlap_x 必须逐位一致（差异 {diff}）");
 }
 
-/// **∴ 变异检验 ✗**：**忽略边界分数**（**把 overlap_x 当成恒 1 ✓）⇒ **∴ 必红** ✓
 #[test]
 fn ignoring_the_boundary_fraction_changes_the_result() {
     let bbox = Bbox::new(100.3, 50.7, 200.4, 120.2);
@@ -102,7 +100,6 @@ fn ignoring_the_boundary_fraction_changes_the_result() {
     assert!(differs, "忽略边界分数必须产生不同结果，否则判据不敏感");
 }
 
-/// **∴ A/B ✗**：**预计算相对每像素重算的收益 ✓**★
 #[test]
 fn precomputation_is_faster() {
     let bbox = Bbox::new(0.0, 0.0, 3840.0, 2160.0);

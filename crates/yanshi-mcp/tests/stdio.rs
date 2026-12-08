@@ -1,4 +1,3 @@
-//! MCP stdio 端到端集成测试：真的把 `yanshi-mcp` 二进制当子进程跑起来。
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -186,7 +185,6 @@ fn stdio_handshake_draw_render_and_persist() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **`new_document` 认尺寸、新 id 报 created** ✓ —— 报告的原始场景（2026-10-06 ✓）。
 #[test]
 fn new_document_honours_size_and_reports_created_for_fresh_ids() {
     let root = temp_root("newdoc");

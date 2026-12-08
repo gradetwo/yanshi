@@ -1,4 +1,3 @@
-//! update_object 空补丁报错必须指路 update_stroke（报告 5 分诊 §1）。
 
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind, DocId};

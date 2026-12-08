@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// 查一个图层的类型（图层不存在 ⇒ 显式报错，不猜 ✓）。
 pub(super) fn layer_type_of(
     ctx: &ToolContext<'_>,
     layer_id: &str,
@@ -14,7 +13,6 @@ pub(super) fn layer_type_of(
     Ok(layer.layer_type)
 }
 
-/// 要求目标图层是矢量图层（不是 ⇒ 显式报错并指路 ✓）。
 pub(super) fn require_vector_layer(ctx: &ToolContext<'_>, layer_id: &str) -> Result<()> {
     match layer_type_of(ctx, layer_id)? {
         yanshi_core::LayerType::Vector => Ok(()),
@@ -22,7 +20,6 @@ pub(super) fn require_vector_layer(ctx: &ToolContext<'_>, layer_id: &str) -> Res
     }
 }
 
-/// **矢量笔触的写侧校验**（`draw_stroke` 落到矢量图层时 ✓）：只接受能被
 pub(super) fn validate_vector_stroke_data(layer_id: &str, data: &Value) -> Result<()> {
     let mut violations: Vec<String> = Vec::new();
     if let Some(mode_name) = data.get("blend_mode").and_then(Value::as_str) {
@@ -67,7 +64,6 @@ pub(super) fn validate_vector_stroke_data(layer_id: &str, data: &Value) -> Resul
     }
 }
 
-/// **光栅通路工具落到矢量图层的守卫**（在 `dispatch_inner` 入口统一拦 ✓）：
 pub(super) fn vector_layer_tool_guard(
     tool: &str,
     ctx: &ToolContext<'_>,
@@ -103,7 +99,6 @@ pub(super) fn vector_layer_tool_guard(
     Some(crate::tools::err_detail!(InvalidArgument, format!("工具 {tool} 是光栅通路、不能作用于矢量图层 {layer_id}（无静默降级：本次调用未执行 ✓）。矢量层请用 draw_stroke 落笔、vector_erase 按脊线擦除" )))
 }
 
-/// 把点列参数解析成几何（复用渲染端的解析 ⇒ 接受 `[[x, y, pressure?], …]`
 fn parse_points_arg(args: &Value, key: &str) -> Result<Vec<yanshi_render::brush::StrokePoint>> {
     let raw = args.get(key).ok_or_else(|| missing(key))?;
     let geometry = yanshi_render::brush::StrokeGeometry::from_value(&json!({ "points": raw }))
@@ -113,7 +108,6 @@ fn parse_points_arg(args: &Value, key: &str) -> Result<Vec<yanshi_render::brush:
     Ok(geometry.points)
 }
 
-/// 一段脊线段列序列化回对象 `data.points` 的形状（`[[x, y, pressure], …]` ✓）。
 fn points_to_value(points: &[yanshi_render::brush::StrokePoint]) -> Value {
     Value::Array(
         points
@@ -123,7 +117,6 @@ fn points_to_value(points: &[yanshi_render::brush::StrokePoint]) -> Value {
     )
 }
 
-/// **矢量橡皮**（脊线截断 ✓）：擦除轨迹 + 半径扫过的带内的脊线区段被切掉，
 pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_vector_layer(ctx, &layer_id)?;
@@ -226,7 +219,6 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
 }
 
-/// **矢量笔触命中测试**（只读 ✓）：给定文档坐标点，返回该矢量图层里
 pub(super) fn read_vector_hit_test(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_vector_layer(ctx, &layer_id)?;

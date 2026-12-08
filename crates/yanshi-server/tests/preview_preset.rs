@@ -1,4 +1,3 @@
-//! 期 4 D2-1 集成测试：`preview_preset` 的渲染路径（走真实工具注册表 +
 
 mod common;
 use common::temp_dir;
@@ -7,7 +6,6 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -28,7 +26,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-/// 合成源图（64×48，全不透明）：水平渐变 + 纯色块。
 fn synthetic(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height as usize {
@@ -49,7 +46,6 @@ fn synthetic(width: u32, height: u32) -> Vec<u8> {
     pixels
 }
 
-/// 建源图层并导入合成图，返回图层 id。
 fn setup_source(workspace: &mut Workspace, doc: &str, width: u32, height: u32) -> String {
     let layer = call(
         workspace,
@@ -84,7 +80,6 @@ fn decode_preview_png(result: &Value) -> (u32, u32, Vec<u8>) {
     yanshi_render::png::decode_png(&bytes).expect("预览 PNG 应能解码")
 }
 
-/// 不给 render ⇒ 响应与此前一致：无 image 字段、notes 说“不渲染”、
 #[test]
 fn preview_preset_without_render_is_unchanged() {
     let root = temp_dir("no_render");
@@ -124,7 +119,6 @@ fn preview_preset_without_render_is_unchanged() {
     let _ = src;
 }
 
-/// 有 render ⇒ 出图（原生 ≤ max_edge 故尺寸不变）、临时文档在
 #[test]
 fn preview_preset_render_returns_image_and_cleans_up() {
     let root = temp_dir("render");
@@ -167,7 +161,6 @@ fn preview_preset_render_returns_image_and_cleans_up() {
     );
 }
 
-/// 代理尺度一致性：原生即 ≤ max_edge 的小图，preview 渲染（png）与
 #[test]
 fn preview_preset_render_matches_apply_at_proxy_scale() {
     let root = temp_dir("match");
@@ -200,7 +193,6 @@ fn preview_preset_render_matches_apply_at_proxy_scale() {
     );
 }
 
-/// 尺度标注：含 clarity 的预设 ⇒ 非空且点名（空分支见单元测试的
 #[test]
 fn preview_preset_render_notes_scale_sensitive_ops() {
     let root = temp_dir("notes");
@@ -225,7 +217,6 @@ fn preview_preset_render_notes_scale_sensitive_ops() {
     );
 }
 
-/// 缺省渲染格式是 jpeg：不给 format ⇒ image_format 为 jpeg，且字节
 #[test]
 fn preview_preset_render_defaults_to_jpeg() {
     let root = temp_dir("jpeg");
@@ -251,7 +242,6 @@ fn preview_preset_render_defaults_to_jpeg() {
     );
 }
 
-/// 非法 render 参数一律响亮拒绝（invalid_argument），不静默取缺省。
 #[test]
 fn preview_preset_render_rejects_bad_args() {
     let root = temp_dir("bad_args");

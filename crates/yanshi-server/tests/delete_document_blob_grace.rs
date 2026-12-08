@@ -1,4 +1,3 @@
-//! **删文档不得误删别的服务刚写入的 blob**（GC 隔离分期；双服务同 root）。
 
 mod common;
 use serde_json::json;
@@ -6,7 +5,6 @@ use std::time::{Duration, SystemTime};
 use yanshi_core::{Atom, AtomKind, BlobHash};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **跑完即删临时目录** ✓（`/tmp` 是小 tmpfs，夹具留着会写满）。
 fn temp_root(name: &str) -> std::path::PathBuf {
     let path =
         std::env::temp_dir().join(format!("yanshi_delgrace_{}_{}", name, std::process::id()));
@@ -15,7 +13,6 @@ fn temp_root(name: &str) -> std::path::PathBuf {
     path
 }
 
-/// 引用一个 blob 的采样原子（与 `conflict_layer_durability.rs` 同形）。
 fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> Atom {
     Atom::new(
         AtomKind::CreateObject,
@@ -34,7 +31,6 @@ fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> 
     )
 }
 
-/// 建一份文档、入库一个 blob、让文档引用它；返回工作区与 blob 哈希（`sha256:…` 形）。
 fn setup_doc_with_blob(root: &std::path::Path, doc_id: &str) -> (Workspace, String) {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
         .expect("落盘工作区应能建");
@@ -65,7 +61,6 @@ fn setup_doc_with_blob(root: &std::path::Path, doc_id: &str) -> (Workspace, Stri
     (workspace, hash)
 }
 
-/// CAS 文件路径（与 `FsBlobStore::path_of` 同布局：`blobs/sha256/<h2>/<h4>/<hex>`）。
 fn blob_file_path(root: &std::path::Path, hash: &str) -> std::path::PathBuf {
     let hex = hash.strip_prefix("sha256:").expect("哈希应带 sha256: 前缀");
     root.join("blobs")
@@ -75,7 +70,6 @@ fn blob_file_path(root: &std::path::Path, hash: &str) -> std::path::PathBuf {
         .join(hex)
 }
 
-/// 把 blob 文件的 mtime 往回拨 `secs` 秒（造"旧 blob"）。
 fn backdate(path: &std::path::Path, secs: u64) {
     let old = SystemTime::now() - Duration::from_secs(secs);
     std::fs::File::open(path)
@@ -84,7 +78,6 @@ fn backdate(path: &std::path::Path, secs: u64) {
         .expect("回拨 mtime 应成功");
 }
 
-/// **刚 put 的 blob 不得随文档删除而被删** ✓：
 #[test]
 fn fresh_blob_survives_delete_document() {
     let root = temp_root("fresh");
@@ -111,7 +104,6 @@ fn fresh_blob_survives_delete_document() {
     );
 }
 
-/// **旧 blob 照删** ✓：年龄门槛只拦新鲜的，不拦正常回收 ✓
 #[test]
 fn old_blob_is_still_deleted() {
     let root = temp_root("old");

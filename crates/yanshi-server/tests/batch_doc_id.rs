@@ -1,11 +1,9 @@
-//! **P-10（paint-fix-p3）**：batch 子调用的 doc_id 必须与本批一致。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// docA（512×512）与 docB（256×256），各建一层（`layer_docA` / `layer_docB`）。
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     for (doc_id, size) in [("docA", 512), ("docB", 256)] {

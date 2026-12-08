@@ -204,7 +204,6 @@ pub fn spine_self_intersections(points: &[Pt]) -> usize {
     count
 }
 
-/// 两线段是否**真交叉**（交点在两段内部 ✓；端点相触不计 ⇒ 回笔尖点不误报 ✓）。
 fn segments_cross(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
     let d1 = cross(sub(d, c), sub(a, c));
     let d2 = cross(sub(d, c), sub(b, c));
@@ -344,7 +343,6 @@ pub fn envelope_contour(dabs: &[SvgDab]) -> Vec<Pt> {
     contour
 }
 
-/// 尖点过滤：候选点与上一点构成的线段若与再上一段**明显反向**，丢弃候选 ✓。
 fn push_with_cusp_filter(points: &mut Vec<Pt>, candidate: Pt) {
     if points.len() >= 2 {
         let last = points[points.len() - 1];
@@ -368,7 +366,6 @@ fn push_with_cusp_filter(points: &mut Vec<Pt>, candidate: Pt) {
     points.push(candidate);
 }
 
-/// 端帽圆弧的**内点**（不含两端 ✓）：从 `from` 绕 dab 中心经 `through_dir`
 fn cap_arc(dab: SvgDab, from: Pt, to: Pt, tangent: Pt, start: bool) -> Vec<Pt> {
     let center = (dab.x, dab.y);
     let a_from = libm::atan2(from.1 - center.1, from.0 - center.0);
@@ -681,7 +678,6 @@ pub fn rdp(points: &[Pt], eps: f64) -> Vec<Pt> {
         .collect()
 }
 
-/// 同 [`rdp`] 的保留判据、但返回**保留点的下标**（拟合分段要把稀疏点映射回
 fn rdp_indices(points: &[Pt], eps: f64) -> Vec<usize> {
     if points.len() <= 2 {
         return (0..points.len()).collect();
@@ -813,7 +809,6 @@ fn fit_closed_contour_eps(
     })
 }
 
-/// Schneider 三次拟合（开链 ✓）：误差超限就在最大误差点劈开递归 ✓。
 fn fit_chain(points: &[Pt], max_error: f64) -> Vec<Cubic> {
     if points.len() < 2 {
         return Vec::new();
@@ -840,7 +835,6 @@ fn fit_chain(points: &[Pt], max_error: f64) -> Vec<Cubic> {
     out
 }
 
-/// 直线段的等价三次（控制点在 1/3、2/3 处 ✓）。
 fn line_cubic(p0: Pt, p3: Pt) -> Cubic {
     Cubic {
         p1: (p0.0 + (p3.0 - p0.0) / 3.0, p0.1 + (p3.1 - p0.1) / 3.0),
@@ -852,7 +846,6 @@ fn line_cubic(p0: Pt, p3: Pt) -> Cubic {
     }
 }
 
-/// 弦长参数化。
 fn chord_params(points: &[Pt]) -> Vec<f64> {
     let mut params = Vec::with_capacity(points.len());
     params.push(0.0);
@@ -900,7 +893,6 @@ fn cubic_deriv2(p0: Pt, c: &Cubic, t: f64) -> Pt {
     )
 }
 
-/// 一次最小二乘拟合（端点固定、端点切向取首尾弦向 ✓，Schneider 原法 ✓）。
 fn fit_once(points: &[Pt], params: &[f64]) -> Cubic {
     let p0 = points[0];
     let p3 = points[points.len() - 1];
@@ -972,7 +964,6 @@ fn fit_once(points: &[Pt], params: &[f64]) -> Cubic {
     }
 }
 
-/// 当前拟合的最大误差（平方距离）与最差点下标。
 fn max_error_of(points: &[Pt], params: &[f64], bezier: &Cubic) -> (f64, usize) {
     let p0 = points[0];
     let mut max_d2 = 0.0;
@@ -989,7 +980,6 @@ fn max_error_of(points: &[Pt], params: &[f64], bezier: &Cubic) -> (f64, usize) {
     (max_d2.sqrt(), split_at)
 }
 
-/// Newton 重参数化（一步 ✓；Schneider 原法 ✓）。
 fn reparameterize(points: &[Pt], params: &[f64], bezier: &Cubic) -> Vec<f64> {
     let p0 = points[0];
     params
@@ -1177,7 +1167,6 @@ pub fn rasterize_filled(
     out
 }
 
-/// 点对一组轮廓的绕数（非零填充判定 ✓）。
 fn winding_number(point: Pt, loops: &[Vec<Pt>]) -> i32 {
     let mut wn = 0i32;
     for loop_pts in loops {
@@ -1197,7 +1186,6 @@ fn winding_number(point: Pt, loops: &[Vec<Pt>]) -> i32 {
     wn
 }
 
-/// 轮廓裁剪到像素方格 `[px, px+1] × [py, py+1]` 后的有向面积
 fn clipped_signed_area(loop_pts: &[Pt], px: f64, py: f64) -> f64 {
     let mut poly: Vec<Pt> = loop_pts.to_vec();
     for (axis, bound, keep_greater) in [
@@ -1402,7 +1390,6 @@ pub fn validate_stroke(
     Some(metrics)
 }
 
-/// 轮廓法向偏差 P95（见 [`StrokeMetrics::normal_p95`] ✓）。
 fn contour_normal_p95(
     brush: &BrushSpec,
     geometry: &StrokeGeometry,
@@ -1491,7 +1478,6 @@ pub fn stroke_spine(geometry: &StrokeGeometry) -> Vec<Pt> {
     }
 }
 
-/// taper 尖端位置（起收笔处半径 `< 1.5px` 的极值点 ⇒ 拟合的强制分段点 ✓，
 fn taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
     let mut tips = Vec::new();
     for cluster in clusters {
@@ -1520,7 +1506,6 @@ fn taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
     tips
 }
 
-/// 一笔的**有效半径** `r`（拟合容差调度与验收判据共用同一个定义 ✓）：
 fn stroke_radius_median(brush: &BrushSpec, geometry: &StrokeGeometry, canvas: (u32, u32)) -> f64 {
     let mut radii: Vec<f64> = stroke_dab_clusters(brush, geometry, canvas)
         .iter()
@@ -1534,7 +1519,6 @@ fn stroke_radius_median(brush: &BrushSpec, geometry: &StrokeGeometry, canvas: (u
     radii[radii.len() / 2]
 }
 
-/// 一组点列轮廓 → 拟合轮廓（拟合失败的单个轮廓丢弃 ⇒ 计数由调用方的
 fn fit_loops(loops: &[Vec<Pt>], forced: &[Pt], radius: f64) -> Vec<FittedContour> {
     loops
         .iter()
@@ -1542,7 +1526,6 @@ fn fit_loops(loops: &[Vec<Pt>], forced: &[Pt], radius: f64) -> Vec<FittedContour
         .collect()
 }
 
-/// 由引擎 alpha 场在给定阈值提轮廓并拟合（路线 C 与双层的共用件 ✓）。
 fn field_contours(
     brush: &BrushSpec,
     geometry: &StrokeGeometry,
@@ -1562,7 +1545,6 @@ fn field_contours(
     )
 }
 
-/// 按**绝对 alpha 阈值**从引擎实渲的 alpha 场提轮廓 ✓。
 fn field_contours_abs(
     brush: &BrushSpec,
     geometry: &StrokeGeometry,
@@ -1793,7 +1775,6 @@ pub fn export_stroke(
     }
 }
 
-/// 急转弯折返判据：相邻切向夹角 `> 45°` 且步长 `< r_i`（专家 P0-1 ✓）。
 fn has_sharp_fold(clusters: &[Vec<SvgDab>]) -> bool {
     for cluster in clusters {
         for i in 1..cluster.len().saturating_sub(1) {

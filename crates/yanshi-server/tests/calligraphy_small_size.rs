@@ -1,4 +1,3 @@
-//! **P2-13：`calligraphy` 小 size 必须落墨**（AA 钳制）。
 
 mod common;
 use common::temp_dir;
@@ -6,7 +5,6 @@ use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（测的就是**真会发出去的那批笔刷** ✓）。
 fn workspace(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

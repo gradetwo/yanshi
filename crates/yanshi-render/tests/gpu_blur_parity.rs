@@ -83,7 +83,6 @@ fn gpu_gaussian_blur_matches_cpu() {
     }
 }
 
-/// **★★★ A/B：GPU 高斯模糊相对 CPU 的**真实加速比**（**多轮 ＋ min／median／max ✓）✗ ★★★**
 #[test]
 #[ignore = "基准：用 --ignored 显式运行"]
 fn gpu_blur_speedup_versus_cpu() {
@@ -154,7 +153,6 @@ fn gpu_blur_speedup_versus_cpu() {
     }
 }
 
-/// **★★★ 判据：超预算 ⇒ **自适应降级**（**快速回退 ✓）✗ ★★★**（**第 706 轮 ✓）
 #[test]
 fn an_over_budget_blur_degrades_to_the_cpu() {
     let lut = srgb_encode_table();

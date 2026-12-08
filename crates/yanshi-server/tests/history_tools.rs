@@ -1,4 +1,3 @@
-//! history 组的**只读**工具（设计 776 只列了名字 ⇒ 语义由本仓库定义并记录 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -11,7 +10,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 画一笔并再 `close` 一次 ⇒ 这个对象应当有**两个**生效版本 ✓。
 fn build_stroke(workspace: &mut Workspace, registry: &ToolRegistry) {
     let mut ctx = context(workspace);
     registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
@@ -30,7 +28,6 @@ fn build_stroke(workspace: &mut Workspace, registry: &ToolRegistry) {
     assert_eq!(closed["ok"], json!(true), "{closed}");
 }
 
-/// **版本链**：两条原子 ✓（原始落笔 ✓ + `close` 的 supersede ✓），且给出种类与是否被撤销 ✓。
 #[test]
 fn object_history_lists_the_effective_version_chain() {
     let mut workspace = workspace();
@@ -83,7 +80,6 @@ fn object_history_lists_the_effective_version_chain() {
     );
 }
 
-/// **`find_atom` 比 `get_log` 多两件事** ✓：按对象过滤 ✓ + 报告匹配总数 ✓。
 #[test]
 fn find_atom_filters_by_object_and_reports_the_total() {
     let mut workspace = workspace();
@@ -151,7 +147,6 @@ fn find_atom_filters_by_object_and_reports_the_total() {
     );
 }
 
-/// **`get_diff` 是日志层差分** ✓：区间内的原子 ✓、按种类汇总 ✓、涉及的对象与图层 ✓。
 #[test]
 fn get_diff_reports_the_atoms_and_what_they_touch() {
     let mut workspace = workspace();
@@ -211,7 +206,6 @@ fn get_diff_reports_the_atoms_and_what_they_touch() {
     assert_eq!(bad["ok"], json!(false), "{bad}");
 }
 
-/// **引用图两个方向** ✓：实例的 `ancestors` 是 master ✓；master 的 `descendants` 是实例 ✓。
 #[test]
 fn ancestors_and_descendants_walk_the_reference_graph() {
     let mut workspace = workspace();

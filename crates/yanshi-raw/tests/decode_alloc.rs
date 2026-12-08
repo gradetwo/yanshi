@@ -1,4 +1,3 @@
-//! C1-a 判据：解码裁剪不许再物化全幅 f32（`decode_crop_does_not_
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

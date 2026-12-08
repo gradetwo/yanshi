@@ -1,4 +1,3 @@
-//! **图层/对象锁定必须被强制** ✓（本轮补齐 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -31,7 +30,6 @@ fn setup(workspace: &mut Workspace, registry: &ToolRegistry) {
     assert_eq!(first["ok"], json!(true), "{first}");
 }
 
-/// **锁住图层之后必须拒绝修改** ✓，而且**错误要说清为什么** ✓。
 #[test]
 fn a_locked_layer_refuses_edits_and_says_why() {
     let mut workspace = workspace();
@@ -118,7 +116,6 @@ fn a_locked_layer_refuses_edits_and_says_why() {
     assert_eq!(after["ok"], json!(true), "解锁后应能继续编辑：{after}");
 }
 
-/// **对象自身的锁**同样生效 ✓，而且**可以通过改 `locked` 解开** ✓（唯一的出口 ✓）。
 #[test]
 fn a_locked_object_refuses_edits_but_can_be_unlocked() {
     let mut workspace = workspace();
@@ -173,7 +170,6 @@ fn a_locked_object_refuses_edits_but_can_be_unlocked() {
     }
 }
 
-/// **在被锁定的图层上新建对象**也要被拒 ✓（锁住的图层不该长出新东西 ✓）。
 #[test]
 fn a_locked_layer_refuses_new_objects() {
     let mut workspace = workspace();

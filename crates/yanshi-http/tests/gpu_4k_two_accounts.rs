@@ -1,4 +1,3 @@
-//! **★ 4K 规模的两本账：GPU 侧**按块**（不超 128 MiB 上限），CPU 侧整幅 ✗ ★**（第 289 轮 ✓）。
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};

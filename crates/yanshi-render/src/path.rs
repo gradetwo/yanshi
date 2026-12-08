@@ -62,10 +62,8 @@ pub struct Subpath {
 /// 生产展平容差（画布 px）：规范折线与真曲线的弦差目标上限。
 pub const FLATTEN_TOL: f64 = 0.10;
 
-/// Wang 公式给出的单段采样数上限（防极端曲线把点数撑爆）。
 const MAX_STEPS_PER_SEG: usize = 256;
 
-/// 三次 Bézier 在 `t` 处的值（Horner 形式，系数逐坐标算）。
 fn cubic_at(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), t: f64) -> (f64, f64) {
     let eval = |a: f64, b: f64, c: f64, d: f64| {
         let a3 = -a + 3.0 * b - 3.0 * c + d;
@@ -76,14 +74,12 @@ fn cubic_at(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), t: f
     (eval(p0.0, p1.0, p2.0, p3.0), eval(p0.1, p1.1, p2.1, p3.1))
 }
 
-/// Wang 的 L：两个二阶差分向量的 L1 范数取大者。
 fn wang_l(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64)) -> f64 {
     let d1 = (p0.0 - 2.0 * p1.0 + p2.0).abs() + (p0.1 - 2.0 * p1.1 + p2.1).abs();
     let d2 = (p1.0 - 2.0 * p2.0 + p3.0).abs() + (p1.1 - 2.0 * p2.1 + p3.1).abs();
     d1.max(d2)
 }
 
-/// 由 L 与容差定采样数 N（未钳）：`ceil(sqrt(3L / (4·tol)))`。
 fn wang_steps_raw(l: f64, tol: f64) -> f64 {
     if l <= 0.0 {
         return 1.0;
@@ -91,10 +87,8 @@ fn wang_steps_raw(l: f64, tol: f64) -> f64 {
     (3.0 * l / (4.0 * tol)).sqrt().ceil()
 }
 
-/// 一段三次 Bézier 的四个控制点（起点、c1、c2、终点）。
 type CubicControls = ((f64, f64), (f64, f64), (f64, f64), (f64, f64));
 
-/// de Casteljau 对半分治（t=0.5，除以 2 在二进制浮点下精确、确定性）。
 fn split_cubic_half(
     p0: (f64, f64),
     p1: (f64, f64),
@@ -111,7 +105,6 @@ fn split_cubic_half(
     ((p0, q0, r0, m), (m, r1, q2, p3))
 }
 
-/// 把一段三次 Bézier 采样进 `out`（不含起点，含终点）。
 fn flatten_cubic_into(
     out: &mut Vec<(f64, f64)>,
     p0: (f64, f64),
@@ -395,7 +388,6 @@ pub fn node_anchors(sub: &Subpath) -> Vec<(f64, f64)> {
     anchors
 }
 
-/// 两点线性插值（节点编辑的切分 / 补柄用；纯 f64 四则，确定性）。
 fn lerp_point(a: (f64, f64), b: (f64, f64), t: f64) -> (f64, f64) {
     (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
 }

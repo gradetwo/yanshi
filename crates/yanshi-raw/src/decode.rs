@@ -55,7 +55,6 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedRaw> {
     Ok(decoded)
 }
 
-/// 第四包补挂：文件自带镜头校正（DNG OpcodeList2）与本图画幅系数。
 fn attach_file_lens_and_crop(
     decoded: &mut DecodedRaw,
     decoder: &dyn rawler::decoders::Decoder,
@@ -108,7 +107,6 @@ fn attach_file_lens_and_crop(
     }
 }
 
-/// `RawImage` → 自有帧 + 元数据（映射规则全在这一处，设计 5.2）。
 fn map_decoded(
     raw: RawImage,
     metadata: Option<&rawler::decoders::RawMetadata>,
@@ -252,7 +250,6 @@ fn map_decoded(
     })
 }
 
-/// active area → (左, 上, 宽, 高)。缺失 = 全幅；形状非法 = 回退全幅
 fn active_crop(
     raw: &RawImage,
     full_w: usize,
@@ -276,7 +273,6 @@ fn rect_ltrb(rect: &Rect) -> [usize; 4] {
     rect.as_ltrb()
 }
 
-/// 由全幅 CFA 在裁后帧上推导 CFA 网格，并用探针点校验周期性
 fn derive_cfa(
     raw: &RawImage,
     ax: usize,
@@ -374,7 +370,6 @@ fn derive_cfa(
     Ok(grid)
 }
 
-/// 全幅相位电平 → 裁后帧相位电平（周期 N 口径）：裁后相位 (x, y) 处的
 fn remap_levels(
     full: &[f32],
     src_w: usize,
@@ -400,7 +395,6 @@ fn remap_levels(
     Ok(out)
 }
 
-/// 文件级元数据映射（设计 5.7 的 `raw_meta` 原料）。整表缺失 ⇒ 全 None，
 fn map_file_meta(
     raw: &RawImage,
     metadata: Option<&rawler::decoders::RawMetadata>,
@@ -457,7 +451,6 @@ fn map_file_meta(
     }
 }
 
-/// MakerNote 厂商方向读取（期 2 Y-02）：经解码器公开的 `ifd()` 接口取
 fn read_makernote_orientation(
     decoder: &dyn rawler::decoders::Decoder,
     bytes: &[u8],
@@ -482,7 +475,6 @@ fn read_makernote_orientation(
     makernote_orientation_from_ifd(&mn_ifd, model)
 }
 
-/// 已解析的 MakerNote IFD → 厂商方向（EXIF 式 1/3/6/8），纯函数。
 fn makernote_orientation_from_ifd(mn_ifd: &rawler::formats::tiff::IFD, model: &str) -> Option<u16> {
     if let Some(blob) = undefined_bytes(mn_ifd, 0x9400) {
         if let Some(v) = sony_camera_orientation(blob, model) {
@@ -506,7 +498,6 @@ fn makernote_orientation_from_ifd(mn_ifd: &rawler::formats::tiff::IFD, model: &s
     None
 }
 
-/// MakerNote IFD 里取某标签的原始字节（UNDEFINED／BYTE 型）；类型不符 ⇒ `None`。
 fn undefined_bytes(mn_ifd: &rawler::formats::tiff::IFD, tag: u16) -> Option<&[u8]> {
     match mn_ifd.entries.get(&tag)?.value {
         rawler::formats::tiff::Value::Undefined(ref bytes)
@@ -515,7 +506,6 @@ fn undefined_bytes(mn_ifd: &rawler::formats::tiff::IFD, tag: u16) -> Option<&[u8
     }
 }
 
-/// Sony `CameraOrientation`（ExifTool Sony.pm Tag9400a/b/c）：MakerNote
 fn sony_camera_orientation(blob: &[u8], model: &str) -> Option<u16> {
     let (offset, double) = match blob.first() {
         Some(0x07) | Some(0x09) | Some(0x0a) => (0x0028, false),
@@ -539,7 +529,6 @@ fn sony_camera_orientation(blob: &[u8], model: &str) -> Option<u16> {
     }
 }
 
-/// Sony 0x9400 块解密（ExifTool Sony.pm `Decipher`：置换密码 c = b³ % 249）。
 fn sony_decipher(data: &[u8]) -> Vec<u8> {
     let mut inv = [0u8; 256];
     for b in 0..=248u32 {
@@ -556,14 +545,12 @@ fn sony_decipher(data: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// Pentax 机型门：ShotInfo 表只对 K-5／K-7／K-r／K-x 有效（ExifTool
 fn is_pentax_shotinfo_model(model: &str) -> bool {
     model
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .any(|t| matches!(t, "K-5" | "K-7" | "K-r" | "K-x"))
 }
 
-/// Pentax ShotInfo（MakerNote 标签 0x0226，ExifTool Pentax.pm）：字节 1
 fn pentax_shotinfo_orientation(block: &[u8]) -> Option<u16> {
     match block.get(1) {
         Some(0x10) => Some(1),
@@ -574,7 +561,6 @@ fn pentax_shotinfo_orientation(block: &[u8]) -> Option<u16> {
     }
 }
 
-/// Pentax LevelInfoK3III（MakerNote 标签 0x022b，仅 K-3 Mark III）：
 fn pentax_levelinfo_orientation(block: &[u8]) -> Option<u16> {
     match block.get(1) {
         Some(0) => Some(1),
@@ -585,7 +571,6 @@ fn pentax_levelinfo_orientation(block: &[u8]) -> Option<u16> {
     }
 }
 
-/// 方向冲突警告（期 2 Y-02，纯函数）。**只警告、不改取值**：IFD0 是标准
 fn orientation_conflict_note(
     exif: Option<u16>,
     maker: Option<u16>,
@@ -603,7 +588,6 @@ fn orientation_conflict_note(
     }
 }
 
-/// 方向解析（期 1 B 项）：EXIF Orientation 优先，解码器字段回退。
 fn resolve_orientation(raw_orientation: Orientation, exif_tag: Option<u16>) -> u32 {
     match exif_tag {
         Some(v) if (1..=8).contains(&v) => u32::from(v),
@@ -611,7 +595,6 @@ fn resolve_orientation(raw_orientation: Orientation, exif_tag: Option<u16>) -> u
     }
 }
 
-/// `rawler::Orientation` → EXIF Orientation 数值（1–8，标准 TIFF 口径）。
 fn orientation_u8(orientation: Orientation) -> u32 {
     match orientation {
         Orientation::Normal => 1,
@@ -626,7 +609,6 @@ fn orientation_u8(orientation: Orientation) -> u32 {
     }
 }
 
-/// 标定光源 → 相关色温（标准 CCT，DNG/CIE 口径）。
 fn illuminant_kelvin(illuminant: rawler::imgop::xyz::Illuminant) -> Option<f32> {
     use rawler::imgop::xyz::Illuminant::*;
     match illuminant {
@@ -642,7 +624,6 @@ fn illuminant_kelvin(illuminant: rawler::imgop::xyz::Illuminant) -> Option<f32> 
     }
 }
 
-/// 源格式 sniff（留痕记录用）：只认文件头魔数，不猜机型。
 fn sniff_format(bytes: &[u8]) -> String {
     if bytes.len() >= 16 && &bytes[0..16] == b"FUJIFILMCCD-RAW " {
         return "raf".to_string();
@@ -668,7 +649,6 @@ fn sniff_format(bytes: &[u8]) -> String {
     "raw".to_string()
 }
 
-/// RAW 容器 magic 签名白名单（探针第一道门；过门还要 rawler 认得出）。
 fn has_raw_magic(bytes: &[u8]) -> bool {
     (bytes.len() >= 4
         && (&bytes[0..4] == b"II\x2a\x00"

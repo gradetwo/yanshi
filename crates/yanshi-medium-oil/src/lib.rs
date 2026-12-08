@@ -7,16 +7,12 @@ pub const MAX_DAB: u32 = 512;
 /// 输入缓冲长度：笔尖 RGBA(0-3)、目标 RGBA(4-7)、载墨(8)、湿度(9)、纹理强度(10) —— 共 **11** 个 f32 ✓。
 pub const INPUT_FLOATS: u32 = 11;
 
-/// 鬃毛的通道条数（一个笔尖直径里画几道条纹 ✓）。
 const BRISTLES: f32 = 7.0;
 
-/// 鬃毛调制的**连续相位解析均值** ✓：`bristle = 0.55 + 0.45 * smoothstep(fract)` ✓，
 const BRISTLE_MEAN: f32 = 0.775;
 
-/// 颗粒调制的**解析均值** ✓：`grain = 1.0 - 0.15 * u` ✓，`u` 均匀 ∈ [0,1) ⇒ 均值 **1.0 - 0.075 = 0.925** ✓。
 const GRAIN_MEAN: f32 = 0.925;
 
-/// 图案：**只由像素位置与 `seed` 定的鬃毛方向**决定 ✓（**不碰随机流** ✓）。
 #[inline]
 fn oil_pattern(dx: f32, dy: f32, radius: f32, cos_a: f32, sin_a: f32) -> (f32, f32) {
     let edge = (1.0 - (dx * dx + dy * dy).sqrt() / radius).clamp(0.0, 1.0);
@@ -26,7 +22,6 @@ fn oil_pattern(dx: f32, dy: f32, radius: f32, cos_a: f32, sin_a: f32) -> (f32, f
     (edge, bristle)
 }
 
-/// **这枚 dab 自己的**、**夹过之后**的加权平均覆盖电平 ✓ —— 削平的目标 ✓。
 fn oil_flat_coverage(
     size: u32,
     radius: f32,
@@ -60,7 +55,6 @@ fn oil_flat_coverage(
 static mut DAB: [u8; (MAX_DAB * MAX_DAB * 4) as usize] = [0; (MAX_DAB * MAX_DAB * 4) as usize];
 static mut INPUT: [f32; INPUT_FLOATS as usize] = [0.0; INPUT_FLOATS as usize];
 
-/// 插件 ABI 版本 ✓。
 fn oil_abi_version_body() -> u32 {
     ABI_VERSION
 }
@@ -69,28 +63,23 @@ fn oil_max_dab_body() -> u32 {
     MAX_DAB
 }
 
-/// 输入缓冲地址（宿主写入上下文 ✓）。
 fn oil_input_ptr_body() -> usize {
     core::ptr::addr_of!(INPUT) as usize
 }
 
-/// 输入缓冲长度（字节）✓。
 fn oil_input_len_body() -> u32 {
     INPUT_FLOATS * 4
 }
 
-/// 输出缓冲地址 ✓。
 fn oil_dab_ptr_body() -> usize {
     core::ptr::addr_of!(DAB) as usize
 }
 
-/// 把一项调制**向它的均值收** ✓：`t = 0` 原样 ✓、`t = 1` 完全变平 ✓。
 #[inline]
 fn toward_mean(value: f32, mean: f32, t: f32) -> f32 {
     value + (mean - value) * t
 }
 
-/// splitmix64：确定、无外部状态 ✓。
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -99,12 +88,10 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// 由随机流取一个**良态**的鬃毛方向 ✓（0..=π 均匀角 ✓）。
 fn bristle_angle(state: &mut u64) -> f32 {
     ((splitmix64(state) as u32) as f32 / u32::MAX as f32) * core::f32::consts::PI
 }
 
-/// 落一个点：`seed` 驱动鬃毛与颗粒 ✓，宿主上下文决定颜色与浓淡 ✓。
 fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     let size = size.clamp(1, MAX_DAB);
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;

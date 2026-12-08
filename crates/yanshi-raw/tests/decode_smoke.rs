@@ -1,10 +1,8 @@
-//! 解码冒烟（设计 6.1）：合成 DNG（手写 TIFF）经 rawler 真解码 → 帧映射 →
 
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
 use yanshi_raw::frame::RecordContext;
 use yanshi_raw::{decode_bytes, develop, record_context, CfaGrid, CfaPattern, DevelopOptions};
 
-/// 中性场景的夹具：马赛克逐通道 DN 与 AsShotNeutral [0.58, 1, 0.72] 成比例
 fn neutral_fixture() -> SyntheticDng {
     let dn = [541u16, 562, 548]; // R, G, B
     SyntheticDng {

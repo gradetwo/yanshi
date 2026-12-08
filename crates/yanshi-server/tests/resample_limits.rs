@@ -1,4 +1,3 @@
-//! **`resample` 的目标尺寸必须受画布上限约束**（第 729 轮；外部审计 S-06）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;

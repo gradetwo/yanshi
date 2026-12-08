@@ -1,4 +1,3 @@
-//! **`scatter_strokes` 也要能按选区裁剪**（外部 `~/patch/bug_report.md` BUG-04 残留第 3 条）。
 
 mod common;
 use common::call_ctx as call;
@@ -16,7 +15,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-/// 取若干个点的 RGBA（`null` 记成全透明）。
 fn samples(ctx: &mut ToolContext<'_>, points: &[[i32; 2]]) -> Vec<[u64; 4]> {
     let reply = call(ctx, "sample_colors", &json!({ "points": points }));
     reply
@@ -39,7 +37,6 @@ fn samples(ctx: &mut ToolContext<'_>, points: &[[i32; 2]]) -> Vec<[u64; 4]> {
         .unwrap_or_default()
 }
 
-/// 与白底不同即为"有墨"（新文档是**不透明白底** ✓ ⇒ 不能用 alpha 判断 ✓）。
 fn has_ink(rgba: [u64; 4]) -> bool {
     rgba != [255, 255, 255, 255]
 }
@@ -214,7 +211,6 @@ fn scatter_keeps_the_whole_dab_inside_the_polygon_not_just_the_anchor() {
     );
 }
 
-/// **第 1440 轮审计**：`direction` 拼错（"digonal"/"45deg"）曾被 `.ok()` 吞掉 ⇒
 #[test]
 fn scatter_direction_typo_is_refused_not_randomized() {
     let mut workspace = workspace();

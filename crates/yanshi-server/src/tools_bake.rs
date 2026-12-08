@@ -4,7 +4,6 @@ use super::*;
 use yanshi_core::bake::{is_bake_content_kind, is_bake_kind, Affine2D};
 use yanshi_core::{Atom, AtomKind, BlobHash};
 
-/// 单次 bake 的 OOM 守卫（第二轮第 11 条 + 二期第 6 项）：离屏/PNG
 fn try_reserve_bytes(len: usize) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| {
@@ -13,7 +12,6 @@ fn try_reserve_bytes(len: usize) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// 有效 Bake 的一行引用（BakeLayer 原子一行，BakeDocument 原子按条目展开
 #[derive(Debug, Clone)]
 pub(crate) struct BakedBlobCandidate {
     pub(crate) layer_id: String,
@@ -41,7 +39,6 @@ impl BakedBlobCandidate {
     }
 }
 
-/// 全部未被抑制的 Bake 原子（每层多条，不只取最新一条；文档级原子按条目展开）。
 pub(crate) fn all_valid_baked_blobs(atoms: &[Atom]) -> Vec<BakedBlobCandidate> {
     let suppressed = yanshi_core::fold::compute_suppressed(atoms);
     let replaced: std::collections::BTreeSet<u64> = atoms
@@ -113,7 +110,6 @@ pub(crate) fn effective_baked_blobs(atoms: &[Atom]) -> Vec<BakedBlobCandidate> {
     latest.into_values().collect()
 }
 
-/// 某层最新有效 Bake（不分种类）；无有效 Bake 时为 None。
 pub(crate) fn latest_effective_bake_for_layer(
     atoms: &[Atom],
     layer_id: &str,
@@ -123,7 +119,6 @@ pub(crate) fn latest_effective_bake_for_layer(
         .find(|c| c.layer_id == layer_id)
 }
 
-/// 重放自愈核心：用 `seq <= up_to_seq` 且排除目标 Bake 原子（不分种类）
 fn replay_baked_blob(
     store: &std::sync::Arc<dyn yanshi_core::blob::BlobStore>,
     atoms: &[Atom],
@@ -153,7 +148,6 @@ fn replay_baked_blob(
     Ok((png, hash))
 }
 
-/// 层内对象分项计数（bake_layer 与 auto-bake 共用，纯函数）。
 pub(crate) struct LayerCensus {
     pub strokes: usize,
     pub texts: usize,
@@ -168,7 +162,6 @@ pub(crate) struct LayerCensus {
     pub single_baked: bool,
 }
 
-/// 层内对象分项计数：与期 1 `write_bake_layer` 里的循环逐字同口径
 pub(crate) fn census_layer_objects(
     objects: &[yanshi_core::Object],
     canvas_w: u32,
@@ -238,7 +231,6 @@ pub(crate) fn census_layer_objects(
     }
 }
 
-/// 一次 bake 的渲染 → 写 Blob → 校验 → 计数 → 提交（手动与自动共用）。
 pub(crate) struct BakePerformed {
     pub up_to_seq: u64,
     pub width: u32,
@@ -348,7 +340,6 @@ pub(crate) fn render_and_commit_bake(
     })
 }
 
-/// bake_layer 工具。
 pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let allow_rasterize_editable = optional_bool(args, "allow_rasterize_editable").unwrap_or(false);
@@ -531,7 +522,6 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     Ok(value)
 }
 
-/// 按快照算层有效可见性：与渲染侧 `effective_layer_factors` 同口径——
 fn snapshot_effective_visible(
     parents: &std::collections::BTreeMap<String, (bool, Option<String>, bool)>,
     layer_id: &str,
@@ -556,7 +546,6 @@ fn snapshot_effective_visible(
     visible
 }
 
-/// 掩膜编辑守卫（D11 配套规则）：目标层的最新有效 Bake（不分种类）为
 pub(crate) fn guard_mask_link_not_flatten_baked(
     ctx: &mut ToolContext<'_>,
     layer_id: &str,
@@ -573,7 +562,6 @@ pub(crate) fn guard_mask_link_not_flatten_baked(
     Ok(())
 }
 
-/// bake_document 工具（文档级逐层压平，单原子、多层条目）。
 pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let allow_rasterize_editable = optional_bool(args, "allow_rasterize_editable").unwrap_or(false);
     let allow_clip_off_canvas = optional_bool(args, "allow_clip_off_canvas").unwrap_or(false);
@@ -1017,7 +1005,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     Ok(value)
 }
 
-/// 可选非负整数 seq 参数：缺省 None，给了但不是非负整数 ⇒ `invalid_argument`。
 fn optional_seq(args: &Value, key: &str) -> Result<Option<u64>> {
     match args.get(key) {
         None => Ok(None),
@@ -1027,7 +1014,6 @@ fn optional_seq(args: &Value, key: &str) -> Result<Option<u64>> {
     }
 }
 
-/// recover_baked_blobs 工具（第二轮第 4、5 条：唯一常规自愈入口）。
 pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_filter = optional_str(args, "layer_id");
     let up_to_seq_filter = optional_seq(args, "up_to_seq")?;
@@ -1144,7 +1130,6 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
     }))
 }
 
-/// Undo 原子级拦截（第二轮第 10 条）：在 Revert 提交**之前**模拟提交后
 pub(crate) fn guard_revert_missing_historical_blob(
     ctx: &mut ToolContext<'_>,
     target_atom_id: &str,

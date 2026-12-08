@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-/// **∴ 字体库只建一次 ✗**（**`load_system_fonts` 是几十到几百毫秒量级 ✓）★
 static DATABASE: OnceLock<fontdb::Database> = OnceLock::new();
 
 /// **★ 取（或建）字体库 ✗ ★**（**第 254 轮 ✓）★

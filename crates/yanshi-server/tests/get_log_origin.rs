@@ -1,9 +1,7 @@
-//! **`get_log` 必须给出 `origin`（来源），不能只有 `kind`（存储形态）**（第 781 轮；外部 D5）
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 #[test]
 fn get_log_says_where_a_stroke_came_from() {
     let root = std::env::temp_dir().join(format!("yanshi_getlog_origin_{}", std::process::id()));

@@ -20,19 +20,15 @@ use crate::http::{Request, Response};
 use crate::viewer;
 use crate::ws::{accept_key, is_valid_client_key, read_message, write_frame, Frame, OpCode};
 
-/// **★ 本次进程的 GPU 模式 ✓ ★**（第 606 轮 ✓）：**auto（默认）｜on｜off**。
 static GPU_MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// **blob 引用集缓存**的类型别名 ✓（审计 P1 存量 5.5）：
 type BlobRootsCache = std::collections::HashMap<
     (String, u64),
     Arc<std::collections::BTreeSet<yanshi_core::BlobHash>>,
 >;
 
-/// **★ `--cache-bust` 的运行时后缀 ✗ ★**（第 408 轮 ✓；**用户提的测试手段 ✓）。
 static CACHE_BUST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// **算 SW 缓存名里的后缀** ✓（**空 = 不加后缀** ✓）。
 fn cache_bust_suffix() -> String {
     match CACHE_BUST.get() {
         None => String::new(),
@@ -339,7 +335,6 @@ impl ServerState {
     }
 }
 
-/// 从（改写后的）工具响应里收集派生 blob 的 hash ✓（[`ServerState::record_derived_blobs`] 用 ✓）。
 fn collect_blob_hashes(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::String(text) => {
@@ -592,17 +587,14 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream) -> std::io::Res
     }
 }
 
-/// `Method::Head`（避免在文件顶部再引入一次 `Method` 名称）。
 fn yanshi_http_method_head() -> crate::http::Method {
     crate::http::Method::Head
 }
 
-/// `Method::Get`。
 fn yanshi_http_method_get() -> crate::http::Method {
     crate::http::Method::Get
 }
 
-/// 把 `strip_prefix` 取到的**资源路径段**做**百分号解码**（路径语义，见 [`crate::http::percent_decode_path`]）。
 fn decode_asset_segment(file: &str) -> String {
     crate::http::percent_decode_path(file)
 }
@@ -916,7 +908,6 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
     crate::http::not_found(format!("未知路由 {} {path}", method))
 }
 
-/// `GET /health`。
 fn health(state: &ServerState, request: &Request) -> Response {
     if !health_detail_allowed(
         &state.options.bind,
@@ -1012,7 +1003,6 @@ fn health(state: &ServerState, request: &Request) -> Response {
     )
 }
 
-/// 渲染缓存与像素缓冲的可观测性（设计 1319 行：可观测性含缓存/生命周期指标）。
 fn below_groups_count(state: &ServerState) -> serde_json::Value {
     let Ok(workspace) = state.workspace.lock() else {
         return json!(0);
@@ -1034,7 +1024,6 @@ fn below_reuse_count(state: &ServerState) -> serde_json::Value {
     json!(workspace.below_reuse_count())
 }
 
-/// **★ 区域字节缓存的计数（**纯观测 ✓）✗ ★**（**第 247 轮 ✓）—— **照 `bitmap_cache_stats` 的写法** ✓
 fn region_cache_stats(state: &ServerState) -> serde_json::Value {
     let Ok(workspace) = state.workspace.lock() else {
         return json!({"error": "工作区锁中毒"});
@@ -1043,7 +1032,6 @@ fn region_cache_stats(state: &ServerState) -> serde_json::Value {
     json!({"hits": hits, "misses": misses, "stale": stale, "evicted": evicted})
 }
 
-/// **below 缓存累计缺了几格**（第 342 轮，纯观测）—— 照 `below_reuse_count` 的写法。
 fn below_missing_count(state: &ServerState) -> serde_json::Value {
     let Ok(workspace) = state.workspace.lock() else {
         return json!({"error": "工作区锁中毒"});
@@ -1051,7 +1039,6 @@ fn below_missing_count(state: &ServerState) -> serde_json::Value {
     json!(workspace.below_missing_count())
 }
 
-/// **below 缓存累计想要几格**（第 342 轮，纯观测）—— 照 `below_reuse_count` 的写法。
 fn below_wanted_count(state: &ServerState) -> serde_json::Value {
     let Ok(workspace) = state.workspace.lock() else {
         return json!({"error": "工作区锁中毒"});
@@ -1059,7 +1046,6 @@ fn below_wanted_count(state: &ServerState) -> serde_json::Value {
     json!(workspace.below_wanted_count())
 }
 
-/// **★ GPU 探测：**真的去看**，而不是写死** ✗ ★**（第 258 轮 ✓；**目标第 7 条 ✓**）。
 #[cfg(feature = "gpu")]
 fn gpu_adapter_probe() -> (bool, String) {
     fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -1096,7 +1082,6 @@ fn gpu_adapter_probe() -> (bool, String) {
     (false, "feature_gpu_not_enabled".to_owned())
 }
 
-/// **★ 自检的通道差（**`--features gpu` 时才有实数 ✓）✗ ★**（第 292 轮 ✓；**§6.3 ④ ✓）。
 fn stage_timing_len() -> usize {
     yanshi_render::verified_blobs_len()
 }
@@ -1108,7 +1093,6 @@ fn render_delta_json() -> serde_json::Value {
     }
 }
 
-/// **★ 主机侧分段计时 ⇒ JSON ✗ ★**（**第 498 轮 ✓）
 fn stage_timing_json() -> serde_json::Value {
     let (upload, submit, readback, verify, gpu, calls) = yanshi_render::gpu_stage_timing();
     serde_json::json!({
@@ -1135,7 +1119,6 @@ fn gpu_selfcheck_delta() -> serde_json::Value {
     serde_json::Value::Null
 }
 
-/// **∴ 与差值配套的说明 ✗**（**∴ 让读数**自解释** ✓）
 #[cfg(feature = "gpu")]
 fn gpu_selfcheck_note() -> String {
     match crate::gpu_policy::selfcheck::run() {
@@ -1220,7 +1203,6 @@ fn cache_stats(state: &ServerState) -> serde_json::Value {
     })
 }
 
-/// 进程常驻内存（Linux：/proc/self/statm 的第二个字段 × 页大小）。
 fn rss_bytes() -> Option<u64> {
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
@@ -1373,7 +1355,6 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
     )
 }
 
-/// **这个 `Origin` 指的是本地名吗** ✓（第 1440 轮 · DNS rebinding 判定用 ✓）。
 fn origin_is_local(origin: &str) -> bool {
     let after_scheme = origin.split("://").nth(1).unwrap_or(origin);
     let authority = after_scheme.split('/').next().unwrap_or("");
@@ -1385,7 +1366,6 @@ fn origin_is_local(origin: &str) -> bool {
     is_loopback_host(host)
 }
 
-/// **写权限的入口守卫** ✓（第三方代码审计 P0 第 2 条 ＋ 第 1440 轮 DNS rebinding 补口 ✓）。
 fn secrets_equal(provided: &str, expected: &str) -> bool {
     provided.len() == expected.len()
         && provided
@@ -1395,14 +1375,12 @@ fn secrets_equal(provided: &str, expected: &str) -> bool {
             == 0
 }
 
-/// 服务端配置的 API key（空串按"没配"处理 ✓）。
 fn expected_api_key() -> Option<String> {
     std::env::var("YANSHI_API_KEY")
         .ok()
         .filter(|value| !value.is_empty())
 }
 
-/// 请求里带的 API key 的**唯一两种形态** ✓：`X-Yanshi-Key` 头（**推荐** ✓）或 `?key=`（兼容 ✓）。
 fn provided_api_key(request: &Request) -> Option<String> {
     if request.param("key").is_some() {
         yanshi_server::diagnostics::log_line(
@@ -1415,7 +1393,6 @@ fn provided_api_key(request: &Request) -> Option<String> {
         .or_else(|| request.param("key").map(str::to_owned))
 }
 
-/// `/health` 的细节是否可见 ✓（审计 L-2）：绑回环 ⇒ 可见 ✓；
 fn health_detail_allowed(
     bind: &str,
     expected_key: Option<&str>,
@@ -1472,12 +1449,10 @@ fn require_write_access(state: &ServerState, request: &Request) -> Option<Respon
     }
 }
 
-/// 导入用的临时目录（`<root>/.imports`）。
 fn import_dir(root: &std::path::Path) -> PathBuf {
     root.join(".imports")
 }
 
-/// 分片上传 id 的合法形状 ✓（它会被拼进文件名 ✓ ⇒ 必须挡住路径穿越 ✗）。
 fn is_safe_upload_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -1486,11 +1461,9 @@ fn is_safe_upload_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// 缺省的**单会话累计**上限（2 GiB ✓ —— 夹具包约 349 MB ⇒ 默认值不许卡住正常导入 ✗）。
 const DEFAULT_MAX_IMPORT_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const _: () = assert!(DEFAULT_MAX_IMPORT_TOTAL_BYTES > 349 * 1024 * 1024);
 
-/// 单个上传会话的累计字节上限：环境变量 `YANSHI_MAX_IMPORT_TOTAL_BYTES` 覆盖，
 fn max_import_total_bytes() -> u64 {
     std::env::var("YANSHI_MAX_IMPORT_TOTAL_BYTES")
         .ok()
@@ -1498,7 +1471,6 @@ fn max_import_total_bytes() -> u64 {
         .unwrap_or(DEFAULT_MAX_IMPORT_TOTAL_BYTES)
 }
 
-/// **`POST /api/documents/import`：把 `.yanshi` 工程包导入成一份新文档** ✓。
 fn import_document(state: &ServerState, request: &Request) -> Response {
     if let Some(response) = require_write_access(state, request) {
         return response;
@@ -1529,7 +1501,6 @@ fn import_document(state: &ServerState, request: &Request) -> Response {
     import_chunk(request, &root, &upload_id)
 }
 
-/// 第 ① 步：开一个上传会话（`?begin=1`）。
 fn import_begin(root: &std::path::Path) -> Response {
     let dir = import_dir(root);
     if let Err(error) = std::fs::create_dir_all(&dir) {
@@ -1571,7 +1542,6 @@ fn import_begin(root: &std::path::Path) -> Response {
     )
 }
 
-/// 第 ② 步：追加一片（`?upload=<id>&offset=<n>`）。
 fn import_chunk(request: &Request, root: &std::path::Path, upload_id: &str) -> Response {
     let path = import_dir(root).join(format!("{upload_id}.part"));
     let Ok(metadata) = std::fs::metadata(&path) else {
@@ -1630,7 +1600,6 @@ fn import_chunk(request: &Request, root: &std::path::Path, upload_id: &str) -> R
     )
 }
 
-/// 第 ③ 步：收尾（`?upload=<id>&finish=1`）—— 走真实导入并**把令牌一起给** ✓。
 fn import_finish(state: &ServerState, request: &Request, upload_id: &str) -> Response {
     let Some(root) = state.options.root.as_ref() else {
         return internal("导入收尾时工作区根目录消失了");
@@ -1707,7 +1676,6 @@ fn authorize(
         .map_err(|error| Response::from_error(&error))
 }
 
-/// 用**显式令牌**授权某个文档（用于「另存为副本」：目标文档的令牌管不到源文档 ✓）。
 fn authorize_with_token(
     state: &ServerState,
     doc_id: &str,
@@ -1753,7 +1721,6 @@ fn document_summary(state: &ServerState, request: &Request, doc_id: &str) -> Res
     }
 }
 
-/// **`GET /api/diagnostics`：把诊断包（zip）直接交给浏览器** ✓。
 fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
     let doc_id = match doc_param(request) {
         Ok(doc_id) => doc_id,
@@ -1800,7 +1767,6 @@ fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
         )
 }
 
-/// 采集诊断时要抹掉的机密值（当前令牌 / API key / 环境里的模型密钥 ✓）。
 fn diagnostics_secrets(request: &Request) -> Vec<String> {
     let mut secrets = Vec::new();
     for value in [request.token(), request.param("key").map(str::to_owned)]
@@ -1826,7 +1792,6 @@ fn diagnostics_secrets(request: &Request) -> Vec<String> {
     secrets
 }
 
-/// **Web 面的诊断事实** ✓ —— 独立路由与 `/api/tools/collect_diagnostics` **共用这一份** ✓。
 fn web_diagnostics_facts(
     state: &ServerState,
     request: &Request,
@@ -1870,7 +1835,6 @@ fn web_diagnostics_facts(
     }
 }
 
-/// **`POST /api/documents/<id>/close`：把文档从内存里放下** ✓（磁盘上的内容**一点不动** ✓）。
 fn close_document(state: &ServerState, request: &Request, doc_id: &str) -> Response {
     let principal = match authorize(state, request, doc_id) {
         Ok(principal) => principal,
@@ -1902,7 +1866,6 @@ fn close_document(state: &ServerState, request: &Request, doc_id: &str) -> Respo
     )
 }
 
-/// **`DELETE /api/documents/<id>?confirm=<id>`：真正把文档从磁盘上删掉** ✓。
 fn delete_document(state: &ServerState, request: &Request, doc_id: &str) -> Response {
     if let Some(response) = require_write_access(state, request) {
         return response;
@@ -1930,7 +1893,6 @@ fn delete_document(state: &ServerState, request: &Request, doc_id: &str) -> Resp
     }
 }
 
-/// 上传 blob（`POST /api/blob?doc=..&token=..`，请求体即字节）。
 #[cfg(feature = "raw")]
 fn raw_upload_probe(body: &[u8]) -> Option<Value> {
     let probe = yanshi_render::probe_raw_source(body)?;
@@ -1942,7 +1904,6 @@ fn raw_upload_probe(body: &[u8]) -> Option<Value> {
     }))
 }
 
-/// RAW 上传识别探针（feature 关）：恒不识别——关构建不许存下读不出的 rawsrc。
 #[cfg(not(feature = "raw"))]
 fn raw_upload_probe(_body: &[u8]) -> Option<Value> {
     None
@@ -2180,7 +2141,6 @@ fn blob_by_hash(state: &ServerState, request: &Request, hash: &str) -> Response 
     }
 }
 
-/// 按**前几个字节**判 blob 的真实类型 ✓；认不出来就如实说 `application/octet-stream` ✓，
 fn sniff_blob_mime(bytes: &[u8]) -> &'static str {
     if bytes.len() >= 8 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
@@ -2215,7 +2175,6 @@ fn tool_route(state: &ServerState, request: &Request) -> Response {
     tool_call_with(state, request, &name, arguments)
 }
 
-/// **工具详情（两级帮助的第二级，HTTP 面）**：`GET /api/tools/{name}`。
 fn tool_detail(state: &ServerState, name: &str) -> Response {
     let _ = state; // 详情只读注册表，不需要工作区状态
     match yanshi_server::tools::tool_full_value(name) {
@@ -2349,7 +2308,6 @@ fn tool_call_with(
     Response::json(200, &value)
 }
 
-/// **控制面：在取工作区锁之前就能回答的三件事** ✓（外部测试报告 P1）。
 fn control_plane(
     state: &ServerState,
     role: Role,
@@ -2428,7 +2386,6 @@ fn control_plane(
     }
 }
 
-/// 把 `yanshi://blob/<hash>` 改写成可直接 GET 的 URL（带 doc 与 token，12.7）。
 fn request_origin(state: &ServerState, request: &Request) -> Option<String> {
     let bind = state.options.bind.as_str();
     if let Some(host) = request.header("host") {
@@ -2444,7 +2401,6 @@ fn request_origin(state: &ServerState, request: &Request) -> Option<String> {
     Some(format!("http://{bind}"))
 }
 
-/// Host 值是否可信、可以回显进响应 URL ✓（审计 L-3）。
 fn host_is_trusted(host: &str, bind: &str) -> bool {
     let Some((name, _port)) = split_host_port(host) else {
         return false;
@@ -2458,7 +2414,6 @@ fn host_is_trusted(host: &str, bind: &str) -> bool {
     public_origin_host().is_some_and(|public| public.eq_ignore_ascii_case(name))
 }
 
-/// 拆 `host[:port]` 并校验形状 ✓：只允许主机名字符、IPv6 方括号与数字端口。
 fn split_host_port(value: &str) -> Option<(&str, Option<&str>)> {
     if value.is_empty() || value.len() > 255 {
         return None;
@@ -2493,7 +2448,6 @@ fn split_host_port(value: &str) -> Option<(&str, Option<&str>)> {
     }
 }
 
-/// 本机名／回环地址 ✓（与 `origin_is_local` 同一口径 ✓）。
 fn is_loopback_host(name: &str) -> bool {
     name.eq_ignore_ascii_case("localhost")
         || name
@@ -2504,7 +2458,6 @@ fn is_loopback_host(name: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// `--bind` 的主机部分 ✓ —— **端口可以是 0**（临时端口 ✓：测试与 `--bind 127.0.0.1:0` 都用它 ✓）。
 fn bind_host_part(bind: &str) -> &str {
     if let Some(rest) = bind.strip_prefix('[') {
         return rest.split_once(']').map(|(host, _)| host).unwrap_or(bind);
@@ -2515,7 +2468,6 @@ fn bind_host_part(bind: &str) -> &str {
     bind.split_once(':').map(|(host, _)| host).unwrap_or(bind)
 }
 
-/// `--bind` 的**具体**主机部分 ✓；`0.0.0.0`／`::`／空 ⇒ `None`（监听全部不算主机名 ✗）。
 fn bind_host(bind: &str) -> Option<&str> {
     let name = bind_host_part(bind);
     if name.is_empty() {
@@ -2530,7 +2482,6 @@ fn bind_host(bind: &str) -> Option<&str> {
     (!unspecified).then_some(name)
 }
 
-/// `YANSHI_PUBLIC_ORIGIN` 的主机部分 ✓（反代部署：显式声明"这个 Host 是我"✓）。
 fn public_origin_host() -> Option<String> {
     let raw = std::env::var("YANSHI_PUBLIC_ORIGIN").ok()?;
     let raw = raw.trim();
@@ -2589,7 +2540,6 @@ fn rewrite_blob_urls(
     walk(value, doc_id, token, origin)
 }
 
-/// `GET /api/tools` 的查询参数转 `ToolsListQuery`。
 fn tools_list_query(request: &Request) -> Result<ToolsListQuery, Response> {
     let mut params = serde_json::Map::new();
     if let Some(q) = request.param("q") {
@@ -2619,7 +2569,6 @@ fn tools_list_query(request: &Request) -> Result<ToolsListQuery, Response> {
     ToolsListQuery::from_json(&Value::Object(params)).map_err(crate::http::bad_request)
 }
 
-/// 取 `doc` 参数（缺失或为空都算参数错误）。
 fn doc_param(request: &Request) -> Result<String, Response> {
     let Some(doc) = request.param("doc") else {
         return Err(crate::http::bad_request("缺少 doc 参数"));
@@ -2632,7 +2581,6 @@ fn doc_param(request: &Request) -> Result<String, Response> {
     Ok(doc.to_owned())
 }
 
-/// WASM 产物是否可用（`/health` 与查看器据此决定是否启用本地乐观渲染）。
 fn wasm_available(state: &ServerState) -> bool {
     state
         .options
@@ -2644,14 +2592,12 @@ fn wasm_available(state: &ServerState) -> bool {
         .unwrap_or(false)
 }
 
-/// **错误里只报文件名** ✓（审计 L-2：完整路径会泄露 `--root`／安装目录 ✗）。
 fn asset_label(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "（未知文件）".to_owned())
 }
 
-/// 只允许取 `wasm-bindgen --target web` 生成的白名单文件，避免路径穿越。
 fn wasm_asset(state: &ServerState, file: &str) -> Response {
     const ALLOWED: [(&str, &str); 4] = [
         ("yanshi_wasm.js", "text/javascript; charset=utf-8"),
@@ -2702,7 +2648,6 @@ fn wasm_asset(state: &ServerState, file: &str) -> Response {
     }
 }
 
-/// `GET /mediums/{file}`：提供 `assets/mediums/` 下的介质插件 ✓。
 const SAMPLE_FILES: [&str; 6] = [
     "sample-oil.png",
     "sample-watercolor.png",
@@ -2712,7 +2657,6 @@ const SAMPLE_FILES: [&str; 6] = [
     "sample-yanshi.png",
 ];
 
-/// `GET /brushes/{file}.myb`：把**笔刷文本**发给浏览器 ✓。
 fn brush_text_asset(state: &ServerState, file: &str) -> Response {
     if file.contains("..") || file.contains('/') || file.contains('\\') || !file.ends_with(".myb") {
         return crate::http::bad_request("非法笔刷名（只接受笔刷目录下的 *.myb）");
@@ -2743,12 +2687,10 @@ fn brush_text_asset(state: &ServerState, file: &str) -> Response {
     }
 }
 
-/// **监听地址是不是只在本机** ✓ —— 用来决定"能不能匿名发写权限令牌"（见 `create_document`）。
 fn bind_is_loopback(bind: &str) -> bool {
     is_loopback_host(bind_host_part(bind))
 }
 
-/// `GET /brush-previews/{file}`：**预生成入库的画笔预览图 / 索引**。
 fn brush_preview_asset(state: &ServerState, file: &str) -> Response {
     if file.contains("..")
         || file.contains('/')
@@ -2790,7 +2732,6 @@ fn sample_asset(file: &str) -> Response {
     }
 }
 
-/// **`GET /showcase/{file}`：发一张**作品展示图** ✓**（2026-10-16 ✓）。
 fn showcase_asset(state: &ServerState, file: &str) -> Response {
     if file.contains("..") || file.contains('/') || file.contains('\\') || !file.ends_with(".png") {
         return crate::http::bad_request("非法展示图名（只接受展示目录下的 *.png）");
@@ -2813,7 +2754,6 @@ fn showcase_asset(state: &ServerState, file: &str) -> Response {
     ))
 }
 
-/// **`GET /textures/{file}`：发一张纹理（用于界面预览缩略图 ✓）** ✓。
 fn palette_asset(state: &ServerState, file: &str) -> Response {
     let ok_name = !file.is_empty()
         && !file.contains("..")
@@ -2866,7 +2806,6 @@ fn texture_asset(state: &ServerState, file: &str) -> Response {
     ))
 }
 
-/// **`GET /fonts/{file}`：发一支**自托管的预置字体**（字体方案 Phase 2）** ✓。
 fn font_asset(state: &ServerState, file: &str) -> Response {
     if file.contains("..")
         || file.contains('/')
@@ -2916,7 +2855,6 @@ fn medium_asset(state: &ServerState, file: &str) -> Response {
     }
 }
 
-/// `GET /assets-index.json`：**前端 `list_assets` / `list_textures` 读的那份索引** ✓。
 fn assets_index(state: &ServerState) -> Response {
     let assets = state.options.assets_dir.clone();
     let mut textures: BTreeMap<String, u64> = BTreeMap::new();
@@ -2946,7 +2884,6 @@ fn assets_index(state: &ServerState) -> Response {
     .with_header("Cache-Control", "no-cache")
 }
 
-/// 读一个资产目录里的**直接子文件**：`(name, 字节数)`，按名字升序 ✓。
 fn index_entries(dir: Option<&std::path::Path>) -> Vec<(String, u64)> {
     let Some(dir) = dir else { return Vec::new() };
     let Ok(read) = std::fs::read_dir(dir) else {
@@ -2966,7 +2903,6 @@ fn index_entries(dir: Option<&std::path::Path>) -> Vec<(String, u64)> {
     out
 }
 
-/// `(name, bytes)` ⇒ `[{"name": …, "bytes": …}]`（生成器的每项形状 ✓）。
 fn index_json(entries: &[(String, u64)]) -> Value {
     Value::Array(
         entries
@@ -2976,7 +2912,6 @@ fn index_json(entries: &[(String, u64)]) -> Value {
     )
 }
 
-/// 品牌资源白名单（避免把任意仓库文件暴露出去）。
 const BRAND_FILES: [(&str, &str); 14] = [
     ("svg/favicon.svg", "image/svg+xml"),
     ("svg/icon-light.svg", "image/svg+xml"),
@@ -2997,19 +2932,15 @@ const BRAND_FILES: [(&str, &str); 14] = [
 /// **Service Worker**（离线优先 PWA 第一步）：缓存外壳，服务端不在时页面仍能打开。
 pub const BUILD_ID_TEXT: &str = BUILD_ID;
 
-/// **这份构建的标识** ✓（`build.rs` 编进来的短 commit ✓；取不到就退回版本号 ✓）。
 const BUILD_ID: &str = match option_env!("YANSHI_COMMIT") {
     Some(commit) => commit,
     None => env!("CARGO_PKG_VERSION"),
 };
 
-/// **Service Worker 脚本** ✓（离线优先 PWA 的第一步 ／ (A)① 的**第一个可打包静态产物** ✓）。
 const SERVICE_WORKER_JS: &str = include_str!("../assets/service-worker.js");
 
-/// **PWA manifest**（可安装）。
 const WEB_MANIFEST_JSON: &str = r##"{ "name": "偃师 Yanshi", "short_name": "偃师", "start_url": "/", "display": "standalone", "background_color": "#ffffff", "theme_color": "#ffffff", "icons": [ { "src": "/brand/svg/icon-light.svg", "sizes": "any", "type": "image/svg+xml" } ] }"##;
 
-/// `GET /brand/{file}` 与 favicon：只提供白名单里的品牌资源。
 fn brand_asset(state: &ServerState, file: &str) -> Response {
     if file.contains("..") {
         return crate::http::bad_request("非法资源名");
@@ -3028,7 +2959,6 @@ fn brand_asset(state: &ServerState, file: &str) -> Response {
     }
 }
 
-/// `GET /api/atoms?doc=<id>&since=<seq>`：完整原子（含 payload），供客户端本地折叠。
 fn atom_list(state: &ServerState, request: &Request) -> Response {
     let doc_id = match doc_param(request) {
         Ok(doc_id) => doc_id,
@@ -3079,7 +3009,6 @@ fn atom_list(state: &ServerState, request: &Request) -> Response {
     )
 }
 
-/// `POST /api/atoms?doc=<id>`：客户端构造的原子（自带 ULID）直接提交。
 fn atom_submit(state: &ServerState, request: &Request) -> Response {
     let doc_id = match doc_param(request) {
         Ok(doc_id) => doc_id,
@@ -3160,7 +3089,6 @@ fn internal(detail: &str) -> Response {
     ))
 }
 
-/// **这个 `Origin` 能不能接受** ✓（用于 WebSocket 升级的跨站防护 ✓，见 `handle_websocket`）。
 fn origin_is_acceptable(origin: &str, request: &Request) -> bool {
     let host_of = |value: &str| -> Option<String> {
         let after_scheme = value.split("://").nth(1).unwrap_or(value);

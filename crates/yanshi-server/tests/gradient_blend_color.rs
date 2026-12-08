@@ -1,11 +1,8 @@
-//! **P2-5：`gradient_blend` 的颜色三臂同口径**（期 2 块 2）
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（要画**真笔刷** ✓）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

@@ -1,4 +1,3 @@
-//! 跨工具校验审计：**接受 id 的工具在 id 不存在时必须报错，而不是静默成功**。
 
 mod common;
 use common::{workspace};
@@ -15,7 +14,6 @@ fn context<'a>(workspace: &'a mut Workspace, doc_id: &str) -> ToolContext<'a> {
         .with_wait_for_render(true, 500)
 }
 
-/// 返回 (工具, 参数, 允许的错误码集合)。
 fn bogus_id_cases() -> Vec<(&'static str, Value, Vec<&'static str>)> {
     let missing_layer = json!({"layer_id": "no_such_layer"});
     let missing_object = json!({"object_id": "no_such_object", "layer_id": "layer_1"});
@@ -187,7 +185,6 @@ fn tools_reject_nonexistent_entity_ids() {
     );
 }
 
-/// `preview_suggestion` 是**校验报告**：补丁里引用了未知工具时它**成功返回**，
 #[test]
 fn preview_reports_unknown_tools_instead_of_failing() {
     let registry = registry();
@@ -217,7 +214,6 @@ fn preview_reports_unknown_tools_instead_of_failing() {
     );
 }
 
-/// 空参扫描：任何工具都不应因缺参而崩溃（必须返回结构化错误）。
 #[test]
 fn no_tool_panics_on_empty_arguments() {
     let registry = registry();
@@ -257,7 +253,6 @@ fn no_tool_panics_on_empty_arguments() {
     );
 }
 
-/// 参数形状审计：类型错误、空数组、越界数值、**未知参数名**。
 #[test]
 fn malformed_arguments_are_rejected() {
     let registry = registry();
@@ -358,7 +353,6 @@ fn malformed_arguments_are_rejected() {
     );
 }
 
-/// Y-07 指路（photo-bugfix-p1）：`update_adjustment` 打到 filter 对象
 #[test]
 fn update_effect_on_wrong_object_type_points_to_the_right_tool() {
     let registry = registry();
@@ -409,7 +403,6 @@ fn update_effect_on_wrong_object_type_points_to_the_right_tool() {
     );
 }
 
-/// Y-06/G-09 schema 文案（photo-bugfix-p1）：恒等值与 hsl ranges、
 #[test]
 fn effect_schema_states_identity_values_and_ranges() {
     let registry = registry();
@@ -448,7 +441,6 @@ fn effect_schema_states_identity_values_and_ranges() {
     );
 }
 
-/// G-03 bypass（photo-bugfix-p1）：`update_object` 能开关 enabled，
 #[test]
 fn update_object_toggles_enabled_and_echoes_it() {
     let registry = registry();

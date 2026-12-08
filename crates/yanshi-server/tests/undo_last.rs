@@ -1,4 +1,3 @@
-//! **撤销粒度：`undo_last`** ✓（目标 ⑦ ✓）—— "撤销我刚画的那一笔" ✓。
 
 mod common;
 use common::temp_dir;
@@ -49,7 +48,6 @@ fn shape(workspace: &mut Workspace, object_id: &str, y: f64, color: serde_json::
     assert_eq!(made["ok"], json!(true), "画形状应当成功：{made}");
 }
 
-/// **`undo_last` 撤掉的恰好是最后一笔** ✓ —— 与"只画前两笔"的画面**逐字节相同** ✓。
 #[test]
 fn undo_last_removes_exactly_the_last_gesture() {
     let root = temp_dir("last");
@@ -107,7 +105,6 @@ fn undo_last_removes_exactly_the_last_gesture() {
     );
 }
 
-/// **可以一次撤多笔** ✓；**撤到没有了再说一次 ⇒ 明确报"没有可撤的"** ✗（不静默成功 ✓）。
 #[test]
 fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
     let root = temp_dir("several");
@@ -185,7 +182,6 @@ fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
     assert!(message.contains("没有可撤销"), "要说清没有可撤的：{again}");
 }
 
-/// **重做：把最近撤掉的那一笔恢复回来** ✓（`redo_last` ✓ —— 设计的 `revert(revert(x)) ≡ reapply(x)` ✓）。
 #[test]
 fn redo_last_brings_back_exactly_one_gesture() {
     let root = temp_dir("redo");
@@ -287,7 +283,6 @@ fn redo_last_brings_back_exactly_one_gesture() {
     );
 }
 
-/// **蒙版涂抹也算"一笔"** ✓ —— 实测逼出来的回归（网页里"撤销"按钮撤错了对象 ✓）。
 #[test]
 fn undo_last_reverts_the_mask_stroke_itself() {
     let root = temp_dir("mask_stroke");
@@ -387,7 +382,6 @@ fn undo_last_reverts_the_mask_stroke_itself() {
     );
 }
 
-/// 直接取原始 RGBA（蒙版/撤销的像素判据不需要落盘 ✓）。
 fn render_raw(workspace: &mut Workspace) -> Vec<u8> {
     workspace
         .render_region_raw("doc_u", yanshi_core::Bbox::new(0.0, 0.0, 200.0, 120.0))

@@ -1,11 +1,9 @@
-//! **SVG 复测三问题修复的端到端判据**（2026-10-21 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::{json, Value};
 use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录／文件** ✓（第 820 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -48,7 +46,6 @@ fn temp_path(name: &str, ext: &str) -> std::path::PathBuf {
     path
 }
 
-/// sRGB 字节色在 linear 空间按 alpha 混到另一个 sRGB 字节色上、再编码回字节
 fn mix_bytes(fg: [u8; 3], bg: [u8; 3], alpha: f64) -> [i32; 3] {
     let mut out = [0i32; 3];
     for ch in 0..3 {
@@ -72,7 +69,6 @@ fn assert_rgb_near(actual: [u8; 3], expected: [i32; 3], tol: i32, what: &str) {
     }
 }
 
-/// docE 同款笔：size 40 / hardness 1 / opacity 0.5 / spacing 0.25 / (200,40,40) 直线。
 fn draw_e_stroke(workspace: &mut Workspace, doc: &str) {
     let drawn = call(
         workspace,
@@ -123,7 +119,6 @@ fn export_svg_text(
     (exported, text)
 }
 
-/// 按出现顺序抽出所有 `<path …>` 标签（笔触层与形状 path 都在内 ✓）。
 fn path_tags(svg: &str) -> Vec<String> {
     let mut tags = Vec::new();
     let mut rest = svg;
@@ -159,7 +154,6 @@ fn tag_fill(tag: &str) -> Option<[u8; 3]> {
     ])
 }
 
-/// **Q3**：opacity 只许算一次 —— PNG 中心像素必须是单算的平台色。
 #[test]
 fn stroke_opacity_is_applied_once_not_twice() {
     let mut workspace = workspace();
@@ -173,7 +167,6 @@ fn stroke_opacity_is_applied_once_not_twice() {
     assert_rgb_near(center, expected, 2, "Q3 中心像素");
 }
 
-/// **Q1**：压平必须累积 —— 顶层 emit 色是全叠层的合成色、不带 fill-opacity。
 #[test]
 fn flatten_opacity_flattens_stroke_tiers_cumulatively() {
     let mut workspace = workspace();
@@ -217,7 +210,6 @@ fn flatten_opacity_flattens_stroke_tiers_cumulatively() {
     );
 }
 
-/// **Q1**：backdrop 必须是笔触下方的真实内容，不是文档背景字段。
 #[test]
 fn flatten_opacity_uses_the_real_backdrop() {
     let mut workspace = workspace();
@@ -245,7 +237,6 @@ fn flatten_opacity_uses_the_real_backdrop() {
     );
 }
 
-/// **Q1**：异质 backdrop（笔横跨黑/白）不许单色压平 ⇒ 回退位图并计数。
 #[test]
 fn flatten_opacity_heterogeneous_backdrop_falls_back_to_raster() {
     let mut workspace = workspace();
@@ -274,7 +265,6 @@ fn flatten_opacity_heterogeneous_backdrop_falls_back_to_raster() {
     assert!(svg.contains("<image"), "回退段应以位图出现：{svg:.200}");
 }
 
-/// **Q1**：形状压平不回归 —— 半透明黑矩形 over 白 ⇒ 压平色逐通道对齐、无 fill-opacity。
 #[test]
 fn flatten_opacity_shape_stays_exact() {
     let mut workspace = workspace();

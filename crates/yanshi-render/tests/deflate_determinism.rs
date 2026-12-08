@@ -1,4 +1,3 @@
-//! **确定性判据**：同一份输入 ⇒ 同一串字节 ✓，任何时候、任何平台 ✓。
 
 use std::io::Write;
 
@@ -6,7 +5,6 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use yanshi_render::png::{zlib_compress, zlib_compress_best};
 
-/// 探针（**不属于判据** ✓）：本轮跨目标比对用的同一份绘图型数据 ✓。
 fn painting(width: u32, height: u32) -> Vec<u8> {
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
@@ -35,7 +33,6 @@ fn noise(size: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-/// 固定语料 ✓：空 ✓、短 ✓、长重复 ✓、全字节表 ✓、绘图型像素 ✓、不可压噪声 ✓。
 fn canonical_corpus() -> Vec<Vec<u8>> {
     vec![
         Vec::new(),
@@ -47,7 +44,6 @@ fn canonical_corpus() -> Vec<Vec<u8>> {
     ]
 }
 
-/// 每次调用都**新建**一个编码器 ✓（`zlib_compress` 内部就是这么做的 ✓）。
 fn encode_with_a_fresh_encoder(raw: &[u8], level: u32) -> Vec<u8> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(level));
     encoder.write_all(raw).expect("写入内存缓冲不会失败");
@@ -92,7 +88,6 @@ fn freshly_constructed_compressors_agree_and_the_reserve_does_not_matter() {
     }
 }
 
-/// **黄金摘要** ✓：固定语料的输出序列（带长度前缀 ✓，避免边界歧义 ✓）的 sha256 ✓。
 #[test]
 fn the_golden_digest_pins_the_backend_bytes() {
     let mut all = Vec::new();

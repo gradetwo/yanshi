@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// 一个已解析的 path 形状对象（工具层寻址结果）。
 pub(super) struct LoadedPath {
     /// 对象 id。
     pub(super) object_id: String,
@@ -16,7 +15,6 @@ pub(super) struct LoadedPath {
     pub(super) fill_rule: yanshi_render::path::FillRule,
 }
 
-/// 按 `object_id` 寻址一个 path 形状对象（与 `create_mask` 的 object_id
 pub(super) fn load_path_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<LoadedPath> {
     let state = document_state(ctx)?;
     let Some(object) = state.objects.get(object_id) else {
@@ -45,7 +43,6 @@ pub(super) fn load_path_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Re
     }
 }
 
-/// `[x, y]` 参数点（有限数）；`label` 进错误信息（如「to」）。
 fn pathdata_point(args: &Value, key: &str) -> Result<(f64, f64)> {
     let invalid = |message: String| {
         crate::tools::err_detail!(InvalidArgument, message)
@@ -65,7 +62,6 @@ fn pathdata_point(args: &Value, key: &str) -> Result<(f64, f64)> {
     Ok((x, y))
 }
 
-/// 非负整数下标参数（`subpath` / `node` / `segment`）。
 fn pathdata_index(args: &Value, key: &str) -> Result<usize> {
     args.get(key)
         .and_then(Value::as_u64)
@@ -75,7 +71,6 @@ fn pathdata_index(args: &Value, key: &str) -> Result<usize> {
         })
 }
 
-/// path 形状的完整读回（`get_path`，只读）。
 pub(super) fn read_get_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let loaded = load_path_object(ctx, &object_id)?;
@@ -105,7 +100,6 @@ pub(super) fn read_get_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     }))
 }
 
-/// 节点级编辑（`edit_path`，写）：四个算子共用一条路——改内存里的
 pub(super) fn write_edit_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let op = require_str(args, "op")?;

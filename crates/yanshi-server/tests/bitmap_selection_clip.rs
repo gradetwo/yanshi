@@ -1,4 +1,3 @@
-//! **位图选区（`create_mask{kind:bitmap}` → `create_selection{from_mask}`）必须能裁剪**。
 
 mod common;
 use common::call_ctx as call;
@@ -16,7 +15,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-/// 64×64 的蒙版位图：**左半不透明**（alpha 255）、**右半全透明**（alpha 0）。
 fn mask_bytes() -> Vec<u8> {
     let mut bytes = vec![0u8; 64 * 64 * 4];
     for y in 0..64 {

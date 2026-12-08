@@ -1,4 +1,3 @@
-//! **★★★ 增量帧必须与"从零整幅重渲"**逐字节一致**✗ ★★★**（**第 249 轮 ✓）
 
 use serde_json::{json, Value};
 use yanshi_timelapse::Timeline;
@@ -7,7 +6,6 @@ fn blob_hash(bytes: &[u8]) -> String {
     yanshi_core::BlobHash::from_bytes(bytes).as_str().to_owned()
 }
 
-/// **一块纯色 RGBA ✗**（**∴ 够用来验位置 ✗ 不需要图案 ✓）★
 fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
     let mut out = Vec::with_capacity((w as usize) * (h as usize) * 4);
     for _ in 0..(w as usize) * (h as usize) {
@@ -135,7 +133,6 @@ fn incremental_frames_match_a_full_render_byte_for_byte() {
     }
 }
 
-/// **判据**：`frame_rgb_scaled` 必须真的产出一帧（不能全零），且与「整幅缩小」逐字节相同。
 #[test]
 fn scaled_frame_is_never_empty() {
     let (dw, dh) = (64u32, 64u32);
@@ -179,7 +176,6 @@ fn scaled_frame_is_never_empty() {
     assert_eq!(scaled, full, "增量缩小必须与整幅缩小逐字节相同");
 }
 
-/// **新增一个小矩形 ⇒ 这一帧的脏区必须远小于整幅**（第 580 轮，实测驱动）。
 #[test]
 fn a_new_small_object_does_not_dirty_the_whole_canvas() {
     let (dw, dh) = (256u32, 256u32);
@@ -223,7 +219,6 @@ fn a_new_small_object_does_not_dirty_the_whole_canvas() {
     );
 }
 
-/// **只建过文档/图层 ⇒ 那一帧必须是背景色，且不算"整幅渲染"**（第 620 轮）。
 #[test]
 fn blank_frames_are_background_not_full_renders() {
     let (dw, dh) = (64u32, 64u32);
@@ -264,7 +259,6 @@ fn blank_frames_are_background_not_full_renders() {
     assert_eq!(dirty_renders, 0, "空白帧也不该产生脏区渲染");
 }
 
-/// **没有任何变化的帧必须复用上一帧，不许整幅重渲**（第 624 轮）。
 #[test]
 fn a_frame_with_no_changes_reuses_the_last_one() {
     let (dw, dh) = (64u32, 64u32);
@@ -308,7 +302,6 @@ fn a_frame_with_no_changes_reuses_the_last_one() {
     );
 }
 
-/// **擦除之后不许留残影**（第 712 轮；外部审计 R-05）
 #[test]
 fn hiding_a_layer_clears_its_pixels_instead_of_leaving_a_ghost() {
     let (dw, dh) = (64u32, 64u32);

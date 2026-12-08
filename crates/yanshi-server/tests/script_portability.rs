@@ -1,4 +1,3 @@
-//! 脚本可移植性守卫。
 
 use std::path::{Path, PathBuf};
 
@@ -23,7 +22,6 @@ fn scripts() -> Vec<PathBuf> {
     files
 }
 
-/// 提取 `$VAR` / `${VAR}` 中的变量引用及其在行内的结束位置。
 fn variable_references(line: &str) -> Vec<(String, usize)> {
     let bytes: Vec<char> = line.chars().collect();
     let mut found = Vec::new();
@@ -93,7 +91,6 @@ fn dollar_variables_never_touch_non_ascii_text() {
     );
 }
 
-/// **`scripts/*.sh` 与 `Makefile` 不许用 bash 4+ 独有特性**（第 1018 轮新加）
 #[test]
 fn scripts_avoid_bash4_only_features() {
     let forbidden: &[(&str, &str)] = &[

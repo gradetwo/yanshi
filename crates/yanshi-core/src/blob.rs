@@ -478,12 +478,10 @@ impl FsBlobStore {
     }
 }
 
-/// **判断一个 fsync 错误是否属于"文件系统不支持"** ✓（真实用户报的第 2 条 ✓）。
 fn is_unsupported_sync(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::Unsupported || error.raw_os_error() == Some(95)
 }
 
-/// 尽力同步 ✓：`Ok(true)` = 同步成功 ✓；`Ok(false)` = **文件系统不支持 ⇒ 降级** ✓；
 fn sync_or_degrade(file: &fs::File) -> std::io::Result<bool> {
     match file.sync_all() {
         Ok(()) => Ok(true),
@@ -600,7 +598,6 @@ impl BlobStore for FsBlobStore {
     }
 }
 
-/// **`FsBlobStore` 的固有实现** ✓（第 1402 轮 ✓）：**Rust 不允许在 `impl Trait for Type`
 impl FsBlobStore {
     /// **`put` 与 `put_cache` 的共同实现** ✓：`sync` 决定是否调 `sync_or_degrade` ✓。
     fn put_inner(&self, bytes: &[u8], sync: bool) -> Result<BlobHash> {

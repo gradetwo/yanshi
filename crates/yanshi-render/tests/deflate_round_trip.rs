@@ -1,4 +1,3 @@
-//! **往返判据（新编码 → 新解码）**：压出来的每一个字节都必须**逐字节**解回原样 ✓。
 
 use yanshi_render::png::{zlib_compress, zlib_compress_best, zlib_decompress};
 
@@ -12,14 +11,12 @@ fn noise(size: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-/// 半压缩：前半噪声（走 stored 或长距离码 ✓）、后半大片平色 ✓。
 fn half_and_half(size: usize) -> Vec<u8> {
     let mut out = noise(size / 2, 0x0BAD_F00D);
     out.resize(size, 200u8);
     out
 }
 
-/// 语料的**长度边界** ✓：0 ✓、LZ 最小匹配 3 的两侧 ✓、最长匹配 258 的两侧 ✓、
 const LENGTHS: [usize; 16] = [
     0, 1, 2, 3, 4, 257, 258, 259, 4096, 32_767, 32_768, 65_534, 65_535, 65_536, 65_537, 200_000,
 ];
@@ -60,7 +57,6 @@ fn every_shape_round_trips_byte_for_byte() {
     }
 }
 
-/// **坏流必须回 `None`** ✓：截断 ✓、adler32 被改 ✓、zlib 头被改 ✓ —— 三条都不得"猜出半个结果" ✗。
 #[test]
 fn corrupted_streams_are_refused_instead_of_decoded_partially() {
     let raw = half_and_half(20_000);

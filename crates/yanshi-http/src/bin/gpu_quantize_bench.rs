@@ -16,7 +16,6 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// **★ 进程 CPU 时间（秒）★**：`getrusage(RUSAGE_SELF)` 的 utime+stime ✓
 #[cfg(unix)]
 fn proc_cpu_seconds() -> Option<f64> {
     unsafe {
@@ -32,7 +31,6 @@ fn proc_cpu_seconds() -> Option<f64> {
     }
 }
 
-/// 非 Unix（Windows ✓）：**这个平台量不了进程 CPU 时间** ✓ ⇒ 返回 `None` ✓，由调用方如实说明 ✓。
 #[cfg(not(unix))]
 fn proc_cpu_seconds() -> Option<f64> {
     None

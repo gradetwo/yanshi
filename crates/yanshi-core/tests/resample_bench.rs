@@ -1,4 +1,3 @@
-//! **★ `resample_rgba` 的微基准 ✗ ★**（**第 525 轮 ✓）
 
 use std::time::Instant;
 use yanshi_core::resample::{resample_rgba, ResampleFilter};
@@ -15,7 +14,6 @@ fn pattern(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// **∴ ② 只算坐标 ✗**（**不读源、不写输出 ✓）★
 fn coords_only(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> u64 {
     let mut acc = 0u64;
     for y in 0..dst_h {
@@ -34,7 +32,6 @@ fn coords_only(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> u64 {
     acc
 }
 
-/// **∴ ③ 只采样 ＋ 写 ✗**（**坐标预先算好 ✓）★
 fn sample_only(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> u64 {
     let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
     for y in 0..dst_h {

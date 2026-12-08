@@ -1,4 +1,3 @@
-//! **P2-6**：`smart_*` 前置图层校验（fail-fast）+ 内层预览缺省关。
 
 mod common;
 use common::temp_dir;
@@ -24,7 +23,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 落盘工作区 + 资产目录指向**仓库里的 `assets/`** ✓ —— 接线测试要真的落笔 ⇒
 fn workspace_with_assets(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -40,7 +38,6 @@ fn workspace_with_assets(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-/// **fail-fast 断言** ✓：不存在的图层 ⇒ `reference_not_found`，且错误里列出现有图层 ✓。
 fn assert_missing_layer_rejected(tool: &str, args: serde_json::Value) {
     let mut workspace = workspace();
     let mut ctx = context(&mut workspace);
@@ -172,7 +169,6 @@ fn smart_select_rejects_missing_layer_before_flooding() {
     );
 }
 
-/// **内层预览缺省关** ✓：缺省调 `smart_fill` ⇒ 不产生任何一次预览阶段记数 ✓；
 #[test]
 fn smart_fill_inner_strokes_skip_render_by_default() {
     let root = temp_dir("wiring");

@@ -29,7 +29,6 @@ fn bench<F: FnMut(&mut Buffer)>(label: &str, w: u32, h: u32, rounds: usize, mut 
     best
 }
 
-/// **∴ 这是**基准**⇒ **默认跳过** ✓**（**第 698 轮教训 ✓）★
 #[test]
 #[ignore = "基准：用 cargo test --release -- --ignored 显式运行"]
 fn filter_costs() {

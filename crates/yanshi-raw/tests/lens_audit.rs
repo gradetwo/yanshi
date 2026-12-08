@@ -1,10 +1,8 @@
-//! **第 1440 轮审计：第四包（镜头校正重放）＋第五包（高光档位）的静默降级** ✓
 use serde_json::json;
 use yanshi_raw::import::parse_raw_options;
 use yanshi_raw::lens::plan_from_applied_report;
 use yanshi_raw::{AppliedLensProfile, RawDevelopRecord};
 
-/// **① 显式写 `lens_correction:"off"` 又给 `lens_override` ⇒ 必须报错** ✓
 #[test]
 fn off_with_override_is_rejected_instead_of_secretly_correcting() {
     let err = parse_raw_options(Some(&json!({
@@ -41,7 +39,6 @@ fn off_with_override_is_rejected_instead_of_secretly_correcting() {
     );
 }
 
-/// 造一份「暗角记为 `file_opcode` 但 opcode 里没有可用参数、
 fn half_broken_profile() -> AppliedLensProfile {
     serde_json::from_value(json!({
         "source_db": "fixture",
@@ -60,7 +57,6 @@ fn half_broken_profile() -> AppliedLensProfile {
     .expect("profile 形状应与 serde 一致")
 }
 
-/// **② 部分重建失败必须点名丢了哪一项** ✓
 #[test]
 fn partially_rebuildable_plan_names_the_item_it_lost() {
     let profile = half_broken_profile();
@@ -124,7 +120,6 @@ fn partially_rebuildable_plan_names_the_item_it_lost() {
     assert!(plan3.is_some(), "还剩暗角 ⇒ plan 应当仍在");
 }
 
-/// 造一份 lens_match / applied_lens_profile 组合的记录（其余字段取合法值）。
 fn record_with(lens_match: Option<&str>, with_profile: bool) -> RawDevelopRecord {
     let profile = if with_profile {
         serde_json::to_value(half_broken_profile()).unwrap()
@@ -158,7 +153,6 @@ fn record_with(lens_match: Option<&str>, with_profile: bool) -> RawDevelopRecord
     .expect("记录形状应与 serde 一致")
 }
 
-/// **③ `lens_match` 声称施加过校正、却没有 profile ⇒ 必须点名矛盾** ✓
 #[test]
 fn record_claiming_correction_without_profile_is_flagged() {
     for label in ["matched", "manual"] {
@@ -190,7 +184,6 @@ fn record_claiming_correction_without_profile_is_flagged() {
     );
 }
 
-/// **④ 出处不许编造** ✓：有 profile 却缺 `lens_match` ⇒ 点名「record_unspecified」，
 #[test]
 fn missing_provenance_is_named_not_invented() {
     let gaps = record_with(None, true).replay_gaps();
@@ -211,7 +204,6 @@ fn missing_provenance_is_named_not_invented() {
     assert!(record_with(Some("matched"), true).replay_gaps().is_empty());
 }
 
-/// 合成 DNG 的字节（与 `render_hook.rs` 同法：8×8 常数 RGGB）。
 fn fixture_bytes() -> Vec<u8> {
     use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
     let dn = [541u16, 562, 548];
@@ -226,7 +218,6 @@ fn fixture_bytes() -> Vec<u8> {
     })
 }
 
-/// 取一份**真实记录**（展开期产出）再改镜头字段 ⇒ 记录形状永远跟 serde 同步，
 fn record_json(mutate: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
     let bytes = fixture_bytes();
     let base = yanshi_render::develop_raw_source(&bytes, &yanshi_raw::DevelopOptions::default())
@@ -236,7 +227,6 @@ fn record_json(mutate: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value
     value
 }
 
-/// **⑤ 「声称校正却无参数」必须出现在取图警告里** ✓
 #[test]
 fn replay_warning_reaches_the_render_side_when_profile_is_missing() {
     let bytes = fixture_bytes();
@@ -255,7 +245,6 @@ fn replay_warning_reaches_the_render_side_when_profile_is_missing() {
     );
 }
 
-/// **⑥ 部分丢失的那一项要被点名到警告里** ✓
 #[test]
 fn partially_dropped_lens_item_is_named_in_the_replay_warnings() {
     let bytes = fixture_bytes();
@@ -279,7 +268,6 @@ fn partially_dropped_lens_item_is_named_in_the_replay_warnings() {
     );
 }
 
-/// **⑦ 缺出处时回写记录的标签是 `record_unspecified`，不是编造的 `matched`** ✓
 #[test]
 fn replay_records_unknown_provenance_instead_of_inventing_matched() {
     let bytes = fixture_bytes();
@@ -302,7 +290,6 @@ fn replay_records_unknown_provenance_instead_of_inventing_matched() {
     );
 }
 
-/// **⑧ 无记录时的警告要说清用了哪一档高光** ✓（缺省是 `floor`，而导入契约是 `chroma`）
 #[test]
 fn missing_record_warning_names_the_highlight_mode() {
     let bytes = fixture_bytes();

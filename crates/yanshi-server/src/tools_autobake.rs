@@ -6,20 +6,15 @@ use yanshi_core::bake::{bake_target_layer, compute_bake_horizon, is_bake_content
 use yanshi_core::fold::compute_suppressed;
 use yanshi_core::AtomKind;
 
-/// 硬阈值：每层未 bake 内容原子数达到即触发自动 bake（标定锁定 2026-10-30）。
 pub(crate) const AUTO_BAKE_HARD_THRESHOLD: u64 = 2048;
-/// 软线：硬阈值的 70%（2048 × 70% = 1433.6，向下取整）。
 pub(crate) const AUTO_BAKE_SOFT_LINE: u64 = 1433;
-/// 全局开关环境变量：`1`／`true` 为开，缺省关（每次评估现读）。
 pub(crate) const AUTO_BAKE_GLOBAL_ENV: &str = "YANSHI_AUTO_BAKE_ENABLED";
 
-/// 层元数据键：层开关与三项预授权（走 update_layer SetProperty，见 LAYER_PATCH_KEYS）。
 pub(crate) const META_AUTO_BAKE: &str = "auto_bake";
 pub(crate) const META_ALLOW_AUTO_RASTERIZE: &str = "allow_auto_rasterize_editable";
 pub(crate) const META_ALLOW_AUTO_CLIP: &str = "allow_auto_clip_off_canvas";
 pub(crate) const META_ALLOW_AUTO_FLATTEN: &str = "allow_auto_flatten_mask";
 
-/// 永不触发评估的工具（设计 §9 决定 8 的排除表＋update_layer：SetProperty 是内容类
 const NEVER_EVAL_TOOLS: [&str; 17] = [
     "bake_layer",
     "recover_baked_blobs",
@@ -40,7 +35,6 @@ const NEVER_EVAL_TOOLS: [&str; 17] = [
     "update_layer",
 ];
 
-/// 全局开关（每次评估现读环境变量，不缓存——开关翻转对下一次调用立即生效）。
 pub(crate) fn auto_bake_global_enabled() -> bool {
     matches!(
         std::env::var(AUTO_BAKE_GLOBAL_ENV).as_deref(),
@@ -48,7 +42,6 @@ pub(crate) fn auto_bake_global_enabled() -> bool {
     )
 }
 
-/// 层元数据里的布尔值（非布尔一律当作未设置：fold 侧非布尔保持旧值，工具层在
 fn layer_metadata_bool(
     state: &yanshi_core::DocumentState,
     layer_id: &str,
@@ -61,7 +54,6 @@ fn layer_metadata_bool(
         .and_then(Value::as_bool)
 }
 
-/// 层开关解析：层显式值优先，否则读全局；返回（是否启用，来源）。
 fn effective_enabled(state: &yanshi_core::DocumentState, layer_id: &str) -> (bool, &'static str) {
     match layer_metadata_bool(state, layer_id, META_AUTO_BAKE) {
         Some(value) => (value, "layer"),
@@ -69,7 +61,6 @@ fn effective_enabled(state: &yanshi_core::DocumentState, layer_id: &str) -> (boo
     }
 }
 
-/// 层预授权三项（缺省均为 false；文档级预授权与文档开关一并暂缓）。
 fn layer_preauth(state: &yanshi_core::DocumentState, layer_id: &str) -> (bool, bool, bool) {
     (
         layer_metadata_bool(state, layer_id, META_ALLOW_AUTO_RASTERIZE).unwrap_or(false),
@@ -78,7 +69,6 @@ fn layer_preauth(state: &yanshi_core::DocumentState, layer_id: &str) -> (bool, b
     )
 }
 
-/// 每层未 bake 内容原子数（与手动 bake 的水位口径一致：有效 Bake 的 max up_to_seq
 fn unbaked_counts(document: &crate::document::Document) -> std::collections::BTreeMap<String, u64> {
     let atoms = document.log().atoms();
     let suppressed = compute_suppressed(atoms);
@@ -110,7 +100,6 @@ fn unbaked_counts(document: &crate::document::Document) -> std::collections::BTr
     counts
 }
 
-/// 某层的最新有效 Bake（用于 get_bake_status 的 last_bake 与 revert 拦截的注脚）。
 fn last_bake_for_layer(
     atoms: &[yanshi_core::Atom],
     layer_id: &str,
@@ -149,7 +138,6 @@ fn last_bake_for_layer(
     found
 }
 
-/// 评估用每层一行（开关／计数／软线已发／受阻；只留评估读的字段，多余字段会触 dead_code）。
 struct LayerEvalRow {
     layer_id: String,
     unbaked: u64,
@@ -158,7 +146,6 @@ struct LayerEvalRow {
     blocked: bool,
 }
 
-/// 搭便车评估（registry.call 的钩子，见 tools.rs）。
 pub(crate) fn evaluate_auto_bake(
     ctx: &mut ToolContext<'_>,
     tool_name: &str,
@@ -264,7 +251,6 @@ pub(crate) fn evaluate_auto_bake(
     None
 }
 
-/// auto_bake 回执节的公共读数字段（每次出现都带，调用方不必再查一遍状态）。
 fn base_section_read(counts: &std::collections::BTreeMap<String, u64>) -> Value {
     let document_unbaked: u64 = counts.values().sum();
     json!({
@@ -276,7 +262,6 @@ fn base_section_read(counts: &std::collections::BTreeMap<String, u64>) -> Value 
     })
 }
 
-/// 对选中层做一次自动 bake：门禁失败 → 跳过（原因不变不重复报，返回 None）；
 fn bake_selected_layer(
     ctx: &mut ToolContext<'_>,
     layer_id: &str,
@@ -456,7 +441,6 @@ fn bake_selected_layer(
     }
 }
 
-/// 手动 bake 成功后清除该层的受阻态（设计 §9 决定 10：手动 bake 证明该层可 bake）。
 pub(crate) fn clear_auto_bake_blocked_for_layer(ctx: &mut ToolContext<'_>, layer_id: &str) {
     if let Ok(document) = ctx.workspace.document_mut(&ctx.doc_id) {
         if let Some(entry) = document.auto_bake_runtime_mut().layers.get_mut(layer_id) {
@@ -466,7 +450,6 @@ pub(crate) fn clear_auto_bake_blocked_for_layer(ctx: &mut ToolContext<'_>, layer
     }
 }
 
-/// recover 成功后清除全部存活层的受阻态（设计 §9 决定 10；清除后下次内容调用
 pub(crate) fn clear_auto_bake_blocked_all(ctx: &mut ToolContext<'_>) {
     if let Ok(document) = ctx.workspace.document_mut(&ctx.doc_id) {
         let alive: Vec<String> = document
@@ -486,12 +469,10 @@ pub(crate) fn clear_auto_bake_blocked_all(ctx: &mut ToolContext<'_>) {
     }
 }
 
-/// update_layer 改了 auto_bake 系设置后清除该层的受阻态与跳过原因
 pub(crate) fn clear_auto_bake_state_for_settings_change(ctx: &mut ToolContext<'_>, layer_id: &str) {
     clear_auto_bake_blocked_for_layer(ctx, layer_id);
 }
 
-/// revert 拦截注脚（设计 §9 决定 12）：目标是被有效 Bake 剪枝的内容类原子时，
 pub(crate) fn bake_fold_note_for_revert(
     ctx: &mut ToolContext<'_>,
     target_atom_id: &str,
@@ -520,7 +501,6 @@ pub(crate) fn bake_fold_note_for_revert(
     ))
 }
 
-/// get_bake_status 工具（只读，Core）：查自动 bake 的开关、水位与每层状态。
 pub(super) fn read_get_bake_status(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_filter = optional_str(args, "layer_id");
     let document = crate::tools::open_doc(ctx)?;

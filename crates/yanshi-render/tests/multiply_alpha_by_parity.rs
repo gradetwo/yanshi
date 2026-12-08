@@ -1,6 +1,5 @@
 use yanshi_render::buffer::Buffer;
 
-/// **∴ 一个布局用例 ✗**：**(dst 原点, mask 原点, dst 尺寸, mask 尺寸)** ✓
 type Case = ((i64, i64), (i64, i64), (u32, u32), (u32, u32));
 
 fn fill(buf: &mut Buffer, seed: u32) {
@@ -13,7 +12,6 @@ fn fill(buf: &mut Buffer, seed: u32) {
     }
 }
 
-/// **∴ 朴素参考实现 ✗**（**照抄原逻辑 ✓）★
 fn multiply_alpha_by_naive(dst: &mut Buffer, mask: &Buffer) {
     let (w, h) = (dst.width(), dst.height());
     for y in 0..h {

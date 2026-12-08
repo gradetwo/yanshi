@@ -1,4 +1,3 @@
-//! **`new_document`** ✓ —— 一键拿到**空白画布** ✓（真实用户 §六-4 ✓）。
 
 mod common;
 use common::temp_dir;
@@ -6,14 +5,12 @@ use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_new", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 4_000)
 }
 
-/// **新建 ⇒ 干净、尺寸正确的画布** ✓；**同 id 再建 ⇒ 覆盖** ✓（这正是自动化需要的语义 ✓）。
 #[test]
 fn a_new_document_is_blank_and_recreating_replaces_it() {
     let mut workspace = workspace();
@@ -120,7 +117,6 @@ fn a_new_document_is_blank_and_recreating_replaces_it() {
     );
 }
 
-/// **"已存在"包括"磁盘上有、此刻没打开"** ✓ —— 工具自己的存在判据 ✓（真实缺陷 ✓ 2026-10-06 ✓）。
 #[test]
 fn an_on_disk_document_is_opened_and_never_resized() {
     let root = temp_dir("disk");
@@ -213,7 +209,6 @@ fn an_on_disk_document_is_opened_and_never_resized() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **缺尺寸时的报错要能照做** ✓（本轮刚给"不存在"加过可用值 ✓，同一个道理 ✓）。
 #[test]
 fn missing_dimensions_are_refused_with_an_example() {
     let mut workspace = workspace();
@@ -239,7 +234,6 @@ fn missing_dimensions_are_refused_with_an_example() {
     }
 }
 
-/// **第 4 轮第 5 期：`new_document` 回执带 root 标识**（水墨第 2 项）。
 #[test]
 fn root_id_distinguishes_two_roots_and_never_leaks_the_path() {
     let root_a = temp_dir("root-a");
@@ -359,7 +353,6 @@ fn root_id_distinguishes_two_roots_and_never_leaks_the_path() {
     drop(cleanup_b);
 }
 
-/// **内存工作区没有 root**：标识固定为 `in_memory`，新建与打开一致，不伪装成一个路径哈希。
 #[test]
 fn in_memory_workspace_reports_in_memory_root_id() {
     let mut workspace = workspace();
@@ -383,7 +376,6 @@ fn in_memory_workspace_reports_in_memory_root_id() {
     assert_eq!(opened["root_id"], json!("in_memory"), "{opened}");
 }
 
-/// **`doc_id` 就是目录名 ⇒ 必须过同一份白名单（路径穿越）**。
 #[test]
 fn new_document_rejects_doc_ids_that_escape_the_workspace() {
     let mut workspace = workspace();

@@ -1,4 +1,3 @@
-//! **`create_mask` 错字段名必须当场报错，而不是 `ok=true` 配一个不是调用方要的蒙版**
 
 mod common;
 use common::call_ctx as call;
@@ -57,7 +56,6 @@ fn pixel(data: &[u8], x: usize, y: usize) -> [u8; 4] {
     ]
 }
 
-/// 横贯深色笔触 + 左半蒙版的场景（沿用 mask_paint.rs 的搭法）。
 fn fresh_with_stroke_and_mask(shape: Value) -> (Workspace, Value) {
     let mut workspace = fresh_doc();
     let mut ctx = context(&mut workspace);
@@ -242,7 +240,6 @@ fn already_visible_failures_stay_visible() {
     );
 }
 
-/// 渲染层读 bbox 的口径是「对象四元齐全才用它，否则回退顶层」
 #[test]
 fn incomplete_bbox_object_falls_back_to_flat_fields_like_the_renderer() {
     let (mut workspace, _) = fresh_with_stroke_and_mask(json!({

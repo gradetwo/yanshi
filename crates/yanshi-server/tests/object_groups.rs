@@ -1,4 +1,3 @@
-//! 对象组（设计 9：`create_group` / `add_to_group` / `remove_from_group` / `set_group_transform`）。
 
 mod common;
 use common::{registry, workspace};
@@ -35,7 +34,6 @@ fn bbox_of(workspace: &mut Workspace, registry: &ToolRegistry, object_id: &str) 
         .unwrap_or_else(|| panic!("对象 {object_id} 应有包围盒：{listed}"))
 }
 
-/// **组成员一起移动** ✓ —— 这是组唯一不可替代的性质 ✓（也是本片交付的东西 ✓）。
 #[test]
 fn group_members_move_together() {
     let mut workspace = workspace();
@@ -142,7 +140,6 @@ fn group_members_move_together() {
     );
 }
 
-/// **本片的边界必须显式报错** ✓ —— 静默接受一个不会生效的姿势比不支持更糟 ✓。
 #[test]
 fn the_slice_boundaries_are_reported_instead_of_ignored() {
     let mut workspace = workspace();

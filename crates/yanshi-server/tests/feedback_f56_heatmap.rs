@@ -1,4 +1,3 @@
-//! **区域作画量热力图 `stroke_heatmap`**（反馈报告 §5.6；分诊：无热力图工具，
 
 mod common;
 use common::{registry};
@@ -284,7 +283,6 @@ fn analyze_region_receipt_is_untouched() {
     );
 }
 
-/// **跑完即删临时目录**（第 817 轮；`/tmp` 是 1.9 GB tmpfs，夹具留着会写满）。
 fn brush_workspace(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

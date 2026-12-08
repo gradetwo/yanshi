@@ -1,4 +1,3 @@
-//! **`smart_sample.brush` 必须真的能传进去**（第 720 轮；外部审计 S-02 第 ② 组）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;

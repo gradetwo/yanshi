@@ -1,4 +1,3 @@
-//! 文档与代码一致性：效果算子清单不得与内核常量静默分叉。
 
 use std::path::PathBuf;
 
@@ -17,7 +16,6 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("读取 {path:?} 失败：{error}"))
 }
 
-/// 每个调整/滤镜名字都要出现在两份 README 与设计实现说明里。
 #[test]
 fn every_effect_name_is_documented() {
     let docs = [
@@ -43,7 +41,6 @@ fn every_effect_name_is_documented() {
     );
 }
 
-/// 实现说明里的总数行必须与常量实际长度一致。
 #[test]
 fn documented_effect_counts_match_the_kernel() {
     let notes = read("docs/design/implementation-notes.md");
@@ -82,7 +79,6 @@ fn documented_effect_counts_match_the_kernel() {
     );
 }
 
-/// 两份 README 的算子清单应逐项对应：README 里出现的每个内核名字都要在中文版里也出现。
 #[test]
 fn readmes_agree_on_the_effect_inventory() {
     let english = read("README.md");
@@ -103,7 +99,6 @@ fn readmes_agree_on_the_effect_inventory() {
     );
 }
 
-/// 单效果成本预算：把「哪个效果变慢」变成**点名式**回归（而不是整档超预算后无从下手）。
 #[test]
 #[ignore = "性能预算：CI 用 --ignored 执行（单效果成本，512²）"]
 fn single_effect_cost_budget() {
@@ -170,7 +165,6 @@ fn single_effect_cost_budget() {
     }
 }
 
-/// 方框模糊的**半径伸缩**诊断（滑动窗口应呈 O(1)/像素，即耗时基本不随半径增长）。
 #[test]
 #[ignore = "性能：方框模糊半径伸缩（滑动窗口后应近似平坦）"]
 fn box_blur_cost_is_flat_in_radius() {
@@ -207,7 +201,6 @@ fn box_blur_cost_is_flat_in_radius() {
     );
 }
 
-/// 显示编码查找表的收益（**同批次对照**，避免本机计时噪声）。
 #[test]
 #[ignore = "性能：显示编码查找表收益（同批次对照）"]
 fn srgb_encode_lut_is_faster_than_powf() {

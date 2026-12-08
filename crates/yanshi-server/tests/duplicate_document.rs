@@ -1,4 +1,3 @@
-//! 「另存为副本」：新 id 的文档必须与源文档**渲染逐字节一致**，且原文档保持可用。
 
 mod common;
 use common::{registry, workspace};

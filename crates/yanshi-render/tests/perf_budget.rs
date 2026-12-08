@@ -1,4 +1,3 @@
-//! 性能预算验收（设计文档 8.5 / 14.10），由 CI 的 `--ignored` 长跑作业执行。
 
 mod common;
 use common::{layer, base_object};
@@ -11,7 +10,6 @@ use yanshi_render::thumb::{render_thumbnail, ThumbKind};
 use yanshi_render::tile::{TileGrid, TileKey};
 use yanshi_render::Prng;
 
-/// 构造一个 1024×1024、`strokes` 笔笔触 + 若干形状的文档。
 fn benchmark_document(strokes: usize, with_blur: bool) -> DocumentState {
     let mut rng = Prng::new(2026);
     let mut state = DocumentState::empty();
@@ -96,7 +94,6 @@ fn bench(label: &str, iterations: u32, mut body: impl FnMut()) -> Duration {
     elapsed
 }
 
-/// 覆盖率裁剪回归（14.10 / Phase 2 首笔预算的基础）：
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（8.5 / 14.10）"]
 fn perf_tile_render_is_clipped_to_the_target_buffer() {
@@ -308,7 +305,6 @@ fn effects_object(id: &str, object_type: ObjectType, z: i64, data: serde_json::V
     }
 }
 
-/// 构造一份「Phase 3 全效果」文档：形状 + 笔迹 + 调色 + 滤镜 + 修图 + 液化 + 蒙版。
 fn effects_document(with_effects: bool) -> DocumentState {
     let mut state = DocumentState::empty();
     state.width = 1024;
@@ -501,7 +497,6 @@ fn perf_phase3_effects_on_a_large_canvas() {
     );
 }
 
-/// **诊断：512² 区域渲染 ~170ns/像素 到底花在哪** ✓（承接上一条诊断 ✓）。
 #[test]
 #[ignore = "诊断：把 512² 区域渲染的成本拆到每一段"]
 fn diagnose_quantise_cost() {
@@ -567,7 +562,6 @@ fn diagnose_quantise_cost() {
     );
 }
 
-/// **测量：4K 全幅渲染的"图层缓冲分配 vs 复用"**（`--release --ignored`）。
 #[test]
 #[ignore = "性能测量：4K 全幅的图层缓冲分配/复用（用 --release --ignored 跑）"]
 fn measure_layer_buffer_pool_on_4k_full_frame() {

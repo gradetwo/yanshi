@@ -1,4 +1,3 @@
-//! **`update_layer` 必须能改层级序号**（外部 `~/patch/bug_report.md` 的 BUG-20）。
 
 mod common;
 use common::call_ctx as call;
@@ -11,7 +10,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-/// `list_layers` 的图层 id 序列（自底向上）。
 fn order(ctx: &mut ToolContext<'_>) -> Vec<String> {
     let listed = call(ctx, "list_layers", &json!({}));
     listed

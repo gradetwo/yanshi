@@ -510,7 +510,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     Ok(())
 }
 
-/// **Presence 三件套的服务端校验（包 D）**：名单放行 + amount 范围 + 调整版 dehaze 不收 air。
 #[cfg(test)]
 mod presence_validation_tests {
     use super::super::EffectKind;

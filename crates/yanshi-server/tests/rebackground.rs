@@ -1,4 +1,3 @@
-//! **改已有文档底色 `rebackground`**（反馈报告 §4 单拆项）。
 
 mod common;
 use common::temp_dir;
@@ -25,7 +24,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 全幅渲染，取一个像素（RGBA8）。
 fn pixel(workspace: &mut Workspace, x: u32, y: u32) -> [u8; 4] {
     let (width, _height, pixels) = workspace
         .document_mut("doc_bg")
@@ -51,7 +49,6 @@ fn assert_close(actual: [u8; 4], expected: [u8; 4], what: &str) {
     }
 }
 
-/// **改底色后渲染像素确实变化** ✓ —— 中心与角落都变，且回执说清改前改后。
 #[test]
 fn rebackground_changes_rendered_pixels() {
     let root = temp_dir("pixels");
@@ -101,7 +98,6 @@ fn rebackground_changes_rendered_pixels() {
     );
 }
 
-/// **非法颜色明确报错、且什么都不改** ✓ —— 缺失/非对象/缺通道/非整数/越界全拒。
 #[test]
 fn rebackground_rejects_bad_color_without_changing_anything() {
     let root = temp_dir("badcolor");
@@ -136,7 +132,6 @@ fn rebackground_rejects_bad_color_without_changing_anything() {
     );
 }
 
-/// **冷重开后底色仍在** ✓ —— 全新工作区对象 + 全量日志重放，不是内存状态。
 #[test]
 fn rebackground_survives_cold_reopen() {
     let root = temp_dir("reopen");
@@ -183,7 +178,6 @@ fn rebackground_survives_cold_reopen() {
     );
 }
 
-/// **重放一致 + 撤销往返** ✓ —— 从头折叠日志得新底色；撤销回白、恢复回新色。
 #[test]
 fn rebackground_replays_and_reverts() {
     let root = temp_dir("replay");

@@ -1,4 +1,3 @@
-//! **`.yanshi` 工程包：浏览器能下载** ✓ —— 判据 (①) 服务端那一半 ✓。
 
 mod common;
 use common::temp_dir;
@@ -8,7 +7,6 @@ use yanshi_server::{
     archive, DocumentSettings, NewDocument, ToolContext, Workspace,
 };
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn file_workspace(root: &std::path::Path) -> Workspace {
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
         .expect("落盘工作区应当能建")
@@ -26,7 +24,6 @@ fn call(
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **判据 ①** ✓：`export_project` 给出的地址，取回来就是**同一个包**（逐字节 + 哈希 + 能解包）。
 #[test]
 fn the_returned_url_resolves_to_the_exact_package_bytes() {
     let root = temp_dir("download");
@@ -135,7 +132,6 @@ fn the_returned_url_resolves_to_the_exact_package_bytes() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **判据 ③ 的服务端一半** ✓：**用下载路径产出的字节**导入到一个全新工作区 ⇒ 成功。
 #[test]
 fn the_bytes_behind_the_url_import_into_a_fresh_workspace() {
     let root = temp_dir("download_import");

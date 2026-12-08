@@ -1,7 +1,5 @@
-//! **★★★ 判据：SHELL 的每个 URL 必须**真的存在** ✗ ★★★**（**第 746 轮 ✓）
 use std::path::{Path, PathBuf};
 
-/// **∴ 服务器路由（**不由 `web/` 提供 ✓）★**
 const SERVER_ROUTES: [&str; 3] = ["/health", "/", "/favicon.svg"];
 
 fn repo_root() -> PathBuf {
@@ -12,7 +10,6 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// **∴ 从 SHELL 数组里取真实条目 ✓（**跳过注释行 ✓）★**
 fn shell_entries(source: &str) -> Vec<(usize, String)> {
     let lines: Vec<&str> = source.lines().collect();
     let Some(start) = lines.iter().position(|l| l.contains("const SHELL = [")) else {

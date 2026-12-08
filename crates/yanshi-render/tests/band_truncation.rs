@@ -1,4 +1,3 @@
-//! **带截断（band truncation）复现**：蒙版羽化半径超过 `MAX_EFFECT_PADDING`（512；
 
 mod common;
 use common::{layer};
@@ -30,7 +29,6 @@ fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::
     }
 }
 
-/// 截断复现文档：底色满幅矩形 + 一层同尺寸强对比矩形，其蒙版是纵贯带界的椭圆。
 fn truncation_document(width: u32, height: u32, feather: f64) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_band_truncation".to_owned());
@@ -98,7 +96,6 @@ fn renderers(width: u32, height: u32) -> (Renderer, Renderer) {
     )
 }
 
-/// 串行与并行渲染的差异统计（字节级）：差异字节数、最大差、差异行范围。
 fn diff_stats(a: &[u8], b: &[u8], width: u32) -> (usize, i32, Option<(u32, u32)>) {
     let mut count = 0usize;
     let mut max_delta = 0i32;
@@ -171,25 +168,21 @@ fn assert_within_d1(tag: &str, width: u32, height: u32, feather: f64) {
     );
 }
 
-/// 主 case：700×1400，2 带，界 y=700；羽化 400（半径 200，声明 201 > 128）。
 #[test]
 fn feather_beyond_padding_matches_serial_within_d1() {
     assert_within_d1("700x1400", 700, 1400, 400.0);
 }
 
-/// 更宽画布：2000×1400，同形同羽化；界仍在 y=700。
 #[test]
 fn wider_canvas_feather_beyond_padding_matches_serial_within_d1() {
     assert_within_d1("2000x1400", 2000, 1400, 400.0);
 }
 
-/// 大半径应力：羽化 1000（半径 500，声明 501）——带外扩不设上限的凭据。
 #[test]
 fn huge_feather_matches_serial_within_d1() {
     assert_within_d1("700x1400-f1000", 700, 1400, 1000.0);
 }
 
-/// 超新上限应力：羽化 1200（半径 600，声明 601 > 512）——串行区域外扩仍被
 #[test]
 fn feather_beyond_new_padding_matches_serial_within_d1() {
     assert_within_d1("700x1400-f1200", 700, 1400, 1200.0);

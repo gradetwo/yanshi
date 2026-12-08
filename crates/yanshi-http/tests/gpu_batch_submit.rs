@@ -1,4 +1,3 @@
-//! **★ 批量提交 vs 逐块提交：把同步等待摊薄 ✗ ★**（第 284 轮 ✓；**用户第 594 轮 ✓）。
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};

@@ -1,18 +1,15 @@
-//! **`export_png`** ✓ —— 任意尺寸、**真的落盘** ✓（真实用户报的 §P2-6 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_png", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 4_000)
 }
 
-/// 造一个 800×600 的文档并画两个形状 ✓（**故意大于 512** ✓ —— 那是原症状的边界 ✓）。
 fn setup(workspace: &mut Workspace) {
     workspace
         .create_document(
@@ -38,7 +35,6 @@ fn temp_path(name: &str) -> std::path::PathBuf {
     path
 }
 
-/// **大于 512 也能导出，而且是一个真 PNG** ✓（用自己的解码器读回来 ✓）。
 #[test]
 fn exporting_a_large_canvas_writes_a_real_png() {
     let mut workspace = workspace();
@@ -77,7 +73,6 @@ fn exporting_a_large_canvas_writes_a_real_png() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// **能指定尺寸** ✓（`width`+`height` 与 `max_edge` 两条路 ✓）。
 #[test]
 fn the_export_size_can_be_asked_for() {
     let mut workspace = workspace();
@@ -122,7 +117,6 @@ fn the_export_size_can_be_asked_for() {
     let _ = std::fs::remove_file(&path2);
 }
 
-/// **错误要能教人改** ✓（宽高只给一个 ✓ / `max_edge` 与宽高同给 ✓ / 算法名不认识 ✓ / 路径写不进去 ✓）。
 #[test]
 fn bad_arguments_are_refused_with_a_reason() {
     let mut workspace = workspace();
@@ -168,7 +162,6 @@ fn bad_arguments_are_refused_with_a_reason() {
     }
 }
 
-/// **拒绝文案要打印当前生效导出目录的绝对路径** ✓（反馈报告 2 期 4）：
 #[test]
 fn export_rejection_names_the_effective_export_dir() {
     let mut workspace = workspace();
@@ -209,7 +202,6 @@ fn export_rejection_names_the_effective_export_dir() {
     );
 }
 
-/// **整幅导出要顺手刷新"打开即图片"缓存** ✓（真实用户工程包里那张**空 `render.png`** 的根因 ✓）。
 #[test]
 fn a_full_frame_export_refreshes_the_render_cache() {
     let root = std::env::temp_dir().join(format!("yanshi_cache_{}", std::process::id()));
@@ -286,7 +278,6 @@ fn a_full_frame_export_refreshes_the_render_cache() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **期 4 `lod`**：`export_png` 的回执必须**真的读 `lod`** ✓（不是只在 schema 里声明 ✓）。
 #[test]
 fn lod_is_read_and_reported() {
     let mut workspace = workspace();
@@ -354,7 +345,6 @@ fn lod_is_read_and_reported() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// **期 4 `lod`**：超出 0..=3 / 非整数 ⇒ `invalid_argument`（不静默钳制 ✓）。
 #[test]
 fn lod_rejects_out_of_range_and_fractional() {
     let mut workspace = workspace();
@@ -400,7 +390,6 @@ fn lod_rejects_out_of_range_and_fractional() {
     }
 }
 
-/// **期 4 `region`**：完全在画布外 ⇒ 现有 `invalid_argument` 文案（行为不变，只补判据 ✓）。
 #[test]
 fn region_fully_outside_is_refused() {
     let mut workspace = workspace();
@@ -432,7 +421,6 @@ fn region_fully_outside_is_refused() {
     );
 }
 
-/// **期 4 缓存**：同 `(region, lod, fingerprint)` 二次导出 ⇒ 命中 +1 且告警一致 ✓，
 #[test]
 fn lod_cache_hit_identity() {
     let mut workspace = workspace();
@@ -486,7 +474,6 @@ fn lod_cache_hit_identity() {
     assert!(stats_before.hits <= stats_first.hits, "首轮统计应当单调");
 }
 
-/// **期 4 像素等价（server 路）**：`lod: 1` 的导出 ≈ 全幅同倍率 bilinear 下采样，
 #[test]
 fn lod_pixel_equivalence_on_real_content() {
     use yanshi_core::resample::{resample_rgba, ResampleFilter};
@@ -536,7 +523,6 @@ fn lod_pixel_equivalence_on_real_content() {
     let _ = std::fs::remove_file(&lod_path);
 }
 
-/// **P-3（期 1）＋反馈 5 第 7 项**：`export_png` 回执必须用一句话说清预览水位 ✓
 #[test]
 fn export_png_receipt_names_preview_watermark_with_rendered_seq_alias() {
     let mut workspace = workspace();

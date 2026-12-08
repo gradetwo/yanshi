@@ -5,7 +5,6 @@ use yanshi_core::geometry::{
     apply_flat, flatten_transform, geometry_moves_content, is_identity_flat, translation_of_flat,
 };
 
-/// 新文档同款画布上限（`service.rs` 的 `new_document` 校验）：单边与总像素。
 const MAX_CANVAS_EDGE: u32 = 16_384;
 const MAX_CANVAS_PIXELS: u64 = 1 << 28;
 
@@ -35,7 +34,6 @@ fn number_param(args: &Value, key: &str) -> Result<f64> {
     finite(value, key)
 }
 
-/// 命名锚点换算（锚点 A 语义的调用方便利层，不污染引擎语义）。
 fn resolve_anchor(args: &Value, state: &DocumentState, default: [f64; 2]) -> Result<[f64; 2]> {
     let has_anchor = args.get("anchor").is_some();
     let has_name = args.get("anchor_name").is_some();
@@ -78,7 +76,6 @@ fn resolve_anchor(args: &Value, state: &DocumentState, default: [f64; 2]) -> Res
     Ok(default)
 }
 
-/// 该操作不接受锚点时，显式拒绝（不静默忽略）。
 fn reject_anchor(args: &Value, operation: &str) -> Result<()> {
     if args.get("anchor").is_some() || args.get("anchor_name").is_some() {
         return Err(invalid(format!(
@@ -105,7 +102,6 @@ fn check_canvas_size(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-/// 受限对象标注，按操作类分（`transform_primitive` 的既有缺口，不静默）。
 fn limited_objects(state: &DocumentState, kind: yanshi_core::atom::AtomKind) -> Vec<Value> {
     if kind == yanshi_core::atom::AtomKind::ResizeCanvasBounds {
         return Vec::new();
@@ -142,7 +138,6 @@ fn limited_objects(state: &DocumentState, kind: yanshi_core::atom::AtomKind) -> 
     out
 }
 
-/// 快照实例（`sync_policy: none`）在内容移动的几何操作下必须先拒绝：
 fn reject_snapshot_instances(state: &DocumentState) -> Result<()> {
     let stuck: Vec<&str> = state
         .objects
@@ -168,7 +163,6 @@ fn affine_json(matrix: [f64; 6], pivot: [f64; 2]) -> Value {
     json!({ "matrix": matrix, "pivot": pivot })
 }
 
-/// 2×3 仿射求逆（行列式为零时报错；几何矩阵的行列式恒非零）。
 fn invert_flat(flat: &[f64; 6]) -> Result<[f64; 6]> {
     let det = flat[0] * flat[3] - flat[1] * flat[2];
     if det == 0.0 || !det.is_finite() {
@@ -184,7 +178,6 @@ fn invert_flat(flat: &[f64; 6]) -> Result<[f64; 6]> {
     ])
 }
 
-/// 对编译蒙版网格做纯函数重采样（最近邻，像素中心映射）。
 pub(super) fn resample_compiled(
     compiled: &yanshi_render::selection::CompiledMask,
     default_v: u8,
@@ -241,7 +234,6 @@ pub(super) fn resample_compiled(
     ([x0, y0, bw, bh], cropped)
 }
 
-/// 对全部带 patch 的选区/蒙版做重采样，返回载荷用的 `mask_patches` 与 blob 引用。
 fn resample_patched_masks(
     ctx: &ToolContext<'_>,
     state: &DocumentState,
@@ -300,7 +292,6 @@ fn resample_patched_masks(
     Ok((patches_map, refs))
 }
 
-/// 六个几何工具的公共提交路径。
 #[allow(clippy::too_many_arguments)]
 fn commit_geometry(
     ctx: &mut ToolContext<'_>,

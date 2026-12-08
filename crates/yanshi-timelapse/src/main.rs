@@ -8,16 +8,11 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 
-/// 输出尺寸上限（**只缩不放 ✓**）。
 const MAX_W: u32 = 1920;
-/// 输出尺寸上限（**只缩不放 ✓**）。
 const MAX_H: u32 = 1080;
-/// 内核内存预算（**与浏览器同档 ✓**）：4K 工程 replay 需要它 ✓。
 const KERNEL_MEMORY_LIMIT: usize = 2 * 1024 * 1024 * 1024;
-/// 内核算术的 tile 尺寸（**与浏览器同一档 ✓**）。
 const TILE_SIZE: u32 = 64;
 
-/// **`tiles` 解码索引 blob 的哈希集合** ✓（第 1130 轮；D172 闭环的**必要条件**）
 fn tile_index_hashes(atoms_text: &str) -> std::collections::BTreeSet<String> {
     fn walk(value: &Value, key: Option<&str>, out: &mut std::collections::BTreeSet<String>) {
         match value {
@@ -652,7 +647,6 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// **E2**：把攒着的一段原子一次喂给 `Timeline::apply_segment`，计时进 `apply` 段。
 fn flush_segment(
     timeline: &mut yanshi_timelapse::Timeline,
     segment: &mut Vec<(usize, String)>,
@@ -697,7 +691,6 @@ fn flush_segment(
     }
 }
 
-/// **∴ 渲一帧并送进 ffmpeg ✗**（**∴ 写成自由函数 ✗ 不用闭包 ✓）★
 #[derive(Clone, Copy)]
 struct Layout {
     /// 源画布宽 ✓。
@@ -732,7 +725,6 @@ struct Account {
     frame_render_ns: Vec<u128>,
 }
 
-/// **帧的去处** ✓（第 700 轮）：默认写进 `ffmpeg` 管道；设 `YANSHI_TIMELAPSE_RAW_DIR` 时**按帧落盘** ✓
 enum FrameSink {
     /// 写进 `ffmpeg` 的 stdin（正常出片 ✓）。
     Pipe(ChildStdin),
@@ -799,7 +791,6 @@ fn push_frame(
     Ok(())
 }
 
-/// **没写出一帧就算失败** ✓（第 589 轮；外部第 86–88 次：`ffmpeg` 成功、mp4 只有 261 字节文件头）
 fn shrink_advice(doc_px: u64, out_px: u64, first_frame_ms: u128, shrink: bool) -> Option<u64> {
     if shrink || first_frame_ms <= 3_000 || out_px == 0 {
         return None;
@@ -826,7 +817,6 @@ fn pick_encoder() -> String {
     "libx264".to_owned()
 }
 
-/// **真喂一帧给它**，看这个编码器在**这条命令形状**下能不能跑通（第 606 轮）。
 fn encoder_accepts_a_frame(encoder: &str) -> bool {
     const PROBE_W: u32 = 64;
     const PROBE_H: u32 = 64;
@@ -867,7 +857,6 @@ fn encoder_accepts_a_frame(encoder: &str) -> bool {
     wrote && child.wait().map(|status| status.success()).unwrap_or(false)
 }
 
-/// **与编码器匹配的质量参数** ✓（第 1440 轮审计）：`-preset`/`-crf` 只有 x264 家族认 ✗，
 fn encoder_quality_args(encoder: &str) -> Vec<String> {
     match encoder {
         "libx264" => vec![
@@ -891,7 +880,6 @@ fn ffmpeg_log(out_mp4: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-/// 取文件末尾若干行（失败时打给用户看）。
 fn tail_of(path: &std::path::Path, lines: usize) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let collected: Vec<&str> = text.lines().rev().take(lines).collect();
@@ -946,7 +934,6 @@ mod encoder_tests {
     }
 }
 
-/// **把一条原子改写成"按输出尺寸"的版本** ✓（第 630 轮，降采样回放）。
 #[allow(clippy::too_many_arguments)]
 fn shrink_atom(
     line: &str,
@@ -1201,7 +1188,6 @@ mod even_dimension_tests {
     }
 }
 
-/// **把一个矩形按 `sx`／`sy` 缩到输出尺寸** ✓（第 838 轮）—— **按边缘取整** ✓
 pub(crate) fn scaled_rect(
     x: Option<f64>,
     y: Option<f64>,
@@ -1218,7 +1204,6 @@ pub(crate) fn scaled_rect(
     Some((x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)))
 }
 
-/// **位图尺寸必须等于 `region` 的尺寸** ✓（第 839 轮）——
 #[cfg(test)]
 mod bitmap_matches_region_tests {
     use super::scaled_rect;
@@ -1306,7 +1291,6 @@ mod scaled_rect_tests {
     }
 }
 
-/// **查表版最近邻必须与"每像素除法"版逐字节相同**（第 858 轮）
 #[cfg(test)]
 mod nearest_scale_tests {
     /// **参考实现**：与改动前逐像素除法**一模一样** ✓

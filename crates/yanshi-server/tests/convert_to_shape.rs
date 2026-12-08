@@ -1,4 +1,3 @@
-//! `convert_to_shape`（设计 792 ✓）—— 路径/笔迹 ⇒ **多边形形状** ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -40,7 +39,6 @@ fn colors(workspace: &mut Workspace) -> std::collections::BTreeSet<(u8, u8, u8)>
         .collect()
 }
 
-/// "这个对象还在吗" ✓ —— **两种"没了"都算** ✓（见下面的说明 ✓）。
 fn is_gone(workspace: &mut Workspace, object_id: &str) -> bool {
     let kind = object_type(workspace, object_id);
     kind == "missing" || kind == "deleted"
@@ -65,7 +63,6 @@ fn object_type(workspace: &mut Workspace, object_id: &str) -> String {
         .unwrap_or_else(|| "missing".to_owned())
 }
 
-/// 画一个**三角形**路径 ✓（经"落笔 ⇒ 转路径 ⇒ 改 nodes" ✓）。
 fn draw_triangle(workspace: &mut Workspace, registry: &ToolRegistry) {
     let mut ctx = context(workspace);
     registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
@@ -95,7 +92,6 @@ fn draw_triangle(workspace: &mut Workspace, registry: &ToolRegistry) {
     assert_eq!(set["ok"], json!(true), "{set}");
 }
 
-/// **路径 ⇒ 形状会把轮廓"填实"** ✓：墨量大增 ✓、颜色不变 ✓、类型变成 shape ✓、包围盒一致 ✓。
 #[test]
 fn converting_a_path_to_a_shape_fills_the_outline() {
     let mut workspace = workspace();
@@ -192,7 +188,6 @@ fn converting_a_path_to_a_shape_fills_the_outline() {
     );
 }
 
-/// **整体撤销 ⇒ 路径回来、画面回到轮廓** ✓（两步原子一个变更集 ✓）。
 #[test]
 fn the_conversion_is_withdrawn_in_one_action() {
     let mut workspace = workspace();
@@ -255,7 +250,6 @@ fn the_conversion_is_withdrawn_in_one_action() {
     }
 }
 
-/// **笔迹也能直接转形状** ✓；**少于三个点**、**已经是形状**都要明确报错 ✓。
 #[test]
 fn convert_to_shape_validates_its_inputs() {
     let mut workspace = workspace();
@@ -323,7 +317,6 @@ fn convert_to_shape_validates_its_inputs() {
     }
 }
 
-/// **`path_edit` 的 `convert_to_shape` 算子与独立工具走同一条路** ✓（两入口不分叉 ✓）。
 #[test]
 fn the_path_edit_operator_delegates_to_the_same_implementation() {
     let mut workspace = workspace();

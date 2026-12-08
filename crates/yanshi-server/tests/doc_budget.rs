@@ -1,4 +1,3 @@
-//! C2 判据（期 2）：文档内存预算闸 + LRU 卸载 + 可观测。
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
@@ -11,7 +10,6 @@ use yanshi_server::{
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-/// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -33,7 +31,6 @@ fn call(workspace: &mut Workspace, doc_id: &str, name: &str, args: &Value) -> Va
     registry().call(&mut ctx, name, args)
 }
 
-/// 建一份带 `fills` 个填充原子的文档（估算 ≈ (初始原子 + fills)
 fn make_doc(workspace: &mut Workspace, doc_id: &str, fills: usize) {
     workspace
         .create_document(NewDocument::new(doc_id, 64, 64), "human:1", "session:test")
@@ -70,7 +67,6 @@ fn set_budget_mb(mb: u64) {
     std::env::set_var("YANSHI_DOC_MEMORY_BUDGET_MB", mb.to_string());
 }
 
-/// **待载入文档的原子口径估算**（RSS 修复 paint-rss）：预算闸算"待载入"时
 fn atoms_only_estimate(info: LoadedDocumentInfo) -> u64 {
     info.estimated_bytes.saturating_sub(info.retained_bytes)
 }
@@ -80,7 +76,6 @@ fn clear_env() {
     std::env::remove_var("YANSHI_DOC_MAX_LOADED");
 }
 
-/// 预算反推：让「已载入 + 待载入」恰好超限、卸一份即达标。
 fn budget_forcing_one_eviction(workspace: &Workspace, incoming_estimate: u64) -> u64 {
     let infos = workspace.loaded_documents();
     let loaded: u64 = infos.iter().map(|info| info.estimated_bytes).sum();
@@ -274,7 +269,6 @@ fn closed_document_reopens_identical() {
     clear_env();
 }
 
-/// **RSS 修复 paint-rss：预算闸也接在新建上**.
 #[test]
 fn doc_budget_evicts_lru_idle_document_on_create() {
     let _guard = ENV_LOCK.lock().unwrap();
@@ -315,7 +309,6 @@ fn doc_budget_evicts_lru_idle_document_on_create() {
     clear_env();
 }
 
-/// **X-1 估算口径校准**（P-8）：每原子估算必须是 100 KB，不是 300 KB。
 #[test]
 fn doc_budget_per_atom_estimate_is_calibrated_to_100k() {
     let _guard = ENV_LOCK.lock().unwrap();

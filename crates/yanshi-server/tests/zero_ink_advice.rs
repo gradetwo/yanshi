@@ -1,4 +1,3 @@
-//! **零像素笔触的建议必须落在真实原因上**（外部评测包 `B3`）。
 
 mod common;
 use common::call_ctx as call;
@@ -123,7 +122,6 @@ fn a_large_brush_on_a_short_path_paints_and_a_tiny_size_still_explains_itself() 
     );
 }
 
-/// **涂抹类判据优先于透明判据** ✓（报告问题 5）：空画布上三支笔的诊断必须各就其位 ✓。
 #[test]
 fn smudge_diagnosis_takes_priority_over_transparency() {
     let mut workspace = workspace();

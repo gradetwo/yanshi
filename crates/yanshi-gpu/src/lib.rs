@@ -60,9 +60,7 @@ pub const fn should_use_gpu_on(device_type: DeviceClass, pixels: usize) -> bool 
     pixels >= threshold_for(device_type)
 }
 
-/// **★ 每块的输入字节上限 ✗ ★**（**第 496 轮：**从写死改为**按适配器上限自适应** ✓）
 const CHUNK_BYTES_MIN: usize = 4 * 1024 * 1024;
-/// **★ 分块上限**按适配器等级**分档 ✗ ★**（**第 540 轮 ✓；目标第 4 条 ✓）
 #[must_use]
 const fn chunk_bytes_cap(class: DeviceClass) -> usize {
     match class {
@@ -73,23 +71,17 @@ const fn chunk_bytes_cap(class: DeviceClass) -> usize {
     }
 }
 
-/// **∴ 每像素 16 字节（**4 × f32 ✓）
 const BYTES_PER_PIXEL: usize = 16;
 
-/// **★ 主机侧分段计时 ✗ ★**（**第 498 轮 ✓）
 static STAGE_UPLOAD_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STAGE_SUBMIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STAGE_READBACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// **★ GPU 自己算的时间（**纳秒，时间戳 ✓）✗ ★**（**第 546 轮 ✓；目标第 9 条 ✓）
 static STAGE_GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// **★ GPU 执行 `copy_buffer_to_buffer` 的时间（**纳秒，时间戳 ✓）✗ ★**（**第 246 轮 ✓；待办 2b ✓）
 static STAGE_COPY_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// **★ 读回等待的累计墙钟 ＋ 等待期间本进程的累计 CPU ✗ ★**（**第 246 轮 ✓；待办 2c 的前置 ✓）
 static WAIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static WAIT_CPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STAGE_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// **★ 本进程的 CPU 时间（**utime+stime ⇒ 纳秒 ✓）✗ ★**（**第 246 轮 ✓）
 #[cfg(target_os = "linux")]
 fn process_cpu_ns() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/stat").ok()?;
@@ -100,7 +92,6 @@ fn process_cpu_ns() -> Option<u64> {
     Some((utime + stime) * 10_000_000)
 }
 
-/// **∴ 非 Linux 上**如实返回 None ✗**（**∴ 于是**探针只说"量不到" ✓）★
 #[cfg(not(target_os = "linux"))]
 fn process_cpu_ns() -> Option<u64> {
     None
@@ -653,7 +644,6 @@ impl Quantizer {
     }
 }
 
-/// **∴ 极简 `block_on` ✗**（**∴ 不引入 `pollster` ✓）
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll};
     let waker = std::task::Waker::noop();
@@ -672,7 +662,6 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// **★★★ 安全字节转换（**分块拷贝 ⇒ 比逐元素快 2.4 倍 ✓）★★★**（**第 610 轮 ✓）
 fn f32s_to_bytes(v: &[f32]) -> Vec<u8> {
     let mut out = vec![0u8; v.len() * 4];
     for (c, x) in out.chunks_exact_mut(4).zip(v) {
@@ -681,7 +670,6 @@ fn f32s_to_bytes(v: &[f32]) -> Vec<u8> {
     out
 }
 
-/// **∴ `bytes → f32`（**`f32s_to_bytes` 的逆 ✓）✗**（**第 698 轮 ✓）
 fn bytes_to_f32s(data: &[u8]) -> Vec<f32> {
     let mut out = Vec::with_capacity(data.len() / 4);
     for c in data.chunks_exact(4) {
@@ -690,7 +678,6 @@ fn bytes_to_f32s(data: &[u8]) -> Vec<f32> {
     out
 }
 
-/// **∴ `u32` 版 ✗**（**同上，分块拷贝 ✓）
 fn u32s_to_bytes(v: &[u32]) -> Vec<u8> {
     let mut out = vec![0u8; v.len() * 4];
     for (c, x) in out.chunks_exact_mut(4).zip(v) {
@@ -699,10 +686,8 @@ fn u32s_to_bytes(v: &[u32]) -> Vec<u8> {
     out
 }
 
-/// **∴ 五步量化（**与 CPU 真值同一套 ✓）✗** —— **∴ 与 `yanshi-http` 的共享文件**同一份** ✓
 const SHADER: &str = include_str!("quantize.wgsl");
 
-/// **★ 极简 oneshot（**自带推进 ✓）✗ ★**（**第 471 轮 ✓）
 struct OnceSignal {
     /// **∴ 拥有一个 `Device` 克隆 ✗**（**∴ `wgpu::Device` 内部是 Arc ⇒ 克隆很便宜 ✓）
     device: wgpu::Device,
@@ -1313,10 +1298,8 @@ impl Quantizer {
 #[cfg(not(target_arch = "wasm32"))]
 const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 
-/// **∴ 可分离高斯卷积的 WGSL ✗**（**第 698 轮 ✓；目标：滤镜 GPU 化 ✓）★
 const BLUR_WGSL: &str = include_str!("blur.wgsl");
 
-/// **∴ GPU 高斯模糊**实际被采用**的次数 ✗**（**第 698 轮 ✓）★
 static BLUR_GPU_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// **∴ 读取 GPU 模糊被采用的次数 ✗** ★

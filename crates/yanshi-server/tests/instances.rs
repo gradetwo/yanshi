@@ -1,4 +1,3 @@
-//! 实例（设计 9.2 `resolve_object` 的第一步 + 9.3 循环引用检测）。
 
 mod common;
 use common::{registry, workspace};
@@ -29,7 +28,6 @@ fn shape(x: f64, y: f64) -> serde_json::Value {
     })
 }
 
-/// **实例画出 master 的像素** ✓，并且 `local_transform` 把它**挪开** ✓。
 #[test]
 fn an_instance_renders_its_master_at_the_local_transform() {
     let mut workspace = workspace();
@@ -84,7 +82,6 @@ fn an_instance_renders_its_master_at_the_local_transform() {
     );
 }
 
-/// **循环引用必须被拒** ✓（设计 9.3 ✓），而且**在折叠层**就被拒 ✓ ——
 #[test]
 fn cycles_are_rejected_at_commit_time() {
     let mut workspace = workspace();
@@ -141,7 +138,6 @@ fn cycles_are_rejected_at_commit_time() {
     }
 }
 
-/// **master 被删除之后：实例不画、不崩** ✓ —— 这是真实会发生的场景 ✓（删掉被引用的对象 ✓）。
 #[test]
 fn an_instance_whose_master_was_deleted_draws_nothing_and_does_not_fail() {
     let mut workspace = workspace();
@@ -204,7 +200,6 @@ fn an_instance_whose_master_was_deleted_draws_nothing_and_does_not_fail() {
     );
 }
 
-/// **脱离实例：位置不变、此后不再跟随** ✓（设计 9.4 `detach_instance` ✓）。
 #[test]
 fn detaching_an_instance_keeps_it_put_and_stops_it_following() {
     let mut workspace = workspace();
@@ -270,7 +265,6 @@ fn detaching_an_instance_keeps_it_put_and_stops_it_following() {
     );
 }
 
-/// **改写实例指向的 master** ✓（设计 9.4 `link_to_master` ✓），
 #[test]
 fn linking_an_instance_to_another_master_works_and_cycles_are_refused() {
     let mut workspace = workspace();
@@ -346,7 +340,6 @@ fn linking_an_instance_to_another_master_works_and_cycles_are_refused() {
     }
 }
 
-/// **`get_resolved_state` 让解析可观测** ✓（设计 9.2 ✓），
 #[test]
 fn the_resolved_state_reports_the_master_and_the_rendered_bbox() {
     let mut workspace = workspace();
@@ -418,7 +411,6 @@ fn the_resolved_state_reports_the_master_and_the_rendered_bbox() {
     assert!(plain["master_id"].is_null(), "{plain}");
 }
 
-/// **`sync_policy: none` 冻结、`all` 恢复跟随** ✓（设计 9.1/9.4 ✓）。
 #[test]
 fn a_none_sync_policy_freezes_an_instance_and_all_resumes_it() {
     let mut workspace = workspace();
@@ -492,7 +484,6 @@ fn a_none_sync_policy_freezes_an_instance_and_all_resumes_it() {
     );
 }
 
-/// **`update_override` 只动这一个实例** ✓（设计 9.3/9.4 ✓）：
 #[test]
 fn an_override_moves_only_that_instance() {
     let mut workspace = workspace();
@@ -560,7 +551,6 @@ fn an_override_moves_only_that_instance() {
     );
 }
 
-/// **`get_dependency_graph`** ✓（设计 9.4 ✓）：回答"谁依赖我"（传播闭包 ✓）与"我依赖谁" ✓。
 #[test]
 fn the_dependency_graph_reports_both_directions() {
     let mut workspace = workspace();
@@ -667,7 +657,6 @@ fn the_dependency_graph_reports_both_directions() {
     );
 }
 
-/// **同一文档里连续脱离两次必须都能成功** ✓ —— 这是上一轮我自己标出的缺陷 ✓：
 #[test]
 fn detaching_twice_in_one_document_works() {
     let mut workspace = workspace();
@@ -748,7 +737,6 @@ fn detaching_twice_in_one_document_works() {
     );
 }
 
-/// **脱离的两步必须共用一个变更集** ✓（设计 5.6/§793 ✓）—— 这样"半成品"能**一次整体撤销** ✓。
 #[test]
 fn detaching_puts_both_atoms_in_one_changeset() {
     let mut workspace = workspace();

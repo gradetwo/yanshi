@@ -22,7 +22,6 @@ impl Backend {
     }
 }
 
-/// **∴ `0` ＝ CPU（**初值 ✓），`1` ＝ GPU** ✓
 static LAST: AtomicU8 = AtomicU8::new(0);
 
 /// **∴ 记下实际后端 ✗**（**∴ 由渲染路径调用 ✓）
@@ -45,7 +44,6 @@ pub fn last_backend() -> Backend {
     }
 }
 
-/// **★ 渲染路最后一次**真的比对过**的最大通道差值 ✗ ★**（**第 451 轮 ✓；**目标第 4 条 ✓）
 static RENDER_DELTA: AtomicI64 = AtomicI64::new(-1);
 
 /// **∴ 记下渲染路的比对结果 ✗**（**`None` ＝ 没比对 ✓）
@@ -62,7 +60,6 @@ pub fn render_delta() -> Option<u32> {
     }
 }
 
-/// **★ 进程级 GPU 开关 ✗ ★**（**第 461 轮 ✓；**目标第 7 条 ✓）
 static GPU_DISABLED: AtomicU8 = AtomicU8::new(0);
 
 /// **∴ 设置「**禁止用 GPU**」✗**（**由服务端的 `--gpu off` 调用 ✓）
@@ -82,10 +79,8 @@ pub fn begin_render() {
     RENDER_DELTA.store(-1, Ordering::Relaxed);
 }
 
-/// **★ 已经**逐位核对通过**的位图 blob ✗ ★**（**第 475 轮 ✓；**方案甲 ✓）
 const VERIFIED_BLOBS_DEFAULT_MAX: usize = 4096;
 
-/// **∴ 上限（**可被环境变量覆盖 ✓）✗**：**0 ⇒ **不记录**（**每次都验 ✓）★
 #[must_use]
 fn verified_blobs_max() -> usize {
     match std::env::var("YANSHI_VERIFIED_BLOBS_MAX") {
@@ -97,7 +92,6 @@ fn verified_blobs_max() -> usize {
     }
 }
 
-/// **∴ 有界 LRU ✗**：**集合 ＋ 使用顺序**（**队首最久未用 ✓）★
 #[derive(Default)]
 struct VerifiedBlobs {
     /// **∴ 谁在里面 ✗**（**语义：验过 ✓）★
@@ -177,7 +171,6 @@ pub fn verified_blobs_len() -> usize {
     }
 }
 
-/// **★ 最近一次**逐位核对**的耗时（**微秒 ✓）✗ ★**（**第 498 轮 ✓）
 static VERIFY_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// **∴ 记下核对的耗时 ✗**（**只在真的比过时调用 ✓）★

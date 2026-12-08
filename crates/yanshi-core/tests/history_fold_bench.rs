@@ -1,4 +1,3 @@
-//! 历史折叠的**可复现**基准（默认 `#[ignore]`，不进 CI 时间预算）。
 
 use std::time::{Duration, Instant};
 use yanshi_core::seq::{state_at, IncrementalFolder, StateAtCache};

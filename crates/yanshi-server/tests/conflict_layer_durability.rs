@@ -1,4 +1,3 @@
-//! **冲突图层的持久性** ✓（第 1440 轮审计）：`ensure_conflict_layer` 往内存日志里
 
 mod common;
 use common::temp_dir as temp_root;
@@ -24,7 +23,6 @@ fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> 
     )
 }
 
-/// **冲突图层要经得起"重启"** ✓：错误回执里给出 `conflict_layer_id` ⇒ 客户端会往它重提交 ✓
 #[test]
 fn the_conflict_layer_survives_a_reopen_from_disk() {
     let root = temp_root("reopen");
@@ -88,7 +86,6 @@ fn the_conflict_layer_survives_a_reopen_from_disk() {
     }
 }
 
-/// **重开之后的第一次提交只许追加** ✗新原子 ✓，**不许把历史重写一遍** ✗（第 1440 轮 ✓）。
 #[test]
 fn reopening_then_committing_appends_only_the_new_atom() {
     let root = temp_root("append_only");

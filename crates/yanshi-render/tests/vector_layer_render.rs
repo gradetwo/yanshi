@@ -1,4 +1,3 @@
-//! **原生矢量图层的单笔光栅缓存（路线甲 Phase 2）**：vector 图层的笔触
 
 use serde_json::json;
 use yanshi_core::{
@@ -80,7 +79,6 @@ fn new_renderer() -> Renderer {
     Renderer::new(TileGrid::new(64, 256, 256).unwrap())
 }
 
-/// 一笔的 dab 数（按导出侧的 dab 序列复刻口径，与缓存记账同一口径 ✓）。
 fn dab_count(object: &Object) -> usize {
     let brush = BrushSpec::from_value(&object.data);
     let geometry = StrokeGeometry::from_value(&object.data).expect("几何应可解析");

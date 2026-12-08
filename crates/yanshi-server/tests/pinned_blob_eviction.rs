@@ -1,4 +1,3 @@
-//! **★ 目标第 5 条：钉住的 blob 不得被误删 ✗ ★**（第 952 轮 ✓；**A① 的教训 ✓**）。
 
 mod common;
 use common::{registry};
@@ -11,7 +10,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// **整幅铺一次底色** ⇒ **∴ 于是**文档级缩略图**被替换** ✓（**并**淘汰**上一份 ✓）**。
 fn full_canvas_fill(workspace: &mut Workspace, object_id: &str, red: u8) {
     let mut ctx = context(workspace);
     let filled = registry().call(
@@ -24,7 +22,6 @@ fn full_canvas_fill(workspace: &mut Workspace, object_id: &str, red: u8) {
     assert_eq!(filled["ok"], json!(true), "{filled}");
 }
 
-/// **★ 核心判据 ✗ ★**：被钉住的预览 blob，**在新预览取而代之之后**必须**还在** store 里 ✓。
 #[test]
 fn pinned_blob_survives_preview_eviction() {
     for pinned in [true, false] {

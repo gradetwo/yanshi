@@ -11,8 +11,6 @@ macro_rules! tool {
 const ID_ARGS: &[ParamSpec] = &[param!("object_id", String, true, "对象 id")];
 const LAYER_ID: &[ParamSpec] = &[param!("layer_id", String, true, "图层 id")];
 
-/// import_image 的参数表（RAW 第二包，设计 9.4 条件注册）：
-#[cfg(not(feature = "raw"))]
 const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("layer_id", String, true, "目标图层"),
     param!("bitmap", Object, true, "{blob_hash,size,mime_type}；**尺寸写在这里面**：{width,height}（不是顶层）"),
@@ -20,16 +18,7 @@ const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("object_id", String, false, "对象 id（缺省自动生成）"),
     param!("medium", Object, false, "{id,version} 介质描述符：随这条原子一并记录（设计 11.1）"),
     param!("text_provenance", Object, false, "文本溯源对象 {text,font,size,font_size_svg,color_rgba,align,position,baseline,anchor,units_per_em,line_height_units,subset_blob,subset_format,fallback_reason}（设计 §2.3）"),
-];
-/// import_image 的参数表（feature `raw` 开）：基线各项 + `raw_options` 一组。
-#[cfg(feature = "raw")]
-const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
-    param!("layer_id", String, true, "目标图层"),
-    param!("bitmap", Object, true, "{blob_hash,size,mime_type}；**尺寸写在这里面**：{width,height}（不是顶层）"),
-    param!("region", Any, true, "放置区域 {x,y,w,h}"),
-    param!("object_id", String, false, "对象 id（缺省自动生成）"),
-    param!("medium", Object, false, "{id,version} 介质描述符：随这条原子一并记录（设计 11.1）"),
-    param!("text_provenance", Object, false, "文本溯源对象 {text,font,size,font_size_svg,color_rgba,align,position,baseline,anchor,units_per_em,line_height_units,subset_blob,subset_format,fallback_reason}（设计 §2.3）"),
+    #[cfg(feature = "raw")]
     param!("raw_options", Object, false, "仅当 bitmap 是 RAW 源（mime image/x-yanshi-rawsrc）时可用：展开参数 {wb: as_shot|auto（缺省 as_shot）, demosaic: malvar|bilinear（缺省 malvar）, pre_exposure_ev: -4..4（缺省 0，不 clamp、越界报错）, lens_correction: off|auto（缺省 off，D5 定版；auto = 文件自带校正逐项优先 + Lensfun 库匹配）, lens_override: string|null（手动点名镜头库中的镜头，查无此镜报错）, highlight_recovery: chroma|floor（缺省 chroma 真色度恢复，floor = 第三包保底机制）, tone: off|standard（缺省 standard，显影期基调曲线；off = 现行零调整链）, tone_strength: 0..1（缺省 1.0，越界报错、不 clamp；tone=off 时忽略）}；给到非 RAW blob 报错"),
 ];
 

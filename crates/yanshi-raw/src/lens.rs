@@ -6,7 +6,6 @@ use crate::frame::{
 };
 use crate::lens_db::{DistortionEntry, LensEntry, TcaEntry, VignettingEntry};
 
-/// 在有序刻度上找包围区间与局部权重 t∈[0,1]（范围外钳到端点）。
 fn bracket(scale: &[f32], x: f32) -> (usize, usize, f32) {
     if scale.len() == 1 || x <= scale[0] {
         return (0, 0, 0.0);
@@ -448,7 +447,6 @@ pub fn plan_from_applied(profile: &AppliedLensProfile) -> Option<LensCorrectionP
     plan_from_applied_report(profile).0
 }
 
-/// 画面中心与半对角（像素）。
 fn frame_geometry(width: usize, height: usize) -> (f32, f32, f32) {
     let cx = (width as f32 - 1.0) / 2.0;
     let cy = (height as f32 - 1.0) / 2.0;

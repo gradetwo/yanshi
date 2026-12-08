@@ -1,4 +1,3 @@
-//! **曲线/路径二期端到端判据**（详细设计 §9 二期预留四项）。
 
 mod common;
 use common::{registry};
@@ -6,7 +5,6 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value {
     let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test")
         .with_owner(true)
@@ -14,7 +12,6 @@ fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value
     registry().call(&mut ctx, tool, args)
 }
 
-/// brush_stroke 要读真 .myb ⇒ 落盘工作区 + 仓库 assets（与一期同款脚手架）。
 fn assets_workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!(
         "yanshi_curvepath2_ws_{}_{}",
@@ -62,7 +59,6 @@ fn is_red(pixel: [u8; 4]) -> bool {
     pixel[0] > 150 && pixel[1] < 100 && pixel[2] < 100
 }
 
-/// 铺满画布的红色内容（蒙版/布尔的被作用对象）。
 fn draw_red_canvas(workspace: &mut Workspace, doc: &str, width: u32, height: u32) {
     let made = call(
         workspace,
@@ -80,7 +76,6 @@ fn draw_red_canvas(workspace: &mut Workspace, doc: &str, width: u32, height: u32
     assert_eq!(made["ok"], json!(true), "{made}");
 }
 
-/// 圆角 blob 子路径（中心 (60,60)、半径约 30，4 段 C 闭合）。
 fn blob_subpaths() -> Value {
     json!([{
         "start": [30, 60],
@@ -94,7 +89,6 @@ fn blob_subpaths() -> Value {
     }])
 }
 
-/// 外环 + 内环（evenodd 时内环是孔）。
 fn ring_with_hole_subpaths() -> Value {
     let mut subs = blob_subpaths();
     subs.as_array_mut().unwrap().push(json!({
@@ -308,7 +302,6 @@ fn stroke_args(extra: Value) -> Value {
     args
 }
 
-/// 墨迹（暗像素）的纵向质心。
 fn ink_centroid_y(data: &[u8], width: u32, height: u32) -> f64 {
     let mut sum = 0.0f64;
     let mut count = 0.0f64;
@@ -661,7 +654,6 @@ fn count_red(data: &[u8]) -> usize {
         .count()
 }
 
-/// 隐藏一个对象（update_object 的 visible 补丁），好看结果对象自己的面积。
 fn hide_object(workspace: &mut Workspace, doc: &str, id: &str) {
     let updated = call(
         workspace,
@@ -815,7 +807,6 @@ fn combine_shapes_argument_errors() {
     }
 }
 
-/// 圆子路径（4 段三次 Bézier，kappa 常数）：圆心 (cx, cy)、半径 r。
 fn circle_subpaths(cx: f64, cy: f64, r: f64) -> Value {
     const KAPPA: f64 = 0.552_284_749_830_79;
     let d = r * KAPPA;
@@ -830,7 +821,6 @@ fn circle_subpaths(cx: f64, cy: f64, r: f64) -> Value {
     }])
 }
 
-/// L 段矩形环子路径：(x0, y0) → (x1, y1) 的轴对齐矩形（隐式闭合回起点）。
 fn l_rect_subpaths(x0: f64, y0: f64, x1: f64, y1: f64) -> Value {
     json!([{
         "start": [x0, y0], "closed": true,
@@ -859,7 +849,6 @@ fn draw_path(workspace: &mut Workspace, doc: &str, id: &str, subpaths: Value) {
     assert_eq!(made["ok"], json!(true), "{made}");
 }
 
-/// 隔离渲染结果对象（隐藏全部输入）后的红色像素数。
 fn isolated_area(
     workspace: &mut Workspace,
     doc: &str,
@@ -978,7 +967,6 @@ fn combine_subtract_rect_from_path_base() {
     );
 }
 
-/// 从 get_object 的响应里递归找 subpaths 并算 evenodd 净面积
 fn stored_path_area(stored: &Value) -> f64 {
     fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
         match value {

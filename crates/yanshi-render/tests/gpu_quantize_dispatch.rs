@@ -1,4 +1,3 @@
-//! **★ 渲染器的 GPU 分派：结果必须与纯 CPU **逐位相同**** ✗ ★**（第 308 轮 ✓；**目标第 7 条 ✓）。
 #![cfg(feature = "gpu")]
 
 use yanshi_render::buffer::Buffer;

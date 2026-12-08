@@ -1,4 +1,3 @@
-//! 服务端端到端集成测试：提交 → 冲突 → Job → 广播 → 标注 → 时间旅行 → GC。
 
 use serde_json::json;
 use std::sync::Arc;
@@ -400,7 +399,6 @@ fn time_travel_and_checkpoint_restore() {
     assert_eq!(state.objects["obj_1"].versions.len(), 1, "回到跳变起点");
 }
 
-/// 读取 PNG 的 IHDR 宽高（验证缩略图与区域预览的尺寸语义）。
 fn png_size(bytes: &[u8]) -> (u32, u32) {
     assert_eq!(
         &bytes[0..8],
@@ -521,7 +519,6 @@ fn document_thumbnail_is_cover_whole_canvas_not_the_last_region() {
         .document_thumbnail_is_current());
 }
 
-/// Phase 3 起步：调色与滤镜工具必须真的改变像素，并按结构 dirty 整层失效。
 #[test]
 fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
     let mut workspace = workspace();
@@ -678,7 +675,6 @@ fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
     assert_eq!(restored, sharp_edge, "删除滤镜后应回到只有反相的画面");
 }
 
-/// Phase 3 修图：clone_stamp 必须把偏移处的已有内容复制到笔迹位置，并可撤销。
 #[test]
 fn clone_stamp_copies_content_and_is_reversible() {
     let mut workspace = workspace();
@@ -971,7 +967,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
     );
 }
 
-/// 反馈期 2：涂抹区域外扩上限 128 → 512 的服务端口径。
 #[test]
 fn smudge_reach_cap_512_accepts_report_case_and_rejects_over_cap() {
     let mut workspace = workspace();
@@ -1037,7 +1032,6 @@ fn smudge_reach_cap_512_accepts_report_case_and_rejects_over_cap() {
     assert_eq!(small_smudge["ok"], json!(true), "{small_smudge}");
 }
 
-/// 蒙版：创建 + 挂到图层后，图层内容应只在蒙版范围内可见（含羽化与缺蒙版告警）。
 #[test]
 fn mask_clips_layer_content_end_to_end() {
     let mut workspace = workspace();
@@ -1133,7 +1127,6 @@ fn mask_clips_layer_content_end_to_end() {
     }
 }
 
-/// Phase 4b 起步：建议（suggest）记录 patch、可被拒绝并联动标注状态。
 #[test]
 fn suggestions_are_recorded_listed_and_rejected() {
     let mut workspace = workspace();
@@ -1480,7 +1473,6 @@ fn invalid_colors_are_rejected_and_byte_arrays_paint_correctly() {
     }
 }
 
-/// 极简 PNG 解码 ✓ —— **直接复用内核的解码器** ✓（`yanshi_render::png::decode_png` ✓）。
 fn decode_png(bytes: &[u8]) -> (usize, usize, Vec<u8>) {
     let (width, height, pixels) =
         yanshi_render::png::decode_png(bytes).expect("必须是内核能解的 PNG");
@@ -1563,7 +1555,6 @@ fn tool_layer_covers_core_workflow() {
     assert_eq!(listed["count"], json!(1), "撤销删除后对象复活");
 }
 
-/// Phase 4b 闭环：接受建议 → 按序重放 patch（真的改变像素）→ 关联标注置为 resolved。
 #[test]
 fn accept_suggestion_replays_the_patch_and_resolves_annotations() {
     let mut workspace = workspace();
@@ -1713,7 +1704,6 @@ fn accept_suggestion_replays_the_patch_and_resolves_annotations() {
     );
 }
 
-/// 建议预览：逐步校验与归类，且**不产生任何副作用**（不写日志）。
 #[test]
 fn preview_suggestion_validates_without_applying() {
     let mut workspace = workspace();
@@ -1839,7 +1829,6 @@ fn preview_suggestion_validates_without_applying() {
     assert_eq!(by_id["suggestion_id"], json!(suggestion_id));
 }
 
-/// Phase 4b 完善：批量接受（个别失败不中断）+ 列表分页/增量轮询。
 #[test]
 fn batch_accept_and_suggestion_paging() {
     let mut workspace = workspace();
@@ -1939,7 +1928,6 @@ fn batch_accept_and_suggestion_paging() {
     }
 }
 
-/// 去雾是「只读估计 + 参数驱动滤镜」两步式：估计值必须能直接喂给滤镜且改变像素。
 #[test]
 fn dehaze_estimate_then_apply_changes_pixels() {
     let mut workspace = workspace();
@@ -2036,7 +2024,6 @@ fn dehaze_estimate_then_apply_changes_pixels() {
     );
 }
 
-/// 预览必须挡住补丁顺序错误（这类错误若留到接受阶段，会造成部分应用的状态）。
 #[test]
 fn preview_detects_patch_order_problems() {
     let mut workspace = workspace();
@@ -2131,7 +2118,6 @@ fn preview_detects_patch_order_problems() {
     assert_eq!(head_before, head_after, "预览不得写入日志");
 }
 
-/// 建议冲突检测：同图层/同对象/区域相交的待处理建议应被标出；不重叠的不应误报。
 #[test]
 fn suggestion_conflicts_are_reported() {
     let mut workspace = workspace();
@@ -2185,7 +2171,6 @@ fn suggestion_conflicts_are_reported() {
     );
 }
 
-/// 反例：互不相交、对象不同的区域改动不应被误报为冲突。
 #[test]
 fn disjoint_suggestions_do_not_conflict() {
     let mut workspace = workspace();
@@ -2223,7 +2208,6 @@ fn disjoint_suggestions_do_not_conflict() {
     );
 }
 
-/// 接受建议前必须**全量预检**：任一步不合法就整体拒绝，日志不得被写入（避免部分应用）。
 #[test]
 fn accept_preflights_the_whole_patch_before_writing() {
     let mut workspace = workspace();
@@ -2321,7 +2305,6 @@ fn accept_preflights_the_whole_patch_before_writing() {
     );
 }
 
-/// 回归：补丁里「先创建图层、再在同一条补丁内绘制」必须能记录并成功接受。
 #[test]
 fn patch_can_create_and_use_a_layer_within_one_suggestion() {
     let mut workspace = workspace();
@@ -2398,7 +2381,6 @@ fn patch_can_create_and_use_a_layer_within_one_suggestion() {
     );
 }
 
-/// 建议接受的**状态闸门**（设计未规定，此处固定行为防 footgun）：
 #[test]
 fn accept_is_not_reapplied_and_rejected_suggestions_cannot_be_accepted() {
     let mut workspace = workspace();
@@ -2532,7 +2514,6 @@ fn accept_is_not_reapplied_and_rejected_suggestions_cannot_be_accepted() {
     assert_eq!(after_first, after_batch, "批量重复接受同样不得改变像素");
 }
 
-/// 顺序巡检：补丁里删掉图层后再引用它，预览必须判为非法（删除会把目标移出已知集合）。
 #[test]
 fn preview_flags_references_after_deletion_in_the_same_patch() {
     let mut workspace = workspace();
@@ -2586,7 +2567,6 @@ fn preview_flags_references_after_deletion_in_the_same_patch() {
     assert!(head.as_u64().unwrap() > 0);
 }
 
-/// 标注状态机（设计 4.6 只列三态，转换规则未规定 → 此处固定行为）：
 #[test]
 fn annotation_lifecycle_rules_are_enforced() {
     let mut workspace = workspace();
@@ -2717,7 +2697,6 @@ fn annotation_lifecycle_rules_are_enforced() {
     assert_eq!(pending["pending"], json!(1), "只剩重开的那条：{pending}");
 }
 
-/// 建议优先级：写入、校验、并在列表里**按优先级排序**（同优先级按先后）。
 #[test]
 fn suggestion_priority_is_validated_and_orders_the_list() {
     let mut workspace = workspace();
@@ -2794,7 +2773,6 @@ fn suggestion_priority_is_validated_and_orders_the_list() {
     assert_eq!(priorities, vec![9, 5, 1], "{listed}");
 }
 
-/// 标注 ↔ 建议的关联查询：`list_annotations(suggestion_id=...)` 应能直接筛出引用该建议的标注。
 #[test]
 fn annotations_can_be_filtered_by_suggestion() {
     let mut workspace = workspace();
@@ -2870,7 +2848,6 @@ fn annotations_can_be_filtered_by_suggestion() {
     assert_eq!(resolved["count"], json!(2), "{resolved}");
 }
 
-/// 批量拒绝（与批量接受对称）：逐条不中断、幂等、且不接受与拒绝互相矛盾。
 #[test]
 fn batch_reject_is_symmetric_with_batch_accept() {
     let mut workspace = workspace();
@@ -2972,7 +2949,6 @@ fn batch_reject_is_symmetric_with_batch_accept() {
     );
 }
 
-/// 多级撤销/重做：连续 revert 两笔 → 两笔都消失；再 reapply → 按原序恢复。
 #[test]
 fn multi_step_undo_and_redo_restore_pixels_in_order() {
     let mut workspace = workspace();
@@ -3049,7 +3025,6 @@ fn multi_step_undo_and_redo_restore_pixels_in_order() {
     assert_eq!(ink(&mut ctx, 260.0, 260.0), 0, "未重做的第二笔仍为空");
 }
 
-/// `revert_to`（设计 10.2 历史组，13.2 历史浏览用）：回到某原子时刻的像素状态。
 #[test]
 fn revert_to_restores_the_state_at_that_atom() {
     let mut workspace = workspace();

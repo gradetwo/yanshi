@@ -1,4 +1,3 @@
-//! `move_object` 必须真的移动像素（对象变换此前**根本没进内核**）。
 
 mod common;
 use common::{registry, workspace};
@@ -12,7 +11,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 返回区域渲染里"红色像素"的包围盒 `(min_x, min_y, max_x, max_y)`。
 fn red_bounds(workspace: &mut Workspace) -> Option<(usize, usize, usize, usize)> {
     let (_, _, pixels) = workspace
         .render_region_raw("doc_move", Bbox::new(0.0, 0.0, 256.0, 256.0))
@@ -91,7 +89,6 @@ fn move_object_shifts_rendered_pixels_and_bbox() {
     );
 }
 
-/// **移动后旧位置必须被失效并重绘** ✓ —— 用户实测：移动对象后画布**旧位置不刷新** ✗
 #[test]
 fn moving_an_object_clears_the_pixels_it_left_behind() {
     let mut workspace = workspace();
@@ -152,7 +149,6 @@ fn moving_an_object_clears_the_pixels_it_left_behind() {
     );
 }
 
-/// **`delta` 是增量、`transform` 是绝对值** ✓ —— 子 agent 报的 #6：
 #[test]
 fn successive_deltas_compose_instead_of_replacing() {
     let mut workspace = workspace();
@@ -224,7 +220,6 @@ fn successive_deltas_compose_instead_of_replacing() {
     );
 }
 
-/// **对象必须能回到原点** ✓ —— 子 agent 报的 #7：
 #[test]
 fn an_identity_transform_returns_the_object_to_the_origin() {
     let mut workspace = workspace();

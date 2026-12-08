@@ -1,4 +1,3 @@
-//! `resample` ✓（设计 777 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -65,7 +64,6 @@ fn data_of(workspace: &mut Workspace, object_id: &str) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
-/// **放大 2 倍** ✓：新 blob 落库 ✓、尺寸更新 ✓、来源与滤镜记录 ✓、介质描述符保留 ✓。
 #[test]
 fn resampling_upscales_into_a_new_blob_and_keeps_provenance() {
     let mut workspace = workspace();
@@ -113,7 +111,6 @@ fn resampling_upscales_into_a_new_blob_and_keeps_provenance() {
     );
 }
 
-/// **坏输入一律明确拒绝** ✗（不猜、不静默 ✓）。
 #[test]
 fn resample_validates_its_inputs() {
     let mut workspace = workspace();

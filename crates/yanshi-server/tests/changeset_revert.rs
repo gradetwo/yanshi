@@ -1,4 +1,3 @@
-//! 变更集的**读取与整体撤销**（设计 793：`revert_changeset` 整体撤销一个变更集 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -44,7 +43,6 @@ fn shape() -> serde_json::Value {
            "color": {"r": 200, "g": 30, "b": 30, "a": 255}})
 }
 
-/// **脱离 ⇒ 整体撤销 ⇒ 实例回来、副本消失、画面复原** ✓ —— 这就是那句承诺的兑现 ✓。
 #[test]
 fn reverting_the_detach_changeset_restores_the_instance() {
     let mut workspace = workspace();
@@ -169,7 +167,6 @@ fn reverting_the_detach_changeset_restores_the_instance() {
     );
 }
 
-/// **`join` 的变更集同样可整体撤销** ✓ —— 两条笔迹都回来 ✓。
 #[test]
 fn reverting_the_join_changeset_brings_both_strokes_back() {
     let mut workspace = workspace();
@@ -231,7 +228,6 @@ fn reverting_the_join_changeset_brings_both_strokes_back() {
     );
 }
 
-/// 不存在的变更集 ⇒ **明确报错** ✓，而不是静默成功 ✓。
 #[test]
 fn reverting_an_unknown_changeset_is_an_error() {
     let mut workspace = workspace();

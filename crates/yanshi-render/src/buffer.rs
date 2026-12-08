@@ -5,7 +5,6 @@ use crate::color::{premultiply, LinearRgba};
 use crate::geometry::Coverage;
 use yanshi_core::Bbox;
 
-/// **★ `Quantizer` 的**进程级缓存**✗ ★**（**第 512 轮 ✓）
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub(crate) fn quantizer_cache() -> &'static std::sync::Mutex<Option<yanshi_gpu::Quantizer>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<yanshi_gpu::Quantizer>>> =
@@ -13,7 +12,6 @@ pub(crate) fn quantizer_cache() -> &'static std::sync::Mutex<Option<yanshi_gpu::
     CACHE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-/// **★★★ 取（必要时**创建**）进程级 GPU 量化器 ✗ ★★★**（**第 246 轮 ✓）
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub(crate) fn ensure_quantizer(lut: &[f32]) -> bool {
     if crate::gpu_disabled() {
@@ -35,7 +33,6 @@ pub(crate) fn ensure_quantizer(lut: &[f32]) -> bool {
     true
 }
 
-/// **∴ 看缓存里**已经有**的设备等级 ✗**（**第 246 轮 ✓；**滤镜门槛分档要用 ✓）
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[must_use]
 pub(crate) fn quantizer_device_class() -> Option<yanshi_gpu::DeviceClass> {
@@ -59,7 +56,6 @@ pub fn clear_quantizer_cache_for_test() -> bool {
     was_empty
 }
 
-/// 有符号整数的上取整除法（`a` 可为负，`b` 必须 > 0；取样步长恒 > 0）。
 pub(crate) fn div_ceil_i64(a: i64, b: i64) -> i64 {
     debug_assert!(b > 0, "div_ceil_i64: 除数必须 > 0");
     let q = a.div_euclid(b);
@@ -1316,7 +1312,6 @@ impl Buffer {
     }
 }
 
-/// **★ `Buffer` 丢弃时登记（2026-10-15 ✓）★**
 impl Drop for Buffer {
     fn drop(&mut self) {
         crate::alloc_probe::record(
@@ -1665,9 +1660,7 @@ pub fn gpu_mode_code(mode: crate::BlendMode) -> Option<u32> {
     })
 }
 
-/// **∴ GPU 合成路径的**确认探针** ✗**（**第 689 轮 ✓）
 #[cfg(feature = "gpu")]
-/// **∴ 合成抽检哨兵**失败**的次数 ✗**（**第 756 轮 ✓）★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 static COMPOSITE_SENTINEL_FAILURES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
@@ -1692,9 +1685,7 @@ fn gpu_composite_note(reason: &str) {
     }
 }
 
-/// **∴ GPU 合成**实际被采用**的次数 ✗**（**第 690 轮 ✓）★
 #[cfg(feature = "gpu")]
-/// **★★★ 合成走 GPU 的**最小像素数** ✗ ★★★**（**第 719 轮 ✓；目标第 11 条 ✓）
 #[cfg(feature = "gpu")]
 const COMPOSITE_MIN_PIXELS: usize = 1_000_000;
 

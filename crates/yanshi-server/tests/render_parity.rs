@@ -1,4 +1,3 @@
-//! 服务端原生渲染 vs 客户端内核渲染：同一份原子集必须产出相同像素。
 
 use serde_json::Value;
 use yanshi_core::{Atom, Bbox};
@@ -16,13 +15,11 @@ fn fixture(name: &str) -> Vec<Value> {
     serde_json::from_str(&text).expect("夹具必须是原子数组")
 }
 
-/// 返回 (差异字节数, 总字节数)。
 fn parity(name: &str) -> (usize, usize, u8, usize) {
     let atoms = fixture(name);
     parity_attempt(&atoms).unwrap_or_else(|error| panic!("对比失败：{error}"))
 }
 
-/// 用给定原子集做对比；可失败（用于二分时跳过破坏日志的原子）。
 fn parity_attempt(atoms: &[Value]) -> Result<(usize, usize, u8, usize), String> {
     let (width, height) = (1024u32, 1024u32);
 
@@ -81,7 +78,6 @@ fn parity_attempt(atoms: &[Value]) -> Result<(usize, usize, u8, usize), String> 
     Ok((diff, server_pixels.len(), max_delta, diff_pixels))
 }
 
-/// 像素级判据：跨路径比较按设计 D1 允许 ±1 LSB，且只允许极少数像素踩到舍入边界。
 fn assert_within_d1(diff: usize, len: usize, max_delta: u8, diff_pixels: usize) {
     let total_pixels = (len / 4).max(1);
     let allowed = 64.max((total_pixels as f64 * 0.0005) as usize);
@@ -92,7 +88,6 @@ fn assert_within_d1(diff: usize, len: usize, max_delta: u8, diff_pixels: usize) 
     );
 }
 
-/// 差异像素明细（坐标、通道、两侧取值、tile 索引），用于判断是否落在边界上。
 #[test]
 #[ignore = "定位用：打印差异像素明细"]
 fn report_differing_pixels() {
@@ -105,7 +100,6 @@ fn report_differing_pixels() {
     }
 }
 
-/// 逐原子二分：去掉某个原子后差异是否消失。
 #[test]
 #[ignore = "定位用：逐个删除原子找出关键因子（约 1-2 分钟）"]
 fn bisect_phase3b() {
@@ -126,7 +120,6 @@ fn bisect_phase3b() {
     }
 }
 
-/// 收集差异像素的明细。
 fn differing_pixels(atoms: &[Value]) -> Vec<String> {
     let (width, height) = (1024u32, 1024u32);
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -184,7 +177,6 @@ fn server_and_kernel_agree_on_shapes_and_strokes() {
     );
 }
 
-/// 全特性文档：目前**不一致**（差异见输出），这是 bit-exact 复盘的定位靶子。
 #[test]
 #[ignore = "耗时数分钟；用于定位服务端/内核差异，结论见 implementation-notes"]
 fn server_and_kernel_agree_on_the_full_phase3_document() {

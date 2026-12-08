@@ -1,4 +1,3 @@
-//! 冷启动测量探针（**默认 ignore**，只在有真实 4K 工程时手动跑）。
 
 use std::time::{Duration, Instant};
 
@@ -13,7 +12,6 @@ fn doc_id() -> String {
     std::env::var("YANSHI_COLD_DOC_ID").unwrap_or_else(|_| "parrot-4k-bold".to_owned())
 }
 
-/// **一次"新客户端连接"**：新 `Workspace` + 打开文档 + 取文档预览（= 走 `ensure_document_thumbnail`）。
 fn connection_preview(root: &str, doc_id: &str) -> (Duration, Duration, usize, usize, usize) {
     let t = Instant::now();
     let mut workspace =
@@ -105,7 +103,6 @@ fn coldstart_connection_costs() {
     println!("  （整幅渲染应为 0：只重渲染脏区 ✓；全量折叠应为 1：打开那一次 ✓）");
 }
 
-/// **只测"把整幅 4K 图当预览基座"的固定成本**：解码 + 转线性 + 降采样。
 #[test]
 #[ignore = "需要真实 4K 工程，手动运行"]
 fn persisted_full_frame_decode_cost() {

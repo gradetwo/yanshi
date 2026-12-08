@@ -1,4 +1,3 @@
-//! **读侧的游标与整数参数** —— 三条「声明了却没生效」的病。
 
 mod common;
 use common::{registry};
@@ -23,7 +22,6 @@ fn workspace_with_document() -> Workspace {
     workspace
 }
 
-/// 写 `n` 条评论，返回它们的正文（按写入顺序 ✓）。
 fn post_comments(workspace: &mut Workspace, n: usize) -> Vec<String> {
     let mut texts = Vec::new();
     for index in 0..n {
@@ -44,7 +42,6 @@ fn array(value: &Value, key: &str) -> Vec<Value> {
         .clone()
 }
 
-/// ① **照着 `next_since` 轮询，一条都不能丢** ✓。
 #[test]
 fn polling_the_comment_cursor_delivers_every_comment() {
     let mut workspace = workspace_with_document();
@@ -79,7 +76,6 @@ fn polling_the_comment_cursor_delivers_every_comment() {
     );
 }
 
-/// ①′ **满页要说「还有」** ✓：`truncated` 与「交付数 vs 匹配数」的关系必须自洽。
 #[test]
 fn a_full_page_of_comments_says_there_are_more() {
     let mut workspace = workspace_with_document();
@@ -113,7 +109,6 @@ fn a_full_page_of_comments_says_there_are_more() {
     );
 }
 
-/// ② `find_atom` 必须**回显它真正用的 limit**，并且说清是被上限夹的 ✓。
 #[test]
 fn find_atom_echoes_the_limit_it_applied() {
     let mut workspace = workspace_with_document();
@@ -138,7 +133,6 @@ fn find_atom_echoes_the_limit_it_applied() {
     );
 }
 
-/// ②′ `find_atom` 必须给出**游标**，否则第 2000 条之后永远取不到 ✓。
 #[test]
 fn find_atom_returns_a_cursor_so_the_rest_is_reachable() {
     let mut workspace = workspace_with_document();
@@ -177,7 +171,6 @@ fn find_atom_returns_a_cursor_so_the_rest_is_reachable() {
     );
 }
 
-/// ③ **负数游标不许当成 0** ✓（形态 4：非法输入看起来正常 ✓）。
 #[test]
 fn a_negative_cursor_is_refused_not_treated_as_zero() {
     let mut workspace = workspace_with_document();
@@ -214,7 +207,6 @@ fn a_negative_cursor_is_refused_not_treated_as_zero() {
     }
 }
 
-/// ③′ **整数形态的浮点仍要生效** ✓：`since_seq:2.0` 与 `since_seq:2` 必须给同一个结果。
 #[test]
 fn an_integer_written_as_a_float_is_still_honoured() {
     let mut workspace = workspace_with_document();

@@ -1,8 +1,6 @@
-//! wasm 目标守卫：限制会编译进 wasm32 的代码里对「宿主专属 std」的使用。
 
 use std::path::{Path, PathBuf};
 
-/// 允许出现的宿主时间 API 用法（文件 → 次数 → 理由）。
 fn allowlist() -> Vec<(&'static str, usize, &'static str)> {
     vec![
         (
@@ -83,7 +81,6 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// 会编译进 wasm 的 crate 源码目录。
 fn wasm_facing_sources() -> Vec<PathBuf> {
     let root = repo_root();
     let mut files = Vec::new();
@@ -152,7 +149,6 @@ fn host_only_time_apis_are_explicitly_accounted_for() {
     }
 }
 
-/// 白名单里的每条理由都必须非空 —— 不允许"因为要过测试"这种无信息登记。
 #[test]
 fn allowlist_entries_carry_a_reason() {
     for (path, count, reason) in allowlist() {

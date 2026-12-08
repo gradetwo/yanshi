@@ -140,7 +140,6 @@ pub struct RenderResult {
 }
 
 #[cfg(test)]
-/// 点到线段的距离（测试用：判断差异是否落在笔迹附近）。
 fn point_segment_distance(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
     let (dx, dy) = (x1 - x0, y1 - y0);
     let length_squared = dx * dx + dy * dy;
@@ -152,7 +151,6 @@ fn point_segment_distance(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) 
     (((px - cx) * (px - cx)) + ((py - cy) * (py - cy))).sqrt()
 }
 
-/// 两个区域（任一可空）的并集。
 fn union_bbox(a: Option<Bbox>, b: Option<Bbox>) -> Option<Bbox> {
     match (a, b) {
         (Some(a), Some(b)) => {
@@ -168,7 +166,6 @@ fn union_bbox(a: Option<Bbox>, b: Option<Bbox>) -> Option<Bbox> {
     }
 }
 
-/// 把请求区域夹到画布内（至少 1×1 像素）。
 fn clamp_to_canvas(region: Bbox, width: u32, height: u32) -> Bbox {
     let x = region.x.max(0.0).min((width as f64 - 1.0).max(0.0));
     let y = region.y.max(0.0).min((height as f64 - 1.0).max(0.0));
@@ -177,7 +174,6 @@ fn clamp_to_canvas(region: Bbox, width: u32, height: u32) -> Bbox {
     Bbox::new(x, y, w, h)
 }
 
-/// 渲染错误到内核信封的映射（bake 二期第 4 项的缺 Blob 口径对齐）。
 fn render_error(error: yanshi_core::YanshiError) -> KernelError {
     if error.code == yanshi_core::ErrorCode::MissingBakedBlob {
         KernelError::new("missing_baked_blob", error.to_string())

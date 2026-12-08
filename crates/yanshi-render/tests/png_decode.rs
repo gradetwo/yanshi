@@ -1,4 +1,3 @@
-//! PNG **解码**（设计 791 行：`import_image` 接受 JPEG/PNG/WebP ✓）。
 
 use yanshi_render::png::{decode_png, encode_png};
 
@@ -9,7 +8,6 @@ fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("读取夹具 {path:?} 失败：{error}"))
 }
 
-/// ① **往返**：自己编码 ⇒ 自己解码 ⇒ 逐字节一致 ✓。
 #[test]
 fn encoding_then_decoding_round_trips_exactly() {
     for (width, height) in [(1u32, 1u32), (7, 5), (64, 40)] {
@@ -34,7 +32,6 @@ fn encoding_then_decoding_round_trips_exactly() {
     }
 }
 
-/// ② **真实编码器产出的 PNG** ✓ —— 含 **dynamic Huffman** ✓ 与自适应 filter ✓。
 #[test]
 fn a_real_encoders_png_decodes_to_the_expected_pixels() {
     let bytes = fixture("large_rgb.png");
@@ -80,7 +77,6 @@ fn a_real_encoders_png_decodes_to_the_expected_pixels() {
     }
 }
 
-/// ③ **不支持的形态必须显式拒绝** ✓ —— 返回 `Ok` 却画出半张图是本项目最忌的"静默错误" ✗。
 #[test]
 fn unsupported_or_corrupt_pngs_are_refused() {
     assert!(

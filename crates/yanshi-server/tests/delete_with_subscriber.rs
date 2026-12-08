@@ -1,9 +1,7 @@
-//! **有实时连接在用时，删文档必须被拒**（第 770 轮；外部审计 S-05 的**运行时**判据）
 mod common;
 use yanshi_server::broadcast::PushChannel;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn workspace(root: &std::path::Path) -> Workspace {
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default()).expect("落盘工作区")
 }

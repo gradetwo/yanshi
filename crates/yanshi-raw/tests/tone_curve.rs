@@ -1,4 +1,3 @@
-//! Y-03 基调曲线判据（集成层，设计 §6.1）：
 
 use serde_json::{json, Value};
 use yanshi_raw::decode::record_context;
@@ -6,7 +5,6 @@ use yanshi_raw::develop::tone_curve_value;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
 use yanshi_raw::{decode_bytes, develop, plan_import, DevelopOptions, HighlightMode, ToneMode};
 
-/// 渐变马赛克夹具（12×8）：DN 从 ~0 线性爬到满量程——tone 在暗部、
 fn gradient_bytes() -> Vec<u8> {
     let (w, h) = (12u32, 8u32);
     let mut mosaic = Vec::with_capacity((w * h) as usize);
@@ -21,7 +19,6 @@ fn gradient_bytes() -> Vec<u8> {
     })
 }
 
-/// 与 `render.rs` 取图侧同口径：凭 record 重建 `DevelopOptions`。
 fn options_from_record(record: &Value) -> DevelopOptions {
     DevelopOptions {
         wb: serde_json::from_value(record["wb"].clone()).unwrap(),

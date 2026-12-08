@@ -1,12 +1,9 @@
-//! **导出重放证明：配方必须记全** ✓（P-2 / X-14）。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> (Workspace, std::path::PathBuf, String) {
     let root = std::env::temp_dir().join(format!("yanshi_p2_proof_{name}_{}", std::process::id()));
     let _cleanup = common::DirCleanup(root.clone());
@@ -44,14 +41,12 @@ fn call(
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **画一笔 `brush_stroke`** ✓（`100%_Opaque` 不读画布 ⇒ 可重放 ✓）。
 fn paint(workspace: &mut Workspace, doc_id: &str, args: serde_json::Value) -> serde_json::Value {
     let made = call(workspace, doc_id, "brush_stroke", args);
     assert_eq!(made["ok"], json!(true), "{made}");
     made
 }
 
-/// **导出并返回回执** ✓。
 fn export(
     workspace: &mut Workspace,
     doc_id: &str,
@@ -69,7 +64,6 @@ fn export(
     exported
 }
 
-/// **从包里读 `atoms.jsonl`** ✓（用系统 `tar` 解，不用自己的解析器读自己的包 ✗）。
 fn atoms_of(root: &std::path::Path, name: &str) -> Vec<serde_json::Value> {
     let pack = root.join(format!("{name}.yanshi"));
     let out = std::process::Command::new("tar")
@@ -89,7 +83,6 @@ fn atoms_of(root: &std::path::Path, name: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// **包里最后一笔笔触的 `source`** ✓（`update_stroke` 后是合并后的那份 ✓）。
 fn stroke_source(root: &std::path::Path, name: &str) -> serde_json::Value {
     let atoms = atoms_of(root, name);
     let found = atoms.iter().rev().find(|a| {
@@ -111,7 +104,6 @@ fn stroke_source(root: &std::path::Path, name: &str) -> serde_json::Value {
     }
 }
 
-/// **回执恒等式** ✓：`blob_count` 只计**装进包的** blob ✓（`omitted` 的不装、
 fn assert_receipt_identity(receipt: &serde_json::Value) {
     let mismatch = receipt["kept_mismatch"].as_u64().unwrap();
     let no_recipe = receipt["kept_no_recipe"].as_u64().unwrap();
@@ -123,7 +115,6 @@ fn assert_receipt_identity(receipt: &serde_json::Value) {
     );
 }
 
-/// **被证明的笔 ⇒ `omitted` 涨到期望数、`kept_*` 全为 0** ✓。
 fn assert_proved(receipt: &serde_json::Value, omitted: u64) {
     assert_eq!(receipt["omitted"], json!(omitted), "{receipt}");
     assert_eq!(receipt["kept_mismatch"], json!(0), "{receipt}");
@@ -132,7 +123,6 @@ fn assert_proved(receipt: &serde_json::Value, omitted: u64) {
     assert_receipt_identity(receipt);
 }
 
-/// **① 带 `brush_params` 3/3 的笔 ⇒ 导出省略** ✓（X-14 验收）。
 #[test]
 fn stroke_with_brush_params_exports_as_omitted() {
     let (mut workspace, root, doc_id) = workspace("params");
@@ -154,7 +144,6 @@ fn stroke_with_brush_params_exports_as_omitted() {
     assert_proved(&exported, 1);
 }
 
-/// **② 带 4 元点时间 `t=0,100,200` 的笔 ⇒ 导出省略** ✓（速度敏感的笔刷缺时间即错笔 ✓）。
 #[test]
 fn stroke_with_point_times_exports_as_omitted() {
     let (mut workspace, root, doc_id) = workspace("times");
@@ -171,7 +160,6 @@ fn stroke_with_point_times_exports_as_omitted() {
     assert_proved(&exported, 1);
 }
 
-/// **③ `brush_params` + 点列时间组合 ⇒ 导出省略** ✓。
 #[test]
 fn stroke_with_brush_params_and_times_exports_as_omitted() {
     let (mut workspace, root, doc_id) = workspace("both");
@@ -194,7 +182,6 @@ fn stroke_with_brush_params_and_times_exports_as_omitted() {
     assert_proved(&exported, 1);
 }
 
-/// **④ `update_stroke` 换色后，合并的 `source` 仍带配方，导出仍省略** ✓。
 #[test]
 fn update_stroke_keeps_the_proof() {
     let (mut workspace, root, doc_id) = workspace("update");
@@ -224,7 +211,6 @@ fn update_stroke_keeps_the_proof() {
     assert_proved(&exported, 2);
 }
 
-/// **⑤ 老笔触（无新字段）⇒ 仍按老行为导出** ✓（共享重放不得改坏旧路 ✓）。
 #[test]
 fn legacy_stroke_without_new_fields_still_exports() {
     let (mut workspace, root, doc_id) = workspace("legacy");

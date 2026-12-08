@@ -465,7 +465,6 @@ fn tool_error(response: &Value) -> Value {
     })
 }
 
-/// 采集诊断时要抹掉的机密值（环境里的密钥都要洗掉 ✓）。
 fn diagnostics_secrets() -> Vec<String> {
     let mut secrets = Vec::new();
     for key in [
@@ -585,7 +584,6 @@ pub fn tool_result(value: Value, inline_images: bool) -> Value {
     result
 }
 
-/// **P-20：父死子死** ✓ —— `serve` 起始拉一个看门线程 ✓。
 #[cfg(unix)]
 fn spawn_parent_watchdog() {
     let parent = std::os::unix::process::parent_id();
@@ -603,7 +601,6 @@ fn spawn_parent_watchdog() {
     }
 }
 
-/// 从已缓冲的行前缀里取出顶层 JSON-RPC `id`（超限行错误回执用）。
 fn top_level_request_id(prefix: &[u8]) -> Option<Value> {
     fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
         while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {

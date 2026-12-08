@@ -198,7 +198,6 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     Ok(value)
 }
 
-/// **`export_png`** ✓ —— 把整幅（或指定区域）渲染成 PNG **落盘** ✓。
 pub(super) fn write_export_book_pngs(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let doc_ids: Vec<String> = match args.get("doc_ids").and_then(Value::as_array) {
         Some(list) => list
@@ -453,7 +452,6 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     Ok(export_value)
 }
 
-/// XML 文本转义（`<text>` 内容与属性值共用 ✓）：`& < > " '` 都转义、控制字符
 fn xml_escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -470,7 +468,6 @@ fn xml_escape_text(text: &str) -> String {
     out
 }
 
-/// `data.text_provenance`（draw_text 真字体路径落账的文本溯源，设计 §2.3 ✓）。
 struct TextProvenance {
     /// 文本内容。
     text: String,
@@ -492,7 +489,6 @@ struct TextProvenance {
     fallback_reason: Option<String>,
 }
 
-/// 溯源的三种状态（**区分"不是文本"与"文本但不可用"** ✓——后者要计数 + 警告 ✓）。
 enum TextProvenanceState {
     /// 无溯源 ⇒ 普通位图（不计数 ✓）。
     Absent,
@@ -502,7 +498,6 @@ enum TextProvenanceState {
     Usable(TextProvenance),
 }
 
-/// 读 `object.data["text_provenance"]`（get-with-default ✓：缺字段 ⇒ `Broken`，
 fn classify_text_provenance(data: &Value) -> TextProvenanceState {
     use TextProvenanceState::{Absent, Broken, Usable};
     let Some(prov) = data.get("text_provenance") else {
@@ -566,7 +561,6 @@ fn classify_text_provenance(data: &Value) -> TextProvenanceState {
     })
 }
 
-/// 子集 blob 哈希 ⇒ `@font-face` 的族名（`Yanshi-<sha8>` ✓）。
 fn subset_family_name(subset_blob: &str) -> Option<String> {
     let hex = subset_blob.strip_prefix("sha256:")?;
     if hex.len() < 8 || !hex.chars().take(8).all(|c| c.is_ascii_hexdigit()) {
@@ -575,14 +569,12 @@ fn subset_family_name(subset_blob: &str) -> Option<String> {
     Some(format!("Yanshi-{}", &hex[..8]))
 }
 
-/// `@font-face` 定义（包进 `<style>` 再进 `<defs>` ✓——`@font-face` 裸放在 `<defs>`
 fn font_face_def(family: &str, subset_base64: &str) -> String {
     format!(
         "<style>@font-face{{font-family:\"{family}\";src:url(data:font/ttf;base64,{subset_base64}) format('truetype');}}</style>"
     )
 }
 
-/// SVG 场景节点（`export_svg` 服务端组装 ⇒ 递归序列化 ✓）。
 enum SvgNode {
     /// 矢量填充路径（一笔的一层 ✓）。
     Path {
@@ -658,7 +650,6 @@ enum SvgNode {
     },
 }
 
-/// 序列化一个节点（掩码定义顺手收进 `defs` ✓）。
 fn svg_write_node(node: &SvgNode, out: &mut String, defs: &mut Vec<String>) {
     use yanshi_render::svg::fmt_num;
     match node {
@@ -791,7 +782,6 @@ fn svg_write_node(node: &SvgNode, out: &mut String, defs: &mut Vec<String>) {
     }
 }
 
-/// `export_svg` 的计数账（**每种去向都有数 ⇒ 没有静默降级** ✓）。
 #[derive(Default)]
 struct SvgCounts {
     layers_total: u32,
@@ -836,7 +826,6 @@ impl SvgCounts {
     }
 }
 
-/// 把一段已渲染的 RGBA8 裁到 alpha 非零的紧凑包围盒、编码成一个 [`SvgNode::Image`]。
 fn svg_image_node(rx: i64, ry: i64, w: u32, h: u32, rgba: &[u8]) -> Option<SvgNode> {
     let (w_us, h_us) = (w as usize, h as usize);
     if rgba.len() < w_us * h_us * 4 {
@@ -876,7 +865,6 @@ fn svg_image_node(rx: i64, ry: i64, w: u32, h: u32, rgba: &[u8]) -> Option<SvgNo
     })
 }
 
-/// sRGB 字节像素的 source-over（在 linear 空间合成、再编码回字节 ✓）。
 fn srgb_over_px(fg: [u8; 4], bg: [u8; 4]) -> [u8; 4] {
     let fa = f32::from(fg[3]) / 255.0;
     let ba = f32::from(bg[3]) / 255.0;
@@ -897,7 +885,6 @@ fn srgb_over_px(fg: [u8; 4], bg: [u8; 4]) -> [u8; 4] {
     out
 }
 
-/// 把一块图层本地像素（透明底 RGBA8、原点在文档坐标 `origin` ✓）以
 fn composite_layer_into_below(
     below: &mut [[u8; 4]],
     canvas: (usize, usize),
@@ -932,7 +919,6 @@ fn composite_layer_into_below(
     }
 }
 
-/// `flatten_opacity` 的 backdrop 评估结论（2026-10-21 Q1 ✓）。
 enum BackdropAssessment {
     /// 均质（支撑集下方各通道跨度 ≤ 4/255 ✓）：linear 空间的均值色。
     Homogeneous([f32; 3]),
@@ -942,7 +928,6 @@ enum BackdropAssessment {
     Unavailable,
 }
 
-/// 取某个压平候选**下方**的真实 backdrop 并判均质 ✓。
 #[allow(clippy::too_many_arguments)]
 fn assess_backdrop(
     ctx: &mut ToolContext<'_>,
@@ -1003,7 +988,6 @@ fn assess_backdrop(
     ])
 }
 
-/// **`export_svg`** ✓ —— 把文档导出成**矢量 + 位图混合 SVG** 落盘 ✓。
 pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_render::svg as svgx;
     let path = guarded_output_path(&require_str(args, "path")?)?;

@@ -59,7 +59,6 @@ impl StrokeGeometry {
     }
 }
 
-/// **按"给定色相邻范围"抖动一枚印章的颜色** ✓（真实用户 §六-13 的"破色" ✓）。
 fn jitter_color(color: [f32; 3], jitter: f32, seed: u64, index: u64) -> [f32; 3] {
     let mut rng = crate::Prng::new(seed ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let amount = jitter * 0.5;
@@ -412,7 +411,6 @@ pub fn stamp_stroke_configured_on(
     stamp_samples_with_appearance(buffer, brush, &stamps, appearance, coverage)
 }
 
-/// 带外观参数的盖章：曲线 → 动力学 → 纹理 → 绘制 ✓（顺序固定 ⇒ 结果确定 ✓）。
 fn stamp_samples_with_appearance(
     buffer: &mut Buffer,
     brush: &BrushSpec,
@@ -741,10 +739,8 @@ pub fn smudge_dab(
     touched
 }
 
-/// **★★★ 印章热循环的**累计纳秒**✗ ★★★**（**第 246 轮 ✓；用户裁定「先量笔触占比」✓）
 static STAMP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// **∴ 探针开着吗 ✗**（**∴ 只读一次环境 ✓）★
 #[must_use]
 fn stamp_probe_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -762,7 +758,6 @@ pub fn reset_stamps_ns() {
     STAMP_NS.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// **★ 印章计时的**守卫**✗ ★**（**∴ 离开作用域即累加 ✓）**（**第 246 轮 ✓）
 struct StampTimer(Option<crate::probe::ProbeClock>);
 
 impl Drop for StampTimer {
@@ -773,7 +768,6 @@ impl Drop for StampTimer {
     }
 }
 
-/// **∴ 把这一段的耗时累加进去 ✗**（**∴ 只有**探针开着才调用 ✓）★
 #[inline]
 fn note_stamp_time(started: crate::probe::ProbeClock) {
     STAMP_NS.fetch_add(
@@ -1027,7 +1021,6 @@ pub fn stamp_samples_from(
     drawn
 }
 
-/// 画一个圆形 stamp（软边由硬度控制；覆盖率按像素中心到笔尖中心的距离）。
 #[allow(dead_code)]
 fn for_each_covered_pixel(
     buffer: &Buffer,
@@ -1129,7 +1122,6 @@ pub fn erase_stamp_clipped(
     );
 }
 
-/// 与 [`erase_stamp_clipped`] 相同，但多一个 `pressure` 参数用于 DabCache 的压感自动检测。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn erase_stamp_clipped_with_pressure(
     buffer: &mut Buffer,
@@ -1201,7 +1193,6 @@ pub fn draw_stamp_clipped(
     );
 }
 
-/// 与 [`draw_stamp_clipped`] 相同，但多一个 `pressure` 参数用于 DabCache 的压感自动检测。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_stamp_clipped_with_pressure(
     buffer: &mut Buffer,
@@ -1263,7 +1254,6 @@ pub fn draw_stamp(
     );
 }
 
-/// 与 [`draw_stamp`] 相同，但多一个 `pressure` 参数用于 DabCache 的压感自动检测。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_stamp_with_pressure(
     buffer: &mut Buffer,
@@ -1349,7 +1339,6 @@ mod dab_quantisation_impact {
     }
 }
 
-/// **★ 组件级 A/B：掩膜缓存的收益 ✗ ★**（**第 731 轮 ✓）
 #[cfg(test)]
 mod dab_cache_ab {
     use super::*;
@@ -1379,7 +1368,6 @@ mod dab_cache_ab {
     }
 }
 
-/// **★★★ 不变量判据：`clear()` 之后一切状态必须**等价于新建** ✗ ★★★**（**第 742 轮 ✓）
 #[cfg(test)]
 mod dab_cache_invariants {
     use super::*;
@@ -1757,7 +1745,6 @@ mod tests {
     }
 }
 
-/// **`size_curve` 必须沿笔迹塑形，而不是被压力塌缩** ✓ —— 子 agent 报的 #8：
 #[test]
 fn size_curve_shapes_the_stroke_along_its_progress() {
     use crate::buffer::Buffer;
@@ -1794,7 +1781,6 @@ fn size_curve_shapes_the_stroke_along_its_progress() {
     );
 }
 
-/// **`spacing_curve` 必须真的改变采样密度**（progress 曲线，1 = 原间距、越小越密）。
 #[test]
 fn spacing_curve_densifies_stamps_along_progress() {
     use crate::buffer::Buffer;
@@ -1834,7 +1820,6 @@ fn spacing_curve_densifies_stamps_along_progress() {
     );
 }
 
-/// **`flow_curve` 必须沿 progress 调制流量**：收笔处 alpha 趋零、起笔处不受影响。
 #[test]
 fn flow_curve_fades_alpha_along_progress() {
     use crate::buffer::Buffer;
@@ -1870,7 +1855,6 @@ fn flow_curve_fades_alpha_along_progress() {
     assert!(end < 0.2, "收笔处流量应被曲线压到近零（实际 {end}）");
 }
 
-/// **加上 `appearance` 不能静默改变几何** ✓ —— 子 agent 报的 #9：
 #[test]
 fn an_appearance_does_not_disable_the_pressure_response() {
     use crate::buffer::Buffer;
@@ -2115,28 +2099,21 @@ pub struct DabCache {
     pressure_mode: bool,
 }
 
-/// 缓存键：量化后的 (半径×2, 硬度×100, 子像素 x×4, 子像素 y×4)。
 type DabKey = (u32, u8, u8, u8);
 
-/// 缓存条目：掩膜 + 最后访问序号（LRU 用）。
 struct DabEntry {
     mask: (Vec<f32>, u32, u32),
     last_used: u64,
 }
 
-/// 小笔刷阈值：半径小于此值时直接计算，不查缓存。
 const SMALL_BRUSH_RADIUS: f64 = 5.0;
 
-/// LRU 上限：最多保留的缓存条目数，超出时淘汰最久未用。
 const MAX_CACHE_ENTRIES: usize = 64;
 
-/// 压感检测窗口：连续多少个印章的 pressure 用于判定。
 const PRESSURE_WINDOW: usize = 16;
 
-/// 进入压感模式的方差阈值（std > 0.05）。
 const PRESSURE_ENTER_VARIANCE: f32 = 0.0025;
 
-/// 退出压感模式的方差阈值（std < 0.01）。
 const PRESSURE_EXIT_VARIANCE: f32 = 0.0001;
 
 impl DabCache {
@@ -2308,7 +2285,6 @@ thread_local! {
         std::cell::RefCell::new(DabCache::new());
 }
 
-/// 用 DabCache 的掩膜盖章：从缓存取掩膜，逐像素回调 `(local_x, local_y, coverage)`。
 #[inline(always)]
 fn dab_cache_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2427,7 +2403,6 @@ fn stamp_mask_cached(
     });
 }
 
-/// 计算单个印章的覆盖度掩膜（与 `for_each_covered_pixel` 的数学定义一致）。
 fn compute_dab_mask_into(
     mask: &mut Vec<f32>,
     radius: f64,

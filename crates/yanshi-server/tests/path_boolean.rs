@@ -1,4 +1,3 @@
-//! `path_edit` 的 `boolean`（设计 792 的最后一个算子 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -28,7 +27,6 @@ fn polygon(id: &str, points: serde_json::Value) -> serde_json::Value {
         "color": {"r": 30, "g": 30, "b": 30, "a": 255}}})
 }
 
-/// 建两个 10×10 的方块 ✓（错开 4 ✓ ⇒ 交叠 6×6 = 36 ✓）。
 fn two_overlapping_squares(workspace: &mut Workspace, registry: &ToolRegistry) {
     let mut ctx = context(workspace);
     registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
@@ -65,7 +63,6 @@ fn boolean(
     )
 }
 
-/// **四种模式的面积都符合容斥关系** ✓（交 36 ✓、并 164 ✓、差 64 ✓、异或 128 ✓）。
 #[test]
 fn four_modes_produce_the_areas_the_arithmetic_predicts() {
     let mut workspace = workspace();
@@ -156,7 +153,6 @@ fn four_modes_produce_the_areas_the_arithmetic_predicts() {
     }
 }
 
-/// **一步撤销 ⇒ 两个输入回来、结果消失、画面复原** ✓。
 #[test]
 fn the_boolean_is_withdrawn_in_one_action() {
     let mut workspace = workspace();
@@ -198,7 +194,6 @@ fn the_boolean_is_withdrawn_in_one_action() {
     assert_eq!(ink(&mut workspace), before, "撤销后画面应复原");
 }
 
-/// **退化输入与错误模式都必须明确报错** ✓ —— 尤其是**共线重叠** ✓（G–H 的已知失效情形 ✓）。
 #[test]
 fn degenerate_inputs_and_bad_modes_are_refused_with_reasons() {
     let mut workspace = workspace();
@@ -276,7 +271,6 @@ fn degenerate_inputs_and_bad_modes_are_refused_with_reasons() {
     }
 }
 
-/// **路径与笔迹都能作为来源** ✓（几何走渲染端同一套铺平 ✓）。
 #[test]
 fn paths_and_strokes_can_be_boolean_operands() {
     let mut workspace = workspace();

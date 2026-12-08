@@ -1,8 +1,6 @@
-//! 设计 14.10 预算表的**覆盖情况**必须可核对。
 
 use std::path::{Path, PathBuf};
 
-/// 设计 14.10 的预算条目（作为权威清单；缺行/多行都会失败）。
 const BUDGET_ITEMS: [&str; 16] = [
     "打开文档 view 模式",
     "打开文档 edit 模式（可交互）",
@@ -68,7 +66,6 @@ fn coverage_rows() -> Vec<Row> {
     rows
 }
 
-/// `path::function` 或脚本路径是否存在。
 fn evidence_exists(root: &Path, evidence: &str) -> bool {
     let token = evidence
         .split(['；', ';', ' '])
@@ -86,7 +83,6 @@ fn evidence_exists(root: &Path, evidence: &str) -> bool {
     root.join(token).exists()
 }
 
-/// 在 crates/*/tests、crates/*/src、scripts 里按文件名查找。
 fn find_file(root: &Path, name: &str) -> Option<PathBuf> {
     let candidates = [
         root.join("scripts").join(name),

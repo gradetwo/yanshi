@@ -1,4 +1,3 @@
-//! 提交流水线的存储语义（设计决策 A）：**提交只写 256² 文档预览**，整幅 PNG 仅在显式导出时生成。
 
 mod common;
 use common::{registry, workspace};
@@ -18,7 +17,6 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
     (width, height)
 }
 
-/// 取响应里的 blob（`render_region` 把 `blob_hash` 放在顶层，提交响应放在 `preview` 里）。
 fn blob_for(response: &Value, workspace: &Workspace, key: &str) -> Vec<u8> {
     let url = response["preview"][key]
         .as_str()
@@ -34,7 +32,6 @@ fn blob_for(response: &Value, workspace: &Workspace, key: &str) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("取 blob 失败：{error}"))
 }
 
-/// 提交只产生**小**预览（256²），不是整幅 PNG。
 #[test]
 fn commits_store_only_a_small_document_preview() {
     let mut workspace = workspace();
@@ -84,7 +81,6 @@ fn commits_store_only_a_small_document_preview() {
     }
 }
 
-/// 显式导出（客户端直接请求整幅区域）仍然给出**整幅像素** —— 体验不受影响。
 #[test]
 fn explicit_region_render_still_returns_the_full_canvas() {
     let mut workspace = workspace();
@@ -125,7 +121,6 @@ fn explicit_region_render_still_returns_the_full_canvas() {
     assert_eq!(png_size(&bytes), (1024, 1024), "显式导出应是整幅分辨率");
 }
 
-/// 重活原子（滤镜）会走异步渲染 job：其收尾**不得**写整幅 PNG，
 #[test]
 fn heavy_atom_commit_does_not_store_a_full_canvas_png() {
     let mut workspace = workspace();

@@ -1,4 +1,3 @@
-//! §9.3 挂接点集成证明：经 `yanshi-render` 的 `develop_raw_source`
 
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
 use yanshi_raw::DevelopOptions;

@@ -7,30 +7,21 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 
 use crate::document::{Document, DocumentSettings};
 
-/// 缺省每多少个 atom 抓一帧（与 Web 端 `DEFAULT_FRAME_EVERY` 同值）。
 const DEFAULT_FRAME_EVERY: usize = 10;
-/// 缺省帧率（与 Web 端 `DEFAULT_FPS` 同值）。
 const DEFAULT_FPS: u32 = 30;
-/// 缺省输出宽度上限（保持纵横比、从不放大）。
 const DEFAULT_WIDTH: u32 = 2048;
-/// 缺省 CRF（libx264；18~24 是「肉眼近无损 ~ 常规交付」的常用段）。
 const DEFAULT_CRF: u32 = 20;
-/// 帧数硬上限：超过时**加大步长**（过程仍完整，只是更粗），绝不截断过程。
 const DEFAULT_MAX_FRAMES: usize = 1800;
-/// 导出 job 的 TTL：大文档导出可能数分钟，给足一小时，别让 job 中途过期。
 const TIMELAPSE_JOB_TTL_SECONDS: i64 = 3600;
 
-/// **缺 ffmpeg 时的错误**（所有者裁定：报错 + 安装提醒，不降级）。
 fn missing_ffmpeg_error() -> YanshiError {
     crate::tools::err_detail!(PreconditionFailed, "导出过程视频需要 ffmpeg（H.264 编码），但在 PATH 里找不到 ffmpeg ⇒ 先安装再重试：Debian/Ubuntu：sudo apt install ffmpeg；macOS：brew install ffmpeg；Windows：winget install Gyan.FFmpeg（或从 ffmpeg.org 下载并把 bin 目录加入 PATH）")
 }
 
-/// **探测 ffmpeg 是否可用**（编码开始前调用一次）。
 fn probe_ffmpeg() -> Result<()> {
     probe_ffmpeg_program("ffmpeg")
 }
 
-/// [`probe_ffmpeg`] 的可测内核：程序名可换 ⇒ 单测用一个不存在的名字
 fn probe_ffmpeg_program(program: &str) -> Result<()> {
     match Command::new(program)
         .arg("-version")
@@ -45,7 +36,6 @@ fn probe_ffmpeg_program(program: &str) -> Result<()> {
     }
 }
 
-/// **算步长**：每多少个 atom 抓一帧。
 fn compute_step(
     total_atoms: usize,
     frame_every: Option<u64>,
@@ -68,7 +58,6 @@ fn compute_step(
     step
 }
 
-/// **抓帧计划**：提交完第 k 个 atom 后抓帧的 k 列表（1-based、升序、去重）。
 fn plan_capture_counts(total_atoms: usize, step: usize) -> Vec<usize> {
     let mut counts = Vec::new();
     if total_atoms == 0 {
@@ -84,7 +73,6 @@ fn plan_capture_counts(total_atoms: usize, step: usize) -> Vec<usize> {
     counts
 }
 
-/// **输出尺寸**：按宽度上限等比缩小、从不放大，且两边向下取偶
 fn output_size(doc_w: u32, doc_h: u32, width_cap: u32) -> (u32, u32) {
     if doc_w == 0 || doc_h == 0 {
         return (0, 0);
@@ -100,7 +88,6 @@ fn output_size(doc_w: u32, doc_h: u32, width_cap: u32) -> (u32, u32) {
     )
 }
 
-/// **一帧像素：RGBA 合成到白底、转 rgb24**（与 Web 端同语义）。
 fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len() / 4 * 3);
     for pixel in rgba.chunks_exact(4) {
@@ -119,7 +106,6 @@ fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// **ffmpeg 的命令行**（单独成函数 ⇒ 单测能钉住编码参数，不必真跑编码）。
 fn ffmpeg_args(
     out_w: u32,
     out_h: u32,
@@ -154,7 +140,6 @@ fn ffmpeg_args(
     ]
 }
 
-/// **ffmpeg 子进程**：帧从 stdin 灌入；stderr 必须有专线线程抽干
 struct FfmpegSink {
     child: Child,
     stdin: ChildStdin,
@@ -220,7 +205,6 @@ impl FfmpegSink {
     }
 }
 
-/// 两个 bbox 的并集。
 fn union_bbox(a: Bbox, b: Bbox) -> Bbox {
     let x = a.x.min(b.x);
     let y = a.y.min(b.y);
@@ -229,7 +213,6 @@ fn union_bbox(a: Bbox, b: Bbox) -> Bbox {
     Bbox::new(x, y, right - x, bottom - y)
 }
 
-/// 把一块区域像素贴进整幅帧缓冲（同尺寸 RGBA、逐行拷贝）。
 fn paste_region(frame: &mut [u8], frame_w: u32, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
     let stride = frame_w as usize * 4;
     let row_bytes = w as usize * 4;
@@ -242,7 +225,6 @@ fn paste_region(frame: &mut [u8], frame_w: u32, x: u32, y: u32, w: u32, h: u32, 
     }
 }
 
-/// 一次重放的产出统计。
 struct ReplayOutcome {
     /// 实际抓到的帧数。
     frames: usize,
@@ -258,7 +240,6 @@ struct ReplayOutcome {
     shrink_ms: u64,
 }
 
-/// **blob 引用的本体/派生分类** ✓（B2 ✓，口径与 `check_package.py` 同源 ✓）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum BlobSource {
     /// 笔画自己的 dab 位图 / 真导入的原图（`bitmap`／`refs`／`mask`／`patch` 路径下）。
@@ -269,7 +250,6 @@ enum BlobSource {
     Other,
 }
 
-/// **按值扫原子日志，给每个 blob 哈希标出来源** ✓（B2 ✓）。
 fn classify_blob_refs(atoms: &[Atom]) -> std::collections::HashMap<String, BlobSource> {
     fn walk(
         value: &serde_json::Value,
@@ -330,7 +310,6 @@ fn classify_blob_refs(atoms: &[Atom]) -> std::collections::HashMap<String, BlobS
         .collect()
 }
 
-/// **从一段警告文字里抠出 64 位十六进制哈希** ✓（B2 ✓；`sha256:` 前缀有无都认 ✓）。
 fn extract_hex64(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut run = String::new();
@@ -351,7 +330,6 @@ fn extract_hex64(text: &str) -> Vec<String> {
     found
 }
 
-/// **单趟增量重放抓帧**：把源文档的 atom 依次提交进一份临时文档，
 #[allow(clippy::too_many_arguments)]
 fn replay_frames(
     atoms: &[Atom],
@@ -532,7 +510,6 @@ fn replay_frames(
     Ok(outcome)
 }
 
-/// **`export_timelapse`** —— 把绘画过程导出成 MP4（见模块头）。
 pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
     let path = guarded_output_path(&require_str(args, "path")?)?;

@@ -490,7 +490,6 @@ pub fn parse_object(object: &Object) -> Primitive {
     }
 }
 
-/// 每段三次贝塞尔的**固定细分数** ✓。
 const PATH_SUBDIVISIONS: usize = 16;
 
 /// **把路径铺平成折线** ✓（`nodes[{x,y,in,out}]` + `closed` ⇒ 点序列 ✓）。
@@ -558,7 +557,6 @@ pub fn flatten_path(nodes: &[Value], closed: bool) -> Vec<(f64, f64)> {
     out
 }
 
-/// **路径对象** ✓（设计 792 与 11.1「矢量」所依赖的类型 ✓）。
 fn parse_path(data: &Value) -> Primitive {
     let Some(nodes) = data.get("nodes").and_then(Value::as_array) else {
         return Primitive::Unsupported {
@@ -861,7 +859,6 @@ fn parse_shape(data: &Value) -> Primitive {
     }
 }
 
-/// 解析 `texture` 对象 ✓（见 [`ShapeTexture`] ✓）。
 fn parse_shape_texture(value: &Value) -> Result<ShapeTexture, String> {
     let object = value.as_object().ok_or_else(|| {
         "texture 必须是对象（{type:\"bitmap\", blob_hash, source:{x,y,w,h}, width, height}）"
@@ -1146,7 +1143,6 @@ pub fn resolve_instance(
     None
 }
 
-/// 把 `{matrix, pivot}` 解析成 [`Transform`] ✓（缺省恒等 ✓）。
 fn transform_from_value(value: &Value) -> Transform {
     let mut transform = Transform::IDENTITY;
     if let Some(matrix) = value.get("matrix").and_then(Value::as_array) {
@@ -1167,7 +1163,6 @@ fn transform_from_value(value: &Value) -> Transform {
     transform
 }
 
-/// 变换合成 ✓：`outer ∘ inner` ⇒ 先用 `inner` 再用 `outer` ✓。
 fn compose_transform(outer: &Transform, inner: &Transform) -> Transform {
     let outer_matrix = flatten(outer);
     let inner_matrix = flatten(inner);
@@ -1202,7 +1197,6 @@ pub fn object_bbox_in(state: &yanshi_core::DocumentState, object: &Object) -> Op
     object_bbox(&synthetic)
 }
 
-/// 取实例最终解析到的 **master 对象** ✓（跳过中间层的实例 ✓）。
 fn resolved_master<'a>(
     state: &'a yanshi_core::DocumentState,
     object: &Object,
@@ -1227,7 +1221,6 @@ fn resolved_master<'a>(
     None
 }
 
-/// 把带 `pivot` 的变换折成纯 2×3 矩阵 ✓：`T(pivot) · M · T(-pivot)` ✓。
 fn flatten(transform: &Transform) -> [f64; 6] {
     let m = transform.matrix;
     let (px, py) = (transform.pivot[0], transform.pivot[1]);

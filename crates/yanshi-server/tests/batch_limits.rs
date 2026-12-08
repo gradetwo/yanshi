@@ -1,4 +1,3 @@
-//! **P2-7**：batch 上限与分段 ✓。
 
 mod common;
 use common::{registry};

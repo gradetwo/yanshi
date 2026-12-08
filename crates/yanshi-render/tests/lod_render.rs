@@ -1,4 +1,3 @@
-//! **期 4 `lod`**：`render_region_with_lod` 的三条等价判据 ✓
 mod common;
 use common::{layer};
 use serde_json::json;
@@ -34,7 +33,6 @@ fn rect(id: &str, layer_id: &str, z: i64, bbox: (f64, f64, f64, f64), colour: [u
     }
 }
 
-/// **64×64、三层矩形、边全在偶数坐标** ✓（见文件头「夹具的取舍」）。
 fn document() -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("lod_render".to_owned());
@@ -63,7 +61,6 @@ fn renderer(state: &DocumentState) -> Renderer {
     Renderer::new(TileGrid::new(64, state.width, state.height).unwrap())
 }
 
-/// **① `lod: 0` 必须与今天逐字节相同** ✓（缺省等价：不给 `lod` ⇒ 与今天相同 ✓）。
 #[test]
 fn lod_zero_is_byte_identical_to_plain_render_region() {
     let state = document();
@@ -83,7 +80,6 @@ fn lod_zero_is_byte_identical_to_plain_render_region() {
     assert_eq!(lod0.rgba8, plain.rgba8, "lod:0 的像素必须与今天逐字节相同");
 }
 
-/// **② `lod: k` ≈ 全幅同倍率 bilinear 下采样，最大单通道差 ≤ 1** ✓。
 #[test]
 fn lod_output_matches_bilinear_downsample_within_one_lsb() {
     let state = document();
@@ -120,7 +116,6 @@ fn lod_output_matches_bilinear_downsample_within_one_lsb() {
     }
 }
 
-/// **③ `region` 渲染与全幅裁出同一区域逐像素相同** ✓。
 #[test]
 fn region_render_matches_cropped_full_frame() {
     let state = document();

@@ -1,4 +1,3 @@
-//! 传输层集成测试：原始 TCP 客户端打真实 HTTP/WebSocket 字节流。
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -8,7 +7,6 @@ use std::time::Duration;
 use yanshi_http::server::{serve, HttpOptions};
 use yanshi_http::ws::{encode_client_frame, read_frame_any, Frame, OpCode};
 
-/// 每个请求用一条新连接（服务端一律 `Connection: close`）。
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -35,7 +33,6 @@ impl HttpClient {
         self.request_with(method, target, token, body, &[])
     }
 
-    /// 带**额外请求头**的版本 ✓（第 1440 轮起的 Origin 类测试要发 `Origin:` ✓）。
     fn request_with(
         &mut self,
         method: &str,
@@ -150,7 +147,6 @@ fn start_server_with_root(root: std::path::PathBuf) -> yanshi_http::ServerHandle
     .expect("启动服务")
 }
 
-/// 建立文档并返回 capability token。
 fn create_document(addr: std::net::SocketAddr, doc_id: &str) -> String {
     let mut client = HttpClient::new(addr);
     let (status, body) = client.json(
@@ -163,7 +159,6 @@ fn create_document(addr: std::net::SocketAddr, doc_id: &str) -> String {
     body["token"].as_str().expect("capability token").to_owned()
 }
 
-/// 直接调工具（每次新连接）。
 fn tool(
     addr: std::net::SocketAddr,
     doc: &str,
@@ -427,7 +422,6 @@ impl WsClient {
         read_frame_any(&mut self.reader).unwrap_or_default()
     }
 
-    /// 一直读到满足条件的 JSON 消息（或超时）。
     fn wait_for_json(&mut self, predicate: impl Fn(&Value) -> bool) -> Option<Value> {
         for _ in 0..64 {
             let frame = self.read()?;
@@ -575,7 +569,6 @@ fn websocket_pushes_control_flow_globally_and_data_flow_by_viewport() {
     assert_eq!(ack["result"]["doc_id"], json!("doc_push"));
 }
 
-/// **慢客户端（审计 P1-3）**：队列越过硬上限 ⇒ 推送线程断开连接，读循环不再永久挂着。
 #[test]
 fn websocket_overflow_disconnects_a_stalled_subscriber() {
     let handle = start_server();
@@ -660,7 +653,6 @@ fn document_persistence_over_http_survives_restart() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 12.2：客户端自带 ULID 的原子提交必须幂等（重试安全）；这也是 WASM 乐观渲染的服务端入口。
 #[test]
 fn client_supplied_atom_ids_are_idempotent() {
     let handle = start_server();
@@ -775,7 +767,6 @@ fn client_supplied_atom_ids_are_idempotent() {
     assert_eq!(status, 403);
 }
 
-/// `/wasm/*` 只提供白名单产物，且目录缺失时给出可操作的 404。
 #[test]
 fn wasm_assets_are_served_from_the_configured_directory() {
     let mut root = std::env::temp_dir();
@@ -872,7 +863,6 @@ fn wasm_assets_are_served_from_the_configured_directory() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 回归：服务端声称 keep-alive 就必须真的复用连接。
 #[test]
 fn one_connection_serves_multiple_requests() {
     let handle = start_server();
@@ -927,7 +917,6 @@ fn one_connection_serves_multiple_requests() {
     handle.shutdown();
 }
 
-/// 联系方式：页面内置反馈邮箱（邮件预填文档 id 与 HEAD 便于排查）。
 #[test]
 fn viewer_exposes_the_contact_mailbox() {
     let handle = serve(HttpOptions {
@@ -955,7 +944,6 @@ fn viewer_exposes_the_contact_mailbox() {
     handle.shutdown();
 }
 
-/// 品牌资源：favicon 与 /brand/* 白名单，路径穿越与未知文件被拒。
 #[test]
 fn brand_assets_are_served_from_the_configured_directory() {
     let mut root = std::env::temp_dir();
@@ -1034,7 +1022,6 @@ fn brand_assets_are_served_from_the_configured_directory() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **九支名字里带 `#` 的笔刷必须能经 `/brushes/` 取到，且字节与磁盘逐字相同** ✓。
 #[test]
 fn hash_named_brushes_are_served_over_the_http_asset_route() {
     fn encode_segment(name: &str) -> String {
@@ -1130,7 +1117,6 @@ fn hash_named_brushes_are_served_over_the_http_asset_route() {
     handle.shutdown();
 }
 
-/// **被服务的查看器脚本必须是"编好码的那一份"** ✓（`include_str!` 管道 ✓）。
 #[test]
 fn the_served_viewer_script_encodes_brush_names() {
     let handle = start_server();
@@ -1155,7 +1141,6 @@ fn the_served_viewer_script_encodes_brush_names() {
     handle.shutdown();
 }
 
-/// **穿越守卫在百分号解码之后仍必须拦住所有坏名字** ✓（含编码形式）。
 #[test]
 fn brush_asset_route_rejects_encoded_traversal() {
     let mut root = std::env::temp_dir();
@@ -1202,7 +1187,6 @@ fn brush_asset_route_rejects_encoded_traversal() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **Phase 5：viewer 令牌不得改动文档** ✓ —— 这一条此前是**真的漏洞** ✗。
 #[test]
 fn a_viewer_token_can_read_but_not_mutate() {
     let server = start_server();
@@ -1255,7 +1239,6 @@ fn a_viewer_token_can_read_but_not_mutate() {
     assert_eq!(made["ok"], json!(true), "{made}");
 }
 
-/// **未知角色要明确报错** ✗ —— 不悄悄按 editor 处理 ✗（那会让"只读链接"变成"可写链接" ✗）。
 #[test]
 fn an_unknown_role_is_refused_rather_than_defaulted() {
     let server = start_server();
@@ -1278,7 +1261,6 @@ fn an_unknown_role_is_refused_rather_than_defaulted() {
     );
 }
 
-/// **`/health` 必须报出"这是哪个构建"** ✓（用户提的排查建议 ✓ —— 拿到一个服务时最先要问的 ✓）。
 #[test]
 fn the_health_endpoint_reports_which_build_is_running() {
     let server = start_server();
@@ -1308,7 +1290,6 @@ fn the_health_endpoint_reports_which_build_is_running() {
     );
 }
 
-/// **`GET /api/atoms` 的查询参数非法必须 400**（第 737 轮；外部审计 S-09）
 #[test]
 fn atoms_endpoint_rejects_malformed_query_parameters() {
     let handle = start_server();
@@ -1342,7 +1323,6 @@ fn atoms_endpoint_rejects_malformed_query_parameters() {
     assert_eq!(status, 200, "合法查询必须照常：{body}");
 }
 
-/// **服务端下发的 Service Worker 必须已把 `__BUILD_ID__` 换成具体构建号**（第 760 轮）
 #[test]
 fn the_served_service_worker_has_its_build_id_substituted() {
     let handle = start_server();
@@ -1371,7 +1351,6 @@ fn the_served_service_worker_has_its_build_id_substituted() {
     );
 }
 
-/// **超过 `MAX_BODY_BYTES` 的请求必须在读体之前就被拒**（第 774 轮）
 #[test]
 fn an_oversized_content_length_is_refused_before_any_body_is_read() {
     use std::io::Write as _;
@@ -1400,7 +1379,6 @@ fn an_oversized_content_length_is_refused_before_any_body_is_read() {
     );
 }
 
-/// **`Transfer-Encoding: chunked` 必须被明确拒绝，而不是"当空体"处理**（第 775 轮）
 #[test]
 fn chunked_request_bodies_are_refused_rather_than_treated_as_empty() {
     use std::io::Write as _;
@@ -1429,7 +1407,6 @@ fn chunked_request_bodies_are_refused_rather_than_treated_as_empty() {
     assert!(text.is_empty(), "解析期拒绝不许回正文，实测：{text}");
 }
 
-/// **viewer 令牌不许经 `/api/atoms` 写文档** ✓（第三方代码审计 P0-2）。
 #[test]
 fn a_viewer_token_cannot_submit_atoms() {
     let server = start_server();
@@ -1488,7 +1465,6 @@ fn a_viewer_token_cannot_submit_atoms() {
     assert_eq!(log["count"], json!(2), "{log}");
 }
 
-/// **只读链接不许"另存为副本"升级成可编辑文档** ✓（第三方代码审计 P0-1 的升级梯 ✗）。
 #[test]
 fn a_viewer_link_cannot_be_copied_into_an_editable_document() {
     let server = start_server();
@@ -1554,7 +1530,6 @@ fn a_viewer_link_cannot_be_copied_into_an_editable_document() {
     assert_eq!(copied["ok"], json!(true), "{copied}");
 }
 
-/// **外来 Origin 在回环上也拿不到任何令牌、任何文档名** ✓（第三方代码审计 P0-1 ＋
 #[test]
 fn a_foreign_origin_cannot_mint_tokens_or_enumerate_documents() {
     let server = start_server();
@@ -1611,7 +1586,6 @@ fn a_foreign_origin_cannot_mint_tokens_or_enumerate_documents() {
     assert_eq!(status, 200, "无额外头的对照请求应当成功");
 }
 
-/// **编辑令牌不许跨文档删除** ✓（第三方审计 P2-N1 回归判据）。
 #[test]
 fn editor_token_cannot_delete_another_document_via_tool() {
     let handle = start_server();
@@ -1653,7 +1627,6 @@ fn editor_token_cannot_delete_another_document_via_tool() {
     assert_eq!(body["error_code"], "permission_denied", "{body}");
 }
 
-/// **blob 跨文档读必须被拒** ✓（审计 P1 存量 5.5 回归判据）。
 #[test]
 fn a_blob_of_document_b_is_not_readable_with_document_a_token() {
     let mut root = std::env::temp_dir();

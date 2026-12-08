@@ -1,4 +1,3 @@
-//! **第 4 轮第 2 期笔刷 dab 参数守门** ✓（`paint-r4-p2`）：
 
 use hokusai::{myb, Brush, BrushInput, BrushSetting};
 
@@ -15,7 +14,6 @@ fn base(brush: &Brush, setting: BrushSetting) -> f32 {
     brush.get(setting).base_value
 }
 
-/// 某设置在全部输入曲线上的最大求值 = base + 各输入曲线最大值之和
 fn max_evaluated(brush: &Brush, setting: BrushSetting) -> f32 {
     let value = brush.get(setting);
     let mut total = value.base_value;
@@ -33,7 +31,6 @@ fn max_evaluated(brush: &Brush, setting: BrushSetting) -> f32 {
     total
 }
 
-/// 素描 P1：2B 单 dab 必须是盘，不是颗粒簇。根因是硬度 0.12（dab 可见
 #[test]
 fn pencil_2b_dab_is_a_disk_not_a_grain_cluster() {
     let brush = brush("2B_pencil.myb");
@@ -49,7 +46,6 @@ fn pencil_2b_dab_is_a_disk_not_a_grain_cluster() {
     );
 }
 
-/// 油画 P-2：oil-01 / oil-03 的 dab 必须是实心体，不是放射鬃毛。
 #[test]
 fn oil_01_and_oil_03_dabs_are_solid_not_bristled() {
     for name in ["oil-01-paint.myb", "oil-03-paint.myb"] {
@@ -72,7 +68,6 @@ fn oil_01_and_oil_03_dabs_are_solid_not_bristled() {
     }
 }
 
-/// 油画 P-1：新增厚涂笔刷必须在位，且锥度机制在位。
 #[test]
 fn impasto_comma_brush_exists_with_head_thick_tail_thin_taper() {
     let brush = brush("impasto_comma.myb");

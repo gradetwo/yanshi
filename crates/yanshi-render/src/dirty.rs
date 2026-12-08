@@ -138,12 +138,10 @@ impl DirtySet {
     }
 }
 
-/// 需要结构 dirty 传播的属性键（`set_property`）。
 const STRUCTURE_PROPERTIES: [&str; 6] = [
     "z_index", "visible", "layer_id", "mask_id", "style_id", "type",
 ];
 
-/// 仅几何影响的原子类型。
 const GEOMETRY_KINDS: [AtomKind; 8] = [
     AtomKind::DrawStroke,
     AtomKind::DrawShape,
@@ -289,7 +287,6 @@ pub fn plan_dirty_with_log(
 /// `revert`／`reapply` 链的最大解包层数 ✓（2026-10-28，审计 Batch 2）。
 pub const MAX_REVERT_DEPTH: usize = 64;
 
-/// 撤销/恢复都会改变有效集：放大为结构 dirty ✓，但保留目标的 bbox ✓。
 fn amplify_revert(inner: DirtySet, hops: usize, target_kind: AtomKind) -> DirtySet {
     match inner.kind {
         DirtyKind::None => {
@@ -311,7 +308,6 @@ fn amplify_revert(inner: DirtySet, hops: usize, target_kind: AtomKind) -> DirtyS
     }
 }
 
-/// 两个包围盒的并集 ✓（旧位置 + 新位置 ⇒ 移动后不会留残影 ✓）。
 fn union_bbox(a: yanshi_core::Bbox, b: yanshi_core::Bbox) -> yanshi_core::Bbox {
     let x = a.x.min(b.x);
     let y = a.y.min(b.y);
@@ -441,7 +437,6 @@ pub fn dependents_of(state: &DocumentState, object_id: &str) -> Vec<String> {
     out
 }
 
-/// 蒙版形状以 `object_id` 引用的对象（二期 mask 源 = path 的引用形态；
 fn mask_referenced_object(shape: &Value) -> Option<&str> {
     if shape.get("kind").and_then(Value::as_str) != Some("path") {
         return None;
@@ -473,7 +468,6 @@ pub fn mask_host_layers_of(state: &DocumentState, object_id: &str) -> Vec<String
     hosts
 }
 
-/// mask 宿主图层们的包围盒并集（无宿主或宿主无包围盒时为 `None`）。
 fn mask_host_bbox(state: &DocumentState, object_id: &str) -> Option<Bbox> {
     let mut acc: Option<Bbox> = None;
     for host in mask_host_layers_of(state, object_id) {
@@ -487,7 +481,6 @@ fn mask_host_bbox(state: &DocumentState, object_id: &str) -> Option<Bbox> {
     acc
 }
 
-/// **精确区域**：仅当 atom 的像素**已经烘焙成位图**、且 payload 给了 `region` 时返回它。
 fn exact_bitmap_region(payload: &Value) -> Option<Bbox> {
     payload.get("bitmap")?;
     if payload.get("feather").is_some() {

@@ -30,7 +30,6 @@ pub enum PreviewState {
     Unavailable,
 }
 
-/// **工程包里 `blobs/` 的编码** ✓ —— 写进 `blobs.encoding` ✓，导入端据此解码 ✓。
 const PACKAGE_BLOB_ENCODING: &str = "zlib";
 
 /// **每原子的内存估算口径**（P-8/X-1：按冷重开实测校准）。
@@ -302,7 +301,6 @@ pub struct TextureEntry {
     pub usable: bool,
 }
 
-/// **读一个目录里的纹理文件** ✓（不存在 ⇒ 空表 ✓ —— "还没下载过"是**正常状态** ✗，不是错误 ✓）。
 fn parse_gimp_palette(text: &str) -> Vec<PaletteColor> {
     let mut colors = Vec::new();
     for line in text.lines() {
@@ -334,7 +332,6 @@ fn parse_gimp_palette(text: &str) -> Vec<PaletteColor> {
     colors
 }
 
-/// **解析 Open Colors 那种 JSON** ✓（键 ⇒ 十六进制串 ✓ 或**串数组** ✓）—— 与 `assets/palettes/open-color.json` 一致 ✓。
 fn parse_open_color_json(text: &str) -> Result<Vec<PaletteColor>> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
         crate::tools::err_detail!(InvalidArgument, format!("不是合法 JSON：{error}"))
@@ -374,7 +371,6 @@ fn parse_open_color_json(text: &str) -> Result<Vec<PaletteColor>> {
     Ok(colors)
 }
 
-/// **解析 `#rgb` / `#rrggbb`** ✓（大小写都收 ✓；“`#`”可省 ✓）。
 fn parse_hex_color(text: &str) -> Option<(u8, u8, u8)> {
     let digits = text.trim().trim_start_matches('#');
     let parse = |slice: &str| u8::from_str_radix(slice, 16).ok();
@@ -394,7 +390,6 @@ fn parse_hex_color(text: &str) -> Option<(u8, u8, u8)> {
     }
 }
 
-/// **资产种类 ⇒ 子目录 + 允许的扩展名** ✓（三类共用 ✓）。
 fn asset_layout(kind: &str) -> Result<(&'static str, &'static [&'static str])> {
     Ok(match kind {
         "brush" => ("brushes", &["myb"] as &[&str]),
@@ -406,7 +401,6 @@ fn asset_layout(kind: &str) -> Result<(&'static str, &'static [&'static str])> {
     })
 }
 
-/// **这个资产文件能不能真的被我们用** ✓。
 fn asset_file_usable(kind: &str, path: &std::path::Path, extension: &str) -> bool {
     match kind {
         "texture" => extension == "png" && png_is_decodable(path),
@@ -428,7 +422,6 @@ fn asset_file_usable(kind: &str, path: &std::path::Path, extension: &str) -> boo
     }
 }
 
-/// **读文件开头若干字节** ✓（读不到就返回空 ✓ ⇒ 上层自然判为不可用 ✓）。
 fn read_head(path: &std::path::Path, limit: usize) -> Vec<u8> {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -444,13 +437,11 @@ fn read_head(path: &std::path::Path, limit: usize) -> Vec<u8> {
     }
 }
 
-/// **文件是否以某串字节开头** ✓（大小写敏感 ✓ —— 这几个格式头都是固定写法 ✓）。
 fn file_starts_with(path: &std::path::Path, prefix: &[u8]) -> bool {
     let head = read_head(path, prefix.len().max(16));
     head.starts_with(prefix)
 }
 
-/// **读 PNG 头判断解码器能不能吃** ✓（只读前 33 字节 ✓，不解整幅 ✓ ⇒ 列表也很快 ✓）。
 fn png_is_decodable(path: &std::path::Path) -> bool {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -469,7 +460,6 @@ fn png_is_decodable(path: &std::path::Path) -> bool {
     depth == 8 && interlace == 0 && (color == 2 || color == 6)
 }
 
-/// **资产文件名必须干净** ✗（挡 `..`、路径分隔符、隐藏文件 ✓）。
 fn asset_file_name(name: &str) -> Result<String> {
     let clean = name.trim();
     if clean.is_empty()
@@ -588,9 +578,7 @@ pub struct ExportStats {
     pub frontier_omitted_historical_blobs: usize,
 }
 
-/// **导出"可重放证明"的进程内缓存** ✓（第 39 轮 ✓）。
 type ExportProofKey = (String, String, String, String);
-/// 缓存的类型别名 ✓ —— **必须单独起名** ✗：直接把这一长串写进 `static`／返回值会被
 type ExportProofCache = std::sync::Mutex<std::collections::HashSet<ExportProofKey>>;
 static EXPORT_PROOF_CACHE: std::sync::OnceLock<ExportProofCache> = std::sync::OnceLock::new();
 
@@ -598,7 +586,6 @@ fn export_proof_cache() -> &'static ExportProofCache {
     EXPORT_PROOF_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }
 
-/// **键 ＝ 重放的四个输入** ✓（缺一不可 ✗）：`(crate 版本, 配方 canonical 串, 笔刷内容哈希, 目标哈希)` ✓。
 fn export_proof_key(
     workspace: &Workspace,
     source: &serde_json::Value,
@@ -621,7 +608,6 @@ fn export_proof_key(
     ))
 }
 
-/// 查缓存 ✓（**只读**：命中即表示"该配方确实重放出该哈希" ✓）。
 fn export_proof_lookup(key: &ExportProofKey) -> bool {
     export_proof_cache()
         .lock()
@@ -629,10 +615,8 @@ fn export_proof_lookup(key: &ExportProofKey) -> bool {
         .unwrap_or(false)
 }
 
-/// 证明缓存的条目上限 ✓：键含**笔刷内容哈希** ⇒ 不同笔刷可持续撑大它 ✗。
 const MAX_EXPORT_PROOF_ENTRIES: usize = 4096;
 
-/// 记入缓存 ✓。
 fn export_proof_remember(key: &ExportProofKey) {
     if let Ok(mut guard) = export_proof_cache().lock() {
         if guard.len() >= MAX_EXPORT_PROOF_ENTRIES && !guard.contains(key) {
@@ -3638,7 +3622,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 }
 
-/// **把 `render.png` 与 `render.seq` 拼到一起** ✓（tar 里两者顺序不保证 ✓ ⇒ 两种顺序都要能对 ✓）。
 fn void_seq(slot: &mut Option<(u64, Vec<u8>)>, seq: u64, png: Vec<u8>) {
     match slot.take() {
         Some((existing_seq, existing_png)) => {
@@ -3654,7 +3637,6 @@ fn void_seq(slot: &mut Option<(u64, Vec<u8>)>, seq: u64, png: Vec<u8>) {
     }
 }
 
-/// **读工作区的偏好文件** ✓（不存在 / 坏了 ⇒ **空表** ✓，并且**不报错** ✓）。
 fn read_preferences(persist: &FileStore) -> BTreeMap<String, Value> {
     let path = persist.root().join("preferences.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -3666,7 +3648,6 @@ fn read_preferences(persist: &FileStore) -> BTreeMap<String, Value> {
     }
 }
 
-/// **一个目录下所有文件的字节数** ✓（只用于删除回执里那句"释放了多少" ✓）。
 fn directory_bytes(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -3685,7 +3666,6 @@ fn directory_bytes(dir: &std::path::Path) -> u64 {
     total
 }
 
-/// **落盘但没载入的 Stash 引用到的 blob** ✓（`<root>/stash/*.json` ✓）。
 fn persisted_stash_roots(persist: &FileStore) -> std::collections::BTreeSet<yanshi_core::BlobHash> {
     let mut roots = std::collections::BTreeSet::new();
     let Ok(entries) = std::fs::read_dir(persist.root().join("stash")) else {

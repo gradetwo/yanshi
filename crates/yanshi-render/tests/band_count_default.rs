@@ -1,4 +1,3 @@
-//! **★ 默认带数要**夹住**，**而**显式设置必须被尊重 ✗ ★**（第 23 轮 ✓；**阶段一第 5 条的落地判据 ✓**）。
 
 mod common;
 use common::{layer};
@@ -30,7 +29,6 @@ fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
     }
 }
 
-/// **∴ 画布要**足够大** ✗**：**并行门槛是 `128 × 128` 像素 ✗**（`PARALLEL_MIN_PIXELS` ✓）
 fn document() -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_bands".to_owned());
@@ -50,7 +48,6 @@ fn document() -> DocumentState {
     state
 }
 
-/// **★ 判据 ✗ ★**：
 #[test]
 fn default_band_count_is_capped_and_explicit_is_honoured() {
     let state = document();

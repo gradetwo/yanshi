@@ -1,4 +1,3 @@
-//! **原生矢量图层（路线甲 Phase 2 第一增量）的工具面判据** ✓。
 
 mod common;
 use common::{registry};
@@ -251,7 +250,6 @@ fn vector_layer_end_to_end() {
     assert_eq!(svg2["sha256"], json!(expect_sha256), "{svg2}");
 }
 
-/// 对照组：**raster** 图层的笔在 export_svg 里仍走事后转换
 #[test]
 fn raster_layer_strokes_stay_on_the_posthoc_route() {
     let doc = "doc_raster_contrast";

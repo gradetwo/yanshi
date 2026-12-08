@@ -66,7 +66,6 @@ pub struct PrepCacheStats {
     pub entries: usize,
 }
 
-/// **早裁包围盒条目**（见 `Renderer::early_bbox`）。
 #[derive(Debug, Clone)]
 struct EarlyBbox {
     version: String,
@@ -76,7 +75,6 @@ struct EarlyBbox {
     bbox: Option<Bbox>,
 }
 
-/// 指纹是否仍然对得上（对不上 ⇒ 当未命中，现算并覆盖）。
 fn early_bbox_matches(entry: &EarlyBbox, object: &Object) -> bool {
     Some(entry.version.as_str()) == object.current_version.as_deref()
         && entry.matrix == object.transform.matrix.map(f64::to_bits)
@@ -236,7 +234,6 @@ pub fn prep_cache_enabled_from_env() -> bool {
     std::env::var_os("YANSHI_PREP_CACHE").is_none_or(|v| v != "0")
 }
 
-/// `data` 的结构哈希：无分配递归遍历（不经过 `Debug` 格式化字符串，
 fn hash_data_value(value: &Value) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -286,7 +283,6 @@ fn hash_data_value(value: &Value) -> u64 {
     h.finish()
 }
 
-/// 对象类型标记：显式匹配（不用 `as u8`，变体重排也不改变标记值）。
 fn object_type_tag(object_type: ObjectType) -> u8 {
     match object_type {
         ObjectType::Stroke => 0,

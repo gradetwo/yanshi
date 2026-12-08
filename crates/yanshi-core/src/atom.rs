@@ -260,7 +260,6 @@ fn collect_refs(value: &Value, key: Option<&str>, refs: &mut Refs) {
     }
 }
 
-/// 排序去重任意标识列表。
 fn dedup_list<T: Ord>(list: &mut Vec<T>) {
     list.sort();
     list.dedup();

@@ -1,4 +1,3 @@
-//! 第四包判据（镜头校正）：Lensfun 解析/匹配/插值的集成面、三项
 
 use serde_json::json;
 use yanshi_raw::develop::warp_rgb;
@@ -51,7 +50,6 @@ fn base_frame(width: usize, height: usize) -> RawFrame {
     }
 }
 
-/// 与 pkg2 夹具同口径的 EXIF DNG（镜头 FixtureOptics Fixture 24mm）。
 fn exif_fixture_bytes() -> Vec<u8> {
     let mut spec = SyntheticDng {
         width: 6,
@@ -73,7 +71,6 @@ fn exif_fixture_bytes() -> Vec<u8> {
     write_synthetic_dng(&spec)
 }
 
-/// 夹具镜头的库（手写小库：参数取整档值，便于逐项对账）。
 fn fixture_db() -> LensDb {
     let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <lensdatabase version="2">

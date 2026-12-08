@@ -1,10 +1,8 @@
-//! **待办 ① 的判据（第 1 段 ✓）**：打开文档时"**从磁盘读了多少原子**"这个读数**是真的** ✓
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind, Seq};
 use yanshi_server::persist::FileStore;
 use yanshi_server::{Document, DocumentSettings, Workspace};
 
-/// **跑完即删临时目录／文件** ✓（第 820 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -28,7 +26,6 @@ fn temp_root(tag: &str) -> std::path::PathBuf {
     root
 }
 
-/// **第 1 段** ✓：没有快照时，`atoms_read_on_open()` **必须等于**磁盘上的原子数 ✓。
 #[test]
 fn atoms_read_on_open_equals_the_whole_log_without_a_snapshot() {
     let root = temp_root("who1e");
@@ -56,7 +53,6 @@ fn atoms_read_on_open_equals_the_whole_log_without_a_snapshot() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **`load_atoms_since` 本身的行为** ✓（待办 ① 的"尾巴"就是靠它 ✓）：
 #[test]
 fn load_atoms_since_returns_only_the_tail() {
     let root = temp_root("since7");
@@ -88,7 +84,6 @@ fn load_atoms_since_returns_only_the_tail() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **待办 ① 第②步（落盘）** ✓：`FileStore::save_snapshot` 真写盘 ✓、**幂等** ✓、
 #[test]
 fn save_snapshot_is_idempotent_and_lands_on_disk() {
     let root = temp_root("snapw");
@@ -134,7 +129,6 @@ fn save_snapshot_is_idempotent_and_lands_on_disk() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **待办 ① 第②′步（行为）** ✓：**显式产出快照之后再提交一次** ⇒ 盘上**必须出现**快照文件 ✓。
 #[test]
 fn a_commit_after_a_snapshot_writes_it_to_disk() {
     let root = temp_root("snapcommit");
@@ -181,7 +175,6 @@ fn a_commit_after_a_snapshot_writes_it_to_disk() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **待办 ① 第③步（最强的一条）** ✓：**"快照 ＋ 尾巴"开出来的文档，
 #[test]
 fn fast_open_matches_a_full_open() {
     let root = temp_root("fastopen");
@@ -251,7 +244,6 @@ fn fast_open_matches_a_full_open() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **待办 ① 第③″-a 步** ✓：`load_latest_snapshot` —— "**有就用、没有／坏了就算了**" ✓。
 #[test]
 fn load_latest_snapshot_returns_the_newest_one() {
     let root = temp_root("latest");
@@ -299,7 +291,6 @@ fn load_latest_snapshot_returns_the_newest_one() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **★ 待办 ① 的收官判据（第 2 段）★** ✓：**有快照时，打开文档读入的原子数必须变少** ✓。
 #[test]
 fn opening_with_a_snapshot_reads_less() {
     let root = temp_root("shrinks");

@@ -30,7 +30,6 @@ fn pencil_dab_ptr_body() -> usize {
     core::ptr::addr_of!(DAB) as usize
 }
 
-/// splitmix64：确定、无外部状态 ✓。
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -39,7 +38,6 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// 落一个点 ✓。返回写入字节数（`size * size * 4` ✓）。
 fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     let size = size.clamp(1, MAX_DAB);
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;

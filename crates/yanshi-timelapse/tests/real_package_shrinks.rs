@@ -1,4 +1,3 @@
-//! **真包 + `SHRINK=1`：缩样必须真的跑，并且不产生黑块**（第 853 轮；`D188`）
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 

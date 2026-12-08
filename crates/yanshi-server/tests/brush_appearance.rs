@@ -1,4 +1,3 @@
-//! 笔刷「物理参数」接线：曲线 / 动力学 / 纹理 ✓（设计 808 行 `advanced.appearance`）。
 
 mod common;
 use common::{registry, workspace};
@@ -26,7 +25,6 @@ fn ink(workspace: &mut Workspace) -> usize {
         .count()
 }
 
-/// 画一笔（可带 `appearance`），返回存活像素数。
 fn stroke_with(
     workspace: &mut Workspace,
     object_id: &str,
@@ -76,7 +74,6 @@ fn a_plain_stroke_still_works() {
     assert!(plain > 0, "普通笔触应画出像素（前置条件），实际 {plain}");
 }
 
-/// **回归底线**：显式传入"空 appearance"与完全不传，渲染必须逐字节一致 ✓。
 #[test]
 fn an_empty_appearance_is_byte_identical_to_no_appearance() {
     let mut plain_workspace = fresh();
@@ -105,7 +102,6 @@ fn an_empty_appearance_is_byte_identical_to_no_appearance() {
     );
 }
 
-/// 大小曲线：整条曲线的值都取 0.4 ⇒ 笔迹明显更细 ✓（像素数应显著下降）。
 #[test]
 fn a_size_curve_thins_the_stroke() {
     let mut wide = fresh();
@@ -124,7 +120,6 @@ fn a_size_curve_thins_the_stroke() {
     assert!(thin_ink > 0, "变细后仍应有墨");
 }
 
-/// 动力学确定性：同种子 ⇒ 逐字节一致；不同种子 ⇒ 结果不同 ✓。
 #[test]
 fn dynamics_are_deterministic_per_seed() {
     let appearance = |seed: u64| json!({"seed": seed, "dynamics": {"jitter": 4.0, "scatter": 0.4}});
@@ -149,7 +144,6 @@ fn dynamics_are_deterministic_per_seed() {
     assert!(differing > 0, "不同 seed 的动力学应产生不同结果");
 }
 
-/// 程序化纹理：加噪点纹理后 alpha 被调制 ⇒ 结果与无纹理不同 ✓，且仍确定 ✓。
 #[test]
 fn a_texture_modulates_the_stroke() {
     let mut plain = fresh();

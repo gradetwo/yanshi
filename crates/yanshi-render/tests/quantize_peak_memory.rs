@@ -1,11 +1,9 @@
-//! **判据 2：量化路径不再分配整幅 f32 中间副本。**
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use yanshi_render::Buffer;
 
-/// 统计"测量窗口内"的单次最大分配与分配总字节数。
 struct CountingAllocator;
 
 static MEASURING: AtomicBool = AtomicBool::new(false);

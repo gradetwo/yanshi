@@ -1,4 +1,3 @@
-//! **诊断包的判据** ✓（P0 事故复盘：事发时**没有任何东西可收** ✗）。
 
 mod common;
 use common::temp_dir;
@@ -11,10 +10,8 @@ use yanshi_server::archive::{read_tar, write_tar};
 use yanshi_server::diagnostics::{self, DiagnosticsRequest, Limits, SurfaceFacts};
 use yanshi_server::{DocumentSettings, Workspace};
 
-/// **碰全局 stderr 环的测试必须串行** ✓：环是**进程级**的 ✓（那正是它能救命的性质 ✓），
 static RING_TESTS: Mutex<()> = Mutex::new(());
 
-/// **这条判据自己抄一份必需条目清单** ✓（**不**引用 `ENTRY_NAMES` ✓）。
 const REQUIRED_ENTRIES: &[&str] = &[
     "README.txt",
     "build.json",
@@ -55,7 +52,6 @@ fn request(doc: &str, facts: SurfaceFacts) -> DiagnosticsRequest {
     }
 }
 
-/// **把 zip 读成一个 map** ✓ —— 用**真的 zip 读取器**（`zip` crate ✓），
 fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))
         .expect("zip 必须能被真实读取器打开");
@@ -82,7 +78,6 @@ fn names_of(entries: &[(String, Vec<u8>)]) -> Vec<String> {
     entries.iter().map(|(name, _)| name.clone()).collect()
 }
 
-/// **判据 1：归档被产出、能被真实 zip 读取器读、且包含每一条必需条目** ✓。
 #[test]
 fn archive_is_a_real_zip_with_every_required_entry() {
     let root = temp_dir("c1");
@@ -169,7 +164,6 @@ fn archive_is_a_real_zip_with_every_required_entry() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **判据 2：采集之前的 stderr 行出现在包里；缓冲不会无界增长** ✓。
 #[test]
 fn stderr_ring_is_bounded_and_pre_collection_lines_are_in_the_archive() {
     let _guard = RING_TESTS
@@ -232,7 +226,6 @@ fn stderr_ring_is_bounded_and_pre_collection_lines_are_in_the_archive() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **判据 3：归档里不出现令牌 / 机密 / 家目录路径 —— 断言在真实字节上** ✓。
 #[test]
 fn archive_contains_no_tokens_secrets_or_home_paths() {
     let _guard = RING_TESTS
@@ -308,7 +301,6 @@ fn archive_contains_no_tokens_secrets_or_home_paths() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **判据 4：补丁被跳过时，告警出现在包里** ✓。
 #[test]
 fn skipped_patch_warnings_are_in_the_archive() {
     let root = temp_dir("c4src");
@@ -407,7 +399,6 @@ fn skipped_patch_warnings_are_in_the_archive() {
     let _ = std::fs::remove_dir_all(&restore_root);
 }
 
-/// **判据 5（结构那一半）：条目清单与"哪个面"无关** ✓。
 #[test]
 fn entry_list_does_not_depend_on_the_surface() {
     let root = temp_dir("c5");
@@ -448,7 +439,6 @@ fn entry_list_does_not_depend_on_the_surface() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **体积上限真的会裁；裁完"自述与实物"必须一致** ✓。
 #[test]
 fn oversized_content_is_trimmed_and_metadata_stays_consistent() {
     let root = temp_dir("c6");
@@ -511,7 +501,6 @@ fn oversized_content_is_trimmed_and_metadata_stays_consistent() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 字节串包含（不依赖 UTF-8 边界 ✓）。
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;

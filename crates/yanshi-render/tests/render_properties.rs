@@ -1,4 +1,3 @@
-//! 渲染内核的属性测试：D0 确定性、分块无关性、增量与全量一致、缓存淘汰安全。
 
 mod common;
 use common::{layer};
@@ -67,7 +66,6 @@ fn stroke(id: &str, layer_id: &str, z: i64, points: Vec<(f64, f64)>, size: f64) 
     }
 }
 
-/// 由种子构造一个随机小文档（确定性）。
 fn random_document(seed: u64, size: u32, objects: usize) -> DocumentState {
     let mut rng = Prng::new(seed);
     let mut state = DocumentState::empty();
@@ -150,7 +148,6 @@ fn render_with_tile(state: &DocumentState, tile: u32) -> Vec<u8> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 24, max_shrink_iters: 32, ..ProptestConfig::default() })]
 
-    /// D0：同一状态重复渲染逐字节一致。
     #[test]
     fn rendering_is_bit_exact(seed in any::<u64>(), objects in 1usize..12) {
         let state = random_document(seed, 64, objects);
@@ -159,7 +156,6 @@ proptest! {
         prop_assert_eq!(first, second);
     }
 
-    /// tile 分块只影响物化形式，不影响像素。
     #[test]
     fn tile_size_does_not_change_pixels(seed in any::<u64>(), objects in 1usize..12) {
         let state = random_document(seed, 96, objects);
@@ -168,7 +164,6 @@ proptest! {
         prop_assert_eq!(small, large);
     }
 
-    /// 缓存淘汰只影响性能，不影响像素。
     #[test]
     fn cache_eviction_does_not_change_pixels(seed in any::<u64>(), objects in 1usize..12) {
         let state = random_document(seed, 64, objects);
@@ -180,7 +175,6 @@ proptest! {
         prop_assert_eq!(thrashing, stable);
     }
 
-    /// O(dirty)：dirty 集合之外的像素必须与重算结果一致，集合之内必须更新。
     #[test]
     fn dirty_set_covers_every_changed_pixel(
         seed in any::<u64>(),
@@ -256,7 +250,6 @@ proptest! {
         prop_assert!(changed > 0, "编辑必须改变至少一个像素");
     }
 
-    /// 缩略图：分块增量更新与整张重建逐字节一致。
     #[test]
     fn thumbnail_blocks_match_full_rebuild(seed in any::<u64>(), objects in 1usize..10) {
         let state = random_document(seed, 96, objects);
@@ -320,7 +313,6 @@ proptest! {
         }
     }
 
-    /// PNG 输出结构合法且可字节复现。
     #[test]
     fn png_output_is_valid_and_deterministic(seed in any::<u64>(), objects in 1usize..8) {
         let state = random_document(seed, 48, objects);
@@ -336,7 +328,6 @@ proptest! {
         prop_assert!(first.windows(4).any(|w| w == b"IEND"));
     }
 
-    /// 渲染结果的结构自洽：tile 集合与请求区域一致，像素数量匹配。
     #[test]
     fn region_render_bookkeeping_is_consistent(seed in any::<u64>(), objects in 1usize..10) {
         let state = random_document(seed, 96, objects);
@@ -355,7 +346,6 @@ proptest! {
     }
 }
 
-/// **移动**同样要满足"失效 tile 覆盖所有变化像素" ✓ —— 用户实测的残影就是这么来的 ✗：
 #[test]
 fn dirty_set_covers_both_ends_of_a_move() {
     let mut checked = 0usize;

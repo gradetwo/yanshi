@@ -6,25 +6,20 @@ pub const ABI_VERSION: u32 = 1;
 /// 单个"点"最大边长（像素）—— 宿主据此施加**配额** ✓。
 pub const MAX_DAB: u32 = 512;
 
-/// 固定输出缓冲：`MAX_DAB * MAX_DAB` 个 RGBA 字节 ✓。
 static mut DAB: [u8; (MAX_DAB * MAX_DAB * 4) as usize] = [0; (MAX_DAB * MAX_DAB * 4) as usize];
 
-/// 插件 ABI 版本 ✓。
 fn example_abi_version_body() -> u32 {
     ABI_VERSION
 }
 
-/// 输出缓冲地址（宿主用 `memory.buffer` 读取 ✓）。
 fn example_dab_ptr_body() -> usize {
     core::ptr::addr_of!(DAB) as usize
 }
 
-/// 单个点允许的最大边长 ✓（宿主配额依据 ✓）。
 fn example_max_dab_body() -> u32 {
     MAX_DAB
 }
 
-/// splitmix64：完全确定、无状态依赖 ✓。
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -33,7 +28,6 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// 生成一个"点"：`seed` 驱动、`radius` 控制软边 ✓。
 fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
     let size = size.clamp(1, MAX_DAB);
     let hardness = (hardness_milli.min(1000)) as f32 / 1000.0;

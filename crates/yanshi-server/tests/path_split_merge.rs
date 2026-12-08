@@ -1,4 +1,3 @@
-//! `path_edit` 的 `split` 与 `merge`（设计 792 ✓，模型已就位 ✓，本轮只补算子 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -59,7 +58,6 @@ fn nodes_of(workspace: &mut Workspace, object_id: &str) -> Vec<serde_json::Value
         .unwrap_or_default()
 }
 
-/// 造一条**带控制柄的开放路径** ✓（经"落笔 ⇒ 转路径 ⇒ 改 nodes" ✓ —— 路径对象只能由工具产生 ✓）。
 fn draw_path(workspace: &mut Workspace, registry: &ToolRegistry, object_id: &str) {
     let mut ctx = context(workspace);
     registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
@@ -90,7 +88,6 @@ fn draw_path(workspace: &mut Workspace, registry: &ToolRegistry, object_id: &str
     assert_eq!(set["ok"], json!(true), "{set}");
 }
 
-/// **切开之后两半的墨量之和 = 原来的墨量** ✓ —— 这条守住"控制柄按归属分" ✓。
 #[test]
 fn splitting_a_path_keeps_the_total_ink() {
     let mut workspace = workspace();
@@ -183,7 +180,6 @@ fn splitting_a_path_keeps_the_total_ink() {
     assert_eq!(ink(&mut workspace), before, "撤销之后墨量应回到原样");
 }
 
-/// **闭合路径不能切** ✓（一个切口切不开环 ✓）、**边界下标**不能切 ✓、**非路径**不能切 ✓。
 #[test]
 fn split_refuses_the_cases_the_design_does_not_define() {
     let mut workspace = workspace();
@@ -234,7 +230,6 @@ fn split_refuses_the_cases_the_design_does_not_define() {
     }
 }
 
-/// **`merge` 的接缝被平滑** ✓：控制柄按弦长 1/3 对齐 ✓，且**渲染与 `join` 不同** ✓。
 #[test]
 fn merging_paths_smooths_the_seam_unlike_joining() {
     let build = |op: &str| -> (usize, Vec<u8>, Vec<serde_json::Value>) {
@@ -359,7 +354,6 @@ fn merging_paths_smooths_the_seam_unlike_joining() {
     );
 }
 
-/// **`merge` 只作用于路径** ✓ —— 笔迹没有控制柄 ✓ ⇒ 明确报错 ✓，不静默降级成 `join` ✗。
 #[test]
 fn merge_refuses_strokes_instead_of_silently_joining() {
     let mut workspace = workspace();

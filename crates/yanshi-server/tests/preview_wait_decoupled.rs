@@ -1,4 +1,3 @@
-//! **`wait_for_render` 等的是"这一笔的渲染"，不是那张 256² 文档缩略图** ✓
 
 mod common;
 use common::{registry};
@@ -7,7 +6,6 @@ use yanshi_server::{
     DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace,
 };
 
-/// **★★★ RAII 临时目录：**Drop **时删除** ✗ ★★★**（**第 754 轮 ✓）
 struct TempDir(std::path::PathBuf);
 
 impl Drop for TempDir {
@@ -37,7 +35,6 @@ fn temp_dir(name: &str) -> TempDir {
     TempDir(path)
 }
 
-/// 落盘工作区 ＋ 仓库里的 `assets/`（`brush_stroke` 与 `texture_background` 都要真实资产 ✓）。
 fn workspace(root: &std::path::Path, doc_id: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -53,7 +50,6 @@ fn workspace(root: &std::path::Path, doc_id: &str, width: u32, height: u32) -> W
     workspace
 }
 
-/// 一次工具调用（`wait_for_render` 与 `silent` 都显式给 ✓ —— 本文件测的就是这两个开关的语义 ✓）。
 fn call(
     workspace: &mut Workspace,
     doc_id: &str,
@@ -69,7 +65,6 @@ fn call(
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 建"art 图层 ＋ 整幅纹理背景"——与报告的场景同形（**一笔无关的整幅补丁** ✓）。
 fn document_with_background(workspace: &mut Workspace, doc_id: &str) {
     let made = call(
         workspace,
@@ -91,7 +86,6 @@ fn document_with_background(workspace: &mut Workspace, doc_id: &str) {
     assert_eq!(made["ok"], json!(true), "{made}");
 }
 
-/// 一笔（位置随笔号平移 ✓，其余参数完全一致 ✓ ⇒ 唯一变量是"第几笔"✓）。
 fn stroke_args(index: i32) -> Value {
     let y = 60.0 + f64::from(index) * 24.0;
     json!({
@@ -103,7 +97,6 @@ fn stroke_args(index: i32) -> Value {
     })
 }
 
-/// **语义计数三件套** ✓（都不是墙钟 ✗）：
 #[derive(Debug, PartialEq, Eq)]
 struct Counters {
     document_previews: usize,
@@ -131,7 +124,6 @@ fn blob_of(workspace: &Workspace, url: &str) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("取 blob 失败：{error}"))
 }
 
-/// PNG 头里的宽高 ✓（判据要确认自己比的是"缩略图 vs 缩略图"✓，不是"整幅 vs 缩略图"✗）。
 fn png_size(bytes: &[u8]) -> (u32, u32) {
     assert!(
         bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G']),
@@ -142,7 +134,6 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
     (width, height)
 }
 
-/// **判据 1（语义计数）**：一笔"没有请求文档级预览"的笔触，**一次文档级预览都不跑** ✓。
 #[test]
 #[ignore = "已知红：wait_for_render=false 时 preview_ms 非 0（287 行）；已在 f5fd17d8 上隔离证实"]
 fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
@@ -320,7 +311,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
     );
 }
 
-/// **判据 2（逐字节）**：把缩略图延后到**被请求时**再产生 ✓，
 #[test]
 fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
     let root_eager = temp_dir("criterion2_eager");
@@ -462,7 +452,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
     );
 }
 
-/// **判据 3（契约没被偷偷削弱）**：`wait_for_render=true` 返回时 ✓：
 #[test]
 fn wait_for_render_true_still_returns_after_the_render_is_complete() {
     let root = temp_dir("criterion3");
@@ -544,7 +533,6 @@ fn wait_for_render_true_still_returns_after_the_render_is_complete() {
     );
 }
 
-/// **判据 4 的"点名"** ✓（不另写第三套 harness ✗）：
 #[test]
 fn criterion_four_names_the_existing_harnesses_instead_of_writing_a_third_one() {
     let named = [

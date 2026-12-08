@@ -1,4 +1,3 @@
-//! **报告 5 第 8 项**：batch 回执带实时信号 `server_rss_mb` 与 `memory_pressure`（事前预警）。
 
 mod common;
 use common::{registry};
@@ -17,7 +16,6 @@ fn make_workspace() -> Workspace {
     workspace
 }
 
-/// **档位恒等式**（与实现同一阈值定义：<50% low、<75% moderate、<100% high、≥100% critical）——
 fn expected_level(rss_mb: u64, limit_mb: u64) -> &'static str {
     let ratio_x100 = rss_mb as u128 * 100 / limit_mb as u128;
     if ratio_x100 >= 100 {
@@ -45,7 +43,6 @@ fn run_describe(workspace: &mut Workspace) -> serde_json::Value {
     registry().call(&mut ctx, "describe_canvas", &json!({}))
 }
 
-/// 两新字段都在、且档位与“RSS / 限额”自洽；返回 RSS 供同口径比对。
 fn assert_memory_signal(receipt: &serde_json::Value, limit_mb: u64) -> u64 {
     let rss = receipt["server_rss_mb"]
         .as_u64()

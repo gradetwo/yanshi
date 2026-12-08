@@ -1,4 +1,3 @@
-//! C1-b 判据：预览档展开（`DevelopOptions.max_output_edge`）。
 
 use yanshi_raw::frame::{CalibrationMatrix, CfaGrid, CfaPattern, Channel, RecordContext};
 use yanshi_raw::import::parse_raw_options;

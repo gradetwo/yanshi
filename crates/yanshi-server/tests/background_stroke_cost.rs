@@ -1,11 +1,9 @@
-//! **带 `texture_background` 背景层的文档：单笔成本必须有界** ✓（外部性能报告
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **★ 临时目录的**守卫**✗ ★**（**第 529 轮 ✓）
 struct TempRoot(std::path::PathBuf);
 
 impl TempRoot {
@@ -54,7 +52,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 落一笔：位置随笔号平移 ✓，参数完全一致 ✓（唯一变量就是"第几笔" ✓）。
 fn stroke(workspace: &mut Workspace, index: i32) -> Value {
     let y = 60.0 + f64::from(index) * 24.0;
     call(
@@ -70,7 +67,6 @@ fn stroke(workspace: &mut Workspace, index: i32) -> Value {
     )
 }
 
-/// 建一个"art 图层 ＋ 整幅纹理背景"的文档 ✓（与报告的复现步骤逐条对应 ✓）。
 fn document_with_background(workspace: &mut Workspace) -> Value {
     assert_eq!(
         call(workspace, "create_layer", json!({"layer_id": "art"}))["ok"],
@@ -85,7 +81,6 @@ fn document_with_background(workspace: &mut Workspace) -> Value {
     made
 }
 
-/// 解码统计（`misses` ＝ 真正 `store.get` ＋ 解压的次数 ✓）。
 fn misses(workspace: &Workspace) -> usize {
     workspace
         .document("doc_bg")
@@ -94,7 +89,6 @@ fn misses(workspace: &Workspace) -> usize {
         .misses
 }
 
-/// 未命中时**解出来的明文字节**之和 ✓（"这一笔到底重新解压了多大的东西" ✓）。
 fn missed_bytes(workspace: &Workspace) -> u64 {
     workspace
         .document("doc_bg")
@@ -103,7 +97,6 @@ fn missed_bytes(workspace: &Workspace) -> u64 {
         .missed_bytes
 }
 
-/// **判据 1（语义）**：背景补丁**只解压一次** ✓，后续每一笔最多只解压一个新补丁 ✓。
 #[test]
 fn the_background_patch_is_decoded_once_not_per_stroke() {
     for side in [256u32, 512u32] {
@@ -129,7 +122,6 @@ fn the_background_patch_is_decoded_once_not_per_stroke() {
     }
 }
 
-/// **判据 2（成本上界，与调度无关）**：预热之后，一笔**解出来的明文字节**
 #[test]
 fn a_warm_stroke_never_decodes_a_canvas_sized_blob() {
     for side in [256u32, 512u32] {
@@ -155,7 +147,6 @@ fn a_warm_stroke_never_decodes_a_canvas_sized_blob() {
     }
 }
 
-/// **判据 3（阶段计时）**：`preview_ms` 真的有值 ✓，且残差**不再是主导** ✓。
 #[test]
 fn a_background_stroke_populates_the_preview_phase() {
     let root = temp_dir("phases");

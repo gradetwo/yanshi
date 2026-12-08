@@ -6,11 +6,9 @@ use yanshi_render::png::{zlib_compress_best, zlib_decompress};
 #[derive(Debug)]
 pub struct RenderCodec;
 
-/// **落盘格式（新 ✓）**：`[0x00][tag]` ＋ 负载 ✓
 const TAG_PLAIN: u8 = 0;
 const TAG_ZLIB: u8 = 1;
 
-/// **∴ 压到什么程度才值得压 ✗**：**省不到 1% 就不压 ✓**。
 const MIN_SAVING: f64 = 0.99;
 
 impl BlobCodec for RenderCodec {
@@ -117,7 +115,6 @@ mod tests {
     }
 }
 
-/// **★ 判据 ④（**兼容是硬要求 ✓**）**：**旧格式（纯 zlib 流，无标记）必须仍能解** ✓
 #[cfg(test)]
 mod legacy_compat_tests {
     use super::*;

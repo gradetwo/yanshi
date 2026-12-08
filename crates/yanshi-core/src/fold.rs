@@ -416,7 +416,6 @@ fn tombstone_error(kind: &str, id: &str) -> YanshiError {
     )
 }
 
-/// **"不存在"必须说清"有哪些"** ✓（真实用户 §五-18 的原话：
 fn missing_error<'a, I>(kind: &str, id: &str, available: I) -> YanshiError
 where
     I: IntoIterator<Item = &'a String>,
@@ -992,7 +991,6 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
     check_auxiliary_refs(state, atom)
 }
 
-/// 检查辅助引用（`style_id` / `mask_id` / `parent_id` 与 `set_property` 的属性值）。
 fn check_auxiliary_refs(state: &DocumentState, atom: &Atom) -> Result<()> {
     let mut checks: Vec<(&str, &str)> = Vec::new();
     for key in ["style_id", "mask_id", "parent_id"] {
@@ -1585,7 +1583,6 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
     Ok(())
 }
 
-/// 写入单个压平基底对象（BakeLayer 与 BakeDocument 臂共用）：
 fn insert_baked_base_object(
     state: &mut DocumentState,
     atom: &Atom,
@@ -1704,7 +1701,6 @@ fn object_data(kind: AtomKind, payload: &Value) -> Value {
     data
 }
 
-/// 解析实例**最终** master 的 `data` 与**合成变换** ✓，供 `sync_policy: none` 做快照 ✓。
 fn resolve_master_snapshot(
     state: &DocumentState,
     instance_id: &str,
@@ -1763,7 +1759,6 @@ fn resolve_master_snapshot(
     None
 }
 
-/// **实例的成环检查** ✓（设计 9.3「循环引用检测：拒绝创建并返回错误」✓）。
 pub(crate) fn check_instance_cycle(
     state: &DocumentState,
     object_id: &str,
@@ -1808,7 +1803,6 @@ pub(crate) fn check_instance_cycle(
     Ok(())
 }
 
-/// **图层父链的成环检查** ✓（2026-10-28，审计 Batch 2）：`parent_id` 由载荷直接写入 ✓
 pub(crate) fn check_layer_parent_cycle(
     state: &DocumentState,
     layer_id: &str,
@@ -1846,7 +1840,6 @@ pub(crate) fn check_layer_parent_cycle(
     }
     Ok(())
 }
-/// 解析**平移**形式的组变换 ✓：`{dx, dy}` ✓（设计与 `move_object` 的增量命名一致 ✓）。
 fn group_translation(value: &Value) -> Option<(f64, f64)> {
     let dx = value.get("dx").and_then(Value::as_f64)?;
     let dy = value.get("dy").and_then(Value::as_f64)?;
@@ -1856,7 +1849,6 @@ fn group_translation(value: &Value) -> Option<(f64, f64)> {
     Some((dx, dy))
 }
 
-/// 几何原子的折叠应用（路线三）。
 fn apply_geometry(state: &mut DocumentState, atom: &Atom) -> Result<()> {
     use crate::geometry::*;
     let affine = transform_from_affine_payload(&atom.payload);
@@ -2026,7 +2018,6 @@ fn parse_selection(
     })
 }
 
-/// 解析 `UpdateMask` 原子 payload 里的 `patch` 对象。
 fn parse_mask_patch(value: &Value) -> Result<MaskPatchMeta> {
     let bad =
         |detail: &str| YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(detail));
@@ -2189,7 +2180,6 @@ fn apply_property_to_layer(layer: &mut Layer, key: &str, value: &Value) {
     }
 }
 
-/// 图层 tombstone 级联：后代图层与其中的对象一并标记，避免产生孤儿引用。
 fn tombstone_layer(state: &mut DocumentState, layer_id: &str, atom_id: &str) {
     let mut targets = vec![layer_id.to_owned()];
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();

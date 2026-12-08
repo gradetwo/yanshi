@@ -1,12 +1,9 @@
-//! `list_brushes` 分页：先过滤再切片，缺省行为不变。
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 跑完即删临时目录。
-/// 落盘工作区 + 内置资产目录指向仓库里的 `assets/`（要列真笔刷）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -33,7 +30,6 @@ fn names(response: &Value) -> Vec<String> {
         .collect()
 }
 
-/// **并行测试各用各的目录**：同一测试二进制里的用例共享进程 id，
 static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn setup() -> (common::DirCleanup, Workspace) {

@@ -1,4 +1,3 @@
-//! **渲染内核也认扁平几何** ✓（真实用户第二次报告 ✓）。
 
 mod common;
 use common::{layer};
@@ -34,7 +33,6 @@ fn object_with_flat_geometry() -> Object {
     }
 }
 
-/// **扁平几何真的渲染出像素** ✓（不是"解析成功但一片空白" ✗）。
 #[test]
 fn a_flat_geometry_shape_renders_pixels() {
     let store = MemoryBlobStore::new();
@@ -65,7 +63,6 @@ fn a_flat_geometry_shape_renders_pixels() {
     );
 }
 
-/// **羽化必须在形状之外产生过渡** ✓（第 607 轮 ✓，设计要求第 343 轮 ✓）。
 #[test]
 fn a_feathered_shape_spreads_outside_its_bbox() {
     let store = MemoryBlobStore::new();
@@ -101,7 +98,6 @@ fn a_feathered_shape_spreads_outside_its_bbox() {
     );
 }
 
-/// **同一个羽化形状、同一个像素：整幅渲染与窄区域渲染必须逐字节相同** ✓（第四轮 ✓）。
 #[test]
 fn a_feathered_shape_renders_identically_in_a_narrow_region_and_in_the_full_document() {
     let store = MemoryBlobStore::new();

@@ -1,10 +1,8 @@
-//! **报告 5/6 第 6 项：`brush_stroke` 显式 linear 下渐变两端混写 warning**。
 mod common;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **跑完即删临时目录**（`/tmp` 是 tmpfs，夹具留着会写满）。
 fn workspace(tag: &str) -> (common::DirCleanup, Workspace) {
     let root = std::env::temp_dir().join(format!("yanshi_f5cs_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

@@ -1,4 +1,3 @@
-//! **多边形选区的 `area` 不许再报 0**（`bug_report.md` BUG-06 那一族）。
 
 mod common;
 use common::call_ctx as call;

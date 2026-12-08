@@ -12,7 +12,6 @@ pub fn page_with_read_tools() -> String {
         .replace("__BUILD_ID__", crate::server::BUILD_ID_TEXT)
 }
 
-/// **查看器整页** ✓（原样 ✓；发出去时会把只读工具清单注入 `__READ_TOOLS__` ✓ —— 见上面那个函数 ✓）。
 const PAGE_HEAD: &str = r##"<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -24,7 +23,6 @@ const PAGE_HEAD: &str = r##"<!DOCTYPE html>
 <link rel="apple-touch-icon" href="/brand/png/favicon-180.png" />
 <link rel="stylesheet" href="/viewer.css" />"##;
 
-/// **整页 HTML 的尾部** ✓（`</head> … </html>` ✓）。
 const PAGE_TAIL_A: &str = r##"</head>
 <body>
 <header>
@@ -1168,7 +1166,6 @@ const PAGE_TAIL_A: &str = r##"</head>
 <script src="/timelapse-local.js"></script>
 <script>"##;
 
-/// **主脚本之后的收尾** ✓（`</script> … </html>` ✓）。
 const PAGE_TAIL_B: &str = r##"</script>
 <!-- **素材浮层** ✓：两张卡搬进来（`appendChild` = 移动节点 ✓，监听器与状态都还在 ✓）⇒
      关掉时按**记下来的原位**搬回去 ✓ ⇒ 右侧面板永远不会被搬空 ✗。 -->
@@ -1207,7 +1204,6 @@ const PAGE_TAIL_B: &str = r##"</script>
 </html>
 "##;
 
-/// **整页模板** ✓ —— **瘦身后**：CSS、双语词表与三份过程视频资产都走**同源外链**
 fn page_template() -> String {
     let raw = [
         PAGE_HEAD,
@@ -1219,7 +1215,6 @@ fn page_template() -> String {
     strip_html_comments(&raw)
 }
 
-/// **合成时剥离 HTML 注释** ✓（本轮瘦身）—— 标记常量里的说明注释是**给读源码的人看的文档**，
 fn strip_html_comments(template: &str) -> String {
     let bytes = template.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1247,7 +1242,6 @@ fn strip_html_comments(template: &str) -> String {
     String::from_utf8(out).expect("剥注释只删 ASCII 定界符，不会切坏 UTF-8")
 }
 
-/// 在 `haystack` 里找 `needle` 的首个字节偏移（剥注释扫描用；找不到 ⇒ `None`）。
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())

@@ -1,4 +1,3 @@
-//! **`export_png` 必须反映 tombstone**（第 823 轮；台账第四百七十九节的二分实验）
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};

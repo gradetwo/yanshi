@@ -1,4 +1,3 @@
-//! **被拒绝的操作不该在日志里留下痕迹** ✓ —— 子 agent 报的 G2 后半：
 
 mod common;
 use common::{registry, workspace};
@@ -17,7 +16,6 @@ fn head(workspace: &mut Workspace) -> u64 {
     summary["head_seq"].as_u64().unwrap_or(0)
 }
 
-/// 被拒的操作必须**完全不改变** `head_seq` ✓（提交时校验与折叠时校验两条路径都算 ✓）。
 #[test]
 fn rejected_operations_do_not_advance_the_head() {
     let mut workspace = workspace();

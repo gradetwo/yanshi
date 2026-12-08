@@ -1,4 +1,3 @@
-//! **★ GPU 手写 `f16` 往返必须与 CPU 的 `half::quantize_f16` **逐位相同**** ✗ ★**（第 275 轮 ✓）。
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};
@@ -15,7 +14,6 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// **∴ 与 `half.rs::f32_to_f16_bits` **逐字对应**** ✓（**∴ 但**用**位运算**写成 WGSL 可编译的形式 ✓）。
 const WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read> src: array<u32>;
 @group(0) @binding(1) var<storage, read_write> dst: array<u32>;

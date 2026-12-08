@@ -1,11 +1,9 @@
-//! **内存判据**：压缩期新增的堆内存**不得随输入长度增长** ✓ —— 这是本轮最核心的收益 ✓。
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use yanshi_render::png::zlib_compress_best;
 
-/// 当前存活字节数与历史峰值 ✓。
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
@@ -55,7 +53,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// 在 `f` 运行期间测"相对于开始时刻的存活字节峰值" ✓。
 fn peak_growth<T>(f: impl FnOnce() -> T) -> (T, usize) {
     let baseline = LIVE.load(Ordering::Relaxed);
     PEAK.store(baseline, Ordering::Relaxed);
@@ -64,7 +61,6 @@ fn peak_growth<T>(f: impl FnOnce() -> T) -> (T, usize) {
     (output, peak.saturating_sub(baseline))
 }
 
-/// 绘图型（**可压** ✓）数据：大片平色 + 渐变 ✓ —— 用户包里 91% 就是这种东西 ✓。
 fn painting(len: usize) -> Vec<u8> {
     (0..len)
         .map(|index| {

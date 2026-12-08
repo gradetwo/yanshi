@@ -1,4 +1,3 @@
-//! 05 复审 NEW-C1：**未认证的鉴权请求不许触发全量日志读取与折叠**。
 
 mod common;
 use common::temp_dir as temp_root;

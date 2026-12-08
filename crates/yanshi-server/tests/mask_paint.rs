@@ -1,4 +1,3 @@
-//! 蒙版画笔端到端：`paint_mask` 画/擦 → 渲染 → 像素验证。
 
 mod common;
 use common::{registry, workspace};
@@ -29,7 +28,6 @@ fn pixel(data: &[u8], x: usize, y: usize) -> [u8; 4] {
     ]
 }
 
-/// 建文档 + 图层 + 一条横贯的深色笔触（给蒙版"有东西可遮"）。
 fn fresh_with_stroke() -> Workspace {
     let mut workspace = workspace();
     workspace
@@ -73,7 +71,6 @@ fn fresh_with_stroke() -> Workspace {
     workspace
 }
 
-/// 蒙版画笔 erase：擦掉的一块在渲染后消失，未擦的保持。
 #[test]
 fn paint_mask_erase_hides_content() {
     let mut workspace = fresh_with_stroke();
@@ -117,7 +114,6 @@ fn paint_mask_erase_hides_content() {
     );
 }
 
-/// 蒙版画笔 paint：在空蒙版区补回选区。
 #[test]
 fn paint_mask_paint_restores_content() {
     let mut workspace = fresh_with_stroke();
@@ -161,7 +157,6 @@ fn paint_mask_paint_restores_content() {
     );
 }
 
-/// `delete_mask`：删除后蒙版不再裁剪（右半内容恢复）。
 #[test]
 fn delete_mask_restores_full_layer() {
     let mut workspace = fresh_with_stroke();
@@ -185,7 +180,6 @@ fn delete_mask_restores_full_layer() {
     );
 }
 
-/// `create_mask` 白名单认 `circle`/`lasso`（与选区解析同义）；图层蒙版渲染
 #[test]
 fn circle_and_lasso_masks_render_as_ellipse_and_polygon() {
     fn scene(shape: serde_json::Value, mask_id: &str) -> Workspace {

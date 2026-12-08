@@ -1,4 +1,3 @@
-//! **查看器请求的每个 URL，服务端都必须真的有那条路由** ✓。
 
 use std::path::Path;
 
@@ -70,7 +69,6 @@ fn every_url_the_viewer_requests_is_a_route_the_server_serves() {
     );
 }
 
-/// **(A)① 收尾判据** ✓：SW 的 `SHELL` 里**每一项都必须在服务端有出处** ✓。
 #[test]
 fn every_shell_entry_is_served_by_the_server() {
     let sw = read("crates/yanshi-http/assets/service-worker.js");
@@ -94,7 +92,6 @@ fn every_shell_entry_is_served_by_the_server() {
     assert!(checked >= 6, "SHELL 至少应有 6 个 URL（实际 {checked}）");
 }
 
-/// **(A)② 离线回退的不变量** ✓：主脚本里出现的"离线清单"路径，**必须也在 SW 的 `SHELL` 里** ✓。
 #[test]
 fn the_offline_fallback_manifest_is_itself_precached() {
     let app = read("crates/yanshi-http/assets/viewer-app.js");
@@ -110,7 +107,6 @@ fn the_offline_fallback_manifest_is_itself_precached() {
     );
 }
 
-/// **特殊字符笔刷名：查看器与 SW 预缓存必须用同一个编码 URL** ✓。
 #[test]
 fn brush_urls_are_percent_encoded_on_both_sides() {
     let app = read("crates/yanshi-http/assets/viewer-app.js");

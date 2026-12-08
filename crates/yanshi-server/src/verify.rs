@@ -67,7 +67,6 @@ pub fn hash_from_str(raw: &str) -> Option<String> {
     }
 }
 
-/// **一条引用路径的类别**（与 `check_package.py` 的 `classify` 逐字等价）。
 fn classify_path(path: &str) -> RefClass {
     let lowered = path.to_lowercase();
     if lowered.contains("tiles") {
@@ -189,7 +188,6 @@ pub struct PackageReport {
     pub stroke_reverted_excluded: usize,
 }
 
-/// **一条包内原子是不是 `get_stroke_log` 会数的笔触**（同一判定，不读工作区）。
 fn atom_is_stroke(atom: &Value) -> bool {
     let payload = atom.get("payload").unwrap_or(&Value::Null);
     if let Some(source) = payload.get("source").filter(|value| value.is_object()) {

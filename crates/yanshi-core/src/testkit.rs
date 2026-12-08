@@ -203,10 +203,8 @@ impl Rng {
     }
 }
 
-/// 会话模型：两个会话交替提交，用于触发跨会话冲突与权限路径。
 const SESSIONS: [(&str, &str); 2] = [("human:1", "session:a"), ("ai:1", "session:b")];
 
-/// 生成器维护的实体视图：只保留**当前存活**的实体，避免生成注定被拒绝的原子。
 #[derive(Debug, Default)]
 struct Model {
     layers: Vec<String>,
@@ -224,7 +222,6 @@ struct Model {
     suppressed: Vec<String>,
 }
 
-/// 存活实体视图：图层、对象（含归属图层）、风格、蒙版、选区 ✓。
 #[derive(Debug, Default, Clone)]
 struct AliveView {
     layers: Vec<String>,
@@ -773,7 +770,6 @@ fn build_atom(
     atom
 }
 
-/// 生成与步号相关、但仍可从内容判断的确定性 blob 内容。
 fn blob_bytes(step: usize, size: usize) -> Vec<u8> {
     let mut bytes = vec![0u8; size];
     let stamp = (step as u32).to_le_bytes();
@@ -787,7 +783,6 @@ fn write_blob(store: &MemoryBlobStore, bytes: &[u8], mime: &str) -> crate::error
     crate::blob::stage_blob(store, bytes, mime)
 }
 
-/// 对象类型选择。
 #[derive(Debug, Clone, Copy)]
 enum ObjectKind {
     Stroke,
@@ -842,7 +837,6 @@ enum Op {
     InvalidReference,
 }
 
-/// 模型里是否有某图层含 ≥2 个对象（`ReorderObjects` 的生成前提）。
 fn has_layer_with_two_objects(model: &Model) -> bool {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     model

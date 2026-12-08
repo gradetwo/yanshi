@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// 蒙版画笔/擦除：在蒙版上按笔刷沉积灰度 patch（`UpdateMask` 原子）。
 pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let mask_id = require_str(args, "mask_id")?;
     let mut points = parse_brush_points(args)?;
@@ -185,9 +184,7 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     Ok(response)
 }
 
-/// `bake_mask_snapshot`：把当前完整蒙版与本笔沉积烘焙为一张 ReplaceAll 快照。
 #[allow(clippy::too_many_arguments)]
-/// 蒙版快照的一段：`(编码名, bbox, 字节)`。抽出来是为了 clippy 的 `type_complexity`。
 type MaskSnapshotBlob = (&'static str, [i32; 4], Vec<u8>);
 #[allow(clippy::too_many_arguments)]
 fn bake_mask_snapshot(
@@ -258,12 +255,10 @@ fn bake_mask_snapshot(
     )))
 }
 
-/// u8 网格中非零像素的紧致 bbox（网格局部坐标），全零返回 `None`。
 fn tight_bbox_u8(grid: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
     tight_bbox_u8_ne(grid, w, h, 0)
 }
 
-/// u8 网格中不等于 `neq` 的像素的紧致 bbox（网格局部坐标），全等于返回 `None`。
 fn tight_bbox_u8_ne(
     grid: &[u8],
     w: usize,
@@ -299,7 +294,6 @@ fn tight_bbox_u8_ne(
     }
 }
 
-/// 删除蒙版（tombstone；不清空 blobs/patches，撤销可无损回退）。
 pub(super) fn write_delete_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let mask_id = require_str(args, "mask_id")?;
     let payload = json!({ "mask_id": mask_id });
@@ -308,7 +302,6 @@ pub(super) fn write_delete_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     finish_mutation(ctx, &result, region)
 }
 
-/// `create_mask` 的 path 形状校验（二期：mask 源 = path）。
 pub(super) fn validate_mask_path_shape(ctx: &mut ToolContext<'_>, shape: &Value) -> Result<()> {
     let invalid = |message: String| {
         crate::tools::err_detail!(InvalidArgument, message)
@@ -349,7 +342,6 @@ pub(super) fn validate_mask_path_shape(ctx: &mut ToolContext<'_>, shape: &Value)
     }
 }
 
-/// `create_mask` 的形状 kind 白名单校验（D1-b）+ 渐变 kind 的形状参数校验。
 fn validate_mask_shape_kind(kind: &str, shape: &Value) -> Result<()> {
     let invalid = |message: String| {
         crate::tools::err_detail!(InvalidArgument, message)
@@ -408,7 +400,6 @@ fn validate_mask_shape_kind(kind: &str, shape: &Value) -> Result<()> {
     }
 }
 
-/// 单点是否合法：`[x, y]` 数组或 `{x, y}` 对象，坐标均为有限数
 fn shape_point_ok(point: Option<&Value>) -> bool {
     let Some(point) = point else {
         return false;
@@ -431,7 +422,6 @@ fn shape_point_ok(point: Option<&Value>) -> bool {
     false
 }
 
-/// `create_mask` 的 rect/ellipse/circle 形状字段校验（静默空覆盖修补）。
 fn validate_mask_rect_ellipse_fields(shape: &Value, kind: &str) -> Result<()> {
     let invalid = |message: String| {
         crate::tools::err_detail!(InvalidArgument, message)
@@ -517,7 +507,6 @@ fn validate_mask_rect_ellipse_fields(shape: &Value, kind: &str) -> Result<()> {
     }
 }
 
-/// 单点坐标（调用方已验 `shape_point_ok`，此处缺失分量按 0 计）。
 fn shape_point_coords(point: &Value) -> (f64, f64) {
     if let Some(pair) = point.as_array() {
         return (
@@ -657,7 +646,6 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     finish_mutation(ctx, &result, region)
 }
 
-/// 范围遮罩的烘焙参数（D1-a）：工具层解析一次，烘焙函数只读它。
 enum RangeBake {
     /// 明度带：`low..=high`（0..1，sRGB 编码值的 Rec709 加权），
     Luminance {
@@ -673,18 +661,15 @@ enum RangeBake {
     },
 }
 
-/// `t` ∈ [0, 1] 上的 smoothstep（`3t² - 2t³`，与 `selection.rs` 同式）。
 fn smoothstep01(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// sRGB 编码字节的显示空间明度（Rec709 加权，与 A 族显示空间语义一致）。
 fn srgb_luma(r: u8, g: u8, b: u8) -> f32 {
     (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.0
 }
 
-/// 明度窗函数（D1-a）：`low..=high` 带内为 1，带外为 0，`smoothness`
 fn luminance_window(luma: f32, low: f32, high: f32, smoothness: f32) -> f32 {
     let s = smoothness.clamp(0.0, (high - low) / 2.0);
     if s <= 0.0 {
@@ -699,7 +684,6 @@ fn luminance_window(luma: f32, low: f32, high: f32, smoothness: f32) -> f32 {
     (up * down).clamp(0.0, 1.0)
 }
 
-/// 像素色相（度，0..360）与 HSV 饱和度（0..1）：标准 max/min 公式。
 fn rgb_hue_sat(r: u8, g: u8, b: u8) -> (f32, f32) {
     let (r, g, b) = (
         f32::from(r) / 255.0,
@@ -723,7 +707,6 @@ fn rgb_hue_sat(r: u8, g: u8, b: u8) -> (f32, f32) {
     (hue.rem_euclid(360.0), sat)
 }
 
-/// 色相窗函数（D1-a）：到中心色相的环形距离 `d`；`width` 为窗全宽（度），
 fn hue_window(hue: f32, sat: f32, center: f32, width: f32, smoothness: f32) -> f32 {
     if sat < 0.1 {
         return 0.0;
@@ -743,7 +726,6 @@ fn hue_window(hue: f32, sat: f32, center: f32, width: f32, smoothness: f32) -> f
     }
 }
 
-/// 按 `range` 模式把一幅 RGBA8 烘焙成 L8 覆盖网格（D1-a）。
 fn bake_range_grid(
     rgba: &[u8],
     width: usize,
@@ -778,7 +760,6 @@ fn bake_range_grid(
     grid
 }
 
-/// `create_range_mask`（D1-a）：按像素值烘焙范围遮罩（亮度带 / 颜色带）。
 pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let mask_id = require_str(args, "mask_id")?;
     let layer_id = require_str(args, "layer_id")?;

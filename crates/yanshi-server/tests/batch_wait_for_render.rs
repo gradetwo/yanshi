@@ -1,4 +1,3 @@
-//! **batch 顶层 `wait_for_render`**（反馈报告 2 期 1）。
 
 mod common;
 use common::temp_dir;
@@ -6,7 +5,6 @@ use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 落盘工作区 + 仓库 `assets/`（`brush_stroke.rs` 同款），建层 L。
 fn brush_workspace(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -71,7 +69,6 @@ fn applied_wait(results: &serde_json::Value) -> Vec<Option<bool>> {
         .unwrap_or_default()
 }
 
-/// **批值 `false` ⇒ 未显式指定的子调用都生效 `false`**，批回执原样回显 `false`。
 #[test]
 fn batch_wait_false_is_the_default_for_subcalls_without_their_own_value() {
     let root = temp_dir("default_false");
@@ -91,7 +88,6 @@ fn batch_wait_false_is_the_default_for_subcalls_without_their_own_value() {
     );
 }
 
-/// **不给批值 ⇒ 各子调用按单笔缺省 `true`**，批回执回显 `null`（= 没给）。
 #[test]
 fn batch_wait_absent_keeps_single_defaults() {
     let root = temp_dir("absent");
@@ -110,7 +106,6 @@ fn batch_wait_absent_keeps_single_defaults() {
     );
 }
 
-/// **子调用显式值只对自己那一笔生效**，下一笔回到批值（不漏）。
 #[test]
 fn explicit_subcall_wait_wins_for_that_call_only() {
     let root = temp_dir("explicit_wins");
@@ -132,7 +127,6 @@ fn explicit_subcall_wait_wins_for_that_call_only() {
     );
 }
 
-/// **批值类型错 ⇒ 类型错误**，不是静默忽略、也不是「未知参数」。
 #[test]
 fn batch_wait_wrong_type_is_rejected_as_a_type_error() {
     let root = temp_dir("wrong_type");
@@ -146,7 +140,6 @@ fn batch_wait_wrong_type_is_rejected_as_a_type_error() {
     );
 }
 
-/// **`preview: false` 不漏给下一个子调用**：前一笔是 `brush_stroke(preview: false)`，
 #[test]
 fn preview_does_not_leak_to_the_next_subcall() {
     let root = temp_dir("preview_leak");

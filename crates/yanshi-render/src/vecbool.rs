@@ -11,9 +11,7 @@ pub type Point = (f64, f64);
 /// 总边数硬上限（两操作数合计，切边前）。
 pub const MAX_SEGMENTS: usize = 20_000;
 
-/// 重合点聚类半径（px）：展平容差默认 0.15，几何特征远大于此。
 const SNAP: f64 = 1e-7;
-/// 参数域 / 共线判定容差（无量纲，相对量另行缩放）。
 const T_EPS: f64 = 1e-9;
 
 /// 矢量布尔的失败：输入不合法或超出复杂度上限。一律显式报错。
@@ -51,7 +49,6 @@ fn invalid(detail: String) -> VecBoolError {
     VecBoolError::InvalidInput { detail }
 }
 
-/// mode 的真值合成。
 fn combine(mode: BooleanMode, in_a: bool, in_b: bool) -> bool {
     match mode {
         BooleanMode::Union => in_a || in_b,
@@ -61,7 +58,6 @@ fn combine(mode: BooleanMode, in_a: bool, in_b: bool) -> bool {
     }
 }
 
-/// 清洗一条环：去连续重复点、去结尾回首点。清洗后即调用方校验。
 fn clean_ring(ring: &[Point]) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::with_capacity(ring.len());
     for &p in ring {
@@ -83,7 +79,6 @@ fn clean_ring(ring: &[Point]) -> Vec<Point> {
     out
 }
 
-/// 校验一侧操作数并清洗。`which` 是报错文案里的操作数名。
 fn validate_operand(rings: &[Vec<Point>], which: &str) -> Result<Vec<Vec<Point>>, VecBoolError> {
     if rings.is_empty() {
         return Err(invalid(format!("{which} 没有任何环（空路径没有布尔意义）")));
@@ -127,7 +122,6 @@ fn validate_operand(rings: &[Vec<Point>], which: &str) -> Result<Vec<Vec<Point>>
     Ok(out)
 }
 
-/// 节点池：按 SNAP 网格聚类去重。
 struct NodePool {
     points: Vec<Point>,
     grid: HashMap<(i64, i64), Vec<usize>>,
@@ -168,7 +162,6 @@ impl NodePool {
     }
 }
 
-/// 一条原始边（操作数 0 = A、1 = B）。
 #[derive(Clone, Copy)]
 struct Seg {
     a: Point,
@@ -176,7 +169,6 @@ struct Seg {
     operand: u8,
 }
 
-/// 点是否落在线段上（含端点，容差 T_EPS 的带）。
 fn point_on_segment(p: Point, a: Point, b: Point) -> bool {
     let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
     let len = ((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1)).sqrt();
@@ -189,7 +181,6 @@ fn point_on_segment(p: Point, a: Point, b: Point) -> bool {
         && p.1 <= a.1.max(b.1) + T_EPS
 }
 
-/// 点到线段的距离。
 fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
@@ -201,7 +192,6 @@ fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
     ((p.0 - qx) * (p.0 - qx) + (p.1 - qy) * (p.1 - qy)).sqrt()
 }
 
-/// 极角比较（不用 atan2）：`dir` 相对参考向量 `reference` 的
 fn clockwise_before(reference: Point, x: Point, y: Point) -> bool {
     let rl = (reference.0 * reference.0 + reference.1 * reference.1).sqrt();
     let (ux, uy) = (reference.0 / rl, reference.1 / rl);
@@ -481,7 +471,6 @@ pub fn boolean_rings(
     Ok(rings)
 }
 
-/// 边全部抵消时的兜底（两操作数边界完全重合，如同环或同环反向）：
 fn fallback_coincident(
     a: &[Vec<Point>],
     rule_a: FillRule,

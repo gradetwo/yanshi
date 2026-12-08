@@ -1,9 +1,7 @@
-//! **Hokusai 接入的第一条证据** ✓：我们 vendor 的 CC0 笔刷**真的能被它加载并落笔** ✓。
 
 use hokusai::tile_mem::MemSurface;
 use hokusai::{myb, Brush, BrushState};
 
-/// 取一个 vendored 的 CC0 笔刷 ✓（路径从**仓库里**出发 ✓，不依赖外部 checkout ✓）。
 fn brush_json(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets/brushes")
@@ -12,7 +10,6 @@ fn brush_json(name: &str) -> String {
         .unwrap_or_else(|error| panic!("读不到 {}：{error}", path.display()))
 }
 
-/// **能解析** ✓：`.myb` 是 JSON ✓，Hokusai 的 `myb` 模块负责读它 ✓。
 #[test]
 fn a_vendored_mypaint_brush_parses() {
     let json = brush_json("2B_pencil.myb");
@@ -21,7 +18,6 @@ fn a_vendored_mypaint_brush_parses() {
     let _: Brush = myb::from_str(&again).expect("序列化结果应当仍能解析");
 }
 
-/// **能落笔、并且真的落在 tile 上** ✓ —— 这是"引擎接上了"的最小可证事实 ✓。
 #[test]
 fn a_vendored_brush_actually_paints_onto_a_surface() {
     let json = brush_json("2B_pencil.myb");

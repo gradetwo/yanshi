@@ -1,4 +1,3 @@
-//! 期 1 E-b 回归（墓碑复活并替换，fold 不动、工具层实现）。
 
 mod common;
 use common::{workspace};
@@ -17,7 +16,6 @@ fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value 
     registry.call(&mut ctx, tool, &args)
 }
 
-/// 建 doc（黑底）+ 图层 L + 整幅填充 [160,150,140]（与 style_preset_package 同骨架）。
 fn doc_with_fill(workspace: &mut Workspace, doc: &str) {
     workspace
         .create_document(
@@ -65,7 +63,6 @@ fn object_params(workspace: &mut Workspace, doc: &str, object_id: &str) -> Value
     object["data"]["params"].clone()
 }
 
-/// ccd 风格段第一笔（确定性 id，展开口径见 presets.rs 模块注）。
 const TARGET: &str = "preset_ccd_s_00_brightness_contrast";
 
 #[test]
@@ -258,7 +255,6 @@ fn add_adjustment_revives_tombstoned_object() {
     );
 }
 
-/// **删掉预设落过的图层 ⇒ 换个图层再落同一套预设必须成功** ✓（真机换来的事故 ✓）。
 #[test]
 fn apply_preset_lands_on_a_new_layer_after_its_old_layer_is_deleted() {
     let mut ws = workspace();

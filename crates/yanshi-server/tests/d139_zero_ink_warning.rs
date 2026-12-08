@@ -1,8 +1,6 @@
-//! **D139：落了墨但画面没变 ⇒ 必须给警告**（第 811 轮；用 `qoder` 给的调用复现 ✓）
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
-/// **测试结束即删掉临时目录** ✓（第 814 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓）
 fn setup(tag: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_d139_{tag}_{}", std::process::id()));
     let _cleanup = common::DirCleanup(root.clone());

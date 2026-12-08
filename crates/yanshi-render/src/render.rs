@@ -88,7 +88,6 @@ pub struct RenderStats {
     pub layer_buffers_reused: usize,
 }
 
-/// **解码后的位图补丁缓存**（跨渲染复用；按字节预算做 LRU 淘汰）。
 #[derive(Debug, Default)]
 struct BitmapCache {
     inner: std::sync::Mutex<BitmapCacheInner>,
@@ -97,7 +96,6 @@ struct BitmapCache {
     inflight_cv: std::sync::Condvar,
 }
 
-/// [`BitmapCache`] 的内部状态（单独成结构只为在锁内整体访问 ✓）。
 #[derive(Debug, Default)]
 struct BitmapCacheInner {
     /// 键 ⇒ 解码结果（`Arc` ⇒ 命中只克隆指针 ✓，不复制 33 MiB ✗）。
@@ -118,15 +116,12 @@ struct BitmapCacheInner {
     in_flight: std::collections::HashSet<String>,
 }
 
-/// 解码位图缓存能占用的**明文字节**上限（64 MiB ✓，理由见 [`BitmapCache`] 的说明 ✓）。
 const MAX_DECODED_BITMAP_BYTES: usize = 64 * 1024 * 1024;
 
-/// **位图缓存的预算** ✓（第 139 轮 ✓）：**至少 64 MiB，且至少能容纳两份"当前这一份"** ✓。
 fn bitmap_cache_budget(size: usize) -> usize {
     MAX_DECODED_BITMAP_BYTES.max(size.saturating_mul(2))
 }
 
-/// **一份解码好的位图补丁** ✓：`(宽, 高, RGBA8 明文)` ✓。
 #[derive(Debug)]
 enum DecodedPixels {
     Rgba8(u32, u32, Vec<u8>),
@@ -137,7 +132,6 @@ enum DecodedPixels {
 
 type DecodedBitmap = std::sync::Arc<DecodedPixels>;
 
-/// 解码载荷的字节量（缓存记账用；线性载荷按 f32 元素计）。
 fn decoded_byte_len(pixels: &DecodedPixels) -> usize {
     match pixels {
         DecodedPixels::Rgba8(_, _, bytes) => bytes.len(),
@@ -146,7 +140,6 @@ fn decoded_byte_len(pixels: &DecodedPixels) -> usize {
     }
 }
 
-/// 探针采样（仅 Rgba8 载荷：探针的口径是字节非零计数，线性 f32 载荷
 fn probe_decoded(kind: &str, key: &str, entry: &DecodedBitmap) {
     match &**entry {
         DecodedPixels::Rgba8(width, height, bytes) => {
@@ -157,20 +150,15 @@ fn probe_decoded(kind: &str, key: &str, entry: &DecodedBitmap) {
     }
 }
 
-/// [`BitmapCache`] 的可观测读数（判据用 ✓）。
 static BELOW_REUSE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// **★ below 缓存「**缺了几格**」的**累计**计数 ✗ ★**（第 341 轮 ✓，**纯观测 ✓）：
 static BELOW_MISSING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// **★ below 缓存「**想要几格**」的**累计**计数 ✗ ★**（第 341 轮 ✓，**纯观测 ✓）：
 static BELOW_WANTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// **`by_sig` 分组数的"当前值"与"峰值"**（观测用，第 254 轮）：
 static BELOW_GROUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BELOW_GROUPS_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// **把共享的 tile 表取成"自有 Vec"** ✓（第 683 轮）：`Arc` 只有一个持有者时**零拷贝** ✓，
 fn take_tiles(
     tiles: &mut std::sync::Arc<Vec<((i64, i64), crate::buffer::Buffer)>>,
 ) -> Vec<((i64, i64), crate::buffer::Buffer)> {
@@ -184,7 +172,6 @@ fn take_tiles(
     }
 }
 
-/// **把"取走 tile 表"与"清掉同签名分组"合成一步** ✓（第 683 轮）
 fn take_tiles_dropping_sig(
     guard: &mut BelowTiles,
     sig: &[String],
@@ -193,7 +180,6 @@ fn take_tiles_dropping_sig(
     take_tiles(&mut guard.tiles)
 }
 
-/// **把"被真正复制的 tile 条数"记下来** ✓（第 683 轮）：只在 `try_unwrap` 失败时才有拷贝 ✓。
 static TILES_ACTUALLY_COPIED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -208,7 +194,6 @@ pub fn reset_tiles_actually_copied() {
     TILES_ACTUALLY_COPIED.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// **`below` 缓存写入时"被克隆的 tile 条数"** ✓（第 671 轮；给判据用 ✓）
 static BELOW_CACHE_TILES_CLONED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -235,7 +220,6 @@ pub fn below_groups_peak() -> usize {
     BELOW_GROUPS_PEAK.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// **★ 渲染序号 ✓ ★**（第 723 轮 ✓，**纯观测 ✓**）：**∴ 给每次 `render_accumulation` 一个 id ✗**
 static RENDER_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// **★ 已发生的渲染次数 ✗ ★**（第 993 轮 ✓；**给调用方做**归属**用 ✓）。
@@ -243,7 +227,6 @@ pub fn renders_done() -> usize {
     RENDER_SEQ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// **★ 已盖的**印章总数** ✗ ★**（第 204 轮 ✓；**CPU 成本调查 ✓）。
 static STAMPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// **∴ 记一笔印章 ✗**（`stamp_stroke` 的返回值 ＝ **画了几个章 ✓）**。
@@ -256,23 +239,18 @@ pub fn stamps_done() -> usize {
     STAMPS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// **★ `above` 复用次数 ✓ ★**（第 682 轮 ✓，**纯观测 ✓**）：
 static ABOVE_REUSE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// **below 缓存的**分块边长** ✓**（第 481 轮 ✓，**规格 §6.6 ✓**）：
 const BELOW_TILE: i64 = 256;
 
-/// **below 缓存的**覆盖块数上限** ✓**（目标明文 ✓：**4K 一份 ~33 MB／8K 一份 ~133 MB ✗ ⇒ 必须按需块 ✓**）。
 const BELOW_TILE_BUDGET: usize = 256;
 
 /// **★ 默认带数上限 ✗ ★**（第 23 轮 ✓；**实测驱动 ✓）。
 pub const DEFAULT_BAND_CAP: usize = 2;
 
-/// 「这一层含读画布类笔刷」的标记词（与旧 `format!("{:?}{:?}")` ＋ `contains` 同一集合）。
 const CANVAS_BRUSH_MARKERS: [&str; 6] =
     ["smudge", "watercolor", "watercolour", "oil", "涂抹", "水彩"];
 
-/// `text` 是否含 `needle`（ASCII 部分大小写不敏感，与旧的 `to_ascii_lowercase()` 同口径）。
 fn contains_marker(text: &str, needle: &str) -> bool {
     if needle.is_ascii() {
         let needle = needle.as_bytes();
@@ -284,7 +262,6 @@ fn contains_marker(text: &str, needle: &str) -> bool {
     }
 }
 
-/// JSON 的**键**或**字符串值**里是否出现任一 [`CANVAS_BRUSH_MARKERS`]。
 fn value_mentions_canvas_brush(value: &Value) -> bool {
     match value {
         Value::String(text) => CANVAS_BRUSH_MARKERS
@@ -327,10 +304,8 @@ fn effective_layer_factors(
     (visible, opacity.clamp(0.0, 1.0))
 }
 
-/// **★ `by_sig` 最多保留几组切点 ✗ ★**（第 984 轮 ✓；**目标第 4 条 ✓）。
 const BELOW_SIG_GROUPS: usize = 2;
 
-/// **★ 默认**是否启用 `by_sig` 快照：**启用**（第 254 轮：先关掉、**又被判据纠正回来** ✗→✓）★**
 const BELOW_SIG_ENABLED_BY_DEFAULT: bool = true;
 
 /// **★ `by_sig` 分组上限的**运行时**旋钮（第 254 轮；默认 = 常数 ⇒ 行为零变化 ✓）★**
@@ -348,7 +323,6 @@ pub fn below_sig_group_limit() -> usize {
     })
 }
 
-/// **★ `by_sig` 到上限时：只淘汰**一组**（不再全清）★**（第 254 轮）
 fn evict_one_sig_group(
     by_sig: &mut std::collections::HashMap<Vec<String>, SigTiles>,
     incoming: &[String],
@@ -356,7 +330,6 @@ fn evict_one_sig_group(
     evict_one_sig_group_with(by_sig, incoming, below_sig_group_limit())
 }
 
-/// **★ 带显式上限的淘汰（测试用 ✓，与默认值解耦 ✓）★**
 fn evict_one_sig_group_with(
     by_sig: &mut std::collections::HashMap<Vec<String>, SigTiles>,
     incoming: &[String],
@@ -375,7 +348,6 @@ fn evict_one_sig_group_with(
     true
 }
 
-/// **两块并集有无未渲染空洞**（层栈异常根因，2026-10-31 ✓）：
 fn bboxes_merge_without_gap(a: &Bbox, b: &Bbox) -> bool {
     let same_x = a.x == b.x && a.right() == b.right();
     let same_y = a.y == b.y && a.bottom() == b.bottom();
@@ -390,7 +362,6 @@ fn bboxes_merge_without_gap(a: &Bbox, b: &Bbox) -> bool {
         || (same_y && x_overlap_or_touch)
 }
 
-/// **缓存片合并守卫**（层栈异常修复 ✓）：只有并集无空洞时才按行合并；
 fn merge_cached_piece(
     old: &crate::buffer::Buffer,
     fresh: &crate::buffer::Buffer,
@@ -402,7 +373,6 @@ fn merge_cached_piece(
     }
 }
 
-/// **★ 按行合并两块 ✓ ★**（第 509 轮 ✓，**修"半块竞态"✗**）：**并行时相邻两带会各 `crop` 出
 fn merge_by_rows(
     old: &crate::buffer::Buffer,
     new: &crate::buffer::Buffer,
@@ -440,7 +410,6 @@ fn merge_by_rows(
     out
 }
 
-/// **本带自有区域与 tile 的交集**（修进程级非确定性 ✓）：
 fn owned_tile_bbox(tile: &Bbox, owned: &Bbox) -> Option<Bbox> {
     let x0 = tile.x.max(owned.x);
     let y0 = tile.y.max(owned.y);
@@ -453,7 +422,6 @@ fn owned_tile_bbox(tile: &Bbox, owned: &Bbox) -> Option<Bbox> {
     }
 }
 
-/// **分带用的外扩：声明值，不钳**（修带截断 ✓）：
 fn band_padding_for(declared: u32, expand_for_filters: bool, step: u32) -> u32 {
     if !expand_for_filters {
         0
@@ -462,7 +430,6 @@ fn band_padding_for(declared: u32, expand_for_filters: bool, step: u32) -> u32 {
     }
 }
 
-/// **★ below 的**分块**缓存 ✓ ★**（规格 §6.2 ✓／第 481 轮 ✓）：
 #[allow(dead_code)] // **供 `want`／`store` 的注释引用 ✓；两处均已内联同一算式 ✓**
 fn below_tile_range(b: &yanshi_core::Bbox) -> (i64, i64, i64, i64) {
     let tx0 = (b.x.floor() as i64).div_euclid(BELOW_TILE);
@@ -504,7 +471,6 @@ pub struct BitmapCacheStats {
     pub evictions: usize,
 }
 
-/// 在途解码的认领（单飞用）：持有期间 key 在 `in_flight` 里；
 struct InFlightClaim<'a> {
     cache: &'a BitmapCache,
     key: &'a str,
@@ -633,7 +599,6 @@ impl BitmapCache {
     }
 }
 
-/// 在**已持有锁**的前提下放入一份解码结果；超预算按 LRU 淘汰 ✓。
 fn insert_locked(inner: &mut BitmapCacheInner, key: String, entry: DecodedBitmap) {
     if inner.entries.contains_key(&key) {
         return;
@@ -657,7 +622,6 @@ fn insert_locked(inner: &mut BitmapCacheInner, key: String, entry: DecodedBitmap
     inner.entries.insert(key, entry);
 }
 
-/// **图层对象渲染的账本**（内部）。
 #[derive(Default)]
 struct ObjectTrack {
     /// 参与渲染的对象 id（去重）。
@@ -704,7 +668,6 @@ impl RenderStats {
     }
 }
 
-/// **★ 在一个**子矩形内**合成 ✗ ★**（第 10 轮 ✓；**部分复用的核心原语 ✓）。
 fn composite_within(
     dst: &mut crate::buffer::Buffer,
     src: &crate::buffer::Buffer,
@@ -782,7 +745,6 @@ impl RegionRender {
     }
 }
 
-/// **RAW 源纹理上"被静默忽略"的参数清单** ✓（第 709 轮；外部审计 R-10）
 #[cfg(any(feature = "raw", test))]
 fn raw_texture_ignored_params(
     mode: &str,
@@ -802,7 +764,6 @@ fn raw_texture_ignored_params(
     ignored
 }
 
-/// **`Retouch` 的落笔颜色** ✓（第 704 轮；外部审计 R-09）
 fn retouch_color(straight: [f32; 3], deposit: f32) -> [f32; 3] {
     let darken = if deposit > 0.0 {
         1.0 - deposit.clamp(0.0, 1.0) * 0.35
@@ -816,7 +777,6 @@ fn retouch_color(straight: [f32; 3], deposit: f32) -> [f32; 3] {
     ]
 }
 
-/// **超预算时该丢哪些 tile** ✓（第 696 轮）：按 `recency` **从最久没用的开始** ✓
 fn keys_to_evict(
     recency: &std::collections::VecDeque<(i64, i64)>,
     count: usize,
@@ -824,9 +784,7 @@ fn keys_to_evict(
     recency.iter().take(count).copied().collect()
 }
 
-/// **一次写缓存之后的"淘汰结果"** ✓（第 707 轮；外部审计 R-02）
 type TilePieces = Vec<((i64, i64), crate::buffer::Buffer)>;
-/// **tile 的年龄序列**（只放 key，最久没用的在前 ✓）。
 type TileRecency = std::collections::VecDeque<(i64, i64)>;
 
 fn plan_below_write(
@@ -877,7 +835,6 @@ impl BelowTiles {
     }
 }
 
-/// 计算内核层的文档渲染器。
 #[derive(Debug)]
 struct BelowTiles {
     /// **生成这些 tile 时的**下方层指纹** ✓**（**不匹配 ⇒ 整份作废 ✓**）。
@@ -892,7 +849,6 @@ struct BelowTiles {
     by_sig: std::collections::HashMap<Vec<String>, SigTiles>,
 }
 
-/// **★ 按 `sig` 取这一组格 ✗ ★**（第 977 轮 ✓；**第 3 步 ✓**）：
 #[allow(clippy::type_complexity)]
 fn tiles_for_sig<'a>(
     cache: &'a BelowTiles,
@@ -910,7 +866,6 @@ fn tiles_for_sig<'a>(
     None
 }
 
-/// **★ 一组"**同 `sig`**"的格 ✗ ★**（第 975 轮 ✓）：**（**`tiles`, `empty` ✓）。
 type SigTiles = (
     std::sync::Arc<Vec<((i64, i64), crate::buffer::Buffer)>>,
     std::collections::HashSet<(i64, i64)>,
@@ -918,7 +873,6 @@ type SigTiles = (
 
 type AboveTiles = BelowTiles;
 
-/// **一份 below/above 缓存占的字节（RSS 修复 paint-rss）**：
 fn below_tiles_bytes(cache: &Option<BelowTiles>) -> usize {
     let Some(cache) = cache else {
         return 0;
@@ -940,7 +894,6 @@ fn below_tiles_bytes(cache: &Option<BelowTiles>) -> usize {
     total
 }
 
-/// 对象指纹缓存的键：`(对象 id, 版本, 变换矩阵按位)`。
 type FingerprintCacheKey = (String, String, [u64; 6]);
 
 /// **渲染器** ✓：把图层与对象渲染成像素 ✓，并持有各类**跨帧复用**的缓存 ✓
@@ -979,7 +932,6 @@ pub struct Renderer {
     layer_index: std::sync::Mutex<std::collections::HashMap<String, Vec<LayerIndexEntry>>>,
 }
 
-/// 反馈 3 期 A：渲染循环的单对象裁剪计划（小、可 `Copy`，锁外复用）。
 #[derive(Debug, Clone, Copy)]
 struct CullPlan {
     /// `true` ⇒ 本对象按整层处理（Adjustment／Filter／Unsupported），不裁剪。
@@ -990,7 +942,6 @@ struct CullPlan {
     bbox: Option<Bbox>,
 }
 
-/// 反馈 3 期 A：索引缓存的一条。校验 = 对象 id＋版本＋变换位模式：
 struct LayerIndexEntry {
     id: String,
     version: Option<String>,
@@ -998,7 +949,6 @@ struct LayerIndexEntry {
     plan: CullPlan,
 }
 
-/// 变换的位模式比较（`f64` 的 `PartialEq` 会把 `NaN != NaN`，位比较则同一比特
 fn transform_bits(transform: &yanshi_core::Transform) -> ([u64; 6], [u64; 2]) {
     let mut matrix = [0u64; 6];
     for (slot, value) in matrix.iter_mut().zip(transform.matrix.iter()) {
@@ -4685,7 +4635,6 @@ pub fn raster_mime_supported(mime_type: &str) -> bool {
     false
 }
 
-/// **纹理合成**（Efros-Freeman 式；外部第 81 次的正式需求）✓：
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_range_loop)]
 fn quilt_patches(
@@ -4902,7 +4851,6 @@ fn quilt_patches(
     out
 }
 
-/// 读取并解码一个位图补丁（`Ok(None)` ⇒ 该对象应被跳过，告警已写入 `warnings`）。
 #[allow(clippy::too_many_arguments)]
 fn fetch_raster_patch(
     store: &dyn BlobStore,
@@ -5041,7 +4989,6 @@ pub fn develop_raw_source_preview(
     develop_raw_source_tiered(bytes, raw_develop, Some(max_output_edge), warnings)
 }
 
-/// 取图展开的共用实现：`record_tier_override = Some(edge)` 时把展开
 #[cfg(feature = "raw")]
 fn develop_raw_source_tiered(
     bytes: &[u8],
@@ -5150,7 +5097,6 @@ pub fn probe_raw_source(bytes: &[u8]) -> Option<yanshi_raw::RawProbe> {
     yanshi_raw::probe_raw(bytes)
 }
 
-/// yanshi-raw 的结构化错误 → 内核错误：第一包统一映射 `InvalidArgument`
 #[cfg(feature = "raw")]
 fn raw_error_as_invalid_argument(error: yanshi_raw::RawError) -> YanshiError {
     YanshiError::new(
@@ -5159,7 +5105,6 @@ fn raw_error_as_invalid_argument(error: yanshi_raw::RawError) -> YanshiError {
     )
 }
 
-/// 笔迹几何的文档包围盒（含笔尖半径）。
 fn geometry_bbox(geometry: &crate::brush::StrokeGeometry, size: f64) -> Option<Bbox> {
     if geometry.points.is_empty() {
         return None;
@@ -5198,7 +5143,6 @@ fn clamp_region(state: &DocumentState, bbox: &Bbox) -> Result<Bbox> {
     Ok(Bbox::new(x0, y0, x1 - x0, y1 - y0))
 }
 
-/// **并行分块渲染**：按行把请求区域切块，各块走与串行**完全相同**的
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod parallel_impl {
     use super::*;
@@ -5488,7 +5432,6 @@ pub(crate) mod parallel_impl {
     }
 }
 
-/// **wasm32 串行回退**：`wasm32-unknown-unknown` 没有共享内存线程 ⇒ 恒为单 worker。
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod parallel_impl {
     use super::*;
@@ -5554,7 +5497,6 @@ pub(crate) mod parallel_impl {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use parallel_impl::workers;
 
-/// 渲染阶段计时探针（诊断用）。
 #[cfg(not(target_arch = "wasm32"))]
 mod stage_probe {
     use std::sync::OnceLock;
@@ -5707,7 +5649,6 @@ mod stage_probe {
     }
 }
 
-/// 探针标签：把对象标成「类型:细节」（如 `filter:gaussian_blur`、`liquify:pinch`），
 #[cfg(not(target_arch = "wasm32"))]
 fn object_probe_label(object: &Object, primitive: &Primitive) -> String {
     let kind = object.data.get("kind").and_then(Value::as_str);
@@ -5740,7 +5681,6 @@ fn object_probe_label(object: &Object, primitive: &Primitive) -> String {
     }
 }
 
-/// wasm32 上不需要标签。
 #[cfg(target_arch = "wasm32")]
 fn object_probe_label(_object: &Object, _primitive: &Primitive) -> String {
     String::new()
@@ -5939,7 +5879,6 @@ pub fn coverage_from_shape(shape: &Value) -> Coverage {
     shape_coverage(kind, bbox, &points)
 }
 
-/// 由蒙版 `shape` 字段构造覆盖率，但**只生成与 `clip` 相交的像素**。
 fn coverage_from_shape_clipped(shape: &Value, clip: &Bbox) -> Coverage {
     if shape.get("kind").and_then(Value::as_str) == Some("path") {
         if let Ok(parsed) = crate::object::parse_path_subpaths(shape) {
@@ -5956,7 +5895,6 @@ fn coverage_from_shape_clipped(shape: &Value, clip: &Bbox) -> Coverage {
     shape_coverage_in(kind, bbox, &points, clip)
 }
 
-/// 解析蒙版 `shape` 字段为（形状、bbox、顶点）。
 fn parse_shape_coverage(shape: &Value) -> (ShapeKind, Bbox, Vec<(f64, f64)>) {
     let kind = match shape.get("kind").and_then(Value::as_str) {
         Some("ellipse") | Some("circle") => ShapeKind::Ellipse,
@@ -6002,7 +5940,6 @@ pub fn apply_layer_mask(
     );
 }
 
-/// 同 [`apply_layer_mask`]，但告警写进调用方给的列表（并行分块按块去重合并用）。
 #[allow(clippy::too_many_arguments)]
 fn apply_layer_mask_warn(
     state: &DocumentState,
@@ -9334,7 +9271,6 @@ mod tests {
     }
 }
 
-/// **淘汰顺序的判据** ✓（第 696 轮）：超预算时**先丢最久没用的** ✓，不是"先丢最早插入的" ✗
 #[cfg(test)]
 mod raw_texture_params_tests {
     use super::raw_texture_ignored_params;
@@ -9382,7 +9318,6 @@ mod retouch_color_tests {
     }
 }
 
-/// **写缓存之后的淘汰计划** ✓（第 707 轮；外部审计 R-02）
 #[cfg(test)]
 mod below_write_plan_tests {
     use super::*;
@@ -9506,7 +9441,6 @@ mod by_sig_budget_tests {
     }
 }
 
-/// **★ RAW 边界锁（设计 v3 §9.3）★**
 #[cfg(test)]
 mod raw_boundary_tests {
     use super::{is_raw_source_mime, raster_mime_supported, JPEG_MIME, PNG_MIME, RAW_SOURCE_MIME};
@@ -9621,7 +9555,6 @@ mod raw_boundary_tests {
     }
 }
 
-/// **quilt 退化输入锁**（第 1440 轮审计 ✓）：源图某边只有 1 px 时，
 #[cfg(test)]
 mod quilt_degenerate_tests {
     use super::quilt_patches;
@@ -9674,7 +9607,6 @@ mod quilt_degenerate_tests {
     }
 }
 
-/// **canvas-brush 判定：新旧实现同结论锁**（`value_mentions_canvas_brush` 的等价性判据）。
 #[cfg(test)]
 mod canvas_brush_marker_tests {
     use super::{contains_marker, value_mentions_canvas_brush, CANVAS_BRUSH_MARKERS};

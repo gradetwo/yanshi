@@ -1,4 +1,3 @@
-//! **`medium_stroke`** ✓ —— MCP/工具侧用**介质插件**画画 ✓（真实用户 P1-3 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -23,7 +22,6 @@ fn setup(workspace: &mut Workspace) {
     registry().call(&mut ctx, "create_layer", &json!({ "layer_id": "L" }));
 }
 
-/// **六个介质都能经工具画出来** ✓，且对象的 `medium` 记着 **id + version** ✓。
 #[test]
 fn every_medium_can_be_painted_through_the_tool() {
     let mut workspace = workspace();
@@ -71,7 +69,6 @@ fn every_medium_can_be_painted_through_the_tool() {
     }
 }
 
-/// **压力真的影响介质笔触** ✓（按点给压力 ⇒ 上墨更少 ✓ —— 与内核笔迹同一条语义 ✓）。
 #[test]
 fn per_point_pressure_thins_a_medium_stroke() {
     let mut workspace = workspace();
@@ -128,7 +125,6 @@ fn per_point_pressure_thins_a_medium_stroke() {
     );
 }
 
-/// **服务端会回读画布做混色** ✓（真实用户报告的第 2 条 ✓）。
 #[test]
 fn the_server_side_medium_now_reads_the_canvas_back() {
     let mut workspace = workspace();
@@ -190,7 +186,6 @@ fn the_server_side_medium_now_reads_the_canvas_back() {
     );
 }
 
-/// **错参数要能教人改** ✓（未知介质 ⇒ 列出可用值 ✓；空点集 ✓；点写错 ✓；笔尖过小 ✓）。
 #[test]
 fn bad_arguments_are_refused_with_a_reason() {
     let mut workspace = workspace();
@@ -235,7 +230,6 @@ fn bad_arguments_are_refused_with_a_reason() {
     }
 }
 
-/// **`texture` 参数经工具层真的生效** ✓（真实用户报告"油画纹理过重" ✓）。
 #[test]
 fn the_texture_parameter_reaches_the_plugin() {
     let roughness = |object: &str, texture: f64| -> f64 {
@@ -297,7 +291,6 @@ fn the_texture_parameter_reaches_the_plugin() {
     );
 }
 
-/// **画布尺寸每次都回；越界过半就明确警告** ✓（真实用户画作的**头号原因** ✓）。
 #[test]
 fn a_stroke_outside_the_canvas_is_reported_with_the_canvas_size() {
     let mut workspace = workspace();
@@ -351,7 +344,6 @@ fn a_stroke_outside_the_canvas_is_reported_with_the_canvas_size() {
     );
 }
 
-/// **照用户报告的原参数，在工具层验插值** ✓（他说"依然是离散的盖章圆点" ✗）。
 #[test]
 fn the_users_three_point_watercolour_stroke_is_interpolated() {
     let mut workspace = workspace();
@@ -434,7 +426,6 @@ fn the_users_three_point_watercolour_stroke_is_interpolated() {
     }
 }
 
-/// **介质也收三种颜色写法** ✓（`{r,g,b,a}` / `[r,g,b,(a)]` / `"#RRGGBB"` ✓）——
 #[test]
 fn three_colour_spellings_paint_the_same_pixels() {
     let paint = |colour: serde_json::Value| -> Vec<u8> {
@@ -480,7 +471,6 @@ fn three_colour_spellings_paint_the_same_pixels() {
     );
 }
 
-/// **介质也认 `smooth`** ✓（与画笔 / `draw_stroke` **同一个实现** ✓）。
 #[test]
 fn a_smoothed_medium_stroke_hands_more_points_to_the_plugin() {
     let paint = |points: serde_json::Value, smooth: bool| -> (u64, Vec<u8>) {
@@ -542,7 +532,6 @@ fn a_smoothed_medium_stroke_hands_more_points_to_the_plugin() {
     );
 }
 
-/// **P2-8（介质笔触臂）**：`medium_stroke` 的 `color`／`color_to` 同样只取 RGB ⇒
 #[test]
 fn medium_stroke_warns_on_semi_transparent_hex_alpha() {
     let mut workspace = workspace();
@@ -585,7 +574,6 @@ fn medium_stroke_warns_on_semi_transparent_hex_alpha() {
     );
 }
 
-/// **P-4（P-7）：`size` 420 真的落成 420 宽** ✓ —— 六个介质的 `max_dab` 从 64 提到 512 之前，
 #[test]
 fn medium_stroke_size_420_is_really_420_wide() {
     let mut workspace = workspace();
@@ -639,7 +627,6 @@ fn medium_stroke_size_420_is_really_420_wide() {
     );
 }
 
-/// **反馈报告 5 §2**：`medium_stroke` 的 size 超限被夹紧时，顶层 `warnings`
 #[test]
 fn medium_stroke_warns_on_top_level_when_size_is_clamped() {
     let mut workspace = workspace();

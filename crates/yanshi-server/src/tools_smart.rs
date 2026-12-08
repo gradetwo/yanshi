@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// **P2-6（期 2 块 4）**：`smart_*` 前置图层校验 —— fail-fast。
 fn require_smart_layer_alive(ctx: &mut ToolContext<'_>, layer_id: &str) -> Result<()> {
     let (alive, existing) = {
         let document = crate::tools::open_doc(ctx)?;
@@ -22,7 +21,6 @@ fn require_smart_layer_alive(ctx: &mut ToolContext<'_>, layer_id: &str) -> Resul
     Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在（smart_* 落笔前校验）⇒ 现有图层：{}", if existing.is_empty() { "（一个都没有）".to_string() } else { existing.join(", ") } )))
 }
 
-/// **P2-6**：内层笔触缺省不等渲染 ✓ —— `preview:false` 只省 PNG 编码，不省每笔的
 fn set_inner_wait_for_render(ctx: &mut ToolContext<'_>, args: &Value) {
     ctx.set_wait_for_render(
         args.get("wait_for_render")
@@ -31,7 +29,6 @@ fn set_inner_wait_for_render(ctx: &mut ToolContext<'_>, args: &Value) {
     );
 }
 
-/// 三种模式：
 pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
@@ -489,7 +486,6 @@ pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     Ok(value)
 }
 
-/// `smart_blend`：两色之间的自然混色过渡（Two-Pass Wet Blend）。
 pub(super) fn write_smart_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
@@ -900,7 +896,6 @@ pub(super) fn write_smart_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     Ok(value)
 }
 
-/// 椭圆的归一化距离 `q(p) = sqrt(((x-cx)/rx)² + ((y-cy)/ry)²)`。
 pub(super) fn glaze_ellipse_q(cx: f64, cy: f64, rx: f64, ry: f64, px: f64, py: f64) -> f64 {
     if rx <= 0.0 || ry <= 0.0 {
         return f64::INFINITY;
@@ -910,12 +905,10 @@ pub(super) fn glaze_ellipse_q(cx: f64, cy: f64, rx: f64, ry: f64, px: f64, py: f
     (nx * nx + ny * ny).sqrt()
 }
 
-/// 点是否在给定半轴的椭圆内（`q <= 1`，与 `PrimShape::Ellipse::contains` 同口径）。
 pub(super) fn glaze_ellipse_contains(cx: f64, cy: f64, rx: f64, ry: f64, px: f64, py: f64) -> bool {
     glaze_ellipse_q(cx, cy, rx, ry, px, py) <= 1.0
 }
 
-/// 罩染逐层内缩后这一层的椭圆半轴；内缩吃掉整个形状时返回 `None`。
 pub(super) fn glaze_ellipse_layer_radii(rx: f64, ry: f64, inset_px: f64) -> Option<(f64, f64)> {
     if rx <= 0.0 || ry <= 0.0 {
         return None;
@@ -940,7 +933,6 @@ pub(super) fn glaze_ellipse_layer_radii(rx: f64, ry: f64, inset_px: f64) -> Opti
     }
 }
 
-/// `smart_glaze`：透明罩染 / 水彩叠色（Glazing / Layer Wash）。
 pub(super) fn write_smart_glaze(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
@@ -1731,7 +1723,6 @@ pub(super) fn write_smart_edge_soften(ctx: &mut ToolContext<'_>, args: &Value) -
     Ok(value)
 }
 
-/// `smart_texture` 用的确定性 PRNG（与各 smart_* 工具内的 XorShift64 同算法）。
 pub(super) struct TextureXorShift(pub(super) u64);
 impl TextureXorShift {
     pub(super) fn next_f64(&mut self) -> f64 {
@@ -1751,7 +1742,6 @@ impl TextureXorShift {
     }
 }
 
-/// 专家方案「一、2」：5 大材质工程参数表（已校准）。
 #[derive(Clone, Copy)]
 pub(super) struct TextureProfile {
     pub(super) len_mult: f64,         // 笔触长度倍数 m = L / size
@@ -1836,7 +1826,6 @@ pub(super) fn get_texture_profile(texture_type: &str) -> TextureProfile {
     }
 }
 
-/// 专家方案「一、4」：按目标视觉覆盖率 τ 与单笔有效面积反推笔数 N。
 pub(super) fn texture_target_strokes(
     shape_area: f64,
     density: f64,
@@ -1855,7 +1844,6 @@ pub(super) fn texture_target_strokes(
     (target_n, effective_size)
 }
 
-/// 专家方案「一、1」：分层抖动网格 + 低频簇状调制。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_texture_seeds(
     rng: &mut TextureXorShift,
@@ -1902,7 +1890,6 @@ pub(super) fn collect_texture_seeds(
     seeds
 }
 
-/// 专家方案「二」：单笔肌理轨迹点（中观轨迹），返回 (x, y, pressure)。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_texture_stroke_points(
     texture_type: &str,
@@ -2079,7 +2066,6 @@ pub(super) fn build_texture_stroke_points(
     }
 }
 
-/// 点到线段距离（多边形内缩侵蚀用）。
 pub(super) fn point_seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     let dx = bx - ax;
     let dy = by - ay;
@@ -2091,7 +2077,6 @@ pub(super) fn point_seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f6
     ((px - (ax + t * dx)).powi(2) + (py - (ay + t * dy)).powi(2)).sqrt()
 }
 
-/// 一笔已规划好的肌理笔触：规划（含全部随机性）与落笔 I/O 分离，
 pub(super) struct PlannedTextureStroke {
     pub(super) points: Vec<(f64, f64, f64)>, // (x, y, pressure)，已做形状内缩过滤
     pub(super) size: f64,
@@ -2100,7 +2085,6 @@ pub(super) struct PlannedTextureStroke {
     pub(super) color: [f64; 4],
 }
 
-/// 专家方案「二」主循环：20% 骨相层 + 80% 肌理层的同预算双尺度拆分。
 pub(super) fn fold_dipole_colors(
     base_rgb: [f64; 3],
     profile: TextureProfile,
@@ -2276,7 +2260,6 @@ pub(super) fn plan_texture_strokes(
     strokes
 }
 
-/// `smart_texture`：智能肌理 —— 在区域内按材质类型自动生成肌理笔触。
 pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
@@ -2530,7 +2513,6 @@ pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     Ok(value)
 }
 
-/// ① smart_sample 的 OKLab 换算（独立函数，供双线性色彩场用）。
 #[inline]
 pub(super) fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
     #[inline]
@@ -2554,7 +2536,6 @@ pub(super) fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
     ]
 }
 
-/// OKLab → sRGB（0..1）。
 pub(super) fn oklab_to_srgb_f32(l: f32, a: f32, b: f32) -> [f32; 3] {
     let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
     let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
@@ -2577,7 +2558,6 @@ pub(super) fn oklab_to_srgb_f32(l: f32, a: f32, b: f32) -> [f32; 3] {
     [to_srgb(r), to_srgb(g), to_srgb(bl)]
 }
 
-/// ① smart_sample：S×S 连续双线性 OKLab 色彩场 + 等明度切线场。
 pub(super) struct BilinearOklabField {
     /// 网格阶数。
     pub(super) s: usize,
@@ -2591,7 +2571,6 @@ pub(super) struct BilinearOklabField {
     pub(super) bbox: (f64, f64, f64, f64),
 }
 
-/// **Catmull-Rom 四个权重**（C¹ 连续）✓（第 1443 轮）
 fn catmull_rom_weights(t: f32) -> [f32; 4] {
     let t2 = t * t;
     let t3 = t2 * t;
@@ -2772,7 +2751,6 @@ impl BilinearOklabField {
     }
 }
 
-/// 读取参考源的 RGBA8 像素。
 fn crop_rgba_to_region(
     w: u32,
     h: u32,
@@ -2835,14 +2813,12 @@ pub(super) fn read_reference_rgba(
         })
 }
 
-/// Pass 2 目标笔数：随面积缩放（报告问题 #6）。
 fn pass2_target(area: f64, density: f64, len_mult: f64, size: f64) -> usize {
     let denom = (len_mult * size * size).max(1e-9);
     let cover = area * density.clamp(0.0, 1.0) / denom;
     (cover as usize).clamp(40, 3000)
 }
 
-/// 沿等明度切向双向行走，返回折线点列（中心锚定、每半程固定步数）。
 fn trace_iso_walk(
     tangent: impl Fn(f64, f64) -> Option<(f64, f64)>,
     fallback: (f64, f64),
@@ -2889,13 +2865,11 @@ fn trace_iso_walk(
     back
 }
 
-/// 单位方向绕原点旋转 `angle` 弧度（Pass 1 平坦回退方向的黄金角旋转用）。
 fn rotate_dir(dir: (f64, f64), angle: f64) -> (f64, f64) {
     let (s, c) = angle.sin_cos();
     (dir.0 * c - dir.1 * s, dir.0 * s + dir.1 * c)
 }
 
-/// 在折线点列上按弧长分数取点（u ∈ [0, 1]，两端夹紧）。
 fn polyline_point_at(walk: &[(f64, f64)], u: f64) -> (f64, f64) {
     if walk.len() < 2 {
         return walk.first().copied().unwrap_or((0.0, 0.0));
@@ -2923,7 +2897,6 @@ fn polyline_point_at(walk: &[(f64, f64)], u: f64) -> (f64, f64) {
     *walk.last().unwrap()
 }
 
-/// ① `smart_sample`：从参考图/参考图层采样区域内的明暗与色彩分布，
 pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
@@ -3265,7 +3238,6 @@ pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     Ok(value)
 }
 
-/// ⑤ smart_erase_shape 的纯逻辑：按行计算擦除游程（可单元测试）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn erase_shape_runs(
     parsed: &ParsedSmartShape,
@@ -3310,7 +3282,6 @@ pub(super) fn erase_shape_runs(
     rows
 }
 
-/// ⑤ `smart_erase_shape`：按几何形状（支持带孔多边形与反相）精确擦除图层内容。
 pub(super) fn write_smart_erase_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_smart_layer_alive(ctx, &layer_id)?;
@@ -3407,7 +3378,6 @@ pub(super) fn write_smart_erase_shape(ctx: &mut ToolContext<'_>, args: &Value) -
     Ok(value)
 }
 
-/// ⑥ `smart_hatch_follow`：沿一条或多条引导曲线生成顺应流向的排线笔触。
 pub(super) struct GuideTable {
     /// 弧长表：(s, x, y, tangent_rad, curvature)。
     pub(super) rows: Vec<(f64, f64, f64, f64, f64)>,
@@ -3776,7 +3746,6 @@ pub(super) fn write_smart_hatch_follow(ctx: &mut ToolContext<'_>, args: &Value) 
     Ok(value)
 }
 
-/// 采样图层在区域内的非透明像素平均色（`color: "auto"` 用）。
 pub(super) fn sample_layer_average(
     ctx: &mut ToolContext<'_>,
     layer_id: &str,
@@ -3815,7 +3784,6 @@ pub(super) fn sample_layer_average(
     ])
 }
 
-/// RGB ↔ HSL 互转（`derive_stroke_color` 的明度/饱和度调整用）。
 pub(super) fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -3874,7 +3842,6 @@ pub(super) fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
     )
 }
 
-/// 专家方案「一、3」：凹凸双极配色（Bas-Relief Dual Polarity）。
 pub(super) fn derive_stroke_color(
     rng: &mut TextureXorShift,
     base_rgb: [f64; 3],
@@ -3913,7 +3880,6 @@ pub(super) fn derive_stroke_color(
         alpha,
     ]
 }
-/// `smart_select`：OKLab 魔棒智能选取（连通泛洪 + 抗锯齿软边 + 磁力边缘细化）
 #[inline]
 pub(super) fn rgba_to_oklaba(r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
     if a == 0 {
@@ -3929,7 +3895,6 @@ pub(super) fn rgba_to_oklaba(r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
     ]
 }
 
-/// 4D 预乘 OKLabA 向量的平方距离。
 #[inline]
 pub(super) fn oklaba_dist_sq(c1: [f32; 4], c2: [f32; 4]) -> f32 {
     let d0 = c1[0] - c2[0];
@@ -3939,7 +3904,6 @@ pub(super) fn oklaba_dist_sq(c1: [f32; 4], c2: [f32; 4]) -> f32 {
     d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3
 }
 
-/// 距离 → `u8` 覆盖率：`[0, de_in]` 内严格 255，`[de_out, ∞)` 为 0，
 #[inline]
 pub(super) fn coverage_u8_from_dist(dist: f32, de_in: f32, de_out: f32) -> u8 {
     if dist <= de_in {
@@ -3952,10 +3916,8 @@ pub(super) fn coverage_u8_from_dist(dist: f32, de_in: f32, de_out: f32) -> u8 {
     }
 }
 
-/// **P-8（paint-fix 期 5）链式生长步限比**：单步可跨的最大色差 `= 0.5 × ΔE_max`。
 pub(super) const WAND_CHAIN_STEP_RATIO: f32 = 0.5;
 
-/// `tolerance ∈ [0, 1]` → `(ΔE_max, ΔE_in, ΔE_out, ΔE_max²)`：二次感知标定曲线。
 pub(super) fn wand_thresholds(tolerance: f64) -> (f32, f32, f32, f32) {
     let t = tolerance.clamp(0.0, 1.0) as f32;
     let de_max = 0.005 + 0.35 * t + 0.85 * t * t;
@@ -3965,7 +3927,6 @@ pub(super) fn wand_thresholds(tolerance: f64) -> (f32, f32, f32, f32) {
     (de_max, de_in, de_out, de_max * de_max)
 }
 
-/// 扫描线区间泛洪（Scanline Span Flood Fill）+ 1px 抗锯齿边界环。
 pub(super) fn magic_wand_scanline(
     raw: &[u8],
     w: usize,
@@ -4151,7 +4112,6 @@ pub(super) fn magic_wand_scanline(
     (mask, bbox)
 }
 
-/// 微孔闭合（Pinhole Closing）：填平选区内部面积 ≤ 8px² 的 4-连通暗孔。
 pub(super) fn pinhole_close(mask: &mut [u8], w: usize, h: usize) {
     if w == 0 || h == 0 {
         return;
@@ -4226,7 +4186,6 @@ pub(super) fn pinhole_close(mask: &mut [u8], w: usize, h: usize) {
     }
 }
 
-/// `u8` 灰度的双线性采样（越界钳制到边缘）。
 pub(super) fn bilinear_sample_u8(data: &[u8], w: usize, h: usize, x: f32, y: f32) -> u8 {
     let x0 = x.floor() as i32;
     let y0 = y.floor() as i32;
@@ -4244,7 +4203,6 @@ pub(super) fn bilinear_sample_u8(data: &[u8], w: usize, h: usize, x: f32, y: f32
     v.round().clamp(0.0, 255.0) as u8
 }
 
-/// 可分离高斯模糊（`u8` 灰度，`sigma` 像素）：`feather` 烘焙用。
 pub(super) fn separable_gaussian_blur_u8(data: &[u8], w: usize, h: usize, sigma: f32) -> Vec<u8> {
     if sigma <= 0.0 || w == 0 || h == 0 {
         return data.to_vec();
@@ -4285,7 +4243,6 @@ pub(super) fn separable_gaussian_blur_u8(data: &[u8], w: usize, h: usize, sigma:
     out
 }
 
-/// 窄带边缘细化（Q6）：法向 Sobel 磁力吸附 + 联合双边滤波。
 pub(super) fn refine_mask_edges(raw: &[u8], w: usize, h: usize, mask: &mut [u8], bbox: [i32; 4]) {
     const R: i32 = 6;
     let bx0 = (bbox[0] - R - 2).max(0) as usize;
@@ -4439,7 +4396,6 @@ pub(super) fn refine_mask_edges(raw: &[u8], w: usize, h: usize, mask: &mut [u8],
     }
 }
 
-/// Quick-Mask 预览缩略图（`preview: true` 用）：长边 ≤ 384px。
 pub(super) fn quick_mask_preview(
     raw: &[u8],
     w: usize,
@@ -4496,7 +4452,6 @@ pub(super) fn quick_mask_preview(
     yanshi_render::png::encode_png(tw as u32, th as u32, &thumb)
 }
 
-/// 从全图 u8 覆盖率掩膜提交位图选区（Q1：`smart_select` 与 `select_opaque_pixels` 共用）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn commit_bitmap_selection(
     ctx: &mut ToolContext<'_>,
@@ -4635,7 +4590,6 @@ pub(super) fn commit_bitmap_selection(
     Ok((bx, by, bw, bh, blob_str, png_len, _result.seq))
 }
 
-/// 智能选取（`smart_select`）：OKLab 魔棒 + 抗锯齿软边 + 磁力边缘细化。
 pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let selection_id = optional_str(args, "selection_id").unwrap_or_else(|| {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -4823,7 +4777,6 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }))
 }
 
-/// 2x3 仿射矩阵 `[a,b,c,d,e,f]`：`x' = a*x + b*y + c`；`y' = d*x + e*y + f`（Q1 选区变换用）。
 pub(super) type Affine2x3 = [f64; 6];
 
 #[cfg(test)]

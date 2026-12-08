@@ -1,4 +1,3 @@
-//! 介质描述符随 `import_image` 一并记录（设计 11.1 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -31,7 +30,6 @@ fn data_of(workspace: &mut Workspace, object_id: &str) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
-/// **一条原子记全** ✓：位图 ✓、区域 ✓、尺寸 ✓、介质描述符 ✓。
 #[test]
 fn one_atom_records_the_bitmap_and_the_medium_descriptor() {
     let mut workspace = workspace();
@@ -98,7 +96,6 @@ fn one_atom_records_the_bitmap_and_the_medium_descriptor() {
     );
 }
 
-/// **兼容性守卫** ✓：与老的"导入 + `replace_object_data`"两步相比，
 #[test]
 fn the_one_atom_form_matches_the_old_two_step_form_on_every_rendering_field() {
     let mut one = workspace();

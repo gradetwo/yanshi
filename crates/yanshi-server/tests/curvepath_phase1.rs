@@ -1,4 +1,3 @@
-//! **曲线/路径一期端到端判据**（详细设计 §7）。
 
 mod common;
 use common::{registry};
@@ -7,8 +6,6 @@ use yanshi_core::Bbox;
 use yanshi_render::path::{PathSeg, Subpath};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// 落盘工作区 + 仓库 assets 目录：brush_stroke 要读真 .myb、export_project 要落盘
 fn assets_workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!(
         "yanshi_curvepath_ws_{}_{}",
@@ -42,7 +39,6 @@ fn make_doc(workspace: &mut Workspace, doc: &str, width: u32, height: u32) {
     assert_eq!(made["ok"], json!(true), "{made}");
 }
 
-/// 先铺一层显式白色背景矩形：参照对比不依赖文档缺省背景是什么。
 fn paint_white_background(workspace: &mut Workspace, doc: &str) {
     let made = call(
         workspace,
@@ -105,7 +101,6 @@ fn export_svg_text(workspace: &mut Workspace, doc: &str, name: &str) -> (Value, 
     (exported, text)
 }
 
-/// 外环：圆角矩形风的闭合 blob（4 段 C），顺时针（y 向下口径）。
 fn outer_subpath() -> Subpath {
     Subpath {
         start: (60.0, 60.0),
@@ -135,7 +130,6 @@ fn outer_subpath() -> Subpath {
     }
 }
 
-/// 内环：与外环同向的闭合小 blob（挖孔 / 叠加的对照体）。
 fn inner_subpath() -> Subpath {
     Subpath {
         start: (160.0, 110.0),

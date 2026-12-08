@@ -229,7 +229,6 @@ pub fn percent_decode_path(text: &str) -> String {
     percent_decode_with(text, false)
 }
 
-/// 两者的共同实现：`plus_is_space` 决定 `+` 是空格（查询串）还是字面加号（路径段）。
 fn percent_decode_with(text: &str, plus_is_space: bool) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -424,7 +423,6 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
 }
 
-/// **有上限地读一行**（第 1440 轮审计）。
 fn read_line_bounded<R: BufRead>(reader: &mut R, cap: usize) -> io::Result<(usize, String)> {
     let mut bytes: Vec<u8> = Vec::new();
     let mut one = [0u8; 1];

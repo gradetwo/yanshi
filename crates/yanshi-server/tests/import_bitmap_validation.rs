@@ -1,11 +1,9 @@
-//! **import_image 的 bitmap 必须严格校验** ✓（报告问题 3）。
 
 mod common;
 use common::call_ctx as call;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-/// **跑完即删** ✓（put_blob 要持久化存储 ⇒ 内存工作区写不了 blob，必须用文件工作区）。
 fn workspace(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -27,7 +25,6 @@ fn detail_of(body: &Value) -> String {
         .to_string()
 }
 
-/// 1×1 透明 PNG（put_blob 的 data_base64 夹具）。
 const PNG_1X1_B64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -49,7 +46,6 @@ fn setup_doc(name: &str) -> (common::DirCleanup, Workspace) {
     (cleanup, workspace)
 }
 
-/// **未知键必须拒绝** ✓：bitmap 里多一个 `path`（报告里误用的形状）⇒
 #[test]
 fn bitmap_with_unknown_key_is_rejected() {
     let (_cleanup, mut workspace) = setup_doc("unknown");
@@ -80,7 +76,6 @@ fn bitmap_with_unknown_key_is_rejected() {
     );
 }
 
-/// **缺 blob_hash 必须拒绝** ✓：只给白名单内的键、但没有 blob_hash ⇒
 #[test]
 fn bitmap_without_blob_hash_is_rejected() {
     let (_cleanup, mut workspace) = setup_doc("nohash");
@@ -116,7 +111,6 @@ fn bitmap_without_blob_hash_is_rejected() {
     }
 }
 
-/// **正确流程不受影响** ✓：put_blob → import_image（{blob_hash, size, mime_type}）⇒ 成功。
 #[test]
 fn bitmap_with_valid_put_blob_hash_imports() {
     let (_cleanup, mut workspace) = setup_doc("valid");

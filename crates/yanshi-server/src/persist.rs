@@ -23,7 +23,6 @@ pub struct FileStore {
     journal_handles: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, fs::File>>>,
 }
 
-/// **同一 root 同一时间只许一个写进程** ✓（paint-fix P-13）。
 struct WriteLock {
     path: PathBuf,
 }
@@ -42,21 +41,17 @@ impl Drop for WriteLock {
     }
 }
 
-/// 进程内已持有的写锁（键 = 规范化后的 root 路径；`Weak` ⇒ 不拖住释放 ✓）。
 static HELD_WRITE_LOCKS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<WriteLock>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-/// 锁文件名（放在 root 顶层，不进 docs/blobs/stash ⇒ 不污染文档枚举 ✓）。
 const WRITE_LOCK_FILE: &str = ".yanshi-write.lock";
 
-/// 读锁文件里的持有者 pid（读不到 / 不是数字 ⇒ `None`）。
 fn read_lock_holder(path: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(path).ok()?;
     text.trim().parse::<u32>().ok()
 }
 
-/// 这个 pid 的进程还活着吗。
 fn process_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -69,7 +64,6 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
-/// 抢 `<root>` 的写锁（P-13）。
 fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
     let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let lock_path = root.join(WRITE_LOCK_FILE);
@@ -159,7 +153,6 @@ pub struct TokenRecord {
     pub role: Role,
 }
 
-/// 把旧版本（明文）的令牌记录**就地**转成摘要 ✓（审计 H-2③）。
 fn hash_legacy_tokens(meta: &mut DocumentMeta) {
     if meta.tokens_hashed {
         return;
@@ -170,7 +163,6 @@ fn hash_legacy_tokens(meta: &mut DocumentMeta) {
     meta.tokens_hashed = true;
 }
 
-/// 缓存句柄是否仍指着 `path` 当前命名的那个文件。
 fn journal_file_is_current(file: &std::fs::File, path: &std::path::Path) -> bool {
     let Ok(on_disk) = fs::metadata(path) else {
         return false;
@@ -675,7 +667,6 @@ impl FileStore {
     }
 }
 
-/// 往已拼装的 JSON 对象里追加一个字段（`first` 管逗号 ✓；字段名是
 fn push_json_field(out: &mut Vec<u8>, first: &mut bool, name: &str, value_bytes: &[u8]) {
     if !*first {
         out.push(b',');
@@ -688,7 +679,6 @@ fn push_json_field(out: &mut Vec<u8>, first: &mut bool, name: &str, value_bytes:
     out.extend_from_slice(value_bytes);
 }
 
-/// 把一份快照拼成 `snapshot-<seq>.json` 的字节（反馈 3 期 C ✓）。
 fn assemble_snapshot_bytes(shard_dir: &Path, snapshot: &yanshi_core::Snapshot) -> Result<Vec<u8>> {
     fn to_json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
         serde_json::to_vec(value).map_err(|error| {
@@ -846,7 +836,6 @@ fn assemble_snapshot_bytes(shard_dir: &Path, snapshot: &yanshi_core::Snapshot) -
     Ok(out)
 }
 
-/// 给 `serde_json::Value` 做带类型标签的哈希（指纹遍历用 ✓）。
 fn fingerprint_value(hasher: &mut Sha256, value: &serde_json::Value) {
     use serde_json::Value;
     match value {
@@ -886,14 +875,12 @@ fn fingerprint_value(hasher: &mut Sha256, value: &serde_json::Value) {
     }
 }
 
-/// 带标签＋长度前缀的字符串哈希（防 `"ab"+"c"` 与 `"a"+"bc"` 撞 ✓）。
 fn fingerprint_str(hasher: &mut Sha256, tag: u8, text: &str) {
     hasher.update([tag]);
     hasher.update((text.len() as u64).to_le_bytes());
     hasher.update(text.as_bytes());
 }
 
-/// 带标签的 `Option<String>` 哈希（`None` 与 `Some("")` 必须区分 ✓）。
 fn fingerprint_opt_str(hasher: &mut Sha256, tag: u8, value: &Option<String>) {
     match value {
         None => hasher.update([0]),
@@ -901,7 +888,6 @@ fn fingerprint_opt_str(hasher: &mut Sha256, tag: u8, value: &Option<String>) {
     }
 }
 
-/// **单个对象的全部字段**内容指纹（SHA-256 十六进制 ✓，反馈 3 期 C ✓）。
 fn object_shard_fingerprint(object: &yanshi_core::Object) -> String {
     let mut hasher = Sha256::new();
     fingerprint_str(&mut hasher, b'i', &object.id);

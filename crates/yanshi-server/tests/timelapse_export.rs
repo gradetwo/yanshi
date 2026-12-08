@@ -1,11 +1,9 @@
-//! **`export_timelapse`（绘画过程视频导出）的工具面测试**。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn workspace_with_doc(doc_id: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =
@@ -51,7 +49,6 @@ fn temp_output(name: &str) -> std::path::PathBuf {
     dir.join("process.mp4")
 }
 
-/// 空文档（只有 create_document）⇒ 报「没有绘画过程」，且与 ffmpeg 在不在无关。
 #[test]
 fn an_empty_document_is_refused_with_a_clear_reason() {
     let mut workspace = workspace_with_doc("doc_empty", 320, 240);
@@ -71,7 +68,6 @@ fn an_empty_document_is_refused_with_a_clear_reason() {
     assert!(!out.exists(), "失败不许留文件");
 }
 
-/// **双世界不变量**：有 ffmpeg ⇒ 成功 + 非空文件 + job 已 committed；
 #[test]
 fn export_either_succeeds_fully_or_fails_without_a_trace() {
     let mut workspace = workspace_with_doc("doc_dual", 320, 240);
@@ -137,7 +133,6 @@ fn export_either_succeeds_fully_or_fails_without_a_trace() {
     }
 }
 
-/// 真编码端到端是否被允许跑（本地验证开关 + 工具齐全）。
 fn e2e_gate() -> bool {
     if std::env::var_os("YANSHI_TEST_TIMELAPSE_E2E").is_none() {
         eprintln!(
@@ -176,7 +171,6 @@ fn ffprobe_json(path: &std::path::Path) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-/// 抽出第 n 帧为 PNG 并读回 RGB 均值（与 export_png 的像素做近似比对）。
 fn frame_mean_rgb(path: &std::path::Path, frame: usize, dir: &std::path::Path) -> (f64, f64, f64) {
     let png_path = dir.join(format!("frame{frame}.png"));
     let status = std::process::Command::new("ffmpeg")
@@ -221,7 +215,6 @@ fn png_mean_rgb(bytes: &[u8]) -> (f64, f64, f64) {
     )
 }
 
-/// **真编码端到端（本地验证）**：混合 brush_stroke / medium_stroke / draw_shape
 #[test]
 fn e2e_real_encode_matches_probe_and_stage_renders() {
     if !e2e_gate() {
@@ -357,7 +350,6 @@ fn e2e_real_encode_matches_probe_and_stage_renders() {
     assert!(!close(frame0, frame1), "两个阶段的内容应当不同");
 }
 
-/// **千笔级耗时（本地验证）**：1100 个 atom 的文档导出，打印分段耗时供记录，
 #[test]
 fn e2e_thousand_atom_document_timing() {
     if !e2e_gate() {
@@ -437,7 +429,6 @@ fn e2e_thousand_atom_document_timing() {
     );
 }
 
-/// **E3：`export_timelapse` 回执回传分段账（apply／render／shrink 三段 ms）**。
 #[test]
 fn export_timelapse_receipt_carries_segment_ms() {
     if !ffmpeg_available() {

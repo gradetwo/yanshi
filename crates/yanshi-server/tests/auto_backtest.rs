@@ -1,4 +1,3 @@
-//! 期 4 D3 回测（D3-4）：`auto_retouch` 对 3 份金参考精修的对照。
 
 mod common;
 use common::temp_dir;
@@ -7,7 +6,6 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// 显示亮度桶（整数 Rec.601，与统计层同口径）⇒ p50 与 clip_hi。
 fn luma_p50_and_clip(pixels: &[u8]) -> (f32, f32) {
     let mut buckets = [0u64; 256];
     let mut count = 0u64;
@@ -40,7 +38,6 @@ fn luma_p50_and_clip(pixels: &[u8]) -> (f32, f32) {
     (p50 as f32 / 255.0, clip)
 }
 
-/// 探区平均 R−B（显示字节域归一化，recipe 探区测量法同口径）。
 fn probe_r_minus_b(pixels: &[u8]) -> f32 {
     let mut sum_r = 0f64;
     let mut sum_b = 0f64;
@@ -60,11 +57,8 @@ fn probe_r_minus_b(pixels: &[u8]) -> f32 {
 }
 
 struct Photo {
-    /// 短名（underexposed/overexposed/colorcast）。
     name: &'static str,
-    /// downloads/ 下文件名。
     raw_file: &'static str,
-    /// work/retouch/ 下 recipe 文件名。
     recipe_file: &'static str,
 }
 
@@ -86,7 +80,6 @@ const PHOTOS: [Photo; 3] = [
     },
 ];
 
-/// 金 recipe 的 globals（type → params），供偏差表用。
 fn gold_globals(recipe: &Value) -> Vec<(String, Value)> {
     recipe["globals"]
         .as_array()
@@ -102,7 +95,6 @@ fn gold_globals(recipe: &Value) -> Vec<(String, Value)> {
         .collect()
 }
 
-/// auto 响应里按 object_id 取 applied 参数（跳过时返回 None）。
 fn auto_param(response: &Value, object_id: &str) -> Option<Value> {
     response["applied"]
         .as_array()?
@@ -111,7 +103,6 @@ fn auto_param(response: &Value, object_id: &str) -> Option<Value> {
         .map(|item| item["params"].clone())
 }
 
-/// auto 响应里按 object_id 取 skipped 原因（未跳过时返回 None）。
 fn auto_skip_reason(response: &Value, object_id: &str) -> Option<String> {
     response["skipped"]
         .as_array()?
@@ -120,7 +111,6 @@ fn auto_skip_reason(response: &Value, object_id: &str) -> Option<String> {
         .and_then(|item| item["reason"].as_str().map(str::to_owned))
 }
 
-/// 偏差行打印（gold 与 auto 皆为数字时给 |差|，否则点名状态）。
 fn deviation_row(photo: &str, param: &str, gold: f64, auto: Option<f64>) {
     match auto {
         Some(value) => eprintln!(
@@ -135,7 +125,6 @@ fn num(value: &Value) -> Option<f64> {
     value.as_f64()
 }
 
-/// 在曲线控制点上做分段线性采样（内核用单调插值，此处为偏差表近似；
 fn sample_curve(points: &Value, x: f64) -> Option<f64> {
     let pts: Vec<(f64, f64)> = points
         .as_array()?

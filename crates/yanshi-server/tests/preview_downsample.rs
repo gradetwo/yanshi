@@ -1,4 +1,3 @@
-//! 变更后预览降采样（P-01 M1）：大画布上变更的响应预览按档位渲染，
 
 mod common;
 use common::{registry, workspace};
@@ -8,7 +7,6 @@ use yanshi_server::{NewDocument, ToolContext, Workspace};
 const W: u32 = 2048;
 const H: u32 = 1536;
 
-/// 临时导出文件（`std::env::temp_dir()`）的 Drop 清理器 —— 仓规要求：
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -29,7 +27,6 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
     (width, height)
 }
 
-/// 取响应里的 blob（提交响应放在 `preview` 里）。
 fn blob_for(response: &Value, workspace: &Workspace, key: &str) -> Vec<u8> {
     let url = response["preview"][key]
         .as_str()
@@ -45,7 +42,6 @@ fn blob_for(response: &Value, workspace: &Workspace, key: &str) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("取 blob 失败：{error}"))
 }
 
-/// 建 2048×1536 文档 + 一层（调用方再落笔）。
 fn setup(workspace: &mut Workspace, doc: &str) {
     workspace
         .create_document(NewDocument::new(doc, W, H), "human:1", "session:test")
@@ -54,7 +50,6 @@ fn setup(workspace: &mut Workspace, doc: &str) {
     registry().call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
 }
 
-/// 横贯画布的一笔（脏区长边 > 1600，档位必定生效）。
 fn wide_stroke(workspace: &mut Workspace, doc: &str) -> Value {
     let mut ctx = context(workspace, doc);
     registry().call(
@@ -69,7 +64,6 @@ fn wide_stroke(workspace: &mut Workspace, doc: &str) -> Value {
     )
 }
 
-/// 大画布上变更的响应预览必须降采样（长边 ≤1600），且仍是区域预览而非 256 缩略图。
 #[test]
 fn mutation_preview_is_downsampled_on_large_canvas() {
     let mut workspace = workspace();
@@ -113,7 +107,6 @@ fn mutation_preview_is_downsampled_on_large_canvas() {
     assert_eq!(png_size(&thumb), (256, 256), "文档级预览应为 256²");
 }
 
-/// 降采样预览不改变文档像素：同一笔，有预览与无预览的两份文档，全幅导出逐字节相同；
 #[test]
 fn mutation_preview_does_not_change_full_export() {
     let mut with_preview = workspace();

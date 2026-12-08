@@ -1,4 +1,3 @@
-//! 选区工具（设计 4.4；语义由用户确认为**路线 A：约束落笔**）。
 
 mod common;
 use common::{registry, workspace};
@@ -95,7 +94,6 @@ fn selection_arguments_are_validated() {
     assert_eq!(bad_feather["ok"], json!(false), "{bad_feather}");
 }
 
-/// **删掉的选区，id 必须能再用** ✓（真机复现的 bug ✓）。
 #[test]
 fn a_deleted_selection_id_can_be_reused() {
     let mut workspace = workspace();
@@ -179,7 +177,6 @@ fn a_deleted_selection_id_can_be_reused() {
     );
 }
 
-/// **删掉的蒙版，id 必须能再用** ✓（与选区同一类 ✓）。
 #[test]
 fn a_deleted_mask_id_can_be_reused() {
     let mut workspace = workspace();

@@ -1,4 +1,3 @@
-//! **图层内容指纹**判据 ✓（第 99 轮 ✓）—— 目标第 4 条（懒合成）的**失效信号**护栏 ✓
 
 use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
 use yanshi_core::state::layer_content_fingerprint;
@@ -59,7 +58,6 @@ fn state_with_two_layers() -> DocumentState {
     state
 }
 
-/// **判据 1** ✓：确定性 —— 同一 state 算两次必须相同 ✓。
 #[test]
 fn fingerprint_is_deterministic() {
     let state = state_with_two_layers();
@@ -70,7 +68,6 @@ fn fingerprint_is_deterministic() {
     );
 }
 
-/// **判据 2（核心 ✓）**：**改一笔 ⇒ 该层指纹推进** ✓；**其它层不得变** ✓（**成对** ✓）。
 #[test]
 fn a_new_object_moves_only_its_own_layer() {
     let mut state = state_with_two_layers();
@@ -102,7 +99,6 @@ fn a_new_object_moves_only_its_own_layer() {
     );
 }
 
-/// **判据 3** ✓：**层自身属性**（`opacity` ✓）变了也须推进 ✓（below 也必须失效 ✓）。
 #[test]
 fn layer_own_properties_are_part_of_the_fingerprint() {
     let mut state = state_with_two_layers();

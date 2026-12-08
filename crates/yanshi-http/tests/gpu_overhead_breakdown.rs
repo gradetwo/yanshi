@@ -1,4 +1,3 @@
-//! **★ GPU 每次调用的固定开销**分解** ✗ ★**（第 283 轮 ✓；**用户第 594 轮 ✓）。
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};

@@ -1,4 +1,3 @@
-//! **路径对象**（设计 792 的 `path_edit` 与 11.1 的「矢量」所依赖的类型 ✓，用户已裁决新增 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -12,7 +11,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 整幅像素 ✓（用来做"逐像素一致"的判据 ✓）。
 fn pixels(workspace: &mut Workspace) -> Vec<u8> {
     let (_, _, bytes) = workspace
         .render_region_raw("doc_pathobj", Bbox::new(0.0, 0.0, 128.0, 96.0))
@@ -20,7 +18,6 @@ fn pixels(workspace: &mut Workspace) -> Vec<u8> {
     bytes
 }
 
-/// **差异摘要** ✓：`(首个不同字节下标, 不同字节数)` ✓，完全一致时 `None` ✓。
 fn diff(left: &[u8], right: &[u8]) -> Option<(usize, usize)> {
     if left == right {
         return None;
@@ -86,7 +83,6 @@ fn draw_stroke(workspace: &mut Workspace, registry: &ToolRegistry) {
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
 }
 
-/// **转换不改变画面** ✓ —— 换个对象类型不该改变用户看到的东西 ✓（这是转换最该有的性质 ✓）。
 #[test]
 fn converting_a_stroke_to_a_path_keeps_the_picture_identical() {
     let mut workspace = workspace();
@@ -178,7 +174,6 @@ fn converting_a_stroke_to_a_path_keeps_the_picture_identical() {
     );
 }
 
-/// **曲线真的画在曲线上** ✓：控制柄把中段拉起来 ⇒ 曲线在中段**上方**有墨 ✓，
 #[test]
 fn a_curved_path_renders_along_the_curve() {
     let mut workspace = workspace();
@@ -252,7 +247,6 @@ fn a_curved_path_renders_along_the_curve() {
     );
 }
 
-/// **反转路径不改变曲线形状** ✓ —— 这条断言专抓"只反转节点、忘了交换 in/out"的静默 bug ✓。
 #[test]
 fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
     let mut workspace = workspace();
@@ -351,7 +345,6 @@ fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
     assert_eq!(swapped[2]["out"], json!([1.0, 2.0]), "{swapped:?}");
 }
 
-/// **`close` 是置标志** ✓，不是追加节点 ✓；并且**幂等** ✓。
 #[test]
 fn closing_a_path_sets_the_flag_and_is_idempotent() {
     let mut workspace = workspace();

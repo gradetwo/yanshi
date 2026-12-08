@@ -90,7 +90,6 @@ impl Default for SyntheticDng {
     }
 }
 
-/// TIFF 字段值（只实现夹具用到的类型）。
 enum Value {
     Bytes(Vec<u8>),
     Ascii(String),
@@ -158,7 +157,6 @@ impl Value {
     }
 }
 
-/// f32 → SRational（分母 100000，冒烟精度足够；矩阵只要求可逆且量纲现实）。
 fn srational(v: f32) -> (i32, u32) {
     (libm::roundf(v * 100000.0) as i32, 100000)
 }
@@ -167,7 +165,6 @@ fn rational(v: f32) -> (u32, u32) {
     (libm::roundf(v * 100000.0) as u32, 100000)
 }
 
-/// CFA／BlackLevel 的 RepeatDim：全尺寸规格给出周期时用它，否则 2×2。
 fn cfa_repeat_dim(spec: &SyntheticDng) -> Vec<u16> {
     match &spec.cfa_pattern_full {
         Some((_, period)) => vec![*period, *period],
@@ -175,7 +172,6 @@ fn cfa_repeat_dim(spec: &SyntheticDng) -> Vec<u16> {
     }
 }
 
-/// CFAPattern 字节：全尺寸规格优先，否则四字节 Bayer 规格。
 fn cfa_pattern_bytes(spec: &SyntheticDng) -> Vec<u8> {
     match &spec.cfa_pattern_full {
         Some((bytes, _)) => bytes.clone(),
@@ -183,7 +179,6 @@ fn cfa_pattern_bytes(spec: &SyntheticDng) -> Vec<u8> {
     }
 }
 
-/// BlackLevel 有理数列：全尺寸规格优先，否则四相位规格。
 fn black_levels_of(spec: &SyntheticDng) -> Vec<(u32, u32)> {
     match &spec.black_levels_full {
         Some(levels) => levels.clone(),

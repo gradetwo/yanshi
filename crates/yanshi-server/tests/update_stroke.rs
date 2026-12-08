@@ -1,12 +1,9 @@
-//! **`update_stroke`** ✓（设计 10.3 的**三层参数** ✓）—— "画完之后**改这一笔**" ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn asset_workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!(
         "yanshi_update_stroke_{}_{}",
@@ -40,7 +37,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 在图层上画一条短笔触 ✓，返回它的 id ✓。
 fn draw(workspace: &mut Workspace, object_id: &str, color: serde_json::Value) {
     let made = call(
         workspace,
@@ -54,7 +50,6 @@ fn draw(workspace: &mut Workspace, object_id: &str, color: serde_json::Value) {
     assert_eq!(made["ok"], json!(true), "{made}");
 }
 
-/// **原始 RGBA** ✓（文档空间 ✓，不经白底合成 ✗ —— 量的是引擎真正写下的像素 ✓）。
 fn pixels(workspace: &mut Workspace, width: f64, height: f64) -> Vec<u8> {
     workspace
         .document_mut("doc_us")
@@ -64,7 +59,6 @@ fn pixels(workspace: &mut Workspace, width: f64, height: f64) -> Vec<u8> {
         .2
 }
 
-/// **各通道占主导的像素数** ✓（通道 ≥200 且比另外两个通道高 60 ✓ ⇒ 只看**明确的主色** ✓）。
 fn dominant(pixels: &[u8]) -> (usize, usize, usize) {
     let (mut red, mut green, mut blue) = (0, 0, 0);
     for pixel in pixels.chunks_exact(4) {
@@ -86,7 +80,6 @@ fn dominant(pixels: &[u8]) -> (usize, usize, usize) {
     (red, green, blue)
 }
 
-/// 只改颜色 ✓（`core` 的三层参数里最常被误用的那一项 ✓）。
 fn recolor(
     workspace: &mut Workspace,
     object_id: &str,
@@ -99,7 +92,6 @@ fn recolor(
     )
 }
 
-/// **改核心参数之后，对象数据与渲染像素都会变** ✓ —— 两次调用、两种颜色 ✓ + 方向检查 ✓。
 #[test]
 fn updating_a_strokes_core_changes_its_data_and_its_pixels() {
     let mut workspace = workspace();
@@ -152,7 +144,6 @@ fn updating_a_strokes_core_changes_its_data_and_its_pixels() {
     );
 }
 
-/// **只给核心参数时，没提到的项保持不动** ✓（`core` 是**合并**，不是整体替换 ✓）。
 #[test]
 fn updating_one_core_field_leaves_the_others_alone() {
     let mut workspace = workspace();
@@ -182,7 +173,6 @@ fn updating_one_core_field_leaves_the_others_alone() {
     assert_eq!(got["data"]["opacity"], json!(0.25), "{got}");
 }
 
-/// **画笔落下的笔触必须能真换色** ✓ —— 用户报的 P0 的**正面判据** ✓。
 #[test]
 #[ignore = "已知红：250 行断言失败；已在 f5fd17d8 上隔离证实为既有红"]
 fn update_stroke_recolours_a_brush_stroke() {
@@ -249,7 +239,6 @@ fn update_stroke_recolours_a_brush_stroke() {
     );
 }
 
-/// **没留下来源的光栅对象仍然明确拒绝** ✓（导入图 / 介质笔触 / 渐变 ✓ —— 它们反推不出画法 ✓）。
 #[test]
 fn update_stroke_refuses_a_raster_without_a_source() {
     let mut workspace = workspace();
@@ -289,7 +278,6 @@ fn update_stroke_refuses_a_raster_without_a_source() {
     assert_eq!(got["versions"], json!(1), "拒绝之后版本链不该涨：{got}");
 }
 
-/// **P2-9：`update_stroke` 认 `color_space`（光栅重跑）** ✓
 #[test]
 fn update_stroke_accepts_color_space_on_a_brush_stroke() {
     let mut workspace = asset_workspace("color_space");
@@ -355,7 +343,6 @@ fn update_stroke_accepts_color_space_on_a_brush_stroke() {
     );
 }
 
-/// **P2-9：`update_stroke` 非法 `color_space` ⇒ `invalid_argument`** ✓
 #[test]
 fn update_stroke_rejects_an_unknown_color_space() {
     let mut workspace = workspace();
@@ -382,7 +369,6 @@ fn update_stroke_rejects_an_unknown_color_space() {
     );
 }
 
-/// **P2-9：`update_stroke` 的 `color_space` 在矢量笔迹上生效** ✓
 #[test]
 fn update_stroke_color_space_changes_a_vector_stroke() {
     let mut workspace = workspace();
@@ -430,7 +416,6 @@ fn update_stroke_color_space_changes_a_vector_stroke() {
     );
 }
 
-/// **指定像素点的中位色** ✓（沿线取 3 点，免得单点落在 dab 缝里 ✓）。
 fn sample_median(
     workspace: &mut Workspace,
     width: usize,

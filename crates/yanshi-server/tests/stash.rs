@@ -1,4 +1,3 @@
-//! 悬空变更集 / Stash（设计 §12.4 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -30,7 +29,6 @@ fn stroke_atom(id: &str, layer: &str, payload_extra: serde_json::Value) -> serde
     json!({"kind": "draw_stroke", "payload": payload, "actor": "human:1", "session": "session:offline"})
 }
 
-/// 造一个带 blob 的离线原子 ✓（`import_image` ✓）—— 用来验"blob 与原子一起打包" ✓。
 fn image_atom(id: &str, layer: &str, blob: &str) -> serde_json::Value {
     json!({"kind": "import_image", "payload": {
         "object_id": id, "layer_id": layer, "type": "raster_patch",
@@ -50,7 +48,6 @@ fn put_blob(workspace: &mut Workspace) -> String {
         .to_string()
 }
 
-/// **全部通过 ⇒ 整批进日志** ✓（一个变更集 ✓，返回各条的 seq ✓）。
 #[test]
 fn a_clean_offline_batch_is_applied_whole() {
     let mut workspace = workspace();
@@ -99,7 +96,6 @@ fn a_clean_offline_batch_is_applied_whole() {
     );
 }
 
-/// **一条不过 ⇒ 整批进悬空变更集，且前一条也绝不许进日志** ✓（§897 的"一起打包" ✓）。
 #[test]
 fn one_bad_atom_stashes_the_whole_batch_without_touching_the_log() {
     let mut workspace = workspace();
@@ -163,7 +159,6 @@ fn one_bad_atom_stashes_the_whole_batch_without_touching_the_log() {
     );
 }
 
-/// **`apply_stash`** ✓：世界修好之后能重放成功 ✓；**修不好则原样保留** ✓（绝不毁掉离线工作 ✓）。
 #[test]
 fn apply_stash_replays_and_keeps_the_stash_when_it_still_fails() {
     let mut workspace = workspace();
@@ -234,7 +229,6 @@ fn apply_stash_replays_and_keeps_the_stash_when_it_still_fails() {
     );
 }
 
-/// **`discard_stash` 只丢"待重放"，不删 blob** ✓（§899：Stash 的 blob 归历史级保留 ✓）。
 #[test]
 fn discarding_a_stash_keeps_its_blobs() {
     let mut workspace = workspace();
@@ -286,7 +280,6 @@ fn discarding_a_stash_keeps_its_blobs() {
     assert_eq!(listed["count"], json!(0), "{listed}");
 }
 
-/// **参数与找不到的情形都要明确报错** ✓（不静默 ✓）。
 #[test]
 fn stash_tools_refuse_bad_input_clearly() {
     let mut workspace = workspace();

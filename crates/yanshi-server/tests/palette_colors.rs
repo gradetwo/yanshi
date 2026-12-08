@@ -1,4 +1,3 @@
-//! **调色板取色** ✓（目标的第 ① 件 ✓）。
 
 mod common;
 use common::temp_dir;
@@ -26,7 +25,6 @@ fn call(workspace: &mut Workspace, args: serde_json::Value) -> serde_json::Value
     registry().call(&mut ctx, "list_palette_colors", &args)
 }
 
-/// **内置的 Open Colors 必须读全** ✓ —— **132 色** ✓，而且抽样对得上 ✓（白与黑 ✓）。
 #[test]
 fn the_bundled_open_colors_palette_reads_all_its_colors() {
     let root = temp_dir("open_color");
@@ -58,7 +56,6 @@ fn the_bundled_open_colors_palette_reads_all_its_colors() {
     assert_eq!(red["b"], json!(82), "{red}");
 }
 
-/// **一份 `.gpl`** ✓：标准 `R G B [名字]` ✓、注释与 `Name:` 行要跳过 ✓。
 #[test]
 fn a_gimp_palette_parses_with_names_and_skips_metadata() {
     let root = temp_dir("gpl");
@@ -83,7 +80,6 @@ fn a_gimp_palette_parses_with_names_and_skips_metadata() {
     assert_eq!(colors[1]["name"], json!("海蓝"), "多词名字要拼回来：{got}");
 }
 
-/// **内置那 41 套 sK1 调色板都得能读** ✓（它们是随包发布的 ✓ ⇒ 读不了就是发了个坏资产 ✗）。
 #[test]
 fn every_bundled_sk1_palette_parses() {
     let root = temp_dir("sk1");
@@ -118,7 +114,6 @@ fn every_bundled_sk1_palette_parses() {
     }
 }
 
-/// **截断必须在响应里说清** ✗（"给了一半却不说"会让调用方以为板就那么大 ✓）。
 #[test]
 fn truncation_is_reported_rather_than_hidden() {
     let root = temp_dir("limit");
@@ -137,7 +132,6 @@ fn truncation_is_reported_rather_than_hidden() {
     );
 }
 
-/// **认不出的文件要明确报错** ✓（不能回一个空表 ✓ —— 那会让人以为"这个板是空的" ✗）。
 #[test]
 fn a_file_that_is_not_a_palette_is_reported_not_treated_as_empty() {
     let root = temp_dir("garbage");
@@ -157,7 +151,6 @@ fn a_file_that_is_not_a_palette_is_reported_not_treated_as_empty() {
     }
 }
 
-/// **找不到调色板时列出可用的** ✓（调用方靠错误文本自我纠正 ✓）。
 #[test]
 fn an_unknown_palette_lists_the_available_ones() {
     let root = temp_dir("unknown");

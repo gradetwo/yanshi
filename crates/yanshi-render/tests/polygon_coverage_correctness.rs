@@ -1,4 +1,3 @@
-//! **★ 多边形覆盖度的**正确性**判据 ✗ ★**（2026-10-16 ✓）
 
 use yanshi_render::geometry::{point_in_polygon, polygon_coverage};
 

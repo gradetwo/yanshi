@@ -13,7 +13,6 @@ pub fn cell_index(ix: usize, iy: usize, nx: usize) -> usize {
     iy * nx + ix
 }
 
-/// Collect the per-pixel residuals of one cell, row by row, from a
 fn cell_pixels(diff: &[f32], width: usize, ix: usize, iy: usize, size: usize) -> Vec<f32> {
     let mut pixels = Vec::with_capacity(size * size);
     for dy in 0..size {

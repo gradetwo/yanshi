@@ -1,4 +1,3 @@
-//! 判据：**预览也必须说清"哪些补丁没画"** ✗。
 
 mod common;
 use common::temp_dir;

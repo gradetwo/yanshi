@@ -1,4 +1,3 @@
-//! **`truncated` 与 `next_since` 必须自洽**（第 731 轮；外部审计 S-07 第 ③ 项）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;

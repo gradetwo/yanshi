@@ -1,6 +1,4 @@
-//! **原子引用的 blob 不在包里 ⇒ 必须响亮记账 ＋ 拒不出片，不许"跑完退出码 0、画面全空"**（第 780／1130 轮）
 use std::process::Command;
-/// **测试结束即删掉临时目录** ✓（第 814 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓）
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -85,7 +83,6 @@ fn a_package_missing_a_referenced_blob_says_so() {
     );
 }
 
-/// **`SHRINK=1` 必须说清「画会变」**（第 794 轮；外部 `qoder` 的 **D188**）
 #[test]
 fn the_shrink_path_says_the_picture_will_change() {
     let dir = std::env::temp_dir().join(format!("yanshi_shrink_{}", std::process::id()));
@@ -142,7 +139,6 @@ fn the_shrink_path_says_the_picture_will_change() {
     );
 }
 
-/// **`--max-dim` 必须真的改输出尺寸**（第 795 轮；外部 `qoder` D188 的建议）
 #[test]
 fn the_max_dim_flag_changes_the_output_size() {
     let dir = std::env::temp_dir().join(format!("yanshi_maxdim_{}", std::process::id()));
@@ -216,7 +212,6 @@ fn the_max_dim_flag_changes_the_output_size() {
     );
 }
 
-/// **`shrink` 的时间不许算进 `apply`**（第 804 轮；外部 `art` 第 121 次 / `qoder` D188）
 #[test]
 fn shrink_time_is_accounted_separately_from_apply() {
     let dir = std::env::temp_dir().join(format!("yanshi_shrink_acct_{}", std::process::id()));
@@ -315,7 +310,6 @@ fn shrink_time_is_accounted_separately_from_apply() {
     );
 }
 
-/// **只缺 `tiles` 解码索引 ⇒ **不许**致命**（第 1130 轮；D172 闭环的必要条件）
 #[test]
 fn a_missing_tile_index_alone_is_not_fatal() {
     let dir = std::env::temp_dir().join(format!("yanshi_tile_only_{}", std::process::id()));

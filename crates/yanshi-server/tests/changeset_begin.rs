@@ -1,4 +1,3 @@
-//! `begin_changeset` / `commit_changeset` / `abort_changeset`（设计 793 的 changeset 组 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -39,7 +38,6 @@ fn setup(workspace: &mut Workspace, registry: &ToolRegistry) {
     assert_eq!(created["ok"], json!(true), "{created}");
 }
 
-/// **`begin` 之后的多步操作并入同一个变更集；`commit` 之后不再并入** ✓。
 #[test]
 fn begin_gathers_following_commits_until_commit_closes_it() {
     let mut workspace = workspace();
@@ -111,7 +109,6 @@ fn begin_gathers_following_commits_until_commit_closes_it() {
     assert_eq!(atom.changeset_id, None, "收尾之后的提交不该再有变更集");
 }
 
-/// **`abort` 让画面回到 `begin` 之前** ✓（撤销而不是删除 ✓），并关闭变更集 ✓。
 #[test]
 fn abort_takes_the_picture_back_to_before_begin() {
     let mut workspace = workspace();
@@ -160,7 +157,6 @@ fn abort_takes_the_picture_back_to_before_begin() {
     );
 }
 
-/// **误用必须报错** ✓：没 `begin` 就 `commit`/`abort` ✓、连续两次 `begin` ✓。
 #[test]
 fn misuse_is_refused_with_a_reason() {
     let mut workspace = workspace();

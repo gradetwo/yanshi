@@ -23,7 +23,6 @@ struct Limits {
     min_bytes: usize,
 }
 
-/// 池的内部计数（**不是计时**）。
 #[derive(Debug, Default, Clone, Copy)]
 struct Counters {
     allocated: usize,

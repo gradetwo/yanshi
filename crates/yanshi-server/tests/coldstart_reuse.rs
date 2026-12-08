@@ -1,4 +1,3 @@
-//! **冷启动复用判据**（性能专题）：打开一份已有持久化渲染的文档时，
 
 mod common;
 use common::temp_dir as temp_root;
@@ -12,9 +11,7 @@ use yanshi_server::{
     DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace,
 };
 
-/// 判据用的文档 id。
 const DOC: &str = "doc_cold";
-/// 画布边长（够小 ⇒ 判据秒级；够大 ⇒ 缩略图有 8×8 块，脏区只会覆盖其中几块）。
 const SIDE: u32 = 512;
 
 fn file_workspace(root: &Path) -> Workspace {
@@ -67,7 +64,6 @@ fn blob_bytes(workspace: &Workspace, url: &str) -> Vec<u8> {
     workspace.store().get(&hash).expect("取 blob")
 }
 
-/// `(整幅渲染次数, 全量折叠次数)` ✓ —— **语义计数** ✓，不看墙钟 ✗。
 fn counters(workspace: &Workspace, doc_id: &str) -> (usize, usize) {
     let document = workspace.document(doc_id).expect("文档应已打开");
     (
@@ -76,7 +72,6 @@ fn counters(workspace: &Workspace, doc_id: &str) -> (usize, usize) {
     )
 }
 
-/// 只做**整幅重算**得到一张 256² 文档预览，**不落盘** ✓（参考值用 ✓）。
 fn full_render_reference(workspace: &mut Workspace) -> Vec<u8> {
     let preview = workspace
         .document_mut(DOC)
@@ -89,7 +84,6 @@ fn full_render_reference(workspace: &mut Workspace) -> Vec<u8> {
         .expect("取参考 PNG")
 }
 
-/// **判据 1**：持久化预览落后 HEAD 时，它仍要作为**增量基座**被复用
 #[test]
 fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canvas() {
     let root = temp_root("reuse");
@@ -177,7 +171,6 @@ fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canva
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **判据 2**：持久化**整幅**渲染与 HEAD **一致**时，整幅 `render_region` **直接命中**那份缓存
 #[test]
 fn current_persisted_full_frame_is_served_without_rendering() {
     let root = temp_root("current");
@@ -224,7 +217,6 @@ fn current_persisted_full_frame_is_served_without_rendering() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **判据 2 的反例（负例）**：持久化渲染**落后** HEAD 时**绝不许**把它当成 HEAD 返回 ✗。
 #[test]
 fn stale_persisted_render_is_never_served_as_the_current_canvas() {
     let root = temp_root("stale");
@@ -277,7 +269,6 @@ fn stale_persisted_render_is_never_served_as_the_current_canvas() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **判据 3**：磁盘上的 `render.png` 也可能是 **256² 缩略图**
 #[test]
 fn persisted_thumbnail_is_not_mistaken_for_a_full_frame_render() {
     let root = temp_root("thumb");

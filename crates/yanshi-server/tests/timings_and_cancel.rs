@@ -1,4 +1,3 @@
-//! **服务端阶段耗时（P2）与在飞操作/取消（P1）** —— 外部测试报告的两条发现。
 
 mod common;
 use common::temp_dir;
@@ -8,7 +7,6 @@ use yanshi_server::{
     DocumentSettings, NewDocument, Role, ToolContext, Workspace,
 };
 
-/// 落盘工作区 ＋ 仓库里的 `assets/`（`brush_stroke` 需要真实笔刷 ✓）。
 fn brush_workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -28,7 +26,6 @@ fn call_on(workspace: &mut Workspace, doc_id: &str, tool: &str, args: Value) -> 
     call_on_with(workspace, doc_id, tool, args, true, Role::Owner)
 }
 
-/// 带 `wait_for_render` / 角色的一次调用（P1 的推迟与权限判据要用 ✓）。
 fn call_on_with(
     workspace: &mut Workspace,
     doc_id: &str,
@@ -44,7 +41,6 @@ fn call_on_with(
     registry().call(&mut ctx, tool, &args)
 }
 
-/// `timings` 的字段名（10.1 的附加对象 ✓）。
 const PHASES: [&str; 8] = [
     "prep_ms",
     "raster_ms",
@@ -70,7 +66,6 @@ fn sum_of_phases(timings: &Value) -> f64 {
             .unwrap_or_else(|| panic!("timings.other_ms 必须是数字：{timings}"))
 }
 
-/// **已量各相之和** ✓（不含残差 ✓）—— 判据 ③ 要看的就是"残差之外到底量到了多少" ✓。
 fn sum_of_measured_phases(timings: &Value) -> f64 {
     PHASES
         .iter()
@@ -82,7 +77,6 @@ fn sum_of_measured_phases(timings: &Value) -> f64 {
         .sum::<f64>()
 }
 
-/// **判据（P2）**：写路径响应带 `timings` ✓，且**各相之和 == 报告的总时长** ✓。
 #[test]
 fn a_write_response_carries_a_self_consistent_timing_breakdown() {
     let root = temp_dir("timings");
@@ -145,7 +139,6 @@ fn a_write_response_carries_a_self_consistent_timing_breakdown() {
     }
 }
 
-/// **判据（P1）**：同文档已有在飞变更操作时，**第二个变更请求被拒绝**（`busy` ✓），
 #[test]
 fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -209,7 +202,6 @@ fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
     assert_eq!(allowed["ok"], json!(true), "{allowed}");
 }
 
-/// **判据（P1）**：`get_inflight` 能看到在飞操作 ✓，`cancel_operation` 置位取消标志 ✓。
 #[test]
 fn inflight_state_is_observable_and_cancel_is_actually_requested() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -253,7 +245,6 @@ fn inflight_state_is_observable_and_cancel_is_actually_requested() {
     );
 }
 
-/// **判据（P1）**：`cancel_operation` 是控制面动作 ⇒ **viewer 不许打断别人** ✓。
 #[test]
 fn a_viewer_cannot_cancel_someone_elses_operation() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -277,7 +268,6 @@ fn a_viewer_cannot_cancel_someone_elses_operation() {
     );
 }
 
-/// **判据（P1）**：取消标志被置位后，`batch` 在**下一个安全点**停手，
 #[test]
 fn a_cancelled_batch_stops_and_rolls_its_changeset_back() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -328,7 +318,6 @@ fn a_cancelled_batch_stops_and_rolls_its_changeset_back() {
     );
 }
 
-/// **判据（P1 相关）**：`batch` / `scatter_strokes` 必须说清自己是
 #[test]
 fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
     let root = temp_dir("deferred");
@@ -435,7 +424,6 @@ fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **判据（导出两相，② + ③）**：一次真实 `export_png` 的报告里
 #[test]
 fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
     const MIN_RENDER_PLUS_PNG_SHARE: f64 = 0.5;
@@ -517,7 +505,6 @@ fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// **真实 4K 导出的读数探针**（**默认 ignore** ✓，只在有真实工程时手动跑 ✓）。
 #[test]
 #[ignore = "需要真实 4K 工程（约 4 分钟 / debug），手动运行"]
 fn measure_real_4k_export_timings() {

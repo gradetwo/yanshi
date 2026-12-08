@@ -1,4 +1,3 @@
-//! **导入之后的画**必须还是有内容的（第 825 轮；追 798 轮"往返后导出字节相同"的谜）
 mod common;
 use serde_json::json;
 use yanshi_render::png::decode_png;

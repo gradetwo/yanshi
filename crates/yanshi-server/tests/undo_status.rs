@@ -1,4 +1,3 @@
-//! **只读的撤销状态**（F02）—— `get_undo_status` 必须与 `undo_last` 同源，且**什么都不改**。
 
 mod common;
 use common::{registry, workspace};
@@ -11,7 +10,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 原子数（用 `get_log` 读 ⇒ **黑盒地**判断文档有没有被改）。
 fn atom_count(ctx: &mut ToolContext<'_>) -> usize {
     let log = registry().call(ctx, "get_log", &json!({}));
     log.get("atoms")

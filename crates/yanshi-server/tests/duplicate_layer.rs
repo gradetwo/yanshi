@@ -1,4 +1,3 @@
-//! **复制图层** ✓（用户点名的图层功能之一 ✓，后端此前没有 ✗）。
 
 mod common;
 use common::{registry, workspace};
@@ -28,7 +27,6 @@ fn layer_order(workspace: &mut Workspace, registry: &ToolRegistry) -> Vec<String
         .unwrap_or_default()
 }
 
-/// **副本连对象一起复制，且正好在原图层上方** ✓。
 #[test]
 fn duplicating_a_layer_copies_its_objects_and_sits_directly_above() {
     let mut workspace = workspace();
@@ -146,7 +144,6 @@ fn duplicating_a_layer_copies_its_objects_and_sits_directly_above() {
     assert_eq!(alive_copies, 0, "撤销后副本的对象应消失");
 }
 
-/// **复制是读操作** ✓：锁定不该挡住它 ✓；而副本**忠实保留**锁定状态 ✓（记录的选择 ✓）。
 #[test]
 fn duplicating_a_locked_layer_works_and_keeps_the_lock() {
     let mut workspace = workspace();

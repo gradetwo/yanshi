@@ -1,4 +1,3 @@
-//! **P-8（paint-fix 期 5）**：`smart_select` 回执的 `effective_delta_e` 与
 
 mod common;
 use common::{registry};
@@ -23,7 +22,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 在空白文档上调 `smart_select`，返回回执。
 fn select_at(workspace: &mut Workspace, tolerance: f64) -> serde_json::Value {
     let mut ctx = context(workspace);
     registry().call(
@@ -38,7 +36,6 @@ fn select_at(workspace: &mut Workspace, tolerance: f64) -> serde_json::Value {
     )
 }
 
-/// **① + ② @ t=0.25** ✓：`effective_delta_e` = ΔE_max = 0.1456，
 #[test]
 fn receipt_delta_e_at_quarter_tolerance() {
     let mut workspace = workspace();
@@ -60,7 +57,6 @@ fn receipt_delta_e_at_quarter_tolerance() {
     );
 }
 
-/// **① + ② @ t=0.45** ✓：`effective_delta_e` = ΔE_max = 0.3346，
 #[test]
 fn receipt_delta_e_at_high_tolerance() {
     let mut workspace = workspace();

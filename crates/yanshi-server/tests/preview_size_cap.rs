@@ -1,4 +1,3 @@
-//! **`preview_size` 超过 256 时必须"说出来"**（外部 `bug_report.md` BUG-12 的一半）。
 
 mod common;
 use common::call_ctx as call;

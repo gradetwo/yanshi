@@ -1,4 +1,3 @@
-//! C1 阶段 3 标定网格（`wb_calibration`）：信号带 × Planck 门的回测标定。
 
 mod common;
 use common::temp_dir;
@@ -9,21 +8,14 @@ use yanshi_render::stats::{image_stats_rgba8, image_stats_rgba8_with_params, WbA
 use yanshi_server::tools::box_downsample;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// 代理图长边上限（须与 `tools_auto.rs` 的 `PROXY_MAX_EDGE` 一致；
 const PROXY_MAX_EDGE: u32 = 1024;
 
-/// 标定图：金参考（有金 WB + 基线锚点表钉住）或回测触点（只打印）。
 struct CalImage {
     name: &'static str,
-    /// 所在目录下文件名。
     file: &'static str,
-    /// 画布（rawpy `sizes` 宽高，未换轴；探针口径——`drive.native_dims` 的
     canvas: (u32, u32),
-    /// 金 WB (T, Ti)；触点为 None。
     gold: Option<(f32, f32)>,
-    /// 基线锚点表（R10 探针，缺省组合）：(band, count, median_u, median_v, spread)。
     baseline: Option<(usize, usize, f32, f32, f32)>,
-    /// 舞台标志期望值（None = 只打印不判）。
     stage_expected: Option<bool>,
 }
 

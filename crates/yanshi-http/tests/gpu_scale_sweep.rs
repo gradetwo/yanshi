@@ -1,4 +1,3 @@
-//! **★ GPU 量化的**规模曲线**：找出盈亏平衡点 ✗ ★**（第 280 轮 ✓；**用户第 594 轮 ✓）。
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};
@@ -15,7 +14,6 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// **★ 进程 CPU 时间（**utime + stime ✓，单位秒 ✓）✗ ★**
 fn proc_cpu_seconds() -> f64 {
     let Ok(s) = std::fs::read_to_string("/proc/self/stat") else {
         return 0.0;

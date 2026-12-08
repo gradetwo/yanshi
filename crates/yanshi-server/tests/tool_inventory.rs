@@ -1,10 +1,8 @@
-//! 工具清单防漂移：README/实现说明里声明的工具数量必须与注册表实际一致。
 
 use std::path::PathBuf;
 
 use yanshi_server::{Profile, ToolRegistry};
 
-/// 两入口（mcp/http）服务端默认启用的 profile 集 —— 直接引用
 const DEFAULT_PROFILES: [Profile; 9] = Profile::DEFAULT;
 
 fn repo_root() -> PathBuf {
@@ -20,7 +18,6 @@ fn read(relative: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("读取 {path:?} 失败：{error}"))
 }
 
-/// 文档里声明的工具数量（`N core tools` / `N tools in total`，以及中文版）。
 fn declared_counts(text: &str) -> Option<(usize, usize)> {
     let core = find_first(text, &["core tools", "个核心工具"])?;
     let total = find_first(text, &["tools in total", "个工具。"])?;

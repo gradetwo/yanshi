@@ -57,7 +57,6 @@ pub struct ImportPlan {
     pub lens_plan: Option<LensCorrectionPlan>,
 }
 
-/// `raw_options` 的合法键全集（多一个键即报错——拼写错误不许静默吞掉）。
 const RAW_OPTION_KEYS: [&str; 9] = [
     "wb",
     "demosaic",
@@ -255,7 +254,6 @@ pub fn plan_import_with_db(
     })
 }
 
-/// 镜头解析总入口：返回 (lens_match 标签, 落账 profile, 执行 plan)。
 #[allow(clippy::too_many_arguments)]
 fn resolve_lens(
     decoded: &DecodedRaw,

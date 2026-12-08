@@ -1,4 +1,3 @@
-//! **★ GPU 计算的**最小冒烟判据**：真的在 GPU 上跑一次，并与 CPU 逐位对比 ✗ ★**（第 271 轮 ✓）。
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};

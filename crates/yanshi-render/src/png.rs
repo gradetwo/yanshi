@@ -7,22 +7,16 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 
-/// PNG 魔数。
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// 解码尺寸上限 —— **边长**（与 `yanshi-server` 建画布的口径一致，见 service.rs 的
 pub(crate) const MAX_DECODE_EDGE: u32 = 65535;
 
-/// 解码尺寸上限 —— **总像素**（= `yanshi-server::service` 的 `MAX_CANVAS_PIXELS = 1 << 28`）。
 pub(crate) const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
-/// IDAT（zlib 流本体）累计字节上限。deflate 实测最大压缩比在 1000 倍量级，
 const MAX_IDAT_BYTES: usize = 256 * 1024 * 1024;
 
-/// zlib **压缩级别** ✓（写死的常量 ✓ ⇒ 同一份输入永远得到同一串字节 ✓）。
 const DEFLATE_LEVEL: u32 = 7;
 
-/// 输出缓冲的**预留上限** ✓（1 MiB ✓）。
 const DEFLATE_RESERVE_MAX: usize = 1 << 20;
 
 /// 把 8 位 RGBA 像素编码为 PNG。
@@ -95,7 +89,6 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
     out.extend_from_slice(&(!crc).to_be_bytes());
 }
 
-/// 用给定级别压一段字节 ✓（zlib 容器 ✓，RFC 1950 ✓）。
 fn zlib_at_level(raw: &[u8], level: u32) -> Vec<u8> {
     let reserve = (raw.len() / 4 + 64).min(DEFLATE_RESERVE_MAX);
     let mut encoder = ZlibEncoder::new(Vec::with_capacity(reserve), Compression::new(level));
@@ -129,7 +122,6 @@ pub fn zlib_decompress(stream: &[u8]) -> Option<Vec<u8>> {
     zlib_decompress_capped(stream, MAX_INFLATE_BYTES)
 }
 
-/// [`zlib_decompress`] 的本体 ✓；`max_out` 参数化**只为让判据用小上限做变异** ✓
 fn zlib_decompress_capped(stream: &[u8], max_out: u64) -> Option<Vec<u8>> {
     if stream.len() < 6 || stream[0] != 0x78 {
         return None;
@@ -149,7 +141,6 @@ fn zlib_decompress_capped(stream: &[u8], max_out: u64) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Adler-32 分块累加的安全块长上限 ✓。
 const ADLER_CHUNK_MAX: usize = 5552;
 
 /// zlib 使用的 Adler-32 校验。
@@ -168,7 +159,6 @@ pub fn adler32(bytes: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-/// **png 解码** ✓（设计 791 行：`import_image` 接受 JPEG/PNG/WebP ✓）。
 struct ParsedPng {
     width: u32,
     height: u32,
@@ -178,7 +168,6 @@ struct ParsedPng {
     idat: Vec<u8>,
 }
 
-/// 走查 PNG 块结构并逐块校验 CRC，返回 IHDR 与拼接后的 IDAT。
 fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
     if bytes.len() < 8 || bytes[..8] != SIGNATURE {
         return None;
@@ -264,7 +253,6 @@ fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
     })
 }
 
-/// zlib 解码 + 逐扫描线反 filter（RFC 2083 §6），返回原始通道字节
 fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option<Vec<u8>> {
     if idat.len() < 6 || idat[0] & 0x0F != 8 {
         return None;

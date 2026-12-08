@@ -1,4 +1,3 @@
-//! 插件介质描述符：**`id + version` 随原子记录，升级不自动改变旧文档渲染** ✓
 
 mod common;
 use common::{registry, workspace};
@@ -52,7 +51,6 @@ fn stroke(workspace: &mut Workspace, object_id: &str, medium: Option<serde_json:
     )
 }
 
-/// 描述符**随原子记录** ✓：写入后能在对象列表里读到完整的 `{id, version}` ✓。
 #[test]
 fn a_medium_descriptor_is_recorded_with_the_object() {
     let mut workspace = fresh();
@@ -83,7 +81,6 @@ fn a_medium_descriptor_is_recorded_with_the_object() {
     );
 }
 
-/// **不变量**：安装/升级插件**不会**改写旧对象的渲染 ✓ ——
 #[test]
 fn an_installed_or_upgraded_medium_does_not_change_existing_renders() {
     let mut plain = fresh();
@@ -126,7 +123,6 @@ fn an_installed_or_upgraded_medium_does_not_change_existing_renders() {
     );
 }
 
-/// 非法描述符必须**拒绝** ✓（不留静默接受 ✓）。
 #[test]
 fn invalid_medium_descriptors_are_rejected() {
     let cases: [(&str, serde_json::Value); 6] = [

@@ -6,7 +6,6 @@ use yanshi_render::buffer::{
 };
 use yanshi_render::color::srgb_encode_table;
 
-/// **∴ 确定性填充（**预乘不变式：rgb ≤ alpha ✓）★
 fn fill(buf: &mut Buffer, seed: u32) {
     let mut st = seed | 1;
     for px in buf.pixels_mut().chunks_exact_mut(4) {

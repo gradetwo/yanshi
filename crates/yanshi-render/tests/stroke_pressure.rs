@@ -1,4 +1,3 @@
-//! **按点压力真的会改变渲染** ✓ —— 这是"面条线"问题的答案 ✓。
 
 mod common;
 use common::{layer};
@@ -59,7 +58,6 @@ fn pressures(geometry: &StrokeGeometry) -> Vec<f64> {
     geometry.points.iter().map(|point| point.pressure).collect()
 }
 
-/// **同一根线：带压力 ⇒ 上墨更少** ✓（细笔尖 ⇒ 覆盖面积更小 ✓）。
 #[test]
 fn per_point_pressure_thins_the_stroke() {
     let full = stroke_object(
@@ -88,7 +86,6 @@ fn per_point_pressure_thins_the_stroke() {
     );
 }
 
-/// **两种写法都认** ✓：`[x, y, pressure]` 与 `{x, y, pressure}` ✓。
 #[test]
 fn both_pressure_spellings_are_accepted() {
     let from_array = StrokeGeometry::from_value(&json!({
@@ -103,7 +100,6 @@ fn both_pressure_spellings_are_accepted() {
     assert_eq!(pressures(&from_objects), vec![0.25, 0.75]);
 }
 
-/// **不写压力时缺省为满** ✓（老文档观感不能变 ✗）。
 #[test]
 fn omitting_pressure_defaults_to_full() {
     let geometry = StrokeGeometry::from_value(&json!({"points": [[0.0, 0.0], [10.0, 0.0]]}))

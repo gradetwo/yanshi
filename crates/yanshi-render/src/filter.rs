@@ -382,7 +382,6 @@ impl FilterKind {
     }
 }
 
-/// 黑白收尾（D2-2b 共用）：灰度 → `tint` → `amount` 混合，与现行 `black_and_white`
 fn bw_output(input: [f32; 3], gray: f32, tint: Option<[f32; 3]>, amount: f32) -> [f32; 3] {
     let bw = match tint {
         Some(tint) => [
@@ -471,7 +470,6 @@ pub fn gradient_map(buffer: &mut Buffer, stops: &[(f32, [f32; 3])]) {
     });
 }
 
-/// 色带取样：`stops` 须按位置升序、至少 2 个；区间外钳制到端点色
 fn gradient_sample(stops: &[(f32, [f32; 3])], x: f32) -> [f32; 3] {
     let first = stops[0];
     if x <= first.0 {
@@ -496,7 +494,6 @@ fn gradient_sample(stops: &[(f32, [f32; 3])], x: f32) -> [f32; 3] {
 const SHADOWS_HIGHLIGHTS_KNEE_R0: f32 = 1.5;
 const SHADOWS_HIGHLIGHTS_KNEE_GMAX: f32 = 2.2;
 
-/// 有理软拐点：把亮度比 `ratio` 映射为色度差距放大倍数 `gap`。
 fn soft_knee_gap(ratio: f32) -> f32 {
     if ratio <= SHADOWS_HIGHLIGHTS_KNEE_R0 {
         ratio
@@ -507,10 +504,8 @@ fn soft_knee_gap(ratio: f32) -> f32 {
     }
 }
 
-/// 品红分量尺度（A2 后续 ③ 探针，首探 0.005）：`m = min(R−G, B−G)`（显示空间）
 const SHADOWS_HIGHLIGHTS_MAGENTA_M0: f32 = 0.005;
 
-/// 品红分量调制因子 `t(m) = 1/(1+(m/M0)²)`：m ≤ 0 时恒为 1（红/灰像素
 fn magenta_gap_factor(m: f32) -> f32 {
     if m <= 0.0 {
         1.0
@@ -520,7 +515,6 @@ fn magenta_gap_factor(m: f32) -> f32 {
     }
 }
 
-/// 品红分量感知的 gap：提亮侧（gap > 1）才调制，`gap_eff = 1 + (gap−1)·t(m)`；
 fn magenta_aware_gap(gap: f32, magenta: f32) -> f32 {
     if gap <= 1.0 {
         gap
@@ -574,7 +568,6 @@ pub fn shadows_highlights(buffer: &mut Buffer, shadows: f32, highlights: f32) {
     });
 }
 
-/// 朝向移动量：正参数朝 1、负参数朝 0，幅度 = `参数 × 权重 × 到该端的距离 × 0.5`
 fn toward(amount: f32, weight: f32, value: f32) -> f32 {
     let room = if amount >= 0.0 { 1.0 - value } else { value };
     amount * weight * room * 0.5
@@ -585,7 +578,6 @@ pub const SELECTIVE_COLOR_RANGES: [&str; 9] = [
     "reds", "yellows", "greens", "cyans", "blues", "magentas", "whites", "neutrals", "blacks",
 ];
 
-/// 线性 sRGB → 线性 ProPhoto（ROMM）复合矩阵：sRGB→XYZ(D65) ∘ Bradford
 const SRGB_TO_PROPHOTO: [[f32; 3]; 3] = [
     [0.529_201, 0.330_110, 0.140_653],
     [0.098_394, 0.873_509, 0.028_148],
@@ -600,7 +592,6 @@ fn mat3_apply(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// 3×3 求逆（伴随矩阵／行列式）。只对上面的常量矩阵用（可逆性由测试
 fn mat3_inverse(m: &[[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
     let (a, b, c) = (m[0][0], m[0][1], m[0][2]);
     let (d, e, f) = (m[1][0], m[1][1], m[1][2]);
@@ -629,7 +620,6 @@ fn mat3_inverse(m: &[[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
     ])
 }
 
-/// 线性 sRGB → **Melissa 显示值**：经线性 ProPhoto 后以 sRGB TRC 编码
 fn melissa_encode(color: [f32; 3]) -> [f32; 3] {
     let pp = mat3_apply(&SRGB_TO_PROPHOTO, color);
     [
@@ -639,7 +629,6 @@ fn melissa_encode(color: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// [`melissa_encode`] 的逆（逆矩阵由调用方按整图算一次传入）。
 fn melissa_decode(d: [f32; 3], inverse: &[[f32; 3]; 3]) -> [f32; 3] {
     let pp = [
         srgb_decode_extended_fast(d[0]),
@@ -649,10 +638,8 @@ fn melissa_decode(d: [f32; 3], inverse: &[[f32; 3]; 3]) -> [f32; 3] {
     mat3_apply(inverse, pp)
 }
 
-/// 白档保底 ε（O4）：`selective_weights` 里 whites 的 `(1 − q)` 因子
 const SELECTIVE_COLOR_WHITES_FLOOR: f32 = 0.20;
 
-/// A3 的九档权重（**PS 差值权重法**的连续化，见 [`selective_color`]）：
 fn selective_weights(d: [f32; 3]) -> [f32; 9] {
     let max = d[0].max(d[1]).max(d[2]);
     let min = d[0].min(d[1]).min(d[2]);
@@ -696,7 +683,6 @@ fn selective_weights(d: [f32; 3]) -> [f32; 9] {
     w
 }
 
-/// 在显示值上施加九档 ranges：权重混合得有效偏移 → CMYK 剩余量模型。
 fn selective_apply_display(d: [f32; 3], ranges: &[[f32; 4]; 9]) -> [f32; 3] {
     let w = selective_weights(d);
     let mut offset = [0.0f32; 4];
@@ -737,7 +723,6 @@ pub fn selective_color(buffer: &mut Buffer, ranges: &[[f32; 4]; 9]) {
     });
 }
 
-/// RGB → CMYK（朴素减色模型）：`k = 1 − max`，其余 `(1 − c − k)/(1 − k)`；
 fn rgb_to_cmyk(color: [f32; 3]) -> [f32; 4] {
     let max = color[0].max(color[1]).max(color[2]);
     let k = 1.0 - max;
@@ -753,7 +738,6 @@ fn rgb_to_cmyk(color: [f32; 3]) -> [f32; 4] {
     ]
 }
 
-/// CMYK → RGB（显示值版）：[`rgb_to_cmyk`] 的代数逆（`(1 − c)(1 − k)`）。
 fn cmyk_to_rgb_display(cmyk: [f32; 4]) -> [f32; 3] {
     let keep = 1.0 - cmyk[3];
     [
@@ -774,7 +758,6 @@ pub fn color_lut(buffer: &mut Buffer, size: u32, table: &[f32]) {
     });
 }
 
-/// 三线性取样：坐标 = `通道值 × (size − 1)`；落在格点上时权重全给该格点 ⇒ 精确命中 ✓。
 fn lut_sample(size: usize, table: &[f32], color: [f32; 3]) -> [f32; 3] {
     let scale = (size - 1) as f32;
     let mut lo = [0usize; 3];
@@ -1074,7 +1057,6 @@ pub fn posterize(buffer: &mut Buffer, levels: u32) {
     });
 }
 
-/// **RGB → HSL 分解**（h/s/l 都是 0..1 的分数）✓ —— `hsl` 调整与 `curves` 的 h/s 通道共用 ✓，
 fn hsl_decompose(color: &[f32; 3]) -> (f32, f32, f32) {
     let (r, g, b) = (color[0], color[1], color[2]);
     let max = r.max(g).max(b);
@@ -1098,7 +1080,6 @@ fn hsl_decompose(color: &[f32; 3]) -> (f32, f32, f32) {
     (h, s, l)
 }
 
-/// **HSL → RGB 组装** ✓ —— `hsl_decompose` 的逆 ✓。
 fn hsl_compose(h: f32, s: f32, l: f32) -> [f32; 3] {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - ((h * 6.0) % 2.0 - 1.0).abs());
@@ -1137,7 +1118,6 @@ pub const HSL_RANGE_NAMES: [&str; 8] = [
     "reds", "oranges", "yellows", "greens", "aquas", "blues", "purples", "magentas",
 ];
 
-/// 8 档中心角（度，LR 式）：红 0、橙 30、黄 60、绿 120、青 180、蓝 240、紫 280、品红 315。
 const HSL_RANGE_CENTERS: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 280.0, 315.0];
 
 /// 单档偏移（期 4 D2-3）：`hue` 为度（加性）；`saturation` / `lightness` 为
@@ -1151,7 +1131,6 @@ pub struct HslRangeOffset {
     pub lightness: f32,
 }
 
-/// 色相角的三角窗权重（期 4 D2-3）：权重在档中心为 1、向两侧线性衰减、
 fn hsl_range_weights(hue_degrees: f32) -> [f32; 8] {
     let h = hue_degrees.rem_euclid(360.0);
     let mut weights = [0.0f32; 8];
@@ -1250,7 +1229,6 @@ pub fn white_balance(buffer: &mut Buffer, temperature: f32, tint: f32) {
     });
 }
 
-/// 单调三次插值（Fritsch–Carlson），用于曲线：保证不过冲、不振荡。
 struct MonotoneCurve {
     points: Vec<(f32, f32)>,
     tangents: Vec<f32>,
@@ -1544,7 +1522,6 @@ pub fn clarity(buffer: &mut Buffer, amount: f32, radius: u32) {
     }
 }
 
-/// 大气光色度阻尼（**期 3 A4-3 修正一**，专家 Q5）：各通道对亮度的
 fn damp_air_chromaticity(air: [f32; 3]) -> [f32; 3] {
     let luma = (0.2126 * air[0] + 0.7152 * air[1] + 0.0722 * air[2]).max(1e-3);
     air.map(|value| luma * (value / luma).clamp(0.95, 1.05))
@@ -1708,7 +1685,6 @@ pub fn vignette(
     }
 }
 
-/// 边界复制采样（供双三次取 4×4 邻域用；**只在内核邻域内**用，越界策略由 warp 层决定 ✓）。
 fn sample_edge_clamped(buffer: &Buffer, sx: i64, sy: i64) -> [f32; 4] {
     let (w, h) = (buffer.width() as i64, buffer.height() as i64);
     buffer.pixel(
@@ -1717,7 +1693,6 @@ fn sample_edge_clamped(buffer: &Buffer, sx: i64, sy: i64) -> [f32; 4] {
     )
 }
 
-/// Catmull-Rom 权重（$b=0,c=0.5$；$t=0$ 时精确命中中心像素 ⇒ 恒等映射位精确 ✓）。
 fn catmull_weights(t: f32) -> [f32; 4] {
     let (t2, t3) = (t * t, t * t * t);
     [
@@ -1793,7 +1768,6 @@ pub fn warp_buffer(buffer: &mut Buffer, map: impl Fn(f32, f32) -> (f32, f32)) {
     }
 }
 
-/// 单位正方形→任意四边形的单应（Paul Heckbert 闭式：只解一个 2×2 ⇒ 天然数值稳定 ✓）。
 #[derive(Debug, Clone, Copy)]
 struct UnitSquareToQuad {
     a: f32,
@@ -1819,7 +1793,6 @@ impl UnitSquareToQuad {
     }
 }
 
-/// 单位正方形→四边形（Heckbert 闭式）。`None` = 退化（分母≈0；凸校验一般已挡掉 ✓）。
 fn unit_square_to_quad(q: [[f32; 2]; 4]) -> Option<UnitSquareToQuad> {
     let (p0, p1, p2, p3) = (q[0], q[1], q[2], q[3]);
     let (d1x, d1y) = (p1[0] - p2[0], p1[1] - p2[1]);
@@ -1894,7 +1867,6 @@ impl Default for LensParams {
     }
 }
 
-/// 归一化半径（中心为原点、半对角线为 1；专家口径 ✓）。
 fn lens_normalized(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32) {
     let (cx, cy) = (w / 2.0, h / 2.0);
     let rmax = (cx * cx + cy * cy).sqrt().max(1e-9);
@@ -1902,14 +1874,12 @@ fn lens_normalized(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32) {
     (nx, ny, nx * nx + ny * ny)
 }
 
-/// **径向畸变多项式**（Brown-Conrady/PTLens 族）：`r_src = r_dst·(1+k1·r²+k2·r⁴)`，
 fn radial_distort(nx: f32, ny: f32, k1: f32, k2: f32) -> (f32, f32) {
     let r2 = nx * nx + ny * ny;
     let f = 1.0 + k1 * r2 + k2 * r2 * r2;
     (nx * f, ny * f)
 }
 
-/// **几何逆映射的坐标链**（`merged_geo_warp` 的逐像素计算与
 fn geo_source_for(
     hom: Option<&UnitSquareToQuad>,
     lens: &LensParams,
@@ -1937,7 +1907,6 @@ fn geo_source_for(
     (gx, gy, r2)
 }
 
-/// **自动裁剪的缩放系数**（MVP 启发式，只放大不缩小；恒等情形恰为 1 ✓）。
 fn geo_auto_crop_scale(quad: Option<[[f32; 2]; 4]>, lens: &LensParams, frame: (f32, f32)) -> f32 {
     let (wf, hf) = frame;
     let mut scale = 1.0f32;
@@ -1960,7 +1929,6 @@ fn geo_auto_crop_scale(quad: Option<[[f32; 2]; 4]>, lens: &LensParams, frame: (f
     scale
 }
 
-/// **透视+镜头合并逆映射**（专家链路，一次采样 ✓）：
 fn merged_geo_warp(
     buffer: &mut Buffer,
     hom: Option<UnitSquareToQuad>,
@@ -2079,7 +2047,6 @@ pub fn perspective_warp(
     true
 }
 
-/// **几何调整的位移上界**（像素）：输出像素与其源像素在 x/y 上的最大距离。
 fn geo_displacement_bound(
     hom: Option<&UnitSquareToQuad>,
     lens: &LensParams,
@@ -2114,7 +2081,6 @@ fn geo_displacement_bound(
     (bound + cell + 1.0).ceil() as u32
 }
 
-/// **标量方框模糊**（单通道 `Vec<f32>` 版；与 `box_blur` 同一边界语义：clamp 复制 ✓）。
 fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     if radius == 0 || w == 0 || h == 0 {
         return;
@@ -2157,7 +2123,6 @@ fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     }
 }
 
-/// 自引导滤波（guided filter，p=I）：`q = mean(a)·I + mean(b)`，
 fn guided_filter_self(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32) {
     let n = (w * h) as usize;
     let mut mean_i = y.to_vec();
@@ -2241,7 +2206,6 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     }
 }
 
-/// **大气光估计（调整层内版）**：暗通道最亮的 0.1% 像素的平均直通色
 fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
     const BINS: usize = 512;
     let mut hist = [0u64; BINS];
@@ -2318,7 +2282,6 @@ pub fn dehaze_adjustment(buffer: &mut Buffer, amount: f32) {
     }
 }
 
-/// **引导滤波细节调整（clarity / texture 共用底座）**。
 fn guided_detail_adjust(
     buffer: &mut Buffer,
     amount: f32,
@@ -2403,12 +2366,10 @@ pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
     }
 }
 
-/// 方框模糊半径的夹取 ✓（抽成函数只为让判据能**直接证明上限** ✓ ——
 fn clamp_blur_radius(radius: u32) -> u32 {
     radius.min(MAX_BLUR_RADIUS)
 }
 
-/// 方框模糊趟数的夹取 ✓（`0` 与原来的 `passes.max(1)` 同义 ✓）。
 fn clamp_blur_passes(passes: u32) -> u32 {
     passes.clamp(1, MAX_BLUR_PASSES)
 }
@@ -2495,7 +2456,6 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
     out
 }
 
-/// 水平方向方框模糊（**滑动窗口**，O(1)/像素）。
 fn blur_horizontal_band(pixels: &mut [f32], width: usize, radius: u32) {
     let row_len = width * 4;
     let rows = pixels.len() / row_len;
@@ -2598,7 +2558,6 @@ fn blur_horizontal(buffer: &mut Buffer, radius: u32) {
     blur_horizontal_band(buffer.pixels_mut(), width, radius);
 }
 
-/// 垂直方向方框模糊（AVX2 行主序滑动窗口，复用整幅快照缓冲）。
 fn blur_vertical_with_scratch(buffer: &mut Buffer, radius: u32, snapshot: &mut Vec<f32>) {
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
@@ -2632,7 +2591,6 @@ fn blur_vertical_with_scratch(buffer: &mut Buffer, radius: u32, snapshot: &mut V
     }
 }
 
-/// 水平卷积的串行实现（原实现原样保留；wasm 与小图回退都走它）。
 fn convolve_horizontal_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     let width = buffer.width() as usize;
     if width == 0 || buffer.height() == 0 {
@@ -2641,7 +2599,6 @@ fn convolve_horizontal_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) 
     convolve_horizontal_band(buffer.pixels_mut(), width, kernel, radius);
 }
 
-/// 水平卷积的行带实现：利用对称核与 L1 分块 AVX2 乘加。
 fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], radius: i32) {
     const STRIP: usize = 1024;
     let row_len = width * 4;
@@ -2698,7 +2655,6 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
     }
 }
 
-/// 水平高斯卷积：大图上按行带并行（`crate::rows` 的切法与上限），小图/单核/wasm 走串行。
 fn convolve_horizontal(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
@@ -2738,7 +2694,6 @@ fn convolve_horizontal(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     }
 }
 
-/// 垂直卷积的串行实现（原实现原样保留；wasm 与小图回退都走它）。
 fn convolve_vertical_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
@@ -2749,7 +2704,6 @@ fn convolve_vertical_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     convolve_vertical_band(buffer.pixels_mut(), &snapshot, width, height, 0, kernel, radius);
 }
 
-/// 垂直卷积的行带实现：L1 分块 + 对称核双行 AVX2 乘加，避免整行反复驱逐缓存。
 fn convolve_vertical_band(
     out_pixels: &mut [f32],
     snapshot: &[f32],
@@ -2792,7 +2746,6 @@ fn convolve_vertical_band(
     }
 }
 
-/// 垂直高斯卷积：大图上按行带并行（先整幅输入快照一次，再按行带并行写），小图/单核/wasm 走串行。
 fn convolve_vertical(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
@@ -2836,7 +2789,6 @@ fn convolve_vertical(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     }
 }
 
-/// 对缓冲区中每个非全透明像素执行直通颜色变换（变换后重新预乘）。
 #[inline]
 fn for_each_straight_color(buffer: &mut Buffer, mut transform: impl FnMut(&mut [f32; 3])) {
     for p in buffer.pixels_mut().chunks_exact_mut(4) {
@@ -2910,7 +2862,6 @@ pub const FILTER_NAMES: [&str; 15] = [
     "relief",
 ];
 
-/// **守卫：`from_name` 认识的每个名字都必须在 `FILTER_NAMES` 里** ✓
 #[cfg(test)]
 mod name_whitelist_tests {
     use super::*;
@@ -2954,7 +2905,6 @@ mod name_whitelist_tests {
     }
 }
 
-/// 解析 `[r,g,b]` 形式的三元组，缺省为零（不改变该档）。
 fn triple(value: Option<&Value>) -> [f32; 3] {
     let Some(array) = value.and_then(Value::as_array) else {
         return [0.0, 0.0, 0.0];
@@ -2966,7 +2916,6 @@ fn triple(value: Option<&Value>) -> [f32; 3] {
     out
 }
 
-/// 解析定长数值数组（长度不符或含非数字 ⇒ `None`，由调用方决定默认值）。
 fn fixed_floats(value: Option<&Value>, len: usize) -> Option<Vec<f32>> {
     let array = value?.as_array()?;
     if array.len() != len {
@@ -2978,7 +2927,6 @@ fn fixed_floats(value: Option<&Value>, len: usize) -> Option<Vec<f32>> {
         .collect()
 }
 
-/// 黑白 8 档权重（D2-2b）：`ranges` 对象每档一个乘子，域 [0, 2]、缺省 1.0；
 fn bw_ranges(params: &Value) -> Option<[f32; 8]> {
     let ranges_obj = params.get("ranges")?.as_object()?;
     let mut ranges = [1.0f32; 8];
@@ -2990,7 +2938,6 @@ fn bw_ranges(params: &Value) -> Option<[f32; 8]> {
     Some(ranges)
 }
 
-/// 黑白转换的权重：缺省 Rec709（与内核多处 `LUMA` 同一组数 ✓）。
 fn bw_weights(params: &Value) -> [f32; 3] {
     match fixed_floats(params.get("weights"), 3) {
         Some(values) => [values[0], values[1], values[2]],
@@ -2998,7 +2945,6 @@ fn bw_weights(params: &Value) -> [f32; 3] {
     }
 }
 
-/// 混合器的 3×3 矩阵：缺省单位阵。
 fn mixer_matrix(params: &Value) -> [[f32; 3]; 3] {
     let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let Some(rows) = params.get("matrix").and_then(Value::as_array) else {
@@ -3013,7 +2959,6 @@ fn mixer_matrix(params: &Value) -> [[f32; 3]; 3] {
     matrix
 }
 
-/// sRGB 编码（符号保持）：线性负值保持为负（越界矩阵元不取 NaN）。
 fn srgb_encode_signed(value: f64) -> f64 {
     if value < 0.0 {
         -srgb_encode_signed(-value)
@@ -3024,7 +2969,6 @@ fn srgb_encode_signed(value: f64) -> f64 {
     }
 }
 
-/// 解 3×3 线性方程（列向量形式）：M·x = rhs，M 的列由 `cols` 给出。
 fn solve_3x3_cols(cols: &[[f64; 3]; 3], rhs: [f64; 3]) -> Option<[f64; 3]> {
     let det_of = |m: &[[f64; 3]; 3]| {
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
@@ -3135,7 +3079,6 @@ pub fn calibrate_primaries_matrix(params: &Value) -> [[f32; 3]; 3] {
     matrix
 }
 
-/// 渐变映射的色带：`[[pos, [r,g,b]], ...]`，按 pos 升序排好（调用方不必预先排序）。
 fn gradient_stops(params: &Value) -> Vec<(f32, [f32; 3])> {
     let Some(array) = params.get("stops").and_then(Value::as_array) else {
         return Vec::new();
@@ -3153,7 +3096,6 @@ fn gradient_stops(params: &Value) -> Vec<(f32, [f32; 3])> {
     stops
 }
 
-/// 可选颜色的 9 档偏移：缺省全零（恒等）。
 fn selective_ranges(params: &Value) -> [[f32; 4]; 9] {
     let mut ranges = [[0.0f32; 4]; 9];
     let Some(adjust) = params.get("adjust") else {
@@ -3167,7 +3109,6 @@ fn selective_ranges(params: &Value) -> [[f32; 4]; 9] {
     ranges
 }
 
-/// 解析曲线控制点（`[[x,y], ...]`，0..1 归一化）；非法输入退回恒等曲线。
 fn curve_points(params: &Value) -> Vec<(f32, f32)> {
     let Some(values) = params.get("points").and_then(Value::as_array) else {
         return vec![(0.0, 0.0), (1.0, 1.0)];
@@ -3190,7 +3131,6 @@ fn curve_points(params: &Value) -> Vec<(f32, f32)> {
     points
 }
 
-/// 解析透视四边形参数（4 个 `[x, y]`；失败返回 None ⇒ 工具层先校验，这里再拒 ✓）。
 fn quad_param(params: &Value) -> Option<[[f32; 2]; 4]> {
     let quad = params.get("quad")?.as_array()?;
     if quad.len() != 4 {
@@ -3757,15 +3697,12 @@ pub fn display_byte_to_linear(byte: u8) -> f32 {
     srgb_to_linear(byte as f32 / 255.0)
 }
 
-/// **∴ 滤镜走 GPU 的**最小像素数（**保守档 ✓）✗**（**第 700 轮 ✓；目标：滤镜 GPU 化 ✓）★
 #[cfg(feature = "gpu")]
 const GPU_BLUR_MIN_PIXELS: usize = 2_000_000;
 
-/// **∴ 独显档：实测过的**最小仍赢**尺寸 ✗**（**第 246 轮 ✓）★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 const GPU_BLUR_MIN_PIXELS_DISCRETE: usize = 307_200;
 
-/// **★ 模糊的规模门槛：**按适配器等级分档**✗ ★**（**第 246 轮 ✓；用户裁定 ✓）
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[must_use]
 fn gpu_blur_min_pixels(class: yanshi_gpu::DeviceClass) -> usize {
@@ -3815,11 +3752,9 @@ mod blur_threshold_tests {
     }
 }
 
-/// **∴ GPU 单帧的**时间预算**（**毫秒 ✓）✗**（**第 706 轮 ✓）★
 #[cfg(feature = "gpu")]
 const GPU_BLUR_BUDGET_MS: u128 = 150;
 
-/// **∴ 读预算 ✗**（**`YANSHI_GPU_BLUR_BUDGET_MS` 可覆盖 ⇒ **∴ 供判据 ✓）★
 #[cfg(feature = "gpu")]
 #[must_use]
 fn gpu_blur_budget_ms() -> u128 {
@@ -3829,15 +3764,12 @@ fn gpu_blur_budget_ms() -> u128 {
         .unwrap_or(GPU_BLUR_BUDGET_MS)
 }
 
-/// **∴ 降级期的长度（**帧数 ✓）✗**（**第 706 轮 ✓）
 #[cfg(feature = "gpu")]
 const GPU_BLUR_COOLDOWN_FRAMES: u32 = 60;
 
-/// **∴ 降级剩余帧数 ✗**（**0 ⇒ 正常 ✓）★
 #[cfg(feature = "gpu")]
 static GPU_BLUR_COOLDOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// **∴ 因超预算而降级的次数 ✗**（**判据与诊断用 ✓）★
 #[cfg(feature = "gpu")]
 static GPU_BLUR_DEGRADES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -3862,7 +3794,6 @@ pub fn blur_degraded() -> bool {
     GPU_BLUR_COOLDOWN.load(std::sync::atomic::Ordering::Relaxed) > 0
 }
 
-/// **∴ 尝试用 GPU 做高斯模糊 ✗**（**失败 ⇒ `None` ⇒ 调用方回退 CPU ✓）★**（**第 700 轮 ✓）
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 fn try_gpu_gaussian_blur(buffer: &Buffer, sigma: f32) -> Option<Vec<f32>> {
     let remaining = GPU_BLUR_COOLDOWN.load(std::sync::atomic::Ordering::Relaxed);
@@ -3911,7 +3842,6 @@ fn try_gpu_gaussian_blur(buffer: &Buffer, sigma: f32) -> Option<Vec<f32>> {
     Some(out)
 }
 
-/// **∴ 抽检哨兵**失败**的次数 ✗**（**第 701 轮 ✓）★
 static BLUR_SENTINEL_FAILURES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -3926,7 +3856,6 @@ pub fn reset_blur_sentinel_failures() {
     BLUR_SENTINEL_FAILURES.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// **∴ 与 `gaussian_blur` **同一份**核 ✗**（**∴ 公式 ＋ 归一化顺序逐字相同 ✓）★
 #[cfg(any(feature = "gpu", test))]
 #[must_use]
 fn gaussian_kernel(sigma: f32) -> Option<Vec<f32>> {
@@ -3947,7 +3876,6 @@ fn gaussian_kernel(sigma: f32) -> Option<Vec<f32>> {
     Some(kernel)
 }
 
-/// **∴ 单点 CPU 重算 ✗**（**∴ 抽检哨兵用 ⇒ **O(r²) 而不是 O(全帧 ✓）★
 #[cfg(feature = "gpu")]
 #[must_use]
 fn gaussian_pixel_at(
@@ -5492,7 +5420,6 @@ mod tests {
     }
 }
 
-/// **★ P2 #15 厚涂浮雕的决定性判据（数据层）★**（第 254 轮）
 #[cfg(test)]
 mod relief_tests {
     use super::relief;
@@ -5668,7 +5595,6 @@ mod relief_ambient_tests {
     }
 }
 
-/// C 期（项 12）`height_source` 判据：缺省保兼容、亮度模式在全不透明层上
 #[cfg(test)]
 mod relief_height_source_tests {
     use super::{apply_filter, relief, HeightSource};
@@ -7320,7 +7246,6 @@ mod coloradj_tests {
     }
 }
 
-/// **照片修图三模块测试**（warp 底座／Heckbert 单应／凸校验／镜头畸变／降噪）。
 #[cfg(test)]
 mod photoretouch_tests {
     use super::*;
@@ -7661,7 +7586,6 @@ mod photoretouch_tests {
     }
 }
 
-/// **Presence 三件套测试（包 D）**：恒等式 / 名字四处一致 / 单调性（数值关系断言 ✓）。
 #[cfg(test)]
 mod presence_tests {
     use super::*;
@@ -8048,7 +7972,6 @@ mod presence_tests {
     }
 }
 
-/// **第 1440 轮审计锁**：两条「申报≠实现」与「不变量被破」的防回归 ✓。
 #[cfg(test)]
 mod audit_lock_tests_1440 {
     use super::{denoise, FilterKind};

@@ -1,4 +1,3 @@
-//! 选区管线认 `path` 形状（曲线线第三包）。
 
 mod common;
 use common::{registry, workspace};
@@ -24,7 +23,6 @@ fn pixel(img: &[u8], x: usize, y: usize) -> &[u8] {
     &img[index..index + 4]
 }
 
-/// 圆弧近似的圆子路径（4 段三次 Bézier）：圆心 (cx, cy)、半径 r。
 fn circle_subpath(cx: f64, cy: f64, r: f64) -> serde_json::Value {
     const KAPPA: f64 = 0.552_284_749_830_79;
     let d = r * KAPPA;
@@ -39,7 +37,6 @@ fn circle_subpath(cx: f64, cy: f64, r: f64) -> serde_json::Value {
     })
 }
 
-/// 建文档 + 图层 + 底色，返回底色渲染（后续比较的基准）。
 fn setup(workspace: &mut Workspace) -> Vec<u8> {
     workspace
         .create_document(
@@ -334,7 +331,6 @@ fn transform_selection_moves_and_rotates_path_exactly() {
     assert_eq!(back["fill_rule"], json!("nonzero"), "fill_rule 应保持");
 }
 
-/// 与 `circle_subpath(64, 64, 30)` 等价的 d 字符串（同一 kappa 常数、同一批
 fn circle_d_64_30() -> String {
     const KAPPA: f64 = 0.552_284_749_830_79;
     let (cx, cy, r) = (64.0_f64, 64.0_f64, 30.0_f64);
@@ -376,7 +372,6 @@ fn call_tool(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> 
     registry.call(&mut ctx, tool, &args)
 }
 
-/// 一条横贯线在选区约束下的改动像素掩码（与基准逐像素比）。
 fn changed_mask(workspace: &mut Workspace, baseline: &[u8], line_id: &str) -> Vec<bool> {
     let drawn = draw_line(
         workspace,

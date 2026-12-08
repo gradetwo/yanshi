@@ -1,4 +1,3 @@
-//! **超过画布上限必须在建文档时就被拒**（第 772 轮）
 mod common;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 

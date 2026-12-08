@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// **`analyze_region`**（AI 画家需求 P2-10 ✓）：**纯读** ✓ —— 取像素走**既有的**
 pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let region = parse_bbox(require_object(args, "region")?)?;
     let (width, height, pixels) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
@@ -140,7 +139,6 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     }))
 }
 
-/// **`get_histogram`**（包 B，2026-10-21）：**纯读** —— 返回数值直方图，不回图。
 pub(super) fn read_get_histogram(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = optional_str(args, "layer_id");
     let region = match args.get("region") {
@@ -620,7 +618,6 @@ pub(super) fn read_get_checkpoints(ctx: &mut ToolContext<'_>) -> Result<Value> {
     Ok(json!({"checkpoints": checkpoints, "count": checkpoints.len()}))
 }
 
-/// **`stroke_heatmap`**（反馈 5.6）：**纯读** —— 把一块区域划成网格，每格给
 pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let region = parse_bbox(require_object(args, "region")?)?;
     if !region.x.is_finite()

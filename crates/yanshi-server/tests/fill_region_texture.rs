@@ -1,4 +1,3 @@
-//! **纹理填充**（`fill_region(texture=…)`）—— 外部第 71 次报告要的那个能力。
 
 mod common;
 use common::{registry};
@@ -11,7 +10,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 8_000)
 }
 
-/// 8×8 原始 RGBA：**左半红、右半蓝**（`image/x-yanshi-raw` ⇒ 与 `raster_patch` 同一条解码路 ✓）。
 fn source_bytes() -> Vec<u8> {
     let mut bytes = Vec::with_capacity(8 * 8 * 4);
     for _y in 0..8 {
@@ -46,7 +44,6 @@ fn first_layer(ctx: &mut ToolContext<'_>) -> String {
         .to_string()
 }
 
-/// 调用一个**必须失败**的工具，返回错误文案（**文案要说清原因** ✓ 不是"出错了" ✗）。
 fn expect_error(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> String {
     let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         registry().call(ctx, name, args)
@@ -466,7 +463,6 @@ fn a_path_shaped_texture_fill_only_covers_the_path_not_its_bbox() {
     );
 }
 
-/// 在目标矩形里横向取 `count` 个像素（步长 1，y 固定）。
 fn row_alpha_and_colour(ctx: &mut ToolContext<'_>, x0: i32, y: i32, count: i32) -> Vec<[u64; 4]> {
     let points: Vec<[i32; 2]> = (0..count).map(|i| [x0 + i, y]).collect();
     let samples = registry()
@@ -489,7 +485,6 @@ fn row_alpha_and_colour(ctx: &mut ToolContext<'_>, x0: i32, y: i32, count: i32) 
         .collect()
 }
 
-/// 与 `x + period` 那一列**完全相同**的对数（`jitter=0` 时应当满格 ✓）。
 fn repeated_pairs(row: &[[u64; 4]], period: usize) -> (usize, usize) {
     let mut same = 0usize;
     let mut total = 0usize;
@@ -1654,7 +1649,6 @@ fn a_brightness_ramp_makes_the_synthesis_follow_it() {
     );
 }
 
-/// **第 1440 轮审计**：`at_start`/`at_end` **给了但不是数**（"auto"）曾被提交层
 #[test]
 fn a_non_numeric_brightness_ramp_bound_is_refused_at_commit() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

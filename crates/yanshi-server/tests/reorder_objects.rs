@@ -1,4 +1,3 @@
-//! Y-08 期 4：`reorder_objects` 工具层 + 渲染层验收（R9–R12）。
 
 mod common;
 use common::{registry, workspace};
@@ -18,7 +17,6 @@ fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value 
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 建 doc（黑底）+ 图层 L + 整幅填充 [160,150,140]。
 fn doc_with_fill(workspace: &mut Workspace, doc: &str) {
     workspace
         .create_document(
@@ -59,7 +57,6 @@ fn add_adjustment(
     )
 }
 
-/// L 图层内对象 id（自底向上）+ 填充对象 id。
 fn layer_object_ids(workspace: &mut Workspace, doc: &str) -> Vec<String> {
     workspace
         .document(doc)
@@ -86,7 +83,6 @@ fn head_seq(workspace: &mut Workspace, doc: &str) -> u64 {
         .head_seq
 }
 
-/// R9（硬判据）：两条调整交换顺序前后渲染像素不同；重排后渲染等于
 #[test]
 fn reorder_adjustments_changes_pixels() {
     let mut ws_a = workspace();
@@ -143,7 +139,6 @@ fn reorder_adjustments_changes_pixels() {
     );
 }
 
-/// R8（工具层）：重排后新建对象 ⇒ 缺省 z_index = max+1，落在栈顶。
 #[test]
 fn reorder_objects_new_object_lands_on_top() {
     let mut ws = workspace();
@@ -192,7 +187,6 @@ fn reorder_objects_new_object_lands_on_top() {
     assert_eq!(z_new, 3, "新对象缺省 z 应为 max+1（重排后 max=2）");
 }
 
-/// R10：重排的脏集是整文档；重排后渲染真的更新（不许"排了但画面不动"）。
 #[test]
 fn reorder_objects_dirties_whole_document() {
     let mut ws = workspace();
@@ -249,7 +243,6 @@ fn reorder_objects_dirties_whole_document() {
     );
 }
 
-/// R11：工具层传缺失一员的 order ⇒ 友好报错（期望 N 个、实际 M 个 +
 #[test]
 fn reorder_objects_tool_rejects_partial_order() {
     let mut ws = workspace();
@@ -298,7 +291,6 @@ fn reorder_objects_tool_rejects_partial_order() {
     );
 }
 
-/// R12：空图层调工具 ⇒ 拒绝，不产生空原子。
 #[test]
 fn reorder_objects_tool_rejects_empty_layer() {
     let mut ws = workspace();

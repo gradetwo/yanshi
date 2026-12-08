@@ -1,4 +1,3 @@
-//! 第二包判据（yanshi-raw 侧）：方向变换、EXIF 元数据解析、入库探针、
 
 use serde_json::json;
 use yanshi_raw::decode::{probe_raw, raw_meta};
@@ -6,7 +5,6 @@ use yanshi_raw::develop::apply_orientation_rgb;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng, SyntheticExif};
 use yanshi_raw::{decode_bytes, plan_import, DevelopOptions, RecordContext, WbMode};
 
-/// 带完整 EXIF 的夹具（6×4，马赛克为常量场 1024）。
 fn exif_fixture(orientation: u16) -> Vec<u8> {
     let mut spec = SyntheticDng {
         width: 6,
@@ -167,7 +165,6 @@ fn plan_import_d5_branches() {
     );
 }
 
-/// Y-05（C1 阶段 1.5）：wb=auto 不再等同 as_shot——自动估计由导入期
 #[test]
 fn plan_import_wb_auto_no_longer_warns_it_equals_as_shot() {
     let decoded = decode_bytes(&exif_fixture(1)).unwrap();

@@ -12,7 +12,6 @@ pub const DISTANCE_DRAIN: f32 = 0.01;
 /// 墨量耗尽后的不透明度乘数下限，保证乘数恒 `> 0`、永不为负或 `NaN`。
 pub const MIN_MULTIPLIER: f32 = 0.05;
 
-/// 把标量清洗为合法的 `0..1`：`NaN` → `0`，`±∞` 与越界值 clamp 到边界。
 fn clamp_unit(value: f32) -> f32 {
     if value.is_nan() {
         0.0
@@ -21,7 +20,6 @@ fn clamp_unit(value: f32) -> f32 {
     }
 }
 
-/// 把直通线性颜色逐分量清洗到 `0..1`（含 alpha），保证输出不含 `NaN`。
 fn clamp_color(color: LinearRgba) -> LinearRgba {
     [
         clamp_unit(color[0]),

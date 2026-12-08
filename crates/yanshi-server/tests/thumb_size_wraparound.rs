@@ -1,4 +1,3 @@
-//! **`thumb_size` 超过 `u32` 必须报错，不许回绕成 0**（第 738 轮；外部审计 S-12）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;

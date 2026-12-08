@@ -1,4 +1,3 @@
-//! **★ 分块提交：整幅 ＝ 分块（逐位相同），且每块不超过单绑定上限 ✗ ★**（第 287 轮 ✓）。
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};

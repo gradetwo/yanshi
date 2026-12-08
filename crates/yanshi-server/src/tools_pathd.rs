@@ -2,7 +2,6 @@
 
 use serde_json::{json, Value};
 
-/// 解析 SVG path `d` 字符串 → subpaths JSON 数组
 pub(crate) fn parse_svg_d(d: &str) -> Result<Value, String> {
     let mut parser = DParser {
         chars: d.chars().collect(),
@@ -11,7 +10,6 @@ pub(crate) fn parse_svg_d(d: &str) -> Result<Value, String> {
     parser.run()
 }
 
-/// 一条正在拼的子路径（JSON 形态，与结构化输入同构）。
 struct SubBuilder {
     start: (f64, f64),
     segments: Vec<Value>,
@@ -320,7 +318,6 @@ impl DParser {
     }
 }
 
-/// 把一段推进当前子路径（没有打开的子路径 ⇒ 内部错误路径，带位置报错）。
 fn push_segment(
     open: &mut Option<SubBuilder>,
     segment: Value,

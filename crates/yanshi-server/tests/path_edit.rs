@@ -1,4 +1,3 @@
-//! `path_edit`（设计 792 行）——**本片只做三个算子** ✓，其余**显式拒绝** ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -12,7 +11,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 左右两半的墨量 ✓（用来量"深浅两端是否互换" ✓）。
 fn ink_halves(workspace: &mut Workspace) -> (usize, usize) {
     let (_, _, pixels) = workspace
         .render_region_raw("doc_path", Bbox::new(0.0, 0.0, 128.0, 40.0))
@@ -50,7 +48,6 @@ fn draw_long_stroke(workspace: &mut Workspace, registry: &ToolRegistry) {
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
 }
 
-/// **`reverse` 必须真的改变渲染** ✓（用户看得见的效果 ✓），而且**深浅两端互换** ✓。
 #[test]
 fn reversing_a_stroke_swaps_which_end_is_heavier() {
     let mut workspace = workspace();
@@ -94,7 +91,6 @@ fn reversing_a_stroke_swaps_which_end_is_heavier() {
     );
 }
 
-/// **`close` 把首点接到末尾，并且幂等** ✓ —— 第二次调用不该再追加一个点 ✓。
 #[test]
 fn closing_a_stroke_is_idempotent() {
     let mut workspace = workspace();
@@ -158,7 +154,6 @@ fn closing_a_stroke_is_idempotent() {
     assert_eq!(points_of(&mut workspace).len(), after.len(), "点数不该再变");
 }
 
-/// **`join` 接上第二条并把它 tombstone** ✓，两步同属**一个变更集** ✓。
 #[test]
 fn joining_two_strokes_concatenates_and_retires_the_second() {
     let mut workspace = workspace();
@@ -247,7 +242,6 @@ fn joining_two_strokes_concatenates_and_retires_the_second() {
     );
 }
 
-/// **需要「路径对象」模型的算子必须显式拒绝** ✓ —— 静默接受一个不生效的姿势比不支持更糟 ✗。
 #[test]
 fn operations_that_need_an_unspecified_path_model_are_refused() {
     let mut workspace = workspace();
@@ -317,7 +311,6 @@ fn operations_that_need_an_unspecified_path_model_are_refused() {
     }
 }
 
-/// **`convert_to_path` 作为算子时，与独立工具同一条路** ✓（用户会把笔迹当"路径"转 ✓）。
 #[test]
 fn the_convert_to_path_operator_delegates_to_the_tool() {
     let mut workspace = workspace();

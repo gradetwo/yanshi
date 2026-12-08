@@ -1,4 +1,3 @@
-//! Phase 4b 验收：**标注 → AI 解析 → AI 建议 → 人类接受 → 应用 → 状态更新**。
 
 mod common;
 use common::{registry, workspace};
@@ -139,7 +138,6 @@ fn annotation_to_ai_suggestion_to_acceptance() {
     );
 }
 
-/// 拒绝分支：`reject_suggestion` 必须记录原因，并把关联标注置为 `rejected`
 #[test]
 fn rejecting_a_suggestion_marks_the_annotation_rejected() {
     let mut workspace = workspace();
@@ -218,7 +216,6 @@ fn rejecting_a_suggestion_marks_the_annotation_rejected() {
     );
 }
 
-/// 状态里存活对象数（用于判断 patch 是否真的产生了效果）。
 fn objects(workspace: &mut Workspace) -> usize {
     let document = workspace.document_mut("doc_ann").expect("文档应存在");
     document.state().alive_objects().len()

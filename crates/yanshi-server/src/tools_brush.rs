@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// **真实传感器输入**（`brush_stroke` 的 `sensors` 参数）✓。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct BrushSensors {
     /// 笔尖倾斜 X 分量（-1..1，与引擎 `stroke_to` 的 xtilt 同口径）。
@@ -15,7 +14,6 @@ pub(super) struct BrushSensors {
     pub viewzoom: f32,
 }
 
-/// 从 `sensors` 参数对象解析并校验（越界**报错**，不静默夹紧 —— 与 pressure 同纪律）。
 pub(super) fn brush_sensors_from_value(value: &Value) -> Result<BrushSensors> {
     let Some(obj) = value.as_object() else {
         return Err(crate::tools::err_detail!(InvalidArgument, "sensors 必须是对象 {xtilt, ytilt, twist_deg, viewzoom}（都可省略）".to_string()));
@@ -42,7 +40,6 @@ pub(super) fn brush_sensors_from_value(value: &Value) -> Result<BrushSensors> {
     })
 }
 
-/// **`color` 里带了会被忽略的 alpha 吗（B4）**：对象式含 `a` 键，或数组 4 元。
 fn color_has_alpha(value: &Value) -> bool {
     if let Some(object) = value.as_object() {
         return object.contains_key("a");
@@ -50,7 +47,6 @@ fn color_has_alpha(value: &Value) -> bool {
     value.as_array().is_some_and(|items| items.len() == 4)
 }
 
-/// **`color.a` 折成的透明度系数** ✓（P-19：把 `a` 乘进有效 opacity ✓）。
 fn color_alpha_factor(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -82,7 +78,6 @@ fn color_alpha_factor(
     }
 }
 
-/// **画一段并提交** ✓（反馈期 4：涂抹预算闸自动拆分的落点 ✓）。
 #[allow(clippy::too_many_arguments)]
 fn paint_and_commit_brush_segment(
     ctx: &mut ToolContext<'_>,
@@ -650,7 +645,6 @@ fn paint_and_commit_brush_segment(
     })
 }
 
-/// **一段落笔 + 提交的产物** ✓（`write_brush_stroke` 的回执尾段据此组装；拆分时按段聚合）。
 struct BrushSegmentPainted {
     /// `write_import_image` 的回执（含该段提交的 `atom_id`／`seq`／`dirty_bbox`／`preview`）。
     value: Value,
@@ -683,7 +677,6 @@ struct BrushSegmentPainted {
     region_h: usize,
 }
 
-/// **拆分决策** ✓（反馈期 4）：返回 `Some` 当且仅当同时满足——
 struct SmudgeSplitDecision {
     /// 沿用的调用方 `group_id`，或服务端生成的 `split_<ulid>`。
     group_id: String,
@@ -1498,35 +1491,26 @@ impl PrimShape {
     }
 }
 
-/// **涂抹笔触的成本预算** ✓（P-4）：`smudge > 0` 且拖曳长度 > 0 的笔，印章成本 ≈
 pub(super) const SMUDGE_BUDGET_MS: f64 = 30_000.0;
-/// 标定（2026-10-28，修后，yanshi-4）：watercolor-02 size 100/200/300 给
 pub(super) const SMUDGE_COST_PER_PX3_MS: f64 = 3.5e-4;
 
-/// 涂抹印章的预测耗时（毫秒）：路径长（px）× 半径²（px²）× k。
 pub(super) fn smudge_stroke_cost_ms(path_len_px: f64, radius_px: f64) -> f64 {
     path_len_px * radius_px * radius_px * SMUDGE_COST_PER_PX3_MS
 }
 
-/// **拆分安全系数** ✓（反馈期 4）：段长上限 = 预算 ÷ (r² × k) × 本系数。
 pub(super) const SMUDGE_SPLIT_SAFETY: f64 = 0.9;
-/// **拆分段数上限** ✓（反馈期 4）：段数超过它 ⇒ 拆分无意义，保留原 Err 路径。
 pub(super) const SMUDGE_SPLIT_MAX_SEGMENTS: usize = 64;
-/// **拆分段长下限** ✓（反馈期 4）：段长上限低于它 ⇒ 段比一枚 dab 间距还短，
 pub(super) const SMUDGE_SPLIT_MIN_SEGMENT_PX: f64 = 100.0;
 
-/// **拆分计划** ✓（反馈期 4）：超预算长笔按预算切成的段数。
 pub(super) struct SmudgeSplitPlan {
     /// 段数（≥ 2）。
     pub segments: usize,
 }
 
-/// **拆分段长上限** ✓：预算 ÷ (r² × k) × 安全系数（毫秒与 k 的单位约掉，得 px）。
 pub(super) fn smudge_split_segment_limit_px(radius_px: f64) -> f64 {
     SMUDGE_BUDGET_MS / (radius_px * radius_px * SMUDGE_COST_PER_PX3_MS) * SMUDGE_SPLIT_SAFETY
 }
 
-/// **拆分计划** ✓（反馈期 4；纯函数，可单测）：
 pub(super) fn smudge_split_plan(path_len_px: f64, radius_px: f64) -> Option<SmudgeSplitPlan> {
     if path_len_px <= 0.0 || radius_px <= 0.0 {
         return None;
@@ -1545,7 +1529,6 @@ pub(super) fn smudge_split_plan(path_len_px: f64, radius_px: f64) -> Option<Smud
     Some(SmudgeSplitPlan { segments })
 }
 
-/// **涂抹可达量** ✓（反馈期 4；与期 2 同口径）：
 pub(super) fn smudge_reach_px(brush: &hokusai::Brush) -> Option<f64> {
     let smudge_amount = brush.get(hokusai::BrushSetting::Smudge).base_value;
     if smudge_amount <= 0.0 {
@@ -1560,7 +1543,6 @@ pub(super) fn smudge_reach_px(brush: &hokusai::Brush) -> Option<f64> {
     Some(drag_length + radius_px + 2.0)
 }
 
-/// **按累计弧长均分点列** ✓（反馈期 4；纯函数，可单测）：
 pub(super) fn split_points_by_arclength(
     points: &[(f64, f64, f64)],
     segments: usize,
@@ -1614,7 +1596,6 @@ pub(super) fn split_points_by_arclength(
         .collect()
 }
 
-/// **点列时间按同一弧长切分** ✓（反馈期 4；与点列切分同接点、同插值）：
 pub(super) fn split_dtimes_by_arclength(
     points: &[(f64, f64, f64)],
     dtimes: &[f64],
@@ -1636,7 +1617,6 @@ pub(super) fn split_dtimes_by_arclength(
     )
 }
 
-/// **折线总长** ✓（与 `check_smudge_budget` 里的路径算法逐字一致）。
 pub(super) fn brush_points_path_len_px(points: &[(f64, f64, f64)]) -> f64 {
     points
         .windows(2)
@@ -1644,7 +1624,6 @@ pub(super) fn brush_points_path_len_px(points: &[(f64, f64, f64)]) -> f64 {
         .sum()
 }
 
-/// **每步涂抹量（D 期，项 14）**：`stamp_stroke_from` 每 2px 插值步调一次
 pub(super) fn smudge_step_amount(amount: f64, radius_px: f64, brush: &hokusai::Brush) -> f64 {
     if amount <= 0.0 || amount >= 1.0 || radius_px <= 0.0 {
         return amount.clamp(0.0, 1.0);
@@ -1667,7 +1646,6 @@ pub(super) fn smudge_step_amount(amount: f64, radius_px: f64, brush: &hokusai::B
     1.0 - (1.0 - amount).powf(2.0 / spacing_px)
 }
 
-/// 涂抹预算检查 ✓：只对「涂抹真的会跑」的笔生效（`smudge > 0` 且拖曳长度 > 0）。
 pub(super) fn check_smudge_budget(
     brush: &hokusai::Brush,
     points: &[(f64, f64, f64)],
@@ -2206,7 +2184,6 @@ pub(super) fn paint_brush(
     })
 }
 
-/// **笔触风格** ✓（AI 画家需求 P2-8）：**只改压感/位置，不碰渲染** ✓。
 pub(super) fn apply_brush_style(
     mut points: Vec<(f64, f64, f64)>,
     args: &Value,

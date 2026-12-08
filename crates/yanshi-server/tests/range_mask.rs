@@ -1,4 +1,3 @@
-//! D1 集成测试：范围遮罩（亮度/颜色）+ 渐变遮罩（线性/径向）——走真实工具注册表 + 落盘工作区。
 
 mod common;
 use common::temp_dir;
@@ -7,7 +6,6 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -36,7 +34,6 @@ fn head_seq(workspace: &Workspace, doc: &str) -> u64 {
     workspace.document(doc).unwrap().state().head_seq
 }
 
-/// 灰度水平斜坡：x=0 黑 → x=w-1 白（R=G=B），全不透明。
 fn gray_ramp(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height as usize {
@@ -52,7 +49,6 @@ fn gray_ramp(width: u32, height: u32) -> Vec<u8> {
     pixels
 }
 
-/// 平灰图：每像素同一灰度。
 fn flat_gray(width: u32, height: u32, v: u8) -> Vec<u8> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     for px in pixels.chunks_exact_mut(4) {
@@ -64,7 +60,6 @@ fn flat_gray(width: u32, height: u32, v: u8) -> Vec<u8> {
     pixels
 }
 
-/// 左红右绿：左半 (255,0,0)，右半 (0,255,0)，全不透明。
 fn red_green_halves(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height as usize {
@@ -121,7 +116,6 @@ fn setup_source(
     "src".to_owned()
 }
 
-/// 副本层（试点 LZ 范式）：把同一张源图再导一份到新图层（在源图上方），
 fn setup_duplicate_adjustment_layer(
     workspace: &mut Workspace,
     doc: &str,
@@ -165,7 +159,6 @@ fn attach_mask(workspace: &mut Workspace, doc: &str, layer: &str, mask: &str) {
     assert_eq!(attached["ok"], json!(true), "{attached}");
 }
 
-/// RGBA 渲染的矩形区平均 R 值（0..255；测试图均为灰度，三通道相等）。
 fn rect_mean(rgba: &[u8], width: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> f64 {
     let mut sum = 0u64;
     let mut n = 0u64;
@@ -179,7 +172,6 @@ fn rect_mean(rgba: &[u8], width: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> f64
     sum as f64 / n as f64
 }
 
-/// 亮度遮罩烘焙：灰度斜坡上暗部 0–0.5 段约一半像素被选中，且回执带有效参数。
 #[test]
 fn range_mask_luminance_bakes_dark_band() {
     let root = temp_dir("lum");
@@ -223,7 +215,6 @@ fn range_mask_luminance_bakes_dark_band() {
     );
 }
 
-/// 颜色遮罩烘焙：左红右绿图上 hue=0 选中左半；灰像素不参与色相选。
 #[test]
 fn range_mask_color_bakes_red_band() {
     let root = temp_dir("color");
@@ -254,7 +245,6 @@ fn range_mask_color_bakes_red_band() {
     );
 }
 
-/// 非法参数 ⇒ 拒绝 + 零原子落账（每种错各验一次，错误码与原因都要点名）。
 #[test]
 fn range_mask_rejects_bad_params_without_atoms() {
     let root = temp_dir("reject");
@@ -347,7 +337,6 @@ fn range_mask_rejects_bad_params_without_atoms() {
     assert_eq!(before, head_seq(&workspace, doc), "空层拒绝时零原子落账");
 }
 
-/// 亮度遮罩门控曝光：暗部提亮、亮部不动（挂接调整层的端到端）。
 #[test]
 fn range_mask_luminance_gates_exposure() {
     let root = temp_dir("gate_lum");
@@ -404,7 +393,6 @@ fn range_mask_luminance_gates_exposure() {
     );
 }
 
-/// 线性渐变遮罩门控曝光：上亮下不动，中部介于两者之间（渐变不是阶跃）。
 #[test]
 fn linear_gradient_mask_gates_exposure() {
     let root = temp_dir("gate_lin");
@@ -463,7 +451,6 @@ fn linear_gradient_mask_gates_exposure() {
     );
 }
 
-/// 径向渐变遮罩门控曝光：中心提亮、四角不动。
 #[test]
 fn radial_gradient_mask_gates_exposure() {
     let root = temp_dir("gate_rad");
@@ -527,7 +514,6 @@ fn radial_gradient_mask_gates_exposure() {
     );
 }
 
-/// `create_mask` 拒绝未知 kind 与坏的渐变参数，零原子落账。
 #[test]
 fn create_mask_rejects_unknown_kind_and_bad_gradients() {
     let root = temp_dir("reject_mask");

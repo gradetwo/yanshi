@@ -113,7 +113,6 @@ pub fn point_in_polygon(point: Point, polygon: &[Point]) -> bool {
     inside
 }
 
-/// 顶点链表的节点 ✓（G–H 的核心数据结构 ✓）。
 #[derive(Debug, Clone)]
 struct Node {
     point: Point,
@@ -130,7 +129,6 @@ struct Node {
 
 const EPS: f64 = 1e-9;
 
-/// 两个线段求交 ✓：返回 `(alpha, beta, point)` ✓；平行/共线返回 `None` ✓。
 fn segment_intersection(a1: Point, a2: Point, b1: Point, b2: Point) -> Option<(f64, f64, Point)> {
     let (ax, ay) = (a2.0 - a1.0, a2.1 - a1.1);
     let (bx, by) = (b2.0 - b1.0, b2.1 - b1.1);
@@ -144,7 +142,6 @@ fn segment_intersection(a1: Point, a2: Point, b1: Point, b2: Point) -> Option<(f
     Some((alpha, beta, (a1.0 + alpha * ax, a1.1 + alpha * ay)))
 }
 
-/// **"边界没有交叉"时的布尔结果** ✓（返回 `None` 表示"有交叉，交给遍历" ✓）。
 fn no_intersection_case(
     a: &[Point],
     b: &[Point],
@@ -208,7 +205,6 @@ fn no_intersection_case(
     Ok(Some(rings))
 }
 
-/// **钥匙孔环** ✓：把内环（洞）通过一条缝接到外环上 ✓，形成一个**单一的简单多边形** ✓。
 fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
     let (inner_index, _) = inner
         .iter()
@@ -263,7 +259,6 @@ fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
     ring
 }
 
-/// 点是否落在线段上 ✓（含端点 ✓）。
 fn point_on_segment(point: Point, a: Point, b: Point) -> bool {
     let cross = (b.0 - a.0) * (point.1 - a.1) - (b.1 - a.1) * (point.0 - a.0);
     if cross.abs() > 1e-9 {
@@ -275,7 +270,6 @@ fn point_on_segment(point: Point, a: Point, b: Point) -> bool {
         && point.1 <= a.1.max(b.1) + 1e-9
 }
 
-/// **共线重叠 ⇒ 拒绝** ✓（G–H 在这里会给出错误结果 ✓，本实现选择明确报错 ✓）。
 fn reject_collinear_overlap(a: &[Point], b: &[Point]) -> Result<(), BooleanError> {
     for index in 0..a.len() {
         let (a1, a2) = (a[index], a[(index + 1) % a.len()]);
@@ -302,7 +296,6 @@ fn reject_collinear_overlap(a: &[Point], b: &[Point]) -> Result<(), BooleanError
     Ok(())
 }
 
-/// **按边重建一条链表** ✓：每条边先放起点 ✓，再按 `alpha` 升序放它自己的交点 ✓，
 fn rebuild_chain(
     points: &[Point],
     crossings: &[(usize, f64, usize, f64, Point)],
@@ -408,7 +401,6 @@ pub fn boolean(
     }
 }
 
-/// 把点序反转 ✓（绕向翻转 ✓，差集要用 ✓）。
 fn reverse(points: &[Point]) -> Vec<Point> {
     let mut out = points.to_vec();
     out.reverse();
@@ -462,7 +454,6 @@ fn one_pass(
     Ok(rings)
 }
 
-/// **标记每个交点是"进入"还是"离开"** ✓。
 fn mark_entries(chain: &mut [Node], other: &[Point], invert: bool) {
     let count = chain.len();
     if count == 0 {

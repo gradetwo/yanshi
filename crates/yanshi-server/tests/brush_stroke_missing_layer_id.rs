@@ -1,4 +1,3 @@
-//! **brush_stroke 缺 layer_id 时，报错要附当前文档的图层 id 列表**（报告 4 P1 残留小项）。
 
 mod common;
 use common::{registry, workspace};
@@ -36,7 +35,6 @@ fn create_layers(workspace: &mut Workspace, ids: &[&str]) {
     }
 }
 
-/// **单调缺 layer_id ⇒ 报错列出可用图层**。
 #[test]
 fn brush_stroke_without_layer_id_lists_available_layers() {
     let mut workspace = workspace();
@@ -74,7 +72,6 @@ fn brush_stroke_without_layer_id_lists_available_layers() {
     );
 }
 
-/// **batch 里的同款缺失 ⇒ failed_calls 的错误同样列出**。
 #[test]
 fn batch_brush_stroke_without_layer_id_lists_available_layers() {
     let mut workspace = workspace();
@@ -111,7 +108,6 @@ fn batch_brush_stroke_without_layer_id_lists_available_layers() {
     );
 }
 
-/// **一个图层都没有时 ⇒ 单独说清楚**（而不是给一句空的“现有：”）。
 #[test]
 fn brush_stroke_without_layer_id_and_no_layers_says_so_plainly() {
     let mut workspace = workspace();

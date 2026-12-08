@@ -1,4 +1,3 @@
-//! C1-b 判据（render 取图分派）：预览档入口强制档位、记录档位
 #![cfg(feature = "raw")]
 
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};

@@ -36,18 +36,13 @@ pub type SessionId = String;
 /// 操作者标识（`actor`）。
 pub type ActorId = String;
 
-/// Crockford Base32 字母表（ULID 规范，排除 I/L/O/U）。
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// ULID 编码长度：128 bit / 5 bit 向上取整。
 pub const ULID_LEN: usize = 26;
-/// 时间戳位数（毫秒）。
 const TS_BITS: u32 = 48;
-/// 随机位宽。
 const ENTROPY_BITS: u32 = 80;
 
-/// 进程级随机种子，用于构造 entropy 高位。
 static PROCESS_SEED: OnceLock<u64> = OnceLock::new();
-/// 同一毫秒内的单调计数器。
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn process_seed() -> u64 {

@@ -173,7 +173,6 @@ pub fn detect_format(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// `Content-Type` 与 magic 实测是否相符（设计 4.3）：声明 `image/png` 而
 fn content_type_mismatch(content_type: Option<&str>, detected: Option<&str>) -> bool {
     let Some(ct) = content_type else {
         return false;
@@ -200,7 +199,6 @@ fn content_type_mismatch(content_type: Option<&str>, detected: Option<&str>) -> 
     matches!(declared, Some(d) if d != detected)
 }
 
-/// 把一个重定向的 `Location` 拼成下一个完整 URL（相对引用按 RFC 3986 常见
 fn resolve_location(current: &str, location: &str) -> Option<String> {
     if is_http_url(location) {
         return Some(location.to_owned());
@@ -223,12 +221,10 @@ fn resolve_location(current: &str, location: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}{base_dir}{location}"))
 }
 
-/// https→http 是降级（设计 4.3：不跟随、直接报错）；反向与同级都放行。
 fn is_downgrade(from: &str, to: &str) -> bool {
     from.starts_with("https://") && to.starts_with("http://")
 }
 
-/// 本机调试开关：设为 `1`/`true`/`yes` 时允许拉取私网地址 ✓（默认关 ✓）。
 fn allow_private_url_fetch() -> bool {
     matches!(
         std::env::var("YANSHI_ALLOW_PRIVATE_URL_FETCH").as_deref(),
@@ -236,7 +232,6 @@ fn allow_private_url_fetch() -> bool {
     )
 }
 
-/// 该 IP 是否**禁止拉取** ✓（内网／环回／链路本地／保留地址 ⇒ SSRF 面 ✗）。
 fn fetch_ip_is_forbidden(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
@@ -267,7 +262,6 @@ fn fetch_ip_is_forbidden(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// 取 URL 的主机与端口 ✓（`host` 可为 IPv4／`[IPv6]`／域名，可带 userinfo ✓）。
 fn url_host_port(url: &str) -> Option<(String, u16)> {
     let scheme = url_scheme(url)?;
     let rest = url.strip_prefix(&format!("{scheme}://"))?;
@@ -288,7 +282,6 @@ fn url_host_port(url: &str) -> Option<(String, u16)> {
     }
 }
 
-/// 拉取前校验目标主机 ✓：解析出的**任何**地址落在私网/环回/链路本地 ⇒ 拒绝 ✓。
 fn ensure_public_fetch_target(url: &str) -> Result<()> {
     if allow_private_url_fetch() {
         return Ok(());
@@ -460,7 +453,6 @@ pub fn fetch_url_with(
     }
 }
 
-/// ureq 的错误翻成五类里的「连接／超时」两类（其余类在调用点就地判）。
 fn map_fetch_error(
     url: &str,
     error: &ureq::Error,

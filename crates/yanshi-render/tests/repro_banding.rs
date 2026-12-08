@@ -1,6 +1,3 @@
-//! ## 复核结论（我落地后实测，**与报告不一致** ✗）
-
-//! **Banding 缺陷復現**：大筆觸跨並行 band 邊界時，串行與並行渲染輸出不一致。
 
 mod common;
 use common::{layer};
@@ -32,7 +29,6 @@ fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::
     }
 }
 
-/// 構造文檔：一支 80px 大筆觸縱貫全幅（必跨所有 band 邊界），
 fn banding_document(size: u32) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_banding_repro".to_owned());

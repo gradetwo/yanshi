@@ -1,4 +1,3 @@
-//! 预览/缩略图是**缓存**，不是被原子引用的内容 ⇒ 换新的必须**淘汰旧的** ✓（设计 §6.4/§7.3 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -16,10 +15,8 @@ fn blob_count(workspace: &mut Workspace) -> usize {
     workspace.store().list().expect("应能列出 blob").len()
 }
 
-/// 文档里存在的**预览缓存槽** ✓ —— **三个** ✓，我第一版只数了两个 ✗（于是"第 2 轮 3 份"被我误判成泄漏 ✗）：
 const PREVIEW_LEVELS: usize = 3;
 
-/// **存储契约** ✓：`remove` 之后 `list` 里不许再有它 ✓。
 #[test]
 fn removing_a_blob_takes_it_out_of_the_listing() {
     let workspace = workspace();
@@ -42,7 +39,6 @@ fn removing_a_blob_takes_it_out_of_the_listing() {
     );
 }
 
-/// **连渲染多次 ⇒ 预览数被级数封顶** ✓（这才是"缓存"该有的性质 ✓）。
 #[test]
 fn repeated_rendering_keeps_the_preview_count_bounded() {
     let mut workspace = workspace();

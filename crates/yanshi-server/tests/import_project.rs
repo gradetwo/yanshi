@@ -1,4 +1,3 @@
-//! **工程包导入** ✓（与 `export_project` 配对 ✓ —— 用户当初报的正是"没有导入导出工程" ✓）。
 
 mod common;
 use common::temp_dir;
@@ -26,7 +25,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **导出 ⇒ 导入 ⇒ 两边渲染逐字节相同** ✓（本测试的全部价值在这里 ✓）。
 #[test]
 fn a_project_package_round_trips_to_identical_pixels() {
     let root_a = temp_dir("round_a");
@@ -115,7 +113,6 @@ fn a_project_package_round_trips_to_identical_pixels() {
     );
 }
 
-/// **绝不覆盖已存在的文档** ✗（不可逆的事不做 ✓）。
 #[test]
 fn importing_never_overwrites_an_existing_document() {
     let root = temp_dir("no_overwrite");
@@ -141,7 +138,6 @@ fn importing_never_overwrites_an_existing_document() {
     assert!(detail.contains("不会覆盖"), "要说清是不会覆盖：{detail}");
 }
 
-/// **坏掉的包要明确拒绝** ✗ —— 校验和就是为这个存在的 ✓。
 #[test]
 fn a_corrupted_package_is_refused_with_a_checksum_reason() {
     let root = temp_dir("corrupt");
@@ -170,7 +166,6 @@ fn a_corrupted_package_is_refused_with_a_checksum_reason() {
     assert!(detail.contains("校验和"), "要说清是校验和不对：{detail}");
 }
 
-/// **不是工程包 ⇒ 说清里面有什么** ✓（"缺东西"要能照着查 ✓）。
 #[test]
 fn something_that_is_not_a_project_package_says_what_it_contains() {
     let root = temp_dir("not_a_pack");
@@ -196,7 +191,6 @@ fn something_that_is_not_a_project_package_says_what_it_contains() {
     );
 }
 
-/// **blob 的内容必须与它在包里的哈希一致** ✗（"看起来导进去了、其实字节坏了"最糟 ✓）。
 #[test]
 fn a_blob_whose_content_does_not_match_its_hash_is_refused() {
     let root = temp_dir("bad_blob");
@@ -232,7 +226,6 @@ fn a_blob_whose_content_does_not_match_its_hash_is_refused() {
     );
 }
 
-/// **有 blob 却没有 `blobs.encoding` ⇒ 拒绝** ✓（**不做"默认按明文读"的静默兜底** ✗）。
 #[test]
 fn a_package_with_blobs_but_no_encoding_manifest_is_refused() {
     let root = temp_dir("no_manifest");
@@ -267,7 +260,6 @@ fn a_package_with_blobs_but_no_encoding_manifest_is_refused() {
     );
 }
 
-/// **`import_project` 指定新 `doc_id` 时，元数据必须落在新文档的目录**（第 728 轮；外部审计 S-04）
 #[test]
 fn importing_under_a_new_id_writes_meta_into_the_new_document_directory() {
     let root_a = temp_dir("meta728_a");

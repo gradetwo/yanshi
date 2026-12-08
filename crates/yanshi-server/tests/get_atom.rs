@@ -1,4 +1,3 @@
-//! **`get_atom`** ✓ —— 按 id 读一条原子的**完整记录（含净荷）** ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -21,7 +20,6 @@ fn setup(workspace: &mut Workspace) {
         .unwrap();
 }
 
-/// **净荷读得回来** ✓（评论的正文就是净荷 ✓ —— 与 `get_log` 只有元数据形成对照 ✓）。
 #[test]
 fn an_atoms_payload_can_be_read_by_id() {
     let mut workspace = workspace();
@@ -59,7 +57,6 @@ fn an_atoms_payload_can_be_read_by_id() {
     assert!(detail["timestamp"].is_number(), "{detail}");
 }
 
-/// **不存在的 id 要明确报错** ✗（不是返回空记录 ✗）。
 #[test]
 fn an_unknown_atom_id_is_refused() {
     let mut workspace = workspace();

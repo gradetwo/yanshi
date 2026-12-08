@@ -1,6 +1,5 @@
 //! Base64 编解码（MCP `image` content 需要编码；文件双通道的
 
-/// 标准 base64 字母表。
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// 编码为 base64（带填充）。

@@ -1,4 +1,3 @@
-//! **整合增量（phase 2b）端到端判据：形状入口统一**。
 
 mod common;
 use common::{registry};
@@ -6,7 +5,6 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value {
     let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test")
         .with_owner(true)
@@ -14,7 +12,6 @@ fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value
     registry().call(&mut ctx, tool, args)
 }
 
-/// brush 类工具要读真 .myb ⇒ 落盘工作区 + 仓库 assets（与一、二期同款脚手架）。
 fn assets_workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!(
         "yanshi_curvepath2b_ws_{}_{}",
@@ -62,7 +59,6 @@ fn is_red(pixel: [u8; 4]) -> bool {
     pixel[0] > 150 && pixel[1] < 100 && pixel[2] < 100
 }
 
-/// 盘内是否有墨（深色笔迹落在透明/白底上都算）。
 fn has_ink(data: &[u8], width: u32, height: u32, cx: u32, cy: u32, r: u32) -> bool {
     for y in cy.saturating_sub(r)..=(cy + r).min(height - 1) {
         for x in cx.saturating_sub(r)..=(cx + r).min(width - 1) {
@@ -75,7 +71,6 @@ fn has_ink(data: &[u8], width: u32, height: u32, cx: u32, cy: u32, r: u32) -> bo
     false
 }
 
-/// 三角形：(20,100) (100,20) (180,100)，斜边方程 x+y=120 / 斜边2 y=x−80…右侧边过 (100,20)(180,100)。
 const TRIANGLE_D: &str = "M20 100 L100 20 L180 100 Z";
 
 fn triangle_subpaths() -> Value {

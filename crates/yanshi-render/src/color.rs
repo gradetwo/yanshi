@@ -45,10 +45,8 @@ pub fn srgb_decode_extended(value: f32) -> f32 {
     }
 }
 
-/// 解码方向 sRGB 查找表的项数：输入是 **u8** ⇒ 定义域只有 **256** 个值。
 const SRGB_DECODE_LUT_SIZE: usize = 256;
 
-/// 字节 → 线性光的**精确**查找表（表项由**同一个** [`srgb_to_linear`] 逐项生成）。
 fn srgb_decode_lut() -> &'static [f32; SRGB_DECODE_LUT_SIZE] {
     static LUT: std::sync::OnceLock<[f32; SRGB_DECODE_LUT_SIZE]> = std::sync::OnceLock::new();
     LUT.get_or_init(|| {
@@ -60,10 +58,8 @@ fn srgb_decode_lut() -> &'static [f32; SRGB_DECODE_LUT_SIZE] {
     })
 }
 
-/// 解码方向 sRGB 查找表（fix15 输入）：输入是 **u16**（`u8 << 7`，满量程 32640）⇒ 定义域只有 **32641** 个值。
 const SRGB_DECODE_FIX15_LUT_SIZE: usize = 32641;
 
-/// fix15（`u8 << 7`）→ 线性光的**精确**查找表（表项由**同一个** [`srgb_to_linear`] 逐项生成）。
 fn srgb_decode_fix15_lut() -> &'static [f32; SRGB_DECODE_FIX15_LUT_SIZE] {
     static LUT: std::sync::OnceLock<[f32; SRGB_DECODE_FIX15_LUT_SIZE]> = std::sync::OnceLock::new();
     LUT.get_or_init(|| {
@@ -169,9 +165,6 @@ pub fn srgb_encode_table() -> &'static [f32; SRGB_ENCODE_LUT_SIZE] {
     srgb_encode_lut()
 }
 
-/// Direct `[u8; 4097]` sRGB encode LUT (4 KiB, L1-resident; bit-identical to `encode_with_table` + u8 quantization).
-
-/// 4097-entry f32 sRGB decode LUT on `[0, 1]` for linear-interpolated display-space filters.
 fn srgb_decode_f32_lut() -> &'static [f32; SRGB_ENCODE_LUT_SIZE] {
     static LUT: std::sync::OnceLock<[f32; SRGB_ENCODE_LUT_SIZE]> = std::sync::OnceLock::new();
     LUT.get_or_init(|| {
@@ -1174,7 +1167,6 @@ pub fn mix_colors(mode: ColorMixing, a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] 
     }
 }
 
-/// **★ P2 #16 的决定性判据（数据层）★**（第 254 轮）
 #[cfg(test)]
 mod pigment_mixing_tests {
     use super::{mix_colors, ColorMixing};

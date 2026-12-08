@@ -1,4 +1,3 @@
-//! **大尺寸涂抹的分块接缝判据**（反馈期 2：`MAX_EFFECT_PADDING` 128 → 512）。
 
 mod common;
 use common::{layer};
@@ -30,7 +29,6 @@ fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::
     }
 }
 
-/// 左红右蓝底色 + 可选的大尺寸涂抹（报告组合：size 320，smudge_length 26）。
 fn smudge_document(with_smudge: bool) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_smudge_tile_seam".to_owned());
@@ -83,7 +81,6 @@ fn renderer() -> Renderer {
     Renderer::with_budget(grid, 256 * 1024 * 1024).with_max_workers(1)
 }
 
-/// 整幅裁切与区域渲染逐字节比对（区域原点为文档坐标 `origin`）。
 fn assert_region_matches_whole(
     whole: &yanshi_render::render::RegionRender,
     region: &yanshi_render::render::RegionRender,

@@ -1,4 +1,3 @@
-//! **`new_document` 的 `mode` 参数** ✓（反馈报告 2 §4.6 期 2）。
 
 mod common;
 use common::{registry, workspace};
@@ -21,7 +20,6 @@ fn call(
     registry().call(&mut ctx, tool, args)
 }
 
-/// **建一个带墨的文档** ✓：320×240，画一个 60×40 深色矩形 ⇒ 墨点 > 100。
 fn make_inked(workspace: &mut Workspace, doc_id: &str) {
     let made = call(
         workspace,
@@ -64,7 +62,6 @@ fn ink_count(workspace: &mut Workspace, doc_id: &str, width: f64, height: f64) -
         .count()
 }
 
-/// **缺省 open 不动** ✓：同 id 再调 ⇒ 打开、内容不动；传入的宽高与背景原样列在 ignored 里。
 #[test]
 fn default_open_is_unchanged_and_reports_ignored_values() {
     let mut workspace = workspace();
@@ -102,7 +99,6 @@ fn default_open_is_unchanged_and_reports_ignored_values() {
     );
 }
 
-/// **缺省 open 不传宽高时没有 ignored** ✓：没传的键不编 ✓。
 #[test]
 fn default_open_without_passed_values_has_no_ignored() {
     let mut workspace = workspace();
@@ -121,7 +117,6 @@ fn default_open_without_passed_values_has_no_ignored() {
     );
 }
 
-/// **mode=create 在已存在时报错** ✓：不打开、不清空，报错里同时给两条出路。
 #[test]
 fn create_mode_refuses_existing_without_opening_or_clearing() {
     let mut workspace = workspace();
@@ -158,7 +153,6 @@ fn create_mode_refuses_existing_without_opening_or_clearing() {
     assert_eq!(opened["opened"], json!(true), "{opened}");
 }
 
-/// **mode=create 在不存在时就是新建** ✓。
 #[test]
 fn create_mode_on_fresh_id_creates() {
     let mut workspace = workspace();
@@ -174,7 +168,6 @@ fn create_mode_on_fresh_id_creates() {
     assert!(made.get("reset").is_none(), "新建不该带 reset 标记：{made}");
 }
 
-/// **mode=reset 在已存在时删后重建空白** ✓：新尺寸生效、旧墨归零、reset:true。
 #[test]
 fn reset_mode_wipes_and_recreates_blank() {
     let mut workspace = workspace();
@@ -206,7 +199,6 @@ fn reset_mode_wipes_and_recreates_blank() {
     assert_eq!(state_size, (640, 480), "重建后尺寸应当是 640×480");
 }
 
-/// **mode=reset 在不存在时就是新建** ✓：不谎报 reset。
 #[test]
 fn reset_mode_on_fresh_id_just_creates() {
     let mut workspace = workspace();
@@ -225,7 +217,6 @@ fn reset_mode_on_fresh_id_just_creates() {
     );
 }
 
-/// **非法 mode 报错且报出合法取值** ✓（不静默回落到 open ✓）。
 #[test]
 fn invalid_mode_is_refused_loudly() {
     let mut workspace = workspace();
@@ -261,7 +252,6 @@ fn invalid_mode_is_refused_loudly() {
     );
 }
 
-/// **reset 遵循与 delete_document 相同的权限闸** ✓：editor 不能跨文档删，
 #[test]
 fn reset_mode_honours_the_delete_scope_gate() {
     let mut workspace = workspace();

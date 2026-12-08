@@ -2,10 +2,8 @@
 
 use serde_json::Value;
 
-/// 浮点比较容差（本项目统一量级）。
 const EPS: f32 = 1e-6;
 
-/// 把值规范化到 `0..1`；非有限值（NaN / ±Inf）退化为 `1.0`。
 fn normalize_unit(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, 1.0)
@@ -29,7 +27,6 @@ impl PartialEq for Curve {
     }
 }
 
-/// Fritsch–Carlson 切线预计算（构造期一次性）。
 fn compute_tangents(points: &[(f32, f32)]) -> Vec<f32> {
     let n = points.len();
     if n < 2 {

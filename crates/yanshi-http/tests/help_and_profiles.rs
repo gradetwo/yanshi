@@ -1,8 +1,6 @@
-//! **`--help` 必须列全可用的 profile** ✓（真实用户 §五-19 ✓）。
 
 use yanshi_server::Profile;
 
-/// **每一个 profile 都要在 `--help` 里出现** ✓。
 #[test]
 fn the_help_lists_every_profile() {
     let help = yanshi_http::server::HttpOptions::help();

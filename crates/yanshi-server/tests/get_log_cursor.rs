@@ -1,4 +1,3 @@
-//! **`get_log` 的 `next_since` 必须是本页最大的 seq**（第 734 轮；外部审计 S-07 第 ① 项）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;

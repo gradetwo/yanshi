@@ -1,12 +1,9 @@
-//! **D1：`batch` 每笔取证摘要 `stroke_evidence`**（期 2b）✓
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_d1_{name}_{}", std::process::id()));
     let _cleanup = common::DirCleanup(root.clone());
@@ -41,7 +38,6 @@ fn stroke_call(i: u32) -> serde_json::Value {
     }})
 }
 
-/// 读一笔摘要的四个取证字段；任一字段不是数值就 panic（`null` 必须红 ✓，
 fn four_fields(entry: &serde_json::Value) -> (bool, u64, u64, u64) {
     let landed = entry["landed"]
         .as_bool()
@@ -58,7 +54,6 @@ fn four_fields(entry: &serde_json::Value) -> (bool, u64, u64, u64) {
     (landed, clipped, ink, delta)
 }
 
-/// **10 笔 ⇒ 每笔有取证摘要、四字段与回执一致、顶层无图** ✓。
 #[test]
 fn ten_strokes_each_get_an_evidence_summary() {
     let mut workspace = workspace("ten");
@@ -126,7 +121,6 @@ fn ten_strokes_each_get_an_evidence_summary() {
     }
 }
 
-/// **1 笔故意失败 ⇒ 顶层 `ok:false`、失败笔摘要带完整 `error`** ✓。
 #[test]
 fn one_failing_stroke_reports_ok_false_and_carries_its_error() {
     let mut workspace = workspace("fail");
@@ -180,7 +174,6 @@ fn one_failing_stroke_reports_ok_false_and_carries_its_error() {
     }
 }
 
-/// **`medium_stroke` 的摘要由同义字段归一而来** ✓（不改 medium 的回执）。
 #[test]
 fn a_medium_stroke_summary_maps_its_synonyms() {
     let mut workspace = workspace("medium");
@@ -226,7 +219,6 @@ fn a_medium_stroke_summary_maps_its_synonyms() {
     );
 }
 
-/// **非笔触子调用不编取证数字** ✓（不是笔 ⇒ 只有 `{index, tool, ok: true}`）。
 #[test]
 fn a_non_stroke_call_gets_no_fabricated_evidence() {
     let mut workspace = workspace("shape");

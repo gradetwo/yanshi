@@ -7,21 +7,18 @@ use crate::frame::{
     ToneMode, WarpModel,
 };
 
-/// Bradford 锥响应矩阵（DNG Specification 1.6 第 6 章，设计 5.5 写死常数）。
 const BRADFORD_CONE: [[f32; 3]; 3] = [
     [0.8951, 0.2664, -0.1614],
     [-0.7502, 1.7135, 0.0367],
     [0.0389, -0.0685, 1.0296],
 ];
 
-/// XYZ(D65) → 线性 sRGB 矩阵（IEC 61966-2-1，设计 5.5 写死常数）。
 const XYZ_D65_TO_SRGB: [[f32; 3]; 3] = [
     [3.2404542, -1.5371385, -0.4985314],
     [-0.969266, 1.8760108, 0.0415560],
     [0.0556434, -0.2040259, 1.0572252],
 ];
 
-/// CIE D65 参考白（Y=1 归一）。
 const D65_WHITE_XYZ: [f32; 3] = [0.95047, 1.0, 1.08883];
 
 fn mat3_mul(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
@@ -73,12 +70,10 @@ fn mat3_inverse(a: &[[f32; 3]; 3]) -> Result<[[f32; 3]; 3]> {
     ])
 }
 
-/// 正有限数判定（WB 乘子／中性坐标／矩阵行和的合法域）：NaN 与 ±Inf 都不算合法。
 fn is_positive_finite(v: f32) -> bool {
     v.is_finite() && v > 0.0
 }
 
-/// 逐相位校验电平合法性（white > black），任一相位非法 ⇒ 结构化报错，不除零兜底。
 fn validate_levels(frame: &RawFrame) -> Result<()> {
     let phases = frame.cfa.period() * frame.cfa.period();
     if frame.black_levels.len() != phases || frame.white_levels.len() != phases {
@@ -165,7 +160,6 @@ pub fn apply_wb(plane: &mut [f32], frame: &RawFrame, multipliers: [f32; 3]) {
     }
 }
 
-/// reflect-101 索引：把任意整数坐标折回 [0, n)。n=1 时恒 0。
 fn reflect_index(i: isize, n: usize) -> usize {
     if n == 1 {
         return 0;
@@ -193,7 +187,6 @@ pub fn demosaic(
     }
 }
 
-/// ④ 解马赛克（Bayer 路）：MHC 默认、Bilinear 为回归基线。
 fn demosaic_bayer(
     plane: &[f32],
     width: usize,
@@ -258,7 +251,6 @@ fn demosaic_bayer(
     out
 }
 
-/// ④ 解马赛克（通用网格路，ISSUE-3）：非 Bayer 周期网格（X-Trans 等）走
 fn demosaic_grid(plane: &[f32], width: usize, height: usize, cfa: &CfaGrid) -> Vec<f32> {
     demosaic_grid_impl(
         plane,
@@ -270,7 +262,6 @@ fn demosaic_grid(plane: &[f32], width: usize, height: usize, cfa: &CfaGrid) -> V
     )
 }
 
-/// C3-d 预览快速档：简化 tap 集（d²≤5、空集回退全窗），只供
 fn demosaic_grid_quick(plane: &[f32], width: usize, height: usize, cfa: &CfaGrid) -> Vec<f32> {
     demosaic_grid_impl(
         plane,
@@ -282,17 +273,14 @@ fn demosaic_grid_quick(plane: &[f32], width: usize, height: usize, cfa: &CfaGrid
     )
 }
 
-/// 网格路的 tap 集：Full = 全窗（位精确口径）；Quick = 预览简化集。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GridTapSet {
     Full,
     Quick,
 }
 
-/// 相位 tap 表：一相位 × 三目标通道的 `(dx, dy, w)` 列表，
 type PhaseTaps = [Vec<(isize, isize, f32)>; 3];
 
-/// 预compute 全部相位的 tap 表。权重表达式与旧路逐字相同
 fn build_phase_taps(cfa: &CfaGrid, set: GridTapSet) -> Vec<PhaseTaps> {
     let period = cfa.period();
     let radius = period.div_ceil(2) as isize;
@@ -333,7 +321,6 @@ fn build_phase_taps(cfa: &CfaGrid, set: GridTapSet) -> Vec<PhaseTaps> {
     phases
 }
 
-/// 慢路（边界带专用，与旧实现逐字同口径）：reflect 坐标下逐 tap
 #[allow(clippy::too_many_arguments)]
 fn grid_weighted_slow(
     plane: &[f32],
@@ -399,7 +386,6 @@ fn grid_weighted_slow(
     }
 }
 
-/// 行带数：原生目标按可用并行度（上限 8）与高度决定（矮帧不值
 #[cfg(not(target_arch = "wasm32"))]
 fn grid_band_count(height: usize) -> usize {
     if height < 64 {
@@ -412,13 +398,11 @@ fn grid_band_count(height: usize) -> usize {
     threads.min((height / 32).max(1))
 }
 
-/// wasm 目标：无线程，标量单带（C3-b 的 wasm 纪律）。
 #[cfg(target_arch = "wasm32")]
 fn grid_band_count(_height: usize) -> usize {
     1
 }
 
-/// 按行带执行 `job(y0, chunk)`：chunk 是该带对应的可变切片
 fn run_row_bands<T: Send>(chunks: Vec<&mut [T]>, job: impl Fn(&mut [T], usize) + Sync) {
     if chunks.len() <= 1 {
         for (index, chunk) in chunks.into_iter().enumerate() {
@@ -443,7 +427,6 @@ fn run_row_bands<T: Send>(chunks: Vec<&mut [T]>, job: impl Fn(&mut [T], usize) +
     }
 }
 
-/// 网格路共用实现：两趟（G 全场 → R／B 差分）× 行带并行；
 fn demosaic_grid_impl(
     plane: &[f32],
     width: usize,
@@ -586,7 +569,6 @@ pub fn highlight_softness(value: f32, ceiling: f32) -> f32 {
     ((value - HIGHLIGHT_TAU_0 * ceiling) / ((1.0 - HIGHLIGHT_TAU_0) * ceiling)).clamp(0.0, 1.0)
 }
 
-/// 逐像素派生量（④′ 内部）：软饱和权重 s 与其补 u = 1 − s。
 fn highlight_terms(value: f32, ceiling: f32) -> (f32, f32) {
     let s = highlight_softness(value, ceiling);
     (s, 1.0 - s)
@@ -909,7 +891,6 @@ pub fn highlight_chroma_recover(
     Ok(())
 }
 
-/// 双线性采样单通道（reflect-101 边界）。
 fn sample_bilinear(
     plane: &[f32],
     width: usize,
@@ -966,7 +947,6 @@ pub fn cct_mccamy(x: f32, y: f32) -> f32 {
     t.clamp(1500.0, 25000.0)
 }
 
-/// Bradford 色适应矩阵：把参考白从 `src_white` 搬到 `dst_white`（XYZ 域）。
 fn bradford_adaptation(src_white: [f32; 3], dst_white: [f32; 3]) -> Result<[[f32; 3]; 3]> {
     let src_cone = mat3_mul_vec(&BRADFORD_CONE, src_white);
     let dst_cone = mat3_mul_vec(&BRADFORD_CONE, dst_white);
@@ -984,7 +964,6 @@ fn bradford_adaptation(src_white: [f32; 3], dst_white: [f32; 3]) -> Result<[[f32
     Ok(mat3_mul(&mat3_mul(&cone_inv, &scale), &BRADFORD_CONE))
 }
 
-/// 在两组标定之间按 mired 域权重 α 逐元素线性插值（先插后逆，DNG 标准路线）。
 fn interpolate_cm(low: &CalibrationMatrix, high: &CalibrationMatrix, alpha: f32) -> [[f32; 3]; 3] {
     let mut out = [[0.0; 3]; 3];
     for (i, row) in out.iter_mut().enumerate() {
@@ -1193,7 +1172,6 @@ pub fn developed_dimensions(
     (w as u32, h as u32)
 }
 
-/// 预览档降采样的尺寸口径（`downscale_rgb_to_edge` 与
 fn downscale_dimensions(width: usize, height: usize, max_edge: u32) -> (usize, usize) {
     let max_dim = width.max(height);
     if max_dim <= max_edge as usize {
@@ -1204,7 +1182,6 @@ fn downscale_dimensions(width: usize, height: usize, max_edge: u32) -> (usize, u
     (new_w, new_h)
 }
 
-/// C1-b 预览档的链尾降采样：面积加权盒式滤波把三元组平面压到
 fn downscale_rgb_to_edge(
     rgb: Vec<f32>,
     width: usize,

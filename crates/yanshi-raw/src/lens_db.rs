@@ -141,7 +141,6 @@ pub fn find_lens_by_name<'a>(db: &'a LensDb, name: &str) -> Option<(&'a LensEntr
     find_lens(db, Some(first), Some(rest))
 }
 
-/// XML 实体还原（Lensfun 数据里实际出现的五种 + 数字实体）。
 fn unescape_xml(text: &str) -> String {
     if !text.contains('&') {
         return text.to_string();
@@ -183,7 +182,6 @@ fn unescape_xml(text: &str) -> String {
     out
 }
 
-/// 从一个标签的原文里取属性值（`key="value"`，单双引号都认）。
 fn attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
     let mut search = tag;
     loop {
@@ -209,7 +207,6 @@ fn attr_f32(tag: &str, key: &str) -> Option<f32> {
     attr(tag, key).and_then(|v| v.trim().parse::<f32>().ok())
 }
 
-/// 取一对开闭标签之间的文本（`<maker>Canon</maker>`），带属性的开标签也认。
 fn element_text(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}");
     let start = xml.find(&open)?;

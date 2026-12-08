@@ -1,4 +1,3 @@
-//! **`above` 缓存命中时必须跳过上方那些层**（第 714 轮；外部审计 R-01 第 ① 项）
 use serde_json::json;
 use yanshi_core::blob::MemoryBlobStore;
 use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
@@ -56,7 +55,6 @@ fn rect(id: &str, layer_id: &str, z: i64, bbox: (f64, f64, f64, f64), colour: [u
     }
 }
 
-/// **3 层、活动层在中间、那层 `opacity: 0.5` ⇒ `above` 真的会启用** ✓
 fn document() -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("above_cache".to_owned());
@@ -120,7 +118,6 @@ fn a_hit_on_the_above_cache_skips_the_layers_it_already_holds() {
     );
 }
 
-/// **空白 tile 也算"缓存里有"**（第 715 轮；外部审计 R-01 第 ② 项）
 #[test]
 fn an_empty_above_tile_still_counts_as_cached() {
     let mut state = document();
@@ -156,7 +153,6 @@ fn an_empty_above_tile_still_counts_as_cached() {
     );
 }
 
-/// **`clear_all_caches` 必须连 `above` 一起清**（第 761 轮；外部审计 R-07 的**运行时判据**）
 #[test]
 fn clearing_caches_stops_the_above_cache_from_hitting() {
     let state = document();

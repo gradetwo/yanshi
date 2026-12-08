@@ -30,7 +30,6 @@ fn pixel_dab_ptr_body() -> usize {
     core::ptr::addr_of!(DAB) as usize
 }
 
-/// 落一个点 ✓。返回写入字节数（`size * size * 4` ✓）。
 fn pixel_dab_body(_seed: u32, size: u32, pressure_milli: u32) -> u32 {
     let size = size.clamp(1, MAX_DAB);
     let paints = pressure_milli > 0;

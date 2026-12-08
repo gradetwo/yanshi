@@ -140,7 +140,6 @@ impl ToolTimings {
     }
 }
 
-/// 毫秒（3 位小数 ✓）——避免 JSON 里出现 `0.12300000000000001` 这种二进制尾巴 ✓。
 fn millis(micros: u64) -> f64 {
     (micros as f64 / 1000.0 * 1000.0).round() / 1000.0
 }

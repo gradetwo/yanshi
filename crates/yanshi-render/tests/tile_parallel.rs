@@ -1,4 +1,3 @@
-//! **并行分块渲染的判据**（本专题的核心不变量）。
 
 mod common;
 use common::{layer};
@@ -14,10 +13,8 @@ use yanshi_render::buffer_pool::{BufferPool, MAX_POOLED_BUFFERS, MIN_POOLED_BYTE
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::{TileGrid, TileKey};
 
-/// 数 `get` 次数的存储包装 —— 用来证明"分块并行时同一份位图只读一次"（缓存真的生效）。
 struct CountingStore {
     inner: MemoryBlobStore,
-    /// **累计取用的字节数** ✓（第 203 轮 ✓）：判"只取覆盖区域的块"用 ✓。
     bytes: AtomicU64,
     gets: AtomicUsize,
 }
@@ -30,7 +27,6 @@ impl CountingStore {
             bytes: AtomicU64::new(0),
         }
     }
-    /// **累计取用字节** ✓（第 203 轮 ✓）—— **"只取覆盖区域的块"的度量** ✓。
     fn bytes(&self) -> u64 {
         self.bytes.load(Ordering::SeqCst)
     }
@@ -90,7 +86,6 @@ fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::
     }
 }
 
-/// **专为"分块"造的文档**：内容与效果都**跨块边界**，任何"块之间可以各自为政"的假设都会露馅。
 fn stress_document(size: u32, feathered_mask: bool) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_tile_parallel".to_owned());
@@ -232,7 +227,6 @@ fn renderers(size: u32, budget: usize) -> (Renderer, Renderer) {
     )
 }
 
-/// 判决 1：并行与串行**逐字节相同**（整幅 + 每个 tile）。
 #[test]
 fn parallel_and_serial_render_byte_identical() {
     let state = stress_document(320, false);
@@ -275,7 +269,6 @@ fn parallel_and_serial_render_byte_identical() {
     assert!(checked > 1, "应检查多个 tile（实际 {checked}）");
 }
 
-/// 判决 1 的**偏移区域**版本：脏区不是从 `(0,0)` 开始时也必须逐字节相同、且尺寸正确。
 #[test]
 fn parallel_offset_region_byte_identical() {
     let state = stress_document(512, false);
@@ -312,7 +305,6 @@ fn parallel_offset_region_byte_identical() {
     );
 }
 
-/// 项目**已批准**的 D1 例外：滑动窗口方框模糊（蒙版羽化 / glow / clarity / sharpen）
 #[test]
 fn parallel_matches_serial_within_documented_d1() {
     let state = stress_document(320, true);
@@ -352,7 +344,6 @@ fn parallel_matches_serial_within_documented_d1() {
     );
 }
 
-/// 判决 2：**计数器证明并行真的发生**（不是靠墙钟）。
 #[test]
 fn parallel_workers_counter_proves_parallelism() {
     let state = stress_document(320, false);
@@ -382,7 +373,6 @@ fn parallel_workers_counter_proves_parallelism() {
     );
 }
 
-/// 判决 2 的补强：并行分块的**统计口径与串行一致**（不会因分块把对象重复计数、
 #[test]
 fn parallel_stats_match_serial() {
     let state = stress_document(320, false);
@@ -415,7 +405,6 @@ fn parallel_stats_match_serial() {
     );
 }
 
-/// 判决 1 的边界条件：**小于阈值的区域必须走串行**（线程开销不该被付在小渲染上）。
 #[test]
 fn small_region_stays_serial() {
     let state = stress_document(256, false);
@@ -433,7 +422,6 @@ fn small_region_stays_serial() {
     assert_eq!(out.stats.parallel_workers, 1);
 }
 
-/// 同一份文档、同一次运行内的**相对**加速比（不用绝对秒数 ⇒ 不被机器快慢骗过）。
 #[test]
 #[ignore = "性能验收：同一次运行内比较并行/串行（用 release 跑）"]
 fn perf_parallel_speedup_same_run() {
@@ -482,7 +470,6 @@ fn perf_parallel_speedup_same_run() {
     );
 }
 
-/// 判据 3 的**静态**部分：`std::thread` 只允许出现在 `#[cfg(not(target_arch = "wasm32"))]`
 #[test]
 fn thread_code_is_cfg_gated_out_of_wasm() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/render.rs");
@@ -619,7 +606,6 @@ fn thread_code_is_cfg_gated_out_of_wasm() {
     );
 }
 
-/// 判据 3 的**语义**部分：wasm 上并行度恒为 1（该目标没有共享内存线程）。
 #[test]
 fn wasm_target_is_always_serial() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/render.rs");
@@ -632,7 +618,6 @@ fn wasm_target_is_always_serial() {
     );
 }
 
-/// 缓存命中路径不受并行度影响：同一 tile 第二次读取必须命中且字节不变。
 #[test]
 fn second_read_is_a_cache_hit_under_parallel_render() {
     let state = stress_document(256, false);
@@ -648,7 +633,6 @@ fn second_read_is_a_cache_hit_under_parallel_render() {
     assert_eq!(first.to_f32(), second.to_f32());
 }
 
-/// **位图补丁在分块并行下只读/解码一次**（缓存判据）。
 #[test]
 fn bitmap_patch_is_read_once_per_render_even_when_banded() {
     let store = CountingStore::new();
@@ -697,7 +681,6 @@ fn bitmap_patch_is_read_once_per_render_even_when_banded() {
     assert_eq!(a.rgba8, b.rgba8, "含位图补丁时并行与串行仍须逐字节相同");
 }
 
-/// **缓冲池判据 1（正确性）**：同一份文档，池化（默认）与**强制每层新建分配**两条
 #[test]
 fn buffer_pool_matches_fresh_allocation_byte_identical() {
     let state = stress_document(320, false);
@@ -731,7 +714,6 @@ fn buffer_pool_matches_fresh_allocation_byte_identical() {
     }
 }
 
-/// **缓冲池判据 2（资源，不是墙钟）**：一次全幅渲染里"分配 vs 复用"的计数必须是
 #[test]
 fn buffer_pool_reuses_one_allocation_across_all_layers() {
     let state = stress_document(320, false);
@@ -772,7 +754,6 @@ fn buffer_pool_reuses_one_allocation_across_all_layers() {
     assert_eq!(second.rgba8, first.rgba8, "热池渲染也必须逐字节相同");
 }
 
-/// 造一份"每个 worker 的工作集很大"的文档：`width × height` 画布、`layers` 层，
 fn banded_document(width: u32, height: u32, layers: usize) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_pool_budget".to_owned());
@@ -798,7 +779,6 @@ fn banded_document(width: u32, height: u32, layers: usize) -> DocumentState {
     state
 }
 
-/// **缓冲池判据 4（并发工作集 > 固定预算）——本条是"预算必须由真实并发需求推导"的核心判据**。
 #[test]
 fn buffer_pool_budget_covers_every_concurrent_worker() {
     const W: u32 = 4096;
@@ -893,7 +873,6 @@ fn buffer_pool_budget_covers_every_concurrent_worker() {
     );
 }
 
-/// **缓冲池判据 3（有界 + 不别名）**。
 #[test]
 fn buffer_pool_is_bounded_and_never_aliases_a_live_lease() {
     fn range(slice: &[f32]) -> (usize, usize) {
@@ -967,7 +946,6 @@ fn buffer_pool_is_bounded_and_never_aliases_a_live_lease() {
     );
 }
 
-/// 判据 3 的**默认上限**版本：真实渲染器的池也不得超过**公布的规则**——防止默认值被
 #[test]
 fn default_buffer_pool_stays_within_its_published_limits() {
     let state = stress_document(320, false);
@@ -995,7 +973,6 @@ fn default_buffer_pool_stays_within_its_published_limits() {
     );
 }
 
-/// 造一张**确定性**、内容多样的缓冲区（alpha 覆盖 0 / 1 / 分数；颜色略越界以走 clamp）。
 fn rgba8_probe_buffer(width: u32, height: u32, seed: u32) -> yanshi_render::Buffer {
     let mut buffer = yanshi_render::Buffer::new(0, 0, width, height);
     let mut state = seed | 1;
@@ -1016,7 +993,6 @@ fn rgba8_probe_buffer(width: u32, height: u32, seed: u32) -> yanshi_render::Buff
     buffer
 }
 
-/// 逐字节比较，失败时只报**第一处不同**与两边的字节数。
 fn assert_bytes_identical(label: &str, left: &[u8], right: &[u8]) {
     assert_eq!(left.len(), right.len(), "{label}：字节数不同");
     if let Some(index) = left.iter().zip(right).position(|(a, b)| a != b) {
@@ -1027,7 +1003,6 @@ fn assert_bytes_identical(label: &str, left: &[u8], right: &[u8]) {
     }
 }
 
-/// **判据 4：`Buffer::to_rgba8` 的按行并行与串行逐字节相同**。
 #[test]
 fn to_rgba8_is_byte_identical_across_worker_counts() {
     for (width, height) in [(512u32, 512u32), (1024, 257), (64, 64), (16_384, 1)] {
@@ -1067,7 +1042,6 @@ fn to_rgba8_is_byte_identical_across_worker_counts() {
     }
 }
 
-/// **判据 5：阈值是真的在选边** —— 小图必须走串行、阈值上与大图必须走并行，
 #[test]
 fn to_rgba8_threshold_selects_the_serial_and_parallel_paths() {
     let small = rgba8_probe_buffer(64, 64, 1);
@@ -1098,7 +1072,6 @@ fn to_rgba8_threshold_selects_the_serial_and_parallel_paths() {
     assert_eq!(empty_blocks, 0, "空缓冲不应分块");
 }
 
-/// **判据（第 206 轮 ✓）**：**小区域渲染只应取用"覆盖它的那些块"** ✓ ——
 #[test]
 fn a_small_region_reads_only_the_tiles_it_needs() {
     let side = 512u32;
@@ -1158,7 +1131,6 @@ fn a_small_region_reads_only_the_tiles_it_needs() {
     );
 }
 
-/// **判据（第 208 轮 ✓）**：**同一批像素，存成分块（带索引 ✓）与存成整幅 ⇒ 渲染结果必须逐字节相同** ✓✓
 #[test]
 fn tiled_and_plain_bitmaps_render_identically() {
     let side = 512u32;
@@ -1215,7 +1187,6 @@ fn tiled_and_plain_bitmaps_render_identically() {
     assert!(a.rgba8 == b.rgba8, "**分块路径必须与整幅路径逐字节相同** ✗");
 }
 
-/// **位图补丁不该为"是否含涂抹/水彩笔刷"付 Debug 格式化的代价**（第 549 轮）。
 #[test]
 fn smudge_scan_skips_raster_patches() {
     let mut state = DocumentState::empty();
@@ -1261,7 +1232,6 @@ fn smudge_scan_skips_raster_patches() {
     );
 }
 
-/// **位图补丁的缓存指纹必须"内容变就变、且不付整份 JSON 格式化的代价"**（第 551 轮）。
 #[test]
 fn raster_patch_fingerprint_tracks_pixels_only() {
     let build = |region_x: f64, blob: &str, extra: Option<(&str, serde_json::Value)>| {
@@ -1302,7 +1272,6 @@ fn raster_patch_fingerprint_tracks_pixels_only() {
     );
 }
 
-/// **建一个普通矩形对象 ⇒ 脏区必须是"那个矩形"，不是整幅**（第 580 轮，实测驱动）。
 #[test]
 fn creating_a_small_object_dirties_only_its_bbox() {
     use yanshi_core::{Atom, AtomKind};
@@ -1348,7 +1317,6 @@ fn creating_a_small_object_dirties_only_its_bbox() {
     );
 }
 
-/// **建文档 / 建空图层不许让整幅失效**（第 646 轮；外部第 96 次"卡在 `进度 0/209`"的根因）。
 #[test]
 fn creating_a_document_or_an_empty_layer_dirties_nothing() {
     use yanshi_core::{Atom, AtomKind};

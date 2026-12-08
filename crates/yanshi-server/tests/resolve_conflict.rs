@@ -1,4 +1,3 @@
-//! `resolve_conflict`（设计 12.3 ✓ —— 设计把这一节写得**非常明确** ✓，含四种手段的展开表 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -12,7 +11,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 往 CAS 放一张 4×4 的原始像素 ✓（`import_image` 的 blob 先行协议要求它先存在 ✓）。
 fn put_blob(workspace: &mut Workspace) -> String {
     let bytes: Vec<u8> = (0..4 * 4)
         .flat_map(|index| [index as u8 * 16, 40, 90, 255])
@@ -24,7 +22,6 @@ fn put_blob(workspace: &mut Workspace) -> String {
         .to_string()
 }
 
-/// 提交一条**采样性替换**原子（`import_image` + `type: raster_patch` + `sampling: true` ✓）。
 fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> Atom {
     Atom::new(
         AtomKind::CreateObject,
@@ -43,7 +40,6 @@ fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> 
     )
 }
 
-/// **造一个真冲突** ✓：两个会话在同一 Region 各做一次采样性替换 ⇒ 第二次被拒并建冲突图层 ✓。
 fn make_conflict(workspace: &mut Workspace) -> (String, String, String) {
     let blob = put_blob(workspace);
     {
@@ -86,7 +82,6 @@ fn make_conflict(workspace: &mut Workspace) -> (String, String, String) {
     (conflict_layer, first.id.clone(), "b_obj2".to_owned())
 }
 
-/// **`keep_ours`** ✓：撤销对方原子 ✓ + 把我们的对象移回正式图层 ✓ + 冲突图层墓碑化（标记保留 ✓）。
 #[test]
 fn keep_ours_moves_our_object_back_and_retires_the_conflict_layer() {
     let mut workspace = workspace();
@@ -136,7 +131,6 @@ fn keep_ours_moves_our_object_back_and_retires_the_conflict_layer() {
     );
 }
 
-/// **`keep_theirs`** ✓：我方的提交失效 ✓、对方**保留** ✓、冲突图层关闭 ✓。
 #[test]
 fn keep_theirs_drops_our_submission_only() {
     let mut workspace = workspace();
@@ -181,7 +175,6 @@ fn keep_theirs_drops_our_submission_only() {
     );
 }
 
-/// **`discard`** ✓：双方都失效 ✓。**`merge`** ✓：内容**不动** ✓，只关闭冲突 ✓。
 #[test]
 fn discard_drops_both_and_merge_only_closes_the_conflict() {
     for resolution in ["discard", "merge"] {
@@ -237,7 +230,6 @@ fn discard_drops_both_and_merge_only_closes_the_conflict() {
     }
 }
 
-/// **参数校验要点** ✓：未知手段 ✓、缺 `formal_layer_id`（keep_ours ✓）、缺 `opponent_atom_id` ✓、
 #[test]
 fn resolve_conflict_validates_its_arguments() {
     let mut workspace = workspace();

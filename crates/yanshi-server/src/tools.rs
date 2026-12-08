@@ -277,7 +277,6 @@ macro_rules! param {
     };
 }
 
-/// Q4：所有 `smart_*` 共用的 `clip_to_selection` 参数常量（避免手写复制 11 遍）。
 const CLIP_TO_SELECTION_PARAM: ParamSpec = ParamSpec {
     name: "clip_to_selection",
     kind: ParamKind::String,
@@ -521,7 +520,6 @@ impl<'a> ToolContext<'a> {
     }
 }
 
-/// 白名单收窄的触发判据（Wang 2026-10-24 两轮裁定的合成口径）。
 fn whitelist_for(requested: &BTreeSet<Profile>) -> Option<BTreeSet<&'static str>> {
     if !requested.contains(&Profile::Photo) && !requested.contains(&Profile::Svg) {
         return None;
@@ -544,7 +542,6 @@ fn whitelist_for(requested: &BTreeSet<Profile>) -> Option<BTreeSet<&'static str>
     Some(allowlist)
 }
 
-/// 把分层展开集与白名单求交（设计 §7 公式后半段）。
 fn apply_allowlist(
     tools: Vec<ToolSpec>,
     allowlist: &BTreeSet<&'static str>,
@@ -574,7 +571,6 @@ pub struct ToolRegistry {
     tool_allowlist: Option<BTreeSet<&'static str>>,
 }
 
-/// profile 展开规则（`with_profiles` 与查询过滤共用 —— 同一规则只写一处）。
 fn expand_profiles(profiles: &[Profile]) -> BTreeSet<Profile> {
     let mut enabled: BTreeSet<Profile> = BTreeSet::new();
     for profile in profiles.iter().copied() {
@@ -662,12 +658,10 @@ impl ToolsListQuery {
     }
 }
 
-/// 解析 profile 名（未知名 ⇒ 错，错里带上名字）。
 fn parse_profile(text: &str) -> std::result::Result<Profile, String> {
     Profile::parse(text).map_err(|_| format!("tools/list 的 profile 未知：{text}"))
 }
 
-/// 解析非负整数参数（缺省 = 不传；负数／非整数／非数字 ⇒ 错）。
 fn parse_non_negative(
     value: Option<&Value>,
     name: &str,
@@ -921,7 +915,6 @@ impl ToolRegistry {
     }
 }
 
-/// **每笔均值**（预算字段收缩版：只加回执字段，不新增工具与参数）。
 fn ms_per_stroke_avg(total_ms: f64, strokes: u64) -> f64 {
     if strokes == 0 {
         0.0
@@ -930,7 +923,6 @@ fn ms_per_stroke_avg(total_ms: f64, strokes: u64) -> f64 {
     }
 }
 
-/// 在回执上附加 `ms_per_stroke_avg`（只对 `describe_canvas` 与 `batch`）。
 fn attach_ms_per_stroke_avg(value: &mut Value, name: &str) {
     let Value::Object(map) = value else {
         return;
@@ -958,7 +950,6 @@ fn attach_ms_per_stroke_avg(value: &mut Value, name: &str) {
     }
 }
 
-/// 把 `timings` 附到工具结果 JSON 上 ✓（对象才附 ✓；非对象原样返回 ✓）。
 fn attach_timings(value: &mut Value, timings: &Value) {
     if let Value::Object(map) = value {
         map.insert("timings".to_owned(), timings.clone());
@@ -1087,7 +1078,6 @@ fn input_schema(tool: &ToolSpec) -> Value {
     })
 }
 
-/// **两级帮助的裁剪口径**（director-desk `conciseSchema` 同款规则）：
 fn trim_long_descriptions(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -1110,7 +1100,6 @@ fn trim_long_descriptions(value: &mut Value) {
     }
 }
 
-/// 一句话摘要查表（`TOOL_SHORT_SUMMARIES`）。没有表项时返回 `None`，
 fn short_summary(name: &str) -> Option<&'static str> {
     TOOL_SHORT_SUMMARIES
         .iter()
@@ -1118,7 +1107,6 @@ fn short_summary(name: &str) -> Option<&'static str> {
         .map(|(_, summary)| *summary)
 }
 
-/// 单个工具的**精简发现条目**（`tool_list_value` 与 `yanshi_help` 的 `full: false` 共用，
 fn slim_tool_value(tool: &ToolSpec) -> Value {
     let mut value = input_schema(tool);
     value["description"] = json!(short_summary(tool.name).unwrap_or(tool.summary));
@@ -1153,7 +1141,6 @@ fn args_object(args: &Value) -> Result<&Map<String, Value>> {
     })
 }
 
-/// 读取必需数组参数（返回数组元素的克隆，避免借用冲突）。
 fn require_array(args: &Value, key: &str) -> Result<Vec<Value>> {
     args.get(key)
         .and_then(Value::as_array)
@@ -1180,7 +1167,6 @@ fn require_object<'a>(args: &'a Value, key: &str) -> Result<&'a Value> {
         .ok_or_else(|| missing(key))
 }
 
-/// 取出**计数族**的可选参数（`limit`／`offset`／`since_seq`／`to_seq` 这类 ✓）。
 fn optional_count(args: &Value, key: &str) -> Result<Option<u64>> {
     let Some(value) = args.get(key) else {
         return Ok(None);
@@ -1203,22 +1189,18 @@ fn optional_bool(args: &Value, key: &str) -> Option<bool> {
     args.get(key).and_then(Value::as_bool)
 }
 
-/// return_image 统一语义（feedback5-feat-return-image，与 render_region 的既有
 pub(super) const RETURN_IMAGE_DEFAULT_MAX_PX: u64 = 512;
 pub(super) const RETURN_IMAGE_MAX_PX_CAP: u64 = 8192;
 
-/// 是否请求回图：新开关 return_image 与旧开关 include_image（只在有它的工具
 pub(super) fn wants_return_image(args: &Value) -> bool {
     optional_bool(args, "return_image").unwrap_or(false)
         || optional_bool(args, "include_image").unwrap_or(false)
 }
 
-/// 校验并解析显式传来的 max_px：负数/小数由 optional_count 报
 pub(super) fn explicit_max_px(args: &Value) -> Result<Option<u64>> {
     Ok(optional_count(args, "max_px")?.map(|value| value.clamp(1, RETURN_IMAGE_MAX_PX_CAP)))
 }
 
-/// 把 RGBA8 按长边上限编码成 PNG：已在限内直接编码原图，超限先双线性缩小。
 pub(super) fn encode_image_capped(
     rgba: &[u8],
     width: u32,
@@ -1245,7 +1227,6 @@ pub(super) fn encode_image_capped(
         .map(|png| (png, scaled_w, scaled_h, true))
 }
 
-/// 把 region 渲染成内嵌图附到回执上（smart 工具的统一回图路）。
 pub(super) fn attach_region_return_image(
     ctx: &mut ToolContext<'_>,
     value: &mut Value,
@@ -1300,7 +1281,6 @@ pub(super) fn attach_region_return_image(
     }
 }
 
-/// smart 工具名（注册表里 smart_ 前缀的 9 只；fit_background_field 不带此前缀，
 fn is_smart_tool(name: &str) -> bool {
     matches!(
         name,
@@ -1316,7 +1296,6 @@ fn is_smart_tool(name: &str) -> bool {
     )
 }
 
-/// 由参数推导 smart 工具的成像区域（画布坐标）：
 fn smart_return_region(
     ctx: &mut ToolContext<'_>,
     tool: &str,
@@ -1420,7 +1399,6 @@ fn smart_return_region(
     None
 }
 
-/// 校验 `data.color` / `data.stroke_color`（统一由 `yanshi_render` 解析）。
 fn normalize_shape_bbox(data: &mut Value) {
     if let Some(geometry) = data.get_mut("geometry").and_then(Value::as_object_mut) {
         let flat = ["x", "y", "w", "h"]
@@ -1476,7 +1454,6 @@ fn normalize_shape_bbox(data: &mut Value) {
     );
 }
 
-/// **校验形状几何** ✓ —— 拒绝解析不了的写法 ✓，而不是静默落一个空对象 ✗。
 fn validate_shape_geometry(data: &Value) -> Result<()> {
     let geometry = data.get("geometry").ok_or_else(|| {
         err_detail!(InvalidArgument, "形状缺少 geometry ✓：应形如 {\"kind\":\"rect\",\"bbox\":{\"x\":0,\"y\":0,\"w\":40,\"h\":30}}")
@@ -1586,7 +1563,6 @@ fn missing(key: &str) -> YanshiError {
     err_detail!(InvalidArgument, format!("缺少必填参数 {key}"))
 }
 
-/// `brush_stroke` 缺 `layer_id` 时的报错：在原句后附当前文档的存活图层 id 列表
 fn missing_layer_id_with_layers(ctx: &mut ToolContext<'_>, error: YanshiError) -> YanshiError {
     let Some(detail) = error.context.detail.clone() else {
         return error;
@@ -1611,7 +1587,6 @@ fn missing_layer_id_with_layers(ctx: &mut ToolContext<'_>, error: YanshiError) -
     error
 }
 
-/// 解析 `draw_text` 的 `data.position`：数组 `[x,y]` 与字典 `{x,y}` 都认。
 fn parse_position(value: &Value) -> (f64, f64) {
     if let Some(pair) = value.as_array() {
         (
@@ -1641,6 +1616,14 @@ fn parse_bbox(value: &Value) -> Result<Bbox> {
     Err(err_detail!(InvalidArgument, "region 必须是 {x,y,w,h} 或 [x,y,w,h]"))
 }
 
+pub(crate) fn push_warning(value: &mut Value, note: impl Into<String>) {
+    let note = json!(note.into());
+    match value.get_mut("warnings") {
+        Some(Value::Array(items)) => items.push(note),
+        _ => value["warnings"] = json!([note]),
+    }
+}
+
 pub(crate) fn open_doc<'a>(ctx: &'a ToolContext<'_>) -> Result<&'a crate::document::Document> {
     ctx.workspace.document(&ctx.doc_id).ok_or_else(|| err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id)))
 }
@@ -1651,7 +1634,6 @@ fn document_state(ctx: &mut ToolContext<'_>) -> Result<DocumentState> {
         .map(|document| document.state().clone())
 }
 
-/// 保守白名单：该原子确定不会改像素（第 240 轮，详见实现笔记）。
 fn atom_cannot_change_pixels(kind: yanshi_core::atom::AtomKind) -> bool {
     use yanshi_core::atom::AtomKind;
     matches!(
@@ -1660,7 +1642,6 @@ fn atom_cannot_change_pixels(kind: yanshi_core::atom::AtomKind) -> bool {
     )
 }
 
-/// 提交后的收尾：按 `wait_for_render` 决定是否等待渲染完成，并给出预览。
 fn finish_mutation(
     ctx: &mut ToolContext<'_>,
     result: &CommitResult,
@@ -1753,7 +1734,6 @@ fn region_of(result: &CommitResult) -> Option<Bbox> {
         .dirty_bbox
         .map(|b| Bbox::new(b[0], b[1], b[2].max(1.0), b[3].max(1.0)))
 }
-/// **所有工具实现的公共包装** ✓（外部测试报告 P2）。
 fn dispatch(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
     let base = ctx.timings;
@@ -2041,7 +2021,6 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
     }
 }
 
-/// **读取画布某一点的颜色** ✓（第 856 轮 ✓，只读 ✓）。
 fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let raw_points = args
         .get("points")
@@ -2160,14 +2139,12 @@ fn read_sample_color(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// 取一个必需的数值参数（缺/类型不对都报清楚 ✓）。
 fn require_f64(args: &Value, key: &str) -> Result<f64> {
     args.get(key).and_then(Value::as_f64).ok_or_else(|| {
         err_detail!(InvalidArgument, format!("{key} 必须是数值"))
     })
 }
 
-/// **★ 命名锚点：写一个（真机报告 2026-10-15）★** —— 同名覆盖 ✓。
 fn write_set_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let name = require_str(args, "name")?;
     if name.is_empty() {
@@ -2183,7 +2160,6 @@ fn write_set_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     finish_mutation(ctx, &result, None)
 }
 
-/// **★ 命名锚点：删一个 ★**（不存在则 `precondition` 已经会拒 ✓）。
 fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let name = require_str(args, "name")?;
     {
@@ -2196,7 +2172,6 @@ fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     finish_mutation(ctx, &result, None)
 }
 
-/// **★ 坐标校准（Muse 建议 2，P1）★** —— 画标记、渲染、**在像素里量回来** ✓。
 fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (width, height) = {
         let document = open_doc(ctx)?;
@@ -2369,7 +2344,6 @@ fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **★ 命名锚点：读全部 ★** —— 从**文档状态**读 ✓（所以跨会话、跨重启都在 ✓）。
 fn read_get_anchors(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let document = open_doc(ctx)?;
     let anchors = document.state().anchors.clone();
@@ -2523,7 +2497,6 @@ fn read_get_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     Ok(value)
 }
 
-/// 校验并规范化 `data.medium` ✓（设计 11.1 的插件介质描述符）。
 fn validate_medium(data: &Value) -> Result<()> {
     let Some(medium) = data.get("medium") else {
         return Ok(());
@@ -2550,7 +2523,6 @@ fn validate_medium(data: &Value) -> Result<()> {
     Ok(())
 }
 
-/// 从对象 `data` 里取出介质描述符（供 `list_objects`/`get_object` 与查看器显示 ✓）。
 fn medium_of(object: &yanshi_core::Object) -> Option<Value> {
     object.data.get("medium").cloned()
 }
@@ -2571,7 +2543,6 @@ fn summary_object(object: &yanshi_core::Object) -> Value {
     })
 }
 
-/// `list_documents` 的条目口径：`list_documents` 与 `get_document` 的磁盘清单
 fn documents_summary_json(workspace: &Workspace) -> Result<Vec<Value>> {
     Ok(workspace
         .list_documents()?
@@ -2588,7 +2559,6 @@ fn documents_summary_json(workspace: &Workspace) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// **列出工作区里的文档** ✓（第三方 MCP 实测报告 P0-2 ✓）。
 fn read_list_documents(ctx: &mut ToolContext<'_>) -> Result<Value> {
     let started = std::time::Instant::now();
     let documents = documents_summary_json(ctx.workspace);
@@ -2597,7 +2567,6 @@ fn read_list_documents(ctx: &mut ToolContext<'_>) -> Result<Value> {
     Ok(json!({ "documents": documents, "count": documents.len() }))
 }
 
-/// **会话内存观测** ✓（#11 路线 B）：进程内全部已载入文档的量度之和
 fn read_memory_status(ctx: &mut ToolContext<'_>) -> Result<Value> {
     let status = ctx.workspace.session_memory_status();
     Ok(json!({ "memory_status": status }))
@@ -2625,7 +2594,6 @@ pub fn nearest_tool_names(name: &str) -> Vec<&'static str> {
     near
 }
 
-/// **`explain_tool`** ✓ —— 把**一个工具**的签名吐出来（第 1557 轮；外部 `B10` 的建议）
 fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let _ = ctx; // 只读：不需要画布状态
     let name = match args.get("name").and_then(Value::as_str) {
@@ -2688,7 +2656,6 @@ fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **`yanshi_help`** —— 两级帮助的第二级（director-desk 的 `director_help` 同款语义）。
 fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let _ = ctx; // 只读：不需要画布状态；查的是注册表（ALL_TOOLS，与 explain_tool 同口径）
     let names = args.get("names").filter(|value| !value.is_null());
@@ -2733,7 +2700,6 @@ fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }
 }
 
-/// `yanshi_help` 的 `topic` 模式：返回该组的指引。
 fn topic_help(topic: &str) -> Result<Value> {
     const TOPICS: &str =
         "core／history／changeset／retouch／conflict／annotation／collab／structure／photo";
@@ -2828,7 +2794,6 @@ fn topic_help(topic: &str) -> Result<Value> {
     }))
 }
 
-/// `describe_canvas` 的 `estimated_memory_bytes` 估计器（报告 5/6 分诊第 1 项）。
 fn estimate_memory_bytes(
     rss_mb: Option<u64>,
     rss_per_atom: u64,
@@ -2936,7 +2901,6 @@ fn read_describe_canvas(ctx: &mut ToolContext<'_>) -> Result<Value> {
     }))
 }
 
-/// **本进程的 RSS（MB）** ✓ —— 读 `/proc/self/status` 的 `VmRSS`（Linux）。
 fn proc_rss_mb() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     for line in status.lines() {
@@ -2948,7 +2912,6 @@ fn proc_rss_mb() -> Option<u64> {
     None
 }
 
-/// **本机可用内存（MB）** ✓ —— 读 `/proc/meminfo` 的 `MemAvailable`（Linux）。
 fn proc_mem_available_mb() -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
     for line in meminfo.lines() {
@@ -3033,7 +2996,6 @@ fn read_get_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     Ok(value)
 }
 
-/// 孤儿 GC：默认只报告（干跑），`confirm: true` 才删除。
 fn read_collect_garbage(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let confirm = args
         .get("confirm")
@@ -3086,7 +3048,6 @@ fn read_collect_garbage(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     Ok(response)
 }
 
-/// **★ `list_brushes`：真的列出可用笔刷（P1 #9 · 第 254 轮）★**
 fn medium_brush_keywords(medium: &str) -> Option<&'static [&'static str]> {
     match medium {
         "oil" => Some(&[
@@ -3227,7 +3188,6 @@ fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **`.myb` 参数摘要：只列与**出厂默认不同**的字段（第 254 轮）**
 fn canonical_param_summary(brush: &hokusai::Brush) -> Value {
     let defaults = hokusai::Brush::new();
     let mut out = serde_json::Map::new();
@@ -3240,7 +3200,6 @@ fn canonical_param_summary(brush: &hokusai::Brush) -> Value {
     Value::Object(out)
 }
 
-/// **采集诊断包** ✓（`collect_diagnostics` ✓）—— 采集实现见 `crate::diagnostics` ✓。
 fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let mut limits = crate::diagnostics::Limits::default();
     if let Some(include) = optional_bool(args, "include_thumbnail") {
@@ -3302,7 +3261,6 @@ fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     Ok(value)
 }
 
-/// **单文档存活图层数上限** ✓（审计 M-6 ✓）。
 const MAX_LAYERS_PER_DOC: usize = 256;
 
 fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
@@ -3530,7 +3488,6 @@ fn write_delete_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     finish_mutation(ctx, &result, region)
 }
 
-/// **复制图层** ✓（用户点名的图层功能之一 ✓；后端此前**没有** ✗）。
 fn write_duplicate_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     type DupObject = (String, i64, Value, Value, Value, bool, bool, &'static str);
     let layer_id = require_str(args, "layer_id")?;
@@ -3746,7 +3703,6 @@ fn write_reorder_objects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     finish_mutation(ctx, &result, None)
 }
 
-/// **把一份大位图切成 256² 块并存好，返回索引哈希** ✓（第 170 轮 ✓）—— **(b1) 导入侧核心 ✓**。
 fn build_bitmap_tile_index(
     ctx: &ToolContext<'_>,
     blob_hash: &str,
@@ -3799,7 +3755,6 @@ fn build_bitmap_tile_index(
     store.put(&encoded).ok().map(|h| h.to_string())
 }
 
-/// **★ `list_fonts`：列出可用字体族 ✗ ★**（**字体方案 Phase 3 ✓）★
 fn read_list_fonts(_ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let db = crate::fonts::database(&[std::path::PathBuf::from("assets/fonts")]);
     let families = crate::fonts::families(db);
@@ -3809,7 +3764,6 @@ fn read_list_fonts(_ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     }))
 }
 
-/// **★ `draw_text` 的真字体路径 ✗ ★**（**字体方案 Phase 3 ✓）：**服务端栅格化 ⇒ 位图入库** ✓
 fn write_draw_text_with_font(
     ctx: &mut ToolContext<'_>,
     args: &Value,
@@ -3913,7 +3867,6 @@ fn write_draw_text_with_font(
     Ok(reply)
 }
 
-/// 校验 `data.points` 非空（空点列会提交一个无意义的原子 —— 审计发现的静默接受）。
 fn require_non_empty_points(args: &Value) -> Result<()> {
     let Some(points) = args
         .get("data")
@@ -3928,7 +3881,6 @@ fn require_non_empty_points(args: &Value) -> Result<()> {
     Ok(())
 }
 
-/// **`fill_region`**（AI 画家需求 P0-1.1 ✓）：把 `shape` 映射成 `draw_shape` 认的 `geometry` ✓
 fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let shape = require_object(args, "shape")?;
@@ -4416,7 +4368,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     Ok(response)
 }
 
-/// **纹理 blob 早校验** ✓（外部第 74 次报告 ✗）：返回**生效的 MIME** ✓。
 fn validate_texture_blob(ctx: &mut ToolContext<'_>, spec: &mut Value) -> Result<String> {
     let hash_text = spec
         .get("blob_hash")
@@ -4476,14 +4427,12 @@ fn validate_texture_blob(ctx: &mut ToolContext<'_>, spec: &mut Value) -> Result<
     Ok(effective)
 }
 
-/// **两个矩形之间的最短间距**（像素 ✓；重叠或相切 ⇒ 0 ✓）。
 fn rect_gap(a: &yanshi_core::Bbox, b: &yanshi_core::Bbox) -> f64 {
     let dx = (a.x - b.right()).max(b.x - a.right()).max(0.0);
     let dy = (a.y - b.bottom()).max(b.y - a.bottom()).max(0.0);
     (dx * dx + dy * dy).sqrt()
 }
 
-/// draw_* 回执的像素取证（P-12）：落笔前像素 + 单对象覆盖 tile，内存里合成比对。
 struct EvidenceBefore {
     /// 取证用的区域（整数对齐，已按画布裁剪）。
     bbox: Bbox,
@@ -4495,7 +4444,6 @@ struct EvidenceBefore {
     pixels: Vec<u8>,
 }
 
-/// draw_* 的像素取证结果（P-12）。
 struct DrawEvidence {
     /// 对象覆盖（tile 里 alpha>0 的像素，含画布外）；erase 例外：实际擦除的像素
     painted: usize,
@@ -4511,7 +4459,6 @@ struct DrawEvidence {
     distribution: DeltaDistribution,
 }
 
-/// 整数对齐（P-12）：左上取 floor、右下取 ceil ⇒ 像素格与文档整数坐标对上，
 fn align_bbox(bbox: Bbox) -> Bbox {
     let x0 = bbox.x.floor();
     let y0 = bbox.y.floor();
@@ -4520,7 +4467,6 @@ fn align_bbox(bbox: Bbox) -> Bbox {
     Bbox::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
 }
 
-/// 点列的包围盒（P-12）：`[[x,y], [x,y,p], [x,y,p,t], ...]` 只取前两元。
 fn points_bbox(data: &Value) -> Option<Bbox> {
     let points = data.get("points")?.as_array()?;
     let mut min_x = f64::INFINITY;
@@ -4548,7 +4494,6 @@ fn points_bbox(data: &Value) -> Option<Bbox> {
     Some(Bbox::new(min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
-/// 取证用的脏区估计（P-12）：提交之前按几何算，提交之后用 `dirty_bbox` 验算。
 fn draw_evidence_bbox(data: &Value, kind: AtomKind) -> Option<Bbox> {
     let expand = |bbox: Bbox, margin: f64| {
         Bbox::new(
@@ -4655,7 +4600,6 @@ fn draw_evidence_bbox(data: &Value, kind: AtomKind) -> Option<Bbox> {
     }
 }
 
-/// 取证要的落笔前像素（P-12）：提交之前渲染脏区。
 fn draw_evidence_capture(
     ctx: &mut ToolContext<'_>,
     data: &Value,
@@ -4722,7 +4666,6 @@ fn draw_evidence_capture(
     }
 }
 
-/// 两块同尺寸 RGBA 缓冲的 RGB 差（P-12；纯函数）。
 fn compare_pixel_buffers(before: &[u8], after: &[u8]) -> Option<(u8, DeltaDistribution)> {
     if before.len() != after.len() || before.len() % 4 != 0 {
         return None;
@@ -4745,7 +4688,6 @@ fn compare_pixel_buffers(before: &[u8], after: &[u8]) -> Option<(u8, DeltaDistri
     Some((max_delta, delta_distribution(&hist)))
 }
 
-/// tile 与落笔前像素合成比对（P-12；纯函数）。
 fn draw_evidence_compare(
     before: &EvidenceBefore,
     tile: (u32, u32, Vec<u8>),
@@ -4808,7 +4750,6 @@ fn draw_evidence_compare(
     })
 }
 
-/// erase 的取证比对（P-12；纯函数）。
 fn draw_evidence_compare_erase(
     before: &EvidenceBefore,
     after: (u32, u32, Vec<u8>),
@@ -4832,7 +4773,6 @@ fn draw_evidence_compare_erase(
     })
 }
 
-/// 把取证字段贴到 draw_* 回执上（P-12）。
 #[allow(clippy::too_many_arguments)]
 fn attach_draw_evidence(
     response: &mut Value,
@@ -5086,7 +5026,6 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
     Ok(response)
 }
 
-/// 矩形区域 ⇒ 蛇形盖章点列（`erase` 的 `data.region` 写法用）。
 fn region_erase_points(region: &Value, size: f64) -> Result<Vec<(f64, f64)>> {
     let bbox = parse_bbox(region).map_err(|_| {
         err_detail!(InvalidArgument, "erase 的 data.region 必须是 {x,y,w,h} 或 [x,y,w,h]")
@@ -5109,7 +5048,6 @@ fn region_erase_points(region: &Value, size: f64) -> Result<Vec<(f64, f64)>> {
     Ok(out)
 }
 
-/// stroke_path 的压感剖面（与工具参数 `pressure_profile` 一一对应）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StrokePressureProfile {
     /// 全程恒定 `pressure_max`。
@@ -5118,7 +5056,6 @@ enum StrokePressureProfile {
     Simulate,
 }
 
-/// stroke_path 的烘焙计划：一串待落笔的笔触（每笔一个子路径）。
 struct StrokePathPlan {
     /// 每笔的点列：`[x, y, pressure, time_ms]`。
     strokes: Vec<Vec<[f64; 4]>>,
@@ -5133,7 +5070,6 @@ fn profile_smoothstep(tau: f64) -> f64 {
     tau * tau * (3.0 - 2.0 * tau)
 }
 
-/// 纯函数：subpaths → 烘焙计划（详细设计 §5.2）。
 fn plan_stroke_path(
     subpaths: &[yanshi_render::path::Subpath],
     size: f64,
@@ -5186,13 +5122,11 @@ fn plan_stroke_path(
     plan
 }
 
-/// `path_guide` 解析结果（二期曲线尺吸附）：引导子路径在规范容差下展平的
 struct PathGuideSpec {
     polylines: Vec<Vec<(f64, f64)>>,
     radius: f64,
 }
 
-/// `path_guide` 参数解析（二期曲线尺吸附；brush_stroke / smart_edge_soften 共用）。
 fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<PathGuideSpec>> {
     let Some(guide) = args.get("path_guide") else {
         return Ok(None);
@@ -5270,7 +5204,6 @@ fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<
     Ok(Some(PathGuideSpec { polylines, radius }))
 }
 
-/// 把 `path_guide` 吸附施加到 (x, y) 点列（权重公式在
 fn apply_path_guide_xy(
     ctx: &mut ToolContext<'_>,
     args: &Value,
@@ -5286,7 +5219,6 @@ fn apply_path_guide_xy(
     ))
 }
 
-/// **沿路径描边 `stroke_path`**（曲线/路径一期 §5）：把 path 形状（或内联 subpaths）
 fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let invalid = |message: String| {
         err_detail!(InvalidArgument, message)
@@ -5420,7 +5352,6 @@ const OBJECT_PATCH_KEYS: [&str; 7] = [
     "visible", "enabled", "locked", "z_index", "layer_id", "metadata", "type",
 ];
 
-/// 通用「替换对象数据」✓ —— 设计把"修改对象内容"交给 `supersede`（5.2 修改类 ✓），
 fn write_replace_object_data(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let data = require_object(args, "data")?.clone();
@@ -5468,7 +5399,6 @@ fn write_update_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     }))
 }
 
-/// **`update_stroke` 的类型闸门** ✓ —— 只放行**由笔刷渲染**的对象 ✓（`stroke` / `path` ✓）。
 fn ensure_stroke_restylable(kind: ObjectType, object_id: &str) -> Result<()> {
     let otherwise = match kind {
         ObjectType::Stroke | ObjectType::Path => return Ok(()),
@@ -5492,7 +5422,6 @@ fn ensure_stroke_restylable(kind: ObjectType, object_id: &str) -> Result<()> {
     .with_object(object_id.to_owned()))
 }
 
-/// **把一条"烘好的"画笔笔触按来源重跑一遍** ✓ —— `update_stroke` 换色**真能生效**的地方 ✓。
 fn restyle_baked_brush_stroke(
     ctx: &mut ToolContext<'_>,
     args: &Value,
@@ -5665,7 +5594,6 @@ fn write_update_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     finish_mutation(ctx, &result, region)
 }
 
-/// 组对象的成员列表 ✓（不存在的组返回 `None` ✓，让调用方给出准确错误 ✓）。
 fn group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Option<Vec<String>> {
     let state = document_state(ctx).ok()?;
     let object = state.objects.get(group_id)?;
@@ -5688,7 +5616,6 @@ fn group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Option<Vec<String
     )
 }
 
-/// 校验组与成员 ✓（**本片边界**：成员必须存在 ✓、且**不能是组** ✗）。
 fn check_group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Result<()> {
     let state = document_state(ctx)?;
     if state.objects.get(group_id).map(|object| object.object_type)
@@ -5699,7 +5626,6 @@ fn check_group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Result<()> 
     Ok(())
 }
 
-/// 创建实例 ✓（设计 9.4 ✓；`resolve_object` 见 `fold.rs` 与 `render.rs` ✓）。
 fn read_get_dependency_graph(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
@@ -5733,7 +5659,6 @@ fn read_get_dependency_graph(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
     }))
 }
 
-/// **设置实例的同步策略** ✓（设计 9.4 `update_sync_policy` ✓）。
 fn write_update_sync_policy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let instance_id = require_str(args, "instance_id")?;
     let policy = require_str(args, "policy")?;
@@ -5756,7 +5681,6 @@ fn write_update_sync_policy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     Ok(json!({"ok": true, "instance_id": instance_id, "policy": policy, "head": result.head_seq}))
 }
 
-/// **设置实例的覆盖变换** ✓（设计 9.4 `update_override` ✓）。
 fn write_update_override(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let instance_id = require_str(args, "instance_id")?;
     {
@@ -5779,7 +5703,6 @@ fn write_update_override(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     Ok(json!({"ok": true, "instance_id": instance_id, "override": value, "head": result.head_seq}))
 }
 
-/// **脱离实例** ✓（设计 9.4 `detach_instance` ✓）：把它变成**独立对象** ✓ ——
 fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let instance_id = require_str(args, "instance_id")?;
     let new_id = args
@@ -5851,7 +5774,6 @@ fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     }))
 }
 
-/// **改写实例指向的 master** ✓（设计 9.4 `link_to_master` ✓）。
 fn write_link_to_master(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let instance_id = require_str(args, "instance_id")?;
     let master_id = require_str(args, "master_id")?;
@@ -5892,7 +5814,6 @@ fn write_link_to_master(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     )
 }
 
-/// **查看实例解析结果** ✓（设计 9.2 ✓）—— 让"解析"这件事**可观测** ✓，
 fn read_get_resolved_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let (object_type, master_id, local_transform) = {
@@ -5933,7 +5854,6 @@ fn read_get_resolved_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     }))
 }
 
-/// `{matrix, pivot}` → [`Transform`] ✓（与 `yanshi-render` 的同名逻辑一致 ✓）。
 fn transform_from_json(value: &Value) -> yanshi_core::Transform {
     let mut transform = yanshi_core::Transform::IDENTITY;
     if let Some(matrix) = value.get("matrix").and_then(Value::as_array) {
@@ -5954,7 +5874,6 @@ fn transform_from_json(value: &Value) -> yanshi_core::Transform {
     transform
 }
 
-/// 仿射合成 ✓：`outer ∘ inner`（先用 inner 再用 outer ✓），`pivot` 先折进矩阵 ✓。
 fn compose_transforms(
     outer: &yanshi_core::Transform,
     inner: &yanshi_core::Transform,
@@ -6123,7 +6042,6 @@ fn write_set_group_transform(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
     )
 }
 
-/// 取路径节点的坐标 ✓（`nodes` 的每一项是 `{x, y, in, out}` ✓）。
 fn normalize_dir(dx: f64, dy: f64) -> (f64, f64) {
     let length = (dx * dx + dy * dy).sqrt();
     if length <= 1e-12 {
@@ -6153,7 +6071,6 @@ fn node_xy(node: &Value) -> (f64, f64) {
     )
 }
 
-/// **在节点下标处切开一条路径** ✓（设计 792 的 `split` ✓）。
 fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let at = args.get("at").and_then(Value::as_u64).ok_or_else(|| {
@@ -6233,7 +6150,6 @@ fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// 闭合环的 RDP 简化（`combine_shapes` 用）：把环摊成「点列 + 首点」的开链
 type PrimParts = (
     yanshi_render::object::ShapeKind,
     yanshi_core::Bbox,
@@ -6265,7 +6181,6 @@ fn simplify_closed_ring(ring: &[(f64, f64)], eps: f64) -> Vec<(f64, f64)> {
     out
 }
 
-/// **简易布尔 `combine_shapes`**（曲线/路径二期 §9）：位图路线，补
 fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let invalid = |message: String| {
         err_detail!(InvalidArgument, message)
@@ -6572,7 +6487,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     }))
 }
 
-/// **矢量布尔 `combine_shapes`（engine=vector）**：输入形状先按
 #[allow(clippy::too_many_arguments)]
 fn write_combine_shapes_vector(
     ctx: &mut ToolContext<'_>,
@@ -6752,7 +6666,6 @@ fn write_combine_shapes_vector(
     }))
 }
 
-/// **多边形布尔** ✓（设计 792 的 `boolean` ✓）。
 fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_render::polygon::{boolean, BooleanMode};
     let object_id = require_str(args, "object_id")?;
@@ -6912,7 +6825,6 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }))
 }
 
-/// **把路径（或笔迹）转换成多边形形状** ✓（设计 792 的 `convert_to_shape` ✓）。
 fn write_convert_to_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let shape_id = args
@@ -6993,7 +6905,6 @@ fn write_convert_to_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     }))
 }
 
-/// **把笔迹转换成路径** ✓（设计 792 的 `convert_to_path` ✓）。
 fn write_convert_to_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let path_id = args
@@ -7057,7 +6968,6 @@ fn write_convert_to_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     }))
 }
 
-/// **旋转 / 缩放 / 平移一个对象** ✓（设计 783 的 `transform_object` ✓）。
 fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let compose = optional_bool(args, "compose").unwrap_or(true);
@@ -7175,7 +7085,6 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     }))
 }
 
-/// 对象 id 在文档里的**槽位三态**（期 1 E-b）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ObjectSlot {
     /// 存活：走正常更新路。
@@ -7186,7 +7095,6 @@ enum ObjectSlot {
     Tombstoned,
 }
 
-/// 槽位判定（纯函数、只读状态）。对象 id 是**文档全局**的
 fn object_slot(state: &DocumentState, object_id: &str) -> ObjectSlot {
     match state.objects.get(object_id) {
         None => ObjectSlot::Absent,
@@ -7195,13 +7103,11 @@ fn object_slot(state: &DocumentState, object_id: &str) -> ObjectSlot {
     }
 }
 
-/// `object_slot` 的 ctx 入口（写入路径的前置检查，期 1 E-b 设计名）。
 fn ensure_object_slot(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<ObjectSlot> {
     let state = document_state(ctx)?;
     Ok(object_slot(&state, object_id))
 }
 
-/// 删掉某对象的全部 `Tombstone` 原子 id（日志序）——`restore_object`
 fn tombstone_atom_ids(document: &crate::document::Document, object_id: &str) -> Vec<String> {
     let mut tombstones = Vec::new();
     for atom in document.log().iter() {
@@ -7215,7 +7121,6 @@ fn tombstone_atom_ids(document: &crate::document::Document, object_id: &str) -> 
     tombstones
 }
 
-/// **复活墓碑对象**（期 1 E-b 的 revive 半程）：逐条 `Revert` 其
 fn revive_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<Vec<String>> {
     let tombstones = {
         let document = open_doc(ctx)?;
@@ -7229,7 +7134,6 @@ fn revive_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<Vec<Strin
     Ok(reverted)
 }
 
-/// **恢复已删除的对象** ✓（设计 783 的 `restore_object` ✓）。
 fn write_restore_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let (tombstones, state_present, alive) = {
@@ -7282,7 +7186,6 @@ fn write_restore_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     }))
 }
 
-/// 原子涉及的 `object_id` / `layer_id` ✓（工具与历史检索都按这两个字段过滤 ✓）。
 fn atom_object_id(atom: &yanshi_core::Atom) -> Option<&str> {
     atom.payload.get("object_id").and_then(Value::as_str)
 }
@@ -7291,7 +7194,6 @@ fn atom_layer_id(atom: &yanshi_core::Atom) -> Option<&str> {
     atom.payload.get("layer_id").and_then(Value::as_str)
 }
 
-/// 一份"原子的摘要" ✓（历史类只读工具共用一个形状 ✓ ⇒ 不会各自长出不同字段 ✓）。
 fn atom_summary(atom: &yanshi_core::Atom) -> Value {
     json!({
         "atom_id": atom.id,
@@ -7308,7 +7210,6 @@ fn atom_summary(atom: &yanshi_core::Atom) -> Value {
     })
 }
 
-/// **一个对象的原子版本链** ✓（设计 776 的 `get_object_history` ✓）。
 fn read_get_object_history(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let document = open_doc(ctx)?;
@@ -7357,7 +7258,6 @@ fn read_get_object_history(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     }))
 }
 
-/// **按条件检索原子** ✓（设计 776 的 `find_atom` ✓）。
 fn normalize_color(value: Option<&Value>) -> Value {
     let Some(value) = value else {
         return Value::Null;
@@ -7598,7 +7498,6 @@ fn read_find_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **两个序号之间的日志差分** ✓（设计 776 的 `get_diff` ✓）。
 fn read_get_diff(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let from_seq = optional_count(args, "from_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(500).min(5000) as usize;
@@ -7640,7 +7539,6 @@ fn read_get_diff(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **引用图的向上方向** ✓（设计 776 的 `get_ancestors` ✓）。
 fn read_get_ancestors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
@@ -7718,10 +7616,8 @@ fn read_get_changesets(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     Ok(json!({"ok": true, "changesets": changesets, "count": changesets.len()}))
 }
 
-/// **整体撤销一个变更集** ✓（设计 793 ✓）。
 type Gesture = (Option<String>, Vec<(u64, String, String)>);
 
-/// **撤销最后 N 笔** ✓（目标 ⑦ ✓）—— **一笔 = 同一个 `object_id` 的全部原子** ✓。
 fn collect_gestures(
     document: &crate::document::Document,
     want_alive: bool,
@@ -7776,7 +7672,6 @@ fn collect_gestures(
     (gestures, ignored)
 }
 
-/// **只读的撤销状态** ✓（F02）：报"现在还能撤几笔／重做几笔"，**什么也不改**。
 fn read_get_undo_status(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let document = open_doc(ctx)?;
     let (gestures, ignored) = collect_gestures(document, true);
@@ -7842,7 +7737,6 @@ fn write_undo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **重做最后 N 笔被撤销的笔迹** ✓（`undo_last` 的对称面 ✓）。
 fn write_redo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let requested = args
         .get("count")
@@ -7892,7 +7786,6 @@ fn write_redo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **读工作区偏好** ✓（目标 ⑧-1 ✓）。
 fn read_get_preferences(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let keys: Option<Vec<String>> = args.get("keys").and_then(Value::as_array).map(|items| {
         items
@@ -7914,7 +7807,6 @@ fn read_get_preferences(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     }))
 }
 
-/// **合并写入工作区偏好** ✓（目标 ⑧-1 ✓）。
 fn write_set_reference(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let blob_hash = require_str(args, "blob_hash")?;
     let parsed: yanshi_core::BlobHash = blob_hash.parse().map_err(|_| {
@@ -8010,7 +7902,6 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     }))
 }
 
-/// **笔迹路径编辑** ✓（设计 792 行：`path_edit`（split, merge, join, close, reverse, boolean,
 fn write_begin_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     match ctx.workspace.begin_changeset(&ctx.doc_id, &ctx.session) {
         Some(changeset) => Ok(json!({"ok": true, "changeset_id": changeset, "open": true})),
@@ -8018,7 +7909,6 @@ fn write_begin_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Val
     }
 }
 
-/// **Blob 三级生命周期与孤儿回收** ✓（设计 §6.3 ✓）。
 fn write_blob_gc(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let dry_run = optional_bool(args, "dry_run").unwrap_or(true);
     let confirm = optional_bool(args, "confirm").unwrap_or(false);
@@ -8074,7 +7964,6 @@ fn write_blob_gc(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     Ok(response)
 }
 
-/// **把工具参数解析成原子** ✓（`submit_offline` 用 ✓）。
 fn parse_offline_atoms(ctx: &ToolContext<'_>, args: &Value) -> Result<Vec<Atom>> {
     let entries = require_array(args, "atoms")?;
     if entries.is_empty() {
@@ -8104,7 +7993,6 @@ fn parse_offline_atoms(ctx: &ToolContext<'_>, args: &Value) -> Result<Vec<Atom>>
     Ok(atoms)
 }
 
-/// 把校验错误写成一句人看得懂的话 ✓（"分支对比"里要显示它 ✓）。
 fn stash_reason(error: &YanshiError) -> String {
     match error.context.detail.as_deref() {
         Some(detail) => format!("{:?}：{detail}", error.code),
@@ -8112,7 +8000,6 @@ fn stash_reason(error: &YanshiError) -> String {
     }
 }
 
-/// **重连时提交离线期间的原子** ✓（设计 §12.4 ✓）。
 fn write_submit_offline(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let atoms = parse_offline_atoms(ctx, args)?;
     let count = atoms.len();
@@ -8156,7 +8043,6 @@ fn write_submit_offline(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     }
 }
 
-/// **列出悬空变更集** ✓（§898 的"分支对比"要的素材 ✓）。
 fn read_list_stashes(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let entries: Vec<Value> = ctx
         .workspace
@@ -8177,7 +8063,6 @@ fn read_list_stashes(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> 
     Ok(json!({"ok": true, "stashes": entries, "count": entries.len()}))
 }
 
-/// **强制应用到当前 HEAD** ✓（§898 的第二种上层选择 ✓ —— 设计自己注明"**可能产生视觉错误**" ✓，
 fn write_apply_stash(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let stash_id = require_str(args, "stash_id")?;
     let entry = ctx
@@ -8222,7 +8107,6 @@ fn write_apply_stash(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **丢弃悬空变更集** ✓（§898 的第一种上层选择 ✓）。
 fn write_discard_stash(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let stash_id = require_str(_args, "stash_id")?;
     let taken = ctx.workspace.take_stash(&stash_id)?;
@@ -8238,7 +8122,6 @@ fn write_discard_stash(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value
     }
 }
 
-/// **重采样一个光栅对象** ✓（设计 777 的 `resample` ✓）。
 fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let filter_name = optional_str(args, "filter").unwrap_or_else(|| "bilinear".to_owned());
@@ -8381,7 +8264,6 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     Ok(value)
 }
 
-/// **解决采样性替换冲突** ✓（设计 12.3 ✓ —— 设计把它写得非常明确 ✓，这一节是全篇最清楚的之一 ✓）。
 fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let resolution = require_str(args, "resolution")?;
     const RESOLUTIONS: [&str; 4] = ["keep_ours", "keep_theirs", "discard", "merge"];
@@ -8550,7 +8432,6 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     }))
 }
 
-/// **开始一个事务** ✓（设计 777 ✓；设计只给了名字 ⇒ 语义见 `Workspace::transactions` 的说明 ✓）。
 fn write_begin_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     match ctx.workspace.begin_transaction(&ctx.doc_id, &ctx.session) {
         Some(changeset) => Ok(json!({"ok": true, "changeset_id": changeset, "transaction": true})),
@@ -8558,7 +8439,6 @@ fn write_begin_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<V
     }
 }
 
-/// **收尾当前事务** ✓：原子保留 ✓，且它们同属一个变更集 ⇒ 可作为一组撤销 ✓。
 fn write_commit_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.transaction(&ctx.doc_id, &ctx.session) else {
         return Err(err_detail!(PreconditionFailed, "本会话没有打开的事务（先 begin_transaction）".to_owned()));
@@ -8568,7 +8448,6 @@ fn write_commit_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<
     Ok(json!({"ok": true, "changeset_id": changeset, "atoms": atoms, "transaction": false}))
 }
 
-/// **收尾当前变更集** ✓：原子**保留** ✓，只是此后不再并入 ✓。
 fn write_commit_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.close_changeset(&ctx.doc_id, &ctx.session) else {
         return Err(err_detail!(PreconditionFailed, "本会话没有打开的变更集（先 begin_changeset）".to_owned()));
@@ -8577,7 +8456,6 @@ fn write_commit_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Va
     Ok(json!({"ok": true, "changeset_id": changeset, "atoms": atoms, "open": false}))
 }
 
-/// **放弃当前变更集** ✓：把它里面的原子**整体撤销** ✓，然后关闭 ✓。
 fn write_abort_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.close_changeset(&ctx.doc_id, &ctx.session) else {
         return Err(err_detail!(PreconditionFailed, "本会话没有打开的变更集（先 begin_changeset）".to_owned()));
@@ -8589,7 +8467,6 @@ fn write_abort_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Val
     )
 }
 
-/// 数一个变更集里有多少条原子 ✓（只读 ✓）。
 fn changeset_atom_count(ctx: &ToolContext<'_>, changeset_id: &str) -> Result<usize> {
     let document = open_doc(ctx)?;
     Ok(document
@@ -8599,7 +8476,6 @@ fn changeset_atom_count(ctx: &ToolContext<'_>, changeset_id: &str) -> Result<usi
         .count())
 }
 
-/// **撤销一个变更集里的全部原子** ✓ —— `revert_changeset` 与 `abort_changeset` 共用这一份 ✓。
 fn revert_changeset_atoms(
     ctx: &mut ToolContext<'_>,
     changeset_id: &str,
@@ -8634,7 +8510,6 @@ fn revert_changeset_atoms(
     }
 }
 
-/// **列出变更集** ✓（设计 793 的 `revert_changeset` 要撤销的对象）。
 fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let op = require_str(args, "op")?;
     let object_id = require_str(args, "object_id")?;
@@ -8940,7 +8815,6 @@ fn write_cancel_job(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     Ok(json!({"job_id": job_id, "status": status}))
 }
 
-/// **看在飞的变更操作** ✓（外部测试报告 P1）。
 fn read_get_inflight(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let registry = ctx.workspace.inflight();
     let wanted = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
@@ -8961,7 +8835,6 @@ fn read_get_inflight(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **请求取消在飞的变更操作** ✓（外部测试报告 P1）。
 fn write_cancel_operation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if !ctx.role.can_edit() {
         return Err(err_detail!(PermissionDenied, format!("该 token 的角色是 {} ⇒ 不允许取消别人的操作（读类查询不受限）", ctx.role.as_str())));
@@ -8989,7 +8862,6 @@ fn write_cancel_operation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     }))
 }
 
-/// **`set_layer_blend`**（AI 画家需求 P1-4 ✓）：**薄包装** ✓ ——
 fn load_brush_json(ctx: &ToolContext<'_>, brush_name: &str) -> Result<(String, Value)> {
     let (name, _brush) = load_brush(ctx.workspace, brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
@@ -9002,7 +8874,6 @@ fn load_brush_json(ctx: &ToolContext<'_>, brush_name: &str) -> Result<(String, V
     Ok((name, data))
 }
 
-/// 把改好的 `.myb` JSON 写回工作区缓存（`import_asset(overwrite)` ⇒ 预设覆盖内置；
 fn persist_brush_json(ctx: &mut ToolContext<'_>, name: &str, data: &Value) -> Result<Value> {
     let bytes = serde_json::to_vec_pretty(data).map_err(|error| {
         err_detail!(PreconditionFailed, format!("{name} 的笔刷 JSON 序列化失败 ⇒ 未写入任何字节：{error}"))
@@ -9018,7 +8889,6 @@ fn persist_brush_json(ctx: &mut ToolContext<'_>, name: &str, data: &Value) -> Re
     )
 }
 
-/// **`get_brush_dynamics`**：把一支笔的**全部**动力学读出来 —— 66 项设置的
 fn read_get_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let format = optional_str(args, "format").unwrap_or_else(|| "json".to_string());
@@ -9094,7 +8964,6 @@ fn read_get_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     }))
 }
 
-/// **`set_brush_curve`**：写任意一条 `{设置} × {输入}` 曲线（原始偏移口径）。
 fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let setting_name = require_str(args, "setting")?;
@@ -9167,7 +9036,6 @@ fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     }))
 }
 
-/// **`apply_curve_preset`**：一键套用命名曲线形状（倍率口径，快速通道）。
 fn write_apply_curve_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     const SHAPES: [(&str, &[(f64, f64)]); 6] = [
         ("linear", &[(0.0, 0.5), (1.0, 1.0)]),
@@ -9226,7 +9094,6 @@ fn write_apply_curve_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     }))
 }
 
-/// **`set_brush_dynamics`**（AI 画家需求 P1-7 ✓）：把"倍率曲线"写进工作区缓存里的一份 `.myb` ✓。
 fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let curve = require_object(args, "curve")?;
@@ -9365,7 +9232,6 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     }))
 }
 
-/// **`list_engine_capabilities`** ✓：一处导出引擎的**全部能力面** ✓。
 fn read_list_engine_capabilities(_ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let brush_settings: Vec<&str> = hokusai::BrushSetting::ALL
         .iter()
@@ -9416,7 +9282,6 @@ fn read_list_engine_capabilities(_ctx: &mut ToolContext<'_>, _args: &Value) -> R
     }))
 }
 
-/// **`get_brush_settings`** ✓：把引擎真正实现的全部动力学读出来 ✓。
 fn read_get_brush_settings(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let (name, _brush) = load_brush(ctx.workspace, &brush_name)?;
@@ -9456,7 +9321,6 @@ fn read_get_brush_settings(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     }))
 }
 
-/// **`set_brush_setting`** ✓：写一项 `base_value`（**不动 `inputs` 曲线** ✗）。
 fn write_set_brush_setting(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let setting = require_str(args, "setting")?;
@@ -9540,10 +9404,7 @@ fn write_set_property(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         let note = "图层 set_property 的 background 未生效：图层没有 background 字段，\
             该值只存进图层 metadata，文档底色与渲染像素均未变；改底色目前没有合法入口，\
             不要以本次 ok:true 判断底色已改";
-        match value.get_mut("warnings") {
-            Some(Value::Array(items)) => items.push(json!(note)),
-            _ => value["warnings"] = json!([note]),
-        }
+        push_warning(&mut value, note);
     }
     Ok(value)
 }
@@ -9557,7 +9418,6 @@ fn write_lock_layer(ctx: &mut ToolContext<'_>, args: &Value, locked: bool) -> Re
     finish_mutation(ctx, &result, None)
 }
 
-/// 调整 / 滤镜（都通过 `CreateObject` 创建，由内核的 `parse_object` 统一解释）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EffectKind {
     /// 调整对象（`data.adjustment_type`）。
@@ -9592,7 +9452,6 @@ impl EffectKind {
     }
 }
 
-/// 校验效果参数：内核没实现的类型/越界数值一律在工具层拒绝（5.7），不写入日志。
 fn parse_cube_lut(text: &str) -> Result<(u32, Vec<f32>)> {
     let err =
         |detail: String| err_detail!(InvalidArgument, detail);
@@ -9696,7 +9555,6 @@ fn parse_cube_lut(text: &str) -> Result<(u32, Vec<f32>)> {
     Ok((size, table))
 }
 
-/// `color_lut` 的 `path` 参数处理：在 `add/update_adjustment` 写入文档前，
 fn resolve_lut_path(
     name: &str,
     params: &mut serde_json::Map<String, Value>,
@@ -9740,7 +9598,6 @@ fn resolve_lut_path(
     Ok(())
 }
 
-/// **impasto/relief 的 alpha 恒定警告探针**（报告 5+6 §2 第 2 项）。
 fn relief_alpha_constant_detail(ctx: &mut ToolContext<'_>, object_id: &str) -> Option<String> {
     let state = document_state(ctx).ok()?;
     let object = state.objects.get(object_id)?;
@@ -9803,7 +9660,6 @@ fn relief_alpha_constant_detail(ctx: &mut ToolContext<'_>, object_id: &str) -> O
     ))
 }
 
-/// 把一条警告对象追加到回执顶层 `warnings`（已是数组则续接，不是数组则重建）。
 fn push_top_warning(response: &mut Value, result: &CommitResult, kind: &str, detail: String) {
     let warning = json!({
         "atom_id": result.atom_id,
@@ -9897,7 +9753,6 @@ fn write_add_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind) -
     Ok(response)
 }
 
-/// **复活并替换**（期 1 E-b）：`write_add_effect` 的墓碑支路。
 struct ReviveEffect<'a> {
     /// 调用方指定的目标图层（须与墓碑旧身所属图层一致）。
     layer_id: &'a str,
@@ -10031,7 +9886,6 @@ fn revive_effect_in_place(
     outcome
 }
 
-/// **批量配方 `apply_adjustments`**（包 B，2026-10-21）：一次调用按序建多个调整对象。
 fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let items = require_array(args, "adjustments")?;
     if items.is_empty() {
@@ -10251,7 +10105,6 @@ fn write_update_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind
     Ok(response)
 }
 
-/// 从**落盘 JSON** 估一个包围盒（`rect`/`ellipse` 用 x/y/w/h，`polygon` 取点集极值）。
 fn shape_json_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
     match shape.get("kind").and_then(Value::as_str).unwrap_or("") {
         "rect" | "ellipse" => {
@@ -10291,7 +10144,6 @@ fn shape_json_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
     }
 }
 
-/// **位图选区的 bbox**：`bbox` 是**数组** `[x, y, w, h]`（`commit_bitmap_selection` 与折叠层都用这个）
 fn bitmap_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
     let a = shape.get("bbox").and_then(Value::as_array)?;
     let n = |i: usize| a.get(i).and_then(Value::as_f64);
@@ -10302,7 +10154,6 @@ fn bitmap_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
     Some((x, y, x + w, y + h))
 }
 
-/// 把两个选区形状按 `mode` 合成为一张位图：写 blob、注册掩膜、返回 `(bbox, blob_hash, png_len)`。
 pub(super) fn merge_selection_shapes(
     ctx: &mut ToolContext<'_>,
     old_json: &Value,
@@ -10405,7 +10256,6 @@ fn read_list_selections(ctx: &mut ToolContext<'_>) -> Result<Value> {
     Ok(json!({"selections": selections, "count": selections.len()}))
 }
 
-/// 修图对象（`clone_stamp` / `heal`）：内核只实现了这两种，其余类型不放行。
 fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let points = require_array(args, "points")?;
@@ -10537,7 +10387,6 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
     finish_mutation(ctx, &result, region)
 }
 
-/// 图章补丁：抓取源区域像素 → 存 blob（**先于**原子，6.3）→ 建 `raster_patch` 对象。
 fn write_patch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let source = parse_bbox(require_object(args, "source_region")?)?;
@@ -10595,7 +10444,6 @@ fn write_patch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     finish_mutation(ctx, &result, region)
 }
 
-/// 估计去雾参数（只读）：整幅渲染后按暗通道先验给出建议大气光。
 fn read_estimate_dehaze(ctx: &mut ToolContext<'_>) -> Result<Value> {
     let (width, height) = {
         let state = document_state(ctx)?;
@@ -10620,7 +10468,6 @@ fn read_estimate_dehaze(ctx: &mut ToolContext<'_>) -> Result<Value> {
     }))
 }
 
-/// 液化（`push` / `twirl` / `pinch`）：创建 `liquify` 对象。
 fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let points = require_array(args, "points")?;
@@ -10751,7 +10598,6 @@ fn read_list_effects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// 记录一条建议（12.6：`suggest` 原子**包含 patch**）。
 fn write_suggest(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let patch = require_array(args, "patch")?;
     if patch.is_empty() {
@@ -10812,7 +10658,6 @@ fn write_suggest(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// 所有已实现 profile 的并集（与 HTTP 服务端默认集一致）。
 fn all_implemented_profiles() -> Vec<Profile> {
     vec![
         Profile::Core,
@@ -10824,7 +10669,6 @@ fn all_implemented_profiles() -> Vec<Profile> {
     ]
 }
 
-/// 建议预览（不应用）：逐步校验并归类，供人工/AI 在应用前审阅。
 fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let suggestion_id = optional_str(args, "suggestion_id");
     let patch = if let Some(patch) = args.get("patch") {
@@ -10925,7 +10769,6 @@ fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     }))
 }
 
-/// 预览里补充执行的「效果类参数」校验（与处理器共用同一函数，避免两条标准漂移）。
 fn preview_effect_check(tool: &str, args: &Value) -> Result<()> {
     let (kind, key) = match tool {
         "add_adjustment" => (EffectKind::Adjustment, "adjustment_type"),
@@ -10939,7 +10782,6 @@ fn preview_effect_check(tool: &str, args: &Value) -> Result<()> {
     validate_effect(kind, name, &params)
 }
 
-/// 建议的作用域：整层/整文档级别、区域并集、以及涉及的图层与对象 id。
 struct SuggestScope {
     /// `document` / `layer` / `region` / `none`。
     affects: &'static str,
@@ -10951,7 +10793,6 @@ struct SuggestScope {
     objects: BTreeSet<String>,
 }
 
-/// 由 patch 推导作用域（复用逐步的影响预估，保证与预览口径一致）。
 fn suggestion_scope(patch: &[Value]) -> SuggestScope {
     let mut scope = SuggestScope {
         affects: "none",
@@ -10994,7 +10835,6 @@ fn suggestion_scope(patch: &[Value]) -> SuggestScope {
     scope
 }
 
-/// 两条建议是否冲突：同图层（层/文档级）、同对象、或区域相交。
 fn scopes_conflict(a: &SuggestScope, b: &SuggestScope) -> Option<String> {
     if a.affects == "document" || b.affects == "document" {
         return Some("两者之一会改变图层结构（整文档失效）".to_owned());
@@ -11019,7 +10859,6 @@ fn scopes_conflict(a: &SuggestScope, b: &SuggestScope) -> Option<String> {
     }
 }
 
-/// 单步校验：工具存在且 mutating、参数形状、效果类取值范围、引用顺序。
 fn check_single_step(
     registry: &ToolRegistry,
     tool: &str,
@@ -11038,7 +10877,6 @@ fn check_single_step(
     check_step_order(tool, args, layers, objects)
 }
 
-/// 接受前的**全量预检**：任一步不合法就整体拒绝，避免「部分应用」。
 fn preflight_patch(ctx: &mut ToolContext<'_>, patch: &[Value]) -> Result<()> {
     let registry = ToolRegistry::with_profiles(&all_implemented_profiles());
     let (mut layers, mut objects) = {
@@ -11066,7 +10904,6 @@ fn preflight_patch(ctx: &mut ToolContext<'_>, patch: &[Value]) -> Result<()> {
     Ok(())
 }
 
-/// 按 patch 顺序检查引用有效性，并更新「已知图层/对象」集合。
 fn check_step_order(
     tool: &str,
     args: &Value,
@@ -11134,7 +10971,6 @@ fn check_step_order(
     Ok(())
 }
 
-/// 预估某一步骤的影响范围（按内核真实的 dirty 语义推导）。
 fn estimate_step_impact(tool: &str, args: &Value) -> (&'static str, Option<Bbox>) {
     let number = |key: &str| args.get(key).and_then(Value::as_f64);
     let data = args.get("data");
@@ -11249,14 +11085,12 @@ fn estimate_step_impact(tool: &str, args: &Value) -> (&'static str, Option<Bbox>
     ("unknown", None)
 }
 
-/// 从 `object_id` 参数推导对象包围盒（拿不到就用 `region`/`bbox` 参数兜底）。
 fn object_bbox_from_args(args: &Value) -> Option<Bbox> {
     args.get("region")
         .and_then(Bbox::from_value)
         .or_else(|| args.get("bbox").and_then(Bbox::from_value))
 }
 
-/// 补丁步骤的粗分类（供预览展示；精确影响范围在应用时由内核计算）。
 fn tool_class(tool: &str) -> &'static str {
     if tool.starts_with("add_adjustment")
         || tool.starts_with("add_filter")
@@ -11289,13 +11123,11 @@ fn tool_class(tool: &str) -> &'static str {
     }
 }
 
-/// 接受建议：按序重放 patch（设计 12.6：`accept_suggestion → reapply`）。
 fn write_accept_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let suggestion_id = require_str(args, "suggestion_id")?;
     accept_one(ctx, &suggestion_id)
 }
 
-/// 批量接受：逐条尝试，**不因个别失败中断**，逐条报告结果。
 fn write_accept_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let ids = require_array(args, "suggestion_ids")?;
     if ids.is_empty() {
@@ -11337,7 +11169,6 @@ fn write_accept_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     }))
 }
 
-/// 接受单条建议：查找 patch → 重放 → 提交接受原子 → 更新关联标注。
 fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     let suggestion_id = suggestion_id.to_owned();
     let (patch, annotation_id) = {
@@ -11453,14 +11284,12 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     }))
 }
 
-/// 拒绝建议：提交 `reject_suggestion` 原子记录原因，并把引用它的标注置为 rejected。
 fn write_reject_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let suggestion_id = require_str(args, "suggestion_id")?;
     let reason = optional_str(args, "reason").unwrap_or_default();
     reject_one(ctx, &suggestion_id, &reason)
 }
 
-/// 批量拒绝：与批量接受对称 —— **逐条尝试、个别失败不中断**，逐条返回结果。
 fn write_reject_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let ids = require_array(args, "suggestion_ids")?;
     if ids.is_empty() {
@@ -11502,7 +11331,6 @@ fn write_reject_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     }))
 }
 
-/// 拒绝单条建议（含状态闸门，与接受侧镜像）。
 fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> Result<Value> {
     {
         let document = open_doc(ctx)?;
@@ -11578,7 +11406,6 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
     }))
 }
 
-/// **原子类型的统一拼法** ✓ —— 返回 **snake_case** ✓（`create_layer` ✓、`comment` ✓），
 fn kind_label(kind: &AtomKind) -> String {
     serde_json::to_value(kind)
         .ok()
@@ -11586,7 +11413,6 @@ fn kind_label(kind: &AtomKind) -> String {
         .unwrap_or_else(|| format!("{kind:?}"))
 }
 
-/// **`new_document` 回执的 root 标识**：只给**标识**，绝不给**原始路径**。
 fn root_identifier(workspace: &Workspace) -> String {
     match workspace.root_path() {
         Some(root) => {
@@ -11601,7 +11427,6 @@ fn root_identifier(workspace: &Workspace) -> String {
     }
 }
 
-/// **`new_document`** ✓ —— 一键得到一块**空白画布** ✓（真实用户 §六-4 ✓）。
 fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
     let root_id = root_identifier(ctx.workspace);
@@ -11751,7 +11576,6 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     Ok(receipt)
 }
 
-/// **`medium_stroke`** ✓ —— 用**介质插件**画一笔 ✓（真实用户 P1-3 要的那件事 ✓）。
 fn parse_symmetry_arg(args: &Value) -> Result<yanshi_render::Symmetry> {
     let name = optional_str(args, "symmetry").unwrap_or_else(|| "none".to_owned());
     match name.as_str() {
@@ -11762,7 +11586,6 @@ fn parse_symmetry_arg(args: &Value) -> Result<yanshi_render::Symmetry> {
     }
 }
 
-/// **★ 把一块 RGBA 按画布中心线镜像 ✗ ★**（**第 253 轮 ✓）
 fn mirror_rgba(rgba: &[u8], width: u32, height: u32, symmetry: yanshi_render::Symmetry) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let mut out = vec![0u8; rgba.len()];
@@ -11783,7 +11606,6 @@ fn mirror_rgba(rgba: &[u8], width: u32, height: u32, symmetry: yanshi_render::Sy
     out
 }
 
-/// **★ 介质笔触的"每点颜色"（P1 缺口修复）★**（第 254 轮）
 type DenseStrokeGradient = (Vec<(f64, f64, f64)>, Vec<[f32; 4]>);
 
 fn medium_gradient_points(
@@ -11832,7 +11654,6 @@ fn medium_gradient_points(
     (dense_points, dense_colors)
 }
 
-/// 一次混色（byte 空间 → 0..1 单位 ✓）；`alpha` 保持整笔的 alpha ✓。
 fn mixed_color(
     mixing: yanshi_render::color::ColorMixing,
     from: [u8; 3],
@@ -12002,10 +11823,7 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
                     "`{key}` 用的 `#RRGGBBAA` 带半透明 alpha（{alpha}/255）⇒ 介质颜色只取 RGB，\
                      这个 alpha **被忽略**（画面不会变透明）；透明度请用 `opacity` 参数"
                 );
-                match value.get_mut("warnings") {
-                    Some(Value::Array(items)) => items.push(json!(note)),
-                    _ => value["warnings"] = json!([note]),
-                }
+                push_warning(&mut value, note);
             }
         }
     }
@@ -12065,10 +11883,7 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
             "请求 size={size_requested} 超过上限 {} ⇒ 已夹紧到 size_used={size} 落笔",
             max_dab.unwrap_or(f64::NAN)
         );
-        match value.get_mut("warnings") {
-            Some(Value::Array(items)) => items.push(json!(warning)),
-            _ => value["warnings"] = json!([warning]),
-        }
+        push_warning(&mut value, warning);
     }
     value["painted_pixels"] = json!(painted_pixels);
     value["painted_pixels_raw"] = json!(painted_pixels);
@@ -12106,7 +11921,6 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     Ok(value)
 }
 
-/// 单通道差值分布（P-15）：同一遍遍历里由 256 桶直方图算出，不另扫一遍。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DeltaDistribution {
     /// 改了的像素里，差值的中位值（p50）。
@@ -12119,7 +11933,6 @@ pub(crate) struct DeltaDistribution {
     pub changed_pixels: u32,
 }
 
-/// 256 桶直方图 → 差值分布（P-15；`brush_stroke`／`medium_stroke`／`draw_*` 三处共用）。
 pub(crate) fn delta_distribution(hist: &[u32; 256]) -> DeltaDistribution {
     let total: u32 = hist.iter().skip(1).sum();
     if total == 0 {
@@ -12143,7 +11956,6 @@ pub(crate) fn delta_distribution(hist: &[u32; 256]) -> DeltaDistribution {
     }
 }
 
-/// `count_painted_and_delta` 的返回值：四个旧量 + 差值分布（P-15）。
 pub(crate) struct PaintedDelta {
     /// 逐字节不同的像素数（与旧口径一致）。
     pub painted: usize,
@@ -12157,7 +11969,6 @@ pub(crate) struct PaintedDelta {
     pub distribution: DeltaDistribution,
 }
 
-/// **这一笔改了多少个像素** ✓（`medium_stroke` 的 `painted_pixels` ✓；2026-10-16 ✓）。
 fn count_painted_and_delta(base: Option<&[u8]>, produced: &[u8]) -> PaintedDelta {
     let mut painted = 0usize;
     let mut delta_max = 0u8;
@@ -12204,7 +12015,6 @@ fn count_painted_and_delta(base: Option<&[u8]>, produced: &[u8]) -> PaintedDelta
     }
 }
 
-/// **`export_project`** ✓ —— 一键打成 `.yanshi` 工程包 ✓（真实用户提的缺口 ✓）。
 fn write_verify_package(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let path = require_str(args, "path")?;
     let bytes = std::fs::read(&path).map_err(|error| {
@@ -12247,7 +12057,6 @@ fn write_verify_package(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     }))
 }
 
-/// **导入 `.yanshi` 工程包** ✓（与 `export_project` 配对 ✓）。
 fn write_import_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let path = require_str(args, "path")?;
     let doc_id = optional_str(args, "doc_id");
@@ -12267,14 +12076,12 @@ fn write_import_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     Ok(value)
 }
 
-/// **`delete_document`** ✓ —— 真正删掉一份文档 ✓
 fn write_delete_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let document_id = require_str(args, "document_id")?;
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
     ctx.workspace.delete_document(&document_id)
 }
 
-/// **`release_document`** —— 把一份文档从内存里放下（与 HTTP 的
 fn write_release_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let document_id = require_str(args, "document_id")?;
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
@@ -12296,7 +12103,6 @@ fn write_release_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     }))
 }
 
-/// **`reopen_document`** —— 把一份已落盘的文档重新装进内存（与服务端的
 fn write_reopen_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let document_id = require_str(args, "document_id")?;
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
@@ -12324,7 +12130,6 @@ fn write_reopen_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     }))
 }
 
-/// **`revoke_token`**（审计 H-2）：吊销本文档的一个 capability token ✓。
 fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if ctx.role != crate::token::Role::Owner {
         return Err(err_detail!(PermissionDenied, format!("吊销令牌只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来吊销）", ctx.role.as_str())));
@@ -12344,7 +12149,6 @@ fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     })))
 }
 
-/// **`gradient_blend`**（AI 画家需求 P0-1.2）：两点之间**位置与颜色同时插值**，逐笔交给
 fn scatter_next(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -12354,7 +12158,6 @@ fn scatter_next(state: &mut u64) -> f64 {
     ((z >> 11) as f64) / ((1u64 << 53) as f64)
 }
 
-/// **`scatter_strokes`**（AI 画家需求 P0-1.3）：区域里随机撒点 ✓，逐笔交给 `write_brush_stroke` ✓
 fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let brush = require_str(args, "brush")?;
@@ -12752,7 +12555,6 @@ fn write_gradient_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     Ok(value)
 }
 
-/// **解析 `{r,g,b,a}` 颜色参数** ✓（0..255 ✓；`a` 缺省 255 ✓）。
 fn parse_hex_colour(text: &str) -> Option<[u8; 4]> {
     let trimmed = text.trim();
     let body = trimmed.strip_prefix('#').unwrap_or(trimmed);
@@ -12784,7 +12586,6 @@ fn parse_hex_colour(text: &str) -> Option<[u8; 4]> {
     }
 }
 
-/// **颜色取值的统一入口**（对象或十六进制都认 ✓）—— **认不出来就报错** ✓。
 fn parse_colour_value(value: &Value, name: &str) -> Result<[u8; 4]> {
     if let Some(text) = value.as_str() {
         return parse_hex_colour(text).ok_or_else(|| {
@@ -13011,10 +12812,8 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     Ok(value)
 }
 
-/// **一键有机底色 `toned_ground`**（反馈报告 §5.3，功能需求小到中）：
 const TONED_GROUND_LAYER_NAME: &str = "底色（笔触）";
 
-/// **确定性伪随机**（splitmix64 ✓）：`seed` 相同 ⇒ 行颜色与抖动逐位相同 ✓ ⇒
 fn toned_ground_next(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -13206,7 +13005,6 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }))
 }
 
-/// **改已有文档底色 `rebackground`**（反馈报告 §4 单拆项）：
 fn rebackground_channel(color: &Value, key: &str, required: bool) -> Result<u8> {
     match color.get(key) {
         None => {
@@ -13253,7 +13051,6 @@ fn write_rebackground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     Ok(value)
 }
 
-/// **`save_palette`**（AI 画家需求 P1-5 的写侧）：把 `colors` 规范成 `R G B` ⇒ 写一份临时 `.gpl` ⇒
 fn write_save_palette(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let name = require_str(args, "name")?;
     let colors = require_array(args, "colors")?;
@@ -13342,7 +13139,6 @@ fn write_list_palette_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
     }))
 }
 
-/// **笔迹的区域** ✓（落笔前喂底图与落笔后读回像素**共用这一份** ✓）。
 fn brush_stroke_region(
     points: &[(f64, f64, f64)],
     size: Option<f64>,
@@ -13367,7 +13163,6 @@ fn brush_stroke_region(
     (x0, y0, x1, y1, width, height)
 }
 
-/// **一次 `.myb` 落笔的纯计算结果** ✓（不碰文档 ✓、不提交原子 ✓）。
 pub(crate) struct BrushPaint {
     /// 解析后的资产名 ✓（形如 `2B_pencil.myb` ✓）。
     name: String,
@@ -13397,7 +13192,6 @@ pub(crate) struct BrushPaint {
     is_erase: bool,
 }
 
-/// **时间戳 → 每步秒数**（`parse_brush_point_times` 与重放共用 ✓）——
 fn dtimes_from_times(times: &[Option<f64>]) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::with_capacity(times.len());
     let mut previous_ms: Option<f64> = None;
@@ -13415,7 +13209,6 @@ fn dtimes_from_times(times: &[Option<f64>]) -> Vec<f64> {
     out
 }
 
-/// **采样点解析** ✓：`[[x,y], [x,y,pressure?], ...]` ✓（`brush_stroke` / `brush_preview` 共用 ✓）。
 fn parse_brush_point_times(args: &Value) -> Result<Vec<f64>> {
     let Some(raw) = args.get("points").and_then(Value::as_array) else {
         return Ok(Vec::new());
@@ -13431,7 +13224,6 @@ fn parse_brush_point_times(args: &Value) -> Result<Vec<f64>> {
     Ok(dtimes_from_times(&times))
 }
 
-/// **★ 每个点都显式给了压力吗（P1 #11 humanize 的"爆炸半径开关"）★**（第 254 轮）
 fn all_points_have_pressure(args: &Value) -> bool {
     match args.get("points").and_then(Value::as_array) {
         Some(items) if !items.is_empty() => items
@@ -13441,7 +13233,6 @@ fn all_points_have_pressure(args: &Value) -> bool {
     }
 }
 
-/// **★ 整笔压力"几乎恒定"吗（真机报告 P1：`pressure_curve`）★**（第 254 轮）
 fn points_are_flat(points: &[(f64, f64, f64)]) -> bool {
     let Some(first) = points.first() else {
         return true;
@@ -13452,7 +13243,6 @@ fn points_are_flat(points: &[(f64, f64, f64)]) -> bool {
         .all(|(_, _, pressure)| (pressure - first.2).abs() <= EPSILON)
 }
 
-/// **★ 拟人起收笔包络（需求文档附录二）★**（第 254 轮）
 fn apply_humanize_envelope(points: &mut [(f64, f64, f64)]) {
     if points.len() < 2 {
         return;
@@ -13479,7 +13269,6 @@ fn apply_humanize_envelope(points: &mut [(f64, f64, f64)]) {
     }
 }
 
-/// **★ 退化成"一个点"的笔触自动展开（真机报告 P2 #1）★**（第 254 轮）
 fn expand_degenerate_points(
     points: Vec<(f64, f64, f64)>,
     size: Option<f64>,
@@ -13521,7 +13310,6 @@ fn expand_degenerate_points(
         .collect()
 }
 
-/// 退化点的环相位：**只由坐标决定**（⇒ 可重放、可复现 ✓ 与 `path_guide`/`style` 那套确定性纪律一致 ✓）。
 fn dot_phase(x: f64, y: f64) -> f64 {
     let mut h = x.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15);
     h ^= y.to_bits().wrapping_add(0x1656_67B1_9E37_79F9);
@@ -13534,7 +13322,6 @@ fn parse_brush_points(args: &Value) -> Result<Vec<(f64, f64, f64)>> {
     brush_points_from_json(args.get("points"))
 }
 
-/// **从 JSON 解析控制点** ✓ —— 落笔（`points` ✓）与"改色重跑"（对象上的 `source.points` ✓）
 fn brush_points_from_json(value: Option<&Value>) -> Result<Vec<(f64, f64, f64)>> {
     let raw_points = value
         .and_then(Value::as_array)
@@ -13562,14 +13349,12 @@ fn brush_points_from_json(value: Option<&Value>) -> Result<Vec<(f64, f64, f64)>>
     Ok(points)
 }
 
-/// **显式 `color_space` 参数的解析**（C1）—— 只认 `"srgb"` / `"linear"` 两个值。
 pub(crate) fn parse_color_space_arg(
     args: &Value,
 ) -> Result<Option<yanshi_render::color::ColorSpace>> {
     color_space_from_value(args.get("color_space"))
 }
 
-/// **从一个 JSON 值读 `color_space`**（C1）：`parse_color_space_arg` 的值形态，
 pub(crate) fn color_space_from_value(
     value: Option<&Value>,
 ) -> Result<Option<yanshi_render::color::ColorSpace>> {
@@ -13585,7 +13370,6 @@ pub(crate) fn color_space_from_value(
     }
 }
 
-/// **对象式颜色落在哪个域** ✓（与 `parse_spec_color` 的对象分支**同一条规则** ✓：
 pub(crate) fn object_color_is_byte_domain(map: &serde_json::Map<String, Value>) -> bool {
     map.iter().any(|(key, value)| {
         matches!(key.as_str(), "r" | "g" | "b" | "a")
@@ -13593,7 +13377,6 @@ pub(crate) fn object_color_is_byte_domain(map: &serde_json::Map<String, Value>) 
     })
 }
 
-/// **颜色输入值实际走了哪个解释空间** ✓（A5 回显 `applied.color_space` ✓；C1 的参数在第 6 块加）。
 pub(crate) fn color_space_of(value: &Value) -> &'static str {
     match value {
         Value::String(text) if text.starts_with('#') => "hex",
@@ -13611,7 +13394,6 @@ pub(crate) fn color_space_of(value: &Value) -> &'static str {
     }
 }
 
-/// **显式 `color_space` 下实际生效的解释空间**（C1 回显）—— 回显词汇与
 pub(crate) fn effective_color_space(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -13630,7 +13412,6 @@ pub(crate) fn effective_color_space(
     }
 }
 
-/// **报告 5/6 第 6 项：显式 `linear` 下渐变两端混写判据**。
 pub(crate) fn mixed_color_space_warning(
     color: Option<&Value>,
     color_to: Option<&Value>,
@@ -13668,7 +13449,6 @@ pub(crate) fn mixed_color_space_warning(
     ))
 }
 
-/// **报告 4 P4：未传 `color_space` 且浮点色走了线性直通时的回执 warning 判据**。
 pub(crate) fn default_linear_color_warning(
     color: Option<&Value>,
     color_to: Option<&Value>,
@@ -13686,7 +13466,6 @@ pub(crate) fn default_linear_color_warning(
     })
 }
 
-/// **本次调用生效参数的回显对象** ✓（A5：只加在 `brush_stroke`／`medium_stroke` 回执 ✓）。
 pub(crate) fn applied_echo_values(
     wait_for_render: bool,
     wait_budget_ms: u64,
@@ -13709,7 +13488,6 @@ pub(crate) fn applied_echo_values(
     applied
 }
 
-/// [`applied_echo_values`] 的调用方形态 ✓：从 `ctx` 与 `args` 取值 ✓。
 pub(crate) fn applied_echo(ctx: &ToolContext<'_>, args: &Value) -> Value {
     let space = parse_color_space_arg(args).ok().flatten();
     applied_echo_values(
@@ -13723,7 +13501,6 @@ pub(crate) fn applied_echo(ctx: &ToolContext<'_>, args: &Value) -> Value {
     )
 }
 
-/// **色彩写法与其它绘制工具统一** ✓：`{r,g,b,a}`（0..255 ✓）、`[r,g,b,(a)]`（0..1 线性或 0..255 字节 ✓）、
 fn brush_color_to_hsv_with_space(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -13734,7 +13511,6 @@ fn brush_color_to_hsv_with_space(
     ))
 }
 
-/// **`#RRGGBBAA` 的 alpha 被丢掉时要说出来** ✓（P2-8；期 2 块 2）：
 fn hex_alpha_dropped(value: &Value) -> Option<u8> {
     let text = value.as_str()?;
     let hex = text.strip_prefix('#').unwrap_or(text);
@@ -13746,7 +13522,6 @@ fn hex_alpha_dropped(value: &Value) -> Option<u8> {
     (alpha < 255).then_some(alpha)
 }
 
-/// **颜色 → sRGB 字节（带显式空间）**（C1）：不传空间（`None`）⇒ 与既有量级切换逐字节相同；
 fn brush_color_to_srgb_bytes_with_space(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -13762,7 +13537,6 @@ fn brush_color_to_srgb_bytes_with_space(
     ])
 }
 
-/// **按弧长把路径加密到"够多段"** ✓ —— 一笔多色要沿长度均匀换色 ✓。
 fn densify_for_ramp(
     points: &[(f64, f64, f64)],
     step: f64,
@@ -13818,7 +13592,6 @@ fn densify_for_ramp(
     out
 }
 
-/// **把控制点按 Catmull-Rom 重采样** ✓ —— 复用**渲染层那一份**插值 ✗（不自己写第二份 ✓）。
 fn apply_tremor(points: &[(f64, f64, f64)], amount: f64, seed: u64) -> Vec<(f64, f64, f64)> {
     if amount <= 0.0 || points.len() < 2 {
         return points.to_vec();
@@ -13945,7 +13718,6 @@ pub fn smooth_stroke_points(points: &[(f64, f64, f64)]) -> Vec<(f64, f64, f64)> 
         .collect()
 }
 
-/// **★ 大面积预览的点列（新功能问题 6）★**（第 254 轮）
 fn area_preview_points(size: f64) -> Vec<(f64, f64, f64)> {
     let length = (size * 5.0).clamp(64.0, 160.0);
     let margin = size + 8.0;
@@ -13966,7 +13738,6 @@ fn area_preview_points(size: f64) -> Vec<(f64, f64, f64)> {
     points
 }
 
-/// **预览用的固定采样笔迹** ✓ —— 同一支笔刷 ⇒ **逐字节相同**的预览 ✓（判据要用它 ✓）。
 fn default_preview_points(size: f64) -> Vec<(f64, f64, f64)> {
     let length = (size * 5.0).clamp(64.0, 160.0);
     let margin = size + 8.0;
@@ -13980,7 +13751,6 @@ fn default_preview_points(size: f64) -> Vec<(f64, f64, f64)> {
     ]
 }
 
-/// 一次落笔的**区域** ✓（整数像素边界 ✓）—— 底图 / 读回 / 掩膜三处**必须用同一个** ✗
 #[derive(Clone, Copy)]
 struct PaintRegion {
     /// 左 ✓。
@@ -14027,7 +13797,6 @@ impl PaintRegion {
     }
 }
 
-/// 把 surface 里某个区域读成 **RGBA8** ✓（`>> 7` 把 fix15 映回 0..255 ✓），并数出非空像素 ✓。
 fn read_surface_region(
     surface: &hokusai::tile_mem::MemSurface,
     region: PaintRegion,
@@ -14086,10 +13855,8 @@ fn read_surface_region(
     (rgba, painted)
 }
 
-/// **★ 落笔 dab 循环的累计纳秒 ✗ ★**（**第 246 轮 ✓；用户裁定「先量笔触占比」✓）
 static STAMP_DAB_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// **某设置的求值后值（只计 `brush_radius` 那条映射）**（P-4 跟进：水彩 s36 洗白）。
 fn radius_evaluated_value(brush: &hokusai::Brush, setting: hokusai::BrushSetting) -> f64 {
     let sv = brush.get(setting);
     let mut value = f64::from(sv.base_value);
@@ -14103,7 +13870,6 @@ fn radius_evaluated_value(brush: &hokusai::Brush, setting: hokusai::BrushSetting
 }
 
 #[allow(clippy::too_many_arguments)]
-/// **接着上一段继续走** ✓ —— 多色笔迹要逐段换颜色 ✓，但**不能在段边界重新播种** ✗
 fn stamp_stroke_from(
     brush: &hokusai::Brush,
     state: &mut hokusai::BrushState,
@@ -14221,7 +13987,6 @@ pub fn myb_text_reads_the_canvas(text: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// **★ 这支笔刷的压感映射（真机报告 2026-10-15：`pressure_curve` 只对敏感笔刷有效）★**
 fn brush_pressure_response(brush: &hokusai::Brush) -> (bool, Vec<&'static str>) {
     let settings: Vec<&'static str> = hokusai::BrushSetting::ALL
         .iter()
@@ -14269,12 +14034,10 @@ pub fn brush_reads_the_canvas(brush: &hokusai::Brush) -> bool {
         || brush_is_pure_eraser(brush)
 }
 
-/// **落墨掩膜** ✓ —— 用**同一支笔刷、同一条路径**在一块**空 surface** 上再走一遍 ✓，
 fn prime_stroke_total_length(state: &mut hokusai::BrushState, points: &[(f64, f64, f64)]) {
     state.stroke_total_length = yanshi_core::stroke_length::total_length(points);
 }
 
-/// **落笔顶层结论的唯一口径** ✓（A1/B1；`brush_stroke` 与 `medium_stroke` 共用）
 pub(crate) fn landed_reason(
     clipped: u64,
     ink_footprint: u64,
@@ -14291,7 +14054,6 @@ pub(crate) fn landed_reason(
     }
 }
 
-/// **纯涂抹笔刷（opaque = 0 ✓）在这里是空的** ✓ —— 那没关系 ✓：
 pub(crate) fn origin_of(kind: AtomKind, payload: &Value) -> &'static str {
     if payload
         .get("source")
@@ -14317,7 +14079,6 @@ pub(crate) fn deposit_nudge(size: f64) -> f64 {
     (size * 0.5).max(4.0)
 }
 
-/// **短路径延长**（反馈期 1：3.6a 短笔画单 dab 兜底）。
 pub(crate) fn extend_short_path(
     points: &[(f64, f64, f64)],
     trigger: f64,
@@ -14383,7 +14144,6 @@ fn brush_deposit_mask(
     read_surface_region(&surface, region).0
 }
 
-/// **解析一支 `.myb` 笔刷** ✓（工作区缓存优先 ✓，与落笔时同一套规则 ✓）。
 fn load_brush(workspace: &Workspace, brush_name: &str) -> Result<(String, hokusai::Brush)> {
     let name = if brush_name.ends_with(".myb") {
         brush_name.to_owned()
@@ -14434,12 +14194,10 @@ fn load_brush(workspace: &Workspace, brush_name: &str) -> Result<(String, hokusa
     Ok((name, brush))
 }
 
-/// **一条 `import_image` 的 `source` 是不是"可重放的配方"** ✓ —— 工程包导出用它决定
 pub(crate) fn brush_source_is_replayable(workspace: &Workspace, source: &Value) -> bool {
     brush_source_replay_rejection(workspace, source).is_none()
 }
 
-/// **一个 `source` 为什么不可重放** ✓（`None` ＝ 可重放 ✓）—— 与
 fn brush_source_replay_rejection(workspace: &Workspace, source: &Value) -> Option<&'static str> {
     if source.get("kind").and_then(Value::as_str) != Some("brush") {
         return Some("kind_not_brush");
@@ -14459,7 +14217,6 @@ fn brush_source_replay_rejection(workspace: &Workspace, source: &Value) -> Optio
     }
 }
 
-/// **从一条净荷里取笔触配方** ✓（P-2 / X-14）：`brush_stroke` 的原子把 `source`
 pub(crate) fn payload_brush_source(payload: &Value) -> Option<&Value> {
     payload
         .get("source")
@@ -14472,7 +14229,6 @@ pub(crate) fn payload_brush_source(payload: &Value) -> Option<&Value> {
         })
 }
 
-/// **一类 `kept_no_recipe` 的唯一原因** ✓（第 230 轮 ✓，取**第一条不通过的净荷**的拒绝原因 ✓）：
 pub(crate) fn payloads_replay_rejection(
     workspace: &Workspace,
     payloads: Option<&Vec<Value>>,
@@ -14491,14 +14247,12 @@ pub(crate) fn payloads_replay_rejection(
     "all_replayable_but_kept"
 }
 
-/// **按记录的 `source` 把一张位图重跑出来** ✓（工程包不带位图时，导入端用它补回来 ✓）。
 type ExportResultKey = (String, String, u64, bool, String);
 type ExportResultValue = (Vec<u8>, crate::service::ExportStats);
 type ExportResultMap = std::collections::HashMap<ExportResultKey, ExportResultValue>;
 static EXPORT_RESULT_CACHE: std::sync::OnceLock<std::sync::Mutex<ExportResultMap>> =
     std::sync::OnceLock::new();
 
-/// **一次"试画"的存档**：提交时要原样贴回去（方案 B：存位图）。
 struct AttemptRecord {
     doc_id: String,
     layer_id: String,
@@ -14535,7 +14289,6 @@ fn export_result_lookup(key: &ExportResultKey) -> Option<ExportResultValue> {
         .and_then(|guard| guard.get(key).cloned())
 }
 
-/// 记住本次结果 —— **调用方必须先确认"没有任何 blob 被打包"** ✓（见上面的说明）。
 fn export_result_remember(key: ExportResultKey, value: ExportResultValue) {
     if let Ok(mut guard) = export_result_cache().lock() {
         guard.clear();
@@ -14543,13 +14296,10 @@ fn export_result_remember(key: ExportResultKey, value: ExportResultValue) {
     }
 }
 
-/// 尝试表里**每个文档**最多留这么多条（超出按创建顺序淘汰最旧的）✓。
 const MAX_ATTEMPTS_PER_DOC: usize = 100;
 
-/// `log.jsonl` 保留的最大行数：一次尝试最多两行（try + commit/discard）⇒
 const MAX_ATTEMPT_LOG_LINES: usize = MAX_ATTEMPTS_PER_DOC * 4;
 
-/// 磁盘上的尝试目录保留 7 天 ✓：跨进程重启仍可查是特性 ✓，但无界堆积会吃满 /tmp ✗。
 const ATTEMPT_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
 
 static ATTEMPT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -14558,12 +14308,10 @@ fn next_attempt_seq() -> u64 {
     ATTEMPT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// 尝试落盘的根目录 —— **只此一处** ✓（三处曾各写一遍 ⇒ 改地址时会漏改 ✗）。
 fn attempt_root() -> std::path::PathBuf {
     std::env::temp_dir().join("yanshi-attempts")
 }
 
-/// 淘汰**该文档**最旧的记录直到不超过 `cap`；返回被淘汰的 id ✓。
 fn evict_attempts_over_cap(map: &mut AttemptMap, doc_id: &str, cap: usize) -> Vec<String> {
     let mut mine: Vec<(u64, String)> = map
         .iter()
@@ -14583,10 +14331,8 @@ fn evict_attempts_over_cap(map: &mut AttemptMap, doc_id: &str, cap: usize) -> Ve
     evicted
 }
 
-/// 每个进程只清一次（`try_stroke` 与 `list_attempts` 共用）✓。
 static ATTEMPT_CLEANUP: std::sync::Once = std::sync::Once::new();
 
-/// 启动时清掉**过期**的尝试目录（最后修改早于 7 天）✓。
 fn cleanup_stale_attempt_dirs() {
     ATTEMPT_CLEANUP.call_once(|| {
         let removed = cleanup_attempt_dirs_older_than(
@@ -14599,7 +14345,6 @@ fn cleanup_stale_attempt_dirs() {
     });
 }
 
-/// 删掉 `root` 下最新文件修改时间早于 `retention` 的目录；返回删除的个数 ✓。
 fn cleanup_attempt_dirs_older_than(
     root: &std::path::Path,
     retention: std::time::Duration,
@@ -14632,7 +14377,6 @@ fn cleanup_attempt_dirs_older_than(
     removed
 }
 
-/// 只保留 `log.jsonl` 的最后 `max_lines` 行 ✓（先淘汰旧记录 ✓）。
 fn prune_attempt_log(dir: &std::path::Path, max_lines: usize) {
     let path = dir.join("log.jsonl");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -14646,7 +14390,6 @@ fn prune_attempt_log(dir: &std::path::Path, max_lines: usize) {
     let _ = std::fs::write(&path, format!("{kept}\n"));
 }
 
-/// **按记录的 `source` 把一笔重跑出来** ✓（export 重放证明与 `update_stroke` 共用 ✓）。
 pub(crate) fn replay_brush_paint(ctx: &mut ToolContext<'_>, source: &Value) -> Result<BrushPaint> {
     let brush = source
         .get("brush")
@@ -14720,7 +14463,6 @@ pub(crate) fn replay_brush_bitmap(
     Ok(paint.rgba)
 }
 
-/// `brush_params` 子键描述表：`{规范名: 数值}` 里每个键的一句话语义。
 const BRUSH_PARAM_GLOSSES: &[(&str, &str)] = &[
     ("opaque", "不透明度（0=透明，1=不透明）"),
     ("opaque_multiply", "不透明度乘数（缺省随压感 0→1）"),
@@ -14790,10 +14532,8 @@ const BRUSH_PARAM_GLOSSES: &[(&str, &str)] = &[
     ("gridmap_scale_y", "网格笔尖 Y 缩放"),
 ];
 
-/// 描述表缺失语义行时的占位标记（生产输出里出现它即表示表未同步；判据禁它）。
 const BRUSH_PARAM_GLOSS_PENDING: &str = "（语义待补）";
 
-/// 描述表的一行。
 pub(crate) struct BrushParamCatalogEntry {
     /// 规范名（`BrushSetting::cname()`）。
     pub cname: &'static str,
@@ -14805,7 +14545,6 @@ pub(crate) struct BrushParamCatalogEntry {
     pub gloss: &'static str,
 }
 
-/// 生成描述表条目（键集合 = `BrushSetting::ALL`，缺省 = 空笔刷实测值）。
 pub(crate) fn brush_params_catalog_entries() -> Vec<BrushParamCatalogEntry> {
     let empty = hokusai::myb::from_str("{}").ok();
     hokusai::BrushSetting::ALL
@@ -14834,7 +14573,6 @@ pub(crate) fn brush_params_catalog_entries() -> Vec<BrushParamCatalogEntry> {
         .collect()
 }
 
-/// 描述表渲染文本（接在 `brush_stroke` 的 `brush_params` 描述之后）。
 pub(crate) fn brush_params_catalog_text() -> String {
     let entries = brush_params_catalog_entries();
     let mut out = String::new();
@@ -14881,7 +14619,6 @@ fn semantic_brush_alias(key: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// **别名展开的缩放系数** ✓（第 1000+ 轮 ✓）：**∴ 组名**不是"把同一个值复制到 N 个参数"✗** ——
 fn alias_scale(group_key: &str, name: &str) -> f32 {
     match (group_key, name) {
         ("color_variance", _) => 0.2,
@@ -14956,7 +14693,6 @@ fn preview_background(args: &Value) -> Option<[u8; 4]> {
 }
 
 #[allow(clippy::too_many_arguments)] // 13 个实参：笔刷渲染的完整上下文，拆结构体反而更难读
-/// 意图级笔刷参数 → `brush_params` 别名，与显式 `brush_params` 合并（显式优先）。
 fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
     const INTENT_ALIASES: [(&str, &str); 2] = [
         ("hand_tremor", "hand_jitter"),
@@ -15070,7 +14806,6 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
     }
 }
 
-/// 对选区覆盖率做方框模糊（`clip_to_selection` 的 feather 用）。
 fn box_blur_coverage(coverage: &mut yanshi_render::geometry::Coverage, radius: u32) {
     let (w, h) = (coverage.width as usize, coverage.height as usize);
     if w == 0 || h == 0 || radius == 0 || coverage.data.len() < w * h {
@@ -15219,7 +14954,6 @@ pub fn clip_bbox_early_out(
     sx + sw <= mx0 || mx0 + mw <= sx || sy + sh <= my0 || my0 + mh <= sy
 }
 
-/// 解析单个几何对象（外层或孔洞）。`tool` 只用于错误信息。
 fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
     if v.get("geometry").is_some() || v.get("bbox").is_some() {
         return Err(err_detail!(InvalidArgument, format!("{tool} 的 `shape` 用的是**平铺**形式：{{\"type\":\"rect\",\"x\":…,\"y\":…,\"w\":…,\"h\":…}} ／ {{\"type\":\"circle\",\"x\":…,\"y\":…,\"r\":…}} ／ {{\"type\":\"polygon\",\"points\":[[x,y],…]}} ✓ （`kind` 可以与 `type` 互换 ✓，但**不要**用 `bbox`／`geometry` ✗），而这次收到的是 `draw_shape.geometry` 那一套 ⇒ **不猜、不兜底成 (0,0,100,100)**（那会擦错地方还回 `ok:true` ✗）")));
@@ -15541,7 +15275,6 @@ pub fn direction_field_from_coverage(
     }
 }
 
-/// 一维盒式模糊（`direction_field_from_coverage` 用）。`horizontal` 控制方向。
 fn box_blur_1d(grid: &[f64], w: usize, h: usize, r: usize, horizontal: bool) -> Vec<f64> {
     let mut out = vec![0.0; w * h];
     if horizontal {
@@ -15618,7 +15351,6 @@ pub fn parse_direction_field(
     (DirectionField::Constant(fallback_deg), None)
 }
 
-/// 构造 Q1 变换矩阵：`M = T(translate) ∘ T(pivot) ∘ R(rotate) ∘ S(scale) ∘ T(-pivot)`。
 fn selection_affine(dx: f64, dy: f64, sx: f64, sy: f64, theta: f64, px: f64, py: f64) -> Affine2x3 {
     let (cos_t, sin_t) = (theta.cos(), theta.sin());
     [
@@ -15631,7 +15363,6 @@ fn selection_affine(dx: f64, dy: f64, sx: f64, sy: f64, theta: f64, px: f64, py:
     ]
 }
 
-/// 2x3 仿射矩阵求逆（Q1 位图选区逆向重采样用）。退化矩阵返回 `None`。
 fn invert_affine(m: &Affine2x3) -> Option<Affine2x3> {
     let [a, b, c, d, e, f] = *m;
     let det = a * e - b * d;
@@ -15649,7 +15380,6 @@ fn invert_affine(m: &Affine2x3) -> Option<Affine2x3> {
     ])
 }
 
-/// 双线性插值采样 u8 网格（Q1 位图选区逆向重采样）。越界按 0 处理
 fn bilinear_sample_u8_zero_fill(grid: &[u8], w: usize, h: usize, x: f64, y: f64) -> u8 {
     let x0 = x.floor() as i64;
     let y0 = y.floor() as i64;
@@ -15669,7 +15399,6 @@ fn bilinear_sample_u8_zero_fill(grid: &[u8], w: usize, h: usize, x: f64, y: f64)
     v.round().clamp(0.0, 255.0) as u8
 }
 
-/// 从选区 shape JSON 提取包围盒 `(x, y, w, h)`（Q1：算 pivot 缺省值与变换后 bbox 用）。
 fn selection_shape_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
     let kind = shape
         .get("kind")
@@ -15729,7 +15458,6 @@ fn selection_shape_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
     }
 }
 
-/// 从 shape JSON 提取多边形顶点（Q1 旋转变换用）。rect 返回 4 角点。
 fn selection_shape_points(shape: &Value, bbox: (f64, f64, f64, f64)) -> Option<Vec<(f64, f64)>> {
     let kind = shape
         .get("kind")
@@ -15769,7 +15497,6 @@ fn selection_shape_points(shape: &Value, bbox: (f64, f64, f64, f64)) -> Option<V
     }
 }
 
-/// **笔刷预览** ✓ —— 用**同一支笔刷真画一小笔** ✓，回一张小 PNG ✓。
 fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let preview_explicit_max_px = explicit_max_px(args)?;
     let preview_wants_image = wants_return_image(args);
@@ -15921,7 +15648,6 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     Ok(value)
 }
 
-/// **★ `swatch_brush_strokes`：试笔触（P0 #6 · 需求文档附录五）★**
 fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let swatch_explicit_max_px = explicit_max_px(args)?;
     let swatch_max_px = swatch_explicit_max_px.or_else(|| {
@@ -16141,7 +15867,6 @@ fn write_list_assets(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **名字 → 用途标签**的启发式表 ✓（报告第 5 条 ✓：让"199 支笔刷"可按用途筛 ✓）。
 const BRUSH_TAG_HINTS: &[(&str, &[&str])] = &[
     ("fur", &["fur", "hair", "bristle", "pelt"]),
     ("feather", &["feather", "plume", "wing"]),
@@ -16173,7 +15898,6 @@ const BRUSH_TAG_HINTS: &[(&str, &[&str])] = &[
     ("eraser", &["eras", "wipe", "clean"]),
 ];
 
-/// **导入一件资产** ✓ —— 用户明确要求"**Web 与 MCP 都要能导入**" ✓。
 fn write_import_asset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let kind = require_str(args, "kind")?;
     let name = require_str(args, "name")?;
@@ -16240,7 +15964,6 @@ fn write_import_asset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }))
 }
 
-/// **资产列表转 JSON** ✓（三类共用 ✓ ⇒ 三处不会各变一样 ✗）。
 fn asset_entries_to_json(entries: &[crate::service::TextureEntry]) -> Vec<Value> {
     entries
         .iter()
@@ -16262,7 +15985,6 @@ fn asset_entries_to_json(entries: &[crate::service::TextureEntry]) -> Vec<Value>
         .collect()
 }
 
-/// **资产分类** ✓ —— 就是文件名前缀 ✓（不另造一套分类 ✗）：`classic-` / `deevad-` / `ramon-` /
 fn asset_category(name: &str) -> &'static str {
     for category in ["classic", "deevad", "ramon", "brushkit"] {
         if name.starts_with(category) {
@@ -16293,7 +16015,6 @@ fn write_list_textures(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     }))
 }
 
-/// **客户端给的输出路径必须落在允许目录内** —— 第三方代码审计的 P0 第 1 条：
 fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
     let mut out = std::path::PathBuf::new();
     for part in path.components() {
@@ -16310,7 +16031,6 @@ fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
-/// 规则：只接受**相对**路径 ✓；拒绝任何 `..` 组件 ✓；相对**导出目录**解析
 fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
     let candidate = std::path::Path::new(raw);
     let root = std::env::var("YANSHI_EXPORT_DIR")
@@ -16342,7 +16062,6 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
     Ok(root.join(candidate.strip_prefix("exports").unwrap_or(candidate)))
 }
 
-/// **导出失败删目标文件**（P2-12 的 RAII 守卫）。
 pub(crate) struct DeleteTargetOnFailure {
     path: Option<std::path::PathBuf>,
 }
@@ -16366,7 +16085,6 @@ impl Drop for DeleteTargetOnFailure {
     }
 }
 
-/// **读取一条原子的完整记录（含净荷）** ✓ —— 补的是"**日志看得到、却不知道改了什么**"这个缺口 ✓。
 fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let group_id = require_str(args, "group_id")?;
     let document = open_doc(ctx)?;
@@ -16405,7 +16123,6 @@ fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     Ok(out)
 }
 
-/// **`revert_to_seq`**：撤销所有 `seq > n` 的笔迹原子（需求 v2 §4.4：阶段回退）。
 fn write_revert_to_seq(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let target = optional_count(args, "seq")?.ok_or_else(|| {
         err_detail!(InvalidArgument, "seq 必填（撤销 seq 大于它的笔迹）")
@@ -16447,7 +16164,6 @@ fn write_revert_to_seq(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     Ok(out)
 }
 
-/// **`revert_atoms`**：逐个撤销一组原子（需求 v2 §4.4：「找到坏笔 ⇒ 精准挖掉」）。
 fn write_revert_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let ids: Vec<String> = match args.get("atom_ids").and_then(Value::as_array) {
         Some(list) => list
@@ -16484,7 +16200,6 @@ fn write_revert_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }))
 }
 
-/// **`try_batch`**：逐笔试算，不落笔（需求 v2 §三：一个部位通常 5~8 笔）。
 fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let label = optional_str(args, "label");
@@ -16556,7 +16271,6 @@ fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **`commit_batch`**：按顺序把一组试画贴回（需求 v2 §3.2，必须返回 atom_ids 以便整组撤销）。
 fn write_commit_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if let Some(single) = args.get("attempt_id").and_then(Value::as_str) {
         let value = write_commit_stroke(ctx, &json!({ "attempt_id": single }))?;
@@ -16601,7 +16315,6 @@ fn write_commit_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }))
 }
 
-/// **`discard_stroke`**：把某次试画标成 discarded —— **不写文档**，之后也不能再提交。
 fn write_discard_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let attempt_id = require_str(args, "attempt_id")?;
     cleanup_stale_attempt_dirs();
@@ -16646,7 +16359,6 @@ fn write_discard_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     }))
 }
 
-/// **`list_attempts`**：读落盘的 `log.jsonl`，按 label／status 筛，新的在前。
 fn read_list_attempts(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let limit = optional_count(args, "limit")?.unwrap_or(20).min(500) as usize;
     let want_label = optional_str(args, "label");
@@ -16683,7 +16395,6 @@ fn read_list_attempts(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }))
 }
 
-/// **`commit_stroke`**：把某次试画**原样贴回**文档（方案 B：存位图 ⇒ `committed_as=bitmap`）。
 fn write_commit_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let attempt_id = require_str(args, "attempt_id")?;
     let record = {
@@ -16745,7 +16456,6 @@ fn write_commit_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     }))
 }
 
-/// **`try_stroke`**：算一笔但**不落笔**（需求 v2 §二）。
 fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value> {
     cleanup_stale_attempt_dirs();
     if optional_str(raw_args, "based_on").is_none() {
@@ -16964,7 +16674,6 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
     Ok(out)
 }
 
-/// 从原子净荷里取一个字符串字段（笔迹的层在顶层，笔刷名在 `source` 里）。
 fn payload_str(atom: &yanshi_core::Atom, key: &str) -> Option<String> {
     if let Some(value) = atom.payload.get(key).and_then(Value::as_str) {
         return Some(value.to_owned());
@@ -16976,7 +16685,6 @@ fn payload_str(atom: &yanshi_core::Atom, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// **`list_atoms`**：按 label／layer_id／brush／since_seq 筛原子，按 seq 倒序（新在前）。
 fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let document = open_doc(ctx)?;
     let limit = optional_count(args, "limit")?.unwrap_or(20).min(5000) as usize;
@@ -17196,7 +16904,6 @@ fn read_get_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }))
 }
 
-/// **列出评论** ✓（协作通道的可读一侧 ✓）。
 fn read_list_comments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let since = optional_count(args, "since_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(50).clamp(1, 500) as usize;
@@ -17259,7 +16966,6 @@ fn read_list_comments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }))
 }
 
-/// 列出建议及其状态：状态由后续的 accept/reject 原子推导。
 fn read_list_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let filter = optional_str(args, "status");
     let since = optional_count(args, "since_seq")?.unwrap_or(0);
@@ -17451,14 +17157,11 @@ fn write_restore_checkpoint(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     finish_mutation(ctx, &result, None)
 }
 
-/// **P2-7**：batch 上限与分段 ——
 const BATCH_MAX_CALLS: usize = 500;
 const BATCH_SEGMENT_CALLS: usize = 100;
 
-/// **P2-7**：batch 段边界水位检查 —— 任一触发即提前停止（已提交的保留，不回滚 ✓）：
 const BATCH_RSS_LIMIT_DEFAULT_MB: u64 = 4 * 1024;
 
-/// **A 期**：水位解析（纯函数，可单测 ✓）—— 解析失败 / 为 0 ⇒ 回退缺省
 fn parse_batch_rss_limit_mb(text: Option<&str>) -> u64 {
     text.and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|limit| *limit >= 1)
@@ -17469,7 +17172,6 @@ fn batch_rss_limit_mb() -> u64 {
     parse_batch_rss_limit_mb(std::env::var("YANSHI_BATCH_RSS_LIMIT_MB").ok().as_deref())
 }
 
-/// **A 期**：触发回执与正常回执共用的两个上限当前值 —— 只加字段，不改现有字段语义 ✓。
 fn batch_memory_limits_json() -> Value {
     json!({
         "batch_rss_limit_mb": batch_rss_limit_mb(),
@@ -17477,7 +17179,6 @@ fn batch_memory_limits_json() -> Value {
     })
 }
 
-/// **报告 5 第 8 项：batch 回执事前压力信号** —— cgroup SIGKILL 事后无法打日志，
 fn batch_memory_pressure_level(rss_mb: Option<u64>, rss_limit_mb: u64) -> &'static str {
     let Some(rss) = rss_mb else {
         return "unknown";
@@ -17497,7 +17198,6 @@ fn batch_memory_pressure_level(rss_mb: Option<u64>, rss_limit_mb: u64) -> &'stat
     }
 }
 
-/// **报告 5 第 8 项**：往一条 batch 回执上挂实时信号 —— 两字段与 `memory_limits` 并列：
 fn attach_batch_memory_signal(response: &mut Value) {
     let limit = batch_rss_limit_mb();
     let rss = proc_rss_mb();
@@ -17509,7 +17209,6 @@ fn batch_watermark_reason() -> Option<String> {
     batch_watermark_reason_for(proc_rss_mb(), proc_mem_available_mb())
 }
 
-/// **P2-7**：水位谓词（纯函数，可单测 ✓）—— 读数是参数，`batch_watermark_reason` 只负责取数 ✓。
 fn batch_watermark_reason_for(
     rss_mb: Option<u64>,
     mem_available_mb: Option<u64>,
@@ -17517,7 +17216,6 @@ fn batch_watermark_reason_for(
     batch_watermark_reason_for_limit(rss_mb, mem_available_mb, batch_rss_limit_mb())
 }
 
-/// **A 期**：水位谓词的显式水位版（纯函数）—— 覆盖逻辑本身可单测，不碰进程环境变量 ✓。
 fn batch_watermark_reason_for_limit(
     rss_mb: Option<u64>,
     mem_available_mb: Option<u64>,
@@ -17541,7 +17239,6 @@ fn batch_watermark_reason_for_limit(
     None
 }
 
-/// **每笔取证摘要**（D1，期 2b）：`batch` 响应顶层 `stroke_evidence` 的一项 ——
 fn batch_stroke_evidence(index: usize, name: &str, value: &Value, failed: bool) -> Value {
     if failed {
         return json!({
@@ -17573,7 +17270,6 @@ fn batch_stroke_evidence(index: usize, name: &str, value: &Value, failed: bool) 
     })
 }
 
-/// **batch `validate_only` 干跑回执**（报告 4 小修，opt-in，缺省关）：
 fn batch_validate_only(ctx: &ToolContext<'_>, registry: &ToolRegistry, calls: &[Value]) -> Value {
     let mut failed_calls: Vec<Value> = Vec::new();
     let mut validated_calls: Vec<Value> = Vec::new();
@@ -17984,7 +17680,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     Ok(response)
 }
 
-/// **这次调用是"同步做完"还是"把活留到下一次渲染"** ✓（外部测试报告 P1 的相关项）。
 fn execution_report(ctx: &ToolContext<'_>) -> Value {
     let pending = ctx
         .workspace
@@ -18146,7 +17841,6 @@ fn read_get_annotation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     }))
 }
 
-/// 参数对象必须是 JSON 对象（工具层统一入口校验）。
 const FRAMEWORK_PARAMS: [&str; 3] = ["doc_id", "actor", "session"];
 
 /// 参数对象必须是 JSON 对象（工具层统一入口校验）。
@@ -18216,7 +17910,6 @@ pub fn validate_args(spec: &ToolSpec, args: &Value) -> Result<()> {
     Ok(())
 }
 
-/// JSON 值的类型名（用于错误信息）。
 fn json_type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
@@ -18331,7 +18024,6 @@ use tools_bake::*;
 mod tools_autobake;
 use tools_autobake::*;
 
-/// **★ 实际渲染后端的标签 ✗ ★**（**第 500 轮 ✓）
 #[must_use]
 pub(super) fn backend_label() -> &'static str {
     match yanshi_render::last_backend() {
@@ -18340,7 +18032,6 @@ pub(super) fn backend_label() -> &'static str {
     }
 }
 
-/// **★ `max_channel_delta` 为 `null` 时的说明 ✗ ★**（**第 500 轮 ✓）
 #[must_use]
 pub(super) fn delta_note() -> &'static str {
     if backend_label() == "gpu" {

@@ -1,4 +1,3 @@
-//! 期 4 D1 集成测试：频率分离 / 减淡加深（走真实工具注册表 + 落盘工作区）。
 
 mod common;
 use common::temp_dir;
@@ -7,7 +6,6 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -28,7 +26,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-/// 合成源图（64×48，全不透明）：水平渐变 + 高频竖条纹 + 纯色块。
 fn synthetic(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height as usize {
@@ -52,7 +49,6 @@ fn synthetic(width: u32, height: u32) -> Vec<u8> {
     pixels
 }
 
-/// 建源图层并导入合成图，返回图层 id。
 fn setup_source(workspace: &mut Workspace, doc: &str, width: u32, height: u32) -> String {
     let layer = call(
         workspace,
@@ -81,7 +77,6 @@ fn full_bbox(width: u32, height: u32) -> Bbox {
     Bbox::new(0.0, 0.0, width as f64, height as f64)
 }
 
-/// 两段像素**不等**时给一条能看的摘要（通道差个数、单通道最大差、第一处不同）✓。
 fn pixel_diff(before: &[u8], after: &[u8]) -> Option<String> {
     if before == after {
         return None;
@@ -111,7 +106,6 @@ fn pixel_diff(before: &[u8], after: &[u8]) -> Option<String> {
     ))
 }
 
-/// 两段像素在**给定 LSB 界**内是否一致：超界时给一条能看的摘要 ✓（口径同 [`pixel_diff`] ✗）。
 fn pixel_diff_bounded(before: &[u8], after: &[u8], bound: i32) -> Option<String> {
     if before.len() != after.len() {
         return Some(format!("长度不同：{} vs {}", before.len(), after.len()));
@@ -143,7 +137,6 @@ fn pixel_diff_bounded(before: &[u8], after: &[u8], bound: i32) -> Option<String>
     ))
 }
 
-/// 频率分离端到端：组渲染（源图层隐藏后）与源图逐像素比对，
 #[test]
 fn frequency_separation_reconstructs_source() {
     let root = temp_dir("fs");
@@ -216,7 +209,6 @@ fn frequency_separation_reconstructs_source() {
     );
 }
 
-/// 空层调用 ⇒ precondition_failed，且 head_seq 不变（零原子落账）。
 #[test]
 fn frequency_separation_rejects_empty_layer() {
     let root = temp_dir("fs_empty");
@@ -254,7 +246,6 @@ fn frequency_separation_rejects_empty_layer() {
     );
 }
 
-/// D&B curves 变体：两层、两 curves 对象（EOTF 转换后的中点）、两蒙版全黑
 #[test]
 fn dodge_burn_curves_mode_creates_masked_pair() {
     let root = temp_dir("db_curves");
@@ -390,7 +381,6 @@ fn dodge_burn_curves_mode_creates_masked_pair() {
     );
 }
 
-/// D&B gray 变体：灰层填**本引擎柔光的中性字节 188**、blend_mode=soft_light，
 #[test]
 fn dodge_burn_gray_mode_creates_gray_layer() {
     let root = temp_dir("db_gray");
@@ -503,7 +493,6 @@ fn dodge_burn_gray_mode_creates_gray_layer() {
     );
 }
 
-/// D&B 幂等：二次调用返回 already_exists 且 head_seq 不变、id 相同。
 #[test]
 fn dodge_burn_setup_is_idempotent() {
     let root = temp_dir("db_idem");
@@ -548,7 +537,6 @@ fn dodge_burn_setup_is_idempotent() {
     assert_eq!(before, after, "幂等复用时零原子落账");
 }
 
-/// **复用回执念的是「这个组实际是哪条路建的」**，不是本次请求想要的那条（第五轮）
 #[test]
 fn dodge_burn_setup_reuse_reports_the_existing_group_mode() {
     let root = temp_dir("db_reuse_mode");
@@ -642,7 +630,6 @@ fn dodge_burn_setup_reuse_reports_the_existing_group_mode() {
     );
 }
 
-/// **P2-10：`dodge_burn_setup` 的 `mask_ids` 标注 dodge/burn 角色**（期 2 块 2）
 #[test]
 fn dodge_burn_setup_masks_label_roles() {
     let root = temp_dir("db_masks");
@@ -720,7 +707,6 @@ fn dodge_burn_setup_masks_label_roles() {
     );
 }
 
-/// **命名配方：组层落盘只存词干名 + `metadata.name_recipe`**（2026-11-17）
 #[test]
 fn dodge_burn_group_stores_name_recipe_not_composed_name() {
     let root = temp_dir("db_recipe");
@@ -776,7 +762,6 @@ fn dodge_burn_group_stores_name_recipe_not_composed_name() {
     );
 }
 
-/// **旧格式工程复用：只有成品名、没有配方的组也要认出来**（2026-11-17）
 #[test]
 fn dodge_burn_setup_reuses_legacy_composed_name_group() {
     let root = temp_dir("db_legacy");

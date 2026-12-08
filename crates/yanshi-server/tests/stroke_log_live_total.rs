@@ -1,4 +1,3 @@
-//! **X-5：`get_stroke_log` 的 `total` 只数 live 原子** ✓
 
 mod common;
 use common::{registry};
@@ -45,7 +44,6 @@ fn stroke_log(workspace: &mut Workspace, args: serde_json::Value) -> serde_json:
     call(workspace, "get_stroke_log", args)
 }
 
-/// **① 2 笔之后 ⇒ `total == 2`** ✓。
 #[test]
 fn two_strokes_log_total_two() {
     let mut workspace = workspace();
@@ -60,7 +58,6 @@ fn two_strokes_log_total_two() {
     assert_eq!(log["entries"].as_array().unwrap().len(), 2, "{log}");
 }
 
-/// **② 撤 1 笔 ⇒ `total == 1`、`reverted_excluded == 1`、恒等式成立** ✓。
 #[test]
 fn after_undo_total_counts_only_live_strokes() {
     let mut workspace = workspace();
@@ -93,7 +90,6 @@ fn after_undo_total_counts_only_live_strokes() {
     assert_eq!(page["truncated"], json!(false), "{page}");
 }
 
-/// **③ `reapply` 接回来 ⇒ `total` 回到 2** ✓。
 #[test]
 fn after_reapply_total_returns_to_two() {
     let mut workspace = workspace();
@@ -119,7 +115,6 @@ fn after_reapply_total_returns_to_two() {
     assert_eq!(log["entries"].as_array().unwrap().len(), 2, "{log}");
 }
 
-/// **④ 两处视图对同一批 live 原子一致** ✓（口径不同，数法各守其义）。
 #[test]
 fn list_atoms_total_agrees_with_stroke_log_total() {
     let mut workspace = workspace();

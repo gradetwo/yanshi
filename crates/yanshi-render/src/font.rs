@@ -11,16 +11,12 @@ pub const GLYPH_WIDTH: u32 = 5;
 /// 内置字形的高度（像素）。
 pub const GLYPH_HEIGHT: u32 = 7;
 
-/// 字形位图的行数（= [`GLYPH_HEIGHT`] 的 `usize` 形式）。
 const ROWS: usize = 7;
 
-/// 字形表的字符数：ASCII `0x20..=0x7E`。
 const GLYPH_COUNT: usize = 95;
 
-/// 字形表的第一个字符：空格。
 const FIRST_CHAR: u32 = 0x20;
 
-/// 未知字符回退用的字形（`?`，码位 0x3F）。
 const FALLBACK_CHAR: char = '?';
 
 /// 内置 5×7 ASCII 位图字体的字形表。
@@ -74,7 +70,6 @@ impl BitmapFont {
     }
 }
 
-/// 把 `u64` 尺寸饱和到 `u32`（极端 `scale` / 超长文本不溢出、不 panic）。
 fn clamp_u32(value: u64) -> u32 {
     value.min(u64::from(u32::MAX)) as u32
 }
@@ -115,7 +110,6 @@ pub fn measure_sized(text: &str, size: f64, box_width: f64) -> (u32, u32) {
     )
 }
 
-/// 5×7 字体的缩放 ✓（与 `object::text_scale_for_size` 同规则 ✓，此处避免循环依赖 ✓）。
 fn text_scale_for_size_local(size: f64) -> u32 {
     let scale = (size.max(1.0) / f64::from(GLYPH_HEIGHT)).round() as i64;
     scale.clamp(1, 64) as u32
@@ -282,13 +276,11 @@ pub fn draw_text_clipped(
     drawn
 }
 
-/// 解析后的字形表（进程内只解析一次）。
 fn glyph_table() -> &'static [[u8; ROWS]] {
     static TABLE: OnceLock<[[u8; ROWS]; GLYPH_COUNT]> = OnceLock::new();
     &TABLE.get_or_init(parse_glyphs)[..]
 }
 
-/// 把 [`GLYPH_ART`] 的位串解析成位掩码表。
 fn parse_glyphs() -> [[u8; ROWS]; GLYPH_COUNT] {
     let mut table = [[0u8; ROWS]; GLYPH_COUNT];
     for (index, art) in GLYPH_ART.iter().enumerate() {
@@ -297,7 +289,6 @@ fn parse_glyphs() -> [[u8; ROWS]; GLYPH_COUNT] {
     table
 }
 
-/// 单个字形位串 → 7 个行掩码（bit 0 = 最左列）。
 fn decode_glyph(art: &str) -> [u8; ROWS] {
     let mut rows = [0u8; ROWS];
     for (row, line) in art.split('\n').take(ROWS).enumerate() {
@@ -317,7 +308,6 @@ fn decode_glyph(art: &str) -> [u8; ROWS] {
     rows
 }
 
-/// 内置 5×7 字形位图，按 ASCII 码位顺序覆盖 `0x20..=0x7E`。
 const GLYPH_ART: [&str; GLYPH_COUNT] = [
     "00000
      00000
@@ -986,7 +976,6 @@ const GLYPH_ART: [&str; GLYPH_COUNT] = [
      00000",
 ];
 
-/// 用**内嵌图集**（16×16 ✓）绘制文本：用于含 ASCII 之外字符的字符串 ✓。
 #[allow(clippy::too_many_arguments)]
 fn draw_atlas_text_with_scale(
     buffer: &mut Buffer,

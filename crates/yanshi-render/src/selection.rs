@@ -423,7 +423,6 @@ impl SelectionGeom {
     }
 }
 
-/// 应用一次组合。
 fn combine(base: f32, shape: f32, mode: SelectionMode) -> f32 {
     match mode {
         SelectionMode::New => shape,
@@ -433,13 +432,11 @@ fn combine(base: f32, shape: f32, mode: SelectionMode) -> f32 {
     }
 }
 
-/// `t` ∈ [0, 1] 上的 smoothstep（`3t² - 2t³`）：单调、连续，两端导数为 0。
 fn smoothstep01(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// 线性渐变覆盖度（D1-b）：沿 `start`→`end` 轴的投影 `t`（`start` 处 0、`end` 处 1），
 fn linear_gradient_coverage(start: (f64, f64), end: (f64, f64), x: f64, y: f64) -> f32 {
     let dx = end.0 - start.0;
     let dy = end.1 - start.1;
@@ -451,7 +448,6 @@ fn linear_gradient_coverage(start: (f64, f64), end: (f64, f64), x: f64, y: f64) 
     (1.0 - smoothstep01(t)) as f32
 }
 
-/// 径向渐变覆盖度（D1-b）：归一化椭圆距离 `d`（中心 0、边缘 1），
 fn radial_gradient_coverage(bbox: (f64, f64, f64, f64), falloff: f64, x: f64, y: f64) -> f32 {
     let (bx, by, bw, bh) = bbox;
     let a = bw / 2.0;
@@ -472,7 +468,6 @@ fn radial_gradient_coverage(bbox: (f64, f64, f64, f64), falloff: f64, x: f64, y:
     }
 }
 
-/// 由有符号距离与羽化半径给出覆盖度。
 fn feather_coverage(sdf: f64, feather: f64) -> f32 {
     if feather <= 0.0 || !feather.is_finite() {
         return if sdf <= 0.0 { 1.0 } else { 0.0 };
@@ -488,7 +483,6 @@ fn feather_coverage(sdf: f64, feather: f64) -> f32 {
     (1.0 - t * t * (3.0 - 2.0 * t)) as f32
 }
 
-/// 路径（多环）的有符号距离：内为负、外为正。
 fn path_signed_distance(
     rings: &[Vec<(f64, f64)>],
     fill_rule: crate::path::FillRule,
@@ -518,7 +512,6 @@ fn path_signed_distance(
     }
 }
 
-/// 轴对齐矩形的有符号距离（外正内负，边界为 0）。
 fn rect_signed_distance(bbox: (f64, f64, f64, f64), x: f64, y: f64) -> f64 {
     let (bx, by, bw, bh) = bbox;
     let dx = (bx - x).max(x - (bx + bw));
@@ -531,7 +524,6 @@ fn rect_signed_distance(bbox: (f64, f64, f64, f64), x: f64, y: f64) -> f64 {
     }
 }
 
-/// 椭圆（bbox 内切）的有符号距离估计。
 fn ellipse_signed_distance(bbox: (f64, f64, f64, f64), x: f64, y: f64) -> f64 {
     let (bx, by, bw, bh) = bbox;
     let a = bw / 2.0;
@@ -549,7 +541,6 @@ fn ellipse_signed_distance(bbox: (f64, f64, f64, f64), x: f64, y: f64) -> f64 {
     }
 }
 
-/// 多边形的有符号距离：内为负、外为正。
 fn polygon_signed_distance(points: &[(f64, f64)], x: f64, y: f64) -> f64 {
     let mut min_dist = f64::INFINITY;
     let count = points.len();
@@ -568,7 +559,6 @@ fn polygon_signed_distance(points: &[(f64, f64)], x: f64, y: f64) -> f64 {
     }
 }
 
-/// 点到线段的最短距离。
 fn segment_distance(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
     let (ax, ay) = a;
     let (bx, by) = b;
@@ -584,7 +574,6 @@ fn segment_distance(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
     (((px - cx) * (px - cx)) + ((py - cy) * (py - cy))).sqrt()
 }
 
-/// 射线法判定内外（水平向右的射线，奇数为内）；**边界点算内**。
 fn in_polygon(x: f64, y: f64, points: &[(f64, f64)]) -> bool {
     let count = points.len();
     if count < 3 {
@@ -609,7 +598,6 @@ fn in_polygon(x: f64, y: f64, points: &[(f64, f64)]) -> bool {
     inside
 }
 
-/// 点是否落在线段上（含端点，用相对容差，避免浮点噪声误判）。
 fn point_on_segment(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> bool {
     let (ax, ay) = a;
     let (bx, by) = b;
@@ -628,7 +616,6 @@ fn point_on_segment(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> bool {
     dot >= 0.0 && dot <= len_sq
 }
 
-/// 解析 bbox：优先 `bbox` 对象，其次顶层 `x`/`y`/`w`/`h`（也接受 `width`/`height`）。
 fn parse_bbox(value: &Value) -> Option<(f64, f64, f64, f64)> {
     let source = value.get("bbox").filter(|v| v.is_object()).unwrap_or(value);
     let x = source.get("x").and_then(Value::as_f64);
@@ -647,13 +634,11 @@ fn parse_bbox(value: &Value) -> Option<(f64, f64, f64, f64)> {
     }
 }
 
-/// bbox 是否是有有限面积的矩形；NaN 与零/负面积都返回 `false`。
 fn has_area(bbox: (f64, f64, f64, f64)) -> bool {
     let (x, y, w, h) = bbox;
     x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
 }
 
-/// 解析 `points`，跳过非法项（非数组、长度不足、非数值、非有限坐标）。
 fn parse_points(value: &Value) -> Vec<(f64, f64)> {
     let mut points = Vec::new();
     if let Some(array) = value.get("points").and_then(Value::as_array) {
@@ -672,7 +657,6 @@ fn parse_points(value: &Value) -> Vec<(f64, f64)> {
     points
 }
 
-/// 解析单个点：`{key: [x, y]}` 或 `{key: {x, y}}`；缺失/非数值/非有限返回 `None`。
 fn parse_point(value: &Value, key: &str) -> Option<(f64, f64)> {
     let point = value.get(key)?;
     if let Some(pair) = point.as_array() {
@@ -698,7 +682,6 @@ fn parse_point(value: &Value, key: &str) -> Option<(f64, f64)> {
     None
 }
 
-/// 钳到 `0..=1`，把 `NaN` 归为 0（保证覆盖度永远是有限值）。
 fn clamp01(value: f32) -> f32 {
     if value.is_nan() {
         0.0
@@ -707,7 +690,6 @@ fn clamp01(value: f32) -> f32 {
     }
 }
 
-/// 位图选区的 O(1) 覆盖率采样：包围盒整数快速剔除 + 一维数组下标。
 fn bitmap_coverage(bbox: &[i32; 4], mask: Option<&DecodedBitmapMask>, x: f64, y: f64) -> f32 {
     let ix = x.floor() as i32;
     let iy = y.floor() as i32;
@@ -729,7 +711,6 @@ fn bitmap_coverage(bbox: &[i32; 4], mask: Option<&DecodedBitmapMask>, x: f64, y:
     }
 }
 
-/// 两个 bbox 的并集。
 fn union_bbox(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
     let x0 = a.0.min(b.0);
     let y0 = a.1.min(b.1);
@@ -738,7 +719,6 @@ fn union_bbox(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f6
     (x0, y0, x1 - x0, y1 - y0)
 }
 
-/// 两个 bbox 的交集；无交集返回 `None`。
 fn intersect_bbox(
     a: (f64, f64, f64, f64),
     b: (f64, f64, f64, f64),
@@ -754,7 +734,6 @@ fn intersect_bbox(
     }
 }
 
-/// 一个区域内用于采样判定的关键点：四角、四边中点、中心。
 fn region_samples(bbox: (f64, f64, f64, f64)) -> [(f64, f64); 9] {
     let (x, y, w, h) = bbox;
     let cx = x + w / 2.0;
@@ -772,7 +751,6 @@ fn region_samples(bbox: (f64, f64, f64, f64)) -> [(f64, f64); 9] {
     ]
 }
 
-/// 某个形状自身的采样点：bbox 角点 / 中心 + 多边形顶点与边中点。
 fn shape_sample_points(shape: &SelectionShape) -> Vec<(f64, f64)> {
     let mut points = Vec::new();
     if let Some(bbox) = shape.geom.bbox() {
@@ -806,7 +784,6 @@ fn shape_sample_points(shape: &SelectionShape) -> Vec<(f64, f64)> {
     points
 }
 
-/// 区域是否**完全覆盖**（覆盖度恒为 1）；子区域递归细化。
 fn region_fully_covered(set: &SelectionSet, bbox: (f64, f64, f64, f64), depth: u32) -> bool {
     const MAX_DEPTH: u32 = 6;
     let covered = region_samples(bbox)
@@ -831,7 +808,6 @@ fn region_fully_covered(set: &SelectionSet, bbox: (f64, f64, f64, f64), depth: u
         .all(|&cell| region_fully_covered(set, cell, depth + 1))
 }
 
-/// 区域是否存在覆盖度大于 `eps` 的点；子区域递归细化。
 fn region_has_coverage(
     set: &SelectionSet,
     bbox: (f64, f64, f64, f64),
@@ -880,7 +856,6 @@ pub struct CompiledMask {
     pub grid: Vec<u8>,
 }
 
-/// 几何形状的外接盒（f64 画布坐标）。
 fn geom_bbox_extent(
     geom: &SelectionGeom,
     canvas_w: i32,
@@ -1104,14 +1079,12 @@ pub struct DecodedBitmapMask {
     pub data: Vec<u8>,
 }
 
-/// 已解码位图选区的全局注册表：`blob_hash -> DecodedBitmapMask`。
 static BITMAP_MASK_REGISTRY: std::sync::LazyLock<Mutex<HashMap<String, Arc<DecodedBitmapMask>>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// **位图掩膜注册表的条数上限** ✓（第三轮复审 **N3B-01**，P1）
 pub const MAX_REGISTERED_MASKS: usize = 8;
 
-/// 注册顺序（FIFO 淘汰用）。与 `BITMAP_MASK_REGISTRY` **同锁序**：
 static REGISTRY_ORDER: std::sync::LazyLock<Mutex<Vec<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 

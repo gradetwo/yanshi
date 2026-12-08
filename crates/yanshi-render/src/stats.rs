@@ -29,11 +29,9 @@ impl Default for WbAnchorParams {
 /// C1 阶段 1：log-chromaticity 对数地板——任一通道低于此值者不算
 pub const WB_ANCHOR_LOG_FLOOR: f32 = 0.005;
 
-/// C1 阶段 1：色度直方图口径——(u, v) ∈ [−5.2, 5.2]（通道 ∈
 const WB_CHROMA_HIST_LO: f32 = -5.2;
 const WB_CHROMA_HIST_WIDTH: f32 = 0.001;
 const WB_CHROMA_HIST_BINS: usize = 10400;
-/// C1 阶段 1：色度散布（MAD）直方图口径——d = max(|u−u中位|, |v−v中位|)
 const WB_SPREAD_HIST_BINS: usize = 10400;
 
 /// 噪声估计的校准系数 κ（期 4 D3 标定常数）。
@@ -166,7 +164,6 @@ impl ImageStats {
     }
 }
 
-/// 由 256 桶求第 `p`（0 < p ≤ 100，可小数）百分位：下分位口径，
 fn bucket_percentile(buckets: &[u64; 256], count: u64, p: f64) -> u8 {
     if count == 0 || p.is_nan() || p <= 0.0 || p > 100.0 {
         return 0;
@@ -182,7 +179,6 @@ fn bucket_percentile(buckets: &[u64; 256], count: u64, p: f64) -> u8 {
     255
 }
 
-/// 由排序样本求第 `p`（0 < p ≤ 100）百分位：下分位口径，
 fn sorted_percentile(sorted: &[f32], p: f32) -> f32 {
     if sorted.is_empty() || p.is_nan() || p <= 0.0 || p > 100.0 {
         return 0.0;
@@ -191,17 +187,14 @@ fn sorted_percentile(sorted: &[f32], p: f32) -> f32 {
     sorted[(rank - 1).min(sorted.len() - 1)]
 }
 
-/// 显示亮度（整数 Rec.601，与 `histogram` 模块同公式）。
 fn display_luma_byte(r: u8, g: u8, b: u8) -> u8 {
     ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) + 500) / 1000) as u8
 }
 
-/// 显示亮度（0–1 浮点，Rec.601 权重，与字节公式同权重不同舍入）。
 fn display_luma_f32(r: f32, g: f32, b: f32) -> f32 {
     0.299 * r + 0.587 * g + 0.114 * b
 }
 
-/// 标准 HSV（显示空间，r/g/b 为 0–1）：返回 (hue_deg, s, v)。
 fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -220,13 +213,11 @@ fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     (hue, s, max)
 }
 
-/// 色度直方图桶下标：值钳到 [lo, lo + bins·width)。
 fn chroma_hist_index(value: f32, lo: f32, width: f32, bins: usize) -> usize {
     let idx = ((value - lo) / width).floor() as i64;
     idx.clamp(0, bins as i64 - 1) as usize
 }
 
-/// 直方图中位（下分位口径，秩 ⌈0.5·N⌉，与 `sorted_percentile` 同约定）：
 fn histogram_median(buckets: &[u64], count: u64, lo: f32, width: f32) -> f32 {
     if count == 0 {
         return 0.0;
@@ -428,7 +419,6 @@ pub fn image_stats_rgba8_with_params(
     stats
 }
 
-/// 微对比量 E：显示亮度（0–1）的平均 |Laplacian|，核
 fn micro_contrast(pixels: &[u8], width: usize, height: usize) -> f32 {
     if width < 3 || height < 3 {
         return 0.0;
@@ -461,7 +451,6 @@ fn micro_contrast(pixels: &[u8], width: usize, height: usize) -> f32 {
     }
 }
 
-/// 高频比：半径 1 高通能量 / 半径 4 高通能量。盒式模糊近似：
 fn hf_ratio(pixels: &[u8], width: usize, height: usize) -> f32 {
     if width < 9 || height < 9 {
         return 0.0;

@@ -1,4 +1,3 @@
-//! **`blend_mode` 的值必须校验** ✓（真实用户报告 ✓）。
 
 mod common;
 use common::{registry};
@@ -35,7 +34,6 @@ fn set_blend(workspace: &mut Workspace, value: serde_json::Value) -> serde_json:
     )
 }
 
-/// **非法值被拒，且报错列出可用值** ✓（而不是 `ok: true` 之后静默失效 ✗）。
 #[test]
 fn an_unknown_blend_mode_is_refused_with_the_available_list() {
     let mut workspace = workspace();
@@ -66,7 +64,6 @@ fn an_unknown_blend_mode_is_refused_with_the_available_list() {
     assert_eq!(mode, "normal", "被拒的值不该落进文档（实测 {mode}）");
 }
 
-/// **非字符串也被拒** ✓（`{"blend_mode": 42}` 这种写法必须说出来 ✓）。
 #[test]
 fn a_non_string_blend_mode_is_refused_too() {
     let mut workspace = workspace();
@@ -76,7 +73,6 @@ fn a_non_string_blend_mode_is_refused_too() {
     assert!(detail.contains("字符串"), "要说清必须是字符串：{detail}");
 }
 
-/// **合法的九种都能设** ✓ —— 尤其 **`difference`** ✓（它在受支持清单里 ✓，但以前**写进去等于没写** ✗）。
 #[test]
 fn every_supported_blend_mode_can_actually_be_set() {
     let mut workspace = workspace();

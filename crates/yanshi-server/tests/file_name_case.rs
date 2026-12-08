@@ -1,9 +1,7 @@
-//! **仓库里任意两个路径都不许只差大小写** ✗（真实用户报告 ✓）。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// **递归收集** ✓，跳过 `.git` 与 `target` ✓（那是构建产物 ✓，不属于仓库内容 ✓）。
 fn collect(dir: &Path, taken: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -22,7 +20,6 @@ fn collect(dir: &Path, taken: &mut Vec<PathBuf>) {
     }
 }
 
-/// **同一目录下，不许有两个文件名只差大小写** ✓。
 #[test]
 fn no_directory_holds_two_names_differing_only_by_case() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

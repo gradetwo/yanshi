@@ -1,4 +1,3 @@
-//! **P-20：父进程死后，子进程须在 5 秒内自行退出**（paint-fix 期 7）。
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -17,7 +16,6 @@ fn kill_pid(pid: u32) {
     let _ = Command::new("kill").arg("-9").arg(pid.to_string()).output();
 }
 
-/// 测试结束时若子进程还活着就杀掉（只杀自己拉起的 ✓）。
 struct KillOnDrop(u32);
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
@@ -27,7 +25,6 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// **测试结束即删掉临时目录** ✓（第 813 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓，
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {

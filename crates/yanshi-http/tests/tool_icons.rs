@@ -1,6 +1,4 @@
-//! **工具栏的每个按钮都必须有图标** ✓。
 
-/// 从源码里取出一个以 `const NAME = {` 开头、以 `\n};` 结束的块 ✓。
 fn block<'a>(source: &'a str, name: &str) -> &'a str {
     let start = source
         .find(&format!("const {name} "))
@@ -72,7 +70,6 @@ fn every_tool_button_has_an_icon() {
     );
 }
 
-/// **图标内容不能是空的** ✓（定义了键但值是空串，同样会是空按钮 ✗）。
 #[test]
 fn no_icon_is_empty() {
     let source = include_str!("../assets/viewer-app.js");

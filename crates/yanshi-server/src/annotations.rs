@@ -214,7 +214,6 @@ pub struct Annotation {
     pub revision: u32,
 }
 
-/// 取某标注的最新版本（内部辅助）。
 fn latest_of(versions: &mut [Annotation]) -> Annotation {
     versions
         .last()

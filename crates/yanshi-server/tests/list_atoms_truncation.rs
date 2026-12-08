@@ -1,10 +1,8 @@
-//! **`list_atoms` 的 `truncated` 不许假阳性**（第 733 轮；外部审计 S-07 第 ② 项）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_la", "human:1", "session:test")
         .with_owner(true)
@@ -70,7 +68,6 @@ fn list_atoms_only_reports_truncation_when_something_is_left() {
     }
 }
 
-/// **`list_atoms` 必须给出过滤之后的匹配总数**（第 779 轮；外部 `qoder` 报告 D7）
 #[test]
 fn list_atoms_reports_the_total_number_of_matches() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_total_{}", std::process::id()));
@@ -130,7 +127,6 @@ fn list_atoms_reports_the_total_number_of_matches() {
     assert_eq!(all["truncated"], json!(false), "装得下就不许报截断：{all}");
 }
 
-/// **`hidden_non_stroke`：缺省过滤藏掉的非笔迹原子要数出来** ✓
 #[test]
 fn list_atoms_reports_hidden_non_stroke() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_hidden_{}", std::process::id()));
@@ -190,7 +186,6 @@ fn list_atoms_reports_hidden_non_stroke() {
     );
 }
 
-/// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（要画**真笔刷**的笔迹，缺省过滤才列得出 ✓）。
 fn brush_workspace(root: &std::path::Path, doc_id: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -212,7 +207,6 @@ fn brush_call(
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **P2-4：`total` 只数过滤后的匹配，页满之后记账原子不许混进来**（期 2 块 1）
 #[test]
 fn list_atoms_total_counts_only_filtered_atoms() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_p24_{}", std::process::id()));
@@ -293,7 +287,6 @@ fn list_atoms_total_counts_only_filtered_atoms() {
     assert_eq!(ids.len(), 3, "翻页无重无漏");
 }
 
-/// **D3：上限 500 → 5000，600 笔文档一次取完**（期 2 块 1）
 #[test]
 fn list_atoms_limit_5000_returns_600_strokes() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_d3_{}", std::process::id()));

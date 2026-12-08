@@ -1,4 +1,3 @@
-//! Phase 0 出口条件与极端序列（设计文档 16 / 19）。
 
 use serde_json::json;
 use std::collections::BTreeSet;

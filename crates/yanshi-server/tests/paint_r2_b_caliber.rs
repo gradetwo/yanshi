@@ -1,4 +1,3 @@
-//! 名画临摹第 2 轮修复程序 B 期（口径与文案簇）改动相关测试。
 
 mod common;
 use common::{registry};
@@ -6,8 +5,6 @@ use serde_json::{json, Value};
 use yanshi_server::tools::ALL_TOOLS;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 跑完即删临时目录。
-/// 落盘工作区 + 内置资产目录指向仓库里的 `assets/`（要画真笔刷）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

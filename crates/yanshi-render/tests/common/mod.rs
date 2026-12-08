@@ -2,7 +2,6 @@
 
 use yanshi_core::{Layer, LayerType, Object, ObjectType, Transform};
 
-/// Default raster layer fixture shared across `yanshi-render` integration tests.
 pub fn layer(id: &str, z: i64) -> Layer {
     Layer {
         id: id.to_owned(),
@@ -28,7 +27,6 @@ pub fn layer(id: &str, z: i64) -> Layer {
     }
 }
 
-/// Default object fixture shared across `yanshi-render` integration tests.
 pub fn base_object(
     id: &str,
     layer_id: &str,

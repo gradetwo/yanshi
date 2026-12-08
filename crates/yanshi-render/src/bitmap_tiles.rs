@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 /// **位图 tile 边长** ✓ —— **与 `crate::tile::DEFAULT_TILE_SIZE` 对齐** ✓（256 ✓）。
 pub const BITMAP_TILE: u32 = 256;
 
-/// **★★★ `BITMAP_TILE` 必须是 **2 的幂**，且移位常量必须与它一致 ✗ ★★★**（**第 740 轮 ✓）
 const _: () = {
     assert!(
         BITMAP_TILE == 256,

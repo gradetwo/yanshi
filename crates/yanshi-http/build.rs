@@ -15,7 +15,6 @@ fn run(command: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-/// **算 `assets/` 的内容指纹** ✓（第 408 轮 ✓；**零依赖 ✓，只用 `std` ✓）。
 fn assets_fingerprint(dir: &str) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};

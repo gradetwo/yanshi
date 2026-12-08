@@ -1,11 +1,9 @@
-//! **run_gc 根集必须覆盖磁盘上未加载的文档**（GC 隔离包诚实记录的同类缺口）。
 
 mod common;
 use serde_json::json;
 use yanshi_core::{now_ms, Atom, AtomKind, BlobHash};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **跑完即删临时目录**（`/tmp` 是小 tmpfs，夹具留着会写满）。
 fn temp_root(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_gcroot_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -13,7 +11,6 @@ fn temp_root(name: &str) -> std::path::PathBuf {
     path
 }
 
-/// 引用一个 blob 的采样原子（与 delete_document_blob_grace.rs 同形）。
 fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> Atom {
     Atom::new(
         AtomKind::CreateObject,
@@ -32,7 +29,6 @@ fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> 
     )
 }
 
-/// 建一份文档、入库一个 blob、提交引用它的原子，然后丢弃工作区；
 fn setup_disk_doc(root: &std::path::Path, doc_id: &str) -> String {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
         .expect("落盘工作区应能建");
@@ -74,7 +70,6 @@ fn setup_disk_doc(root: &std::path::Path, doc_id: &str) -> String {
     hash
 }
 
-/// **磁盘文档引用的旧 blob，不得被未加载它的工作区 GC 删掉**。
 #[test]
 fn disk_doc_blob_survives_gc_from_unloading_workspace() {
     let root = temp_root("diskdoc");
@@ -99,7 +94,6 @@ fn disk_doc_blob_survives_gc_from_unloading_workspace() {
     );
 }
 
-/// **对照：B 打开 D 后再跑 GC，X 同样必须保留**（内存文档路径本就覆盖）。
 #[test]
 fn opened_disk_doc_blob_survives_gc() {
     let root = temp_root("opened");
@@ -123,7 +117,6 @@ fn opened_disk_doc_blob_survives_gc() {
     );
 }
 
-/// **对照：真正的孤儿照删**（修法不能把 GC 变成摆设）。
 #[test]
 fn true_orphan_still_collected() {
     let root = temp_root("orphan");

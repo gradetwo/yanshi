@@ -5,7 +5,6 @@ use yanshi_render::buffer::Buffer;
 use yanshi_render::color::premultiply;
 use yanshi_render::geometry::Coverage;
 
-/// **∴ 手工重放**旧路**✗**（**`blend_mode` 逐像素 ✓）—— **真值** ✓
 fn fill_by_blend_mode(buf: &mut Buffer, cov: &Coverage, color: [f32; 4], opacity: f32) {
     let base = [
         color[0].clamp(0.0, 1.0),
@@ -26,7 +25,6 @@ fn fill_by_blend_mode(buf: &mut Buffer, cov: &Coverage, color: [f32; 4], opacity
     }
 }
 
-/// **∴ backdrop 里**故意放 −0.0**✗**（**第 677 轮识别的风险点 ✓）★
 fn backdrop_with_negative_zero(w: u32, h: u32) -> Buffer {
     let mut b = Buffer::new(0, 0, w, h);
     for y in 0..h {
@@ -95,7 +93,6 @@ fn blend_at_matches_blend_mode_for_normal_mode() {
     assert_eq!(diff, 0, "Normal 快路与旧路必须逐位一致（差异 {diff}）");
 }
 
-/// **∴ 变异检验 ✗**：**手写一个**错误的 inverse**✗ ⇒ **∴ 必须**与正确结果不同** ✓
 #[test]
 fn a_wrong_inverse_would_be_detected() {
     let (w, h) = (16u32, 16u32);
@@ -139,7 +136,6 @@ fn a_wrong_inverse_would_be_detected() {
     assert!(differs, "错误的 inverse 必须产生不同结果，否则判据不敏感");
 }
 
-/// **∴ A/B：`blend_at` 相对 `blend` 的收益 ✗**（**第 678 轮 ✓）★
 #[test]
 fn blend_at_beats_blend_mode_measurably() {
     let (w, h) = (1920u32, 1080u32);

@@ -1,4 +1,3 @@
-//! 包 B（2026-10-21）服务端集成测试：vibrance 两层对齐的全链往返、
 
 mod common;
 use common::{workspace};
@@ -15,7 +14,6 @@ fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// 建 doc（黑底）+ 图层 L + 整幅低饱和填充 [160,150,140]，返回该填充色渲染后的中心像素。
 fn doc_with_low_saturation_fill(workspace: &mut Workspace, doc: &str) {
     workspace
         .create_document(
@@ -70,7 +68,6 @@ fn add_adjustment(
     )
 }
 
-/// **vibrance 全链往返**：经工具建 → 渲染必须是真 Vibrance（与 saturation 恒等对照不同）→
 #[test]
 fn vibrance_end_to_end_is_reachable_and_roundtrips() {
     let mut ws_sat = workspace();
@@ -147,7 +144,6 @@ fn vibrance_end_to_end_is_reachable_and_roundtrips() {
     );
 }
 
-/// `get_histogram`：半黑半白文档的文档/区域/图层三种作用域，断精确桶值与摘要。
 #[test]
 fn get_histogram_scopes_report_exact_buckets() {
     let mut ws = workspace();
@@ -222,7 +218,6 @@ fn get_histogram_scopes_report_exact_buckets() {
     assert_eq!(missing["error_code"], json!("reference_not_found"));
 }
 
-/// `apply_adjustments`：合法配方按序落成；含非法项时整组不落成、报错指明第几项。
 #[test]
 fn apply_adjustments_is_ordered_and_atomic_on_invalid() {
     let mut ws = workspace();

@@ -1,12 +1,9 @@
-//! **P-15：`max_channel_delta` 给分布，不只给单像素最大值** ✓
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_p15_{name}_{}", std::process::id()));
     let _cleanup = common::DirCleanup(root.clone());
@@ -39,7 +36,6 @@ fn setup_layer(workspace: &mut Workspace) {
     );
 }
 
-/// **① 淡色笔 ⇒ `max == 2` 且分布全是 2** ✓（分诊复现的原样输入）。
 #[test]
 fn pale_wash_reports_small_uniform_delta() {
     let mut workspace = workspace("pale");
@@ -68,7 +64,6 @@ fn pale_wash_reports_small_uniform_delta() {
     assert!(changed > 0, "淡色笔应改了像素：{made}");
 }
 
-/// **② 软笔深色大笔 ⇒ `max == 255` 而 `median < 255`** ✓（median 不是 max 的别名）。
 #[test]
 fn soft_dark_stroke_median_is_below_max() {
     let mut workspace = workspace("soft");
@@ -108,7 +103,6 @@ fn soft_dark_stroke_median_is_below_max() {
     );
 }
 
-/// **③ `medium_stroke` ⇒ 同一套分布字段（`paint_delta_*` 命名）** ✓。
 #[test]
 fn medium_stroke_reports_paint_delta_distribution() {
     let mut workspace = workspace("medium");
@@ -143,7 +137,6 @@ fn medium_stroke_reports_paint_delta_distribution() {
     assert!(changed > 0, "{made}");
 }
 
-/// **④ `brush_preview` ⇒ 同一套分布字段** ✓（与 `brush_stroke` 同一套字段）。
 #[test]
 fn brush_preview_reports_the_same_distribution_fields() {
     let mut workspace = workspace("preview");
@@ -164,7 +157,6 @@ fn brush_preview_reports_the_same_distribution_fields() {
     }
 }
 
-/// **反馈期 1（3.6a）：短笔触兜底——工具级** ✓。
 #[test]
 fn short_stroke_lands_one_dab_with_hint() {
     let mut workspace = workspace("shortdab");

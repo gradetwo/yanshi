@@ -1,4 +1,3 @@
-//! **`clear_reference` 的 `cleared` 必须说真话**（第 876 轮）
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};

@@ -4,17 +4,14 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-/// **最后一次失败的原因** ✓ —— 门面当年有独立的错误通道 ✓，我第一版把它丢了 ✗
 static LAST_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-/// 记下原因 ✓（由下面的 `paint` 在失败时调用 ✓）。
 pub(crate) fn set_error(reason: &str) {
     if let Ok(mut slot) = LAST_ERROR.lock() {
         *slot = reason.to_owned();
     }
 }
 
-/// 取走原因 ✓（取走即清 ✓ —— 免得把一次失败的原因**粘到下一次成功**上 ✗）。
 pub(crate) fn take_error() -> String {
     LAST_ERROR
         .lock()
@@ -61,7 +58,6 @@ pub(crate) struct PaintRequest {
     base: Option<Base>,
 }
 
-/// 门面要喂的**底图** ✓（行优先 RGBA8 ✓，长度必须是 `width*height*4` ✓）。
 #[derive(Deserialize)]
 pub(crate) struct Base {
     width: i32,
@@ -69,12 +65,10 @@ pub(crate) struct Base {
     rgba: Vec<u8>,
 }
 
-/// **颜色 → HSV** ✓（与服务端 `brush_color_to_hsv` 同一条数学 ✓）。
 pub(crate) fn colour_to_hsv(colour: &Colour) -> (f32, f32, f32) {
     yanshi_render::color::rgb_to_hsv(colour.r, colour.g, colour.b)
 }
 
-/// 用**请求里的设置**把笔刷调好 ✓（顺序与服务端一致 ✓：不透明度 → 硬度 → 颜色 → 大小 ✓）。
 pub(crate) fn configure(mut brush: hokusai::Brush, request: &PaintRequest) -> hokusai::Brush {
     if let Some(opacity) = request.opacity {
         brush.set(
@@ -115,7 +109,6 @@ pub(crate) fn configure(mut brush: hokusai::Brush, request: &PaintRequest) -> ho
     brush
 }
 
-/// **走一条笔触** ✓（与服务端 `stamp_stroke_from` 同样的 2px 细分 ✓、同样的位移语义 ✓）。
 pub(crate) fn stamp(
     brush: &hokusai::Brush,
     state: &mut hokusai::BrushState,
@@ -190,7 +183,6 @@ pub(crate) fn stamp(
     steps
 }
 
-/// **读回一块区域** ✓：fix15 → **反预乘** → RGBA8 ✓（与服务端同一条规矩 ✓）。
 pub(crate) fn read_back(surface: &hokusai::tile_mem::MemSurface, region: &Region) -> Vec<u8> {
     let mut out = Vec::with_capacity((region.w.max(0) * region.h.max(0) * 4) as usize);
     for row in 0..region.h.max(0) {
@@ -230,7 +222,6 @@ pub(crate) fn read_back(surface: &hokusai::tile_mem::MemSurface, region: &Region
     out
 }
 
-/// **门面的主入口** ✓：JSON 进 ⇒ RGBA 出 ✓（宿主自己知道 `w*h*4` ✓）。
 pub(crate) fn paint(request_json: &str) -> Result<Vec<u8>, String> {
     let request: PaintRequest = match serde_json::from_str(request_json) {
         Ok(request) => request,
@@ -266,7 +257,6 @@ pub(crate) fn paint(request_json: &str) -> Result<Vec<u8>, String> {
     Ok(read_back(&surface, &request.region))
 }
 
-/// **可选平滑** ✓ —— 与服务端 `brush_stroke.smooth` **同一条实现** ✓
 pub(crate) fn smooth_points_json(points_json: &str) -> Result<Value, String> {
     let raw: Vec<[f64; 3]> =
         serde_json::from_str(points_json).map_err(|error| format!("点列不是合法 JSON：{error}"))?;

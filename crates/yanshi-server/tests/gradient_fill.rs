@@ -1,4 +1,3 @@
-//! **渐变填充** ✓（目标 (d) ✓ —— 针对用户报过的"大面积背景难处理" ✓）。
 
 mod common;
 use common::temp_dir;
@@ -24,7 +23,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **导出整幅并解码回来** ✓（用本仓库的解码器 ✓ ⇒ 测的是真像素 ✓）。
 fn pixels(workspace: &mut Workspace, path: &std::path::Path, width: u32, height: u32) -> Vec<u8> {
     let exported = call(
         workspace,
@@ -48,7 +46,6 @@ fn pixel(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
     [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
 }
 
-/// **宽容比较** ✓：用在**采样点**而不是理想端点的地方（径向的中心正好落在采样点上 ✓）。
 fn close(a: [u8; 4], b: [u8; 4], tolerance: u8, what: &str) {
     let near = a
         .iter()
@@ -57,7 +54,6 @@ fn close(a: [u8; 4], b: [u8; 4], tolerance: u8, what: &str) {
     assert!(near, "{what}：期望 ≈{b:?}，实测 {a:?}（容差 {tolerance}）");
 }
 
-/// **0° 线性渐变：左端是起点色、右端是终点色、中间在两者之间** ✓。
 #[test]
 fn a_zero_degree_linear_gradient_runs_left_to_right() {
     let root = temp_dir("linear0");
@@ -98,7 +94,6 @@ fn a_zero_degree_linear_gradient_runs_left_to_right() {
     assert!(left > right, "红色分量应当自左向右递减（{left} → {right}）");
 }
 
-/// **90° 就是"从上到下"** ✓（按屏幕坐标量角度 ✓）。
 #[test]
 fn ninety_degrees_runs_top_to_bottom() {
     let root = temp_dir("linear90");
@@ -127,7 +122,6 @@ fn ninety_degrees_runs_top_to_bottom() {
     assert!(bottom[0] < 10, "底端应当接近终点色（实测 {bottom:?}）");
 }
 
-/// **径向渐变：中心是起点色、远处趋向终点色** ✓。
 #[test]
 fn a_radial_gradient_starts_at_its_centre() {
     let root = temp_dir("radial");
@@ -164,7 +158,6 @@ fn a_radial_gradient_starts_at_its_centre() {
     );
 }
 
-/// **同一件事两次 ⇒ 逐像素相同** ✓（确定性 ✓ —— 这正是渐变比"笔刷铺底"强的地方 ✓）。
 #[test]
 fn the_same_gradient_is_identical_twice() {
     let root = temp_dir("determinism");
@@ -201,7 +194,6 @@ fn the_same_gradient_is_identical_twice() {
     assert_eq!(left, right, "同样的渐变两次应当产出完全相同的像素");
 }
 
-/// **区域版** ✓：只填那一块 ✓，而且区域**超出画布要夹住** ✓。
 #[test]
 fn a_region_fills_only_that_part() {
     let root = temp_dir("region");
@@ -243,7 +235,6 @@ fn a_region_fills_only_that_part() {
     );
 }
 
-/// **未知类型要列出可用值** ✓（调用方靠错误文本自我纠正 ✓）。
 #[test]
 fn an_unknown_kind_lists_the_supported_ones() {
     let root = temp_dir("badkind");
@@ -270,7 +261,6 @@ fn an_unknown_kind_lists_the_supported_ones() {
     );
 }
 
-/// **单图层导出：只导出指定那一层** ✓（用户报过的缺口 ✓）。
 #[test]
 fn exporting_one_layer_leaves_the_other_layer_out() {
     let root = temp_dir("one_layer");

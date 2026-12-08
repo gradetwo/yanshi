@@ -1,4 +1,3 @@
-//! **颜色抖动（破色）** ✓ —— 真实用户 §六-13 要的那件事 ✓。
 
 mod common;
 use common::{layer};
@@ -9,7 +8,6 @@ use yanshi_core::{
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::TileGrid;
 
-/// 画一条**宽笔**的横线 ✓，返回渲染结果 ✓。`jitter` 为 `None` 表示**根本不写这个键** ✓。
 fn render_stroke(jitter: Option<f64>) -> Vec<u8> {
     let mut data = json!({
         "points": [[40.0, 60.0], [80.0, 60.0], [120.0, 60.0], [160.0, 60.0]],
@@ -53,7 +51,6 @@ fn render_stroke(jitter: Option<f64>) -> Vec<u8> {
     renderer.render_document(&state, &store).unwrap().rgba8
 }
 
-/// **缺省 0 ⇒ 与"根本没这个键"逐字节相同** ✓（本项目的铁律 ✓）。
 #[test]
 fn a_jitter_of_zero_is_byte_identical_to_no_jitter_key() {
     let without = render_stroke(None);
@@ -68,7 +65,6 @@ fn a_jitter_of_zero_is_byte_identical_to_no_jitter_key() {
     );
 }
 
-/// **打开之后同一笔里的颜色更花** ✓（这条直接测"破色"有没有发生 ✓）。
 #[test]
 fn jitter_makes_the_stroke_more_colourful() {
     let plain = render_stroke(None);
@@ -100,7 +96,6 @@ fn jitter_makes_the_stroke_more_colourful() {
     );
 }
 
-/// **颜色在目标色附近游走、整体不跑偏** ✓（否则就是"换了颜色" ✗，不是破色 ✓）。
 #[test]
 fn jitter_wanders_around_the_target_without_drifting_away() {
     let plain = render_stroke(None);

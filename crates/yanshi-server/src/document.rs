@@ -175,7 +175,6 @@ pub struct RenderedPreview {
     pub warnings: Vec<String>,
 }
 
-/// **文档预览自"已知基座"以来累积的脏区** ✓（冷启动复用专题）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PreviewDirty {
     /// 冷启动/求值起点跳变 ⇒ 不知道哪里变过 ⇒ 只能整幅渲染。
@@ -198,27 +197,22 @@ impl PreviewDirty {
     }
 }
 
-/// 把 dirty 规划结果折算成预览脏区（与提交路径此前的口径**逐字一致** ✓）。
 pub(crate) const DIRTY_SCAN_LIMIT: u64 = 64;
 
-/// **只在测试里存在的扫描步数计数器**（第 192 轮）。
 #[cfg(test)]
 pub(crate) static DIRTY_SCAN_STEPS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// 清零扫描步数（测试用）。
 #[cfg(test)]
 pub(crate) fn dirty_scan_steps_reset() {
     DIRTY_SCAN_STEPS.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// 读扫描步数（测试用）。
 #[cfg(test)]
 pub(crate) fn dirty_scan_steps() -> usize {
     DIRTY_SCAN_STEPS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// **该原子**确定不会改变任何像素**吗** ✓（第 223 轮 ✓）—— **保守白名单** ✓。
 fn atom_cannot_change_pixels(kind: yanshi_core::atom::AtomKind) -> bool {
     use yanshi_core::atom::AtomKind;
     matches!(
@@ -227,10 +221,8 @@ fn atom_cannot_change_pixels(kind: yanshi_core::atom::AtomKind) -> bool {
     )
 }
 
-/// **变更后预览的长边上限** ✓（P-01 M1 ✓）：每次变更后的文档级预览改为降采样渲染 ✓，
 pub(crate) const PREVIEW_MAX_EDGE: u32 = 1600;
 
-/// **预览降采样档位** ✓（P-01 M1 ✓）：满足 `ceil(长边 / 2^lod) ≤ PREVIEW_MAX_EDGE`
 pub(crate) fn preview_lod_for(bbox: Bbox) -> u32 {
     let longest = bbox.w.max(bbox.h).max(0.0);
     let mut lod = 0u32;
@@ -2430,12 +2422,10 @@ impl Document {
     }
 }
 
-/// 渲染区域是否覆盖整幅画布（用于判定「文档级」预览）。
 fn covers_canvas(region: Bbox, width: u32, height: u32) -> bool {
     region.x <= 0.0 && region.y <= 0.0 && region.w >= width as f64 && region.h >= height as f64
 }
 
-/// **E2**：表只写一处，见 `yanshi_core::fold::atom_needs_previous_state`。
 fn needs_previous_state(kind: AtomKind) -> bool {
     yanshi_core::fold::atom_needs_previous_state(kind)
 }
@@ -2444,7 +2434,6 @@ fn dirty_kind_str(dirty: &DirtySet) -> &'static str {
     dirty.kind.as_str()
 }
 
-/// 折叠警告 → 工具层 JSON（`commit_as_timed` 与 `commit_segment_as` 共用同一映射）。
 fn warnings_to_json(warnings: &[FoldWarning]) -> Vec<Value> {
     let warnings = if warnings.len() > MAX_FOLD_WARNINGS {
         &warnings[warnings.len() - MAX_FOLD_WARNINGS..]
@@ -2464,7 +2453,6 @@ fn warnings_to_json(warnings: &[FoldWarning]) -> Vec<Value> {
         .collect()
 }
 
-/// 两个文档区域的**并集** ✓（累积脏区用，第 1040 轮）。
 fn union_bounds(a: Bbox, b: Bbox) -> Bbox {
     let x0 = a.x.min(b.x);
     let y0 = a.y.min(b.y);
@@ -2473,7 +2461,6 @@ fn union_bounds(a: Bbox, b: Bbox) -> Bbox {
     Bbox::new(x0, y0, x1 - x0, y1 - y0)
 }
 
-/// 把 `bbox` 裁剪到文档范围内 ✓；裁剪后为空 ⇒ 退回整幅 ✓（第 1040 轮）。
 fn clamp_to_document(bbox: Bbox, doc: Bbox) -> Bbox {
     let x0 = bbox.x.max(doc.x);
     let y0 = bbox.y.max(doc.y);
@@ -2486,7 +2473,6 @@ fn clamp_to_document(bbox: Bbox, doc: Bbox) -> Bbox {
     }
 }
 
-/// **把脏区外扩到它触及的那些缩略图块** ✓（冷启动复用专题）。
 fn expand_to_thumb_blocks(thumb: &Thumb, dirty: Bbox, doc: Bbox) -> Bbox {
     let content = thumb.content_box(doc);
     if content.w <= 0.0 || content.h <= 0.0 {
@@ -2514,7 +2500,6 @@ fn expand_to_thumb_blocks(thumb: &Thumb, dirty: Bbox, doc: Bbox) -> Bbox {
     clamp_to_document(expanded, doc)
 }
 
-/// u8（显示空间、直通 alpha）→ f32（线性、预乘）✓ —— 与渲染路径 `u8x4_to_linear_premul` **同一口径** ✓。
 fn linear_premul_from_u8x4(rgba8: &[u8]) -> Vec<f32> {
     let mut pixels = Vec::with_capacity(rgba8.len());
     for pixel in rgba8.chunks_exact(4) {
@@ -2525,7 +2510,6 @@ fn linear_premul_from_u8x4(rgba8: &[u8]) -> Vec<f32> {
     pixels
 }
 
-/// 只读 PNG 头里的宽高 ✓（**不解码像素** ✗）。
 pub(crate) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
@@ -2547,7 +2531,6 @@ fn internal(detail: &str) -> YanshiError {
     crate::tools::err_detail!(ResourceExhausted, detail)
 }
 
-/// **把重复的 `seq` 重编号**（第 1505 轮；外部 `§238` 的数据丢失事故）。
 fn repair_duplicate_seqs(mut atoms: Vec<yanshi_core::Atom>) -> Vec<yanshi_core::Atom> {
     use std::collections::HashSet;
     let mut seen: HashSet<yanshi_core::Seq> = HashSet::new();

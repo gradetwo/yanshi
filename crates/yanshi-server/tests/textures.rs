@@ -1,4 +1,3 @@
-//! **纹理缓存** ✓（用户裁定：下载到**本地缓存** ✓，不入 git ✗）。
 
 mod common;
 use common::temp_dir;
@@ -6,8 +5,6 @@ use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// 落盘工作区 + 一份文档 ✓（工具调用需要一个文档上下文 ✓）。
 fn workspace(root: &std::path::Path) -> Workspace {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
         .expect("落盘工作区应当能建");
@@ -21,7 +18,6 @@ fn workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-/// **造一个头部合法的 PNG** ✓（33 字节就够 ✓ —— 可用性探测只读头 ✓）。
 fn png_header(depth: u8, color: u8, interlace: u8) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
     bytes.extend_from_slice(&13u32.to_be_bytes());
@@ -42,7 +38,6 @@ fn call(workspace: &mut Workspace, args: serde_json::Value) -> serde_json::Value
     registry().call(&mut ctx, "list_textures", &args)
 }
 
-/// **缓存为空是正常状态** ✓，不是错误 ✗ —— 还没下载过而已 ✓（而且要说清楚去哪儿补 ✓）。
 #[test]
 fn an_empty_cache_is_an_empty_list_with_a_hint_not_an_error() {
     let root = temp_dir("empty");
@@ -58,7 +53,6 @@ fn an_empty_cache_is_an_empty_list_with_a_hint_not_an_error() {
     );
 }
 
-/// **列出来的东西** ✓：按名字排序 ✓、带上字节数 ✓、**并标明能不能直接用** ✓。
 #[test]
 fn the_list_reports_name_size_and_usability() {
     let root = temp_dir("list");
@@ -108,7 +102,6 @@ fn the_list_reports_name_size_and_usability() {
     );
 }
 
-/// **纯内存工作区：能列内置 ✓、但必须说清"不能导入"** ✗。
 #[test]
 fn an_in_memory_workspace_lists_bundled_assets_but_says_importing_needs_a_root() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -155,7 +148,6 @@ fn an_in_memory_workspace_lists_bundled_assets_but_says_importing_needs_a_root()
     );
 }
 
-/// **目录名要挡住路径穿越** ✗（`..` 与绝对路径都不该能指到工作区之外 ✓）。
 #[test]
 fn a_directory_name_cannot_escape_the_workspace() {
     let root = temp_dir("escape");
@@ -168,7 +160,6 @@ fn a_directory_name_cannot_escape_the_workspace() {
     }
 }
 
-/// **资产目录要能被解析成一个"真的存在"的目录** ✓（真实用户报告 ✓）。
 #[test]
 fn the_assets_directory_resolves_to_something_real_or_says_what_it_tried() {
     use yanshi_server::service::resolve_assets_dir;
@@ -198,7 +189,6 @@ fn the_assets_directory_resolves_to_something_real_or_says_what_it_tried() {
     );
 }
 
-/// **显式给出的资产目录本身存在、但缺 brushes/ 与 textures/ 时，必须响亮失败** ✓
 #[test]
 fn explicit_existing_assets_dir_without_subdirs_fails_loudly() {
     use yanshi_server::service::resolve_assets_dir;
@@ -221,7 +211,6 @@ fn explicit_existing_assets_dir_without_subdirs_fails_loudly() {
     );
 }
 
-/// **缺省值即使存在但缺 brushes/ 与 textures/，也不触发 loud 分支** ✓
 #[test]
 fn default_assets_dir_without_subdirs_falls_back_instead_of_failing_loudly() {
     use yanshi_server::service::resolve_assets_dir;

@@ -1,4 +1,3 @@
-//! 服务端性能预算验收（设计文档 Phase 1 出口条件 / 14.10），由 CI 的 `--ignored` 长跑作业执行。
 
 mod common;
 use common::temp_dir as temp_root;
@@ -18,7 +17,6 @@ fn bench(label: &str, iterations: u32, mut body: impl FnMut()) -> Duration {
     elapsed
 }
 
-/// 造一个「真实规模」的持久化文档：`strokes` 笔笔触 + 图层结构，并渲染出文档级缩略图。
 fn seed_workspace(root: &std::path::Path, strokes: usize) {
     let settings = DocumentSettings::default();
     let mut workspace = Workspace::with_file_store(root, settings).unwrap();
@@ -158,7 +156,6 @@ fn perf_view_open_under_100ms() {
     }
 }
 
-/// 退化路径：没有任何渲染缓存时打开文档，仍然只做「加载 + 折叠」，不重放历史。
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（6.2 打开即图片 / 14.5）"]
 fn perf_open_without_render_cache_does_not_replay() {
@@ -206,7 +203,6 @@ fn perf_open_without_render_cache_does_not_replay() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 4K 全幅渲染的**缓存容量剖面**：验证「默认 64MB 渲染缓存装不下 4K 的 f32 工作集，
 #[test]
 #[ignore = "缓存容量剖面：CI 用 --ignored 执行（4K 全幅渲染，较慢）"]
 fn profile_4k_full_render_cache_capacity() {
@@ -313,7 +309,6 @@ fn profile_4k_full_render_cache_capacity() {
     }
 }
 
-/// 14.10 预算表：区域渲染三档（缓存命中 < 10ms / 未命中简单 < 100ms / 未命中复杂 < 300ms）。
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（14.10 区域渲染三档）"]
 fn region_render_matches_the_design_budget_tiers() {
@@ -484,7 +479,6 @@ fn region_render_matches_the_design_budget_tiers() {
     );
 }
 
-/// 原生参照：单个 256² tile 的渲染 + 量化成本，用来判断客户端观测到的「每次调用固定开销」
 #[test]
 #[ignore = "性能参照：CI 用 --ignored 执行（单 tile 渲染原生成本）"]
 fn native_single_tile_render_reference() {
@@ -543,7 +537,6 @@ fn native_single_tile_render_reference() {
     }
 }
 
-/// 特征测试：服务端的区域渲染**确实走 tile 缓存**，且重复渲染同一区域会命中。
 #[test]
 #[ignore = "架构特征：CI 用 --ignored 执行（服务端 tile 缓存命中行为）"]
 fn server_region_renders_use_the_tile_cache() {
@@ -613,7 +606,6 @@ fn server_region_renders_use_the_tile_cache() {
     );
 }
 
-/// 14.10 预算表：原子提交（服务端处理）——单原子 < 20ms、批量 < 10ms。
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（14.10 提交预算）"]
 fn commit_budget_single_and_batch() {
@@ -724,7 +716,6 @@ fn commit_budget_single_and_batch() {
     );
 }
 
-/// 14.10 预算表：时间旅行（近期历史 / checkpoint）< 300ms。
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（14.10 时间旅行预算）"]
 fn time_travel_budget_near_history() {
@@ -828,7 +819,6 @@ fn time_travel_budget_near_history() {
     );
 }
 
-/// **诊断：512² 缓存命中的那 ~60ms 到底花在哪** ✓（设计 14.10 的未达标项 ✓）。
 #[test]
 #[ignore = "诊断：定位 512² 缓存命中的成本构成"]
 fn diagnose_region_hit_cost() {
@@ -906,7 +896,6 @@ fn diagnose_region_hit_cost() {
     }
 }
 
-/// **区域字节缓存（设计 §8.4）的正确性** ✓ —— 它省掉 800× 的时间 ✓，但**绝不许给旧像素** ✗。
 #[test]
 fn region_byte_cache_is_correct_and_never_stale() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

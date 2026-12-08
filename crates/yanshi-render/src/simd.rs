@@ -378,7 +378,6 @@ unsafe fn add_scaled_row_avx2(dst: &mut [f32], src: &[f32], weight: f32) {
     }
 }
 
-
 /// Contiguous row scale: `dst[i] = src[i] * weight`.
 #[inline]
 pub fn scale_row(dst: &mut [f32], src: &[f32], weight: f32) {

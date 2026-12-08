@@ -1,4 +1,3 @@
-//! **解码位图缓存不得改变像素** ✓（性能修复的正确性判据 ✓）。
 
 use serde_json::json;
 use yanshi_core::blob::{stage_blob, MemoryBlobStore};
@@ -31,7 +30,6 @@ fn layer(id: &str) -> Layer {
     }
 }
 
-/// 一张覆盖整幅画布的补丁（背景的等价物 ✓）：成本 ∝ 画布面积 ✓，与请求区域无关 ✓。
 fn background_document(side: u32) -> (DocumentState, MemoryBlobStore) {
     let store = MemoryBlobStore::new();
     let pixels: Vec<u8> = (0..(side * side))

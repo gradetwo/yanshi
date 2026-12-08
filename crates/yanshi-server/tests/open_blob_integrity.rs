@@ -1,4 +1,3 @@
-//! **打开文档时报告缺失的 blob**（外部 `~/patch/bug_report.md` BUG-19 残留）。
 
 mod common;
 use common::call_ctx as call;

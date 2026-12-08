@@ -1,4 +1,3 @@
-//! **一键有机底色 `toned_ground`**（反馈报告 §5.3）。
 
 mod common;
 use common::temp_dir;
@@ -26,7 +25,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **导出整幅并解码回来** ✓（用本仓库的解码器 ✓ ⇒ 测的是真像素 ✓）。
 fn pixels(workspace: &mut Workspace, path: &std::path::Path, width: u32, height: u32) -> Vec<u8> {
     let exported = call(
         workspace,
@@ -50,7 +48,6 @@ fn pixel(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
     [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
 }
 
-/// **均色与标准差** ✓（按通道算 ⇒ 纹理判据不断单点像素 ✓）。
 fn mean_and_stddev(rgba: &[u8]) -> ([f64; 3], [f64; 3]) {
     let count = (rgba.len() / 4) as f64;
     let mut mean = [0.0; 3];
@@ -76,7 +73,6 @@ fn mean_and_stddev(rgba: &[u8]) -> ([f64; 3], [f64; 3]) {
     (mean, stddev)
 }
 
-/// **底色层在最底、盖满画布、均色贴住请求色、标准差显著高于平涂** ✓。
 #[test]
 fn ground_goes_to_the_bottom_and_covers_the_canvas_with_texture() {
     let root = temp_dir("bottom");
@@ -143,7 +139,6 @@ fn ground_goes_to_the_bottom_and_covers_the_canvas_with_texture() {
     );
 }
 
-/// **重复调用幂等** ✓：第二次再生本层 ⇒ 导出逐位一致、均色不更暗、底色层仍只有一个 ✓。
 #[test]
 fn second_call_regenerates_without_darkening() {
     let root = temp_dir("idem");
@@ -199,7 +194,6 @@ fn second_call_regenerates_without_darkening() {
     );
 }
 
-/// **已有画作在上不受影响** ✓：先画红笔，再铺底色 ⇒ 红笔仍在上、底色不盖它 ✓。
 #[test]
 fn artwork_above_the_ground_is_untouched() {
     let root = temp_dir("artwork");
@@ -257,7 +251,6 @@ fn artwork_above_the_ground_is_untouched() {
     );
 }
 
-/// **非法颜色大声报错、不静默铺底** ✓：不传、缺通道、越界、非整数、非对象 ⇒
 #[test]
 fn missing_or_invalid_color_is_a_loud_error() {
     let root = temp_dir("badcolor");

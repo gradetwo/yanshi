@@ -1,12 +1,9 @@
-//! **P2-9：`color_space` 补齐 `try_stroke` / `brush_preview`** ✓
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `try_stroke` / `brush_preview` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_cs29_{name}_{}", std::process::id()));
     let _cleanup_1 = common::DirCleanup(root.clone());
@@ -36,7 +33,6 @@ fn points() -> serde_json::Value {
     json!([[40.0, 120.0, 1.0], [280.0, 120.0, 1.0]])
 }
 
-/// **`try_stroke` 认 `color_space`** ✓：srgb 臂与缺省臂回显分开、区域图真的不同 ✓。
 #[test]
 fn try_stroke_honors_color_space() {
     let mut workspace = workspace("try");
@@ -91,7 +87,6 @@ fn try_stroke_honors_color_space() {
     );
 }
 
-/// **`try_stroke` 非法值 ⇒ `invalid_argument`** ✓（与 `brush_stroke` 同一条校验 ✓）。
 #[test]
 fn try_stroke_rejects_an_unknown_color_space() {
     let mut workspace = workspace("try_bad");
@@ -116,7 +111,6 @@ fn try_stroke_rejects_an_unknown_color_space() {
     );
 }
 
-/// **`try_stroke` 的 `based_on` 继承空间** ✓（首笔 srgb ⇒ 次笔只换色不给空间，仍是 srgb ✓）。
 #[test]
 fn try_stroke_based_on_inherits_color_space() {
     let mut workspace = workspace("try_inh");
@@ -164,7 +158,6 @@ fn try_stroke_based_on_inherits_color_space() {
     );
 }
 
-/// **`brush_preview` 认 `color_space`** ✓：回显分开、读数分开，顶层空间仍是 `srgb` ✓。
 #[test]
 fn brush_preview_honors_color_space() {
     let mut workspace = workspace("preview");
@@ -229,7 +222,6 @@ fn brush_preview_honors_color_space() {
     );
 }
 
-/// **`brush_preview` 非法值 ⇒ `invalid_argument`** ✓。
 #[test]
 fn brush_preview_rejects_an_unknown_color_space() {
     let mut workspace = workspace("preview_bad");

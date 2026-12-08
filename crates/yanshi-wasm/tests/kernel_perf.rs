@@ -1,4 +1,3 @@
-//! 客户端内核的**原生**计时参照（确定性工具）。
 
 use std::time::{Duration, Instant};
 
@@ -129,7 +128,6 @@ fn kernel_render_cost_on_the_host() {
     );
 }
 
-/// **`apply` 的每 atom 耗时**必须与日志长度**近似无关**（第 792 轮；外部 `art` 第 120 次）
 #[test]
 #[ignore = "性能参照：CI 用 --ignored 执行（内核原生计时）"]
 fn apply_cost_does_not_grow_with_log_length() {

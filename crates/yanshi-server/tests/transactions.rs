@@ -1,4 +1,3 @@
-//! `begin_transaction` / `commit_transaction`（设计 777 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -28,7 +27,6 @@ fn good_stroke(id: &str, y: f64) -> serde_json::Value {
                     "color": {"r": 20, "g": 20, "b": 20, "a": 255}}})
 }
 
-/// **事务里写失败 ⇒ 已落的原子被整体撤销** ✓，并且**如实报告** ✓。
 #[test]
 fn a_failed_write_inside_a_transaction_rolls_it_back() {
     let mut workspace = workspace();
@@ -75,7 +73,6 @@ fn a_failed_write_inside_a_transaction_rolls_it_back() {
     assert_eq!(again["ok"], json!(false), "回滚之后事务应已关闭：{again}");
 }
 
-/// **事务正常收尾 ⇒ 原子保留** ✓，且它们同属一个变更集 ⇒ 可作为**一组**撤销 ✓。
 #[test]
 fn a_committed_transaction_keeps_its_atoms_as_one_changeset() {
     let mut workspace = workspace();
@@ -128,7 +125,6 @@ fn a_committed_transaction_keeps_its_atoms_as_one_changeset() {
     assert_eq!(ink(&mut workspace), before, "整体撤销之后应回到事务之前");
 }
 
-/// **读操作失败绝不回滚** ✓ —— 这条与上一条同等重要 ✗。
 #[test]
 fn a_failed_read_does_not_roll_back() {
     let mut workspace = workspace();
@@ -174,7 +170,6 @@ fn a_failed_read_does_not_roll_back() {
     assert!(painted > 0, "读失败不该影响已经画下的内容（墨 {painted}）");
 }
 
-/// **误用报错** ✓：没 begin 就 commit ✓、连续两次 begin ✓（变更集与事务**互相**占用 ✓）。
 #[test]
 fn misuse_is_refused_with_a_reason() {
     let mut workspace = workspace();

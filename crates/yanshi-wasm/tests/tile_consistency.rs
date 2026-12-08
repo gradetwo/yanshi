@@ -1,4 +1,3 @@
-//! 「按 tile 组合」与「整幅直接渲染」必须逐字节一致。
 
 use serde_json::Value;
 use yanshi_core::Bbox;
@@ -25,7 +24,6 @@ fn kernel_from(atoms: &[Value]) -> Kernel {
     kernel
 }
 
-/// 把 1024×1024 拆成 16 块 256² 逐块渲染后拼接，与整幅渲染比较。
 fn composed_vs_full(name: &str) -> (usize, usize) {
     let atoms = fixture(name);
     let mut kernel = kernel_from(&atoms);
@@ -56,14 +54,12 @@ fn composed_vs_full(name: &str) -> (usize, usize) {
     (diff, full.rgba8.len())
 }
 
-/// 默认用例：形状 + 笔迹，两条路径必须逐字节一致（毫秒级）。
 #[test]
 fn tile_composition_matches_full_render_for_shapes_and_strokes() {
     let (diff, len) = composed_vs_full("simple_atoms.json");
     assert_eq!(diff, 0, "形状 + 笔迹不应有差异：{diff}/{len}");
 }
 
-/// 全特性文档：**目前通过**（分块组合与整幅渲染一致），但单次 1024² 全效果渲染
 #[test]
 #[ignore = "耗时约 3 分钟；结论见 docs/design/implementation-notes.md"]
 fn tile_composition_matches_full_render_for_the_full_phase3_document() {

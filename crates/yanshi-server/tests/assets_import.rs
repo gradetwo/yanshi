@@ -1,4 +1,3 @@
-//! **导入资产** ✓（用户明确要求："**Web 与 MCP 都要能导入**笔刷、纹理、调色板" ✓）。
 
 mod common;
 use common::temp_dir;
@@ -20,7 +19,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// **三类资产都能从本地路径导入** ✓，而且**导完立刻能列出来** ✓（闭环 ✓）。
 #[test]
 fn all_three_kinds_import_from_a_path_and_then_list() {
     let root = temp_dir("three");
@@ -60,7 +58,6 @@ fn all_three_kinds_import_from_a_path_and_then_list() {
     }
 }
 
-/// **扩展名必须与种类相符** ✗（否则就是"导入了用不了的东西" ✓ —— 与"接受了却没用"同类 ✓）。
 #[test]
 fn the_extension_must_match_the_kind() {
     let root = temp_dir("ext");
@@ -89,7 +86,6 @@ fn the_extension_must_match_the_kind() {
     assert_eq!(got["error_code"], json!("invalid_argument"), "{got}");
 }
 
-/// **默认不覆盖** ✗；要覆盖必须**明说** ✓ —— 静默覆盖会毁掉用户已有的资产 ✓。
 #[test]
 fn importing_twice_conflicts_unless_overwrite_is_asked_for() {
     let root = temp_dir("overwrite");
@@ -128,7 +124,6 @@ fn importing_twice_conflicts_unless_overwrite_is_asked_for() {
     assert_eq!(cached, b"second", "覆盖之后内容应当是新的 ✓");
 }
 
-/// **文件名不许带路径** ✗（挡 `..` 与分隔符 ✓）。
 #[test]
 fn a_name_cannot_escape_the_asset_directory() {
     let root = temp_dir("name");
@@ -150,7 +145,6 @@ fn a_name_cannot_escape_the_asset_directory() {
     assert!(!root.join("evil.png").exists(), "不许写到目录之外 ✗");
 }
 
-/// **未知种类要列出可用值** ✓（调用方靠错误文本自我纠正 ✓）。
 #[test]
 fn an_unknown_kind_lists_the_supported_ones() {
     let root = temp_dir("kind");
@@ -167,7 +161,6 @@ fn an_unknown_kind_lists_the_supported_ones() {
     }
 }
 
-/// **随发行包发布的资产必须真的可用** ✓ —— 这条守卫如果早存在 ✓，
 #[test]
 fn every_bundled_asset_is_actually_usable() {
     let root = temp_dir("bundled_usable");
@@ -211,7 +204,6 @@ fn every_bundled_asset_is_actually_usable() {
     }
 }
 
-/// **P-18：`list_assets` 只列该类扩展名的文件** ✓（paint-fix 期 7）。
 #[test]
 fn list_assets_only_lists_files_with_the_kinds_extension() {
     let root = temp_dir("p18_filter");
@@ -296,7 +288,6 @@ fn list_assets_only_lists_files_with_the_kinds_extension() {
     }
 }
 
-/// **第 1440 轮审计**：`import_asset` 的 `path` 曾直接 `std::fs::read` ✗ ⇒
 #[test]
 fn a_path_source_respects_the_same_sandbox_as_put_blob() {
     let root = temp_dir("sandbox");
@@ -354,7 +345,6 @@ fn a_path_source_respects_the_same_sandbox_as_put_blob() {
     std::fs::remove_file(&outside).ok();
 }
 
-/// **服务端自己的写路径不许借用 `path` 通道**（第 1440 轮：我自己引入的回归，必须有判据守着）。
 #[test]
 fn the_server_writing_tools_do_not_borrow_the_path_channel() {
     let root = temp_dir("internal_round_trip");

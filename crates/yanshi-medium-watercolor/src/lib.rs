@@ -30,7 +30,6 @@ fn watercolor_dab_ptr_body() -> usize {
     core::ptr::addr_of!(DAB) as usize
 }
 
-/// splitmix64：确定、无外部状态 ✓。
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -39,13 +38,11 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// 平滑插值 ✓。
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// 由 `seed` 与**角度**得到确定性的边界扰动 ✓（模拟水在纸上的扩散形状 ✓）。
 fn edge_wobble(seed: u64, angle: f32) -> f32 {
     let angle = angle.rem_euclid(core::f32::consts::TAU);
     let mut state = seed ^ angle_bucket(angle);
@@ -56,17 +53,14 @@ fn edge_wobble(seed: u64, angle: f32) -> f32 {
     (a * 0.5 + b * 0.3 + c * 0.2) * 0.5 + 0.5
 }
 
-/// 角度 → 随机流种子：把 0..τ 的角量化成千分位桶并打散高位 ✓（`angle` 必须已折成正角 ✓）。
 fn angle_bucket(angle: f32) -> u64 {
     ((angle * 1000.0) as u64).wrapping_mul(0x9E37_79B9)
 }
 
-/// u64 随机流 → **良态**的 0..=1 ✓：先掩到 32 位再归一化 ✓（不掩 ⇒ ~4.3e9 ✗）。
 fn unit_interval(raw: u64) -> f32 {
     (raw as u32) as f32 / u32::MAX as f32
 }
 
-/// 落一个水彩点 ✓：不规则边界 + 边缘沉积 + 半透明纸感 ✓。
 fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     let size = size.clamp(1, MAX_DAB);
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;

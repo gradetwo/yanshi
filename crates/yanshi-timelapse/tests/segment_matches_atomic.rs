@@ -1,4 +1,3 @@
-//! **E2：段重放的帧必须与逐原子重放逐像素一致**（设计文档 §7-2）。
 
 use serde_json::{json, Value};
 use yanshi_timelapse::Timeline;
@@ -7,7 +6,6 @@ fn blob_hash(bytes: &[u8]) -> String {
     yanshi_core::BlobHash::from_bytes(bytes).as_str().to_owned()
 }
 
-/// **一块纯色 RGBA ✗**（够用来验位置，不需要图案 ✓）。
 fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
     let mut out = Vec::with_capacity((w as usize) * (h as usize) * 4);
     for _ in 0..(w as usize) * (h as usize) {
@@ -30,7 +28,6 @@ fn atom(id: &str, seq: u64, kind: &str, payload: Value) -> String {
     .to_string()
 }
 
-/// **确定性伪随机**（无外部依赖的 LCG；同一 seed 同一包 ✓）。
 fn lcg(state: &mut u64) -> u64 {
     *state = state
         .wrapping_mul(6364136223846793005)
@@ -38,7 +35,6 @@ fn lcg(state: &mut u64) -> u64 {
     *state >> 33
 }
 
-/// **N 笔纯色补丁包**：`create_document` + `create_layer` + N 个
 fn brush_package(n: usize) -> (Vec<String>, Vec<(String, Vec<u8>)>) {
     let (dw, dh) = (512u32, 512u32);
     let palette: [[u8; 4]; 4] = [
@@ -103,10 +99,8 @@ fn build(doc: &str, blobs: &[(String, Vec<u8>)]) -> Timeline {
     t
 }
 
-/// **折叠器计数**（`fold_counters` 的四元组：增量／续折／全量／重放原子数）。
 type FoldCounters = (usize, usize, usize, usize);
 
-/// **双路跑**：原子路（逐个 `apply`）与段路（按 `segment` 切段调
 fn run_both(
     atoms: &[String],
     blobs: &[(String, Vec<u8>)],
@@ -139,7 +133,6 @@ fn run_both(
     (frames_atomic, frames_segmented, counters)
 }
 
-/// **段路帧与原子路帧逐像素一致**（600 笔、段长 250、出帧每 250）。
 #[test]
 fn segment_replay_matches_atomic_frame_for_frame() {
     let (atoms, blobs) = brush_package(600);
@@ -160,7 +153,6 @@ fn segment_replay_matches_atomic_frame_for_frame() {
     }
 }
 
-/// **含 revert 的段走回退路，帧仍须一致**：第 300 笔被 revert（目标在段首
 #[test]
 fn segment_with_revert_falls_back_and_still_matches() {
     let (mut atoms, blobs) = brush_package(600);
@@ -191,7 +183,6 @@ fn segment_with_revert_falls_back_and_still_matches() {
     );
 }
 
-/// **含 declare_head 的段走切分路，帧仍须一致**：`declare_head` 以第 100
 #[test]
 fn segment_with_declare_head_falls_back_and_still_matches() {
     let (mut atoms, blobs) = brush_package(600);
@@ -229,7 +220,6 @@ fn segment_with_declare_head_falls_back_and_still_matches() {
     );
 }
 
-/// **仪器自证**：同包同原子数，段长 250 时 `incremental_steps` 为段数级、
 #[test]
 fn fold_counters_prove_segmenting_is_what_changed_the_cost() {
     let (atoms, blobs) = brush_package(600);

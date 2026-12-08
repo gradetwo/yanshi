@@ -1,4 +1,3 @@
-//! **纹理背景** ✓（目标第 ② 件 ✓）。
 
 mod common;
 use common::temp_dir;
@@ -43,7 +42,6 @@ fn layer_order(workspace: &mut Workspace) -> Vec<String> {
         .collect()
 }
 
-/// **默认铺法（tile）会把背景沉到最底** ✓ —— 即使之前已经有别的图层 ✓。
 #[test]
 fn the_background_layer_goes_to_the_bottom() {
     let root = temp_dir("bottom");
@@ -82,7 +80,6 @@ fn the_background_layer_goes_to_the_bottom() {
     );
 }
 
-/// **指定图层时不新建、也不重排** ✓（调用方自己安排 ✓）。
 #[test]
 fn giving_a_layer_does_not_create_or_reorder_anything() {
     let root = temp_dir("given");
@@ -107,7 +104,6 @@ fn giving_a_layer_does_not_create_or_reorder_anything() {
     assert_eq!(layer_order(&mut workspace), before, "不该改动图层顺序");
 }
 
-/// **三种铺法都能用** ✓，且都铺满整幅 ✓。
 #[test]
 fn all_three_modes_cover_the_whole_canvas() {
     for mode in ["tile", "stretch", "cover"] {
@@ -130,7 +126,6 @@ fn all_three_modes_cover_the_whole_canvas() {
     }
 }
 
-/// **未知铺法要列出可用值** ✓；**未知纹理要列出可用的** ✓（调用方靠错误文本自我纠正 ✓）。
 #[test]
 fn bad_arguments_report_the_available_choices() {
     let root = temp_dir("bad");
@@ -169,7 +164,6 @@ fn bad_arguments_report_the_available_choices() {
     assert!(detail.contains("Paper001.png"), "要列出可用纹理：{detail}");
 }
 
-/// **"指定了非空图层"的警告必须真的会响** ✓ —— 这条测试的存在有原因 ✓：
 #[test]
 fn the_warning_about_a_non_empty_layer_actually_fires() {
     let root = temp_dir("warn");
@@ -221,7 +215,6 @@ fn the_warning_about_a_non_empty_layer_actually_fires() {
     );
 }
 
-/// **给了 `region` ⇒ 只铺那一块，而且当"补丁"而不是"背景"** ✓。
 #[test]
 fn a_region_makes_a_patch_that_does_not_get_pushed_to_the_bottom() {
     let root = temp_dir("patch");
@@ -265,7 +258,6 @@ fn a_region_makes_a_patch_that_does_not_get_pushed_to_the_bottom() {
     );
 }
 
-/// **区域超出画布要夹住** ✓（否则会白白生成一堆画布外的像素 ✗）。
 #[test]
 fn a_region_larger_than_the_canvas_is_clipped() {
     let root = temp_dir("clip");
@@ -285,7 +277,6 @@ fn a_region_larger_than_the_canvas_is_clipped() {
     assert_eq!(made["is_patch"], json!(true), "{made}");
 }
 
-/// **整幅（不给 region）仍然是"背景"** ✓ —— 语义不能被这次改动搅混 ✓。
 #[test]
 fn without_a_region_it_is_still_a_background() {
     let root = temp_dir("still_bg");

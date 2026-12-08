@@ -1,4 +1,3 @@
-//! PE-002：`release_document` 不许为回答 `persisted` 而扫描无关的已关闭文档。
 
 mod common;
 use common::{registry};
@@ -14,7 +13,6 @@ fn load_atoms_calls(workspace: &Workspace) -> usize {
     workspace.persist().expect("落盘工作区").load_atoms_calls()
 }
 
-/// **跑完即删临时目录**（`/tmp` 是小 tmpfs，夹具留着会写满）。
 #[test]
 fn release_document_does_not_scan_unrelated_closed_documents() {
     let root = std::env::temp_dir().join(format!("yanshi-pe002-{}", std::process::id()));

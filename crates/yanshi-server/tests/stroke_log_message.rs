@@ -1,4 +1,3 @@
-//! **笔迹日志的每条都要带 `message`**（第 723 轮；外部审计 S-02 第 ① 组）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;

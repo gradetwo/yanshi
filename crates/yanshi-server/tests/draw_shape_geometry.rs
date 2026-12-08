@@ -1,4 +1,3 @@
-//! **`draw_shape` 的几何校验** ✓ —— 真实用户报的 P0：「**画了个寂寞**」✗。
 
 mod common;
 use common::{registry, workspace};
@@ -29,7 +28,6 @@ fn object_count(workspace: &mut Workspace) -> usize {
     listed["objects"].as_array().map(Vec::len).unwrap_or(0)
 }
 
-/// **用户报的四种写法：必须明确报错，且不留空对象** ✓。
 #[test]
 fn unparseable_geometry_is_refused_loudly_and_leaves_nothing_behind() {
     let mut workspace = workspace();
@@ -93,7 +91,6 @@ fn unparseable_geometry_is_refused_loudly_and_leaves_nothing_behind() {
     }
 }
 
-/// **正确的写法必须照常能画** ✓（校验不能误伤 ✓），且 bbox 真的是那个尺寸 ✓。
 #[test]
 fn the_documented_geometry_forms_still_work() {
     let mut workspace = workspace();
@@ -146,7 +143,6 @@ fn the_documented_geometry_forms_still_work() {
     }
 }
 
-/// **扁平写法真的能画** ✓（真实用户第二次报告 ✓）。
 #[test]
 fn the_flat_bbox_spelling_really_draws() {
     let mut workspace = workspace();

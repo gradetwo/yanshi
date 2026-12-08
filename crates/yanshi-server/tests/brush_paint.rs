@@ -1,4 +1,3 @@
-//! 笔刷「湿笔」接线：**载墨量 / 湿度耗墨 / 混色** ✓（设计 11.1 明确 MVP 要支持纹理、湿度和载墨量 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -64,7 +63,6 @@ fn stroke(workspace: &mut Workspace, object_id: &str, appearance: Option<serde_j
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
 }
 
-/// 载墨量 + 湿度：墨沿笔迹**逐渐耗尽** ⇒ 笔迹前段比后段更"实" ✓。
 #[test]
 fn a_wet_stroke_fades_along_its_length() {
     let mut plain = fresh();
@@ -107,7 +105,6 @@ fn a_wet_stroke_fades_along_its_length() {
     );
 }
 
-/// 混色：把**目标处已有颜色**按 `mixing × 湿度` 混进笔尖 ✓ ——
 #[test]
 fn mixing_pulls_the_destination_colour_into_the_brush() {
     let setup = |workspace: &mut Workspace| {
@@ -167,7 +164,6 @@ fn mixing_pulls_the_destination_colour_into_the_brush() {
     );
 }
 
-/// 湿笔参数同样确定：同参数 ⇒ 逐字节一致 ✓。
 #[test]
 fn wet_settings_are_deterministic() {
     let appearance = || json!({"paint_load": 1.0, "wetness": 0.8, "mixing": 0.4, "seed": 5});
@@ -181,7 +177,6 @@ fn wet_settings_are_deterministic() {
     assert_eq!(differing, 0, "湿笔参数必须确定（差异字节 {differing}）");
 }
 
-/// **回归底线**：`paint_load = 0`（无限墨）且无其它参数 ⇒ 与不传 appearance 一致 ✓。
 #[test]
 fn unlimited_paint_is_treated_as_no_appearance() {
     let mut plain = fresh();

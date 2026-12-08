@@ -1,4 +1,3 @@
-//! **★ GPU 量化必须与 CPU 真值**逐位相同** ✗ ★**（第 277 轮 ✓；**目标第 7 条 ✓）。
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};

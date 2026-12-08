@@ -1,4 +1,3 @@
-//! **在仓库外启动 ⇒ 查看器的三类资产必须仍然能拿到** ✓（缺陷 F ✓）。
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

@@ -1,4 +1,3 @@
-//! **A 期（paint-r2-A）**：batch 水位环境变量覆盖 + 触发回执报两个上限 ✓。
 
 mod common;
 use common::{registry};
@@ -27,7 +26,6 @@ fn run_batch(workspace: &mut Workspace, count: usize) -> serde_json::Value {
     registry().call(&mut ctx, "batch", &json!({ "calls": calls }))
 }
 
-/// 当前文档预算（MB）：与服务端 `memory_budget_bytes` 同口径（缺省 2048），
 fn expected_doc_budget_mb() -> u64 {
     std::env::var("YANSHI_DOC_MEMORY_BUDGET_MB")
         .ok()

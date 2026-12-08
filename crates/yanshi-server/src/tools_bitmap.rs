@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// **把一个**服务端本地文件**放进内容寻址存储，返回 `blob_hash`** ✓
 #[cfg(feature = "raw")]
 fn merge_raw_detection(value: &mut Value, declared_mime: &str, bytes: &[u8]) {
     let Some(probe) = yanshi_render::probe_raw_source(bytes) else {
@@ -20,7 +19,6 @@ fn merge_raw_detection(value: &mut Value, declared_mime: &str, bytes: &[u8]) {
     }
 }
 
-/// feature 关：不存在 RAW 识别（与基线一致的空操作，让三条通道的调用点
 #[cfg(not(feature = "raw"))]
 fn merge_raw_detection(_value: &mut Value, _declared_mime: &str, _bytes: &[u8]) {}
 
@@ -95,7 +93,6 @@ pub(super) fn write_put_blob(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
     Ok(value)
 }
 
-/// 向响应对象的 `warnings` 数组追加一条（不存在时新建）。
 #[cfg(feature = "raw")]
 fn push_response_warning(object: &mut serde_json::Map<String, Value>, warning: String) {
     let mut warnings = object
@@ -375,7 +372,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     Ok(out)
 }
 
-/// RAW 导入计划的产物（record 落账、meta 回显、warnings 呈现）。
 #[cfg(feature = "raw")]
 struct RawImportOutcome {
     record_json: Value,
@@ -388,7 +384,6 @@ struct RawImportOutcome {
     wb_auto: bool,
 }
 
-/// 取 RAW 源字节 → 解码一次 → 组装导入计划（设计 5.6/5.7）。
 #[cfg(feature = "raw")]
 fn build_raw_import_plan(
     ctx: &ToolContext<'_>,
@@ -434,16 +429,12 @@ fn build_raw_import_plan(
     })
 }
 
-/// D1 缺省曝光调整的 EV（定版依据 = 合成 DNG 夹具实测，数字见本包 README）：
 pub(super) const DEFAULT_RAW_EXPOSURE_EV: f64 = 0.5;
 
-/// RAW 导入缺省曝光对象的名（与 `tools_auto` 豁免判定共用）。
 pub(super) const RAW_DEFAULT_EXPOSURE_NAME: &str = "RAW 缺省曝光（自动生成，可改可删）";
 
-/// RAW 导入缺省白平衡对象的名（Y-05，与 `tools_auto` 豁免判定共用）。
 pub(super) const RAW_DEFAULT_WB_NAME: &str = "RAW 缺省白平衡（自动生成，可改可删）";
 
-/// D1（2026-10-22 定版）：RAW 导入自动生成一条缺省 exposure 调整——走既有
 #[cfg(feature = "raw")]
 fn spawn_default_exposure_adjustment(ctx: &mut ToolContext<'_>, layer_id: &str) -> Result<Value> {
     let adjustment_id = format!("obj_{}", yanshi_core::Ulid::new().encode());
@@ -462,7 +453,6 @@ fn spawn_default_exposure_adjustment(ctx: &mut ToolContext<'_>, layer_id: &str) 
     }))
 }
 
-/// Y-05：wb=auto 导入的白平衡估计（C1 阶段 1 估计器接线）。
 #[cfg(feature = "raw")]
 fn estimate_import_white_balance(
     ctx: &mut ToolContext<'_>,
@@ -496,7 +486,6 @@ fn estimate_import_white_balance(
     Ok(super::tools_auto::estimate_wb(&stats, &scene))
 }
 
-/// Y-05：RAW 导入（wb=auto）自动生成一条缺省 white_balance 调整——
 #[cfg(feature = "raw")]
 fn spawn_default_white_balance_adjustment(
     ctx: &mut ToolContext<'_>,

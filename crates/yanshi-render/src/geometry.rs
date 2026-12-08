@@ -77,7 +77,6 @@ fn grid_size(bbox: &Bbox) -> (i64, i64, i64, i64) {
     (x0, y0, x1, y1)
 }
 
-/// 轴对齐矩形的精确覆盖率（像素与矩形的重叠面积）。
 fn clipped_grid(bbox: Bbox, clip: &Bbox) -> Option<(i64, i64, i64, i64)> {
     let (x0, y0, x1, y1) = grid_size(&bbox);
     let (cx0, cy0, cx1, cy1) = grid_size(clip);
@@ -159,10 +158,8 @@ pub fn rect_coverage_clipped(bbox: Bbox, clip: &Bbox) -> Coverage {
     fast
 }
 
-/// **∴ A/B 只做一次 ✗**（**∴ 避免探针把 52 次调用都变成双倍 ✓）★
 static AB_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// **★ 旧路副本（**仅供探针 A/B ✓）✗ ★**（**第 684 轮 ✓）
 #[must_use]
 fn rect_coverage_clipped_slow(bbox: Bbox, clip: &Bbox) -> Coverage {
     if bbox.w <= 0.0 || bbox.h <= 0.0 {
@@ -379,7 +376,6 @@ pub fn point_in_polygon(x: f64, y: f64, points: &[(f64, f64)]) -> bool {
     inside
 }
 
-/// **★ 固定 `y` 时各条跨 y 的边与水平线的**交点 x** ✗ ★**（第 210 轮 ✓；**CPU 成本调查 ✓）。
 fn edge_thresholds_at(y: f64, points: &[(f64, f64)]) -> Vec<f64> {
     let mut out = Vec::new();
     let count = points.len();
@@ -400,13 +396,11 @@ fn edge_thresholds_at(y: f64, points: &[(f64, f64)]) -> Vec<f64> {
     out
 }
 
-/// **★ 用**已排序的阈值**判定内外 ✗ ★**（**与 `point_in_polygon` **逐位等价** ✓）。
 fn inside_from_thresholds(x: f64, thresholds: &[f64]) -> bool {
     let first_greater = thresholds.partition_point(|t| *t <= x);
     (thresholds.len() - first_greater) % 2 == 1
 }
 
-/// 带符号阈值（多环 / nonzero 用）：穿越表达式与 [`edge_thresholds_at`] 逐字相同，
 fn signed_thresholds_at(y: f64, rings: &[&[(f64, f64)]]) -> Vec<(f64, i32)> {
     let mut out: Vec<(f64, i32)> = Vec::new();
     for points in rings {
@@ -429,7 +423,6 @@ fn signed_thresholds_at(y: f64, rings: &[&[(f64, f64)]]) -> Vec<(f64, i32)> {
     out
 }
 
-/// 用已排序的带符号阈值判定内外：evenodd 奇偶 / nonzero 绕向和 ≠ 0。
 fn inside_from_signed_thresholds(
     x: f64,
     thresholds: &[(f64, i32)],
@@ -659,9 +652,6 @@ pub fn dashed_line(
     stamps
 }
 
-/// 变间距采样整条折线：步长 = `spacing × scale(弧长进度)`。
-
-/// Liang-Barsky slab intersection of segment `(x0, y0) -> (x1, y1)` with AABB `[min_x, max_x] x [min_y, max_y]`.
 #[inline]
 fn clip_segment_to_aabb(
     x0: f64,
@@ -1082,7 +1072,6 @@ mod tests {
     }
 }
 
-/// **可分离盒式模糊**（横纵各两遍 ≈ 高斯 ✓）—— 供 `fill_region` 羽化使用 ✓（测试报告 §二.1 ✓）。
 fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
     if radius == 0 || width == 0 || height == 0 {
         return data.to_vec();
@@ -1113,7 +1102,6 @@ fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<
     out
 }
 
-/// 横向零填充盒式模糊的一遍 ✓（读 `src`、写 `dst` ✓）：**每像素 O(1)** ✓。
 fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
     let inv = 1.0 / (2 * radius + 1) as f64;
     let mut prefix = vec![0.0f64; width + 1];
@@ -1134,7 +1122,6 @@ fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize
     }
 }
 
-/// 纵向零填充盒式模糊的一遍 ✓（读 `src`、写 `dst` ✓）：**每像素 O(1)** ✓。
 fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
     /// 每个分条的列数 ✓（32 列 × 8 字节 = 256 字节/行 ✓）。
     const COLUMN_STRIP: usize = 32;

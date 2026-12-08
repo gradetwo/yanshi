@@ -1,4 +1,3 @@
-//! **变更集** ✓（设计 793）—— "**把接下来这一串动作打包 ✓，不满意就整体撤销**" ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -27,7 +26,6 @@ fn layer_count(workspace: &mut Workspace) -> usize {
     listed["layers"].as_array().map(Vec::len).unwrap_or(0)
 }
 
-/// **提交之后能在列表里看到它，并且带上了里面的原子** ✓。
 #[test]
 fn a_committed_changeset_is_listed_with_its_atoms() {
     let mut workspace = workspace();
@@ -63,7 +61,6 @@ fn a_committed_changeset_is_listed_with_its_atoms() {
     assert!(changesets[0]["changeset_id"].as_str().is_some(), "{listed}");
 }
 
-/// **放弃会把变更集里的原子整体撤销** ✓（这就是"成组撤销" ✓）。
 #[test]
 fn aborting_a_changeset_undoes_everything_inside_it() {
     let mut workspace = workspace();

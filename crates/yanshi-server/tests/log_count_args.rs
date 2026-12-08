@@ -1,4 +1,3 @@
-//! **`get_log` 的计数参数：负数要响亮、整数浮点要接受**（第 716 轮；外部审计 S-01）
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
@@ -63,7 +62,6 @@ fn a_negative_since_seq_is_rejected_instead_of_silently_meaning_zero() {
     assert_eq!(response["ok"], json!(true), "不传参数应当照常：{response}");
 }
 
-/// **`blob_gc.ttl_days` 与试画的 `margin` 同样不许静默**（第 717 轮；外部审计 S-01）
 #[test]
 fn negative_count_arguments_are_rejected_on_blob_gc_too() {
     let mut workspace = workspace();

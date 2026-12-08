@@ -1,11 +1,9 @@
-//! `get_document` 的计数必须与 `list_objects` / `list_layers` **同一口径** ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 821 轮；`/tmp` 是 1.9 GB tmpfs ✓）
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -20,7 +18,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-/// **删除之后两个口径必须一致** ✓ —— 这正是子 agent 的复现路径 ✓：
 #[test]
 fn the_document_summary_counts_live_entities_only() {
     let mut workspace = workspace();
@@ -127,7 +124,6 @@ fn the_document_summary_counts_live_entities_only() {
     );
 }
 
-/// **关掉的文档也必须报出真实计数** ✓（回归测试 ✓ —— 修复前这里恒为 0 ✓）。
 #[test]
 fn closed_documents_report_their_real_counts() {
     let mut root = std::env::temp_dir();
@@ -188,7 +184,6 @@ fn closed_documents_report_their_real_counts() {
     let _cleanup_2 = Cleanup(root.clone());
 }
 
-/// **三条路的计数必须是同一个数** ✓（打开中 / 关闭后 / `get_document` ✓）。
 #[test]
 fn list_and_summary_agree_on_live_counts_for_open_and_closed_documents() {
     let mut root = std::env::temp_dir();

@@ -1,9 +1,7 @@
-//! **笔迹平滑** ✓（`draw_stroke` 的 `data.smooth` ✓ / `brush_stroke` 的 `smooth` ✓）
 
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// 一条**带尖角**的折线 ✓（顶点在 (150, 160)）—— 平滑与否在这一块看得最清楚 ✓。
 const ZIGZAG: [[f64; 2]; 3] = [[60.0, 40.0], [150.0, 160.0], [240.0, 40.0]];
 
 fn registry() -> ToolRegistry {
@@ -31,7 +29,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 同一条曲线：**直接调用渲染层那份实现** ✓（测试里不重写算法 ✓）。
 fn curve_points() -> Vec<[f64; 3]> {
     let points: Vec<yanshi_render::brush::StrokePoint> = ZIGZAG
         .iter()
@@ -47,7 +44,6 @@ fn curve_points() -> Vec<[f64; 3]> {
         .collect()
 }
 
-/// 某一层上的原始 RGBA ✓（`layer_id` ⇒ 只看这一层 ✓ ⇒ 两条路互不干扰 ✓）。
 fn layer_pixels(workspace: &mut Workspace, layer: &str) -> Vec<u8> {
     workspace
         .render_region_raw_layer(
@@ -59,13 +55,11 @@ fn layer_pixels(workspace: &mut Workspace, layer: &str) -> Vec<u8> {
         .2
 }
 
-/// 两个计数"足够接近" ✓（差 ≤5% ✓）—— 用于"曲线仍然过控制点 ✓、没被拉走" ✓。
 fn close_enough(a: usize, b: usize) -> bool {
     let (a, b) = (a as i64, b as i64);
     (a - b).abs() * 20 <= a.max(b)
 }
 
-/// 统计某个矩形里"有墨"的像素数 ✓ —— **墨 = 不是白底** ✓（`render_region_raw_layer` 会把图层
 fn ink_in(pixels: &[u8], x0: usize, y0: usize, x1: usize, y1: usize) -> usize {
     let mut count = 0;
     for y in y0..y1 {
@@ -80,7 +74,6 @@ fn ink_in(pixels: &[u8], x0: usize, y0: usize, x1: usize, y1: usize) -> usize {
     count
 }
 
-/// **`draw_stroke`：`data.smooth` 真的平滑** ✓（渲染时插值 ✓），且**点没被改写** ✓。
 #[test]
 fn draw_stroke_smooths_only_when_asked_and_keeps_the_points() {
     let mut workspace = workspace();
@@ -155,7 +148,6 @@ fn draw_stroke_smooths_only_when_asked_and_keeps_the_points() {
     );
 }
 
-/// **`brush_stroke`：`smooth` 真的平滑** ✓（落笔前把控制点重采样 ✓）。
 #[test]
 fn brush_stroke_smooths_only_when_asked() {
     let mut workspace = workspace();
@@ -214,7 +206,6 @@ fn brush_stroke_smooths_only_when_asked() {
     assert_ne!(manual_pixels, sharp_pixels, "手工曲线也必须与折线不同 ✓");
 }
 
-/// **平滑只认"碰过画布"的那条路** ✓：同一条笔触两次调用（一次平滑一次不平滑）
 #[test]
 fn the_default_is_still_not_smoothed() {
     let mut workspace = workspace();

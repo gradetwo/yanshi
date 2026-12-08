@@ -1,11 +1,9 @@
-//! draw_text 真字体溯源：`export_svg` 出真 `<text>`（设计文档 §4）。
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 临时目录守卫（本仓规矩：用了 `temp_dir()` 就必须有 Drop 守卫 ✓，
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -59,7 +57,6 @@ fn repo_fonts_dir() -> std::path::PathBuf {
         .join("fonts")
 }
 
-/// 用仓库预置字体 Inter 种一个带溯源的位图对象（与 `draw_text{font=Inter}` 的
 #[allow(clippy::too_many_arguments)]
 fn seed_text(
     ws: &mut Workspace,

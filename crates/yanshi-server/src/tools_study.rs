@@ -2,13 +2,11 @@
 
 use super::*;
 
-/// 结构张量场：每像素切线方向角（弧度，[-π/2, π/2]）与 coherence（仅作角度加权用，不输出）。
 struct OrientationField {
     tangent_angle: Vec<f32>,
     coherence: Vec<f32>,
 }
 
-/// Felzenszwalb O(W·H) 欧氏距离变换：返回每像素到最近背景像素的欧氏距离。
 fn euclidean_distance_transform(mask: &[bool], width: usize, height: usize) -> Vec<f32> {
     const INF: f32 = 1e18;
     let mut grid = vec![0.0f32; width * height];
@@ -49,7 +47,6 @@ fn euclidean_distance_transform(mask: &[bool], width: usize, height: usize) -> V
     grid
 }
 
-/// Felzenszwalb & Huttenlocher 一维下包络抛物线距离变换。
 fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     let n = f.len();
     if n == 0 {
@@ -91,7 +88,6 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     }
 }
 
-/// Zhang–Suen 二值细化，返回 1px 宽的拓扑连通骨架。
 fn zhang_suen_thinning(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
     let mut skel = mask.to_vec();
     let mut to_clear = Vec::new();
@@ -159,7 +155,6 @@ fn zhang_suen_thinning(mask: &[bool], width: usize, height: usize) -> Vec<bool> 
     skel
 }
 
-/// 骨架图上两次 BFS 的直径主干（树图上精确；含环时为近似，见验证收据局限）。
 fn extract_main_trunk_path(skeleton: &[bool], width: usize, height: usize) -> Vec<(usize, usize)> {
     let first_node = match skeleton.iter().position(|&b| b) {
         Some(idx) => idx,
@@ -225,7 +220,6 @@ fn bfs_farthest(
     (last_popped, parent)
 }
 
-/// Ramer–Douglas–Peucker 路径抽稀，返回保留点的下标。
 fn rdp_simplify_indices(pts: &[(usize, usize)], epsilon: f32) -> Vec<usize> {
     if pts.len() <= 2 {
         return (0..pts.len()).collect();
@@ -276,7 +270,6 @@ fn rdp_recursive(
     }
 }
 
-/// Scharr 梯度 + 可分离均值平滑的结构张量场。
 fn compute_structure_tensor(
     rgba: &[u8],
     width: usize,
@@ -383,7 +376,6 @@ fn box_blur_2d(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     dst
 }
 
-/// 无向角度的 coherence 加权二倍角圆均值，返回度数（0~180）。
 fn weighted_mean_angle_deg(angles: &[f32], weights: &[f32]) -> f32 {
     let mut sin_2a = 0.0f32;
     let mut cos_2a = 0.0f32;
@@ -401,7 +393,6 @@ fn weighted_mean_angle_deg(angles: &[f32], weights: &[f32]) -> f32 {
     deg
 }
 
-/// 骨架像素的 8 邻域度数。
 fn skel_degree(skel: &[bool], w: usize, h: usize, x: usize, y: usize) -> usize {
     let mut n = 0;
     for dy in -1..=1 {
@@ -424,7 +415,6 @@ fn skel_degree(skel: &[bool], w: usize, h: usize, x: usize, y: usize) -> usize {
     n
 }
 
-/// 把骨架像素走成路径：分叉点（度 ≥ 3）截断路径；环（无端点）从任意未访点起走。
 fn order_skeleton(skel: &[bool], w: usize, h: usize) -> Vec<Vec<(usize, usize)>> {
     let mut visited = vec![false; w * h];
     let mut paths = Vec::new();
@@ -521,7 +511,6 @@ fn order_skeleton(skel: &[bool], w: usize, h: usize) -> Vec<Vec<(usize, usize)>>
     paths
 }
 
-/// 4 连通最大连通域：单质量块语义——工具只分析掩膜内最大的一块，
 fn largest_connected_component(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
     let mut best: Vec<bool> = vec![false; width * height];
     let mut best_count = 0usize;
@@ -560,7 +549,6 @@ fn largest_connected_component(mask: &[bool], width: usize, height: usize) -> Ve
     best
 }
 
-/// 掩膜包围盒 [x0, y0, x1, y1]（含端点）；空掩膜返回 None。
 fn mask_bbox(mask: &[bool], width: usize, height: usize) -> Option<[usize; 4]> {
     let mut bbox: Option<[usize; 4]> = None;
     for y in 0..height {
@@ -576,7 +564,6 @@ fn mask_bbox(mask: &[bool], width: usize, height: usize) -> Option<[usize; 4]> {
     bbox
 }
 
-/// 掩膜内平均色（sRGB 字节，截断取整，与两版验证代码一致）。
 fn mean_srgb(rgba: &[u8], mask: &[bool], width: usize, height: usize) -> [u8; 3] {
     let mut sum = [0u64; 3];
     let mut n = 0u64;
@@ -597,7 +584,6 @@ fn mean_srgb(rgba: &[u8], mask: &[bool], width: usize, height: usize) -> [u8; 3]
     [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8]
 }
 
-/// RGBA 掩膜像素规则：alpha ≥ 128 且任一 RGB 通道 > 0。
 fn mask_from_rgba(rgba: &[u8], width: usize, height: usize) -> Vec<bool> {
     let mut mask = vec![false; width * height];
     for i in 0..(width * height) {
@@ -610,7 +596,6 @@ fn mask_from_rgba(rgba: &[u8], width: usize, height: usize) -> Vec<bool> {
     mask
 }
 
-/// 多边形填充（even-odd 规则，图像像素坐标，超出图像部分裁掉）。
 fn fill_polygon(polygon: &[(f64, f64)], width: usize, height: usize) -> Vec<bool> {
     let mut mask = vec![false; width * height];
     if polygon.len() < 3 {
@@ -646,7 +631,6 @@ fn fill_polygon(polygon: &[(f64, f64)], width: usize, height: usize) -> Vec<bool
     mask
 }
 
-/// 单质量块骨架提取的纯函数输出。
 struct TraceOutput {
     /// 未简化的直径主干（图像坐标）与对齐的逐点半径。
     diameter_points: Vec<(usize, usize)>,
@@ -673,7 +657,6 @@ struct TraceOutput {
     mask_pixels: usize,
 }
 
-/// 单质量块骨架提取：`rgba` 为 RGBA8，`mask` 为调用方给定的显式掩膜。
 fn trace_region(
     rgba: &[u8],
     width: usize,
@@ -774,7 +757,6 @@ fn trace_region(
     })
 }
 
-/// 参数提取助手：必填字符串，缺失或非字符串时报 `invalid_argument`（不静默缺省）。
 fn req_string(args: &Value, key: &str) -> Result<String> {
     args.get(key)
         .and_then(Value::as_str)
@@ -784,7 +766,6 @@ fn req_string(args: &Value, key: &str) -> Result<String> {
         })
 }
 
-/// 可选整数：非整数或负数时报 `invalid_argument`（不静默截断）。
 fn opt_usize(args: &Value, key: &str) -> Result<Option<usize>> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -795,7 +776,6 @@ fn opt_usize(args: &Value, key: &str) -> Result<Option<usize>> {
     }
 }
 
-/// 可选浮点：非数字时报 `invalid_argument`。
 fn opt_f64(args: &Value, key: &str) -> Result<Option<f64>> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -806,7 +786,6 @@ fn opt_f64(args: &Value, key: &str) -> Result<Option<f64>> {
     }
 }
 
-/// `reference_trace_region`：只读，见模块头注。
 pub(super) fn read_reference_trace_region(
     ctx: &mut ToolContext<'_>,
     args: &Value,

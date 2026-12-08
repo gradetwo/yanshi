@@ -1,11 +1,9 @@
-//! **笔刷预览** ✓（用户：「201 支笔刷只有一个名字 ⇒ 选笔全凭猜，很不友好，**web 上也是**」✗）。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 内存工作区 + **仓库里的 `assets/`** ✓（预览要真读 `.myb` ✓，不造假 ✓）。
 fn workspace() -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =
@@ -27,7 +25,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 把预览 PNG 从 blob CAS 里取回并解码 ✓（判据④要看**像素** ✓，不是看 `ok` ✗）。
 fn preview_pixels(workspace: &mut Workspace, thumbnail_url: &str) -> (u32, u32, Vec<u8>) {
     let hash = thumbnail_url
         .strip_prefix("yanshi://blob/")
@@ -37,7 +34,6 @@ fn preview_pixels(workspace: &mut Workspace, thumbnail_url: &str) -> (u32, u32, 
     yanshi_render::png::decode_png(&png).expect("预览必须是能解码的 PNG")
 }
 
-/// 各通道"占主导"的像素数 ✓（≥200 且比另外两个通道高 60 ✓）。
 fn dominant(pixels: &[u8]) -> (usize, usize, usize) {
     let (mut red, mut green, mut blue) = (0, 0, 0);
     for pixel in pixels.chunks_exact(4) {
@@ -62,7 +58,6 @@ fn dominant(pixels: &[u8]) -> (usize, usize, usize) {
     (red, green, blue)
 }
 
-/// ① **两支不同的笔刷 ⇒ 两张预览必须不同** ✓（"固定画成一个样子" ✗ 会被抓住 ✓）。
 #[test]
 fn two_brushes_give_two_different_previews() {
     let mut workspace = workspace();
@@ -97,7 +92,6 @@ fn two_brushes_give_two_different_previews() {
     );
 }
 
-/// ② **同一支笔刷两次 ⇒ 逐字节相同** ✓（预览是可复现的 ✓，不是随机噪声 ✓）。
 #[test]
 fn the_same_brush_is_byte_identical_twice() {
     let mut workspace = workspace();
@@ -119,7 +113,6 @@ fn the_same_brush_is_byte_identical_twice() {
     );
 }
 
-/// ③ **它不碰文档** ✓ —— 预览不许顺手在文档里留下原子 ✗。
 #[test]
 fn a_preview_does_not_touch_the_document() {
     let mut workspace = workspace();
@@ -140,7 +133,6 @@ fn a_preview_does_not_touch_the_document() {
     assert_eq!(objects["count"], json!(0), "预览不许创建对象 ✗：{objects}");
 }
 
-/// ④ **颜色真的进了预览** ✓ + **`"#RRGGBB"` 这种写法必须被接受** ✓（Web 的颜色选择器给的就是它 ✓）。
 #[test]
 fn a_hex_colour_reaches_the_preview_with_the_right_direction() {
     let mut workspace = workspace();
@@ -174,7 +166,6 @@ fn a_hex_colour_reaches_the_preview_with_the_right_direction() {
     );
 }
 
-/// ⑤ **`include_image` 给 MCP 的是一张真 PNG** ✓（≤512px ✓，base64 前缀就是 PNG 魔数 ✓）。
 #[test]
 fn include_image_returns_a_real_png_for_mcp() {
     let mut workspace = workspace();
@@ -197,7 +188,6 @@ fn include_image_returns_a_real_png_for_mcp() {
     );
 }
 
-/// ⑥ **涂抹类笔刷的预览必须说清"为什么是空的"** ✓（而不是给一张空白图 ✗ 或只说 ok ✓）。
 #[test]
 fn a_smudge_brush_explains_why_its_preview_is_empty() {
     let mut workspace = workspace();
@@ -214,7 +204,6 @@ fn a_smudge_brush_explains_why_its_preview_is_empty() {
     );
 }
 
-/// **`list_assets` 的笔刷必须带分类** ✓（用户："只返回名字，无缩略图/分类" ✗）。
 #[test]
 fn list_assets_labels_every_brush_with_a_category() {
     let mut workspace = workspace();

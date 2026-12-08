@@ -2,7 +2,6 @@
 
 use yanshi_render::blend::over;
 
-/// **∴ 确定性伪随机 ✗**（**∴ 与 `tool-render-cost-accounts.mjs` 同思路 ⇒ 可复现 ✓）★
 fn pixels(seed: u32, n: usize) -> Vec<f32> {
     let mut state = seed | 1;
     let mut out = Vec::with_capacity(n * 4);
@@ -82,7 +81,6 @@ fn gpu_composite_normal_is_bit_exact_against_cpu() {
     );
 }
 
-/// **∴ fma 版的 `over` ✗**（**∴ 只把**两处 `a + b * c`**换成 `mul_add` ✓）★
 fn over_fma(source: [f32; 4], backdrop: [f32; 4]) -> [f32; 4] {
     let alpha_s = source[3];
     if alpha_s <= 0.0 {

@@ -1,14 +1,11 @@
-//! **`dry_brush` 在小笔宽下必须真的飞白**（报告 1.md #12；映射层绝对像素下限）。
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// **跑完即删临时目录**（与 `ink_pixels`／`brush_receipt_export_caliber` 同款）。
 const BG: (u8, u8, u8) = (215, 198, 168);
 const CANVAS_W: u32 = 128;
 const CANVAS_H: u32 = 64;
 
-/// 一笔水平线（y=32，x 8→120）的量测：足迹宽、核心带露底率、`ink_mass`。
 struct Measure {
     footprint_width: u32,
     band_gap: f64,

@@ -1,4 +1,3 @@
-//! Bit-exact 正确性测试：8 个 tile/png 优化 vs 原始实现。
 
 use yanshi_core::{crc32, crc32_update, Bbox};
 use yanshi_render::png::{decode_png, encode_png};
@@ -288,14 +287,11 @@ fn tilecache_evict_outside_viewport() {
     assert!(cache.get(TileKey::new(9, 9)).is_none());
 }
 
-/// **★★★ 穷举判据：`is_transparent()` 必须与**逐像素扫描**一致 ✗ ★★★**（**第 740 轮 ✓）
 #[test]
 fn is_transparent_never_claims_transparent_when_pixels_are_present() {
-    /// **∴ 逐像素扫描（**O(n) ⇒ **真值** ✓）★
     fn scanned_transparent(tile: &Tile) -> bool {
         tile.to_f32().chunks_exact(4).all(|p| p[3] == 0.0)
     }
-    /// **∴ 单向契约 ✗**：**说自己透明 ⇒ **∴ 扫描必须也透明** ✓（**反向允许不成立 ✓）★
     fn contract(tile: &Tile, label: &str) {
         if tile.is_transparent() {
             assert!(
@@ -304,7 +300,6 @@ fn is_transparent_never_claims_transparent_when_pixels_are_present() {
             );
         }
     }
-    /// **∴ 写了非透明像素之后**✗ ⇒ **∴ 标志**必须**变成「**不透明」** ✓
     fn must_be_opaque(tile: &Tile, label: &str) {
         assert!(
             !tile.is_transparent(),

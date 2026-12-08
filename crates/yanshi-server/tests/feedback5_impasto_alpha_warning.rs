@@ -1,11 +1,9 @@
-//! 报告 5+6 §2 第 2 项：impasto/relief 在 `height_source=alpha` 恒定时回执顶层 warning。
 
 mod common;
 use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是小 tmpfs，夹具留着会写满）。
 fn temp_root(tag: &str) -> (std::path::PathBuf, common::DirCleanup) {
     let path = std::env::temp_dir().join(format!("yanshi_f5imp_{}_{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -14,7 +12,6 @@ fn temp_root(tag: &str) -> (std::path::PathBuf, common::DirCleanup) {
     (path, guard)
 }
 
-/// 落盘工作区 + 指向仓库 `assets/`（测的就是真会发出去的那批笔刷）。
 fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -30,7 +27,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-/// 一道横向满幅油彩笔（探针 P3 同款：`oil-01-paint`、压感恒定、色值轮换）。
 fn row_stroke(
     workspace: &mut Workspace,
     doc: &str,
@@ -51,7 +47,6 @@ fn row_stroke(
     )
 }
 
-/// 铺满 256² 的全不透明层：5 条 fill_region 矩形带（与旧 5 色同色）。
 fn paint_opaque(workspace: &mut Workspace, doc: &str) {
     let bands = [
         (0.0, 52.0, (200, 40, 40)),
@@ -76,7 +71,6 @@ fn paint_opaque(workspace: &mut Workspace, doc: &str) {
     }
 }
 
-/// 起伏 alpha 层：同构满幅，但隔道换透明度与压感（任一生效都会让 alpha 起伏）。
 fn paint_varying_alpha(workspace: &mut Workspace, doc: &str) {
     let rows = [
         (30.0, 255, 0.9),
@@ -107,7 +101,6 @@ fn add_filter(workspace: &mut Workspace, doc: &str, name: &str, params: Value) -
     )
 }
 
-/// 回执顶层 `warnings` 里有没有本项警告（对象形态，`kind` 点名）。
 fn has_alpha_warning(response: &Value) -> bool {
     response["warnings"]
         .as_array()

@@ -1,4 +1,3 @@
-//! **几何（路线三）**：六个画布几何工具的服务端集成测试。
 
 mod common;
 use common::call_ctx as call;
@@ -20,7 +19,6 @@ fn ok(value: &Value, what: &str) -> Value {
     value.clone()
 }
 
-/// 建 200×100 文档 + 一层 + 一笔 + 一段文本，返回笔触对象 id。
 fn setup(workspace: &mut Workspace) -> String {
     let mut ctx = context(workspace);
     ok(

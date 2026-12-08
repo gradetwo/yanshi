@@ -1,11 +1,9 @@
-//! **`return_image` 标准化**（feedback5-feat-return-image）：
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// 本测试落盘的单个 png 的清理器：Drop 时删文件。
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {
@@ -35,7 +33,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 实底：给 select/sample/erase/edge_soften 用的纯色矩形（40,40,180,120）。
 fn paint_solid_base(workspace: &mut Workspace) {
     let response = call(
         workspace,
@@ -55,7 +52,6 @@ fn paint_solid_base(workspace: &mut Workspace) {
 
 fn no_setup(_workspace: &mut Workspace) {}
 
-/// 同一工具跑三遍（每遍 fresh 文档，避免重复落笔互相干扰）：
 fn three_calls(
     tool: &str,
     setup: fn(&mut Workspace),

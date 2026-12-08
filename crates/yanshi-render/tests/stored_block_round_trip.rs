@@ -1,7 +1,5 @@
-//! **stored 兜底跨 block 的往返** ✓ —— 用户问的 blob 压缩要靠它 ✓。
 use yanshi_render::png::{zlib_compress_best, zlib_decompress};
 
-/// 不可压的伪随机流（LCG 高位 ✓）⇒ 一定会走 stored 兜底 ✓。
 fn noise(size: usize, seed: u32) -> Vec<u8> {
     let mut state = seed | 1;
     (0..size)

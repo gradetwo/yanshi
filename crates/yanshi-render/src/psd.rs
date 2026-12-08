@@ -21,12 +21,10 @@ impl core::fmt::Display for PsdError {
     }
 }
 
-/// 读大端 u16 ✓。
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]))
 }
 
-/// 读大端 u32 ✓。
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes([
         *bytes.get(at)?,
@@ -150,7 +148,6 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
     Ok((width, height, rgba))
 }
 
-/// **PackBits 一行** ✓（PSD 的 RLE 就是它 ✓）：控制字节 n 的语义 ——
 fn packbits_row(row: &[u8], out: &mut Vec<u8>) -> Result<(), PsdError> {
     let mut at = 0usize;
     while at < row.len() {
@@ -227,7 +224,6 @@ pub fn encode_psd(
     out
 }
 
-/// PackBits 编码 ✓（只给测试用 ✓）：连续 3 个以上相同字节就压缩 ✓，否则原样 ✓。
 fn packbits_encode(row: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut at = 0usize;
@@ -401,7 +397,6 @@ pub struct PsdLayerTree {
     pub unmapped_blends: Vec<String>,
 }
 
-/// **把 `ag-psd` 的混合模式映射到本仓词表 ✗**（**显式匹配 ✗ 不靠 `Debug` 名** ✓）★
 fn map_blend(mode: ag_psd::psd::BlendMode) -> Option<&'static str> {
     use ag_psd::psd::BlendMode as M;
     Some(match mode {
@@ -496,7 +491,6 @@ pub struct PsdOutLayer {
     pub children: Vec<PsdOutLayer>,
 }
 
-/// **本仓词表 ⇒ ag-psd 枚举 ✗**（**显式匹配 ✗ 与读方向对称 ✓）★
 fn to_ag_blend(name: &str) -> ag_psd::psd::BlendMode {
     use ag_psd::psd::BlendMode as M;
     match name {

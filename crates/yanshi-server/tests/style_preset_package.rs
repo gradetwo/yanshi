@@ -1,11 +1,9 @@
-//! 风格预设系统集成测试（设计 `docs/design/style-preset-system.md`）。
 
 mod common;
 use common::{workspace};
 use serde_json::{json, Map, Value};
 use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-/// 内置首批预设 id 全表（与 `crates/yanshi-server/data/style-presets.json` 对账；
 const PRESET_IDS: [&str; 22] = [
     "japanese_airy",
     "ccd",
@@ -47,12 +45,10 @@ fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: Value) -> Value 
     registry.call(&mut ctx, tool, &args)
 }
 
-/// 建 doc（黑底）+ 图层 L + 整幅填充 [160,150,140]（中等明度、带色，多数风格对它非恒等）。
 fn doc_with_fill(workspace: &mut Workspace, doc: &str) {
     doc_with_fill_color(workspace, doc, [160, 150, 140]);
 }
 
-/// 同上，填充色由调用方定。测试 ② 用 [100,90,80]：小清新修正段（曝光 +0.05
 fn doc_with_fill_color(workspace: &mut Workspace, doc: &str, color: [i64; 3]) {
     workspace
         .create_document(
@@ -102,7 +98,6 @@ fn error_detail(result: &Value) -> String {
         .to_owned()
 }
 
-/// ① 22 套内置预设全部能展开、落成对象，且对测试填充非恒等（逐套核）。
 #[test]
 fn all_22_presets_apply_land_objects_and_change_pixels() {
     let mut ws = workspace();
@@ -170,7 +165,6 @@ fn all_22_presets_apply_land_objects_and_change_pixels() {
     }
 }
 
-/// ② strength=0：风格段恒等 ⇒ 渲染与「只施修正段」逐像素一致；
 #[test]
 fn strength_zero_style_segment_is_identity_over_correction() {
     let mut ws_a = workspace();
@@ -226,7 +220,6 @@ fn strength_zero_style_segment_is_identity_over_correction() {
     );
 }
 
-/// ③ 二次应用（改 strength）：object_id 集合不变、对象总数不增、像素与第一次不同。
 #[test]
 fn second_apply_updates_in_place_not_stacks() {
     let mut ws = workspace();
@@ -284,7 +277,6 @@ fn second_apply_updates_in_place_not_stacks() {
     );
 }
 
-/// ④ 未知预设 / 未知旋钮 / strength 越界 / 旋钮越界：都报错，且错误文本含具体名字/值；
 #[test]
 fn invalid_inputs_error_with_names_and_commit_nothing() {
     let mut ws = workspace();
@@ -346,7 +338,6 @@ fn invalid_inputs_error_with_names_and_commit_nothing() {
     );
 }
 
-/// ⑤ knob 覆盖只改变其目标参数：preview 对比——除目标操作的目标参数外，
 #[test]
 fn knob_override_changes_only_its_target_param() {
     let mut ws = workspace();

@@ -1,8 +1,6 @@
-//! **`brush_stroke` 必须区分"印章面积"与"真正落墨"**（第 784 轮；外部 `qoder` D139 的可测量部分）
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
-/// **测试结束即删掉临时目录** ✓（第 814 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓）
 fn setup(tag: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_inkpx_{tag}_{}", std::process::id()));
     let _cleanup = common::DirCleanup(root.clone());
@@ -78,7 +76,6 @@ fn ink_pixels_never_exceeds_the_stamp_area_and_is_positive_for_an_opaque_stroke(
     );
 }
 
-/// **`color.a` 乘进整笔 opacity** ✓（P-19，paint-fix 期 7）。
 #[test]
 fn colour_alpha_multiplies_into_opacity() {
     let mut ws_opaque = setup("alpha_a255");
@@ -244,7 +241,6 @@ fn colour_alpha_multiplies_into_opacity() {
     );
 }
 
-/// **`max_channel_delta` 必须说清自己在哪个 regime 下量的**（第 808 轮；外部 `qoder` D193）
 #[test]
 fn max_channel_delta_names_the_regime_it_was_measured_in() {
     let mut workspace = setup("regime");
@@ -281,7 +277,6 @@ fn max_channel_delta_names_the_regime_it_was_measured_in() {
     );
 }
 
-/// **`max_channel_delta` 在没有基准时必须比**文档背景**，不是恒白 255**（第 809 轮）
 #[test]
 fn the_channel_delta_compares_against_the_document_background() {
     for (tag, doc, color, expect_low, weight_of_expectation) in [
@@ -352,7 +347,6 @@ fn the_channel_delta_compares_against_the_document_background() {
     }
 }
 
-/// **预览回执与提交回执用同一套字段**（第 832 轮；外部 §7 第 10 条"没有公共词汇"）
 #[test]
 fn swatch_items_carry_the_same_ink_fields_as_a_committed_stroke() {
     let mut workspace = setup("swatch_ink");

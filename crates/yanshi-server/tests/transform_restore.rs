@@ -1,4 +1,3 @@
-//! `transform_object` 与 `restore_object`（设计 783 的 structure 组 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -51,7 +50,6 @@ fn draw_box(workspace: &mut Workspace, registry: &ToolRegistry, x: f64, y: f64, 
     );
 }
 
-/// **旋转 90°：宽高互换、中心不动** ✓（缺省 anchor 就是包围盒中心 ✓）。
 #[test]
 fn rotating_a_shape_swaps_its_extent_around_the_centre() {
     let mut workspace = workspace();
@@ -87,7 +85,6 @@ fn rotating_a_shape_swaps_its_extent_around_the_centre() {
     );
 }
 
-/// **`compose` 叠加** ✓：连续两次 45° ≈ 一次 90° ✓（与直接转 90° 的结果一致 ✓）。
 #[test]
 fn transforms_compose_onto_the_existing_one() {
     let mut workspace = workspace();
@@ -154,7 +151,6 @@ fn transforms_compose_onto_the_existing_one() {
     );
 }
 
-/// **参数校验要严** ✓：三个操作必须恰好给一个 ✓；缩放不能全 0 ✓；缺 anchor 且无包围盒 ⇒ 报错 ✓。
 #[test]
 fn transform_object_validates_its_arguments() {
     let mut workspace = workspace();
@@ -189,7 +185,6 @@ fn transform_object_validates_its_arguments() {
     }
 }
 
-/// **删除 ⇒ 恢复：对象回来，而且像素也回来** ✓（走历史 ✓，不是新建一个同 id 的壳 ✓）。
 #[test]
 fn restoring_a_deleted_object_brings_back_its_pixels() {
     let mut workspace = workspace();

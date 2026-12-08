@@ -320,14 +320,10 @@ fn declare_head_record(head: &Atom) -> Result<DeclareHead> {
     })
 }
 
-/// 常驻还原点的步长：每这么多 seq 留一份完整状态，供"撤销旧原子"时续折。
 const RESUME_STRIDE: Seq = 32;
-/// 常驻还原点上限（覆盖 `RESUME_STRIDE × STRIDE_CAPACITY` 个 seq）。
 const STRIDE_CAPACITY: usize = 16;
-/// `state@seq` 记忆化容量（完整求值在 `declare_head` 链上每层写一条）。
 const RESUME_CAPACITY: usize = 32;
 
-/// `IncrementalFolder` 跟踪的上一次折叠结果。
 #[derive(Debug, Clone)]
 struct TrackedHead {
     seq: Seq,
@@ -337,7 +333,6 @@ struct TrackedHead {
     state: Option<DocumentState>,
 }
 
-/// [`IncrementalFolder::plan_fold`] 的结论：前推、续折，或回完整求值（`None`）。
 enum FoldPlan {
     /// 前推：只折 `(base_seq, n]`。
     Push,
@@ -345,7 +340,6 @@ enum FoldPlan {
     Rebase(Box<StateAt>),
 }
 
-/// [`IncrementalFolder::apply_plan`] 的调用参数包（避免参数过多）。
 struct ApplyCtx<'a> {
     log: &'a AtomLog,
     base_seq: Seq,
@@ -837,12 +831,10 @@ impl IncrementalFolder {
     }
 }
 
-/// 该原子种类的撤销状态翻转会不会改变折叠结果。
 fn affects_fold(kind: AtomKind) -> bool {
     !matches!(kind, AtomKind::Revert | AtomKind::Reapply)
 }
 
-/// 拼接两段警告：还原点之前 + 之后，与"一次折完"的顺序一致。
 fn chain_warnings(base: &[FoldWarning], extra: &[FoldWarning]) -> Vec<FoldWarning> {
     let mut warnings = Vec::with_capacity(base.len() + extra.len());
     warnings.extend(base.iter().cloned());
@@ -851,7 +843,6 @@ fn chain_warnings(base: &[FoldWarning], extra: &[FoldWarning]) -> Vec<FoldWarnin
     warnings
 }
 
-/// 把累积警告向量截到滚动上限：只保留最近 [`MAX_FOLD_WARNINGS`] 条，
 fn truncate_warnings(warnings: &mut Vec<FoldWarning>) {
     if warnings.len() > MAX_FOLD_WARNINGS {
         warnings.drain(..warnings.len() - MAX_FOLD_WARNINGS);

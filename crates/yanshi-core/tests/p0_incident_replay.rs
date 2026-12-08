@@ -1,4 +1,3 @@
-//! **事故日志判据**：对真实工程日志（含检查点与撤销交错）验证
 
 use yanshi_core::seq::{state_at, IncrementalFolder, StateAtCache};
 use yanshi_core::{Atom, AtomKind, AtomLog};

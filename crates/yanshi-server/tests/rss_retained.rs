@@ -1,10 +1,8 @@
-//! RSS 修复 paint-rss 的回归判据（进程内）：一份 4K 全配方文档的渲染侧常驻
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **单文档渲染侧常驻上限（RSS 修复 paint-rss，2026-10-26 实测标定）**：
 const MAX_RETAINED_BYTES_PER_DOC: usize = 160 * 1024 * 1024;
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -33,7 +31,6 @@ fn call(
     registry().call(&mut ctx, tool, &args)
 }
 
-/// 驱动同款 LCG（`tool-rss-locate.mjs` 的 `lcg`）。
 struct Lcg(u32);
 impl Lcg {
     fn next(&mut self) -> f64 {
@@ -42,7 +39,6 @@ impl Lcg {
     }
 }
 
-/// 驱动同款笔触几何（种子 1000，尺寸 30–70，6 点/笔，压感 0.3/0.9/0.95/0.9/0.6/0.3）。
 fn make_strokes(width: f64, height: f64, count: usize, seed: u32) -> Vec<serde_json::Value> {
     let mut rnd = Lcg(seed);
     let palette = [
@@ -82,7 +78,6 @@ fn make_strokes(width: f64, height: f64, count: usize, seed: u32) -> Vec<serde_j
     out
 }
 
-/// 读一份文档的保留分账（打印用）与总量。
 fn retained_breakdown(workspace: &mut Workspace, doc: &str) -> (usize, usize, usize, usize, usize) {
     let document = workspace
         .document_mut(doc)
@@ -100,7 +95,6 @@ fn retained_breakdown(workspace: &mut Workspace, doc: &str) -> (usize, usize, us
     (total, pool.retained_bytes, tile, bitmap, region)
 }
 
-/// 建一份 4K 全配方文档并跑到导出落定，返回落定保留量（字节）。
 fn build_full_recipe_doc(
     workspace: &mut Workspace,
     doc: &str,
@@ -155,7 +149,6 @@ fn build_full_recipe_doc(
     total
 }
 
-/// **4K 全配方文档的渲染侧常驻有界**：落定保留量 ≤ 上限，且预算闸的估算
 #[test]
 fn full_recipe_doc_retained_is_bounded_and_estimated() {
     let root = temp_dir("retained");
@@ -186,7 +179,6 @@ fn full_recipe_doc_retained_is_bounded_and_estimated() {
     );
 }
 
-/// **关掉重建不棘轮**：关完已载入估算归零；重建同配方文档，保留量仍在上限内。
 #[test]
 fn close_then_rebuild_does_not_ratchet() {
     let root = temp_dir("rebuild");

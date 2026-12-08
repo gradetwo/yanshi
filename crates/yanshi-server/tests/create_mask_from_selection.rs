@@ -1,4 +1,3 @@
-//! **`create_mask{from_selection}`** —— 文档说「此时 `shape` 可省略」，而 schema 把它标成必填。
 
 mod common;
 use common::{registry, call_ctx as call};

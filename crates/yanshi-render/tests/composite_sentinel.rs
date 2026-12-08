@@ -1,4 +1,3 @@
-//! **★★★ 判据：合成抽检哨兵**必能识破篡改** ✗ ★★★**（**第 756 轮 ✓；**目标第 11 条 ✓）
 #![cfg(feature = "gpu")]
 
 use yanshi_render::blend::BlendMode;
@@ -21,7 +20,6 @@ fn fill_pattern(buf: &mut Buffer, seed: u32) {
     }
 }
 
-/// **∴ CPU 真值 ✗**：**在一份**副本**上跑普通合成** ✓（**∴ 那就是** `self` 应得的值 ✓）★
 fn cpu_truth(dst: &Buffer, layer: &Buffer, mode: BlendMode, opacity: f32) -> Vec<f32> {
     let mut copy = Buffer::new(0, 0, dst.width(), dst.height());
     copy.pixels_mut().copy_from_slice(dst.pixels());
@@ -81,7 +79,6 @@ fn the_sentinel_rejects_a_wrong_mode_result() {
     );
 }
 
-/// **★★★ 测量：哨兵成本占主计算的比例 ✗ ★★★**（**第 757 轮 ✓；**目标第 11 条 ✓）
 #[test]
 #[ignore = "测量项：需要显式 --ignored 跑"]
 fn sentinel_cost_ratio_versus_full_cpu_composite() {
@@ -117,7 +114,6 @@ fn sentinel_cost_ratio_versus_full_cpu_composite() {
     }
 }
 
-/// **★★★ 判据：哨兵成本必须**可忽略** ✗ ★★★**（**第 757 轮 ✓）
 #[test]
 fn the_sentinel_costs_under_one_percent_of_a_full_cpu_composite() {
     use std::time::Instant;

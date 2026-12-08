@@ -1,10 +1,8 @@
-//! **存储编码与内容寻址的不变量** ✓ —— 这三条判据锁住我踩过的那个坑 ✓。
 use std::sync::Arc;
 
 use yanshi_core::blob::{BlobCodec, BlobStore, FsBlobStore};
 use yanshi_core::BlobHash;
 
-/// 给每个 blob 前面加一个标记字节 ⇒ "落盘 ≠ 明文"**可验证** ✓（长度会 +1 ✓）。
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {

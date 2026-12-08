@@ -1,4 +1,3 @@
-//! **`tools.rs` 的单元测试**（原本是 `tools.rs` 末尾的 `#[cfg(test)] mod tests { … }`）。
 
 #[cfg(test)]
 use super::*;
@@ -169,7 +168,6 @@ fn humanize_envelope_is_asymmetric() {
 
 use super::ALL_TOOLS;
 
-/// **`brush_preview` 的参数面必须覆盖它实现里真正会读的名字**。
 #[test]
 fn brush_preview_surface_covers_the_settings_its_implementation_reads() {
     let spec = ALL_TOOLS
@@ -187,7 +185,6 @@ fn brush_preview_surface_covers_the_settings_its_implementation_reads() {
     }
 }
 
-/// **每个注册工具都必须有示例**（第 1135 轮：(B)① 的收尾）。
 #[test]
 fn every_registered_tool_has_a_documented_example() {
     let missing: Vec<&str> = super::ALL_TOOLS
@@ -205,7 +202,6 @@ fn every_registered_tool_has_a_documented_example() {
     );
 }
 
-/// **示例里的参数名必须都在该工具的参数面里**（两边不许漂移）。
 #[test]
 fn every_documented_example_only_uses_declared_parameters() {
     for (name, example) in super::TOOL_EXAMPLES {
@@ -441,7 +437,6 @@ fn smart_shape_no_holes_backward_compat() {
     assert!(!p.contains(0.0, 0.0));
 }
 
-/// 端到端跑一次 `smart_glaze`（内存工作区 + 真实笔刷落笔），返回其 JSON
 fn glaze_e2e(
     doc_id: &str,
     shape: serde_json::Value,
@@ -520,7 +515,6 @@ fn smart_glaze_circle_unchanged_identity() {
     );
 }
 
-/// 某点被多少层内缩椭圆覆盖 = 罩染在该点的「作用量」（层数越多罩得越浓）。
 fn glaze_cover_count(rx: f64, ry: f64, layers: usize, size: f64, px: f64, py: f64) -> usize {
     (0..layers)
         .filter(|&i| {
@@ -740,7 +734,6 @@ fn bilinear_field_samples_center_correctly() {
     assert!(corner[0] < 0.2, "左上角应接近黑，得到 {corner:?}");
 }
 
-/// **格点边界处**不许有折痕**（第 1443 轮；外部 `E1408` 的根治判据）
 #[test]
 fn field_has_no_crease_at_cell_boundary() {
     let (w, h, s) = (24usize, 4usize, 4usize);
@@ -836,7 +829,6 @@ fn erase_runs_invert_covers_outside() {
     assert!(mid[1].0 > 60.0);
 }
 
-/// **两套形状词汇不得互相兜底** ✓（实测事故 ✗）。
 #[test]
 fn shape_from_the_other_vocabulary_is_rejected_not_defaulted() {
     for bad in [
@@ -1013,7 +1005,6 @@ fn stroke_path_plan_skips_zero_length_and_counts_closed_loop() {
     assert_eq!((last[0], last[1]), (0.0, 0.0));
 }
 
-/// **第 1440 轮审计**：`color_lut` 的 `path` 曾直接 `read_to_string` ✗ ⇒
 #[test]
 fn color_lut_path_must_stay_inside_the_workspace_root() {
     let pid = std::process::id();
@@ -1066,7 +1057,6 @@ fn color_lut_path_must_stay_inside_the_workspace_root() {
     std::fs::remove_file(&outside).ok();
 }
 
-/// **dry_brush 小笔宽绝对像素下限**：映射层给偏移与半径抖动加下限
 #[test]
 fn dry_brush_small_width_gets_absolute_pixel_floor() {
     let small = merge_intent_brush_params(&json!({ "dry_brush": 0.35, "size": 3.0 }))
@@ -1111,7 +1101,6 @@ fn dry_brush_small_width_gets_absolute_pixel_floor() {
     );
 }
 
-/// **第 1440 轮审计**：`edge` 曾 `_ => {}` 把拼错的/非字符串的值**静默当 "hard"** ✗
 #[test]
 fn edge_intent_rejects_unknown_values_with_allowed_list() {
     assert!(merge_intent_brush_params(&json!({ "edge": "hard" })).is_ok());
@@ -1140,7 +1129,6 @@ fn edge_intent_rejects_unknown_values_with_allowed_list() {
     assert!(err.contains("必须是字符串"), "要说明类型要求：{err}");
 }
 
-/// `get_inflight`／`cancel_operation` 的 `doc_id` 是**入参** ✓ ⇒ 不设限时，
 #[test]
 fn inflight_tools_refuse_cross_document_targets_for_non_owner_tokens() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -1175,7 +1163,6 @@ fn inflight_tools_refuse_cross_document_targets_for_non_owner_tokens() {
     assert!(write_cancel_operation(&mut ctx, &json!({"doc_id": "doc_b"})).is_ok());
 }
 
-/// `ensure_object_slot` 必须分清三态（期 1 E-b）：Absent 走新建、
 #[test]
 fn ensure_object_slot_distinguishes_three_states() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -1217,7 +1204,6 @@ fn ensure_object_slot_distinguishes_three_states() {
     );
 }
 
-/// 纵深防御：`apply_allowlist` 求交为空必须响亮 panic 并点名冲突双方，
 #[test]
 fn allowlist_empty_intersection_panics_naming_parties() {
     let requested: std::collections::BTreeSet<Profile> =
@@ -1245,7 +1231,6 @@ fn allowlist_empty_intersection_panics_naming_parties() {
     assert!(message.contains("svg"), "panic 须点名请求方 svg：{message}");
 }
 
-/// 触发判据钉死（Wang 2026-10-24 裁定）：三层具名组成（ALL / IMPLEMENTED /
 #[test]
 fn whitelist_trigger_only_for_explicit_subsets() {
     let as_set = |ps: &[Profile]| {
@@ -1276,7 +1261,6 @@ fn whitelist_trigger_only_for_explicit_subsets() {
     assert!(union_list.len() > photo_list.len());
 }
 
-/// **落笔顶层结论的判定顺序**（A1/B1）：四臂全覆盖 + 边界。
 #[test]
 fn landed_reason_four_arms() {
     assert_eq!(
@@ -1331,7 +1315,6 @@ fn landed_reason_precedence_and_boundaries() {
     }
 }
 
-/// `color_space_of` 三臂（A5）：与 `parse_spec_color` 的量级切换**同一条规则** ✓。
 #[test]
 fn color_space_of_three_arms() {
     assert_eq!(
@@ -1362,7 +1345,6 @@ fn color_space_of_three_arms() {
     assert_eq!(color_space_of(&json!("#73391F")), "hex", "hex 字符串 ⇒ hex");
 }
 
-/// `applied_echo_values` 回显的是**传入的值**，不是写死的缺省（A5）。
 #[test]
 fn applied_echo_values_echoes_given_values_not_defaults() {
     let applied = applied_echo_values(
@@ -1406,7 +1388,6 @@ fn applied_echo_values_echoes_given_values_not_defaults() {
     );
 }
 
-/// 没给 `color` 时不编 `color_space`（A5）：缺省色是笔刷／介质内部的事实，回显不认领。
 #[test]
 fn applied_echo_values_omits_color_space_without_color() {
     let applied = applied_echo_values(true, 500, true, false, "doc-x", None, None);
@@ -1427,7 +1408,6 @@ fn applied_echo_values_omits_color_space_without_color() {
     );
 }
 
-/// `parse_color_space_arg` 只认两个值（C1）：非法值报错并列出允许值；不传 / null ⇒ None。
 #[test]
 fn parse_color_space_arg_accepts_only_srgb_and_linear() {
     use yanshi_render::color::ColorSpace;
@@ -1476,7 +1456,6 @@ fn parse_color_space_arg_accepts_only_srgb_and_linear() {
     );
 }
 
-/// 报告 5/6 第 6 项：`mixed_color_space_warning` 只在「显式 linear＋渐变两端异族」时报。
 #[test]
 fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
     use yanshi_render::color::ColorSpace;
@@ -1566,7 +1545,6 @@ fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
     );
 }
 
-/// 报告 4 P4：`default_linear_color_warning` 只在「不传空间 + 浮点色走线性」时报。
 #[test]
 fn default_linear_color_warning_only_for_default_float_linear() {
     use yanshi_render::color::ColorSpace;
@@ -1617,7 +1595,6 @@ fn default_linear_color_warning_only_for_default_float_linear() {
     );
 }
 
-/// 显式 `color_space` 下的回显（C1）：回显的是**生效值**，不是原话 ——
 #[test]
 fn applied_echo_values_effective_space_with_explicit_param() {
     use yanshi_render::color::ColorSpace;
@@ -1663,7 +1640,6 @@ fn applied_echo_values_effective_space_with_explicit_param() {
     );
 }
 
-/// **P2-7**：batch 水位谓词（纯函数）—— 每条分支都要能红 ✓。
 #[test]
 fn batch_watermark_fires_on_high_rss() {
     let reason = batch_watermark_reason_for(Some(4 * 1024 + 1), Some(8 * 1024));
@@ -1714,7 +1690,6 @@ fn batch_watermark_fails_open_when_unreadable() {
     );
 }
 
-/// **A 期（paint-r2-A）**：水位缺省 4096 不变 —— 解析口径本身可单测，不碰进程环境变量 ✓。
 #[test]
 fn batch_rss_limit_defaults_to_4096_and_rejects_bad_values() {
     assert_eq!(
@@ -1744,7 +1719,6 @@ fn batch_rss_limit_defaults_to_4096_and_rejects_bad_values() {
     );
 }
 
-/// **报告 5 第 8 项**：压力档位分档 —— 档位只由 RSS 对静态限额的比值定，
 #[test]
 fn batch_memory_pressure_level_tiers_at_boundaries() {
     assert_eq!(batch_memory_pressure_level(None, 4096), "unknown");
@@ -1763,7 +1737,6 @@ fn batch_memory_pressure_level_tiers_at_boundaries() {
     assert_eq!(batch_memory_pressure_level(Some(10), 0), "critical");
 }
 
-/// **A 期**：环境变量覆盖生效 —— 显式水位版谓词：同一 RSS 在旧水位下不触发、在覆盖水位下触发 ✓。
 #[test]
 fn batch_watermark_override_limit_takes_effect() {
     assert_eq!(
@@ -1786,7 +1759,6 @@ fn batch_watermark_override_limit_takes_effect() {
     );
 }
 
-/// **精简回执参数面（feedback5-feat-slim）**：`batch` 必须声明 `slim_receipt`
 #[test]
 fn batch_declares_slim_receipt_optional_boolean() {
     let spec = ALL_TOOLS
@@ -1809,7 +1781,6 @@ fn batch_declares_slim_receipt_optional_boolean() {
     );
 }
 
-/// **D1（期 2b）：`batch_stroke_evidence` 的字段归一** ✓。
 #[test]
 fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
     let brush = json!({
@@ -1981,7 +1952,6 @@ fn attempt_cleanup_removes_only_directories_older_than_the_retention() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 审计 H-2：吊销只许 owner；找不到如实报错；吊销后立刻失效。
 #[test]
 fn revoke_token_is_owner_only_and_reports_unknown_tokens() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -2011,7 +1981,6 @@ fn revoke_token_is_owner_only_and_reports_unknown_tokens() {
     assert_eq!(err.code, ErrorCode::InvalidArgument);
 }
 
-/// 审计 M-6：单文档存活图层数有上限；复用不占额度；墓碑不占额度（删了能再建）。
 #[test]
 fn create_layer_stops_at_the_per_document_cap() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -2046,7 +2015,6 @@ fn create_layer_stops_at_the_per_document_cap() {
     assert_eq!(err.code, ErrorCode::PreconditionFailed);
 }
 
-/// **P-4（涂抹预算）**：预测模型在标定锚点上分得清「预算内」与「预算外」。
 #[test]
 fn smudge_budget_model_splits_the_calibration_anchors() {
     use super::tools_brush::smudge_stroke_cost_ms;
@@ -2064,7 +2032,6 @@ fn smudge_budget_model_splits_the_calibration_anchors() {
     assert!(smudge_stroke_cost_ms(2800.0, 150.0) < smudge_stroke_cost_ms(2801.0, 150.0));
 }
 
-/// **反馈期 4（5.2 涂抹自动拆分）**：拆分阈值按期 2 新上限 512 校准（不是旧 128），
 #[test]
 fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
     use super::tools_brush::{
@@ -2126,7 +2093,6 @@ fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
     assert_eq!(times[1].first(), Some(&1.0));
 }
 
-/// **反馈期 4（5.2）**：可达量 = 拖曳 + 半径 + 2，与期 2 的 `enforce_reach` 同口径；
 #[test]
 fn smudge_reach_uses_drag_plus_radius_plus_two_against_cap_512() {
     use super::tools_brush::smudge_reach_px;
@@ -2165,7 +2131,6 @@ fn smudge_reach_uses_drag_plus_radius_plus_two_against_cap_512() {
     );
 }
 
-/// **D 期（项 14）**：每步涂抹量归一到每 dab 间距一名义量。
 #[test]
 fn smudge_step_amount_normalises_per_dab_interval() {
     use super::tools_brush::smudge_step_amount;
@@ -2203,7 +2168,6 @@ fn smudge_step_amount_normalises_per_dab_interval() {
     assert_eq!(smudge_step_amount(0.3, 150.0, &no_dabs), 0.3);
 }
 
-/// **P-4 跟进（水彩 s36 洗白）**：净室的涂抹量与拖曳长度都读求值后值，
 #[test]
 fn radius_evaluated_value_reads_the_brush_radius_curves() {
     use hokusai::BrushSetting;
@@ -2251,7 +2215,6 @@ fn radius_evaluated_value_reads_the_brush_radius_curves() {
     );
 }
 
-/// **P-15：`delta_distribution` 的分位数规则** ✓（纯函数，直接测）。
 #[test]
 fn delta_distribution_quantiles_follow_the_documented_rule() {
     let mut hist = [0u32; 256];
@@ -2278,7 +2241,6 @@ fn delta_distribution_quantiles_follow_the_documented_rule() {
     assert_eq!(dist.changed_pixels, 0);
 }
 
-/// **D-4b 回归：只靠曲线驱动涂抹的笔刷也读画布**。
 #[test]
 fn reads_canvas_counts_curve_driven_smudge() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/brushes/");
@@ -2328,7 +2290,6 @@ fn reads_canvas_counts_curve_driven_smudge() {
         "永不为正的 smudge 曲线不读画布（否则纯红存成粉色）"
     );
 }
-/// **反馈期 1（3.6a）：短路径延长的几何规则** ✓（纯函数，直接测）。
 #[test]
 fn extend_short_path_geometry() {
     let path_len = |points: &[(f64, f64, f64)]| -> f64 {
@@ -2378,7 +2339,6 @@ fn extend_short_path_geometry() {
     );
 }
 
-/// **反馈期 1（3.6a）：短路径延长后引擎至少落一枚 dab** ✓（落笔层实测）。
 #[test]
 fn short_stroke_extension_lands_at_least_one_dab() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/brushes/");
@@ -2437,7 +2397,6 @@ fn short_stroke_extension_lands_at_least_one_dab() {
     );
 }
 
-/// **反馈 5+6（1pixel 零落墨）：满不透明落墨读回 alpha 必须为 255** ✓
 #[test]
 fn fully_opaque_stroke_reads_back_alpha_255() {
     use hokusai::TiledSurface;
@@ -2508,7 +2467,6 @@ fn fully_opaque_stroke_reads_back_alpha_255() {
     );
 }
 
-/// **release/reopen 薄包装往返**：关闭后 closed 与持久化状态符合服务端语义，
 #[test]
 fn release_and_reopen_document_roundtrip() {
     let root = std::env::temp_dir().join(format!("yanshi-release-reopen-{}", std::process::id()));
@@ -2582,7 +2540,6 @@ fn release_and_reopen_document_roundtrip() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// **release/reopen 走真实注册表调用路径**：分发、必填参数校验、viewer 角色闸
 #[test]
 fn release_and_reopen_document_via_registry() {
     let root =
@@ -2673,7 +2630,6 @@ fn estimated_memory_bytes_small_doc_falls_back_to_rss_bytes() {
     assert_eq!(est_no_proc, 49 * 180);
 }
 
-/// **预算字段收缩版**（feedback5-feat-budget-fields）：`ms_per_stroke_avg` 的
 #[test]
 fn ms_per_stroke_avg_formula_and_zero() {
     assert_eq!(super::ms_per_stroke_avg(10.0, 4), 2.5);
@@ -2690,7 +2646,6 @@ fn ms_per_stroke_avg_formula_and_zero() {
     assert_eq!(super::ms_per_stroke_avg(0.0, 5), 0.0);
 }
 
-/// 预算字段端到端共用脚手架：内存工作区 + 仓库 assets（笔刷可读）+ 空文档。
 fn budget_fields_setup(doc_id: &str) -> super::Workspace {
     let mut workspace = super::Workspace::in_memory(crate::document::DocumentSettings::default())
         .with_assets_dir(Some(std::path::PathBuf::from(concat!(
@@ -2707,7 +2662,6 @@ fn budget_fields_setup(doc_id: &str) -> super::Workspace {
     workspace
 }
 
-/// `describe_canvas` 顶层回执带字段，且字段值等于公式值（容差内）；
 #[test]
 fn describe_canvas_receipt_carries_ms_per_stroke_avg() {
     let mut workspace = budget_fields_setup("budget_describe_doc");
@@ -2740,7 +2694,6 @@ fn describe_canvas_receipt_carries_ms_per_stroke_avg() {
     );
 }
 
-/// `batch` 顶层回执带字段：2 笔纯笔触批次里 stroke_calls==2，
 #[test]
 fn batch_receipt_carries_ms_per_stroke_avg() {
     let mut workspace = budget_fields_setup("budget_batch_doc");
@@ -2808,7 +2761,6 @@ fn batch_receipt_carries_ms_per_stroke_avg() {
     );
 }
 
-/// put 可开关失败的 Blob 存储（测试注入）。
 struct ToggleFailBlobStore {
     inner: yanshi_core::blob::MemoryBlobStore,
     fail_put: std::sync::atomic::AtomicBool,
@@ -3008,7 +2960,6 @@ fn geometry_resample_all_default_collapses_to_one_pixel() {
     assert_eq!(grid, vec![0]);
 }
 
-/// **纯橡皮判定**（Y26-001 路线 B）：只有 `eraser` 恒 1、无输入曲线、且三混色臂
 #[test]
 fn pure_eraser_predicate_covers_the_trigger_and_its_exclusions() {
     use hokusai::{BrushInput, BrushSetting, InputMapping};
@@ -3054,7 +3005,6 @@ fn pure_eraser_predicate_covers_the_trigger_and_its_exclusions() {
     );
 }
 
-/// **#13 第一批：`brush_params` 描述表**（与 `BrushSetting::ALL` 同步生成）。
 #[test]
 fn brush_params_catalog_matches_registry() {
     let entries = brush_params_catalog_entries();
@@ -3088,7 +3038,6 @@ fn brush_params_catalog_matches_registry() {
     }
 }
 
-/// **#13 第一批：描述表进 schema** —— 渲染后的 `brush_stroke` schema 描述含全部键，
 #[test]
 fn brush_params_catalog_rendered_in_brush_stroke_schema() {
     let registry = ToolRegistry::full();
@@ -3111,7 +3060,6 @@ fn brush_params_catalog_rendered_in_brush_stroke_schema() {
     );
 }
 
-/// **#13 第一批：`tools/list` 查询** —— 空查询逐字节同构；`q` 大小写不敏感；
 #[test]
 fn tools_list_query_behaviour() {
     let registry = ToolRegistry::full();
@@ -3220,7 +3168,6 @@ fn tools_list_query_behaviour() {
     );
 }
 
-/// #11 路线 B：`memory_status` 工具——缺省面 Core、只读、无参数；
 #[test]
 fn memory_status_tool_is_core_readonly_and_dispatches() {
     let spec = super::ALL_TOOLS
@@ -3246,7 +3193,6 @@ fn memory_status_tool_is_core_readonly_and_dispatches() {
     );
 }
 
-/// #11 路线 A：`commit_response` 只在采样点上带 `memory_status`——
 #[test]
 fn commit_response_carries_memory_status_only_when_sampled() {
     let mut workspace = budget_fields_setup("mem_resp_doc");
@@ -3281,7 +3227,6 @@ fn commit_response_carries_memory_status_only_when_sampled() {
     );
 }
 
-/// **两级帮助：每个注册工具恰有一条一句话摘要**（director-desk 借鉴）。
 #[test]
 fn short_summaries_cover_every_registered_tool() {
     assert_eq!(
@@ -3335,7 +3280,6 @@ fn short_summaries_cover_every_registered_tool() {
     }
 }
 
-/// **两级帮助：精简条目处处比完整契约小**（相对断言，不写死字节数）。
 #[test]
 fn slim_list_entries_are_smaller_than_full_contracts() {
     fn max_description_len(value: &Value) -> usize {
@@ -3412,7 +3356,6 @@ fn slim_list_entries_are_smaller_than_full_contracts() {
     assert!(slim_desc.ends_with('…'), "截短的描述必须带 `…` 尾标");
 }
 
-/// **两级帮助：`yanshi_help` 的 names/topic/full 语义**（走注册表 `call`，
 #[test]
 fn yanshi_help_names_topic_and_errors() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -3521,7 +3464,6 @@ fn yanshi_help_names_topic_and_errors() {
     );
 }
 
-/// **两级帮助：9 个 topic 全覆盖**（直接测 `topic_help`）。
 #[test]
 fn topic_help_covers_all_nine_topics() {
     let names_of = |value: &Value| {
@@ -3584,7 +3526,6 @@ fn topic_help_covers_all_nine_topics() {
     );
 }
 
-/// **裁剪口径：超 240 字的 `description` 截短到 240 字（239 字 + `…`），其余一位不动**。
 #[test]
 fn trim_long_descriptions_truncates_long_prose() {
     let mut value = json!({

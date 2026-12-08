@@ -1,4 +1,3 @@
-//! 报告 5/6 第 4 项：图层 `set_property` 改 `background` 不许再静默 ok:true。
 
 mod common;
 use common::{registry, workspace};
@@ -45,7 +44,6 @@ fn render(workspace: &mut Workspace) -> Vec<u8> {
         .2
 }
 
-/// 图层改 background：ok 仍为 true，但顶层 warnings 必须点名未生效，
 #[test]
 fn layer_set_property_background_warns_and_changes_no_pixels() {
     let (mut workspace, registry) = setup();
@@ -69,7 +67,6 @@ fn layer_set_property_background_warns_and_changes_no_pixels() {
     assert_eq!(after, before, "图层改 background 不应改变任何像素");
 }
 
-/// 正常图层属性修改无回归：改 opacity 不报 background 警告，仍 ok:true。
 #[test]
 fn normal_layer_property_change_has_no_background_warning() {
     let (mut workspace, registry) = setup();
@@ -88,7 +85,6 @@ fn normal_layer_property_change_has_no_background_warning() {
     );
 }
 
-/// 文档级与 update_layer 两路不在本件范围：行为保持原样，不被本件带偏。
 #[test]
 fn document_and_update_layer_routes_unchanged() {
     let (mut workspace, registry) = setup();

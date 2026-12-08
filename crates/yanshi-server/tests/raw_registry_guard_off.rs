@@ -1,4 +1,3 @@
-//! RAW 第二包 feature 关守卫（判据 d）：
 #![cfg(not(feature = "raw"))]
 
 mod common;
@@ -6,7 +5,6 @@ use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
 #[test]
 fn import_image_params_match_the_baseline_exactly() {
     let registry = registry();

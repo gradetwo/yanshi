@@ -1,4 +1,3 @@
-//! **`list_comments`** ✓ —— 协作通道的**可读一侧** ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -21,7 +20,6 @@ fn setup(workspace: &mut Workspace) {
         .unwrap();
 }
 
-/// **写两条、读回来、正文与顺序都对** ✓（最新的在前 ✓）。
 #[test]
 fn comments_can_be_read_back_with_their_text() {
     let mut workspace = workspace();
@@ -54,7 +52,6 @@ fn comments_can_be_read_back_with_their_text() {
     );
 }
 
-/// **按被评论对象过滤** ✓（评论可以挂在某个对象上 ✓）。
 #[test]
 fn comments_can_be_filtered_by_target_object() {
     let mut workspace = workspace();

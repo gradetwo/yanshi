@@ -1,4 +1,3 @@
-//! **运行时字节比对的"原生"一侧** —— 为 `scripts/wasm-smoke.sh` 的同一份输入算 SHA-256。
 
 use std::path::PathBuf;
 
@@ -6,12 +5,9 @@ use serde_json::Value;
 use yanshi_core::{Bbox, BlobHash};
 use yanshi_wasm::Kernel;
 
-/// 摘要行前缀（`scripts/wasm-smoke.sh` 按它抓取 ✓；改动这里脚本会以
 const RGBA_MARKER: &str = "YANSHI_PARITY_NATIVE_RGBA=";
-/// PNG 摘要行前缀。
 const PNG_MARKER: &str = "YANSHI_PARITY_NATIVE_PNG=";
 
-/// 场景文件：脚本用环境变量指定**同一个路径** ✓；单独跑 `cargo test` 时退回固定夹具 ✓。
 fn scene_path() -> PathBuf {
     std::env::var("YANSHI_WASM_PARITY_SCENE").map_or_else(
         |_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/wasm_smoke_scene.json"),
@@ -19,7 +15,6 @@ fn scene_path() -> PathBuf {
     )
 }
 
-/// 在同一份场景上渲染，打印 RGBA/PNG 的 sha256（十六进制小写，与 node `createHash` 同口径）。
 #[test]
 fn native_digests_for_the_shared_smoke_scene() {
     let path = scene_path();

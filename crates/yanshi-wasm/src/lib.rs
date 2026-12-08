@@ -27,7 +27,6 @@ fn envelope(result: Result<Value, KernelError>) -> String {
     }
 }
 
-/// **★ 页面里有没有 `navigator.gpu` ✗ ★**（**第 444 轮 ✓；**零新依赖 ✓）
 fn page_has_webgpu() -> bool {
     js_page_has_webgpu()
 }

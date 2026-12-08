@@ -1,6 +1,5 @@
 //! 内嵌的 **1-bit 位图字体图集**（Latin + 基础 CJK）✓。
 
-/// 图集二进制（编译期嵌入 ⇒ 无运行时文件读取 ✓，wasm 亦可用 ✓）。
 static ATLAS: &[u8] = include_bytes!("../../../assets/fonts/yanshi-bitmap-16.bin");
 
 /// 单元尺寸（边长，像素）。

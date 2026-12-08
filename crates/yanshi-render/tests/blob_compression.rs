@@ -1,7 +1,5 @@
-//! **blob 压缩原语**的判据（用户问"blobs 存储时压缩是不是最好" ⇒ 先把这个原语锁住 ✓）。
 use yanshi_render::png::{zlib_compress, zlib_decompress};
 
-/// 造一段"像原始 RGBA 那样高度重复"的数据（用户包里 91% 就是这种东西 ✓）。
 fn raw_pixels(len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
     let mut step = 0u32;

@@ -1,4 +1,3 @@
-//! 折叠代数不变量的属性测试（设计文档 5.3）。
 
 use proptest::prelude::*;
 use std::collections::BTreeSet;
@@ -24,7 +23,6 @@ fn scenario(seed: u64, steps: usize, blob_bytes: usize) -> Scenario {
     })
 }
 
-/// 取 `n`，并夹到 `[0, head]`。
 fn clamp_seq(n: usize, log: &AtomLog) -> u64 {
     (n as u64).min(log.head_seq())
 }
@@ -32,7 +30,6 @@ fn clamp_seq(n: usize, log: &AtomLog) -> u64 {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, max_shrink_iters: 64, ..ProptestConfig::default() })]
 
-    /// 不变量 1：幂等性。
     #[test]
     fn fold_is_idempotent(seed in any::<u64>(), steps in 4usize..48) {
         let scenario = scenario(seed, steps, 0);
@@ -42,7 +39,6 @@ proptest! {
         prop_assert!(first.state.is_consistent(), "违规: {:?}", first.state.violations());
     }
 
-    /// 不变量 3：无孤儿引用（对全部生成场景成立）。
     #[test]
     fn fold_never_leaves_orphan_references(seed in any::<u64>(), steps in 4usize..48) {
         let scenario = scenario(seed, steps, 0);
@@ -55,7 +51,6 @@ proptest! {
         prop_assert!(scenario.final_state.is_consistent());
     }
 
-    /// 不变量 2：收敛性（增量折叠 == 完整折叠 == 生成器维护的状态）。
     #[test]
     fn incremental_fold_converges_with_full_fold(seed in any::<u64>(), steps in 4usize..48) {
         let scenario = scenario(seed, steps, 0);
@@ -72,7 +67,6 @@ proptest! {
         prop_assert_eq!(full.state.clone(), scenario.final_state.clone());
     }
 
-    /// 不变量 5：历史可重放——任意 `state@seq_n` 两次求值一致且结构自洽。
     #[test]
     fn any_state_at_seq_is_replayable(seed in any::<u64>(), steps in 4usize..48, raw_n in 0usize..64) {
         let scenario = scenario(seed, steps, 0);
@@ -90,7 +84,6 @@ proptest! {
         }
     }
 
-    /// 不变量 4：revert-reapply 往返恢复目标原子的效果，且不改变文档内容。
     #[test]
     fn revert_then_reapply_restores_content(
         seed in any::<u64>(),
@@ -139,7 +132,6 @@ proptest! {
         prop_assert!(restored.state.is_consistent());
     }
 
-    /// 不变量 5（GC 部分）：GC 只清理孤儿，历史与活跃 blob 永不删除，重放结果不变。
     #[test]
     fn gc_preserves_replayability(
         seed in any::<u64>(),
@@ -187,7 +179,6 @@ proptest! {
         prop_assert_eq!(before, after);
     }
 
-    /// 广播边界（6.8）：所有原子元数据保持轻量，大二进制只以 blob 引用形式出现。
     #[test]
     fn atom_metadata_stays_small_and_references_existing_blobs(
         seed in any::<u64>(),
@@ -214,7 +205,6 @@ proptest! {
         }
     }
 
-    /// Y-08 R13：模糊流里的每条 `ReorderObjects` 原子，在其 seq 处求值，
     #[test]
     fn reorder_objects_in_fuzz_matches_submitted_order(seed in any::<u64>(), steps in 24usize..48) {
         let scenario = scenario(seed, steps, 0);
@@ -265,7 +255,6 @@ proptest! {
         }
     }
 
-    /// 提交时校验：被拒绝的原子绝不进入日志，且 seq 连续。
     #[test]
     fn rejected_atoms_never_enter_the_log(seed in any::<u64>(), steps in 4usize..48) {
         let scenario = scenario(seed, steps, 0);

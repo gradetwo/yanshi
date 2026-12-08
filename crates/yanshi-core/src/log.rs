@@ -79,7 +79,6 @@ impl<'a> CommitContext<'a> {
 /// 冲突检测的并发窗口上限，与设计文档 6.2 的重放上限一致。
 pub const CONFLICT_WINDOW_ATOMS: Seq = 1000;
 
-/// 原子引用的实体必须存在、必须不存在，或不做检查。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RefMode {
     /// 必须存在且未删除。
@@ -117,7 +116,6 @@ fn layer_ref_mode(kind: AtomKind) -> RefMode {
     }
 }
 
-/// 主实体的蒙版/选区/风格引用模式：创建类原子要求“尚不存在”，其余要求“存在且未删除”。
 fn aux_ref_mode(kind: AtomKind) -> RefMode {
     match kind {
         AtomKind::CreateMask | AtomKind::CreateSelection | AtomKind::CreateStyle => {

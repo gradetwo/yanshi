@@ -1,4 +1,3 @@
-//! **工程包体积专题的判据** ✓（目标原话："工程文件体积小，打开速度快" ✓）。
 
 mod common;
 use common::temp_dir;
@@ -8,10 +7,8 @@ use yanshi_core::{Bbox, BlobHash};
 use yanshi_server::archive::{read_tar, write_tar, TarEntry};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-/// **缺省导出的体积上界** ✓ —— 站在"日志只有几十 KB"这一边 ✓。
 const SMALL_PACKAGE_BOUND: usize = 256 * 1024;
 
-/// 落盘工作区 + 指向仓库 `assets/`（判据测的就是真会发出去的那批笔刷 ✓）。
 fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -27,7 +24,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-/// 画一条**可重放**的笔触 ✓（`2B_pencil` 的 `smudge = 0` ⇒ 不读画布 ✓）。
 fn pencil_stroke(
     workspace: &mut Workspace,
     doc: &str,
@@ -100,7 +96,6 @@ fn build_doc_with_blobs(root: &std::path::Path, doc: &str) -> Workspace {
     workspace
 }
 
-/// **(a) 压了再解逐字节相同** ✓ —— 变异：把 `zlib` 换成有损/会重新解释字节的编码 ⇒ 红 ✓。
 #[test]
 fn every_package_blob_round_trips_through_the_package_codec() {
     let root = temp_dir("roundtrip");
@@ -147,7 +142,6 @@ fn every_package_blob_round_trips_through_the_package_codec() {
     let _ = std::fs::remove_file(&pack);
 }
 
-/// **(b) 缺省导出不装可重放位图、包在界内，且导入重放后画面逐像素等于原图** ✓。
 #[test]
 fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
     let root = temp_dir("small");
@@ -381,7 +375,6 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
     let _ = std::fs::remove_file(&with_pack);
 }
 
-/// **(c) 读画布的笔刷必须照装** ✓ —— 变异：把 `brush_reads_the_canvas` 那一条判据去掉 ⇒ 红 ✓。
 #[test]
 fn a_canvas_reading_brush_blob_is_never_omitted() {
     let root = temp_dir("smudge");
@@ -431,7 +424,6 @@ fn a_canvas_reading_brush_blob_is_never_omitted() {
     let _ = std::fs::remove_file(&pack);
 }
 
-/// **(f) 配方"重跑得出来吗"必须**真的比哈希** ✗ —— 不是"有配方就信" ✓。
 #[test]
 fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
     let root = temp_dir("fake_recipe");
@@ -511,7 +503,6 @@ fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
     let _ = std::fs::remove_file(&pack);
 }
 
-/// **(d) 真缺一个 blob 时：文档照开、渲染不整体失败、告警说清缺了谁** ✓。
 #[test]
 fn a_package_with_a_missing_blob_still_opens_and_warns() {
     let root = temp_dir("missing");
@@ -617,7 +608,6 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
     let _ = std::fs::remove_file(&doctored_path);
 }
 
-/// **(e) `--root` 还原那条路也必须能读回包里的 blob** ✓ —— 这是**产品实际用的**那条路
 #[test]
 fn a_package_restores_through_root_and_renders_identically() {
     let root = temp_dir("root_restore");

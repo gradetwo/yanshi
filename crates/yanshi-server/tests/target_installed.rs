@@ -1,4 +1,3 @@
-//! **把 `scripts/target-installed-check.sh` 接进测试套** ✓（(B)③ 的收尾 ✓）。
 use std::process::Command;
 
 #[test]
