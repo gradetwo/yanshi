@@ -1,8 +1,7 @@
 
 mod common;
-use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 struct TempRoot(std::path::PathBuf);
 
@@ -47,11 +46,7 @@ fn workspace(root: &std::path::Path, side: u32) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, "doc_bg", "human:1", "session:test");
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_doc(workspace, "doc_bg", tool, &args) }
 fn stroke(workspace: &mut Workspace, index: i32) -> Value {
     let y = 60.0 + f64::from(index) * 24.0;
     call(

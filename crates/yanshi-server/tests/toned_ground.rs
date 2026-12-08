@@ -1,9 +1,8 @@
 
 mod common;
 use common::temp_dir;
-use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn workspace(root: &std::path::Path, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -20,11 +19,7 @@ fn workspace(root: &std::path::Path, width: u32, height: u32) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let mut ctx = ToolContext::new(workspace, "doc_t", "human:1", "session:test");
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_t", tool, &args) }
 fn pixels(workspace: &mut Workspace, path: &std::path::Path, width: u32, height: u32) -> Vec<u8> {
     let exported = call(
         workspace,

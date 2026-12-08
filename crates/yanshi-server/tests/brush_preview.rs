@@ -1,8 +1,7 @@
 
 mod common;
-use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn workspace() -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -18,13 +17,7 @@ fn workspace() -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let mut ctx = ToolContext::new(workspace, "doc_preview", "human:1", "session:test")
-        .with_owner(true)
-        .with_wait_for_render(true, 4_000);
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_owner_wait(workspace, "doc_preview", tool, &args) }
 fn preview_pixels(workspace: &mut Workspace, thumbnail_url: &str) -> (u32, u32, Vec<u8>) {
     let hash = thumbnail_url
         .strip_prefix("yanshi://blob/")

@@ -1,12 +1,10 @@
 
+mod common;
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 const ZIGZAG: [[f64; 2]; 3] = [[60.0, 40.0], [150.0, 160.0], [240.0, 40.0]];
 
-fn registry() -> ToolRegistry {
-    ToolRegistry::with_profiles(&[Profile::Core])
-}
 
 fn workspace() -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -22,13 +20,7 @@ fn workspace() -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let mut ctx = ToolContext::new(workspace, "doc_smooth", "human:1", "session:test")
-        .with_owner(true)
-        .with_wait_for_render(true, 4_000);
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_owner_wait(workspace, "doc_smooth", tool, &args) }
 fn curve_points() -> Vec<[f64; 3]> {
     let points: Vec<yanshi_render::brush::StrokePoint> = ZIGZAG
         .iter()

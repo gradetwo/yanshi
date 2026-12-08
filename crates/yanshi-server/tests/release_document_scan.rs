@@ -1,14 +1,9 @@
 
 mod common;
-use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let mut ctx = ToolContext::new(workspace, "target", "human:1", "session:test");
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "target", tool, &args) }
 fn load_atoms_calls(workspace: &Workspace) -> usize {
     workspace.persist().expect("落盘工作区").load_atoms_calls()
 }

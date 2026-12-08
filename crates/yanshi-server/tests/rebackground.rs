@@ -1,10 +1,9 @@
 
 mod common;
 use common::temp_dir;
-use common::{registry};
 use serde_json::json;
 use yanshi_core::fold::fold_atoms;
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn workspace(root: &std::path::Path) -> Workspace {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -19,11 +18,7 @@ fn workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let mut ctx = ToolContext::new(workspace, "doc_bg", "human:1", "session:test");
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_bg", tool, &args) }
 fn pixel(workspace: &mut Workspace, x: u32, y: u32) -> [u8; 4] {
     let (width, _height, pixels) = workspace
         .document_mut("doc_bg")
