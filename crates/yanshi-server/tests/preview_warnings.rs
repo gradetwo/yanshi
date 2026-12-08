@@ -1,21 +1,11 @@
 //! 判据：**预览也必须说清"哪些补丁没画"** ✗。
 
 mod common;
+use common::temp_dir;
 use common::call_owner as call;
 use serde_json::json;
 use yanshi_server::archive::{read_tar, write_tar};
 use yanshi_server::{DocumentSettings, PreviewInfo, Workspace};
-
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "yanshi_preview_warn_{}_{}",
-        name,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

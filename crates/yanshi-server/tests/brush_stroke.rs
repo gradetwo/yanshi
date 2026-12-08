@@ -1,16 +1,10 @@
 //! **`.myb` 笔刷落笔** ✓（用户裁定采纳 Hokusai ✓；这是把 196 支现成笔刷接进来的那一步 ✓）。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_brush_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 /// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（测的就是**真会发出去的那批笔刷** ✓）。
 fn workspace(root: &std::path::Path) -> Workspace {

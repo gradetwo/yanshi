@@ -1,16 +1,10 @@
 //! **一键有机底色 `toned_ground`**（反馈报告 §5.3）。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_toned_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 fn workspace(root: &std::path::Path, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

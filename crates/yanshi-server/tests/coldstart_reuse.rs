@@ -1,9 +1,10 @@
 //! **冷启动复用判据**（性能专题）：打开一份已有持久化渲染的文档时，
 
 mod common;
+use common::temp_dir as temp_root;
 use common::{registry};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use yanshi_core::Bbox;
 use yanshi_render::thumb::ThumbKind;
 use yanshi_server::persist::FileStore;
@@ -15,13 +16,6 @@ use yanshi_server::{
 const DOC: &str = "doc_cold";
 /// 画布边长（够小 ⇒ 判据秒级；够大 ⇒ 缩略图有 8×8 块，脏区只会覆盖其中几块）。
 const SIDE: u32 = 512;
-
-fn temp_root(tag: &str) -> PathBuf {
-    let mut root = std::env::temp_dir();
-    root.push(format!("yanshi-coldstart-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    root
-}
 
 fn file_workspace(root: &Path) -> Workspace {
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

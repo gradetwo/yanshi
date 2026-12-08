@@ -1,18 +1,12 @@
 //! **纹理缓存** ✓（用户裁定：下载到**本地缓存** ✓，不入 git ✗）。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// 干净的临时目录 ✓（**会先删同名目录** ✗ ⇒ 一个测试里只调一次 ✓）。
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_tex_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
-
 /// 落盘工作区 + 一份文档 ✓（工具调用需要一个文档上下文 ✓）。
 fn workspace(root: &std::path::Path) -> Workspace {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

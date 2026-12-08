@@ -1,16 +1,10 @@
 //! **工作区偏好** ✓（目标 ⑧-1：笔刷收藏 / 最近使用 ✓）。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
-
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_pref_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
     let mut ctx = ToolContext::new(workspace, "doc_any", "human:1", "session:test");

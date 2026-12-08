@@ -1,6 +1,7 @@
 //! **`new_document`** ✓ —— 一键拿到**空白画布** ✓（真实用户 §六-4 ✓）。
 
 mod common;
+use common::temp_dir;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
@@ -117,12 +118,6 @@ fn a_new_document_is_blank_and_recreating_replaces_it() {
         still, before,
         "打开之后原文档必须原样（原来 {before}，现在 {still}）"
     );
-}
-
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_newdoc_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
 }
 
 /// **"已存在"包括"磁盘上有、此刻没打开"** ✓ —— 工具自己的存在判据 ✓（真实缺陷 ✓ 2026-10-06 ✓）。

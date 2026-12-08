@@ -1,15 +1,10 @@
 //! **导入资产** ✓（用户明确要求："**Web 与 MCP 都要能导入**笔刷、纹理、调色板" ✓）。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_asset_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 fn workspace(root: &std::path::Path) -> Workspace {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

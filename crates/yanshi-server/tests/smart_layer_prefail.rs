@@ -1,6 +1,7 @@
 //! **P2-6**：`smart_*` 前置图层校验（fail-fast）+ 内层预览缺省关。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
@@ -21,15 +22,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_smart", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 4_000)
-}
-
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "yanshi_smart_prefail_{name}_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
 }
 
 /// 落盘工作区 + 资产目录指向**仓库里的 `assets/`** ✓ —— 接线测试要真的落笔 ⇒

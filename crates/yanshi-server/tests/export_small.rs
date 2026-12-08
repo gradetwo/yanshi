@@ -1,6 +1,7 @@
 //! **工程包体积专题的判据** ✓（目标原话："工程文件体积小，打开速度快" ✓）。
 
 mod common;
+use common::temp_dir;
 use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_core::{Bbox, BlobHash};
@@ -9,12 +10,6 @@ use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **缺省导出的体积上界** ✓ —— 站在"日志只有几十 KB"这一边 ✓。
 const SMALL_PACKAGE_BOUND: usize = 256 * 1024;
-
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_small_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 /// 落盘工作区 + 指向仓库 `assets/`（判据测的就是真会发出去的那批笔刷 ✓）。
 fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Workspace {

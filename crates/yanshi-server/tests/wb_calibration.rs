@@ -1,6 +1,7 @@
 //! C1 阶段 3 标定网格（`wb_calibration`）：信号带 × Planck 门的回测标定。
 
 mod common;
+use common::temp_dir;
 use common::call_owner as call;
 use serde_json::json;
 use yanshi_core::Bbox;
@@ -10,12 +11,6 @@ use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// 代理图长边上限（须与 `tools_auto.rs` 的 `PROXY_MAX_EDGE` 一致；
 const PROXY_MAX_EDGE: u32 = 1024;
-
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_cal_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 /// 标定图：金参考（有金 WB + 基线锚点表钉住）或回测触点（只打印）。
 struct CalImage {

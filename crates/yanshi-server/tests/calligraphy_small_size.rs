@@ -1,16 +1,10 @@
 //! **P2-13：`calligraphy` 小 size 必须落墨**（AA 钳制）。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
-/// **跑完即删临时目录** ✓（照 `tests/brush_stroke.rs` 的 `temp_dir`/`common::DirCleanup` 写法）。
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_callig_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 /// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（测的就是**真会发出去的那批笔刷** ✓）。
 fn workspace(root: &std::path::Path) -> Workspace {

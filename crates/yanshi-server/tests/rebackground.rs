@@ -1,17 +1,11 @@
 //! **改已有文档底色 `rebackground`**（反馈报告 §4 单拆项）。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_core::fold::fold_atoms;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
-/// **跑完即删临时目录** ✓（纹理背景测试同款 ✓；`/tmp` 是 tmpfs，夹具留着会写满 ✗）。
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_rebg_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 fn workspace(root: &std::path::Path) -> Workspace {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

@@ -1,19 +1,10 @@
 //! **冲突图层的持久性** ✓（第 1440 轮审计）：`ensure_conflict_layer` 往内存日志里
 
 mod common;
+use common::temp_dir as temp_root;
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind};
 use yanshi_server::{persist::FileStore, DocumentSettings, NewDocument, Workspace};
-
-fn temp_root(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "yanshi_conflict_durability_{}_{}",
-        name,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> Atom {
     Atom::new(

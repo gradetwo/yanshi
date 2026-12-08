@@ -1,17 +1,9 @@
 //! 05 复审 NEW-C1：**未认证的鉴权请求不许触发全量日志读取与折叠**。
 
 mod common;
-use std::path::PathBuf;
+use common::temp_dir as temp_root;
 use yanshi_server::token::TransportKind;
 use yanshi_server::{CapabilityToken, DocumentSettings, NewDocument, Workspace};
-
-/// **跑完即删临时目录**（`/tmp` 是小 tmpfs，夹具留着会写满）。
-fn temp_root(tag: &str) -> PathBuf {
-    let mut root = std::env::temp_dir();
-    root.push(format!("yanshi-auth-probe-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    root
-}
 
 fn load_atoms_calls(workspace: &Workspace) -> usize {
     workspace.persist().expect("落盘工作区").load_atoms_calls()

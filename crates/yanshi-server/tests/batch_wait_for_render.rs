@@ -1,17 +1,10 @@
 //! **batch 顶层 `wait_for_render`**（反馈报告 2 期 1）。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
-/// **跑完即删临时目录**（`brush_stroke.rs` 同款）。
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("yanshi_batch_wait_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 /// 落盘工作区 + 仓库 `assets/`（`brush_stroke.rs` 同款），建层 L。
 fn brush_workspace(root: &std::path::Path) -> Workspace {

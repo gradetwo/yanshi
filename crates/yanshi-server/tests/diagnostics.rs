@@ -1,6 +1,7 @@
 //! **诊断包的判据** ✓（P0 事故复盘：事发时**没有任何东西可收** ✗）。
 
 mod common;
+use common::temp_dir;
 use common::call_owner as call;
 use std::io::Read;
 use std::sync::Mutex;
@@ -30,12 +31,6 @@ const REQUIRED_ENTRIES: &[&str] = &[
     "thumbnail.bin",
     "privacy.json",
 ];
-
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_diag_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

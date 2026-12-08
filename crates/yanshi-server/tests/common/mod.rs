@@ -31,3 +31,23 @@ impl Drop for DirCleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// Unique temporary directory path for integration tests (caller cleans up via [`DirCleanup`]).
+pub fn temp_dir(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "yanshi_test_{}_{}_{}_{}",
+        tag,
+        std::process::id(),
+        nanos,
+        seq
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    path
+}

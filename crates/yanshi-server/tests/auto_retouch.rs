@@ -1,6 +1,7 @@
 //! 期 4 D3 集成测试：`auto_retouch` 走真实工具注册表 + 落盘工作区。
 
 mod common;
+use common::temp_dir;
 use common::call_owner as call;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
@@ -11,12 +12,6 @@ impl Drop for TempCleanup {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_auto_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
 }
 
 fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Workspace {

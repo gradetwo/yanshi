@@ -1,6 +1,7 @@
 //! **`.yanshi` 工程包：浏览器能下载** ✓ —— 判据 (①) 服务端那一半 ✓。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{
@@ -8,13 +9,6 @@ use yanshi_server::{
 };
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// 造一个干净的临时目录（它先删同名目录 ⇒ 一个测试里只调一次）。
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_dl_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
-
 fn file_workspace(root: &std::path::Path) -> Workspace {
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
         .expect("落盘工作区应当能建")

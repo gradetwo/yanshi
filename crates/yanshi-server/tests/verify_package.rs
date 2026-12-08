@@ -1,6 +1,7 @@
 //! **服务端 `verify_package` 的判据**（期 2 块 3，D2 + P2-12）。
 
 mod common;
+use common::temp_dir;
 use common::call_owner as call;
 use std::collections::BTreeSet;
 
@@ -9,13 +10,6 @@ use yanshi_server::archive::{read_tar, write_tar, TarEntry};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **跑完即删临时目录** ✓（`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-/// 造一个**干净的**临时目录 ✓ —— **它会先把同名目录删掉** ✗ ⇒ 一个测试里**只能调一次** ✓。
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_verify_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
-
 /// 落盘工作区 + 指向仓库 `assets/`（判据测的就是真会发出去的那批笔刷 ✓）。
 fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

@@ -1,16 +1,11 @@
 //! 期 4 D3 回测（D3-4）：`auto_retouch` 对 3 份金参考精修的对照。
 
 mod common;
+use common::temp_dir;
 use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
-
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_backtest_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 /// 显示亮度桶（整数 Rec.601，与统计层同口径）⇒ p50 与 clip_hi。
 fn luma_p50_and_clip(pixels: &[u8]) -> (f32, f32) {

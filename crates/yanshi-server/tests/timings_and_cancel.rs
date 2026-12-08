@@ -1,18 +1,12 @@
 //! **服务端阶段耗时（P2）与在飞操作/取消（P1）** —— 外部测试报告的两条发现。
 
 mod common;
+use common::temp_dir;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{
     DocumentSettings, NewDocument, Role, ToolContext, Workspace,
 };
-
-/// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("yanshi_timing_{}_{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
 
 /// 落盘工作区 ＋ 仓库里的 `assets/`（`brush_stroke` 需要真实笔刷 ✓）。
 fn brush_workspace(root: &std::path::Path, doc_id: &str) -> Workspace {

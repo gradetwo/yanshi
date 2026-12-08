@@ -1,21 +1,11 @@
 //! 服务端性能预算验收（设计文档 Phase 1 出口条件 / 14.10），由 CI 的 `--ignored` 长跑作业执行。
 
 mod common;
+use common::temp_dir as temp_root;
 use serde_json::json;
 use std::time::{Duration, Instant};
 use yanshi_core::{Atom, AtomKind, Bbox};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
-
-fn temp_root(tag: &str) -> std::path::PathBuf {
-    let mut root = std::env::temp_dir();
-    root.push(format!(
-        "yanshi-srv-bench-{tag}-{}-{}",
-        std::process::id(),
-        yanshi_core::now_ms()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    root
-}
 
 fn bench(label: &str, iterations: u32, mut body: impl FnMut()) -> Duration {
     body();
