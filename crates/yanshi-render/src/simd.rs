@@ -557,6 +557,60 @@ unsafe fn slide_acc_row_avx2(acc: &mut [f32], enter: &[f32], leave: &[f32]) {
     }
 }
 
+
+/// Contiguous unsharp-mask pass on premultiplied RGBA f32 pixels:
+/// `dst[c] = (dst[c] + amount * (dst[c] - low[c])).clamp(0.0, dst[3].max(0.0))` for RGB; alpha preserved.
+#[inline]
+pub fn sharpen_mix_row(dst: &mut [f32], low: &[f32], amount: f32) {
+    debug_assert_eq!(dst.len(), low.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slices have identical lengths.
+            unsafe { sharpen_mix_row_avx2(dst, low, amount) };
+            return;
+        }
+    }
+    sharpen_mix_row_scalar(dst, low, amount);
+}
+
+#[inline]
+fn sharpen_mix_row_scalar(dst: &mut [f32], low: &[f32], amount: f32) {
+    for (d, l) in dst.chunks_exact_mut(4).zip(low.chunks_exact(4)) {
+        let max_c = d[3].max(0.0);
+        d[0] = (d[0] + amount * (d[0] - l[0])).clamp(0.0, max_c);
+        d[1] = (d[1] + amount * (d[1] - l[1])).clamp(0.0, max_c);
+        d[2] = (d[2] + amount * (d[2] - l[2])).clamp(0.0, max_c);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sharpen_mix_row_avx2(dst: &mut [f32], low: &[f32], amount: f32) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let vamt = _mm256_set1_ps(amount);
+    let vzero = _mm256_setzero_ps();
+    // Mask selecting lanes 0,1,2 and 4,5,6 (RGB) while keeping lanes 3,7 (alpha) from original dst.
+    let rgb_mask = _mm256_castsi256_ps(_mm256_setr_epi32(-1, -1, -1, 0, -1, -1, -1, 0));
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let d = _mm256_loadu_ps(dst.as_ptr().add(i));
+        let l = _mm256_loadu_ps(low.as_ptr().add(i));
+        // Broadcast each pixel's alpha (lane 3 -> 0..3, lane 7 -> 4..7)
+        let alpha = _mm256_permute_ps(d, 0xFF);
+        let max_c = _mm256_max_ps(alpha, vzero);
+        let sharp = _mm256_add_ps(d, _mm256_mul_ps(vamt, _mm256_sub_ps(d, l)));
+        let clamped = _mm256_min_ps(_mm256_max_ps(sharp, vzero), max_c);
+        let out = _mm256_blendv_ps(d, clamped, rgb_mask);
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i), out);
+        i += 8;
+    }
+    if i < len {
+        sharpen_mix_row_scalar(&mut dst[i..], &low[i..], amount);
+    }
+}
+
 /// Convert a slice of `f32` values into IEEE-754 binary16 bit patterns (`u16`).
 #[inline]
 pub fn f32_slice_to_f16_bits_into(src: &[f32], dst: &mut [u16]) {

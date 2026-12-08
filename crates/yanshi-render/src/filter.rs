@@ -1401,21 +1401,45 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
 /// 锐化：非锐化掩模（`src + amount * (src - blur)`），预乘空间并保持 rgb ≤ alpha。
 pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
     let amount = amount.clamp(0.0, 5.0);
-    if amount <= 0.0 {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if amount <= 0.0 || w == 0 || h == 0 {
+        return;
+    }
+    if nonzero_row_span(buffer.pixels(), w * 4, h).is_none() {
         return;
     }
     let mut blurred = buffer.clone();
     box_blur(&mut blurred, radius.clamp(1, 8), 1);
-    for (dst, low) in buffer
-        .pixels_mut()
-        .chunks_exact_mut(4)
-        .zip(blurred.pixels().chunks_exact(4))
+    let dst_pixels = buffer.pixels_mut();
+    let low_pixels = blurred.pixels();
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        let max_c = dst[3].max(0.0);
-        dst[0] = (dst[0] + amount * (dst[0] - low[0])).clamp(0.0, max_c);
-        dst[1] = (dst[1] + amount * (dst[1] - low[1])).clamp(0.0, max_c);
-        dst[2] = (dst[2] + amount * (dst[2] - low[2])).clamp(0.0, max_c);
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(h as u32, workers);
+            if bands.len() > 1 {
+                let row_len = w * 4;
+                let mut rest_dst = dst_pixels;
+                let mut rest_low = low_pixels;
+                let mut jobs = Vec::with_capacity(bands.len());
+                for (_, rows) in &bands {
+                    let len = *rows as usize * row_len;
+                    let (dh, dt) = rest_dst.split_at_mut(len);
+                    let (lh, lt) = rest_low.split_at(len);
+                    jobs.push((dh, lh));
+                    rest_dst = dt;
+                    rest_low = lt;
+                }
+                std::thread::scope(|scope| {
+                    for (d, l) in jobs {
+                        scope.spawn(move || crate::simd::sharpen_mix_row(d, l, amount));
+                    }
+                });
+                return;
+            }
+        }
     }
+    crate::simd::sharpen_mix_row(dst_pixels, low_pixels, amount);
 }
 
 /// 噪点：按 `seed` 逐像素确定性生成（随机量只来自原子 seed，保证可复现）。
@@ -2397,9 +2421,13 @@ pub fn gaussian_blur(buffer: &mut Buffer, sigma: f32) {
             }
         }
     }
-    if buffer.width() == 0 || buffer.height() == 0 || nonzero_row_span(buffer.pixels(), buffer.width() as usize * 4, buffer.height() as usize).is_none() {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if w == 0 || h == 0 {
         return;
     }
+    let Some((nz_y0, nz_y1)) = nonzero_row_span(buffer.pixels(), w * 4, h) else {
+        return;
+    };
     let radius = (sigma * 3.0).ceil().max(1.0) as i32;
     let mut kernel = Vec::with_capacity((radius * 2 + 1) as usize);
     let mut sum = 0.0f32;
@@ -2411,8 +2439,10 @@ pub fn gaussian_blur(buffer: &mut Buffer, sigma: f32) {
     for weight in kernel.iter_mut() {
         *weight /= sum;
     }
-    convolve_horizontal(buffer, &kernel, radius);
-    convolve_vertical(buffer, &kernel, radius);
+    convolve_horizontal_range(buffer, &kernel, radius, nz_y0, nz_y1 + 1);
+    let v_y0 = nz_y0.saturating_sub(radius as usize);
+    let v_y1 = (nz_y1 + 1 + radius as usize).min(h);
+    convolve_vertical_range(buffer, &kernel, radius, v_y0, v_y1);
 }
 
 /// 对显示编码 RGBA8 缓冲施加高斯模糊（期 4 D1，频率分离的低频层用）。
@@ -2624,6 +2654,7 @@ fn blur_vertical_with_scratch(buffer: &mut Buffer, radius: u32, snapshot: &mut V
     }
 }
 
+#[cfg(test)]
 fn convolve_horizontal_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     let width = buffer.width() as usize;
     if width == 0 || buffer.height() == 0 {
@@ -2688,45 +2719,78 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
     }
 }
 
-fn convolve_horizontal(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
+fn convolve_horizontal_range(buffer: &mut Buffer, kernel: &[f32], radius: i32, y_start: usize, y_end: usize) {
     let width = buffer.width() as usize;
-    let height = buffer.height() as usize;
-    if width == 0 || height == 0 {
+    let rows = y_end.saturating_sub(y_start);
+    if width == 0 || rows == 0 {
         return;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        convolve_horizontal_serial(buffer, kernel, radius);
-        return;
-    }
+    let row_len = width * 4;
+    let slice = &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len];
     #[cfg(not(target_arch = "wasm32"))]
     {
         let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers <= 1
-            || width * height < crate::rows::PARALLEL_MIN_PIXELS
-            || crate::rows::split_bands(height as u32, workers).len() <= 1
-        {
-            convolve_horizontal_serial(buffer, kernel, radius);
-            return;
-        }
-        let bands = crate::rows::split_bands(height as u32, workers);
-        let pixels = buffer.pixels_mut();
-        let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
-        let mut rest: &mut [f32] = pixels;
-        for (_, rows) in &bands {
-            let len = *rows as usize * width * 4;
-            let (head, tail) = rest.split_at_mut(len);
-            jobs.push(head);
-            rest = tail;
-        }
-        std::thread::scope(|scope| {
-            for band in jobs {
-                scope.spawn(move || convolve_horizontal_band(band, width, kernel, radius));
+        if workers > 1 && width * rows >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(rows as u32, workers);
+            if bands.len() > 1 {
+                let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
+                let mut rest = slice;
+                for (_, band_rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(*band_rows as usize * row_len);
+                    jobs.push(head);
+                    rest = tail;
+                }
+                std::thread::scope(|scope| {
+                    for band in jobs {
+                        scope.spawn(move || convolve_horizontal_band(band, width, kernel, radius));
+                    }
+                });
+                return;
             }
-        });
+        }
     }
+    convolve_horizontal_band(slice, width, kernel, radius);
 }
 
+fn convolve_vertical_range(buffer: &mut Buffer, kernel: &[f32], radius: i32, y_start: usize, y_end: usize) {
+    let width = buffer.width() as usize;
+    let height = buffer.height() as usize;
+    let rows = y_end.saturating_sub(y_start);
+    if width == 0 || height == 0 || rows == 0 {
+        return;
+    }
+    let row_len = width * 4;
+    let snapshot = buffer.pixels().to_vec();
+    let slice = &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len];
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && width * rows >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(rows as u32, workers);
+            if bands.len() > 1 {
+                let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                let mut rest = slice;
+                for (rel_start, band_rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(*band_rows as usize * row_len);
+                    jobs.push((y_start + *rel_start as usize, head));
+                    rest = tail;
+                }
+                std::thread::scope(|scope| {
+                    for (band_y0, band) in jobs {
+                        let snapshot = &snapshot;
+                        scope.spawn(move || {
+                            convolve_vertical_band(band, snapshot, width, height, band_y0, kernel, radius)
+                        });
+                    }
+                });
+                return;
+            }
+        }
+    }
+    convolve_vertical_band(slice, &snapshot, width, height, y_start, kernel, radius);
+}
+
+#[cfg(test)]
 fn convolve_vertical_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
