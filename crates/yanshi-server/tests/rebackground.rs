@@ -7,13 +7,6 @@ use yanshi_core::fold::fold_atoms;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（纹理背景测试同款 ✓；`/tmp` 是 tmpfs，夹具留着会写满 ✗）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_rebg_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -68,7 +61,7 @@ fn assert_close(actual: [u8; 4], expected: [u8; 4], what: &str) {
 #[test]
 fn rebackground_changes_rendered_pixels() {
     let root = temp_dir("pixels");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     assert_close(
         pixel(&mut workspace, 32, 24),
@@ -118,7 +111,7 @@ fn rebackground_changes_rendered_pixels() {
 #[test]
 fn rebackground_rejects_bad_color_without_changing_anything() {
     let root = temp_dir("badcolor");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     for (what, args) in [
         ("不给颜色", json!({})),
@@ -153,7 +146,7 @@ fn rebackground_rejects_bad_color_without_changing_anything() {
 #[test]
 fn rebackground_survives_cold_reopen() {
     let root = temp_dir("reopen");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let changed = call(
         &mut workspace,
@@ -200,7 +193,7 @@ fn rebackground_survives_cold_reopen() {
 #[test]
 fn rebackground_replays_and_reverts() {
     let root = temp_dir("replay");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let changed = call(
         &mut workspace,

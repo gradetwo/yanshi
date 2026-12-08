@@ -1641,6 +1641,10 @@ fn parse_bbox(value: &Value) -> Result<Bbox> {
     Err(err_detail!(InvalidArgument, "region 必须是 {x,y,w,h} 或 [x,y,w,h]"))
 }
 
+pub(crate) fn open_doc<'a>(ctx: &'a ToolContext<'_>) -> Result<&'a crate::document::Document> {
+    ctx.workspace.document(&ctx.doc_id).ok_or_else(|| err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id)))
+}
+
 fn document_state(ctx: &mut ToolContext<'_>) -> Result<DocumentState> {
     ctx.workspace
         .document_mut(&ctx.doc_id)
@@ -2183,9 +2187,7 @@ fn write_set_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let name = require_str(args, "name")?;
     {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         if !document.state().anchors.contains_key(&name) {
             return Err(err_detail!(InvalidArgument, format!("找不到锚点 {name} ⇒ 现有锚点：{}", document .state() .anchors .keys() .cloned() .collect::<Vec<_>>() .join(", "))));
         }
@@ -2197,9 +2199,7 @@ fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 /// **★ 坐标校准（Muse 建议 2，P1）★** —— 画标记、渲染、**在像素里量回来** ✓。
 fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (width, height) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         (
             document.state().width as f64,
             document.state().height as f64,
@@ -2371,9 +2371,7 @@ fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 
 /// **★ 命名锚点：读全部 ★** —— 从**文档状态**读 ✓（所以跨会话、跨重启都在 ✓）。
 fn read_get_anchors(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let anchors = document.state().anchors.clone();
     Ok(json!({
         "ok": true,
@@ -7220,9 +7218,7 @@ fn tombstone_atom_ids(document: &crate::document::Document, object_id: &str) -> 
 /// **复活墓碑对象**（期 1 E-b 的 revive 半程）：逐条 `Revert` 其
 fn revive_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<Vec<String>> {
     let tombstones = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         tombstone_atom_ids(document, object_id)
     };
     let mut reverted = Vec::new();
@@ -7237,9 +7233,7 @@ fn revive_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<Vec<Strin
 fn write_restore_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let (tombstones, state_present, alive) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         let tombstones = tombstone_atom_ids(document, object_id.as_str());
         let state = document.state();
         let present = state.objects.contains_key(object_id.as_str());
@@ -7317,9 +7311,7 @@ fn atom_summary(atom: &yanshi_core::Atom) -> Value {
 /// **一个对象的原子版本链** ✓（设计 776 的 `get_object_history` ✓）。
 fn read_get_object_history(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let state = document.state().clone();
     let Some(object) = state.objects.get(object_id.as_str()) else {
         return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
@@ -7395,9 +7387,7 @@ fn read_get_stroke_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     let object_filter = optional_str(args, "object_id");
     let group_filter = optional_str(args, "group_id");
     let newest_first = optional_str(args, "order").as_deref() == Some("newest");
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let mut all: Vec<Value> = Vec::new();
     let mut last_action: std::collections::BTreeMap<String, (u64, bool)> =
         std::collections::BTreeMap::new();
@@ -7562,9 +7552,7 @@ fn read_find_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let actor_filter = optional_str(args, "actor");
     let object_filter = optional_str(args, "object_id");
     let layer_filter = optional_str(args, "layer_id");
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let matched: Vec<&yanshi_core::Atom> = document
         .log()
         .iter()
@@ -7614,9 +7602,7 @@ fn read_find_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 fn read_get_diff(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let from_seq = optional_count(args, "from_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(500).min(5000) as usize;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let head = document.head_seq();
     let to_seq = optional_count(args, "to_seq")?.unwrap_or(head);
     if to_seq < from_seq {
@@ -7700,9 +7686,7 @@ fn read_get_descendants(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 
 fn read_get_changesets(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let limit = optional_count(args, "limit")?.unwrap_or(100).min(1000) as usize;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let mut order: Vec<String> = Vec::new();
     let mut grouped: std::collections::BTreeMap<String, Vec<(u64, String, String)>> =
         std::collections::BTreeMap::new();
@@ -7794,9 +7778,7 @@ fn collect_gestures(
 
 /// **只读的撤销状态** ✓（F02）：报"现在还能撤几笔／重做几笔"，**什么也不改**。
 fn read_get_undo_status(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let (gestures, ignored) = collect_gestures(document, true);
     Ok(json!({
         "remaining_gestures": gestures.len(),
@@ -7811,9 +7793,7 @@ fn write_undo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .and_then(Value::as_u64)
         .unwrap_or(1)
         .max(1) as usize;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let (gestures, ignored) = collect_gestures(document, true);
     if gestures.is_empty() {
         return Ok(json!({
@@ -7869,9 +7849,7 @@ fn write_redo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .and_then(Value::as_u64)
         .unwrap_or(1)
         .max(1) as usize;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let (gestures, ignored) = collect_gestures(document, false);
     if gestures.is_empty() {
         return Ok(json!({
@@ -8005,9 +7983,7 @@ fn write_set_preferences(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let changeset_id = require_str(args, "changeset_id")?;
     let (targets, already_reverted) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         let mut targets: Vec<(String, bool)> = Vec::new();
         let mut found: usize = 0;
         let skipped_history = 0usize;
@@ -8141,9 +8117,7 @@ fn write_submit_offline(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let atoms = parse_offline_atoms(ctx, args)?;
     let count = atoms.len();
     let validation = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         document.validate_batch(&atoms, &ctx.actor, ctx.owner)
     };
     match validation {
@@ -8452,9 +8426,7 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             .filter(|object| !object.is_deleted() && object.layer_id == conflict_layer_id)
             .map(|object| object.id.clone())
             .collect();
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         let atoms: Vec<(String, AtomKind, Value)> = document
             .log()
             .iter()
@@ -8619,9 +8591,7 @@ fn write_abort_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Val
 
 /// 数一个变更集里有多少条原子 ✓（只读 ✓）。
 fn changeset_atom_count(ctx: &ToolContext<'_>, changeset_id: &str) -> Result<usize> {
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     Ok(document
         .log()
         .iter()
@@ -8635,9 +8605,7 @@ fn revert_changeset_atoms(
     changeset_id: &str,
 ) -> Result<(usize, yanshi_core::ChangesetId)> {
     let targets: Vec<String> = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         document
             .log()
             .iter()
@@ -10867,9 +10835,7 @@ fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         let Some(suggestion_id) = suggestion_id.clone() else {
             return Err(err_detail!(InvalidArgument, "需要 suggestion_id 或 patch"));
         };
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         let atom = document.log().get(&suggestion_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
         })?;
@@ -11375,9 +11341,7 @@ fn write_accept_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     let suggestion_id = suggestion_id.to_owned();
     let (patch, annotation_id) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         let atom = document.log().get(&suggestion_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
             .with_atom(suggestion_id.clone())
@@ -11402,9 +11366,7 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
         return Err(err_detail!(InvalidArgument, "建议没有可重放的步骤"));
     }
     let (accepted_by, rejected_by) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         let mut accepted_by = None;
         let mut rejected_by = None;
         for atom in document.log().iter() {
@@ -11543,9 +11505,7 @@ fn write_reject_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 /// 拒绝单条建议（含状态闸门，与接受侧镜像）。
 fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> Result<Value> {
     {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         let atom = document.log().get(suggestion_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
             .with_atom(suggestion_id.to_owned())
@@ -11555,9 +11515,7 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
         }
     }
     let (accepted_by, rejected_by) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         let mut accepted_by = None;
         let mut rejected_by = None;
         for atom in document.log().iter() {
@@ -16411,9 +16369,7 @@ impl Drop for DeleteTargetOnFailure {
 /// **读取一条原子的完整记录（含净荷）** ✓ —— 补的是"**日志看得到、却不知道改了什么**"这个缺口 ✓。
 fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let group_id = require_str(args, "group_id")?;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let reverted: std::collections::HashSet<String> = document
         .log()
         .atoms()
@@ -16454,9 +16410,7 @@ fn write_revert_to_seq(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     let target = optional_count(args, "seq")?.ok_or_else(|| {
         err_detail!(InvalidArgument, "seq 必填（撤销 seq 大于它的笔迹）")
     })?;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let reverted: std::collections::HashSet<String> = document
         .log()
         .atoms()
@@ -17024,9 +16978,7 @@ fn payload_str(atom: &yanshi_core::Atom, key: &str) -> Option<String> {
 
 /// **`list_atoms`**：按 label／layer_id／brush／since_seq 筛原子，按 seq 倒序（新在前）。
 fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let limit = optional_count(args, "limit")?.unwrap_or(20).min(5000) as usize;
     let want_label = optional_str(args, "label");
     let want_layer = optional_str(args, "layer_id");
@@ -17225,9 +17177,7 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 
 fn read_get_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let atom_id = require_str(args, "atom_id")?;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let atom = document.log().get(&atom_id).ok_or_else(|| {
         err_detail!(ReferenceNotFound, format!("原子 {atom_id} 不在日志里"))
     })?;
@@ -17252,9 +17202,7 @@ fn read_list_comments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let limit = optional_count(args, "limit")?.unwrap_or(50).clamp(1, 500) as usize;
     let actor = optional_str(args, "actor");
     let object_id = optional_str(args, "object_id");
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let mut comments = Vec::new();
     for atom in document.log().iter() {
         if atom.kind != AtomKind::Comment {
@@ -17317,9 +17265,7 @@ fn read_list_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let since = optional_count(args, "since_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(50).clamp(1, 500) as usize;
     let offset = optional_count(args, "offset")?.unwrap_or(0) as usize;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let log = document.log();
     let mut accepted: BTreeSet<String> = BTreeSet::new();
     let mut rejected: BTreeMap<String, String> = BTreeMap::new();
@@ -17440,9 +17386,7 @@ fn write_checkpoint(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .unwrap_or_else(|| format!("ckpt_{}", yanshi_core::Ulid::new().encode()));
     let checkpoint_id = format!("ckpt_{}", yanshi_core::Ulid::new().encode());
     let anchor_seq = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = open_doc(ctx)?;
         document.head_seq()
     };
     let mut payload = json!({
@@ -18183,9 +18127,7 @@ fn annotation_filter(args: &Value) -> Result<AnnotationFilter> {
 
 fn read_list_annotations(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let filter = annotation_filter(args)?;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let annotations = document.annotations().list(&filter);
     Ok(json!({
         "annotations": annotations,
@@ -18196,9 +18138,7 @@ fn read_list_annotations(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 
 fn read_get_annotation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let id = require_str(args, "annotation_id")?;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = open_doc(ctx)?;
     let annotation = document.annotations().get(&id)?;
     Ok(json!({
         "annotation": annotation,

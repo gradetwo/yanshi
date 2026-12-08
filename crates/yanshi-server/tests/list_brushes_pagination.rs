@@ -6,13 +6,6 @@ use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 跑完即删临时目录。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// 落盘工作区 + 内置资产目录指向仓库里的 `assets/`（要列真笔刷）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -43,10 +36,10 @@ fn names(response: &Value) -> Vec<String> {
 /// **并行测试各用各的目录**：同一测试二进制里的用例共享进程 id，
 static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn setup() -> (Cleanup, Workspace) {
+fn setup() -> (common::DirCleanup, Workspace) {
     let n = NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let root = std::env::temp_dir().join(format!("yanshi_lbpage_{}_{}", std::process::id(), n));
-    let cleanup = Cleanup(root.clone());
+    let cleanup = common::DirCleanup(root.clone());
     let workspace = workspace(&root, "doc_lbpage");
     (cleanup, workspace)
 }

@@ -99,13 +99,7 @@ fn full_render_reference(workspace: &mut Workspace) -> Vec<u8> {
 #[test]
 fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canvas() {
     let root = temp_root("reuse");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let mut workspace = file_workspace(&root);
     new_document(&mut workspace);
     draw(
@@ -193,13 +187,7 @@ fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canva
 #[test]
 fn current_persisted_full_frame_is_served_without_rendering() {
     let root = temp_root("current");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup_2 = Cleanup(root.clone());
+    let _cleanup_2 = common::DirCleanup(root.clone());
     let mut workspace = file_workspace(&root);
     new_document(&mut workspace);
     draw(
@@ -246,13 +234,7 @@ fn current_persisted_full_frame_is_served_without_rendering() {
 #[test]
 fn stale_persisted_render_is_never_served_as_the_current_canvas() {
     let root = temp_root("stale");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup_3 = Cleanup(root.clone());
+    let _cleanup_3 = common::DirCleanup(root.clone());
     let mut workspace = file_workspace(&root);
     new_document(&mut workspace);
     draw(
@@ -305,13 +287,7 @@ fn stale_persisted_render_is_never_served_as_the_current_canvas() {
 #[test]
 fn persisted_thumbnail_is_not_mistaken_for_a_full_frame_render() {
     let root = temp_root("thumb");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup_4 = Cleanup(root.clone());
+    let _cleanup_4 = common::DirCleanup(root.clone());
     let mut workspace = file_workspace(&root);
     new_document(&mut workspace);
     draw(

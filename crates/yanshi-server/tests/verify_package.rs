@@ -9,13 +9,6 @@ use yanshi_server::archive::{read_tar, write_tar, TarEntry};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **跑完即删临时目录** ✓（`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// 造一个**干净的**临时目录 ✓ —— **它会先把同名目录删掉** ✗ ⇒ 一个测试里**只能调一次** ✓。
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_verify_{}_{}", name, std::process::id()));
@@ -178,7 +171,7 @@ fn sample_pack(root: &std::path::Path, doc: &str) -> (Workspace, std::path::Path
 #[test]
 fn two_imports_verify_as_missing_body_0_missing_derived_2() {
     let root = temp_dir("sample");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let (mut workspace, pack) = sample_pack(&root, "doc_vp");
     let report = verify(&mut workspace, "doc_vp", &pack);
     assert_eq!(report["ok"], json!(true), "{report}");
@@ -257,7 +250,7 @@ fn two_imports_verify_as_missing_body_0_missing_derived_2() {
 #[test]
 fn dropping_a_body_blob_flips_missing_body_and_completeness() {
     let root = temp_dir("tamper");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let (mut workspace, pack) = sample_pack(&root, "doc_vp");
     let before = verify(&mut workspace, "doc_vp", &pack);
     assert_eq!(before["complete"], json!(true), "{before}");
@@ -301,7 +294,7 @@ fn dropping_a_body_blob_flips_missing_body_and_completeness() {
 #[test]
 fn replayable_brush_bitmaps_are_omitted_not_missing() {
     let root = temp_dir("omitted");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, "doc_om", 200, 160);
     assert_eq!(
         call(
@@ -376,7 +369,7 @@ fn replayable_brush_bitmaps_are_omitted_not_missing() {
 #[test]
 fn export_failure_deletes_the_target() {
     let root = temp_dir("p212");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, "doc_p212", 64, 64);
     assert_eq!(
         call(
@@ -421,7 +414,7 @@ fn export_failure_deletes_the_target() {
 #[test]
 fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
     let root = temp_dir("p5");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, "doc_p5", 200, 160);
     assert_eq!(
         call(
@@ -598,7 +591,7 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
 #[test]
 fn verify_package_reports_live_stroke_count_without_revert() {
     let root = temp_dir("strokecount");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, "doc_sc", 200, 160);
     assert_eq!(
         call(
@@ -653,7 +646,7 @@ fn verify_package_reports_live_stroke_count_without_revert() {
 #[test]
 fn verify_package_stroke_count_excludes_reverted_strokes() {
     let root = temp_dir("strokerevert");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, "doc_sr", 200, 160);
     assert_eq!(
         call(
@@ -725,7 +718,7 @@ fn verify_package_stroke_count_excludes_reverted_strokes() {
 #[test]
 fn photo_body_loss_is_real_not_replayable() {
     let root = temp_dir("photo");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let (mut workspace, pack) = sample_pack(&root, "doc_photo");
     let atoms = atoms_of(&pack);
     let photo_atom = atoms
@@ -771,7 +764,7 @@ fn photo_body_loss_is_real_not_replayable() {
 #[test]
 fn photo_body_loss_surfaces_as_unreplayable_on_import() {
     let root = temp_dir("photoloss");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let (_workspace, pack) = sample_pack(&root, "doc_pl");
     let bytes = std::fs::read(&pack).expect("读回");
     let mut entries = read_tar(&bytes).expect("读回");
@@ -783,7 +776,7 @@ fn photo_body_loss_surfaces_as_unreplayable_on_import() {
     entries.retain(|entry| entry.path != dropped);
     let doctored = write_tar(&entries);
     let fresh_root = temp_dir("photoloss_fresh");
-    let _cleanup_fresh = Cleanup(fresh_root.clone());
+    let _cleanup_fresh = common::DirCleanup(fresh_root.clone());
     let mut fresh = workspace(&fresh_root, "doc_holder", 64, 64);
     let imported = fresh
         .import_project(&doctored, Some("doc_pl_re"))
@@ -806,7 +799,7 @@ fn photo_body_loss_surfaces_as_unreplayable_on_import() {
 #[test]
 fn stripped_origin_on_old_log_still_derives_drawn() {
     let root = temp_dir("oldlog");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, "doc_old", 200, 160);
     assert_eq!(
         call(
@@ -873,7 +866,7 @@ fn stripped_origin_on_old_log_still_derives_drawn() {
 #[test]
 fn stroke_log_default_page_is_50_and_total_counts_all() {
     let root = temp_dir("slog");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, "doc_slog", 400, 300);
     assert_eq!(
         call(
@@ -915,7 +908,7 @@ fn stroke_log_default_page_is_50_and_total_counts_all() {
 #[test]
 fn verify_package_rejects_a_non_package() {
     let root = temp_dir("badpack");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, "doc_bad", 64, 64);
     let garbage = root.join("garbage.yanshi");
     std::fs::write(&garbage, b"not a tar at all").expect("写垃圾");

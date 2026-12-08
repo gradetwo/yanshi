@@ -6,13 +6,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn workspace_with_doc(doc_id: &str, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =
@@ -287,7 +280,7 @@ fn e2e_real_encode_matches_probe_and_stage_renders() {
 
     draw_phase(&mut workspace, 10.0, 80);
     let dir = std::env::temp_dir().join(format!("yanshi_timelapse_e2e_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(dir.clone());
+    let _cleanup_1 = common::DirCleanup(dir.clone());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let stage_png = dir.join("stage.png");
@@ -417,7 +410,7 @@ fn e2e_thousand_atom_document_timing() {
     );
 
     let dir = std::env::temp_dir().join(format!("yanshi_timelapse_perf_{}", std::process::id()));
-    let _cleanup_2 = Cleanup(dir.clone());
+    let _cleanup_2 = common::DirCleanup(dir.clone());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let video = dir.join("process.mp4");

@@ -6,13 +6,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_toned_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -93,7 +86,7 @@ fn mean_and_stddev(rgba: &[u8]) -> ([f64; 3], [f64; 3]) {
 #[test]
 fn ground_goes_to_the_bottom_and_covers_the_canvas_with_texture() {
     let root = temp_dir("bottom");
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, 160, 100);
     assert_eq!(
         call(&mut workspace, "create_layer", json!({ "layer_id": "art" }))["ok"],
@@ -160,7 +153,7 @@ fn ground_goes_to_the_bottom_and_covers_the_canvas_with_texture() {
 #[test]
 fn second_call_regenerates_without_darkening() {
     let root = temp_dir("idem");
-    let _cleanup_2 = Cleanup(root.clone());
+    let _cleanup_2 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, 160, 100);
     let first = call(
         &mut workspace,
@@ -216,7 +209,7 @@ fn second_call_regenerates_without_darkening() {
 #[test]
 fn artwork_above_the_ground_is_untouched() {
     let root = temp_dir("artwork");
-    let _cleanup_3 = Cleanup(root.clone());
+    let _cleanup_3 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, 160, 100);
     assert_eq!(
         call(&mut workspace, "create_layer", json!({ "layer_id": "art" }))["ok"],
@@ -274,7 +267,7 @@ fn artwork_above_the_ground_is_untouched() {
 #[test]
 fn missing_or_invalid_color_is_a_loud_error() {
     let root = temp_dir("badcolor");
-    let _cleanup_4 = Cleanup(root.clone());
+    let _cleanup_4 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root, 160, 100);
     let bad_calls = [
         json!({}),

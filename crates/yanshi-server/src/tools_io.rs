@@ -263,9 +263,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let region = match args.get("region") {
         Some(value) if !value.is_null() => parse_bbox(value)?,
         _ => {
-            let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-                crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-            })?;
+            let document = crate::tools::open_doc(ctx)?;
             let state = document.state();
             yanshi_core::Bbox::new(0.0, 0.0, state.width as f64, state.height as f64)
         }
@@ -291,9 +289,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let render_warnings = ctx.workspace.last_render_warnings(&ctx.doc_id);
     let missing_blobs = ctx.workspace.last_missing_blobs(&ctx.doc_id);
     if !missing_blobs.is_empty() {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = crate::tools::open_doc(ctx)?;
         let mut classes: std::collections::BTreeMap<
             String,
             std::collections::BTreeSet<crate::verify::RefClass>,
@@ -1015,9 +1011,7 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         .get("validate")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = crate::tools::open_doc(ctx)?;
     let state = document.state().clone();
     let (canvas_w, canvas_h) = (state.width, state.height);
     if canvas_w == 0 || canvas_h == 0 {

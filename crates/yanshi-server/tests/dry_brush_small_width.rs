@@ -1,15 +1,9 @@
 //! **`dry_brush` 在小笔宽下必须真的飞白**（报告 1.md #12；映射层绝对像素下限）。
+mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 /// **跑完即删临时目录**（与 `ink_pixels`／`brush_receipt_export_caliber` 同款）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 const BG: (u8, u8, u8) = (215, 198, 168);
 const CANVAS_W: u32 = 128;
 const CANVAS_H: u32 = 64;
@@ -21,9 +15,9 @@ struct Measure {
     ink_mass: f64,
 }
 
-fn setup(tag: &str) -> (Workspace, Cleanup) {
+fn setup(tag: &str) -> (Workspace, common::DirCleanup) {
     let root = std::env::temp_dir().join(format!("yanshi_drybrush_{tag}_{}", std::process::id()));
-    let cleanup = Cleanup(root.clone());
+    let cleanup = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

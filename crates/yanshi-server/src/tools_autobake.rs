@@ -523,9 +523,7 @@ pub(crate) fn bake_fold_note_for_revert(
 /// get_bake_status 工具（只读，Core）：查自动 bake 的开关、水位与每层状态。
 pub(super) fn read_get_bake_status(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_filter = optional_str(args, "layer_id");
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = crate::tools::open_doc(ctx)?;
     let counts = unbaked_counts(document);
     let horizon = compute_bake_horizon(
         document.log().atoms(),

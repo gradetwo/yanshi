@@ -5,13 +5,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（要画**真笔刷** ✓）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -66,7 +59,7 @@ fn blend(
 #[test]
 fn gradient_blend_accepts_array_object_and_hex_colors() {
     let root = std::env::temp_dir().join(format!("yanshi_gb_color_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace = workspace(&root, "doc_gb");
@@ -123,7 +116,7 @@ fn gradient_blend_accepts_array_object_and_hex_colors() {
 #[test]
 fn gradient_blend_keeps_hex_alpha_in_sub_strokes() {
     let root = std::env::temp_dir().join(format!("yanshi_gb_alpha_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace = workspace(&root, "doc_gb_a");

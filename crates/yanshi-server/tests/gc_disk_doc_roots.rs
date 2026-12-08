@@ -1,17 +1,11 @@
 //! **run_gc 根集必须覆盖磁盘上未加载的文档**（GC 隔离包诚实记录的同类缺口）。
 
+mod common;
 use serde_json::json;
 use yanshi_core::{now_ms, Atom, AtomKind, BlobHash};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **跑完即删临时目录**（`/tmp` 是小 tmpfs，夹具留着会写满）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_root(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_gcroot_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -84,7 +78,7 @@ fn setup_disk_doc(root: &std::path::Path, doc_id: &str) -> String {
 #[test]
 fn disk_doc_blob_survives_gc_from_unloading_workspace() {
     let root = temp_root("diskdoc");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let hash = setup_disk_doc(&root, "doc_disk");
     let parsed: BlobHash = hash.parse().expect("哈希应能解析");
     let mut workspace_b = Workspace::with_file_store(root.clone(), DocumentSettings::default())
@@ -109,7 +103,7 @@ fn disk_doc_blob_survives_gc_from_unloading_workspace() {
 #[test]
 fn opened_disk_doc_blob_survives_gc() {
     let root = temp_root("opened");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let hash = setup_disk_doc(&root, "doc_opened");
     let parsed: BlobHash = hash.parse().expect("哈希应能解析");
     let mut workspace_b = Workspace::with_file_store(root.clone(), DocumentSettings::default())
@@ -133,7 +127,7 @@ fn opened_disk_doc_blob_survives_gc() {
 #[test]
 fn true_orphan_still_collected() {
     let root = temp_root("orphan");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let hash = setup_disk_doc(&root, "doc_orphan");
     let parsed: BlobHash = hash.parse().expect("哈希应能解析");
     let workspace_b = Workspace::with_file_store(root.clone(), DocumentSettings::default())

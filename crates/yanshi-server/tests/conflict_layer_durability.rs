@@ -1,5 +1,6 @@
 //! **冲突图层的持久性** ✓（第 1440 轮审计）：`ensure_conflict_layer` 往内存日志里
 
+mod common;
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind};
 use yanshi_server::{persist::FileStore, DocumentSettings, NewDocument, Workspace};
@@ -36,13 +37,7 @@ fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> 
 #[test]
 fn the_conflict_layer_survives_a_reopen_from_disk() {
     let root = temp_root("reopen");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let conflict_layer_id;
     {
         let mut workspace = Workspace::with_file_store(root.clone(), DocumentSettings::default())
@@ -106,13 +101,7 @@ fn the_conflict_layer_survives_a_reopen_from_disk() {
 #[test]
 fn reopening_then_committing_appends_only_the_new_atom() {
     let root = temp_root("append_only");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup_2 = Cleanup(root.clone());
+    let _cleanup_2 = common::DirCleanup(root.clone());
     {
         let mut workspace = Workspace::with_file_store(root.clone(), DocumentSettings::default())
             .expect("落盘工作区应能建");

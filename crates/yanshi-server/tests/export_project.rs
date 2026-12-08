@@ -6,13 +6,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// 造一个**干净的**临时目录 ✓ —— **它会先把同名目录删掉** ✗ ⇒ 一个测试里**只能调一次** ✓。
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_pack_{}_{}", name, std::process::id()));
@@ -24,7 +17,7 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 #[test]
 fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
     let root = temp_dir("export");
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let mut workspace = Workspace::with_file_store(root.clone(), DocumentSettings::default())
         .expect("落盘工作区应当能建");
     workspace
@@ -147,7 +140,7 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
 #[test]
 fn exporting_from_a_memory_workspace_succeeds_with_a_complete_package() {
     let dir = temp_dir("mem_export");
-    let _cleanup = Cleanup(dir.clone());
+    let _cleanup = common::DirCleanup(dir.clone());
     std::fs::create_dir_all(&dir).unwrap();
     let pack = dir.join("mem.yanshi");
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

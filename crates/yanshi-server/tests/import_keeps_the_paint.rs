@@ -1,4 +1,5 @@
 //! **导入之后的画**必须还是有内容的（第 825 轮；追 798 轮"往返后导出字节相同"的谜）
+mod common;
 use serde_json::json;
 use yanshi_render::png::decode_png;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
@@ -6,14 +7,7 @@ use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolReg
 #[test]
 fn an_imported_package_still_has_the_paint_in_it() {
     let root = std::env::temp_dir().join(format!("yanshi_import_paint_{}", std::process::id()));
-    /// **跑完即删** ✓（`/tmp` 是 1.9 GB tmpfs ✓）
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

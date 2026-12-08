@@ -7,13 +7,6 @@ use yanshi_server::tools::ALL_TOOLS;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 跑完即删临时目录。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// 落盘工作区 + 内置资产目录指向仓库里的 `assets/`（要画真笔刷）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -49,7 +42,7 @@ fn spec_summary(name: &str) -> &'static str {
 #[test]
 fn batch_top_level_layer_id_gets_placement_hint() {
     let root = std::env::temp_dir().join(format!("yanshi_b5_{}", std::process::id()));
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut ws = workspace(&root, "doc_b5");
     let response = call(
         &mut ws,
@@ -72,7 +65,7 @@ fn batch_top_level_layer_id_gets_placement_hint() {
 #[test]
 fn batch_top_level_other_subtool_param_gets_hint_but_typo_does_not() {
     let root = std::env::temp_dir().join(format!("yanshi_b5b_{}", std::process::id()));
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut ws = workspace(&root, "doc_b5b");
     let sized = call(
         &mut ws,
@@ -103,7 +96,7 @@ fn batch_top_level_other_subtool_param_gets_hint_but_typo_does_not() {
 #[test]
 fn export_receipt_separates_designed_unpackaged_derived() {
     let root = std::env::temp_dir().join(format!("yanshi_b78_{}", std::process::id()));
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut ws = workspace(&root, "doc_b78");
     assert_eq!(
         call(&mut ws, "doc_b78", "create_layer", json!({"layer_id": "L"}))["ok"],
@@ -158,7 +151,7 @@ fn export_receipt_separates_designed_unpackaged_derived() {
 #[test]
 fn list_brushes_marks_smudge_brushes() {
     let root = std::env::temp_dir().join(format!("yanshi_b10_{}", std::process::id()));
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut ws = workspace(&root, "doc_b10");
     let listed = call(
         &mut ws,
@@ -198,7 +191,7 @@ fn list_brushes_marks_smudge_brushes() {
 #[test]
 fn gradient_blend_defaults_to_64_steps_and_clamp_holds() {
     let root = std::env::temp_dir().join(format!("yanshi_b11_{}", std::process::id()));
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut ws = workspace(&root, "doc_b11");
     assert_eq!(
         call(&mut ws, "doc_b11", "create_layer", json!({"layer_id": "L"}))["ok"],
@@ -259,7 +252,7 @@ fn gradient_blend_defaults_to_64_steps_and_clamp_holds() {
 #[test]
 fn list_effects_lists_impasto_alias_without_touching_filter_names() {
     let root = std::env::temp_dir().join(format!("yanshi_b13_{}", std::process::id()));
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut ws = workspace(&root, "doc_b13");
     let listed = call(&mut ws, "doc_b13", "list_effects", json!({}));
     assert_eq!(listed["ok"], json!(true), "{listed}");

@@ -6,13 +6,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_texbg_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -60,7 +53,7 @@ fn layer_order(workspace: &mut Workspace) -> Vec<String> {
 #[test]
 fn the_background_layer_goes_to_the_bottom() {
     let root = temp_dir("bottom");
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     assert_eq!(
         call(&mut workspace, "create_layer", json!({ "layer_id": "art" }))["ok"],
@@ -99,7 +92,7 @@ fn the_background_layer_goes_to_the_bottom() {
 #[test]
 fn giving_a_layer_does_not_create_or_reorder_anything() {
     let root = temp_dir("given");
-    let _cleanup_2 = Cleanup(root.clone());
+    let _cleanup_2 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     assert_eq!(
         call(
@@ -125,7 +118,7 @@ fn giving_a_layer_does_not_create_or_reorder_anything() {
 fn all_three_modes_cover_the_whole_canvas() {
     for mode in ["tile", "stretch", "cover"] {
         let root = temp_dir(&format!("modes_{mode}"));
-        let _cleanup_3 = Cleanup(root.clone());
+        let _cleanup_3 = common::DirCleanup(root.clone());
         let mut workspace = workspace(&root);
         let made = call(
             &mut workspace,
@@ -147,7 +140,7 @@ fn all_three_modes_cover_the_whole_canvas() {
 #[test]
 fn bad_arguments_report_the_available_choices() {
     let root = temp_dir("bad");
-    let _cleanup_4 = Cleanup(root.clone());
+    let _cleanup_4 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let bad_mode = call(
         &mut workspace,
@@ -186,7 +179,7 @@ fn bad_arguments_report_the_available_choices() {
 #[test]
 fn the_warning_about_a_non_empty_layer_actually_fires() {
     let root = temp_dir("warn");
-    let _cleanup_5 = Cleanup(root.clone());
+    let _cleanup_5 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     assert_eq!(
         call(
@@ -238,7 +231,7 @@ fn the_warning_about_a_non_empty_layer_actually_fires() {
 #[test]
 fn a_region_makes_a_patch_that_does_not_get_pushed_to_the_bottom() {
     let root = temp_dir("patch");
-    let _cleanup_6 = Cleanup(root.clone());
+    let _cleanup_6 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     assert_eq!(
         call(&mut workspace, "create_layer", json!({ "layer_id": "art" }))["ok"],
@@ -282,7 +275,7 @@ fn a_region_makes_a_patch_that_does_not_get_pushed_to_the_bottom() {
 #[test]
 fn a_region_larger_than_the_canvas_is_clipped() {
     let root = temp_dir("clip");
-    let _cleanup_7 = Cleanup(root.clone());
+    let _cleanup_7 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let made = call(
         &mut workspace,
@@ -302,7 +295,7 @@ fn a_region_larger_than_the_canvas_is_clipped() {
 #[test]
 fn without_a_region_it_is_still_a_background() {
     let root = temp_dir("still_bg");
-    let _cleanup_8 = Cleanup(root.clone());
+    let _cleanup_8 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let made = call(
         &mut workspace,

@@ -10,13 +10,6 @@ use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng, SyntheticExif};
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_dir(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_raw2_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -124,7 +117,7 @@ fn layer_object_ids(workspace: &Workspace) -> Vec<String> {
 #[test]
 fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
     let root = temp_dir("e2e");
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let bytes = fixture_bytes();
     std::fs::write(root.join("shot.dng"), &bytes).unwrap();
     let mut workspace = file_workspace(&root);

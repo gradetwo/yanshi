@@ -5,9 +5,7 @@ use super::*;
 /// **P2-6（期 2 块 4）**：`smart_*` 前置图层校验 —— fail-fast。
 fn require_smart_layer_alive(ctx: &mut ToolContext<'_>, layer_id: &str) -> Result<()> {
     let (alive, existing) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = crate::tools::open_doc(ctx)?;
         let state = document.state();
         (
             state.layer_alive(layer_id),

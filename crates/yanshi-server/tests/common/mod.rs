@@ -23,3 +23,11 @@ pub fn call_owner(workspace: &mut Workspace, doc: &str, tool: &str, args: Value)
     let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test").with_owner(true);
     registry().call(&mut ctx, tool, &args)
 }
+
+/// RAII guard that removes a temporary directory on drop.
+pub struct DirCleanup(pub std::path::PathBuf);
+impl Drop for DirCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

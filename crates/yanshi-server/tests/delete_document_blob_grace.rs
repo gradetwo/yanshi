@@ -1,18 +1,12 @@
 //! **删文档不得误删别的服务刚写入的 blob**（GC 隔离分期；双服务同 root）。
 
+mod common;
 use serde_json::json;
 use std::time::{Duration, SystemTime};
 use yanshi_core::{Atom, AtomKind, BlobHash};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **跑完即删临时目录** ✓（`/tmp` 是小 tmpfs，夹具留着会写满）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_root(name: &str) -> std::path::PathBuf {
     let path =
         std::env::temp_dir().join(format!("yanshi_delgrace_{}_{}", name, std::process::id()));
@@ -94,7 +88,7 @@ fn backdate(path: &std::path::Path, secs: u64) {
 #[test]
 fn fresh_blob_survives_delete_document() {
     let root = temp_root("fresh");
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let (mut workspace, hash) = setup_doc_with_blob(&root, "doc_fresh");
     let parsed: BlobHash = hash.parse().expect("哈希应能解析");
     assert!(workspace.store().exists(&parsed), "删前 blob 应在盘上");
@@ -121,7 +115,7 @@ fn fresh_blob_survives_delete_document() {
 #[test]
 fn old_blob_is_still_deleted() {
     let root = temp_root("old");
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let (mut workspace, hash) = setup_doc_with_blob(&root, "doc_old");
     let parsed: BlobHash = hash.parse().expect("哈希应能解析");
     backdate(&blob_file_path(&root, &hash), 3600);

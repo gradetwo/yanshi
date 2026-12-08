@@ -283,9 +283,7 @@ pub(crate) fn render_and_commit_bake(
         return Err(crate::tools::err_detail!(PreconditionFailed, "bake_layer Blob 哈希校验失败：日志未改动"));
     }
     let (superseded_atom_count, superseded_min_seq) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = crate::tools::open_doc(ctx)?;
         let suppressed = yanshi_core::fold::compute_suppressed(document.log().atoms());
         let mut count = 0usize;
         let mut min_seq = u64::MAX;
@@ -360,9 +358,7 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         return Err(crate::tools::err_detail!(InvalidArgument, "reject_on_lossy 已废弃：请用 allow_rasterize_editable / allow_clip_off_canvas（默认均为 false）"));
     }
     let (canvas_w, canvas_h, layer_name, layer_mask, objects) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = crate::tools::open_doc(ctx)?;
         let state = document.state();
         let layer = state.layers.get(&layer_id).ok_or_else(|| {
             crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
@@ -566,9 +562,7 @@ pub(crate) fn guard_mask_link_not_flatten_baked(
     layer_id: &str,
 ) -> Result<()> {
     let atoms = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = crate::tools::open_doc(ctx)?;
         document.log().atoms().to_vec()
     };
     if let Some(latest) = latest_effective_bake_for_layer(&atoms, layer_id) {
@@ -597,9 +591,7 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         objects: Vec<yanshi_core::Object>,
     }
     let (canvas_w, canvas_h, document_up_to_seq, snaps, parents) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = crate::tools::open_doc(ctx)?;
         let state = document.state();
         let mut snaps: Vec<LayerSnap> = Vec::new();
         let mut parents: std::collections::BTreeMap<String, (bool, Option<String>, bool)> =
@@ -817,9 +809,7 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             return Err(crate::tools::err_detail!(PreconditionFailed, "bake_document Blob 哈希校验失败：日志未改动"));
         }
         let (superseded_atom_count, superseded_min_seq) = {
-            let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-                crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-            })?;
+            let document = crate::tools::open_doc(ctx)?;
             let suppressed = yanshi_core::fold::compute_suppressed(document.log().atoms());
             let mut count = 0usize;
             let mut min_seq = u64::MAX;
@@ -1050,9 +1040,7 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
     let started = std::time::Instant::now();
     let store = ctx.workspace.store();
     let (atoms, candidates): (Vec<Atom>, Vec<BakedBlobCandidate>) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = crate::tools::open_doc(ctx)?;
         let atoms = document.log().atoms().to_vec();
         let mut candidates = all_valid_baked_blobs(&atoms);
         if let Some(layer_id) = &layer_filter {
@@ -1162,9 +1150,7 @@ pub(crate) fn guard_revert_missing_historical_blob(
     target_atom_id: &str,
 ) -> Result<()> {
     let (atoms, head_seq) = {
-        let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = crate::tools::open_doc(ctx)?;
         (document.log().atoms().to_vec(), document.head_seq())
     };
     let mut virtual_revert = Atom::new(

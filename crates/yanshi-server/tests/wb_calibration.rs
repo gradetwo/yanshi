@@ -17,13 +17,6 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     path
 }
 
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// 标定图：金参考（有金 WB + 基线锚点表钉住）或回测触点（只打印）。
 struct CalImage {
     name: &'static str,
@@ -134,7 +127,7 @@ fn run_one(dir: &std::path::Path, image: &CalImage) {
     );
 
     let dir = temp_dir(image.name);
-    let _cleanup = Cleanup(dir.clone());
+    let _cleanup = common::DirCleanup(dir.clone());
     let doc = format!("doc_cal_{}", image.name);
     let mut workspace = Workspace::with_file_store(dir.clone(), DocumentSettings::default())
         .expect("落盘工作区应当能建");

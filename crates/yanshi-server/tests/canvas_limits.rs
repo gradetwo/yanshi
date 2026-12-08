@@ -1,4 +1,5 @@
 //! **超过画布上限必须在建文档时就被拒**（第 772 轮）
+mod common;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn workspace(root: &std::path::Path) -> Workspace {
@@ -15,13 +16,7 @@ fn root() -> std::path::PathBuf {
 #[test]
 fn oversized_canvases_are_refused_instead_of_exhausting_memory() {
     let root = root();
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup_root = Cleanup(root.clone());
+    let _cleanup_root = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
 
     let too_wide = workspace.create_document(

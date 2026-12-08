@@ -1,17 +1,11 @@
 //! 05 复审 NEW-C1：**未认证的鉴权请求不许触发全量日志读取与折叠**。
 
+mod common;
 use std::path::PathBuf;
 use yanshi_server::token::TransportKind;
 use yanshi_server::{CapabilityToken, DocumentSettings, NewDocument, Workspace};
 
 /// **跑完即删临时目录**（`/tmp` 是小 tmpfs，夹具留着会写满）。
-struct Cleanup(PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_root(tag: &str) -> PathBuf {
     let mut root = std::env::temp_dir();
     root.push(format!("yanshi-auth-probe-{tag}-{}", std::process::id()));
@@ -26,7 +20,7 @@ fn load_atoms_calls(workspace: &Workspace) -> usize {
 #[test]
 fn authorize_rejects_without_touching_the_atom_log() {
     let root = temp_root("doc");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let doc_id = "auth_probe_doc";
     let token = {
         let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
@@ -86,7 +80,7 @@ fn authorize_rejects_without_touching_the_atom_log() {
 #[test]
 fn local_transport_behavior_unchanged() {
     let root = temp_root("local");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let doc_id = "auth_probe_local";
     {
         let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();

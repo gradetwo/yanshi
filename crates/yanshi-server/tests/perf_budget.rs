@@ -1,5 +1,6 @@
 //! 服务端性能预算验收（设计文档 Phase 1 出口条件 / 14.10），由 CI 的 `--ignored` 长跑作业执行。
 
+mod common;
 use serde_json::json;
 use std::time::{Duration, Instant};
 use yanshi_core::{Atom, AtomKind, Bbox};
@@ -87,13 +88,7 @@ fn seed_workspace(root: &std::path::Path, strokes: usize) {
 fn perf_view_open_under_100ms() {
     for atoms in [120usize, 600] {
         let root = temp_root(&format!("open{atoms}"));
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup_1 = Cleanup(root.clone());
+        let _cleanup_1 = common::DirCleanup(root.clone());
         seed_workspace(&root, atoms);
         let settings = DocumentSettings::default();
 
@@ -178,13 +173,7 @@ fn perf_view_open_under_100ms() {
 #[ignore = "性能预算验收：CI 用 --ignored 执行（6.2 打开即图片 / 14.5）"]
 fn perf_open_without_render_cache_does_not_replay() {
     let root = temp_root("nocache");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup_2 = Cleanup(root.clone());
+    let _cleanup_2 = common::DirCleanup(root.clone());
     let settings = DocumentSettings::default();
     {
         let mut workspace = Workspace::with_file_store(&root, settings.clone()).unwrap();

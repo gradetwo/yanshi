@@ -238,13 +238,7 @@ fn auto_backtest_three_touchstones() {
             );
 
             let dir = temp_dir(photo.name);
-            struct Cleanup(std::path::PathBuf);
-            impl Drop for Cleanup {
-                fn drop(&mut self) {
-                    let _ = std::fs::remove_dir_all(&self.0);
-                }
-            }
-            let _cleanup = Cleanup(dir.clone());
+            let _cleanup = common::DirCleanup(dir.clone());
             let doc = format!("doc_backtest_{}", photo.name);
             let mut workspace =
                 Workspace::with_file_store(dir.clone(), DocumentSettings::default())

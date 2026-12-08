@@ -5,13 +5,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_la", "human:1", "session:test")
         .with_owner(true)
@@ -81,7 +74,7 @@ fn list_atoms_only_reports_truncation_when_something_is_left() {
 #[test]
 fn list_atoms_reports_the_total_number_of_matches() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_total_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace =
@@ -141,7 +134,7 @@ fn list_atoms_reports_the_total_number_of_matches() {
 #[test]
 fn list_atoms_reports_hidden_non_stroke() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_hidden_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace = brush_workspace(&root, "doc_hid", 64, 64);
@@ -223,7 +216,7 @@ fn brush_call(
 #[test]
 fn list_atoms_total_counts_only_filtered_atoms() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_p24_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace = brush_workspace(&root, "doc_p24", 64, 64);
@@ -304,7 +297,7 @@ fn list_atoms_total_counts_only_filtered_atoms() {
 #[test]
 fn list_atoms_limit_5000_returns_600_strokes() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_d3_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace = brush_workspace(&root, "doc_d3", 400, 400);

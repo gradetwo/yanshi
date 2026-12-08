@@ -508,9 +508,7 @@ pub(super) fn read_get_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let limit = optional_count(args, "limit")?.unwrap_or(200).min(2000) as usize;
     let kind_filter = optional_str(args, "kind");
     let actor_filter = optional_str(args, "actor");
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = crate::tools::open_doc(ctx)?;
     let log = document.log();
     let log_len = log.atoms().len();
     let newest_first = matches!(
@@ -650,9 +648,7 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     }
     let cols = cols_f as usize;
     let rows = rows_f as usize;
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = crate::tools::open_doc(ctx)?;
     let mut last_action: BTreeMap<String, (u64, bool)> = BTreeMap::new();
     for atom in document.log().iter() {
         if atom.kind != AtomKind::Revert && atom.kind != AtomKind::Reapply {

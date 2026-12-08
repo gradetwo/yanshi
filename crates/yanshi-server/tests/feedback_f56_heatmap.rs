@@ -285,13 +285,6 @@ fn analyze_region_receipt_is_untouched() {
 }
 
 /// **跑完即删临时目录**（第 817 轮；`/tmp` 是 1.9 GB tmpfs，夹具留着会写满）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn brush_workspace(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -318,7 +311,7 @@ fn brush_call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) ->
 fn brush_strokes_report_exact_receipt_ink_per_cell() {
     let root = std::env::temp_dir().join(format!("yanshi_f56_brush_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = brush_workspace(&root);
     let created = brush_call(&mut workspace, "create_layer", json!({"layer_id": "L"}));
     assert_eq!(created["ok"], json!(true), "{created}");

@@ -7,13 +7,6 @@ use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn import_image_params_match_the_baseline_exactly() {
     let registry = registry();
@@ -37,7 +30,7 @@ fn import_image_params_match_the_baseline_exactly() {
 #[test]
 fn raw_bytes_are_not_recognised_and_rawsrc_is_reported_undecodable() {
     let root = std::env::temp_dir().join(format!("yanshi_raw2_off_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let raw_bytes: Vec<u8> = b"II\x2a\x00".iter().copied().chain(0..64u8).collect();

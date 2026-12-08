@@ -6,13 +6,6 @@ use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
 /// **跑完即删** ✓（put_blob 要持久化存储 ⇒ 内存工作区写不了 blob，必须用文件工作区）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn workspace(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -38,10 +31,10 @@ fn detail_of(body: &Value) -> String {
 const PNG_1X1_B64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-fn setup_doc(name: &str) -> (Cleanup, Workspace) {
+fn setup_doc(name: &str) -> (common::DirCleanup, Workspace) {
     let root =
         std::env::temp_dir().join(format!("yanshi_import_val_{name}_{}", std::process::id()));
-    let cleanup = Cleanup(root.clone());
+    let cleanup = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace = workspace(&root);

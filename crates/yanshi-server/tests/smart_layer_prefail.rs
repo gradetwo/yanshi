@@ -23,14 +23,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
         .with_wait_for_render(true, 4_000)
 }
 
-struct Cleanup(std::path::PathBuf);
-
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "yanshi_smart_prefail_{name}_{}",
@@ -192,7 +184,7 @@ fn smart_select_rejects_missing_layer_before_flooding() {
 #[test]
 fn smart_fill_inner_strokes_skip_render_by_default() {
     let root = temp_dir("wiring");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace_with_assets(&root);
     let args = json!({
         "layer_id": "layer_default",

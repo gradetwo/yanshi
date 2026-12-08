@@ -1,22 +1,16 @@
 //! **`brush_stroke` 回执 `max_channel_delta` 必须与导出光栅同一口径**
 
+mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 /// **跑完即删临时目录**（与 `ink_pixels` 同款；导出 PNG 落临时路径）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn workspace(tag: &str) -> (Workspace, Cleanup) {
+fn workspace(tag: &str) -> (Workspace, common::DirCleanup) {
     let root = std::env::temp_dir().join(format!(
         "yanshi_receipt_caliber_{tag}_{}",
         std::process::id()
     ));
-    let cleanup = Cleanup(root.clone());
+    let cleanup = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

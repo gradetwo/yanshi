@@ -7,9 +7,7 @@ pub(super) fn layer_type_of(
     ctx: &ToolContext<'_>,
     layer_id: &str,
 ) -> Result<yanshi_core::LayerType> {
-    let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-        crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-    })?;
+    let document = crate::tools::open_doc(ctx)?;
     let layer = document.state().layers.get(layer_id).ok_or_else(|| {
         crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
     })?;

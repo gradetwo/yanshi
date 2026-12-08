@@ -6,13 +6,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是 1.9 GB tmpfs ✓，夹具留着会写满 ✓）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// 干净的临时目录 ✓（**会先删同名目录** ✗ ⇒ 一个测试里只调一次 ✓）。
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_tex_{}_{}", name, std::process::id()));
@@ -59,7 +52,7 @@ fn call(workspace: &mut Workspace, args: serde_json::Value) -> serde_json::Value
 #[test]
 fn an_empty_cache_is_an_empty_list_with_a_hint_not_an_error() {
     let root = temp_dir("empty");
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let got = call(&mut workspace, json!({}));
     assert_eq!(got["ok"], json!(true), "空缓存不该报错：{got}");
@@ -75,7 +68,7 @@ fn an_empty_cache_is_an_empty_list_with_a_hint_not_an_error() {
 #[test]
 fn the_list_reports_name_size_and_usability() {
     let root = temp_dir("list");
-    let _cleanup_2 = Cleanup(root.clone());
+    let _cleanup_2 = common::DirCleanup(root.clone());
     let cache = root.join("textures");
     std::fs::create_dir_all(&cache).unwrap();
     std::fs::write(cache.join("paper.png"), png_header(8, 2, 0)).unwrap();
@@ -172,7 +165,7 @@ fn an_in_memory_workspace_lists_bundled_assets_but_says_importing_needs_a_root()
 #[test]
 fn a_directory_name_cannot_escape_the_workspace() {
     let root = temp_dir("escape");
-    let _cleanup_3 = Cleanup(root.clone());
+    let _cleanup_3 = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     for bad in ["../etc", "/etc", "a/../../b"] {
         let got = call(&mut workspace, json!({ "dir": bad }));
@@ -215,15 +208,8 @@ fn the_assets_directory_resolves_to_something_real_or_says_what_it_tried() {
 #[test]
 fn explicit_existing_assets_dir_without_subdirs_fails_loudly() {
     use yanshi_server::service::resolve_assets_dir;
-    /// **跑完即删** ✓
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
     let root = std::env::temp_dir().join(format!("yanshi_assets_empty_{}", std::process::id()));
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建空资产目录");
     let (resolved, note) = resolve_assets_dir(Some(root.clone()), true);
@@ -245,15 +231,8 @@ fn explicit_existing_assets_dir_without_subdirs_fails_loudly() {
 #[test]
 fn default_assets_dir_without_subdirs_falls_back_instead_of_failing_loudly() {
     use yanshi_server::service::resolve_assets_dir;
-    /// **跑完即删** ✓
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
     let root = std::env::temp_dir().join(format!("yanshi_assets_default_{}", std::process::id()));
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建空资产目录");
     let (resolved, note) = resolve_assets_dir(Some(root.clone()), false);

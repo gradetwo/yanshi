@@ -7,13 +7,6 @@ use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 /// **单文档渲染侧常驻上限（RSS 修复 paint-rss，2026-10-26 实测标定）**：
 const MAX_RETAINED_BYTES_PER_DOC: usize = 160 * 1024 * 1024;
 
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_rss_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -166,7 +159,7 @@ fn build_full_recipe_doc(
 #[test]
 fn full_recipe_doc_retained_is_bounded_and_estimated() {
     let root = temp_dir("retained");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let export_path = root.join("exports").join("rss-doc-0.png");
     std::fs::create_dir_all(export_path.parent().unwrap()).unwrap();
@@ -197,7 +190,7 @@ fn full_recipe_doc_retained_is_bounded_and_estimated() {
 #[test]
 fn close_then_rebuild_does_not_ratchet() {
     let root = temp_dir("rebuild");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let export_dir = root.join("exports");
     std::fs::create_dir_all(&export_dir).unwrap();

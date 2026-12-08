@@ -6,13 +6,6 @@ use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **跑完即删临时目录**（`brush_stroke.rs` 同款）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path =
         std::env::temp_dir().join(format!("yanshi_batch_wait_{name}_{}", std::process::id()));
@@ -89,7 +82,7 @@ fn applied_wait(results: &serde_json::Value) -> Vec<Option<bool>> {
 #[test]
 fn batch_wait_false_is_the_default_for_subcalls_without_their_own_value() {
     let root = temp_dir("default_false");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = brush_workspace(&root);
     let made = run_brush_batch(&mut workspace, json!({ "wait_for_render": false }));
     assert_eq!(made["ok"], json!(true), "{made}");
@@ -109,7 +102,7 @@ fn batch_wait_false_is_the_default_for_subcalls_without_their_own_value() {
 #[test]
 fn batch_wait_absent_keeps_single_defaults() {
     let root = temp_dir("absent");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = brush_workspace(&root);
     let made = run_brush_batch(&mut workspace, json!({}));
     assert_eq!(made["ok"], json!(true), "{made}");
@@ -128,7 +121,7 @@ fn batch_wait_absent_keeps_single_defaults() {
 #[test]
 fn explicit_subcall_wait_wins_for_that_call_only() {
     let root = temp_dir("explicit_wins");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = brush_workspace(&root);
     let args = json!({
         "calls": [
@@ -150,7 +143,7 @@ fn explicit_subcall_wait_wins_for_that_call_only() {
 #[test]
 fn batch_wait_wrong_type_is_rejected_as_a_type_error() {
     let root = temp_dir("wrong_type");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = brush_workspace(&root);
     let made = run_brush_batch(&mut workspace, json!({ "wait_for_render": "yes" }));
     assert_eq!(made["ok"], json!(false), "字符串批值应当被拒绝：{made}");
@@ -164,7 +157,7 @@ fn batch_wait_wrong_type_is_rejected_as_a_type_error() {
 #[test]
 fn preview_does_not_leak_to_the_next_subcall() {
     let root = temp_dir("preview_leak");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = brush_workspace(&root);
     let made = call(
         &mut workspace,

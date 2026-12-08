@@ -1,19 +1,13 @@
 //! **未知的选区形状必须当场报错，而不是"创建成功、之后没人认领"**（第 778 轮；外部报告）
+mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 /// **不可用的形状必须当场报错，而不是"创建成功、之后找不到"**（第 778 轮；外部建议的后半句）
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn an_unknown_selection_shape_is_refused_at_creation() {
     let root = std::env::temp_dir().join(format!("yanshi_rectsel_bad_{}", std::process::id()));
-    let _cleanup_1 = Cleanup(root.clone());
+    let _cleanup_1 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace =
@@ -42,7 +36,7 @@ fn an_unknown_selection_shape_is_refused_at_creation() {
 #[test]
 fn every_shape_the_renderer_supports_can_be_created() {
     let root = std::env::temp_dir().join(format!("yanshi_shapes_{}", std::process::id()));
-    let _cleanup_2 = Cleanup(root.clone());
+    let _cleanup_2 = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace =

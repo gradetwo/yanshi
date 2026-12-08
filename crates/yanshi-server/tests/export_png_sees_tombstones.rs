@@ -1,4 +1,5 @@
 //! **`export_png` 必须反映 tombstone**（第 823 轮；台账第四百七十九节的二分实验）
+mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
@@ -7,13 +8,7 @@ fn exporting_a_document_with_a_tombstone_differs_from_the_same_document_without_
     use yanshi_render::png::decode_png;
 
     let root = std::env::temp_dir().join(format!("yanshi_export_tomb_{}", std::process::id()));
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建根");
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

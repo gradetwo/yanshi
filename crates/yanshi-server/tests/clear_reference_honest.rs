@@ -1,18 +1,12 @@
 //! **`clear_reference` 的 `cleared` 必须说真话**（第 876 轮）
+mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 #[test]
 fn clearing_a_reference_that_was_never_set_says_so() {
     let root = std::env::temp_dir().join(format!("yanshi_clear_ref_{}", std::process::id()));
-    /// **跑完即删** ✓
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("根");
     let mut workspace =

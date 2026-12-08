@@ -6,18 +6,11 @@ use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **跑完即删临时目录** ✓（第 817 轮；`/tmp` 是小 tmpfs，夹具留着会写满）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_root(tag: &str) -> (std::path::PathBuf, Cleanup) {
+fn temp_root(tag: &str) -> (std::path::PathBuf, common::DirCleanup) {
     let path = std::env::temp_dir().join(format!("yanshi_f5imp_{}_{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).expect("建临时根");
-    let guard = Cleanup(path.clone());
+    let guard = common::DirCleanup(path.clone());
     (path, guard)
 }
 

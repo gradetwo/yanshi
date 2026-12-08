@@ -15,18 +15,11 @@ fn load_atoms_calls(workspace: &Workspace) -> usize {
 }
 
 /// **跑完即删临时目录**（`/tmp` 是小 tmpfs，夹具留着会写满）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn release_document_does_not_scan_unrelated_closed_documents() {
     let root = std::env::temp_dir().join(format!("yanshi-pe002-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
 
     {
         let mut ws = Workspace::with_file_store(root.clone(), DocumentSettings::default()).unwrap();

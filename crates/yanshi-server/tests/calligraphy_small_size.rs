@@ -5,14 +5,7 @@ use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-/// **跑完即删临时目录** ✓（照 `tests/brush_stroke.rs` 的 `temp_dir`/`Cleanup` 写法）。
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+/// **跑完即删临时目录** ✓（照 `tests/brush_stroke.rs` 的 `temp_dir`/`common::DirCleanup` 写法）。
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_callig_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
@@ -43,7 +36,7 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
 #[test]
 fn calligraphy_paints_at_sizes_1_to_8_on_short_and_long_paths() {
     let root = temp_dir("matrix");
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = common::DirCleanup(root.clone());
     let mut workspace = workspace(&root);
     let paths: [(&str, serde_json::Value); 2] = [
         (
