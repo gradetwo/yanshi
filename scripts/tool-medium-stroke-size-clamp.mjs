@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard, createReporter } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const [base] = process.argv.slice(2);
 if (!base) {
@@ -32,10 +32,7 @@ const draw = async (tag, size) => {
     color: [0.2, 0.2, 0.2], points: [[100, 400, 0.9], [700, 400, 0.9]] });
 };
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const probe = await draw("probe", OVER);
 if (!probe || probe.ok !== true) {
   console.error("  ⊘ 不可判：medium_stroke 失败（不是产品问题）");

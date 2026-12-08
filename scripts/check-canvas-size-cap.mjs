@@ -1,14 +1,12 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/check-canvas-size-cap.mjs <base>");
   process.exit(3);
 }
 const stamp = Date.now();
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const create = async (doc, width, height) => {
   const r = await fetch(`${base}/api/documents`, {
     method: "POST", headers: { "content-type": "application/json" },

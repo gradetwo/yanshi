@@ -83,3 +83,20 @@ export function installJudgeTimeout(ms = Number(process.env.YANSHI_JUDGE_TIMEOUT
   t.unref();
   return t;
 }
+
+export function createReporter() {
+  const fails = [];
+  const ok = (m) => console.log(`  ✓ ${m}`);
+  const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
+  return { fails, ok, bad };
+}
+
+export function createDetailReporter() {
+  const problems = [];
+  const ok = (label, detail) => console.log("✓ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
+  const bad = (label, detail) => {
+    problems.push(label);
+    console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
+  };
+  return { problems, ok, bad };
+}

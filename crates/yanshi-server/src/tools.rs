@@ -31,6 +31,9 @@ macro_rules! err_detail {
     };
 }
 pub(crate) use err_detail;
+macro_rules! bail_invalid {
+    ($($arg:tt)*) => { return Err(err_detail!(InvalidArgument, format!($($arg)*))); };
+}
 
 /// 工具分层（10.2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -5144,9 +5147,7 @@ fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<
         .and_then(Value::as_f64)
         .ok_or_else(|| invalid("path_guide.snap_radius 必填（吸附半径，像素）".to_owned()))?;
     if !radius.is_finite() || radius <= 0.0 {
-        return Err(invalid(format!(
-            "path_guide.snap_radius 必须 > 0，得到 {radius}"
-        )));
+        bail_invalid!("path_guide.snap_radius 必须 > 0，得到 {radius}");
     }
     let ref_id = guide.get("object_id").and_then(Value::as_str);
     let inline = guide.get("subpaths");
@@ -5165,14 +5166,10 @@ fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<
         (Some(object_id), None) => {
             let state = document_state(ctx)?;
             let Some(object) = state.objects.get(object_id) else {
-                return Err(invalid(format!(
-                    "path_guide.object_id 引用的对象不存在：{object_id}"
-                )));
+                bail_invalid!("path_guide.object_id 引用的对象不存在：{object_id}");
             };
             if object.deleted_by.is_some() {
-                return Err(invalid(format!(
-                    "path_guide.object_id 引用的对象已被删除：{object_id}"
-                )));
+                bail_invalid!("path_guide.object_id 引用的对象已被删除：{object_id}");
             }
             match yanshi_render::object::parse_object(object) {
                 yanshi_render::object::Primitive::Shape {
@@ -5181,9 +5178,7 @@ fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<
                     ..
                 } => subpaths,
                 _ => {
-                    return Err(invalid(format!(
-                        "path_guide.object_id 引用的对象 {object_id} 不是 path 形状"
-                    )));
+                    bail_invalid!("path_guide.object_id 引用的对象 {object_id} 不是 path 形状");
                 }
             }
         }
@@ -5244,9 +5239,7 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         None | Some("simulate_pressure") => StrokePressureProfile::Simulate,
         Some("constant") => StrokePressureProfile::Constant,
         Some(other) => {
-            return Err(invalid(format!(
-                "pressure_profile 只认 constant / simulate_pressure，得到 {other}"
-            )));
+            bail_invalid!("pressure_profile 只认 constant / simulate_pressure，得到 {other}");
         }
     };
     let pressure_max = args
@@ -5254,27 +5247,21 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .and_then(Value::as_f64)
         .unwrap_or(1.0);
     if !(0.0..=1.0).contains(&pressure_max) {
-        return Err(invalid(format!(
-            "pressure_max 必须在 0..1，得到 {pressure_max}"
-        )));
+        bail_invalid!("pressure_max 必须在 0..1，得到 {pressure_max}");
     }
     let ramp_ratio = args
         .get("ramp_ratio")
         .and_then(Value::as_f64)
         .unwrap_or(0.25);
     if !(0.0..=0.5).contains(&ramp_ratio) {
-        return Err(invalid(format!(
-            "ramp_ratio 必须在 0..0.5，得到 {ramp_ratio}"
-        )));
+        bail_invalid!("ramp_ratio 必须在 0..0.5，得到 {ramp_ratio}");
     }
     let virtual_speed = args
         .get("virtual_speed")
         .and_then(Value::as_f64)
         .unwrap_or(0.5);
     if !virtual_speed.is_finite() || virtual_speed <= 0.0 {
-        return Err(invalid(format!(
-            "virtual_speed 必须 > 0，得到 {virtual_speed}"
-        )));
+        bail_invalid!("virtual_speed 必须 > 0，得到 {virtual_speed}");
     }
     let subpaths: Vec<yanshi_render::path::Subpath> = if let Some(d) = &d_str {
         let subpaths_json =
@@ -5287,9 +5274,7 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     } else if let Some(object_id) = &ref_id {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id) else {
-            return Err(invalid(format!(
-                "找不到 path_object_id 引用的对象：{object_id}"
-            )));
+            bail_invalid!("找不到 path_object_id 引用的对象：{object_id}");
         };
         match yanshi_render::object::parse_object(object) {
             yanshi_render::object::Primitive::Shape {
@@ -5298,9 +5283,7 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 ..
             } => subpaths,
             _ => {
-                return Err(invalid(format!(
-                    "对象 {object_id} 不是 path 形状（需要 draw_shape 建的 kind=path 对象）"
-                )));
+                bail_invalid!("对象 {object_id} 不是 path 形状（需要 draw_shape 建的 kind=path 对象）");
             }
         }
     } else {
@@ -6191,10 +6174,7 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         ));
     };
     if ids.len() < 2 {
-        return Err(invalid(format!(
-            "object_ids 至少给 2 个形状，得到 {}",
-            ids.len()
-        )));
+        bail_invalid!("object_ids 至少给 2 个形状，得到 {}", ids.len());
     }
     let mut object_ids: Vec<String> = Vec::with_capacity(ids.len());
     for value in ids {
@@ -6205,18 +6185,14 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     }
     let mode = args.get("mode").and_then(Value::as_str).unwrap_or("union");
     if !matches!(mode, "union" | "subtract" | "intersect") {
-        return Err(invalid(format!(
-            "未知的 mode {mode}（可用：union / subtract / intersect）"
-        )));
+        bail_invalid!("未知的 mode {mode}（可用：union / subtract / intersect）");
     }
     let engine = args
         .get("engine")
         .and_then(Value::as_str)
         .unwrap_or("bitmap");
     if !matches!(engine, "bitmap" | "vector") {
-        return Err(invalid(format!(
-            "未知的 engine {engine}（可用：bitmap（缺省）/ vector）"
-        )));
+        bail_invalid!("未知的 engine {engine}（可用：bitmap（缺省）/ vector）");
     }
     let tolerance = args
         .get("tolerance")
@@ -6224,9 +6200,7 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         .unwrap_or(0.15);
     if engine == "vector" {
         if !tolerance.is_finite() || tolerance <= 0.0 || tolerance > 5.0 {
-            return Err(invalid(format!(
-                "tolerance 必须是 (0, 5] 的数（矢量展平容差，像素），得到 {tolerance}"
-            )));
+            bail_invalid!("tolerance 必须是 (0, 5] 的数（矢量展平容差，像素），得到 {tolerance}");
         }
         if args.get("simplify").is_some() {
             return Err(invalid(
@@ -6241,9 +6215,7 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     }
     let simplify = args.get("simplify").and_then(Value::as_f64).unwrap_or(0.5);
     if !simplify.is_finite() || simplify < 0.0 {
-        return Err(invalid(format!(
-            "simplify 必须是 ≥ 0 的数，得到 {simplify}"
-        )));
+        bail_invalid!("simplify 必须是 ≥ 0 的数，得到 {simplify}");
     }
     let mut prims: Vec<PrimParts> = Vec::new();
     let mut extent: Option<(f64, f64, f64, f64)> = None;
@@ -6273,9 +6245,7 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
                     ..
                 } => {
                     if !has_fill {
-                        return Err(invalid(format!(
-                            "对象 {id} 没有填充区域（纯描边形状布尔无从谈起；path 要先给填充色）"
-                        )));
+                        bail_invalid!("对象 {id} 没有填充区域（纯描边形状布尔无从谈起；path 要先给填充色）");
                     }
                     let shape_extent = match kind {
                         yanshi_render::object::ShapeKind::Path => {
@@ -6308,9 +6278,7 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
                     prims.push((kind, bbox, points, subpaths, fill_rule));
                 }
                 _ => {
-                    return Err(invalid(format!(
-                        "对象 {id} 不是形状（combine_shapes 只吃 draw_shape 的形状对象；解析多边形布尔见 path_boolean）"
-                    )));
+                    bail_invalid!("对象 {id} 不是形状（combine_shapes 只吃 draw_shape 的形状对象；解析多边形布尔见 path_boolean）");
                 }
             }
         }
@@ -6335,9 +6303,7 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let width = (x1 - x0).max(0) as usize;
     let height = (y1 - y0).max(0) as usize;
     if width * height > 16_777_216 {
-        return Err(invalid(format!(
-            "形状外延 {width}×{height} 超过位图布尔的场上限（2^24 像素）——请改用 path_boolean（解析法）或先缩小形状"
-        )));
+        bail_invalid!("形状外延 {width}×{height} 超过位图布尔的场上限（2^24 像素）——请改用 path_boolean（解析法）或先缩小形状");
     }
     let field_bbox =
         yanshi_core::Bbox::new(x0 as f64, y0 as f64, (x1 - x0) as f64, (y1 - y0) as f64);
@@ -15032,9 +14998,7 @@ fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
             };
             let d = v.get("d").and_then(Value::as_str);
             if d.is_some() && v.get("subpaths").is_some() {
-                return Err(invalid(format!(
-                    "「{tool}」shape 的 d 与 subpaths 只能给一个（二选一）"
-                )));
+                bail_invalid!("「{tool}」shape 的 d 与 subpaths 只能给一个（二选一）");
             }
             let wrapper = match d {
                 Some(d) => {
@@ -15049,9 +15013,7 @@ fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
                 }
                 None if v.get("subpaths").is_some() => v.clone(),
                 None => {
-                    return Err(invalid(format!(
-                        "「{tool}」type=path 的 shape 必须给 d（SVG path 字符串）或 subpaths（结构化子路径）之一"
-                    )));
+                    bail_invalid!("「{tool}」type=path 的 shape 必须给 d（SVG path 字符串）或 subpaths（结构化子路径）之一");
                 }
             };
             let parsed = yanshi_render::object::parse_path_subpaths(&wrapper)

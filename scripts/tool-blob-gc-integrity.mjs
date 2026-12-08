@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-blob-gc-integrity.mjs <base> <doc> <token>");
@@ -11,10 +12,7 @@ const call = async (name, args) => {
   });
   return reply.json();
 };
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 await call("create_layer", { layer_id: "L", name: "L" });
 await call("brush_stroke", {
   layer_id: "L", brush: "100%_Opaque", points: [[10, 10, 1], [50, 50, 1]],

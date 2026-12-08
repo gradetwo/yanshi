@@ -1,8 +1,7 @@
 
 mod common;
-use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!("yanshi_bfs_{name}_{}", std::process::id()));
@@ -22,13 +21,7 @@ fn workspace(name: &str) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let mut ctx = ToolContext::new(workspace, "doc_bfs", "human:1", "session:test")
-        .with_owner(true)
-        .with_wait_for_render(true, 4_000);
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_owner_wait(workspace, "doc_bfs", tool, &args) }
 fn stroke_call(i: u32) -> serde_json::Value {
     let y = 30.0 + (i as f64) * 18.0;
     json!({"tool": "brush_stroke", "arguments": {

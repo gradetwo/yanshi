@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -65,10 +66,7 @@ const pkg = path.join(expDir, rel);
 if (!existsSync(pkg)) { console.error(`  ⊘ 不可判：找不到导出的包 ${pkg}`); process.exit(3); }
 
 const list = execFileSync("tar", ["tf", pkg], { encoding: "utf8" }).split("\n").filter(Boolean);
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const enc = list.find((p) => p === "blobs.encoding");
 if (!enc) bad("① 包里必须有 blobs.encoding（有 blob 时）");
 else {

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use yanshi_core::Bbox;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng, SyntheticExif};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolRegistry, Workspace};
 
 fn temp_dir(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_raw2_{}_{}", name, std::process::id()));
@@ -40,13 +40,7 @@ fn memory_workspace() -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, "doc_raw", "human:1", "session:test")
-        .with_owner(true)
-        .with_wait_for_render(true, 4_000);
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_owner_wait(workspace, "doc_raw", tool, &args) }
 fn create_layer(workspace: &mut Workspace) {
     let created = call(workspace, "create_layer", json!({"layer_id": "L"}));
     assert_eq!(created["ok"], json!(true), "{created}");

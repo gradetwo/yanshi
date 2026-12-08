@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-gradient-blend-array-color.mjs <base>");
@@ -18,10 +19,7 @@ const post = async (token, doc, tool, args) => {
   });
   return r.json();
 };
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const arms = [
   ["数组", "array", [235, 215, 200], [40, 80, 160]],
   ["对象", "object", { r: 235, g: 215, b: 200 }, { r: 40, g: 80, b: 160 }],

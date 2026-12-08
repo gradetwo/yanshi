@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
+import { installJudgeTimeout, createDetailReporter } from "./lib/criteria-harness.mjs";
 installJudgeTimeout(Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -11,13 +11,7 @@ if (!url) {
   console.error("用法: node scripts/browser-boot-panels.mjs <viewer-url> [cdp-port]");
   process.exit(2);
 }
-const problems = [];
-const ok = (label, detail) => console.log("✓ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-const bad = (label, detail) => {
-  problems.push(label);
-  console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-};
-
+const { problems, ok, bad } = createDetailReporter();
 const docId = "t_bootpanels_" + Date.now().toString(36).slice(-6);
 const opened = await fetch(`${base}/api/documents`, {
   method: "POST",

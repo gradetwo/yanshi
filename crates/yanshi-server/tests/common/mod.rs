@@ -45,3 +45,17 @@ pub fn temp_dir(tag: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&path);
     path
 }
+
+/// Call a tool on `doc` as default test actor (`human:1` / `session:test`).
+pub fn call_doc(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value {
+    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test");
+    registry().call(&mut ctx, tool, args)
+}
+
+/// Call a tool on `doc` as document owner waiting up to 4s for render.
+pub fn call_owner_wait(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value {
+    let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test")
+        .with_owner(true)
+        .with_wait_for_render(true, 4_000);
+    registry().call(&mut ctx, tool, args)
+}

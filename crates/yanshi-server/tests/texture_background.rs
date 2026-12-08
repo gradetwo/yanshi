@@ -1,9 +1,8 @@
 
 mod common;
 use common::temp_dir;
-use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn workspace(root: &std::path::Path) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -20,11 +19,7 @@ fn workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let mut ctx = ToolContext::new(workspace, "doc_bg", "human:1", "session:test");
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_bg", tool, &args) }
 fn layer_order(workspace: &mut Workspace) -> Vec<String> {
     let listed = call(workspace, "list_layers", json!({}));
     listed["layers"]

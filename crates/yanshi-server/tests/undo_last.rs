@@ -1,9 +1,8 @@
 
 mod common;
 use common::temp_dir;
-use common::{registry};
 use serde_json::json;
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn workspace(root: &std::path::Path) -> Workspace {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -18,11 +17,7 @@ fn workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
-    let mut ctx = ToolContext::new(workspace, "doc_u", "human:1", "session:test");
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_u", tool, &args) }
 fn render_bytes(workspace: &mut Workspace, path: &std::path::Path) -> Vec<u8> {
     let exported = call(
         workspace,

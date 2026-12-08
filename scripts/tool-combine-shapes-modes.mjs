@@ -1,12 +1,10 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) { console.error("用法: node scripts/tool-combine-shapes-modes.mjs <base>"); process.exit(3); }
 const stamp = Date.now();
 let seq = 0;
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const mk = async (ax, bx) => {
   seq += 1;
   const doc = `cs_${ax}_${bx}_${stamp}_${seq}`;

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -94,10 +95,7 @@ if (!a || !b) {
   console.error("  ⊘ 不可判：smart_sample 失败（不是本判据要断的东西）");
   process.exit(3);
 }
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 if (a.horiz > a.vert) {
   ok(`① 纵向渐变 ⇒ 横笔占多数（横 ${a.horiz} / 竖 ${a.vert}，共 ${a.total} 笔）`);
 } else {

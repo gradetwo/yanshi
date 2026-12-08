@@ -1,11 +1,10 @@
 
 mod common;
-use common::{registry};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
@@ -39,11 +38,7 @@ fn workspace(root: &Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, "doc_a", "human:1", "session:test");
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_doc(workspace, "doc_a", tool, &args) }
 fn brush_workspace() -> Workspace {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 
 const DOCS = "docs";
@@ -13,10 +14,7 @@ try {
   process.exit(3);
 }
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 let authText = null;
 try {
   authText = readFileSync(`${DOCS}/${AUTH}`, "utf8");

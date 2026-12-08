@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-fit-background-field.mjs <base>");
@@ -36,10 +37,7 @@ if (r?.ok !== true) {
   process.exit(1);
 }
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const pts = [];
 for (let y = 85; y <= 215; y += 10) pts.push([200, y]);
 const inside = (await post("sample_colors", { points: pts })).samples?.map((s) => s.rgba?.[0]) ?? [];

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createDocClient } from "./lib/criteria-harness.mjs";
+import { createDocClient, createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-batch-reports-failed-subcalls.mjs <base>");
@@ -18,10 +18,7 @@ await post("create_layer", { layer_id: "L", name: "L" });
 const h0 = await head();
 if (h0 === null) { console.error("  ⊘ 不可判：读不到 head_seq"); process.exit(3); }
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const legal = { layer_id: "L", medium: "oil", size: 6, points: [[80, 60, 0.8], [110, 70, 0.8]] };
 const illegal = { ...legal, points: [[30, 60, 0.8], [60, 70, 0.8]], preview: false };
 

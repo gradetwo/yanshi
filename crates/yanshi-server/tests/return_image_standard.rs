@@ -1,8 +1,7 @@
 
 mod common;
-use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 struct Cleanup(std::path::PathBuf);
 
@@ -26,13 +25,7 @@ fn fresh_workspace(doc_w: u32, doc_h: u32) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, "doc_ri", "human:1", "session:test")
-        .with_owner(true)
-        .with_wait_for_render(true, 4_000);
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_owner_wait(workspace, "doc_ri", tool, &args) }
 fn paint_solid_base(workspace: &mut Workspace) {
     let response = call(
         workspace,

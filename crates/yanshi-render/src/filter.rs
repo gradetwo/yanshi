@@ -2380,16 +2380,22 @@ pub fn texture_adjustment(buffer: &mut Buffer, amount: f32) {
 pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
     let radius = clamp_blur_radius(radius);
     let passes = clamp_blur_passes(passes);
-    if radius == 0 || buffer.width() == 0 || buffer.height() == 0 {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if radius == 0 || w == 0 || h == 0 {
         return;
     }
-    if nonzero_row_span(buffer.pixels(), buffer.width() as usize * 4, buffer.height() as usize).is_none() {
+    let Some((mut cur_y0, mut cur_y1)) = nonzero_row_span(buffer.pixels(), w * 4, h) else {
         return;
-    }
+    };
+    let r = radius as usize;
     let mut snapshot = Vec::new();
     for _ in 0..passes {
-        blur_horizontal(buffer, radius);
-        blur_vertical_with_scratch(buffer, radius, &mut snapshot);
+        blur_horizontal_range(buffer, radius, cur_y0, cur_y1 + 1);
+        let next_y0 = cur_y0.saturating_sub(r);
+        let next_y1 = (cur_y1 + r).min(h - 1);
+        blur_vertical_with_scratch_range(buffer, radius, &mut snapshot, next_y0, next_y1 + 1);
+        cur_y0 = next_y0;
+        cur_y1 = next_y1;
     }
 }
 
@@ -2562,23 +2568,24 @@ fn blur_horizontal_band(pixels: &mut [f32], width: usize, radius: u32) {
     }
 }
 
-fn blur_horizontal(buffer: &mut Buffer, radius: u32) {
+fn blur_horizontal_range(buffer: &mut Buffer, radius: u32, y_start: usize, y_end: usize) {
     let width = buffer.width() as usize;
-    let height = buffer.height() as usize;
-    if width == 0 || height == 0 {
+    let rows = y_end.saturating_sub(y_start);
+    if width == 0 || rows == 0 {
         return;
     }
+    let row_len = width * 4;
+    let slice = &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len];
     #[cfg(not(target_arch = "wasm32"))]
     {
         let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && width * height >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(height as u32, workers);
+        if workers > 1 && width * rows >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(rows as u32, workers);
             if bands.len() > 1 {
-                let pixels = buffer.pixels_mut();
                 let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
-                let mut rest: &mut [f32] = pixels;
-                for (_, rows) in &bands {
-                    let (head, tail) = rest.split_at_mut(*rows as usize * width * 4);
+                let mut rest = slice;
+                for (_, band_rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(*band_rows as usize * row_len);
                     jobs.push(head);
                     rest = tail;
                 }
@@ -2591,7 +2598,7 @@ fn blur_horizontal(buffer: &mut Buffer, radius: u32) {
             }
         }
     }
-    blur_horizontal_band(buffer.pixels_mut(), width, radius);
+    blur_horizontal_band(slice, width, radius);
 }
 
 #[inline]
@@ -2610,11 +2617,17 @@ fn nonzero_row_span(pixels: &[f32], row_len: usize, height: usize) -> Option<(us
     first.map(|y0| (y0, last))
 }
 
-fn blur_vertical_with_scratch(buffer: &mut Buffer, radius: u32, snapshot: &mut Vec<f32>) {
+fn blur_vertical_with_scratch_range(
+    buffer: &mut Buffer,
+    radius: u32,
+    snapshot: &mut Vec<f32>,
+    y_start: usize,
+    y_end: usize,
+) {
     const STRIP: usize = 1024;
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || y_start >= y_end {
         return;
     }
     let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
@@ -2631,14 +2644,14 @@ fn blur_vertical_with_scratch(buffer: &mut Buffer, radius: u32, snapshot: &mut V
         let acc_s = &mut acc[..len];
         acc_s.fill(0.0);
         for offset in -radius..=radius {
-            let sy = offset.clamp(0, last) as usize;
+            let sy = (y_start as i64 + offset).clamp(0, last) as usize;
             let base = sy * row_len + s_off;
             crate::simd::add_row(acc_s, &snapshot[base..base + len]);
         }
-        for y in 0..height {
+        for y in y_start..y_end {
             let dst_base = y * row_len + s_off;
             crate::simd::scale_row(&mut pixels[dst_base..dst_base + len], acc_s, inv_window);
-            if y + 1 < height {
+            if y + 1 < y_end {
                 let leave_y = (y as i64 - radius).clamp(0, last) as usize;
                 let enter_y = (y as i64 + radius + 1).clamp(0, last) as usize;
                 let e_base = enter_y * row_len + s_off;

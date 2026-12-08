@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createDetailReporter } from "./lib/criteria-harness.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const judgeGuard = setTimeout(() => {
@@ -13,12 +14,7 @@ if (!url) {
   process.exit(2);
 }
 const base = new URL(url).origin;
-const problems = [];
-const ok = (label, detail) => console.log("✓ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-const bad = (label, detail) => {
-  problems.push(label);
-  console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-};
+const { problems, ok, bad } = createDetailReporter();
 const premiseFail = (why, detail) => {
   console.error("❌ 判据前提失败：" + why + (detail === undefined ? "" : " ⇒ " + JSON.stringify(detail).slice(0, 300)));
   process.exit(3);

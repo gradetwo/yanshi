@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-export-svg-validate-not-overrejecting.mjs <base>");
@@ -33,10 +34,7 @@ const run = async (tag, points, size) => {
     : null;
 };
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const cases = [
   ["直笔", [[60, 150, 0.9], [400, 150, 0.9]], 7],
   ["弧线", Array.from({ length: 31 }, (_, i) => {

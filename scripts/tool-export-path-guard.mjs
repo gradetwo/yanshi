@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -36,10 +37,7 @@ try { (await import("node:fs")).mkdirSync(tmpX, { recursive: true }); } catch { 
 const homeRel = homeOut.replace(/^\//, "");
 const traversal = `/tmp/x/../../${homeRel}`;
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const accepted = await exp(traversal);
 if (!accepted) ok(`① 穿越路径被拒（${traversal}）`);
 else bad(`① 穿越路径必须被拒 ⇒ 实测被接受（${traversal}）`);

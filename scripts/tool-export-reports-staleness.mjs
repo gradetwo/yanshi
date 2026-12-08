@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-export-reports-staleness.mjs <base>");
@@ -22,10 +23,7 @@ if (filled?.ok !== true) { console.error("  ⊘ 不可判：fill_region 失败")
 const ex = await post("/api/tools/export_png", { path: `stale_${stamp}.png`, deterministic: true }, doc, T);
 if (ex?.ok !== true) { console.error(`  ⊘ 不可判：export_png 失败 ⇒ ${JSON.stringify(ex).slice(0, 100)}`); process.exit(3); }
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const has = ["head_seq", "rendered_seq"].every((k) => k in ex);
 if (has) ok(`① 两个字段都在（head_seq=${ex.head_seq}｜rendered_seq=${ex.rendered_seq}）`);
 else bad(`① 响应必须有 head_seq / rendered_seq ⇒ 实测缺 ${["head_seq", "rendered_seq"].filter((k) => !(k in ex)).join("、")}`);

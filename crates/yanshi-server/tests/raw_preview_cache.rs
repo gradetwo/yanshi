@@ -1,12 +1,11 @@
 #![cfg(feature = "raw")]
 
 mod common;
-use common::{registry};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use yanshi_core::Bbox;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolRegistry, Workspace};
 
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
@@ -22,13 +21,7 @@ fn temp_dir(name: &str) -> PathBuf {
     path
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
-    let mut ctx = ToolContext::new(workspace, "doc_c1b", "human:1", "session:test")
-        .with_owner(true)
-        .with_wait_for_render(true, 4_000);
-    registry().call(&mut ctx, tool, &args)
-}
-
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_owner_wait(workspace, "doc_c1b", tool, &args) }
 fn object_data(workspace: &Workspace, object_id: &str) -> Value {
     let state = workspace.document("doc_c1b").unwrap().state().clone();
     state

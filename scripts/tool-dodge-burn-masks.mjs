@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-dodge-burn-masks.mjs <base>");
@@ -18,10 +19,7 @@ const post = async (token, doc, tool, args) => {
   });
   return r.json();
 };
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const setupSource = async (token, doc) => {
   await post(token, doc, "create_layer", { layer_id: "L", name: "L" });
   const filled = await post(token, doc, "fill_region", {
