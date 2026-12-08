@@ -4,7 +4,7 @@
 //   **∴ CPU 的 `convolve_horizontal` ✗**：
 //     **∴ ① 行快照（**先读后写 ⇒ **∴ 无自反馈** ✓）
 //       ＋ **∴ ② `source_x.clamp(0, width-1)`**✗（**∴ 边界复制 ✓）
-//         ＋ **∴ ③ `acc[ch] += pixel[ch] * weight`**✗（**∴ 累加顺序 ＝ kernel 顺序 ✓）
+//         ＋ **∴ ③ 对称累加**✗（**∴ 中心先行，再 `(左+右) * w_k`，k=1..radius ✓）
 //           ⇒ **∴ 所以**：**GPU 只要**用同样的顺序 ＋ 同样的边界**✗
 //             ⇒ **∴ 理论上**f32 逐位相同** ✓ ★
 //
@@ -41,14 +41,18 @@ fn horizontal(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let x = index % params.width;
     let y = index / params.width;
-    // **∴ 累加顺序 ＝ kernel 顺序 ✗**（**∴ 与 CPU 相同 ✓）★
-    var acc = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    for (var i: u32 = 0u; i < params.kernel_len; i = i + 1u) {
+    // **∴ 对称累加顺序 ✗**（**∴ 与 CPU 相同：中心先行，再钳位配对 ✓）★
+    let center_base = index * 4u;
+    var acc = vec4<f32>(src[center_base], src[center_base + 1u], src[center_base + 2u], src[center_base + 3u]) * kernel[params.radius];
+    for (var k: u32 = 1u; k <= params.radius; k = k + 1u) {
         // **∴ 边界复制 ✗**（**∴ 与 CPU 的 `clamp(0, width-1)` 相同 ✓）★
-        let sx = clamp(i32(x) + i32(i) - i32(params.radius), 0, i32(params.width) - 1);
-        let base = (y * params.width + u32(sx)) * 4u;
-        let w = kernel[i];
-        acc = acc + vec4<f32>(src[base], src[base + 1u], src[base + 2u], src[base + 3u]) * w;
+        let lx = clamp(i32(x) - i32(k), 0, i32(params.width) - 1);
+        let rx = clamp(i32(x) + i32(k), 0, i32(params.width) - 1);
+        let lb = (y * params.width + u32(lx)) * 4u;
+        let rb = (y * params.width + u32(rx)) * 4u;
+        let pair = vec4<f32>(src[lb], src[lb + 1u], src[lb + 2u], src[lb + 3u])
+            + vec4<f32>(src[rb], src[rb + 1u], src[rb + 2u], src[rb + 3u]);
+        acc = acc + pair * kernel[params.radius - k];
     }
     let out_base = index * 4u;
     dst[out_base] = acc.x;
@@ -67,13 +71,17 @@ fn vertical(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let x = index % params.width;
     let y = index / params.width;
-    var acc = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    for (var i: u32 = 0u; i < params.kernel_len; i = i + 1u) {
+    let center_base = index * 4u;
+    var acc = vec4<f32>(src[center_base], src[center_base + 1u], src[center_base + 2u], src[center_base + 3u]) * kernel[params.radius];
+    for (var k: u32 = 1u; k <= params.radius; k = k + 1u) {
         // **∴ 边界复制 ✗**（**∴ 与 CPU 的 `clamp(0, height-1)` 相同 ✓）★
-        let sy = clamp(i32(y) + i32(i) - i32(params.radius), 0, i32(params.height) - 1);
-        let base = (u32(sy) * params.width + x) * 4u;
-        let w = kernel[i];
-        acc = acc + vec4<f32>(src[base], src[base + 1u], src[base + 2u], src[base + 3u]) * w;
+        let ty = clamp(i32(y) - i32(k), 0, i32(params.height) - 1);
+        let by = clamp(i32(y) + i32(k), 0, i32(params.height) - 1);
+        let tb = (u32(ty) * params.width + x) * 4u;
+        let bb = (u32(by) * params.width + x) * 4u;
+        let pair = vec4<f32>(src[tb], src[tb + 1u], src[tb + 2u], src[tb + 3u])
+            + vec4<f32>(src[bb], src[bb + 1u], src[bb + 2u], src[bb + 3u]);
+        acc = acc + pair * kernel[params.radius - k];
     }
     let out_base = index * 4u;
     dst[out_base] = acc.x;

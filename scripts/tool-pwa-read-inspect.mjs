@@ -406,8 +406,14 @@ function checkHist(label, body) {
 }
 {
   const [sArr, lArr] = await both("get_histogram", { region: [0, 0, 8, 6] });
-  compareError("§C3 get_histogram region 数组", sArr, lArr, 400, "invalid_argument",
-    "参数 region 类型应为 object，实际为 array");
+  compareBody("§C3 get_histogram region=[x,y,w,h]", sArr, lArr);
+  check(sArr.body && sArr.body.scope === "region" && sArr.body.layer_id === null,
+    `§C3 scope 应为 region ✗ ${show(sArr.body && [sArr.body.scope, sArr.body.layer_id])}`);
+  check(sArr.body && same(sArr.body.region, { x: 0, y: 0, w: 8, h: 6 }),
+    `§C3 region 数组应解析为 {x:0,y:0,w:8,h:6} ✗ ${show(sArr.body && sArr.body.region)}`);
+  check(sArr.body && sArr.body.width === 8 && sArr.body.height === 6 && sArr.body.pixels === 48,
+    `§C3 应为 8×6=48 像素 ✗ ${show(sArr.body && [sArr.body.width, sArr.body.height, sArr.body.pixels])}`);
+  checkHist("§C3 region 数组", sArr.body);
   const [sWh, lWh] = await both("get_histogram", { region: { x: 0, y: 0, width: 8, height: 6 } });
   compareBody("§C4 get_histogram region={width,height}", sWh, lWh);
   check(sWh.body && sWh.body.pixels === 48,
@@ -480,11 +486,11 @@ function checkHist(label, body) {
   compareError("§C11 region 缺 w（handler）", s, l, 400, "invalid_argument",
     "region 必须是 {x,y,w,h} 或 [x,y,w,h]");
   const [s2, l2] = await both("get_histogram", { region: "x" });
-  compareError("§C11 region 是字符串（入口）", s2, l2, 400, "invalid_argument",
-    "参数 region 类型应为 object，实际为 string");
+  compareError("§C11 region 是字符串（handler）", s2, l2, 400, "invalid_argument",
+    "region 必须是 {x,y,w,h} 或 [x,y,w,h]");
   const [s3, l3] = await both("get_histogram", { region: [0, 0, 4] });
-  compareError("§C11 region 是数组（入口）", s3, l3, 400, "invalid_argument",
-    "参数 region 类型应为 object，实际为 array");
+  compareError("§C11 region 数组缺一位（handler）", s3, l3, 400, "invalid_argument",
+    "region 必须是 {x,y,w,h} 或 [x,y,w,h]");
 }
 {
   const [s, l] = await both("get_histogram", { region: { x: 500, y: 500, w: 10, h: 10 } });

@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseToolRegistry } from "./lib/tool-registry.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REGISTRY = "crates/yanshi-server/src/tools_registry.rs";
@@ -35,23 +36,22 @@ const read = (path) => {
 };
 
 function parseRegistry(source) {
-  const anchor = "pub const ALL_TOOLS: &[ToolSpec] = &[";
-  const start = source.indexOf(anchor);
-  if (start < 0) premise(`${REGISTRY} 里找不到 ALL_TOOLS 声明`);
-  const rest = source.slice(start);
-  const end = rest.indexOf("\n];");
-  if (end < 0) premise(`${REGISTRY} 里 ALL_TOOLS 数组没有收尾 ];`);
-  const blocks = rest.slice(0, end).split("    ToolSpec {").slice(1);
-  if (blocks.length === 0) premise(`${REGISTRY} 里 ALL_TOOLS 没有任何条目`);
-  const tools = [];
+  if (!source.includes("pub const ALL_TOOLS: &[ToolSpec] = &[")) {
+    premise(`${REGISTRY} 里找不到 ALL_TOOLS 声明`);
+  }
+  // Entries are tool!("name", Profile, ...) or ToolSpec { ... } literals;
+  // parseToolRegistry recognises both (literal-only parsing counted 6 of 225).
+  let tools;
+  try {
+    tools = parseToolRegistry(source).map(({ name, profile }) => ({ name, profile }));
+  } catch (error) {
+    premise(`${REGISTRY} 注册表解析失败：${error.message}`);
+  }
+  if (tools.length === 0) premise(`${REGISTRY} 里 ALL_TOOLS 没有任何条目`);
   const seen = new Set();
-  for (const block of blocks) {
-    const name = block.match(/name:\s*"([a-z0-9_]+)"/)?.[1];
-    const profile = block.match(/profile:\s*Profile::([A-Za-z]+)/)?.[1];
-    if (!name || !profile) premise(`${REGISTRY} 里有 ToolSpec 条目缺 name/profile`);
-    if (seen.has(name)) premise(`${REGISTRY} 里工具名重复：${name}`);
-    seen.add(name);
-    tools.push({ name, profile });
+  for (const tool of tools) {
+    if (seen.has(tool.name)) premise(`${REGISTRY} 里工具名重复：${tool.name}`);
+    seen.add(tool.name);
   }
   return tools;
 }

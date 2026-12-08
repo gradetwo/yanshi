@@ -2745,29 +2745,27 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
     for r in 0..rows {
         snapshot.copy_from_slice(&pixels[r * row_len..(r + 1) * row_len]);
         let out_row = &mut pixels[r * row_len..(r + 1) * row_len];
-        // Left & right borders
-        out_row[..inner_start * 4].fill(0.0);
-        out_row[inner_end * 4..].fill(0.0);
-        for (index, &weight) in kernel.iter().enumerate() {
-            let delta = index as i64 - radius as i64;
-            for x in 0..inner_start {
-                let clamped = (x as i64 + delta).clamp(0, width as i64 - 1) as usize;
-                let sp = &snapshot[clamped * 4..clamped * 4 + 4];
-                let dp = &mut out_row[x * 4..x * 4 + 4];
-                dp[0] += sp[0] * weight;
-                dp[1] += sp[1] * weight;
-                dp[2] += sp[2] * weight;
-                dp[3] += sp[3] * weight;
+        // Left & right borders: same symmetric accumulation order as the
+        // interior (center first, then clamped pairs), so every pixel of
+        // the CPU path -- and the sentinel reference / GPU shader that
+        // mirror it -- agrees bit for bit.
+        for x in (0..inner_start).chain(inner_end..width) {
+            let center = &snapshot[x * 4..x * 4 + 4];
+            let mut acc = [
+                center[0] * center_w,
+                center[1] * center_w,
+                center[2] * center_w,
+                center[3] * center_w,
+            ];
+            for k in 1..=r_usize {
+                let weight = kernel[r_usize - k];
+                let left = (x as i64 - k as i64).clamp(0, width as i64 - 1) as usize;
+                let right = (x as i64 + k as i64).clamp(0, width as i64 - 1) as usize;
+                for c in 0..4 {
+                    acc[c] += (snapshot[left * 4 + c] + snapshot[right * 4 + c]) * weight;
+                }
             }
-            for x in inner_end..width {
-                let clamped = (x as i64 + delta).clamp(0, width as i64 - 1) as usize;
-                let sp = &snapshot[clamped * 4..clamped * 4 + 4];
-                let dp = &mut out_row[x * 4..x * 4 + 4];
-                dp[0] += sp[0] * weight;
-                dp[1] += sp[1] * weight;
-                dp[2] += sp[2] * weight;
-                dp[3] += sp[3] * weight;
-            }
+            out_row[x * 4..x * 4 + 4].copy_from_slice(&acc);
         }
         // Symmetric L1-tiled AVX2 interior
         let base_off = inner_start * 4;
@@ -4012,19 +4010,45 @@ fn gaussian_pixel_at(
     x: u32,
     y: u32,
 ) -> [f32; 4] {
-    let mut acc = [0.0f32; 4];
-    for (ki, &w_y) in kernel.iter().enumerate() {
-        let sy = (y as i64 + ki as i64 - radius).clamp(0, height as i64 - 1) as u32;
-        let mut row = [0.0f32; 4];
-        for (kj, &w_x) in kernel.iter().enumerate() {
-            let sx = (x as i64 + kj as i64 - radius).clamp(0, width as i64 - 1) as u32;
-            let base = ((sy * width + sx) * 4) as usize;
+    // Mirror the full CPU path bit for bit: separable passes, each in
+    // symmetric order (center * w0, then (clamped pair sum) * w_k for
+    // k = 1..=radius). A plain kernel-order sum differs in float
+    // association and would make the sentinel reject every GPU result.
+    let r = radius as usize;
+    let center_w = kernel[r];
+    let horizontal = |sy: u32| {
+        let base = ((sy * width + x) * 4) as usize;
+        let mut row = [
+            input[base] * center_w,
+            input[base + 1] * center_w,
+            input[base + 2] * center_w,
+            input[base + 3] * center_w,
+        ];
+        for k in 1..=r {
+            let weight = kernel[r - k];
+            let left = (x as i64 - k as i64).clamp(0, width as i64 - 1) as u32;
+            let right = (x as i64 + k as i64).clamp(0, width as i64 - 1) as u32;
+            let lb = ((sy * width + left) * 4) as usize;
+            let rb = ((sy * width + right) * 4) as usize;
             for c in 0..4 {
-                row[c] += input[base + c] * w_x;
+                row[c] += (input[lb + c] + input[rb + c]) * weight;
             }
         }
+        row
+    };
+    let center = horizontal(y);
+    let mut acc = [
+        center[0] * center_w,
+        center[1] * center_w,
+        center[2] * center_w,
+        center[3] * center_w,
+    ];
+    for k in 1..=r {
+        let weight = kernel[r - k];
+        let top = horizontal((y as i64 - k as i64).clamp(0, height as i64 - 1) as u32);
+        let bottom = horizontal((y as i64 + k as i64).clamp(0, height as i64 - 1) as u32);
         for c in 0..4 {
-            acc[c] += row[c] * w_y;
+            acc[c] += (top[c] + bottom[c]) * weight;
         }
     }
     acc

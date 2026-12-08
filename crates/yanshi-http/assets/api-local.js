@@ -367,7 +367,6 @@ function p2F32Text(x) {
   }
   return p2RustNum(f);
 }
-// <gen:tool-specs>
 const P2_TOOL_SPECS = {
 // <gen:tool-specs>
   abort_changeset: [1, []],
@@ -596,7 +595,6 @@ const P2_TOOL_SPECS = {
   yanshi_help: [0, [["names","a",0],["topic","s",0],["full","b",0]]],
 // </gen:tool-specs>
 };
-// </gen:tool-specs>
 export function __toolSpecsForTest() { return P2_TOOL_SPECS; }
 
 const P2_KIND_NAMES = { s: "string", i: "integer", n: "number", b: "boolean", o: "object", a: "array", x: "any" };

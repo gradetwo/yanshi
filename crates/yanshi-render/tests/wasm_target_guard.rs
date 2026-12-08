@@ -38,16 +38,8 @@ fn allowlist() -> Vec<(&'static str, usize, &'static str)> {
         ),
         (
             "crates/yanshi-core/src/probe.rs",
-            4,
-            "★ 唯一**真正使用 `Instant` 的地方**（第 592 轮）★：\n             非 wasm 那半边用 `Instant::now()`／`elapsed()`／`duration_since()`（2 处 now ＋ 2 处 elapsed/duration_since），\n             wasm 那半边是**哑类型**（零字段 ⇒ 绝不触碰 `Instant`）。\n             它存在的理由：`wasm smoke` 连续 6 次因 `<Instant>::now` 在 wasm 上 panic 而失败，\n             本判据只数源码文本、防不住运行时 panic ⇒ 用类型层面隔离。",
-        ),
-        (
-            "crates/yanshi-render/src/buffer.rs",
-            1,
-            "cfg(not(target_arch = wasm32)) 下的 2 处 Instant::now()：\
-             只用于量「GPU 结果与 CPU 真值逐字节比对」这一步的起止耗时（第 498 轮），\
-             据此得出核对占 GPU 路 81.6%，运行时核对因此被移出默认路。\
-             wasm 构建里这两条语句不参与编译，且 wasm 上本来不走这条 GPU 验证路",
+            2,
+            "★ 唯一**真正使用 `Instant` 的地方**（第 592 轮）★：\n             非 wasm 那半边用 `Instant::now()`（本判据计 2 处文本：1 处代码 ＋ 1 处文档注释，均在非 wasm impl 内），\n             wasm 那半边是**哑类型**（零字段 ⇒ 绝不触碰 `Instant`）。\n             它存在的理由：`wasm smoke` 连续 6 次因 `<Instant>::now` 在 wasm 上 panic 而失败，\n             本判据只数源码文本、防不住运行时 panic ⇒ 用类型层面隔离。",
         ),
         (
             "crates/yanshi-core/src/ids.rs",
