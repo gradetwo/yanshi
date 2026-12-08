@@ -2359,6 +2359,9 @@ pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
     if radius == 0 || buffer.width() == 0 || buffer.height() == 0 {
         return;
     }
+    if nonzero_row_span(buffer.pixels(), buffer.width() as usize * 4, buffer.height() as usize).is_none() {
+        return;
+    }
     let mut snapshot = Vec::new();
     for _ in 0..passes {
         blur_horizontal(buffer, radius);
@@ -2393,6 +2396,9 @@ pub fn gaussian_blur(buffer: &mut Buffer, sigma: f32) {
                 return;
             }
         }
+    }
+    if buffer.width() == 0 || buffer.height() == 0 || nonzero_row_span(buffer.pixels(), buffer.width() as usize * 4, buffer.height() as usize).is_none() {
+        return;
     }
     let radius = (sigma * 3.0).ceil().max(1.0) as i32;
     let mut kernel = Vec::with_capacity((radius * 2 + 1) as usize);
@@ -2558,7 +2564,24 @@ fn blur_horizontal(buffer: &mut Buffer, radius: u32) {
     blur_horizontal_band(buffer.pixels_mut(), width, radius);
 }
 
+#[inline]
+fn nonzero_row_span(pixels: &[f32], row_len: usize, height: usize) -> Option<(usize, usize)> {
+    let mut first = None;
+    let mut last = 0usize;
+    for y in 0..height {
+        let row = &pixels[y * row_len..(y + 1) * row_len];
+        if row.iter().any(|&v| v != 0.0) {
+            if first.is_none() {
+                first = Some(y);
+            }
+            last = y;
+        }
+    }
+    first.map(|y0| (y0, last))
+}
+
 fn blur_vertical_with_scratch(buffer: &mut Buffer, radius: u32, snapshot: &mut Vec<f32>) {
+    const STRIP: usize = 1024;
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
     if width == 0 || height == 0 {
@@ -2571,23 +2594,33 @@ fn blur_vertical_with_scratch(buffer: &mut Buffer, radius: u32, snapshot: &mut V
     snapshot.clear();
     snapshot.extend_from_slice(buffer.pixels());
     let pixels = buffer.pixels_mut();
-    let mut acc = vec![0.0f32; row_len];
-    for offset in -radius..=radius {
-        let sy = offset.clamp(0, last) as usize;
-        crate::simd::add_row(&mut acc, &snapshot[sy * row_len..(sy + 1) * row_len]);
-    }
-    for y in 0..height {
-        let dst = &mut pixels[y * row_len..(y + 1) * row_len];
-        crate::simd::scale_row(dst, &acc, inv_window);
-        if y + 1 < height {
-            let leave_y = (y as i64 - radius).clamp(0, last) as usize;
-            let enter_y = (y as i64 + radius + 1).clamp(0, last) as usize;
-            crate::simd::slide_acc_row(
-                &mut acc,
-                &snapshot[enter_y * row_len..(enter_y + 1) * row_len],
-                &snapshot[leave_y * row_len..(leave_y + 1) * row_len],
-            );
+    let mut acc = [0.0f32; STRIP];
+    let mut s_off = 0usize;
+    while s_off < row_len {
+        let len = (row_len - s_off).min(STRIP);
+        let acc_s = &mut acc[..len];
+        acc_s.fill(0.0);
+        for offset in -radius..=radius {
+            let sy = offset.clamp(0, last) as usize;
+            let base = sy * row_len + s_off;
+            crate::simd::add_row(acc_s, &snapshot[base..base + len]);
         }
+        for y in 0..height {
+            let dst_base = y * row_len + s_off;
+            crate::simd::scale_row(&mut pixels[dst_base..dst_base + len], acc_s, inv_window);
+            if y + 1 < height {
+                let leave_y = (y as i64 - radius).clamp(0, last) as usize;
+                let enter_y = (y as i64 + radius + 1).clamp(0, last) as usize;
+                let e_base = enter_y * row_len + s_off;
+                let l_base = leave_y * row_len + s_off;
+                crate::simd::slide_acc_row(
+                    acc_s,
+                    &snapshot[e_base..e_base + len],
+                    &snapshot[l_base..l_base + len],
+                );
+            }
+        }
+        s_off += len;
     }
 }
 

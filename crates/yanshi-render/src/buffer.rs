@@ -575,17 +575,56 @@ impl Buffer {
                     return;
                 }
                 let cols = (x1 - x0) as usize;
+                let rows = (y1 - y0) as usize;
                 let src_w = source.width as usize;
                 let dst_w = self.width as usize;
+                let sx_idx = x0 as usize;
+                let dx_idx = (x0 + off_x) as usize;
+                let row_floats = cols * 4;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                    if workers > 1 && cols * rows >= crate::rows::PARALLEL_MIN_PIXELS {
+                        let bands = crate::rows::split_bands(rows as u32, workers);
+                        if bands.len() > 1 {
+                            let dst_y0 = (y0 + off_y) as usize;
+                            let dst_row_len = dst_w * 4;
+                            let src_pixels = &source.pixels;
+                            let mut rest = &mut self.pixels[dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len];
+                            let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                            for (rel_y, band_rows) in &bands {
+                                let (head, tail) = rest.split_at_mut(*band_rows as usize * dst_row_len);
+                                jobs.push((*rel_y as usize, head));
+                                rest = tail;
+                            }
+                            std::thread::scope(|scope| {
+                                for (rel_y, dst_band) in jobs {
+                                    scope.spawn(move || {
+                                        let band_rows = dst_band.len() / dst_row_len;
+                                        for r in 0..band_rows {
+                                            let sy = y0 as usize + rel_y + r;
+                                            let src_start = (sy * src_w + sx_idx) * 4;
+                                            let dst_start = r * dst_row_len + dx_idx * 4;
+                                            crate::simd::composite_normal_row(
+                                                &mut dst_band[dst_start..dst_start + row_floats],
+                                                &src_pixels[src_start..src_start + row_floats],
+                                                factor,
+                                            );
+                                        }
+                                    });
+                                }
+                            });
+                            return;
+                        }
+                    }
+                }
                 for sy in y0..y1 {
                     let dy_idx = (sy + off_y) as usize;
-                    let sx_idx = x0 as usize;
-                    let dx_idx = (x0 + off_x) as usize;
                     let src_start = (sy as usize * src_w + sx_idx) * 4;
                     let dst_start = (dy_idx * dst_w + dx_idx) * 4;
                     crate::simd::composite_normal_row(
-                        &mut self.pixels[dst_start..dst_start + cols * 4],
-                        &source.pixels[src_start..src_start + cols * 4],
+                        &mut self.pixels[dst_start..dst_start + row_floats],
+                        &source.pixels[src_start..src_start + row_floats],
                         factor,
                     );
                 }
