@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 
-import { sleep } from "./lib/criteria-harness.mjs";
-const __judgeTimeout = setTimeout(() => {
-  console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
-  process.exit(3);
-}, 300000);
+import { sleep, installJudgeTimeout } from "./lib/criteria-harness.mjs";
+installJudgeTimeout(300000);
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 const base = process.argv[3] || (url ? new URL(url).origin : "");
 const port = process.env.CDP_PORT || "9333";

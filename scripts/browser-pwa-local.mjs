@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 
-const __judgeTimeout = setTimeout(() => {
-  console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
-  process.exit(3);
-}, 90000);
-import { sleep, trackTemp } from "./lib/criteria-harness.mjs";
+const __judgeTimeout = installJudgeTimeout(90000);
+import { sleep, trackTemp, installJudgeTimeout } from "./lib/criteria-harness.mjs";
 import { createServer } from "node:http";
 
 import { rmSync } from "node:fs";

@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-const __judgeTimeout = setTimeout(() => {
-  console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
-  process.exit(3);
-}, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
-__judgeTimeout.unref();
-
+import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
+installJudgeTimeout(Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 import { setTimeout as sleep } from "node:timers/promises";
 
 const url = process.argv[2];

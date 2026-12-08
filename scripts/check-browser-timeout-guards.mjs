@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,10 +31,7 @@ export function judge(files) {
 const selfTest = process.argv.includes("--self-test");
 if (selfTest) {
   const good = `
-const __judgeTimeout = setTimeout(() => {
-  console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 退出码 3");
-  process.exit(3);
-}, 90000);
+installJudgeTimeout(90000);
 `;
   const relaxed = good.replace("\n__judgeTimeout", "");
   const noGuard = "const x = 1;\n";

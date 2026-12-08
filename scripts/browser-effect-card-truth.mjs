@@ -1,11 +1,8 @@
 #!/usr/bin/env node
+import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const __judgeTimeout = setTimeout(() => {
-  console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
-  process.exit(3);
-}, 240000);
-
+installJudgeTimeout(240000);
 const url = process.argv[2];
 const port = process.env.CDP_PORT || (/^\d+$/.test(process.argv[3] || "") ? process.argv[3] : "9333");
 const base = url ? new URL(url).origin : "http://127.0.0.1:15900";

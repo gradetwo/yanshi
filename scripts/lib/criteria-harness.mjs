@@ -74,3 +74,12 @@ export function trackTemp(path) {
   __tempPaths.push(path);
   return path;
 }
+
+export function installJudgeTimeout(ms = Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000), msg = "判据超时（浏览器/CDP 可能没起来）") {
+  const t = setTimeout(() => {
+    console.error(`❌ 判据自身的求值失败（不是产品问题）⇒ ${msg} ⇒ 退出码 3`);
+    process.exit(3);
+  }, ms);
+  t.unref();
+  return t;
+}
