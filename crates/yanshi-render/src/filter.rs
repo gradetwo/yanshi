@@ -914,37 +914,33 @@ pub fn vibrance(buffer: &mut Buffer, amount: f32) {
 pub fn film_grain(buffer: &mut Buffer, amount: f32, size: u32, seed: u64) {
     const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let amount = amount.clamp(0.0, 1.0);
-    if amount <= 0.0 {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if amount <= 0.0 || w == 0 || h == 0 {
         return;
     }
     let size = size.clamp(1, 8) as i64;
     let origin = buffer.bbox();
-    for y in 0..buffer.height() {
-        for x in 0..buffer.width() {
-            let document_x = origin.x as i64 + x as i64;
-            let document_y = origin.y as i64 + y as i64;
-            let block_x = document_x.div_euclid(size);
-            let block_y = document_y.div_euclid(size);
-            let index = (block_y as u64)
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add(block_x as u64);
-            let mut rng = Prng::derive(seed, index);
-            let grain = rng.signed();
-            let pixel = buffer.pixel(x, y);
-            let alpha = pixel[3];
-            let luma =
-                (LUMA[0] * pixel[0] + LUMA[1] * pixel[1] + LUMA[2] * pixel[2]) / alpha.max(1e-3);
-            let centered = 2.0 * luma.clamp(0.0, 1.0) - 1.0;
-            let weight = 1.0 - centered * centered;
-            let mut out = [0.0f32; 4];
-            out[3] = alpha;
-            for channel in 0..3 {
-                let delta = grain * amount * weight * 0.25 * alpha;
-                out[channel] = pixel[channel] + delta;
+    let row_len = w * 4;
+    parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+            let block_y = (origin.y as i64 + (y0 + ry) as i64).div_euclid(size) as u64;
+            let row_hash = block_y.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                let alpha = p[3];
+                if alpha == 0.0 {
+                    continue;
+                }
+                let block_x = (origin.x as i64 + x as i64).div_euclid(size) as u64;
+                let grain = Prng::derive(seed, row_hash.wrapping_add(block_x)).signed();
+                let luma = (LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]) / alpha.max(1e-3);
+                let centered = 2.0 * luma.clamp(0.0, 1.0) - 1.0;
+                let delta = grain * amount * (1.0 - centered * centered) * 0.25 * alpha;
+                p[0] += delta;
+                p[1] += delta;
+                p[2] += delta;
             }
-            buffer.set_pixel(x, y, out);
         }
-    }
+    });
 }
 
 /// 色彩平衡（**期 3 A2：显示空间施加 + Y' 分档 + amount，原地替换**）。
@@ -1445,29 +1441,32 @@ pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
 /// 噪点：按 `seed` 逐像素确定性生成（随机量只来自原子 seed，保证可复现）。
 pub fn noise(buffer: &mut Buffer, amount: f32, seed: u64) {
     let amount = amount.clamp(0.0, 1.0);
-    if amount <= 0.0 {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if amount <= 0.0 || w == 0 || h == 0 {
         return;
     }
     let origin = buffer.bbox();
-    for y in 0..buffer.height() {
-        for x in 0..buffer.width() {
-            let document_x = origin.x as i64 + x as i64;
-            let document_y = origin.y as i64 + y as i64;
-            let index = (document_y as u64)
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add(document_x as u64);
-            let mut rng = Prng::derive(seed, index);
-            let factor = 1.0 + amount * rng.signed();
-            let pixel = buffer.pixel(x, y);
-            let alpha = pixel[3];
-            let mut out = [0.0f32; 4];
-            out[3] = alpha;
-            for channel in 0..3 {
-                out[channel] = (pixel[channel] * factor).clamp(0.0, alpha.max(0.0));
+    let row_len = w * 4;
+    parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+            let row_hash = ((origin.y as i64 + (y0 + ry) as i64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                let alpha = p[3];
+                let max_c = alpha.max(0.0);
+                if max_c == 0.0 {
+                    p[0] = 0.0;
+                    p[1] = 0.0;
+                    p[2] = 0.0;
+                    continue;
+                }
+                let doc_x = (origin.x as i64 + x as i64) as u64;
+                let factor = 1.0 + amount * Prng::derive(seed, row_hash.wrapping_add(doc_x)).signed();
+                p[0] = (p[0] * factor).clamp(0.0, max_c);
+                p[1] = (p[1] * factor).clamp(0.0, max_c);
+                p[2] = (p[2] * factor).clamp(0.0, max_c);
             }
-            buffer.set_pixel(x, y, out);
         }
-    }
+    });
 }
 
 /// 辉光：提取高光区域模糊后**加性**合成（bloom）。
@@ -2568,37 +2567,50 @@ fn blur_horizontal_band(pixels: &mut [f32], width: usize, radius: u32) {
     }
 }
 
-fn blur_horizontal_range(buffer: &mut Buffer, radius: u32, y_start: usize, y_end: usize) {
-    let width = buffer.width() as usize;
-    let rows = y_end.saturating_sub(y_start);
+#[inline]
+fn parallel_row_bands(
+    pixels: &mut [f32],
+    width: usize,
+    rows: usize,
+    work: impl Fn(usize, &mut [f32]) + Sync,
+) {
+    let row_len = width * 4;
     if width == 0 || rows == 0 {
         return;
     }
-    let row_len = width * 4;
-    let slice = &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len];
     #[cfg(not(target_arch = "wasm32"))]
     {
         let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
         if workers > 1 && width * rows >= crate::rows::PARALLEL_MIN_PIXELS {
             let bands = crate::rows::split_bands(rows as u32, workers);
             if bands.len() > 1 {
-                let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
-                let mut rest = slice;
-                for (_, band_rows) in &bands {
+                let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                let mut rest = pixels;
+                for (rel_y, band_rows) in &bands {
                     let (head, tail) = rest.split_at_mut(*band_rows as usize * row_len);
-                    jobs.push(head);
+                    jobs.push((*rel_y as usize, head));
                     rest = tail;
                 }
+                let work_ref = &work;
                 std::thread::scope(|scope| {
-                    for band in jobs {
-                        scope.spawn(move || blur_horizontal_band(band, width, radius));
+                    for (rel_y, band) in jobs {
+                        scope.spawn(move || work_ref(rel_y, band));
                     }
                 });
                 return;
             }
         }
     }
-    blur_horizontal_band(slice, width, radius);
+    work(0, pixels);
+}
+
+fn blur_horizontal_range(buffer: &mut Buffer, radius: u32, y_start: usize, y_end: usize) {
+    let width = buffer.width() as usize;
+    let rows = y_end.saturating_sub(y_start);
+    let row_len = width * 4;
+    parallel_row_bands(&mut buffer.pixels_mut()[y_start * row_len..y_end * row_len], width, rows, |_, band| {
+        blur_horizontal_band(band, width, radius);
+    });
 }
 
 #[inline]
@@ -2735,34 +2747,10 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
 fn convolve_horizontal_range(buffer: &mut Buffer, kernel: &[f32], radius: i32, y_start: usize, y_end: usize) {
     let width = buffer.width() as usize;
     let rows = y_end.saturating_sub(y_start);
-    if width == 0 || rows == 0 {
-        return;
-    }
     let row_len = width * 4;
-    let slice = &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len];
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && width * rows >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(rows as u32, workers);
-            if bands.len() > 1 {
-                let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
-                let mut rest = slice;
-                for (_, band_rows) in &bands {
-                    let (head, tail) = rest.split_at_mut(*band_rows as usize * row_len);
-                    jobs.push(head);
-                    rest = tail;
-                }
-                std::thread::scope(|scope| {
-                    for band in jobs {
-                        scope.spawn(move || convolve_horizontal_band(band, width, kernel, radius));
-                    }
-                });
-                return;
-            }
-        }
-    }
-    convolve_horizontal_band(slice, width, kernel, radius);
+    parallel_row_bands(&mut buffer.pixels_mut()[y_start * row_len..y_end * row_len], width, rows, |_, band| {
+        convolve_horizontal_band(band, width, kernel, radius);
+    });
 }
 
 fn convolve_vertical_range(buffer: &mut Buffer, kernel: &[f32], radius: i32, y_start: usize, y_end: usize) {
@@ -2774,33 +2762,9 @@ fn convolve_vertical_range(buffer: &mut Buffer, kernel: &[f32], radius: i32, y_s
     }
     let row_len = width * 4;
     let snapshot = buffer.pixels().to_vec();
-    let slice = &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len];
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && width * rows >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(rows as u32, workers);
-            if bands.len() > 1 {
-                let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
-                let mut rest = slice;
-                for (rel_start, band_rows) in &bands {
-                    let (head, tail) = rest.split_at_mut(*band_rows as usize * row_len);
-                    jobs.push((y_start + *rel_start as usize, head));
-                    rest = tail;
-                }
-                std::thread::scope(|scope| {
-                    for (band_y0, band) in jobs {
-                        let snapshot = &snapshot;
-                        scope.spawn(move || {
-                            convolve_vertical_band(band, snapshot, width, height, band_y0, kernel, radius)
-                        });
-                    }
-                });
-                return;
-            }
-        }
-    }
-    convolve_vertical_band(slice, &snapshot, width, height, y_start, kernel, radius);
+    parallel_row_bands(&mut buffer.pixels_mut()[y_start * row_len..y_end * row_len], width, rows, |rel_y, band| {
+        convolve_vertical_band(band, &snapshot, width, height, y_start + rel_y, kernel, radius);
+    });
 }
 
 #[cfg(test)]
@@ -2884,31 +2848,9 @@ fn for_each_straight_color_slice(pixels: &mut [f32], transform: &(impl Fn(&mut [
 #[inline]
 fn for_each_straight_color(buffer: &mut Buffer, transform: impl Fn(&mut [f32; 3]) + Sync) {
     let (w, h) = (buffer.width() as usize, buffer.height() as usize);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(h as u32, workers);
-            if bands.len() > 1 {
-                let row_len = w * 4;
-                let mut rest = buffer.pixels_mut();
-                let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
-                for (_, rows) in &bands {
-                    let (head, tail) = rest.split_at_mut(*rows as usize * row_len);
-                    jobs.push(head);
-                    rest = tail;
-                }
-                let t_ref = &transform;
-                std::thread::scope(|scope| {
-                    for band in jobs {
-                        scope.spawn(move || for_each_straight_color_slice(band, t_ref));
-                    }
-                });
-                return;
-            }
-        }
-    }
-    for_each_straight_color_slice(buffer.pixels_mut(), &transform);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        for_each_straight_color_slice(band, &transform);
+    });
 }
 
 /// 内核支持的调整类型名（工具层据此校验参数，避免造出无法渲染的对象）。
