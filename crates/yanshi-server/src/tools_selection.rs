@@ -86,7 +86,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
             .unwrap_or("rect");
         const KNOWN: [&str; 6] = ["rect", "ellipse", "circle", "polygon", "lasso", "path"];
         if !KNOWN.contains(&kind) && kind != "bitmap" {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("未知的选区形状 {kind:?} ⇒ 可用：rect／ellipse／polygon／bitmap （**建一个没人认领的选区比报错更坏**：之后 `clip_to_selection` 只会说「一支都没有」，看起来像调用方传错了 id）" )));
+            crate::tools::bail_invalid!("未知的选区形状 {kind:?} ⇒ 可用：rect／ellipse／polygon／bitmap （**建一个没人认领的选区比报错更坏**：之后 `clip_to_selection` 只会说「一支都没有」，看起来像调用方传错了 id）" );
         }
     }
 
@@ -184,11 +184,11 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
                 .unwrap_or(0.0)
         });
     if !(0.0..=512.0).contains(&feather) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("feather 必须在 [0, 512] 内，得到 {feather}")));
+        crate::tools::bail_invalid!("feather 必须在 [0, 512] 内，得到 {feather}");
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     if !["new", "add", "subtract", "intersect"].contains(&mode.as_str()) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 必须是 new/add/subtract/intersect，得到 {mode}" )));
+        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}" );
     }
     let mut payload = json!({
         "selection_id": selection_id,
@@ -230,7 +230,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
                 payload["merged_from"] = json!(mode);
                 payload["merged_bytes"] = json!(png_len);
             } else {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("mode={mode} 的合并结果是**空选区**（两个形状没有重叠或都是空的）⇒ 没有可提交的选区。若你要的是清空，请用 delete_selection。" )));
+                crate::tools::bail_invalid!("mode={mode} 的合并结果是**空选区**（两个形状没有重叠或都是空的）⇒ 没有可提交的选区。若你要的是清空，请用 delete_selection。" );
             }
         }
     }
@@ -642,7 +642,7 @@ pub(super) fn write_select_opaque_pixels(ctx: &mut ToolContext<'_>, args: &Value
     });
     let min_alpha = args.get("min_alpha").and_then(Value::as_f64).unwrap_or(0.0);
     if !(0.0..=1.0).contains(&min_alpha) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("min_alpha 必须在 [0, 1] 内，得到 {min_alpha}")));
+        crate::tools::bail_invalid!("min_alpha 必须在 [0, 1] 内，得到 {min_alpha}");
     }
     let binarize = args
         .get("binarize")

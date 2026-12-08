@@ -103,7 +103,7 @@ pub(super) struct FsBakeOutput {
 pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Result<FsBakeOutput> {
     let count = (width as usize).saturating_mul(height as usize);
     if source.len() != count * 4 {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("频率分离输入长度 {} 不是 {width}×{height}×4", source.len() )));
+        crate::tools::bail_invalid!("频率分离输入长度 {} 不是 {width}×{height}×4", source.len() );
     }
     let blur_start = std::time::Instant::now();
     let low = gaussian_blur_rgba8(source, width, height, sigma);
@@ -185,7 +185,7 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
         0.0
     };
     if max_error > FS_MAX_ERROR || mean_error > FS_MEAN_ERROR {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("频率分离自检失败：重建最大误差 {max_error:.5}（限 {FS_MAX_ERROR:.5}）、均值误差 {mean_error:.5}（限 {FS_MEAN_ERROR:.5}）⇒ 烘焙没有重建回源图，拒绝落组（不留半套层）" )));
+        crate::tools::bail_invalid!("频率分离自检失败：重建最大误差 {max_error:.5}（限 {FS_MAX_ERROR:.5}）、均值误差 {mean_error:.5}（限 {FS_MEAN_ERROR:.5}）⇒ 烘焙没有重建回源图，拒绝落组（不留半套层）" );
     }
     Ok(FsBakeOutput {
         low,
@@ -298,7 +298,7 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     let layer_id = require_str(args, "layer_id")?;
     let radius = args.get("radius").and_then(Value::as_f64).unwrap_or(8.0);
     if !radius.is_finite() || !(FS_RADIUS_RANGE.0..=FS_RADIUS_RANGE.1).contains(&radius) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("radius 必须在 [{}，{}] 内（高斯 sigma），得到 {radius}", FS_RADIUS_RANGE.0, FS_RADIUS_RANGE.1 )));
+        crate::tools::bail_invalid!("radius 必须在 [{}，{}] 内（高斯 sigma），得到 {radius}", FS_RADIUS_RANGE.0, FS_RADIUS_RANGE.1 );
     }
     let state = document_state(ctx)?;
     require_alive_layer(&state, &layer_id)?;
@@ -444,7 +444,7 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
     let layer_id = require_str(args, "layer_id")?;
     let mode = optional_str(args, "mode").unwrap_or_else(|| "curves".to_owned());
     if !matches!(mode.as_str(), "curves" | "gray") {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 只收 curves / gray，得到 {mode}")));
+        crate::tools::bail_invalid!("mode 只收 curves / gray，得到 {mode}");
     }
     let dodge_mid = args
         .get("dodge_mid")
@@ -453,7 +453,7 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
     let burn_mid = args.get("burn_mid").and_then(Value::as_f64).unwrap_or(0.38);
     for (key, value) in [("dodge_mid", dodge_mid), ("burn_mid", burn_mid)] {
         if !value.is_finite() || !(DB_MID_RANGE.0..=DB_MID_RANGE.1).contains(&value) {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("{key} 必须在 [{}，{}] 内（0.5 = 无效果），得到 {value}", DB_MID_RANGE.0, DB_MID_RANGE.1 )));
+            crate::tools::bail_invalid!("{key} 必须在 [{}，{}] 内（0.5 = 无效果），得到 {value}", DB_MID_RANGE.0, DB_MID_RANGE.1 );
         }
     }
     let state = document_state(ctx)?;

@@ -6,7 +6,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     let aliased = kind == EffectKind::Filter && matches!(name, "emboss" | "impasto");
     let aliased = aliased || (kind == EffectKind::Adjustment && name == "vibrance_natural");
     if !kind.supported().contains(&name) && !aliased {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("内核未实现该{}：{name}；支持 {}", match kind { EffectKind::Adjustment => "调整类型", EffectKind::Filter => "滤镜", }, kind.supported().join(" / ") )));
+        crate::tools::bail_invalid!("内核未实现该{}：{name}；支持 {}", match kind { EffectKind::Adjustment => "调整类型", EffectKind::Filter => "滤镜", }, kind.supported().join(" / ") );
     }
     let Some(object) = params.as_object() else {
         if params.is_null() {
@@ -96,7 +96,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     for (key, low, high) in checks {
         if let Some(value) = number(key) {
             if !(*low..=*high).contains(&value) {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 必须在 [{low}, {high}] 内，得到 {value}" )));
+                crate::tools::bail_invalid!("{name} 的 {key} 必须在 [{low}, {high}] 内，得到 {value}" );
             }
         }
     }
@@ -138,19 +138,19 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             if !known {
                 let mut allowed: Vec<&str> = checks.iter().map(|(k, _, _)| *k).collect();
                 allowed.sort_unstable();
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 不认识参数 `{key}`（**不会静默忽略**）⇒ 数值键：{}；另有若干数组类键（如 air／points／matrix／weights）按各自说明使用", allowed.join(" / ") )));
+                crate::tools::bail_invalid!("{name} 不认识参数 `{key}`（**不会静默忽略**）⇒ 数值键：{}；另有若干数组类键（如 air／points／matrix／weights）按各自说明使用", allowed.join(" / ") );
             }
         }
     }
     if name == "levels" {
         if let Some(channel) = object.get("channel").and_then(Value::as_str) {
             if !["rgb", "r", "g", "b"].contains(&channel) {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("levels 的 channel 只能是 rgb/r/g/b，得到 {channel}" )));
+                crate::tools::bail_invalid!("levels 的 channel 只能是 rgb/r/g/b，得到 {channel}" );
             }
         }
         if let (Some(black), Some(white)) = (number("black"), number("white")) {
             if black >= white {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("levels 需要 black < white，得到 {black} / {white}" )));
+                crate::tools::bail_invalid!("levels 需要 black < white，得到 {black} / {white}" );
             }
         }
     }
@@ -169,7 +169,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 return Err(crate::tools::err_detail!(InvalidArgument, "dehaze 的 air 分量必须是数字"));
             };
             if !(0.0..=1.0).contains(&value) {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("dehaze 的 air 分量必须在 [0, 1] 内，得到 {value}" )));
+                crate::tools::bail_invalid!("dehaze 的 air 分量必须在 [0, 1] 内，得到 {value}" );
             }
         }
     }
@@ -179,7 +179,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 .as_str()
                 .is_some_and(|text| matches!(text, "alpha" | "luminance"));
             if !ok {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("relief 的 height_source 只能是 alpha/luminance，得到 {value}" )));
+                crate::tools::bail_invalid!("relief 的 height_source 只能是 alpha/luminance，得到 {value}" );
             }
         }
     }
@@ -195,17 +195,17 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 continue;
             };
             let Some(array) = value.as_array() else {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 必须是 [r,g,b]")));
+                crate::tools::bail_invalid!("{name} 的 {key} 必须是 [r,g,b]");
             };
             if array.len() != 3 {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 必须是三个分量")));
+                crate::tools::bail_invalid!("{name} 的 {key} 必须是三个分量");
             }
             for component in array {
                 let Some(value) = component.as_f64() else {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 分量必须是数字")));
+                    crate::tools::bail_invalid!("{name} 的 {key} 分量必须是数字");
                 };
                 if !(-1.0..=1.0).contains(&value) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 {key} 分量必须在 [-1, 1] 内，得到 {value}" )));
+                    crate::tools::bail_invalid!("{name} 的 {key} 分量必须在 [-1, 1] 内，得到 {value}" );
                 }
             }
         }
@@ -213,7 +213,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     if name == "lens" || name == "perspective" {
         if let Some(value) = object.get("auto_crop") {
             if !value.is_boolean() {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 的 auto_crop 必须是布尔，得到 {value}")));
+                crate::tools::bail_invalid!("{name} 的 auto_crop 必须是布尔，得到 {value}");
             }
         }
     }
@@ -225,7 +225,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             crate::tools::err_detail!(InvalidArgument, "perspective 的 quad 必须是 4 个 [x,y]")
         })?;
         if points.len() != 4 {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("perspective 的 quad 必须有 4 个点，得到 {}", points.len() )));
+            crate::tools::bail_invalid!("perspective 的 quad 必须有 4 个点，得到 {}", points.len() );
         }
         let mut coords = [[0.0f64; 2]; 4];
         for (i, point) in points.iter().enumerate() {
@@ -258,7 +258,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     if name == "curves" {
         if let Some(channel) = object.get("channel").and_then(Value::as_str) {
             if !["rgb", "r", "g", "b", "l", "h", "s"].contains(&channel) {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("curves 的 channel 只能是 rgb/r/g/b/l/h/s，得到 {channel}" )));
+                crate::tools::bail_invalid!("curves 的 channel 只能是 rgb/r/g/b/l/h/s，得到 {channel}" );
             }
         }
         if let Some(points) = object.get("points") {
@@ -280,7 +280,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                         return Err(crate::tools::err_detail!(InvalidArgument, "curves 控制点必须是数字"));
                     };
                     if !(0.0..=1.0).contains(&value) {
-                        return Err(crate::tools::err_detail!(InvalidArgument, format!("curves 控制点必须在 [0,1] 归一化空间，得到 {value}" )));
+                        crate::tools::bail_invalid!("curves 控制点必须在 [0,1] 归一化空间，得到 {value}" );
                     }
                 }
             }
@@ -296,7 +296,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                     return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 weights 分量必须是数字"));
                 };
                 if !value.is_finite() {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 weights 分量必须是有限数，得到 {value}" )));
+                    crate::tools::bail_invalid!("black_and_white 的 weights 分量必须是有限数，得到 {value}" );
                 }
             }
         }
@@ -305,7 +305,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 amount 必须是数字"));
             };
             if !value.is_finite() || !(0.0..=1.0).contains(&value) {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 amount 必须在 [0,1] 内，得到 {value}" )));
+                crate::tools::bail_invalid!("black_and_white 的 amount 必须在 [0,1] 内，得到 {value}" );
             }
         }
         if let Some(tint) = object.get("tint") {
@@ -317,7 +317,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                     return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 tint 分量必须是数字"));
                 };
                 if !(0.0..=1.0).contains(&value) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 tint 分量必须在 [0,1] 内，得到 {value}" )));
+                    crate::tools::bail_invalid!("black_and_white 的 tint 分量必须在 [0,1] 内，得到 {value}" );
                 }
             }
         }
@@ -327,13 +327,13 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             };
             for (range_name, range_value) in ranges_obj {
                 if !yanshi_render::filter::HSL_RANGE_NAMES.contains(&range_name.as_str()) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 ranges 档名「{range_name}」不认识；可用：{}", yanshi_render::filter::HSL_RANGE_NAMES.join(" / ") )));
+                    crate::tools::bail_invalid!("black_and_white 的 ranges 档名「{range_name}」不认识；可用：{}", yanshi_render::filter::HSL_RANGE_NAMES.join(" / ") );
                 }
                 let Some(number) = range_value.as_f64() else {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 ranges.{range_name} 必须是数字" )));
+                    crate::tools::bail_invalid!("black_and_white 的 ranges.{range_name} 必须是数字" );
                 };
                 if !number.is_finite() || !(0.0..=2.0).contains(&number) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("black_and_white 的 ranges.{range_name} 必须在 [0, 2] 内，得到 {number}" )));
+                    crate::tools::bail_invalid!("black_and_white 的 ranges.{range_name} 必须在 [0, 2] 内，得到 {number}" );
                 }
             }
         }
@@ -345,24 +345,24 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             };
             for (range_name, range_value) in ranges_obj {
                 if !yanshi_render::filter::HSL_RANGE_NAMES.contains(&range_name.as_str()) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges 档名「{range_name}」不认识；可用：{}", yanshi_render::filter::HSL_RANGE_NAMES.join(" / ") )));
+                    crate::tools::bail_invalid!("hsl 的 ranges 档名「{range_name}」不认识；可用：{}", yanshi_render::filter::HSL_RANGE_NAMES.join(" / ") );
                 }
                 let Some(range_obj) = range_value.as_object() else {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges.{range_name} 必须是对象")));
+                    crate::tools::bail_invalid!("hsl 的 ranges.{range_name} 必须是对象");
                 };
                 for (key, value) in range_obj {
                     let domain = match key.as_str() {
                         "hue" => (-180.0, 180.0),
                         "saturation" | "lightness" => (-100.0, 100.0),
                         other => {
-                            return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges.{range_name} 有未知键「{other}」；只收 hue / saturation / lightness" )));
+                            crate::tools::bail_invalid!("hsl 的 ranges.{range_name} 有未知键「{other}」；只收 hue / saturation / lightness" );
                         }
                     };
                     let Some(number) = value.as_f64() else {
-                        return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges.{range_name}.{key} 必须是数字" )));
+                        crate::tools::bail_invalid!("hsl 的 ranges.{range_name}.{key} 必须是数字" );
                     };
                     if !number.is_finite() || !(domain.0..=domain.1).contains(&number) {
-                        return Err(crate::tools::err_detail!(InvalidArgument, format!("hsl 的 ranges.{range_name}.{key} 必须在 [{}, {}] 内，得到 {number}", domain.0, domain.1 )));
+                        crate::tools::bail_invalid!("hsl 的 ranges.{range_name}.{key} 必须在 [{}, {}] 内，得到 {number}", domain.0, domain.1 );
                     }
                 }
             }
@@ -382,7 +382,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                         return Err(crate::tools::err_detail!(InvalidArgument, "channel_mixer 的 matrix 必须是数字"));
                     };
                     if !number.is_finite() {
-                        return Err(crate::tools::err_detail!(InvalidArgument, format!("channel_mixer 的 matrix 必须是有限数，得到 {number}" )));
+                        crate::tools::bail_invalid!("channel_mixer 的 matrix 必须是有限数，得到 {number}" );
                     }
                 }
             }
@@ -396,7 +396,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                     return Err(crate::tools::err_detail!(InvalidArgument, "channel_mixer 的 constants 分量必须是数字"));
                 };
                 if !value.is_finite() {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("channel_mixer 的 constants 分量必须是有限数，得到 {value}" )));
+                    crate::tools::bail_invalid!("channel_mixer 的 constants 分量必须是有限数，得到 {value}" );
                 }
             }
         }
@@ -412,10 +412,10 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         ] {
             if let Some(value) = object.get(key) {
                 let Some(number) = value.as_f64() else {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("calibrate_primaries 的 {key} 必须是数字")));
+                    crate::tools::bail_invalid!("calibrate_primaries 的 {key} 必须是数字");
                 };
                 if !number.is_finite() || !(-100.0..=100.0).contains(&number) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("calibrate_primaries 的 {key} 必须在 [-100, 100] 之间，得到 {number}" )));
+                    crate::tools::bail_invalid!("calibrate_primaries 的 {key} 必须在 [-100, 100] 之间，得到 {number}" );
                 }
             }
         }
@@ -436,7 +436,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                     return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 色标位置必须是数字"));
                 };
                 if !(0.0..=1.0).contains(&pos) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("gradient_map 色标位置必须在 [0,1] 内，得到 {pos}" )));
+                    crate::tools::bail_invalid!("gradient_map 色标位置必须在 [0,1] 内，得到 {pos}" );
                 }
                 let Some(color) = pair[1].as_array().filter(|color| color.len() == 3) else {
                     return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 色标颜色必须是 [r,g,b]"));
@@ -446,7 +446,7 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                         return Err(crate::tools::err_detail!(InvalidArgument, "gradient_map 色标颜色分量必须是数字"));
                     };
                     if !(0.0..=1.0).contains(&value) {
-                        return Err(crate::tools::err_detail!(InvalidArgument, format!("gradient_map 色标颜色分量必须在 [0,1] 内，得到 {value}" )));
+                        crate::tools::bail_invalid!("gradient_map 色标颜色分量必须在 [0,1] 内，得到 {value}" );
                     }
                 }
             }
@@ -459,17 +459,17 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             };
             for (key, value) in map {
                 if !yanshi_render::SELECTIVE_COLOR_RANGES.contains(&key.as_str()) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("selective_color 的 adjust 未知色类 {key}；可选 {}", yanshi_render::SELECTIVE_COLOR_RANGES.join(" / ") )));
+                    crate::tools::bail_invalid!("selective_color 的 adjust 未知色类 {key}；可选 {}", yanshi_render::SELECTIVE_COLOR_RANGES.join(" / ") );
                 }
                 let Some(array) = value.as_array().filter(|array| array.len() == 4) else {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("selective_color 的 {key} 必须是 [c,m,y,k] 四个分量" )));
+                    crate::tools::bail_invalid!("selective_color 的 {key} 必须是 [c,m,y,k] 四个分量" );
                 };
                 for component in array {
                     let Some(offset) = component.as_f64() else {
-                        return Err(crate::tools::err_detail!(InvalidArgument, format!("selective_color 的 {key} 分量必须是数字" )));
+                        crate::tools::bail_invalid!("selective_color 的 {key} 分量必须是数字" );
                     };
                     if !(-1.0..=1.0).contains(&offset) {
-                        return Err(crate::tools::err_detail!(InvalidArgument, format!("selective_color 的 {key} 分量必须在 [-1,1] 内，得到 {offset}" )));
+                        crate::tools::bail_invalid!("selective_color 的 {key} 分量必须在 [-1,1] 内，得到 {offset}" );
                     }
                 }
             }
@@ -482,18 +482,18 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         match (size, table) {
             (Some(size), Some(table)) => {
                 if !(2..=64).contains(&size) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("color_lut 的 size 必须在 [2,64] 内，得到 {size}" )));
+                    crate::tools::bail_invalid!("color_lut 的 size 必须在 [2,64] 内，得到 {size}" );
                 }
                 let expected = (size as usize).pow(3) * 3;
                 if table.len() != expected {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("color_lut 的 table 长度应为 {expected}（size³×3），得到 {}", table.len() )));
+                    crate::tools::bail_invalid!("color_lut 的 table 长度应为 {expected}（size³×3），得到 {}", table.len() );
                 }
                 for component in table {
                     let Some(value) = component.as_f64() else {
                         return Err(crate::tools::err_detail!(InvalidArgument, "color_lut 的 table 分量必须是数字"));
                     };
                     if !(0.0..=1.0).contains(&value) {
-                        return Err(crate::tools::err_detail!(InvalidArgument, format!("color_lut 的 table 分量必须在 [0,1] 内，得到 {value}" )));
+                        crate::tools::bail_invalid!("color_lut 的 table 分量必须在 [0,1] 内，得到 {value}" );
                     }
                 }
             }

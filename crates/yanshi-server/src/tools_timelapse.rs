@@ -549,10 +549,10 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         )
     };
     if atoms.len() <= 1 {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("文档 {doc_id} 里还没有绘画过程（只有 {} 个 atom）⇒ 先画几笔再导出", atoms.len() )));
+        crate::tools::bail_invalid!("文档 {doc_id} 里还没有绘画过程（只有 {} 个 atom）⇒ 先画几笔再导出", atoms.len() );
     }
     if source_w == 0 || source_h == 0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("文档 {doc_id} 尺寸不可用（{source_w}×{source_h}）")));
+        crate::tools::bail_invalid!("文档 {doc_id} 尺寸不可用（{source_w}×{source_h}）");
     }
 
     probe_ffmpeg()?;

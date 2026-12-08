@@ -23,10 +23,10 @@ pub(super) fn brush_sensors_from_value(value: &Value) -> Result<BrushSensors> {
             None | Some(Value::Null) => Ok(0.0),
             Some(raw) => {
                 let Some(v) = raw.as_f64() else {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("sensors.{key} 必须是数字")));
+                    crate::tools::bail_invalid!("sensors.{key} 必须是数字");
                 };
                 if !v.is_finite() || !(lo..=hi).contains(&v) {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("sensors.{key} 必须在 {lo}..{hi}（给了 {v}）⇒ 越界不静默夹紧" )));
+                    crate::tools::bail_invalid!("sensors.{key} 必须在 {lo}..{hi}（给了 {v}）⇒ 越界不静默夹紧" );
                 }
                 Ok(v as f32)
             }
@@ -385,7 +385,7 @@ fn paint_and_commit_brush_segment(
                                 },
                             );
                             if let Some(blob) = report.failed.first() {
-                                return Err(crate::tools::err_detail!(InvalidArgument, format!("位图选区的蒙版 blob 解不开：{blob} ⇒ 支持 **8 位灰度 PNG**、**RGBA PNG（取 alpha）**、**raw RGBA（w×h×4，取 alpha）**、**raw L8（w×h）**；raw 形态必须在 shape 里给 `width`/`height` ✓ —— 以前这里**静默**当成「什么都没选」⇒ `ok:true` 而一个像素不落 ✗" )));
+                                crate::tools::bail_invalid!("位图选区的蒙版 blob 解不开：{blob} ⇒ 支持 **8 位灰度 PNG**、**RGBA PNG（取 alpha）**、**raw RGBA（w×h×4，取 alpha）**、**raw L8（w×h）**；raw 形态必须在 shape 里给 `width`/`height` ✓ —— 以前这里**静默**当成「什么都没选」⇒ `ok:true` 而一个像素不落 ✗" );
                             }
                             let shape =
                                 yanshi_render::selection::SelectionShape::from_selection(sel);
@@ -757,7 +757,7 @@ fn decide_smudge_split(
 pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let anchor_mode = optional_str(args, "anchor_mode").unwrap_or_else(|| "data".to_owned());
     if anchor_mode != "data" {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("anchor_mode 只支持 data（缺省）—— {anchor_mode} 还没实现：dual（两张图：干净 ＋ 带 Overlay）需要额外的缩略图合成通道，已记录在需求文档 P1 #12" )));
+        crate::tools::bail_invalid!("anchor_mode 只支持 data（缺省）—— {anchor_mode} 还没实现：dual（两张图：干净 ＋ 带 Overlay）需要额外的缩略图合成通道，已记录在需求文档 P1 #12" );
     }
     ctx.pending_label = optional_str(args, "label");
     ctx.pending_group_id = optional_str(args, "group_id");
@@ -816,7 +816,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let color_to_source = args.get("color_to").cloned().unwrap_or(Value::Null);
     if let Some(raw) = args.get("opacity").and_then(Value::as_f64) {
         if !(0.0..=1.0).contains(&raw) {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("opacity 必须在 0..1（给了 {raw}）⇒ 越界不再静默夹紧；0 = 全透明，1 = 全不透明" )));
+            crate::tools::bail_invalid!("opacity 必须在 0..1（给了 {raw}）⇒ 越界不再静默夹紧；0 = 全透明，1 = 全不透明" );
         }
     }
     let (doc_width, doc_height) = ctx
@@ -834,7 +834,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let entirely_outside = x1 <= 0 || y1 <= 0 || x0 >= doc_width || y0 >= doc_height;
     let clipped = x0 < 0 || y0 < 0 || x1 > doc_width || y1 > doc_height;
     if entirely_outside {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("整条笔迹都在画布**外面** ⇒ 一枚 dab 都不会落上 ✓。画布是 {doc_width}×{doc_height} （原点在**左上角** ✓，坐标就是**文档像素** ✓），而这条笔迹的范围是 x {x0}..{x1}、y {y0}..{y1}（含笔尖半径）⇒ 把坐标挪进画布内即可 ✓ —— 这不是笔刷的问题 ✗，**别去换笔刷** ✓" )));
+        crate::tools::bail_invalid!("整条笔迹都在画布**外面** ⇒ 一枚 dab 都不会落上 ✓。画布是 {doc_width}×{doc_height} （原点在**左上角** ✓，坐标就是**文档像素** ✓），而这条笔迹的范围是 x {x0}..{x1}、y {y0}..{y1}（含笔尖半径）⇒ 把坐标挪进画布内即可 ✓ —— 这不是笔刷的问题 ✗，**别去换笔刷** ✓" );
     }
     let points = if optional_bool(args, "smooth").unwrap_or(false) {
         smooth_stroke_points(&points)
@@ -1667,7 +1667,7 @@ pub(super) fn check_smudge_budget(
         .sum();
     let predicted_ms = smudge_stroke_cost_ms(path_len, radius_px);
     if predicted_ms > SMUDGE_BUDGET_MS {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("这一笔涂抹成本太高：预测约 {:.0} 秒（路径 {:.0} px × 半径 {:.0} px，预算 30 秒）⇒ 涂抹笔刷的印章成本随半径平方增长。改法（任选）：把 size 从 {:.0} 改小，或把路径拆成几笔，或把 brush_params.smudge_length 改小。（smudge = {smudge_amount}，拖曳长度 {drag_length:.1} px）", predicted_ms / 1000.0, path_len, radius_px, size.unwrap_or(radius_px * 2.0), )));
+        crate::tools::bail_invalid!("这一笔涂抹成本太高：预测约 {:.0} 秒（路径 {:.0} px × 半径 {:.0} px，预算 30 秒）⇒ 涂抹笔刷的印章成本随半径平方增长。改法（任选）：把 size 从 {:.0} 改小，或把路径拆成几笔，或把 brush_params.smudge_length 改小。（smudge = {smudge_amount}，拖曳长度 {drag_length:.1} px）", predicted_ms / 1000.0, path_len, radius_px, size.unwrap_or(radius_px * 2.0), );
     }
     Ok(())
 }

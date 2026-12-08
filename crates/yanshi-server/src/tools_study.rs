@@ -825,7 +825,7 @@ pub(super) fn read_reference_trace_region(
             crate::tools::err_detail!(InvalidArgument, "mask_path 不是可解码的 8 位非交错 RGB/RGBA PNG")
         })?;
         if mw as usize != iw || mh as usize != ih {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("mask_path 尺寸 {}×{} 与 image_path 尺寸 {}×{} 不一致", mw, mh, iw, ih )));
+            crate::tools::bail_invalid!("mask_path 尺寸 {}×{} 与 image_path 尺寸 {}×{} 不一致", mw, mh, iw, ih );
         }
         mask_from_rgba(&mask_rgba, iw, ih)
     } else {

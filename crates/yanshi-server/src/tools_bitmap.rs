@@ -111,7 +111,7 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     if let Some(obj) = bitmap.as_object() {
         for key in obj.keys() {
             if !BITMAP_KEYS.contains(&key.as_str()) {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("bitmap 含未知键 `{key}`（只认 blob_hash/size/mime_type/width/height）⇒ 未知参数不会被静默忽略，请去掉它或先用 put_blob 入库" )));
+                crate::tools::bail_invalid!("bitmap 含未知键 `{key}`（只认 blob_hash/size/mime_type/width/height）⇒ 未知参数不会被静默忽略，请去掉它或先用 put_blob 入库" );
             }
         }
     }
@@ -188,7 +188,7 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             raw_import = Some(outcome);
         } else if let Some(options) = args.get("raw_options") {
             if !options.is_null() {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("raw_options 只能用于 RAW 源对象（bitmap.mime_type = {}），本对象的 mime_type 是 {declared_mime}——展开参数不会被静默忽略，请去掉 raw_options 或先把 RAW 文件经 put_blob 入库", yanshi_render::RAW_SOURCE_MIME )));
+                crate::tools::bail_invalid!("raw_options 只能用于 RAW 源对象（bitmap.mime_type = {}），本对象的 mime_type 是 {declared_mime}——展开参数不会被静默忽略，请去掉 raw_options 或先把 RAW 文件经 put_blob 入库", yanshi_render::RAW_SOURCE_MIME );
             }
         }
     }

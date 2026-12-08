@@ -4623,7 +4623,7 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     let tolerance = args.get("tolerance").and_then(Value::as_f64).unwrap_or(0.2);
     if !(0.0..=1.0).contains(&tolerance) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("tolerance 必须在 [0, 1] 内，得到 {tolerance}")));
+        crate::tools::bail_invalid!("tolerance 必须在 [0, 1] 内，得到 {tolerance}");
     }
     let contiguous = args
         .get("contiguous")
@@ -4639,11 +4639,11 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     if !["new", "add", "subtract", "intersect"].contains(&mode.as_str()) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 必须是 new/add/subtract/intersect，得到 {mode}" )));
+        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}" );
     }
     let feather = args.get("feather").and_then(Value::as_f64).unwrap_or(0.0);
     if !(0.0..=512.0).contains(&feather) || !feather.is_finite() {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("feather 必须在 [0, 512] 内，得到 {feather}")));
+        crate::tools::bail_invalid!("feather 必须在 [0, 512] 内，得到 {feather}");
     }
     let want_preview = args
         .get("preview")
@@ -4657,7 +4657,7 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     for (sx, sy) in &seeds {
         if !(0.0 <= *sx && *sx < canvas_w as f64 && 0.0 <= *sy && *sy < canvas_h as f64) {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("seed [{sx}, {sy}] 不在画布 [0, 0, {canvas_w}, {canvas_h}] 内" )));
+            crate::tools::bail_invalid!("seed [{sx}, {sy}] 不在画布 [0, 0, {canvas_w}, {canvas_h}] 内" );
         }
     }
     let region = Bbox::new(0.0, 0.0, canvas_w as f64, canvas_h as f64);

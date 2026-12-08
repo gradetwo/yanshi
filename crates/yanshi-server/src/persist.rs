@@ -467,7 +467,7 @@ impl FileStore {
                 continue;
             }
             if let Some((broken_index, message)) = &broken {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("原子日志第 {broken_index} 行损坏: {message}")));
+                crate::tools::bail_invalid!("原子日志第 {broken_index} 行损坏: {message}");
             }
             match serde_json::from_str::<Atom>(trimmed) {
                 Ok(atom) => atoms.push(atom),
@@ -506,7 +506,7 @@ impl FileStore {
                 continue;
             }
             if let Some((broken_index, message)) = &broken {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("原子日志第 {broken_index} 行损坏: {message}")));
+                crate::tools::bail_invalid!("原子日志第 {broken_index} 行损坏: {message}");
             }
             match serde_json::from_str::<Atom>(trimmed) {
                 Ok(atom) => {

@@ -641,7 +641,7 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let cols_f = (region.w / cell_size).ceil();
     let rows_f = (region.h / cell_size).ceil();
     if cols_f * rows_f > 10_000.0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("网格 {cols_f}×{rows_f} 超过 10000 格上限 ⇒ 请调大 cell_size（当前 {cell_size}）" )));
+        crate::tools::bail_invalid!("网格 {cols_f}×{rows_f} 超过 10000 格上限 ⇒ 请调大 cell_size（当前 {cell_size}）" );
     }
     let cols = cols_f as usize;
     let rows = rows_f as usize;

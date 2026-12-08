@@ -468,7 +468,7 @@ fn asset_file_name(name: &str) -> Result<String> {
         || clean.contains('\\')
         || clean.contains("..")
     {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("资产文件名不合法：{name}")));
+        crate::tools::bail_invalid!("资产文件名不合法：{name}");
     }
     Ok(clean.to_string())
 }
@@ -1045,11 +1045,11 @@ impl Workspace {
         const MAX_CANVAS_EDGE: u32 = 16_384;
         const MAX_CANVAS_PIXELS: u64 = 1 << 28;
         if spec.width > MAX_CANVAS_EDGE || spec.height > MAX_CANVAS_EDGE {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("画布单边上限 {MAX_CANVAS_EDGE}（请求 {}×{}）⇒ 超过就必然 OOM，所以在这里拒绝", spec.width, spec.height )));
+            crate::tools::bail_invalid!("画布单边上限 {MAX_CANVAS_EDGE}（请求 {}×{}）⇒ 超过就必然 OOM，所以在这里拒绝", spec.width, spec.height );
         }
         let pixels = u64::from(spec.width).saturating_mul(u64::from(spec.height));
         if pixels > MAX_CANVAS_PIXELS {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("画布总像素上限 {MAX_CANVAS_PIXELS}（请求 {}×{} = {pixels}）⇒ 超过就必然 OOM，所以在这里拒绝", spec.width, spec.height )));
+            crate::tools::bail_invalid!("画布总像素上限 {MAX_CANVAS_PIXELS}（请求 {}×{} = {pixels}）⇒ 超过就必然 OOM，所以在这里拒绝", spec.width, spec.height );
         }
         if self.documents.contains_key(&doc_id) {
             return Err(crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 已打开")));
@@ -1681,7 +1681,7 @@ impl Workspace {
             || doc_id.contains('\\')
             || doc_id.contains("..")
         {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("文档 id 不合法：{doc_id:?}")));
+            crate::tools::bail_invalid!("文档 id 不合法：{doc_id:?}");
         }
         let subscribers = self
             .documents
@@ -2317,7 +2317,7 @@ impl Workspace {
             }
         }
         let Some(atoms_text) = atoms_text else {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("这不是一个工程包：里面没有 atoms.jsonl ⇒ 实际内容：{}", names.join(" / ") )));
+            crate::tools::bail_invalid!("这不是一个工程包：里面没有 atoms.jsonl ⇒ 实际内容：{}", names.join(" / ") );
         };
         let meta: Option<DocumentMeta> = match &meta_text {
             Some(text) => Some(serde_json::from_str(text).map_err(|error| {
@@ -2338,10 +2338,10 @@ impl Workspace {
             match blob_encoding.as_deref() {
                 Some(PACKAGE_BLOB_ENCODING) => {}
                 Some(other) => {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("包里的 blobs.encoding 是「{other}」⇒ 这个版本只认「{PACKAGE_BLOB_ENCODING}」⇒ 拒绝导入（硬猜会把坏字节悄悄导入 ✗）" )));
+                    crate::tools::bail_invalid!("包里的 blobs.encoding 是「{other}」⇒ 这个版本只认「{PACKAGE_BLOB_ENCODING}」⇒ 拒绝导入（硬猜会把坏字节悄悄导入 ✗）" );
                 }
                 None => {
-                    return Err(crate::tools::err_detail!(InvalidArgument, format!("包里有 {} 个 blob，却没有 blobs.encoding ⇒ 拒绝导入 ✗：不猜编码（默认按明文读会把「字节解释错了」变成「看起来导入成功」✗）。本版本导出的包一律带 `blobs.encoding: {PACKAGE_BLOB_ENCODING}` ✓", blobs.len() )));
+                    crate::tools::bail_invalid!("包里有 {} 个 blob，却没有 blobs.encoding ⇒ 拒绝导入 ✗：不猜编码（默认按明文读会把「字节解释错了」变成「看起来导入成功」✗）。本版本导出的包一律带 `blobs.encoding: {PACKAGE_BLOB_ENCODING}` ✓", blobs.len() );
                 }
             }
         }
@@ -2356,7 +2356,7 @@ impl Workspace {
             };
             let hash = self.store.put(&plain)?;
             if hash.hex().to_ascii_lowercase() != *hex {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("工程包里的 blob 坏了：路径写着 {hex}，但内容的哈希是 {} ⇒ 拒绝导入", hash.hex() )));
+                crate::tools::bail_invalid!("工程包里的 blob 坏了：路径写着 {hex}，但内容的哈希是 {} ⇒ 拒绝导入", hash.hex() );
             }
             restored += 1;
         }
@@ -2540,7 +2540,7 @@ impl Workspace {
         };
         let name = dir.unwrap_or("textures");
         if name.is_empty() || name.contains("..") || name.starts_with('/') || name.contains('\\') {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("纹理缓存目录名不合法：{name}")));
+            crate::tools::bail_invalid!("纹理缓存目录名不合法：{name}");
         }
         Ok(persist.root().join(name))
     }
@@ -2604,10 +2604,10 @@ impl Workspace {
             .map(|(_, ext)| ext.to_ascii_lowercase())
             .unwrap_or_default();
         if !extensions.contains(&extension.as_str()) {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("{kind} 不接受 .{extension} ⇒ 可用扩展名：{}", extensions.join(" / ") )));
+            crate::tools::bail_invalid!("{kind} 不接受 .{extension} ⇒ 可用扩展名：{}", extensions.join(" / ") );
         }
         if bytes.is_empty() {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("{name} 是空文件 ⇒ 没有可导入的内容")));
+            crate::tools::bail_invalid!("{name} 是空文件 ⇒ 没有可导入的内容");
         }
         let dir = self.asset_dir(kind)?;
         std::fs::create_dir_all(&dir).map_err(|error| {

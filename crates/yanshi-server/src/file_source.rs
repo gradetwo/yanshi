@@ -87,7 +87,7 @@ pub fn url_scheme(text: &str) -> Option<&str> {
 /// 三来源互斥判定（设计 4.2 定版）：`given` 是本次实际给了的来源名
 pub fn check_exclusive(given: &[&str]) -> Result<()> {
     if given.len() > 1 {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("来源互斥：{} 只能给一个（本次给了 {} 个：{}）", given.join(" / "), given.len(), given.join("、"), )));
+        crate::tools::bail_invalid!("来源互斥：{} 只能给一个（本次给了 {} 个：{}）", given.join(" / "), given.len(), given.join("、"), );
     }
     Ok(())
 }
@@ -122,7 +122,7 @@ pub fn resolve_local_path(
     cap: usize,
 ) -> Result<(Vec<u8>, PathBuf)> {
     if raw.split(['/', '\\']).any(|seg| seg == "..") {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("path 不许含 `..` 组件（防路径穿越）：{raw}")));
+        crate::tools::bail_invalid!("path 不许含 `..` 组件（防路径穿越）：{raw}");
     }
     let candidate = match root {
         Some(root) if !Path::new(raw).is_absolute() => root.join(raw),
@@ -287,7 +287,7 @@ fn ensure_public_fetch_target(url: &str) -> Result<()> {
         return Ok(());
     }
     let Some((host, port)) = url_host_port(url) else {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（地址）：URL 里解析不出主机：{url}")));
+        crate::tools::bail_invalid!("拉取失败（地址）：URL 里解析不出主机：{url}");
     };
     let addresses: Vec<std::net::IpAddr> = match host.parse::<std::net::IpAddr>() {
         Ok(ip) => vec![ip],
@@ -303,7 +303,7 @@ fn ensure_public_fetch_target(url: &str) -> Result<()> {
         return Err(crate::tools::err_detail!(Degraded, format!("拉取失败（解析）：{host} 没有解析到任何地址")));
     }
     if let Some(ip) = addresses.iter().find(|ip| fetch_ip_is_forbidden(**ip)) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（内网地址）：{url} 解析到 {ip} ⇒ 默认禁止访问私网/环回/链路本地（SSRF）；本机调试可设 YANSHI_ALLOW_PRIVATE_URL_FETCH=1" )));
+        crate::tools::bail_invalid!("拉取失败（内网地址）：{url} 解析到 {ip} ⇒ 默认禁止访问私网/环回/链路本地（SSRF）；本机调试可设 YANSHI_ALLOW_PRIVATE_URL_FETCH=1" );
     }
     Ok(())
 }
@@ -330,7 +330,7 @@ pub fn fetch_url_with(
             ));
         }
     } else {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（协议）：URL 形态不正确：{url}")));
+        crate::tools::bail_invalid!("拉取失败（协议）：URL 形态不正确：{url}");
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(connect_timeout))
@@ -367,16 +367,16 @@ pub fn fetch_url_with(
             };
             hops += 1;
             if hops > MAX_REDIRECTS {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（重定向）：{url} 跟随超过 {MAX_REDIRECTS} 跳" )));
+                crate::tools::bail_invalid!("拉取失败（重定向）：{url} 跟随超过 {MAX_REDIRECTS} 跳" );
             }
             let next = resolve_location(&current, &location).ok_or_else(|| {
                 crate::tools::err_detail!(InvalidArgument, format!("拉取失败（重定向）：{current} 的 Location 无法解析：{location}" ))
             })?;
             if !is_http_url(&next) {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（重定向）：{current} ⇒ {next} 不是 http(s)，已拒绝跟随" )));
+                crate::tools::bail_invalid!("拉取失败（重定向）：{current} ⇒ {next} 不是 http(s)，已拒绝跟随" );
             }
             if is_downgrade(&current, &next) {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（重定向）：{current} ⇒ {next} 是 https→http 降级，已拒绝跟随" )));
+                crate::tools::bail_invalid!("拉取失败（重定向）：{current} ⇒ {next} 是 https→http 降级，已拒绝跟随" );
             }
             current = next;
             continue;
@@ -397,7 +397,7 @@ pub fn fetch_url_with(
                 .trim()
                 .to_ascii_lowercase();
             if !base.starts_with("image/") && base != "application/octet-stream" {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（类型）：{current} 的 Content-Type 是 {ct}，只接受 image/* 或 application/octet-stream" )));
+                crate::tools::bail_invalid!("拉取失败（类型）：{current} 的 Content-Type 是 {ct}，只接受 image/* 或 application/octet-stream" );
             }
         }
         if let Some(len) = response
@@ -440,7 +440,7 @@ pub fn fetch_url_with(
             })
             .unwrap_or(false);
         if declared_image && detected.is_none() {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（类型）：{current} 声明了图片类型，但字节的 magic 不是任何已知图片格式" )));
+            crate::tools::bail_invalid!("拉取失败（类型）：{current} 声明了图片类型，但字节的 magic 不是任何已知图片格式" );
         }
         let mismatch = content_type_mismatch(content_type.as_deref(), detected);
         return Ok(FetchedUrl {

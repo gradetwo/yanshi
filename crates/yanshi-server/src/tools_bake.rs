@@ -434,10 +434,10 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         }
     }
     if (texts > 0 || vectors > 0) && !allow_rasterize_editable {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 含文本 {texts} 个、矢量 {vectors} 个：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）" )));
+        crate::tools::bail_invalid!("图层 {layer_id} 含文本 {texts} 个、矢量 {vectors} 个：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）" );
     }
     if !clipped.is_empty() && !allow_clip_off_canvas {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 有 {} 个图元越界：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）", clipped.len() )));
+        crate::tools::bail_invalid!("图层 {layer_id} 有 {} 个图元越界：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）", clipped.len() );
     }
     let BakePerformed {
         up_to_seq,
@@ -556,7 +556,7 @@ pub(crate) fn guard_mask_link_not_flatten_baked(
     };
     if let Some(latest) = latest_effective_bake_for_layer(&atoms, layer_id) {
         if latest.flatten_mask {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 的掩膜已压进基底（bake_seq {}，flatten_mask=true）：掩膜编辑已拒绝，须先 revert 该 Bake 原子才能改掩膜", latest.bake_seq )));
+            crate::tools::bail_invalid!("图层 {layer_id} 的掩膜已压进基底（bake_seq {}，flatten_mask=true）：掩膜编辑已拒绝，须先 revert 该 Bake 原子才能改掩膜", latest.bake_seq );
         }
     }
     Ok(())
@@ -755,7 +755,7 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         .map(|(idx, _)| snaps[*idx].id.as_str())
         .collect();
     if !gate_text_layers.is_empty() && !allow_rasterize_editable {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("待压平层含文本或矢量图元（层：{}）：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）", gate_text_layers.join("、") )));
+        crate::tools::bail_invalid!("待压平层含文本或矢量图元（层：{}）：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）", gate_text_layers.join("、") );
     }
     let gate_clip_layers: Vec<&str> = to_bake
         .iter()
@@ -763,7 +763,7 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         .map(|(idx, _)| snaps[*idx].id.as_str())
         .collect();
     if !gate_clip_layers.is_empty() && !allow_clip_off_canvas {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("待压平层有图元越界（层：{}）：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）", gate_clip_layers.join("、") )));
+        crate::tools::bail_invalid!("待压平层有图元越界（层：{}）：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）", gate_clip_layers.join("、") );
     }
     struct BakedLayer {
         snap_idx: usize,

@@ -271,7 +271,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         None => 0,
         Some(value) if value <= 3 => value as u32,
         Some(value) => {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("lod 必须是 0..=3 的整数（收到 {value}）⇒ 0 = 全分辨率，1/2/3 逐档减半" )));
+            crate::tools::bail_invalid!("lod 必须是 0..=3 的整数（收到 {value}）⇒ 0 = 全分辨率，1/2/3 逐档减半" );
         }
     };
     let render_started = std::time::Instant::now();
@@ -349,7 +349,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if deterministic && (target_w != width || target_h != height) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("deterministic 模式不做缩放：源 {}×{}，目标 {target_w}×{target_h} ⇒ 请去掉 width/height/max_edge（缩放是逐行浮点重采样，是最可能的非确定源）", width, height )));
+        crate::tools::bail_invalid!("deterministic 模式不做缩放：源 {}×{}，目标 {target_w}×{target_h} ⇒ 请去掉 width/height/max_edge（缩放是逐行浮点重采样，是最可能的非确定源）", width, height );
     }
     let filter = if deterministic {
         yanshi_core::resample::ResampleFilter::Nearest

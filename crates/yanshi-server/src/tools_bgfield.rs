@@ -159,7 +159,7 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         samples += 1;
     }
     if samples < n * 2 {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("掩膜外可用的采样点只有 {samples} 个（degree {degree} 至少要 {} 个）⇒ 请减小 degree 或扩大掩膜周围区域", n * 2 )));
+        crate::tools::bail_invalid!("掩膜外可用的采样点只有 {samples} 个（degree {degree} 至少要 {} 个）⇒ 请减小 degree 或扩大掩膜周围区域", n * 2 );
     }
 
     let mut coeffs = [[0.0f64; 10]; 3];
@@ -281,7 +281,7 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
             .and_then(|c| c.get("detail"))
             .and_then(Value::as_str)
             .unwrap_or("（import_image 没给原因）");
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("拟合完成但**落位失败** ⇒ {why}（图层 {layer_id} 可能不接受位图对象）" )));
+        crate::tools::bail_invalid!("拟合完成但**落位失败** ⇒ {why}（图层 {layer_id} 可能不接受位图对象）" );
     }
 
     let mut warnings: Vec<String> = Vec::new();

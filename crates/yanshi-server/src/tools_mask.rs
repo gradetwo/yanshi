@@ -13,7 +13,7 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "paint".to_owned());
     if mode != "paint" && mode != "erase" {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 必须是 paint/erase，得到 {mode}")));
+        crate::tools::bail_invalid!("mode 必须是 paint/erase，得到 {mode}");
     }
     let default_value = if mode == "paint" { 1.0 } else { 0.0 };
     let mask_value = args
@@ -21,7 +21,7 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         .and_then(Value::as_f64)
         .unwrap_or(default_value);
     if !(0.0..=1.0).contains(&mask_value) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("mask_value 必须在 [0, 1] 内，得到 {mask_value}")));
+        crate::tools::bail_invalid!("mask_value 必须在 [0, 1] 内，得到 {mask_value}");
     }
     let target_u8 = (mask_value * 255.0).round() as u8;
 
@@ -62,7 +62,7 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     );
     let size = args.get("size").and_then(Value::as_f64).unwrap_or(20.0);
     if size <= 0.0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("size 必须大于 0，得到 {size}")));
+        crate::tools::bail_invalid!("size 必须大于 0，得到 {size}");
     }
     brush.set(
         hokusai::BrushSetting::Radius,
@@ -607,7 +607,7 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .and_then(Value::as_f64)
             .unwrap_or_else(|| from_sel.as_ref().map(|(_, f, _, _, _)| *f).unwrap_or(0.0));
         if effective_feather != 0.0 {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("渐变遮罩（{effective_kind}）不收 feather（过渡带就是渐变本身），得到 feather={effective_feather}" )));
+            crate::tools::bail_invalid!("渐变遮罩（{effective_kind}）不收 feather（过渡带就是渐变本身），得到 feather={effective_feather}" );
         }
     }
     let feather = args
@@ -615,11 +615,11 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .and_then(Value::as_f64)
         .unwrap_or_else(|| from_sel.as_ref().map(|(_, f, _, _, _)| *f).unwrap_or(0.0));
     if !(0.0..=512.0).contains(&feather) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("feather 必须在 [0, 512] 内，得到 {feather}")));
+        crate::tools::bail_invalid!("feather 必须在 [0, 512] 内，得到 {feather}");
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     if !["new", "add", "subtract", "intersect"].contains(&mode.as_str()) {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("mode 必须是 new/add/subtract/intersect，得到 {mode}" )));
+        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}" );
     }
     let mut payload = json!({
         "mask_id": mask_id,
