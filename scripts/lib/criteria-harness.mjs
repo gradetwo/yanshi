@@ -100,3 +100,13 @@ export function createDetailReporter() {
   };
   return { problems, ok, bad };
 }
+
+export function makeCaller(base) {
+  return async (doc, token, tool, args) => (
+    await fetch(`${base}/api/tools/${tool}?doc=${encodeURIComponent(doc)}&token=${encodeURIComponent(token)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(args ?? {}),
+    })
+  ).json();
+}

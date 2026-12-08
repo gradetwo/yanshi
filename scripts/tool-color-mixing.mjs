@@ -1,18 +1,11 @@
 #!/usr/bin/env node
+import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-color-mixing.mjs <base-url>");
   process.exit(2);
 }
-const call = async (doc, token, tool, args) =>
-  (
-    await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(args || {}),
-    })
-  ).json();
-
+const call = makeCaller(base);
 const YELLOW = { r: 255, g: 255, b: 0, a: 255 };
 const BLUE = { r: 0, g: 0, b: 255, a: 255 };
 const POINTS = [

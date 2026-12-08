@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-medium-painted-pixels.mjs <base-url>");
@@ -8,15 +9,7 @@ const W = 384;
 const H = 200;
 const POINTS = [[80, 100, 1.0], [160, 96, 1.0], [240, 104, 1.0]];
 
-const call = async (doc, token, tool, args) =>
-  (
-    await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(args || {}),
-    })
-  ).json();
-
+const call = makeCaller(base);
 const newDocument = async (doc) => {
   const response = await fetch(`${base}/api/documents`, {
     method: "POST",

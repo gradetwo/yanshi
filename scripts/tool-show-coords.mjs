@@ -1,19 +1,12 @@
 #!/usr/bin/env node
+import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-show-coords.mjs <base-url>");
   process.exit(2);
 }
 
-const call = async (doc, token, tool, args) =>
-  (
-    await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(args || {}),
-    })
-  ).json();
-
+const call = makeCaller(base);
 const pixels = async (url) => {
   const absolute = String(url).startsWith("http") ? String(url) : `${base}${url}`;
   return new Uint8Array(await (await fetch(absolute)).arrayBuffer());

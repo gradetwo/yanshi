@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-render-memory-budget.mjs <base-url> [预算 MB]");
@@ -7,15 +8,7 @@ if (!base) {
 const BUDGET_MB = Number(process.argv[3] || "800");
 const SAMPLES = ["sample-oil", "sample-watercolor", "sample-lake", "sample-yanshi"];
 
-const call = async (doc, token, tool, args) =>
-  (
-    await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(args || {}),
-    })
-  ).json();
-
+const call = makeCaller(base);
 const rssMb = async () => {
   const health = await (await fetch(`${base}/health`)).json();
   return typeof health.rss_bytes === "number" ? health.rss_bytes / 1048576 : null;

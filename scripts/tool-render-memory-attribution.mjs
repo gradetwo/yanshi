@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-render-memory-attribution.mjs <base-url> [--side 2048]");
@@ -16,15 +17,7 @@ const rss = async () => {
   }
   return null;
 };
-const call = async (doc, token, tool, args) =>
-  (
-    await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(args || {}),
-    })
-  ).json();
-
+const call = makeCaller(base);
 const mb = (bytes) => (bytes === null ? "?" : (bytes / 1048576).toFixed(0));
 
 const main = async () => {

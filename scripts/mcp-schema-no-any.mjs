@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { makeCaller } from "./lib/criteria-harness.mjs";
 import { execFileSync } from "node:child_process";
 
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -78,11 +79,7 @@ for (const profile of ["core", "all"]) {
   }
 }
 
-const call = async (doc, token, tool, args) =>
-  (await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify(args || {}),
-  })).json();
+const call = makeCaller(base);
 const doc = `any_${Date.now().toString(36)}`;
 const created = await (await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },

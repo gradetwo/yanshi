@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-psd-export.mjs <base-url>");
@@ -10,14 +11,7 @@ const path = await import("node:path");
 const { execFileSync } = await import("node:child_process");
 const { trackTemp } = await import("./lib/temp-dirs.mjs");
 
-const call = async (doc, token, tool, args) =>
-  (
-    await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(args || {}),
-    })
-  ).json();
+const call = makeCaller(base);
 const newDoc = async (suffix) => {
   const doc = `psdx_${suffix}_${Date.now().toString(36)}`;
   const created = await (

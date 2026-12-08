@@ -1,11 +1,9 @@
 #!/usr/bin/env node
-import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard, makeCaller } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-active-layer-split.mjs <base-url>"); process.exit(2); }
-const call = async (doc, token, tool, args) => (await (await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
-  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args || {}),
-})).json());
+const call = makeCaller(base);
 const reuse = async () => Number((await (await fetch(`${base}/health`)).json()).below_reuse ?? -1);
 
 const main = async () => {
