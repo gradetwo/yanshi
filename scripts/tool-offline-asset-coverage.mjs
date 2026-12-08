@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-// （`/`、`/favicon.svg`、一张品牌图、`/brush-previews/index.json`、`/viewer.css`、
-//
-//
-//   · `viewer-cache` ：字节经**只读工具**下发 ✓ ＋ 查看器把只读工具响应写本地缓存 ✓
-//
-//
-// 用法：node scripts/tool-offline-asset-coverage.mjs
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -15,8 +7,6 @@ import { createContext, runInNewContext } from "node:vm";
 
 const SW_PATH = "crates/yanshi-http/assets/service-worker.js";
 const SERVER_RS = "crates/yanshi-http/src/server.rs";
-// **★ 拼全部 `tools*.rs`** ✓（第 1274 轮）：Phase 2 把 `ALL_TOOLS`（工具声明）搬到了
-//   ⇒ 判据以为「这些工具不再是只读」⇒ **假红** ✗（产品完全正常）
 const TOOLS_DIR = "crates/yanshi-server/src";
 const VIEWER_RS = "crates/yanshi-http/src/viewer.rs";
 const VIEWER_APP = "crates/yanshi-http/assets/viewer-app.js";
@@ -58,7 +48,6 @@ if (failures.length) {
   process.exit(1);
 }
 
-// ── ① 解析 `SHELL` 预缓存清单 ───────────────────────────────────────────────
 const shellStart = sw.indexOf("const SHELL = [");
 const shellEnd = shellStart >= 0 ? sw.indexOf("];", shellStart) : -1;
 if (shellStart < 0 || shellEnd < 0) {
@@ -83,7 +72,6 @@ if (fragmentEntries.length) {
   );
 }
 
-// ── ② 解析路由白名单 / 只读工具 ─────────────────────────────────────────────
 const arrayItems = (source, decl) => {
   const start = source.indexOf(decl);
   if (start < 0) return null;
@@ -104,7 +92,6 @@ const toolIsReadOnly = (name) => {
   return /mutating:\s*false/.test(tools.slice(at, at + 600));
 };
 
-// ── ③ 目录工具 ─────────────────────────────────────────────────────────────
 const walk = (dir, base) => {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -127,7 +114,6 @@ const bytesOfFile = (kind, file) => {
   }
 };
 
-// ── ④ 每个种类的离线机制表 ─────────────────────────────────────────────────
 const KINDS = {
   brand: {
     mechanism: "runtime",
@@ -160,8 +146,6 @@ const KINDS = {
     url: (file) => "/mediums/" + file,
   },
   palettes: {
-    // **调色板没有静态路由** ✗ ⇒ 字节只经只读工具 `list_palette_colors` 下发 ✓，
-    // 查看器把**只读工具**的响应写本地缓存（IndexedDB ✓）⇒ 用过一次就离线可用 ✓。
     mechanism: "viewer-cache",
     route: null,
     served: (file) => !file.includes("/") && /\.(gpl|json)$/.test(file),
@@ -187,8 +171,6 @@ const KINDS = {
   },
 };
 
-// ── ⑤ SW 沙箱：真的跑 fetch 处理器 ──────────────────────────────────────────
-/// 内存版 Cache Storage ＋ 可切在线/断网的 `fetch` ✓ —— 行为与浏览器那三条分支一一对应 ✓。
 function makeServiceWorker(source, buildId, sharedStore = new Map()) {
   const handlers = new Map();
   let offline = false;
@@ -255,8 +237,6 @@ function makeServiceWorker(source, buildId, sharedStore = new Map()) {
       }
     }
   };
-  //   **本该守住的东西一直在静默失效**。补 `setTimeout`／`clearTimeout`（用宿主实现，
-  //   回调仍跑在宿主事件循环上，与浏览器 SW 的语义一致）。
   const sandbox = { URL, Request: RequestWithBase, Response, Headers, TextEncoder, caches, fetch: networkFetch, console, setTimeout, clearTimeout };
   sandbox.self = sandbox;
   sandbox.location = { origin: ORIGIN };
@@ -318,7 +298,6 @@ const coverageFor = async (worker, kind, representative, url) => {
   return { ok: false, why: `断网后 ${where}` };
 };
 
-// ── ⑦ 主流程 ───────────────────────────────────────────────────────────────
 const store = new Map();
 const worker = swFor("buildA", store);
 await worker.install();
@@ -334,7 +313,6 @@ await worker.dispatch("/service-worker.js");
 if (worker.allCachedUrls().has("/service-worker.js")) {
   fail("`/service-worker.js` 被写进了缓存 ⇒ 浏览器检查更新时可能拿到旧脚本 ⇒ (A)⑥ 的升级机制失效");
 }
-// ③ 构建标识必须进缓存名。
 if (!worker.cacheNames().includes("yanshi-shell-buildA")) {
   fail(`SW 没有用带构建标识的缓存名（现有：${worker.cacheNames().join(", ")}）⇒ 换构建不会作废旧资产`);
 }
@@ -379,7 +357,6 @@ for (const kind of kindsOnDisk) {
   }
 }
 
-// ⑤ `embedded` / `viewer-cache` 两条机制的接线检查。
 const mechanismReady = {
   embedded: () => {
     const included = /include_bytes!\([^)]*assets\/fonts\/yanshi-bitmap-16\.bin/.test(fontAtlas);
@@ -463,7 +440,6 @@ notes.push(
     "）—— 不进 install ⇒ 只有真正用到的才落缓存",
 );
 
-// ── ⑨ 结论 ─────────────────────────────────────────────────────────────────
 console.log(`  · SHELL 预缓存条目 = ${SHELL.length}（含 ${fragmentEntries.length} 条被 '#' 吞掉片段的键 ✓）`);
 console.log(`  · 构建 A 的缓存名 = ${initialCacheNames.join(", ")}｜构建 B 的缓存名 = ${upgraded.cacheNames().join(", ")}`);
 console.log("  · 各类资产的离线路径（沙箱里真跑 fetch 处理器 ✓）：");

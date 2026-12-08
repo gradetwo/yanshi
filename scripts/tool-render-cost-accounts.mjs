@@ -18,36 +18,9 @@ process.on("exit", __cleanupTemp);
 for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(__signal, () => { __cleanupTemp(); process.exit(1); });
 }
-//! **★ 渲染的**两本账**✗ ★**（第 47 轮 ✓；**阶段二的对照脚手架 ✓**）。
-//!
-//! **∴ 依据（**用户第 594 轮 ✓）★**：
-//!   **∴ ① 时间账 ✗**：**墙钟**
-//!   **∴ ② CPU 占用账 ✗**：**进程 CPU 时间（utime+stime）／CPU 占比／CPU·ms per frame**
-//!     ⇒ **∴ 两本账都要报 ✗** ⇒ **∴ 若**只有墙钟变好**而** CPU 没降（**或更差 ✓）
-//!       ⇒ **∴ 必须**明说 ✓（**∴ 不许**只报好看的那本 ✓）** ✓✓
-//!
-//! **∴ 它做什么 ✗**：**在**同一个 4K 场景**上 ✗**：
-//!   **①** 起（或连）服务 ⇒ **②** 建文档 ＋ 4 层 ＋ 填充 ⇒ **③** 渲整幅 ✗
-//!     ⇒ **④** **从 `/proc/<pid>/stat` 与 `status` 取**四元组**✗**：
-//!       墙钟、CPU 时间、CPU÷墙钟、**峰值常驻（**VmHWM ✓）
-//!     ⇒ **⑤** **按后端**打印成**一张对照表 ✓**** ✓✓
-//!
-//! **∴ 测量纪律（**第 45 轮学到的 ✓）★**：**同一二进制的**第一次运行**受**冷页缓存**影响**✗
-//!   ⇒ **∴ 本脚本**默认**先跑一次**预热**✗（**`--rounds N` ✓，**报告取**后 N−1 次的中位数 ✓）** ✓✓
-//!
-//! **∴ 用法 ✗**：
-//!   `node scripts/tool-render-cost-accounts.mjs --spawn`
-//!   `node scripts/tool-render-cost-accounts.mjs --spawn --compare "默认=--gpu off" "请求 GPU=--gpu on"`
-//!   **或**（等价）：`--compare "默认=--gpu off" --compare "请求 GPU=--gpu on"`
-//!     ⇒ **∴ 于是**：**两本账**按**后端**并排 ✓**** ✓✓
-//!
-//! **∴ 如实说明 ✗**：**本机**没有可用 GPU**✗（**服务端报 `host_has_no_gpu` ✓）
-//!   ⇒ **∴ 现在**两行会是**同一条 CPU 路径** ✓ ⇒ **∴ 它**不是**失败 ✓
-//!     ⇒ **∴ 而是**把**对照表**先立好 ✓**** ✓✓
 
 const argv = process.argv.slice(2);
 
-/** **∴ 极简参数解析 ✗**（**∴ 不引依赖 ✓）** ✓✓ */
 function option(name, fallback = null) {
   const index = argv.indexOf(name);
   return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback;
@@ -60,7 +33,6 @@ const RENDER_H = Number(regionArg.split("x")[1]) || 2160;
 const spawnMode = argv.includes("--spawn") || argv.length === 0 || !option("--pid");
 const baseline = option("--baseline", "target/release/yanshi-serve");
 
-/** **∴ 一组对照：**名字 ＝ 额外的服务参数 ✓**（**∴ 用 `=` 分隔 ✓）** ✓✓ */
 const compareSpecs = [];
 for (let i = 0; i < argv.length; i += 1) {
   if (argv[i] !== "--compare") continue;
@@ -75,10 +47,8 @@ for (let i = 0; i < argv.length; i += 1) {
 }
 if (!compareSpecs.length) compareSpecs.push({ label: "默认", extra: [] });
 
-/** **∴ 读进程的**四元组**✗**（**∴ CPU 时间**用 utime+stime 的**时钟节拍 ✓）** ✓✓ */
 async function readProcess(pid) {
   const { readFileSync } = await import("node:fs");
-  //     `Error: ENOENT: no such file or directory, open '/proc/31805/stat'`
   const stat = (() => {
     try {
       return readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -98,8 +68,6 @@ async function readProcess(pid) {
   return { cpuTicks: utime + stime, hwmKb: hwm };
 }
 
-/** **∴ 在某个服务上把 4K 场景搭好 ✗**（**∴ 与 §20 的基线同构 ✓）** ✓✓ */
-//     `import?begin=1` → `import?upload=<id>&offset=0`（原始字节 ✓）→ `import?finish=1`
 const projectPath = option("--project", "");
 const layerOverride = option("--layer", "");
 let projectBytes = null;
@@ -159,7 +127,6 @@ async function buildScenario(base, tag) {
   return { docId, q, token, call, layer: "L0", real: false };
 }
 
-/** **∴ 量一轮横跨两个进程的账 ✗**（**∴ 服务端 CPU 才是要看的 ✓）** ✓✓ */
 async function measureRound({ base, pid, scenario, warm, round }) {
   await scenario.call("fill", {
     layer_id: scenario.layer || "L0",
@@ -188,7 +155,6 @@ function median(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-//
 function spread(values) {
   const v = values.filter((x) => typeof x === "number" && Number.isFinite(x));
   if (v.length === 0) {
@@ -248,8 +214,6 @@ const fmtCIPad = (sp) =>
 const fmtMad = (sp) => (Number.isFinite(sp?.mad) ? sp.mad.toFixed(0) : "—");
 
 const { spawn } = await import("node:child_process");
-//     ＋ **∴ 于是** `YANSHI_RENDER_PROBE` **等探针的输出**全部看不到** ✓
-//       ＋ **∴ 现在 ✗**：**落到 `/tmp/render-probe.log`**✗
 const { openSync } = await import("node:fs");
 const probeLog = process.env.YANSHI_PROBE_LOG || "/tmp/render-probe.log";
 const probeFd = openSync(probeLog, "a");
@@ -306,8 +270,6 @@ for (const spec of compareSpecs) {
     samples.push(await measureRound({ base, pid, scenario, warm: i === 0, round: i + 1 }));
   }
   const usable = samples.length > 1 ? samples.slice(1) : samples;
-    //   **∴ 原来的错 ✗**：**`backend` **取自**渲染前的快照**✗（**`:218` ✓）
-    //     ⇒ **∴ 于是** `backend` **反映**真实走过的路** ✓ ★**** ✓✓
     let after = health;
     try {
       after = await (await fetch(`${base}/health`)).json();

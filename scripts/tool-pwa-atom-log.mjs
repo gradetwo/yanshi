@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// （台账「第 六百六十六 节」）。
-//
-//
-//      `offset`／`has_more`／`limit:0` **不自相矛盾** ✓、`origin` 是**来源**（笔触 = drawn ✓）、
-//
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -73,7 +68,6 @@ const localCall = async (tool, args, doc = LOCAL_DOC) => {
 };
 const both = async (tool, args) => [await callServer(tool, args), await localCall(tool, args)];
 
-/** **把服务端的完整原子按 seq 顺序喂进本地文档 ✓**（判据装配 ✓，见文件头）。 */
 async function seedLocal(serverDoc, token, localDoc) {
   const res = await nativeFetch(`${BASE}/api/atoms?doc=${encodeURIComponent(serverDoc)}&since=0&token=${token}`);
   const body = await res.json().catch(() => null);
@@ -129,7 +123,6 @@ function firstDiff(a, b, path = "") {
   }
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
-// **服务端 HTTP 信封 ✗ 不是工具契约** ✓（`server.rs:2866` 的 `pre_create` 给**每个**工具响应
 const SERVER_ENVELOPE = ["created", "opened", "timings"];
 const stripLocal = (body) => {
   const out = { ...(body || {}) };
@@ -162,7 +155,6 @@ function compareError(label, srv, loc, status, code, expected) {
   }
 }
 
-// ══ 前序：真服务端落笔（label／group／revert 都有）══════════════════════════════
 const RED = { r: 255, g: 0, b: 0, a: 255 };
 const STROKES = [
   { key: "B1", args: { points: [[10, 10, 0.2], [40, 30, 0.8], [70, 50, 0.5]],
@@ -190,7 +182,6 @@ for (const [tool, args] of setupOps) {
 const localSeeded = await seedLocal(SERVER_DOC, TOKEN, LOCAL_DOC);
 check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条原子 ⇒ 少于前序操作数 ✗`);
 
-// ══ §A `get_stroke_log`：只列笔触、顺序、撤销排除、压力 ══════════════════════════
 {
   const [s, l] = await both("get_stroke_log", {});
   compareBody("§A get_stroke_log 全表", s, l);
@@ -280,7 +271,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
     `§A8 since_seq 之后应只剩 B3＋矢量笔 ✗ ${show(s.body)}`);
 }
 
-// ══ §B `list_atoms`：倒序、五条筛选、hidden_non_stroke、分页 ═══════════════════
 {
   const [s, l] = await both("list_atoms", { limit: 500, want_thumb: false });
   compareBody("§B list_atoms 全表（含非笔迹）", s, l);
@@ -373,7 +363,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
     `§B13 limit=0 ⇒ 0 条、total 照数、不许报截断（自相矛盾 ✓）✗ ${show(s3.body)}`);
 }
 
-// ══ §C `get_atom`：七个元数据字段 ══════════════════════════════════════════════
 {
   const listed = await callServer("list_atoms", { limit: 500, want_thumb: false });
   const first = (listed.body && listed.body.atoms || []).find((a) => a.label === "eye");
@@ -392,7 +381,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
   }
 }
 
-// ══ §D 错误逐字 ═════════════════════════════════════════════════════════════════
 {
   const [s, l] = await both("get_stroke_log", { limit: -1 });
   compareError("§D1 get_stroke_log limit=-1", s, l, 400, "invalid_argument",
@@ -450,7 +438,6 @@ check(localSeeded >= setupOps.length, `本地装配只喂了 ${localSeeded} 条�
   }, LOCAL_DOC2);
   check(impL.status === 200 && impL.body && impL.body.ok !== false,
     `§E 本地 import_image 失败 ✗ ${impL.status} ${show(impL.body)}`);
-  // **本地写入路径也要盖 `origin` 戳** ✓（服务端 `append_validated` 在落账时补 ✓）：
   const lOwn = await localCall("list_atoms", { include_non_stroke: true, want_thumb: false }, LOCAL_DOC2);
   const lOwnAtom = (lOwn.body && lOwn.body.atoms || []).find((x) => x.kind === "import_image");
   check(Boolean(lOwnAtom) && lOwnAtom.origin === "imported" && lOwnAtom.stored_origin === "imported",

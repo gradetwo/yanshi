@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   §A `move_node`：锚点移动 ＋ **相连控制柄刚性平移** ✓（`c2`／`c1` 各验一次）、
-//   §C `delete_node`：首／末／中间节点 ✓、**混合段合并规则**（直段那侧取被删锚点 ✓）、
-//
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -48,9 +43,6 @@ if (!created || created.ok !== true || !created.token) {
 }
 const TOKEN = created.token;
 
-/** **把服务端日志原样播进本地文档 ✓**（`tool-pwa-get-path` 同一手法 ✓）：
- *  **∴ 前序只在服务端跑一次 ✗** ⇒ **∴ 两边从同一段日志出发 ✓** ⇒ `head` 同步 ✓
- *  （**∴ 本地不重跑前序 ⇒ 不会因本地缺内核而少写原子 ✓**）。 */
 async function seedLocal(serverDoc, token, localDoc) {
   const res = await nativeFetch(`${BASE}/api/atoms?doc=${encodeURIComponent(serverDoc)}&since=0&token=${token}`);
   const body = await res.json().catch(() => null);
@@ -71,7 +63,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**。 */
 const localCall = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LOCAL_DOC}`, {
@@ -127,7 +118,6 @@ function firstDiff(a, b, path = "") {
   }
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
-// **服务端 HTTP 信封 ✗ 不是工具契约** ✓ ⇒ 比对前两边都剥掉 ✓。
 const SERVER_ENVELOPE = ["created", "opened", "timings"];
 const strip = (body) => {
   const out = { ...(body || {}) };
@@ -159,8 +149,6 @@ function compareError(label, srv, loc, status, code) {
     `${label}：两边文案不同 ✗\n     服务端 ${detailOf(srv)}\n     本地   ${detailOf(loc)}`);
 }
 
-/** **前序 ✓**：只在**服务端**建（随后整段日志播进本地 ⇒ 两边从同一段出发 ✓）；
- *  服务端拒绝 ⇒ 前提不成立（`exit(3)`）✓。 */
 async function setup(label, tool, args) {
   const s = await callServer(tool, args);
   if (s.status !== 200 || !s.body || s.body.ok === false) {
@@ -173,7 +161,6 @@ async function setup(label, tool, args) {
 const BLUE = [0, 0, 1, 1];
 const line = (to) => ({ op: "L", to });
 const cubic = (c1, c2, to) => ({ op: "C", c1, c2, to });
-/** **期望值按规范算 ✓**（`lerp_point(a,b,t) = a + (b-a)t` ✓）—— 不从实现抄 ✓。 */
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 const pathData = (start, segments, closed = false) => ({
   geometry: { kind: "path", subpaths: [{ start, closed, segments }] },
@@ -182,8 +169,6 @@ const pathData = (start, segments, closed = false) => ({
 const shape = (objectId, data, layerId = "L1") =>
   ({ layer_id: layerId, object_id: objectId, data });
 
-/** **一次成功编辑 ✓**：两边 200 ✓、全字段相等 ✓、恒等式 ✓、`get_path` 回读也相等 ✓；
- *   `expected` 给**判据自己算的期望值** ✓（只比「两边相等」不够 ⇒ 两边同错也绿 ✗）。 */
 async function editCase(label, args, expected) {
   const [s, l] = await both("edit_path", args);
   check(s.status === 200 && s.body && s.body.ok === true,
@@ -215,7 +200,6 @@ async function editCase(label, args, expected) {
   return l.body;
 }
 
-// ══ 公共前序：一个矢量层 ＋ 各种 path 对象 ═══════════════════════════════════════
 await setup("建矢量层", "create_layer", { layer_id: "L1", kind: "vector", name: "矢量层" });
 await setup("P1 折线（两段三点）", "draw_shape",
   shape("P1", pathData([10, 10], [line([30, 10]), line([50, 10])])));
@@ -227,7 +211,6 @@ await setup("P4 单段（B3 插点用）", "draw_shape",
   shape("P4", pathData([100, 100], [line([120, 100])])));
 await setup("P9 单段（删节点会零段）", "draw_shape",
   shape("P9", pathData([140, 140], [line([160, 140])])));
-// **末锚点 ≠ start 的闭合子路径** ✓：P3 在 §D5 之后末锚点已回到 start ⇒ 回首线的 lerp
 await setup("P10 闭合（末锚点 ≠ start）", "draw_shape",
   shape("P10", pathData([0, 0], [line([10, 0]), line([10, 10])], true)));
 await setup("P11 笔（塞 path 几何）", "draw_stroke",
@@ -257,7 +240,6 @@ await setup("P8 待编辑", "draw_shape", shape("P8", pathData([0, 70], [line([2
 const seeded = await seedLocal(SERVER_DOC, TOKEN, LOCAL_DOC);
 check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
 
-// ══ §A move_node ════════════════════════════════════════════════════════════════
 {
   const body = await editCase("§A1 中间节点", {
     object_id: "P1", op: "move_node", subpath: 0, node: 1, to: [35, 25],
@@ -281,7 +263,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
     subpaths: [{ start: [20, 20], closed: false,
                  segments: [cubic([20, 60], [60, 70], [60, 30])] }],
   });
-  // A4 闭合子路径首节点：P3 节点 0 移到 (-5, -5)；闭合标志与段数不变。
   await editCase("§A4 闭合首节点", {
     object_id: "P3", op: "move_node", subpath: 0, node: 0, to: [-5, -5],
   }, {
@@ -310,9 +291,7 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   compareError("§A9 to 三元", s9, l9, 400, "invalid_argument");
 }
 
-// ══ §B insert_node ══════════════════════════════════════════════════════════════
 {
-  // B1 直段 t=0.25：P1 段 0（[10,10] → [35,25]，A1 已挪过）在 (16.25,13.75) 处拆两段。
   await editCase("§B1 直段插点", {
     object_id: "P1", op: "insert_node", subpath: 0, segment: 0, t: 0.25,
   }, {
@@ -329,7 +308,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   const after = (await both("get_path", { object_id: "P2" }))[0].body;
   check(before && after && Math.abs(before.length - after.length) <= 1e-4 * Math.max(1, before.length),
     `§B2 切分是同一曲线 ⇒ 总长几乎不变 ✗ ${show(before && before.length)} → ${show(after && after.length)}`);
-  // B3 t 缺省 0.5：P4 直段中点 (110,100)。
   await editCase("§B3 缺省 t=0.5", {
     object_id: "P4", op: "insert_node", subpath: 0, segment: 0,
   }, {
@@ -337,7 +315,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
     subpaths: [{ start: [100, 100], closed: false,
                  segments: [line([110, 100]), line([120, 100])] }],
   });
-  // B4 闭合回首虚拟段（segment = 段数）：P3 从末节点 [0,20] 回首 [start]=[-5,-5]（A4 挪过）
   await editCase("§B4 闭合回首段", {
     object_id: "P3", op: "insert_node", subpath: 0, segment: 3, t: 0.5,
   }, {
@@ -365,7 +342,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   compareError("§B8 缺 segment", s8, l8, 400, "invalid_argument");
 }
 
-// ══ §C delete_node ══════════════════════════════════════════════════════════════
 {
   await editCase("§C1 直直合并", {
     object_id: "P1", op: "delete_node", subpath: 0, node: 1,
@@ -389,7 +365,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                  segments: [line([20, 20]), line([0, 20])] }],
     node_counts: [3],
   });
-  // C4 混合合并（入三出三，P2 在 §D 之前只有 B2 切出的两段）：
   await editCase("§C4 三三合并", {
     object_id: "P2", op: "delete_node", subpath: 0, node: 1,
   }, {
@@ -407,9 +382,7 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   compareError("§C6 节点越界", s6, l6, 400, "invalid_argument");
 }
 
-// ══ §D set_handle ═══════════════════════════════════════════════════════════════
 {
-  // D1 直段 Out 升格：P4 节点 0 out → (110,90)（B3 之后段 0 = [100,100] → [110,100]）
   await editCase("§D1 直段 Out 升格", {
     object_id: "P4", op: "set_handle", subpath: 0, node: 0, side: "out", to: [110, 90],
   }, {
@@ -417,7 +390,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                  segments: [cubic([110, 90], lerp([100, 100], [110, 100], 2 / 3), [110, 100]),
                             line([120, 100])] }],
   });
-  // D2 直段 In 升格：P4 节点 2 in → (100,110)（段 1 = [110,100] → [120,100]）
   await editCase("§D2 直段 In 升格", {
     object_id: "P4", op: "set_handle", subpath: 0, node: 2, side: "in", to: [100, 110],
   }, {
@@ -437,7 +409,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
     subpaths: [{ start: [20, 20], closed: false,
                  segments: [cubic([20, 50], [55, 65], [60, 30])] }],
   });
-  // D5 闭合首节点 In：P3 落成显式回首三次段（终点 = start，c1 取回首线 1/3 点）。
   await editCase("§D5 闭合首节点 In", {
     object_id: "P3", op: "set_handle", subpath: 0, node: 0, side: "in", to: [10, -5],
   }, {
@@ -446,7 +417,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
                             cubic(lerp([0, 20], [20, 0], 1 / 3), [10, -5], [20, 0])] }],
     node_counts: [4],
   });
-  // D6 闭合末节点 Out：P10 是**末锚点 ≠ start** 的闭合子路径 ⇒ 回首线不退化，2/3 点可观测。
   await editCase("§D6 闭合末节点 Out", {
     object_id: "P10", op: "set_handle", subpath: 0, node: 2, side: "out", to: [5, 5],
   }, {
@@ -473,7 +443,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   compareError("§D10 缺 side", s10, l10, 400, "invalid_argument");
 }
 
-// ══ §E 入口与寻址 ═══════════════════════════════════════════════════════════════
 {
   const cases = [
     ["§E1 缺 object_id", { op: "move_node", subpath: 0, node: 0, to: [0, 0] }, 400, "invalid_argument"],
@@ -511,7 +480,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   compareError("§E14 矩形带 subpaths", sk, lk, 400, "invalid_argument");
 }
 
-// ══ §F 写的是「一条可撤的 supersede」 ═══════════════════════════════════════════
 {
   const [beforeS, beforeL] = await both("get_path", { object_id: "P8" });
   compareBody("§F 编辑前", beforeS, beforeL);
@@ -548,7 +516,6 @@ check(seeded > 0, `前序日志应已播进本地 ✗ ${show(seeded)} 条`);
   }
 }
 
-// ══ §G 字段集合 ═════════════════════════════════════════════════════════════════
 {
   const [s, l] = await both("get_path", { object_id: "P1" });
   compareBody("§G 字段集合", s, l);

@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ① 同一块区域，`render_region(raw)` 的像素 **== `export_png` 解码出来的像素** ✓
-//
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodePng } from "./lib/png.mjs";
@@ -12,7 +8,6 @@ if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-export-matches-render.mjs <base> <doc> <token>");
   process.exit(2);
 }
-// **导出文件的路径以工具返回的 `path` 为准** ✓（第 610 轮 CI 实测）：
 const exportDir = process.env.YANSHI_EXPORT_DIR ?? null;
 
 const call = async (name, args) => {
@@ -58,7 +53,6 @@ for (const [index, sample] of SAMPLES.entries()) {
   bands.push({ ...sample, y: y + 10 });
 }
 
-// ① 渲染像素（每条带子各取一点）
 const renderedPixels = [];
 for (const band of bands) {
   const raw = await call("render_region", { region: { x: 32, y: band.y, w: 1, h: 1 }, raw: true, max_px: 1000 });

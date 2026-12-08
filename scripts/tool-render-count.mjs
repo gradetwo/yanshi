@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-//
-//   **∴ 症状 ✗**：**一个 `include_image: true` 的 `render_region`**
-//   **∴ 真因 ✗**：**缩略图那条路调了 `render_region_raw_active`** ✓
-//         （**`RenderedPreview` 只有 url／blob_hash／宽高 ✓）
-//
-//   ⇒ **∴ 用 `YANSHI_RENDER_PROBE=1` 起服务 ✗**（**那**是代码里现成的探针 ✓）
-//
-// **∴ 为什么不用 `renders_done` ✗**：**实测它对带图与不带图**都报 2** ✓
-//
-// **∴ 用法 ✗**：`node scripts/tool-render-count.mjs`
-//   ｜`--side 3840 --height 2160`｜`--max 1`｜`--self-test`
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -28,7 +17,6 @@ const HEIGHT = Number(opt("--height", "2160"));
 const MAX = Number(opt("--max", "1"));
 const PORT = Number(opt("--port", "19611"));
 
-/** **∴ 纯函数：数一个区域被渲染了几次 ✗**（**∴ 自检能直接喂假日志 ✓）★ */
 export function countRenders(log, width, height) {
   const needle = `区域=${width}x${height}@`;
   return log
@@ -36,7 +24,6 @@ export function countRenders(log, width, height) {
     .filter((line) => line.includes("PROBE 区域=") && line.includes(needle)).length;
 }
 
-/** **∴ 纯函数：断言 ✗**（**∴ 自检能直接喂数 ✓）★ */
 export function checkRenderCount({ count, max }) {
   const bad = [];
   if (count > max) {

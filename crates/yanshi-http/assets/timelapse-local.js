@@ -1,39 +1,12 @@
-/**
- * **★ 页面侧：把当前工程导出成**绘画过程视频**✗ ★**（**第 249 轮 ✓）
- *
- * **∴ 形态 ✗**：**传统脚本 ✗ 只往 `globalThis` 挂 `YanshiTimelapse`** ✓
- *   ＋ **∴ 为什么不是 ESM ✗**：**本仓页面**没有模块加载器**✗（`viewer.rs` 把
- *     `viewer-app.js` 整段 `include_str!` 内联进一段 `<script>` ✓）⇒ **∴ `export` 会**语法错** ✓
- *       ＋ **∴ 交付包那份 `pwa/yanshi-timelapse.js` 就是这么写的 ✗ 在本仓页面里装不进去 ✓ ★★
- *
- * **∴ 与交付版的三处不同（**都是本仓的实际情况 ✓）✗**：
- *   ＋ **∴ ① 尺寸 ✗**：**取**文档真实尺寸**✗ 不再写死 1920×1080** ✓
- *     （**∴ 交付版拿输出尺寸当画布尺寸 ⇒ **4K 工程只会导出左上角一块** ✓）★
- *   ＋ **∴ ② atom 种类 ✗**：**一个都**不过滤**✗ 全喂给内核** ✓
- *     （**∴ 交付版只认 `import_image` ＋ `brush_stroke` ✗ 而**本仓的手绘笔触叫
- *       `draw_stroke`** ⇒ **∴ 那样导出**一笔都没有** ✓）★★
- *   ＋ **∴ ③ 封装 ✗**：**用同仓的 `mp4-lite.js`**✗ 不用 `mp4-muxer`** ✓
- *     （**∴ 页面没有 ESM ✗ 裸模块名无从解析 ✓）★
- *
- * **∴ 编码细节（**一个容易踩的坑 ✓）✗**：**H.264 必须显式要 **AVCC** 格式**
- *   （`avc: { format: "avc" }` ✓）—— **∴ 默认可能是**Annex-B**（**带起始码 ✓）
- *     ⇒ **∴ 而**MP4 的样本要的是**长度前缀**✗ 且 `avcC` 描述的是 AVCC** ✓
- *       ⇒ **∴ 要错了 ⇒ 文件能生成 ✗ 但**解不出来** ✓ ★★
- */
 
 (function () {
   "use strict";
 
-  /** **默认每多少个 atom 出一帧 ✗**（**∴ 与原生 CLI 同一默认 ✓）★ */
   const DEFAULT_FRAME_EVERY = 10;
-  /** **默认帧率 ✓。 */
   const DEFAULT_FPS = 30;
-  /** **内核内存预算 ✗**（**∴ 与页面主内核同一档再放大些 ✓）★ */
   const KERNEL_MEMORY = 2 * 1024 * 1024 * 1024;
-  /** **每帧渲染出来的 RGBA 是不透明的 ✗ 编码前合成到白底** ✓（**∴ 否则透明变黑 ✓）★ */
   const WHITE = 255;
 
-  /** **中止错误 ✗**（**∴ 与"失败"分开 ✗ 便于 UI 区分 ✓）★ */
   class Cancelled extends Error {
     constructor() {
       super("已取消");
@@ -45,22 +18,6 @@
     if (signal && signal.aborted) throw new Cancelled();
   };
 
-  /**
-   * **导出绘画过程视频 ✗**
-   *
-   * @param {object} opts
-   * @param {Function} opts.WasmKernel 页面已加载的 `WasmKernel` 类 ✓（**必填**）
-   * @param {string} opts.docId 文档 id ✓
-   * @param {number} opts.width 文档真实宽度 ✓（**必填 ⇒ 不再猜**）
-   * @param {number} opts.height 文档真实高度 ✓
-   * @param {Array} opts.atoms 全部 atom ✓（**按 seq 升序 ✗ 不筛种类 ✓）
-   * @param {Function} opts.fetchBlob `async (hash) => Uint8Array|null` ✓
-   * @param {number} [opts.frameEvery=10] 每 N 个 atom 一帧 ✓
-   * @param {number} [opts.fps=30] ✓
-   * @param {Function} [opts.onProgress] `(done, total, phase)` ✓
-   * @param {AbortSignal} [opts.signal] 取消 ✓
-   * @returns {Promise<{blob: Blob, frames: number, ms: number}>}
-   */
   async function exportTimelapse(opts) {
     const {
       WasmKernel,
@@ -87,8 +44,6 @@
       throw error;
     }
 
-    //
-    //
     const wantCodec = String(
       (opts && opts.codec) || globalThis.__YANSHI_TIMELAPSE_CODEC || "auto",
     ).toLowerCase();
@@ -322,7 +277,6 @@
     };
   }
 
-  /** **导出并下载 ✗**（**∴ UI 用的就是它 ✓）★ */
   async function exportAndDownload(opts) {
     const result = await exportTimelapse(opts);
     const ext = result.container === "webm" ? "webm" : "mp4";

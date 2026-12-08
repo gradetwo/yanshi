@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// **`web/` 每个资源目录都必须有显式缓存规则，且「原地重写」的目录不许 immutable**（05 复审 M-1）
-//
-//   （textures/samples/fonts/brush-previews/showcase/palettes，合计约 28 MB）
-//
-//   ② 在原地重写名单（IN_PLACE）上的目录：规则存在、有 `max-age`、**不含 `immutable`**；
-//   ③ 其余目录：规则存在且有 `Cache-Control`。
-//
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 
 const IN_PLACE = ["textures", "samples", "fonts", "brush-previews", "showcase", "palettes"];
@@ -28,7 +21,6 @@ if (!existsSync("web")) {
   process.exit(3);
 }
 
-// 解析成 { "/X/*": "Cache-Control 值" }；注释行不参与。
 const rules = {};
 let current = null;
 for (const line of text.split("\n")) {
@@ -48,7 +40,6 @@ const dirs = readdirSync("web", { withFileTypes: true })
   .map((e) => e.name)
   .sort();
 
-// ① 开放集：每个 web/ 子目录都要有规则
 const unruled = dirs.filter((d) => !(("/" + d + "/*") in rules));
 check(
   unruled.length === 0,
@@ -56,7 +47,6 @@ check(
   unruled.length ? `缺：${unruled.join("、")}` : `${dirs.length} 个目录全覆盖`,
 );
 
-// ② 原地重写名单：有规则、有 max-age、不含 immutable
 for (const d of IN_PLACE) {
   const cc = rules["/" + d + "/*"];
   check(
@@ -66,7 +56,6 @@ for (const d of IN_PLACE) {
   );
 }
 
-// ③ 其余目录至少被显式管到（①已断存在性，这里断都有 Cache-Control 值）
 const others = dirs.filter((d) => !IN_PLACE.includes(d));
 const noCC = others.filter((d) => rules["/" + d + "/*"] === undefined);
 check(noCC.length === 0, "其余目录的规则都带 Cache-Control", noCC.length ? `缺：${noCC.join("、")}` : others.join("、"));

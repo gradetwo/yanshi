@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-// **检查面 ①**：用了 `fetch(` 的判据必须有 `process.exit(3)`
-//     ① 通过（假称查过）② 跳过并说出来 ③ **不同退出码（exit(3)）**
-//
-// **检查面 ②**：正文出现「不可判语义」措辞，且**同一段落、向后 300 字符内**出现
-//     用 `process.exit(0)` 报绿（缺 `sharp`／缺冷启动夹具／缺 `.yanshi` 工程／
-//
-//   2. **例外必须带理由，且条目必须存在**（过期条目报红 —— 与 check-pwa-local-params.mjs 同规）
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -29,7 +21,6 @@ if (!withFetch) {
   console.error("  ⊘ 不可判：一个用 fetch( 的判据都没扫到（判据前提不成立）");
   process.exit(3);
 }
-// 只打印前 5 个，避免日志过长
 for (const f of bad.slice(0, 5)) console.log(`    ✗ ${f}`);
 if (bad.length > 5) console.log(`    …（还有 ${bad.length - 5} 个）`);
 if (bad.length) {
@@ -78,7 +69,6 @@ if (!allFiles.length) {
   process.exit(3);
 }
 
-// 「不可判措辞 → 单独的 exit(0)／return;」的命中；两种已确认合法的情况分别计数
 const hits = [];
 let hitsExit3 = 0; // 措辞与 exit(0) 之间已有 exit(3) ⇒ 配对已存在
 let hitsTail = 0; // exit(0) 是最后一条代码**且**之前跑过断言 ⇒ 整份判据已跑完
@@ -88,7 +78,6 @@ for (const f of allFiles) {
   const src = readFileSync(join(dir, f), "utf8");
   const lines = src.split("\n");
 
-  // 每行的起始偏移（用于把「行」换算成「字符位置」）
   const starts = [];
   let offset = 0;
   for (const line of lines) {
@@ -108,12 +97,10 @@ for (const f of allFiles) {
 
   lines.forEach((line, i) => {
     const trimmed = line.trim();
-    // 纯注释行里的措辞不算（正文里的说明不产生行为）
     if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) return;
     for (const keyword of UNJUDGEABLE) {
       for (let at = line.indexOf(keyword); at >= 0; at = line.indexOf(keyword, at + 1)) {
         const kwPos = starts[i] + at;
-        // 同一段落（不跨空行）且向后 300 字符内
         const paragraphEnd = (() => {
           for (let j = i + 1; j < lines.length; j++) {
             if (lines[j].trim() === "") return starts[j];
@@ -129,7 +116,6 @@ for (const f of allFiles) {
           hitsExit3 += 1;
           continue;
         }
-        // exit 之后是否只剩空白与收尾括号（= 文件最后一条代码），**并且**这之前真的跑过断言
         const newlineAt = src.indexOf("\n", exit.pos);
         const tail = newlineAt < 0 ? "" : src.slice(newlineAt + 1);
         const tailIsCode = tail

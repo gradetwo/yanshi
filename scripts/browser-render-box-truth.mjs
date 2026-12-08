@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
-// **抓的是哪一类缺口** ✓：`#useServerRender` 的初值原本只在 `setupFileMenu()` 里赋值 ✓
-// （`viewer-app.js` 的 `useServerRenderBox.checked = serverRenderPreferred()` ✓），
-//
-// **修法** ✓：模板在 `#useServerRender` 之后**同步**定下初值 ✓（`viewer.rs` 内联脚本 ✓），
-// 三档顺序与 `serverRenderPreferred()` 逐档一致 ✓（本地专用／URL `?render`／存量偏好／缺省开 ✓）。
-//
-//   ③ `?render=server` 压过存量 `"0"` ⇒ DCL 已勾上 ✓；
-//   ④ `?render=client` 压过存量 `"1"` ⇒ DCL **未勾** ✓（**修复不许把这一档也说成服务端** ✗）；
-//
-// 里**播种** `localStorage["yanshi.serverRender"]` ✓（清／"0"／"1" ✓），跑完**还原**原值 ✓
-// （`browser-render-switch` 的教训：localStorage 按源共享 ✗）。
-//
-// 用法：node scripts/browser-render-box-truth.mjs <viewer-url> [base] [token] [cdp-port]
 import { setTimeout as sleep } from "node:timers/promises";
 
 const judgeGuard = setTimeout(() => {
@@ -55,7 +40,6 @@ if (!opened || !opened.ok) premiseFail("开文档", opened);
 const token = opened.token;
 ok("夹具就位：文档 " + docId + " ✓");
 
-// ---------- CDP ----------
 const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json().catch(() => null);
 if (!browser || !browser.webSocketDebuggerUrl) premiseFail("CDP 在 " + port + " 上没给出 webSocketDebuggerUrl（浏览器没起来？）");
 const ws = new WebSocket(browser.webSocketDebuggerUrl);
@@ -171,7 +155,6 @@ if (originalStored === undefined) premiseFail("读不到原始 localStorage 偏�
 ok("原始偏好已记下（收尾还原）", { [STORAGE_KEY]: originalStored });
 pageErrors.length = 0;
 
-// ---------- 六档 ----------
 const cases = [
   { name: "缺省（无参数、无偏好）", seed: null, render: null, initial: true, path: "server" },
   { name: "存量偏好 \"1\"", seed: "1", render: null, initial: true, path: "server" },
@@ -280,7 +263,6 @@ for (let index = 0; index < cases.length; index += 1) {
     `stats=${JSON.stringify(read.stats)}｜翻面=${JSON.stringify(flips)}`);
 }
 
-// ---------- 收尾：还原偏好 ----------
 await send("Page.navigate", { url: `${base}/?v=restore-${Date.now()}` });
 await waitFor(`document.readyState === "complete"`, 15000);
 await evaluate(`(() => { try {

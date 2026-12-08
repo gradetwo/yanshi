@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
-//   · `Cache.prototype.put` 永不 settle ⇒ 导航 **122 ms 照样 commit** ✓
-//   · `CacheStorage.prototype.open` 永不 settle ⇒ 导航**停在半路 ✓ 21 s 都没有 commit** ✗
-//   · `open` 直接抛 `QuotaExceededError` ⇒ 导航 commit ✓（外层 `catch` 走 `caches.match` 兜住了 ✓）
-//
-//   ① `open` 挂起时导航仍然 commit ✓ 且 commit 的是**真外壳**（不是错误页／空白页）✓；
-//   ③ `put` 挂起时导航照样 commit ✓；
-//
-//   worker 若中途被回收 ✓ `open` 就**悄悄变回原生** ✓ 导航当然 commit ✓
-//   不 commit 说明影响跨轮残留 ✗ 同样退 3（不冒充产品失败 ✓）。
-//
-//
-// 用法：node scripts/browser-sw-cache-not-on-critical-path.mjs <viewer-url> [base] [token] [cdpPort]
 import { sleep } from "./lib/criteria-harness.mjs";
 const guard = setTimeout(() => {
   console.error("❌ 判据自身超时（连不上 CDP／浏览器没起来 ⇒ 不是产品问题）⇒ 退出码 3");

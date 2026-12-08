@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
@@ -62,7 +59,6 @@ const build = (name, { corrupt }) => {
 
 const failures = [];
 
-// ① 顺序无关：首帧左上角必须是夹具的绿色
 {
   const pkg = build("ordered", { corrupt: false });
   const frames = join(root, "frames-ok");

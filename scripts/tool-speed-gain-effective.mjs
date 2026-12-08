@@ -1,5 +1,3 @@
-//
-//
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const fs = await import("node:fs");
@@ -11,7 +9,6 @@ const base = process.argv[2] ?? "http://127.0.0.1:0";
 const root = trackTemp(fs.mkdtempSync(path.join(os.tmpdir(), "speedgain-")));
 const stamp = Date.now();
 
-/** 在**独立文档**里画同一笔，导出，返回字节数（**∴ 与其它 paint 互不影响 ✓**）。 */
 const paintIn = async (tag, brushParams) => {
   const doc = `sg_${tag}_${stamp}`;
   const created = await fetch(`${base}/api/documents`, {

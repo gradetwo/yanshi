@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ⑥ `get_document` 报 `preview_state=pending` ＋ 后端 ＋ 原因 ✓；
-//
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
@@ -13,8 +9,6 @@ const calls = [];
 const stub = (name, value) =>
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
 stub("indexedDB", makeIndexedDB());
-// The fetch override resolves relative paths against location.href, so the stub needs
-// it as well as origin (its absence surfaced as ERR_INVALID_URL on "[object Object]").
 stub("location", {
   origin: "https://yanshi-online.wangda.today",
   href: "https://yanshi-online.wangda.today/",
@@ -67,15 +61,6 @@ if (rrType.startsWith("image/png")) {
 }
 
 const wrapped = (() => { installLocalApi({ local }); return window.fetch; })();
-// **∴ 用一个**确实仍未实现**的端点 ✗**（**`render_region` 已有快照分支 ✓ ⇒ 不再是 501 ✓**）。
-//     ```js
-//     const health = await (await fetch("/health")).json();
-//     if (!health.wasm) throw new Error("服务端未启用（--no-wasm 或产物缺失）");
-//     ```
-// /health is answered by the fetch override, not by the dispatcher, so call it the way
-// the page does (through the installed override) rather than through `local` directly.
-// An absolute url is required here: the override builds a Request from it, and node
-// (unlike a browser) rejects a relative one with ERR_INVALID_URL.
 const healthRes = await window.fetch("https://yanshi-online.wangda.today/health");
 const healthBody = await healthRes.json();
 check(healthBody.wasm === true,
@@ -96,7 +81,6 @@ const blobRes = await local(
   }),
 );
 const blobBody = await blobRes.json();
-//     （**∴ 而是** `endpoint_not_local` ✓）⇒ **∴ 于是** a／b **都不成立** ⇒ **∴ 必红 ✓**** ✓✓
 const blobOk = blobRes.status === 200 && blobBody.ok === true &&
   String(blobBody.blob_hash || "").indexOf("sha256:") === 0 && blobBody.size === pngBytes.length;
 const blobHonest = blobRes.status === 501 && blobBody.error === "kernel_unavailable" &&
@@ -107,7 +91,6 @@ check(blobOk || blobHonest,
 check(!(blobRes.status === 501 && blobBody.error === "endpoint_not_local"),
   "`/api/blob` 不能落到「未实现端点」分支 ⇒ 说明分支不存在（实测 " + JSON.stringify(blobBody).slice(0, 120) + "）");
 console.log("    `/api/blob` ⇒ " + (blobOk ? "内核可用 ⇒ 200 ＋ sha256 hash ✓" : "内核不可用 ⇒ 如实 501 ＋ 原因 ✓"));
-//       ⇒ **★ 但**绝不可以**是 `endpoint_not_local` ✗**（**∴ 那**说明**归一化失效 ✓）** ✓✓
 const slashRes = await local(
   new Request("https://x/api/blob/?doc=d1&token=local", {
     method: "POST",
@@ -158,8 +141,6 @@ check(LOCAL_IMPLEMENTED >= 5, `声明实现数应 ≥ 5 ✗（实测 ${LOCAL_IMP
 console.log(`  实际调用通过 ✓：创建 ✓｜原子 ${atoms.count} 条 ✓｜层 ${layers.count} 个 ✓｜`
   + `get_document ${gd.width}×${gd.height} pending ✓｜后端 ${gd.render_backend} ✓｜未实现端点 501 ✓`);
 console.log(`  LOCAL_IMPLEMENTED = ${LOCAL_IMPLEMENTED} ✓`);
-//     `endpoint_not_local` ✓（**∴ 且**要么 200 ✗，要么**如实** `kernel_unavailable` ✓）** ✓✓
-//     （**∴ 它**会退回 `endpoint_not_local` ✓）** ✓✓
 const strokeRes = await call("/api/tools/draw_stroke", {
   method: "POST",
   headers: { "content-type": "application/json" },
@@ -189,7 +170,6 @@ const iaErr = String((iaBody && iaBody.error) || "");
 check(iaErr !== "asset_not_found",
   "import_asset{texture} 带着 data_base64 时不许报 asset_not_found ⇒ 那说明它忽略了上传字节、去随包里找同名文件（用户上传被丢弃；实测 " +
   iaRes.status + "／" + JSON.stringify(iaBody).slice(0, 140) + "）");
-// **∴ 且**它**必须是被映射的端点**✓**（**不许** endpoint_not_local／not_implemented_locally 对 texture ✓）**
 check(iaErr !== "endpoint_not_local" && iaErr !== "not_implemented_locally",
   "import_asset{texture} 必须在本地层有实现分支（实测 error=" + iaErr + "）");
 const iaBrush = await (await call("/api/tools/import_asset", {
@@ -263,22 +243,18 @@ const lzAll = await jpost("/api/tools/list_objects", { layer_id: "LZ", include_h
 const lzVis = await jpost("/api/tools/list_objects", { layer_id: "LZ" });                              // 缺省＝不含隐藏
 const has = (lst, id) => (lst.objects || []).some((o) => o.object_id === id);
 const countOf = (lst, id) => (lst.objects || []).filter((o) => o.object_id === id).length;
-// ① 折叠器认全「建对象原子」：draw_shape 对象 get_object 找得到
 const gotShape = await jpost("/api/tools/get_object", { object_id: shapeC.object_id });
 check(gotShape.ok === true && gotShape.object_id === shapeC.object_id,
   "draw_shape 建的对象必须能被 get_object 找到（旧折叠器只认 create_object/import_image ⇒ 手画图形 get_object 报不存在；实测 " +
   JSON.stringify(gotShape).slice(0, 150) + "）");
-// ② 滤层：LZ 的列表不许混进别的层（L0 上的 ⑦c 导入图 iiBody.object_id）
 check(Array.isArray(lzAll.objects) && !has(lzAll, iiBody.object_id),
   "list_objects{layer_id:LZ} 不许含其它层对象（旧不滤 layer_id ⇒ 跨层 ⇒ moveCheckedObjectZ 拼的 order 与该层集合不符⇒ reorder 被打回；实测 " +
   JSON.stringify(lzAll).slice(0, 160) + "）");
 check(countOf(lzAll, objA.object_id) === 1,
   "list_objects 每对象只数一次（旧逐原子 push ⇒ A 有 create+update 两条 ⇒ 出现两遍；实测 A 出现 " +
   countOf(lzAll, objA.object_id) + " 次）");
-// ④ 剔删除：B 被 delete_object 后不许出现（照服务端 alive_objects）
 check(!has(lzAll, objB.object_id),
   "list_objects 必须剔除已删除(tombstone)的对象（旧不过滤；实测 " + JSON.stringify(lzAll).slice(0, 160) + "）");
-// ⑤ 滤可见：缺省排除隐藏 A、保留可见 C（不许把过滤做成恒空）
 check(!has(lzVis, objA.object_id),
   "list_objects 缺省必须排除不可见对象（A 设了 visible:false；服务端缺省 include_hidden=false；旧不滤 ⇒ pickObjectAt 拾到看不见的；实测 " +
   JSON.stringify(lzVis).slice(0, 160) + "）");
@@ -317,7 +293,6 @@ check(gids.length === new Set(gids).size,
   "get_state 对象表必须按 object_id 去重（对同一对象发两条建对象原子 ⇒ 不去重则出现两遍 ⇒ list_documents/collect_diagnostics 计数虚高；实测重复=" + (gids.length - new Set(gids).size) + "）");
 console.log("  本地层 get_state：draw_shape/import_image 均列出 ✓｜去重 ✓（全档对象数=" + gids.length + "）");
 
-//     `create_layer → draw_shape → update_object{visible:false} → delete_object → restore_object` 之后：
 const hDoc = "dh_" + Date.now().toString(36);
 const hjpost = (p, o) => callDoc(hDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -365,7 +340,6 @@ check(hUndo2.ok === true && (hUndo2.undone || []).length === 0 && typeof hUndo2.
   `redo 后对象是死的 ⇒ 不是 undo 候选 ⇒ undo_last#2 必须**空手且如实报**（ok:true + message ✓ 不许静默 ✓——与服务端实测一致 ✓；实测 undone=${JSON.stringify((hUndo2.undone || []).map((x) => x.kind))} message=${JSON.stringify(hUndo2.message)}`);
 console.log("  本地层 undo/redo（独立文档 " + hDoc + "）：候选=对象存活 ✓｜tombstone 整笔撤 ✓｜reapply 覆盖 revert ✓（撤 " +
   hUndo1.undone_count + " 条 ⇒ 重做 " + hRedo1.redone_count + " 条 ⇒ 再撤 " + hUndo2.undone_count + " 条 ✓）");
-//   真机报告 P0 #2 ——「想撤销时调 `undo` 拿到未知工具」是**按钮按下去画什么都不动**的静默家族 ✓。
 const haDoc = "ha_" + Date.now().toString(36);
 const hapost = (p, o) => callDoc(haDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -380,7 +354,6 @@ check(haUndo.ok === true && haUndo.undone_count === 1,
 const haRedo = await hapost("/api/tools/redo", { scope: "paint" }).catch((e) => ({ ok: false, crashed: String(e && e.message || e) }));
 check(haRedo.ok === true && haRedo.redone_count === 1,
   `短名 /api/tools/redo 必须映射到 redo_last（实测 ${JSON.stringify(haRedo).slice(0, 160)}）`);
-// **∴ 拼错的探测要用 try/catch ✗**：本地层对**未知端点**是**抛** `endpoint_not_local`（判据脚手架会当
 let haTypoErr = "";
 try { await hapost("/api/tools/undoo", {}); } catch (e) { haTypoErr = String(e && e.message || e); }
 check(haTypoErr.includes("endpoint_not_local"),
@@ -388,8 +361,6 @@ check(haTypoErr.includes("endpoint_not_local"),
 console.log("  本地层 undo/redo 短名别名：undo→undo_last ✓｜redo→redo_last ✓｜拼错仍响亮 501 ✓（撤 " +
   haUndo.undone_count + " ⇒ 重做 " + haRedo.redone_count + " ✓）");
 
-// **★ ⑦i `get_ancestors`／`get_descendants` 必须照服务端的三条判据 ✗ ★**
-//   ② **`descendants` 是 id 字符串数组 ✗**（`Vec<String>` ✓）——旧本地给 `{object_id,layer_id}` 对象 ✓
 const iCreate = (objectId, type, master) => jpost("/api/atoms", {
   kind: "create_object", id: "AT_" + objectId, actor: "human:test", session: "session:test",
   schema_version: 1, timestamp: 1,
@@ -424,12 +395,6 @@ check(iAncR.ok === true && iAncR.count === 2 && iAncR.ancestors[1].cycle === tru
   `自引用 master 必须**先记一条正常链再记 cycle**（照服务端 visited 初始为空 ✓ 两条 ✗）——旧本地把起点算进 seen 只给一条 ✓ 数对不上 ✗（实测 ${JSON.stringify(iAncR.ancestors)}）`);
 console.log("  本地层 get_ancestors/get_descendants：不存在⇒reference_not_found ✓｜id 数组 ✓｜传递闭包含孙 ✓｜只收 instance ✓｜tombstone 不排除 ✓｜自引用 cycle 两条 ✓");
 
-// **★ ⑦j 命名锚点三件套必须照服务端落地 ✗ ★**（**出处 `tools.rs:2217`／`:2236`／`:2483` ＋
-//   ① **状态从原子日志推导 ✗**（`set_anchor`／`delete_anchor` 是内核 `AtomKind` ✓ ⇒ 不另存锚点表 ⇒
-//     `revert` 原子经 `p2Neutralized` 自动生效 ✓ ——「撤掉一次钉锚点」不需要新机制 ✓）；
-//   ② **`anchors` 是名字⇒{x,y,note?} 的对象映射**（服务端 `BTreeMap` 序列化成对象 ✓ ⇒
-//     前端 `Object.keys(anchorCache).sort()` 直接吃这个形状 ✓）；恒等式 `count === Object.keys(anchors).length` ✓；
-//   ③ **删不存在的锚点必须 400 且点名现有锚点 ✗**（服务端注释写明：只靠折叠的 precondition ⇒
 const jDoc = "dj_" + Date.now().toString(36);
 const jxpost = (p, o) => callDoc(jDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -545,7 +510,6 @@ check(kNoLayer.ok === false && kNoLayer.error === "reference_not_found",
   `图层不存在 ⇒ reference_not_found（tools.rs:4047 ✓ 实测 ${JSON.stringify(kNoLayer).slice(0, 110)}）`);
 console.log("  本地层 reorder_objects：z=位置 ✓｜list 按 (layer,z,id) ✓｜五类错误码逐个对齐 ✓｜重复先报 ✓｜revert⇒旧序回来 ✓（文档 " + kDoc + "）");
 
-//     不可撤 kind（实测 `set_anchor` ✓）⇒ `invalid_argument: 不能 revert 协作原子 X（set_anchor）—— …` ✓；
 const lDoc = "dl_" + Date.now().toString(36);
 const lxpost = (p, o) => callDoc(lDoc, p, { method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify(o) }).then((r) => r.json());
@@ -642,9 +606,6 @@ check(lG4.ok === true && lG4.reverted_count === 0 && String(lG4.note || "").incl
   `但组撤销按**朴素「曾撤过」**筛 ⇒ 复活的这笔**仍被跳过**（服务端实测 ✓ ⇒ 本地擅自改成「最新动作」就是分歧 ✗ 实测 ${JSON.stringify(lG4).slice(0, 150)}）`);
 console.log("  本地层 revert_group/revert_atoms：盖章范围 ✓｜幂等空集形状逐字 ✓｜五类错误串逐字 ✓｜混合批不拖累 ✓｜朴素「曾撤过」筛法与折叠口径的分歧照抄 ✓（文档 " + lDoc + "）");
 
-
-
-//   **∴ 判据 ✗**：5 条评论、`limit:2` ⇒ 照游标轮询**必须收齐 5 条** ✓。
 const postComment = (text) => call("/api/tools/comment", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ text }),
@@ -673,8 +634,6 @@ check(page8.truncated === (page8.count > (page8.comments || []).length),
 check(page8.returned === (page8.comments || []).length,
   `returned 必须等于本页条数 ✗（实测 ${page8.returned}）`);
 
-// **★ ⑨ `find_atom` 必须回显**它真正用的 limit**✗ ★**（服务端 `read_find_atom` 同形 ✓）
-//     而回执里**既没有 `limit`、也没有游标** ⇒ 第 2001 条之后**永远取不到** ✗。
 const faBig = await (await call("/api/tools/find_atom", {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ limit: 5000 }),

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-//
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-fill-region-feather.mjs <base-url> [docId]"); process.exit(2); }
 const mk = async (docId) => {

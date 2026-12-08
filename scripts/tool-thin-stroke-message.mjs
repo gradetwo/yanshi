@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// **细线不落墨时的报错文案判据**（第 731/732 轮；P2-13 更新；反馈期 1 更新）：
-//   ① `calligraphy` 在 size=3、220px 路径上必须**成功**（P2-13 修了 AA 钳制：
-//      `hardness_new <= 0` 时跳过 AA 调整，小 size 也能落墨；本条旧版写的是
-//      反馈期 1 之前是真 0 墨拒绝，文案必须指向**路径太短**；期 1 之后改为
-//      兜底落墨成功，诊断事实（路径太短／dab 间距）降为回执 `warnings` 里的提示，
-//      不再是拒绝理由。旧版“必须 ok=false”的断言随之反转（与 ① 同例：
-//   ③ 提示里仍不许把 0 墨赖给抗锯齿/hardness 变负（那档原因 P2-13 已修掉）。
-//      “想要更长的笔触请加长路径”仍是提示里可执行的动作。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,7 +22,6 @@ const call = (tool, args) => fetch(`${base}/api/tools?doc=${doc}&token=${token}`
 await call("create_layer", { layer_id: "p", name: "p" });
 const failures = [];
 
-// ① size=3 长路径必须落墨（P2-13 已修）。
 const okStroke = await call("brush_stroke", {
   layer_id: "p", brush: "calligraphy", size: 3,
   color: [0.05, 0.05, 0.05, 1.0], points: [[40, 150, 0.9], [260, 150, 0.9]], preview: false,
@@ -40,7 +31,6 @@ if (okStroke.ok !== true || !(Number(okStroke.painted_pixels ?? 0) > 0)) {
   failures.push(`size=3 的 calligraphy 长路径应当落墨（P2-13 已修 AA 钳制）：${JSON.stringify(okStroke).slice(0, 160)}`);
 }
 
-// ② 短路径兜底（0.4px 路径）：反馈期 1 之后必须成功落墨，诊断事实进 warnings 提示。
 const r = await call("brush_stroke", {
   layer_id: "p", brush: "calligraphy", size: 3,
   color: [0.05, 0.05, 0.05, 1.0], points: [[40, 150, 0.9], [40.4, 150, 0.9]], preview: false,
@@ -53,7 +43,6 @@ if (!(Number(r.painted_pixels ?? 0) > 0)) failures.push("0.4px 路径兜底后�
 if (!hint.includes("路径太短")) failures.push("兜底提示必须保留诊断事实「路径太短」");
 if (!hint.includes("dab 间距")) failures.push("兜底提示必须保留诊断事实「dab 间距」");
 if (!hint.includes("加长路径")) failures.push("提示必须给可执行动作（加长路径）");
-// 旧文案把 0 墨赖给 AA（“size 太小（抗锯齿把 hardness 压成负数）”、“把 hardness 调成负数”）
 for (const stale of ["调成负数", "压成负数", "size 太小"]) {
   if (hint.includes(stale)) failures.push(`提示不能再把短路径赖给旧 AA 原因（出现「${stale}」）`);
 }

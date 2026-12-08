@@ -1,4 +1,3 @@
-// **矢量互转的真机验收** ✓：画一笔 → 勾选 → 转为形状 → 转为路径 ✓（看服务端的对象**类型** ✓）。
 (async () => {
   const out = {};
   const board = document.getElementById("board");
@@ -46,8 +45,6 @@
   if (toShape) toShape.click();
   await new Promise((r) => setTimeout(r, 2000));
   out.typesAfterShape = await types();
-  // **再画一笔** ✓ —— `convert_to_path` **只从笔迹转换** ✓ ⇒ 拿刚才那个形状去转是无效的 ✓
-  //（服务端原话："…不是笔迹（本片的 convert_to_path 只从笔迹转换；路径转路径无需转换）" ✓）。
   const c = toClient(140, 300);
   board.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 113,
     pointerType: "mouse", isPrimary: true, buttons: 1, clientX: c.clientX, clientY: c.clientY }));
@@ -65,8 +62,6 @@
   await new Promise((r) => setTimeout(r, 1200));
   out.typesBeforePath = await types();
   const checks2 = document.querySelectorAll("#objectList input[type=checkbox]");
-  // **按行内文字选"笔迹"那一行** ✓ —— 别再按位置猜 ✗：
-  // 我上一版挑"最后一个复选框" ✗ ⇒ 挑到了 shape ⇒ 服务端只好又说一遍"不是笔迹" ✓。
   const rows = Array.from(document.querySelectorAll("#objectList .annotation-row"));
   const strokeRow = rows.find((row) => (row.textContent || "").indexOf("stroke") >= 0);
   const pick = strokeRow ? strokeRow.querySelector("input[type=checkbox]") : null;

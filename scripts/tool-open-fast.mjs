@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//   ① `save_render`（整幅那份）**只在整幅渲染时**调用 ⇒ 绘画只产生区域渲染 ⇒ 整幅缓存从未落盘 ✗；
-//
-//
-//
-// 用法：node scripts/tool-open-fast.mjs [base-url-未用] ／ 环境变量 YANSHI_SERVE_BIN=<路径>
 
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
@@ -82,7 +76,6 @@ try {
   await stop();
   await start("冷启动（新进程 ✓）");
 
-  // —— ① 文档 A：冷启动首次取文档必须**零渲染** ——
   const t0 = Date.now();
   const opened = await quiet.call("get_document", {});
   const wall = Date.now() - t0;
@@ -96,10 +89,6 @@ try {
   check(rendersA === 0, "保存后**未改**的文档，冷启动**一次渲染都不该发生**（preview_renders == 0）",
     "preview_renders=" + rendersA);
 
-  //   我原先断言"保存后改过的文档，冷启动必须 `preview_renders >= 1`" ✗。
-  //   探针实测（放在 `render_document_preview` 的**第一行** ✓）**一行都没打印** ✓ ⇒
-  //   **∴ `get_document` 根本不走 `render_document_preview`** ✓（与它响应里**没有 `preview` 字段**一致 ✓）
-  //   ⇒ `preview_renders == 0` 是**预期且无意义**的 ✓ ⇒ **那条断言测的不是这个调用** ✗。
   const cold = await edited.call("get_document", {});
   const coldMs = Number((cold.timings || {}).preview_ms ?? -1);
   console.log(`  文档 B（保存后落了一笔）冷启动 ⇒ preview_ms=${coldMs}（此处不作为判据 ✓，见上注释 ✓）`);

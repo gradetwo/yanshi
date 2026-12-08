@@ -1,5 +1,3 @@
-// **对象变换的真机验收** ✓：画一条**横**笔触 → 量墨迹包围盒 → 旋转 90° → 再量 ✓。
-// 判据 ✓：包围盒由"宽而扁"变成"高而窄" ✓（且墨量近似不变 ✓）—— 可量化 ✓。
 (async () => {
   const out = {};
   const board = document.getElementById("board");
@@ -36,7 +34,6 @@
   const brush = document.querySelector('button[data-tool="brush"]');
   if (brush) brush.click();
   await new Promise((r) => setTimeout(r, 400));
-  // ① 一条**横**线 ✓
   const a = toClient(120, 200);
   board.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 121,
     pointerType: "mouse", isPrimary: true, buttons: 1, clientX: a.clientX, clientY: a.clientY }));
@@ -51,7 +48,6 @@
     pointerType: "mouse", isPrimary: true, button: 0, clientX: b.clientX, clientY: b.clientY }));
   await new Promise((r) => setTimeout(r, 1500));
   out.boxBefore = await inkBox();
-  // ② 勾选那一笔 ✓（按行内类型文字选 ✓ —— 不再按位置猜 ✗）
   const refresh = document.getElementById("objectRefresh");
   if (refresh) refresh.click();
   await new Promise((r) => setTimeout(r, 1200));
@@ -59,7 +55,6 @@
   const row = rows.find((r) => (r.textContent || "").indexOf("stroke") >= 0);
   const check = row ? row.querySelector("input[type=checkbox]") : null;
   if (check) { check.checked = true; check.dispatchEvent(new Event("change", { bubbles: true })); }
-  // ③ 旋转 90° ⇒ 变换 ✓
   const rotate = document.getElementById("transformRotate");
   if (rotate) { rotate.value = "90"; rotate.dispatchEvent(new Event("change", { bubbles: true })); }
   const button = document.getElementById("objectTransform");

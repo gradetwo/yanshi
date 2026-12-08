@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// **`fill` / `draw_stroke` 等 write_draw 系列必须收 `label`**（外部 §113 清单第 2 项：
-// 他们的 fill 出错同样难查，E815 查了两轮才定位）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +22,6 @@ const call = (tool, args) => fetch(`${base}/api/tools?doc=${doc}&token=${token}`
 await call("create_layer", { layer_id: "p", name: "p" });
 const failures = [];
 
-// ① fill 带 label
 const FILL = "FILL-LBL";
 const f = await call("fill", {
   layer_id: "p", label: FILL,
@@ -37,7 +34,6 @@ console.log(`  按 label 查 fill ⇒ ${byFill.count} 条｜种类=${[...new Set
 if (Number(byFill.count) !== 1) failures.push(`fill 带 label 应查到 1 条，实测 ${byFill.count} ⇒ label 没写进原子 ✗`);
 if ((byFill.atoms ?? [])[0]?.kind !== "fill") failures.push(`查到的种类应是 fill，实测 ${JSON.stringify((byFill.atoms ?? [])[0]?.kind)} ✗`);
 
-// ② draw_stroke 带 label
 const DS = "DRAW-LBL";
 const d = await call("draw_stroke", {
   layer_id: "p", label: DS,

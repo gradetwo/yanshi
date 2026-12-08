@@ -1,16 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: self  ## 运行器据此决定是否注入 render=client（两态都测、自己设偏好 ⇒ 注入会换被测对象）
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//
-// `SERVER_RENDER_KEY = "yanshi.serverRender"` ✓、`serverRenderPreferred()` ✓（`viewer.rs:855-857` ✓），
-// 且**有 UI 复选框** ✓（`viewer.rs:4895 useServerRenderBox.checked = serverRenderPreferred()` ✓）。
-//
-//   ① 设好偏好 `yanshi.serverRender = "1"` ✓ ⇒ 重载 ⇒ **服务端像素请求（`render_region`）必须 > 0** ✓；
 const url = process.argv[2];
 const port = process.env.CDP_PORT || "9333";
 if (!url) { console.error("用法: node scripts/browser-render-switch.mjs <viewer-url> [cdpPort]"); process.exit(2); }
@@ -43,8 +37,6 @@ await send("Page.navigate", { url }); await waitReady();
 const setPref = (value) => evaluate(value === null
   ? `localStorage.removeItem("yanshi.serverRender"), "cleared"`
   : `localStorage.setItem("yanshi.serverRender", ${JSON.stringify(value)}), "set"`);
-/// **确定性信号** ✓（第 197 轮的教训 ✓）：**内核句柄在不在** ✓ —— 它与时间无关 ✓，
-/// 而"固定等 5 秒内的请求数"**时序敏感** ✗（当初的 `4 vs 3` 就是运气 ✓）。
 const load = async () => { seen.length = 0; await send("Page.navigate", { url }); await waitReady();
 let hasWasm = null;
 for (let wait = 0; wait < 40; wait += 1) {
@@ -61,11 +53,9 @@ console.log(`  偏好=客户端 ⇒ 内核句柄 = ${client.hasWasm}｜render_re
 const failures = [];
 if (server.hasWasm !== false) failures.push(`打开「用服务端渲染」之后内核句柄 = ${server.hasWasm}，应当是 false ⇒ 开关没生效 ✗`);
 if (client.hasWasm !== true) failures.push(`关掉开关之后内核句柄 = ${client.hasWasm}，应当是 true ⇒ 客户端渲染没了 ✗`);
-// 一次 `render_region` 可以**覆盖多块** ⇒ 3 次可能比 4 次**做了更多事** ✗ ⇒ 用次数比大小没有意义 ✓。
 if (server.count < client.count) {
   console.log(`  · 参考：服务端请求数 ${server.count} < 客户端 ${client.count} ⇒ **只记录** ✓（次数受合并影响，不作判定 ✓）`);
 }
-//   实测的代价：`browser-canvas-handfeel` 报 `endpoint_not_local: /api/tools/list_effects`
 const restorePref = async () => { try { await setPref(null); } catch (_) { /* 擦不动也只是回到原状 ✗ 不影响结论 */ } };
 if (failures.length) { console.log("  ✗ " + failures.join("；")); await restorePref(); socket.close(); process.exit(1); }
 console.log("  ✓ 显式开关：服务端模式确实多走服务端像素，客户端模式更少");

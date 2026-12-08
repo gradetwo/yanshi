@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
-//
-//
-//
-// **口径**：
-//   · 先擦 `localStorage`（`yanshi.lang` ✗ `yanshi.serverRender`）再进文档 ✓ 并**核实**勾选了「服务器渲染」✓
-//     （`run-criteria.sh` 会给 browser-* 统一加 `&render=client` ✓ 而 URL 参数优先级最高 ✓
-//      ⇒ 本判据**自己**在导航 URL 上钉 `render=server` ✓ 两种跑法同一条结论 ✓）；
-//
-// 用法：node scripts/browser-tooltip-i18n.mjs <viewer-url> [cdp-port]
-//   例：node scripts/browser-tooltip-i18n.mjs http://127.0.0.1:15900 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
 const __judgeTimeout = setTimeout(() => {
@@ -33,7 +21,6 @@ const bad = (label, detail) => {
   console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 };
 
-// ---------- 夹具：一份 ASCII 命名的文档 + 两图层（一锁一不锁）+ 一条批注 ----------
 const docId = "t_tooltip_" + Date.now().toString(36).slice(-6);
 const opened = await fetch(`${base}/api/documents`, {
   method: "POST",
@@ -74,7 +61,6 @@ for (const [tool, args, key] of [
   }
 }
 
-// ---------- CDP ----------
 let targets;
 try {
   targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
@@ -110,8 +96,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
   eventWaiters.push({ method, resolve: res });
   setTimeout(() => rej(new Error("event timeout " + method)), timeout);
 });
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）
- *  而读数走 `res.result.result.value` ✗ 不是 `res.result.value` ✓。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -180,7 +164,6 @@ const langNow = await evaluate(`document.documentElement.lang`);
 if (langNow !== "en") bad(`① 带着 lang=en 进来了 ✓ 页面却说 html lang = ${JSON.stringify(langNow)} ⇒ 双语开关本身没生效`);
 else ok("① 英文模式生效（html lang=en ✓ 后面所有断言都在这前提下读 ✓）");
 
-// ---------- ② 图层行那三件控件 ----------
 const READ_ROWS = `(() => {
   const out = [];
   for (const row of document.querySelectorAll("#layerList .layer-row")) {
@@ -228,7 +211,6 @@ if (!lockedRow || !freeRow) {
 }
 await capture("01-en-layer-tooltips");
 
-// ---------- ②b 工具栏那 21 颗按钮（同一族的第二个形状：「标签 (快捷键)」） ----------
 {
   const strip = await evaluate(`(() => {
     return Array.from(document.querySelectorAll("#tools button")).map((b) => ({
@@ -255,7 +237,6 @@ await capture("01-en-layer-tooltips");
     strip[0] && strip[0].title);
 }
 
-// ---------- ③ 批注输入框的 placeholder ----------
 {
   let ph = { found: false };
   for (let i = 0; i < 32; i += 1) {
@@ -271,7 +252,6 @@ await capture("01-en-layer-tooltips");
   else ok("③ 输入框 placeholder 是英文（占位符同属属性那一族 ✓）", ph.placeholder);
 }
 
-// ---------- ④ 机制探针：把运行时句式喂给真的翻译机制 ----------
 {
   const phrases = [
     "parrot.png（点击选中 ✓）",
@@ -320,7 +300,6 @@ await capture("01-en-layer-tooltips");
   await evaluate(`(() => { for (const el of document.querySelectorAll("[data-probe='1']")) el.remove(); return 1; })()`);
 }
 
-// ---------- ⑤ 全页清扫 ----------
 {
   const sweep = await evaluate(`(() => {
     const attrs = ["title", "placeholder", "aria-label", "alt"];
@@ -376,7 +355,6 @@ await capture("01-en-layer-tooltips");
   await capture("02-en-after-probe");
 }
 
-// ---------- ⑥ JS 错误 ----------
 if (pageErrors.length) bad("⑥ 这一路跑出了页面 JS 错误 ⇒ 改翻译机制把渲染路径打断了 ✗", pageErrors.slice(0, 3));
 else ok("⑥ 全程 0 条页面 JS 错误 ✓");
 

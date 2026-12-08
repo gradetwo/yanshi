@@ -1,5 +1,3 @@
-//
-//
 const base = process.argv[2] ?? "http://127.0.0.1:0";
 const stamp = Date.now();
 
@@ -37,8 +35,6 @@ const check = (ok, why) => {
 };
 
 const thin = await draw(3.456);
-//   0.4px 短路径现在兜底落墨成功，诊断事实降为回执 `warnings` 里的提示。
-//   三条仍在提示上守（提示不许误导换笔）；另加一条：该样本现在必须 ok:true 且落墨。
 const zeroPoints = [[300, 200], [300.4, 200]];
 const zero = await draw(3.456, zeroPoints);
 const control = await draw(16);

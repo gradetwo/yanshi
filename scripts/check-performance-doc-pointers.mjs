@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ① `docs/performance-notes.md` 存在，且至少有 5 个 `## ` 小节
-//   ② 每个含「性能数字特征」的 `docs/*.md` 都要提到 `performance-notes.md`
-//
 import { readFileSync, readdirSync } from "node:fs";
 
 const DOCS = "docs";
@@ -22,7 +17,6 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// ① 权威文档在，且有足够的小节
 let authText = null;
 try {
   authText = readFileSync(`${DOCS}/${AUTH}`, "utf8");
@@ -35,7 +29,6 @@ if (authText) {
   else bad(`① ${AUTH} 至少应有 5 个 ## 小节 ⇒ 实测 ${sections}`);
 }
 
-// ② 带性能数字的文档必须指向权威
 const carriers = [];
 const missing = [];
 for (const name of files) {

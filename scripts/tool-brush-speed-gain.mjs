@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { readFileSync, existsSync } from "node:fs";
 
 const [base, doc, token] = process.argv.slice(2);
@@ -13,7 +11,6 @@ const call = async (name, args) => {
   const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
   return await reply.json();
 };
-// 前半密集（慢）→ 后半稀疏（快）
 const PTS = [[40, 100], [50, 100], [60, 100], [70, 100], [80, 100], [90, 100], [100, 100], [140, 100], [200, 100], [280, 100], [360, 100]];
 
 const run = async (layer, params) => {

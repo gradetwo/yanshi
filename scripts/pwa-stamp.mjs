@@ -1,6 +1,3 @@
-//
-//
-//
 export const STAMP_TOKEN = "[A-Za-z0-9_-]+";
 export const STAMP_PREFIXES = ["yanshi-shell", "yanshi-online"];
 

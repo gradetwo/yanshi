@@ -1,6 +1,3 @@
-//
-//
-//
 const bin = process.argv[2];
 if (!bin) {
   console.log("  用法: node scripts/tool-help-syntax-matches-parser.mjs <path-to-yanshi-serve>");

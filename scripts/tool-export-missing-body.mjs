@@ -1,24 +1,4 @@
 #!/usr/bin/env node
-// **缺本体 blob 时 `export_project` 必须失败、不产包；只缺派生 tile 时仍可导出**（B2）
-//
-//   而派生 tile（净荷 `tiles` 里藏的 tile 索引）缺失时导出根本不计数，
-//   与 `check_package.py`（本体/派生两栏）的口径对不上。
-//
-// **判据**（同一份含真位图的文档，三臂）：
-//      + 恒等式 `missing_body == missing.length`；
-//      `error_code == "reference_not_found"` + 报错里含 `missing_body=1`，
-//      且**不产出**可用包文件（给定的 path 上没有文件）；
-//      `missing_derived > 0`（导入不恢复 tile 索引，本体全在）。
-//
-// **构造**（两个坑，都是实测换来的）：
-//   · 本体必须是**不可重放**的位图：直接 `import_image` 一张上传的 raw 图
-//     （无 `source` 配方）⇒ 打开时 `materialize_pending_replayable_blobs`
-//     补不回来；笔触位图有配方，缺了会被重放补回来，测不到失败。
-//   · 重导入必须走**全新 CAS 的第二个服务端**：同一个根里源文档的 blob
-//     的同一教训）。
-//
-//
-// 用法：node scripts/tool-export-missing-body.mjs <base> <doc> <token>
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { execFileSync, spawn } from "node:child_process";
@@ -53,8 +33,6 @@ const postJsonAt = async (root, path, body) => {
   });
   return response.json();
 };
-// **URL 里的 token 用拼接**：模板字面量里的 `${token}` 会被运行时的密文
-// 脱敏替换掉，写进文件就成了语法错（见本判据第一版的教训）。
 const callAt = (root, docId, token, tool, args) =>
   postJsonAt(
     root,
@@ -91,7 +69,6 @@ const spawnFreshServer = async () => {
     try {
       child.kill("SIGKILL");
     } catch {
-      /* 已经没了 */
     }
   };
   process.on("exit", stop);
@@ -148,7 +125,6 @@ if (importedImage.ok !== true) {
   unjudgeable(`import_image 失败 ⇒ ${JSON.stringify(importedImage).slice(0, 200)}`);
 }
 
-// **② 健康导出：两栏都是 0，且 missing_body 与 missing 清单长度一致。**
 const healthyName = `${tag}-healthy.yanshi`;
 const healthy = await callAt(base, src, srcToken, "export_project", {
   path: healthyName,
@@ -166,7 +142,6 @@ check(
   `① 恒等式 missing_body == missing.length（${healthy.missing_body} == ${(healthy.missing ?? []).length}）`,
 );
 
-// **③ 从包里读出本体哈希与 tile 引用（包是地面真值），再剔掉本体 blob。**
 const workDir = trackTemp(mkdtempSync(join(tmpdir(), "b2exp-")));
 execFileSync("tar", ["-xf", healthyPath, "-C", workDir], { stdio: "pipe" });
 const atoms = readFileSync(join(workDir, "atoms.jsonl"), "utf8")
@@ -187,7 +162,6 @@ execFileSync("tar", ["-xf", healthyPath, "-C", strippedDir], { stdio: "pipe" });
 rmSync(join(strippedDir, bodyEntry));
 const strippedName = `${tag}-nobody.yanshi`;
 const strippedPath = join(exportDir, strippedName);
-// **重打 tar 必须按原条目名逐条列**：`-C dir .` 会带 `./` 前缀，
 const keptEntries = tarList(healthyPath).filter((entry) => entry !== bodyEntry);
 execFileSync("tar", ["-cf", strippedPath, "-C", strippedDir, ...keptEntries], { stdio: "pipe" });
 if (tarList(strippedPath).includes(bodyEntry)) unjudgeable("剔 blob 失败：新包里本体 blob 还在");

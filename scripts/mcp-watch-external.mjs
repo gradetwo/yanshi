@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   node scripts/mcp-watch-external.mjs [根目录]
-//
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -30,7 +26,6 @@ mkdirSync(root, { recursive: true });
 const docDirOf = (doc) => join(root, "docs", doc);
 const logOf = (doc) => join(docDirOf(doc), "atoms.jsonl");
 
-//
 function startServer(doc, watch) {
   const argv = ["--root", root, "--doc", doc, "--width", "160", "--height", "120"];
   if (watch) argv.push("--watch");

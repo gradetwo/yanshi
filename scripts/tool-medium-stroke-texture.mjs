@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ① `GET /api/tools` 里 `medium_stroke.texture` 的类型**必须是 number**（不是 string）
-//
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
@@ -16,10 +12,8 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// ① 声明类型
 {
   const r = await (await fetch(`${base}/api/tools`)).json();
-  // 实际形状：每个工具是 {name, description, example, inputSchema} ⇒ 参数在 inputSchema.properties
   const spec = (r.tools || []).find((t) => t.name === "medium_stroke");
   const props = (spec && spec.inputSchema && spec.inputSchema.properties) || {};
   const p = props.texture;
@@ -31,7 +25,6 @@ const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
     bad("① texture 必须声明为 number ⇒ 实测 type=" + p.type);
   }
 }
-
 
 const newDoc = async (tag) => {
   const id = `tx_${tag}_${stamp}`;
@@ -49,7 +42,6 @@ const post = async (d, tool, args) => {
   return r.json();
 };
 
-// ② 字符串必须被拒
 {
   const d = await newDoc("str");
   if (!d) { console.error("  ⊘ 不可判：建不出文档"); process.exit(3); }
@@ -60,7 +52,6 @@ const post = async (d, tool, args) => {
   else bad(`② texture="smooth" 必须被拒（声明是 number）⇒ 实测 ok=${r?.ok}`);
 }
 
-// ③ oil 必须随 texture 改变；④ 其余介质如实打印
 const role = async (med) => {
   const hashes = [];
   for (const tx of [0.0, 1.0]) {

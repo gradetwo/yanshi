@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-// 第 25 轮把底层**本来就有**的 `hits` 暴露出来 ✓（`render.rs:155` ✓、命中时 `hits += 1` ✓），
-//
-//
-//
-//
-// 用法：node scripts/tool-cache-hit.mjs <base-url>
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();

@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ① 两条带子重叠处的像素：`render_region` **精确等于** `export_png` 解出来的 ✓；
-//
 import { existsSync, readFileSync } from "node:fs";
 import { decodePng } from "./lib/png.mjs";
 
@@ -84,7 +80,6 @@ const pixelAt = (image, x, y) => {
 
 const picked = [];
 for (const band of bands) {
-  // **中段**：渐变在那里才混出第三种颜色
   const x = Math.round((x0 + x1) / 2);
   const renderedPixel = pixelAt({ width: docW, height: docH, channels: 4, data: rendered }, x, band.y);
   if (distance(renderedPixel, BACKGROUND) < 8) fail(`「${band.mixing}」重叠处仍是背景色 ⇒ 两笔没落上`);

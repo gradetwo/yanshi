@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-//! **★ 把服务端的预设库内联进 PWA 的 `api-local.js` ✓ ★**（第 2 批 ✓）
-//!
-//! **为什么需要它 ✗**：`web/api-local.js` 里那份 `P2_PRESET_RAW` 是**第二份拷贝** ✗
-//! （**源文件是 `crates/yanshi-server/data/style-presets.json` ✓**）⇒
-//! **∴ 「同一事实只写一处」被打破 ✗ ⇒ **∴ 至少要有一个**机器**看守它 ✓**：
-//!   · `--write`：从源文件重新生成内联块（**唯一允许的改法 ✓ 不要手抄 ✗**）；
-//!   · `--check`：只比对 ⇒ 落后 ⇒ `exit 1`（**判据 `tool-pwa-preset-library-parity.mjs` 调它 ✓**）。
-//!
-//! **∴ 为什么内联而不是多一个资产文件 ✗**：`api-local.js` 已被 Service Worker 预缓存 ✓
-//!   ⇒ 内联的部分离线必定可用 ✓；新增 `style-presets.json` 资产要同时改预缓存清单 ✗
-//!   （**漏改 ⇒ 离线取不到 ⇒ 而库里读不到预设会被当成「没有预设」⇒ 正是本仓最怕的静默降级 ✓**）。
-//!
-//! **自检**（`String.raw` 的三个禁忌 ✗ 必须当场挡住 ✓）：内联文本里**不许有**
-//!   反引号、`${`、`\r` ⇒ 有就报错退出（**否则模板串会被截断 ✗ 而症状是「解析失败」✓**）。
 process.on("uncaughtException", (error) => {
   console.error(`  ⊘ 脚本自身出错（不是产品问题）：${String(error).slice(0, 300)}`);
   process.exit(3);

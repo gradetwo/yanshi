@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
@@ -123,9 +121,6 @@ check(/preview_state:\s*"pending"/.test(apiCode), "api-local 的**代码**未在
 
 import { readFileSync as readBytes } from "node:fs";
 const PAIRS = ["viewer-app.js", "viewer.css", "service-worker.js"];
-//
-//
-//
 const STAMP_KEYS = [
   [/yanshi-shell-[A-Za-z0-9_-]+/g, "yanshi-shell-__BUILD_ID__"],
   [/yanshi-online-[A-Za-z0-9_-]+/g, "yanshi-online-__BUILD_STAMP__"],
@@ -221,8 +216,6 @@ try {
 check(indexTracked,
   "web/index.html 没被 git 跟踪 => 部署后必定 404（详见 .gitignore 的说明）");
 if (indexTracked) console.log("  部署入口页：web/index.html 已被 git 跟踪 ✓");
-// 本地专用部署不得去拨 WebSocket：静态部署没有服务端，拨 /ws 只能握手失败并把控制台刷满，
-// 而噪音会盖住真报错（用户报告的 P2-4）。守卫必须在 connect() 入口内，才覆盖全部调用点。
 const viewerText = read("web/viewer-app.js");
 check(viewerText !== null, "web/viewer-app.js 读取不到 ⇒ 无法核对本地专用 WebSocket 守卫");
 if (viewerText !== null) {

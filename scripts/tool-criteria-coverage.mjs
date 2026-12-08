@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// 用法：node scripts/tool-criteria-coverage.mjs [base-url]
 
 import { readFileSync, readdirSync } from "node:fs";
 
@@ -31,33 +27,22 @@ const NOT_CRITERIA = [
   "generate-brush-previews.mjs",
   "generate-tool-examples.mjs",
   "make-samples.mjs",
-  //   ＋ **∴ 它做什么 ✗**：往构建产物里**写构建戳**（build id／commit／时间 ✓）
-  //   ＋ **∴ 为什么没有 `tool-`／`check-` 前缀 ✗**：它是**被调用的工具**✓（`pwa-sync-*` 之后跑 ✓），
   "pwa-stamp.mjs",
   "gen-pwa-preset-library.mjs",
   "gen-pwa-tool-specs.mjs",
   "pwa-sync-wasm.mjs",
   "pwa-sync-viewer.mjs",
   "mediums-sync.mjs",
-  // **∴ `cdp-seed-client-render.mjs` ✓**（第 502 轮 ✓）：**它**是浏览器判据的**前置工具**✗**
-  //     ⇒ **∴ 只在**键不存在时**设 `yanshi.serverRender="0"`** ✓
   "cdp-seed-client-render.mjs",
   "pwa-wrangler.mjs",
     "serve-web.mjs",
-  // **∴ `safe-edit.mjs` ✓**（第 819 轮；**用户指令「**经常犯的错误要造工具**」✓）：
-  //   **∴ 它**是**编辑工具**✗（**字面替换 ＋ 四道闸 ＋ 变异检验 ✓）⇒ **∴ 本就不该当判据** ✓
   "safe-edit.mjs",
   "report-accounts.mjs",
-  // **∴ `ci-failures.mjs` ✓**（第 246 轮，**接手时造 ✓；**用户指令「反复做的事要造工具」✓）：
-  //         ⇒ **∴ 本工具**只是**把人工那一遍**自动化** ✗
   "ci-failures.mjs",
 ];
 const NOT_WIRED = [
-  //   **∴ 还没接的具体原因（**不是空话 ✓）✗**：**它需要**一个**可能不存在的工具**✗（`wrangler` ✓）
-  //     ⇒ **∴ 在**没装的 CI 上**它**必然失败 ✗** ⇒ **∴ 那时**"判据红"与"环境缺工具"**无法区分 ✓
   "pwa-check-wrangler.mjs",
 ];
-//      自己的头部就写着"与 `wasm-brush-parity.mjs` 的差别只有一个：那边用裸 wasm + C-ABI（门面），
 
 const files = readdirSync("scripts").filter((name) => name.endsWith(".mjs")).sort();
 const isEnumerated = files.filter(enumerated);

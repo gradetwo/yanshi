@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **P2-8：`#RRGGBBAA` 的半透明 alpha 被静默丢掉**（期 2 块 2）
-//
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-hex-alpha-warning.mjs <base>");

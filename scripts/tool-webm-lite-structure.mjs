@@ -1,27 +1,4 @@
 #!/usr/bin/env node
-/**
- * **★ 极简 WebM 封装器的**结构判据**✗ ★**（**第 250 轮 ✓）
- *
- * **∴ 为什么要有它 ✗**：与 `tool-mp4-lite-structure` 同一个理由 ✓ —— `webm-lite.js`
- *   也是**手写的二进制格式** ✓ ⇒ **∴ 长度／偏移差几字节**不会崩 ✗ 只会**播不了** ✓
- *     ＋ **∴ 而这正是 CI 里唯一能走的那条路**✗（**Chrome for Testing 没有 H.264 ✓）
- *       ⇒ **∴ 它错了 ⇒ **CI 里那条功能就没了兜底** ✓ ★★
- *
- * **∴ 判什么（**四件 ✗ 都能红 ✓）★**：
- *   **∴ ① EBML 头 ✗**：**`DocType` 必须是 `webm`** ✓（**写成 `matroska` 有些播放器仍收 ✗
- *     但那不是我们要的容器 ✓）；
- *   **∴ ② 轨道 ✗**：`TrackType == 1`（视频 ✓）✗ `CodecID ∈ {V_VP8, V_VP9}` ✗
- *     `PixelWidth／PixelHeight` 等于喂进去的 ✓；
- *   **∴ ③ 时间戳 ✗**：`Info` 的 `TimestampScale == 1_000_000`（**∴ 于是**时间戳单位
- *     是**毫秒** ✓）＋ `SimpleBlock` 的**相对时间戳**要能把绝对时间**还原出来** ✓；
- *   **∴ ④ 帧字节 ✗ ★★★**：**把每个 `SimpleBlock` 里的帧字节取出来**必须**逐字节等于
- *     喂进去的那一帧** ✓ ✓（**∴ 这条才是"真能被解出来"的结构性证据 ✓）★★
- *
- * **∴ 变异（**能红的根据 ✓）✗**：**把 `SimpleBlock` 的头从 4 字节写成 3 字节**✗
- *   ⇒ **∴ ④ 必红** ✓；**把 `TrackType` 写成 2（音频 ✓）⇒ ② 必红** ✓ ★
- *
- * **∴ 退出码（**与全仓判据同一约定 ✓）✗**：**0 ＝ 通过｜1 ＝ 失败｜3 ＝ 判不了** ✓
- */
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -69,7 +46,6 @@ const readVint = (buf, at) => {
   for (let i = 1; i < len; i++) value = value * 256 + buf[at + i];
   return { value, len, allOnes: value === Math.pow(2, 7 * len) - 1 };
 };
-/** **元素列表 ✗**（**从 `start` 到 `end` ✓）★ */
 const elements = (buf, start = 0, end = buf.length) => {
   const out = [];
   let at = start;

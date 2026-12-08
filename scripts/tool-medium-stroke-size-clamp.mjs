@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// **`medium_stroke` 的 `size` 超过介质上限时必须**夹紧且可见**，`dirty_bbox` 必须按夹紧值算**
-//
-//
-//
-//   ② `dirty_bbox` 的高度**必须按夹紧值算**（≤ 1.5×探测值；按请求值算会到 4096+）
-//
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const [base] = process.argv.slice(2);
@@ -42,7 +36,6 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// ⓪ 探测上限：请求 4096，回的 size_used 即当前夹紧值
 const probe = await draw("probe", OVER);
 if (!probe || probe.ok !== true) {
   console.error("  ⊘ 不可判：medium_stroke 失败（不是产品问题）");
@@ -56,14 +49,12 @@ if (probe.size_clamped !== true || !(CAP > 0) || CAP >= OVER) {
 }
 ok(`⓪ 请求 ${OVER} ⇒ size_used=${CAP}、size_clamped=true（**上限是探测出来的**：${CAP}）`);
 
-// ① 夹紧可见：size_used 恰为上限且标了 clamped（⓪ 已同形验过，这里断**恒等**而非区间）
 if (probe.size_used === CAP && Number.isInteger(CAP)) {
   ok(`① 超限夹紧到整数上限 ${CAP} 且标 size_clamped（截断可见）`);
 } else {
   bad(`① 夹紧值必须是整数 ⇒ 实测 size_used=${probe.size_used}`);
 }
 
-// ② 脏区必须按夹紧值算
 const bb = probe.dirty_bbox || [0, 0, 0, 0];
 const h = Number(bb[3]);
 if (h > 0 && h <= CAP * 1.5) {
@@ -72,7 +63,6 @@ if (h > 0 && h <= CAP * 1.5) {
   bad(`② dirty_bbox 高度必须按夹紧值算 ⇒ 实测 ${h}（请求 ${OVER}；≤ ${Math.round(CAP * 1.5)} 才算按夹紧值）`);
 }
 
-// ③ 恰等于上限时不许误报
 const near = await draw("near", CAP);
 if (!near || near.ok !== true) {
   console.log("  ○ ③ 未验：CAP 请求失败");
@@ -82,7 +72,6 @@ if (!near || near.ok !== true) {
   ok(`③ 请求 ${CAP}（未超上限）⇒ 不报 size_clamped`);
 }
 
-// ④ 上限之半：不夹紧且原值回显（防「所有请求都被夹」的假阳性）
 const half = Math.max(1, Math.floor(CAP / 2));
 const small = await draw("small", half);
 if (!small || small.ok !== true) {

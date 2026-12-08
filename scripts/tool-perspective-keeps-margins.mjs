@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-//
-//   补丁 `photo-fix` 新增了 `perspective_identity_is_exact_in_document_render` ⇒ 而它用
-//
-//   所以**真恒等 = quad 为**画布四角****（`(0,0),(W,0),(W,H),(0,H)`）
-//
-//   ① 不加调整时：边距是背景（白）、矩形内是矩形色  ← 前提
-//   ② `perspective`（quad = 矩形四角）之后：边距**仍是背景**
-//   ③ 矩形内**仍是**矩形色
-//
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);
@@ -72,7 +63,6 @@ const exp = async (doc, tok, name) => {
 const isBg = (px, i) => px[i] > 240 && px[i + 1] > 240 && px[i + 2] > 240;
 const isRect = (px, i) => Math.abs(px[i] - 90) < 25 && Math.abs(px[i + 1] - 140) < 25 && Math.abs(px[i + 2] - 200) < 25;
 
-// ---- 不加调整的基线 ----
 const D0 = await mk();
 if (!D0) { console.error("  ⊘ 不可判：建文档失败"); process.exit(3); }
 const f0 = await exp(D0.doc, D0.token, "pm_before");

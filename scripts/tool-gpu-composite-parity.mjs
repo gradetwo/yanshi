@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//   并**保留 CPU 真值**」
-//
-//
-//
-//
-//   ｜2 用法错｜3 判据自身的输入异常
 
 import { existsSync, readFileSync } from "node:fs";
 
@@ -23,7 +16,6 @@ const CPU_TRUTH_MARKERS = [
 
 const FILES = ["crates/yanshi-render/src/render.rs", "crates/yanshi-render/src/buffer.rs"];
 
-/** **∴ 纯函数：从源码集合里判定三件事 ✗**（**∴ 自检可直接喂假源码 ✓）★ */
 export function judge(sources) {
   const joined = sources.join("\n");
   const hasCpuTruth = CPU_TRUTH_MARKERS.some((m) => joined.includes(m));

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);
@@ -60,11 +58,6 @@ const masksHaveIds = (canvas.masks ?? []).every((m) => m && typeof m.mask_id ===
 console.log(`  ${masksHaveIds ? "✓" : "✗"} masks 每一项都含字符串 \`mask_id\``);
 if (!masksHaveIds) bad += 1;
 
-//     （≈ 进程 RSS）；< 100 时 avg 报 0 = 不可判，`estimated` 退为进程 RSS 字节数。
-//     跨次比较会抖；**断言同回执恒等式**（不跨次、不跨机器）：
-//     `estimated == bytes_per_atom_avg × atoms`，且
-//     `0 ≤ server_rss_mb × MiB − estimated < atoms`（floor 取整的余数性质）。
-//     内存/原子跨画布/笔刷实测在约 95 KB..300 KB 间摆动，绝对每笔区间不是契约。
 const memBefore = canvas.estimated_memory_bytes;
 const objectsBefore = (canvas.layers ?? []).reduce((n, l) => n + (l.objects ?? 0), 0);
 console.log(`  ${Number.isFinite(memBefore) ? "✓" : "✗"} estimated_memory_bytes = ${memBefore}（画之前，objects=${objectsBefore}）`);
@@ -89,7 +82,6 @@ const objectsAfter = (after.layers ?? []).reduce((n, l) => n + (l.objects ?? 0),
 const objectsGrew = objectsAfter > objectsBefore;
 console.log(`  ${objectsGrew ? "✓" : "✗"} 画 ${strokeCount} 笔后 ⇒ objects ${objectsBefore}→${objectsAfter}｜字节 ${memBefore}→${memAfter}（对象必须增长；字节跨次不比，见上）`);
 if (!objectsGrew) bad += 1;
-// **大档恒等式**：再画到原子数 ≥ 100（avg 生效的门槛），同一回执内验恒等式。
 let large = after;
 let extra = 0;
 while ((large.counts?.atoms ?? 0) < 100 && extra < 160) { await paint(strokeCount + extra); extra += 1; large = await call("describe_canvas", {}); }

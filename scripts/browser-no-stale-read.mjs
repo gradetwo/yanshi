@@ -1,12 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//
 const url = process.argv[2];
 const port = process.env.CDP_PORT || "9333";
 if (!url) { console.error("用法: node scripts/browser-no-stale-read.mjs <viewer-url> [cdpPort]"); process.exit(2); }

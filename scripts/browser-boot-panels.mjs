@@ -1,18 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-//
-//
-//
-// 口径：
-//
-// 用法：node scripts/browser-boot-panels.mjs <viewer-url> [cdp-port]
-//   例：node scripts/browser-boot-panels.mjs http://127.0.0.1:15900/?doc=boot 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
 const url = process.argv[2];

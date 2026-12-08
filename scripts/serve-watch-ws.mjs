@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
 import { sleep } from "./lib/criteria-harness.mjs";
 import os from "node:os";
 import path from "node:path";
@@ -25,7 +21,6 @@ async function health(base) {
   } catch { return false; }
 }
 
-/** 起一个服务；`watch` 为真时加 `--watch` ✓；返回 {child, base, root, logOf, token, doc, ws, frames} */
 async function startSide(port, watch, tag) {
   const root =
     process.env.YANSHI_WATCH_DIR || path.join(os.tmpdir(), "yanshi-watch-" + tag);
@@ -56,7 +51,6 @@ async function startSide(port, watch, tag) {
   return { child, base, root, tag };
 }
 
-/** 建文档拿 token ✓（照 `run-criteria.sh:78` 的 token_for() ✓）⇒ 拿不到就是 **3** ✓，不冒充产品红 ✓ */
 async function tokenFor(side) {
   const res = await fetch(side.base + "/api/documents", {
     method: "POST",
@@ -75,7 +69,6 @@ async function tokenFor(side) {
   return token;
 }
 
-/** 连 WS ✓；返回 {frames:[], waitForId(id, ms)} */
 function openWs(base, doc, token) {
   const wsUrl = base.replace("http://", "ws://") + "/ws?doc=" + doc + "&token=" + token;
   const ws = new WebSocket(wsUrl);
@@ -102,7 +95,6 @@ function openWs(base, doc, token) {
   return { ws, frames, opened, waitForId };
 }
 
-/** 外部追加一个合法原子 ✓：克隆该文档自己的 `atoms.jsonl` 最后一行、改 id／seq ✓（不猜 schema ✓） */
 function appendForeign(side, doc, id) {
   const log = join(side.root, "docs", doc, "atoms.jsonl");
   if (!existsSync(log)) {

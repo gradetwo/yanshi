@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -43,7 +39,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**（**与 `tool-pwa-local-write-guards` 同一条纪律 ✓**）。 */
 const localCall = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LOCAL_DOC}`, {
@@ -65,7 +60,6 @@ if (!localCreated || localCreated.ok !== true) {
   process.exit(3);
 }
 
-/** **比对器 ✓**（与 `tool-pwa-local-write-guards` 同一口径：断结构不断字节 ✓）。 */
 function same(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") {
@@ -84,7 +78,6 @@ function same(a, b) {
   }
   return false;
 }
-/** **错误逐字比 ✓**（**∴ 本地错误是扁平的 `error_code` ＋ `context.detail` ✓**）。 */
 function compareError(label, srv, loc, status, code) {
   if (!srv.body || !loc.body) { check(false, `${label}：有一边读不出 JSON ✗`); return; }
   check(srv.status === status, `${label}：服务端状态码应为 ${status} ✗ 实测 ${srv.status}｜${String(JSON.stringify(srv.body)).slice(0, 200)}`);
@@ -96,7 +89,6 @@ function compareError(label, srv, loc, status, code) {
   check(typeof ld === "string" && ld.length > 0, `${label}：本地没给 context.detail ⇒ 调用方读不到原因 ✗`);
   check(sd === ld, `${label}：错误文案不同 ✗\n     服务端 ${sd}\n     本地     ${ld}`);
 }
-/** **取对象并比指定字段 ✓**（**∴ 两边各自的原子 id 不同 ⇒ `created_by`／`deleted_by` 不在此列 ✓**）。 */
 async function compareObject(label, objectId, keys) {
   const [srv, loc] = await both("get_object", { object_id: objectId });
   check(srv.status === loc.status, `${label}：状态不同 ✗ 服务端 ${srv.status}｜本地 ${loc.status}`);
@@ -108,7 +100,6 @@ async function compareObject(label, objectId, keys) {
   }
   return [srv, loc];
 }
-/** **两边活着对象的 id 集合必须一样 ✓**（**∴ 删除／复活只看「在不在列表里」✓**）。 */
 async function liveIds(label) {
   const [srv, loc] = await both("list_objects", {});
   if (!srv.body || !loc.body) { check(false, `${label}：list_objects 有一边读不出 ✗`); return { s: [], l: [] }; }
@@ -118,7 +109,6 @@ async function liveIds(label) {
   return { s, l };
 }
 
-// ── 公共前序：两层 ＋ master（adjustment）＋ 实例 ──
 await both("create_layer", { layer_id: "L1" });
 await both("create_layer", { layer_id: "L2" });
 const mkMaster = (id) => both("add_adjustment", { layer_id: "L1", object_id: id, adjustment_type: "levels" });
@@ -127,7 +117,6 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   local_transform: { matrix: [1, 0, 0, 1, 5, 7], pivot: [3, 4] }, ...extra,
 });
 
-// ══ §A 成功路径：变换折叠 ＋ 类型口径 ＋ 变更集 ══
 {
   await mkMaster("M1");
   await mkInstance("I1", "M1", { local_transform: { matrix: [2, 0, 0, 2, 0, 0], pivot: [3, 4] } });
@@ -177,7 +166,6 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
   check(!ids1.s.includes("I1") && !ids1.l.includes("I1"), "§A 实例 I1 应已从状态里删掉 ✗");
   check(ids1.s.includes("D1") && ids1.l.includes("D1"), "§A 副本 D1 应活着 ✗");
 
-  // ══ §B 变更集：一把撤掉两步 ══
   const sR = await callServer("revert_changeset", { changeset_id: sD.body && sD.body.changeset_id });
   const lR = await localCall("revert_changeset", { changeset_id: lD.body && lD.body.changeset_id });
   check(sR.status === 200 && lR.status === 200,
@@ -192,10 +180,8 @@ const mkInstance = (id, master, extra = {}) => both("create_instance", {
 }
 
 {
-  // ① 不是实例
   const [s1, l1] = await both("detach_instance", { instance_id: "M1" });
   compareError("§C① 不是实例", s1, l1, 400, "invalid_argument");
-  // ② 实例不存在
   const [s2, l2] = await both("detach_instance", { instance_id: "NOPE" });
   compareError("§C② 实例不存在", s2, l2, 404, "reference_not_found");
   await mkMaster("M3");

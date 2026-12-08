@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ① 仓库自带 `crates/yanshi-render/tests/data/psd/agpsd-two-layers.psd`
-//
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -42,7 +36,6 @@ if (!staleness.fresh) {
 const { local: localApi } = await kernelLib.bootLocalWithRealKernel({ origin: BASE });
 const nativeFetch = globalThis.fetch;
 
-// ══ 服务端文档 ══
 const createdBody = await nativeFetch(`${BASE}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ doc_id: SERVER_DOC, width: 128, height: 128 }),
@@ -72,7 +65,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**（与 `tool-pwa-describe-canvas` 同一纪律 ✓）。 */
 const localCall = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LOCAL_DOC}`, {
@@ -141,7 +133,6 @@ function packbitsEncode(row) {
   }
   return out;
 }
-/** `encode_psd(width,height,rgba,channels,compression)` ✓**（**RGBA 交织输入 ⇒ 逐通道平面 ✓**）。 */
 function encodePsd(width, height, rgba, channels, compression) {
   const u16 = (v) => [(v >> 8) & 0xff, v & 0xff];
   const u32 = (v) => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
@@ -180,7 +171,6 @@ if (!fxServerHash || !fxLocalHash) {
 check(fxServerHash === fxLocalHash,
   `§A 上传哈希不一致 ✗ 服务端 ${fxServerHash}｜本地 ${fxLocalHash} ⇒ 两边 sha256 口径不同，本判据的相等恒等式失去意义`);
 
-// ══ §B 真夹具的成功路径 ══
 const storeLib = await import(pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/store.js").href);
 const dbHandle = await storeLib.open();
 const sha256Of = (bytes) => "sha256:" + crypto.createHash("sha256").update(Uint8Array.from(bytes)).digest("hex");
@@ -193,7 +183,6 @@ const readAtoms = async (where) => {
 };
 const lastImportAtom = (atoms, objectId) =>
   [...atoms].reverse().find((a) => a.kind === "import_image" && a.payload && a.payload.object_id === objectId) || null;
-/** **结构比较（不断字节序 ✓ 同 `tool-pwa-describe-canvas` 的口径 ✓）**。 */
 function same(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") {
@@ -319,7 +308,6 @@ await psdCase("§B 真夹具", fixtureBytes, { layer_id: "layer_default", object
     check(false, `§B2 两边都该有 layers 数组 ✗ ${show(s.body && s.body.counts)}｜${show(l.body && l.body.counts)}`);
   }
 }
-/** **公共前序：服务端拒绝 ⇒ 前提不成立（`exit(3)`）✓；本地拒绝 ⇒ 产品失败 ✓**。 */
 async function setupBoth(label, tool, args) {
   const [s, l] = await both(tool, args);
   if (s.status !== 200 || !s.body || s.body.ok !== true) {
@@ -358,8 +346,6 @@ const good = encodePsd(4, 2, Uint8Array.from(
   Array.from({ length: 8 }, (_, i) => (i * 31) % 256).flatMap((v) => [v, v, v, 255])
 ), 3, 0);
 const patch = (bytes, at, vals) => { const c = Uint8Array.from(bytes); c.set(vals, at); return c; };
-/** **RLE 长度表「说到」但行内容解码偏短 ✗**（**每行 `[0x00,0x41]` ⇒ PackBits 原样 1 字节 ✓**
- *   ⇒ 解压总长 `rows` < `pixels×channels` ⇒「合成图数据不足（解压后）」守卫的**唯一触发输入** ✓）。 */
 function psdRleShortRows(width, height, channels) {
   const u16v = (v) => [(v >> 8) & 0xff, v & 0xff];
   const u32v = (v) => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
@@ -434,8 +420,6 @@ function psdRleShortRows(width, height, channels) {
   }
 }
 
-// **∴ 服务端顺序 ✗**（`tools_bitmap.rs:151`＋`log.rs:292–295 validate_commit` ✓）：
-//   `require_str layer_id`（400）⇒ 工具级 blob／解析 ⇒ **`validate_blobs`**（404「原子 … 尚未上传」✓）
 {
   const idNorm = (t) => typeof t === "string" ? t.replace(/原子 \S+ /, "原子 ⟨id⟩ ") : t;
   async function guardCase(label, tool, args, status, code, expectDetail) {

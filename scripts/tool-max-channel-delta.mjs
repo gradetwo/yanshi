@@ -1,5 +1,3 @@
-//
-//
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2] ?? "http://127.0.0.1:0";
@@ -80,7 +78,6 @@ check(
   `两者有区分力（${ink.max_channel_delta} > ${thin.max_channel_delta}）`,
 );
 
-//
 const outside = [
   [300, 300],
   [360, 40],

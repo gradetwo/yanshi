@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ① **唯一的入向解码**在 `document.rs` 的 `linear_premul_from_u8x4`（笔触路）
-//   ② **唯一的出向编码**是 `buffer.rs` 的 `srgb_encode_table()` + `linear_premul_to_u8x4_with`
-//   ③ **`vendor/hokusai-core` 里不许出现** `srgb_to_linear(` 的**调用**（只许有定义）
-//
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 
 const CRATES = "crates";
@@ -12,7 +6,6 @@ const fail = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fail.push(m); console.log(`  ✗ ${m}`); };
 
-// ---- 收集源码（只扫 src/ 下的 .rs，跳过注释行）----
 const rsFiles = [];
 for (const c of readdirSync(CRATES)) {
   const dir = `${CRATES}/${c}/src`;
@@ -42,8 +35,6 @@ const isCode = (line) => {
   return !(t.startsWith("//") || t.startsWith("///") || t.startsWith("//!") || t.startsWith("*"));
 };
 
-/// **非测试区的代码行** ✓（第 1305 轮实测：`#[cfg(test)]` 之后的 3 处调用是**我自己的测试**，
-///   不是生产管线 ⇒ 把它们算进「转换点」会让判据报假红 ✗）
 const productionLines = (file) => {
   const lines = readFileSync(file, "utf8").split("\n");
   const out = [];
@@ -54,7 +45,6 @@ const productionLines = (file) => {
     if (/^\s*#\[cfg\(test\)\]/.test(l)) { inTest = true; depth = 0; }
     if (inTest) {
       depth += (l.match(/{/g) ?? []).length - (l.match(/}/g) ?? []).length;
-      // `#[cfg(test)] mod x { ... }` 结束时退出
       if (depth === 0 && /}\s*$/.test(l) && i > 0 && /mod\s+\w+/.test(lines[i - 1] ?? "")) inTest = false;
       if (depth <= 0 && /^}\s*$/.test(l)) inTest = false;
       continue;
@@ -64,10 +54,8 @@ const productionLines = (file) => {
   return out;
 };
 
-/// **实现行**（`fn xxx(` 的定义）不算调用点
 const isDefinition = (line) => /\bfn\s+\w+\s*\(/.test(line);
 
-// ---- ① 入向解码点 ----
 let decodeCallers = [];
 for (const f of rsFiles) {
   for (const [n, l] of productionLines(f)) {
@@ -88,8 +76,6 @@ if (decodeOutsideDocument.length > 0) {
   ok(`① 入向解码只在 document.rs（${decodeCallers.length} 处）`);
 }
 
-// ---- ② 出向编码点 ----
-//   （那两处是 `linear_premul_to_u8x4_with` 的**实现本体**与批量版本，不是新的转换点）
 let encodeCallers = [];
 for (const f of rsFiles) {
   if (f.includes("/color.rs") || f.includes("/rows.rs")) continue;
@@ -111,15 +97,11 @@ if (encodeOutsideBuffer.length > 0) {
   ok(`② 出向编码只在 buffer.rs / tile.rs（${encodeCallers.length} 处）`);
 }
 
-// ---- ③ hokusai 里不许**调用** srgb_to_linear ----
 const vendorFiles = rsFiles.filter((f) => f.startsWith(VENDOR));
 if (vendorFiles.length === 0) {
   console.error("  ⊘ 不可判：vendor/hokusai-core/src 里没有 .rs");
   process.exit(3);
 }
-//   **原来的规则**「hokusai 里零 `srgb_to_linear` 调用」**太粗**：
-//     Phase 1 的正确做法是「**混合那一步**转 linear，混合完**再转回 sRGB**」
-//   **而**我上次犯的错是**只转过去、不转回来**（`base` 转 linear 之后一路带下去）
 const vendorBad = [];
 for (const f of vendorFiles) {
   const lines = productionLines(f);

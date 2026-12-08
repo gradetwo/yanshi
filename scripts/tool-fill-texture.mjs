@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-// **判据（五条，成对才有意义）**：
-//   ① `texture={type:"bitmap",…}` 被接受（`ok:true`）
-//
 import { Buffer } from "node:buffer";
 
 const [base] = process.argv.slice(2);
@@ -51,7 +46,6 @@ if (!layerId) {
   process.exit(3);
 }
 
-// 源位图：8×8 原始 RGBA，**左半红、右半蓝**（与 `tests/fill_region_texture.rs` 同一构型）。
 const source = Buffer.alloc(8 * 8 * 4);
 for (let y = 0; y < 8; y += 1) {
   for (let x = 0; x < 8; x += 1) {

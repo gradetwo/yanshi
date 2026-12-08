@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//   ⇒ **∴ 而** `get_document` **工具**✗ 返回真的 `width`／`height`**✗** ⇒ **∴ 两者**不同**✗** ✓
-//   ⇒ **∴ 所以**：**∴ 调用方**读 `GET`**✗ 拿不到尺寸**✗** ⇒ **∴ 只能**再调一个工具**✗** ✓✓
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-document-summary-size.mjs <base-url>"); process.exit(2); }
 const failures = [];
@@ -22,7 +20,6 @@ if (summary.width !== 400 || summary.height !== 300) {
   failures.push(`GET 摘要的尺寸不对（实测 ${summary.width}×${summary.height}，期望 400×300）⇒ 调用方拿不到尺寸 ✗`);
 }
 
-// **② 与 `get_document` 工具必须一致** ✓（**∴ 两个入口说同一个事实 ✓**）
 const doc = await call("get_document", {});
 console.log(`  get_document ⇒ ${doc.width}×${doc.height}`);
 if (doc.width !== 400 || doc.height !== 300) failures.push(`get_document 的尺寸不对（实测 ${doc.width}×${doc.height}）✗`);

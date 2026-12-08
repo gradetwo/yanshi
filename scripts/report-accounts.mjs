@@ -1,32 +1,4 @@
 #!/usr/bin/env node
-//! **★ 两本账的报告器：**墙钟永远在第一列**，并自动标出**假收益** ✗ ★**
-//!
-//! **∴ 为什么造它 ✗**（**第 804 轮；**用户直接指令 ＋ 两次代价 ✓）★**：
-//!   **∴ 用户在会话中指出 ✗**：**「**经常犯的错误要考虑造工具简化自己的操作和避免错误**」
-//!     ＋ **∴ 而**「**只看分段、不看墙钟**」**推翻过我**两次结论**✗：
-//!       ⇒ **∴ ① 第 4 项（**分块 ✓）✗**：**我**报「**256 MiB 净收益 67.6 ms**」
-//!         ＋ **∴ 而**源码里**早写着** 4 MiB 才是墙钟最优（**32 MiB 差 13.2% ✓）★
-//!       ⇒ **∴ ② 第 5 项（**读回池 ✓）✗**：**我**报「**省 9%／52%**」
-//!         ＋ **∴ 而** 15 轮的墙钟复核显示**分段差在噪声内**（**+0.3 ms ✓）★
-//!   **∴ 根因 ✗**：**分段是**定位工具**✗ 而**不是**判据** ✓
-//!     ＋ **∴ 所以**：**报告器**必须让**墙钟**在视觉上**无法被忽略** ✓ ★★★
-//!
-//! **∴ 它做什么 ✗**（**四件事 ✓）★**：
-//!   ⇒ **∴ ①** **墙钟（**min／中位／max ＋ CI ＋ MAD ✓）**放**第一列组**** ✓
-//!     ⇒ **∴ ②** 分段（**upload／submit／readback／gpu ✓）**放到**后面**✗ 并**标明"仅用于定位"** ✓
-//!       ⇒ **∴ ③** **自动判定假收益**✗：**若**分段合计改善 ≥10%**✗ 而**墙钟改善 <2%**（**或**反而更差 ✓）
-//!         ⇒ **∴ 就**打印 `⚠ 疑似假收益`**✗ 并**列出两边的数** ✓ ★★★
-//!           ⇒ **∴ ④** **多份日志**可以并排比（**∴ 从而**一眼看出哪个配置真的快 ✓）★
-//!
-//! **∴ 用法 ✗**：
-//!   node scripts/report-accounts.mjs /tmp/a.log /tmp/b.log …
-//!   node scripts/report-accounts.mjs --label A=pool1.log --label B=pool0.log
-//!
-//! **∴ 退出码 ✗**：0 报告已出（**∴ 不判快慢 ✓）｜**1** 读不到任何日志（**前置不满足 ✓）｜2 用法错
-//!
-//! **∴ 口径（**用户已裁定 ✓）★**：
-//!   ＋ **∴ 时间账**只在独显上报**✗ ⇒ **∴ 核显只报 CPU 占用** ✓
-//!     ＋ **∴ 所以**：**本报告器**对 `disabled_by_flag` 那一行**只打 CPU 占用**✗ 而**不比墙钟** ✓
 
 import { readFileSync, existsSync } from "node:fs";
 import { basename } from "node:path";
@@ -60,7 +32,6 @@ if (files.length === 0) {
   process.exit(2);
 }
 
-/** **∴ 从一份日志里抽出**一个配置的**账**** ✓（**∴ 与** `tool-render-cost-accounts.mjs` 的输出格式对齐 ✓）*/
 function parseOne(text) {
   const out = { adapter: null, wall: null, cpu: null, mad: null, ci: null, stages: null, delta: null, blobs: null, rounds: null };
   const ad = /适配器\s*＝\s*(adapter:[^\s]+)/.exec(text);
@@ -72,7 +43,6 @@ function parseOne(text) {
   }
   const cpuRow = /\|\s*GPU\s*\|[^|]*\|\s*[\d.]+[／/][\d.]+[／/][\d.]+\s*\|[^|]*\|\s*[\d.]+\s*\|\s*([\d.]+)[／/]([\d.]+)[／/]([\d.]+)/.exec(text);
   if (cpuRow) out.cpu = { min: Number(cpuRow[1]), median: Number(cpuRow[2]), max: Number(cpuRow[3]) };
-  // **∴ 分段 ✗**：**`GPU：calls ＝ 20｜upload ＝ 33435｜submit ＝ 315｜readback ＝ 81697｜gpu ＝ 750`** ✓
   const st = /GPU：calls\s*＝\s*(\d+)｜upload\s*＝\s*(\d+)｜submit\s*＝\s*(\d+)｜readback\s*＝\s*(\d+)｜(?:★)?gpu(?:★)?\s*＝\s*(\d+)/.exec(text);
   if (st) {
     out.stages = { calls: Number(st[1]), upload: Number(st[2]), submit: Number(st[3]), readback: Number(st[4]), gpu: Number(st[5]) };
@@ -127,7 +97,6 @@ for (const r of reports) {
   console.log(`  | ${r.label} | ${s ? s.calls : "—"} | ${s ? s.upload : "—"} | ${s ? s.submit : "—"} | ${s ? s.readback : "—"} | ${s ? (s.gpu || "0（**探针未开 ✓）") : "—"} | ${s ? stagesTotal(r) : "—"} |`);
 }
 
-// **★★★ 假收益检测 ✗ ★★★**（**∴ 本工具的核心价值 ✓）
 console.log("");
 console.log("  ★ 假收益检测（**分段变好 ≠ 墙钟变好** ✓）★");
 console.log("");

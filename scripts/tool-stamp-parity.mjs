@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-// **它判什么** ✓：**`render::tests::incremental_stamp_matches_full_tile_re_render` **连跑 N 次**✓**
-//
-//
-//
-//   **∴ 旧口径的缺陷 ✗**：`yanshi-render` 有 **7 条永久诊断基准**被 `#[ignore]`（永不解禁 ✓）⇒
-//
-// 用法：node scripts/tool-stamp-parity.mjs [次数，默认 10]
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,8 +9,6 @@ const runs = Number.isFinite(__rawRuns) && __rawRuns > 0 ? Math.floor(__rawRuns)
 const TARGET_TEST = "incremental_stamp_matches_full_tile_re_render";
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
-/// 取出**被 ignore 的测试全名**（`test a::b::c ... ignored`，**可能带 `, 理由`** ✓）。
-/// **∴ 拿不到就返回空数组 ✓** —— **∴ 空数组是否算「不可判」由调用方**按 `ignored` 总数判断 ✓。
 function parseIgnoredTestNames(out) {
   const re = /^\s*test\s+(\S+)\s+\.\.\.\s+ignored\b/gm;
   const names = [];
@@ -27,15 +17,12 @@ function parseIgnoredTestNames(out) {
   return names;
 }
 
-/// 单次 `cargo test` 输出的**分类**（**纯函数 ⇒ `--self-test` 可离线跑 ✓**）。
-/// 返回 `kind` ∈ `no-test-result`／`failed`／`ignored-target`／`unparsed-ignored`／`ok`。
 function classifyOutput(out) {
   const line = (out.split("\n").find((l) => l.startsWith("test result")) ?? "").trim();
   if (!line) return { kind: "no-test-result", line, ignored: 0, names: [], failedCount: 0 };
   const ignored = Number((line.match(/(\d+) ignored/) ?? [0, "0"])[1]);
   const failedCount = Number((line.match(/(\d+) failed/) ?? [0, "0"])[1]);
   const names = parseIgnoredTestNames(out);
-  // **∴ 名字可能带模块前缀（`render::tests::…` ✓），也可能不带 ✓** ⇒ **∴ 两种都认 ✓**
   const targetIgnored = names.some((n) => n === TARGET_TEST || n.endsWith("::" + TARGET_TEST));
   if (failedCount > 0 || /test result: FAILED/.test(line)) {
     return { kind: "failed", line, ignored, names, failedCount };
@@ -47,7 +34,6 @@ function classifyOutput(out) {
   return { kind: "ok", line, ignored, names, failedCount };
 }
 
-/// 去 `criteria-known-red.txt` 里找**本条测试的记录**（**∴ 查到就打印 ✓；查不到不报错 ✓**）。
 function knownRedRecords(name) {
   try {
     const text = readFileSync(join(SCRIPT_DIR, "criteria-known-red.txt"), "utf8");
@@ -154,7 +140,6 @@ for (const r of results) console.log(`  第 ${r.i} 次: ${r.line}${r.ok ? " ✓"
 if (failed > 0) {
   console.error(`❌ ${runs} 次里有 ${failed} 次失败 ⇒ **增量与整段不一致 ⇒ 缓存**撒谎了** ✗**` +
     `（常见根因：参照组只清了 tile 缓存 ⇒ 请改用 \`clear_all_caches()\` ✓）`);
-  //   而**事实是：该缺陷**第 600 轮已修**✓（`render.rs:5623` 记了根因 ＝ \`blit_rgba8\` 用 \`buffer.width()\`
   console.error(
     `  ∴ 附注（第 1000+ 轮更正 ✓）：\`incremental_stamp_matches_full_tile_re_render\` 的缺陷` +
       `（增量盖章丢 tile 内容 ✓）**第 600 轮已修**✓，\`#[ignore]\` 已移除 ✓ ⇒ **它是真红线 ✓**；` +

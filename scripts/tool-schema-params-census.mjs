@@ -1,32 +1,4 @@
 #!/usr/bin/env node
-// **B5-④ 普查判据**：schema 文案里出现的参数名，必须在校验的接受集里。
-//
-// 背景：`dabs_per_radius` 三重不一致（文案列了、校验拒了、报错候选还建议它）
-// 是"模式撒谎"——文案提到的名字，调用方照着传就会被拒。第 5 块修了三处，
-// 本判据是长效普查：全表扫一遍，文案里任何一个参数名都必须在校验的接受集里。
-//
-// **判据**：
-//   ① 全表普查：每个工具的 `description` 与每个参数的 `description` 里反引号括起
-//      的名字，必须落进接受集（本工具参数 ∪ 他工具参数 ∪ 框架参数
-//      doc_id/actor/session ∪ 笔刷规范名（list_brushes 的 canonical_param_names，
-//      动态取）∪ 四组语义别名 hand_jitter/speed_gain/color_variance/smudge_amount
-//      ∪ 工具名 ∪ 判据内显式 allowlist）；任一名字无处可落 ⇒ 红，并报工具名与位置。
-//      （两级帮助：语料取自 `GET /api/tools/{name}` 的完整契约，不是精简清单。）
-//   ② brush_params 全规范名试传：66 个规范名（动态取）+ 4 个语义别名，逐个经
-//      校验接受集与文案口径一致；ok:true 为接受，零墨等其它失败也算接受——
-//      名字已过校验，画不画得出是另一回事）。
-//   ③ 期 1 动过的工具全在普查里：brush_stroke / medium_stroke / batch /
-//      swatch_brush_strokes / set_reference / try_stroke / brush_preview /
-//      list_brushes / export_project / export_timelapse / new_document /
-//      import_project 每只都存在、描述非空（证明文案被实际读到）、0 个未分类；
-//      且 brush_stroke.brush_params 描述里的反引号名 ≥ 10 个（防空集恒真）。
-//      注意：其中 5 只的文案里本来就没有反引号名（0 个是实测事实，不是漏扫），
-//      所以本臂不要求"≥1 个名"。
-//   ④ `dabs_per_radius` 在全表文案里 0 次出现（已知已修的例子，回归 guard）。
-//   ⑤ 恒等式：已分类 + 未分类 == 抽到的反引号名总数，且总数 > 0、未分类 == 0。
-//
-//
-// 用法：node scripts/tool-schema-params-census.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-schema-params-census.mjs <base> <doc> <token>");
@@ -49,23 +21,11 @@ const check = (ok, msg) => {
 const detailOf = (reply) =>
   String(reply?.context?.detail ?? reply?.error ?? reply?.message ?? "");
 
-// **显式 allowlist**：文案里出现、但不是参数名的反引号名。每一项必须属于下面某一类；
-// 新加一项要写清理由；参数名一律不许进这里（参数名走上面的动态接受集）。
-//   response：某工具响应里的字段名（如 painted_pixels、landed、all_ok）；
-//   value：某参数接受的枚举值/模式名（如 color_space 的 linear/srgb、
-//     pressure_curve 的 auto/flat、filter_name 的 dehaze、order 的 desc、
-//     anchor_mode 的 dual、color_mixing 的 pigment、MCP 的 image 内容块类型）；
-//   field：对象式参数或点列里的分量名（color 的 a、points 四元组的 time_ms）；
-//   internal：引擎内部变量名、环境变量、shell 命令、设计概念、操作动词泛指
-//     （paint_brush 内部的 feed_base、YANSHI_EXPORT_DIR、cp、canvas 尺寸、
-//      close/open 文档、设计 5.2 的 supersede）。
 const ALLOWLIST = {
   response: new Set([
     "all_ok", "failed_calls", "error", "ok", "landed", "landed_reason",
     "painted_pixels", "painted_pixels_clipped", "painted_pixels_raw",
     "base_value", "bytes_per_atom_avg", "server_rss_mb",
-    // **报告 5/6 §2 #1 跟进**：`describe_canvas` 的回执字段 `estimated_memory_bytes`
-    //   （`tools.rs` 写进回执 JSON；同工具的 `server_rss_mb`／`bytes_per_atom_avg`
     "estimated_memory_bytes", "has_more",
     "next_offset", "next_since", "truncated", "thumb_url", "clamped_pixels",
     "effective_margin", "effective_sample_stride", "field_range",
@@ -76,18 +36,9 @@ const ALLOWLIST = {
     "requested_region", "tag_source", "tags", "warnings", "pressure_sensitive",
     "pressure_settings", "image_file",
     "mask_ids",
-    // **D1（期 2b）**：`batch` 的 `stroke_evidence` 摘要字段 + 它组装的取证字段
     "stroke_evidence", "ink_mass", "max_channel_delta", "paint_delta",
-    // **P5（报告 4）**：`batch` 的顶层失败摘要字段 `failure_summary`
-    //   （`tools.rs` 的 batch 回执 `"failure_summary": failure_summary`；
-    //    同回执的 `stroke_evidence` 已在本组 ✓；它不是任何工具的参数名 ✓）。
     "failure_summary",
-    //   `read_get_stroke_log` 回 `"entries"` 当页数组与 `"total"` live 笔数；
-    //   同回执的 `next_offset`/`truncated` 已在本组 ✓；它俩不是任何工具的参数名 ✓）。
     "total", "entries",
-    //   `read_get_document` 回 `"session_doc_id"` 会话当前文档、
-    //   `"documents"` 全部文档清单与 `"documents_count"` 清单条数；
-    //   任何工具的参数名 ✓）。
     "session_doc_id", "documents", "documents_count",
   ]),
   value: new Set([
@@ -95,23 +46,17 @@ const ALLOWLIST = {
     "mix_colors", "pigment", "rgb", "cross_hatch", "relief", "azimuth",
     "elevation", "dehaze", "brightness", "contrast", "brightness_contrast",
     "height_gain", "newest", "oldest", "desc", "false", "true", "image",
-    // **P5（报告 4）**：JSON 字面量 `null`（batch summary 全成时为 `null`；
     "null",
     "alpha", "luminance",
   ]),
-  //   「region 类型会继承 `mode`/`patch`/`overlap`/`candidates`/`seam`/
   field: new Set(["a", "time_ms", "overlap", "candidates", "seam", "brightness_match", "jitter", "min_distance",
     "name_recipe"]),
-  //   ⇒ 它**不是**任何工具的顶层 inputSchema 属性（在 `params` 对象里）✗
   effectParam: new Set(["amount", "height_source"]),
   errorCode: new Set(["precondition_failed"]),
   internal: new Set([
     "feed_base", "cp", "YANSHI_EXPORT_DIR", "canvas", "open", "close",
     "supersede",
-    // **P5（报告 4）**：`batch` 干跑文案里的参数校验函数名 `validate_args`
-    //   （`tools.rs` 的 `validate_args`，正常路径与 `validate_only` 干跑
     "validate_args",
-    //   （`vector.rs` 的 `VECTOR_RASTER_CACHE_ENV_VAR` 常量、文档打开时的缺省来源；
     "YANSHI_VECTOR_RASTER_CACHE_MB",
   ]),
 };
@@ -120,17 +65,14 @@ const allowClassOf = (name) => {
   return null;
 };
 
-// **四组语义别名**（tools.rs BRUSH_ALIASES；组名本身就是 brush_params 接受的键）。
 const BRUSH_ALIASES = ["hand_jitter", "speed_gain", "color_variance", "smudge_amount"];
 const FRAMEWORK_PARAMS = ["doc_id", "actor", "session"];
-// **期 1 动过的工具**（B5-④ 要求至少覆盖 brush/medium/batch/set_reference）。
 const PHASE1_TOOLS = [
   "brush_stroke", "medium_stroke", "batch", "swatch_brush_strokes",
   "set_reference", "try_stroke", "brush_preview", "list_brushes",
   "export_project", "export_timelapse", "new_document", "import_project",
 ];
 
-// **反引号括起的标识符**（文件路径/刷名以数字开头，不进；`a` 这种单字母子字段要进）。
 const TOKEN_RE = /`([A-Za-z][A-Za-z0-9_]*)`/g;
 const scanTokens = (text) => {
   const out = [];
@@ -138,7 +80,6 @@ const scanTokens = (text) => {
   while ((m = TOKEN_RE.exec(text))) out.push(m[1]);
   return out;
 };
-// **递归收 description**（inputSchema 目前是平铺的，递归是防以后嵌套）。
 const collectDescriptions = (node, where, out) => {
   if (!node || typeof node !== "object") return;
   if (typeof node.description === "string") out.push({ where, text: node.description });
@@ -161,8 +102,6 @@ const main = async () => {
     console.error("❌ 判不了：GET /api/tools 没给工具清单 => 退出码 3");
     process.exit(3);
   }
-  // **两级帮助**：清单只发一句话摘要 + 裁剪版参数面，完整描述走详情路由
-  // 普查语料改从详情逐个取；名字与参数名集合仍从清单取（精简清单里这两样都在）。
   const details = [];
   for (const t of tools) {
     const d = await fetch(`${base}/api/tools/${encodeURIComponent(t.name)}`)
@@ -175,7 +114,6 @@ const main = async () => {
     details.push(d);
   }
   const toolNames = new Set(tools.map((t) => t?.name));
-  // **全表参数名集合**（他工具参数类）。
   const allParams = new Map();
   for (const t of tools) {
     for (const p of Object.keys(t?.inputSchema?.properties ?? {})) {
@@ -183,7 +121,6 @@ const main = async () => {
       allParams.get(p).push(t.name);
     }
   }
-  // **笔刷规范名动态取**（list_brushes.canonical_param_names，66 项）。
   const brushes = await call("list_brushes", {});
   const canonical = brushes?.canonical_param_names;
   if (!Array.isArray(canonical) || canonical.length === 0) {
@@ -191,11 +128,9 @@ const main = async () => {
     process.exit(3);
   }
   const brushNames = new Set(canonical);
-  //   不是工具名、不是参数名 ⇒ 旧分类器无处置 ✗。从能力表动态取，不写死。
   const caps = await call("list_engine_capabilities", {});
   const effectNames = new Set([...(caps?.filters ?? []), ...(caps?.adjustments ?? [])]);
 
-  // **① 全表普查**。
   const perTool = new Map(); // tool -> {checked, unclassified: []}
   const classCount = {};
   let total = 0;
@@ -250,10 +185,6 @@ const main = async () => {
     `① 全表 ${tools.length} 个工具、${total} 个反引号名：已分类 ${classifiedTotal}，未分类 ${unclassifiedTotal}（${Object.entries(classCount).map(([k, v]) => `${k}:${v}`).join("、")}）`,
   );
 
-  // **③ 期 1 工具覆盖**（存在 + 文案被实际读到 + 0 未分类；防空集恒真）。
-  // 注意：list_brushes / export_project / export_timelapse / new_document /
-  // import_project 的文案里本来就没有反引号名（0 个是实测事实，不是漏扫），
-  // 所以不要求"≥1 个名"，改要求"描述非空"——证明普查确实读到了它的文案。
   for (const name of PHASE1_TOOLS) {
     const stat = perTool.get(name);
     check(
@@ -279,23 +210,18 @@ const main = async () => {
     `③ brush_stroke.brush_params 描述里反引号名 ${bpTokens.length} 个（≥10，防空集恒真；实测 ${bpTokens.join("、")}）`,
   );
 
-  // **④ dabs_per_radius 全表 0 次**。
   check(
     dabsHits.length === 0,
     `④ dabs_per_radius 在全表文案里出现 ${dabsHits.length} 次${dabsHits.length ? `（${dabsHits.join("、")}）` : ""}`,
   );
 
-  // **⑤ 恒等式**。
   check(
     classifiedTotal + unclassifiedTotal === total && total > 0 && unclassifiedTotal === 0,
     `⑤ 恒等式：已分类 ${classifiedTotal} + 未分类 ${unclassifiedTotal} == 总数 ${total}，且总数 > 0、未分类 == 0`,
   );
 
-  // **② brush_params 全规范名试传**（66 规范名 + 4 别名；名字被拒才算失败）。
   await call("create_layer", { layer_id: "L1", name: "L1" });
   let n = 0;
-  // **object_id 带运行戳**：同一服务上重复跑判据时，旧 object_id 已存在会让整笔
-  // 以"对象已存在"失败——那不是名字被拒，但会让试传臂空转（全进"其它接受"）。
   const runTag = Date.now().toString(36);
   const stroke = async (brushParams) => {
     n += 1;
@@ -325,7 +251,6 @@ const main = async () => {
     } else if (detail.includes("没有") && detail.includes("规范名")) {
       rejected.push(name);
     } else {
-      // **名字已过校验**（画不画得出是另一回事，如零墨短路径）：记一笔，不算失败。
       acceptedOther.push(`${name}（${detail.slice(0, 60) || JSON.stringify(tried).slice(0, 60)}）`);
     }
   }

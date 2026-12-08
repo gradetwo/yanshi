@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) { console.error("用法: node scripts/tool-combine-shapes-modes.mjs <base>"); process.exit(3); }
 const stamp = Date.now();
@@ -36,7 +33,6 @@ const mk = async (ax, bx) => {
 };
 
 {
-  //   （**不是** 2000 —— 我最初按 y=80 算，于是三个期望全错，误判成工具缺陷 ✗）
   const want = { union: 12800, subtract: 4800, intersect: 3200 };
   for (const m of ["union", "subtract", "intersect"]) {
     const h = await mk(50, 110);

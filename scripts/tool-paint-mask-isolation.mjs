@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//  之前我写错过两次：① 以为 paint_mask 擦画面（其实它只改蒙版）；
-//  ② 以为蒙版外应当保留颜色（其实蒙版让图层**只在蒙版内可见**）。
-//  正确的最小测试：两个图层各铺色，只给 A 挂蒙版，用 paint_mask 改 A 的蒙版
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,12 +25,10 @@ const px = async (x, y) => {
 };
 const same = (a, b) => a && b && a.every((v, i) => Math.abs(v - b[i]) <= 2);
 
-// A 层：红；B 层：蓝（B 在下）
 await call("create_layer", { layer_id: "b", name: "b" });
 await call("fill_region", { layer_id: "b", shape: { kind: "rect", x: 0, y: 0, w: 300, h: 300 }, color: [0.1, 0.1, 0.9, 1.0] });
 await call("create_layer", { layer_id: "a", name: "a" });
 await call("fill_region", { layer_id: "a", shape: { kind: "rect", x: 0, y: 0, w: 300, h: 300 }, color: [0.9, 0.1, 0.1, 1.0] });
-// 蒙版只盖 A 的右半，挂到 A
 await call("create_mask", { mask_id: "m1", shape: { kind: "rect", x: 150, y: 0, w: 150, h: 300 } });
 await call("set_property", { layer_id: "a", key: "mask_id", value: "m1" });
 

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-//
 const base = process.argv[2];
 const docId = process.argv[3] || "oil6";
 if (!base) { console.error("用法: node scripts/tool-impasto-plateau.mjs <base-url> [docId]"); process.exit(2); }
@@ -83,9 +82,7 @@ curveOf("正对照", flatRow.line);
 curveOf("被测笔触", strokeRow.line);
 console.log(`  被测笔触 dabs=${stroke.dabs}｜acf(4)-acf(2) = ${strokeContrast.toFixed(3)}｜暗环数=${dips}（占 dab ${(dips / stroke.dabs).toFixed(2)}）`);
 console.log(`  笔触亮度=${ink.toFixed(0)}｜背景亮度=${background.toFixed(0)}`);
-// ---------- ④ 自证：量法对平坦块必须不报警 ----------
 if (Math.abs(flatContrast) > 0.15) { console.log(`  ⊘ 连平坦块都报周期（${flatContrast.toFixed(3)}）⇒ **量法不可用**（**不是产品问题**）`); process.exit(3); }
-// ---------- ⑤ 判产品 ----------
 if (Math.abs(ink - background) < 15) {
   console.log(`  ⊘ 笔触与背景几乎没差别（${ink.toFixed(0)} vs ${background.toFixed(0)}）⇒ **前提不成立**（**不是产品问题**）`);
   process.exit(3);

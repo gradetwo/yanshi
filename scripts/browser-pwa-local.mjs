@@ -1,17 +1,9 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//
-//
-//
-//   **① `/health`（**由 `api-local.js` 提供 ✓）报 `server:false` ＋ `render_backend` ✓**；
-//   **③ 未实现端点 ⇒ 501 ＋ `endpoint` ＋ `reason` ✓**（**∴ 不静默失败 ✓**）；
-//   **④ 快照缺失的 `render_region` ⇒ `needs_render` ✓**（**∴ 不拿旧图冒充 ✓**）。
-//
 import { sleep } from "./lib/criteria-harness.mjs";
 import { createServer } from "node:http";
 
@@ -54,10 +46,6 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
-// YANSHI_PWA_EXTERNAL=1 makes this criterion test a real deployment instead of a
-// local copy: without it the script always starts its own static server and
-// ignores the url it was given, so a run could pass while the site was broken.
-// When external, the caller passes the site base (default: the live host).
 const __external = process.env.YANSHI_PWA_EXTERNAL === "1";
 const base = __external
   ? String(process.argv[2] || "https://yanshi-online.wangda.today").replace(/\/+$/, "")
@@ -95,7 +83,6 @@ for (let i = 0; i < 24; i++) {
   await sleep(250);
 }
 
-//
 const reach = await evaluate(`(async () => {
   const out = {};
   const probes = [
@@ -205,7 +192,6 @@ if (img && img.type === "image/png") {
   console.log("  （首帧未产出图 ⇒ 快照断言跳过 ✓，判据已注明原因 ✓）");
 }
 
-// **⑤ 快照缺失 ⇒ needs_render ✓**
 const rr = await evaluate(`(async () => (await (await fetch("/api/tools/render_region?doc=d1", { method: "POST", body: "{}" })).json()))()`);
 console.log("  render_region ⇒ " + JSON.stringify(rr).slice(0, 700));
 
@@ -274,7 +260,6 @@ check(drawResp && drawResp.status === 200 && drawResp.body && drawResp.body.ok =
 check(drawBefore.sum !== drawAfter.sum || drawBefore.bytes !== drawAfter.bytes,
   "draw_stroke 之后渲染必须变化（否则画布上仍然没有像素）");
 
-//   **∴ 原因 ✗**：**`localStorage` 里存着 `yanshi.serverRender = "1"` ✗**
 const stalePref = await evaluate(`(() => { try {
   localStorage.setItem("yanshi.serverRender", "1");
   return localStorage.getItem("yanshi.serverRender");

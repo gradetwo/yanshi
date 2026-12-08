@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { STAMP_TOKEN } from "./pwa-stamp.mjs";
 
@@ -14,7 +11,6 @@ const check = (ok, label, detail) => {
 const EMBEDDED = "crates/yanshi-http/assets/service-worker.js";
 const STATIC = "web/service-worker.js";
 
-// **① 的口径（xiaomi 审计 H-2 补强）**：不只 `web/sw.js` 本名 ——
 let swResidue = [];
 try {
   swResidue = readdirSync("web").filter((n) => n === "sw.js" || n.startsWith("sw.js."));

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//   根因（第三轮复审 N3D-04）：`fold.rs:683` 只做「允许覆盖」，而真正的布尔合并
-//
-//
-//   （判据优先断结构量/相对量，不断绝对像素数）。
 import { existsSync } from "node:fs";
 
 const [base, passedDoc, passedToken] = process.argv.slice(2);
@@ -59,13 +54,11 @@ const blue = await call("fill_region", {
 });
 check(blue.ok === true, `② 铺蓝块 ⇒ ok=${blue.ok}`);
 
-// 第一次 add：选红块
 const first = await call("smart_select", {
   selection_id: "S_add", mode: "add", seed: [30, 30],
   tolerance: 0.15, feather: 0,
 });
 check(first.ok === true, `③ 第一次 smart_select(mode=add, 红) ⇒ ok=${first.ok}｜${JSON.stringify(first.context?.detail ?? "").slice(0, 80)}`);
-//   **为什么**：`canvas_coverage_ratio` 反映的是**本次** mask 的覆盖比
 const areaOf = async () => {
   const r = await call("list_selections", {});
   const hit = (r.selections ?? []).find((s) => s.selection_id === "S_add");
@@ -85,14 +78,12 @@ const second = await call("smart_select", {
 check(second.ok === true, `④ 第二次 smart_select(mode=add, 蓝) ⇒ ok=${second.ok}`);
 const r2 = await areaOf();
 
-// **核心断言**：第二次之后应 ≈ 两次之和（≈ 2×r1，因为两块面积相同）
 const ratio = r1 > 0 ? r2 / r1 : 0;
 check(
   ratio > 1.5,
   `⑤ mode=add 必须**累加**（第二次/第一次 = ${ratio.toFixed(2)}，应 > 1.5；` +
   `若 ≈ 1.0 ⇒ 覆盖 bug 复发）｜area1=${r1} area2=${r2}`,
 );
-
 
 const green = await call("fill_region", {
   layer_id: "L_add", shape: { type: "rect", x: 100, y: 10, w: 20, h: 20 },

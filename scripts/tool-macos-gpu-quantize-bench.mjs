@@ -1,19 +1,8 @@
 #!/usr/bin/env node
-//
-// **∴ 为什么要单独一条 ✗**：`tool-macos-gpu-benefit.mjs` 测的是**端到端** `render_region` ✓
-//
-//
-//
-//     `cargo build --release -p yanshi-http --bin gpu_quantize_bench --features gpu`
-//   **∴ ④** LUT 与 L4 **同一张表** ✓（`yanshi_render::color::srgb_encode_table` ✓）
-//
-//   node scripts/tool-macos-gpu-quantize-bench.mjs [--binary <path>] [--sizes 1k,3k,...] [--runs 5]
-//
 
 import { execSync, execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 
-// ─────────────────────────── 参数 ───────────────────────────
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => {
   const i = argv.indexOf(name);
@@ -49,7 +38,6 @@ function parseSizes(arg) {
   return out;
 }
 
-// ─────────────────────────── 自检 ───────────────────────────
 if (selfTest) {
   const cases = [
     ["1k,4m", [1000, 4000000]],
@@ -67,7 +55,6 @@ if (selfTest) {
   process.exit(ok ? 0 : 1);
 }
 
-// ─────────────────────── 判据自身的前提 ───────────────────────
 if (!isMac && !allowNonMac) {
   console.error("  ✗ 本判据只在 macOS 上有意义（不是产品缺陷）。");
   console.error("     ⇒ 在 macOS 上跑：node scripts/tool-macos-gpu-quantize-bench.mjs");
@@ -85,7 +72,6 @@ console.log("");
 console.log("  ★ macOS GPU 量化微基准（与 L4 同口径）★");
 console.log(`  平台 = ${process.platform}｜二进制 = ${binary}｜规模 = ${sizesArg}｜每档 ${runs} 次取中位数`);
 
-// ─────────────────────────── 运行 ───────────────────────────
 let raw;
 try {
   raw = execFileSync(binary, ["--sizes", sizes.join(","), "--runs", String(runs)], {
@@ -115,7 +101,6 @@ if (!Array.isArray(rows) || rows.length === 0) {
   process.exit(2);
 }
 
-// ─────────────────────────── 表格 ───────────────────────────
 function pct(a, b) {
   if (!isFinite(a) || !isFinite(b) || a <= 0) return "—";
   const v = ((a - b) / a) * 100;

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法：node scripts/tool-active-layer-split.mjs <base-url>
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -32,17 +27,13 @@ const main = async () => {
 
   await render();
 
-  //   **∴ 若不显式顶掉它 ⇒ 我的 `render_region` 会**被外层命中**⇒ **∴ 根本进不到
-  //   `render_accumulation` ✗**（**实测：探针里 `bbox=(0,0,256,256)` 出现 0 次 ✗**）
   const bump = async (dx) => { await stroke("S4", dx); };
 
-  //
   await stroke("S2", 9);
   await bump(30);
   await render({ active_layer: "S2" });
   const r1 = await render({ active_layer: "S2" });
 
-  //         **同指纹**的 below ✓ ⇒ **∴ 紧接着的 `r2 = render()` 与它之间**没有改动 ✓
   await bump(40);
   await stroke("S2", 18);
   const r2 = await render();
@@ -54,15 +45,11 @@ const main = async () => {
     bad.push("① 的样本无效：整幅缓存命中（`frame_reused=true`）⇒ 渲染器没跑 ⇒ " +
       "**∴ `below_reused=false` 说明的是「没渲染」✗，而不是「没复用」✓**");
   }
-  //   **∴ 为什么 ✗**：**第 998 轮实测** ✗**：**第二次请求**`renders_done=★0★`**
-  //     **∴ 若** `renders_done === 0`**✗ ⇒ **∴ 外层缓存代劳 ⇒ **∴ 「**切层只重组 ✓」
-  //     **∴ 若** `renders_done ≥ 1`**✗ ⇒ **∴ 渲染器**真的跑了 ⇒ **∴ 此时**
   if (r1.renders_done === 0) {
     console.log('  （① 由**外层区域缓存**代劳 ✓ ⇒ 「切层只重组」已满足 ✓）');
   } else if (r1.below_reused !== true) {
     bad.push(`① 渲染器跑了（renders_done=${r1.renders_done}）而 below 未复用 ✗（实测 ${r1.below_reused}）`);
   }
-  //         ⇒ **∴ 随后的显式 `render`** 命中是**正确行为 ✓**** ✓✓
   console.log(`  （② 仅作信息 ✓：不传活动层时命中是**预期内**的 —— 笔触会预渲 ✓）`);
   if (bad.length) {
     console.error("❌ " + bad.join("｜") +

@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//     `tool-render-cost-accounts.mjs` 同一口径 ✓）⇒ **∴ 两本账**同源可比** ✓ ★★
-//
-//   ＋ **∴ 文档是**工具造出来的**（**不是真用户工程 ✓）✗ 且图层数偏少（5 层 ✓）★
-//
-// 用法：node scripts/tool-psd-cost-accounts.mjs <base-url> --pid <服务进程 pid> [--rounds 7]
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-psd-cost-accounts.mjs <base-url> --pid <pid> [--rounds 7]");
@@ -63,7 +56,6 @@ const blobUrl = (u0) => {
   if (s.startsWith("yanshi://blob/")) return `${base}/api/blob/${s.slice("yanshi://blob/".length)}`;
   return s.startsWith("http") ? s : `${base}${s}`;
 };
-/** **∴ CPU 那本账 ✗**：**与 `tool-render-cost-accounts.mjs` 同一口径 ✓** ★ */
 const readCpuTicks = () => {
   let stat;
   try {
@@ -77,7 +69,6 @@ const readCpuTicks = () => {
 };
 const CLK_TCK = 100; // **∴ Linux 上恒为 100 ✓（`getconf CLK_TCK` ✓）★
 
-/** **∴ 造一个 1024² 的代表性场景 ✗**：**3 个顶层 ＋ 1 个组（**内含 2 层 ✓）★ */
 const buildScenario = async (target) => {
   const layers = [
     ["L1", null, 1, { r: 220, g: 40, b: 40, a: 255 }],

@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-time-ms.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-time-ms.mjs <base-url>");
@@ -19,14 +13,6 @@ const call = async (doc, token, tool, args) =>
     })
   ).json();
 
-//     ＋ **原因**：MyPaint 的 `dabs_per_second` 是**停笔时**按时间补 dab，而移动中的 dab 由
-//       **距离**决定（`dabs_per_basic_radius`）=> **一直在动的笔画看不出时间差别**。
-//   ＋ **第三版（本版，在 Rust 测试里先验证过）**：用 **`Clouds.myb` +
-//     `speed1_slowness`/`speed1_gamma`/`dabs_per_second`**、笔画**保持移动**，只把
-//     `time_ms` 的间隔从 10ms 改成 500ms。
-//     ＋ `crates/yanshi-server` 的单元测试 `dtimes_reach_the_engine` 已经证明：
-//       同一串点只改 dtimes => 引擎产出的**像素不同**（那条测试可红可绿）。
-//     ＋ 本判据守的是**端到端**：走 `brush_stroke` + `time_ms` 这条路时，画面必须随之不同。
 const main = async () => {
   const hold = async (tag, stepMs) => {
     const doc = `tm_${tag}_${Date.now().toString(36)}`;
@@ -100,9 +86,6 @@ const main = async () => {
     );
     process.exit(1);
   }
-  //
-  //（只有配了 `dabs_per_second` / `speed1_*` 的笔刷才吃时间戳）。
-  // **④** 用一支**不吃时间**的笔刷（`100%_Opaque`，不给 `brush_params`）传 `time_ms`
   const probeStroke = async (tag, brush, brushParams, times) => {
     const doc = `tm_${tag}_${Date.now().toString(36)}`;
     const created = await (

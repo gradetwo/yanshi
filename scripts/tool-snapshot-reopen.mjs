@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ④ **锚点**也要在 ✓（`get_anchors` ⇒ 名字与坐标一致 ✓）；
-//
-//
-// 用法：node scripts/tool-snapshot-reopen.mjs [--atoms 1100] [--keep]
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, existsSync, readFileSync } from "node:fs";
@@ -49,7 +43,6 @@ const docDir = () => join(root, "docs", DOC);
 const snapshots = () => (existsSync(docDir()) ? readdirSync(docDir()).filter((f) => f.startsWith("snapshot-")) : []);
 const atomCount = () => (existsSync(join(docDir(), "atoms.jsonl"))
   ? readFileSync(join(docDir(), "atoms.jsonl"), "utf8").split("\n").filter((l) => l.trim()).length : 0);
-/// 整幅原始像素 ✓（第二本账用 ✓）。
 const pixels = async (token) => {
   const reply = await call(token, "render_region", { region: { x: 0, y: 0, w: 96, h: 96 }, raw: true });
   const url = reply && (reply.raw_url || reply.rawUrl);
@@ -90,7 +83,6 @@ console.log(`     重启前：layers=${beforeState.layers} objects=${beforeState
 server.kill();
 await sleep(700);
 
-// ② 冷开
 server = await startServer();
 const reState = await call(token, "get_document", {});
 console.log(`  ② 冷开后：layers=${reState && reState.layers} objects=${reState && reState.objects} head_seq=${reState && reState.head_seq}`);
@@ -118,7 +110,6 @@ if (!more || more.ok !== true) {
   failures.push(`那一笔应当只多出一个对象：${reState.objects} ⇒ ${afterState.objects} ✗`);
 }
 
-// ④ 锚点还在不在 ✓
 const anchorsReply = await call(token, "get_anchors", {});
 const raw = (anchorsReply && (anchorsReply.anchors || anchorsReply.items)) || {};
 const eye = Array.isArray(raw)

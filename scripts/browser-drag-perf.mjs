@@ -1,19 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
 __judgeTimeout.unref();
-// 在真实 Chromium 里测量「拖动笔迹」的成本：走真实 pointer 事件与真实重绘路径。
-//
-// 关键点：**只测同步处理耗时**（dispatchEvent 返回即代表处理器完成）。
-// 若在每段后 await requestAnimationFrame，量到的主要是 60fps 帧边界（~16.7ms），
-// 会把真实工作量（~1ms）淹没 —— 第一版探针就踩了这个坑。
-//
-// 前置条件同 browser-pixel-check.mjs；用法：
-//   node scripts/browser-drag-perf.mjs "http://127.0.0.1:8110/?doc=myDoc&token=..." [段数]
 
 const url = process.argv[2];
 const __rawSeg = Number(process.argv[3]);

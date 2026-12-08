@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端工具 dodge_burn_setup；本地没这个端点）
-//
-// **抓的是哪一类缺口** ✓：这工具早前在页面上**零入口**（`grep -c dodge_burn crates/yanshi-http/`
-// 命中 **0** ✗）⇒ 局部提亮/压暗只能靠 Agent 调工具 ✗。补上卡片之后，新的风险换成
-//
-// **钉住的九件事**：
-//   ② 「这次会发生什么」那句**预测**（将新建组 `「前缀 · 减淡加深」`、放在源上方）
-//
-// **口径**：每个场景用各自的组名前缀 ⇒ 断言互不干扰 ✓；导航 URL 上**钉死** `render=server` ✓
-//（`run-criteria.sh` 对 browser-* 统一注入 `&render=client` ✗ 而本条走的是服务端工具 ⇒
-//
-// 用法：node scripts/browser-dodge-burn.mjs <viewer-url> [cdp-port]
-//   例：node scripts/browser-dodge-burn.mjs http://127.0.0.1:15900?doc=x&token=y 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
 const __judgeTimeout = setTimeout(() => {
@@ -33,7 +20,6 @@ const bad = (label, detail) => {
   console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 };
 
-// ---------- 一次性文档 + 夹具 ----------
 const docId = "t_db_" + Date.now().toString(36).slice(-6);
 const opened = await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -64,7 +50,6 @@ if (!Array.isArray(basePixel) || basePixel[0] !== 128) {
   process.exit(3);
 }
 
-// ---------- CDP ----------
 const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
 if (!browser.webSocketDebuggerUrl) {
   console.error("❌ 判据前提失败：CDP 在 " + port + " 上没给出 webSocketDebuggerUrl（浏览器没起来？）");
@@ -101,7 +86,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
 await send("Runtime.enable");
 await send("Page.enable");
 await send("Log.enable");
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -110,8 +94,6 @@ async function evaluate(expression) {
   }
   return body.result ? body.result.value : undefined;
 }
-/** **擦偏好再进文档** ✓：`localStorage` 按源共享 ✗ 残留 `yanshi.serverRender="0"` 会让判据
- *  拿着**本地路由的失败**当产品结论 ✓（`browser-frequency-separation.mjs` 实测踩过 ✓）。 */
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(500);
@@ -156,7 +138,6 @@ const pickMode = (mode) => setField("dodgeBurnMode", mode);
 const setName = (name) => setField("dodgeBurnName", name);
 const setMid = (id, v) => setField(id, v);
 const run = () => evaluate(`(() => { const b = document.getElementById("dodgeBurnRun"); if (!b) return "no-button"; b.click(); return 1; })()`);
-/** 卡片上那两行动态句（`#dodgeBurnCurrent` = 预测 ✓ `#dodgeBurnInfo` = 回执 ✓）。 */
 const cardText = () => evaluate(`(() => {
   const q = (id) => document.getElementById(id);
   const t = (id) => (q(id) ? q(id).textContent : null);
@@ -167,8 +148,6 @@ const cardText = () => evaluate(`(() => {
     log: t("log"),
   });
 })()`).then((s) => JSON.parse(s));
-/** **等回执行变成"预期的形状"** ✓（有界 ✓）：点击是异步的 ✓
- *  而 `sleep(固定)` 要么太快（读到上一句 ✗ 判据假红 ✓）要么白等 ✗。 */
 const waitForInfo = async (pattern, tries = 40) => {
   for (let i = 0; i < tries; i += 1) {
     const read = await cardText();
@@ -177,12 +156,6 @@ const waitForInfo = async (pattern, tries = 40) => {
   }
   return cardText();
 };
-/** **面板接线落后于下拉「可见」**（本机实测：`setupDodgeBurnPanel` 挂在 boot 尾巴的
- *  fire-and-forget 里 ⇒ 导航后头几秒 `dodgeBurnSource/Mode/Name` 的 change 监听与
- *  「建组」按钮的 click 监听**都还不存在** ⇒ 改了选项预测句不动、点了按钮**静默 no-op**，
- *  后面 ②③⑧⑨ 整片连锁红 ✓ 这正是本机 3/3 红而 CI 绿的根因）。
- *  判据有界重试：每轮把三个字段**重新派发**一遍，接线一落地预测句必然带上该前缀；
- *  80 轮（约 20 秒）还不带 ⇒ 预测句真的在说谎，`bad` 照常红 ✓ */
 const trioAndRead = async (nameValue) => {
   let read = await cardText();
   for (let i = 0; i < 80; i += 1) {
@@ -207,7 +180,6 @@ if (!(await evaluate(`!!document.getElementById("cardDodgeBurn") && !!document.g
 const serverIds = (await layerRows()).map((l) => l.layer_id);
 if (JSON.stringify(shell.options) === JSON.stringify(serverIds)) ok("「源图层」下拉的 id 序列与 `list_layers` 逐一等", { count: serverIds.length });
 else bad("下拉与服务端图层清单不同源", { page: shell.options, server: serverIds });
-// ---------- ② 预测 → 兑现：组名逐字相同、且紧贴源之上 ----------
 const GROUP = "「p2 · 减淡加深」";
 let read = await trioAndRead("p2");
 if (read.current === "将新建组 " + GROUP + "（放在「底」上方）") ok("卡片先念出「这次会新建哪个组」，字符串与服务端命名规则一致", { page: read.current });
@@ -241,7 +213,6 @@ if ((await atomCount()) > atomsBefore2 && (await layerRows()).length === layersB
   bad("建组后服务端的原子/层数不符", { atoms: atomsBefore2 + "→" + (await atomCount()), layers: layersBefore2 + "→" + (await layerRows()).length });
 }
 
-// ---------- ③ 回执行的每一个数都与服务端同源 ----------
 const direct = await callTool("dodge_burn_setup", { layer_id: SRC, name: "p2", mode: "gray" });
 if (!direct.ok || direct.already_exists !== true) {
   console.error("❌ 判据前提失败：直调复用路径没回 already_exists ⇒ " + JSON.stringify(direct).slice(0, 200)); process.exit(3);
@@ -261,18 +232,15 @@ else ok("中性字节来自回执（界面没写死）", { neutral: direct.neutr
 if (/created|opened/.test(read.info || "")) bad("回执行念了 HTTP 层注入的 created/opened（那两格不是「建了几层」）", { page: read.info });
 else ok("回执行没把 created/opened 当效果念");
 
-// ---------- ④ 页面这条路径建完组后，底色仍是那个底色 ----------
 const afterPixel = (await callTool("sample_colors", { points: [[20, 20]] })).samples[0]?.rgba;
 const drift = Array.isArray(afterPixel) ? Math.abs(afterPixel[0] - basePixel[0]) : 999;
 if (drift <= 1) ok("灰层法建组后合成读数没动（" + basePixel[0] + "→" + afterPixel[0] + " ✓ ≤1 LSB）", { drift });
 else bad("灰层建组自己就改变了画面（中性铺错了？" + basePixel[0] + "→" + afterPixel[0] + "）", { drift });
 
-// ---------- ⑤ 结构改动后，新组要回到下拉里（不用人刷新页面） ----------
 read = await cardText();
 if (group2 && read.options.includes(group2.layer_id)) ok("建完组后界面自己刷新：新组出现在「源图层」下拉里", { options: read.options.length });
 else bad("建完组后下拉还装着旧清单（界面没刷新图层结构）", { page: read.options, group: group2 && group2.layer_id });
 
-// ---------- ⑥ 中点越界：就地拒绝，零原子零新层 ----------
 const atomsBefore6 = await atomCount();
 const layersBefore6 = (await layerRows()).length;
 await pickMode("curves");
@@ -317,7 +285,6 @@ if (curvesFresh.ok === true && curvesFresh.note && (read.log || "").includes(cur
   bad("日志里没有服务端那句 note", { note: (curvesFresh.note || "").slice(0, 60), log: (read.log || "").slice(-160) });
 }
 
-// ---------- ⑧ 同名二次点击：页面念"复用"，服务端一个都没多 ----------
 const atomsBefore8 = await atomCount();
 const layersBefore8 = (await layerRows()).length;
 read = await trioAndRead("p2");
@@ -331,7 +298,6 @@ if (/^复用既有组 \S+ · 方法 gray · /.test(read.info || "") && (await at
   bad("复用路径不符", { page: read.info, atoms: atomsBefore8 + "→" + (await atomCount()), layers: layersBefore8 + "→" + (await layerRows()).length });
 }
 
-// ---------- ⑨ 英文模式：三行动态句整句翻，且不留汉字 ----------
 await gotoLang("en");
 read = await trioAndRead("p2");
 const HAN = /[\u4e00-\u9fff]/;
@@ -355,7 +321,6 @@ read = await cardText();
 if (read.info && /0\.05.0\.95/.test(read.info) && !HAN.test(read.info)) ok("英文模式下越界拒绝句也是整句英文", { page: read.info });
 else bad("英文模式的越界拒绝句没翻", { page: read.info });
 
-// ---------- 全程 0 条 JS 错误 ----------
 if (pageErrors.length === 0) ok("全程 0 条 JS 错误");
 else bad("页面抛了 JS 错误", pageErrors.slice(0, 3));
 

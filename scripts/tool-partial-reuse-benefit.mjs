@@ -1,8 +1,3 @@
-//! **★ 部分复用的过渡期收益（**4K，release ✓）★**（第 15 轮 ✓；**阶段一第 1 项的实测 ✓**）。
-//
-//
-//
-//
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();

@@ -1,4 +1,3 @@
-// 现在支持 `area.points = [[x,y], …]`。判据用**三角形**（斜边）做两处测量：
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -34,7 +33,6 @@ const inkOf = async (region, label) => {
   console.log(`  ${label} ⇒ 非背景主色 ${ink.length} 种${ink.length ? "：" + ink.slice(0, 2).map((c) => c.hex).join(",") : ""}`);
   return ink;
 };
-// ① 三角形内（重心附近）
 const inside = await inkOf({ x: 60, y: 60, w: 60, h: 60 }, "三角形内(60,60,60x60)");
 if (inside.length === 0) failures.push("三角形内没有笔触 ⇒ 散点没画上去（前置条件不成立）");
 const outside = await inkOf({ x: 230, y: 160, w: 50, h: 40 }, "三角形外(230,160,50x40)");

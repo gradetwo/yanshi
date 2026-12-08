@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
 // 用法：node scripts/tool-polygon-points-shape.mjs <base-url>
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
@@ -41,7 +37,6 @@ if (layer.ok !== true) {
   process.exit(2);
 }
 
-// —— ① 字典点：必须被拒，且错误体给出正确形状 ——
 const dict = await call("fill_region", {
   layer_id: "L1",
   shape: { type: "polygon", points: [{ x: 100, y: 100 }, { x: 400, y: 100 }, { x: 250, y: 400 }] },
@@ -56,7 +51,6 @@ check(
   detail.slice(0, 90),
 );
 
-// —— ② 数组点：必须照常画出（防"一律拒绝"）——
 const array = await call("fill_region", {
   layer_id: "L1",
   shape: { type: "polygon", points: [[100, 100], [400, 100], [250, 400]] },

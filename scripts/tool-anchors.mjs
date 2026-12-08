@@ -1,23 +1,4 @@
 #!/usr/bin/env node
-// **★ 视觉锚点：回执里带结构化 anchors（P1 #12 · data 模式）★**（第 254 轮 ✓）
-//
-// **需求文档 P1 #12**：AI 看缩略图要能**精准接下一笔**，不能盲猜坐标。两种模式：
-//   * `data`（**默认**）：**一张干净缩略图 ＋ 结构化锚点 JSON**（last_stroke 的 start/end/bbox、
-//     grid 间距与原点、canvas 尺寸）—— token 便宜、坐标精确、可编程；
-//   * `dual`：两张图（干净 ＋ 带 Overlay）—— 双倍 token，**本版未实现**（传它会得到明确报错）。
-//
-// **为什么这条几乎免费**：文档自己说「yanshi 每次 Tool Call 返回缩略图，这是天然视觉反馈通道」
-//   => 缩略图那一半**已经有了**（框架在 `ctx.commit` 时附），缺的只是**结构化锚点**那一半。
-//
-// **判什么（四条）**：
-//   ① 回执里有 `anchors.last_stroke{start,end,bbox}`，且 **start/end 必须等于我传的首末两点**
-//      （精确到坐标 —— 这是本判据最硬的证据），`bbox` 必须**包住这两点**；
-//   ② `anchors.grid{spacing,origin}` 与 `anchors.canvas{width,height}` 必须与文档/参数一致
-//      （`grid_spacing` 参数要能改它）；
-//   ③ 同参数两次调用，锚点**完全一致**（确定性 —— 硬约束）；
-//   ④ **变异**：把 anchors 那段删掉 => ① 立刻红。
-//
-// 用法：node scripts/tool-anchors.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-anchors.mjs <base-url>");
@@ -57,8 +38,6 @@ const main = async () => {
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
 
   const POINTS = [[120, 140, 0.4], [260, 180, 0.9], [400, 150, 0.6]];
-  //   实测踩到：三次调用复用同一个 `object_id` => 后两次被当成**重复**，
-  //   于是回执里没有 `anchors`（我一度以为"grid_spacing 没生效"与"不确定"）。
   let seq = 0;
   const stroke = (extra) => {
     seq += 1;
@@ -116,7 +95,6 @@ const main = async () => {
     bad.push(`② canvas 应为 ${W}×${H}，实测 ${JSON.stringify(anchors.canvas)}`);
   }
 
-  // ② `grid_spacing` 参数要能改间距
   const spaced = await stroke({ grid_spacing: 64 });
   const spacing = spaced && spaced.anchors && spaced.anchors.grid && spaced.anchors.grid.spacing;
   console.log(`  ② grid_spacing:64 ⇒ anchors.grid.spacing = ${spacing}`);
@@ -124,7 +102,6 @@ const main = async () => {
     bad.push(`② 传了 grid_spacing:64 但 anchors.grid.spacing = ${JSON.stringify(spacing)}`);
   }
 
-  // ③ 确定性：同参数两次调用，锚点一致（去掉随调用变化的东西再比）
   const again = await stroke({});
   const pick = (v) =>
     JSON.stringify(v && v.anchors ? v.anchors : null);
@@ -134,7 +111,6 @@ const main = async () => {
     console.log("  ③ 确定性：两次调用的 anchors 一致");
   }
 
-  // ④ dual 模式：本版未实现 => 必须**明确报错**（不许静默当成 data）
   const dual = await stroke({ anchor_mode: "dual" });
   console.log(`  ④ anchor_mode:"dual" ⇒ ok=${dual && dual.ok}｜error_code=${dual && dual.error_code}`);
   if (dual && dual.ok === true) {

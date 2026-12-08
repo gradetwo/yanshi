@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// **连续两次 `render_region(raw)` 必须给出同一幅画面** ✓（第 650 轮；第 649 轮实测到的可疑现象）
-//
-//   `sample_colors` ⇒ `[249,137,124]` ✓、**第一次** `render_region` ⇒ `[249,137,124]` ✓、
-//   **第二次** `render_region` ⇒ 整幅**只剩背景** ✗。
-//
-//
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-render-region-twice.mjs <base> <doc> <token>");

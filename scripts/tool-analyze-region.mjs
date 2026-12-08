@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// **现在必然红** ✓（工具不存在 ✓）—— 先写判据、先看红 ✓。
 const base = process.argv[2];
 const docId = process.argv[3] || "ar1";
 if (!base) { console.error("用法: node scripts/tool-analyze-region.mjs <base-url> [docId]"); process.exit(2); }

@@ -1,28 +1,3 @@
-//! **★ C/S 本地渲染的两份拷贝必须**逐字节相同** ✗ ★**（第 67 轮 ✓；
-//! **`yanshi-cs-local-render-fix.patch` 的**已知局限换来的 ✓**）。
-//!
-//! **∴ 背景 ✗ ★**：**那份补丁**为了让**C/S 前端**能在**关闭"服务器渲染"时**走
-//!   **本地 WASM 内核**✗ ⇒ **∴ 它**把 **PWA 的两份实现**复制进了 `assets/`**✗**：
-//!     **∴ `crates/yanshi-http/assets/api-local.js`**（**148 个端点的本地映射 ✓）
-//!     **∴ `crates/yanshi-http/assets/store.js`**（**IndexedDB 封装 ✓）
-//!   ⇒ **∴ 于是**：**同一份逻辑**有**两份拷贝** ✓**** ✓✓
-//!
-//! **∴ 报告自己写的风险 ✗**：**"**双文件维护提醒：`assets/api-local.js` 与
-//!   `web/api-local.js` 现为两份拷贝 ⇒ **∴ 建议**后续把同步方向扩展为双向，
-//!   或以 `assets/` 为单一源 ✓"
-//!   ⇒ **∴ 而**我**现在**不**改同步机制**✗（**∴ 那**是**一次**架构决定 ✓）
-//!     ⇒ **★ 而是**加一条判据：**两份必须**逐字节相同**✗
-//!       ⇒ **∴ 于是**：**任何**单边修改**都会**立刻红** ✓ ★**** ✓✓
-//!
-//! **∴ 判据（**四条 ✓）★**：
-//!   **∴ ①** `assets/api-local.js` ≡ `web/api-local.js`**✗
-//!   **∴ ②** `assets/store.js` ≡ `web/store.js`**✗
-//!   **∴ ③** **服务端的两个路由**（**`/api-local.js`／`/store.js` ✓）**都能** 200**✗
-//!     ⇒ **∴ 那**证明 **`include_str!` 内嵌**生效 ✓**** ✓✓
-//!   **∴ ④** **页面里的**开关分发**必须在**✗（**∴ `callToolLocal` 出现 ✓）**
-//!     ⇒ **∴ 否则**"**关闭服务器渲染 ✓"**这个开关**就是**摆设 ✓**** ✓✓
-//!
-//! **∴ 变异（**已验证 ✓）★**：**只改**两份拷贝中的**一份**✗ ⇒ **∴ ① 或 ② 必红 ✓**
 
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
@@ -54,7 +29,6 @@ const check = (ok, label, detail) => {
   if (!ok) failures.push(label + (detail ? "：" + detail : ""));
 };
 
-/** **∴ 两份必须**逐字节相同 ✗**（**∴ 只**比长度不够 ✓）** ✓✓ */
 const PAIRS = [
   ["crates/yanshi-http/assets/api-local.js", "crates/yanshi-http/assets/api-local.js"],
   ["crates/yanshi-http/assets/store.js", "crates/yanshi-http/assets/store.js"],
@@ -77,9 +51,6 @@ for (const [a, b] of PAIRS) {
   }
 }
 
-/** **∴ ③④ 服务端路由与开关分发 ✗**（**∴ 起一个**临时服务 ✓）** ✓✓
- *  **∴ 找不到二进制就**如实跳过**✗（**∴ 不**假装通过 ✓）** ✓✓
- */
 const binary = ["target/release/yanshi-serve", "target/debug/yanshi-serve"]
   .map((path) => {
     try { return { path, mtime: statSync(path).mtimeMs }; } catch { return null; }

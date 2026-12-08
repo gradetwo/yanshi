@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// **★ 本判据自己过期过一次（本轮修，「测量工具要先被测量」✓）**：
-//   产品侧后来按审计 P3 #4 把每一处都修好了，但用了**好几种形态** ——
-//   `if let Err(e) = result`（把 Err 存进共享格，下游据此跳过 `get_mapped_range`）、
-//   `matches!(rx.recv(), Ok(Ok(())))`（含取反写法）、`rx.recv().ok()?.is_err()`；
 import { readFileSync } from "node:fs";
 
 const SRC = "crates/yanshi-gpu/src/lib.rs";
@@ -22,7 +15,6 @@ const sites = [];
 for (let index = 0; index < lines.length; index += 1) {
   const line = lines[index];
   if (!/map_async\(wgpu::MapMode::Read/.test(line)) continue;
-  // 收集到回调结束（粗略：下 12 行内找 `});`）
   const window = lines.slice(index, index + 12).join("\n");
   const callback = /map_async\(wgpu::MapMode::Read,\s*(?:move\s*)?\|([A-Za-z_][A-Za-z0-9_]*)\|([\s\S]*?)\}\)/.exec(window);
   if (!callback) {

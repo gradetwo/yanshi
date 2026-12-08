@@ -1,8 +1,3 @@
-// ⇒ 本判据下面仍按 `analyze_region` 调 ✗ **是错的** ✓ —— 但**不能只改工具名** ✗：
-// `gradient_fill` 是**会画画**的工具 ✓ ⇒ 连调三次就画三次 ✗ ⇒ "不改画面就问 ΔE"这条路**目前不存在** ✓。
-// ⇒ **要修的是产品侧的能力位置**（或另加一个只读的比较工具 ✓），属产品决策 ✓ ⇒ 先挂已知红 ✓。
-// 原说明（保留以见历史）：`analyze_region` 加 `compare_with_reference` 后，
-// AI 才从"只知道画面是什么"变成"知道离参考图差多少"。
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -19,7 +14,6 @@ const token = (await (await fetch(`${base}/api/documents`, {
 const region = { x: 0, y: 0, w: 160, h: 120 };
 const failures = [];
 
-// ① 没设参考图
 const before = await call(doc, token, "analyze_region", { region, compare_with_reference: true });
 const cmp0 = before && before.comparison_with_reference;
 console.log("  【第一次调用完整返回】" + String(JSON.stringify(before)).slice(0, 500));
@@ -27,7 +21,6 @@ console.log("  没参考图 ⇒ " + String(JSON.stringify(cmp0)).slice(0, 150));
 if (!cmp0 || cmp0.ok !== false) failures.push("没有参考图时没有明确作答 ⇒ 可能是静默给了一个值");
 if (cmp0 === undefined) console.log("  【原始返回】" + String(JSON.stringify(before)).slice(0, 400));
 
-// 画几笔并把它设为参考图
 for (let i = 0; i < 4; i++) {
   await call(doc, token, "brush_stroke", { layer_id: "layer_default", brush: "100%_Opaque",
     points: [[20 + i * 30, 30, 0.9], [40 + i * 30, 90, 0.9]], size: 14,

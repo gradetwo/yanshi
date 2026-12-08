@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
 // 用法：node scripts/tool-web-assets-parity.mjs
 
 import { readFileSync, existsSync, statSync } from "node:fs";

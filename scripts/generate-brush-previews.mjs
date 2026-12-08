@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// 预生成画笔库的预览图并**入库**（用户裁定：提前生成好入 git 库，面板直接用图片）。
-//
-// 用法：node scripts/generate-brush-previews.mjs <server-base> [--out assets/brush-previews]
-//
-// 把「笔刷名 → 文件名」映射记下来 —— 因为笔刷名里有 `#`、`%` 这类不能直接进 URL 的字符。
-// 服务端拒绝的（会读画布的涂抹类）不生成，记进 index.json 的 skipped，客户端回退到工具调用。
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const base = process.argv[2];
@@ -25,10 +19,8 @@ const call = (tool, args) =>
     body: JSON.stringify({ tool, arguments: args }),
   }).then(async (r) => (r.ok ? r.json() : r.json().catch(() => ({ ok: false }))));
 
-// 真实形状（实测）：顶层 `assets`（还有 count/hint/kind）；元素可能是字符串或对象。
 const list = await call("list_assets", { kind: "brush" });
 const raw = list.assets || (list.data && list.data.assets) || [];
-// **只认 .myb** —— 实测清单一度混进过 CASE-NOTES.md 这类文档文件（它不是笔刷）。
 const brushes = raw
   .map((item) => (typeof item === "string" ? item : item.name || item.id || ""))
   .filter((name) => name.endsWith(".myb"));
@@ -40,9 +32,6 @@ console.log(`  笔刷清单：${brushes.length} 支`);
 
 const sanitize = (name) => name.replace(/[^A-Za-z0-9._-]/g, "_");
 
-// **被拒绝的笔刷也要有能看懂的图**（用户裁定）：
-// 涂抹类在空白底子上当然画不出东西 —— 那就**先铺一层色底**，再用它落一笔，取那一笔的区域当预览
-// （"在已有颜色上抹一下"正是它的用法）。三级回退，按顺序试，第一个出图的就用它，并记下用了哪一级。
 const fetchPng = async (blobHash) =>
   Buffer.from(await fetch(`${base}/api/blob/${blobHash}?doc=${doc}&token=${token}`).then((r) => r.arrayBuffer()));
 const fallbacks = [
@@ -54,7 +43,6 @@ const fallbacks = [
 const runTag = Date.now().toString(36);
 const baseLayer = "Lprev_" + runTag;
 await call("create_layer", { layer_id: baseLayer, name: "preview base" });
-//   **∴ 实测 ✗**：单色蓝带 ⇒ 回退出来的预览**就是一整条蓝** ✓（Blender／oil-* 全一样 ✗）
 const paintBand = (suffix) => Promise.all([
   call("brush_stroke", { layer_id: baseLayer, object_id: "baseband_a_" + runTag + "_" + suffix, brush: "100%_Opaque", size: 48,
     color: { r: 60, g: 130, b: 200, a: 255 }, points: [[20, 40, 1], [80, 40, 1]] }),
@@ -65,14 +53,12 @@ await paintBand("initial");
 const rawPreview = async (brush, index) => {
   for (const step of fallbacks) {
     if (step.method === "on_base") {
-      // **每支笔刷一个唯一的对象 id**（复用同一个 id 从第二支起就会撞"已存在"）
       const oid = "smudge_" + brush.replace(/[^A-Za-z0-9._-]/g, "_") + "_" + runTag;
       await paintBand(String(index));
       const stroke = await call("brush_stroke", { layer_id: baseLayer, object_id: oid, brush, size: 28,
         points: [[26, 40, 1], [144, 40, 1]] });
       if (!stroke.ok) continue;
       const got = await call("get_object", { object_id: oid });
-      //   **∴ 修法** ✓：走 `render_region`（服务端编码器 ✓）拿**真 PNG** ✓。
       const bbox = got && Array.isArray(got.bbox) ? got.bbox : null;
       if (bbox && bbox.length === 4) {
         const region = { x: bbox[0], y: bbox[1], w: bbox[2], h: bbox[3] };

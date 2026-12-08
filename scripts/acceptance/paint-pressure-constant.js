@@ -5,8 +5,6 @@
   if (tool) tool.click();
   await new Promise(function (r) { setTimeout(r, 500); });
   if (medium) { medium.value = "oil"; medium.dispatchEvent(new Event("change", { bubbles: true })); }
-  // 显式设笔尖尺寸 —— 上一轮没设，默认小笔尖约 6px，墨量自然少，
-  // 我差点读成丢墨。这里设成 28，再量一次。
   const size = document.getElementById("size");
   if (size) { size.value = "28"; size.dispatchEvent(new Event("change", { bubbles: true })); }
   await new Promise(function (r) { setTimeout(r, 1800); });

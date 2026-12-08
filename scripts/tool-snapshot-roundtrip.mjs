@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// `restore_checkpoint` ✓ + `revert` ✓ + stash 三件 ✓）⇒ 所以本轮**不加工具** ✗，而是**验收那条性质** ✓。
 const base = process.argv[2];
 const docId = process.argv[3] || "snap1";
 if (!base) { console.error("用法: node scripts/tool-snapshot-roundtrip.mjs <base-url> [docId]"); process.exit(2); }

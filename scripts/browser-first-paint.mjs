@@ -1,26 +1,9 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// 测量「打开文档」的两段体验预算，并给出退出码（可接 CI）：
-//
-//   * 首帧（服务端铺底，不依赖 WASM）  —— 设计 14.10：view 模式 < 100ms；edit 模式 < 1s
-//   * 内核预热完成（可交互）          —— 同上
-//
-// 口径：数字取自编辑器自身的 window.yanshiStats（firstPaintMs / kernelWarmMs），
-// 因此量的是**真实用户路径**而不是另写一套计时。页面会强制忽略缓存重载，
-// 否则第二次运行量到的是浏览器缓存，而不是冷启动。
-//
-// 前置条件：服务端 + 带远程调试的 Chromium（见 scripts/README.md）。
-// 用法：
-//   node scripts/browser-first-paint.mjs "http://127.0.0.1:8110/?doc=myDoc&token=..."
-//
-// 环境变量：
-//   FIRST_PAINT_BUDGET_MS   首帧预算（默认 1000，对应 edit 模式 < 1s）
-//   KERNEL_WARM_BUDGET_MS   内核预热预算（默认 3000，本机噪声大，留足余量）
 
 const url = process.argv[2];
 const debugPort = process.env.CDP_PORT || "9333";
@@ -30,7 +13,6 @@ if (!url) {
   console.error("用法: node scripts/browser-first-paint.mjs <viewer-url>");
   process.exit(2);
 }
-
 
 let list;
 
@@ -83,11 +65,9 @@ await send("Runtime.enable");
 await send("Page.enable");
 await send("Network.enable");
 await send("Network.setCacheDisabled", { cacheDisabled: true });
-//   **∴ 做法**（**与 `tool-render-cost-accounts` 剔除第一轮一致 ✓）**：
 await send("Page.navigate", { url: url + (url.includes("?") ? "&" : "?") + "_warm=1" });
 await new Promise((resolve) => setTimeout(resolve, 3000));
 
-// 1) 首帧：服务端铺底，不等 WASM。
 let firstPaint = null;
 for (let attempt = 0; attempt < 120; attempt++) {
   firstPaint = await evaluate("window.yanshiStats ? window.yanshiStats.firstPaintMs : null");
@@ -95,7 +75,6 @@ for (let attempt = 0; attempt < 120; attempt++) {
   await new Promise((resolve) => setTimeout(resolve, 100));
 }
 
-// 2) 内核预热：完成后才真正可交互。
 let stats = null;
 for (let attempt = 0; attempt < 40; attempt++) {
   stats = await evaluate("window.yanshiStats");
@@ -105,11 +84,6 @@ for (let attempt = 0; attempt < 40; attempt++) {
 
 const doc = new URL(url).searchParams.get("doc") ?? "(unknown)";
 const paintOk = typeof firstPaint === "number";
-//     ⇒ **∴ 页面**走**服务端优先**（`serverRenderPreferred()` 缺省 true ✓）
-//   **∴ 根因 ✗**：**产品的 `serverRenderPreferred()`（**`viewer-app.js:56` ✓）**有**三档**✗**：
-//     ⇒ **∴ ① ★ URL 参数**最高优先**✗ ★**：** `?render=client` ⇒ **强制客户端内核** ✓（**页面第 71 行 ✓）
-//       ⇒ **∴ ②** `localStorage["yanshi.serverRender"]` ✓
-//           ＋ **∴ 于是**：**URL 里有 `?render=client`**✗ 而**本判据**只看第 ② 档**
 const serverMode = await evaluate(`(() => {
   try {
     if (typeof window !== "undefined" && window.__pwaLocalOnly === true) return false;
@@ -148,7 +122,6 @@ if (errors.length > 0) {
   console.log(`  ⚠️ 页面异常 ${errors.length} 条，例如：${errors[0]}`);
 }
 
-//     `❌ 首帧/预热预算未通过`
 let failed = false;
 if (serverMode && (!paintOk || firstPaint > paintBudget)) failed = true;
 if (!warmOk) failed = true;

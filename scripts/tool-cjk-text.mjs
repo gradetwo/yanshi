@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-// 用法：node scripts/tool-cjk-text.mjs <server-base> [exportDir]
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { createHash } from "node:crypto";

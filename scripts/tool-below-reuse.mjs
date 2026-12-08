@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//   ⇒ 若把它塞进 `tool-render-cache.mjs` ✓，整条脚本会红 ✗ ⇒ **∴ 会掩盖那里 C1／C2／C4 的绿** ✓
-//
-//
-//
-//
-// 用法：node scripts/tool-below-reuse.mjs <base-url>
 
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";

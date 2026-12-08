@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -7,7 +6,6 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// 用法：node scripts/browser-offline-shell.mjs <viewer-url> [cdpPort]
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 const port = process.env.CDP_PORT || "9333";
 if (!url) { console.error("用法: node scripts/browser-offline-shell.mjs <viewer-url> [cdpPort]"); process.exit(2); }
@@ -31,7 +29,6 @@ socket.onmessage = (event) => {
 await new Promise((open) => { socket.onopen = open; });
 const send = (method, params) => new Promise((resolve) => {
   const id = nextId++;
-  //   **∴ 修法**：**主连接**超时**只**警告**✗（**∴ 并**把该请求从 `pending` **移除**✓）
   const timer = setTimeout(() => {
     if (!pending.has(id)) return;
     pending.delete(id);
@@ -51,7 +48,6 @@ const evaluate = async (expression) => {
   return undefined;
 };
 
-/// **★ 两段式**求值 ✗**（第 139 轮 ✓）：**发起 ＋ 轮询，**每一步都是同步 ✓**。
 const evaluateAsync = async (expression) => {
   const key = "__ea" + Math.floor(Math.random() * 1e9);
   await evaluate("window." + key + " = { done: false, value: null, error: null };\n"
@@ -79,11 +75,8 @@ const evaluateAsync = async (expression) => {
   console.error("    ↳ 两段式轮询 15 秒未完成（最后一次读数 = " + String(lastRaw).slice(0, 160) + "）");
   return undefined;
 };
-  //     ⇒ **∴ 而**本判据的 `send` **只认** `m.id`**✗
-  //   **∴ 接口**保持 `{ socket, send, evaluate }`**✗
   const connectTarget = async (target) => {
     const attached = await send("Target.attachToTarget", { targetId: target.id, flatten: true });
-    // **∴ `send` 回的是**整条消息**✗ ⇒ **∴ 会话号在 `result` 里** ✓（第 128 轮 ✓）
     const sessionId = attached && attached.result && attached.result.sessionId;
     if (!sessionId) throw new Error("attachToTarget-failed");
     const targetSend = (method, params) => new Promise((resolve) => {
@@ -150,7 +143,6 @@ const ready = await evaluateAsync(`(async () => {
   } catch (error) { return "error:" + error; }
 })()`);
 console.log(`  ① Service Worker 状态：${ready}`);
-// **断网前先取证**：SW 是否接管、缓存里到底有什么（页面的"新旧"由这里判定）。
 const cacheReport = await evaluateAsync(`(async () => {
   const reg = await navigator.serviceWorker.getRegistration();
   const keys = await caches.keys();
@@ -209,7 +201,6 @@ for (let attempt = 0; attempt < 80 && !onlineKernel; attempt += 1) {
   onlineKernel = await evaluate(`(() => (window.yanshi.kernelStats ? window.yanshi.kernelStats() : null))()`);
 }
 console.log(`  · 断网前内核 = ${onlineKernel ? JSON.stringify({ head_seq: onlineKernel.head_seq }) : "null（在线都没就绪）"}`);
-//       ＋ **③ `localCalls`／`serverCalls`**✗ ／ **④ `lastRenderMs`** ✓ ★
 let onlineProbeRef = null;
 try {
   const onlineProbe = await evaluate(`(() => {
@@ -243,8 +234,6 @@ if (!(await setServiceWorkerFetch(true))) {
   process.exit(1);
 }
 
-
-// await send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
 await send("Page.reload", { ignoreCache: false });
 for (let i = 0; i < 40; i++) {
   await sleep(300);
@@ -307,8 +296,6 @@ console.log("  · 负对照（SW 桩必须让未缓存请求失败）= " + JSON.
   process.exit(1);
 }
 console.log(`  ② 离线重载后：board=${rendered.board}｜标题=${rendered.title}｜正文长度>20=${rendered.hasShellText}`);
-// (A)② 的端到端判据 —— 断网后笔刷面板必须仍有选项。
-// 面板清单走服务端工具 list_assets ⇒ 若没有离线回退，下拉是空的 ⇒ 选不到笔 ⇒ 画不出来。
 const brushOptions = await evaluate(`(() => {
   const select = document.getElementById("brush");
   if (!select) return -1;
@@ -370,7 +357,6 @@ const failures = [];
 
 console.log(`  · 点开面板后 = ${JSON.stringify(afterOpen)}`);
 
-//（内置画笔走 `pendingStroke` ✓、`.myb` 画笔走 `paintBrushOffline` ✓）。
 let kernelState = await evaluate(`(() => (window.yanshi.kernelStats ? window.yanshi.kernelStats() : null))()`);
 for (let attempt = 0; attempt < 80 && !kernelState; attempt += 1) {
   await sleep(250);
@@ -379,8 +365,6 @@ for (let attempt = 0; attempt < 80 && !kernelState; attempt += 1) {
 console.log(`  · 断网后内核 = ${kernelState ? JSON.stringify({ head_seq: kernelState.head_seq, blobs: kernelState.blobs }) : "null（没就绪）"}`);
 if (!kernelState) failures.push("断网后本地内核没有就绪（kernelStats() 为 null）⇒ 离线落笔没有内核可用");
 
-// (A)⑥ 第二层：离线画一笔要有墨。用真实指针事件驱动页面自己的落笔路径，前后比画布**非背景**像素数。
-//
 const canvasSig = `(() => {
   const c = document.getElementById("board");
   if (!c) return { error: "no-canvas" };
@@ -394,7 +378,6 @@ const canvasSig = `(() => {
   return { ink: ink, w: c.width, h: c.height };
 })()`;
 const inkBefore = await evaluate(canvasSig);
-//       ＋ **∴ ② 而 `applies: 0`／`lastArea: 0`／`lastRenderMs: null`**✗
 let brushedRef = null;
 try {
   const brushed = await evaluate(`(async () => {
@@ -544,7 +527,6 @@ if (!(inkAfter && inkBefore && inkAfter.ink > inkBefore.ink)) {
     console.error("     ↳ 渲染侧诊断求值失败：" + e);
   }
 }
-// 判据对象必须是"打开面板之后"的选项数：面板**懒加载**（不点开就不填充）**是设计**。
 const panelOptions = afterOpen ? afterOpen.options : -1;
 if (panelOptions < 2) {
   const c = refreshCount || { entered: 0, exited: 0 };
@@ -591,8 +573,6 @@ await send("Network.emulateNetworkConditions", { offline: false, latency: 0, dow
 await setServiceWorkerFetch(false);
 if (swControl) swControl.socket.close();
 socket.close();
-// **阈值必须 > 1** —— 面板**永远保留 1 个内置笔选项**（主脚本里"只留第一个内置画笔选项"），
-// 所以 `< 1` 这条**永远不会触发**（第一次实跑就暴露了：它是"永远绿"的判据）。
 
 if (failures.length) { console.log(`  ✗ 离线外壳未达成：${failures.join("；")}`); process.exit(1); }
 console.log("  ✓ 离线外壳达成：断网后页面仍能打开并渲染");

@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **部署脚本不许再用 `npx --yes` 现取工具**（上轮 E-12 ／ 05 复审 L-4 ✓）
-//
-//
-//
 import { readdirSync, readFileSync } from "node:fs";
 
 const offenders = [];

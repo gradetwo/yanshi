@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法：node scripts/tool-medium-overlap-blends.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-medium-overlap-blends.mjs <base> <doc> <token>");
@@ -27,7 +22,6 @@ if (!(W > 0) || !(H > 0)) {
   console.error(`  ⊘ 不可判：拿不到画布尺寸（${JSON.stringify({ W, H })}）`);
   process.exit(3);
 }
-// 两条笔**横竖交叉**于画布中心；笔宽取短边的 1/4
 const cx = W / 2;
 const cy = H / 2;
 const size = Math.max(6, Math.round(Math.min(W, H) / 4));
@@ -60,7 +54,6 @@ const [overlap, onlyRed, onlyBlue] = px;
 const hex = (p) => "#" + p.map((c) => c.toString(16).padStart(2, "0")).join("");
 console.log(`  ⊙ 只有红 ${hex(onlyRed)}｜只有蓝 ${hex(onlyBlue)}｜重叠 ${hex(overlap)}`);
 
-// ① 重叠处不等于任何一笔单独的颜色
 const same = (x, y) => x.every((c, i) => Math.abs(c - y[i]) <= 2);
 if (same(overlap, onlyBlue)) bad(`① 重叠处 == 纯蓝 ⇒ **后一笔完全覆盖，没有混色** ✗`);
 else if (same(overlap, onlyRed)) bad(`① 重叠处 == 纯红 ⇒ **前一笔赢了，没有混色** ✗`);
@@ -70,6 +63,5 @@ const gMin = Math.min(onlyRed[1], onlyBlue[1]);
 if (overlap[1] <= gMin + 2) ok(`② 重叠处 G=${overlap[1]} ≤ 两笔较小者 ${gMin}+2 ⇒ **两笔都压了 G** ✓`);
 else bad(`② 重叠处 G=${overlap[1]} > ${gMin}+2 ⇒ 不像混合（混合应更暗）`);
 
-//     （**多一条错的断言**比**少一条**更糟 —— 它会**假红**）
 if (fails.length > 0) { console.log(`\n  ✗ ${fails.length} 处不符（重叠混色）`); process.exit(1); }
 console.log("\n  ✓ 两笔重叠处是**混合色**，不是覆盖");

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//   `if (typeof localStorage !== "undefined" && !(last && last.persisted === false)) {`
-//   换回旧版   `if (typeof localStorage !== "undefined") {`
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";

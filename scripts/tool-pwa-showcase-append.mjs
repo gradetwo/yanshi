@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// **∴ 用法 ✗**：`node scripts/tool-pwa-showcase-append.mjs`
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, realpathSync, lstatSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -34,8 +29,6 @@ const srcNames = readdirSync(SRC).filter((f) => f.endsWith(".png")).sort();
 const dstNames = readdirSync(DST).sort();
 check(srcNames.length > 0, "源里**有**展示图（**空集合 ⇒ 下面几条是安慰剂 ✓**）", `${srcNames.length} 张：${srcNames.join(",")}`);
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────────
 console.log("① `web/showcase` 里每个文件都要有身份（**同步来的 ✗ 或故意入库的 ✓**）：");
 const readerText = READERS.filter(existsSync).map((f) => readFileSync(f, "utf8"));
 check(READERS.filter(existsSync).length === READERS.length,
@@ -51,8 +44,6 @@ const lost = srcNames.filter((n) => !dstNames.includes(n));
 check(lost.length === 0, "源里的展示图**都**得在包里（**同步漏了 ⇒ 静态站裂图 ✓**）",
   lost.length ? `缺 ${lost.join(",")}` : `${srcNames.length} 张都在 ✓`);
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────────
 console.log("");
 console.log("②③ 行为（临时镜像里跑真同步，三个场景）：");
 const T = trackTemp(mkdtempSync(join(tmpdir(), "pwa-showcase-")));

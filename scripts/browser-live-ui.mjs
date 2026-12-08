@@ -1,13 +1,9 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || "180000"));
-//
-//
-//
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 

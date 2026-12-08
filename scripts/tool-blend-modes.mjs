@@ -1,8 +1,3 @@
-// **混合模式清单判据**（测试报告 §三.4）：工具层原先**硬编码 7 个模式** ✗，
-// 而渲染层能解析 10 个（并把清单放在 `BlendMode::NAMES` ✓）⇒ **工具会拒绝内核懂的模式** ✗。
-// 判据三件事：
-//   ② `difference` 必须被接受 ✓（**它一直能解析、却不在工具白名单里** ✗ —— 这条守的正是"漂移" ✓）；
-// 能红：把工具的 ALLOWED 改回硬编码 7 个 ⇒ ① ② 立刻红 ✓。
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];

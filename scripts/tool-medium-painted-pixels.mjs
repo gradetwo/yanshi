@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// **∴ 独立那一本账怎么算 ✗**：`render_region {raw: true}` ⇒ 取 `raw_url` 的**原始字节** ✓
-//
-//
-// 用法：node scripts/tool-medium-painted-pixels.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-medium-painted-pixels.mjs <base-url>");
@@ -41,7 +34,6 @@ const newDocument = async (doc) => {
   return created && created.token ? created.token : null;
 };
 
-/// 取整幅画布的**原始 RGBA 字节** ✓（`raw: true` ⇒ `raw_url` ⇒ 直接下载字节 ✓）。
 const readPixels = async (doc, token) => {
   const raw = await call(doc, token, "render_region", { region: { x: 0, y: 0, w: W, h: H }, raw: true });
   const url = raw && (raw.raw_url || raw.rawUrl);
@@ -50,7 +42,6 @@ const readPixels = async (doc, token) => {
   return new Uint8Array(await (await fetch(absolute)).arrayBuffer());
 };
 
-/// 两份同尺寸原始像素里**逐字节不同**的像素数 ✓（= 独立那本账 ✓）。
 const changedPixels = (before, after) => {
   if (!before || !after || before.length !== after.length) return null;
   let changed = 0;
@@ -67,7 +58,6 @@ const changedPixels = (before, after) => {
   return changed;
 };
 
-/// 画一笔并回（工具回执 ＋ 两本账 ✓）。`label` 用来建**不同**的文档 id ✓。
 let documentCounter = 0;
 const paintAndMeasure = async (label, extra) => {
   documentCounter += 1;

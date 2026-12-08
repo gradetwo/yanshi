@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { readFileSync } from "node:fs";
 
 const path = "crates/yanshi-render/src/render.rs";

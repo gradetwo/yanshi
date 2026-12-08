@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { spawnSync } from "node:child_process";
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-examples-doc-check.mjs <server-base>"); process.exit(2); }

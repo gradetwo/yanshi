@@ -1,17 +1,9 @@
 #!/usr/bin/env node
-// （色彩体系规划 Phase 1「工具层颜色参数统一走公共转换入口（收敛散落逻辑）」）
-//
-//   `linear_to_srgb`，而 `crates/yanshi-render/src/color.rs` 有**同名同义**的公共版本。
-//
-//   ① `tools.rs` 里**不许有** `fn srgb_to_linear` / `fn linear_to_srgb` 的定义
-//   ② 那些调用必须**来自** `yanshi_render::color`（不许再出现无来源的本地实现）
-//
 import { readFileSync, readdirSync } from "node:fs";
 
 const fails = [];
 const check = (ok, msg) => { if (!ok) fails.push(msg); console.log(`  ${ok ? "✓" : "✗"} ${msg}`); };
 
-//   而本判据原来假设「所有服务端工具代码都在 tools.rs 里」⇒ 于是拆分后它**假红**了 ✗
 const TOOLS_DIR = "crates/yanshi-server/src";
 const FILES = readdirSync(TOOLS_DIR)
   .filter((name) => /^tools.*\.rs$/.test(name))
@@ -21,7 +13,6 @@ if (FILES.length < 1) {
   console.error("  ⊘ 不可判：一个 tools*.rs 都没找到（路径或枚举坏了）");
   process.exit(3);
 }
-// 去掉注释（我这两轮已经两次把注释当代码，这里一开始就剥离）
 const strip = (text) =>
   text
     .split("\n")
@@ -46,7 +37,6 @@ for (const file of FILES) {
   );
 }
 
-// ② 调用必须来自公共 crate（`use yanshi_render::color::…` 或带前缀调用）
 const tools = FILES.map((f) => strip(readFileSync(f, "utf8"))).join("\n");
 const hasUse = /use\s+yanshi_render::color::\{[^}]*\b(srgb_to_linear|linear_to_srgb)\b[^}]*\}/.test(tools);
 const hasPrefixed = /yanshi_render::color::(srgb_to_linear|linear_to_srgb)\s*\(/.test(tools);

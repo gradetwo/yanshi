@@ -1,27 +1,15 @@
 #!/usr/bin/env node
-// **每个 browser-* 判据都要有**总超时守卫**（L-3 收尾）**
-//
-//
-//   ① 每个 `scripts/browser-*.mjs` 里都有**一个顶层** `const X = setTimeout(() => { … })`；
-//   ② 它的回调里**既有** `process.exit(3)` **又有**「不是产品」这句自述
-//
-//
-//
-// 用法：node scripts/check-browser-timeout-guards.mjs [--self-test]
-// 退出码：0 = 每个 browser-* 都有守卫｜1 = 有判据缺守卫/守卫不自述｜3 = 读不到 scripts/（不可判）
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-/// 判据本身（**可对合成源码跑** ✓ —— `--self-test` 就靠这个 ✓）。
 export function judge(files) {
   const problems = [];
   const missing = [];
   const silent = [];
   const wrongCode = [];
-  // 顶层 `const X = setTimeout(() => {`，再在它后面一段窗口里找退 3 与自述。
   const WATCHDOG = /(?:^|\n)(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*setTimeout\s*\(\s*\(\s*\)\s*=>\s*\{/;
   for (const { name, source } of files) {
     const match = source.match(WATCHDOG);

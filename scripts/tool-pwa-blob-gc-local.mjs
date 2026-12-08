@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// **本地 `blob_gc` 必须真的按服务端语义工作**（2026-10-31）
-//
-//   统计面板也显示 `?`：本地响应字段（blobs/referenced/unreferenced）与服务端
-//
-//   ① 试运行只报告、不删；
-//   ④ `confirm:true` 真删孤儿、活跃 blob 不动；
-//   ⑤ 恒等式：`active.blobs + orphan.blobs === blobs`（字节同）；
-//
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
@@ -32,7 +24,6 @@ const call = (path, init = {}) =>
   local(new Request(`https://x${path}?doc=gc1`, { method: init.method ?? "GET", ...init }));
 const post = (path, body) => call(path, { method: "POST", body: JSON.stringify(body) });
 
-// —— 造文档：1 个被引用的 blob（A）＋ 2 个孤儿（B、C）——
 await post("/api/documents", { doc_id: "gc1", width: 64, height: 64 });
 await post("/api/atoms", { kind: "create_layer", layer_id: "LA", name: "层" });
 const hashA = "sha256:" + "a".repeat(64);
@@ -79,7 +70,6 @@ const badTtl = await badTtlRes.json();
 check(badTtlRes.status === 400 && badTtl.error_code === "invalid_argument",
   `ttl_days:-1 应 400 invalid_argument ✗（实测 ${badTtlRes.status}／${badTtl.error_code}）`);
 
-// ④ 真回收：删两个孤儿、活跃 A 保留
 const run = await (await post("/api/tools/blob_gc", { dry_run: false, confirm: true })).json();
 check(run.ok === true && run.dry_run === false && run.removed === 2 && run.freed_bytes === 8,
   `confirm:true 应真删 2 个／释放 8 字节 ✗（实测 ok=${run.ok} removed=${run.removed} freed=${run.freed_bytes}）`);
@@ -91,7 +81,6 @@ check(!!(await getBlob(db, hashA)), "被原子引用的 A 必须存活 ✗（被
 check((await getBlob(db, hashB)) === null && (await getBlob(db, hashC)) === null,
   "无引用的 B／C 必须被删除 ✗");
 
-// ⑤ 再盘点：只剩 A，恒等式仍成立
 const after = await (await post("/api/tools/blob_gc", {})).json();
 check(after.blobs === 1 && after.orphan.blobs === 0 && after.unreferenced === 0,
   `回收后应只剩 1 个活跃 blob ✗（实测 ${after.blobs}／${after.orphan?.blobs}／${after.unreferenced}）`);

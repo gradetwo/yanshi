@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// **`list_atoms` 的 `total` 必须是过滤后的匹配总数，且上限 5000 要装得下 600 笔**
-// （期 2 块 1：D3 提上限 + P2-4 `total` 虚高修）
-//
-// **⇒ P2-4 的缺陷**：`read_list_atoms` 里"收到 limit+1 条就不再收"的判断放在**全部过滤器之前** ⇒
-//   页满之后所有原子都被无过滤计入 `total`：无 offset 时 `limit=20` 很快填满，随后记账原子
-// **⇒ D3**：`limit` 上限 500 ⇒ `limit=2000` 仍只回 500，600 笔文档会被读成"只有 500 笔" ✗。
-//
-//   ① `limit=2000` ⇒ `count=600`、`total=600`、`truncated=false`、`has_more=false` ✓；
-//   ② 小页 `limit=1`（缺省只列笔迹）⇒ `total` 仍是 600（页满之后记账原子不许混进来）✓；
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-list-atoms-total-600.mjs <base>");
@@ -37,7 +27,6 @@ const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
 await post("create_layer", { layer_id: "L", name: "L" });
-// 600 笔：位置沿画布网格走，每笔短横线（都落墨，免得 0 墨笔不进账）
 for (let start = 0; start < N; start += BATCH) {
   const calls = [];
   for (let k = start; k < Math.min(start + BATCH, N); k += 1) {
@@ -55,7 +44,6 @@ for (let start = 0; start < N; start += BATCH) {
   }
   const rb = await post("batch", { calls, silent: true });
   if (rb?.ok !== true && rb?.all_ok !== true) {
-    // batch 顶层 ok 在期 1 之前是"请求跑完了"；看 fail_count 更准
     if ((rb?.fail_count ?? 0) > 0) bad(`batch(${start}..) 有 ${rb.fail_count} 笔失败 ⇒ ${JSON.stringify(rb).slice(0, 200)}`);
   }
 }
@@ -74,7 +62,6 @@ else bad(`② 小页 total 必须是 ${N}（过滤后的匹配总数），实测
 if (small.count === 1) ok("② 小页 count=1");
 else bad(`② 小页 count 应为 1，实测 ${small.count}`);
 
-// ③④ 翻页：每页 200，共 3 页
 const ids = new Set();
 let sum = 0;
 let pageTotalsOk = true;

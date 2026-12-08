@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 const base = process.argv[2];
 const docId = process.argv[3] || "sel1";
 if (!base) { console.error("用法: node scripts/tool-selection-clip.mjs <base-url> [docId]"); process.exit(2); }

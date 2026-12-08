@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";

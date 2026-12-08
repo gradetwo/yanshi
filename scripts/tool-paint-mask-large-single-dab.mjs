@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-paint-mask-large-single-dab.mjs <base> <doc> <token>");

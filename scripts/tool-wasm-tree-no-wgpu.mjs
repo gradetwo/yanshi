@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-//
-//     ```
-//     :68  > 支持 fallback CPU，且参数支持关闭 GPU。做不到一致就牺牲点一致性，
-//     ```
-//     ＋ **`docs/design/deployment-matrix.md:75`**：**⑤ 内核 WebGPU**（**WebGPU 可用则用；
-//
-//   **∴ ①** **内核产物 `crates/yanshi-wasm/pkg/yanshi_wasm_bg.wasm` 的大小 ≤ `LIMIT_BYTES`** ✓
-//   **∴ ②** **`yanshi-wasm` 的依赖树里**必须**含 `yanshi-render`** ✓
-//
-// **∴ 变异点 ✗**：**把产物换成一份更大的**（**或**把 `LIMIT_BYTES` 调小**）⇒ **∴ 必红** ✓
-//
-// 用法：node scripts/tool-wasm-tree-no-wgpu.mjs
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 
@@ -35,8 +23,6 @@ if (r.status !== 0) {
   console.error((r.stderr || "").split("\n").slice(0, 4).join("\n"));
   process.exit(2);
 }
-//   **∴ 实测的输出形 ✗**：**`yanshi-render v0.1.0 (/home/crow/yanshi/crates/yanshi-render)`** ✓
-//     ⇒ **∴ 而**原来**用整行去匹配包名**✗ ⇒ **∴ 于是** `includes("yanshi-render")` **是 false** ✓
 const pkgs = [...new Set(
   (r.stdout || "")
     .split("\n")

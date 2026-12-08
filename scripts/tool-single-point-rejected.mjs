@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法：node scripts/tool-single-point-rejected.mjs <base-url>
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
@@ -54,7 +49,6 @@ for (const size of [8, 20, 40]) {
   check(code === null, `落墨时不该有 error_code`, "error_code=" + code);
 }
 
-//   —— 短路径兜底落一枚 dab、照常成功（本判据旧版在这里断言 ok=false，
 {
   const r = await call("brush_stroke", stroke("short", [[300, 300, 1], [305, 305, 1]], 400));
   const warnText = (r.warnings || []).join(" ");

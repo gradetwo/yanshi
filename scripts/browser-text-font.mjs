@@ -1,18 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-//
-//   ＋ **∴ 客户端**已经在传 `font: "builtin"`**✗（`commitText` ✓）⇒ **∴ 于是**：
-//
-//
-//
-//
-// 用法：node scripts/browser-text-font.mjs <viewer-url> [base-url] [token]
 const viewerUrl = process.argv[2];
 const baseArg = process.argv[3];
 const tokenArg = process.argv[4];
@@ -117,7 +109,6 @@ const main = async () => {
     bad.push(`① #textFont 只有 ${ui.options} 个选项 ⇒ 选不出两种字体`);
   }
 
-  //   ＋ **∴ `commitText` 用 `window.prompt` ✗ ⇒ 判据里先把它**换成固定返回** ✓
   const draft = "FontAB";
   const draw = async (family) => {
     const before = await api("get_render_status", {});
@@ -129,7 +120,6 @@ const main = async () => {
          return true;
        })()`,
     );
-    // **∴ 切到文本工具（**键盘 t ✓ 与 UI 同一条路 ✓）并点画布** ✓
     await evaluate(
       `(() => {
          window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", bubbles: true }));

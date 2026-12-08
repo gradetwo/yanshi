@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { readFileSync } from "node:fs";
 
 const [base, doc, token] = process.argv.slice(2);
@@ -27,7 +24,6 @@ for (const [kind, shape] of Object.entries(SHAPES)) {
   const created = await call("create_selection", { selection_id: id, shape });
   if (created.ok !== true) { console.log(`  ✗ ${kind}: create_selection 失败 ${JSON.stringify(created).slice(0, 120)}`); bad += 1; continue; }
   const listed = await call("list_selections", {});
-  // 而 clip 其实是通的。判据自己错的时候，它给出的"看不见"会把人往错的方向带。
   const visible = (listed.selections ?? []).some((s) => s.selection_id === id);
   const clipped = await call("brush_stroke", {
     layer_id: "sel_L", brush: "100%_Opaque",

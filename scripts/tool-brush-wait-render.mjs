@@ -1,9 +1,3 @@
-// **`brush_stroke` 的 `wait_for_render` 参数** ✓
-//
-//   ⇒ **∴ 实测 ✓**：`wait_for_render=true ⇒ preview_calls=1` ✓／`false ⇒ **0**` ✗／不给 ⇒ `1` ✓
-//
-//   ① `wait_for_render: true` ⇒ `preview_calls === 1`（**∴ 等了预览 ✓**）
-//   ② `wait_for_render: false` ⇒ `preview_calls === 0`（**∴ 跳过了预览 ✓**）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2] ?? "http://127.0.0.1:0";

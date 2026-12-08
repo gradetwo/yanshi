@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-// **缺口来自端到端验收**：`scripts/tool-vermeer-study.mjs` 实测报出
-//
-// **本判据要证三条**：
-//
-//
-// 用法：node scripts/tool-medium-color-mixing.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-medium-color-mixing.mjs <base-url>");
@@ -23,7 +16,6 @@ const call = async (doc, token, tool, args) =>
 const W = 256;
 const H = 96;
 
-/** 画一笔介质渐变（黄 → 蓝），返回原始 RGBA 与它的指纹。 */
 const paint = async (tag, extra) => {
   const doc = `mcm_${tag}_${Date.now().toString(36)}`;
   let created;
@@ -85,7 +77,6 @@ const paint = async (tag, extra) => {
     }
     return hash;
   })();
-  /** 某一段的平均色（只看有颜料的像素）：用来证"真有渐变"。 */
   const bandColor = (fromX, toX) => {
     let r = 0;
     let g = 0;
@@ -125,22 +116,18 @@ const main = async () => {
     `  近端色 pigment=${pigment.near.map((v) => v.toFixed(0)).join(",")}｜远端色 pigment=${pigment.far.map((v) => v.toFixed(0)).join(",")}`,
   );
 
-  // ① 真有渐变：近端与远端的色必须明显不同
   const gradient = Math.abs(rgb.near[0] - rgb.far[0]) + Math.abs(rgb.near[2] - rgb.far[2]);
   if (!(gradient > 20)) {
     bad.push(`① 没有渐变（近端与远端的 R/B 差只有 ${gradient.toFixed(1)}，要求 >20）⇒ \`color_to\` 没生效`);
   }
-  // ② pigment 与 rgb 必须不同
   if (rgb.fingerprint === pigment.fingerprint) {
     bad.push("② `color_mixing` 取 pigment 与 rgb 的画面**逐字节相同** ⇒ 光谱混色没接上");
   }
-  // ③ 缺省必须与显式 rgb 逐字节相同
   if (dflt.fingerprint !== rgb.fingerprint) {
     bad.push(
       `③ 不给 \`color_mixing\`（缺省）与显式 "rgb" 不同（${dflt.fingerprint} vs ${rgb.fingerprint}）⇒ 默认行为被改了`,
     );
   }
-  // 附：pigment 应当"更偏绿"（黄+蓝混出绿而不是灰）—— 只作为**参考信息**打印，不单独判红
   console.log(
     `  参考：pigment 中段偏绿程度 ${spread(pigment.near).toFixed(1)}｜rgb 中段偏灰程度 ${spread(rgb.near).toFixed(1)}`,
   );

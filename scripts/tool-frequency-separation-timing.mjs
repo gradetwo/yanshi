@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-// **P2-14：频率分离四段计时 + 烘焙提速**（查表化 + 模糊并行）。
-//
-// **根因**（复测 R-4 定性）：4000×3200 r=8 的 FS 热调用 other_ms 115s（debug），
-// 其中 `fs_bake` 内约 115s = 逐像素 f32 循环约 76s（HF + 自检两轮，每像素每通道
-// 两次 `powf` 级编解码）+ 直接卷积模糊约 39s；渲染约 6.5s 不动。
-// **修法**：① HF/自检两轮查表化（三张 64K 表，表项即原函数，输出逐位不变）；
-// ② 两向卷积按行带并行（`std::thread::scope` + `rows::split_bands`，每输出像素
-// 累加顺序不变 ⇒ 逐位不变）；③ 响应加 `fs_timings {render_ms, blur_ms, hf_ms, check_ms}`。
-//
-// **判据**（2000×1600，12 笔亮色带，与复测 R-4 同形）：FS 必须 ok:true、重建误差
-// 在文档界内、fs_timings 四段齐全且为非负数、四段之和 ≤ total_ms（恒等式）、
-// other_ms < 30000（宽松上界，只防灾难性回退；验收数是 debug 下复测 r4one 的
-// other_ms 对照 115s → 约 15–20s，不由本脚本断）。
-//
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -63,10 +49,6 @@ if (fs.ok !== true) {
   const maxErr = Number(fs.reconstruction_max_error);
   const meanErr = Number(fs.reconstruction_mean_error);
   const brightErr = Number(fs.reconstruction_max_error_bright);
-  // 误差界 +1e-9：服务端误差是 f32，`2/255` 的 f32 值读成 f64 时比 JS 的
-  // `2/255` 大约 4.6e-10（实测：恰好 2 LSB 的中高调误差读作 0.007843137718737125，
-  // 而 JS `2/255` = 0.00784313725490196）—— 不加这点表示层 slack，恰好顶格的
-  // 合法值会被误判。Rust 侧同界用 f32 算，不受此影响。
   if (!(maxErr <= 20 / 255 + 1e-9)) failures.push(`重建最大误差应 ≤ 20/255，得到 ${maxErr}`);
   if (!(meanErr <= 3 / 255 + 1e-9)) failures.push(`重建均值误差应 ≤ 3/255，得到 ${meanErr}`);
   if (!(brightErr <= 2 / 255 + 1e-9)) failures.push(`中高调最大误差应 ≤ 2/255，得到 ${brightErr}`);

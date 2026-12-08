@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
-// **抓的是哪一类缺口** ✓：这工具在服务端早就有 ✓ 且在 `core` 缺省面里 ✓
-// ⇒ 工具栏那支「填充图层」走的是 `fill`（整层、无形状、无羽化 ✗）⇒ 人想"填一块带羽化的形状"只能靠 Agent ✗。
-//
-//
-// **口径**：
-//     残留 `yanshi.serverRender="0"` 会让判据拿着**本地路由的失败**当产品结论 ✓
-//
-// 用法：node scripts/browser-fill-region.mjs <viewer-url> [cdp-port]
-//   例：node scripts/browser-fill-region.mjs http://127.0.0.1:15900 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
 const __judgeTimeout = setTimeout(() => {
@@ -32,7 +21,6 @@ const bad = (label, detail) => {
   console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 };
 
-// ---------- 一次性文档 + 夹具 ----------
 const docId = "t_fillregion_" + Date.now().toString(36).slice(-6);
 const opened = await fetch(`${base}/api/documents`, {
   method: "POST",
@@ -63,7 +51,6 @@ const refused = await callTool("fill_region", { layer_id: "layer_locked",
 if (refused.ok || refused.error_code !== "permission_denied") {
   console.error("❌ 判据前提失败：锁定层这次没被拒 ⇒ " + JSON.stringify(refused).slice(0, 200)); process.exit(3);
 }
-/** `get_log` 的 `count` 是"本次返回了几行" ✓ ⇒ **不给 `limit`** ✓（给了就恒真 ✗ 见 542 轮那条 ✓）。 */
 const atomCount = async () => Number((await callTool("get_log", {})).count || 0);
 const objectsOf = async (layerId) => {
   const found = (await callTool("list_layers", {})).layers.find((l) => l.layer_id === layerId);
@@ -74,7 +61,6 @@ if (await layerCount() !== 5) { console.error("❌ 判据前提失败：夹具�
 const atomsStart = await atomCount();
 if (!(atomsStart > 0)) { console.error("❌ 判据前提失败：读不到原子计数"); process.exit(3); }
 
-// ---------- CDP ----------
 let targets;
 try {
   targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
@@ -110,8 +96,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
   eventWaiters.push({ method, resolve: res });
   setTimeout(() => rej(new Error("event timeout " + method)), timeout);
 });
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）
- *  而读数走 `res.result.result.value` ✗ 不是 `res.result.value` ✓。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -149,10 +133,6 @@ await send("Runtime.enable");
 await send("Page.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 await send("Log.enable");
-// **★ 但擦 `localStorage` 不够 ✗ ⇒ 必须显式钉住 `render=server` ★**（本轮 CI 接线自查发现 ✓）：
-//   `run-criteria.sh` 给 browser-* 一族的 viewer URL **统一加 `&render=client`** ✓
-//   ⇒ 擦干净存储也照样被 URL 按回本地内核 ✗ ⇒ 本判据所有工具调用改走 `api-local.js` ✓
-//   ⇒ 本判据**自己**在导航 URL 上写死 `render=server` ✓（与传入的参数无关 ✓ 两种跑法同一条结论 ✓）。
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(700);
@@ -171,7 +151,6 @@ if (!(await bootedWait())) {
   console.error("❌ 判据前提失败：开机后「图层」下拉没装着 5 个图层（1 初始 + 4 场景）⇒ 页面脚本或 `list_layers` 没就绪");
   process.exit(3);
 }
-//   **∴ 等前提、不等结论** ✓：轮询到「勾选 = true」**且当前 URL 确实带着 `render=server`** 才认 ✓。
 let serverRenderOn = null;
 for (let i = 0; i < 80; i += 1) {
   serverRenderOn = await evaluate(`(() => {
@@ -187,7 +166,6 @@ if (serverRenderOn !== true) {
   process.exit(3);
 }
 
-/** 往卡片的输入框里写值 ✓ 并按真实事件走（`change` 触发 `renderFillRegionRows` ✓）。 */
 const field = (id, value) => evaluate(`(() => {
   const el = document.getElementById(${JSON.stringify(id)});
   if (!el) return "NO-EL";
@@ -219,8 +197,6 @@ const cardRead = () => evaluate(`(() => {
       .map((id) => (q(id) ? (q(id).style.display === "none" ? 0 : 1) : -1)),
   });
 })()`).then((s) => JSON.parse(s));
-/** **画布像素**（页面自己画出来的那个数 ✓）：按 `state().viewport` 与 `zoom` 把文档坐标映到画布 ✓。
- *  画布后备像素宽 /（视口宽 × 缩放）这个因子**实测出来** ✗ 不猜（可能是 DPR ✓ 也可能不是 ✓）。 */
 const canvasPixel = (docX, docY) => evaluate(`(() => {
   const nodes = Array.from(document.querySelectorAll("img, canvas")).filter((n) => {
     const b = n.getBoundingClientRect(); return b.width >= 64 && b.height >= 64;
@@ -244,7 +220,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   return JSON.stringify({ rgba: [d[0], d[1], d[2], d[3]], px, py, factor, zoom });
 })()`).then((s) => JSON.parse(s));
 
-// ---------- ① 卡片与下拉 ----------
 {
   const read = await cardRead();
   const httpLayers = await layerCount();
@@ -261,7 +236,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   await pickField("fillRegionShape", "rect");
   await field("fillRegionW", 0);
   await clickCard("fillRegionRun");
-  // **不发任何请求**（这正是本条断的内容），多点几次不会写原子。
   let info = "";
   for (let i = 0; i < 120; i += 1) {
     info = (await cardRead()).info || "";
@@ -330,7 +304,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   await capture("zh-04-fill-opacity");
 }
 
-// ---------- ⑤ path 形状 ----------
 {
   const objectsBefore = await objectsOf("layer_work");
   await pickField("fillRegionShape", "path");
@@ -352,7 +325,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   await pickField("fillRegionShape", "rect");
 }
 
-// ---------- ⑥ 羽化那一笔：页面像素 == 服务端读数 ----------
 {
   await field("fillRegionX", 170); await field("fillRegionY", 20);
   await field("fillRegionW", 60); await field("fillRegionH", 40);
@@ -380,7 +352,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   await capture("zh-06-feather-canvas");
 }
 
-// ---------- ⑦ 取画面这块（region 纹理）----------
 {
   const objectsBefore = await objectsOf("layer_work");
   await pickField("fillRegionMode", "region");
@@ -407,7 +378,6 @@ const canvasPixel = (docX, docY) => evaluate(`(() => {
   await capture("zh-07-region-texture");
 }
 
-// ---------- ⑧ 隐藏层的说法 + 页面错误 + 英文模式 ----------
 {
   const objectsBefore = await objectsOf("layer_hidden");
   await pickField("fillRegionLayer", "layer_hidden");

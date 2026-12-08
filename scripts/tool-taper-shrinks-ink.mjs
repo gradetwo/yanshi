@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-//  用网格采样量面积（不数单列像素：dab 是 aspect=5.46 的椭圆，单列量不准）。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

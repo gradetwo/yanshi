@@ -1,4 +1,3 @@
-// **用真正的介质工具**（`data-tool="medium_dab"` ✓）画一笔 —— 我此前一直用默认画笔 ✗。
 (async () => {
   const board = document.getElementById("board");
   const medium = document.getElementById("medium");

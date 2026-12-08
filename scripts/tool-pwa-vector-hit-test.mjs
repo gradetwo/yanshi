@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -74,7 +71,6 @@ function firstDiff(a, b, path = "") {
   }
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
-// **服务端 HTTP 信封 ✗ 不是工具契约** ✓（`created`／`opened`／`timings` 逐次不同 ✓）⇒ 比对前两边都剥掉 ✓。
 const SERVER_ENVELOPE = ["created", "opened", "timings"];
 const strip = (body) => {
   const out = { ...(body || {}) };
@@ -135,7 +131,6 @@ async function localCall(tool, args, doc) {
       context: { detail: String((e && e.message) || e).slice(0, 300) } } };
   }
 }
-/** **把服务端的完整原子按 seq 顺序喂进本地文档 ✓**（判据装配，见文件头；**只能播一次** ✓）。 */
 async function seedLocal(serverDoc, token, localDoc) {
   const res = await nativeFetch(`${BASE}/api/atoms?doc=${encodeURIComponent(serverDoc)}&since=0&token=${token}`);
   const body = await res.json().catch(() => null);
@@ -152,9 +147,6 @@ async function seedLocal(serverDoc, token, localDoc) {
 const RED = [1, 0, 0, 1];
 const stroke = (objectId, data) => ["draw_stroke", { layer_id: "V1", object_id: objectId, data }];
 
-/** **一个 case 开一份服务端文档 ＋ 一份本地文档** ✓（别共用文档：前一段的墨会污染后一段 ✓）。
- *  `prepare(ctx)` 在**所有服务端前序之后、播进本地之前**跑 ✓（要用服务端回执的 case 需要它 ✓）。
- */
 async function makeCase(key, ops, prepare) {
   const serverDoc = `vhs-${key}-${UNIQ}`;
   const localDoc = `vhl-${key}-${UNIQ}`;
@@ -179,7 +171,6 @@ async function makeCase(key, ops, prepare) {
   return ctx;
 }
 
-// ══ §A 基本几何：笔在／笔外／容差／排序 ═════════════════════════════════════════
 {
   const ctx = await makeCase("a", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
@@ -218,7 +209,6 @@ async function makeCase(key, ops, prepare) {
   compareBody("§A6 小数坐标", s6, l6);
 }
 
-// ══ §A2 压力剖面／smooth 有效脊线／单点笔 ═════════════════════════════════════════
 {
   const ctx = await makeCase("a2", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
@@ -256,7 +246,6 @@ async function makeCase(key, ops, prepare) {
     `§A2 单点笔距离应 13、半径应 5 ✗ ${show(p4)}`);
 }
 
-// ══ §A3 只查 Stroke：图形／组不数、隐藏照查、坏几何照数 ═══════════════════════════
 {
   const ctx = await makeCase("a3", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
@@ -281,7 +270,6 @@ async function makeCase(key, ops, prepare) {
     `§A3 没有 points 的 S2 不该出命中 ✗ ${show(ss.body)}`);
 }
 
-// ══ §B 入口与处理器错误逐字 ══════════════════════════════════════════════════════
 {
   const ctx = await makeCase("b", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
@@ -344,7 +332,6 @@ async function makeCase(key, ops, prepare) {
   compareError("§C2 建层被撤", s, l, "reference_not_found", 404);
 }
 
-// ══ §D 字段集合 ＋ 恒等式 ═════════════════════════════════════════════════════════
 {
   const ctx = await makeCase("d", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],

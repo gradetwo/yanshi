@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// **空笔刷库启动即报错（B3）**：`resolve_assets_dir` 找不到资产目录时，
-//   MCP 服务端启动即失败（退出码非 0 + 报错列出找过的路径），不再静默以 0 支笔刷跑起来；
-//   `list_brushes` 在 0 支时回执顶层给 `brushes_available: false`。
-//
-// **判据**：
-//   ① 裸二进制启动失败：把 `yanshi-mcp` 拷进空临时目录（旁无 `assets/`，
-//      且 `brushes_available === true`（只断 > 0，不断死笔刷数，笔刷数会变）；
-//      `list_brushes` 的 `brushes_available === false` 且 `count === 0`。
-//
-//
-// 用法：node scripts/tool-empty-brush-library.mjs
-//   （`run-criteria-local.sh` 会先重建 `target/release/yanshi-mcp` 并 export
-//   `YANSHI_MCP_BIN`；本判据自己 spawn 二进制，不用它起的 HTTP 服务。）
 import { spawn } from "node:child_process";
 import { copyFileSync, chmodSync, mkdtempSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +22,6 @@ const check = (ok, msg) => {
   console.log(`  ${ok ? "✓" : "✗"} ${msg}`);
 };
 
-// **spawn 的环境必须清掉 `YANSHI_ASSETS_DIR`**：外面若有人设了它指向真资产目录，
 const cleanEnv = () => {
   const env = { ...process.env };
   delete env.YANSHI_ASSETS_DIR;
@@ -48,13 +34,10 @@ process.on("exit", () => {
     try {
       child.kill("SIGKILL");
     } catch {
-      /* 已经没了 */
     }
   }
 });
 
-// 起一个 MCP 子进程，返回 { child, stderr, waitForExit, call }。
-//   `call` 发 tools/call 并等回包；`waitForExit(ms)` 等进程自己退出，超时返回 null。
 const startMcp = (bin, args, cwd) => {
   const child = spawn(bin, args, { cwd, env: cleanEnv(), stdio: ["pipe", "pipe", "pipe"] });
   children.push(child);
@@ -74,7 +57,6 @@ const startMcp = (bin, args, cwd) => {
         const message = JSON.parse(line);
         if (message.id !== undefined && message.id !== null) seen.set(message.id, message);
       } catch {
-        /* 忽略非 JSON */
       }
     }
   });
@@ -123,13 +105,11 @@ const startMcp = (bin, args, cwd) => {
       try {
         child.kill("SIGKILL");
       } catch {
-        /* 已经没了 */
       }
     },
   };
 };
 
-// tools/call 回包的 result 文本是 JSON 字符串，解出来；拿不到就返回 null。
 const resultJson = (reply) => {
   const text = reply?.result?.content?.[0]?.text;
   if (typeof text !== "string") return null;
@@ -140,7 +120,6 @@ const resultJson = (reply) => {
   }
 };
 
-// ① 裸二进制：拷进空临时目录再跑，启动必须失败。
 const bareDir = trackTemp(mkdtempSync(join(tmpdir(), "yanshi-b3-bare-")));
 const bareBin = join(bareDir, "yanshi-mcp");
 copyFileSync(BIN, bareBin);
@@ -162,7 +141,6 @@ if (bareExit === null) {
   );
 }
 
-// ② 有 assets：仓库根下跑，启动正常 + list_brushes 计数 > 0。
 const live = startMcp(BIN, ["--doc", "b3probe", "--width", "64", "--height", "64"], REPO_ROOT);
 if (!(await live.initialize())) {
   check(false, `② 有 assets 的服务端没响应 initialize（stderr：${live.stderr().slice(0, 200).replace(/\n/g, " ")}）`);
@@ -181,7 +159,6 @@ if (!(await live.initialize())) {
 }
 live.kill();
 
-// ③ 只有 textures/ 的资产目录：启动正常，但 0 支笔刷。
 const thinDir = trackTemp(mkdtempSync(join(tmpdir(), "yanshi-b3-thin-")));
 const thinBin = join(thinDir, "yanshi-mcp");
 copyFileSync(BIN, thinBin);

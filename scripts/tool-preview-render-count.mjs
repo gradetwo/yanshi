@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-//
-//   ⇒ 第 274 轮给它们加了只读出口 ✓（`get_document` 响应里的 `preview_renders` /
-//     `full_canvas_renders` ✓）⇒ **本判据读它们** ✓。
-//
-//   ① **空文档**（没有一个对象 ✓）的**第一次** `get_document` ⇒ `preview_renders` **必须为 0** ✓
-//   ② **有内容的文档**（画一笔之后 ✓）⇒ `preview_renders` **必须 ≥ 1** ✓
-//
-//
-// 用法：node scripts/tool-preview-render-count.mjs <base-url>
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
@@ -44,7 +35,6 @@ const token = created.token;
 const getDocument = () =>
   post("/api/tools/get_document?doc=" + encodeURIComponent(doc) + "&token=" + token, {});
 
-// —— ① 空文档：第一次取状态 ——
 const first = await getDocument();
 if (!first.ok) {
   console.error("✗ 前置不成立：get_document 失败 ⇒ " + JSON.stringify(first).slice(0, 160));
@@ -67,7 +57,6 @@ check(
   "preview_renders=" + first.preview_renders,
 );
 
-// —— ② 有内容的文档：画一笔之后必须真的渲染过 ——
 const stroke = await post(
   "/api/tools/brush_stroke?doc=" + encodeURIComponent(doc) + "&token=" + token,
   {

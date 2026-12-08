@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//   **① 首次** ⇒ **`preview_state === "pending"` ✓｜`first_preview_ms === 0` ✓｜墙钟 **< 50 ms** ✓**；
-//
-//
-// 用法：node scripts/tool-preview-defer.mjs <base-url> [宽限等待毫秒=500]
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];

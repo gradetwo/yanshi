@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-//
-// **需求文档的验收目标**：「让 AI 通过 MCP 画出维梅尔级古典油画，以《戴珍珠耳环的少女》眼睛/珍珠为验证目标」。
-//
-// **v1 的教训**（`tool-vermeer-study.mjs`）：**工具链 12/12 步全通 ✓，但画得不像** ✗ ——
-//
-//   4. **层序**：暗底 → 眼白 → 虹膜（暗到亮渐变）→ 瞳孔 → 高光 → 珍珠（暗到亮）→ 二次反光 →
-//      罩染 → 浮雕 → 锚点 → 出图 ✓。
-//
-//
-// 用法：node scripts/tool-vermeer-study2.mjs <base-url> [--side 768] [--out /tmp/v2.png]
 const argv = process.argv.slice(2);
 const base = (argv[0] || "").replace(/\/+$/, "");
 if (!base) {
@@ -32,16 +22,11 @@ const note = (text) => {
 };
 
 const round2 = (value) => Math.round(value * 100) / 100;
-/** 椭圆弧：从 `from` 到 `to`（弧度），`steps` 段 => `steps + 1` 个控制点 ✓。 */
 const arc = (cx, cy, rx, ry, from, to, steps) =>
   Array.from({ length: steps + 1 }, (_, index) => {
     const t = from + ((to - from) * index) / steps;
     return [round2(cx + Math.cos(t) * rx), round2(cy + Math.sin(t) * ry)];
   });
-/**
- * **实心圆**：用**同心环**填满（从外到内、每环首尾相连 ⇒ 环与环之间来回 ✓）——
- * 这样一笔笔画就能填出实心面 ✓（v1 只画一小笔 ⇒ 那是个点 ✗）。
- */
 const ell = (cx, cy, rx, ry, rings, perRing) => {
   const points = [];
   for (let ring = 0; ring < rings; ring += 1) {
@@ -107,7 +92,6 @@ const main = async () => {
     });
     steps.push(["深暖底（暗背景）", ground && ground.ok === true, ground]);
 
-    // ── 1. 眼白（巩膜）────────────────────────────────────────────────────
     await call(doc, token, "create_layer", { layer_id: "skin", name: "skin" });
     const sclera = await call(doc, token, "draw_stroke", {
       layer_id: "skin",
@@ -138,7 +122,6 @@ const main = async () => {
     steps.push(["虹膜（实心圆 ＋ 光谱渐变）", irisPaint && irisPaint.ok === true, irisPaint]);
     if (!irisPaint || irisPaint.ok !== true) note("虹膜那笔失败（`color_to`/`color_mixing` 走不通）");
 
-    // ── 3. 瞳孔（更小的实心圆，近黑）──────────────────────────────────────
     const pupil = await call(doc, token, "medium_stroke", {
       layer_id: "skin",
       object_id: "pupil",
@@ -233,7 +216,6 @@ const main = async () => {
     steps.push(["珍珠主高光（带锚点）", pearlSpec && pearlSpec.ok === true, pearlSpec]);
     if (!pearlSpec || !pearlSpec.anchors) note("`brush_stroke{anchor_mode:\"data\"}` 没有回结构化锚点");
 
-    // ── 7. 罩染（暗部统一）＋ 浮雕（厚涂）──────────────────────────────────
     const glaze = await call(doc, token, "brush_stroke", {
       layer_id: "skin",
       object_id: "glaze_shadow",

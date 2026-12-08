@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-// **auto-bake Undo 拦截与跨机导入组**（bake 二期 item 2，设计 §9 决定 12 与 origin 规则）。
-//
-// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
-//      且附 bake_folded、bake_atom_seq（等于自动 Bake 的 seq），不是错误；
-//      附带字段（正常 revert）；
-//   ③ Undo 拦截（手动 Bake）：同一守卫对期 1 手动 Bake 同样生效（守卫与 kind 无关）；
-//   ④ 跨机导入：自动 Bake 的 origin 与 trigger 随 atoms.jsonl 走，导入后状态里
-//      最新 Bake 来源仍为自动；缺自动 Bake Blob 时默认拒绝、replay_and_heal 恢复。
-//   ⑤ recover_baked_blobs 的过滤参数真的被读：拼错层名报 reference_not_found
-//      （不是 ok+recovered:0），target_seq 非整数报 invalid_argument。
-//
-// 前提失败 exit(3)（判据前提不成立 ≠ 产品失败）；产品失败 exit(1)。
-// 用法：node scripts/tool-autobake-undo-import.mjs
-//   （须先有新鲜的 target/release/yanshi-serve；见 run-criteria-local.sh）
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";
@@ -37,8 +23,6 @@ async function startServer(envOn) {
   const env = { ...process.env };
   if (envOn) env.YANSHI_AUTO_BAKE_ENABLED = "1";
   else delete env.YANSHI_AUTO_BAKE_ENABLED;
-  // **随机端口可能撞上别的进程**（判据被超时/杀掉时本判据自己 spawn 的 serve
-  // ① 我们 spawn 的进程还活着；② 它是刚建的空工作区（文档列表为空）。
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const port = 18700 + Math.floor(Math.random() * 120);
     const ROOT = trackTemp(mkdtempSync(join(tmpdir(), "ab-undo-")));
@@ -83,7 +67,6 @@ try {
   const srv = await startServer(true);
   const { call } = await openDoc(srv.base, "ab_undo");
 
-  // ---- ① 自动 Bake + revert 被剪枝原子 ----
   const cu = await call("create_layer", { layer_id: "U" });
   if (cu.ok !== true) failPre("建层 U 失败", cu);
   await batchStrokes(call, "U", 2048);
@@ -102,7 +85,6 @@ try {
   check(rev1.bake_folded === true, "① 回执附 bake_folded", JSON.stringify(rev1).slice(0, 200));
   check(rev1.bake_atom_seq === bakeSeqU, "① 回执 Bake seq 等于自动 Bake 的 seq", `bake_atom_seq=${rev1.bake_atom_seq}／${bakeSeqU}`);
 
-  // ---- ② bake 后新原子 revert 无附带字段 ----
   const fresh = await singleStroke(call, "U");
   if (fresh.ok !== true) failPre("新落笔失败", fresh);
   const listed2 = await call("list_atoms", { limit: 5000, include_non_stroke: true });
@@ -112,7 +94,6 @@ try {
   check(rev2.ok === true, "② revert 未剪枝原子成功", JSON.stringify(rev2).slice(0, 160));
   check(rev2.bake_folded === undefined, "② 未剪枝原子 revert 无 bake 附带字段", JSON.stringify(rev2).slice(0, 160));
 
-  // ---- ③ 手动 Bake 同守卫 ----
   const cm = await call("create_layer", { layer_id: "M" });
   if (cm.ok !== true) failPre("建层 M 失败", cm);
   await batchStrokes(call, "M", 10);
@@ -128,7 +109,6 @@ try {
   check(rev3.ok === true && rev3.bake_folded === true, "③ 手动 Bake 剪枝原子 revert 同样附 bake 说明", JSON.stringify(rev3).slice(0, 200));
   check(rev3.bake_atom_seq === mb.bake_atom_seq, "③ 手动 Bake 的 seq 对得上", `bake_atom_seq=${rev3.bake_atom_seq}／${mb.bake_atom_seq}`);
 
-  // ---- ④ 跨机导入：origin 与 trigger 随行 ----
   const ci = await call("create_layer", { layer_id: "I" });
   if (ci.ok !== true) failPre("建层 I 失败", ci);
   await batchStrokes(call, "I", 2048);
@@ -138,8 +118,6 @@ try {
   const expPath = join(expDir, "ab.yanshi");
   const exp = await call("export_project", { path: expPath, blob_bundle_mode: "frontier" });
   if (exp.ok !== true) failPre("导出失败", exp);
-  // 注：照 bake 判据 ⑪ 的形——第二服务器上先开一个会话文档拿 token，import_project
-  // 用该会话调用、目标 doc_id 不得预建；导入后再开目标文档拿它的 token 查状态。
   const srv2 = await startServer(false);
   const sess2 = await openDoc(srv2.base, "imp_session");
   const impResp = await sess2.call("import_project", { path: expPath, doc_id: "ab_imp" });
@@ -150,14 +128,12 @@ try {
   check(rowI && rowI.last_bake && rowI.last_bake.origin === "auto", "④ 导入后最新 Bake 来源仍为自动", JSON.stringify(rowI ? rowI.last_bake : null).slice(0, 200));
   check(rowI && rowI.last_bake && rowI.last_bake.trigger === "layer_waterline", "④ 导入后最新 Bake 触发仍为水位", JSON.stringify(rowI ? rowI.last_bake : null).slice(0, 200));
 
-  // ---- ④ 缺自动 Bake Blob：默认拒绝、replay_and_heal 恢复 ----
   const expDir2 = trackTemp(mkdtempSync(join(tmpdir(), "ab-exp2-")));
   const expPath2 = join(expDir2, "ab2.yanshi");
   const exp2 = await call("export_project", { path: expPath2, blob_bundle_mode: "all_history" });
   if (exp2.ok !== true) failPre("第二次导出失败", exp2);
   const bakeHash = stI.layers[0]?.last_bake?.blob_hash;
   if (typeof bakeHash !== "string") failPre("层 I 自动 bake 状态缺 last_bake.blob_hash", stI);
-  // 注：blob_hash 带 "sha256:" 前缀，须先剥掉再按 hex 分段（照 bake 判据 blobTarPath）。
   const bakeHex = bakeHash.replace(/^sha256:/, "");
   const blobRel = `blobs/sha256/${bakeHex.slice(0, 2)}/${bakeHex.slice(2, 4)}/${bakeHex}`;
   const unpackDir = trackTemp(mkdtempSync(join(tmpdir(), "ab-unpack-")));
@@ -166,8 +142,6 @@ try {
   if (!entries.some((e) => e === blobRel || e.endsWith(blobRel))) failPre("导出包里找不到自动 Bake blob 条目", { blobRel, n: entries.length });
   rmSync(join(unpackDir, blobRel), { force: true });
   const strippedPath = join(expDir2, "ab2-stripped.yanshi");
-  // 注：必须按原包条目名重打包；用 "-C impDir ." 会给全部条目加 ./ 前缀，
-  // 导入器按裸名找 atoms.jsonl 就会误报“不是工程包”（bake 判据 ⑪ 同款坑）。
   spawnSync("tar", ["-cf", strippedPath, "-C", unpackDir, ...entries.filter((e) => e !== blobRel)], { stdio: "ignore", timeout: 90_000 });
   const srv3 = await startServer(false);
   const sess3 = await openDoc(srv3.base, "imp_session2");
@@ -176,7 +150,6 @@ try {
   const impHeal = await sess3.call("import_project", { path: strippedPath, doc_id: "ab_imp2", missing_blob_policy: "replay_and_heal" });
   check(impHeal.ok === true, "④ replay_and_heal 恢复成功", JSON.stringify(impHeal).slice(0, 240));
 
-  // ---- ⑤ recover_baked_blobs 过滤参数确实被读 ----
   const recBadLayer = await sess3.call("recover_baked_blobs", { layer_id: "NO_SUCH_LAYER" });
   check(recBadLayer.ok === false && recBadLayer.error_code === "reference_not_found", "⑤ recover 拼错层名报 reference_not_found（不是 ok+recovered:0）", JSON.stringify(recBadLayer).slice(0, 200));
   const recBadSeq = await sess3.call("recover_baked_blobs", { target_seq: "abc" });
@@ -193,4 +166,3 @@ try {
   process.exit(3);
 }
 
-// **变异点**（改坏实现必须红）：

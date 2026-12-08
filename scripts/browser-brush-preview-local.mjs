@@ -1,15 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//
-//
-// **判据（都能红）**：
-//   ① 画笔库里**有行**（≥1）✓ —— 第 47 轮的探针报 0 行 ✗，是因为没先点画笔工具/等列表载入 ✓；
 const url = process.argv[2];
 const port = process.env.CDP_PORT || "9345";
 if (!url) { console.error("用法: CDP_PORT=.. node scripts/browser-brush-preview-local.mjs <viewer-url>"); process.exit(2); }
@@ -35,7 +30,6 @@ while (Date.now() < readyUntil) {
   if (await evaluate('document.getElementById("board").width >= 320 && window.yanshi.state().serverBlits > 0')) break;
   await sleep(200);
 }
-// **再点画笔工具**（否则笔刷下拉不会载入 ✓ —— 这正是上次 0 行的原因 ✗）。
 await evaluate('document.querySelector("button[data-tool=brush]")?.click()');
 const until = Date.now() + 20000;
 while (Date.now() < until) {

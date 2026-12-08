@@ -4,14 +4,6 @@ const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//
-//   （**`crates/yanshi-http/assets/viewer-app.js:51`**：
-//       `if (serverRenderPreferred()) { …; return; }`**✗
-//
-// **∴ 本工具做什么 ✗**：**通过 CDP 对**每个新文档**注入一小段脚本**✗
-//       ＋ **∴ 而** `browser-render-switch` **自己设的 "1" 不被覆盖** ✓
-//
-// 用法：CDP_PORT=9490 node scripts/cdp-seed-client-render.mjs
 const port = process.env.CDP_PORT || "9490";
 const KEY = "yanshi.serverRender";
 const source = `try { if (localStorage.getItem(${JSON.stringify(KEY)}) === null) localStorage.setItem(${JSON.stringify(KEY)}, "0"); } catch (e) {}`;
@@ -48,7 +40,6 @@ for (const t of targets) {
     const r = await send("Page.addScriptToEvaluateOnNewDocument", { source });
     if (!r || !r.error) seeded += 1;
     try {
-      //   （`source` 是同步的 localStorage 种子，不是 async 表达式），
       await send("Runtime.evaluate", {
         expression: source, returnByValue: true, awaitPromise: true,
       });

@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-//
-// **本判据要证的五件事**：
-//   ① 工具存在，且**只列笔触**（不把 create_layer 之类也倒出来 ✓）；
-//   ④ **分页**（`limit`/`offset`/`total`/`next_offset` ✓）与 `layer_id` 过滤 ✓；
-//
-//
-// 用法：node scripts/tool-stroke-log.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-stroke-log.mjs <base-url>");
@@ -84,7 +76,6 @@ const main = async () => {
     if (!e.brush) bad.push("① 每条记录都要报出用了哪支笔刷 ✓");
   }
 
-  // ② 坐标信息
   const one = entries.find((e) => e.object_id === "s1");
   if (!one) {
     bad.push("② 找不回来 object_id=s1 的那一笔 ✗");
@@ -112,7 +103,6 @@ const main = async () => {
     }
   }
 
-  // ③ 压感可审计
   if (!one || !one.pressure) {
     bad.push("③ 每条记录都要带 pressure（min/max/first/last ✓）");
   } else {
@@ -128,7 +118,6 @@ const main = async () => {
     bad.push("③ 每条记录都要带原子时间戳 ✓");
   }
 
-  // ④ 分页与过滤
   const page = await call(doc, token, "get_stroke_log", { limit: 1 });
   console.log(
     `  ④ limit=1 ⇒ 返回 ${page.returned}｜total=${page.total}｜next_offset=${page.next_offset}`,
@@ -146,7 +135,6 @@ const main = async () => {
     bad.push("④ layer_id 过滤不对 ✗");
   }
 
-  // ⑤ 跟文档走：另一份文档看不到
   const [docB, tokenB] = await newDoc("b");
   const other = await call(docB, tokenB, "get_stroke_log", {});
   console.log(`  ⑤ 另一份文档 ⇒ ${other.returned} 条`);

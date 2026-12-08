@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-//
 const base = process.argv[2];
 const docId = process.argv[3] || "ref1";
 if (!base) { console.error("用法: node scripts/tool-reference-overlay.mjs <base-url> [docId]"); process.exit(2); }

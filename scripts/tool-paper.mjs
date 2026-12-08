@@ -1,21 +1,4 @@
 #!/usr/bin/env node
-// **★ 纸张底纹：用**现有工具**就能组合出来（P1 #14）★**（第 254 轮 ✓）
-//
-// **需求文档 P1 #14**：画布初始化铺 `#faf7f0` 暖米色 ＋ 微颗粒（去掉纯白底色的"画图板味"）。
-//
-// **先查"仓库有没有"（本仓纪律）结论：全都有** —— **不需要新工具**：
-//   * **暖米色底**：`new_document` 早就有 `background {r,g,b,a}`（0..255）参数
-//     （`tools.rs:2707` 的 spec ＋ `11927` 的解析）=> 传 `{r:250,g:247,b:240,a:255}` 即可；
-//   * **微颗粒**：`assets/textures/` 里本来就有纸纹 —— `Paper001.png`…`Paper006.png`
-//     （另有 Cardboard 系列）=> 用 `texture_background`（tile/stretch/cover）铺一层即可。
-//
-//   ① 带 `background:#faf7f0` 的新文档，渲染出来必须就是那个暖米色（容差 ±6）；
-//   ② 阴性对照：缺省（白底）文档必须**不是**那个颜色（证明 ① 有区分力，不是"怎么都对"）；
-//   ③ `texture_background` 铺 `Paper001.png` 之后，画面必须有**纹理起伏**（像素标准差 > 0）
-//      且**仍然偏暖**（不是被铺成任意图）；
-//   ④ 同参数两次调用**逐字节一致**（确定性 —— 硬约束）。
-//
-// 用法：node scripts/tool-paper.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-paper.mjs <base-url>");
@@ -30,11 +13,6 @@ const call = async (doc, token, tool, args) =>
     })
   ).json();
 
-/** 建文档：**`POST /api/documents` 现在会转发 `background`**（第 254 轮修）。
- *   ＋ 之前的坑（两个都记下来）：① 端点**没读** `background` => 存的仍是纯白；
- *     ② 我先用端点建、再用 `new_document` 工具同 id 设底色 => 工具按"已存在＝打开"处理，也不生效。
- *   ＋ 所以这里就**一次调用**把底色交给端点，简单且没有顺序陷阱。
- */
 const newDoc = async (doc, background) => {
   const response = await fetch(`${base}/api/documents`, {
     method: "POST",
@@ -91,7 +69,6 @@ const main = async () => {
   const WARM = { r: 250, g: 247, b: 240, a: 255 };
   const near = (a, b, tol = 6) => Math.abs(a - b) <= tol;
 
-  // ① 暖米色底
   const warmDoc = `pp_warm_${Date.now().toString(36)}`;
   const warmToken = await newDoc(warmDoc, WARM);
   if (!warmToken) {
@@ -110,7 +87,6 @@ const main = async () => {
     bad.push(`① 底色不是 #faf7f0（实测 rgb(${warm.mean.map((v) => v.toFixed(0)).join(",")})）`);
   }
 
-  // ② 阴性对照：缺省白底
   const whiteDoc = `pp_white_${Date.now().toString(36)}`;
   const whiteToken = await newDoc(whiteDoc, null);
   const white = whiteToken ? await sample(whiteDoc, whiteToken) : null;
@@ -123,7 +99,6 @@ const main = async () => {
     }
   }
 
-  // ③ 纸纹
   const texture = await call(warmDoc, warmToken, "texture_background", {
     texture: "Paper001.png",
     mode: "tile",
@@ -141,12 +116,6 @@ const main = async () => {
       if (!(grained.sd > 1.0)) {
         bad.push(`③ 铺了纸纹却没有起伏（标准差 ${grained.sd.toFixed(2)}，要求 >1）`);
       }
-      //   仓库自带的 `assets/textures/Paper*.png` 是**不透明的纸照片**
-      //   => `texture_background` 铺上去是**盖住**底色（实测均值 245,244,242，纹理自己的灰白），
-      //     不是"把底色染上颗粒"。
-      //   => 所以这里只断言两件**事实**：纹理真的铺上了（画面变了＋有起伏）、且是**亮的**
-      //     （不是被铺成黑/任意图）。想做"暖米色 ＋ 微颗粒"需要**透明/可乘**的颗粒纹理
-      //     （或给 `texture_background` 加不透明度/混合模式）—— 那是一条**已记录**的后续项。
       if (grained.mean[0] < 180 || grained.mean[1] < 180 || grained.mean[2] < 180) {
         bad.push(
           `③ 铺完纸纹之后画面明显变暗（rgb(${grained.mean.map((v) => v.toFixed(0)).join(",")})）⇒ 不像纸`,
@@ -158,7 +127,6 @@ const main = async () => {
     }
   }
 
-  // ④ 确定性
   const againDoc = `pp_again_${Date.now().toString(36)}`;
   const againToken = await newDoc(againDoc, WARM);
   await call(againDoc, againToken, "texture_background", { texture: "Paper001.png", mode: "tile" });

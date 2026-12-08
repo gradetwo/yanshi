@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// **数据层的形状由 Rust 单测 `curvature_dwell_is_off_by_default_and_denser_at_corners` 钉住**
-// （缺省/直线不加点、直角拐弯加点、端点不漂、确定性）；本判据守**端到端**：
-//   ① **缺省**（不传 `dwell`）与 `dwell: 0` 必须**逐字节相同**（opt-in 的承诺）；
-//   ② 传 `dwell: 1.0` 画一个 **L 形急拐角** => 画面必须**变**，且**拐角邻域的墨必须更多**
-//      （驻留的可见后果）；
-//   ③ 确定性：同参数两次**逐字节一致**。
-//
-// **变异（能红的根据）**：把 `dwell` 接成默认开启（或让它在直线也插点、把拐角稀释）=> ① 或 ② 红。
-//
-// 用法：node scripts/tool-dwell.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-dwell.mjs <base-url>");
@@ -26,7 +13,6 @@ const call = async (doc, token, tool, args) =>
     })
   ).json();
 
-// L 形：从左上走到拐角，再往下 —— 拐角在 (96, 96)
 const CORNER = [96, 96];
 const POINTS = [
   [96, 24, 1.0],
@@ -90,7 +76,6 @@ const main = async () => {
       console.error("❌ 判不了：像素尺寸不符 ⇒ 退出码 3");
       process.exit(3);
     }
-    // 拐角邻域（以拐角为心、半径 28）的"墨量" = Σ(1 - 亮度/255)
     let cornerInk = 0;
     let totalInk = 0;
     for (let y = 0; y < H; y += 1) {
@@ -123,13 +108,11 @@ const main = async () => {
     `  全幅墨量：  缺省 ${plain.totalInk.toFixed(0)}｜dwell:0 ${zero.totalInk.toFixed(0)}｜dwell:1 ${dwelled.totalInk.toFixed(0)}`,
   );
 
-  // ① opt-in 的承诺：缺省 ≡ dwell:0（逐字节）
   if (plain.fingerprint !== zero.fingerprint) {
     bad.push(
       `① 不传 \`dwell\` 与传 \`dwell: 0\` 画面不同（${plain.fingerprint} vs ${zero.fingerprint}）⇒ opt-in 的承诺被破坏`,
     );
   }
-  // ② 驻留必须**改变画面**且**让拐角墨更多**
   if (dwelled.fingerprint === plain.fingerprint) {
     bad.push("② 传了 `dwell: 1.0` 画面却逐字节相同 ⇒ 曲率驻留没生效");
   }
@@ -138,7 +121,6 @@ const main = async () => {
       `② 驻留之后拐角邻域的墨**完全没变**（${plain.cornerInk.toFixed(0)} ⇒ ${dwelled.cornerInk.toFixed(0)}）⇒ 与「转弯处多插点」的语义不符`,
     );
   }
-  // ③ 确定性
   if (again.fingerprint !== dwelled.fingerprint) {
     bad.push(`③ 同参数两次画面不同（${dwelled.fingerprint} vs ${again.fingerprint}）⇒ 不满足确定性`);
   }

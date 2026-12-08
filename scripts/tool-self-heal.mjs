@@ -1,5 +1,3 @@
-// **自愈判据**（测试报告 §一.3）：报告说"重新连接会污染历史，且 MCP 没有 reset/clear/delete_layer，
-// `delete_layer` 其实是存在的 ✓。这条判据就用**现有工具**走一遍"清理 + 重新开始"：
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -14,7 +12,6 @@ const token = (await (await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ doc_id: doc, width: 320, height: 240 }) })).json()).token;
 
-// ① 造"污染"：画几笔 + 加两层
 const strokes = [];
 for (let i = 0; i < 3; i++) {
   strokes.push(await call(doc, token, "brush_stroke", { layer_id: "layer_default",
@@ -30,7 +27,6 @@ console.log(`  污染后：图层 ${(before.layers || []).length} 个、对象 $
   `（create_layer: ${add1.ok}/${add2.ok}）`);
 
 const failures = [];
-// ② 只用现有工具自愈：删掉所有对象，再删掉除一个以外的所有图层
 for (const o of (objsBefore.objects || [])) {
   const id = o.object_id || o.id;
   if (!id) continue;
@@ -48,7 +44,6 @@ console.log(`  清理后：图层 ${(layersAfter.layers || []).length} 个、对
 if ((objsAfter.objects || []).length !== 0) failures.push(`清理后仍有 ${(objsAfter.objects || []).length} 个对象`);
 if ((layersAfter.layers || []).length > 1) failures.push(`清理后仍有 ${(layersAfter.layers || []).length} 个图层（保留 1 个即可）`);
 
-// ③ 清理后必须能接着画（这是"自愈"的真正含义）
 const left = (layersAfter.layers || [])[0] || {};
 const again = await call(doc, token, "brush_stroke", { layer_id: left.layer_id || "layer_default",
   brush: "100%_Opaque", points: [[40, 120, 0.9], [120, 160, 0.9]], size: 14,

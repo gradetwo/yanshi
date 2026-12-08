@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//   ⑦ 把带 `render` 的本地分支改回「无条件 501 ＋ 理由写『本地渲染不出来』」⇒ ⑨ 那条理由正则红 ✓
 process.on("uncaughtException", (error) => {
   console.error(String(error&&error.stack||error).slice(0,1200));
   process.exit(3);
@@ -28,7 +24,6 @@ const localApi = await import(pathToFileURL(process.cwd() + "/scripts/lib/pwa-no
   .then((m) => m.bootPwaLocalApi({ origin: BASE, localOnly: true }));
 const nativeFetch = globalThis.fetch;
 
-// **① 服务端文档 ✗**：先建文档拿 token（**写工具也要 token ⇒ 与其它 `tool-*` 判据同一姿势 ✓**）。
 const createdBody = await nativeFetch(`${BASE}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ doc_id: SERVER_DOC, width: 400, height: 300 }),
@@ -71,12 +66,6 @@ const sortKeys = (v) => {
   return v;
 };
 const deep = (a, b) => same(a, b);
-/** **数值按相对误差比 ✗**（**∴ 为什么不比字节／不严格相等 ✓**）：
- *   · **`serde_json` 解析浮点**用累乘 ⇒ 对长尾小数可能差 **1 ULP**（实测：源文件写 `0.010249999999999999`，
- *     服务端 `to_value` 后是**相邻的另一个 double** ⇒ 打印成 `0.01025` ✓），而 JS 的 `JSON.parse` 是正确舍入 ✓；
- *   · 展开里的插值两边**运算顺序不同** ⇒ 末位可能再差一两位。
- *   **∴ 所以**：整数仍严格相等（差 1 就是 bug ✓），小数按 `1e-12` 相对误差 ✓ ——
- *   **这断的是「同一口径」✗ 不是「同一浮点实现」✓**（像素与参数语义上等价的判据 ✓）。 */
 function same(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") {
@@ -95,9 +84,6 @@ function same(a, b) {
   }
   return false;
 }
-/** **成功响应比对 ✗**：`shared`＝两边都该有**且要相等**的字段｜`serverOnly`／`localOnly`＝**允许**只在一边有的字段。
- *   **∴ 为什么要断「键集 ⊆ 允许集」✗**：只比 shared 的话 ⇒ **服务端哪天新增一个字段 ⇒ 本地静默少给 ✓**
- *   ⇒ 而那正是「看起来对」✗。多断这一条 ⇒ **新字段会让判据红 ✗ 逼两边对齐 ✓**。 */
 function compare(label, srv, loc, shared, opts = {}) {
   const serverOnly = opts.serverOnly || [];
   const localOnly = opts.localOnly || [];
@@ -114,7 +100,6 @@ function compare(label, srv, loc, shared, opts = {}) {
     check(lKeys.includes(k), `${label}：本地响应里没有字段「${k}」✗（虚报少给）`);
     check(deep(srv.body[k], loc.body[k]), `${label}：字段「${k}」两边不一致 ✗\n     服务端 ${JSON.stringify(srv.body[k]).slice(0, 260)}\n     本地     ${JSON.stringify(loc.body[k]).slice(0, 260)}`);
   }
-  //   **∴ 现在只有一项 ✗**：`created` ——服务端的 HTTP 层给**每个**工具响应无条件覆写 `created`／`opened`
   for (const k of divergent) {
     check(sKeys.includes(k) && lKeys.includes(k),
       `${label}：约定「两边都有但含义不同」的字段「${k}」有一边没给 ✗（服务端 ${sKeys.includes(k)}｜本地 ${lKeys.includes(k)}）`);
@@ -128,7 +113,6 @@ function compare(label, srv, loc, shared, opts = {}) {
       `${label}：本地有、服务端没有（或含义不同）且不在允许清单里的字段「${k}」✗ ⇒ 双份口径：要就删，要么承认并说明`);
   }
 }
-/** **错误响应比对 ✗**：**状态码 ＋ `error_code` ＋ `context.detail` 逐字 ✓**（**文案就是契约 ✓**）。 */
 function compareError(label, srv, loc, code) {
   if (!srv.body || !loc.body) { check(false, `${label}：有一边读不出 JSON ✗`); return; }
   check(srv.status === loc.status, `${label}：错误状态码不同 ✗ 服务端 ${srv.status}｜本地 ${loc.status}`);
@@ -151,8 +135,6 @@ check(libLoc.body && libLoc.body.count > 0, "本地 list_presets 返回 0 套 �
 const presetsSrv = (libSrv.body && libSrv.body.presets) || [];
 const presetIds = presetsSrv.map((p) => p.preset_id);
 const withKnobs = presetsSrv.filter((p) => (p.knobs || []).length > 0);
-/** **数组与单项分两个名字 ✓**：此前同一个 `withKnobs` 既当数组（`[0]`）又当对象（`.knobs`）
- *   ⇒ 后者恒 `undefined` ⇒ 要么静默跳过、要么 `TypeError`（第一版就死在 `bwId` 未定义上 ✓）。 */
 const knobPreset = withKnobs[0] || null;
 const first = presetsSrv[0] || {};
 
@@ -283,7 +265,6 @@ for (const [who, body] of [["服务端", apply1Srv.body], ["本地", apply1Loc.b
     && body.op_count === body.created_object_ids.length + body.updated_object_ids.length + body.revived_object_ids.length,
     `${who}：apply 回执的计数与三段 id 数不自洽 ✗（op_count=${body.op_count}｜建 ${body.created_object_ids.length}／更 ${body.updated_object_ids.length}／活 ${body.revived_object_ids.length}）`);
 }
-// **★ 服务端缺陷留证 ✗**：HTTP 层对**每个**工具响应覆写 `created`／`opened` ⇒
 check(Array.isArray(apply1Srv.body.created_object_ids) && apply1Srv.body.created_object_ids.length > 0
   && apply1Srv.body.created === false,
   "服务端 apply 的 created 覆写行为变了（不再是布尔）⇒ 这条留证断言要跟权威一起改，不是改本地 ✗");
@@ -352,8 +333,6 @@ await callLocal("create_layer", { layer_id: REVIVE_LAYER, name: "复活测试层
     `本地这一轮应当「全部复活」✗（revived=${loc.body.revived_object_ids.length}／op_count=${loc.body.op_count}）⇒ 级联墓碑口径没对上 ✓`);
 }
 
-// **⑨ `preview` 带 render ⇒ 本地这条只剩**两种诚实出口**✓**（**第 六百七十五 节改口径**）。
-//   ⇒ **∴ 所以它只能断「出口的形态」**✗ **不能断像素**✓：**逐字节比对在 `tool-pwa-preset-render-parity.mjs`**
 {
   const srv = await callServer("preview_preset", { preset_id: presetIds[0], layer_id: LAYER, render: { max_edge: 256 } });
   const loc = await callLocal("preview_preset", { preset_id: presetIds[0], layer_id: LAYER, render: { max_edge: 256 } });

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// **`sample_color` 必须真的能读到"画上去的那个颜色"**（第 857 轮）：这个工具是**只读观察口** ✓
-//
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";

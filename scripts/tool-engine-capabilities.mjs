@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-// **为什么这样设计** ✗：如果判据里也写死 11／14／12／4／3，那它只能证明"工具没坏"✗，
-// 不能证明"工具**没漂移**"✗ —— **∴ 真正的风险是**有人加了一种修图，工具还报 4**✗✓
-// ⇒ **∴ 本判据直接读源码，从 `[&str; N]` / `[&'static str; N]` 里取 N，再与工具的输出比** ✓✓
-//
-// 用法：node scripts/tool-engine-capabilities.mjs <server-base> <doc-id> <token>
 import { readFileSync, readdirSync } from "node:fs";
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
@@ -48,16 +42,12 @@ for (const [key, file, pattern] of wants) {
     `${key}: 工具报 ${reported}、列表长 ${listed}、源码常量 ${n}${reported === n && listed === n ? "" : "（不一致）"}`,
   );
 }
-// 笔刷动力学：工具报的数必须与它自己列出的名字数一致（63 由 hokusai 决定，不在本仓 ✗）
 check(
   body.counts?.brush_settings === (body.brush_settings ?? []).length,
   `brush_settings: 工具报 ${body.counts?.brush_settings}、列出 ${(body.brush_settings ?? []).length}（应一致）`,
 );
-// ★ 介质那条路的参数：**读 `medium_stroke` 的 schema，与工具返回的 medium_params.names 逐项比** ✓
 {
   const src = (function () {
-  // **★ 拼全部 `tools*.rs`** ✓（第 1275 轮）：Phase 2 把工具声明/实现对半拆到多个模块
-  //   ⇒ 只读 `tools.rs` 会「找不到 medium_stroke」/「找到 0 个带 region 的工具」⇒ **假红** ✗
   const dir = new URL("../crates/yanshi-server/src/", import.meta.url);
   const text = readdirSync(dir)
     .filter((n) => /^tools.*\.rs$/.test(n))

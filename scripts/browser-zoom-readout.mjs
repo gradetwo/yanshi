@@ -1,18 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-//
-//   ＋ **∴ 根因 ✗**：**回填那两行在 `renderViewport()` 里 ✗ 而那条函数在
-//
-//   ＋ **∴ 两种模式都测 ✗**：**服务端渲染 ✓ 与**内核（`render=client` ✓）**各开一个标签页** ✓
-//
-//   `clampViewport()`／`renderViewport()` 里删掉** ⇒ **∴ 读数停在 100% ⇒ **本判据红** ✓
-//
 const viewerUrl = process.argv[2];
 if (!viewerUrl) {
   console.error("用法: node scripts/browser-zoom-readout.mjs <viewer-url>");
@@ -135,7 +127,6 @@ const main = async () => {
     );
     await new Promise((r) => setTimeout(r, 600));
     const plus = await check("按 + 后");
-    //
     if (plus && plus.displayScale) {
       const before = plus.displayScale;
       await evaluate(

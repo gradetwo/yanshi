@@ -1,17 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端工具的 Web 入口；本地是如实 not_implemented_locally）
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-//
-//
-//   ① **混合模式下拉存在**（**每个图层行都有 ✓ 且当前值 = 服务端的 `blend_mode`** ✓）
-//
-//
-// 用法：node scripts/browser-p0-entries.mjs <viewer-url> [base-url] [token]
 const viewerUrl = process.argv[2];
 const baseArg = process.argv[3];
 const tokenArg = process.argv[4];
@@ -21,9 +14,6 @@ if (!viewerUrl) {
 }
 const cdpPort = process.env.CDP_PORT || "9333";
 const parsed = new URL(viewerUrl);
-// **★ 自己再钉一次 `render=server` ✗ ★**（第 1601 轮 CI 红 ✓ 与 dodge-burn 先例同族 ✓）：
-// 本判据测的是**服务端工具的 Web 入口**（set_brush_dynamics ／ gradient_blend ／
-// ⇒ 编排若注入 `&render=client` 就换成"测本地内核不提供笔刷缓存" ✗ 不是本判据问的事 ✓
 parsed.searchParams.set("render", "server");
 const base = baseArg || parsed.origin;
 const token = tokenArg || parsed.searchParams.get("token") || "";
@@ -113,12 +103,6 @@ const main = async () => {
     ws.close();
     process.exit(3);
   }
-  //     ＋ **∴ 真相（**CI 日志 ✓）✗**：**页面拿到的是**本地/PWA 页面**✗ 工具调用被
-  //       `api-local.js` 接管 ⇒ 回 `endpoint_not_local` ＋ wasm-bindgen 那句
-  //       ⇒ **∴ 探针通过 ✗ 而 `set_layer_blend`／`set_brush_dynamics` 是**只有服务端才有**的**
-  //         ⇒ **∴ 它们回 `endpoint_not_local` ⇒ **判据还是把环境问题当产品问题** ✓ ★★
-  //     （**`set_layer_blend` 指向一个**不存在的图层** ✓）✗
-  //     **∴ 本地 shim ⇒ 抛 `endpoint_not_local`**✗ **真服务端 ⇒ 回"图层不存在"一类的正常错误** ✓
   const probe = await evaluate(
     `(async () => { try { const r = await window.callTool("set_layer_blend", { layer_id: "__yanshi_probe_no_such_layer__", mode: "multiply" }, { refresh: false }); return JSON.stringify({ kind: "reply", error: (r && r.error_code) || "", detail: (r && r.context && r.context.detail) || "" }); } catch (e) { return JSON.stringify({ kind: "throw", message: String((e && e.message) || e) }); } })()`,
   );
@@ -149,11 +133,8 @@ const main = async () => {
   console.log(`  ① 图层行 ${p.rows} 个｜混合下拉 ${p.selects} 个（${p.options} 个选项）｜压感按钮 ${p.dyn}/3`);
   if (p.rows < 1) bad.push("① 图层面板里没有图层行（判据建不起来）");
   if (p.selects < 1) bad.push("① 图层行里没有混合模式下拉（新入口没接上）");
-  // `BlendMode::ALL` 后来长到 13（第 1131 轮），逐条比对的权威判据是
-  // `browser-blend-modes.mjs`（界面清单 vs `list_engine_capabilities.blend_modes` 同源）✓
   if (p.options < 7) bad.push(`① 混合下拉至少应有最早的 7 个模式，实测 ${p.options}`);
   if (p.dyn !== 3) bad.push(`① 压感预设按钮应有 3 个（柔/线性/硬），实测 ${p.dyn}`);
-  //     （**∴ 行里的 `name.title` 就是 `layer_id` ✓ 见 `renderLayerPanel` ✓）★★
   const rowLayerId = await evaluate(
     `(() => { const row = document.querySelector(".layer-row"); if (!row) return ""; const span = row.querySelector(".layer-name"); return (span && span.title) || row.dataset.layerId || ""; })()`,
   );
@@ -175,8 +156,6 @@ const main = async () => {
   );
   console.log(`  ② 把下拉改成 multiply：${changed}`);
   await new Promise((r) => setTimeout(r, 1200));
-  //       ⇒ **∴ 而**CI 的真实证据是**别的**：**工具调用回 `endpoint_not_local`** ✓✓
-  //     ＋ **∴ 只要日志里出现 `endpoint_not_local` ⇒ **这就是本地/PWA 页面** ⇒ **退 3** ✓
   const logAfterBlend = await readLog();
   if (/endpoint_not_local/.test(logAfterBlend)) {
     console.error(
@@ -200,7 +179,6 @@ const main = async () => {
   if (String(valueNow).toLowerCase() !== "multiply") {
     bad.push(`② 刷新后下拉显示 ${valueNow}，与服务端的 multiply 不一致（下拉没有被服务端状态驱动）`);
   }
-
 
   await evaluate(`(() => { const b = document.getElementById("dynSoft"); if (b) b.click(); return Boolean(b); })()`);
   await new Promise((r) => setTimeout(r, 1200));
@@ -239,7 +217,6 @@ const main = async () => {
     }
   }
 
-  //       **∴ ② `gradient_blend.brush` 是必填 ✗ 补丁用 `|| "basic"` 兜底**
   const buttons = await evaluate(
     `JSON.stringify({ history: Boolean(document.getElementById("objectHistory")), blend: Boolean(document.getElementById("gradBlend")), psd: Boolean(document.getElementById("exportPsdLayers")) })`,
   );

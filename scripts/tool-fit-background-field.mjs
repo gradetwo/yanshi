@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-// **⇒ 它解决什么** ✓：外部在做「只画背景」⇒ 他要「一个工具直接把掩膜外像素拟合成平滑背景场并铺上」
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-fit-background-field.mjs <base>");
@@ -23,22 +19,18 @@ const post = async (tool, args) => {
   return r.json();
 };
 await post("create_layer", { layer_id: "L", name: "L" });
-// 二次渐变的底（12 条横带）
 for (let k = 0; k < 12; k += 1) {
   const y = 10 + k * 23;
   const g = Math.round(255 * ((y / 300 - 0.5) ** 2 * 4));
   await post("fill_region", { layer_id: "L", shape: { type: "rect", x: 10, y, w: 380, h: 23 },
     color: [g, g, g], opacity: 1.0 });
 }
-// 掩膜区涂白（要被填掉）
 await post("fill_region", { layer_id: "L", shape: { type: "rect", x: 120, y: 80, w: 160, h: 140 },
   color: [255, 255, 255], opacity: 1.0 });
 const outsideBefore = (await post("sample_colors", { points: [[40, 150]] })).samples?.[0]?.rgba;
 
 const r = await post("fit_background_field", {
   layer_id: "L", mask: { type: "rect", x: 120, y: 80, w: 160, h: 140 }, degree: 2, sample_stride: 2 });
-// **⇒ 工具在**合法输入**下报错 = **产品失败**（红），不是"不可判"** ✗
-//   **⇒ 为什么**：我第一版在这里 `exit(3)` ⇒ 而变异（不填像素 ⇒ 工具报"掩膜内没有一个像素"）
 if (r?.ok !== true) {
   console.error(`  ✗ fit_background_field 在合法输入上失败 ⇒ ${String((r?.context || {}).detail || "").slice(0, 120)}`);
   process.exit(1);
@@ -48,7 +40,6 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// ① 掩膜内的白色被替换
 const pts = [];
 for (let y = 85; y <= 215; y += 10) pts.push([200, y]);
 const inside = (await post("sample_colors", { points: pts })).samples?.map((s) => s.rgba?.[0]) ?? [];
@@ -58,7 +49,6 @@ if (inside.length > 0 && !inside.some((v) => v === 255)) {
   bad(`① 掩膜内不应残留 255 ⇒ 实测 ${JSON.stringify(inside)}`);
 }
 
-// ② 平滑（相邻差小）：阶梯底拟合出来必须是连续的
 if (inside.length > 2) {
   let maxStep = 0;
   for (let i = 1; i < inside.length; i += 1) maxStep = Math.max(maxStep, Math.abs(inside[i] - inside[i - 1]));
@@ -68,7 +58,6 @@ if (inside.length > 2) {
   bad("② 采样点不足，无法判断平滑性");
 }
 
-// ③ 残差被报出来
 const rms = r.residual_rms;
 if (Array.isArray(rms) && rms.length === 3 && rms.every((v) => typeof v === "number")) {
   ok(`③ 残差已报出：[${rms.map((v) => v.toFixed(1)).join(", ")}]（degree 2 对阶梯底 ≈ 40 是合理的）`);
@@ -76,7 +65,6 @@ if (Array.isArray(rms) && rms.length === 3 && rms.every((v) => typeof v === "num
   bad(`③ 必须返回三通道 residual_rms ⇒ 实测 ${JSON.stringify(rms)}`);
 }
 
-// ④ 反证：掩膜外不许被改
 const outsideAfter = (await post("sample_colors", { points: [[40, 150]] })).samples?.[0]?.rgba;
 if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   ok(`④ 掩膜外像素未被改动（前 ${outsideBefore[0]}、后 ${outsideAfter[0]}）`);
@@ -84,7 +72,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   bad(`④ 掩膜外不应被改 ⇒ 前 ${JSON.stringify(outsideBefore)}、后 ${JSON.stringify(outsideAfter)}`);
 }
 
-// ⑤ **degree 真的在起作用**：1 的残差必须 **>** 3 的残差（同一份数据）
 {
   const doc2 = `bgf2_${stamp}`;
   const made2 = await (await fetch(`${base}/api/documents`, {
@@ -222,7 +209,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-//     ③ **恒等式**：`rms(stride=1)` **≤** `rms(stride=8)`（样本多不可能拟合更差）
 {
   const docS = `bgf_par_${stamp}`;
   const madeS = await (await fetch(`${base}/api/documents`, {
@@ -335,7 +321,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
       return rr.json();
     };
     await pO("create_layer", { layer_id: "L", name: "L" });
-    // 陡边：上半 0、下半 255
     await pO("fill_region", { layer_id: "L", shape: { type: "rect", x: 0, y: 10, w: 400, h: 150 },
       color: [0, 0, 0], opacity: 1.0 });
     await pO("fill_region", { layer_id: "L", shape: { type: "rect", x: 0, y: 160, w: 400, h: 130 },
@@ -429,9 +414,7 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
   }
 }
 
-//   **⇒ ⇒ 所以**这条判据**程序化**地查：取详情路由 `GET /api/tools/fit_background_field` 的 `description`（完整契约），跑一次工具，
 {
-  // **两级帮助**：完整描述走详情路由（精简清单里的一句话摘要放不下全部业务字段名，读清单会误报漏字段）。
   const spec = await (await fetch(`${base}/api/tools/fit_background_field`)).json();
   const desc = String(spec?.description ?? "");
   const docD = `bgf_audit_${stamp}`;
@@ -457,10 +440,6 @@ if (outsideBefore && outsideAfter && outsideBefore[0] === outsideAfter[0]) {
     }
     const rr = await pD("fit_background_field", {
       layer_id: "L", mask: { type: "rect", x: 150, y: 100, w: 100, h: 80 }, degree: 2 });
-    // 标准变更字段不算业务字段
-    //   ⇒ MCP/HTTP 在**会预建文档**的工具回执里插它们（`created:!existed` / `opened:existed`）
-    //     ⇒ 它们回答"这次调用是不是新建/打开了一份文档"，不是这个工具的业务输出 ✓
-    //       ⇒ 不是每个工具的 description 各写一遍（203 个工具 × 2 个字段 ✗）
     const standard = new Set(["ok", "timings", "atom_id", "changeset_id", "head",
       "dirty_bbox", "object_id", "layer_id", "objects", "created", "opened"]);
     const keys = Object.keys(rr || {}).filter((k) => !standard.has(k));

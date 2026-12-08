@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//      （`put_blob` 先造 blob，再 `import_image`；导入臂与 ① 的 drawn 臂互为对照）。
-//
 import { writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import zlib from "node:zlib";
@@ -68,7 +64,6 @@ const system = atoms.filter((atom) => atom.origin === "system");
 if (system.length === 0) {
   fail(`建图层那类记账原子没有 origin=system ⇒ 来源分类不成立`);
 }
-//     `put_blob` 造 blob，再 `import_image`。
 const exportDir = process.env.YANSHI_EXPORT_DIR;
 if (!exportDir) {
   console.log("  ⊘ 不可判：没设 YANSHI_EXPORT_DIR（导入臂要靠它反推 root）");
@@ -141,7 +136,6 @@ if (imported.ok !== true) fail(`④ import_image ⇒ ${JSON.stringify(imported).
 try {
   rmSync(pngPath);
 } catch {
-  /* 清理失败不影响判据 */
 }
 const listedAfter = await call("list_atoms", { limit: 50, offset: 0, include_non_stroke: true });
 if (listedAfter.ok !== true) fail(`④ list_atoms ⇒ ${JSON.stringify(listedAfter).slice(0, 160)}`);

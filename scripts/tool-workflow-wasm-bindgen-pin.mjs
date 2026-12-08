@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//           ⇒ **∴ cargo 拒绝**：`invalid value '0.2' … unexpected end of input`
-//
-//
-//
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";

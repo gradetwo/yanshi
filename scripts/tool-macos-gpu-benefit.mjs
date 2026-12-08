@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-//
-// **∴ 为什么要单独一条 ✗**：**`tool-render-cost-accounts.mjs` 读 `/proc/<pid>/stat`**✗
-//     ⇒ **∴ 于是**：**那条工具在 macOS 上**根本量不了 CPU 账** ✓ ★**** ✓✓
-//
-//
-//   **∴ ①** `--gpu off` ⇒ `render_backend` **必须**恰好是 `cpu`** ✓
-//   ＋ **∴ ④** `render_backend = gpu` ⇒ `max_channel_delta` **必须**恰为 `0`** ✓
-//
-//   node scripts/tool-macos-gpu-benefit.mjs --binary target/release/yanshi-serve --rounds 3
-//   node scripts/tool-macos-gpu-benefit.mjs --binary <bin> --scenarios fill,strokes --sizes 1080p,4k
-//     `blend`（混合模式 multiply/screen/overlay ✓）｜`dense`（500 笔高密度 ✓）
-//
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { execSync, spawn } from "node:child_process";
@@ -19,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trackTemp } from "./lib/temp-dirs.mjs";
 
-// ─────────────────────────── 参数 ───────────────────────────
 const argv = process.argv.slice(2);
 const opt = (name, fallback) => {
   const i = argv.indexOf(name);
@@ -47,7 +34,6 @@ const SIZES = {
 const isMac = process.platform === "darwin";
 const allowNonMac = process.env.YANSHI_ALLOW_NON_MACOS === "1";
 
-// ─────────────────────── 判据自身的前提 ───────────────────────
 if (!existsSync(binary)) {
   console.error(`  ✗ 判据自身的输入缺失（不是产品问题）：找不到二进制 ${binary}`);
   console.error("     ⇒ 先构建：cargo build --release -p yanshi-http --bin yanshi-serve --features gpu");
@@ -60,7 +46,6 @@ if (!isMac && !allowNonMac && !has("--self-test")) {
   process.exit(3);
 }
 
-/** **∴ 解析 `ps -o time=` ✗**：`[[dd-]hh:]mm:ss[.ss]` ⇒ **毫秒** ✓ */
 export function parsePsTime(text) {
   const t = String(text).trim();
   if (!t) return null;
@@ -83,26 +68,12 @@ export function parsePsTime(text) {
   return ((days * 24 + h) * 3600 + m * 60 + s) * 1000;
 }
 
-/** **∴ 时钟节拍 ✗**（**Linux 上 `/proc` 用它换算；**通常 100 ⇒ 1 拍 ＝ 10 ms ✓） */
 const CLK_TCK = (() => {
   try {
     return Number(execSync("getconf CLK_TCK", { encoding: "utf8" }).trim()) || 100;
   } catch { return 100; }
 })();
 
-/** **★ 读一个进程的 CPU 时间与常驻内存 ✗ ★**
- *
- * **∴ 为什么在两平台上用不同来源 ✗**（**第 490 轮实测 ✓）**：
- *   **∴ Linux 的 `ps -o time=` **只有**整秒**精度**✗
- *     ⇒ **∴ 实测**两行都恰好是 `1000.0 ms`**✗ ⇒ **∴ 于是**：**CPU 账**完全不可判** ✓
- *       ＋ **∴ 所以**：**Linux 走 `/proc/<pid>/stat`**✗
- *         ⇒ **∴ 它**给的是**时钟节拍**（**1 拍 ＝ 10 ms ✓）★**** ✓✓
- *   **∴ macOS 没有 `/proc` ✗** ⇒ **∴ 只能**用 `ps -o time=`** ✓
- *     ＋ **∴ 而**它在那边的分辨率**是**厘秒** ⇒ **∴ 可用** ✓ ★**** ✓✓
- *
- * **∴ 返回值里的 `resMs` ✗**：**本平台的**CPU 时间分辨率**✗
- *   ⇒ **∴ 报出它**✗ ⇒ **∴ 读者**才知道这个数**能信到哪一位** ✓（**∴ 不许**假装精确 ✓）★**** ✓✓
- */
 function readProc(pid) {
   if (process.platform === "linux") {
     return new Promise((resolve) => {
@@ -139,10 +110,6 @@ const median = (xs) => {
   return a.length % 2 ? a[mid] : (a[mid - 1] + a[mid]) / 2;
 };
 
-/**
- * **★ 对 `/health` 的断言 ✗ ★**（**抽成纯函数 ⇒ 可自检 ✓）
- * @returns {string[]} 失败原因（**空 ⇒ 全过 ✓）
- */
 export function checkHealth({ mode, health, isMac: mac }) {
   const bad = [];
   const rb = health.render_backend;
@@ -201,7 +168,6 @@ if (has("--self-test")) {
   process.exit(0);
 }
 
-// ─────────────────────── 起服务 ＋ 建场景 ───────────────────────
 async function startServer(mode, tag, w, h, portOffset) {
   const root = trackTemp(mkdtempSync(join(tmpdir(), `macosgpu-${tag}-`)));
   const port = basePort + portOffset;
@@ -399,7 +365,6 @@ async function buildScenario(srv, scenarioName, w, h) {
   return { q, call, ctx, scenario: sc };
 }
 
-//
 async function measureRound(srv, scenario, { round, warm, w, h }) {
   await scenario.scenario.churn(scenario.ctx, round);
   const { q } = scenario;
@@ -444,7 +409,6 @@ const useCustomSize = process.argv.includes("--width") || process.argv.includes(
 const pct = (a, b) => (a > 0 ? ((b - a) / a) * 100 : NaN);
 const fmt = (x, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : "—");
 
-/** **★ 跑一个（尺寸，场景）组合 ✗ ★**：起 2 个服务 → 建场景 → 量轮数 → 返回行数据 */
 async function runCombo(sizeKey, scenarioName, portBase) {
   const { w, h, label: sizeLabel } = SIZES[sizeKey];
   const scLabel = SCENARIOS[scenarioName].label;
@@ -508,7 +472,6 @@ async function runCombo(sizeKey, scenarioName, portBase) {
   return { sizeKey, sizeLabel, w, h, scenarioName, scLabel, rows, bad };
 }
 
-/** **★ 一个组合的 markdown 表格 ✗ ★** */
 function comboReport(combo) {
   const { sizeLabel, w, h, scLabel, rows, scenarioName, sizeKey } = combo;
   const [cpu, gpu] = rows;
@@ -571,7 +534,6 @@ try {
     }
   }
 
-  // ── 报告 ──
   const lines = [];
   lines.push("## macOS GPU 收益实测（两本账 × 多场景）");
   lines.push("");

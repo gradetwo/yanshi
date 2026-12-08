@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ③ `ok === true`
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-batch-stroke-atoms.mjs <base>");
@@ -26,7 +22,6 @@ let TOK = "";
   if (!TOK) { console.error("  ⊘ 不可判：建不出文档"); process.exit(3); }
 }
 const head = async () => {
-  //   顶层 keys 含 `head_atom`／`head_seq`／`rendered_seq`／`atoms`）
   const r = await post("get_document", {});
   const v = r.head_seq ?? r.context?.head_seq ?? r.head;
   return typeof v === "number" ? v : null;
@@ -62,7 +57,6 @@ if (h0 !== null && h1 !== null) {
   else bad(`① ${N} 笔必须产生 ${N} 个原子 ⇒ 实测 +${delta}（${h0} → ${h1}）`);
 }
 
-// ② 每笔独立：逐点采色，要求 8 个采样的 G 通道**互不相同**
 const probes = Array.from({ length: N }, (_, k) => [40 + k * 40, 230]);
 const sc = await post("sample_colors", { points: probes });
 const samples = sc?.samples ?? sc?.context?.samples ?? [];

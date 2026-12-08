@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// （外部 §164 请求；第三轮复审的「确定性破口」同族）
-//
-//   而他们同时实测 `render_region(raw=true)` 两次的 CAS 哈希**完全相同**
-//
-//
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 

@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// **auto-bake 触发组**（bake 二期 item 2：阈值 2048／软线 1433，标定锁定 2026-10-30）。
-//
-// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
-//   ① 缺省关：无环境变量时画到阈值也不 bake，状态里全局开关为关；
-//   ② 全局开时 T−1 不触发（2047 笔无 baked 节）、T 触发（第 2048 笔带 baked 节，
-//      回执 head 已是 bake 后 head，状态里未 bake 数归零、来源为自动、触发为水位）；
-//   ③ 批量内不评估、整批后一次、一次最多一层（两层同超阈值的一批只 bake 一层，
-//      持平取层 id 最小；造数批次里不出现 baked 节）；
-//   ④ 层开关关时全局开也不 bake；层开关开时全局关也 bake（层显式值优先）。
-//
-// 前提失败 exit(3)（判据前提不成立 ≠ 产品失败）；产品失败 exit(1)。
-// 用法：node scripts/tool-autobake-trigger.mjs
-//   （须先有新鲜的 target/release/yanshi-serve；见 run-criteria-local.sh）
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";
@@ -56,7 +43,6 @@ async function openDoc(base, doc) {
 }
 
 const strokeArg = (layer_id) => ({ name: "draw_stroke", args: { layer_id, data: { points: [[10, 10], [11, 10]], size: 2, color: [20, 20, 20, 255] } } });
-// 批量画 n 笔（每批 ≤500 子调用），返回每批回执数组。
 async function batchStrokes(call, layer_id, n) {
   const resps = [];
   for (let done = 0; done < n; done += 500) {
@@ -71,7 +57,6 @@ async function batchStrokes(call, layer_id, n) {
 const hasBaked = (resp) => resp.auto_bake && resp.auto_bake.status === "baked";
 
 try {
-  // ---- 全局开：T−1 / T ----
   const on = await startServer(true);
   const call = await openDoc(on.base, "ab_trigger");
   const l1 = await call("create_layer", { layer_id: "L" });
@@ -83,7 +68,6 @@ try {
   check(t.ok === true, "② T：触发调用本身成功（bake 失败也不反噬，成功更不反噬）", JSON.stringify(t).slice(0, 120));
   check(t.auto_bake && t.auto_bake.status === "baked", "② T：第 2048 笔带 baked 节", JSON.stringify(t.auto_bake || null).slice(0, 200));
   check(t.auto_bake && t.auto_bake.trigger === "layer_waterline", "② T：触发为水位", t.auto_bake ? t.auto_bake.trigger : "无节");
-  // **回执读数是烘焙后的值**：base_section_read 的契约是「调用方不必再查一遍状态」
   check(t.auto_bake && t.auto_bake.document_unbaked === 0, "② T：baked 节的 document_unbaked 是烘焙后的值（不必再查状态）", `document_unbaked=${t.auto_bake?.document_unbaked}`);
   check(t.head === (t.auto_bake ? t.auto_bake.bake_atom_seq : null), "② T：回执 head 已是 bake 后 head", `head=${t.head}`);
   const st = await call("get_bake_status", { layer_id: "L" });
@@ -92,7 +76,6 @@ try {
   check(st.layers?.[0]?.last_bake?.trigger === "layer_waterline", "② T：最新 Bake 触发为水位", JSON.stringify(st.layers?.[0]?.last_bake ?? null).slice(0, 200));
   try { on.proc.kill(); } catch {}
 
-  // ---- 批量内不评估、整批后一次、一次最多一层 ----
   const on2 = await startServer(true);
   const call2 = await openDoc(on2.base, "ab_batch");
   for (const lid of ["A", "B"]) {
@@ -117,7 +100,6 @@ try {
   check(rowB && rowB.unbaked === 2100, "③ 混合批后 B 未 bake（一次最多一层）", JSON.stringify(rowB || null).slice(0, 160));
   try { on2.proc.kill(); } catch {}
 
-  // ---- 层开关关时全局开也不 bake ----
   const on3 = await startServer(true);
   const call3 = await openDoc(on3.base, "ab_layeroff");
   const c3 = await call3("create_layer", { layer_id: "OFF" });
@@ -131,7 +113,6 @@ try {
   check(Array.isArray(st3.layers) && st3.layers.length > 0 && st3.layers[0].enabled === false && st3.layers[0].enabled_source === "layer", "④ 层开关关：状态里开关关、来源为层", JSON.stringify(st3.layers || null).slice(0, 200));
   try { on3.proc.kill(); } catch {}
 
-  // ---- 缺省关 + 层开关开时全局关也 bake ----
   const off2 = await startServer(false);
   const call4 = await openDoc(off2.base, "ab_defaultoff");
   const c4 = await call4("create_layer", { layer_id: "D" });
@@ -154,4 +135,3 @@ try {
   process.exit(3);
 }
 
-// **变异点**（改坏实现必须红）：

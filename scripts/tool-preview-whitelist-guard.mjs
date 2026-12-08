@@ -1,11 +1,7 @@
 #!/usr/bin/env node
-//
-//
-//  ① **白名单内 ⇒ 画面必须**不变****（建空层 ✓）：`render_region` 的 `blob_hash` 前后**相同** ✓；
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync } from "node:fs";
-//      open 'crit_toolpreviewwhitelistguardmjs'`
 const [, , BASE_ARG, PROJECT_ARG] = process.argv;
 const BASE = BASE_ARG;
 const DEFAULT_PROJECT = "exports/demo.yanshi";

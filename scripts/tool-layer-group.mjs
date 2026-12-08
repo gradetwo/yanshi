@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// 用法：node scripts/tool-layer-group.mjs <base-url>
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-layer-group.mjs <base-url>");
@@ -19,7 +15,6 @@ const call = async (doc, token, tool, args) =>
 
 const W = 256;
 const H = 256;
-/** **三条**互不重叠**的横带 ✗**（**∴ ① 的等价性靠它 ✓）★ */
 const BANDS = [
   { y: 40, color: { r: 230, g: 40, b: 40, a: 255 } },
   { y: 120, color: { r: 40, g: 200, b: 60, a: 255 } },
@@ -35,7 +30,6 @@ const main = async () => {
     if (!response.ok) return null;
     return new Uint8Array(await response.arrayBuffer());
   };
-  /** **两张图的最大通道差 ✗**（**∴ 0 ⇒ 逐像素相同 ✓）★ */
   const maxDiff = (a, b) => {
     if (!a || !b || a.length !== b.length) return null;
     let worst = 0;
@@ -83,7 +77,6 @@ const main = async () => {
     });
     return fetchRaw(value);
   };
-  /** **背景色（**白 ✓）✗**（**∴ 用来断言"带子消失了" ✓）★ */
   const isBackgroundAt = (pixels, x, y) => {
     const i = (y * W + x) * 4;
     return pixels[i] >= 250 && pixels[i + 1] >= 250 && pixels[i + 2] >= 250;
@@ -157,7 +150,6 @@ const main = async () => {
     bad.push(`② 组隐藏后它下面三层应全部消失 ✗（还有 ${bandsInked(hidden)} 条带在）`);
   }
 
-  //             （**∴ 教训 ✗**：**先读被调工具的**自述**✗ 再判它对不对** ✓）★★★
   const changesetId = hideReply && (hideReply.changeset_id || hideReply.changeset);
   if (!changesetId) {
     bad.push(`③ 拿不到隐藏那一步的 changeset_id（${JSON.stringify(hideReply).slice(0, 160)}）`);

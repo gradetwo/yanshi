@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **浏览器语言自动检测的映射判据（静态）**。
-//
-//
-// 用法：node scripts/check-i18n-lang-detect.mjs        # 无参数、不需要服务端/浏览器
 import { readFileSync } from "node:fs";
 
 const VIEWER_JS = "crates/yanshi-http/assets/viewer-app.js";
@@ -35,7 +31,6 @@ if (!sameSet(Object.keys(table), selectorCodes)) problems.push(`映射表 UI_LAN
 for (const [prefix, target] of Object.entries(table)) {
   if (target !== prefix) problems.push(`映射表里 ${JSON.stringify(prefix)} ⇒ ${JSON.stringify(target)}（主标签应落到同名语言；若某天真要别名映射，先改本判据并写明理由）`);
 }
-// **接线锚点**：函数存在 ≠ 被用 ✓ —— `uiLang` 的读取链必须真的调用它喂 `navigator.language` ✓
 if (!/detectUILanguage\([^)]*navigator\.language/.test(js)) {
   problems.push("接线缺失：viewer-app.js 里没有 detectUILanguage(... navigator.language ...) 的调用 ⇒ 检测函数是死代码，首访不会按浏览器语言选");
 }

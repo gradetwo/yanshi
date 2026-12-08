@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -27,8 +22,6 @@ const SHELL_ONLY = /yanshi-shell-([A-Za-z0-9._-]+)/g;
 const shellStampsIn = (text) => [...text.matchAll(SHELL_ONLY)].map((m) => m[1]);
 const NUMERIC = /^\d{13}$/;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────────
 console.log("① 单元（setStamp 对真实构建号形状）：");
 
 const DIRTY = "yanshi-shell-29a7b41e-dirty-dad838e8";
@@ -64,8 +57,6 @@ check(letters.includes("yanshi-online-3311211289735") && !letters.includes("abc1
 check(STAMP_TOKEN === "[A-Za-z0-9_-]+" && STAMP_PREFIXES.length === 2,
   "`pwa-stamp.mjs` 仍导出同一个形状（**改了形状 ⇒ 本判据要重新核对 ✓**）", STAMP_TOKEN);
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────────
 console.log("");
 console.log("② 结构（替换只经由 setStamp）：");
 const stripComments = (t) => t.split("\n").filter((l) => !/^\s*(\/\/|\/\/!|\*|\/\*)/.test(l)).join("\n");
@@ -92,8 +83,6 @@ check(offenders.length === 0,
   "部署链路里不许再有第二份「戳的替换」写法（**四份不同字符类 ⇒ 就是这次的根因 ✓**）",
   offenders.join(" ｜ ") || `已查 ${DEPLOY_SCRIPTS.length} 个脚本`);
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────────
 console.log("");
 console.log("③ 端到端（临时镜像跑 pwa-sync-viewer）：");
 const T = trackTemp(mkdtempSync(join(tmpdir(), "pwa-stamp-shape-")));

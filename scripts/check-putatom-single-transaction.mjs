@@ -1,12 +1,7 @@
 #!/usr/bin/env node
-//
-//     且它必须**同时**列出 `docs` 与 `atoms` 两个 store，且**必须** `await` 事务完成。
-//
-//
 import { readFileSync } from "node:fs";
 
 const src = readFileSync("crates/yanshi-http/assets/store.js", "utf8");
-// 抽出 putAtom 函数体（从 `export async function putAtom` 到下一个顶层 `export` 或文件尾）
 const start = src.indexOf("export async function putAtom");
 if (start < 0) {
   console.error("  ⊘ 不可判：web/store.js 里找不到 putAtom");
@@ -15,7 +10,6 @@ if (start < 0) {
 const rest = src.slice(start + 10);
 const nextExport = rest.indexOf("\nexport ");
 const body = nextExport > 0 ? rest.slice(0, nextExport) : rest;
-// **去掉注释再数**（否则注释里的示例会被当成代码 —— 我本轮就差点被它骗了）
 const code = body
   .split("\n")
   .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))

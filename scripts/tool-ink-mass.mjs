@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// **`ink_mass` 必须是真墨量，不是足迹数**（A2）
-//
-//   同一个数，调用方分不清。
-//
-// **判据**：
-//   ② 墨量比值落在合理区间：`ink_mass(0.05) / ink_mass(1.0) < 0.5`
-//   ③ 恒等式 `0 ≤ ink_mass ≤ ink_footprint_pixels × 255` 在各档 + 两笔随机笔下恒成立；
-//   ④ `ink_mass` 与 `ink_footprint_pixels` 不恒等（0.5 档上两者数值不同）。
-//
 process.on("uncaughtException", (error) => {
   console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)} ⇒ 退出码 3`);
   process.exit(3);
@@ -57,7 +48,6 @@ const stroke = async (opacity, size = 30) =>
     color: [0.2, 0.4, 0.9, 1.0],
   });
 
-// ①+②：四档浓度同一支笔
 const opacities = [1.0, 0.5, 0.2, 0.05];
 const masses = [];
 const footprints = [];
@@ -84,7 +74,6 @@ check(
   ).toFixed(3)} ⇒ 墨量与足迹不是同一个量）`,
 );
 
-// ③：恒等式在各档 + 两笔"随机"笔下恒成立
 const identity = (inkMass, footprint, tag) =>
   check(
     Number.isInteger(inkMass) && inkMass >= 0 && inkMass <= footprint * 255,
@@ -100,7 +89,6 @@ for (const [size, opacity] of [
   identity(r.ink_mass, r.ink_footprint_pixels, `size=${size} opacity=${opacity}`);
 }
 
-// ④：墨量与足迹不恒等（0.5 档上两者数值必须不同，否则墨量字段就是足迹的复读）
 check(
   masses[1] !== footprints[1],
   `④ ink_mass ≠ ink_footprint_pixels（0.5 档：${masses[1]} ≠ ${footprints[1]}）`,

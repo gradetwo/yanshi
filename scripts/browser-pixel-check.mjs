@@ -1,23 +1,9 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// 在真实 Chromium 里做「内核 vs 服务端」逐像素自检，按设计 6.1 的 D1 口径判定：
-// 差异像素数极少（≤16）且最大通道差 ≤1 LSB 记为通过（判定逻辑在编辑器内的 checkBitExact）。
-//
-// 前置条件：
-//   1) 已运行 yanshi 服务端（默认 127.0.0.1:8110）；
-//   2) 已启动带远程调试的 Chromium：
-//        chromium --remote-debugging-port=9333 --headless=new about:blank
-//
-// 用法：
-//   node scripts/browser-pixel-check.mjs "http://127.0.0.1:8110/?doc=myDoc&token=..."
-//
-// 说明：探测的是编辑器自身的自检结果（window.yanshiStats），因此它验证的是**真实用户路径**
-// （WASM 内核 + 服务端渲染 + 浏览器合成），不是另写一套比对逻辑。
 
 const url = process.env.YANSHI_LIVE_UI_URL || process.argv[2];
 const debugPort = process.env.CDP_PORT || "9333";
@@ -25,7 +11,6 @@ if (!url) {
   console.error("用法: node scripts/browser-pixel-check.mjs <viewer-url>");
   process.exit(2);
 }
-
 
 let list;
 
@@ -70,7 +55,6 @@ await send("Runtime.enable");
 await send("Page.enable");
 await send("Page.navigate", { url });
 
-// 等 WASM 内核就绪且拿到服务端 head。
 let stats = null;
 for (let attempt = 0; attempt < 150; attempt++) {
   stats = await evaluate("window.yanshiStats");
@@ -81,7 +65,6 @@ if (!stats?.wasm) {
   console.error("WASM 内核未就绪（检查服务端 /health 的 wasm 字段与浏览器控制台）");
   process.exit(1);
 }
-// 触发编辑器内置的位精确自检。
 await evaluate('document.querySelector(\'button[data-tool="check"]\').click()');
 let out = null;
 for (let attempt = 0; attempt < 150; attempt++) {

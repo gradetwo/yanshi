@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// **导出路径安全**判据（第三方代码审计 P0 第 1 条：`export_png`/`export_project` 原先写客户端给的任意路径）。
-//
-// 用法：node scripts/tool-export-path-safety.mjs <server-base> [exportDir]
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { existsSync } from "node:fs";

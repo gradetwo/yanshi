@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-// **用法**：node scripts/verify-live-showcase.mjs [origin]      （缺省 https://yanshi-online.wangda.today）
 import { sleep } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync } from "node:fs";
 

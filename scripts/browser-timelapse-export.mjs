@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -7,35 +6,6 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-/**
- * **★★★ 「页面能导出**可播放**的过程视频」判据 ✗ ★★★**（**第 249 轮 ✓）
- *
- * **∴ 它证明什么 ✗**（**三件 ✗ 都能红 ✓）★**：
- *   **∴ ① 入口真的在页面上 ✗**：`#timelapseExport` 存在 ⇒ 点它**真的会触发一次导出** ✓
- *     （**∴ 不靠日志文字 ✗ 靠**落盘的文件** ✓）★
- *   **∴ ② 落下的文件是**结构完整的 MP4**✗**：`ftyp` 最前 ✗ `moov` 在 `mdat` 之前 ✗
- *     `moov > trak > mdia > minf > stbl` 里的样本表**都在** ✗ 且 `stsz` 说**至少有一帧** ✓
- *     ＋ **∴ 还**自己解析 `stsz`／`stco`**✗ 按偏移把样本取出来 ✗ 断言它们**真的落在
- *       `mdat` 里** ✓ ★★
- *   **∴ ③ 它能**被解出来**✗**：**把文件喂回**同一个 Chromium 的 `<video>`**✗
- *     **∴ 等 `loadedmetadata` ✗ 断言 `videoWidth/videoHeight` 等于文档尺寸 ✗ `duration > 0`** ✓
- *     ⇒ **∴ 这才叫"可播放"✗ 而不是"文件不是空的"** ✓ ★★★
- *
- * **∴ 为什么要第 ③ 条 ✗**：**手写的 MP4（`mp4-lite.js` ✓）**最容易的错**是
- *   **长度／偏移差几个字节**✗ ⇒ **∴ 那种文件**大小正常 ✗ 甚至有 `moov`**✗
- *     但**解码器打不开** ✓ ⇒ **∴ 只有真让浏览器去解 ✗ 才算证到** ✓ ★★
- *
- * **∴ 判不了就退 3 ✗**（**与全仓约定一致 ✓）★**：
- *   ＋ **∴ 没有页面调试目标**（**Chromium 没起 ✓）；
- *   ＋ **∴ 这个浏览器没有 WebCodecs**（`typeof VideoEncoder !== "function"` ✓）
- *     —— **∴ 那是**环境不支持**✗ 不是**产品错** ✓；
- *   ＋ **∴ 判据自己的 `Runtime.evaluate` 拿不到结果**（**∴ 按 AGENTS.md ✗
- *     `returnByValue` 与 `awaitPromise` **必须成对** ✓ 否则拿到空对象 ✓）
- *       ⇒ **∴ 那种情况要报"判据自身坏了"✗ 不能栽给产品** ✓ ★★
- *
- * 用法（经 `scripts/run-criteria.sh` 时它给 `<viewer-url> <base> <token> <cdp-port>`）：
- *   node scripts/browser-timelapse-export.mjs "<viewer-url>" [base] [token] [cdpPort]
- */
 const url = process.argv[2];
 if (!url) {
   console.error("用法: node scripts/browser-timelapse-export.mjs <viewer-url> [base] [token] [cdpPort]");
@@ -56,14 +26,12 @@ const originOf = (value) => {
 };
 const base = originOf(process.argv[3]) || originOf(url);
 if (!base) cannotJudge("拿不到服务端 origin（argv 形状不对）");
-/** **∴ 默认用 runner 给的那份文档与 token**✗（**它已经建好 ✓）★ */
 const doc = process.env.TIMELAPSE_DOC || parsed.searchParams.get("doc") || "crit_timelapse";
 const token = process.argv[4] || parsed.searchParams.get("token") || "";
 const port = process.env.CDP_PORT || process.argv[5] || "9333";
 const dlDir =
   process.env.TIMELAPSE_DL_DIR ||
   trackTemp(fs.mkdtempSync(path.join(os.tmpdir(), "yanshi-timelapse-")));
-/** **∴ 每帧渲染都要过 wasm ＋ WebCodecs ✗ 给足预算 ✗ 但**必须可配**（CI 机器慢 ✓）★ */
 const WAIT_MS = Number(process.env.YANSHI_TIMELAPSE_WAIT_MS || 90000);
 
 const failures = [];
@@ -71,7 +39,6 @@ const check = (ok, label, detail) => {
   console.log(`  ${ok ? "✓" : "✗"} ${label}${detail ? `（${detail}）` : ""}`);
   if (!ok) failures.push(label);
 };
-/** **判不了 ✗**（**∴ 与"产品错"分开 ✗ 退出码 3 ✓）★ */
 const cannotJudge = (message) => {
   console.error(`❌ 判不了（不是产品问题）：${message} ⇒ 退出码 3`);
   process.exit(3);
@@ -119,8 +86,6 @@ const send = (method, params) =>
     pending.set(id, resolve);
     socket.send(JSON.stringify({ id, method, params: params || {} }));
   });
-/** **∴ AGENTS.md 的硬规矩 ✗**：**两个开关**必须成对**✗ 否则 async 表达式**静默变空对象 ✓ ★★
- */
 const evaluateRaw = (expression) =>
   send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
 const evaluate = async (expression) => {
@@ -136,11 +101,7 @@ await send("Network.enable");
 await send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: dlDir }).catch(() => undefined);
 await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dlDir, eventsEnabled: true }).catch(() => undefined);
 
-// **∴ ③ 造一点内容 ✗**：**走仓库自己的工具接口画几笔**✗ 不用判据私造原子** ✓ ★
 let docToken = token;
-/** **∴ 用哪份文档 ✗**：**自己建的那份（**或 runner 给的那份 ✓）★
- *  ＋ **∴ 必须和 token 成对 ✗**（**∴ 第一版拿 runner 的 doc ＋ 我的 token ⇒ 内核起不来 ✓）★
- */
 let docId = doc;
 const call = async (tool, args) => {
   const response = await fetch(`${base}/api/tools/${tool}?doc=${encodeURIComponent(doc)}&token=${encodeURIComponent(docToken)}`, {
@@ -202,7 +163,6 @@ let docH = 0;
 const url2 = new URL(url);
 url2.searchParams.set("doc", docId);
 url2.searchParams.set("token", docToken);
-//     ＋ **∴ 这条功能**只能用本地内核 ✗ 所以要 `render=client`** ✓ ★★
 url2.searchParams.set("render", "client");
 console.log(`  导航到：${url2.origin}${url2.pathname}?doc=${url2.searchParams.get("doc")}（我建的那份）&token=${url2.searchParams.get("token") ? "有" : "空"}`);
 await send("Page.navigate", { url: url2.toString() });
@@ -251,7 +211,6 @@ if (!hasWebCodecs) {
   stubbedEncoder = true;
   console.log("  ⚠️ 这个浏览器没有 WebCodecs ⇒ 已装**假编码器**：验「接线＋结构」，**不验**真 H.264 能不能解");
 }
-
 
 const codecSupport = await evaluate(`(async () => {
   const want = [
@@ -328,7 +287,6 @@ const file = path.join(dlDir, files[files.length - 1]);
 const bytes = fs.readFileSync(file);
 console.log(`  文件：${file}（${bytes.length} 字节）`);
 
-//
 const isMp4 = bytes.length > 12 && bytes.toString("ascii", 4, 8) === "ftyp";
 const isWebm =
   bytes.length > 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;

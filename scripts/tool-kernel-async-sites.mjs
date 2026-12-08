@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-//   `drawKernelBoxDirect`／`pickColorAt`／`composeFullDocumentCanvas`）迁移到异步 GPU 路
-//   （**需先把外层函数变 `async`**，级联到调用方）」
-//
-//
-//
-//
-//   ｜2 用法错｜3 判据自身跑不了
 
 import { existsSync, readFileSync } from "node:fs";
 
@@ -18,13 +10,11 @@ const SITES = [
   "composeFullDocumentCanvas",
 ];
 
-/** **∴ 纯函数：判断一个函数是否 async ✗**（**∴ 自检能直接喂假源码 ✓）★ */
 export function isAsyncFn(source, name) {
   const re = new RegExp(`(^|[^\\w.])async\\s+function\\s+${name}\\s*\\(`, "m");
   return re.test(source);
 }
 
-/** **∴ 纯函数：找调用点（**排除定义与注释 ✓）✗** */
 export function callSites(source, name) {
   const out = [];
   const lines = source.split("\n");
@@ -42,13 +32,6 @@ export function callSites(source, name) {
   return out;
 }
 
-/** **∴ 纯函数：函数体里是否**返回可等待物** ✗ ★**（**第 799 轮；**乙的口径 ✓）
- * **∴ 为什么不能只看 `async` ✗**：**`async` 只是**一种**返回 Promise 的写法**✗
- *   ＋ **∴ 而**乙的口径是**行为**✗ ⇒ **∴ 所以**三种写法都算** ✓ ★
- *     ⇒ **∴ ①** `async function`（**它**返回 Promise ✓）
- *       ＋ **∴ ②** 函数体里 `return new Promise(`／`Promise.resolve(`／`Promise.reject(`** ✓
- *         ＋ **∴ ③** 函数体里 `return` 一个**已知的** thenable 工厂**（**如 `kernelRegionAsync(` ✓）★
- */
 export function returnsAwaitable(source, name) {
   if (isAsyncFn(source, name)) return true;
   const body = functionBody(source, name);
@@ -56,7 +39,6 @@ export function returnsAwaitable(source, name) {
   return /\breturn\s+(new\s+Promise|Promise\.(resolve|reject|all|race)|[A-Za-z_$][\w$]*Async\s*\()/.test(body);
 }
 
-/** **∴ 纯函数：取出函数体 ✗**（**∴ 用大括号配平 ⇒ 不依赖正则的贪婪 ✓）★ */
 export function functionBody(source, name) {
   const m = new RegExp(`function\\s+${name}\\s*\\([^)]*\\)\\s*\\{`).exec(source);
   if (!m) return null;
@@ -73,15 +55,10 @@ export function functionBody(source, name) {
   return null;
 }
 
-/** **∴ 纯函数：有没有**重绘回调** ✗ ★**（**第 799 轮；**乙的第三条 ✓）
- * **∴ 为什么必须有 ✗**：**异步结果**必须**最终到达屏幕**✗
- *   ＋ **∴ 否则**"异步"就等于**"不画"** ✓ ★
- */
 export function hasRepaintCallback(source) {
   return /\b(requestRepaint|scheduleRepaint|repaintSoon|invalidateFrame|markDirty)\b/.test(source);
 }
 
-/** **∴ 纯函数：收集问题 ✗**（**∴ 自检可直喂 ✓）★ */
 export function problems(source, only = SITES) {
   const found = [];
   for (const name of only) {

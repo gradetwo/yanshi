@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// **每个 browser-* 判据必须自述口径**（05 复审 NEW-M2 的守卫）
-//
-//   注入 `render=client` ✗ ⇒ 每加一条判据就要来改运行器 ✓ 口径散落在别人家里 ✗。
-//
-//
 import { readdirSync, readFileSync } from "node:fs";
 
 const VALID = new Set(["client", "server", "static", "self"]);

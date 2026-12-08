@@ -1,12 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// 用法：node scripts/browser-undo-disabled.mjs <viewer-url> [cdpPort]
 const url = process.argv[2];
 const port = process.env.CDP_PORT || "9333";
 if (!url) { console.error("用法: node scripts/browser-undo-disabled.mjs <viewer-url> [cdpPort]"); process.exit(2); }
@@ -46,7 +44,6 @@ const failures = [];
 if (state.undoDisabled === null || state.redoDisabled === null) failures.push("页面上没有撤销/重做按钮 ⇒ 判据无效");
 if (state.undoDisabled !== true) failures.push("空栈/计数未知时「撤销」仍可点（应当 disabled）");
 if (state.redoDisabled !== true) failures.push("空栈/计数未知时「重做」仍可点（应当 disabled）");
-// ② 覆盖检查 ✓（**问对元素** ✗ —— 我上一版去读 `#last` ✓，那里装的是**工具响应 JSON** ✗、
 const counts = await evaluate(`(() => {
   const text = document.body ? document.body.innerText : "";
   const match = text.match(/可撤销\s*(\S+)\s*笔/);

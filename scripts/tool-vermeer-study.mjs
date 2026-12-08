@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-//
-// **需求文档自己写的验证目标**：「让 AI 通过 MCP 画出维梅尔级古典油画，
-// **以《戴珍珠耳环的少女》眼睛/珍珠为验证目标**」。
-//
-// **这个脚本要回答两件事**（这正是"验收"而不是"演示"的意思）：
-//   ① **能不能用现有 MCP 把它画出来** —— 走完整条链：纸张底纹(⑭) → 草稿层(⑬) →
-//      介质落笔(载墨/湿度/纹理) → 净室揉合(①) → 罩染(⑩) → 锚点(⑫) → 厚涂浮雕(⑮)；
-//   ② **画的过程中缺什么** —— 脚本会把每一步的失败/降级**逐条记下来**（"缺口清单"），
-//
-// **纪律**：
-//   * **不作弊** ✓：全程只用 MCP 工具落笔，**不从任何参考图取像素**（脚本里没有参考图 ✓）；
-//   * **判据口径**：`0` 画出来了且可复现／`1` 产品问题（画不出来/不可复现）／`3` 判不了／`2` 用法错。
-//
-// **用法**：node scripts/tool-vermeer-study.mjs <base-url> [--side 768] [--out /tmp/study.png]
 const argv = process.argv.slice(2);
 const base = (argv[0] || "").replace(/\/+$/, "");
 if (!base) {
@@ -67,9 +53,6 @@ const main = async () => {
     return [doc, created.token];
   };
 
-  // ---------------------------------------------------------------------------
-  // 一笔研究：全流程
-  // ---------------------------------------------------------------------------
   const paint = async (tag) => {
     const [doc, token] = await newDoc(tag);
     const steps = [];
@@ -81,7 +64,6 @@ const main = async () => {
     steps.push(["纸张底纹", paper && paper.ok === true, paper]);
     if (!paper || paper.ok !== true) note("`texture_background` 没成功 ⇒ 纸张底纹这一层没铺上");
 
-    // ② 草稿层（P1 ⑬）：淡蓝高抖动 —— 用一支软刷 + 低不透明度模拟"草稿"
     await call(doc, token, "create_layer", { layer_id: "sketch", name: "sketch" });
     const sketch = await call(doc, token, "brush_stroke", {
       layer_id: "sketch",
@@ -89,7 +71,6 @@ const main = async () => {
       brush: "2B_pencil.myb",
       size: 6,
       color: { r: 120, g: 150, b: 200, a: 180 },
-      // 眼睛的外轮廓（椭圆）：用控制点走一圈
       points: [
         [SIDE * 0.30, SIDE * 0.46],
         [SIDE * 0.42, SIDE * 0.36],
@@ -103,7 +84,6 @@ const main = async () => {
     steps.push(["草稿轮廓", sketch && sketch.ok === true, sketch]);
     if (!sketch || sketch.ok !== true) note("草稿层的 `brush_stroke` 失败（可能是笔刷名不存在）");
 
-    // ③ 正稿层（P1 ⑬）：正式勾线（黑、硬、细）
     await call(doc, token, "create_layer", { layer_id: "ink", name: "ink" });
     const eyeLeft = 0.3;
     const eyeRight = 0.66;
@@ -139,7 +119,6 @@ const main = async () => {
     steps.push(["正稿勾线（下眼睑弧）", inkLower && inkLower.ok === true, inkLower]);
     if (!inkLower || inkLower.ok !== true) note("下眼睑那笔失败 ⇒ 杏仁形不闭");
 
-    // ④ 油画层：眼白（巩膜）—— 介质落笔（载墨/湿度/纹理），**净室揉合**由引擎做
     await call(doc, token, "create_layer", { layer_id: "paint", name: "paint" });
     const sclera = await call(doc, token, "medium_stroke", {
       layer_id: "paint",
@@ -159,7 +138,6 @@ const main = async () => {
     steps.push(["眼白（介质）", sclera && sclera.ok === true, sclera]);
     if (!sclera || sclera.ok !== true) note("`medium_stroke` 失败 ⇒ 介质路径（载墨/湿度/纹理）用不上");
 
-    // ⑤ 虹膜：深棕，用 `color_to` 做渐变 ＋ `color_mixing: pigment` 光谱混色
     const irisCenter = [SIDE * 0.441, SIDE * 0.4575];
     const irisRadius = SIDE * 0.028;
     const irisPoints = [];
@@ -190,7 +168,6 @@ const main = async () => {
     steps.push(["虹膜（渐变/颜料混色）", iris && iris.ok === true, iris]);
     if (!iris || iris.ok !== true) note("虹膜那笔失败（`color_to`/`color_mixing` 走不通）");
 
-    // ⑥ 瞳孔 + 角膜高光：小尺寸、硬边（这笔决定"眼睛有没有神"）
     const pupil = await call(doc, token, "brush_stroke", {
       layer_id: "paint",
       object_id: "pupil",
@@ -221,7 +198,6 @@ const main = async () => {
     steps.push(["角膜高光（点睛）", catchlight && catchlight.ok === true, catchlight]);
     if (!catchlight || catchlight.ok !== true) note("高光那笔失败 ⇒ 眼睛会「没有神」");
 
-    // ⑦ 珍珠：柔球体（渐变）+ 主高光 + **二次反光**（珍珠的招牌）
     const pearl = await call(doc, token, "medium_stroke", {
       layer_id: "paint",
       object_id: "pearl",
@@ -275,7 +251,6 @@ const main = async () => {
     steps.push(["珍珠主高光（珠光）", specular && specular.ok === true, specular]);
     if (!specular || specular.ok !== true) note("珍珠的主高光没落上 ⇒ 珍珠会像灰塑料球");
 
-    // ⑧ 罩染（P1 ⑩）：在**眼内**的阴影侧压一层暖褐，让过渡"油"起来
     const glaze = await call(doc, token, "brush_stroke", {
       layer_id: "paint",
       object_id: "glaze_shadow",
@@ -292,7 +267,6 @@ const main = async () => {
     steps.push(["罩染（glaze:true）", glaze && glaze.ok === true, glaze]);
     if (!glaze || glaze.ok !== true) note("罩染没生效（`glaze` 参数走不通）");
 
-    // ⑨ 厚涂浮雕（P2 ⑮）：用 add_filter 给这一层加"法向 + 光源"的明度偏置
     const relief = await call(doc, token, "add_filter", {
       layer_id: "paint",
       filter_name: "relief",
@@ -303,7 +277,6 @@ const main = async () => {
       note("浮雕滤镜没加上 ⇒ P2 ⑮ 在整条链路上没走通（这条是新增能力，重点看）");
     }
 
-    // ⑩ 锚点（P1 ⑫）：`anchor_mode` 是 **`brush_stroke`** 的参数（实测：`render_region` 不接受它 ✗）
     const anchored = await call(doc, token, "brush_stroke", {
       layer_id: "paint",
       object_id: "pearl_specular",
@@ -322,7 +295,6 @@ const main = async () => {
       note("`brush_stroke{anchor_mode: \"data\"}` 没有回结构化锚点 ⇒ AI 看不到「锚在哪」");
     }
 
-    // ⑪ 出图
     const rendered = await call(doc, token, "render_region", {
       region: { x: 0, y: 0, w: SIDE, h: SIDE },
       raw: true,
@@ -334,7 +306,6 @@ const main = async () => {
     }
     const absolute = String(url).startsWith("http") ? String(url) : `${base}${url}`;
     const bytes = new Uint8Array(await (await fetch(absolute)).arrayBuffer());
-    // 失败的步骤把**错误原文**打出来（区分"我调错了"与"真缺口"）
     for (const [name, ok, reply] of steps) {
       if (!ok) {
         const detail = reply && reply.context && reply.context.detail;
@@ -348,9 +319,6 @@ const main = async () => {
     return { doc, token, bytes, rendered };
   };
 
-  // ---------------------------------------------------------------------------
-  // 主流程：画两遍 => 验确定性 => 出图 => 报缺口
-  // ---------------------------------------------------------------------------
   console.log(`▶ 端到端验收：《戴珍珠耳环的少女》眼睛 + 珍珠（${SIDE}×${SIDE}，全程只用 MCP，不取参考图像素）`);
   const first = await paint("a");
   const second = await paint("b");
@@ -360,17 +328,11 @@ const main = async () => {
     first.bytes.every((value, index) => value === second.bytes[index]);
   console.log(`\n▶ 确定性：两遍 ${SIDE}×${SIDE} 逐字节比对 ⇒ ${same ? "**一致** ✓" : "**不一致** ✗"}`);
 
-  // 写 PNG（Node 自带 zlib，不需要额外依赖）
   const { deflateSync } = await import("node:zlib");
   const { writeFileSync } = await import("node:fs");
   const width = Number(first.rendered.width || SIDE);
   const height = Number(first.rendered.height || SIDE);
 
-  // ---------------------------------------------------------------------------
-  //
-  // **∴ 为什么非有不可 ✗**：上面那些 `ok === true` **只能证明"工具没报错"** ✓ ——
-  // **∴ 所以这里直接量像素 ✓**：原始字节本来就在手里 ✓（`render_region {raw:true}` ✓）。
-  // ---------------------------------------------------------------------------
   const lum = (x, y) => {
     const at = ((y | 0) * width + (x | 0)) * 4;
     return 0.299 * first.bytes[at] + 0.587 * first.bytes[at + 1] + 0.114 * first.bytes[at + 2];

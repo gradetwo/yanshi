@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// **`smart_texture` 必须接受 `wait_for_render`（并透传给内层笔触）** ✓（第 639 轮；外部 `report.md` D6）
-//
-// **⇒ 症状**：外层工具只把 `preview:false` 透传给内层 `write_brush_stroke`，
-//   **没透传 `wait_for_render`** ⇒ 客户端想关也关不了（框架级参数不让传）✗
-//
-// **⇒ 判据**：`smart_texture {wait_for_render: false}` 必须**被接受**（旧行为：`invalid_argument`
-//   「不接受参数 wait_for_render」✗），且**真的落下笔触**（`ok_count>0`）✓。
-//
-// **变异**：把 spec 里那条 `wait_for_render` 参数删掉 ⇒ 回到 `invalid_argument` ⇒ 红 ✓。
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-smart-texture-wait-passthrough.mjs <base> <doc> <token>");

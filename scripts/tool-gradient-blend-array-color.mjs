@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **P2-5：`gradient_blend` 的颜色三臂同口径**（期 2 块 2）
-//
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-gradient-blend-array-color.mjs <base>");
@@ -62,7 +58,6 @@ if (array?.ok === true && object?.ok === true && hex?.ok === true) {
   }
 }
 
-// ③ hex-8 alpha 进子笔
 {
   const doc = `gb_alpha_${Date.now()}`;
   const token = await mkDoc(doc);

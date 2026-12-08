@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//  根因：`create_selection` 存的 shape 是 `{kind:"rect", x, y, w, h}`
-//        而 `tools.rs` 的 clip 解析读的是 `num("width")` / `num("height")`
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +13,6 @@ const created = await (await fetch(`${base}/api/documents`, {
   body: JSON.stringify({ doc_id: doc, width: 100, height: 100 }),
 })).json();
 if (!created.token) { console.error("  ⊘ 不可判：建文档失败（判据前提不成立）"); process.exit(3); }
-// 每个形状用**独立文档**：否则前一段的墨会污染后一段的采样点
 const mkCall = (docId, token) => (tool, args) =>
   fetch(`${base}/api/tools?doc=${docId}&token=${token}`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -36,9 +32,7 @@ const call = mkCall(doc, created.token);
 
 const failures = [];
 
-//   每个用「内点 / 外点」两个采样；内点必须红、外点必须白。
 const cases = [
-  // [名字, 形状, 内点, 外点]
   ["rect", { kind: "rect", x: 10, y: 10, w: 50, h: 50 }, [30, 30], [80, 80]],
   ["ellipse", { kind: "ellipse", cx: 50, cy: 50, rx: 30, ry: 30 }, [50, 50], [5, 5]],
   ["polygon", { kind: "polygon", points: [[10, 10], [80, 10], [80, 80], [10, 80]] }, [40, 40], [95, 95]],
@@ -68,7 +62,6 @@ for (const [name, shape, insidePt, outsidePt] of cases) {
   if (out === "255,0,0") failures.push(`${name}: 外点也落墨（${out}）⇒ clip 没裁住`);
 }
 
-// **bitmap**：用 subtract 产生（矩形 − 内部小矩形），洞与外都要被排除
 {
   const bmCall = await freshCall();
   const selA = await bmCall("create_selection", { selection_id: "s-bm", shape: { kind: "rect", x: 10, y: 10, w: 70, h: 70 } });

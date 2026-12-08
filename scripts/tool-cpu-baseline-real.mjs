@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-//     而 `tool-render-cost-accounts` 用的是 **`fill` 式 3840×2160** ✗ ⇒ **∴ 两套混着用会**对不上 ✓**
-//   ⇒ **∴ 所以**：**本工具**用**仓库自带的真实参考图**✗
-//
-//
-// **∴ 口径 ✗**：**第一轮**是**热身**✗ ⇒ **∴ 已**从统计里剔除 ✓（**与既有工具一致 ✓）** ✓✓
-//
-// 用法：node scripts/tool-cpu-baseline-real.mjs [--rounds N]
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
@@ -38,7 +30,6 @@ const pickBinary = () => {
   return cands[0];
 };
 
-/** **∴ 读进程四元组 ✗**（**utime+stime ＋ VmHWM ✓）** */
 const readProc = (pid) => {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -67,9 +58,6 @@ console.log(`  二进制：${BIN}（mtime ${statSync(BIN).mtime.toISOString()}�
 
 const port = 14300 + Math.floor(Math.random() * 80);
 const root = trackTemp(mkdtempSync(join(tmpdir(), "cpureal-")));
-//   ⇒ **∴ 服务端的**探针输出（`YANSHI_RENDER_PROBE=1` 时的 `PROBE …` 行 ✓）**被**静默丢掉**✗
-//     ＋ **∴ 那让"用这个工具做真语料剖面"**根本不可能 ✗**（**∴ 所以**本判据工具**必须**把 stderr 让出来 ✓）★
-//   ⇒ **∴ 而**stdout 仍然忽略 ✓（**∴ 不把服务端的杂音混进本工具的**数据行**里 ✗）** ✓
 const proc = spawn(BIN, ["--root", root, "--bind", `127.0.0.1:${port}`], {
   stdio: ["ignore", "ignore", "inherit"],
 });

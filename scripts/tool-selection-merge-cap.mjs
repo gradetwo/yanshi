@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//   （① 仍绿 —— 这正是「一条判据两条断言要走不同路径」的例子）
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-selection-merge-cap.mjs <base> <doc> <token>");

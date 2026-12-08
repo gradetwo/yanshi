@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//   ＋ **∴ 要的 ✗**：**新工具 `swatch_brush_strokes`（**画家术语 ✓）：
-//
-//   ① 工具存在 ✗ 且接受 `brushes[]`／`colors[]`／`paths[]` ✓
-//
-//
-// 用法：node scripts/tool-swatch.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-swatch.mjs <base-url>");
@@ -38,8 +31,6 @@ const main = async () => {
   const before = ((objectsBefore && (objectsBefore.objects || objectsBefore.items)) || []).length;
 
   const args = {
-    // **∴ 别用纯揉合笔刷 ✗**（`Blender` 在空画布上什么都不沉积 ✓ 那是**预期**行为 ✓
-    // **`blending` 是涂抹类** ✗（第 1132 轮实测）：空画布上没有颜色可抹 ⇒ 4 条 precondition_failed
     brushes: ["Classic_Paint", "2B_pencil.myb", "100%_Opaque"],
     colors: ["#2e4d8f", "#c8a06a"],
     paths: [
@@ -50,7 +41,6 @@ const main = async () => {
   };
   const replied = await call(doc, token, "swatch_brush_strokes", args);
   if (!replied || replied.ok !== true) {
-    // **∴ 工具不存在 = 产品缺口 ⇒ 红（exit 1 ✓）✗ 不是"判不了"** ✓（**与前面几条同一约定 ✓）★
     console.error(`❌ ① 试笔触工具还没接上：${JSON.stringify(replied).slice(0, 200)}`);
     process.exit(1);
   }
@@ -100,7 +90,6 @@ const main = async () => {
     bad.push("④ 所有组合出的是同一张图 ⇒ 颜色/笔刷/路径没起作用");
   }
 
-  // ⑤ 确定性：同样参数再来一次，逐字节相同
   const again = await call(doc, token, "swatch_brush_strokes", args);
   const swatches2 = (again && again.swatches) || [];
   const digests2 = [];
@@ -124,8 +113,6 @@ const main = async () => {
     process.exit(1);
   }
 
-  //
-  //
   const decodePngRgba = async (bytes) => {
     const { inflateSync } = await import("node:zlib");
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -188,7 +175,6 @@ const main = async () => {
     }
     return { width, height, pixels: out };
   };
-  /** **覆盖率** = 有颜料像素里"确实上了色"（明显暗于白底）的比例 ✓。 */
   const coverage = (image) => {
     if (!image) return null;
     let painted = 0;
@@ -213,8 +199,6 @@ const main = async () => {
   };
   const thumb = async (previewSize) => {
     const extra = previewSize ? { preview_size: previewSize } : {};
-    // **★ 不能带 `args` 里的 `paths` ★**：本工具里"**显式 `paths` 优先于 `preview_size`**" ✓
-    // **必须用"半透明"的设置**：100%_Opaque 无论几趟都全不透明 => 指标**饱和**（实测过：
     const replied = await call(doc, token, "swatch_brush_strokes", {
       brushes: ["Classic_Paint"],
       size: 40,

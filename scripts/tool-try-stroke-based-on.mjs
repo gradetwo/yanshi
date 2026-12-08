@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// **`based_on` 必须继承上次参数、只覆盖本次传入的**（需求 v2 §2.1）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

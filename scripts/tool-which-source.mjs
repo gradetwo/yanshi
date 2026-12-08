@@ -1,11 +1,3 @@
-// **★★★ 「这个文件该不该改」 ✗ ★★★**（**第 609 轮 ✓；用户要求「为易错工作造工具」 ✓）
-//
-//   **∴ 症状 ✗**：**改完 JS ⇒ `git commit` 报「无文件要提交，工作区干净」**
-//
-//   ＋ **∴ 而**「产物 vs 源」的规则**只在人脑里** ✓ ⇒ **∴ 所以**：**做成一问一答的工具** ✓ ★
-//
-//   node scripts/tool-which-source.mjs <路径>            # 判一个文件
-//
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 

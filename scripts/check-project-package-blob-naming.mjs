@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//   （实测 1612 帧均值 255.0）
-//
-//   ① `blobs.encoding` 必须存在且恰为 `zlib`
-//   ② 每个 blob 的**文件名**必须 == `sha256(zlib 解压后的字节)`
-//   ③ 每个 blob 的**内容**必须 != 明文（即**确实压缩了**；否则 `encoding: zlib` 是假的）
-//
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -95,7 +88,6 @@ else {
     try { plain = zlib.inflateSync(bytes); } catch { wrong.push(`${name}（不是 zlib）`); continue; }
     const hp = sha(plain);
     if (name === hp) checkedOk += 1; else wrong.push(`${name}≠${hp.slice(0, 12)}…`);
-    // ③ 内容必须真是压缩的
     if (Buffer.compare(bytes, plain) === 0) wrong.push(`${name}（内容与明文相同 ⇒ 没压缩）`);
   }
   if (wrong.length === 0) ok(`② 全部 ${checkedOk} 个 blob 的文件名 = sha256(明文)，且确实压缩过`);

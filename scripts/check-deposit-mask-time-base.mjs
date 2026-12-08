@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   因为它检查的是一个**具体的调用关系**：`brush_deposit_mask` 内部**不许**再出现
-//
-//   ① `brush_deposit_mask` 的函数体里**不许**出现 `stamp_stroke(`（要出现 `stamp_stroke_from(`）
-//   ② 函数体里**必须**引用 `dtimes`
-//   ③ 打印两处调用点（`tools_brush.rs` 传实际 dtimes、`tools_mask.rs` 传 `&[]` 因为那条路没有时间戳）
-//
 import { readFileSync } from "node:fs";
 
 const FILES = ["crates/yanshi-server/src/tools.rs", "crates/yanshi-server/src/tools_brush.rs",
@@ -22,7 +14,6 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// 取 brush_deposit_mask 的函数体（按大括号配平）
 const src = texts[0];
 const at = src.indexOf("fn brush_deposit_mask(");
 if (at < 0) {
@@ -46,7 +37,6 @@ if (at < 0) {
   else bad("② 掩膜遍必须引用 dtimes（否则又回到固定 STEP_SECONDS）");
 }
 
-// ③ 打印两处调用点
 const brush = texts[1];
 const mask = texts[2];
 const bCall = /brush_deposit_mask\([^)]*\)/.exec(brush);

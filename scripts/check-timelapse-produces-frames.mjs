@@ -1,7 +1,3 @@
-//
-//
-//
-// 退出码：0 = 出片且帧数 > 0｜1 = 出片失败／帧数为 0（**产品问题**）｜3 = 前提不成立（没二进制／没 ffmpeg／没 tar）
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -193,7 +189,6 @@ if (!String(run).includes("进度 ")) {
   process.exit(1);
 }
 
-
 if (!String(run).includes("读包 ")) {
   console.error(`✗ stderr 里没有读包耗时 ⇒ 无法区分"读包慢"与"渲染慢"\n${String(run).slice(-400)}`);
   process.exit(1);
@@ -202,7 +197,6 @@ if (!/atom 0（/.test(String(run))) {
   console.error(`✗ stderr 里没有逐 atom 的 apply 耗时 ⇒ 卡住时无法把范围缩到某个 atom\n${String(run).slice(-400)}`);
   process.exit(1);
 }
-
 
 if (!String(run).includes("渲染账")) {
   console.error(`✗ 没有渲染账 ⇒ 无法判断省了多少整幅渲染\n${String(run).slice(-400)}`);

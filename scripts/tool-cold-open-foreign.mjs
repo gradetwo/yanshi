@@ -1,12 +1,8 @@
 #!/usr/bin/env node
-//
-//
-// **用法**：node scripts/tool-cold-open-foreign.mjs <含 docs/<doc_id>/ 的 root> [期望的最小 head_seq]
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 
-// **∴ 缺二进制 ⇒ 前提不成立**✗：`spawn` 对不存在的路径会 emit `error` ⇒ **未捕获 ⇒ 退出码 1** ✗
 const serveBin = () => {
   const path = process.env.YANSHI_SERVE_BIN || "target/release/yanshi-serve";
   if (!existsSync(path)) {

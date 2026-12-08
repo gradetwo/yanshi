@@ -1,18 +1,10 @@
 #!/usr/bin/env node
-//
-//       ⇒ **★ 本工具 ✗**：**把失败分成**已知红（**记录 ✓）与**新红（**致命 ✓）** ★
-//
-//   **∴ 3** ⇒ **工具自己坏了**（**∴ 与产品失败区分 ✓ —— 仓库纪律 ✓）
-//
-//   `node scripts/tool-gate.mjs --update-known` # 把当前全部失败写进白名单
 import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 
 const KNOWN = "scripts/known-reds.txt";
 const args = process.argv.slice(2);
 const quick = args.includes("--quick");
-//
-//
 const scoped = args.includes("--scoped");
 const update = args.includes("--update-known");
 
@@ -82,7 +74,6 @@ function cratesWithGpuFeature() {
       if (/^gpu\s*=/m.test(text)) names.add(entry);
     }
   } catch {
-    /* 读不到 ⇒ 视为都没有 ⇒ 不加 flag ✓ */
   }
   return names;
 }

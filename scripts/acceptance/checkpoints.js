@@ -1,4 +1,3 @@
-// **检查点真机验收** ✓：画一笔 → 打点 → 再画一笔 → 回到存档点 ✓（全程走界面 ✓）。
 (async () => {
   const out = {};
   const board = document.getElementById("board");
@@ -42,17 +41,14 @@
   await new Promise((r) => setTimeout(r, 400));
   await stroke(150, 101);
   out.inkAfterFirst = await ink();
-  // ① 打一个存档点 ✓
   const create = document.getElementById("checkpointCreate");
   if (create) create.click();
   await new Promise((r) => setTimeout(r, 1200));
   const listed = await call("get_checkpoints", {});
   out.checkpointsOnServer = (listed.checkpoints || listed.items || []).length;
   out.rowsAfterCheckpoint = document.querySelectorAll("#checkpointList button").length;
-  // ② 再画一笔（在更下面 ✓ ⇒ 多出来的墨是可辨认的 ✓）
   await stroke(300, 103);
   out.inkAfterSecond = await ink();
-  // ③ 回到存档点 ✓
   const back = document.querySelector("#checkpointList button");
   if (back) back.click();
   await new Promise((r) => setTimeout(r, 2500));

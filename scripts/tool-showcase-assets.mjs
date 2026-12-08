@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-showcase-assets.mjs [base-url]
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync, statSync } from "node:fs";
@@ -23,7 +17,6 @@ const sources = [
   ["web/index.html", "showcase/"],                      // 导出产物 ✓（故意入库的那一份）
 ];
 
-/// 只读 PNG 头 ✓（签名 ＋ IHDR 的宽高 ✓）—— **不引依赖** ✓，与 `tool-tileable-textures` 同一手法 ✓。
 const pngInfo = (path) => {
   const bytes = readFileSync(path);
   const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];

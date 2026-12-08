@@ -1,16 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 300000);
-//
-//
-//   ① 断网后一次**改文档的工具调用**必须进队列 ✓，载荷**逐字段对得上** ✓，界面必须说"排队"而非"已保存" ✓；
-//
-// 用法（与其它 browser-* 一致）：`node scripts/browser-offline-journal.mjs <viewer-url> <base> <token> <cdp-port>`
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 const base = process.argv[3] || (url ? new URL(url).origin : "");
 const port = process.env.CDP_PORT || "9333";
@@ -32,14 +26,8 @@ const atomsOf = async (d, t) => {
   const response = await fetch(`${base}/api/atoms?doc=${d}&token=${t}&since=0&limit=1000`);
   return ((await response.json()).atoms) || [];
 };
-/// **投影**：只留"我控制得了的"字段 ✓（`id`/`seq`/`timestamp`/`actor`/`session` 是每次不同的 ✓）。
-/// **剔除 `create_document`** ✗ —— 它的载荷里带**文档 id 与时间** ✓，
-/// 两份文档天生不同 ✓（第一版就是栽在这里 ✓：kind 序列一模一样而 payload 不等 ✓）。
 const project = (atoms) => atoms.filter((atom) => atom.kind !== "create_document")
   .map((atom) => ({ kind: atom.kind, payload: atom.payload }));
-/// **规范化**：递归按键名排序 ✓ —— **服务端的 `serde_json` 键是排过序的** ✓（BTreeMap ✓），
-/// 而页面里 `JSON.stringify` 用的是**插入顺序** ✓ ⇒ 直接比字符串会把"同一份载荷"判成不等 ✗
-///（第一版就是这样：`{"data":…,"layer_id":…}` vs `{"object_id":…,"layer_id":…}` ✓）。
 const canonical = (value) => {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") {
@@ -50,7 +38,6 @@ const canonical = (value) => {
   return value;
 };
 const sameJson = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
-/// 第一条不同在哪（诊断用 ✓ —— 只印"不等"是不够的 ✗，得指出**差在第几条、差在哪** ✓）。
 const firstDiff = (left, right) => {
   for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
     const a = JSON.stringify(canonical(left[index])), b = JSON.stringify(canonical(right[index]));
@@ -88,10 +75,6 @@ const firstDiff = (left, right) => {
   };
   const offline = () => send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   const online = () => send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  //     ```
-  //     ① 缓存命中 = true
-  //     ③ 在线 fetch = {ok:true, status:200, len:5454}
-  //     ```
 const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_MS || 120000)) => {
     const probe = `(async () => { try { const r = await caches.match(${JSON.stringify(path)}); return { hit: !!r, controlled: !!navigator.serviceWorker.controller }; } catch (e) { return { hit: false, controlled: false }; } })()`;
     const started = Date.now();
@@ -115,12 +98,6 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
     }
   };
 
-  //     （**`callTool → !serverRenderPreferred() ⇒ callToolLocal`✓：直接进 IndexedDB ✗**
-  //   **∴ 所以 ✗**：**工具路径段（①②③⑤⑥⑦）在 `render=server` 的页面跑**✓，
-  //     **指针原子段（④）在 `render=client` 的页面跑**✓（**层由判据经服务端 API 先建好 ✓，
-  //     在 URL 参数之前就把模式钉死为本地** ✗ ⇒ `&render=server` **被忽略** ✓
-  //     ⇒ 工具段全跑在**本地模式**页上 ⇒ **永不入队** ✗ ⇒ 这就是那 28 条红的根因 ✓（第 528 节 ✓）
-  //     ⇒ 于是 `serverRenderPreferred()` 才有机会为真 ✓。
   const serverUrl = `${base}/?doc=${encodeURIComponent(doc)}&token=${encodeURIComponent(token)}&debug=1&render=server`;
   const gotoUrl = async (target) => {
     await send("Page.navigate", { url: target });
@@ -196,7 +173,6 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   };
 
   await send("Runtime.enable"); await send("Page.enable"); await send("Network.enable");
-  // **④ 在 ③ 之后单独切到 `render=client`**✓（**见下 ✓）**。
   await bootViewer(serverUrl);
 
   const pageLang = await evaluate("document.documentElement.lang");
@@ -218,15 +194,11 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   const refCreate = await callToolHttp(refDoc, refToken, "create_layer", createLayerArgs(LAYER, "eq"));
   check(refCreate.ok === true, "参照文档：在线 create_layer 成功（前置 ✓）");
 
-  // ① 断网 ⇒ 一次改文档的工具调用必须进队列
   section("① 断网：改文档的调用进队列，界面显示「排队」而不是「已保存」");
   await waitForPrecache("/brush-local.js");
   await offline();
   await sleep(300);
   const NEGATIVE_CONTROL = "/api/__offline_negative_control__?nonce=" + Date.now();
-  // 当基线，多一次 CDP 往返会改变它何时被后台更新），所以让这个必然失败的请求**与入队那一步并发**，
-  //       ⇒ **∴ 于是**：`knownCdpLimit` 那条「**不算失败**」的分支**掩盖的是接管**✗
-  //     SW 上下文绕过 ✓**）⇒ **∴ `knownCdpLimit` 分支保留**✗ 但含义**变干净了** ✓ ★**** ✓✓
   const controlPending = send("Runtime.evaluate", {
     awaitPromise: true, expression: `(() => {
       const onLine = navigator.onLine;
@@ -253,8 +225,6 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   console.log("     界面 = " + JSON.stringify(ui1));
   const controlProbe = (await controlPending)?.result?.result?.value;
   console.log("     负对照（未缓存接口必须失败）= " + JSON.stringify(controlProbe));
-  //     `{"failed":false,"status":501,"bytes":307,"onLine":false,"swControlled":true}`
-  //     ⇒ **∴ `knownCdpLimit` 保留**✗（**SW 绕过这条 CDP 限制依然存在 ✓——见
   const knownCdpLimit =
     !!(controlProbe && controlProbe.failed !== true
        && controlProbe.swControlled === true && controlProbe.onLine === false);
@@ -279,7 +249,6 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   check(bannerHas(ui1.banner, "补交", "queued offline"), "有可见的操作条，且说清会自动补交（实际「" + ui1.banner + "」）");
   check(queued && queued.ok === false && queued.queued === true, "调用方拿到的是「已排队」而不是「已落库」（ok=false, queued=true）");
 
-  // ② 顺序 = 入队顺序
   section("② 再排一条：顺序必须是入队顺序");
   await evaluate(`window.yanshiCallTool("create_layer", ${JSON.stringify(createLayerArgs(LAYER2, "eq2"))})`);
   await evaluate(`window.yanshiCallTool("draw_stroke", ${JSON.stringify(DRAW_ARGS)})`);
@@ -297,7 +266,6 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   await evaluate("window.yanshi.flushOutbox()");
   const leftovers = await evaluate("window.yanshi.outboxEntries()");
   const pageAtoms = await atomsOf(doc, token);
-  // 参照：同样的三条 —— 第 2 条 draw_stroke 在**同一图层**上；页面这边是入队顺序 [draw, create_layer2, draw]。
   await callToolHttp(refDoc, refToken, "draw_stroke", DRAW_ARGS);
   await callToolHttp(refDoc, refToken, "create_layer", createLayerArgs(LAYER2, "eq2"));
   await callToolHttp(refDoc, refToken, "draw_stroke", DRAW_ARGS);
@@ -317,12 +285,8 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   check(pageAtoms2.length === headAfter, "队列空时再补交一次是**空操作**（原子数 " + headAfter + " ⇒ " + pageAtoms2.length + "）");
   check(flushTwice && flushTwice.replayed === 0 && flushTwice.ok === true, "第二次补交报告 replayed=0（实际 " + JSON.stringify(flushTwice) + "）");
 
-  // ④ 真实指针笔迹（产品路径）也进队列，联网后服务端里恰好一条
   section("④ 真实指针笔迹：断网时进队列，联网后服务端**恰好一条**那个 id");
-  // **★ 第 739 轮：本段切到 `render=client` 的页面**✗ ★**（台账第 449 节 ✓）**：
-  //     ⇒ 指针笔迹的**客户端 ULID 原子**需要 WASM 内核 ✓（**①②③ 用的**工具路径 ✗
   await bootViewer(url);
-  //     ⇒ `serverRenderPreferred()` 恒 false ✓ ⇒ 写类调用**只进本地 IndexedDB** ✓ ⇒ **不进 outbox** ✗
   const localOnlyPinned = await evaluate("window.__pwaLocalOnly === true");
   if (localOnlyPinned) {
     console.log("  ⊘ 段 ④ 不可判：静态 PWA 是**本地专用**页（`__pwaLocalOnly = true`）");
@@ -330,12 +294,10 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
     console.log("    ⇒ 本段的 3 条断言**不当作通过、也不当作产品失败** ⇒ 跳过本段、**继续跑 ⑤⑥⑦** ✓");
   }
   const kernelReady = await waitKernelReady();
-  // **这一步是硬断言** ✗：没有内核时普通画笔走 `commitShape`（工具路径 ✓），
   check(kernelReady || localOnlyPinned, "WASM 内核必须就绪（指针笔迹这条路要用它；CI 会先构建 wasm 产物）");
   if (kernelReady && !localOnlyPinned) {
     const activeLayer = await evaluate("window.yanshi.state().layerId");
     check(!!activeLayer, "客户端页给出了当前图层 id（实际 " + JSON.stringify(activeLayer) + "）");
-    //       ⇒ **∴ 复用**是**唯一**既**不改文档语义**（**已存在就**不 commit ✓）**又**说清结果**（`reused: true` ✓）的写法 ✓
     const layerSeed = await callToolHttp(doc, token, "create_layer",
       { layer_id: String(activeLayer), name: "active", if_exists: "reuse" });
     check(layerSeed && layerSeed.ok === true, "当前图层已在服务端日志里可用（新建或按 if_exists=reuse 复用，实际 " + JSON.stringify(layerSeed).slice(0, 120) + "）");
@@ -382,13 +344,11 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
     await evaluate("window.yanshi.flushOutbox()");
     const served2 = (await atomsOf(doc, token)).filter((a) => entry && a.id === entry.atom.id);
     check(served2.length === 1, "再补交一次仍然只有一条（不重复应用）");
-    //   ⇒ 它**只在** `render=server` 一侧存在 ✓（**客户端页的调用直接进 IndexedDB ✗ 永不入队 ✓**）。
     await bootViewer(serverUrl);
   } else {
     await bootViewer(serverUrl);
   }
 
-  // ⑤ 有界
   section("⑤ 队列有界：到上限**拒绝并说出来**（不静默丢）");
   await offline();
   await sleep(300);
@@ -414,7 +374,6 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   await evaluate("window.yanshi.refreshOutbox()");
   await online();
   await sleep(300);
-  //     `since=999999999&limit=1` ⇒ 只回 `head_seq` ✗ 不改文档 ✓）**在线读一次**✗
   const headBeforeBad = await evaluate(`(async () => {
     const response = await fetch("/api/atoms?doc=" + encodeURIComponent(${JSON.stringify(doc)})
       + "&token=" + encodeURIComponent(${JSON.stringify(token)}) + "&since=999999999&limit=1");
@@ -424,7 +383,6 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   })()`);
   check(headBeforeBad !== null, "⑥ 前在线刷新入队基线成功（当前 HEAD = " + headBeforeBad + "）");
 
-  // ⑥ 服务端拒绝：报告 + 仍留在队列
   section("⑥ 服务端拒绝某条：报告出来，且**仍留在队列**");
   await offline();
   await sleep(300);
@@ -447,7 +405,6 @@ const waitForPrecache = async (path, timeoutMs = Number(process.env.YANSHI_WAIT_
   check((badEntries || []).length === 1, "被拒的条目**还在队列里**（实际 " + (badEntries || []).length + " 条）");
   check(!!badEntries[0] && badEntries[0].state === "failed", "它的 state = failed（实际 " + (badEntries[0] && badEntries[0].state) + "）");
   check(badUi.state === "failed", "界面 data-state = failed（实际 " + badUi.state + "）");
-  // 横幅已走 uiTemplate 本地化（§⑥ 遗留修复）：断言随页面语言前提取词，与 ⑦ 的 bannerHas 同口径。
   check(bannerHas(badUi.banner, "被服务端拒绝", "rejected by the server"), "界面上写着被拒、且仍在队列（实际「" + badUi.banner + "」）");
   await evaluate("window.yanshi.discardOutbox()");
   await evaluate("window.yanshi.refreshOutbox()");

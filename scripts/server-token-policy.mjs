@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **令牌策略**判据（第三方代码审计 P0 第 2 条：`/api/documents` 原先匿名即发 Editor 令牌）。
-//
-//
-// 用法：node scripts/server-token-policy.mjs <server-base> <allow|refuse> [key]
 import { strict as assert } from "node:assert";
 const [base, mode, key] = process.argv.slice(2);
 if (!base || !["allow", "refuse"].includes(mode)) {

@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// 生成一个 `yanshi.sh`，它把一串开关交给 `yanshi-serve`。若其中任何一个**二进制不认识**，
-//
-//
-// 判据（都能红）：
-//   ② 每个开关都**真的交给二进制解析一次**，看它是否回「未知参数」；
-//
-//
-// 用法：node scripts/tool-release-launcher.mjs [base-url]
 
 import { readFileSync, existsSync, mkdtempSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -69,7 +61,6 @@ if (flags.size < 2) {
 const work = trackTemp(mkdtempSync(join(tmpdir(), "yanshi-launcher-")));
 const valueFor = ["--bind", "127.0.0.1:0", "--root", work, "--doc", "boot"];
 
-/** 跑一次二进制 ⇒ 回 { text, rejectedToken }：rejectedToken 是"被它拒掉的那个 token"，无则 null。 */
 function runOnce(args) {
   const text = (() => {
     try {
@@ -86,14 +77,6 @@ function runOnce(args) {
   return { text, rejectedToken: token };
 }
 
-/**
- * 把某个开关交给二进制解析 ⇒ 回 { accepted, message }。
- *
- * ⚠️ **必须看"被拒的是哪个 token"** ✗：带值开关若不给值，clap 会把**下一个 token** 当它的值，
- * 于是报错里的"未知参数"指的是**别的 token**（本轮实测：`--assets-dir --root …` 报
- * "未知参数 /tmp/yanshi-launcher-…"）⇒ **只看"有没有未知参数"就会把合法开关判成非法** ✗。
- * ⇒ 所以：**只有当被拒的 token 就是这个开关本身**，才算"二进制不认识它" ✓。
- */
 function probe(flag) {
   const notes = [];
   for (const args of [[flag, "/tmp"], [flag]]) {

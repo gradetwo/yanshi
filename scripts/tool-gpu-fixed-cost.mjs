@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//       ＋ **∴ 而**那时 `render_backend` **还是 `cpu`** ⇒ **∴ 白付 ✓** ★
-//
-//
-//
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -23,7 +18,6 @@ const SAMPLES = Number(opt("--samples", "5"));
 const CPU_BASE = Number(opt("--port-cpu", "19701"));
 const GPU_BASE = Number(opt("--port-gpu", "19702"));
 
-/** **∴ 纯函数：判断固定开销是否回来了 ✗**（**∴ 自检能直接喂假数据 ✓）★ */
 export function checkFixedCost({ cpuMs, gpuMs, slackMs = 5, ratio = 2 }) {
   const bad = [];
   const limit = Math.max(cpuMs * ratio, cpuMs + slackMs);
@@ -70,7 +64,6 @@ if (!existsSync(binary)) {
   console.error(`  ✗ 判据自身的输入缺失（不是产品问题）：找不到 ${binary}`);
   process.exit(3);
 }
-
 
 async function start(mode, port) {
   const work = trackTemp(mkdtempSync(join(tmpdir(), `fixcost-${mode}-`)));

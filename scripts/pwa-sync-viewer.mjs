@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { rmSync, cpSync, copyFileSync, existsSync, readdirSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -10,17 +7,6 @@ const SRC = "crates/yanshi-http/assets";
 const DST = "web";
 
 import { setStamp } from "./pwa-stamp.mjs";
-// Rewrite the service worker cache name with a stamp derived from the files that
-// ship, so a deployment always gets a fresh cache and the previous one is deleted.
-// Without this the fixed name meant stale entries outlived every deploy.
-//   之前只跟蹤 viewer-app.js/viewer.css/index.html，
-//
-//   ```js
-//   const stampSource = [...].map((f) => statSync(...).mtimeMs).join("-");
-//   const BUILD_STAMP = stampSource.replace(/[^0-9]/g, "").slice(-13);
-//   ```
-//
-//
 const stampFiles = [
   "viewer-app.js", "viewer.css", "index.html", "i18n.js",
   "mp4-lite.js", "webm-lite.js", "timelapse-local.js",
@@ -44,13 +30,10 @@ const BUILD_STAMP = (() => {
   return n.toString().padStart(13, "0");
 })();
 
-//
-//
 const FILES = [
   "viewer-app.js",
   "viewer.css",
   "i18n.js",
-  // **本轮瘦身（过程视频三份资产外链）**：页面按 mp4→webm→timelapse 顺序引用它们，
   "mp4-lite.js",
   "webm-lite.js",
   "timelapse-local.js",
@@ -91,7 +74,6 @@ if (!existsSync(main) || statSync(main).size === 0) {
   process.exit(1);
 }
 console.log(`✓ 已同步 ${copied} 个文件 ⇒ ${DST}（viewer-app.js ${(statSync(main).size / 1024).toFixed(0)} KiB ✓）`);
-
 
 import { execFileSync } from "node:child_process";
 import { renameSync } from "node:fs";
@@ -197,14 +179,6 @@ if (!bin) {
     console.error("✗ 导出的页面里没有 </body> ⇒ **∴ 无法注入 ✗**");
     process.exit(1);
   }
-//   实测：index.html 里哨兵在 10569 行，而第一个脚本在 559 行 => 早期请求全漏过 => 405。
-//   现在插到 <head> 之后 => 哨兵真的最先跑；安装块也提前（它是 defer，语义不变）。
-// 2026-11-17 补：注入点再往后挪一位——插在 <meta charset> 之后，不是 <head> 之后。
-//   原因：浏览器只预扫描文档前 1024 字节找 charset 声明；注入片段 6461 字节
-//   插在 meta 之前会把 meta 推到字节偏移 6511，声明失效，非 UTF-8 回退环境
-//   整页中文按 GBK 解码成乱码（用户实测：偃师显示成鍋冨笀；线上响应头又不带
-//   charset，无从纠正）。meta 不是脚本，哨兵插在它之后仍在一切脚本之前，
-//   并由下面的合成自检拦下（缺声明不许静默放行）。
 const metaTag = html.match(/<meta\s+charset[^>]*>/i);
 const headTag = html.indexOf("<head>");
 let injected;
@@ -217,8 +191,6 @@ if (metaTag) {
   injected = html.replace("</body>", snippet + String.fromCharCode(10) + "</body>");
   console.warn("  WARN: page has no <head> tag, sentinel falls back to before </body>");
 }
-// 合成产物自检：写出之前先量合成结果——meta charset 必须落在前 1024 字节内，
-// 否则部署出去的就是乱码页；缺 meta 同样拒绝写出（导出页本应自带声明）。
 const finalMeta = injected.match(/<meta\s+charset[^>]*>/i);
 if (!finalMeta) {
   console.error("✗ 合成后的 index.html 没有 <meta charset> ⇒ 拒绝写出（编码声明缺失）");
@@ -234,9 +206,6 @@ if (metaByteOffset >= 1024) {
   console.log(`✓ 静态页已由服务端导出 ⇒ web/index.html（${(size / 1024).toFixed(0)} KiB ✓）`);
 }
 
-// Brush preview index and images: the viewer requests /brush-previews/index.json and
-// falls back to it offline, but the static host never had the directory (P2-2, user
-// report), so the request fell through to the single page fallback and returned HTML.
 const BRUSHPREVIEW_SRC = "assets/brush-previews";
 const BRUSHPREVIEW_DST = join(DST, "brush-previews");
 if (existsSync(BRUSHPREVIEW_SRC)) {
@@ -300,8 +269,6 @@ if (!existsSync(BRUSH_SRC)) {
   let n = 0;
   for (const f of readdirSync(BRUSH_SRC)) {
     if (!f.endsWith(".myb")) continue;
-        // Percent and hash cannot survive the CDN manifest round trip reliably, so the
-// deployed name uses plain ASCII substitutes and the client applies the same map.
 const dstName = f.replace(/%/g, "_pct_").replace(/#/g, "_n_");
         copyFileSync(join(BRUSH_SRC, f), join(BRUSH_DST, dstName));
     n += 1;
@@ -343,7 +310,6 @@ if (!existsSync(SHOWCASE_SRC)) {
 
 const PALETTE_SRC = "assets/palettes";
 const PALETTE_DST = join(DST, "palettes");
-//
 const FONT_SRC = "assets/fonts";
 const FONT_DST = join(DST, "fonts");
 if (!existsSync(FONT_SRC)) {
@@ -375,7 +341,6 @@ const copyKind = (src, dst, key) => {
 };
 copyKind(PALETTE_SRC, PALETTE_DST, "palette");
 copyKind(TEXTURE_SRC, TEXTURE_DST, "texture");
-// 笔刷与介质前面已经同步过 => 这里只登记名字（**索引要覆盖前端会问的四类**）。
 for (const [src, key] of [[join(DST, "brushes"), "brush"], [join(DST, "mediums"), "medium"]]) {
   if (!existsSync(src)) continue;
   for (const f of readdirSync(src)) {
@@ -388,7 +353,6 @@ writeFileSync(join(DST, "assets-index.json"), JSON.stringify(assetIndex));
 console.log("  OK: 资产索引 => " + join(DST, "assets-index.json") +
   "（palette " + assetIndex.palette.length + "｜texture " + assetIndex.texture.length +
   "｜brush " + assetIndex.brush.length + "｜medium " + assetIndex.medium.length + "）");
-
 
   for (const file of ["service-worker.js", "viewer-app.js", "index.html"]) {
     try {

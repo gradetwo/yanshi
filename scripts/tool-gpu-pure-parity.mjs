@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//     **不要混用**。两边纯路线都**各自优化**可以到位后再考虑协同，
-//
-//
-//
-//
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -24,22 +18,12 @@ const has = (name) => argv.includes(name);
 const WIDTH = Number(opt("--width", "1024"));
 const HEIGHT = Number(opt("--height", "512"));
 
-/** **∴ 纯函数：检查一次对比的结果 ✗**（**∴ 自检能直接喂假数据 ✓）★ */
-/** **★ 合成的**形状参数**（**判据自检要看它 ✓）✗ ★**（**第 504 轮 ✓）
- *
- * **∴ 为什么必须单独检查它 ✗**：**要证明逐位一致 ✗ ，**前提是场景**真的覆盖了
- *   **合成**（**半透明 ＋ 重叠 ✓）✗**
- *   ⇒ **∴ 若**有人把场景改回**全不透明**✗ ⇒ **∴ 判据**看起来还是绿的** ✗
- *     ＋ **∴ 而**它**已经**什么都没证明** ✓
- *       ⇒ **★ 所以**：**形状本身**也要有断言** ✓ ★**** ✓✓
- */
 export const COMPOSE_SHAPES = [
   { i: 0, r: 20, g: 20, b: 30, a: 255, x: 0, y: 0, sw: 1.0, sh: 1.0 },
   { i: 1, r: 30, g: 120, b: 200, a: 200, x: 0, y: 0, sw: 0.8, sh: 0.8 },
   { i: 2, r: 200, g: 60, b: 30, a: 128, x: 24, y: 18, sw: 0.6, sh: 0.6 },
 ];
 
-/** **∴ 检查场景是否真的覆盖了合成 ✗**（**纯函数 ✓）★ */
 export function checkComposeCoverage(shapes) {
   const bad = [];
   if (shapes.length < 3) bad.push(`层数 ${shapes.length} < 3 ⇒ **覆盖不到多层合成**`);
@@ -108,7 +92,6 @@ export function checkParity({ cpu, gpu }) {
   return bad;
 }
 
-// ───────────────────── 自检 ─────────────────────
 if (has("--self-test")) {
   const h = "a".repeat(64);
   const cases = [
@@ -156,14 +139,12 @@ if (has("--self-test")) {
   process.exit(0);
 }
 
-// ───────────────────── 实测：起两个服务 ＋ 比图 ─────────────────────
 const binary = opt("--binary", "target/release/yanshi-serve");
 if (!existsSync(binary)) {
   console.error(`  ✗ 判据自身的输入缺失（不是产品问题）：找不到 ${binary}`);
   console.error("     ⇒ 先构建：cargo build --release -p yanshi-http --bin yanshi-serve --features gpu");
   process.exit(3);
 }
-
 
 async function startServer(mode, port) {
   const work = trackTemp(mkdtempSync(join(tmpdir(), `pure-${mode}-`)));
@@ -195,7 +176,6 @@ async function startServer(mode, port) {
   return { base, child, work, log: () => log, failed: true };
 }
 
-/** **∴ 同一场景 ＋ 同一区域 ⇒ 取 PNG 的哈希 ✗**（**∴ 逐字节比较 ✓）★ */
 async function renderAndHash(base, tag) {
   const created = await (await fetch(`${base}/api/documents`, {
     method: "POST",
@@ -217,7 +197,6 @@ async function renderAndHash(base, tag) {
     for (const b of shapeBad) console.error(`     ${b}`);
     process.exit(2);
   }
-  //   **∴ 用 `update_layer` ✗**（**它用 `BlendMode::parse` 校验 ✓）
   const modes = { L1: "multiply", L2: "screen" };
   for (const [layer, mode] of Object.entries(modes)) {
     const res = await call("update_layer", { layer_id: layer, patch: { blend_mode: mode } });
@@ -247,8 +226,6 @@ async function renderAndHash(base, tag) {
   const res = await fetch(`${base}/api/tools/render_region?${q}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    // **★ `render_region` **不接受** `background` ✗ ★**（**第 504 轮实测 ✓）
-    //     ⇒ **∴ 而**那条 `param!("background", …)` **属于**另一个工具** ✓ ★**** ✓✓
     body: JSON.stringify({ region: [0, 0, WIDTH, HEIGHT], include_image: true }),
   });
   const body = await res.json();
@@ -258,7 +235,6 @@ async function renderAndHash(base, tag) {
   }
   const bytes = Buffer.from(b64, "base64");
   const health = await (await fetch(`${base}/health`)).json();
-  //      imported from /home/runner/work/yanshi/yanshi/scripts/tool-gpu-pure-parity.mjs`
   let sharp;
   try {
     sharp = (await import("sharp")).default;

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//   ② 手写的 blob 文件必须是 **RenderCodec 格式**（`[0x00][TAG][body]`，TAG=0 原始字节），
-//
-//
-//
 import { decodePng } from "./lib/png.mjs";
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -34,7 +29,6 @@ const call = async (name, args) => {
   return await reply.json();
 };
 
-// ── 造一个 8×8 的纯红 RGBA PNG（不引外部库） ──
 const W = 8, H = 8, RED = [200, 40, 40, 255];
 const rawRows = Buffer.alloc(H * (1 + W * 4));
 for (let y = 0; y < H; y += 1) {
@@ -73,14 +67,12 @@ const png = Buffer.concat([
   chunk("IDAT", zlib.deflateSync(rawRows)),
   chunk("IEND", Buffer.alloc(0)),
 ]);
-// **RenderCodec 格式：[0x00][TAG_PLAIN=0][原始字节]**
 const stored = Buffer.concat([Buffer.from([0x00, 0x00]), png]);
 const hex = createHash("sha256").update(stored).digest("hex");
 
 const fails = [];
 const check = (ok, msg) => { if (!ok) fails.push(msg); console.log(`  ${ok ? "✓" : "✗"} ${msg}`); };
 
-// ── 把 blob 写进服务端 CAS ──
 const blobDir = join(root, "blobs", "sha256", hex.slice(0, 2), hex.slice(2, 4));
 const blobPath = join(blobDir, hex);
 try {
@@ -95,7 +87,6 @@ try {
 const layer = await call("create_layer", { layer_id: "L_imp", name: "IMP", if_exists: "reuse" });
 check(layer.ok === true, `① 建层 ⇒ ok=${layer.ok}`);
 
-// ② 导入：region 放在 (50,50)，8×8
 const imported = await call("import_image", {
   layer_id: "L_imp",
   bitmap: { blob_hash: `sha256:${hex}`, size: stored.length, mime_type: "image/png" },
@@ -104,7 +95,6 @@ const imported = await call("import_image", {
 const detail = String(imported.context?.detail ?? "");
 check(imported.ok === true, `② import_image ⇒ ok=${imported.ok}｜${JSON.stringify(detail).slice(0, 80)}`);
 
-// ③ 导出后**解码数像素** —— 这是本判据的核心（只看 ok 抓不到这两个 bug）
 const outName = `imp_${process.pid}.png`;
 const exported = await call("export_png", { path: outName, deterministic: true });
 if (exported.ok !== true) {

@@ -28,7 +28,6 @@ const heavy = `bloat_many_${stamp}`;
 const controlToken = await makeDoc(control);
 const heavyToken = await makeDoc(heavy);
 
-// 对照组：覆盖 1 次。
 const one = await call(control, controlToken, "fill_region", fullFill(1));
 if (!one || one.ok === false) { console.error("对照组填充失败：" + JSON.stringify(one)); process.exit(2); }
 const turns = 12;

@@ -1,6 +1,3 @@
-//
-// 检查的是设计 11.1 的**插件边界**：
-//
 
 import { readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -135,7 +132,6 @@ async function checkOne(path) {
         problems.push(`干介质不该把目标色拉上来（红 ${reddish} 应多于绿 ${greenish}）`);
       }
 
-  // --- marker specific --------------------------------------------------------
   if (path.includes("marker")) {
     const size = 48;
     input.set([1, 0, 0, 1, 1, 1, 1, 1, 1, 0], 0);
@@ -181,7 +177,6 @@ async function checkOne(path) {
     }
   }
 
-  // --- pencil specific --------------------------------------------------------
   if (path.includes("pencil")) {
     const size = 48;
     const coverageAt = (pressure) => {
@@ -204,7 +199,6 @@ async function checkOne(path) {
     }
   }
 
-      // --- pixel specific -------------------------------------------------------
       if (path.includes("pixel")) {
         input.set([0.2, 0.6, 0.9, 1, 1, 0, 0, 1, 1, 1]);
         api.yanshi_dab(3, size, 1000);
@@ -230,7 +224,6 @@ async function checkOne(path) {
         }
       }
 
-      // --- watercolour specific -------------------------------------------------
       if (path.includes("watercolor")) {
         const centre = Uint8Array.from(view());
         const n = size;

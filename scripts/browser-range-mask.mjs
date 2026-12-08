@@ -1,19 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// **判据：范围遮罩（`create_range_mask`）与渐变蒙版（`create_mask` 的两种渐变 kind）
-//
-// 补入口只是第一步 ✗ **这一类工具最容易骗人的地方是"回 `ok: true` 却什么都没挑中"** ✓：
-//
-// **口径**：
-//
-// 用法：node scripts/browser-range-mask.mjs <viewer-url> [cdp-port]
-//   例：node scripts/browser-range-mask.mjs http://127.0.0.1:15900 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
 const url = process.argv[2];
@@ -63,7 +54,6 @@ if (await maskOf(scenarioLayers.lum)) {
   process.exit(3);
 }
 
-// ---------- CDP ----------
 const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
 if (!browser.webSocketDebuggerUrl) {
   console.error("❌ 判据前提失败：CDP 在 " + port + " 上没给出 webSocketDebuggerUrl（浏览器没起来？）");
@@ -106,7 +96,6 @@ await sleep(800);
 await evaluate(`(() => { localStorage.removeItem("yanshi.serverRender"); localStorage.removeItem("yanshi.lang"); return 1; })()`);
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -129,7 +118,6 @@ if ((await evaluate(`document.documentElement.lang`)) !== "zh-CN") {
   console.error("❌ 判据前提失败：界面没落在中文（实为 " + JSON.stringify(await evaluate(`document.documentElement.lang`)) + "）");
   process.exit(3);
 }
-// 走不到服务端 ✓（`api-local.js` 无此端点 ⇒ `endpoint_not_local`✓）⇒ 本判据测的就不再是那条路径 ✓。
 const serverRenderOn = await evaluate(`(() => { const b = document.getElementById("useServerRender"); return b ? b.checked === true : null; })()`);
 if (serverRenderOn !== true) {
   console.error("❌ 判据前提失败：「服务器渲染」那个勾选没生效（实为 " + JSON.stringify(serverRenderOn) + "）");
@@ -151,7 +139,6 @@ if (!(await waitPanelWired())) {
   process.exit(3);
 }
 
-// ---------- ① 卡片、工具、行的显隐 ----------
 const shell = await evaluate(`(() => {
   const q = (id) => document.getElementById(id);
   const opts = (id) => [...(q(id)?.options || [])].map((o) => o.value);
@@ -176,7 +163,6 @@ if (!(shell.kind === "luminance" && shell.lumShown && !shell.colorShown)) {
   bad("默认应显示亮度带那一行、藏起色相带那一行", shell);
 } else ok("带的种类切换会换出对应那一行");
 
-/** 填一张范围遮罩卡并点「烘焙并挂载」✓（走的是界面上那条真实路径 ✓ 不直接调工具 ✓）。 */
 async function bake({ kind, target, values, invert = false }) {
   await evaluate(`(() => {
     const q = (id) => document.getElementById(id);
@@ -191,7 +177,6 @@ async function bake({ kind, target, values, invert = false }) {
   await sleep(2000);
   return (await evaluate(`document.getElementById("rangeMaskInfo").textContent`)) || "";
 }
-/** 日志行 ✓（`log()` 每行一个 `<div>` ✓ 最新在前 ✓ ⇒ 按**整行**匹配 ✗ 不是在一坨文本里找子串 ✓）。 */
 const logLines = async () => (await evaluate(`[...document.getElementById("log").children].map((d) => d.textContent)`)) || [];
 const logText = async () => (await logLines()).join("\n");
 
@@ -202,7 +187,6 @@ else ok("亮度带 0.5–1 已挂载到「挂到」那一层", { mask: mask1 });
 if (!/14400/.test(info1)) bad("卡片没有写出服务端给的覆盖像素数（白条应为 14400）", info1);
 else ok("卡片写出的覆盖数与服务端回执同源", info1);
 
-// ---------- ③ 覆盖 == 0 ⇒ 拒绝挂载并说清（工具自己可是回 ok:true ✓）----------
 const info2 = await bake({ kind: "luminance", target: scenarioLayers.zero, values: { rangeMaskLow: 0.3, rangeMaskHigh: 0.4, rangeMaskSmoothLum: 0 } });
 const mask2 = await maskOf(scenarioLayers.zero);
 if (mask2) bad("带内没有像素却仍然挂载了（应当拒绝）", { mask: mask2, info: info2 });
@@ -210,7 +194,6 @@ else ok("覆盖为 0 时拒绝挂载（目标层仍然没有蒙版）");
 if (!/带内没有像素/.test(info2)) bad("拒绝挂载时没有说清原因", info2);
 else ok("拒绝挂载时给出了原因与下一步", info2);
 
-// ---------- ④ 色相带挑中红条 ----------
 const info3 = await bake({ kind: "color", target: scenarioLayers.hue, values: { rangeMaskHue: 0, rangeMaskHueWidth: 60, rangeMaskSmoothColor: 0.25 } });
 const mask3 = await maskOf(scenarioLayers.hue);
 if (!mask3) bad("色相带 0±30 没有挂载（红条应当被挑中）", info3);
@@ -236,7 +219,6 @@ const drag = async (from, to) => {
   await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: Math.round(to.x), y: Math.round(to.y), button: "left", clickCount: 1 });
   await sleep(2000);
 };
-/** 文档坐标 → 屏幕坐标 ✓（按 `state().viewport` 现算 ✓ 与视口/缩放/布局无关 ✓）。 */
 const screenOf = (x, y) => evaluate(`(() => {
   const s = window.yanshi.state();
   const b = document.getElementById("board").getBoundingClientRect();
@@ -297,13 +279,9 @@ if (!(atomsBefore < atomsMid)) bad("取下那一步根本没写原子（前提�
 if (atomsAfter !== atomsMid) bad("本来就没有蒙版却仍写了一条空改动", { atomsMid, atomsAfter });
 else ok("再点一次不写任何原子", { count: atomsAfter });
 
-// ---------- ⑧ 页面不许抛错 ----------
 if (pageErrors.length) bad("页面抛出 " + pageErrors.length + " 条 JS 错误", pageErrors.slice(0, 3));
 else ok("全程 0 条 JS 错误");
 
-// ---------- ⑨ 勾掉「服务器渲染」：改文档的烘焙必须**如实落服务端**，不许假归因 ----------
-//   `48f3190`（合入外部 changes.patch）把 `callTool` 路由改成「**勾掉服务器渲染只关像素
-//   路径** ⇒ 改文档的工具仍走服务端」（`viewer-app.js` 的 `localOnly || readOnly` 闸 ✓）
 await evaluate(`localStorage.setItem("yanshi.serverRender", "0"); 1`);
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");

@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// **判据：PWA 本地 `preview_preset{render}` ⇒ 必须与服务端**渲同一张图 ✓ ★**（第 六百七十五 节）。
-//
-//   `render_preview_image` ／ JS 的 `p2PresetRenderPreview`）⇒ 唯一可信的说法还是「同一输入同一输出」✓
-//
-//
-//
-//
-//   （**⇒ 变异脚本是一次性临时工具 ✗ 跑完就删 ⇒ 所以这里只指台账，不指一个将来不存在的文件名 ✓**）
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -58,7 +50,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**（与其它 PWA 判据同一纪律 ✓）。 */
 const callLocal = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LOCAL_DOC}`, {
@@ -105,14 +96,12 @@ const seedLoc = await callLocal("import_image", {
 check(seedSrv.body && seedSrv.body.ok === true && seedLoc.body && seedLoc.body.ok === true,
   `种子图（往源图层导入位图）没成功 ✗ 服务端 ${show(seedSrv.body)}｜本地 ${show(seedLoc.body)} ⇒ 输入没造出来，后面的断言全是安慰剂`);
 
-// ---- 取两边的预设库并挑两类：**纯 adjustment**（断全等）／**含 noise 或 film_grain**（断容差）----
 const libSrv = await callServer("list_presets", {});
 const libLoc = await callLocal("list_presets", {});
 const ids = (libSrv.body && libSrv.body.presets || []).map((p) => p.preset_id);
 check(Array.isArray(ids) && ids.length > 0, `服务端预设库为空 ✗（实测 ${show(libSrv.body)}）⇒ 前提不成立`);
 check(libLoc.body && Array.isArray(libLoc.body.presets) && libLoc.body.presets.length === ids.length,
   `本地预设库套数与服务端不同 ✗ 服务端 ${ids.length}｜本地 ${show(libLoc.body && libLoc.body.presets && libLoc.body.presets.length)}`);
-/** `preview_preset`（不带 render）⇒ 拿展开出来的 ops（**不写状态 ✓**）。 */
 const opsOf = async (pid) => {
   const r = await callLocal("preview_preset", { preset_id: pid });
   return (r.body && Array.isArray(r.body.ops)) ? r.body.ops : null;
@@ -134,8 +123,6 @@ if (!pureId || !grainId) {
   process.exit(3);
 }
 
-// ---- 比对器 ----
-/** **像素差 ✗**：返回 `{不同字节, 最大单通道差}`（**尺寸/通道不同 ⇒ 直接判红 ✓ 不比内容 ✓**）。 */
 const pixelDiff = (a, b) => {
   if (!a || !b) return null;
   if (a.width !== b.width || a.height !== b.height || a.channels !== b.channels) {
@@ -148,7 +135,6 @@ const pixelDiff = (a, b) => {
   }
   return { diff, max, total: a.data.length };
 };
-/** **同一份 preview 请求打到两边 ✗**（**断的是**结构字段＋像素 ✓**）。 */
 const previewBoth = async (label, args, opts) => {
   const srv = await callServer("preview_preset", args);
   const loc = await callLocal("preview_preset", args);
@@ -260,7 +246,6 @@ const [g1Srv, g1Loc] = await previewBoth(`容差（${grainId}@strength1）`,
     `png 回带改变了代理几何 ✗ 服务端 ${srv.body.image_width}×${srv.body.image_height}｜本地 ${loc.body.image_width}×${loc.body.image_height}`);
 }
 
-// **⑥ render 参数的校验 ⇒ 两边同一句话 ✗**（**参数写错时报错必须一致 ✓ 否则 PWA 里的错误码与服务器不同 ✓**）。
 const BAD_RENDERS = [
   ["max_edge 越界", { max_edge: 64 }],
   ["max_edge 不是数", { max_edge: "big" }],

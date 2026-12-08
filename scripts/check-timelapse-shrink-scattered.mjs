@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//   而他们的包是**散布型**（200 张 `import_image` 分散在 `4608×8192` 上，8 个图层）
-//
-//
-//   `payload`: {bitmap:{blob_hash:"sha256:<hex>", mime_type, size}, width, height, region, refs.blobs, type:"raster_patch"}
-//
-//
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -147,12 +140,10 @@ if (plain.tiles < 0 || shrunk.tiles < 0) {
   console.error("  ⊘ 不可判：没解析到渲染账（判据要靠它拿 tile 数）");
   process.exit(3);
 }
-// ① 结构量：缩之后必须真的少渲
 if (!(shrunk.tiles < plain.tiles)) {
   console.error(`  ✗ 缩之后脏区 tile 没变少（不缩 ${plain.tiles} vs 缩 ${shrunk.tiles}）⇒ 降采样回放没生效`);
   process.exit(1);
 }
-// ② 内容：两种模式的末帧都必须有内容，且缩后不许塌成纯色
 if (plain.colours <= 1) {
   console.error(`  ✗ 不缩的末帧只有 ${plain.colours} 种颜色 ⇒ 夹具本身没画上内容（不是产品问题，先修夹具）`);
   process.exit(3);

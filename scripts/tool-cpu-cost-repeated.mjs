@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ⇒ **∴ 做法**：**每轮**删掉 `<root>/docs/<doc>/render.{png,seq}`**✗
-//
-//
-// 用法：node scripts/tool-cpu-cost-repeated.mjs [--rounds N] [--doc <id>]
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
@@ -19,8 +13,6 @@ const arg = (name, dflt) => {
 };
 const ROUNDS = Number(arg("--rounds", 3));
 const DOC = arg("--doc", "art_60301188_4k_monet_sunrise");
-//      open '/home/crow/yanshi-tmp/real-cold/docs/art_60301188_4k_monet_sunrise…'`
-//   **∴ 修法 ✗**：**优先环境变量**✗ ＋ **∴ 缺省用**标准临时目录**（**∴ 与**其余工具一致 ✓）★
 const ROOT = arg("--root", process.env.YANSHI_REAL_COLD_ROOT || join(tmpdir(), "yanshi-real-cold"));
 if (!existsSync(ROOT)) {
   console.error(`  ⊘ 不可判：冷启动夹具目录不存在（${ROOT}）⇒ 本次没验，不能报绿`);
@@ -45,7 +37,6 @@ const median = (xs) => {
   return s.length === 0 ? 0 : s[Math.floor(s.length / 2)];
 };
 
-/** **∴ 解析一行 PROBE ✗**（**阶段毫秒 ＋ 文件大小 ✓）。 */
 const parseProbe = (line) => {
   const grab = (label) => {
     const m = line.match(new RegExp(`${label}=([0-9.]+)(ms|µs|s)`));
@@ -92,7 +83,6 @@ for (let round = 1; round <= ROUNDS; round += 1) {
       body: JSON.stringify({ region: { x: 0, y: 0, w: meta.width, h: meta.height } }),
     })).json();
     const wall = Number(process.hrtime.bigint() - t0) / 1e6;
-    // **∴ 聚合**全部 chunk** 的 `primitive:Shape` 与其它标签 ✓（**∴ 不能只取一行 ✓）**
     const shapeMs = [...stderr.matchAll(/primitive:Shape=([0-9.]+)(ms|µs|s)×([0-9]+)/g)]
       .reduce((acc, m) => {
         const v = Number(m[1]);

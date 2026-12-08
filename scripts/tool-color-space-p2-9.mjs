@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// **P2-9：`color_space` 补齐三路**（`try_stroke` / `brush_preview` / `update_stroke`）：
-//   与期 1 C1（`brush_stroke` / `medium_stroke`）同口径 —— 显式参数只认 `"srgb"` / `"linear"`，
-//   回显实际生效的单位（`"linear"` / `"srgb_bytes"` / `"hex"`）。
-//   `brush_preview` 顶层 `color_space` 仍是混色与输出的空间（恒 `"srgb"`），不要与
-//   `applied.color_space`（输入色的解释空间）混淆。
-//
-//   ① try_stroke srgb 浮点臂 ⇒ `applied.color_space == "srgb_bytes"`，commit 后采样 (115,97,77) ±3；
-//   ② try_stroke 缺省浮点臂 ⇒ 回显 `"linear"`，commit 后采样 (179,166,149) ±3；
-//      commit 后采样仍 (115,97,77) ±3；
-//      顶层 `color_space` 仍是 `"srgb"`；
-//      与 ⑥ 差 ≥ 50；
-//      新 blob 哈希 ≠ 旧哈希，且 `source.color_space == "srgb"`（画布像素不断：光栅重跑像素
-//      不落地是既有已知红，Rust 测试 `update_stroke_recolours_a_brush_stroke` 已 #[ignore]）；
-//      `source.color_space == "linear"`；
-//      （重跑确定性 + 空间持久化）；
-//
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-color-space-p2-9.mjs <base-url>"); process.exit(2); }
 
@@ -72,19 +56,15 @@ const tryArm = async (doc, args) => {
   return { r, sample };
 };
 
-// ① try_stroke srgb 浮点臂
 const tSrgb = await tryArm(`cs9-try-srgb-${process.pid}`, { color_space: "srgb" });
 check(tSrgb.r.applied?.color_space === "srgb_bytes", `① try srgb 浮点臂回显 color_space=${tSrgb.r.applied?.color_space}（应为 srgb_bytes）`);
 check(close(tSrgb.sample, SRGB_BYTES, 3), `① try srgb [0.45,0.38,0.30] commit 后显示=${JSON.stringify(tSrgb.sample)}（应为 115,97,77 ±3）`);
-// ② try_stroke 缺省浮点臂
 const tDef = await tryArm(`cs9-try-def-${process.pid}`, {});
 check(tDef.r.applied?.color_space === "linear", `② try 不传 color_space 回显 color_space=${tDef.r.applied?.color_space}（应为 linear）`);
 check(close(tDef.sample, LINEAR_BYTES, 3), `② try 缺省浮点 commit 后显示=${JSON.stringify(tDef.sample)}（应为 179,166,149 ±3，缺省仍是线性）`);
-// ③ try_stroke linear 显式臂
 const tLin = await tryArm(`cs9-try-lin-${process.pid}`, { color_space: "linear" });
 check(tLin.r.applied?.color_space === "linear", `③ try linear 显式臂回显 color_space=${tLin.r.applied?.color_space}（应为 linear）`);
 check(close(tLin.sample, tDef.sample, 3), `③ try linear 显式臂与缺省臂逐通道 |Δ|≤3（实测 ${JSON.stringify(tLin.sample)} vs ${JSON.stringify(tDef.sample)}）`);
-// ④ try_stroke 非法值
 const badDoc = `cs9-try-bad-${process.pid}`;
 const badToken = await mkdoc(badDoc);
 await call(badDoc, badToken, "create_layer", { layer_id: "L", name: "l" });
@@ -96,7 +76,6 @@ check(bad.ok === false, `④ try color_space:"lab" ⇒ ok=${bad.ok}（应为 fal
 check(bad.error_code === "invalid_argument", `④ try 报错码=${bad.error_code}（应为 invalid_argument）`);
 const badDetail = JSON.stringify(bad.context?.detail ?? bad);
 check(badDetail.includes("srgb") && badDetail.includes("linear"), `④ try 报错里列出两个允许值（实测 ${badDetail.slice(0, 120)}）`);
-// ⑤ try_stroke based_on 继承空间
 const inhDoc = `cs9-try-inh-${process.pid}`;
 const inhToken = await mkdoc(inhDoc);
 await call(inhDoc, inhToken, "create_layer", { layer_id: "L", name: "l" });
@@ -135,7 +114,6 @@ check((pSrgb.max_channel_delta ?? 0) - (pLin.max_channel_delta ?? 0) >= 50, `⑦
 const pDef = await previewArm(`cs9-pv-def-${process.pid}`, {});
 check(pDef.applied?.color_space === "linear", `⑧ preview 缺省臂回显=${pDef.applied?.color_space}（应为 linear）`);
 check(Math.abs((pDef.max_channel_delta ?? -1) - (pLin.max_channel_delta ?? -1)) <= 5, `⑧ preview 缺省臂 delta ≈ linear 臂（实测 ${pDef.max_channel_delta} vs ${pLin.max_channel_delta}）`);
-// ⑨ brush_preview 非法值
 const pvBadDoc = `cs9-pv-bad-${process.pid}`;
 const pvBadToken = await mkdoc(pvBadDoc);
 await call(pvBadDoc, pvBadToken, "create_layer", { layer_id: "L", name: "l" });
@@ -145,10 +123,6 @@ const pvBad = await call(pvBadDoc, pvBadToken, "brush_preview", {
 check(pvBad.ok === false, `⑨ preview color_space:"lab" ⇒ ok=${pvBad.ok}（应为 false）`);
 check(pvBad.error_code === "invalid_argument", `⑨ preview 报错码=${pvBad.error_code}（应为 invalid_argument）`);
 
-// ⑩⑪⑫ update_stroke 光栅重跑（三臂同一文档：换色+空间 → 同色换空间 → 再换色不给空间）
-//   **为什么不断画布像素**：光栅重跑的像素不落地是既有已知红（Rust 测试
-//   `update_stroke_recolours_a_brush_stroke` 已 #[ignore]：换色后画布仍是旧色，
-//   像素断言只放在矢量臂 ⑭（矢量路径渲染正常）。
 const upDoc = `cs9-up-${process.pid}`;
 const upToken = await mkdoc(upDoc);
 await call(upDoc, upToken, "create_layer", { layer_id: "L", name: "l" });
@@ -183,14 +157,12 @@ check(up4.ok === true, `⑫ 再换色不给空间接受（ok=${up4.ok}）`);
 const got4 = await call(upDoc, upToken, "get_object", { object_id: "B1" });
 check(got4.data?.source?.color_space === "linear", `⑫ 再换色不给空间，source.color_space=${got4.data?.source?.color_space}（应仍为 linear）`);
 check(got4.data?.bitmap?.blob_hash === linearHash, `⑫ 同色同空间重跑 ⇒ blob 应与 linear 臂相同（重跑是确定性的）`);
-// ⑬ update_stroke 非法值
 const upBad = await call(upDoc, upToken, "update_stroke", {
   object_id: "B1", core: { color_space: "lab" },
 });
 check(upBad.ok === false, `⑬ update color_space:"lab" ⇒ ok=${upBad.ok}（应为 false）`);
 check(upBad.error_code === "invalid_argument", `⑬ update 报错码=${upBad.error_code}（应为 invalid_argument）`);
 
-// ⑭ update_stroke 矢量笔迹（draw_stroke）
 const vecDoc = `cs9-vec-${process.pid}`;
 const vecToken = await mkdoc(vecDoc);
 await call(vecDoc, vecToken, "create_layer", { layer_id: "L", name: "l" });

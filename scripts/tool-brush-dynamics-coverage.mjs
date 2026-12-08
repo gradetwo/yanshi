@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -26,7 +24,6 @@ if (wanted.size === 0) { console.log("  ✗ 没从 .myb 里读到任何 inputs �
 
 const resolver = /match_indices\('_'\)/.test(src) && src.includes("from_cname(setting_name)");
 const missing = resolver ? [] : [...wanted].filter((w) => !have.has(w));
-// 名字解析器必须在：否则覆盖率掉回 7/187，而 MAPPING 条数不变 => 只数条数发现不了。
 if (!resolver) {
   console.log("  ✗ 源码里没有 {设置}_{输入} 的名字解析器 => 覆盖率只有 7/187（3.7%）");
   process.exit(1);

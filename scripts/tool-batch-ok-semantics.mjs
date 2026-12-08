@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// **批量顶层 `ok` 即全成**（A6 方案 ①，Wang 2026-10-25 裁定）：
-//   + `error` 指路 `failed_calls`；`swatch` 同款（`ok` == `all_ok`）。
-//   （此前：顶层 `ok` 只表示「请求跑完了」，一批里 17 笔全被打回仍 `ok:true` ——
-//    外部 agent 只读 `ok` 就以为成功了，`fail_count=1` 被漏看。）
-//
-// **判据**：
-//      + `error` 提到 `failed_calls` + 恒等式 `ok_count + fail_count == count`
-//      （HTTP 上部分失败现在返回 **400** 状态码 —— `call` helper 照常读 JSON 体，
-//       不把非 200 当传输失败；`fetch` 本来就不抛错，直接 `response.json()`）；
-//
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-batch-ok-semantics.mjs <base> <doc> <token>");
@@ -51,7 +41,6 @@ const legal = {
 // —— 与 `tool-batch-reports-failed-subcalls.mjs` 同一个造失败办法。
 const illegal = { ...legal, points: [[30, 60, 0.8], [60, 70, 0.8]], preview: false };
 
-// ① 一批里 1 笔失败
 const mixed = await call("batch", {
   calls: [
     { tool: "medium_stroke", arguments: illegal },
@@ -78,7 +67,6 @@ check(
 );
 check(mixed.status === 400, `① 部分失败 ⇒ HTTP 状态=${mixed.status}（应为 400）`);
 
-// ② 全合法批
 const clean = await call("batch", {
   calls: [{ tool: "medium_stroke", arguments: legal }],
 });
@@ -86,7 +74,6 @@ check(clean.body.ok === true, `② 全合法批 ⇒ 顶层 ok=${clean.body.ok}�
 check(clean.body.all_ok === true, `② 全合法批 ⇒ all_ok=${clean.body.all_ok}（应为 true）`);
 check(clean.status === 200, `② 全合法批 ⇒ HTTP 状态=${clean.status}（应为 200）`);
 
-// ③ swatch 部分失败：1 支不存在的笔刷 + 1 支真笔刷
 const swatchMixed = await call("swatch_brush_strokes", {
   brushes: ["calligraphy", "no_such_brush_xyz.myb"],
   size: 24,
@@ -107,7 +94,6 @@ check(
 );
 check(swatchMixed.status === 400, `③ swatch 部分失败 ⇒ HTTP 状态=${swatchMixed.status}（应为 400）`);
 
-// ④ swatch 全成
 const swatchClean = await call("swatch_brush_strokes", {
   brushes: ["calligraphy", "100%_Opaque.myb"],
   size: 24,

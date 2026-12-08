@@ -1,5 +1,3 @@
-// **撤销/重做快捷键的真机验收** ✓（用户 §六-15 ✓）。
-// 判据三条事实 ✓：① 画一笔 ⇒ 有墨 ✓；② **Ctrl+Z ⇒ 墨量降回 0** ✓；③ **Ctrl+Shift+Z ⇒ 墨量回来** ✓。
 (async () => {
   const out = {};
   const board = document.getElementById("board");
@@ -26,7 +24,6 @@
   const key = (shift) => window.dispatchEvent(new KeyboardEvent("keydown",
     { key: "z", code: "KeyZ", ctrlKey: true, shiftKey: shift, bubbles: true, cancelable: true }));
   out.inkEmpty = await ink();
-  // ① 画一笔 ✓
   const brush = document.querySelector('button[data-tool="brush"]');
   if (brush) brush.click();
   await new Promise((r) => setTimeout(r, 400));
@@ -44,11 +41,9 @@
     pointerType: "mouse", isPrimary: true, button: 0, clientX: b.clientX, clientY: b.clientY }));
   await new Promise((r) => setTimeout(r, 2000));
   out.inkAfterPaint = await ink();
-  // ② Ctrl+Z ✓
   key(false);
   await new Promise((r) => setTimeout(r, 2500));
   out.inkAfterUndo = await ink();
-  // ③ Ctrl+Shift+Z ✓
   key(true);
   await new Promise((r) => setTimeout(r, 2500));
   out.inkAfterRedo = await ink();

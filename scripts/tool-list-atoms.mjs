@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// **`list_atoms` 必须能按 label 筛、按 seq 倒序、limit 生效**（需求 v2 §4.3）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,21 +26,17 @@ await call("brush_stroke", { layer_id: "p", brush: "100%_Opaque", points: [[100,
 
 const failures = [];
 
-
-// ⑩ layer_id：按图层筛（唯一还没测过的维度）。用**恒等式**验：L1 + L2 = 全部
 const allForLayer = await call("list_atoms", { limit: 50 });
 const byL1 = await call("list_atoms", { limit: 50, layer_id: "p" });
 const byNope = await call("list_atoms", { limit: 50, layer_id: "NOPE-LAYER" });
 console.log(`  layer_id=p ⇒ ${byL1.count} 条｜NOPE ⇒ ${byNope.count} 条｜全部 ⇒ ${allForLayer.count} 条`);
 if ((byL1.atoms ?? []).some((a) => a.layer_id !== "p")) failures.push("layer_id=p 返回了别的图层的原子 ✗");
 if (Number(byNope.count) !== 0) failures.push(`不存在的图层应得 0 条，实测 ${byNope.count} ✗`);
-// 恒等式：该图层的条数 ≤ 全部条数（不能凭空多出来）
 if (Number(byL1.count) > Number(allForLayer.count)) {
   failures.push(`layer_id=p 得 ${byL1.count} 条，比全部 ${allForLayer.count} 条还多 ⇒ 筛选没生效 ✗`);
 }
 
 const full = await call("list_atoms", { limit: 5 });
-// **用 16 而不是 64**：判据里画的笔画区域可能小于 64px，那样缩放条件不触发（是我第一次写错的原因）
 const small = await call("list_atoms", { limit: 5, thumb_size: 16 });
 const fullLen = ((full.atoms ?? [])[0]?.thumbnail ?? "").length;
 const smallLen = ((small.atoms ?? [])[0]?.thumbnail ?? "").length;
@@ -68,7 +63,6 @@ if (sorted.length >= 2) {
   if (Number(none.count) !== 0) failures.push(`since_seq 给最大 seq 应得 0 条，实测 ${none.count} ✗`);
 }
 
-// ⑧ 缩略图：缺省每条带一张，want_thumb=false 时一张都不带（外部复测方靠看图认笔）
 const withThumb = await call("list_atoms", { limit: 10 });
 const noThumb = await call("list_atoms", { limit: 10, want_thumb: false });
 console.log(`  缩略图 ⇒ 缺省 ${withThumb.thumbnail_count} 张｜want_thumb=false ⇒ ${noThumb.thumbnail_count} 张`);
@@ -78,7 +72,6 @@ if (Number(withThumb.thumbnail_count) !== Number(withThumb.count)) {
 if ((withThumb.atoms ?? []).some((a) => !a.thumbnail)) failures.push("缺省时有条目没有 thumbnail ⇒ 说了给却不给 ✗");
 if (Number(noThumb.thumbnail_count) !== 0) failures.push(`want_thumb=false 时仍有 ${noThumb.thumbnail_count} 张缩略图 ⇒ 开关没生效 ✗`);
 
-// ⑦ 缺省只列笔迹（外部 §110：seq=2 是 create_layer，没有笔刷名，会被误当成"同一支笔有一笔记不上"）
 const def = await call("list_atoms", { limit: 50 });
 const defKinds = [...new Set((def.atoms ?? []).map((a) => a.kind))];
 const withNon = await call("list_atoms", { limit: 50, include_non_stroke: true });
@@ -118,7 +111,6 @@ for (let i = 1; i < listAll.length; i += 1) {
   }
 }
 
-// ③ limit 生效
 const one = await call("list_atoms", { limit: 1 });
 console.log(`  limit=1 ⇒ ${(one.atoms ?? []).length} 条`);
 if ((one.atoms ?? []).length !== 1) failures.push(`limit=1 应得 1 条，实测 ${(one.atoms ?? []).length} 条 ✗`);

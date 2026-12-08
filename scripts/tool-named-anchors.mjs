@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// **★ 命名锚点（真机报告 2026-10-15：解决跨会话"错位"）★**
-//
-// **与 `tool-anchors.mjs` 的区别** ✗：那一条测的是 **P1 ⑫ 视觉锚点**（`brush_stroke{anchor_mode:"data"}`
-// 在缩略图旁边回结构化坐标 ✓，每次落笔一次性 ✓）；**这一条**测的是**文档级、命名、持久**的锚点 ✓
-//
-// **要证的四件事**：
-//   ① `set_anchor` 之后 `get_anchors` 能读回**同一坐标** ✓（含可选 `note` ✓）；
-//   ③ **不跨文档泄漏** ✗（A 文档的锚点不该出现在 B 文档 ✓）；
-//   ④ **删不存在的锚点必须报错** ✓ —— 这一条是**实测抓出来的 bug** ✓：
-//      折叠是**容错**的 ✓（原子 `precondition` 失败只产生 `FoldWarning` ✗，工具调用照样 `ok=true` ✗）
-//      => 第一版只靠 `fold::precondition` 里的检查 ⇒ "删不存在的锚点"返回 **`ok=true`** ✗✗
-//      ⇒ 改成在**工具层先查**（且错误里**列出已有锚点** ✓）。
-//
-//   （实测：设 left_eye/right_eye/nose_tip ⇒ 杀进程重启 ⇒ `get_anchors` 返回
-//
-// 用法：node scripts/tool-named-anchors.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-named-anchors.mjs <base-url>");
@@ -81,7 +65,6 @@ const main = async () => {
     }
   }
 
-  // ② 同名覆盖
   const over = await call(docA, tokenA, "set_anchor", { name: "left_eye", x: 270.5, y: 288.5 });
   const after = await call(docA, tokenA, "get_anchors", {});
   const left = (after.anchors || {}).left_eye || {};
@@ -90,7 +73,6 @@ const main = async () => {
   if (after.count !== 3) bad.push(`② 覆盖不该改变数量（应仍为 3，实际 ${after.count}）`);
   if (left.x !== 270.5 || left.y !== 288.5) bad.push("② 覆盖没生效（读回的还是旧坐标 ✗）");
 
-  // ③ 不跨文档
   const other = await call(docB, tokenB, "get_anchors", {});
   console.log(`  ③ 另一份文档 count=${other.count}`);
   if (other.count !== 0) bad.push(`③ 锚点泄漏到别的文档了（应 0，实际 ${other.count}）✗`);

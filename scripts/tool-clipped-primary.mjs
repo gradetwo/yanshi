@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// **`painted_pixels_clipped` 是主口径，`painted_pixels` 只是裁剪前的面积**（A3）
-//
-//   位图选区裁剪时可能一个像素都不落而回执照样 `ok:true`。
-//   并存方案：保留 `painted_pixels`，新增同值字段 `painted_pixels_raw`；
-//   registry 的 summary 写明"覆盖率/落墨量以 clipped 为准"。
-//
-// **判据**：
-//      （相对关系断言，不写死像素数；对称笔迹，左右两半等长）；
-//   ② `painted_pixels_raw` 与 `painted_pixels` 同值。
-//
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-clipped-primary.mjs <base> <doc> <token>");

@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//   `medium_stroke` 接受 6 个介质名（oil/watercolor/marker/pencil/pixel/example），
-//   而 `medium_brush_keywords` 的 match **只有 5 个臂**（oil/watercolor/sketch/ink/pastel）
-//
-//
-//   必须**严格小于**「不带 medium」的支数（否则说明没筛）。
-//
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +25,6 @@ const call = (tool, args) => fetch(`${base}/api/tools/${tool}?doc=${doc}&token=$
 }).then((r) => r.json());
 
 const caps = await call("list_engine_capabilities", {});
-//   `example` 在 `assets/brushes/*.myb` 里**一个笔刷都没有**（实测 0 支）
 const names = [...(caps?.mediums ?? [])];
 if (!names.length) { console.error("  ⊘ 不可判：拿不到 mediums（判据前提不成立）"); process.exit(3); }
 const all = await call("list_brushes", {});

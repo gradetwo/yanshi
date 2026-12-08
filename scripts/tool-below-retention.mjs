@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法：node scripts/tool-below-retention.mjs <base-url>
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -50,8 +45,6 @@ const main = async () => {
   for (const x of rounds) {
     console.log(`    第 ${x.r + 1} 轮 (${x.key}) ⇒ ${x.before} → ${x.after}${x.grew ? " ✓" : " ✗"}`);
   }
-  //     ```
-  //     ```
   const laterRounds = rounds.filter((x) => x.r >= 1);
   const grew = laterRounds.filter((x) => x.grew).length;
   console.log(`  ⇒ 第 2 轮起自增 ${grew}/${laterRounds.length} 次（第 1 轮是每个区域的首次渲染 ⇒ 不计 ✓）`);

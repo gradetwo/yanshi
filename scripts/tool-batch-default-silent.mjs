@@ -12,7 +12,6 @@ const token = (await (await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ doc_id: doc, width: 240, height: 180 }) })).json()).token;
 
-// **只看具体字段**：预览"存在且非 null"才算带（扫整串 JSON 会误命中别的字段名）。
 const withPreview = (result) => {
   const value = (result && result.preview !== undefined) ? result.preview : undefined;
   return value !== undefined && value !== null;

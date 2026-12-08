@@ -1,7 +1,3 @@
-// **长批次中途的预览判据**（测试报告 §一.4）：`batch` 在一个循环里跑完，
-// 单线程服务下这期间别的写盘路径没有机会 ⇒ `render.png` 会冻结"整批时长"。
-// 新增 `preview_every_n_strokes` / `preview_interval_ms` 让**循环内部**周期性放行一次预览。
-//                          ③ 给了工作区路径时，顺便量 `render.png` 是否真的被写过（可选，跳过会打印）。
 installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-batch-preview.mjs <base-url>"); process.exit(2); }

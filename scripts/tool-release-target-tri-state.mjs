@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// 判据：`target_installed()` 的**三态**必须分开（0=已安装，1=明确没装，2=无法判断）。
-//
-// 调用方放心去构建 ⇒ 后面才炸，而且报的是**误导性错误**（看着像工具链坏，其实根本没装）。
-// 当时的静态判据全绿，只有发布包才暴露 —— 所以这条必须能红。
-//
-// 判据（都能红）：用**假的 HOME** 造三种文件系统状态，断言 return code 分别是 0 / 1 / 2。
-// 只提取该函数本身（sed 取 `target_installed()` 到第一个 `}`），不跑脚本主体。
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -14,14 +7,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { trackTemp } from "./lib/temp-dirs.mjs";
 
-// 于是 cwd 不同（runner 可能在别处跑，或把脚本复制走）就会找不到文件；
-// 这样"变异后仍绿"就可能是**没读到我变异的那个文件**，而不是判据真的能红。
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(REPO_ROOT, "scripts/package-release.sh");
 const failures = [];
 const TARGET = "x86_64-unknown-linux-musl";
 
-// 1) 只取函数体，避免跑脚本主体。
 let fn = "";
 try {
   fn = execFileSync("sed", ["-n", "/^target_installed()/,/^}/p", SCRIPT], { encoding: "utf8" });

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//   · `set_layer_blend` 本地**只认 11 种混合模式** ✗ ⇒ 图层面板选 `linear_light`／`soft_light`
-//   · `set_layer_blend`／`lock_layer`／`unlock_layer`／`set_property` 对**不存在的图层／对象**
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -76,7 +71,6 @@ function firstDiff(a, b, path = "") {
   }
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
-// **服务端 HTTP 信封 ✗ 不是工具契约** ✓（`created`／`opened`／`timings` 逐次不同 ✓）⇒ 比对前两边都剥掉 ✓。
 const SERVER_ENVELOPE = ["created", "opened", "timings"];
 const strip = (body) => {
   const out = { ...(body || {}) };
@@ -96,9 +90,6 @@ function compareBody(label, srv, loc) {
   const vs = strip(srv.body), vl = strip(loc.body);
   check(same(vs, vl), `${label}：全字段不一致 ✗\n     首个差异 ${firstDiff(vs, vl) || "（结构相等但 same 判不等 ⇒ 数值口径）"}`);
 }
-/** **写端点只比契约字段 ✗ 不比整份响应 ✓**：服务端的 `applied`／`atoms` 里带
- *  `atom_id`／`preview.thumb_url`／`timings`（**逐次不同 ✓，本地没有也不该编** ✗）
- *  ⇒ 所以写端点断「状态 ＋ ok ＋ 选定的契约字段」✓（**选定字段必须是两边都有的 ✓**）。 */
 function compareSuccess(label, srv, loc, pick = []) {
   check(srv.status === 200 && srv.body && srv.body.ok === true,
     `${label}：服务端应 200/ok ✗ 状态 ${srv.status}｜${show(srv.body)}`);
@@ -152,7 +143,6 @@ async function localCall(tool, args, doc) {
       context: { detail: String((e && e.message) || e).slice(0, 300) } } };
   }
 }
-/** **把服务端的完整原子按 seq 顺序喂进本地文档 ✓**（判据装配，见文件头；**只能播一次** ✓）。 */
 async function seedLocal(serverDoc, token, localDoc) {
   const res = await nativeFetch(`${BASE}/api/atoms?doc=${encodeURIComponent(serverDoc)}&since=0&token=${token}`);
   const body = await res.json().catch(() => null);
@@ -170,7 +160,6 @@ const RED = [1, 0, 0, 1];
 const rect = (objectId, layerId) => ["draw_shape", { layer_id: layerId, object_id: objectId,
   data: { geometry: { kind: "rect", bbox: { x: 0, y: 0, w: 5, h: 5 } }, color: RED } }];
 
-/** **一个 case 开一份服务端文档 ＋ 一份本地文档** ✓（前序失败 ⇒ `exit(3)`：那是前提 ✗ 不是产品 ✓）。 */
 async function makeCase(key, ops) {
   const serverDoc = `ecs-${key}-${UNIQ}`;
   const localDoc = `ecl-${key}-${UNIQ}`;
@@ -193,7 +182,6 @@ async function makeCase(key, ops) {
   };
 }
 
-// ══ §A 能力表：整份同形 ＋ counts 恒等式 ═══════════════════════════════════════
 {
   const ctx = await makeCase("a", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
@@ -224,12 +212,10 @@ async function makeCase(key, ops) {
       && new Set(body.brush_settings).size === body.brush_settings.length,
     `§A brush_settings（${who}）不应有重复项 ✗ ${show(body.brush_settings)}`);
   }
-  // 入口校验：零参数工具的「可用参数：无」也要逐字 ✓。
   const [sBad, lBad] = await ctx.both("list_engine_capabilities", { foo: 1 });
   compareError("§A2 未知参数", sBad, lBad, "invalid_argument", 400);
 }
 
-// ══ §B set_layer_blend：13 种模式 ＋ 归一化 ＋ 八种错误 ═══════════════════════════
 {
   const ctx = await makeCase("b", [
     ["create_layer", { layer_id: "L1", kind: "raster", name: "层一" }],
@@ -282,7 +268,6 @@ async function makeCase(key, ops) {
   }
 }
 
-// ══ §C lock_layer／unlock_layer ═════════════════════════════════════════════════
 {
   const ctx = await makeCase("c", [
     ["create_layer", { layer_id: "L1", kind: "raster", name: "层一" }],
@@ -310,14 +295,12 @@ async function makeCase(key, ops) {
     const [s, l] = await ctx.both("lock_layer", args);
     compareError(label, s, l, code, status);
   }
-  // **`unlock_layer` 的错误文案带的是它自己的工具名** ✓（分支共用时最容易写死成 lock ✓）。
   const [sU, lU] = await ctx.both("unlock_layer", { layer_id: "L1", x: 1 });
   compareError("§C9 unlock 未知参数", sU, lU, "invalid_argument", 400);
   check(String(detailOf(sU)).startsWith("unlock_layer "),
     `§C9 文案应以 unlock_layer 开头 ✗ ${show(detailOf(sU))}`);
 }
 
-// ══ §D set_property：成功 ＋ 值类型／引用／锁 ═══════════════════════════════════
 {
   const ctx = await makeCase("d", [
     ["create_layer", { layer_id: "L1", kind: "raster", name: "层一" }],
@@ -361,7 +344,6 @@ async function makeCase(key, ops) {
     ["§D21 图层已删", { layer_id: "L2", key: "visible", value: false }, "precondition_failed", 409],
     ["§D22 对象已删", { object_id: "PG", key: "visible", value: false }, "precondition_failed", 409],
     ["§D23 锁层里的对象被拒", { object_id: "PK", key: "opacity", value: 0.5 }, "permission_denied", 403],
-    // **∴ 引用先于值类型 ✓**（`validate_commit` 的顺序 ✓）⇒ 两条都错时报的是引用 ✓。
     ["§D24 引用先于值类型", { layer_id: "NOPE", key: "visible", value: "yes" }, "reference_not_found", 404],
     ["§D27 空 layer_id", { layer_id: "", key: "visible", value: true }, "reference_not_found", 404],
     ["§D28 空 object_id", { object_id: "", key: "visible", value: true }, "reference_not_found", 404],
@@ -379,7 +361,6 @@ async function makeCase(key, ops) {
   compareSuccess("§D26 锁层的图层属性", s26, l26);
 }
 
-// ══ §E update_layer：计数恒等式 ＋ 错误 ＋ 半写分歧 ═══════════════════════════════
 {
   const ctx = await makeCase("e", [
     ["create_layer", { layer_id: "L1", kind: "raster", name: "层一" }],
@@ -407,7 +388,6 @@ async function makeCase(key, ops) {
   compareSuccess("§E4 锁层的图层属性", sL, lL, ["count"]);
   const errors = [
     ["§E5 混合模式未知", { layer_id: "L1", patch: { blend_mode: "BOGUS" } }, "invalid_argument", 400],
-    // **`update_layer` 不做大小写归一 ✗**（服务端 `BlendMode::parse` 严格 ✓；`set_layer_blend` 才归一 ✓）。
     ["§E6 混合模式大写被拒", { layer_id: "L1", patch: { blend_mode: "SCREEN" } }, "invalid_argument", 400],
     ["§E7 混合模式非字符串", { layer_id: "L1", patch: { blend_mode: 5 } }, "invalid_argument", 400],
     ["§E8 visible 非布尔", { layer_id: "L1", patch: { visible: "yes" } }, "invalid_argument", 400],

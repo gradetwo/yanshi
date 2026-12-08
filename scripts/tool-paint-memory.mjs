@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// 用法：node scripts/tool-paint-memory.mjs [笔数]
-//   PAINT_STROKES=200        画多少笔（缺省 200）
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -27,7 +22,6 @@ const DOC_SIZE = Number.isFinite(__doc) && __doc >= 64 ? Math.floor(__doc) : 512
 const __brush = Number(process.env.PAINT_BRUSH || 24);
 const BRUSH_SIZE = Number.isFinite(__brush) && __brush >= 1 ? Math.floor(__brush) : 24;
 const STROKES = Number.isFinite(__rawStrokes) && __rawStrokes > 0 ? Math.floor(__rawStrokes) : 30;
-//
 const pickPort = async (start) => {
   const net = await import("node:net");
   for (let port = start; port < start + 40; port += 1) {
@@ -55,7 +49,6 @@ if (BIN_IS_DEBUG) {
 }
 
 const work = trackTemp(mkdtempSync(join(tmpdir(), "yanshi-paint-")));
-// **子进程输出落盘** ✓（第 823 轮 ✓）：`YANSHI_RENDER_PROBE=1` 时服务端会打印**各阶段耗时** ✓
 const CHILD_LOG = process.env.PAINT_CHILD_LOG || "/tmp/yanshi-paint-child.log";
 const child = spawn(BIN, ["--bind", "127.0.0.1:" + PORT, "--root", work, "--doc", "boot",
   "--width", String(DOC_SIZE), "--height", String(DOC_SIZE), "--assets-dir", "assets"], { stdio: ["ignore", "pipe", "pipe"] });
@@ -146,7 +139,6 @@ try {
   const cpuSeconds = after.cpuSeconds - before.cpuSeconds;
   const cpuPerStroke = (cpuSeconds * 1000) / Math.max(1, ok);
 
-  // render_region 只渲染 ✓；brush_stroke 是全链 ✓。
   const timeIt = async (label, fn, rounds) => {
     const t0 = process.hrtime.bigint();
     for (let i = 0; i < rounds; i += 1) await fn(i);
@@ -178,7 +170,6 @@ try {
     "｜墙钟 " + wallSeconds.toFixed(2) + " s");
   console.log("  ⇒ 覆盖率：服务端 RSS ✓、服务端 CPU 时间 ✓；**浏览器侧内存/CPU 不在本判据内** ✗（见说明 ✓）");
 
-  //         ⇒ **∴ 若**里面有 `stamp:*`／`primitive:Stroke`**✗ ⇒ **∴ 那**就是笔触的分子** ✓ ★★
   if (probeLines.length) {
     const region = probeLines.filter((l) => l.includes("区域="));
     const show = process.env.PAINT_SHOW_PROBE === "1" ? probeLines.slice(-40) : region.slice(-3);
@@ -200,7 +191,6 @@ try {
   if (CPU_PER_STROKE_BUDGET !== null && cpuPerStroke > CPU_PER_STROKE_BUDGET) {
     fail("每笔 CPU " + cpuPerStroke.toFixed(1) + " ms 超过预算 " + CPU_PER_STROKE_BUDGET + " ms");
   }
-  //
   if (perStroke.length >= 6) {
     const third = Math.ceil(perStroke.length / 3);
     const mean = (xs) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);

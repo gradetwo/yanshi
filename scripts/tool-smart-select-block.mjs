@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//  `bbox_fill_ratio = 1`、`diagnostic_warning = null`；从右边取种子同样得 45000。
-//    （会让选中面积**偏小**、bbox 填充率**小于 1**）。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,11 +31,8 @@ for (const [tag, seed] of [["左半", [50, 150]], ["右半", [250, 150]]]) {
   const fill = Number(r.bbox_fill_ratio);
   console.log(`  ${tag} seed=${JSON.stringify(seed)} ⇒ ok=${r.ok}｜area=${area}｜fill=${fill}｜warn=${JSON.stringify(r.diagnostic_warning)}`);
   if (r.ok !== true) { failures.push(`${tag} 报错 ⇒ ${JSON.stringify(r.context ?? {})} ✗`); continue; }
-  // ① 面积必须**精确等于**半块像素数（梳子状传播会让它偏小）
   if (area !== EXPECT) failures.push(`${tag} 的 area=${area}，应精确等于 ${EXPECT}（半块）⇒ 泛洪漏像素 ✗`);
-  // ② bbox 填充率必须 = 1（纯色矩形块的 bbox 就是块本身）
   if (Math.abs(fill - 1) > 1e-6) failures.push(`${tag} 的 bbox_fill_ratio=${fill}，纯色块应为 1 ⇒ 选中区域不连续 ✗`);
-  // ③ 纯色块不该报泄漏/噪点告警
   if (r.diagnostic_warning) failures.push(`${tag} 报了未经预期的告警 ${JSON.stringify(r.diagnostic_warning)} ✗`);
 }
 if (failures.length) { console.log("  ✗ " + failures.join("；")); process.exit(1); }

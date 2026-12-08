@@ -1,5 +1,3 @@
-// 生成一份**最小合法 PSD**（8 位 / RGB / RLE）—— 用于真机验收「导入 PSD」✓。
-// 与 Rust 侧 `encode_psd` 同一格式 ✓：头 + 三段空段 + 压缩方式 + 逐通道 RLE ✓。
 import { writeFileSync } from "node:fs";
 
 const width = 240, height = 160;
@@ -7,7 +5,6 @@ const rgba = Buffer.alloc(width * height * 4);
 for (let y = 0; y < height; y++) {
   for (let x = 0; x < width; x++) {
     const i = (y * width + x) * 4;
-    // 一眼能认出的图案：红色渐变 + 右侧绿色方块 + 中间蓝色横带 ✓
     rgba[i] = Math.round((x / width) * 255);
     rgba[i + 1] = x > width * 0.6 ? 210 : 30;
     rgba[i + 2] = Math.abs(y - height / 2) < 16 ? 220 : 40;

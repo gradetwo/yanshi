@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// **控件高度是否统一**判据（用户原话：布局不规整、没专业软件的设计感）。
-//
-// 判据：页面上所有**可见**的 button / input / select 的 `getBoundingClientRect().height`
-//
-// 用法：node scripts/ui-control-heights.mjs <viewer-url> [cdpPort]
 const url = process.argv[2];
 const port = process.argv[3] || "9222";
 if (!url) { console.error("用法: node scripts/ui-control-heights.mjs <viewer-url> [cdpPort]"); process.exit(2); }

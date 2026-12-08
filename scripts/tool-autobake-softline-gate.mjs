@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-// **auto-bake 软线与门禁跳过组**（bake 二期 item 2：软线 1433，门禁预授权缺省 false）。
-//
-// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
-//   ① 软线：1432 笔无节、第 1433 笔带 soft_line 节与警告码、再画一笔无节（去重），
-//      状态里软线已发为真；
-//      同原因下一次内容调用无节（去重），预授权后下一次内容调用 bake 成功且
-//      回执含文本栅格化审计条目；
-//      回执含越界裁剪审计条目。注：越界载体必须用笔触而不用形状——形状是矢量
-//      图元，先触栅格化门禁（实测：形状层预授权越界后仍被栅格化原因跳过）；笔触
-//      是 Stroke 对象，越界只触越界门禁，门禁隔离才测得干净。
-//
-// 前提失败 exit(3)（判据前提不成立 ≠ 产品失败）；产品失败 exit(1)。
-// 用法：node scripts/tool-autobake-softline-gate.mjs
-//   （须先有新鲜的 target/release/yanshi-serve；见 run-criteria-local.sh）
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";
@@ -67,7 +53,6 @@ try {
   const call = async (tool, args) => (await fetch(base + "/api/tools/" + tool + "?doc=" + doc + "&token=" + created.token, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args || {}) })).json();
 
-  // ---- ① 软线 ----
   const cs = await call("create_layer", { layer_id: "S" });
   if (cs.ok !== true) failPre("建层 S 失败", cs);
   const sResps = await batchStrokes(call, "S", 1432);
@@ -80,7 +65,6 @@ try {
   const stS = await call("get_bake_status", { layer_id: "S" });
   check(Array.isArray(stS.layers) && stS.layers.length > 0 && stS.layers[0].soft_fired === true, "① 状态里软线已发为真", JSON.stringify(stS.layers || null).slice(0, 200));
 
-  // ---- ② 门禁跳过（栅格化）----
   const cg = await call("create_layer", { layer_id: "G" });
   if (cg.ok !== true) failPre("建层 G 失败", cg);
   const tx = await call("draw_text", { layer_id: "G", data: { text: "Hi", font: "builtin", size: 24, color: [0, 0, 0, 255], position: [20, 20] } });
@@ -101,7 +85,6 @@ try {
   const stG2 = await call("get_bake_status", { layer_id: "G" });
   check(Array.isArray(stG2.layers) && stG2.layers.length > 0 && stG2.layers[0].unbaked === 0, "② bake 后未 bake 数归零", JSON.stringify(stG2.layers || null).slice(0, 200));
 
-  // ---- ③ 门禁跳过（越界）----
   const cc = await call("create_layer", { layer_id: "C" });
   if (cc.ok !== true) failPre("建层 C 失败", cc);
   const shp = await call("draw_stroke", { layer_id: "C", data: { points: [[-10, 10], [300, 10]], size: 2, color: [200, 30, 30, 255] } });
@@ -124,4 +107,3 @@ try {
   process.exit(3);
 }
 
-// **变异点**（改坏实现必须红）：

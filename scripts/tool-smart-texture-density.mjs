@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//  实测（小形状 100×100，远离补丁说的上限 240）：
-//    density 0.1 → planned 10｜0.3 → 21｜0.5 → 28｜0.8 → 37｜1.0 → 41
-//  **必须用小形状**：360×360 上三档会撞上限 240（实测 210/199/199），看不出单调性。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +29,6 @@ for (const d of densities) {
   });
   if (r.ok !== true) { console.error(`density=${d} 报错：${JSON.stringify(r.context ?? {})}`); process.exit(1); }
   planned.push(Number(r.planned));
-  // 恒等式：真正画出的条数不许超过计划条数
   if (Number(r.strokes) > Number(r.planned)) {
     console.error(`density=${d}：strokes ${r.strokes} > planned ${r.planned} ⇒ 计划与实际矛盾 ✗`);
     process.exit(1);
@@ -41,13 +37,11 @@ for (const d of densities) {
 console.log(`  density ${densities.join("/")} ⇒ planned ${planned.join("/")}`);
 
 const failures = [];
-// ① 严格递增
 for (let i = 1; i < planned.length; i += 1) {
   if (!(planned[i] > planned[i - 1])) {
     failures.push(`density ${densities[i - 1]}→${densities[i]} 的 planned 没增加（${planned[i - 1]}→${planned[i]}）⇒ 密度映射坏了 ✗`);
   }
 }
-// ② 全部 > 0（否则「画了 0 条」而报 ok=true 就是静默降级）
 if (planned.some((v) => !(v > 0))) failures.push(`有 density 档位的 planned 是 0 ⇒ 报 ok 却没计划任何笔 ✗`);
 
 if (failures.length) { console.log("  ✗ " + failures.join("；")); process.exit(1); }

@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//   `create_document` **先** `append_atom`（`service.rs:1118` ✓）**后** `save_meta`（`:1121` ✓）
-//
-//
-//
-// 用法：node scripts/mcp-unopened-doc-size.mjs
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync, unlinkSync, existsSync, readdirSync } from "node:fs";
 
@@ -47,7 +38,6 @@ const session = (args) => {
         const message = JSON.parse(line);
         if (message.id) seen.set(message.id, message);
       } catch {
-        /* 非 JSON 行忽略 ✓ */
       }
     }
   });
@@ -84,7 +74,6 @@ const session = (args) => {
   };
 };
 
-/// 取 `tools/call` 结果里的 JSON 正文（失败返回 null ✓）。
 const payload = (message) => {
   const content = message && message.result && message.result.content;
   const text = Array.isArray(content) ? content.find((item) => item.type === "text") : null;
@@ -96,7 +85,6 @@ const payload = (message) => {
   }
 };
 
-// ---------- ① 用 MCP 建一份**有数据**的文档 ----------
 const first = session(["--root", root, "--doc", DOC, "--width", String(W), "--height", String(H)]);
 await first.init();
 const layer = payload(await first.call("create_layer", { layer_id: "L1", name: "L1" }));

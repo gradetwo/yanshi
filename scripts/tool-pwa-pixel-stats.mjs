@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// **判据：PWA 本地的 `analyze_region`／`estimate_dehaze`／`compare_with_reference`
-//
-//   ① **统计口径**：16³ 桶（计数 ＋ 桶内通道和）／整数除法回桶内均值／
-//
-//
-//   ② `p2cRenderRgba` 不先按 `clamp_region` 裁、直接把请求盒交给内核 ⇒ §D2 变 20×20 ⇒ 红 ✓；
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -56,7 +50,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**（与 `tool-pwa-transform-object` 同一纪律 ✓）。 */
 const localCall = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LOCAL_DOC}`, {
@@ -78,7 +71,6 @@ if (!localCreated || localCreated.ok !== true) {
   process.exit(3);
 }
 
-/** **比对器 ✓**（与 `tool-pwa-transform-object` 同一口径：断结构不断字节 ✓）。 */
 function same(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") {
@@ -103,7 +95,6 @@ const pick = (body, keys) => {
   for (const key of keys) out[key] = body ? body[key] : undefined;
   return out;
 };
-/** **公共前序：服务端拒绝 ⇒ 前提不成立（`exit(3)`）✓；本地拒绝 ⇒ 产品失败 ✓**。 */
 async function setup(label, tool, args) {
   const [s, l] = await both(tool, args);
   if (s.status !== 200 || !s.body || s.body.ok !== true) {
@@ -114,7 +105,6 @@ async function setup(label, tool, args) {
     `${label}：本地被拒 ✗ 状态 ${l.status}｜${show(l.body)}`);
   return [s, l];
 }
-/** **错误逐字比 ✓**（本地错误是扁平的 `error_code` ＋ `context.detail` ✓）。 */
 function compareError(label, srv, loc, status, code, expectedDetail) {
   if (!srv.body || !loc.body) { check(false, `${label}：有一边读不出 JSON ✗`); return; }
   check(srv.status === status, `${label}：服务端状态码应为 ${status} ✗ 实测 ${srv.status}｜${show(srv.body)}`);
@@ -130,7 +120,6 @@ function compareError(label, srv, loc, status, code, expectedDetail) {
   }
   check(sd === ld, `${label}：错误文案不同 ✗\n     服务端 ${sd}\n     本地     ${ld}`);
 }
-/** **成功响应逐字段比 ✓**：先断两边 200 ＋ 服务端确有这些字段 ✓，再逐字段比对 ✓。 */
 async function statsCase(label, tool, args, keys) {
   const [s, l] = await both(tool, args);
   check(s.status === 200 && s.body && s.body.ok !== false,
@@ -146,7 +135,6 @@ async function statsCase(label, tool, args, keys) {
   return [s.body, l.body];
 }
 
-// ── 公共前序：图层 ＋ 一个红色矩形（8,8,24,16）──────────────────────────────
 await setup("建图层", "create_layer", { layer_id: "L1" });
 await setup("画红色矩形 S1", "draw_shape", {
   layer_id: "L1", object_id: "S1",
@@ -156,7 +144,6 @@ await setup("画红色矩形 S1", "draw_shape", {
 const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_reference",
   "dominant_colors", "avg_brightness", "warm_pixels", "cool_pixels", "warm_cool_ratio"];
 
-// ══ §A 整幅：统计口径的独立期望 ══
 {
   const got = await statsCase("§A 整幅 analyze_region", "analyze_region",
     { region: { x: 0, y: 0, w: DOC_W, h: DOC_H } }, ANALYZE_KEYS);
@@ -201,7 +188,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
   }
 }
 
-// ══ §C 数组形态 `[x,y,w,h]` 与对象形态同解 ══
 {
   const got = await statsCase("§C 数组形态 region", "analyze_region",
     { region: [RECT.x, RECT.y, RECT.w, RECT.h] }, ["width", "height", "pixels", "warm_pixels"]);
@@ -213,7 +199,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
   }
 }
 
-// ══ §D 裁剪口径 = 服务端 `clamp_region` ══
 {
   const got = await statsCase("§D1 小数盒取整", "analyze_region",
     { region: { x: 8.5, y: 8.5, w: 23.5, h: 15.5 } }, ["width", "height", "pixels", "warm_pixels", "dominant_colors"]);
@@ -256,7 +241,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
   }
 }
 
-// ══ §F region 缺失／畸形 ══
 {
   const f1 = await both("analyze_region", {});
   compareError("§F1 缺 region", f1[0], f1[1], 400, "invalid_argument", "缺少必填参数 region");
@@ -273,7 +257,6 @@ const ANALYZE_KEYS = ["ok", "width", "height", "pixels", "comparison_with_refere
     "region 必须是 {x,y,w,h} 或 [x,y,w,h]");
 }
 
-// ══ §G compare_with_reference：缺省/null 不比较；非布尔值 400（不是静默当 false）══
 for (const [label, flag] of [["§G1 缺省", undefined], ["§G2 显式 null", null]]) {
   const args = flag === undefined ? { region: RECT } : { region: RECT, compare_with_reference: flag };
   const got = await statsCase(label, "analyze_region", args, ["comparison_with_reference"]);
@@ -293,7 +276,6 @@ for (const [label, flag] of [["§G1 缺省", undefined], ["§G2 显式 null", nu
     "参数 compare_with_reference 类型应为 boolean，实际为 number");
 }
 
-// ══ §H estimate_dehaze：暗通道口径的独立期望 ══
 {
   const got = await statsCase("§H estimate_dehaze", "estimate_dehaze", {},
     ["air", "dark_channel_mean", "suggested", "note"]);
@@ -312,7 +294,6 @@ for (const [label, flag] of [["§G1 缺省", undefined], ["§G2 显式 null", nu
   }
 }
 
-// ══ §I 参考图比较 ══
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -357,7 +338,6 @@ function solidPng(w, h, rgba) {
   for (let i = 0; i < w * h; i++) pixels.set(rgba, i * 4);
   return pngFromRaw(w, h, pixels);
 }
-/** **往 IEND 之前塞一个 CRC 故意的 `tEXt` 块 ✓**（解压不受影响 ⇒ 只有 CRC 校验能挡 ✓）。 */
 function pngWithBadCrc(png) {
   const bad = pngChunk("tEXt", Buffer.from("k\0v", "latin1"));
   bad.writeUInt32BE((bad.readUInt32BE(bad.length - 4) ^ 1) >>> 0, bad.length - 4);
@@ -391,7 +371,6 @@ const setReference = async (label, sHash, lHash) => {
   check(l.status === 200 && l.body && l.body.ok === true,
     `${label}：本地 set_reference 失败 ✗ ${l.status}｜${show(l.body)}`);
 };
-/** **一次比较 ✓**：两边都 200、`comparison_with_reference` 逐字段相同 ✓。 */
 async function compareCase(label, region, inspect) {
   const got = await statsCase(label, "analyze_region",
     { region, compare_with_reference: true }, ["comparison_with_reference"]);

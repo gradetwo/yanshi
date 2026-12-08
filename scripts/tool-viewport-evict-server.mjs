@@ -5,11 +5,6 @@ const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//
-//
-//
-//
-// 用法：node scripts/tool-viewport-evict-server.mjs <base-url>
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-viewport-evict-server.mjs <base-url>");
@@ -34,7 +29,6 @@ const url = (p) => `${base}${p}?doc=vpev&token=${token}`;
 const tool = async (name, args) => post(`/api/tools?doc=vpev&token=${token}`, { tool: name, arguments: args });
 
 await tool("brush_stroke", { points: [[200, 200], [1200, 900]], brush: "round", color: "#204060" });
-//   **∴ 用** `render_region` ✓ —— 它会走渲染路径 ⇒ **tile 真的进缓存** ✓
 const rendered = await tool("render_region", { region: { x: 0, y: 0, w: 512, h: 512 } });
 console.log(`  渲染调用：render_region ⇒ ${JSON.stringify(rendered).slice(0, 120)}`);
 if (rendered && rendered.ok === false) {

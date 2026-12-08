@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-export-svg-validate-not-overrejecting.mjs <base>");

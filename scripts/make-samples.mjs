@@ -1,19 +1,8 @@
-//! **示例作品生成器** ✓（用户要求："示例里要能看到真实的创作" ✓）。
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//!
-//! **为什么要一个脚本** ✓：示例此前是当年临时造、**没进版本库**的 ✗ ⇒ 既不可复现 ✗、也没法评审 ✓。
-//! 而介质插件是**浏览器里的 WASM** ✓（服务端画不出来 ✗）⇒ 生成必须**经过查看器** ✓。
-//! 所以：构图在这里写成**代码** ✓（可 diff、可评审 ✓），由查看器里的
-//! `window.yanshiApplyScore` 走**真实介质路径**回放 ✓。
-//!
-//! **确定性** ✓：所有随机都走这里的 `rng` ✓（自带 PRNG ✓）⇒ 同一份代码画出的画**完全一致** ✓，
-//! 重跑不会得到"另一幅画" ✓。
-//!
-//! 用法 ✓：`node scripts/make-samples.mjs [--only sample-oil] [--port 8110] [--cdp 9333]`
 
 import { writeFile } from "node:fs/promises";
 import { statfsSync } from "node:fs";
@@ -30,19 +19,6 @@ const port = Number(argOf("--port", "8110"));
 const cdp = Number(argOf("--cdp", "9333"));
 const shots = argOf("--shots", "/tmp/yanshi-samples");
 
-/// **开画前先看剩余空间** ✓ —— 这条来自一次真实的翻车 ✓：
-/// 一幅全尺寸作品要往 CAS 里写**成百上千张印章位图** ✓（`--draft` 只是拉开笔距 ✓，
-/// 不改画面尺寸 ✓ ⇒ 单张位图并不变小 ✓），写到一半 `ENOSPC` ✓ ⇒
-/// 不但这幅画废了 ✓，**整台机器上的工具全部失效** ✓（连"删除"都执行不了 ✓ ——
-/// 因为工具要先建输出文件才运行命令 ✗）。**宁可开画前拒绝，也不要画到一半把磁盘写满** ✓。
-/// **每一个"要写东西"的文件系统都要看** ✓ —— 只看其中一个是不够的 ✗：
-/// 2026-10-01 那次翻车正是这样 ✓ —— 根分区还有 **68 GB** ✓，而 **`/tmp` 只剩 1.81 GB** ✗
-///（`/tmp` 在本机是**另一个、小得多的**文件系统 ✓），我却把渲染的整个工作区放在 `/tmp` ✗
-/// ⇒ 撑爆 `/tmp` ✓；而**工具自己的输出文件也走 `/tmp`** ✗ ⇒ 连"删除"都执行不了 ✓，
-/// 整个开发流程一起趴下 ✓。教训：**先看清数据落在哪个挂载点** ✓，再谈"磁盘够不够" ✓。
-/// **判据要分清"谁需要多大"** ✓：真正吃空间的是**工作区**（几百张印章位图 ✓）⇒ 它所在的
-/// 文件系统要留足 ✓；而 `/tmp` 只需要装得下**小文件**（工具的输出捕获 ✓、node 编译缓存 ✓）
-/// ⇒ 对它要求 3 GB 会**误伤**本来没问题的渲染 ✗（本机 `/tmp` 是个约 2 GB 的小挂载点 ✓）。
 const REQUIRED_FOR_WORKSPACE = 3 * 1024 * 1024 * 1024;   // 3 GB ✓
 const REQUIRED_FOR_TMP = 256 * 1024 * 1024;              // 256 MB ✓
 const seen = new Set();
@@ -76,10 +52,8 @@ if (starved.length > 0) {
   process.exit(2);
 }
 const scale = Number(argOf("--scale", "1"));
-//
 const draft = Number(argOf("--draft", "1"));
 const docOverride = argOf("--doc", null);
-//
 const upto = Number(argOf("--upto", "0"));
 
 let seed = 0x9e3779b9;
@@ -101,7 +75,6 @@ const shade = (color, t) => mix(color, t < 0 ? "#000000" : "#ffffff", Math.abs(t
 
 const stroke = (medium, color, size, wetness, points) => ({ medium, color, size, wetness, points });
 
-/// 一条起伏的线 ✓（山脊 / 岸线 / 波浪 ✓）。
 function ridge(from, to, y, amplitude, steps, wobble = 0) {
   const points = [];
   for (let index = 0; index <= steps; index++) {
@@ -113,17 +86,11 @@ function ridge(from, to, y, amplitude, steps, wobble = 0) {
   return points;
 }
 
-/// **排线填充** ✓（一大片颜色用若干平行笔触铺出来 ✓，不是一个大色块 ✓）。
-///
-/// **约定** ✓：`angle = 0` 表示**横向**笔触 ✓（天空/水面就是横向扫 ✓）。
-/// 我第一版把正余弦写反了 ✗ ⇒ `angle = 0` 画出的是**竖线** ✓
-///（服务端渲染一看就是"一片竖栅栏" ✗，完全不像风景 ✓）—— 角度约定这种东西**必须写在注释里** ✓。
 function wash(box, color, size, angle, gap, wetness, wobble = 0) {
   const strokes = [];
   const diagonal = Math.hypot(box.w, box.h);
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
-  //
   const span = Math.abs(sin) * box.w + Math.abs(cos) * box.h;
   const count = Math.max(1, Math.ceil(span / gapOf(gap)));
   for (let index = 0; index < count; index++) {
@@ -142,16 +109,6 @@ function wash(box, color, size, angle, gap, wetness, wobble = 0) {
   return strokes;
 }
 
-
-/// **变笔触** ✓ —— 这一条是照着 **libmypaint 的动力学** 抄的 ✓
-///（Krita 文档里的 MyPaint 引擎说明 ✓：`Random` 输入、`Radius by Random`、
-/// `Offset By Random [Jitter]`、`Change color Lightness`、`Opaque` ✓）。
-///
-/// **为什么必须抄它** ✓：`fillPolygon` 铺出来的是**等距、等长、等色**的平行笔 ✓
-/// ⇒ 渲染出来是**平坦的色块** ✗ —— 这就是我自己看图得出的"像矢量插画、不像油画" ✓。
-/// 真画笔触的"活"全在**每一笔都不一样**：长短不一 ✓、粗细不一 ✓、色有冷暖深浅 ✓、
-/// 方向略有出入 ✓、一笔之内还会断 ✓。`hatch` 把这些都加上 ✓，而且**全部走确定性 PRNG** ✓
-///（`rng` ✓）⇒ 同一份代码仍然画出同一幅画 ✓。
 function hatch(points, options = {}) {
   const size = options.size ?? 42;
   const gap = options.gap ?? size / 3;
@@ -201,14 +158,6 @@ function hatch(points, options = {}) {
   return strokes;
 }
 
-
-/// **散布** ✓ —— 雾、光晕、尘土、毛边都用它 ✓。
-///
-/// **为什么不许再用"同心环/等距射线"** ✗：那是**规则排列** ✓，而规则排列在画面上**就是几何** ✗
-///（本项目为此错了三次 ✓：大半径几何环 → 靶心 ✗；等距射线 → 又是靶心 ✗；等距平行笔 → 条纹 ✗）。
-/// `scatter` 的做法相反 ✓：在形状内**随机取点** ✓、每笔**短** ✓、方向**随机** ✓、粗细与深浅**随机** ✓，
-/// 由**密度**与**每笔的浓淡**累积出雾 ✓ —— 这正是油画里"扫"和"揉"的手感 ✓。
-/// 随机全部走确定性 PRNG ✓ ⇒ 同一份画谱仍然画出同一幅画 ✓。
 function pointInPolygon(x, y, polygon) {
   let inside = false;
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
@@ -260,7 +209,6 @@ function scatter(polygon, options = {}) {
   return strokes;
 }
 
-/// 一簇东西 ✓（树叶 / 草 / 花 ✓）：每笔短、方向散、位置带抖动 ✓。
 function cluster(cx, cy, radius, count, color, size, angle, spread) {
   const strokes = [];
   for (let index = 0; index < count; index++) {
@@ -283,17 +231,6 @@ function cluster(cx, cy, radius, count, color, size, angle, spread) {
   return strokes;
 }
 
-
-/// **多边形扫描线填充** ✓：把任意多边形用**平行笔触**铺满 ✓（每条扫描线按交点裁到多边形内部 ✓）。
-///
-/// **为什么要它** ✓：方框铺色画不出**人体轮廓** ✗（此前那些"画"都是方块拼的 ✓）。
-/// 扫描线填充让每一笔都落在轮廓里 ✓ ⇒ 远看是形体、近看是笔触 ✓ —— 这正是油画该有的样子 ✓。
-/// `colorAt(t, edge)` 给出**沿填充方向的渐变** ✓（受光←→背光 ✓，是"有体积"的关键 ✓）。
-/// **笔距必须小于笔尖** ✓ —— 这条同样是实拍换来的 ✗：
-/// 铺色层的笔距若接近或超过笔尖 ✓ ⇒ 覆盖率只剩一两成 ✓ ⇒ **底子整片露白** ✓（第三版实拍就是"白底划痕" ✓）。
-/// 而且我犯这个错的方式很隐蔽 ✓：**把两个参数写反了** ✓（`fillPolygon` 的第 3、4 位是"笔尖、笔距" ✓），
-/// 于是"150px 的大笔"变成了"150px 的笔距" ✗ ⇒ 一眼看不出，只有渲染出来才知道 ✗。
-/// 所以：**比例不对就当场报错** ✓，连"参数写反"这种错也一并拦住 ✓。
 const MAX_GAP_RATIO = 0.5;
 function fillPolygon(points, colorAt, size, gap, wetness, angle = 0) {
   if (!(size > 0) || !(gap > 0)) {
@@ -342,12 +279,6 @@ function fillPolygon(points, colorAt, size, gap, wetness, angle = 0) {
   return strokes;
 }
 
-/// **径向光晕** ✓：一圈圈由内向外变淡的同心笔触 ✓（油灯的暖光靠它 ✓）。
-/// **安全半径** ✓ —— 这条不是口味问题，是**两次实拍**换来的规矩 ✗：
-/// `glow` 是用**一圈一圈的几何环**假装柔光的 ✓，而**不透明的鬃毛笔会把环本身画出来** ✓。
-/// 半径小的时候（几十像素 ✓）环与环叠在一起 ✓ 看不出 ✓；半径一大（几百像素 ✓）就成**靶心** ✗ ——
-/// 第二版与这一版各中一次 ✓（我诊断过一次还再犯 ✓ ⇒ 所以规则必须**落在代码里** ✓，不能靠记性 ✗）。
-/// **要画大范围的光，正确做法是"大量短笔 + 逐笔湿度"** ✓（见罩染层的写法 ✓），不是加大半径 ✗。
 const GLOW_SAFE_RADIUS = 90;
 function glow(cx, cy, radius, inner, outer, steps, size) {
   if (radius > GLOW_SAFE_RADIUS) {
@@ -380,7 +311,6 @@ function glow(cx, cy, radius, inner, outer, steps, size) {
   return strokes;
 }
 
-/// **轮廓光** ✓：沿一条边给一道细亮笔触 ✓（把人从暗背景里"抠"出来 ✓）。
 function rimLight(points, color, size, wetness) {
   const strokes = [];
   for (let index = 0; index + 1 < points.length; index++) {
@@ -389,7 +319,6 @@ function rimLight(points, color, size, wetness) {
   return strokes;
 }
 
-/// 一条**手绘线** ✓：把折线细分成带抖动的短笔 ✓（细线要走铅笔介质 ✓）。
 function handLine(points, color, size, wetness, jitterAmount = 1.4) {
   const out = [];
   for (let index = 0; index + 1 < points.length; index++) {
@@ -413,7 +342,6 @@ function handLine(points, color, size, wetness, jitterAmount = 1.4) {
   return out;
 }
 
-/// 椭圆采样 ✓（脸、肩、器物都用得上 ✓）。
 function ellipse(cx, cy, rx, ry, steps = 24) {
   const points = [];
   for (let index = 0; index < steps; index++) {
@@ -423,20 +351,8 @@ function ellipse(cx, cy, rx, ry, steps = 24) {
   return points;
 }
 
-/// **笔距** ✓：草稿模式按 `draft` 放大 ✓（越大 ⇒ 笔数越少 ⇒ 越快 ✓）。
-/// **笔尖尺寸不参与** ✓ —— 尺寸是"画多大"的问题 ✓，与"画多快"无关 ✓。
 const gapOf = (value) => Math.max(1, value * draft);
 
-/// 把若干"笔"变成介质笔 ✓。
-/// **给一条路径加"渐隐压感"** ✓（用户要求"创作时把笔触压感用起来" ✓）。
-///
-/// **为什么这一步的画面收益最大** ✓：此前画谱里所有笔画都是**等宽**的 ✗
-/// ⇒ 在画面上就是"**纸板条**" ✓ —— 我前几轮反复把它读成"造型问题" ✗，其实一半是**笔法**问题 ✓：
-/// 真画家一笔下去是**起笔轻、行笔重、收笔轻** ✓（还有抬笔的渐隐 ✓）⇒ 轮廓自然不生硬 ✓。
-///
-/// **做法** ✓：按**累计路程**给出 0..1 的进度 ✓ ⇒ 压感走 `轻 → 重 → 轻` ✓
-/// （两端 0.32 ✓、中段 1.0 ✓，用平滑曲线 ✓ 而不是线性折线 ✗ —— 折线会在中段看出拐点 ✗）。
-/// 返回 `[x, y, pressure]` 三元组 ✓（查看器已支持这种写法 ✓）。
 function taper(points, from = 0.32, peak = 1.0, shoulder = 0.22) {
   if (!Array.isArray(points) || points.length < 2) return points;
   const lengths = [0];
@@ -459,7 +375,6 @@ function taper(points, from = 0.32, peak = 1.0, shoulder = 0.22) {
 const asMedium = (medium, wetness, strokes) =>
   strokes.map((item) => ({ medium, wetness, color: item.color, size: item.size, points: taper(item.points) }));
 
-//
 function oilLandscape(width, height) {
   const k = width / 900;                      // 尺度因子 ✓
   const at = (value) => Math.max(1, Math.round(value * k));
@@ -551,14 +466,6 @@ function oilLandscape(width, height) {
   ];
 }
 
-//
-//
-//
-//
-//
-// | 层 | 干什么 | 笔 |
-// |---|---|---|
-//
 function yanshiAutomaton(width, height) {
   const W = width;
   const H = height;
@@ -596,11 +503,9 @@ function yanshiAutomaton(width, height) {
       colorJitter: 0.2, sizeJitter: 0.4 },
   ));
   const floor = [[-40, Y(0.86)], [W + 40, Y(0.845)], [W + 40, H + 40], [-40, H + 40]];
-  //
   darkMass.push(...hatch(
     floor,
     { size: 44, gap: 15, angle: 0.03, breakUp: 0.5, sizeJitter: 0.62, colorJitter: 0.24,
-      //
       color: (t) => mix("#221809", "#4a3a26", Math.pow(t, 0.85)) },
   ));
   darkMass.push(...hatch(
@@ -609,7 +514,6 @@ function yanshiAutomaton(width, height) {
       color: (t) => mix("#1c1409", "#443423", Math.pow(t, 0.85)) },
   ));
 
-  //
   const blockIn = [];
   blockIn.push(...hatch(
     [[X(0.300), Y(0.372)], [X(0.492), Y(0.360)], [X(0.512), Y(0.560)],
@@ -629,7 +533,6 @@ function yanshiAutomaton(width, height) {
     { size: 26, gap: 11, angle: 0.95, breakUp: 0.7, sizeJitter: 0.6, colorJitter: 0.3,
       color: (t) => lit("#6d2f22", X(0.40), Y(0.70) + t * (Y(0.89) - Y(0.70)), 1.0) },
   ));
-  //
   blockIn.push(...hatch(
     [[X(0.330), Y(0.300)], [X(0.352), Y(0.262)], [X(0.404), Y(0.256)],
      [X(0.424), Y(0.268)], [X(0.428), Y(0.286)], [X(0.446), Y(0.302)],
@@ -654,9 +557,7 @@ function yanshiAutomaton(width, height) {
       colorJitter: 0.2, sizeJitter: 0.35 },
   ));
 
-  //
   const lightSide = [];
-  //
   const face = (points, color, angle = 0.3, size = 18) => lightSide.push(...hatch(
     points, { size, gap: size / 3, angle, color,
               colorJitter: 0.16, sizeJitter: 0.4, breakUp: 0.25 },
@@ -667,7 +568,6 @@ function yanshiAutomaton(width, height) {
         [X(0.302), Y(0.470)]], warm("#b25c34", 0.22), 1.45);
   face([[X(0.360), Y(0.700)], [X(0.470), Y(0.696)], [X(0.492), Y(0.792)],
         [X(0.352), Y(0.798)]], warm("#a8542f", 0.18), 1.4);
-  //
   face([[X(0.418), Y(0.262)], [X(0.430), Y(0.268)], [X(0.436), Y(0.284)],
         [X(0.432), Y(0.296)], [X(0.438), Y(0.310)], [X(0.430), Y(0.322)],
         [X(0.428), Y(0.336)], [X(0.416), Y(0.330)], [X(0.418), Y(0.306)],
@@ -792,7 +692,6 @@ function yanshiAutomaton(width, height) {
   ];
 }
 
-/// 偃师的**侧脸轮廓** ✓（额→眉→鼻→唇→颏→颈 ✓）—— 抽成函数是因为"大块"与"受光面"两层都要用它 ✓。
 function profileish(X, Y, W, H) {
   void W;
   void H;
@@ -805,16 +704,6 @@ function profileish(X, Y, W, H) {
   ];
 }
 
-
-/// **明暗小稿** ✓ —— 油画工序里"上色之前"该做的那一步 ✓，也是我上一轮得出的方法结论 ✓。
-///
-/// **为什么必须单开一个** ✓：前四轮我把"构图/明暗"的问题当成"笔法"问题 ✗ ⇒
-/// 每次都要跑五分钟的全尺寸上色版 ✓ 才看得出构图对不对 ✓ ⇒ 迭代慢到无法比较 ✗。
-/// 小稿相反 ✓：**只用三档明暗** ✓（暗 / 中间调 / 亮 ✓）、**大笔平涂** ✓、**不含任何细节** ✓ ⇒
-/// 四分之一尺寸下**几十秒**一版 ✓ ⇒ 才谈得上"画三版挑一版" ✓。
-///
-/// **尺寸一律按画面宽度的比例给** ✓（不是绝对像素 ✓）⇒ 小稿与全尺寸**构图完全一致** ✓。
-/// `variant` 用来比较**构图方案** ✓：0 = 人在中（当前 ✓）、1 = 人偏左（三分法 ✓）、2 = 拉近（人更大、灯出画 ✓）。
 function yanshiStudy(width, height, variant = 0) {
   const W = width;
   const H = height;
@@ -887,12 +776,6 @@ const send = (method, params = {}) =>
   new Promise((resolve) => { const current = id++; pending.set(current, resolve); ws.send(JSON.stringify({ id: current, method, params })); });
 const evaluate = async (expression) =>
   (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.result?.value;
-/// **导出的是"文档渲染"，不是"页面截图"** ✓ —— 这条是真实的翻车换来的 ✗：
-/// 这里原本用 `Page.captureScreenshot` ✓ ⇒ 存下来的是**整个查看器界面** ✓（工具栏、面板全在画里 ✓）。
-/// 我又把它当成示例图 `cp` 进了 `assets/samples/` ✗ ⇒ **两个后果一起发生** ✓：
-/// ① 仓库里的示例图带着工具栏 ✗；② 查看器把它**种入文档** ✓ ⇒ 连文档的像素里都有工具栏 ✗（渲染实拍 ✓）。
-/// 一个"导出错了对象"的小错 ✓ 同时污染了资源与文档 ✓ —— 所以这里改成取**文档渲染** ✓，
-/// PNG 交给浏览器自己编码 ✓（`toDataURL` ✓，不必在 Node 里手写编码器 ✓）。
 const shot = async (name) => {
   const message = await send("Runtime.evaluate", {
     expression: `(async () => {

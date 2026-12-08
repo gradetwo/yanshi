@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { readFileSync, readdirSync } from "node:fs";
 
 const SRC_DIR = "crates/yanshi-server/src";

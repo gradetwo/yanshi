@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -11,7 +7,6 @@ const PKG = "crates/yanshi-wasm/pkg";
 const DST = "web/wasm";
 const JS = join(PKG, "yanshi_wasm.js");
 
-/** **∴ 从内核 JS 里抠出**相对引用**✗**（**纯函数 ⇒ 自检能直接喂文本 ✓）★ */
 export function extractRelativeRefs(source) {
   const refs = new Set();
   const patterns = [
@@ -28,7 +23,6 @@ export function extractRelativeRefs(source) {
   return [...refs];
 }
 
-/** **∴ 检查：引用是否都能在 dst 找到 ✗**（**纯函数 ✓）★ */
 export function checkRefs({ refs, exists }) {
   const bad = [];
   for (const ref of refs) {
@@ -38,7 +32,6 @@ export function checkRefs({ refs, exists }) {
   return bad;
 }
 
-/** **∴ 检查同步脚本必须递归 ✗**（**纯函数 ✓）★ */
 export function checkSyncIsRecursive(source) {
   const bad = [];
   if (/const\s+files\s*=\s*\[/.test(source)) {
@@ -50,7 +43,6 @@ export function checkSyncIsRecursive(source) {
   return bad;
 }
 
-// ───────────────────── 自检 ─────────────────────
 if (process.argv.includes("--self-test")) {
   const jsText = `
     import { x } from "./snippets/yanshi-wasm-abc/inline0.js";
@@ -118,7 +110,6 @@ if (process.argv.includes("--self-test")) {
   process.exit(0);
 }
 
-// ───────────────────── 实测 ─────────────────────
 if (!existsSync(JS)) {
   console.error(`  ✗ 判据自身的输入缺失（不是产品问题）：找不到 ${JS}`);
   console.error("     ⇒ 本机没有 wasm 目标时无法跑 ⇒ 由 CI 的 wasm 步骤覆盖");

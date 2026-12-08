@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//   `guarded_output_path` 的绝对路径分支只做 `Path::starts_with` 前缀匹配，**不归一化**
-//
-//   ⑥ ①②③ 拒绝之后，**越界位置不许有新文件**（拒绝必须是**真拒绝**，不是「写失败」）
-//
 import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -74,7 +69,6 @@ else bad("⑤ 纯文件名**必须**被接受");
   else bad(`⑦ 系统临时目录内**必须**可写 ⇒ 实测拒绝（${p}）⇒ 若这是有意的收紧，需要同步告知外部并改文档`);
 }
 
-// ⑥ 拒绝必须是**真拒绝**：越界位置不许有新文件
 if (!existsSync(homeOut) && !existsSync(homeOut2)) ok("⑥ 三次拒绝之后，越界位置没有新文件（是真拒绝）");
 else {
   const leaked = [homeOut, homeOut2].filter((f) => existsSync(f));

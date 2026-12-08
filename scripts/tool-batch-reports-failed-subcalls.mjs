@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ② 那条**不提交**原子（`head` 只 +1，而不是 +2）
-//   ③ 恒等式：`ok_count + fail_count === count`，且 `all_ok === (fail_count === 0)`
-//
 import { createDocClient } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
@@ -37,7 +32,6 @@ const r1 = await post("batch", { calls: [
 const h1 = await head();
 const fc = r1?.failed_calls ?? [];
 
-// ① 失败可见
 if (fc.length === 1) {
   const detail = JSON.stringify(fc[0]);
   if (/preview/.test(detail)) ok("① 未知参数被拒并留痕（failed_calls 1 条，提到 preview）");
@@ -54,14 +48,12 @@ if (fc.length === 1) {
   bad(`① 带未知参数的子调用必须失败 ⇒ 实测 failed_calls=${fc.length}（0 ⇒ 又被静默忽略了）`);
 }
 
-// ② 失败那条不提交原子
 if (h0 !== null && h1 !== null) {
   const d = h1 - h0;
   if (d === 1) ok(`② 失败的那条不提交原子 ⇒ head 只 +1（${h0} → ${h1}）`);
   else bad(`② 只有合法的 1 笔该提交 ⇒ 实测 head +${d}`);
 }
 
-// ③ 恒等式
 const okc = r1?.ok_count, failc = r1?.fail_count, cnt = r1?.count;
 if (typeof okc === "number" && typeof failc === "number" && typeof cnt === "number") {
   if (okc + failc === cnt) ok(`③ 恒等式 ok_count+fail_count=count（${okc}+${failc}=${cnt}）`);

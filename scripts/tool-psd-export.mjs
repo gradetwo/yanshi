@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// 用法：node scripts/tool-psd-export.mjs <base-url>
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-psd-export.mjs <base-url>");

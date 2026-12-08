@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// **∴ 判什么（三条 ✓，只走真实工具 ✓）**：
-//
-// 用法：node scripts/mcp-import-project-rename.mjs <base-url>
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +24,6 @@ const http = async (doc, token, tool, args) =>
     body: JSON.stringify(args || {}),
   })).json();
 
-// ---------- ① 源文档 + 导出真包 ----------
 const created = await (await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ doc_id: SRC, width: W, height: H }),
@@ -49,7 +42,6 @@ if (!stroked || stroked.ok !== true) {
   console.error(`❌ 判不了：源文档画不上（${JSON.stringify(stroked).slice(0, 120)}）⇒ 退出码 3`);
   process.exit(3);
 }
-// **∴ 必须**显式给 `path` ✗**：不给 ⇒ 工具只回一个**可下载 url** ✓ 而 **MCP 的 `import_project` 要的是**本地路径**✗__
 const exported = await http(SRC, token, "export_project", { path: PACK_NAME });
 const packPath = exported && (exported.path || exported.file || exported.saved_path);
 console.log(`  ① 源文档 ${W}×${H} ⇒ export_project(path=${PACK_NAME}) ⇒ ${packPath ? String(packPath).slice(0, 120) : JSON.stringify(exported).slice(0, 220)}`);
@@ -58,7 +50,6 @@ if (!packPath || !existsSync(packPath)) {
   process.exit(3);
 }
 
-// ---------- ② 全新 root 的 MCP 进程：改名导入 ----------
 const child = spawn(BIN, ["--root", root, "--doc", "session_anchor", "--width", "64", "--height", "64"],
   { stdio: ["pipe", "pipe", "pipe"] });
 
@@ -109,7 +100,6 @@ child.kill();
 await new Promise((r) => setTimeout(r, 400));
 if (stderr.length) console.log(`     MCP stderr：${stderr.join("").slice(-160).replace(/\n/g, " ⏎ ")}`);
 
-// ---------- ③ 落盘对账：新 id 的尺寸 ＋ 有没有别的文档冒出来 ----------
 const docsDir = join(root, "docs");
 const dirs = existsSync(docsDir) ? readdirSync(docsDir) : [];
 console.log(`  ③ 导入 root 里的文档：${JSON.stringify(dirs)}`);

@@ -1,28 +1,8 @@
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//! **★ 工程包**导出 ⇒ 导入**的端到端判据 ✗ ★**（第 73 轮 ✓；
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//! **`yanshi-pwa-online-fix2.patch` 的**未覆盖项**换来的 ✓**）。
-//!
-//! **∴ 为什么需要它 ✗ ★**：**那份补丁**给 `api-local.js` **补上了**
-//!   **`/api/documents/import` 的三步上传协议**✗
-//!     （**∴ 原来**前端调 `?begin=1`**直接 throw `endpoint_not_local`**✗
-//!       ⇒ **∴ 于是**：**导入工程文件**在 PWA 里**完全不可用 ✓）
-//!   ⇒ **∴ 而**补丁自己的报告把"**真浏览器端到端 ✓"**列为**未覆盖** ✓**** ✓✓
-//!   ⇒ **★ 所以**：**这一条判据**就是**那一项的落地 ✓ ★**** ✓✓
-//!
-//! **∴ 它验什么（**四步 ✓）★**：
-//!   **∴ ①** **先**在页面里**建一个文档并画一笔**✗（**∴ 于是一定有**原子与 blob ✓）** ✓✓
-//!   **∴ ②** **调** `export_project`**✗ ⇒ **∴ 拿到**工程包 JSON** ✓**** ✓✓
-//!   **∴ ③** **按前端的**三步协议**把那个 JSON**导入回去**✗
-//!     （**`?begin=1` ⇒ `?upload=<id>&offset=<n>` ⇒ `?upload=<id>&finish=1` ✓）** ✓✓
-//!   **∴ ④** **对照 ✗**：**导入的**原子数**必须**等于**导出时的原子数**✗
-//!     ＋ **返回** `ok:true`**✗ ＋ **新文档**真的能**列出原子 ✓**** ✓✓
-//!
-//! **∴ 用法 ✗**：`node scripts/browser-project-import.mjs`
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";

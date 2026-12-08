@@ -1,5 +1,3 @@
-// **通用驱动** ✓：页面侧代码放在单独的 .js 文件里 ✓ ⇒ 外层再也不用模板字符串 ✓
-//（本会话我被"模板字符串里的反引号"绊倒四次 ✗ —— 从结构上根除 ✓，不靠记性 ✓）。
 import { readFile } from "node:fs/promises";
 const pageFile = process.argv[2];
 const port = process.argv[3] || "8110";

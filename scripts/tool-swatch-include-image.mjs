@@ -1,5 +1,3 @@
-//
-//
 const base = process.argv[2] ?? "http://127.0.0.1:0";
 const stamp = Date.now();
 
@@ -95,7 +93,6 @@ check(
   many?.fail_count === many?.count - many?.ok_count,
   `fail_count 必须等于 count - ok_count（实测 ${many?.fail_count} vs ${many?.count - many?.ok_count}）`,
 );
-//   所以失败与「要图片」有关。不在这里断 fail_count > 0，只断两个恒等式。
 check(
   typeof many?.fail_count === "number" && typeof many?.ok_count === "number",
   `fail_count 与 ok_count 必须都是数字（实测 ${typeof many?.fail_count}/${typeof many?.ok_count}）`,

@@ -1,13 +1,3 @@
-// 判据：本机入口 `scripts/run-criteria-local.sh` 的「MCP 二进制保鲜」必须按**内容**触发，
-//
-//   它打的 banner 是 `yanshi-mcp 0.2.2 启动（commit e8b0ac47-dirty）`✓ ⇒
-//
-//   （**内核 ②：会变的东西不能当身份**）
-//
-//   ② 输入能触发：**普查**不是 `mcp-*` 却引用 MCP 二进制的判据；**为 0 就 exit 3**（空集合上
-//
-// 用法：`bash scripts/run-criteria-local.sh scripts/tool-criteria-local-mcp-refresh.mjs`
-// 退出码：0 通过 ｜ 1 守卫坏了（入口脚本的失败）｜ 3 前提不成立（不可判）：
 
 import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -25,14 +15,12 @@ let ran = 0, passed = 0;
 const ok = (label, detail) => { ran += 1; passed += 1; console.log(`  ✓ ${label}（${detail}）`); };
 const bad = (label, detail) => { ran += 1; failures.push(label); console.log(`  ✗ ${label}（${detail}）`); };
 
-// ───────── ① 身份层：守卫在不在、是不是按内容 ─────────
 if (!readdirSync(SCRIPTS).includes("run-criteria-local.sh")) {
   console.error("  ⊘ 不可判：找不到 " + HARNESS + "（判据前提不成立，不是产品失败）");
   process.exit(3);
 }
 const harness = readFileSync(HARNESS, "utf8");
 
-// 按内容触发的守卫：一行 `grep -qE '<MCP 的两种拼法>' "$CRIT"`
 const contentGuard = /grep -qE 'yanshi-mcp\|YANSHI_MCP_BIN' "\$CRIT"/.test(harness);
 if (contentGuard) ok("MCP 保鲜守卫按「判据正文里有没有 MCP」触发", "grep -qE … \"$CRIT\" 在");
 else bad("MCP 保鲜守卫按「判据正文里有没有 MCP」触发", "找不到那条 grep ⇒ 保鲜范围又在靠文件名圈");
@@ -42,7 +30,6 @@ const nameKeyed = executable.filter((l) => /CRIT.*==.*scripts\/mcp-\*|scripts\/m
 if (nameKeyed.length === 0) ok("已经没有「按文件名圈 MCP」的可执行分支残留", "可执行行里 0 处");
 else bad("已经没有「按文件名圈 MCP」的可执行分支残留", nameKeyed.length + " 处：" + nameKeyed[0].trim().slice(0, 70));
 
-// ───────── ② 输入能触发：非 mcp-* 却需要 MCP 的判据必须存在 ─────────
 const needingMcp = readdirSync(SCRIPTS)
   .filter((f) => f.endsWith(".mjs") && f !== SELF)
   .filter((f) => new RegExp(MCP_TOKEN).test(readFileSync(join(SCRIPTS, f), "utf8")));
@@ -56,7 +43,6 @@ if (nonPrefixed.length === 0) {
 ok("输入能触发：存在「文件名不是 mcp-* 但要 spawn MCP」的判据",
   nonPrefixed.length + " 个：" + nonPrefixed.sort().join(", "));
 
-// ───────── ③ 行为层：造两个夹具，真的把入口脚本跑起来 ─────────
 const T = trackTemp(mkdtempSync(join(tmpdir(), "mcp-refresh-")));
 const makeFixture = (name, mentionMcp) => {
   const p = join(T, name);
@@ -105,7 +91,6 @@ else bad("不引用 MCP 的判据 ⇒ 守卫**不开火**（不许每条判据�
 
 rmSync(T, { recursive: true, force: true });
 
-// ───────── 计数自洽：不许「做了 0 次」冒充「做了 4 次」（外部 §71）─────────
 if (passed + failures.length !== ran) {
   console.error("  ⊘ 不可判：计数自洽失败（通过 " + passed + " ＋ 失败 " + failures.length +
     " ≠ 跑过 " + ran + "）⇒ 本判据自己记错了账，结论不算");

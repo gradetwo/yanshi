@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-// **背景** ✓（分段实测为据 ✓，`YANSHI_RENDER_PROBE` ✓）：
-//
-//
-//
-//
-// 用法：node scripts/tool-render-cache.mjs <base-url>
 
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";

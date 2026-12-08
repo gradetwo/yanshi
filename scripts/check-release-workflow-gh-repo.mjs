@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
 import { readFileSync, readdirSync } from "node:fs";
 
 const dir = ".github/workflows";
@@ -25,14 +21,11 @@ function isGhCommand(line) {
 function hasRepoFlag(line) {
   return /--repo\s|-R\s/.test(line);
 }
-// 切出 `gh api` 后的第一个位置参数：跳过 -X/--method 等带值开关与无值开关，
-// 去引号、去前导 `/`、去 api.github.com 全址前缀后，判是否以 API 根开头。
 const API_ROOTS = /^(repos|orgs|users|user|search|gists|emojis|events|feeds|meta|notifications|rate_limit|markdown|licenses|gitignore)\//;
 function isExemptGhApiCall(line) {
   const m = /(^|\s)gh\s+api\s+(.*)$/.exec(line);
   if (!m) return false;
   const rest = m[2];
-  // 按引号切 token（单引号／双引号内空格不切）。
   const tokens = [];
   let cur = "";
   let quote = null;
@@ -66,7 +59,6 @@ function isCompliantGhCommand(line) {
   return !isGhCommand(line) || hasRepoFlag(line) || isExemptGhApiCall(line);
 }
 
-//     **自测根本没跑**，而 pre-commit 把这次失败报成「自测失败（谓词被改坏了？）」
 if (process.argv.includes("--self-test")) {
   const cases = [
     ["带 --repo 的命令", "          gh release upload v1 f --repo o/r", true],
@@ -92,7 +84,6 @@ let jobsChecked = 0;
 let ghCommands = 0;
 for (const file of files) {
   const lines = readFileSync(`${dir}/${file}`, "utf8").split("\n");
-  // 作业起点：两格缩进、以 `名字:` 结尾
   const starts = [];
   lines.forEach((line, i) => {
     if (/^  [A-Za-z0-9_-]+:\s*$/.test(line)) starts.push(i);

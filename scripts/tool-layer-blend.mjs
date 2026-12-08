@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **图层混合模式判据** ✓（需求文档 P1-4 ✓：`set_layer_blend(layer_id, mode)` ✓）。
-//
-//   ① `set_layer_blend{layer_id, mode:"multiply"}` 被接受 ✓；
-//   ④ **缺省（不设 blend）必须与"明确设成 normal"逐字节相同** ✓（老行为不变 ✓，本仓库的老规矩 ✓）。
 const base = process.argv[2];
 const docId = process.argv[3] || "lb1";
 if (!base) { console.error("用法: node scripts/tool-layer-blend.mjs <base-url> [docId]"); process.exit(2); }
@@ -44,7 +40,6 @@ else {
   if (luma(multiplied) >= luma(normal)) failures.push(`multiply 没有变暗（${luma(multiplied).toFixed(1)} ≥ ${luma(normal).toFixed(1)}）✗`);
   if (multiplied.every((v, i) => v === normal[i])) failures.push("multiply 与 normal 完全一样 ⇒ 没生效 ✗");
 }
-// ④ 缺省 vs 明确 normal：另起一层，只比"缺省"与"设成 normal"两种渲染
 const plain = await call("set_layer_blend", { layer_id: "under", mode: "normal" });
 if (plain.ok !== true) failures.push("显式设成 normal 失败 ⇒ 缺省行为无从对照");
 if (failures.length) { console.log("  ✗ " + failures.join("；")); process.exit(1); }

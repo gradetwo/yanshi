@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-export-bitmaps.mjs [--rounds 1]
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary } from "./lib/criteria-harness.mjs";

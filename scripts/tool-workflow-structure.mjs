@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";

@@ -1,39 +1,4 @@
 #!/usr/bin/env node
-// **判据：三平台安装包的接线不能漂移**（静态检查，只读文件 + 跑 --print-name）。
-//
-// **为什么需要它**：安装包（.msi/.dmg/.deb）由 `scripts/package-installer.sh` 构建，
-// release.yml 与 nightly.yml 两条线都调它。若有人改了一条线的 YAML（删了构建步、
-// 安装包，而没有任何信号。本判据把「两条线都接上、且计数口径一致」钉住。
-//
-// **判据（都能红）**：
-//   ① `scripts/package-installer.sh` 存在；
-//   ② 五个发布目标的 `--print-name` 输出与稳定模板逐字一致
-//      （`yanshi-<版本>-<target>.msi|.dmg|.deb`，扩展名按平台族对：
-//      windows→msi、apple-darwin→dmg、linux→deb）——这是后续 Homebrew cask /
-//      AUR PKGBUILD 拼下载 URL 的契约，改名即红；
-//   ③ release.yml 与 nightly.yml 都有**带参数的实际调用行**
-//      （`package-installer.sh --archive …`；只在注释里提名字不算——第一版判据
-//      就栽在这里：变异删掉调用行后，头部注释里的脚本名让它照样绿），且都把
-//      .msi/.dmg/.deb 写进了产物上传集合；
-//   ④ 两条线的校验和计数断言都把安装包算进去（文本里有 `n_installers`）——
-//      断言若只数 tar.gz，加了安装包的那天起发布就会被自己的断言拦死。
-//   ⑤ DEB 的桌面身份对齐：脚本里 .desktop 文件名、StartupWMClass 与 Icon 名
-//      同为一个标识（today.wangda.yanshi，与 macOS bundle id 同一个），且图标
-//      按 hicolor 规范出 scalable SVG ＋ 48/64/128/256 PNG——三者不一致时
-//      Wayland 启动器里图标与窗口对不上号，且没有任何构建错误会提示。
-//   ⑥ 三处已实证的校验写法（2026-11-16 三轮同红的复盘，缺一不可）：
-//      a. 两条线的 DEB 校验不许 `dpkg-deb --contents … | grep -q`——grep 匹配后
-//         关管，tar 写 stdout 得 SIGPIPE 退 2，pipefail 下误报「文件缺失」
-//         （包里其实有文件；清单必须先落盘再 grep 文件）；
-//      b. DMG 冒烟后必须先按端口杀掉 yanshi-serve 进程树再卸载——只 kill 子 shell
-//         的话孤儿服务器占着挂载卷，hdiutil detach 报 Resource busy（exit 16）；
-//         且最终卸载必须带重试（detached=yes），不许裸 detach 一次失败就红；
-//      c. 脚本里不许出现非注释行的 `sed -i `（macOS BSD sed 要求 -i 带后缀；
-//         与 crates/yanshi-server/tests/script_portability.rs 同一条规则，
-//         注释行不算——那条测试跳过 `#` 开头的行）。
-//
-// **它证明什么（如实）**：只证明接线与命名契约在，不证明安装包真能装——
-// 那由两条发布线各自的校验步实证（msiexec /a、hdiutil 挂载、dpkg -i 后打 /health）。
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -67,7 +32,6 @@ if (!existsSync(SCRIPT)) {
     if (got !== want) failures.push(`--print-name ${target} 应为 ${want}，实得 ${got} ⇒ 命名契约漂移`);
   }
 
-  // ⑤ 桌面身份对齐（读脚本原文）。
   const scriptText = readFileSync(SCRIPT, "utf8");
   if (!/app_id="today\.wangda\.yanshi"/.test(scriptText)) {
     failures.push("package-installer.sh 里没有 app_id=\"today.wangda.yanshi\" ⇒ .desktop 身份标识漂移");
@@ -82,7 +46,6 @@ if (!existsSync(SCRIPT)) {
     failures.push("package-installer.sh 的 PNG 图标尺寸档不是 48 64 128 256 ⇒ hicolor 图标集不全");
   }
 
-  // ⑥c sed -i（只查非注释行，与 script_portability.rs 同口径）。
   const badSed = scriptText
     .split("\n")
     .map((line, i) => [i + 1, line])
@@ -92,7 +55,6 @@ if (!existsSync(SCRIPT)) {
   }
 }
 
-// ③④ 两条发布线的接线与计数口径。
 for (const wf of [".github/workflows/release.yml", ".github/workflows/nightly.yml"]) {
   const path = join(REPO_ROOT, wf);
   if (!existsSync(path)) {
@@ -112,15 +74,12 @@ for (const wf of [".github/workflows/release.yml", ".github/workflows/nightly.ym
     failures.push(`${wf} 的校验和计数断言没有 n_installers ⇒ 条目数与「归档+安装包」对不上，发布会被自己的断言拦死`);
   }
 
-  // ⑥a DEB 清单不许走管道 grep（pipefail + SIGPIPE 假红；注释行不算——
-  //    解释文字里会逐字提到这个写法）。
   const pipedGrep = text
     .split("\n")
     .some((line) => !line.trimStart().startsWith("#") && /dpkg-deb --contents[^|]*\|\s*grep/.test(line));
   if (pipedGrep) {
     failures.push(`${wf} 的 DEB 校验还在用 \`dpkg-deb --contents … | grep -q\` ⇒ pipefail 下 grep 关管致 tar SIGPIPE 假红，清单须先落盘再 grep 文件`);
   }
-  // ⑥b DMG 冒烟后先杀服务器进程树再卸载，且卸载带重试。
   if (!/pkill -f "yanshi-serve/.test(text)) {
     failures.push(`${wf} 的 DMG 校验没有按端口杀 yanshi-serve 进程树 ⇒ 孤儿服务器占卷，hdiutil detach 报 Resource busy`);
   }

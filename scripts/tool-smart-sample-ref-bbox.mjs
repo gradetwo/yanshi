@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-// **⇒ 根因（源码）**：`read_reference_rgba` 的**图层**分支走 `render_region_raw_layer`（只拿 region ✓），
-//
-//
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
@@ -18,7 +14,6 @@ if (!base) {
 const dir = trackTemp(mkdtempSync(join(tmpdir(), "refbbox-")));
 const stamp = Date.now();
 
-// ---- 造一张 200×100 的参考 PNG：左半红、右半蓝 ----
 const W = 200; const H = 100;
 const crcTable = Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -91,7 +86,6 @@ if (!left || !right) {
   process.exit(3);
 }
 
-// blob 路：先把同一张 PNG 传成 blob，再用 sha256:… 当 ref
 let blobLeft = null;
 let blobRight = null;
 {
@@ -114,7 +108,6 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// ① 参数必须生效
 if (left.hash !== right.hash) ok(`① 两个不同 ref_bbox ⇒ 产物不同（${left.hash.slice(0, 12)} / ${right.hash.slice(0, 12)}）`);
 else bad("① ref_bbox 换了一半宽度，产物却逐字节相同 ⇒ 参数被忽略（这正是外部 §213 报的）");
 
@@ -129,7 +122,6 @@ if (!la || !ra) {
   bad(`② 采样区域与结果颜色必须对应 ⇒ 左半得到 [${la.map((v) => v.toFixed(0))}]、右半得到 [${ra.map((v) => v.toFixed(0))}]`);
 }
 
-// ③ blob 路必须与文件路同样生效
 if (!blobLeft || !blobRight) {
   console.log("  ○ blob 路未验（put_blob 拿不到 blob_hash）⇒ 少一层覆盖，但不算失败");
 } else if (blobLeft.hash !== blobRight.hash) {

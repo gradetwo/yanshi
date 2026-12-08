@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-//
 import { readFileSync } from "node:fs";
 
 const REQUIRED_SECONDS = 900;
@@ -19,7 +18,6 @@ if (!m) {
 const seconds = Number(m[1]);
 check(seconds >= REQUIRED_SECONDS, `内部 timeout = ${seconds}s（${(seconds / 60).toFixed(0)} 分钟）≥ ${REQUIRED_SECONDS}s 下限`);
 
-// job 的 timeout-minutes（取 parity 那个 job 块里的）
 const jobIdx = yml.search(/^\s+parity-arm64:/m);
 const jobBlock = jobIdx >= 0 ? yml.slice(jobIdx, jobIdx + 4000) : "";
 const jm = jobBlock.match(/timeout-minutes:\s*(\d+)/);

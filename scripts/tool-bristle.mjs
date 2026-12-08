@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//       `dabs_per_basic_radius`／`dabs_per_actual_radius`／`elliptical_dab_ratio`／`offset_by_speed*`
-//
-//
-//
-//
-//
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-bristle.mjs <base-url>");
@@ -32,7 +25,6 @@ async function measure(extra, tag) {
   if (!created || !created.token) return null;
   const token = created.token;
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
-  // 恒定压感 + 直线（隔离掉压感锥度）
   const LINE = [];
   for (let i = 0; i <= 16; i += 1) LINE.push([40 + i * 26, 256, 1.0]);
   const args = {
@@ -122,11 +114,9 @@ const main = async () => {
   console.log(`  (b) 半径随机：边缘标准差 ${f(rough.stats.edgeStd)}（${f(rough.stats.edgeStd / plain.stats.edgeStd)}×）`);
   console.log(`  (b) 位置随机：边缘标准差 ${f(strands.stats.edgeStd)}（${f(strands.stats.edgeStd / plain.stats.edgeStd)}×）｜平均笔段 ${f(strands.stats.meanRuns)}`);
 
-  // (a) 默认要平滑
   if (plain.stats.edgeStd >= 4) {
     bad.push(`(a) 默认笔画的边缘太平滑（标准差 ${f(plain.stats.edgeStd)} 要求 < 4）⇒ 指标或默认值不对`);
   }
-  // (b) 加旋钮要显著变毛
   const ratio = Math.max(rough.stats.edgeStd, strands.stats.edgeStd) / Math.max(1e-6, plain.stats.edgeStd);
   if (ratio < 2) {
     bad.push(`(b) 加上笔毛旋钮后边缘没有明显变毛（最大 ${f(ratio)}× 要求 ≥ 2×）⇒ 现有旋钮做不到，才需要动引擎`);

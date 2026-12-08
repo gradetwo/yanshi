@@ -1,26 +1,4 @@
 #!/usr/bin/env node
-//
-// **需求文档 P1 #13**："草稿层/正稿层（draft 淡蓝高抖动 0.35 + ink 正式勾线 + 一键隐藏）"。
-//
-// **先查"仓库有没有"（本仓纪律）结论：三件都已经有，不需要新工具** ✓
-//   * **图层可见性**：文档模型本来就有 `Layer.visible`（`yanshi-core/src/state.rs:109`，
-//     fold 从原子 payload 读 `visible`，见 `fold.rs:819`）=> 而 `set_property` 是**通用**属性写入口
-//     （`set_layer_blend` 就是它的薄封装）=> `set_property{key:"visible", value:false}` **直接可用**。
-//   * **高抖动**：笔刷动力学旋钮（`offset_by_random` / `dabs_per_basic_radius` 等）经 `brush_params`
-//     就能开 => "高抖动"是**参数**，不是缺功能。
-//   * **淡蓝**：`color` 参数即可（本判据用 `#6f9fd8` 一类的淡蓝）。
-//
-// **所以本判据守的是"这套工作流真的能跑通"**（配方一旦被改坏就红）：
-//   ① 草稿层 + 正稿层同时可见时，画面里**两层都有**（草稿的淡蓝与正稿的深色都能量到）；
-//   ② `set_property{key:"visible", value:false}` 关掉**草稿层** => 草稿的淡蓝**消失**、
-//      正稿的深色**还在**（这是"一键隐藏"的核心语义：只藏草稿、不动正稿）；
-//   ③ 再设回 `true` => 草稿**回来**（可逆）；
-//   ④ 确定性：同配方两次渲染**逐字节一致**。
-//
-// **变异（能红的根据）**：把 `visible` 的写入接错层（或让它不生效）=> ② 立刻红；
-// 关掉草稿层时若把**正稿**也藏了 => ② 的后半条红。
-//
-// 用法：node scripts/tool-draft-ink.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-draft-ink.mjs <base-url>");
@@ -35,7 +13,6 @@ const call = async (doc, token, tool, args) =>
     })
   ).json();
 
-// 草稿：淡蓝（#6f9fd8 => 111,159,216）；正稿：近黑深褐
 const DRAFT = { r: 111, g: 159, b: 216, a: 255 };
 const INK = { r: 40, g: 30, b: 26, a: 255 };
 
@@ -61,7 +38,6 @@ const main = async () => {
   }
   const token = created.token;
 
-  // 草稿层 + 正稿层
   for (const [id, name] of [["draft", "draft"], ["ink", "ink"]]) {
     const made = await call(doc, token, "create_layer", { layer_id: id, name });
     if (!made || made.ok !== true) {
@@ -69,7 +45,6 @@ const main = async () => {
       process.exit(3);
     }
   }
-  // 草稿：淡蓝 + 高抖动（参数即可）；正稿：细深色线
   await call(doc, token, "brush_stroke", {
     layer_id: "draft",
     object_id: "draft_line",
@@ -107,9 +82,7 @@ const main = async () => {
       for (let x = 0; x < W; x += 1) {
         const at = (y * W + x) * 4;
         const [r, g, b] = [bytes[at], bytes[at + 1], bytes[at + 2]];
-        // 淡蓝：蓝分量明显高于红，且整体偏亮
         if (b > r + 30 && b > 150) blue += 1;
-        // 深色（正稿）：整体很暗
         if (r + g + b < 260) dark += 1;
       }
     }
@@ -147,7 +120,6 @@ const main = async () => {
   const back = await view();
   console.log(`  ③ 再打开草稿层：淡蓝 ${back ? back.blue : "?"} 像素`);
 
-  // ④ 确定性：同配方另建一份
   const doc2 = `${doc}_b`;
   const created2 = await (
     await fetch(`${base}/api/documents`, {
@@ -177,7 +149,6 @@ const main = async () => {
   });
   const both2 = await view2(doc2, created2.token);
 
-  // 判定
   if (both.blue <= 0) {
     bad.push("① 草稿层没画上（淡蓝像素为 0）");
   }

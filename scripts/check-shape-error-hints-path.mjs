@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//   「不支持的 shape type：「path」（**支持 rect/circle/ellipse/polygon**）」
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/check-shape-error-hints-path.mjs <base>");
@@ -47,7 +43,6 @@ for (const [tag, mask] of [
   }
 }
 
-// ② 正解必须真的能成
 const right = await call("fit_background_field", {
   layer_id: "L", mask: { d: "M 150,120 C 200,70 260,170 300,120 Z" }, degree: 2 });
 if (right?.ok === true && (right?.filled_pixels ?? 0) > 0) {

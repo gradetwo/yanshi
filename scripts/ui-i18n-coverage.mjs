@@ -1,14 +1,8 @@
 #!/usr/bin/env node
-//
-//
-//
-// 用法：node scripts/ui-i18n-coverage.mjs        # 无参数、不需要服务端/浏览器
-//
 import { readFileSync } from "node:fs";
 
 const VIEWER_RS = "crates/yanshi-http/src/viewer.rs";
 const VIEWER_JS = "crates/yanshi-http/assets/viewer-app.js";
-// **NEW-H1 瘦身**：三张词表挪成独立资产 ⇒ **抽表读这份**，锚点/运行时逻辑仍读 `VIEWER_JS` ✓
 const I18N_JS = "crates/yanshi-http/assets/i18n.js";
 
 function rawChunk(source, name) {
@@ -22,7 +16,6 @@ function rawChunk(source, name) {
 
 const rs = readFileSync(VIEWER_RS, "utf8");
 const js = readFileSync(VIEWER_JS, "utf8");
-// **词表在独立资产里**（NEW-H1 ✓）—— 抽表全部改读这份 ✓（锚点检查仍读主脚本 ✓）。
 const dictJs = readFileSync(I18N_JS, "utf8");
 const head = rawChunk(rs, "PAGE_HEAD");
 const tailA = rawChunk(rs, "PAGE_TAIL_A");
@@ -129,7 +122,6 @@ if (candidates.size < 50) {
   process.exit(2);
 }
 
-// 每条都要有**锚点** ✓（证明它真的被 JS 改写 ✓）与**理由** ✓；锚点找不到 / 文案已消失 ⇒ **红** ✓（防清单腐化 ✓）。
 const DYNAMIC = [
   {
     text: "撤销 0 / 重做 0",
@@ -157,7 +149,6 @@ for (const [zh, en] of dict) {
   else if (CJK.test(en)) problems.push(`词条非法：${JSON.stringify(zh)} ⇒ ${JSON.stringify(en)} 里仍有汉字`);
 }
 
-//
 const attrEnd = dictJs.indexOf("\n};", attrStart);
 if (attrEnd < 0) {
   console.error("❌ 双语覆盖率判据无法运行：I18N_EN_ATTR 的表尾找不到");
@@ -204,7 +195,6 @@ for (const [zh, en] of attrDict) {
   else if (CJK.test(en)) problems.push(`属性词条非法：${JSON.stringify(zh)} ⇒ ${JSON.stringify(en)} 里仍有汉字`);
 }
 
-//
 const LANG_TABLES = [
   { code: "fr", prefix: "FR" },
   { code: "es", prefix: "ES" },

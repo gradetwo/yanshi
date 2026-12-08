@@ -20,25 +20,7 @@ process.on("exit", __cleanupTemp);
 for (const __signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(__signal, () => { __cleanupTemp(); process.exit(1); });
 }
-//! **★ §6.3 的 ②③④：后端如实上报 ＋ 关掉 GPU 与基线逐字节相同 ✗ ★**（第 35 轮 ✓）。
-//!
-//! **∴ 依据 ✗**：`docs/design/gpu-webgpu-discussion.md` §6.3 的四条前置判据里，
-//!   **②** GPU 不可用 ⇒ fallback ⇒ **与 CPU 基线逐字节相同** ✓
-//!   **③** 参数关 GPU ⇒ **与基线逐字节相同** ✓
-//!   **④** 响应／诊断**必须报出**实际后端 ＋ **最大通道差** ✓
-//!     ⇒ **∴ 而**「**不许**先返回恒 0 冒充 ✓」是明文要求 ✓**** ✓✓
-//!
-//! **∴ 用法 ✗**：`node scripts/tool-gpu-backend-report.mjs <baseA> [baseB]`
-//!   **∴ baseA** ✗：**默认（`--gpu auto` ✓）
-//!   **∴ baseB** ✗：**请求 GPU（`--gpu on` ✓）⇒ **∴ 若**本机无 GPU ⇒ **∴ 它**会**如实降级 ✓
-//!     ⇒ **∴ 此时**两者的**渲染结果必须**逐字节相同 ✓**** ✓✓
-//!
-//! **∴ 判读 ✗**：
-//!   **∴ ④**：`render_backend` **必须有**✗，**且**当**没有比对**时
-//!     `max_channel_delta` **必须是 `null`**✗（**不是 0 ✓）＋ **有说明字段 ✓**
-//!   **∴ ②③**：**同一区域**的 `raw` 渲染**逐字节相同** ✓**** ✓✓
 
-//   **∴ 参照**：`tool-render-cost-accounts.mjs` **本来就**切过了**✗
 const looksLikeUrl = (value) =>
   typeof value === "string" && /^https?:\/\//.test(value);
 const bothUrls = looksLikeUrl(process.argv[2]) && looksLikeUrl(process.argv[3]);
@@ -47,7 +29,6 @@ let b = bothUrls ? process.argv[3] : null;
 const spawnMode = process.argv.includes("--spawn")
   || process.argv.slice(2).length === 0
   || !bothUrls;
-//   **∴ 症状（**CI 实测 ✓）✗**：`ERR_INVALID_URL`，`input: 'crit_toolgpubackendreportmjs/health'`
 let spawned = [];
 if (spawnMode) {
   const { spawn } = await import("node:child_process");
@@ -103,7 +84,6 @@ async function post(base, path, body) {
   return res.json();
 }
 
-/** **∴ 在某个服务上建同构的文档并渲同一区域**✗ ⇒ **∴ 返回原始像素字节 ✓** */
 async function renderSame(base, tag) {
   const docId = `gpurep_${tag}`;
   const created = await post(base, "/api/documents", {
@@ -128,7 +108,6 @@ async function renderSame(base, tag) {
     region: { x: 0, y: 0, w: 256, h: 256 },
     raw: true,
   });
-  //   ⇒ **∴ 其中含 `renders_done`／`below_tiles_*` 等**会变的字段**✗
   if (!out.raw_url) {
     return { bytes: `NO_RAW_URL:${JSON.stringify(Object.keys(out))}`, out };
   }
@@ -153,7 +132,6 @@ console.log("  A 的 /health：", JSON.stringify({
   max_channel_delta: ha.max_channel_delta,
 }));
 
-// **④ 后端必须如实上报。**
 if (ha.render_backend !== "cpu" && ha.render_backend !== "gpu") {
   bad.push(`render_backend 必须是 cpu 或 gpu ✗（实测 ${ha.render_backend}）`);
 }
@@ -169,7 +147,6 @@ if (ha.render_backend === "cpu" && ha.max_channel_delta !== null) {
   bad.push(`CPU 路径没有比对 ⇒ max_channel_delta 必须是 null ✗（实测 ${ha.max_channel_delta}）`);
 }
 
-// **②③ 逐字节相同。**
 if (b) {
   const hb = await health(b);
   console.log("  B 的 /health：", JSON.stringify({

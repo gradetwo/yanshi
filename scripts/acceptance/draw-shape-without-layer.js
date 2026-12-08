@@ -1,4 +1,3 @@
-// 打开文档之后**把图层删掉** ✓ 再画矩形 ✓ ⇒ 修好之后必须**留下明确的日志** ✓（不再静默 ✗）。
 (async () => {
   const params = new URLSearchParams(location.search);
   const doc = params.get("doc"), token = params.get("token");

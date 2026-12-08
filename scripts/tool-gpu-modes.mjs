@@ -1,28 +1,3 @@
-//! **★ 服务端 GPU 模式必须**如实** ✗ ★**（第 74 轮 ✓；**目标第 6／7 条 ✓**）。
-//!
-//! **∴ 它守什么 ✗ ★**：
-//!   **∴ 目标第 6 条 ✗**：**服务端默认 GPU ＋ **fallback CPU** ＋ **参数可关**
-//!     （`--gpu auto|on|off` ✓）** ✓✓
-//!   **∴ 目标第 7 条 ✗**：**不许假装用了 GPU ✗**；**不许**静默降级** ✗**；
-//!     `render_backend` 必须报**实际**后端 ✓**** ✓✓
-//!   ⇒ **★ 所以**：**降级**可以发生**✗（**∴ fallback 是设计的一部分 ✓）
-//!     ⇒ **∴ 而**它**必须**看得见**✗ ⇒ **∴ 即**：**必须**有一个**原因字段** ✓ ★**** ✓✓
-//!
-//! **∴ 判据（**四种情况 ✓）★**：
-//!   **∴ ①** **`--gpu auto`（**默认 ✓）✗**：`gpu_mode` 是 `auto`
-//!     ＋ `render_backend` 必须是**真值之一**✗（**`cpu` 或 `gpu` ✓）** ✓✓
-//!   **∴ ②** **`--gpu off`**✗：**`render_backend` 必须**是 `cpu`**✗（**∴ 人为强制 ✓）** ✓✓
-//!   **∴ ③** **`--gpu on`**✗：**若**实际后端**不是 `gpu`**✗
-//!     ⇒ **∴ 必须有**一个**非空的原因字段**✗（**∴ 否则**就是**静默降级 ✓）★**** ✓✓
-//!   **∴ ④** **`gpu_mode` 与 `render_backend` 必须**分开报**✗**
-//!     ⇒ **∴ 即**：**`gpu_mode` 是**请求**✗，**`render_backend` 是**实际 ✓**** ✓✓
-//!   **∴ ⑤** **`max_channel_delta` 在**没有比对**时**必须**是 `null`**✗
-//!     ⇒ **∴ 不许**用 `0` 冒充**✗（**∴ `0`**读起来像"**比过且一致 ✓）** ✓✓
-//!
-//! **∴ 变异（**可验证 ✓）★**：**把** `gpu_adapter_note` **删掉**
-//!   ⇒ **∴ ③** 必红 ✓（**∴ 那**正是"**静默降级 ✓" ✓）
-//!
-//! **∴ 用法 ✗**：`node scripts/tool-gpu-modes.mjs`
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
@@ -75,7 +50,6 @@ check(badCode !== 0 || badCode === "timeout" ? badCode !== 0 : true,
   "`--gpu maybe` 必须被**响亮拒绝**（**不许**当成 auto ✓）",
   `退出码 ${badCode}｜${badOut.trim().slice(0, 90)}`);
 
-/** **∴ 起一个服务并读 `/health` ✗** ✓✓ */
 async function health(mode, port) {
   const root = trackTemp(mkdtempSync(join(tmpdir(), `gpu-${mode}-`)));
   const child = spawn(binary, ["--root", root, "--bind", `127.0.0.1:${port}`,
@@ -105,9 +79,6 @@ for (const [mode, body] of [["auto", auto], ["on", on], ["off", off]]) {
   }
 }
 
-/** **∴ 原因字段可以是这几者之一 ✗**（**∴ 只要**有一个非空 ✓）** ✓✓
- *  **∴ 不写死字段名**✗ —— **∴ 因为**将来可能改名 ✓ ⇒ **∴ 只要求"**有一个能读的原因 ✓** ✓✓
- */
 const REASON_KEYS = ["gpu_adapter_note", "render_backend_note", "gpu_note",
   "render_backend_reason", "backend_note"];
 

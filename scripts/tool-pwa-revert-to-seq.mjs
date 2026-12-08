@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -74,7 +71,6 @@ function firstDiff(a, b, path = "") {
   }
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
-// **服务端 HTTP 信封 ✗ 不是工具契约** ✓（`server.rs` 的 `pre_create` 给每个响应写
 const SERVER_ENVELOPE = ["created", "opened", "timings"];
 const strip = (body) => {
   const out = { ...(body || {}) };
@@ -94,11 +90,6 @@ function compareBody(label, srv, loc) {
   const vs = strip(srv.body), vl = strip(loc.body);
   check(same(vs, vl), `${label}：全字段不一致 ✗\n     首个差异 ${firstDiff(vs, vl) || "（结构相等但 same 判不等 ⇒ 数值口径）"}`);
 }
-/** **逐条失败时 `ok:false` 是正确答案** ✓（`revert_to_seq` 的 `ok` 由 `failed` 决定 ✓）⇒
- *  这一支**只比状态码与全字段**，不断言 `ok !== false` ✓（否则会把「照实报失败」判成缺陷 ✗）。
- *  **∴ 状态码要两边相同 ✗**（服务端把工具级 `ok:false` 映射成 400 ✓ —— `server.rs:2872`；
- *   本地**同映射** ✓ ⇒ 这一条就是在钉「别一边 400 一边 200」✗）。
- */
 function compareBodyAllowFail(label, srv, loc) {
   check(srv.status === loc.status,
     `${label}：状态码应两边相同 ✗ 服务端 ${srv.status}｜本地 ${loc.status}（${show(loc.body)}）`);
@@ -148,7 +139,6 @@ async function localCall(tool, args, doc) {
       context: { detail: String((e && e.message) || e).slice(0, 300) } } };
   }
 }
-/** **把服务端的完整原子按 seq 顺序喂进本地文档 ✓**（判据装配，见文件头）。 */
 async function seedLocal(serverDoc, token, localDoc) {
   const res = await nativeFetch(`${BASE}/api/atoms?doc=${encodeURIComponent(serverDoc)}&since=0&token=${token}`);
   const body = await res.json().catch(() => null);
@@ -167,10 +157,6 @@ const stroke = (points, label) => ["brush_stroke", {
   layer_id: "L1", brush: "100%_Opaque", size: 8, color: RED, points, label,
 }];
 
-/** **一个 case 开一份服务端文档 ＋ 一份本地文档** ✓（内核 ①：别共用文档 —— 前一段的墨会污染后一段 ✓）。
- *  **∴ `seed:false` 时由调用方在「补完服务端前序」之后再 `ctx.seed()`** ×（`store.putAtom` 每次都会
- *  分配新 seq ✓ ⇒ **不能重播**，重播 = 同一批原子在本地出现两次 ✗）。
- */
 async function makeCase(key, ops, { seed = true } = {}) {
   const serverDoc = `rsrv-${key}-${UNIQ}`;
   const localDoc = `rloc-${key}-${UNIQ}`;
@@ -196,10 +182,6 @@ async function makeCase(key, ops, { seed = true } = {}) {
       await localCall(tool, args, localDoc)],
   };
 }
-/** **缩略图 PNG 字节不是契约 ✗**：服务端与本地各用自己的编码器 ✓ ⇒ 同一张图也给出不同字节 ✓
- *  ⇒ **比表时把 `thumbnail` 统一换成占位符** ✓（**存在性／位置仍被比到** ✓ ——
- *  一边有、一边没有照样红 ✓）。判据只关心「撤销之后日志里还剩哪些原子」✗ 不关心 PNG 字节 ✓。
- */
 function maskThumbnails(body) {
   const out = structuredClone(body || {});
   for (const a of (out && out.atoms) || []) {
@@ -207,8 +189,6 @@ function maskThumbnails(body) {
   }
   return out;
 }
-/** **回退之后两边读出来还得一样** ✓（只看 `get_stroke_log`／缺省 `list_atoms` —— 两边生成的
- *  撤销原子 id 不同 ✗ ⇒ 带非笔迹的全表不能比 ✓）。 */
 async function compareAfter(label, ctx) {
   const [sg, lg] = await ctx.both("get_stroke_log", {});
   compareBody(`${label} 之后 get_stroke_log`, sg, lg);
@@ -218,7 +198,6 @@ async function compareAfter(label, ctx) {
   return { strokes: sg.body && sg.body.entries || [], atoms: sa.body && sa.body.atoms || [] };
 }
 
-// ══ §A 基本回退：目标之上一笔不留 ═════════════════════════════════════════════
 {
   const ctx = await makeCase("a", [
     ["create_layer", { layer_id: "L1", name: "笔迹层" }],
@@ -242,7 +221,6 @@ async function compareAfter(label, ctx) {
     `§A 回退后应只剩第 1 笔 ✗ ${show(after.strokes.map((e) => e.atom_id))}`);
 }
 
-// ══ §B 空集支：形状里没有 `reverted`／`failed`，日志不动 ═══════════════════════
 {
   const ctx = await makeCase("b", [
     ["create_layer", { layer_id: "L1", name: "笔迹层" }],
@@ -263,7 +241,6 @@ async function compareAfter(label, ctx) {
   check(after.strokes.length === 2, `§B 空集不该改动日志 ✗ 剩 ${after.strokes.length} 笔`);
 }
 
-// ══ §C 朴素集合：已撤跳过；撤了又 `reapply` 回来的**照样**跳过 ═════════════════
 {
   const ctx = await makeCase("c", [
     ["create_layer", { layer_id: "L1", name: "笔迹层" }],
@@ -310,7 +287,6 @@ async function compareAfter(label, ctx) {
   `§C2 回退后应剩第 1／2 笔（第 2 笔是 reapply 回来的）✗ ${show(after.strokes.map((e) => e.atom_id))}`);
 }
 
-// ══ §D 求值起点之前的笔逐条失败（`declare_head` 跳变之后）═════════════════════
 {
   const ctx = await makeCase("d", [
     ["create_layer", { layer_id: "L1", name: "笔迹层" }],
@@ -342,7 +318,6 @@ async function compareAfter(label, ctx) {
   check(after.strokes.length === 2, `§D 回退后应剩前两笔 ✗ ${show(after.strokes.map((e) => e.label))}`);
 }
 
-// ══ §E 六种入口／处理器错误逐字 ═══════════════════════════════════════════════
 {
   const ctx = await makeCase("e", [
     ["create_layer", { layer_id: "L1", name: "笔迹层" }],
@@ -363,7 +338,6 @@ async function compareAfter(label, ctx) {
   }
 }
 
-// ══ §F 只碰有 `source` 的原子：`draw_shape` 在目标之上也不被撤 ══════════════════
 {
   const ctx = await makeCase("f", [
     ["create_layer", { layer_id: "L1", name: "图形成员" }],

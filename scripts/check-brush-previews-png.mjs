@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -36,7 +33,6 @@ for (const brush of names) {
   if (!existsSync(path)) { missing.push(rel); continue; }
   const buf = readFileSync(path);
   if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_MAGIC)) { notPng.push(`${rel}（${buf.length} 字节）`); continue; }
-  // IHDR 紧跟 8 字节签名 + 4 字节长度 + 4 字节类型
   const width = buf.readUInt32BE(16);
   const height = buf.readUInt32BE(20);
   if (!(width > 0 && height > 0)) zeroSize.push(`${rel}（${width}×${height}）`);

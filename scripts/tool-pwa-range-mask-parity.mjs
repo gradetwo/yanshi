@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -29,21 +23,13 @@ if (!staleness.fresh) {
 const bad = [];
 const check = (cond, msg) => { if (!cond) bad.push(msg); };
 const show = (v) => String(JSON.stringify(v)).slice(0, 240);
-/** **规范形 ✓**（**递归按键排序后 stringify ✗**）：**两边对象的键序天然不同**✓
- *   （**服务端 `serde_json` 不带 `preserve_order` ⇒ 落 BTreeMap ⇒ 字母序 ✓；本地是插入序 ✓**）⇒
- *   **比字符串会把「顺序不同」误报成「内容不同」**✗ 而**内容才是契约**✓。 */
 const canon = (v) => JSON.stringify(sortDeep(v));
-/** **把片段哈希换成占位符 ✓**（**§B③ 只比形状 ✗ 理由见文件头：压缩级别不同 ⇒ 哈希必然不同 ✓**）。
- *   **⇒ 为什么连 `refs.blobs` 也要占位**：它是**同一批哈希**的另一处写法 ✓
- *   **只换 `patches[].blob` 会让「引用集＝片段集」这条恒等式在比对里永远成立 ✗ 而在真实载荷里可能不成立 ✓**
- *   ——**所以占位只用于「形状比对」✗「引用集＝片段集」单独在换占位**之前**断 ✓**。 */
 function payloadNoBlob(p) {
   const out = JSON.parse(JSON.stringify(p === undefined ? null : p));
   if (out && Array.isArray(out.patches)) out.patches = out.patches.map((pa) => ({ ...pa, blob: "<blob>" }));
   if (out && out.refs && Array.isArray(out.refs.blobs)) out.refs.blobs = out.refs.blobs.map(() => "<blob>");
   return out;
 }
-/** **报错时要展示的形状 ✓**（排序后 ✗ 一眼看出差在哪个键 ✓ 而不是差在键序 ✓）。 */
 const canonPayloadShape = (p) => sortDeep(payloadNoBlob(p));
 function sortDeep(v) {
   if (Array.isArray(v)) return v.map(sortDeep);
@@ -81,7 +67,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**（与其它 PWA 判据同一纪律 ✓）。 */
 const callLocal = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LD}`, {
@@ -93,7 +78,6 @@ const callLocal = async (tool, args) => {
                                reason: String((error && error.message) || error) } };
   }
 };
-/** **取两边的原子日志 ✓**（`{atoms:[…]}`；本地与服务端同一形状 ✓）。 */
 const atomsSrv = () => nativeFetch(`${BASE}/api/atoms?doc=${SD}&since=0&token=${TOKEN}`).then((r) => r.json());
 const atomsLoc = () => localApi(new Request(`https://x/api/atoms?doc=${LD}`)).then((r) => r.json());
 
@@ -122,7 +106,6 @@ const SEED = [
   ["create_layer", { layer_id: "LT" }],
   ["draw_shape", { layer_id: "LT", object_id: "O_trans", data: rect(0, 0, 128, 128, [0, 0, 0, 0]) }],
   ["create_mask", { mask_id: "MDUP", shape: { kind: "rect", bbox: { x: 0, y: 0, w: 64, h: 64 } } }],
-  //   重算这个数：`node -e 'const g=(v)=>v<=0.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-0.055,q=(v)=>Math.round(g(v)*255),l=(r,gg,b)=>(0.2126*q(r)+0.7152*q(gg)+0.0722*q(b))/255;console.log(l(0.9,0.1125,0.2).toFixed(4),l(0.2,0.1125,0.9).toFixed(4))'`
   ["create_layer", { layer_id: "LLUMA", name: "彩色层" }],
   ["draw_shape", { layer_id: "LLUMA", object_id: "O_luma", data: rect(0, 0, 128, 128, [0.9, 0.1125, 0.2, 1]) }],
 ];
@@ -212,7 +195,6 @@ const OK_CASES = [
   ["f32 等值（f64 不等）", { mask_id: "Mok8", layer_id: "LS",
     low: 0.30000000000000004, high: 0.3 }],
 ];
-/** **两边的 `create_mask` 原子（按 mask_id 找 ✗ 日志里最后一条 ✓）**。 */
 const maskAtom = async (which, maskId) => {
   const rows = which === "srv" ? (await atomsSrv()).atoms : (await atomsLoc()).atoms;
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -221,7 +203,6 @@ const maskAtom = async (which, maskId) => {
   }
   return null;
 };
-/** **取一张遮罩片段并解成 L8 网格 ✓**（服务端走 HTTP GET ⇒ **本地走 `store.getBlob` ✗ 因为本地层只实现 `POST /api/blob` ✓**）。 */
 const gridOf = async (which, atom) => {
   const hash = atom && atom.payload && atom.payload.patches && atom.payload.patches[0] && atom.payload.patches[0].blob;
   if (typeof hash !== "string" || !hash) return { error: "没有 patch.blob ⇒ 原子形状不对：" + show(atom && atom.payload) };
@@ -239,27 +220,12 @@ const gridOf = async (which, atom) => {
   catch (e) { return { hash, bytes, error: "解码失败：" + e.message }; }
 };
 const LOCAL_EXTRA_KEYS = ["server"];   // **本地独有的回执键 ✗（`server:false` 是 PWA 的诚实标记 ✓）**
-/** **本端点自己的契约键 ✓**（**两边都必须给 ✓ 值必须相等 ✓**）。 */
 const SHARED_KEYS = ["ok", "seq", "head", "range", "source_layer_id", "coverage_matched_pixels",
                      "coverage_matched_ratio", "coverage_mean", "baked", "note"];
-/** **服务端每个写工具都会多给的外层字段 ✓**（**HTTP／日志／渲染层加的 ⇒ 不是本端点的契约 ✓**）
- *   —— **本地给不出`preview`（要缩略图渲染）／`timings`（要服务端计时）✓**，
- *   **口径与 `scripts/tool-pwa-local-write-guards.mjs` 的 `NOISE` 一致 ✓**。
- *   **∴ 仍然逐条断「服务端确实还在给」✗**：哪天外层删了某个字段 ⇒ 下面那条红并指着外层 ✓
- *   （**不是本地偷偷少给 ✓**）。 */
 const SERVER_ONLY = ["atom_id", "changeset_id", "created", "dirty_bbox", "dirty_kind", "dirty_tiles",
                      "duplicate", "job_id", "job_status", "opened", "preview", "snapshotted",
                      "suggestions", "timings", "warnings"];
-/** **服务端按采样点附加的字段**（**∴ 允许出现、但不要求每案都出现** ✗）（2026-11-05 ✓）
- *   `memory_status` 由 `service.rs` 的 `attach_session_memory_sample` 附加 ✓：
- *     **每 100 次成功提交、或级别相比上次变化时**才带 ✓（注释写在那条函数上 ✓）。
- *   **∴ 它是**采样**✗ ⇒ 放进 `SERVER_ONLY` 会让下面「§B⑥ 服务端确实还在给」偶发红 ✓
- *     （实测：CI run 42018819693 的 shard 3/6 就是这条红的 ✓ —— 同一份代码本机会绿 ✓）。
- *   **∴ 单独一张表** ✓：只声明「它不属于本地契约」✓，不要求出现 ✓
- *     （**哪天真删了**，本判据也不会假装它还在 ✓ —— 那是 `service.rs` 自己的事 ✓）。
- *   **本地给不出**：PWA 没有"会话内存账本"（那量的是**服务端**磁盘原子日志＋渲染保留 ✓）。 */
 const SERVER_SAMPLED = ["memory_status"];
-/** **`head` 是原子 id ⇒ 两边的 id 空间不同 ✗ 只断「都在」✓**（同 `write-guards` 的 `divergent` 口径 ✓）。 */
 const DIVERGENT_KEYS = ["head"];
 const seenSrvKeys = new Set();
 const grids = {};                      // **`标签 → {srv,loc}` 的网格缓存 ✓ 后面几条要复用 ✓**
@@ -403,7 +369,6 @@ for (const k of SERVER_ONLY) {
   }
 }
 
-//   **② 再在上面盖一层不透明矩形 ⇒ 源层的烘焙**不该**变 ✗**（**服务端 `render_region_raw_layer` 只渲那一层 ✓**）
 {
   const inked = grids["明度带 0.5–1.0"], blank = grids["全幅透明层"];
   if (inked && blank) {
@@ -446,7 +411,6 @@ for (const k of SERVER_ONLY) {
   }
 }
 
-// **§F 挂接（`set_property{mask_id}`）✗**：**面板 `commitRangeMask` 走的就是这条路 ✓**。
 const attachCases = [
   ["挂接活蒙版", "Mok1", 200, null],
   ["挂接不存在的蒙版", "M_never", 404, "set_property mask_id 引用的实体 M_never 不存在或已删除"],

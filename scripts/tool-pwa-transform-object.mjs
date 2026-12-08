@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-//
-//   ① **矩阵的算式**：`T(anchor) · op · T(−anchor)` ✓，`compose:true` 时再叠到
-//   ② **缺省 anchor = 折叠后包围盒的中心** ✓ —— 形状（含描边半宽）／路径（控制点盒）／
-//
-//
-//   ① 缺省 anchor 取 (0,0) ⇒ §B 全红 ✓；
-//   ② 绕 anchor 的平移写错（漏 `−M·anchor`）⇒ §B1／§B2／§B4／§B6／§D3 红 ✓
-//      （**∴ §A 的 anchor 是 (0,0) ✗ ⇒ 那一项不参与 ✓**）；
-//   ④ `compose` 叠加顺序写反（`view.transform ∘ aboutAnchor`）⇒ §D2 红 ✓；
-//   ⑤ 文本高度用 `lines * 行高`（多算一行）⇒ §B2 的 anchor 红 ✓
-//   ⑧ 实例解析漏 `local_transform` ⇒ §B4 的 anchor 红 ✓；
-//
-//   **`transform_object` 只回 `anchor`，而描边半宽／文本行高这类边距是中心对称的** ✓
-//
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -53,7 +39,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**（与 `tool-pwa-instance-detach` 同一纪律 ✓）。 */
 const localCall = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LOCAL_DOC}`, {
@@ -75,7 +60,6 @@ if (!localCreated || localCreated.ok !== true) {
   process.exit(3);
 }
 
-/** **比对器 ✓**（与 `tool-pwa-instance-detach` 同一口径：断结构不断字节 ✓）。 */
 function same(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") {
@@ -95,7 +79,6 @@ function same(a, b) {
   return false;
 }
 const show = (value) => String(JSON.stringify(value)).slice(0, 220);
-/** **公共前序：服务端拒绝 ⇒ 前提不成立（`exit(3)`）✓；本地拒绝 ⇒ 产品失败 ✓**。 */
 async function setup(label, tool, args) {
   const [s, l] = await both(tool, args);
   if (s.status !== 200 || !s.body || s.body.ok !== true) {
@@ -106,7 +89,6 @@ async function setup(label, tool, args) {
     `${label}：本地被拒 ✗ 状态 ${l.status}｜${show(l.body)}`);
   return [s, l];
 }
-/** **错误逐字比 ✓**（本地错误是扁平的 `error_code` ＋ `context.detail` ✓）。 */
 function compareError(label, srv, loc, status, code) {
   if (!srv.body || !loc.body) { check(false, `${label}：有一边读不出 JSON ✗`); return; }
   check(srv.status === status, `${label}：服务端状态码应为 ${status} ✗ 实测 ${srv.status}｜${show(srv.body)}`);
@@ -118,8 +100,6 @@ function compareError(label, srv, loc, status, code) {
   check(typeof ld === "string" && ld.length > 0, `${label}：本地没给 context.detail ⇒ 调用方读不到原因 ✗`);
   check(sd === ld, `${label}：错误文案不同 ✗\n     服务端 ${sd}\n     本地     ${ld}`);
 }
-/** **一次成功变换 ✓**：两边都 200 ✓、anchor／matrix／composed 各自等于**判据算的期望** ✓，
- *  再回读 `get_object.transform` ✓（**∴ 只比「两边相等」不够 ✓：两边同错也绿 ✗**）。 */
 async function transformCase(label, args, expectedAnchor, expectedMatrix, composed) {
   const [s, l] = await both("transform_object", args);
   check(s.status === 200 && s.body && s.body.ok === true,
@@ -151,7 +131,6 @@ async function transformCase(label, args, expectedAnchor, expectedMatrix, compos
   }
 }
 
-// ── 公共前序：图层 ＋ 各种 master ──
 await setup("建图层", "create_layer", { layer_id: "L1" });
 const rectData = (x, y, w, h, strokeWidth) => ({
   geometry: { kind: "rect", bbox: { x, y, w, h } },
@@ -216,12 +195,10 @@ await setup("I3 实例（master 待删）", "create_instance", {
   local_transform: { matrix: [1, 0, 0, 1, 0, 0], pivot: [0, 0] },
 });
 
-// ══ §A 显式 anchor ＋ rotate（compose 缺省 true，当前变换是单位阵） ══
 await transformCase("§A 绕原点转 90°", {
   object_id: "S1", rotate: { degrees: 90 }, anchor: { x: 0, y: 0 },
 }, [0, 0], [0, 1, -1, 0, 0, 0], true);
 
-// ══ §B 缺省 anchor = 折叠后包围盒中心 ══
 await transformCase("§B1 矩形缺省 anchor", {
   object_id: "S2", rotate: { degrees: 90 },
 }, [30, 30], [0, 1, -1, 0, 60, 0], true);
@@ -276,7 +253,6 @@ await transformCase("§B6 路径缺省 anchor（控制点盒）", {
   const c9 = await both("transform_object", { object_id: "S1", anchor: [0, 0], rotate: { degrees: 10 } });
   compareError("§C9 anchor 类型错", c9[0], c9[1], 400, "invalid_argument");
 
-  // §C10 master 已删 ⇒ 实例没有可用包围盒 ⇒ 409（**∴ 缺省 anchor 解析不出时**明确报错 ✓，不悄悄用 (0,0) ✗**）。
   await setup("删掉 I3 的 master", "delete_object", { object_id: "M3" });
   const c10 = await both("transform_object", { object_id: "I3", rotate: { degrees: 10 } });
   compareError("§C10 无包围盒（master 已删）", c10[0], c10[1], 409, "precondition_failed");
@@ -287,7 +263,6 @@ await transformCase("§B6 路径缺省 anchor（控制点盒）", {
   });
   compareError("§C11 对象已被 tombstone", c11[0], c11[1], 409, "precondition_failed");
 
-  // §C12 锁定的对象 ⇒ 403（**∴ 闸在提交期 ✓，与 anchor/参数校验的次序一致 ✓**）。
   await setup("锁住 S5", "set_property", { object_id: "S5", key: "locked", value: true });
   const c12 = await both("transform_object", {
     object_id: "S5", translate: { dx: 1, dy: 1 }, anchor: { x: 0, y: 0 },
@@ -295,19 +270,16 @@ await transformCase("§B6 路径缺省 anchor（控制点盒）", {
   compareError("§C12 对象已锁定", c12[0], c12[1], 403, "permission_denied");
 }
 
-// ══ §D compose 的两种语义 ══
 await transformCase("§D1 compose=false 替换", {
   object_id: "S6", translate: { dx: 5, dy: 7 }, anchor: { x: 0, y: 0 }, compose: false,
 }, [0, 0], [1, 0, 0, 1, 5, 7], false);
 await transformCase("§D2 compose=true 叠加", {
   object_id: "S6", rotate: { degrees: 90 }, anchor: { x: 0, y: 0 },
 }, [0, 0], [0, 1, -1, 0, -7, 5], true);
-// D3 compose:false ＋ 非零 anchor：绕 (5,5) 放大 2×3 ⇒ [2,0,0,3,−5,−10] ✓。
 await transformCase("§D3 compose=false 绕非零 anchor", {
   object_id: "S6", scale: { x: 2, y: 3 }, anchor: { x: 5, y: 5 }, compose: false,
 }, [5, 5], [2, 0, 0, 3, -5, -10], false);
 
-// ══ §E 读路径：`set_property{key:"transform"}` 的折叠 ══
 const setT = await both("set_property", {
   object_id: "S7", key: "transform", value: { matrix: [1, 0, 0, 1, 3, 4], pivot: [0, 0] },
 });
@@ -317,9 +289,6 @@ await transformCase("§E compose 在 set_property 变换之上", {
   object_id: "S7", rotate: { degrees: 90 }, anchor: { x: 0, y: 0 },
 }, [0, 0], [0, 1, -1, 0, -4, 3], true);
 
-// ══ §F 包围盒宽高面：`get_resolved_state.bbox` ══
-// **∴ 为什么必须有这一段 ✗**：`transform_object` 只回 `anchor` ✓ ⇒ **盒的宽高看不见** ✗
-//   ⇒ 「形状漏 `stroke_width/2`」这类变异**中心不变** ⇒ 只看 anchor 的判据**永远绿** ✗
 async function stateCase(label, objectId, expect) {
   const [s, l] = await both("get_resolved_state", { object_id: objectId });
   check(s.status === 200 && l.status === 200,

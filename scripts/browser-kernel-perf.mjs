@@ -1,19 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
 __judgeTimeout.unref();
-// 测量**客户端 WASM 内核**的区域渲染成本（与服务端同口径，便于横向对比）。
-//
-// 为什么必须单独测：客户端预览走的是内核的 render_region_direct，
-// 与服务端 HTTP/PNG 路径不同；服务端的 ns/px 不能直接外推到交互体验。
-//
-// 前置条件：服务端 + 带远程调试的 Chromium（见 scripts/README.md）。
-// 用法（URL 必须带 debug=1，否则内核句柄不暴露）：
-//   node scripts/browser-kernel-perf.mjs "http://127.0.0.1:8110/?doc=myDoc&token=...&debug=1"
 
 const rawUrl = process.env.YANSHI_VIEWER_URL || process.argv[2];
 const url = rawUrl && !rawUrl.includes("debug=1")
@@ -24,7 +15,6 @@ if (!url) {
   console.error("用法: node scripts/browser-kernel-perf.mjs <viewer-url?debug=1>");
   process.exit(2);
 }
-
 
 let list;
 
@@ -78,7 +68,6 @@ await send("Page.enable");
 await send("Page.navigate", { url });
 let ready = null;
 for (let attempt = 0; attempt < 150; attempt++) {
-  // 就绪判定：内核句柄存在且 head 已加载（空文档 head 为 0，因此不能用 > 0 判定）。
   ready = await evaluate(
     "!!window.yanshiKernel && window.yanshiStats.wasm === true && window.yanshiStats.kernelHead !== null",
   );
@@ -89,7 +78,6 @@ if (!ready) {
   console.error("内核未就绪（服务端 /health 的 wasm 是否为 true？URL 是否带 debug=1？）");
   process.exit(1);
 }
-// 二分：固定开销落在哪一段（JS↔WASM 调用 / 渲染元信息 / RGBA 输出 / PNG 输出）。
 const bisect = await evaluate(`(() => {
   const kernel = window.yanshiKernel;
   const best = (rounds, body) => {

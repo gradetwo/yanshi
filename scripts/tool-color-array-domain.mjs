@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-//   陷阱：`[200,200,200,1]` 前三个走字节域、第四个 `1` 是线性域（想表达不透明）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +25,6 @@ const call = (tool, args) => fetch(`${base}/api/tools?doc=${doc}&token=${created
 }).then((r) => r.json());
 
 await call("create_layer", { layer_id: "a", name: "a" });
-// [颜色, 标签, 期望的 R（±3）]
 const cases = [
   [[0.5, 0.5, 0.5, 1], "线性 0.5", 188],
   [[200, 200, 200, 1], "字节 200", 200],
@@ -45,6 +43,5 @@ for (const [color, label, expect] of cases) {
   if (!Number.isFinite(red) || Math.abs(red - expect) > 3) failures.push(`${label}: 期望 ≈${expect}，实测 ${got}`);
   y += 15;
 }
-// 恒等式：字节 200 与字节 100 **必须不同**（同输出 = alpha 被吃了）
 if (failures.length) { console.log("  ✗ " + failures.join("；")); process.exit(1); }
 console.log("  ✓ 数组颜色的线性域与字节域都生效（含 a=1 视为不透明）");

@@ -1,25 +1,4 @@
 #!/usr/bin/env node
-// **PWA 本地层「声明参数」的行为级判据**（2026-11-04）。
-//
-//   断言三件事：
-//
-// **覆盖的参数**（6 个工具 / 12 个参数 ✓）：
-//   · `batch.slim_receipt`                → `tools.rs:23591`
-//   · `smudge.deposit`                    → `tools.rs:13836`
-//   · `brush_preview.include_image`       → `tools.rs:1535`（`wants_return_image`）
-//   · `brush_preview.return_image`        → 同上
-//   · `brush_preview.max_px`              → `tools.rs:1542`（钳 1..=8192）
-//   · `create_mask.from_selection`        → `tools_mask.rs:638`
-//   · `create_selection.from_mask`        → `tools_selection.rs:82`
-//   · `render_region.include_image`       → `tools_read.rs:521`（`wants_return_image`）
-//   · `render_region.return_image`        → 同上
-//   · `render_region.max_px`              → `tools_read.rs:604`（缺省 512／钳 1..=8192）
-//   · `export_png.return_image`           → `tools_io.rs:429`（`wants_return_image`）
-//   · `export_png.max_px`                 → `tools_io.rs:429`（`explicit_max_px`）
-//
-//   抹匀的暗化是共享 Rust 渲染器 `render.rs:1260` 的事，本地只负责把 `deposit` 写进原子 ✓）。
-//
-// 退出码：0 = 全绿｜1 = 断言红｜3 = 判据前提不成立（自身出错／环境缺失，不是产品问题）
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
@@ -49,7 +28,6 @@ const { open } = await import(base + "store.js");
 api.__setLocalApiLoadersForTest({
   wasm: async () => ({
     default: async () => {},
-    // **`brush_preview` 只要一条「画出了 RGBA」的路 ✓；`render_region`／`export_png`
     WasmKernel: class {
       constructor(doc, tile, w, h) { this.doc = doc; this.w = w; this.h = h; }
       load_atoms_json() { return "{}"; }
@@ -105,7 +83,6 @@ const DOC = "d-local-params";
 const created = await jpost(`/api/documents?doc=${DOC}`, { doc_id: DOC, width: 120, height: 90 });
 check(created.body.ok === true, "前置：创建文档", JSON.stringify(created.body).slice(0, 120));
 
-// ============================ ① batch.slim_receipt ============================
 console.log("\n① batch.slim_receipt");
 const batchArgs = {
   calls: [
@@ -153,7 +130,6 @@ check(slimFailed.body.failed_calls.length === 1 && slimFailed.body.ok === false,
   "slim 也保留失败项（failed_calls 1 条 ⇒ 不是「砍成什么都看不见」）",
   JSON.stringify(slimFailed.body).slice(0, 160));
 
-// ============================ ② smudge.deposit ============================
 console.log("\n② smudge.deposit");
 const smudgeBase = { layer_id: "L_a", points: [[10, 10], [20, 20]], size: 8 };
 const noDeposit = await jpost(`/api/tools/smudge?doc=${DOC}`, smudgeBase);
@@ -181,7 +157,6 @@ const badDeposit = await jpost(`/api/tools/smudge?doc=${DOC}`,
 check(isInvalid(badDeposit), "非法 deposit（字符串）⇒ 400 invalid_argument",
   `${badDeposit.status} ${JSON.stringify(badDeposit.body).slice(0, 120)}`);
 
-// ================== ③ brush_preview.include_image / return_image / max_px ==================
 console.log("\n③ brush_preview.include_image／return_image／max_px");
 const previewBase = { brush: "round.myb", size: 24 };
 const plain = await jpost(`/api/tools/brush_preview?doc=${DOC}`, previewBase);
@@ -229,7 +204,6 @@ for (const [label, patch] of [
     `${bad.status} ${JSON.stringify(bad.body).slice(0, 100)}`);
 }
 
-// ============ ④ create_mask.from_selection / create_selection.from_mask ============
 console.log("\n④ create_mask.from_selection／create_selection.from_mask");
 const rectShape = { kind: "rect", x: 10, y: 20, w: 30, h: 40 };
 const mkSel = await jpost(`/api/tools/create_selection?doc=${DOC}`, {
@@ -315,7 +289,6 @@ check(maskAfterTombstone.body.ok === true
   "latest 跳过已删选区（s_from_mask 墓碑后仍取到活着的 s_from_mask_inv 的椭圆）",
   JSON.stringify(mLatest2?.shape));
 
-// ============ ⑤ render_region.include_image／return_image／max_px ============
 console.log("\n⑤ render_region.include_image／return_image／max_px");
 const rrRegion = { x: 0, y: 0, w: 120, h: 90 };
 const rrPlain = await post(`/api/tools/render_region?doc=${DOC}`, { region: rrRegion });
@@ -371,7 +344,6 @@ for (const [label, patch] of [
     `${bad.status} ${JSON.stringify(bad.body).slice(0, 100)}`);
 }
 
-// ============ ⑥ export_png.return_image／max_px ============
 console.log("\n⑥ export_png.return_image／max_px");
 const exBase = { path: "local-param.png" };
 const exPlain = await jpost(`/api/tools/export_png?doc=${DOC}`, exBase);
@@ -430,7 +402,6 @@ for (const [label, patch] of [
     `${bad.status} ${JSON.stringify(bad.body).slice(0, 100)}`);
 }
 
-// ============ ⑦ export_png.lod／deterministic ============
 console.log("\n⑦ export_png.lod／deterministic");
 const exLod1 = await jpost(`/api/tools/export_png?doc=${DOC}`, { ...exBase, lod: 1 });
 check(exLod1.body.ok === true && exLod1.body.width === 60 && exLod1.body.height === 45,
@@ -462,7 +433,6 @@ for (const [label, lod] of [["-1", -1], ["4", 4], ["1.5", 1.5], ['"1"', "1"]]) {
     `${bad.status} ${JSON.stringify(bad.body).slice(0, 90)}`);
 }
 
-// ============================ 汇总 ============================
 if (failures.length > 0) {
   console.error(`\n✗ PWA 本地声明参数判据红 ${failures.length} 条`);
   process.exit(1);

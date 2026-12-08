@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ④ 同一次调用里**不许**既 `deterministic` 又缩放后仍返回 `ok=true`
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/check-export-deterministic-refuses-scale.mjs <base>");
@@ -42,7 +38,6 @@ const c = await post("export_png", { path: `d3_${stamp}.png`, deterministic: fal
 if (c?.ok === true && c.width === 256 && c.scaled === true) ok(`③ 非 deterministic ＋ max_edge 生效（${c.width}×${c.height}，scaled=true）`);
 else bad(`③ 非 deterministic ＋ max_edge **必须**生效 ⇒ 实测 ok=${c?.ok}｜width=${c?.width}｜scaled=${c?.scaled}`);
 
-// ④ 二次确认：det ＋ width/height 也必须拒（不是只拦 max_edge）
 const d = await post("export_png", { path: `d4_${stamp}.png`, deterministic: true, width: 256, height: 256 });
 if (d?.ok === false) ok("④ deterministic ＋ width/height 也被拒（两种写法一致）");
 else bad(`④ deterministic ＋ width/height **必须**被拒 ⇒ 实测 ok=${d?.ok}`);

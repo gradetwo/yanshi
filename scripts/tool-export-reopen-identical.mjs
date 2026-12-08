@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// **D08 验收判据**（《山海同心》交付包 P1）：
-//  「不连续瓦片缓存被重复混合，热导出与冷打开灰度不同」
-//  这里用「同一进程内 export → 多次读取 → 再 export」近似冷热对比；真正的冷开放在 CI 里另测。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +23,6 @@ const call = (tool, args) => fetch(`${base}/api/tools?doc=${doc}&token=${token}`
 }).then((r) => r.json());
 
 await call("create_layer", { layer_id: "p", name: "p" });
-// 画几笔不连续的笔画（正是 D08 说的「不连续瓦片」）
 for (let i = 0; i < 4; i += 1) {
   await call("brush_stroke", {
     layer_id: "p", brush: "100%_Opaque", size: 12,
@@ -38,7 +34,6 @@ const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex").sl
 const e1 = await call("export_png", { path: join(dir, "hot.png") });
 if (!e1.ok) { console.error(`判据自身前提不成立：导出失败（不是产品问题）${JSON.stringify(e1.context ?? {})}`); process.exit(3); }
 const h1 = sha(join(dir, "hot.png"));
-// 多读几次（触发缓存复用，模拟"热"状态被反复消费）
 for (let i = 0; i < 3; i += 1) await call("list_atoms", { limit: 20 });
 const e2 = await call("export_png", { path: join(dir, "again.png") });
 const h2 = sha(join(dir, "again.png"));

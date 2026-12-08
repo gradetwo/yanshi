@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-bitmap-decode-scope.mjs <base-url> [<local.yanshi>]
-//
 
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
@@ -39,12 +32,9 @@ const localProject =
   projectArg && projectArg !== "_bootstrap" && !/^https?:\/\//.test(projectArg)
     ? projectArg
     : "/tmp/eval/artworks/bench_4k_archive.yanshi";
-//
-//
 const buildArg = process.argv[4];
 let buildBase = buildArg && /^https?:\/\//.test(buildArg) ? buildArg : base;
 
-//
 const spawnMode =
   process.argv.includes("--spawn") ||
   process.argv.slice(2).length === 0 ||
@@ -109,11 +99,6 @@ const check = (ok, label, detail) => {
   if (!ok) failures.push(label + (detail ? "：" + detail : ""));
 };
 
-//
-//
-//
-
-/** **∴ 造一张 w×h 的纯色 PNG ✗**（**不引依赖 ✓：**deflateSync ＋ 手工 CRC32 ✓）** ✓✓ */
 function noisyPng(w, h) {
   const raw = Buffer.alloc((w * 3 + 1) * h);
   let seed = 0x9e3779b9;
@@ -164,7 +149,6 @@ function solidPng(w, h, [r, g, b]) {
   ]);
 }
 
-/** **∴ 用产品接口造一份带位图的工程 ✗ ★** */
 async function buildFixture(base, target) {
   console.log(`  · 缺工程 ⇒ 用产品接口现造一份 ⇒ ${target}`);
 const docId = `bitmap_scope_fixture_src_${Date.now().toString(36)}`;
@@ -222,7 +206,6 @@ const docId = `bitmap_scope_fixture_src_${Date.now().toString(36)}`;
 let selfBuilt = false;
 if (!existsSync(localProject)) {
   await buildFixture(buildBase, localProject);
-  //     （100 KB 是保守下限：真 4K 工程至少几百 KB）
   {
     const sz = existsSync(localProject) ? readFileSync(localProject).length : 0;
     if (sz < 100 * 1024) {
@@ -276,8 +259,6 @@ const K = 4;
 const BITMAP_TILE = 256; // **∴ 与 `bitmap_tiles.rs` 的 `BITMAP_TILE` 一致 ✓**
 const COVERED_PIXELS =
   Math.ceil(REGION[2] / BITMAP_TILE) * BITMAP_TILE * (Math.ceil(REGION[3] / BITMAP_TILE) * BITMAP_TILE);
-//   **∴ 为什么 ✗**：**阈值 `LIMIT` 只按**请求区域覆盖的块**算**✗
-//   **∴ 修法 ✗**：**把**旧位图的整幅字节**加进 `LIMIT`**✗
 let legacyWholeBytes = 0;
 try {
   const atomsRaw = await (await fetch(`${judgeBase}/api/atoms?doc=${encodeURIComponent(doc)}&token=${token}`)).json();
@@ -356,7 +337,6 @@ console.log(`  第二次渲染：decoded_bytes ${before2} → ${after2}（**增�
 check(delta2 === 0,
   "**同一区域第二次渲染 ⇒ 解码字节增量必须为 0**（缓存须生效 ✓；不许重复解压 ✗）",
   `增量 ${delta2} B`);
-
 
 const rawAt = async (region) => {
   const value = await call("render_region", { region, raw: true });

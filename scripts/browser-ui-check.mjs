@@ -1,22 +1,11 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// 真实 Chromium 里的**查看器 UI 回归检查**（针对实际使用中报告的问题）：
-//
-//   1. 画一笔之后，内容画布**不应变空白**（提交后仍能看到结果）；
-//   2. 内容画布与显示区域**几何一致**（不再出现「右边一块颜色不同、点了没反应」）；
-//   3. 提交后**缩略图自动变化**（不需要手动点刷新）；
-//   4. 记录过程中出现的控制台错误与 'tiles 个失效' 噪声行数。
-//
-// 前置：服务端在跑；`chromium --remote-debugging-port=9333 --headless=new about:blank`。
-// 用法：node scripts/browser-ui-check.mjs "http://127.0.0.1:8110/?doc=ui&token=..."
 const url = process.argv[2];
-// 总体超时：脚本自身不设限会在调试目标无响应时永久挂住（CI 上尤其糟）。
 const deadline = Date.now() + Number(process.env.UI_TIMEOUT_MS || 180000);
 const checkDeadline = () => {
   if (Date.now() > deadline) {
@@ -29,9 +18,6 @@ if (!url) {
   console.error("用法: node scripts/browser-ui-check.mjs <viewer-url>");
   process.exit(2);
 }
-//   ⇒ 产品缺省是**服务端渲染** ✓（`serverRenderPreferred` 的 `stored === null ⇒ true` ✓）
-//   ⇒ `render=client` 一丢 ✓ ⇒ **之后整段都在服务端渲染下跑** ✗
-// ⇒ 从 argv 里取出 `render` 并原样带上 ✓（缺省时不加 ✗ 保持原行为 ✓）。
 let viewerRenderMode = null;
 try { viewerRenderMode = new URL(url).searchParams.get("render"); } catch (error) { viewerRenderMode = null; }
 const renderSuffix = viewerRenderMode ? `&render=${encodeURIComponent(viewerRenderMode)}` : "";
@@ -63,7 +49,6 @@ if (!target) {
   process.exit(3);   // ★ 判据跑不了 ⇒ 退 3（原退 2 ✗：那是"用法错"码 ✓）
 }
 if (!target.url.startsWith(viewerBase)) {
-  // 前置不成立就该**直接退出**，而不是把环境问题伪装成断言失败。
   console.error(`前置条件不成立：调试浏览器里没有正在打开 ${viewerBase} 的页面（当前是 ${target.url}）` +
     ` ⇒ 判据不会在别的页面上运行。请让 Chromium 先打开该地址，或让 runner 负责打开。`);
   process.exit(3);
@@ -84,8 +69,6 @@ ws.addEventListener("message", (event) => {
   }
 });
 await new Promise((resolve) => ws.addEventListener("open", resolve));
-// 于是响应永不到达时 promise 永挂，而调用方一直等下去 ——
-// 现在超时会带方法名抛错，让「挂住」自己说出来，而不是变成 undefined。
 const CDP_EVAL_TIMEOUT_MS = Number(process.env.UI_CDP_TIMEOUT_MS || 120000);
 const send = (method, params = {}, timeoutMs = CDP_EVAL_TIMEOUT_MS) =>
   new Promise((resolve, reject) => {
@@ -97,7 +80,6 @@ const send = (method, params = {}, timeoutMs = CDP_EVAL_TIMEOUT_MS) =>
     pending.set(current, (value) => { clearTimeout(timer); resolve(value); });
     ws.send(JSON.stringify({ id: current, method, params }));
   });
-// 等待页面条件成立（比固定 sleep 稳：临时实例冷启动可能明显更慢）。
 const WAIT_MS = Number(process.env.YANSHI_WAIT_MS || 120000);
 const waitFor = async (expression, label, timeoutMs = WAIT_MS) => {
   const until = Date.now() + timeoutMs;
@@ -109,7 +91,6 @@ const waitFor = async (expression, label, timeoutMs = WAIT_MS) => {
   return false;
 };
 
-// ---- 共享辅助（统一放在这里，避免各段之间的 TDZ/顺序问题）----
 const paintedNow = async () => (await evaluate(blankCheck)).painted;
 const historyRows = async () =>
   evaluate(`Array.from(document.querySelectorAll("#history .row")).map((row) => row.textContent)`);
@@ -133,8 +114,6 @@ const strokeAt = async (fx, fy, pointerId) => {
     await new Promise(r => setTimeout(r, 1200));
   })()`);
 };
-
-
 
 const dragPath = async (points, pointerId) => {
   await evaluate(`(async () => {
@@ -176,7 +155,6 @@ await (async () => { try { await import("node:fs/promises").then((fs) => fs.mkdi
 const capture = async (name) => {
   try {
     const shot = await send("Page.captureScreenshot", { format: "png" });
-    // **`send` 返回的是原始 CDP 消息** ✓ ⇒ 数据在 `.result.data` ✓
     const data = shot?.result?.data ?? shot?.data;
     if (!data) return null;
     const fs = await import("node:fs/promises");
@@ -205,7 +183,6 @@ if (__throttle > 0) {
   try { await send("Emulation.setCPUThrottlingRate", { rate: __throttle }); } catch (_) { /* 老浏览器不支持 */ }
   console.log(`  （CPU 节流 ×${__throttle} ⇒ 模拟慢 runner）`);
 }
-// 于是页面里没有我刚加的折叠代码（点击无反应 ✓）、介质工具还是旧的**单点**逻辑 ✓
 await send("Network.enable", {});
 await send("Network.setCacheDisabled", { cacheDisabled: true });
 await send("Page.navigate", { url });
@@ -213,8 +190,6 @@ await send("Page.bringToFront", {});
 try {
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
 } catch (_) { /* 老版本 Chromium 可能不支持 ✓ */ }
-// "介质工具还是旧的单点行为" ✗ 这类**竞态**会伪装成功能 bug ✓，极难归因 ✓。
-// 判据取"工具条已渲染 + 关键初始化已完成" ✓，而不是固定 sleep ✓。
 let panelBaselineReady = false;
 for (let i = 0; i < 80; i++) {
   const ready = await evaluate(`(() => {
@@ -238,7 +213,6 @@ for (let attempt = 0; attempt < 150; attempt++) {
   await new Promise((resolve) => setTimeout(resolve, 250));
 }
 
-// 画布非空判定：统计**不透明**像素（空白画布是全透明；只有白底也算空）。
 const blankCheck = `(() => {
   const board = document.getElementById("board");
   const ctx = board.getContext("2d");
@@ -253,7 +227,6 @@ const blankCheck = `(() => {
   return { opaque, painted, width: board.width, height: board.height };
 })()`;
 
-// 用真实指针事件在画布上画一笔（与用户操作同一条路径）。
 const drawStroke = `(async () => {
   const board = document.getElementById("board");
   const rect = board.getBoundingClientRect();
@@ -278,12 +251,9 @@ await waitFor(`document.getElementById("layer").options.length >= 2`, "新建图
 const layerCountAfter = await evaluate(`document.getElementById("layer").options.length`);
 await evaluate(drawStroke);
 const after = await evaluate(blankCheck);
-// 一笔只应产生**一条** atom 日志（此前出现过同一个 seq 被重复打印）。
-// 只数 `draw_stroke` 的 atom 行（日志里还有创建图层那条）；用遍历子元素避免正则转义。
 const atomLines = await evaluate(
   `Array.from(document.getElementById("log").children).filter((el) => el.textContent.includes("draw_stroke")).length`
 );
-// 画完之后随时间采样：若着色像素先出现再消失，说明有「后到的整幅绘制」把内容覆盖了。
 const timeline = [];
 for (let step = 0; step < 6; step++) {
   const sample = await evaluate(blankCheck);
@@ -291,14 +261,12 @@ for (let step = 0; step < 6; step++) {
   await new Promise((resolve) => setTimeout(resolve, 250));
 }
 
-// 新建文档按钮：必须真的切换到新文档（此前它用当前 doc_id 再打开一次，点了等于没点）。
 const identityBefore = await evaluate(`document.getElementById("identity").textContent`);
 await evaluate(`document.getElementById("newDoc").click()`);
 await waitFor("window.yanshiStats && window.yanshiStats.kernelHead > 0 && !!window.yanshiKernelReady", "新建文档后内核就绪");
 const identityAfter = await evaluate(`document.getElementById("identity").textContent`);
 const newDocPainted = await evaluate(blankCheck);
 
-// 打开文档按钮：用覆盖 window.prompt 指定一个文档 id，断言真的切过去。
 await evaluate(`window.prompt = () => "uicheck-opened-1"`);
 await evaluate(`document.getElementById("openDoc").click()`);
 await waitFor("window.yanshiStats && window.yanshiStats.kernelHead > 0 && !!window.yanshiKernelReady", "打开文档后内核就绪");
@@ -335,8 +303,6 @@ const layout = await evaluate(`(() => {
   };
 })()`);
 
-// 缩放与坐标映射：以画布中心为锚点放大后，在画布中心画一笔，它必须落在**文档中心**。
-// 这是绝对断言（向服务端核对像素），能抓住「画布坐标与文档坐标差一个视口原点」这类错误。
 const zoomCheck = await evaluate(`(async () => {
   const board = document.getElementById("board");
   const rect = board.getBoundingClientRect();
@@ -363,17 +329,12 @@ const zoomCheck = await evaluate(`(async () => {
   })() };
 })()`);
 
-// 向服务端核对：文档中心附近应当出现刚画的笔迹。
-// **`problems` 必须在最前面声明** ✓ —— 后面多处断言（布局结构、工具条、介质…）都引用它 ✓；
 const problems = [];
-// 前提不成立（不是产品红、也不是通过）的条目；收尾时用退出码 3 区分。
 const notJudged = [];
 const parsedUrl = new URL(url);
-// 服务端地址从传入的查看器地址推导：隔离运行时临时实例在别的端口上，不能写死端口。
 const origin = parsedUrl.origin;
 const token = parsedUrl.searchParams.get("token");
 const docId = parsedUrl.searchParams.get("doc") || "default";
-// **不打开对话框** ✗ —— 第一版打开/关闭了 `#openDialog` ✓，而对话框是 `showModal` ✓
 const sampleAudit = JSON.parse(await evaluate(`JSON.stringify((() => {
   const box = document.getElementById("sampleList");
   const table = (typeof SAMPLES !== "undefined" && SAMPLES) || [];
@@ -395,7 +356,6 @@ if (!sampleAudit || sampleAudit.tableCount < 4) {
   console.log(`  示例作品：${sampleAudit.tableCount} 个定义｜${sampleAudit.entries.join(" / ")}`);
 }
 
-// `await ...` ✗ ⇒ 整页脚本 SyntaxError ⇒ **整个界面白掉** ✓（工具条 0 个按钮 ✓），
 const pageHtml = await fetch(url).then((r) => r.text());
 const inlineScript = pageHtml.split("<script>")[1] ? pageHtml.split("<script>")[1].split("</script>")[0] : "";
 let inlineScriptSyntax = "ok";
@@ -432,11 +392,6 @@ if (renderCenter.raw_url) {
   }
 }
 
-// 多级撤销/重做的 **UI 状态**：断言撤销/重做栈深度的相对变化。
-// 逐像素的正确性由服务端测试 `service_flow::multi_step_undo_and_redo_restore_pixels_in_order`
-// 覆盖（确定性）；这里只验证按钮确实在驱动栈，且深度按预期转移。
-// 注意：不要在这里反复取同一个 `/api/blob/...` 地址来比对像素 —— 服务端对 blob 响应带
-// `Cache-Control: immutable`，重复取同一地址会命中缓存，断言会读到陈旧内容。
 await strokeAt(0.25, 0.25, 31);
 await strokeAt(0.75, 0.75, 32);
 const depthBefore = await depth();
@@ -452,12 +407,9 @@ await evaluate(`document.querySelector('button[data-tool="redo"]').click()`);
 await new Promise((r) => setTimeout(r, 1500));
 const depthRedone = await depth();
 
-// 调整/滤镜面板（设计 13.3 的高级工具）：效果名来自服务端 `/api/effects`（即内核常量），
-// 应用时**不传参数**由内核取默认值，再用 `list_effects` 读回实际生效的参数（零漂移）。
 const effectNames = await evaluate(
   `Array.from(document.getElementById("effectName").options).map((o) => o.value)`
 );
-// 指纹 + 不透明度：既能判断"内容变了"，也能判断"画布没有停在透明态"（曾经的真实缺陷）。
 const canvasFingerprint = `(() => {
   const board = document.getElementById("board");
   const data = board.getContext("2d").getImageData(0, 0, board.width, board.height).data;
@@ -469,7 +421,6 @@ const canvasFingerprint = `(() => {
   }
   return { opaque, total: data.length / 4, sum };
 })()`;
-// 证据：失败时的起始指纹（139391153）接近通过时的**结束**指纹（139044406）
 const invertDoc = "uicheck-invert-" + Date.now().toString(36);
 const invertToken = await fetch(`${origin}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -525,7 +476,6 @@ await evaluate(`(async () => {
   await new Promise((r) => setTimeout(r, 100));
   fire("pointerup", at(0.70, 0.45), 81);
 })()`);
-// 轮询到"画布确实有内容"为止（上限 12 秒）。
 const inkBeforeEffect = await evaluate(`(async () => {
   const board = document.getElementById("board");
   const painted = () => {
@@ -588,11 +538,9 @@ const fingerprintAfterEffect = effectResult.fingerprint;
 if (inkBeforeEffect === 0) {
   problems.push("invert 用例的前置条件不成立：本段自己画的那一笔没有出现");
 }
-// 撤销这次 invert：既验证"撤销也能撤掉效果"，也让后续用例回到白底。
 await evaluate(`document.querySelector('button[data-tool="undo"]').click()`);
 await new Promise((r) => setTimeout(r, 1800));
 
-// 打开对话框（#4）：必须列出**服务器上的文档**；本地导入必须真的生效。
 const dialogResult = await evaluate(`(async () => {
   document.getElementById("openDoc").click();
   await new Promise((r) => setTimeout(r, 1500));
@@ -603,8 +551,6 @@ const dialogResult = await evaluate(`(async () => {
   return { count: cards.length, labels };
 })()`);
 
-// 本地导入：在页面里造一张 64×64 的纯色 PNG 文件，塞进 file input（Chromium 支持 DataTransfer），
-// 然后断言画布指纹变化且图层数 +1。
 const importResult = await evaluate(`(async () => {
   const layersBefore = document.getElementById("layer").options.length;
   const before = ${canvasFingerprint};
@@ -633,8 +579,6 @@ const importResult = await evaluate(`(async () => {
            log: document.getElementById("log").innerText.slice(0, 160) };
 })()`);
 
-// 页面不得横向溢出（用户截图里的「排版都出去了」）：侧栏内部一旦撑破网格列，
-// 画布就会被挤出屏幕。这条断言比"按钮是否可见"更根本。
 const overflow = await evaluate(`(() => {
   const doc = document.documentElement;
   // 直接列出右边界最靠前的元素（不要按父元素过滤：上一版因此什么都没报出来）。
@@ -664,16 +608,12 @@ const overflow = await evaluate(`(() => {
   };
 })()`);
 
-// 蒙版编辑（设计 13.3 高级工具）：填充整幅 → 拖一个矩形蒙版 → 蒙版外的内容应被裁掉。
-// 自给自足：用独立文档，避免继承前序状态（这条规则本文件已强调多次）。
 const maskDoc = "uicheck-mask-" + Date.now().toString(36);
 const maskToken = await fetch(`${origin}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ doc_id: maskDoc, width: 512, height: 512 }),
 }).then((r) => r.json()).then((v) => v.token);
 await send("Page.navigate", { url: `${origin}/?doc=${maskDoc}&token=${maskToken}&debug=1${renderSuffix}` });
-// 而本段有大量 setTimeout 等待，实测会拖到 promise 长时间不 resolve，
-// 外部于是拿到 undefined。本文件开头与其它三处都调了它，只有蒙版段漏了。
 await send("Page.bringToFront", {});
 for (let i = 0; i < 80; i++) {
   if (await evaluate(`window.yanshiStats && window.yanshiStats.kernelHead > 0
@@ -683,7 +623,6 @@ for (let i = 0; i < 80; i++) {
       && document.querySelector('button[data-tool="brush"]')`)) break;
   await new Promise((r) => setTimeout(r, 250));
 }
-// 而它被记成「蒙版没有裁掉区域外」。这里重试一次，并在两次都失败时明确记「判据无法运行」。
 let maskResult = null;
 let maskEvalError = null;
 for (let attempt = 0; attempt < 2 && !maskResult; attempt += 1) {
@@ -797,8 +736,6 @@ for (let attempt = 0; attempt < 2 && !maskResult; attempt += 1) {
   }
 }
 
-// 移动工具（设计 13.3「移动」）：画一个矩形 → 用移动工具拖已知位移 →
-// 通过 list_objects 断言 bbox **恰好**平移该位移（绝对量断言，不依赖指纹）。
 const moveDoc = "uicheck-move-" + Date.now().toString(36);
 const moveToken = await fetch(`${origin}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -881,11 +818,8 @@ try { (await import("node:fs")).appendFileSync("/tmp/yanshi-move-obs.txt",
 } catch (_) { /* 落盘失败不影响判据 */ }
 if (moveResult && moveResult.beforeBbox) {
   const [bx, by, bw, bh] = moveResult.beforeBbox;
-  // 所以宽度取 min(bw, 新盒.x - 旧盒.x)，由实测 bbox 推出，不写死。
   const newX = moveResult.afterBbox && moveResult.afterBbox[0];
   const vacatedW = typeof newX === "number" && newX > bx ? Math.min(bw, newX - bx) : bw;
-  // **四边各内缩 1px** ✓（第十一轮 ✓）：`render_region` 把请求矩形换算成**像素栅格**时
-  //   实测（API 直测，不经页面）：移动后 {x:102,y:51,w:102,h:52} 恰有 **52** 个红像素，
   const region = {
     x: bx + 1,
     y: by + 1,
@@ -894,7 +828,6 @@ if (moveResult && moveResult.beforeBbox) {
   };
   console.log("  残影量取区域：x=" + region.x + " w=" + region.w + "（旧盒宽 " + bw + "，新盒 x=" + newX +
     "；四边各内缩 1px，避开 render_region 的 ceil/floor 边界列）");
-// 把它与 bbox 之差并排列出，就能分辨"页面算的 delta"与"服务端实际应用的位移"哪一个不是 102.7。
 try {
   const moved = String((moveResult || {}).log || "").split("\n").filter((line) => line.includes("已移动")).slice(-1)[0] || null;
   (await import("node:fs")).appendFileSync("/tmp/yanshi-moveobs.txt",
@@ -924,7 +857,6 @@ try { (await import("node:fs")).appendFileSync("/tmp/yanshi-disp-obs.txt",
   }
 }
 
-// 新建（用户要求：**给用户输入名字的机会**）与另存为副本。
 const namedNew = "uicheck-named-" + Date.now().toString(36);
 const copyName = namedNew + "-copy";
 const namingResult = await evaluate(`(async () => {
@@ -1099,7 +1031,6 @@ const namingResult = await evaluate(`(async () => {
   };
 })()`);
 
-// 选区（路线 A：约束落笔）与文本工具。
 const selDoc = "uicheck-sel-" + Date.now().toString(36);
 const selToken = await fetch(`${origin}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -1463,7 +1394,6 @@ if (paintPreset.kernel !== false || paintPreset.history !== true || paintPreset.
 }
 console.log(`  "绘画"工作区：内核 ${paintPreset.kernel === false ? "展开 ✓" : "折叠 ✗"}｜历史 ${paintPreset.history ? "折叠 ✓" : "展开 ✗"}｜调整 ${paintPreset.effects ? "折叠 ✓" : "展开 ✗"}`);
 
-
 console.log(`  Dockers：${dockerAudit.cards} 个面板｜折叠切换高度 ${dockerAudit.before.effectsHeight} → ${dockerAudit.afterCollapse.effectsHeight}` +
   `｜"校对"折叠 ${dockerAudit.afterWorkspace.collapsed.length} 个｜持久化 ${dockerAudit.afterWorkspace.stored}`);
 
@@ -1497,7 +1427,6 @@ if (!layoutStructure) {
     layoutStructure.stageWidth + "px｜面板 " + layoutStructure.asideWidth + "px");
 }
 
-// 工具条图标与提示 ✓（界面第②步）：每个工具按钮都必须有**图标**与**可读提示** ✓，
 const iconAudit = JSON.parse(await evaluate(`JSON.stringify((() => {
   const buttons = [...document.querySelectorAll("#tools button")];
   return {
@@ -1523,7 +1452,6 @@ if (iconAudit.withToolAttr + iconAudit.withId !== iconAudit.total) {
 }
 console.log(`  工具条：${iconAudit.total} 个按钮｜图标 ${iconAudit.withIcon}｜提示 ${iconAudit.withHint}｜无障碍名称 ${iconAudit.named}`);
 
-// 工具栏可见性：所有工具按钮与动作按钮都必须在视口内（否则用户会以为"功能没有"）。
 const toolbar = await evaluate(`(() => {
   const buttons = Array.from(document.querySelectorAll("button"));
   const outside = buttons
@@ -1533,8 +1461,6 @@ const toolbar = await evaluate(`(() => {
   return { total: buttons.length, outside, width: window.innerWidth };
 })()`);
 
-// 橡皮：必须真的擦掉已画内容。**自给自足**：用独立文档，避免前面 revert_to 把文档倒回去
-// 导致"前置条件不成立"（这一课已经栽过几次：分段测试不要共享状态）。
 const eraserDoc = "uicheck-eraser-" + Date.now().toString(36);
 const eraserToken = await fetch(`${origin}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -1599,8 +1525,6 @@ const eraserResult = await evaluate(`(async () => {
   };
 })()`);
 
-// 打开已有作品：**重新加载页面**后应立刻显示已有内容（而不是白布）。
-// 用独立文档 + 一笔，避免前面各段（revert_to 会把文档倒回去）干扰本断言。
 const reloadDoc = "uicheck-reload-" + Date.now().toString(36);
 const reloadToken = await fetch(`${origin}/api/documents`, {
   method: "POST",
@@ -1620,14 +1544,12 @@ for (let i = 0; i < 80; i++) {
   if (await evaluate("window.yanshiStats && window.yanshiStats.kernelHead > 1")) break;
   await new Promise((r) => setTimeout(r, 250));
 }
-// 首帧是异步的：轮询到有内容为止（而不是取一次就断言）。
 let paintedAfterReload = 0;
 for (let i = 0; i < 40; i++) {
   paintedAfterReload = await paintedNow();
   if (paintedAfterReload > 0) break;
   await new Promise((r) => setTimeout(r, 250));
 }
-// 回到本来的文档继续后面的用例。
 await send("Page.navigate", { url: url });
 for (let i = 0; i < 80; i++) {
   if (await evaluate("window.yanshiStats && window.yanshiStats.kernelHead > 0")) break;
@@ -1636,9 +1558,6 @@ for (let i = 0; i < 80; i++) {
 await evaluate(`document.getElementById("zoomFit").click()`);
 await new Promise((r) => setTimeout(r, 1000));
 
-// 吸管 + 填充图层（设计 13.3 基础工具）。
-// **自给自足**：用自己的新文档（前面「新建/另存为」段会把页面切到副本，
-// 共享状态会让本段读到别的文档内容 —— 这一课本文件已记录多次）。
 const pickDoc = "uicheck-pick-" + Date.now().toString(36);
 const pickToken = await fetch(`${origin}/api/documents`, {
   method: "POST",
@@ -1651,7 +1570,6 @@ for (let i = 0; i < 80; i++) {
   await new Promise((r) => setTimeout(r, 250));
 }
 
-// 吸管：先画一笔已知颜色，再用吸管点它 → `#color` 应变成该颜色（精确、局部、无缓存问题）。
 const pickResult = await evaluate(`(async () => {
   // 本段按「画布比例坐标 == 文档坐标」计算，先复位到适配（1:1）。
   document.getElementById("zoomFit").click();
@@ -1706,7 +1624,6 @@ const pickResult = await evaluate(`(async () => {
   return { picked: color.value, log: document.getElementById("log").innerText, pxAtStroke: px, inkAfterStroke: inkAfterStroke, rectAtStroke: rectAtStroke, rectAtPick: rectAtPick };
 })()`);
 
-// 填充图层：指纹必须变化，画布保持不透明；随后撤销应回到填充前的指纹。
 const beforeFill = await evaluate(canvasFingerprint);
 await evaluate(`(async () => {
   document.getElementById("color").value = "#1f6feb";
@@ -1714,7 +1631,6 @@ await evaluate(`(async () => {
   await new Promise((r) => setTimeout(r, 2500));
 })()`);
 const afterFill = await evaluate(canvasFingerprint);
-// 实验：再点一次「刷新」（显式从服务端/内核重渲染），看填充是否只是"没自动重绘"。
 await evaluate(`(async () => {
   document.querySelector('button[data-tool="refresh"]').click();
   await new Promise((r) => setTimeout(r, 2500));
@@ -1722,13 +1638,7 @@ await evaluate(`(async () => {
 const afterFillRefresh = await evaluate(canvasFingerprint);
 await evaluate(`document.querySelector('button[data-tool="undo"]').click()`);
 await new Promise((r) => setTimeout(r, 2000));
-// 撤销填充的**像素**正确性由 `fill_pixels::reverting_a_fill_restores_the_previous_pixels` 覆盖
-// （确定性、且 API 实测已验证）。浏览器里只保留"填充改变了像素"这条 UI 事实。
 
-
-// 基础修图 / 基础液化（设计 13.3）：工具已存在，这里验证查看器真的能驱动它们。
-// **自给自足**：用独立文档 + 先画结构。
-// 形变类算子作用在纯色/纯白上不会有任何可见变化（这一点已经栽过两次），
 const retouchDoc = "uicheck-retouch-" + Date.now().toString(36);
 const retouchToken = await fetch(`${origin}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -1782,8 +1692,6 @@ const retouchResult = await evaluate(`(async () => {
 })()`);
 const retouchAfter = retouchResult.after;
 
-// 历史浏览（设计 13.2）：列表随提交增长、能按类型/操作者筛选、且「回到此处」真的回到该时刻。
-// 用**画布像素**判断（局部数据）；不要反复取同一个服务端 blob 地址（immutable 会被缓存）。
 const historyBefore = await historyRows();
 await strokeAt(0.4, 0.6, 41);
 const paintedAfterStroke = await paintedNow();
@@ -1852,11 +1760,6 @@ if (!process.env.UI_SKIP_HISTORY_FIXTURE) {
     })()`);
     await evaluate("(() => { const b = document.getElementById('historyReload'); if (b) b.click(); return !!b; })()");
     await new Promise((r) => setTimeout(r, 2500));
-    // Expand the card itself, not the tab: the earlier attempt searched a broad
-    // set including buttons and clicked the first element whose text mentions
-    // history, which is the tab button, so the card stayed collapsed and the
-    // picture showed no rows. Target the card header inside the aside and, to be
-    // sure, clear the class directly as well.
     const expanded = await evaluate(`(() => {
       const cards = Array.from(document.querySelectorAll("aside .card"));
       const card = cards.find((c) => {
@@ -1871,9 +1774,6 @@ if (!process.env.UI_SKIP_HISTORY_FIXTURE) {
       return { found: true, before: before, after: card.classList.contains("collapsed") };
     })()`);
     console.log("  [展开历史卡] " + JSON.stringify(expanded));
-    // The card sits at the very bottom of the column, so its rows stay below the
-    // fold even when it is open; scrolling it into view is what a person does by
-    // hand and what the picture needs (round 456).
     const scrolled = await evaluate(`(() => {
       const cards = Array.from(document.querySelectorAll("aside .card"));
       const card = cards.find((c) => {
@@ -1889,9 +1789,6 @@ if (!process.env.UI_SKIP_HISTORY_FIXTURE) {
     try { await capture("history-panel-imported"); } catch (_) {}
     const acBuf = await evaluate('(window.__ac || []).slice(0, 6)').catch(function () { return null; });
     console.log("  [ac缓冲] " + JSON.stringify(acBuf));
-    // ask the page which version of that function it is running: the comment
-    // added in round 397 is a marker present only in the current source
-    // (round 423).
     const body = await evaluate('(typeof applyCollapsed === "function") ? applyCollapsed.toString() : "MISSING"').catch(function () { return null; });
     const hasMark = (typeof body === "string") ? (body.indexOf("u6c38u4e0du7531") >= 0 || body.indexOf("永不由预设折叠") >= 0) : null;
     console.log("  [函数体] 含 397 轮标记 = " + JSON.stringify(hasMark) + "｜长度 " + (typeof body === "string" ? body.length : -1));
@@ -1925,18 +1822,8 @@ if (!process.env.UI_SKIP_HISTORY_FIXTURE) {
     const top = [...kinds.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
     console.log("  历史取证：读了 " + rows.length + " 行｜最常见前 3 类：" +
       top.map(([k, n]) => n + "×「" + String(k).slice(0, 24) + "」").join("｜"));
-    // The criterion: an imported bitmap row must say more than its kind, since
-    // the atoms carry the layer and the size. The page side helper is called by
-    // bare name because composing script text from here broke the syntax five
-    // times. Mutation: removing those spans makes every row bare and turns this
-    // red.
     const rowCheck = await evaluate("window.__rowCheck ? window.__rowCheck() : null").catch(() => null);
     console.log("  [行检] " + JSON.stringify(rowCheck));
-    // Assert what MUST be present, not what must not remain: a negative test that
-    // cleans characters away passes as soon as one character survives, which is
-    // exactly what happened (a colon was forgotten), so the mutation could not
-    // move it. Here at least nine tenths of the bitmap rows must carry a layer
-    // identifier or a size pattern; removing the payload drives that to zero.
     if (rowCheck && rowCheck.importRows >= 5) {
       const withMark = rowCheck.samplesWithMark;
       const need = Math.floor(rowCheck.importRows * 0.9);
@@ -1954,10 +1841,6 @@ if (!process.env.UI_SKIP_HISTORY_FIXTURE) {
   }
 }
 
-
-// **∴ 正确做法** ✓：**先在本文件里加一段"导入一个作品"✗**（HTTP：`import?begin/upload/finish&doc_id` ✓
-
-// 按类型筛选：只选 draw_stroke，列表应只含该类型。
 await evaluate(`(() => {
   const select = document.getElementById("historyKind");
   const option = Array.from(select.options).find((o) => o.value === "draw_stroke");
@@ -1972,9 +1855,6 @@ await evaluate(`(() => {
   select.dispatchEvent(new Event("change"));
 })()`);
 await new Promise((resolve) => setTimeout(resolve, 1200));
-// 「回到此处」的**像素**正确性由确定性服务端测试覆盖
-// 点击后确实提交了一个新的 `revert_to` 原子（历史列表 +1）。
-// 目标：最后一条 draw_stroke **之前**的那条原子（当前文档最早的原子未必是 create_document）。
 await strokeAt(0.5, 0.5, 41);
 const fingerprintBeforeJump = await evaluate(canvasFingerprint);
 const jumpResult = await evaluate(`(async () => {
@@ -2052,15 +1932,11 @@ const jumpUndoResult = await evaluate(`(async () => {
   return { ok: true, jumped, undone, undoProbe, targetIndex2, targetText2,
     undoneSum: undone.sum, undoneInk: undone.ink };
 })()`);
-// 结果页面拒绝整段表达式、判据整条无法运行（比没有诊断更糟，已撤）。
-// 所以改成**另起一次求值**：既不改模板，又能拿到想要的事实。
 const rowsAfterJump = await evaluate(
   `document.querySelectorAll("#history .row").length`
 );
 console.log("  [跳转] 点击后历史行数：" + rowsAfterJump);
 
-// 导出 PNG：必须是**当前文档整幅分辨率**的 PNG（显式导出路径）。
-// 尺寸从页面读（前面几段会切换文档，写死 1024 会误报）。
 const exportExpected = await evaluate(`({
   w: document.getElementById("board").width,
   h: document.getElementById("board").height,
@@ -2087,8 +1963,6 @@ const exportPng = await evaluate(`(async () => {
   };
 })()`);
 
-// 缩放段结束：复位到「适配」（整幅、1:1）。后续各段都假定画布比例坐标 == 文档坐标，
-// 否则吸管/跳转这类按坐标算的用例会静默失效（本轮的教训）。
 await evaluate(`document.getElementById("zoomFit").click()`);
 await new Promise((resolve) => setTimeout(resolve, 1200));
 
@@ -2105,8 +1979,6 @@ await evaluate(`(async () => {
 const thumbAfter = await evaluate(`document.getElementById("thumb").src`);
 const tileNoise = consoleLines.filter((line) => String(line).includes("个失效")).length;
 
-
-// 调整/滤镜面板
 if (effectNames.length < 10) {
   problems.push(`效果下拉只有 ${effectNames.length} 项（应来自 /api/effects 的完整目录）`);
 }
@@ -2122,7 +1994,6 @@ if (fingerprintAfterEffect && fingerprintAfterEffect.sum === fingerprintBeforeEf
   problems.push("应用 invert 后画布像素没有任何变化");
 }
 
-// 打开对话框 + 本地导入
 if (dialogResult.count < 1) {
   problems.push("打开对话框没有列出任何服务器文档");
 }
@@ -2131,9 +2002,6 @@ if (!importResult) {
 } else if (importResult.layersAfter <= importResult.layersBefore) {
   problems.push(`本地导入没有新建图层：${importResult.layersBefore} → ${importResult.layersAfter}｜日志 ${JSON.stringify(importResult.log)}`);
 }
-// 像素层次的正确性由确定性测试覆盖（crates/yanshi-http 的
-// `uploaded_blob_can_be_imported_and_renders_pixels`：上传 → import_image → 渲染出红色 ✓）。
-// 这里只断言 UI 事实：图层增加、日志报告成功、且没有失败信息。
 if (!((importResult || {}).log || "").includes("已导入")) {
   problems.push(`本地导入没有报告成功：${JSON.stringify(importResult.log)}`);
 }
@@ -2141,18 +2009,12 @@ if (((importResult || {}).log || "").includes("导入失败")) {
   problems.push(`本地导入报告失败：${JSON.stringify(importResult.log)}`);
 }
 
-// 页面不得横向溢出
 if (overflow.scrollWidth > overflow.clientWidth + 1) {
   problems.push(
     `页面横向溢出 ${overflow.scrollWidth - overflow.clientWidth}px（body ${overflow.bodyWidth} / main ${overflow.mainWidth} / 侧栏 ${overflow.asideWidth}）—— 最靠右：${overflow.widest.join(", ")}`
   );
 }
 
-// 蒙版编辑
-// 也就是 await evaluate 自己 reject：maskResult 会是 undefined，
-// 于是下一行读它的 filled 就抛 TypeError —— 实测堆栈正是 browser-ui-check.mjs:1531:16，
-// 而它被记成「蒙版没有裁掉区域外」，把「判据无法运行」当成了「判据失败」。
-//（画布不可读 / 缺元素），它们返回 { unable: … } —— 这里把原因直接说出来。
 if (maskResult && maskResult.unable) {
   problems.push("蒙版判据无法运行：" + String(maskResult.unable));
 } else if (!maskResult) {
@@ -2165,13 +2027,10 @@ if (maskResult && maskResult.unable) {
   );
 }
 if (!((maskResult || {}).log || "").includes("添加") || ((maskResult || {}).log || "").includes("失败")) {
-  // viewer.rs:1615 的 loadKernel 立刻返回 ⇒ docSize/renderViewport 都不执行 ⇒ 画布不会重建。
-  // 那样得到的"画布尺寸不同"会**误导**（看起来像产品问题）。先把前置条件说出来。
   if (!(await evaluate("!!window.yanshiKernelReady"))) {
     problems.push("前置条件不成立：内核未就绪（本机多半没构建 wasm 包）⇒ 画布不会按新尺寸重建，下面的尺寸断言不可信");
   }
   const maskLog = String((maskResult || {}).log || "");
-  // 落盘（runner 只回显 out.txt 的头 3/尾 6 行，消息可能落在窗口外）。
   try { (await import("node:fs")).appendFileSync("/tmp/yanshi-mask-obs.txt",
     JSON.stringify({ len: maskLog.length, hasAdd: maskLog.includes("添加"), hasFail: maskLog.includes("失败"),
       head: maskLog.slice(0, 120), tail: maskLog.slice(-120) }) + "\n"); } catch (_) { /* 写不了不影响判据 */ }
@@ -2179,13 +2038,11 @@ if (!((maskResult || {}).log || "").includes("添加") || ((maskResult || {}).lo
     `含失败=${maskLog.includes("失败")}｜尾=${JSON.stringify(maskLog.slice(-80))}`);
 }
 
-// 移动工具
 if (!moveResult.beforeBbox || !moveResult.afterBbox) {
   problems.push(`移动用例缺少 bbox：${JSON.stringify(moveResult)}`);
 } else {
   const dx = Math.round(moveResult.afterBbox[0] - moveResult.beforeBbox[0]);
   const dy = Math.round(moveResult.afterBbox[1] - moveResult.beforeBbox[1]);
-  // 期望位移 ≈ 画布 0.2/0.1 比例 × 文档边长（512）。
   const wantX = Math.round(512 * 0.2);
   const wantY = Math.round(512 * 0.1);
   if (Math.abs(dx - wantX) > 2 || Math.abs(dy - wantY) > 2) {
@@ -2198,15 +2055,12 @@ if (!moveResult.beforeBbox || !moveResult.afterBbox) {
   }
 }
 
-// 新建（可输入名字）与另存为副本
 if (!namingResult.prefilled) {
   problems.push("「新建」对话框没有预填名字（用户要求：新建时能输入名字）");
 }
 if (!namingResult.identity.includes(namedNew)) {
   problems.push(`「新建」没有切到用户输入的名字：identity=${JSON.stringify(namingResult.identity)}`);
 }
-// 就能判定是不是"页面读到的源尺寸 ≠ 服务端持有的源尺寸"（duplicate_document 用的是**服务端那份**）。
-// 所以把观测**落盘**，不受窗口限制。
 try { (await import("node:fs")).appendFileSync("/tmp/yanshi-uicheck-obs.txt", JSON.stringify({
   beforeDoc: namingResult.beforeDoc, beforeDocId: namingResult.beforeDocIdForProbe, beforeBoardW: namingResult.beforeBoardW,
   afterDoc: namingResult.afterDoc, afterDocId: namingResult.afterDocIdForProbe, afterBoardW: namingResult.afterBoardW,
@@ -2227,7 +2081,6 @@ if (namingResult.before === 0) {
     `另存为副本的文档尺寸不同（源 ${namingResult.beforeDoc.w}×${namingResult.beforeDoc.h} vs 副本 ${namingResult.afterDoc.w}×${namingResult.afterDoc.h}）⇒ 复制未沿用源尺寸`
   );
 } else if (namingResult.beforeTotal !== namingResult.afterTotal) {
-  // 拿它断言"副本内容不对"是把两件事混成一件（本项第 5 次同类）。
   problems.push(
     `另存为副本的画布尺寸不同（${namingResult.beforeTotal} vs ${namingResult.afterTotal} 像素）⇒ sum 不可比｜日志 ${JSON.stringify(((namingResult || {}).log || "").slice(0, 120))}`
   );
@@ -2237,7 +2090,6 @@ if (namingResult.before === 0) {
   );
 }
 
-// 选区与文本
 if (!selectionResult || !selectionResult.ok) {
 
   problems.push(`选区/文本用例失败：${JSON.stringify(selectionResult)}`);
@@ -2296,7 +2148,6 @@ if (!selectionResult || !selectionResult.ok) {
   }
 }
 
-//
 const MEDIUM_INK = `(() => {
   const d = board.getContext("2d").getImageData(0, 0, board.width, board.height).data;
   let n = 0;
@@ -2379,9 +2230,6 @@ if (!oilObject) {
 const oilResult = { ok: Boolean(oilObject), medium: oilObject ? oilObject.medium : null,
                     before: oilBefore, after: oilAfter };
 
-
-// 于是水彩落笔之前文档里**已经有**一个带 oil 介质的对象，而查看器有一条**正当**行为
-// （`detectHeavyContent`，viewer.rs:1589）：把选择器**同步成"文档里最后一个带介质的对象"**。
 const wcDoc = "uicheck_wc_" + Date.now().toString(36);
 const wcToken = await fetch(`${origin}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -2399,8 +2247,6 @@ await evaluate(`(() => {
   return select ? select.value : null;
 })()`);
 await evaluate(`document.querySelector('button[data-tool="medium_dab"]').click()`);
-// （window.yanshiStats.medium 里 id 是 oil、status 是 dabbed），
-// 而选择器在点工具之后被重置回了 oil ⇒ 所以要在**点完工具之后、落下之前**设它。
 await evaluate(`(() => {
   const select = document.getElementById("medium");
   if (select) { select.value = "watercolor"; select.dispatchEvent(new Event("change", { bubbles: true })); }
@@ -2427,7 +2273,6 @@ for (let i = 0; i < 40; i++) {
   await new Promise((r) => setTimeout(r, 250));
 }
 if (!wcObject) {
-  // 教训：**已有的证据比新造的可靠**，它当时就在现场。
   const wcDiagnosis = await evaluate(`JSON.stringify(window.yanshiStats.medium || null).slice(0, 300)`);
   problems.push("水彩介质用例失败：未出现带 watercolor 的对象｜诊断 " + String(wcDiagnosis));
 } else if (wcObject.medium.version !== 2) {
@@ -2455,12 +2300,10 @@ if (mediumLayerBefore) {
   })()`);
 }
 
-// 工具栏可见性
 if (toolbar.outside.length > 0) {
   problems.push(`有 ${toolbar.outside.length} 个按钮在视口外：${toolbar.outside.join(", ")}`);
 }
 
-// 橡皮
 if (eraserResult.beforeErase === 0) {
   problems.push("橡皮用例的前置条件不成立：画笔画不出内容");
 } else if (!(eraserResult.afterErase < eraserResult.beforeErase)) {
@@ -2469,12 +2312,10 @@ if (eraserResult.beforeErase === 0) {
   );
 }
 
-// 重新加载后应立刻显示已有内容
 if (paintedAfterReload === 0) {
   problems.push("重新加载页面后画布是空白（已有作品没有立即显示）");
 }
 
-// 吸管 + 填充图层
 try { (await import("node:fs")).appendFileSync("/tmp/yanshi-pickobs.txt",
   JSON.stringify({ picked: pickResult.picked, pxAtStroke: pickResult.pxAtStroke, inkAfterStroke: pickResult.inkAfterStroke, rectAtStroke: pickResult.rectAtStroke, rectAtPick: pickResult.rectAtPick, log: String(pickResult.log || "").slice(-160) }) + "\n"); } catch (_) { /* 忽略 */ }
 if (pickResult.picked !== "#c81e3c") {
@@ -2490,7 +2331,6 @@ if (afterFill.sum === beforeFill.sum && afterFillRefresh.sum !== beforeFill.sum)
   problems.push("填充后画布没有自动重绘（手动刷新才生效）");
 }
 
-// 基础修图 / 液化
 if (((retouchResult || {}).log || "").includes("操作失败") || ((retouchResult || {}).log || "").includes("错误 ")) {
   problems.push(`修图/液化出现工具错误：${JSON.stringify(((retouchResult || {}).log || "").slice(0, 200))}`);
 }
@@ -2504,7 +2344,6 @@ if (retouchAfter.sum === retouchBefore.sum) {
   problems.push("液化推没有改变画布像素");
 }
 
-// 历史浏览（设计 13.2）
 if (historyAfter.length <= historyBefore.length) {
   problems.push(`历史列表没有随提交增长：${historyBefore.length} → ${historyAfter.length}`);
 }
@@ -2521,7 +2360,6 @@ if (!jumpResult || !jumpResult.ok) {
 if (historyFinal.length === 0) {
   problems.push("回到历史时刻后列表为空");
 }
-// 「回到此处」可撤销：撤销一次后应回到跳转前的像素（而不是停在跳转后的状态）。
 if (!jumpUndoResult || !jumpUndoResult.ok) {
   problems.push(`「回到此处」的可撤销用例未执行：${JSON.stringify(jumpUndoResult)}`);
 } else if (jumpUndoResult.jumped.sum === fingerprintBeforeJump.sum) {
@@ -2589,7 +2427,6 @@ if (!outsideClick.skipped && outsideClick.beforeN !== outsideClick.afterN) {
 console.log(`  画布位置：舞台居中偏差 ${Math.abs(geometry.stage.centerX - geometry.canvas.centerX).toFixed(1)}px / ${Math.abs(geometry.stage.centerY - geometry.canvas.centerY).toFixed(1)}px` +
   `｜画布外点击 ${outsideClick.skipped ? "跳过（无留白）" : "不改像素 ✓"}`);
 
-// **平移与缩放** ✓（用户要求："很大时候提供手之类工具移动画布" ✓）。
 const panAudit = JSON.parse(await evaluate(`JSON.stringify((() => {
   const docAt = (clientX, clientY) => {
     const rect = board.getBoundingClientRect();
@@ -2655,9 +2492,6 @@ if (panAudit.moved < 1) {
 if (panAudit.panDrift > 1.5) {
   problems.push(`平移后光标下的文档点漂移 ${panAudit.panDrift.toFixed(2)}px（应保持不动）`);
 }
-// 而这里的老断言却要求"滚轮向上必须放大"——**判据自己和自己矛盾**，于是永远报红。
-// 真实用户反馈是"想滚动画布的人必然误触缩放"，所以缩放入口只剩显式那几种。
-// 反过来断言才正确，而且**照样能红**：哪天滚轮又缩放，这条立刻不成立。
 if (panAudit.zoomAfter !== panAudit.zoomBefore) {
   problems.push(`滚轮不该缩放（${panAudit.zoomBefore} → ${panAudit.zoomAfter}）`);
 }
@@ -2672,7 +2506,6 @@ console.log(`  平移/缩放：视口位移 ${panAudit.moved.toFixed(0)}px，光
 console.log("  缩放数值（诊断）：before " + JSON.stringify(panAudit.beforeZoomState) +
   " after " + JSON.stringify(panAudit.afterZoomState));
 
-//
 const themeAudit = JSON.parse(await evaluate(`JSON.stringify((() => {
   try {
     const rootStyle = getComputedStyle(document.documentElement);
@@ -2834,7 +2667,6 @@ const hintText = await evaluate(`document.getElementById("selectionHint").textCo
   }
 }
 
-// 字号 42 与 120 得到**完全相同**的 92×14 墨迹 ✓（根因：render 分支先按 5×7 换算缩放，
 const textScaleAudit = JSON.parse(await evaluate(`JSON.stringify((() => {
   const layer = "uicheck-textsize";
   return { layer };
@@ -2885,7 +2717,6 @@ const textScaleAudit = JSON.parse(await evaluate(`JSON.stringify((() => {
   }
 }
 
-// `render_region_rgba` 就返回 **len 0** ✓，而查看器原先**直接 return** ✗ ⇒ 首屏全白 ✓，
 {
   const docInfo = (await evaluate(`({ docId: window.yanshiStats.docId, token: window.yanshiStats.token })`)) || {};
   const tool = async (name, body) => fetch(`${origin}/api/tools/${name}?doc=${docInfo.docId}&token=${docInfo.token}`, {
@@ -3016,7 +2847,6 @@ console.log(`  移动工具：bbox ${JSON.stringify(moveResult.beforeBbox)} → 
 }
 console.log(`  水彩介质：${wcResult && wcResult.ok ? "对象介质 " + JSON.stringify(wcResult.medium) + "｜画布 " + wcResult.before + " → " + wcResult.after : "失败 " + JSON.stringify(wcResult)}`);
 
-//（选中介质 ⇒ 用"介质"工具落笔 ✓ ⇒ 服务端记录 `medium {id, version}` ✓ ⇒ 画布有墨 ✓）。
 for (const [key, id, label] of [["marker", "marker", "马克笔"], ["pencil", "pencil", "铅笔"], ["pixel", "pixel", "像素"]]) {
   const docId = `${mediumDoc}-${key}`;
   const created = await fetch(`${origin}/api/documents`, {
@@ -3232,7 +3062,6 @@ console.log(`  选区/文本：${selectionResult && selectionResult.ok
   : `失败于阶段「${selectionResult && selectionResult.stage}」：${JSON.stringify(selectionResult)}`}`);
 console.log(`  新建/另存为：预填 ${JSON.stringify(namingResult.prefilled)}｜identity ${JSON.stringify(namingResult.identity)}｜副本内容 ${namingResult.before} → ${namingResult.after}`);
 console.log(`  蒙版编辑：填充后着色 ${(maskResult || {}).filled} → 加矩形蒙版后 ${(maskResult || {}).masked}`);
-// **工具状态必须打出来** ✓（第 468 轮 ✓）：第 467 轮只是把它 return 了 ✗ ⇒ **返回值不进日志** ✓
 console.log(`  蒙版：点击按钮后的工具 ⇒ ${JSON.stringify((maskResult || {}).toolAfterClick)}（应为 mask_rect ✓）`);
 console.log(`  蒙版拖动期间的日志尾部 ⇒ ${JSON.stringify((((maskResult || {}).logDuringDrag) || "").slice(-260))}`);
 console.log(`  布局：scrollWidth ${overflow.scrollWidth} / clientWidth ${overflow.clientWidth}｜body ${overflow.bodyWidth}｜main ${overflow.mainWidth}｜侧栏 ${overflow.asideWidth}`);
@@ -3251,7 +3080,6 @@ console.log(`  着色像素时间线（每 250ms）：${timeline.join(" → ")}`
 console.log(`  几何：canvas ${geometry.canvas.w}×${geometry.canvas.h}（CSS ${geometry.canvas.cssW}×${geometry.canvas.cssH}）｜preview ${JSON.stringify(geometry.preview)}`);
 console.log(`  缩略图：${thumbBefore === thumbAfter ? "未变化" : "已自动刷新"}`);
 console.log(`  'tiles 个失效' 噪声行：${tileNoise}`);
-//
 const layerPanel = await evaluate(`(async () => {
   const ink = () => {
     const board = document.getElementById("board");
@@ -3439,8 +3267,6 @@ const layerShot = await capture("05-layer-panel");
 console.log(`  截图：${layerShot || "（无）"}`);
 for (const problem of layerProblems) problems.push(problem);
 
-// **面板可见性与全屏画布** ✓（用户要求：左侧工具栏两列 + 可隐藏 ✓、右侧各窗口可隐藏 ✓、全屏画布 ✓）。
-//
 const panelsResult = await evaluate(`(async () => {
   const styles = (el) => (el ? getComputedStyle(el) : null);
   const visible = (el) => !!el && styles(el).display !== "none" && el.getBoundingClientRect().width > 0;
@@ -3518,7 +3344,6 @@ if (panelsResult?.zenPressed !== "true") {
   panelProblems.push("全屏时「⛶ 全屏」按钮应显示为已按下（aria-pressed）");
 }
 
-//
 await evaluate(`document.getElementById("zenExit")?.click(); true`);
 await new Promise((r) => setTimeout(r, 250));
 const shotNormal = await capture("01-normal");
@@ -3538,14 +3363,10 @@ console.log(`  截图：${[shotNormal, shotRail, shotDockers, shotZen].filter(Bo
 for (const problem of panelProblems) problems.push(problem);
 
 if (problems.length) {
-  // 失败时把页面日志一并打出来：工具层的错误提示都在那里，靠猜字段/猜坐标很费时间。
   console.log("  --- 页面日志（失败诊断）---");
   for (const line of String(await evaluate(`document.getElementById("log").innerText`)).split("\n").slice(0, 25)) {
     console.log("    " + line);
   }
-  // Read the live state again here: the blit log captured earlier is a snapshot taken
-  // before the recovery may have finished, so a sequence that looks stalled can simply be
-  // unfinished. This is diagnosis only; no assertion is relaxed.
   try {
     const live = await evaluate(
       `(() => { const s = window.yanshi && window.yanshi.state ? window.yanshi.state() : null;
@@ -3588,6 +3409,5 @@ if (selectionResult && selectionResult.ok) {
   }));
 }
 
-// 显式退出：CDP 的 WebSocket 仍打开时 node 不会自己结束（曾导致脚本挂到超时、退出码 124）。
 ws.close();
 process.exit(0);

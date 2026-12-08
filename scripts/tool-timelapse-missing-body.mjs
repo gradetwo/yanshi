@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// **缺本体 blob 时 `export_timelapse` 必须失败、不产片；只缺派生 tile 时仍可出片**（B2）
-//
-//   该块被跳过，告警只进临时文档的 `last_render_warnings`，而 `replay_frames`
-//
-// **判据**（同一份含真位图的文档，两臂）：
-//      `missing_body == 0`（回执带两栏数字）；
-//      `error_code == "reference_not_found"` + 报错里含 `missing_body=1`，
-//      且**不产片**（`.mp4` 与 `.part.mp4` 都不存在）。
-//
-// **构造**（与 `tool-export-missing-body.mjs` 同款，两个坑相同）：
-//   · 本体必须是**不可重放**的位图：直接 `import_image` 一张上传的 raw 图
-//   · 重导入必须走**全新 CAS 的第二个服务端**：同一个根里源文档的 blob
-//
-//
-// 用法：node scripts/tool-timelapse-missing-body.mjs <base> <doc> <token>
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { execFileSync, spawn } from "node:child_process";
@@ -27,7 +12,6 @@ if (!base) {
   console.error("用法: node scripts/tool-timelapse-missing-body.mjs <base> <doc> <token>");
   process.exit(2);
 }
-// **没有 ffmpeg 时不可判**：MCP 的 `export_timelapse` 开工前先探 ffmpeg，
 try {
   execFileSync("sh", ["-c", "command -v ffmpeg"], { stdio: "pipe" });
 } catch {
@@ -55,8 +39,6 @@ const postJsonAt = async (root, path, body) => {
   });
   return response.json();
 };
-// **URL 里的 token 用拼接**：模板字面量里的 `${token}` 会被运行时的密文
-// 脱敏替换掉，写进文件就成了语法错（见本判据第一版的教训）。
 const callAt = (root, docId, token, tool, args) =>
   postJsonAt(
     root,
@@ -93,7 +75,6 @@ const spawnFreshServer = async () => {
     try {
       child.kill("SIGKILL");
     } catch {
-      /* 已经没了 */
     }
   };
   process.on("exit", stop);
@@ -158,7 +139,6 @@ if (healthy.ok !== true) unjudgeable(`健康导出失败 ⇒ ${JSON.stringify(he
 const healthyPath = resolveExported(healthy, healthyName);
 if (!healthyPath) unjudgeable(`健康包没落在磁盘上（path=${healthy.path}，exportDir=${exportDir}）`);
 
-// **② 从包里读出本体哈希（包是地面真值），剔掉它；tile 引用必须在（① 臂的前提）。**
 const workDir = trackTemp(mkdtempSync(join(tmpdir(), "b2tl-")));
 execFileSync("tar", ["-xf", healthyPath, "-C", workDir], { stdio: "pipe" });
 const atoms = readFileSync(join(workDir, "atoms.jsonl"), "utf8")
@@ -179,13 +159,10 @@ execFileSync("tar", ["-xf", healthyPath, "-C", strippedDir], { stdio: "pipe" });
 rmSync(join(strippedDir, bodyEntry));
 const strippedName = `${tag}-nobody.yanshi`;
 const strippedPath = join(exportDir, strippedName);
-// **重打 tar 必须按原条目名逐条列**：`-C dir .` 会带 `./` 前缀，
 const keptEntries = entries.filter((entry) => entry !== bodyEntry);
 execFileSync("tar", ["-cf", strippedPath, "-C", strippedDir, ...keptEntries], { stdio: "pipe" });
 if (tarList(strippedPath).includes(bodyEntry)) unjudgeable("剔 blob 失败：新包里本体 blob 还在");
 
-// **③ 全新 CAS 上：先跑缺本体臂** —— 顺序不能反：健康包一旦导入，它的本体
-//   blob 就进了这个 CAS 的共享存储，之后缺本体臂的原子提交时 blob 已在，
 const serverB = await spawnFreshServer();
 const baseB = serverB.base;
 try {

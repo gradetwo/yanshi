@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   `viewer-app.js` 的 `function log(line, cls, forceNotice)` 里一行是
-//     `if (cls === "#c33" || forceNotice === true) stageNotice(line);`
-//
-//
-//
-//
-//
-//
-//
-// 用法：node scripts/check-i18n-runtime-coverage.mjs
-// 退出码：0 = 缺口 ≤ 棘轮且名单不过期｜1 = 缺口变多／名单过期或没写原因｜3 = 前提不成立（不可判）
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
@@ -19,8 +6,6 @@ const VIEWER = "crates/yanshi-http/assets/viewer-app.js";
 const I18N = "crates/yanshi-http/assets/i18n.js";
 const ALLOWLIST = "scripts/i18n-runtime-allowlist.txt";
 
-// 棘轮上界（基线 2026-11-04：三层合计缺口 **135** 条 = `#c33` 131 ＋ `forceNotice` 4 ＋ `stageNotice` 0）。
-// 2026-11-05：PWA 打开"本地还没有的 doc"时要补写 `create_document`（否则内核认为文档 0×0、
 const UNCOVERED_CEILING = 136;
 
 const failures = [];
@@ -33,7 +18,6 @@ const undecidable = (why) => {
   process.exit(3);
 };
 
-// ---------------------------------------------------------------- 源码扫描工具
 const isWordChar = (c) => /[A-Za-z0-9_$]/.test(c);
 
 function skipQuoted(src, i) {
@@ -127,7 +111,6 @@ function findCalls(src, name) {
   return out;
 }
 
-/// `(` 在 i 处，返回配对 `)` 的下标 ✓。
 function matchParen(src, i) {
   let depth = 0;
   while (i < src.length) {
@@ -162,7 +145,6 @@ function splitTopLevel(expr, sep) {
   return parts.map((p) => p.trim()).filter((p) => p.length > 0);
 }
 
-/// 一个「纯字面量」片段 ⇒ 它的文本；不是纯字面量 ⇒ null ✓。
 function literalOf(part) {
   const t = part.trim();
   if (t.length >= 2 && (t[0] === '"' || t[0] === "'")) {
@@ -221,9 +203,6 @@ const PLACEHOLDER = "1";
 const DYNAMIC_MARK = "…";
 const MAX_CANDIDATES = 16;
 
-/// 模板串的**内脏**切成「字面量片段」与「`${}` 表达式」两类 ✓。
-/// ⇒ 少了这一步，`\`自检失败：本地 ${a} 字节…\`` 会被当成「一个动态片段」✗
-///    ⇒ 它的中文框架就**静默消失**（本判据自己的第 1 种静默降级 ✓）。
 function templatePieces(body) {
   const out = [];
   let buf = "";
@@ -245,10 +224,6 @@ function templatePieces(body) {
   return out;
 }
 
-/// 把一个表达式还原成「待匹配的框架」✓（见文件头「拼了数据的句子怎么判」✓）。
-/// 返回 `{ candidates, display }`：
-///   `candidates` 是拿去 `test()` 的**候选串**（动态槽取 `1` 或片段内的字面量 ✓）
-///   `display` 是给人看的框架（动态槽写 `…` ✓）—— 指纹与分类都基于 candidates[0] ✓。
 function frameworksOf(expr) {
   const slots = [];
   const pushLiteral = (text) => slots.push({ options: [text], display: text });

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// **`revert_to_seq` 必须回到「第 n 笔之后」**（需求 v2 §4.4）
-//   ① 撤销后最大 seq ≤ n ② 条数按预期减少 ③ 幂等（再调一次不改动）④ 缺 seq 报错
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

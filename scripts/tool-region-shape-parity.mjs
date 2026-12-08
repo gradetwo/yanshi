@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// **`region` 的形状在各工具上必须一致** ✓（第 1000+ 轮 ✓；Muse 的 P2-8 ✓）
-//
-// **∴ 修前 ✓**：`render_region`／`analyze_region` 声明 `Any`（收 `{x,y,w,h}` **或** `[x,y,w,h]` ✓），
-//
-//   对每个带 `region` 的工具**只传** `{"region": [0,0,8,8]}` ✗
 import { readFileSync, readdirSync } from "node:fs";
 
 const [base, doc, token] = process.argv.slice(2);
@@ -12,8 +7,6 @@ if (!base || !doc || !token) {
   process.exit(3);
 }
 const src = (function () {
-  // **★ 拼全部 `tools*.rs`** ✓（第 1275 轮）：Phase 2 把工具声明/实现对半拆到多个模块
-  //   ⇒ 只读 `tools.rs` 会「找不到 medium_stroke」/「找到 0 个带 region 的工具」⇒ **假红** ✗
   const dir = new URL("../crates/yanshi-server/src/", import.meta.url);
   const text = readdirSync(dir)
     .filter((n) => /^tools.*\.rs$/.test(n))
@@ -31,8 +24,6 @@ const call = async (name, args) => {
   const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
   return await reply.json();
 };
-// 从源码里找所有带 region 参数的工具名
-// 按 `name: "` 切分：每一段只属于一个工具，段内出现 param!("region" 才算它有 region。
 const tools = src
   .split(/name: "/)
   .slice(1)
@@ -48,8 +39,6 @@ console.log(`  源码里带 region 的工具：${tools.length} 个 ✓`);
 for (const { name } of tools) {
   const reply = await call(name, { region: [0, 0, 8, 8] });
   const detail = JSON.stringify(reply.context ?? reply).slice(0, 160);
-  // 判定的关键词要含**中文**！`validate_args` 的原话是「参数 region 类型应为 object，实际为 array」，
-// 我第一次漏了「类型应为」，于是变异明明红了行为、判据却没认出来（退 0）。
 const rejectsRegion = /region/.test(detail) && /不接受|必须是|类型应为|invalid type|expected/i.test(detail);
   console.log(`  ${rejectsRegion ? "✗" : "✓"} ${name}：${rejectsRegion ? "**拒绝数组形状** ✗" : "接受数组形状 ✓"}（${detail.slice(0, 80)}）`);
   if (rejectsRegion) bad += 1;

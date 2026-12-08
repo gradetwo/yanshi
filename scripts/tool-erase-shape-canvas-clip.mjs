@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//      （`clipped_out: true` 或报错 —— 不是挂死、不是静默 ok）
-//
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-erase-shape-canvas-clip.mjs <base> <doc> <token>");
@@ -24,7 +20,6 @@ const call = async (name, args, timeoutMs = 20_000) => {
   }
 };
 
-//   而 if_exists: "reuse" 让它幂等（重复跑不报错）
 const layerReply = await call("create_layer", { layer_id: "L1", name: "A", if_exists: "reuse" });
 if (layerReply && layerReply.ok === false && !/已存在/.test(String(layerReply.context?.detail ?? ""))) {
   console.log(`  ⊘ 不可判：建层失败 ${JSON.stringify(layerReply.context?.detail ?? "")}`);

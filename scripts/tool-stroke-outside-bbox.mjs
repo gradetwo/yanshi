@@ -27,7 +27,6 @@ const outText = JSON.stringify(out);
 console.log(`  画布外 ⇒ ok=${out.ok}｜code=${out.error_code}｜${outText.slice(0, 200)}`);
 if (out.ok !== false) failures.push("整条笔迹在画布外却成功了 ⇒ 不该落墨 ✗");
 if (out.error_code !== "invalid_argument") failures.push(`错误码该是 invalid_argument（实测 ${out.error_code}）✗`);
-//   ⇒ **∴ 所以**：**∴ 用** `get_document` **工具**✗ 取**✗**（**∴ 与 `brush_stroke` 同一个文档 ✓**）
 const doc = await call("get_document", {});
 const canvas = `${doc.width ?? "?"}×${doc.height ?? "?"}`;
 console.log(`  get_document ⇒ ${canvas}`);

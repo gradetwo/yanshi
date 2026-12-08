@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);

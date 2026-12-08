@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//     **评论**由工具 `comment{text}` 写 ✓（**是原子 ✓**）——**注意别跟 `create_annotation` 搞混 ✗**：
-//     后者自述"**独立 append-only 通道，不进原子日志**" ✓ ⇒ 它**不在**变更集里 ✓。
-//
-//
-//
-// 用法：node scripts/tool-revert-changeset-mixed.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-revert-changeset-mixed.mjs <base-url>");
@@ -50,7 +43,6 @@ if (!baseline) {
   process.exit(3);
 }
 
-// ---------- ① 一个变更集里：画笔 ＋ 评论 ----------
 const began = await call(token, "begin_changeset", {});
 if (!began || began.ok !== true) {
   console.error(`❌ 判不了：begin_changeset 失败（${JSON.stringify(began).slice(0, 140)}）⇒ 退出码 3`);
@@ -89,7 +81,6 @@ if (!hasDraw || !hasCollab) {
 const painted = await pixels(token);
 const objectsPainted = await objectCount(token);
 
-// ---------- ②③ 撤销 ----------
 const reverted = await call(token, "revert_changeset", { changeset_id: changeset });
 const after = await pixels(token);
 const objectsAfter = await objectCount(token);

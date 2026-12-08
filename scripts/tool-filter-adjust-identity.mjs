@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) { console.error("用法: node scripts/tool-filter-adjust-identity.mjs <base>"); process.exit(3); }
 const stamp = Date.now();
@@ -38,7 +36,6 @@ if (!ref) { console.log("  ○ 不可判：建不出文档"); process.exit(3); }
 const base0 = await ref.mean();
 if (Math.abs(base0 - 128) > 3) { console.log(`  ○ 不可判：基线均值 ${base0} 不等于 128`); process.exit(3); }
 
-// ① add_filter 的恒等参数（contrast=1）
 {
   const h = await setup("f");
   const r = await h.call("add_filter", { layer_id: "L", filter_name: "brightness_contrast",
@@ -47,7 +44,6 @@ if (Math.abs(base0 - 128) > 3) { console.log(`  ○ 不可判：基线均值 ${b
   if (r?.ok === true && Math.abs(m - base0) <= 3) ok(`① add_filter {brightness:0,contrast:1} ⇒ 均值 ${m}（恒等 ✓）`);
   else bad(`① add_filter 的恒等参数应不变 ⇒ ok=${r?.ok}、均值 ${m}（基线 ${base0}）`);
 }
-// ② add_filter 的 {0,0} 必须**变黑**（钉住约定，不是恒等）
 {
   const h = await setup("fb");
   const r = await h.call("add_filter", { layer_id: "L", filter_name: "brightness_contrast",
@@ -56,7 +52,6 @@ if (Math.abs(base0 - 128) > 3) { console.log(`  ○ 不可判：基线均值 ${b
   if (r?.ok === true && m >= 5) ok(`② add_filter {brightness:0,contrast:0} ⇒ 均值 ${m}（**恒等／枢轴口径** ✓；期 3 起）`);
   else bad(`② {brightness:0,contrast:0} 应是**恒等**（期 3 显示枢轴口径）⇒ 实测均值 ${m} ⇒ 若 < 5 说明实现退回"乘法增益"旧口径`);
 }
-// ③ add_adjustment 的默认参数必须恒等
 {
   const h = await setup("a");
   const r = await h.call("add_adjustment", { layer_id: "L", adjustment_type: "brightness_contrast", params: {} });
@@ -64,7 +59,6 @@ if (Math.abs(base0 - 128) > 3) { console.log(`  ○ 不可判：基线均值 ${b
   if (r?.ok === true && Math.abs(m - base0) <= 3) ok(`③ add_adjustment brightness_contrast({}) ⇒ 均值 ${m}（恒等 ✓）`);
   else bad(`③ add_adjustment 的默认参数应恒等 ⇒ ok=${r?.ok}、均值 ${m}`);
 }
-// ④ add_adjustment levels 默认必须恒等
 {
   const h = await setup("lv");
   const r = await h.call("add_adjustment", { layer_id: "L", adjustment_type: "levels", params: {} });

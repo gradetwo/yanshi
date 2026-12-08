@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// **「新建文档后，后续工具必须作用在新文档上」判据** ✓（用户报告 2.2 ✓ MCP 会话级上下文锁定 ✗）。
 import { spawn } from "node:child_process";
 import { readFileSync, readdirSync, rmSync, mkdirSync } from "node:fs";
 const BIN = process.env.YANSHI_MCP_BIN || "target/debug/yanshi-mcp";

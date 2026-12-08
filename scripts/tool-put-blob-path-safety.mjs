@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//   （上一轮它还不成立，那时我把这条风险**只写进注释**、不写进断言）
 import { writeFileSync, rmSync, existsSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 
@@ -27,13 +22,11 @@ const call = async (name, args) => {
 const fails = [];
 const check = (ok, msg) => { if (!ok) fails.push(msg); console.log(`  ${ok ? "✓" : "✗"} ${msg}`); };
 
-// ① 反向：含 .. 的路径必须被拒
 const traversal = await call("put_blob", { path: "/tmp/../etc/passwd" });
 const detail = String(traversal.context?.detail ?? "");
 check(traversal.ok === false, `①a 含 .. 的路径必须被拒 ⇒ ok=${traversal.ok}`);
 check(/\.\./.test(detail), `①b 错误信息必须提到 ..（可诊断）⇒ ${JSON.stringify(detail).slice(0, 80)}`);
 
-// ② 正向：**工作区内**的文件必须能读（root 从 YANSHI_EXPORT_DIR 反推）
 const exportDir = process.env.YANSHI_EXPORT_DIR;
 if (!exportDir) {
   console.error("  ⊘ 不可判：没设 YANSHI_EXPORT_DIR（判据要靠它反推工作区 root）");
@@ -77,7 +70,6 @@ if (decoyWritten) {
   try {
     unlinkSync(decoy);
   } catch {
-    /* 清不掉也不影响判据 */
   }
 }
 

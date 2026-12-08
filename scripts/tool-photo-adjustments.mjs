@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { join } from "node:path";
 import zlib from "node:zlib";
 import { readFileSync } from "node:fs";
@@ -27,7 +24,6 @@ const post = async (path, body, doc, token) => {
   return await r.json();
 };
 
-// ---- PNG 读取（8-bit RGB/RGBA，非隔行）----
 const readPng = (file) => {
   const buf = readFileSync(file);
   let pos = 8; let w = 0; let h = 0; let ct = 0; const idat = [];
@@ -83,7 +79,6 @@ const exportPng = async (doc, token, name) => {
   return join(dir, rel);
 };
 
-// ---- ① red_eye：**剂量-响应**（strength 越大压得越狠，且 0 是 no-op）----
 {
   const redAt = async (strength) => {
     const D = await mkDoc(`re${Math.round(strength * 100)}`, 60, 60);
@@ -113,7 +108,6 @@ const exportPng = async (doc, token, name) => {
   }
 }
 
-// ---- ② denoise：**剂量-响应**（更强的参数必须得到更强的降噪）----
 {
   const mkNoise = async (tag) => {
     const D = await mkDoc(tag, 60, 60);
@@ -157,7 +151,6 @@ const exportPng = async (doc, token, name) => {
   }
 }
 
-// ---- ③ lens / ④ perspective：几何必须动 ----
 const changedPixels = (f1, f2) => {
   const A = readPng(f1); const B = readPng(f2);
   if (A.w !== B.w || A.h !== B.h) return 0;
@@ -193,7 +186,6 @@ await geoCase(
   "④ perspective(quad)",
 );
 
-// ---- ⑤ 幂等：`lens` 全缺省参数必须**什么都不改** ----
 {
   const D = await mkDoc("idem", 60, 60);
   if (!D) { console.error("  ⊘ 不可判：建文档失败"); process.exit(3); }
@@ -211,7 +203,6 @@ await geoCase(
   else bad(`⑤ 缺省 lens 必须幂等 ⇒ ok=${r?.ok}、变化 ${n} 个像素（应 0）`);
 }
 
-// ---- ⑥ 退化/越界输入必须**明确拒绝**（防「静默降级」——本仓的核心对手）----
 {
   const D = await mkDoc("reject", 60, 60);
   if (!D) { console.error("  ⊘ 不可判：建文档失败"); process.exit(3); }
@@ -233,7 +224,6 @@ await geoCase(
   }
 }
 
-// ---- ⑦ 几何剂量-响应：`k1` 越大，内容面积越小（在 **200×200** 上才可测）----
 {
   const W = 200;
   const inkAt = async (k1) => {

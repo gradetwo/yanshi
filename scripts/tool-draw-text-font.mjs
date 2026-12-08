@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-draw-text-font.mjs <base-url>
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-draw-text-font.mjs <base-url>");
@@ -102,7 +95,6 @@ const main = async () => {
   for (let i = 0; i < samples.length; i += 1) {
     drawn.push(await draw("t" + i, samples[i]));
   }
-  // ④ builtin（老路径零回归）
   const c = await draw("tbuiltin", "builtin");
   const distinct = new Set(drawn.filter((d) => d.measured).map((d) => d.measured.fingerprint));
   console.log(`  ② 试了 ${samples.length} 支字体 ⇒ 出现 ${distinct.size} 种指纹`);

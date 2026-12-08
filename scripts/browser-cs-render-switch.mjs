@@ -1,29 +1,8 @@
-// criterion-target: self  ## 运行器据此决定是否注入 render=client（自己钉 render 偏好 ⇒ 外面再注入就是第二个真值）
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
-
-//! **★ C/S 渲染开关的**真浏览器**判据 ✗ ★**（第 68 轮 ✓；
-//! **`yanshi-cs-local-render-修复报告` 的**未覆盖项**换来的 ✓**）。
-//!
-//! **∴ 报告自己写的未覆盖项 ✗ ★**：
-//!   **"**未覆盖（需真实浏览器 ✓）：**本地模式下落一笔的**像素验证**、
-//!    **IndexedDB 与服务端的**状态分叉**行为 ✓
-//!    ⇒ **∴ 建议**在合入后用**真实浏览器走一遍开关两种模式 ✓"**
-//!   ⇒ **∴ 所以**：**这一条判据**就是**那个建议的落地 ✓**** ✓✓
-//!
-//! **∴ 它验什么（**四条 ✓）★**：
-//!   **∴ ①** **默认（**服务器渲染 ✓）**✗：**真鼠标画一笔**
-//!     ⇒ **∴ 服务端的原子数**必须**增加 ✓（**∴ 证明**确实走服务端 ✓）** ✓✓
-//!   **∴ ②** **关掉开关（**`localStorage` ✓）**✗ ⇒ **重载** ⇒ **再画一笔**
-//!     ⇒ **∴ 服务端的原子数**必须**不增 ✓（**∴ 证明**确实走本地 ✓）** ✓✓
-//!   **∴ ③** **两种模式下**画布签名**都必须变 ✓**（**∴ 否则**"**画得上 ✓"就没了 ✓）** ✓✓
-//!   **∴ ④** **两本账 ✗**（**用户第 8 条 ✓）**：**每笔**记**墙钟 ＋ **主线程 `TaskDuration`**
-//!     ⇒ **∴ 两种模式**都报出来 ⇒ **∴ 且**如实说明**哪一本更好 ✓**** ✓✓
-//!
-//! **∴ 用法 ✗**：`node scripts/browser-cs-render-switch.mjs [--keep]`
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -177,7 +156,6 @@ if (!TOKEN) {
 const PAGE_URL = `${base}/?doc=${encodeURIComponent(DOC)}&token=${encodeURIComponent(TOKEN)}`;
 console.log(`  页面 URL：${PAGE_URL.replace(TOKEN, "<token>")}`);
 
-/** **∴ 载入页面并等它就绪 ✗**（**∴ 并**绕开 SW 缓存 ✓）** ✓✓ */
 async function load() {
   await send("Page.navigate", { url: "about:blank" });
   await evaluate(`(async () => {
@@ -196,12 +174,6 @@ async function load() {
   await sleep(1200);
 }
 
-/** **∴ 服务端的原子数 ✗**（**∴ 用**权威接口 ✓）** ✓✓ */
-/** **★ 取两条分发路径的**调用计数** ✗ ★**（第 71 轮 ✓）：
- *   **∴ 为什么换度量 ✗**：**服务端原子数**分不清
- *     "**真的走了服务端 ✓"与"**本地渲染 ＋ 后台同步 ✓" ✓
- *     ⇒ **∴ 而**这两个计数**只受**被测行为**影响 ✓**** ✓✓
- */
 async function dispatchCounts() {
   const raw = await evaluate(
     "JSON.stringify({ local: (window.yanshiStats||{}).localCalls||0,"
@@ -209,12 +181,6 @@ async function dispatchCounts() {
   try { return JSON.parse(raw); } catch { return { local: -1, server: -1 }; }
 }
 
-/** **★ 取服务端的**原子种类** ✗ ★**（第 69 轮 ✓；**∴ 我**踩到了 ✓）：
- *   **∴ 我**第一版数"**原子总数**"✗ ⇒ **∴ 而**模式 B 里**页面重载**时
- *     **∴ 自己**会写原子**✗（**∴ 如**创建／同步 ✓）⇒ **∴ 于是**"**总数不增 ✓"**不成立 ✓**
- *       ⇒ **★ 所以**：**要**看**那个原子的**种类**✗（`kind` ✓）
- *         ⇒ **∴ 只有** `draw_stroke` **才**证明"**落笔走了服务端 ✓" ✓ ★**** ✓✓
- */
 async function serverAtomKinds() {
   const raw = await evaluate(`(async () => {
     const stats = window.yanshiStats || {};
@@ -234,10 +200,8 @@ async function serverAtomKinds() {
   } catch { return []; }
 }
 
-/** **∴ 落笔原子出现了几条 ✗**（`draw_stroke` ✓）** ✓✓ */
 const strokeCount = (kinds) => kinds.filter((k) => k === "draw_stroke").length;
 
-/** **∴ 真鼠标画一笔 ✗**（**∴ 并**量**墙钟 ＋ TaskDuration ✓）** ✓✓ */
 async function drawStroke() {
   const boxRaw = await evaluate(`(() => { const b = document.getElementById("board");
     if (!b) return null; const r = b.getBoundingClientRect();
@@ -280,8 +244,6 @@ async function drawStroke() {
   }
   const wallMs = Date.now() - t0;
   const task1 = await taskDuration();
-  //     `call render_region` ⇒ `got region url` ⇒ `downloading bytes` ⇒ `bytes downloaded` ✓
-  //     **apply** ＝ got − call；**render** ＝ downloaded − got；**put** ＝ 整段 − 上面两段 ✓**** ✓✓
   const blitRaw = await evaluate(`(() => {
     const log = ((window.yanshiStats||{}).blitLog) || [];
     const at = (needle) => {
@@ -360,8 +322,6 @@ if (pageLog.length) {
 }
 await sleep(2500);
 const kindsBeforeB = await serverAtomKinds();
-//
-//
 const __wasmReady = await evaluate("JSON.stringify(!!((window.yanshiStats||{}).wasm))");
 if (__wasmReady !== "true") {
   console.error("  ★ 判据自身的前置条件缺失（**不是产品问题**）：内核未加载"
@@ -416,12 +376,9 @@ if (strokeA && strokeB && strokeA.taskMs && strokeB.taskMs) {
   console.log(`  ∴ 时间账：本地渲染 ${w > 0 ? "快" : "慢"} ${Math.abs(w).toFixed(1)}%`);
   if (d < 0 && w > 0) console.log("  ⚠️ **只有墙钟变好而 CPU 占用更差** ⇒ **∴ 按第 8 条必须明说** ✓");
 }
-//     ⇒ **∴ 因为** `lastApplyMs`／`lastRenderMs`／`lastPutMs` **只在**本地路径**里被写 ✓
 {
   const gA = strokeA?.stages || {};
   const hasA = typeof gA.lastApplyMs === "number";
-  //   ⇒ **∴ 而** `render`／`put` **两列**仍然空**✗
-  //     **∴ ②** `render`**可能**接近 0**✗（**∴ 因为**本地服务**瞬间返回 ✓）
   if (hasA) {
     const lgA = strokeA?.stagesFromLog || {};
     console.log(`  ℹ️ 服务端细分（**从 blitLog 算 ✓）：`

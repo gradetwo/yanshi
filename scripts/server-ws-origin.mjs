@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-// 用法：node scripts/server-ws-origin.mjs <host> <port>
 import { createConnection } from "node:net";
 import { createHash, randomBytes } from "node:crypto";
 const [host, port] = process.argv.slice(2);

@@ -1,4 +1,3 @@
-// **viewer 角色的真机验收** ✓：界面能读 ✓、落笔被拒 ✓、文档**真的没变** ✓。
 (async () => {
   const out = {};
   const board = document.getElementById("board");
@@ -23,7 +22,6 @@
     return { clientX: rect.left + x / (board.width / rect.width), clientY: rect.top + y / (board.height / rect.height) };
   };
   out.inkBefore = await ink();
-  // 界面上真的落一笔 ✓
   const brush = document.querySelector('button[data-tool="brush"]');
   if (brush) brush.click();
   await new Promise((r) => setTimeout(r, 400));

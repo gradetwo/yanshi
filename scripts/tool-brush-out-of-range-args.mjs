@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { createDocClient } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
@@ -22,17 +19,14 @@ const stroke = (extra) => post("brush_stroke", Object.assign({
   points: [[40, 60, 0.8], [160, 60, 0.8]], preview: false, wait_for_render: false,
 }, extra));
 
-// ① opacity 5
 const o5 = await stroke({ opacity: 5 });
 if (o5.ok === false && /0\.\.1/.test(detailOf(o5))) ok(`① opacity:5 被拒（${detailOf(o5).slice(0, 50)}…）`);
 else bad(`① opacity:5 必须被拒并说清范围 ⇒ 实测 ok=${o5.ok}｜${detailOf(o5).slice(0, 60)}`);
 
-// ② opacity -1
 const on = await stroke({ opacity: -1 });
 if (on.ok === false && /0\.\.1/.test(detailOf(on))) ok("② opacity:-1 被拒");
 else bad(`② opacity:-1 必须被拒 ⇒ 实测 ok=${on.ok}`);
 
-// ③ 压力 99
 const p99 = await stroke({ points: [[40, 90, 99.0], [160, 90, 99.0]] });
 if (p99.ok === false && /points\[0\]/.test(detailOf(p99))) {
   ok(`③ 压力 99 被拒且指出是第几个点（${detailOf(p99).slice(0, 50)}…）`);
@@ -40,7 +34,6 @@ if (p99.ok === false && /points\[0\]/.test(detailOf(p99))) {
   bad(`③ 压力 99 必须被拒并指出 points[0] ⇒ 实测 ok=${p99.ok}｜${detailOf(p99).slice(0, 60)}`);
 }
 
-// ④ 正常值不许被误拒
 const good = await stroke({ opacity: 0.5 });
 if (good.ok === true) ok("④ opacity 0.5 ＋ 压力 0.8 正常落笔（没误拒）");
 else bad(`④ 正常值必须能落笔 ⇒ 实测 ok=${good.ok}｜${detailOf(good).slice(0, 60)}`);

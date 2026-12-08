@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// **声明的参数面 vs 实现接受的参数面** —— 一条能红的对账判据。
-//
-// **为什么需要它**：实测到 `brush_preview` 的实现会读 hardness/opacity，而它的公开参数面里没有，
-// 调用方只好"猜"；这类不一致正是"每个工具带可复制调用示例"要治的病。
-//
-// **做法**：① 从 `/api/tools` 取每个工具声明的参数名；② 用**一个不存在的参数**去调它，
-// 工具层会把"可用参数"列出来（实测过：`不接受参数 hardness（拼写错误？）；可用参数：brush, si…`）；
-// ③ 两边的**集合**必须相等。
-// 若某个工具先报别的错（缺必填项等）⇒ 记为"未能对账"（**如实计数**，不算通过）。
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -28,7 +19,6 @@ let checked = 0, mismatched = 0, unchecked = 0;
 const rows = [];
 for (const tool of tools) {
   const name = tool.name;
-  // ⇒ "声明的参数"恒为空 ⇒ 探针只发 `{__probe_unknown__:1}` ⇒ 每个工具都先报"缺必填" ✗
   const declaredParams = Array.isArray(tool.parameters)
     ? tool.parameters
     : Object.entries(tool.inputSchema?.properties || {}).map(([name, schema]) => ({
@@ -38,7 +28,6 @@ for (const tool of tools) {
         description: schema?.description,
       }));
   const declared = new Set(declaredParams.map((p) => p.name));
-  // **按声明的类型造一份像样的参数** —— 否则工具先报"缺必填项"✗，那个"可用参数"提示根本不出现 ✗
   const argumentsForProbe = { __probe_unknown__: 1 };
   const response = await fetch(`${base}/api/tools?doc=${doc}&token=${probeToken}`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -47,10 +36,7 @@ for (const tool of tools) {
   const detail = (response.context || {}).detail || "";
   const match = detail.match(/可用参数：(.+)$/);
   if (!match) { unchecked += 1; continue; }
-  // ⇒ 于是 127 个工具全被误报成"实现收了但没声明" ✓（见第 247 轮 ✓）。
   const acceptedText = match[1].split(/[；;]\s*框架级参数/)[0];
-  // **"无"不是一个参数名** ✗ —— 工具不收任何参数时服务端会说 `可用参数：无` ✓，
-  // 旧版把它当名字 ⇒ 13 个工具被误报成不一致 ✓（见第 247 轮 ✓）。
   const accepted = new Set(
     acceptedText.split(/[,，、]/).map((s) => s.trim())
       .filter((name) => name && name !== "无" && name !== "none"),

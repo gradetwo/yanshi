@@ -1,4 +1,3 @@
-// 默认视图 + **功能性**验收 ✓：点下去看它真的切换 ✓（不是只看元素存在 ✓）。
 (() => {
   const out = { steps: [] };
   const body = document.body;
@@ -9,19 +8,16 @@
     toggleZen: !!document.getElementById("toggleZen"),
     workspace: !!document.getElementById("workspace"),
   };
-  // ① 隐藏左栏 ✓
   const before = body.className;
   click("toggleRail");
   out.steps.push({ step: "隐藏左栏", before: before, after: body.className,
                    ok: body.classList.contains("hide-rail") });
   click("toggleRail");
   out.steps.push({ step: "恢复左栏", after: body.className, ok: !body.classList.contains("hide-rail") });
-  // ② 隐藏右侧各种窗口 ✓
   click("toggleDockers");
   out.steps.push({ step: "隐藏右栏窗口", after: body.className, ok: body.classList.contains("hide-dockers") });
   click("toggleDockers");
   out.steps.push({ step: "恢复右栏窗口", after: body.className, ok: !body.classList.contains("hide-dockers") });
-  // ③ 工作区预设 ✓：切到 review，看折叠是否随预设变 ✓
   const select = document.getElementById("workspace");
   if (select) {
     const cards = Array.from(document.querySelectorAll("[data-docker], .docker, details"));
@@ -36,12 +32,10 @@
     select.dispatchEvent(new Event("change", { bubbles: true }));
     out.steps.push({ step: "切回 paint 预设", collapsed: document.querySelectorAll(".collapsed").length });
   }
-  // ④ 全屏画布（zen）✓
   click("toggleZen");
   out.steps.push({ step: "进入全屏画布", after: body.className, ok: body.classList.contains("zen") });
   click("toggleZen");
   out.steps.push({ step: "退出全屏画布", after: body.className, ok: !body.classList.contains("zen") });
-  // ⑤ 光标处右键快捷面板 ✓（对画布派发 contextmenu ✓）
   const board = document.getElementById("board") || document.querySelector("canvas");
   if (board) {
     const rect = board.getBoundingClientRect();
@@ -55,7 +49,6 @@
                      ok: quick ? getComputedStyle(quick).display !== "none" : false });
     out.quickChildren = quick ? Array.from(quick.querySelectorAll("[id]")).map(function (n) { return n.id; }).slice(0, 8) : [];
   }
-  // ⑥ 中栏与右栏此刻的可见性 ✓（给截图做注脚 ✓）
   out.visible = {
     rail: document.getElementById("toggleRail") ? !body.classList.contains("hide-rail") : null,
     dockers: !body.classList.contains("hide-dockers"),

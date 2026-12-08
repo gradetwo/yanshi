@@ -1,15 +1,10 @@
 #!/usr/bin/env node
-//
-//
-//
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const src = "crates/yanshi-wasm/pkg";
 const dst = "web/wasm";
 
-//
-//
 function walk(dir, base = dir) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -25,10 +20,6 @@ if (!existsSync(src)) {
   process.exit(2);
 }
 
-//
-//
-//
-//
 const KERNEL_SOURCE_DIRS = [
   "crates/yanshi-wasm/src",
   "crates/yanshi-render/src",

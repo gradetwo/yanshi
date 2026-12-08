@@ -1,21 +1,4 @@
 #!/usr/bin/env node
-// **PWA 只读三方对齐路由的行为级判据**（line-parity）：
-//   `stroke_heatmap`／`list_fonts`／`memory_status` 三条本地路由。
-//
-// **为什么是行为级**：静态判据只能证明文件里写了分支（`grep`），证明不了真的能用。
-// 本判据在 node 里打桩 `indexedDB`／`window`／`document.fonts`／`navigator`，
-// 真的执行 `makeLocalApi`，用真实原子＋blob 调这三条路由，断言回执的**形状与恒等式**。
-//
-// **不测什么**：不测服务端同名工具（那由 Rust 测试与 curl 覆盖）；不调内核（这三条都不需要）。
-//
-// **断言里的恒等式**（内核 ②：单点断言只对一次输入成立）：
-//   ① `total_ink_mass === Σ cells[].ink_mass`
-//   ② `Σ cell.strokes === 每一格被几笔覆盖`（≥ 覆盖最多那格，≤ total_strokes × 格数）
-//   ③ `memory_status.total_bytes === Σ documents[].total_bytes`
-//   ④ `doc.total_bytes === journal_bytes + retained_bytes`
-//   ⑤ `headroom_bytes === max(0, hard_bytes − total_bytes)`
-//
-// 退出码：0 = 全绿｜1 = 断言红｜3 = 判据前提不成立（自身出错／环境缺失，不是产品问题）
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
@@ -31,7 +14,6 @@ stub("location", {
   origin: "https://yanshi-online.wangda.today",
   href: "https://yanshi-online.wangda.today/",
 });
-// 字体表：`document.fonts` 用最小 forEach 形态（@font-face 已注册的预置字体）。
 stub("document", {
   fonts: {
     forEach(fn) {
@@ -68,14 +50,12 @@ const call = (path, init = {}) =>
 const post = (path, body) =>
   call(path, { method: "POST", body: JSON.stringify(body) });
 
-// ---- 建文档（走真实路由，不手写 meta）----
 const DOC = "d-parity-readonly";
 const created = await (await post(`/api/documents?doc=${DOC}`, {
   doc_id: DOC, width: 200, height: 200,
 })).json();
 check(created.ok === true, "前置：创建文档", JSON.stringify(created).slice(0, 120));
 
-// ---- 造一笔带 tile 的 brush 笔（与本地 brush_stroke 写出的原子同形）----
 function makeTile(w, h, alphas) {
   const bytes = new Array(w * h * 4).fill(0);
   for (const [x, y, a] of alphas) {
@@ -103,13 +83,10 @@ const stroke = (id, points, region, extra = {}) => ({
   session: "session:web",
   timestamp: 1700000000000,
 });
-// A：区域内的活笔
 await putAtom(db, DOC, stroke("a-live", [[12, 12], [15, 15], [25, 25]],
   { x: 10, y: 10, w: 20, h: 20 }));
-// B：区域外（不应计入）
 await putAtom(db, DOC, stroke("b-outside", [[180, 180]],
   { x: 170, y: 170, w: 10, h: 10 }));
-// C：区域内但已撤销（不应计入）
 await putAtom(db, DOC, stroke("c-reverted", [[80, 80]],
   { x: 70, y: 70, w: 20, h: 20 }));
 await putAtom(db, DOC, {
@@ -118,7 +95,6 @@ await putAtom(db, DOC, {
   session: "session:web", timestamp: 1700000000001,
 });
 
-// ---- ① stroke_heatmap：形状 + 恒等式 ----
 const heatRes = await post(`/api/tools/stroke_heatmap?doc=${DOC}`, {
   region: { x: 0, y: 0, w: 100, h: 100 }, cell_size: 10,
 });
@@ -142,14 +118,12 @@ check(heat.strokes_without_ink === 0, "有 tile 的笔不计入 strokes_without_
   `strokes_without_ink=${heat.strokes_without_ink}`);
 check(heat.server === false, "stroke_heatmap 标 server:false");
 
-// 数组形态的 region 也必须认（服务端 parse_bbox 的第二种形态）。
 const heatArray = await (await post(`/api/tools/stroke_heatmap?doc=${DOC}`, {
   region: [0, 0, 100, 100], cell_size: 10,
 })).json();
 check(heatArray.ok === true && heatArray.total_ink_mass === 20,
   "stroke_heatmap 接受 [x,y,w,h] 形态", JSON.stringify(heatArray).slice(0, 100));
 
-// ---- ② 参数错误必须 400 invalid_argument，不是静默 ----
 const badRegion = await post(`/api/tools/stroke_heatmap?doc=${DOC}`, { cell_size: 10 });
 check(badRegion.status === 400 && (await badRegion.json()).error === "invalid_argument",
   "缺 region ⇒ 400 invalid_argument");
@@ -169,7 +143,6 @@ const hugeGrid = await post(`/api/tools/stroke_heatmap?doc=${DOC}`, {
 check(hugeGrid.status === 400 && (await hugeGrid.json()).error === "invalid_argument",
   "网格 > 10000 格 ⇒ 400 invalid_argument");
 
-// ---- ③ list_fonts：去重／trim／排序／形状 ----
 const fontsRes = await call(`/api/tools/list_fonts?doc=${DOC}`);
 const fonts = await fontsRes.json();
 const names = (fonts.fonts || []).map((f) => f.family);
@@ -182,7 +155,6 @@ check(names.indexOf("Inter") >= 0 && names.filter((n) => n === "Inter").length =
 check((fonts.fonts || []).every((f) => Object.keys(f).join(",") === "family"),
   "list_fonts 每项形状只有 family（与服务端一致）");
 
-// queryLocalFonts 被拒时：仍列 document.fonts，并如实留错误
 const savedQuery = globalThis.navigator.queryLocalFonts;
 globalThis.navigator.queryLocalFonts = async () => { throw new Error("NotAllowedError"); };
 const denied = await (await call(`/api/tools/list_fonts?doc=${DOC}`)).json();
@@ -192,7 +164,6 @@ check(denied.ok === true && denied.local_fonts_error !== null
   JSON.stringify(denied).slice(0, 160));
 globalThis.navigator.queryLocalFonts = savedQuery;
 
-// ---- ④ memory_status：形状 + 恒等式 ----
 const memRes = await call(`/api/tools/memory_status?doc=${DOC}`);
 const mem = await memRes.json();
 const status = mem.memory_status || {};

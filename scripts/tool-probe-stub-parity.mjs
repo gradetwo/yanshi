@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// **两个 `mod stage_probe` 必须"模块级接口一致"**（第 871 轮）：`render.rs` 里有**两份**探针模块 ——
-//
-//
 import { readFileSync } from "node:fs";
 
 const SRC = "crates/yanshi-render/src/render.rs";

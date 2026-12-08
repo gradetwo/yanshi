@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//   import 一张 64×64 raw 位图后，直接删磁盘上的本体 blob 文件，
-//   `render_region` 同一条件下仍降级出图 + 告警（渲染路本身不变）。
-//
-// 前置：若修前的导出已经失败（不是"成功 + 告警"），红的不是判据 ——
-// 本判据在修前必须先看到一次成功导出（`render_region` 的告警是其凭证）。
-//
-// 用法：node scripts/tool-export-png-missing-body.mjs [--rounds 1]
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary } from "./lib/criteria-harness.mjs";
@@ -36,8 +29,6 @@ try {
   const call = async (tool, args) => (await fetch(`${base}/api/tools/${tool}?doc=${doc}&token=${token}`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args || {}) })).json();
   await call("create_layer", { layer_id: "L", name: "L" });
-  // **导一张 64×64 raw 位图**（本体 blob 在磁盘 CAS 里），**不要先渲染** ——
-  // 渲染会把完整像素写进区域块缓存，删 blob 后再导出就命中缓存、看不到缺失。
   const W = 64, H = 64;
   const px = Buffer.alloc(W * H * 4);
   for (let i = 0; i < W * H; i += 1) { px[i * 4] = 200; px[i * 4 + 1] = 40; px[i * 4 + 2] = 90; px[i * 4 + 3] = 255; }
@@ -48,13 +39,11 @@ try {
     region: { x: 0, y: 0, w: W, h: H } });
   if (imp.ok !== true) { console.error(`  ✗ 前置不成立：import_image ⇒ ${JSON.stringify(imp).slice(0, 160)}`); process.exit(2); }
   const hash = up.blob_hash.replace(/^sha256:/, "");
-  // **直接删磁盘上的本体 blob 文件**，造"包里引着、存储里没有"。
   const found = spawnSync("find", [ROOT, "-name", hash], { encoding: "utf8", timeout: 60_000 }).stdout.trim().split("\n").filter(Boolean);
   if (found.length === 0) { console.error(`  ✗ 前置不成立：磁盘上找不到本体 blob ${hash.slice(0, 12)}…`); process.exit(2); }
   const blobFile = found[0];
   rmSync(blobFile);
   console.log(`  已删磁盘本体：${blobFile}`);
-  // **渲染路本身不变**：`render_region` 仍降级出图 + 告警点名缺失哈希。
   const preview = await call("render_region", { region: { x: 0, y: 0, w: 128, h: 128 } });
   check(preview.ok === true, "缺本体时 render_region 仍降级出图（渲染路不变）", JSON.stringify(preview).slice(0, 120));
   const warningsText = JSON.stringify(preview.warnings || preview);

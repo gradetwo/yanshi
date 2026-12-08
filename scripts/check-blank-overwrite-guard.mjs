@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法：node scripts/check-blank-overwrite-guard.mjs [--self-test]
-// 退出码：0 = 守卫在且顺序对｜1 = 守卫缺失/顺序错（产品回归）｜3 = 读不到源码（不可判）
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +7,6 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const VIEWER = join(ROOT, "crates/yanshi-http/assets/viewer-app.js");
 const PROBE = join(ROOT, "scripts/browser-stroke-refresh.mjs");
 
-/// 判据本身（**可对合成源码跑** ✓ —— `--self-test` 就靠这个 ✓）。
 export function judge(source, probeSource) {
   const problems = [];
   const guard = source.indexOf("if (serverInk === 0) {");

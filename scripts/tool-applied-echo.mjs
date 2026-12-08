@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// **`applied` 回显本次调用实际生效的参数**（A5；C2 的 `applied.doc_id` 共用断言）：
-//   `brush_stroke` / `medium_stroke` 回执加 `applied: {wait_for_render,
-//   wait_budget_ms, preview, silent, doc_id, color_space}` —— 取值一律读
-//   `ctx`（`wait_for_render` 缺省 true、`wait_budget_ms` 缺省 500 构造期值、
-//   `preview` 缺省 true、`silent` 缺省 false、`doc_id`）与调用方原参数；
-//
-// **判据**（HTTP 臂 + MCP 粘性臂）：
-//   ① 传 `wait_for_render:false` ⇒ `applied.wait_for_render == false`
-//     （同时 `wait_budget_ms == 500`、`preview == true`、`silent == false`）；
-//      （粘性切换 —— HTTP 是无状态的，这条只能在 MCP stdio 会话里验：
-//       服务端 `options.doc_id` 粘住成为后续调用的缺省）；
-//   ⑥ `medium_stroke` 也带 `applied`（`doc_id` + `color_space`）。
-//
-// **变异**：回显恒写缺省（`wait_for_render` 恒 `true`）⇒ ① 红；
-//   （MCP 臂 spawn `yanshi-mcp`：见 `mcp-document-switch.mjs` 同款做法。）
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,7 +46,6 @@ const stroke = (extra) =>
     ...extra,
   });
 
-// ① 传 wait_for_render:false
 const noWait = await stroke({ wait_for_render: false });
 if (noWait.ok !== true) fail(`① brush_stroke（wait_for_render:false）⇒ ${JSON.stringify(noWait).slice(0, 160)}`);
 check(
@@ -111,7 +95,6 @@ const other = await call(
 if (other.ok !== true) fail(`③ brush_stroke（换文档）⇒ ${JSON.stringify(other).slice(0, 160)}`);
 check(other.applied?.doc_id === otherDoc, `③ 传 doc_id ⇒ 回显 ${other.applied?.doc_id}（应为 ${otherDoc}）`);
 
-// ⑤ color_space 三臂（+ 对象式同属 srgb_bytes 臂）
 const colorCases = [
   { color: [0.2, 0.4, 0.9, 1.0], want: "linear", label: "浮点数组 [0.2,0.4,0.9,1.0]" },
   { color: [115, 97, 77], want: "srgb_bytes", label: "字节数组 [115,97,77]" },
@@ -124,7 +107,6 @@ for (const { color, want, label } of colorCases) {
   check(r.applied?.color_space === want, `⑤ ${label} ⇒ color_space=${r.applied?.color_space}（应为 ${want}）`);
 }
 
-// ⑥ medium_stroke 也带 applied
 const medium = await call("medium_stroke", {
   layer_id: "L_applied",
   medium: "oil",
@@ -161,7 +143,6 @@ process.on("exit", () => {
   try {
     child.kill("SIGKILL");
   } catch {
-    /* 已经没了 */
   }
 });
 let buffer = "";
@@ -176,7 +157,6 @@ child.stdout.on("data", (chunk) => {
       const message = JSON.parse(line);
       if (message.id) seen.set(message.id, message);
     } catch {
-      /* 忽略非 JSON */
     }
   }
 });

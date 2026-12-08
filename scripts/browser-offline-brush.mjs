@@ -1,21 +1,12 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//
-// `commitShape` 里那条"画笔不能走本地内核"的说明 ✓）⇒ 断网时 `brush_stroke` 只进离线队列 ✓、
-//
-//
-// 用法：node scripts/browser-offline-brush.mjs <viewer-url> <base> <token> [cdpPort]
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 const base = process.argv[3];
-// **★★★ 重新导航时也必须带 `render=client` ✗ ★★★**（**第 782 轮修；**CI 实测 ✓）
-//     ＋ **∴ 而**那**丢掉了 `render=client`**✗（**∴ 它**只在上文的 `url`（`YANSHI_VIEWER_URL`）里 ✓）
-//     ＋ **∴ 所以**：**重新导航也要**显式带上 `render=client`** ✓ ★
 const VIEWER_RENDER = "render=client&lang=zh";
 
 const token = process.argv[4];
@@ -28,7 +19,6 @@ const BRUSH = "100%_Opaque";
 const SIZE = 20;
 const COLOUR = "#101820";
 const STROKE = [[80, 70], [110, 95], [140, 80], [170, 110], [200, 95]];
-
 
 let targets;
 
@@ -137,7 +127,6 @@ const INK = `(() => {
   }
   return { nonBackground, dark };
 })()`;
-/// **有界等出墨** ✓（等待条件与断言条件对齐 ✓ —— 第 1116 轮定的规矩 ✓）。
 const waitForInk = async (label, limit) => {
   let last = null;
   let stable = 0;
@@ -215,8 +204,6 @@ const preparePage = async (docId, docToken) => {
   return chosen;
 };
 
-//
-// `browser-render-switch` 报「内核句柄 = false」✗ —— 两条都不是它们自己的问题 ✓。
 await send("Page.navigate", { url });
 await waitComplete();
 const swState = await evaluate(`(async () => {
@@ -257,7 +244,6 @@ for (const doc of [onlineDoc, offlineDoc]) {
   }
 }
 
-// ③ 在线那一笔
 const onlineBrush = await preparePage(onlineDoc.id, onlineDoc.token);
 console.log(`  · 在线选笔 = ${JSON.stringify(onlineBrush)}`);
 if (!onlineBrush || !onlineBrush.found) failures.push(`在线选不到笔刷 ${BRUSH} ⇒ 判据无效（${JSON.stringify(onlineBrush)}）`);
@@ -280,7 +266,6 @@ const onlineSize = await evaluate(`(() => { const c = document.getElementById("b
 console.log(`  · 在线落笔后：${JSON.stringify(onlineInk)}｜补画 ${onlineStats && onlineStats.serverBlits} 次｜服务端墨 ${onlineStats && onlineStats.serverInk}`);
 if (!onlineInk || onlineInk.nonBackground <= 0) failures.push(`在线落笔后画布上没有墨 ⇒ 判据前提不成立（${JSON.stringify(onlineInk)}）`);
 
-// ④ 断网 + 在**另一份同样全新的文档**上画同一笔
 await send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
 const swTarget = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json())
   .find((target) => target.type === "service_worker");
@@ -380,7 +365,6 @@ const reloadReplayed = await evaluate("window.yanshiStats.offlineBrushReplayed |
 const reloadOutbox = await evaluate("window.yanshi.outbox()");
 console.log(`  · 断网重载后：${JSON.stringify(reloadInk)}｜内核 ${JSON.stringify(reloadKernel && { head_seq: reloadKernel.head_seq, blobs: reloadKernel.blobs })}｜本地重放 ${reloadReplayed} 笔｜队列 ${JSON.stringify({ pending: reloadOutbox && reloadOutbox.pending })}`);
 
-// ⑤ 三条断言
 if (!offlineInk || offlineInk.nonBackground <= offlineBefore.nonBackground) {
   failures.push(`离线画不出墨：非背景像素 ${offlineBefore && offlineBefore.nonBackground} => ${offlineInk && offlineInk.nonBackground}`);
 }

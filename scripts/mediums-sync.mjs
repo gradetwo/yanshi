@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
 import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 

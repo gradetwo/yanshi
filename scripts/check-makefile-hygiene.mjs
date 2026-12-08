@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **Makefile 的两条 hygiene 不许悄悄退化**（05 复审 L-2／L-3）
-//
-//
-//
 import { readFileSync } from "node:fs";
 
 const failures = [];
@@ -21,7 +17,6 @@ try {
 
 const lines = text.split("\n");
 
-// 取 .PHONY 行（可能跨行反斜杠续行，逐行拼）。
 let phony = "";
 for (let i = 0; i < lines.length; i++) {
   if (lines[i].startsWith(".PHONY:")) {
@@ -40,7 +35,6 @@ if (!phony.trim()) {
 }
 const phonySet = new Set(phony.trim().split(/\s+/));
 
-// 收集所有形如 `name:`（或 `name: 依赖`）的目标行；跳过变量赋值、注释、以 . 开头的特殊行。
 const targets = [];
 const reTarget = /^([A-Za-z0-9_-]+):(?:\s|$)/;
 for (const line of lines) {
@@ -53,7 +47,6 @@ check(targets.length > 0, "能收集到目标清单", `实测 ${targets.length} 
 const missing = targets.filter((t) => !phonySet.has(t));
 check(missing.length === 0, "每个目标都声明了 .PHONY", missing.length ? `缺 ${missing.join("、")}` : "");
 
-// clean 配方必须认 $(OUT)。
 const cleanIdx = lines.findIndex((l) => /^clean:(?:\s|$)/.test(l));
 const recipe = cleanIdx < 0 ? [] : lines.slice(cleanIdx + 1).filter((l) => /^\t/.test(l));
 check(cleanIdx >= 0 && recipe.length > 0, "clean 目标存在且有配方", `配方 ${recipe.length} 行`);

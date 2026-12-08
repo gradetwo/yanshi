@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +14,6 @@ const WANTED = [
   "TileCanvas128.png",
 ];
 
-/** 极小 PNG 解码（只支持 8 位、无隔行、颜色类型 0/2/4/6 ✓ —— 与仓库自写解码器同一集合 ✓）。 */
 function decodePng(buf) {
   if (buf.subarray(0, 8).toString("binary") !== "\x89PNG\r\n\x1a\n") throw new Error("不是 PNG");
   let pos = 8;
@@ -80,7 +75,6 @@ function decodePng(buf) {
   return { w: ihdr.w, h: ihdr.h, ch: channels, px: out };
 }
 
-/** **二阶差**（曲率）统计 ✓ —— 见文件头 ③ 的说明（一阶差会被均匀纹理骗过去 ✗）。 */
 function edgeStats(img) {
   const { w, h, ch, px } = img;
   const stride = w * ch;

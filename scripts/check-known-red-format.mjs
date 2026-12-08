@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// **known-red 台账的格式守卫**（05 复审 NEW-M3）
-//
-//
 import { readFileSync, existsSync } from "node:fs";
 
 const failures = [];
@@ -39,7 +36,6 @@ check(missing.length === 0, "每个条目指向真实存在的判据文件",
 const dupes = entries.filter((name, i) => entries.indexOf(name) !== i);
 check(dupes.length === 0, "条目名不重复", dupes.length ? `重复：${[...new Set(dupes)].join("、")}` : "");
 
-// ④ 与运行器同口径：第一字段全等才算条目命中；注释里的名字不算。
 const firstField = (line) => line.trim().split(/\s+/)[0];
 const hitAsRunner = (name) => lines.some((l) => !l.startsWith("#") && firstField(l) === name);
 const sample = entries[0];

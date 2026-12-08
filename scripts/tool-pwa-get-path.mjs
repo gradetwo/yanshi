@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   §B 两个 404（不存在／已删／随层死）＋ 六种 400（笔／矩形／笔里塞 path 几何／
-//
 process.on("uncaughtException", (error) => {
   console.error(String((error && error.stack) || error).slice(0, 1200));
   process.exit(3);
@@ -75,7 +71,6 @@ function firstDiff(a, b, path = "") {
   }
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
-// **服务端 HTTP 信封 ✗ 不是工具契约** ✓（`created`／`opened`／`timings` 逐次不同 ✓）⇒ 比对前两边都剥掉 ✓。
 const SERVER_ENVELOPE = ["created", "opened", "timings"];
 const strip = (body) => {
   const out = { ...(body || {}) };
@@ -136,7 +131,6 @@ async function localCall(tool, args, doc) {
       context: { detail: String((e && e.message) || e).slice(0, 300) } } };
   }
 }
-/** **把服务端的完整原子按 seq 顺序喂进本地文档 ✓**（判据装配，见文件头；**只能播一次** ✓）。 */
 async function seedLocal(serverDoc, token, localDoc) {
   const res = await nativeFetch(`${BASE}/api/atoms?doc=${encodeURIComponent(serverDoc)}&since=0&token=${token}`);
   const body = await res.json().catch(() => null);
@@ -157,9 +151,6 @@ const shape = (objectId, geometry, extraData = {}, layerId = "V1") =>
   ["draw_shape", { layer_id: layerId, object_id: objectId,
                    data: { geometry, color: BLUE, ...extraData } }];
 
-/** **一个 case 开一份服务端文档 ＋ 一份本地文档** ✓（每条子路径的期望值都独立算 ✓）。
- *  `prepare(ctx)` 在**所有服务端前序之后、播进本地之前**跑 ✓（要用服务端回执的 case 需要它 ✓）。
- */
 async function makeCase(key, ops, prepare) {
   const serverDoc = `gps-${key}-${UNIQ}`;
   const localDoc = `gpl-${key}-${UNIQ}`;
@@ -184,22 +175,18 @@ async function makeCase(key, ops, prepare) {
   return ctx;
 }
 
-// ══ §A 几何读回：d／length／bbox／node_counts／fill_rule ═════════════════════════
 {
   const ctx = await makeCase("a", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],
-    // P1 直段：总长精确 80。
     shape("P1", pathGeometry([line([10, 10], [90, 10])])),
     shape("P2", pathGeometry([{ start: [10, 20],
       segments: [{ op: "C", c1: [10, 120], c2: [110, 120], to: [110, 20] }] }])),
     shape("P3", pathGeometry([{ start: [0, 0], closed: true,
       segments: [{ op: "L", to: [10, 0] }, { op: "L", to: [10, 10] }, { op: "L", to: [0, 10] }] }])),
-    // P4 两条子路径：node_counts [2,3]、总长 5 + 10 = 15。
     shape("P4", pathGeometry([
       line([0, 0], [5, 0]),
       { start: [20, 20], segments: [{ op: "L", to: [20, 25] }, { op: "L", to: [25, 25] }] },
     ])),
-    // P5 显式 nonzero。
     shape("P5", pathGeometry([line([0, 0], [3, 4])], { fill_rule: "nonzero" })),
     shape("P6", pathGeometry([line([0, 0], [2, 2])])),
     shape("P7", pathGeometry([line([10, 10], [20, 10])])),
@@ -248,7 +235,6 @@ async function makeCase(key, ops, prepare) {
   check(s3.body && same(s3.body.node_counts, [4]),
     `§A3 node_counts 应为 [4] ✗ ${show(s3.body && s3.body.node_counts)}`);
 
-  // A4 多子路径：d 里子路径之间一个空格；node_counts 逐条。
   const [s4, l4] = await getPath("P4");
   compareBody("§A4 多子路径", s4, l4);
   check(s4.body && same(s4.body.node_counts, [2, 3]),
@@ -260,40 +246,34 @@ async function makeCase(key, ops, prepare) {
   check(s4.body && s4.body.d === "M 0 0 L 5 0 M 20 20 L 20 25 L 25 25",
     `§A4 d 子路径之间应一个空格 ✗ ${show(s4.body && s4.body.d)}`);
 
-  // A5 fill_rule 回显：顶层与 geometry 两处都是 nonzero。
   const [s5, l5] = await getPath("P5");
   compareBody("§A5 nonzero", s5, l5);
   check(s5.body && s5.body.fill_rule === "nonzero"
     && s5.body.geometry && s5.body.geometry.fill_rule === "nonzero",
   `§A5 fill_rule 两处都应 nonzero ✗ ${show(s5.body)}`);
 
-  // A6 隐藏仍可读。
   const [s6, l6] = await getPath("P6");
   compareBody("§A6 隐藏对象", s6, l6);
   check(s6.body && s6.body.d === "M 0 0 L 2 2",
     `§A6 隐藏对象应照读 ✗ ${show(s6.body)}`);
 
-  // A7 变换后读回本地坐标（不应用 object.transform）。
   const [s7, l7] = await getPath("P7");
   compareBody("§A7 变换后", s7, l7);
   check(s7.body && s7.body.d === "M 10 10 L 20 10"
     && same(s7.body.bbox, { x: 10, y: 10, w: 10, h: 0 }),
   `§A7 平移 1000 后读回应不变（本地坐标）✗ ${show(s7.body && { d: s7.body.d, bbox: s7.body.bbox })}`);
 
-  // A8 小数：Rust Display 形（无指数）。
   const [s8, l8] = await getPath("P8");
   compareBody("§A8 小数", s8, l8);
   check(s8.body && s8.body.d === "M 0.0000001 0.0000002 L 0.3333333333333333 0",
     `§A8 小数应写成普通十进制 ✗ ${show(s8.body && s8.body.d)}`);
 
-  // A9 大数：1e21 展开成 22 位十进制。
   const [s9, l9] = await getPath("P9");
   compareBody("§A9 大数", s9, l9);
   check(s9.body && s9.body.d === "M 1000000000000000000000 0 L -1000000000000000000000 5",
     `§A9 1e21 应展开成 22 位十进制 ✗ ${show(s9.body && s9.body.d)}`);
 }
 
-// ══ §B 两个 404 ＋ 六种 400 ＋ 入口校验优先 ═══════════════════════════════════════
 {
   const valid = pathGeometry([line([0, 0], [1, 1])]);
   const ctx = await makeCase("b", [
@@ -388,7 +368,6 @@ async function makeCase(key, ops, prepare) {
     `§C 文案应是「不存在」（被中和的建对象）✗ ${show(detailOf(s))}`);
 }
 
-// ══ §D 字段集合 ＋ 恒等式 ═════════════════════════════════════════════════════════
 {
   const ctx = await makeCase("d", [
     ["create_layer", { layer_id: "V1", kind: "vector", name: "矢量层" }],

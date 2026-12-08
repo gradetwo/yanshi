@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -8,11 +6,6 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 120000));
 __judgeTimeout.unref();
 
-//
-//
-//
-//
-// 用法：node scripts/browser-pwa-flip-canvas.mjs <viewer-url>
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 if (!url) { console.error("用法: node scripts/browser-pwa-flip-canvas.mjs <viewer-url>"); process.exit(2); }
 const port = process.env.CDP_PORT || "9333";
@@ -131,7 +124,6 @@ if (!(before.left > before.right)) {
   failures.push(`翻之前墨不在左半边（left=${before.left} right=${before.right}）⇒ 前提不成立，本条不可判`);
 }
 
-// **翻** ✓：走产品自己的工具入口（与 Agent / UI 同一条路 ✓）。
 const flipped = await evaluate(`(async () => {
   try {
     const v = await window.yanshiCallTool("flip_canvas", { direction: "horizontal" });

@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//   **⇒ 而 `new_document` **工具**那条路早有 `clamp(1, 65536)` ✓ ⇒ **同一个参数两条路行为不同** ✗
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/check-canvas-size-cap.mjs <base>");
@@ -21,7 +17,6 @@ const create = async (doc, width, height) => {
   return r.json();
 };
 
-// ① 100000² 必须被拒
 const huge = await create(`cap_huge_${stamp}`, 100000, 100000);
 const detail = String((huge.context || {}).detail || huge.detail || "");
 if (huge.ok === false && /上限/.test(detail)) {
@@ -30,7 +25,6 @@ if (huge.ok === false && /上限/.test(detail)) {
   bad(`① 100000²（10^10 像素）必须被拒并说明上限 ⇒ 实测 ok=${huge.ok}｜detail=${detail.slice(0, 60)}`);
 }
 
-// ② 正常画布不许被误拒
 const normal = await create(`cap_ok_${stamp}`, 4000, 4000);
 if (normal.ok === true || normal.doc_id) {
   ok("② 4000² 正常创建（没被误拒）");
@@ -38,7 +32,6 @@ if (normal.ok === true || normal.doc_id) {
   bad(`② 4000² 必须能创建 ⇒ 实测 ${JSON.stringify(normal).slice(0, 120)}`);
 }
 
-// ③ 单边超限
 const wide = await create(`cap_wide_${stamp}`, 20000, 200);
 const wd = String((wide.context || {}).detail || wide.detail || "");
 if (wide.ok === false && /上限/.test(wd)) ok(`③ 20000×200 被拒（单边）：${wd.slice(0, 50)}…`);

@@ -1,23 +1,4 @@
 #!/usr/bin/env node
-// **B5 模式撒谎三件套**：registry 文案、校验候选兜底、`try_stroke` layer_id 文本三处
-// 声明与实现对不上（`dabs_per_radius` 不是规范名却三处都出现）。
-//
-// **判据**：
-//      （报错正文会提到被拒的键名本身，那不算候选——只断候选清单部分）；
-//      逐个试传 `brush_params`，或被接受、或以**非名字原因**被拒（直接证明候选全真实）；
-//      （都提到 `layer_id` 与 `based_on`）；
-//   ④ tools/list 里 brush_stroke 的 `brush_params` 描述不再出现 `dabs_per_radius`
-//      （且仍提到真实名 `dabs_per_actual_radius`，防整段误删）。
-//
-//   （假名试传必报"没有这个规范名"，新判定只放过**不含**该报错的拒因）。
-//
-// **Y26-006 修订第三轮（甲，2026-10-30）**：② 的本意是证“候选名真实”，不是证
-//   “试传笔画一定落下像素”。旧判定 `tried?.ok === true` 在透明底空层上对候选
-//   `smudge` 失效：试传是全新空层 L1、2B_pencil.myb 涂抹笔、size 40 黑色，
-//   （ok=false，细节“这一笔没落下任何像素”），而旧白底路径因白漆可抹而通过。
-//   彻底脱钩；不得要求试传前铺底（那是备选乙，不采用）。注意：报错为空时不能
-//
-// 用法：node scripts/tool-brush-params-copy.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-brush-params-copy.mjs <base> <doc> <token>");
@@ -39,7 +20,6 @@ const check = (ok, msg) => {
 };
 const detailOf = (reply) =>
   String(reply?.context?.detail ?? reply?.error ?? reply?.message ?? "");
-// **只取"相近的有："之后、"；"之前的候选清单**（被拒的键名本身在冒号之前，不算候选）。
 const candidatesOf = (detail) => {
   const marker = "相近的有：";
   const at = detail.indexOf(marker);
@@ -50,10 +30,8 @@ const candidatesOf = (detail) => {
 };
 
 const main = async () => {
-  // **先建 L1**（传入文档只有缺省图层，落笔要显式图层）。
   await call("create_layer", { layer_id: "L1", name: "L1" });
   const stroke = async (brushParams) => {
-    // **同一文档上每笔 object_id 必须唯一**（复用会报"对象已存在"）。
     stroke.n = (stroke.n ?? 0) + 1;
     return call("brush_stroke", {
       layer_id: "L1",
@@ -86,7 +64,6 @@ const main = async () => {
     `① 候选清单不再含 dabs_per_radius（实测 ${JSON.stringify(c1)}）`,
   );
 
-  //   接受两种结果：被接受，或以非名字原因被拒（校验在执行之前，拒因不是
   const isNameRejection = (detail) => detail.includes("没有") && detail.includes("规范名");
   const r2 = await stroke({ nosuch_setting_xyz: 1 });
   const d2 = detailOf(r2);
@@ -121,7 +98,6 @@ const main = async () => {
     r3?.ok !== true && d3.includes("layer_id") && d3.includes("based_on"),
     `③ try_stroke 缺 layer_id ⇒ 报错同时提到 layer_id 与 based_on（实测 ${d3.slice(0, 120)}）`,
   );
-  // **两级帮助**：参数描述的完整版走详情路由 `GET /api/tools/{name}`
   const fetchToolDetail = async (name) =>
     await fetch(`${base}/api/tools/${name}`)
       .then((r) => r.json())
@@ -135,7 +111,6 @@ const main = async () => {
     `③ schema 里 try_stroke.layer_id 说明提到 based_on（实测 ${layerDesc.slice(0, 120) || "（空）"}）`,
   );
 
-  // **④ 详情里 brush_params 描述不再出现 dabs_per_radius**。
   const brushStroke = await fetchToolDetail("brush_stroke");
   const bpDesc = String(
     brushStroke?.inputSchema?.properties?.brush_params?.description ?? "",

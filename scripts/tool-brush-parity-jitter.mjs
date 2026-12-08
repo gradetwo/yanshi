@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-brush-parity-jitter.mjs <base-url> <doc> <token>
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -26,7 +19,6 @@ if (!existsSync(pkg)) {
   process.exit(3);
 }
 
-/// 这 5 支：带随机、曾被 `dx`/`dy` 分歧毁掉、现已全部逐字节相同 ✓（见文件头 ✓）。
 const BRUSHES = [
   "8B_Pencil#1",
   "Fountain_SF#1",

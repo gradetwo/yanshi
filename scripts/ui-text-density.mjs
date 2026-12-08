@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-// **人类界面的文字密度**判据（用户原话：Web 界面文字密密麻麻、很多是约定俗成的东西、不必大段介绍）。
-//
-// 判据（能红）：查看器 HTML 里**直接可见**的文本节点，不得是"长解释句"——
-// 长解释属于**工具描述 / tooltip**（agent 读得到 ✓，人不被干扰 ✓）。
 import { readFileSync } from "node:fs";
-// `///` 文档注释里带反引号的 `` `<!DOCTYPE html>` ``／`` `<link>` `` 会和下一行的 `<` 跨行
 const source = readFileSync("crates/yanshi-http/src/viewer.rs", "utf8")
   .split("\n")
   .map((line) => (/^\s*\/\//.test(line) ? "" : line))

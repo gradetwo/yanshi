@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// （第 1237 轮；外部用户失败 5 次，而唯一能看见原因的地方是 `export_png` 的 render_warnings）
-//
-//   ① **正向**：用 `put_blob` 写的 blob（一定包了 RenderCodec 头）
-//   ② **反向**：手写的**裸 PNG**（首字节 0x89，没有 0x00 头）
-//
-//   调用方仍然要去猜 —— 而「失败要可诊断」是本仓的内核之一。
-//
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
@@ -34,7 +27,6 @@ const call = async (name, args) => {
   return await reply.json();
 };
 
-// ── 造 8×8 纯红 RGBA PNG ──
 const W = 8, H = 8;
 const crcTable = (() => {
   const t = new Int32Array(256);
@@ -73,7 +65,6 @@ const png = Buffer.concat([
 const fails = [];
 const check = (ok, msg) => { if (!ok) fails.push(msg); console.log(`  ${ok ? "✓" : "✗"} ${msg}`); };
 
-// 把 PNG 写到 root 下（put_blob 只接受 root 内的路径）
 const pngPath = join(root, `probe_${process.pid}.png`);
 try { writeFileSync(pngPath, png); } catch (e) {
   console.error(`  ⊘ 不可判：写不进 root（${e.message}）`); process.exit(3);
@@ -81,7 +72,6 @@ try { writeFileSync(pngPath, png); } catch (e) {
 const layer = await call("create_layer", { layer_id: "L_bd", name: "BD", if_exists: "reuse" });
 if (layer.ok !== true) { console.error("  ⊘ 不可判：建层失败"); process.exit(3); }
 
-// ① 正向：put_blob 写的一定可解码
 const put = await call("put_blob", { path: pngPath });
 check(put.ok === true, `①a put_blob ⇒ ok=${put.ok}`);
 const good = await call("import_image", {

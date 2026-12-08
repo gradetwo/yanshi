@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-//
-// **文档 P1 #11**：`brush_stroke` 加 `humanize`（**默认 true**）；硬约束
-// **`humanize:false` 时老行为逐字节不变**。**附录二**给了非对称起收笔包络（起 12%／行 60%／收 28%）。
-//
-// **爆炸半径怎么控住**（设计决定）：**显式给了每个点的压力 => humanize 什么都不做**；
-// 只有"只给坐标"（压力缺省 0.5）时才套包络。
-//
-//   ＋ 第一版量**宽度**：`100%_Opaque` 的宽度由 size 决定、不吃压感 => ①④ 剖面完全一样，
-//     我误判"包络没生效"（那 0.75×/0.71× 只是**圆头几何**）。
-//   ＋ 第二版量**墨浓均值**：换 `Clouds` 后中段浓 0.008 而头 0.14，数值反而倒挂
-//     （斑驳笔刷的"有墨像素均值"没有意义）。
-//
-// 用法：node scripts/tool-humanize.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-humanize.mjs <base-url>");
@@ -78,7 +65,6 @@ const main = async () => {
   const line = [];
   for (let i = 0; i <= 16; i += 1) line.push([40 + i * 26, 160]);
 
-  // ① 点里没压力 => 默认（humanize on）与 humanize:false **必须不同**
   const autoOn = await paint("auto_on", line, {});
   const autoOff = await paint("auto_off", line, { humanize: false });
   if (!autoOn.fingerprint || !autoOff.fingerprint) {
@@ -92,7 +78,6 @@ const main = async () => {
     bad.push("① 点里没有压力时，默认与 humanize:false 的画面**逐字节相同** ⇒ 拟人包络没生效");
   }
 
-  // ② 显式压力 => 默认与 false 必须**逐字节相同**（爆炸半径的保证）
   const explicit = line.map(([x, y], i) => [x, y, 0.35 + (i % 5) * 0.1]);
   const expOn = await paint("exp_on", explicit, {});
   const expOff = await paint("exp_off", explicit, { humanize: false });
@@ -103,7 +88,6 @@ const main = async () => {
     bad.push("② 显式给了压力时，默认（humanize=true）仍改了画面 ⇒ 应当一位像素都不动");
   }
 
-  // ③ 确定性：同样参数两次，默认行为逐字节一致
   const again = await paint("auto_again", line, {});
   if (again.fingerprint !== autoOn.fingerprint) {
     bad.push(`③ 同参数两次调用画面不同（${autoOn.fingerprint} vs ${again.fingerprint}）⇒ 不满足确定性`);

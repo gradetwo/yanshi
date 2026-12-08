@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//   `export_png(layer_id, region, path)` 的 SHA256 在三个变体上**始终相同**
-//
-// 三条断言：
-//
-// 用法：node scripts/tool-smudge-deposit.mjs <server-base> <doc-id> <token>
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-smudge-deposit.mjs <base> <doc> <token>");
@@ -58,7 +52,6 @@ check(same(omitted.after, zero.after),
   `不给 deposit 与给 0 涂后亮度相同（${omitted.after} vs ${zero.after}）`);
 check(!same(omitted.after, some.after),
   `deposit=0.6 改变了涂后亮度（${omitted.after} vs ${some.after}）`);
-//   ⇒ **∴ 现在断**单调**✗**：**`omitted > 0.3 > 0.6` 的亮度必须**严格递减**✗**
 const mono = omitted.after > mid.after && mid.after > some.after;
 check(
   mono,

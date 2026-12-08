@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
-// `list_layers` 报高频层 `blend_mode = linear_light` ✓ 而图层列表那一行的下拉**显示「正常」**✓
-// 而内核 `BlendMode::NAMES` 已经是 **13** 个 ✓（`subtract` / `difference` / `color_dodge` /
-//
-//   ① **选项集合 = 内核集合**：`list_engine_capabilities.blend_modes` 与界面 option 的 value
-//      `blend_mode` 逐字相等 ✓ 显示的文案也不许是「正常」✓ 且 13 条文案互不相同（防"全显示同一个"✓）；
-//
-// 走的是**载入老/外来文档**那条路（内核渲染层对未知值是**宽容**的 ✓ `blend.rs:112` ✓）。
-// HTTP 侧三条写路径都会拒绝未知值 ✓ 实测：`create_layer` 干脆不接受 `blend_mode` 参数 ✓
-//
-//   · 这个 chromium profile 的 `localStorage` 是**按源共享**的 ✓ 残留 `yanshi.serverRender="0"`
-// 用法：node scripts/browser-blend-modes.mjs <viewer-url> [cdp-port]
 import { setTimeout as sleep } from "node:timers/promises";
 
 const __judgeTimeout = setTimeout(() => {
@@ -44,7 +31,6 @@ const callTool = async (tool, args) => (await fetch(`${base}/api/tools/${tool}?d
   method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args || {}),
 })).json();
 
-// **内核那份权威清单** ✓（`list_engine_capabilities.blend_modes` ✓ 与 `blend.rs` 的 `NAMES` 同源 ✓）。
 const caps = await callTool("list_engine_capabilities", {});
 const serverModes = Array.isArray(caps.blend_modes) ? caps.blend_modes : null;
 if (!caps.ok || !serverModes || serverModes.length < 8) {
@@ -118,7 +104,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
 await send("Runtime.enable");
 await send("Page.enable");
 await send("Log.enable");
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -127,8 +112,6 @@ async function evaluate(expression) {
   }
   return body.result ? body.result.value : undefined;
 }
-// **★ 导航 URL 上钉死 `render=server` ✗ ★**（本轮 CI 接线自查发现 ✓）：
-//   `run-criteria.sh` 给 browser-* 一族**统一加 `&render=client`** ✓ 而 `viewer-app.js:83-88` 里
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(700);
@@ -150,7 +133,6 @@ if ((await evaluate(`document.documentElement.lang`)) !== "zh-CN") {
   console.error("❌ 判据前提失败：界面没落在中文（实为 " + JSON.stringify(await evaluate(`document.documentElement.lang`)) + "）");
   process.exit(3);
 }
-//   **∴ 等前提、不等结论** ✓：轮询到「勾选 = true」**且当前 URL 确实带着 `render=server`** 才认 ✓。
 let serverRenderOn = null;
 for (let i = 0; i < 80; i += 1) {
   serverRenderOn = await evaluate(`(() => {
@@ -166,7 +148,6 @@ if (serverRenderOn !== true) {
   process.exit(3);
 }
 
-/** 页面上一行的下拉：`value` + 当前显示的文案 + 全部 option 的 value。 */
 const readRow = (layerId) => evaluate(`(() => {
   const rows = Array.from(document.querySelectorAll("#layerList select.layer-blend"));
   // 而 renderLayerPanel 把 layer_id 写进了 .layer-name 的 title ✓ ⇒ 这是唯一不会撞的键 ✓。
@@ -184,7 +165,6 @@ const readRow = (layerId) => evaluate(`(() => {
   };
 })()`);
 
-// ---------- ① 选项集合 = 内核集合 ----------
 const first = await readRow(baseLayer);
 if (first.missing) { console.error("❌ 判据前提失败：认不出初始图层那一行"); process.exit(3); }
 const pageSet = (first.optionValues || []).slice().sort().join(",");
@@ -197,7 +177,6 @@ if (pageSet === serverSet) {
   bad("界面混合模式选项与内核清单不同源（漏 / 多）", { onlyInServer: onlyServer, onlyInPage: onlyPage });
 }
 
-// ---------- ② 逐模式显示同源 ----------
 const wrongValue = [];
 const wrongLabel = [];
 const labelsSeen = new Map();
@@ -220,7 +199,6 @@ const distinct = new Set(Array.from(labelsSeen.values())).size;
 if (distinct === serverModes.length) ok("各模式文案互不相同（不是「全都一个样」）", { distinct });
 else bad("模式文案有重复 ⇒ 下拉里认不出真实模式", { distinct, expected: serverModes.length, labels: Array.from(labelsSeen) });
 
-// ---------- ③ 写回同源 ----------
 const writeTarget = modeLayer[serverModes[0]];
 const before3 = await serverBlendOf(writeTarget);
 const changed = await evaluate(`(() => {
@@ -245,7 +223,6 @@ if (after3 === "soft_light" && rowAfter3.value === "soft_light") {
   bad("页面改混合模式没写回服务端（或那个选项在界面上根本不存在 ⇒ 选不出来）", { before: before3, server: after3, page: rowAfter3.value });
 }
 
-// ---------- ④ 本轮那条回归：频率分离的高频层 ----------
 const rowHf = await readRow(sep.high_layer_id);
 if (!rowHf.missing && rowHf.value === "linear_light" && rowHf.label === "线性光") {
   ok("频率分离的高频层在列表里显示「线性光」（不是「正常」）", { server: hfMode, shown: rowHf.label });
@@ -254,7 +231,6 @@ if (!rowHf.missing && rowHf.value === "linear_light" && rowHf.label === "线性�
     { server: hfMode, pageValue: rowHf.value, pageLabel: rowHf.label });
 }
 
-// ---------- ⑤ 英文模式：13 条文案都得有词条 ----------
 await evaluate(`(() => { localStorage.setItem("yanshi.lang", "en"); return 1; })()`);
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=en&render=server&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
@@ -281,7 +257,6 @@ const enLabels = await evaluate(`(() => {
 ok("英文模式那 13 条文案（顺手留证）", enLabels);
 await evaluate(`(() => { localStorage.removeItem("yanshi.lang"); return 1; })()`);
 
-// ---------- ⑥ 0 条 JS 错误 ----------
 if (pageErrors.length === 0) ok("全程 0 条 JS 错误");
 else bad("页面抛了 JS 错误", pageErrors.slice(0, 3));
 

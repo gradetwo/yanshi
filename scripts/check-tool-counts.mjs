@@ -1,37 +1,16 @@
 #!/usr/bin/env node
-// **工具计数文字的防滞后判据** ✓（2026-10-29 加）。
-//
-// **它补的是什么** ✓：rebackground 带入主干后，合入树注册表是 209 工具 / 128 core，
-// ⇒ 事后才补跟进提交 ✗。**教训**：带入合入两支各加一工具时，必须按合入树实测总数**全处扫一遍** ✗，
-//
-//   **⇒ feature 无关**：文件里仅有的两个 `#[cfg]` 只换 import_image 的参数表，注释明言「工具总数不变」✓
-//   **⇒ 与 CI 判据同源**：tools.md 主行复用 `tool_inventory.rs` 的锚点法（`core tools` / `tools in total`
-//   首次出现处向前找最近数字）；tools.rs 注释复用 `tool-surface-coverage.mjs` 的
-//   `/核心层[^\n]*?(\d+)\s*个/g` 全量匹配法 ⇒ 两边不会各说各话 ✓。
-//
-// ⇒ 自动改写有 corrupt prose 的风险 ✗ ⇒ 脚本只报 mismatch（文件、锚点、实测值、现值），改数由人做 ✓。
-//
-// **检查表维护规则** ✓：新增计数点时，只需在下面的 `CHECKS` 里加一行（文件 + 锚点解析）✓，
-// 不要另起一份实现 ✓。**锚点找不到时判据必须红**（格式变了 ⇒ 不能静默通过 ✓，
-//
-//   · `tools_registry.rs` 的 64/128/256 档位、128–2048、128px 缩略图、128 底色 ⇒ 参数／像素值，不是工具数 ✗；
 import { readFileSync } from "node:fs";
 
 const REGISTRY = "crates/yanshi-server/src/tools_registry.rs";
 
-// ---- 实测：从注册表源码数条目 ----
 function measure() {
   const src = readFileSync(REGISTRY, "utf8");
-  // 锚点必须带 `= &[` 初始化器：文件头文档注释里也引用了 `pub const ALL_TOOLS: &[ToolSpec]`，
-  // 不带初始化器会先命中注释（实测踩中：切到参数表就收尾，条目数为 0）。
   const start = src.indexOf("pub const ALL_TOOLS: &[ToolSpec] = &[");
   if (start < 0) throw new Error(`${REGISTRY} 里找不到 ALL_TOOLS 声明 ⇒ 判据无法运行`);
   const rest = src.slice(start);
   const end = rest.indexOf("\n];");
   if (end < 0) throw new Error(`${REGISTRY} 里 ALL_TOOLS 数组没有收尾 ]; ⇒ 判据无法运行`);
   const body = rest.slice(0, end);
-  // 按 4 空格缩进的 `ToolSpec {` 分块（条目都长这样；结构体定义在 tools.rs，不在本文件）；
-  // 每块取第一个 `profile: Profile::X`，缺失则报错（不能静默少算）。
   const blocks = body.split("    ToolSpec {").slice(1);
   if (blocks.length === 0) throw new Error(`${REGISTRY} 里 ALL_TOOLS 没有任何条目 ⇒ 判据无法运行`);
   const byProfile = new Map();
@@ -47,8 +26,6 @@ function measure() {
   return { total, core, byProfile };
 }
 
-// ---- 锚点解析（都不用行号；行号一移就失效，锚点才稳） ----
-// tool_inventory.rs 的找法：锚点首次出现处，向前找最近的数字（中间可夹空格／括号等非数字字符）。
 function numberBefore(text, needle) {
   const index = text.indexOf(needle);
   if (index < 0) return null;
@@ -66,9 +43,6 @@ function firstMatch(text, re) {
   return m ? m.slice(1).map((x) => parseInt(x, 10)) : null;
 }
 
-// ---- 检查表：每行一个计数点（新增计数点只加一行） ----
-// parse 返回 { core, total }（缺失的那项填 null 表示该点不声明它）；
-// 找不到锚点时 parse 返回 null（不是通过，是红）。
 const CHECKS = [
   {
     file: "docs/tools.md",
@@ -92,8 +66,6 @@ const CHECKS = [
     label: "当前共 N 个工具带示例",
     parse: (text) => {
       const m = firstMatch(text, /当前共 (\d+) 个工具带示例/);
-      // 该行数的是「带示例的工具」；示例齐全由 every_registered_tool_has_a_documented_example
-      // 钉死（示例数 = 工具数），故与总数对账；示例缺了先红那条测试，不是本判据的口径问题。
       return m ? { core: null, total: m[0] } : null;
     },
   },

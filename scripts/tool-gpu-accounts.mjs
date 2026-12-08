@@ -1,28 +1,8 @@
-//! **★ GPU 收益的**两本账**（**浏览器内核 ✓）✗ ★**（第 55 轮 ✓；**用户第 594 轮 ✓**）。
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//!
-//! **∴ 依据 ✗**：**用户第 594 轮**要求 GPU 的收益**必须**记两本账**✗：
-//!   **∴ ① 时间账 ✗**：**墙钟**
-//!   **∴ ② CPU 占用账 ✗**：**同一场景**下的 CPU 时间**✗
-//!     ⇒ **∴ 浏览器内核**用 **CDP `Performance.getMetrics` 的 `TaskDuration`** 当代理 ✓**** ✓✓
-//!   **∴ 且 ✗**：**若**只有墙钟变好**而** CPU 没降（**或更差 ✓）⇒ **∴ 必须**明说 ✓**** ✓✓
-//!
-//! **∴ 量什么 ✗**：**同一份输入**（**大块像素 ✓）走两条路**✗：
-//!   **∴ CPU 路径 ✗**：**内核里的 `quantizeOnCpu`**（**同步 ✓）
-//!   **∴ GPU 路径 ✗**：**`yanshiGpuQuantize`**（**WebGPU ✓）
-//!   ⇒ **∴ 每条**都记**墙钟 ＋ **主线程 `TaskDuration` 增量** ✓**** ✓✓
-//!
-//! **∴ 为什么**主线程时间的下降**才是要点 ✗ ★**：
-//!   **∴ GPU**的价值**不在**墙钟**✗（**∴ 大块数据**受**传输**限制 ✓）
-//!     ⇒ **∴ 而**在于**把逐像素工作**从**主线程**搬走**✗
-//!       ⇒ **∴ 所以**：**TaskDuration** 会**明显下降**✗，**而**墙钟**可能**几乎不变 ✓**** ✓✓
-//!     ⇒ **★ 那**正是**用户强调"**也要算降 CPU 占用 ✓"**的原因 ✓ ★**** ✓✓
-//!
-//! **∴ 用法 ✗**：`node scripts/tool-gpu-accounts.mjs <base-url> [--gpu] [--pixels N]`
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -175,7 +155,6 @@ const measure = async (label) => {
     return pixels.length;
   })()`);
   if (typeof setup === "number" && setup === PIXELS * 4) {
-    // 输入就绪
   }
   const expression = label === "cpu"
     ? `(async () => {
@@ -221,7 +200,6 @@ if (!ready) {
   process.exit(2);
 }
 
-//
 const warmCpu = await measure("cpu");
 const warmGpu = fact.adapter ? await measure("gpu") : null;
 await measure("cpu");
@@ -231,9 +209,6 @@ if (warmGpu) {
     + `；**∴ 只作诊断，**不计入结论** ✓）`);
 }
 
-//
-//   **∴ 同一份代码、**三次都真的走了 GPU**（**内核自报 `backend=gpu` ✓）✗
-//
 const RUNS = Number(process.env.YANSHI_GPU_RUNS || 5);
 const med = (xs) => {
   const s = [...xs].filter((v) => typeof v === "number").sort((a, b) => a - b);
@@ -296,13 +271,7 @@ if (gpu) {
   console.log(`  | GPU | ${gpu.wallMs?.toFixed(1)} | ${gpu.taskMs?.toFixed(1)} | `
     + `${gpu.ok ? `✓（**主入口**不算 delta ✗ ⇒ **∴ 差异**由判据量 ✓）` : "✗ " + String(gpu.detail?.error || "").slice(0, 60)} |`);
 }
-  //
-  //   **∴ 而**内核**本来就报 `backend`**✗（`api-local.js` 的 `yanshiGpuQuantize` ✓）
-  //     ⇒ **∴ 但**本工具**只把它塞进对象里**✗ **从未打印、从未断言** ✓
-  // **∴ 修法 ✗**：**打印 ＋ 断言 `backend === "gpu"`** ✗
   const gpuBackend = gpu ? gpu.detail?.backend : null;
-  // **∴ CPU 路**不必内核自报** ✗**（第 252 轮 ✓）：**∴ 本工具调的就是**
-  //       ⇒ **∴ 包一层 `{...r, backend}` 会**破坏调用方** ✓）** ✓✓
   const cpuBackend = cpu ? (cpu.detail?.backend ?? "cpu") : "(未跑)";
   console.log(`  ∴ 内核自报后端：CPU 路=${cpuBackend}（**∴ 未报时**按函数名判为 cpu** ✓）｜GPU 路=${gpuBackend ?? "(未跑)"}`);
   if (gpu && gpuBackend !== "gpu") {

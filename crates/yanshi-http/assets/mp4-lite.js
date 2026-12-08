@@ -1,25 +1,4 @@
-/**
- * **★ yanshi 的**极简 MP4 封装器** ✗ ★**（**第 249 轮 ✓；**视频、H.264、无音频 ✓）
- *
- * **∴ 为什么要自己写 ✗**（**而**不是 `npm i mp4-muxer` ✓）★**：
- *   ＋ **∴ 本仓的前端**没有打包器**✗：`viewer-app.js` 是 `include_str!` **整段内联**
- *     进页面的**（`viewer.rs` 的 `page_template` ✓）⇒ **∴ 于是**：
- *        **∴ ①** 页内**没有模块加载器**✗ ⇒ **`import … from 'mp4-muxer'` 这种**裸模块名**
- *           在页面里**根本不成立** ✓
- *        **∴ ②** 而**把一个 ESM 库**内联**进传统 `<script>`**✗ ⇒ **它的 `export` 会**直接报错** ✓
- *          ⇒ **∴ 所以**：**要么**引入打包器（**∴ 本仓不要 ✓）✗ 要么**自己写一份小的 ✓ ★★
- *   ＋ **∴ 而**本仓**已经在**手写格式**✗：`archive.rs` 手写 tar ✓ `png.rs` 手写 PNG ✓
- *     ⇒ **∴ 于是**：**MP4 也只是**一种盒子格式**✗ 视频这一路**够小** ✓ ★★
- *   ＋ **∴ 代价（**如实 ✓）✗**：**只支持**视频、单轨、H.264（`avc1` ✓）✗ 不写音频／字幕／
- *     多轨** ✓ ⇒ **∴ 够**本功能用**✗ 但**不是**通用 MP4 库** ✓ ★★
- *
- * **∴ 怎么被两边用 ✗**：
- *   ＋ **∴ 浏览器 ✗**：**传统 `<script>` 内联**✗ ⇒ **∴ 它**只往 `globalThis` 挂一个名字** ✓
- *   ＋ **∴ node ✗**：**`await import()` 这个文件**✗ ⇒ **∴ 顶层赋值会执行**✗
- *     ⇒ **∴ 测试**从 `globalThis` 取** ✓（**∴ 于是**一份代码**两边都能测 ✓）★★
- */
 
-/** **把 big-endian 写进去的游标 ✗**（**∴ MP4 全是 BE ✓）★ */
 class Writer {
   constructor() {
     this.bytes = [];
@@ -47,7 +26,6 @@ class Writer {
     this.u8(value);
   }
 
-  /** **无符号 64 位 ✗**（**JS 的安全整数够用到 8 PB ✓）★ */
   u64(value) {
     this.u32(Math.floor(value / 0x100000000));
     this.u32(value >>> 0);
@@ -69,18 +47,12 @@ class Writer {
     return this.bytes.length;
   }
 
-  /** **取一段的字节 ✗**（**供盒子计算长度前先写好内容 ✓）★ */
   slice(from, to) {
     return this.bytes.slice(from, to === undefined ? this.bytes.length : to);
   }
 
 }
 
-/** **写一个盒子 ✗**：**先把内容写到临时游标 ✓ 再补 8 字节头 ✓）★
- *
- *  **∴ 为什么先算内容 ✗**：**盒子的长度**不含头里的那 8 字节**✗（**`size` 是含头的总长 ✓）
- *    ⇒ **∴ 于是**：**先写内容 ⇒ 长度已知 ⇒ 再把头插到前面 ✓** ★
- */
 function box(writer, type, fill) {
   const inner = new Writer();
   fill(inner);
@@ -89,7 +61,6 @@ function box(writer, type, fill) {
   writer.raw(inner.slice(0));
 }
 
-/** **完整盒 ✗**（**内容已经写好时用 ✓）★ */
 function fullBox(writer, type, version, flags, fill) {
   box(writer, type, (w) => {
     w.u8(version);
@@ -98,36 +69,17 @@ function fullBox(writer, type, version, flags, fill) {
   });
 }
 
-/** **★ 极简 MP4 封装器 ✗ ★**（**视频、单轨、H.264 ✓）
- *
- *  **用法 ✗**：
- *  ```js
- *  const muxer = new YanshiMp4({ width, height, timescale: 90000, description: avcC });
- *  muxer.addSample(bytes, durationTicks, isKey);
- *  const mp4 = muxer.finish();          // Uint8Array
- *  ```
- *  ＋ **∴ `description` ✗**：**来自 `VideoEncoder` 的
- *    `metadata.decoderConfig.description`**（**就是 `avcC` 的内容 ✗ 不含盒子头 ✓）★
- */
 class YanshiMp4 {
   constructor(options) {
     const opts = options || {};
     this.width = opts.width || 0;
     this.height = opts.height || 0;
     this.timescale = opts.timescale || 90000;
-    /** **`avcC` 的**盒内内容**✗**（**∴ 不含 `avcC` 那 8 字节头 ✓）★ */
     this.description = opts.description ? new Uint8Array(opts.description) : null;
     this.samples = [];
     this.totalTicks = 0;
   }
 
-  /**
-   * **加一帧 ✗**（**`durationTicks` 用**同一个 timescale** ✓）
-   *
-   * **∴ 为什么必须显式给时长 ✗**：**WebCodecs 只给**时间戳**✗
-   *   ⇒ **∴ 时长**要由相邻时间戳**相减得到**✗ 而**最后一帧没有下一帧** ✓
-   *     ⇒ **∴ 所以**：**让调用方**把时长算好交进来**✗ 而不是在这里猜** ✓ ★
-   */
   addSample(bytes, durationTicks, isKey) {
     const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const duration = Math.max(1, Math.round(durationTicks));
@@ -136,19 +88,6 @@ class YanshiMp4 {
     return this;
   }
 
-  /** **出文件 ✗**（**返回 `Uint8Array` ✓）★
-   *
-   *  **★★★ 为什么**要两遍**✗ ★★★**（**∴ 这是**判据抓出来的真错** ✓）**：
-   *    ＋ **∴ `stco` 里要写的是**绝对文件偏移**✗ 而**它**依赖 `moov` 有多长** ✓
-   *      ＋ **∴ 而**`moov` 的长度**又只取决于**样本表的结构**✗ **与偏移的**数值**无关** ✓
-   *        （**每个偏移恒占 4 字节 ✓）⇒ **∴ 于是**：
-   *          **∴ 第一遍**用 `mdatBase = 0` 建一次 ⇒ **量出 `moov` 的长度** ✓
-   *          **∴ 第二遍**用真正的 `mdatBase` 再建一次 ⇒ **∴ 这回 `stco` 直接就是对的** ✓ ★★
-   *    ＋ **∴ 第一版怎么错的 ✗**：**我**一边建盒子一边记"待回填位置"**✗
-   *      ＋ **∴ 而**那些位置是**内层 Writer 的坐标**✗ 我却拿去**外层**回填** ✓
-   *        ⇒ **∴ 结果**`stco` 全是 0**✗ ⇒ **∴ 而**判据里"按偏移取字节"那一条
-   *          **当场红** ✓（**∴ 这就是那条判据的价值 ✗ 它抓的不是崩溃 ✗ 是**文件打不开** ✓）★★★
-   */
   finish() {
     const probe = this.#build(0);
     const ftypEnd = probe.ftypEnd;
@@ -158,7 +97,6 @@ class YanshiMp4 {
     return this.#build(mdatBase).bytes;
   }
 
-  /** **建一整份文件 ✗**（**`mdatBase` 用于 `stco` ✓ 返回各段末尾位置 ✓）★ */
   #build(mdatBase) {
     const w = new Writer();
     box(w, "ftyp", (b) => {
@@ -338,7 +276,6 @@ class YanshiMp4 {
     });
   }
 
-  /** **`stco` ✗**：**直接写**真偏移**✗ 不再回填** ✓（**∴ 两遍构建 ✓）★ */
   #stco(w, offsets) {
     fullBox(w, "stco", 0, 0, (b) => {
       b.u32(offsets.length);

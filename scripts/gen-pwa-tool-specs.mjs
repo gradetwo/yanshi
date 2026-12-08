@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// **PWA 本地工具表生成器**（`web/api-local.js` 里的 `P2_TOOL_SPECS`）。
-//
-// **为什么需要生成而不是手写**：本地 `preview_suggestion`／`accept_suggestion` 要在
-// **不应用**的前提下做与服务端同口径的参数校验（`validate_args`），因此需要
-// 「工具名 → {mutating, 参数名/类型/必填}」。227 条工具的这张表**手抄必漂移**。
-//
-// **两个数据源各管一半**（都有权威出处）：
-//
-// **漂移怎么被发现**：`scripts/tool-pwa-suggestion-accept.mjs` 会重新算这两个源并
-//
-// 用法：
-//   node scripts/gen-pwa-tool-specs.mjs <server-base> --check         # 只比对（判据用）
-//   node scripts/gen-pwa-tool-specs.mjs <server-base> --print-block   # 打印生成块
-//   node scripts/gen-pwa-tool-specs.mjs <server-base> --write         # 写回 api-local.js
-//
-// 退出码：0 一致/成功；1 表过期或数据源不全；3 不可判（缺 BASE / 服务连不上）。
 
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -32,7 +16,6 @@ const TARGET = "crates/yanshi-http/assets/api-local.js";
 const BEGIN = "// <gen:tool-specs>";
 const END = "// </gen:tool-specs>";
 
-// **`a-z0-9_` 的紧凑写法**：20 KB → 原样 JSON 是 186 KB（还含长 summary/description）。
 const KIND_CODE = { string: "s", integer: "i", number: "n", boolean: "b", object: "o", array: "a" };
 
 const json = await fetch(`${BASE}/api/tools`).then((r) => r.json()).catch((e) => {
@@ -45,7 +28,6 @@ if (tools.length === 0) {
   process.exit(3);
 }
 
-/** 去掉注释 ✓（字符串里的 `//` 不算 ✓）—— 参数表里夹着 `//` 注释，注释里的逗号会被误当分隔 ✓。 */
 function stripComments(src) {
   let out = "";
   let i = 0;
@@ -78,9 +60,6 @@ function stripComments(src) {
   return out;
 }
 
-/** 从 `open`（`[` 的下标）找**配对的** `]` ✓（跳过字符串里的括号 ✓）。
- *  **∴ 不能只找 `"];"`／`"],"` ✗**：常量收尾是 `];` ✓ 而**字段收尾是 `],`** ✓
- *  （`params: &[…]` 是结构体字段）⇒ 两种写法都要认 ✓。 */
 function findCloseBracket(src, open) {
   let depth = 0;
   let i = open;
@@ -106,7 +85,6 @@ function findCloseBracket(src, open) {
   return -1;
 }
 
-/** 按**顶层逗号**切数组字面量 ✓（`param!(…)` 里的逗号在括号里 ✓；字符串里的逗号要跳过 ✓）。 */
 function splitTopLevel(body) {
   const items = [];
   let depth = 0;
@@ -140,8 +118,6 @@ function splitTopLevel(body) {
   return items;
 }
 
-/** 单个 `ParamSpec` 常量 ✓（`const CLIP_TO_SELECTION_PARAM: ParamSpec = ParamSpec { name: "…" }`）
- *  ⇒ 它被**裸名**当作元素塞进别的参数表（`tools_registry.rs:2399`）⇒ 要能解析 ✓。 */
 function scrapeParamConsts(src) {
   const map = new Map();
   const re = /const\s+([A-Z_][A-Z0-9_]*)\s*:\s*ParamSpec\s*=\s*ParamSpec\s*\{/g;
@@ -155,8 +131,6 @@ function scrapeParamConsts(src) {
   return map;
 }
 
-/** 解析参数表正文 ⇒ 参数名（声明顺序，含重复 ✓）。元素只有两种形态：
- *  `param!("name", …)` 与**裸常量名**（`CLIP_TO_SELECTION_PARAM`）；其余 ⇒ 响亮失败 ✓（不静默跳过 ✗）。 */
 function paramNamesFromBody(body, paramConsts) {
   const out = [];
   for (const item of splitTopLevel(stripComments(body))) {
@@ -169,9 +143,6 @@ function paramNamesFromBody(body, paramConsts) {
   return { params: out };
 }
 
-/** 参数表常量 ✓（`const LAYER_ID: &[ParamSpec] = &[param!(…)]` —— 多个 `params: IDENT` 工具共用 ✓）。
- *  **∴ 同名可能有多份 ✗**（`#[cfg(feature = "raw")]` 两个变体 ✓）⇒ 存成候选数组 ✓，
- *  按「去重集合 == 清单 properties」挑出**唯一**一份 ✓（挑不出就响亮失败 ✓）。 */
 function scrapeConsts(src, paramConsts) {
   const map = new Map();
   const re = /const\s+([A-Z_][A-Z0-9_]*)\s*:\s*&\[ParamSpec\]\s*=\s*&\[/g;
@@ -191,12 +162,8 @@ function scrapeConsts(src, paramConsts) {
   return map;
 }
 
-/** 从注册表源码取 `mutating` 位与**参数声明顺序** ✓
- *  （`ToolSpec { name: "x", … params: &[param!("a", …), param!("b", …)] }` ⇒ 数组序 ＝ 文案序 ✓；
- *    `params: IDENT` ⇒ 记下常量名，由 `scrapeConsts` 解析 ✓）。 */
 function scrapeSpecs(path) {
   const src = stripComments(readFileSync(path, "utf8"));
-  // **∴ 常量不一定与工具表同文件 ✗**（`NO_PARAMS` 与 `CLIP_TO_SELECTION_PARAM` 都在 `tools.rs` ✓，
   const toolsRs = "crates/yanshi-server/src/tools.rs";
   const tsrc = stripComments(readFileSync(toolsRs, "utf8"));
   const paramConsts = new Map();
@@ -232,7 +199,6 @@ function scrapeSpecs(path) {
   return map;
 }
 
-/** 生成排序后的紧凑表行（不带缩进之外的格式差异）。 */
 export function buildRows(tools, specOf) {
   const rows = [];
   for (const tool of tools) {

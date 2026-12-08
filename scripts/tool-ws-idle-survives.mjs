@@ -1,5 +1,3 @@
-//
-//
 const base = process.argv[2] ?? "http://127.0.0.1:0";
 const IDLE_MS = Number(process.argv[3] ?? 35000);
 const stamp = Date.now();

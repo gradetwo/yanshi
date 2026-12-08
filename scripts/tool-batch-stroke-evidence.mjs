@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// **D1：`batch` 每笔取证摘要 `stroke_evidence`**（期 2b）：
-//   摘要与 `calls` 同下标（`stroke_evidence.len() == count`）；每笔笔触给 `landed` /
-//   `painted_pixels_clipped` / `ink_mass` / `max_channel_delta`（字段名与 `brush_stroke`
-//   回执一致；`medium_stroke` 的 `paint_delta` 在此归一为 `max_channel_delta`）；
-//   失败的笔带完整 `error`（与 `failed_calls` 里的同一份渲染错误）。
-//
-// **判据**（每臂独立文档，免得前一笔污染后一臂；`silent: true` 显式传 ——
-//   本分支 `silent` 缺省仍是 `false`，期 2 的缺省改动不在本包）：
-//      `stroke_evidence` 长 10、每笔四字段都是数值且与子结果回执的同名字段一致、
-//      `0 ≤ ink_mass ≤ ink_footprint_pixels × 255`、响应无图（`preview` null、
-//      子结果无 `image`、整份 JSON 里没有 `"image"` 键）；
-//      失败笔摘要 `ok:false` + `error.error_code == "reference_not_found"`、
-//      该 `error` 与 `failed_calls[0].error` 是同一份，其余 9 笔仍有数值摘要；
-//      `painted_pixels`、`max_channel_delta` 等于回执 `paint_delta`；
-//
-//   ② 里失败笔的摘要仍可能红（子结果的 `ok:false` 在 `ok_response` 里被工具字段覆盖的情形）。
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-batch-stroke-evidence.mjs <base-url>"); process.exit(2); }
 
@@ -57,7 +41,6 @@ const fourNumeric = (entry) =>
   && typeof entry?.ink_mass === "number"
   && typeof entry?.max_channel_delta === "number";
 
-// ① 10 笔
 const tenDoc = `d1-ten-${process.pid}`;
 const tenToken = await mkdoc(tenDoc);
 await call(tenDoc, tenToken, "create_layer", { layer_id: "L", name: "l" });
@@ -88,7 +71,6 @@ for (let i = 0; i < 10 && tenAllMatch; i += 1) {
 check(tenAllNumeric, `① 每笔摘要四字段都应是数值（landed 布尔 + 三个数值）`);
 check(tenAllMatch, `① 每笔摘要与子结果回执同名字段一致、index 同下标、墨量 ≤ 足迹×255、子结果无图`);
 
-// ② 1 笔故意失败
 const failDoc = `d1-fail-${process.pid}`;
 const failToken = await mkdoc(failDoc);
 await call(failDoc, failToken, "create_layer", { layer_id: "L", name: "l" });
@@ -114,7 +96,6 @@ for (let i = 0; i < 10 && restNumeric; i += 1) {
 }
 check(restNumeric, `② 其余 9 笔仍有数值摘要`);
 
-// ③ medium_stroke 归一
 const medDoc = `d1-medium-${process.pid}`;
 const medToken = await mkdoc(medDoc);
 await call(medDoc, medToken, "create_layer", { layer_id: "L", name: "l" });
@@ -134,7 +115,6 @@ check(medEntry?.painted_pixels_clipped === medResult.painted_pixels,
 check(medEntry?.max_channel_delta === medResult.paint_delta,
   `③ medium 摘要 delta=${medEntry?.max_channel_delta}（应等于回执 paint_delta=${medResult.paint_delta}）`);
 
-// ④ 非笔触子调用
 const shapeDoc = `d1-shape-${process.pid}`;
 const shapeToken = await mkdoc(shapeDoc);
 await call(shapeDoc, shapeToken, "create_layer", { layer_id: "L", name: "l" });

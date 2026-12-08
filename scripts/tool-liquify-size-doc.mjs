@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-//
-//
 import { readFileSync, readdirSync } from "node:fs";
 
-// **★ 扫全部 `tools*.rs`** ✓（第 1274 轮）：Phase 2 把 `ALL_TOOLS`（工具声明）搬到了
 const TOOLS_DIR = new URL("../crates/yanshi-server/src/", import.meta.url);
 const src = readdirSync(TOOLS_DIR)
   .filter((name) => /^tools.*\.rs$/.test(name))

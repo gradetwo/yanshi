@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//   把 `for (const a of atoms || []) walk(a && a.payload, null);`
-//   换成   `for (const a of (atoms || []).filter(x => x && x.payload && x.payload.bitmap)) walk({ blob_hash: a.payload.bitmap.blob_hash }, null);`
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { pathToFileURL } from "node:url";
@@ -87,7 +82,6 @@ check(dry.referenced === 2,
 check(JSON.stringify(dry.orphans) === JSON.stringify([hashC]),
   `orphans 必须恰为 [C] ✗（实测 ${JSON.stringify(dry.orphans)}）`);
 
-// **④ 真删之后：A／B 仍在、C 消失**
 const gc = await (await call("/api/tools/collect_garbage", { method: "POST", body: JSON.stringify({ confirm: true }) })).json();
 check(gc.reclaimed_blobs === 1 && gc.dry_run === false, `confirm:true 应恰回收 1 个 ✗（实测 ${gc.reclaimed_blobs}）`);
 check(!!(await getBlob(db, hashA)), "被 import_image（顶层 blob_hash）引用的 A 必须存活 ✗（被删＝数据丢失 ✓）");
@@ -111,7 +105,6 @@ const zeroGc = await (await call("/api/tools/collect_garbage", { method: "POST",
 check(zeroGc.reclaimed_blobs === 1 && (await getBlob(db, hashTtl)) === null,
   `ttl_seconds:0 必须回收那个孤儿 ✗（reclaimed=${zeroGc.reclaimed_blobs}）`);
 
-// **⑤ blob_gc 盘点同口径**：无引用数恰为 0（删完 C 之后）
 const bg = await (await call("/api/tools/blob_gc", { method: "POST", body: JSON.stringify({}) })).json();
 check(bg.blobs === 2 && bg.referenced === 2 && bg.unreferenced === 0,
   `blob_gc 应报 blobs=2｜referenced=2｜unreferenced=0 ✗（实测 ${bg.blobs}/${bg.referenced}/${bg.unreferenced}）`);

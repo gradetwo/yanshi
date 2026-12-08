@@ -1,16 +1,9 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// 在线用过一次的纹理 / 预览图 / 示例 / 介质插件 / 品牌图 / 内核，**断网后仍拿得到**，
-//
-//
-//   ① **产品自己的路**：断网重载后，纹理缩略图 / 画笔库预览图 / 调色板色块必须**真的画出来**
-//
-// 用法：CDP_PORT=9490 node scripts/browser-offline-assets.mjs "http://127.0.0.1:13990/?doc=d&token=t"
 import { sleep } from "./lib/criteria-harness.mjs";
 import { readdirSync, statSync } from "node:fs";
 
@@ -42,7 +35,6 @@ const URLS = {
   brand: "/" + BRAND.replace(/^assets\//, ""),
   preview: "/" + PREVIEW.replace(/^assets\//, ""),
 };
-
 
 let targets;
 
@@ -203,7 +195,6 @@ for (const [kind, path] of Object.entries(URLS)) {
   console.log(`      ${cachedPaths.includes(path) ? "✓" : "✗"} 缓存里有 ${kind}：${path}`);
 }
 
-//
 const swTarget = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(
   (target) => target.type === "service_worker",
 );

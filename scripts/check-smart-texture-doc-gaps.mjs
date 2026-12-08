@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//   外部（apple2011）第一次用 `smart_texture` 就撞上**空层画不出可见像素**（`E1317`）
-//
-//   ① `smart_texture` 的 summary 必须提到「空（全透明）层」并说明**不会产生可见像素**
-//   ② `direction_from` 的说明必须提到**依赖选区**（至少一处，因为有两个工具共用同一句）
-//
 import { readFileSync, existsSync } from "node:fs";
 
 const SRC = "crates/yanshi-server/src/tools_registry.rs";
@@ -21,7 +15,6 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// ① smart_texture 的 summary：找 `name: "smart_texture"` 到下一个 `summary:` 之间的文本
 const idx = text.indexOf('name: "smart_texture"');
 if (idx < 0) {
   console.error("  ⊘ 不可判：找不到 smart_texture 的声明");
@@ -36,7 +29,6 @@ if (/空（全透明）层/.test(summary) && /不会产生可见像素/.test(sum
   bad("① smart_texture 的 summary 必须写明「空（全透明）层 ⇒ 不会产生可见像素 ⇒ 请先铺底」");
 }
 
-// ② direction_from：全文件里必须出现「依赖选区」
 const hits = (text.match(/依赖选区/g) ?? []).length;
 if (hits >= 1) {
   ok(`② direction_from 的说明提到了「依赖选区」（共 ${hits} 处）`);

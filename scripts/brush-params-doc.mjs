@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//   node scripts/brush-params-doc.mjs write <server-base> <doc> <token>   # 生成
-//   node scripts/brush-params-doc.mjs check <server-base> <doc> <token>   # 校验（CI 用）
-//
-//
-//   · 63 个规范名 ⇒ `list_engine_capabilities.brush_settings` ✓（工具侧遍历 `BrushSetting::ALL` ✓）；
 import { readFileSync, writeFileSync } from "node:fs";
 
 const [mode, base, doc, token] = process.argv.slice(2);
@@ -20,10 +14,8 @@ const call = async (name, args) => {
 };
 const caps = await call("list_engine_capabilities", {});
 const names = caps?.brush_settings ?? [];
-//   名字对不上才是产品问题）。这样以后再加设置不会再让这条判据整体失效。
 if (names.length < 63) { console.log(`  ✗ brush_settings 只有 ${names.length} 个（至少应有 63）⇒ 判据无法判定`); process.exit(3); }
 const medium = caps?.medium_params?.names ?? [];
-// 别名与展开：读源码
 const src = readFileSync(new URL("../crates/yanshi-server/src/tools.rs", import.meta.url), "utf8");
 const aliases = [...src.matchAll(/"([a-z_]+)"\s*=>\s*Some\(&\[([^\]]*)\]\)/g)]
   .map((m) => ({ alias: m[1], expands: m[2].split(",").map((x) => x.trim().replace(/^"|"$/g, "")).filter(Boolean) }));
@@ -62,7 +54,6 @@ if (mode === "write") {
   process.exit(0);
 }
 if (mode !== "check") { console.error(`未知模式 ${mode}`); process.exit(3); }
-// check：与"现算的"逐行比
 let have = "";
 try { have = readFileSync(OUT, "utf8"); } catch { console.log("  ✗ 文档不存在 ⇒ 先跑 write ✓"); process.exit(1); }
 if (have === text) { console.log(`  ✓ 文档与引擎/源码一致（${names.length} 个规范名、${aliases.length} 组别名、medium ${medium.length} 项）`); process.exit(0); }

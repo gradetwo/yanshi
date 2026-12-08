@@ -1,24 +1,10 @@
 #!/usr/bin/env node
-//
-// **为什么要有它**：已知账目里有一处**对不上**的地方 ——
-//   * 单层 4K 空文档整幅渲染：**+52 MB**；
-//   * 4 层空层整幅渲染：**+960 MB**；
-//   => 所以"每层一个缓冲"这句话**不足以解释**它；要么是**非线性**（缓冲被持有到很晚 +
-//      分配器的驻留），要么峰值出现在**别处**（图层自己的累积/缓存）。
-//   **修法取决于这条曲线长什么样** => 本脚本就是去量它：扫 1/2/3/4 层，报**每层增量**。
-//
-// **口径**：只读 `/health` 的 `rss_bytes`（进程 RSS），每步取**稳定值**（连续两次相同才算），
-// 不新增 API、不读 `/proc`、不改产品代码。
-//
-// 用法：node scripts/tool-render-memory-attribution.mjs <base-url> [--side 2048]
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-render-memory-attribution.mjs <base-url> [--side 2048]");
   process.exit(2);
 }
 const sideArg = process.argv.indexOf("--side");
-// （整条命令被 SIGKILL、连带带走服务进程）。**这条脚本在 CI 里也会被跑到**
-// => 默认必须是"能安全跑完"的尺寸；要看 4K 就显式传 `--side 4096`，且**只做单次渲染前后**。
 const SIDE = sideArg > 0 ? Number(process.argv[sideArg + 1]) : 2048;
 
 const rss = async () => {
@@ -75,7 +61,6 @@ const main = async () => {
       `  ${layers} 层：渲染前 ${mb(before)} MB ⇒ 渲染后 ${mb(after)} MB｜增量 ${mb(rows[rows.length - 1].delta)} MB｜每层均摊 ${rows[rows.length - 1].delta === null ? "?" : (rows[rows.length - 1].delta / 1048576 / layers).toFixed(0)} MB`,
     );
   }
-  // 判断线性还是超线性：以 1 层的增量为单位，看 4 层是不是 ~4 倍
   const one = rows.find((r) => r.layers === 1)?.delta ?? null;
   const four = rows.find((r) => r.layers === 4)?.delta ?? null;
   if (one === null || four === null) {
@@ -86,7 +71,6 @@ const main = async () => {
   console.log(
     `  ⇒ 4 层 / 1 层 = ${ratio.toFixed(2)}×（线性应为 ~4×；明显更大 => 有"同时持有"或分配器驻留的放大）`,
   );
-  // **这条脚本的产出是**归因**，不是门槛**：打印结论，永不因为"数字不好看"而红。
   console.log(
     ratio > 5.0
       ? "  ⇒ 结论：**超线性**（>5×）=> 修法要盯「同时在用／持有到很晚」的那一批缓冲，而不是单层大小"

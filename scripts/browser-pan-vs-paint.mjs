@@ -1,15 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
 __judgeTimeout.unref();
-// **手形工具：不落笔 ✓ + 仍能平移 ✓**判据（用户报告："平移画布功能异常，小手会像画笔一样画上去" ✓）。
-//
-//
-// 用法：node scripts/browser-pan-vs-paint.mjs <viewer-url> <server-base> <token> [cdpPort]
 import { strict as assert } from "node:assert";
 const [url, base, token, portArg] = process.argv.slice(2);
 const port = process.env.CDP_PORT || (/^\d+$/.test(portArg || "") ? portArg : "9222");

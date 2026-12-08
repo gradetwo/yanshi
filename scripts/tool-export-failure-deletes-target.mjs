@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//   哨兵文件 + 失败导出（`export_project` 叫不存在的文档；
-//
-//
-// 用法：node scripts/tool-export-failure-deletes-target.mjs [--rounds 1]
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary } from "./lib/criteria-harness.mjs";

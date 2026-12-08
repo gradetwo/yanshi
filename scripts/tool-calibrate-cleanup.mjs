@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//   实测（修前）：
-//
-//   ① **调用前的内容一个都不能少** ✓：对象（`keep_me` ✓）、图层数、锚点 ✓ 全部不变 ✓；
-//
-//
-// 用法：node scripts/tool-calibrate-cleanup.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-calibrate-cleanup.mjs <base-url>");

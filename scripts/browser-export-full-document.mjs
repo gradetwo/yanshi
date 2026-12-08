@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -7,20 +6,6 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-// **「默认导出 = 整幅文档」判据** —— 外部审计的 P0 交付正确性缺陷：
-// 不是文档。真因在 `viewer-app.js` 的点击处理器：本地优先那条直接
-// `board.toBlob(...)`，而 `board.width/height` 是**视口的文档像素数**（见 `sizeBoards` 的注释）。
-//
-//   ① **默认导出**（`#exportPng`）在显示缩放 ≠ 适配时必须落下一个 **文档尺寸** 的 PNG。
-//   ② **显式"导出当前视图"**（`#exportPngView`）必须存在、且落下的 PNG 恰好是
-//      当时视口的文档像素尺寸 —— 证明"导出视口"这条路**被保留下来了**、
-//      但它是**显式的、被标明的**，而不是默认偷偷裁一刀。
-//
-// 用法（经 `scripts/run-criteria.sh` 时它传 `<viewer-url> <base> <token> <cdp-port>`）：
-//   node scripts/browser-export-full-document.mjs "<viewer-url>" [base] [token] [cdpPort]
-// 直接跑（`scripts/with-temp-server.sh node scripts/browser-export-full-document.mjs`）时
-// 只有 `<viewer-url>`：base/token 从它推导、CDP 端口从 `CDP_PORT`（缺省 9333）取。
-//
 const url = process.argv[2];
 if (!url) {
   console.error("用法: node scripts/browser-export-full-document.mjs <viewer-url> [base] [token] [cdpPort]");
@@ -44,10 +29,6 @@ function pngSize(bytes) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 
-/// **把 8 位 RGB/RGBA PNG 真的解开** ✓ —— 判据不能只看 IHDR 的宽高 ✓：
-/// 一个"尺寸对、内容空"的整幅导出会骗过尺寸断言 ✗（内核折叠不了的重内容正是这种）。
-/// 编码器有两种：本地内核是 `encode_png`（filter 0 ✓）、浏览器 `toBlob` 可能用 1–4 ✓
-/// ⇒ 这里把五种 filter 都实现 ✓（只支持 8 位、非隔行；这两种之外返回 null ⇒ 判据明说不会去猜 ✗）。
 async function pngDecode(bytes) {
   const zlib = await import("node:zlib");
   if (bytes.length < 8 || bytes.readUInt32BE(0) !== 0x89504e47) return null;
@@ -96,7 +77,6 @@ async function pngDecode(bytes) {
   }
   return { width, height, channels, pixels: out };
 }
-/// **墨量** ✓：文档背景是白的 ✓、画的那笔是深灰（10,10,10）✓ ⇒ 数"明显不是背景"的像素 ✓。
 function inkCount(image) {
   if (!image) return null;
   let ink = 0;
@@ -117,7 +97,6 @@ async function waitForFile(listDir, timeoutMs) {
   return fs.existsSync(listDir) ? fs.readdirSync(listDir).filter((n) => !n.endsWith(".crdownload")) : [];
 }
 
-// ① 造一份 1024×1024 的文档并画一笔（空文档导出来全是背景，分不清"整幅"与"空白视口"）。
 let created;
 try {
   created = await fetch(`${base}/api/documents`, {
@@ -167,7 +146,6 @@ if (!stroke || stroke.ok === false) {
   process.exit(1);
 }
 
-// ② 连 CDP（页面由 runner 打开；这里自己导航到 1024×1024 那份文档）。
 let targets;
 try {
   targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
@@ -221,14 +199,12 @@ await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir
 fs.rmSync(dir, { recursive: true, force: true });
 fs.mkdirSync(dir, { recursive: true });
 
-//     `browser-dodge-burn`（`gotoLang`）的先例钉死中文；英文那面的回执由 `browser-i18n`
 const viewerUrl = `${base}/?doc=${DOC}&token=${token}&lang=zh`;
 await send("Page.navigate", { url: viewerUrl });
 if (!(await waitFor(`document.readyState === "complete" && !!document.getElementById("exportPng") && !!window.yanshi`, "查看器就绪", 40000))) {
   console.error("❌ 查看器没就绪 ⇒ 判据无效");
   process.exit(3);
 }
-// 内核就绪 = 本地导出那条路可用（离线优先的出口）。等不到也继续：在线还有服务端那条。
 await waitFor(`window.yanshiStats.wasm === true`, "WASM 内核就绪", KERNEL_WAIT_MS);
 await waitFor(
   `(() => { const s = window.yanshi.state && window.yanshi.state(); return !!(s && s.docSize && s.docSize.w > 0); })()`,
@@ -260,8 +236,6 @@ const zoomSet = await evaluate(`(() => {
   box.dispatchEvent(new Event("change", { bubbles: true }));
   return "set";
 })()`);
-//
-//     `  设值前：docSize="1024x1024"｜state.zoom=0.3876953125｜#zoomInput="100"｜#zoom="100%"`
 let zoomTook = false;
 for (let i = 0; i < 20; i += 1) {
   await sleep(200);
@@ -278,7 +252,6 @@ if (!zoomTook) {
 }
 await zoomProbe("设值后（成功时）");
 await sleep(300);
-//   ③ 兜底：`state().zoom`（用户缩放）> 1.05。
 const view = await evaluate(`(() => {
   const s = window.yanshi.state();
   const label = document.getElementById("zoom");
@@ -328,7 +301,6 @@ if (fullFiles.length > 0) {
 } else {
   notes.push("默认导出：**下载目录里没有任何文件**");
 }
-// 是 **prepend 兄弟 div**，条目里**没有 `\n`** ⇒ 旧写法 `textContent.split("\n")` 拿到的是
 const lastLogLine = async (needle) => await evaluate(
   `(() => { const d = [...document.querySelectorAll("#log div")].find((x) => (x.textContent || "").includes(${JSON.stringify(needle)})); return d ? d.textContent.trim().slice(0, 240) : ""; })()`);
 const fullLog = await lastLogLine("已导出 PNG");
@@ -378,8 +350,6 @@ if (viewButtonExists) {
   failures.push("没有显式的「导出当前视图」入口 #exportPngView ⇒ 视口导出被删掉了，用户再也没法导当前视图 ✗");
 }
 
-//
-//      `render_region` 是**只读工具** ✓ ⇒ `fetchOrLocal` 会把它的 JSON **按 URL+参数缓存** ✓
 const DOC_OFF = DOC + "_off";
 const createdOff = await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
@@ -403,8 +373,6 @@ if (!strokeOff || strokeOff.ok === false) {
   console.error("❌ 离线阶段的文档画不出笔迹 ⇒ 判据前置不成立：" + JSON.stringify(strokeOff).slice(0, 200));
   process.exit(1);
 }
-// **★★★ 离线阶段重新导航也必须带 `render=client` ✗ ★★★**（**第 782 轮 ✓）
-//   **∴ 同上 ✗**：** `base` **是**服务端 base**✗ ⇒ **∴ 只写 `base/?doc=…` **会丢掉** `render=client`** ✓
 await send("Page.navigate", { url: `${base}/?doc=${DOC_OFF}&token=${createdOff.token}&lang=zh&render=client` });
 if (!(await waitFor(`document.readyState === "complete" && !!document.getElementById("exportPng") && window.yanshiStats.docId === "${DOC_OFF}"`, "离线阶段文档就绪", 40000))) {
   console.error("❌ 离线阶段文档没就绪 ⇒ 判据无效");
@@ -417,7 +385,6 @@ if (!(await waitFor(`document.readyState === "complete" && !!document.getElement
   process.exit(3);
 }
 const controlled = await evaluate(`!!navigator.serviceWorker.controller`);
-// **断网前要让"在线那一趟"真的跑完** ✗ —— 画布的服务端补画（`render_region raw` + blob ✓）
 const boardInked = await waitFor(`(() => {
   const b = document.getElementById("board");
   if (!b || !b.width) return false;
@@ -533,7 +500,6 @@ if (!/^threw:/.test(String(offlineProbe))) {
   await restoreSwFetch();
   process.exit(1);
 }
-//（实测 cleared=blocked ✓）；直接把 `json` store 里含 `render_region` 的条目写成 `{}` 则**立刻生效** ✓。
 const poisoned = await evaluate(`(async () => {
   try {
     const db = await new Promise((resolve, reject) => {

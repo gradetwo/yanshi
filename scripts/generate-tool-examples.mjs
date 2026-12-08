@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// 扩大"可复制调用示例"的覆盖：候选**从清单里取**（不猜名字）、**排除破坏性前缀**、
-// **逐个实调**、**只把跑得通的写进 TOOL_EXAMPLES**（判据见 tool-example-acceptance.mjs）。
-//
-// 用法：node scripts/generate-tool-examples.mjs <server-base> [--max N] [--dry]
-//
-// 这套逻辑此前只活在一次性的 /tmp 脚本里，跑完就没了（不可复现）。现在收进来。
-//
-// ⚠ **两次教训，用之前必读**：
-//    ALL_TOOLS 里的工具名（假阳性 ⇒ 一条都加不上）；
 import { readFileSync, writeFileSync } from "node:fs";
 
 const base = process.argv[2];
@@ -32,11 +23,8 @@ const catalogue = await call("__nope__", {}).then(() => null).catch(() => null);
 const all = await fetch(`${base}/api/tools?doc=${doc}&token=${token}`).then((r) => r.json());
 const tools = new Map((all.tools || []).map((tool) => [tool.name, tool]));
 
-//       ⇒ `slice(0,-1) + block + slice(end)` ⇒ **重复后面一大段** ✗（实测 +19,807 行 ✓ 文件末尾出现 `mod tools_tests;];` ✓）
 const path = "crates/yanshi-server/src/tools_examples.rs";
 const source = readFileSync(path, "utf8");
-//     ⇒ 于是 `end` 落在**表中间** ⇒ `slice(0,start)+block+slice(end)` **重复后面一大段** ✗
-//     ② **再校验** `end > start` ✓，不成立就 **`exit 3` 且不写文件** ✓（宁可不改，也不写坏 ✓）。
 const start = source.indexOf("pub const TOOL_EXAMPLES");
 const end = source.indexOf("\n];", start);
 if (start < 0 || end < start) {
@@ -54,8 +42,6 @@ await call("brush_stroke", { layer_id: "L1", object_id: "o1", brush: "100%_Opaqu
   points: [[60, 60, 1], [120, 60, 1]] });
 
 const DESTRUCTIVE = ["delete", "remove", "clear", "reset", "drop"];
-// **互斥/一次性工具，预先排除** ✗ —— 别"加完再删"（第 6 轮实测：`begin_transaction` 与
-// `begin_changeset` **互斥**，同一个文档里跑验收必然红一条，害得整批连同 5 条好的被回退）。
 const EXCLUDE = new Map([
   ["begin_transaction", "与 begin_changeset 互斥：同一会话只能开一个变更集/事务"],
   ["commit_transaction", "同上：没有 begin_transaction 时它无从谈起"],
@@ -86,7 +72,6 @@ for (const name of candidates) {
   for (const key of schema.required || []) args[key] = valueFor(key, (props[key] || {}).type);
   const outcome = await call(name, args);
   if (outcome.ok) {
-    // **⇒ 已经有这个工具的示例就**不再追加** ✅（第 951 轮）：否则重复条目会越积越多（实测 235 条 / 197 唯一 ✓）
     if (block.includes('"' + name + '",')) {
       console.log(`  = ${name} 已有示例 ⇒ 跳过（不重复追加）`);
     } else {

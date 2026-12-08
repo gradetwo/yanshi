@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-//
-// **⇒ 为什么** ✗：外部补丁往 `skills/` 里加文档 ✓ 而**文档里的工具名没人核对** ✗
-//   ⇒ 一个不存在的工具会**教出一次失败的调用** ✓ 而 CI 全绿 ✓（因为文档不参与任何判据 ✓）
-//
-//   · 允许集 ＝ **工具名**（`tools_registry.rs` 的 `name: "…"` ✓）
-//     ∪ **工具参数名**（`param!("…")` ✓）—— 文档会写 `` `color_to` `` 这类参数 ✓
-//
-//
-//     ⇒ **∴ 三个全是真的**✓ ⇒ **∴ 错的是尺子**✗：**文档除了工具名还要写**「**回执里有什么字段**」✗
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";

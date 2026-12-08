@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
-//        `读取失败：` + `value.error_code || "unknown"`
-//      只拦三个工具：`get_log`／`undo_last`／`redo_last` ✓，其余原样转发 ✓。
-//
-//   ④ 同一颗按钮在**不注入**时**真的能撤**（撤销成功那行 + 判据自己问 `get_undo_status`
-//
-// **口径**：导航 URL 钉死 `render=server` ✓（本条测的是走服务端那条路 ✓）；自建文档 ✓
-//
-// 用法：node scripts/browser-history-failure-venue.mjs <viewer-url> [cdp-port]
 import { setTimeout as sleep } from "node:timers/promises";
 
 const judgeGuard = setTimeout(() => {
@@ -34,7 +24,6 @@ const premiseFail = (why, detail) => {
   process.exit(3);
 };
 
-// ---------- 夹具：自建文档（历史有原子 + 撤销计数为 1）----------
 const DOC_W = 900;
 const DOC_H = 600;
 const docId = "t_hist_" + Date.now().toString(36).slice(-6);
@@ -64,7 +53,6 @@ if (!undoBefore.ok || Number(undoBefore.remaining_gestures) !== 1) {
 }
 ok("夹具就位：文档 " + docId + " 一层一块填充 ⇒ 服务端报可撤销 1 笔 ✓", { remaining: undoBefore.remaining_gestures });
 
-// ---------- CDP ----------
 const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json().catch(() => null);
 if (!browser || !browser.webSocketDebuggerUrl) premiseFail("CDP 在 " + port + " 上没给出 webSocketDebuggerUrl（浏览器没起来？）");
 const ws = new WebSocket(browser.webSocketDebuggerUrl);
@@ -108,9 +96,6 @@ async function evaluate(expression) {
   return body.result ? body.result.value : undefined;
 }
 
-// ---------- 注入桩：只拦 get_log / undo_last / redo_last ----------
-// （`fetchOrLocal` 里只读工具会做"网络优先 + 本地兜底"✓ 而桩回的是**成功的 HTTP 200** ⇒
-//  走进它自己的 `response.json()` ⇒ **它就是一次普通的工具失败** ✓ 与真实服务端回执同形 ✓）。
 const KEY = "yanshiJudgeFailGetLog";
 const STUB_SOURCE = `(() => {
   const KEY = ${JSON.stringify(KEY)};
@@ -154,7 +139,6 @@ const stubAdded = await send("Page.addScriptToEvaluateOnNewDocument", { source: 
 const stubId = stubAdded && stubAdded.result ? stubAdded.result.identifier : null;
 if (stubId === null) premiseFail("桩注入失败（addScriptToEvaluateOnNewDocument 没回 identifier）");
 
-// ---------- 导航 + 等历史卡的那句话 ----------
 const READ = `(() => {
   const stub = window.__judgeStub || null;
   const list = document.getElementById("history");
@@ -208,7 +192,6 @@ if (/^读取失败：/.test(zhCell) || /unknown/.test(zhCell)) {
   ok("② 卡上那句不带 `unknown`、也不是旧的裸码句式 ✓");
 }
 
-// ---------- ③~⑤ 撤销/重做：同一颗真按钮 ----------
 const undoState = await evaluate(`(() => {
   const undo = document.querySelector('button[data-tool="undo"]');
   const redo = document.querySelector('button[data-tool="redo"]');
@@ -270,7 +253,6 @@ if (!/已撤销 \d+ 笔/.test(String(afterUndoReal || ""))) {
   ok("④ 真撤销成功：页面说「已撤销…」✓ 服务端 remaining 1→0 ✓（③ 的失败是同一颗按钮）", { remaining: undoAfter.remaining_gestures });
 }
 
-// ⑤ 重做失败：码同样只在 `error` 里
 await evaluate(`(() => { window.__judgeStub.failRedo = true; return 1; })()`);
 await sleep(300);
 const redoClick = await clickTool("redo");
@@ -308,7 +290,6 @@ if (!recovered || !(recovered.rows > 0)) {
   ok("⑥ 撤掉注入 ⇒ 「重新读取」后列表有 " + recovered.rows + " 行 ✓ 失败那句退场 ✓");
 }
 
-// ---------- ⑦ 英文模式 ----------
 await evaluate(`localStorage.setItem(${JSON.stringify(KEY)}, "1")`);
 const en = await openPage("en");
 if (!en || !en.stub) premiseFail("英文那一页没装上桩");
@@ -328,7 +309,6 @@ if (/[\u4e00-\u9fff]/.test(enCell)) {
   ok("⑦ 英文模式那句零汉字 ✓");
 }
 
-// ---------- 收尾 ----------
 await evaluate(`(() => { try { localStorage.removeItem(${JSON.stringify(KEY)}); } catch (_) {} return 1; })()`).catch(() => undefined);
 if (pageErrors.length > 0) {
   bad("⑧ 页面有 JS 异常（判据跑的这条路上不许有）", pageErrors.slice(0, 4));

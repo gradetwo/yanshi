@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client ## 运行器据此注入 render=client（测本地内核）
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
 console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -7,12 +6,6 @@ process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-//
-// `navigator.language` 钉到 zh-CN（文档注入，与 browser-i18n 同法）
-//
-// **断言读结构量不断像素**：当前标签页（`yanshiRightTabs.state().active`）、
-//
-// 用法：node scripts/browser-layout-persist.mjs "<viewer-url>"
 const url = process.argv[2];
 if (!url) { console.error("用法: node scripts/browser-layout-persist.mjs <viewer-url>"); process.exit(2);}
 const rawPort = process.env.CDP_PORT || process.argv[3] || "";
@@ -52,7 +45,6 @@ console.log(` ${ok? "✓": "✗"} ${label}${detail!== undefined? `（${detail}�
 if (!ok) failures.push(label + (detail!== undefined? `：${detail}`: ""));
 };
 
-// ---- 前提 1：浏览器语言钉到 zh-CN（文档注入；验钉，钉不住退 3） ----
 const pin = await send("Page.addScriptToEvaluateOnNewDocument", {
 source: `Object.defineProperty(Navigator.prototype, "language", { configurable: true, get: () => "zh-CN"});`,
 });
@@ -68,7 +60,6 @@ if (!String(navLang).toLowerCase().startsWith("zh")) {
 console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 浏览器语言没被钉到 zh（实为 " + JSON.stringify(navLang) + "）⇒ 退出码 3");
 process.exit(3);
 }
-// ---- 前提 2：壳页上写死语言选择、擦掉全部布局键（无存储起点） ----
 const wiped = await evaluate(`(() => {
 try {
 localStorage.setItem("yanshi.lang", "zh");
@@ -81,7 +72,6 @@ console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 擦不
 process.exit(3);
 }
 
-// ---- 就绪与快照（等待条件与断言条件分开：只等钩子齐备，不等某个布局值） ----
 const waitReady = async () => {
 for (let i = 0; i < 40; i++) {
 await sleep(300);

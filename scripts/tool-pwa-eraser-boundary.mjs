@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   §1 服务端：铺一层墨后画**纯橡皮** ⇒ `200/ok` ＋ 该对象带 `data.blend:"erase"`（走 destination-out 擦除 ✓）；
-//      ⇒ 证明**本地守卫读的这把尺子与服务端同源**（`yanshi_render::brush::brush_is_pure_eraser` ✓）；
-//   §3 本地 JS 守卫：`web/api-local.js` 的 `brush_stroke`/`draw_stroke` 落笔分支里，在真正 `paintWithKernel` **之前**
-//
-//
-//   · §1：把 `tools_brush.rs` 的 `is_erase` 门变成恒假 ⇒ 对象不带 `blend:"erase"` ⇒ §1 红 ✓；
-//   · §2：改坏 `yanshi_render::brush::brush_is_pure_eraser`（如去掉 eraser 判定）⇒ 门面对 `Hard_Eraser` 回 `false` ⇒ §2 红 ✓；
 import { pathToFileURL } from "node:url";
 import { readFileSync } from "node:fs";
 
@@ -51,7 +42,6 @@ const callServer = async (tool, args) => {
 };
 const mybFile = (name) => readFileSync(`${process.cwd()}/assets/brushes/${name}`, "utf8");
 
-// **════ §1 服务端：纯橡皮笔触 ⇒ 擦除路（对象带 blend:"erase"）════**
 {
   await callServer("create_layer", { layer_id: "L1", name: "橡皮层" });
   const ink = await callServer("brush_stroke", {
@@ -65,7 +55,6 @@ const mybFile = (name) => readFileSync(`${process.cwd()}/assets/brushes/${name}`
   check(erase.status === 200 && erase.body && erase.body.ok === true,
     `§1 服务端对纯橡皮应 200/ok（走 destination-out 擦除）✗ 实测 ${erase.status} / `
     + `${erase.body && (erase.body.error_code || erase.body.ok)} ⇒ 若上游改了橡皮语义，该跟着改判据（不是改本地）`);
-  // **擦除对象必须带 blend:"erase"** ✗（不带 ⇒ fold 侧按 source-over 把系数缓冲当黑墨贴回去 ✓）。
   let blend = null;
   const oid = erase.body && erase.body.object_id;
   if (oid) {
@@ -83,7 +72,6 @@ const mybFile = (name) => readFileSync(`${process.cwd()}/assets/brushes/${name}`
     `§1 服务端的纯橡皮对象应带 data.blend:"erase"（擦除标记）✗ 实测 ${JSON.stringify(blend)}｜object_id=${oid}`);
 }
 
-// **════ §2 wasm 门面：与服务端同一把尺子（真内核里跑 brush_is_pure_eraser）════**
 {
   const kernel = await kernelLib.realKernelModule();
   const k = new kernel.WasmKernel("erase-facade", 256, 400, 300, 8 * 1024 * 1024);

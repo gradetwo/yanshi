@@ -1,6 +1,3 @@
-// ------------------------------------------------------- 界面多语（中文为源语言，另 8 种）
-// **按"精确匹配中文原文"翻译**，而不是给 67 处元素逐个加 key：一行 HTML 都不用改，
-// 其他语言都是**显式切换**（顶栏语言选择器 / `?lang=<代码>` / 记住的选择）。日志与诊断**不翻译**（它们是给人看的长句）。
 const I18N_EN_TEXT = {
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。":
     "The local kernel could not load this document, so this page switched to server rendering. The picture is normal; reload to try the local kernel again.",
@@ -175,7 +172,6 @@ const I18N_EN_TEXT = {
   "衬线": "Serif",
   "等宽": "Monospace",
   "手写": "Cursive",
-  //   => 必须在词表里（判据 `ui-i18n-coverage` 实测抓到这 3 条）。
   "导出分层 PSD": "Export layered PSD",
   "版本历史": "Version history",
   "渐变混合": "Gradient blend",
@@ -237,8 +233,6 @@ const I18N_EN_TEXT = {
   "出问题时一键下载排查包（zip）": "Download a diagnostic bundle (zip) in one click when something goes wrong",
   "下载诊断包": "Download diagnostics bundle",
   "操作": "Actions",
-  //   ⇒ 它们是 `BLEND_MODE_LABELS` 在**运行时**创建的 `<option>` ✓ ⇒ 不在模板里
-  //   少一条就是英文模式下的中文残留 ✓ `browser-blend-modes.mjs` 会连着查 ✓）。
   "正常": "Normal",
   "正片叠底": "Multiply",
   "滤色": "Screen",
@@ -256,7 +250,6 @@ const I18N_EN_TEXT = {
   "＋ 图层": "＋ Layer",
   "用服务端渲染（默认开启；取消勾选 ⇒ 改用内核离线渲染）":
     "Render on the server (on by default; clear the box to use the offline kernel instead)",
-  // **本地专用部署的说明** ✓（`#serverRenderLocalOnlyHint` ✓ 模板里隐藏 ⇒ 运行到那里才显示 ✓）：
   "（本部署无服务端，不可用）": " (no server in this deployment; unavailable)",
   "用服务端渲染（弱设备回退）": "Use server rendering (fallback for weak devices)",
   "作品展示": "Gallery",
@@ -450,7 +443,6 @@ const I18N_EN_TEXT = {
   "1 一半": "1 half",
   "2 1/4": "2 quarter",
   "3 1/8": "3 eighth",
-  // **命名锚点面板** ✓（`set_anchor` / `get_anchors` / `delete_anchor` 的 Web 入口 ✓）：静态文案。
   "锚点": "Anchors",
   "把关键点钉死在文档里 ⇒ 换会话、重启服务都读回同一组坐标，不必重新目测。":
     "Pin key points into the document ⇒ the same coordinates come back after a new session or a restart, no re-eyeballing.",
@@ -683,7 +675,6 @@ const I18N_EN_ATTR = {
   "「取画面这块」取的是此刻那块矩形的像素（服务端就地存成纹理），不是实时链接：先把那块画好再指它。羽化只作用于边缘的不透明度。":
     "Patch texture reads that rectangle's pixels as they are right now (the server stores them into a texture on the spot) — it is not a live link: paint that patch first, then point at it. Feather only affects opacity along the edge.",
 
-  // **工具栏那两支新蒙版笔** ✓：`renderToolStrip()` 运行时把标签写进 `title` / `aria-label` ✓
   "矩形蒙版": "Rectangle mask",
   "椭圆蒙版": "Ellipse mask",
   "线性渐变蒙版": "Linear gradient mask",
@@ -704,7 +695,6 @@ const I18N_EN_ATTR = {
     "Move the checked object down one level (reorder_objects; one object at a time)",
   "纵轴按对数画：平涂文档里那几笔颜色的桶只有几十个像素，线性轴下会被压成看不见（数值本身仍是服务端给的 ✓）":
     "The vertical axis is logarithmic: in a flatly painted document the colour buckets hold only tens of pixels and a linear axis crushes them out of sight (the numbers themselves come straight from the server ✓)",
-  // **命名锚点面板** ✓（属性文案：静态判据不查属性 ✓，但英文模式下的 tooltip 归这里 ✓）。
   "写一个命名锚点（set_anchor）；同名再设 = 覆盖，不必先删":
     "Write a named anchor (set_anchor); setting the same name again simply overwrites it — no need to delete first",
   "用当前选区的中心填充 x / y（选区来自服务端事实）":
@@ -731,7 +721,6 @@ const I18N_EN_ATTR = {
   "导出成分层 PSD（图层/组/不透明度/可见性/混合模式都带出去）": "Export as a layered PSD (layers, groups, opacity, visibility and blend modes included)",
   "查看选中对象的版本历史（原子版本链）": "Show the version history of the selected object (its atom version chain)",
   "用笔触自动生成渐变过渡（替代手动拼笔）": "Generate a gradient transition from brush strokes instead of dabbing it by hand",
-  // 新按钮的 title 也要有词条（静态判据不查属性，但 browser-i18n 在英文模式下会看到）。
   "笔刷压感动力学（MCP set_brush_dynamics 的 Web 入口）：压感→笔触大小的响应曲线": "Brush pressure dynamics (the web entry for MCP set_brush_dynamics): the pressure-to-size response curve",
   "轻压细、重压粗（柔和）": "Light pressure thin, heavy pressure thick (soft)",
   "线性响应": "Linear response",
@@ -808,7 +797,6 @@ const I18N_EN_ATTR = {
   "读回选中对象的完整记录（get_object）": "Read back the full record of the selected object (get_object)",
   "选中对象解析后的生效状态（get_resolved_state）": "The resolved, effective state of the selected object (get_resolved_state)",
   "参考图摆在文档的哪个矩形（像素）；留空 = 铺满整幅": "Which rectangle of the document (in pixels) the reference sits on; leave blank to cover the whole canvas",
-  // **★ 图层面板那几颗 tooltip ✗ ★**（第六轮 ✓）：它们是 `renderLayerPanel` **运行时**建的 ✓
   "隐藏图层": "Hide this layer",
   "显示图层": "Show this layer",
   "解锁图层": "Unlock this layer",
@@ -823,7 +811,6 @@ const I18N_EN_ATTR = {
   "删掉这个效果对象（服务端落一条原子，可以再用撤销退回来）":
     "Delete this effect object (the server writes one atom; undo brings it back)",
 
-  // **工具栏那 21 支笔的标签** ✓（第六轮实测 ✓）：`renderToolStrip()` 写的是
   "画笔": "Brush",
   "矩形": "Rectangle",
   "椭圆": "Ellipse",
@@ -857,16 +844,11 @@ const I18N_EN_ATTR = {
   "展开说明": "Show explanation",
   "收起说明": "Hide explanation",
 };
-/** **属性的参数化句式** ✓（第六轮 ✓）：`I18N_EN_ATTR` 是**整句精确匹配** ✓
- *  而下面这几条 tooltip 形如「**数据 + 后缀**」✓（资产名／色号／预设名是**服务端数据** ✗ 不翻 ✓）
- *  ⇒ 精确键永远配不上 ✗ 只能按句式认 ✓。
- *  **与文本那侧的 `m1…m36` 同一条设计** ✓：只翻译框架 ✓ 数据原样带过去 ✓。 */
 const I18N_EN_ATTR_PATTERNS = [
   [/^(.*)（点击选中 ✓）$/, (m) => m[1] + " (click to select ✓)"],
   [/^(.*) ⇒ 缩略图没发出来（`\/textures\/` 路由或资产目录有问题 ✓）$/,
     (m) => m[1] + " ⇒ the thumbnail never arrived (the /textures/ route or the asset directory is broken ✓)"],
   [/^(.*)（点击取色 ✓）$/, (m) => m[1] + " (click to pick this colour ✓)"],
-  // 「预设名 预览」——笔刷／预设的小图 alt
   [/^(.*) 预览$/, (m) => m[1] + " preview"],
   [/^离线时改动先写进浏览器本地队列，联网后按顺序补交；服务端上的这份文档若已变化则暂停补交（上限 (\d+) 条 \/ (\d+) MB）(。其他文档还有 (\d+) 条未补交)?$/,
     (m) => "Offline edits are queued in this browser and replayed in order once you reconnect; " +
@@ -875,9 +857,6 @@ const I18N_EN_ATTR_PATTERNS = [
       (m[4] ? ". Another " + m[4] + " entries are still queued for other documents" : "")],
 ];
 
-// ------------------------------------------------------- 更多界面语言（2026-11-17，Wang 令）
-
-// ---------------- Français（fr）
 const I18N_FR_TEXT = {
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "Le noyau local n'a pas pu charger ce document ⇒ cette page est passée au rendu serveur (l'image est normale ; rechargez pour réessayer le noyau local).",
   "范围遮罩": "Masque de plage",
@@ -1629,7 +1608,6 @@ const I18N_FR_ATTR_PATTERNS = [
       (m[4] ? ". " + m[4] + " autres entrées sont encore en file pour d'autres documents" : "")],
 ];
 
-// ---------------- Español（es）
 const I18N_ES_TEXT = {
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "El núcleo local no pudo cargar este documento ⇒ esta página pasó a la renderización del servidor (la imagen se ve normal; recargue para volver a intentar el núcleo local).",
   "范围遮罩": "Máscara de rango",
@@ -2381,7 +2359,6 @@ const I18N_ES_ATTR_PATTERNS = [
       (m[4] ? ". Otras " + m[4] + " entradas siguen en cola para otros documentos" : "")],
 ];
 
-// ---------------- Português（pt）
 const I18N_PT_TEXT = {
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "O núcleo local não conseguiu carregar este documento ⇒ esta página mudou para a renderização do servidor (a imagem está normal; recarregue para tentar o núcleo local de novo).",
   "范围遮罩": "Máscara de faixa",
@@ -3133,7 +3110,6 @@ const I18N_PT_ATTR_PATTERNS = [
       (m[4] ? ". Outras " + m[4] + " entradas ainda estão na fila para outros documentos" : "")],
 ];
 
-// ---------------- 日本語（ja）
 const I18N_JA_TEXT = {
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "ローカルカーネルがこのドキュメントを読み込めなかったため、このページはサーバーレンダリングに切り替えました（画面は正常です。再読み込みするとローカルカーネルを再試行できます）。",
   "范围遮罩": "範囲マスク",
@@ -3885,7 +3861,6 @@ const I18N_JA_ATTR_PATTERNS = [
       (m[4] ? "。他のドキュメントにあと " + m[4] + " 件の未再送があります" : "")],
 ];
 
-// ---------------- 한국어（ko）
 const I18N_KO_TEXT = {
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "로컬 커널이 이 문서를 불러오지 못했습니다 ⇒ 이 페이지는 서버 렌더링으로 전환했습니다(화면은 정상이며, 새로고침하면 로컬 커널을 다시 시도할 수 있습니다).",
   "范围遮罩": "범위 마스크",
@@ -4637,7 +4612,6 @@ const I18N_KO_ATTR_PATTERNS = [
       (m[4] ? ". 다른 문서에 아직 " + m[4] + "건이 대기 중입니다" : "")],
 ];
 
-// ---------------- Русский（ru）
 const I18N_RU_TEXT = {
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "Локальное ядро не смогло загрузить этот документ ⇒ эта страница переключилась на серверный рендеринг (картинка в порядке; обновите страницу, чтобы снова попробовать локальное ядро).",
   "范围遮罩": "Маска диапазона",
@@ -5389,7 +5363,6 @@ const I18N_RU_ATTR_PATTERNS = [
       (m[4] ? ". Ещё " + m[4] + " записей ждут для других документов" : "")],
 ];
 
-// ---------------- Deutsch（de）
 const I18N_DE_TEXT = {
   "本地内核没能把这份文档装进来 ⇒ 这一页先改用服务端渲染（画面照常，刷新后可再试本地）。": "Der lokale Kern konnte dieses Dokument nicht laden ⇒ diese Seite ist auf Server-Rendering umgestiegen (das Bild ist normal; laden Sie neu, um den lokalen Kern erneut zu versuchen).",
   "范围遮罩": "Bereichsmaske",

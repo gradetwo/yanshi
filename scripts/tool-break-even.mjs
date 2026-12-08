@@ -1,22 +1,3 @@
-//! **★ 平衡点扫描：**GPU 与 CPU 的**交点**在哪个像素数** ✗ ★**（**第 758 轮 ✓；**目标第 3 条 ✓）
-//!
-//! **∴ 为什么单独写一个 ✗**（**而不是改 `tool-render-cost-accounts.mjs` ✓）★**：
-//!   **∴ 那个工具**已经把单点的账做全了**✗**：
-//!     ＋ **∴ ① 两本账（**墙钟 ＋ CPU ✓）＋ **min／中位／max ＋ 95% CI ＋ MAD** ✓
-//!       ＋ **∴ ② **适配器全部打印**✗（**第 581 轮：**只打第一个会误导 ✓）★
-//!         ＋ **∴ ③ **GPU 阶段分段**✗（**传输 vs 计算 ✓）＋ **④ **哨兵核对结果** ✓
-//!           ＋ **∴ 而**它**唯一的缺口**✗：**它**在一个尺寸上跑**✗ 而**不**扫一组尺寸** ✓
-//!             ＋ **∴ 所以**：**这里**只做**循环 ＋ 解析 ＋ 找交点**✗（**∴ 不重复实现测量 ✓）★
-//!
-//! **∴ 为什么必须打印**适配器名 ✗**（**第 318 轮的坑 ✓）★**：
-//!   **∴ 不打印**就会把 `llvmpipe`（**软件光栅器 ✓）当成硬件**✗ ⇒ **∴ 于是**所有结论都错** ✓
-//!     ＋ **∴ 而**本工具**把适配器**透传打印**✗（**∴ 从子工具的输出里抓 ✓）★
-//!
-//! **∴ 退出码（**与全仓库判据同一约定 ✓）✗**：
-//!   **∴ 0 ✗**：**找到交点**（**∴ 并打印它 ✓）
-//!     ＋ **∴ 1 ✗**：**扫描跑完但**没找到交点**✗（**∴ 如**全区间 GPU 都更快或都更慢 ✓）
-//!       ＋ **∴ 2 ✗**：**用法／前置条件错**✗（**如**子工具不存在 ✓）
-//!         ＋ **∴ 3 ✗**：**判据自身的前置条件缺失**✗ ⇒ **∴ 本机**没有 GPU 适配器** ✓ ★
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
@@ -49,7 +30,6 @@ for (const side of sides) {
   try {
     out = execFileSync(
       process.execPath,
-      //     ＋ **∴ 而**子工具（**`tool-render-cost-accounts.mjs` ✓）**的缺省是**单路**✗
       [TOOL, "--region", `${side}x${side}`, "--rounds", rounds,
         "--compare", "CPU=--gpu off", "--compare", "GPU=--gpu on", ...extra],
       { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 90_000 },
@@ -57,7 +37,6 @@ for (const side of sides) {
   } catch (error) {
     out = String((error && error.stdout) || "") + String((error && error.stderr) || "");
   }
-  //     **∴ 子工具在**无 GPU 时**会报 `gpu_adapter_note ＝ render_node_present`** ✗
   const NOT_A_NAME = new Set(["render_node_present", "none", "null", "unknown", "software",
     "disabled_by_flag"]);
   for (const m of out.matchAll(/适配器\s*＝\s*(.+)/g)) {
@@ -69,19 +48,13 @@ for (const side of sides) {
     if (!adapterSeen) adapterSeen = value;
     const parts = value.split(":");
     const klass = parts.length >= 3 ? parts[2] : "";
-    // **★ `host_has_no_render_node` 也必须挡掉（2026-10-15 ✓ 实测逮到 ✓）★**
-    //     `适配器 ＝ host_has_no_render_node` ✓ —— **这台机器没有 render node（没有 GPU）** ✓
-    //   而 `NOT_A_NAME` 里有 `render_node_present`／`none`／`software` ✓ **却没有这一条** ✗
     if (klass === "Cpu" || klass === "Virtual" || /no_render_node|no_gpu|host_has_no/.test(value)) {
       notEligibleAdapter = value;
     }
   }
-  //     `| GPU | gpu（--gpu on） | 1295／1452／1665 | [1295–1665] | 129 | 1610／1780／2000 | 1.23× | 3334 | 1418.9 | 4 |`
   const arm = (label) => {
-    // ① 新表：`| GPU | gpu（…） | 1295／1452／1665 |`
     const m2 = new RegExp(`\\|\\s*${label}\\s*\\|[^|]*\\|\\s*([\\d.]+)\\s*[／/]`, "i").exec(out);
     if (m2) return Number(m2[1]);
-    // ② 旧表：`| gpu | ① 12.3（min／中位／max） |`
     const m1 = new RegExp(`${label}[^|]*\\|\\s*(?:①\\s*)?([\\d.]+)\\s*（`, "i").exec(out);
     return m1 ? Number(m1[1]) : null;
   };
@@ -126,7 +99,6 @@ if (adapterSeen) {
 }
 const paired = rows.filter((r) => r.gpuMs !== null && r.cpuMs !== null);
 if (paired.length < 2) {
-  //         ⇒ **∴ ③** 一行都没有 ⇒ **∴ 子工具**根本没跑** ✓ ★
   console.error("");
   if (adapterSeen) {
     console.error(`  ★ 没有拿到两路账 —— 而**适配器是有的**（${adapterSeen}）`);
@@ -138,7 +110,6 @@ if (paired.length < 2) {
   console.error("    ⇒ 这不是失败，是**判据自身的前置条件缺失** ⇒ exit 3");
   process.exit(3);
 }
-//   **∴ 症状 ✗**（**L4 实测 ✓）★**：**15 轮全表下**工具报**
 const RATIO = 0.9;
 const clearlyFaster = (r) => r.gpuMs !== null && r.cpuMs !== null && r.gpuMs < r.cpuMs * RATIO;
 const faster = paired.filter(clearlyFaster);
@@ -158,7 +129,6 @@ if (cross) {
   console.log("    ⇒ 与 `yanshi-gpu/src/lib.rs::threshold_for` 的现行值对照后决定是否重定");
   process.exit(0);
 }
-//
 const softwareAdapter = adapterSeen !== null && /llvmpipe|softpipe|swrast|software|zink on llvmpipe/i.test(adapterSeen);
 if (!adapterSeen || softwareAdapter) {
   console.log("  ⚠ 扫完整个区间都没找到**显著更快**的尺寸 —— 但这**不是失败** ✗：");

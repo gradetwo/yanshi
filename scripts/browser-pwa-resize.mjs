@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -8,12 +6,6 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 120000));
 __judgeTimeout.unref();
 
-//
-//
-//   ＋ 一条负对照：给 `anchor` 必须**明确拒绝** ✓（服务端 `reject_anchor` 同句 ✓，不静默忽略）。
-//
-//
-// 用法：node scripts/browser-pwa-resize.mjs <viewer-url>
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 if (!url) { console.error("用法: node scripts/browser-pwa-resize.mjs <viewer-url>"); process.exit(2); }
 const port = process.env.CDP_PORT || "9333";
@@ -133,7 +125,6 @@ if (inkBefore <= 50) {
   process.exit(3);
 }
 
-// **负对照**：`anchor` 必须被明确拒绝 ✓（服务端 `reject_anchor` 同句 ✓）。
 const neg = await evaluate(`(async () => {
   try {
     const v = await window.yanshiCallTool("resize_canvas_bounds", { width: 640, height: 480, anchor: { x: 0, y: 0 } });

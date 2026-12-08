@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//   ⇒ 所以导出器提供 `flatten_opacity: true`：**先在线性空间压平到背景**，emit **不透明**色 ✓
-//
-//
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);
@@ -55,7 +51,6 @@ if (!withFlat || !withoutFlat) {
   process.exit(3);
 }
 
-// 取那个 rect 的标记
 const pickRect = (svg) => {
   const m = svg.match(/<rect x="10"[^>]*>/);
   return m ? m[0] : null;
@@ -68,7 +63,6 @@ const parseFill = (markup) => {
   return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
 };
 
-// ① 压平后与引擎一致（±1）
 const flatRect = pickRect(withFlat);
 const flatColour = parseFill(flatRect);
 if (!flatColour) {
@@ -79,12 +73,10 @@ if (!flatColour) {
   else bad(`① 压平色必须等于引擎采样值 ⇒ SVG ${JSON.stringify(flatColour)} vs 引擎 ${JSON.stringify(eng.slice(0, 3))}（Δ ${d}）`);
 }
 
-// ② 不压平时保留 fill-opacity（现状）
 const rawRect = pickRect(withoutFlat);
 if (rawRect && /fill-opacity/.test(rawRect)) ok(`② 不压平时保留 fill-opacity ⇒ ${rawRect.slice(0, 80)}`);
 else bad(`② 不压平时应有 fill-opacity ⇒ 实测 ${String(rawRect).slice(0, 90)}`);
 
-// ③ 压平后不许再有 fill-opacity
 if (flatRect && !/fill-opacity/.test(flatRect)) ok("③ 压平后没有 fill-opacity（不会再被 sRGB 混合一次）");
 else bad(`③ 压平后不该有 fill-opacity ⇒ 实测 ${String(flatRect).slice(0, 90)}`);
 

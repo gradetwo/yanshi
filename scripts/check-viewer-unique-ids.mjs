@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// **查看器 HTML 里的 `id` 必须全局唯一，且界面脚本引用的每个 `id` 必须真存在**（第五轮）
-//
-//
-// **它守两件事**：
-//
-//
-//
-// 用法：node scripts/check-viewer-unique-ids.mjs [--self-test]
-// 退出码：0 = 唯一且引用有主｜1 = 有重复/悬空引用（产品回归）
-//   ｜2 = 判据无法运行（模板形状与抽取逻辑脱节）｜3 = 读不到源码（不可判）
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +9,6 @@ const VIEWER_JS = join(ROOT, "crates/yanshi-http/assets/viewer-app.js");
 
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
 
-/** HTML 里出现的 `id=`（先剥 `<!-- -->`，注释不算控件）。 */
 function htmlIds(htmlSource) {
   const visible = htmlSource.replace(/<!--[\s\S]*?-->/g, (m) => " ".repeat(m.length));
   const out = [];
@@ -29,7 +18,6 @@ function htmlIds(htmlSource) {
   return out;
 }
 
-/** 界面脚本自己造的 id（动态建的控件不算悬空引用）。 */
 function jsCreatedIds(jsSource) {
   const out = new Set();
   for (const m of jsSource.matchAll(/\.id\s*=\s*["']([^"']+)["']/g)) out.add(m[1]);
@@ -49,7 +37,6 @@ function jsReferences(jsSource) {
   return out;
 }
 
-/// 判据本身（**可对合成源码跑** ✓ —— `--self-test` 就靠这个 ✓）。
 export function judge(htmlSource, jsSource) {
   const problems = [];
   const ids = htmlIds(htmlSource);

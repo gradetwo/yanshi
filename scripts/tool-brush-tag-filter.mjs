@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// 用法：node scripts/tool-brush-tag-filter.mjs <server-base> <doc-id> <token>
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const [base, doc, token] = process.argv.slice(2);

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-// 用法：node scripts/kernel-brush-parity.mjs <server-base> <doc> <token> <pkg/yanshi_wasm.js 路径> [笔刷名...]
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -35,8 +32,6 @@ const tool = async (name, args) => {
 };
 const pointList = [[40, 40, 1], [80, 40, 1]];
 const size = 40;
-/// **多种颜色** ✓（第 70 轮：此前只试过红色 ✗ ⇒ 颜色数学若真有分歧，这一步就会抓出来 ✓）：
-/// 纯红 / 半灰 / 饱和蓝 / 白 / 黑 —— 覆盖色相 ✓、低饱和 ✓、极值 ✓。
 const colours = [
   ["red", { r: 255, g: 0, b: 0, a: 255 }],
   ["grey", { r: 128, g: 128, b: 128, a: 255 }],
@@ -47,7 +42,6 @@ const colours = [
 
 const module_ = await import(pathToFileURL(wasmPath).href);
 await module_.default(readFileSync(bgPath));
-// **★ 画布尺寸必须问服务端 ✗ 不许写死 ★**（2641 轮实测 ✓；外部「测量工具要先被测量」✓）
 const canvasInfo = await tool("describe_canvas", {});
 if (!canvasInfo?.ok || !Number.isFinite(canvasInfo.width) || !Number.isFinite(canvasInfo.height)) {
   console.error(
@@ -57,7 +51,6 @@ if (!canvasInfo?.ok || !Number.isFinite(canvasInfo.width) || !Number.isFinite(ca
 }
 const CANVAS = { width: canvasInfo.width, height: canvasInfo.height };
 const kernel = new module_.WasmKernel("kernel-parity", 256, CANVAS.width, CANVAS.height, 64 * 1024 * 1024);
-/// 收 JSON 请求 ⇒ 成功给像素 ✓、失败给 null ✓（内核返回 `Option<Vec<u8>>` ✓ ⇒ 可区分 ✓）
 const facade = (request) => {
   const out = kernel.paint_brush(JSON.stringify(request));
   return out ? Uint8Array.from(out) : null;
@@ -69,13 +62,11 @@ let missingFlagCount = 0;
 let compositeCompared = 0;
 let compositeSame = 0;
 const docSize = { x: 0, y: 0, w: CANVAS.width, h: CANVAS.height };
-/// 取整幅原始 RGBA（`raw:true` ✓ ⇒ CAS 里的裸像素 ✓）。
 const rawRegion = async (region) => {
   const r = await tool("render_region", { region, raw: true });
   if (!r.ok || !r.raw_url) return null;
   return new Uint8Array(await fetch(`${base}${r.raw_url}`).then((x) => x.arrayBuffer()));
 };
-/// 从整幅里裁出 `region`（行主序 RGBA ✓）。
 const cropWhole = (bytes, region) => {
   const out = new Uint8Array(region.w * region.h * 4);
   for (let y = 0; y < region.h; y += 1) {
@@ -114,7 +105,6 @@ for (const brush of names) {
     allEqual = false;
     continue;
   }
-  //（`render_region` 回的是 PNG ✗，对象 blob 只是**那一笔**✗，不是整层 ✓）
   if (made.fed_base === true) {
     fedBaseCount += 1;
     const region = made.region;
@@ -136,15 +126,6 @@ for (const brush of names) {
     const afterBox = cropWhole(afterWhole, region);
     const mybC = readFileSync(`assets/brushes/${brush}.myb`, "utf8");
     const kernelC = new module_.WasmKernel("kernel-parity-composite", 256, CANVAS.width, CANVAS.height, 64 * 1024 * 1024);
-    //   门面必须喂同一份透明底图（全零），而不是画前整幅合成。
-    //   若 CI 显示门面拒空底图（输出空），再改走备选：把测试笔直接画在底色层上、
-    //   每对后删层（`delete_layer`），使层内容即合成内容——本轮先不做。
-    //   **第二轮注（2026-10-30，盒上实测钉死，断言未动）**：C⑧ 仍红不是门面底图没换——
-    //   换底图已生效（未合成差 2197→8160），红在服务端一侧：空层底图取回的是**带文档白底**的
-    //   渲染（`render_region_raw_layer` 叠了背景），服务端在白底上落笔 ⇒ 笔触对象带不透明白晕
-    //   （实测：空层红笔 fringe [255,244,242,255]，与白底上门面输出逐字节同值；层外种子区外两者
-    //   全同、种子区内才分叉）。own-layer 语义要求层自身像素（透明底），修产品另立分支，
-    //   本判据不断言改动、只等产品分支落地后复绿。
     const emptyBase = new Uint8Array(region.w * region.h * 4);
     const outC = kernelC.paint_brush(JSON.stringify({
       myb: mybC, points: pointList, size, color: colour, opacity: null, hardness: null,
@@ -156,9 +137,6 @@ for (const brush of names) {
       allEqual = false;
       continue;
     }
-    // **第四轮注（Y26，线性光合成）**：服务端按线性光合成图层（brush_stroke 响应
-    // applied.color_space="linear" 佐证；盒上像素图实测：线性光 Normal 精确命中 893/1155，
-    // 余下全部在 ±1 内、平均 0.08；现行 sRGB 直色平均差 22.52、最大 67；1723 个不透明像素
     const srgb2lin = (v) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
     const lin2srgb = (l) => { const s = l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055; return Math.max(0, Math.min(255, Math.round(s * 255))); };
     const compositeOver = (base, layer) => {
@@ -183,7 +161,6 @@ for (const brush of names) {
     for (let i = 0; i < want; i += 1) {
       if (afterBox[i] !== facadeC[i]) rawDiff += 1;
     }
-    //   仍比真实分歧量级小一个数量级以上（同文件旧比法参考值最大通道差 215；去门面 base 的变异
     const okC = maxC <= 8;
     compositeCompared += 1;
     if (okC) compositeSame += 1; else allEqual = false;
@@ -229,8 +206,6 @@ for (const brush of names) {
     allEqual = false;
     continue;
   }
-  //     (u32::from(channel) * 32767).checked_div(alpha15).map(|v| (v.min(32767) >> 7) as u8)
-  // 当时的实测也显示它"没改变计数" —— 原因就是门面输出**全零**（alpha 全 0），
   const expected = region.w * region.h * 4;
   let firstDiff = -1, maxDelta = 0, differing = 0;
   const length = Math.min(serverBytes.length, facadeBytes.length);
@@ -259,9 +234,6 @@ for (const brush of names) {
   }
   const same = serverBytes.length === facadeBytes.length && differing === 0;
   if (!same) allEqual = false;
-  // 而服务端算的是**权威区域**；业界做法是"本地只给包得住它的提示区、以服务端为准"。
-  // 所以这里不要求两份算式相同，而要**关系成立**：服务端的区域必须被本地框包住。
-  // （本地框算式 = 点的 bbox ± (size/2+4)，再 floor/ceil —— 与查看器 `liveRegion` 一致。）
   const half = size / 2 + 4;
   const clientBox = (() => {
     const xs = pointList.map((p) => p[0]);

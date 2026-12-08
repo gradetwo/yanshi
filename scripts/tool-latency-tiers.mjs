@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//   **① 冷（**全 miss**）｜② 热（**外层块缓存命中**）｜③ 改**顶层**后（**below 命中**）**
-//
-//
-//
-// 用法：node scripts/tool-latency-tiers.mjs <base-url> [采样数=5]
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];

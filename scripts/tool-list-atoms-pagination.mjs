@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-// **⇒ 症状（他们的实测）**：`limit` 上限 500、倒序、**没有 `offset`**、回执**没有 `total`/`truncated`**
-//
-//   ① 满页（`count == limit`）⇒ `truncated` 与 `has_more` 都必须是 `true` ✓；
-//   ② `offset` 真的翻页：用 `offset = 0,step,2*step…` 逐页取 `atom_id`，
-//      **不许有重复**、且**取到的条数必须等于一次取大 limit 拿到的条数** ✓；
-//
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-list-atoms-pagination.mjs <base> <doc> <token>");
@@ -55,7 +48,6 @@ if (first.truncated !== true || first.has_more !== true) {
 }
 if (first.offset !== 0) fail(`回执必须回显 offset（实测 ${first.offset}）`);
 
-// 逐页翻完（用 totalSeen 作上限，防止死循环）
 const ids = [];
 let lastTruncated = true;
 for (let offset = 0; offset < totalSeen && lastTruncated; offset += STEP) {

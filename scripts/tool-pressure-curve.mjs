@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-// **需求原话**："感觉你的笔触还是太硬，压力变化之类你没用？"
-//
-// **本判据要证三条**：
-//
-// **变异（能红的根据）**：把 `envelope_wanted` 写死成 `!all_points_have_pressure(args)`
-//
-// 用法：node scripts/tool-pressure-curve.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-pressure-curve.mjs <base-url>");

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -25,7 +22,6 @@ if (source === null) skip(`读不到服务端库 ${SOURCE}`);
 if (web === null) skip(`读不到 ${WEB}`);
 if (assets === null) skip(`读不到 ${ASSETS}`);
 
-/** **取内联块 ✓**（**两个标记之间、去掉注释行与 `String.raw` 包装 ✗ ⇒ 剩下的应当**就是**那份 JSON ✓**）。 */
 function extractInline(text, label) {
   const b = text.indexOf(BEGIN);
   const e = text.indexOf(END);

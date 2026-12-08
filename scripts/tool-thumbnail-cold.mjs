@@ -1,17 +1,10 @@
-//
-//
-//
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-thumbnail-cold.mjs <base-url>"); process.exit(2); }
-//
 const SERVE_BIN = process.env.YANSHI_SERVE_BIN || "target/debug/yanshi-serve";
 const IS_RELEASE = /(^|[\\/])release([\\/]|$)/.test(SERVE_BIN) || SERVE_BIN.includes("--release");
 const PROFILE = IS_RELEASE ? "release" : "debug";
-// `docs/design/yanshi-v1.0-draft4.md:694` 的时延预算表写着
-//   「区域缩略图更新（**需重渲染**）｜**< 15ms**」
-//
 const RELEASE_BUDGET_MS = 15;                        // **保留给旧调用方的兼容值**（设计 :694 明文）
 const INCREMENTAL_BUDGET_MS = 5;                     // 设计 :693 明文（**缓存命中**）
 const COLD_FIXED_MS = 10.0;                          // 第 1365 轮拟合：固定项
@@ -82,8 +75,6 @@ if (first.ms > coldBudgetMs) {
 }
 if (IS_RELEASE && failed) process.exit(1);
 if (!IS_RELEASE && failed) console.log("  ⚠️ debug 下不据此失败（**∴ 它不是产品 ✓**）");
-// **端到端也要判**：否则把成本往建文档挪会永远通过，而那只是把卡顿换了位置。
-// 所以 400 ms 能容忍机器抖动，而真回归（例如回到 900 ms）会红。
 const END_TO_END_BUDGET_MS = Number(process.env.THUMB_E2E_MS || (IS_RELEASE ? 400 : 900));
 if (endToEnd > END_TO_END_BUDGET_MS) {
   console.error(`  ✗ 端到端（建文档 ＋ 首次取状态）要 ${endToEnd.toFixed(2)} ms ⇒ 超过 ${END_TO_END_BUDGET_MS} ms` +

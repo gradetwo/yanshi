@@ -1,34 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-/// **参考图叠加层：解不开的那一半必须真的看不见** ✓（第四轮补 ✓）。
-///
-/// 用法: node scripts/browser-reference-decode.mjs <viewer-url> [cdp-port]
-///   退出码：0 = 通过 ✓ 1 = 产品不符 ✓ 2 = 用法错 ✓ 3 = **判据自身前提不成立**（不是产品结论 ✓）。
-///
-/// ## 与 `browser-reference-overlay.mjs` 的分工 ✓
-/// 那一条用 `render_region` 产 blob ⇒ 存储里是**真 PNG** ⇒ `<img>` 永远解得开 ✓
-/// ⇒ 它测的是"**设了就该看得见**" ✓ 而**看不见的那条路它走不到** ✗。
-/// 本条专门走**另一条路**：`POST /api/blob` 把 PNG **解码成裸 RGBA** 入库 ✓（Agent 用 MCP 设参考图
-/// 就是这种 ✓）⇒ 浏览器解不开 ⇒ 测的是"**解不开时降级得干不干净**" ✓（破图图标 / 中文 alt / 说明句 /
-/// 重新上传能否恢复 / 外部清除后是否收起 ✓）。**两条互补 ✓ 合起来才覆盖参考图叠加的两侧 ✓**。
-///
-/// ## 这一条测的是什么缺陷 ✗
-/// 参考图**只记在偏好里** ✓（`set_reference` 的契约 ✓ 文档逐字节不动 ✓）⇒ 查看器在画布上
-/// **叠一层 `<img>`** ✓。而存储里那份字节**常常是裸 RGBA** ✓（`POST /api/blob` 把 PNG 解码后入库 ✓
-/// 实测 `GET /api/blob/…` 回 `Content-Type: application/octet-stream` ✓ 16 字节 ✓）⇒
-/// 本浏览器**没缓存过原图**时（Agent 用 MCP 设的参考图就是这种 ✓）`<img>` 解不开 ✗
-/// ⇒ 浏览器在**画面正中**画一个**破图图标 + 中文 alt** ✓（真机截图里看得见 ✓）。
-/// 卡片那句「本浏览器没有它的原图」是对的 ✓ 但画布上留了个坏掉的占位符 ✗ ⇒
-/// **"降级"做成了"脏东西"** ✓ 本轮修的就是这一半 ✓。
-///
-/// ## 判据为什么必须读页面而不是读接口 ✓
-/// 解码成不成功是**浏览器**的事 ✗ 服务端回执里永远是 `ok: true` ✓
-/// ⇒ 只有 CDP 里那个 `<img>` 的 `error`/`load` 与它的 `display` 才是用户看到的东西 ✓。
-///
-/// ## 口径 ✓
-/// - **偏好是全局的**（实测：`<root>/preferences.json` 一个文件 ✓ 302 个文档共用 ✓）
-///   ⇒ 本判据**结束前必须 `clear_reference`** ✓ 否则破图会留在别人的截图里 ✓（本轮就是这么发现的 ✓）。
-/// - 先清 `localStorage` 里的 `yanshi.reference.*` ✓ 否则本机缓存会让 `<img>` 解得开 ⇒ 判据空转 ✓。
 
 let fixture = null;
 const __judgeTimeout = setTimeout(() => {
@@ -139,7 +109,6 @@ const setRef = await callTool("set_reference", { blob_hash: blobHash, opacity: 0
                                                  position: { x: 20, y: 15, w: 80, h: 50 } });
 if (!setRef.ok) { console.error("❌ 判据前提失败：set_reference ⇒ " + JSON.stringify(setRef).slice(0, 200)); process.exit(3); }
 
-// ---------- CDP ----------
 let targets;
 try {
   targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
@@ -180,7 +149,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
   eventWaiters.push({ method, resolve: res });
   setTimeout(() => rej(new Error("event timeout " + method)), timeout);
 });
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -223,8 +191,6 @@ await send("Runtime.enable");
 await send("Page.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 await send("Log.enable");
-// **★ 导航 URL 上钉死 `render=server` ✗ ★**（本轮 CI 接线自查发现 ✓）：
-//   `run-criteria.sh` 给 browser-* 一族**统一加 `&render=client`** ✓ 而 `viewer-app.js:83-88` 里
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(700);
@@ -241,8 +207,6 @@ await evaluate(`(() => {
 })()`);
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&render=server&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
-// **前提：页面确实在「服务器渲染」那一侧** ✓（与 `browser-fill-region`／`browser-blend-modes` 同款 ✓）：
-//   （旧页是别的判据留下的 `render=client` ⇒ 恒 false ⇒ 假红 ✗）⇒ 这里等到**真状态** ✓ 或超时 ✓。
 let serverRenderOn = null;
 for (let i = 0; i < 80; i += 1) {
   serverRenderOn = await evaluate(`(() => {
@@ -303,7 +267,6 @@ if (overlay.decode === "failed" && overlay.display === "none") {
 } else {
   bad(`① 解不开却仍留在画布上（display=${JSON.stringify(overlay.display)}）⇒ 用户看到的就是那个破图图标`, overlay);
 }
-// ---------- ② 收起之后要把话说完（不许静默消失）----------
 if (overlay.info && /裸像素/.test(overlay.info) && /收起/.test(overlay.info)) {
   ok(`② 卡片讲清了为什么看不见`, { info: overlay.info });
 } else {
@@ -311,11 +274,9 @@ if (overlay.info && /裸像素/.test(overlay.info) && /收起/.test(overlay.info
 }
 await capture("zh-01-collapsed");
 
-// ---------- ③ alt 是要翻的界面文案（图解不开时它就是画布上唯一可见的字）----------
 if (overlay.alt === "参考图") ok(`③ 中文模式下 alt 保持中文 ✓`, { alt: overlay.alt });
 else bad(`③ 中文模式下 alt 被改写了 ⇒ 回切逻辑坏了`, { alt: overlay.alt });
 
-// ---------- ④ 英文模式：0 中文残留 ----------
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=en&render=server&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
 let en = null;

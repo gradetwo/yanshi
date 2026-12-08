@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// **PWA 本地层「声明了却从未被读」的参数：棘轮守卫**
-//
-//
-//   ② 白名单里的条目**现在不再是 0 次**（或工具不再被路由）⇒ 红（白名单过期，删掉那一行）。
-//
-// **⇒ 白名单**：`scripts/pwa-local-ignored-params.txt`（每行 `工具.参数`，`#` 注释）。
-//
-//
-// 用法：node scripts/check-pwa-local-params.mjs [--self-test]
-// 退出码：0 = 无新增静默忽略且白名单不过期｜1 = 有新增/过期｜3 = 读不到源码或生成块（不可判）
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +9,6 @@ const ALLOWLIST = "scripts/pwa-local-ignored-params.txt";
 const BEGIN = "// <gen:tool-specs>";
 const END = "// </gen:tool-specs>";
 
-/// 判据本身（**可对合成源码/白名单跑** ✓ —— `--self-test` 就靠这个 ✓）。
 export function judge(source, allowlistText) {
   const problems = [];
   const begin = source.indexOf(BEGIN);
@@ -46,7 +35,6 @@ export function judge(source, allowlistText) {
   );
   const dead = [];
   for (const entry of entries) {
-    // 没被本地路由的工具不进判断（它连分支都没有 ⇒ 参数无从读起，也就无从「静默忽略」）。
     if (!outside.includes(`/api/tools/${entry.tool}`)) continue;
     for (const param of entry.params) {
       const hits = (outside.match(new RegExp(`\\b${param}\\b`, "g")) || []).length;

@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-//
-//   旧行为是 `precondition_failed` 拒绝（本判据旧版断言的就是那份拒绝文案）；
-//   新行为是**延长落一枚 dab、照常成功**，诊断事实（size／点数／路径长／间距）
-//   降为回执 `warnings` 里的一条提示，不再是拒绝理由。
-//   已随兜底落地而消失：两边都确定落墨。
-//
-//      提示里必须有 400、"2 个点"、"路径总长"、"dab 间距"，且不许出现"试试给 size"**
-//
-// 用法：node scripts/tool-zero-dab-hint.mjs <base-url>
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-zero-dab-hint.mjs <base-url>");

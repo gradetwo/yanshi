@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-//
-//   `render_document_preview` 或 `thumbnail` ✓）。而 `timings.rs` 的 `Phase::Preview`
-//   此前**只在写入路径**（`finish_mutation` ⇒ `run_pending_jobs`）被填 ✗
-//     `preview_ms=0.0` ✗｜`render_ms=0.0`｜`raster_ms=0.0`｜`png_ms=0.0`
-//
-//
-//
-//
-// 用法：node scripts/tool-timing-attribution.mjs <base-url>
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();

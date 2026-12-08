@@ -1,6 +1,3 @@
-//
-//
-//
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2] ?? "http://127.0.0.1:0";

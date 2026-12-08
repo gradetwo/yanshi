@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//      （实测 `service.rs:2437 commit_changeset_timed` 逐条提交再 `attempt?` ✓）；本地要么全落要么全不落 ✓
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String(error&&error.stack||error).slice(0,1200));
   process.exit(3);
@@ -44,11 +39,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地调用 ✗ 一处收口 ✓**（`callLocal` 与 `openPair` 的 `L` 共用 ⇒ 形状只写一遍 ✓）。
- *   **★ 本地抛异常必须记成「产品失败」✗ 不是「判据自己坏了」✓ ★**（变异实测 ✓）：
- *   **∴ 原来**不接 ⇒ 异常穿到 `uncaughtException` ⇒ **`exit(3)`（不可判）** ✗
- *   ⇒ **∴ 而**「锁闸放行了／错误没换成 403」**是产品行为** ✓ ⇒ 必须走 `exit(1)` ✓
- *   （**∴ 那条变异「兜底 catch 去掉 `__p2Failure` 换装」就这样把自己的退出码暴露出来 ✓**）。 */
 const localCall = async (doc, tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${doc}`, {
@@ -89,16 +79,6 @@ function same(a, b) {
   }
   return false;
 }
-/** **服务端每个写工具都会多给的字段**（渲染／journal／HTTP 层 ✓）⇒ 一律进 `serverOnly` ✓。
- *   **∴ 这里放**全集**而不是逐条挑 ✗**：服务端哪天在某个工具上多给一个字段，
- *   归入这里**不会假红** ✓；而**`shared` 少给**会由下面的「键集 ⊆ 允许集」抓住 ✓。
- *   **★ `memory_status`（2026-11-04 补 ✓）**：它**不是**每条回执都有 ✗ ——
- *     服务端 `service.rs:1703 attach_session_memory_sample` **只在每 100 次成功提交／级别变化**时附加 ✓
- *     （全量回归时它恰好落在 `add_filter` 那条回执上 ⇒ 报「§B 建滤镜 F1」✓）。
- *     语义是**服务端进程级**会话量度：`atoms.jsonl` 字节 ＋ 渲染保留字节 ＋ `/proc` RSS ＋
- *     `YANSHI_SESSION_MEMORY_*` 阈值 ✓。**∴ 本地没有对应实体 ✗**：PWA 没有进程／磁盘 journal／
- *     RSS／环境阈值（文档就在 IndexedDB 里）⇒ 算不出真实值，**编一个常量会撒谎** ✓
- *     ⇒ 归 `serverOnly` ✓（与 `docs/three-way-alignment.md` 把该工具列为「M：明确不做」一致 ✓）。 */
 const NOISE = ["atom_id", "atoms", "changeset_id", "created", "dirty_bbox", "dirty_kind", "dirty_tiles",
                "duplicate", "head", "job_id", "job_status", "memory_status", "opened", "preview", "seq",
                "snapshotted", "suggestions", "timings", "warnings", "region", "saved"];
@@ -148,17 +128,12 @@ const compareErrBoth = async (label, tool, args, code) => {
   compareError(label, srv, loc, code);
   return [srv, loc];
 };
-/** **`list_layers` 整条比 ✗**（13 个字段逐层相等 ⇒ `p1LayerOrder` 的折叠缺口无处可藏 ✓）。 */
 async function compareLayers(label) {
   const [srv, loc] = await both("list_layers", {});
   compare(label, srv, loc, ["ok", "layers", "count"],
     { serverOnly: ["created", "opened", "timings"], localOnly: ["server", "derived_from"] });
   return { srv, loc };
 }
-/** **`list_objects` 比投影 ✗**：服务端 `summary_object`（`tools.rs:2823`）给 11 个字段，
- *   本地如实给 8 个 ✓ ⇒ `bbox`／`current_version`／`versions` **列入 serverOnly** ✓
- *   （**∴ 前者要渲染层、后两者要版本链 ✗ —— 本地折叠没有这两样 ⇒ 不给 ≠ 忘了给 ✓**）。
- *   **∴ 仍然断「服务端确实还在给那三个」✗**：哪天它少了 ⇒ 这条判据要跟着改 ✓（不是本地偷偷补）。 */
 const OBJ_SHARED = ["object_id", "layer_id", "type", "visible", "enabled", "locked", "z_index", "medium"];
 async function compareObjects(label, args = {}, includeHiddenCheck = false) {
   const [srv, loc] = await both("list_objects", args);
@@ -196,13 +171,6 @@ async function compareObjects(label, args = {}, includeHiddenCheck = false) {
   return { srv, loc };
 }
 
-/** **另起一对文档 ✗**（**∴ 只给「会造随机 id」的用例用 ✓**）：
- *   **∴ 为什么必须隔开 ✗**：`duplicate_layer` 两边各自新生成副本 `layer_id` ✓（值空间不同 ⇒ 本该如此 ✓）
- *   ⇒ **∴ 而后续每一条「引用不存在」的报错都**列出候选名单** ✗**（`现有图层：…` ✓）
- *   ⇒ 随机 id 一进名单，**之后所有文案比对全部假红** ✓（**第 901／916 轮同一条教训的第二次 ✓**：
- *   **∴ 一个用例造的状态，别让它污染别的用例的观测 ✓**）。
- *   @returns `{S, L, both}` 三个**绑定到这一对文档**的调用器 ✓
- */
 async function openPair(prefix) {
   const tag = `${prefix}-${UNIQ}`;
   const sDoc = `srv-${tag}`, lDoc = `loc-${tag}`;
@@ -233,7 +201,6 @@ async function openPair(prefix) {
   return { sDoc, lDoc, S, L, both: async (tool, args) => [await S(tool, args), await L(tool, args)] };
 }
 
-// **════ §A 图层：建／复用／改／删 ＋ 13 个字段的折叠 ════**
 {
   const [srv, loc] = await both("create_layer", { layer_id: "L1" });
   compare("§A 建 L1（缺省名照 id 末四位）", srv, loc, ["ok", "seq", "layer_id", "layer_type"],
@@ -352,7 +319,6 @@ await compareErrBoth("§A 复制从未有过的层", "duplicate_layer", { layer_
     `§A' 副本层里的对象数与回执 objects 不一致 ✗ 服务端 ${sCopyObjs.length}/${srv.body && srv.body.objects}｜本地 ${lCopyObjs.length}/${loc.body && loc.body.objects}`);
   check(sCopyObjs.length === 1 && lCopyObjs.length === 1,
     `§A' 副本层里应恰好 1 个对象 ✗ 服务端 ${sCopyObjs.length}｜本地 ${lCopyObjs.length}`);
-  //   改为「两边都 adjustment」（台账 §658 记这条修复）。
   check(sCopyObjs[0] && sCopyObjs[0].type === "adjustment",
     `§A' 服务端的副本对象类型不再是 adjustment ✗ 实测 ${JSON.stringify(sCopyObjs[0] && sCopyObjs[0].type)}`);
   check(lCopyObjs[0] && lCopyObjs[0].type === "adjustment",
@@ -363,7 +329,6 @@ await compareErrBoth("§A 复制从未有过的层", "duplicate_layer", { layer_
   }
 }
 
-// **════ §B 效果：默认 z／撞 id／层闸／更新／删除／复活 ════**
 {
   const [srv, loc] = await both("create_layer", { layer_id: "L3" });
   check(!!srv.body && srv.body.ok === true && !!loc.body && loc.body.ok === true, "§B 建 L3 失败 ✗");
@@ -424,7 +389,6 @@ await compareErrBoth("§B 更新已删对象", "update_adjustment", { object_id:
 }
 await compareObjects("§B list_objects（A2 回来了／F1 死着）");
 
-// **════ §C update_object ＋ 图层级联 ════**
 await compareErrBoth("§C 更新不存在的对象", "update_object", { object_id: "NOPE", patch: { visible: true } }, "reference_not_found");
 await compareErrBoth("§C 空 patch", "update_object", { object_id: "A1", patch: {} }, "invalid_argument");
 await compareErrBoth("§C patch 指向不存在的层", "update_object", { object_id: "A1", patch: { layer_id: "NOPE" } }, "reference_not_found");
@@ -543,22 +507,16 @@ await compareErrBoth("§C 锁住的 A1 更新调整（对象锁）", "update_adj
     `§D② 本地必须**整批拒绝**（visible 仍为 true）✗ 实测 ${JSON.stringify(lVis)} —— 本地不许复刻「半写＋报错」✓`);
 }
 
-// **════ §E 选区：mode 语义／墓碑／重复／列表折叠 ════**
 {
   const P = await openPair("sel");
   const rect = (x, y, w, h) => ({ kind: "rect", x, y, w, h });
   const listOf = async (caller) => ((await caller("list_selections", {})).body || {});
   const entry = (body, id) => ((body.selections || []).find((s) => s.selection_id === id) || null);
-  /** **`compareError` 的**同一对文档**版本 ✓**（判据自己的 `compareErrBoth` 绑在主文档对上 ✗
-   *   —— **∴ 第一版就是这么错的**：§E 的「重复建」打到了主文档 ✓ ⇒ S1 在那儿**本来就不存在**
-   *   ⇒ 服务端/本地都 `ok:true` ⇒ 假红 ✓）。 */
   const pairErr = async (label, tool, args, code) => {
     const [srv, loc] = await P.both(tool, args);
     compareError(label, srv, loc, code);
     return [srv, loc];
   };
-  /** **逐字段比一条选区 ✗**（服务端 `read_list_selections` 的 9 个键 ✓）。
-   *   **∴ 两边都按 id 取 ✗**（服务端 `HashMap` 顺序不保证 ✓ ⇒ 断数组下标会假红 ✓）。 */
   const compareEntry = (label, s, l) => {
     check(!!s && !!l, `${label}：有一边没有这条选区 ✗（服务端 ${!!s}｜本地 ${!!l}）`);
     if (!s || !l) return;
@@ -568,7 +526,6 @@ await compareErrBoth("§C 锁住的 A1 更新调整（对象锁）", "update_adj
     }
   };
 
-  // ① 建（缺省 mode=new）
   const [srv1, loc1] = await P.both("create_selection",
     { selection_id: "S1", shape: rect(10, 10, 40, 40), feather: 2 });
   compare("§E① 建 S1", srv1, loc1, ["ok", "seq"],
@@ -597,7 +554,6 @@ await compareErrBoth("§C 锁住的 A1 更新调整（对象锁）", "update_adj
   check(!!(loc3.body && loc3.body.context && /合并/.test(loc3.body.context.detail)),
     "§E③ 本地的 501 必须说清「合并没有本地实现」✗（否则调用方不知道该怎么绕）");
   {
-    // 服务端：合并成 bitmap，面积 = 1600 + 1600 − 900 = 2300
     const s = await listOf(P.S), l = await listOf(P.L);
     const s1 = entry(s, "S1"), l1 = entry(l, "S1");
     check(s1 && s1.shape && s1.shape.kind === "bitmap",

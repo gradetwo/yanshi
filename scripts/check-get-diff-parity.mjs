@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { readFileSync } from "node:fs";
 
 const server = readFileSync("crates/yanshi-server/src/tools.rs", "utf8");
@@ -25,7 +22,6 @@ const keys = (text) => {
   return found;
 };
 
-/** 返回值字段（服务端是 `json!({...})`，浏览器是 `json({...})`） */
 const returnKeys = (text) => {
   const at = Math.max(text.lastIndexOf("json!({"), text.lastIndexOf("json({"));
   if (at < 0) return new Set();

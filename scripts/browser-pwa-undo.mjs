@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -8,13 +6,6 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 120000));
 __judgeTimeout.unref();
 
-//
-//   ① 状态栏必须写「可撤销 ≥ 1 笔」（不是 0），且撤销按钮**可用**；
-//   ③ 撤完之后重做那一格必须变成 ≥ 1、重做按钮可用。
-//
-//
-//
-// 用法：node scripts/browser-pwa-undo.mjs <viewer-url> [base] [token] [cdpPort]
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 if (!url) { console.error("用法: node scripts/browser-pwa-undo.mjs <viewer-url>"); process.exit(2); }
 const port = process.env.CDP_PORT || process.argv[5] || "9333";
@@ -42,7 +33,6 @@ const send = (method, params) => new Promise((resolve) => {
   pending.set(id, resolve);
   ws.send(JSON.stringify({ id, method, params: params || {} }));
 });
-// **`Runtime.evaluate` 必须同时给两个开关**（AGENTS.md）：只给 `returnByValue` 时
 const evaluate = async (expression) => {
   const reply = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const details = reply?.result?.exceptionDetails;
@@ -99,7 +89,6 @@ console.log("  开机： " + JSON.stringify(boot));
 if (boot.undo !== 0) failures.push(`空文档的状态栏没写「可撤销 0 笔」（是 ${JSON.stringify(boot.text)}）⇒ 基线不可信 ✗`);
 if (boot.undoDisabled !== true) failures.push(`空文档的撤销按钮应当禁用（实际 ${JSON.stringify(boot.undoDisabled)}）✗`);
 
-// **画一笔**：页面内真实 pointer 手势（与创作者的操作同一条路径）。
 const PAINT = `(async () => {
   const board = document.getElementById("board");
   const rect = board.getBoundingClientRect();
@@ -127,7 +116,6 @@ if (await evaluate(PAINT) !== "dispatched") {
   process.exit(3);
 }
 
-// ① 画完之后：墨 > 0、状态栏 ≥ 1、按钮可用（**有界轮询**：落笔到状态刷新是异步的）。
 let afterPaint = null;
 let inkAfterPaint = 0;
 for (let i = 0; i < 40; i += 1) {

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法：node scripts/tool-render-memory-budget.mjs <base-url> [预算 MB]
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-render-memory-budget.mjs <base-url> [预算 MB]");

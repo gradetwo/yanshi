@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//   `write_batch` → `write_brush_stroke` → `write_import_image` → `finish_mutation` → `render_region` ✓）
-//
-//
-//
-// 用法：node scripts/tool-preview-decoupling.mjs <base-url>
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
@@ -57,7 +51,6 @@ const previewMs = (r) => {
   return t.preview_ms === undefined ? null : Number(t.preview_ms);
 };
 
-// —— ③ 先测基线（应当 > 0）——
 const plain = await call("brush_stroke", stroke(0));
 const plainMs = previewMs(plain);
 console.log(`  不带 preview ⇒ ok=${plain.ok}｜preview_ms=${plainMs}`);
@@ -69,7 +62,6 @@ check(
 );
 console.log(`  （参考：不带开关 preview_ms=${plainMs}｜带开关见下 ✓ —— 两者之差即省下的编码 ✓）`);
 
-// —— ① 必须接受 preview:false ——
 const off = await call("brush_stroke", stroke(1, { preview: false }));
 const offDetail = String((off.context || {}).detail || "");
 console.log(`  带 preview:false ⇒ ok=${off.ok}｜error=${off.error_code}｜detail=${offDetail.slice(0, 110)}`);
@@ -79,8 +71,6 @@ check(
   off.ok === true ? "" : "error=" + off.error_code + "｜" + offDetail.slice(0, 80),
 );
 
-// —— ② 接受之后，这一笔**不得产出预览** ——
-//
 if (off.ok === true) {
   const offMs = previewMs(off);
   const hasPreview = off.preview !== undefined && off.preview !== null;

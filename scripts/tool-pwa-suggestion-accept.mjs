@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-//
-//   ① **`preview_suggestion` 逐步全字段**：`index/tool/class/affects/estimated_region/
-//   ② **预检四类错误逐字**：未知工具／只读工具／参数缺失／效果名与范围／引用顺序 ✓；
-//   ⑤ **接受成功 = 逐步重放 ＋ `accept_suggestion` 原子**：`applied_atom_ids` 的
-//      `resolved_annotations:[]`、`pending_annotations:0` ✓；
-//   ⑩ **批量接受**：`accepted/failed/pending_annotations` ＋ 五项逐项
-//   ⑪ **`list_suggestions` 的冲突口径与服务端同源**（`suggestion_scope`＋`scopes_conflict`）：
-//   ⑫ **表漂移**：`gen-pwa-tool-specs.mjs --check` 必须退出 0（207 条工具的
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -40,7 +30,6 @@ const SERVER_DOC = `gsrv-${UNIQ}`;
 const LOCAL_DOC = `gloc-${UNIQ}`;
 const DOC_W = 96, DOC_H = 72;
 
-// ══ §表 工具表漂移（207 条：mutating 位 ＋ 参数名/类型/必填）════════════════════
 {
   const gen = spawnSync("node", ["scripts/gen-pwa-tool-specs.mjs", BASE, "--check"], { encoding: "utf8" });
   check(gen.status === 0,
@@ -69,7 +58,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **`get_log` 的 `actor` 筛选**（`callServer` 会注入 `actor:"human:judge"` ⇒ 0 行 ✓）⇒ 读日志走裸调用 ✓。 */
 const callServerBare = async (tool, args) => {
   const res = await nativeFetch(`${BASE}/api/tools/${tool}?token=${TOKEN}`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -99,7 +87,6 @@ if (!localCreated || localCreated.ok !== true) {
   process.exit(3);
 }
 
-/** **比对器 ✓**（与 `tool-pwa-pixel-stats` 同一口径：断结构不断字节 ✓）。 */
 function same(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") {
@@ -119,10 +106,6 @@ function same(a, b) {
   return false;
 }
 const show = (value) => String(JSON.stringify(value)).slice(0, 320);
-/** **去掉两边各自的「传输层噪声」✓**：
- *   · **服务端**：HTTP 信封的 `created/opened/timings` ✓（`timings` 每次都不一样 ✗ ⇒ 不能逐字比）；
- *   · **本地**：多出的诚实字段（`server`／说明串／回滚字段 ✓）。
- *   **共有的业务字段一律逐字比 ✓**（`ok` 保留 ✓ —— 本地也必须给 ✓）。 */
 const LOCAL_ONLY = ["server", "local_replay_note", "local_rollback_note",
   "rolled_back", "rolled_back_atom_ids", "rollback_skipped", "rollback_failed",
   "rollback_pending_atom_ids"];
@@ -135,7 +118,6 @@ const stripLocal = (body) => {
 };
 const detailOf = (res) => (res.body && res.body.context && res.body.context.detail) ?? null;
 
-/** **公共前序：服务端拒绝 ⇒ 前提不成立（`exit(3)`）✓；本地拒绝 ⇒ 产品失败 ✓**。 */
 async function setup(label, tool, args) {
   const [s, l] = await both(tool, args);
   if (s.status !== 200 || !s.body || s.body.ok === false) {
@@ -146,7 +128,6 @@ async function setup(label, tool, args) {
     `${label}：本地被拒 ✗ 状态 ${l.status}｜${show(l.body)}`);
   return [s, l];
 }
-/** **错误逐字比 ✓**（期望文本可分开给：原子 id 两边不同 ✓）。 */
 function compareError(label, srv, loc, status, code, expectedS, expectedL) {
   if (!srv.body || !loc.body) { check(false, `${label}：有一边读不出 JSON ✗`); return; }
   check(srv.status === status, `${label}：服务端状态码应为 ${status} ✗ 实测 ${srv.status}｜${show(srv.body)}`);
@@ -194,12 +175,10 @@ const layerIds = async (side) => {
   return res.body.layers.map((l) => l.layer_id || l.id);
 };
 
-// ══ 前序：L1 ＋ S1（红色矩形）════════════════════════════════════════════════
 const RECT = (x, y, w, h, color) => ({ geometry: { kind: "rect", bbox: { x, y, w, h } }, color });
 await setup("建图层 L1", "create_layer", { layer_id: "L1", name: "层 L1" });
 await setup("画 S1", "draw_shape", { layer_id: "L1", object_id: "S1", data: RECT(4, 4, 16, 16, [1, 0, 0, 1]) });
 
-// ══ §A preview(patch)：逐条全字段 ＋ 聚合量 ════════════════════════════════════
 const MIXED_PATCH = [
   { tool: "create_layer", arguments: { layer_id: "L2", name: "层 L2" } },
   { tool: "add_adjustment", arguments: { layer_id: "L2", adjustment_type: "brightness_contrast",
@@ -214,7 +193,6 @@ const MIXED_PATCH = [
   { tool: "draw_shape", arguments: { layer_id: "L2", object_id: "S3", bogus: 1,
     data: RECT(50, 10, 6, 6, [1, 1, 0, 1]) } },
   { tool: "draw_shape", arguments: { object_id: "S4", data: RECT(10, 50, 4, 4, [0, 1, 1, 1]) } },
-  // **∴ 必须选**服务端 mutating 的工具 ✗：`try_stroke` 在服务端是**只读** ✓
   { tool: "revert_to_seq", arguments: { seq: 1 } },
 ];
 const previewByPatch = async (side, patch) => side === "server"
@@ -245,7 +223,6 @@ const previewByPatch = async (side, patch) => side === "server"
   check(typeof vs.notes === "string" && vs.notes.includes("静态检查"), `§A notes 缺失或形状变了 ✗ ${show(vs && vs.notes)}`);
 }
 
-// ══ §B preview(suggestion_id) 与错误文案 ═══════════════════════════════════════
 const P_ACCEPT = [
   { tool: "create_layer", arguments: { layer_id: "L2", name: "层 L2" } },
   { tool: "draw_shape", arguments: { layer_id: "L2", object_id: "S2", data: RECT(20, 20, 10, 10, [0, 1, 0, 1]) } },
@@ -269,7 +246,6 @@ check(typeof lSugId === "string" && lSugId.length > 0, `§B 本地 suggest 没�
   check(sById.body && sById.body.suggestion_id === sSugId, `§B 服务端没回显 suggestion_id ✗ ${show(sById.body && sById.body.suggestion_id)}`);
   check(lById.body && lById.body.suggestion_id === lSugId, `§B 本地没回显 suggestion_id ✗ ${show(lById.body && lById.body.suggestion_id)}`);
 
-  // 三种错误 + patch 形状错 + 空 patch
   const sLog = await getLog("server"), lLog = await getLog("local");
   const sAtom = findAtomId(sLog, "create_layer", (r) => r.payload && r.payload.layer_id === "L1");
   const lAtom = findAtomId(lLog, "create_layer", (r) => r.payload && r.payload.layer_id === "L1");
@@ -303,7 +279,6 @@ check(typeof lSugId === "string" && lSugId.length > 0, `§B 本地 suggest 没�
     `§B 空 patch 的 applicable/total_steps 不对 ✗ ${show(sEmpty.body)}`);
 }
 
-// ══ §C accept 成功：重放 ＋ 接受原子 ═══════════════════════════════════════════
 const logBeforeAccept = { server: await getLog("server"), local: await getLog("local") };
 const seqBeforeAccept = { server: atomRows(logBeforeAccept.server).length, local: atomRows(logBeforeAccept.local).length };
 const [sAcc, lAcc] = [await callServer("accept_suggestion", { suggestion_id: sSugId }),
@@ -357,7 +332,6 @@ check(typeof lAcceptAtom === "string" && lAcceptAtom.length > 0, `§C 本地没�
   check(Array.isArray(lLayers) && lLayers.includes("L2"), `§C 本地应有图层 L2 ✗ ${show(lLayers)}`);
 }
 
-// ══ §D 重复接受：幂等 ═════════════════════════════════════════════════════════
 {
   const [s, l] = [await callServer("accept_suggestion", { suggestion_id: sSugId }),
     await localCall("accept_suggestion", { suggestion_id: lSugId })];
@@ -418,7 +392,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
   check(after.local === before.local, `§F 本地预检拒收却写了原子 ✗ ${before.local} → ${after.local}`);
 }
 
-// ══ §G 运行期失败：服务端部分应用／本地回滚（诚实差异）══════════════════════════
 {
   const [sSugG, lSugG] = await both("suggest", {
     patch: [
@@ -459,7 +432,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
     `§G 本地日志末条应为 revert ✗ ${show(atomRows(logLocal).slice(-2))}`);
 }
 
-// ══ §H 批量接受：五项混合 ＋ 闸门 ══════════════════════════════════════════════
 {
   const [sSugB, lSugB] = await both("suggest", { patch: [{ tool: "create_layer", arguments: { layer_id: "L6", name: "层 L6" } }],
     summary: "T-BATCH", priority: 4 });
@@ -519,7 +491,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
   compareError("§H 超过 64 条", sMany, lMany, 400, "invalid_argument", "一次最多接受 64 条建议（收到 65）");
 }
 
-// ══ §I list_suggestions 的冲突口径（整文档／同对象）════════════════════════════
 {
   const J = [
     { summary: "J-OBJ-A", priority: 3, patch: [{ tool: "draw_shape",
@@ -568,7 +539,6 @@ const lSugRId = lSugR.body && lSugR.body.suggestion_id;
     `§I pending/total 不同 ✗ 服务端 ${show(s.body && [s.body.pending, s.body.total])}｜本地 ${show(l.body && [l.body.pending, l.body.total])}`);
 }
 
-// ══ §J 本地诚实字段（多出来的说明必须存在且不冒充服务端）══════════════════════
 {
   const lPv = await previewByPatch("local", MIXED_PATCH);
   check(lPv.body && lPv.body.server === false, `§J 本地 preview 应标 server:false ✗ ${show(lPv.body && lPv.body.server)}`);

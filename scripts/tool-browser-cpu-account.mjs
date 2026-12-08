@@ -1,29 +1,8 @@
-//! **★ 浏览器内核的 **CPU 占用账** ✗ ★**（第 48 轮 ✓；**用户第 594 轮点名的方法 ✓**）。
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//!
-//! **∴ 依据（**用户第 594 轮 ✓）★**：
-//!   **∴ ② CPU 占用账 ✗**：**（浏览器内核 ✓）**用 CDP `Performance.getMetrics` 的
-//!     **`TaskDuration`** 当**代理** ✓ ⇒ **∴ 与**阶段一第 5 条记下的基线**逐项对比 ✓**** ✓✓
-//!
-//! **∴ 为什么需要它 ✗ ★**：**服务端的 CPU 账**可以用 `/proc` 量**✗（**见
-//!   `tool-render-cost-accounts.mjs` ✓）⇒ **∴ 而**离线内核跑在**浏览器**里 ✗
-//!     ⇒ **∴ 那里没有 `/proc`** ✗ ⇒ **∴ 唯一的官方代理**就是 **CDP 的 `TaskDuration`** ✓**** ✓✓
-//!
-//! **∴ 它量什么 ✗**：**同一段场景**（**导航 ⇒ 内核预热 ⇒ 真鼠标画一笔 ⇒ 等渲染 ✓）
-//!   ⇒ **∴ 在每个阶段前后各取一次** `Performance.getMetrics`**✗
-//!     ⇒ **∴ 差值**＝**该阶段的 TaskDuration（**秒 ✓）⇒ **∴ 报成毫秒 ✓**** ✓✓
-//!
-//! **∴ 且**（**阶段二的前置事实 ✓）★**：**如实报出**这个浏览器有没有 WebGPU**✗**：
-//!   `navigator.gpu` 是否存在 ＋ `requestAdapter()` 是否给出适配器 ✓
-//!   ⇒ **∴ 本机实测**是**没有**（**headless ＋ `--disable-gpu` ⇒ "No available adapters ✓）
-//!     ⇒ **∴ 所以**：**本脚本**默认**去掉 `--disable-gpu`**✗，**并**把结果**如实打印** ✓**** ✓✓
-//!
-//! **∴ 用法 ✗**：`node scripts/tool-browser-cpu-account.mjs [base-url] [--gpu]`
-//!   **∴ `--gpu`**✗：**加上 `--enable-unsafe-webgpu` 等标志再试一次 ✓**
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -105,7 +84,6 @@ const send = (method, params) => {
   return new Promise((resolve) => pending.set(id, resolve));
 };
 
-/** **∴ 取一次 `Performance.getMetrics` ✗**（**∴ 返回**名字 ⇒ 秒**的表 ✓）** ✓✓ */
 async function metrics() {
   const result = await send("Performance.getMetrics");
   const table = {};

@@ -1,12 +1,9 @@
-// criterion-target: static  ## 运行器据此决定是否注入 render=client（测静态文案（本地模式会把 endpoint_not_local 噪声算进中文））
-// **界面语言判据**：默认中文；经顶栏**语言选择器**切成英文后，**顶栏里不应再有中文**，切回来应恢复中文。
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// 用法：CDP_PORT=9xxx node scripts/browser-i18n.mjs "<viewer-url>"
 const url = process.argv[2];
 if (!url) { console.error("用法: node scripts/browser-i18n.mjs <viewer-url>"); process.exit(2); }
 const port = process.env.CDP_PORT || "9222";
@@ -110,7 +107,6 @@ const bodyProbe = `JSON.stringify((() => {
 })())`;
 
 const failures = [];
-// **钉法**：`Page.addScriptToEvaluateOnNewDocument` 在每个新文档的脚本之前把
 let langPinScript = null;
 const pinNavigatorLanguage = async (locale) => {
   if (langPinScript) {
@@ -170,9 +166,7 @@ else {
   if (String(en.newDoc).trim() !== "New") failures.push(`英文下「新建」应为 New，实为 ${en.newDoc}`);
   if (!String(en.toolbar).includes("Toolbar")) failures.push(`英文下工具栏开关应含 Toolbar，实为 ${en.toolbar}`);
   if (String(en.toggle).trim() !== "English") failures.push(`英文下开关应显示当前语言的自称名「English」，实为 ${en.toggle}`);
-  // **最强的一条**：顶栏里**一个中文都不该剩**（漏翻立刻红）
   if (en.headerChinese > 0) failures.push(`英文顶栏里仍有中文 ${en.headerChinese} 个：${en.headerChineseText}`);
-  // **更强的一条**：英文模式下**整页**（除日志、代码示例、语言开关）**不应再有中文**。
   const probe = JSON.parse(await evaluate(bodyProbe));
   console.log("  【整页】" + JSON.stringify(probe));
   if (probe.dataExempt && probe.dataExempt.length > 0) {
@@ -181,7 +175,6 @@ else {
   }
 if (!probe.paletteVisible) console.log("  【调色板祖先链】" + JSON.stringify(probe.paletteChain));
   if (probe.distinct > 0) failures.push(`英文模式下整页仍有 ${probe.distinct} 条中文：${JSON.stringify(probe.sample)}`);
-  // 只断言"默认布局下一定可见"的标签（工具栏刷新 ✓、调色板面板 ✓、顶栏文件菜单 ✓）；
   const labelVisible = { refresh: true, file: true, palette: probe.paletteVisible };
   for (const [name, ok] of Object.entries(probe.labels)) {
     if (labelVisible[name] === false) continue;      // 面板此刻不可见 ⇒ 不断言它的标签 ✓
@@ -196,9 +189,6 @@ let back = null;
 for (let i = 0; i < 40; i++) {
   await sleep(300);
   try {
-    // break ⇒ 快照读到的是静态 fallback（开关 "EN"、工具栏 "◧ 工具栏"）⇒ 看着像切回失败 ✗。
-    // 本机探针实测：重载后约 429ms 处条件已成立而脚本未完（toggle 仍为 "EN"），约 875ms
-    // 脚本才跑完（toggle "中文"、工具栏 "工具栏"）⇒ 300ms 一轮的旧循环正好能踩进这个窗口 ✓。
     const scriptDone = await evaluate(`document.readyState === "complete" && !!document.querySelector("#toggleRail svg")`);
     if (!scriptDone) continue;
     back = JSON.parse(await evaluate(snapshot));
@@ -210,7 +200,6 @@ if (!back || back.htmlLang !== "zh-CN") failures.push("切回中文后 html lang
 else if (!String(back.newDoc).includes("新建")) failures.push(`切回后「新建」应为中文，实为 ${back.newDoc}`);
 else if (String(back.toggle).trim() !== "中文") failures.push(`切回后开关应显示当前语言的自称名「中文」，实为 ${back.toggle}`);
 
-// 这里守**接线**：把浏览器语言换成 fr-FR、擦掉已存选择、不用 `?lang=` 进页面
 await pinNavigatorLanguage("fr-FR");
 await send("Page.navigate", { url: shellUrl });
 await sleep(700);

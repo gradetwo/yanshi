@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// **`export_png` 报告 head 与文档渲染水位**（第 1346 轮建立；**第 1364 轮改**：不再给误导的 `raster_pending`）
-//
-//
-//   ① 响应必须有 `head_seq` / `rendered_seq` / `raster_pending` 三个字段
-//   ② **恒等式**：`raster_pending === (rendered_seq < head_seq)`（两个数不一致就是矛盾）
-//   ③ 写一笔之后 `head_seq` 必须 ≥ 1（否则说明原子没进日志）
-//   ④ 同步模式正常导出后 `raster_pending` 必须是 `false`（否则调用方永远不知道该不该重导）
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-export-reports-staleness.mjs <base>");
@@ -43,14 +35,12 @@ if (typeof ex.head_seq === "number" && typeof ex.rendered_seq === "number") {
   else bad(`② rendered_seq 不该超过 head_seq ⇒ 实测 ${ex.rendered_seq} > ${ex.head_seq}`);
   if (ex.head_seq >= 1) ok(`③ head_seq=${ex.head_seq}（≥1 ⇒ 原子进了日志）`);
   else bad(`③ 写过一笔之后 head_seq 应 ≥ 1 ⇒ 实测 ${ex.head_seq}`);
-  // **⇒ 第 1364 轮的关键断言**：**不许**再出现 `raster_pending`
   if (!("raster_pending" in ex)) ok("④ 不再返回误导字段 raster_pending");
   else bad("④ 不该再有 raster_pending ⇒ 它对「导出是否完整」是误导的（导出总是同步重渲）");
 } else {
   bad("② 两个字段的类型不对（都应是 number）");
 }
 
-// **⑤ 真正该验的**：`wait_for_render:false` 之后导出，图**仍然完整**
 {
   const lag = `lag_${stamp}`;
   const d2 = await post("/api/documents", { doc_id: lag, width: 256, height: 256 });

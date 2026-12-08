@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// 台账的「节号」是 append-only 而**两个作者各自数自己的** ⇒ 必然撞（第 746 轮第三次踩中）
 import { readFileSync, writeFileSync } from "node:fs";
 
 const LEDGER = process.env.YANSHI_LEDGER || "docs/design/brush-capability-gap.md";
@@ -49,7 +48,6 @@ function emitCn(n) {
     if (d) {
       if (needZero && started) out += "零";
       needZero = false;
-      // 「十」「十二」不带前导一（本台账 1–19 就是这么写的）
       if (!(d === 1 && base === 10 && !started)) out += D[d];
       out += u;
       started = true;
@@ -63,7 +61,6 @@ function emitCn(n) {
   return out;
 }
 
-// 节头 = 以「## 」开头的行；号必须是「中文数字 + 、」
 const allHeaders = text.split("\n").filter((l) => l.startsWith("## "));
 if (allHeaders.length === 0) {
   console.log("  ⊘ 不可判：这份输入里一条「^## 」也没有 ⇒ 判据前提不成立（不是产品失败）");
@@ -83,7 +80,6 @@ check(
   malformed.length === 0,
   `每条「^## 」都是「中文数字、标题」（实测 ${allHeaders.length} 条里 ${malformed.length} 条不是${malformed.length ? "：" + malformed.slice(0, 3).map((l) => l.slice(0, 24)).join("｜") : ""}）`
 );
-// ①b 解析器自测：1..999 每个整数 encode→parse 必须回到原值
 const rt = [];
 for (let n = 1; n < 1000; n++) {
   const s = emitCn(n);
@@ -94,7 +90,6 @@ check(
   `号与整数互转对 1..999 全部可逆（实测 ${rt.length} 个不可逆${rt.length ? "：" + rt.slice(0, 3).join("｜") : ""}）`
 );
 
-// ② 撞号必须在已登记名单里（本轮抓到的正是这一类：上游用了 458/459，我的族同号）
 const counts = new Map();
 for (const h of headers) counts.set(h.num, (counts.get(h.num) || 0) + 1);
 const dups = [...counts.entries()].filter(([, c]) => c > 1).map(([n]) => n);
@@ -109,13 +104,11 @@ check(
   staleReg.length === 0,
   `已登记的撞号仍然撞着（名单 ${KNOWN_DUP.length} 条｜已过期 ${staleReg.length}${staleReg.length ? "：" + staleReg.join("｜") + " ⇒ 它们已经不撞了，从名单里删掉" : ""}）`
 );
-//    不加边界会把它读成一条引用（实测过）
 const known = new Set(counts.keys());
 const NUM = "[零一二三四五六七八九十百千]";
 const refs = [];
 for (const m of text.matchAll(new RegExp(`§\\s*(${NUM}{2,6})(?!${NUM})`, "g"))) refs.push(m[1]);
 for (const m of text.matchAll(new RegExp(`\\[\\s*(${NUM}{2,6})(?!${NUM})\\s*\\]`, "g"))) refs.push(m[1]);
-//     ② `known` 的键是**中文数字** ✓ ⇒ 用**已有的 `emitCn`**（第 47 行 ✓）转回中文再查 ✓
 for (const m of text.matchAll(new RegExp(`第\\s*(\\d{1,4})\\s*节`, "g"))) {
   const cn = emitCn(Number(m[1]));
   if (cn) refs.push(cn);
@@ -172,7 +165,6 @@ check(
   `节号双向互转一致（实测 ${roundBad.length} 个不 round-trip${roundBad.length ? "：" + roundBad.slice(0, 3).join("｜") : ""}）`
 );
 
-//   ⇒ **唯一能做的**：**不许再增长** ✓（棘轮 ✓ —— 与 `check-vendor-determinism-ratchet` 同一形态 ✓）
 const DIGIT_REF_UNMARKED = /(?<!外|他们|对方)§[0-9]/g;
 const RATCHET_FILE = "scripts/criteria-ledger-digit-refs.json";
 let DIGIT_REF_RATCHET = 430;

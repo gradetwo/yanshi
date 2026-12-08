@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法：node scripts/tool-bitmap-tiles-render.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法：node scripts/tool-bitmap-tiles-render.mjs <base-url>");
@@ -35,7 +30,6 @@ async function rawRegion(doc, token, region) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-/** 量"撤销最近一笔"前后的像素差 ✓ —— 这是本轮一直在用的手法 ✓（比只看一个采样点可靠 ✓）。 */
 async function changedPixels(doc, token, region) {
   const before = await rawRegion(doc, token, region);
   const undo = await call("/api/tools/undo_last", { count: 1 }, doc, token);

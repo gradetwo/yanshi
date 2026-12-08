@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ② **零点存在且在半色附近**：`color = 底色 × 0.5` 时 |Δ| **< 8**
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-smart-texture-brightening.mjs <base>");
@@ -84,7 +80,6 @@ if (dDark === null || dLight === null || dHalf === null) {
 
 console.log(`  ③ 打印：缺省 Δ ${dDefault === null ? "n/a" : dDefault.toFixed(1)}｜= 底色 Δ ${dSame === null ? "n/a" : dSame.toFixed(1)}`);
 
-// ④ neutral: true 的 |Δ|
 if (neutralDeltas.every((d) => d !== null)) {
   const worst = Math.max(...neutralDeltas.map((d) => Math.abs(d)));
   const shown = neutralDeltas.map((d) => d.toFixed(1)).join(", ");
@@ -94,11 +89,9 @@ if (neutralDeltas.every((d) => d !== null)) {
   console.log("  ○ ④ 未验：有一档建文档失败");
 }
 
-// ① 单调
 if (dLight > dDark) ok(`① 单调：color 0.65 ⇒ Δ ${dLight.toFixed(1)} > color 0.35 ⇒ Δ ${dDark.toFixed(1)}`);
 else bad(`① Δ 必须随 color 单调增 ⇒ 实测 0.65 给 ${dLight.toFixed(1)}、0.35 给 ${dDark.toFixed(1)}`);
 
-// ② 零点在「半色」附近
 if (Math.abs(dHalf) < 8) ok(`② 半色（${(G * 0.5).toFixed(3)}）⇒ Δ ${dHalf.toFixed(1)}（|Δ| < 8 ⇒ 均值基本不变）`);
 else bad(`② color = 底色一半时均值应基本不变 ⇒ 实测 Δ ${dHalf.toFixed(1)}（要求 |Δ| < 8）`);
 

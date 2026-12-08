@@ -1,12 +1,7 @@
 #!/usr/bin/env node
-// **内核的数学必须两端同源**（第 809 轮）：`crates/yanshi-render` 与 `crates/yanshi-core` 是
-//
-//
-//
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// ⚠️ **范围必须包含 wasm 门面层** ✗（第 821 轮实测 ✓）：原先只扫 render/core ✓ ⇒
 const ROOTS = ["crates/yanshi-render/src", "crates/yanshi-core/src", "crates/yanshi-wasm/src"];
 const FORBIDDEN = [
   "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",

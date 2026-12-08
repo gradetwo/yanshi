@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-//
-// **∴ 症状 ✗**（**修前实测 ✓**）：核心 profile 82 个工具的 `inputSchema` 里
-//
-//   ⇒ **严格客户端**（含部分 MCP 客户端 ✓）会因这一处**拒绝整份 schema／拒绝工具发现** ✗
-//   ⇒ **∴ 代价不是"少一个类型标注"** ✗ 而**是"整批工具都用不了"** ✓ ★
-//
-//   ② **没改坏别的** ✓：工具数与关键参数还在 ✓（不能把整个 properties 删光来"修好" ✗）；
-//
-//
-// 用法：node scripts/mcp-schema-no-any.mjs <base-url>
 import { execFileSync } from "node:child_process";
 
 const base = (process.argv[2] || "").replace(/\/+$/, "");
@@ -35,7 +25,6 @@ const listTools = (profile) => {
   }
 };
 
-/// 递归找**任何一层**的 `type` 里出现 `any` ✓（含数组写法 ✓）。
 const findAnyType = (node, tool, path, hits) => {
   if (Array.isArray(node)) {
     node.forEach((item, index) => findAnyType(item, tool, `${path}/${index}`, hits));
@@ -67,7 +56,6 @@ for (const profile of ["core", "all"]) {
   if (hits.length > 0) {
     failures.push(`${profile} 里有 ${hits.length} 处非法的 \`type:"any"\`（JSON Schema 无此类型 ⇒ 严格客户端会拒绝整份 schema ✗）`);
   }
-  // ② 没改坏别的：工具数与"曾经受影响的参数"都还在 ✓
   if (profile === "core") {
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     for (const [tool, param] of [["brush_stroke", "color"], ["brush_stroke", "color_to"], ["analyze_region", "region"]]) {

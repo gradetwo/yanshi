@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-//   ① taper>0 与基线不同 ② pressure 正负都不同 ③ 正负压力互相不同（符号真的起作用）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,13 +44,10 @@ if (Number(pos.painted_pixels) === Number(a.painted_pixels)) {
 if (Number(neg.painted_pixels) === Number(a.painted_pixels)) {
   failures.push(`pressure_shape=-0.8 的输出与基线相同（都是 ${a.painted_pixels}）⇒ 参数没生效 ✗`);
 }
-// 符号必须真的起作用（正负给不同结果）——只验"与基线不同"的话，一个恒定的扰动也能骗过
 if (Number(pos.painted_pixels) === Number(neg.painted_pixels)) {
   failures.push(`pressure_shape 正负给出相同结果（都是 ${pos.painted_pixels}）⇒ 符号没起作用 ✗`);
 }
 
-// ⑤ 意图参数（顶层 stroke_taper / pressure_shape）与 brush_params 两条路必须等价
-// 于是"两条路不同"是假的——那是我自己的测试写错，不是产品问题）
 const tIntent = await stroke(120, { stroke_taper: 0.8 });
 const tParam = await stroke(120, { brush_params: { stroke_taper: 0.8 } });
 console.log(`  意图 stroke_taper ${tIntent.painted_pixels}｜brush_params stroke_taper ${tParam.painted_pixels}`);

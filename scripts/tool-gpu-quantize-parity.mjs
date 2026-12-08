@@ -1,22 +1,8 @@
-//! **★ GPU 量化切片的**一致性判据** ✗ ★**（第 50 轮 ✓；**§6.3 的 ④ ＋ 第 594 轮的要求 ✓**）。
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//!
-//! **∴ 判什么 ✗ ★**：
-//!   **∴ ①** **有适配器时**：`yanshiGpuQuantize` **必须**返回 `backend === "gpu"`**✗**
-//!     ＋ **必须**返回一个**数值型** `maxChannelDelta`**✗**
-//!       ⇒ **★ 不许**用恒 0 冒充 ✓（**∴ 那**是目标明文禁止的 ✓）★**** ✓✓
-//!   **∴ ②** **`maxChannelDelta` 必须 ≤ 1** ✗**（**§6.3 的容差口径 ✓，**与 `export_small` 同款 ✓）**
-//!   **∴ ③** **没有适配器时**：**必须**抛错**✗
-//!     ⇒ **∴ 不许**静默降级到 CPU 却报成 GPU ✓**（**第 7 条 ✓）
-//!   **∴ ④** **同一输入两次** ⇒ **GPU 结果必须**逐字节相同**✗（**确定性 ✓）** ✓✓
-//!
-//! **∴ 用法 ✗**：`node scripts/tool-gpu-quantize-parity.mjs <base-url> [--gpu]`
-//!   **∴ 不带 `--gpu`**✗：**本机**拿不到适配器 ⇒ **∴ 走 ③ 的路径 ✓**
-//!   **∴ 带 `--gpu`**✗：**加上 Vulkan 标志 ⇒ **∴ 走 ① ② ④ 的路径 ✓**** ✓✓
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";

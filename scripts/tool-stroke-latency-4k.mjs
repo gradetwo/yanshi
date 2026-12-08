@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-//
-// **需求出处**：`~/patch/yanshi-引擎MCP需求建议-20261014.md` 的硬约束 ——
-// **「4K 上一笔 ≤ ~100ms」**。
-//
-// **为什么要有它**：仓库里原来只有 `tool-latency-tiers.mjs`（量的是**渲染**的冷/热/below 命中三档，
-//
-// **口径**：
-//   * 建一个 **4096×4096** 的文档（一图层）=> 量 **`brush_stroke` 这一次调用**的墙钟；
-//   * 先做一次"热身笔"（不计量）=> 再采 **N 次**（缺省 5）取**中位数**，并报**极差**（两本账的规矩）；
-//
-// **退出码**（照仓库约定）：
-//   * `0` 中位数 ≤ 预算；
-//   * `2` 用法错。
-//
-// **用法**：node scripts/tool-stroke-latency-4k.mjs <base-url> [--side 4096] [--budget-ms 100] [--runs 5]
 const argv = process.argv.slice(2);
 const base = (argv[0] || "").replace(/\/+$/, "");
 if (!base) {
@@ -69,7 +54,6 @@ const main = async () => {
         brush: "100%_Opaque",
         size: 40,
         color: { r: 200, g: 100, b: 50, a: 255 },
-        // 一笔 ~200px 长（有点长度，才像"真的一笔"；太短会量成常数开销）
         points: [
           [200 + index * 5, 400],
           [400 + index * 5, 520],
@@ -79,7 +63,6 @@ const main = async () => {
       token,
     );
 
-  // 热身（不计量）：第一次调用会带上懒初始化/首帧分配
   const warm = await stroke(99);
   if (!warm || warm.ok !== true) {
     console.error(`❌ 判不了：热身笔失败（${JSON.stringify(warm).slice(0, 160)}）=> 退出码 3`);
@@ -99,7 +82,6 @@ const main = async () => {
     if (result.timings && typeof result.timings === "object") lastTimings = result.timings;
     samples.push(elapsed);
   }
-  //
   const BASE_SIDE = 1024;
   let baseline = null;
   try {

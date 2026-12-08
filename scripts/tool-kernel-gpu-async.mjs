@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ① `gpu_probe_async` 与 `gpu_quantize_async` **存在** ＋ **带 `#[wasm_bindgen]`**
-//   ④ `Cargo.toml` 的 `gpu` feature **三项齐全**
-//      （**`yanshi-render/gpu` ＋ `dep:yanshi-gpu` ＋ `dep:wasm-bindgen-futures` ✓）
-//
-//
 
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";

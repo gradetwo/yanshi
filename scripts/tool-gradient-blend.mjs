@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **`gradient_blend` 判据** ✓（AI 画家需求 P0-1.2 ✓）：两点之间自动生成**过渡笔触** ✓。
-// 它现在必然红 ✓（工具还不存在 ✓）—— 这就是"先写判据、先看红" ✓。
-//
-// 用法：node scripts/tool-gradient-blend.mjs <base-url> [docId]
 const base = process.argv[2];
 const docId = process.argv[3] || "gb1";
 if (!base) { console.error("用法: node scripts/tool-gradient-blend.mjs <base-url> [docId]"); process.exit(2); }
@@ -41,7 +37,6 @@ if (result.ok !== true) {
   if (first && String(first).toLowerCase() !== "#2040a0") failures.push("首笔颜色不是 from");
   if (last && String(last).toLowerCase() !== "#f0e0c0") failures.push("末笔颜色不是 to");
   const region = await call("render_region", { region: { x: 0, y: 0, w: 300, h: 200 }, include_image: true, max_px: 200000 }, token);
-  // **形状以实测为准** ✓：HTTP 的 `callTool` 回的是**工具原始 JSON** ⇒ 图在 `image.data`
   const image = region.image || {};
   if (!image.data) failures.push("拿不到渲染图 ⇒ 无法判断过渡（响应键：" + Object.keys(region).join(",") + "）");
   else {

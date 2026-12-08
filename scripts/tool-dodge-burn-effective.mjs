@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-//
-//   （`masks.dodge/burn` 对不对得上 `mask_ids` ✓）⇒ 它对本工具**最要紧的那件事**是盲的 ✗
-//   本轮实测的两个缺陷它一条都抓不到：
-//      （`crates/yanshi-render/src/render.rs` 的 `Primitive::Adjustment` ⇒ `layer_buffer` ✓）
-//      `blend.rs` 的 `soft_light` 提亮支把 W3C 那条三次式 `((16Cb−12)Cb+4)Cb` 写成
-//      中暗调上是反的 ✗ 现在随 `blend.rs` 一并修掉 ✓ 本条 B 臂就是它的守卫 ✓。
-//
-//
-//   ③ `blend.rs` 的 `* cb` 改回 `* cb.sqrt()` ⇒ **B 红** ✓ 实测读数正是当年那个 **19**
-//     ⇒ 同一次改动里 `blend.rs` 的单位测试也红（`柔光 (0.2,0.8) 应为 ≈0.3488，实测 0.0877` ✓）；
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-dodge-burn-effective.mjs <server-base>");
@@ -50,8 +40,6 @@ const layBands = async (token, doc) => {
     if (filled?.ok !== true) { console.error(`  ⊘ 不可判：第 ${i} 带铺色失败 ⇒ ${JSON.stringify(filled).slice(0, 160)}`); process.exit(3); }
   }
 };
-/// **只读服务端的合成像素** ✓：`sample_colors` 走的是渲染那条真路 ✓
-/// ⇒ 判据里不出现任何"自己算 soft_light"的代码（那会变成第二个真值 ✗）。
 const composite = async (token, doc, points) => {
   const res = await call(token, doc, "sample_colors", { points });
   const samples = res?.samples;
@@ -64,7 +52,6 @@ const composite = async (token, doc, points) => {
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// ── A／B／C：gray 变体 ─────────────────────────────────────────────────────────
 {
   const { doc, token } = await mkDoc();
   await layBands(token, doc);
@@ -129,7 +116,6 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   }
 }
 
-// ── D：curves 变体 ────────────────────────────────────────────────────────────
 {
   const { doc, token } = await mkDoc();
   await layBands(token, doc);

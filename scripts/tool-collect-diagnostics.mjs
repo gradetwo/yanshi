@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法（runner 会给 <base> <doc> <token>）：node scripts/tool-collect-diagnostics.mjs <base> <doc> <token>
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { spawn, execFileSync } from "node:child_process";
@@ -45,7 +40,6 @@ const zipNames = (path) => {
   return JSON.parse(out);
 };
 
-// ---- 让这份文档真的有内容（原子 / 渲染 / 缩略图）--------------------------------
 const call = async (tool, args) => {
   const response = await fetch(`${base}/api/tools/${tool}?doc=${encodeURIComponent(doc)}&token=${encodeURIComponent(token)}`, {
     method: "POST",
@@ -62,7 +56,6 @@ const filled = await call("fill_region", {
 check(filled && filled.ok !== false, "前置：往被测文档里画一笔（fill_region）",
   filled && filled.ok === false ? JSON.stringify(filled).slice(0, 160) : `head=${filled && filled.head_seq}`);
 
-// ---- ① Web 面：真的下载一个 zip -------------------------------------------------
 const webUrl = `${base}/api/diagnostics?doc=${encodeURIComponent(doc)}&token=${encodeURIComponent(token)}`;
 const webResponse = await fetch(webUrl);
 check(webResponse.ok, "Web GET /api/diagnostics 返回 2xx", `status=${webResponse.status}`);
@@ -75,7 +68,6 @@ writeFileSync(webPath, webBytes);
 const headerEntries = (webResponse.headers.get("x-yanshi-diagnostics-entries") || "")
   .split(",").map((s) => s.trim()).filter(Boolean);
 
-// ---- ② MCP 面：spawn 真进程、调工具、拿 path 指向的 zip --------------------------
 const root = join(work, "mcp-root");
 const mcpZip = join(work, "mcp.zip");
 const child = spawn(MCP_BIN, ["--root", root, "--doc", doc, "--width", "200", "--height", "150"],
@@ -124,7 +116,6 @@ const mcpReported = Array.isArray(mcpValue.entries) ? mcpValue.entries : [];
 check(mcpReported.join(",") === REQUIRED.join(","),
   "MCP 自报的 entries 等于固定清单", `自报 ${mcpReported.length} 条`);
 
-// ---- ③ 两侧都用真 zip 读取器列条目，逐字比对 -------------------------------------
 let web = { names: [], bad: "unreadable" };
 let mcp = { names: [], bad: "unreadable" };
 try { web = zipNames(webPath); } catch (error) { check(false, "Web zip 能被 Python zipfile 打开", String(error).slice(0, 160)); }
@@ -140,7 +131,6 @@ check(web.names.join(",") === mcp.names.join(","), "**两面条目逐字相同**
 check(headerEntries.join(",") === web.names.join(","), "Web 响应头里的条目名与包内实际条目一致",
   headerEntries.join(","));
 
-// ---- ④ 包体里不许出现当前令牌（privacy 硬要求；真实字节上扫）----------------------
 const key = process.env.YANSHI_API_KEY || "";
 const secrets = [token, key].filter((value) => value && value.length >= 8);
 for (const secret of secrets) {

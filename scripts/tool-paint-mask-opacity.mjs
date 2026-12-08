@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//  **必须先 erase 到 0 再 paint** —— `create_mask` 建出来的区域本来就是 1.0，
-//  实测（擦到 0 后，同一位置）：
-//
-//  （锚点 `.unwrap_or(1.0)\n.clamp(0.0, 1.0);\n    let flow = args` —— 加 `let flow` 才唯一）⇒
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,7 +32,6 @@ for (const op of [0.2, 0.5, 1.0]) {
   await call("create_layer", { layer_id: lid, name: lid });
   await call("fill_region", { layer_id: lid, shape: { kind: "rect", x: 0, y: 0, w: 300, h: 300 }, color: [0.9, 0.1, 0.1, 1.0] });
   await call("create_mask", { mask_id: `m${lid}`, shape: { kind: "rect", x: 100, y: 0, w: 100, h: 300 } });
-  // 关键：先擦到 0，否则 paint 到 1.0 看不出 opacity 的差别
   await call("paint_mask", { mask_id: `m${lid}`, mode: "erase", size: 120, points: [[150, -20, 1], [150, 320, 1]] });
   await call("set_property", { layer_id: lid, key: "mask_id", value: `m${lid}` });
   const r = await call("paint_mask", { mask_id: `m${lid}`, mode: "paint", opacity: op, size: 60, points: [[150, 20, 1], [150, 280, 1]] });

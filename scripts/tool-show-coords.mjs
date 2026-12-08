@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// **★ `render_region {show_coords}`：导出坐标水印（Muse 建议 4，P2）★**
-//
-// **它解决的那一点** ✓：`render_region` **已经**回报 `requested_region` / `rendered_region` /
-//
-// **判据要证的三件事**：
-//
-// 用法：node scripts/tool-show-coords.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-show-coords.mjs <base-url>");
@@ -76,7 +69,6 @@ const main = async () => {
     bad.push(`① 两张图尺寸不一致（${a.length} vs ${b.length}）⇒ 水印不该改尺寸 ✗`);
   }
 
-  // ① 默认不叠：与不传参数逐字节相同
   const again = await call(doc, token, "render_region", { region, raw: true, show_coords: false });
   const c = await pixels(again.raw_url || again.rawUrl);
   let sameAsPlain = a.length === c.length;
@@ -84,7 +76,6 @@ const main = async () => {
   console.log(`  ① show_coords: false ⇒ 与不传参数逐字节相同=${sameAsPlain}`);
   if (!sameAsPlain) bad.push("① `show_coords: false` 必须与不传参数**逐字节相同** ✗（默认出图要干净 ✓）");
 
-  // ② 打开后确实变了
   let differences = 0;
   for (let i = 0; i < Math.min(a.length, b.length); i += 1) if (a[i] !== b[i]) differences += 1;
   console.log(`  ② show_coords: true ⇒ 与默认相比 ${differences} 个字节不同`);
@@ -95,7 +86,6 @@ const main = async () => {
     );
   }
 
-  // ③ 水印只动角落：把画布切成"角落带"与"其余"，其余必须逐字节不变
   const width = plain.width || shown.width || 200;
   const height = plain.height || shown.height || 150;
   const band = Math.max(24, Math.round(height * 0.25));

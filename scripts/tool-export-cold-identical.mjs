@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//  现有的 `tool-export-reopen-identical.mjs` 只覆盖「同进程内两次导出」，
-//  真正的 D08（「不连续瓦片缓存被重复混合，热导出与冷打开灰度不同」）要**重启进程**才验得到。
-//  做法：起服务 → 画 4 笔不连续笔画 → 导出 A → **杀进程** → 用同一 --root 重启 →
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -30,7 +27,6 @@ const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex").sl
 async function boot() {
   const proc = spawn(bin, ["--root", root, "--doc", DOC, "--width", "300", "--height", "300",
     "--bind", `127.0.0.1:${PORT}`], { stdio: "ignore", detached: false });
-  // 不接就会冒泡成未捕获异常 —— CI 日志里是 `node:events:497`，退出码 1，
   let spawnError = null;
   proc.on("error", (e) => { spawnError = e; });
   for (let i = 0; i < 60; i += 1) {
@@ -46,7 +42,6 @@ async function boot() {
 }
 const stop = async (proc) => { proc.kill("SIGKILL"); await sleep(600); };
 
-// —— 第一次：建文档、画笔画、热导出 ——
 let proc = await boot();
 let token;
 {
@@ -67,7 +62,6 @@ let token;
 }
 await stop(proc);
 
-// —— 第二次：**冷打开**同一 root，导出 ——
 proc = await boot();
 let coldOk;
 {

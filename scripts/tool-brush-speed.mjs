@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// 用法：node scripts/tool-brush-speed.mjs <server-base> <doc-id> <token>
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-brush-speed.mjs <base> <doc> <token>");

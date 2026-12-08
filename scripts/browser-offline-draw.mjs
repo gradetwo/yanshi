@@ -1,14 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-// **离线画一笔**判据（目标 (A)③⑥）：断网后仍必须能在画布上画出墨。
-// 真正的要求是**离线下还能画**（本地渲染 + 本地状态，服务端不在也算数）。
-// 用法：node scripts/browser-offline-draw.mjs <viewer-url> [cdpPort]
 const url = process.env.YANSHI_VIEWER_URL || process.argv[2];
 const port = process.env.CDP_PORT || "9333";
 if (!url) { console.error("用法: node scripts/browser-offline-draw.mjs <viewer-url> [cdpPort]"); process.exit(2); }
@@ -109,7 +105,6 @@ const STROKE = (originX, originY) => `(async () => {
   board.dispatchEvent(new PointerEvent("pointerup", at(ox + 0.32, oy + 0.2, { buttons: 0 })));
   return { ok: true, steps: 5, brushAtPointerDown: brushAtPointerDown };
 })()`;
-// **统计计数**：能区分"预览被跳过"（有 skip 计数）与"根本没走到"（一个计数都没有）
 const STATS = `(() => {
   const found = {};
   for (const key of Object.keys(window)) {
@@ -159,7 +154,6 @@ if (!(brushOptions.nonEmpty >= 1)) {
   process.exit(1);
 }
 
-// ① 在线：画一笔，记录**这一笔自己的增量**
 const before1 = await evaluate(INK);
 const online = await evaluate(STROKE(0.10, 0.12));
 await sleep(1500);
@@ -285,9 +279,6 @@ const failures = [];
 if (!brushOptions || !(brushOptions.nonEmpty >= 1)) {
   failures.push("#brush 里没有非空选项（" + JSON.stringify(brushOptions) + "）⇒ 判据无效");
 }
-//     ```
-//     {"failed":false,"status":501,"bytes":307,"onLine":false,"swControlled":true}
-//     ```
 if (!(controlProbe && controlProbe.failed)) {
   if (controlProbe && controlProbe.swControlled === true && controlProbe.onLine === false) {
     console.log(

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-// 判据：同一个笔刷用**四种写法**都应当命中同一个 `.myb`；而**错名**的报错必须给出可行动的建议。
-// 用法：node scripts/tool-brush-names.mjs <server-base>
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];

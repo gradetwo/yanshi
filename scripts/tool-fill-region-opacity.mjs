@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-fill-region-opacity.mjs <base>");
@@ -55,14 +52,12 @@ if (!a1 || !a5 || !a2) {
 if (a5[2] > 60) ok(`① 数组颜色 + opacity 0.5 ⇒ 中心 ${JSON.stringify(a5)}（蓝通道 ${a5[2]} > 60 ⇒ 真的半透明）`);
 else bad(`① opacity 0.5 必须真的半透明 ⇒ 实测中心 ${JSON.stringify(a5)}（蓝通道 ${a5[2]}，近乎全不透明）`);
 
-// ② 单调
 if (a1[2] < a5[2] && a5[2] < a2[2]) {
   ok(`② 单调：α 1.0→0.5→0.2 的蓝通道 ${a1[2]} < ${a5[2]} < ${a2[2]}`);
 } else {
   bad(`② 越透明越接近底色 ⇒ 蓝通道应严格递增 ⇒ 实测 ${a1[2]}, ${a5[2]}, ${a2[2]}`);
 }
 
-// ③ 对象形态回归守卫
 const o5 = await measure("obj5", 0.5, { r: 0, g: 0, b: 0, a: 255 });
 if (o5 && o5[2] > 60) ok(`③ 对象颜色 {r,g,b,a} + opacity 0.5 ⇒ 中心 ${JSON.stringify(o5)} 也半透明`);
 else bad(`③ 对象形态也必须应用 opacity ⇒ 实测 ${JSON.stringify(o5)}`);

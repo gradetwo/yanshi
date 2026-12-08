@@ -1,5 +1,3 @@
-// **评论面板的真机验收** ✓：在界面里发一条评论 → 面板列出 → 服务端 `get_log kind=comment` 也能查到 ✓。
-// 两条事实 ✓：① 面板行数 1→2 ✓；② 服务端原子数一致 ✓。
 (async () => {
   const out = {};
   const params = new URLSearchParams(location.search);
@@ -15,7 +13,6 @@
   out.panelExists = !!document.getElementById("commentList");
   out.rowsBefore = document.querySelectorAll("#commentList .annotation-row").length;
   out.serverBefore = await serverComments();
-  // ① 在界面里发一条 ✓（走输入框 + 按钮 ✓）
   const box = document.getElementById("commentText");
   if (box) { box.value = "这一笔的肩线可以再压一点（界面验收）"; box.dispatchEvent(new Event("input", { bubbles: true })); }
   const post = document.getElementById("commentPost");

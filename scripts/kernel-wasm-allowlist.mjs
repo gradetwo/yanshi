@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-// 背景（实测 ✓）：`yanshi-core` / `yanshi-render` 是**服务端与浏览器共用**的内核 ✓
-// （`crates/yanshi-wasm` 就是依赖它们 + `Renderer` + `encode_png` ✓）。
-//
-//
-// ⚠️ **白名单按"锚点"匹配，不按行号**（第 789 轮改 ✓）：
-//
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -16,8 +9,6 @@ const ALLOWED = [
     why: "调试标签 object_probe_label：wasm 上返回空串（只是日志/诊断字符串，不参与像素）" },
   { file: "crates/yanshi-render/src/buffer.rs", anchor: "let _ = workers;",
     why: "量化行编码（encode_quantized_rows）的 wasm32 分支：wasm32 没有共享内存线程 ⇒ 该目标下整条并行路径被 cfg 掉、改为**纯串行** ✓。它**不改变像素** ✓：并行只是把同一份编码工作分块，每个输出字节只由该字节自己的输入决定 ⇒ 串行与并行**逐字节相同** ✓，而这一点已经有既有判据钉住（`crates/yanshi-render/tests/quantize_no_copy.rs` 与分块一致性判据 ✓）。⇒ 属于「按目标分叉但不影响像素」的登记范围 ✓。" },
-  // **∴ 锚点必须是 `cfg` 之后的**第一行** ✗**（**第 772 轮实测 ✓）：
-  //     ＋ **∴ 即**：**它**用「**cfg 之后那一行**」当锚点**✗
   { file: "crates/yanshi-core/src/probe.rs", anchor: "#[derive(Clone, Copy)]",
     why: "wasm32 的哑计时器（struct 之前的 derive）：该目标不支持 std::time::Instant ⇒ 用空结构体替代；它只服务于性能观测 ⇒ **没有任何数值进入像素路径** ✓" },
   { file: "crates/yanshi-core/src/probe.rs", anchor: "impl ProbeClock {",
@@ -41,14 +32,10 @@ for (const root of roots) {
     const lines = readFileSync(path, "utf8").split("\n");
     lines.forEach((text, index) => {
       if (!text.includes('cfg(target_arch = "wasm32")')) return;
-      // **锚点 = 这个 cfg 之后的第一个"非空且非注释"行** ✓ ⇒ 与行号无关 ✓。
       let anchorLine = "";
       for (let k = index + 1; k < lines.length; k += 1) {
         const trimmed = lines[k].trim();
         if (!trimmed || trimmed.startsWith("//")) continue;
-        // 而 `{` **没有任何信息** ✗：不同的 cfg 会产生**同一个锚点** ⇒ 判据**无法区分**它们 ✗
-        //（2026-10-06 CI 实测：`crates/yanshi-render/src/buffer.rs:368` 报"未登记 ⇒ 其后是 "{"" ✓）。
-        // ⇒ 继续往后找**有内容的**那一行 ✓（这样锚点仍然与行号无关 ✓，只是更具体 ✓）。
         if (trimmed === "{") continue;
         anchorLine = trimmed;
         break;

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -33,7 +31,6 @@ for (const file of files) {
   const text = readFileSync(file, "utf8");
   if (!text.includes("std::env::temp_dir()")) continue;
   const { guarded, bound } = classifyCleanup(text);
-  //   ① 调用点绑定：`let _g = Cleanup(dir.clone());`
   if (!guarded) { offenders.push(`${file}（没有 Drop 清理器）`); continue; }
   if (!bound) offenders.push(`${file}（有 Drop 类型但**从未绑定**）`);
 }

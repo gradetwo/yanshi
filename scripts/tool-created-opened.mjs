@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// **写路径建文档要回显**（B6）：回执加 `created: bool` + `opened: bool`
-//   （复用 `new_document` 回执已有的同一对名字，不另造），由入口层填入 ——
-//   调用前快照存在性（内存或磁盘任一存在即真），`registry.call` 之后插字段；
-//   `new_document` / `import_project`（自建文档）跳过，自带这两个字段，不覆盖。
-//
-// **判据**（HTTP 臂 + MCP 臂 —— 写路径自动建文档是 MCP 入口的真实行为；
-//   HTTP 的 `authorize` 会先拦住不存在的文档，所以 `created:true` 那支
-//   只能在 MCP stdio 会话里验，HTTP 臂验已存在 / 只读 / `new_document` 自身）：
-//   ② HTTP：只读工具打到不存在的 `doc_id` ⇒ `permission_denied`（05 复审 NEW-C1 ✓：授权浅探
-//      且文档列表里不出现该 id（无副作用）；
-//   ③ HTTP：`new_document` 自身的 `created`/`opened` 不被入口覆盖 ——
-//      事后 `list_documents` 可见该文档；
-//
-//   字段（新建也报 `opened:true`）⇒ ③ 红；只读工具的守卫被去掉 ⇒ ② 红。
-//   （MCP 臂 spawn `yanshi-mcp`：见 `mcp-document-switch.mjs` 同款做法。）
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,7 +56,6 @@ if (existing.ok !== true) fail(`① brush_stroke（已存在文档）⇒ ${JSON.
 check(existing.created === false, `① 已存在文档 ⇒ created=${existing.created}（应为 false）`);
 check(existing.opened === true, `① 已存在文档 ⇒ opened=${existing.opened}（应为 true）`);
 
-// ② 只读工具打到不存在的 doc ⇒ permission_denied（NEW-C1：无权限者拿不到"不存在"这个码 ✓），且不建文档
 const fake = `no_such_doc_${Date.now().toString(36)}`;
 const before = await ids();
 if (before.includes(fake)) {
@@ -87,7 +71,6 @@ check(
 const after = await ids();
 check(!after.includes(fake), `② 调用之后文档列表里没有 ${fake}（只读工具不建文档）`);
 
-// ③ new_document 自身的 created/opened 不被入口覆盖
 const freshDoc = `b6_new_${Date.now().toString(36)}`;
 const created = await call("new_document", { doc_id: freshDoc, width: 320, height: 240 });
 if (created.ok !== true) fail(`③ new_document（新建）⇒ ${JSON.stringify(created).slice(0, 160)}`);
@@ -98,7 +81,6 @@ if (reopened.ok !== true) fail(`③ new_document（同名再调）⇒ ${JSON.str
 check(reopened.opened === true, `③ 同名再调 ⇒ opened=${reopened.opened}（应为 true）`);
 check(reopened.created === false, `③ 同名再调 ⇒ created=${reopened.created}（应为 false）`);
 
-// ④⑤ MCP：写路径自动建文档（HTTP 的 authorize 会先拦，故这支只能走 MCP）
 const BIN = process.env.YANSHI_MCP_BIN || "target/release/yanshi-mcp";
 if (!existsSync(BIN)) {
   console.log(`  ⊘ 不可判：MCP 二进制不存在（${BIN}）⇒ ④⑤ 臂跑不了`);
@@ -113,7 +95,6 @@ process.on("exit", () => {
   try {
     child.kill("SIGKILL");
   } catch {
-    /* 已经没了 */
   }
 });
 let buffer = "";
@@ -128,7 +109,6 @@ child.stdout.on("data", (chunk) => {
       const message = JSON.parse(line);
       if (message.id) seen.set(message.id, message);
     } catch {
-      /* 忽略非 JSON */
     }
   }
 });
@@ -163,7 +143,6 @@ const mcpCall = async (tool, args) => {
     return { _unparsed: text.slice(0, 120), _isError: reply.result?.isError };
   }
 };
-// （先调别的工具会先把文档建出来，④ 臂就测不到了）。
 const firstStroke = await mcpCall("brush_stroke", {
   doc_id: freshMcp,
   layer_id: "layer_default",

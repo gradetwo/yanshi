@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//     ＋ **∴ 但**（第 250 轮读代码发现 ✓）：**命中判定（`render.rs:1868`）**只看旧的
-//
-//
-//
-//
-// 用法：node scripts/tool-below-sig-alternate.mjs <base-url>
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-below-sig-alternate.mjs <base-url>");

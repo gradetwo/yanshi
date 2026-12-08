@@ -5,8 +5,6 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-//
-//
 const [, , BASE, PROJECT_ARG, BUDGET_ARG] = process.argv;
 const __b = Number(BUDGET_ARG);
 const BUDGET_MS = Number.isFinite(__b) && __b > 0 ? __b : 50;

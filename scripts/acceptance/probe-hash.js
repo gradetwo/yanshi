@@ -1,6 +1,3 @@
-// 只**读**画布 ✓：整幅哈希 + "有墨"像素数 ✓。
-// **必须先等文档画上去** ✗ —— 我第一版只靠驱动的固定 800ms 等待 ✓ ⇒ 有时读到**空白画布** ✓
-// ⇒ 输出"墨量 0" ✗，我差点把它当成"笔画没落上去" ✗。**先修仪器再读数** ✓。
 (async () => {
   const board = document.getElementById("board");
   const ctx = board.getContext("2d", { willReadFrequently: true });
@@ -18,7 +15,6 @@
   };
   const started = performance.now();
   let result = measure();
-  // 轮到"有墨"为止 ✓（最多 20 秒 ✓）；本来就是空文档的话也无所谓 ✓（下面会把等待时间一起报出来 ✓）。
   while (result.inkPixels === 0 && performance.now() - started < 20000) {
     await new Promise(function (r) { setTimeout(r, 250); });
     result = measure();

@@ -1,24 +1,4 @@
 #!/usr/bin/env node
-// **三方功能对齐的棘轮尺子**（2026-11-04）。
-//
-//   ① 服务端工具注册表：`crates/yanshi-server/src/tools_registry.rs` 的 `ALL_TOOLS`
-//      （HTTP `/api/tools/<name>` 的权威源头；`tools.rs` 的 `dispatch` 是同一个表）；
-//   ② MCP 层：`crates/yanshi-mcp/src/lib.rs` 用 `ToolRegistry::with_profiles(...)` ——
-//      **同一张注册表按 profile 过滤** ⇒ 结构上不可能另有一份工具名单 ✓；
-//   ③ PWA 本地层：`crates/yanshi-http/assets/api-local.js` 的 `localDispatch`
-//      （`web/api-local.js` 必须逐字节相同）。
-//
-//   · 注册表工具数（从源码现数，不写死）；
-//   · 有本地路由 / 缺本地路由（按 `path === "/api/tools/<name>"` 分支现数）；
-//   · 两个棘轮：缺本地路由 ≤ 59、参数未读 ≤ 66。**只许降**；要涨必须像
-//     `check-index-html-byte-budget.mjs` 那样抬常量并在提交信息里写清「谁涨了多少、为什么」。
-//   · 两份 `api-local.js` 逐字节相同（改一份必须镜像另一份）。
-//
-//
-//   读不到注册表／本地层、找不到 `ALL_TOOLS`、找不到生成块、找不到 `localDispatch`、
-//
-// 用法：node scripts/check-three-way-alignment.mjs
-// 退出码：0 = 绿｜1 = 有一项对齐缺口越过棘轮｜3 = 前提不成立（不可判）
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,26 +10,11 @@ const LOCAL = "crates/yanshi-http/assets/api-local.js";
 const LOCAL_MIRROR = "crates/yanshi-http/assets/api-local.js";
 const MCP_LIB = "crates/yanshi-mcp/src/lib.rs";
 const ALLOWLIST = "scripts/three-way-alignment-allowlist.txt";
-// **缺口的**归因账本**：文档表 A 一行一条（类 K/F/N/P/G/M ＋ 不做的理由）。
 const ALIGN_DOC = "docs/three-way-alignment.md";
 const SPEC_BEGIN = "// <gen:tool-specs>";
 const SPEC_END = "// </gen:tool-specs>";
 
-// **棘轮上界**（只许降；要涨必须抬值并写理由 —— 同 `check-index-html-byte-budget`）。
-// 基线 2026-11-04：缺本地路由 60 → 补 `put_blob` 后 59；参数未读 66（与
-// `check-pwa-local-params.mjs` 的白名单同数）。两个数都由本判据每次现算，
-// 常量只用来**拦住增长**，不是快照。
-// line-parity（同一天）：补 `stroke_heatmap`／`list_fonts`／`memory_status` 三条只读本地路由
-//     `smudge.deposit`／`brush_preview.include_image`·`return_image`·`max_px`／
-//     `create_mask.from_selection`／`create_selection.from_mask`；
-//     `render_region.include_image`·`max_px`·`return_image` —— 这三个名字现在出现在
-//   ⇒ **∴ 所以 54 里有 5 个不是覆盖** ✓：要真补它们，得等 `export_png`／`render_region`
-//     自己读（前者会改「总是内嵌 base64」的既有行为，后者本地回的是二进制 PNG）。
-// 2026-11-05：`resize_canvas_bounds` 落地（F 类第二条；配 `p2FoldDocSize` 折尺寸）
-// 2026-11-11：新增 `yanshi_help`（MCP 专属完整契约查询，G 类；本地层已内嵌全部工具
 const MISSING_CEILING = 55;
-// 2026-11-05：本地 `collect_garbage` 开始读 `ttl_seconds`（按 blob 的写入时刻挑孤儿）
-// 2026-11-11：`batch` 新增 `validate_only`（服务端干跑模式；PWA 本地批量路径未接，
 const DEAD_PARAMS_CEILING = 52;
 
 const failures = [];
@@ -69,7 +34,6 @@ const read = (path) => {
   }
 };
 
-// ---- ① 注册表：名字 + profile（从 ALL_TOOLS 源码现数，绝不用文档里的数字） ----
 function parseRegistry(source) {
   const anchor = "pub const ALL_TOOLS: &[ToolSpec] = &[";
   const start = source.indexOf(anchor);
@@ -92,7 +56,6 @@ function parseRegistry(source) {
   return tools;
 }
 
-// ---- ② 本地镜像的规格块（参数名的权威本地副本，由生成器从 /api/tools 产出） ----
 function parseSpecs(source) {
   const begin = source.indexOf(SPEC_BEGIN);
   const end = source.indexOf(SPEC_END);
@@ -111,7 +74,6 @@ function parseSpecs(source) {
   return { specs, outside: source.slice(0, begin) + source.slice(end) };
 }
 
-// ---- ③ 本地路由：只认 `path === "/api/tools/<name>"` 分支 ----
 function parseRoutes(source) {
   if (!source.includes("async function localDispatch(req)")) {
     premise(`${LOCAL} 里找不到 localDispatch`);
@@ -124,9 +86,6 @@ function parseRoutes(source) {
       direct.add(m[1]);
     }
   }
-  // **别名**（`undo`／`redo`／`list_brushes`）不是新工具：它们只是同一实现的另一个请求名。
-  //   目标若被本地处理（工具分支或非工具路径），请求名就**不算缺路由**；
-  //   但**不算**「本地反向多出」（那是给注册表里没有的**功能**记的账）。
   const aliasRoutes = new Set();
   for (const m of source.matchAll(/p2Norm === "\/api\/tools\/([a-z0-9_]+)"\s*\?\s*"([^"]+)"/g)) {
     const [, from, to] = m;
@@ -139,7 +98,6 @@ function parseRoutes(source) {
   return { direct, aliasRoutes };
 }
 
-// ---- ④ 允许名单：每行 `工具名 原因`；注释以 # 开头 ----
 function parseAllowlist(text) {
   const entries = [];
   for (const raw of text.split("\n")) {
@@ -152,7 +110,6 @@ function parseAllowlist(text) {
   return entries;
 }
 
-// ---- ⑤ MCP：同一注册表按 `Profile::DEFAULT` 过滤（DEFAULT 的展开规则照 tools.rs） ----
 const PROFILE_EXPANSIONS = {
   Oil: ["History", "Retouch"],
   Pastel: ["History", "Retouch"],
@@ -173,7 +130,6 @@ function parseMcpDefaultProfiles(toolsSource) {
   return enabled;
 }
 
-// ============================ 主流程 ============================
 const registrySource = read(REGISTRY);
 const toolsSource = read(TOOLS_RS);
 const localSource = read(LOCAL);
@@ -182,7 +138,6 @@ const mcpSource = read(MCP_LIB);
 const allowlistText = read(ALLOWLIST);
 const alignDoc = read(ALIGN_DOC);
 
-/// 从文档表 A 里取「缺口工具名」；返回 null = 结构找不到（判据前提不成立）。
 function tableAMissingRoutes(source) {
   const start = source.indexOf("### A. 缺本地路由");
   const end = source.indexOf("### B. 有本地路由", start);
@@ -197,19 +152,16 @@ const { specs, outside } = parseSpecs(localSource);
 const { direct, aliasRoutes } = parseRoutes(localSource);
 const allowlist = parseAllowlist(allowlistText);
 
-// 前提：MCP 必须真的复用同一张注册表（否则「MCP 有」这一列没有依据）。
 if (!mcpSource.includes("ToolRegistry::with_profiles") || !mcpSource.includes("tools_list_json")) {
   premise(`${MCP_LIB} 不再通过 ToolRegistry::with_profiles(...).tools_list_json() 列工具`);
 }
 const mcpProfiles = parseMcpDefaultProfiles(toolsSource);
 
-// ---- 逐项计算 ----
 const routed = tools.filter((tool) => direct.has(tool.name) || aliasRoutes.has(tool.name));
 const missing = tools.filter((tool) => !direct.has(tool.name) && !aliasRoutes.has(tool.name));
 const extras = [...direct].filter((name) => !registryNames.has(name)).sort();
 const mcpDefault = tools.filter((tool) => mcpProfiles.has(tool.profile));
 
-// 参数未读：只对「有本地路由」的工具有意义（没有分支就无从读参数）。
 const deadByTool = new Map();
 for (const tool of tools) {
   if (!direct.has(tool.name) && !aliasRoutes.has(tool.name)) continue;
@@ -223,7 +175,6 @@ for (const tool of tools) {
 }
 const deadParams = [...deadByTool.values()].reduce((sum, list) => sum + list.length, 0);
 
-// ---- 输出实测数（报告里的四个数就用这几行） ----
 console.log("三方对齐（静态解析）：");
 console.log(`  注册表工具 ${tools.length}｜MCP 缺省可见 ${mcpDefault.length}（Study 专属 ${tools.length - mcpDefault.length} 只需 --profile study）`);
 console.log(`  本地镜像规格 ${specs.size} 行｜有本地路由 ${routed.length}｜缺本地路由 ${missing.length}`);
@@ -242,15 +193,12 @@ if (process.argv.includes("--list")) {
   console.log("");
 }
 
-// ---- 断言 ----
 check(
   registryNames.size === tools.length,
   `注册表工具名唯一`,
   `${tools.length} 条`,
 );
 
-// 本地镜像规格：每一个**非 Study** 的注册表工具都该有参数行；反向不许有幽灵行。
-//   **这不是写死 223**：新增 Study 工具时该恒等式照样成立（内核 ②：恒等式优于单点断言）。
 const specMissing = tools
   .filter((tool) => tool.profile !== "Study" && !specs.has(tool.name))
   .map((tool) => tool.name);
@@ -263,11 +211,6 @@ check(
     : `${specs.size} 行 = ${tools.length} − ${tools.length - specs.size} 个 Study 工具`,
 );
 
-// MCP 与注册表的结构关系：缺省会话应覆盖所有**本该可见**的工具。
-//   排除两类「缺省不可见是设计」的 profile：
-//     · Study —— 参考图分析组，必须显式 `--profile study` 点名；
-//     · Semantic —— 预留不开发组（tools.rs 的注释），没有工具，将来有也不进缺省。
-//   其余 profile 若被缺省漏掉 ⇒ 面板会报「未知工具」⇒ 红。
 const MCP_DEFAULT_EXEMPT = new Set(["Study", "Semantic"]);
 const mcpGaps = tools
   .filter((tool) => !MCP_DEFAULT_EXEMPT.has(tool.profile) && !mcpProfiles.has(tool.profile))
@@ -278,7 +221,6 @@ check(
   mcpGaps.length ? `漏 ${mcpGaps.join("、")}` : `${mcpDefault.length} 个`,
 );
 
-// 两份本地层必须逐字节相同（改一份必须镜像另一份）。
 check(
   localSource === mirrorSource,
   `${LOCAL} 与 ${LOCAL_MIRROR} 逐字节相同`,
@@ -287,7 +229,6 @@ check(
     : "两份已分叉 ⇒ 先镜像再提交",
 );
 
-// 反向多出：必须为空，或在允许名单里且写了原因。
 const allowedNames = new Set(allowlist.map((entry) => entry.name));
 const unexplained = extras.filter((name) => !allowedNames.has(name));
 const noReason = allowlist.filter((entry) => !entry.reason).map((entry) => entry.name);
@@ -308,7 +249,6 @@ check(
   stale.length ? `已不再多出：${stale.join("、")}` : "无过期",
 );
 
-// 缺路由的归因账本：与现算缺口**集合相等**。
 const docRows = tableAMissingRoutes(alignDoc);
 if (!docRows) premise(`${ALIGN_DOC} 里找不到「### A. 缺本地路由」到「### B. 有本地路由」这一段`);
 const docRowSet = new Set(docRows);
@@ -326,7 +266,6 @@ check(
   staleRows.length ? `已不是缺口：${staleRows.join("、")}` : "无过期行",
 );
 
-// 两个棘轮：只许降。
 check(
   missing.length <= MISSING_CEILING,
   `缺本地路由 ${missing.length} ≤ 棘轮 ${MISSING_CEILING}`,

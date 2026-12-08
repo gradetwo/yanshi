@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// 以及查看器实际调用的工具 ✓ —— 各自**实际暴露了什么**，而不是"应该一致"✓。
-//
-//      （`clone_stamp` / `heal_stamp` / `smudge` / `liquify_pinch` / `create_mask` / `create_selection` /
-//
-//   ① `MCP ⊆ HTTP`：任何 profile 里出现的工具，都必须在 `/api/tools` 里 ✓；
-//   ② **每个 profile 单独启用时，必然包含 core 的全部工具** ✓（`with_profiles` 总是并入 Core ✓）；
-//   ④ **源码里每一处「核心层 … N 个」都必须等于实际 core 数量** ✓（今天两处都写 27 ⇒ 修好后为 68 ✓）；
-//
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
@@ -18,7 +10,6 @@ const TOOLS_RS = "crates/yanshi-server/src/tools.rs";
 let bad = 0;
 const fail = (message) => { bad += 1; console.log("  ✗ " + message); };
 
-// 若它比 `tools.rs` 旧，判据会读到**过期**的工具清单 —— 我为此连续误判三轮（89 vs 90）。
 {
   const { statSync } = await import("node:fs");
   try {
@@ -47,11 +38,9 @@ const declaredProfiles = (catalog.profiles || []).map(String);
 if (http.size === 0) { console.error("  ✗ /api/tools 没返回任何工具 ⇒ 判据无法运行（不是通过）"); process.exit(1); }
 
 const core = toolsFor(["core"]);
-// （222，不含 Study 专属工具），而 `--profile all` 给 223；拿缺省面去卡「全部组」那句话，
 const full = toolsFor(["all"]);
 const perProfile = new Map(declaredProfiles.map((p) => [p, toolsFor([p]).set]));
 
-// ② 每个 profile 单独启用时，必然包含 core 的全部工具 ✓
 const CURATED_SUBSETS = new Set(["photo", "svg"]);
 for (const profile of declaredProfiles) {
   if (CURATED_SUBSETS.has(profile)) continue;
@@ -62,7 +51,6 @@ for (const profile of declaredProfiles) {
   }
 }
 
-// ③ MCP ⊆ HTTP ✓（任何 profile 都不许出现 HTTP 没有的工具 ✓）
 for (const profile of declaredProfiles) {
   const extra = [...perProfile.get(profile)].filter((name) => !http.has(name));
   if (extra.length > 0) {
@@ -70,7 +58,6 @@ for (const profile of declaredProfiles) {
   }
 }
 
-// 介质 workflow 预设（oil/watercolor/sketch/ink/pastel）也会出现在 /api/tools 里，
 const KNOWN_PROFILES = [
   "core", "history", "changeset", "retouch", "conflict", "annotation", "collab", "structure",
   "oil", "watercolor", "sketch", "ink", "pastel",
@@ -83,7 +70,6 @@ if (unaccounted.length > 0) {
        `（否则它会静默不被对账 ✗）`);
 }
 
-// ⑤ 源码里每一处「核心层 … N 个」都必须等于实际 core 数量 ✓
 const source = readFileSync(TOOLS_RS, "utf8");
 const mentions = [...source.matchAll(/核心层[^\n]*?(\d+)\s*个/g)];
 if (mentions.length === 0) {
@@ -97,12 +83,8 @@ if (mentions.length === 0) {
   }
 }
 
-// ⑥ **文档里写死的工具数也必须等于实测** ✓（第 807 轮 ✓）：这类数字会**静默过时** ✗ ——
-// 实测过一次：网站的落地页与两份指南都写着「114 个工具（core 46 个）」✗，而真实是 136 / 68 ✓
-// 必须跟**全量面**（`full.set.size`）对；跟 HTTP 面（缺省服务，缺 Study）对就是量错面，
 const docClaims = [
   { file: "docs/guide.md", re: /(\d+) tools against the (\d+) that core alone gives/ },
-  // ⚠️ 中文那句里「个工具」与「（」之间夹着 `**`（粗体标记 ✓）⇒ 正则必须容忍它 ✓。
   { file: "docs/guide.zh-CN.md", re: /(\d+) 个工具\**（只开 core 是 (\d+) 个/ },
 ];
 let docChecked = 0;
@@ -120,8 +102,6 @@ for (const { file, re } of docClaims) {
   }
 }
 
-  // **Web 面**（目标 (C)②）：查看器实际调用的工具必须在 HTTP 面里。
-  // **为什么能红**：viewer-app.js 里每出现一个 callTool(name)，而 name 不在 /api/tools 里，
   const WEB_JS = "crates/yanshi-http/assets/viewer-app.js";
   const web = new Set(
     (readFileSync(WEB_JS, "utf8").match(/callTool\("([a-z_0-9]+)"/g) || [])
@@ -131,15 +111,8 @@ for (const { file, re } of docClaims) {
   if (webNotHttp.length > 0) {
     fail(`viewer 调用了 HTTP 面没有的工具（点下去必失败）：${webNotHttp.join("、")}`);
   }
-  // **缺口：Web 用、而任何 profile 都拿不到** = 「人能做、Agent 看不到」。
-  // **只记录、不判**：「Web 面独有的操作是否该让 Agent 也能做」是产品决策，
-  // 既定设计只要求 MCP ⊆ HTTP 与「每 profile 必含 core」，没有说这一条。
   const anyProfile = new Set([...core.set, ...[...perProfile.values()].flatMap((v) => [...v])]);
   const webNoProfile = [...web].filter((name) => !anyProfile.has(name));
-  // **参数名也要对账**（目标 (C)③）：viewer 是**唯一**手写参数对象的面，
-  // 所以只有它可能把参数名写错（另两面共用同一份 inputSchema，结构上不会漂移）。
-  // 做法：从 callTool("name", { 起，按**字符串／注释／括号深度**取深度 1 的 `ident:` 键名，
-  // 再与该工具 inputSchema.properties 的名字比对。只看**字面量**参数；变量或函数调用无法静态看，单独计数。
   const schemaProps = new Map((catalog.tools || []).map((t) =>
     [t.name, new Set(Object.keys((t.inputSchema || {}).properties || {}))]));
   const topLevelKeys = (text, at) => {

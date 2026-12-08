@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { readFileSync } from "node:fs";
 
 const src = readFileSync("crates/yanshi-server/src/service.rs", "utf8");

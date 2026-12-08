@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-//
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-brush-style.mjs <base-url>"); process.exit(2); }
 const makeDoc = async (id) => {

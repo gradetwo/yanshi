@@ -1,28 +1,4 @@
-/**
- * **★ yanshi 的**极简 WebM 封装器** ✗ ★**（**第 250 轮 ✓；**视频、单轨、VP8／VP9 ✓）
- *
- * **∴ 为什么需要它 ✗**（**这不是"退而求其次" ✗ 是**必须有的兜底** ✓）★★★**：
- *   ＋ **∴ 实测 ✗**：**CI 的浏览器是 `browser-actions/setup-chrome` 装出来的
- *     **Chrome for Testing**✗ ⇒ **∴ 它**不带专有编解码器** ✓ ⇒ **∴ `avc1.640028`
- *     **`isConfigSupported ⇒ unsupported`** ✓（**∴ 而** headless Linux **又没有 GPU**
- *       ⇒ **∴ 也没有**硬件编码器可退** ✓）
- *   ＋ **∴ 而**交付说明自己就写了：**Firefox 130+ **较晚 ✗ 需 fallback** ✓** ⇒
- *     **∴ 所以**：**一条**不依赖专有编解码器**的路**本来就是需求** ✓ ★★
- *   ＋ **∴ VP8／VP9 是 Chromium **一定自带**的（非专有 ✓）⇒ **∴ 任何 Chromium／
- *     Firefox／Safari 都能编** ⇒ **∴ 于是**：**这条路**在 CI 里**真能跑** ✓ ★★★
- *
- * **∴ 形态与 `mp4-lite.js` 一致 ✗**：**传统脚本 ✗ 只往 `globalThis` 挂 `YanshiWebm`** ✓
- *   ⇒ **∴ 浏览器内联可用 ✗ node `await import()` 也能测** ✓
- *
- * **∴ 代价（**如实 ✓）✗**：**WebM 这一路**没有 MP4 那么好的兼容性**（**部分老播放器／
- *   剪辑软件要转一道 ✓）✗ 也没有音频／字幕／多轨** ✓ ⇒ **∴ 所以**：**有 H.264 时
- *     仍然**优先 MP4**✗ 这一路只做兜底** ✓ ★★
- *
- * **∴ 为什么自己写 ✗**：**与 `mp4-lite` 同一个理由 ✗**（**页面没有模块加载器 ⇒
- *   ESM 库装不进去 ✓）** ＋ **∴ 本仓已有手写 tar／PNG／MP4 的先例** ✓ ★★
- */
 
-/** **EBML 的整数写法 ✗**（**`value` 用最小的长度 ✓；**全 1 是保留值 ⇒ 避开 ✓）★ */
 function vint(value) {
   for (let len = 1; len <= 8; len++) {
     const max = Math.pow(2, 7 * len) - 2;
@@ -54,7 +30,6 @@ const concat = (parts) => {
 
 const u8 = (v) => Uint8Array.from([v & 0xff]);
 
-/** **EBML 元素 ✗**：`id` 是**带长度位的原样字节**✓（**比如 `0x1A45DFA3` ⇒ 4 字节 ✓）★ */
 function element(idBytes, payload) {
   return concat([idBytes, vint(payload.length), payload]);
 }
@@ -90,7 +65,6 @@ const ID = {
   SimpleBlock: Uint8Array.from([0xa3]),
 };
 
-/** **把非负整数写成 EBML 整数 ✗**（**去掉多余的前导 0 ✓）★ */
 function uintBytes(value) {
   if (value === 0) return u8(0);
   const bytes = [];
@@ -108,30 +82,16 @@ const text = (s) => {
   return out;
 };
 
-/** **★ 极简 WebM 封装器 ✗ ★**（**视频、单轨、VP8／VP9 ✓）
- *
- * **用法 ✗**：
- * ```js
- * const muxer = new YanshiWebm({ width, height, codec: "V_VP9", fps: 30 });
- * muxer.addSample(bytes, timestampMs, isKey);
- * const webm = muxer.finish();          // Uint8Array
- * ```
- * ＋ **∴ `timestampMs` 是**毫秒整数**✗**（**WebM 的 TimestampScale 就取 1 ms ✓）
- *   ⇒ **∴ 调用方**把微秒域的值除一千交进来** ✓ ★
- */
 class YanshiWebm {
   constructor(options) {
     const opts = options || {};
     this.width = opts.width || 0;
     this.height = opts.height || 0;
-    /** **`V_VP8` 或 `V_VP9`** ✓。
-     */
     this.codec = opts.codec === "V_VP8" ? "V_VP8" : "V_VP9";
     this.fps = opts.fps || 30;
     this.samples = [];
   }
 
-  /** **加一帧 ✗**（**`timestampMs` 必须**单调不减**✓；**重复时间戳**允许**✓）★ */
   addSample(bytes, timestampMs, isKey) {
     const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     this.samples.push({ data, ts: Math.max(0, Math.round(timestampMs)), key: Boolean(isKey) });
@@ -192,12 +152,6 @@ class YanshiWebm {
     return { ebml, info, tracks };
   }
 
-  /** **出文件 ✗**（**返回 `Uint8Array` ✓）★
-   *
-   * **∴ 为什么可以先算长度 ✗**：**样本已经在内存里**✗（**与 `mp4-lite` 同样的取舍 ✓）
-   *   ⇒ **∴ 于是**：**每个元素的**长度都已知**✗ ⇒ **∴ 不需要"未知长度"那种直播写法** ✓
-   *     （**∴ 它**虽然合法 ✗ 但**有些老播放器**处理得不好 ✓）★
-   */
   finish() {
     const { ebml, info, tracks } = this.#header();
     const clusters = [];

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// **`group_id` 的四层判据**（用户 2026-10-19 裁定要做）
-//   ① 组内原子确实共享该 id ② `list_atoms(group_id=…)` 只返回该组
-//   ③ `revert_group` 只挖该组、不误伤别的组 ④ 再撤一次是幂等（0 条）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,9 +35,7 @@ console.log(`  全部=${all.count}｜GA=${ga.count}｜GB=${gb.count}｜NOPE=${no
 if (Number(ga.count) !== 3) failures.push(`GA 应有 3 条，实测 ${ga.count} ✗`);
 if (Number(gb.count) !== 1) failures.push(`GB 应有 1 条，实测 ${gb.count} ✗`);
 if (Number(none.count) !== 0) failures.push(`不存在的组应得 0 条，实测 ${none.count} ✗`);
-// ② 组内原子的 group_id 必须都等于该组（不是靠别的条件凑出来的数）
 if ((ga.atoms ?? []).some((a) => a.group_id !== "GA")) failures.push("GA 的结果里混进了别的组 ✗");
-// ③ 恒等式：两组之和 ≤ 全部（筛选不能凭空多出来）
 if (Number(ga.count) + Number(gb.count) > Number(all.count)) {
   failures.push(`GA+GB=${Number(ga.count) + Number(gb.count)} 比全部 ${all.count} 还多 ⇒ 筛选没生效 ✗`);
 }

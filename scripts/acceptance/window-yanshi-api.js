@@ -1,5 +1,3 @@
-// **window.yanshi 的真机验收** ✓（用户 §六-5 ✓）。
-// 判据三条事实 ✓：① 设置能被读到 ✓；② **像素真的变成设的颜色** ✓（不是只改了输入框 ✓）；③ 找不到的工具返回 false ✓。
 (async () => {
   const out = {};
   const params = new URLSearchParams(location.search);
@@ -14,13 +12,11 @@
     return { clientX: rect.left + x / (board.width / rect.width), clientY: rect.top + y / (board.height / rect.height) };
   };
   out.apiPresent = typeof window.yanshi === "object";
-  // ① 用 API 设颜色与粗细 ✓
   out.setColor = window.yanshi.setColor("#0080ff");
   out.railColor = (document.getElementById("color") || {}).value;
   out.setSize = window.yanshi.setSize(22);
   await new Promise((r) => setTimeout(r, 300));
   out.state = window.yanshi.state();
-  // ② 用 API 选笔 ✓，然后画一笔 ✓
   out.setTool = window.yanshi.setTool("brush");
   await new Promise((r) => setTimeout(r, 400));
   const a = toClient(60, 120);
@@ -36,7 +32,6 @@
   board.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 301,
     pointerType: "mouse", isPrimary: true, button: 0, clientX: b.clientX, clientY: b.clientY }));
   await new Promise((r) => setTimeout(r, 2500));
-  // ③ **读像素**：数蓝色像素 ✓（证明设置真的影响了笔触 ✓）
   const body = await call("render_region", { region: { x: 0, y: 0, w: 400, h: 300 }, raw: true });
   if (body.raw_url) {
     const raw = new Uint8Array(await (await fetch(body.raw_url)).arrayBuffer());

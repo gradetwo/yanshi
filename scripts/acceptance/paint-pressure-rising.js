@@ -1,5 +1,3 @@
-// **压感验收** ✓：用 `pointerType: "pen"` 画一条**压感递增**的横线 ✓
-// ⇒ 若压感真的生效 ✓，画面上这条线应当**越往右越粗** ✓（可量化 ✓）。
 (async () => {
   const board = document.getElementById("board");
   const tool = document.querySelector('button[data-tool="medium_dab"]');
@@ -7,7 +5,6 @@
   if (tool) tool.click();
   await new Promise(function (r) { setTimeout(r, 500); });
   if (medium) { medium.value = "oil"; medium.dispatchEvent(new Event("change", { bubbles: true })); }
-  // 显式设笔尖 28（不设的话默认小笔尖会骗过测量）
   const size = document.getElementById("size");
   if (size) { size.value = "28"; size.dispatchEvent(new Event("change", { bubbles: true })); }
   await new Promise(function (r) { setTimeout(r, 1800); });

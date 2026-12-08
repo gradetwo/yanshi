@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// **只读工具对"不存在的 doc_id"必须报错，而且不许把文档建出来** ✓（第 635 轮；外部 `report.md` D10）
-//
-//
-//
-// **变异**：把 `server.rs` 里那段"只读工具不建文档"的判断去掉 ⇒ ① 变成 `ok=true` ⇒ 红 ✓；
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-unknown-doc-is-not-created.mjs <base> <doc> <token>");

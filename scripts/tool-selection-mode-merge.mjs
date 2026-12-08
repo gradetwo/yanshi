@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//  断言：① 三种 mode 都必须 ok=true；② subtract 后的面积必须**小于**原面积；
-//        ③ add 后的面积必须**大于**原面积；④ intersect 后的面积必须**小于等于**两者较小者。
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +24,6 @@ const area = async (id) => {
   return hit ? Number(hit.area ?? NaN) : NaN;
 };
 
-// 每轮**新建**一个选区，避免互相污染
 const failures = [];
 async function scenario(id, mode, shape, expect) {
   const a0 = await call("create_selection", { selection_id: id, shape: { kind: "rect", x: 20, y: 20, w: 200, h: 200 } });
@@ -42,7 +39,6 @@ async function scenario(id, mode, shape, expect) {
   const exact = still.area_exact === true;
   console.log(`    ${id} 仍在，kind=${still.shape?.kind ?? "?"}｜area=${got}｜area_exact=${exact}`);
   if (exact) {
-    // rect 情况可以精确验：subtract 必须变小、add 必须变大、intersect 必须 ≤ 小矩形面积
     if (!expect(got)) failures.push(`${id} mode=${mode} 的 area=${got} 不符预期（精确值）✗`);
   } else if (!(got === 0)) {
     failures.push(`${id} area_exact=false 但 area=${got} ⇒ 两个字段矛盾 ✗`);

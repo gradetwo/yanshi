@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// **真正删除一份文档**判据（产品负责人报的缺口 ③）。
-//
-//
-//   ⑤ **两个面**（产品负责人的硬要求 ✓）：同一件事在 **HTTP 路由**与 **工具层**都能做 ✓ ——
-//      工具的调用走 `POST /api/tools/delete_document`（与 MCP **同一个注册表** ✓），
-//
-// 用法：node scripts/tool-delete-document.mjs <base-url> [docId] [token]
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { existsSync, utimesSync } from "node:fs";
@@ -62,7 +55,6 @@ const tokenA = await makeDoc(A);
 const tokenB = await makeDoc(B);
 await makeDoc(C);
 const tokenD = await makeDoc(D);
-// **工具面的会话改用 owner 令牌**（第三方审计 P2-N1）：`document_id` 是**被删文档** ✓，
 const TOOLDOC = "crit_delete_tool_session";
 const tokenTool = await makeDoc(TOOLDOC, "owner");
 if (!tokenTool) {
@@ -74,7 +66,6 @@ if (!tokenA || !tokenB || !tokenD) {
   process.exit(1);
 }
 
-/// **保持连接**的 WebSocket 客户端 ✓（订阅要**一直挂着** ✓ —— 握手完就断的探针测不出"正在使用中" ✗）。
 const openSocket = (docId, token) =>
   new Promise((resolve, reject) => {
     const host = new URL(base);
@@ -183,7 +174,6 @@ if (workspace) {
   console.log("  ⊘ 没有 YANSHI_WORKSPACE ⇒ 跳过「磁盘目录已消失」这一条（不是通过）");
 }
 
-// ⑤ **关闭 ≠ 删除**：关闭那条路仍然只关内存。
 const closed = await postJson(
   `/api/documents/${B}/close?token=${encodeURIComponent(tokenB)}`,
   {},
@@ -195,7 +185,6 @@ check(
 );
 check("关闭之后文档 B **仍在列表里**（关闭不是删除）", (await listIds()).has(B), "B 仍在");
 
-// ⑥ **工具层（MCP 同一个注册表）**：同一个能力、同一种失败。
 const catalog = (await json("/api/tools")).value;
 const spec = ((catalog && catalog.tools) || []).find((tool) => tool.name === "delete_document");
 check(
@@ -364,7 +353,6 @@ check(
   "删前 " + beforeS2 + " ｜ 重新装载后 " + (afterReload || "(渲染失败)"),
 );
 
-// **GC 隔离包（`39511fc6`）之后 `delete_document` 只删年龄 ≥60 秒的 blob**（新鲜的进
 const blobHex = String(uniqueBlob.blob_hash || "").replace(/^sha256:/, "");
 const blobFile = workspace && blobHex.length === 64
   ? join(workspace, "blobs", "sha256", blobHex.slice(0, 2), blobHex.slice(2, 4), blobHex)
@@ -396,7 +384,6 @@ check(
   "status=" + uniqueGone.status,
 );
 
-// ⑦ MCP 二进制自己的清单里也必须真有这个名字（工具清单一致 ≠ MCP 面真能调 ✓）。
 const mcpBin =
   process.env.YANSHI_MCP_BIN ||
   [

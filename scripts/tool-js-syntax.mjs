@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-// 用法：node scripts/tool-verify-package.mjs [--rounds 1]
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary } from "./lib/criteria-harness.mjs";
@@ -24,15 +21,12 @@ const check = (ok, name, detail) => {
   console.log(`  ${ok ? "✓" : "✗"} **${name}**${detail ? `（${detail}）` : ""}`);
   if (!ok) failed += 1;
 };
-// **按值扫 64 位十六进制**（与服务端 `scan_hex64` / py 的 `HEX64` 同口径：
-// 最长 `[0-9a-f]` 连续段恰好 64 位才算）。
 const scanHex64 = (text) => {
   const out = new Set();
   for (const m of text.matchAll(/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/g)) out.add(m[0]);
   return out;
 };
 const stripPrefix = (s) => (s.startsWith("sha256:") ? s.slice("sha256:".length) : s);
-// **朴素口径**（py 的 C3）：只认 `blob_hash`/`hash`/`blobs` 键。
 const naiveHashes = (node, out) => {
   if (Array.isArray(node)) { for (const item of node) naiveHashes(item, out); return; }
   if (node && typeof node === "object") {
@@ -58,8 +52,6 @@ const tarExtract = (pack, member) =>
 const tarList = (pack) =>
   (spawnSync("tar", ["-tf", pack], { encoding: "utf8", timeout: 90_000 }).stdout || "")
     .split("\n").map((l) => l.trim()).filter(Boolean);
-// **`check_package.py` 独立口径**：有脚本才对照，没有就跳过并明说（CI 里没有
-// `yanshi-recovery/`，对照只在本机跑；本体的数由 Rust 测试 + 本判据守）。
 const findCheckPy = () => {
   const candidates = [
     process.env.YANSHI_CHECK_PACKAGE_PY,
@@ -121,7 +113,6 @@ try {
     "样本包没有孤儿 blob ⇒ referenced == present + missing_total 也成立",
     `present=${report.present} present_and_referenced=${report.present_and_referenced}`);
 
-  // **派生的那 2 个必须恰好是 `payload.tiles`**（不是随便哪两个缺失）。
   const atomsText = tarExtract(pack, "atoms.jsonl");
   const tiles = new Set();
   for (const line of atomsText.split("\n")) {
@@ -144,7 +135,6 @@ try {
   const naiveMissing = [...naive].filter((h) => !present.has(h)).length;
   check(naiveMissing === 0, "朴素口径（只认 blob_hash/blobs）必须报缺 0", `实测缺 ${naiveMissing}（全量口径缺 ${report.missing_total}）`);
 
-  // **`check_package.py` 独立口径对照**（有脚本才跑）。
   const py = runCheckPy(pack);
   if (py === null) {
     console.log("  ⊘ py 对照跳过：本机没有 check_package.py（CI 里没有 yanshi-recovery/，对照只在本机跑）");

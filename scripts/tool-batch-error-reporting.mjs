@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-// **用法**：node scripts/tool-batch-error-reporting.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-batch-error-reporting.mjs <base> <doc> <token>");

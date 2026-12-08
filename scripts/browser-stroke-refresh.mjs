@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -7,11 +6,6 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-//
-//
-//
-//
-// 用法：node scripts/browser-stroke-refresh.mjs "http://127.0.0.1:<port>/?doc=<id>&token=<token>"
 const url = process.argv[2];
 const debugPort = process.env.CDP_PORT || "9333";
 const shotsDir = process.env.SHOT_DIR || "/tmp/yanshi-stroke-refresh";

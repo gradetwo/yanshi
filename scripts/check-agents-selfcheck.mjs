@@ -9,15 +9,12 @@ const check = (cond, m) => { if (cond) ok(m); else { console.log(`  ✗ ${m}`); 
 const agents = readFileSync("AGENTS.md", "utf8");
 const handoff = readFileSync("docs/design/HANDOFF.md", "utf8");
 
-// ① AGENTS.md 不许有「N 条规矩」这类快照（内核 ②·别写会过期的数字）
 const badCount = agents.match(/（\d+ 条规矩/g);
 check(!badCount, `AGENTS.md 不许写「N 条规矩」（实测 ${badCount ? badCount.join(",") : "无"}）`);
 
-// ② 已知红只在一处：HANDOFF.md 不许有已知红表格行（内核 ②·同一事实只写一处）
 const dup = (handoff.match(/^\| .*(tool-dwell|brush parity|browser-\*)/gm) || []).length;
 check(dup === 0, `已知红名单只许在 AGENTS.md（HANDOFF.md 实测 ${dup} 行）`);
 
-// ③ **可机检的那几段**必须有自检或命令（内核 ②·规矩要能自检）
 const MACHINE_CHECKABLE = [
   /## 判据里的 CDP/,
   /## 中文文本里一律用/,
@@ -31,14 +28,11 @@ const noCheck = targets.filter((s) => !/自检|grep|assert|check\(|node --check|
 check(noCheck.length === 0, `可机检的规矩段都要有自检或命令（实测 ${noCheck.length} 段没有：${noCheck.map((s) => s.split("\n")[0]).join("｜")}）`);
 console.log(`  可机检 ${targets.length} 段／全部 ${ruled.length} 段 ⇒ 其余靠人（内核 ②·自检）`);
 
-// ③b **交接文档里不许写死 commit hash**（内核 ②·别写会过期的数字）
 {
   const handoff = (() => { try { return readFileSync("docs/HANDOFF-CI-621ffc2b.md", "utf8"); } catch { return ""; } })();
-  // 7–40 位纯十六进制，且**前面不是** `或 `（排除命令里的占位）
   const hashes = [...handoff.matchAll(/(?<![\w-])([0-9a-f]{7,40})(?![\w-])/g)]
     .map((m) => m[1])
     .filter((h) => /[a-f]/.test(h))   // **★ 至少含一个 a-f ⇒ 排除纯数字（run id）**
-    // 排除明显不是 hash 的（例如 `0` 或 `30`）
     .filter((h) => h.length >= 7);
   check(
     hashes.length === 0,
@@ -46,7 +40,6 @@ console.log(`  可机检 ${targets.length} 段／全部 ${ruled.length} 段 ⇒ 
   );
 }
 
-// ④ **循环引用**：A 指向 B 而 B 又指回 A（内核 ②·消除重复要连元信息一起消除）
 const aPointsToH = /HANDOFF\.md.*必须一致/.test(agents);
 const hPointsToA = /见.*AGENTS\.md.*已知红/.test(handoff);
 check(
@@ -54,7 +47,6 @@ check(
   `不许循环引用（AGENTS→HANDOFF=${aPointsToH}｜HANDOFF→AGENTS=${hPointsToA}）`,
 );
 
-// ⑤ **表格类事实只许一份**：问句表 / 已知红表不许在两份文档里各写一遍
 const agentsRows = (agents.match(/^\| 「/gm) || []).length;
 const handoffRows = (handoff.match(/^\| 「/gm) || []).length;
 check(
@@ -62,7 +54,6 @@ check(
   `问句表只许在 AGENTS.md（HANDOFF.md 实测 ${handoffRows} 行）`,
 );
 
-// ⑥ **问句 ②「它下次还是同一个吗」**：不许写**会变的位置**（分片号／shard N/M）
 const shardRefs = agents.match(/shard \d+\/\d+/g) || [];
 const shardRefsH = handoff.match(/shard \d+\/\d+/g) || [];
 check(
@@ -76,7 +67,6 @@ check(
   `不许写具体 HEAD 的哈希（实测 ${headLiterals.length} 处：${headLiterals.join("｜")}）——它每次提交都会变`,
 );
 
-// ⑧ **引用编号要先确认目标存在**（外部 §80）—— 台账里的「第 N 轮」不许超过当前轮
 const ledger = readFileSync("docs/design/brush-capability-gap.md", "utf8");
 const curRound = Number(process.env.DSH_ROUND || process.argv[3] || 0);
 if (curRound > 0) {
@@ -94,9 +84,6 @@ if (curRound > 0) {
 const baselinePath = "scripts/criteria-mutation-baseline.json";
 try {
   const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
-  //
-  //   `run-criteria.sh` 收集 **280** 条（tool 228 + browser 42 + mcp 7 + serve 2 + check 1），
-  //     `tool-*`；而 `serve-*`(2)/`check-*`(1) 是**环境/工具链检查**，本身没有「产品行为」可变异。
   const files = readdirSync("scripts")
     .filter((name) => /^(tool|mcp)-.*\.mjs$/.test(name))
     .map((name) => `scripts/${name}`);

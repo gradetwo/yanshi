@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-brush-params.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-brush-params.mjs <base-url>");
@@ -31,7 +25,6 @@ async function buildDoc(tag) {
   if (!created || !created.token) return null;
   const token = created.token;
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
-  // 铺一层红底，让 smudge 有东西可拾取
   await call(doc, token, "brush_stroke", {
     layer_id: "L1",
     object_id: "red_base",
@@ -55,7 +48,6 @@ const main = async () => {
     const args = {
       layer_id: "L1",
       object_id: "stroke",
-      //   ＋ **∴ 我前两版用 `blending`（**纯揉合 ✓）＋ `smudge`**✗ **而它本来就 smudge=1** ⇒
       brush: "100%_Opaque",
       size: 48,
       color: { r: 20, g: 40, b: 220, a: 255 },
@@ -82,7 +74,6 @@ const main = async () => {
     return { replied, fingerprint };
   };
 
-  // ④ 缺省（A）
   const a = await run("default", undefined);
   if (!a.fingerprint || !a.replied || a.replied.ok !== true) {
     console.error(`❌ 判不了：缺省那一笔失败（${JSON.stringify(a.replied).slice(0, 140)}）⇒ 退出码 3`);
@@ -90,7 +81,6 @@ const main = async () => {
   }
   console.log(`  ④ 缺省（A）：指纹 ${a.fingerprint}`);
 
-  // ① 只改 smudge（B）
   const b = await run("opaque", { opaque: 0.15 });
   console.log(`  ① brush_params{opaque:0.15}（B）：指纹 ${b.fingerprint}｜ok=${b.replied && b.replied.ok}`);
   if (!b.replied || b.replied.ok !== true) {
@@ -114,7 +104,6 @@ const main = async () => {
     bad.push("③ 拼错的字段名（opaqe）被静默接受了 ⇒ 用户会以为参数生效了（应当报错并给候选）");
   }
 
-  //     而**顶层被拒只是因为**它不是工具参数** ⇒ 与「brush_params 的规范名校验」**是两条路** ✗
   const bpT = await run("bptypo", { opaqe: 0.15 });
   const bp = bpT.replied || {};
   const bpDetail = String((bp.context || {}).detail || bp.detail || "");

@@ -1,22 +1,4 @@
 #!/usr/bin/env node
-//
-// **需求文档 P1 #10**："`brush_stroke` 加 `glaze: true` => 单笔自动拆为 3 遍微偏移薄涂
-// （每遍透明度低、每遍法向微偏移、越往后越集中）"—— 目的是古典油画的**透明罩染**：
-// 皮肤、头巾暗部的**丝滑渐变**。
-//
-// **本版怎么做**：在**点列层面交错展开**（p1(A), p2(B), p3(C), p4(A)…），偏移沿**局部法向**、
-// 间距 = `0.18 × size`；整笔透明度**除以遍数**（三遍叠加 ≈ 原浓度）。
-// **为什么不"先整遍 A 再整遍 B"**：`stamp_stroke_from` 按点序连续落笔 => 那样两遍之间会有
-//
-// **判什么（四条）**：
-//   ① **opt-in 的承诺**：不传 `glaze` 与传 `glaze: false` 必须**逐字节相同**；
-//   ② `glaze: true` 的画面必须**变**；
-//   ④ 确定性：同参数两次**逐字节一致**。
-//
-// **变异（能红的根据）**：把 `glaze` 接成默认开启（① 红）；或让偏移为 0（③ 的"更宽"红）；
-// 或忘了摊薄透明度（③ 的"更浅"红）。
-//
-// 用法：node scripts/tool-glaze.mjs <base-url>
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法: node scripts/tool-glaze.mjs <base-url>");
@@ -31,7 +13,6 @@ const call = async (doc, token, tool, args) =>
     })
   ).json();
 
-// 一条水平粗笔迹（法向是竖直 => 罩染会把它在**竖直方向**加宽）
 const Y = 96;
 const POINTS = [
   [48, Y, 1.0],
@@ -94,9 +75,7 @@ const main = async () => {
       console.error("❌ 判不了：像素尺寸不符 ⇒ 退出码 3");
       process.exit(3);
     }
-    // 用中间那一列量"竖直剖面"：峰值最深多少、有多少行被墨碰到（宽度）
     const column = Math.round(W / 2);
-    // 外缘那几行每遍只有 ~0.3 透明度 => 绝对阈值 0.02 量不到它们（实测 28 => 28 行，误判"没变宽"）。
     const inks = [];
     for (let y = 0; y < H; y += 1) {
       const at = (y * W + column) * 4;
@@ -138,8 +117,6 @@ const main = async () => {
       `③ 罩染之后**峰值没有变浅**（${plain.peak.toFixed(3)} ⇒ ${glazed.peak.toFixed(3)}）⇒ 多遍薄涂的浓度摊薄没做到`,
     );
   }
-  //     （`100%_Opaque` 的笔宽由 dab 半径决定；±5px 的偏移可能被边缘的抗锯齿/阈值吃掉）。
-  //     边缘更硬的笔刷／用 alpha 剖面而不是亮度阈值来量。
   if (!(glazed.rows > plain.rows)) {
     console.log(
       `  （信息）罩染的"变宽"未观测到：${plain.rows} ⇒ ${glazed.rows} 行 —— 见文件里的"待查"`,

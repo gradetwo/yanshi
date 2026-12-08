@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: server  ## 运行器据此决定是否注入 render=client（主体测服务端 add/update/delete + render_region 指纹；本地臂自己走「URL 不带 render」）
-//
-// ⇒ 修复把"动没动"交给**服务端整幅合成的指纹**（`render_region` 只读 ✓ 不产生原子 ✓）与
-//
-//   ① 真参数（`red_hue:80`）⇒ 页面说「画面确实动了」**同时**判据自己直调 `render_region`
-//      **清单那一格**只念「读取失败：endpoint_not_local」⇒ 一个裸码 ✗ 同一张卡上一句说责任一句不说 ✓
-//
-// **口径**：导航 URL 钉死 `render=server` ✓（本条测的是服务端工具 ✗ 已加进 `run-criteria.sh`
-//
-// 用法：node scripts/browser-effect-card-truth.mjs <viewer-url> [cdp-port]
-//   例：node scripts/browser-effect-card-truth.mjs http://127.0.0.1:15900 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
 const __judgeTimeout = setTimeout(() => {
@@ -32,7 +21,6 @@ const bad = (label, detail) => {
 };
 const skip = (label, detail) => console.log("· 跳过（环境前提）：" + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 
-// ---------- 一次性文档 + 夹具 ----------
 const DOC_W = 1200;
 const DOC_H = 800;
 const RECT = { x: 540, y: 340, w: 40, h: 40 };
@@ -95,7 +83,6 @@ if (!box || JSON.stringify(box) !== JSON.stringify(REGION)) {
 }
 ok("夹具就位：服务端指纹可读、内容在 (540,340) 一块 40×40、文档中心是白的", { box, contentPixel, centerPixel });
 
-// ---------- CDP ----------
 const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
 if (!browser.webSocketDebuggerUrl) {
   console.error("❌ 判据前提失败：CDP 在 " + port + " 上没给出 webSocketDebuggerUrl（浏览器没起来？）");
@@ -132,7 +119,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
 await send("Runtime.enable");
 await send("Page.enable");
 await send("Log.enable");
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -141,17 +127,10 @@ async function evaluate(expression) {
   }
   return body.result ? body.result.value : undefined;
 }
-/** **擦偏好再进文档** ✓：`localStorage` 按源共享 ✗ 残留 `yanshi.serverRender="0"`
- *  会让判据拿着本地路由的失败当产品结论 ✓。 */
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(500);
 await evaluate(`(() => { localStorage.removeItem("yanshi.serverRender"); return 1; })()`);
-/** **两种导航** ✓：`render:"server"`（默认 ✓ URL 钉死服务端渲染 ✓ 本条主体测的就是服务端工具 ✓）
- *  与 `render:"none"`（**不带那个参数** ⇒ 让「服务器渲染」勾选框说了算 ✓）。
- *  为什么需要后者 ✓：`serverRenderPreferred()` 里 **URL 那一层盖过 `localStorage`** ✓
- *  所以带着 `render=server` 去点勾选框是没用的 ✗（首轮实测：点完 reload 又被 URL 拉回服务端 ✓
- *  于是"本地那一臂"根本没跑到 ⇒ 判据自己走错门 ✓ 不是产品红 ✓）。 */
 const gotoLang = async (lang, options = {}) => {
   const render = options.render === "none" ? "" : "&render=server";
   await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=${lang}${render}&v=${Date.now()}` });
@@ -185,9 +164,6 @@ const gotoLang = async (lang, options = {}) => {
   }
   if (options.needLayer !== false) await useLayer(ART);
 };
-/** **把当前编辑图层切到夹具那一层** ✓：效果挂在 `state.layerId` 上（与用户切图层同一条路径 ✓）。
- *  判据不切层的话 ✗ 调整就落在"什么内容都没有"的默认层上 ⇒ 整幅合成当然不动 ✓
- *  那测的就不是这张卡的本事了 ✗（首轮跑红正是栽在这儿 ✓ 记下来 ✓）。 */
 async function useLayer(layerId) {
   const got = await evaluate(`(() => {
     const sel = document.getElementById("layer");
@@ -210,8 +186,6 @@ const setField = (id, value) => evaluate(`(() => {
   el.dispatchEvent(new Event("change", { bubbles: true }));
   return el.value;
 })()`);
-/** **展开卡片** ✓：折叠卡的内容在 `display:none` 里 ✗ 判据若只读 `textContent`
- *  就会给一个"用户根本看不见"的结论盖章 ✓ 所以先看默认折叠态、再按真实路径（点标题）展开 ✓。 */
 const openCard = () => evaluate(`(() => {
   const card = document.getElementById("cardEffects");
   if (!card) return JSON.stringify({ missing: true });
@@ -252,10 +226,6 @@ const cardText = () => evaluate(`(() => {
     noteTitle: q("effectNote") ? String(q("effectNote").getAttribute("title") || "").trim() : null,
   });
 })()`).then((s) => JSON.parse(s));
-/** **那句「空操作」说明的可见性必须与此刻的服务端事实同源** ✓（第七轮 ★ 看真截图才发现的缺陷 ✓）：
- *  它原本是**常设**挂在卡上的一句 ⇒ 于是「画面确实动了 · 实测 [200,50,50,255] → [200,143,0,255]」
- *  与「未写入：…拒绝了这一步」底下**都跟着它** ✗ 三种状态里两种在说假话（只降亮度挡不住 ✓）。
- *  这里**不问文案**✓ 只问"这一刻它该不该出现在屏幕上"✓ 也就是把"该说的时候才说"钉成一条可判的屏幕事实 ✓。 */
 function checkNote(read, expectVisible, tag) {
   if (read.noteVisible === expectVisible) {
     ok(tag + " 那句「空操作」说明的**可见性**与此刻服务端事实同源（屏幕上" + (expectVisible ? "该出现 ✓ 也出现了" : "不该出现 ✓ 也确实藏着") + "）",
@@ -265,10 +235,6 @@ function checkNote(read, expectVisible, tag) {
       { noteVisible: read.noteVisible, noteHidden: read.noteHidden, info: (read.info || "").slice(0, 60) });
   }
 }
-/** **屏幕上只许剩短句 ✓ 而那两条「为什么」必须还在——搬进 `title=` 而不是被删掉** ✓（第七轮 ★）：
- *  `ui-text-density` 是**模板级**判据（只读 `viewer.rs` 的文本节点 ✗）⇒ 它看不见运行时被改写的可见文本 ✓
- *  也看不见"为了过判据直接把说明删了"这种修法 ✗ 于是这里在**渲染后的那个元素上**两头都问：
- *  可见文本的汉字数必须短 ✓ `title` 里必须还留着那句原因 ⇒ **密度与失忆是两件事** ✓。 */
 function checkNoteWhy(read, tag) {
   const cjk = ((read.noteText || "").match(/[\u4e00-\u9fff]/g) || []).length;
   const why = read.noteTitle || "";
@@ -290,11 +256,7 @@ const waitForInfo = async (pattern, tries = 60) => {
   return cardText();
 };
 const applyNow = () => evaluate(`(() => { const b = document.getElementById("effectApply"); if (!b) return "no-button"; b.click(); return 1; })()`);
-/** **每按一次之前先把结论行清空** ✓：`waitForInfo` 是"看到预期形状才算数" ✓
- *  留着上一轮那句 ✗ 就会秒回一个**上一轮的**结论 ⇒ 判据假绿/假红都可能出现 ✓（首轮实测被旧的
- *  「已新建 …」蒙过一次 ✓）。清空后才等 ⇒ 等到的必然是**这一次**写出来的话 ✓。 */
 const clearInfo = () => evaluate(`(() => { const el = document.getElementById("effectInfo"); if (el) el.textContent = ""; return 1; })()`);
-/** 用**卡上的行内「删」**清场 ✓（顺带每轮都走一遍删除路径 ✗ 不留"只在断言里存在"的出口 ✓）。 */
 const deleteRow = async (objectId) => {
   await clearInfo();
   return evaluate(`(() => {
@@ -311,8 +273,6 @@ const deleteRow = async (objectId) => {
   return "row-missing";
 })()`);
 };
-/** **一个效果属于"调整"还是"滤镜"由服务端目录说了算** ✓（判据不猜类别 ✗
- *  写死了就会红在判据自己头上 ✓）：按目录决定该切哪一档 ✓ 两类都没有 ⇒ 前提失败 ✓。 */
 const pickEffect = async (name) => {
   const kinds = [];
   if ((catalog.adjustments || []).includes(name)) kinds.push("adjustment");
@@ -340,7 +300,6 @@ const runApply = async (name, params, pattern) => {
 
 await gotoLang("zh");
 
-// ---------- ⓪ 卡在位、能展开、结论写在看得见的地方 ----------
 const shell = await openCard();
 if (shell.missing) bad("调整/滤镜卡 `#cardEffects` 不在页面上");
 else {
@@ -367,7 +326,6 @@ if (catalog.adjustments.includes("calibrate_primaries") && catalog.filters.lengt
   bad("下拉里没有服务端目录（界面自己在拼效果名单？）", { adjustments: catalog.adjustments.slice(0, 6) });
 }
 
-// ---------- ① + ② 真参数：页面说「动了」，判据自己也得同样结论，且坐标落在内容上 ----------
 await setField("effectParams", "{}");
 const before1 = { atoms: await atoms(), effects: (await effects()).length, hash: await fingerprint() };
 const spotsBefore1 = {};
@@ -472,7 +430,6 @@ if (stored3) {
   }
 }
 
-// ---------- ⑤ 缺省参数就动的 `invert {}`：挡住"一律报空操作"的反向偷懒 ----------
 const before5 = await fingerprint();
 read = await runApply("invert", "{}", "已新建");
 const hashAfter5 = await fingerprint();
@@ -489,7 +446,6 @@ if (rowInvert) {
   else bad("⑤ 清场后指纹没回到基线（invert 没真删掉？）", { now: await fingerprint(), base: baselineHash });
 } else bad("⑤ invert 那行没出现在清单里（清单不列滤镜？）");
 
-// ---------- ⑥ 越界的真参数：就地拒绝、零原子零改动、中文 detail 只在日志 ----------
 await setField("effectParams", "{}");
 const before6 = { hash: await fingerprint(), atoms: await atoms(), effects: (await effects()).length };
 read = await runApply("calibrate_primaries", '{"red_hue": 150}', "未写入");
@@ -559,7 +515,6 @@ if (read.info && /^已更新 调整 calibrate_primaries（参数 \{"red_hue":-80
 await deleteRow(oid8);
 await waitForInfo("已删掉");
 
-// ---------- ⑨ 英文模式：回执行整句无汉字、数字仍是服务端那一个 ----------
 await gotoLang("en");
 const enShell = await openCard();
 if (enShell.infoVisible) ok("英文模式下卡片同样能展开、结论区可见");
@@ -590,9 +545,6 @@ if (enRow) {
   }
 }
 
-// ---------- ⑩ 关掉服务器渲染：拿不到指纹就不许宣称结论 ----------
-// **走真实用户那条路** ✓：URL **不带** `render` 参数 ⇒ 「服务器渲染」勾选框说了算 ✓
-// 带着 `render=server` 去点勾选是没用的 ✗（`serverRenderPreferred()` 里 **URL 那一层盖过
 await evaluate(`(() => { try { localStorage.setItem("yanshi.serverRender", "1"); } catch (error) {} return 1; })()`);
 await gotoLang("zh", { render: "none", needLayer: false });
 let wired = false;
@@ -633,7 +585,6 @@ if (!wired) {
     } else if (cardCode) {
       bad("⑩c 卡上的错误码与日志不同源（界面漏读了响应里的码）", { card: cardCode, log: [...new Set(genericCodes)].slice(-4) });
     }
-    // 「读取失败：endpoint_not_local」⇒ 一个**裸码** ✗ 同一张卡上同一件事 ✓ 一句说责任一句不说 ✓
     const listLine = String(read.listText || "");
     if (/^读取失败/.test(listLine)) {
       const codeInList = (/：(\S+)$/.exec(listLine) || [])[1] || "";
@@ -653,11 +604,9 @@ if (!wired) {
   }
 }
 
-// ---------- 全程 0 条 JS 错误 ----------
 if (pageErrors.length === 0) ok("全程 0 条 JS 错误");
 else bad("页面抛了 JS 错误", pageErrors.slice(0, 3));
 
-// ---------- 收尾：服务端状态回到基线（不留一堆测试对象）----------
 const tail = await fingerprint();
 if (tail === baselineHash) ok("跑完一轮：整幅合成指纹回到基线（页面这些操作真没在画面上留东西 ✓）");
 else bad("跑完后画面没回到基线（删除出口漏了谁？）", { now: tail, base: baselineHash });

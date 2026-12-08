@@ -1,24 +1,8 @@
 #!/usr/bin/env node
-//
-//   四个根因**都不是语法错**，而是**调用关系**错 —— 静态审查看不出来，
-//
-//   ① `drawKernelRegion` 的异步回调里**不得**再 `requestRepaint()`
-//      （否则 drawKernelRegion → 异步 → repaint → drawKernelRegion 自激，
-//       实测 1.2 s 71 次整幅 putImageData，并把正在拖的本地笔迹盖掉）；
-//   ② heavy 文档必须**直接**走服务端像素（`needsServerPixels && heavyDocument` 早返回），
-//   ③ 历史步进与 `revert`/`reapply` 之后必须**放行空白**（`allowBlank: true`），
-//   ④ `tiles` 失效事件必须**重同步**（`resync`），否则外部撤销/改动只改状态栏、
-//      画布不更新（实测 API undo 后服务端对象 0、画布墨 1247）。
-//
-// **变异（证明尺子能红）**：`--self-test` 用四段「坏样本」逐条喂进判断函数，
-//   每条都必须在**对应**的那一条上报红（且不误报其它条）。
-//
-// 退出码：0 = 四条都成立｜1 = 有断言红｜3 = 前提不成立（文件/锚点找不到）
 import { readFileSync } from "node:fs";
 
 const FILE = "crates/yanshi-http/assets/viewer-app.js";
 
-/** 取一个锚点之间的片段；找不到返回 null。 */
 function sliceBetween(source, begin, end) {
   const start = source.indexOf(begin);
   if (start < 0) return null;
@@ -27,7 +11,6 @@ function sliceBetween(source, begin, end) {
   return source.slice(start, stop);
 }
 
-/** **① 异步回调里没有再 requestRepaint** */
 export function asyncCallbackHasNoSelfRepaint(source) {
   const block = sliceBetween(source, 'if (typeof asyncFn === "function")', "const rgbaView = state.kernel.render_region_rgba");
   if (block === null) return { ok: false, reason: "找不到 drawKernelRegion 的异步分支（锚点变了）", premise: true };
@@ -41,7 +24,6 @@ export function asyncCallbackHasNoSelfRepaint(source) {
   };
 }
 
-/** **② heavy 直接走服务端** */
 export function heavyPathSkipsKernel(source) {
   const block = sliceBetween(source, "function drawKernelRegion(", "if (!state.kernel || !state.wasm)");
   if (block === null) return { ok: false, reason: "找不到 drawKernelRegion 的 heavy 分支（锚点变了）", premise: true };
@@ -49,7 +31,6 @@ export function heavyPathSkipsKernel(source) {
   return { ok, reason: ok ? "" : "heavy 文档没有直接走 queueServerBlit（会先画一层空白补丁）" };
 }
 
-/** **③ 历史步进 / revert 放行空白** */
 export function historyStepAllowsBlank(source) {
   const step = sliceBetween(source, "async function refreshAfterHistoryStep(", "void refreshHistory()");
   if (step === null) return { ok: false, reason: "找不到 refreshAfterHistoryStep（锚点变了）", premise: true };
@@ -62,7 +43,6 @@ export function historyStepAllowsBlank(source) {
   };
 }
 
-/** **④ tiles 事件**不得**直接 resync** ✗（会撞 wasm `memory access out of bounds` ✓） */
 export function tilesEventDoesNotResync(source) {
   const block = sliceBetween(source, 'message.event.event === "tiles"', 'message.event.event === "thumbnail"');
   if (block === null) return { ok: false, reason: "找不到 tiles 事件分支（锚点变了）", premise: true };

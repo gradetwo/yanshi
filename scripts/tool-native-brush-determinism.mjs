@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-// **用法**：`node scripts/tool-native-brush-determinism.mjs <base> <doc> <token>`
-//
 
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";

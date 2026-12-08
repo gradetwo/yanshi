@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-//
-//   **∴ ④** **`render_backend` 必须是 `gpu` 或 `cpu`** ✗ ＋ **∴ 且**：**`cpu` ⇒ 不许报 delta ＝ 0** ✓
-//
-//
 
 import { sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
@@ -21,10 +17,6 @@ const has = (name) => argv.includes(name);
 const WIDTH = Number(opt("--width", "3840"));
 const HEIGHT = Number(opt("--height", "2160"));
 
-/**
- * **★ 纯函数：检查一份 `/health` ✗ ★**（**∴ 抽出来 ⇒ 自检能直接喂假数据 ✓）
- * @returns {string[]} 失败原因（**空 ⇒ 全过 ✓）
- */
 export function checkStageAccounting({ health, wallMs }) {
   const bad = [];
   const backend = health.render_backend;
@@ -50,14 +42,12 @@ export function checkStageAccounting({ health, wallMs }) {
   if (backend !== "cpu" && backend !== "gpu") {
     bad.push(`render_backend 必须是 cpu 或 gpu（实测 ${backend}）`);
   }
-  // **① 量了就不能全是 0**
   if (calls > 0 && up + sub + rb + vf === 0) {
     bad.push(`gpu_stage_calls=${calls} 但四段全为 0 ⇒ **假装在量**`);
   }
   if (delta === 0 && vf === 0) {
     bad.push("max_channel_delta=0 但 gpu_stage_verify_us=0 ⇒ **要么没量、要么在撒谎**");
   }
-  // **③ 单位合理性**
   if (calls > 0 && wallMs > 0) {
     const sum = up + sub + rb + vf;
     if (sum > wallMs * 1000 * 1.5) {
@@ -118,7 +108,6 @@ if (has("--self-test")) {
   process.exit(0);
 }
 
-// ───────────────────── 实测 ─────────────────────
 let base = opt("--base", null);
 let child = null;
 let work = null;

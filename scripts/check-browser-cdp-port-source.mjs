@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ⇒ 同类写法在这一族里**反复出现过**（`browser-blend-modes`／`browser-fill-region`／
-//
-//   ② **端口变量**（`port`／`cdpPort`／`debugPort`／`rawPort`／`portArg`）的赋值里出现
-// **⇒ 造这条守卫时我自己错了两次**（**「测量工具要先被测量」**✓ 同一族）：
 import { readdirSync, readFileSync } from "node:fs";
 
 const CDP = /127\.0\.0\.1:\$\{[^}]+\}\/json|\/devtools\/page|remote-debugging-port/;
@@ -38,13 +32,11 @@ for (const f of files) {
   const text = readFileSync(`scripts/${f}`, "utf8");
   if (!CDP.test(text)) continue;
   usesCdp += 1;
-  // ① 端口来源合法（env ／ 自起浏览器 ／ 校验过的 argv[5]）
   const legal =
     /process\.env\.CDP_PORT/.test(text) ||
     /--remote-debugging-port/.test(text) ||
     (text.includes("process.argv[5]") && hasDigitTest(text));
   if (!legal) noPortSource.push(f);
-  // ② 端口变量的赋值不许裸用 argv[3]
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();

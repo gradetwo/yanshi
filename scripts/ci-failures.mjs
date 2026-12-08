@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// **★ 远端 CI 的**失败分类器** ✗ ★**（**第 246 轮接手时造 ✓；**用户指令「反复做的事要造工具」✓）
-//
-//
-//
-//   **∴ 3** ⇒ **本工具自己判不了** ✗（**没有 `gh`／run 还在跑／解析不到 ✗）
-//
-//   node scripts/ci-failures.mjs --run 38352082607   # 指定 run
-//   node scripts/ci-failures.mjs --json              # 机器可读
-//
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
@@ -22,7 +13,6 @@ const branchArg = option("--branch");
 const runArg = option("--run");
 const history = Number(option("--history", "2"));
 
-/** **∴ 工具自身判不了 ⇒ 3** ✓（**∴ 与产品红分开 ✓）★ */
 const unusable = (why) => {
   console.error("✗ 本工具判不了：" + why);
   console.error("  ⇒ **∴ 这**不是产品失败**✗ ⇒ **∴ 退出码 3** ✓（**∴ 仓库纪律 ✓）");
@@ -37,7 +27,6 @@ function gh(args) {
   }
 }
 
-//     走的是 `GPU feature` job**✗ ⇒ **∴ 那个 job 红了**本工具**也报**（**见 `jobFailure` 分支 ✓）** ✓★
 const GPU_GATES = new Set([
   "tool-gpu-modes.mjs", // ① 后端如实报（实际／请求分开）
   "tool-gpu-fallback-parity.mjs", // ① fallback 逐字节 ＋ ② off 逐字节 ＋ ③ 如实报
@@ -52,7 +41,6 @@ const GPU_GATES = new Set([
   "tool-pwa-assets.mjs", // ⑫ 发布出去的 PWA 必须带内核
 ]);
 
-/** **∴ 已登记的已知红 ✗**（**四要素**在台账里 ✓ ⇒ **∴ 这里只取**名字** ✓）★ */
 function ledgerNames() {
   const path = "scripts/criteria-known-red.txt";
   if (!existsSync(path)) return new Map();
@@ -64,7 +52,6 @@ function ledgerNames() {
   return map;
 }
 
-/** **∴ 这一条是不是**抖动类**✗**（**∴ 通过属预期 ⇒ 不移出 ✓）★ */
 function isFlakyEntry(comment) {
   return /抖动|flaky|时红时绿/.test(comment ?? "");
 }
@@ -74,18 +61,11 @@ const strip = (line) => {
   return m ? m[1] : null;
 };
 
-/** **★ 从一个 job 的日志里取出**它红了哪些判据 ＋ 原文原因 ✗ ★**
- *  **∴ 两种行都要收 ✗**：
- *    **∴ ①** `  ✗ <name> (EXIT=n)` ✓（**逐条执行时打的 ✓）
- *    **∴ ②** 末尾汇总 `  ✗ <name>｜<原因>` ✓（**那条**带原因**✗ ⇒ **∴ 它更有用** ✓）★
- *  **∴ 而** `⚠ <name>（**已知红…` ⇒ **∴ 已知红**不算失败** ✓（**运行器已经不阻塞 ✓）★
- */
 function parseJobLog(text) {
   const failed = new Map(); // name → { exit, reason, knownRed }
   const marks = new Map(); // name → "pass" | "knownRed" | "fail"
   const summary = [];
   let counts = null;
-  //       `· 负对照（SW 桩必须让未缓存请求失败）= {"failed":true,…}`
   const diagByName = new Map();
   let current = null;
   for (const raw of text.split("\n")) {
@@ -93,7 +73,6 @@ function parseJobLog(text) {
     if (line === null) continue;
     const d = line.match(/^\s+(?:项|体|头|前|后)│\s*(?:✗|❌)\s*(.+)$/);
     if (d && current) diagByName.set(current, d[1].trim());
-    //     ⇒ **∴ 汇总行**会被吃掉 ⇒ **∴ 于是**原因**永远为空** ✓（**本工具第一版就这样 ✓）★
     const sumLine = line.match(/^\s+✗\s+([A-Za-z0-9_.-]+\.(?:mjs|sh))｜(.*)$/);
     if (sumLine) {
       const [, name, reason] = sumLine;
@@ -138,17 +117,6 @@ function parseJobLog(text) {
   return { failed, counts, marks };
 }
 
-/** **★ 一个 job 红了、但**一条判据都没解析出来** ✗ ★**（**∴ 最危险的一种 ✓）★
- *
- *  **★★★ 它为什么必须存在 ✗ ★★★**（**∴ 我自己踩的 ✓）**：
- *    **∴ 实测（**run 38355714859 ✓）✗**：**`test (stable)`／`test (beta)` 因为
- *      `cargo test -p yanshi-server --test script_portability` 失败 ⇒ **∴ 整个 run**红** ✓
- *      ＋ **∴ 而**本工具**第一版**只找 `criteria shard` 的失败行**✗
- *        ⇒ **∴ 于是**它**打印了「★ 没有任何意外失败 ⇒ 绿 ★」**✗ —— **∴ 对一次**真红的 run** ✓ ★★
- *    **∴ 所以 ✗**：**失败的 job 里**解析不到判据**✗ ⇒ **∴ 必须**当成"无法归类"**✗
- *      ＋ **∴ 而**"无法归类"**不能当成"不挡第 4–11 项"**✗（**∴ 我们**没证据 ✓）
- *        ⇒ **∴ 所以**：**它也**走"必须修"那条（**退出码 1 ✓）★**** ✓✓
- */
 function tailLines(text, n) {
   const lines = text
     .split("\n")
@@ -168,13 +136,6 @@ function tailLines(text, n) {
   return (evidence.length ? evidence : lines).slice(-n);
 }
 
-/** **★ 枚举一个 run 里**所有 job 红了的判据**（**∴ 供 --history 用 ✓）★
- *
- *  **★★★ 第 247 轮：`allCriteriaJobs` ✗ ★★★**（**∴ `--ledger-audit` 要用 ✓）**：
- *    ＋ **∴ 为什么 ✗**：**台账里的条目**即使失败也**不阻塞**✗
- *      ⇒ **∴ 于是**：**那种分片整片是**成功**✗ ⇒ **∴ 只看失败的 job**什么也看不到** ✓（**∴ 实测 ✓）★★
- *        ⇒ **∴ 所以**：**审计时**把**所有 `criteria shard *` 的 job**都解析一遍** ✓ ★★
- */
 function runFailures(runId, allCriteriaJobs = false) {
   const view = JSON.parse(gh(["run", "view", String(runId), "--json", "status,conclusion,headSha,displayTitle,jobs"]));
   if (view.status !== "completed") {
@@ -255,7 +216,6 @@ if (history > 0) {
 }
 
 if (argv.includes("--ledger-audit")) {
-  //     **∴ `browser-cs-render-switch` 在本轮是 ✓**✗ 而**它在更早 3 个 run 里红过** ✓
   const now = runFailures(runId, true);
   const seen = now.marks ?? new Map();
   const histIds = JSON.parse(
@@ -346,7 +306,6 @@ if (asJson) {
         const tags = [];
         if (r.inLedger) tags.push("台账已登记（**∴ 即**既有红 ✓）");
         if (r.gpuGate) tags.push("★ GPU 门禁 ★");
-        //     ＋ **∴ 而**本工具的历史回溯**只看**失败的 job**✗
         if (!r.inLedger) {
           if (r.seenIn && r.seenIn.length) tags.push(`既有红（${r.seenIn.length}/${historyRuns.length} 次更早的 run 同名）`);
           else if (historyRuns.length) tags.push("★ 更早的 run 里没有 ⇒ 疑似本轮引入（**也可能只是**抖动** ✓）★");

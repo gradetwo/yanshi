@@ -1,18 +1,12 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-//
-//   ⇒ **∴ 而**工具栏换行／面板／状态栏出现时**✗ ⇒ **∴ 真实可用高度**更小**✗**
-//
-//
 // 用法：node scripts/browser-fit-fits-visible-host.mjs <viewer-url> [base] [token] [cdpPort]
 const url = process.argv[2];
-//   **∴ 修法**：照 `browser-render-box-truth.mjs:52` ✓ ⇒ **只认纯数字**的槽位 ＋ `CDP_PORT` 兜底 ✓
 const port =
   (/^\d+$/.test(process.argv[5] || "") && process.argv[5]) ||
   (/^\d+$/.test(process.argv[3] || "") && process.argv[3]) ||
@@ -70,7 +64,6 @@ const clicked = await evaluate(`(() => {
 if (clicked !== "clicked") { console.log(`  ❌ 判据自身前提不成立（找不到「适配」按钮：${clicked}）⇒ 退出码 3`); process.exit(3); }
 await sleep(1200);
 
-//   ⇒ **∴ 关键 ✗**：**∴ `window.innerHeight - 96` ✗ 会**大于**这个数**✗**（**∴ 工具栏／状态栏占掉了 ✓**）
 const measured = await evaluate(`(() => {
   const canvas = document.querySelector("main canvas");
   if (!canvas) return null;
@@ -100,7 +93,6 @@ if (!measured) { console.log("  ❌ 判据自身前提不成立（找不到 main
 console.log(`  画布 h=${measured.canvasH.toFixed(1)}｜宿主 h=${measured.hostH.toFixed(1)}`);
 console.log(`  独立基准 = main.clientHeight(${measured.mainH}) − 其它子元素(${measured.otherH.toFixed(1)}) = ${measured.independentBudget.toFixed(1)}`);
 console.log(`  旧公式 innerHeight−96 = ${measured.innerMinus96}`);
-//   ⇒ **∴ 而**正确的适配**必须**比它小**✗**（**∴ 因为**工具栏／状态栏**真的占了高度**✗）
 check(
   measured.canvasH < measured.innerMinus96 - 1,
   `画布高度必须严格小于 innerHeight−96（错的上界）：${measured.canvasH.toFixed(1)} vs ${measured.innerMinus96}`,

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// 新建文档的**会话语义**判据（回归报告暴露的三条：尺寸回显 / 会话切换 / 默认图层）。
-//
-// 为什么值得一条判据：报告与我都栽在同一处 —— new_document 认了尺寸，但
-//
-// 用法：node scripts/tool-session-semantics.mjs <server-base>
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -25,18 +20,14 @@ const check = (label, ok, detail) => {
   if (!ok) bad += 1;
 };
 
-// ① HTTP 建文档要回显尺寸
 check("HTTP 建文档回显 width/height",
   created.width === 800 && created.height === 600,
   "回的是 width=" + JSON.stringify(created.width) + " height=" + JSON.stringify(created.height));
 
-// ② new_document 认尺寸、回显尺寸，并且**把会话切到新文档**
 const made = await tool("new_document", { doc_id: "sem1", width: 640, height: 480 });
 check("new_document 回显 width/height",
   made.width === 640 && made.height === 480,
   "回的是 width=" + JSON.stringify(made.width) + " height=" + JSON.stringify(made.height));
-// **会话归属在客户端**（读代码确认：工具改不了客户端的会话归属）⇒ 判据**不能**要求工具去切 ✗，
-// 而要要求它**把"接下来该怎么做"说清楚**（这正是本项目对错误/回执的一贯要求）。
 check("new_document 回执指明会话仍在哪个文档",
   made.session_document === "sem0",
   "session_document=" + JSON.stringify(made.session_document) + "（应当如实报客户端当前所在文档）");
@@ -44,7 +35,6 @@ check("new_document 回执给出切换办法（可操作）",
   typeof made.next === "string" && made.next.includes("sem1"),
   "next=" + JSON.stringify(made.next));
 
-// 与报告同一种错：`new_document` 建的是**另一个**文档，`list_layers` 读的却是会话文档）。
 check("new_document 回执给出默认图层", typeof made.default_layer === "string" && made.default_layer.length > 0,
   "default_layer=" + JSON.stringify(made.default_layer));
 

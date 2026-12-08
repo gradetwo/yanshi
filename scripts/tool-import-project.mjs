@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// **Web 端导入 `.yanshi` 工程包**判据（产品负责人报的缺口 ①）。
-//
-//
-//   A（判据 runner 起的那个，`argv[2]`）
-//     ① 造一份有内容的文档：建层 + 填充 + **一个真 blob**（上传 16×16 raw RGBA 再 `import_image`）；
-//     ② 用**真实的** `export_project` 工具导出 `.yanshi`；
-//     ③ 记下 A 上该文档**渲染**的 raw blob 哈希（逐像素相等的可证形式）。
-//     ④ 把磁盘上那个包的**字节**按 Web 端的分片协议传上去导入；
-//        把尺寸 / head / 原子数 / 图层数 / 对象数与 A 逐项对账；
-//     ⑥ 再对一次渲染：两边的 raw 哈希必须相同。
-//
-//
-// 反例（"诚实的失败"）也要有：
-//
-// 用法：node scripts/tool-import-project.mjs <base-url> [docId] [token]
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -70,7 +55,6 @@ const callToolAt = async (root, docId, docToken, name, args) =>
   ).value;
 const callTool = (docId, docToken, name, args) => callToolAt(base, docId, docToken, name, args);
 
-// ① 源文档要有**真实内容**。
 await callTool(SRC, token, "create_layer", { layer_id: "L", name: "底" });
 const filled = await callTool(SRC, token, "fill", {
   layer_id: "L",
@@ -110,12 +94,10 @@ check(
   JSON.stringify(importedImage).slice(0, 140),
 );
 
-// ② 真实导出。
 const packageName = "crit-import-roundtrip.yanshi";
 const exported = await callTool(SRC, token, "export_project", { path: packageName });
 check("export_project 成功", exported && exported.ok === true, JSON.stringify(exported).slice(0, 160));
 
-// 包到底落在哪：工具回 `path`，另外把两个常见根也试一遍（不知道服务端 CWD 时也要能找到）。
 const candidates = [
   exported && exported.path,
   process.env.YANSHI_EXPORT_DIR ? join(process.env.YANSHI_EXPORT_DIR, packageName) : null,
@@ -179,12 +161,10 @@ const stopB = () => {
   try {
     serverB.kill("SIGKILL");
   } catch (_) {
-    /* 已经没了 */
   }
   try {
     rmSync(freshRoot, { recursive: true, force: true });
   } catch (_) {
-    /* 删不掉就算了 */
   }
 };
 process.on("exit", stopB);
@@ -201,8 +181,6 @@ if (!baseB) {
   process.exit(1);
 }
 
-/// **再起一个全新的服务端** ✓（工具面那一路要用**它自己的 CAS** ✗ ——
-/// 同一个根里"blob 其实没落盘"会被副本遮住 ✓，那正是本判据第一版的假绿来源 ✓）。
 const spawnFreshServer = async (tag) => {
   const root = trackTemp(mkdtempSync(join(tmpdir(), `yanshi-import-${tag}-`)));
   const child = spawn(serveBin, ["--bind", "127.0.0.1:0", "--root", root], {
@@ -222,12 +200,10 @@ const spawnFreshServer = async (tag) => {
     try {
       child.kill("SIGKILL");
     } catch (_) {
-      /* 已经没了 */
     }
     try {
       rmSync(root, { recursive: true, force: true });
     } catch (_) {
-      /* 删不掉就算了 */
     }
   };
   process.on("exit", stop);
@@ -308,8 +284,6 @@ check(
   "源 " + (sourceRender.hash || "(空)") + " ｜ 导入 " + (destRender.hash || "(空)") + " " + destRender.detail,
 );
 
-//    一路走 **HTTP 路由**（上面的 B ✓），一路走 **工具层**（MCP 用的就是同一个注册表 ✓）
-//    ⇒ 状态与**渲染哈希**必须完全一样 ✓，而且工具那一路也要在**全新的 CAS** 上 ✓。
 const catalog = (await json("/api/tools")).value;
 const importSpec = ((catalog && catalog.tools) || []).find((tool) => tool.name === "import_project");
 check(
@@ -345,13 +319,11 @@ if (existsSync(mcpBin)) {
   check("找得到 MCP 可执行文件（否则「两个面」缺一半）", false, mcpBin);
 }
 
-// 工具面收的是**服务器上的路径** ✓ ⇒ 把同一个包写一份给它 ✓。
 const toolPackagePath = join(freshRoot, "tool-surface-import.yanshi");
 writeFileSync(toolPackagePath, packageBytes);
 const serverC = await spawnFreshServer("tool");
 check("工具面用的服务端（又一个全新根目录）可用", serverC.base.length > 0, serverC.base || serverC.log.slice(0, 200));
 if (serverC.base) {
-  // owner 缺省对齐 ✓）。工具面测的是「导入闭环」⇒ 会话用 owner 令牌；闸本身由下面那条
   const sessionDoc = await postJsonAt(serverC.base, "/api/documents?role=owner", {
     doc_id: "crit_import_tool_session",
     width: 64,
@@ -453,7 +425,6 @@ check(
   "status=" + skewed.status + " " + skewDetail.slice(0, 160),
 );
 
-// 反例 (d)：这条路由不能被 `/api/documents/` 前缀吃掉（那会表现为"路由不存在"）。
 const shadow = await json("/api/documents/import", { method: "GET" });
 check(
   "GET /api/documents/import ⇒ 405（没被文档前缀路由遮蔽）",

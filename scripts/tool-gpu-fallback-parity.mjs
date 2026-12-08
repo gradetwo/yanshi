@@ -1,20 +1,10 @@
 #!/usr/bin/env node
-//
-// **它守什么**：
-//   **④** 三个模式下 `/health` 必须**如实**报出 `render_backend` 与 `max_channel_delta`
-//
-//
-// **怎么比**：`render_region { raw: true }` 回的 `raw_url` 里**带内容哈希**（blob 是**按内容寻址**的）
-//
-//
-// 用法：node scripts/tool-gpu-fallback-parity.mjs        （自己起三台服务）
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, statSync, mkdtempSync, rmSync } from "node:fs";
 
-//   **∴ 模板从 `browser-cs-render-switch.mjs` 照抄** ✗（**∴ 不自己发明 ✓）★**：
 const __tempPaths = [];
 function trackTemp(path) { __tempPaths.push(path); return path; }
 function __cleanupTemp() {

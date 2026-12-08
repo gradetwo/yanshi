@@ -1,4 +1,3 @@
-// **默认画笔**（不加介质工具 ✓）在"没有图层的文档"上画一笔 ✓ —— 修好之后应当**能画上** ✓。
 (async () => {
   const board = document.getElementById("board");
   const brush = document.querySelector('button[data-tool="brush"]');

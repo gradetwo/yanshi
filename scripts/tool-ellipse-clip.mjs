@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);
@@ -22,7 +20,6 @@ const call = async (name, args) => {
 };
 
 await call("create_layer", { layer_id: "ec_L", name: "ec_L" });
-// 铺白底，便于判断"有没有墨"
 await call("fill_region", { layer_id: "ec_L", shape: { type: "rect", x: 0, y: 0, w: 200, h: 200 }, color: { r: 255, g: 255, b: 255, a: 255 } });
 const sel = await call("create_selection", { selection_id: "ec_s", shape: { kind: "ellipse", cx: 100, cy: 100, rx: 40, ry: 40 } });
 if (sel.ok !== true) { console.log(`  ✗ 建椭圆选区失败：${JSON.stringify(sel).slice(0, 140)}`); process.exit(1); }

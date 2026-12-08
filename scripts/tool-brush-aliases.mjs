@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-// 用法：node scripts/tool-brush-aliases.mjs <server-base> <doc-id> <token>
 import { readFileSync } from "node:fs";
 
 const [base, doc, token] = process.argv.slice(2);
@@ -53,7 +50,6 @@ let bad = 0;
     if (!same) bad += 1;
   }
 }
-//   这块底只属于本判据的夹具；swatch 本身仍不写文档（`tool-swatch.mjs` ③ 守）。
 {
   const call = async (tool, args) => {
     const r = await fetch(`${base}/api/tools/${tool}?doc=${encodeURIComponent(doc)}&token=${encodeURIComponent(token)}`, {

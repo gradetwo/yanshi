@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **四个 smart 工具必须真落笔**（2026-10-19 补丁；它们是"塑料感"的对策）
-//   ① 四个都 ok=true ② 每个都真的增加了原子数（不是只解析参数）
-//   ③ 各自的返回里带结构化字段（strokes / layers / edge_points …）
-//   ④ failed 计数必须为 0（有失败要照实报）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +21,6 @@ const call = (tool, args) => fetch(`${base}/api/tools?doc=${doc}&token=${token}`
 
 await call("create_layer", { layer_id: "p", name: "p" });
 const failures = [];
-// 颜色是 **array** 不是对象（第一次我就是传对象错的）
 const A = [0.86, 0.24, 0.16, 1.0];
 const B = [0.16, 0.24, 0.86, 1.0];
 const shape = { type: "rect", x: 40, y: 40, w: 140, h: 100 };
@@ -37,10 +32,7 @@ const cases = [
   ["smart_edge_soften", { layer_id: "p", shape }, "edge_points"],
 ];
 
-// **不能用 `after.count > before.count`**：`list_atoms` 的 limit 上限是 5000，
-// 改用 `since_seq`：只数"这一笔新增的"，不受总量上限影响。
 for (const [tool, args, key] of cases) {
-  // list_atoms 缺省就按 seq 倒序 ⇒ limit:1 就是最新的那条。
   const before = await call("list_atoms", { limit: 1 });
   const maxSeq = (before.atoms ?? []).reduce((m, a) => Math.max(m, Number(a.seq)), 0);
   const r = await call(tool, args);

@@ -1,18 +1,10 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
-//
-//   但**画布拿不到新像素** ✗（刚提交后服务端 `render_region` 仍返回旧/空白图 ✓ ——
-//
-// 运笔结束才瞬间换成最终画笔效果，这个能不能一开始就是画笔画的效果，少掉这个突变，例如 spray 这种
-//
-//
-// 用法：node scripts/browser-live-brush.mjs "http://127.0.0.1:<port>/?doc=<id>&token=<token>"
 const url = process.argv[2];
 const debugPort = process.env.CDP_PORT || "9333";
 const shotsDir = process.env.SHOT_DIR || "/tmp/yanshi-live-brush";
@@ -139,7 +131,6 @@ if (!pageReady) {
     "）⇒ 后面「拖动中有没有新墨」测不了 ⇒ 不是产品失败（退出码 3）");
   process.exit(3);
 }
-// **先选中"画笔"工具** ✗ —— 默认工作区预设不是它 ✓（本轮实测：不选它 ⇒ 走的是内核覆盖层那条 ✓
 await evaluate(`(() => {
   const button = document.querySelector('button[data-tool="brush"]');
   if (button) button.click();
@@ -153,8 +144,6 @@ if (brushOptions <= 5) {
   console.log("  （`#brush` 只有 " + brushOptions + " 个选项 ⇒ 库笔刷走列表，不经过它 ✓）");
 }
 const requestedBrush = process.env.BRUSH || "spray";
-// （值始终为空 ✓，只有 `spray` 这类**工具名**在里面 ✓）；而**已验证**的那条探针
-// 并用 `highlighted` 校验 ✓。所以这里先试画笔库 ✓，找不到再退回 `setBrush`（覆盖工具名 ✓）。
 let pickedFromLibrary = null;
 try {
   await evaluate(`(() => {
@@ -196,7 +185,6 @@ await sleep(600);
 const brushName = await evaluate(`document.getElementById("brush").value`);
 const toolName = await evaluate(`(window.yanshi.state() || {}).tool || "?"`);
 console.log(`  工具=${toolName} 笔刷=${brushName}`);
-// 库笔刷（`.myb`）本来就不经过 `#brush` 下拉框（那个框里是工具名 ✓）⇒ 它留空是正常的 ✓，
 const wantedBrush = requestedBrush.replace(/\.myb$/, "");
 const actualBrush = (brushName || "").replace(/\.myb$/, "");
 if (actualBrush !== wantedBrush) {
@@ -289,7 +277,6 @@ await sleep(1500);
 const wysiwygFinalInk = await inkOnCanvas();
 const finalObjects = (await api("list_objects", {})).count;
 const finalState = await evaluate("window.yanshi.state()");
-// **WYSIWYG**：抬手前 vs 服务端回填后，是不是**同一批像素**？
 await sleep(600);
 const stableDigest = async () => {
   let last = null;

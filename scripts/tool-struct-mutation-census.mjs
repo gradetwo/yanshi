@@ -1,13 +1,6 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
 import { readFileSync } from "node:fs";
 
-//      open 'http://127.0.0.1:13990'`
-//     ＋ **∴ 默认目标 ✗**：`crates/yanshi-render/src/tile.rs Tile`** —— **∴ 那**正是本工具诞生时
 const looksLikeFile = (arg) => !!arg && !/^[a-z]+:\/\//i.test(arg) && !arg.startsWith("-");
 if (!looksLikeFile(process.argv[2])) {
   console.error("  ⓘ 第一个参数不像文件（运行器的约定是 <base-url> <doc> <token>）⇒ 用默认目标：crates/yanshi-render/src/tile.rs Tile");

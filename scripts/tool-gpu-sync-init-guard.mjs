@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-// 用法：node scripts/tool-gpu-sync-init-guard.mjs
 import { readFileSync } from "node:fs";
 
 const SRC = "crates/yanshi-gpu/src/lib.rs";

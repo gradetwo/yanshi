@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
@@ -7,12 +6,6 @@ const __judgeTimeout = setTimeout(() => {
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
 
-//
-//
-//   ③ **换颜色 ⇒ 图也必须换** ✓ —— 这条证明 **Web 把工具条上的颜色真的传进了同一个工具** ✓
-//
-//   chromium --remote-debugging-port=9333 --headless=new about:blank
-// 用法：node scripts/browser-brush-preview.mjs "http://127.0.0.1:8110/?doc=ui&token=<token>"
 const url = process.argv[2];
 const debugPort = process.env.CDP_PORT || "9333";
 if (!url) {
@@ -20,7 +13,6 @@ if (!url) {
   process.exit(2);
 }
 const shotsDir = process.env.SHOT_DIR || "/tmp/yanshi-brush-preview";
-
 
 let list;
 
@@ -166,7 +158,6 @@ if (!loadedB || stateB.src === stateA.src) {
 }
 const shotB = await capture(`brush-preview-${brushB.replace(/[^\w.-]/g, "_")}`);
 
-// ③ 换颜色 ⇒ 图也必须换 ✓（证明"工具条上的颜色真的传进了这个工具" ✓）
 await evaluate(`window.yanshi.setColor('#00ff00')`);
 await evaluate("window.yanshi.previewBrush()");
 const loadedC = await waitFor(
@@ -183,8 +174,6 @@ if (!loadedC || stateC.src === stateB.src) {
 }
 const shotC = await capture("brush-preview-green");
 
-// ⑤ **真实拖动两笔 ⇒ 画面里必须出现两种工具条颜色** ✓
-//
 const docId = new URL(url).searchParams.get("doc") || "default";
 const token = new URL(url).searchParams.get("token") || "";
 const callTool = async (tool, args) =>
@@ -403,7 +392,6 @@ if (!srcAfterSize || srcAfterSize === srcBeforeSize) {
 }
 const shotDebounce = await capture("brush-preview-after-size");
 
-// ④ 控制台
 const errors = consoleLines.filter(
   (line) => /error|uncaught|exception|failed/i.test(line) && !/favicon/i.test(line),
 );

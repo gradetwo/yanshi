@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-composite-scaling.mjs <base-url>
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -35,7 +28,6 @@ const measure = async (doc, token, n) => {
   const samples = [];
   const boxes = [];
   for (let i = 0; i < 6; i++) {
-    //（**∴ 我第 459 轮把缓存挂在 `render_region` 里**本该生效 ✗，而探针**每次挪位置**✗ ⇒ 假阴性 ✓）。
     const stroke = await call(doc, token, "brush_stroke", {
       layer_id: top, brush: "100%_Opaque", size: 12,
       points: [[60, 90, 0.9], [70, 100, 0.9]],

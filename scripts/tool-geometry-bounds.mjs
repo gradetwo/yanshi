@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// 把画布裁成 1×1** —— f64→i64 的 `as` 饱和到 `i64::MAX`，release 下 `x + w`
-//
-// **判据**：
-//   ③ extend 负边距 / 全零 / 溢出边距 ⇒ 拒绝，尺寸不变；合法 extend ⇒ 尺寸相加；
-//
-// **变异**（改坏实现必须红）：
-//   · extend 去掉 checked_add ⇒ ③ 的溢出臂变 ok ⇒ 红；
 const [base] = process.argv.slice(2);
 if (!base) { console.error("用法: node scripts/tool-geometry-bounds.mjs <base-url>"); process.exit(3); }
 
@@ -49,32 +42,26 @@ const expectAccepted = async (name, args, want, label) => {
   return r;
 };
 
-// ---- ① 越界 / 负数 / 非整数 crop ----
 await expectRejected("crop_canvas", { region: { x: 1e19, y: 0, w: 10, h: 10 } }, "crop x=1e19（修复前静默裁成 1×1）");
 await expectRejected("crop_canvas", { region: { x: 190, y: 0, w: 20, h: 10 } }, "crop 右侧越界（190+20>200）");
 await expectRejected("crop_canvas", { region: { x: -1, y: 0, w: 10, h: 10 } }, "crop 负 x");
 await expectRejected("crop_canvas", { region: { x: 10.5, y: 0, w: 10, h: 10 } }, "crop 非整数 x");
-// ---- ② 合法 crop ----
 await expectAccepted("crop_canvas", { region: { x: 10, y: 10, w: 50, h: 40 } }, [50, 40], "合法 crop 10,10 50×40");
 
-// ---- ③ extend ----
 await expectRejected("extend_canvas", { margins: { left: -1, top: 0, right: 0, bottom: 0 } }, "extend 负边距");
 await expectRejected("extend_canvas", { margins: { left: 0, top: 0, right: 0, bottom: 0 } }, "extend 全零边距");
 await expectRejected("extend_canvas", { margins: { left: 1e19, top: 0, right: 0, bottom: 0 } }, "extend 边距溢出");
 await expectAccepted("extend_canvas", { margins: { left: 5, top: 5, right: 5, bottom: 5 } }, [60, 50], "合法 extend 四边各 5");
 
-// ---- ④ scale ----
 await expectRejected("scale_canvas", { scale: 2.1e7 }, "scale=2.1e7（超单边上限）");
 await expectRejected("scale_canvas", { scale_x: 2, scale_y: 1 }, "非均匀缩放未开 non_uniform");
 await expectRejected("scale_canvas", { scale: 0 }, "scale=0");
 
-// ---- ⑤ resize_canvas_bounds ----
 await expectRejected("resize_canvas_bounds", { width: 2 ** 32 + 300, height: 50 }, "width=2^32+300（修前 as u32 折回 300）");
 await expectRejected("resize_canvas_bounds", { width: 0, height: 50 }, "width=0");
 await expectRejected("resize_canvas_bounds", { width: 20000, height: 50 }, "width=20000（超单边上限 16384）");
 await expectAccepted("resize_canvas_bounds", { width: 70, height: 60 }, [70, 60], "合法 resize 70×60");
 
-// ---- ⑥ rotate ----
 await expectRejected("rotate_canvas", { degrees: 45 }, "rotate 45°（非 90° 倍数）");
 await expectAccepted("rotate_canvas", { degrees: 90 }, [60, 70], "rotate 90° 宽高互换");
 

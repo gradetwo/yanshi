@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// **调整数量的三处必须一致**：`filter.rs` 的数组长度｜`docs/tools.md` 的标题｜运行时 `counts.adjustments`
-//
-//
-//   ① `crates/yanshi-render/src/filter.rs` 的 `ADJUSTMENT_NAMES: [&str; N]` 能解析出 N
-//   ② `docs/tools.md` 的 `## Adjustments (M)` 的 M 能解析出
-//   ③ **N === M**
-//
 import { readFileSync, existsSync } from "node:fs";
 
 const FILTER = "crates/yanshi-render/src/filter.rs";
@@ -35,7 +28,6 @@ ok(`② docs 的标题 = ${docN}`);
 if (codeN === docN) ok(`③ 两处一致（${codeN}）`);
 else bad(`③ 必须一致 ⇒ 代码 ${codeN}、文档 ${docN}`);
 
-// ④ 运行时（可选）
 const base = process.argv[2];
 if (base) {
   try {
@@ -52,7 +44,6 @@ if (base) {
       const rr = await fetch(`${base}/api/tools/list_engine_capabilities?doc=${docId}&token=${tok}`, {
         method: "POST", headers: { "content-type": "application/json" }, body: "{}",
       });
-      //   响应顶层 keys 是 `adjustments`/`blend_modes`/`counts`/… ⇒ `context` 里没有）
       const body = await rr.json();
       const live = body?.counts?.adjustments ?? body?.context?.counts?.adjustments;
       if (typeof live !== "number") console.log("  ○ ④ 运行时未验：响应里没有 counts.adjustments（不算失败）");

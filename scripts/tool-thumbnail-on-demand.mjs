@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//   ① **首次必须真的生成** ✓（`thumbnail_renders >= 1` ✓）—— 防"从不生成"骗过下面两条 ✗；
-//
-//
-//
-// 用法：node scripts/tool-thumbnail-on-demand.mjs <base-url>
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
@@ -35,7 +28,6 @@ const call = async (tool, args) =>
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify(args || {}),
   })).json();
-// **结构性读数** ✓：`thumbnail_renders` 由 `get_document` 报出 ✓（与墙钟无关 ✓）。
 const renders = async () => Number((await call("get_document", {})).thumbnail_renders ?? -1);
 
 if ((await call("create_layer", { layer_id: "L1" })).ok !== true) {

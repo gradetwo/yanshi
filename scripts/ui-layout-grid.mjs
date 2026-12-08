@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-// **版面规整度**判据（用户原话：布局不规整、各种杂乱、没有专业软件的设计感）。
-//
-//
 import { readFileSync } from "node:fs";
 const source = readFileSync("crates/yanshi-http/src/viewer.rs", "utf8");
-// 只看 HTML/CSS 那部分（排除 <script>，避免把 JS 里的数字当样式）
 const withoutScript = source.replace(/<script[\s>][\s\S]*?<\/script>/g, "");
 const collect = (pattern) => {
   const found = new Map();

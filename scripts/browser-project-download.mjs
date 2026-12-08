@@ -1,16 +1,9 @@
 #!/usr/bin/env node
-// criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端工程包下载（url／blob_hash 只有服务端有））
 
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（CDP 浏览器可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, 90000);
-//
-//
-//
-//   * `write_export_project` 把 `store.put(&tar)` 换成 `store.put(b"not a tar")`
-//
-// 用法：node scripts/browser-project-download.mjs <viewer-url> [base] [token] [cdpPort] [downloadDir]
 import { sleep } from "./lib/criteria-harness.mjs";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -154,7 +147,6 @@ for (let i = 0; i < 60; i += 1) {
       break;
     }
   } catch (_) {
-    /* 还没就绪 ⇒ 继续等 ✓ */
   }
 }
 check("查看器就绪（#projectExport 的处理器已挂上）", ready);
@@ -163,7 +155,6 @@ if (!ready) {
   process.exit(1);
 }
 
-// ③ **走真实用户路径**：点那个按钮 ✓（不是直接调工具 ✓）。
 const clicked = await evaluate(
   '(() => { const b = document.getElementById("projectExport"); if (!b) return "no-button"; b.click(); return "clicked"; })()',
 );
@@ -181,7 +172,6 @@ for (let i = 0; i < 100; i += 1) {
     try {
       again = statSync(`${dir}/${seen[0]}`);
     } catch (_) {
-      /* 还在写 */
     }
     if (again && again.size === first.size && first.size > 0) {
       files = seen;

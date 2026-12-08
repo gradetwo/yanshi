@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// **`web/_headers` 的安全头不许悄悄掉**（05 复审 C-1）
-//
-//
 import { readFileSync } from "node:fs";
 
 const failures = [];

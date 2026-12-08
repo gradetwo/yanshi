@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// **P2-10：`dodge_burn_setup` 的 `mask_ids` 标注 dodge/burn 角色**（期 2 块 2）
-//
-//
-//
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-dodge-burn-masks.mjs <base>");
@@ -26,10 +22,8 @@ const fails = [];
 const ok = (m) => console.log(`  ✓ ${m}`);
 const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
 
-// 先铺一张底图当减淡加深的源图层（import 一张小图进 L 层）
 const setupSource = async (token, doc) => {
   await post(token, doc, "create_layer", { layer_id: "L", name: "L" });
-  // 64×48 全灰底：直接用 fill_region 铺色，比拼 base64 省事
   const filled = await post(token, doc, "fill_region", {
     layer_id: "L",
     shape: { type: "rect", x: 0, y: 0, w: 64, h: 48 },
@@ -55,7 +49,6 @@ if (second?.already_exists !== true) bad(`② 二次调用应 already_exists，�
 else if (JSON.stringify(second.masks) === JSON.stringify(first.masks)) ok("② 复用路径 masks 与新建时一致");
 else bad(`② 复用路径 masks 必须与新建时一致（新建 ${JSON.stringify(first.masks)}／复用 ${JSON.stringify(second.masks)}）`);
 
-// gray 组：另起文档（同名组会复用 curves 组）
 const grayDoc = `db_masks_gray_${Date.now()}`;
 const grayToken = await mkDoc(grayDoc);
 await setupSource(grayToken, grayDoc);

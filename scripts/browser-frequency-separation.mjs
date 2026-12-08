@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-//
-// **抓的是哪一类缺口** ✓：这个工具早已在服务端 ✓ 且在 HTTP 缺省面（`retouch` 组）里 ✓
-//
-//   ⑤ 成功路径 ⇒ 服务端真的多出"一个组 + 四层"✓ 高频层 `blend_mode === linear_light` ✓
-//   ⑥ **卡片上的四个误差读数必须与服务端回执同源** ✓：判据对**同一层同一半径**再直接调一次工具
-//
-// **口径**：
-//     残留 `yanshi.serverRender="0"` 会让判据拿着**本地路由的失败**当产品结论 ✓
-//
-// 用法：node scripts/browser-frequency-separation.mjs <viewer-url> [cdp-port]
-//   例：node scripts/browser-frequency-separation.mjs http://127.0.0.1:15900 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
 const __judgeTimeout = setTimeout(() => {
@@ -32,7 +20,6 @@ const bad = (label, detail) => {
   console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
 };
 
-// ---------- 一次性文档 + 夹具 ----------
 const docId = "t_freqsep_" + Date.now().toString(36).slice(-6);
 const opened = await fetch(`${base}/api/documents`, {
   method: "POST",
@@ -58,9 +45,6 @@ for (const [layer, color] of [["layer_ok", "#3f7fbf"], ["layer_selfcheck", "#204
 if (!fills.every((f) => f.ok)) { console.error("❌ 判据前提失败：铺底色 ⇒ " + JSON.stringify(fills).slice(0, 200)); process.exit(3); }
 const layersNow = (await callTool("list_layers", {})).layers;
 if (layersNow.length !== 4) { console.error("❌ 判据前提失败：夹具层数不是 4（实为 " + layersNow.length + "）"); process.exit(3); }
-/** **别把 `|| 0` 写在 `Number()` 里** ✓（判据自己踩过的写法 ✗）：`objects` 合法取值就是 **0** ✓
- *  而 `Number(0 || -1)` ⇒ `-1` ⇒ 前提检查把"空层"读成"没这层"✓ 判据会在产品没毛病时 `exit(3)` ✓。
- *  所以这里只在**层找不到**时给 `NaN` ✓ 拿到什么数就照什么数判 ✓。 */
 const objectsOf = async (layerId) => {
   const found = (await callTool("list_layers", {})).layers.find((l) => l.layer_id === layerId);
   return found ? Number(found.objects) : NaN;
@@ -78,15 +62,10 @@ if ((await callTool("list_layers", {})).layers.length !== 4) {
   console.error("❌ 判据前提失败：服务端自检拒绝时**居然建了层**（那 ④ 就没东西可判了）");
   process.exit(3);
 }
-/** **`get_log` 的 `count` 是"本次返回了几行"** ✓（实测 ✓）：带 `limit: 1` 去读它 ⇒ 永远得 1 ✗
- *  "没多写原子"这条断言就会**恒成立**（判据自己失效 ✗ 比没判还坏 ✓）。
- *  所以这里**不给 limit** ✓ 让 `count` 等于整条日志的长度 ✓（与 542 轮那条判据同一用法 ✓）;
- *  新原子的判据一律按 `seq` 比 ✓（`get_log` 从头给 ✓ 用 `next_since` 翻页 ✓）。 */
 const atomCount = async () => Number((await callTool("get_log", {})).count || 0);
 const atomsBefore = await atomCount();
 if (!(atomsBefore > 0)) { console.error("❌ 判据前提失败：读不到原子计数"); process.exit(3); }
 
-// ---------- CDP ----------
 const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
 if (!browser.webSocketDebuggerUrl) {
   console.error("❌ 判据前提失败：CDP 在 " + port + " 上没给出 webSocketDebuggerUrl（浏览器没起来？）");
@@ -123,7 +102,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
 await send("Runtime.enable");
 await send("Page.enable");
 await send("Log.enable");
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -132,8 +110,6 @@ async function evaluate(expression) {
   }
   return body.result ? body.result.value : undefined;
 }
-// **★ 导航 URL 上钉死 `render=server` ✗ ★**（本轮 CI 接线自查发现 ✓）：
-//   `run-criteria.sh` 给 browser-* 一族**统一加 `&render=client`** ✓ 而 `viewer-app.js:83-88` 里
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(800);
@@ -154,7 +130,6 @@ if ((await evaluate(`document.documentElement.lang`)) !== "zh-CN") {
   console.error("❌ 判据前提失败：界面没落在中文（实为 " + JSON.stringify(await evaluate(`document.documentElement.lang`)) + "）");
   process.exit(3);
 }
-//   轮询到「勾选 = true」且**当前 URL 确实带着 `render=server`** 才认 ✓。
 let serverRenderOn = null;
 for (let i = 0; i < 80; i += 1) {
   serverRenderOn = await evaluate(`(() => {
@@ -185,11 +160,6 @@ const pick = (layerId) => evaluate(`(() => {
 })()`);
 const setRadius = (value) => evaluate(`(() => { const i = document.getElementById("freqSepRadius"); i.value = ${JSON.stringify(String(value))}; return i.value; })()`);
 const run = () => evaluate(`(() => { const b = document.getElementById("freqSepRun"); if (!b) return "no-button"; b.click(); return 1; })()`);
-/** 按下后**有界轮询到卡片说话**，每 1 秒补按一次（第 230 轮 ✓）：
- *  点击落在刷新忙窗会**静默空转**（CI `40505569696` ⑧ 的 `{page:""}` 与本机 ② 的 `page:""` 同一族 ✓）；
- *  本 helper 只给**拒绝路径**用——它们**不发请求、不写原子** ⇒ 补按**零副作用** ✓。
- *  **先清卡片再按** ✓：不清的话"上一臂留下的同款文案"会让假阳性立刻通过 ✗
- *  （半径 0 与半径 70 的拒绝句**完全相同**，旧判据的固定 sleep 就靠这个旧文本混过去的 ✓）。 */
 const runToInfo = async (pred) => {
   await evaluate(`(() => { const el = document.getElementById("freqSepInfo"); if (el) el.textContent = ""; return 1; })()`);
   await run();
@@ -203,7 +173,6 @@ const runToInfo = async (pred) => {
   return last;
 };
 const layerRows = async () => (await callTool("list_layers", {})).layers;
-//   `renderFreqSepLayers` 自己会写一次现状 ⇒ "非空"不算接线证据 ✗ 第 62 轮实测
 const waitPanelWired = async () => {
   for (let i = 0; i < 120; i += 1) {
     await evaluate(`typeof refreshLayers === "function" ? (void refreshLayers(), 1) : 0`);
@@ -221,7 +190,6 @@ if (!(await waitPanelWired())) {
   process.exit(3);
 }
 
-// ---------- ① 卡片与下拉：读数取服务端 ----------
 const shell = await evaluate(`(() => {
   const q = (id) => document.getElementById(id);
   return JSON.stringify({
@@ -265,7 +233,6 @@ for (let i = 0; i < 40; i += 1) {
 if (/没有对象/.test(read1.current || "")) ok("换成空层时那句跟着变（不是留着上一位的读数）", { page: read1.current });
 else bad("选到空层后现状行没跟着走", read1);
 
-// ---------- ② 半径越界：就地拒绝，一个原子都不写 ----------
 await pick("layer_ok");
 await setRadius("0");
 const atomsBefore2 = await atomCount();
@@ -286,7 +253,6 @@ if (/半径要在 1–64/.test(read1.info || "") && (await atomCount()) === atom
 }
 await setRadius("8");
 
-// ---------- ③ 空层：就地拒绝并说清服务端也会这样拒 ----------
 const atomsBefore3 = await atomCount();
 await pick("layer_empty");
 read1 = await runToInfo((t) => /没有可分离的像素/.test(t));
@@ -296,7 +262,6 @@ if (/没有可分离的像素/.test(read1.info || "") && (await atomCount()) ===
   bad("空层那条路径没拦住", { page: read1.info, atoms: await atomCount(), layers: (await layerRows()).length });
 }
 
-// ---------- ④ 服务端自检拒绝：说清是服务端拒绝，且不留半套层 ----------
 const atomsBefore4 = await atomCount();
 await pick("layer_selfcheck");
 read1 = await runToInfo((t) => /未分离：/.test(t));
@@ -310,7 +275,6 @@ if (/服务端拒绝/.test(read1.info || "") && !/本地内核/.test(read1.info 
   bad("自检不过那条路径不对", { page: read1.info, layers: layersAfter4, newAtomKinds: kindsSince });
 }
 
-// ---------- ⑤⑥ 成功路径：结构 + 读数同源 ----------
 await pick("layer_ok");
 await run();
 await sleep(3000);
@@ -347,14 +311,9 @@ if (/低频 layer_/.test(read1.info || "") && /高频 layer_/.test(read1.info ||
   bad("卡片没写出新建层的 id", { page: read1.info });
 }
 
-// ---------- ⑦ 0 条 JS 错误 ----------
 if (pageErrors.length === 0) ok("全程 0 条 JS 错误");
 else bad("页面抛了 JS 错误", pageErrors.slice(0, 3));
 
-// ---------- ⑧ 勾掉「服务器渲染」：改文档的工具必须**如实落服务端**，界面不许假归因 ----------
-//   `48f3190`（合入外部 changes.patch）把 `callTool` 路由改成「**勾掉服务器渲染只关像素
-//   路径** ⇒ 改文档的工具仍走服务端」（`viewer-app.js` 的 `localOnly || readOnly` 闸 ✓）
-//   新契约下这一臂钉两件事：**①** 勾掉开关后分离**仍真的落到服务端**（卡片念得出服务端
 await evaluate(`(() => { localStorage.setItem("yanshi.serverRender", "0"); return 1; })()`);
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
@@ -364,8 +323,6 @@ for (let i = 0; i < 60; i += 1) {
   if (booted2) break;
   await sleep(250);
 }
-// 这一臂**故意不钉** `render=server` ✓（登记 ⑭ ✓）⇒ 由 `localStorage` 决定走本地像素路径 ✓
-//   **但有界等待**（登记 ⑰ 同族 ✓）：等到「当前 URL 不带 `render=server`」**且勾选 = false」✓
 let offState = null;
 for (let i = 0; i < 80; i += 1) {
   offState = await evaluate(`(() => {

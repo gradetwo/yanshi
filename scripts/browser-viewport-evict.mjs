@@ -1,19 +1,9 @@
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 import { sleep } from "./lib/criteria-harness.mjs";
 const __judgeTimeout = setTimeout(() => {
   console.error("❌ 判据自身的求值失败（不是产品问题）⇒ 判据超时（浏览器/CDP 可能没起来）⇒ 退出码 3");
   process.exit(3);
 }, Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 __judgeTimeout.unref();
-
-//
-//
-//
-//
-//   —— `run-criteria.sh` 自己起（`--remote-debugging-port=$CDP_PORT` ✓），且 **URL 上带 `render=client`** ✓
-//
-//
-// 用法：node scripts/browser-viewport-evict.mjs <viewer-url> [cdpPort]
 
 let url = process.argv[2] || "";
 if (!url) {
@@ -38,8 +28,6 @@ const port = process.env.CDP_PORT || "9333";
   await call("draw_stroke", { layer_id: "layer_default", data: { points: [[80, 944], [944, 80]], size: 28, color: { r: 30, g: 90, b: 200, a: 255 } } });
 }
 
-
-
 function voidRun(reason) {
   console.error(`❌ 判不了：${reason}（这不是产品问题）⇒ 退出码 3`);
   process.exit(3);
@@ -50,7 +38,6 @@ try {
   const created = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" });
   if (created.ok) page = await created.json();
 } catch (_) {
-  /* 老版本 Chrome 不支持 /json/new ⇒ 落回挑一个 ✓ */
 }
 if (!page || !page.webSocketDebuggerUrl) {
   let targets;
@@ -67,9 +54,7 @@ console.log(`  调试目标：${page.url}｜ws = ${String(page.webSocketDebugger
 const wsUrl = String(page.webSocketDebuggerUrl).replace("://localhost:", "://127.0.0.1:");
 const socket = new WebSocket(wsUrl);
 const pending = new Map();
-//   而监听器写的是 `if (msg.id && pending.has(msg.id))` ✗ ⇒ **0 是 falsy** ✓
 let nextId = 1;
-//   **症状** ✗：socket **连上了** ✓（`readyState === 1` ✓），但**任何 `send` 都没有回复** ✗
 socket.addEventListener("message", async (ev) => {
   let raw = ev.data;
   if (typeof raw !== "string") {
@@ -89,7 +74,6 @@ for (let i = 0; i < 40; i += 1) {
   await sleep(250);
 }
 if (!connected) voidRun(`WebSocket 10 秒内没到 OPEN（readyState = ${socket.readyState}）`);
-// **★ `send` 必须带**超时**（2026-10-15 实测修 ✓）★**：原来只等回复 ⇒
 const send = (method, params) =>
   Promise.race([
     new Promise((resolve) => {
@@ -130,13 +114,10 @@ for (let i = 0; i < 60; i += 1) {
       break;
     }
   } catch (_) {
-    /* 还没就绪 */
   }
   await sleep(300);
 }
 
-//   `window.__pwaLocalOnly === true`（静态 PWA ✓）或 URL 上的 **`?render=client`** ✓
-//   （`viewer-app.js`：`render=client` ⇒ 强制客户端内核 ✓ ⇒ `serverRenderPreferred()` 返回 false ✓）。
 const localOnly = await evaluate("window.__pwaLocalOnly === true");
 console.log(`  渲染模式：__pwaLocalOnly = ${localOnly}`);
 
@@ -175,7 +156,6 @@ const before = await evaluate(PIXEL_SUM);
 if (!before) voidRun("读不到画布像素（canvas 或 2d 上下文缺失）");
 console.log(`  平移前：画布 ${before.w}×${before.h}｜采样像素和 ${before.sum}｜墨 ${before.ink}`);
 
-//
 await evaluate(`(() => { const input = document.getElementById("zoomInput");
   if (!input) return false; input.value = "400"; input.dispatchEvent(new Event("change", { bubbles: true }));
   input.blur(); return true; })()`);
@@ -190,7 +170,6 @@ if (viewBefore.w >= docW && viewBefore.x === 0 && viewBefore.y === 0) {
   voidRun("放大之后视口仍然铺满文档（没有平移余量）⇒ 这条判据此刻测不了 ✗");
 }
 
-// 判据：连续 3 次采样相同才算稳定（有界：最多 ~12 秒）。
 const settleSum = async () => {
   let prev = null;
   let same = 0;
@@ -210,13 +189,11 @@ console.log(
   `  平移前基准（**放大后** ✓）：采样像素和 ${baseSum.sum}｜墨 ${baseSum.ink}`,
 );
 
-// ③ 选中手形工具并平移 ✓
 const picked = await evaluate(
   `(() => { const b = document.querySelector('button[data-tool="pan"]'); if (!b) return null; b.click(); return b.dataset.tool; })()`,
 );
 if (picked !== "pan") voidRun(`选不到手形工具（实测 ${JSON.stringify(picked)}）`);
 
-//   **症状** ✗：工具选中了 ✓（`data-tool="pan"` ✓），但拖完**视口变更 0 次** ✓、
 const box = await evaluate(
   `(() => {
      const cs = Array.from(document.querySelectorAll("canvas"));
@@ -273,7 +250,6 @@ await send("Input.dispatchMouseEvent", {
 });
 await sleep(600);
 
-// 移回来之后**等稳定**再比（异步渲染可能还在上屏）。
 const backSum = await settleSum();
 if (!backSum) voidRun("移回来之后读不到画布像素");
 console.log(`  移回后：采样像素和 ${backSum.sum}｜墨 ${backSum.ink}`);

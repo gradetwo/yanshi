@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// **`revert_atoms` 必须逐个撤销且照实报成败**（需求 v2 §4.4）
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,12 +31,10 @@ for (let i = 0; i < 3; i += 1) {
   ids.push(r.atom_id);
 }
 
-// ① 单个
 const one = await call("revert_atoms", { atom_ids: [ids[1]] });
 console.log(`  单个 ⇒ ok=${one.ok}｜reverted=${one.reverted_count}｜failed=${one.failed_count}`);
 if (Number(one.reverted_count) !== 1 || Number(one.failed_count) !== 0) failures.push(`单个撤销应 reverted=1/failed=0，实测 ${one.reverted_count}/${one.failed_count} ✗`);
 
-// ⑤ 撤销后该原子必须从 list_atoms 消失（否则调用方会看到"撤销了却还在"）
 const listedBefore = await call("list_atoms", { limit: 50 });
 await call("revert_atoms", { atom_ids: [ids[0]] });
 const listedAfter = await call("list_atoms", { limit: 50 });
@@ -48,19 +45,16 @@ if (Number(listedAfter.count) !== Number(listedBefore.count) - 1) {
   failures.push(`撤销一笔后列表应从 ${listedBefore.count} 变成 ${listedBefore.count - 1}，实测 ${listedAfter.count} ✗`);
 }
 
-// ② 无效 id
 const bad = await call("revert_atoms", { atom_ids: ["nope-xyz"] });
 const badFailed = bad.failed ?? [];
 console.log(`  无效 id ⇒ ok=${bad.ok}｜failed=${bad.failed_count}`);
 if (bad.ok !== false) failures.push("无效 id 竟然 ok=true ✗");
 if (badFailed.length !== 1 || !badFailed[0].error) failures.push("failed 项里没有 error ⇒ 调用方看不出为什么失败 ✗");
 
-// ③ 空数组
 const empty = await call("revert_atoms", { atom_ids: [] });
 console.log(`  空数组 ⇒ ok=${empty.ok}`);
 if (empty.ok !== false) failures.push("空数组竟然 ok=true ✗");
 
-// ④ 混合：一条好一条坏
 const mixed = await call("revert_atoms", { atom_ids: [ids[2], "nope-abc"] });
 console.log(`  混合 ⇒ ok=${mixed.ok}｜reverted=${mixed.reverted_count}｜failed=${mixed.failed_count}`);
 if (Number(mixed.reverted_count) !== 1 || Number(mixed.failed_count) !== 1) failures.push(`混合应 reverted=1/failed=1，实测 ${mixed.reverted_count}/${mixed.failed_count} ⇒ 一条坏就整批失败 ✗`);

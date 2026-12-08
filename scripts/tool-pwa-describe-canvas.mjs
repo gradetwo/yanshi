@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-//
-//      selection/mask 的 mode/feather/invert/shape 回显、错误文案逐字）
-//
-//   §A 空文档（默认层身份／零对象／零估计）；§B 层与对象计数（建层、跨层移动、删对象）；
-//   §E 蒙版生命周期（建 → 重复 409「蒙版 M_B 已存在」→ 删 → **墓碑仍列出** →
-//      → 重建被允许【墓碑不占 id】→ 删未知 404 同一句）；
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -48,7 +40,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**（与 `tool-pwa-transform-object` 同一纪律 ✓）。 */
 const localCall = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LOCAL_DOC}`, {
@@ -89,13 +80,6 @@ function same(a, b) {
   }
   return false;
 }
-/** **服务端-rooted 的环境字段 ✗ 剥掉再比 ✓**：`created/opened/timings` 是 HTTP 信封 ✓，
- *  `server` 是本地标记 ✓，**`server_rss_mb`／`bytes_per_atom_avg` 是服务端进程的真测量** ✗
- *  （本地没有服务端进程 ⇒ 哨兵值单独断 ✓，**编数字才是撒谎 ✗**）。
- *  **`ms_per_stroke_avg` 同属计时派生量**：服务端按真耗时算，本地桩无计时 ⇒ 剥掉再比 ✓，
- *  服务端出字段本身由 tools_tests 回执测试守住，不由本判据逐字节比 ✓。 */
-/** **`estimated_memory_bytes` 同属口径分叉量**：服务端是 RSS 派生量，本地桩是活对象×180，
- *  两种口径不能逐字节相等 ⇒ 剥掉再比 ✓，分边断（本地仍 Σ×180，服务端只断整数≥0）✓。 */
 const ENV_KEYS = ["created", "opened", "timings", "server", "server_rss_mb", "bytes_per_atom_avg", "ms_per_stroke_avg", "estimated_memory_bytes"];
 const strip = (body) => {
   const out = { ...(body || {}) };
@@ -125,7 +109,6 @@ function firstDiff(a, b, path = "") {
   }
   return `${path}：服务端 ${show(a)}｜本地 ${show(b)}`;
 }
-/** **公共前序：服务端拒绝 ⇒ 前提不成立（`exit(3)`）✓；本地拒绝 ⇒ 产品失败 ✓**。 */
 async function setup(label, tool, args) {
   const [s, l] = await both(tool, args);
   if (s.status !== 200 || !s.body || s.body.ok !== true) {
@@ -136,7 +119,6 @@ async function setup(label, tool, args) {
     `${label}：本地被拒 ✗ 状态 ${l.status}｜${show(l.body)}`);
   return [s, l];
 }
-/** **错误逐字比 ✓**（服务端是权威 ⇒ 它的状态码／错误码／文案都是期望本身 ✓）。 */
 function compareError(label, srv, loc, status, code, expectDetail) {
   if (!srv.body || !loc.body) { check(false, `${label}：有一边读不出 JSON ✗`); return; }
   check(srv.status === status,
@@ -153,8 +135,6 @@ function compareError(label, srv, loc, status, code, expectDetail) {
     check(ld === expectDetail, `${label}：本地文案应为 ${expectDetail} ✗ 实测 ${ld}`);
   }
 }
-/** **一次成功变换… 不 —— 一次 `describe_canvas` 全量比对 ✓**：
- *  全字段结构一致 ✓ ＋ **每边各自**过三条恒等式 ✓ ＋ 本地哨兵值 ✓ ＋ 可选的独立期望 ✓。 */
 async function describeCase(label, expect) {
   const [s, l] = await both("describe_canvas", {});
   check(s.status === 200 && s.body && s.body.ok === true,
@@ -164,9 +144,6 @@ async function describeCase(label, expect) {
   if (!s.body || !l.body) { check(false, `${label}：有一边读不出 JSON ✗`); return null; }
   const vs = strip(s.body), vl = strip(l.body);
   check(same(vs, vl), `${label}：全字段不一致 ✗ 首个差异 ${firstDiff(vs, vl)}`);
-  // 分边检查必须读原始体：strip 已删掉 ENV_KEYS 字段（含 estimated_memory_bytes），
-  // 若读剥离体，分边 estimated 检查永远读到 undefined（a74222c2 首跑 28 条即此因）。
-  // 逐字节比对仍走剥离体 vs/vl，分边口径检查走原始体 s.body/l.body。
   for (const [who, b] of [["服务端", s.body], ["本地", l.body]]) {
     check(b.layers.length === b.counts.layers,
       `${label}（${who}）counts.layers 应等于 layers 数组长度 ✗ ${b.counts.layers} vs ${b.layers.length}`);
@@ -192,7 +169,6 @@ async function describeCase(label, expect) {
     `本地应报哨兵 null（服务端-rooted 测量不可判）✗ 实测 ${show(l.body.server_rss_mb)}`);
   check(l.body.bytes_per_atom_avg === 0,
     `本地应报哨兵 0（同上）✗ 实测 ${show(l.body.bytes_per_atom_avg)}`);
-  // §G 终态日志要读真实 estimated，返回原始服务端体（逐字节比对已在上面用剥离体做过）。
   return s.body;
 }
 const rectData = {
@@ -202,7 +178,6 @@ const rectData = {
 const objsOf = (b) => Object.fromEntries(b.layers.map((x) => [x.layer_id, x.objects]));
 const idsOf = (b) => b.layers.map((x) => x.layer_id);
 
-// ══ §A 空文档：默认层身份 ＋ 零对象（本地估计 0，服务端估计只断 ≥0）══
 await describeCase("§A 空文档", (who, b) => {
   check(b.width === 400 && b.height === 300,
     `${who} 尺寸应为 400×300 ✗ ${b.width}×${b.height}`);
@@ -221,7 +196,6 @@ await describeCase("§A 空文档", (who, b) => {
   }
 });
 
-// ══ §B 层与对象计数：建层、跨层移动、删对象 ══
 await setup("建层 LA", "create_layer", { layer_id: "LA" });
 await setup("建层 LB", "create_layer", { layer_id: "LB" });
 await setup("O0 默认层", "draw_shape", { layer_id: "layer_default", object_id: "O0", data: rectData });
@@ -266,7 +240,6 @@ await describeCase("§C 删层级联", (who, b) => {
   }
 });
 
-// ══ §D 选区：mode／feather／invert／shape 回显 ＋ 墓碑过滤 ══
 const SEL_SHAPE = { kind: "rect", bbox: { x: 1, y: 2, w: 3, h: 4 } };
 await setup("建选区 SA", "create_selection", {
   selection_id: "SA", shape: SEL_SHAPE, feather: 2.5, invert: true,
@@ -335,7 +308,6 @@ await describeCase("§E8 蒙版终态", (who, b) => {
   compareError("§F4 删蒙版未知键", f4[0], f4[1], 400, "invalid_argument");
 }
 
-// ══ §G 全字段终检：整个文档在「层＋对象＋选区＋蒙版」都齐时仍逐字段一致 ══
 {
   const b = await describeCase("§G 终态全量", (who, x) => {
     check(x.selections.length === 1 && x.masks.length === 2 && x.counts.layers === 2,

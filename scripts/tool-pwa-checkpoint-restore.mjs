@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-//
-//   ① **`checkpoint` 的锚点**：`anchor_seq` 必须**恰为原子 seq − 1** ✓（服务端 `write_checkpoint`
-//      恢复后 `state@seq` 只含锚点之前 ＋ 跳变之后 ✓ ⇒ S4（检查点之后画的）**消失** ✓、
-//      窗口 = `(0, 锚点] ∪ (新跳变, n]` ✓ ⇒ 中间那次 `revert_to` 被跳过 ✓ ⇒ 状态回到 S1+S2+S3 ✓；
-//
-//
-//   ④ `anchor_seq` 不回退到原子 seq ⇒ §A（若净荷缺 anchor_seq）红 ✓；
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -56,12 +49,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **`actor` 既是框架参数 ✗ 又是 `get_log` 的筛选参数 ✓**（`tools_read.rs:698` 直接从 args 读 ✓）：
- *   **∴ 走 `callServer` 会把 `actor:"human:judge"` 当成筛选条件 ✗** ⇒ 而服务端原子盖的章是
- *   token 持有者（实测 `human:web` ✓）⇒ **0 行** ✓（静默：状态 200、`count: 0` ✓）。
- *   **∴ 所以**读日志用**不带框架参数**的这条 ✓ —— 否则判据在**自己造的空列表**上判「找不到原子」✗
- *   （这正是「测量工具要先被测量」✓：产品端 `get_log` 的 actor 筛选本身是对的 ✓）。
- */
 const callServerBare = async (tool, args) => {
   const res = await nativeFetch(`${BASE}/api/tools/${tool}?token=${TOKEN}`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -69,7 +56,6 @@ const callServerBare = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **本地抛异常记成产品失败 ✗ 不是判据坏了 ✓**（与 `tool-pwa-pixel-stats` 同一纪律 ✓）。 */
 const localCall = async (tool, args) => {
   try {
     const res = await localApi(new Request(`https://x/api/tools/${tool}?doc=${LOCAL_DOC}`, {
@@ -91,7 +77,6 @@ if (!localCreated || localCreated.ok !== true) {
   process.exit(3);
 }
 
-/** **比对器 ✓**（与 `tool-pwa-pixel-stats` 同一口径：断结构不断字节 ✓）。 */
 function same(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") {
@@ -111,7 +96,6 @@ function same(a, b) {
   return false;
 }
 const show = (value) => String(JSON.stringify(value)).slice(0, 280);
-/** **公共前序：服务端拒绝 ⇒ 前提不成立（`exit(3)`）✓；本地拒绝 ⇒ 产品失败 ✓**。 */
 async function setup(label, tool, args) {
   const [s, l] = await both(tool, args);
   if (s.status !== 200 || !s.body || s.body.ok !== true) {
@@ -122,7 +106,6 @@ async function setup(label, tool, args) {
     `${label}：本地被拒 ✗ 状态 ${l.status}｜${show(l.body)}`);
   return [s, l];
 }
-/** **错误逐字比 ✓**（期望文本可分开给：原子 id 两边不同 ✓）。 */
 function compareError(label, srv, loc, status, code, expectedS, expectedL) {
   if (!srv.body || !loc.body) { check(false, `${label}：有一边读不出 JSON ✗`); return; }
   check(srv.status === status, `${label}：服务端状态码应为 ${status} ✗ 实测 ${srv.status}｜${show(srv.body)}`);
@@ -151,7 +134,6 @@ const getLog = async (side) => {
 };
 const rowId = (row) => (row && (row.atom_id ?? row.id)) || null;
 const rowOf = (log, id) => (log ? log.atoms.find((row) => rowId(row) === id) || null : null);
-/** **对象创建原子 = `get_object.created_by` ✓**，再从日志取 seq ✓（两边 seq 必须相同 ✓）。 */
 const objectAtom = async (side, objectId) => {
   const res = side === "server" ? await callServer("get_object", { object_id: objectId })
     : await localCall("get_object", { object_id: objectId });
@@ -162,7 +144,6 @@ const objectAtom = async (side, objectId) => {
   return res.body.created_by;
 };
 
-// ══ 前序：三层 ＋ 三个矩形（互不重叠）═════════════════════════════════════════
 const RECTS = {
   S1: { layer: "L1", x: 4, y: 4, w: 16, h: 16, color: [1, 0, 0, 1] },     // 红 256
   S2: { layer: "L2", x: 32, y: 32, w: 16, h: 12, color: [0, 0, 1, 1] },   // 蓝 192
@@ -202,7 +183,6 @@ check(sSeqS2 === lSeqS2, `S2 创建原子的 seq 两边不同 ✗ 服务端 ${sS
 check(Number.isInteger(sSeqS1) && Number.isInteger(sSeqS2) && sSeqS2 > sSeqS1,
   `两个创建原子的 seq 关系不对 ✗ ${show([sSeqS1, sSeqS2])}`);
 
-// ══ §A checkpoint ＋ get_checkpoints 的六个键 ══════════════════════════════════
 const CP_NAME = "CP1";
 const CP_MESSAGE = "第一版说明";
 const [sCp, lCp] = await both("checkpoint", { name: CP_NAME, message: CP_MESSAGE });
@@ -272,10 +252,6 @@ await setup("画 S4", "draw_shape", drawShape("S4"));
 
 const LAYER_IDS_WITH_S4 = ["layer_default", "L1", "L2", "L3", "L4"];
 const LAYER_IDS_AFTER_RESTORE = ["layer_default", "L1", "L2", "L3"];
-/** **`revert_to(S1 的创建原子)` 之后仍有三层 ✓**：三个图层原子都**早于** S1（先建层、后画 ✓）
- *   ⇒ 跳到 S1 的 seq ⇒ 图层一个不少 ✓。**∴ 本判据原来写「只留 L1」✗ 是自己算错了**
- *   （那样要求 S1 落在 L1 与 L2 之间 ✗）—— 实测服务端与本地**都**给四层 ✓ ⇒ **不是产品缺陷** ✓。
- */
 const LAYER_IDS_AT_S1 = ["layer_default", "L1", "L2", "L3"];
 const LAYER_PROJ = ["layer_id", "name", "type", "z_index", "visible", "opacity",
   "blend_mode", "locked", "mask_id"];
@@ -333,7 +309,6 @@ async function statsCase(label) {
   }
   return [s.body, l.body];
 }
-/** **桶的独立期望 ✓**：判据自己算每个颜色的像素数 ✓（`hex ⇒ count` ✓）。 */
 function expectBuckets(label, who, body, expected, warm, cool) {
   const got = {};
   for (const bucket of body.dominant_colors || []) got[bucket.hex] = bucket.count;
@@ -351,7 +326,6 @@ function expectBuckets(label, who, body, expected, warm, cool) {
     `${label}（${who}）暖/冷应为 ${warm}/${cool} ✗ 实测 ${show([body.warm_pixels, body.cool_pixels])}`);
 }
 
-// §B 恢复前：白 2416 ＋ 红 256 ＋ 蓝 192 ＋ 绿 144 ＋ 黑 64 = 3072
 await stateCase("§B 恢复前", LAYER_IDS_WITH_S4, ["S1", "S2", "S3", "S4"], 1);
 {
   const got = await statsCase("§B 恢复前像素");
@@ -386,7 +360,6 @@ for (const [who, log] of [["服务端", logAfterRestore.server], ["本地", logA
 
 await stateCase("§C 恢复后", LAYER_IDS_AFTER_RESTORE, ["S1", "S2", "S3"], 0);
 {
-  // **∴ `get_checkpoints` 变 0 ✗**：检查点原子在窗口外（`(0, 锚点] ∪ (跳变, n]` ✓）。
   const [s, l] = await both("get_checkpoints", {});
   check(s.body && s.body.count === 0,
     `§C（服务端）恢复后 get_checkpoints 应为空（检查点原子在窗口外）✗ ${show(s.body)}`);
@@ -406,7 +379,6 @@ await stateCase("§C 恢复后", LAYER_IDS_AFTER_RESTORE, ["S1", "S2", "S3"], 0)
   }
 }
 
-// ══ §D 跨求值起点的撤销被拒（单条／批量／重做）════════════════════════════════
 const crossOriginText = (id, seq, origin) => "目标原子 " + id + " (seq " + seq + ") 位于当前求值起点 seq "
   + origin + " 之前，需先回到该起点或重新提交等价操作";
 {
@@ -438,7 +410,6 @@ const crossOriginText = (id, seq, origin) => "目标原子 " + id + " (seq " + s
   }
 }
 
-// ══ §E revert_to（原子跳变）＋ 再恢复（多层链）═════════════════════════════════
 const sRT = await callServer("revert_to", { atom_id: sAtomS1 });
 const lRT = await localCall("revert_to", { atom_id: lAtomS1 });
 check(sRT.status === 200 && sRT.body && sRT.body.ok === true,
@@ -459,7 +430,6 @@ await stateCase("§E revert_to 之后", LAYER_IDS_AT_S1, ["S1"], 0);
     for (const [who, body] of [["服务端", got[0]], ["本地", got[1]]]) expectBuckets("§E", who, body, want, 256, 0);
   }
 }
-//   窗口 = `(0, CP1 锚点] ∪ (新跳变, n]` ⇒ 中间那次 `revert_to` 被跳过 ✓。
 const sRestore2 = await callServer("restore_checkpoint", { checkpoint_id: sCp.body.checkpoint_id });
 const lRestore2 = await localCall("restore_checkpoint", { checkpoint_id: lCp.body.checkpoint_id });
 check(sRestore2.status === 200 && sRestore2.body && sRestore2.body.ok === true,
@@ -480,11 +450,8 @@ await stateCase("§E 第二次恢复后", LAYER_IDS_AFTER_RESTORE, ["S1", "S2", 
   }
 }
 
-// ══ §E3 真正的多层链（窗口必须两段拼接）═══════════════════════════════════════
-// **∴ 上面那次「第二次恢复」并不构成多层链 ✗**：它的 base 是检查点锚点 7，**早于**前一个
 await setup("§E3 建图层 L5", "create_layer", { layer_id: "L5", name: "层 L5" });
 await setup("§E3 建图层 L6", "create_layer", { layer_id: "L6", name: "层 L6" });
-//   而服务端是 `commit_response`（有 ✓）⇒ **∴ 判据不能拿本地回执去要 atom_id** ✓
 const logForE3 = { server: await getLog("server"), local: await getLog("local") };
 const layerAtomId = (side, layerId) => {
   const rows = (logForE3[side] && logForE3[side].atoms) || [];
@@ -514,7 +481,6 @@ await stateCase("§E3 链式跳变之后", ["layer_default", "L1", "L2", "L3", "
   }
 }
 
-// ══ §F 参数／引用错误逐字 ══════════════════════════════════════════════════════
 {
   const f = await both("restore_checkpoint", {});
   compareError("§F1 restore 缺 checkpoint_id", f[0], f[1], 400, "invalid_argument",

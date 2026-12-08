@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-// **C1：`color_space` 显式颜色单位**（`brush_stroke` / `medium_stroke`）：
-//   新参数 `color_space: "srgb" | "linear"` 作用于 `color` 与 `color_to`；
-//   对象式 / hex 不受参数影响（恒为字节）。
-//   回执 `applied.color_space` 回显实际生效的单位：`"linear"` / `"srgb_bytes"` / `"hex"`。
-//
-//      且 `applied.color_space == "srgb_bytes"`；
-//   ⑥ medium_stroke：srgb 浮点臂与字节臂中位色 |Δ| ≤ 8，回显 `"srgb_bytes"`；
-//      线性浮点臂红通道比 srgb 臂高 ≥ 20，回显 `"linear"`；
-//     （对象式 / hex 不受参数影响）；
-//   ⑧ `color_to` 也认 `color_space`：srgb 渐变末端绿通道 < 60，缺省渐变末端绿通道 > 70。
-//
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-color-space.mjs <base-url>"); process.exit(2); }
 
@@ -61,7 +50,6 @@ const brushArm = async (doc, args) => {
   return { r, sample };
 };
 
-// ① srgb 浮点臂
 const srgb = await brushArm(`cs-srgb-${process.pid}`, { color: [0.45, 0.38, 0.30], color_space: "srgb" });
 check(srgb.r.applied?.color_space === "srgb_bytes", `① srgb 浮点臂回显 color_space=${srgb.r.applied?.color_space}（应为 srgb_bytes）`);
 check(close(srgb.sample, [115, 97, 77], 3), `① srgb [0.45,0.38,0.30] 显示=${JSON.stringify(srgb.sample)}（应为 115,97,77 ±3）`);
@@ -71,11 +59,9 @@ check(close(srgb.sample, byte.sample, 3), `② srgb 浮点臂与字节臂逐通�
 const def = await brushArm(`cs-def-${process.pid}`, { color: [0.45, 0.38, 0.30] });
 check(def.r.applied?.color_space === "linear", `③ 不传 color_space 回显 color_space=${def.r.applied?.color_space}（应为 linear）`);
 check(close(def.sample, [179, 166, 149], 3), `③ 缺省浮点 [0.45,0.38,0.30] 显示=${JSON.stringify(def.sample)}（应为 179,166,149 ±3，缺省仍是线性）`);
-// ④ 线性显式臂（与缺省同一条路）
 const lin = await brushArm(`cs-lin-${process.pid}`, { color: [0.45, 0.38, 0.30], color_space: "linear" });
 check(lin.r.applied?.color_space === "linear", `④ linear 显式臂回显 color_space=${lin.r.applied?.color_space}（应为 linear）`);
 check(close(lin.sample, def.sample, 3), `④ linear 显式臂与缺省臂逐通道 |Δ|≤3（实测 ${JSON.stringify(lin.sample)} vs ${JSON.stringify(def.sample)}）`);
-// ⑤ 非法值
 const badDoc = `cs-bad-${process.pid}`;
 const badToken = await mkdoc(badDoc);
 await call(badDoc, badToken, "create_layer", { layer_id: "L", name: "l" });
@@ -88,7 +74,6 @@ check(bad.error_code === "invalid_argument", `⑤ 报错码=${bad.error_code}（
 const detail = JSON.stringify(bad.context?.detail ?? bad);
 check(detail.includes("srgb") && detail.includes("linear"), `⑤ 报错里列出两个允许值（实测 ${detail.slice(0, 120)}）`);
 
-// ⑥ medium_stroke 两臂
 const mediumArm = async (doc, args) => {
   const token = await mkdoc(doc);
   await call(doc, token, "create_layer", { layer_id: "L", name: "l" });
@@ -110,7 +95,6 @@ check(
   `⑥ medium 线性臂红通道比 srgb 臂高 ≥20（实测 ${medLin.sample?.[0]} vs ${medSrgb.sample?.[0]}）`,
 );
 
-// ⑦ 对象式 / hex 不受参数影响（只看回显，不画第二笔）
 const hexDoc = `cs-hex-${process.pid}`;
 const hexToken = await mkdoc(hexDoc);
 await call(hexDoc, hexToken, "create_layer", { layer_id: "L", name: "l" });
@@ -127,7 +111,6 @@ const obj = await call(hexDoc, hexToken, "brush_stroke", {
 check(obj.ok === true, `⑦ 对象式 + 显式 linear 仍接受（ok=${obj.ok}）`);
 check(obj.applied?.color_space === "srgb_bytes", `⑦ 对象式 + 显式 linear 回显=${obj.applied?.color_space}（应为 srgb_bytes，对象式恒为字节）`);
 
-// ⑧ color_to 也认 color_space（渐变末端绿通道分离）
 const gradEnd = async (doc, extra) => {
   const token = await mkdoc(doc);
   await call(doc, token, "create_layer", { layer_id: "L", name: "l" });

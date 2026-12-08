@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// **★ 浏览器内核必须**如实上报后端**：`render_backend` ＋ `webgpu_used_by_kernel` ＋ 原因 ✗ ★**
-//
-//   **「**CPU 是真值，GPU 是可选加速**；**不许假装用了 GPU**；**不许静默降级**；
-//     **`render_backend` 必须报**实际**后端**」 ✓
-//     **`navigator`／`gpu`／`backend`** ✓
-//
-//   **∴ ①** **内核导出 `backend_report_json`** ✓
-//   **∴ ②** **报告里**如实**写 `"render_backend": "cpu"`** ✓
-//
-//   **∴ 甲**：**把 `render_backend` 改成 `"gpu"`（**假装 ✓）⇒ **∴ ② 必红** ✓
-//
-// 用法：node scripts/tool-kernel-backend-report.mjs
 import { readFileSync } from "node:fs";
 
 const SRC = "crates/yanshi-wasm/src/lib.rs";
@@ -60,7 +48,6 @@ const readsCfg = /cfg!\(feature = "gpu"\)/.test(body);
 check(readsCfg,
   '三情形判定必须真的读 cfg!(feature = "gpu")（**∴ 而不是**写死的字符串 ✓）',
   readsCfg ? "读了 cfg!" : "没读 cfg!");
-
 
 console.log("");
 if (failed === 0) {

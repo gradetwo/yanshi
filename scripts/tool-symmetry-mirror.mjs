@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//     ＋ **∴ 而** `yanshi-render::brush` 是**渲染那条路**用的** ✓
-//
-//
-// 用法：node scripts/tool-symmetry-mirror.mjs <base-url>
 const base = process.argv[2];
 if (!base) {
   console.error("用法: node scripts/tool-symmetry-mirror.mjs <base-url>");
@@ -35,7 +29,6 @@ const main = async () => {
   const token = created.token;
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
 
-  // **∴ 取原始像素 ✗**：**`render_region` 给的是 **`raw_url`**（**实测回执键 ✓）
   const fetchRaw = async (value) => {
     const url = value && (value.raw_url || value.rawUrl);
     if (!url) return null;
@@ -56,7 +49,6 @@ const main = async () => {
     for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 0) count += 1;
     return count;
   };
-  /** **左右两半的最大通道差 ✗**（**∴ 全 0 ⇒ 严格镜像 ✓）★ */
   const mirrorDiff = (rgba, width, height) => {
     let worst = 0;
     for (let y = 0; y < height; y++) {

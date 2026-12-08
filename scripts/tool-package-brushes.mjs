@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// 判据：发布包必须**真的把笔刷装进去**，而且装得**完整**。
-//
-//
-//   * `crates/yanshi-server/src/service.rs` 的 `resolve_assets_dir`：候选里有
-//
-//
-//
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -22,12 +15,10 @@ const BRUSH_RELATIVE = join("share", "yanshi", "brushes");
 const failures = [];
 const skip = (name) => name === "._" || name.startsWith("._") || name === ".DS_Store";
 
-/** 源目录里"应当进包"的文件名 ✓（跳过 macOS 平台垃圾 ✓，与打包脚本同一条规矩 ✓）。 */
 function sourceNames(dir) {
   return readdirSync(dir).filter((name) => !skip(name)).sort();
 }
 
-/** 组装出来的文件名 ✓。 */
 function stagedNames(dir) {
   return readdirSync(dir).sort();
 }
@@ -45,7 +36,6 @@ function assert(condition, message) {
   if (!condition) failures.push(message);
 }
 
-// ---------------------------------------------------------------- ① 真仓库上组装
 if (!existsSync(STAGER)) {
   failures.push(`找不到组装脚本：${STAGER}（判据与打包脚本共用它；缺了就没法验证）`);
 } else if (!existsSync(SOURCE_BRUSHES) || !statSync(SOURCE_BRUSHES).isDirectory()) {
@@ -90,7 +80,6 @@ if (!existsSync(STAGER)) {
   }
 }
 
-// ------------------------------------------------- ② 反向控制：源目录缺失必须失败
 function negativeControl(label, prepare) {
   const root = trackTemp(mkdtempSync(join(tmpdir(), "yanshi_pkgbrush_neg_")));
   try {
@@ -125,7 +114,6 @@ negativeControl("assets/brushes 为空目录", (repo) => {
   mkdirSync(join(repo, "assets", "brushes"), { recursive: true });
 });
 
-// ------------------------------------------------------------------- 结论
 if (failures.length) {
   console.log("");
   for (const failure of failures) console.log(`   ✗ ${failure}`);

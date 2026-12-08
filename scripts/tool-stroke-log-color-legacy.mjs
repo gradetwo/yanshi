@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-//
-//
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,7 +45,6 @@ try {
   if (painted.ok !== true) { console.log(`  ✗ 画不上去：${JSON.stringify(painted).slice(0, 160)}`); process.exit(1); }
   await stopServer();
 
-  // ② 把那条 atom 的 payload.source.color 改成数组
   const file = join(root, "docs", "legacycolor", "atoms.jsonl");
   if (!existsSync(file)) { console.log(`  ✗ 找不到 ${file}`); process.exit(3); }
   const lines = readFileSync(file, "utf8").split("\n").filter((l) => l.trim());

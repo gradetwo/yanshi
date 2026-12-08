@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 process.on("uncaughtException", (error) => {
   console.error(String(error && error.stack || error).slice(0, 1200));
   process.exit(3);
@@ -52,7 +49,6 @@ const callServer = async (tool, args) => {
   });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
-/** **`get_log` 的 `actor` 筛选**（`callServer` 会注入 `actor:"human:judge"` ⇒ 0 行 ✓）⇒ 读日志走裸调用 ✓。 */
 const callServerBare = async (tool, args) => {
   const res = await nativeFetch(`${BASE}/api/tools/${tool}?token=${TOKEN}`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -82,7 +78,6 @@ if (!localCreated || localCreated.ok !== true) {
   process.exit(3);
 }
 
-/** **比对器 ✓**（与 `tool-pwa-pixel-stats` 同一口径：断结构不断字节 ✓）。 */
 function same(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") {
@@ -102,7 +97,6 @@ function same(a, b) {
   return false;
 }
 const show = (value) => String(JSON.stringify(value)).slice(0, 360);
-/** **首个差异路径 ✓**（`show` 截断到 360 字符 ⇒ 桶数组的差异会被吞掉 ⇒ 用它定位 ✓）。 */
 function firstDiff(a, b, path = "") {
   if (same(a, b)) return null;
   if (a && b && typeof a === "object" && typeof b === "object"
@@ -136,7 +130,6 @@ const stripLocal = (body) => {
 };
 const detailOf = (res) => (res.body && res.body.context && res.body.context.detail) ?? null;
 
-/** **公共前序：服务端拒绝 ⇒ 前提不成立（`exit(3)`）✓；本地拒绝 ⇒ 产品失败 ✓**。 */
 async function setup(label, tool, args) {
   const [s, l] = await both(tool, args);
   if (s.status !== 200 || !s.body || s.body.ok === false) {
@@ -147,7 +140,6 @@ async function setup(label, tool, args) {
     `${label}：本地被拒 ✗ 状态 ${l.status}｜${show(l.body)}`);
   return [s, l];
 }
-/** **错误逐字比 ✓**（期望文本可分开给：两边应当相同 ✓）。 */
 function compareError(label, srv, loc, status, code, expected) {
   if (!srv.body || !loc.body) { check(false, `${label}：有一边读不出 JSON ✗`); return; }
   check(srv.status === status, `${label}：服务端状态码应为 ${status} ✗ 实测 ${srv.status}｜${show(srv.body)}`);
@@ -160,7 +152,6 @@ function compareError(label, srv, loc, status, code, expected) {
     check(detailOf(loc) === expected, `${label}：本地文案与判据的期望不同 ✗\n     期望 ${expected}\n     实测 ${detailOf(loc)}`);
   }
 }
-/** **成功响应比对 ✓**：共有字段逐字相等 ＋ 本地如实标 `server:false`。 */
 function compareBody(label, srv, loc) {
   check(srv.status === 200 && srv.body && srv.body.ok !== false,
     `${label}：服务端应 200 ✗ 状态 ${srv.status}｜${show(srv.body)}`);
@@ -173,7 +164,6 @@ function compareBody(label, srv, loc) {
 }
 const RECT = (x, y, w, h, color) => ({ geometry: { kind: "rect", bbox: { x, y, w, h } }, color });
 
-// ══ 前序：一层一对象，覆盖「组内层／隐藏层／已删层／纯调整层／纯滤镜层」════════════
 const SETUP = [
   ["建底层的纯滤镜层 L6", "create_layer", { layer_id: "L6", name: "噪声层" }],
   ["L6 加禁止用滤镜 F2", "add_filter", { layer_id: "L6", object_id: "F2", name: "noise-F2",
@@ -212,7 +202,6 @@ const SETUP = [
 ];
 for (const [label, tool, args] of SETUP) await setup(label, tool, args);
 
-// ══ §A `list_effects`：全字段、顺序、隐藏/禁用、过滤 ═════════════════════════════
 {
   const [s, l] = await both("list_effects", {});
   compareBody("§A list_effects 全表", s, l);
@@ -255,7 +244,6 @@ for (const [label, tool, args] of SETUP) await setup(label, tool, args);
   check(Array.isArray(sup.filters) && sup.filters.includes("gaussian_blur"),
     `§A supported.filters 应含 gaussian_blur ✗ ${show(sup.filters)}`);
 }
-// ── §A2 层过滤的三种形态 ──────────────────────────────────────────────────────
 {
   const [s, l] = await both("list_effects", { layer_id: "L3" });
   compareBody("§A2 list_effects layer_id=L3", s, l);
@@ -273,7 +261,6 @@ for (const [label, tool, args] of SETUP) await setup(label, tool, args);
     `§A4 不存在的层 ⇒ 空表（不是 404 ✓）✗ ${show(s3.body)}`);
 }
 
-// ══ §B `sample_colors`：区域渲染、夹包围盒、画布外 ═══════════════════════════════
 {
   const [s, l] = await both("sample_colors", { points: [[4, 4], [19, 19], [95, 71]] });
   compareBody("§B 三个画布内点", s, l);
@@ -324,7 +311,6 @@ for (const [label, tool, args] of SETUP) await setup(label, tool, args);
   check(sm[2] && sm[2].outside === true && sm[2].rgba === null,
     `§B4 (150,150) 应在画布外 ⇒ null ✗ ${show(sm[2])}`);
 }
-// ── §B5 参数错误逐字 ─────────────────────────────────────────────────────────
 {
   const [s, l] = await both("sample_colors", {});
   compareError("§B5 缺 points（入口）", s, l, 400, "invalid_argument", "缺少必填参数 points");
@@ -344,8 +330,6 @@ for (const [label, args, expected] of [
   compareError(`§B5 sample_colors ${label}`, s, l, 400, "invalid_argument", expected);
 }
 
-// ══ §C `get_histogram`：四个作用域 ＋ 摘要独立重算 ═══════════════════════════════
-/** **摘要按返回的桶独立重算 ✓**（**恒等式**：字段之间不许互相矛盾 ✓）。 */
 function checkHist(label, body) {
   if (!body) { check(false, `${label}：响应为空 ✗`); return; }
   const pixels = body.pixels;
@@ -423,7 +407,6 @@ function checkHist(label, body) {
   checkHist("§C2 选区", body);
 }
 {
-  // **∴ 数组形式过不了入口 ✗**：`region` 声明为 `object` ✓（**`parse_bbox` 的数组分支经工具入口走不到 ✓**）。
   const [sArr, lArr] = await both("get_histogram", { region: [0, 0, 8, 6] });
   compareError("§C3 get_histogram region 数组", sArr, lArr, 400, "invalid_argument",
     "参数 region 类型应为 object，实际为 array");
@@ -486,7 +469,6 @@ function checkHist(label, body) {
   check(sn.body && sn.body.scope === "document" && sn.body.layer_id === null,
     `§C9b 显式 null 应等同未提供 ✗ ${show(sn.body && [sn.body.scope, sn.body.layer_id])}`);
 }
-// ── §C10 错误逐字 ───────────────────────────────────────────────────────────
 {
   const [s, l] = await both("get_histogram", { layer_id: "NOPE" });
   compareError("§C10 不存在的层", s, l, 404, "reference_not_found", "图层 NOPE 不存在");

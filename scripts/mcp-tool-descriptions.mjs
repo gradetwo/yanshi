@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// **工具描述必须与实现一致、且说清"结果长什么样"**判据 ✓ —— 用**MCP 客户端真正的视角** ✓：
-//
 import { spawn } from "node:child_process";
 const BIN = process.env.YANSHI_MCP_BIN || "target/debug/yanshi-mcp";
 const child = spawn(BIN, ["--root", "/tmp/mcp-desc-judge", "--doc", "desc", "--width", "200", "--height", "150"],

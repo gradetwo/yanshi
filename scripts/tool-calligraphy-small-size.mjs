@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// **P2-13：`calligraphy` 小 size 必须落墨**（AA 钳制）。
-//
-// **根因**：`vendor/hokusai-core/src/stroke.rs` 的抗锯齿分支在
-// `calligraphy` 在 size 1/2/3 全不落墨、size 4 起正常（阈值是 size<4，不是 size<8）。
-//
-// **判据**：size 1–8 × 短路径（约 20px，3 点，跨 dab 间距）/长路径（约 200px，3 点）
-// 矩阵，每格都必须 `ok:true` 且 `painted_pixels > 0`。每格用**独立图层**
-// （同一图层上重叠落墨会让后一笔的 painted_pixels 缩水）。
-//
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -26,7 +17,6 @@ const call = async (tool, args) => {
 };
 
 const failures = [];
-// 不是“路径太短”——那是另一条分支，与 AA 无关）。
 const paths = {
   short: (x, y) => [[x, y, 0.85], [x + 10, y + 5, 0.85], [x + 20, y, 0.85]],
   long: (x, y) => [[x, y, 0.85], [x + 100, y + 5, 0.85], [x + 200, y, 0.85]],

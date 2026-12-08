@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// **B4 生效条件运行时回显**：`pressure_curve`/`humanize`/`color.a` 传了却不生效时，
-// `brush_stroke` 回执的 `warnings` 必须出声（只回显，不改行为、不改缺省）。
-//
-// **判据**（每臂独立文档画像素臂，警告臂共用传入文档、各回执独立读）：
-//      只有 `color_to` 的 `a` 仍被忽略、仍要出声；
-//      `auto` + `humanize:true` 同给时只一条含"不生效"的警告，不重复）。
-//
-//
-// 用法：node scripts/tool-pressure-curve-echo.mjs <base> <doc> <token>
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-pressure-curve-echo.mjs <base> <doc> <token>");
@@ -50,7 +41,6 @@ const warningsOf = (reply) => (Array.isArray(reply?.warnings) ? reply.warnings.m
 const hasWord = (reply, word) => warningsOf(reply).some((w) => w.includes(word));
 
 const paint = async (d, t, extra, points, color) => {
-  // **同一文档上每笔 object_id 必须唯一**（复用会报"对象已存在"）。
   paint.n = (paint.n ?? 0) + 1;
   const replied = await call(d, t, "brush_stroke", {
     layer_id: "L1",
@@ -109,7 +99,6 @@ const pixels = async (d, t) => {
 };
 
 const main = async () => {
-  // **先建 L1**（传入文档只有缺省图层，落笔要显式图层）。
   await call(doc, token, "create_layer", { layer_id: "L1", name: "L1" });
   const r1 = await paint(doc, token, { pressure_curve: "auto" }, VARIED);
   check(

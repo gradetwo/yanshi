@@ -1,22 +1,9 @@
 #!/usr/bin/env node
-//
-//     `/dev/dri/card1` ＋ **`/dev/dri/renderD128`** ✓
-//     `"render_backend": "cpu"`
-//     **"**`render_backend` 必须报**实际**后端**"** ✓
-//
-//   **∴ ① 环境级 ✗**：**读 `/dev/dri/`**✗ ⇒ **∴ 若**有 `renderD*`**✗
-//   **∴ ② 一致性 ✗**：**`render_backend` **必须**与 `gpu_mode` 及原因**自洽*** ✓
-//     ⇒ **∴ 如** `--gpu off` ⇒ **∴ `render_backend` 必须 `cpu`** ✓
-//       ＋ **∴ 而** `--gpu on` **而** `render_backend=cpu`**✗
-//
-//
-// 用法：node scripts/tool-gpu-probe-honesty.mjs
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { existsSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
 
-//   **∴ 模板从 `browser-cs-render-switch.mjs` 照抄** ✗（**∴ 不自己发明 ✓）★**：
 const __tempPaths = [];
 function trackTemp(path) { __tempPaths.push(path); return path; }
 function __cleanupTemp() {
@@ -99,11 +86,6 @@ if (on.backend === "cpu") {
     `实测 reason=${on.reason}`);
 }
 
-// **★ ④ `render_backend` 必须与**真实渲染**一致 ✗ ★**（第 259 轮 ✓；**目标第 7 条 ✓）。
-//
-//   **∴ 我**把 `render_backend` 也交给探测**✗ ⇒ **∴ 于是**它**报了 `gpu`** ✓
-//
-//   ⇒ **∴ `render_backend` **必须恒为 `cpu`** ✓
 {
   const seen = [auto, off, on].map((h) => `${h.mode}:${h.backend}`);
   console.log(`  render_backend 三种模式：${seen.join("｜")}`);

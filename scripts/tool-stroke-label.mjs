@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//   ⇒ **∴ 变异**✗：**∴ 让 `commit` 忽略 `pending_label`**✗ ⇒ **∴ 第一条**必红**✗**
-//
-// **∴ 为什么**要验「不带的那笔」**✗**：**∴ `pending_label`** 是**一次性状态**✗** ⇒
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

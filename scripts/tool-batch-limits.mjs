@@ -1,4 +1,3 @@
-//   水位提前停（`stopped_early: true`）在这里**测不到**（真实阈值 RSS > 4 GiB /
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];

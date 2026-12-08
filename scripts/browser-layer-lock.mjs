@@ -1,33 +1,6 @@
 #!/usr/bin/env node
-// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
-// **判据：往「锁定的图层」落笔时，界面必须当面谈清楚**（第六轮新增）。
-//
-//   服务端**早就**拒得住 —— 锁定层上 `draw_stroke` / `erase` / `draw_shape` / `draw_text` /
-//   `import_image`（介质）/ `fill_region` / `clone_stamp` / `heal_stamp` / `smudge` / `liquify_*` /
-//   ⇒ 用户得到的全部信息就是「按了没反应」✗（更糟：`render=client` 下本地乐观像素回滚不干净 ✓
-//
-//   ⑤ 文本工具点一下同样被拦（另一条分支 ✓ 不走通用落笔那条 ✓）⇒ 原子数仍不变 ✓ 浮层仍在说 ✓
-//      ⇒ 证明 ③ 的「没画上去」是拦得住 ✓ 不是「这个工具根本画不上」那种假绿 ✗；
-//   ⑨ `render=client` 下同样的锁定拖动 ⇒ 本地内核**一个原子都不许多** ✓ 画布不许留下幻影像素 ✓
-//
-//
-// **口径**：
-//
-// 用法：node scripts/browser-layer-lock.mjs <viewer-url> [cdp-port]
-//   例：node scripts/browser-layer-lock.mjs http://127.0.0.1:15900 9490
 import { setTimeout as sleep } from "node:timers/promises";
 
-// ---------- ⑧ 的「框架 vs 数据」口径（`--self-test` 与实跑共用同一条路径）----------
-/** **把「数据段」从英文句子里摘出去** ✓：中英文两种句式分别是 `「名」是锁定图层…` /
- *  `"name" is a locked layer…` ⇒ 引号里的名字是**服务端数据** ✗ 不参与「框架有没有漏汉字」的判定 ✓。
- *  **数据在句中也要摘** ✗（本轮修的口径漏洞 ✓）：旧实现只认**句首**那段引号
- *  （`/^[「"]([^」"]*)[」"]…/` ✔）⇒ 而真实英文句式是
- *  `The stroke on the canvas was not sent: "lock-target" is a locked layer …` ⇒ 匹配不上 ⇒
- *  **整句原样当框架** ✗ ⇒ 只要图层名是中文（`"图层 2"`）就被判成「框架漏汉字」
- *  ⇒ 英文完全正确也报红 ✗（假红 ✓）。现在按**所有**引号段剥 ✓（`「」`／`『』`／`""`）。
- *  **ASCII 单引号 `'…'` 故意不剥** ✓：英文里的撇号（`isn't`／`don't`）也成对出现 ⇒
- *  会把夹在中间那一段**框架**汉字一起吞掉 ⇒ 那是**放松判定** ✗（宁可误报也不放过真缺陷 ✓）。
- *  **没有任何引号段时整句当框架** ✓ 行为与旧实现一致 ✓ 否则会漏掉真红 ✗。 */
 function enFrame(text) {
   const t = String(text || "");
   const dataCjk = [];
@@ -42,7 +15,6 @@ function enFrame(text) {
   frame += t.slice(last);
   return { text: frame, dataCjk };
 }
-/** ⑧ 的判定就这一条 ⇒ **自检测的就是实跑走的那条路** ✓（否则自检绿而实跑仍按旧口径 ✗）。 */
 function frameVerdict(text) {
   const f = enFrame(text);
   return { frame: f.text, red: /[\u4e00-\u9fff]/.test(f.text), dataCjk: f.dataCjk.length };
@@ -147,7 +119,6 @@ const bad = (label, detail) => {
 };
 const judgeBroken = [];
 
-// ---------- 一次性文档 + 夹具 ----------
 const docId = "t_layerlock_" + Date.now().toString(36).slice(-6);
 const opened = await fetch(`${base}/api/documents`, {
   method: "POST",
@@ -168,7 +139,6 @@ for (const id of [LOCKED, OTHER]) {
   if (!made.ok) { console.error("❌ 判据前提失败：建图层 " + id + " ⇒ " + JSON.stringify(made).slice(0, 160)); process.exit(3); }
 }
 
-/** `get_log` 的 `count` 是"本次返回了几行" ✓ ⇒ **不给 `limit`**（给了就恒真 ✗）。 */
 const atomCount = async () => Number((await callTool("get_log", {})).count || 0);
 const layersOf = async () => (await callTool("list_layers", {})).layers || [];
 const objectsOf = async (layerId) => {
@@ -179,12 +149,6 @@ const lockedOf = async (layerId) => {
   const found = (await layersOf()).find((l) => l.layer_id === layerId);
   return found ? !!found.locked : null;
 };
-/** 页面**自己**认不认这笔锁：那颗按钮的字形只有 🔒／🔓 ✓ 与界面语言无关 ✓。
- *  为什么必须等它而不能只等服务端（第六轮实测抓到的飘 ✓）：预检读的是**页面里的锁缓存** ✓
- *  而这份缓存在 `renderLayerPanel` 顶部重建 ⇒ 与那颗按钮的字形是**同一次渲染**的产物 ✓。
- *  判据先前只 poll 服务端 ⇒ 服务端已锁、页面尚未刷新时落笔 ⇒ 请求照发、被后端 403 兜住
- *  ⇒ 测到的是「兜底」那条 ✗ 不是「预检」那条 ⇒ 同一份代码一次绿一次红。
- *  等的是**前提**（页面知道这层锁了）✗ 不是结论 ⇒ 不削弱任何断言 ✓。 */
 const pageLockGlyph = (layerId) => evaluate(`(() => {
   const row = document.querySelector('.layer-row[data-layer-id="${layerId}"]');
   const btn = row && row.querySelector('button[data-action="locked"]');
@@ -236,7 +200,6 @@ if (unlockPre.ok !== true) { console.error("❌ 判据前提失败：把夹具�
 const atomsStart = await atomCount();
 if (!(atomsStart > 0)) { console.error("❌ 判据前提失败：读不到原子计数"); process.exit(3); }
 
-// ---------- CDP ----------
 let targets;
 try {
   targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
@@ -273,8 +236,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
   eventWaiters.push({ method, resolve: res });
   setTimeout(() => rej(new Error("event timeout " + method)), timeout);
 });
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）
- *  而读数走 `res.result.result.value` ✗ 不是 `res.result.value` ✓。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -299,7 +260,6 @@ await send("Page.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 await send("Log.enable");
 
-// ---------- 读数用的三段页面代码 ----------
 const READ_NOTICE = `(() => {
   const el = document.getElementById("stageNotice");
   if (!el) return { exists: false };
@@ -339,7 +299,6 @@ const CLICK_TOOL = `(async (tool) => {
   return (window.yanshi.state() || {}).tool;
 })`;
 
-/** 在画布上真拖一把（CDP 的**鼠标事件** ✓ 不是 `dispatchEvent` 合成的 ✗ 那样测不到命中与捕获）。 */
 async function dragOnBoard(fraction) {
   const box = await evaluate(`(() => {
     const r = document.getElementById("board").getBoundingClientRect();
@@ -370,14 +329,8 @@ async function clickOnBoard(fraction) {
   await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button: "left", buttons: 0, clickCount: 1 });
   await sleep(700);
 }
-/** 浮层那句「锁定」文案的中/英文形状（只认句式 ✗ 不许认「日志里有」✓）。 */
 const isLockSentence = (text) => /是锁定图层/.test(text) || /is a locked layer/.test(text);
 
-/** **请求计数器** ✓（本轮变异测试逼出来的盲区 ✓）：只盯"服务端状态没变"⇒ **抽掉预检后 ③ 照样绿** ✗
- *  因为后端本来就拒 ⇒ 客户端"明知会被拒还跑一趟"这一整类缺陷**判不出来** ✓。
- *  ⇒ 于是把「这一次到底有没有把请求发出去」也变成可断言的事实 ✓：名字以 `list_` / `get_` / `render_`
- *  开头的是**读** ✓ 其余算**改** ✓。计数器**自己也要被证明数得到东西** ✓ ⇒ ⑥⑦ 那两把真提交必须让它 >0 ✗
- *  否则"恒 0"就是假绿 ✓（第 887 轮同一条教训 ✓：等前提、不等结论 ✗ 但计数器要自检 ✓）。 */
 const NET_HOOK = `(() => {
   if (!window.__netPatched) {
     window.__netPatched = 1;
@@ -397,11 +350,6 @@ const NET_HOOK = `(() => {
 })()`;
 const netWrites = () => evaluate(`(window.__netLog || []).filter((n) => !/^(list_|get_|render_)/.test(n))`);
 
-/** **把"图层名"那一段从英文句子里摘出去** ⇒ `enFrame` 在文件开头（`--self-test` 也要用它 ✓
- *  ⇒ 只有一份 ✓ 不复制）。口径是**所有**引号段都剥 ✓ 不论文档里数据在不在句首 ✓。
- *  摘不到引号段时**整句当框架** ✗ 宁可误报也不放过真缺陷 ✓。 */
-
-// ---------- 开机（服务端渲染）----------
 await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
 await waitEvent("Page.loadEventFired");
 await sleep(600);
@@ -437,7 +385,6 @@ if ((await evaluate(`(window.yanshi.state() || {}).layerId`)) !== LOCKED) {
 const toolPicked = await evaluate(`(${CLICK_TOOL})("brush")`);
 if (toolPicked !== "brush") { console.error("❌ 判据前提失败：工具条选不中画笔（实为 " + JSON.stringify(toolPicked) + "）"); process.exit(3); }
 
-// ---------- ② 用界面上那颗 🔒 锁起来 ----------
 const atomsBeforeLock = await atomCount();
 const lockClicked = await evaluate(`(() => {
   const row = document.querySelector('.layer-row[data-layer-id="${LOCKED}"]');
@@ -463,7 +410,6 @@ const atomsAfterLock = await atomCount();
 ok("② 图层面板那颗 🔒 走的是 `update_layer`（服务端说 locked:true）",
   { 原子数: atomsBeforeLock + " → " + atomsAfterLock });
 
-// ---------- ③④ 锁定层上画一笔 ----------
 const atoms0 = await atomCount();
 const objects0 = await objectsOf(LOCKED);
 const ink0 = await evaluate(READ_INK);
@@ -490,7 +436,6 @@ else if (notice1.pointerEvents === "none") ok(`④ 浮层看得见、说的是�
 else { ok(`④ 浮层看得见、说的就是那句锁定解释`, notice1.text); bad("④ 浮层吃鼠标事件 ⇒ 它会挡住落笔 ✗", notice1.pointerEvents); }
 await capture("01-zh-locked-refused");
 
-// ---------- ⑤ 文本工具同样被拦（另一条分支）----------
 const textTool = await evaluate(`(${CLICK_TOOL})("text")`);
 if (textTool !== "text") { console.error("❌ 判据前提失败：选不中文本工具（实为 " + JSON.stringify(textTool) + "）"); process.exit(3); }
 const atoms2 = await atomCount();
@@ -510,7 +455,6 @@ else ok("⑤ 文本这一把同样没发出请求 ✓（另一条分支 ✓ 不�
 if (!notice2 || notice2.hidden || !isLockSentence(notice2.text)) bad("⑤ 文本被拦时浮层没在说锁定那句", notice2);
 else ok("⑤ 文本被拦时浮层同样看得见", notice2.text);
 
-// ---------- ⑥ 不许误伤：锁着也能挂蒙版 ----------
 await evaluate(`(() => { const el = document.getElementById("stageNotice"); if (el) { el.hidden = true; el.textContent = ""; } return 1; })()`);
 const maskTool = await evaluate(`(${CLICK_TOOL})("mask_rect")`);
 if (maskTool !== "mask_rect") { console.error("❌ 判据前提失败：选不中「矩形蒙版」（实为 " + JSON.stringify(maskTool) + "）"); process.exit(3); }
@@ -530,7 +474,6 @@ else if (maskRefused) bad("⑥ 蒙版本来放行，浮层却在说锁定那句 
 else ok(`⑥ 没误伤：` + "`create_mask`" + ` 对锁定层放行 ✓ 这一把真的落了原子（${atoms4} ⇒ ${atoms5} ✓ 请求照常出门 ${JSON.stringify(writes3)}）`);
 await capture("02-zh-mask-still-works");
 
-// ---------- ⑦ 解锁后同一把必须画得上（证明 ③ 不是「这工具坏了」的假绿）----------
 await evaluate(`(${CLICK_TOOL})("brush")`);
 const unlockedClick = await evaluate(`(() => {
   const row = document.querySelector('.layer-row[data-layer-id="${LOCKED}"]');
@@ -556,7 +499,6 @@ else if (writes4.length === 0) bad(`⑦ 解锁后落了原子却没数到写入�
 else ok(`⑦ 解锁后同一笔照画：原子 ${atoms6} ⇒ ${atoms7} ✓ 画布非白像素 ${ink0} ⇒ ${ink7} ✓ 请求照常出门 ${JSON.stringify(writes4)}`);
 await capture("03-zh-unlocked-painted");
 
-// ---------- ⑧ 英文模式下那句话必须是英文 ----------
 await evaluate(`(() => { localStorage.setItem("yanshi.lang", "en"); return 1; })()`);
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=en&render=server&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
@@ -593,7 +535,6 @@ if (verdictEn.dataCjk > 0) console.log("  （同一句里另有 " + verdictEn.da
 if (noticeEn && noticeEn.exists && noticeEn.inViewport !== true) bad("⑧ 英文模式下浮层不在视口内（看不见等于没说）", noticeEn);
 await capture("04-en-locked-refused");
 
-// ---------- ⑨ 本地内核模式下也不许留幻影 ----------
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&render=client&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
 await sleep(900);
@@ -609,7 +550,6 @@ if (kernelReady !== true) {
   await sleep(300);
   await evaluate(`(${CLICK_TOOL})("brush")`);
   const serverNow = await atomCount();
-  // **⑨ 自己的前提** ✓（run2 实测逼出来的 ✓）：`render=client` 刚导航完时内核可能**还没把历史搬进来** ✓
   let localAtoms0 = null;
   for (let i = 0; i < 40; i += 1) {
     localAtoms0 = await evaluate(`(() => { try { return window.yanshi.kernelStats().atoms; } catch (_) { return null; } })()`);
@@ -637,7 +577,6 @@ if (kernelReady !== true) {
   }
 }
 
-// ---------- ⑪ 锁是**另一头**上的：界面一开始不知道，被拒之后必须自己认账 ----------
 await callTool("update_layer", { layer_id: LOCKED, patch: { locked: false } });
 await send("Page.navigate", { url: `${base}/?doc=${docId}&token=${token}&lang=zh&render=server&v=${Date.now()}` });
 await waitEvent("Page.loadEventFired");
@@ -705,7 +644,6 @@ else ok("⑪ 第二笔当面说清「先解锁」", notice11b.text);
 if ((await atomCount()) !== atoms11a) bad("⑪ 兜到最后原子还是变了 ⇒ 上面那几条绿是假的");
 await capture("06-peer-lock-converged");
 
-// ---------- ⑫ 本地内核装不下这份文档时：不许白布、不许谎报 HEAD、必须当面谈 ----------
 const docK = "t_kernelload_" + Date.now().toString(36).slice(-6);
 const openedK = await fetch(`${base}/api/documents`, {
   method: "POST",
@@ -724,7 +662,6 @@ const kStroke = await callToolK("draw_stroke", {
   layer_id: "layer_k", data: { points: [[20, 20], [120, 90]], size: 10, color: "#123456", smooth: false },
 });
 if (!kStroke.ok) { console.error("❌ 判据前提失败：⑫ 服务端落一笔 ⇒ " + JSON.stringify(kStroke).slice(0, 120)); process.exit(3); }
-// 服务端**自己**得能 render 出画面来 ✓ 否则后面「画布不许空」那条测的是环境不是产品 ✗
 const serverRenderCheck = await callToolK("render_region", { region: { x: 0, y: 0, w: 240, h: 180 } });
 if (!serverRenderCheck.ok || !serverRenderCheck.thumb_url) {
   console.error("❌ 判据前提失败：⑫ 服务端这条路渲染不出来 ⇒ " + JSON.stringify(serverRenderCheck).slice(0, 160));
@@ -842,7 +779,6 @@ await capture("08-kernel-fallback-en");
 if (stubId !== null) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: stubId });
 }
 
-// ---------- ⑩ JS 错误 ----------
 if (pageErrors.length > 0) bad("⑩ 页面抛了 JS 错误 ⇒ 预检把落笔路径打断了 ✗", pageErrors.slice(0, 4));
 else ok("⑩ 全程 0 条页面 JS 错误 ✓");
 

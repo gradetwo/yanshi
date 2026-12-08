@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// **`discard_stroke` 必须"丢掉但不落笔"**（需求 v2 §5.1 状态流转 pending → discarded）
-//   ① 丢弃后笔迹数不变 ② 状态是 discarded ③ 之后 commit 必须被拒 ④ 重复丢弃必须被拒
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

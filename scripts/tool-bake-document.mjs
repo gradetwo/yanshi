@@ -1,31 +1,4 @@
 #!/usr/bin/env node
-// **bake_document 引擎原语判据**（bake 二期：文档级逐层压平，单原子、多层条目）。
-//
-// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末；设计 §7.3 八门）：
-//   门一 压平前后全文档渲染一致（容差口径见 pngNear 说明：字面逐字节对含抗锯齿
-//         内容在 8 位基底机制下不可达，属设计 §7.3 措辞与现实的差距，已报父 agent
-//         定夺；本判据不断言做不到的逐字节，只断言最大差 ≤1）、导出 PNG 同口径；
-//   门二 撤销文档压平原子后渲染与压平前逐字节一致、层内对象恢复旧集合、基底消失；
-//   门三 隐藏层与纯调整层历史未被剪枝、撤销后仍可编辑；
-//   门四 门禁触发时整单为工具错误、日志零修改（回执链 doc_seq 证明）、Blob 零新增
-//         （门禁在渲染与 Blob 写之前，见实现顺序注释）；
-//   门五 缺当前文档基底时常规渲染严格报错、recover_baked_blobs 可恢复文档基底、
-//         哈希不一致缺省 strict（与一期同代码路径，单测覆盖；本判据不造不一致——
-//         重放位图由同一日志渲染，哈希恒一致，与一期判据 ⑧ 同口径）；
-//   门六 撤销守卫在缺历史文档基底时拦截并给出自愈指引；
-//   门七 frontier 包不含历史文档基底且计数正确、all_history 包含历史文档基底；
-//   门八 对象形态统一：文档压平基底可被后续单层 bake_layer 再压平、
-//         transform 重置为 IDENTITY（以再 bake 后 bake_layer 走 no_op 证明，
-//         不用变换后全幅渲染像素断言——几何带入语义检查已证实该渲染路径丢变换）；
-//   D11 flatten_mask=true 端到端合成（bake_layer 与 bake_document 两工具）
-//         + 压平后掩膜编辑拒绝、revert 后解除；
-//   D13 组层入围：父组不可见而子层 visible=true 的子层跳过（HIDDEN_LAYER）；
-//         组层有自有对象按普通层入围；组层无自有对象不是候选；
-//         组不透明度继承在合成时重算（压平前后渲染一致证明）。
-//
-// 前提失败 exit(3)（判据前提不成立 ≠ 产品失败）；产品失败 exit(1)。
-// 用法：node scripts/tool-bake-document.mjs
-//   （须先有新鲜的 target/release/yanshi-serve；见 run-criteria-local.sh）
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";
@@ -78,12 +51,6 @@ const pngEq = (a, b) => {
   const bb = readFileSync(b);
   return ba.equals(bb);
 };
-// **渲染一致的容差口径（设计 §7.3 门一字面“逐字节一致”的实测修正，见文件头说明）**：
-// 解码两张 RGBA8 PNG，断言每通道最大差 ≤1 且差异像素 ≤ 画布 10%。±1 的机制已实测：
-// 笔触抗锯齿边缘像素经“孤立渲染存 8 位基底 + 再合成”两次 8 位舍入，相对直接合成的
-// 一次舍入差 1；同一笔触用一期 bake_layer 对照复现出完全相同的 148 像素/最大差 1，
-// 故这是 8 位基底机制的通用属性，不是本支回归。字面逐字节只在无 bake 参与的比较中
-// 成立（撤销恢复、no-op 哈希稳定），本判据对那些仍用 pngEq 逐字节断言。
 import { inflateSync } from "node:zlib";
 const decodePngRgba = (path) => {
   const d = readFileSync(path);
@@ -110,8 +77,6 @@ const decodePngRgba = (path) => {
   }
   return { w, h, px: out };
 };
-// maxDelta 缺省 1（两次舍入：孤立渲染 + 合成）；掩膜情形传 2（多一次掩膜
-// 透明度 8 位量化：梯度→基底 alpha→合成，三步累积可达 2，实测好构建即 2）。
 const pngNear = (a, b, maxDelta = 1) => {
   const A = decodePngRgba(a); const B = decodePngRgba(b);
   if (A.w !== B.w || A.h !== B.h) return { ok: false, detail: `尺寸不同 ${A.w}x${A.h} vs ${B.w}x${B.h}` };
@@ -142,7 +107,6 @@ try {
     return { call, must };
   };
 
-  // ================= 门一 + 门一b：文档 A（两绘画层 + 空层 + 隐藏层 + 纯调整层）=====================
   const A = await mkDoc("bakedoc_a", 256, 256);
   await A.must("create_layer", { layer_id: "L1", name: "paint1", z_index: 1 }, "A 建 L1");
   await A.must("create_layer", { layer_id: "L2", name: "paint2", z_index: 2 }, "A 建 L2");
@@ -160,7 +124,6 @@ try {
   const d1 = await A.must("bake_document", {}, "A 文档压平");
   check(d1.status === "applied" && d1.scope === "document", "门一 文档压平 status=applied/scope=document", `${d1.status}/${d1.scope}`);
   check(typeof d1.bake_atom_seq === "number" && d1.document_up_to_seq === d1.bake_atom_seq - 1, "门一 document_up_to_seq == bake_atom_seq-1（调用开始快照）", `doc_seq=${d1.document_up_to_seq} bake_seq=${d1.bake_atom_seq}`);
-  // 建文档自带 layer_default 空层（隐式，不占日志原子），故 no_op 与 skipped 各多 1。
   check(d1.layer_count_applied === 2 && d1.layer_count_no_op === 2 && d1.layer_count_skipped === 4, "门一 三计数 applied=2/no_op=2/skipped=4（含 layer_default 空层）", `${d1.layer_count_applied}/${d1.layer_count_no_op}/${d1.layer_count_skipped}`);
   const layerIds = (d1.layers || []).map((l) => l.layer_id);
   check(JSON.stringify(layerIds) === JSON.stringify(["layer_default", "L1", "L2", "L3"]), "门一 layers[] 按 Z 序排列（layer_default/L1/L2/L3）", layerIds.join(","));
@@ -195,7 +158,6 @@ try {
   check(d1bL2 && d1bL2.status === "no_op_already_baked", "门一b L2 仍 no_op（覆盖表只含 applied 层，D12）", d1bL2 && d1bL2.status);
   check(!(d1b.skipped_layers || []).some((s) => s.layer_id === "L1" || s.layer_id === "L2"), "门一b applied/no-op 层不在跳过清单", "");
 
-  // ================= 门二：文档 B，撤销后渲染与对象双恢复 =================
   const B = await mkDoc("bakedoc_b", 256, 256);
   await B.must("create_layer", { layer_id: "L1", name: "paint", z_index: 1 }, "B 建 L1");
   await B.must("create_layer", { layer_id: "L2", name: "paint2", z_index: 2 }, "B 建 L2");
@@ -218,7 +180,6 @@ try {
   check((objsB.objects || []).length === 2 && !(objsB.objects || []).some((o) => o.object_id === "baked:L1"), "门二 撤销后层内对象恢复旧集合、基底消失", JSON.stringify(objsB.objects).slice(0, 200));
   await B.must("draw_stroke", { layer_id: "L1", data: { points: [[20, 180], [120, 180]], size: 10, color: [20, 20, 20, 255] } }, "B 撤销后 L1 仍可编辑");
 
-  // ================= 门三：文档 A 隐藏层与调整层历史未被剪枝、撤销后可编辑 =================
   const objsA4 = await A.must("list_objects", { layer_id: "L4" }, "A 列隐藏层 L4");
   check((objsA4.objects || []).length === 1, "门三 隐藏层历史未被剪枝（压平后对象仍在）", JSON.stringify(objsA4.objects).slice(0, 200));
   await A.must("add_adjustment", { layer_id: "L5", adjustment_type: "levels", params: {} }, "A 调整层压平后仍可加调整");
@@ -234,10 +195,6 @@ try {
   await A.must("export_png", { path: postA3 }, "A 撤销后新笔后导出");
   check(!pngEq(preA3, postA3), "门三 撤销后隐藏层再落笔画面变化（仍可编辑）", "");
 
-  // ================= 门四：文档 C，门禁整单错误 + 日志零修改（回执链）=====================
-  // 门禁前不设锚点 bake：锚点会把文本先行压平，使门禁调用无文本候选、恒放行
-  // （上一版即因此假放行）。零修改证明改用门禁前 head：失败调用后放行重压平的
-  // document_up_to_seq 必须等于门禁前 head（失败调用未落原子）。
   const C = await mkDoc("bakedoc_c", 256, 256);
   await C.must("create_layer", { layer_id: "L1", name: "paint", z_index: 1 }, "C 建 L1");
   await C.must("create_layer", { layer_id: "L2", name: "text", z_index: 2 }, "C 建 L2");
@@ -251,7 +208,6 @@ try {
   check(dC2.document_up_to_seq === gateHead, "门四 失败调用日志零修改（放行快照 == 门禁前 head）", `doc_seq=${dC2.document_up_to_seq} gate_head=${gateHead}`);
   const dC2L2 = (dC2.layers || []).find((l) => l.layer_id === "L2");
   check(dC2L2 && (dC2L2.warnings || []).some((w) => w.code === "TEXT_RASTERIZED"), "门四 放行后 L2 回执含 TEXT_RASTERIZED 审计条目", "");
-  // 越界门禁：L4 越界形状（先放行栅格化，仍应被越界门禁拦住）。
   await C.must("create_layer", { layer_id: "L4", name: "clip", z_index: 4 }, "C 建 L4");
   await C.must("draw_shape", { layer_id: "L4", data: { geometry: { kind: "rect", x: -20, y: 20, w: 100, h: 60 }, color: [200, 30, 30, 255] } }, "C L4 越界形状");
   const denyClip = await C.call("bake_document", { allow_rasterize_editable: true });
@@ -260,7 +216,6 @@ try {
   const dC3L4 = (dC3.layers || []).find((l) => l.layer_id === "L4");
   check(dC3L4 && (dC3L4.warnings || []).some((w) => w.code === "CLIPPED_OFF_CANVAS_PIXELS"), "门四 双放行后 L4 回执含 CLIPPED 区域坐标", "");
 
-  // ================= 门五：文档 D，缺当前文档基底严格报错 + 显式恢复 =================
   const D = await mkDoc("bakedoc_d", 256, 256);
   await D.must("create_layer", { layer_id: "L1", name: "paint", z_index: 1 }, "D 建 L1");
   await D.must("create_layer", { layer_id: "L2", name: "paint2", z_index: 2 }, "D 建 L2");
@@ -279,7 +234,6 @@ try {
   const renderOkD = await D.call("render_region", { region: { x: 0, y: 0, w: 256, h: 256 } });
   check(renderOkD.ok === true, "门五 恢复后渲染恢复成功", JSON.stringify(renderOkD).slice(0, 160));
 
-  // ================= 门六：文档 E，缺历史文档基底时撤销守卫拦截 =================
   const E = await mkDoc("bakedoc_e", 256, 256);
   await E.must("create_layer", { layer_id: "L1", name: "paint", z_index: 1 }, "E 建 L1");
   await E.must("draw_stroke", { layer_id: "L1", data: { points: [[20, 20], [120, 20]], size: 12, color: [200, 60, 40, 255] } }, "E L1 落笔 1");
@@ -302,15 +256,12 @@ try {
   const undoOkE = await E.call("revert", { atom_id: dE2.bake_atom_id });
   check(undoOkE.ok === true, "门六 恢复后撤销放行", JSON.stringify(undoOkE).slice(0, 200));
   const objsAfterE = await E.must("list_objects", { layer_id: "L1" }, "E 撤销后列对象");
-  // 正确语义：撤销第二次压平后，第一次基底重新生效，且其间新笔仍在世
-  // （其间新笔从未被第一次压平取代；上一版“只剩基底”的期望本身错了）。
   const idsE = (objsAfterE.objects || []).map((o) => o.object_id);
   check(idsE.length === 2 && idsE.includes("baked:L1"), "门六 撤销后历史基底重新生效 + 其间新笔仍在世", idsE.join(","));
   const postRevE = join(ROOT, "postRevE.png");
   await E.must("export_png", { path: postRevE }, "E 撤销后导出");
   check(pngEq(preE2, postRevE), "门六 撤销后渲染与第二次压平前逐字节一致（无 bake 参与的比较，逐字节成立）", "");
 
-  // ================= 门七：文档 E 继续，frontier / all_history + 跨机导入 =================
   await E.must("draw_stroke", { layer_id: "L1", data: { points: [[20, 100], [120, 100]], size: 10, color: [20, 20, 20, 255] } }, "E L1 落笔 3");
   const dE3 = await E.must("bake_document", {}, "E 第三次文档压平");
   const hEC = (dE3.layers || []).find((l) => l.layer_id === "L1").blob_hash;
@@ -338,9 +289,6 @@ try {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args || {}) })).json();
   const impF = await callX("import_project", { path: pathF, doc_id: "bakedoc_import_f" });
   check(impF.ok === true, "门七 frontier 包跨机导入成功（直接打开当前态）", JSON.stringify(impF).slice(0, 240));
-  // 导入文档须用自己的 token：会话 token 按文档绑定，imp_session 的 token 调
-  // bakedoc_import_f 会报 capability token 无效（上一版即因此假红）；对已存在
-  // 文档再 POST /api/documents?role=owner 即返回该文档的 token。
   const sessImp = await (await fetch(`${base2}/api/documents?role=owner`, { method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ doc_id: "bakedoc_import_f", width: 256, height: 256 }) })).json();
@@ -352,7 +300,6 @@ try {
   const undoImp = await callImp("revert", { atom_id: dE3.bake_atom_id });
   check(undoImp.ok === false && /MISSING_HISTORICAL_BLOB_ON_UNDO/.test(JSON.stringify(undoImp)), "门七 导入后撤销当前压平 ⇒ 历史基底已被 frontier 剔除 ⇒ 守卫拦截并指引自愈", JSON.stringify(undoImp).slice(0, 240));
 
-  // ================= 门八：文档 F，文档压平基底可被单层 bake 再压平 =================
   const F = await mkDoc("bakedoc_f", 256, 256);
   await F.must("create_layer", { layer_id: "L1", name: "paint", z_index: 1 }, "F 建 L1");
   await F.must("draw_stroke", { layer_id: "L1", data: { points: [[20, 20], [120, 20]], size: 12, color: [200, 60, 40, 255] } }, "F L1 落笔");
@@ -366,7 +313,6 @@ try {
   const bFagain = await F.call("bake_layer", { layer_id: "L1" });
   check(bFagain.status === "no_op_already_baked", "门八 再压平后单层 bake 走 no_op（transform 已重置 IDENTITY）", bFagain.status);
 
-  // ================= D11：flatten_mask 端到端（两工具）+ 掩膜编辑守卫 =================
   const mkMaskDoc = async (doc, bakeCall) => {
     const M = await mkDoc(doc, 256, 256);
     await M.must("create_layer", { layer_id: "L1", name: "paint", z_index: 1 }, `${doc} 建 L1`);
@@ -374,9 +320,6 @@ try {
     await M.must("draw_stroke", { layer_id: "L1", data: { points: [[20, 60], [220, 60]], size: 12, color: [40, 90, 200, 255] } }, `${doc} L1 落笔 2`);
     const unmasked = join(ROOT, `${doc}_unmasked.png`);
     await M.must("export_png", { path: unmasked }, `${doc} 未挂掩膜导出`);
-    // 掩膜必须用线性渐变（全幅过渡带）：二值矩形掩膜对二次作用是幂等的
-    // （乘两次与一次同像），去消费变异在其上恒绿、测不出 bug；渐变掩膜的
-    // 中间透明度二次作用后平方（0.5→0.25），差值数十，变异必红。
     await M.must("create_mask", { mask_id: "m1", shape: { kind: "linear_gradient", start: [0, 0], end: [256, 0] } }, `${doc} 建渐变掩膜`);
     await M.must("update_layer", { layer_id: "L1", patch: { mask_id: "m1" } }, `${doc} 挂掩膜`);
     const masked = join(ROOT, `${doc}_masked.png`);
@@ -406,7 +349,6 @@ try {
     return b;
   });
 
-  // ================= D13：组层入围 =================
   const I = await mkDoc("bakedoc_i", 256, 256);
   await I.must("create_layer", { layer_id: "G1", name: "group_hidden", type: "layer_group", z_index: 1 }, "I 建隐藏组 G1");
   await I.must("create_layer", { layer_id: "C1", name: "child_of_hidden", parent_id: "G1", z_index: 2 }, "I 建 C1（父组 G1）");
@@ -440,6 +382,3 @@ try {
   process.exit(3);
 }
 
-// **变异点**（改坏实现必须红）：
-//     （二次作用使掩膜区像素差远超 ±1，容差不掩盖此 bug；容差改回逐字节则
-//     门一/门二/D11/D13 全红——证明容差是 8 位基底机制必需，不是放水）；

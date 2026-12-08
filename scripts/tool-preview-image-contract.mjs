@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// 当时的真实原因是 `render_region` 在区域 >512px 时**静默降级**成 `yanshi://blob/…` ✗
-//   ① `render_region` 大区域 ⇒ 必须 `image_omitted` + 非空 `image_omitted_reason` ✓（且**不许**有 image ✓）；
-//   ② `render_region` 小区域 ⇒ 必须有 `image.data` ✓；
-//   ③ `render_region` 大区域 + `max_px` 放大 ⇒ 必须有 `image.data` ✓（**给得出图**是硬要求 ✓）；
-// 用法：node scripts/tool-preview-image-contract.mjs <server-base> <doc-id> <token>
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const [base, doc, token] = process.argv.slice(2);

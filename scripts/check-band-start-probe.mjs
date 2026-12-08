@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
 import { readFileSync } from "node:fs";
 
 const src = readFileSync("crates/yanshi-render/src/render.rs", "utf8");
@@ -10,7 +7,6 @@ if (at < 0) {
   console.error("  ⊘ 不可判：找不到 `BAND_START` 的格式串（探针改名了？）");
   process.exit(3);
 }
-// 取 format! 的实参段：从格式串之后到匹配的 `)` 结束（按括号配平）
 const open = src.indexOf("(", src.indexOf("format!", at - 200));
 let depth = 0;
 let index = open;
@@ -27,13 +23,11 @@ while (index < src.length) {
   index += 1;
 }
 const body = src.slice(open, end);
-// 去掉格式串本身与注释
 const code = body
   .replace(/"(?:[^"\\]|\\.)*"/g, "")
   .split("\n")
   .map((line) => line.replace(/\/\/.*$/, ""))
   .join("\n");
-//   我第一次就是这么错的：把时间戳当成了 `rx`，判据直接报"region 第 1 位不是 rx"）。
 const args = code
   .split(",")
   .map((part) => part.trim())

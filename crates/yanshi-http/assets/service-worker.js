@@ -13,7 +13,6 @@ const SHELL = [
   "/mp4-lite.js",
   "/webm-lite.js",
   "/timelapse-local.js",
-  // **名字里的特殊字符必须逐段编码**（与 `viewer-app.js` 的 `brushAssetUrl` 同一把尺子）：
   "/brushes/100_pct__Opaque.myb",
   "/brushes/1pixel.myb",
   "/brushes/2B_pencil.myb",
@@ -215,8 +214,6 @@ const SHELL = [
   "/brushes/wet_round.myb",
 ];
 const CACHE = "yanshi-shell-__BUILD_ID__";
-// **取证报告单独一个缓存**（固定名，不随 BUILD_ID 变）—— 它要跨版本可读，
-// 否则 `activate` 删旧缓存时会把报告一起删掉（2026-10-06 实测：判据读到 null）。
 const REPORT_CACHE = "yanshi-sw-report";
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
@@ -229,7 +226,6 @@ self.addEventListener("install", (event) => {
         })
       )
     );
-    //       `error: 资源加载失败 .../brush-previews/Blender.myb.png`** ✓
     let previewCount = 0;
     try {
       const indexRes = await fetch("/brush-previews/index.json", { cache: "no-store" });
@@ -317,10 +313,6 @@ self.addEventListener("activate", (event) => {
     await self.clients.claim();
   })());
 });
-// **实测依据**（同一份构建 ✓ 每格 sabotage 都读回确认生效 ✓ 每格还原后复测都 commit ✓）：
-//   · `Cache.prototype.put` 换成永不 settle ⇒ 导航 **122 ms 照样 commit** ✓
-//   · `CacheStorage.prototype.open` 换成永不 settle ⇒ 导航 **停在半路 ✓ 21 s 都没有 commit** ✗
-//   · `open` 换成直接抛 `QuotaExceededError` ⇒ 导航 commit ✓（外层 `catch` 走 `caches.match` 兜住了 ✓）
 self.__swWriteFailures = self.__swWriteFailures || [];
 function swNoteWriteFailure(key, error) {
   const item = {
@@ -374,7 +366,6 @@ self.addEventListener("fetch", (event) => {
     let response = null;
     try {
       response = await fetch(request);
-      //
       if (response && response.ok && !neverCache && response.status !== 206) {
         const key = request.mode === "navigate" ? "/" : request;
         event.waitUntil(swTeeIntoCache(key, response.clone()));

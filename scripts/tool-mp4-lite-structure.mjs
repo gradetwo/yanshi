@@ -1,25 +1,4 @@
 #!/usr/bin/env node
-/**
- * **★ 极简 MP4 封装器的**结构判据**✗ ★**（**第 249 轮 ✓）
- *
- * **∴ 为什么要有它 ✗**：`crates/yanshi-http/assets/mp4-lite.js` 是**手写的盒子格式** ✓
- *   ＋ **∴ 而**手写二进制格式**最容易犯的错**是**长度／偏移差几个字节**✗
- *     ⇒ **∴ 那种错**不会崩**✗ 只会**文件打不开** ✓ ⇒ **∴ 所以**必须有一条**语义判据** ✓ ★★
- *
- * **∴ 判什么（**三件 ✗ 都能红 ✓）★**：
- *   **∴ ① 盒子树 ✗**：`ftyp` 在最前 ✗ `moov` 在 `mdat` 之前（**fastStart ✓）✗
- *     `moov > trak > mdia > minf > stbl` 里有 `stsd(avc1(avcC))`／`stts`／`stsc`／`stsz`／
- *     `stco`／`stss` ✓；
- *   **∴ ② `stsz` 的样本长度**必须等于我们喂进去的** ✓；
- *   **∴ ③ `stco` 的每个偏移**必须落在 `mdat` 里 ✗ 而且**按它取出来的字节**必须**逐字节等于**
- *     我们喂进去的那一帧** ✓ ✓（**∴ 这才是"文件真的能被解出来"的结构性证据 ✓）★★
- *
- * **∴ 变异（**能红的根据 ✓）✗**：**把 `stco` 的回填去掉（**留 0 ✓）⇒ ③ 必红** ✓
- *   ＋ **∴ 或**把 `mdat` 的长度写错 ⇒ ③ 红** ✓
- *
- * **∴ 退出码（**与全仓判据同一约定 ✓）✗**：**0 ＝ 通过｜1 ＝ 失败｜3 ＝ 判不了**（**∴ 比如
- *   `mp4-lite.js` 不存在或取不到那个全局 ★）** ✓
- */
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -46,7 +25,6 @@ if (typeof YanshiMp4 !== "function") {
 }
 console.log(`  加载 ${MUXER.replace(`${ROOT}/`, "")} ⇒ YanshiMp4 ✓`);
 
-/** **一小段**假的 avcC**✗**（**∴ 结构判据不校验 SPS/PPS 内容 ✗ 只看盒子 ✓）★ */
 const avcC = Uint8Array.from([0x01, 0x64, 0x00, 0x28, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x28]);
 const frames = [
   { bytes: Uint8Array.from([1, 2, 3, 4, 5]), ticks: 3000, key: true },
@@ -59,7 +37,6 @@ for (const f of frames) muxer.addSample(f.bytes, f.ticks, f.key);
 const mp4 = muxer.finish();
 check(mp4 instanceof Uint8Array && mp4.length > 0, "产物是 Uint8Array 且非空", `${mp4.length} 字节`);
 
-/** **把顶层盒子走一遍 ✗**（**∴ 只到需要的那几层 ✓）★ */
 const boxes = (buf, start = 0, end = buf.length) => {
   const out = [];
   let at = start;

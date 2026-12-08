@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-// `size`/`opacity`/`hardness`/`color` 四个旋钮 ✗。这两个工具是"agent 能不能控制笔速、手抖、
-//
-//      同分片的 `tool-export-idempotent` 把该笔所有笔触判成 `reads_canvas` ⇒ `omitted=0` ⇒ **CI 红、本机单独跑绿** ✗。
-//
-// 用法：node scripts/tool-brush-settings.mjs <server-base> <doc-id> <token>
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-brush-settings.mjs <base> <doc> <token>");
@@ -36,14 +30,12 @@ const check = (ok, why) => {
   console.log(`  ${ok ? "✓" : "✗"} ${why}`);
   if (!ok) bad += 1;
 };
-// ① 项数必须是 66（原版 63 ＋ vendored 补丁新增 SpeedInk／PressureShape／StrokeTaper）
 const before = await call("get_brush_settings", { brush });
 if (before.status !== 200) {
   console.log(`  ✗ get_brush_settings 失败（HTTP ${before.status}）：${JSON.stringify(before.body).slice(0, 200)}`);
   process.exit(1);
 }
 check(before.body.count === 66, `项数 = ${before.body.count}（引擎权威项数是 66：原版 63 ＋ 补丁新增 3）`);
-// ② 已知项读得到
 const smudge = before.body.settings?.smudge?.base_value;
 check(typeof smudge === "number", `smudge 的 base_value 是数字（读到 ${smudge}）`);
 const radius = before.body.settings?.radius_logarithmic?.base_value;
@@ -59,7 +51,6 @@ check(
   Math.abs((radiusAfter ?? NaN) - (radius ?? NaN)) < 1e-6,
   `其它项没被牵连：radius_logarithmic = ${radiusAfter}（原 ${radius}）`,
 );
-// ④ 未知设置名必须报错
 const bogus = await call("set_brush_setting", { brush, setting: "definitely_not_a_setting", value: 1 });
 check(bogus.status !== 200, `未知设置名被拒（HTTP ${bogus.status}）`);
 if (typeof smudge === "number") {

@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//
-//
-// 用法：node scripts/tool-brush-text-cache.mjs
 
 const BRUSH = "spray.myb";
 const BODY = '{"comment": "MyPaint brush file", "preset": "spray"}';

@@ -1,25 +1,4 @@
 #!/usr/bin/env node
-// criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端水位 rendered_seq；本地内核不读服务端像素）
-// **判据：顶栏的 `head / rendered / dirty` 三个数必须自己收敛到服务端的事实** ✓。
-//
-// 中英两页都写着 `head 25 / rendered 22 / dirty 0 / 已保存` ⇒ 用户读到的是
-//   A `refreshThumb()` 是 `#rendered` 唯一的**服务端来源**写者 ✓ 而它每次改动只读**一回**
-//     压根没有人去重读水位 ✓ ⇒ 实测开局 `head 1 / rendered 0` ⇒ 远端连建三层
-//     ⇒ 顶栏停在 `4 / 0 / 0` 六秒不动 ✗ 而同一时刻服务端的 `rendered_seq` 早就等于 `head_seq` 了 ✓
-//
-// **钉住的六件事**：
-//   ① 新文档载入 ⇒ 顶栏 `rendered` 必须在有界时间内**追平** `head`（不是靠手工刷新页面 ✓）；
-//   ② 轨迹两保：全程 `rendered <= head`（水位不许跑到 head 前面 ✓ 那同样是假数 ✓）
-//      且 `head` 不降时 `rendered` 不许倒退 ✓（乐观写与去抖重读来回打摆 ✗ 用户看到的数字会跳）；
-//   ③ **远端**连建 3 层 ⇒ `head` 跟到 4 ✓ 且 `rendered` 同样在有界时间内追平（守卫成因 B ✓）；
-//   ④ 追平那一刻，页面三个数与**同一时刻**服务端 `get_document` 的 `head_seq / rendered_seq`
-//
-//     （远端建一层之后 `head 2 / rendered 1 / dirty 0` 停死 9 秒 ✗）；
-//     （开局 `head 1 / rendered 0` 停死 9 秒 ✗ 45 次读数一次没变）⇒ **两条各自都被独立钉住** ✓
-//
-// **口径**：本条测的是**服务端水位**与顶栏显示 ⇒ 钉死 `render=server` ✓
-//   （`run-criteria.sh` 对 browser-* 统一注入 `&render=client` ✗ 本地内核不去读服务端像素 ✓
-// 用法：node scripts/browser-status-bar.mjs <viewer-url> [cdp-port]
 import { setTimeout as sleep } from "node:timers/promises";
 
 const __judgeTimeout = setTimeout(() => {
@@ -56,7 +35,6 @@ const serverNums = async (doc) => {
   return { head: Number(v.head_seq), rendered: Number(v.rendered_seq) };
 };
 
-// ---------- CDP ----------
 const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
 if (!browser.webSocketDebuggerUrl) {
   console.error("❌ 判据前提失败：CDP 在 " + port + " 上没给出 webSocketDebuggerUrl（浏览器没起来？）");
@@ -93,7 +71,6 @@ const waitEvent = (method, timeout = 30000) => new Promise((res, rej) => {
 await send("Runtime.enable");
 await send("Page.enable");
 await send("Log.enable");
-/** `Runtime.evaluate` 必须 `returnByValue` + `awaitPromise` 成对 ✓（AGENTS.md ✓）。 */
 async function evaluate(expression) {
   const res = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   const body = res.result || {};
@@ -105,7 +82,6 @@ async function evaluate(expression) {
 const BAR = `(() => { const g = (i) => (document.getElementById(i) || {}).textContent;
   return { head: Number(g("head")), rendered: Number(g("rendered")), dirty: Number(g("dirty")) }; })()`;
 const readBar = async () => evaluate(BAR);
-/** 擦掉可能残留的本地渲染偏好 ✓（`localStorage` 按源共享 ✗ 见 `browser-dodge-burn.mjs` 同处教训 ✓）。 */
 async function openViewer(doc, lang) {
   await send("Page.navigate", { url: `${base}/?v=${Date.now()}&render=server` });
   await waitEvent("Page.loadEventFired");
@@ -121,9 +97,6 @@ async function openViewer(doc, lang) {
   console.error("❌ 判据前提失败：载入后顶栏 `head` 一直是空/0（lang=" + lang + "）");
   process.exit(3);
 }
-/** **有界等待"这一轮真的结束"** ✓：`head` 先跟到 `expectHead`（WS 到达有延迟 ✓ 不能一上来就比 ✓
- *  否则"追平"会被**还没发生的那次改动**判成 vacuous ✓ 本轮自己就红过一次 ✗）
- *  再要求 `rendered === head` ✓ 轨迹一并记下来（② 那条断言的根据 ✓ 单次读数看不见 ✗）。 */
 async function settle(expectHead, ms = 9000) {
   const trail = [];
   const stop = Date.now() + ms;
@@ -159,7 +132,6 @@ const checkTrail = (trail, label) => {
   else ok(label + "：`head` 不降时 `rendered` 不倒退");
 };
 
-// ---------- 中文页 ----------
 const bar0 = await openViewer(docZh, "zh");
 ok("开局：顶栏读到数字", bar0);
 const w1 = await settle(bar0.head);
@@ -188,7 +160,6 @@ if (!(atZh.head === srvZh2.head && atZh.rendered === srvZh2.rendered)) {
   bad("④ 页面三个数与同一时刻服务端的数不等（界面自己留了第二个真值 ✗）", { page: atZh, server: srvZh2 });
 } else ok("④ 页面数字 == 同一时刻服务端数字", { page: `${atZh.head}/${atZh.rendered}`, server: `${srvZh2.head}/${srvZh2.rendered}` });
 
-// ---------- 英文页 ----------
 const barEn = await openViewer(docEn, "en");
 ok("⑤ 英文页：顶栏读到数字", barEn);
 const w3 = await settle(barEn.head);

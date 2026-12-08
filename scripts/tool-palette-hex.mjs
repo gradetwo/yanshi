@@ -1,6 +1,3 @@
-// **十六进制颜色判据**（测试报告第 1 条）：`scatter_strokes` 的 `palette` 说明写着支持 `#rrggbb`，
-// 判据两件事：① 传 `#C8BAA8` 落下的笔触**不能是黑的**、且应接近该色；
-//            ② 传一个**根本无法解析**的颜色，必须**明确报错**（而不是又静默变黑）。
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];
@@ -36,7 +33,6 @@ else {
   if (off > 10) failures.push(`主色 ${top.hex} 与 #c8baa8 (200,186,168) 相差 ${off} ⇒ 十六进制没有被认出来`);
 }
 
-// ② 无法解析的颜色必须报错
 const bogus = await call(doc, token, "scatter_strokes", {
   layer_id: "layer_default", seed: 7, area: { x: 20, y: 20, w: 60, h: 60 },
   palette: ["这不是颜色"], brush: "100%_Opaque", count: 2,

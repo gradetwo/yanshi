@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-//
-//
-//
-//   `raw: true` 的分支里被查**（`tools.rs` 的 `read_render_region` ✓：`if args["raw"] { … render_region_raw … }` ✓）
-//
-//   ＋ **∴ ① 前提过期 ✗**：**原来这里写"`layer_id` ⇒ `render_region_raw_layer`"**✗
-//     ＋ **∴ 而**代码里 `render_region` 的 raw 分支读的是 **`active_layer`**（**切三段合成 ✓）
-//           ＋ **∴ 而** `render_region_raw_layer`（**只画一层 ✓）的调用方是
-//
-//
-// 用法：node scripts/tool-region-cache-reuse.mjs <base-url>
 const base = process.argv[2];
 if (!base) { console.error("用法: node scripts/tool-region-cache-reuse.mjs <base-url>"); process.exit(2); }
 
@@ -86,8 +75,6 @@ const main = async () => {
       `｜第二次 ${t4} ms（${h4} ⇒ ${h5}）`,
   );
 
-  // **∴ 理由** ✓：**子区域**已经**在用 below 复用 ✓**（**块缓存 miss ⇒ `render_region` ⇒
-  // `render_accumulation` ✓**）；**剩下的 44～50 ms 是"当前层渲染 ＋ 量化转换"的固有成本 ✓**
   const beforeHealth = await (await fetch(`${base}/health`)).json();
   const before = Number(beforeHealth.below_reuse ?? -1);
   await stroke("Rtop");
