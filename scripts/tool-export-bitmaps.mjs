@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异点 ✗**：**把 `include_bitmaps` 改成 `false`** ⇒ **∴ 判据必红** ✓
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary } from "./lib/criteria-harness.mjs";

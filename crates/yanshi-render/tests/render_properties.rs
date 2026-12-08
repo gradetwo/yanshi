@@ -1,6 +1,5 @@
-
 mod common;
-use common::{layer};
+use common::layer;
 use proptest::prelude::*;
 use serde_json::json;
 use std::collections::BTreeSet;

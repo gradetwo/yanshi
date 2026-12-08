@@ -1,4 +1,3 @@
-
 mod common;
 use common::temp_dir;
 use serde_json::json;
@@ -13,7 +12,9 @@ fn workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_a", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_doc(workspace, "doc_a", tool, &args)
+}
 #[test]
 fn all_three_kinds_import_from_a_path_and_then_list() {
     let root = temp_dir("three");

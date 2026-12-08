@@ -1,4 +1,3 @@
-
 fn block<'a>(source: &'a str, name: &str) -> &'a str {
     let start = source
         .find(&format!("const {name} "))

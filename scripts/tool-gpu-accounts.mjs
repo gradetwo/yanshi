@@ -1,3 +1,5 @@
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异点 ✗**：**把内核的 GPU 分支去掉**（**强制走 CPU ✓）⇒ **∴ 本断言**必红** ✓**** ✓✓
 
 installJudgeTimeout(90000);
 import { sleep, trackTemp, installJudgeTimeout } from "./lib/criteria-harness.mjs";

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异**（改坏实现必须红）：
+//   · extend 去掉 checked_add ⇒ ③ 的溢出臂变 ok ⇒ 红；
 const [base] = process.argv.slice(2);
 if (!base) { console.error("用法: node scripts/tool-geometry-bounds.mjs <base-url>"); process.exit(3); }
 

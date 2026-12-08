@@ -87,6 +87,8 @@ if (!sampleFiles || sampleFiles.length === 0) fail("解析不出 `SAMPLE_FILES` 
 
 const routeDispatched = (prefix) => server.includes(`strip_prefix("${prefix}")`);
 const toolIsReadOnly = (name) => {
+  const macro = tools.match(new RegExp(`tool!\\(\\s*"${name}"\\s*,\\s*[A-Za-z]+\\s*,\\s*(false|true)\\b`));
+  if (macro) return macro[1] === "false";
   const at = tools.indexOf(`name: "${name}"`);
   if (at < 0) return false;
   return /mutating:\s*false/.test(tools.slice(at, at + 600));

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// criterion-target: server  ## 运行器据此决定是否注入 render=client（主体测服务端 add/update/delete + render_region 指纹；本地臂自己走「URL 不带 render」）
 import { installJudgeTimeout, createDetailReporter } from "./lib/criteria-harness.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 

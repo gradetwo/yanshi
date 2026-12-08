@@ -2,10 +2,12 @@ import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export function installUncaughtGuard() {
-  process.on("uncaughtException", (error) => {
+  const onError = (error) => {
     console.error(`  ⊘ 判据自身出错（不是产品问题）：${String(error).slice(0, 200)}`);
     process.exit(3);
-  });
+  };
+  process.on("uncaughtException", onError);
+  process.on("unhandledRejection", onError);
 }
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

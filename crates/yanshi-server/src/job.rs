@@ -350,11 +350,14 @@ impl JobManager {
 
 fn not_found(id: &str) -> YanshiError {
     crate::tools::err_detail!(JobNotFound, format!("job {id} 不存在或已被清理"))
-    .with_extra("job_id", serde_json::json!(id))
+        .with_extra("job_id", serde_json::json!(id))
 }
 
 fn invalid_transition(id: &str, from: JobStatus, to: JobStatus) -> YanshiError {
-    crate::tools::err_detail!(JobNotFound, format!("job {id} 状态 {} 不能转换为 {}", from.as_str(), to.as_str() ))
+    crate::tools::err_detail!(
+        JobNotFound,
+        format!("job {id} 状态 {} 不能转换为 {}", from.as_str(), to.as_str())
+    )
     .with_extra("job_id", serde_json::json!(id))
     .with_extra("status", serde_json::json!(from.as_str()))
 }

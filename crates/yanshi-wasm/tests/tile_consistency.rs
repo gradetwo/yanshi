@@ -1,4 +1,3 @@
-
 use serde_json::Value;
 use yanshi_core::Bbox;
 use yanshi_wasm::Kernel;

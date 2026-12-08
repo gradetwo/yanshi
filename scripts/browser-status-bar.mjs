@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端水位 rendered_seq；本地内核不读服务端像素）
 import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 

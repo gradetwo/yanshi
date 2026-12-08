@@ -21,7 +21,9 @@ fn temp_dir(name: &str) -> PathBuf {
     path
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_owner_wait(workspace, "doc_c1b", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
+    common::call_owner_wait(workspace, "doc_c1b", tool, &args)
+}
 fn object_data(workspace: &Workspace, object_id: &str) -> Value {
     let state = workspace.document("doc_c1b").unwrap().state().clone();
     state

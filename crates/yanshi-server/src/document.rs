@@ -10,8 +10,8 @@ use yanshi_core::{
         MAX_FOLD_WARNINGS,
     },
     Atom, AtomId, AtomKind, AtomLog, Bbox, BlobHash, ChangesetId, CommitContext, DocumentState,
-    ErrorCode, FoldEngine, HeadBase, IncrementalFolder, Result, Seq, Snapshot,
-    SnapshotBase, SnapshotDecision, SnapshotStore, StateAt, YanshiError,
+    ErrorCode, FoldEngine, HeadBase, IncrementalFolder, Result, Seq, Snapshot, SnapshotBase,
+    SnapshotDecision, SnapshotStore, StateAt, YanshiError,
 };
 use yanshi_render::dirty::{plan_dirty_with_log, DirtyKind, DirtySet};
 use yanshi_render::png::encode_png;
@@ -644,7 +644,10 @@ impl Document {
         let width = self.state.width.max(1);
         let height = self.state.height.max(1);
         TileGrid::new(self.settings.tile_size, width, height).ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, format!("非法 tile 边长 {}", self.settings.tile_size))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("非法 tile 边长 {}", self.settings.tile_size)
+            )
         })
     }
 
@@ -1324,7 +1327,10 @@ impl Document {
         self.renderer.set_only_layer(previous);
         let rendered = rendered?;
         if rendered.rgba8.is_empty() {
-            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 渲染出来是空的 ⇒ 它可能不存在，或它里面什么都没有" )));
+            return Err(crate::tools::err_detail!(
+                ReferenceNotFound,
+                format!("图层 {layer_id} 渲染出来是空的 ⇒ 它可能不存在，或它里面什么都没有")
+            ));
         }
         self.note_render_stats(&rendered.stats);
         self.region_block_put(key, version, &rendered.stats, rendered.rgba8.clone());
@@ -2218,7 +2224,7 @@ impl Document {
     pub fn render_status(&self, atom_id: &str) -> Result<RenderStatus> {
         let atom = self.log.get(atom_id).ok_or_else(|| {
             crate::tools::err_detail!(ReferenceNotFound, format!("原子 {atom_id} 不在日志中"))
-            .with_atom(atom_id.to_owned())
+                .with_atom(atom_id.to_owned())
         })?;
         Ok(RenderStatus {
             rendered: atom.seq <= self.render_watermark,

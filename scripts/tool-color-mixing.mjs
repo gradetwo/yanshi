@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异（能红的根据）**：把 `color_mixing` 接成默认开启（① 红）；把 pigment 分支指向 rgb
+// （② 红）；未知模式静默回落（③ 红）。
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

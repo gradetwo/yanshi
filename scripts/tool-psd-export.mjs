@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**能红的根据 ✓）✗**：**导出时**故意写错**某一层的不透明度**（或漏掉一层 ✓）
+//   ⇒ **∴ ② 的往返对比**必红** ✓
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = process.argv[2];
 if (!base) {

@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异** ✗（打在**被judged的那一处** ✓）：
+//   * 让缓存**永不失效** ✗ ⇒ **② 必红** ✓；
+//   * 让缓存**不生效**（每次都重算 ✓）⇒ **③ 必红** ✓。
 
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";

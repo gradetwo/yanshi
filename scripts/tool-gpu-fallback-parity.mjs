@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 installUncaughtGuard();
-import { installUncaughtGuard, sleep, trackTemp } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, statSync, mkdtempSync, rmSync } from "node:fs";
 

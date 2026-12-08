@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**能红的根据 ✓）✗**：**把那组 `brush_params` 删掉（**或把 P0 #4 的解析短路 ✓）
+//   ⇒ **∴（b）立刻红**（**回落到 2.86 ⇒ 比值 ~1×** ✓）★★★
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

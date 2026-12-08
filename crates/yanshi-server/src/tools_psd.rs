@@ -4,9 +4,9 @@ use super::*;
 
 pub(super) fn write_import_psd(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let blob_hash = require_str(args, "blob_hash")?;
-    let parsed: yanshi_core::BlobHash = blob_hash.parse().map_err(|_| {
-        crate::tools::err_detail!(InvalidArgument, "blob_hash 不是合法哈希")
-    })?;
+    let parsed: yanshi_core::BlobHash = blob_hash
+        .parse()
+        .map_err(|_| crate::tools::err_detail!(InvalidArgument, "blob_hash 不是合法哈希"))?;
     let bytes = ctx.workspace.store().get(&parsed)?;
     let (width, height, rgba) = yanshi_render::psd::decode_psd(&bytes).map_err(|error| {
         crate::tools::err_detail!(InvalidArgument, format!("PSD 解析失败：{}", error.message))
@@ -167,7 +167,10 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
         let target = guarded_output_path(&raw_path)?;
         let overwritten = target.exists();
         std::fs::write(&target, &bytes).map_err(|error| {
-            crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", target.display()))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("写文件失败：{} ⇒ {error}", target.display())
+            )
         })?;
         value["path"] = json!(target.display().to_string());
         value["mime_type"] = json!("image/vnd.adobe.photoshop");
@@ -178,12 +181,15 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
 
 pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let blob_hash = require_str(args, "blob_hash")?;
-    let parsed: yanshi_core::BlobHash = blob_hash.parse().map_err(|_| {
-        crate::tools::err_detail!(InvalidArgument, "blob_hash 不是合法哈希")
-    })?;
+    let parsed: yanshi_core::BlobHash = blob_hash
+        .parse()
+        .map_err(|_| crate::tools::err_detail!(InvalidArgument, "blob_hash 不是合法哈希"))?;
     let bytes = ctx.workspace.store().get(&parsed)?;
     let tree = yanshi_render::psd::read_layer_tree(&bytes).map_err(|error| {
-        crate::tools::err_detail!(InvalidArgument, format!("PSD 图层树解析失败：{}", error.message))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("PSD 图层树解析失败：{}", error.message)
+        )
     })?;
     let prefix = optional_str(args, "name_prefix").unwrap_or_default();
     let mut next_z = {

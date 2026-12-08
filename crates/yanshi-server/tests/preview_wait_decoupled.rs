@@ -1,10 +1,7 @@
-
 mod common;
-use common::{registry};
+use common::registry;
 use serde_json::{json, Value};
-use yanshi_server::{
-    DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace,
-};
+use yanshi_server::{DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace};
 
 struct TempDir(std::path::PathBuf);
 

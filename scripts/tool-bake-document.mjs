@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末；设计 §7.3 八门）：
+//   门一 压平前后全文档渲染一致（容差口径见 pngNear 说明：字面逐字节对含抗锯齿
+//         内容在 8 位基底机制下不可达，属设计 §7.3 措辞与现实的差距，已报父 agent
+//         定夺；本判据不断言做不到的逐字节，只断言最大差 ≤1）、导出 PNG 同口径；
+//   门二 撤销文档压平原子后渲染与压平前逐字节一致、层内对象恢复旧集合、基底消失；
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";

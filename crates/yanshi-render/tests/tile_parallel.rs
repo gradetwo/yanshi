@@ -1,14 +1,11 @@
-
 mod common;
-use common::{layer};
+use common::layer;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use yanshi_core::atom::BlobHash;
 use yanshi_core::blob::{BlobEntry, BlobStore, MemoryBlobStore};
-use yanshi_core::{
-    Bbox, DocumentState, Object, ObjectType, Result, Selection, Transform,
-};
+use yanshi_core::{Bbox, DocumentState, Object, ObjectType, Result, Selection, Transform};
 use yanshi_render::buffer_pool::{BufferPool, MAX_POOLED_BUFFERS, MIN_POOLED_BYTES};
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::{TileGrid, TileKey};

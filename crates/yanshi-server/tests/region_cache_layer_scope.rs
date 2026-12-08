@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;

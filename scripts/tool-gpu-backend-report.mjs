@@ -1,6 +1,7 @@
 
 installUncaughtGuard();
-import { installUncaughtGuard, trackTemp } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { rmSync } from "node:fs";
 
 const looksLikeUrl = (value) =>

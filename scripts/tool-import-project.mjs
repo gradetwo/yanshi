@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// 这不是假想 ✓：我第一版就是单服务端，然后做了一次"导入时不落 blob"的变异 ✓ ⇒ **它照样全绿** ✗
+// ⇒ 于是才改成两个 CAS ✓（判据自己的盲区必须先被发现 ✓）。
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异**：回显恒写缺省（`wait_for_render` 恒 `true`）⇒ ① 红；
+//   （MCP 臂 spawn `yanshi-mcp`：见 `mcp-document-switch.mjs` 同款做法。）
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,10 +1,7 @@
-
 mod common;
-use common::{layer};
+use common::layer;
 use serde_json::json;
-use yanshi_core::{
-    DocumentState, MemoryBlobStore, Object, ObjectType, Transform,
-};
+use yanshi_core::{DocumentState, MemoryBlobStore, Object, ObjectType, Transform};
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::TileGrid;
 

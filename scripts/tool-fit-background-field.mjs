@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//   **⇒ 为什么**：我第一版在这里 `exit(3)` ⇒ 而变异（不填像素 ⇒ 工具报"掩膜内没有一个像素"）
 import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {

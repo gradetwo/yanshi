@@ -120,7 +120,14 @@ fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
             Err(error) => return Err(io_error(&lock_path, error)),
         }
     }
-    Err(crate::tools::err_detail!(ResourceExhausted, format!("根目录 {} 的写锁多次重试仍抢不到（{}）⇒ 请确认没有另一进程在用这个 root", root.display(), lock_path.display() )))
+    Err(crate::tools::err_detail!(
+        ResourceExhausted,
+        format!(
+            "根目录 {} 的写锁多次重试仍抢不到（{}）⇒ 请确认没有另一进程在用这个 root",
+            root.display(),
+            lock_path.display()
+        )
+    ))
 }
 
 /// 文档元数据（meta.json）。
@@ -247,7 +254,10 @@ impl FileStore {
     /// **校验 `doc_id` 是否可以安全当目录名** ✓（2026-10-20 第三轮复审 **C-02**）。
     pub fn validate_doc_id(doc_id: &str) -> Result<()> {
         let bad = |why: &str| {
-            Err(crate::tools::err_detail!(InvalidArgument, format!("doc_id {doc_id:?} 不合法：{why}")))
+            Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!("doc_id {doc_id:?} 不合法：{why}")
+            ))
         };
         if doc_id.is_empty() {
             return bad("不能为空");
@@ -352,7 +362,7 @@ impl FileStore {
         let mut file = self.journal_handle(doc_id)?;
         let line = serde_json::to_string(atom).map_err(|error| {
             crate::tools::err_detail!(InvalidArgument, format!("原子序列化失败: {error}"))
-            .with_atom(atom.id.clone())
+                .with_atom(atom.id.clone())
         })?;
         writeln!(file, "{line}").map_err(|error| io_error(&path, error))?;
         file.flush().map_err(|error| io_error(&path, error))?;
@@ -930,7 +940,10 @@ fn object_shard_fingerprint(object: &yanshi_core::Object) -> String {
 }
 
 fn io_error(path: &Path, error: std::io::Error) -> YanshiError {
-    crate::tools::err_detail!(ResourceExhausted, format!("持久化 IO 失败 {:?}: {error}", path))
+    crate::tools::err_detail!(
+        ResourceExhausted,
+        format!("持久化 IO 失败 {:?}: {error}", path)
+    )
 }
 
 #[cfg(test)]

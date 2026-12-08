@@ -78,7 +78,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
@@ -100,7 +100,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Cache wasm-bindgen-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-0.2.129-${{ runner.os }}-${{ runner.arch }}
@@ -290,7 +290,7 @@ jobs:
           wait "$pid" 2>/dev/null || true
 
       - name: Upload the package as an artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: yanshi-nightly-${{ matrix.label }}
           path: |
@@ -308,7 +308,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           pattern: yanshi-nightly-*
           path: artifacts
@@ -345,3 +345,4 @@ jobs:
           done
           gh release upload nightly SHA256SUMS --repo "$GITHUB_REPOSITORY"
           echo "== 滚动 nightly 已更新 ✓（commit ${GITHUB_SHA}，$n_archives 个平台归档＋$n_installers 个安装包）=="
+

@@ -363,14 +363,23 @@ unsafe fn add_scaled_row_avx2(dst: &mut [f32], src: &[f32], weight: f32) {
         let s1 = _mm256_loadu_ps(src.as_ptr().add(i + 8));
         let d0 = _mm256_loadu_ps(dst.as_ptr().add(i));
         let d1 = _mm256_loadu_ps(dst.as_ptr().add(i + 8));
-        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_add_ps(d0, _mm256_mul_ps(s0, vw)));
-        _mm256_storeu_ps(dst.as_mut_ptr().add(i + 8), _mm256_add_ps(d1, _mm256_mul_ps(s1, vw)));
+        _mm256_storeu_ps(
+            dst.as_mut_ptr().add(i),
+            _mm256_add_ps(d0, _mm256_mul_ps(s0, vw)),
+        );
+        _mm256_storeu_ps(
+            dst.as_mut_ptr().add(i + 8),
+            _mm256_add_ps(d1, _mm256_mul_ps(s1, vw)),
+        );
         i += 16;
     }
     while i + 8 <= len {
         let s0 = _mm256_loadu_ps(src.as_ptr().add(i));
         let d0 = _mm256_loadu_ps(dst.as_ptr().add(i));
-        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_add_ps(d0, _mm256_mul_ps(s0, vw)));
+        _mm256_storeu_ps(
+            dst.as_mut_ptr().add(i),
+            _mm256_add_ps(d0, _mm256_mul_ps(s0, vw)),
+        );
         i += 8;
     }
     if i < len {
@@ -451,15 +460,24 @@ unsafe fn add_scaled_pair_row_avx2(dst: &mut [f32], a: &[f32], b: &[f32], weight
         let a1 = _mm256_loadu_ps(a.as_ptr().add(i + 8));
         let b1 = _mm256_loadu_ps(b.as_ptr().add(i + 8));
         let d1 = _mm256_loadu_ps(dst.as_ptr().add(i + 8));
-        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_add_ps(d0, _mm256_mul_ps(_mm256_add_ps(a0, b0), vw)));
-        _mm256_storeu_ps(dst.as_mut_ptr().add(i + 8), _mm256_add_ps(d1, _mm256_mul_ps(_mm256_add_ps(a1, b1), vw)));
+        _mm256_storeu_ps(
+            dst.as_mut_ptr().add(i),
+            _mm256_add_ps(d0, _mm256_mul_ps(_mm256_add_ps(a0, b0), vw)),
+        );
+        _mm256_storeu_ps(
+            dst.as_mut_ptr().add(i + 8),
+            _mm256_add_ps(d1, _mm256_mul_ps(_mm256_add_ps(a1, b1), vw)),
+        );
         i += 16;
     }
     while i + 8 <= len {
         let a0 = _mm256_loadu_ps(a.as_ptr().add(i));
         let b0 = _mm256_loadu_ps(b.as_ptr().add(i));
         let d0 = _mm256_loadu_ps(dst.as_ptr().add(i));
-        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_add_ps(d0, _mm256_mul_ps(_mm256_add_ps(a0, b0), vw)));
+        _mm256_storeu_ps(
+            dst.as_mut_ptr().add(i),
+            _mm256_add_ps(d0, _mm256_mul_ps(_mm256_add_ps(a0, b0), vw)),
+        );
         i += 8;
     }
     for ((d, &va), &vb) in dst[i..].iter_mut().zip(a[i..].iter()).zip(b[i..].iter()) {
@@ -541,22 +559,34 @@ unsafe fn slide_acc_row_avx2(acc: &mut [f32], enter: &[f32], leave: &[f32]) {
         let a1 = _mm256_loadu_ps(acc.as_ptr().add(i + 8));
         let e1 = _mm256_loadu_ps(enter.as_ptr().add(i + 8));
         let l1 = _mm256_loadu_ps(leave.as_ptr().add(i + 8));
-        _mm256_storeu_ps(acc.as_mut_ptr().add(i), _mm256_add_ps(a0, _mm256_sub_ps(e0, l0)));
-        _mm256_storeu_ps(acc.as_mut_ptr().add(i + 8), _mm256_add_ps(a1, _mm256_sub_ps(e1, l1)));
+        _mm256_storeu_ps(
+            acc.as_mut_ptr().add(i),
+            _mm256_add_ps(a0, _mm256_sub_ps(e0, l0)),
+        );
+        _mm256_storeu_ps(
+            acc.as_mut_ptr().add(i + 8),
+            _mm256_add_ps(a1, _mm256_sub_ps(e1, l1)),
+        );
         i += 16;
     }
     while i + 8 <= len {
         let a0 = _mm256_loadu_ps(acc.as_ptr().add(i));
         let e0 = _mm256_loadu_ps(enter.as_ptr().add(i));
         let l0 = _mm256_loadu_ps(leave.as_ptr().add(i));
-        _mm256_storeu_ps(acc.as_mut_ptr().add(i), _mm256_add_ps(a0, _mm256_sub_ps(e0, l0)));
+        _mm256_storeu_ps(
+            acc.as_mut_ptr().add(i),
+            _mm256_add_ps(a0, _mm256_sub_ps(e0, l0)),
+        );
         i += 8;
     }
-    for ((a, &e), &l) in acc[i..].iter_mut().zip(enter[i..].iter()).zip(leave[i..].iter()) {
+    for ((a, &e), &l) in acc[i..]
+        .iter_mut()
+        .zip(enter[i..].iter())
+        .zip(leave[i..].iter())
+    {
         *a += e - l;
     }
 }
-
 
 /// Contiguous unsharp-mask pass on premultiplied RGBA f32 pixels:
 /// `dst[c] = (dst[c] + amount * (dst[c] - low[c])).clamp(0.0, dst[3].max(0.0))` for RGB; alpha preserved.
@@ -677,8 +707,7 @@ unsafe fn fill_rgba_f32_avx2(pixels: &mut [f32], pixel: LinearRgba) {
     use std::arch::x86_64::*;
 
     let v = _mm256_set_ps(
-        pixel[3], pixel[2], pixel[1], pixel[0],
-        pixel[3], pixel[2], pixel[1], pixel[0],
+        pixel[3], pixel[2], pixel[1], pixel[0], pixel[3], pixel[2], pixel[1], pixel[0],
     );
     let len = pixels.len();
     let ptr = pixels.as_mut_ptr();
@@ -742,7 +771,10 @@ mod tests {
     fn f32_slice_to_f16_bits_matches_scalar_bitwise() {
         let src: Vec<f32> = (0..131).map(|i| (i as f32 - 65.0) * 0.03125).collect();
         let simd = f32_slice_to_f16_bits(&src);
-        let scalar: Vec<u16> = src.iter().map(|&v| crate::half::f32_to_f16_bits(v)).collect();
+        let scalar: Vec<u16> = src
+            .iter()
+            .map(|&v| crate::half::f32_to_f16_bits(v))
+            .collect();
         assert_eq!(simd, scalar);
     }
 }

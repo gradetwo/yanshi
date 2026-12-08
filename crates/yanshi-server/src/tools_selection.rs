@@ -119,7 +119,10 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     if shape.get("kind").and_then(Value::as_str).is_none()
         && shape.get("type").and_then(Value::as_str).is_none()
     {
-        return Err(crate::tools::err_detail!(InvalidArgument, "shape 必须带 kind（rect/ellipse/polygon/path），from_mask 时可省略".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "shape 必须带 kind（rect/ellipse/polygon/path），from_mask 时可省略".to_owned()
+        ));
     }
     normalize_bbox_shape(&mut shape)?;
     let path_kind = shape
@@ -129,7 +132,10 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
         == Some("path");
     if path_kind && shape.get("object_id").is_some() {
         if shape.get("subpaths").is_some() || shape.get("d").is_some() {
-            return Err(crate::tools::err_detail!(InvalidArgument, "shape 的 object_id 与 subpaths / d 只能给一个（二选一）".to_owned()));
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "shape 的 object_id 与 subpaths / d 只能给一个（二选一）".to_owned()
+            ));
         }
         validate_mask_path_shape(ctx, &shape)?;
         let object_id = shape
@@ -160,7 +166,10 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     if path_kind && shape.get("object_id").is_none() {
         if let Some(d) = shape.get("d").and_then(Value::as_str).map(str::to_owned) {
             if shape.get("subpaths").is_some() {
-                return Err(crate::tools::err_detail!(InvalidArgument, "shape 的 d 与 subpaths 只能给一个（二选一）".to_owned()));
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    "shape 的 d 与 subpaths 只能给一个（二选一）".to_owned()
+                ));
             }
             let subpaths = super::tools_pathd::parse_svg_d(&d).map_err(|reason| {
                 crate::tools::err_detail!(InvalidArgument, format!("shape 的 d 非法：{reason}"))
@@ -188,7 +197,7 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     if !["new", "add", "subtract", "intersect"].contains(&mode.as_str()) {
-        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}" );
+        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}");
     }
     let mut payload = json!({
         "selection_id": selection_id,
@@ -217,7 +226,10 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
         let state = document_state(ctx)?;
         if let Some(existing) = state.selections.get(&selection_id) {
             if existing.is_deleted() {
-                return Err(crate::tools::err_detail!(PreconditionFailed, format!("选区 {selection_id} 已删除，无法 mode={mode}")));
+                return Err(crate::tools::err_detail!(
+                    PreconditionFailed,
+                    format!("选区 {selection_id} 已删除，无法 mode={mode}")
+                ));
             }
             let old_json = existing.shape.clone();
             let new_json = shape.clone();
@@ -371,7 +383,10 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         crate::tools::err_detail!(ReferenceNotFound, format!("选区 {selection_id} 不存在"))
     })?;
     if sel.is_deleted() {
-        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("选区 {selection_id} 已删除")));
+        return Err(crate::tools::err_detail!(
+            ReferenceNotFound,
+            format!("选区 {selection_id} 已删除")
+        ));
     }
 
     let (dx, dy) = args
@@ -395,14 +410,20 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         })
         .unwrap_or((1.0, 1.0));
     if !sx.is_finite() || !sy.is_finite() || sx == 0.0 || sy == 0.0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "scale 必须是非零有限值".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "scale 必须是非零有限值".to_owned()
+        ));
     }
     let rotate_deg = args
         .get("rotate_deg")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
     if !rotate_deg.is_finite() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "rotate_deg 必须是有限值".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "rotate_deg 必须是有限值".to_owned()
+        ));
     }
     let theta = rotate_deg.to_radians();
 
@@ -413,7 +434,10 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         .and_then(Value::as_str)
         .unwrap_or("rect");
     let bbox = selection_shape_bbox(&shape).ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, format!("选区 {selection_id} 的形状无法解析包围盒（kind={kind}）" ))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("选区 {selection_id} 的形状无法解析包围盒（kind={kind}）")
+        )
     })?;
     let (px, py) = args
         .get("pivot")
@@ -443,10 +467,16 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
             == "bitmap"
         {
             let blob = shape.get("blob").and_then(Value::as_str).ok_or_else(|| {
-                crate::tools::err_detail!(InvalidArgument, format!("选区 {selection_id} 是位图选区但缺少 blob"))
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("选区 {selection_id} 是位图选区但缺少 blob")
+                )
             })?;
             let src_mask = yanshi_render::selection::get_bitmap_mask(blob).ok_or_else(|| {
-                crate::tools::err_detail!(ReferenceNotFound, format!("选区 {selection_id} 的位图 blob 未注册：{blob}"))
+                crate::tools::err_detail!(
+                    ReferenceNotFound,
+                    format!("选区 {selection_id} 的位图 blob 未注册：{blob}")
+                )
             })?;
             let (bx0, _, _, _) = bbox;
             (
@@ -503,10 +533,16 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         let (ix0, iy0) = (nx0.floor() as i32, ny0.floor() as i32);
         let (iw, ih) = ((nx1 - nx0).ceil() as i32, (ny1 - ny0).ceil() as i32);
         if iw <= 0 || ih <= 0 {
-            return Err(crate::tools::err_detail!(InvalidArgument, "变换后选区面积为 0".to_owned()));
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "变换后选区面积为 0".to_owned()
+            ));
         }
         let inv = invert_affine(&m).ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, "变换矩阵退化（行列式为 0），无法求逆".to_owned())
+            crate::tools::err_detail!(
+                InvalidArgument,
+                "变换矩阵退化（行列式为 0），无法求逆".to_owned()
+            )
         })?;
         let mut out = vec![0u8; (iw as usize) * (ih as usize)];
         for y in 0..ih as usize {
@@ -583,7 +619,10 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         note = "几何精确变换（bbox 原地更新）".to_owned();
     } else {
         let pts = selection_shape_points(&shape, bbox).ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, format!("选区 {selection_id} 的形状不支持旋转变换（kind={kind}）" ))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("选区 {selection_id} 的形状不支持旋转变换（kind={kind}）")
+            )
         })?;
         let new_pts: Vec<Value> = pts
             .iter()
@@ -663,11 +702,21 @@ pub(super) fn write_select_opaque_pixels(ctx: &mut ToolContext<'_>, args: &Value
         .workspace
         .render_region_raw_layer(&ctx.doc_id, region, &layer_id)
         .map_err(|e| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("读取图层 {layer_id} 像素失败：{e}"))
+            crate::tools::err_detail!(
+                ReferenceNotFound,
+                format!("读取图层 {layer_id} 像素失败：{e}")
+            )
         })?;
     let (rw, rh) = (rw as usize, rh as usize);
     if raw.len() < rw * rh * 4 {
-        return Err(crate::tools::err_detail!(Degraded, format!("render_region_raw_layer 返回字节不足：{rw}x{rh} 需要 {}，实际 {}", rw * rh * 4, raw.len() )));
+        return Err(crate::tools::err_detail!(
+            Degraded,
+            format!(
+                "render_region_raw_layer 返回字节不足：{rw}x{rh} 需要 {}，实际 {}",
+                rw * rh * 4,
+                raw.len()
+            )
+        ));
     }
 
     let min_a_u8 = (min_alpha * 255.0).round() as u8;

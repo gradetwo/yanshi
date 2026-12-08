@@ -1,7 +1,9 @@
 //! 调整与滤镜内核（设计文档 4.2 / 6.1）。
 
 use crate::buffer::Buffer;
-use crate::color::{linear_to_srgb, srgb_decode_extended_fast, srgb_encode_extended_fast, srgb_to_linear};
+use crate::color::{
+    linear_to_srgb, srgb_decode_extended_fast, srgb_encode_extended_fast, srgb_to_linear,
+};
 use crate::prng::Prng;
 use serde_json::Value;
 
@@ -1274,7 +1276,10 @@ impl MonotoneCurve {
                 }
             }
         }
-        Self { points: sorted, tangents }
+        Self {
+            points: sorted,
+            tangents,
+        }
     }
 
     #[inline]
@@ -1381,7 +1386,11 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
                 let src_row = &source[sy * row_len..(sy + 1) * row_len];
                 // For x + offset_x >= 0, `(x as f32 + offset_x).round() == x + (offset_x + 0.5).floor()`.
                 let ox_pos = (offset_x + 0.5).floor() as i64;
-                let neg_border = if offset_x < 0.0 { ((-offset_x).ceil() as usize).min(w) } else { 0 };
+                let neg_border = if offset_x < 0.0 {
+                    ((-offset_x).ceil() as usize).min(w)
+                } else {
+                    0
+                };
                 let x0 = neg_border.max((-ox_pos).clamp(0, w as i64) as usize);
                 let x1 = (w as i64 - ox_pos).clamp(0, w as i64) as usize;
                 let x1 = x1.max(x0);
@@ -1469,7 +1478,8 @@ pub fn noise(buffer: &mut Buffer, amount: f32, seed: u64) {
     let row_len = w * 4;
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
-            let row_hash = ((origin.y as i64 + (y0 + ry) as i64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let row_hash =
+                ((origin.y as i64 + (y0 + ry) as i64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             for (x, p) in row.chunks_exact_mut(4).enumerate() {
                 let alpha = p[3];
                 let max_c = alpha.max(0.0);
@@ -1480,7 +1490,8 @@ pub fn noise(buffer: &mut Buffer, amount: f32, seed: u64) {
                     continue;
                 }
                 let doc_x = (origin.x as i64 + x as i64) as u64;
-                let factor = 1.0 + amount * Prng::derive(seed, row_hash.wrapping_add(doc_x)).signed();
+                let factor =
+                    1.0 + amount * Prng::derive(seed, row_hash.wrapping_add(doc_x)).signed();
                 p[0] = (p[0] * factor).clamp(0.0, max_c);
                 p[1] = (p[1] * factor).clamp(0.0, max_c);
                 p[2] = (p[2] * factor).clamp(0.0, max_c);
@@ -1510,7 +1521,9 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
         .zip(highlights.pixels_mut().chunks_exact_mut(4))
     {
         let alpha = src[3];
-        if alpha > 0.0 && (LUMA[0] * src[0] + LUMA[1] * src[1] + LUMA[2] * src[2]) > threshold * alpha {
+        if alpha > 0.0
+            && (LUMA[0] * src[0] + LUMA[1] * src[1] + LUMA[2] * src[2]) > threshold * alpha
+        {
             dst.copy_from_slice(src);
             any_highlight = true;
         }
@@ -1691,42 +1704,46 @@ pub fn vignette(
     let height = buffer.height() as usize;
     let row_len = width * 4;
     parallel_row_bands(buffer.pixels_mut(), width, height, |y0, band| {
-    for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
-        let y = y0 + ry;
-        let ny = ((origin.y + y as f64 - cy) * inv_max) as f32;
-        let ny2 = ny * ny;
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let alpha = p[3];
-            if alpha <= 0.0 {
-                continue;
-            }
-            let nx = ((origin.x + x as f64 - cx) * inv_max) as f32;
-            let d2 = nx * nx + ny2;
-            if d2 <= radius_sq {
-                continue;
-            }
-            let t = ((d2.sqrt() - radius) * inv_soft).clamp(0.0, 1.0);
-            let falloff = 1.0 - strength * (t * t * (3.0 - 2.0 * t));
-            if falloff == 1.0 {
-                continue;
-            }
-            let inv_a = 1.0 / alpha;
-            if p[0] == p[1] && p[1] == p[2] {
-                if p[0] != 0.0 {
-                    let v = srgb_decode_extended_fast(srgb_encode_extended_fast(p[0] * inv_a) * falloff) * alpha;
-                    p[0] = v;
-                    p[1] = v;
-                    p[2] = v;
+        for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+            let y = y0 + ry;
+            let ny = ((origin.y + y as f64 - cy) * inv_max) as f32;
+            let ny2 = ny * ny;
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                let alpha = p[3];
+                if alpha <= 0.0 {
+                    continue;
                 }
-            } else {
-                for ch in 0..3 {
-                    if p[ch] != 0.0 {
-                        p[ch] = srgb_decode_extended_fast(srgb_encode_extended_fast(p[ch] * inv_a) * falloff) * alpha;
+                let nx = ((origin.x + x as f64 - cx) * inv_max) as f32;
+                let d2 = nx * nx + ny2;
+                if d2 <= radius_sq {
+                    continue;
+                }
+                let t = ((d2.sqrt() - radius) * inv_soft).clamp(0.0, 1.0);
+                let falloff = 1.0 - strength * (t * t * (3.0 - 2.0 * t));
+                if falloff == 1.0 {
+                    continue;
+                }
+                let inv_a = 1.0 / alpha;
+                if p[0] == p[1] && p[1] == p[2] {
+                    if p[0] != 0.0 {
+                        let v = srgb_decode_extended_fast(
+                            srgb_encode_extended_fast(p[0] * inv_a) * falloff,
+                        ) * alpha;
+                        p[0] = v;
+                        p[1] = v;
+                        p[2] = v;
+                    }
+                } else {
+                    for v in p.iter_mut().take(3) {
+                        if *v != 0.0 {
+                            *v = srgb_decode_extended_fast(
+                                srgb_encode_extended_fast(*v * inv_a) * falloff,
+                            ) * alpha;
+                        }
                     }
                 }
             }
         }
-    }
     });
 }
 
@@ -2630,9 +2647,14 @@ fn blur_horizontal_range(buffer: &mut Buffer, radius: u32, y_start: usize, y_end
     let width = buffer.width() as usize;
     let rows = y_end.saturating_sub(y_start);
     let row_len = width * 4;
-    parallel_row_bands(&mut buffer.pixels_mut()[y_start * row_len..y_end * row_len], width, rows, |_, band| {
-        blur_horizontal_band(band, width, radius);
-    });
+    parallel_row_bands(
+        &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len],
+        width,
+        rows,
+        |_, band| {
+            blur_horizontal_band(band, width, radius);
+        },
+    );
 }
 
 #[inline]
@@ -2753,7 +2775,11 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
         while s_off < inner_floats {
             let len = (inner_floats - s_off).min(STRIP);
             let dst = &mut out_row[base_off + s_off..base_off + s_off + len];
-            crate::simd::scale_row(dst, &snapshot[base_off + s_off..base_off + s_off + len], center_w);
+            crate::simd::scale_row(
+                dst,
+                &snapshot[base_off + s_off..base_off + s_off + len],
+                center_w,
+            );
             for k in 1..=r_usize {
                 let w = kernel[r_usize - k];
                 let shift = k * 4;
@@ -2766,16 +2792,33 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
     }
 }
 
-fn convolve_horizontal_range(buffer: &mut Buffer, kernel: &[f32], radius: i32, y_start: usize, y_end: usize) {
+fn convolve_horizontal_range(
+    buffer: &mut Buffer,
+    kernel: &[f32],
+    radius: i32,
+    y_start: usize,
+    y_end: usize,
+) {
     let width = buffer.width() as usize;
     let rows = y_end.saturating_sub(y_start);
     let row_len = width * 4;
-    parallel_row_bands(&mut buffer.pixels_mut()[y_start * row_len..y_end * row_len], width, rows, |_, band| {
-        convolve_horizontal_band(band, width, kernel, radius);
-    });
+    parallel_row_bands(
+        &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len],
+        width,
+        rows,
+        |_, band| {
+            convolve_horizontal_band(band, width, kernel, radius);
+        },
+    );
 }
 
-fn convolve_vertical_range(buffer: &mut Buffer, kernel: &[f32], radius: i32, y_start: usize, y_end: usize) {
+fn convolve_vertical_range(
+    buffer: &mut Buffer,
+    kernel: &[f32],
+    radius: i32,
+    y_start: usize,
+    y_end: usize,
+) {
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
     let rows = y_end.saturating_sub(y_start);
@@ -2784,9 +2827,22 @@ fn convolve_vertical_range(buffer: &mut Buffer, kernel: &[f32], radius: i32, y_s
     }
     let row_len = width * 4;
     let snapshot = buffer.pixels().to_vec();
-    parallel_row_bands(&mut buffer.pixels_mut()[y_start * row_len..y_end * row_len], width, rows, |rel_y, band| {
-        convolve_vertical_band(band, &snapshot, width, height, y_start + rel_y, kernel, radius);
-    });
+    parallel_row_bands(
+        &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len],
+        width,
+        rows,
+        |rel_y, band| {
+            convolve_vertical_band(
+                band,
+                &snapshot,
+                width,
+                height,
+                y_start + rel_y,
+                kernel,
+                radius,
+            );
+        },
+    );
 }
 
 #[cfg(test)]
@@ -2797,7 +2853,15 @@ fn convolve_vertical_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
         return;
     }
     let snapshot = buffer.pixels().to_vec();
-    convolve_vertical_band(buffer.pixels_mut(), &snapshot, width, height, 0, kernel, radius);
+    convolve_vertical_band(
+        buffer.pixels_mut(),
+        &snapshot,
+        width,
+        height,
+        0,
+        kernel,
+        radius,
+    );
 }
 
 fn convolve_vertical_band(
@@ -2841,7 +2905,6 @@ fn convolve_vertical_band(
         }
     }
 }
-
 
 #[inline]
 fn for_each_straight_color_slice(pixels: &mut [f32], transform: &(impl Fn(&mut [f32; 3]) + Sync)) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { parseToolRegistry } from "./lib/tool-registry.mjs";
 
 const BASE = process.argv[2];
 if (!BASE || !/^https?:\/\//.test(BASE)) {
@@ -132,15 +133,24 @@ function scrapeParamConsts(src) {
 }
 
 function paramNamesFromBody(body, paramConsts) {
-  const out = [];
-  for (const item of splitTopLevel(stripComments(body))) {
+  // Elements may carry #[cfg(...)] (e.g. raw_options under feature "raw"):
+  // they exist only in some builds, so enumerate variants with and without
+  // each cfg element; the caller picks the variant matching the server.
+  let variants = [[]];
+  for (const rawItem of splitTopLevel(stripComments(body))) {
+    const cfg = /^#\[cfg\(/.test(rawItem);
+    const item = rawItem.replace(/^(?:#\[[^\]]*\]\s*)+/, "");
     const m = item.match(/^param!\s*\(\s*"([A-Za-z0-9_]+)"/);
-    if (m) { out.push(m[1]); continue; }
     const id = item.match(/^([A-Z_][A-Z0-9_]*)$/);
-    if (id && paramConsts.has(id[1])) { out.push(paramConsts.get(id[1])); continue; }
-    return { error: `无法解析参数表里的元素：${item.slice(0, 80)}` };
+    let name = null;
+    if (m) name = m[1];
+    else if (id && paramConsts.has(id[1])) name = paramConsts.get(id[1]);
+    else return { error: `无法解析参数表里的元素：${rawItem.slice(0, 80)}` };
+    variants = cfg
+      ? [...variants, ...variants.map((v) => [...v, name])]
+      : variants.map((v) => [...v, name]);
   }
-  return { params: out };
+  return { params: variants[0], variants };
 }
 
 function scrapeConsts(src, paramConsts) {
@@ -157,7 +167,7 @@ function scrapeConsts(src, paramConsts) {
       process.exit(1);
     }
     if (!map.has(m[1])) map.set(m[1], []);
-    map.get(m[1]).push(parsed.params);
+    for (const variant of parsed.variants) map.get(m[1]).push(variant);
   }
   return map;
 }
@@ -173,28 +183,31 @@ function scrapeSpecs(path) {
   for (const [k, v] of scrapeConsts(tsrc, paramConsts)) consts.set(k, v);
   for (const [k, v] of scrapeConsts(src, paramConsts)) consts.set(k, v);
   const map = new Map();
-  for (const block of src.split(/ToolSpec \{/).slice(1)) {
-    const name = block.match(/name:\s*"([a-z0-9_]+)"/);
-    const mutating = block.match(/mutating:\s*(true|false)/);
-    if (!name || !mutating) continue;
-    if (map.has(name[1])) {
-      console.log(`✗ ${path} 里 ${name[1]} 出现两次（表的来源必须唯一）`);
+  for (const entry of parseToolRegistry(src)) {
+    if (entry.mutating === null || !entry.paramsExpr) {
+      console.log(`✗ 工具 ${entry.name}：注册表条目缺 mutating/params`);
       process.exit(1);
     }
-    const inline = /params:\s*&\[/.test(block);
-    const ref = inline ? null : (block.match(/params:\s*([A-Z_][A-Z0-9_]*)/) || [])[1] || null;
+    if (map.has(entry.name)) {
+      console.log(`✗ ${path} 里 ${entry.name} 出现两次（表的来源必须唯一）`);
+      process.exit(1);
+    }
     let params = [];
-    if (inline) {
-      const open = block.indexOf("&[", block.search(/params:\s*&\[/));
-      const close = findCloseBracket(block, open + 1);
-      const parsed = paramNamesFromBody(block.slice(open + 2, close), paramConsts);
+    let ref = null;
+    if (entry.paramsExpr.startsWith("[")) {
+      const parsed = paramNamesFromBody(entry.paramsExpr.slice(1, -1), paramConsts);
       if (parsed.error) {
-        console.log(`✗ 工具 ${name[1]}：${parsed.error}`);
+        console.log(`✗ 工具 ${entry.name}：${parsed.error}`);
         process.exit(1);
       }
-      params = parsed.params;
-    }
-    map.set(name[1], { mutating: mutating[1] === "true", params, ref, consts });
+      if (parsed.variants.length !== 1) {
+        // cfg-conditional inline params: expose as ref-like variants.
+        const key = `__inline_${entry.name}`;
+        consts.set(key, parsed.variants);
+        ref = key;
+      } else params = parsed.params;
+    } else ref = entry.paramsExpr;
+    map.set(entry.name, { mutating: entry.mutating, params, ref, consts });
   }
   return map;
 }

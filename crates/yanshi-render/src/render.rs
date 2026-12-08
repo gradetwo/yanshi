@@ -1180,9 +1180,7 @@ impl Renderer {
             ) {
                 return None;
             }
-            let Some(bbox) = self.early_bbox(state, object) else {
-                return None;
-            };
+            let bbox = self.early_bbox(state, object)?;
             if bbox.w <= 0.0 || bbox.h <= 0.0 {
                 continue;
             }
@@ -1215,7 +1213,12 @@ impl Renderer {
         if (tw as u64) * (th as u64) * 2 >= (width as u64) * (height as u64) {
             return None;
         }
-        Some(Some((origin_x + lx0 * step_i, origin_y + ly0 * step_i, tw, th)))
+        Some(Some((
+            origin_x + lx0 * step_i,
+            origin_y + ly0 * step_i,
+            tw,
+            th,
+        )))
     }
 
     /// **早裁包围盒**（在 [`Self::prep_entry`] **之前**给出与今日裁剪**同一口径**的盒子）。
@@ -1275,7 +1278,8 @@ impl Renderer {
                 if let Some(entry) = hit {
                     return entry;
                 }
-                let entry = std::sync::Arc::new(crate::prep_cache::compute_prep_entry(state, object));
+                let entry =
+                    std::sync::Arc::new(crate::prep_cache::compute_prep_entry(state, object));
                 if let Ok(mut cache) = self.prep_cache.lock() {
                     cache.insert_arc(key, std::sync::Arc::clone(&entry));
                 }
@@ -1511,7 +1515,11 @@ impl Renderer {
         let probe_on_reg = env_render_probe();
         let _total = TotalTimer {
             started: t_reg_start,
-            label: if probe_on_reg { format!("{}x{}", bbox.w as u32, bbox.h as u32) } else { String::new() },
+            label: if probe_on_reg {
+                format!("{}x{}", bbox.w as u32, bbox.h as u32)
+            } else {
+                String::new()
+            },
             on: probe_on_reg,
         };
         let region = clamp_region(state, &bbox)?;
@@ -2344,9 +2352,12 @@ impl Renderer {
             let mut probe_stage = stage_probe::Stage::start();
             let t_layer = crate::probe::ProbeClock::now();
             let (lb_ox, lb_oy, lb_w, lb_h) = if partial_below.is_none() && !env_trace_composite() {
-                match self.tight_layer_bounds(state, layer, origin_x, origin_y, width, height, step) {
+                match self.tight_layer_bounds(state, layer, origin_x, origin_y, width, height, step)
+                {
                     Some(None) => {
-                        let lb = self.buffer_pool.acquire_stepped(origin_x, origin_y, 0, 0, step);
+                        let lb = self
+                            .buffer_pool
+                            .acquire_stepped(origin_x, origin_y, 0, 0, step);
                         if lb.was_reused() {
                             stats.layer_buffers_reused += 1;
                         } else {
@@ -2361,7 +2372,11 @@ impl Renderer {
                                 track.culled.insert(object.id.clone());
                             }
                         }
-                        if cacheable && below_snapshot.is_none() && below_has_content && index_here + 1 == split {
+                        if cacheable
+                            && below_snapshot.is_none()
+                            && below_has_content
+                            && index_here + 1 == split
+                        {
                             below_snapshot = Some(accumulation.clone());
                         }
                         continue;
@@ -4625,14 +4640,10 @@ pub fn is_raw_source_mime(mime_type: &str) -> bool {
 
 /// **内核能解码的位图补丁 MIME**（单一事实来源 ✓）：[`fetch_raster_patch`] 的分派与
 pub fn raster_mime_supported(mime_type: &str) -> bool {
-    if mime_type == RAW_RGBA_MIME || mime_type == PNG_MIME || mime_type == JPEG_MIME {
-        return true;
-    }
+    let supported = mime_type == RAW_RGBA_MIME || mime_type == PNG_MIME || mime_type == JPEG_MIME;
     #[cfg(feature = "raw")]
-    if is_raw_source_mime(mime_type) {
-        return true;
-    }
-    false
+    let supported = supported || is_raw_source_mime(mime_type);
+    supported
 }
 
 #[allow(clippy::too_many_arguments)]

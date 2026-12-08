@@ -1,4 +1,3 @@
-
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind, DocId};
 use yanshi_server::tools::{ToolContext, ToolRegistry};

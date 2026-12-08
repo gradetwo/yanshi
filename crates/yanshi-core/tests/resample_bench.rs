@@ -1,4 +1,3 @@
-
 use std::time::Instant;
 use yanshi_core::resample::{resample_rgba, ResampleFilter};
 

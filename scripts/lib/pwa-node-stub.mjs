@@ -49,7 +49,7 @@ export async function bootPwaLocalApi({ origin = "https://yanshi-local.test", lo
   def("navigator", { gpu: undefined });   // **模拟「无 WebGPU」⇒ 后端应为 cpu ✓**
   def("window", { __pwaLocalOnly: localOnly,
                    fetch: () => Promise.resolve(new Response("{}", { status: 200 })) });
-  const webDir = pathToFileURL(process.cwd() + "/web/").href;
+  const webDir = pathToFileURL(process.cwd() + "/crates/yanshi-http/assets/").href;
   const { makeLocalApi } = await import(webDir + "api-local.js");
   const { open } = await import(webDir + "store.js");
   return await makeLocalApi(await open());

@@ -1,4 +1,3 @@
-
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
 use yanshi_raw::frame::RecordContext;
 use yanshi_raw::{decode_bytes, develop, record_context, CfaGrid, CfaPattern, DevelopOptions};

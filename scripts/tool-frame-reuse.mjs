@@ -1,3 +1,6 @@
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//   **∴ 变异（**手工 ✓）**：**去掉 `self.full_frame_hits += 1;` ✗**
+//     ⇒ **∴ 第二次**会是假 ⇒ **∴ 本脚本**必红 ✓**（**已验证 ✓）**。
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";

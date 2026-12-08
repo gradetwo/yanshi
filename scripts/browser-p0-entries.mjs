@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端工具的 Web 入口；本地是如实 not_implemented_locally）
 import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
 installJudgeTimeout(Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
 const viewerUrl = process.argv[2];

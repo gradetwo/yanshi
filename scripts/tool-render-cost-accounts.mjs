@@ -1,5 +1,4 @@
-import { trackTemp } from "./lib/criteria-harness.mjs";
-
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { rmSync, readFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);

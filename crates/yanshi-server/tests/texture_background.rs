@@ -1,4 +1,3 @@
-
 mod common;
 use common::temp_dir;
 use serde_json::json;
@@ -19,7 +18,9 @@ fn workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_bg", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_doc(workspace, "doc_bg", tool, &args)
+}
 fn layer_order(workspace: &mut Workspace) -> Vec<String> {
     let listed = call(workspace, "list_layers", json!({}));
     listed["layers"]

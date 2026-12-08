@@ -849,8 +849,7 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                 ));
             }
         }
-        AtomKind::DeclareHead => {
-        }
+        AtomKind::DeclareHead => {}
         AtomKind::ResizeCanvasBounds
         | AtomKind::ScaleCanvas
         | AtomKind::RotateCanvas
@@ -858,10 +857,7 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         | AtomKind::CropCanvas
         | AtomKind::ExtendCanvas => {
             if state.doc_id.is_none() {
-                return Err(err(
-                    ErrorCode::PreconditionFailed,
-                    "几何操作需要先创建文档",
-                ));
+                return Err(err(ErrorCode::PreconditionFailed, "几何操作需要先创建文档"));
             }
             let width = payload_u64(&atom.payload, "new_width").unwrap_or(0);
             let height = payload_u64(&atom.payload, "new_height").unwrap_or(0);
@@ -917,10 +913,13 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
                     format!("bake_layer blob_hash 非法：{blob_hash}"),
                 ));
             }
-            if atom.payload.get("up_to_seq").and_then(Value::as_u64).is_none() {
-                return Err(err(
-                    ErrorCode::InvalidArgument,
-                    "bake_layer 缺少 up_to_seq",                ));
+            if atom
+                .payload
+                .get("up_to_seq")
+                .and_then(Value::as_u64)
+                .is_none()
+            {
+                return Err(err(ErrorCode::InvalidArgument, "bake_layer 缺少 up_to_seq"));
             }
         }
         AtomKind::BakeDocument => {
@@ -1572,13 +1571,11 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
                 reason: payload_str(&atom.payload, "reason").map(str::to_owned),
             });
         }
-        AtomKind::Revert | AtomKind::Reapply | AtomKind::Tag => {
-        }
+        AtomKind::Revert | AtomKind::Reapply | AtomKind::Tag => {}
         AtomKind::Comment
         | AtomKind::Suggest
         | AtomKind::AcceptSuggestion
-        | AtomKind::RejectSuggestion => {
-        }
+        | AtomKind::RejectSuggestion => {}
     }
     Ok(())
 }

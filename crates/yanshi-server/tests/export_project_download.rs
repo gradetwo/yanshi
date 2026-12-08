@@ -1,11 +1,8 @@
-
 mod common;
+use common::registry;
 use common::temp_dir;
-use common::{registry};
 use serde_json::json;
-use yanshi_server::{
-    archive, DocumentSettings, NewDocument, ToolContext, Workspace,
-};
+use yanshi_server::{archive, DocumentSettings, NewDocument, ToolContext, Workspace};
 
 fn file_workspace(root: &std::path::Path) -> Workspace {
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())

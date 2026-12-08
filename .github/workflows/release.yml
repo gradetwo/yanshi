@@ -137,7 +137,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
@@ -178,7 +178,7 @@ jobs:
       # **wasm 内核是构建产物** ✓ ⇒ 缺了只**警告**不失败 ✓（查看器回落服务端渲染 ✓），
       # 但发布包里应当尽量带上它 ✓ ⇒ 装一次 `wasm-bindgen-cli`（与 `ci.yml` 同一钉法 ✓）。
       - name: Cache wasm-bindgen-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-0.2.129-${{ runner.os }}-${{ runner.arch }}
@@ -409,7 +409,7 @@ jobs:
           wait "$pid" 2>/dev/null || true
 
       - name: Upload the package as an artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: yanshi-release-${{ matrix.label }}
           path: |
@@ -464,7 +464,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           pattern: yanshi-release-*
           path: artifacts
@@ -495,3 +495,4 @@ jobs:
           #   ⇒ 而自检那一步（条目 4 ｜归档 4）**是过的** ✓ ⇒ 所以失败**只在最后一条命令** ✓
           gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
           echo "== 全部 $n_entries 个平台的校验和已汇总上传 ✓ =="
+

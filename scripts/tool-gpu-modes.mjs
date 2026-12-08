@@ -1,6 +1,12 @@
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//! **∴ 变异（**可验证 ✓）★**：**把** `gpu_adapter_note` **删掉**
+//!   ⇒ **∴ ③** 必红 ✓（**∴ 那**正是"**静默降级 ✓" ✓）
+//!
+//! **∴ 用法 ✗**：`node scripts/tool-gpu-modes.mjs`
 
 installUncaughtGuard();
-import { installUncaughtGuard, sleep, trackTemp } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";

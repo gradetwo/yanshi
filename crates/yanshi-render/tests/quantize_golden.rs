@@ -1,4 +1,3 @@
-
 use yanshi_render::buffer::Buffer;
 
 fn one_pixel(pixel: [f32; 4]) -> Buffer {

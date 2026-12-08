@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（能红的根据 ✓）✗**：把渲染器里 `if let Some(rgba) = stitched { … continue; }`
+//   那段**改成"拼出来全透明就落回整幅路"** ⇒ ② 变绿 ✓（这就是修法 ✓）。
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {
   console.error("用法：node scripts/tool-bitmap-tiles-render.mjs <base-url>");

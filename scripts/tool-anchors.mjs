@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//   ④ **变异**：把 anchors 那段删掉 => ① 立刻红。
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

@@ -37,7 +37,7 @@ jobs:
     outputs:
       skipped: ${{ steps.deploy.outputs.skipped }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: 工具链（Rust + wasm32）
         run: |
@@ -239,6 +239,7 @@ jobs:
     needs: deploy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 核对线上展示图（HTTP 200 ＋ 合法 PNG ＋ 字节数与 assets/showcase/ 逐值相同）
         run: node scripts/verify-live-showcase.mjs https://yanshi-online.wangda.today
+

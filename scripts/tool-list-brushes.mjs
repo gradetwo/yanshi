@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**能红的根据 ✓）✗**：**把 `list_brushes` 改回写死 4 支 ⇒ **① 立刻红** ✓ ★★★
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

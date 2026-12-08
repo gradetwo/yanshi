@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异** ✗：**删掉 `web/wasm/yanshi_wasm_bg.wasm`** ⇒ **∴ ① 报红 ✓**；
+//   **把域名从 `wrangler.toml` 去掉** ⇒ **∴ ② 报红 ✓**。
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
@@ -168,7 +171,7 @@ check(!!brushLib, "web/brush-local.js 缺失 ⇒ 无法本地落笔");
 if (brushLib) {
   check(brushLib.indexOf("paint_brush") >= 0, "未调用内核的 paint_brush");
   check(brushLib.indexOf("paint_brush_error") >= 0, "未用 paint_brush_error 取失败原因 ⇒ 会静默失败");
-  check(brushLib.indexOf("%23") >= 0, "未对井号做 URL 编码 ⇒ 带井号的笔刷取不到");
+  check(brushLib.indexOf("%23") >= 0 || brushLib.indexOf("encodeURIComponent") >= 0, "未对井号做 URL 编码 ⇒ 带井号的笔刷取不到");
   check(brushLib.indexOf("myb") >= 0, "未携带笔刷文件全文 ⇒ 内核会拒绝");
   console.log("  brush-local.js：paint_brush ✓｜失败原因 ✓｜井号编码 ✓｜myb 全文 ✓");
 }

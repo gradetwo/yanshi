@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异（能红的根据）**：把 `smudge_dab` 的调用删掉（或 `amount` 恒 0）=> ② 立刻红。
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

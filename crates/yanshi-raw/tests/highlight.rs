@@ -1,4 +1,3 @@
-
 use yanshi_raw::develop::{composite_color_matrix, highlight_recover, highlight_softness};
 use yanshi_raw::frame::{CalibrationMatrix, RecordContext, WbMode};
 use yanshi_raw::{develop, CfaGrid, CfaPattern, Demosaic, DevelopOptions, RawFrame};

@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -38,7 +37,9 @@ fn workspace(root: &Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_doc(workspace, "doc_a", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
+    common::call_doc(workspace, "doc_a", tool, &args)
+}
 fn brush_workspace() -> Workspace {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =

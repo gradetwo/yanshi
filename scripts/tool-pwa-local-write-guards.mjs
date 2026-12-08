@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// *   **★ 本地抛异常必须记成「产品失败」✗ 不是「判据自己坏了」✓ ★**（变异实测 ✓）：
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 import { pathToFileURL } from "node:url";

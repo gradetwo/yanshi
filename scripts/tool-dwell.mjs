@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异（能红的根据）**：把 `dwell` 接成默认开启（或让它在直线也插点、把拐角稀释）=> ① 或 ② 红。
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

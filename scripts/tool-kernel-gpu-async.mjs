@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**可验证 ✓）★**：
+//   **∴ ①** 删掉一个 `.await` ⇒ **必须退 1**
+//   **∴ ②** 在内核 GPU 块里塞一个 `block_on(` ⇒ **必须退 1**
+//   **∴ ③** 把 `gpu` 从 `default` 里去掉（**或反之**）⇒ **必须退 1**
 
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";

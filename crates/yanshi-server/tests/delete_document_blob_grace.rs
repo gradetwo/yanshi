@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::json;
 use std::time::{Duration, SystemTime};

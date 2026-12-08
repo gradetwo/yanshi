@@ -32,7 +32,10 @@ fn probe_ffmpeg_program(program: &str) -> Result<()> {
     {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(missing_ffmpeg_error()),
-        Err(error) => Err(crate::tools::err_detail!(PreconditionFailed, format!("启动 ffmpeg 探测失败：{error}"))),
+        Err(error) => Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("启动 ffmpeg 探测失败：{error}")
+        )),
     }
 }
 
@@ -158,7 +161,10 @@ impl FfmpegSink {
                 if error.kind() == std::io::ErrorKind::NotFound {
                     missing_ffmpeg_error()
                 } else {
-                    crate::tools::err_detail!(PreconditionFailed, format!("启动 ffmpeg 失败：{error}"))
+                    crate::tools::err_detail!(
+                        PreconditionFailed,
+                        format!("启动 ffmpeg 失败：{error}")
+                    )
                 }
             })?;
         let stdin = child.stdin.take().expect("stdin 已设为 piped");
@@ -182,7 +188,10 @@ impl FfmpegSink {
 
     fn write_frame(&mut self, rgb: &[u8]) -> Result<()> {
         self.stdin.write_all(rgb).map_err(|error| {
-            crate::tools::err_detail!(PreconditionFailed, format!("往 ffmpeg 写帧失败（编码器可能已退出）：{error}"))
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("往 ffmpeg 写帧失败（编码器可能已退出）：{error}")
+            )
         })
     }
 
@@ -200,7 +209,13 @@ impl FfmpegSink {
         if status.success() {
             Ok(())
         } else {
-            Err(crate::tools::err_detail!(PreconditionFailed, format!("ffmpeg 编码失败（{status}）。stderr 尾部：{}", stderr.trim() )))
+            Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                format!(
+                    "ffmpeg 编码失败（{status}）。stderr 尾部：{}",
+                    stderr.trim()
+                )
+            ))
         }
     }
 }
@@ -493,7 +508,10 @@ fn replay_frames(
                 yanshi_core::resample::ResampleFilter::Bilinear,
             )
             .ok_or_else(|| {
-                crate::tools::err_detail!(InvalidArgument, format!("帧缩放失败（{doc_w}×{doc_h} ⇒ {out_w}×{out_h}）" ))
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("帧缩放失败（{doc_w}×{doc_h} ⇒ {out_w}×{out_h}）")
+                )
             })?
         };
         sink(&flatten_to_rgb24(&scaled))?;
@@ -537,7 +555,10 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
 
     let (atoms, store, settings, source_w, source_h) = {
         let document = ctx.workspace.document(&doc_id).ok_or_else(|| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开 ⇒ 无法导出过程视频"))
+            crate::tools::err_detail!(
+                ReferenceNotFound,
+                format!("文档 {doc_id} 未打开 ⇒ 无法导出过程视频")
+            )
         })?;
         let state = document.state();
         (
@@ -549,7 +570,10 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         )
     };
     if atoms.len() <= 1 {
-        crate::tools::bail_invalid!("文档 {doc_id} 里还没有绘画过程（只有 {} 个 atom）⇒ 先画几笔再导出", atoms.len() );
+        crate::tools::bail_invalid!(
+            "文档 {doc_id} 里还没有绘画过程（只有 {} 个 atom）⇒ 先画几笔再导出",
+            atoms.len()
+        );
     }
     if source_w == 0 || source_h == 0 {
         crate::tools::bail_invalid!("文档 {doc_id} 尺寸不可用（{source_w}×{source_h}）");
@@ -621,13 +645,22 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         }
     };
     if outcome.frames == 0 {
-        let error = crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 重放后一帧都没抓到（{} 个 atom）⇒ 没有可导出的过程", total ));
+        let error = crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "文档 {doc_id} 重放后一帧都没抓到（{} 个 atom）⇒ 没有可导出的过程",
+                total
+            )
+        );
         let _ = std::fs::remove_file(&tmp_path);
         fail_job(ctx, &error);
         return Err(error);
     }
     std::fs::rename(&tmp_path, &path).map_err(|error| {
-        let wrapped = crate::tools::err_detail!(PreconditionFailed, format!("视频已编码但改名到 {} 失败：{error}", path.display() ));
+        let wrapped = crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("视频已编码但改名到 {} 失败：{error}", path.display())
+        );
         fail_job(ctx, &wrapped);
         wrapped
     })?;

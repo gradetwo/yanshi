@@ -1,4 +1,3 @@
-
 use serde_json::json;
 use yanshi_core::blob::{stage_blob, MemoryBlobStore};
 use yanshi_core::{Bbox, DocumentState, Layer, LayerType, Object, ObjectType, Transform};

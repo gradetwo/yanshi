@@ -1,4 +1,3 @@
-
 mod common;
 use common::temp_dir as temp_root;
 use yanshi_server::token::TransportKind;

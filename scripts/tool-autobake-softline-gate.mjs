@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
+//   ① 软线：1432 笔无节、第 1433 笔带 soft_line 节与警告码、再画一笔无节（去重），
+//      状态里软线已发为真；
+//      同原因下一次内容调用无节（去重），预授权后下一次内容调用 bake 成功且
+//      回执含文本栅格化审计条目；
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";

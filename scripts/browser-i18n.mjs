@@ -1,3 +1,4 @@
+// criterion-target: static  ## 运行器据此决定是否注入 render=client（测静态文案（本地模式会把 endpoint_not_local 噪声算进中文））
 
 import { sleep, installJudgeTimeout } from "./lib/criteria-harness.mjs";
 installJudgeTimeout(90000);

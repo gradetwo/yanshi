@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
+//   ① 纯绘画层一次成功 + 回执必填字段 + collapsed_primitives 分项；
+//   ④ 含文本/矢量默认 is_error，显式 allow_rasterize_editable 后成功且回执含
+//      TEXT_RASTERIZED / VECTOR_RASTERIZED（LOSSY_EDITABILITY）审计条目；
+//   ⑤ 越界图元默认 is_error，显式 allow_clip_off_canvas 后成功且回执含
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";

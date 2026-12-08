@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// * **∴ 变异（**能红的根据 ✓）✗**：**把 `SimpleBlock` 的头从 4 字节写成 3 字节**✗
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";

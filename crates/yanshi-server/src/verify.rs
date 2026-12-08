@@ -263,7 +263,10 @@ pub fn verify_package_bytes(
     let entries = crate::archive::read_tar(bytes)?;
     let atoms_entry = entries.iter().find(|entry| entry.path == "atoms.jsonl");
     let Some(atoms_entry) = atoms_entry else {
-        return Err(crate::tools::err_detail!(InvalidArgument, "包里根本没有 atoms.jsonl ⇒ 这不是一个可重放的工程包".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "包里根本没有 atoms.jsonl ⇒ 这不是一个可重放的工程包".to_owned()
+        ));
     };
     let atoms_text = String::from_utf8_lossy(&atoms_entry.bytes).into_owned();
     let referenced = scan_hex64(&atoms_text);

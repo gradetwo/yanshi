@@ -1,3 +1,5 @@
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异 ✓**：**∴ 去掉合成 ✗（**回退成按 255 直接比 ✓**）⇒ **∴ 四色全 254 ✗ ⇒ **∴ 全部必红 ✓**
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2] ?? "http://127.0.0.1:0";

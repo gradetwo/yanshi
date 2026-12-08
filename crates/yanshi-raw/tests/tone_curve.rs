@@ -1,4 +1,3 @@
-
 use serde_json::{json, Value};
 use yanshi_raw::decode::record_context;
 use yanshi_raw::develop::tone_curve_value;

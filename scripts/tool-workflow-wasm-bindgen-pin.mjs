@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**可验证 ✓）★**：
+//   **∴ ①** 把某一处换回字面版本号 ⇒ **必须退 1**
+//   **∴ ②** 给安装行加 `|| true` ⇒ **必须退 1**
+//   **∴ ③** 让脚本输出一个假版本 ⇒ **必须退 1**
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";

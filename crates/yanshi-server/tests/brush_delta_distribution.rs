@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
@@ -21,7 +20,9 @@ fn workspace(name: &str) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_owner_wait(workspace, "doc_p15", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_owner_wait(workspace, "doc_p15", tool, &args)
+}
 fn setup_layer(workspace: &mut Workspace) {
     assert_eq!(
         call(workspace, "create_layer", json!({ "layer_id": "L" }))["ok"],

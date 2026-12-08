@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
+//   ① 缺省关：无环境变量时画到阈值也不 bake，状态里全局开关为关；
+//   ② 全局开时 T−1 不触发（2047 笔无 baked 节）、T 触发（第 2048 笔带 baked 节，
+//      回执 head 已是 bake 后 head，状态里未 bake 数归零、来源为自动、触发为水位）；
+//   ③ 批量内不评估、整批后一次、一次最多一层（两层同超阈值的一批只 bake 一层，
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";

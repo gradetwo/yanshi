@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异**：把 spec 里那条 `wait_for_render` 参数删掉 ⇒ 回到 `invalid_argument` ⇒ 红 ✓。
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-smart-texture-wait-passthrough.mjs <base> <doc> <token>");

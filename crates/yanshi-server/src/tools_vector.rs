@@ -60,7 +60,10 @@ pub(super) fn validate_vector_stroke_data(layer_id: &str, data: &Value) -> Resul
     if violations.is_empty() {
         Ok(())
     } else {
-        Err(crate::tools::err_detail!(InvalidArgument, format!("矢量图层 {layer_id} 不接受这笔：{}", violations.join("；") )))
+        Err(crate::tools::err_detail!(
+            InvalidArgument,
+            format!("矢量图层 {layer_id} 不接受这笔：{}", violations.join("；"))
+        ))
     }
 }
 
@@ -103,7 +106,10 @@ fn parse_points_arg(args: &Value, key: &str) -> Result<Vec<yanshi_render::brush:
     let raw = args.get(key).ok_or_else(|| missing(key))?;
     let geometry = yanshi_render::brush::StrokeGeometry::from_value(&json!({ "points": raw }))
         .ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, format!("{key} 解析不出点列（要 [[x, y], …]、至少一点）"))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("{key} 解析不出点列（要 [[x, y], …]、至少一点）")
+            )
         })?;
     Ok(geometry.points)
 }
@@ -126,7 +132,10 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .and_then(Value::as_f64)
         .ok_or_else(|| missing("radius"))?;
     if radius < 0.0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "radius 不能为负"));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "radius 不能为负"
+        ));
     }
 
     let snapshot: Vec<(String, Value)> = {
@@ -232,7 +241,10 @@ pub(super) fn read_vector_hit_test(ctx: &mut ToolContext<'_>, args: &Value) -> R
         .ok_or_else(|| missing("y"))?;
     let tolerance = args.get("tolerance").and_then(Value::as_f64).unwrap_or(0.0);
     if tolerance < 0.0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "tolerance 不能为负"));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "tolerance 不能为负"
+        ));
     }
     let state = document_state(ctx)?;
     let mut strokes_examined = 0usize;

@@ -1034,7 +1034,10 @@ pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 
     let state = document_state(ctx)?;
     if !state.layers.contains_key(&layer_id) {
-        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
+        return Err(crate::tools::err_detail!(
+            ReferenceNotFound,
+            format!("图层 {layer_id} 不存在")
+        )
         .with_layer(layer_id.clone()));
     }
     let alive: BTreeMap<String, &yanshi_core::Object> = state

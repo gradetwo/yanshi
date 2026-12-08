@@ -16,7 +16,10 @@ pub(super) struct BrushSensors {
 
 pub(super) fn brush_sensors_from_value(value: &Value) -> Result<BrushSensors> {
     let Some(obj) = value.as_object() else {
-        return Err(crate::tools::err_detail!(InvalidArgument, "sensors 必须是对象 {xtilt, ytilt, twist_deg, viewzoom}（都可省略）".to_string()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "sensors 必须是对象 {xtilt, ytilt, twist_deg, viewzoom}（都可省略）".to_string()
+        ));
     };
     let field = |key: &str, lo: f64, hi: f64| -> Result<f32> {
         match obj.get(key) {
@@ -26,7 +29,9 @@ pub(super) fn brush_sensors_from_value(value: &Value) -> Result<BrushSensors> {
                     crate::tools::bail_invalid!("sensors.{key} 必须是数字");
                 };
                 if !v.is_finite() || !(lo..=hi).contains(&v) {
-                    crate::tools::bail_invalid!("sensors.{key} 必须在 {lo}..{hi}（给了 {v}）⇒ 越界不静默夹紧" );
+                    crate::tools::bail_invalid!(
+                        "sensors.{key} 必须在 {lo}..{hi}（给了 {v}）⇒ 越界不静默夹紧"
+                    );
                 }
                 Ok(v as f32)
             }
@@ -286,15 +291,27 @@ fn paint_and_commit_brush_segment(
             })
             .collect();
         let wanted = matches!(id.as_str(), "1" | "true" | "latest" | "all");
-        let picked = if combined_set.is_some() && id.as_str() == "combined" {
-            alive.last().cloned()
-        } else if wanted {
+        let picked = if (combined_set.is_some() && id.as_str() == "combined") || wanted {
             alive.last().cloned()
         } else {
             alive.iter().find(|(name, _)| name == &id).cloned()
         };
         let Some((name, bbox)) = picked else {
-            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("找不到可裁剪的选区 {id} ⇒ 现有：{}（也可用 \"latest\" 取最新那个 ✓）", if alive.is_empty() { "（一个都没有 ✓）".to_string() } else { alive .iter() .map(|(name, _)| name.clone()) .collect::<Vec<_>>() .join(", ") } )));
+            return Err(crate::tools::err_detail!(
+                ReferenceNotFound,
+                format!(
+                    "找不到可裁剪的选区 {id} ⇒ 现有：{}（也可用 \"latest\" 取最新那个 ✓）",
+                    if alive.is_empty() {
+                        "（一个都没有 ✓）".to_string()
+                    } else {
+                        alive
+                            .iter()
+                            .map(|(name, _)| name.clone())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                )
+            ));
         };
         let clip = yanshi_core::Bbox::new(x0 as f64, y0 as f64, width as f64, height as f64);
         let coverage = if let Some(mask) = fast_mask {
@@ -816,7 +833,9 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let color_to_source = args.get("color_to").cloned().unwrap_or(Value::Null);
     if let Some(raw) = args.get("opacity").and_then(Value::as_f64) {
         if !(0.0..=1.0).contains(&raw) {
-            crate::tools::bail_invalid!("opacity 必须在 0..1（给了 {raw}）⇒ 越界不再静默夹紧；0 = 全透明，1 = 全不透明" );
+            crate::tools::bail_invalid!(
+                "opacity 必须在 0..1（给了 {raw}）⇒ 越界不再静默夹紧；0 = 全透明，1 = 全不透明"
+            );
         }
     }
     let (doc_width, doc_height) = ctx
@@ -1725,7 +1744,10 @@ pub(super) fn paint_brush(
     }
     if let Some(diameter) = size {
         if diameter <= 0.0 {
-            return Err(crate::tools::err_detail!(InvalidArgument, "size 必须大于 0"));
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "size 必须大于 0"
+            ));
         }
         brush.set(
             hokusai::BrushSetting::Radius,
@@ -2165,7 +2187,10 @@ pub(super) fn paint_brush(
                 None => "试试给 size，或换一支笔刷 ✓".to_owned(),
             }
         };
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("这一笔没落下任何像素 ⇒ 笔刷「{name}」{hint}")));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("这一笔没落下任何像素 ⇒ 笔刷「{name}」{hint}")
+        ));
     }
     Ok(BrushPaint {
         name,
@@ -2211,6 +2236,9 @@ pub(super) fn apply_brush_style(
             }
             Ok(points)
         }
-        other => Err(crate::tools::err_detail!(InvalidArgument, format!("未知笔触风格 {other} ⇒ 可用：confident / sketchy（不给 = 原样 ✓）" ))),
+        other => Err(crate::tools::err_detail!(
+            InvalidArgument,
+            format!("未知笔触风格 {other} ⇒ 可用：confident / sketchy（不给 = 原样 ✓）")
+        )),
     }
 }

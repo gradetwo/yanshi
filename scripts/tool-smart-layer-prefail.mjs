@@ -1,3 +1,7 @@
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//      对照旧行为：probe2 里 1259 笔算完才报，空烧 50s。校准（M-P6a 变异轮）：
+//      让墙钟臂也判别；修好后前置校验在计算前就报，输入多大都是毫秒级。
+//      显式 `wait_for_render: true` ⇒ `preview_calls > 0`（证明这个参数真的被读了）。
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 const base = process.argv[2];

@@ -1,4 +1,3 @@
-
 use yanshi_render::png::{decode_png, encode_png};
 
 fn fixture(name: &str) -> Vec<u8> {

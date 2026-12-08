@@ -416,10 +416,7 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
     ),
     ("set_layer_blend", r#"{"layer_id":"L1","mode":"multiply"}"#),
     ("collect_diagnostics", r#"{"include_thumbnail":false}"#),
-    (
-        "delete_document",
-        r##"{"document_id": "sample-oil"}"##,
-    ),
+    ("delete_document", r##"{"document_id": "sample-oil"}"##),
     ("release_document", r#"{"document_id":"sample-oil"}"#),
     ("reopen_document", r#"{"document_id":"sample-oil"}"#),
     (

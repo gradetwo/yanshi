@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// criterion-target: server  ## 运行器据此决定是否注入 render=client（测服务端工程包下载（url／blob_hash 只有服务端有））
 
 installJudgeTimeout(90000);
 import { sleep, installJudgeTimeout } from "./lib/criteria-harness.mjs";

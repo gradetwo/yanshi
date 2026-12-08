@@ -1,4 +1,3 @@
-
 use std::path::PathBuf;
 
 use yanshi_server::{Profile, ToolRegistry};

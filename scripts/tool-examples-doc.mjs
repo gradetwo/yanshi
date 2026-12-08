@@ -1,8 +1,12 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// 我把第一处改坏时检查照样通过 ⇒ **变异无效、我当时写下的"能红"是假的** ✗。
+// 现在要求 Markdown 链接的目标形式 `](docs/design/tool-examples.md)`。
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseExampleEntries } from "./lib/example-entries.mjs";
+import { parseToolRegistry } from "./lib/tool-registry.mjs";
 
 const base = process.argv[2];
 const check = process.argv.includes("--check");
@@ -26,7 +30,7 @@ withExample.splice(0, withExample.length, ...withExample.filter((tool) => {
 withExample.sort((a, b) => a.name.localeCompare(b.name));
 if (withExample.length === 0) { console.error("  ⊘ 从源码里没解析出任何示例 ⇒ 判据无法运行（不是通过）"); process.exit(3); }
 const registrySource = readFileSync("crates/yanshi-server/src/tools_registry.rs", "utf8");
-const registered = new Set([...registrySource.matchAll(/name:\s*"([a-z][a-z0-9_]+)"/g)].map((m) => m[1]));
+const registered = new Set(parseToolRegistry(registrySource).map((t) => t.name));
 const orphans = withExample.filter((tool) => !registered.has(tool.name)).map((tool) => tool.name);
 if (orphans.length > 0) {
   console.error(`  ✗ 示例表里有 ${orphans.length} 个工具**不在注册表**：${orphans.slice(0, 6).join("、")} ⇒ 文档会教一个不存在的工具`);

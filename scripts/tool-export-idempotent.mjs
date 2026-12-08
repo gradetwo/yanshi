@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异** ✓（打在**被判的那一处** ✗）：把 `replay_brush_bitmap` 的比对改成**恒不通过** ✗
+//   ⇒ `kept_mismatch` 增长／`omitted` 归零 ⇒ ③ 红 ✓（且 ② 也可能红 ✓）。
+//   **未来加记忆化后** ✓，另一条变异是"**把版本从键里去掉**"✗ ⇒ 若证明被错误复用 ⇒ ② 或 ① 红 ✓。
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();

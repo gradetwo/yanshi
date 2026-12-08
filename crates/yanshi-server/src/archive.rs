@@ -97,7 +97,10 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
         }
         let computed: u64 = copy.iter().map(|byte| u64::from(*byte)).sum();
         if recorded != computed {
-            crate::tools::bail_invalid!("工程包损坏：第 {} 个文件的校验和不符（记录 {recorded}，实算 {computed}）", entries.len() + 1 );
+            crate::tools::bail_invalid!(
+                "工程包损坏：第 {} 个文件的校验和不符（记录 {recorded}，实算 {computed}）",
+                entries.len() + 1
+            );
         }
         let typeflag = header[156];
         if matches!(typeflag, b'L' | b'x' | b'g') {
@@ -113,7 +116,10 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
         };
         offset += 512;
         if offset + size > bytes.len() {
-            crate::tools::bail_invalid!("工程包被截断：{path} 声明 {size} 字节，但后面只剩 {}", bytes.len() - offset );
+            crate::tools::bail_invalid!(
+                "工程包被截断：{path} 声明 {size} 字节，但后面只剩 {}",
+                bytes.len() - offset
+            );
         }
         let data = &bytes[offset..offset + size];
         let padding = (512 - size % 512) % 512;
@@ -122,7 +128,9 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
             continue;
         }
         if !matches!(typeflag, 0 | b'0') {
-            crate::tools::bail_invalid!("工程包里有一个不支持的条目类型（typeflag={typeflag}）⇒ 只支持普通文件与目录" );
+            crate::tools::bail_invalid!(
+                "工程包里有一个不支持的条目类型（typeflag={typeflag}）⇒ 只支持普通文件与目录"
+            );
         }
         entries.push(TarEntry {
             path,
@@ -130,7 +138,10 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
         });
     }
     if entries.is_empty() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "这不是一个工程包（里面一个文件都没有）"));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "这不是一个工程包（里面一个文件都没有）"
+        ));
     }
     Ok(entries)
 }
@@ -142,7 +153,10 @@ fn parse_octal(field: &[u8]) -> Result<u64> {
         return Ok(0);
     }
     u64::from_str_radix(text, 8).map_err(|_| {
-        crate::tools::err_detail!(InvalidArgument, format!("工程包头部里有一个不是八进制的字段：{text:?}"))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("工程包头部里有一个不是八进制的字段：{text:?}")
+        )
     })
 }
 

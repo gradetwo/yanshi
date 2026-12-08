@@ -1,4 +1,3 @@
-
 use std::path::Path;
 
 fn read(relative: &str) -> String {

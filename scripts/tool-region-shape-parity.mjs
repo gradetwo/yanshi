@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// 我第一次漏了「类型应为」，于是变异明明红了行为、判据却没认出来（退 0）。
 import { readFileSync, readdirSync } from "node:fs";
 
 const [base, doc, token] = process.argv.slice(2);
@@ -24,12 +26,19 @@ const call = async (name, args) => {
   const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
   return await reply.json();
 };
-const tools = src
-  .split(/name: "/)
-  .slice(1)
-  .map((chunk) => {
-    const name = chunk.slice(0, chunk.indexOf('"'));
-    return { name, hasRegion: chunk.includes('param!("region"') };
+const regionConsts = new Set(
+  [...src.matchAll(/const\s+(\w+)(?::[^=]+)?=\s*&\[([\s\S]*?)\];/g)]
+    .filter((m) => m[2].includes('param!("region"'))
+    .map((m) => m[1]),
+);
+const defRe = /(?:tool!\("|ToolSpec\s*\{\s*name:\s*")([a-z0-9_]+)"/g;
+const defs = [...src.matchAll(defRe)];
+const tools = defs
+  .map((m, i) => {
+    const chunk = src.slice(m.index, i + 1 < defs.length ? defs[i + 1].index : undefined);
+    const hasRegion = chunk.includes('param!("region"')
+      || [...regionConsts].some((c) => new RegExp(`\\b${c}\\b`).test(chunk));
+    return { name: m[1], hasRegion };
   })
   .filter((t) => t.hasRegion);
 if (tools.length < 3) { console.log(`  ✗ 只从源码里找到 ${tools.length} 个带 region 的工具 ⇒ 判据跑不了`); process.exit(3); }

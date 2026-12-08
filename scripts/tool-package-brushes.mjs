@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异证明（做过 ✓）**：
+//   * 把 `stage-asset-kinds.sh` 默认清单里的 `brushes` 去掉 ⇒ ① 红（目录不存在 ✓）；
+//   * 把"源目录不存在"的处理改回静默 `continue` ⇒ ② 红（退出码 0 ✓）。
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";

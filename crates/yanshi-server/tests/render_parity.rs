@@ -1,4 +1,3 @@
-
 use serde_json::Value;
 use yanshi_core::{Atom, Bbox};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};

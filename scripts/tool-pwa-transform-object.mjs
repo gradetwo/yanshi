@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//   ⇒ 「形状漏 `stroke_width/2`」这类变异**中心不变** ⇒ 只看 anchor 的判据**永远绿** ✗
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 import { pathToFileURL } from "node:url";

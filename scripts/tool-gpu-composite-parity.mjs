@@ -21,7 +21,7 @@ export function judge(sources) {
   const hasCpuTruth = CPU_TRUTH_MARKERS.some((m) => joined.includes(m));
   const flags = GPU_COMPOSITE_FLAGS.filter((f) => joined.includes(f));
   const hasGpuComposite = flags.length > 0;
-  const hasCompare = /max_channel_delta|compare_.*gpu|verify_.*composite/.test(joined);
+  const hasCompare = /max_channel_delta|compare_.*gpu|verify_.*composite|composite_sentinel_agrees/.test(joined);
   const problems = [];
   const notes = [];
   if (!hasCpuTruth) {
@@ -35,7 +35,7 @@ export function judge(sources) {
     );
   } else if (!hasCompare) {
     problems.push(
-      "GPU 合成已存在，但**找不到逐位比较／回退的实现痕迹**（候选：max_channel_delta／compare_*_gpu）⇒ 违反「不一致回退」",
+      "GPU 合成已存在，但**找不到逐位比较／回退的实现痕迹**（候选：max_channel_delta／compare_*_gpu／composite_sentinel_agrees）⇒ 违反「不一致回退」",
     );
   } else {
     notes.push("GPU 合成 ＋ 逐位比较／回退的实现痕迹都在 ✓");

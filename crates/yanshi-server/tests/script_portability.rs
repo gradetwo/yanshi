@@ -1,4 +1,3 @@
-
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {

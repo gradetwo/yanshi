@@ -1,5 +1,7 @@
+// criterion-target: self  ## 运行器据此决定是否注入 render=client（自己钉 render 偏好 ⇒ 外面再注入就是第二个真值）
 installJudgeTimeout(Number(process.env.YANSHI_JUDGE_TIMEOUT_MS || 300000));
-import { sleep, trackTemp, installJudgeTimeout } from "./lib/criteria-harness.mjs";
+import { sleep, installJudgeTimeout } from "./lib/criteria-harness.mjs";
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";

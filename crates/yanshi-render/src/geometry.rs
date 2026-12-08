@@ -654,14 +654,10 @@ pub fn dashed_line(
 
 #[inline]
 fn clip_segment_to_aabb(
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
-    min_x: f64,
-    min_y: f64,
-    max_x: f64,
-    max_y: f64,
+    (x0, y0): (f64, f64),
+    (x1, y1): (f64, f64),
+    (min_x, min_y): (f64, f64),
+    (max_x, max_y): (f64, f64),
 ) -> Option<(f64, f64)> {
     if x0.max(x1) < min_x || x0.min(x1) > max_x || y0.max(y1) < min_y || y0.min(y1) > max_y {
         return None;
@@ -699,7 +695,11 @@ fn clip_segment_to_aabb(
     {
         return None;
     }
-    if t0 <= t1 { Some((t0, t1)) } else { None }
+    if t0 <= t1 {
+        Some((t0, t1))
+    } else {
+        None
+    }
 }
 
 /// Same exact sampling & phase as [`dashed_line`], but clips segments against AABB
@@ -742,20 +742,19 @@ pub fn dashed_line_clipped(
             continue;
         }
         let Some((t_enter, t_exit)) =
-            clip_segment_to_aabb(x0, y0, x1, y1, min_x, min_y, max_x, max_y)
+            clip_segment_to_aabb((x0, y0), (x1, y1), (min_x, min_y), (max_x, max_y))
         else {
-            if dash.is_none() {
-                let steps = ((seg_end - next_at) / spacing).floor() as usize + 1;
-                total += steps;
-                next_at += steps as f64 * spacing;
-            } else {
-                let d = dash.unwrap();
+            if let Some(d) = dash {
                 while next_at <= seg_end {
                     if (next_at % (d * 2.0)) < d {
                         total += 1;
                     }
                     next_at += spacing;
                 }
+            } else {
+                let steps = ((seg_end - next_at) / spacing).floor() as usize + 1;
+                total += steps;
+                next_at += steps as f64 * spacing;
             }
             arc += segment;
             continue;
@@ -763,18 +762,17 @@ pub fn dashed_line_clipped(
         let enter_arc = arc + t_enter * segment - 1e-9;
         let exit_arc = (arc + t_exit * segment + 1e-9).min(seg_end);
         if next_at < enter_arc {
-            if dash.is_none() {
-                let skip = ((enter_arc - next_at) / spacing).floor() as usize;
-                total += skip;
-                next_at += skip as f64 * spacing;
-            } else {
-                let d = dash.unwrap();
+            if let Some(d) = dash {
                 while next_at < enter_arc {
                     if (next_at % (d * 2.0)) < d {
                         total += 1;
                     }
                     next_at += spacing;
                 }
+            } else {
+                let skip = ((enter_arc - next_at) / spacing).floor() as usize;
+                total += skip;
+                next_at += skip as f64 * spacing;
             }
         }
         let inv_seg = 1.0 / segment;
@@ -792,18 +790,17 @@ pub fn dashed_line_clipped(
             next_at += spacing;
         }
         if next_at <= seg_end {
-            if dash.is_none() {
-                let skip = ((seg_end - next_at) / spacing).floor() as usize + 1;
-                total += skip;
-                next_at += skip as f64 * spacing;
-            } else {
-                let d = dash.unwrap();
+            if let Some(d) = dash {
                 while next_at <= seg_end {
                     if (next_at % (d * 2.0)) < d {
                         total += 1;
                     }
                     next_at += spacing;
                 }
+            } else {
+                let skip = ((seg_end - next_at) / spacing).floor() as usize + 1;
+                total += skip;
+                next_at += skip as f64 * spacing;
             }
         }
         arc += segment;

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//   此前**只在写入路径**（`finish_mutation` ⇒ `run_pending_jobs`）被填 ✗
+//     `preview_ms=0.0` ✗｜`render_ms=0.0`｜`raster_ms=0.0`｜`png_ms=0.0`
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();

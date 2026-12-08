@@ -87,7 +87,12 @@ pub fn url_scheme(text: &str) -> Option<&str> {
 /// 三来源互斥判定（设计 4.2 定版）：`given` 是本次实际给了的来源名
 pub fn check_exclusive(given: &[&str]) -> Result<()> {
     if given.len() > 1 {
-        crate::tools::bail_invalid!("来源互斥：{} 只能给一个（本次给了 {} 个：{}）", given.join(" / "), given.len(), given.join("、"), );
+        crate::tools::bail_invalid!(
+            "来源互斥：{} 只能给一个（本次给了 {} 个：{}）",
+            given.join(" / "),
+            given.len(),
+            given.join("、"),
+        );
     }
     Ok(())
 }
@@ -95,7 +100,10 @@ pub fn check_exclusive(given: &[&str]) -> Result<()> {
 /// 体积上限校验（设计 4.3/4.4）：超限 ⇒ `ResourceExhausted`，文案与 HTTP
 pub fn check_size(what: &str, len: usize, cap: usize) -> Result<()> {
     if len > cap {
-        return Err(crate::tools::err_detail!(ResourceExhausted, format!("{what} {len} 字节超过上限 {cap}")));
+        return Err(crate::tools::err_detail!(
+            ResourceExhausted,
+            format!("{what} {len} 字节超过上限 {cap}")
+        ));
     }
     Ok(())
 }
@@ -106,10 +114,16 @@ pub fn decode_base64_param(args: &Value, key: &str, cap: usize) -> Result<Option
         return Ok(None);
     };
     if text.starts_with("data:") {
-        return Err(crate::tools::err_detail!(InvalidArgument, format!("{key} 只收纯 base64 正文：请去掉开头的 `data:…;base64,` 前缀再传" )));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            format!("{key} 只收纯 base64 正文：请去掉开头的 `data:…;base64,` 前缀再传")
+        ));
     }
     let bytes = crate::base64::decode(text).ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, format!("{key} 不是合法 base64（标准字母表 + `=` 填充）"))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("{key} 不是合法 base64（标准字母表 + `=` 填充）")
+        )
     })?;
     check_size(key, bytes.len(), cap)?;
     Ok(Some(bytes))
@@ -128,9 +142,8 @@ pub fn resolve_local_path(
         Some(root) if !Path::new(raw).is_absolute() => root.join(raw),
         _ => PathBuf::from(raw),
     };
-    let resolved = std::fs::canonicalize(&candidate).map_err(|e| {
-        crate::tools::err_detail!(InvalidArgument, format!("读不到 {raw}：{e}"))
-    })?;
+    let resolved = std::fs::canonicalize(&candidate)
+        .map_err(|e| crate::tools::err_detail!(InvalidArgument, format!("读不到 {raw}：{e}")))?;
     let inside_root = match root {
         Some(root) => std::fs::canonicalize(root)
             .map(|r| resolved.starts_with(&r))
@@ -152,9 +165,8 @@ pub fn resolve_local_path(
             }
         }
     }
-    let bytes = std::fs::read(&resolved).map_err(|e| {
-        crate::tools::err_detail!(InvalidArgument, format!("读不到 {raw}：{e}"))
-    })?;
+    let bytes = std::fs::read(&resolved)
+        .map_err(|e| crate::tools::err_detail!(InvalidArgument, format!("读不到 {raw}：{e}")))?;
     check_size("文件", bytes.len(), cap)?;
     Ok((bytes, resolved))
 }
@@ -300,7 +312,10 @@ fn ensure_public_fetch_target(url: &str) -> Result<()> {
             .collect(),
     };
     if addresses.is_empty() {
-        return Err(crate::tools::err_detail!(Degraded, format!("拉取失败（解析）：{host} 没有解析到任何地址")));
+        return Err(crate::tools::err_detail!(
+            Degraded,
+            format!("拉取失败（解析）：{host} 没有解析到任何地址")
+        ));
     }
     if let Some(ip) = addresses.iter().find(|ip| fetch_ip_is_forbidden(**ip)) {
         crate::tools::bail_invalid!("拉取失败（内网地址）：{url} 解析到 {ip} ⇒ 默认禁止访问私网/环回/链路本地（SSRF）；本机调试可设 YANSHI_ALLOW_PRIVATE_URL_FETCH=1" );
@@ -363,26 +378,43 @@ pub fn fetch_url_with(
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
             let Some(location) = location else {
-                return Err(crate::tools::err_detail!(Degraded, format!("拉取失败（HTTP 状态）：{current} ⇒ HTTP {status}（重定向但没有 Location）" )));
+                return Err(crate::tools::err_detail!(
+                    Degraded,
+                    format!(
+                        "拉取失败（HTTP 状态）：{current} ⇒ HTTP {status}（重定向但没有 Location）"
+                    )
+                ));
             };
             hops += 1;
             if hops > MAX_REDIRECTS {
-                crate::tools::bail_invalid!("拉取失败（重定向）：{url} 跟随超过 {MAX_REDIRECTS} 跳" );
+                crate::tools::bail_invalid!(
+                    "拉取失败（重定向）：{url} 跟随超过 {MAX_REDIRECTS} 跳"
+                );
             }
             let next = resolve_location(&current, &location).ok_or_else(|| {
-                crate::tools::err_detail!(InvalidArgument, format!("拉取失败（重定向）：{current} 的 Location 无法解析：{location}" ))
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("拉取失败（重定向）：{current} 的 Location 无法解析：{location}")
+                )
             })?;
             if !is_http_url(&next) {
-                crate::tools::bail_invalid!("拉取失败（重定向）：{current} ⇒ {next} 不是 http(s)，已拒绝跟随" );
+                crate::tools::bail_invalid!(
+                    "拉取失败（重定向）：{current} ⇒ {next} 不是 http(s)，已拒绝跟随"
+                );
             }
             if is_downgrade(&current, &next) {
-                crate::tools::bail_invalid!("拉取失败（重定向）：{current} ⇒ {next} 是 https→http 降级，已拒绝跟随" );
+                crate::tools::bail_invalid!(
+                    "拉取失败（重定向）：{current} ⇒ {next} 是 https→http 降级，已拒绝跟随"
+                );
             }
             current = next;
             continue;
         }
         if !(200..300).contains(&status) {
-            return Err(crate::tools::err_detail!(Degraded, format!("拉取失败（HTTP 状态）：{current} ⇒ HTTP {status}")));
+            return Err(crate::tools::err_detail!(
+                Degraded,
+                format!("拉取失败（HTTP 状态）：{current} ⇒ HTTP {status}")
+            ));
         }
         let content_type = response
             .headers()
@@ -407,7 +439,10 @@ pub fn fetch_url_with(
             .and_then(|v| v.parse::<usize>().ok())
         {
             if len > cap {
-                return Err(crate::tools::err_detail!(ResourceExhausted, format!("拉取失败（超限）：{current} 声明 {len} 字节，超过上限 {cap}" )));
+                return Err(crate::tools::err_detail!(
+                    ResourceExhausted,
+                    format!("拉取失败（超限）：{current} 声明 {len} 字节，超过上限 {cap}")
+                ));
             }
         }
         let mut bytes = Vec::new();
@@ -419,11 +454,19 @@ pub fn fetch_url_with(
                 Ok(n) => {
                     bytes.extend_from_slice(&chunk[..n]);
                     if bytes.len() > cap {
-                        return Err(crate::tools::err_detail!(ResourceExhausted, format!("拉取失败（超限）：{current} 的响应超过上限 {cap} 字节（已断开）" )));
+                        return Err(crate::tools::err_detail!(
+                            ResourceExhausted,
+                            format!(
+                                "拉取失败（超限）：{current} 的响应超过上限 {cap} 字节（已断开）"
+                            )
+                        ));
                     }
                 }
                 Err(error) => {
-                    return Err(crate::tools::err_detail!(Degraded, format!("拉取失败（连接）：{current} 读取中断 ⇒ {error}" )));
+                    return Err(crate::tools::err_detail!(
+                        Degraded,
+                        format!("拉取失败（连接）：{current} 读取中断 ⇒ {error}")
+                    ));
                 }
             }
         }
@@ -440,7 +483,9 @@ pub fn fetch_url_with(
             })
             .unwrap_or(false);
         if declared_image && detected.is_none() {
-            crate::tools::bail_invalid!("拉取失败（类型）：{current} 声明了图片类型，但字节的 magic 不是任何已知图片格式" );
+            crate::tools::bail_invalid!(
+                "拉取失败（类型）：{current} 声明了图片类型，但字节的 magic 不是任何已知图片格式"
+            );
         }
         let mismatch = content_type_mismatch(content_type.as_deref(), detected);
         return Ok(FetchedUrl {
@@ -460,7 +505,14 @@ fn map_fetch_error(
     total_timeout: Duration,
 ) -> YanshiError {
     match error {
-        ureq::Error::Timeout(kind) => crate::tools::err_detail!(Degraded, format!("拉取失败（超时）：{url} 在 {kind} 阶段超过时限（连接 {}s／总 {}s）", connect_timeout.as_secs(), total_timeout.as_secs(), )),
+        ureq::Error::Timeout(kind) => crate::tools::err_detail!(
+            Degraded,
+            format!(
+                "拉取失败（超时）：{url} 在 {kind} 阶段超过时限（连接 {}s／总 {}s）",
+                connect_timeout.as_secs(),
+                total_timeout.as_secs(),
+            )
+        ),
         other => crate::tools::err_detail!(Degraded, format!("拉取失败（连接）：{url} ⇒ {other}")),
     }
 }

@@ -6,7 +6,10 @@ pub(super) fn read_analyze_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let region = parse_bbox(require_object(args, "region")?)?;
     let (width, height, pixels) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
     if pixels.is_empty() {
-        return Err(crate::tools::err_detail!(PreconditionFailed, "这块区域没有像素可分析".to_string()));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            "这块区域没有像素可分析".to_string()
+        ));
     }
     const SIDE: usize = 16;
     let mut counts = vec![0u64; SIDE * SIDE * SIDE];
@@ -148,8 +151,10 @@ pub(super) fn read_get_histogram(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let state = document_state(ctx)?;
     if let Some(id) = layer_id.as_deref() {
         if !state.layers.contains_key(id) {
-            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {id} 不存在"))
-            .with_layer(id.to_owned()));
+            return Err(
+                crate::tools::err_detail!(ReferenceNotFound, format!("图层 {id} 不存在"))
+                    .with_layer(id.to_owned()),
+            );
         }
     }
     let bbox = region
@@ -170,7 +175,10 @@ pub(super) fn read_get_histogram(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     };
     ctx.time(Phase::Render, render_started);
     if pixels.is_empty() {
-        return Err(crate::tools::err_detail!(PreconditionFailed, "这块作用域没有像素可统计".to_string()));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            "这块作用域没有像素可统计".to_string()
+        ));
     }
     let histogram = yanshi_render::histogram_rgba8(&pixels);
     let summary = |buckets: &[u64; 256]| {
@@ -422,7 +430,10 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         let png = ctx.workspace.store().get(&preview.blob_hash)?;
         let overwritten = target.exists();
         std::fs::write(&target, &png).map_err(|error| {
-            crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", target.display()))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("写文件失败：{} ⇒ {error}", target.display())
+            )
         })?;
         value["image_file"] = json!({
             "path": target.display().to_string(),
@@ -627,21 +638,32 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         || region.w <= 0.0
         || region.h <= 0.0
     {
-        return Err(crate::tools::err_detail!(InvalidArgument, "region 的宽高必须大于 0（且坐标有限）；区域可部分在画布外，但不能是空盒" .to_string()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "region 的宽高必须大于 0（且坐标有限）；区域可部分在画布外，但不能是空盒".to_string()
+        ));
     }
     let cell_size = match args.get("cell_size") {
         None | Some(Value::Null) => 64.0,
         Some(value) => value.as_f64().ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, "cell_size 必须是数字（画布像素，缺省 64）".to_string())
+            crate::tools::err_detail!(
+                InvalidArgument,
+                "cell_size 必须是数字（画布像素，缺省 64）".to_string()
+            )
         })?,
     };
     if !cell_size.is_finite() || cell_size <= 0.0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "cell_size 必须是有限正数（缺省 64）".to_string()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "cell_size 必须是有限正数（缺省 64）".to_string()
+        ));
     }
     let cols_f = (region.w / cell_size).ceil();
     let rows_f = (region.h / cell_size).ceil();
     if cols_f * rows_f > 10_000.0 {
-        crate::tools::bail_invalid!("网格 {cols_f}×{rows_f} 超过 10000 格上限 ⇒ 请调大 cell_size（当前 {cell_size}）" );
+        crate::tools::bail_invalid!(
+            "网格 {cols_f}×{rows_f} 超过 10000 格上限 ⇒ 请调大 cell_size（当前 {cell_size}）"
+        );
     }
     let cols = cols_f as usize;
     let rows = rows_f as usize;

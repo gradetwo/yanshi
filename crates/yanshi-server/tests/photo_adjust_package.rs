@@ -1,6 +1,5 @@
-
 mod common;
-use common::{workspace};
+use common::workspace;
 use serde_json::json;
 use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 

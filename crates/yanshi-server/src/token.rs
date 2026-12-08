@@ -43,7 +43,10 @@ impl CapabilityToken {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
         if !valid {
-            return Err(crate::tools::err_detail!(InvalidArgument, "capability token 必须是 64 位小写十六进制"));
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "capability token 必须是 64 位小写十六进制"
+            ));
         }
         Ok(Self(text.to_owned()))
     }
@@ -284,7 +287,10 @@ impl TokenAuthority {
             });
         }
         let Some(token) = token else {
-            return Err(crate::tools::err_detail!(PermissionDenied, "缺少 capability token"));
+            return Err(crate::tools::err_detail!(
+                PermissionDenied,
+                "缺少 capability token"
+            ));
         };
         self.tokens
             .get(&token_digest(token.as_str()))

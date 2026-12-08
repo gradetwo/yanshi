@@ -352,8 +352,10 @@ pub fn stamp_stroke_configured_on(
         let step = buffer.step() as i64;
         let min_x = origin_x as f64 - max_radius - 1.0;
         let min_y = origin_y as f64 - max_radius - 1.0;
-        let max_x = (origin_x + (buffer.width() as i64 - 1).max(0) * step) as f64 + 1.0 + max_radius + 1.0;
-        let max_y = (origin_y + (buffer.height() as i64 - 1).max(0) * step) as f64 + 1.0 + max_radius + 1.0;
+        let max_x =
+            (origin_x + (buffer.width() as i64 - 1).max(0) * step) as f64 + 1.0 + max_radius + 1.0;
+        let max_y =
+            (origin_y + (buffer.height() as i64 - 1).max(0) * step) as f64 + 1.0 + max_radius + 1.0;
         let effective_spacing = if step > 1 {
             spacing.max(step as f64 * 0.5)
         } else {
@@ -919,20 +921,33 @@ pub fn stamp_samples_from(
                 }
                 let sub_x = (cx - radius) - x0 as f64;
                 let sub_y = (cy - radius) - y0 as f64;
-                let (mask_slice, w, h): (&[f32], usize, usize) = if use_phase_slots && !cache.pressure_mode {
-                    let sxq = ((sub_x * 4.0) as usize).min(3);
-                    let syq = ((sub_y * 4.0) as usize).min(3);
-                    let slot_idx = (sxq << 2) | syq;
-                    if phase_slots[slot_idx].is_none() {
-                        let (m, mw, mh) = cache.get_or_compute(radius, brush.hardness, sub_x, sub_y, *pressure as f32);
-                        phase_slots[slot_idx] = Some((m.clone(), *mw as usize, *mh as usize));
-                    }
-                    let (ref m, mw, mh) = phase_slots[slot_idx].as_ref().unwrap();
-                    (m.as_slice(), *mw, *mh)
-                } else {
-                    let (m, mw, mh) = cache.get_or_compute(radius, brush.hardness, sub_x, sub_y, *pressure as f32);
-                    (m.as_slice(), *mw as usize, *mh as usize)
-                };
+                let (mask_slice, w, h): (&[f32], usize, usize) =
+                    if use_phase_slots && !cache.pressure_mode {
+                        let sxq = ((sub_x * 4.0) as usize).min(3);
+                        let syq = ((sub_y * 4.0) as usize).min(3);
+                        let slot_idx = (sxq << 2) | syq;
+                        if phase_slots[slot_idx].is_none() {
+                            let (m, mw, mh) = cache.get_or_compute(
+                                radius,
+                                brush.hardness,
+                                sub_x,
+                                sub_y,
+                                *pressure as f32,
+                            );
+                            phase_slots[slot_idx] = Some((m.clone(), *mw as usize, *mh as usize));
+                        }
+                        let (ref m, mw, mh) = phase_slots[slot_idx].as_ref().unwrap();
+                        (m.as_slice(), *mw, *mh)
+                    } else {
+                        let (m, mw, mh) = cache.get_or_compute(
+                            radius,
+                            brush.hardness,
+                            sub_x,
+                            sub_y,
+                            *pressure as f32,
+                        );
+                        (m.as_slice(), *mw as usize, *mh as usize)
+                    };
                 if step == 1 {
                     let ly_start = ly0.max(y0 - origin_y);
                     let ly_end = ly1.min(y0 + h as i64 - 1 - origin_y);
@@ -1267,7 +1282,13 @@ pub(crate) fn draw_stamp_with_pressure(
 ) {
     let use_fast_path = mode == BlendMode::Normal;
     let (origin_x, origin_y) = buffer.origin();
-    let geom = (origin_x, origin_y, buffer.width(), buffer.height(), buffer.step());
+    let geom = (
+        origin_x,
+        origin_y,
+        buffer.width(),
+        buffer.height(),
+        buffer.step(),
+    );
     stamp_mask_cached(
         geom,
         center_x,
@@ -1355,9 +1376,23 @@ mod dab_cache_ab {
         for i in 0..STAMPS {
             let cx = 100.0 + (i % 64) as f64;
             let cy = 100.0 + (i % 37) as f64;
-            stamp_mask_cached((buffer.origin().0, buffer.origin().1, buffer.width(), buffer.height(), buffer.step()), cx, cy, 12.0, 0.75, 0.5, |_, _, coverage| {
-                total += f64::from(coverage);
-            });
+            stamp_mask_cached(
+                (
+                    buffer.origin().0,
+                    buffer.origin().1,
+                    buffer.width(),
+                    buffer.height(),
+                    buffer.step(),
+                ),
+                cx,
+                cy,
+                12.0,
+                0.75,
+                0.5,
+                |_, _, coverage| {
+                    total += f64::from(coverage);
+                },
+            );
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         let ns = ms * 1_000_000.0 / STAMPS as f64;

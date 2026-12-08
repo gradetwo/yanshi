@@ -36,7 +36,9 @@ export function returnsAwaitable(source, name) {
   if (isAsyncFn(source, name)) return true;
   const body = functionBody(source, name);
   if (body === null) return false;
-  return /\breturn\s+(new\s+Promise|Promise\.(resolve|reject|all|race)|[A-Za-z_$][\w$]*Async\s*\()/.test(body);
+  if (/\breturn\s+(new\s+Promise|Promise\.(resolve|reject|all|race)|[A-Za-z_$][\w$]*Async\s*\()/.test(body)) return true;
+  const returned = [...body.matchAll(/\breturn\s+([A-Za-z_$][\w$]*)\s*;/g)].map((m) => m[1]);
+  return returned.some((name) => new RegExp(`\\b${name}\\.then\\s*=`).test(body));
 }
 
 export function functionBody(source, name) {
@@ -94,12 +96,14 @@ if (process.argv.includes("--self-test")) {
   const awaited = `function pickColorAt(event) {\n  return new Promise((r) => r(1));\n}\nawait pickColorAt(e);\n${REPAINT}`;
   const noRepaint = `function pickColorAt(event) {\n  return new Promise((r) => r(1));\n}\npickColorAt(e);\n`;
   const asyncOnly = `async function pickColorAt(event) {\n  return 1;\n}\npickColorAt(e);\n${REPAINT}`;
+  const thenable = `function pickColorAt(event) {\n  const out = { v: 1 };\n  out.then = (r) => r(out);\n  return out;\n}\npickColorAt(e);\n${REPAINT}`;
   const cases = [
     { name: "同步函数（**不返回可等待物 ✓）⇒ 报未完成", src: sync, want: "可等待物" },
     { name: "★ 乙的完整形状（**Promise ＋ 不 await ＋ 有回调 ✓）⇒ 该条不报 ★", src: okB, want: "clean" },
     { name: "★ 调用点 await 了 ⇒ 报「调用方被改动」★", src: awaited, want: "调用方被改动" },
     { name: "缺重绘回调 ⇒ 报「无法到达屏幕」", src: noRepaint, want: "无法到达屏幕" },
     { name: "async 函数 ＋ 不 await ＋ 有回调 ⇒ 该条不报（**`async` 也算 ✓）", src: asyncOnly, want: "clean" },
+    { name: "thenable 对象（.then 赋值后返回）⇒ 该条不报", src: thenable, want: "clean" },
   ];
   let wrong = 0;
   let red = 0;
@@ -119,6 +123,7 @@ if (process.argv.includes("--self-test")) {
     { name: "加一个 await", src: okB.replace("pickColorAt(e);", "await pickColorAt(e);"), want: "调用方被改动" },
     { name: "Promise ⇒ 普通返回", src: okB.replace("return new Promise((r) => r(1));", "return 1;"), want: "可等待物" },
     { name: "删掉重绘回调", src: okB.replace(REPAINT, ""), want: "无法到达屏幕" },
+    { name: "thenable 删 .then", src: thenable.replace("out.then = (r) => r(out);", ""), want: "可等待物" },
   ];
   for (const mu of muts) {
     const got = problems(mu.src, ONLY);

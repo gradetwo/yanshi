@@ -590,10 +590,13 @@ impl Buffer {
                             let dst_y0 = (y0 + off_y) as usize;
                             let dst_row_len = dst_w * 4;
                             let src_pixels = &source.pixels;
-                            let mut rest = &mut self.pixels[dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len];
-                            let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                            let mut rest = &mut self.pixels
+                                [dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len];
+                            let mut jobs: Vec<(usize, &mut [f32])> =
+                                Vec::with_capacity(bands.len());
                             for (rel_y, band_rows) in &bands {
-                                let (head, tail) = rest.split_at_mut(*band_rows as usize * dst_row_len);
+                                let (head, tail) =
+                                    rest.split_at_mut(*band_rows as usize * dst_row_len);
                                 jobs.push((*rel_y as usize, head));
                                 rest = tail;
                             }
@@ -701,8 +704,7 @@ impl Buffer {
                     rgba8[index + 2],
                     rgba8[index + 3],
                 ];
-                let mut pixel =
-                    crate::color::u8x4_to_linear_premul_with_table(decode_table, bytes);
+                let mut pixel = crate::color::u8x4_to_linear_premul_with_table(decode_table, bytes);
                 for value in pixel.iter_mut() {
                     *value *= factor;
                 }
@@ -1018,7 +1020,8 @@ impl Buffer {
                     let src = &source[y * width * 4..(y + 1) * width * 4];
                     let dst = &mut line[row * width * 4..(row + 1) * width * 4];
                     for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-                        let bytes = if sp[3] == 0.0 && sp[0] == 0.0 && sp[1] == 0.0 && sp[2] == 0.0 {
+                        let bytes = if sp[3] == 0.0 && sp[0] == 0.0 && sp[1] == 0.0 && sp[2] == 0.0
+                        {
                             bg_bytes
                         } else {
                             crate::color::composite_over_linear_u8lut(

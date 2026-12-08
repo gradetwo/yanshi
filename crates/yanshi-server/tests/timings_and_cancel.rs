@@ -1,11 +1,8 @@
-
 mod common;
+use common::registry;
 use common::temp_dir;
-use common::{registry};
 use serde_json::{json, Value};
-use yanshi_server::{
-    DocumentSettings, NewDocument, Role, ToolContext, Workspace,
-};
+use yanshi_server::{DocumentSettings, NewDocument, Role, ToolContext, Workspace};
 
 fn brush_workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

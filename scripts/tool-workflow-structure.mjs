@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**自检 ✓**）**：**把两个 `run` 放回 ⇒ **必红 ✓****。
+// **∴ 测退出码时**不许接管道**✗**（**∴ 第 676 轮的教训 ✓**）。
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";

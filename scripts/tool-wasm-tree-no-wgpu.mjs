@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **∴ 变异点 ✗**：**把产物换成一份更大的**（**或**把 `LIMIT_BYTES` 调小**）⇒ **∴ 必红** ✓
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 

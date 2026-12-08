@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//     —— **变异** ✗：**把该开关忽略掉（仍然建图）⇒ 必红 ✓**；
+//  ② **随后要 256 ⇒ 必须在合理预算内给出** ✓（**不得永远拿不到图 ✗**）。
+// **∴ 成对 ✓**：① 守"要快能快"✓；② 守"要图能有"✓。
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { mkdtempSync, writeFileSync } from "node:fs";

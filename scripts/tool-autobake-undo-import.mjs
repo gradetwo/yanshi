@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// 覆盖（四层齐：实现／输入触发／断言／变异，变异点见文末）：
+//      且附 bake_folded、bake_atom_seq（等于自动 Bake 的 seq），不是错误；
+//      附带字段（正常 revert）；
+//   ③ Undo 拦截（手动 Bake）：同一守卫对期 1 手动 Bake 同样生效（守卫与 kind 无关）；
+//   ④ 跨机导入：自动 Bake 的 origin 与 trigger 随 atoms.jsonl 走，导入后状态里
 
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";

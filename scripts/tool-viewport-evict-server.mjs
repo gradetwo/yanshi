@@ -1,6 +1,9 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异（能红的根据 ✓）**：去掉接线（或按**单个**订阅者视口淘汰 ✓）⇒ 读数不动 ⇒ **红** ✓。
 
-import { sleep, installJudgeTimeout } from "./lib/criteria-harness.mjs";
+import { sleep, installJudgeTimeout, installUncaughtGuard } from "./lib/criteria-harness.mjs";
+installUncaughtGuard();
 installJudgeTimeout(90000);
 const base = process.argv[2];
 if (!base) {

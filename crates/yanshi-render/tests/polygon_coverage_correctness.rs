@@ -1,4 +1,3 @@
-
 use yanshi_render::geometry::{point_in_polygon, polygon_coverage};
 
 #[test]

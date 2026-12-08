@@ -142,7 +142,10 @@ impl Profile {
             "svg" => Self::Svg,
             "study" => Self::Study,
             other => {
-                return Err(err_detail!(InvalidArgument, format!("未知 profile {other}")))
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("未知 profile {other}")
+                ))
             }
         })
     }
@@ -195,7 +198,10 @@ impl Profile {
             }
         }
         if out.is_empty() {
-            return Err(err_detail!(InvalidArgument, "--profile 不能为空 ⇒ 例如 core 或 all"));
+            return Err(err_detail!(
+                InvalidArgument,
+                "--profile 不能为空 ⇒ 例如 core 或 all"
+            ));
         }
         Ok(out)
     }
@@ -832,7 +838,13 @@ impl ToolRegistry {
             ));
         };
         if spec.mutating && !ctx.role.can_edit() {
-            return error_response(&err_detail!(PermissionDenied, format!("该 token 的角色是 {}，不允许调用会改动文档的工具 {name}（读类工具不受限）", ctx.role.as_str())));
+            return error_response(&err_detail!(
+                PermissionDenied,
+                format!(
+                    "该 token 的角色是 {}，不允许调用会改动文档的工具 {name}（读类工具不受限）",
+                    ctx.role.as_str()
+                )
+            ));
         }
         if let Err(error) = validate_args(spec, args) {
             let error = if name == "brush_stroke" {
@@ -1140,18 +1152,15 @@ pub fn tool_full_value(name: &str) -> Option<Value> {
 const NO_PARAMS: &[ParamSpec] = &[];
 
 fn args_object(args: &Value) -> Result<&Map<String, Value>> {
-    args.as_object().ok_or_else(|| {
-        err_detail!(InvalidArgument, "工具参数必须是 JSON 对象")
-    })
+    args.as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "工具参数必须是 JSON 对象"))
 }
 
 fn require_array(args: &Value, key: &str) -> Result<Vec<Value>> {
     args.get(key)
         .and_then(Value::as_array)
         .cloned()
-        .ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("缺少必需参数 {key}（应为数组）"))
-        })
+        .ok_or_else(|| err_detail!(InvalidArgument, format!("缺少必需参数 {key}（应为数组）")))
 }
 
 fn require_str(args: &Value, key: &str) -> Result<String> {
@@ -1463,13 +1472,19 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
         err_detail!(InvalidArgument, "形状缺少 geometry ✓：应形如 {\"kind\":\"rect\",\"bbox\":{\"x\":0,\"y\":0,\"w\":40,\"h\":30}}")
     })?;
     let geometry = geometry.as_object().ok_or_else(|| {
-        err_detail!(InvalidArgument, "geometry 必须是对象 ✓（含 kind 与其尺寸字段）")
+        err_detail!(
+            InvalidArgument,
+            "geometry 必须是对象 ✓（含 kind 与其尺寸字段）"
+        )
     })?;
     let kind = geometry
         .get("kind")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            err_detail!(InvalidArgument, "geometry 缺少 kind ✓：可用 rect / ellipse / polygon / path")
+            err_detail!(
+                InvalidArgument,
+                "geometry 缺少 kind ✓：可用 rect / ellipse / polygon / path"
+            )
         })?;
     match kind {
         "rect" | "ellipse" => {
@@ -1511,16 +1526,24 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
                 .map(|points| points.len())
                 .unwrap_or(0);
             if count < 3 {
-                bail_invalid!("{kind} 形状需要 geometry.points ✓（至少 3 个 [x,y] 点，实测 {count} 个）");
+                bail_invalid!(
+                    "{kind} 形状需要 geometry.points ✓（至少 3 个 [x,y] 点，实测 {count} 个）"
+                );
             }
         }
         "path" => {
             if let Some(d_value) = geometry.get("d") {
                 if geometry.get("subpaths").is_some() {
-                    return Err(err_detail!(InvalidArgument, "path 几何的 d 与 subpaths 只能给一个（二选一）".to_owned()));
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        "path 几何的 d 与 subpaths 只能给一个（二选一）".to_owned()
+                    ));
                 }
                 let Some(d_str) = d_value.as_str() else {
-                    return Err(err_detail!(InvalidArgument, "path 几何的 d 必须是字符串".to_owned()));
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        "path 几何的 d 必须是字符串".to_owned()
+                    ));
                 };
                 let subpaths = parse_svg_d(d_str).map_err(|reason| {
                     err_detail!(InvalidArgument, format!("path 几何非法：{reason}"))
@@ -1617,7 +1640,10 @@ fn parse_bbox(value: &Value) -> Result<Bbox> {
             }
         }
     }
-    Err(err_detail!(InvalidArgument, "region 必须是 {x,y,w,h} 或 [x,y,w,h]"))
+    Err(err_detail!(
+        InvalidArgument,
+        "region 必须是 {x,y,w,h} 或 [x,y,w,h]"
+    ))
 }
 
 pub(crate) fn push_warning(value: &mut Value, note: impl Into<String>) {
@@ -1629,7 +1655,9 @@ pub(crate) fn push_warning(value: &mut Value, note: impl Into<String>) {
 }
 
 pub(crate) fn open_doc<'a>(ctx: &'a ToolContext<'_>) -> Result<&'a crate::document::Document> {
-    ctx.workspace.document(&ctx.doc_id).ok_or_else(|| err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id)))
+    ctx.workspace
+        .document(&ctx.doc_id)
+        .ok_or_else(|| err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id)))
 }
 
 fn document_state(ctx: &mut ToolContext<'_>) -> Result<DocumentState> {
@@ -2021,7 +2049,10 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "unlock_layer" => write_lock_layer(ctx, args, false),
         "list_brushes" => read_list_brushes(ctx, args),
         "collect_diagnostics" => read_collect_diagnostics(ctx, args),
-        other => Err(err_detail!(InvalidArgument, format!("工具 {other} 尚未实现"))),
+        other => Err(err_detail!(
+            InvalidArgument,
+            format!("工具 {other} 尚未实现")
+        )),
     }
 }
 
@@ -2030,19 +2061,27 @@ fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .get("points")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            err_detail!(InvalidArgument, "缺少 points ⇒ 形如 [[120,64], [200,80]]（画布坐标，像素）")
+            err_detail!(
+                InvalidArgument,
+                "缺少 points ⇒ 形如 [[120,64], [200,80]]（画布坐标，像素）"
+            )
         })?;
     let mut points: Vec<(f64, f64)> = Vec::with_capacity(raw_points.len());
     for (index, point) in raw_points.iter().enumerate() {
         let pair = point.as_array().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("points[{index}] 应为 [x,y]，实际 {point}"))
+            err_detail!(
+                InvalidArgument,
+                format!("points[{index}] 应为 [x,y]，实际 {point}")
+            )
         })?;
-        let x = pair.first().and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字"))
-        })?;
-        let y = pair.get(1).and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字"))
-        })?;
+        let x = pair
+            .first()
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字")))?;
+        let y = pair
+            .get(1)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字")))?;
         points.push((x, y));
     }
     if points.is_empty() {
@@ -2119,7 +2158,10 @@ fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 fn read_sample_color(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let number = |key: &str| -> Result<f64> {
         args.get(key).and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("缺少 {key}（画布坐标，像素 ⇒ 例如 {{\"x\": 120, \"y\": 64}}）"))
+            err_detail!(
+                InvalidArgument,
+                format!("缺少 {key}（画布坐标，像素 ⇒ 例如 {{\"x\": 120, \"y\": 64}}）")
+            )
         })
     };
     let (x, y) = (number("x")?, number("y")?);
@@ -2144,9 +2186,9 @@ fn read_sample_color(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 fn require_f64(args: &Value, key: &str) -> Result<f64> {
-    args.get(key).and_then(Value::as_f64).ok_or_else(|| {
-        err_detail!(InvalidArgument, format!("{key} 必须是数值"))
-    })
+    args.get(key)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| err_detail!(InvalidArgument, format!("{key} 必须是数值")))
 }
 
 fn write_set_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
@@ -2169,7 +2211,16 @@ fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     {
         let document = open_doc(ctx)?;
         if !document.state().anchors.contains_key(&name) {
-            bail_invalid!("找不到锚点 {name} ⇒ 现有锚点：{}", document .state() .anchors .keys() .cloned() .collect::<Vec<_>>() .join(", "));
+            bail_invalid!(
+                "找不到锚点 {name} ⇒ 现有锚点：{}",
+                document
+                    .state()
+                    .anchors
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
     }
     let result = ctx.commit(AtomKind::DeleteAnchor, json!({ "name": name }))?;
@@ -2216,7 +2267,10 @@ fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         ],
     };
     if expected.is_empty() {
-        return Err(err_detail!(InvalidArgument, "points 解析后为空 ⇒ 每项要是 [x, y]"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "points 解析后为空 ⇒ 每项要是 [x, y]"
+        ));
     }
     let layer_id = match optional_str(args, "layer_id") {
         Some(explicit) => explicit,
@@ -2506,7 +2560,10 @@ fn validate_medium(data: &Value) -> Result<()> {
         return Ok(());
     };
     let object = medium.as_object().ok_or_else(|| {
-        err_detail!(InvalidArgument, "medium 必须是对象，形如 {\"id\": \"oil\", \"version\": 1}")
+        err_detail!(
+            InvalidArgument,
+            "medium 必须是对象，形如 {\"id\": \"oil\", \"version\": 1}"
+        )
     })?;
     let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
     if id.is_empty() {
@@ -2521,7 +2578,10 @@ fn validate_medium(data: &Value) -> Result<()> {
     match object.get("version").and_then(Value::as_u64) {
         Some(version) if version >= 1 => {}
         _ => {
-            return Err(err_detail!(InvalidArgument, "medium.version 必须是 ≥1 的整数"))
+            return Err(err_detail!(
+                InvalidArgument,
+                "medium.version 必须是 ≥1 的整数"
+            ))
         }
     }
     Ok(())
@@ -2605,7 +2665,11 @@ fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         None => match args.get("tool").and_then(Value::as_str) {
             Some(tool) => tool.to_string(),
             None => {
-                return Err(err_detail!(InvalidArgument, "缺少 name（要查的工具名，如 `stroke_path`；也接受 `tool` 这个写法）" .to_string()));
+                return Err(err_detail!(
+                    InvalidArgument,
+                    "缺少 name（要查的工具名，如 `stroke_path`；也接受 `tool` 这个写法）"
+                        .to_string()
+                ));
             }
         },
     };
@@ -2981,7 +3045,7 @@ fn read_get_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let state = document_state(ctx)?;
     let object = state.objects.get(&object_id).ok_or_else(|| {
         err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
-        .with_object(object_id.clone())
+            .with_object(object_id.clone())
     })?;
     let mut value = summary_object(object);
     value["data"] = object.data.clone();
@@ -3211,7 +3275,10 @@ fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     }
     if let Some(max_bytes) = optional_count(args, "max_bytes")? {
         if max_bytes < 64 * 1024 {
-            return Err(err_detail!(InvalidArgument, "max_bytes 太小（至少 65536）⇒ 诊断包至少要装得下 README 与元数据"));
+            return Err(err_detail!(
+                InvalidArgument,
+                "max_bytes 太小（至少 65536）⇒ 诊断包至少要装得下 README 与元数据"
+            ));
         }
         limits.max_archive_bytes = max_bytes as usize;
         limits.max_content_bytes = ((max_bytes as usize) / 4 * 3).max(32 * 1024);
@@ -3254,7 +3321,10 @@ fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         Some(raw) => {
             let path = guarded_output_path(&raw)?;
             std::fs::write(&path, &zip).map_err(|error| {
-                err_detail!(InvalidArgument, format!("写诊断包失败：{} ⇒ {error}", path.display()))
+                err_detail!(
+                    InvalidArgument,
+                    format!("写诊断包失败：{} ⇒ {error}", path.display())
+                )
             })?;
             value["archive_path"] = json!(path);
         }
@@ -3285,7 +3355,10 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         match kind {
             "raster" => Ok("raster"),
             "vector" => Ok("vector"),
-            other => Err(err_detail!(InvalidArgument, format!("kind=「{other}」不认识：只收 raster / vector（图层组与蒙版请用 type ✓）"))),
+            other => Err(err_detail!(
+                InvalidArgument,
+                format!("kind=「{other}」不认识：只收 raster / vector（图层组与蒙版请用 type ✓）")
+            )),
         }
     };
     let layer_type = match (optional_str(args, "kind"), optional_str(args, "type")) {
@@ -3302,7 +3375,9 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                 explicit.as_str(),
                 "raster" | "vector" | "layer_group" | "mask"
             ) {
-                bail_invalid!("type=「{explicit}」不认识：只收 raster / vector / layer_group / mask");
+                bail_invalid!(
+                    "type=「{explicit}」不认识：只收 raster / vector / layer_group / mask"
+                );
             }
             Some(explicit)
         }
@@ -3319,7 +3394,10 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }
     if let Some(value) = args.get("metadata") {
         let object = value.as_object().ok_or_else(|| {
-            err_detail!(InvalidArgument, "metadata 必须是对象（例如 {\"name_recipe\": {...}}）")
+            err_detail!(
+                InvalidArgument,
+                "metadata 必须是对象（例如 {\"name_recipe\": {...}}）"
+            )
         })?;
         payload["metadata"] = Value::Object(object.clone());
     }
@@ -3390,16 +3468,28 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let patch = patch.as_object().ok_or_else(|| missing("patch"))?;
     if let Some(value) = patch.get("blend_mode") {
         let name = value.as_str().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("blend_mode 必须是字符串 ⇒ 可用：{}", yanshi_render::blend::BlendMode::NAMES.join(" / ")))
+            err_detail!(
+                InvalidArgument,
+                format!(
+                    "blend_mode 必须是字符串 ⇒ 可用：{}",
+                    yanshi_render::blend::BlendMode::NAMES.join(" / ")
+                )
+            )
         })?;
         if yanshi_render::blend::BlendMode::parse(name).is_none() {
-            bail_invalid!("不支持的混合模式 {name} ⇒ 可用：{}", yanshi_render::blend::BlendMode::NAMES.join(" / "));
+            bail_invalid!(
+                "不支持的混合模式 {name} ⇒ 可用：{}",
+                yanshi_render::blend::BlendMode::NAMES.join(" / ")
+            );
         }
     }
     if let Some(value) = patch.get("parent_id") {
         if !value.is_null() {
             let parent = value.as_str().ok_or_else(|| {
-                err_detail!(InvalidArgument, "parent_id 必须是字符串（图层组 id）或 null（移出组）")
+                err_detail!(
+                    InvalidArgument,
+                    "parent_id 必须是字符串（图层组 id）或 null（移出组）"
+                )
             })?;
             let state = document_state(ctx)?;
             let target = state
@@ -3410,7 +3500,10 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                     err_detail!(ReferenceNotFound, format!("父图层组 {parent} 不存在"))
                 })?;
             if target.layer_type != yanshi_core::LayerType::LayerGroup {
-                bail_invalid!("{parent} 的类型是 {:?} ⇒ parent_id 只能指向 layer_group", target.layer_type);
+                bail_invalid!(
+                    "{parent} 的类型是 {:?} ⇒ parent_id 只能指向 layer_group",
+                    target.layer_type
+                );
             }
             if parent == layer_id {
                 return Err(err_detail!(InvalidArgument, "图层不能以自己为父"));
@@ -3503,10 +3596,16 @@ fn write_duplicate_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (source, objects, order) = {
         let state = document_state(ctx)?;
         let Some(layer) = state.layers.get(layer_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("图层 {layer_id} 不存在")
+            ));
         };
         if layer.is_deleted() {
-            return Err(err_detail!(ReferenceNotFound, format!("图层 {layer_id} 已被删除")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("图层 {layer_id} 已被删除")
+            ));
         }
         let mut objects: Vec<DupObject> = state
             .objects
@@ -3553,7 +3652,10 @@ fn write_duplicate_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
             )
         });
     let position = order.iter().position(|id| id == &layer_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不在存活图层序列里"))
+        err_detail!(
+            ReferenceNotFound,
+            format!("图层 {layer_id} 不在存活图层序列里")
+        )
     })? + 1;
     let mut target_order = order.clone();
     target_order.insert(position, new_layer_id.clone());
@@ -3650,7 +3752,10 @@ fn write_reorder_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         .map(str::to_owned)
         .collect();
     if ids.len() != order.len() {
-        return Err(err_detail!(InvalidArgument, "order 必须全部是图层 id 字符串"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "order 必须全部是图层 id 字符串"
+        ));
     }
     let state = document_state(ctx)?;
     let alive: BTreeSet<String> = state
@@ -3660,7 +3765,11 @@ fn write_reorder_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         .collect();
     let provided: BTreeSet<String> = ids.iter().cloned().collect();
     if alive != provided {
-        bail_invalid!("order 必须是全部存活图层的完整顺序（期望 {} 个，实际 {} 个）", alive.len(), provided.len());
+        bail_invalid!(
+            "order 必须是全部存活图层的完整顺序（期望 {} 个，实际 {} 个）",
+            alive.len(),
+            provided.len()
+        );
     }
     let result = ctx.commit(AtomKind::ReorderLayers, json!({ "order": ids }))?;
     finish_mutation(ctx, &result, None)
@@ -3676,11 +3785,17 @@ fn write_reorder_objects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         .map(str::to_owned)
         .collect();
     if ids.len() != order.len() {
-        return Err(err_detail!(InvalidArgument, "order 必须全部是对象 id 字符串"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "order 必须全部是对象 id 字符串"
+        ));
     }
     let state = document_state(ctx)?;
     if !state.layer_alive(layer_id.as_str()) {
-        return Err(err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("图层 {layer_id} 不存在")
+        ));
     }
     let alive: Vec<String> = state
         .objects_in_layer(layer_id.as_str())
@@ -3693,7 +3808,10 @@ fn write_reorder_objects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let alive_set: BTreeSet<String> = alive.iter().cloned().collect();
     let provided: BTreeSet<String> = ids.iter().cloned().collect();
     if ids.len() != provided.len() {
-        return Err(err_detail!(InvalidArgument, "order 含重复对象 id（重排须携带完整目标 z 序，不许重复）"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "order 含重复对象 id（重排须携带完整目标 z 序，不许重复）"
+        ));
     }
     if alive_set != provided {
         let missing: Vec<&String> = alive_set.difference(&provided).collect();
@@ -3777,7 +3895,10 @@ fn write_draw_text_with_font(
     let data = require_object(args, "data")?;
     let text = data.get("text").and_then(Value::as_str).unwrap_or_default();
     if text.is_empty() {
-        return Err(err_detail!(InvalidArgument, "data.text 不能为空（真字体那条路也要有文本 ✓）"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "data.text 不能为空（真字体那条路也要有文本 ✓）"
+        ));
     }
     if text.contains('\n') {
         return Err(err_detail!(InvalidArgument, "真字体路径只支持单行文本（含换行符 \\n 时响亮拒绝 ⇒ 多行请分行调用，或用 font=builtin）"));
@@ -3894,7 +4015,11 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             json!([0.0, 0.0, 0.0, 255.0])
         }
         None => {
-            return Err(err_detail!(InvalidArgument, "缺少 color（{r,g,b,a} 或 #rrggbb）⇒ 纯色填充必填；给了 texture 时可省略" .to_string()));
+            return Err(err_detail!(
+                InvalidArgument,
+                "缺少 color（{r,g,b,a} 或 #rrggbb）⇒ 纯色填充必填；给了 texture 时可省略"
+                    .to_string()
+            ));
         }
     };
     let mut texture = match args.get("texture") {
@@ -3922,16 +4047,24 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                         None | Some("linear") => {}
                         Some("min_error") => {}
                         Some(other) => {
-                            bail_invalid!("texture.seam 只能是 linear（min_error 尚未实现），得到 {other:?}");
+                            bail_invalid!(
+                                "texture.seam 只能是 linear（min_error 尚未实现），得到 {other:?}"
+                            );
                         }
                     }
                     if let Some(ramp) = value.get("brightness_ramp") {
                         let ramp = ramp.as_object().ok_or_else(|| {
-                            err_detail!(InvalidArgument, "texture.brightness_ramp 必须是对象 {axis, at_start, at_end}" .to_string())
+                            err_detail!(
+                                InvalidArgument,
+                                "texture.brightness_ramp 必须是对象 {axis, at_start, at_end}"
+                                    .to_string()
+                            )
                         })?;
                         let axis = ramp.get("axis").and_then(Value::as_str).unwrap_or("x");
                         if axis != "x" && axis != "y" {
-                            bail_invalid!("texture.brightness_ramp.axis 只能是 x / y，得到 {axis:?}");
+                            bail_invalid!(
+                                "texture.brightness_ramp.axis 只能是 x / y，得到 {axis:?}"
+                            );
                         }
                         for name in ["at_start", "at_end"] {
                             match ramp.get(name) {
@@ -3959,7 +4092,9 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                         None | Some("tile") => {}
                         Some("patch") => {}
                         Some(other) => {
-                            bail_invalid!("texture.mode 只能是 tile（patch 尚未实现），得到 {other:?}");
+                            bail_invalid!(
+                                "texture.mode 只能是 tile（patch 尚未实现），得到 {other:?}"
+                            );
                         }
                     }
                     let is_region = value.get("type").and_then(Value::as_str) == Some("region");
@@ -4027,7 +4162,9 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             Some(value.clone())
         }
         Some(other) => {
-            bail_invalid!("texture 必须是对象（{{\"type\":\"bitmap\",…}}）或缺省/\"smooth\"，得到 {other}");
+            bail_invalid!(
+                "texture 必须是对象（{{\"type\":\"bitmap\",…}}）或缺省/\"smooth\"，得到 {other}"
+            );
         }
     };
     let kind = shape
@@ -4215,10 +4352,17 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 .get("source")
                 .and_then(yanshi_core::Bbox::from_value)
                 .ok_or_else(|| {
-                    err_detail!(InvalidArgument, "texture.type=region 需要 source（{x,y,w,h}：从文档哪块取纹理）" .to_string())
+                    err_detail!(
+                        InvalidArgument,
+                        "texture.type=region 需要 source（{x,y,w,h}：从文档哪块取纹理）"
+                            .to_string()
+                    )
                 })?;
             if source.w <= 0.0 || source.h <= 0.0 {
-                return Err(err_detail!(InvalidArgument, "texture.source 面积为 0（宽高都要 > 0）⇒ region 取不到任何像素" .to_string()));
+                return Err(err_detail!(
+                    InvalidArgument,
+                    "texture.source 面积为 0（宽高都要 > 0）⇒ region 取不到任何像素".to_string()
+                ));
             }
             let layer_scope = spec
                 .get("layer_id")
@@ -4286,13 +4430,19 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                     .map(|(x, y, w, h)| yanshi_core::Bbox::new(x, y, w, h))
             })
             .ok_or_else(|| {
-                err_detail!(InvalidArgument, "纹理填充需要目标形状能解析出 bbox（rect/ellipse/polygon 都有）" .to_string())
+                err_detail!(
+                    InvalidArgument,
+                    "纹理填充需要目标形状能解析出 bbox（rect/ellipse/polygon 都有）".to_string()
+                )
             })?;
         let source = spec
             .get("source")
             .and_then(yanshi_core::Bbox::from_value)
             .ok_or_else(|| {
-                err_detail!(InvalidArgument, "texture 缺少 source（{x,y,w,h}，源矩形，文档坐标）".to_string())
+                err_detail!(
+                    InvalidArgument,
+                    "texture 缺少 source（{x,y,w,h}，源矩形，文档坐标）".to_string()
+                )
             })?;
         let gap = rect_gap(&source, &target);
         let min_distance = spec
@@ -4377,21 +4527,33 @@ fn validate_texture_blob(ctx: &mut ToolContext<'_>, spec: &mut Value) -> Result<
         .get("blob_hash")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            err_detail!(InvalidArgument, "texture 缺少 blob_hash（源位图的内容哈希）".to_string())
+            err_detail!(
+                InvalidArgument,
+                "texture 缺少 blob_hash（源位图的内容哈希）".to_string()
+            )
         })?
         .to_string();
     let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
-        err_detail!(InvalidArgument, format!("texture.blob_hash 非法：{hash_text}"))
+        err_detail!(
+            InvalidArgument,
+            format!("texture.blob_hash 非法：{hash_text}")
+        )
     })?;
     let bytes = ctx.workspace.store().get(&hash).map_err(|_| {
-        err_detail!(ReferenceNotFound, format!("texture.blob_hash 指向的 blob 不在存储里：{hash_text} ⇒ 先用 put_blob 上传"))
+        err_detail!(
+            ReferenceNotFound,
+            format!("texture.blob_hash 指向的 blob 不在存储里：{hash_text} ⇒ 先用 put_blob 上传")
+        )
     })?;
     let (width, height) = (
         spec.get("width").and_then(Value::as_u64).unwrap_or(0) as usize,
         spec.get("height").and_then(Value::as_u64).unwrap_or(0) as usize,
     );
     if width == 0 || height == 0 {
-        return Err(err_detail!(InvalidArgument, "texture 缺少 width/height（源位图的像素尺寸，用来校验字节数 ✓）".to_string()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "texture 缺少 width/height（源位图的像素尺寸，用来校验字节数 ✓）".to_string()
+        ));
     }
     let declared = spec
         .get("mime_type")
@@ -4413,7 +4575,10 @@ fn validate_texture_blob(ctx: &mut ToolContext<'_>, spec: &mut Value) -> Result<
         }
         "image/png" => {
             let Some((pw, ph, _)) = yanshi_render::png::decode_png(&bytes) else {
-                bail_invalid!("texture.blob_hash 声明为 image/png 但**解不开**（{} 字节）⇒ 检查上传的字节", bytes.len());
+                bail_invalid!(
+                    "texture.blob_hash 声明为 image/png 但**解不开**（{} 字节）⇒ 检查上传的字节",
+                    bytes.len()
+                );
             };
             if (pw as usize, ph as usize) != (width, height) {
                 bail_invalid!("texture.blob_hash 的 PNG 尺寸是 {pw}×{ph}，与 width/height 声明的 {width}×{height} 不符");
@@ -4560,11 +4725,10 @@ fn draw_evidence_bbox(data: &Value, kind: AtomKind) -> Option<Bbox> {
                 })?;
             Some(expand(base, margin))
         }
-        AtomKind::Fill => {
-            data.get("bbox")
-                .and_then(|value| parse_bbox(value).ok())
-                .map(|bbox| expand(bbox, 1.0))
-        }
+        AtomKind::Fill => data
+            .get("bbox")
+            .and_then(|value| parse_bbox(value).ok())
+            .map(|bbox| expand(bbox, 1.0)),
         AtomKind::DrawText => {
             let (px, py) = data
                 .get("position")
@@ -4960,7 +5124,10 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
             }
         };
         let bbox = parse_bbox(&region).map_err(|_| {
-            err_detail!(InvalidArgument, "fill 的 region 必须是 {x,y,w,h} 或 [x,y,w,h]")
+            err_detail!(
+                InvalidArgument,
+                "fill 的 region 必须是 {x,y,w,h} 或 [x,y,w,h]"
+            )
         })?;
         let object = data.as_object_mut().expect("data 已是对象");
         object.remove("region");
@@ -5032,7 +5199,10 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
 
 fn region_erase_points(region: &Value, size: f64) -> Result<Vec<(f64, f64)>> {
     let bbox = parse_bbox(region).map_err(|_| {
-        err_detail!(InvalidArgument, "erase 的 data.region 必须是 {x,y,w,h} 或 [x,y,w,h]")
+        err_detail!(
+            InvalidArgument,
+            "erase 的 data.region 必须是 {x,y,w,h} 或 [x,y,w,h]"
+        )
     })?;
     let step = (size / 2.0).max(1.0);
     let cols = (bbox.w / step).floor() as i64 + 1;
@@ -5135,9 +5305,7 @@ fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<
     let Some(guide) = args.get("path_guide") else {
         return Ok(None);
     };
-    let invalid = |message: String| {
-        err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| err_detail!(InvalidArgument, message);
     let Some(guide) = guide.as_object() else {
         return Err(invalid(
             "path_guide 必须是对象 {object_id|subpaths, snap_radius}".to_owned(),
@@ -5216,9 +5384,7 @@ fn apply_path_guide_xy(
 }
 
 fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let invalid = |message: String| {
-        err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| err_detail!(InvalidArgument, message);
     let ref_id = optional_str(args, "path_object_id");
     let inline = args.get("subpaths");
     let d_str = optional_str(args, "d");
@@ -5284,7 +5450,9 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 ..
             } => subpaths,
             _ => {
-                bail_invalid!("对象 {object_id} 不是 path 形状（需要 draw_shape 建的 kind=path 对象）");
+                bail_invalid!(
+                    "对象 {object_id} 不是 path 形状（需要 draw_shape 建的 kind=path 对象）"
+                );
             }
         }
     } else {
@@ -5367,7 +5535,10 @@ fn write_update_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         }
     }
     if atoms.is_empty() {
-        return Err(err_detail!(InvalidArgument, "patch 中没有可修改的对象属性；改笔用 update_stroke"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "patch 中没有可修改的对象属性；改笔用 update_stroke"
+        ));
     }
     let changeset = Changeset::new_id();
     let results = ctx.commit_changeset(atoms, changeset.clone())?;
@@ -5402,7 +5573,10 @@ fn ensure_stroke_restylable(kind: ObjectType, object_id: &str) -> Result<()> {
             "是修图对象（retouch / liquify）：没有可改的笔迹数据 ⇒ 请用对应工具重做"
         }
     };
-    Err(err_detail!(InvalidArgument, format!("update_stroke 只作用于笔迹（stroke）与路径（path）；对象 {object_id} {otherwise}"))
+    Err(err_detail!(
+        InvalidArgument,
+        format!("update_stroke 只作用于笔迹（stroke）与路径（path）；对象 {object_id} {otherwise}")
+    )
     .with_object(object_id.to_owned()))
 }
 
@@ -5413,12 +5587,8 @@ fn restyle_baked_brush_stroke(
     layer_id: &str,
     data: &Value,
 ) -> Result<Value> {
-    let refuse = |why: String| {
-        Err(
-            err_detail!(InvalidArgument, why)
-                .with_object(object_id.to_owned()),
-        )
-    };
+    let refuse =
+        |why: String| Err(err_detail!(InvalidArgument, why).with_object(object_id.to_owned()));
     let Some(source) = data.get("source") else {
         return refuse(format!(
             "对象 {object_id} 是光栅补丁，且**没有留下来源参数** ⇒ 颜色已经烘进像素、无法反推画法 ✓；             要换色请**撤销后用想要的颜色重画一笔** ✓"
@@ -5451,7 +5621,10 @@ fn restyle_baked_brush_stroke(
         .get("brush")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("对象 {object_id} 的来源里没有 brush"))
+            err_detail!(
+                InvalidArgument,
+                format!("对象 {object_id} 的来源里没有 brush")
+            )
         })?
         .to_owned();
     let size = core
@@ -5539,7 +5712,7 @@ fn write_update_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     let state = document_state(ctx)?;
     let object = state.objects.get(&object_id).ok_or_else(|| {
         err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
-        .with_object(object_id.clone())
+            .with_object(object_id.clone())
     })?;
     if object.object_type == ObjectType::RasterPatch {
         let layer_id = object.layer_id.clone();
@@ -5564,7 +5737,10 @@ fn write_update_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     }
     if args.get("core").is_none() && args.get("preset").is_none() && args.get("advanced").is_none()
     {
-        return Err(err_detail!(InvalidArgument, "update_stroke 需要 core / preset / advanced 至少一项"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "update_stroke 需要 core / preset / advanced 至少一项"
+        ));
     }
     validate_colors(&data)?;
     let layer_id = object.layer_id.clone();
@@ -5605,7 +5781,10 @@ fn check_group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Result<()> 
     if state.objects.get(group_id).map(|object| object.object_type)
         != Some(yanshi_core::ObjectType::Group)
     {
-        return Err(err_detail!(ReferenceNotFound, format!("组 {group_id} 不存在（或不是对象组）")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("组 {group_id} 不存在（或不是对象组）")
+        ));
     }
     Ok(())
 }
@@ -5614,7 +5793,10 @@ fn read_get_dependency_graph(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
     if !state.objects.contains_key(object_id.as_str()) {
-        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("对象 {object_id} 不存在")
+        ));
     }
     let dependents = yanshi_render::dirty::dependents_of(&state, &object_id);
     let mut references: Vec<String> = Vec::new();
@@ -5647,12 +5829,17 @@ fn write_update_sync_policy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     let instance_id = require_str(args, "instance_id")?;
     let policy = require_str(args, "policy")?;
     if policy != "all" && policy != "none" {
-        bail_invalid!("本片只支持 policy: all 或 none（收到 {policy}）—— partial 需要设计 9.3 的依赖图传播");
+        bail_invalid!(
+            "本片只支持 policy: all 或 none（收到 {policy}）—— partial 需要设计 9.3 的依赖图传播"
+        );
     }
     {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(instance_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("实例 {instance_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("实例 {instance_id} 不存在")
+            ));
         };
         if object.object_type != yanshi_core::ObjectType::Instance {
             bail_invalid!("{instance_id} 不是实例");
@@ -5670,7 +5857,10 @@ fn write_update_override(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(instance_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("实例 {instance_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("实例 {instance_id} 不存在")
+            ));
         };
         if object.object_type != yanshi_core::ObjectType::Instance {
             bail_invalid!("{instance_id} 不是实例");
@@ -5697,7 +5887,10 @@ fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (layer_id, master_data, transform) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(instance_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("实例 {instance_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("实例 {instance_id} 不存在")
+            ));
         };
         if object.object_type != yanshi_core::ObjectType::Instance {
             bail_invalid!("{instance_id} 不是实例");
@@ -5712,10 +5905,16 @@ fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
                 err_detail!(InvalidArgument, "实例缺少 master_ref.object_id".to_owned())
             })?;
         let Some(master) = state.objects.get(master_id) else {
-            return Err(err_detail!(ReferenceNotFound, format!("master {master_id} 不存在，无法脱离")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("master {master_id} 不存在，无法脱离")
+            ));
         };
         if master.is_deleted() {
-            return Err(err_detail!(PreconditionFailed, format!("master {master_id} 已被删除，无法脱离")));
+            return Err(err_detail!(
+                PreconditionFailed,
+                format!("master {master_id} 已被删除，无法脱离")
+            ));
         }
         let local = object
             .data
@@ -5764,13 +5963,19 @@ fn write_link_to_master(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     {
         let state = document_state(ctx)?;
         let Some(instance) = state.objects.get(instance_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("实例 {instance_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("实例 {instance_id} 不存在")
+            ));
         };
         if instance.object_type != yanshi_core::ObjectType::Instance {
             bail_invalid!("{instance_id} 不是实例");
         }
         if !state.objects.contains_key(master_id.as_str()) {
-            return Err(err_detail!(ReferenceNotFound, format!("master {master_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("master {master_id} 不存在")
+            ));
         }
     }
     let local_transform = {
@@ -5803,7 +6008,10 @@ fn read_get_resolved_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let (object_type, master_id, local_transform) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 不存在")
+            ));
         };
         (
             object.object_type,
@@ -5823,7 +6031,10 @@ fn read_get_resolved_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let bbox = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 不存在")
+            ));
         };
         yanshi_render::object::object_bbox_in(&state, object)
     };
@@ -5895,18 +6106,26 @@ fn write_create_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let master_id = require_str(args, "master_id")?;
     if let Some(override_value) = args.get("override") {
         if !override_value.is_null() {
-            return Err(err_detail!(InvalidArgument, "本片不支持 instance.override（需要设计 9.3 的缓存与依赖图传播）".to_owned()));
+            return Err(err_detail!(
+                InvalidArgument,
+                "本片不支持 instance.override（需要设计 9.3 的缓存与依赖图传播）".to_owned()
+            ));
         }
     }
     if let Some(policy) = args.get("sync_policy").and_then(Value::as_str) {
         if policy != "all" {
-            bail_invalid!("本片只支持 sync_policy: all（收到 {policy}）—— 需要设计 9.3 的依赖图传播");
+            bail_invalid!(
+                "本片只支持 sync_policy: all（收到 {policy}）—— 需要设计 9.3 的依赖图传播"
+            );
         }
     }
     {
         let state = document_state(ctx)?;
         if !state.objects.contains_key(master_id.as_str()) {
-            return Err(err_detail!(ReferenceNotFound, format!("master {master_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("master {master_id} 不存在")
+            ));
         }
     }
     let local_transform = args
@@ -5948,7 +6167,10 @@ fn write_create_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         let state = document_state(ctx)?;
         for member in &members {
             let Some(object) = state.objects.get(member) else {
-                return Err(err_detail!(ReferenceNotFound, format!("组成员 {member} 不存在")));
+                return Err(err_detail!(
+                    ReferenceNotFound,
+                    format!("组成员 {member} 不存在")
+                ));
             };
             if object.object_type == yanshi_core::ObjectType::Group {
                 bail_invalid!("本片不支持组嵌套（{member} 也是组）—— 需要设计 9.2 的派生解析");
@@ -5978,10 +6200,16 @@ fn write_add_to_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 不存在")
+            ));
         };
         if object.object_type == yanshi_core::ObjectType::Group {
-            return Err(err_detail!(InvalidArgument, "本片不支持组嵌套（需要设计 9.2 的派生解析）".to_owned()));
+            return Err(err_detail!(
+                InvalidArgument,
+                "本片不支持组嵌套（需要设计 9.2 的派生解析）".to_owned()
+            ));
         }
     }
     if !members.iter().any(|member| member == &object_id) {
@@ -6058,7 +6286,10 @@ fn node_xy(node: &Value) -> (f64, f64) {
 fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let at = args.get("at").and_then(Value::as_u64).ok_or_else(|| {
-        err_detail!(InvalidArgument, "split 需要 at（切开处的节点下标）".to_owned())
+        err_detail!(
+            InvalidArgument,
+            "split 需要 at（切开处的节点下标）".to_owned()
+        )
     })? as usize;
     let right_id = args
         .get("right_id")
@@ -6068,7 +6299,10 @@ fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (layer_id, data, nodes, closed) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 不存在")
+            ));
         };
         if object.object_type != yanshi_core::ObjectType::Path {
             bail_invalid!("{object_id} 不是路径（split 作用于路径的节点）");
@@ -6090,7 +6324,10 @@ fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         return Err(err_detail!(InvalidArgument, "split 不支持闭合路径：闭合环在一个节点处切不开（需要两个切口），而设计未规定第二个切口如何给出 ⇒ 这里明确拒绝，不擅自发明" .to_owned()));
     }
     if at == 0 || at + 1 >= nodes.len() {
-        bail_invalid!("at 必须是内部的节点下标（1..{}），两侧都要留节点", nodes.len().saturating_sub(2));
+        bail_invalid!(
+            "at 必须是内部的节点下标（1..{}），两侧都要留节点",
+            nodes.len().saturating_sub(2)
+        );
     }
     let mut left = nodes[..=at].to_vec();
     let mut right = nodes[at..].to_vec();
@@ -6166,9 +6403,7 @@ fn simplify_closed_ring(ring: &[(f64, f64)], eps: f64) -> Vec<(f64, f64)> {
 }
 
 fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let invalid = |message: String| {
-        err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| err_detail!(InvalidArgument, message);
     let Some(ids) = args.get("object_ids").and_then(Value::as_array) else {
         return Err(invalid(
             "object_ids 必填（形状对象 id 数组，至少 2 个）".to_owned(),
@@ -6246,7 +6481,9 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
                     ..
                 } => {
                     if !has_fill {
-                        bail_invalid!("对象 {id} 没有填充区域（纯描边形状布尔无从谈起；path 要先给填充色）");
+                        bail_invalid!(
+                            "对象 {id} 没有填充区域（纯描边形状布尔无从谈起；path 要先给填充色）"
+                        );
                     }
                     let shape_extent = match kind {
                         yanshi_render::object::ShapeKind::Path => {
@@ -6370,7 +6607,13 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         kept.push(simplified);
     }
     if kept.is_empty() {
-        return Err(err_detail!(PreconditionFailed, format!("布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓", object_ids.join(", "))));
+        return Err(err_detail!(
+            PreconditionFailed,
+            format!(
+                "布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓",
+                object_ids.join(", ")
+            )
+        ));
     }
     let points_total: usize = kept.iter().map(Vec::len).sum();
     let result_id = args
@@ -6467,9 +6710,7 @@ fn write_combine_shapes_vector(
 ) -> Result<Value> {
     use yanshi_render::path::{flatten_subpath, FillRule, PathSeg, Subpath};
     use yanshi_render::polygon::BooleanMode;
-    let invalid = |message: String| {
-        err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| err_detail!(InvalidArgument, message);
     let bool_mode = match mode {
         "union" => BooleanMode::Union,
         "subtract" => BooleanMode::Subtract,
@@ -6559,7 +6800,13 @@ fn write_combine_shapes_vector(
     let kept: Vec<Vec<(f64, f64)>> = match acc {
         Some((rings, _)) if !acc_empty => rings,
         _ => {
-            return Err(err_detail!(PreconditionFailed, format!("布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓", object_ids.join(", "))));
+            return Err(err_detail!(
+                PreconditionFailed,
+                format!(
+                    "布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓",
+                    object_ids.join(", ")
+                )
+            ));
         }
     };
     let points_total: usize = kept.iter().map(Vec::len).sum();
@@ -6681,7 +6928,9 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                         .and_then(Value::as_str)
                         .unwrap_or("rect");
                     if kind != "polygon" {
-                        bail_invalid!("{id} 是 {kind} 形状 —— 布尔只支持多边形（请先 convert_to_shape）");
+                        bail_invalid!(
+                            "{id} 是 {kind} 形状 —— 布尔只支持多边形（请先 convert_to_shape）"
+                        );
                     }
                     Ok(object
                         .data
@@ -6691,7 +6940,10 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                         .map(|points| points.iter().map(point_xy).collect())
                         .unwrap_or_default())
                 }
-                other => Err(err_detail!(InvalidArgument, format!("{id} 是 {other:?} —— 布尔只作用于路径、笔迹或多边形形状"))),
+                other => Err(err_detail!(
+                    InvalidArgument,
+                    format!("{id} 是 {other:?} —— 布尔只作用于路径、笔迹或多边形形状")
+                )),
             }
         };
         let first = read(&object_id)?;
@@ -6702,10 +6954,21 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         (object.layer_id.clone(), first, second)
     };
     let rings = boolean(&first, &second, mode).map_err(|error| {
-        err_detail!(InvalidArgument, format!("布尔运算无法进行：{}", error.detail()))
+        err_detail!(
+            InvalidArgument,
+            format!("布尔运算无法进行：{}", error.detail())
+        )
     })?;
     if rings.is_empty() {
-        return Err(err_detail!(PreconditionFailed, format!("布尔结果为空集（{} 与 {} 的 {}）—— 空集没有可以落成对象的多边形", object_id, other_id, mode.as_str())));
+        return Err(err_detail!(
+            PreconditionFailed,
+            format!(
+                "布尔结果为空集（{} 与 {} 的 {}）—— 空集没有可以落成对象的多边形",
+                object_id,
+                other_id,
+                mode.as_str()
+            )
+        ));
     }
     let changeset = yanshi_core::Changeset::new_id();
     let previous = ctx.changeset.replace(changeset.clone());
@@ -6802,7 +7065,10 @@ fn write_convert_to_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let (layer_id, data, object_type) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 不存在")
+            ));
         };
         (
             object.layer_id.clone(),
@@ -6826,11 +7092,19 @@ fn write_convert_to_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             .map(|points| points.iter().map(point_xy).collect())
             .unwrap_or_default(),
         other => {
-            return Err(err_detail!(InvalidArgument, format!("{object_id} 是 {other:?}（convert_to_shape 只接受路径或笔迹；形状无需再转）")))
+            return Err(err_detail!(
+                InvalidArgument,
+                format!(
+                    "{object_id} 是 {other:?}（convert_to_shape 只接受路径或笔迹；形状无需再转）"
+                )
+            ))
         }
     };
     if points.len() < 3 {
-        bail_invalid!("多边形至少需要三个顶点（当前 {} 个）—— 少于三个点转成形状没有面积可言", points.len());
+        bail_invalid!(
+            "多边形至少需要三个顶点（当前 {} 个）—— 少于三个点转成形状没有面积可言",
+            points.len()
+        );
     }
     let min_x = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
     let min_y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
@@ -6882,10 +7156,15 @@ fn write_convert_to_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (layer_id, data) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 不存在")
+            ));
         };
         if object.object_type != yanshi_core::ObjectType::Stroke {
-            bail_invalid!("{object_id} 不是笔迹（本片的 convert_to_path 只从笔迹转换；路径转路径无需转换）");
+            bail_invalid!(
+                "{object_id} 不是笔迹（本片的 convert_to_path 只从笔迹转换；路径转路径无需转换）"
+            );
         }
         (object.layer_id.clone(), object.data.clone())
     };
@@ -6893,7 +7172,10 @@ fn write_convert_to_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         bail_invalid!("{object_id} 没有 points");
     };
     if points.len() < 2 {
-        return Err(err_detail!(InvalidArgument, "路径至少需要两个节点".to_owned()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "路径至少需要两个节点".to_owned()
+        ));
     }
     let nodes: Vec<Value> = points
         .iter()
@@ -6941,7 +7223,10 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let (current, bbox) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 不存在")
+            ));
         };
         (
             object.transform,
@@ -6955,14 +7240,20 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             match (x, y) {
                 (Some(x), Some(y)) => (x, y),
                 _ => {
-                    return Err(err_detail!(InvalidArgument, "anchor 需要 {x, y}".to_owned()))
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        "anchor 需要 {x, y}".to_owned()
+                    ))
                 }
             }
         }
         _ => match bbox {
             Some(bbox) => (bbox.x + bbox.w / 2.0, bbox.y + bbox.h / 2.0),
             None => {
-                return Err(err_detail!(PreconditionFailed, "对象当前没有可用的包围盒，无法推出缺省 anchor；请显式给出 anchor" .to_owned()))
+                return Err(err_detail!(
+                    PreconditionFailed,
+                    "对象当前没有可用的包围盒，无法推出缺省 anchor；请显式给出 anchor".to_owned()
+                ))
             }
         },
     };
@@ -6979,9 +7270,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         let degrees = rotate
             .get("degrees")
             .and_then(Value::as_f64)
-            .ok_or_else(|| {
-                err_detail!(InvalidArgument, "rotate 需要 {degrees}".to_owned())
-            })?;
+            .ok_or_else(|| err_detail!(InvalidArgument, "rotate 需要 {degrees}".to_owned()))?;
         let radians = degrees.to_radians();
         let (sin, cos) = (radians.sin(), radians.cos());
         local = [cos, sin, -sin, cos, 0.0, 0.0];
@@ -6989,7 +7278,10 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         let sx = scale.get("x").and_then(Value::as_f64).unwrap_or(1.0);
         let sy = scale.get("y").and_then(Value::as_f64).unwrap_or(sx);
         if sx.abs() < 1e-6 && sy.abs() < 1e-6 {
-            return Err(err_detail!(InvalidArgument, "scale 不能两个方向都为 0（会把对象压成空）".to_owned()));
+            return Err(err_detail!(
+                InvalidArgument,
+                "scale 不能两个方向都为 0（会把对象压成空）".to_owned()
+            ));
         }
         local = [sx, 0.0, 0.0, sy, 0.0, 0.0];
     } else if let Some(translate) = args.get("translate").filter(|value| !value.is_null()) {
@@ -7116,10 +7408,16 @@ fn write_restore_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         (tombstones, present, alive)
     };
     if !state_present {
-        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 从未存在过（日志里没有它的删除记录，也不在状态里）")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("对象 {object_id} 从未存在过（日志里没有它的删除记录，也不在状态里）")
+        ));
     }
     if tombstones.is_empty() {
-        return Err(err_detail!(PreconditionFailed, format!("对象 {object_id} 没有被删除过，无需恢复")));
+        return Err(err_detail!(
+            PreconditionFailed,
+            format!("对象 {object_id} 没有被删除过，无需恢复")
+        ));
     }
     if alive {
         return Ok(
@@ -7182,7 +7480,10 @@ fn read_get_object_history(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let document = open_doc(ctx)?;
     let state = document.state().clone();
     let Some(object) = state.objects.get(object_id.as_str()) else {
-        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("对象 {object_id} 不存在")
+        ));
     };
     let versions: Vec<String> = object.versions.clone();
     let mut action: std::collections::BTreeMap<String, (u64, String)> =
@@ -7510,7 +7811,10 @@ fn read_get_ancestors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
     if !state.objects.contains_key(object_id.as_str()) {
-        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("对象 {object_id} 不存在")
+        ));
     }
     let mut chain: Vec<Value> = Vec::new();
     let mut cursor = object_id.clone();
@@ -7538,7 +7842,10 @@ fn read_get_descendants(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
     if !state.objects.contains_key(object_id.as_str()) {
-        return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("对象 {object_id} 不存在")
+        ));
     }
     let descendants = yanshi_render::dirty::dependents_of(&state, &object_id);
     Ok(json!({
@@ -7828,9 +8135,9 @@ fn write_clear_reference(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 
 fn write_set_preferences(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let raw = require_object(args, "values")?;
-    let values = raw.as_object().ok_or_else(|| {
-        err_detail!(InvalidArgument, "values 必须是一个对象 {键: 值}")
-    })?;
+    let values = raw
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "values 必须是一个对象 {键: 值}"))?;
     let preferences = ctx.workspace.set_preferences(values)?;
     Ok(json!({
         "preferences": preferences,
@@ -7854,7 +8161,10 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             targets.push((atom.id.clone(), false));
         }
         if found == 0 {
-            return Err(err_detail!(ReferenceNotFound, format!("变更集 {changeset_id} 不存在（日志里没有属于它的原子）")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("变更集 {changeset_id} 不存在（日志里没有属于它的原子）")
+            ));
         }
         (targets, skipped_history)
     };
@@ -7872,7 +8182,10 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
 fn write_begin_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     match ctx.workspace.begin_changeset(&ctx.doc_id, &ctx.session) {
         Some(changeset) => Ok(json!({"ok": true, "changeset_id": changeset, "open": true})),
-        None => Err(err_detail!(PreconditionFailed, "本会话已经有一个打开的变更集：先 commit_changeset 或 abort_changeset".to_owned())),
+        None => Err(err_detail!(
+            PreconditionFailed,
+            "本会话已经有一个打开的变更集：先 commit_changeset 或 abort_changeset".to_owned()
+        )),
     }
 }
 
@@ -7887,7 +8200,10 @@ fn write_blob_gc(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .unwrap_or(0);
     let report = ctx.workspace.blob_lifecycle(ttl_days, now_ms)?;
     if !dry_run && !confirm {
-        return Err(err_detail!(InvalidArgument, "回收是不可逆的：需要 dry_run: false **与** confirm: true 同时给".to_owned()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "回收是不可逆的：需要 dry_run: false **与** confirm: true 同时给".to_owned()
+        ));
     }
     let mut response = json!({
         "ok": true,
@@ -7938,11 +8254,15 @@ fn parse_offline_atoms(ctx: &ToolContext<'_>, args: &Value) -> Result<Vec<Atom>>
     }
     let mut atoms = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
-        let kind_value = entry.get("kind").cloned().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("atoms[{index}] 缺少 kind"))
-        })?;
+        let kind_value = entry
+            .get("kind")
+            .cloned()
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("atoms[{index}] 缺少 kind")))?;
         let kind: AtomKind = serde_json::from_value(kind_value).map_err(|error| {
-            err_detail!(InvalidArgument, format!("atoms[{index}] 的 kind 无法识别：{error}"))
+            err_detail!(
+                InvalidArgument,
+                format!("atoms[{index}] 的 kind 无法识别：{error}")
+            )
         })?;
         let payload = entry.get("payload").cloned().unwrap_or_else(|| json!({}));
         let actor = entry
@@ -8038,9 +8358,7 @@ fn write_apply_stash(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .into_iter()
         .find(|stash| stash.id == stash_id)
         .cloned()
-        .ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("悬空变更集 {stash_id} 不存在"))
-        })?;
+        .ok_or_else(|| err_detail!(ReferenceNotFound, format!("悬空变更集 {stash_id} 不存在")))?;
     {
         let document = ctx.workspace.document(&entry.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", entry.doc_id))
@@ -8085,7 +8403,10 @@ fn write_discard_stash(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value
             "atoms": entry.atoms.len(),
             "blobs_kept": entry.blob_refs.len(),
         })),
-        None => Err(err_detail!(ReferenceNotFound, format!("悬空变更集 {stash_id} 不存在"))),
+        None => Err(err_detail!(
+            ReferenceNotFound,
+            format!("悬空变更集 {stash_id} 不存在")
+        )),
     }
 }
 
@@ -8093,22 +8414,33 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let filter_name = optional_str(args, "filter").unwrap_or_else(|| "bilinear".to_owned());
     let filter = yanshi_core::resample::ResampleFilter::parse(&filter_name).ok_or_else(|| {
-        err_detail!(InvalidArgument, format!("未知滤镜 {filter_name}（可用 nearest / bilinear）"))
+        err_detail!(
+            InvalidArgument,
+            format!("未知滤镜 {filter_name}（可用 nearest / bilinear）")
+        )
     })?;
     let (data, source_width, source_height, source_hash) = {
         let state = document_state(ctx)?;
-        let object = state.objects.get(object_id.as_str()).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
-        })?;
+        let object = state
+            .objects
+            .get(object_id.as_str())
+            .ok_or_else(|| err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")))?;
         if object.is_deleted() {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 已删除")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 已删除")
+            ));
         }
         if object.object_type != ObjectType::RasterPatch {
-            bail_invalid!("resample 只作用于光栅对象（raster_patch）；{object_id} 的类型是 {:?}", object.object_type);
+            bail_invalid!(
+                "resample 只作用于光栅对象（raster_patch）；{object_id} 的类型是 {:?}",
+                object.object_type
+            );
         }
-        let bitmap = object.data.get("bitmap").cloned().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("对象 {object_id} 没有 bitmap"))
-        })?;
+        let bitmap =
+            object.data.get("bitmap").cloned().ok_or_else(|| {
+                err_detail!(InvalidArgument, format!("对象 {object_id} 没有 bitmap"))
+            })?;
         let mime = bitmap
             .get("mime_type")
             .and_then(Value::as_str)
@@ -8121,7 +8453,10 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             .get("blob_hash")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                err_detail!(InvalidArgument, format!("对象 {object_id} 的 bitmap 缺少 blob_hash"))
+                err_detail!(
+                    InvalidArgument,
+                    format!("对象 {object_id} 的 bitmap 缺少 blob_hash")
+                )
             })?
             .to_owned();
         let width = object
@@ -8157,7 +8492,10 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             ((source_height as f64 * factor).round() as u32).max(1),
         ),
         _ => {
-            return Err(err_detail!(InvalidArgument, "resample 需要 width 与 height，或 scale（二者之一，明确给 ✓）".to_owned()))
+            return Err(err_detail!(
+                InvalidArgument,
+                "resample 需要 width 与 height，或 scale（二者之一，明确给 ✓）".to_owned()
+            ))
         }
     };
     const MAX_EDGE: u32 = 16_384;
@@ -8176,10 +8514,16 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         && target_h == source_height
         && filter == yanshi_core::resample::ResampleFilter::Nearest
     {
-        return Err(err_detail!(PreconditionFailed, "同尺寸 + nearest 是恒等变换 ⇒ 不提交无意义的原子".to_owned()));
+        return Err(err_detail!(
+            PreconditionFailed,
+            "同尺寸 + nearest 是恒等变换 ⇒ 不提交无意义的原子".to_owned()
+        ));
     }
     let source_hash: yanshi_core::BlobHash = source_hash.parse().map_err(|_| {
-        err_detail!(InvalidArgument, "对象位图的 blob_hash 不是合法哈希".to_owned())
+        err_detail!(
+            InvalidArgument,
+            "对象位图的 blob_hash 不是合法哈希".to_owned()
+        )
     })?;
     let source = ctx.workspace.store().get(&source_hash)?;
     let resampled = yanshi_core::resample::resample_rgba(
@@ -8191,7 +8535,14 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         filter,
     )
     .ok_or_else(|| {
-        err_detail!(InvalidArgument, format!("位图与尺寸不符：像素 {} 字节，声明 {source_width}×{source_height}（应为 {} 字节）", source.len(), source_width as usize * source_height as usize * 4))
+        err_detail!(
+            InvalidArgument,
+            format!(
+                "位图与尺寸不符：像素 {} 字节，声明 {source_width}×{source_height}（应为 {} 字节）",
+                source.len(),
+                source_width as usize * source_height as usize * 4
+            )
+        )
     })?;
     let new_hash = ctx.workspace.store().put(&resampled)?;
     let mut new_data = data.clone();
@@ -8235,7 +8586,10 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let resolution = require_str(args, "resolution")?;
     const RESOLUTIONS: [&str; 4] = ["keep_ours", "keep_theirs", "discard", "merge"];
     if !RESOLUTIONS.contains(&resolution.as_str()) {
-        bail_invalid!("未知的 resolution {resolution}（可用：{}）", RESOLUTIONS.join(" / "));
+        bail_invalid!(
+            "未知的 resolution {resolution}（可用：{}）",
+            RESOLUTIONS.join(" / ")
+        );
     }
     let conflict_layer_id = match optional_str(args, "conflict_layer_id") {
         Some(id) => id,
@@ -8256,10 +8610,19 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             match found.len() {
                 1 => found[0].clone(),
                 0 => {
-                    return Err(err_detail!(ReferenceNotFound, "找不到冲突图层（metadata.conflict = true 的图层）".to_owned()))
+                    return Err(err_detail!(
+                        ReferenceNotFound,
+                        "找不到冲突图层（metadata.conflict = true 的图层）".to_owned()
+                    ))
                 }
                 _ => {
-                    return Err(err_detail!(InvalidArgument, format!("有 {} 个冲突图层，请用 conflict_layer_id 指明（不猜 ✗）", found.len())))
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        format!(
+                            "有 {} 个冲突图层，请用 conflict_layer_id 指明（不猜 ✗）",
+                            found.len()
+                        )
+                    ))
                 }
             }
         }
@@ -8267,7 +8630,10 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let (ours, our_objects) = {
         let state = document_state(ctx)?;
         if !state.layers.contains_key(conflict_layer_id.as_str()) {
-            return Err(err_detail!(ReferenceNotFound, format!("冲突图层 {conflict_layer_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("冲突图层 {conflict_layer_id} 不存在")
+            ));
         }
         let objects: Vec<String> = state
             .objects
@@ -8294,7 +8660,10 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         bail_invalid!("{resolution} 需要 opponent_atom_id（冲突错误里带的是哪个原子 ✓）");
     }
     if resolution == "keep_ours" && formal.is_none() {
-        return Err(err_detail!(InvalidArgument, "keep_ours 需要 formal_layer_id：我们的对象要移回哪个正式图层".to_owned()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "keep_ours 需要 formal_layer_id：我们的对象要移回哪个正式图层".to_owned()
+        ));
     }
     let changeset = yanshi_core::Changeset::new_id();
     let previous = ctx.changeset.replace(changeset.clone());
@@ -8402,13 +8771,19 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
 fn write_begin_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     match ctx.workspace.begin_transaction(&ctx.doc_id, &ctx.session) {
         Some(changeset) => Ok(json!({"ok": true, "changeset_id": changeset, "transaction": true})),
-        None => Err(err_detail!(PreconditionFailed, "本会话已经有一个打开的变更集或事务：先 commit/abort 收尾".to_owned())),
+        None => Err(err_detail!(
+            PreconditionFailed,
+            "本会话已经有一个打开的变更集或事务：先 commit/abort 收尾".to_owned()
+        )),
     }
 }
 
 fn write_commit_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.transaction(&ctx.doc_id, &ctx.session) else {
-        return Err(err_detail!(PreconditionFailed, "本会话没有打开的事务（先 begin_transaction）".to_owned()));
+        return Err(err_detail!(
+            PreconditionFailed,
+            "本会话没有打开的事务（先 begin_transaction）".to_owned()
+        ));
     };
     let atoms = changeset_atom_count(ctx, &changeset)?;
     ctx.workspace.close_transaction(&ctx.doc_id, &ctx.session);
@@ -8417,7 +8792,10 @@ fn write_commit_transaction(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<
 
 fn write_commit_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.close_changeset(&ctx.doc_id, &ctx.session) else {
-        return Err(err_detail!(PreconditionFailed, "本会话没有打开的变更集（先 begin_changeset）".to_owned()));
+        return Err(err_detail!(
+            PreconditionFailed,
+            "本会话没有打开的变更集（先 begin_changeset）".to_owned()
+        ));
     };
     let atoms = changeset_atom_count(ctx, &changeset)?;
     Ok(json!({"ok": true, "changeset_id": changeset, "atoms": atoms, "open": false}))
@@ -8425,7 +8803,10 @@ fn write_commit_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Va
 
 fn write_abort_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.close_changeset(&ctx.doc_id, &ctx.session) else {
-        return Err(err_detail!(PreconditionFailed, "本会话没有打开的变更集（先 begin_changeset）".to_owned()));
+        return Err(err_detail!(
+            PreconditionFailed,
+            "本会话没有打开的变更集（先 begin_changeset）".to_owned()
+        ));
     };
     let (reverted, revert_changeset_id) = revert_changeset_atoms(ctx, &changeset)?;
     Ok(
@@ -8505,7 +8886,10 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (object_type, mut points, data) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {object_id} 不存在")
+            ));
         };
         match object.object_type {
             yanshi_core::ObjectType::Stroke => {
@@ -8527,13 +8911,23 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 (object.object_type, nodes, object.data.clone())
             }
             _ => {
-                return Err(err_detail!(InvalidArgument, format!("{object_id} 既不是笔迹也不是路径（path_edit 作用于它们的点/节点）")))
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("{object_id} 既不是笔迹也不是路径（path_edit 作用于它们的点/节点）")
+                ))
             }
         }
     };
     let is_path = object_type == yanshi_core::ObjectType::Path;
     if points.is_empty() {
-        return Err(err_detail!(InvalidArgument, if is_path { format!("{object_id} 没有 nodes") } else { format!("{object_id} 没有 points") }));
+        return Err(err_detail!(
+            InvalidArgument,
+            if is_path {
+                format!("{object_id} 没有 nodes")
+            } else {
+                format!("{object_id} 没有 points")
+            }
+        ));
     }
 
     match op.as_str() {
@@ -8606,15 +9000,23 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let is_merge = op == "merge";
     let other_id = require_str(args, "other_id")?;
     if other_id == object_id {
-        return Err(err_detail!(InvalidArgument, "join 的两个对象不能是同一个".to_owned()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "join 的两个对象不能是同一个".to_owned()
+        ));
     }
     let other_points: Vec<Value> = {
         let state = document_state(ctx)?;
         let Some(other) = state.objects.get(other_id.as_str()) else {
-            return Err(err_detail!(ReferenceNotFound, format!("对象 {other_id} 不存在")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("对象 {other_id} 不存在")
+            ));
         };
         if other.object_type != object_type {
-            bail_invalid!("{other_id} 与 {object_id} 不是同一类对象（join 要求同类：笔迹接笔迹、路径接路径）");
+            bail_invalid!(
+                "{other_id} 与 {object_id} 不是同一类对象（join 要求同类：笔迹接笔迹、路径接路径）"
+            );
         }
         if !matches!(
             other.object_type,
@@ -8667,7 +9069,10 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     points.extend(other_nodes);
     if is_merge {
         if !is_path {
-            return Err(err_detail!(InvalidArgument, "merge 只作用于路径（笔迹没有控制柄，接缝无从平滑；请用 join）".to_owned()));
+            return Err(err_detail!(
+                InvalidArgument,
+                "merge 只作用于路径（笔迹没有控制柄，接缝无从平滑；请用 join）".to_owned()
+            ));
         }
         let (sx, sy) = node_xy(&points[seam - 1]);
         let (nx, ny) = node_xy(&points[seam]);
@@ -8738,7 +9143,10 @@ fn write_move_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         payload["transform"] = transform.clone();
     }
     if payload.get("transform").is_none() {
-        return Err(err_detail!(InvalidArgument, "move_object 需要 delta 或 transform"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "move_object 需要 delta 或 transform"
+        ));
     }
     let result = ctx.commit(AtomKind::Move, payload)?;
     let region = region_of(&result);
@@ -8804,7 +9212,13 @@ fn read_get_inflight(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 
 fn write_cancel_operation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if !ctx.role.can_edit() {
-        return Err(err_detail!(PermissionDenied, format!("该 token 的角色是 {} ⇒ 不允许取消别人的操作（读类查询不受限）", ctx.role.as_str())));
+        return Err(err_detail!(
+            PermissionDenied,
+            format!(
+                "该 token 的角色是 {} ⇒ 不允许取消别人的操作（读类查询不受限）",
+                ctx.role.as_str()
+            )
+        ));
     }
     let wanted = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &wanted)?;
@@ -8833,17 +9247,26 @@ fn load_brush_json(ctx: &ToolContext<'_>, brush_name: &str) -> Result<(String, V
     let (name, _brush) = load_brush(ctx.workspace, brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
     let text = std::fs::read_to_string(&source).map_err(|error| {
-        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", source.display()))
+        err_detail!(
+            ReferenceNotFound,
+            format!("读不到笔刷 {}：{error}", source.display())
+        )
     })?;
     let data: Value = serde_json::from_str(&text).map_err(|error| {
-        err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb JSON：{error}"))
+        err_detail!(
+            InvalidArgument,
+            format!("{name} 不是合法的 .myb JSON：{error}")
+        )
     })?;
     Ok((name, data))
 }
 
 fn persist_brush_json(ctx: &mut ToolContext<'_>, name: &str, data: &Value) -> Result<Value> {
     let bytes = serde_json::to_vec_pretty(data).map_err(|error| {
-        err_detail!(PreconditionFailed, format!("{name} 的笔刷 JSON 序列化失败 ⇒ 未写入任何字节：{error}"))
+        err_detail!(
+            PreconditionFailed,
+            format!("{name} 的笔刷 JSON 序列化失败 ⇒ 未写入任何字节：{error}")
+        )
     })?;
     write_import_asset(
         ctx,
@@ -8862,7 +9285,10 @@ fn read_get_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let (name, brush) = load_brush(ctx.workspace, &brush_name)?;
     if format == "myb" {
         let text = hokusai::myb::to_string_pretty(&brush).map_err(|error| {
-            err_detail!(PreconditionFailed, format!("{name} 序列化 .myb 失败：{error}"))
+            err_detail!(
+                PreconditionFailed,
+                format!("{name} 序列化 .myb 失败：{error}")
+            )
         })?;
         return Ok(json!({
             "ok": true,
@@ -8936,25 +9362,44 @@ fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let setting_name = require_str(args, "setting")?;
     let input_name = require_str(args, "input")?;
     let setting = hokusai::BrushSetting::from_cname(&setting_name).ok_or_else(|| {
-        err_detail!(InvalidArgument, format!("未知笔刷设置 {setting_name} ⇒ 用 get_brush_dynamics 看全部 {} 项规范名", hokusai::BrushSetting::ALL.len()))
+        err_detail!(
+            InvalidArgument,
+            format!(
+                "未知笔刷设置 {setting_name} ⇒ 用 get_brush_dynamics 看全部 {} 项规范名",
+                hokusai::BrushSetting::ALL.len()
+            )
+        )
     })?;
     if hokusai::BrushInput::from_cname(&input_name).is_none() {
         let known: Vec<&str> = hokusai::BrushInput::ALL.iter().map(|i| i.cname()).collect();
-        bail_invalid!("未知输入 {input_name} ⇒ 已知输入共 {} 个：{}", known.len(), known.join(" / "));
+        bail_invalid!(
+            "未知输入 {input_name} ⇒ 已知输入共 {} 个：{}",
+            known.len(),
+            known.join(" / ")
+        );
     }
     let raw_points = args
         .get("points")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            err_detail!(InvalidArgument, "points 必须是 [[输入值, 偏移], …] 数组".to_string())
+            err_detail!(
+                InvalidArgument,
+                "points 必须是 [[输入值, 偏移], …] 数组".to_string()
+            )
         })?;
     if raw_points.is_empty() {
-        return Err(err_detail!(InvalidArgument, "points 至少要有一个点".to_string()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "points 至少要有一个点".to_string()
+        ));
     }
     let mut points: Vec<(f64, f64)> = Vec::with_capacity(raw_points.len());
     for (index, pair) in raw_points.iter().enumerate() {
         let pair = pair.as_array().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("points[{index}] 必须是 [输入值, 偏移]"))
+            err_detail!(
+                InvalidArgument,
+                format!("points[{index}] 必须是 [输入值, 偏移]")
+            )
         })?;
         let (Some(x), Some(y)) = (
             pair.first().and_then(Value::as_f64),
@@ -8971,7 +9416,10 @@ fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (name, mut data) = load_brush_json(ctx, &brush_name)?;
     let (_, parsed) = load_brush(ctx.workspace, &brush_name)?;
     let Some(settings) = data.get_mut("settings").and_then(Value::as_object_mut) else {
-        return Err(err_detail!(InvalidArgument, "这份 .myb 里没有 settings 对象".to_string()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "这份 .myb 里没有 settings 对象".to_string()
+        ));
     };
     let entry = settings
         .entry(setting_name.clone())
@@ -9039,11 +9487,17 @@ fn write_apply_curve_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     };
     let Some((_, knots)) = SHAPES.iter().find(|(name, _)| *name == shape_key) else {
         let known: Vec<&str> = SHAPES.iter().map(|(name, _)| *name).collect();
-        bail_invalid!("未知曲线形状 {shape_name} ⇒ 可用：{}（另别名 ease-in-out = s-curve）", known.join(" / "));
+        bail_invalid!(
+            "未知曲线形状 {shape_name} ⇒ 可用：{}（另别名 ease-in-out = s-curve）",
+            known.join(" / ")
+        );
     };
     let target = optional_str(args, "target").unwrap_or_else(|| "size_pressure".to_string());
     if !TARGETS.contains(&target.as_str()) {
-        bail_invalid!("target 必须是七个语义键之一（{}）；任意 {{设置}}_{{输入}} 曲线用 set_brush_curve", TARGETS.join(" / "));
+        bail_invalid!(
+            "target 必须是七个语义键之一（{}）；任意 {{设置}}_{{输入}} 曲线用 set_brush_curve",
+            TARGETS.join(" / ")
+        );
     }
     let points: Vec<Value> = knots.iter().map(|(x, y)| json!([x, y])).collect();
     let applied = write_set_brush_dynamics(
@@ -9067,10 +9521,16 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     let (name, _brush) = load_brush(ctx.workspace, &brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
     let text = std::fs::read_to_string(&source).map_err(|error| {
-        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", source.display()))
+        err_detail!(
+            ReferenceNotFound,
+            format!("读不到笔刷 {}：{error}", source.display())
+        )
     })?;
     let mut data: Value = serde_json::from_str(&text).map_err(|error| {
-        err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb JSON：{error}"))
+        err_detail!(
+            InvalidArgument,
+            format!("{name} 不是合法的 .myb JSON：{error}")
+        )
     })?;
     const MAPPING: [(&str, &str, &str); 7] = [
         ("size_pressure", "radius_logarithmic", "pressure"),
@@ -9106,7 +9566,10 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
             bail_invalid!("{key} 一个点都没有 ⇒ 曲线没意义");
         }
         let Some(settings) = data.get_mut("settings").and_then(Value::as_object_mut) else {
-            return Err(err_detail!(InvalidArgument, "这份 .myb 里没有 settings 对象".to_string()));
+            return Err(err_detail!(
+                InvalidArgument,
+                "这份 .myb 里没有 settings 对象".to_string()
+            ));
         };
         let entry = settings
             .entry(setting.to_string())
@@ -9254,7 +9717,10 @@ fn read_get_brush_settings(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let (name, _brush) = load_brush(ctx.workspace, &brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
     let text = std::fs::read_to_string(&source).map_err(|error| {
-        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", source.display()))
+        err_detail!(
+            ReferenceNotFound,
+            format!("读不到笔刷 {}：{error}", source.display())
+        )
     })?;
     let parsed = hokusai::myb::from_str(&text).map_err(|error| {
         err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb：{error}"))
@@ -9291,22 +9757,38 @@ fn read_get_brush_settings(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
 fn write_set_brush_setting(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let setting = require_str(args, "setting")?;
-    let value = args.get("value").and_then(Value::as_f64).ok_or_else(|| {
-        err_detail!(InvalidArgument, "value 必须是数字".to_string())
-    })?;
+    let value = args
+        .get("value")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| err_detail!(InvalidArgument, "value 必须是数字".to_string()))?;
     let canonical = hokusai::BrushSetting::from_cname(&setting).ok_or_else(|| {
-        err_detail!(InvalidArgument, format!("未知笔刷设置 {setting} ⇒ 用 get_brush_settings 看可用名字（共 {} 项）", hokusai::BrushSetting::ALL.len()))
+        err_detail!(
+            InvalidArgument,
+            format!(
+                "未知笔刷设置 {setting} ⇒ 用 get_brush_settings 看可用名字（共 {} 项）",
+                hokusai::BrushSetting::ALL.len()
+            )
+        )
     })?;
     let (name, _brush) = load_brush(ctx.workspace, &brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
     let text = std::fs::read_to_string(&source).map_err(|error| {
-        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", source.display()))
+        err_detail!(
+            ReferenceNotFound,
+            format!("读不到笔刷 {}：{error}", source.display())
+        )
     })?;
     let mut data: Value = serde_json::from_str(&text).map_err(|error| {
-        err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb JSON：{error}"))
+        err_detail!(
+            InvalidArgument,
+            format!("{name} 不是合法的 .myb JSON：{error}")
+        )
     })?;
     let Some(settings) = data.get_mut("settings").and_then(Value::as_object_mut) else {
-        return Err(err_detail!(InvalidArgument, "这份 .myb 里没有 settings 对象".to_string()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "这份 .myb 里没有 settings 对象".to_string()
+        ));
     };
     let entry = settings
         .entry(canonical.cname().to_string())
@@ -9355,7 +9837,10 @@ fn write_set_property(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let layer_id = optional_str(args, "layer_id");
     let is_layer = layer_id.is_some();
     if object_id.is_none() && layer_id.is_none() {
-        return Err(err_detail!(InvalidArgument, "set_property 需要 object_id 或 layer_id"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "set_property 需要 object_id 或 layer_id"
+        ));
     }
     let mut payload = json!({"key": key, "value": value});
     if let Some(object_id) = object_id {
@@ -9420,8 +9905,7 @@ impl EffectKind {
 }
 
 fn parse_cube_lut(text: &str) -> Result<(u32, Vec<f32>)> {
-    let err =
-        |detail: String| err_detail!(InvalidArgument, detail);
+    let err = |detail: String| err_detail!(InvalidArgument, detail);
     let mut size: Option<u32> = None;
     let mut domain_min: Option<[f32; 3]> = None;
     let mut domain_max: Option<[f32; 3]> = None;
@@ -9551,7 +10035,10 @@ fn resolve_lut_path(
         crate::file_source::max_upload_bytes(),
     )?;
     let text = String::from_utf8(bytes).map_err(|_| {
-        err_detail!(InvalidArgument, format!("color_lut 的 path 不是 UTF-8 文本：{path}"))
+        err_detail!(
+            InvalidArgument,
+            format!("color_lut 的 path 不是 UTF-8 文本：{path}")
+        )
     })?;
     let (size, table) = parse_cube_lut(&text)?;
     if size > 64 {
@@ -9771,11 +10258,9 @@ fn revive_effect_in_place(
         return Err(err_detail!(InvalidArgument, format!("对象 {object_id} 已被删除且效果是「{existing_name}」，与本次要落的「{name}」不一致，拒绝复活改名；请先 restore_object 恢复或换 object_id"))
         .with_object(object_id.to_owned()));
     }
-    if existing.layer_id != layer_id {
-        if state.layer_alive(&existing.layer_id) {
-            return Err(err_detail!(InvalidArgument, format!("对象 {object_id} 已被删除且属于图层 {}（它还在），与本次目标图层 {layer_id} 不一致，复活不跨层；请先 restore_object 恢复后移层，或换 object_id", existing.layer_id))
-            .with_object(object_id.to_owned()));
-        }
+    if existing.layer_id != layer_id && state.layer_alive(&existing.layer_id) {
+        return Err(err_detail!(InvalidArgument, format!("对象 {object_id} 已被删除且属于图层 {}（它还在），与本次目标图层 {layer_id} 不一致，复活不跨层；请先 restore_object 恢复后移层，或换 object_id", existing.layer_id))
+        .with_object(object_id.to_owned()));
     }
     let orphan: Option<(String, String)> =
         if existing.layer_id != layer_id && !state.layer_alive(&existing.layer_id) {
@@ -9890,18 +10375,24 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
             )
         };
         let Some(item_object) = item.as_object() else {
-            bail_invalid!("adjustments[{index}]（第 {} 项）必须是对象 {{adjustment_type, params, layer_id?}}", index + 1);
+            bail_invalid!(
+                "adjustments[{index}]（第 {} 项）必须是对象 {{adjustment_type, params, layer_id?}}",
+                index + 1
+            );
         };
         let item_args = Value::Object(item_object.clone());
         let layer_id = optional_str(&item_args, "layer_id")
             .or_else(|| default_layer.clone())
             .ok_or_else(|| {
-                wrap(err_detail!(InvalidArgument, "缺少 layer_id（项内与顶层都没给）"))
+                wrap(err_detail!(
+                    InvalidArgument,
+                    "缺少 layer_id（项内与顶层都没给）"
+                ))
             })?;
         if !state.layers.contains_key(&layer_id) {
             return Err(wrap(
                 err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
-                .with_layer(layer_id.clone()),
+                    .with_layer(layer_id.clone()),
             ));
         }
         let name = require_str(&item_args, "adjustment_type").map_err(wrap)?;
@@ -9914,11 +10405,17 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         let object_id = optional_str(&item_args, "object_id")
             .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
         if !seen_ids.insert(object_id.clone()) {
-            return Err(wrap(err_detail!(InvalidArgument, format!("object_id {object_id} 在配方内重复"))));
+            return Err(wrap(err_detail!(
+                InvalidArgument,
+                format!("object_id {object_id} 在配方内重复")
+            )));
         }
         match object_slot(&state, &object_id) {
             ObjectSlot::Alive => {
-                return Err(wrap(err_detail!(InvalidArgument, format!("object_id {object_id} 已存在"))));
+                return Err(wrap(err_detail!(
+                    InvalidArgument,
+                    format!("object_id {object_id} 已存在")
+                )));
             }
             ObjectSlot::Tombstoned => {
                 return Err(wrap(err_detail!(InvalidArgument, format!("object_id {object_id} 已被删除（墓碑）；批量配方只收新 id——先用 restore_object 恢复，或用 add_adjustment 以同 id 复活并换新参数"))));
@@ -10009,7 +10506,7 @@ fn write_update_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind
     let state = document_state(ctx)?;
     let object = state.objects.get(&object_id).ok_or_else(|| {
         err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
-        .with_object(object_id.clone())
+            .with_object(object_id.clone())
     })?;
     if object.object_type
         != match kind {
@@ -10022,7 +10519,11 @@ fn write_update_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind
             ObjectType::Adjustment => "请用 update_adjustment",
             _ => "请用 update_filter / update_adjustment",
         };
-        bail_invalid!("{object_id} 不是{}对象（它是{}对象）；{pointer}", kind.object_type(), object_type_name(object.object_type));
+        bail_invalid!(
+            "{object_id} 不是{}对象（它是{}对象）；{pointer}",
+            kind.object_type(),
+            object_type_name(object.object_type)
+        );
     }
     let existing_name = object
         .data
@@ -10231,16 +10732,14 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
     }
     let mut parsed: Vec<[f64; 2]> = Vec::with_capacity(points.len());
     for point in points {
-        let pair = point.as_array().ok_or_else(|| {
-            err_detail!(InvalidArgument, "修图的 points 必须是 [[x,y], ...]")
-        })?;
+        let pair = point
+            .as_array()
+            .ok_or_else(|| err_detail!(InvalidArgument, "修图的 points 必须是 [[x,y], ...]"))?;
         let x = pair.first().and_then(Value::as_f64);
         let y = pair.get(1).and_then(Value::as_f64);
         match (x, y) {
             (Some(x), Some(y)) => parsed.push([x, y]),
-            _ => {
-                return Err(err_detail!(InvalidArgument, "修图的点必须是数字"))
-            }
+            _ => return Err(err_detail!(InvalidArgument, "修图的点必须是数字")),
         }
     }
     let size_hint = args.get("size").and_then(Value::as_f64).unwrap_or(24.0);
@@ -10266,7 +10765,10 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
         let dx = offset.first().and_then(Value::as_f64).unwrap_or(0.0);
         let dy = offset.get(1).and_then(Value::as_f64).unwrap_or(0.0);
         if dx == 0.0 && dy == 0.0 {
-            return Err(err_detail!(InvalidArgument, "source_offset 不能是 [0,0]（那样只会自我复制）"));
+            return Err(err_detail!(
+                InvalidArgument,
+                "source_offset 不能是 [0,0]（那样只会自我复制）"
+            ));
         }
         enforce_reach(
             dx.abs().max(dy.abs()) + size_hint / 2.0 + 2.0,
@@ -10420,12 +10922,9 @@ fn read_estimate_dehaze(ctx: &mut ToolContext<'_>) -> Result<Value> {
         &ctx.doc_id,
         Bbox::new(0.0, 0.0, width as f64, height as f64),
     )?;
-    let (air, dark_mean) = yanshi_render::estimate_atmospheric_light(
-        raw_width, raw_height, &pixels,
-    )
-    .ok_or_else(|| {
-        err_detail!(InvalidArgument, "像素数与尺寸不匹配，无法估计")
-    })?;
+    let (air, dark_mean) =
+        yanshi_render::estimate_atmospheric_light(raw_width, raw_height, &pixels)
+            .ok_or_else(|| err_detail!(InvalidArgument, "像素数与尺寸不匹配，无法估计"))?;
     let suggested_omega = (0.6 + dark_mean * 0.6).clamp(0.6, 0.95);
     Ok(json!({
         "air": air,
@@ -10443,17 +10942,15 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
     }
     let mut parsed: Vec<[f64; 2]> = Vec::with_capacity(points.len());
     for point in &points {
-        let pair = point.as_array().ok_or_else(|| {
-            err_detail!(InvalidArgument, "liquify 的 points 必须是 [[x,y], ...]")
-        })?;
+        let pair = point
+            .as_array()
+            .ok_or_else(|| err_detail!(InvalidArgument, "liquify 的 points 必须是 [[x,y], ...]"))?;
         match (
             pair.first().and_then(Value::as_f64),
             pair.get(1).and_then(Value::as_f64),
         ) {
             (Some(x), Some(y)) => parsed.push([x, y]),
-            _ => {
-                return Err(err_detail!(InvalidArgument, "liquify 的点必须是数字"))
-            }
+            _ => return Err(err_detail!(InvalidArgument, "liquify 的点必须是数字")),
         }
     }
     let (dx, dy) = if mode == "push" {
@@ -10482,7 +10979,10 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
     }
     let liquify_reach = size / 2.0 + strength * size + 2.0;
     if liquify_reach > yanshi_render::MAX_EFFECT_PADDING as f64 {
-        bail_invalid!("size 与 strength 组合需要区域外扩 {liquify_reach:.0}px，超过内核上限 {}px", yanshi_render::MAX_EFFECT_PADDING);
+        bail_invalid!(
+            "size 与 strength 组合需要区域外扩 {liquify_reach:.0}px，超过内核上限 {}px",
+            yanshi_render::MAX_EFFECT_PADDING
+        );
     }
     let object_id = optional_str(args, "object_id")
         .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
@@ -10593,7 +11093,10 @@ fn write_suggest(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         None => 5,
         Some(value) if (0..=9).contains(&value) => value,
         Some(value) => {
-            return Err(err_detail!(InvalidArgument, format!("priority 必须在 0..9 内，得到 {value}")))
+            return Err(err_detail!(
+                InvalidArgument,
+                format!("priority 必须在 0..9 内，得到 {value}")
+            ))
         }
     };
     let annotation_id = optional_str(args, "annotation_id");
@@ -10639,16 +11142,20 @@ fn all_implemented_profiles() -> Vec<Profile> {
 fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let suggestion_id = optional_str(args, "suggestion_id");
     let patch = if let Some(patch) = args.get("patch") {
-        patch.as_array().cloned().ok_or_else(|| {
-            err_detail!(InvalidArgument, "patch 必须是数组")
-        })?
+        patch
+            .as_array()
+            .cloned()
+            .ok_or_else(|| err_detail!(InvalidArgument, "patch 必须是数组"))?
     } else {
         let Some(suggestion_id) = suggestion_id.clone() else {
             return Err(err_detail!(InvalidArgument, "需要 suggestion_id 或 patch"));
         };
         let document = open_doc(ctx)?;
         let atom = document.log().get(&suggestion_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
+            err_detail!(
+                ReferenceNotFound,
+                format!("建议 {suggestion_id} 不在日志中")
+            )
         })?;
         if atom.kind != AtomKind::Suggest {
             bail_invalid!("{suggestion_id} 不是建议（suggest）原子");
@@ -10833,9 +11340,9 @@ fn check_single_step(
     layers: &mut BTreeSet<String>,
     objects: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let spec = registry.get(tool).ok_or_else(|| {
-        err_detail!(InvalidArgument, format!("未知工具 {tool}"))
-    })?;
+    let spec = registry
+        .get(tool)
+        .ok_or_else(|| err_detail!(InvalidArgument, format!("未知工具 {tool}")))?;
     if !spec.mutating {
         bail_invalid!("{tool} 是只读工具，不能作为补丁步骤");
     }
@@ -10862,9 +11369,10 @@ fn preflight_patch(ctx: &mut ToolContext<'_>, patch: &[Value]) -> Result<()> {
         )
     };
     for step in patch {
-        let tool = step.get("tool").and_then(Value::as_str).ok_or_else(|| {
-            err_detail!(InvalidArgument, "补丁步骤缺少 tool")
-        })?;
+        let tool = step
+            .get("tool")
+            .and_then(Value::as_str)
+            .ok_or_else(|| err_detail!(InvalidArgument, "补丁步骤缺少 tool"))?;
         let args = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
         check_single_step(&registry, tool, &args, &mut layers, &mut objects)?;
     }
@@ -10904,14 +11412,20 @@ fn check_step_order(
     if !creates_layer && !deletes_layer {
         if let Some(layer_id) = layer_id {
             if !layers.contains(layer_id) {
-                return Err(err_detail!(ReferenceNotFound, format!("该步骤引用的图层 {layer_id} 在此时尚未创建（补丁顺序问题）")));
+                return Err(err_detail!(
+                    ReferenceNotFound,
+                    format!("该步骤引用的图层 {layer_id} 在此时尚未创建（补丁顺序问题）")
+                ));
             }
         }
     }
     if !creates_object && !deletes_object {
         if let Some(object_id) = object_id {
             if !objects.contains(object_id) {
-                return Err(err_detail!(ReferenceNotFound, format!("该步骤引用的对象 {object_id} 在此时不存在（补丁顺序问题）")));
+                return Err(err_detail!(
+                    ReferenceNotFound,
+                    format!("该步骤引用的对象 {object_id} 在此时不存在（补丁顺序问题）")
+                ));
             }
         }
     }
@@ -11141,7 +11655,10 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     let (patch, annotation_id) = {
         let document = open_doc(ctx)?;
         let atom = document.log().get(&suggestion_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
+            err_detail!(
+                ReferenceNotFound,
+                format!("建议 {suggestion_id} 不在日志中")
+            )
             .with_atom(suggestion_id.clone())
         })?;
         if atom.kind != AtomKind::Suggest {
@@ -11191,7 +11708,10 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
         }));
     }
     if let Some(reject_atom) = rejected_by {
-        return Err(err_detail!(PreconditionFailed, format!("建议 {suggestion_id} 已被拒绝（原子 {reject_atom}），不能接受已拒绝的建议")));
+        return Err(err_detail!(
+            PreconditionFailed,
+            format!("建议 {suggestion_id} 已被拒绝（原子 {reject_atom}），不能接受已拒绝的建议")
+        ));
     }
     preflight_patch(ctx, &patch)?;
     let registry = ToolRegistry::with_profiles(&all_implemented_profiles());
@@ -11200,7 +11720,10 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
         let tool = step.get("tool").and_then(Value::as_str).unwrap_or_default();
         let step_args = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let spec = registry.get(tool).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("patch[{index}] 引用了未知工具 {tool}"))
+            err_detail!(
+                InvalidArgument,
+                format!("patch[{index}] 引用了未知工具 {tool}")
+            )
         })?;
         validate_args(spec, &step_args)?;
         let value = dispatch(spec, ctx, &step_args)?;
@@ -11218,9 +11741,10 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     )?;
     let accept_atom = result.atom_id.clone();
     let (resolved, pending) = {
-        let document = ctx.workspace.document_mut(&ctx.doc_id).map_err(|_| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = ctx
+            .workspace
+            .document_mut(&ctx.doc_id)
+            .map_err(|_| err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id)))?;
         let filter = AnnotationFilter {
             status: Some(AnnotationStatus::Pending),
             suggestion_id: Some(suggestion_id.clone()),
@@ -11302,7 +11826,10 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
     {
         let document = open_doc(ctx)?;
         let atom = document.log().get(suggestion_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("建议 {suggestion_id} 不在日志中"))
+            err_detail!(
+                ReferenceNotFound,
+                format!("建议 {suggestion_id} 不在日志中")
+            )
             .with_atom(suggestion_id.to_owned())
         })?;
         if atom.kind != AtomKind::Suggest {
@@ -11343,9 +11870,10 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
         json!({"target_atom_id": suggestion_id, "reason": reason}),
     )?;
     let (rejected_annotations, pending) = {
-        let document = ctx.workspace.document_mut(&ctx.doc_id).map_err(|_| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?;
+        let document = ctx
+            .workspace
+            .document_mut(&ctx.doc_id)
+            .map_err(|_| err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id)))?;
         let filter = AnnotationFilter {
             status: Some(AnnotationStatus::Pending),
             suggestion_id: Some(suggestion_id.to_owned()),
@@ -11417,17 +11945,24 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         }
         _ => json!({"r": 255, "g": 255, "b": 255, "a": 255}),
     };
-    let mode: &str =
-        match args.get("mode") {
-            None | Some(Value::Null) => "open",
-            Some(Value::String(value)) => match value.as_str() {
-                "open" | "create" | "reset" => value.as_str(),
-                _ => return Err(err_detail!(InvalidArgument, "mode 只能是 open / create / reset（缺省 open：已存在⇒打开，不存在⇒新建）")),
-            },
-            Some(_) => {
-                return Err(err_detail!(InvalidArgument, "mode 必须是字符串 open / create / reset（缺省 open）"))
+    let mode: &str = match args.get("mode") {
+        None | Some(Value::Null) => "open",
+        Some(Value::String(value)) => match value.as_str() {
+            "open" | "create" | "reset" => value.as_str(),
+            _ => {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    "mode 只能是 open / create / reset（缺省 open：已存在⇒打开，不存在⇒新建）"
+                ))
             }
-        };
+        },
+        Some(_) => {
+            return Err(err_detail!(
+                InvalidArgument,
+                "mode 必须是字符串 open / create / reset（缺省 open）"
+            ))
+        }
+    };
     let mut reset_deleted = false;
     if mode != "open"
         && ctx.workspace.document_exists(&doc_id)
@@ -11440,66 +11975,64 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         ctx.workspace.delete_document(&doc_id)?;
         reset_deleted = true;
     }
-    if ctx.workspace.document_exists(&doc_id) {
-        if ctx.workspace.open_document(&doc_id).is_ok() {
-            let (existing_width, existing_height) = {
-                let document = ctx.workspace.document_mut(&doc_id)?;
-                let state = document.state();
-                (state.width, state.height)
+    if ctx.workspace.document_exists(&doc_id) && ctx.workspace.open_document(&doc_id).is_ok() {
+        let (existing_width, existing_height) = {
+            let document = ctx.workspace.document_mut(&doc_id)?;
+            let state = document.state();
+            (state.width, state.height)
+        };
+        let blob_integrity = {
+            const SCAN_CAP: usize = 4_096;
+            let manifest = match ctx.workspace.document(&doc_id) {
+                Some(document) => document.state().active_blob_manifest(),
+                None => std::collections::BTreeSet::new(),
             };
-            let blob_integrity = {
-                const SCAN_CAP: usize = 4_096;
-                let manifest = match ctx.workspace.document(&doc_id) {
-                    Some(document) => document.state().active_blob_manifest(),
-                    None => std::collections::BTreeSet::new(),
-                };
-                let referenced = manifest.len();
-                let mut missing_sample: Vec<String> = Vec::new();
-                let mut missing = 0usize;
-                for (index, hash) in manifest.iter().enumerate() {
-                    if index >= SCAN_CAP {
-                        break;
-                    }
-                    if !ctx.workspace.store().exists(hash) {
-                        missing += 1;
-                        if missing_sample.len() < 8 {
-                            missing_sample.push(hash.to_string());
-                        }
-                    }
+            let referenced = manifest.len();
+            let mut missing_sample: Vec<String> = Vec::new();
+            let mut missing = 0usize;
+            for (index, hash) in manifest.iter().enumerate() {
+                if index >= SCAN_CAP {
+                    break;
                 }
-                json!({
-                    "referenced": referenced,
-                    "scanned": referenced.min(SCAN_CAP),
-                    "missing": missing,
-                    "missing_sample": missing_sample,
-                })
-            };
-            let mut ignored = serde_json::Map::new();
-            for key in ["width", "height", "background"] {
-                if let Some(value) = args.get(key) {
-                    if !value.is_null() {
-                        ignored.insert(key.to_owned(), value.clone());
+                if !ctx.workspace.store().exists(hash) {
+                    missing += 1;
+                    if missing_sample.len() < 8 {
+                        missing_sample.push(hash.to_string());
                     }
                 }
             }
-            let mut receipt = json!({
-                "ok": true,
-                "doc_id": doc_id,
-                "root_id": root_id,
-                "opened": true,
-                "created": false,
-                "mode": "open",
-                "width": existing_width,
-                "height": existing_height,
-                "session_document": ctx.doc_id,
-                "blob_integrity": blob_integrity,
-                "note": "该 doc_id 已存在 ⇒ 本次是**打开**（内容未被清空 ✓）；要一块新画布请换 doc_id；要清空重建请用 mode=reset",
-            });
-            if !ignored.is_empty() {
-                receipt["ignored"] = Value::Object(ignored);
+            json!({
+                "referenced": referenced,
+                "scanned": referenced.min(SCAN_CAP),
+                "missing": missing,
+                "missing_sample": missing_sample,
+            })
+        };
+        let mut ignored = serde_json::Map::new();
+        for key in ["width", "height", "background"] {
+            if let Some(value) = args.get(key) {
+                if !value.is_null() {
+                    ignored.insert(key.to_owned(), value.clone());
+                }
             }
-            return Ok(receipt);
         }
+        let mut receipt = json!({
+            "ok": true,
+            "doc_id": doc_id,
+            "root_id": root_id,
+            "opened": true,
+            "created": false,
+            "mode": "open",
+            "width": existing_width,
+            "height": existing_height,
+            "session_document": ctx.doc_id,
+            "blob_integrity": blob_integrity,
+            "note": "该 doc_id 已存在 ⇒ 本次是**打开**（内容未被清空 ✓）；要一块新画布请换 doc_id；要清空重建请用 mode=reset",
+        });
+        if !ignored.is_empty() {
+            receipt["ignored"] = Value::Object(ignored);
+        }
+        return Ok(receipt);
     }
     let need = |name: &str, value: Option<u32>| -> Result<u32> {
         value.ok_or_else(|| {
@@ -11549,7 +12082,10 @@ fn parse_symmetry_arg(args: &Value) -> Result<yanshi_render::Symmetry> {
         "none" => Ok(yanshi_render::Symmetry::None),
         "vertical" => Ok(yanshi_render::Symmetry::Vertical),
         "horizontal" => Ok(yanshi_render::Symmetry::Horizontal),
-        other => Err(err_detail!(InvalidArgument, format!("symmetry 只支持 none／vertical／horizontal（给了 {other}）"))),
+        other => Err(err_detail!(
+            InvalidArgument,
+            format!("symmetry 只支持 none／vertical／horizontal（给了 {other}）")
+        )),
     }
 }
 
@@ -11644,19 +12180,27 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         .get("points")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            err_detail!(InvalidArgument, "points 必须是数组：[[x,y], [x,y,pressure?], ...]")
+            err_detail!(
+                InvalidArgument,
+                "points 必须是数组：[[x,y], [x,y,pressure?], ...]"
+            )
         })?;
     let mut points = Vec::with_capacity(raw_points.len());
     for (index, item) in raw_points.iter().enumerate() {
         let pair = item.as_array().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("第 {index} 个点不是数组 ⇒ 应形如 [x, y] 或 [x, y, pressure]"))
+            err_detail!(
+                InvalidArgument,
+                format!("第 {index} 个点不是数组 ⇒ 应形如 [x, y] 或 [x, y, pressure]")
+            )
         })?;
-        let x = pair.first().and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("第 {index} 个点缺 x"))
-        })?;
-        let y = pair.get(1).and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("第 {index} 个点缺 y"))
-        })?;
+        let x = pair
+            .first()
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("第 {index} 个点缺 x")))?;
+        let y = pair
+            .get(1)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("第 {index} 个点缺 y")))?;
         let pressure = pair.get(2).and_then(Value::as_f64).unwrap_or(1.0);
         points.push((x, y, pressure));
     }
@@ -11984,9 +12528,8 @@ fn count_painted_and_delta(base: Option<&[u8]>, produced: &[u8]) -> PaintedDelta
 
 fn write_verify_package(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let path = require_str(args, "path")?;
-    let bytes = std::fs::read(&path).map_err(|error| {
-        err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}"))
-    })?;
+    let bytes = std::fs::read(&path)
+        .map_err(|error| err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}")))?;
     let workspace = &*ctx.workspace;
     let report = crate::verify::verify_package_bytes(&bytes, &|payload| {
         let origin_drawn = match payload.get("origin").and_then(Value::as_str) {
@@ -12030,9 +12573,8 @@ fn write_import_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     if let Some(target) = &doc_id {
         crate::ensure_doc_scope(&ctx.doc_id, ctx.role, target)?;
     }
-    let bytes = std::fs::read(&path).map_err(|error| {
-        err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}"))
-    })?;
+    let bytes = std::fs::read(&path)
+        .map_err(|error| err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}")))?;
     let missing_blob_policy =
         optional_str(args, "missing_blob_policy").unwrap_or_else(|| "error".to_owned());
     let value = ctx.workspace.import_project_with_policy(
@@ -12053,7 +12595,10 @@ fn write_release_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     let document_id = require_str(args, "document_id")?;
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
     if !ctx.workspace.document_exists(&document_id) {
-        return Err(err_detail!(ReferenceNotFound, format!("文档 {document_id} 不存在（内存里没有、磁盘上也没有），没有什么可放下")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("文档 {document_id} 不存在（内存里没有、磁盘上也没有），没有什么可放下")
+        ));
     }
     let closed = ctx.workspace.close_document(&document_id);
     let persisted = ctx.workspace.document_exists(&document_id);
@@ -12099,15 +12644,26 @@ fn write_reopen_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 
 fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if ctx.role != crate::token::Role::Owner {
-        return Err(err_detail!(PermissionDenied, format!("吊销令牌只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来吊销）", ctx.role.as_str())));
+        return Err(err_detail!(
+            PermissionDenied,
+            format!(
+                "吊销令牌只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来吊销）",
+                ctx.role.as_str()
+            )
+        ));
     }
     let raw = require_str(args, "token")?;
-    let token = crate::token::CapabilityToken::parse(&raw).map_err(|_| {
-        err_detail!(InvalidArgument, "token 形态不对（应为 64 位小写十六进制）")
-    })?;
+    let token = crate::token::CapabilityToken::parse(&raw)
+        .map_err(|_| err_detail!(InvalidArgument, "token 形态不对（应为 64 位小写十六进制）"))?;
     let (removed, remaining) = ctx.workspace.revoke_token(&ctx.doc_id, &token)?;
     if !removed {
-        return Err(err_detail!(ReferenceNotFound, format!("文档 {} 下没有这个令牌（可能已吊销，或它属于别的文档）", ctx.doc_id)));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!(
+                "文档 {} 下没有这个令牌（可能已吊销，或它属于别的文档）",
+                ctx.doc_id
+            )
+        ));
     }
     Ok(ok_response(json!({
         "revoked": true,
@@ -12129,7 +12685,10 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let layer_id = require_str(args, "layer_id")?;
     let brush = require_str(args, "brush")?;
     let seed = args.get("seed").and_then(Value::as_u64).ok_or_else(|| {
-        err_detail!(InvalidArgument, "scatter_strokes 必须给 seed（同 seed ⇒ 同结果；不给就没法复现）".to_string())
+        err_detail!(
+            InvalidArgument,
+            "scatter_strokes 必须给 seed（同 seed ⇒ 同结果；不给就没法复现）".to_string()
+        )
     })?;
     let count = args
         .get("count")
@@ -12137,7 +12696,10 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         .unwrap_or(24.0)
         .clamp(1.0, 2000.0) as usize;
     let area = args.get("area").ok_or_else(|| {
-        err_detail!(InvalidArgument, "缺少 area（应为 {x, y, w, h}）".to_string())
+        err_detail!(
+            InvalidArgument,
+            "缺少 area（应为 {x, y, w, h}）".to_string()
+        )
     })?;
     let number = |key: &str, default: f64| area.get(key).and_then(Value::as_f64).unwrap_or(default);
     let (ax, ay, aw, ah) = (
@@ -12186,7 +12748,10 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         .cloned()
         .filter(|items| !items.is_empty())
         .ok_or_else(|| {
-            err_detail!(InvalidArgument, "palette 不能为空（给 [{r,g,b,a} 或 #rrggbb]）".to_string())
+            err_detail!(
+                InvalidArgument,
+                "palette 不能为空（给 [{r,g,b,a} 或 #rrggbb]）".to_string()
+            )
         })?;
     let range = |key: &str, low: f64, high: f64| -> (f64, f64) {
         match args.get(key).and_then(Value::as_array) {
@@ -12301,9 +12866,10 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 fn write_gradient_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let brush = require_str(args, "brush")?;
-    let size = args.get("size").and_then(Value::as_f64).ok_or_else(|| {
-        err_detail!(InvalidArgument, "size 必须是数字（像素）".to_string())
-    })?;
+    let size = args
+        .get("size")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| err_detail!(InvalidArgument, "size 必须是数字（像素）".to_string()))?;
     let steps = args
         .get("steps")
         .and_then(Value::as_f64)
@@ -12313,17 +12879,23 @@ fn write_gradient_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 
     let point_of = |key: &str| -> Result<(f64, f64, Value)> {
         let value = args.get(key).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("缺少 {key}（应为 {{x, y, color}}）"))
+            err_detail!(
+                InvalidArgument,
+                format!("缺少 {key}（应为 {{x, y, color}}）")
+            )
         })?;
-        let x = value.get("x").and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("{key}.x 不是数字"))
-        })?;
-        let y = value.get("y").and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("{key}.y 不是数字"))
-        })?;
-        let color = value.get("color").cloned().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("{key}.color 缺失"))
-        })?;
+        let x = value
+            .get("x")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("{key}.x 不是数字")))?;
+        let y = value
+            .get("y")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("{key}.y 不是数字")))?;
+        let color = value
+            .get("color")
+            .cloned()
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("{key}.color 缺失")))?;
         Ok((x, y, color))
     };
     let (from_x, from_y, from_color) = point_of("from")?;
@@ -12331,7 +12903,11 @@ fn write_gradient_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 
     let rgba_of = |value: &Value, key: &str| -> Result<([f64; 3], f64)> {
         let rgba = yanshi_render::color::parse_spec_color(value).ok_or_else(|| {
-            err_detail!(InvalidArgument, yanshi_render::color::color_error(value) .unwrap_or_else(|| format!("{key} 颜色格式非法")))
+            err_detail!(
+                InvalidArgument,
+                yanshi_render::color::color_error(value)
+                    .unwrap_or_else(|| format!("{key} 颜色格式非法"))
+            )
         })?;
         Ok((
             [
@@ -12416,9 +12992,7 @@ fn write_gradient_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         .workspace
         .document(&ctx.doc_id)
         .map(|document| (document.state().width, document.state().height))
-        .ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id))
-        })?;
+        .ok_or_else(|| err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id)))?;
     let (target_x, target_y, width, height) = match args.get("region") {
         Some(value) => {
             let parsed = parse_bbox(value)?;
@@ -12471,9 +13045,7 @@ fn write_gradient_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
             });
             match (x, y) {
                 (Some(x), Some(y)) => (x - target_x as f64, y - target_y as f64),
-                _ => {
-                    return Err(err_detail!(InvalidArgument, "center 必须是 {x,y} 或 [x,y]"))
-                }
+                _ => return Err(err_detail!(InvalidArgument, "center 必须是 {x,y} 或 [x,y]")),
             }
         }
         None => (width as f64 / 2.0, height as f64 / 2.0),
@@ -12564,7 +13136,10 @@ fn parse_colour_value(value: &Value, name: &str) -> Result<[u8; 4]> {
     })?;
     if object.contains_key("h") && !object.contains_key("r") {
         let h = object.get("h").and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("{name} 的 h 必须是数字（度，0..360）"))
+            err_detail!(
+                InvalidArgument,
+                format!("{name} 的 h 必须是数字（度，0..360）")
+            )
         })?;
         let frac = |key: &str| {
             object
@@ -12592,7 +13167,10 @@ fn parse_colour_value(value: &Value, name: &str) -> Result<[u8; 4]> {
 
 fn parse_color_arg(value: Option<&Value>, name: &str) -> Result<[u8; 4]> {
     let value = value.ok_or_else(|| {
-        err_detail!(InvalidArgument, format!("{name} 缺失 ⇒ 给 #rrggbb 或 {{r,g,b,a}}"))
+        err_detail!(
+            InvalidArgument,
+            format!("{name} 缺失 ⇒ 给 #rrggbb 或 {{r,g,b,a}}")
+        )
     })?;
     parse_colour_value(value, name)
 }
@@ -12619,9 +13197,7 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         .workspace
         .document(&ctx.doc_id)
         .map(|document| (document.state().width, document.state().height))
-        .ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id))
-        })?;
+        .ok_or_else(|| err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id)))?;
     let (target_x, target_y, width, height) = match region {
         Some((rx, ry, rw, rh)) => {
             let x = rx.min(canvas_width as i32).max(0);
@@ -12638,10 +13214,16 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 
     let path = ctx.workspace.resolve_asset("texture", &texture)?;
     let bytes = std::fs::read(&path).map_err(|error| {
-        err_detail!(ReferenceNotFound, format!("读不到纹理 {}：{error}", path.display()))
+        err_detail!(
+            ReferenceNotFound,
+            format!("读不到纹理 {}：{error}", path.display())
+        )
     })?;
     let Some((tile_width, tile_height, tile_rgba)) = yanshi_render::png::decode_png(&bytes) else {
-        bail_invalid!("{} 不是能解码的 PNG ⇒ 本项目只解 8 位、非隔行的 RGB/RGBA ✓", path.display());
+        bail_invalid!(
+            "{} 不是能解码的 PNG ⇒ 本项目只解 8 位、非隔行的 RGB/RGBA ✓",
+            path.display()
+        );
     };
     let (tile_width, tile_height) = (tile_width as usize, tile_height as usize);
     if tile_width == 0 || tile_height == 0 {
@@ -12659,9 +13241,7 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
                 height as u32,
                 yanshi_core::resample::ResampleFilter::Bilinear,
             )
-            .ok_or_else(|| {
-                err_detail!(PreconditionFailed, "把纹理拉伸到画布尺寸时重采样失败")
-            })?;
+            .ok_or_else(|| err_detail!(PreconditionFailed, "把纹理拉伸到画布尺寸时重采样失败"))?;
         }
         "cover" => {
             let scale = (width as f64 / tile_width as f64).max(height as f64 / tile_height as f64);
@@ -12675,9 +13255,7 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
                 scaled_height as u32,
                 yanshi_core::resample::ResampleFilter::Bilinear,
             )
-            .ok_or_else(|| {
-                err_detail!(PreconditionFailed, "把纹理等比放大时重采样失败")
-            })?;
+            .ok_or_else(|| err_detail!(PreconditionFailed, "把纹理等比放大时重采样失败"))?;
             let offset_x = (scaled_width.saturating_sub(width)) / 2;
             let offset_y = (scaled_height.saturating_sub(height)) / 2;
             for row in 0..height {
@@ -12714,7 +13292,10 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
                 .get("layer_id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
-                    err_detail!(PreconditionFailed, format!("建背景图层之后没拿到 layer_id：{made}"))
+                    err_detail!(
+                        PreconditionFailed,
+                        format!("建背景图层之后没拿到 layer_id：{made}")
+                    )
                 })?
                 .to_string();
             created_layer = Some(new_id.clone());
@@ -12803,7 +13384,9 @@ fn toned_ground_channel(color: &Value, key: &str, required: bool) -> Result<u8> 
                 err_detail!(InvalidArgument, format!("toned_ground 的 color.{key} 必须是 0..255 的整数（给了 {value}）⇒ 小数、字符串、负数、超 255 都不收"))
             })?;
             if !(0..=255).contains(&number) {
-                bail_invalid!("toned_ground 的 color.{key} 越界（{number}）⇒ 只收 0..255，不静默夹紧");
+                bail_invalid!(
+                    "toned_ground 的 color.{key} 越界（{number}）⇒ 只收 0..255，不静默夹紧"
+                );
             }
             Ok(number as u8)
         }
@@ -12812,7 +13395,10 @@ fn toned_ground_channel(color: &Value, key: &str, required: bool) -> Result<u8> 
 
 fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let color_value = args.get("color").ok_or_else(|| {
-        err_detail!(InvalidArgument, "toned_ground 必须给 color（{r,g,b,a}，0..255 整数）⇒ 不给颜色不会静默铺底" .to_string())
+        err_detail!(
+            InvalidArgument,
+            "toned_ground 必须给 color（{r,g,b,a}，0..255 整数）⇒ 不给颜色不会静默铺底".to_string()
+        )
     })?;
     if !color_value.is_object() {
         bail_invalid!("toned_ground 的 color 必须是对象 {{r,g,b,a}}（给了 {color_value}）");
@@ -12825,10 +13411,15 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         None => 0.5,
         Some(value) => {
             let number = value.as_f64().ok_or_else(|| {
-                err_detail!(InvalidArgument, format!("toned_ground 的 strength 必须是数字（给了 {value}）"))
+                err_detail!(
+                    InvalidArgument,
+                    format!("toned_ground 的 strength 必须是数字（给了 {value}）")
+                )
             })?;
             if !number.is_finite() || !(0.0..=1.0).contains(&number) {
-                bail_invalid!("toned_ground 的 strength 必须在 0..1（给了 {number}）⇒ 越界不再静默夹紧");
+                bail_invalid!(
+                    "toned_ground 的 strength 必须在 0..1（给了 {number}）⇒ 越界不再静默夹紧"
+                );
             }
             number
         }
@@ -12836,18 +13427,22 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let seed = match args.get("seed") {
         None => 42,
         Some(value) => value.as_u64().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("toned_ground 的 seed 必须是非负整数（给了 {value}）"))
+            err_detail!(
+                InvalidArgument,
+                format!("toned_ground 的 seed 必须是非负整数（给了 {value}）")
+            )
         })?,
     };
     let (canvas_width, canvas_height) = ctx
         .workspace
         .document(&ctx.doc_id)
         .map(|document| (document.state().width, document.state().height))
-        .ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id))
-        })?;
+        .ok_or_else(|| err_detail!(ReferenceNotFound, format!("找不到文档 {}", ctx.doc_id)))?;
     if canvas_width == 0 || canvas_height == 0 {
-        return Err(err_detail!(PreconditionFailed, "文档尺寸是 0 ⇒ 铺不了底色".to_string()));
+        return Err(err_detail!(
+            PreconditionFailed,
+            "文档尺寸是 0 ⇒ 铺不了底色".to_string()
+        ));
     }
     let listed = read_list_layers(ctx)?;
     let mut replaced = false;
@@ -12874,7 +13469,10 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .get("layer_id")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            err_detail!(PreconditionFailed, format!("建底色图层之后没拿到 layer_id：{made}"))
+            err_detail!(
+                PreconditionFailed,
+                format!("建底色图层之后没拿到 layer_id：{made}")
+            )
         })?
         .to_string();
     let listed = read_list_layers(ctx)?;
@@ -12986,7 +13584,9 @@ fn rebackground_channel(color: &Value, key: &str, required: bool) -> Result<u8> 
                 err_detail!(InvalidArgument, format!("rebackground 的 color.{key} 必须是 0..255 的整数（给了 {value}）⇒ 小数、字符串、负数、超 255 都不收"))
             })?;
             if !(0..=255).contains(&number) {
-                bail_invalid!("rebackground 的 color.{key} 越界（{number}）⇒ 只收 0..255，不静默夹紧");
+                bail_invalid!(
+                    "rebackground 的 color.{key} 越界（{number}）⇒ 只收 0..255，不静默夹紧"
+                );
             }
             Ok(number as u8)
         }
@@ -12996,12 +13596,21 @@ fn rebackground_channel(color: &Value, key: &str, required: bool) -> Result<u8> 
 fn write_rebackground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let previous_background = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开 ⇒ 先建文档或打开已有文档，再改底色", ctx.doc_id))
+            err_detail!(
+                ReferenceNotFound,
+                format!(
+                    "文档 {} 未打开 ⇒ 先建文档或打开已有文档，再改底色",
+                    ctx.doc_id
+                )
+            )
         })?;
         document.state().background.clone()
     };
     let color_value = args.get("color").ok_or_else(|| {
-        err_detail!(InvalidArgument, "rebackground 必须给 color（{r,g,b,a}，0..255 整数）⇒ 不给颜色不会静默改底" .to_string())
+        err_detail!(
+            InvalidArgument,
+            "rebackground 必须给 color（{r,g,b,a}，0..255 整数）⇒ 不给颜色不会静默改底".to_string()
+        )
     })?;
     if !color_value.is_object() {
         bail_invalid!("rebackground 的 color 必须是对象 {{r,g,b,a}}（给了 {color_value}）");
@@ -13042,7 +13651,10 @@ fn write_save_palette(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             match (parse(0..2), parse(2..4), parse(4..6)) {
                 (Ok(r), Ok(g), Ok(b)) => (f64::from(r), f64::from(g), f64::from(b)),
                 _ => {
-                    return Err(err_detail!(InvalidArgument, format!("第 {index} 项的十六进制读不出来：{text}")))
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        format!("第 {index} 项的十六进制读不出来：{text}")
+                    ))
                 }
             }
         } else {
@@ -13294,19 +13906,27 @@ fn brush_points_from_json(value: Option<&Value>) -> Result<Vec<(f64, f64, f64)>>
         .and_then(Value::as_array)
         .ok_or_else(|| missing("points"))?;
     if raw_points.is_empty() {
-        return Err(err_detail!(InvalidArgument, "points 不能为空 ⇒ 至少给一个 [x, y, pressure]"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "points 不能为空 ⇒ 至少给一个 [x, y, pressure]"
+        ));
     }
     let mut points: Vec<(f64, f64, f64)> = Vec::new();
     for (index, raw) in raw_points.iter().enumerate() {
         let pair = raw.as_array().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("points[{index}] 不是数组 ⇒ 应为 [x, y, pressure]"))
+            err_detail!(
+                InvalidArgument,
+                format!("points[{index}] 不是数组 ⇒ 应为 [x, y, pressure]")
+            )
         })?;
-        let x = pair.first().and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字"))
-        })?;
-        let y = pair.get(1).and_then(Value::as_f64).ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字"))
-        })?;
+        let x = pair
+            .first()
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字")))?;
+        let y = pair
+            .get(1)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字")))?;
         let pressure_raw = pair.get(2).and_then(Value::as_f64).unwrap_or(0.5);
         if !(0.0..=1.0).contains(&pressure_raw) {
             bail_invalid!("points[{index}] 的压力必须在 0..1（给了 {pressure_raw}）⇒ 越界不再静默夹紧，请改数字；若想表示「最重」，用 1.0");
@@ -13495,7 +14115,11 @@ fn brush_color_to_srgb_bytes_with_space(
 ) -> Result<[u8; 3]> {
     let rgba =
         yanshi_render::color::parse_spec_color_with_space(value, space).ok_or_else(|| {
-            err_detail!(InvalidArgument, yanshi_render::color::color_error(value) .unwrap_or_else(|| "颜色格式非法".to_owned()))
+            err_detail!(
+                InvalidArgument,
+                yanshi_render::color::color_error(value)
+                    .unwrap_or_else(|| "颜色格式非法".to_owned())
+            )
         })?;
     Ok([
         yanshi_render::color::linear_to_byte_exact(rgba[0]),
@@ -14027,11 +14651,9 @@ pub(crate) fn origin_of(kind: AtomKind, payload: &Value) -> &'static str {
         .and_then(|source| source.get("brush"))
         .and_then(Value::as_str)
         .is_some()
+        || kind == AtomKind::DrawStroke
+        || (kind == AtomKind::ImportImage && payload.get("bitmap").is_none())
     {
-        "drawn"
-    } else if kind == AtomKind::DrawStroke {
-        "drawn"
-    } else if kind == AtomKind::ImportImage && payload.get("bitmap").is_none() {
         "drawn"
     } else if kind == AtomKind::ImportImage {
         "imported"
@@ -14149,14 +14771,26 @@ fn load_brush(workspace: &Workspace, brush_name: &str) -> Result<(String, hokusa
                 None => "可用笔刷名见 list_assets{kind:\"brush\"}".to_owned(),
             };
             let _ = original;
-            return Err(err_detail!(ReferenceNotFound, format!("找不到 brush「{name}」⇒ {hint}（名字可省 .myb、大小写不敏感 ✓；共 {} 支）", names.len())));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!(
+                    "找不到 brush「{name}」⇒ {hint}（名字可省 .myb、大小写不敏感 ✓；共 {} 支）",
+                    names.len()
+                )
+            ));
         }
     };
     let json_text = std::fs::read_to_string(&path).map_err(|error| {
-        err_detail!(ReferenceNotFound, format!("读不到笔刷 {}：{error}", path.display()))
+        err_detail!(
+            ReferenceNotFound,
+            format!("读不到笔刷 {}：{error}", path.display())
+        )
     })?;
     let brush: hokusai::Brush = hokusai::myb::from_str(&json_text).map_err(|error| {
-        err_detail!(InvalidArgument, format!("{} 不是能解析的 .myb：{error}", path.display()))
+        err_detail!(
+            InvalidArgument,
+            format!("{} 不是能解析的 .myb：{error}", path.display())
+        )
     })?;
     Ok((name, brush))
 }
@@ -14361,9 +14995,7 @@ pub(crate) fn replay_brush_paint(ctx: &mut ToolContext<'_>, source: &Value) -> R
     let brush = source
         .get("brush")
         .and_then(Value::as_str)
-        .ok_or_else(|| {
-            err_detail!(InvalidArgument, "source 里没有 brush ⇒ 不能重放".to_owned())
-        })?
+        .ok_or_else(|| err_detail!(InvalidArgument, "source 里没有 brush ⇒ 不能重放".to_owned()))?
         .to_owned();
     let mut points = brush_points_from_json(source.get("points"))?;
     if source
@@ -14393,11 +15025,17 @@ pub(crate) fn replay_brush_paint(ctx: &mut ToolContext<'_>, source: &Value) -> R
         None | Some(Value::Null) => yanshi_render::color::ColorMixing::Rgb,
         Some(Value::String(name)) => {
             yanshi_render::color::ColorMixing::parse(name).ok_or_else(|| {
-                err_detail!(InvalidArgument, format!("source 里的 color_mixing 非法：{name}"))
+                err_detail!(
+                    InvalidArgument,
+                    format!("source 里的 color_mixing 非法：{name}")
+                )
             })?
         }
         Some(_) => {
-            return Err(err_detail!(InvalidArgument, "source 里的 color_mixing 必须是字符串".to_owned()));
+            return Err(err_detail!(
+                InvalidArgument,
+                "source 里的 color_mixing 必须是字符串".to_owned()
+            ));
         }
     };
     paint_brush(
@@ -14594,14 +15232,15 @@ fn alias_scale(group_key: &str, name: &str) -> f32 {
 }
 
 fn apply_brush_params(brush: &mut hokusai::Brush, params: &Value) -> Result<usize> {
-    let object = params.as_object().ok_or_else(|| {
-        err_detail!(InvalidArgument, "brush_params 必须是对象：{规范名: 数值}")
-    })?;
+    let object = params
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "brush_params 必须是对象：{规范名: 数值}"))?;
     let mut applied = 0usize;
     for (key, value) in object {
-        let number = value.as_f64().ok_or_else(|| {
-            err_detail!(InvalidArgument, format!("brush_params.{key} 必须是数值"))
-        })? as f32;
+        let number = value
+            .as_f64()
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("brush_params.{key} 必须是数值")))?
+            as f32;
         if let Some(group) = semantic_brush_alias(key) {
             for name in group {
                 if let Some(setting) = hokusai::BrushSetting::from_cname(name) {
@@ -14749,7 +15388,17 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
                 bail_invalid!("edge 只接受 hard/soft/lost，得到 \"{other}\"（可用值：hard=硬边、soft=羽化边、lost=消失边）");
             }
             None => {
-                bail_invalid!("edge 必须是字符串（hard/soft/lost），得到 {}", match edge { Value::Null => "null", Value::Bool(_) => "布尔", Value::Number(_) => "数字", Value::Array(_) => "数组", Value::Object(_) => "对象", _ => "文本", });
+                bail_invalid!(
+                    "edge 必须是字符串（hard/soft/lost），得到 {}",
+                    match edge {
+                        Value::Null => "null",
+                        Value::Bool(_) => "布尔",
+                        Value::Number(_) => "数字",
+                        Value::Array(_) => "数组",
+                        Value::Object(_) => "对象",
+                        _ => "文本",
+                    }
+                );
             }
         }
     }
@@ -14814,7 +15463,10 @@ pub fn precompute_clip_mask(
     selection_id: &str,
 ) -> Result<std::sync::Arc<PrecomputedClipMask>> {
     if selection_id == "combined" {
-        return Err(err_detail!(InvalidArgument, "precompute_clip_mask 暂不支持 combined（走慢路径）".to_owned()));
+        return Err(err_detail!(
+            InvalidArgument,
+            "precompute_clip_mask 暂不支持 combined（走慢路径）".to_owned()
+        ));
     }
     let state = document_state(ctx)?;
     let sel_id = if selection_id == "latest" {
@@ -14824,15 +15476,17 @@ pub fn precompute_clip_mask(
             .filter(|(_, s)| !s.is_deleted())
             .collect();
         ordered.sort_by(|a, b| a.1.created_by.as_str().cmp(b.1.created_by.as_str()));
-        ordered.last().map(|(k, _)| (*k).clone()).ok_or_else(|| {
-            err_detail!(ReferenceNotFound, "没有可预热的选区".to_owned())
-        })?
+        ordered
+            .last()
+            .map(|(k, _)| (*k).clone())
+            .ok_or_else(|| err_detail!(ReferenceNotFound, "没有可预热的选区".to_owned()))?
     } else {
         selection_id.to_owned()
     };
-    let sel = state.selections.get(&sel_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("选区 {sel_id} 不存在"))
-    })?;
+    let sel = state
+        .selections
+        .get(&sel_id)
+        .ok_or_else(|| err_detail!(ReferenceNotFound, format!("选区 {sel_id} 不存在")))?;
 
     let (bx, by, bw, bh) = selection_shape_bbox(&sel.shape).unwrap_or((0.0, 0.0, 0.0, 0.0));
     let f = sel.feather.ceil() as i32;
@@ -15507,7 +16161,10 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     )?;
     let (width, height) = (paint.width as u32, paint.height as u32);
     let png = yanshi_render::png::encode_png(width, height, &paint.rgba).ok_or_else(|| {
-        err_detail!(ResourceExhausted, format!("预览尺寸 {width}×{height} 超出 PNG 编码能力"))
+        err_detail!(
+            ResourceExhausted,
+            format!("预览尺寸 {width}×{height} 超出 PNG 编码能力")
+        )
     })?;
     let bytes = png.len();
     let hash = ctx.workspace.store().put(&png)?.to_string();
@@ -15560,7 +16217,10 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         let target = guarded_output_path(&raw_path)?;
         let overwritten = target.exists();
         std::fs::write(&target, &png).map_err(|error| {
-            err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", target.display()))
+            err_detail!(
+                InvalidArgument,
+                format!("写文件失败：{} ⇒ {error}", target.display())
+            )
         })?;
         value["image_file"] = json!({
             "path": target.display().to_string(),
@@ -15630,7 +16290,10 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
     let brushes = names("brushes");
     let colors = names("colors");
     if brushes.is_empty() {
-        return Err(err_detail!(InvalidArgument, "brushes 不能为空（给一个字符串数组，如 [\"Blender\",\"blending\"]）"));
+        return Err(err_detail!(
+            InvalidArgument,
+            "brushes 不能为空（给一个字符串数组，如 [\"Blender\",\"blending\"]）"
+        ));
     }
     let colors = if colors.is_empty() {
         vec![Value::Null]
@@ -15654,7 +16317,10 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
         Some(raw) => {
             let dir = guarded_output_path(&raw)?;
             std::fs::create_dir_all(&dir).map_err(|error| {
-                err_detail!(PreconditionFailed, format!("建不了输出目录 {}：{error}", dir.display()))
+                err_detail!(
+                    PreconditionFailed,
+                    format!("建不了输出目录 {}：{error}", dir.display())
+                )
             })?;
             Some(dir)
         }
@@ -15899,11 +16565,14 @@ fn write_import_asset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             .get("blob_hash")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                err_detail!(InvalidArgument, "blob 里缺少 blob_hash ⇒ 形如 {blob_hash,size,mime_type}")
+                err_detail!(
+                    InvalidArgument,
+                    "blob 里缺少 blob_hash ⇒ 形如 {blob_hash,size,mime_type}"
+                )
             })?;
-        let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
-            err_detail!(InvalidArgument, format!("blob_hash 不合法：{hash_text}"))
-        })?;
+        let hash: yanshi_core::BlobHash = hash_text
+            .parse()
+            .map_err(|_| err_detail!(InvalidArgument, format!("blob_hash 不合法：{hash_text}")))?;
         ctx.workspace.store().get(&hash)?
     } else if let Some(bytes) = crate::file_source::decode_base64_param(
         args,
@@ -16001,7 +16670,13 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
         .unwrap_or_else(|_| std::path::PathBuf::from("exports"));
     let normalized = normalize_lexically(candidate);
     if let Err(error) = std::fs::create_dir_all(&root) {
-        return Err(err_detail!(PreconditionFailed, format!("导出目录 {} 建不出来 ⇒ {error}（可用 YANSHI_EXPORT_DIR 指定一个可写目录）", root.display())));
+        return Err(err_detail!(
+            PreconditionFailed,
+            format!(
+                "导出目录 {} 建不出来 ⇒ {error}（可用 YANSHI_EXPORT_DIR 指定一个可写目录）",
+                root.display()
+            )
+        ));
     }
     if normalized.is_absolute() {
         let normalized_root = normalize_lexically(&root);
@@ -16020,7 +16695,10 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
         .components()
         .any(|part| matches!(part, std::path::Component::ParentDir))
     {
-        return Err(err_detail!(PreconditionFailed, format!("拒绝写 {raw}：路径里不许出现 ..（导出目录内的相对路径才行）")));
+        return Err(err_detail!(
+            PreconditionFailed,
+            format!("拒绝写 {raw}：路径里不许出现 ..（导出目录内的相对路径才行）")
+        ));
     }
     Ok(root.join(candidate.strip_prefix("exports").unwrap_or(candidate)))
 }
@@ -16087,9 +16765,8 @@ fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 fn write_revert_to_seq(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    let target = optional_count(args, "seq")?.ok_or_else(|| {
-        err_detail!(InvalidArgument, "seq 必填（撤销 seq 大于它的笔迹）")
-    })?;
+    let target = optional_count(args, "seq")?
+        .ok_or_else(|| err_detail!(InvalidArgument, "seq 必填（撤销 seq 大于它的笔迹）"))?;
     let document = open_doc(ctx)?;
     let reverted: std::collections::HashSet<String> = document
         .log()
@@ -16138,7 +16815,10 @@ fn write_revert_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             })
             .collect::<Result<Vec<_>>>()?,
         None => {
-            return Err(err_detail!(InvalidArgument, "atom_ids 必须是数组（原子 id 列表）"))
+            return Err(err_detail!(
+                InvalidArgument,
+                "atom_ids 必须是数组（原子 id 列表）"
+            ))
         }
     };
     if ids.is_empty() {
@@ -16169,9 +16849,7 @@ fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let strokes = args
         .get("strokes")
         .and_then(Value::as_array)
-        .ok_or_else(|| {
-            err_detail!(InvalidArgument, "strokes 必须是数组（每项一笔）")
-        })?
+        .ok_or_else(|| err_detail!(InvalidArgument, "strokes 必须是数组（每项一笔）"))?
         .clone();
     if strokes.is_empty() {
         return Err(err_detail!(InvalidArgument, "strokes 不能为空"));
@@ -16198,7 +16876,10 @@ fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 results.push(value);
             }
             Err(error) => {
-                return Err(err_detail!(InvalidArgument, format!("第 {index} 笔试画失败：{error}")))
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("第 {index} 笔试画失败：{error}")
+                ))
             }
         }
     }
@@ -16246,17 +16927,16 @@ fn write_commit_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         }));
     }
     let ids: Vec<String> = match args.get("attempt_ids").and_then(Value::as_array) {
-        Some(list) => list
-            .iter()
-            .map(|value| {
-                value.as_str().map(str::to_owned).ok_or_else(|| {
-                    err_detail!(InvalidArgument, "attempt_ids 里每一项都要是字符串")
+        Some(list) => {
+            list.iter()
+                .map(|value| {
+                    value.as_str().map(str::to_owned).ok_or_else(|| {
+                        err_detail!(InvalidArgument, "attempt_ids 里每一项都要是字符串")
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>>>()?,
-        None => {
-            return Err(err_detail!(InvalidArgument, "attempt_ids 必须是数组"))
+                .collect::<Result<Vec<_>>>()?
         }
+        None => return Err(err_detail!(InvalidArgument, "attempt_ids 必须是数组")),
     };
     if ids.is_empty() {
         return Err(err_detail!(InvalidArgument, "attempt_ids 不能为空"));
@@ -16281,15 +16961,21 @@ fn write_commit_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 fn write_discard_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let attempt_id = require_str(args, "attempt_id")?;
     cleanup_stale_attempt_dirs();
-    let mut map = attempts().lock().map_err(|_| {
-        err_detail!(PreconditionFailed, "尝试表锁失败")
-    })?;
+    let mut map = attempts()
+        .lock()
+        .map_err(|_| err_detail!(PreconditionFailed, "尝试表锁失败"))?;
     let known: Vec<String> = map.keys().take(5).cloned().collect();
     let Some(record) = map.get_mut(&attempt_id) else {
-        return Err(err_detail!(ReferenceNotFound, format!("找不到尝试 {attempt_id} ⇒ 现有：{known:?}（先 try_stroke 再 discard_stroke）")));
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("找不到尝试 {attempt_id} ⇒ 现有：{known:?}（先 try_stroke 再 discard_stroke）")
+        ));
     };
     if record.status != "pending" {
-        bail_invalid!("尝试 {attempt_id} 已经是 {} ⇒ 只有 pending 的能丢弃", record.status);
+        bail_invalid!(
+            "尝试 {attempt_id} 已经是 {} ⇒ 只有 pending 的能丢弃",
+            record.status
+        );
     }
     record.status = "discarded";
     let meta = json!({
@@ -16361,15 +17047,23 @@ fn read_list_attempts(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 fn write_commit_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let attempt_id = require_str(args, "attempt_id")?;
     let record = {
-        let mut map = attempts().lock().map_err(|_| {
-            err_detail!(PreconditionFailed, "尝试表锁失败")
-        })?;
+        let mut map = attempts()
+            .lock()
+            .map_err(|_| err_detail!(PreconditionFailed, "尝试表锁失败"))?;
         let known: Vec<String> = map.keys().take(5).cloned().collect();
         let Some(record) = map.get_mut(&attempt_id) else {
-            return Err(err_detail!(ReferenceNotFound, format!("找不到尝试 {attempt_id} ⇒ 现有：{known:?}（先 try_stroke 再 commit_stroke）")));
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!(
+                    "找不到尝试 {attempt_id} ⇒ 现有：{known:?}（先 try_stroke 再 commit_stroke）"
+                )
+            ));
         };
         if record.status != "pending" {
-            bail_invalid!("尝试 {attempt_id} 已经是 {} ⇒ 同一次只能提交一次", record.status);
+            bail_invalid!(
+                "尝试 {attempt_id} 已经是 {} ⇒ 同一次只能提交一次",
+                record.status
+            );
         }
         record.status = "committed";
         AttemptRecord {
@@ -16389,7 +17083,11 @@ fn write_commit_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         }
     };
     if record.doc_id != ctx.doc_id {
-        bail_invalid!("尝试 {attempt_id} 属于文档 {}，当前文档是 {}", record.doc_id, ctx.doc_id);
+        bail_invalid!(
+            "尝试 {attempt_id} 属于文档 {}，当前文档是 {}",
+            record.doc_id,
+            ctx.doc_id
+        );
     }
     let blob = ctx.workspace.store().put(&record.rgba)?;
     let import_args = json!({
@@ -16431,9 +17129,9 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
     let mut merged_owned: Option<Value> = None;
     if let Some(base_id) = optional_str(raw_args, "based_on") {
         let base_params = {
-            let map = attempts().lock().map_err(|_| {
-                err_detail!(PreconditionFailed, "尝试表锁失败")
-            })?;
+            let map = attempts()
+                .lock()
+                .map_err(|_| err_detail!(PreconditionFailed, "尝试表锁失败"))?;
             match map.get(&base_id) {
                 Some(record) => record.params.clone(),
                 None => {
@@ -16508,9 +17206,9 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
     );
     let evicted = {
         let label = optional_str(args, "label");
-        let mut map = attempts().lock().map_err(|_| {
-            err_detail!(PreconditionFailed, "尝试表锁失败")
-        })?;
+        let mut map = attempts()
+            .lock()
+            .map_err(|_| err_detail!(PreconditionFailed, "尝试表锁失败"))?;
         map.insert(
             attempt_id.clone(),
             AttemptRecord {
@@ -16617,7 +17315,10 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
                     let target = guarded_output_path(raw_path)?;
                     let overwritten = target.exists();
                     std::fs::write(&target, &bytes).map_err(|error| {
-                        err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", target.display()))
+                        err_detail!(
+                            InvalidArgument,
+                            format!("写文件失败：{} ⇒ {error}", target.display())
+                        )
                     })?;
                     out["image_file"] = json!({
                         "path": target.display().to_string(),
@@ -16664,7 +17365,13 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let thumb_size = {
         let asked = optional_count(args, "thumb_size")?.unwrap_or(0);
         u32::try_from(asked).map_err(|_| {
-            err_detail!(InvalidArgument, format!("thumb_size 太大（{asked}）⇒ 缩略图边长上限 {}（不许回绕成 0）", u32::MAX))
+            err_detail!(
+                InvalidArgument,
+                format!(
+                    "thumb_size 太大（{asked}）⇒ 缩略图边长上限 {}（不许回绕成 0）",
+                    u32::MAX
+                )
+            )
         })?
     };
     let include_non_stroke = args
@@ -16849,9 +17556,10 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 fn read_get_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let atom_id = require_str(args, "atom_id")?;
     let document = open_doc(ctx)?;
-    let atom = document.log().get(&atom_id).ok_or_else(|| {
-        err_detail!(ReferenceNotFound, format!("原子 {atom_id} 不在日志里"))
-    })?;
+    let atom = document
+        .log()
+        .get(&atom_id)
+        .ok_or_else(|| err_detail!(ReferenceNotFound, format!("原子 {atom_id} 不在日志里")))?;
     Ok(json!({
         "atom_id": atom.id.to_string(),
         "seq": atom.seq,
@@ -17085,16 +17793,17 @@ fn write_declare_head(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         "atom" | "declare_head" => HeadBase::Atom(base_id.clone()),
         "checkpoint" => HeadBase::Checkpoint(base_id.clone()),
         other => {
-            return Err(err_detail!(InvalidArgument, format!("base_type 必须是 atom 或 checkpoint，得到 {other}")))
+            return Err(err_detail!(
+                InvalidArgument,
+                format!("base_type 必须是 atom 或 checkpoint，得到 {other}")
+            ))
         }
     };
     let reason = optional_str(args, "reason");
     let atom = ctx
         .workspace
         .document(&ctx.doc_id)
-        .ok_or_else(|| {
-            err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
-        })?
+        .ok_or_else(|| err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id)))?
         .declare_head_atom(&ctx.actor, &ctx.session, base, reason.as_deref());
     let result = ctx
         .workspace
@@ -17259,7 +17968,10 @@ fn batch_validate_only(ctx: &ToolContext<'_>, registry: &ToolRegistry, calls: &[
             Some(err_detail!(InvalidArgument, "batch 不允许嵌套"))
         } else {
             match registry.get(name) {
-                None => Some(err_detail!(InvalidArgument, format!("batch 中的工具 {name} 不存在"))),
+                None => Some(err_detail!(
+                    InvalidArgument,
+                    format!("batch 中的工具 {name} 不存在")
+                )),
                 Some(spec) => validate_args(spec, &arguments).err(),
             }
         };
@@ -17314,7 +18026,10 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         return Err(err_detail!(InvalidArgument, "batch 至少需要一个调用"));
     }
     if calls.len() > BATCH_MAX_CALLS {
-        bail_invalid!("batch 一次最多 {BATCH_MAX_CALLS} 个调用，得到 {} ⇒ 拆成多个 batch 再调", calls.len());
+        bail_invalid!(
+            "batch 一次最多 {BATCH_MAX_CALLS} 个调用，得到 {} ⇒ 拆成多个 batch 再调",
+            calls.len()
+        );
     }
     for (call_index, call) in calls.iter().enumerate() {
         let sub_doc_id = call
@@ -17428,7 +18143,10 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 },
             },
             None => {
-                let rendered = error_response(&err_detail!(InvalidArgument, format!("batch 中的工具 {name} 不存在")));
+                let rendered = error_response(&err_detail!(
+                    InvalidArgument,
+                    format!("batch 中的工具 {name} 不存在")
+                ));
                 failed_calls.push(serde_json::json!({
                     "index": call_index,
                     "name": name,
@@ -17867,7 +18585,12 @@ pub fn validate_args(spec: &ToolSpec, args: &Value) -> Result<()> {
             ParamKind::Any => true,
         };
         if !matches {
-            bail_invalid!("参数 {} 类型应为 {}，实际为 {}", param.name, param.kind.json_type(), json_type_name(value));
+            bail_invalid!(
+                "参数 {} 类型应为 {}，实际为 {}",
+                param.name,
+                param.kind.json_type(),
+                json_type_name(value)
+            );
         }
     }
     Ok(())

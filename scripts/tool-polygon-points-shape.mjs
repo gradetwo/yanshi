@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//      —— 变异检验：把 polygon 分支的校验去掉 ⇒ 它又变回 `ok:true` ⇒ **本判据变红** ✓。
+//   ② **数组点必须照常画出** ✓（`ok === true` 且 `dirty_bbox` **非 null** ✓）
+//      —— 这条**防作弊** ✗：否则"一律拒绝多边形"也能让 ① 通过，而那样产品就废了 ✓。
 // 用法：node scripts/tool-polygon-points-shape.mjs <base-url>
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";

@@ -1,4 +1,3 @@
-
 mod common;
 use common::temp_dir;
 use serde_json::json;
@@ -19,7 +18,9 @@ fn workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_brush", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_doc(workspace, "doc_brush", tool, &args)
+}
 #[test]
 fn a_sparse_myb_stroke_paints_a_continuous_band() {
     let root = temp_dir("continuous");

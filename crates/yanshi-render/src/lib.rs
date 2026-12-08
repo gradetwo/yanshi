@@ -41,8 +41,8 @@ pub mod region_block;
 pub mod render;
 /// **∴ 第 308 轮**放宽为 `pub`**✗ ⇒ **∴ 于是**：**判据**可以直接调**它**当作**CPU 真值**** ✓
 pub mod rows;
-pub mod simd;
 pub mod selection;
+pub mod simd;
 pub mod stats;
 pub mod svg;
 pub mod thumb;

@@ -802,8 +802,8 @@ mod stroke_continuity_tests {
             texture: 1.0,
             point_colors: None,
         };
-        let (bbox, pixels) =
-        paint_stroke_over("watercolor", &points, settings.clone(), None).expect("水彩笔触应当成功");
+        let (bbox, pixels) = paint_stroke_over("watercolor", &points, settings.clone(), None)
+            .expect("水彩笔触应当成功");
         let width = bbox.w as usize;
         let height = bbox.h as usize;
         assert!(

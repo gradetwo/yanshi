@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
@@ -25,7 +24,9 @@ fn fresh_workspace(doc_w: u32, doc_h: u32) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_owner_wait(workspace, "doc_ri", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
+    common::call_owner_wait(workspace, "doc_ri", tool, &args)
+}
 fn paint_solid_base(workspace: &mut Workspace) {
     let response = call(
         workspace,

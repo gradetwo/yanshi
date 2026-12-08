@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// criterion-target: self  ## 运行器据此决定是否注入 render=client（两态都测、自己设偏好 ⇒ 注入会换被测对象）
 
 import { sleep, installJudgeTimeout } from "./lib/criteria-harness.mjs";
 installJudgeTimeout(90000);

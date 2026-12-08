@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异**（打在**被判的那一处** ✗）：把缓存的查表去掉（每次都当未命中 ✓）
+//   ⇒ ② 的 `hits` 不再增长 ⇒ **判据红** ✓。
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();

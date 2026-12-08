@@ -62,9 +62,7 @@ fn dropping_the_boundary_guard_changes_the_result() {
         h: 1080.0,
     };
     let correct = polygon_coverage_clipped_impl(&pts, 4, &clip, false);
-    let mutant = {
-        polygon_coverage_clipped_impl(&pts, 1, &clip, false)
-    };
+    let mutant = { polygon_coverage_clipped_impl(&pts, 1, &clip, false) };
     let differs = correct
         .data
         .iter()

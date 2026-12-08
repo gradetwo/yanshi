@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**能红的根据 ✓）✗**：**把 `time_ms` 解析删掉（**永远用 STEP_SECONDS ✓）
+//   ⇒ **∴ ① 的两次必然**逐字节相同**⇒ 立刻红** ✓ ★★★
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

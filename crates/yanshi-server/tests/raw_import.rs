@@ -1,7 +1,7 @@
 #![cfg(feature = "raw")]
 
 mod common;
-use common::{registry};
+use common::registry;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use yanshi_core::Bbox;
@@ -40,7 +40,9 @@ fn memory_workspace() -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_owner_wait(workspace, "doc_raw", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
+    common::call_owner_wait(workspace, "doc_raw", tool, &args)
+}
 fn create_layer(workspace: &mut Workspace) {
     let created = call(workspace, "create_layer", json!({"layer_id": "L"}));
     assert_eq!(created["ok"], json!(true), "{created}");

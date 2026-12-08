@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异**：把 `server.rs` 里那段"只读工具不建文档"的判断去掉 ⇒ ① 变成 `ok=true` ⇒ 红 ✓；
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-unknown-doc-is-not-created.mjs <base> <doc> <token>");

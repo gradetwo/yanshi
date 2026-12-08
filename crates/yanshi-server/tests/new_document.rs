@@ -1,4 +1,3 @@
-
 mod common;
 use common::temp_dir;
 use common::{registry, workspace};

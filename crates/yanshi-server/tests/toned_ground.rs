@@ -1,4 +1,3 @@
-
 mod common;
 use common::temp_dir;
 use serde_json::json;
@@ -19,7 +18,9 @@ fn workspace(root: &std::path::Path, width: u32, height: u32) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_t", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_doc(workspace, "doc_t", tool, &args)
+}
 fn pixels(workspace: &mut Workspace, path: &std::path::Path, width: u32, height: u32) -> Vec<u8> {
     let exported = call(
         workspace,

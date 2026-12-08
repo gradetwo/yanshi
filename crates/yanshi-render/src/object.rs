@@ -1327,8 +1327,7 @@ pub fn transform_primitive(mut primitive: Primitive, transform: &Transform) -> P
         } => {
             *affine = yanshi_core::bake::Affine2D::compose(incoming_flat, *affine);
         }
-        Primitive::Liquify { .. } => {
-        }
+        Primitive::Liquify { .. } => {}
         Primitive::Adjustment { .. } | Primitive::Filter { .. } | Primitive::Unsupported { .. } => {
         }
     }
@@ -1350,8 +1349,7 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
             position,
             ..
         } => {
-            let (width, height) =
-                crate::font::measure_sized(text.as_str(), *size, 0.0);
+            let (width, height) = crate::font::measure_sized(text.as_str(), *size, 0.0);
             return Some(Bbox::new(
                 position.0,
                 position.1,
@@ -1521,9 +1519,7 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
                 .fold(f64::NEG_INFINITY, f64::max);
             Bbox::new(min_x, min_y, max_x - min_x, max_y - min_y)
         }
-        Primitive::Adjustment { .. } | Primitive::Filter { .. } => {
-            Bbox::new(0.0, 0.0, 0.0, 0.0)
-        }
+        Primitive::Adjustment { .. } | Primitive::Filter { .. } => Bbox::new(0.0, 0.0, 0.0, 0.0),
         Primitive::Unsupported { .. } => return None,
     };
     Some(local)

@@ -3,7 +3,7 @@
 # 分工原则（本轮调整）：
 #   * 本文件 = 格式化、lint、单元/集成测试、wasm 冒烟 —— 目标 < 10 分钟；
 #   * `heavy.yml` = 耗时长 / 吃 CPU / 吃内存的长任务（10 万原子 fuzz、性能预算、4K 剖面、
-#     内核原生计时），改为**每夜定时 + 手动触发**，不再阻塞每次 push。
+#     内核原生计时），改为**手动触发**，不再阻塞每次 push。
 # **★ 只改 CI/CD 配置的提交：run 只要能启动就可以停掉（用户指示 2026-10-15 ✓）★**
 #
 # **规则** ✓：提交**只动 `.github/**`**（workflow 配置 ✓）时，它触发的 run **只需证明"能跑起来"** ✓
@@ -26,7 +26,7 @@ name: CI
 #
 # 为什么改了 ✓：现在的分工是「**重活全部交给 GitHub，本地只做小改动** ✓」——
 # 本地不再跑全量 `cargo test` / 浏览器判据 / wasm 构建 ✓，改为 push 后**异步查看**结果 ✓
-# （`gh run list`、`gh run view` ✓）。长任务仍在 `heavy.yml` 里手动/定时跑 ✓。
+# （`gh run list`、`gh run view` ✓）。长任务仍在 `heavy.yml` 里手动跑 ✓。
 on:
   # **开源项目：CI 免费且不限额度** ✓ ⇒ 所有分支都跑 ✓（分支多、并行多，正是该用的地方 ✓）。
   push:
@@ -41,25 +41,8 @@ on:
     #（合并推送 1 个 ＋ tag 推送又触发 1 个 ＋ …）⇒ 每个 run 都是 **6 个判据分片** ✗。
     # **为什么 tag 不必再跑** ✓：tag 指向的提交**必然已经在分支上跑过 CI** ✓
     #（tag 就是"给已验证的提交贴标签" ✓）⇒ 重复跑**不增加任何保证** ✗，只占 runner ✓。
-    # **★ 不再为 `l4-sync` 起 run（2026-10-15 实测修 ✓）★**
-    #
-    # **为什么** ✗：交接约定是"每笔推 `l4-sync`" ✓，而我习惯一条命令推两个 refspec
-    #   （`git push origin main main:l4-sync` ✓）⇒ **GitHub 为两个分支各起一次 CI** ✗。
-    #   实测账（提交 `88a748ff` ✓）：
-    #   ```
-    #   38738870461  88a748f  12:58:54  failure   ← l4-sync 那次
-    #   38738871973  88a748f  12:58:55  success   ← main 那次
-    #   ```
-    #   ⇒ **同一棵树、同一秒、跑两遍** ✗；两次结论还**不一致** ✗（一片判据抖动）
-    #   ⇒ 这正是用户指出过的"**跑得有点重复**"，根因是**推送习惯 ＋ 这里没排除镜像分支**。
-    #
-    # **为什么排除是安全的** ✓：`l4-sync` **恒等于 `main`**（每笔都快进到同一提交）
-    #   ⇒ **同一棵树** ⇒ `main` 的 CI 结果**就是**它的结果，重复跑**没有信息量**。
-    #
-    # **注意**：`branches-ignore` **不能**与 `branches` 同时写（二者互斥）；
-    #   只写 `branches-ignore` 的语义是"**除它以外的所有分支**" —— 正是要的。
-    #   另外这样写**tag 推送依然不会**触发本 workflow（`branches*` 只管分支）。
-    branches-ignore: ['l4-sync']
+    # 只跑分支推送：写 branches 通配则 tag 推送不触发（tag 由 release/pwa 处理）。
+    branches: ['**']
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -92,7 +75,7 @@ env:
 # **★ 分两种引用（2026-10-15，用户指出"CI/CD 跑得有点重复"后改 ✓）★**
 #   * **`main`** ✓ ⇒ **保持 `false`** ✓（保留文件头那条理由：`main` 上的每次推送都应当**跑完** ✓，
 #     这样"某个提交的判据结果"永远是完整的 ✓，不会因为被后来的推送取代而消失 ✓）；
-#   * **其它分支**（我的工作分支 `l4-sync` ✓）⇒ **`true`** ✓：一个分支上"最新的那次"才作数 ✓
+#   * **其它分支**⇒ **`true`** ✓：一个分支上"最新的那次"才作数 ✓
 #     ⇒ 旧的**已被取代** ✗ ⇒ 让它继续占 6 个分片的 runner 只是浪费 ✓
 #     （2026-10-15 的实测账 ✓：最近 40 次里 `CI|push` 有 **28 次** ✓，多数互相比稿 ✗）。
 # **★ 用户新裁定（2026-10-29）★**：主干只跑最新一次合并 ⇒ `cancel-in-progress` 改为 `true`（所有分支统一）。
@@ -109,7 +92,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # 钉住工具链版本：与本地一致，避免「本地 clippy 通过、CI clippy 报错」的版本漂移。
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
@@ -123,7 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # 钉住工具链版本：与本地一致，避免「本地 clippy 通过、CI clippy 报错」的版本漂移。
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
@@ -141,7 +124,7 @@ jobs:
       matrix:
         rust: [stable, beta]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
@@ -201,7 +184,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # **∴ 体积与时间都**记下来**✗ ⇒ **∴ 写进 job summary** ✓
@@ -307,7 +290,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # 钉住工具链版本：与本地一致，避免「本地 clippy 通过、CI clippy 报错」的版本漂移。
       - uses: dtolnay/rust-toolchain@1.98.1
       - name: Add the wasm32 target
@@ -320,7 +303,7 @@ jobs:
       - name: Cache wasm-bindgen-cli
         # **缓存"不可并行的固定成本"** ✓：这一列判据分 6 片并行 ✓，但装工具**不该跟着复制 6 份** ✗
         #（从源码编要好几分钟 ✗）。缓存住了下一步的 `command -v` 就命中 ✓，没命中则照常 `cargo install` ✓（优雅降级 ✓）。
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-0.2.129-${{ runner.os }}
@@ -349,14 +332,14 @@ jobs:
     #   不是"故障"✗ ⇒ 用与 `scripts/criteria-known-red.txt` **同一套机制**（照跑、照印、不阻塞 ✓）。
     # ⇒ **待内核换成两端同源实现后** ✓（第 801 轮记录的方案 ✓），把这一行删掉 ⇒ **改为阻塞** ✓。
     name: brush parity (arm64 vs wasm32, 50 sampled brushes)
-    # **只在手动／定时时跑** ✓（第 42 轮实测为据 ✓）：
+    # **只在手动/PR 时跑** ✓（第 42 轮实测为据 ✓）：
     #   它跑 `all`（199 支 × 4 色 ＝ 796 次 ✓），实测 **32m1s** ✗ —— 而每次推送都会**新起一个 run** ✓
     #   ⇒ `cancel-in-progress` 会在它跑完前把整个 run 取消 ✗ ⇒ **∴ 我连续多轮都拿不到"完成"的结论** ✗
     #   （看到的一直是 cancelled ✓，而**看不到**其它作业的最终结论 ✓）。
     # **∴ 它在 `push` 时不跑** ✓ —— 这样每次推送的 run 只需 ~9 分钟就能跑完 ✓ ⇒ **结论可见** ✓；
-    #   而"跨平台数据"改由**手动／定时**取得 ✓（`heavy.yml` 已有 `workflow_dispatch` ✓，同一用途 ✓）。
+    #   而"跨平台数据"改由**手动/PR**取得 ✓（`heavy.yml` 已有 `workflow_dispatch` ✓，同一用途 ✓）。
     # ⚠️ **代价两面** ✗：收益＝每次推送的 run 能在 ~9 分钟内给出完整结论 ✓（**约束 4 才可验证** ✓）；
-    #   代价＝跨平台比对**不再随每次推送自动跑** ✗ ⇒ 靠**定时／手动** ✓（它本来就 `continue-on-error` ✓、
+    #   代价＝跨平台比对**不再随每次推送自动跑** ✗ ⇒ 靠**手动/PR** ✓（它本来就 `continue-on-error` ✓、
     #   且是**已知红** ✓ ⇒ 随推送跑**不产生任何门禁价值** ✗，只拖长 run ✓）。
     if: github.event_name != 'push'
     # ★ 减工作量 ✗ ★（第 1000+ 轮 ✓）：实测 **42m12s** 被 `timeout` 杀 ✗（40 分钟不够 ✓），
@@ -373,7 +356,7 @@ jobs:
     # **我连别的 job 的失败都读不到** ✓（实测：卡了约 45 分钟 ✓）。
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.98.1
       - name: Add the wasm32 target
         run: rustup target add wasm32-unknown-unknown
@@ -381,7 +364,7 @@ jobs:
         with:
           key: arm64-parity
       - name: Cache wasm-bindgen-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-0.2.129-${{ runner.os }}-arm64
@@ -448,7 +431,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
           targets: wasm32-unknown-unknown
@@ -458,7 +441,7 @@ jobs:
       - name: Cache wasm-bindgen-cli
         # **缓存"不可并行的固定成本"** ✓：这一列判据分 6 片并行 ✓，但装工具**不该跟着复制 6 份** ✗
         #（从源码编要好几分钟 ✗）。缓存住了下一步的 `command -v` 就命中 ✓，没命中则照常 `cargo install` ✓（优雅降级 ✓）。
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-0.2.129-${{ runner.os }}
@@ -472,7 +455,7 @@ jobs:
             cargo install wasm-bindgen-cli --version "$VER" --locked
           fi
       - name: Install chromium
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
       - name: Put a chromium name on PATH
         # 判据脚本按 `chromium` 找浏览器；这里把装好的 chrome 暴露成这个名字。
         run: sudo ln -sf "$(command -v chrome || command -v google-chrome)" /usr/local/bin/chromium
@@ -588,3 +571,4 @@ jobs:
           echo "::group::criteria shard ${{ matrix.shard }}/6 $(date -u +%T)"
           SHARD=${{ matrix.shard }} SHARDS=6 scripts/run-criteria.sh
           echo "::endgroup::"
+

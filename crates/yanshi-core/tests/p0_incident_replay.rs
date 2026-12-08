@@ -1,4 +1,3 @@
-
 use yanshi_core::seq::{state_at, IncrementalFolder, StateAtCache};
 use yanshi_core::{Atom, AtomKind, AtomLog};
 

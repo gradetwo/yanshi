@@ -4,7 +4,13 @@ use super::*;
 
 macro_rules! tool {
     ($name:expr, $profile:ident, $mutating:expr, $summary:expr, $params:expr) => {
-        ToolSpec { name: $name, profile: Profile::$profile, summary: $summary, mutating: $mutating, params: $params }
+        ToolSpec {
+            name: $name,
+            profile: Profile::$profile,
+            summary: $summary,
+            mutating: $mutating,
+            params: $params,
+        }
     };
 }
 
@@ -47,7 +53,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("sample_colors", Core, false, "一次读多个点的颜色（只读 ✓）：一次渲染覆盖所有点的包围盒，再逐点索引 ⇒ 比 N 次 sample_color 省得多", &[param!("points", Array, true, "[[x,y], …] 画布坐标（文档坐标，像素 ✓）；一次调用取 N 个点，只渲染一次")]),
     tool!("get_histogram", Core, false, "读取直方图（只读 ✓，只回数值不回图）：每通道 256 桶计数 + 亮度桶 + 均值/中位数/百分位摘要。作用域三选一：缺省整文档渲染结果；给 layer_id 只统计那一层；给 region 只统计该区域（两者都给 = 该层在该区域内）", &[
             param!("layer_id", String, false, "只统计这个图层（缺省 = 整文档合成结果）"),
-            param!("region", Object, false, "只统计这个区域 {x,y,w,h}（文档坐标，像素；缺省 = 整幅画布）"),
+            param!("region", Any, false, "只统计这个区域 {x,y,w,h} 或 [x,y,w,h]（文档坐标，像素；缺省 = 整幅画布）"),
         ]),
     tool!("get_state", Core, false, "读取当前 HEAD 状态摘要与预览地址", &[
             param!("include_objects", Boolean, false, "是否包含对象列表"),
@@ -1477,4 +1483,3 @@ pub const SVG_TOOLS: &[&str] = &[
     "export_png",
     "export_book_pngs",
 ];
-

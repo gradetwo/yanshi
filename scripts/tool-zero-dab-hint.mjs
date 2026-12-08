@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**能红的根据 ✓）✗**：**把兜底那支改回 `"试试给 size，或换一支笔刷 ✓"`
+//   ⇒ **∴ ① 立刻红**（**消息里出现了那句 ✗ 且没有 400** ✓）★
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = process.argv[2];
 if (!base) {

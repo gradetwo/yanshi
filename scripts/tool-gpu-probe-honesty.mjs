@@ -1,7 +1,10 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异点 ✗**：**把原因写回硬编码** ⇒ **∴ ①** 必红** ✓
 
 installUncaughtGuard();
-import { installUncaughtGuard, sleep, trackTemp } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { existsSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
 
 import { spawn } from "node:child_process";

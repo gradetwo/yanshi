@@ -13,6 +13,8 @@ export function judge(files) {
   const wrongCode = [];
   const WATCHDOG = /(?:^|\n)(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*setTimeout\s*\(\s*\(\s*\)\s*=>\s*\{/;
   for (const { name, source } of files) {
+    if (/installJudgeTimeout\s*\(/.test(source)
+      && /from\s+"\.\/lib\/criteria-harness\.mjs"/.test(source)) continue;
     const match = source.match(WATCHDOG);
     if (!match) {
       missing.push(name);
@@ -31,6 +33,7 @@ export function judge(files) {
 const selfTest = process.argv.includes("--self-test");
 if (selfTest) {
   const good = `
+import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
 installJudgeTimeout(90000);
 `;
   const relaxed = good.replace("\n__judgeTimeout", "");

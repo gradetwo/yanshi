@@ -1,6 +1,6 @@
 
 export // **★ 声明必须与**实现分支数**一致 ✗ ★**（第 72 轮 ✓；**判据抓到的 ✓）：
-const LOCAL_IMPLEMENTED = 182;
+const LOCAL_IMPLEMENTED = 179;
 
 let lastFold = null;
 
@@ -367,7 +367,9 @@ function p2F32Text(x) {
   }
   return p2RustNum(f);
 }
+// <gen:tool-specs>
 const P2_TOOL_SPECS = {
+// <gen:tool-specs>
   abort_changeset: [1, []],
   accept_suggestion: [1, [["suggestion_id","s",1]]],
   accept_suggestions: [1, [["suggestion_ids","a",1]]],
@@ -459,7 +461,7 @@ const P2_TOOL_SPECS = {
   get_descendants: [0, [["object_id","s",1]]],
   get_diff: [0, [["from_seq","i",1],["to_seq","i",0],["limit","i",0]]],
   get_document: [0, [["preview_size","x",0]]],
-  get_histogram: [0, [["layer_id","s",0],["region","o",0]]],
+  get_histogram: [0, [["layer_id","s",0],["region","x",0]]],
   get_inflight: [0, [["doc_id","s",0]]],
   get_job: [0, [["job_id","s",1]]],
   get_log: [0, [["since_seq","i",0],["limit","i",0],["kind","s",0],["actor","s",0],["order","s",0]]],
@@ -592,7 +594,9 @@ const P2_TOOL_SPECS = {
   vector_hit_test: [0, [["layer_id","s",1],["x","n",1],["y","n",1],["tolerance","n",0]]],
   verify_package: [0, [["path","s",1]]],
   yanshi_help: [0, [["names","a",0],["topic","s",0],["full","b",0]]],
+// </gen:tool-specs>
 };
+// </gen:tool-specs>
 export function __toolSpecsForTest() { return P2_TOOL_SPECS; }
 
 const P2_KIND_NAMES = { s: "string", i: "integer", n: "number", b: "boolean", o: "object", a: "array", x: "any" };
@@ -4054,6 +4058,8 @@ async function withKernel(doc, fn) {
       if (wantIncludeImage.err) return wantIncludeImage.err;
       const wantReturnImage = boolArg("return_image");
       if (wantReturnImage.err) return wantReturnImage.err;
+      const wantReadCanvas = boolArg("read_canvas");
+      if (wantReadCanvas.err) return wantReadCanvas.err;
       let maxPx = null;
       if (body.max_px !== undefined && body.max_px !== null) {
         const raw = body.max_px;
@@ -4142,6 +4148,11 @@ async function withKernel(doc, fn) {
                           painted_pixels: painted, steps: localPts.length,
                           blob_hash: blobHash, thumb_url: thumbUrl, mime_type: "image/png",
                           size: png.length, server: false };
+        if (wantReadCanvas.value) {
+          preview.read_canvas = true;
+          preview.read_canvas_effective = false;
+          preview.read_canvas_note = "本地 brush_preview 不读文档画布底图：预览底仍为空白（与服务端 read_canvas_effective=false 同口径显式回执，不静默忽略）";
+        }
         if (imageBlock) {
           preview.image = imageBlock;
           if (imageW !== w || imageH !== h) {
@@ -6209,7 +6220,7 @@ async function withKernel(doc, fn) {
       const palette = Array.isArray(body.palette) && body.palette.length ? body.palette : ["#000000"];
       try {
         const { entry } = await p2cKernelFor();
-        const { fetchBrushText, paintWithKernel } = await import("/brush-local.js");
+        const { fetchBrushText, paintWithKernel } = await __loaders.brushLocal();
         const brushName = brush.endsWith(".myb") ? brush : brush + ".myb";
         const myb = await fetchBrushText(brushName);
         const next = p2cSplitmix64(seed);
@@ -6936,8 +6947,8 @@ async function withKernel(doc, fn) {
       } catch (e) { url = null; }
       return json({ ok: true, server: false, doc_id: doc, url,
                     atoms: atoms.length, blobs_embedded: Object.keys(blobs).length,
-                    blobs_skipped: skipped.length, bytes: text.length,
-                    filename: doc + ".yanshi.json",
+                    blobs_skipped: skipped.length, bytes: new TextEncoder().encode(text).length,
+                    filename: doc + ".yanshi",
                     note: "JSON 工程包（meta＋原子日志＋引用的 blob）；用 import_project 可导回" });
     }
 
@@ -8303,7 +8314,7 @@ async function withKernel(doc, fn) {
       });
       try {
         const layerId = body.layer_id || (body.payload && body.payload.layer_id) || "L0";
-        const mod = await import("/wasm/yanshi_wasm.js");
+        const mod = await __loaders.wasm();
         await ensureWasmInit(mod);
         let entryK = kernels.get(doc);
         if (!entryK) {
@@ -8313,7 +8324,7 @@ async function withKernel(doc, fn) {
           entryK = { k: new mod.WasmKernel(doc, 256, w2, h2, 256 * 1024 * 1024), w: w2, h: h2 };
           kernels.set(doc, entryK);
         }
-        const { fetchBrushText, paintWithKernel } = await import("/brush-local.js");
+        const { fetchBrushText, paintWithKernel } = await __loaders.brushLocal();
         const brushName = body.brush || "100%_Opaque.myb";
         const myb = await fetchBrushText(brushName.endsWith(".myb") ? brushName : brushName + ".myb");
         let __pureEraser = false;
@@ -10784,6 +10795,7 @@ export function p2BoxDownsample(pixels, width, height, maxEdge) {
   return { pixels: out, width: newWidth, height: newHeight };
 }
 
+// <<P2_PRESET_RAW:begin>>
 const P2_PRESET_RAW = String.raw`{
  "version": 1,
  "source": "《修片风格体系速查与配方》(upload.html) + 2026-10-23 实测批次结论 (chatlog)",
@@ -16266,3 +16278,4 @@ const P2_PRESET_RAW = String.raw`{
   }
  ]
 }`;
+// <<P2_PRESET_RAW:end>>

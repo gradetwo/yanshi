@@ -1,7 +1,6 @@
-
 mod common;
-use common::temp_dir;
 use common::call_owner as call;
+use common::temp_dir;
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_render::stats::{image_stats_rgba8, image_stats_rgba8_with_params, WbAnchorParams};

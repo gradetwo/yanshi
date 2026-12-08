@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异** ✗（打在**被判的那一处** ✓）：
+//   * 让"当前层变化"也**清空 below** ⇒ ① 红 ✓；
+//   * 让 `below_reuse` **不自增**（如缓存永不命中）⇒ ① 红 ✓（**今天就是这种** ✓）。
 
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";

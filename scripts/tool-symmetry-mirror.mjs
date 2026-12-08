@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**能红的根据 ✓）✗**：**服务端不做镜像**（**忽略 `symmetry` ✓）⇒ **∴ ② 必红** ✓
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = process.argv[2];
 if (!base) {

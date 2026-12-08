@@ -1,4 +1,3 @@
-
 use std::io::Write;
 
 use flate2::write::ZlibEncoder;

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异（能红的根据）**：把 `medium_point_colors` 的接线改回 `None` ⇒ ① 红（没有渐变）；
+// 把 `mixing` 写死成 `Rgb` ⇒ ② 红；把缺省改成 `Pigment` ⇒ ③ 红。
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

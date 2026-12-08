@@ -18,7 +18,17 @@ fn require_smart_layer_alive(ctx: &mut ToolContext<'_>, layer_id: &str) -> Resul
     if alive {
         return Ok(());
     }
-    Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在（smart_* 落笔前校验）⇒ 现有图层：{}", if existing.is_empty() { "（一个都没有）".to_string() } else { existing.join(", ") } )))
+    Err(crate::tools::err_detail!(
+        ReferenceNotFound,
+        format!(
+            "图层 {layer_id} 不存在（smart_* 落笔前校验）⇒ 现有图层：{}",
+            if existing.is_empty() {
+                "（一个都没有）".to_string()
+            } else {
+                existing.join(", ")
+            }
+        )
+    ))
 }
 
 fn set_inner_wait_for_render(ctx: &mut ToolContext<'_>, args: &Value) {
@@ -409,12 +419,18 @@ pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             }
         }
         _ => {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("smart_fill 不支持的 mode：{mode}（支持 hatch/cross_hatch/contour）" )))
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!("smart_fill 不支持的 mode：{mode}（支持 hatch/cross_hatch/contour）")
+            ))
         }
     }
 
     if planned.is_empty() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "smart_fill 没有生成任何笔触：形状可能太小或完全在画布外".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_fill 没有生成任何笔触：形状可能太小或完全在画布外".to_owned()
+        ));
     }
 
     let mut ok_count = 0usize;
@@ -486,7 +502,13 @@ pub(super) fn write_smart_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         value["first_error"] = json!(err);
     }
     if ok_count == 0 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("smart_fill 所有 {fail_count} 笔都失败：{}", first_error.unwrap_or_default() )));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "smart_fill 所有 {fail_count} 笔都失败：{}",
+                first_error.unwrap_or_default()
+            )
+        ));
     }
     Ok(value)
 }
@@ -512,7 +534,10 @@ pub(super) fn write_smart_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     let color_a = parse_color(args.get("color_a"));
     let color_b = parse_color(args.get("color_b"));
     if args.get("color_a").is_none() || args.get("color_b").is_none() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "smart_blend 缺少必填参数 color_a / color_b".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_blend 缺少必填参数 color_a / color_b".to_owned()
+        ));
     }
 
     use yanshi_render::color::{linear_to_srgb, srgb_to_linear};
@@ -878,7 +903,13 @@ pub(super) fn write_smart_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     let _ = stroke_seq;
 
     if ok_count == 0 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("smart_blend 所有 {fail_count} 笔都失败：{}", first_error.unwrap_or_default() )));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "smart_blend 所有 {fail_count} 笔都失败：{}",
+                first_error.unwrap_or_default()
+            )
+        ));
     }
 
     let mut value = json!({
@@ -963,7 +994,10 @@ pub(super) fn write_smart_glaze(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             arr.get(3).and_then(Value::as_f64).unwrap_or(1.0),
         ],
         _ => {
-            return Err(crate::tools::err_detail!(InvalidArgument, "smart_glaze 缺少必填参数 color".to_owned()))
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "smart_glaze 缺少必填参数 color".to_owned()
+            ))
         }
     };
 
@@ -1124,19 +1158,17 @@ pub(super) fn write_smart_glaze(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     let r = (bx1 - bx0) / 2.0 - inset_px;
                     (ccx - r, ccy - r, ccx + r, ccy + r, Vec::new())
                 }
-                "ellipse" => {
-                    match ellipse_params {
-                        Some((ecx, ecy, erx, ery)) => {
-                            match glaze_ellipse_layer_radii(erx, ery, inset_px) {
-                                Some((lrx, lry)) => {
-                                    (ecx - lrx, ecy - lry, ecx + lrx, ecy + lry, Vec::new())
-                                }
-                                None => (0.0, 0.0, -1.0, -1.0, Vec::new()),
+                "ellipse" => match ellipse_params {
+                    Some((ecx, ecy, erx, ery)) => {
+                        match glaze_ellipse_layer_radii(erx, ery, inset_px) {
+                            Some((lrx, lry)) => {
+                                (ecx - lrx, ecy - lry, ecx + lrx, ecy + lry, Vec::new())
                             }
+                            None => (0.0, 0.0, -1.0, -1.0, Vec::new()),
                         }
-                        None => (0.0, 0.0, -1.0, -1.0, Vec::new()),
                     }
-                }
+                    None => (0.0, 0.0, -1.0, -1.0, Vec::new()),
+                },
                 "polygon" | "path" => {
                     let ip = inset_polygon(&glaze_pts, inset_px);
                     if ip.len() < 3 {
@@ -1315,7 +1347,13 @@ pub(super) fn write_smart_glaze(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     }
 
     if ok_count == 0 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("smart_glaze 所有 {fail_count} 笔都失败：{}", first_error.unwrap_or_default() )));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "smart_glaze 所有 {fail_count} 笔都失败：{}",
+                first_error.unwrap_or_default()
+            )
+        ));
     }
 
     let mut value = json!({
@@ -1426,10 +1464,16 @@ pub(super) fn write_smart_edge_soften(ctx: &mut ToolContext<'_>, args: &Value) -
             }
         }
     } else {
-        return Err(crate::tools::err_detail!(InvalidArgument, "smart_edge_soften 需要 edge_path 或 shape 参数（二选一）".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_edge_soften 需要 edge_path 或 shape 参数（二选一）".to_owned()
+        ));
     }
     if path_pts.len() < 2 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "smart_edge_soften 的边缘路径至少需要 2 个点".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_edge_soften 的边缘路径至少需要 2 个点".to_owned()
+        ));
     }
 
     let step = size * 0.45;
@@ -1470,7 +1514,10 @@ pub(super) fn write_smart_edge_soften(ctx: &mut ToolContext<'_>, args: &Value) -
     };
     let m = sampled.len();
     if m < 2 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, "smart_edge_soften 路径太短，无法重采样".to_owned()));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            "smart_edge_soften 路径太短，无法重采样".to_owned()
+        ));
     }
 
     let tangent_at = |i: usize| -> (f64, f64) {
@@ -1692,7 +1739,13 @@ pub(super) fn write_smart_edge_soften(ctx: &mut ToolContext<'_>, args: &Value) -
     }
 
     if ok_count == 0 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("smart_edge_soften 所有 {fail_count} 笔都失败：{}", first_error.unwrap_or_default() )));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "smart_edge_soften 所有 {fail_count} 笔都失败：{}",
+                first_error.unwrap_or_default()
+            )
+        ));
     }
 
     let mut value = json!({
@@ -2265,12 +2318,20 @@ pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let texture = match texture_type.as_str() {
         "canvas" | "fabric" | "skin" | "stone" | "wood" | "fold" => texture_type.clone(),
         _ => {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("texture_type 必须是 canvas/fabric/skin/stone/wood/fold，得到 {texture_type}" )))
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!(
+                    "texture_type 必须是 canvas/fabric/skin/stone/wood/fold，得到 {texture_type}"
+                )
+            ))
         }
     };
 
     let shape = args.get("shape").ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "smart_texture 缺少必填参数 shape".to_owned())
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_texture 缺少必填参数 shape".to_owned()
+        )
     })?;
     let parsed = parse_smart_shape(shape, "smart_texture")?;
     if clip_bbox_early_out(
@@ -2291,7 +2352,10 @@ pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     }
     if let PrimShape::Polygon { points } = &parsed.outer {
         if points.is_empty() {
-            return Err(crate::tools::err_detail!(InvalidArgument, "polygon 需要 points".to_owned()));
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "polygon 需要 points".to_owned()
+            ));
         }
     }
     let (bx0, by0, bx1, by1): (f64, f64, f64, f64) = parsed.bbox;
@@ -2359,7 +2423,10 @@ pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             arr[2].as_f64().unwrap_or(0.5),
         ],
         Some(_) => {
-            return Err(crate::tools::err_detail!(InvalidArgument, "color 应为 [r,g,b] 数组或 \"auto\"".to_owned()))
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "color 应为 [r,g,b] 数组或 \"auto\"".to_owned()
+            ))
         }
         None => sample_layer_average(ctx, &layer_id, bx0, by0, bx1, by1)?,
     };
@@ -2489,7 +2556,13 @@ pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         value["first_error"] = json!(err);
     }
     if ok_count == 0 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("smart_texture 所有 {fail_count} 笔都失败：{}", first_error.unwrap_or_default() )));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "smart_texture 所有 {fail_count} 笔都失败：{}",
+                first_error.unwrap_or_default()
+            )
+        ));
     }
     Ok(value)
 }
@@ -2785,7 +2858,10 @@ pub(super) fn read_reference_rgba(
         }
     }
     let bytes = std::fs::read(ref_src).map_err(|e| {
-        crate::tools::err_detail!(InvalidArgument, format!("「ref」既不是图层也不是 blob_hash，文件也读取失败：{e}" ))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("「ref」既不是图层也不是 blob_hash，文件也读取失败：{e}")
+        )
     })?;
     yanshi_render::png::decode_png(&bytes)
         .map(|(w, h, px)| crop_rgba_to_region(w, h, px, region))
@@ -2904,7 +2980,10 @@ pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     };
 
     let shape = args.get("shape").ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "smart_sample 缺少必填参数 shape".to_owned())
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_sample 缺少必填参数 shape".to_owned()
+        )
     })?;
     let parsed = parse_smart_shape(shape, "smart_sample")?;
     let (bx0, by0, bx1, by1) = parsed.bbox;
@@ -2934,7 +3013,10 @@ pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let region = yanshi_core::Bbox::new(crx0, cry0, crx1, cry1);
     let (rw, rh, rpixels) = read_reference_rgba(ctx, &ref_src, region)?;
     if rw == 0 || rh == 0 || rpixels.is_empty() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "参考源无像素".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "参考源无像素".to_owned()
+        ));
     }
     let field = BilinearOklabField::build(
         &rpixels,
@@ -3214,7 +3296,13 @@ pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         value["first_error"] = json!(err);
     }
     if ok_count == 0 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("smart_sample 所有 {fail_count} 笔都失败：{}", first_error.unwrap_or_default() )));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "smart_sample 所有 {fail_count} 笔都失败：{}",
+                first_error.unwrap_or_default()
+            )
+        ));
     }
     Ok(value)
 }
@@ -3284,7 +3372,10 @@ pub(super) fn write_smart_erase_shape(ctx: &mut ToolContext<'_>, args: &Value) -
         .clamp(4.0, 128.0);
 
     let shape = args.get("shape").ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "smart_erase_shape 缺少必填参数 shape".to_owned())
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_erase_shape 缺少必填参数 shape".to_owned()
+        )
     })?;
     let parsed = parse_smart_shape(shape, "smart_erase_shape")?;
     let (bx0, by0, bx1, by1) = parsed.bbox;
@@ -3336,7 +3427,10 @@ pub(super) fn write_smart_erase_shape(ctx: &mut ToolContext<'_>, args: &Value) -
         y += row_step;
     }
     if path.len() < 2 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, "smart_erase_shape：形状内没有可擦除的游程".to_owned()));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            "smart_erase_shape：形状内没有可擦除的游程".to_owned()
+        ));
     }
     let hardness = (1.0 - (feather / size).clamp(0.0, 1.0) * 0.9).clamp(0.0, 1.0);
     let points: Vec<Value> = path.iter().map(|(x, y)| json!([x, y])).collect();
@@ -3532,7 +3626,10 @@ pub(super) fn write_smart_hatch_follow(ctx: &mut ToolContext<'_>, args: &Value) 
     set_inner_wait_for_render(ctx, args);
     let brush_name = optional_str(args, "brush").unwrap_or_else(|| "calligraphy".to_owned());
     let color = args.get("color").ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "smart_hatch_follow 缺少必填参数 color".to_owned())
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_hatch_follow 缺少必填参数 color".to_owned()
+        )
     })?;
     let color_arr: [f32; 4] = match color {
         Value::Array(arr) => [
@@ -3542,7 +3639,10 @@ pub(super) fn write_smart_hatch_follow(ctx: &mut ToolContext<'_>, args: &Value) 
             arr.get(3).and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ],
         _ => {
-            return Err(crate::tools::err_detail!(InvalidArgument, "color 应为 [r,g,b,a] 数组".to_owned()))
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "color 应为 [r,g,b,a] 数组".to_owned()
+            ))
         }
     };
     let width = args
@@ -3565,7 +3665,10 @@ pub(super) fn write_smart_hatch_follow(ctx: &mut ToolContext<'_>, args: &Value) 
         .get("guides")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, "smart_hatch_follow 缺少必填参数 guides".to_owned())
+            crate::tools::err_detail!(
+                InvalidArgument,
+                "smart_hatch_follow 缺少必填参数 guides".to_owned()
+            )
         })?;
     let mut tables = Vec::new();
     for g in guides_v {
@@ -3593,7 +3696,10 @@ pub(super) fn write_smart_hatch_follow(ctx: &mut ToolContext<'_>, args: &Value) 
         }
     }
     if tables.is_empty() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "guides 中没有可用的引导线（每条至少 2 个点）".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "guides 中没有可用的引导线（每条至少 2 个点）".to_owned()
+        ));
     }
 
     let clip_shape: Option<ParsedSmartShape> = args
@@ -3722,7 +3828,13 @@ pub(super) fn write_smart_hatch_follow(ctx: &mut ToolContext<'_>, args: &Value) 
         value["first_error"] = json!(err);
     }
     if ok_count == 0 {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("smart_hatch_follow 所有 {fail_count} 笔都失败：{}", first_error.unwrap_or_default() )));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "smart_hatch_follow 所有 {fail_count} 笔都失败：{}",
+                first_error.unwrap_or_default()
+            )
+        ));
     }
     Ok(value)
 }
@@ -4138,8 +4250,6 @@ pub(super) fn pinhole_close(mask: &mut [u8], w: usize, h: usize) {
             seen[idx] = true;
             while let Some((cx, cy)) = st.pop() {
                 comp.push((cx, cy));
-                if comp.len() > 8 {
-                }
                 let neighbors = [
                     (cx.wrapping_sub(1), cy),
                     (cx + 1, cy),
@@ -4600,7 +4710,10 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }
     }
     if seeds.is_empty() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "smart_select 需要 seed: [x, y]（或 seeds: [[x, y], ...]）".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "smart_select 需要 seed: [x, y]（或 seeds: [[x, y], ...]）".to_owned()
+        ));
     }
     let tolerance = args.get("tolerance").and_then(Value::as_f64).unwrap_or(0.2);
     if !(0.0..=1.0).contains(&tolerance) {
@@ -4620,7 +4733,7 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     if !["new", "add", "subtract", "intersect"].contains(&mode.as_str()) {
-        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}" );
+        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}");
     }
     let feather = args.get("feather").and_then(Value::as_f64).unwrap_or(0.0);
     if !(0.0..=512.0).contains(&feather) || !feather.is_finite() {
@@ -4634,11 +4747,16 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let state = document_state(ctx)?;
     let (canvas_w, canvas_h) = (state.width as usize, state.height as usize);
     if canvas_w == 0 || canvas_h == 0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "画布尺寸为 0，无法选取".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "画布尺寸为 0，无法选取".to_owned()
+        ));
     }
     for (sx, sy) in &seeds {
         if !(0.0 <= *sx && *sx < canvas_w as f64 && 0.0 <= *sy && *sy < canvas_h as f64) {
-            crate::tools::bail_invalid!("seed [{sx}, {sy}] 不在画布 [0, 0, {canvas_w}, {canvas_h}] 内" );
+            crate::tools::bail_invalid!(
+                "seed [{sx}, {sy}] 不在画布 [0, 0, {canvas_w}, {canvas_h}] 内"
+            );
         }
     }
     let region = Bbox::new(0.0, 0.0, canvas_w as f64, canvas_h as f64);
@@ -4650,7 +4768,14 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     };
     let (rw, rh) = (rw as usize, rh as usize);
     if raw.len() < rw * rh * 4 {
-        return Err(crate::tools::err_detail!(Degraded, format!("render_region_raw 返回字节不足：{rw}×{rh} 需要 {}，实际 {}", rw * rh * 4, raw.len() )));
+        return Err(crate::tools::err_detail!(
+            Degraded,
+            format!(
+                "render_region_raw 返回字节不足：{rw}×{rh} 需要 {}，实际 {}",
+                rw * rh * 4,
+                raw.len()
+            )
+        ));
     }
     let (s0x, s0y) = (seeds[0].0.floor() as usize, seeds[0].1.floor() as usize);
     let s0p = (s0y.min(rh - 1) * rw + s0x.min(rw - 1)) * 4;
@@ -4682,9 +4807,6 @@ pub(super) fn write_smart_select(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             }
         }
     }
-    if !any {
-    }
-
     pinhole_close(&mut mask, rw, rh);
 
     if refine_edges && any {

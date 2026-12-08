@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异** ✗：**故意在任一脚本里制造语法错 ⇒ **必红 ✓**（**已实测：它抓住了我自己的那次错误 ✓**）。
 import { readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 

@@ -1,4 +1,3 @@
-
 mod common;
 use common::call_ctx as call;
 use serde_json::{json, Value};

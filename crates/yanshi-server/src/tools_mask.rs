@@ -303,9 +303,7 @@ pub(super) fn write_delete_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
 }
 
 pub(super) fn validate_mask_path_shape(ctx: &mut ToolContext<'_>, shape: &Value) -> Result<()> {
-    let invalid = |message: String| {
-        crate::tools::err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| crate::tools::err_detail!(InvalidArgument, message);
     let inline = shape.get("subpaths");
     let object_id = shape.get("object_id").and_then(Value::as_str);
     match (inline, object_id) {
@@ -343,9 +341,7 @@ pub(super) fn validate_mask_path_shape(ctx: &mut ToolContext<'_>, shape: &Value)
 }
 
 fn validate_mask_shape_kind(kind: &str, shape: &Value) -> Result<()> {
-    let invalid = |message: String| {
-        crate::tools::err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| crate::tools::err_detail!(InvalidArgument, message);
     match kind {
         "rect" | "ellipse" | "circle" | "polygon" | "lasso" | "path" | "bitmap" => Ok(()),
         "linear_gradient" => {
@@ -423,9 +419,7 @@ fn shape_point_ok(point: Option<&Value>) -> bool {
 }
 
 fn validate_mask_rect_ellipse_fields(shape: &Value, kind: &str) -> Result<()> {
-    let invalid = |message: String| {
-        crate::tools::err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| crate::tools::err_detail!(InvalidArgument, message);
     const LOOKALIKES: [&str; 10] = ["x0", "y0", "x1", "y1", "x2", "y2", "cx", "cy", "rx", "ry"];
     let mut found: Vec<&str> = Vec::new();
     for key in LOOKALIKES {
@@ -580,7 +574,10 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     if effective_kind == "path" {
         if let Some(d) = shape.get("d").and_then(Value::as_str).map(str::to_owned) {
             if shape.get("subpaths").is_some() {
-                return Err(crate::tools::err_detail!(InvalidArgument, "shape 的 d 与 subpaths 只能给一个（二选一）".to_owned()));
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    "shape 的 d 与 subpaths 只能给一个（二选一）".to_owned()
+                ));
             }
             let subpaths = super::tools_pathd::parse_svg_d(&d).map_err(|reason| {
                 crate::tools::err_detail!(InvalidArgument, format!("shape 的 d 非法：{reason}"))
@@ -619,7 +616,7 @@ pub(super) fn write_create_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     }
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     if !["new", "add", "subtract", "intersect"].contains(&mode.as_str()) {
-        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}" );
+        crate::tools::bail_invalid!("mode 必须是 new/add/subtract/intersect，得到 {mode}");
     }
     let mut payload = json!({
         "mask_id": mask_id,
@@ -764,9 +761,7 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
     let mask_id = require_str(args, "mask_id")?;
     let layer_id = require_str(args, "layer_id")?;
     let range_name = optional_str(args, "range").unwrap_or_else(|| "luminance".to_owned());
-    let invalid = |message: String| {
-        crate::tools::err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| crate::tools::err_detail!(InvalidArgument, message);
     let number_in = |key: &str, lo: f64, hi: f64, default: Option<f64>| -> Result<f64> {
         match args.get(key).and_then(Value::as_f64) {
             Some(value) if value.is_finite() && (lo..=hi).contains(&value) => Ok(value),
@@ -826,7 +821,10 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
         .filter(|object| object.layer_id == layer_id)
         .collect();
     if layer_objects.is_empty() {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 没有任何对象 ⇒ 没有可采样的像素")));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("图层 {layer_id} 没有任何对象 ⇒ 没有可采样的像素")
+        ));
     }
     if layer_objects.iter().all(|object| {
         matches!(
@@ -834,7 +832,10 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
             ObjectType::Adjustment | ObjectType::Filter
         )
     }) {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 只有调整/滤镜对象，没有可采样的像素" )));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("图层 {layer_id} 只有调整/滤镜对象，没有可采样的像素")
+        ));
     }
     let pixels = (canvas_w as u64).saturating_mul(canvas_h as u64);
     let estimated = pixels.saturating_mul(5);
@@ -850,12 +851,20 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
         {
             Ok(rendered) => rendered,
             Err(error) if error.code == ErrorCode::ReferenceNotFound => {
-                return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 渲染为空 ⇒ 它是空层或纯调整层，没有可采样的像素：{error}" )));
+                return Err(crate::tools::err_detail!(
+                    PreconditionFailed,
+                    format!(
+                        "图层 {layer_id} 渲染为空 ⇒ 它是空层或纯调整层，没有可采样的像素：{error}"
+                    )
+                ));
             }
             Err(error) => return Err(error),
         };
     if source.chunks_exact(4).all(|pixel| pixel[3] == 0) {
-        return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 全幅透明 ⇒ 没有可采样的像素")));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("图层 {layer_id} 全幅透明 ⇒ 没有可采样的像素")
+        ));
     }
     let grid = bake_range_grid(&source, width as usize, height as usize, &range, invert);
     let matched = grid.iter().filter(|&&v| v > 0).count();

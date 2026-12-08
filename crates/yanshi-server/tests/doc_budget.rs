@@ -1,12 +1,9 @@
 mod common;
-use common::{registry};
+use common::registry;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use yanshi_server::{
-    DocumentSettings, LoadedDocumentInfo, NewDocument, ToolContext,
-    Workspace,
-};
+use yanshi_server::{DocumentSettings, LoadedDocumentInfo, NewDocument, ToolContext, Workspace};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 

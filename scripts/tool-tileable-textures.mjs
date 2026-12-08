@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异（能红的根据 ✓）**：把任意一张换成 `assets/textures/` 里的**原图**（1024² 照片 ✓）
+//   ⇒ ②（体积 > 64 KB ✓）与 ③（边缘差远大于内部 ✓）**都会红** ✓。
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

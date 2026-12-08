@@ -16,7 +16,10 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
         None => ctx.doc_id.clone(),
     };
     if ctx.workspace.document(&doc_id).is_none() {
-        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开 ⇒ 无法导出")));
+        return Err(crate::tools::err_detail!(
+            ReferenceNotFound,
+            format!("文档 {doc_id} 未打开 ⇒ 无法导出")
+        ));
     }
     let include_bitmaps = args
         .get("include_bitmaps")
@@ -86,7 +89,10 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     {
         let (behind, width, height) = {
             let document = ctx.workspace.document(&doc_id).ok_or_else(|| {
-                crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开 ⇒ 无法落渲染缓存"))
+                crate::tools::err_detail!(
+                    ReferenceNotFound,
+                    format!("文档 {doc_id} 未打开 ⇒ 无法落渲染缓存")
+                )
             })?;
             (
                 document.render_watermark() < document.head_seq(),
@@ -146,7 +152,10 @@ pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> R
     }
     if let Some(path) = &path {
         std::fs::write(path, &tar).map_err(|error| {
-            crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("写文件失败：{} ⇒ {error}", path.display())
+            )
         })?;
     }
     let hash = ctx.workspace.store().put(&tar)?;
@@ -204,37 +213,58 @@ pub(super) fn write_export_book_pngs(ctx: &mut ToolContext<'_>, args: &Value) ->
             .iter()
             .map(|value| {
                 value.as_str().map(str::to_owned).ok_or_else(|| {
-                    crate::tools::err_detail!(InvalidArgument, "doc_ids 里每一项都要是字符串（文档 id）")
+                    crate::tools::err_detail!(
+                        InvalidArgument,
+                        "doc_ids 里每一项都要是字符串（文档 id）"
+                    )
                 })
             })
             .collect::<Result<Vec<_>>>()?,
         None => {
-            return Err(crate::tools::err_detail!(InvalidArgument, "doc_ids 必须是数组（顺序就是页序）"))
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "doc_ids 必须是数组（顺序就是页序）"
+            ))
         }
     };
     if doc_ids.is_empty() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "doc_ids 不能为空 ⇒ 一本书至少一页"));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "doc_ids 不能为空 ⇒ 一本书至少一页"
+        ));
     }
     let dir = guarded_output_path(&require_str(args, "dir")?)?;
     std::fs::create_dir_all(&dir).map_err(|error| {
-        crate::tools::err_detail!(PreconditionFailed, format!("建不了输出目录 {}：{error}", dir.display()))
+        crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("建不了输出目录 {}：{error}", dir.display())
+        )
     })?;
     let mut pages: Vec<Value> = Vec::new();
     for (index, doc_id) in doc_ids.iter().enumerate() {
         let (width, height, pixels) = {
             let document = ctx.workspace.document(doc_id).ok_or_else(|| {
-                crate::tools::err_detail!(ReferenceNotFound, format!("第 {index} 页的文档 {doc_id} 未打开"))
+                crate::tools::err_detail!(
+                    ReferenceNotFound,
+                    format!("第 {index} 页的文档 {doc_id} 未打开")
+                )
             })?;
             let state = document.state();
             let region = yanshi_core::Bbox::new(0.0, 0.0, state.width as f64, state.height as f64);
             ctx.workspace.render_region_raw(doc_id, region)?
         };
         let png = yanshi_render::png::encode_png(width, height, &pixels).ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, format!("第 {index} 页尺寸不可用（{width}×{height}）"))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("第 {index} 页尺寸不可用（{width}×{height}）")
+            )
         })?;
         let path = dir.join(format!("p{index:02}.png"));
         std::fs::write(&path, &png).map_err(|error| {
-            crate::tools::err_detail!(PreconditionFailed, format!("写不进 {}：{error}", path.display()))
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("写不进 {}：{error}", path.display())
+            )
         })?;
         pages.push(json!({
             "index": index,
@@ -271,7 +301,9 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         None => 0,
         Some(value) if value <= 3 => value as u32,
         Some(value) => {
-            crate::tools::bail_invalid!("lod 必须是 0..=3 的整数（收到 {value}）⇒ 0 = 全分辨率，1/2/3 逐档减半" );
+            crate::tools::bail_invalid!(
+                "lod 必须是 0..=3 的整数（收到 {value}）⇒ 0 = 全分辨率，1/2/3 逐档减半"
+            );
         }
     };
     let render_started = std::time::Instant::now();
@@ -321,13 +353,19 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         }
     }
     if width == 0 || height == 0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "区域为空 ⇒ 没有可导出的像素"));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "区域为空 ⇒ 没有可导出的像素"
+        ));
     }
     let asked_width = optional_count(args, "width")?.map(|value| value as u32);
     let asked_height = optional_count(args, "height")?.map(|value| value as u32);
     let max_edge = optional_count(args, "max_edge")?.map(|value| value as u32);
     if max_edge.is_some() && (asked_width.is_some() || asked_height.is_some()) {
-        return Err(crate::tools::err_detail!(InvalidArgument, "max_edge 与 width/height 二选一 ✓，不要同时给"));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "max_edge 与 width/height 二选一 ✓，不要同时给"
+        ));
     }
     let (target_w, target_h) = match (asked_width, asked_height, max_edge) {
         (Some(w), Some(h), _) => (w, h),
@@ -341,7 +379,10 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         }
         (None, None, None) => (width, height),
         _ => {
-            return Err(crate::tools::err_detail!(InvalidArgument, "width 与 height 要一起给 ✓（或改用 max_edge）"))
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "width 与 height 要一起给 ✓（或改用 max_edge）"
+            ))
         }
     };
     let deterministic = args
@@ -358,7 +399,10 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             None | Some("bilinear") => yanshi_core::resample::ResampleFilter::Bilinear,
             Some("nearest") => yanshi_core::resample::ResampleFilter::Nearest,
             Some(other) => {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("未知缩放算法 {other} ✓（可用 nearest / bilinear）" )))
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("未知缩放算法 {other} ✓（可用 nearest / bilinear）")
+                ))
             }
         }
     };
@@ -371,14 +415,20 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         );
         ctx.time(Phase::Render, resample_started);
         resampled.ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, format!("缩放失败 ✓（{width}×{height} ⇒ {target_w}×{target_h}）" ))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("缩放失败 ✓（{width}×{height} ⇒ {target_w}×{target_h}）")
+            )
         })?
     };
     let png_started = std::time::Instant::now();
     let png = yanshi_render::png::encode_png(target_w, target_h, &scaled);
     ctx.time(Phase::Png, png_started);
     let png = png.ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, format!("PNG 编码失败 ✓（{target_w}×{target_h} 不可用 ⇒ 请给一个合理尺寸）" ))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("PNG 编码失败 ✓（{target_w}×{target_h} 不可用 ⇒ 请给一个合理尺寸）")
+        )
     })?;
     let covers_frame = region.x <= 0.0
         && region.y <= 0.0
@@ -395,7 +445,10 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                 .map(|document| document.state().height as f64)
                 .unwrap_or(f64::MAX);
     std::fs::write(&path, &png).map_err(|error| {
-        crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("写文件失败：{} ⇒ {error}", path.display())
+        )
     })?;
     if covers_frame && lod == 0 && target_w == width && target_h == height {
         let _ = ctx.workspace.cache_full_frame_png(&ctx.doc_id, &png);
@@ -999,7 +1052,10 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let state = document.state().clone();
     let (canvas_w, canvas_h) = (state.width, state.height);
     if canvas_w == 0 || canvas_h == 0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "画布尺寸为 0 ⇒ 没有可导出的内容"));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "画布尺寸为 0 ⇒ 没有可导出的内容"
+        ));
     }
     let canvas = (canvas_w, canvas_h);
     let flatten_requested = args
@@ -1139,10 +1195,8 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         macro_rules! flush_pending {
             () => {
                 if !pending.is_empty() {
-                    let keep: std::collections::BTreeSet<yanshi_core::ObjectId> = pending
-                        .iter()
-                        .map(|&i| objects[i].id.clone())
-                        .collect();
+                    let keep: std::collections::BTreeSet<yanshi_core::ObjectId> =
+                        pending.iter().map(|&i| objects[i].id.clone()).collect();
                     let mut region = full_region;
                     let mut acc: Option<yanshi_core::Bbox> = None;
                     for &i in &pending {
@@ -1169,7 +1223,8 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                         let y0 = (b.y - 2.0).floor().max(0.0);
                         let x1 = (b.x + b.w + 2.0).ceil().min(f64::from(canvas_w));
                         let y1 = (b.y + b.h + 2.0).ceil().min(f64::from(canvas_h));
-                        region = yanshi_core::Bbox::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
+                        region =
+                            yanshi_core::Bbox::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
                     }
                     let (w, h, rgba) = ctx.workspace.render_layer_objects_subset(
                         &ctx.doc_id,
@@ -1177,7 +1232,9 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                         &layer.id,
                         &keep,
                     )?;
-                    if let Some(node) = svg_image_node(region.x as i64, region.y as i64, w, h, &rgba) {
+                    if let Some(node) =
+                        svg_image_node(region.x as i64, region.y as i64, w, h, &rgba)
+                    {
                         counts.images_embedded += 1;
                         nodes.push(node);
                     }
@@ -1683,67 +1740,64 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                 Prim::BakedBase { .. } => {
                     pending.push(index);
                 }
-                Prim::RasterPatch { .. } => {
-                    match classify_text_provenance(&object.data) {
-                        TextProvenanceState::Absent => {
-                            pending.push(index);
-                        }
-                        TextProvenanceState::Broken(reason) => {
+                Prim::RasterPatch { .. } => match classify_text_provenance(&object.data) {
+                    TextProvenanceState::Absent => {
+                        pending.push(index);
+                    }
+                    TextProvenanceState::Broken(reason) => {
+                        text_fallback!(object, index, reason);
+                    }
+                    TextProvenanceState::Usable(prov) => {
+                        let Some((tx, ty)) = object.transform.translation() else {
+                            text_fallback!(object, index, "text_transform_not_translation");
+                            continue;
+                        };
+                        let Some(subset_blob) = prov.subset_blob.as_deref() else {
+                            let reason = match prov.fallback_reason.as_deref() {
+                                Some("font_license_unknown") => "font_license_unknown",
+                                Some("subset_too_large") => "subset_too_large",
+                                _ => "font_unavailable",
+                            };
                             text_fallback!(object, index, reason);
-                        }
-                        TextProvenanceState::Usable(prov) => {
-                            let Some((tx, ty)) = object.transform.translation() else {
-                                text_fallback!(object, index, "text_transform_not_translation");
-                                continue;
-                            };
-                            let Some(subset_blob) = prov.subset_blob.as_deref() else {
-                                let reason = match prov.fallback_reason.as_deref() {
-                                    Some("font_license_unknown") => "font_license_unknown",
-                                    Some("subset_too_large") => "subset_too_large",
-                                    _ => "font_unavailable",
-                                };
-                                text_fallback!(object, index, reason);
-                                continue;
-                            };
-                            let Some(family) = subset_family_name(subset_blob) else {
+                            continue;
+                        };
+                        let Some(family) = subset_family_name(subset_blob) else {
+                            text_fallback!(object, index, "font_unavailable");
+                            continue;
+                        };
+                        if !font_faces.contains_key(&family) {
+                            let Ok(parsed) = subset_blob.parse::<yanshi_core::BlobHash>() else {
                                 text_fallback!(object, index, "font_unavailable");
                                 continue;
                             };
-                            if !font_faces.contains_key(&family) {
-                                let Ok(parsed) = subset_blob.parse::<yanshi_core::BlobHash>()
-                                else {
-                                    text_fallback!(object, index, "font_unavailable");
-                                    continue;
-                                };
-                                let Ok(subset_bytes) = ctx.workspace.store().get(&parsed) else {
-                                    text_fallback!(object, index, "font_unavailable");
-                                    continue;
-                                };
-                                font_faces.insert(
-                                    family.clone(),
-                                    font_face_def(&family, &crate::base64::encode(&subset_bytes)),
-                                );
-                            }
-                            flush_pending!();
-                            counts.texts_vector += 1;
-                            nodes.push(SvgNode::Text {
-                                x: prov.baseline_x + tx,
-                                y: prov.baseline_y + ty,
-                                font_size: prov.font_size_svg,
-                                anchor: prov.anchor,
-                                fill: format!(
-                                    "#{:02x}{:02x}{:02x}",
-                                    prov.color_rgba[0], prov.color_rgba[1], prov.color_rgba[2]
-                                ),
-                                fill_opacity: f64::from(prov.color_rgba[3]) / 255.0,
-                                font_family: family,
-                                font_name: prov.font,
-                                subset_hash: subset_blob.to_owned(),
-                                text: prov.text,
-                            });
+                            let Ok(subset_bytes) = ctx.workspace.store().get(&parsed) else {
+                                text_fallback!(object, index, "font_unavailable");
+                                continue;
+                            };
+                            font_faces.insert(
+                                family.clone(),
+                                font_face_def(&family, &crate::base64::encode(&subset_bytes)),
+                            );
                         }
+                        flush_pending!();
+                        counts.texts_vector += 1;
+                        nodes.push(SvgNode::Text {
+                            x: prov.baseline_x + tx,
+                            y: prov.baseline_y + ty,
+                            font_size: prov.font_size_svg,
+                            anchor: prov.anchor,
+                            fill: format!(
+                                "#{:02x}{:02x}{:02x}",
+                                prov.color_rgba[0], prov.color_rgba[1], prov.color_rgba[2]
+                            ),
+                            fill_opacity: f64::from(prov.color_rgba[3]) / 255.0,
+                            font_family: family,
+                            font_name: prov.font,
+                            subset_hash: subset_blob.to_owned(),
+                            text: prov.text,
+                        });
                     }
-                }
+                },
                 Prim::Text { .. } => {
                     counts.texts_builtin_raster += 1;
                     pending.push(index);
@@ -1813,12 +1867,18 @@ pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|error| {
-                crate::tools::err_detail!(InvalidArgument, format!("建输出目录失败：{} ⇒ {error}", parent.display()))
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("建输出目录失败：{} ⇒ {error}", parent.display())
+                )
             })?;
         }
     }
     std::fs::write(&path, &svg).map_err(|error| {
-        crate::tools::err_detail!(InvalidArgument, format!("写文件失败：{} ⇒ {error}", path.display()))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("写文件失败：{} ⇒ {error}", path.display())
+        )
     })?;
     let render_warnings = ctx.workspace.last_render_warnings(&ctx.doc_id);
     let export_warnings = {

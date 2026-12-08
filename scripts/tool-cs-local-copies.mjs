@@ -1,6 +1,9 @@
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//! **∴ 变异（**已验证 ✓）★**：**只改**两份拷贝中的**一份**✗ ⇒ **∴ ① 或 ② 必红 ✓**
 
 installUncaughtGuard();
-import { installUncaughtGuard, trackTemp } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { readFileSync, statSync, mkdtempSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";

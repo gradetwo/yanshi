@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**两条 ✓）★**：
+//   **∴ 甲**：**把 `render_backend` 改成 `"gpu"`（**假装 ✓）⇒ **∴ ② 必红** ✓
+//   **∴ 乙**：**删掉 `webgpu_unused_reason`** ⇒ **∴ ④ 必红** ✓
 import { readFileSync } from "node:fs";
 
 const SRC = "crates/yanshi-wasm/src/lib.rs";

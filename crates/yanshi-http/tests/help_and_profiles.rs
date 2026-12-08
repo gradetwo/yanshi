@@ -1,4 +1,3 @@
-
 use yanshi_server::Profile;
 
 #[test]

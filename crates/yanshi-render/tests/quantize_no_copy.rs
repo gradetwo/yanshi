@@ -1,4 +1,3 @@
-
 use yanshi_render::{quantize_f16, Buffer};
 
 fn copy_reference(buffer: &Buffer, background: Option<[u8; 4]>) -> Vec<u8> {

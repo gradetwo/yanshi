@@ -2,12 +2,13 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { parseToolRegistry } from "./lib/tool-registry.mjs";
 
 const REGISTRY = "crates/yanshi-server/src/tools_registry.rs";
 const SKILLS = "skills";
 
 const registry = readFileSync(REGISTRY, "utf8");
-const tools = new Set([...registry.matchAll(/name: "([a-z][a-z0-9_]+)"/g)].map((m) => m[1]));
+const tools = new Set(parseToolRegistry(registry).map((t) => t.name));
 const params = new Set([...registry.matchAll(/param!\("([a-z][a-z0-9_]+)"/g)].map((m) => m[1]));
 
 const SNAKE = String.raw`([a-z][a-z0-9]*(?:_[a-z0-9]+)+)`;

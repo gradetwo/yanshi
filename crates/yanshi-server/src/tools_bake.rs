@@ -7,7 +7,10 @@ use yanshi_core::{Atom, AtomKind, BlobHash};
 fn try_reserve_bytes(len: usize) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| {
-        crate::tools::err_detail!(ResourceExhausted, "BakeError::OutOfMemory：压平缓冲分配失败，原文档状态未改动")
+        crate::tools::err_detail!(
+            ResourceExhausted,
+            "BakeError::OutOfMemory：压平缓冲分配失败，原文档状态未改动"
+        )
     })?;
     Ok(buf)
 }
@@ -142,7 +145,10 @@ fn replay_baked_blob(
     let mut input = try_reserve_bytes(rgba.len())?;
     input.extend_from_slice(&rgba);
     let png = yanshi_render::png::encode_png(w, h, &input).ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "重放自愈 PNG 编码失败（无效尺寸或输出缓冲分配失败）")
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "重放自愈 PNG 编码失败（无效尺寸或输出缓冲分配失败）"
+        )
     })?;
     let hash = BlobHash::from_bytes(&png);
     Ok((png, hash))
@@ -264,15 +270,24 @@ pub(crate) fn render_and_commit_bake(
     let mut png_input = try_reserve_bytes(rgba.len())?;
     png_input.extend_from_slice(&rgba);
     let png = yanshi_render::png::encode_png(bw, bh, &png_input).ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "bake_layer PNG 编码失败：日志未改动，可直接重试")
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "bake_layer PNG 编码失败：日志未改动，可直接重试"
+        )
     })?;
     let blob_hash = ctx.workspace.store().put(&png)?;
     let stored = ctx.workspace.store().get(&blob_hash)?;
     if stored != png {
-        return Err(crate::tools::err_detail!(PreconditionFailed, "bake_layer Blob 写回校验失败：存储内容与编码字节不一致，日志未改动"));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            "bake_layer Blob 写回校验失败：存储内容与编码字节不一致，日志未改动"
+        ));
     }
     if BlobHash::from_bytes(&png) != blob_hash {
-        return Err(crate::tools::err_detail!(PreconditionFailed, "bake_layer Blob 哈希校验失败：日志未改动"));
+        return Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            "bake_layer Blob 哈希校验失败：日志未改动"
+        ));
     }
     let (superseded_atom_count, superseded_min_seq) = {
         let document = crate::tools::open_doc(ctx)?;
@@ -355,7 +370,10 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
         })?;
         if layer.is_deleted() {
-            return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 已删除")));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("图层 {layer_id} 已删除")
+            ));
         }
         let objects: Vec<yanshi_core::Object> = state
             .objects_in_layer(&layer_id)
@@ -786,15 +804,24 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         let mut png_input = try_reserve_bytes(rgba.len())?;
         png_input.extend_from_slice(&rgba);
         let png = yanshi_render::png::encode_png(bw, bh, &png_input).ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, "bake_document PNG 编码失败：日志未改动，可直接重试")
+            crate::tools::err_detail!(
+                InvalidArgument,
+                "bake_document PNG 编码失败：日志未改动，可直接重试"
+            )
         })?;
         let blob_hash = ctx.workspace.store().put(&png)?;
         let stored = ctx.workspace.store().get(&blob_hash)?;
         if stored != png {
-            return Err(crate::tools::err_detail!(PreconditionFailed, "bake_document Blob 写回校验失败：存储内容与编码字节不一致，日志未改动"));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                "bake_document Blob 写回校验失败：存储内容与编码字节不一致，日志未改动"
+            ));
         }
         if BlobHash::from_bytes(&png) != blob_hash {
-            return Err(crate::tools::err_detail!(PreconditionFailed, "bake_document Blob 哈希校验失败：日志未改动"));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                "bake_document Blob 哈希校验失败：日志未改动"
+            ));
         }
         let (superseded_atom_count, superseded_min_seq) = {
             let document = crate::tools::open_doc(ctx)?;
@@ -1021,7 +1048,10 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
     let on_hash_mismatch =
         optional_str(args, "on_hash_mismatch").unwrap_or_else(|| "strict".to_owned());
     if !matches!(on_hash_mismatch.as_str(), "strict" | "append_rebake") {
-        return Err(crate::tools::err_detail!(InvalidArgument, "on_hash_mismatch 只接受 strict（默认）或 append_rebake"));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "on_hash_mismatch 只接受 strict（默认）或 append_rebake"
+        ));
     }
     let started = std::time::Instant::now();
     let store = ctx.workspace.store();
@@ -1036,7 +1066,10 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
                 .get(layer_id)
                 .is_some_and(|layer| !layer.is_deleted());
             if !alive {
-                return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在或已删除")));
+                return Err(crate::tools::err_detail!(
+                    ReferenceNotFound,
+                    format!("图层 {layer_id} 不存在或已删除")
+                ));
             }
             candidates.retain(|c| &c.layer_id == layer_id);
         }
@@ -1058,7 +1091,10 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
         let expected_hash = &candidate.blob_hash;
         let flatten_mask = candidate.flatten_mask;
         let hash: BlobHash = expected_hash.parse().map_err(|_| {
-            crate::tools::err_detail!(InvalidArgument, format!("Bake 原子里的 blob_hash 非法：{expected_hash}"))
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("Bake 原子里的 blob_hash 非法：{expected_hash}")
+            )
         })?;
         if store.exists(&hash) {
             continue;

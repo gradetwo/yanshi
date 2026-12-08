@@ -7,13 +7,20 @@ const files = readdirSync(dir).filter((f) => /^(tool|mcp)-.*\.mjs$/.test(f)).sor
 
 let failed = false;
 
+const harness = readFileSync(join(dir, "lib", "criteria-harness.mjs"), "utf8");
+const guardAt = harness.indexOf("export function installUncaughtGuard");
+const guardBody = guardAt < 0 ? "" : harness.slice(guardAt, harness.indexOf(String.fromCharCode(10) + "export ", guardAt + 1));
+const harnessGuardExits3 = guardBody.includes("unhandledRejection") && guardBody.includes("process.exit(3)");
+
 const bad = [];
 let withFetch = 0;
 for (const f of files) {
   const text = readFileSync(join(dir, f), "utf8");
   if (!text.includes("fetch(")) continue;
   withFetch += 1;
-  if (!text.includes("process.exit(3)")) bad.push(f);
+  const hasExit3 = text.includes("process.exit(3)")
+    || (harnessGuardExits3 && /installUncaughtGuard\s*\(\s*\)/.test(text));
+  if (!hasExit3) bad.push(f);
 }
 
 console.log(`  用 fetch( 的判据：${withFetch} 个｜缺 process.exit(3)：${bad.length} 个`);

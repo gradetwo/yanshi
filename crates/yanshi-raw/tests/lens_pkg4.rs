@@ -1,4 +1,3 @@
-
 use serde_json::json;
 use yanshi_raw::develop::warp_rgb;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng, SyntheticExif};

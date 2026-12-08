@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**两条 ✓）★**：
+//   **∴ 甲**：**删掉 `new` 里的守卫** ⇒ **∴ ② 必红** ✓
+//   **∴ 乙**：**把 `supports_sync_init` 移进 `impl`** ⇒ **∴ ① 必红** ✓
 import { readFileSync } from "node:fs";
 
 const SRC = "crates/yanshi-gpu/src/lib.rs";

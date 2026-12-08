@@ -1,4 +1,3 @@
-
 use std::collections::BTreeSet;
 
 use yanshi_server::{profile_summary, Profile, ToolRegistry, PHOTO_TOOLS, SVG_TOOLS};

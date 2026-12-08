@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//   **∴ 它**是**编辑工具**✗（**字面替换 ＋ 四道闸 ＋ 变异检验 ✓）⇒ **∴ 本就不该当判据** ✓
 
 import { readFileSync, readdirSync } from "node:fs";
 

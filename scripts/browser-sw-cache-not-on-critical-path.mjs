@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 import { sleep } from "./lib/criteria-harness.mjs";
 const guard = setTimeout(() => {
   console.error("❌ 判据自身超时（连不上 CDP／浏览器没起来 ⇒ 不是产品问题）⇒ 退出码 3");

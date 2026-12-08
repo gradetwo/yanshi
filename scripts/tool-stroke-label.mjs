@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//   ⇒ **∴ 变异**✗：**∴ 让 `commit` 忽略 `pending_label`**✗ ⇒ **∴ 第一条**必红**✗**
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

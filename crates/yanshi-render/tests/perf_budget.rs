@@ -1,6 +1,5 @@
-
 mod common;
-use common::{layer, base_object};
+use common::{base_object, layer};
 use serde_json::json;
 use std::time::{Duration, Instant};
 use yanshi_core::blob::MemoryBlobStore;

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// * **∴ 变异（**能红的根据 ✓）✗**：**把 `stco` 的回填去掉（**留 0 ✓）⇒ ③ 必红** ✓
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";

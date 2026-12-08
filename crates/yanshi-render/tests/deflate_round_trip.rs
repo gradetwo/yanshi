@@ -1,4 +1,3 @@
-
 use yanshi_render::png::{zlib_compress, zlib_compress_best, zlib_decompress};
 
 fn noise(size: usize, seed: u32) -> Vec<u8> {

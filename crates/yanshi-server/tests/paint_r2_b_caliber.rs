@@ -1,6 +1,5 @@
-
 mod common;
-use common::{registry};
+use common::registry;
 use serde_json::{json, Value};
 use yanshi_server::tools::ALL_TOOLS;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};

@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **背景** ✓：`finish_mutation` 对**不改像素**的原子（保守白名单 ✓）跳过渲染 ✓ 并复用最近一次
+// 预览地址 ✓ ⇒ 实测 8K 新建空层 **7759.5 → 1.2 ms ≈ 6000×** ✓（第 240 轮 ✓）。
+// **∴ 但"跳过"必须有守卫** ✗ —— 否则某天白名单写宽了 ⇒ **画面不更新却报 ok** ✗（正是"撒谎" ✓）。
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync } from "node:fs";

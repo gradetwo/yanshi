@@ -1,4 +1,3 @@
-
 use std::path::{Path, PathBuf};
 
 fn allowlist() -> Vec<(&'static str, usize, &'static str)> {

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异** ✗（打在**被判的那一处** ✓）：强制"整幅预解"⇒ 增量变 8 ⇒ **必红** ✓。
 
 installUncaughtGuard();
-import { installUncaughtGuard, trackTemp } from "./lib/criteria-harness.mjs";
+import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 
 import { rmSync } from "node:fs";

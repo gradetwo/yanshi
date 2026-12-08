@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 用法 ✗**：`node scripts/tool-struct-mutation-census.mjs <文件> [结构名]` ★
+// **∴ 退出码 ✗**：**0 ⇒ 无可疑**｜**1 ⇒ 有可疑（**需要人看 ✓）｜**2 ⇒ 用法错** ✓ ★
 import { readFileSync } from "node:fs";
 
 const looksLikeFile = (arg) => !!arg && !/^[a-z]+:\/\//i.test(arg) && !arg.startsWith("-");

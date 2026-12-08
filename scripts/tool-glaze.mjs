@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异（能红的根据）**：把 `glaze` 接成默认开启（① 红）；或让偏移为 0（③ 的"更宽"红）；
+// 或忘了摊薄透明度（③ 的"更浅"红）。
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

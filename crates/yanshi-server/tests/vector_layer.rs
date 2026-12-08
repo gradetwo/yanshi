@@ -1,6 +1,5 @@
-
 mod common;
-use common::{registry};
+use common::registry;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
@@ -221,8 +220,9 @@ fn vector_layer_end_to_end() {
     assert_eq!(wrong_hit["ok"], json!(false), "{wrong_hit}");
 
     let png_path = temp_file("vec.png");
-    let _cleanup_dir =
-        common::DirCleanup(std::env::temp_dir().join(format!("yanshi_vector_test_{}", std::process::id())));
+    let _cleanup_dir = common::DirCleanup(
+        std::env::temp_dir().join(format!("yanshi_vector_test_{}", std::process::id())),
+    );
     let png = call(&mut ws, doc, "export_png", json!({"path": png_path}));
     assert_eq!(png["ok"], json!(true), "{png}");
     let svg_path = temp_file("vec.svg");

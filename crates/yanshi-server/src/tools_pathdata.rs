@@ -18,11 +18,17 @@ pub(super) struct LoadedPath {
 pub(super) fn load_path_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<LoadedPath> {
     let state = document_state(ctx)?;
     let Some(object) = state.objects.get(object_id) else {
-        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
+        return Err(crate::tools::err_detail!(
+            ReferenceNotFound,
+            format!("对象 {object_id} 不存在")
+        )
         .with_object(object_id.to_owned()));
     };
     if object.deleted_by.is_some() {
-        return Err(crate::tools::err_detail!(ReferenceNotFound, format!("对象 {object_id} 已被删除"))
+        return Err(crate::tools::err_detail!(
+            ReferenceNotFound,
+            format!("对象 {object_id} 已被删除")
+        )
         .with_object(object_id.to_owned()));
     }
     match yanshi_render::object::parse_object(object) {
@@ -38,15 +44,16 @@ pub(super) fn load_path_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Re
             subpaths,
             fill_rule,
         }),
-        _ => Err(crate::tools::err_detail!(InvalidArgument, format!("对象 {object_id} 不是 path 形状（只认 draw_shape 建的 kind=path 对象）" ))
+        _ => Err(crate::tools::err_detail!(
+            InvalidArgument,
+            format!("对象 {object_id} 不是 path 形状（只认 draw_shape 建的 kind=path 对象）")
+        )
         .with_object(object_id.to_owned())),
     }
 }
 
 fn pathdata_point(args: &Value, key: &str) -> Result<(f64, f64)> {
-    let invalid = |message: String| {
-        crate::tools::err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| crate::tools::err_detail!(InvalidArgument, message);
     let Some(pair) = args.get(key).and_then(Value::as_array) else {
         return Err(invalid(format!("参数 {key} 必须是 [x, y] 两个有限数")));
     };
@@ -103,9 +110,7 @@ pub(super) fn read_get_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 pub(super) fn write_edit_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let op = require_str(args, "op")?;
-    let invalid = |message: String| {
-        crate::tools::err_detail!(InvalidArgument, message)
-    };
+    let invalid = |message: String| crate::tools::err_detail!(InvalidArgument, message);
     if !["move_node", "insert_node", "delete_node", "set_handle"].contains(&op.as_str()) {
         return Err(invalid(format!(
             "未知的 edit_path 算子 {op}（已实现：move_node / insert_node / delete_node / set_handle）"
@@ -164,7 +169,10 @@ pub(super) fn write_edit_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result
         yanshi_render::object::path_control_bbox(&subpaths).unwrap_or((0.0, 0.0, 0.0, 0.0));
     let mut data = loaded.data.clone();
     let Some(geometry) = data.get_mut("geometry").and_then(Value::as_object_mut) else {
-        return Err(crate::tools::err_detail!(Degraded, format!("对象 {object_id} 的 data.geometry 不是对象，无法写回（数据形态异常）" )));
+        return Err(crate::tools::err_detail!(
+            Degraded,
+            format!("对象 {object_id} 的 data.geometry 不是对象，无法写回（数据形态异常）")
+        ));
     };
     geometry.insert("subpaths".to_owned(), subpaths_json.clone());
     geometry.insert(

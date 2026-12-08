@@ -1,6 +1,5 @@
-
-use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
 use yanshi_core::state::layer_content_fingerprint;
+use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
 
 fn layer(id: &str, z: i64) -> Layer {
     Layer {

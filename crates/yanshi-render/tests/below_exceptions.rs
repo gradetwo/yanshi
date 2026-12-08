@@ -1,6 +1,5 @@
-
 mod common;
-use common::{layer};
+use common::layer;
 use serde_json::json;
 use yanshi_core::blob::MemoryBlobStore;
 use yanshi_core::state::{DocumentState, LayerType, Object, ObjectType, Transform};

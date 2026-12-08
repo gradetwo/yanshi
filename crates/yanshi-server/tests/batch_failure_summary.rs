@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
@@ -21,7 +20,9 @@ fn workspace(name: &str) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_owner_wait(workspace, "doc_bfs", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_owner_wait(workspace, "doc_bfs", tool, &args)
+}
 fn stroke_call(i: u32) -> serde_json::Value {
     let y = 30.0 + (i as f64) * 18.0;
     json!({"tool": "brush_stroke", "arguments": {

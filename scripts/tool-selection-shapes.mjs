@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//   ⇒ **∴ 变异**：去掉新加的 `rect`／`ellipse` 分支 ⇒ 那两个必红 ✓
 import { readFileSync } from "node:fs";
 
 const [base, doc, token] = process.argv.slice(2);

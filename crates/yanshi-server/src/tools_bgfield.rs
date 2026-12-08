@@ -71,7 +71,10 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
 pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let mask = args.get("mask").ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "缺少 mask（掩膜形状，写法同 fill_region 的 shape）")
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "缺少 mask（掩膜形状，写法同 fill_region 的 shape）"
+        )
     })?;
     let parsed = parse_smart_shape(mask, "fit_background_field")?;
     let degree = args
@@ -109,7 +112,10 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         .workspace
         .render_region_raw_layer(&ctx.doc_id, region, &layer_id)?;
     if rw == 0 || rh == 0 || pixels.is_empty() {
-        return Err(crate::tools::err_detail!(InvalidArgument, "图层在掩膜周围没有像素 ⇒ 无从拟合".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "图层在掩膜周围没有像素 ⇒ 无从拟合".to_owned()
+        ));
     }
 
     let n = term_count(degree);
@@ -165,7 +171,10 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
     let mut coeffs = [[0.0f64; 10]; 3];
     for c in 0..3 {
         let sol = solve(ata.clone(), atb[c].clone()).ok_or_else(|| {
-            crate::tools::err_detail!(InvalidArgument, "拟合矩阵奇异（采样点退化？）⇒ 请换 degree 或加大 margin")
+            crate::tools::err_detail!(
+                InvalidArgument,
+                "拟合矩阵奇异（采样点退化？）⇒ 请换 degree 或加大 margin"
+            )
         })?;
         for (i, v) in sol.iter().enumerate() {
             coeffs[c][i] = *v;
@@ -200,7 +209,10 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
 
     let (ow, oh) = (mw.ceil() as u32, mh.ceil() as u32);
     if ow == 0 || oh == 0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "掩膜 bbox 为空".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "掩膜 bbox 为空".to_owned()
+        ));
     }
     let mut out = vec![0u8; (ow as usize) * (oh as usize) * 4];
     let mut filled = 0usize;
@@ -244,12 +256,14 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
         }
     }
     if filled == 0 {
-        return Err(crate::tools::err_detail!(InvalidArgument, "掩膜内没有一个像素（形状太小或不在画布内）".to_owned()));
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            "掩膜内没有一个像素（形状太小或不在画布内）".to_owned()
+        ));
     }
 
-    let png = encode_png(ow, oh, &out).ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "PNG 编码失败".to_owned())
-    })?;
+    let png = encode_png(ow, oh, &out)
+        .ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "PNG 编码失败".to_owned()))?;
     let blob_hash = ctx.workspace.store().put(&png)?;
     let placed = super::tools_bitmap::write_import_image(
         ctx,
@@ -281,7 +295,9 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
             .and_then(|c| c.get("detail"))
             .and_then(Value::as_str)
             .unwrap_or("（import_image 没给原因）");
-        crate::tools::bail_invalid!("拟合完成但**落位失败** ⇒ {why}（图层 {layer_id} 可能不接受位图对象）" );
+        crate::tools::bail_invalid!(
+            "拟合完成但**落位失败** ⇒ {why}（图层 {layer_id} 可能不接受位图对象）"
+        );
     }
 
     let mut warnings: Vec<String> = Vec::new();

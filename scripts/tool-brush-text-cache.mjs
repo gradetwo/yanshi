@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**必红 ✓）✗**：**去掉 `brushTextCache`**
+//   （**∴ 即**删掉 `if (brushTextCache.has(name)) return …` 与 `brushTextCache.set(…)` 两句 ✓）
+//     ⇒ **∴ 于是** `fetch` **发两次** ⇒ **∴ 本判据**退出码 1** ✓ ****✓✓
 
 const BRUSH = "spray.myb";
 const BODY = '{"comment": "MyPaint brush file", "preset": "spray"}';

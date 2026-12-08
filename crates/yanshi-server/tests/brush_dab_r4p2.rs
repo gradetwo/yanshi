@@ -1,4 +1,3 @@
-
 use hokusai::{myb, Brush, BrushInput, BrushSetting};
 
 fn brush(name: &str) -> Brush {

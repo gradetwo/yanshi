@@ -1,6 +1,5 @@
-
 mod common;
-use common::{registry, call_ctx as call};
+use common::{call_ctx as call, registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 

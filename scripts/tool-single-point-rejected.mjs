@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//      **变异**：把"点数 < 2 就拒"那条校验去掉 ⇒ `ok` 变 `true` ⇒ **判据红** ✓。
+//   ② **两点必须照常画出** ✓（**防作弊** ✗）：否则"一律拒绝笔触"也能让 ① 通过 ✓，而产品就废了 ✓。
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();

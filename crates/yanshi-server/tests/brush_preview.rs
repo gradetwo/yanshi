@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
@@ -17,7 +16,9 @@ fn workspace() -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_owner_wait(workspace, "doc_preview", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_owner_wait(workspace, "doc_preview", tool, &args)
+}
 fn preview_pixels(workspace: &mut Workspace, thumbnail_url: &str) -> (u32, u32, Vec<u8>) {
     let hash = thumbnail_url
         .strip_prefix("yanshi://blob/")

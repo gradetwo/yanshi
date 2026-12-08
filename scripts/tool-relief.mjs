@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异（能红的根据）**：把 `relief` 从 `FilterKind::from_name` 里删掉 => ①② 红（滤镜被忽略）；
+// 把法向符号写反 => ① 与 ② 同时反号 => 红；把 `strength` 忽略（恒定提亮）=> ① 红。
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

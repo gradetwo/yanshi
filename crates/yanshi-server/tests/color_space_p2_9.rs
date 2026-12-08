@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
@@ -21,7 +20,9 @@ fn workspace(name: &str) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_owner_wait(workspace, "doc_cs", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_owner_wait(workspace, "doc_cs", tool, &args)
+}
 fn points() -> serde_json::Value {
     json!([[40.0, 120.0, 1.0], [280.0, 120.0, 1.0]])
 }

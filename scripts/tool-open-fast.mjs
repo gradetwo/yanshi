@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//      **变异**：让保存点不写那两份快照 ⇒ `preview_ms > 0` ⇒ 判据红 ✓。
+//   ② **保存之后落的那些笔必须可见** ✓（**防"拿旧图冒充"** ✗ —— 本仓头号病根 ✓）
+//      —— 语义是"脏区必须算对" ✓。
+//      **变异**：把 `dirty_since` 的判定改成恒 `Clean` ⇒ 冷启动交出旧图 ⇒ 判据红 ✓。
 
 installUncaughtGuard();
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";

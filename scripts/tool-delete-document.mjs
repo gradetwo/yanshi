@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// ⇒ 渲染这条路不再读那个对象 blob ✓ ⇒ 在"忽略引用计数"的变异下这条**照样绿** ✗）
+// ⇒ **锋利的判据是上面那条"直接取得到"** ✓，这一条是补充 ✓。
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { existsSync, utimesSync } from "node:fs";

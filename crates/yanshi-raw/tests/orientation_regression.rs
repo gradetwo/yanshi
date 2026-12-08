@@ -1,4 +1,3 @@
-
 use std::path::PathBuf;
 
 fn find_sample(file: &str, extra_dirs: &[&str]) -> Option<PathBuf> {

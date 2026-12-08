@@ -337,7 +337,10 @@ fn parse_open_color_json(text: &str) -> Result<Vec<PaletteColor>> {
         crate::tools::err_detail!(InvalidArgument, format!("不是合法 JSON：{error}"))
     })?;
     let object = value.as_object().ok_or_else(|| {
-        crate::tools::err_detail!(InvalidArgument, "JSON 调色板的最外层应当是对象：键是颜色名，值是十六进制色号，或是一串色号")
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "JSON 调色板的最外层应当是对象：键是颜色名，值是十六进制色号，或是一串色号"
+        )
     })?;
     let mut colors = Vec::new();
     for (key, entry) in object {
@@ -396,7 +399,10 @@ fn asset_layout(kind: &str) -> Result<(&'static str, &'static [&'static str])> {
         "texture" => ("textures", &["png"] as &[&str]),
         "palette" => ("palettes", &["json", "kpl", "gpl", "txt"] as &[&str]),
         other => {
-            return Err(crate::tools::err_detail!(InvalidArgument, format!("未知资产种类 {other} ⇒ 可用：brush / texture / palette" )))
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!("未知资产种类 {other} ⇒ 可用：brush / texture / palette")
+            ))
         }
     })
 }
@@ -479,7 +485,10 @@ fn read_texture_dir(path: &std::path::Path) -> Result<Vec<(String, u64)>> {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
         Err(error) => {
-            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("读不到纹理目录 {}：{error}", path.display())));
+            return Err(crate::tools::err_detail!(
+                ReferenceNotFound,
+                format!("读不到纹理目录 {}：{error}", path.display())
+            ));
         }
     };
     for entry in entries.flatten() {
@@ -671,7 +680,10 @@ impl Workspace {
     /// **把一个字节块放进内容寻址存储，返回 `blob_hash`** ✓（第 1228 轮；外部 §176/177 要的 `put_blob`）
     pub fn put_blob(&mut self, bytes: &[u8]) -> Result<String> {
         let persist = self.persist.as_ref().ok_or_else(|| {
-            crate::tools::err_detail!(PreconditionFailed, "工作区没有持久化存储 ⇒ 不能写 blob（用 --root 启动才有）")
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                "工作区没有持久化存储 ⇒ 不能写 blob（用 --root 启动才有）"
+            )
         })?;
         Ok(persist.blob_store()?.put(bytes)?.to_string())
     }
@@ -921,7 +933,10 @@ impl Workspace {
             let text = serde_json::to_string_pretty(&self.preferences(None))
                 .unwrap_or_else(|_| "{}".to_owned());
             std::fs::write(&path, text).map_err(|error| {
-                crate::tools::err_detail!(PreconditionFailed, format!("写不进偏好文件 {}：{error}", path.display()))
+                crate::tools::err_detail!(
+                    PreconditionFailed,
+                    format!("写不进偏好文件 {}：{error}", path.display())
+                )
             })?;
         }
         let mut pinned = std::collections::BTreeSet::new();
@@ -1045,18 +1060,28 @@ impl Workspace {
         const MAX_CANVAS_EDGE: u32 = 16_384;
         const MAX_CANVAS_PIXELS: u64 = 1 << 28;
         if spec.width > MAX_CANVAS_EDGE || spec.height > MAX_CANVAS_EDGE {
-            crate::tools::bail_invalid!("画布单边上限 {MAX_CANVAS_EDGE}（请求 {}×{}）⇒ 超过就必然 OOM，所以在这里拒绝", spec.width, spec.height );
+            crate::tools::bail_invalid!(
+                "画布单边上限 {MAX_CANVAS_EDGE}（请求 {}×{}）⇒ 超过就必然 OOM，所以在这里拒绝",
+                spec.width,
+                spec.height
+            );
         }
         let pixels = u64::from(spec.width).saturating_mul(u64::from(spec.height));
         if pixels > MAX_CANVAS_PIXELS {
             crate::tools::bail_invalid!("画布总像素上限 {MAX_CANVAS_PIXELS}（请求 {}×{} = {pixels}）⇒ 超过就必然 OOM，所以在这里拒绝", spec.width, spec.height );
         }
         if self.documents.contains_key(&doc_id) {
-            return Err(crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 已打开")));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("文档 {doc_id} 已打开")
+            ));
         }
         if let Some(persist) = &self.persist {
             if !persist.load_atoms(&doc_id)?.is_empty() {
-                return Err(crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 已存在于磁盘")));
+                return Err(crate::tools::err_detail!(
+                    PreconditionFailed,
+                    format!("文档 {doc_id} 已存在于磁盘")
+                ));
             }
         }
         self.enforce_doc_budget_for_open(&doc_id)?;
@@ -1424,7 +1449,10 @@ impl Workspace {
             };
             let atoms_len = atoms.len();
             if atoms.is_empty() && base.is_none() {
-                return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 不存在")));
+                return Err(crate::tools::err_detail!(
+                    ReferenceNotFound,
+                    format!("文档 {doc_id} 不存在")
+                ));
             }
             if timing {
                 mark("before_doc_open");
@@ -1695,7 +1723,10 @@ impl Workspace {
         let persisted = dir.as_ref().map(|path| path.exists()).unwrap_or(false);
         let in_memory = self.documents.contains_key(doc_id);
         if !in_memory && !persisted {
-            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 不存在 ⇒ 没有可删除的东西")));
+            return Err(crate::tools::err_detail!(
+                ReferenceNotFound,
+                format!("文档 {doc_id} 不存在 ⇒ 没有可删除的东西")
+            ));
         }
         let referenced_by_target = self.document_blob_roots(doc_id)?;
         let referenced_elsewhere = self.referenced_blobs_except(Some(doc_id))?;
@@ -1735,7 +1766,13 @@ impl Workspace {
                     persist.close_journal_handle(doc_id);
                 }
                 std::fs::remove_dir_all(dir).map_err(|error| {
-                    crate::tools::err_detail!(PreconditionFailed, format!("删不掉文档目录 {}：{error} ⇒ 文档保持原样（没有半删状态）", dir.display() ))
+                    crate::tools::err_detail!(
+                        PreconditionFailed,
+                        format!(
+                            "删不掉文档目录 {}：{error} ⇒ 文档保持原样（没有半删状态）",
+                            dir.display()
+                        )
+                    )
                 })?;
             }
         }
@@ -2278,10 +2315,16 @@ impl Workspace {
         missing_blob_policy: &str,
     ) -> Result<Value> {
         if !matches!(missing_blob_policy, "error" | "replay_and_heal") {
-            return Err(crate::tools::err_detail!(InvalidArgument, "missing_blob_policy 只接受 error（默认）或 replay_and_heal"));
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "missing_blob_policy 只接受 error（默认）或 replay_and_heal"
+            ));
         }
         let Some(persist) = self.persist.clone() else {
-            return Err(crate::tools::err_detail!(PreconditionFailed, "工程包导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它"));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                "工程包导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它"
+            ));
         };
         let entries = crate::archive::read_tar(bytes)?;
         let mut atoms_text: Option<String> = None;
@@ -2317,11 +2360,17 @@ impl Workspace {
             }
         }
         let Some(atoms_text) = atoms_text else {
-            crate::tools::bail_invalid!("这不是一个工程包：里面没有 atoms.jsonl ⇒ 实际内容：{}", names.join(" / ") );
+            crate::tools::bail_invalid!(
+                "这不是一个工程包：里面没有 atoms.jsonl ⇒ 实际内容：{}",
+                names.join(" / ")
+            );
         };
         let meta: Option<DocumentMeta> = match &meta_text {
             Some(text) => Some(serde_json::from_str(text).map_err(|error| {
-                crate::tools::err_detail!(InvalidArgument, format!("包里的 meta.json 解析不了：{error}"))
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("包里的 meta.json 解析不了：{error}")
+                )
             })?),
             None => None,
         };
@@ -2329,7 +2378,10 @@ impl Workspace {
             .map(str::to_owned)
             .or_else(|| meta.as_ref().map(|m| m.doc_id.clone()))
             .ok_or_else(|| {
-                crate::tools::err_detail!(InvalidArgument, "既没给 doc_id，包里也没有 meta.json ⇒ 无法确定要导入成哪个文档")
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    "既没给 doc_id，包里也没有 meta.json ⇒ 无法确定要导入成哪个文档"
+                )
             })?;
         if self.document_exists(&doc_id) {
             return Err(crate::tools::err_detail!(Conflict, format!("文档 {doc_id} 已经存在 ⇒ **不会覆盖** ✗ ⇒ 请换一个 doc_id（或先把它删掉 / 移走 ✓）" )));
@@ -2356,7 +2408,10 @@ impl Workspace {
             };
             let hash = self.store.put(&plain)?;
             if hash.hex().to_ascii_lowercase() != *hex {
-                crate::tools::bail_invalid!("工程包里的 blob 坏了：路径写着 {hex}，但内容的哈希是 {} ⇒ 拒绝导入", hash.hex() );
+                crate::tools::bail_invalid!(
+                    "工程包里的 blob 坏了：路径写着 {hex}，但内容的哈希是 {} ⇒ 拒绝导入",
+                    hash.hex()
+                );
             }
             restored += 1;
         }
@@ -2410,7 +2465,10 @@ impl Workspace {
                     let (w, h, rgba) =
                         temp.render_layer_bake_base(&bake.layer_id, bake.flatten_mask)?;
                     let png = yanshi_render::png::encode_png(w, h, &rgba).ok_or_else(|| {
-                        crate::tools::err_detail!(InvalidArgument, "导入自愈 PNG 编码失败 ⇒ 拒绝导入")
+                        crate::tools::err_detail!(
+                            InvalidArgument,
+                            "导入自愈 PNG 编码失败 ⇒ 拒绝导入"
+                        )
                     })?;
                     let actual_hash = yanshi_core::BlobHash::from_bytes(&png);
                     if actual_hash.to_string() != bake.blob_hash {
@@ -2429,7 +2487,10 @@ impl Workspace {
         let dir = persist.doc_dir(&doc_id);
         persist.close_journal_handle(&doc_id);
         std::fs::create_dir_all(&dir).map_err(|error| {
-            crate::tools::err_detail!(PreconditionFailed, format!("建不了文档目录 {}：{error}", dir.display()))
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("建不了文档目录 {}：{error}", dir.display())
+            )
         })?;
         std::fs::write(dir.join("atoms.jsonl"), atoms_text.as_bytes()).map_err(|error| {
             crate::tools::err_detail!(PreconditionFailed, format!("写不进原子日志：{error}"))
@@ -2536,7 +2597,10 @@ impl Workspace {
     /// **纹理缓存目录** ✓（`<root>/textures` ✓ —— **不入 git** ✗）。
     pub fn texture_cache_dir(&self, dir: Option<&str>) -> Result<std::path::PathBuf> {
         let Some(persist) = self.persist.as_ref() else {
-            return Err(crate::tools::err_detail!(PreconditionFailed, "纹理缓存需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它们"));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                "纹理缓存需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它们"
+            ));
         };
         let name = dir.unwrap_or("textures");
         if name.is_empty() || name.contains("..") || name.starts_with('/') || name.contains('\\') {
@@ -2604,21 +2668,36 @@ impl Workspace {
             .map(|(_, ext)| ext.to_ascii_lowercase())
             .unwrap_or_default();
         if !extensions.contains(&extension.as_str()) {
-            crate::tools::bail_invalid!("{kind} 不接受 .{extension} ⇒ 可用扩展名：{}", extensions.join(" / ") );
+            crate::tools::bail_invalid!(
+                "{kind} 不接受 .{extension} ⇒ 可用扩展名：{}",
+                extensions.join(" / ")
+            );
         }
         if bytes.is_empty() {
             crate::tools::bail_invalid!("{name} 是空文件 ⇒ 没有可导入的内容");
         }
         let dir = self.asset_dir(kind)?;
         std::fs::create_dir_all(&dir).map_err(|error| {
-            crate::tools::err_detail!(PreconditionFailed, format!("建不了资产目录 {}：{error}", dir.display()))
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("建不了资产目录 {}：{error}", dir.display())
+            )
         })?;
         let target = dir.join(&clean);
         if target.exists() && !overwrite {
-            return Err(crate::tools::err_detail!(Conflict, format!("{} 已存在 ⇒ 想替换请传 overwrite: true（不会静默覆盖 ✓）", target.display() )));
+            return Err(crate::tools::err_detail!(
+                Conflict,
+                format!(
+                    "{} 已存在 ⇒ 想替换请传 overwrite: true（不会静默覆盖 ✓）",
+                    target.display()
+                )
+            ));
         }
         std::fs::write(&target, bytes).map_err(|error| {
-            crate::tools::err_detail!(PreconditionFailed, format!("写不进 {}：{error}", target.display()))
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("写不进 {}：{error}", target.display())
+            )
         })?;
         let _ = sub;
         Ok(target)
@@ -2655,14 +2734,20 @@ impl Workspace {
             }
             head.join(" / ")
         };
-        Err(crate::tools::err_detail!(ReferenceNotFound, format!("找不到 {kind} 「{clean}」⇒ 可用的有：{shown}")))
+        Err(crate::tools::err_detail!(
+            ReferenceNotFound,
+            format!("找不到 {kind} 「{clean}」⇒ 可用的有：{shown}")
+        ))
     }
 
     /// **读一个调色板的颜色** ✓（`.gpl` / `.kpl` / `.json` ✓）—— **MCP 与 Web 共用这一个入口** ✓。
     pub fn palette_colors(&self, name: &str) -> Result<Vec<PaletteColor>> {
         let path = self.resolve_asset("palette", name)?;
         let text = std::fs::read_to_string(&path).map_err(|error| {
-            crate::tools::err_detail!(ReferenceNotFound, format!("读不到调色板 {}：{error}", path.display()))
+            crate::tools::err_detail!(
+                ReferenceNotFound,
+                format!("读不到调色板 {}：{error}", path.display())
+            )
         })?;
         let extension = path
             .extension()
@@ -2672,11 +2757,17 @@ impl Workspace {
             "gpl" | "kpl" => parse_gimp_palette(&text),
             "json" => parse_open_color_json(&text)?,
             other => {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("还不支持解析 .{other} ⇒ 目前支持 gpl / kpl / json" )))
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("还不支持解析 .{other} ⇒ 目前支持 gpl / kpl / json")
+                ))
             }
         };
         if colors.is_empty() {
-            return Err(crate::tools::err_detail!(PreconditionFailed, format!("{} 里没解析出任何颜色 ⇒ 多半不是这两种格式", path.display() )));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("{} 里没解析出任何颜色 ⇒ 多半不是这两种格式", path.display())
+            ));
         }
         Ok(colors)
     }
@@ -2685,7 +2776,10 @@ impl Workspace {
     pub fn asset_dir(&self, kind: &str) -> Result<std::path::PathBuf> {
         let (sub, _) = asset_layout(kind)?;
         let Some(persist) = self.persist.as_ref() else {
-            return Err(crate::tools::err_detail!(PreconditionFailed, format!("{kind} 的导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它" )));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("{kind} 的导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它")
+            ));
         };
         Ok(persist.root().join(sub))
     }
@@ -2717,7 +2811,10 @@ impl Workspace {
         _e3("start");
         let atoms_text = match &dir {
             Some(dir) => std::fs::read_to_string(dir.join("atoms.jsonl")).map_err(|error| {
-                crate::tools::err_detail!(ReferenceNotFound, format!("读不到原子日志 {doc_id}: {error}"))
+                crate::tools::err_detail!(
+                    ReferenceNotFound,
+                    format!("读不到原子日志 {doc_id}: {error}")
+                )
             })?,
             None => self.in_memory_atoms_jsonl(doc_id)?,
         };
@@ -2919,7 +3016,10 @@ impl Workspace {
         _e3("pack_headers");
         for hash_text in &wanted {
             let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
-                crate::tools::err_detail!(InvalidArgument, format!("日志里有一个不合法的 blob 引用：{hash_text}"))
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("日志里有一个不合法的 blob 引用：{hash_text}")
+                )
             })?;
             if !include_bitmaps {
                 let all_replayable = refs_by_blob.get(hash_text).is_some_and(|payloads| {
@@ -2997,7 +3097,10 @@ impl Workspace {
             }
             derived_not_packaged += 1;
             let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
-                crate::tools::err_detail!(InvalidArgument, format!("日志里有一个不合法的 tile 引用：{hash_text}"))
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("日志里有一个不合法的 tile 引用：{hash_text}")
+                )
             })?;
             if !store.exists(&hash) {
                 missing_derived += 1;
@@ -3088,7 +3191,10 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             match document.log().by_seq(seq) {
                 Some(atom) => {
                     let line = serde_json::to_string(atom).map_err(|error| {
-                        crate::tools::err_detail!(InvalidArgument, format!("原子序列化失败: {error}"))
+                        crate::tools::err_detail!(
+                            InvalidArgument,
+                            format!("原子序列化失败: {error}")
+                        )
                     })?;
                     text.push_str(&line);
                     text.push('\n');
@@ -3308,10 +3414,16 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                 }
             } else {
                 let Some(token) = token else {
-                    return Err(crate::tools::err_detail!(PermissionDenied, "缺少 capability token"));
+                    return Err(crate::tools::err_detail!(
+                        PermissionDenied,
+                        "缺少 capability token"
+                    ));
                 };
                 if !self.token_known_on_disk(doc_id, token)? {
-                    return Err(crate::tools::err_detail!(PermissionDenied, "capability token 无效或已吊销"));
+                    return Err(crate::tools::err_detail!(
+                        PermissionDenied,
+                        "capability token 无效或已吊销"
+                    ));
                 }
                 self.open_document(doc_id)?;
             }
@@ -3587,9 +3699,8 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     pub(crate) fn flush_journal(&mut self, doc_id: &str) -> Result<()> {
-        let not_open = || {
-            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
-        };
+        let not_open =
+            || crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"));
         let head = self
             .documents
             .get(doc_id)
@@ -3693,8 +3804,8 @@ fn persisted_stash_roots(persist: &FileStore) -> std::collections::BTreeSet<yans
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yanshi_core::ErrorCode;
     use serde_json::json;
+    use yanshi_core::ErrorCode;
 
     fn temp_root(tag: &str) -> std::path::PathBuf {
         let mut root = std::env::temp_dir();

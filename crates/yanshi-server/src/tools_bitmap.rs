@@ -395,20 +395,28 @@ fn build_raw_import_plan(
         .and_then(Value::as_str)
         .unwrap_or("");
     let parsed: yanshi_core::BlobHash = hash.parse().map_err(|_| {
-        crate::tools::err_detail!(InvalidArgument, format!("RAW 源 bitmap.blob_hash 非法：{hash}"))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("RAW 源 bitmap.blob_hash 非法：{hash}")
+        )
     })?;
     let bytes = ctx.workspace.store().get(&parsed).map_err(|error| {
-        crate::tools::err_detail!(InvalidArgument, format!("RAW 源 blob 取不到（{hash}）：{error}"))
+        crate::tools::err_detail!(
+            InvalidArgument,
+            format!("RAW 源 blob 取不到（{hash}）：{error}")
+        )
     })?;
     let decoded = yanshi_raw::decode_bytes(&bytes).map_err(|error| {
         crate::tools::err_detail!(InvalidArgument, format!("RAW 源解码失败：{error}"))
     })?;
-    let mut plan = yanshi_raw::plan_import(&decoded, raw_options).map_err(|error| {
-        crate::tools::err_detail!(InvalidArgument, error.to_string())
-    })?;
+    let mut plan = yanshi_raw::plan_import(&decoded, raw_options)
+        .map_err(|error| crate::tools::err_detail!(InvalidArgument, error.to_string()))?;
     plan.record.source_blob = Some(hash.to_owned());
     let record_json = serde_json::to_value(&plan.record).map_err(|error| {
-        crate::tools::err_detail!(PreconditionFailed, format!("raw_develop 记录序列化失败：{error}"))
+        crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("raw_develop 记录序列化失败：{error}")
+        )
     })?;
     let meta_json = serde_json::to_value(&plan.meta).map_err(|error| {
         crate::tools::err_detail!(PreconditionFailed, format!("raw_meta 序列化失败：{error}"))

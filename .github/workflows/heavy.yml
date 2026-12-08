@@ -6,7 +6,7 @@
 #   * 放到 GitHub 上跑，本地就能继续做别的开发，只需**定时查看**结果；
 #   * 日志上传为 artifact，便于远程读取（`gh run view --log` 或下载 artifact）。
 #
-# 触发：每夜定时 + 手动（`gh workflow run heavy.yml`）。
+# 触发：手动（`gh workflow run heavy.yml`）。
 name: Heavy verification
 
 # **只手动触发** ✓（用户决定 ✓）：连每日定时也去掉 ✓ —— 定时同样按次计费 ✓。
@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # 钉住工具链版本：与本地一致，避免「本地 clippy 通过、CI clippy 报错」的版本漂移。
       - uses: dtolnay/rust-toolchain@1.98.1
       - uses: Swatinem/rust-cache@v2
@@ -45,9 +45,10 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release --workspace -- --ignored --nocapture 2>&1 | tee ignored-suite.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: ignored-suite-log
           path: ignored-suite.log
           if-no-files-found: warn
+

@@ -1,4 +1,3 @@
-
 mod common;
 use common::temp_dir;
 use serde_json::json;
@@ -21,7 +20,9 @@ fn brush_workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_owner_wait(workspace, "doc_bw", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_owner_wait(workspace, "doc_bw", tool, &args)
+}
 fn brush_call(brush_args: serde_json::Value) -> serde_json::Value {
     let mut base = json!({
         "layer_id": "L", "brush": "2B_pencil", "size": 24,

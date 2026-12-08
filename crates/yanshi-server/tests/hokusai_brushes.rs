@@ -1,4 +1,3 @@
-
 use hokusai::tile_mem::MemSurface;
 use hokusai::{myb, Brush, BrushState};
 

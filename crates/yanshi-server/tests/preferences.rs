@@ -1,10 +1,11 @@
-
 mod common;
 use common::temp_dir;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, Workspace};
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_any", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_doc(workspace, "doc_any", tool, &args)
+}
 #[test]
 fn preferences_merge_delete_and_filter_by_key() {
     let root = temp_dir("merge");

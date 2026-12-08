@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **变异检验** ✓：把内核的 `dx`/`dy` 改回**真实增量**（即撤销第 279 轮的修复 ✓）
+//   ⇒ 这 5 支会重新整幅不同 ⇒ 子判据退出 1 ⇒ **本判据变红** ✓✓。
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";

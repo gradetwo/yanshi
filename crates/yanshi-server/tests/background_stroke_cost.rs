@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
@@ -46,7 +45,9 @@ fn workspace(root: &std::path::Path, side: u32) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value { common::call_doc(workspace, "doc_bg", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
+    common::call_doc(workspace, "doc_bg", tool, &args)
+}
 fn stroke(workspace: &mut Workspace, index: i32) -> Value {
     let y = 60.0 + f64::from(index) * 24.0;
     call(

@@ -1,15 +1,12 @@
-
 mod common;
+use common::registry;
 use common::temp_dir as temp_root;
-use common::{registry};
 use serde_json::{json, Value};
 use std::path::Path;
 use yanshi_core::Bbox;
 use yanshi_render::thumb::ThumbKind;
 use yanshi_server::persist::FileStore;
-use yanshi_server::{
-    DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace,
-};
+use yanshi_server::{DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace};
 
 const DOC: &str = "doc_cold";
 const SIDE: u32 = 512;

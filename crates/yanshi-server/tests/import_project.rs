@@ -1,7 +1,6 @@
-
 mod common;
+use common::registry;
 use common::temp_dir;
-use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
@@ -20,7 +19,9 @@ fn workspace(root: &std::path::Path) -> Workspace {
     workspace
 }
 
-fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value { common::call_doc(workspace, "doc_src", tool, &args) }
+fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    common::call_doc(workspace, "doc_src", tool, &args)
+}
 #[test]
 fn a_project_package_round_trips_to_identical_pixels() {
     let root_a = temp_dir("round_a");

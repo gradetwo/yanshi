@@ -561,7 +561,10 @@ pub(super) fn read_get_bake_status(ctx: &mut ToolContext<'_>, args: &Value) -> R
     }
     if let Some(filter) = &layer_filter {
         if layers.is_empty() {
-            return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {filter} 不存在或已删除")));
+            return Err(crate::tools::err_detail!(
+                ReferenceNotFound,
+                format!("图层 {filter} 不存在或已删除")
+            ));
         }
     }
     let document_unbaked: u64 = counts.values().sum();

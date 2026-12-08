@@ -1,4 +1,3 @@
-
 mod common;
 use serde_json::json;
 use yanshi_core::{now_ms, Atom, AtomKind, BlobHash};

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+// **∴ 变异（**能红的根据 ✓）✗**：**把 `font` 参数忽略掉（**永远走内置图集 ✓）
+//   ⇒ **∴ ② 立刻红** ✓
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = process.argv[2];
 if (!base) {

@@ -2,9 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use yanshi_core::{
-    ActorId, AtomId, Bbox, DocId, ObjectId, Result, Seq, Ulid, YanshiError,
-};
+use yanshi_core::{ActorId, AtomId, Bbox, DocId, ObjectId, Result, Seq, Ulid, YanshiError};
 
 /// 标注标识。
 pub type AnnotationId = String;
@@ -50,7 +48,10 @@ impl AnnotationType {
             "doodle" => Self::Doodle,
             "highlight" => Self::Highlight,
             other => {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("未知标注类型 {other}")))
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("未知标注类型 {other}")
+                ))
             }
         })
     }
@@ -105,7 +106,10 @@ impl AnnotationIntent {
             "resize" => Self::Resize,
             "color" => Self::Color,
             other => {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("未知标注意图 {other}")))
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("未知标注意图 {other}")
+                ))
             }
         })
     }
@@ -152,7 +156,10 @@ impl AnnotationStatus {
             "resolved" => Self::Resolved,
             "rejected" => Self::Rejected,
             other => {
-                return Err(crate::tools::err_detail!(InvalidArgument, format!("未知标注状态 {other}")))
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("未知标注状态 {other}")
+                ))
             }
         })
     }
@@ -457,7 +464,14 @@ impl AnnotationStore {
             (AnnotationStatus::Resolved, AnnotationStatus::Rejected)
                 | (AnnotationStatus::Rejected, AnnotationStatus::Resolved)
         ) {
-            return Err(crate::tools::err_detail!(PreconditionFailed, format!("标注 {id} 当前为 {}，不能直接翻转为 {}：请先重开（status=pending）", current.status.as_str(), status.as_str() )));
+            return Err(crate::tools::err_detail!(
+                PreconditionFailed,
+                format!(
+                    "标注 {id} 当前为 {}，不能直接翻转为 {}：请先重开（status=pending）",
+                    current.status.as_str(),
+                    status.as_str()
+                )
+            ));
         }
         self.transition(id, status, atom_id, now)
     }
@@ -521,7 +535,7 @@ fn matches_filter(annotation: &Annotation, filter: &AnnotationFilter) -> bool {
 
 fn not_found(id: &str) -> YanshiError {
     crate::tools::err_detail!(ReferenceNotFound, format!("标注 {id} 不存在"))
-    .with_extra("annotation_id", serde_json::json!(id))
+        .with_extra("annotation_id", serde_json::json!(id))
 }
 
 #[cfg(test)]

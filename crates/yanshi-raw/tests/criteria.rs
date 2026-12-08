@@ -1,4 +1,3 @@
-
 use yanshi_raw::develop::{
     apply_wb, composite_color_matrix, demosaic, normalize_mosaic, renormalized_wb_multipliers,
 };

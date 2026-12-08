@@ -64,13 +64,8 @@ fn main() -> Result<()> {
                 eprintln!("❌ `{flag} {value}` 太小 ⇒ 至少要 16 像素");
                 std::process::exit(2);
             }
-            if flag == "--width" {
-                max_w = value;
-                max_h = value;
-            } else {
-                max_w = value;
-                max_h = value;
-            }
+            max_w = value;
+            max_h = value;
             argv.drain(index..=index + 1);
             continue;
         }

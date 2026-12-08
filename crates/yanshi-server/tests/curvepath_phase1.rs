@@ -1,6 +1,5 @@
-
 mod common;
-use common::{registry};
+use common::registry;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_render::path::{PathSeg, Subpath};

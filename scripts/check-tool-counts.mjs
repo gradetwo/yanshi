@@ -1,25 +1,23 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import { parseToolRegistry } from "./lib/tool-registry.mjs";
 
 const REGISTRY = "crates/yanshi-server/src/tools_registry.rs";
 
 function measure() {
   const src = readFileSync(REGISTRY, "utf8");
-  const start = src.indexOf("pub const ALL_TOOLS: &[ToolSpec] = &[");
-  if (start < 0) throw new Error(`${REGISTRY} 里找不到 ALL_TOOLS 声明 ⇒ 判据无法运行`);
-  const rest = src.slice(start);
-  const end = rest.indexOf("\n];");
-  if (end < 0) throw new Error(`${REGISTRY} 里 ALL_TOOLS 数组没有收尾 ]; ⇒ 判据无法运行`);
-  const body = rest.slice(0, end);
-  const blocks = body.split("    ToolSpec {").slice(1);
-  if (blocks.length === 0) throw new Error(`${REGISTRY} 里 ALL_TOOLS 没有任何条目 ⇒ 判据无法运行`);
-  const byProfile = new Map();
-  for (const block of blocks) {
-    const m = block.match(/profile:\s*Profile::([A-Za-z]+)/);
-    if (!m) throw new Error(`${REGISTRY} 里有 ToolSpec 条目缺 profile ⇒ 判据无法运行`);
-    byProfile.set(m[1], (byProfile.get(m[1]) || 0) + 1);
+  if (!src.includes("pub const ALL_TOOLS: &[ToolSpec] = &[")) {
+    throw new Error(`${REGISTRY} 里找不到 ALL_TOOLS 声明 ⇒ 判据无法运行`);
   }
-  const total = blocks.length;
+  // Entries are tool!("name", Profile, ...) or ToolSpec { ... } literals;
+  // parseToolRegistry recognises both (literal-only parsing under-counts).
+  const entries = parseToolRegistry(src);
+  if (entries.length === 0) throw new Error(`${REGISTRY} 里 ALL_TOOLS 没有任何条目 ⇒ 判据无法运行`);
+  const byProfile = new Map();
+  for (const entry of entries) {
+    byProfile.set(entry.profile, (byProfile.get(entry.profile) || 0) + 1);
+  }
+  const total = entries.length;
   const core = byProfile.get("Core") || 0;
   const sum = [...byProfile.values()].reduce((a, b) => a + b, 0);
   if (sum !== total) throw new Error(`profile 分组求和 ${sum} ≠ 条目数 ${total} ⇒ 判据无法运行`);

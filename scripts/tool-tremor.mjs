@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+// **变异（能红的根据）**：把 `tremor` 接成默认开启（① 红）；把噪声换成白噪声并让幅度失控
+// （② 的"墨量不毁"红）；读时钟/随机源（③ 红）。
 import { makeCaller } from "./lib/criteria-harness.mjs";
 const base = (process.argv[2] || "").replace(/\/+$/, "");
 if (!base) {

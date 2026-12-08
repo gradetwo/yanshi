@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//   ④ **坐标对调**一次 ⇒ 结果**必须不同** ✓（否则说明它**忽略了参数** ✗ —— 这是最省事的变异检验 ✓）；
+//   ⑤ 打印覆盖面 ✓；自起服务端 ✓（**可独立跑 ✓**，与 `tool-paint-memory.mjs` 同法 ✓）。
 installUncaughtGuard();
 import { installUncaughtGuard, sleep } from "./lib/criteria-harness.mjs";
 import { spawn } from "node:child_process";

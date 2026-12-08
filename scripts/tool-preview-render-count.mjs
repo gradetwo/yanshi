@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//      变异检验 ✓：把第 273 轮的跳过改回去 ⇒ 这里变成 1 ⇒ **本判据变红** ✓。
+//   ② **有内容的文档**（画一笔之后 ✓）⇒ `preview_renders` **必须 ≥ 1** ✓
+//      —— **这条是防作弊** ✓：否则"干脆永远不渲染"也能让 ① 通过 ✗，
+//      而那样用户看到的就是一张**永远不更新**的缩略图 ✓（正是本判据要防的失败模式 ✓）。
 
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();

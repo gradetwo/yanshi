@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 const __judgeTimeout = installJudgeTimeout(90000);
 import { sleep, trackTemp, installJudgeTimeout } from "./lib/criteria-harness.mjs";

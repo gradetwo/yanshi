@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 34b11963，日记注释剥离时被删）：
+//     （变异）⇒ 本条判据**仍然绿** ✗** ⇒ **∴ 因为新 atom 存进存储时**本来就是对象**✓
 
 import { readFileSync } from "node:fs";
 

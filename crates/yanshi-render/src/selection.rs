@@ -200,26 +200,24 @@ impl SelectionShape {
                     },
                 }
             }
-            "path" => {
-                match crate::object::parse_path_subpaths(value) {
-                    Ok(parsed) => {
-                        let rings: Vec<Vec<(f64, f64)>> = parsed
-                            .subpaths
-                            .iter()
-                            .map(|sub| crate::path::flatten_subpath(sub, crate::path::FLATTEN_TOL))
-                            .collect();
-                        if rings.iter().all(|ring| ring.len() < 2) {
-                            SelectionGeom::Empty
-                        } else {
-                            SelectionGeom::Path {
-                                rings,
-                                fill_rule: parsed.fill_rule,
-                            }
+            "path" => match crate::object::parse_path_subpaths(value) {
+                Ok(parsed) => {
+                    let rings: Vec<Vec<(f64, f64)>> = parsed
+                        .subpaths
+                        .iter()
+                        .map(|sub| crate::path::flatten_subpath(sub, crate::path::FLATTEN_TOL))
+                        .collect();
+                    if rings.iter().all(|ring| ring.len() < 2) {
+                        SelectionGeom::Empty
+                    } else {
+                        SelectionGeom::Path {
+                            rings,
+                            fill_rule: parsed.fill_rule,
                         }
                     }
-                    Err(_) => SelectionGeom::Empty,
                 }
-            }
+                Err(_) => SelectionGeom::Empty,
+            },
             "bitmap" => {
                 let bbox = value
                     .get("bbox")

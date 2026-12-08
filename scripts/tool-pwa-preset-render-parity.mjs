@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// 变异记录（恢复自 e7e20c389^，日记注释剥离时被删）：
+//   （**⇒ 变异脚本是一次性临时工具 ✗ 跑完就删 ⇒ 所以这里只指台账，不指一个将来不存在的文件名 ✓**）
 import { installUncaughtGuard } from "./lib/criteria-harness.mjs";
 installUncaughtGuard();
 import { pathToFileURL } from "node:url";

@@ -1,6 +1,8 @@
+// criterion-target: client  ## 运行器据此注入 render=client（测本地内核）
 
 installJudgeTimeout(90000);
-import { sleep, trackTemp, installJudgeTimeout } from "./lib/criteria-harness.mjs";
+import { sleep, installJudgeTimeout } from "./lib/criteria-harness.mjs";
+import { trackTemp } from "./lib/temp-dirs.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";

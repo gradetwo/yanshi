@@ -730,7 +730,6 @@ impl OnceSignal {
             std::thread::sleep(interval);
         }
     }
-
 }
 
 #[cfg(test)]
