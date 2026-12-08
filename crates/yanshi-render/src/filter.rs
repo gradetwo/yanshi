@@ -2858,8 +2858,8 @@ fn convolve_vertical_band(
 
 
 #[inline]
-fn for_each_straight_color(buffer: &mut Buffer, mut transform: impl FnMut(&mut [f32; 3])) {
-    for p in buffer.pixels_mut().chunks_exact_mut(4) {
+fn for_each_straight_color_slice(pixels: &mut [f32], transform: &(impl Fn(&mut [f32; 3]) + Sync)) {
+    for p in pixels.chunks_exact_mut(4) {
         let alpha = p[3];
         if alpha <= 0.0 {
             continue;
@@ -2879,6 +2879,36 @@ fn for_each_straight_color(buffer: &mut Buffer, mut transform: impl FnMut(&mut [
             p[2] = color[2] * alpha;
         }
     }
+}
+
+#[inline]
+fn for_each_straight_color(buffer: &mut Buffer, transform: impl Fn(&mut [f32; 3]) + Sync) {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(h as u32, workers);
+            if bands.len() > 1 {
+                let row_len = w * 4;
+                let mut rest = buffer.pixels_mut();
+                let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
+                for (_, rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(*rows as usize * row_len);
+                    jobs.push(head);
+                    rest = tail;
+                }
+                let t_ref = &transform;
+                std::thread::scope(|scope| {
+                    for band in jobs {
+                        scope.spawn(move || for_each_straight_color_slice(band, t_ref));
+                    }
+                });
+                return;
+            }
+        }
+    }
+    for_each_straight_color_slice(buffer.pixels_mut(), &transform);
 }
 
 /// 内核支持的调整类型名（工具层据此校验参数，避免造出无法渲染的对象）。
