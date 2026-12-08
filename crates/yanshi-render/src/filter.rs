@@ -2393,12 +2393,13 @@ pub fn texture_adjustment(buffer: &mut Buffer, amount: f32) {
 pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
     let radius = clamp_blur_radius(radius);
     let passes = clamp_blur_passes(passes);
-    if radius == 0 {
+    if radius == 0 || buffer.width() == 0 || buffer.height() == 0 {
         return;
     }
+    let mut snapshot = Vec::new();
     for _ in 0..passes {
         blur_horizontal(buffer, radius);
-        blur_vertical(buffer, radius);
+        blur_vertical_with_scratch(buffer, radius, &mut snapshot);
     }
 }
 
@@ -2495,38 +2496,67 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
 }
 
 /// 水平方向方框模糊（**滑动窗口**，O(1)/像素）。
-fn blur_horizontal(buffer: &mut Buffer, radius: u32) {
-    let width = buffer.width() as usize;
-    let height = buffer.height() as usize;
-    if width == 0 || height == 0 {
-        return;
-    }
-    let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
-    let radius = radius as i64;
-    let last = width as i64 - 1;
+fn blur_horizontal_band(pixels: &mut [f32], width: usize, radius: u32) {
     let row_len = width * 4;
-    let pixels = buffer.pixels_mut();
+    let rows = pixels.len() / row_len;
+    let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
+    let r = radius as usize;
+    let r_i64 = radius as i64;
+    let last = width as i64 - 1;
     let mut row = vec![0.0f32; row_len];
-    for y in 0..height {
-        let out_row = &mut pixels[y * row_len..(y + 1) * row_len];
+    let inner_start = r.min(width);
+    let inner_end = width.saturating_sub(r + 1).max(inner_start);
+    for ry in 0..rows {
+        let out_row = &mut pixels[ry * row_len..(ry + 1) * row_len];
         row.copy_from_slice(out_row);
         let mut acc = [0.0f32; 4];
-        for offset in -radius..=radius {
+        for offset in -r_i64..=r_i64 {
             let base = (offset.clamp(0, last) as usize) * 4;
             acc[0] += row[base];
             acc[1] += row[base + 1];
             acc[2] += row[base + 2];
             acc[3] += row[base + 3];
         }
-        for x in 0..width {
+        // Left border (clamped)
+        for x in 0..inner_start {
             let dst = x * 4;
             out_row[dst] = acc[0] * inv_window;
             out_row[dst + 1] = acc[1] * inv_window;
             out_row[dst + 2] = acc[2] * inv_window;
             out_row[dst + 3] = acc[3] * inv_window;
             if x + 1 < width {
-                let leave = ((x as i64 - radius).clamp(0, last) as usize) * 4;
-                let enter = ((x as i64 + radius + 1).clamp(0, last) as usize) * 4;
+                let leave = ((x as i64 - r_i64).clamp(0, last) as usize) * 4;
+                let enter = ((x as i64 + r_i64 + 1).clamp(0, last) as usize) * 4;
+                acc[0] += row[enter] - row[leave];
+                acc[1] += row[enter + 1] - row[leave + 1];
+                acc[2] += row[enter + 2] - row[leave + 2];
+                acc[3] += row[enter + 3] - row[leave + 3];
+            }
+        }
+        // Unclamped hot interior
+        for x in inner_start..inner_end {
+            let dst = x * 4;
+            out_row[dst] = acc[0] * inv_window;
+            out_row[dst + 1] = acc[1] * inv_window;
+            out_row[dst + 2] = acc[2] * inv_window;
+            out_row[dst + 3] = acc[3] * inv_window;
+            let leave = (x - r) * 4;
+            let enter = (x + r + 1) * 4;
+            acc[0] += row[enter] - row[leave];
+            acc[1] += row[enter + 1] - row[leave + 1];
+            acc[2] += row[enter + 2] - row[leave + 2];
+            acc[3] += row[enter + 3] - row[leave + 3];
+        }
+        // Right border (clamped)
+        for x in inner_end..width {
+            let dst = x * 4;
+            out_row[dst] = acc[0] * inv_window;
+            out_row[dst + 1] = acc[1] * inv_window;
+            out_row[dst + 2] = acc[2] * inv_window;
+            out_row[dst + 3] = acc[3] * inv_window;
+            if x + 1 < width {
+                let leave = ((x as i64 - r_i64).clamp(0, last) as usize) * 4;
+                let enter = ((x as i64 + r_i64 + 1).clamp(0, last) as usize) * 4;
                 acc[0] += row[enter] - row[leave];
                 acc[1] += row[enter + 1] - row[leave + 1];
                 acc[2] += row[enter + 2] - row[leave + 2];
@@ -2536,8 +2566,40 @@ fn blur_horizontal(buffer: &mut Buffer, radius: u32) {
     }
 }
 
-/// 垂直方向方框模糊（行主序滑动窗口，连续内存访问替代逐列跳跃）。
-fn blur_vertical(buffer: &mut Buffer, radius: u32) {
+fn blur_horizontal(buffer: &mut Buffer, radius: u32) {
+    let width = buffer.width() as usize;
+    let height = buffer.height() as usize;
+    if width == 0 || height == 0 {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && width * height >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(height as u32, workers);
+            if bands.len() > 1 {
+                let pixels = buffer.pixels_mut();
+                let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
+                let mut rest: &mut [f32] = pixels;
+                for (_, rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(*rows as usize * width * 4);
+                    jobs.push(head);
+                    rest = tail;
+                }
+                std::thread::scope(|scope| {
+                    for band in jobs {
+                        scope.spawn(move || blur_horizontal_band(band, width, radius));
+                    }
+                });
+                return;
+            }
+        }
+    }
+    blur_horizontal_band(buffer.pixels_mut(), width, radius);
+}
+
+/// 垂直方向方框模糊（AVX2 行主序滑动窗口，复用整幅快照缓冲）。
+fn blur_vertical_with_scratch(buffer: &mut Buffer, radius: u32, snapshot: &mut Vec<f32>) {
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
     if width == 0 || height == 0 {
@@ -2547,29 +2609,25 @@ fn blur_vertical(buffer: &mut Buffer, radius: u32) {
     let radius = radius as i64;
     let last = height as i64 - 1;
     let row_len = width * 4;
-    let snapshot = buffer.pixels().to_vec();
+    snapshot.clear();
+    snapshot.extend_from_slice(buffer.pixels());
     let pixels = buffer.pixels_mut();
     let mut acc = vec![0.0f32; row_len];
     for offset in -radius..=radius {
         let sy = offset.clamp(0, last) as usize;
-        let src = &snapshot[sy * row_len..(sy + 1) * row_len];
-        for (a, &s) in acc.iter_mut().zip(src.iter()) {
-            *a += s;
-        }
+        crate::simd::add_row(&mut acc, &snapshot[sy * row_len..(sy + 1) * row_len]);
     }
     for y in 0..height {
         let dst = &mut pixels[y * row_len..(y + 1) * row_len];
-        for (d, &a) in dst.iter_mut().zip(acc.iter()) {
-            *d = a * inv_window;
-        }
+        crate::simd::scale_row(dst, &acc, inv_window);
         if y + 1 < height {
             let leave_y = (y as i64 - radius).clamp(0, last) as usize;
             let enter_y = (y as i64 + radius + 1).clamp(0, last) as usize;
-            let leave = &snapshot[leave_y * row_len..(leave_y + 1) * row_len];
-            let enter = &snapshot[enter_y * row_len..(enter_y + 1) * row_len];
-            for ((a, &e), &l) in acc.iter_mut().zip(enter.iter()).zip(leave.iter()) {
-                *a += e - l;
-            }
+            crate::simd::slide_acc_row(
+                &mut acc,
+                &snapshot[enter_y * row_len..(enter_y + 1) * row_len],
+                &snapshot[leave_y * row_len..(leave_y + 1) * row_len],
+            );
         }
     }
 }
@@ -2583,8 +2641,9 @@ fn convolve_horizontal_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) 
     convolve_horizontal_band(buffer.pixels_mut(), width, kernel, radius);
 }
 
-/// 水平卷积的行带实现：`pixels` 是连续若干行的 f32 切片（行主序，每像素 4 个 f32）。
+/// 水平卷积的行带实现：利用对称核与 L1 分块 AVX2 乘加。
 fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], radius: i32) {
+    const STRIP: usize = 1024;
     let row_len = width * 4;
     let rows = pixels.len() / row_len;
     let r_usize = radius.max(0) as usize;
@@ -2592,10 +2651,13 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
     let inner_start = r_usize.min(width);
     let inner_end = width.saturating_sub(r_usize).max(inner_start);
     let inner_floats = (inner_end - inner_start) * 4;
+    let center_w = kernel[r_usize];
     for r in 0..rows {
         snapshot.copy_from_slice(&pixels[r * row_len..(r + 1) * row_len]);
         let out_row = &mut pixels[r * row_len..(r + 1) * row_len];
-        out_row.fill(0.0);
+        // Left & right borders
+        out_row[..inner_start * 4].fill(0.0);
+        out_row[inner_end * 4..].fill(0.0);
         for (index, &weight) in kernel.iter().enumerate() {
             let delta = index as i64 - radius as i64;
             for x in 0..inner_start {
@@ -2607,14 +2669,6 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
                 dp[2] += sp[2] * weight;
                 dp[3] += sp[3] * weight;
             }
-            if inner_floats > 0 {
-                let src_x0 = (inner_start as i64 + delta) as usize;
-                crate::simd::add_scaled_row(
-                    &mut out_row[inner_start * 4..inner_end * 4],
-                    &snapshot[src_x0 * 4..src_x0 * 4 + inner_floats],
-                    weight,
-                );
-            }
             for x in inner_end..width {
                 let clamped = (x as i64 + delta).clamp(0, width as i64 - 1) as usize;
                 let sp = &snapshot[clamped * 4..clamped * 4 + 4];
@@ -2624,6 +2678,22 @@ fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], ra
                 dp[2] += sp[2] * weight;
                 dp[3] += sp[3] * weight;
             }
+        }
+        // Symmetric L1-tiled AVX2 interior
+        let base_off = inner_start * 4;
+        let mut s_off = 0usize;
+        while s_off < inner_floats {
+            let len = (inner_floats - s_off).min(STRIP);
+            let dst = &mut out_row[base_off + s_off..base_off + s_off + len];
+            crate::simd::scale_row(dst, &snapshot[base_off + s_off..base_off + s_off + len], center_w);
+            for k in 1..=r_usize {
+                let w = kernel[r_usize - k];
+                let shift = k * 4;
+                let left = &snapshot[base_off + s_off - shift..base_off + s_off - shift + len];
+                let right = &snapshot[base_off + s_off + shift..base_off + s_off + shift + len];
+                crate::simd::add_scaled_pair_row(dst, left, right, w);
+            }
+            s_off += len;
         }
     }
 }
@@ -2679,7 +2749,7 @@ fn convolve_vertical_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) {
     convolve_vertical_band(buffer.pixels_mut(), &snapshot, width, height, 0, kernel, radius);
 }
 
-/// 垂直卷积的行带实现：从整幅输入快照 `snapshot` 读、往 `out_pixels` 的连续行写。
+/// 垂直卷积的行带实现：L1 分块 + 对称核双行 AVX2 乘加，避免整行反复驱逐缓存。
 fn convolve_vertical_band(
     out_pixels: &mut [f32],
     snapshot: &[f32],
@@ -2689,17 +2759,35 @@ fn convolve_vertical_band(
     kernel: &[f32],
     radius: i32,
 ) {
+    const STRIP: usize = 1024;
     let row_len = width * 4;
     let rows = out_pixels.len() / row_len;
+    let r_usize = radius.max(0) as usize;
+    let last_y = height as i64 - 1;
+    let center_w = kernel[r_usize];
     for r in 0..rows {
         let y = row_start + r;
         let out_row = &mut out_pixels[r * row_len..(r + 1) * row_len];
-        out_row.fill(0.0);
-        for (index, &weight) in kernel.iter().enumerate() {
-            let source_y = y as i64 + index as i64 - radius as i64;
-            let clamped = source_y.clamp(0, height as i64 - 1) as usize;
-            let src_row = &snapshot[clamped * row_len..(clamped + 1) * row_len];
-            crate::simd::add_scaled_row(out_row, src_row, weight);
+        let mut s_off = 0usize;
+        while s_off < row_len {
+            let len = (row_len - s_off).min(STRIP);
+            let dst = &mut out_row[s_off..s_off + len];
+            let center_base = y * row_len + s_off;
+            crate::simd::scale_row(dst, &snapshot[center_base..center_base + len], center_w);
+            for k in 1..=r_usize {
+                let w = kernel[r_usize - k];
+                let top_y = (y as i64 - k as i64).clamp(0, last_y) as usize;
+                let bot_y = (y as i64 + k as i64).clamp(0, last_y) as usize;
+                let top_base = top_y * row_len + s_off;
+                let bot_base = bot_y * row_len + s_off;
+                crate::simd::add_scaled_pair_row(
+                    dst,
+                    &snapshot[top_base..top_base + len],
+                    &snapshot[bot_base..bot_base + len],
+                    w,
+                );
+            }
+            s_off += len;
         }
     }
 }

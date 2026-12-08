@@ -378,6 +378,186 @@ unsafe fn add_scaled_row_avx2(dst: &mut [f32], src: &[f32], weight: f32) {
     }
 }
 
+
+/// Contiguous row scale: `dst[i] = src[i] * weight`.
+#[inline]
+pub fn scale_row(dst: &mut [f32], src: &[f32], weight: f32) {
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slices have identical lengths.
+            unsafe { scale_row_avx2(dst, src, weight) };
+            return;
+        }
+    }
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        *d = s * weight;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scale_row_avx2(dst: &mut [f32], src: &[f32], weight: f32) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let vw = _mm256_set1_ps(weight);
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let s0 = _mm256_loadu_ps(src.as_ptr().add(i));
+        let s1 = _mm256_loadu_ps(src.as_ptr().add(i + 8));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_mul_ps(s0, vw));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i + 8), _mm256_mul_ps(s1, vw));
+        i += 16;
+    }
+    while i + 8 <= len {
+        let s0 = _mm256_loadu_ps(src.as_ptr().add(i));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_mul_ps(s0, vw));
+        i += 8;
+    }
+    for (d, &s) in dst[i..].iter_mut().zip(src[i..].iter()) {
+        *d = s * weight;
+    }
+}
+
+/// Contiguous symmetric pair multiply-accumulate: `dst[i] += (a[i] + b[i]) * weight`.
+#[inline]
+pub fn add_scaled_pair_row(dst: &mut [f32], a: &[f32], b: &[f32], weight: f32) {
+    debug_assert_eq!(dst.len(), a.len());
+    debug_assert_eq!(dst.len(), b.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slices have identical lengths.
+            unsafe { add_scaled_pair_row_avx2(dst, a, b, weight) };
+            return;
+        }
+    }
+    for ((d, &va), &vb) in dst.iter_mut().zip(a.iter()).zip(b.iter()) {
+        *d += (va + vb) * weight;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_scaled_pair_row_avx2(dst: &mut [f32], a: &[f32], b: &[f32], weight: f32) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let vw = _mm256_set1_ps(weight);
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let a0 = _mm256_loadu_ps(a.as_ptr().add(i));
+        let b0 = _mm256_loadu_ps(b.as_ptr().add(i));
+        let d0 = _mm256_loadu_ps(dst.as_ptr().add(i));
+        let a1 = _mm256_loadu_ps(a.as_ptr().add(i + 8));
+        let b1 = _mm256_loadu_ps(b.as_ptr().add(i + 8));
+        let d1 = _mm256_loadu_ps(dst.as_ptr().add(i + 8));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_add_ps(d0, _mm256_mul_ps(_mm256_add_ps(a0, b0), vw)));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i + 8), _mm256_add_ps(d1, _mm256_mul_ps(_mm256_add_ps(a1, b1), vw)));
+        i += 16;
+    }
+    while i + 8 <= len {
+        let a0 = _mm256_loadu_ps(a.as_ptr().add(i));
+        let b0 = _mm256_loadu_ps(b.as_ptr().add(i));
+        let d0 = _mm256_loadu_ps(dst.as_ptr().add(i));
+        _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_add_ps(d0, _mm256_mul_ps(_mm256_add_ps(a0, b0), vw)));
+        i += 8;
+    }
+    for ((d, &va), &vb) in dst[i..].iter_mut().zip(a[i..].iter()).zip(b[i..].iter()) {
+        *d += (va + vb) * weight;
+    }
+}
+
+/// Contiguous row accumulate: `acc[i] += src[i]`.
+#[inline]
+pub fn add_row(acc: &mut [f32], src: &[f32]) {
+    debug_assert_eq!(acc.len(), src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && acc.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slices have identical lengths.
+            unsafe { add_row_avx2(acc, src) };
+            return;
+        }
+    }
+    for (a, &s) in acc.iter_mut().zip(src.iter()) {
+        *a += s;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_row_avx2(acc: &mut [f32], src: &[f32]) {
+    use std::arch::x86_64::*;
+    let len = acc.len();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let a0 = _mm256_loadu_ps(acc.as_ptr().add(i));
+        let s0 = _mm256_loadu_ps(src.as_ptr().add(i));
+        let a1 = _mm256_loadu_ps(acc.as_ptr().add(i + 8));
+        let s1 = _mm256_loadu_ps(src.as_ptr().add(i + 8));
+        _mm256_storeu_ps(acc.as_mut_ptr().add(i), _mm256_add_ps(a0, s0));
+        _mm256_storeu_ps(acc.as_mut_ptr().add(i + 8), _mm256_add_ps(a1, s1));
+        i += 16;
+    }
+    while i + 8 <= len {
+        let a0 = _mm256_loadu_ps(acc.as_ptr().add(i));
+        let s0 = _mm256_loadu_ps(src.as_ptr().add(i));
+        _mm256_storeu_ps(acc.as_mut_ptr().add(i), _mm256_add_ps(a0, s0));
+        i += 8;
+    }
+    for (a, &s) in acc[i..].iter_mut().zip(src[i..].iter()) {
+        *a += s;
+    }
+}
+
+/// Contiguous sliding-window update: `acc[i] += enter[i] - leave[i]`.
+#[inline]
+pub fn slide_acc_row(acc: &mut [f32], enter: &[f32], leave: &[f32]) {
+    debug_assert_eq!(acc.len(), enter.len());
+    debug_assert_eq!(acc.len(), leave.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && acc.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slices have identical lengths.
+            unsafe { slide_acc_row_avx2(acc, enter, leave) };
+            return;
+        }
+    }
+    for ((a, &e), &l) in acc.iter_mut().zip(enter.iter()).zip(leave.iter()) {
+        *a += e - l;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn slide_acc_row_avx2(acc: &mut [f32], enter: &[f32], leave: &[f32]) {
+    use std::arch::x86_64::*;
+    let len = acc.len();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let a0 = _mm256_loadu_ps(acc.as_ptr().add(i));
+        let e0 = _mm256_loadu_ps(enter.as_ptr().add(i));
+        let l0 = _mm256_loadu_ps(leave.as_ptr().add(i));
+        let a1 = _mm256_loadu_ps(acc.as_ptr().add(i + 8));
+        let e1 = _mm256_loadu_ps(enter.as_ptr().add(i + 8));
+        let l1 = _mm256_loadu_ps(leave.as_ptr().add(i + 8));
+        _mm256_storeu_ps(acc.as_mut_ptr().add(i), _mm256_add_ps(a0, _mm256_sub_ps(e0, l0)));
+        _mm256_storeu_ps(acc.as_mut_ptr().add(i + 8), _mm256_add_ps(a1, _mm256_sub_ps(e1, l1)));
+        i += 16;
+    }
+    while i + 8 <= len {
+        let a0 = _mm256_loadu_ps(acc.as_ptr().add(i));
+        let e0 = _mm256_loadu_ps(enter.as_ptr().add(i));
+        let l0 = _mm256_loadu_ps(leave.as_ptr().add(i));
+        _mm256_storeu_ps(acc.as_mut_ptr().add(i), _mm256_add_ps(a0, _mm256_sub_ps(e0, l0)));
+        i += 8;
+    }
+    for ((a, &e), &l) in acc[i..].iter_mut().zip(enter[i..].iter()).zip(leave[i..].iter()) {
+        *a += e - l;
+    }
+}
+
 /// Convert a slice of `f32` values into IEEE-754 binary16 bit patterns (`u16`).
 #[inline]
 pub fn f32_slice_to_f16_bits_into(src: &[f32], dst: &mut [u16]) {
