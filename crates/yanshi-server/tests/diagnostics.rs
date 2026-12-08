@@ -58,7 +58,7 @@ fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut entries = Vec::new();
     for index in 0..archive.len() {
         let mut file = archive.by_index(index).expect("条目可读");
-        let name = file.name().to_owned();
+        let name = file.name().expect("条目名可读").into_owned();
         let mut content = Vec::new();
         file.read_to_end(&mut content).expect("条目内容可读");
         entries.push((name, content));
