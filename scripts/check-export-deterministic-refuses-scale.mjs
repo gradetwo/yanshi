@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/check-export-deterministic-refuses-scale.mjs <base>");
@@ -21,10 +22,7 @@ const post = async (tool, args) => {
 };
 await post("create_layer", { layer_id: "L", name: "L" });
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const a = await post("export_png", { path: `d1_${stamp}.png`, deterministic: true, max_edge: 256 });
 const aDetail = String((a.context || {}).detail || "");
 if (a?.ok === false && /缩放/.test(aDetail)) ok(`① deterministic ＋ max_edge 被拒，且说清是缩放问题`);

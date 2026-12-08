@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync } from "node:fs";
 
 const FILTER = "crates/yanshi-render/src/filter.rs";
@@ -9,10 +10,7 @@ for (const f of [FILTER, DOC]) {
     process.exit(3);
   }
 }
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const code = readFileSync(FILTER, "utf8");
 const m1 = code.match(/ADJUSTMENT_NAMES:\s*\[&str;\s*(\d+)\]/);
 if (!m1) { console.error("  ⊘ 不可判：filter.rs 里找不到 ADJUSTMENT_NAMES: [&str; N]"); process.exit(3); }

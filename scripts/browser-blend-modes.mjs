@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
+import { installJudgeTimeout, createDetailReporter } from "./lib/criteria-harness.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 installJudgeTimeout(180000);
@@ -11,13 +11,7 @@ if (!url) {
   process.exit(2);
 }
 const docId = "t_blendmodes_" + Date.now().toString(36).slice(-6);
-const problems = [];
-const ok = (label, detail) => console.log("✓ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-const bad = (label, detail) => {
-  problems.push(label);
-  console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-};
-
+const { problems, ok, bad } = createDetailReporter();
 const opened = await (await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ doc_id: docId, width: 48, height: 36 }),

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync } from "node:fs";
 
 const FILES = ["crates/yanshi-server/src/tools.rs", "crates/yanshi-server/src/tools_brush.rs",
@@ -10,10 +11,7 @@ try {
   console.error("  ⊘ 不可判：读不到源文件");
   process.exit(3);
 }
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const src = texts[0];
 const at = src.indexOf("fn brush_deposit_mask(");
 if (at < 0) {

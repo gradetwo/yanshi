@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base, doc, token] = process.argv.slice(2);
 if (!base || !doc || !token) {
   console.error("用法: node scripts/tool-medium-overlap-blends.mjs <base> <doc> <token>");
@@ -11,10 +12,7 @@ const call = async (name, args) => {
   });
   return reply.json();
 };
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const canvas = await call("describe_canvas", {});
 const W = canvas?.width ?? 0;
 const H = canvas?.height ?? 0;

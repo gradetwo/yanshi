@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createDetailReporter } from "./lib/criteria-harness.mjs";
 
 let fixture = null;
 const __judgeTimeout = setTimeout(() => {
@@ -21,12 +22,7 @@ if (!url) {
 }
 const base = new URL(url).origin;
 const shotsDir = process.env.SHOTS_DIR || "/tmp/yanshi-reference-overlay-shots";
-const problems = [];
-const ok = (label, detail) => console.log("✓ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-const bad = (label, detail) => {
-  problems.push(label);
-  console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-};
+const { problems, ok, bad } = createDetailReporter();
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
 function tinyPng(w, h, rgba) {

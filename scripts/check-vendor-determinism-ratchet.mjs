@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 
 const VENDOR = "vendor/hokusai-core/src";
@@ -49,10 +50,7 @@ for (const f of files) {
   if (total > 0) count.set(f, { total, per });
 }
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const baseTotal = [...base.values()].reduce((a, b) => a + b, 0);
 const curTotal = [...count.values()].reduce((a, b) => a + b.total, 0);
 console.log(`  扫描 ${VENDOR} ⇒ ${files.length} 个文件｜基线 ${baseTotal} 处｜当前 ${curTotal} 处`);

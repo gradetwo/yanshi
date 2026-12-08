@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/check-shape-error-hints-path.mjs <base>");
@@ -25,10 +26,7 @@ for (let k = 0; k < 10; k += 1) {
     color: [40 + k * 18, 40 + k * 18, 40 + k * 18], opacity: 1.0 });
 }
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const AREA = 1402;
 for (const [tag, mask] of [
   ["type:path+d", { type: "path", d: "M 150,120 C 200,70 260,170 300,120 Z" }],

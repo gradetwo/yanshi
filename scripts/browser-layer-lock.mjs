@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { installJudgeTimeout } from "./lib/criteria-harness.mjs";
+import { installJudgeTimeout, createDetailReporter } from "./lib/criteria-harness.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 function enFrame(text) {
@@ -108,12 +108,7 @@ if (!url) {
 }
 const base = new URL(url).origin;
 const shotsDir = process.env.SHOTS_DIR || "/tmp/yanshi-layer-lock-shots";
-const problems = [];
-const ok = (label, detail) => console.log("✓ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-const bad = (label, detail) => {
-  problems.push(label);
-  console.log("✗ " + label + (detail === undefined ? "" : "  [" + JSON.stringify(detail) + "]"));
-};
+const { problems, ok, bad } = createDetailReporter();
 const judgeBroken = [];
 
 const docId = "t_layerlock_" + Date.now().toString(36).slice(-6);

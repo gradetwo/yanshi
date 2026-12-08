@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
@@ -8,10 +9,7 @@ if (!base) {
   process.exit(3);
 }
 const stamp = Date.now();
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 {
   const r = await (await fetch(`${base}/api/tools`)).json();
   const spec = (r.tools || []).find((t) => t.name === "medium_stroke");

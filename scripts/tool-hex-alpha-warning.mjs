@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-hex-alpha-warning.mjs <base>");
@@ -20,9 +21,7 @@ let TOK = "";
   TOK = made.token;
   if (!TOK) { console.error("  ⊘ 不可判：建不出文档"); process.exit(3); }
 }
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
+const { fails, ok, bad } = createReporter();
 const hasAlphaNote = (result) => (result?.warnings ?? [])
   .some((w) => typeof w === "string" && w.includes("alpha") && w.includes("被忽略"));
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createDocClient } from "./lib/criteria-harness.mjs";
+import { createDocClient, createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-brush-out-of-range-args.mjs <base>");
@@ -10,9 +10,7 @@ const doc = `oor_${stamp}`;
 const { made, token: TOK, post } = await createDocClient(base, doc, { width: 200, height: 200 });
 await post("create_layer", { layer_id: "L", name: "L" });
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
+const { fails, ok, bad } = createReporter();
 const detailOf = (r) => String((r.context || {}).detail || r.detail || "");
 const stroke = (extra) => post("brush_stroke", Object.assign({
   layer_id: "L", brush: "calligraphy", size: 20, color: [0, 0, 1],

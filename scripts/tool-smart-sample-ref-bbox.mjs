@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
@@ -104,10 +105,7 @@ let blobRight = null;
   }
 }
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 if (left.hash !== right.hash) ok(`① 两个不同 ref_bbox ⇒ 产物不同（${left.hash.slice(0, 12)} / ${right.hash.slice(0, 12)}）`);
 else bad("① ref_bbox 换了一半宽度，产物却逐字节相同 ⇒ 参数被忽略（这正是外部 §213 报的）");
 

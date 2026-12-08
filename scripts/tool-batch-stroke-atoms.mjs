@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-batch-stroke-atoms.mjs <base>");
@@ -26,10 +27,7 @@ const head = async () => {
   const v = r.head_seq ?? r.context?.head_seq ?? r.head;
   return typeof v === "number" ? v : null;
 };
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 await post("create_layer", { layer_id: "L", name: "L" });
 const h0 = await head();
 if (h0 === null) { console.error("  ⊘ 不可判：get_document 没有 head_seq"); process.exit(3); }

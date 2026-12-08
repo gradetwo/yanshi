@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) {
   console.error("用法: node scripts/tool-dodge-burn-effective.mjs <server-base>");
@@ -19,10 +20,7 @@ const mkDoc = async () => {
   if (!made.token) { console.error("  ⊘ 不可判：建不出文档 ⇒ 本条没验（不是产品失败）"); process.exit(3); }
   return { doc, token: made.token };
 };
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const W = 64, H = 48, BAND = 8;
 const BAND_COLORS = [[0, 0, 0], [60, 60, 60], [128, 128, 128], [200, 200, 200], [255, 255, 255], [200, 30, 30]];
 const bandPoint = (i) => [32, i * BAND + 4];

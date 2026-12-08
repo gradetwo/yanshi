@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync, existsSync } from "node:fs";
 
 const SRC = "crates/yanshi-server/src/tools_registry.rs";
@@ -11,10 +12,7 @@ if (text.length < 10000) {
   console.error("  ⊘ 不可判：tools_registry.rs 太短（读取坏了）");
   process.exit(3);
 }
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const idx = text.indexOf('name: "smart_texture"');
 if (idx < 0) {
   console.error("  ⊘ 不可判：找不到 smart_texture 的声明");

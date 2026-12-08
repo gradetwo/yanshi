@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync } from "node:fs";
 
 const [base] = process.argv.slice(2);
@@ -34,10 +35,7 @@ const sample = await post("sample_colors", { points: [[20, 20]] });
 const eng = (sample.samples || [])[0]?.rgba;
 if (!eng) { console.error("  ⊘ 不可判：采不到引擎像素"); process.exit(3); }
 
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const exportAndRead = async (flag) => {
   const r = await post("export_svg", { path: `flat${Number(flag)}_${stamp}.svg`, flatten_opacity: flag });
   if (r?.ok !== true || !r.path) return null;

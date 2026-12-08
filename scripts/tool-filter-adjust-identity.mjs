@@ -1,11 +1,9 @@
 #!/usr/bin/env node
+import { createReporter } from "./lib/criteria-harness.mjs";
 const [base] = process.argv.slice(2);
 if (!base) { console.error("用法: node scripts/tool-filter-adjust-identity.mjs <base>"); process.exit(3); }
 const stamp = Date.now();
-const fails = [];
-const ok = (m) => console.log(`  ✓ ${m}`);
-const bad = (m) => { fails.push(m); console.log(`  ✗ ${m}`); };
-
+const { fails, ok, bad } = createReporter();
 const setup = async (tag) => {
   const doc = `id_${tag}_${stamp}`;
   const made = await (await fetch(`${base}/api/documents`, {
