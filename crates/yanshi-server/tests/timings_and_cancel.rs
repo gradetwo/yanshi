@@ -1,15 +1,4 @@
 //! **服务端阶段耗时（P2）与在飞操作/取消（P1）** —— 外部测试报告的两条发现。
-//!
-//! 背景（报告原话）：
-//! * **P2**：响应里没有任何服务端阶段耗时 ⇒ 没人知道一次慢的 `brush_stroke` 把时间花在哪
-//!   （dab 生成 / 合成 / 日志持久化）⇒ 测试方只能从外部实验反推模型；
-//! * **P1**：客户端超时**不会**让服务端停下来 ⇒ 文档仍被独占、用户分不清"慢"与"挂死" ⇒
-//!   重试造成**重复落笔**（真实事故：seq 477/478 的孤儿原子）；
-//!   相关的还有：`scatter_strokes` 在 `batch` 里 0 s 返回，真正的合成发生在下一次渲染 ⇒
-//!   日志里的"每笔耗时"是假的。
-//!
-//! **本文件的判据全部是语义断言** ✓ —— 没有一条依赖挂钟阈值 ✓
-//!（"耗时 > 0"是"这一相真的被量到了"的存在性断言 ✓，不是性能门槛 ✓）。
 
 mod common;
 use common::{registry};
@@ -25,7 +14,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_timing_{}_{}", name, std::process::id()));
@@ -70,9 +58,6 @@ fn call_on_with(
 }
 
 /// `timings` 的字段名（10.1 的附加对象 ✓）。
-///
-/// **`render_ms` / `png_ms` 是导出路径的两相** ✓（其余工具恒为 0 ✓）；它们**必须在这里** ✓ ——
-///
 const PHASES: [&str; 8] = [
     "prep_ms",
     "raster_ms",
@@ -110,12 +95,7 @@ fn sum_of_measured_phases(timings: &Value) -> f64 {
         .sum::<f64>()
 }
 
-// ---------------------------------------------------------------------------
-// P2：阶段耗时
-// ---------------------------------------------------------------------------
-
 /// **判据（P2）**：写路径响应带 `timings` ✓，且**各相之和 == 报告的总时长** ✓。
-///
 #[test]
 fn a_write_response_carries_a_self_consistent_timing_breakdown() {
     let root = temp_dir("timings");
@@ -178,15 +158,7 @@ fn a_write_response_carries_a_self_consistent_timing_breakdown() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// P1：在飞拒绝
-// ---------------------------------------------------------------------------
-
 /// **判据（P1）**：同文档已有在飞变更操作时，**第二个变更请求被拒绝**（`busy` ✓），
-/// 而且**没有被执行** ✓（图层没有真的建出来 ✓）；**只读工具照常** ✓。
-///
-/// * 把 `ToolRegistry::call` 里的 `begin` 去掉 ⇒ 第二次调用返回 `ok:true` ⇒ 第二条断言失败 ✓；
-/// * 把只读工具也拦掉 ⇒ 最后一条断言失败 ✓。
 #[test]
 fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -237,7 +209,6 @@ fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
         "被 busy 拒绝的请求**绝不能**已经改过文档：{layers}"
     );
 
-    // ③ 只读工具不受影响 ✓（排查"卡在哪"时还得能读 ✓）。
     let read = call_on(&mut workspace, doc, "get_state", json!({}));
     assert_eq!(read["ok"], json!(true), "只读工具不该被 busy 拦住：{read}");
 
@@ -252,7 +223,6 @@ fn a_second_mutating_request_is_rejected_while_the_same_document_is_busy() {
 }
 
 /// **判据（P1）**：`get_inflight` 能看到在飞操作 ✓，`cancel_operation` 置位取消标志 ✓。
-///
 #[test]
 fn inflight_state_is_observable_and_cancel_is_actually_requested() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -297,8 +267,6 @@ fn inflight_state_is_observable_and_cancel_is_actually_requested() {
 }
 
 /// **判据（P1）**：`cancel_operation` 是控制面动作 ⇒ **viewer 不许打断别人** ✓。
-///
-/// **怎么变红** ✗：去掉实现里的 `role.can_edit()` 检查 ⇒ 返回 `ok:true` ⇒ 失败 ✓。
 #[test]
 fn a_viewer_cannot_cancel_someone_elses_operation() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -323,7 +291,6 @@ fn a_viewer_cannot_cancel_someone_elses_operation() {
 }
 
 /// **判据（P1）**：取消标志被置位后，`batch` 在**下一个安全点**停手，
-///
 #[test]
 fn a_cancelled_batch_stops_and_rolls_its_changeset_back() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -374,19 +341,12 @@ fn a_cancelled_batch_stops_and_rolls_its_changeset_back() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// P1 相关：同步 vs 推迟
-// ---------------------------------------------------------------------------
-
 /// **判据（P1 相关）**：`batch` / `scatter_strokes` 必须说清自己是
-///
 #[test]
 fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
     let root = temp_dir("deferred");
     let _cleanup_2 = Cleanup(root.clone());
     let mut workspace = brush_workspace(&root, "doc_deferred");
-    // **两台文档** ✓：job 队列是**按文档**的 ✓ ⇒ 推迟那一档遗留的 pending job
-    // 不会污染同步那一档的判定 ✓（否则测的就不是 `wait_for_render` 而是"前面的残留"✗）。
     workspace
         .create_document(
             NewDocument::new("doc_deferred_sync", 320, 200),
@@ -416,7 +376,6 @@ fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
         })
     };
 
-    // ① **推迟**：`wait_for_render=false` ⇒ 重型原子的渲染 job 留在队列里 ✓。
     let deferred = call_on_with(
         &mut workspace,
         "doc_deferred",
@@ -437,7 +396,6 @@ fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
         "推迟时应当有未完成的渲染 job：{deferred}"
     );
 
-    // ② **同步**：默认 `wait_for_render=true` ⇒ job 在本次调用内跑完 ✓。
     let synchronous = call_on_with(
         &mut workspace,
         "doc_deferred_sync",
@@ -490,14 +448,7 @@ fn a_deferred_batch_says_so_instead_of_pretending_it_finished() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-// ---------------------------------------------------------------------------
-// P2 续：导出路径的两相（render_ms / png_ms）
-// ---------------------------------------------------------------------------
-
 /// **判据（导出两相，② + ③）**：一次真实 `export_png` 的报告里
-///
-/// `total_ms=1027.474`、`render_ms=755.328`、`png_ms=271.845`、`other_ms=0.294`
-///
 #[test]
 fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
     const MIN_RENDER_PLUS_PNG_SHARE: f64 = 0.5;
@@ -579,19 +530,7 @@ fn an_export_reports_render_and_encode_phases_and_a_small_residual() {
     let _ = std::fs::remove_file(&path);
 }
 
-// ---------------------------------------------------------------------------
-// 手动探针：真实 4K 导出的读数
-// ---------------------------------------------------------------------------
-
 /// **真实 4K 导出的读数探针**（**默认 ignore** ✓，只在有真实工程时手动跑 ✓）。
-///
-/// 用法：
-/// ```text
-/// YANSHI_COLD_DOC_ROOT=/tmp/cold4k YANSHI_COLD_DOC_ID=parrot-4k-bold \
-///   cargo test -p yanshi-server --test timings_and_cancel \
-///     measure_real_4k_export_timings -- --ignored --nocapture
-/// ```
-///
 #[test]
 #[ignore = "需要真实 4K 工程（约 4 分钟 / debug），手动运行"]
 fn measure_real_4k_export_timings() {

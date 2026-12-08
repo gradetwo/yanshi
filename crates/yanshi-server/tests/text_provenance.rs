@@ -1,20 +1,9 @@
 //! draw_text 真字体溯源：`export_svg` 出真 `<text>`（设计文档 §4）。
-//!
-//! 每条断言都对着一个「静默降级」形态：有溯源的对象必须出 `<text>`（不是
-//! 悄悄回退位图）、无子集时必须计数 + 警告（不是悄悄出图）、builtin 文本
-//! 必须单列计数（不是混进 vector 数）、旧文档（无溯源）必须行为不变 ✓。
-//!
-//! **∴ 种子方式** ✓：**不经过 `draw_text` 工具**（字体解析是 `fonts` 单测与
-//! 盒上接受探针的事 ✓）⇒ **直接用 `import_image` 工具种一个带溯源的位图对象**
-//! （与 `write_draw_text_with_font` 产出的净荷同形 ✓）⇒ **只验导出侧** ✓。
-//! **∴ 字体** ✓：**仓库预置 `assets/fonts/Inter.ttf`**（`CARGO_MANIFEST_DIR` 相对路径 ✓，
-//! CI 与本机都有 ✓，不依赖系统字体 ✓）。
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 /// 临时目录守卫（本仓规矩：用了 `temp_dir()` 就必须有 Drop 守卫 ✓，
 pub struct TempCleanup(pub std::path::PathBuf);
@@ -25,7 +14,6 @@ impl Drop for TempCleanup {
 }
 
 fn workspace(doc: &str) -> (Workspace, TempCleanup) {
-    // 落盘工作区：`put_blob` 需要持久化存储，`in_memory` 工作区写 blob 会
     let root =
         std::env::temp_dir().join(format!("yanshi_text_prov_{}_{}", doc, std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -72,7 +60,6 @@ fn repo_fonts_dir() -> std::path::PathBuf {
 }
 
 /// 用仓库预置字体 Inter 种一个带溯源的位图对象（与 `draw_text{font=Inter}` 的
-///
 #[allow(clippy::too_many_arguments)]
 fn seed_text(
     ws: &mut Workspace,
@@ -141,7 +128,6 @@ fn create_vector_layer(ws: &mut Workspace, doc: &str) {
 }
 
 fn create_raster_layer(ws: &mut Workspace, doc: &str) {
-    // 生产 `draw_text` 写在矢量层，但导出侧的 Text 臂按对象遍历、与图层类型无关
     let created = call(
         ws,
         doc,
@@ -310,7 +296,6 @@ fn fallback_without_subset_renders_bitmap_with_reason() {
             .is_some_and(|s| s.contains("t1") && s.contains("font_license_unknown"))),
         "警告应点名对象 + 原因：{warnings:?}"
     );
-    // **变异**：把回退分支改成静默 pending（不计数）⇒ `texts_raster_fallback` 变 0 ⇒ 红 ✓。
 }
 
 #[test]

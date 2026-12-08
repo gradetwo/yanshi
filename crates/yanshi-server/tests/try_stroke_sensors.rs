@@ -1,20 +1,8 @@
 //! **`try_stroke.sensors` 必须真的能传进去**（第 719 轮；外部审计 S-02 第 ② 组）
-//!
-//! **⇒ 缺陷**：handler 一直在读 `sensors` ✓（转成压感／倾斜／速度 ✓），
-//!   而 `tools_registry.rs` **没声明**它 ✗ ⇒ `validate_args` 只放行声明过的键 ✓
-//!   ⇒ 传 `sensors` 会得到 `invalid_argument` ⇒ **这条能力从上线起不可达** ✗
-//!   （声明与实现双向不对称：这正是 AGENTS.md 问句 14「这个声明了的参数，哪一条判据
-//!    证明它被读过」的**反面** ✓）。
-//!
-//! **⇒ 判据**：带 `sensors` 调 `try_stroke` ⇒ **必须 `ok: true`** ✓；
-//!   且**缺省值不变**（不带 `sensors` 也 `ok: true` ✓）。
-//! **变异**：把注册表里那行 `param!("sensors", …)` 删掉 ⇒ 第一条红（`invalid_argument`）✓。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_try", "human:1", "session:test")

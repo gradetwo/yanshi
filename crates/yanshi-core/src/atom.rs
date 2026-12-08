@@ -1,7 +1,4 @@
 //! 原子结构与原子类型（设计文档 5.1 / 5.2 / 6.3）。
-//!
-//! 原子是唯一的历史事实：只追加、不删除、内容不变。大二进制外置到 Blob CAS，
-//! 原子只保存 `{blob_hash, size, mime_type}` 引用。
 
 use crate::error::{ErrorCode, Result, YanshiError};
 use crate::ids::{
@@ -66,9 +63,6 @@ impl FromStr for BlobHash {
     type Err = YanshiError;
 
     fn from_str(s: &str) -> Result<Self> {
-        //
-        // （**是 yanshi-http 的单测当场抓到的** ✓：`uploaded_blob_can_be_imported_and_renders_pixels` ✓）。
-        //
         let candidate: String = match s.rsplit_once("sha256:") {
             Some((_, tail)) => format!("sha256:{tail}"),
             None => s.to_owned(),
@@ -157,9 +151,6 @@ pub struct Refs {
 
 impl Refs {
     /// 从 payload 递归收集：识别 `blob_hash`、`*_id` 与 `{type, id}` 引用对。
-    ///
-    /// 自动收集保证 GC 根集不会因调用方忘记填写 `Refs` 而漏掉 blob——
-    /// 漏掉根即等于允许误删历史 blob（原则 21）。
     pub fn from_payload(payload: &Value) -> Self {
         Self::from_payload_with_kind(None, payload)
     }
@@ -225,7 +216,6 @@ impl Refs {
 fn collect_refs(value: &Value, key: Option<&str>, refs: &mut Refs) {
     match value {
         Value::Object(map) => {
-            // `{"type": "atom"|"checkpoint", "id": "..."}` 形式的 declare_head.base
             let kind = map.get("type").and_then(Value::as_str);
             let id = map.get("id").and_then(Value::as_str);
             if let (Some(kind), Some(id)) = (kind, id) {
@@ -280,7 +270,6 @@ fn dedup_list<T: Ord>(list: &mut Vec<T>) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AtomKind {
-    // 创建类
     /// 创建文档。
     CreateDocument,
     /// 创建图层。
@@ -303,7 +292,6 @@ pub enum AtomKind {
     CreateCheckpoint,
     /// 导入图像（位图入 Blob CAS）。
     ImportImage,
-    // 绘制类
     /// 笔触。
     DrawStroke,
     /// 填充。
@@ -318,7 +306,6 @@ pub enum AtomKind {
     Retouch,
     /// 液化。
     Liquify,
-    // 修改类
     /// 对象新版本。
     Supersede,
     /// 移动。
@@ -328,64 +315,33 @@ pub enum AtomKind {
     /// 设置属性。
     SetProperty,
     /// **★ 命名锚点：新增/更新一个（真机报告 2026-10-15）★**。
-    ///
-    /// 载荷：`{name, x, y, note?}` ✓。锚点存在**文档状态**里（见 `DocumentState::anchors` ✓）
     SetAnchor,
     /// **★ 命名锚点：删除一个 ★**。载荷：`{name}` ✓。
-    /// **单独一个变体而不是在 `SetAnchor` 里加 `removed` 标志** ✗：删除与写入在**撤销**
     DeleteAnchor,
     /// 改已有文档的底色（`rebackground` 工具）。
-    ///
     SetBackground,
     /// 几何（路线三）：只改画布尺寸，内容不动。
-    ///
-    /// 载荷：`{affine: {matrix, pivot}, new_width, new_height}`，affine 为单位矩阵。
     ResizeCanvasBounds,
     /// 几何（路线三）：绕锚点缩放画布与内容。
-    ///
-    /// 载荷：`{affine, new_width, new_height, anchor, scale_x, scale_y}`；
-    /// 宽高用 `f64::round`（半远离零），下限 1；回执写实际生效比例。
     ScaleCanvas,
     /// 几何（路线三）：绕锚点旋转画布与内容，只接受 90° 倍数。
-    ///
-    /// 载荷：`{affine, new_width, new_height, anchor, degrees}`；90°/270° 互换宽高。
     RotateCanvas,
     /// 几何（路线三）：沿锚点所在轴线翻转画布与内容。
-    ///
-    /// 载荷：`{affine, new_width, new_height, anchor, direction}`，direction 为
-    /// `horizontal`（左右翻）或 `vertical`（上下翻）。
     FlipCanvas,
     /// 几何（路线三）：缩界加平移，绝不删除原子。
-    ///
-    /// 载荷：`{affine, new_width, new_height, region: {x, y, w, h}}`；超界内容
-    /// 渲染时裁剪，撤销即恢复。
     CropCanvas,
     /// 几何（路线三）：扩界加平移，新增区露出文档底色，不为揭示区新建原子。
-    ///
-    /// 载荷：`{affine, new_width, new_height, margins: {left, top, right, bottom}}`。
     ExtendCanvas,
     /// 重排图层（携带完整目标 z 序）。
     ReorderLayers,
     /// 重排同一图层内的对象（携带完整目标 z 序）。
     ReorderObjects,
-    // 删除类
     /// 墓碑删除。
     Tombstone,
     /// 压平一层：把层内图元渲染为一张画布 1:1 基底 Blob。
-    ///
-    /// 载荷：`{layer_id, up_to_seq, blob_hash}`；可选 `flatten_mask`
-    ///（重放自愈须同口径，缺省 false）；`replaces_bake_seq` 仅用于
-    /// 哈希不一致显式 append_rebake 的审计元数据，绝不改写历史原子。
     BakeLayer,
     /// 逐层压平整个文档：对每个在范围内的层各做一次单层压平，
-    /// 但只追加一个文档级原子（单原子、多层条目）。
-    ///
-    /// 载荷：`{document_up_to_seq, layers: [{layer_id, up_to_seq,
-    /// blob_hash, flatten_mask}]}`；`layers` 只含本次 applied 的层，
-    /// no-op 层与跳过层不在其中。折叠时按条目逐层产生与一期
-    /// `baked:{layer}` 完全相同的基底对象与水位屏障。
     BakeDocument,
-    // 历史类
     /// 撤销目标原子。
     Revert,
     /// 恢复目标原子（不恢复级联链）。
@@ -396,7 +352,6 @@ pub enum AtomKind {
     Tag,
     /// 求值起点跳变。
     DeclareHead,
-    // 协作类
     /// 评论。
     Comment,
     /// 建议。
@@ -489,9 +444,6 @@ impl AtomKind {
     }
 
     /// 是否为 `revert` 的合法目标：有状态效果的原子类别（设计文档 5.4）。
-    ///
-    /// `comment`、`suggest` 等协作原子，以及 `revert`/`reapply`/`declare_head`
-    /// 等历史原子不在其中。
     pub const fn is_state_effect(self) -> bool {
         matches!(
             self,
@@ -669,9 +621,6 @@ pub struct Atom {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// **组标识**（用户 2026-10-19 裁定要做）：一组笔共享一个 id，可整组撤销。
-    ///
-    /// **与 `label` 的区别**：`label` 是**名字**（人读，可重复，靠它筛的是"同名的笔"）；
-    /// `group_id` 是**身份**（机器读，默认取一个 ULID，一个组可以跨多个 label）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
     /// 所属变更集。
@@ -729,8 +678,6 @@ impl Atom {
     }
 
     /// **记上笔迹标签** ✓（外部需求 `try_stroke` v2 §4.2 ✓）。
-    ///
-    /// **为什么是链式而不是构造器参数** ✗：构造器**已有多个调用点** ✓，
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
@@ -811,7 +758,6 @@ impl Atom {
     }
 
     /// 是否重型原子（设计文档 6.5）：retouch / liquify / declare_head，
-    /// 以及大尺寸滤镜与 RasterPatch。
     pub fn is_heavy(&self) -> bool {
         if self.kind.is_heavy_kind() {
             return true;
@@ -870,7 +816,6 @@ mod tests {
         assert_ne!(a, c);
         assert!(a.as_str().starts_with("sha256:"));
         assert_eq!(a.as_str().len(), 71);
-        // 已知向量：sha256("yanshi")
         assert_eq!(
             a.hex(),
             "90acebf65bcf64f1516807d1312911a60dfe926fc1c5dabb8d988dbfd651bf6e"
@@ -964,7 +909,6 @@ mod tests {
 
     #[test]
     fn atom_kind_classification_matches_document() {
-        // revert 不能作用于协作原子与历史原子。
         assert!(!AtomKind::Comment.is_state_effect());
         assert!(!AtomKind::Suggest.is_state_effect());
         assert!(!AtomKind::AcceptSuggestion.is_state_effect());
@@ -972,17 +916,14 @@ mod tests {
         assert!(!AtomKind::Revert.is_state_effect());
         assert!(!AtomKind::Reapply.is_state_effect());
         assert!(!AtomKind::DeclareHead.is_state_effect());
-        // 有状态效果的类别。
         assert!(AtomKind::CreateObject.is_state_effect());
         assert!(AtomKind::DrawStroke.is_state_effect());
         assert!(AtomKind::Supersede.is_state_effect());
         assert!(AtomKind::Tombstone.is_state_effect());
         assert!(AtomKind::SetProperty.is_state_effect());
-        // 采样性替换与生成性叠加分界（12.3）。
         assert!(AtomKind::Retouch.is_sampling_replace());
         assert!(!AtomKind::DrawStroke.is_sampling_replace());
         assert!(AtomKind::DrawStroke.is_generative());
-        // schema 字面量与 serde 一致。
         for kind in AtomKind::ALL {
             let json = serde_json::to_string(&kind).unwrap();
             assert_eq!(json, format!("\"{}\"", kind.as_str()), "kind={kind:?}");

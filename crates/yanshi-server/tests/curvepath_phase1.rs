@@ -1,12 +1,4 @@
 //! **曲线/路径一期端到端判据**（详细设计 §7）。
-//!
-//! - Path 端到端：含孔复合路径（evenodd 挖孔 / nonzero 叠加）渲染与手工展平参照
-//!   逐像素比对（AA 带外零差）；开放描边路径与多边形参照只许在闭合边邻域有差。
-//! - export_svg：原生 C 命令直出、fill-rule 透传、计数归 shapes_vector、
-//!   objects_unsupported 不出现 Path；export_project 往返后重导出逐字节一致。
-//! - 分块渲染一致性：整幅 render 与 4 分块 render 逐像素相等。
-//! - stroke_path：引用对象 / 内联 / 多子路径成笔、压感剖面在墨迹宽度上可见、
-//!   五种错误各带明确信息。
 
 mod common;
 use common::{registry};
@@ -23,9 +15,7 @@ impl Drop for Cleanup {
     }
 }
 
-
 /// 落盘工作区 + 仓库 assets 目录：brush_stroke 要读真 .myb、export_project 要落盘
-/// 原子日志，纯内存工作区两者都做不了（与 brush_stroke.rs / export_project.rs 同款脚手架）。
 fn assets_workspace(name: &str) -> Workspace {
     let root = std::env::temp_dir().join(format!(
         "yanshi_curvepath_ws_{}_{}",
@@ -244,9 +234,6 @@ fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 
 #[test]
 fn path_fill_evenodd_matches_flattened_reference_outside_aa_band() {
-    // Doc A：path 复合形状（evenodd）。Doc B（参照）：外环展平多边形（红）+ 内环展平多边形（白）。
-    // 内环覆盖率饱和（0/1）的像素必须逐字节相同；只有内环 AA 带（0<cov<1）允许不同
-    //（带内两条路的合成顺序不同：先红后白 vs 覆盖率相减，是 §7 说的「AA 带外零差」）。
     let mut ws_a = assets_workspace("evenodd_a");
     make_doc(&mut ws_a, "docA", 400, 300);
     paint_white_background(&mut ws_a, "docA");
@@ -275,7 +262,6 @@ fn path_fill_evenodd_matches_flattened_reference_outside_aa_band() {
     let (_, _, rgba_b) = export_png_pixels(&mut ws_b, "docB", "evenodd_b");
     assert_eq!(rgba_a.len(), rgba_b.len());
 
-    // 内环 AA 带：用覆盖率（与 Path 渲染同一展平、经单环逐位一致性单测锁定）圈定。
     let inner_cov = yanshi_render::geometry::polygon_coverage_clipped(
         &inner_flat,
         4,
@@ -302,9 +288,7 @@ fn path_fill_evenodd_matches_flattened_reference_outside_aa_band() {
         diff_outside, 0,
         "AA 带外不许有差异像素，实测 {diff_outside} 个"
     );
-    // 孔中心必须是背景白（挖孔生效的直接证据）。
     assert_eq!(pixel(&rgba_a, w, 200, 150), [255, 255, 255, 255]);
-    // 环带中点是红。
     let ring = pixel(&rgba_a, w, 100, 150);
     assert!(ring[0] > 150 && ring[1] < 100, "环带应为红，实测 {ring:?}");
 }
@@ -316,7 +300,6 @@ fn path_fill_nonzero_matches_outer_only_reference() {
     paint_white_background(&mut ws_a, "docA");
     draw_compound_path(&mut ws_a, "docA", "nonzero");
     let (_, _, rgba_a) = export_png_pixels(&mut ws_a, "docA", "nonzero_a");
-    // 中心被填（不挖孔）。
     let center = pixel(&rgba_a, 400, 200, 150);
     assert!(
         center[0] > 150 && center[1] < 100,
@@ -340,8 +323,6 @@ fn path_fill_nonzero_matches_outer_only_reference() {
 
 #[test]
 fn path_open_stroke_only_matches_reference_outside_closing_edge() {
-    // 开放路径、无 color、只有描边：与「展平多边形（白填充 + 同宽描边）」参照相比，
-    // 差异只许出现在多边形多出的那条闭合边（末点→首点的直段）的盖章邻域内。
     let open = Subpath {
         start: (50.0, 200.0),
         segments: vec![PathSeg::Cubic {
@@ -394,14 +375,12 @@ fn path_open_stroke_only_matches_reference_outside_closing_edge() {
     assert_eq!(made["ok"], json!(true), "{made}");
     let (_, _, rgba_b) = export_png_pixels(&mut ws_b, "docB", "open_b");
 
-    // 蓝色墨量两边都应可观（描边真的画出来了）。
     let blue = |rgba: &[u8]| {
         rgba.chunks_exact(4)
             .filter(|p| p[2] > 150 && p[0] < 120 && p[1] < 140)
             .count()
     };
     assert!(blue(&rgba_a) > 200, "path 描边墨量过少：{}", blue(&rgba_a));
-    // 差异像素必须贴着闭合边（y=200 的水平段，x∈[50,350]）6+1 px 内。
     let mut diff_total = 0usize;
     let mut diff_far = 0usize;
     for y in 0..h {
@@ -481,7 +460,6 @@ fn path_export_svg_native_curves_and_project_roundtrip() {
 
 #[test]
 fn path_chunked_rendering_matches_full_render() {
-    // 整幅渲染 vs 4 分块渲染逐像素相等（覆盖率只取决于像素与几何的关系，与 clip 无关）。
     let mut ws = assets_workspace("chunked");
     make_doc(&mut ws, "docA", 400, 300);
     paint_white_background(&mut ws, "docA");
@@ -508,7 +486,6 @@ fn path_chunked_rendering_matches_full_render() {
 fn stroke_path_end_to_end_profile_visible_in_ink() {
     let mut ws = assets_workspace("stroke_e2e");
     make_doc(&mut ws, "docA", 400, 300);
-    // 被引用的 path 对象本身不落墨（无 color、stroke_width 0）。
     let arc = Subpath {
         start: (40.0, 150.0),
         segments: vec![PathSeg::Cubic {
@@ -553,9 +530,6 @@ fn stroke_path_end_to_end_profile_visible_in_ink() {
         "弧长应在 300..400，实测 {length_total}"
     );
 
-    // §5.3-5：压感剖面在墨迹上可见——以曲线上三点为圆心数盘内墨量
-    //（竖直列穿斜笔会按 1/cosθ 虚增厚度，与笔向无关的盘测才测的是笔宽本身）。
-    // 三点取自同一条弧的 Bézier 求值：t=0.06 ≈ (58, 130)、t=0.5 = (200, 82.5)、t=0.94 ≈ (342, 130)。
     let (_, _, rgba) = ws
         .render_region_raw("docA", Bbox::new(0.0, 0.0, 400.0, 300.0))
         .expect("渲染应成功");
@@ -567,8 +541,6 @@ fn stroke_path_end_to_end_profile_visible_in_ink() {
                 let dy = f64::from(y) - cy;
                 if dx * dx + dy * dy <= 24.0 * 24.0 {
                     let p = pixel(&rgba, 400, x, y);
-                    // 暗度质量：背景（白/不透明）记 0，墨越深越大——不用 alpha
-                    //（文档背景不透明时 alpha 处处饱和，测不出笔墨）。
                     mass += u64::from(255 - p[0]);
                 }
             }
@@ -612,7 +584,6 @@ fn stroke_path_inline_multi_and_zero_length() {
         json!(2),
         "两个 subpath 应逐个成笔：{stroked}"
     );
-    // 零长子路径：跳过并计数，不静默、不报错。
     let skipped = call(
         &mut ws,
         "docA",
@@ -649,34 +620,27 @@ fn stroke_path_errors_are_explicit() {
     assert_eq!(rect["ok"], json!(true), "{rect}");
     let line = json!([{"start": [0, 0], "segments": [{"op": "L", "to": [50, 0]}]}]);
     let cases: Vec<(Value, &str)> = vec![
-        // 二选一同时给。
         (
             json!({"layer_id": "L", "brush": "2B_pencil", "path_object_id": "x", "subpaths": line}),
             "只能给一个",
         ),
-        // 都不给。
         (json!({"layer_id": "L", "brush": "2B_pencil"}), "必须给"),
-        // 引用不存在。
         (
             json!({"layer_id": "L", "brush": "2B_pencil", "path_object_id": "nope"}),
             "找不到 path_object_id 引用的对象：nope",
         ),
-        // 引用了非 path 对象。
         (
             json!({"layer_id": "L", "brush": "2B_pencil", "path_object_id": "rect1"}),
             "不是 path 形状",
         ),
-        // 内联非法段类型：错误带字段路径。
         (
             json!({"layer_id": "L", "brush": "2B_pencil", "subpaths": [{"start": [0, 0], "segments": [{"op": "Q", "to": [1, 1]}]}]}),
             "subpaths[0].segments[0].op",
         ),
-        // 非法剖面名。
         (
             json!({"layer_id": "L", "brush": "2B_pencil", "subpaths": line, "pressure_profile": "bogus"}),
             "pressure_profile 只认",
         ),
-        // ramp_ratio 越界。
         (
             json!({"layer_id": "L", "brush": "2B_pencil", "subpaths": line, "ramp_ratio": 0.9}),
             "ramp_ratio 必须在 0..0.5",
@@ -695,7 +659,6 @@ fn stroke_path_errors_are_explicit() {
 
 #[test]
 fn draw_shape_path_illegal_payload_is_rejected_at_tool_layer() {
-    // 工具层与渲染层同一份校验：非法 path 在 draw_shape 就被拒，不许落库再画空。
     let mut ws = assets_workspace("draw_reject");
     make_doc(&mut ws, "docA", 400, 300);
     let failed = call(

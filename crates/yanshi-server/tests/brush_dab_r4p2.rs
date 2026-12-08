@@ -1,13 +1,4 @@
 //! **第 4 轮第 2 期笔刷 dab 参数守门** ✓（`paint-r4-p2`）：
-//!
-//! 第 3 轮分诊定的三个 dab 缺陷（`TRIAGE-ROUND3.md` §1：素描 P1、油画 P-2、
-//! 油画 P-1）都是 `.myb` 参数层面的问题，修法也是改参数 —— 参数一改回，
-//! 缺陷就原样回来，而且渲染目检不会天天跑。所以这里把三处修好的参数
-//! 下限定死：**只断参数，不画素素**（像素数跨不了机器，见仓库 `AGENTS.md`
-//! 内核 1；3x 目检证据在交付包的对照图里，不在这里）。
-//!
-//! 它证明不了的也写清 ✗：参数在位 ≠ 画面一定通过 —— 最终验收仍是
-//! 探针 PNG 的 1:1 + 3x 目检（交付包 `CHANGES-*.md` 里有 verdict）。
 
 use hokusai::{myb, Brush, BrushInput, BrushSetting};
 
@@ -25,7 +16,6 @@ fn base(brush: &Brush, setting: BrushSetting) -> f32 {
 }
 
 /// 某设置在全部输入曲线上的最大求值 = base + 各输入曲线最大值之和
-/// （曲线分段线性，最大值必在某个 knot 上；这是上界，够守门用）。
 fn max_evaluated(brush: &Brush, setting: BrushSetting) -> f32 {
     let value = brush.get(setting);
     let mut total = value.base_value;
@@ -44,8 +34,6 @@ fn max_evaluated(brush: &Brush, setting: BrushSetting) -> f32 {
 }
 
 /// 素描 P1：2B 单 dab 必须是盘，不是颗粒簇。根因是硬度 0.12（dab 可见
-/// 核只剩约 2px）+ 随机偏移 1.22（dab 中心散到 ±1.22 倍半径外）。
-/// 修后：硬度 0.7，随机偏移求值恒 ≤ 0（base 0 + 全 ≤ 0 的压感曲线）。
 #[test]
 fn pencil_2b_dab_is_a_disk_not_a_grain_cluster() {
     let brush = brush("2B_pencil.myb");
@@ -62,8 +50,6 @@ fn pencil_2b_dab_is_a_disk_not_a_grain_cluster() {
 }
 
 /// 油画 P-2：oil-01 / oil-03 的 dab 必须是实心体，不是放射鬃毛。
-/// 根因是椭圆比 7.1（dab 是沿方向的细长条）+ 随机偏移 + 跟踪噪声。
-/// 修后：椭圆比 base 1.0，随机偏移与跟踪噪声 base 均为 0。
 #[test]
 fn oil_01_and_oil_03_dabs_are_solid_not_bristled() {
     for name in ["oil-01-paint.myb", "oil-03-paint.myb"] {
@@ -87,8 +73,6 @@ fn oil_01_and_oil_03_dabs_are_solid_not_bristled() {
 }
 
 /// 油画 P-1：新增厚涂笔刷必须在位，且锥度机制在位。
-/// 厚涂 = extreme_round_l 的实心漆体（硬度 0.89）+ pressure_shape -1
-/// 的头粗尾尖包络（起笔饱满、收笔收尖；见 stroke.rs 的负值分支）。
 #[test]
 fn impasto_comma_brush_exists_with_head_thick_tail_thin_taper() {
     let brush = brush("impasto_comma.myb");

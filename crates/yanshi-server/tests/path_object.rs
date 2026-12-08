@@ -1,20 +1,10 @@
 //! **路径对象**（设计 792 的 `path_edit` 与 11.1 的「矢量」所依赖的类型 ✓，用户已裁决新增 ✓）。
-//!
-//! **渲染策略（记录选择 ✓）**：路径在渲染时**铺平成折线** ✓，然后**复用笔迹图元** ✓ ⇒
-//! 笔刷参数、`appearance`、选区约束、脏区与命中测试**全部自动继承** ✓，不需要第二套光栅器 ✓；
-//! 而"分辨率无关"本来就由"**几何存日志、按视图重新栅格化**"提供 ✓
-//!（第 30 轮把矢量与光栅介质区分开时的结论 ✓）。
-//!
-//! 本文件的断言刻意都落在**用户看得见的效果**上 ✓，而不是内部字段：
-//! 转换**不改变画面** ✓、曲线**真的画在曲线上** ✓、反转**不改变曲线形状** ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_pathobj", "human:1", "session:test")
@@ -31,7 +21,6 @@ fn pixels(workspace: &mut Workspace) -> Vec<u8> {
 }
 
 /// **差异摘要** ✓：`(首个不同字节下标, 不同字节数)` ✓，完全一致时 `None` ✓。
-///
 fn diff(left: &[u8], right: &[u8]) -> Option<(usize, usize)> {
     if left == right {
         return None;
@@ -201,7 +190,6 @@ fn a_curved_path_renders_along_the_curve() {
         )
         .unwrap();
     let registry = registry();
-    //（`create_object` 是**原子种类、不是工具** ✓ —— 我第一版在这里写了个空壳函数 ✗
     let straight_nodes = json!([
         {"x": 10.0, "y": 70.0, "in": [0.0, 0.0], "out": [0.0, 0.0]},
         {"x": 110.0, "y": 70.0, "in": [0.0, 0.0], "out": [0.0, 0.0]}
@@ -279,7 +267,6 @@ fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
     {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
-        // 先建一条笔迹再转成路径 ✓（路径对象只能用工具产生 ✓）。
         let points: Vec<serde_json::Value> = (0..=6)
             .map(|index| json!([10.0 + index as f64 * 16.0, 40.0 + (index % 2) as f64 * 20.0]))
             .collect();
@@ -312,7 +299,6 @@ fn reversing_a_path_swaps_the_handles_so_the_curve_is_unchanged() {
         json!("path"),
         "应当按路径语义处理：{reversed}"
     );
-    //
     let after = pixels(&mut workspace);
     if let Some((first, count)) = diff(&before, &after) {
         assert!(

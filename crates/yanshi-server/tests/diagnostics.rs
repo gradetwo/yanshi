@@ -1,10 +1,4 @@
 //! **诊断包的判据** ✓（P0 事故复盘：事发时**没有任何东西可收** ✗）。
-//!
-//! 这些测试守的是根要求：**出事了能把必要信息打成一个 zip 交出来** ✓，
-//! 而且其中的 stderr、去密、被跳过的补丁告警**都真的在里面** ✓。
-//!
-//! 每条断言都能红 ✓（怎么红写在各自的注释里 ✓）；它们都断言**语义**（条目清单 / 计数 /
-//! 真实字节里有没有某个串 ✓），不赌时序 ✓。
 
 mod common;
 use common::call_owner as call;
@@ -27,7 +21,6 @@ impl Drop for Cleanup {
 static RING_TESTS: Mutex<()> = Mutex::new(());
 
 /// **这条判据自己抄一份必需条目清单** ✓（**不**引用 `ENTRY_NAMES` ✓）。
-///
 const REQUIRED_ENTRIES: &[&str] = &[
     "README.txt",
     "build.json",
@@ -44,7 +37,6 @@ const REQUIRED_ENTRIES: &[&str] = &[
     "thumbnail.bin",
     "privacy.json",
 ];
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_diag_{}_{}", name, std::process::id()));
@@ -66,7 +58,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
         .unwrap();
     workspace
 }
-
 
 fn request(doc: &str, facts: SurfaceFacts) -> DiagnosticsRequest {
     DiagnosticsRequest {
@@ -104,7 +95,6 @@ fn names_of(entries: &[(String, Vec<u8>)]) -> Vec<String> {
 }
 
 /// **判据 1：归档被产出、能被真实 zip 读取器读、且包含每一条必需条目** ✓。
-///
 #[test]
 fn archive_is_a_real_zip_with_every_required_entry() {
     let root = temp_dir("c1");
@@ -192,7 +182,6 @@ fn archive_is_a_real_zip_with_every_required_entry() {
 }
 
 /// **判据 2：采集之前的 stderr 行出现在包里；缓冲不会无界增长** ✓。
-///
 #[test]
 fn stderr_ring_is_bounded_and_pre_collection_lines_are_in_the_archive() {
     let _guard = RING_TESTS
@@ -256,7 +245,6 @@ fn stderr_ring_is_bounded_and_pre_collection_lines_are_in_the_archive() {
 }
 
 /// **判据 3：归档里不出现令牌 / 机密 / 家目录路径 —— 断言在真实字节上** ✓。
-///
 #[test]
 fn archive_contains_no_tokens_secrets_or_home_paths() {
     let _guard = RING_TESTS
@@ -333,7 +321,6 @@ fn archive_contains_no_tokens_secrets_or_home_paths() {
 }
 
 /// **判据 4：补丁被跳过时，告警出现在包里** ✓。
-///
 #[test]
 fn skipped_patch_warnings_are_in_the_archive() {
     let root = temp_dir("c4src");
@@ -389,7 +376,6 @@ fn skipped_patch_warnings_are_in_the_archive() {
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
 
-    // 渲染一次 ⇒ 那条"画不出来"的补丁进入 `last_render_warnings` ✓。
     let preview = restored
         .document_mut(doc)
         .expect("文档已打开")
@@ -434,7 +420,6 @@ fn skipped_patch_warnings_are_in_the_archive() {
 }
 
 /// **判据 5（结构那一半）：条目清单与"哪个面"无关** ✓。
-///
 #[test]
 fn entry_list_does_not_depend_on_the_surface() {
     let root = temp_dir("c5");
@@ -476,7 +461,6 @@ fn entry_list_does_not_depend_on_the_surface() {
 }
 
 /// **体积上限真的会裁；裁完"自述与实物"必须一致** ✓。
-///
 #[test]
 fn oversized_content_is_trimmed_and_metadata_stays_consistent() {
     let root = temp_dir("c6");

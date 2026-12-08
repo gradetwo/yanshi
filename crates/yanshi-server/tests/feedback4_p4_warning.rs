@@ -1,11 +1,4 @@
 //! **报告 4 P4（第五件小修）：`brush_stroke` 缺省线性直通 warning**。
-//!
-//! 只加回执字段，不改缺省语义、不改像素：
-//! * 不传 `color_space` + 浮点色 ⇒ 回执 `warnings` 里有一条含「线性」与「更亮」的提示；
-//! * 显式传 `color_space="srgb"` ⇒ 无本条；字节色（无空间）⇒ 无本条；
-//! * 像素等价性：缺省浮点色与显式 `color_space="linear"` 同一笔，渲染出的整幅 RGBA
-//!   逐字节相同（warning 代码在提交之后、只改回执 `Value`，落库像素不受影响）。
-//!   两笔各用独立工作区／独立文档（上一笔的墨不许污染下一笔的采样，见仓库 AGENTS.md 第 916 轮教训）。
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
@@ -130,8 +123,6 @@ fn explicit_srgb_and_byte_color_do_not_warn() {
 
 #[test]
 fn default_float_pixels_equal_explicit_linear_pixels() {
-    // 缺省浮点 vs 显式 linear：同一笔、两个独立工作区，整幅渲染 RGBA 逐字节相同；
-    // 差别只在回执：缺省带 warning，显式不带。
     let (_cleanup_a, mut plain) = workspace("plain");
     let defaulted = stroke(&mut plain, "o_a", json!([0.5, 0.2, 0.2]), None);
     assert_eq!(defaulted["ok"], json!(true), "{defaulted}");

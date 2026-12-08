@@ -11,7 +11,6 @@ fn main() {
         return;
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
-        // **带上 commit 与构建时间** ✓（用户提的排查建议 ✓）：与 `yanshi-serve` 同一套信息 ✓。
         println!(
             "{SERVER_NAME} {SERVER_VERSION} (commit {}, built {})",
             option_env!("YANSHI_COMMIT").unwrap_or("unknown"),
@@ -27,7 +26,6 @@ fn main() {
                 std::process::exit(2);
             }
         };
-        // **不建 Server** ✓：只列工具名 ⇒ 资产目录找不到也不该失败 ✓
         println!("{}", yanshi_mcp::Server::tools_list_for(&options.profiles));
         return;
     }

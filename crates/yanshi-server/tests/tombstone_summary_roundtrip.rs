@@ -1,14 +1,4 @@
 //! **含 tombstone 的包往返之后，文档状态必须一致**（第 799 轮；外部 qoder 的 D174，换一个可判的量）
-//!
-//! **⇒ 上一轮为什么失败** ✗：我比的是 `export_png` 的字节 ✓ ⇒ 而导入之后它**很可能直接给包里那份
-//!   `render.png` 缓存** ✓ ⇒ "两次相同"证明的是**缓存被搬过来了** ✗，不是"重放一样" ✗
-//!   ⇒ 两次变异（导入时丢掉 tombstone）**都不红** ✓ ⇒ 无鉴别力 ⇒ 已删除 ✓。
-//!
-//! **⇒ 这一轮换成状态量**（可判、而且不经过渲染缓存 ✓）：
-//!   **`atoms`／`layers`／`objects`／`head_seq`** 四项在 `import_project` 前后必须**完全相同** ✓。
-//!   **⇒ 为什么这能抓 D174 那一类**：round-trip 若把某类原子丢了或顺序搞错 ✓
-//!   状态折叠结果就会不同 ✓（例如丢 tombstone ⇒ `layers` 多一层 ✓）。
-//! **⇒ 变异**：导入时丢掉含 `tombstone` 的行 ⇒ `layers` 从 1 变 2 ⇒ 红 ✓。
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 /// **测试结束即删掉临时目录** ✓（第 814 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓）
@@ -45,7 +35,6 @@ fn a_package_with_a_tombstone_keeps_the_same_document_state() {
     ws.create_document(NewDocument::new("doc_ts", 128, 128), "human:1", "s")
         .expect("create");
 
-    // 默认层画一笔；再建 L2、在 L2 里画一笔、然后**删掉 L2**（tombstone）
     let base = call(
         &mut ws,
         "draw_stroke",
@@ -100,7 +89,6 @@ fn a_package_with_a_tombstone_keeps_the_same_document_state() {
 }
 
 /// **往返之后重渲染必须逐像素相同**（第 801 轮；外部 qoder D174 的**像素**那一半）
-///
 #[test]
 fn a_round_tripped_document_renders_the_same_pixels() {
     use std::sync::Arc;

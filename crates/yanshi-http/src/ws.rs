@@ -1,7 +1,4 @@
 //! RFC 6455 WebSocket 握手与帧编解码（零依赖）。
-//!
-//! 只用 `std::net` / `std::io`：握手用 [`crate::sha1`] + base64，
-//! 帧支持 7/16/64 位长度、客户端掩码、分片重组、ping/pong/close。
 
 use crate::sha1::sha1;
 use std::io::{self, Read, Write};
@@ -156,8 +153,6 @@ pub fn read_frame_any<R: Read>(reader: &mut R) -> io::Result<Option<Frame>> {
 }
 
 /// 读取一帧；流结束（EOF）返回 `Ok(None)`。
-///
-/// 客户端到服务端的帧必须带掩码（RFC 6455 §5.1），否则报 `InvalidData`。
 pub fn read_frame<R: Read>(reader: &mut R) -> io::Result<Option<Frame>> {
     read_frame_inner(reader, true)
 }
@@ -231,8 +226,6 @@ pub fn write_frame<W: Write>(writer: &mut W, frame: &Frame) -> io::Result<()> {
 }
 
 /// 读取一条完整消息（自动重组分片、自动回 pong），返回 `(opcode, payload)`。
-///
-/// 返回 `Ok(None)` 表示对端关闭了连接（收到 close 或 EOF）。
 pub fn read_message<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -249,7 +242,6 @@ pub fn read_message<R: Read, W: Write>(
             }
             OpCode::Pong => continue,
             OpCode::Close => {
-                // 回一个 close 后结束。
                 let _ = write_frame(writer, &Frame::close(1000));
                 return Ok(None);
             }
@@ -335,7 +327,6 @@ mod tests {
                 payload: payload.clone(),
             };
             let encoded = encode_frame(frame.opcode, frame.fin, &payload);
-            // 手工给服务端编码的帧加上客户端掩码，模拟客户端发送。
             let masked = mask_frame(&encoded, [0x12, 0x34, 0x56, 0x78]);
             let decoded = read_frame(&mut Cursor::new(masked)).unwrap().unwrap();
             assert_eq!(decoded, frame, "载荷长度 {}", payload.len());
@@ -343,7 +334,6 @@ mod tests {
     }
 
     fn mask_frame(server_frame: &[u8], mask: [u8; 4]) -> Vec<u8> {
-        // 解析服务端帧（无掩码）后按客户端规范重新编码。
         let mut cursor = Cursor::new(server_frame);
         let mut header = [0u8; 2];
         cursor.read_exact(&mut header).unwrap();
@@ -391,7 +381,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(frame, Frame::text("hello"));
-        // 客户端读取服务端帧时不要求掩码。
         let server_frame = encode_frame(OpCode::Text, true, b"hi");
         assert_eq!(
             read_frame_any(&mut Cursor::new(server_frame))
@@ -399,7 +388,6 @@ mod tests {
                 .unwrap(),
             Frame::text("hi")
         );
-        // 掩码帧同样可被 read_frame_any 读出。
         assert_eq!(
             read_frame_any(&mut Cursor::new(masked)).unwrap().unwrap(),
             Frame::text("hello")
@@ -485,7 +473,6 @@ mod tests {
         assert_eq!(message, (OpCode::Text, b"hello".to_vec()));
         assert!(output.is_empty());
 
-        // 无起始帧的续帧是协议错误。
         let mut bad = Vec::new();
         bad.extend_from_slice(&mask_frame(
             &encode_frame(OpCode::Continuation, true, b"x"),
@@ -496,11 +483,9 @@ mod tests {
 
     #[test]
     fn control_frame_rules_are_enforced() {
-        // 控制帧不可分片。
         let mut frame = encode_frame(OpCode::Ping, true, b"x");
         frame[0] &= 0x7F; // 清掉 FIN
         assert!(read_frame(&mut Cursor::new(frame)).is_err());
-        // 控制帧载荷 ≤ 125。
         let mut engine = Vec::new();
         engine.push(0x80 | 0x9);
         engine.push(0x80 | 126);

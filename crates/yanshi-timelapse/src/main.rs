@@ -1,35 +1,4 @@
 //! yanshi-timelapse: 将 `.yanshi` 工程导出为**绘画过程视频**（timelapse）。
-//!
-//! 用法：
-//! ```text
-//! yanshi-timelapse <输入.yanshi> [输出.mp4] [每N个atom一帧=10] [起始atom=0] [结束atom=全部]
-//! ```
-//!
-//! **★★★ 第 249 轮合入时改了设计 ✗：**复用仓库自己的东西 ✗ 不另写一套** ✓ ★★★**
-//!
-//! **∴ 为什么 ✗**（**交付包那版跑本仓夹具**直接失败** ✓）**：
-//!   ＋ **∴ 交付版自己解 `zip→tar`**✗ 而**本仓导出的是**裸 tar**（`file` 的结果就是
-//!     `POSIX tar archive` ✓）⇒ **∴ 实测** `Error: invalid Zip archive`** ✓；
-//!   ＋ **∴ 交付版把 blob 当**裸 RGBA**✗ 而**本仓 `blobs.encoding = zlib`** ⇒ **∴ 带图的工程**
-//!     **出乱码** ✓（**∴ 不是"画得不对"✗ 是**根本不是像素** ✓）；
-//!   ＋ **∴ 交付版只认 `import_image`**✗ 而**本仓的手绘笔触是 `draw_stroke`** ⇒ **∴ 一笔都不会
-//!     出现** ✓（**∴ JS 那版认 `brush_stroke` ✗ 而**本仓不叫这个名字** ✓）。
-//!
-//! **∴ 现在的分工（**每一件都是仓库里**已有且被测试过**的 ✓）★**：
-//!   * **∴ 读包 ✗**：`yanshi_server::archive::read_tar`（**本仓**零依赖**的手写 tar 读取器 ✓）
-//!     ⇒ **∴ 于是**`zip`／`tar` **两个依赖**整个去掉了** ✓ ★★
-//!   * **∴ 解 blob ✗**：`yanshi_render::zlib_decompress`（**`blobs.encoding = zlib` 时 ✓**
-//!     ＋ **∴ 不是 zlib ⇒ **原样用**✗ 两种编码都兼容 ✓）★
-//!   * **∴ replay ＋ 渲染 ✗**：`yanshi_wasm::Kernel`（`apply_atom_json` ＋ `render_region` ✓）
-//!     ⇒ **∴ 与浏览器**同一个引擎**✗ ⇒ **∴ 两端**不会画出不同东西** ✓ ★★
-//!     ＋ **∴ 而**它**认全部 atom 种类**（`draw_stroke`／`draw_shape`／`draw_text`／
-//!     `erase`／… ✓）⇒ **∴ 手绘笔触**终于会出现在视频里** ✓ ★★★
-//!   * **∴ 编码 ✗**：外部 `ffmpeg`（**管道 ✗ 不落中间 PNG ✓）—— **∴ 这是运行期外部依赖 ✗
-//!     必须让人知道**（**∴ spawn 失败时**会给一句人话 ✓）★
-//!
-//! **∴ 参数与交付说明对齐 ✗**：只有输入必填 ✓ 其余都有默认 ✓
-//!   ＋ **∴ 尺寸从 `meta.json` 读 ✗**（**不再写死 1920×1080 ✓）⇒ **∴ 大图**按比例缩到
-//!     **≤1920×1080**（**只缩不放 ✓ 且**用盒平均 ✗ 比最近邻干净 ✓）★
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -49,7 +18,6 @@ const KERNEL_MEMORY_LIMIT: usize = 2 * 1024 * 1024 * 1024;
 const TILE_SIZE: u32 = 64;
 
 /// **`tiles` 解码索引 blob 的哈希集合** ✓（第 1130 轮；D172 闭环的**必要条件**）
-///
 fn tile_index_hashes(atoms_text: &str) -> std::collections::BTreeSet<String> {
     fn walk(value: &Value, key: Option<&str>, out: &mut std::collections::BTreeSet<String>) {
         match value {
@@ -205,7 +173,6 @@ fn main() -> Result<()> {
         .and_then(Value::as_str)
         .unwrap_or("timelapse")
         .to_owned();
-    //     （14,950 个原子跑完、退出码 0，而唯一那条全局汇总 `⚠️ N 个 atom 没被内核接受`
     let referenced: Vec<String> = {
         let mut seen = std::collections::BTreeSet::new();
         let bytes = atoms_text.as_bytes();
@@ -269,7 +236,6 @@ fn main() -> Result<()> {
         blobs.len(),
         missing_blobs.len()
     );
-    //     见 `tile_index_hashes` 与 `render.rs:4350` ✓）⇒ 否则会把本仓自己的包判成不完整 ✗
     if !missing_blobs.is_empty() {
         eprintln!(
             "⚠️ 包缺 {} 个被引用的 blob ⇒ **画面必然不完整**（空块/缺笔）⇒ 拒不出片（退出码 2）\n\
@@ -285,7 +251,6 @@ fn main() -> Result<()> {
         out_w,
         out_h,
     };
-    //     `create_document` / `create_layer` / `import_image` 三种原子，
     let mut shrink = std::env::var_os("YANSHI_TIMELAPSE_SHRINK").is_some() && scale < 1.0;
     let (shrink_w, shrink_h) = (out_w, out_h);
     if shrink {
@@ -325,7 +290,6 @@ fn main() -> Result<()> {
             "降采样回放：画布 {doc_w}×{doc_h} ⇒ **按输出 {play_w}×{play_h} 回放**（渲染量约降 {:.0}×）✓",
             1.0 / (f64::from(play_w) * f64::from(play_h) / (f64::from(doc_w) * f64::from(doc_h)))
         );
-        //     `write_import_image` 的 `ctx.commit` ✓ ⇒ **journal 里一笔 = 一块像素** ✓、
         eprintln!(
             "⚠️ 降采样回放的代价**不只是细节**：journal 里一笔是一块位图（`brush_stroke` 走 `import_image` ✓）\n             ⇒ 这条路径把**每一块**最近邻缩小 ✓，而不是把整幅画箱式缩小 ✓\n             ⇒ **交出的片子与交付画不是同一幅**，差**随原子数增长**（外部实测：200 个图块 ≈0.6 lv/通道 ⇒ 22,926 个原子 ≈16 lv；test1 末帧均值差 16.40 lv、81.43% 像素差 > 1 lv ✓）\n             ⇒ 要「能看的缩样」请用完整渲染 ＋ 外层缩放（去掉环境变量即可 ✓）"
         );
@@ -376,7 +340,6 @@ fn main() -> Result<()> {
 
     let t_replay = Instant::now();
 
-    //
     let raw_dir_early = std::env::var_os("YANSHI_TIMELAPSE_RAW_DIR").map(std::path::PathBuf::from);
     let encoder = if raw_dir_early.is_some() {
         String::new()
@@ -442,20 +405,16 @@ fn main() -> Result<()> {
     let mut scaled: Vec<u8> = vec![0u8; (layout.out_w as usize) * (layout.out_h as usize) * 3];
     let mut apply_failures = 0usize;
     let mut first_failure: Option<String> = None;
-    //   ＋ **∴ 分四段 ✗**：**apply（**喂 atom ✓）｜render（**内核渲 ✓）｜scale（**缩放＋去 alpha ✓）
     let probe = std::env::var_os("YANSHI_TIMELAPSE_PROBE").is_some();
     let mut account = Account::default();
 
     let progress_every = 25usize;
     let started = Instant::now();
-    // **E2：段长缺省 = `frame_every`，不另引参数**。`YANSHI_TIMELAPSE_SEGMENT_LEN`
-    // 正常重放不设它；设了也只影响段切分，出帧节奏仍由 `frame_every` 定。
     let segment_len = std::env::var("YANSHI_TIMELAPSE_SEGMENT_LEN")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(frame_every);
-    // **E2**：攒段的缓冲（行号 + shrink 改写后的行），到出帧边界或满段长时一次喂。
     let mut segment: Vec<(usize, String)> = Vec::new();
     for (i, line) in atom_lines.iter().enumerate() {
         if i >= end_idx {
@@ -471,7 +430,6 @@ fn main() -> Result<()> {
                 started.elapsed().as_secs()
             );
         }
-        //     （他们第 121 次撤回时怀疑"每帧 render 被算进 apply" ✓ —— 真实情况是 **`shrink`** ✓）。
         let t_shrink = Instant::now();
         let shrunk: Option<String> = if shrink {
             shrink_atom(
@@ -500,7 +458,6 @@ fn main() -> Result<()> {
         }
         let line_to_apply = shrunk.as_deref().unwrap_or(line);
         if i < 10 {
-            // kind + apply 耗时）；之后的 atom 按段攒着，到出帧边界一次喂。
             let t_apply = Instant::now();
             if let Err(error) = timeline.apply(line_to_apply) {
                 apply_failures += 1;
@@ -560,7 +517,6 @@ fn main() -> Result<()> {
             }
         }
     }
-    // **E2**：收尾段（最后一帧之后剩下的原子）一次喂完，再出收尾帧。
     flush_segment(
         &mut timeline,
         &mut segment,
@@ -589,9 +545,6 @@ fn main() -> Result<()> {
             );
         }
     }
-    // **E3：进度末行必现** —— 循环在 `i >= end_idx` 先 break ⇒ `i % 25 == 0` 的定期行
-    //   永远打不出 `进度 <end>/<end>` ⇒ 跑完在这里补打终行（与定期行同格式 ✓，
-    //   `grep '进度 <end>/'` 的完成判据从此成立 ✓）。放在收尾帧之后 ⇒
     let total = atom_lines.len().min(end_idx);
     eprintln!(
         "  进度 {total}/{total}｜已渲 {frames} 帧｜apply {} ms｜render {} ms｜累计 {} s",
@@ -620,7 +573,6 @@ fn main() -> Result<()> {
         layout.out_w,
         layout.out_h,
     )?;
-    // **E3：分段账默认打印** —— `YANSHI_TIMELAPSE_PROBE` 不再门控分段账（变量只留作兼容：
     let ms = |ns: u128| ns as f64 / 1e6;
     account.frame_render_ns.sort_unstable();
     let median = account
@@ -668,7 +620,6 @@ fn main() -> Result<()> {
             text
         }
     );
-    // **E2 折叠账**：段路下 `replayed_atoms ≈ 总原子`、`full_steps = 1`、
     let (fold_inc, fold_rebase, fold_full, fold_replayed) = timeline.fold_counters();
     println!(
         "  ★ 折叠账 ★ 增量 {fold_inc} 次｜续折 {fold_rebase} 次｜全量 {fold_full} 次｜重放原子 {fold_replayed}（总原子 {}）★",
@@ -702,11 +653,6 @@ fn main() -> Result<()> {
 }
 
 /// **E2**：把攒着的一段原子一次喂给 `Timeline::apply_segment`，计时进 `apply` 段。
-///
-/// 段调用失败时退回逐原子 `apply`（与原来逐个喂完全相同的失败计数口径；
-/// 只有 `fold` 失败后才可能出现"重复原子不再重复折叠"的差异——那时下一段
-/// 的 `fold` 会把它们一并算入，帧不丢内容）。慢段（≥2s）打一行，与原来
-/// "慢 atom 打一行"的卡点诊断同口径。
 fn flush_segment(
     timeline: &mut yanshi_timelapse::Timeline,
     segment: &mut Vec<(usize, String)>,
@@ -752,12 +698,6 @@ fn flush_segment(
 }
 
 /// **∴ 渲一帧并送进 ffmpeg ✗**（**∴ 写成自由函数 ✗ 不用闭包 ✓）★
-///
-/// **∴ 为什么收成一个结构体 ✗**：**11 个参数**clippy 直接拒**✗（**`too_many_arguments` ✓）
-///     ⇒ **∴ 收成 `Account` ✗ 参数回到 8 个 ✓** ★★
-///
-/// **∴ 为什么也收起来 ✗**：**`push_frame` 收到 8 个参数**clippy 仍然嫌多**✗（**7 是上限 ✓）
-///     ⇒ **∴ 参数回到 5 个 ✓** ★
 #[derive(Clone, Copy)]
 struct Layout {
     /// 源画布宽 ✓。
@@ -793,7 +733,6 @@ struct Account {
 }
 
 /// **帧的去处** ✓（第 700 轮）：默认写进 `ffmpeg` 管道；设 `YANSHI_TIMELAPSE_RAW_DIR` 时**按帧落盘** ✓
-///
 enum FrameSink {
     /// 写进 `ffmpeg` 的 stdin（正常出片 ✓）。
     Pipe(ChildStdin),
@@ -861,13 +800,6 @@ fn push_frame(
 }
 
 /// **没写出一帧就算失败** ✓（第 589 轮；外部第 86–88 次：`ffmpeg` 成功、mp4 只有 261 字节文件头）
-///
-/// ffmpeg 的 stderr 落盘位置（与输出同目录，便于用户直接看）。
-/// 挑一个本机 ffmpeg **确实有**的编码器（`libx264` 优先，退回 `mpeg4`，再退回 `mpeg2video`）。
-///
-/// **为什么**：外部报「261 字节空视频、exit 0」，而最常见的环境差异就是**没有 libx264 的 ffmpeg 构建**。
-///
-/// **⇒ 返回值**是**建议倍数**（≈ 像素比，取整 ✓），`None` ⇒ 不提示 ✓。
 fn shrink_advice(doc_px: u64, out_px: u64, first_frame_ms: u128, shrink: bool) -> Option<u64> {
     if shrink || first_frame_ms <= 3_000 || out_px == 0 {
         return None;
@@ -895,9 +827,6 @@ fn pick_encoder() -> String {
 }
 
 /// **真喂一帧给它**，看这个编码器在**这条命令形状**下能不能跑通（第 606 轮）。
-///
-/// 用**与正式导出相同的输入形状**（`-f rawvideo -pix_fmt rgb24 -s WxH -i -`），
-///
 fn encoder_accepts_a_frame(encoder: &str) -> bool {
     const PROBE_W: u32 = 64;
     const PROBE_H: u32 = 64;
@@ -939,7 +868,6 @@ fn encoder_accepts_a_frame(encoder: &str) -> bool {
 }
 
 /// **与编码器匹配的质量参数** ✓（第 1440 轮审计）：`-preset`/`-crf` 只有 x264 家族认 ✗，
-/// `mpeg4`/`mpeg2video` 要给 `-q:v`（2..31，越小越好的视觉质量档）。
 fn encoder_quality_args(encoder: &str) -> Vec<String> {
     match encoder {
         "libx264" => vec![
@@ -994,7 +922,6 @@ mod encoder_tests {
     use super::pick_encoder;
 
     /// **判据**：挑出来的编码器必须**真的在本机 `ffmpeg -encoders` 里**（第 601 轮）。
-    /// **变异**：让它返回 `definitely-not-an-encoder` ⇒ 红（若本机 ffmpeg 可用）。
     #[test]
     fn picked_encoder_exists_in_ffmpeg() {
         let listed = std::process::Command::new("ffmpeg")
@@ -1020,10 +947,6 @@ mod encoder_tests {
 }
 
 /// **把一条原子改写成"按输出尺寸"的版本** ✓（第 630 轮，降采样回放）。
-///
-///   `mime_type` 只支持 `image/x-yanshi-raw`，别的返回 `None` ⇒ 调用方按原样用会出错图，
-///
-/// 返回 `None` ⇒ 这一行不能缩 ⇒ 调用方用原始行（**几何不再一致** ⇒ 因此只在预检查通过时才会走到这里 ✓）。
 #[allow(clippy::too_many_arguments)]
 fn shrink_atom(
     line: &str,
@@ -1034,7 +957,6 @@ fn shrink_atom(
     doc_h: u32,
     timeline: &mut yanshi_timelapse::Timeline,
     black_blocks: &mut [u64; 2],
-    //   4 mime 不是裸 RGBA／5 无 blob_hash／6 **blob 查不到**／7 无宽高／8 `raw` 太短／9 其它
     skips: &mut [u64; 10],
 ) -> Option<String> {
     let sx = f64::from(play_w) / f64::from(doc_w);
@@ -1214,7 +1136,6 @@ mod encoder_args_tests {
     use super::encoder_quality_args;
 
     /// **第 1440 轮审计的不变量**：x264 专属的 `-preset`/`-crf` **不许**出现在
-    /// 非 x264 编码器的参数里（mpeg4 不认识 ⇒ 正式导出直接失败，而探测曾照样通过 ✗）。
     #[test]
     fn non_x264_encoders_never_receive_x264_only_flags() {
         for encoder in ["mpeg4", "mpeg2video", "libopenh264"] {
@@ -1239,7 +1160,6 @@ mod shrink_advice_tests {
     use super::shrink_advice;
 
     /// **建议开降采样的三个条件** ✓（第 678 轮；外部把"慢"当成"卡死"那次换来的 ✓）
-    ///
     #[test]
     fn advice_appears_only_when_it_would_help() {
         assert_eq!(
@@ -1256,14 +1176,6 @@ mod shrink_advice_tests {
 #[cfg(test)]
 mod even_dimension_tests {
     //! **输出宽高必须是偶数**（第 777 轮；外部报告第 110 次）
-    //!
-    //! **⇒ 缺陷**：`5632×8192` 的画布按 `0.132` 缩放 ⇒ `5632 × 0.132 = 743.4` ⇒ 取整成 **743（奇数）**
-    //! ⇒ `ffmpeg` 的 `yuv420p`／`libx264` **直接拒绝**（`width not divisible by 2 (743x1080)`）
-    //! ⇒ **整段视频失败**，而 `timelapse` 这侧只看到"编码器退出非零"（真正原因在 ffmpeg 日志里）。
-    //!
-    //! **⇒ 判据**：对**会算出奇数**的那组输入（5632 × 0.132）断言 **宽、高都是偶数且 ≥ 2**；
-    //! 并且**不是恒真**：同时断言"未取偶时的值确实是奇数"（否则这条判据测不到东西）。
-    //! **⇒ 变异**：把 `& !1` 去掉 ⇒ 743 直接进断言 ⇒ 红。
     fn even(value: f64) -> u32 {
         let rounded = (value.round() as u32).max(2);
         rounded & !1
@@ -1271,11 +1183,9 @@ mod even_dimension_tests {
 
     #[test]
     fn the_scale_that_used_to_break_libx264_now_yields_even_dimensions() {
-        // ① 先证明这组输入**真的**会算出奇数（否则下面恒真）
         let raw = (5632.0_f64 * 0.132).round() as u32;
         assert_eq!(raw % 2, 1, "这组输入应当算出奇数才对，实测 {raw}");
 
-        // ② 取偶之后必须都是偶数、且 ≥ 2
         let width = even(5632.0 * 0.132);
         let height = even(8192.0 * 0.132);
         assert_eq!(width % 2, 0, "宽必须是偶数，实测 {width}");
@@ -1285,7 +1195,6 @@ mod even_dimension_tests {
             "两边都要 ≥2，实测 {width}×{height}"
         );
 
-        // ③ 取偶只许**减 1**（不许大幅缩小画面）
         assert_eq!(raw - width, 1, "取偶只该少 1 px，实测 {raw} ⇒ {width}");
 
         assert!(even(0.4) >= 2, "极小输入也要 ≥2，实测 {}", even(0.4));
@@ -1293,7 +1202,6 @@ mod even_dimension_tests {
 }
 
 /// **把一个矩形按 `sx`／`sy` 缩到输出尺寸** ✓（第 838 轮）—— **按边缘取整** ✓
-///
 pub(crate) fn scaled_rect(
     x: Option<f64>,
     y: Option<f64>,
@@ -1361,7 +1269,6 @@ mod scaled_rect_tests {
     use super::scaled_rect;
 
     /// **相邻块必须首尾相接** ✓（`art` 待上游的「方尺缺口」）
-    ///
     #[test]
     fn adjacent_blocks_never_leave_a_seam() {
         let mut seams_new = 0usize;
@@ -1400,7 +1307,6 @@ mod scaled_rect_tests {
 }
 
 /// **查表版最近邻必须与"每像素除法"版逐字节相同**（第 858 轮）
-///
 #[cfg(test)]
 mod nearest_scale_tests {
     /// **参考实现**：与改动前逐像素除法**一模一样** ✓

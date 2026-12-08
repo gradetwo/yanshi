@@ -1,10 +1,3 @@
-//
-//
-//
-//
-//
-//
-// **∴ 跑法 ✗**：`cargo test -p yanshi-render --features gpu --test gpu_blur_first_use`
 #![cfg(feature = "gpu")]
 
 use yanshi_render::buffer::Buffer;

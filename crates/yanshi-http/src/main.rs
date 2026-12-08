@@ -5,7 +5,6 @@ use yanshi_http::{serve, HttpOptions};
 fn main() {
     yanshi_server::diagnostics::install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // 拿到一个正在跑的服务时 ✓，第一句想问的往往是"这是哪个 commit 的构建" ✓ ——
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         println!("{}", yanshi_http::server::build_identity());
         return;

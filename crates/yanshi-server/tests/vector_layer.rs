@@ -1,14 +1,9 @@
 //! **原生矢量图层（路线甲 Phase 2 第一增量）的工具面判据** ✓。
-//!
-//! 每条断言都对着一个「静默降级」形态：建错类型不许静默、矢量层不接受
-//! 的笔参数必须整笔拒绝、光栅工具落到矢量层必须被守卫拦下、橡皮截断的
-//! 段数与计数必须对得上、SVG 导出必须把原生直出与事后转换分开记账 ✓。
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace(doc: &str) -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -132,7 +127,6 @@ fn vector_layer_end_to_end() {
         "拒绝理由应点名 blend_mode：{added}"
     );
 
-    // ⑥ 光栅通路工具落到矢量层 ⇒ 守卫显式拒绝（执行前拦下 ✓）。
     let guarded = call(
         &mut ws,
         doc,
@@ -212,7 +206,6 @@ fn vector_layer_end_to_end() {
         .fold(f64::MAX, f64::min);
     assert!(created_min_x > 120.0, "新段应起于切口右侧：{created_min_x}");
 
-    // ⑨ 矢量工具作用于 raster 图层 ⇒ 显式拒绝 ✓。
     let wrong_layer = call(
         &mut ws,
         doc,

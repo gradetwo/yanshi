@@ -1,17 +1,10 @@
 //! D1 集成测试：范围遮罩（亮度/颜色）+ 渐变遮罩（线性/径向）——走真实工具注册表 + 落盘工作区。
-//!
-//! 与单元测试的分工：单元测试钉住烘焙公式与渐变 coverage；这里钉住工具落成
-//! ——烘焙落库、挂接副本层调整后的渲染门控、非法参数零原子。门控测试用
-//! 试点 LZ 范式（照片副本层 + 同层调整 + 层蒙版），因调整对象只作用于
-//! 同图层中位于其下方的内容，独立调整层是空操作。
-//! 断言一律用关系量（选区内外均值之差、单调性、零原子），不断单点像素数。
 
 mod common;
 use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
-
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
@@ -39,7 +32,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
         .unwrap();
     workspace
 }
-
 
 fn full_bbox(width: u32, height: u32) -> Bbox {
     Bbox::new(0.0, 0.0, width as f64, height as f64)
@@ -135,11 +127,6 @@ fn setup_source(
 }
 
 /// 副本层（试点 LZ 范式）：把同一张源图再导一份到新图层（在源图上方），
-/// 在副本层上挂曝光调整对象，蒙版挂副本层。
-/// 背景：调整对象只作用于**同图层中位于其下方**的内容（设计文档
-/// implementation-notes.md），独立调整层是空缓冲上的空操作；蒙版遮罩
-/// 的是整层输出——所以"带蒙版的局部调整"在本引擎里的正确结构是照片
-/// 副本层 + 同层调整 + 层蒙版：蒙版外露原图、蒙版内露调整后的副本。
 fn setup_duplicate_adjustment_layer(
     workspace: &mut Workspace,
     doc: &str,
@@ -227,7 +214,6 @@ fn range_mask_luminance_bakes_dark_band() {
     let mean = result["coverage_mean"]
         .as_f64()
         .expect("回执须带 coverage_mean");
-    // 斜坡一半暗一半亮：选中比约 0.55（0.5 带 + 0.05 平滑边），均值约 0.5。
     assert!(
         (0.45..0.65).contains(&ratio),
         "暗部带选中比应在 (0.45, 0.65) 内，实测 {ratio}"
@@ -403,7 +389,6 @@ fn range_mask_luminance_gates_exposure() {
     let (_, _, after) = workspace
         .render_region_raw(doc, full_bbox(width, height))
         .expect("挂遮罩后渲染");
-    // 暗区（左 1/4）提亮显著；亮区（右 1/4）几乎不动。
     let dark_before = rect_mean(&reference, width, 0, 0, 16, height);
     let dark_after = rect_mean(&after, width, 0, 0, 16, height);
     let bright_before = rect_mean(&reference, width, 48, 0, 64, height);
@@ -484,9 +469,6 @@ fn linear_gradient_mask_gates_exposure() {
 }
 
 /// 径向渐变遮罩门控曝光：中心提亮、四角不动。
-/// 判据必须能区分"真径向渐变"与"硬矩形回退"（径向形状带 bbox，
-/// 旧 `coverage_from_shape_clipped` 会静默把它当矩形用）：bbox 角区
-/// （框内、椭圆外）须不动，过渡带（d≈0.75）须为部分提亮（介于 0 与满量之间）。
 #[test]
 fn radial_gradient_mask_gates_exposure() {
     let root = temp_dir("gate_rad");
@@ -535,14 +517,12 @@ fn radial_gradient_mask_gates_exposure() {
         (corner_after - corner_before).abs() < 2.0,
         "四角应几乎不动（< 2）：{corner_before} → {corner_after}"
     );
-    // 硬矩形回退会把它全提亮（+48），真渐变须不动。
     let box_corner_before = rect_mean(&reference, width, 8, 8, 16, 16);
     let box_corner_after = rect_mean(&after, width, 8, 8, 16, 16);
     assert!(
         (box_corner_after - box_corner_before).abs() < 2.0,
         "bbox 角区（框内椭圆外）应几乎不动（< 2）：{box_corner_before} → {box_corner_after}"
     );
-    // 硬矩形回退给满量 +48、零覆盖给 0，两者都被本条拦住。
     let band_before = rect_mean(&reference, width, 28, 48, 36, 52);
     let band_after = rect_mean(&after, width, 28, 48, 36, 52);
     let band_lift = band_after - band_before;

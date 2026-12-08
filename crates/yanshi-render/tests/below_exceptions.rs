@@ -1,19 +1,4 @@
 //! **★ C5：六类例外各自"不许走缓存" ✗ ★**（第 950 轮 ✓；**设计 §5 的 C5 ✓，**目标第 4 条明文 ✓）。
-//!
-//! **∴ 为什么单独立这一条 ✗**：**设计文档**§3**早就写了**八类会打破三段分解的情形** ✓**
-//!   （**`docs/design/lazy-composite-design.md` ✓）**，**而 §5 的 C1–C6 里**只有 C5 没有判据 ✗**
-//!   ⇒ **∴ 于是**：**"**文档写了**"**与**"**判据守住了**"**之间**出现了缺口 ✓**** ✓✓
-//!   ⇒ **∴ 而**目标第 4 条**同时要求**两件事 ✗**（**写明 ✓ ＋ **能红判据 ✓）** ✓✓
-//!
-//! **∴ 判据形式 ✗**：**用**渲染器自己的**语义计数** ✗**（`Renderer::below_reuse_count()` ✓，
-//!   **`tile_parallel` 里**已经这样用 ✓）⇒ **∴ 不看墙钟** ✗（**∴ 它**会随机器漂 ✓）** ✓✓
-//!
-//! **∴ 防空转 ✗ ★**：**每一条例外**都**必须**先**证明控制组**真的会复用 ✗**
-//!   ⇒ **∴ 否则**：**"**例外不复用**"**可能只是**"**这个场景**本来就不复用**" ✓**** ✓✓
-//!   ⇒ **∴ 所以**：`control_reuses_below` **先绿** ✗，**例外那几条**才有意义 ✓**** ✓✓
-//!
-//! **∴ 变异 ✗**：**把 `render.rs` 里对应的那个 `except_seen = true;` 删掉** ✗**
-//!   ⇒ **∴ 对应那条**必红 ✗**（**∴ 而**控制组仍绿 ✓）** ✓✓
 
 mod common;
 use common::{layer};
@@ -48,7 +33,6 @@ fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
 }
 
 /// **两层文档** ✓：下层有内容（**∴ 它是"**下方**" ✓）**，上层是**活动层**（**∴ 它是"**当前**" ✓）**。
-///
 fn document(exception: Option<&str>) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_c5".to_owned());
@@ -73,12 +57,10 @@ fn document(exception: Option<&str>) -> DocumentState {
             top.layer_type = LayerType::LayerGroup;
             top.opacity = 0.5;
         }
-        //   ⇒ **∴ 于是**：**变异 `render.rs` 的 `parent_id.is_some()` 那一处 ⇒ **∴ 本条**必红 ✓**** ✓✓
         Some("parent_group") => top.parent_id = Some("group_outer".to_owned()),
         _ => {}
     }
     state.layers.insert("layer_top".to_owned(), top);
-    //   ⇒ **∴ 判据走的是"**对象数据里出现 `smudge` 等字样**" ✓（**照 `render.rs` 的既有实现 ✓）**。
     let mut top_object = object("rect_top", "layer_top", 0, content);
     if exception == Some("canvas_brush") {
         top_object.metadata = json!({"brush": "smudge"});
@@ -88,7 +70,6 @@ fn document(exception: Option<&str>) -> DocumentState {
 }
 
 /// **★ C5：六类例外各自"不许走缓存" ✗ ★**（**一个测试内**顺序测量 ✓）。
-///
 #[test]
 fn exceptions_never_reuse_below() {
     let measure = |label: &str, exception: Option<&str>| -> usize {

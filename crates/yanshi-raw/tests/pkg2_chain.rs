@@ -1,8 +1,4 @@
 //! 第二包判据（yanshi-raw 侧）：方向变换、EXIF 元数据解析、入库探针、
-//! 导入计划（D5 口径 + record 与 develop 同源）。
-//!
-//! 形状按仓库纪律：方向用**手算期望表**（不拿实现比实现）；两份展开的
-//! 关系用**置换恒等式**断言；meta 逐项对夹具写入值。
 
 use serde_json::json;
 use yanshi_raw::decode::{probe_raw, raw_meta};
@@ -32,13 +28,8 @@ fn exif_fixture(orientation: u16) -> Vec<u8> {
     write_synthetic_dng(&spec)
 }
 
-// ---------------------------------------------------------------------------
-// 方向：手算期望（3×2 RGB 平面，像素值 = 行主序下标 ×3 起的三元组）
-// ---------------------------------------------------------------------------
-
 #[test]
 fn orientation_rgb_matches_hand_computed_tables() {
-    // 源平面 3×2：像素编号 0..5（值 = 编号），逐方向手算输出编号序。
     let rgb: Vec<f32> = (0..6).flat_map(|i| [i as f32, 0.0, 0.0]).collect();
     let cases: [(u32, usize, usize, [usize; 6]); 8] = [
         (1, 3, 2, [0, 1, 2, 3, 4, 5]),
@@ -57,10 +48,6 @@ fn orientation_rgb_matches_hand_computed_tables() {
         assert_eq!(got, order, "方向 {orientation} 的像素位置");
     }
 }
-
-// ---------------------------------------------------------------------------
-// 元数据：夹具写入值逐项回显（解析失败会在这里现形）
-// ---------------------------------------------------------------------------
 
 #[test]
 fn raw_meta_echoes_every_fixture_value() {
@@ -101,10 +88,6 @@ fn raw_meta_echoes_every_fixture_value() {
     assert_eq!((meta.width, meta.height), (6, 4));
 }
 
-// ---------------------------------------------------------------------------
-// 探针：RAW 命中、位图与伪 TIFF 不命中
-// ---------------------------------------------------------------------------
-
 #[test]
 fn probe_recognises_raw_and_rejects_lookalikes() {
     let dng = exif_fixture(1);
@@ -112,29 +95,21 @@ fn probe_recognises_raw_and_rejects_lookalikes() {
     assert_eq!(probe.source_format, "tiff");
     assert_eq!(probe.make.as_deref(), Some("YanshiFixture"));
     assert_eq!(probe.model.as_deref(), Some("Synthetic One"));
-    // PNG 签名：不是 RAW 容器。
     assert!(probe_raw(b"\x89PNG\r\n\x1a\nrest").is_none());
     let mut fake_tiff = b"II\x2a\x00".to_vec();
     fake_tiff.extend_from_slice(&[0u8; 64]);
     assert!(probe_raw(&fake_tiff).is_none());
-    // RW2／ORF 同理：魔数过门只是第一道，内容垃圾照样不许误判。
     let mut fake_rw2 = b"II\x55\x00".to_vec();
     fake_rw2.extend_from_slice(&[0u8; 64]);
     assert!(probe_raw(&fake_rw2).is_none());
     let mut fake_orf = b"IIRO".to_vec();
     fake_orf.extend_from_slice(&[0u8; 64]);
     assert!(probe_raw(&fake_orf).is_none());
-    // 老款 ORF 签名 IIRS 同理：魔数过门只是第一道，内容垃圾照样不许误判。
     let mut fake_orf_old = b"IIRS".to_vec();
     fake_orf_old.extend_from_slice(&[0u8; 64]);
     assert!(probe_raw(&fake_orf_old).is_none());
     assert!(probe_raw(b"").is_none());
 }
-
-// ---------------------------------------------------------------------------
-// 展开端到端：方向 6 的产物 = 方向 1 产物的置换（恒等式），且尺寸互换、
-// record 记真实方向。
-// ---------------------------------------------------------------------------
 
 #[test]
 fn develop_applies_orientation_as_exact_permutation() {
@@ -148,7 +123,6 @@ fn develop_applies_orientation_as_exact_permutation() {
     assert_eq!((b.width, b.height), (4, 6), "方向 6 应互换宽高");
     assert_eq!(a.record.orientation_applied, 1);
     assert_eq!(b.record.orientation_applied, 6);
-    // 置换恒等式：b(x,y) == a(sx,sy)，映射用内核共用表（已由手算表钉死）。
     for y in 0..b.height as usize {
         for x in 0..b.width as usize {
             let (sx, sy) = yanshi_core::orientation::source_coord(x, y, 6, 4, 6);
@@ -163,10 +137,6 @@ fn develop_applies_orientation_as_exact_permutation() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 导入计划：D5 三分支 + record 与 develop 同源
-// ---------------------------------------------------------------------------
-
 #[test]
 fn plan_import_d5_branches() {
     let decoded = decode_bytes(&exif_fixture(1)).unwrap();
@@ -179,9 +149,6 @@ fn plan_import_d5_branches() {
         "off 且有镜头时必须明确提示未启用：{:?}",
         plan.warnings
     );
-    // unmatched + warning，不阻断。（第二包时此处是 db_unavailable；
-    // 行为变化来自第四包落地，本断言随之更新——库整体不可用才
-    // db_unavailable，见 lens_pkg4 测试。）
     let plan = plan_import(&decoded, Some(&json!({"lens_correction": "auto"}))).unwrap();
     assert_eq!(plan.record.lens_match.as_deref(), Some("unmatched"));
     assert!(
@@ -201,10 +168,6 @@ fn plan_import_d5_branches() {
 }
 
 /// Y-05（C1 阶段 1.5）：wb=auto 不再等同 as_shot——自动估计由导入期
-/// （import_image）落成缺省白平衡对象，plan 的 warnings 里不许再出现
-/// 「一期等同 as_shot」的说法（旧 photo-bugfix-p1 的警告随等同本身
-/// 一起退役；估计事实见导入响应的 `default_white_balance` 与 warnings，
-/// 钉在 server 侧 `raw_import.rs` 的 R12 测试里）。
 #[test]
 fn plan_import_wb_auto_no_longer_warns_it_equals_as_shot() {
     let decoded = decode_bytes(&exif_fixture(1)).unwrap();
@@ -214,8 +177,6 @@ fn plan_import_wb_auto_no_longer_warns_it_equals_as_shot() {
         "wb=auto 不许再称等同 as_shot：{:?}",
         plan.warnings
     );
-    // 恒等式：wb=auto 的 record 仍记请求值 "auto"（不许靠本字段猜乘子，
-    // 见 frame.rs），显影乘子本身仍是 as-shot（显影步未动）。
     assert_eq!(plan.record.wb, WbMode::Auto, "record 应记请求值 auto");
     let plan = plan_import(&decoded, Some(&json!({"wb": "as_shot"}))).unwrap();
     assert!(
@@ -244,7 +205,6 @@ fn plan_record_matches_develop_record_field_by_field() {
         },
     )
     .unwrap();
-    // 除 lens_match（develop 不做镜头落痕、恒 None；plan 按 D5 落 off）外逐字段一致。
     let mut from_develop = developed.record.clone();
     from_develop.lens_match = plan.record.lens_match.clone();
     assert_eq!(plan.record, from_develop);

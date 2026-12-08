@@ -1,15 +1,4 @@
 //! **曲线/路径二期端到端判据**（详细设计 §9 二期预留四项）。
-//!
-//! - mask 源 = path：内联 subpaths 与 object_id 引用两种来源都真生效
-//!   （像素关系与无蒙版文档对照）；引用删掉后蒙版失效是**可观测**的
-//!   （内容恢复显示），入口校验二选一/引用不存在都明确报错。
-//! - path_guide 曲线尺吸附：远处 guide ⇒ 与不传逐字节一致（回归锁）；
-//!   近处 guide ⇒ 墨迹质心被拉向 guide（结构量）；参数错误明确报。
-//! - SVG d 语法糖：draw_shape 用 d 与用等价 subpaths 渲染逐字节一致、
-//!   落库后只剩 subpaths（d 已摘掉）；stroke_path 同理；同给报错、
-//!   语法错误带字符位置。
-//! - combine_shapes：union 面积对解析值（相对断言）、subtract 出带孔
-//!   path、intersect 空集报错、输入不被 tombstone。
 
 mod common;
 use common::{registry};
@@ -24,7 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value {
     let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test")
@@ -129,14 +117,9 @@ fn ring_with_hole_subpaths() -> Value {
     subs
 }
 
-// ---------------------------------------------------------------------------
-// 1. mask 源 = path
-// ---------------------------------------------------------------------------
-
 #[test]
 fn mask_accepts_inline_path_and_hides_outside() {
     let mut ws = Workspace::in_memory(DocumentSettings::default());
-    // A：带内联 path 蒙版；B：同内容无蒙版（对照）。
     make_doc(&mut ws, "mA", 160, 120);
     draw_red_canvas(&mut ws, "mA", 160, 120);
     let created = call(
@@ -158,14 +141,12 @@ fn mask_accepts_inline_path_and_hides_outside() {
 
     let a = render(&mut ws, "mA", 160, 120);
     let b = render(&mut ws, "mB", 160, 120);
-    // 环内：两边都红（蒙版放行）。
     assert!(
         is_red(px(&a, 160, 60, 60)),
         "环内应放行：{:?}",
         px(&a, 160, 60, 60)
     );
     assert_eq!(px(&a, 160, 60, 60), px(&b, 160, 60, 60));
-    // 环外：B 红、A 被蒙版挡住（不红）。
     assert!(
         is_red(px(&b, 160, 10, 10)),
         "对照应全红：{:?}",
@@ -204,7 +185,6 @@ fn mask_inline_path_evenodd_hole_stays_hidden() {
         "环带应放行：{:?}",
         px(&img, 160, 60, 38)
     );
-    // 同一条路，而不是 bbox/外环近似）。
     assert!(
         !is_red(px(&img, 160, 60, 60)),
         "孔应被挖掉：{:?}",
@@ -217,7 +197,6 @@ fn mask_accepts_path_object_reference_and_follows_deletion() {
     let mut ws = Workspace::in_memory(DocumentSettings::default());
     make_doc(&mut ws, "mR", 160, 120);
     draw_red_canvas(&mut ws, "mR", 160, 120);
-    // 被引用的 path 对象：1px 红描边（采样点都离描边足够远）。
     let drawn = call(
         &mut ws,
         "mR",
@@ -278,17 +257,14 @@ fn mask_path_shape_validation_errors() {
     let mut ws = Workspace::in_memory(DocumentSettings::default());
     make_doc(&mut ws, "mE", 160, 120);
     let cases: Vec<(Value, &str)> = vec![
-        // 两种来源同给。
         (
             json!({"mask_id": "x1", "shape": {"kind": "path", "subpaths": blob_subpaths(), "object_id": "ring1"}}),
             "只能给一个",
         ),
-        // 两种来源都不给。
         (
             json!({"mask_id": "x2", "shape": {"kind": "path"}}),
             "必须给",
         ),
-        // 引用不存在。
         (
             json!({"mask_id": "x3", "shape": {"kind": "path", "object_id": "nope"}}),
             "不存在",
@@ -319,10 +295,6 @@ fn mask_path_shape_validation_errors() {
         "实测：{failed}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// 2. path_guide 曲线尺吸附
-// ---------------------------------------------------------------------------
 
 fn guide_line_subpaths() -> Value {
     json!([{"start": [10, 40], "segments": [{"op": "L", "to": [190, 40]}]}])
@@ -417,7 +389,6 @@ fn path_guide_pulls_stroke_toward_the_curve() {
 fn path_guide_object_reference_and_errors() {
     let mut ws = assets_workspace("guide_err");
     make_doc(&mut ws, "gE", 200, 120);
-    // guide 走对象引用同样生效。
     let drawn = call(
         &mut ws,
         "gE",
@@ -442,22 +413,18 @@ fn path_guide_object_reference_and_errors() {
     assert_eq!(ok["ok"], json!(true), "{ok}");
 
     let cases: Vec<(Value, &str)> = vec![
-        // 两种来源同给。
         (
             json!({"path_guide": {"object_id": "guide1", "subpaths": guide_line_subpaths(), "snap_radius": 10}}),
             "只能给一个",
         ),
-        // 缺 snap_radius。
         (
             json!({"path_guide": {"object_id": "guide1"}}),
             "snap_radius 必填",
         ),
-        // 半径非法。
         (
             json!({"path_guide": {"object_id": "guide1", "snap_radius": 0}}),
             "snap_radius 必须 > 0",
         ),
-        // 引用不存在。
         (
             json!({"path_guide": {"object_id": "nope", "snap_radius": 10}}),
             "不存在",
@@ -518,7 +485,6 @@ fn smart_edge_soften_path_guide_far_is_bit_identical() {
         render(&mut ws, "sB", 160, 120),
         "远处 guide 不应改动 smart_edge_soften 的任何像素"
     );
-    // path_guide 坏参数在 smart 侧同样明确报错（共用解析）。
     let failed = call(
         &mut ws,
         "sB",
@@ -533,10 +499,6 @@ fn smart_edge_soften_path_guide_far_is_bit_identical() {
         "实测：{failed}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// 3. SVG d 语法糖
-// ---------------------------------------------------------------------------
 
 const BLOB_D: &str =
     "M 30 60 C 30 40 45 30 60 30 C 75 30 90 40 90 60 C 90 80 75 90 60 90 C 45 90 30 80 30 60 Z";
@@ -580,7 +542,6 @@ fn draw_shape_d_matches_subpaths_and_is_stripped_on_store() {
         render(&mut ws, "dB", 160, 120),
         "d 与等价 subpaths 的渲染应逐字节一致"
     );
-    // 落库形态：d 已被摘掉、subpaths 与结构化输入相同（只剩一种形态）。
     let stored = call(&mut ws, "dA", "get_object", &json!({"object_id": "blob"}));
     assert_eq!(stored["ok"], json!(true), "{stored}");
     let text = stored.to_string();
@@ -665,7 +626,6 @@ fn stroke_path_d_matches_subpaths() {
         render(&mut ws, "dS2", 200, 120),
         "stroke_path 用 d 与用 subpaths 应逐字节一致"
     );
-    // d 语法错误带字符位置；三来源同给报错。
     let bad = call(
         &mut ws,
         "dS1",
@@ -684,10 +644,6 @@ fn stroke_path_d_matches_subpaths() {
     assert_ne!(both["ok"], json!(true), "应当失败：{both}");
     assert!(both.to_string().contains("只能给一个"), "实测：{both}");
 }
-
-// ---------------------------------------------------------------------------
-// 4. combine_shapes 简易布尔
-// ---------------------------------------------------------------------------
 
 fn draw_rect(workspace: &mut Workspace, doc: &str, id: &str, x: f64, y: f64, w: f64, h: f64) {
     let made = call(
@@ -739,11 +695,8 @@ fn combine_union_area_matches_analytic_union() {
     assert_eq!(combined["kind"], json!("polygon"), "{combined}");
     assert_eq!(combined["loops"], json!(1), "{combined}");
     assert_eq!(combined["inputs_kept"], json!(true), "{combined}");
-    // 输入仍存活（不 tombstone，与 path_boolean 的关键区别）。
     let alive = call(&mut ws, "cU", "get_object", &json!({"object_id": "r1"}));
     assert_eq!(alive["ok"], json!(true), "{alive}");
-    // 只看结果对象：面积应 ≈ 解析并集 1600 + 1600 − 400 = 2800（±4%，
-    // 光栅等值线在边界有亚像素误差；若实现误成求和/求交会远超这个带）。
     hide_object(&mut ws, "cU", "r1");
     hide_object(&mut ws, "cU", "r2");
     let area = count_red(&render(&mut ws, "cU", 120, 120)) as f64;
@@ -841,7 +794,6 @@ fn combine_accepts_bezier_path_inputs() {
     hide_object(&mut ws, "cP", "blob");
     hide_object(&mut ws, "cP", "cover");
     let area = count_red(&render(&mut ws, "cP", 160, 120)) as f64;
-    // 并集应严格大于两个输入中较大的那个（rect 2400），且小于两者之和的上界。
     assert!(area > 2500.0, "Bézier ∪ rect 面积应 > 2500，实测 {area}");
 }
 
@@ -851,16 +803,12 @@ fn combine_shapes_argument_errors() {
     make_doc(&mut ws, "cE", 120, 120);
     draw_rect(&mut ws, "cE", "only", 10.0, 10.0, 30.0, 30.0);
     let cases: Vec<(Value, &str)> = vec![
-        // 只给一个 id。
         (json!({"object_ids": ["only"]}), "至少给 2 个"),
-        // 未知 mode。
         (
             json!({"object_ids": ["only", "only"], "mode": "xor"}),
             "未知的 mode",
         ),
-        // id 不存在。
         (json!({"object_ids": ["only", "ghost"]}), "不存在"),
-        // simplify 非法。
         (
             json!({"object_ids": ["only", "only"], "simplify": -1}),
             "simplify 必须是",
@@ -873,15 +821,6 @@ fn combine_shapes_argument_errors() {
         assert!(text.contains(needle), "错误应含「{needle}」，实测：{text}");
     }
 }
-
-// ---------------------------------------------------------------------------
-// 4b. combine_shapes 的 path 输入（F1 回归：外延口径错位）
-//
-// 二期自测的 path 输入恰好被另一个 rect 输入的外延罩住、断言又只要求
-// 「面积 > 较大输入」，path 臂的真实覆盖从未被验过。根因：输入外延累积时
-// path 臂直接透传 `path_control_bbox` 的 (x, y, w, h)，而合成口径是角点
-// 两个 path 相遇时场退化为空。下面四条让 path 自己定义外延，面积对解析值。
-// ---------------------------------------------------------------------------
 
 /// 圆子路径（4 段三次 Bézier，kappa 常数）：圆心 (cx, cy)、半径 r。
 fn circle_subpaths(cx: f64, cy: f64, r: f64) -> Value {
@@ -960,7 +899,6 @@ fn combine_union_of_two_bezier_circles_matches_analytic() {
     );
     assert_eq!(combined["loops"], json!(1), "{combined}");
     let area = isolated_area(&mut ws, "cPC", 320, 220, &["c1", "c2"]);
-    // 解析并集：2·π·50² − 交叠（d=70：2r²·acos(d/2r) − (d/2)·√(4r²−d²) ≈ 1477.5）
     assert!(
         (area - 14230.0).abs() <= 14230.0 * 0.05,
         "两圆 path 并集面积应 ≈14230，实测 {area}"
@@ -995,7 +933,6 @@ fn combine_intersect_of_two_bezier_circles_matches_analytic() {
 fn combine_union_path_and_rect_where_path_defines_extent() {
     let mut ws = Workspace::in_memory(DocumentSettings::default());
     make_doc(&mut ws, "cPE", 400, 240);
-    // L 多边形 path（200×100 矩形环）向右/向下独占外延；rect 只占左上一角。
     draw_path(
         &mut ws,
         "cPE",
@@ -1011,8 +948,6 @@ fn combine_union_path_and_rect_where_path_defines_extent() {
     );
     assert_eq!(combined["ok"], json!(true), "{combined}");
     let area = isolated_area(&mut ws, "cPE", 400, 240, &["p", "r"]);
-    // 解析并集：20000 + 5000 − 重叠 (50×50) = 22500。
-    // path 在 x>200 的一半被整段切掉，实测约 6250。
     assert!(
         (area - 22500.0).abs() <= 22500.0 * 0.03,
         "path∪rect 并集面积应 ≈22500，实测 {area}"
@@ -1023,7 +958,6 @@ fn combine_union_path_and_rect_where_path_defines_extent() {
 fn combine_subtract_rect_from_path_base() {
     let mut ws = Workspace::in_memory(DocumentSettings::default());
     make_doc(&mut ws, "cPS", 480, 240);
-    // path 作被减数（240×120 矩形环），rect 刀完全落在 path 右半内部。
     draw_path(
         &mut ws,
         "cPS",
@@ -1045,24 +979,13 @@ fn combine_subtract_rect_from_path_base() {
     );
     assert_eq!(combined["loops"], json!(2), "{combined}");
     let area = isolated_area(&mut ws, "cPS", 480, 240, &["base", "knife"]);
-    // 解析差：28800 − 2400 = 26400。修复前场被压到 (200,50)-(420,140)，
-    // path 的右条与下条被切，实测约 17400。
     assert!(
         (area - 26400.0).abs() <= 26400.0 * 0.03,
         "path−rect 差集面积应 ≈26400，实测 {area}"
     );
 }
 
-// ---------------------------------------------------------------------------
-// 4c. combine_shapes engine=vector（矢量布尔）
-//
-// 质量门在几何层验：回读结果对象的 subpaths、鞋带公式算面积对解析值
-// （≤1%），不靠像素计数（光栅化误差会淹掉矢量精度）。缺省引擎的
-// 存量行为（kind=polygon、无 engine 字段）由回归锁钉住。
-// ---------------------------------------------------------------------------
-
 /// 从 get_object 的响应里递归找 subpaths 并算 evenodd 净面积
-/// （单环时即 |鞋带|；多环按包含深度定符号，与 render 层口径一致）。
 fn stored_path_area(stored: &Value) -> f64 {
     fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
         match value {
@@ -1096,7 +1019,6 @@ fn stored_path_area(stored: &Value) -> f64 {
         }
         sum / 2.0
     };
-    // 深度：环的一个顶点严格落在几个其它环内（射线法）。
     let mut total = 0.0;
     for (i, ring) in rings.iter().enumerate() {
         let p = ring[0];
@@ -1157,7 +1079,6 @@ fn combine_vector_rect_union_area_is_exact() {
     );
     assert_eq!(combined["ok"], json!(true), "{combined}");
     assert_eq!(combined["engine"], json!("vector"), "{combined}");
-    // 矢量引擎恒落 path（单环也不降成 polygon）。
     assert_eq!(combined["kind"], json!("path"), "{combined}");
     assert_eq!(combined["loops"], json!(1), "{combined}");
     let stored = call(&mut ws, "vU", "get_object", &json!({"object_id": "u1"}));
@@ -1172,7 +1093,6 @@ fn combine_vector_rect_union_area_is_exact() {
 fn combine_vector_circle_intersect_within_one_percent() {
     let mut ws = Workspace::in_memory(DocumentSettings::default());
     make_doc(&mut ws, "vC", 240, 140);
-    // 两圆 r=50、圆心 (60,60) 与 (120,60)，圆心距 60。
     draw_ellipse(&mut ws, "vC", "c1", 10.0, 10.0, 100.0, 100.0);
     draw_ellipse(&mut ws, "vC", "c2", 70.0, 10.0, 100.0, 100.0);
     let combined = call(
@@ -1184,8 +1104,6 @@ fn combine_vector_circle_intersect_within_one_percent() {
     assert_eq!(combined["ok"], json!(true), "{combined}");
     let stored = call(&mut ws, "vC", "get_object", &json!({"object_id": "lens"}));
     let area = stored_path_area(&stored);
-    // 解析值：2r²·acos(d/2r) − (d/2)·√(4r²−d²) = 5000·acos(0.6) − 30·80；
-    // acos(0.6) = 0.9272952180016123（常数，避免测试里用平台相关浮点 method）。
     let analytic = 5000.0 * 0.927_295_218_001_612_3 - 2400.0;
     let rel = (area - analytic).abs() / analytic;
     assert!(

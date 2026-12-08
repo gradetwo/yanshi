@@ -1,16 +1,9 @@
 //! **"不存在"要说清"有哪些"** ✓（真实用户 §五-18 的原话 ✓）。
-//!
-//! **原症状** ✓：图层不存在时只回 `reference_not_found` ✓ ⇒ **不说可用图层有哪些** ✗
-//! ⇒ 调用方（尤其 agent ✓）只能再调一次列表接口 ✓、或者乱试几个 id ✗。
-//! **本测试钉死两件事** ✓：① 拒绝时**列出可用 id** ✓；② **空的时候单独说** ✓ ——
-//! 后者比"列一串空值"有用得多 ✓（"当前没有任何图层" 一眼就知道下一步该建图层 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_missing", "human:1", "session:test")
@@ -103,8 +96,6 @@ fn a_missing_layer_with_no_layers_says_so_plainly() {
 }
 
 /// **可用值不能把报错变成一屏** ✓（长文档里可能有几百个图层 ✓）。
-///
-/// 我第一版按"拒绝"写 ✓ ⇒ 断言全错 ✗ ⇒ **读代码不如先看真实返回** ✓）。
 #[test]
 fn the_list_of_available_ids_is_capped() {
     let mut workspace = workspace();

@@ -1,18 +1,10 @@
 //! `transform_object` 与 `restore_object`（设计 783 的 structure 组 ✓）。
-//!
-//! **开工前先取证 ✓**（本会话反复奏效的做法 ✓）：我先写了一个临时探针确认两件事 ——
-//! ① `Move` 的绝对 `transform` **真的能承载任意仿射** ✓
-//!   （实测：20×10 的方块绕 (70,15) 转 90° ⇒ bbox 由 `60,10,20,10` 变成 `65,5,10,20` ✓）；
-//! ② **撤销 tombstone 能让对象复活** ✓（对象数 1 → 0 → 1 ✓）。
-//! 两件事都成立 ⇒ 这两个工具**不需要任何新机制** ✓，只需把既有能力包成清晰的入口 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_tr", "human:1", "session:test")
@@ -119,7 +111,6 @@ fn transforms_compose_onto_the_existing_one() {
         assert_eq!(rotated["ok"], json!(true), "{rotated}");
     }
     let composed = bbox_of(&mut workspace, &registry, "box");
-    // 与"一次 90°、锚点相同"对照 ✓。
     let mut reference = Workspace::in_memory(DocumentSettings::default());
     reference
         .create_document(

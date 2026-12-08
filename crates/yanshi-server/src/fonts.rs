@@ -1,32 +1,9 @@
 //! **★ 服务端真字体（字体方案 Phase 3）★**：枚举系统字体 ＋ 把文本栅格化成位图。
-//!
-//! **∴ 为什么在服务端做 ✗ 而不是改内核** ✓ ★★★**：
-//!   ＋ **∴ 内核（`yanshi-render`）同时供**wasm 包**用**✗（`yanshi-wasm` ✓）
-//!     ⇒ **∴ 若把 `fontdb`／`ab_glyph` 放进内核 ⇒ **浏览器包的体积**直接涨** ✓ ★★
-//!   ＋ **∴ 所以 ✗**：**服务端**自己栅格化 ⇒ 产出**位图补丁** ⇒ `import_image` ✓
-//!     ＋ **∴ 这与 Phase 1（**Web 侧用 Canvas 渲染后入库 ✓）**完全同构** ✓
-//!       ⇒ **∴ 于是**：**内核与 wasm**一行不改**✗ 两条路各自用**手边现成的**字体能力** ✓ ★★★
-//!
-//! **∴ 库的选择（**按 AGENTS.md 的清单 ✓）✗**：
-//!   ＋ **`fontdb` ✗**：**枚举**系统字体**（**Linux 用 fontconfig／macOS 用 Core Text／
-//!     Windows 用 DirectWrite ✓ —— **正是方案点名的那三样 ✓，**已经打包好了** ✓）
-//!     ＋ **∴ 它还是 `resvg` 的字体后端** ✓（**∴ 供应链上**被广泛依赖 ✓）★
-//!   ＋ **`ab_glyph` ✗**：**把字形光栅化成覆盖度**（**纯 Rust ✓ MIT ✓ 成熟 ✓）★
-//!     ＋ **∴ 只服务端用 ✗** ⇒ **∴ wasm 与内核**零依赖增长** ✓ ★★
-//!   ＋ **∴ 确定性 ✗**：**方案已明确**放弃"字体渲染跨端一致"** ✓
-//!     ＋ **∴ 所以 ✗**：**`builtin`（**位图图集 ✓）**仍是**默认**✗ 老文档像素零变更** ✓ ★★
-//!
-//! **∴ 边界（**如实写 ✓）✗**：
-//!   ＋ **∴ 只做**单行、左/中/右对齐**✗ 不做**换行、连字、复杂文种整形（**Arabic 等 ✓）** ✓
-//!     ＋ **∴ 要整形就得引 `rustybuzz`／`swash` ✗（**那是另一个量级的取舍 ✓）⇒ **∴ 记档 ✓
-//!   ＋ **∴ 真字体那条路产出的是**位图对象**（`import_image` ✓）✗ **不是可编辑的文本对象** ✓
-//!     ＋ **∴ 与 Web 侧（**Phase 1 ✓）**同一语义 ✓ ⇒ **要可编辑就用 `builtin`** ✓ ★★
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// **∴ 字体库只建一次 ✗**（**`load_system_fonts` 是几十到几百毫秒量级 ✓）★
-///
 static DATABASE: OnceLock<fontdb::Database> = OnceLock::new();
 
 /// **★ 取（或建）字体库 ✗ ★**（**第 254 轮 ✓）★
@@ -55,8 +32,6 @@ pub fn families(db: &fontdb::Database) -> Vec<String> {
 }
 
 /// **★ 把一行文本栅格化成 RGBA（**透明底 ✓）✗ ★**（**第 254 轮 ✓）★
-///
-/// **∴ 返回 `(宽度, 高度, RGBA)` ✗**：**与 `import_image` 要的原始位图**同一形状** ✓
 pub fn rasterize(
     db: &fontdb::Database,
     text: &str,
@@ -70,9 +45,6 @@ pub fn rasterize(
 }
 
 /// **★ 一行文本的排字布局（**`rasterize`／子集化／溯源锚点共用 ✓）★**
-///
-/// **∴ 为什么抽出来** ✓：**栅格化、子集化、基线锚点**三处都要同一套中间量
-/// `line_height_units` 是锚点与有效字号要的 ✓；**排字与包围盒的公式一行没动** ✓）。
 pub struct TextLayout {
     /// 字体文件字节（`fontdb` 给的那份拷贝 ✓；子集化直接用它 ✓）。
     pub bytes: Vec<u8>,
@@ -113,8 +85,6 @@ pub struct TextLayout {
 }
 
 /// **★ 排一行文本，返回布局（**不画像素 ✓）★**
-///
-/// ⇒ **锚点与位图**不可能各说各话 ✓。
 pub fn layout_text(
     db: &fontdb::Database,
     text: &str,
@@ -134,9 +104,6 @@ pub fn layout_text(
     let scaled = font.as_scaled(scale);
     let ascent = scaled.ascent();
     let descent = scaled.descent();
-    // `ab_glyph::Font::units_per_em` 是 `Option<f32>`（无 head 表的字体会是
-    // `None`）；取不到时按 1000（PostScript 常规值）回退——只影响有效字号换算，
-    // 锚点与位图都不用它 ✓。
     let units_per_em = font.units_per_em().unwrap_or(1000.0);
     let line_height_units = font.ascent_unscaled() - font.descent_unscaled();
     let mut pen_x = 2.0_f32;
@@ -204,7 +171,6 @@ pub fn layout_text(
 }
 
 /// **★ 按布局画 RGBA（**`rasterize` 的画图一半 ✓）★**
-///
 pub fn rasterize_layout(layout: &TextLayout, color: [u8; 4]) -> (u32, u32, Vec<u8>) {
     use ab_glyph::{Font, FontRef, ScaleFont};
     let font = FontRef::try_from_slice_and_index(&layout.bytes, layout.face_index)
@@ -277,7 +243,6 @@ pub fn is_subset_allowlisted(family: &str) -> bool {
 }
 
 /// **★ 给布局做 TTF 子集（**`allsorts` + `Minimal` profile ✓）★**
-///
 pub fn subset_layout(layout: &TextLayout) -> Option<Vec<u8>> {
     use allsorts::binary::read::ReadScope;
     use allsorts::font_data::FontData;
@@ -307,9 +272,6 @@ pub fn effective_font_size(layout: &TextLayout) -> f32 {
 }
 
 /// **★ 文本锚点（**设计 §2.3 + §4.3 校准 ✓）★**
-///
-/// **基线锚点** = `position + 画布内基线` ✓（`origin_x = 4.0 − min_x + offset_x`、
-/// **∴ 返回 `(锚点 x, 基线 y, 锚名)`** ✓（**锚名进溯源、序列化时写 `text-anchor` ✓**）。
 pub fn text_anchor(
     layout: &TextLayout,
     position: (f64, f64),
@@ -382,8 +344,6 @@ mod tests {
 
     #[test]
     fn anchor_formula_matches_layout_fields() {
-        // **锚点公式**（长手写出，不调 `text_anchor` 本身 ✓）：`origin_x = 4 − min_x + offset_x`、
-        // **变异**：把 `text_anchor` 的 `4.0` 改成 `2.0` ⇒ 本单测红 ✓。
         let db = test_db();
         let layout = layout_text(&db, "Hello", "Inter", 40.0, "center").expect("Inter 应能排字");
         let (x, y, anchor) = text_anchor(&layout, (20.0, 100.0), "center");

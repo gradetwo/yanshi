@@ -1,15 +1,4 @@
 //! **位图分块（(b1) 的数据层）** ✓（第 162 轮 ✓）—— 目标第 1 条"懒解码"的**最小地基** ✓。
-//!
-//! **为什么需要它** ✗（实测为据 ✓）：8K 一份位图是**整体式 deflate 流** ✓ ⇒ **取任意一段必须先解整条** ✗
-//! ⇒ **∴ 为渲 64²（4096 像素）要解 265 MB ＝ 16200× 区域像素** ✗✓（**判据① 实测 ✓**）。
-//! ⇒ **∴ 把位图**存成 256² 的块** ✓ ⇒ **64² 请求只碰 1 块 ＝ 256 KB ⇒ 530× 更少** ✓✓。
-//!
-//! **为什么 tile ＝ 256²** ✓（推导见实现笔记第 453 轮 ✓）：
-//! * **与 `TileGrid::DEFAULT_TILE_SIZE` 一致** ✓ ⇒ 渲染 tile 与位图 tile **同一尺寸** ✓；
-//! * **8K ⇒ 30×17 ＝ 510 块** ✓ ＝ **既有渲染缓存的口径** ✓ ⇒ 内存账一致 ✓。
-//!
-//! **本模块只做数据层** ✓（**网格／索引／区域→块映射** ✓）；**切像素与接线在后续轮次** ✓
-//! —— **∴ 这样它能被**纯单元测试**守住 ✓，且**不碰渲染路径** ⇒ 风险低 ✓**。
 
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +6,6 @@ use serde::{Deserialize, Serialize};
 pub const BITMAP_TILE: u32 = 256;
 
 /// **★★★ `BITMAP_TILE` 必须是 **2 的幂**，且移位常量必须与它一致 ✗ ★★★**（**第 740 轮 ✓）
-///
 const _: () = {
     assert!(
         BITMAP_TILE == 256,
@@ -35,7 +23,6 @@ const _: () = {
 pub const BITMAP_INDEX_VERSION: u32 = 1;
 
 /// **位图分块索引** ✓：宽／高／tile 边长 ＋ **行优先**的块哈希表 ✓。
-///
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BitmapIndex {
     /// **格式版本** ✓（未来演进用 ✓）。
@@ -72,10 +59,6 @@ impl BitmapIndex {
     }
 
     /// **某个像素区域覆盖的块索引** ✓（**行优先 ✓，升序 ✓，去重 ✓**）—— **本模块的收益核心** ✓。
-    ///
-    /// （**变异** ✗：让它返回"全部块" ⇒ 判据必红 ✓）。
-    ///
-    /// 越界／空区域的语义 ✓：**先与 [0,w)×[0,h) 求交** ✓ ⇒ **交集为空 ⇒ 返回空表** ✓
     pub fn tiles_for_rect(&self, x: i64, y: i64, w: u32, h: u32) -> Vec<usize> {
         if w == 0 || h == 0 {
             return Vec::new();
@@ -104,7 +87,6 @@ impl BitmapIndex {
 }
 
 /// **按区域从块拼出 RGBA8** ✓（第 164 轮 ✓）—— **(b2) 的数据侧另一半 ✓**（**纯函数 ✓，可判据 ✓**）。
-///
 pub fn assemble_region(
     width: u32,
     height: u32,
@@ -167,7 +149,6 @@ pub fn assemble_region(
 }
 
 /// **把整幅 RGBA8 切成块** ✓（第 165 轮 ✓）—— **(b1) 导入侧的数据核心 ✓**（**纯函数 ✓**）。
-///
 pub fn split_into_tiles(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<Vec<u8>>> {
     if width == 0 || height == 0 {
         return None;
@@ -195,10 +176,6 @@ pub fn split_into_tiles(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<Vec
 }
 
 /// **稀疏装配** ✓（第 184 轮 ✓）：只给"**实际取到的块**" ⇒ **这是省解码的关键** ✓。
-///
-/// **输入**：`tile_indices[k]` ＝ `tiles[k]` 在索引里的块号（行优先）；其余同 [`assemble_region`]。
-///
-/// 对 64²（只碰 1 块）无影响，大区域走原路整幅，阈值判别归调用方。
 pub fn assemble_region_sparse(
     width: u32,
     height: u32,
@@ -235,7 +212,6 @@ mod tests {
     }
 
     /// **判据（CPU 线 ✓）：`raster_patch` 的每对象固定开销**分在哪四段** ✓**
-    ///
     #[test]
     fn raster_patch_fixed_cost_splits_into_four_segments() {
         use crate::buffer::Buffer;
@@ -330,7 +306,6 @@ mod tests {
             let w = whole_run();
             let s = segmented_run();
             if round == 0 {
-                // **∴ 第一轮是**热身**✗** ⇒ **∴ 丢掉 ✓**（**与既有工具一致 ✓**）
                 continue;
             }
             whole = whole.min(w);
@@ -367,7 +342,6 @@ mod tests {
                  **∴ 两者都**必须先查清 ✓**（**∴ 不许**当「它很快」放过 ✗）"
             );
         }
-        //       （**那条判据跑 `cargo test -p yanshi-render --lib` ✓ ⇒ 我的测试在它覆盖面内 ✓）★
         let share = if best_share.is_finite() {
             best_share
         } else {

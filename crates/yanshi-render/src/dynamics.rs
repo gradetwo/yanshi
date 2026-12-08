@@ -1,25 +1,9 @@
 //! 笔刷动力学与程序化纹理（设计文档 10.3 / 11.1）。
-//!
-//! `advanced.appearance` 中的 `dynamics`、`seed`、`texture` 三个键在此实现：
-//!
-//! - [`Dynamics`]：逐印章（stamp）的位置 / 尺寸 / 不透明度 / 角度 / 间距抖动。
-//! - [`Texture`]：与坐标绑定的程序化 alpha 纹理（noise / grain）。
-//!
-//! ## 确定性（D0）
-//!
-//! 本模块不读取系统时间、不访问网络、不使用线程调度，也不维护任何可变状态：
-//! 所有随机量都来自 [`Prng::derive`] 以 `(seed, index)` 派生的独立随机源，
-//! 因此 `(seed, index, 输入)` 三元组确定后输出逐位可复现；纹理只依赖整数格点
-//! 哈希与坐标，同一坐标在任何图层、任何 tile 分块下都得到同一取值。
-//!
-//! 本模块是纯结构 / 纯函数：不接触 [`crate::buffer::Buffer`]、`Tile` 或文件系统。
 
 use crate::prng::Prng;
 use serde_json::Value;
 
 /// 一个印章（stamp）的动力学输出。
-///
-/// 仅描述“在哪里、多大、多透明、转多少”，颜色与合成由调用方（笔刷 / 渲染层）决定。
 #[derive(Debug, Clone, PartialEq)]
 pub struct StampParams {
     /// 抖动后的中心 x（像素，文档坐标）。
@@ -35,8 +19,6 @@ pub struct StampParams {
 }
 
 /// 笔刷动力学参数（`advanced.appearance` 的 `dynamics` / `seed` 子集）。
-///
-/// 所有字段都可缺省：缺省值即“无效果”，此时 [`Dynamics::stamp_params`] 原样返回输入。
 #[derive(Debug, Clone)]
 pub struct Dynamics {
     /// 位置抖动像素半径（`>= 0`）。
@@ -56,7 +38,6 @@ pub struct Dynamics {
     /// 不透明度抖动比例（`0..=1`，见 [`Dynamics::from_appearance`] 的 `opacity_jitter`）。
     pub opacity_jitter: f32,
     /// **颜色抖动**（`0..=1` ✓）—— 真实用户提的"**破色**" ✓。
-    ///
     pub color_jitter: f32,
     /// 原子种子；所有随机量由它与印章序号派生。
     pub seed: u64,
@@ -84,23 +65,6 @@ impl Default for Dynamics {
 
 impl Dynamics {
     /// 从 `advanced.appearance` 对象解析动力学参数。
-    ///
-    /// 读取的键：
-    ///
-    /// - `dynamics.jitter`：位置抖动像素半径（缺省 `0`，钳制到 `>= 0`）。
-    /// - `dynamics.scatter`：随机半径偏移比例（缺省 `0`，钳制到 `0..=1`）。
-    /// - `dynamics.size_variance`：尺寸随机比例（缺省 `0`，钳制到 `0..=1`）。
-    /// - `dynamics.rotation`：是否随机旋转（缺省 `false`）。
-    /// - `dynamics.angle_variance`：随机角度幅度，弧度（缺省 `0`，钳制到 `0..=π`）。
-    /// - `dynamics.spacing_variance`：间距随机比例（缺省 `0`，钳制到 `0..=1`）。
-    /// - `dynamics.count`：每处印章个数（缺省 `1`，钳制到 `1..=4`）。
-    /// - `dynamics.opacity_jitter`：**扩展键**，alpha 抖动比例（缺省 `0`，
-    ///   钳制到 `0..=1`）。设计文档只列出了前七项，但需求要求实现 alpha 抖动，
-    ///   故以该键承载；缺省时对 alpha 无影响。
-    /// - `seed`：整数（缺省 `0`）。
-    /// - `texture`：对象或字符串，见 [`Texture::from_value`]。
-    ///
-    /// 非对象输入（`null`、字符串等）返回 [`Dynamics::default`]。
     pub fn from_appearance(appearance: &Value) -> Self {
         let dynamics = appearance.get("dynamics");
         let seed = appearance
@@ -144,27 +108,9 @@ impl Dynamics {
     }
 
     /// 计算第 `index` 个印章的抖动参数。
-    ///
-    /// `x` / `y` 为印章中心（文档坐标，像素），`radius` 为半径（像素），
-    /// `alpha` 为不透明度。随机量全部来自 `Prng::derive(self.seed, index)`,
-    /// 因此同一 `(seed, index, x, y, radius, alpha)` 永远给出完全相同的输出。
-    ///
-    /// 语义与钳制：
-    ///
-    /// - **位置**：`jitter` 理解为“抖动圆的半径”，在圆内**面积均匀**取偏移
-    ///   （`r = jitter·√u`，方向 `θ ∈ [0, 2π)`），这样抖动不会向中心堆积。
-    /// - **半径**：`radius · (1 + scatter·s₁ + size_variance·s₂)`，其中 `s₁, s₂ ∈ [-1, 1]`，
-    ///   结果钳制到 `>= 0`。两个键单独或同时使用都只在基础半径附近抖动。
-    /// - **alpha**：`alpha · (1 - opacity_jitter·u)`，`u ∈ [0, 1)`，结果钳制到 `0..=1`；
-    ///   关闭时乘子恒为 `1.0`。
-    /// - **旋转**：`rotation` 为真时取 `[0, 2π)` 全随机角；否则取
-    ///   `[-angle_variance, angle_variance]`；两者都关闭时为 `0`。
-    ///
-    /// 若全部动力学关闭（见 [`Dynamics::is_noop`]），输出与输入逐字段相等。
     pub fn stamp_params(&self, index: u64, x: f64, y: f64, radius: f64, alpha: f32) -> StampParams {
         let mut rng = Prng::derive(self.seed, index);
 
-        // 位置抖动：面积均匀的圆盘采样。
         let (dx, dy) = if self.jitter > 0.0 {
             let angle = unit_to(rng.unit(), 0.0, std::f32::consts::TAU);
             let distance = self.jitter * rng.unit().sqrt();
@@ -176,7 +122,6 @@ impl Dynamics {
             (0.0, 0.0)
         };
 
-        // 半径抖动：scatter 与 size_variance 各自贡献一路有符号比例。
         let mut out_radius = radius;
         if self.scatter > 0.0 {
             out_radius *= f64::from(1.0 + self.scatter * rng.signed());
@@ -185,13 +130,11 @@ impl Dynamics {
             out_radius *= f64::from(1.0 + self.size_variance * rng.signed());
         }
 
-        // alpha 抖动：只减小、不放大，钳制到 0..=1。
         let mut out_alpha = alpha;
         if self.opacity_jitter > 0.0 {
             out_alpha *= 1.0 - self.opacity_jitter * rng.unit();
         }
 
-        // 角度抖动：rotation 优先（全随机），否则用 angle_variance。
         let rotation = if self.rotation {
             unit_to(rng.unit(), 0.0, std::f32::consts::TAU)
         } else if self.angle_variance > 0.0 {
@@ -214,10 +157,6 @@ impl Dynamics {
     }
 
     /// 第 `index` 个印章的间距缩放系数。
-    ///
-    /// 返回 `1 + spacing_variance·s`（`s ∈ [-1, 1]`，钳制到 `>= 0`）：调用方用它
-    /// 缩放基础间距（`spacing` 由笔刷决定），得到“疏密不均”的笔触。
-    /// `spacing_variance` 为 `0` 时恒返回 `1.0`。
     pub fn spacing_scale(&self, index: u64) -> f64 {
         if self.spacing_variance <= 0.0 {
             return 1.0;
@@ -239,9 +178,6 @@ pub enum TextureKind {
 }
 
 /// 与坐标绑定的程序化 alpha 纹理（`appearance.texture`）。
-///
-/// 只依赖整数格点哈希与坐标插值，因此同一坐标在跨图层、跨 tile 分块、跨次渲染时
-/// 取值恒定；不引入任何外部依赖，也不使用 [`Prng`] 的可变状态序列。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Texture {
     /// 纹理种类。
@@ -272,20 +208,11 @@ impl Texture {
     }
 
     /// 从 `appearance.texture` 解析纹理。
-    ///
-    /// 支持两种写法：
-    ///
-    /// - 字符串：`"noise"` / `"grain"`，`scale` / `strength` / `seed` 取缺省值；
-    /// - 对象：`{"kind": "noise"|"grain", "scale": <f32>, "strength": <0..=1>, "seed": <u64>}`。
-    ///
-    /// `None`、`null`、未知 `kind`、非法数值都退化为无纹理。`strength` 钳制到 `0..=1`，
-    /// `scale` 钳制到 `>= 0.5`（避免除零与采样爆炸）。
     pub fn from_value(value: Option<&Value>) -> Self {
         let Some(value) = value else {
             return Self::none();
         };
         match value {
-            // 字符串简写：只有种类，参数取缺省值。
             Value::String(name) => parse_texture_kind(name)
                 .map(|kind| Self::with_defaults(kind, 0))
                 .unwrap_or_else(Self::none),
@@ -344,12 +271,6 @@ impl Texture {
     }
 
     /// 纹理在 `(x, y)` 处对 `alpha` 的影响。
-    ///
-    /// 语义为乘性插值：`alpha · (1 - strength + strength · n)`，其中 `n ∈ [0, 1]`
-    /// 是 `(x, y)` 处的确定性噪声；结果钳制到 `0..=1`。
-    /// 无纹理时（[`TextureKind::None`]、`Null` 输入或 `strength == 0`）恒等返回钳制后的 `alpha`。
-    ///
-    /// 同一坐标恒定：`n` 只由 `(x, y, seed, kind, scale)` 决定，不依赖调用顺序或分块方式。
     pub fn modulate(&self, x: f64, y: f64, alpha: f32) -> f32 {
         let alpha = alpha.clamp(0.0, 1.0);
         if self.is_identity() {
@@ -367,7 +288,6 @@ impl Texture {
         if self.kind == TextureKind::None {
             return 1.0;
         }
-        // grain 用更高频率（更细的格子），noise 用低频。
         let frequency = match self.kind {
             TextureKind::Grain => self.scale * GRAIN_FREQUENCY,
             _ => self.scale,
@@ -489,9 +409,6 @@ fn lattice_value(ix: i64, iy: i64, seed: u64) -> f32 {
 }
 
 /// 取值噪声：整数格点哈希 + 平滑双线性插值，值域 `[0, 1]`。
-///
-/// `frequency` 为相邻格点间距（像素，`> 0`），`(x, y)` 为文档坐标。
-/// 同一坐标永远得到同一取值，与调用顺序、图层、tile 分块无关。
 fn value_noise(x: f64, y: f64, frequency: f32, seed: u64) -> f32 {
     if frequency <= 0.0 || !x.is_finite() || !y.is_finite() {
         return 1.0;
@@ -501,7 +418,6 @@ fn value_noise(x: f64, y: f64, frequency: f32, seed: u64) -> f32 {
     if !fx.is_finite() || !fy.is_finite() {
         return 1.0;
     }
-    // 坐标绝对值过大时 f64 已无法表示相邻格点，退化为不削弱，避免无意义结果。
     if fx.abs() >= 1.0e15 || fy.abs() >= 1.0e15 {
         return 1.0;
     }
@@ -607,7 +523,6 @@ mod tests {
         assert_eq!(dynamics.seed, 0);
         assert_eq!(dynamics.count(), 1);
         assert!(dynamics.texture.is_identity());
-        // 缺省 count 为 1，非法 count 也回落到 1。
         let dynamics = Dynamics::from_appearance(&json!({"dynamics": {"count": "many"}}));
         assert_eq!(dynamics.count(), 1);
     }
@@ -623,7 +538,6 @@ mod tests {
         assert_eq!(params.alpha, 0.75);
         assert_eq!(params.rotation, 0.0);
         assert_eq!(dynamics.spacing_scale(7), 1.0);
-        // 任意 index 都是恒等。
         for index in 0..16 {
             let params = dynamics.stamp_params(index, 1.0, 2.0, 3.0, 0.5);
             assert_eq!(params, dynamics.stamp_params(index, 1.0, 2.0, 3.0, 0.5));
@@ -643,7 +557,6 @@ mod tests {
         assert_eq!(first.radius.to_bits(), second.radius.to_bits());
         assert_eq!(first.alpha.to_bits(), second.alpha.to_bits());
         assert_eq!(first.rotation.to_bits(), second.rotation.to_bits());
-        // 重新解析同一外观也必须一致。
         let reparsed = Dynamics::from_appearance(&wild());
         assert_eq!(reparsed.stamp_params(3, 100.0, 200.0, 8.0, 0.9), first);
         assert_eq!(
@@ -662,13 +575,11 @@ mod tests {
             seen.windows(2).any(|pair| pair[0] != pair[1]),
             "不同 index 必须给出不同抖动"
         );
-        // 至少一对在具体字段上不同。
         assert!(
             seen.iter()
                 .any(|params| params.x != seen[0].x || params.radius != seen[0].radius),
             "抖动应体现在 x 或 radius 上"
         );
-        // 不同 seed 也应不同。
         let other = Dynamics::from_appearance(&json!({
             "seed": 2,
             "dynamics": {"jitter": 5.0, "scatter": 0.5, "size_variance": 0.25},
@@ -678,18 +589,15 @@ mod tests {
 
     #[test]
     fn pinned_values_for_seed_one_index_three() {
-        // 该断言由具体数值构成，任何改变派生顺序或公式的改动都会被抓住。
         let dynamics = Dynamics::from_appearance(&json!({
             "seed": 1,
             "dynamics": {"size_variance": 1.0},
         }));
         let params = dynamics.stamp_params(3, 0.0, 0.0, 10.0, 1.0);
         assert_eq!(params.radius, 7.201_895_713_806_152_f64);
-        // 同一 seed 下 index 不同，半径不同（写死值亦不同）。
         let other = dynamics.stamp_params(4, 0.0, 0.0, 10.0, 1.0).radius;
         assert_eq!(other, 15.411_670_207_977_295_f64);
         assert_ne!(other, 7.201_895_713_806_152_f64);
-        // 位置、alpha、旋转未被开启，必须等于输入。
         assert_eq!(params.x, 0.0);
         assert_eq!(params.y, 0.0);
         assert_eq!(params.alpha, 1.0);
@@ -698,7 +606,6 @@ mod tests {
 
     #[test]
     fn pinned_values_for_position_jitter() {
-        // jitter 为 5 时，seed=1、index=3 的偏移写死（圆盘采样）。
         let dynamics = Dynamics::from_appearance(&json!({
             "seed": 1,
             "dynamics": {"jitter": 5.0},
@@ -706,7 +613,6 @@ mod tests {
         let params = dynamics.stamp_params(3, 0.0, 0.0, 4.0, 1.0);
         assert_eq!(params.x, -1.989_521_503_448_486_3_f64);
         assert_eq!(params.y, 2.402_004_241_943_359_4_f64);
-        // 偏移必落在 jitter 半径内。
         assert!(libm::hypot(params.x, params.y) <= 5.0 + 1.0e-9);
     }
 
@@ -759,21 +665,17 @@ mod tests {
                 "opacity_jitter": 1.0,
             },
         }));
-        // radius = 0 必须保持 0，且 alpha=1 被钳制在 0..=1。
         let params = dynamics.stamp_params(u64::MAX, 0.0, 0.0, 0.0, 1.0);
         assert_eq!(params.radius, 0.0);
         assert!(params.alpha <= 1.0 && params.alpha >= 0.0);
         assert!(params.x.is_finite() && params.y.is_finite());
         assert!((0.0..std::f32::consts::TAU).contains(&params.rotation));
-        // alpha 输入越界时输出仍被钳制。
         let params = dynamics.stamp_params(1, 0.0, 0.0, 5.0, 4.0);
         assert_eq!(params.alpha, 1.0);
         let params = dynamics.stamp_params(1, 0.0, 0.0, 5.0, -3.0);
         assert_eq!(params.alpha, 0.0);
-        // 负数半径被夹到 0，而不是产生 NaN 或负值。
         let params = dynamics.stamp_params(2, 1.0, 1.0, -8.0, 0.5);
         assert_eq!(params.radius, 0.0);
-        // 极大间距比例仍非负。
         assert!(dynamics.spacing_scale(u64::MAX) >= 0.0);
     }
 
@@ -789,8 +691,6 @@ mod tests {
         ] {
             assert_eq!(texture.modulate(x, y, alpha), alpha);
         }
-        // null / 未知 kind / strength=0 同样恒等。
-        // 注意 `{"kind":"noise"}` 缺省 strength=1，是有纹理，不在本列表内。
         for value in [
             json!(null),
             json!("unknown"),
@@ -802,7 +702,6 @@ mod tests {
             assert!(texture.is_identity(), "value={value}");
             assert_eq!(texture.modulate(3.0, 4.0, 0.7), 0.7);
         }
-        // 字符串简写等价于缺省参数对象。
         assert_eq!(
             Texture::from_value(Some(&json!("noise"))).kind,
             TextureKind::Noise
@@ -838,7 +737,6 @@ mod tests {
                 texture.modulate(x, y, 0.8).to_bits()
             );
         }
-        // 不同 seed / kind 在同一坐标给出不同纹理。
         let other = Texture::from_value(Some(&json!({
             "kind": "noise", "scale": 8.0, "strength": 1.0, "seed": 8,
         })));
@@ -875,7 +773,6 @@ mod tests {
 
     #[test]
     fn texture_extreme_values_do_not_panic() {
-        // 极端 scale / strength / seed。
         let texture = Texture::from_value(Some(&json!({
             "kind": "noise",
             "scale": 1.0e30,
@@ -891,7 +788,6 @@ mod tests {
         })));
         assert!(texture.is_identity());
         assert_eq!(texture.modulate(0.0, 0.0, 0.5), 0.5);
-        // 极端坐标（含非有限值）不 panic。
         let texture = Texture::from_value(Some(&json!({
             "kind": "grain", "scale": 4.0, "strength": 1.0, "seed": 3,
         })));
@@ -914,12 +810,10 @@ mod tests {
         assert_eq!(noise.strength, DEFAULT_STRENGTH);
         let grain = Texture::from_value(Some(&json!({"kind": "grain"})));
         assert_eq!(grain.scale, DEFAULT_NOISE_SCALE / GRAIN_FREQUENCY);
-        // scale 下限保护：过小的 scale 被夹到 0.5。
         let tiny = Texture::from_value(Some(
             &json!({"kind": "noise", "scale": 0.0, "strength": 1.0}),
         ));
         assert_eq!(tiny.scale, 0.5);
-        // 缺省 seed 为 0（整数）。
         assert_eq!(noise.seed, 0);
         assert_eq!(Texture::default(), Texture::none());
     }

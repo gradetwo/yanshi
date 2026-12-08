@@ -1,15 +1,9 @@
 //! **`medium_stroke`** ✓ —— MCP/工具侧用**介质插件**画画 ✓（真实用户 P1-3 ✓）。
-//!
-//! **原症状** ✓：油画/水彩只有**浏览器端**能画 ✗（插件是 wasm ✓）⇒ agent 侧只能画"面条线" ✗。
-//! **本测试证明** ✓：服务端**原生调用插件** ✓，产出与浏览器端**同形** ✓ ——
-//! 一条 `import_image` 补丁 ✓、对象上记着 `{id, version}` ✓、**像素真的非空且有层次** ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_medium", "human:1", "session:test")
@@ -78,8 +72,6 @@ fn every_medium_can_be_painted_through_the_tool() {
 }
 
 /// **压力真的影响介质笔触** ✓（按点给压力 ⇒ 上墨更少 ✓ —— 与内核笔迹同一条语义 ✓）。
-///
-///（我第一版就是拿它当依据 ✓，而返回里根本没有那个字段 ✗ ⇒ 又是"猜返回结构" ✗）。
 #[test]
 fn per_point_pressure_thins_a_medium_stroke() {
     let mut workspace = workspace();
@@ -137,7 +129,6 @@ fn per_point_pressure_thins_a_medium_stroke() {
 }
 
 /// **服务端会回读画布做混色** ✓（真实用户报告的第 2 条 ✓）。
-///
 #[test]
 fn the_server_side_medium_now_reads_the_canvas_back() {
     let mut workspace = workspace();
@@ -245,10 +236,6 @@ fn bad_arguments_are_refused_with_a_reason() {
 }
 
 /// **`texture` 参数经工具层真的生效** ✓（真实用户报告"油画纹理过重" ✓）。
-///
-/// **为什么在工具层再测一遍** ✓：插件侧的测试（`yanshi-medium-oil` ✓）证明的是**插件**对 ✓；
-/// 而用户走的是 `medium_stroke` ✓ ⇒ 参数**有没有被接上**是**另一件事** ✗
-///
 #[test]
 fn the_texture_parameter_reaches_the_plugin() {
     let roughness = |object: &str, texture: f64| -> f64 {
@@ -274,7 +261,6 @@ fn the_texture_parameter_reaches_the_plugin() {
         };
         let mut total = 0f64;
         let mut count = 0f64;
-        //
         let lum = |pixel: &[u8]| {
             (f64::from(pixel[0]) * 299.0
                 + f64::from(pixel[1]) * 587.0
@@ -305,7 +291,6 @@ fn the_texture_parameter_reaches_the_plugin() {
         smooth < rough,
         "texture=1 应当明显更平滑 ⇒ 否则说明参数没被接上 ✗（0 ⇒ {rough:.2}，1 ⇒ {smooth:.2}）"
     );
-    //
     assert!(
         smooth < rough * 0.98,
         "texture=1 应当至少平滑 2% ⇒ 否则说明参数没被接上 ✗（0 ⇒ {rough:.2}，1 ⇒ {smooth:.2}）"
@@ -313,8 +298,6 @@ fn the_texture_parameter_reaches_the_plugin() {
 }
 
 /// **画布尺寸每次都回；越界过半就明确警告** ✓（真实用户画作的**头号原因** ✓）。
-///
-/// **工具此前从不告诉他画布多大** ✗ ⇒ 调用方只能猜 ✓ ⇒ 猜错就整幅错位 ✓。
 #[test]
 fn a_stroke_outside_the_canvas_is_reported_with_the_canvas_size() {
     let mut workspace = workspace();
@@ -369,8 +352,6 @@ fn a_stroke_outside_the_canvas_is_reported_with_the_canvas_size() {
 }
 
 /// **照用户报告的原参数，在工具层验插值** ✓（他说"依然是离散的盖章圆点" ✗）。
-///
-/// **照抄他的参数** ✓：`watercolor`、三点 `[[50,150],[400,150],[750,150]]`、`size:80`、`texture:1` ✓。
 #[test]
 fn the_users_three_point_watercolour_stroke_is_interpolated() {
     let mut workspace = workspace();
@@ -454,7 +435,6 @@ fn the_users_three_point_watercolour_stroke_is_interpolated() {
 }
 
 /// **介质也收三种颜色写法** ✓（`{r,g,b,a}` / `[r,g,b,(a)]` / `"#RRGGBB"` ✓）——
-///
 #[test]
 fn three_colour_spellings_paint_the_same_pixels() {
     let paint = |colour: serde_json::Value| -> Vec<u8> {
@@ -501,8 +481,6 @@ fn three_colour_spellings_paint_the_same_pixels() {
 }
 
 /// **介质也认 `smooth`** ✓（与画笔 / `draw_stroke` **同一个实现** ✓）。
-///
-/// 真因是**我的临时关闭补丁根本没打上** ✗（锚点在三个工具里都一样 ✓ ⇒ `assert count == 1` 拦住了 ✓，
 #[test]
 fn a_smoothed_medium_stroke_hands_more_points_to_the_plugin() {
     let paint = |points: serde_json::Value, smooth: bool| -> (u64, Vec<u8>) {
@@ -565,7 +543,6 @@ fn a_smoothed_medium_stroke_hands_more_points_to_the_plugin() {
 }
 
 /// **P2-8（介质笔触臂）**：`medium_stroke` 的 `color`／`color_to` 同样只取 RGB ⇒
-/// 进 `warnings`，与 `brush_stroke` 同一条信号。
 #[test]
 fn medium_stroke_warns_on_semi_transparent_hex_alpha() {
     let mut workspace = workspace();
@@ -650,7 +627,6 @@ fn medium_stroke_size_420_is_really_420_wide() {
         made.get("size_clamped").is_none(),
         "size 420 在上限内，不许报夹紧：{made}"
     );
-    // 带宽（dirty_bbox 的高）≈ 420：横笔的带高就是笔宽。
     let bbox = made["dirty_bbox"].as_array().cloned().unwrap_or_default();
     let h = bbox.get(3).and_then(|v| v.as_f64()).unwrap_or(0.0);
     assert!(
@@ -664,10 +640,6 @@ fn medium_stroke_size_420_is_really_420_wide() {
 }
 
 /// **反馈报告 5 §2**：`medium_stroke` 的 size 超限被夹紧时，顶层 `warnings`
-/// 必须出现一条警告，写明请求值、夹紧后 `size_used` 与上限 512；不夹紧时
-/// 不触发。夹紧行为与 `size_used` 本身不动（500→500、512→512、700→512、
-/// 1024→512，与分诊探针一致）。
-/// 500/512 两臂红。
 #[test]
 fn medium_stroke_warns_on_top_level_when_size_is_clamped() {
     let mut workspace = workspace();

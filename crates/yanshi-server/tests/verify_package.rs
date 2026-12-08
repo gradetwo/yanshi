@@ -1,17 +1,4 @@
 //! **服务端 `verify_package` 的判据**（期 2 块 3，D2 + P2-12）。
-//!
-//! 五条判据，每条都能**红**（变异写在测试头上）：
-//!
-//! * `two_imports_verify_as_missing_body_0_missing_derived_2` —— 样本包
-//!   （2 笔 import）：`missing_body==0` + `missing_derived==2` + 两条恒等式；
-//!   朴素口径（只认 `blob_hash`/`blobs`）对照必须报缺 0（证明它漏检）。
-//! * `dropping_a_body_blob_flips_missing_body_and_completeness` —— 剔一个
-//!   真在用本体 ⇒ `missing_body` +1 且 `complete` 翻转。
-//! * `replayable_brush_bitmaps_are_omitted_not_missing` —— `omitted≠missing`：
-//!   可重放笔刷位图省掉不算缺，且算出的省掉数与 `BUILD-INFO` 记数一致。
-//! * `export_failure_deletes_the_target` —— P2-12：导出失败删目标文件
-//!   （`export_project` 与 `export_png` 各一例），成功时文件留着。
-//! * `verify_package_rejects_a_non_package` —— 非包 / 缺 `atoms.jsonl` 响亮报错。
 
 mod common;
 use common::call_owner as call;
@@ -28,7 +15,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// 造一个**干净的**临时目录 ✓ —— **它会先把同名目录删掉** ✗ ⇒ 一个测试里**只能调一次** ✓。
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -52,7 +38,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
         .unwrap();
     workspace
 }
-
 
 /// 导一张 64×64 的纯色 raw 位图（≥64 ⇒ 建 tile 索引 ⇒ 原子里有 `payload.tiles`）。
 fn import_raw(
@@ -114,7 +99,6 @@ fn verify(workspace: &mut Workspace, doc: &str, path: &std::path::Path) -> Value
 }
 
 /// **朴素口径**（`check_package.py` 的 C3）：只认 `blob_hash`/`hash`/`blobs` 键。
-/// 它必须漏掉 `payload.tiles` —— 这正是它对照的意义。
 fn naive_hashes(value: &Value, out: &mut BTreeSet<String>) {
     match value {
         Value::Object(map) => {
@@ -191,7 +175,6 @@ fn sample_pack(root: &std::path::Path, doc: &str) -> (Workspace, std::path::Path
 }
 
 /// **样本包（2 笔）⇒ `missing_body==0` + `missing_derived==2` + 恒等式** ✓。
-///
 #[test]
 fn two_imports_verify_as_missing_body_0_missing_derived_2() {
     let root = temp_dir("sample");
@@ -204,7 +187,6 @@ fn two_imports_verify_as_missing_body_0_missing_derived_2() {
     assert_eq!(report["missing_derived"], json!(2), "{report}");
     assert_eq!(report["missing_total"], json!(2), "{report}");
     assert_eq!(report["omitted"], json!(0), "{report}");
-    // **恒等式**（不是单点断言）：两栏之和 == 总数；引用 == 在包 + 真缺 + 省掉。
     let missing_body = report["missing_body"].as_u64().unwrap();
     let missing_derived = report["missing_derived"].as_u64().unwrap();
     let missing_total = report["missing_total"].as_u64().unwrap();
@@ -230,7 +212,6 @@ fn two_imports_verify_as_missing_body_0_missing_derived_2() {
         report["present"].as_u64().unwrap() + missing_total,
         "referenced == present + missing_total：{report}"
     );
-    // **派生的那 2 个必须恰好是 `payload.tiles`**（不是随便哪两个缺失）。
     let tiles: BTreeSet<String> = atoms_of(&pack)
         .iter()
         .filter_map(|atom| atom.get("payload")?.get("tiles")?.as_str())
@@ -273,7 +254,6 @@ fn two_imports_verify_as_missing_body_0_missing_derived_2() {
 }
 
 /// **剔一个真在用本体 ⇒ `missing_body` +1 且 `complete` 翻转** ✓。
-///
 #[test]
 fn dropping_a_body_blob_flips_missing_body_and_completeness() {
     let root = temp_dir("tamper");
@@ -318,13 +298,6 @@ fn dropping_a_body_blob_flips_missing_body_and_completeness() {
 }
 
 /// **`omitted≠missing`**：可重放笔刷位图省掉不算缺，且算出的数与 `BUILD-INFO` 记数一致。
-///
-/// **注意**：笔触原子**也有** `payload.tiles`——`brush_stroke` 是把一笔渲染成
-/// 合成位图再走 `import_image` 落账，笔触包围盒任一边 ≥ 64px 时 `import_image`
-/// 就建 tile 索引（`tools_bitmap.rs:292-304`）。所以这两笔各贡献 1 个派生
-/// 索引：`missing_derived == 2` 是对的（索引由可重放配方重建，不算缺本体），
-/// `missing_total == 2`、`omitted == 2`、`complete == true`。
-///
 #[test]
 fn replayable_brush_bitmaps_are_omitted_not_missing() {
     let root = temp_dir("omitted");
@@ -360,10 +333,8 @@ fn replayable_brush_bitmaps_are_omitted_not_missing() {
     assert_eq!(report["ok"], json!(true), "{report}");
     assert_eq!(report["complete"], json!(true), "{report}");
     assert_eq!(report["missing_body"], json!(0), "{report}");
-    // 派生缺 2 个是对的——索引由可重放配方重建，不算缺本体。
     assert_eq!(report["missing_derived"], json!(2), "{report}");
     assert_eq!(report["missing_total"], json!(2), "{report}");
-    // **派生的那 2 个必须恰好是两笔的 `payload.tiles`**（不是随便哪两个缺失）。
     let tiles: BTreeSet<String> = atoms_of(&pack)
         .iter()
         .filter_map(|atom| atom.get("payload")?.get("tiles")?.as_str())
@@ -381,7 +352,6 @@ fn replayable_brush_bitmaps_are_omitted_not_missing() {
         derived, tiles,
         "missing_derived 必须恰好是那两个 tile 索引：{report}"
     );
-    // **恒等式**：引用 == 在包 + 真缺 + 省掉（包里 0 个 blob，全省了）。
     assert_eq!(
         report["referenced"].as_u64().unwrap(),
         report["present_and_referenced"].as_u64().unwrap()
@@ -403,7 +373,6 @@ fn replayable_brush_bitmaps_are_omitted_not_missing() {
 }
 
 /// **P2-12：导出失败删目标文件**（旧的也不留，免得冒充新产物）；成功时文件留着。
-///
 #[test]
 fn export_failure_deletes_the_target() {
     let root = temp_dir("p212");
@@ -449,12 +418,6 @@ fn export_failure_deletes_the_target() {
 }
 
 /// **第 4 轮第 3 期口径簇 · 油画 P-5 回归**：同一批笔触原子，三处口径必须
-/// 各说各的、且核包只认净荷不认包络 —— `atoms.jsonl` 与 `list_atoms` 的 kind
-/// 全为 `import_image`，`get_stroke_log` 的 kind 全为 `brush`，而 `verify_package`
-/// `missing_body` 为 0、`omitted` 恰好等于包内缺失的不同本体哈希数
-/// （去重计数，不是笔数）；导出回执 `package_self_contained` 为假（包依赖
-/// import 重放，不是逐字节自含），而 `include_bitmaps: true` 的包为真。
-///
 #[test]
 fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
     let root = temp_dir("p5");
@@ -478,7 +441,6 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
         let drawn = pencil_stroke(&mut workspace, "doc_p5", id, points);
         assert_eq!(drawn["ok"], json!(true), "{drawn}");
     }
-    // 一笔矢量线：它不带位图引用（`draw_stroke` 保持自有 kind，不走 import_image 包络）。
     let vector = call(
         &mut workspace,
         "doc_p5",
@@ -490,7 +452,6 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
         }),
     );
     assert_eq!(vector["ok"], json!(true), "{vector}");
-    // **三处口径**：包络 kind 全为 import_image（笔触 3 笔），语义 kind 全为 brush。
     let pack = root.join("p5.yanshi");
     let exported = export_to(&mut workspace, "doc_p5", &pack, false);
     assert_eq!(exported["ok"], json!(true), "{exported}");
@@ -530,7 +491,6 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
         }),
         "笔触 origin 全为 drawn：{brush_atoms:?}"
     );
-    // 矢量笔不带位图引用：它的净荷里没有任何 64 位哈希。
     let vector_atom = atoms
         .iter()
         .find(|atom| atom.get("kind").and_then(Value::as_str) == Some("draw_stroke"))
@@ -587,7 +547,6 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
             .all(|entry| entry.get("kind").and_then(Value::as_str) == Some("brush")),
         "get_stroke_log kind 全为 brush：{log_brush:?}"
     );
-    // **核包**：omitted 恰好等于包内缺失的不同本体哈希集（去重，不是笔数）。
     let entries = read_tar(&std::fs::read(&pack).unwrap()).unwrap();
     let present: BTreeSet<String> = entries
         .iter()
@@ -636,9 +595,6 @@ fn p5_three_brush_strokes_judged_by_payload_not_envelope() {
 }
 
 /// **导出校验回执附 live 笔数（无撤销）**：`stroke_count` 必须等于
-/// `get_stroke_log` 的 `total`，`stroke_reverted_excluded` 为 0。
-///
-/// 无撤销时仍过、有撤销那条才红（两条互补）。
 #[test]
 fn verify_package_reports_live_stroke_count_without_revert() {
     let root = temp_dir("strokecount");
@@ -694,9 +650,6 @@ fn verify_package_reports_live_stroke_count_without_revert() {
 }
 
 /// **导出校验回执附 live 笔数（有撤销）**：撤掉一笔 ⇒ `stroke_count`
-/// 减 1、`stroke_reverted_excluded` 为 1、两栏之和等于撤销前的笔数。
-/// 口径说明：`stroke_count` 只数 live 笔，`stroke_reverted_excluded`
-/// 另计已撤销笔；无撤销时与原子计数一致，有撤销时不同。
 #[test]
 fn verify_package_stroke_count_excludes_reverted_strokes() {
     let root = temp_dir("strokerevert");
@@ -769,9 +722,6 @@ fn verify_package_stroke_count_excludes_reverted_strokes() {
 }
 
 /// **第 4 轮第 3 期口径簇 · 水彩 P2 反证边界**：真正的 `import_image` 工具导入
-/// （用户照片，无生成参数）本体缺失是**真实丢失** —— 全量包里抠掉照片本体 ⇒
-/// `missing_body == 1`、`complete` 为假；且那条原子的 `origin` 为 `imported`。
-///
 #[test]
 fn photo_body_loss_is_real_not_replayable() {
     let root = temp_dir("photo");
@@ -818,11 +768,6 @@ fn photo_body_loss_is_real_not_replayable() {
 }
 
 /// **第 4 轮第 3 期口径簇 · 水彩 P2 反证边界（导入侧）**：照片本体缺失在
-/// `blobs_unreplayable == 1`（按引用原子数），而不是 `ok` 背后的静默 0。
-/// 根因：`materialize_pending_replayable_blobs` 从前只对有 `source` 的原子
-/// 计数，无 `source` 的照片 / 媒体原子直接跳过。
-///
-/// 工作区，免得旧 blob 命中掩盖缺失。
 #[test]
 fn photo_body_loss_surfaces_as_unreplayable_on_import() {
     let root = temp_dir("photoloss");
@@ -858,7 +803,6 @@ fn photo_body_loss_surfaces_as_unreplayable_on_import() {
 }
 
 /// **第 4 轮第 3 期口径簇 · 老日志派生**：缺省包的原子行去掉 `payload.origin`
-///
 #[test]
 fn stripped_origin_on_old_log_still_derives_drawn() {
     let root = temp_dir("oldlog");
@@ -887,7 +831,6 @@ fn stripped_origin_on_old_log_still_derives_drawn() {
     assert_eq!(before["complete"], json!(true), "{before}");
     let before_omitted = before["omitted"].as_u64().unwrap();
     assert!(before_omitted >= 1, "缺省包应当有 omitted：{before}");
-    // **去掉每条原子行的 `payload.origin`**，其余条目原样重打。
     let bytes = std::fs::read(&pack).expect("读回");
     let mut entries = read_tar(&bytes).expect("读回");
     for entry in entries.iter_mut() {
@@ -927,8 +870,6 @@ fn stripped_origin_on_old_log_still_derives_drawn() {
 }
 
 /// **第 4 轮第 3 期口径簇 · `get_stroke_log` 计数**：缺省只返 50 条，
-/// 计数必须读 `total`（或传 `limit` 翻页），不能数 `entries` 条数。
-///
 #[test]
 fn stroke_log_default_page_is_50_and_total_counts_all() {
     let root = temp_dir("slog");

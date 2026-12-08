@@ -1,18 +1,9 @@
 //! **brush_stroke 缺 layer_id 时，报错要附当前文档的图层 id 列表**（报告 4 P1 残留小项）。
-//!
-//! **原症状**：detail 只有“缺少必填参数 layer_id”，调用方不知道该填哪个 id，
-//! 只能再调一次列表接口（或乱试几个 id）。
-//! **判据**：① 单调 registry.call 缺 layer_id ⇒ ok=false、invalid_argument，
-//! detail 保留原句且列出已建的两层；② batch 里同款缺失 ⇒
-//! failed_calls[0].error.context.detail 同样列出；③ 文档无存活图层时单独说
-//! （一个都没有），不给空列表。①②③ 都不改报错码与原句，只在后面附列表。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_p1", "human:1", "session:test")

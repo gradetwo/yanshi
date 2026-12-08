@@ -1,8 +1,4 @@
 //! C1-b 判据（期 2）：预览档与全档的渲染缓存必须分键——
-//! `preview_and_full_have_distinct_cache_keys`。同一份 DNG 字节以
-//! 全档与预览档（raw_options.preview_max_edge）各导入一个对象，
-//! 先后渲染：misses 恰为 2、两条目的尺寸不同；再渲全档应命中
-//! （键稳定，不是靠永远 miss 装分开）。feature `raw` 开时编译。
 #![cfg(feature = "raw")]
 
 mod common;
@@ -12,7 +8,6 @@ use std::path::PathBuf;
 use yanshi_core::Bbox;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
-
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
@@ -81,7 +76,6 @@ fn preview_and_full_have_distinct_cache_keys() {
     assert_eq!(put["ok"], json!(true), "{put}");
     let blob_hash = put["blob_hash"].as_str().unwrap().to_owned();
 
-    // 全档对象（左）与预览档对象（右，cap 64）各一份。
     let full = call(
         &mut workspace,
         "import_image",
@@ -104,7 +98,6 @@ fn preview_and_full_have_distinct_cache_keys() {
     );
     assert_eq!(preview["ok"], json!(true), "{preview}");
 
-    // 落账档位：全档记录无档位、预览记录记 64（分键的事实来源）。
     let full_record = &object_data(&workspace, "raw_full")["raw_develop"];
     assert_eq!(
         full_record["developed_max_edge"],
@@ -120,8 +113,6 @@ fn preview_and_full_have_distinct_cache_keys() {
 
     let stats = |workspace: &Workspace| workspace.document("doc_c1b").unwrap().bitmap_cache_stats();
 
-    // 导入的同步渲染（wait_for_render）已把两个对象各取过一次：
-    // entries=1、字节只有一份。分键成立时三者恰为两份各自的账。
     let settled = stats(&workspace);
     assert_eq!(
         settled.misses, 2,
@@ -134,7 +125,6 @@ fn preview_and_full_have_distinct_cache_keys() {
         "两条目字节 = 全档整幅 + 预览 64×42 线性载荷：{settled:?}"
     );
 
-    // 再渲两区：都应命中既有条目（键稳定，不是靠永远 miss 装分开）。
     workspace
         .render_region_raw("doc_c1b", Bbox::new(0.0, 0.0, 240.0, 160.0))
         .unwrap();

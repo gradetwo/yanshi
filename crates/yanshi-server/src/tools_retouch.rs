@@ -1,15 +1,4 @@
 //! 期 4 D1：频率分离 / 减淡加深（Retouch 层工具）。
-//!
-//! 两个工具都遵循「一个 changeset 落成」：先算像素、放 blob、再把
-//! 一组原子一次提交；任何一步失败 ⇒ 零原子落账（不留半套组）。
-//!
-//! **空间口径（实测优先，见 phase4-notes.md）**：引擎位图层在**线性光
-//! 预乘空间**合成（`tile.rs` + `blend.rs` 卷首），所以频率分离的载荷
-//! 公式 HF = (I − LF)/2 + 0.5 必须落在**合成发生的线性空间**里算，
-//! 再编码回 u8 烘焙；模糊本身仍在显示编码像素上算（与设计「对
-//! RGBA8 缓冲施加」同形）。烘焙字节是显示编码，单看高频层仍是
-//! 中灰细节图，编辑语义不变；半透明像素的组 alpha 不精确保持源
-//! alpha（图层 alpha 合成规则所限），FS 按不透明照片层设计。
 
 use serde_json::{json, Value};
 use yanshi_core::{
@@ -26,13 +15,8 @@ use super::{document_state, optional_str, require_str, ToolContext};
 use crate::service::Workspace;
 
 /// 频率分离重建容差（实测修正，见 [`fs_bake`] 的说明）：显示归一化单位。
-/// 设计原界 2/255 只在中高调成立；近黑强细节处 8 位 HF 字节的步进
-/// 经线性光 ×2 与暗部 EOTF 斜率（≈12.92）放大后可达约 16 LSB，
-/// 这是字节网格的物理极限，不是公式错误——自检界按实测放宽，
 const FS_MAX_ERROR: f32 = 20.0 / 255.0;
 /// 频率分离重建均值容差（实测修正：全幅渐变严苛图上均值 2.08 LSB，
-/// 故门限取 3——门限的职责是抓住公式改坏（均值会到 30+ 量级），
-/// 而不是认证不可见；不可见性由中高调 max ≤ 2 认证）。
 const FS_MEAN_ERROR: f32 = 3.0 / 255.0;
 /// FS / D&B 烘焙内存系数：源图 + 低频 + 高频 ≈ 12 B/px（设计 D1-1）。
 const FS_BYTES_PER_PIXEL: u64 = 12;
@@ -41,15 +25,9 @@ const FS_RADIUS_RANGE: (f64, f64) = (1.0, 64.0);
 /// D&B 曲线中点合法域（设计 D1-2：0.5 = 无效果）。
 const DB_MID_RANGE: (f64, f64) = (0.05, 0.95);
 /// 本引擎 `soft_light` 的**中性字节**（灰层法用它铺底）。
-///
 const DB_NEUTRAL_GRAY: u8 = 188;
-//
-// （`fix(render): seed adjustment-only layers from the content below`）把这件事改了：
-// 本引擎当前构建（`e0fd1052` + 本包）在 15900 上重测六个底色带：
-//
 
 /// 给定低频线性值与候选高频字节，走一遍 linear_light 重建，
-/// 返回重建后的显示编码字节（与引擎合成同式，含输出钳制）。
 fn fs_rebuild_byte(low_linear: f32, high_byte: u8) -> u8 {
     let high_linear = srgb_decode_extended(high_byte as f32 / 255.0);
     let out = (low_linear + 2.0 * high_linear - 1.0).clamp(0.0, 1.0);
@@ -57,18 +35,6 @@ fn fs_rebuild_byte(low_linear: f32, high_byte: u8) -> u8 {
 }
 
 /// FS 查表（P2-14）：三张 64K 字节表，把 `fs_bake` 里两轮逐像素 f32 循环
-/// （每像素每通道两次 `powf` 级编解码）换成查表 + 整数运算，输出逐位不变。
-///
-/// 精确性的根据：每张表的表项都由**同一个**原函数逐项生成（`OnceLock` 只算一次，
-/// 与 `color.rs` 的 256 项精确解码表同构）——查表只是省掉重复计算，不引入任何
-/// 新算式；循环里剩下的整数比较/取整与原式相同。
-/// * HF 最近编码字节：键 `(src_byte, low_byte)` → `nearest`（原 HF 循环的
-///   `round(encode((decode(src) − decode(low))/2 + 0.5))`）。
-/// * 重建字节：键 `(low_byte, candidate)` → [`fs_rebuild_byte`]（`low_linear` =
-///   `decode(low_byte)`，与 HF 循环传的值相同）。
-/// * 自检重建字节：键 `(high_byte, low_byte)` → 自检循环的 `rebuilt`——只计
-///   全不透明像素（`alpha_s = alpha_b = 1.0`），故重建字节只依赖这两个字节；
-///   表项按自检循环原样调用 [`blend_pixel`]（`linear_light`）算出。
 fn fs_hf_nearest_table() -> &'static [u8; 65536] {
     static TABLE: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -121,27 +87,6 @@ fn fs_check_rebuild_table() -> &'static [u8; 65536] {
 }
 
 /// 频率分离烘焙（纯函数，可单测）：源显示编码 RGBA8 ⇒（低频，高频，
-/// 重建最大误差，重建均值误差，中高调最大误差，不透明像素占比）。
-///
-/// 低频 = 显示编码空间高斯模糊；高频载荷在**线性空间**取
-/// HF_lin = (I_lin − LF_lin)/2 + 0.5 再编码回 u8（见模块卷首）。
-///
-/// **字节选取：最近重建，而非最近编码**（实测修正）：HF 字节按
-/// `round(encode(target))` 取时，暗部像素的重建误差会被 EOTF
-/// 陡峭段放大——HF 在中灰处 1 字节步进 ≈ 0.005 线性值，经线性光
-/// ×2 再经暗部斜率 ≈12.92 编码后可达 16 LSB（合成图实测：源 0、
-/// LF 42–140 的条纹像素重建为 15–16）。而钳制平台的存在使邻字节
-/// 所以：先取最近编码字节，若它重建误差 > 2 LSB，则在 ±2 窗内
-/// 即使如此，字节网格的物理极限仍在：近黑强细节处仍可能有数
-/// LSB 残差——自检界与响应字段如实反映这一点，不虚报 2 LSB。
-///
-/// 自检用引擎自己的 [`blend_pixel`]（linear_light）把烘焙字节重新
-/// 落一个重建不回来的组）。
-/// 误差统计口径：只计**全不透明邻域**像素（源 alpha 255 且模糊后
-/// alpha 255）——半透明邻域的组 alpha 本就无法精确保持，计入只会
-/// 制造假失败；占比随结果回带，调用方一眼可见统计覆盖了多少。
-///
-/// `fs_bake` 的输出：低频/高频烘焙字节 + 重建误差统计 + 分段耗时（P2-14）。
 #[derive(Debug)]
 pub(super) struct FsBakeOutput {
     /// 低频层字节（显示编码 RGBA8）。
@@ -172,8 +117,6 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
     let blur_start = std::time::Instant::now();
     let low = gaussian_blur_rgba8(source, width, height, sigma);
     let blur_ms = blur_start.elapsed().as_secs_f64() * 1000.0;
-    // 查表在循环外取一次（`OnceLock` 的原子检查只付一次；与 `color.rs` 的
-    // `srgb_decode_table` 同一动机）。
     let nearest_table = fs_hf_nearest_table();
     let rebuild_table = fs_rebuild_table();
     let hf_start = std::time::Instant::now();
@@ -191,7 +134,6 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
             if nearest_error <= 2 {
                 high[base + channel] = nearest;
             } else {
-                // 暗部/强对比处才搜：窗内按重建误差最小重选。
                 let mut best_byte = nearest;
                 let mut best_error = nearest_error;
                 for candidate in nearest.saturating_sub(2)..=nearest.saturating_add(2) {
@@ -214,16 +156,9 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
                 high[base + channel] = best_byte;
             }
         }
-        // 高频层 alpha = 源 alpha（低频层 alpha = 模糊后 alpha；组 alpha
-        // 合成规则见模块卷首的局限说明）。
         high[base + 3] = source[base + 3];
     }
     let hf_ms = hf_start.elapsed().as_secs_f64() * 1000.0;
-    // 自检：用引擎合成函数把烘焙字节重新合成，与源字节比对。
-    // 口径（实测修正）：只计「全不透明邻域」像素——源 alpha = 255 且
-    // 模糊后 alpha = 255。半透明邻域的组 alpha 本就无法精确保持
-    // （out_alpha = αs + αb(1−αs) ≠ 源 alpha），把那里的像素计入
-    // 只会让工具在任何带羽化边缘的图层上都自检失败（实测：透明
     let check_table = fs_check_rebuild_table();
     let check_start = std::time::Instant::now();
     let mut max_error = 0.0f32;
@@ -236,13 +171,11 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
             continue;
         }
         for channel in 0..3 {
-            // `(high 字节，low 字节)`，查表（表项即原式，见 `fs_check_rebuild_table`）。
             let rebuilt =
                 check_table[((high[base + channel] as usize) << 8) | low[base + channel] as usize];
             let error =
                 (rebuilt as i32 - source[base + channel] as i32).unsigned_abs() as f32 / 255.0;
             max_error = max_error.max(error);
-            // 中高调界 128：残差 ≈ HF 字节步进（≈0.0054 线性值）×
             if source[base + channel] >= 128 {
                 bright_max_error = bright_max_error.max(error);
             }
@@ -277,11 +210,6 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
 }
 
 /// 显示空间曲线中点 ⇒ 内核线性空间曲线点（D1-2）。
-///
-/// 内核 curves 点作用在线性缓冲上（预设数据里的 EOTF 转换后小值
-/// 即证），所以 x 与 y **都要**过 EOTF 解码：只转 y 会把中点从显示
-/// 0.5（线性 0.214）挪到线性 0.5（显示 0.735），中调位置整个错位。
-/// 端点 (0,0)/(1,1) 是 EOTF 不动点，原样保留。
 fn db_curve_points(mid_display: f64) -> Value {
     let x = srgb_decode_extended(0.5);
     let y = srgb_decode_extended(mid_display as f32);
@@ -301,22 +229,16 @@ pub(super) fn require_alive_layer(
 }
 
 /// 减淡加深组的**命名配方**（落组层原子的 `metadata`，随工程持久化）：
-/// 组层落盘名只存词干（用户数据），**显示名不落盘**——界面按配方与当前
-/// 界面语言拼 `「{base} · {减淡加深的当前语言词}」`（见 viewer 的
-/// `layerDisplayName`）。配方同时是服务端**认组的键**：用户改名不影响
-/// 复用（改名后界面原样显示新名，不再拼配方）。
 fn dodge_burn_name_recipe(base_name: &str) -> Value {
     json!({"name_recipe": {"kind": "dodge_burn", "base": base_name}})
 }
 
 /// 旧格式组名（命名配方上线前落盘的成品名）：旧工程里的组只有这个名字、
-/// 原样显示（界面同口径）。
 fn legacy_dodge_burn_group_name(base_name: &str) -> String {
     format!("「{base_name} · 减淡加深」")
 }
 
 /// 这一层是不是 `base_name` 的减淡加深组：配方匹配（kind+base）或
-/// 旧格式成品名相等，任一命中即是（新旧工程同口径）。
 fn is_dodge_burn_group(layer: &yanshi_core::Layer, base_name: &str) -> bool {
     let recipe_hit = layer.metadata.get("name_recipe").is_some_and(|recipe| {
         recipe.get("kind").and_then(Value::as_str) == Some("dodge_burn")
@@ -333,7 +255,6 @@ fn group_base_name(state: &yanshi_core::DocumentState, args: &Value, layer_id: &
 }
 
 /// 新图层原子（CreateLayer；不给 z_index ⇒ fold 自动取存活最大 +1，
-/// 组内按原子顺序自下而上排布）。
 pub(super) fn create_layer_atom(
     ctx: &ToolContext<'_>,
     layer_id: &str,
@@ -361,7 +282,6 @@ pub(super) fn create_layer_atom(
 }
 
 /// 位图对象原子（CreateObject + raster_patch；与 import_image 同形，
-/// 但这里直接落原子以便与组同属一个 changeset）。
 pub(super) fn raster_patch_atom(
     ctx: &ToolContext<'_>,
     object_id: &str,
@@ -392,13 +312,6 @@ pub(super) fn raster_patch_atom(
 }
 
 /// 频率分离：把源图层烘焙成低频 / 高频两层 + 两层绘画空层，装进一个组。
-///
-/// 参数：`layer_id`（必填）、`radius`（缺省 8.0，域 [1, 64]，即高斯
-/// sigma）、`name`（缺省源图层名）。原图层保留不动（隐藏与否由
-/// 调用方决定，工具不擅自改）。
-/// 返回：组与低/高层 id、半径、重建误差（最大/均值/统计占比）与烘焙
-/// 快照说明。低频层在下、高频层 blend_mode=linear_light 在上；两层
-/// 绘画空层分别供修低频色调与高频细节。
 pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let radius = args.get("radius").and_then(Value::as_f64).unwrap_or(8.0);
@@ -409,9 +322,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     require_alive_layer(&state, &layer_id)?;
     let (canvas_w, canvas_h) = (state.width, state.height);
     let base_name = group_base_name(&state, args, &layer_id);
-    // 对象级空层检查（渲染级检查不够：空层单层渲染会落到文档背景
-    // ——缺省不透明白底——于是“空层”会伪装成一张纯色图通过自检；
-    // 实测：空层 FS 曾返回全 0 误差通过。对象级才是真空）。
     let alive = state.alive_objects();
     let layer_objects: Vec<_> = alive
         .iter()
@@ -428,7 +338,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
     }) {
         return Err(crate::tools::err_detail!(PreconditionFailed, format!("图层 {layer_id} 只有调整/滤镜对象，没有可分离的像素" )));
     }
-    // ResourceExhausted 并给两个数字，不等 OOM killer 动手。
     let pixels = (canvas_w as u64).saturating_mul(canvas_h as u64);
     let estimated = pixels.saturating_mul(FS_BYTES_PER_PIXEL);
     let budget = Workspace::memory_budget_bytes();
@@ -550,8 +459,6 @@ pub(super) fn write_frequency_separation(ctx: &mut ToolContext<'_>, args: &Value
 }
 
 /// 减淡加深建组：curves 变体建两个带全黑蒙版的曲线层；gray 变体建
-/// 一个 50% 灰 soft_light 层。重复调用同组（按命名配方认，兼容旧格式
-/// 显示名由界面按当前语言拼（见 [`dodge_burn_name_recipe`]）。
 pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let mode = optional_str(args, "mode").unwrap_or_else(|| "curves".to_owned());
@@ -572,7 +479,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
     require_alive_layer(&state, &layer_id)?;
     let (canvas_w, canvas_h) = (state.width, state.height);
     let base_name = group_base_name(&state, args, &layer_id);
-    // apply_preset「更新而非叠加」家法；认组键是命名配方，旧工程
     if let Some(group_id) = state
         .layers
         .iter()
@@ -599,7 +505,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
             .filter(|layer| layer_ids.contains(&layer.id))
             .filter_map(|layer| layer.mask_id.clone())
             .collect();
-        // **P2-10**（期 2 块 2）：`mask_ids` 只有数组、无角色——调用方只能按
         let mask_of = |role: &str| -> Value {
             state
                 .layers
@@ -654,15 +559,12 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
         }));
     }
     let group_id = format!("layer_{}", yanshi_core::Ulid::new().encode());
-    // 而不是把中文成品名写死在工程里（旧工程的成品名只在认组时兼容）。
     let mut group_atom =
         create_layer_atom(ctx, &group_id, &base_name, Some("layer_group"), None, None);
     group_atom.payload["metadata"] = dodge_burn_name_recipe(&base_name);
     let mut atoms = vec![group_atom];
     let (layer_ids, object_ids, mask_ids, note) = match mode.as_str() {
         "gray" => {
-            // 中性灰烘焙层（fill_region 在本仓同样落位图快照，见工具说明）+
-            // soft_light 混合：灰层本身不改变画面，黑/白涂抹即减淡/加深。
             let gray: Vec<u8> = (0..(canvas_w as usize) * (canvas_h as usize))
                 .flat_map(|_| [DB_NEUTRAL_GRAY, DB_NEUTRAL_GRAY, DB_NEUTRAL_GRAY, 255u8])
                 .collect();
@@ -694,7 +596,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
             )
         }
         _ => {
-            // curves 变体：两层各挂一条曲线 + 一张全黑蒙版（画布 rect +
             let mut layer_ids = Vec::new();
             let mut object_ids = Vec::new();
             let mut mask_ids = Vec::new();
@@ -774,7 +675,6 @@ pub(super) fn write_dodge_burn_setup(ctx: &mut ToolContext<'_>, args: &Value) ->
     };
     let changeset = Changeset::new_id();
     ctx.commit_changeset(atoms, changeset)?;
-    //   （与复用路径的按名认角色互为印证：同一组的两次调用必须给出同一张映射。）
     let masks = if mode == "curves" {
         json!({
             "dodge": mask_ids.first().cloned(),
@@ -837,9 +737,6 @@ mod retouch_tests {
     }
 
     /// 烘焙自检的容差必须真生效：合成图上整体 max ≤ 20/255、
-    /// mean ≤ 3/255、中高调 max ≤ 2/255（实测刻画界，见 fs_bake 说明）；
-    /// 纯色块内部高频必须是线性 0.5 的 sRGB 编码（188 ± 1），
-    /// 否则「高频层」根本没在分离细节。
     #[test]
     fn fs_bake_reconstructs_within_tolerance() {
         let (width, height) = (64, 48);
@@ -854,8 +751,6 @@ mod retouch_tests {
             opaque_ratio: ratio,
             ..
         } = baked;
-        // 实测刻画界（见 fs_bake 说明）：严苛合成图上整体最大误差受 8 位
-        // 物理极限约束；中高调（源字节 ≥ 128）仍应 ≤ 2 LSB，均值 ≤ 3 LSB。
         assert!(max_error <= 20.0 / 255.0, "最大误差超刻画界：{max_error}");
         assert!(mean_error <= 3.0 / 255.0, "均值误差超刻画界：{mean_error}");
         assert!(
@@ -865,11 +760,6 @@ mod retouch_tests {
         assert_eq!(ratio, 1.0, "全不透明图统计占比应为 1");
         assert_ne!(low, source, "低频必须是模糊过的，不能原样返回源图");
         assert_ne!(high, source, "高频层是细节载荷，不能原样返回源图");
-        // 128：线性空间烘焙的中性点在字节上是 188（PS 显示空间烘焙
-        // 才是 128；两者中性灰不同，见工具说明，误用 128 涂抹会压暗）。
-        // 注意：sigma=8 时模糊半径 24，16×16 的块根本没有“内部”
-        // （窗内总混进块外像素），故中性点断言改用 sigma=2 的独立烘焙
-        // （半径 6，像素 (56,40) 的窗全在块内）。
         let high_small = fs_bake(&source, width, height, 2.0)
             .expect("小半径烘焙应当通过自检")
             .high;
@@ -884,7 +774,6 @@ mod retouch_tests {
     }
 
     /// 变异守卫（独立重算）：测试自己用引擎 blend_pixel 把烘焙字节
-    /// 重新合成，与源图比对——即使工具内的自检被改成恒过，本条
     #[test]
     fn fs_bake_recomposites_via_engine_blend() {
         let (width, height) = (64, 48);
@@ -970,9 +859,6 @@ mod retouch_tests {
     }
 
     /// P2-14：三张 FS 查表与原函数逐项相同（全 65536 项，不抽检）。
-    ///
-    /// 表项既然就是原函数的值，查表只是省掉重复计算；本条把"逐项相同"钉死：
-    /// （误差界 + 独立重算）是第二道网。
     #[test]
     fn fs_lookup_tables_match_original_functions() {
         let nearest_table = fs_hf_nearest_table();

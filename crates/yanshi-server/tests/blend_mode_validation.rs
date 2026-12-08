@@ -1,19 +1,9 @@
 //! **`blend_mode` 的值必须校验** ✓（真实用户报告 ✓）。
-//!
-//! **用户原话** ✓："当向 `update_layer` 传入非法或未实现的混合模式名称（如
-//! `patch: {"blend_mode": "invalid_str"}`）时 ✓，API 依然返回 `ok: true`
-//! 并把它直接写入不可变原子日志 `atoms.jsonl`，缺乏入参白名单校验" ✓。
-//!
-//! **为什么这条重要** ✓：渲染层遇到不认识的值会**静默退化为 `normal`** ✓
-//! ⇒ 调用方看到成功 ✓、画面**毫无变化** ✗ —— 与最初 `draw_shape` 那个 P0 **同一类病** ✓。
-//! **而报告顺带让我抓到一个真 bug** ✓：`difference` **本来就在**受支持清单里 ✓，
-//! 但 `from_name` 的匹配漏了它 ✗ ⇒ **写进去等于没写** ✗ ⇒ 本测试把它一起钉住 ✓。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -109,7 +99,6 @@ fn every_supported_blend_mode_can_actually_be_set() {
                 .with_wait_for_render(true, 4_000);
             registry().call(&mut ctx, "list_layers", &json!({}))
         };
-        // 而 `set_blend` 写的是 `layer_id: "L"` ✓ ⇒ 取 `first()` 会读到**默认层** ⇒ 断言必然失败 ✗。
         let stored = got["layers"]
             .as_array()
             .and_then(|layers| {

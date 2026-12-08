@@ -1,7 +1,3 @@
-//
-//
-//
-//   `cargo test -p yanshi-render --release --test tile_store_bench -- --nocapture`
 use std::time::Instant;
 use yanshi_render::buffer::Buffer;
 use yanshi_render::render::tile_from_buffer_preserving;

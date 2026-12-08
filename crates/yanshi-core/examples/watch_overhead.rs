@@ -1,23 +1,4 @@
 //! **★ 量一量"轮询跟尾"的空转开销（2026-10-15 ✓）★**
-//!
-//! **为什么要有它** ✗：用户对 `--watch` 的触发机制有两个要求 ——
-//! ① 更倾向**平台监听**（"轮询还是不优雅" ✓）；② 但**先担心浪费 CPU** ✓
-//! ⇒ ⇒ 所以**先量开销，再决定** ✓（不许凭感觉说"轮询很便宜" ✗）。
-//!
-//! **怎么量** ✓：按**真实节奏**空转（`--interval-ms` ✓ 默认 200 ms ＝ 5 Hz ✓），
-//! 期间**只有 `stat` ＋ 一次 `open`/`read`** ✓，跑 `--seconds` 秒 ✓，打印 **tick 数** ✓。
-//! **外部证据** ✓ 由调用方给：
-//!   * `/usr/bin/time -v` ⇒ **user/sys CPU 时间** ✓（这才是"浪费 CPU"的直接读数 ✓）；
-//!   * `strace -c -f` ⇒ **系统调用次数** ✓（每 tick 应当是常数个小调用 ✓）。
-//!
-//! **两种节奏都要量** ✓：① **单文档**（1 个 follower ✓）；② **多文档**（N 个 ✓ ——
-//! 这才是真正的风险面 ✗：N 个文档 ⇒ N 个 follower ⇒ N × 5 Hz 次 stat ✓）。
-//!
-//! 用法 ✓：
-//! ```text
-//! cargo run --release -p yanshi-core --example watch_overhead -- --docs 1
-//! cargo run --release -p yanshi-core --example watch_overhead -- --docs 50
-//! ```
 use std::io::Write;
 use std::time::{Duration, Instant};
 

@@ -1,7 +1,3 @@
-//
-//
-//
-// **∴ 用法 ✗**：`cargo test -p yanshi-render --release --test fill_alloc_bench -- --nocapture`
 use std::time::Instant;
 
 fn fill_current(w: u32, h: u32, pixel: [f32; 4]) -> Vec<f32> {

@@ -1,19 +1,4 @@
 //! `list_brushes` 分页：先过滤再切片，缺省行为不变。
-//!
-//! 覆盖：
-//! ① 不传 limit/offset ⇒ 完整列表＋分页字段与旧口径一致（count == 数组长、
-//!   total == count、has_more 为假、next_offset 为空）；
-//! ② limit/offset 翻页 ⇒ 两页名字恰好是裸调用列表的对应切片、互不重叠、
-//!   next_offset 链式衔接；
-//! ③ filter＋分页 ⇒ 先过滤再切片（分页结果等于过滤后全量的对应切片，
-//!   不是先切片再过滤）；
-//! ④ limit 为 0 ⇒ 空页＋真实 total（只取总数的探针，不报错）；
-//! ⑤ offset 超出总数 ⇒ 空页、不报错、has_more 为假；
-//! ⑥ 非法值（负数、小数、字符串）⇒ invalid_argument，不许静默当缺省；
-//! ⑦ 整数浮点（5.0）⇒ 接受为 5（与 get_log 的计数参数同一口径）。
-//!
-//! 每条断言的输入都真实触发被查情况（非空集恒真）：裸调用总数先断言 > 0，
-//! 过滤用资产里确实有 11 支的 pencil（断言过滤后 ≥ 6 支才做切片对照）。
 
 mod common;
 use common::{registry};
@@ -27,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// 落盘工作区 + 内置资产目录指向仓库里的 `assets/`（要列真笔刷）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {
@@ -57,8 +41,6 @@ fn names(response: &Value) -> Vec<String> {
 }
 
 /// **并行测试各用各的目录**：同一测试二进制里的用例共享进程 id，
-/// 只用 pid 作目录名时后建文档的用例会撞上“文档已存在于磁盘”而误红
-/// （盒上首跑 5 过 2 败正是此因，不是分页逻辑问题）。
 static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn setup() -> (Cleanup, Workspace) {
@@ -187,7 +169,6 @@ fn limit_zero_is_a_count_only_probe() {
     );
     assert_eq!(probe["has_more"], json!(true), "{probe}");
     assert_eq!(probe["next_offset"], json!(0), "{probe}");
-    // brushes_available 看的是总数，不是本页条数：空页也不该报“无笔刷”。
     assert_eq!(probe["brushes_available"], json!(true), "{probe}");
 }
 

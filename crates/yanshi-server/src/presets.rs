@@ -1,20 +1,4 @@
 //! **风格预设系统**（设计文档 `docs/design/style-preset-system.md`）。
-//!
-//! **边界**：本模块只做三件事——① 加载并校验预设库（内置 JSON + `YANSHI_PRESET_DIR`
-//! 外挂覆盖）；② 把一个预设按 `strength` / `knobs` **展开**成一串已有的调整/滤镜
-//! 操作（纯函数，不碰文档）；③ 四个工具的处理器（`list_presets` / `get_preset` /
-//! `apply_preset` / `preview_preset`），其中 `apply_preset` 的落成**只走既有路径**：
-//! 新对象走 `write_add_effect`、已存在对象走 `write_update_effect`（Supersede 合并）。
-//!
-//! **为什么不造新原子**：设计文档第一核对项已查清——core 的 `CreateStyle` 载荷是
-//! 文档样式实体（画笔/调色板/纹理），不是照片调整配方，两者不是同一物 ⇒ 不硬塞。
-//! 预设对象用**确定性 `object_id`**（`preset_<预设id>_<c|s>_<序号>_<类型>`），
-//! 二次应用同 id 命中更新路径 ⇒ 「更新而非叠加」。
-//!
-//! **strength 语义**：风格段每个参数在数据里声明 `neutral`（中性值）；
-//! 实际值 = 中性值 +（配方值 − 中性值）× strength，数组/对象逐分量递归；
-//! 没有声明中性值的键是**固定参数**（seed/size/radius/channel 等），strength 不动它。
-//! ⇒ **可测性质**：strength = 0 时风格段每个可插值参数恰等于其中性值（见本模块测试）。
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -149,9 +133,6 @@ fn preset_err(detail: String) -> YanshiError {
 }
 
 /// 加载预设库：内置打底；`YANSHI_PRESET_DIR` 若已设置，读其中同名文件按 id 合并
-/// （同 id 覆盖、新 id 追加，来源标 `external`）。
-///
-/// 缺的是哪个文件；绝不装作没设置过环境变量。
 pub(super) fn load_preset_library() -> Result<PresetLibrary> {
     let mut library: PresetLibrary = serde_json::from_str(BUILTIN_PRESETS_JSON)
         .map_err(|e| preset_err(format!("内置预设库解析失败（数据文件损坏）：{e}")))?;
@@ -304,7 +285,6 @@ pub(super) fn find_preset<'a>(
 }
 
 /// 递归插值：数字线性；数组逐分量（长度必须一致）；对象逐键（键集必须一致）；
-/// 布尔/字符串等非数值只允许两端相等（原样返回），否则报错——不许静默取一端。
 fn interpolate(recipe: &Value, neutral: &Value, t: f64, what: &str) -> Result<Value> {
     match (recipe, neutral) {
         (Value::Number(r), Value::Number(n)) => {
@@ -359,7 +339,6 @@ fn interpolate_range(low: &Value, high: &Value, t: f64, what: &str) -> Result<Va
 }
 
 /// 把展开后的参数钳制到 `validate_effect` 的允许范围（插值/旋钮都可能越界；
-/// 钳制表与 `tools_effect.rs` 的数值检查同口径，只收本系统用到的效果）。
 fn clamp_params(kind: &str, type_name: &str, params: &mut Value) {
     let checks: &[(&str, f64, f64)] = match (kind, type_name) {
         (_, "brightness_contrast") => &[("brightness", -1.0, 1.0), ("contrast", 0.0, 8.0)],
@@ -396,8 +375,6 @@ fn clamp_params(kind: &str, type_name: &str, params: &mut Value) {
         (_, "sharpen") => &[("amount", 0.0, 5.0), ("radius", 1.0, 8.0)],
         _ => &[],
     };
-    // 三元组类参数（color_balance / split_toning 的影调档、selective_color 的偏移）
-    // 分量范围 [-1, 1]，逐分量钳制。
     if let Some(object) = params.as_object_mut() {
         for (key, low, high) in checks {
             if let Some(value) = object.get(*key).and_then(Value::as_f64) {
@@ -420,12 +397,6 @@ fn clamp_params(kind: &str, type_name: &str, params: &mut Value) {
 }
 
 /// 把一套预设展开成操作清单（纯函数，不碰文档）。
-///
-/// - `strength`：有限且在 [0, 1]，否则报错并写出收到的值；
-/// - `knobs`：键必须是该预设声明的旋钮 id，值必须是 [min, max] 内的数字，
-///   否则报错并写出旋钮名与收到的值；没给的旋钮不覆盖（配方值原样）；
-/// - 修正段原样（`include_correction = false` 时整段跳过）；风格段逐参数插值后
-///   再施加旋钮覆盖，最后统一钳制。
 pub(super) fn expand_preset(
     preset: &StylePreset,
     strength: f64,
@@ -438,7 +409,6 @@ pub(super) fn expand_preset(
             preset.id
         )));
     }
-    // 旋钮先全量校验（任一非法整组不展开，与落成的原子性口径一致）。
     for (key, value) in knobs {
         let Some(knob) = preset.knobs.iter().find(|k| &k.id == key) else {
             return Err(preset_err(format!(
@@ -498,7 +468,6 @@ pub(super) fn expand_preset(
                     &format!("预设「{}」{} 的参数 {key}", preset.id, op.type_name),
                 )?
             } else if op.type_name == "black_and_white" && key == "amount" {
-                // 无论数据里有没有声明 neutral.amount；著录缺省 1.0 时即 strength × 1.0。
                 interpolate(
                     recipe_value,
                     &json!(0),
@@ -519,7 +488,6 @@ pub(super) fn expand_preset(
             object_id: format!("preset_{}_s_{index:02}_{}", preset.id, op.type_name),
         });
     }
-    // 旋钮覆盖（只动风格段；覆盖后仍要钳制）。
     for (key, value) in knobs {
         let knob = preset
             .knobs
@@ -652,10 +620,6 @@ pub(super) fn read_get_preset(_ctx: &mut ToolContext<'_>, args: &Value) -> Resul
 }
 
 /// 代理分辨率下效果与成品不同的操作（期 4 D2-1）：像素半径类
-///（clarity/texture）、邻域阈值类（glow）。逐像素颜色操作与几何归一化
-/// 的 vignette 不受分辨率影响，不在此列。规格点名的 grain 在本仓内核
-/// 操作名单里不存在（filter.rs 无此名），故不列入——grain 操作若日后
-/// 落地，须同步补进本表，否则 scale_notes 会漏报。
 const PREVIEW_SCALE_SENSITIVE_OPS: [&str; 3] = ["clarity", "texture", "glow"];
 
 /// `preview_preset` 的 `render` 参数（缺省 max_edge 512、format jpeg）。
@@ -676,7 +640,6 @@ enum PreviewFormat {
 }
 
 /// 解析 `render` 参数：缺席 ⇒ 不渲染（None，老行为逐字不变）；
-/// 不静默取缺省）。
 fn parse_preview_render(args: &Value) -> Result<Option<PreviewRender>> {
     let Some(render) = args.get("render") else {
         return Ok(None);
@@ -732,9 +695,6 @@ fn parse_preview_render(args: &Value) -> Result<Option<PreviewRender>> {
 }
 
 /// 盒式降采样（纯函数）：长边 ≤ max_edge 时原样返回（逐字节同一份，
-/// 保证“原生即 ≤max_edge 的图预览与 apply 逐像素相等”的测试前提）；
-/// 超出时按盒平均降采样（每个输出像素 = 覆盖源像素的均值，向零取整）。
-/// 输入尺寸为 0 时不做除法，直接原样返回，调用方随后响亮拒绝。
 pub fn box_downsample(
     pixels: &[u8],
     width: u32,
@@ -799,8 +759,6 @@ fn preview_scale_notes(ops: &[ExpandedOp]) -> String {
 }
 
 /// JPEG 编码（期 4 D2-1）：本仓此前只有 JPEG 解码、无编码器，预览
-/// 的默认格式需要它（base64 体积约为 PNG 的十分之一）。RGBA 对白底
-/// 合成后转 RGB（JPEG 无 alpha 通道）。
 fn encode_jpeg(width: u32, height: u32, rgba8: &[u8]) -> Result<Vec<u8>> {
     let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
     for pixel in rgba8.chunks_exact(4) {
@@ -827,11 +785,6 @@ struct ProxyImage<'a> {
 }
 
 /// `preview_preset` 的渲染路径（期 4 D2-1）：取源图层整幅像素 → 盒式
-/// 降采样 → 临时文档（画布 = 代理尺寸、背景 = 源文档背景）→ 落代理图
-/// → 用与 `apply_preset` 同一份落成循环（`land_expanded_ops`）落展开
-/// 串 → 整幅渲染 → 按 format 编码 → base64 回带。临时文档的删除由
-/// 调用方（`render_preview_image`）在所有出口执行，本函数只负责建
-/// 与渲染。
 fn render_preview_in_temp_doc(
     ctx: &mut ToolContext<'_>,
     preset: &StylePreset,
@@ -854,8 +807,6 @@ fn render_preview_in_temp_doc(
     let mut temp_ctx =
         ToolContext::new(&mut *ctx.workspace, temp_id, actor, session).with_owner(owner);
     temp_ctx = temp_ctx.with_role(role);
-    // 底图：一个图层 + 一张代理位图（与 import_image 同形，直接落原子
-    // 以便与后续落成同属临时文档的原子流；复用 D1 的原子 helper）。
     let base_layer_id = format!("layer_{}", yanshi_core::Ulid::new().encode());
     let hash = temp_ctx.workspace.put_blob(proxy.pixels)?;
     let object_id = format!("obj_{}", yanshi_core::Ulid::new().encode());
@@ -879,7 +830,6 @@ fn render_preview_in_temp_doc(
         ),
     ];
     temp_ctx.commit_changeset(atoms, Changeset::new_id())?;
-    // 与 apply_preset 同一份落成循环（不是复制品）：临时文档全新，
     let alive: BTreeMap<String, &yanshi_core::Object> = BTreeMap::new();
     let landed = land_expanded_ops(&mut temp_ctx, &base_layer_id, ops, &alive, &|_| {
         format!("preset:{}", preset.id)
@@ -906,8 +856,6 @@ fn render_preview_in_temp_doc(
 }
 
 /// 错误路径上把临时文档删除失败的警告拼进错误 detail（C5-9）。
-/// `outcome?` 会丢弃已收集的 `warnings`，须在传播前合并，否则残留
-/// 临时文档的 id 与原因无法回带；无警告时原样返回错误。
 fn with_delete_warnings(mut error: YanshiError, warnings: &[String]) -> YanshiError {
     if warnings.is_empty() {
         return error;
@@ -923,10 +871,6 @@ fn with_delete_warnings(mut error: YanshiError, warnings: &[String]) -> YanshiEr
 }
 
 /// 渲染路径的外层：取源像素、降采样、建临时文档、渲染，并在**所有
-/// 出口**删除临时文档。删除失败只在成功响应里以 `warnings` 留痕；
-/// 错误路径上删除同样会尝试，删失败的信息拼进错误 detail 回带
-/// （C5-9：`outcome?` 会丢弃已收集的 warnings，须在传播前合并；
-/// 残留临时文档仍须手动删除）。
 fn render_preview_image(
     ctx: &mut ToolContext<'_>,
     preset: &StylePreset,
@@ -976,8 +920,6 @@ fn render_preview_image(
             "临时文档 {temp_id} 删除失败：{error}（残留文档需手动删除）"
         ));
     }
-    // C5-9：错误路径上 `outcome?` 会丢弃已收集的 warnings，须先合并
-    // 再传播，否则删失败的临时文档 id 与原因无法回带。
     let mut rendered = match outcome {
         Ok(rendered) => rendered,
         Err(error) => return Err(with_delete_warnings(error, &warnings)),
@@ -993,7 +935,6 @@ pub(super) fn read_preview_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let preset = find_preset(&library, &preset_id)?;
     let (strength, knobs, include_correction) = parse_expand_args(preset, args)?;
     let ops = expand_preset(preset, strength, &knobs, include_correction)?;
-    // 预览也要过一遍真实参数校验：展开结果非法时在这里就报，不等 apply 才发现。
     for op in &ops {
         let kind = effect_kind_of(op)?;
         validate_effect(kind, &op.type_name, &op.params).map_err(|e| {
@@ -1006,8 +947,6 @@ pub(super) fn read_preview_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             ))
         })?;
     }
-    // 不给 render ⇒ 响应与此前逐字一致（老调用方零影响）；给 ⇒ 走临时
-    // 文档渲染，渲染字段平铺进响应，notes 不再说“不渲染”。
     let render = parse_preview_render(args)?;
     let mut response = json!({
         "preset_id": preset.id,
@@ -1053,8 +992,6 @@ fn effect_kind_of(op: &ExpandedOp) -> Result<EffectKind> {
 }
 
 /// 已展开操作串的落成结果（期 4 D2-1 抽出，供 `apply_preset` 与
-/// `preview_preset` 的渲染路径共用——展开器（`expand_preset`）与
-/// 落成循环各只有一份，不许复制第二份）。
 pub(super) struct LandedOps {
     /// 新建的对象 id。
     pub created: Vec<String>,
@@ -1063,15 +1000,10 @@ pub(super) struct LandedOps {
     /// 走期 1 E-b 复活支路的对象 id（不许混进 created 冒充新建）。
     pub revived: Vec<String>,
     /// 最后一笔的工具回执；展开为空时为 None（apply 侧此时 expect 失败，
-    /// 与抽出前行为一致；preview 渲染侧不依赖它）。
     pub last: Option<Value>,
 }
 
 /// 按序落成一串已展开操作（新走 add、已有走 update、墓碑走 add 的
-/// 复活支路）。调用方须先做全量校验（apply 侧的第一阶段）；preview
-/// 对象名由 namer 闭包给：apply/preview 传 preset 名闭包，期 4 D3
-/// 的 `auto_retouch` 传 object_id→中文组名查表闭包（落成循环仍只
-/// 有一份，不许为 auto 复制第二份）。
 pub(super) fn land_expanded_ops(
     ctx: &mut ToolContext<'_>,
     layer_id: &str,
@@ -1110,7 +1042,6 @@ pub(super) fn land_expanded_ops(
                 }),
                 kind,
             )?;
-            // 复活的对象单列点名（期 1 E-b）：不许混进 created 冒充新建。
             if result["revived"] == json!(true) {
                 revived.push(op.object_id.clone());
             } else {
@@ -1129,13 +1060,6 @@ pub(super) fn land_expanded_ops(
 }
 
 /// `apply_preset`：展开 → **全量校验**（图层存在、每笔过 `validate_effect`、
-/// 已存在的同 id 对象类型/效果名一致）→ 按序落成。
-/// 新对象走 `write_add_effect`；已存在的确定性 id 走 `write_update_effect`
-/// （Supersede 合并；预设同一笔的参数键集恒定 ⇒ 合并即全量替换该笔参数）。
-/// **已删除的同 id 对象（墓碑）走复活路**（期 1 E-b）：一期先查类型/
-/// 效果名/图层一致，二期经 `write_add_effect` 的复活支路 Revert 墓碑 +
-/// 整组换新，响应以 `revived_object_ids` 点名——二次 apply 不再撞
-/// fold 的「已存在」整组失败。
 pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let library = load_preset_library()?;
     let preset_id = require_str(args, "preset_id")?;
@@ -1144,7 +1068,6 @@ pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let (strength, knobs, include_correction) = parse_expand_args(preset, args)?;
     let ops = expand_preset(preset, strength, &knobs, include_correction)?;
 
-    // ---- 第一阶段：全量校验（这一段一个原子都不提交）----
     let state = document_state(ctx)?;
     if !state.layers.contains_key(&layer_id) {
         return Err(crate::tools::err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在"))
@@ -1155,9 +1078,6 @@ pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .into_iter()
         .map(|object| (object.id.clone(), object))
         .collect();
-    // 墓碑对象（期 1 E-b）：确定性 id 撞已删除对象时二期走复活路，
-    // 但类型/效果名/图层一致性必须在一期就查完（整组不落成的口径
-    // 对复活同样成立）——不一致宁可整组拒绝，不许落一半才发现。
     let tombstoned: BTreeMap<String, &yanshi_core::Object> = state
         .objects
         .values()
@@ -1213,7 +1133,6 @@ pub(super) fn write_apply_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }
     }
 
-    // ---- 第二阶段：按序落成（抽出 land_expanded_ops，与 preview 渲染共用）----
     let landed = land_expanded_ops(ctx, &layer_id, &ops, &alive, &|_| {
         format!("preset:{}", preset.id)
     })?;
@@ -1292,8 +1211,6 @@ mod preset_expander_tests {
 
     #[test]
     fn clamp_params_hsl_keeps_renderer_domain() {
-        // G-09 补充件：clamp_params 的 hsl 表是 validate_effect 标量表的镜像
-        // （同口径），须同幅放宽；否则 hue 270 / sat 6 会在展开时被静默钳回 180/4。
         let mut params = json!({"hue": 270.0, "saturation": 6.0, "lightness": 0.5});
         clamp_params("adjustment", "hsl", &mut params);
         assert_eq!(params["hue"].as_f64(), Some(270.0), "hue 270 不应被钳制");
@@ -1313,9 +1230,6 @@ mod preset_expander_tests {
     }
 
     /// 数值感知的深比较：JSON 里 `0` 与 `0.0` 是不同表示但同一个数，
-    /// 本系统的恒等式断的是「数」不是「序列化表示」，所以数字按 f64 比、
-    /// 数组/对象递归，其余按原值比。（若用 assert_eq，第一版就栽在这里：
-    /// 插值产物恒是 f64，而数据文件里中性值写的是整数 0。）
     fn assert_json_number_eq(actual: &Value, expected: &Value, what: &str) {
         match (actual, expected) {
             (Value::Number(a), Value::Number(e)) => {
@@ -1355,7 +1269,6 @@ mod preset_expander_tests {
                         ),
                     );
                 }
-                // 固定参数（无中性声明）在 strength=0 时必须是配方原值。
                 for (key, recipe_value) in recipe.params.as_object().unwrap() {
                     if !recipe.neutral.contains_key(key) {
                         assert_eq!(
@@ -1431,7 +1344,6 @@ mod preset_expander_tests {
             detail.contains("no_such_knob"),
             "未知旋钮报错必须写出旋钮名：{detail}"
         );
-        // 已知旋钮越界也要报错并写出值。
         let known = preset.knobs[0].id.clone();
         let mut knobs = Map::new();
         knobs.insert(known.clone(), json!(7.0));
@@ -1498,10 +1410,6 @@ mod preset_expander_tests {
     }
 
     /// 「抬黑点」类旋钮的方向守卫：fade（小清新）与 matte（电影）必须抬
-    /// **曲线首点的输出 y**，旋钮越大首点越高。`levels.black` 是输入黑点，
-    /// 加大只会把暗部往黑里压、方向相反——2026-10-23 首版数据曾把这两个
-    /// 旋钮错挂在 levels.black 上（描述写「抬量」、实际越拧越黑），本断言
-    /// 把方向钉死：谁再把目标改回 levels，这条立刻红。
     #[test]
     fn lift_knobs_raise_curve_first_point_not_levels_black() {
         let library = builtin();
@@ -1528,7 +1436,6 @@ mod preset_expander_tests {
     }
 
     /// 盒式降采样：长边 ≤ max_edge 时原样（逐字节同一份）；超出时
-    /// 尺寸按长边缩放、2×2 盒均值精确（向零取整）。
     #[test]
     fn box_downsample_identity_and_average() {
         let pixels = vec![
@@ -1556,7 +1463,6 @@ mod preset_expander_tests {
     }
 
     /// render 参数解析：缺省 max_edge 512 / format jpeg；非法值与未知键
-    /// 一律响亮拒绝（不静默取缺省）。
     #[test]
     fn parse_preview_render_defaults_and_rejections() {
         let none = parse_preview_render(&json!({})).unwrap();
@@ -1605,8 +1511,6 @@ mod preset_expander_tests {
             notes.contains("clarity"),
             "含 clarity 时 scale_notes 必须点名：{notes}"
         );
-        // 空分支不用库预设测：22 套库预设全含 clarity/texture/glow
-        // 中至少一种（实测），故用合成操作串直接断空分支。
         let clean_ops = [
             ExpandedOp {
                 segment: "style".to_owned(),
@@ -1633,10 +1537,6 @@ mod preset_expander_tests {
     }
 
     /// C5-9：错误路径上删除失败的警告必须拼进错误 detail（否则残留
-    /// 临时文档的 id 与原因无法回带）；无警告时错误原样返回。
-    /// 注：渲染失败 + 删除失败同时发生经公开工具 API 无法确定性触发，
-    /// 故本条钉住合并语义本身；调用处接线（`render_preview_image` 的
-    /// `match outcome`）靠审查 + 手动复核，见包说明。
     #[test]
     fn delete_warnings_are_appended_to_error_detail() {
         let error = preset_err("渲染失败".to_owned());

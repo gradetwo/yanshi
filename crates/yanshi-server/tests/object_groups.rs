@@ -1,17 +1,9 @@
 //! 对象组（设计 9：`create_group` / `add_to_group` / `remove_from_group` / `set_group_transform`）。
-//!
-//! **本片的目标只有一条 ✓：成员要"一起动"** ✓ —— 这是用户能直接看到、也是组存在的理由 ✓。
-//! 设计给出的完整链路是**派生解析**（9.2 `resolve_object` ✓、9.3 缓存共享与依赖图失效 ✓、
-//! 循环引用检测 ✓）；本片**只做组** ✓，用"把平移增量作用到成员自身 transform 上"这条
-//! 最小且处处自洽的路径 ✓ ⇒ 渲染 ✓、包围盒 ✓、命中测试 ✓、脏区规划 ✓ 都无需改动就正确 ✓
-//!（见 `fold.rs` 里那段说明 ✓，其中也写明了**边界**：一般仿射、成员级 override、组嵌套尚未实现 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_group", "human:1", "session:test")

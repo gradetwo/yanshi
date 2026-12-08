@@ -1,14 +1,4 @@
 //! 守卫：**仓库里调用到的工具名必须都真实存在于注册表**。
-//!
-//! 起因：我在一天之内因为**凭印象写工具名**而浪费了四次排查 ——
-//! `atom.id`（实际 `atom_id`）、`effect.name`（实际 `adjustment_type`/`filter_name`）、
-//! `yanshi://blob/<hash>`（实际响应里已改写成 `/api/blob/<hash>`）、
-//! `apply_adjustment`（实际不存在，应为 `add_adjustment`）✗。
-//! 前三次是"猜响应字段"，第四次是"猜工具名" ✓ —— 后者可以在仓库内**自动守住** ✓。
-//!
-//! 因此本测试扫描查看器与浏览器检查脚本里的工具名调用，逐一核对注册表 ✓。
-//! 名字写错会在 `cargo test` 阶段就被拦住，而不是等到线上探针返回
-//! 「未知工具 xxx」才被发现 ✓。
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -51,8 +41,6 @@ fn every_tool_name_used_in_the_repo_exists_in_the_registry() {
         .collect();
     assert!(registered.len() > 27, "注册表应包含核心层之外的扩展工具");
 
-    // ⇒ **∴ 骨架里已无任何工具调用 ✓** ⇒ 把它留在列表里会让"每个来源都应有工具调用"这条断言误报 ✗
-    //（本轮实测：`viewer.rs 里应至少调用一个工具` ✓）⇒ **∴ 只列真正的页面源 ✓**。
     let sources = [
         root.join("crates/yanshi-http/assets/viewer-app.js"),
         root.join("scripts/browser-ui-check.mjs"),
@@ -76,15 +64,11 @@ fn every_tool_name_used_in_the_repo_exists_in_the_registry() {
 }
 
 /// 反向守卫：查看器里**以字面量出现**的工具名必须仍然存在（避免名字被改乱后测试空转）。
-///
-/// 注意：多数工具（`fill`、`create_mask`、`move_object` 等）是由 `state.tool` **变量**传入的，
-/// 因此这里只断言确实以字面量出现的那些 ✓；动态名字来自内核工具目录与 `state.tool`，
 #[test]
 fn the_viewer_still_calls_its_literal_tools() {
     let root = repo_root();
     let mut text = std::fs::read_to_string(root.join("crates/yanshi-http/src/viewer.rs"))
         .expect("应能读取查看器骨架");
-    // **(A)①：主脚本已是独立资产** ✓ ⇒ 字面量工具名要连它一起看 ✓（**只看骨架会漏掉全部工具调用** ✗）。
     text.push_str(
         &std::fs::read_to_string(root.join("crates/yanshi-http/assets/viewer-app.js"))
             .expect("应能读取查看器主脚本资产"),

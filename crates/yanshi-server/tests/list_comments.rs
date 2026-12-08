@@ -1,15 +1,9 @@
 //! **`list_comments`** ✓ —— 协作通道的**可读一侧** ✓。
-//!
-//! **为什么有这条测试** ✓：`comment` 一直**能写** ✓，但此前**没有任何读工具** ✗ ——
-//! `get_log` 与 `find_atom` 都只返回**元数据** ✓（不含净荷 ✗）⇒ 评论**写进去读不回来** ✗。
-//! 这条测试把"**写进去、读回来、正文一致**"钉死 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_cm", "human:1", "session:test")

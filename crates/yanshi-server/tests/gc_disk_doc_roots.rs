@@ -1,20 +1,4 @@
 //! **run_gc 根集必须覆盖磁盘上未加载的文档**（GC 隔离包诚实记录的同类缺口）。
-//!
-//! **⇒ 缺口**：`Workspace::gc_inputs` 只遍历本进程内存里的文档
-//! （`self.documents.values()`）。磁盘上已落盘、但本进程从未加载的文档，
-//! 其日志引用对根集零贡献 ⇒ 只被这类文档引用的旧 blob（年龄 ≥ 7 天 TTL）
-//! 会被判成孤儿删掉，文档再打开就缺像素。
-//! **⇒ 场景**：工作区 A 建文档 D、入库 blob X、提交引用 X 的原子后丢弃
-//! 工作区（D 只剩磁盘上的 atoms.jsonl）；工作区 B 在同一 root 上新建、
-//! 从不打开 D，跑 `collect_garbage`。
-//! **⇒ 断言看身份不看计数**（blob_gc.rs 的教训：一次提交会顺带产生预览
-//! blob，当时无人引用 ⇒ 进孤儿级 ⇒ 全局计数会被搅乱）。
-//!
-//! **对照**：B 先打开 D 再跑 GC，X 必须保留（内存文档路径本就覆盖根集）。
-//! **否定情形**（brief 里的“内存里持有但不落盘”）：file-store 工作区的
-//! commit 同步写 atoms.jsonl（本文件 setup 里断言），所以“在内存、不在盘上”
-//! 的文档只存在于 put→commit 的瞬时窗口——那时 blob 是真正的孤儿，
-//! 要 7 天后才会被 GC 碰，已在窗口外；不在本测试范围。
 
 use serde_json::json;
 use yanshi_core::{now_ms, Atom, AtomKind, BlobHash};
@@ -55,7 +39,6 @@ fn sampling_atom(blob: &str, layer_id: &str, object_id: &str, session: &str) -> 
 }
 
 /// 建一份文档、入库一个 blob、提交引用它的原子，然后丢弃工作区；
-/// 返回 blob 哈希（`sha256:…` 形）。文档只剩磁盘上的 atoms.jsonl。
 fn setup_disk_doc(root: &std::path::Path, doc_id: &str) -> String {
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
         .expect("落盘工作区应能建");
@@ -83,7 +66,6 @@ fn setup_disk_doc(root: &std::path::Path, doc_id: &str) -> String {
     workspace
         .commit(doc_id, object, "human:a", true)
         .expect("引用 blob 的原子应能提交");
-    // 前提断言：commit 同步落盘，丢弃工作区后日志仍在盘上。
     let log = root.join("docs").join(doc_id).join("atoms.jsonl");
     assert!(
         log.exists() && log.metadata().expect("日志应能 stat").len() > 0,
@@ -105,7 +87,6 @@ fn disk_doc_blob_survives_gc_from_unloading_workspace() {
     let _cleanup = Cleanup(root.clone());
     let hash = setup_disk_doc(&root, "doc_disk");
     let parsed: BlobHash = hash.parse().expect("哈希应能解析");
-    // B：同一 root 的新工作区，从不打开 D。
     let mut workspace_b = Workspace::with_file_store(root.clone(), DocumentSettings::default())
         .expect("第二个工作区应能建");
     assert!(
@@ -155,7 +136,6 @@ fn true_orphan_still_collected() {
     let _cleanup = Cleanup(root.clone());
     let hash = setup_disk_doc(&root, "doc_orphan");
     let parsed: BlobHash = hash.parse().expect("哈希应能解析");
-    // 再入库一个无人引用的 blob，同样推后 8 天。
     let workspace_b = Workspace::with_file_store(root.clone(), DocumentSettings::default())
         .expect("第二个工作区应能建");
     let orphan_bytes: Vec<u8> = (0..16 * 16)

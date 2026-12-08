@@ -1,9 +1,4 @@
 //! Base64 编解码（MCP `image` content 需要编码；文件双通道的
-//! `data_base64` 入参需要解码——设计文档第 4 章落地后服务端也收了）。
-//!
-//! 只实现标准字母表 + `=` 填充；解码是严格式：长度必须是 4 的倍数、
-//! `=` 只许在末尾（至多 2 个）、正文不许混其它字符——含糊的输入一律拒收
-//! 并由调用方翻译成参数错误（不静默容忍空白或 URL-safe 字母表）。
 
 /// 标准 base64 字母表。
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -46,8 +41,6 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
     if body.contains(&b'=') {
         return None;
     }
-    // 结构一致性：正文长度 mod 4 只能是 0（无填充）、2（配 2 个 `=`）、
-    // 3（配 1 个 `=`）；余 1 无论如何凑不出整字节，直接拒。
     match (body.len() % 4, pads) {
         (0, 0) | (2, 2) | (3, 1) => {}
         _ => return None,

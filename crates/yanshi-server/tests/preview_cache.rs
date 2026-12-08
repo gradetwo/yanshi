@@ -1,22 +1,10 @@
 //! 预览/缩略图是**缓存**，不是被原子引用的内容 ⇒ 换新的必须**淘汰旧的** ✓（设计 §6.4/§7.3 ✓）。
-//!
-//! **为什么值得一条专门的测试** ✓：这是**一处小疏忽在每笔提交上复利**的典型 ✓ ——
-//! 实测真实工作区 **2161 个 blob 里 1912 个是孤儿、共 1.07 GB（约 95%）** ✗，
-//! 全部来自"每次提交渲染一份预览、写了新的却没删旧的" ✓。单个体积中位只有 55 KB ✓ ⇒
-//! 谁都想不到它会长成最大的一块占用 ✗。**所以这条不变量要有测试守着** ✓。
-//!
-//! **断言的是"有界"，不是"只有一份"** ✓ —— 这一条是我先写错、被实测纠正的 ✗：
-//! 文档里**同时**存在**两级**预览缓存 ✓（区域预览 `last_render_blob` ✓ 与文档级缩略图 ✓），
-//! 而局部区域的渲染**不会**更新缩略图 ✓ ⇒ 旧的那份**必须留着** ✓（否则缩略图会 404 ✗）。
-//! 所以正确的不变量是：**CAS 里的预览数不随渲染次数增长** ✓（被级数封顶 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_pv", "human:1", "session:test")
@@ -32,7 +20,6 @@ fn blob_count(workspace: &mut Workspace) -> usize {
 const PREVIEW_LEVELS: usize = 3;
 
 /// **存储契约** ✓：`remove` 之后 `list` 里不许再有它 ✓。
-///
 #[test]
 fn removing_a_blob_takes_it_out_of_the_listing() {
     let workspace = workspace();

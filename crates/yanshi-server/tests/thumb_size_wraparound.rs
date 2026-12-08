@@ -1,17 +1,8 @@
 //! **`thumb_size` 超过 `u32` 必须报错，不许回绕成 0**（第 738 轮；外部审计 S-12）
-//!
-//! **⇒ 缺陷**：`optional_count(...) as u32` ✗ ⇒ `4294967296`（`1<<32`）回绕成 **0** ✓
-//!   ⇒ 调用方**要**缩略图，却拿到「不要缩略图」的语义 ✓（静默降级 ＋ 数值回绕 ✓）。
-//!
-//! **⇒ 判据**：`thumb_size: 1<<32` ⇒ **`invalid_argument`** 且文案点出上限 ✓；
-//!   **对照**：合法的 `thumb_size: 64` 不许被拦（防修过头 ✓）。
-//! **变异**：改回 `as u32` ⇒ 第一条红（会成功且缩略图字段变成 0 ✓）。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_thumb", "human:1", "session:test")

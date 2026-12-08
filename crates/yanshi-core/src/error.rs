@@ -1,24 +1,4 @@
 //! 统一错误协议（设计文档 5.7）。
-//!
-//! 所有 API 返回同一 schema：
-//!
-//! ```json
-//! {
-//!   "ok": false,
-//!   "error_code": "reference_not_found",
-//!   "retryable": true,
-//!   "context": {
-//!     "atom_id": "sha256:...",
-//!     "object_id": "...",
-//!     "layer_id": "...",
-//!     "blob_hash": "sha256:...",
-//!     "detail": "对象 S 在当前 HEAD 中不存在"
-//!   }
-//! }
-//! ```
-//!
-//! `conflict` 仅用于采样性替换操作（retouch、inpaint、heal、patch）的并发互踩；
-//! 生成性叠加（draw_stroke 等）默认 LWW 自然叠加，不报 `conflict`。
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -47,12 +27,10 @@ pub enum ErrorCode {
     /// 异步 job 不存在或已被 TTL 清理。
     JobNotFound,
     /// **同一文档上已有一个在飞的变更操作** ✓（外部测试报告 P1 ✓）：
-    ///
     Busy,
     /// 压平基底缺失（bake 严格错误，见 bake.rs）。
     MissingBakedBlob,
     /// **操作已被协作式取消** ✓（服务端在安全点看到取消标志 ⇒ 不提交新的原子 ✓）。
-    ///
     Cancelled,
 }
 
@@ -76,9 +54,6 @@ impl ErrorCode {
     }
 
     /// 该错误码的默认可重试性。
-    ///
-    /// 可重试：冲突（客户端换 ULID 重提交）、资源超限、降级、job 未完成。
-    /// 不可重试：引用缺失、参数非法、precondition 失败、权限不足、job 不存在。
     pub const fn default_retryable(self) -> bool {
         matches!(
             self,
@@ -127,8 +102,6 @@ impl ErrorContext {
 }
 
 /// 引擎统一错误类型。
-///
-/// `context` 装箱以保持 `Result` 的 Err 变体足够小（clippy `result_large_err`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("{code}: {}", .context.detail.as_deref().unwrap_or(""))]
 pub struct YanshiError {
@@ -141,7 +114,6 @@ pub struct YanshiError {
 }
 
 /// **"不存在"必须说清"有哪些"** ✓（真实用户 §五-18 ✓）。
-///
 pub fn missing_reference<'a, I>(kind: &str, id: &str, available: I) -> YanshiError
 where
     I: IntoIterator<Item = &'a String>,
@@ -284,7 +256,6 @@ mod tests {
         assert_eq!(json["retryable"], false);
         assert_eq!(json["context"]["object_id"], "obj_1");
         assert_eq!(json["context"]["atom_id"], "01ARZ3NDEKTSV4RRFFQ69G5FAV");
-        // 未设置的字段不出现。
         assert!(json["context"].get("layer_id").is_none());
         assert!(json["context"].get("blob_hash").is_none());
     }

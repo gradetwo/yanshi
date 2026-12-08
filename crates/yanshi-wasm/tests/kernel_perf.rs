@@ -1,10 +1,4 @@
 //! 客户端内核的**原生**计时参照（确定性工具）。
-//!
-//! 为什么需要它：浏览器里测得的「每次调用约 4.2ms 固定开销」随机器负载在 4.2–11.5ms 间跳动，
-//! 单靠浏览器计时无法归因。`Kernel` 只依赖纯 Rust crate，可在宿主上直接计时，
-//! 从而把「WASM/浏览器特有开销」与「kernel.rs 自身的算法开销」区分开。
-//!
-//! 由 CI 的 `--ignored` 长跑作业执行。
 
 use std::time::{Duration, Instant};
 
@@ -59,7 +53,6 @@ fn kernel_render_cost_on_the_host() {
         );
     }
 
-    // 2×2 二分：有/无背景 × 有/无对象，定位「带背景慢 4×」到底来自背景填充还是对象混合。
     for (label, has_background, has_shape) in [
         ("无背景·无对象", false, false),
         ("无背景·有对象", false, true),
@@ -100,7 +93,6 @@ fn kernel_render_cost_on_the_host() {
         );
     }
 
-    // 量化器本身的两条分支对比（决定「有背景慢 4×」是否发生在量化阶段）。
     {
         let mut buffer = yanshi_render::Buffer::new(0, 0, 512, 512);
         for (index, pixel) in buffer.pixels_mut().chunks_exact_mut(4).enumerate() {
@@ -124,7 +116,6 @@ fn kernel_render_cost_on_the_host() {
         );
     }
 
-    // 元信息字段（tile 数 / padding / 警告）也打印出来，便于判断渲染实际做了多少工作。
     let result = kernel
         .render_region(Bbox::new(0.0, 0.0, 8.0, 8.0))
         .expect("渲染应成功");
@@ -139,7 +130,6 @@ fn kernel_render_cost_on_the_host() {
 }
 
 /// **`apply` 的每 atom 耗时**必须与日志长度**近似无关**（第 792 轮；外部 `art` 第 120 次）
-///
 #[test]
 #[ignore = "性能参照：CI 用 --ignored 执行（内核原生计时）"]
 fn apply_cost_does_not_grow_with_log_length() {

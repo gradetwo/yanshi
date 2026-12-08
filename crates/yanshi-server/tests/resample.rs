@@ -1,19 +1,9 @@
 //! `resample` ✓（设计 777 ✓）。
-//!
-//! **设计只给了名字 ⇒ 这里记录选择** ✓（与 `yanshi_core::resample` 的模块说明一致 ✓）：
-//! 对象 = `raster_patch` ✓；只接受**原始 RGBA** ✓（其它 mime 明确拒绝 ✗）；
-//! 产出**新 blob + `supersede`** ✓ ⇒ **非破坏** ✓（旧原子仍在日志里 ✓，可撤销、可回放 ✓）；
-//! **缺省 `bilinear`** ✓（介质是连续调 ✓），像素画请显式选 `nearest` ✓。
-//!
-//! 算法本身（最近邻 / 双线性 / 中心对齐 / 坏输入）由内核的单元测试覆盖 ✓；
-//! **本文件只验管道** ✓：blob 先落库 ✓、描述符保留 ✓、来源记录 ✓、参数校验 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_rs", "human:1", "session:test")

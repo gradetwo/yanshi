@@ -1,7 +1,4 @@
 //! 变更集（设计文档 5.6 / 12.6）。
-//!
-//! 变更集是一组原子的逻辑分组：batch 通常对应一个变更集，撤销默认按变更集粒度，
-//! 也支持按单个原子粒度。变更集本身不是新原子类型——`changeset_id` 是原子字段。
 
 use crate::atom::{Atom, AtomId, AtomKind};
 use crate::error::{ErrorCode, ErrorContext, Result, YanshiError};
@@ -68,11 +65,6 @@ impl Changeset {
     }
 
     /// 整体撤销计划：为每个**当前有效**且未在本计划内重复的状态原子生成 `revert`。
-    ///
-    /// 设计文档 5.3：`revert` 只恢复/撤销目标原子，不恢复级联链；因此撤销一个变更集
-    /// 会产生级联失效，UI 需要提示“以下 N 个编辑不会被恢复”。
-    ///
-    /// `cross_actor_allowed` 为 false 时，只撤销 `actor` 自己的原子（设计文档 12.5）。
     pub fn revert_plan(
         &self,
         log: &AtomLog,
@@ -280,7 +272,6 @@ mod tests {
         assert!(state.objects.is_empty());
         assert!(state.is_consistent());
 
-        // 已撤销的原子不再重复出现在新的撤销计划里。
         let second = changeset
             .revert_plan(&log, "ai:1", "session:ai", false)
             .unwrap();

@@ -1,10 +1,4 @@
 //! **改已有文档底色 `rebackground`**（反馈报告 §4 单拆项）。
-//!
-//! 四条缺一不可 ✓：
-//! ① 改底色后渲染像素确实变化（不是只改了状态字段、画面却不动的静默退化 ✗）；
-//! ② 非法颜色明确报错、且报错后底色与日志都不动（不错色、不偷改 ✗）；
-//! ③ 冷重开后底色仍在（新进程级工作区 + 全量日志重放，不是内存状态 ✗）；
-//! ④ 原子重放与撤销往返一致（重放得新底色、撤销回旧底色、恢复又回新底色 ✓）。
 
 mod common;
 use common::{registry};
@@ -19,7 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_rebg_{}_{}", name, std::process::id()));
@@ -239,7 +232,6 @@ fn rebackground_replays_and_reverts() {
         json!({ "r": 30, "g": 60, "b": 120, "a": 255 }),
         "重放底色必须是改过的那个"
     );
-    // **撤销**：底色回白、像素回白。
     let reverted = call(&mut workspace, "revert", json!({ "atom_id": atom_id }));
     assert_eq!(reverted["ok"], json!(true), "{reverted}");
     let state = workspace.document("doc_bg").unwrap().state().clone();
@@ -253,7 +245,6 @@ fn rebackground_replays_and_reverts() {
         [255, 255, 255, 255],
         "撤销后中心像素",
     );
-    // **恢复**：底色与像素都回新色。
     let reapplied = call(&mut workspace, "reapply", json!({ "atom_id": atom_id }));
     assert_eq!(reapplied["ok"], json!(true), "{reapplied}");
     let state = workspace.document("doc_bg").unwrap().state().clone();

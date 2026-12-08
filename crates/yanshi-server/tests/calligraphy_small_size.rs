@@ -1,21 +1,4 @@
 //! **P2-13：`calligraphy` 小 size 必须落墨**（AA 钳制）。
-//!
-//! **根因**：`vendor/hokusai-core/src/stroke.rs` 的抗锯齿分支在
-//! `current_fadeout < aa_min` 时算 `hardness_new`，小半径下为负 ⇒
-//! `draw_dab_default` 在 `hardness <= 0` 时整 dab 拒画 ⇒
-//! `calligraphy` 在 size 1/2/3 全不落墨、size 4 起正常（复测/定位已纠正：
-//! 阈值是 size<4，不是 size<8）。
-//!
-//! **修法**：AA 分支守卫由 `if hardness_new < 1.0` 改为
-//! `if hardness_new > 0.0 && hardness_new < 1.0`——会变负时跳过 AA 调整，
-//! 保留原半径/硬度（小 dab 不做 AA 即可，淡出带比 dab 本身还宽时 AA 无意义；
-//! 不把 dab 吹大成 aa_min 半径的软斑，避免改 stroke 宽度）。
-//!
-//! **判据**：size 1–8 × 短路径（约 20px，3 点，跨 dab 间距）/长路径（约 200px，
-//! 3 点）矩阵，每格都必须 `ok:true` 且 `painted_pixels > 0`。
-//! 每格用**独立图层**（同一图层上重叠落墨会让后一笔的 painted_pixels 缩水）。
-//!
-//! **变异**：撤掉守卫（`hardness_new > 0.0 &&` 删掉）⇒ size 1–3 的格红。
 
 mod common;
 use common::{registry};
@@ -29,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_callig_{}_{}", name, std::process::id()));
@@ -63,7 +45,6 @@ fn calligraphy_paints_at_sizes_1_to_8_on_short_and_long_paths() {
     let root = temp_dir("matrix");
     let _cleanup = Cleanup(root.clone());
     let mut workspace = workspace(&root);
-    // 不是“路径太短”——那是另一条分支，与 AA 无关）。
     let paths: [(&str, serde_json::Value); 2] = [
         (
             "short",

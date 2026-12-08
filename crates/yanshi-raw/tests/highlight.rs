@@ -1,10 +1,4 @@
 //! 第三包（高光恢复保底机制）判据测试：场景按实证报告 VERIFY-Q2Q3Q4 的
-//! W2 定义在已白平衡相机 RGB 域重建，ΔE00 在测试内按 CIEDE2000 实现
-//! （f64 + `libm::` 自由函数；libm 纪律对测试代码同样生效）。
-//!
-//! 测量工具先自校验：ΔE00 对 Sharma 标准测试对前 6 组的误差 < 0.001、
-//! 色彩链对 W1 品红陷阱原型输出 (2.72, 0.56, 1.85) 的复现误差 < 0.15，
-//! 两把尺子先有牙，下面的 ΔE 断言才作数（仓库纪律：断言必须证明能红）。
 
 use yanshi_raw::develop::{composite_color_matrix, highlight_recover, highlight_softness};
 use yanshi_raw::frame::{CalibrationMatrix, RecordContext, WbMode};
@@ -211,10 +205,6 @@ fn color_chain_reproduces_prototype_magenta_trap() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 复现）；同场景无恢复对照必须输出品红（判据有牙）。
-// ---------------------------------------------------------------------------
-
 #[test]
 fn criterion1_fully_saturated_block_recovers_to_neutral() {
     let (w, h) = (48usize, 48usize);
@@ -230,7 +220,6 @@ fn criterion1_fully_saturated_block_recovers_to_neutral() {
     let mut rec = img.clone();
     highlight_recover(&mut rec, w, h, WB_DAY, None).unwrap();
     let m = m_day();
-    // 窗口全饱和的内域（距块边 ≥ 2 px）：严格中性、不放大、收敛到 2.0。
     for y in 14..34 {
         for x in 14..34 {
             let p = px(&rec, w, x, y);
@@ -250,14 +239,12 @@ fn criterion1_fully_saturated_block_recovers_to_neutral() {
             );
         }
     }
-    // 全图不放大 + 不被往低拉（单调性下界的全图版）。
     for i in 0..w * h {
         for c in 0..3 {
             assert!(rec[i * 3 + c] >= img[i * 3 + c], "像素被往低拉");
             assert!(rec[i * 3 + c] <= 2.0 * (1.0 + 1e-3), "输出被放大");
         }
     }
-    // 判据有牙：无恢复时块中心渲染为品红（G 通道塌陷）。
     let hard = mat3_mul(&m, [2.0, 1.0, 1.6]);
     assert!(
         hard[0] - hard[1] > 1.5 && hard[2] - hard[1] > 1.0,
@@ -289,7 +276,6 @@ fn criterion1_large_saturated_field_neutral_and_not_amplified() {
 }
 
 /// 判据 ① 的链上版：整帧饱和的马赛克经完整 develop 后输出严格中性；
-/// 同帧走第二包链路（无 ④′）手动组装时必须非中性（对照有牙）。
 #[test]
 fn criterion1_full_develop_chain_neutralizes_saturated_frame() {
     let (w, h) = (32usize, 32usize);
@@ -310,13 +296,9 @@ fn criterion1_full_develop_chain_neutralizes_saturated_frame() {
         wb: WbMode::AsShot,
         demosaic: Demosaic::MalvarHeCutler,
         pre_exposure_ev: 0.0,
-        // 本判据验的是第三包保底链：显式 Floor 档（第五包档位字段
-        // 加入前的原口径），不让新档位改变本测试的语义。
         highlight: yanshi_raw::HighlightMode::Floor,
-        // Y-03 档位字段加入后补齐穷举字面量：本判据走零调整基线。
         tone: yanshi_raw::ToneMode::Off,
         tone_strength: 1.0,
-        // C1-b 档位字段加入后补齐穷举字面量：本判据走全档。
         max_output_edge: None,
     };
     let out = develop(&frame, &options, &RecordContext::default()).unwrap();
@@ -336,11 +318,6 @@ fn criterion1_full_develop_chain_neutralizes_saturated_frame() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// 判据 ②：落日场景（R 饱和的强着色光源）ΔE 不劣于硬钳。
-// 判据 ②′：两通道饱和的强色度场 —— 门控必须关、下界必须保逐位不变。
-// ---------------------------------------------------------------------------
 
 #[test]
 fn criterion2_sunset_not_worse_than_hard_clamp() {
@@ -386,14 +363,8 @@ fn criterion2_strong_chroma_two_channel_saturation_untouched() {
     }
     let mut rec = img.clone();
     highlight_recover(&mut rec, w, h, WB_DAY, None).unwrap();
-    // 强着色光源（R、G 双饱和）：存活的 B 通道明确断言强色度
     assert_eq!(rec, img, "强色度双饱和场被 desat 误伤");
 }
-
-// ---------------------------------------------------------------------------
-// 判据 ③：深蓝渐变双通道触顶（W2(a2)）——色度走向可由邻域恢复，
-// 恢复 ΔE 不得劣化（门控的回归锁；无门控 desat 在此 ΔE 33.2）。
-// ---------------------------------------------------------------------------
 
 fn gradient_scene(
     dir: [f32; 3],
@@ -438,7 +409,6 @@ fn criterion3_deep_blue_gradient_not_desaturated() {
     let (obs, truth, ts) = gradient_scene([0.22, 0.50, 1.00], 0.8, 3.2, rows, w);
     let mut rec = obs.clone();
     highlight_recover(&mut rec, w, rows, WB_DAY, None).unwrap();
-    // 门控全程关：恢复输出与硬钳逐位一致（最强形式的「不劣化」）。
     assert_eq!(rec, obs, "深蓝渐变被 desat 改动（门控失效）");
     let m = m_day();
     let row = nearest_row(&ts, 2.6);
@@ -452,7 +422,6 @@ fn criterion3_deep_blue_gradient_not_desaturated() {
         de_rec <= de_hard + 0.5,
         "深蓝渐变 ΔE 劣化：恢复 {de_rec} vs 硬钳 {de_hard}"
     );
-    // 全裁剪区逐行不劣化。
     for (r, &t) in ts.iter().enumerate() {
         if t < 2.0 {
             continue;
@@ -463,11 +432,6 @@ fn criterion3_deep_blue_gradient_not_desaturated() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 判据 ④：浅色天空双通道场景（W2(a2′)）——色度断言接近中性，desat
-// 必须生效，恢复 ΔE 显著低于硬钳（原型 33.0/41.6 → 19.2/19.9）。
-// ---------------------------------------------------------------------------
-
 #[test]
 fn criterion4_pale_sky_desaturation_works() {
     let (w, rows) = (8usize, 221usize);
@@ -475,7 +439,6 @@ fn criterion4_pale_sky_desaturation_works() {
     let mut rec = obs.clone();
     highlight_recover(&mut rec, w, rows, WB_DAY, None).unwrap();
     let m = m_day();
-    // 尺子有牙：硬钳 ΔE 复现原型量级。
     let row22 = nearest_row(&ts, 2.2);
     let row26 = nearest_row(&ts, 2.6);
     let row18 = nearest_row(&ts, 1.8);
@@ -489,7 +452,6 @@ fn criterion4_pale_sky_desaturation_works() {
         (hard26 - 41.6).abs() < 4.0,
         "天空硬钳 ΔE(2.6) 与原型 41.6 不符：{hard26}"
     );
-    // desat 生效：显著低于硬钳、达原型恢复量级（+f32 余量）。
     let rec22 = pixel_delta_e(&m, px(&rec, w, 3, row22), px(&truth, w, 3, row22));
     let rec26 = pixel_delta_e(&m, px(&rec, w, 3, row26), px(&truth, w, 3, row26));
     let rec18 = pixel_delta_e(&m, px(&rec, w, 3, row18), px(&truth, w, 3, row18));
@@ -506,18 +468,12 @@ fn criterion4_pale_sky_desaturation_works() {
         rec18 <= hard18,
         "天空 t=1.8 方向性改善缺失：恢复 {rec18} vs 硬钳 {hard18}"
     );
-    // 中性化方向：t=2.6 行恢复像素三通道应已收敛（彼此差 < 0.05）。
     let p = px(&rec, w, 3, row26);
     assert!(
         (p[0] - p[1]).abs() < 0.05 && (p[1] - p[2]).abs() < 0.05,
         "天空 t=2.6 未收敛到中性：{p:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// 判据 ⑤：无高光场景逐位不变（函数级恒等；跨版本整链逐位一致由构建
-// 日志中的转储 sha256 对账承载，见 README）。
-// ---------------------------------------------------------------------------
 
 #[test]
 fn criterion5_no_highlight_scenes_bitwise_unchanged() {
@@ -526,9 +482,7 @@ fn criterion5_no_highlight_scenes_bitwise_unchanged() {
         highlight_recover(&mut out, w, h, WB_DAY, None).unwrap();
         assert_eq!(out, img, "{label} 被改动");
     };
-    // 常量场（中性）。
     check(&vec![0.30f32; 16 * 16 * 3], 16, 16, "常量场");
-    // 常量场（带色，但全在软区下）。
     let mut flat = vec![0.0f32; 16 * 16 * 3];
     for i in 0..16 * 16 {
         flat[i * 3] = 0.45;
@@ -536,7 +490,6 @@ fn criterion5_no_highlight_scenes_bitwise_unchanged() {
         flat[i * 3 + 2] = 0.35;
     }
     check(&flat, 16, 16, "带色常量场");
-    // 渐变场（最大 0.85 < τ_0·T_G = 0.9016）。
     let (w, h) = (64usize, 48usize);
     let mut grad = vec![0.0f32; w * h * 3];
     for y in 0..h {
@@ -550,7 +503,6 @@ fn criterion5_no_highlight_scenes_bitwise_unchanged() {
         }
     }
     check(&grad, w, h, "渐变场");
-    // 棋盘（0.18/0.36 两档）。
     let (w, h) = (32usize, 32usize);
     let mut board = vec![0.0f32; w * h * 3];
     for y in 0..h {
@@ -563,7 +515,6 @@ fn criterion5_no_highlight_scenes_bitwise_unchanged() {
         }
     }
     check(&board, w, h, "棋盘场");
-    // 软区内的单通道（G = 0.95 迈进软带但 Σs < 1）：仍逐位不变。
     let mut soft = vec![0.0f32; 8 * 8 * 3];
     for i in 0..8 * 8 {
         soft[i * 3] = 0.5;
@@ -572,12 +523,6 @@ fn criterion5_no_highlight_scenes_bitwise_unchanged() {
     }
     check(&soft, 8, 8, "软区单通道场");
 }
-
-// ---------------------------------------------------------------------------
-// 判据 ⑥：单通道饱和（W2(a1) 纹理场）——输出与硬钳逐位一致（不劣化、
-// 不假恢复）。噪声场为确定性构造（xorshift64* + Irwin–Hall 近似正态 +
-// 三次盒平滑），与原型 scipy 高斯场形状不同，但判据断的是恒等关系。
-// ---------------------------------------------------------------------------
 
 fn xorshift64star(state: &mut u64) -> f64 {
     let mut x = *state;
@@ -655,7 +600,6 @@ fn criterion6_single_channel_saturation_matches_hard_clamp() {
         let y = i / w;
         if x >= 3 && x + 3 < w && y >= 3 && y + 3 < h && truth[i * 3 + 1] > WB_DAY[1] {
             clipped += 1;
-            // G 真值被裁：观测该像素必须与硬钳逐位一致（单通道饱和
             assert_eq!(obs[i * 3 + 1], WB_DAY[1]);
         }
     }
@@ -680,13 +624,8 @@ fn criterion6_single_channel_saturation_matches_hard_clamp() {
     assert_eq!(checked, clipped);
 }
 
-// ---------------------------------------------------------------------------
-// 判据 ⑦：阈值公式单测 + g_vig 端到端接入。
-// ---------------------------------------------------------------------------
-
 #[test]
 fn criterion7_softness_formula_matches_hand_computation() {
-    // T_B = 0.98 · 1.0 · 1.6 = 1.568（日光 B 通道、g_vig = 1）。
     let t = 0.98f32 * 1.6;
     assert_eq!(highlight_softness(0.80 * t, t), 0.0, "τ_0·T 以下应为 0");
     assert_eq!(highlight_softness(0.92 * t, t), 0.0, "τ_0·T 处应为 0");
@@ -694,7 +633,6 @@ fn criterion7_softness_formula_matches_hand_computation() {
     assert!((at_top - 1.0).abs() < 1e-6, "T 处应为 1，得 {at_top}");
     let mid = highlight_softness(0.96 * t, t);
     assert!((mid - 0.5).abs() < 1e-6, "软带中点应为 0.5，得 {mid}");
-    // 单调性：21 点采样不递减。
     let mut prev = -1.0f32;
     for i in 0..=20 {
         let v = (0.85 + 0.20 * (i as f32) / 20.0) * t;

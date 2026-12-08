@@ -1,8 +1,4 @@
 //! 传输层集成测试：原始 TCP 客户端打真实 HTTP/WebSocket 字节流。
-//!
-//! 覆盖：HTTP 往返与 404/405、capability token 鉴权（403）、工具调用 →
-//! 区域渲染 → 从 CAS 取回 PNG、WebSocket 握手（含 Accept 校验）、
-//! 控制流全局推送 vs 数据流视口过滤、WS 级 ping/pong、错误 token 拒绝升级。
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -190,13 +186,11 @@ fn http_round_trip_health_viewer_and_errors() {
     let addr = handle.addr;
     let mut client = HttpClient::new(addr);
 
-    // /health 无需鉴权。
     let (status, body) = client.json("GET", "/health", None, None);
     assert_eq!(status, 200);
     assert_eq!(body["ok"], json!(true));
     assert!(body["tools"].as_u64().unwrap() >= 27);
 
-    // 查看器页面。
     let (status, headers, bytes) = client.request("GET", "/", None, None);
     assert_eq!(status, 200);
     assert!(headers["content-type"].starts_with("text/html"));
@@ -204,7 +198,6 @@ fn http_round_trip_health_viewer_and_errors() {
     assert!(html.contains("偃师"));
     assert!(html.contains("/ws?doc="));
 
-    // 未知路由 404，错误方法 405。
     assert_eq!(client.json("GET", "/nope", None, None).0, 404);
     assert_eq!(client.json("PUT", "/api/documents", None, None).0, 405);
     let (status, body) = client.json(
@@ -228,8 +221,6 @@ fn http_round_trip_health_viewer_and_errors() {
         status, 400,
         "超过 u32 的宽高必须 400（不许截断回绕）：{body}"
     );
-    // **两级帮助**：`GET /api/tools/{name}` 是工具详情（完整契约，与 `yanshi_help` 同形），
-    // 不再是 405；错误方法仍 405。
     let (status, body) = client.json("GET", "/api/tools/draw_stroke", None, None);
     assert_eq!(status, 200);
     assert_eq!(body["name"], json!("draw_stroke"));
@@ -247,7 +238,6 @@ fn capability_token_gates_http_endpoints() {
     let token = create_document(addr, "doc_auth");
     assert_eq!(token.len(), 64);
 
-    // 无 token → 403 且是 5.7 错误形状。
     let (status, body) = tool(
         addr,
         "doc_auth",
@@ -259,7 +249,6 @@ fn capability_token_gates_http_endpoints() {
     assert_eq!(body["ok"], json!(false));
     assert_eq!(body["error_code"], json!("permission_denied"));
 
-    // 错误 token → 403。
     let bogus = "a".repeat(64);
     let (status, _) = tool(
         addr,
@@ -270,7 +259,6 @@ fn capability_token_gates_http_endpoints() {
     );
     assert_eq!(status, 403);
 
-    // 正确 token（Bearer 头）→ 200。
     let (status, body) = tool(
         addr,
         "doc_auth",
@@ -282,7 +270,6 @@ fn capability_token_gates_http_endpoints() {
     assert_eq!(body["ok"], json!(true));
     assert_eq!(body["seq"], json!(2));
 
-    // token 放查询串亦可（浏览器 <img>/WebSocket 无法带头部）。
     let mut client = HttpClient::new(addr);
     let (status, body) = client.json(
         "POST",
@@ -333,7 +320,6 @@ fn tool_call_renders_region_and_serves_png_from_cas() {
         None => thumb_url.clone(),
     };
 
-    // 从 CAS 取回 PNG。
     let mut blob_client = HttpClient::new(addr);
     let (status, headers, bytes) = blob_client.request("GET", &thumb_path, None, None);
     assert_eq!(status, 200);
@@ -344,7 +330,6 @@ fn tool_call_renders_region_and_serves_png_from_cas() {
     );
     assert!(bytes.len() > 64);
 
-    // 非法哈希 → 400；不存在 → 404。
     let mut client = HttpClient::new(addr);
     let (status, body) = client.json(
         "GET",
@@ -362,7 +347,6 @@ fn tool_call_renders_region_and_serves_png_from_cas() {
     );
     assert_eq!(status, 404);
 
-    // 文档摘要需要 token。
     let (status, body) = client.json(
         "GET",
         &format!("/api/documents/doc_render?token={token}"),
@@ -416,7 +400,6 @@ impl WsClient {
             }
         }
         if status != 101 {
-            // 失败响应带 JSON body，读掉以便调用方断言。
             let length: usize = headers
                 .get("content-length")
                 .and_then(|value| value.parse().ok())
@@ -475,7 +458,6 @@ fn websocket_handshake_uses_rfc6455_accept_key() {
         "RFC 6455 §1.3 示例 key 的 Accept"
     );
 
-    // WS 级 ping → pong（帧层）。
     client.send_ping(b"hb");
     let mut saw_pong = false;
     for _ in 0..16 {
@@ -488,14 +470,12 @@ fn websocket_handshake_uses_rfc6455_accept_key() {
     }
     assert!(saw_pong, "应自动回 pong");
 
-    // JSON 层 ping → pong 消息。
     client.send_json(&json!({"type": "ping"}));
     let pong = client
         .wait_for_json(|value| value["type"] == json!("pong"))
         .expect("JSON pong");
     assert_eq!(pong["type"], json!("pong"));
 
-    // 订阅视口。
     client.send_json(&json!({
         "type": "subscribe",
         "doc_id": "doc_ws",
@@ -513,14 +493,11 @@ fn websocket_rejects_bad_tokens_and_unknown_messages() {
     let handle = start_server();
     let addr = handle.addr;
     let token = create_document(addr, "doc_ws_auth");
-    // 错误 token → 403（不升级）。
     let bogus = "c".repeat(64);
     let (_client, status, _headers) = WsClient::connect(addr, "doc_ws_auth", &bogus);
     assert_eq!(status, 403);
-    // 缺少 doc → 400。
     let (_client, status, _headers) = WsClient::connect(addr, "", &token);
     assert_eq!(status, 400);
-    // 未知消息类型 → error 消息但不中断。
     let (mut client, status, _) = WsClient::connect(addr, "doc_ws_auth", &token);
     assert_eq!(status, 101);
     client.send_json(&json!({"type": "nonsense"}));
@@ -537,7 +514,6 @@ fn websocket_pushes_control_flow_globally_and_data_flow_by_viewport() {
     let token = create_document(addr, "doc_push");
     let (mut ws, status, _) = WsClient::connect(addr, "doc_push", &token);
     assert_eq!(status, 101);
-    // 只订阅左上角 32×32（tile 边长 256，因此只有 (0,0) 在视口内）。
     ws.send_json(&json!({
         "type": "subscribe",
         "viewport": {"x": 0, "y": 0, "w": 32, "h": 32},
@@ -546,7 +522,6 @@ fn websocket_pushes_control_flow_globally_and_data_flow_by_viewport() {
         .wait_for_json(|value| value["type"] == json!("subscribed"))
         .is_some());
 
-    // 通过 HTTP 触发修改（模拟另一个客户端）。
     let (status, layer) = tool(
         addr,
         "doc_push",
@@ -556,7 +531,6 @@ fn websocket_pushes_control_flow_globally_and_data_flow_by_viewport() {
     );
     assert_eq!(status, 200, "{layer}");
 
-    // 控制流：创建图层（几何上不在 32×32 视口内）也必须广播。
     let atom_event = ws
         .wait_for_json(|value| {
             value["type"] == json!("event") && value["event"]["event"] == json!("atom")
@@ -565,7 +539,6 @@ fn websocket_pushes_control_flow_globally_and_data_flow_by_viewport() {
     assert_eq!(atom_event["event"]["kind"], json!("create_layer"));
     assert_eq!(atom_event["event"]["actor"], json!("human:web"));
 
-    // 数据流：tile 事件只包含视口内的 tile。
     let (status, stroke) = tool(
         addr,
         "doc_push",
@@ -589,7 +562,6 @@ fn websocket_pushes_control_flow_globally_and_data_flow_by_viewport() {
         assert_eq!(key["y"], json!(0));
     }
 
-    // 通过 WS 调用工具并拿到 ack（WS 走 ack + 推送，stdio 走轮询）。
     ws.send_json(&json!({
         "type": "tool",
         "request_id": 7,
@@ -604,7 +576,6 @@ fn websocket_pushes_control_flow_globally_and_data_flow_by_viewport() {
 }
 
 /// **慢客户端（审计 P1-3）**：队列越过硬上限 ⇒ 推送线程断开连接，读循环不再永久挂着。
-///
 #[test]
 fn websocket_overflow_disconnects_a_stalled_subscriber() {
     let handle = start_server();
@@ -666,7 +637,6 @@ fn document_persistence_over_http_survives_restart() {
         handle.shutdown();
     }
 
-    // 重启：文档从磁盘恢复，且 token 仍然有效（12.7 令牌持久化）。
     let handle = start_server_with_root(root.clone());
     let addr = handle.addr;
     let mut client = HttpClient::new(addr);
@@ -684,7 +654,6 @@ fn document_persistence_over_http_survives_restart() {
         None,
     );
     assert_eq!(status, 200, "{body}");
-    // 打开时加载日志并标记渲染缓存（打开即图片），head_seq = 2。
     assert_eq!(body["document"]["head_seq"], json!(2));
     assert_eq!(body["document"]["layers"], json!(2));
     handle.shutdown();
@@ -699,7 +668,6 @@ fn client_supplied_atom_ids_are_idempotent() {
     let token = create_document(addr, "doc_atoms");
 
     let mut client = HttpClient::new(addr);
-    // 客户端构造的原子（没有 seq；服务端授予权威 seq）。
     let atom = json!({
         "id": "01CLIENT0000000000000000AB",
         "kind": "create_layer",
@@ -719,11 +687,9 @@ fn client_supplied_atom_ids_are_idempotent() {
     assert_eq!(body["atom_id"], json!("01CLIENT0000000000000000AB"));
     assert_eq!(body["seq"], json!(2), "create_document 占 seq 1");
     assert_eq!(body["duplicate"], json!(false));
-    // 回带权威原子（含 seq），客户端据此本地应用而不必猜 seq。
     assert_eq!(body["atom"]["id"], json!("01CLIENT0000000000000000AB"));
     assert_eq!(body["atom"]["seq"], json!(2));
 
-    // 同一 id 重试：幂等命中，seq 不变、不产生新原子。
     let (status, retry) = client.json(
         "POST",
         &format!("/api/atoms?doc=doc_atoms&token={token}"),
@@ -734,7 +700,6 @@ fn client_supplied_atom_ids_are_idempotent() {
     assert_eq!(retry["duplicate"], json!(true));
     assert_eq!(retry["seq"], json!(2));
 
-    // 下一个客户端原子拿到连续 seq；客户端据此做本地乐观预测与校正。
     let mut second = atom.clone();
     second["id"] = json!("01CLIENT0000000000000000AC");
     second["kind"] = json!("draw_stroke");
@@ -753,14 +718,12 @@ fn client_supplied_atom_ids_are_idempotent() {
     assert_eq!(body["seq"], json!(3));
     assert_eq!(body["dirty_kind"], json!("geometry"));
 
-    // 原子确实进了权威日志，且 session 保持客户端给的会话。
     let log = tool(addr, "doc_atoms", &token, "get_log", json!({})).1;
     let atoms = log["atoms"].as_array().unwrap();
     assert_eq!(atoms.len(), 3);
     assert_eq!(atoms[2]["session"], json!("session:wasm"));
     assert_eq!(atoms[2]["seq"], json!(3));
 
-    // 缺 id / 非法 JSON → 400，且不写入日志。
     let (status, body) = client.json(
         "POST",
         &format!("/api/atoms?doc=doc_atoms&token={token}"),
@@ -778,7 +741,6 @@ fn client_supplied_atom_ids_are_idempotent() {
     let log = tool(addr, "doc_atoms", &token, "get_log", json!({})).1;
     assert_eq!(log["count"], json!(3), "被拒绝的提交不进日志");
 
-    // GET /api/atoms 返回**完整**原子（含 payload），供客户端本地折叠。
     let (status, body) = client.json(
         "GET",
         &format!("/api/atoms?doc=doc_atoms&since=1&token={token}"),
@@ -809,7 +771,6 @@ fn client_supplied_atom_ids_are_idempotent() {
         "不带 since 时返回全部原子"
     );
 
-    // 无 token → 403（与工具路径一致）。
     let (status, _) = client.json("POST", "/api/atoms?doc=doc_atoms", None, Some(&second));
     assert_eq!(status, 403);
 }
@@ -854,7 +815,6 @@ fn wasm_assets_are_served_from_the_configured_directory() {
     assert_eq!(headers["content-type"], "application/wasm");
     assert_eq!(&bytes[0..4], b"\0asm");
 
-    // 白名单之外 / 路径穿越 / 缺失文件。
     assert_eq!(client.request("GET", "/wasm/secret.txt", None, None).0, 404);
     assert_eq!(
         client.request("GET", "/wasm/../Cargo.toml", None, None).0,
@@ -867,7 +827,6 @@ fn wasm_assets_are_served_from_the_configured_directory() {
     );
     handle.shutdown();
 
-    // 目录缺失：/health 报不可用，资源 404 且提示如何构建。
     let handle = serve(HttpOptions {
         bind: "127.0.0.1:0".to_owned(),
         wasm_dir: Some(root.join("missing")),
@@ -888,7 +847,6 @@ fn wasm_assets_are_served_from_the_configured_directory() {
         .contains("wasm-bindgen"));
     handle.shutdown();
 
-    // --no-wasm：明确不提供。
     let handle = serve(HttpOptions {
         bind: "127.0.0.1:0".to_owned(),
         wasm_dir: None,
@@ -915,9 +873,6 @@ fn wasm_assets_are_served_from_the_configured_directory() {
 }
 
 /// 回归：服务端声称 keep-alive 就必须真的复用连接。
-///
-/// 曾经的缺陷是一条连接只处理一个请求却回 `Connection: keep-alive`，
-/// 浏览器复用该连接时拿到已关闭的 socket，表现为随机的 `Failed to fetch`。
 #[test]
 fn one_connection_serves_multiple_requests() {
     let handle = start_server();
@@ -942,7 +897,6 @@ fn one_connection_serves_multiple_requests() {
         json!(true)
     );
 
-    // 同一条连接上继续发两个请求（工具调用 + 文档摘要）。
     let body = json!({"layer_id": "layer_1"}).to_string();
     let call = format!(
         "POST /api/tools/create_layer?doc=doc_keepalive&token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
@@ -976,7 +930,6 @@ fn one_connection_serves_multiple_requests() {
 /// 联系方式：页面内置反馈邮箱（邮件预填文档 id 与 HEAD 便于排查）。
 #[test]
 fn viewer_exposes_the_contact_mailbox() {
-    // 用 0 端口避免与正在运行的服务（8110）冲突。
     let handle = serve(HttpOptions {
         bind: "127.0.0.1:0".to_owned(),
         width: 32,
@@ -1052,7 +1005,6 @@ fn brand_assets_are_served_from_the_configured_directory() {
         client.request("GET", "/brand/../Cargo.toml", None, None).0,
         400
     );
-    // 页面引用了 favicon 与页头 logo。
     let (_, _, page) = client.request("GET", "/", None, None);
     let page = String::from_utf8_lossy(&page);
     assert!(page.contains("rel=\"icon\""), "页面应声明 favicon");
@@ -1062,7 +1014,6 @@ fn brand_assets_are_served_from_the_configured_directory() {
     );
     handle.shutdown();
 
-    // --no-brand：明确不提供。
     let handle = serve(HttpOptions {
         bind: "127.0.0.1:0".to_owned(),
         brand_dir: None,
@@ -1084,13 +1035,8 @@ fn brand_assets_are_served_from_the_configured_directory() {
 }
 
 /// **九支名字里带 `#` 的笔刷必须能经 `/brushes/` 取到，且字节与磁盘逐字相同** ✓。
-///
-/// **为什么值得一条测试**（真实 bug）：`8B_Pencil#1.myb` / `arrow#1.myb` / `Fan#1.myb` /
-/// `Flat2#1.myb` / `Fountain_SF#1.myb` / `Fount-offset#1.myb` / `HalfTone#1.myb` /
-///
 #[test]
 fn hash_named_brushes_are_served_over_the_http_asset_route() {
-    // 与 JS `encodeURIComponent` 同一套不转义集合（字母数字 + `-_.!~*'()`）。
     fn encode_segment(name: &str) -> String {
         let mut out = String::new();
         for byte in name.bytes() {
@@ -1132,7 +1078,6 @@ fn hash_named_brushes_are_served_over_the_http_asset_route() {
     let addr = handle.addr;
     let mut client = HttpClient::new(addr);
 
-    // ① 九支带 `#` 的笔刷：编码后的 URL 必须 200，且字节与磁盘逐字相同。
     const HASH_NAMED: [&str; 9] = [
         "8B_Pencil#1.myb",
         "arrow#1.myb",
@@ -1162,15 +1107,12 @@ fn hash_named_brushes_are_served_over_the_http_asset_route() {
         );
     }
 
-    // 根因对照：不编码时浏览器实际请求的就是被 `#` 截断的 `/brushes/8B_Pencil`
     let (truncated, _, _) = client.request("GET", "/brushes/8B_Pencil", None, None);
     assert_ne!(
         truncated, 200,
         "截断路径 /brushes/8B_Pencil 不该取到笔刷（它连 .myb 后缀都没有）"
     );
 
-    //
-    // * `blend+paint.myb` / `smudge+paint.myb`：`+` 在路径里是字面加号 ⇒ 旧查看器原样发出时旧服务端 **200** ✓；
     const SAME_CLASS: [&str; 3] = ["100%_Opaque.myb", "blend+paint.myb", "smudge+paint.myb"];
     for name in SAME_CLASS {
         let encoded = encode_segment(name);
@@ -1189,7 +1131,6 @@ fn hash_named_brushes_are_served_over_the_http_asset_route() {
 }
 
 /// **被服务的查看器脚本必须是"编好码的那一份"** ✓（`include_str!` 管道 ✓）。
-///
 #[test]
 fn the_served_viewer_script_encodes_brush_names() {
     let handle = start_server();
@@ -1215,10 +1156,6 @@ fn the_served_viewer_script_encodes_brush_names() {
 }
 
 /// **穿越守卫在百分号解码之后仍必须拦住所有坏名字** ✓（含编码形式）。
-///
-/// 结构与已有的 `wasm_assets_are_served_from_the_configured_directory` /
-///
-/// 若去掉守卫，`/brushes/%2e%2e%2foutside.myb` 会被还原成 `../outside.myb`，
 #[test]
 fn brush_asset_route_rejects_encoded_traversal() {
     let mut root = std::env::temp_dir();
@@ -1226,7 +1163,6 @@ fn brush_asset_route_rejects_encoded_traversal() {
     let _cleanup_4 = Cleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("brushes")).unwrap();
-    // brushes/ 里一个合法笔刷；brushes/ **之外**一个同扩展名的哨兵（只在守卫失效时可达）。
     std::fs::write(root.join("brushes/ok.myb"), b"{\"ok\":true}").unwrap();
     std::fs::write(root.join("outside.myb"), b"ESCAPED-SENTINEL").unwrap();
 
@@ -1241,7 +1177,6 @@ fn brush_asset_route_rejects_encoded_traversal() {
     let addr = handle.addr;
     let mut client = HttpClient::new(addr);
 
-    // 正例：合法名字照常 200。
     let (status, _, bytes) = client.request("GET", "/brushes/ok.myb", None, None);
     assert_eq!(status, 200);
     assert_eq!(bytes, b"{\"ok\":true}");
@@ -1268,12 +1203,6 @@ fn brush_asset_route_rejects_encoded_traversal() {
 }
 
 /// **Phase 5：viewer 令牌不得改动文档** ✓ —— 这一条此前是**真的漏洞** ✗。
-///
-/// **漏洞是什么** ✓：`can_edit` 原来**只挡住 blob 上传** ✓，而**工具入口没有检查** ✗
-/// ⇒ 一个 viewer 令牌**照样能经 `/api/tools/*` 改文档** ✗。本轮把检查放到工具入口 ✓，
-/// 并且**跟着工具自己声明的 `mutating` 标记走** ✓（"哪些工具会改状态"只有一处定义 ✓）。
-///
-/// ③ **同一个工具换个 editor 令牌就成功** ✓ —— 证明被拒的原因是**角色** ✓，不是工具 ✓。
 #[test]
 fn a_viewer_token_can_read_but_not_mutate() {
     let server = start_server();
@@ -1288,7 +1217,6 @@ fn a_viewer_token_can_read_but_not_mutate() {
     assert_eq!(status, 200, "{body}");
     let viewer = body["token"].as_str().expect("capability token").to_owned();
 
-    // ① **会改状态的工具 ⇒ 拒绝** ✓
     let (status, refused) = tool(
         addr,
         "doc_viewer",
@@ -1311,12 +1239,10 @@ fn a_viewer_token_can_read_but_not_mutate() {
         "拒绝原因应当说明角色，实测：{detail}"
     );
 
-    // ② **读类工具 ⇒ 允许** ✓
     let (status, read) = tool(addr, "doc_viewer", &viewer, "get_state", json!({}));
     assert_eq!(status, 200, "只读角色应当能读：{read}");
     assert_eq!(read["ok"], json!(true), "{read}");
 
-    // ③ **同一个工具、editor 令牌 ⇒ 成功** ✓
     let editor = create_document(addr, "doc_editor");
     let (status, made) = tool(
         addr,
@@ -1353,7 +1279,6 @@ fn an_unknown_role_is_refused_rather_than_defaulted() {
 }
 
 /// **`/health` 必须报出"这是哪个构建"** ✓（用户提的排查建议 ✓ —— 拿到一个服务时最先要问的 ✓）。
-///
 #[test]
 fn the_health_endpoint_reports_which_build_is_running() {
     let server = start_server();
@@ -1362,7 +1287,6 @@ fn the_health_endpoint_reports_which_build_is_running() {
     let (status, body) = client.json("GET", "/health", None, None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["version"], json!(env!("CARGO_PKG_VERSION")), "{body}");
-    // ② commit ✓（没有 git 的构建环境里是 `unknown` ✓ —— 但**字段必须在** ✓）
     let commit = body["commit"].as_str().unwrap_or_default();
     assert!(!commit.is_empty(), "commit 字段必须存在：{body}");
     let build = body["build"].as_str().unwrap_or_default();
@@ -1385,7 +1309,6 @@ fn the_health_endpoint_reports_which_build_is_running() {
 }
 
 /// **`GET /api/atoms` 的查询参数非法必须 400**（第 737 轮；外部审计 S-09）
-///
 #[test]
 fn atoms_endpoint_rejects_malformed_query_parameters() {
     let handle = start_server();
@@ -1420,7 +1343,6 @@ fn atoms_endpoint_rejects_malformed_query_parameters() {
 }
 
 /// **服务端下发的 Service Worker 必须已把 `__BUILD_ID__` 换成具体构建号**（第 760 轮）
-///
 #[test]
 fn the_served_service_worker_has_its_build_id_substituted() {
     let handle = start_server();
@@ -1443,8 +1365,6 @@ fn the_served_service_worker_has_its_build_id_substituted() {
         .nth(1)
         .map(|rest| rest.chars().take(4).collect())
         .unwrap_or_default();
-    // **构建号是 `commit-fingerprint`** ✓（`build.rs:114` ✓）⇒ **本地是纯数字、CI 上是十六进制 sha** ✗
-    //   （本地 `commit` 取不到就用时间戳 ⇒ 全数字 ✓；CI 有 git ⇒ `e8b0ac47-…` ✓）。
     assert!(
         stamped.len() == 4 && stamped.chars().all(|ch| ch.is_ascii_hexdigit()),
         "`yanshi-shell-` 后面应当紧跟具体构建号（十六进制），实测 {stamped:?}"
@@ -1452,7 +1372,6 @@ fn the_served_service_worker_has_its_build_id_substituted() {
 }
 
 /// **超过 `MAX_BODY_BYTES` 的请求必须在读体之前就被拒**（第 774 轮）
-///
 #[test]
 fn an_oversized_content_length_is_refused_before_any_body_is_read() {
     use std::io::Write as _;
@@ -1482,10 +1401,6 @@ fn an_oversized_content_length_is_refused_before_any_body_is_read() {
 }
 
 /// **`Transfer-Encoding: chunked` 必须被明确拒绝，而不是"当空体"处理**（第 775 轮）
-///
-/// "**当作没有正文**"（看起来更宽容 ✓）⇒ 客户端以为工具收到了数据 ✓
-///
-/// ⇒ 请求体被当空 ⇒ 服务端回 400（缺参数）而不是"不支持 chunked" ⇒ 响应码仍非 200 ✗
 #[test]
 fn chunked_request_bodies_are_refused_rather_than_treated_as_empty() {
     use std::io::Write as _;
@@ -1507,7 +1422,6 @@ fn chunked_request_bodies_are_refused_rather_than_treated_as_empty() {
         status == 0 || (400..500).contains(&status),
         "chunked 必须被明确拒绝（4xx 或关连接），实测 {status}"
     );
-    //     "当空体"⇒ 会走完工具调用 ⇒ **有响应体** ✓（哪怕是 4xx ✓）。
     assert_eq!(
         status, 0,
         "解析期拒绝应当是关连接（实测 {status}，正文 {text}）"
@@ -1516,8 +1430,6 @@ fn chunked_request_bodies_are_refused_rather_than_treated_as_empty() {
 }
 
 /// **viewer 令牌不许经 `/api/atoms` 写文档** ✓（第三方代码审计 P0-2）。
-///
-/// **漏洞的形状** ✗：工具入口 `ToolRegistry::call` 早就按 `mutating && !can_edit` 挡写 ✓，
 #[test]
 fn a_viewer_token_cannot_submit_atoms() {
     let server = start_server();
@@ -1577,7 +1489,6 @@ fn a_viewer_token_cannot_submit_atoms() {
 }
 
 /// **只读链接不许"另存为副本"升级成可编辑文档** ✓（第三方代码审计 P0-1 的升级梯 ✗）。
-///
 #[test]
 fn a_viewer_link_cannot_be_copied_into_an_editable_document() {
     let server = start_server();
@@ -1701,8 +1612,6 @@ fn a_foreign_origin_cannot_mint_tokens_or_enumerate_documents() {
 }
 
 /// **编辑令牌不许跨文档删除** ✓（第三方审计 P2-N1 回归判据）。
-///
-/// `delete_document` 工具的 `document_id` 是**要删的那一份** ✓，
 #[test]
 fn editor_token_cannot_delete_another_document_via_tool() {
     let handle = start_server();
@@ -1745,8 +1654,6 @@ fn editor_token_cannot_delete_another_document_via_tool() {
 }
 
 /// **blob 跨文档读必须被拒** ✓（审计 P1 存量 5.5 回归判据）。
-///
-/// **变异即红** ✓：删掉引用集/派生闸 ⇒ ② 返回 200（B 的内容跨文档泄露）✓；
 #[test]
 fn a_blob_of_document_b_is_not_readable_with_document_a_token() {
     let mut root = std::env::temp_dir();
@@ -1759,7 +1666,6 @@ fn a_blob_of_document_b_is_not_readable_with_document_a_token() {
     let token_a = create_document(addr, "doc_blob_a");
     let token_b = create_document(addr, "doc_blob_b");
 
-    // base64 = 89 50 4E 47 0D 0A 1A 0A 01 02 03 04 的编码。
     let (status, body) = tool(
         addr,
         "doc_blob_b",
@@ -1845,8 +1751,6 @@ fn token_table_overissue_evicts_oldest_and_says_so_over_http() {
 
 #[test]
 fn an_invalid_doc_id_is_rejected_at_the_http_boundary() {
-    // 05 复审 NEW-M1：非法 doc_id 必须在 HTTP 边界 400 并说清原因 ——
-    // `docs/_invalid`，调用方拿到误导性的「文档不存在」。
     let handle = start_server();
     let addr = handle.addr;
     let mut client = HttpClient::new(addr);
@@ -1860,7 +1764,6 @@ fn an_invalid_doc_id_is_rejected_at_the_http_boundary() {
             "400 要说清是格式不合法，而不是回环「不存在」：{body}"
         );
     }
-    // 工具入口同口径（`tool_call_with` 不走 `doc_param`，是另一条读 `doc` 的路）。
     for bad in ["..%2Fetc", "-dash"] {
         let (status, body) = client.json(
             "POST",

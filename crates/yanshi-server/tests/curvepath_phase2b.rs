@@ -1,14 +1,4 @@
 //! **整合增量（phase 2b）端到端判据：形状入口统一**。
-//!
-//! 针对二期形状入口的三个缺陷（外部测试者实测踩中）：
-//! - `smart_*` / `fit_background_field` 的 shape 解析不认 path，错误信息
-//!   还把 path 写成「不支持」；
-//! - 缺 `type` 时 `{"d": …}` 被静默吞成缺省 rect (0,0,100,100)——不报错、
-//!   结果全错（静默降级）；
-//! - `create_mask` 只认 `kind`，`type:"path"` 绕过校验落库且渲不出。
-//!
-//! 判据纪律：不断「不报错」，断**作用像素**——path 形状真实生效的区域、
-//! 以及缺省矩形假象会污染的区域必须保持原样。
 
 mod common;
 use common::{registry};
@@ -23,7 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn call(workspace: &mut Workspace, doc: &str, tool: &str, args: &Value) -> Value {
     let mut ctx = ToolContext::new(workspace, doc, "human:1", "session:test")
@@ -130,10 +119,6 @@ fn draw_shape(
     assert_eq!(made["ok"], json!(true), "{made}");
 }
 
-// ---------------------------------------------------------------------------
-// 1. smart_fill：path 形状真实生效（断作用像素，不断「不报错」）
-// ---------------------------------------------------------------------------
-
 fn assert_smart_fill_triangle(name: &str, shape: Value) {
     let mut ws = assets_workspace(name);
     make_doc(&mut ws, "s", 200, 120);
@@ -150,13 +135,10 @@ fn assert_smart_fill_triangle(name: &str, shape: Value) {
     );
     assert_eq!(filled["ok"], json!(true), "{filled}");
     let img = render(&mut ws, "s", 200, 120);
-    // 三角形质心附近必须有墨（path 真生效）。
     assert!(
         has_ink(&img, 200, 120, 100, 73, 8),
         "三角形质心 (100,73) 附近应当有排线墨迹"
     );
-    // 缺省矩形 (0,0,100,100) 内、三角形外的三处必须无墨：
-    // 若 d 被吞成矩形或 path 被当成矩形包围盒，这里会变红。
     for (x, y) in [(15, 15), (30, 30), (50, 15)] {
         assert!(
             !has_ink(&img, 200, 120, x, y, 6),
@@ -172,21 +154,13 @@ fn smart_fill_with_typed_path_d_paints_inside_the_path_only() {
 
 #[test]
 fn smart_fill_with_bare_d_paints_inside_the_path_only() {
-    // 缺 type 的 {"d": …}：旧行为是静默吞成 (0,0,100,100) 矩形。
     assert_smart_fill_triangle("bare", json!({"d": TRIANGLE_D}));
 }
-
-// ---------------------------------------------------------------------------
-// 2. fit_background_field：mask=path 时只有 path 内部被填
-// ---------------------------------------------------------------------------
 
 #[test]
 fn fit_background_field_with_path_mask_fills_only_inside_the_path() {
     let mut ws = Workspace::in_memory(DocumentSettings::default());
     make_doc(&mut ws, "bg", 200, 120);
-    // 场景：白底 + 黑三角（与 mask 同形）+ 黑方块 (10,10)-(30,30)。
-    // 黑方块在三角形外、但在旧缺省矩形 (0,0,100,100) 内——它是判别点：
-    // mask 若被吞成缺省矩形，方块会被一起填白。
     draw_shape(
         &mut ws,
         "bg",
@@ -223,10 +197,6 @@ fn fit_background_field_with_path_mask_fills_only_inside_the_path() {
         }),
     );
     assert_eq!(fitted["ok"], json!(true), "{fitted}");
-    // 判据钉死（不许只断 >0）：mask_bbox 必须是 path 自己的包围盒，
-    // filled_pixels 必须与 path 的解析面积（底 160 × 高 80 / 2 = 6400）
-    // 在容差内一致——缺省矩形假象会给出 bbox (0,0,100,100) 与 10000，
-    // 两条都当场穿帮（gradetwo 的判据只断 filled>0，10000 也能过）。
     assert_eq!(
         fitted["mask_bbox"],
         json!([20.0, 20.0, 180.0, 100.0]),
@@ -249,10 +219,6 @@ fn fit_background_field_with_path_mask_fills_only_inside_the_path() {
         px(&after, 200, 20, 20)
     );
 }
-
-// ---------------------------------------------------------------------------
-// 3. create_mask：type 别名 + d 写法与 kind+subpaths 逐像素等价
-// ---------------------------------------------------------------------------
 
 fn masked_red_doc(ws: &mut Workspace, doc: &str, shape: Value) -> Vec<u8> {
     make_doc(ws, doc, 200, 120);
@@ -311,7 +277,6 @@ fn create_mask_path_entry_errors_are_specific() {
     let mut ws = Workspace::in_memory(DocumentSettings::default());
     make_doc(&mut ws, "mE", 200, 120);
     let cases: Vec<(Value, &str)> = vec![
-        // d 与 subpaths 同给（kind 写法）。
         (
             json!({"mask_id": "e1", "shape": {"kind": "path", "d": TRIANGLE_D, "subpaths": triangle_subpaths()}}),
             "只能给一个",

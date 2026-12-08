@@ -1,17 +1,9 @@
 //! **batch 顶层 `wait_for_render`**（反馈报告 2 期 1）。
-//!
-//! **判据**：批值是不是真的被读、是不是只当缺省、是不是不漏给下一笔。
-//! 观测点不用掐表：`brush_stroke` 回执的 `applied.wait_for_render`
-//! 就是子调用生效的值（`ctx` 读数）；批回执的 `wait_for_render`
-//! 就是批值本身（`null` = 没给）。
-//! 另有一条 `preview` 隔离判据：`brush_stroke` 的 `preview: false`
-//! 只写 `ctx` 不读回执，不隔离就会漏给下一个带预览回执的子调用。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 /// **跑完即删临时目录**（`brush_stroke.rs` 同款）。
 struct Cleanup(std::path::PathBuf);
@@ -169,7 +161,6 @@ fn batch_wait_wrong_type_is_rejected_as_a_type_error() {
 }
 
 /// **`preview: false` 不漏给下一个子调用**：前一笔是 `brush_stroke(preview: false)`，
-/// 后一笔是不带 `preview` 的 `draw_shape`（`silent: false` 让预览可见）。
 #[test]
 fn preview_does_not_leak_to_the_next_subcall() {
     let root = temp_dir("preview_leak");

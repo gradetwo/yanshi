@@ -1,8 +1,4 @@
 //! 服务端原生渲染 vs 客户端内核渲染：同一份原子集必须产出相同像素。
-//!
-//! 浏览器端的 bit-exact 自检失败时，这个测试用来判定问题出在
-//! 「服务端与内核的代码路径差异」还是「WASM 与原生」。
-//! 夹具由 `tests/data/*.json` 提供（从运行中的服务端 `GET /api/atoms` 导出）。
 
 use serde_json::Value;
 use yanshi_core::{Atom, Bbox};
@@ -27,12 +23,9 @@ fn parity(name: &str) -> (usize, usize, u8, usize) {
 }
 
 /// 用给定原子集做对比；可失败（用于二分时跳过破坏日志的原子）。
-///
-/// 返回 `(差异字节数, 总字节数, 最大通道差, 差异像素数)`。
 fn parity_attempt(atoms: &[Value]) -> Result<(usize, usize, u8, usize), String> {
     let (width, height) = (1024u32, 1024u32);
 
-    // 服务端：建文档后逐条提交同一批原子，再整幅渲染。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     workspace
         .create_document(
@@ -62,7 +55,6 @@ fn parity_attempt(atoms: &[Value]) -> Result<(usize, usize, u8, usize), String> 
         server_pixels = pixels;
     }
 
-    // 客户端内核：同序应用原子后整幅渲染（内部按 tile 组合）。
     let mut kernel = Kernel::new("parity", 256, width, height, MEMORY_LIMIT)
         .map_err(|error| format!("建内核失败：{error:?}"))?;
     for value in atoms {
@@ -91,12 +83,6 @@ fn parity_attempt(atoms: &[Value]) -> Result<(usize, usize, u8, usize), String> 
 
 /// 像素级判据：跨路径比较按设计 D1 允许 ±1 LSB，且只允许极少数像素踩到舍入边界。
 fn assert_within_d1(diff: usize, len: usize, max_delta: u8, diff_pixels: usize) {
-    // 判据（与查看器逐像素自检同源）：**最大通道差 ≤1 LSB**，且差异像素不超过
-    // `max(64, 画布像素的 0.05%)` —— 用**比例**而不是绝对像素数。
-    //
-    // 因为不同微架构的浮点收缩/FMA 与代码生成不同，会让少数踩在舍入边界上的像素差 1 LSB。
-    // 也就是说 **D0 的"逐位一致"是同一构建/同一机器上的性质**；跨微架构本来就会出现
-    // 极少数 ±1 LSB 差异 —— 这正是设计里 D1 分级存在的意义。绝对阈值会把这种平台差异误报成回归。
     let total_pixels = (len / 4).max(1);
     let allowed = 64.max((total_pixels as f64 * 0.0005) as usize);
     assert!(

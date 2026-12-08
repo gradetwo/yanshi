@@ -1,9 +1,4 @@
 //! C2 判据（期 2）：文档内存预算闸 + LRU 卸载 + 可观测。
-//! 预算经 env 注入（`YANSHI_DOC_MEMORY_BUDGET_MB`，沿 GC 闸
-//! 「可调常量才可测」形态）；每份文档的估算字节从
-//! `loaded_documents()` 实测读出后反推预算值，不对原子数做
-//! 脆弱假设。env 是进程全局——本文件全部用例由一把 Mutex
-//! 串行化，并在结束时清掉 env。
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
@@ -15,7 +10,6 @@ use yanshi_server::{
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
@@ -40,7 +34,6 @@ fn call(workspace: &mut Workspace, doc_id: &str, name: &str, args: &Value) -> Va
 }
 
 /// 建一份带 `fills` 个填充原子的文档（估算 ≈ (初始原子 + fills)
-/// × 100 KB + 缓存实测）。
 fn make_doc(workspace: &mut Workspace, doc_id: &str, fills: usize) {
     workspace
         .create_document(NewDocument::new(doc_id, 64, 64), "human:1", "session:test")
@@ -78,9 +71,6 @@ fn set_budget_mb(mb: u64) {
 }
 
 /// **待载入文档的原子口径估算**（RSS 修复 paint-rss）：预算闸算"待载入"时
-/// `estimated_bytes - retained_bytes`，不能直接拿另一份已载入文档的
-/// `estimated_bytes` 当入量——后者含渲染侧保留量（4K 文档可达数百 MB），
-/// 会把预算算大、闸不触发（2026-10-26 本文件首测即因此红过）。
 fn atoms_only_estimate(info: LoadedDocumentInfo) -> u64 {
     info.estimated_bytes.saturating_sub(info.retained_bytes)
 }
@@ -91,7 +81,6 @@ fn clear_env() {
 }
 
 /// 预算反推：让「已载入 + 待载入」恰好超限、卸一份即达标。
-/// 返回应设的 MB 数（向下取整，但保证卸一份后 ≤ 预算）。
 fn budget_forcing_one_eviction(workspace: &Workspace, incoming_estimate: u64) -> u64 {
     let infos = workspace.loaded_documents();
     let loaded: u64 = infos.iter().map(|info| info.estimated_bytes).sum();
@@ -101,7 +90,6 @@ fn budget_forcing_one_eviction(workspace: &Workspace, incoming_estimate: u64) ->
         .map(|info| info.estimated_bytes)
         .min()
         .expect("至少一份已载入文档");
-    // 卸一份后 loaded' = loaded - smallest；要求 loaded' <= budget < total。
     let want = total - 1;
     assert!(
         loaded - smallest <= want,
@@ -126,9 +114,7 @@ fn doc_budget_evicts_lru_idle_document() {
     make_doc(&mut workspace, "doc_b", 12);
     make_doc(&mut workspace, "doc_c", 12);
     make_doc(&mut workspace, "doc_d", 12);
-    // 热开 A 一次：LRU 次序变为 B（最久未用）< C < D < A。
     workspace.open_document("doc_a").unwrap();
-    // D 作为待载入：先关掉它（持久化在盘）。
     assert!(workspace.close_document("doc_d"));
     let incoming = workspace
         .loaded_documents()
@@ -173,8 +159,6 @@ fn doc_budget_never_evicts_busy_document() {
     make_doc(&mut workspace, "doc_a", 12);
     make_doc(&mut workspace, "doc_b", 12);
     make_doc(&mut workspace, "doc_c", 12);
-    // 热开 B：LRU 次序 A（最久未用）< C < B。若不查 busy，
-    // 卸载候选正是 A。
     workspace.open_document("doc_b").unwrap();
     assert!(workspace.close_document("doc_c"));
     let incoming = workspace
@@ -185,7 +169,6 @@ fn doc_budget_never_evicts_busy_document() {
         .unwrap();
     let mb = budget_forcing_one_eviction(&workspace, incoming);
     set_budget_mb(mb);
-    // A 进入 inflight（使用中）——预算闸必须跳过它、改卸 B。
     let inflight = workspace.inflight().clone();
     let _op_guard = inflight
         .begin("doc_a", "test_tool", "human:1", "session:test", 1_000)
@@ -219,7 +202,6 @@ fn doc_budget_exhausted_errors_with_numbers() {
     make_doc(&mut workspace, "doc_b", 12);
     make_doc(&mut workspace, "doc_c", 12);
     assert!(workspace.close_document("doc_c"));
-    // 全部已载入文档都 busy + 预算压到 1 MB：无可卸、必超限。
     set_budget_mb(1);
     let inflight = workspace.inflight().clone();
     let _guard_a = inflight
@@ -264,8 +246,6 @@ fn closed_document_reopens_identical() {
     )
     .unwrap();
     let head_before = workspace.document("doc_a").unwrap().head_seq();
-    // 用预算把 A 卸掉（A 是 LRU），再放宽预算重开。预算按实测
-    // 估算反推：A+B 超限、卸掉 A 后 B 单独装得下。
     let b_estimate = workspace
         .loaded_documents()
         .into_iter()
@@ -295,10 +275,6 @@ fn closed_document_reopens_identical() {
 }
 
 /// **RSS 修复 paint-rss：预算闸也接在新建上**.
-///
-/// 连续新建 30 个文档、预算 2GB 也一次不触发卸载，直接顶到 OOM（定位报告
-/// §5 第 3 条）。本判据钉住：预算恰好"卸一份即达标"时，新建一份必须卸载
-/// 最久未用的空闲文档（而不是等打开时才卸、更不是直接放行到 OOM）。
 #[test]
 fn doc_budget_evicts_lru_idle_document_on_create() {
     let _guard = ENV_LOCK.lock().unwrap();
@@ -309,8 +285,6 @@ fn doc_budget_evicts_lru_idle_document_on_create() {
     make_doc(&mut workspace, "doc_a", 12);
     make_doc(&mut workspace, "doc_b", 12);
     make_doc(&mut workspace, "doc_c", 12);
-    // 新建文档磁盘原子数为 0、入量估算为 0：预算取"已载入总量 - 最小一份 + 1 字节"
-    // 的下取整——新建时已载入总量超预算，卸最久未用的一份即达标。
     let incoming = 0u64;
     let mb = budget_forcing_one_eviction(&workspace, incoming);
     set_budget_mb(mb);
@@ -342,13 +316,6 @@ fn doc_budget_evicts_lru_idle_document_on_create() {
 }
 
 /// **X-1 估算口径校准**（P-8）：每原子估算必须是 100 KB，不是 300 KB。
-///
-/// 旧口径 300 KB/原子约为冷重开实测（0.069 MB/原子）的 4.3 倍：
-/// 10,000 原子文档估算 2.86 GiB，在缺省 2,048 MB 预算下被误拒。
-/// 新口径 100 KB/原子在实测上留约 45% 余量（预算闸本身不动）。
-/// 本判据直接钉住「已载入文档的原子部分估算 = 原子数 × 100 KB」
-/// （渲染保留量已由 `atoms_only_estimate` 剔除）。
-///
 #[test]
 fn doc_budget_per_atom_estimate_is_calibrated_to_100k() {
     let _guard = ENV_LOCK.lock().unwrap();

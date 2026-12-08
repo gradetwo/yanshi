@@ -1,14 +1,4 @@
 //! **几何工具（路线三）**：画布级 resize / scale / rotate / flip / crop / extend。
-//!
-//! 折叠语义在 `yanshi_core::fold`（`apply_geometry`）：画布尺寸 + 逐对象变换
-//! 复合 + 锚点/选区/蒙版跟随；渲染不动。本模块只做工具层的事：参数校验、
-//! 仿射构造、受限对象标注、位图蒙版重采样、回执。
-//!
-//! 位图蒙版重采样的架构说明（折叠层是纯状态函数，没有 blob 存储）：
-//! 缩放/旋转/翻转时，工具层在提交前用旧编译蒙版采样出新网格，编成一张
-//! ReplaceAll patch 随原子提交；折叠层按载荷替换 patch，撤销本原子即恢复
-//! 原 patch（原 patch 仍在日志历史里，原 blob 不删）。这与 `import_image`
-//!「先落 blob、原子只引哈希」同一模式，不是折叠期写存储。
 
 use super::*;
 use yanshi_core::geometry::{
@@ -46,9 +36,6 @@ fn number_param(args: &Value, key: &str) -> Result<f64> {
 }
 
 /// 命名锚点换算（锚点 A 语义的调用方便利层，不污染引擎语义）。
-///
-/// `anchor: {x, y}` 与 `anchor_name` 二选一；都不给时调用方传缺省（画布中心）。
-/// 预设名按当前画布尺寸算；其余名字查文档状态的命名锚点表。
 fn resolve_anchor(args: &Value, state: &DocumentState, default: [f64; 2]) -> Result<[f64; 2]> {
     let has_anchor = args.get("anchor").is_some();
     let has_name = args.get("anchor_name").is_some();
@@ -119,15 +106,6 @@ fn check_canvas_size(width: u32, height: u32) -> Result<()> {
 }
 
 /// 受限对象标注，按操作类分（`transform_primitive` 的既有缺口，不静默）。
-///
-/// 旋转/缩放/翻转：文本只平移位置、液化变换不施加，两者标注；
-/// 位图补丁不再受限——非平移仿射复合进图元 `transform`、由渲染期一次采样
-/// （与 BakedBase 同口径），包围盒按变换后四角算。裁剪与扩展都是纯平移：
-/// 文本与导入图精确平移，不标注；液化必须标注，
-/// 因为 `transform_primitive` 对液化是 NO-OP（位移场不跟随平移，液化 bbox
-/// 的点会动、像素不动），平移类操作遇液化不再是“精确”。扩展的仿射是纯平移
-/// （left, top），会复合进对象变换、内容相对画布原点平移，与裁剪情形相同。
-/// 改界是单位仿射、内容不动，不标注。
 fn limited_objects(state: &DocumentState, kind: yanshi_core::atom::AtomKind) -> Vec<Value> {
     if kind == yanshi_core::atom::AtomKind::ResizeCanvasBounds {
         return Vec::new();
@@ -165,8 +143,6 @@ fn limited_objects(state: &DocumentState, kind: yanshi_core::atom::AtomKind) -> 
 }
 
 /// 快照实例（`sync_policy: none`）在内容移动的几何操作下必须先拒绝：
-///
-/// 它的内容已冻结在快照里、不跟随 master，而折叠层对实例不复合变换
 fn reject_snapshot_instances(state: &DocumentState) -> Result<()> {
     let stuck: Vec<&str> = state
         .objects
@@ -209,10 +185,6 @@ fn invert_flat(flat: &[f64; 6]) -> Result<[f64; 6]> {
 }
 
 /// 对编译蒙版网格做纯函数重采样（最近邻，像素中心映射）。
-///
-/// 返回 `(bbox, grid)`：紧致裁剪到非默认值区域；全为默认值时返回
-/// 原点 1×1 的默认值 patch（语义与全画布默认值等价，见调用方说明）。
-/// 90° 旋转/翻转下最近邻是精确置换，无插值损失。
 pub(super) fn resample_compiled(
     compiled: &yanshi_render::selection::CompiledMask,
     default_v: u8,
@@ -270,8 +242,6 @@ pub(super) fn resample_compiled(
 }
 
 /// 对全部带 patch 的选区/蒙版做重采样，返回载荷用的 `mask_patches` 与 blob 引用。
-///
-/// 只在缩放/旋转/翻转下调用（平移由折叠层移 bbox，改界不动 patch）。
 fn resample_patched_masks(
     ctx: &ToolContext<'_>,
     state: &DocumentState,
@@ -311,8 +281,6 @@ fn resample_patched_masks(
         let blob_hash = ctx.workspace.store().put(&png)?;
         let blob_str = blob_hash.to_string();
         refs.push(blob_str.clone());
-        // ReplaceAll 回放忽略 target_u8（见 CompiledMask::build），此处填 255 仅占位。
-        // 选区与蒙版是两张独立的 id 空间（fold 分表回放），同名时同一份 patch 会被
         if patches_map.contains_key(&selection.id) {
             return Err(invalid(format!(
                 "选区与蒙版使用了同名 id「{}」⇒ 几何重采样无法区分两张表，请先改名",
@@ -355,11 +323,6 @@ fn commit_geometry(
     } else {
         Vec::new()
     };
-    // 变换后旧画布角点是否超出新画布：超出时记一条可观测的裁剪提示（不静默）。
-    //
-    // 锚点 A 的直接后果：缩放绕非原点锚点、旋转绕任何锚点时，变换后的旧画布
-    // 矩形都不等于新画布矩形，超出部分渲染时裁剪。这是锁定的字面语义，
-    // 不是 bug；是否要加居中平移（选项 B 行为）由父 agent 定夺，不在此擅自改。
     let mut clip_note: Option<String> = None;
     if matches!(operation, "scale_canvas" | "rotate_canvas" | "flip_canvas") {
         let flat = flatten_transform(&yanshi_core::geometry::transform_from_affine_payload(
@@ -391,7 +354,6 @@ fn commit_geometry(
     for (key, value) in extra {
         payload[key] = value;
     }
-    // 位图蒙版：非平移的移动操作必须随原子提交重采样 patch。
     let affine_value = payload["affine"].clone();
     let transform =
         yanshi_core::geometry::transform_from_affine_payload(&json!({ "affine": affine_value }));
@@ -427,7 +389,6 @@ fn commit_geometry(
 
 pub(super) fn write_resize_canvas_bounds(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     reject_anchor(args, "resize_canvas_bounds")?;
-    // u64→u32 必须先判界：`as u32` 会把 2^32+k 截成 k（实测 2^32+300 变成 300）。
     let width =
         u32::try_from(uint_param(args, "width")?).map_err(|_| invalid("width 超出 u32 范围"))?;
     let height =
@@ -480,8 +441,6 @@ pub(super) fn write_scale_canvas(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }
         (sx, sy)
     };
-    // 宽高用 f64::round（半远离零），下限 1。先按 f64 判界再转 u32：
-    // 直接 `as u32` 会把 2^32+k 折回 k（实测 200×100 × 2.1e7 可折回 104×50）。
     let width_f = (old_width as f64 * sx).round();
     let height_f = (old_height as f64 * sy).round();
     if !(1.0..=u32::MAX as f64).contains(&width_f) || !(1.0..=u32::MAX as f64).contains(&height_f) {
@@ -533,11 +492,6 @@ pub(super) fn write_rotate_canvas(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     check_canvas_size(new_width, new_height)?;
     let mut extra = serde_json::Map::new();
     extra.insert("degrees".to_owned(), json!(degrees));
-    // 默认锚点＋换尺寸旋转（90°／270°）的补偿：不给 anchor／anchor_name 时，
-    // 旧行为绕当前画布中心，往返 90°→270° 合成为 (−(W−H), 0) 平移，非方形画布丢内容。
-    // 补偿枢轴 p 满足 T(p)·M·T(−p) ＝ T(新中心)·M·T(−旧中心)，即旧矩形精确映到新矩形：
-    // 90° → (H/2, H/2)，270° → (W/2, W/2)。显式锚点（含 anchor_name "center"）保持旧语义不动
-    // （锚点 A 锁定语义＋裁剪提示照旧），0°／180° 不换尺寸、枢轴仍为旧中心。
     let explicit_anchor = args.get("anchor").is_some() || args.get("anchor_name").is_some();
     let pivot = if !explicit_anchor && swapped {
         let (w, h) = (old_width as f64, old_height as f64);
@@ -599,8 +553,6 @@ pub(super) fn write_crop_canvas(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     let region_value = args
         .get("region")
         .ok_or_else(|| invalid("crop 需要 region: {x, y, w, h}"))?;
-    // 数组形 [x, y, w, h] 在现有逻辑前归一化为 object 形（与 render_region /
-    // analyze_region 的 parse_bbox 口径一致）；后续整数像素校验仍走同一条路。
     let normalized;
     let region = if let Some(array) = region_value.as_array() {
         if array.len() != 4 {

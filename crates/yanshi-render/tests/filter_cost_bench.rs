@@ -1,6 +1,3 @@
-//
-//
-//
 use std::time::Instant;
 use yanshi_render::buffer::Buffer;
 use yanshi_render::filter::{box_blur, gaussian_blur, sharpen};
@@ -33,7 +30,6 @@ fn bench<F: FnMut(&mut Buffer)>(label: &str, w: u32, h: u32, rounds: usize, mut 
 }
 
 /// **∴ 这是**基准**⇒ **默认跳过** ✓**（**第 698 轮教训 ✓）★
-///
 #[test]
 #[ignore = "基准：用 cargo test --release -- --ignored 显式运行"]
 fn filter_costs() {

@@ -1,7 +1,4 @@
 //! MCP stdio 端到端集成测试：真的把 `yanshi-mcp` 二进制当子进程跑起来。
-//!
-//! 覆盖：JSON-RPC 握手 → 建文档画一笔 → 区域渲染（内嵌图像）→ 轮询渲染状态 →
-//! 落盘后在第二个进程里恢复。
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -100,13 +97,11 @@ fn stdio_handshake_draw_render_and_persist() {
         "core,annotation",
     ]);
 
-    // 1) 握手。
     let init = process.request("initialize", json!({}));
     assert_eq!(init["protocolVersion"], "2024-11-05");
     assert_eq!(init["serverInfo"]["name"], "yanshi-mcp");
     process.notify("notifications/initialized");
 
-    // 2) 工具清单按 profile 分层。
     let tools = process.request("tools/list", json!({}));
     let names: Vec<&str> = tools["tools"]
         .as_array()
@@ -118,7 +113,6 @@ fn stdio_handshake_draw_render_and_persist() {
     assert!(names.contains(&"create_annotation"));
     assert!(!names.contains(&"inpaint_region"), "未实现的语义工具不暴露");
 
-    // 3) 画一笔并拿到区域预览。
     let layer = process.call_tool(
         "create_layer",
         json!({"layer_id": "layer_1", "name": "ink"}),
@@ -137,7 +131,6 @@ fn stdio_handshake_draw_render_and_persist() {
         .unwrap()
         .starts_with("yanshi://blob/"));
 
-    // 4) 区域渲染带内嵌图像（≤512px）。
     let render = process.request(
         "tools/call",
         json!({
@@ -152,11 +145,9 @@ fn stdio_handshake_draw_render_and_persist() {
         "内嵌 PNG 应为 base64"
     );
 
-    // 5) 轮询渲染状态。
     let status = process.call_tool("get_render_status", json!({"atom_id": stroke["atom_id"]}));
     assert_eq!(status["rendered"], json!(true));
 
-    // 6) 标注通道（不进原子日志）。
     let annotation = process.call_tool(
         "create_annotation",
         json!({
@@ -172,12 +163,10 @@ fn stdio_handshake_draw_render_and_persist() {
 
     process.stop();
 
-    // 7) 重启进程：文档从磁盘恢复，状态与渲染缓存可用。
     let mut restarted = McpProcess::start(&[
         "--root", &root_str, "--doc", "doc_it", "--width", "48", "--height", "48",
     ]);
     restarted.request("initialize", json!({}));
-    //   ＋ **∴ 语义变了 ✗**：**不写 `preview_size` ⇒ **首次读只报 `pending`**（**不阻塞 ✓）
     let document = restarted.call_tool("get_document", json!({ "preview_size": 256 }));
     assert_eq!(document["doc_id"], json!("doc_it"));
     assert_eq!(document["head_seq"], json!(3));
@@ -198,11 +187,6 @@ fn stdio_handshake_draw_render_and_persist() {
 }
 
 /// **`new_document` 认尺寸、新 id 报 created** ✓ —— 报告的原始场景（2026-10-06 ✓）。
-///
-/// **为什么必须走真进程** ✗：缺陷**不在工具里** ✓。工具的存在判据是"内存里有没有" ✓，
-/// 而 MCP 入口在调工具**之前**就用 CLI 缺省尺寸（`--width/--height` ✓）`open_or_create`
-/// 了参数里的 `doc_id` ✓ ⇒ 新 id 到工具里时**已经存在** ✗ ⇒ 走"打开"分支 ✓、
-///
 #[test]
 fn new_document_honours_size_and_reports_created_for_fresh_ids() {
     let root = temp_root("newdoc");
@@ -272,7 +256,6 @@ fn new_document_honours_size_and_reports_created_for_fresh_ids() {
         );
     }
 
-    // ②③④：在**同一份**文档上再建 —— 尺寸不变、内容还在、给别的尺寸也不改。
     let made = process.call_tool(
         "new_document",
         json!({"doc_id": "reuse", "width": 96, "height": 96}),
@@ -342,7 +325,6 @@ fn new_document_honours_size_and_reports_created_for_fresh_ids() {
 fn stdio_reports_unknown_tools_and_bad_json() {
     let mut process = McpProcess::start(&["--doc", "doc_err"]);
     process.request("initialize", json!({}));
-    // 未知工具走 JSON-RPC 错误（参数层校验）。
     let message =
         json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "nope"}});
     writeln!(process.stdin, "{message}").unwrap();
@@ -352,7 +334,6 @@ fn stdio_reports_unknown_tools_and_bad_json() {
     let response: Value = serde_json::from_str(line.trim()).unwrap();
     assert_eq!(response["error"]["code"], json!(-32602));
 
-    // 工具级错误走 5.7 形状 + isError。
     let result = process.request(
         "tools/call",
         json!({"name": "delete_object", "arguments": {"object_id": "obj_missing"}}),

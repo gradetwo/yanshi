@@ -1,18 +1,10 @@
 //! 「另存为副本」：新 id 的文档必须与源文档**渲染逐字节一致**，且原文档保持可用。
-//!
-//! 设计**没有规定**文档命名/重命名 ✗ —— 文档以 `doc_id` 为主键 ✓，日志、令牌与持久化路径
-//! 都以它为准 ✓。用户确认采用**路线 A：另存为副本**（新 id、原文档保留、可逆 ✓），
-//! 而不是真改名（迁移 id 会牵动日志/持久化/令牌，不可逆 ✗）。
-//!
-//! 实现是**逐原子原样重放** ✓，因此副本的折叠状态与渲染结果应与源文档完全一致 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::{AtomKind, Bbox};
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace, doc_id: &'static str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc_id, "human:1", "session:test")
@@ -67,7 +59,6 @@ fn a_duplicate_renders_identically_and_leaves_the_source_alone() {
         "副本应重放源文档的全部原子（跳过源文档自建事件）：{copied} vs {source_atoms}"
     );
 
-    // 两者渲染必须**逐字节一致**。
     let source = workspace
         .render_region_raw("doc_src", Bbox::new(0.0, 0.0, 128.0, 128.0))
         .expect("源文档渲染应成功");

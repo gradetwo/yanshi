@@ -1,11 +1,3 @@
-//
-//
-//     ```
-//     ```
-//
-//
-//
-// **∴ 跑法 ✗**：`cargo test -p yanshi-render --features gpu --test gpu_composite_default_off`
 #![cfg(feature = "gpu")]
 
 use yanshi_render::blend::BlendMode;

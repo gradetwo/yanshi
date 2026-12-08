@@ -1,8 +1,4 @@
 //! HTTP/1.1 请求解析与响应写出（零依赖）。
-//!
-//! 只实现本服务需要的子集：请求行、头部、`Content-Length` 请求体、
-//! 查询参数解析与百分号解码、JSON 响应、静态 HTML、文件下载（PNG），
-//! 以及 WebSocket 升级所需的原始流交接。
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
@@ -137,7 +133,6 @@ impl Request {
             }
         }
 
-        //
         if content_length_seen > 1 {
             return Err(invalid("重复的 content-length"));
         }
@@ -225,18 +220,11 @@ pub fn parse_query(text: &str) -> BTreeMap<String, String> {
 }
 
 /// 百分号解码（非法序列原样保留）；`+` 视作空格 ⇒ **查询串**语义。
-///
-/// 路径段请用 [`percent_decode_path`] —— 路径里的 `+` 是个**字面加号**
-///（`blend+paint.myb` 这种文件名必须原样），当成空格会把它解成另一个名字。
 pub fn percent_decode(text: &str) -> String {
     percent_decode_with(text, true)
 }
 
 /// 百分号解码**路径段**：与 [`percent_decode`] 的唯一区别是 `+` **保持字面**。
-///
-/// **为什么必须有它**：浏览器把 URL 路径里会改变含义的字符编成 `%XX`
-/// `blend%2Bpaint.myb` 会先被还原成 `blend+paint.myb` 再被当成 `blend paint.myb`。
-/// 非法序列（如 `100%_Opaque` 里的 `%_O`）原样保留，与查询串同一套宽容规则。
 pub fn percent_decode_path(text: &str) -> String {
     percent_decode_with(text, false)
 }
@@ -394,8 +382,6 @@ impl Response {
             yanshi_core::ErrorCode::InvalidArgument => 400,
             yanshi_core::ErrorCode::PermissionDenied => 403,
             yanshi_core::ErrorCode::ReferenceNotFound => 404,
-            // 与 ReferenceNotFound 同口径 404（不是 409 前置失败：缺的是被引用的
-            // 外部内容，不是调用方给的状态前提）。
             yanshi_core::ErrorCode::MissingBakedBlob => 404,
             yanshi_core::ErrorCode::PreconditionFailed => 409,
             yanshi_core::ErrorCode::Conflict => 409,
@@ -439,9 +425,6 @@ fn invalid(message: &str) -> io::Error {
 }
 
 /// **有上限地读一行**（第 1440 轮审计）。
-///
-/// "读完才检查长度"✗ 检查的是已经涨爆的缓冲 ✓。这里读到 `cap + 1` 字节就**止损返回**
-/// 返回值 =（本次消费的字节数，行文本）；0 表示对端在空行前关闭（与 `read_line` 同义 ✓）。
 fn read_line_bounded<R: BufRead>(reader: &mut R, cap: usize) -> io::Result<(usize, String)> {
     let mut bytes: Vec<u8> = Vec::new();
     let mut one = [0u8; 1];

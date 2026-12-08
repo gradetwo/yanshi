@@ -1,22 +1,10 @@
 //! **角色强制必须落在工具层** ✓（真实漏洞 ✓，本轮抓到并修好 ✓）。
-//!
-//! **漏洞原貌** ✓：检查原来做在 **HTTP 入口** ✓ ⇒ 堵住了 `/api/tools/*` ✓，
-//! 而 **WebSocket** 走另一条路 ✓、且**无条件** `with_owner(true)` ✗
-//! ⇒ **viewer 令牌可以经 WS 改文档** ✗。**实测复现** ✓（同一服务器、同一令牌、同一工具 ✓）：
-//! ```text
-//! HTTP      ⇒ {"ok":false,"error_code":"permission_denied"}   ✓
-//! WebSocket ⇒ {"ok":true,"layer_id":"L_viewer"}               ✗ 竟然成功
-//! ```
-//! **修法** ✓：把检查**下沉到 `ToolRegistry::call`** ✓ —— 那是**所有入口的必经之路** ✓
-//!（HTTP / WS / MCP / batch 嵌套 ✓）⇒ **一处生效、全部受益** ✓。
-//! **本测试就在那一层验** ✓：构一个 viewer 上下文 ⇒ 改文档必须被拒 ✓；editor 上下文 ⇒ 必须能改 ✓。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::token::Role;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

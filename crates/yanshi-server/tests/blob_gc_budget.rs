@@ -1,31 +1,15 @@
 //! **`blob_gc` 的内存闸**（外部评测包 `B4`）：宁可**拒绝**，也不许被 OOM 杀掉。
-//!
-//! **他们报的**：25 499 原子的 4K 文档，`blob_gc` **即使 `dry_run:true`** 也被 SIGKILL
-//! （`rc=-9`）⇒ 进程死掉，调用方只看到 "server closed" ✗。
-//!
-//! **第 1551 轮已加闸**（`ResourceExhausted` ＋ 两个数字），但**没有判据**：
-//! 常量写死 1.5 GiB ⇒ 只有真造 1.5 GiB 的文档才碰得到 ⇒ 等于"写了但永远不验" ✗。
-//! ⇒ 本轮把上限做成可覆盖的（`YANSHI_GC_MEMORY_BUDGET_MB` ✓），于是能**便宜地**钉住这条：
-//!
-//! ① 上限调到 1 MB ⇒ `blob_gc` 必须**明确拒绝**（`resource_exhausted`），
-//!    文案里要有**估算值**与**原子数**（他们据此分阶段跑 ✓）；
-//! ② **进程没死**：紧接着另一个只读工具必须照常返回 ✓（被 OOM 杀时这条拿不到）；
-//! ③ 上限调大 ⇒ 同一个调用**照常成功** ✓（证明闸不是"永远拒绝" ✗）。
-//!
-//! **变异**：把闸去掉（或把上限改回写死的大值）⇒ ① 红（它直接成功了），③ 仍绿。
 
 mod common;
 use common::call_ctx as call;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_gc_budget", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 #[test]
 fn blob_gc_refuses_instead_of_being_killed_when_the_estimate_exceeds_the_budget() {
@@ -85,7 +69,6 @@ fn blob_gc_refuses_instead_of_being_killed_when_the_estimate_exceeds_the_budget(
         "文案必须给出**估算值**与**原子数**（他们要据此分阶段跑）：{detail}"
     );
 
-    // ② 进程还活着：紧接一个只读工具必须照常返回（被 OOM 杀时根本走不到这里）。
     let alive = call(&mut ctx, "get_log", &json!({}));
     assert_eq!(
         alive.get("ok").and_then(Value::as_bool),

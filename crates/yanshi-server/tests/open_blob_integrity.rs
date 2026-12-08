@@ -1,12 +1,4 @@
 //! **打开文档时报告缺失的 blob**（外部 `~/patch/bug_report.md` BUG-19 残留）。
-//!
-//! **他们报的**：「缺件检测已遍布各处，只差**打开时的统一入口**」⇒ blob 被**带外删除**时
-//! （手删目录／换机／备份不全）现在只有"画到它那一刻"才发现（可能几天以后）。
-//!
-//! **判据断结构量**：
-//! ① 引用一个**真实存在**的 blob ⇒ `blob_integrity.missing == 0`、`missing_sample` 空 ✓；
-//! ② 把它从存储里**删掉**再打开 ⇒ `missing == 1` 且 `missing_sample` 里有那个哈希 ✓；
-//! ③ **打开本身仍然成功**（`opened: true`）✓ —— 只报不修，不许因为缺件就打不开 ✓。
 
 mod common;
 use common::call_ctx as call;
@@ -18,13 +10,11 @@ fn workspace() -> Workspace {
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_integrity", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 fn mask_bytes() -> Vec<u8> {
     vec![255u8; 16 * 16 * 4]
@@ -46,7 +36,6 @@ fn opening_a_document_reports_blobs_that_went_missing() {
             "new_document",
             &json!({"doc_id": "doc_integrity", "width": 64, "height": 64}),
         );
-        // 让文档**引用**这个 blob（蒙版是最轻的引用方式）。
         let made = call(
             &mut ctx,
             "create_mask",
@@ -61,7 +50,6 @@ fn opening_a_document_reports_blobs_that_went_missing() {
             "前置：蒙版没建出来：{made}"
         );
 
-        // ① 完好时：missing = 0
         let opened = call(
             &mut ctx,
             "new_document",

@@ -1,14 +1,4 @@
 //! **判据 2：量化路径不再分配整幅 f32 中间副本。**
-//!
-//! 用**全局分配器的单次最大分配**（不是墙钟：墙钟会被机器负载骗过）来判定。
-//! 旧 wasm 实现做的 `buffer.crop(&buffer.bbox())` 会分配一个
-//! `Vec<f32>`，长度 = 像素数 × 4 ⇒ 字节数 = 像素数 × 16 = **整幅 f32 大小**；
-//! 新实现只分配输出 `Vec<u8>`（像素数 × 4 字节 = 整幅的 1/4）。
-//! 因此断言"量化调用期间没有任何单次分配 ≥ 整幅 f32 大小"即可：
-//! 把旧副本改回来，这条判据必红（单次最大分配正好 = 整幅 f32 大小）。
-//!
-//! **本文件只有一个 `#[test]`**：全局分配器是进程级的，测试并行跑会互相污染计数。
-//! 想再加分配计数判据，请另开一个集成测试文件（= 另一个进程），不要加到这里。
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -31,7 +21,6 @@ fn note_alloc(size: usize) {
 }
 
 // SAFETY: 只是把每个方法转发给 `System`，并在成功分配后记一笔计数；
-// 不改变指针、布局或生命周期语义。
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let pointer = System.alloc(layout);
@@ -106,7 +95,6 @@ fn no_full_frame_f32_copy_is_allocated() {
 
     let buffer = probe_buffer(WIDTH, HEIGHT);
     let background = Some([255u8, 255, 255, 255]);
-    // 预热：`srgb_encode_table()` 的 OnceLock 首次分配等一次性开销落在测量窗口之外。
     std::hint::black_box(buffer.to_rgba8_quantized(background));
 
     measure_start();

@@ -1,16 +1,4 @@
 //! **报告 4 P5 残留极小项**：`batch` 部分失败时顶层给极小失败摘要。
-//!
-//! **断什么** ✓：
-//!   ① 部分失败批 ⇒ 顶层 `failure_summary` 非空：`fail_count` 与顶层
-//!      `fail_count` 一致，`first_index` / `first_tool` / `first_error_code` /
-//!      `first_error` 与 `failed_calls[0]` 的下标/工具名/错误码/原因概要一致
-//!      （只取首条，不复制 `failed_calls` 全量：摘要键集合恰为这 5 个）；
-//!   ② 全成批 ⇒ `failure_summary` 为 `null`，不造无意义摘要；
-//!   ③ 两批里 `ok` / `all_ok` / `ok_count` / `fail_count` / `failed_calls`
-//!      的既有语义一字不动：`ok == all_ok`，`ok_count + fail_count == count`。
-//!
-//! **变异** ✓：把 `failure_summary` 的取值改成 `failed_calls[1]` ⇒ ① 红
-//!   （`first_index` 不再是首条失败下标）；把全成时的 `null` 改成空对象 ⇒ ② 红。
 
 mod common;
 use common::{registry};
@@ -24,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {

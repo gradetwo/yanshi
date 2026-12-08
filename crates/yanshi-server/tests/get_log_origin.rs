@@ -1,15 +1,4 @@
 //! **`get_log` 必须给出 `origin`（来源），不能只有 `kind`（存储形态）**（第 781 轮；外部 D5）
-//!
-//! **⇒ 他们的实测**：一幅 8K 画的 39,354 条笔触原子 `kind` **全是 `"import_image"`** ✗
-//! ⇒ 拿 `kind` 做来源审计会把「画出来的 38k 笔」误判成「导入了一张图」✓
-//! ⇒ 他们能用的唯一抓手是 `brush != null` ✓。
-//!
-//! **⇒ 现状**：`list_atoms` **早就有** `origin` ✓（第 642／659 轮），而 `get_log` **没有** ✗
-//! ⇒ 他们的脚本走 `get_log` ✓ ⇒ **只改一边等于没修** ✓（本仓「两条接口不同形」的老坑 ✓）。
-//!
-//! **⇒ 判据**：画一笔 ⇒ `get_log` 里那一笔的 `origin` 必须是 **`drawn`** ✓（不是 `imported` ✓），
-//! 而 `kind` 仍然是存储形态（`import_image` ✓ —— 这条**不要求改** ✓，它是存储事实 ✓）。
-//! **变异**：删掉 `origin` 字段 ⇒ 红 ✓；把它写成常量 `"imported"` ⇒ 也红 ✓。
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 

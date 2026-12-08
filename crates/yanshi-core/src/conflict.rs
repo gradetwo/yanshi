@@ -1,15 +1,4 @@
 //! 采样性替换的并发冲突检测（设计文档 12.3）。
-//!
-//! 两类操作语义截然不同：
-//!
-//! | 类型 | 操作 | 并发策略 |
-//! |---|---|---|
-//! | 生成性叠加 | draw_stroke、fill、draw_shape、draw_text、erase | 默认 LWW 自然叠加，不走冲突层 |
-//! | 采样性替换 | retouch、inpaint、heal、patch | 基于源像素采样，并发互踩才升级冲突处理 |
-//!
-//! 服务端在提交校验阶段发现同一 Region 的并发采样性替换时**不追加原子**，
-//! 直接返回 `conflict` 错误与冲突图层 id；若冲突图层不存在，先以系统 actor
-//! （`actor: "system:conflict"`）追加 `create_layer` 原子。
 
 use crate::atom::{payload_str, Atom, AtomKind, Refs};
 use crate::error::{ErrorCode, ErrorContext, Result, YanshiError};
@@ -129,9 +118,6 @@ impl ConflictInfo {
 }
 
 /// 该原子是否属于采样性替换（设计文档 12.3）。
-///
-/// 除 `retouch` / `liquify` 外，语义工具产生的 `RasterPatch` 若标记
-/// `sampling: true`（inpaint / heal / patch）同样进入冲突层。
 pub fn is_sampling_replace(atom: &Atom) -> bool {
     if atom.kind.is_sampling_replace() {
         return true;
@@ -160,8 +146,6 @@ pub fn atom_region(atom: &Atom) -> Option<Bbox> {
 }
 
 /// 在候选原子（同一并发窗口内的其他会话原子）中查找采样性替换冲突。
-///
-/// 返回 `Ok(())` 表示无冲突；冲突时返回 [`ConflictInfo`]，由调用方转成错误响应。
 pub fn find_conflict(candidates: &[&Atom], atom: &Atom) -> Option<ConflictInfo> {
     if !is_sampling_replace(atom) {
         return None;
@@ -195,8 +179,6 @@ pub fn find_conflict(candidates: &[&Atom], atom: &Atom) -> Option<ConflictInfo> 
 }
 
 /// 构造系统冲突图层原子（设计文档 12.3 第 2 步）。
-///
-/// `metadata.conflict = true` 标记保留供审计，冲突图层在 `resolve_conflict` 后被 tombstone。
 pub fn conflict_layer_atom(
     new_layer_id: impl Into<LayerId>,
     doc_id: Option<&str>,
@@ -378,7 +360,6 @@ mod tests {
         );
         assert!(find_conflict(&[&theirs], &patch).is_some());
 
-        // 未标记 sampling 的 RasterPatch 属于生成性叠加。
         let generated = Atom::new(
             AtomKind::CreateObject,
             "ai:1",

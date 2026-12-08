@@ -1,19 +1,8 @@
 //! **`resample` 的目标尺寸必须受画布上限约束**（第 729 轮；外部审计 S-06）
-//!
-//! **⇒ 缺陷**：`create_document` 有 `MAX_CANVAS_EDGE = 16_384` 与 `MAX_CANVAS_PIXELS = 1<<28` ✓，
-//!   而 `resample` **一个都没检查** ✗ ⇒ `width: 60000, height: 60000` 会走到**分配 14.4 GB**
-//!   （本机 3.8 GiB ⇒ OOM killer 杀掉整个服务 ✓）。
-//!
-//! **⇒ 判据**：超边长的请求必须 `invalid_argument`，且**文案里出现上限数字** ✓
-//!   （"点出是哪一个上限"——否则调用方不知道该改哪个 ✓）；
-//!   **对照**：正常的小尺寸重采样**不许**被这条拦住（防"修过头" ✓）。
-//! **变异**：删掉那段上限检查 ⇒ 第一条红（会真的去分配）✓。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_rs", "human:1", "session:test")

@@ -1,20 +1,10 @@
 //! `convert_to_shape`（设计 792 ✓）—— 路径/笔迹 ⇒ **多边形形状** ✓。
-//!
-//! **设计未规定语义 ⇒ 记录选择** ✓：
-//! * 形状取 **`polygon`** ✓（形状本来就有这一种 ✓，而多边形**天然闭合** ✓ ⇒ 最直白的读法 ✓）；
-//! * **顶点复用渲染端的铺平函数** ✓（`yanshi_render::object::flatten_path` ✓）——
-//!   本项目吃过"包围盒一处一套、渲染一处一套"的亏 ✓ ⇒ 形状的顶点与渲染所见**必然一致** ✓；
-//! * 路径与笔迹**都接受** ✓；样式原样保留 ✓（填充色取 `color` ✓）。
-//!
-//! 断言落在**用户看得见**的量上：形状会把路径"填实" ⇒ 墨量**大幅增加** ✓ 且颜色一致 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_c2s", "human:1", "session:test")
@@ -155,7 +145,6 @@ fn converting_a_path_to_a_shape_fills_the_outline() {
         filled_ink > outline_ink * 3,
         "填实之后墨量应大幅增加（轮廓 {outline_ink} ⇒ 填充 {filled_ink}）"
     );
-    //
     let filled_colors = colors(&mut workspace);
     assert!(
         filled_colors.contains(&(200, 30, 30)),
@@ -362,7 +351,6 @@ fn the_path_edit_operator_delegates_to_the_same_implementation() {
         "shape",
         "算子入口也应产出形状"
     );
-    // 而第 52 轮我已把该算子**委托**给独立工具 ✓ ⇒ 契约变了 ✓。
     let refused = {
         let mut ctx = context(&mut workspace);
         registry.call(

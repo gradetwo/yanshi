@@ -1,11 +1,4 @@
 //! **`clear_reference` 的 `cleared` 必须说真话**（第 876 轮）
-//!
-//! **⇒ 缺陷**：原来**无条件**返回 `cleared: true` ✗ ⇒ 从没设过参考图时也报"清掉了" ✓
-//!   —— 本仓头号病根「假成功」的形态 ✓（"做了 0 次"冒充"不需要做" ✓）。
-//!
-//! **⇒ 判据**：① 没设过 ⇒ `clear_reference` 返回 `ok: true` 且 **`cleared: false`** ✓；
-//!   ② 设过之后 ⇒ `cleared: true` ✓；③ 再清一次 ⇒ 又回 `false` ✓（幂等且如实 ✓）。
-//! **⇒ 变异**：把 `cleared` 写成常量 `true` ⇒ ① 与 ③ 同时红 ✓。
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 

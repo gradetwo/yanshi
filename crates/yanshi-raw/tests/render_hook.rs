@@ -1,13 +1,10 @@
 //! §9.3 挂接点集成证明：经 `yanshi-render` 的 `develop_raw_source`
-//! （feature `raw`）走完整字节 → 解码 → 展开链，并核对留痕记录经内核
-//! 边界回来后字段完整（这条链是下一包导入链路的唯一展开入口）。
 
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
 use yanshi_raw::DevelopOptions;
 
 #[test]
 fn render_hook_develops_synthetic_dng() {
-    // 中性场景夹具（与 decode_smoke 同法：逐通道 DN 与 AsShotNeutral
     let dn = [541u16, 562, 548];
     let spec = SyntheticDng {
         mosaic: (0..64)
@@ -26,13 +23,11 @@ fn render_hook_develops_synthetic_dng() {
     for (i, &value) in out.rgb_linear.iter().enumerate() {
         assert!((value - v).abs() < 1e-5, "分量 {i} 应为 {v}，实得 {value}");
     }
-    // 留痕记录经内核入口回来：上下文（机型／解码器）由 decode 侧组装。
     assert_eq!(out.record.camera_make.as_deref(), Some("YanshiFixture"));
     assert_eq!(out.record.camera_model.as_deref(), Some("Synthetic One"));
     assert_eq!(out.record.decoder_name, "rawler");
     assert_eq!(out.record.cfa, "RGGB");
     assert!(out.record.color_alpha.is_some(), "双标定应有插值权重");
-    // 解码注记与展开注记合并在同一出口（BaselineExposure 事实在内）。
     assert!(
         out.notes.iter().any(|n| n.contains("BaselineExposure")),
         "注记应含 BaselineExposure 不可得，实得 {:?}",

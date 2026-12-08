@@ -1,13 +1,4 @@
 //! 工具协议层（设计文档 10 章）。
-//!
-//! - **10.1 成功返回格式**：`{ok, atom_id, seq, changeset_id, head, dirty_bbox, preview, job_id, warnings, suggestions}`。
-//! - **10.2 工具集与暴露分层**：核心层默认注册（数量以 `docs/tools.md` 为准，由 `tool_inventory` 断言）；扩展组按 `profile` 启用，命名前缀分组。
-//! - **5.7 错误协议**：失败返回 `{ok:false, error_code, retryable, context}`。
-//! - **6.7 Job**：重型/语义工具返回 `job_id`；`wait_for_render`（默认 true，500ms）超时后返回
-//!   `job_pending` 由 Agent 轮询。
-//!
-//! 工具层只做「参数解析 + 构造原子 + 提交 + 组织返回」，语义全部落在
-//! [`Document`] / [`Workspace`] 与折叠引擎上。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -74,20 +65,15 @@ pub enum Profile {
     /// 粉彩 workflow 预设：Core + History + Retouch，笔刷限粉彩/粉笔相关。
     Pastel,
     /// 照片修图 workflow 预设：Core + History + Changeset + Retouch + Structure，
-    /// 再按 `PHOTO_TOOLS` 白名单收窄（正式设计文档 §7 / F 族）。
     Photo,
     /// 矢量插画 workflow 预设：Core + History + Changeset + Structure，
-    /// 再按 `SVG_TOOLS` 白名单收窄（正式设计文档 §7 / F 族）。
     Svg,
     /// 参考图只读分析：`reference_trace_region` 等 study 工具组；
-    /// 须显式 `--profile study` 点名，不进缺省会话。
     Study,
 }
 
 impl Profile {
     /// 全部 profile —— **ALL 包含系统所有功能和工具**（Wang 2026-10-24 裁定
-    /// 「ALL 要包含所有的，所以必须加进去」），Photo/Svg 两个 workflow 预设在内。
-    /// `with_profiles(&ALL)` 恒等于注册表全量，任何情况下不收窄。
     pub const ALL: [Profile; 17] = [
         Self::Core,
         Self::History,
@@ -158,15 +144,6 @@ impl Profile {
     }
 
     /// **已实现**的工具组 ✓（**不含 `semantic`** ✓ —— 按既定裁定它只预留不开发 ✓）。
-    ///
-    /// **为什么要有这个清单** ✓：真实用户报告 ✓ —— `yanshi-mcp` 默认只开 `core` ✓
-    /// ⇒ **后期调色、滤镜、蒙版、修复类工具全都"看不见"** ✗；
-    /// 而 CLI 又没有简写 ✓ ⇒ 得手敲几十个字符的完整列表才能激活全部工具 ✗
-    /// ⇒ `--profile all` 就是他给的解法 ✓。
-    ///
-    /// **注意**：缺省会话组成已按 Wang 2026-10-24 新裁定改用 [`DEFAULT`](Self::DEFAULT)
-    /// （常用集，与 ALL 区分）；本常量保留为 `all` 简写的展开与「已实现全集」参照，
-    /// 不再是两入口的缺省值。
     pub const IMPLEMENTED: [Profile; 16] = [
         Profile::Core,
         Profile::History,
@@ -187,32 +164,6 @@ impl Profile {
     ];
 
     /// **缺省会话的常用集**（Wang 2026-10-24 裁定：「增加一个 default 作为和 ALL 区分，
-    /// ALL 包含系统所有功能和工具，default 只包含常用的」）。
-    ///
-    /// **成员**（基底层 + 本项目主线工作面；成员表由防漂移测试逐项钉死，
-    /// Wang 日后调整成员时先改这里、测试 diff 随之可见）：
-    /// - `Core` / `History` / `Changeset` / `Structure`：文档、历史、变更集与图层骨架，
-    ///   任何工作面都离不开；
-    /// - `Retouch`：调色 / 滤镜 / 修复——照片主线的核心工具层；
-    /// - `Annotation` / `Collab` / `Conflict`：标注、协作评论、冲突解决——
-    ///   Wang 2026-10-24 期 1 尾单裁定加回：查看器的评论 / 批注 / 冲突面板属必备面，
-    ///   缺省会话必须放行其工具（缺省不含这三层时面板会报「未知工具」，
-    ///   正是「界面做了、工具没放行」的历史教训，守卫来历见 yanshi-http 缺省测试）；
-    /// - `Photo`：照片修图 workflow 预设，本项目当前的主线工作面。
-    ///
-    /// **不含**：`Semantic`（按既定裁定只预留不开发），也不含 `Svg`、
-    /// `Study` 与 Oil / Watercolor / Sketch / Ink / Pastel 画风预设
-    /// ——需要时由用户显式 `--profile` 点名。
-    ///
-    /// **Photo 在此只贡献成员资格**：缺省组成**不触发**白名单收窄（收窄只对最终用户
-    /// 显式点名的子集请求生效，判据见 `ToolRegistry::with_profiles`），故缺省工具集
-    /// = 成员的分层并集，且包含 `PHOTO_TOOLS` 全部工具（由不变量测试钉死）。
-    /// 三层加回后实测缺省工具数与注册表全量相等（2026-10-24 实测 183 → 200，
-    /// 与全量同数：已注册工具全部落在成员层内——`Semantic` 无工具、其余 workflow
-    /// 预设的工具都住在基底层）——DEFAULT 与 ALL 的区别在 **profile 成员资格**
-    /// （Semantic / Svg / 画风预设仍不在缺省内，点名 `--profile` 的语义与收窄
-    /// 判据不变）；自 Study 组设立起，缺省数 = 全量数减 Study 专属工具数
-    /// （Study 须显式 `--profile study` 点名）。
     pub const DEFAULT: [Profile; 9] = [
         Profile::Core,
         Profile::History,
@@ -226,11 +177,6 @@ impl Profile {
     ];
 
     /// **解析逗号分隔的 profile 列表** ✓，支持 `all` 简写 ✓。
-    ///
-    /// **`all` = 全部"已实现"的组** ✓（**不含 `semantic`** ✗）= [`IMPLEMENTED`](Self::IMPLEMENTED) ✓。
-    /// **缺省会话组成是另一回事** ✓：Wang 2026-10-24 裁定后缺省 = [`DEFAULT`](Self::DEFAULT)
-    /// （常用集）✓，**不再**与 `all` 同义 ✓。
-    /// 想单独开 semantic 就显式写 ✓（它在册 ✓，只是没有工具 ✓）。
     pub fn parse_list(text: &str) -> Result<Vec<Profile>> {
         let mut out = Vec::new();
         for name in text
@@ -315,24 +261,7 @@ pub struct ToolSpec {
 
 impl ToolSpec {
     /// **本工具自己负责建目标文档** ✓ —— 调用入口（MCP / HTTP）**不要**替它预先
-    /// `open_or_create` ✗。
-    ///
-    /// **为什么需要这条** ✗（真实缺陷 ✓ 2026-10-06 ✓）：入口原先**无条件**按 CLI / 服务端的
-    /// 默认尺寸（缺省 **1024×1024** ✓）替 `doc_id` 预建文档 ✓
-    /// ⇒ `new_document{doc_id:"新id", width:3840, height:2160}` 走到工具里时目标**已经存在** ✗
-    /// ⇒ 工具的"已存在 ⇒ 打开"分支把尺寸丢掉 ✓（实测恒为 1024×1024 ✗），
-    /// 还把**新 id 报成 `opened:true`** ✗。
-    ///
-    /// **判据** ✓：`crates/yanshi-mcp/tests/stdio.rs::new_document_honours_size_and_reports_created_for_fresh_ids`
-    /// （真进程 ✓ —— 直接调 `ToolRegistry` 会**绕过入口** ✓，那种判据今天是绿的 ✗）。
-    ///
-    /// **一处定义、两个入口共用** ✓（MCP `tools_call` ✓ 与 HTTP `/api/tools/*` ✓）——
-    /// 各写一份 `name == "new_document"` 必然漂移 ✗。
     pub fn creates_own_document(&self) -> bool {
-        //
-        //   ```
-        //   ```
-        //
         matches!(self.name, "new_document" | "import_project")
     }
 }
@@ -349,8 +278,6 @@ macro_rules! param {
 }
 
 /// Q4：所有 `smart_*` 共用的 `clip_to_selection` 参数常量（避免手写复制 11 遍）。
-///
-/// 与 `brush_stroke` 的同名参数语义一致：只把墨落在该选区里（选区 id，或 latest）。
 const CLIP_TO_SELECTION_PARAM: ParamSpec = ParamSpec {
     name: "clip_to_selection",
     kind: ParamKind::String,
@@ -359,9 +286,6 @@ const CLIP_TO_SELECTION_PARAM: ParamSpec = ParamSpec {
 };
 
 /// Q4：预编译的裁剪掩膜（`smart_*` 批量落笔时复用，避免每笔重算选区光栅化 + 羽化）。
-///
-/// 存的是选区包围盒内的覆盖率网格（已含 `invert`/`feather`/`patches` 语义），
-/// `write_brush_stroke` 命中同一 `selection_id` 时直接采样，不走慢路径。
 #[derive(Clone)]
 pub struct PrecomputedClipMask {
     /// 选区 id（缓存键）。
@@ -396,51 +320,12 @@ pub struct ToolContext<'a> {
     /// **组标识**（用户 2026-10-19 裁定）：一组笔共享一个 id ⇒ `revert_group` 整组撤销。
     pub pending_group_id: Option<String>,
     /// **调用者的角色** ✓（Phase 5 ✓）—— **工具层强制**要用的就是它 ✓。
-    ///
-    /// **为什么必须带进上下文** ✓（本轮抓到的**第二个**授权漏洞 ✗）：
-    /// 上一轮我把角色检查做在 **HTTP 入口**（`tool_call_with` ✓）⇒ 堵住了 `/api/tools/*` ✓，
-    /// **却漏掉了 WebSocket** ✗ —— 那条路径直接调 `registry.call` ✓，
-    /// 而且**无条件** `with_owner(true)` ✗ ⇒ **viewer 令牌可以经 WS 改文档** ✗。
-    /// **实测复现** ✓（同一台服务器、同一个 viewer 令牌、同一个工具 ✓）：
-    /// ```text
-    /// HTTP      ⇒ {"ok":false,"error_code":"permission_denied"}   ✓ 正确拒绝 ✓
-    /// WebSocket ⇒ {"ok":true,"layer_id":"L_viewer"}               ✗ 竟然成功 ✗
-    /// ```
-    /// **结论** ✓：权限检查**不能挂在某一个入口上** ✗ —— 入口会越加越多 ✓（HTTP / WS / MCP / batch 嵌套 ✓）
-    /// ⇒ **必须在所有入口的必经之路**：`ToolRegistry::call` ✓。
-    /// **缺省 `Owner`** ✓：本地进程（MCP ✓、测试 ✓、嵌入式 ✓）**本来就是 owner** ✓；
-    /// 而**任何网络入口都必须显式设置它** ✗（HTTP/WS 现在都设了 ✓）—— 这条写在字段上 ✓，免得下次忘 ✓。
     pub role: crate::token::Role,
     /// 是否等待渲染完成（6.7 `wait_for_render`，默认 true）。
-    ///
-    /// **它等的是哪一次渲染** ✗（性能专题本轮澄清 ✓，实现见 [`finish_mutation`] ✓）：
-    /// **这一笔改动的脏区**那一次 ✓（`Workspace::render_region` ✓）——
-    /// 它推进渲染水位 ✓、跑完 `complete_render_jobs()` ✓
-    /// ⇒ 返回时 `render_status.rendered == true` ✓、`job_status == "committed"` ✓。
-    ///
-    /// **它不等什么** ✗：**不**等那张 256² **文档级缩略图** ✓ ——
-    /// 那是**缓存** ✓，改为**按需**产生 ✓（`get_document` / `GET /api/documents/<id>/preview` /
-    /// `ensure_document_thumbnail` ✓ ⇒ 落后就当场重建 ✓，绝不拿旧图冒充 HEAD ✗）。
-    /// 在这之前 `render_status.thumbnail_current` 会是 `false` ✓，调用方**看得见** ✓。
-    ///
-    /// **为什么必须拆** ✗：外部 4K/8K 报告实测 8K 单笔 **39,505.8 ms**（默认）vs
-    /// **95.1 ms**（`wait_for_render=false`）—— **415.8×** ✓，而两者**逐像素完全一致** ✓
-    /// ⇒ 原先挂在 `wait_for_render` 上的那次"为缩略图重算一遍"**不是调用方要的东西** ✗。
-    /// `wait_for_render=false` 的语义**一个字都没变** ✓（本来就不走任何渲染 ✓）。
     pub wait_for_render: bool,
     /// **静默：不生成每次调用的预览** ✓（真实用户 §五-5 的"批量静默提交" ✓）。
-    ///
-    /// **为什么值得** ✓：用户原话 —— "批处理提交时为每个细分笔触**实时生成预览**与原子快照 ✓，
-    /// 在大画布大规模排线时产生**额外的 CAS 临时 IO**" ✗。
-    /// 一屏 500 笔 ⇒ **500 张预览** ✗ —— 而那些中间预览**没有人会看** ✗（批处理结束后画布就是最终状态 ✓）。
-    /// **缺省 false** ✓：**不改变既有行为** ✓ —— 新开关一律缺省关闭 ✓，绝不偷偷改老调用方的观感与开销 ✗。
     pub silent: bool,
     /// **这一笔要不要"给调用方的那张预览 PNG"** ✓（第 5 轮 ✓，P0 预览解耦 ✓）。
-    ///
-    /// **为什么不复用 `silent`** ✗：`silent` 已表示"不要把图放进响应"（省 JSON 与取回 ✓），
-    /// 实测它在长笔触上**仍然每笔编码** ✓（因为 `|| result.job_id.is_some()` 那句 ✓）。
-    /// **∴ 用语义更直白的字段** ✓：`false` = **这一笔不编码预览 PNG** ✓
-    ///（**job 照常完成** ✓ —— 渲染水位与"要不要图"是两件事 ✓）。
     pub preview: bool,
     /// 等待预算（毫秒）。
     pub wait_budget_ms: u64,
@@ -449,36 +334,14 @@ pub struct ToolContext<'a> {
     /// batch 内部使用的变更集 id（5.6）。
     changeset: Option<ChangesetId>,
     /// **batch 的说明文字** ✓（第 724 轮；外部审计 S-02 第 ① 组）
-    ///
-    /// **⇒ 缺陷**：`batch.message` 声明了 ✓（"说明"），而 handler **从没读过** ✗
-    ///   ⇒ 调用方写了说明，**原子上没有** ✓ —— 而 `Atom::message` 早就有 ✓、
-    ///   `get_atom`／`get_stroke_log` 也都会回它 ✓ ⇒ 「声明了但不生效」= 静默降级 ✓。
-    /// **⇒ 收口点**：与 `pending_label`／`pending_group_id` 相同（[`Self::commit`] ✓）
-    ///   ⇒ 批里**每一条**都带上同一句说明 ✓，且只改一处 ✓。
     batch_message: Option<String>,
     /// **本次调用的阶段耗时累计** ✓（外部测试报告 P2）。
-    ///
-    /// **为什么挂在上下文上** ✓：阶段发生在**很深的调用栈**里 ✓
-    ///（`paint_brush` ✓、`Document::commit_as_timed` ✓、`Workspace::journal` ✓）
-    /// ⇒ 一路把它们当返回值传上来会污染所有中间签名 ✗；
-    /// 上下文本来就已经在所有工具实现之间传递 ✓ ⇒ 记在这里最省 ✓。
     timings: ToolTimings,
     /// **本次调用登记的在飞操作** ✓（外部测试报告 P1）。
-    ///
-    /// 由 [`ToolRegistry::call`] 设置 ✓：变更类工具在开始前登记 ✓、结束时注销 ✓。
-    /// 协作式取消检查（[`ToolContext::check_cancelled`] ✓）读的就是它的 `AtomicBool` ✓。
     inflight: Option<std::sync::Arc<InflightOp>>,
     /// **诊断采集要的面特有事实** ✓（`collect_diagnostics` 用 ✓）。
-    ///
-    /// **为什么挂在上下文上** ✓：MCP 与 HTTP 各自知道自己的选项与机密 ✓，
-    /// 而采集函数在 `yanshi-server` 里 ✓、够不到那些类型 ✓ ⇒
-    /// 由面自己填好放进上下文 ✓，工具只负责转交 ✓（两面的包内条目因此不会漂移 ✓）。
     diagnostics_facts: Option<crate::diagnostics::SurfaceFacts>,
     /// Q4：`smart_*` 批量落笔时的裁剪掩膜缓存。
-    ///
-    /// `smart_*` 在循环前预热（见 `precompute_clip_mask`），`write_brush_stroke`
-    /// 命中同一 `selection_id` 时直接采样复用，100 笔只算 1 次选区光栅化 + 羽化。
-    /// 单笔 `brush_stroke` 调用不预热，走原有慢路径（零行为变化）。
     pub cached_clip_mask: Option<(String, std::sync::Arc<PrecomputedClipMask>)>,
 }
 
@@ -533,10 +396,6 @@ impl<'a> ToolContext<'a> {
     }
 
     /// 就地设置「是否等到渲染落盘再返回」✓
-    ///
-    /// **∴ 与 `with_wait_for_render` 的分工 ✗**：那个是**构造期**（`mut self` ✓），只能在建
-    /// `ToolContext` 时用 ✓；而**工具 handler** 拿到的是 `&mut ToolContext` ✓
-    /// ⇒ **∴ 所以参数化必须走这个就地版本 ✓**。
     pub fn set_wait_for_render(&mut self, wait: bool) {
         self.wait_for_render = wait;
     }
@@ -574,7 +433,6 @@ impl<'a> ToolContext<'a> {
                 atom.message = Some(message);
             }
         }
-        // **`begin_changeset` 打开的那个变更集，在这里自动生效** ✓ ——
         if self.changeset.is_none() {
             if let Some(open) = self.workspace.open_changeset(&self.doc_id, &self.session) {
                 self.changeset = Some(open);
@@ -582,7 +440,6 @@ impl<'a> ToolContext<'a> {
         }
         let mut phases = CommitPhases::default();
         let result = match self.changeset.clone() {
-            // batch 内部：所有原子归属同一个变更集（5.6）。
             Some(changeset) => {
                 let mut results = self.workspace.commit_changeset_timed(
                     &self.doc_id,
@@ -602,7 +459,6 @@ impl<'a> ToolContext<'a> {
                 &mut phases,
             )?,
         };
-        // **阶段耗时在这里并进上下文** ✓（P2）：`commit_as_timed` 量折叠/脏区 ✓、
         self.timings.absorb_commit(&phases);
         Ok(result)
     }
@@ -627,7 +483,6 @@ impl<'a> ToolContext<'a> {
     }
 
     /// **记一段阶段耗时** ✓（P2）：调用点形如
-    /// `let started = std::time::Instant::now(); …; ctx.time(Phase::Raster, started);` ✓。
     pub fn time(&mut self, phase: Phase, started: std::time::Instant) {
         self.timings.add(phase, started.elapsed());
     }
@@ -656,13 +511,6 @@ impl<'a> ToolContext<'a> {
     }
 
     /// **协作式取消的安全点检查** ✓（外部测试报告 P1）。
-    ///
-    /// 在**每个可分割的工作单元之前**调用 ✓（`batch` 的每个子调用 ✓、
-    /// `scatter_strokes` 的每一笔 ✓、渐变的每一段 ✓、多色笔刷的每一段 ✓）——
-    /// 置位后立刻以 `cancelled` 收尾 ✓，**不再提交新的原子** ✓。
-    ///
-    /// **为什么不放进 `commit` 本身** ✗：取消后的回滚（`revert_changeset_atoms` ✓）
-    /// 也要提交原子 ✓ ⇒ 在那里拦会把"回滚"本身也拦掉 ✗，反而留下一半的批次 ✓。
     pub fn check_cancelled(&self) -> Result<()> {
         if self.cancellation_requested() {
             if let Some(op) = &self.inflight {
@@ -674,14 +522,6 @@ impl<'a> ToolContext<'a> {
 }
 
 /// 白名单收窄的触发判据（Wang 2026-10-24 两轮裁定的合成口径）。
-///
-/// 返回 `Some(白名单并集)` 表示本次请求要收窄；`None` 表示不收窄：
-/// - 请求不含 Photo/Svg ⇒ 没有白名单可言，不收窄；
-/// - 请求恰为三层具名组成之一（[`Profile::ALL`] 全集 / [`Profile::IMPLEMENTED`]
-///   ——即 `--profile all` 的展开 / [`Profile::DEFAULT`] 缺省常用集）⇒ 属「全集 /
-///   缺省组成」而非「显式点名的子集」，不收窄（DEFAULT 里的 Photo 只贡献成员
-///   资格，其白名单不参与过滤——否则缺省会话会被收窄成照片名单，违背裁定）；
-/// - 其余含 Photo/Svg 的请求（最终用户显式点名的子集）⇒ 按设计 §7 公式收窄。
 fn whitelist_for(requested: &BTreeSet<Profile>) -> Option<BTreeSet<&'static str>> {
     if !requested.contains(&Profile::Photo) && !requested.contains(&Profile::Svg) {
         return None;
@@ -705,11 +545,6 @@ fn whitelist_for(requested: &BTreeSet<Profile>) -> Option<BTreeSet<&'static str>
 }
 
 /// 把分层展开集与白名单求交（设计 §7 公式后半段）。
-///
-/// **求交为空必须响亮失败**：静默返回空注册表会让会话「一个工具都看不见」却
-/// 不报错，是本项目明令禁止的静默降级。正常组成下此路结构性不可达（每份白名单
-/// 都是其基底展开集的子集，由防漂移测试逐名钉死），故本断言只作纵深防御，
-/// 触发时点名冲突的请求方。
 fn apply_allowlist(
     tools: Vec<ToolSpec>,
     allowlist: &BTreeSet<&'static str>,
@@ -736,14 +571,10 @@ pub struct ToolRegistry {
     tools: Vec<ToolSpec>,
     profiles: BTreeSet<Profile>,
     /// 本注册表生效的白名单：`Some` 表示构造时按 Photo/Svg 白名单收窄过
-    /// （仅显式子集请求，判据见 `whitelist_for`）；`None` 表示未收窄。
     tool_allowlist: Option<BTreeSet<&'static str>>,
 }
 
 /// profile 展开规则（`with_profiles` 与查询过滤共用 —— 同一规则只写一处）。
-///
-/// workflow 预设自带分层集（Oil/Pastel ⇒ History + Retouch，等等），
-/// 且 `Core` 恒启用。查询时的 `profile` 参数按同一规则展开后过滤。
 fn expand_profiles(profiles: &[Profile]) -> BTreeSet<Profile> {
     let mut enabled: BTreeSet<Profile> = BTreeSet::new();
     for profile in profiles.iter().copied() {
@@ -775,12 +606,6 @@ fn expand_profiles(profiles: &[Profile]) -> BTreeSet<Profile> {
 }
 
 /// `tools/list` 查询参数（全部可选；全不传 = 今天的行为）。
-///
-/// * `q`：子串匹配（名称 + 描述），大小写不敏感。
-/// * `profile`：按 profile 过滤，过滤 = `with_profiles`（含显式子集请求的白名单收窄）；
-///   名字是 `Profile::parse` 接受的小写名（如 `photo`，大小写敏感——与现有解析一致）。
-/// * `limit`／`offset`：分页；`offset` 越界 ⇒ 空页（不报错），`total` 照给。
-/// * 未知字段忽略；已知字段类型不对或 profile 名未知 ⇒ 错（不静默吞掉）。
 pub struct ToolsListQuery {
     /// 子串（名称 + 描述）。
     pub q: Option<String>,
@@ -799,9 +624,6 @@ impl ToolsListQuery {
     }
 
     /// 从 JSON 对象解析（MCP `tools/list` 的 `params`；未知字段忽略）。
-    ///
-    /// 返回 `std::result::Result`：本文件里的 `Result` 是 yanshi 的单泛型别名
-    ///（`YanshiError`），写 `Result<_, String>` 会编不过。
     pub fn from_json(params: &Value) -> std::result::Result<Self, String> {
         let object = match params.as_object() {
             Some(map) => map,
@@ -869,15 +691,6 @@ impl ToolRegistry {
     }
 
     /// 按 profile 启用工具集。
-    ///
-    /// 介质 profile（Oil/Watercolor/Sketch/Ink/Pastel）是 workflow 预设：
-    /// 传了就自动展开成对应的功能组组合。
-    ///
-    /// **Photo/Svg 预设多一步白名单收窄**（设计 §7）：先按上表展开分层集，
-    /// 再与 `PHOTO_TOOLS` / `SVG_TOOLS` 的并集求交 —— 但收窄只对最终用户
-    /// 显式点名的子集请求生效；`ALL` / `IMPLEMENTED` / `DEFAULT` 三层具名
-    /// 组成不触发（判据与裁定出处见 `whitelist_for`）。生效的白名单可经
-    /// `tool_allowlist()` 读回。
     pub fn with_profiles(profiles: &[Profile]) -> Self {
         let enabled = expand_profiles(profiles);
         let mut tools: Vec<ToolSpec> = ALL_TOOLS
@@ -886,7 +699,6 @@ impl ToolRegistry {
             .filter(|tool| enabled.contains(&tool.profile))
             .collect();
         tools.sort_by_key(|tool| (tool.profile, tool.name));
-        // 白名单收窄（仅显式子集请求触发，判据见 `whitelist_for`）。
         let requested: BTreeSet<Profile> = profiles.iter().copied().collect();
         let tool_allowlist = whitelist_for(&requested);
         let tools = match &tool_allowlist {
@@ -936,20 +748,11 @@ impl ToolRegistry {
     }
 
     /// 单个工具的清单条目（`tools_list_json` 与 `tools_list_filtered` 共用）。
-    ///
-    /// **精简发现（两级帮助）**：只给名字 + 一句话摘要 + 裁剪版 inputSchema，
-    /// 不带完整参数面描述、不带 `example`。完整契约走 `yanshi_help`（`names`）
-    /// 或 HTTP `GET /api/tools/{name}`（见 `tool_full_value`）。
     fn tool_list_value(&self, tool: &ToolSpec) -> Value {
         slim_tool_value(tool)
     }
 
     /// **工具清单 JSON（带查询）** —— `tools_list_json` 的过滤版。
-    ///
-    /// 规则：先按 `q`／`profile` 过滤，再按 `limit`／`offset` 切页；
-    /// `total` = 过滤后总数（切页前）。**全不传时输出与 `tools_list_json` 逐字节相同**
-    /// （不加 `total` 字段——老客户端、PWA 工具表生成器、现有判据不受影响）；
-    /// 任一参数出现时才加 `total`。`offset` 越界 ⇒ 空页 + `total`，不报错。
     pub fn tools_list_filtered(&self, query: &ToolsListQuery) -> Value {
         let mut tools: Vec<&ToolSpec> = self.tools().iter().collect();
         if let Some(needle) = &query.q {
@@ -960,8 +763,6 @@ impl ToolRegistry {
             });
         }
         if let Some(profiles) = &query.profiles {
-            // **与 `with_profiles` 同一套过滤**（含 Photo/Svg 显式子集请求的白名单收窄）：
-            // 查询的 profile 语义 = 该 profile 预设服务会给出的清单，不另发明一套。
             let allowed: BTreeSet<&str> = ToolRegistry::with_profiles(profiles)
                 .tools()
                 .iter()
@@ -989,13 +790,7 @@ impl ToolRegistry {
     }
 
     /// **工具清单 JSON** ✓ —— HTTP 的 `GET /api/tools` 与 MCP 的 `tools/list` **必须逐字相同** ✗。
-    ///
-    /// **为什么放在这里** ✓：外部绘画 agent 实测报"HTTP 没有工具清单 ⇒ 只能去读 11,834 行 Rust"✗，
-    /// 而 MCP 那边明明有 ✓ —— 两边**各写一份**必然漂移 ✗（本项目的老毛病 ✓）
-    /// ⇒ 清单只由**注册表**生成一次 ✓，HTTP 与 MCP 都调它 ✓。
-    /// **判据**（外部 agent 自己提的 ✓）：两边的工具名集合**逐字相同** ✓（有测试 ✓）。
     pub fn tools_list_json(&self) -> Value {
-        // 条目构造与 `tools_list_filtered` 共用 `tool_list_value`（同一形状只写一处）。
         let tools: Vec<Value> = self
             .tools()
             .iter()
@@ -1014,19 +809,8 @@ impl ToolRegistry {
     }
 
     /// 调用工具；返回 10.1 或 5.7 形状的 JSON。
-    ///
-    /// **这里是四条横切关注点的唯一收口** ✓（本项目的既定纪律：一处生效、全部受益 ✓）：
-    /// * 角色权限（`spec.mutating` ＋ `ctx.role` ✓）；
-    /// * **在飞登记**（同文档的第二个变更请求 ⇒ `busy` ✓，外部测试报告 P1 ✓）；
-    /// * **阶段耗时**（`timings` ✓，外部测试报告 P2 ✓）；
-    /// * **auto-bake 搭便车评估**（bake 二期 item 2 ✓：触发调用成功提交后评估一次，
-    ///   批量子调用不走这里、整批只在外层看到一次 ✓）。
     pub fn call(&self, ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
-        // **整个工具调用的起表** ✓：`total_ms` 与 `prep_ms` 都由它量 ✓（P2）。
         let call_started = std::time::Instant::now();
-        // **★ 工具名别名（真机报告 P0 #2）★**：`undo` / `redo` 是"最自然的写法" ✓ ——
-        //   实测反馈：想撤销时调 `undo` 拿到"未知工具 undo" ✗，而真名是 `undo_last` ✓。
-        //   ⇒ 这里把**无歧义的短名**映射到规范名 ✓（只加**已存在**工具的同义短名 ✓，
         let name = match name {
             "undo" => "undo_last",
             "redo" => "redo_last",
@@ -1049,12 +833,6 @@ impl ToolRegistry {
                 )),
             ));
         };
-        // **Phase 5：角色权限的落点就是这里** ✓（目标原文："**内核/工具层强制**" ✓）。
-        //
-        // ⇒ **viewer 令牌可以经 WS 改文档** ✗。**实测复现** ✓（同一服务器/同一令牌/同一工具 ✓）：
-        //
-        // **判据用工具自己声明的 `mutating`** ✓：哪些工具会改状态**只有一处定义** ✓
-        // ⇒ 权限跟着它走 ✓，**不会漏** ✓、也**不会误伤只读工具** ✓。
         if spec.mutating && !ctx.role.can_edit() {
             return error_response(&err_detail!(PermissionDenied, format!("该 token 的角色是 {}，不允许调用会改动文档的工具 {name}（读类工具不受限）", ctx.role.as_str())));
         }
@@ -1068,8 +846,6 @@ impl ToolRegistry {
         }
         ctx.timings.reset();
         ctx.timings.add(Phase::Prep, call_started.elapsed());
-        // **在飞登记** ✓（P1）：变更类工具开始前登记 ✓ ⇒
-        //
         let guard = if spec.mutating {
             let registry = ctx.workspace.inflight().clone();
             match registry.begin(&ctx.doc_id, spec.name, &ctx.actor, &ctx.session, ctx.now) {
@@ -1083,18 +859,11 @@ impl ToolRegistry {
         if let Some(op) = guard.as_ref() {
             ctx.inflight = Some(std::sync::Arc::clone(op.op()));
         }
-        // **auto-bake 评估的调用前水位**：触发调用提交前 head；文档未打开则不评估
-        // （新建文档那次调用本身不产生内容原子，跳过正好）。
         let head_before = ctx
             .workspace
             .document(&ctx.doc_id)
             .map(|document| document.head_seq());
         let outcome = dispatch(spec, ctx, args);
-        // **auto-bake 搭便车评估**（bake 二期 item 2）：触发调用成功提交后、在放开
-        // 在飞登记之前评估一次——bake 提交本身也要落在同一把登记之下（否则并发的
-        // 第二个变更请求会以为文档空闲），且 `timings` 能如实含 bake 耗时。
-        // 评估失败绝不反噬触发调用（失败转成 auto_bake 节里的 failed 状态＋受阻态，
-        // 见 tools_autobake.rs）；批量子调用不走这里，整批只在外层看到一次。
         let auto_bake_section = match &outcome {
             Ok(_) => evaluate_auto_bake(ctx, name, head_before),
             Err(_) => None,
@@ -1104,8 +873,6 @@ impl ToolRegistry {
         let mut response = match outcome {
             Ok(value) => ok_response(value),
             Err(error) => {
-                //
-                // 而且是**所有工具调用的必经之路** ✓ ⇒ 一处生效、全部受益 ✓。
                 let mut response = error_response(&error);
                 if spec.mutating {
                     if let Some(changeset) = ctx.workspace.transaction(&ctx.doc_id, &ctx.session) {
@@ -1126,11 +893,7 @@ impl ToolRegistry {
             }
         };
         attach_timings(&mut response, &ctx.timings.report(call_started.elapsed()));
-        // **每笔均值重算**（预算字段收缩版）：以最终 `timings` 为准覆盖
         attach_ms_per_stroke_avg(&mut response, name);
-        // **auto-bake 节**（bake 二期 item 2）：有评估结果时附上；bake 成功时回执
-        // head 已是 bake 后 head（如实：调用方按 head 继续操作时看到的是真实现状，
-        // 不会把 bake 原子漏掉；回执本来没有 head 键的工具不新造这个键）。
         if let Some(section) = auto_bake_section {
             if section.get("status").and_then(Value::as_str) == Some("baked") {
                 if let Some(bake_seq) = section.get("bake_atom_seq").and_then(Value::as_u64) {
@@ -1141,9 +904,7 @@ impl ToolRegistry {
             }
             response["auto_bake"] = section;
         }
-        // 这是工具结果里**本来就有**的那份 `timings` 与 `warnings` ✓，
         crate::diagnostics::record_tool_result(name, &response);
-        // **失败的调用也进 stderr 环形缓冲** ✓ —— 一次事故的起点往往就是某个工具报错 ✓，
         if response.get("ok").and_then(Value::as_bool) == Some(false) {
             let code = response
                 .get("error_code")
@@ -1161,19 +922,6 @@ impl ToolRegistry {
 }
 
 /// **每笔均值**（预算字段收缩版：只加回执字段，不新增工具与参数）。
-///
-/// 口径（写死，调用方按此算预算，不可另猜）：
-/// * 分子：同回执里 `timings.total_ms`（整次调用的墙钟，毫秒）；
-/// * 分母：`describe_canvas` 用回执 `counts.atoms`（文档日志原子总数）；
-///   `batch` 用回执 `stroke_calls`（本批带落墨量的笔触子调用数）；
-/// * 0 笔：字段恒为 `0.0`（与 `bytes_per_atom_avg` 的“0 = 不可判”同口径，
-///   字段恒存在、类型恒为数，调用方不必分支处理缺失键）；
-/// * 3 位小数：与 `timings` 的毫秒口径一致（先乘 1000 四舍五入再除回）。
-/// * 混合批次的提醒：分子是整批墙钟（含非笔触子调用与预览等开销），
-///   故混合批次里该值是“摊到每笔的全批成本”，不是纯笔触成本；
-///   纯笔触批次里它就是纯笔触均值。画笔预算以 `batch` 的该字段为准；
-///   `describe_canvas` 的该字段是“本次 describe 墙钟摊到每原子”，
-///   只用于看 describe 自身成本随规模的变化，不可当作画笔单笔成本。
 fn ms_per_stroke_avg(total_ms: f64, strokes: u64) -> f64 {
     if strokes == 0 {
         0.0
@@ -1183,12 +931,6 @@ fn ms_per_stroke_avg(total_ms: f64, strokes: u64) -> f64 {
 }
 
 /// 在回执上附加 `ms_per_stroke_avg`（只对 `describe_canvas` 与 `batch`）。
-///
-/// 只有回执同时带 `timings.total_ms` 与对应分母字段时才附加：
-/// 失败、提前停等无分母字段的回执不带该字段（无法派生，不编数）。
-/// 顶层调用处（`ToolRegistry::call`）会在最终 `timings` 落定后重算一次，
-/// 保证字段与回执里最终展示的 `total_ms` 严格对应（恒等式：
-/// `ms_per_stroke_avg * 分母 ≈ total_ms`，误差仅 3 位小数舍入）。
 fn attach_ms_per_stroke_avg(value: &mut Value, name: &str) {
     let Value::Object(map) = value else {
         return;
@@ -1251,11 +993,6 @@ pub enum PreviewInfo {
 
 impl PreviewInfo {
     /// 10.1 的 `preview` 字段。
-    ///
-    /// **`warnings` 必须带上** ✗（真实事故复盘暴露的缺口 ✓）：预览常常是用户
-    /// "看到画"的唯一一眼 ✓ —— 若它缺了补丁而这里不报 ✓，"不完整的画面"就会被
-    /// 当成"画丢了"✗（与 [`RenderedPreview::warnings`] 的语义一致 ✓：
-    /// [`Self::Cached`] 是复用旧地址、本次没有新渲染 ⇒ 没有新告警可报 ✓）。
     pub fn to_json(&self) -> Value {
         match self {
             Self::Fresh(preview) => json!({
@@ -1303,7 +1040,6 @@ pub fn commit_response(
         "suggestions": suggestions,
         "snapshotted": result.snapshotted,
     });
-    // #11 路线 A：只在采样点上附加（其余提交一字不改，不多一个 null 字段）。
     if let Some(status) = &result.memory_status {
         response["memory_status"] = json!(status);
     }
@@ -1314,10 +1050,6 @@ fn input_schema(tool: &ToolSpec) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for param in tool.params {
-        //   **∴ 症状 ✗**：核心 profile 82 个工具的 `inputSchema` 里**有 12 处 `"type":"any"`** ✓
-        //     （`brush_stroke.color`／`brush_stroke.color_to`／`analyze_region.region`／
-        //     ⇒ **严格客户端**（含部分 MCP 客户端 ✓）会因此**拒绝整份 schema／拒绝工具发现** ✗
-        //       ⇒ **∴ 那不是"参数少个类型"** ✗ 而**是"整批工具都用不了"** ✓ ★
         let mut schema = match param.kind {
             ParamKind::Any => json!({"description": param.description}),
             _ => json!({"type": param.kind.json_type(), "description": param.description}),
@@ -1335,8 +1067,6 @@ fn input_schema(tool: &ToolSpec) -> Value {
             required.push(Value::String(param.name.to_owned()));
         }
     }
-    // **描述表只进 `brush_stroke` 的 `brush_params`**（其余两处 `brush_params` 的描述
-    // 已写明“与 `brush_stroke` 同一套”，不重复贴表——同一事实只写一处）。
     if tool.name == "brush_stroke" {
         if let Some(Value::Object(param)) = properties.get_mut("brush_params") {
             if let Some(Value::String(description)) = param.get_mut("description") {
@@ -1358,13 +1088,6 @@ fn input_schema(tool: &ToolSpec) -> Value {
 }
 
 /// **两级帮助的裁剪口径**（director-desk `conciseSchema` 同款规则）：
-/// 把 schema 里超过 240 **字符**的 `description` 截短到 240 字（按 `chars().count()`，
-/// 不是字节 —— JS 的 `.length` 里一个汉字算 1 个字符，Rust 的 `.len()` 会算 3 个字节）。
-/// 截断留尾标 `…`（239 字 + `…` = 240 字），字段本身**保留** —— 精简清单也要让人
-/// 知道这个参数是干什么的（`mcp-schema-no-any` 等判据要求关键参数的描述在场；
-/// 2026-11-11 两级帮助分支 CI 曾把超长描述整个删掉，致 `brush_stroke.color` 与
-/// `export_png.path` 的描述在精简清单里消失，两条判据同轮红）。
-/// **只缩短文案，不改校验约束**：`type`／`required`／`additionalProperties` 一位不动。
 fn trim_long_descriptions(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -1388,7 +1111,6 @@ fn trim_long_descriptions(value: &mut Value) {
 }
 
 /// 一句话摘要查表（`TOOL_SHORT_SUMMARIES`）。没有表项时返回 `None`，
-/// 调用方回落到完整 `summary`（不断链；缺表项由测试钉死，不是静默降级）。
 fn short_summary(name: &str) -> Option<&'static str> {
     TOOL_SHORT_SUMMARIES
         .iter()
@@ -1397,9 +1119,6 @@ fn short_summary(name: &str) -> Option<&'static str> {
 }
 
 /// 单个工具的**精简发现条目**（`tool_list_value` 与 `yanshi_help` 的 `full: false` 共用，
-/// 同一形状只写一处）：名字 + 一句话摘要 + 裁剪版 inputSchema。
-/// inputSchema 里顶层的 `description` 是完整 summary 的复本，精简清单里不要它
-/// （条目级 `description` 已经是那句摘要）。
 fn slim_tool_value(tool: &ToolSpec) -> Value {
     let mut value = input_schema(tool);
     value["description"] = json!(short_summary(tool.name).unwrap_or(tool.summary));
@@ -1413,20 +1132,11 @@ fn slim_tool_value(tool: &ToolSpec) -> Value {
 }
 
 /// 单个工具的**完整契约**（`yanshi_help` 的 `names` 模式与 HTTP `GET /api/tools/{name}` 共用，
-/// 同一形状只写一处）。
-///
-/// 形状与旧的 `tools/list` 条目**完全相同**（名字 + 完整 summary + 完整 inputSchema + 示例）⇒
-/// 读完整描述的判据改走这里之后，语料与旧清单逐字一致，不必改分类逻辑。
-/// 查的是 `ALL_TOOLS`（与 `explain_tool` 同口径：只读说明，不看会话启用了哪些组；
-/// 能不能调以 `tools/list` 的 `profiles` 字段与调用时的报错为准）。
 pub fn tool_full_value(name: &str) -> Option<Value> {
     let tool = tools_registry::ALL_TOOLS
         .iter()
         .find(|tool| tool.name == name)?;
     let mut value = input_schema(tool);
-    // **每个工具的可复制调用示例**（目标第 6 条）：直接给成 JSON **对象**
-    //（客户端拿去就能当 `arguments` 用）。来源是 `TOOL_EXAMPLES`，
-    // 而它由测试保证**只使用该工具声明过的参数名**（见本文件末尾的测试）。
     if let Some((_, example)) = TOOL_EXAMPLES.iter().find(|(n, _)| *n == name) {
         if let Ok(parsed) = serde_json::from_str::<Value>(example) {
             value["example"] = parsed;
@@ -1434,10 +1144,6 @@ pub fn tool_full_value(name: &str) -> Option<Value> {
     }
     Some(value)
 }
-
-// ---------------------------------------------------------------------------
-// 参数辅助
-// ---------------------------------------------------------------------------
 
 const NO_PARAMS: &[ParamSpec] = &[];
 
@@ -1474,15 +1180,7 @@ fn require_object<'a>(args: &'a Value, key: &str) -> Result<&'a Value> {
         .ok_or_else(|| missing(key))
 }
 
-
 /// 取出**计数族**的可选参数（`limit`／`offset`／`since_seq`／`to_seq` 这类 ✓）。
-///
-/// **为什么不能用 `optional_u64`** ✗：`validate_args` 对 `ParamKind::Integer` 接受
-/// **负数**与**整数形态的浮点**（`-1`／`5.0` 都能通过 ✓），而 `Value::as_u64` 对这两类
-/// **一律返回 `None`**（serde_json 只在正整数段给 `Some` ✗）⇒ 于是 `.unwrap_or(缺省)`
-/// **静默接管**：`since_seq:-1` 被当成 `0` ⇒ 返回全量而回执里一切正常 ✗。
-/// 这正是本仓列的**静默降级形态 4**（非法输入看起来正常 ✓）
-/// ⇒ **声明了却读不出，必须响亮** ✓（与 `texture` 那些「未知键要响亮」同一口径 ✓）。
 fn optional_count(args: &Value, key: &str) -> Result<Option<u64>> {
     let Some(value) = args.get(key) else {
         return Ok(None);
@@ -1506,28 +1204,21 @@ fn optional_bool(args: &Value, key: &str) -> Option<bool> {
 }
 
 /// return_image 统一语义（feedback5-feat-return-image，与 render_region 的既有
-/// include_image + max_px 对齐）：缺省关图，不请求不回图；max_px 是长边上限，
-/// 缺省 512、钳制到 1..=8192；超限自动缩小（不是报错），缩小失败才回
-/// image_omitted 与原因；回图失败永不推翻主结果（只写 omitted 字段）。
 pub(super) const RETURN_IMAGE_DEFAULT_MAX_PX: u64 = 512;
 pub(super) const RETURN_IMAGE_MAX_PX_CAP: u64 = 8192;
 
 /// 是否请求回图：新开关 return_image 与旧开关 include_image（只在有它的工具
-/// 上存在）任一为 true 即请求。validate_args 会先拒掉未声明的键，所以 smart
-/// 工具上实际只有 return_image 能触发。
 pub(super) fn wants_return_image(args: &Value) -> bool {
     optional_bool(args, "return_image").unwrap_or(false)
         || optional_bool(args, "include_image").unwrap_or(false)
 }
 
 /// 校验并解析显式传来的 max_px：负数/小数由 optional_count 报
-/// invalid_argument；没传返回 None（由调用方按各自缺省补）。
 pub(super) fn explicit_max_px(args: &Value) -> Result<Option<u64>> {
     Ok(optional_count(args, "max_px")?.map(|value| value.clamp(1, RETURN_IMAGE_MAX_PX_CAP)))
 }
 
 /// 把 RGBA8 按长边上限编码成 PNG：已在限内直接编码原图，超限先双线性缩小。
-/// 返回 (png, 宽, 高, 是否缩小过)；缩放或编码失败返回 None。
 pub(super) fn encode_image_capped(
     rgba: &[u8],
     width: u32,
@@ -1555,7 +1246,6 @@ pub(super) fn encode_image_capped(
 }
 
 /// 把 region 渲染成内嵌图附到回执上（smart 工具的统一回图路）。
-/// 渲染失败、缩放失败、编码失败时只写 image_omitted 与原因，不返回 Err。
 pub(super) fn attach_region_return_image(
     ctx: &mut ToolContext<'_>,
     value: &mut Value,
@@ -1611,7 +1301,6 @@ pub(super) fn attach_region_return_image(
 }
 
 /// smart 工具名（注册表里 smart_ 前缀的 9 只；fit_background_field 不带此前缀，
-/// 不在本轮覆盖内，见包说明）。
 fn is_smart_tool(name: &str) -> bool {
     matches!(
         name,
@@ -1628,9 +1317,6 @@ fn is_smart_tool(name: &str) -> bool {
 }
 
 /// 由参数推导 smart 工具的成像区域（画布坐标）：
-/// shape 优先（fill/blend/glaze/texture/sample/erase/edge_soften 带 shape 时）；
-/// hatch_follow 优先 guides（shape 只是裁剪）；edge_path 取点列包围盒外扩
-/// 柔化宽度；smart_select 取回执里的选区包围盒 [x, y, w, h]；erase 反相时取整幅。
 fn smart_return_region(
     ctx: &mut ToolContext<'_>,
     tool: &str,
@@ -1735,16 +1421,7 @@ fn smart_return_region(
 }
 
 /// 校验 `data.color` / `data.stroke_color`（统一由 `yanshi_render` 解析）。
-///
-/// 非法颜色必须在工具层就被拒绝：历史事故里 `[40,120,60,255]` 被渲染层当作线性浮点，
-/// alpha=255 饱和成白色，用户「画了一笔却什么都没看见」。
-/// **把形状的 `geometry.bbox` 从数组归一化成 `{x,y,w,h}` 对象** ✓。
-///
-/// 渲染层（`yanshi-render/src/object.rs`）只读**对象**形式 ✗ ⇒ 数组形式若原样落库 ✓
-/// 就会得到一个**零面积形状** ✗（存了、渲染空白 ✓）—— 与用户报的 P0 是同一类病 ✓。
-/// 这里**在校验通过之后、提交之前**统一改写 ✓ ⇒ 下游只有一种形态 ✓，不必各自兼容 ✗。
 fn normalize_shape_bbox(data: &mut Value) {
-    // "矩形需要 `{kind:"rect", bbox:{x,y,w,h}}` 而非扁平的 `{kind:"rect", x,y,w,h}`，
     if let Some(geometry) = data.get_mut("geometry").and_then(Value::as_object_mut) {
         let flat = ["x", "y", "w", "h"]
             .iter()
@@ -1757,8 +1434,6 @@ fn normalize_shape_bbox(data: &mut Value) {
             );
         }
     }
-    // **kind=path 的 `d` 语法糖**（二期）：geometry 给 `d` 字符串（且没给
-    // 错误（normalize 不能返回错误，报错通道在校验里，解析器只有一份）。
     if let Some(geometry) = data.get_mut("geometry").and_then(Value::as_object_mut) {
         if geometry.get("kind").and_then(Value::as_str) == Some("path")
             && geometry.get("subpaths").is_none()
@@ -1771,9 +1446,6 @@ fn normalize_shape_bbox(data: &mut Value) {
             }
         }
     }
-    // 与渲染层 parse 的缺省口径一致（显式 bbox 优先，含上面刚归一化出的扁平写法）；
-    // 下游只见一种形态。解析失败不在这里报错 —— `validate_shape_geometry` 紧接着
-    // 会用同一份校验给出带字段路径的错误。
     if let Some(geometry) = data.get_mut("geometry").and_then(Value::as_object_mut) {
         if geometry.get("kind").and_then(Value::as_str) == Some("path")
             && geometry.get("bbox").is_none()
@@ -1805,16 +1477,6 @@ fn normalize_shape_bbox(data: &mut Value) {
 }
 
 /// **校验形状几何** ✓ —— 拒绝解析不了的写法 ✓，而不是静默落一个空对象 ✗。
-///
-/// **依据是渲染层实际支持的四种** ✓（`yanshi-render/src/object.rs` ✓）：
-/// `rect` / `ellipse` / `polygon` / `path`（曲线/路径一期起 path 是真路径形状，
-/// 不再按多边形处理；校验与渲染层共用 `object::parse_path_subpaths` 同一份实现 ✓）。
-/// 数据形态 ✓：`{kind:"rect"|"ellipse", bbox:{x,y,w,h}}` ✓ 或 `{kind:"polygon", points:[[x,y],…]}`
-/// 或 `{kind:"path", subpaths:[{start, closed, segments:[{op,to,…}]}]}` ✓。
-///
-/// **为什么报错要写得具体** ✓：调用方（尤其 agent ✓）第一次猜错写法很正常 ✓，
-/// 而"**从错误里学到正确写法**" ✓ 比"返回 ok 然后画出一片空白" ✓ 有用得多 ✓ ——
-/// 后者会让人以为是自己画错了 ✗，前者一句话就解决了 ✓。
 fn validate_shape_geometry(data: &Value) -> Result<()> {
     let geometry = data.get("geometry").ok_or_else(|| {
         err_detail!(InvalidArgument, "形状缺少 geometry ✓：应形如 {\"kind\":\"rect\",\"bbox\":{\"x\":0,\"y\":0,\"w\":40,\"h\":30}}")
@@ -1872,10 +1534,6 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
             }
         }
         "path" => {
-            // `d` 语法糖（二期）：正常入口在 normalize 阶段已把 `d` 换成
-            // subpaths；走到这里还带 `d` 的只有两种情况——与 subpaths 同给
-            // （明确报二选一）、或绕过 normalize 的入口。两种都用同一解析器
-            // 说话：语法错误带字符位置，语义错误仍走下面同一份校验。
             if let Some(d_value) = geometry.get("d") {
                 if geometry.get("subpaths").is_some() {
                     return Err(err_detail!(InvalidArgument, "path 几何的 d 与 subpaths 只能给一个（二选一）".to_owned()));
@@ -1898,8 +1556,6 @@ fn validate_shape_geometry(data: &Value) -> Result<()> {
                 }
                 return Ok(());
             }
-            // 与渲染层共用同一份校验（`object::parse_path_subpaths`，禁止再写第二套）：
-            // 校验通过 ⇒ 渲染层必然解析得出，不会出现「工具说 ok、画出来是空」。
             let geometry_value = Value::Object(geometry.clone());
             if let Err(reason) = yanshi_render::object::parse_path_subpaths(&geometry_value) {
                 return Err(err_detail!(InvalidArgument, format!("path 几何非法：{reason}")));
@@ -1931,9 +1587,6 @@ fn missing(key: &str) -> YanshiError {
 }
 
 /// `brush_stroke` 缺 `layer_id` 时的报错：在原句后附当前文档的存活图层 id 列表
-/// （报告 4 P1 残留小项；文案照 `require_smart_layer_alive` 的「现有图层」写法）。
-/// 取不到文档时原样返回原错——不掩盖原错、不编造图层。其它工具、其它缺失
-/// 参数一律不走这里（调用方先按工具名与原句过滤）。
 fn missing_layer_id_with_layers(ctx: &mut ToolContext<'_>, error: YanshiError) -> YanshiError {
     let Some(detail) = error.context.detail.clone() else {
         return error;
@@ -1959,15 +1612,6 @@ fn missing_layer_id_with_layers(ctx: &mut ToolContext<'_>, error: YanshiError) -
 }
 
 /// 解析 `draw_text` 的 `data.position`：数组 `[x,y]` 与字典 `{x,y}` 都认。
-///
-/// **∴ 为什么两种都认** ✓：**内核 `parse_object` 的 Text 分支**（`yanshi-render/src/object.rs`）
-/// 两种形态都认（数组取 `pair[0]/pair[1]`，否则取 `value["x"]/value["y"]` ✓）⇒
-/// **同一工具的两条路**对同一输入必须一致 ✗ —— 真字体路径此前只认数组，字典被
-/// `.and_then(Value::as_array)` 吞掉、无声落到 `(0, 0)`（gt3 冷启动探针 2026-10-27 实测 ✓；
-/// 回执照样 `ok:true` ⇒ 是"静默降级"那一族 ✗）。
-/// **∴ 缺省 ⇒ `(0, 0)`** ✓（**与内核一致** ✓；畸形值（字符串／数字）同样落 `(0, 0)`，
-/// 与内核的 `unwrap_or(0.0)` 同口径，暂不收紧 ✓）。
-/// **∴ 先例** ✓：`parse_bbox` 同样同时接受 `{x,y,w,h}` 与 `[x,y,w,h]` ✓。
 fn parse_position(value: &Value) -> (f64, f64) {
     if let Some(pair) = value.as_array() {
         (
@@ -1998,7 +1642,6 @@ fn parse_bbox(value: &Value) -> Result<Bbox> {
 }
 
 fn document_state(ctx: &mut ToolContext<'_>) -> Result<DocumentState> {
-    // 只读工具需要 &DocumentState；克隆一份避免把借用带出闭包（状态很小，读取频率低）。
     ctx.workspace
         .document_mut(&ctx.doc_id)
         .map(|document| document.state().clone())
@@ -2014,50 +1657,11 @@ fn atom_cannot_change_pixels(kind: yanshi_core::atom::AtomKind) -> bool {
 }
 
 /// 提交后的收尾：按 `wait_for_render` 决定是否等待渲染完成，并给出预览。
-///
-/// ## 本轮（性能专题）的**契约澄清**：`wait_for_render` 等的是**这一笔的渲染**，不是缩略图
-///
-/// **外部 4K/8K 报告的根因** ✗：一笔 `brush_stroke` 的墙钟里，**与笔刷大小无关**的那一段
-/// 恒定开销来自提交收尾的 `run_pending_jobs` ⇒ `render_document_preview` ✓ ——
-/// 它为了产出/刷新那张 **256² 文档级缩略图**，在**同一次调用里**又渲染了一遍画布 ✓。
-/// 8K 实测：默认（同步）**39,505.8 ms** vs `wait_for_render=false` **95.1 ms**（415.8× ✓），
-/// 而两者**逐像素完全一致** ✓ ⇒ 那一次渲染**不是调用方要的东西** ✓。
-///
-/// **原先为什么把它挂在 `wait_for_render` 上** ✓：那是**唯一**会跑
-/// `complete_render_jobs()` 的地方 ✓ ⇒ 它同时承担了三件事 ✗：
-/// ① 跑完重型 job ✓；② 推进渲染水位（`render_status.rendered` ✓）；③ 刷缩略图 ✓。
-/// ① ② 是 `wait_for_render` 的**承诺** ✓，③ 是**副作用** ✓ —— 三者被绑在一起 ✓
-/// ⇒ 想省掉 ③ 就会连带丢掉 ① ② ✗（第 1038 轮试过，被两条判据挡下 ✓）。
-///
-/// **本轮的拆法** ✓：承诺由**调用方要的那次渲染**兑现 ✓ —— 也就是"这一笔的脏区"那一次
-/// （`Workspace::render_region` ✓）。它同样会推进渲染水位 ✓、同样会跑
-/// `complete_render_jobs()`（`Document::render_region` ✓）⇒ ①② 一字不少 ✓，
-/// 而 ③（整幅/块级的文档级预览）**不再无条件发生** ✗ ⇒ 那笔固定开销消失 ✓。
-///
-/// **顺序是契约的一部分** ✗：必须**先**渲染调用方要的脏区 ✓、**再**读 job 状态 ✓ ——
-/// 反过来的话 `complete_render_jobs()` 还没跑 ✓ ⇒ `job_status` 会停在 `submitted` ✓
-///（这正是"提前返回"的形态 ✓，判据 3 守着它 ✓）。
-///
-/// **调用方现在观察到什么** ✓（改动的语义面 ✓，已写进
-/// `docs/design/implementation-notes.md` 第 1185 轮与 `docs/design/yanshi-v1.0-draft4.md`
-/// 的 `wait_for_render` 那一节 ✓）：
-/// * `preview`（响应里的那张图）：**仍是这一次改动脏区的真实渲染** ✓，
-///   与改动前**逐字节相同** ✓（同一条 `render_region` ✓，同一份像素 ✓）；
-/// * `job_status` / `render_status.rendered`：**不变** ✓ —— 返回时这一笔的渲染已完成 ✓；
-/// * **文档级缩略图会滞后** ✗（`get_document` / `GET /api/documents/<id>/preview` /
-///   `ensure_document_thumbnail` 仍是"落后就重建"的逻辑 ✓ ⇒ **要新鲜就得显式要** ✓）。
-///   滞后是**可见**的 ✓：`document_thumbnail_is_current()` 为 false ✓，
-///   而缩略图请求会**当场重建**（不会拿旧图冒充 HEAD ✗）✓；
-/// * `wait_for_render=false`：**一个字都没变** ✓（本来就不走渲染 ✓）。
 fn finish_mutation(
     ctx: &mut ToolContext<'_>,
     result: &CommitResult,
     preview_region: Option<Bbox>,
 ) -> Result<Value> {
-    //
-    // 它**先做** ✓，于是 `wait_for_render=true` 的两条承诺（水位推进 ✓、job 完成 ✓）
-    //
-    //   （`complete_render_jobs` ✓）⇒ 用"这一笔的脏区"这一次渲染兑现承诺 ✓
     let metadata_only = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -2084,9 +1688,6 @@ fn finish_mutation(
             let h = bbox.h.max(1.0).min(height as f64 - y);
             let region = Bbox::new(x, y, w.max(1.0), h.max(1.0));
             if ctx.preview && !ctx.silent {
-                // **P-01 M1**：变更后预览降采样渲染（长边 ≤1600；24MP 上 1516 边）——
-                // 响应只带 `thumb_url`，展示不需要全幅像素；导出与像素读数走
-                // `render_region_raw`，不受影响。
                 let rendered = ctx.workspace.render_region_preview(&ctx.doc_id, region)?;
                 ctx.time(Phase::Preview, preview_started);
                 caller_render_done = true;
@@ -2104,13 +1705,11 @@ fn finish_mutation(
     if let Some(job_id) = &result.job_id {
         if ctx.wait_for_render {
             if caller_render_done {
-                // **只读状态** ✓：脏区渲染已经把 job 跑完了（`complete_render_jobs` ✓）。
                 let document = ctx.workspace.document_mut(&ctx.doc_id)?;
                 let job = document.jobs_mut().get(job_id, ctx.now)?;
                 job_status = Some(job.status.as_str().to_owned());
             } else {
                 let preview_started = std::time::Instant::now();
-                // 进程内实现是同步渲染：在预算内直接跑完 job（6.7 的 wait_for_render）。
                 let document = ctx.workspace.document_mut(&ctx.doc_id)?;
                 let _ = document.run_pending_jobs()?;
                 let job = document.jobs_mut().get(job_id, ctx.now)?;
@@ -2123,20 +1722,12 @@ fn finish_mutation(
         }
     }
 
-    //（`Cached` 只是地址 ✓，不代表它是最新像素 ✓ —— `render_status` 才是新鲜度的答案 ✓）。
     if ctx.wait_for_render && !ctx.silent && preview.is_none() && preview_region.is_none() {
         let document = ctx.workspace.document_mut(&ctx.doc_id)?;
         if let Some(url) = document.latest_preview_url() {
             preview = Some(PreviewInfo::Cached(url));
         }
     }
-    //
-    //
-    //
-    //   **∴ 原来的错 ✗**：**guard 用 `ctx.wait_for_render`**✗**
-    //     ⇒ **∴ 于是**：**`preview: false` 的请求**（**只要 `wait_for_render = true` ✓）
-    //           （**实测**：`tool-preview-decoupling` 报
-    //       ⇒ **∴ 于是**：`tool-thumbnail-on-demand` 报 **`thumbnail_renders = 0`** ✓**** ✓✓
     if ctx.preview && ctx.wait_for_render && !ctx.silent && preview.is_none() {
         let size = DocThumbSize::S256;
         let preview_started = std::time::Instant::now();
@@ -2159,18 +1750,9 @@ fn region_of(result: &CommitResult) -> Option<Bbox> {
         .map(|b| Bbox::new(b[0], b[1], b[2].max(1.0), b[3].max(1.0)))
 }
 /// **所有工具实现的公共包装** ✓（外部测试报告 P2）。
-///
-/// 量出**这一次派发**的总时长与各阶段增量 ✓，并把 `timings` 附到结果上 ✓。
-///
-/// **为什么包装而不是在每个工具里写一遍** ✓：`batch` 的子调用也走 `dispatch` ✓
-/// ⇒ 每个子调用**各自**拿到一份真实耗时 ✓ —— 报告说"`batch` 里每笔的数字是假的"✗
-/// （`scatter_strokes` 在 batch 里 0 s 返回 ✓）正是这条路要修的东西 ✓。
 fn dispatch(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
     let base = ctx.timings;
-    // smart 工具的 return_image：max_px 非法必须在落笔前报错，不能等笔落下
-    // 才报（笔已提交 + 错误回执 = 副作用与结论矛盾）。传了 max_px 就校验，
-    // 请求回图时缺省 512；不请求回图且没传 max_px 时不碰。
     let smart_max_px = if is_smart_tool(spec.name)
         && (wants_return_image(args) || args.get("max_px").is_some_and(|value| !value.is_null()))
     {
@@ -2210,7 +1792,6 @@ fn dispatch(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> Result<
 }
 
 fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **矢量图层守卫**（路线甲 Phase 2 ✓）：光栅通路工具不许落到矢量图层
     if let Some(error) = vector_layer_tool_guard(spec.name, ctx, args) {
         return Err(error);
     }
@@ -2248,7 +1829,6 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "draw_stroke" => write_draw(ctx, args, AtomKind::DrawStroke),
         "draw_shape" => write_draw(ctx, args, AtomKind::DrawShape),
         "fill_region" => write_fill_region(ctx, args),
-        // 成位图 ⇒ `import_image` ✓。**∴ 内核（`yanshi-render`）与 wasm 包一行不改** ✓ ★★★
         "draw_text" => {
             let family = args
                 .get("data")
@@ -2457,15 +2037,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
     }
 }
 
-// ---------------------------------------------------------------------------
-// 只读工具
-// ---------------------------------------------------------------------------
-
 /// **读取画布某一点的颜色** ✓（第 856 轮 ✓，只读 ✓）。
-///
-/// **为什么必须有它** ✗：外部实测报告 #13 的原话是"一旦落笔，画布就变成了**完全不透明的黑盒**" ✓
-/// ⇒ agent 只能"**导出 PNG 再解析**" ✓ —— 而那是**慢、且有副作用**（写文件 ✓）的观察方式 ✓。
-/// 本函数渲染 **1×1** 区域并读回该像素 ✓（与"区域渲染"同一实现 ✓ ⇒ 与客户端所见同源 ✓）。
 fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let raw_points = args
         .get("points")
@@ -2509,7 +2081,6 @@ fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .unwrap_or((0.0, 0.0));
     let x0 = ax.floor().max(0.0);
     let y0 = ay.floor().max(0.0);
-    //   ⇒ **∴ 否则 `render_region_raw` 返回的是**裁剪后**的字节 ✗，而 `w` 还是**未裁剪**的值 ✗
     let w = ((bx.floor() - x0) + 1.0)
         .max(1.0)
         .min((canvas_w - x0).max(1.0));
@@ -2517,8 +2088,6 @@ fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .max(1.0)
         .min((canvas_h - y0).max(1.0));
     let region = Bbox::new(x0, y0, w, h);
-    //     ⇒ **∴ 现在记到 `Phase::Render`**✗（**∴ 它就是一次渲染 ✓**）
-    //       ⇒ **∴ 于是**`render_ms` > 0 ✓、`other_ms` → ≈0 ✓（**∴ 守恒 ✓**）
     ctx.count_region_render();
     let render_started = std::time::Instant::now();
     let (_, _, raw) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
@@ -2569,8 +2138,6 @@ fn read_sample_color(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (x, y) = (number("x")?, number("y")?);
     let region = Bbox::new(x, y, 1.0, 1.0);
     let rendered = ctx.workspace.render_region(&ctx.doc_id, region)?;
-    // ⚠️ **像素必须走 `render_region_raw`** ✗（第 859 轮 ✓，判据抓出来的 ✓）：
-    // `render_region`（`document.rs:813`）会 `encode_png`（`:818`）再存 ✗ ⇒ 由 `blob_hash` 取到的
     let (_, _, raw) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
     let rgba = match raw.first_chunk::<4>() {
         Some(chunk) => json!([chunk[0], chunk[1], chunk[2], chunk[3]]),
@@ -2590,9 +2157,6 @@ fn read_sample_color(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// 取一个必需的数值参数（缺/类型不对都报清楚 ✓）。
-///
-/// **为什么要这个帮手** ✗：仓库里没有 `require_f64` ✓（只有 `require_str` 一类 ✓），
-/// 而"类型不对"要给的**不是**泛泛的 invalid_argument，而是**指名道姓说哪个字段** ✓。
 fn require_f64(args: &Value, key: &str) -> Result<f64> {
     args.get(key).and_then(Value::as_f64).ok_or_else(|| {
         err_detail!(InvalidArgument, format!("{key} 必须是数值"))
@@ -2618,9 +2182,6 @@ fn write_set_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 /// **★ 命名锚点：删一个 ★**（不存在则 `precondition` 已经会拒 ✓）。
 fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let name = require_str(args, "name")?;
-    // **★ 必须在工具层先查（实测发现）★**：折叠是**容错**的 ✓ —— 原子的 `precondition`
-    //   失败只产生一条 `FoldWarning` ✓、**不会**让工具调用失败 ✗ ⇒ 我第一版只靠
-    //   `fold::precondition` 里的检查 ⇒ 实测"删不存在的锚点"返回了 **`ok=true`** ✗✗
     {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
@@ -2634,13 +2195,6 @@ fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// **★ 坐标校准（Muse 建议 2，P1）★** —— 画标记、渲染、**在像素里量回来** ✓。
-///
-/// **为什么要「量回来」而不是相信坐标** ✓：这条链上有**四个**可能引入偏移的环节 ✓
-/// （写原子 → 折叠 → 栅格化 → 取原始像素 ✓），任何一处平移/缩放/翻转都会让画的东西**整体错位** ✗
-/// ⇒ 而 AI 无法自证「是工具错了」还是「我估错了」✓（用户原话 ✓）
-/// ⇒ 本工具把闭环跑一遍 ✓：**偏差在容差内 ⇒ 这条链没有引入偏移** ✓。
-///
-/// **品红**是刻意选的 ✓：画布上几乎不可能自然出现 ✓ ⇒ 阈值判定稳健 ✓。
 fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (width, height) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
@@ -2775,9 +2329,6 @@ fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let passed = marks
         .iter()
         .all(|mark| mark.get("ok").and_then(Value::as_bool) == Some(true));
-    //
-    // **∴ 旧写法错在哪 ✗**（**这段注释原来自己就写错了** ✓）：它写着"标记是本工具刚落的
-    //
     let mut undone = 0u64;
     if cleanup {
         let targets: Vec<String> = ctx
@@ -2833,11 +2384,6 @@ fn read_get_anchors(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
 
 fn read_get_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let mut summary = ctx.workspace.summary_json(&ctx.doc_id)?;
-    // 6.2「打开即图片」：返回**文档级**缩略图（覆盖整幅画布），
-    // 没有缓存时按 preview_size 现场生成（默认 256；`preview_size: false` 可跳过）。
-    //
-    //     **没写 ⇒ **首次读只报 `pending`**✗（**不阻塞 ✓ ⇒ **之后的读**才材料化** ✓）★
-    //   ＋ **∴ 依据 ✗**：`tool-cold-open-budget.mjs` 的两段契约（**见下面 Pending 分支的注释 ✓）★
     let explicitly_asked_for_image = args.get("preview_size").is_some();
     let requested_preview = args
         .get("preview_size")
@@ -2847,36 +2393,18 @@ fn read_get_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .get("preview_size")
         .map(DocThumbSize::parse)
         .unwrap_or(DocThumbSize::S256);
-    // `Phase::Preview` 此前只在**写入路径**（`finish_mutation` ⇒ `run_pending_jobs` ⇒
-    // `render_document_preview` ✓）被填 ✓，而**读路径**这一处**一个阶段都没记** ✗
-    // `preview_ms` / `render_ms` / `raster_ms` / `png_ms` **全是 0** ✓、`other_ms=859.995` ✓
     let needs_preview = !ctx.workspace.document_thumbnail_is_current(&ctx.doc_id);
-    // **∴ 注意 ✗**：**这一句**顺手把"已推迟过"置位**✗ ⇒ **∴ 下面 `Pending` 分支**直接用它的返回值 ✓
     let already_deferred = ctx.workspace.mark_preview_deferred(&ctx.doc_id);
     let first_preview = needs_preview && !already_deferred;
     let preview_started = std::time::Instant::now();
     let mut preview_gen_ms: u64 = 0;
-    // **∴ 且**必须**如实报出 `pending` ✗**（**不许当成"没有图" ✗**）。
     let mut preview_state = ctx.workspace.preview_state(&ctx.doc_id, size)?;
     match &preview_state {
         crate::service::PreviewState::Ready(url) => {
             summary["thumb_url"] = json!(url);
             summary["thumb_size"] = json!(size.kind().size());
         }
-        // **★ `Pending` ⇒ 就地材料化 ✗ ★**（第 919 轮 ✓；**修"打开即图片" ✗**）：
-        //
-        //
-        // **∴ 而**第 595 轮让读路径**只回 `pending`** ✗（**不渲染 ✓）—— **∴ 那**与上面冲突 ✓
-        // 而**纯读的冷开没有下一次提交** ✗ ⇒ **∴ `pending` 永远挂着 ✓**
-        // `thumbnail_renders` 恒 **0** ✓ ⇒ **∴ 不是"稍后就绪" ✗**）** ✓✓
-        //
-        //
-        //
         crate::service::PreviewState::Pending => {
-            //     **∴ ① 首次 ⇒ **墙钟 < 50 ms ＋ `pending` ＋ `first_preview_ms=0` ＋ **无 `thumb_url`** ✓
-            //     **∴ ① 首次 ⇒ **只报 `pending` ✗ 不起渲染** ✓
-            //   ＋ **∴ 而**那些测试**用 `.with_wait_for_render(true, 2_000)`**✗
-            //   ＋ **∴ 为什么不是 `ctx.wait_for_render` ✗**：**它的默认值是 `true`**✗
             if already_deferred || explicitly_asked_for_image {
                 let preview_started = std::time::Instant::now();
                 if let Some(url) = ctx.workspace.ensure_document_thumbnail(&ctx.doc_id, size)? {
@@ -2884,7 +2412,6 @@ fn read_get_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                     summary["thumb_size"] = json!(size.kind().size());
                     preview_state = crate::service::PreviewState::Ready(url);
                 }
-                // 外层已统计整个 Preview 区间；这里只读生成耗时，避免同一段计两次。
                 preview_gen_ms = preview_started
                     .elapsed()
                     .as_secs_f64()
@@ -2897,9 +2424,6 @@ fn read_get_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     ctx.time(Phase::Preview, preview_started);
     summary["preview_size"] = json!(size.kind().size());
     summary["first_preview"] = json!(first_preview);
-    // **∴ 而 `pending`（**"稍后就绪"✗**）**留给第 ② 步 ✓**：
-    //   **∴ 现在**仍是同步生成 ✗ ⇒ **∴ 若此刻就报 `pending` ⇒ **∴ 那就是**撒谎 ✗**
-    // **★ 据三态如实报出 ✓ ★**（第 595 轮 ✓）：**`ready` ✓／`pending`（**稍后就绪 ✓**）／
     summary["preview_state"] = json!(match &preview_state {
         crate::service::PreviewState::Ready(_) => "ready",
         crate::service::PreviewState::Pending => "pending",
@@ -2911,7 +2435,6 @@ fn read_get_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         summary["preview_renders"] = json!(renders);
         summary["full_canvas_renders"] = json!(full_canvas);
         summary["thumbnail_renders"] = json!(document.thumbnail_render_count());
-        // **冷加载耗时** ✓（第 71 轮 ✓）：**独立读数** ✗ —— 加载在工具开始之前 ✓
         summary["open_ms"] = json!(document.open_ms());
         let cache = document.cache_stats();
         summary["cache_evictions"] = json!(cache.evictions);
@@ -2940,17 +2463,7 @@ fn read_get_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             }
         }
     }
-    // **反馈报告 3 期 E（b）回执提示：只加信息，不改行为**。
-    // `doc_id` 本已是会话当前文档（`summary_json` 出）；`session_doc_id` 把它显式点名，
-    // 免得调用方把缺省文档误当成磁盘上已有的那份文档。
-    // `documents` / `documents_count` 与 `list_documents` 同口径（见下面的
-    // `documents_summary_json`，同一份映射，不两处各算一套）；清单获取失败时
-    // 不阻塞主读（提示字段缺省，旧字段与旧语义原样返回），不把一次成功的读变成报错。
     summary["session_doc_id"] = json!(ctx.doc_id.clone());
-    // `documents_summary_json` 对磁盘上未载入的文档要 `load_meta`＋`load_atoms`＋`fold_atoms`
-    // （见 `Workspace::list_documents`）；工作区里这类文档一多（判据分片一台共享服务跑
-    // 几十条判据，超 `YANSHI_DOC_MAX_LOADED`＝64 即被 LRU 卸载到盘），一次 `get_document`
-    // （与读路径预览记进 `Phase::Preview` 同一做法，见上面）。
     let documents_started = std::time::Instant::now();
     let documents_result = documents_summary_json(ctx.workspace);
     ctx.time(Phase::Fold, documents_started);
@@ -3013,15 +2526,6 @@ fn read_get_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// 校验并规范化 `data.medium` ✓（设计 11.1 的插件介质描述符）。
-///
-/// 设计对插件有两条硬约束 ✓：
-/// 1. **「插件 `id + version` 随原子记录」** ✓ —— 描述符就存在对象的 `data.medium` 里，
-///    随原子进入日志 ✓，因此**可审计** ✓；
-/// 2. **「升级不自动改变旧文档渲染」** ✓ —— 旧对象身上钉着当时那个 `version` ✓，
-///    安装新版本插件**不会**改写历史对象的渲染 ✓（有测试守住这条不变量 ✓）。
-///
-/// 设计未规定描述符的确切字段名与校验规则 ✗，这里取最小形态 `{id, version}` ✓：
-/// `id` 非空、只允许字母数字点下划线连字符 ✓（它会进入日志与插件查找 ✓），`version` 为 ≥1 的整数 ✓。
 fn validate_medium(data: &Value) -> Result<()> {
     let Some(medium) = data.get("medium") else {
         return Ok(());
@@ -3070,7 +2574,6 @@ fn summary_object(object: &yanshi_core::Object) -> Value {
 }
 
 /// `list_documents` 的条目口径：`list_documents` 与 `get_document` 的磁盘清单
-/// 共用同一份映射（期 E 的清单不是第二套口径）。
 fn documents_summary_json(workspace: &Workspace) -> Result<Vec<Value>> {
     Ok(workspace
         .list_documents()?
@@ -3088,13 +2591,7 @@ fn documents_summary_json(workspace: &Workspace) -> Result<Vec<Value>> {
 }
 
 /// **列出工作区里的文档** ✓（第三方 MCP 实测报告 P0-2 ✓）。
-///
-/// 为什么必须有它 ✗：会话可以「打开已有文档」了 ✓（同 id 再 `new_document` ✓），
-/// 但**不知道该打开哪个** ✗ —— 没有列举入口时，调用方只能靠外部记着 doc_id ✓（报告里就是这个困境 ✓）。
-/// 与 `list_layers` 一样是**只读** ✓（`mutating: false` ✓）。
 fn read_list_documents(ctx: &mut ToolContext<'_>) -> Result<Value> {
-    // 清单本身的成本同上：未载入文档的读日志＋折叠记进 `Phase::Fold`，不让它落进残差
-    // （见 `read_get_document` 里同一段的注释）。
     let started = std::time::Instant::now();
     let documents = documents_summary_json(ctx.workspace);
     ctx.time(Phase::Fold, started);
@@ -3103,16 +2600,12 @@ fn read_list_documents(ctx: &mut ToolContext<'_>) -> Result<Value> {
 }
 
 /// **会话内存观测** ✓（#11 路线 B）：进程内全部已载入文档的量度之和
-/// 与两档阈值、级别、余量、进程 RSS 参照——与提交回执里采样的
-/// `memory_status` 同一口径（`Workspace::session_memory_status`），
-/// 观测与处置不许两套数。只读（`mutating: false`），无参数。
 fn read_memory_status(ctx: &mut ToolContext<'_>) -> Result<Value> {
     let status = ctx.workspace.session_memory_status();
     Ok(json!({ "memory_status": status }))
 }
 
 /// 给错工具名时列出最接近的 3 个候选（`explain_tool`、`yanshi_help` 与 HTTP 工具详情共用，
-/// 同一逻辑只写一处）：子串/包含/按 `_` 分段命中，命中为空时取注册表前 3 个。
 pub fn nearest_tool_names(name: &str) -> Vec<&'static str> {
     let specs = tools_registry::ALL_TOOLS;
     let lowered = name.to_lowercase();
@@ -3135,10 +2628,6 @@ pub fn nearest_tool_names(name: &str) -> Vec<&'static str> {
 }
 
 /// **`explain_tool`** ✓ —— 把**一个工具**的签名吐出来（第 1557 轮；外部 `B10` 的建议）
-///
-/// **⇒ 为什么需要**：他们拼一个 4 参数的签名**撞了 4 次墙**（`stride` 其实是 `sample_stride`、
-///  `smart_fill` 不吃 `opacity`…）⇒ **而 spec 里本来就有这些信息**，只是要去 `tools/list` 里翻 ✓
-/// **⇒ ⇒ 所以**：**一次调用只答一个工具**，并且**把"必填／可选／单位／是否改文档"分开列** ✓
 fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let _ = ctx; // 只读：不需要画布状态
     let name = match args.get("name").and_then(Value::as_str) {
@@ -3187,8 +2676,6 @@ fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             .find(|(tool, _)| *tool == spec.name)
             .map(|(_, example)| *example)
             .unwrap_or(""),
-        // **返回字段**：我**没有**一份"每个工具返回什么"的权威表 ⇒ **不编** ✗
-        //   ⇒ 但**指路**：`docs/design/tool-examples.md` 是**按工具列出示例**的那份文档 ✓
         "returns_hint": "返回字段没有一份权威表（**别信猜的** ✗）：\
                          实际返回用一次真调用看（响应里的键就是全部），\
                          或读 `docs/design/tool-examples.md` 里同一个工具的示例",
@@ -3204,16 +2691,6 @@ fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **`yanshi_help`** —— 两级帮助的第二级（director-desk 的 `director_help` 同款语义）。
-///
-/// `tools/list` 与 `GET /api/tools` 只发精简发现（名字 + 一句话摘要 + 裁剪版参数面），
-/// 完整契约走这里：
-/// * `names: ["a", "b"]`（1–3 个）⇒ 每个工具的完整契约（完整 summary + 完整 inputSchema + 示例，
-///   与 `GET /api/tools/{name}` 同一形状）；`full: false` 时只给精简条目；
-/// * `topic: "core"` ⇒ 该组的指引（组说明 + 该组工具的名字与一句话摘要 + 去哪取完整契约）。
-///
-/// `names` 与 `topic` 二选一，都不给、或都给，都响亮报错；未知工具名报错并列出最接近的候选
-/// （与 `explain_tool` 同一套候选逻辑）；`full` 只与 `names` 联用。
-/// （显式传 `null` 的可选参数按 `validate_args` 的口径视为未提供。）
 fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let _ = ctx; // 只读：不需要画布状态；查的是注册表（ALL_TOOLS，与 explain_tool 同口径）
     let names = args.get("names").filter(|value| !value.is_null());
@@ -3234,7 +2711,6 @@ fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 let name = name.as_str().ok_or_else(|| {
                     err_detail!(InvalidArgument, "`names` 里的每一项都必须是工具名字符串".to_string())
                 })?;
-                // 未知名字：响亮报错，不静默跳过（与 explain_tool 同一套候选逻辑）。
                 let Some(spec) = tools_registry::ALL_TOOLS
                     .iter()
                     .find(|spec| spec.name == name)
@@ -3260,10 +2736,6 @@ fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// `yanshi_help` 的 `topic` 模式：返回该组的指引。
-///
-/// 组说明取自各 `Profile` 的文档语义（个数运行时算，不写死）；工具列只给名字与一句话摘要；
-/// 完整契约的取法写在 `guide` 里。`photo` 组按 `PHOTO_TOOLS` 白名单展开（与
-/// `with_profiles(&[Photo])` 的收窄口径一致）；其余组按 `profile` 过滤。
 fn topic_help(topic: &str) -> Result<Value> {
     const TOPICS: &str =
         "core／history／changeset／retouch／conflict／annotation／collab／structure／photo";
@@ -3359,27 +2831,6 @@ fn topic_help(topic: &str) -> Result<Value> {
 }
 
 /// `describe_canvas` 的 `estimated_memory_bytes` 估计器（报告 5/6 分诊第 1 项）。
-///
-/// 口径（字段名承诺内存，就必须给内存量级的数；旧口径 `存活对象数 × 180`
-/// 是状态条目的序列化量级，实测仅为 RSS 的约 1/882，见分诊 §0/§1）：
-/// - 原子数 ≥ 100（此时 `bytes_per_atom_avg` 有效）：
-///   `estimated = bytes_per_atom_avg × 原子数`。它与 `server_rss_mb` 是同一
-///   实测来源的两种写法，不是独立测量：`bytes_per_atom_avg` 本身就是
-///   `server_rss_mb × MiB / 原子数` 取整，所以恒等式
-///   `0 ≤ server_rss_mb × MiB − estimated < 原子数` 恒成立；
-///   相对误差界就是整 MB 截断：`< 1 MiB / RSS`（30 MB 文档约 3%，
-///   2.8 GiB 文档约 0.04%；实测 201 原子差 0.99%、12098 原子差 < 0.01%，
-///   单位统一用 MiB 计；分诊 §6 的“差约 5%”是十进制 GB 与 MiB 混算所致）。
-/// - 原子数 < 100（`bytes_per_atom_avg` 报 0 = 不可判，固定开销摊薄失真）：
-///   退为实测进程 RSS 字节数 `server_rss_mb × MiB`，仍是内存量级；
-///   此时它随笔触只在跨整 MB 时才跳变，不保证每笔都增长。
-/// - `/proc` 读不到（非 Linux）：才退为旧量 `存活对象数 × 180`，此时它只是
-///   内容规模量、不是内存，调用方不可按内存读。
-///
-/// 适用边界：同一文档内用 `bytes_per_atom_avg` 外推未来笔数只在同画布、
-/// 同笔刷条件下可辩护；跨条件实测均值在约 95 KB/原子至 300 KB/原子间
-/// 摆动（分诊 §6），跨条件外推须乘该摆动区间，不可只报单点值。
-/// 本函数不碰 `server_rss_mb` 与 `bytes_per_atom_avg` 自身的语义。
 fn estimate_memory_bytes(
     rss_mb: Option<u64>,
     rss_per_atom: u64,
@@ -3440,8 +2891,6 @@ fn read_describe_canvas(ctx: &mut ToolContext<'_>) -> Result<Value> {
             .unwrap_or("")
             .cmp(b.get("selection_id").and_then(Value::as_str).unwrap_or(""))
     });
-    // `estimated_memory_bytes` 的口径见 `estimate_memory_bytes`（报告 5/6 第 1 项）：
-    // 原子数 ≥ 100 时 = `bytes_per_atom_avg × 原子数`（≈ 进程 RSS），不再是 180 常量。
     let atom_total = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -3477,10 +2926,7 @@ fn read_describe_canvas(ctx: &mut ToolContext<'_>) -> Result<Value> {
         })).collect::<Vec<_>>(),
         "selections": selections,
         "masks": masks,
-        //     `estimated = bytes_per_atom_avg × 原子数`（≈ 进程 RSS，整 MB 截断误差内）；
-        //     < 100 时 `bytes_per_atom_avg` 报 0 = 不可判，`estimated` 退为进程 RSS 字节数。
         "estimated_memory_bytes": estimated_memory_bytes,
-        //     与下面两个实测数同源，不再是序列化量级。
         "server_rss_mb": rss_mb,
         "bytes_per_atom_avg": rss_per_atom,
         "counts": {
@@ -3493,9 +2939,6 @@ fn read_describe_canvas(ctx: &mut ToolContext<'_>) -> Result<Value> {
 }
 
 /// **本进程的 RSS（MB）** ✓ —— 读 `/proc/self/status` 的 `VmRSS`（Linux）。
-///
-/// **⇒ 为什么不用 crate**：**一行解析就够**，而 `sysinfo` 那类依赖会**多一个供应链面** ✓
-/// **⇒ ⇒ 非 Linux 或读不到 ⇒ 返回 `None`**（**不编数字** ✗ —— 编了会让调用方按错的量预估）✓
 fn proc_rss_mb() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     for line in status.lines() {
@@ -3508,7 +2951,6 @@ fn proc_rss_mb() -> Option<u64> {
 }
 
 /// **本机可用内存（MB）** ✓ —— 读 `/proc/meminfo` 的 `MemAvailable`（Linux）。
-///   非 Linux 或读不到 ⇒ `None`（不编数字 ✓，见 `proc_rss_mb`）。
 fn proc_mem_available_mb() -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
     for line in meminfo.lines() {
@@ -3594,24 +3036,17 @@ fn read_get_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// 孤儿 GC：默认只报告（干跑），`confirm: true` 才删除。
-///
-/// **安全保证**（设计 6.3）：根集 = 全日志引用闭包 ∪ 活跃 Manifest，因此
-/// revert、时间旅行、Stash 引用的 blob 一定不会被回收；只有既无引用、又超过 TTL 的孤儿才会被删。
 fn read_collect_garbage(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let confirm = args
         .get("confirm")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let now = ctx.now;
-    // TTL 覆盖：渲染产生的孤儿（预览/导出/自检）往往刚刚写入，按缺省 7 天无法回收。
-    // 缩小 TTL 会更激进地回收孤儿，但**根集永不受影响**（日志/Manifest 引用的 blob 不会被删）。
     let ttl = args
         .get("ttl_seconds")
         .and_then(Value::as_i64)
         .map(|value| value.max(0))
         .unwrap_or_else(|| ctx.workspace.settings().orphan_ttl_seconds);
-    // **工作区级**：根集必须覆盖**所有文档**的引用闭包，否则会删掉别的文档引用的 blob。
-    // **一次扫描**同时得到计划与（可选的）回收报告：分两次扫描会因中间状态变化而不一致。
     let (report, plan) = if confirm {
         let (report, plan) = ctx.workspace.collect_garbage_with_ttl(now, ttl)?;
         (Some(report), plan)
@@ -3654,16 +3089,6 @@ fn read_collect_garbage(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 }
 
 /// **★ `list_brushes`：真的列出可用笔刷（P1 #9 · 第 254 轮）★**
-///
-/// **原来为什么只列 4 支（读代码）**：它是**写死的常量**，而且**不带 `ctx`** => 压根看不到工作区
-/// => `assets/brushes` 里那 201 支 `.myb` 全被藏起来，AI 只能猜名字。
-/// **现在**：枚举走仓库**已有**的资产枚举 `workspace.list_assets("brush")`（`load_brush` 自己就用它，
-/// 不另写一套扫描）。
-/// **为什么必须带 `canonical_param_names`**：它与 P0 #4 的 `brush_params` 是**一对** ——
-/// `brush_params` 能覆盖任意 `.myb` 字段，但 AI 得先知道字段的**规范名**（= `BrushSetting::cname()`
-/// = `.myb` 的 JSON 键）=> 这里把全表一并给出。
-/// **`filter`**：201 支一次全塞进上下文并不便宜 => 支持按名字子串过滤（oil/watercolor/pencil/…）。
-/// 介质 profile 的笔刷白名单：名字小写匹配，任一子串命中即保留。
 fn medium_brush_keywords(medium: &str) -> Option<&'static [&'static str]> {
     match medium {
         "oil" => Some(&[
@@ -3708,16 +3133,12 @@ fn medium_brush_keywords(medium: &str) -> Option<&'static [&'static str]> {
 }
 
 fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **分页参数先校验再干活**：负数／非整数经 optional_count 报 invalid_argument，
-    // 不许静默当成缺省（与 get_log 的计数参数同一口径，见 optional_count 的注释）。
-    // limit 缺省 = 不分页（返回过滤后的全部）；limit 为 0 = 只取总数探针（见下）。
     let limit = optional_count(args, "limit")?;
     let offset = optional_count(args, "offset")?.unwrap_or(0) as usize;
     let filter = args
         .get("filter")
         .and_then(Value::as_str)
         .map(|value| value.to_lowercase());
-    // 介质白名单：medium 参数命中任一关键词即保留
     let medium_keywords = args
         .get("medium")
         .and_then(Value::as_str)
@@ -3747,8 +3168,6 @@ fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         match parsed {
             Some(brush) => {
                 let (pressure_sensitive, pressure_settings) = brush_pressure_response(&brush);
-                // **B 期项 10**：涂抹量（`smudge > 0` 即涂抹类）直接报出来，
-                // 调用方不用再从 `params` 里翻它是不是涂抹笔。
                 let smudge = f64::from(brush.get(hokusai::BrushSetting::Smudge).base_value);
                 let mut entry = json!({
                     "name": name,
@@ -3763,7 +3182,6 @@ fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 }
                 brushes.push(entry);
             }
-            // 解析/读取失败要**如实说**，不许假装有参数
             None => brushes.push(json!({
                 "name": name,
                 "params": null,
@@ -3781,9 +3199,6 @@ fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             .unwrap_or_default()
             .cmp(b.get("name").and_then(Value::as_str).unwrap_or_default())
     });
-    // 不是资产总数、也不是本页条数；offset 超出总数时给空页，不报错。
-    // limit 为 0 的语义：空页＋真实 total（只取总数的廉价探针，不报错）；
-    // 用 limit 为 0 翻页会原地不动，调用方不要拿它翻页。
     let total = brushes.len();
     let page: Vec<Value> = match limit {
         Some(max) => brushes
@@ -3804,7 +3219,6 @@ fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         "offset": offset,
         "has_more": has_more,
         "next_offset": next_offset,
-        // 注意它看的是过滤后总数，不是本页条数（limit 为 0 的空页也不该报“无笔刷”）。
         "brushes_available": total > 0,
         "filter": filter,
         "canonical_param_names": hokusai::BrushSetting::ALL
@@ -3829,11 +3243,6 @@ fn canonical_param_summary(brush: &hokusai::Brush) -> Value {
 }
 
 /// **采集诊断包** ✓（`collect_diagnostics` ✓）—— 采集实现见 `crate::diagnostics` ✓。
-///
-/// **只读** ✓：不改文档、不写原子 ✓ ⇒ `mutating: false` ✓ —— 出事故时**只有 owner 能取证**
-/// 等于没有取证能力 ✓，所以 viewer 令牌也必须能调 ✓。
-/// 缺省把 zip 以 base64 **直接**放进结果 ✓（"直接交出一个压缩包" ✓）；
-/// 给了 `path` 就写进导出沙箱 ✓（与 `export_png` / `export_project` 同一条规矩 ✓）。
 fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let mut limits = crate::diagnostics::Limits::default();
     if let Some(include) = optional_bool(args, "include_thumbnail") {
@@ -3895,17 +3304,7 @@ fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     Ok(value)
 }
 
-// ---------------------------------------------------------------------------
-// 写入工具
-// ---------------------------------------------------------------------------
-
 /// **单文档存活图层数上限** ✓（审计 M-6 ✓）。
-///
-/// **为什么必须有**：存活图层会进入渲染遍历、快照与 `list_layers` ✓ ⇒
-/// 无上限时，**已认证**调用方一条 `create_layer` 循环就能把内存与每帧成本推到无界 ✗。
-/// **为什么是 256**：正常绘画文档远低于它（示例工程至多十几层 ✓），
-/// 256 给脚本化分层留足余量，又能在常数时间内判死病态输入 ✓。
-/// **只数存活图层** ✓：墓碑不占额度 ✓ ⇒ 「删了再建」不会被永久锁死 ✓。
 const MAX_LAYERS_PER_DOC: usize = 256;
 
 fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
@@ -3958,15 +3357,12 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     if let Some(z_index) = args.get("z_index").and_then(Value::as_i64) {
         payload["z_index"] = json!(z_index);
     }
-    //
-    //
     if let Some(value) = args.get("metadata") {
         let object = value.as_object().ok_or_else(|| {
             err_detail!(InvalidArgument, "metadata 必须是对象（例如 {\"name_recipe\": {...}}）")
         })?;
         payload["metadata"] = Value::Object(object.clone());
     }
-    //   ⇒ **∴ 所以给一个**显式**的复用选项 ✓**：`if_exists="reuse"` ⇒ 已存在就**不 commit**、直接回 `reused: true` ✓
     let if_exists = optional_str(args, "if_exists").unwrap_or_default();
     if if_exists == "reuse" {
         let existing = ctx.workspace.document(&ctx.doc_id).and_then(|document| {
@@ -4011,7 +3407,6 @@ fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     Ok(value)
 }
 
-//   ⇒ 只差工具层**放行这一个键** ✗ ⇒ 于是 `update_layer{patch:{z_index:…}}` 落进
 const LAYER_PATCH_KEYS: [&str; 14] = [
     "name",
     "visible",
@@ -4021,15 +3416,11 @@ const LAYER_PATCH_KEYS: [&str; 14] = [
     "alpha_lock",
     "clipping_mask",
     "mask_id",
-    // **auto-bake 系键**（bake 二期 item 2）：fold 侧 `other` 臂把未知键并入
-    // 不必另写读写合并；布尔校验见下面（fold 侧非布尔保持旧值，工具层挡在外面）。
     META_AUTO_BAKE,
     META_ALLOW_AUTO_RASTERIZE,
     META_ALLOW_AUTO_CLIP,
     META_ALLOW_AUTO_FLATTEN,
     "z_index",
-    // **★ 第 252 轮 ✗**：**把图层移进／移出**图层组** ✓（比建议里"新增 3 个工具"省得多 ✓）
-    //     `yanshi-core/src/fold.rs` 的 `apply_property_to_layer` 里有
     "parent_id",
 ];
 
@@ -4037,9 +3428,6 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let layer_id = require_str(args, "layer_id")?;
     let patch = require_object(args, "patch")?.clone();
     let patch = patch.as_object().ok_or_else(|| missing("patch"))?;
-    // **`blend_mode` 的值必须校验** ✓（真实用户报告 ✓）：此前它只当"合法**键名**"放行 ✓
-    //
-    // **清单取自渲染层** ✓（`BlendMode::NAMES` ✓）—— 两边各写一份必然漂移 ✗。
     if let Some(value) = patch.get("blend_mode") {
         let name = value.as_str().ok_or_else(|| {
             err_detail!(InvalidArgument, format!("blend_mode 必须是字符串 ⇒ 可用：{}", yanshi_render::blend::BlendMode::NAMES.join(" / ")))
@@ -4048,7 +3436,6 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             return Err(err_detail!(InvalidArgument, format!("不支持的混合模式 {name} ⇒ 可用：{}", yanshi_render::blend::BlendMode::NAMES.join(" / "))));
         }
     }
-    // **★★★ `parent_id` 必须**先校验** ✗ ★★★**（**第 252 轮 ✓；照 `blend_mode` 那条先例 ✓）
     if let Some(value) = patch.get("parent_id") {
         if !value.is_null() {
             let parent = value.as_str().ok_or_else(|| {
@@ -4082,17 +3469,11 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             }
         }
     }
-    // 掩膜链接守卫（D11 配套规则）：给 flatten bake 后的层挂掩膜会复活
-    // 已消费的 mask_id、合成二次作用 ⇒ 工具层拒绝，须先 revert 该 Bake。
-    // 只拦挂掩膜（非 null 值）；解挂（null）不复活任何东西，放行。
     if let Some(value) = patch.get("mask_id") {
         if !value.is_null() {
             guard_mask_link_not_flatten_baked(ctx, &layer_id)?;
         }
     }
-    // **auto-bake 系键必须是布尔**（bake 二期 item 2）：fold 侧非布尔保持旧值
-    // （静默不生效）⇒ 工具层必须挡在外面，不让非法值进不可变日志（照 blend_mode
-    // 那条先例：接受了却没用是最忌讳的一类）。
     for key in [
         META_AUTO_BAKE,
         META_ALLOW_AUTO_RASTERIZE,
@@ -4121,7 +3502,6 @@ fn write_update_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     }
     let changeset = Changeset::new_id();
     let results = ctx.commit_changeset(atoms, changeset.clone())?;
-    // 门禁输入变了，下次内容调用重新评估；update_layer 本身不触发评估，见 NEVER_EVAL）。
     if [
         META_AUTO_BAKE,
         META_ALLOW_AUTO_RASTERIZE,
@@ -4153,20 +3533,6 @@ fn write_delete_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **复制图层** ✓（用户点名的图层功能之一 ✓；后端此前**没有** ✗）。
-///
-/// **记录的选择** ✓：
-/// * **忠实复制** ✓：名称（缺省加 " 副本" ✓）、`type`/`parent_id`/`blend_mode`/`opacity`/
-///   `visible`/`locked` 全部照搬 ✓，对象连 `data`/`transform`/`z_index`/`metadata` 一起搬 ✓；
-/// * **对象引用同一批 blob** ✓（不复制像素 ✓）—— 日志模型里这是**正确**的 ✓：
-///   blob 是内容寻址的 ✓ ⇒ 两份对象共享一份数据 ✓；编辑只改对象与原子 ✓，不会回头改 blob ✓；
-/// * **副本落在原图层正上方** ✓：`alive_layers()` 的 z 序是"越大越上" ✓，
-///   而 `ReorderLayers` 按**列表下标**赋 z ✓ ⇒ 这里提交一份**完整顺序**（副本插在原图层后一位 ✓）
-///   ⇒ 位置**确定** ✓。**这一步不能省** ✗：只给 `z_index + 1` 会和上方图层**撞号** ✓，
-///   撞号后由 id 决定先后 ✓ ⇒ "副本有时在上面、有时在下面" ✗ —— 那是最难察觉的一类错 ✓。
-/// * **一个变更集** ✓ ⇒ 一次可整体撤销 ✓。
-///
-/// **边界** ✓：锁定不影响"复制"（复制是**读**操作 ✓，与"改内容"不同 ✓）——
-/// 副本会**保留**锁定状态 ✓（忠实复制 ✓），想编辑再解锁 ✓。
 fn write_duplicate_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     type DupObject = (String, i64, Value, Value, Value, bool, bool, &'static str);
     let layer_id = require_str(args, "layer_id")?;
@@ -4327,7 +3693,6 @@ fn write_reorder_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     if ids.len() != order.len() {
         return Err(err_detail!(InvalidArgument, "order 必须全部是图层 id 字符串"));
     }
-    // 工具层先校验完整性，给出比折叠级联失效更友好的错误（5.3 要求完整目标 z 序）。
     let state = document_state(ctx)?;
     let alive: BTreeSet<String> = state
         .alive_layers()
@@ -4354,7 +3719,6 @@ fn write_reorder_objects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     if ids.len() != order.len() {
         return Err(err_detail!(InvalidArgument, "order 必须全部是对象 id 字符串"));
     }
-    // 工具层先校验完整性，给出比折叠级联失效更友好的错误（与 reorder_layers 同口径）。
     let state = document_state(ctx)?;
     if !state.layer_alive(layer_id.as_str()) {
         return Err(err_detail!(ReferenceNotFound, format!("图层 {layer_id} 不存在")));
@@ -4385,9 +3749,6 @@ fn write_reorder_objects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 }
 
 /// **把一份大位图切成 256² 块并存好，返回索引哈希** ✓（第 170 轮 ✓）—— **(b1) 导入侧核心 ✓**。
-///
-/// **不撒谎** ✓：**任一步失败 ⇒ `None`** ⇒ 调用方**不写 `tiles`** ⇒ 渲染走原路（整幅 ✓）；
-/// **索引 blob 只在块全部存好后才写** ✓ ⇒ **绝不留下"半个索引"** ✗。
 fn build_bitmap_tile_index(
     ctx: &ToolContext<'_>,
     blob_hash: &str,
@@ -4441,13 +3802,6 @@ fn build_bitmap_tile_index(
 }
 
 /// **★ `list_fonts`：列出可用字体族 ✗ ★**（**字体方案 Phase 3 ✓）★
-///
-/// **∴ 为什么要有它 ✗**：**没有它 ⇒ `draw_text{font:…}` 的族名只能靠**猜**✗
-///   ⇒ **∴ 猜错的后果是**一句"找不到字体"**✓ 用户不知道有哪些可选 ✓）★
-/// **∴ 预置字体目录 ✗**：**`assets/fonts/`**（**Phase 2 那两支 ✓）—— **∴ 工具上下文里
-///   拿不到 `--assets-dir`**（**实测：`ToolContext` 只有 workspace／doc_id／session 等 ✓）**
-///   ⇒ **∴ 所以**按**默认相对路径**预加载**✗ 并**如实记档**：**自定义 `--assets-dir` 时
-///   预置字体要放到系统字体目录，或用绝对路径注册** ✓ ★★
 fn read_list_fonts(_ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let db = crate::fonts::database(&[std::path::PathBuf::from("assets/fonts")]);
     let families = crate::fonts::families(db);
@@ -4458,11 +3812,6 @@ fn read_list_fonts(_ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
 }
 
 /// **★ `draw_text` 的真字体路径 ✗ ★**（**字体方案 Phase 3 ✓）：**服务端栅格化 ⇒ 位图入库** ✓
-///
-/// **∴ 与 Phase 1（**Web 侧用 Canvas ✓）**完全同构** ✓：**两条路都产出**位图对象** ✓
-///   ＋ **∴ 所以语义要说清 ✗**：**真字体画出来的是**位图**（`import_image` ✓）
-///     **∴ 不是可编辑的文本对象**✗ ⇒ **要可编辑就用 `builtin`** ✓（**回执里 `rasterized: true` ✓）★★
-/// **∴ 找不到字体 ⇒ **直接报错**✗ 不静默退回位图** ✓（**否则用户以为换字体成功了 ✓）★★
 fn write_draw_text_with_font(
     ctx: &mut ToolContext<'_>,
     args: &Value,
@@ -4474,7 +3823,6 @@ fn write_draw_text_with_font(
     if text.is_empty() {
         return Err(err_detail!(InvalidArgument, "data.text 不能为空（真字体那条路也要有文本 ✓）"));
     }
-    // 空白），现在报错（响亮化，不是回归 ✓；工具描述要写清 ✓）。
     if text.contains('\n') {
         return Err(err_detail!(InvalidArgument, "真字体路径只支持单行文本（含换行符 \\n 时响亮拒绝 ⇒ 多行请分行调用，或用 font=builtin）"));
     }
@@ -4489,21 +3837,16 @@ fn write_draw_text_with_font(
         .unwrap_or("left")
         .to_owned();
     let color = parse_color_arg(data.get("color"), "data.color").unwrap_or([0, 0, 0, 255]);
-    // **∴ 仍取整** ✓（**`region` 是整像素** ✓，与原来一致 ✓；锚点按取整后的位置算 ✓）。
     let (pos_x, pos_y) = data
         .get("position")
         .map(parse_position)
         .unwrap_or((0.0, 0.0));
     let position = (pos_x.round() as i64, pos_y.round() as i64);
     let db = crate::fonts::database(&[std::path::PathBuf::from("assets/fonts")]);
-    // **∴ 布局只算一次** ✓（**栅格化／子集／锚点共用**，见 `fonts::layout_text` ✓）。
     let layout = crate::fonts::layout_text(db, text, family, size, &align).ok_or_else(|| {
         err_detail!(ReferenceNotFound, format!("找不到字体族「{family}」⇒ 先用 list_fonts 看有哪些可用（builtin 是内置位图图集 ✓）"))
     })?;
     let (width, height, rgba) = crate::fonts::rasterize_layout(&layout, color);
-    // **★ 文本溯源（**设计 §2.3 ✓）：**draw 时算好的基线锚点 + subset blob** ✓ ★**
-    //
-    // **∴ 为什么在 draw 时算** ✓：**导出时字体可能不在了**（环境换了 ✓）⇒ **锚点与子集
     let (anchor_x, anchor_y, anchor) =
         crate::fonts::text_anchor(&layout, (position.0 as f64, position.1 as f64), &align);
     let mut subset_blob: Option<String> = None;
@@ -4588,7 +3931,6 @@ fn require_non_empty_points(args: &Value) -> Result<()> {
 }
 
 /// **`fill_region`**（AI 画家需求 P0-1.1 ✓）：把 `shape` 映射成 `draw_shape` 认的 `geometry` ✓
-/// ⇒ **复用 `write_draw(…, AtomKind::DrawShape)`** ✓（与手画图形**同一条路** ✓，不另写绘制 ✗）。
 fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let shape = require_object(args, "shape")?;
@@ -4601,14 +3943,12 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             return Err(err_detail!(InvalidArgument, "缺少 color（{r,g,b,a} 或 #rrggbb）⇒ 纯色填充必填；给了 texture 时可省略" .to_string()));
         }
     };
-    //
     let mut texture = match args.get("texture") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) if text == "smooth" => None,
         Some(value @ Value::Object(_)) => {
             match value.get("type").and_then(Value::as_str) {
                 Some("bitmap") | Some("region") => {
-                    // **`patch`/`overlap`/`candidates` 的取值在**工具层**就校验** ✓
                     let patch = value.get("patch").and_then(Value::as_u64).unwrap_or(24);
                     let overlap = value.get("overlap").and_then(Value::as_u64).unwrap_or(6);
                     let candidates = value
@@ -4663,7 +4003,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                     }
                     match value.get("mode").and_then(Value::as_str) {
                         None | Some("tile") => {}
-                        // **`patch` 已实现**（第 2770 轮；见 `render.rs::quilt_patches`）✓
                         Some("patch") => {}
                         Some(other) => {
                             return Err(err_detail!(InvalidArgument, format!("texture.mode 只能是 tile（patch 尚未实现），得到 {other:?}")));
@@ -4794,8 +4133,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     }
     let number =
         |key: &str, default: f64| shape.get(key).and_then(Value::as_f64).unwrap_or(default);
-    //（`render.rs` 里 `feather_coverage` ✓）—— 这里只把**参数存进形状描述** ✓，
-    //
     let feather = shape
         .get("feather")
         .and_then(Value::as_f64)
@@ -4805,7 +4142,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let geometry = match kind.as_str() {
         "rect" => json!({
             "kind": "rect",
-            // 而 `create_selection` 用的是 `width`/`height` ✗ ⇒ **∴ 同一个 rect，两个工具要不同字段名 ✗**
             "bbox": {
                 "x": number("x", 0.0),
                 "y": number("y", 0.0),
@@ -4843,7 +4179,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             }
             json!({"kind": "polygon", "points": points, "feather": feather})
         }
-        //   **⇒ ⇒ 为什么这是**纯粹的人为限制****：本工具下面提交的是
         "path" => {
             let fill_rule = shape
                 .get("fill_rule")
@@ -4876,7 +4211,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .unwrap_or(1.0)
         .clamp(0.0, 1.0);
     let color = if let Some(object) = color.as_object() {
-        //   域判定含 `a`（与数组分支含第 4 元同一条）：`{0.5,0.5,0.5,a:200}`
         let all_linear = ["r", "g", "b", "a"]
             .iter()
             .filter_map(|key| object.get(*key).and_then(Value::as_f64))
@@ -4952,7 +4286,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 "height": source.h as u64,
                 "mime_type": "image/x-yanshi-raw",
             });
-            //   `mode:"patch"`／`patch`／`overlap`／`candidates`／`seam`／`brightness_match`
             for key in [
                 "min_distance",
                 "min_distance_from_target",
@@ -5018,7 +4351,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             return Err(err_detail!(InvalidArgument, format!("texture.source 离目标太近：间距 {gap:.1}px < min_distance {min_distance:.1}px ⇒ 会采到边缘过渡色（外部 `test1` 的红褐竖痕就是这么来的）⇒ 把 source 挪远，或显式把 min_distance 调小（缺省 0 = 不拦）")));
         }
         texture_gap = Some(gap);
-        //     前两条**工具可以算**：目标面积 ÷ 源面积 ≈ 要复制多少次 ✓
         if spec.get("mode").and_then(Value::as_str) == Some("patch") {
             let patch = spec.get("patch").and_then(Value::as_u64).unwrap_or(24) as f64;
             let width = spec.get("width").and_then(Value::as_u64).unwrap_or(0) as f64;
@@ -5087,14 +4419,6 @@ fn write_fill_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **纹理 blob 早校验** ✓（外部第 74 次报告 ✗）：返回**生效的 MIME** ✓。
-///
-/// **为什么必须早** ✗：原先是"写文档时照收、渲染/导出时才解码" ⇒ 一张 PNG 当 raw 传进来
-/// ⇒ `fill_region` 回 `ok:true` ✓、**几十分钟后** `export_png` 才失败 ✓，
-/// 而错误里只有 `blob_hash` ⇒ 谁都看不出"字节与 MIME 不匹配" ✗。
-///
-/// **三件事**：哈希能解析 ✓、blob 在存储里 ✓、字节**真能解码**且尺寸对得上 ✓。
-/// **PNG 自动认出** ✓：没写 `mime_type` 而字节头是 PNG 签名 ⇒ 记成 `image/png` ✓
-/// 并**写回 `spec`**（文档必须记录实际用的 MIME ✓，不许"按 PNG 解、文档写 raw" ✗）。
 fn validate_texture_blob(ctx: &mut ToolContext<'_>, spec: &mut Value) -> Result<String> {
     let hash_text = spec
         .get("blob_hash")
@@ -5155,8 +4479,6 @@ fn validate_texture_blob(ctx: &mut ToolContext<'_>, spec: &mut Value) -> Result<
 }
 
 /// **两个矩形之间的最短间距**（像素 ✓；重叠或相切 ⇒ 0 ✓）。
-///
-/// 对角线方向按欧氏距离 ✓（"斜着 25px"与"正着 25px"应当同权 ✓）。
 fn rect_gap(a: &yanshi_core::Bbox, b: &yanshi_core::Bbox) -> f64 {
     let dx = (a.x - b.right()).max(b.x - a.right()).max(0.0);
     let dy = (a.y - b.bottom()).max(b.y - a.bottom()).max(0.0);
@@ -5164,26 +4486,6 @@ fn rect_gap(a: &yanshi_core::Bbox, b: &yanshi_core::Bbox) -> f64 {
 }
 
 /// draw_* 回执的像素取证（P-12）：落笔前像素 + 单对象覆盖 tile，内存里合成比对。
-///
-/// 五项字段与 `brush_stroke` 同名：`painted_pixels`／`painted_pixels_clipped`／
-/// `ink_footprint_pixels`／`max_channel_delta`／`delta_regime`（恒 `canvas_base`，
-/// 因为比对用的就是落笔前的真画布）；另附 P-15 的分布字段与 `landed`／`landed_reason`。
-/// 落笔前像素（P-12）：提交之前渲染的脏区，供提交后比对。
-///
-/// 口径（与 `brush_stroke` 的区别，调用方须知）：
-/// * `painted_pixels` 是**对象自身的覆盖**（单对象 tile 里 alpha>0 的像素，含画布外），
-///   不是“画面变了几个像素”——白上画白时 `painted > 0` 而 `max_channel_delta == 0`。
-/// * `painted_pixels_clipped` 与 `ink_footprint_pixels` 对 draw 恒等（tile 本身就是
-///   最终覆盖，没有笔刷那种“印章 vs 合成后”的两层口径）。
-/// * 分布只统计笔触覆盖到的像素（tile alpha>0 且在画布内）；未覆盖的不参与。
-/// * `erase` 例外：erase 只扣图层 alpha，透明底 tile 上看不见（tile 法恒为 0）⇒
-///   erase 的 `painted/clipped/footprint` 是**实际擦除的像素**（落笔前/后区域比较），
-///   不是笔触几何足迹；`ink_mass` 恒 0（erase 不产墨）。
-/// * `max_channel_delta` 把 tile 按 Normal source-over 合成到落笔前像素上再比；
-///   混合模式非 Normal 时它是估算（见 `evidence_note`），覆盖数不受影响。
-/// * 取证只在本次调用实际渲染时给（见 `draw_evidence_capture`）：静默调用与
-///   `wait_for_render=false` 时五项字段在位但为 null，并附 `evidence_note` 说明原因。
-///   这不是静默缺失——字段在位 + 原因可读（本仓“静默降级是唯一对手”那条规矩）。
 struct EvidenceBefore {
     /// 取证用的区域（整数对齐，已按画布裁剪）。
     bbox: Bbox,
@@ -5198,7 +4500,6 @@ struct EvidenceBefore {
 /// draw_* 的像素取证结果（P-12）。
 struct DrawEvidence {
     /// 对象覆盖（tile 里 alpha>0 的像素，含画布外）；erase 例外：实际擦除的像素
-    /// （落笔前/后区域比较），见文件头口径注。
     painted: usize,
     /// 画布内的对象覆盖；erase 例外：同 `painted`（区域比较只覆盖画布内）。
     clipped: usize,
@@ -5213,7 +4514,6 @@ struct DrawEvidence {
 }
 
 /// 整数对齐（P-12）：左上取 floor、右下取 ceil ⇒ 像素格与文档整数坐标对上，
-/// 两次渲染（落笔前、单对象）的像素才能按下标一一对应。
 fn align_bbox(bbox: Bbox) -> Bbox {
     let x0 = bbox.x.floor();
     let y0 = bbox.y.floor();
@@ -5251,9 +4551,6 @@ fn points_bbox(data: &Value) -> Option<Bbox> {
 }
 
 /// 取证用的脏区估计（P-12）：提交之前按几何算，提交之后用 `dirty_bbox` 验算。
-///
-/// 裕量取整笔 `size`（不止一半）：斜接（miter）与圆头盖会把墨推出 `size/2` 之外；
-/// 验算不过就放弃取证（字段 null + note），不报凑数的数。
 fn draw_evidence_bbox(data: &Value, kind: AtomKind) -> Option<Bbox> {
     let expand = |bbox: Bbox, margin: f64| {
         Bbox::new(
@@ -5265,12 +4562,10 @@ fn draw_evidence_bbox(data: &Value, kind: AtomKind) -> Option<Bbox> {
     };
     match kind {
         AtomKind::DrawStroke => {
-            // 笔尖直径缺省 4.0（`BrushSpec::default`）。
             let size = data.get("size").and_then(Value::as_f64).unwrap_or(4.0);
             points_bbox(data).map(|bbox| expand(bbox, size + 1.0))
         }
         AtomKind::Erase => {
-            // 橡皮直径缺省 24.0（渲染层 `Retouch` 的缺省）；`region` 写法已在前面展开成点列。
             let size = data.get("size").and_then(Value::as_f64).unwrap_or(24.0);
             points_bbox(data).map(|bbox| expand(bbox, size + 1.0))
         }
@@ -5289,8 +4584,6 @@ fn draw_evidence_bbox(data: &Value, kind: AtomKind) -> Option<Bbox> {
                     .unwrap_or(0.0)
                     .max(0.0)
                 + 1.0;
-            // 形状的 bbox 已在前面归一化（数组／扁平写法都转成对象）；path 没有 bbox 时
-            // 从子路径的点列现算（start + 每段的 to／c1／c2）。
             let base = data
                 .get("geometry")
                 .and_then(|g| g.get("bbox"))
@@ -5321,14 +4614,11 @@ fn draw_evidence_bbox(data: &Value, kind: AtomKind) -> Option<Bbox> {
             Some(expand(base, margin))
         }
         AtomKind::Fill => {
-            // `region` 已在前面归一化成 `bbox`。
             data.get("bbox")
                 .and_then(|value| parse_bbox(value).ok())
                 .map(|bbox| expand(bbox, 1.0))
         }
         AtomKind::DrawText => {
-            // 字形包围盒未建模：按位置 + 字号 + 字数给一个宽裕盒（居左／居中／居右都盖住），
-            // 验算不过就放弃取证，不报凑数的数。
             let (px, py) = data
                 .get("position")
                 .map(|value| {
@@ -5368,9 +4658,6 @@ fn draw_evidence_bbox(data: &Value, kind: AtomKind) -> Option<Bbox> {
 }
 
 /// 取证要的落笔前像素（P-12）：提交之前渲染脏区。
-///
-/// 只在本次调用实际渲染时取。返回 `(取到的像素, 未取的原因)`：未取时五项字段
-/// 为 null，原因写进 `evidence_note`（不静默缺失）。
 fn draw_evidence_capture(
     ctx: &mut ToolContext<'_>,
     data: &Value,
@@ -5407,7 +4694,6 @@ fn draw_evidence_capture(
     else {
         return (None, Some("文档未打开：取证字段不提供".to_owned()));
     };
-    // 按画布裁剪，再整数对齐（渲染按整数格采样，两次渲染才能对上像素）。
     let clipped = Bbox::new(
         bbox.x.max(0.0),
         bbox.y.max(0.0),
@@ -5439,8 +4725,6 @@ fn draw_evidence_capture(
 }
 
 /// 两块同尺寸 RGBA 缓冲的 RGB 差（P-12；纯函数）。
-///
-/// 只比 RGB（alpha 不参与）；返回（单通道最大差，差值分布——只统计改了的像素）。
 fn compare_pixel_buffers(before: &[u8], after: &[u8]) -> Option<(u8, DeltaDistribution)> {
     if before.len() != after.len() || before.len() % 4 != 0 {
         return None;
@@ -5464,9 +4748,6 @@ fn compare_pixel_buffers(before: &[u8], after: &[u8]) -> Option<(u8, DeltaDistri
 }
 
 /// tile 与落笔前像素合成比对（P-12；纯函数）。
-///
-/// `tile_bbox` 是整数对齐后的脏区；`tile` 是只渲染本对象的透明底 tile。
-/// 返回 `None`（缓冲尺寸不符）时调用方给 null + note，不报凑数的数。
 fn draw_evidence_compare(
     before: &EvidenceBefore,
     tile: (u32, u32, Vec<u8>),
@@ -5484,7 +4765,6 @@ fn draw_evidence_compare(
     let tile_y0 = tile_bbox.y as i32;
     let before_x0 = before.bbox.x as i32;
     let before_y0 = before.bbox.y as i32;
-    // tile 按 Normal source-over 合成到落笔前像素上，再与落笔前比（alpha 不参与）。
     let mut composited = before.pixels.clone();
     let mut painted = 0usize;
     let mut clipped = 0usize;
@@ -5523,7 +4803,6 @@ fn draw_evidence_compare(
     Some(DrawEvidence {
         painted,
         clipped,
-        // 对 draw，足迹恒等于画布内覆盖（tile 本身就是最终覆盖）。
         footprint: clipped,
         ink_mass,
         max_delta,
@@ -5532,10 +4811,6 @@ fn draw_evidence_compare(
 }
 
 /// erase 的取证比对（P-12；纯函数）。
-///
-/// erase 不走 tile（只扣图层 alpha，透明底 tile 上看不见，tile 法恒为 0）⇒
-/// 直接比落笔前/后同一区域的渲染。口径：`painted/clipped/footprint` 都是
-/// 实际擦除的像素（`changed_pixels`），不是笔触几何足迹；`ink_mass` 恒 0。
 fn draw_evidence_compare_erase(
     before: &EvidenceBefore,
     after: (u32, u32, Vec<u8>),
@@ -5560,9 +4835,6 @@ fn draw_evidence_compare_erase(
 }
 
 /// 把取证字段贴到 draw_* 回执上（P-12）。
-///
-/// 取证失败不让整笔失败（笔已落下，只量不到）：五项字段给 null + `evidence_note`
-/// 说清原因。`landed`／`landed_reason` 与 `brush_stroke` 共用 `landed_reason`。
 #[allow(clippy::too_many_arguments)]
 fn attach_draw_evidence(
     response: &mut Value,
@@ -5575,7 +4847,6 @@ fn attach_draw_evidence(
     before: Option<EvidenceBefore>,
     skip: Option<String>,
 ) {
-    // 取证字段贴附（两条路共用：tile 路与 erase 的前后比较路）。
     let attach_fields = |response: &mut Value, evidence: &DrawEvidence| {
         response["painted_pixels"] = json!(evidence.painted);
         response["painted_pixels_clipped"] = json!(evidence.clipped);
@@ -5596,7 +4867,6 @@ fn attach_draw_evidence(
         response["landed"] = json!(landed);
         response["landed_reason"] = json!(landed_reason);
     };
-    // 取证字段置 null + 原因（字段在位，原因可读，不静默缺失）。
     let set_nulls = |response: &mut Value, note: String| {
         for key in [
             "painted_pixels",
@@ -5637,7 +4907,6 @@ fn attach_draw_evidence(
         return;
     };
     let tile_bbox = align_bbox(Bbox::new(dirty[0], dirty[1], dirty[2], dirty[3]));
-    // 脏区必须落在预渲染区里（包围盒估计偏小就放弃，不报凑数的数）。
     if tile_bbox.x < before.bbox.x
         || tile_bbox.y < before.bbox.y
         || tile_bbox.right() > before.bbox.right()
@@ -5658,7 +4927,6 @@ fn attach_draw_evidence(
         return;
     };
     if kind == AtomKind::Erase {
-        // erase 不走 tile（见口径注）：提交后再渲染一次同一区域，与落笔前比对。
         let started = std::time::Instant::now();
         let after = ctx.workspace.render_region_raw(&ctx.doc_id, before.bbox);
         ctx.time(Phase::Preview, started);
@@ -5713,20 +4981,16 @@ fn attach_draw_evidence(
 }
 
 fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result<Value> {
-    // 由 `commit` 取走写进原子 ✓。`brush_stroke` 走 `write_import_image`，在那边单独设。
     ctx.pending_label = optional_str(args, "label");
     ctx.pending_group_id = optional_str(args, "group_id");
     let layer_id = require_str(args, "layer_id")?;
-    // 空点列会提交一个无意义的原子（审计发现的静默接受）。
     require_non_empty_points(args)?;
     let mut data = require_object(args, "data")?.clone();
     validate_colors(&data)?;
     validate_medium(&data)?;
     if kind == AtomKind::DrawShape {
-        //
         normalize_shape_bbox(&mut data);
         validate_shape_geometry(&data)?;
-        //
     }
     if kind == AtomKind::DrawStroke
         && matches!(
@@ -5739,8 +5003,6 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
     let object_id = optional_str(args, "object_id")
         .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
 
-    // 填充：`data` 是 `{color, region}`，但渲染层的形状图元读的是 `bbox`
-    // 因此在工具层把它**规范化成一个矩形形状**并显式声明类型 ✓，内核语义保持不变 ✓。
     let mut declared_type: Option<&'static str> = None;
     if kind == AtomKind::Fill {
         let region = data
@@ -5750,14 +5012,11 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
         let region = match region {
             Some(value) => value,
             None => {
-                // 缺省填充整幅画布（用户直觉："填充图层"）。
                 let document = ctx.workspace.document_mut(&ctx.doc_id)?;
                 let (width, height) = (document.state().width, document.state().height);
                 json!({"x": 0, "y": 0, "w": width, "h": height})
             }
         };
-        // 复用既有的 `parse_bbox`：它同时接受 `{x,y,w,h}` 与 `[x,y,w,h]`
-        //（`Bbox::from_value` 只认前者）。
         let bbox = parse_bbox(&region).map_err(|_| {
             err_detail!(InvalidArgument, "fill 的 region 必须是 {x,y,w,h} 或 [x,y,w,h]")
         })?;
@@ -5770,9 +5029,6 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
         declared_type = Some("shape");
     }
 
-    // **`erase` 的区域写法**：工具契约（registry 的 `data = {region,hardness,opacity}`）承诺
-    // 「区域擦除」，但渲染侧 `Primitive::Retouch` 只吃 `points` ⇒ 原先 `{region}` 一路走到
-    // 200×120 的擦除花 8.6 s 重绘全画布）。这里按 `size` 把矩形展开成蛇形盖章点列
     if kind == AtomKind::Erase {
         let has_points = data
             .get("points")
@@ -5795,12 +5051,10 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
                 ),
             );
             object.insert("size".to_owned(), json!(size));
-            // 缺省走硬边：区域擦除的直觉是「这一块没了」，不是「这一块淡了」。
             object.entry("hardness").or_insert_with(|| json!(1.0));
         }
     }
 
-    //   只在本次调用实际渲染时取（silent / wait_for_render=false 时不取，字段 null + note）。
     let blend_non_normal = data
         .get("blend_mode")
         .and_then(Value::as_str)
@@ -5835,10 +5089,6 @@ fn write_draw(ctx: &mut ToolContext<'_>, args: &Value, kind: AtomKind) -> Result
 }
 
 /// 矩形区域 ⇒ 蛇形盖章点列（`erase` 的 `data.region` 写法用）。
-///
-/// 间距取 `size / 2`（＝橡皮半径）⇒ 相邻圆斑相接，矩形内部不留没擦到的缝隙；
-/// 代价是边界外扩至多半径，圆头橡皮本来就无法精确铺满矩形，这与
-/// `smart_erase_shape` 的取整口径一致 ✓。
 fn region_erase_points(region: &Value, size: f64) -> Result<Vec<(f64, f64)>> {
     let bbox = parse_bbox(region).map_err(|_| {
         err_detail!(InvalidArgument, "erase 的 data.region 必须是 {x,y,w,h} 或 [x,y,w,h]")
@@ -5846,7 +5096,6 @@ fn region_erase_points(region: &Value, size: f64) -> Result<Vec<(f64, f64)>> {
     let step = (size / 2.0).max(1.0);
     let cols = (bbox.w / step).floor() as i64 + 1;
     let rows = (bbox.h / step).floor() as i64 + 1;
-    // 上限是要紧的：区域擦除常被用来清掉半幅画，点数失控会把原子日志撑爆。
     const MAX_STAMPS: i64 = 40_000;
     if cols * rows > MAX_STAMPS {
         return Err(err_detail!(InvalidArgument, format!("erase 的 region {}×{} 在 size {size} 下需要 {} 个盖章，超过上限 {MAX_STAMPS} ⇒ 把 data.size 调大（间距 = size/2 ⇒ 点数按 1/size² 下降）或分几次擦 ✓", bbox.w, bbox.h, cols * rows)));
@@ -5887,10 +5136,6 @@ fn profile_smoothstep(tau: f64) -> f64 {
 }
 
 /// 纯函数：subpaths → 烘焙计划（详细设计 §5.2）。
-///
-/// 每条子路径独立成笔：规范容差展平 → 全径弧长 → `Δs = max(1.0, 0.20 × size)`
-/// 等弧长重采样（末点必达）→ 压感剖面 → `time_ms = round(s / virtual_speed)`
-/// （每笔从 0 起，与手绘多笔一致）。总长为 0 的子路径跳过并计数。
 fn plan_stroke_path(
     subpaths: &[yanshi_render::path::Subpath],
     size: f64,
@@ -5944,18 +5189,12 @@ fn plan_stroke_path(
 }
 
 /// `path_guide` 解析结果（二期曲线尺吸附）：引导子路径在规范容差下展平的
-/// 折线列 + 吸附半径。
 struct PathGuideSpec {
     polylines: Vec<Vec<(f64, f64)>>,
     radius: f64,
 }
 
 /// `path_guide` 参数解析（二期曲线尺吸附；brush_stroke / smart_edge_soften 共用）。
-///
-/// 形态：`{object_id | subpaths, snap_radius}`——来源二选一（引用已有 path
-/// 形状对象，或内联子路径，与 draw_shape 共用 `parse_path_subpaths` 同一份
-/// 校验，禁止再写第二套）；`snap_radius` 必填、必须为 > 0 的有限数。没传
-/// `path_guide` ⇒ `Ok(None)`，调用方行为与现状逐位一致（回归锁）。
 fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<PathGuideSpec>> {
     let Some(guide) = args.get("path_guide") else {
         return Ok(None);
@@ -6034,7 +5273,6 @@ fn resolve_path_guide(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Option<
 }
 
 /// 把 `path_guide` 吸附施加到 (x, y) 点列（权重公式在
-/// `yanshi_render::path::snap_points_to_polylines`）。无 path_guide ⇒ 原样返回。
 fn apply_path_guide_xy(
     ctx: &mut ToolContext<'_>,
     args: &Value,
@@ -6051,8 +5289,6 @@ fn apply_path_guide_xy(
 }
 
 /// **沿路径描边 `stroke_path`**（曲线/路径一期 §5）：把 path 形状（或内联 subpaths）
-/// 烘焙成标准 brush_stroke 落文档——介质 / 图层 / 撤销 / 判据与手绘笔触全同源，
-/// **不另写一条近似落笔路径**。多个 subpath 逐个成笔、顺序与输入一致。
 fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let invalid = |message: String| {
         err_detail!(InvalidArgument, message)
@@ -6060,7 +5296,6 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let ref_id = optional_str(args, "path_object_id");
     let inline = args.get("subpaths");
     let d_str = optional_str(args, "d");
-    // 来源三选一（path_object_id / subpaths / d 语法糖）：多给、一个不给都明确报错。
     let source_count = usize::from(ref_id.is_some())
         + usize::from(inline.is_some())
         + usize::from(d_str.is_some());
@@ -6112,8 +5347,6 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         )));
     }
     let subpaths: Vec<yanshi_render::path::Subpath> = if let Some(d) = &d_str {
-        // `d` 语法糖（二期）：tools 层解析成结构化 subpaths（错误带字符位置），
-        // 再喂同一份校验——解析产物与手写 subpaths 走同一条路，无第二套口径。
         let subpaths_json =
             parse_svg_d(d).map_err(|reason| invalid(format!("d 非法：{reason}")))?;
         let wrapper = json!({ "subpaths": subpaths_json });
@@ -6141,15 +5374,12 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             }
         }
     } else {
-        // 内联 subpaths 与 draw_shape 共用同一份校验（object::parse_path_subpaths）。
         let wrapper = json!({ "subpaths": inline.cloned().unwrap_or(Value::Null) });
         match yanshi_render::object::parse_path_subpaths(&wrapper) {
             Ok(parsed) => parsed.subpaths,
             Err(reason) => return Err(invalid(format!("subpaths 非法：{reason}"))),
         }
     };
-    // 采样间距按 size 估：未给 size 时按 10px 估（笔刷自带半径在落笔时仍以 .myb 为准，
-    // 这里只决定烘焙点密度，说明写在注册表 size 参数里）。
     let size = args.get("size").and_then(Value::as_f64).unwrap_or(10.0);
     let plan = plan_stroke_path(
         &subpaths,
@@ -6159,8 +5389,6 @@ fn write_stroke_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         ramp_ratio,
         virtual_speed,
     );
-    // 转发 brush_stroke 参数：剔除 stroke_path 专属键，points 由烘焙逐笔生成；
-    // humanize 强制关——压感剖面已由本工具生成，拟人包络再叠一层会把剖面改掉
     let mut base = args_object(args)?.clone();
     for key in [
         "path_object_id",
@@ -6195,12 +5423,6 @@ const OBJECT_PATCH_KEYS: [&str; 7] = [
 ];
 
 /// 通用「替换对象数据」✓ —— 设计把"修改对象内容"交给 `supersede`（5.2 修改类 ✓），
-/// 而 `update_object` 只覆盖 7 个属性键（visible/enabled/locked/z_index/layer_id/metadata/type ✓），
-/// 不覆盖内容 ✗。此前想改文本内容只能自己构造原子 ✓（`text_stays_an_editable_object` 就是这么做的 ✓），
-/// 这个工具把那条路补成正式入口 ✓，让查看器与 Agent 不必手写原子 ✓。
-///
-/// 设计 10.x 的工具清单**没有**列出它 ✓（属设计未规定 ✓），因此按"设计邻近、只做最小事"实现：
-/// **只替换 `data`** ✓（可选同时声明 `type` ✓），不碰其它属性 ✓；对象类型不变时仍是同一个可编辑对象 ✓。
 fn write_replace_object_data(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let data = require_object(args, "data")?.clone();
@@ -6249,23 +5471,8 @@ fn write_update_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// **`update_stroke` 的类型闸门** ✓ —— 只放行**由笔刷渲染**的对象 ✓（`stroke` / `path` ✓）。
-///
-/// **为什么必须有这道闸门** ✓（用户报的 P0 ✓，第 31 轮复现并修 ✓）：
-/// `brush_stroke` / `medium_stroke` 落笔的产物是 **`raster_patch`** ✓ ——
-/// 颜色在**落笔那一刻就烘进了 blob** ✓，对象数据里只有 `bitmap` / `region` ✓，
-/// 渲染时**根本不读 `data.color`** ✗。而 `update_stroke` 此前**不查类型** ✗：
-/// 它把 `color` **合并进 `data`** ✓、返回 **`ok:true`** ✓、**像素一个都不变** ✗。
-///
-/// **实测（复现 100% ✓）**：`brush_stroke` 画一笔 ✓ +
-/// `update_stroke{core:{color}}` ✓ ⇒ 200×120 区域的原始 RGBA **96000 字节逐字节相同** ✗
-/// —— 正是用户报的「**返回 ok、画面没变**」✓。
-///
-/// **为什么是「拒绝」而不是「想办法改」** ✗：像素已经烘进 blob ✓ ⇒ 要换色只能**重新落笔** ✓；
-/// 若做成「把这一块的像素整体染成新色」✗，多彩的一笔会被压成**单色** ✓ ⇒ 那是**发明语义** ✗。
-/// 本项目对此的既定纪律是**明确拒绝 + 告诉调用方下一步怎么办** ✓，而不是**静默成功** ✗。
 fn ensure_stroke_restylable(kind: ObjectType, object_id: &str) -> Result<()> {
     let otherwise = match kind {
-        // 这两种都由 `BrushSpec::from_value(data)` 画 ✓ ⇒ `color/size/opacity/blend_mode` 真的生效 ✓。
         ObjectType::Stroke | ObjectType::Path => return Ok(()),
         ObjectType::RasterPatch => {
             "是 raster_patch，而且**它没有留下来源参数**（不是用画笔画的 ⇒ 例如导入的图 / 介质笔触 / 渐变）\
@@ -6288,19 +5495,6 @@ fn ensure_stroke_restylable(kind: ObjectType, object_id: &str) -> Result<()> {
 }
 
 /// **把一条"烘好的"画笔笔触按来源重跑一遍** ✓ —— `update_stroke` 换色**真能生效**的地方 ✓。
-///
-/// **为什么必须重跑** ✓：光栅补丁的颜色**已经烘进像素** ✓ ⇒ 只改 `data.color` 不会改画面 ✗ ——
-/// 这正是用户报的 P0（`update_stroke` 返回 ok、导出验证颜色没变 ✓）。
-/// 而落笔时我们**把来源留在了对象上** ✓（`brush` / **原始控制点** / `size` / `color` / `smooth` ✓）
-/// ⇒ 用新颜色**重放同一条笔迹** ✓ ⇒ 新 blob ✓、一条 `Supersede` 换掉 ✓
-/// ⇒ **非破坏 ✓、可撤销 ✓、还是一步 ✓**（不产生第二个对象 ✗）。
-///
-/// **只认"改颜色 / 改粗细"** ✓：`core` 里出现别的键 ⇒ **明确拒绝** ✗
-/// （"静默忽略"正是本项目反复清除的那类缺陷 ✓）。
-///
-/// **读画布的笔刷（涂抹 / colorize）拒绝重跑** ✗：它们的结果**取决于底下当时是什么** ✓，
-/// 而现在底下**已经有这一笔**了 ✓ ⇒ 重跑会把它自己再抹一遍（画面会变脏 ✗）。
-/// ⇒ 明确拒绝 + 说清"撤销后用新颜色重画" ✓。
 fn restyle_baked_brush_stroke(
     ctx: &mut ToolContext<'_>,
     args: &Value,
@@ -6377,10 +5571,6 @@ fn restyle_baked_brush_stroke(
             "笔刷「{brush}」会**读画布**（涂抹 / colorize 一类 ✓）⇒ 它的结果取决于**底下当时是什么** ✓；             而现在底下已经有这一笔了 ✗ ⇒ 重跑会把它自己再抹一遍 ✓。             要换色请**撤销后用新颜色重画一笔** ✓"
         ));
     }
-    // **重跑也要带上落笔时记的 `color_space`**（C1）：source 里记的是调用方给的原话
-    //（`"srgb"` / `"linear"` / 缺省 `null`）；`core` 换色时也沿用它 —— 空间是这支笔的配方，
-    // 且写进新 `source`（下一次重跑沿用新空间）；只换空间不换颜色也会重跑出不同像素。
-    // 非法值在 `write_update_stroke` 入口已校验过，这里只解析、不再报错。
     let explicit_space = match core.and_then(|core| core.get("color_space")) {
         Some(value) => color_space_from_value(Some(value))?,
         None => None,
@@ -6432,9 +5622,6 @@ fn restyle_baked_brush_stroke(
 
 fn write_update_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
-    // **`color_space` 先校验**（P2-9）：`core` 里的非法值要在写进 `data` 之前就
-    // `invalid_argument` —— 笔迹路径把它原样写进 `data`、渲染时才解释，晚校验等于静默收下；
-    // 光栅重跑路径随后还会再解析一次（取值用），同一条校验、不另起口径。
     if let Some(core) = args.get("core").and_then(Value::as_object) {
         let _ = color_space_from_value(core.get("color_space"))?;
     }
@@ -6443,7 +5630,6 @@ fn write_update_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
         .with_object(object_id.clone())
     })?;
-    //
     if object.object_type == ObjectType::RasterPatch {
         let layer_id = object.layer_id.clone();
         let data = object.data.clone();
@@ -6454,7 +5640,6 @@ fn write_update_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     if !data.is_object() {
         data = json!({});
     }
-    // 10.3：核心参数 / preset / advanced 三层结构。
     if let Some(core) = args.get("core").and_then(Value::as_object) {
         for (key, value) in core {
             data[key] = value.clone();
@@ -6506,9 +5691,6 @@ fn group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Option<Vec<String
 }
 
 /// 校验组与成员 ✓（**本片边界**：成员必须存在 ✓、且**不能是组** ✗）。
-///
-/// 组嵌套需要设计 9.2 的派生解析（`resolve_object` ✓）与 9.3 的循环检测 ✓，
-/// 属于下一步 ✓ —— 这里**显式拒绝** ✓ 而不是静默接受一个不会生效的嵌套 ✓。
 fn check_group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Result<()> {
     let state = document_state(ctx)?;
     if state.objects.get(group_id).map(|object| object.object_type)
@@ -6520,19 +5702,6 @@ fn check_group_members(ctx: &mut ToolContext<'_>, group_id: &str) -> Result<()> 
 }
 
 /// 创建实例 ✓（设计 9.4 ✓；`resolve_object` 见 `fold.rs` 与 `render.rs` ✓）。
-///
-/// **本片边界（明确拒绝 ✓）**：`override` 与 `sync_policy`（除缺省 `all` 外）需要设计 9.3 的
-/// 缓存共享与依赖图传播 ✓，尚未实现 ✓ ⇒ 这里**报错**而不是默默忽略 ✓ ——
-/// 静默接受一个不生效的姿势比明确不支持糟得多 ✓（上一轮组工具已经吃过一次这个教训 ✓）。
-///
-/// **循环引用在折叠层被挡住** ✓（`fold.rs` 的 `CreateObject` ✓）：
-/// 手工写入日志的环、自引用、过深的链都会在**提交时**被拒 ✓，而不是等到渲染时无限递归 ✓。
-/// **查看对象依赖图** ✓（设计 9.4 `get_dependency_graph` ✓；传播闭包见 544 ✓）。
-///
-/// 目前依赖边只有一种 ✓：**实例 → master** ✓（`master_ref` ✓）。
-/// 因此这里回答两件事 ✓：**谁依赖我**（`dependents` ✓，即需要一起失效的对象 ✓）
-/// 与**我依赖谁**（`references` ✓）。两者都是**传递闭包** ✓（设计 544 说的是"传播闭包"✓），
-/// 带深度上限 ✓ 做纵深防御 ✓（成环已在折叠层被挡 ✓）。
 fn read_get_dependency_graph(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
@@ -6567,11 +5736,6 @@ fn read_get_dependency_graph(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
 }
 
 /// **设置实例的同步策略** ✓（设计 9.4 `update_sync_policy` ✓）。
-///
-/// 本片支持 `all`（跟随 ✓，缺省 ✓）与 `none`（不同步 ✓）——
-/// **"不同步"的落地方式设计未规定 ⇒ 记录选择** ✓：由**折叠层**在改策略的那一刻把解析结果
-/// 快照进实例自身 ✓（见 `fold.rs` ✓；放那里是因为快照必须**由日志决定** ✓，
-/// 重放时要在同一个 seq 得到同一份快照 ✓）。
 fn write_update_sync_policy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let instance_id = require_str(args, "instance_id")?;
     let policy = require_str(args, "policy")?;
@@ -6595,11 +5759,6 @@ fn write_update_sync_policy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 }
 
 /// **设置实例的覆盖变换** ✓（设计 9.4 `update_override` ✓）。
-///
-/// **设计未规定 `override.transform` 与 `local_transform` 的相对次序 ⇒ 记录选择** ✓：
-/// `local_transform` 属于**引用**（"取 master 的哪一部分" ✓），`override` 属于**这次引用上的修正** ✓
-/// ⇒ override 放在**最外** ✓（改它只动这一个实例 ✓，不碰 master、也不碰链接本身 ✓）。
-/// 缺省（不带 `transform` ✓）表示**清除覆盖** ✓。
 fn write_update_override(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let instance_id = require_str(args, "instance_id")?;
     {
@@ -6623,13 +5782,6 @@ fn write_update_override(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 }
 
 /// **脱离实例** ✓（设计 9.4 `detach_instance` ✓）：把它变成**独立对象** ✓ ——
-/// 位置与外观保持不变 ✓，但此后**不再跟随 master** ✓。
-///
-/// 做法 ✓（设计未规定原子序列 ⇒ 记录选择 ✓）：**两步** ——
-/// ① 用 master 的 `data` + 合成后的变换**新建一个普通对象** ✓；
-/// ② 把原实例 **tombstone** ✓。
-/// 这样"脱离"在日志里是**可追溯的两条原子** ✓，且渲染结果与脱离前**逐像素一致** ✓
-///（同一份几何 ✓、同一个变换 ✓）；用 `revert` 撤掉第 ② 步即可回到实例状态 ✓。
 fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let instance_id = require_str(args, "instance_id")?;
     let new_id = args
@@ -6672,7 +5824,6 @@ fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         );
         (layer_id, master.data.clone(), composed)
     };
-    //
     let changeset = yanshi_core::Changeset::new_id();
     let previous_changeset = ctx.changeset.replace(changeset.clone());
     let created = ctx.commit(
@@ -6703,9 +5854,6 @@ fn write_detach_instance(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 }
 
 /// **改写实例指向的 master** ✓（设计 9.4 `link_to_master` ✓）。
-///
-/// **成环由折叠层挡住** ✓（见 `fold.rs` 的两条入口 ✓）—— 这里只做存在性与类型检查 ✓，
-/// 让"是不是环"只有一个判定处 ✓（不会两处各判一套 ✓）。
 fn write_link_to_master(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let instance_id = require_str(args, "instance_id")?;
     let master_id = require_str(args, "master_id")?;
@@ -6747,7 +5895,6 @@ fn write_link_to_master(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 }
 
 /// **查看实例解析结果** ✓（设计 9.2 ✓）—— 让"解析"这件事**可观测** ✓，
-/// 否则验证只能靠像素反推 ✓（能用但笨 ✓）。
 fn read_get_resolved_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let (object_type, master_id, local_transform) = {
@@ -6979,7 +6126,6 @@ fn write_set_group_transform(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
 }
 
 /// 取路径节点的坐标 ✓（`nodes` 的每一项是 `{x, y, in, out}` ✓）。
-/// 把方向向量归一化 ✓（零向量 ⇒ 返回零 ✓，调用方据此退化为直线 ✓）。
 fn normalize_dir(dx: f64, dy: f64) -> (f64, f64) {
     let length = (dx * dx + dy * dy).sqrt();
     if length <= 1e-12 {
@@ -7010,15 +6156,6 @@ fn node_xy(node: &Value) -> (f64, f64) {
 }
 
 /// **在节点下标处切开一条路径** ✓（设计 792 的 `split` ✓）。
-///
-/// **设计只给了名字 ⇒ 记录选择** ✓：
-/// * 只在**开放路径**上工作 ✓ —— 闭合环在**一个**节点处切不开 ✓（需要两刀 ✓），
-///   而设计没说第二刀怎么给 ✓ ⇒ **明确报错** ✓，不擅自发明 ✗；
-/// * 切口节点的控制柄**按归属分** ✓：左半末节点保留 `in`、`out` 归零 ✓；
-///   右半首节点保留 `out`、`in` 归零 ✓ ⇒ **两半合起来与原曲线完全一致** ✓
-///   （测试用"墨量之和不变"守住 ✓）；
-/// * 原对象**保留左半** ✓（沿用原 id 与样式 ✓）、右半是**新对象** ✓；
-///   两步归一个变更集 ✓ ⇒ 一次可整体撤销 ✓。
 fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let at = args.get("at").and_then(Value::as_u64).ok_or_else(|| {
@@ -7099,8 +6236,6 @@ fn write_path_split(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// 闭合环的 RDP 简化（`combine_shapes` 用）：把环摊成「点列 + 首点」的开链
-/// 喂 `svg::rdp`，再去掉结尾的重复首点。简化后唯一点 < 3（环塌了）⇒ 回退
-/// 原环——**保形优先于省点**，不许为了少几个点把结果形状弄没。
 type PrimParts = (
     yanshi_render::object::ShapeKind,
     yanshi_core::Bbox,
@@ -7133,19 +6268,10 @@ fn simplify_closed_ring(ring: &[(f64, f64)], eps: f64) -> Vec<(f64, f64)> {
 }
 
 /// **简易布尔 `combine_shapes`**（曲线/路径二期 §9）：位图路线，补
-/// `path_boolean`（解析法、只认 polygon 形状）的位——输入是 draw_shape 的
-/// 形状对象（rect/ellipse/polygon/path），各自的**填充覆盖率**（渲染主管线
-/// 同款两个入口：path 走 `path_coverage_clipped`、其余走 `shape_coverage_in`）
-/// 在像素场里按选区位图布尔的同一组公式合成，再用 marching squares 提
-/// 轮廓、RDP 适度简化，落成**一个**新形状对象（单环 ⇒ polygon；多环/带孔
-/// ⇒ path + evenodd）。与 `path_boolean` 的分工写在注册表 summary 里：
-/// 那边解析精确但只吃 polygon 且 tombstone 输入；这边吃全部形状种类、
-/// **不删输入**，代价是轮廓精度受光栅分辨率限制（亚像素等值线 + simplify）。
 fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let invalid = |message: String| {
         err_detail!(InvalidArgument, message)
     };
-    // ---- 参数 ----
     let Some(ids) = args.get("object_ids").and_then(Value::as_array) else {
         return Err(invalid(
             "object_ids 必填（形状对象 id 数组，至少 2 个）".to_owned(),
@@ -7170,7 +6296,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
             "未知的 mode {mode}（可用：union / subtract / intersect）"
         )));
     }
-    // ---- 引擎选择：缺省 bitmap（存量行为逐位不变）；vector 走真矢量布尔 ----
     let engine = args
         .get("engine")
         .and_then(Value::as_str)
@@ -7207,7 +6332,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
             "simplify 必须是 ≥ 0 的数，得到 {simplify}"
         )));
     }
-    // ---- 逐个输入解析成 Primitive，并累出共同的填充外延 ----
     let mut prims: Vec<PrimParts> = Vec::new();
     let mut extent: Option<(f64, f64, f64, f64)> = None;
     let mut first_layer: Option<String> = None;
@@ -7240,15 +6364,8 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
                             "对象 {id} 没有填充区域（纯描边形状布尔无从谈起；path 要先给填充色）"
                         )));
                     }
-                    // 填充外延：path 用控制点包围盒，其余用 primitive bbox 与
-                    // points 的并集（polygon 的 bbox 老数据可能不含全部点）。
                     let shape_extent = match kind {
                         yanshi_render::object::ShapeKind::Path => {
-                            // `path_control_bbox` 返回 (x, y, w, h)，而本臂与
-                            // 必须换算。早期直接透传：min 坐标 > 0 时 w/h 被
-                            // 当成 x1/y1，场窗口被压缩——path 独占的外延被
-                            // 整段切掉、两个 path 相遇时场退化为空（v8 实测
-                            // F1：两圆并集报空集、主体∪rect 右界被切）。
                             yanshi_render::object::path_control_bbox(&subpaths)
                                 .map(|(x, y, w, h)| (x, y, x + w, y + h))
                         }
@@ -7297,7 +6414,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
             first_data,
         );
     }
-    // ---- 像素场：整数对齐，面积上限明确报错（不许静默截断） ----
     let (ex0, ey0, ex1, ey1) = extent.expect("至少两个输入已累出外延");
     let x0 = ex0.floor() as i64;
     let y0 = ey0.floor() as i64;
@@ -7313,10 +6429,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let field_bbox =
         yanshi_core::Bbox::new(x0 as f64, y0 as f64, (x1 - x0) as f64, (y1 - y0) as f64);
     let mut field = vec![0.0f32; width * height];
-    // ---- 左折叠合成（第一形状作底，之后逐个按 mode 并入） ----
-    // 组合公式逐字镜像选区位图布尔（`selection.rs::combine`）：
-    // union = max、subtract = max(0, a − b)、intersect = a · b；
-    // subtract 时第一个对象是被减数。
     let mut started = false;
     for (kind, bbox, points, subpaths, fill_rule) in &prims {
         let coverage = match kind {
@@ -7333,9 +6445,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
             continue;
         }
         if started && mode == "intersect" {
-            // intersect 必须在**全场**相乘：新形状窗口之外的覆盖恒为 0，
-            // 只在窗口内贴值会把底图残留在窗口外（实测踩过：不交叠两矩形
-            // intersect 冒出底图自己的轮廓）。窗口外用 at_doc 采样（越界 0）。
             for fy in 0..height {
                 for fx in 0..width {
                     let value = coverage.at_doc((x0 + fx as i64) as f64, (y0 + fy as i64) as f64);
@@ -7365,7 +6474,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         }
         started = true;
     }
-    // ---- 提轮廓 + 简化 + 丢噪声环 ----
     let loops = yanshi_render::svg::marching_squares(&field, width, height, (x0, y0), 0.5);
     let mut kept: Vec<Vec<(f64, f64)>> = Vec::new();
     for ring in loops {
@@ -7384,7 +6492,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     if kept.is_empty() {
         return Err(err_detail!(PreconditionFailed, format!("布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓", object_ids.join(", "))));
     }
-    // ---- 落成一个新形状对象（样式克隆第一个输入，与 path_boolean 同例） ----
     let points_total: usize = kept.iter().map(Vec::len).sum();
     let result_id = args
         .get("result_id")
@@ -7468,13 +6575,6 @@ fn write_combine_shapes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 }
 
 /// **矢量布尔 `combine_shapes`（engine=vector）**：输入形状先按
-/// `tolerance` 自适应展平成环组（rect 直取四角、ellipse 走 κ 圆弧
-/// Bézier 展平、polygon 直取点列、path 逐子路径展平，各自保留填充
-/// 规则），再经 `vecbool::boolean_rings`（平面排列 + 面分类）左折叠
-/// 布尔，结果**恒落成 path + evenodd**（单环也不降成 polygon——矢量
-/// 引擎的契约是真 path 输出，孔洞靠 evenodd 保留）。与位图路线的
-/// 分工：那边吃全部形状、精度受光栅限；这边轮廓是真折线，精度只
-/// 受展平容差限，代价是边数有上限（见 vecbool 的 TooComplex）。
 #[allow(clippy::too_many_arguments)]
 fn write_combine_shapes_vector(
     ctx: &mut ToolContext<'_>,
@@ -7496,7 +6596,6 @@ fn write_combine_shapes_vector(
         "subtract" => BooleanMode::Subtract,
         _ => BooleanMode::Intersect,
     };
-    // 一个输入形状 → 环组 + 它自己的填充规则。
     let rings_of = |prim: &PrimParts| -> (Vec<Vec<(f64, f64)>>, FillRule) {
         let (kind, bbox, points, subpaths, fill_rule) = prim;
         match kind {
@@ -7510,7 +6609,6 @@ fn write_combine_shapes_vector(
                 *fill_rule,
             ),
             yanshi_render::object::ShapeKind::Ellipse => {
-                // κ 圆弧（与既有 circle 构造同一常数），展平容差即调用方给的 tolerance。
                 const KAPPA: f64 = 0.552_284_749_830_79;
                 let (cx, cy) = (bbox.x + bbox.w / 2.0, bbox.y + bbox.h / 2.0);
                 let (rx, ry) = (bbox.w / 2.0, bbox.h / 2.0);
@@ -7553,16 +6651,12 @@ fn write_combine_shapes_vector(
             ),
         }
     };
-    // 左折叠（subtract 第一个是被减数，与位图路线同序）。
-    // `acc` 是当前累积区域；空集单独立旗（环组为空既是合法中间态、
-    // 也可能是最终结果，不能与「还没开始」混淆）。
     type RingSet = (Vec<Vec<(f64, f64)>>, FillRule);
     let mut acc: Option<RingSet> = None;
     let mut acc_empty = false;
     for prim in prims {
         let (rings, rule) = rings_of(prim);
         if acc_empty {
-            // 空 ∪ X = X；空 − X = 空；空 ∩ X = 空。
             if bool_mode == BooleanMode::Union {
                 acc = Some((rings, rule));
                 acc_empty = false;
@@ -7580,7 +6674,6 @@ fn write_combine_shapes_vector(
             acc = Some((Vec::new(), FillRule::EvenOdd));
             acc_empty = true;
         } else {
-            // 布尔输出统一按 evenodd 解释（vecbool 的输出契约）。
             acc = Some((out, FillRule::EvenOdd));
         }
     }
@@ -7590,7 +6683,6 @@ fn write_combine_shapes_vector(
             return Err(err_detail!(PreconditionFailed, format!("布尔结果为空集（{} 的 {mode}）—— 空集没有可以落成对象的轮廓", object_ids.join(", "))));
         }
     };
-    // ---- 落成一个 path 形状对象（样式克隆第一个输入，与位图路线同例） ----
     let points_total: usize = kept.iter().map(Vec::len).sum();
     let result_id = args
         .get("result_id")
@@ -7663,17 +6755,6 @@ fn write_combine_shapes_vector(
 }
 
 /// **多边形布尔** ✓（设计 792 的 `boolean` ✓）。
-///
-/// **设计只给了名字 ⇒ 记录选择** ✓（几何部分见 `yanshi_render::polygon` 的模块说明 ✓）：
-/// * **模式由参数给出** ✓（`union`/`intersect`/`subtract`/`xor` ✓）—— 设计只写了一个 `boolean` ✓，
-///   而四种运算显然都需要 ✓ ⇒ 与其发明四个工具名 ✓，不如一个工具加一个模式 ✓；
-/// * **来源可以是路径、笔迹或既有多边形形状** ✓（都先取成顶点列 ✓；路径用**渲染端同一套铺平** ✓）；
-/// * **结果落成形状对象** ✓（多边形 ✓）；若结果是**多个环** ✓（相离的两块 ✓、异或的两块 ✓）
-///   就各建一个 ✓（id 依次加后缀 ✓）；
-/// * **非破坏 + 一步撤销** ✓：新建结果 ✓ 并 tombstone 两个输入 ✓，全部归**一个变更集** ✓
-///   ⇒ 不满意可以一次撤回 ✓。
-/// * **退化输入明确报错** ✓（交点在顶点上 ✓、共线重叠 ✓、零面积 ✓）——
-///   几何层**拒绝**而不是给一个看起来对的多边形 ✓，错误原文直接回给调用方 ✓。
 fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_render::polygon::{boolean, BooleanMode};
     let object_id = require_str(args, "object_id")?;
@@ -7834,15 +6915,6 @@ fn write_path_boolean(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **把路径（或笔迹）转换成多边形形状** ✓（设计 792 的 `convert_to_shape` ✓）。
-///
-/// **设计未规定语义 ⇒ 记录选择** ✓：
-/// * **形状取多边形** ✓（`geometry.kind = "polygon"` ✓）—— 形状本来就有 `Polygon` 这一种 ✓，
-///   而多边形**天然闭合** ✓（渲染时补回首点 ✓）⇒ 这是"路径 ⇒ 形状"最直白的读法 ✓；
-/// * **铺平复用渲染端的同一函数** ✓（`yanshi_render::object::flatten_path` ✓）——
-///   本项目吃过"包围盒一处一套、渲染一处一套"的亏 ✓ ⇒ 形状的顶点与渲染所见**必然一致** ✓；
-/// * 同时接受**路径**与**笔迹** ✓（笔迹的点列本身就是折线 ✓）；
-/// * 样式字段原样保留 ✓（多边形的填充色取 `color` ✓），`nodes`/`points` 换成了 `geometry` ✓；
-/// * 两步原子 ✓（建形状 ✓ + tombstone 原对象 ✓）归**一个变更集** ✓ ⇒ 一次可整体撤销 ✓。
 fn write_convert_to_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let shape_id = args
@@ -7924,15 +6996,6 @@ fn write_convert_to_shape(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
 }
 
 /// **把笔迹转换成路径** ✓（设计 792 的 `convert_to_path` ✓）。
-///
-/// **设计未规定转换语义 ⇒ 记录选择** ✓：节点取笔迹的**原始采样点** ✓、控制柄**留空**
-///（零柄 ⇒ 贝塞尔退化成直线 ✓）⇒ **画面逐像素不变** ✓ —— 这条由测试守住 ✓，
-/// 它是"转换"最该有的性质 ✓（换个对象类型不该改变看到的东西 ✓）。
-/// 笔触样式（`size`/`color`/`hardness`/`appearance` ✓）**原样搬到路径上** ✓，
-/// 因为渲染端路径与笔迹**共用同一套字段** ✓（见 `parse_path` 的说明 ✓）。
-///
-/// 两步原子 ✓（建路径 ✓ + tombstone 原笔迹 ✓）归**一个变更集** ✓ ⇒ 一次可整体撤销 ✓
-///（与 `detach_instance`、`restore_object` 同一处理 ✓）。
 fn write_convert_to_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let path_id = args
@@ -7997,22 +7060,9 @@ fn write_convert_to_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 }
 
 /// **旋转 / 缩放 / 平移一个对象** ✓（设计 783 的 `transform_object` ✓）。
-///
-/// 与 `move_object` 的分工 ✓（设计把两者并列 ✓，这里记录本仓库的取舍 ✓）：
-/// `move_object` 是**移动**（平移 ✓，或直接给一个绝对矩阵 ✓）；
-/// `transform_object` 面向**人类可读的几何操作** ✓ —— 旋转角度 ✓、缩放比例 ✓、平移量 ✓，
-/// 并可指定**变换中心** `anchor` ✓（缺省取对象包围盒中心 ✓，这也是"转它自己"的直觉 ✓）。
-///
-/// 实现刻意复用既有机制 ✓：算出一个 2×3 矩阵 ✓，再以 **`Move {transform}`** 提交 ✓
-///（折叠层在载荷带 `transform` 时**赋值** ✓ ⇒ 绝对变换 ✓）；`compose: true`（缺省 ✓）
-/// 时先把新矩阵**叠加**到对象当前变换上 ✓ ⇒ 可以"再转 30°" ✓。
-///
-/// **为什么不做成新原子种类** ✓：`Move`/`Transform` 已经承载了绝对矩阵 ✓，
-/// 渲染、包围盒、脏区、命中测试全都跟着它走 ✓ ⇒ 加新种类只会多一条要维护的路径 ✗。
 fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let compose = optional_bool(args, "compose").unwrap_or(true);
-    // 读当前包围盒（用于缺省锚点 ✓）与当前变换（用于叠加 ✓）。
     let (current, bbox) = {
         let state = document_state(ctx)?;
         let Some(object) = state.objects.get(object_id.as_str()) else {
@@ -8034,7 +7084,6 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
                 }
             }
         }
-        // **缺省锚点 = 对象包围盒中心** ✓ —— "转它自己"是最小惊讶 ✓；
         _ => match bbox {
             Some(bbox) => (bbox.x + bbox.w / 2.0, bbox.y + bbox.h / 2.0),
             None => {
@@ -8042,7 +7091,6 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             }
         },
     };
-    //
     let requested = ["rotate", "scale", "translate"]
         .iter()
         .filter(|key| {
@@ -8082,7 +7130,6 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     if requested != 1 {
         return Err(err_detail!(InvalidArgument, "请给出 rotate / scale / translate **其中之一**（同时给多个会让叠加顺序变成没说清的事）" .to_owned()));
     }
-    // 绕 anchor：`T(anchor) · op · T(-anchor)` ✓。
     let about_anchor = yanshi_core::Transform {
         matrix: [
             local[0],
@@ -8099,14 +7146,7 @@ fn write_transform_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     } else {
         about_anchor
     };
-    // **bake 仿射门禁的显式放行通道**（第二轮第 1 条）：压平基底的非均匀
-    // 缩放默认关闭；调用方显式传 allow_non_uniform_scale=true 时才把该标志
-    // 写进 Move 载荷，折叠期的 baked_base 门禁据此放行（缺省 false）。
     let allow_non_uniform_scale = optional_bool(args, "allow_non_uniform_scale").unwrap_or(false);
-    // **工具层仿射门禁**（第二轮第 1、3 条；fold 期门禁只是回放兜底）：
-    // 必须在提交前做。压平基底的绝对变换走 validate_affine（旋转限 90°
-    // 倍数，非均匀须显式放行）；未压平 Liquify 对象做变换直接拒绝
-    // （transform_primitive 不变换液化网格，提示先 bake 固化）。
     {
         let state = document_state(ctx)?;
         if let Some(object) = state.objects.get(object_id.as_str()) {
@@ -8145,13 +7185,10 @@ enum ObjectSlot {
     /// 从未存在：走正常新建路。
     Absent,
     /// **墓碑**：对象表里留着已删除条目——fold 的 CreateObject 用
-    /// `contains_key` 判冲突 ⇒ 同 id 新建必被拒；写入路径须先复活
-    /// （`revive_object`）再更新，不许把「已存在」错误甩给调用方。
     Tombstoned,
 }
 
 /// 槽位判定（纯函数、只读状态）。对象 id 是**文档全局**的
-/// （`state.objects` 一张平表、fold 亦按全表判冲突），不按图层分。
 fn object_slot(state: &DocumentState, object_id: &str) -> ObjectSlot {
     match state.objects.get(object_id) {
         None => ObjectSlot::Absent,
@@ -8167,7 +7204,6 @@ fn ensure_object_slot(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<Obje
 }
 
 /// 删掉某对象的全部 `Tombstone` 原子 id（日志序）——`restore_object`
-/// 与 E-b 复活共用这一份扫描，不许两处各写一套。
 fn tombstone_atom_ids(document: &crate::document::Document, object_id: &str) -> Vec<String> {
     let mut tombstones = Vec::new();
     for atom in document.log().iter() {
@@ -8182,10 +7218,6 @@ fn tombstone_atom_ids(document: &crate::document::Document, object_id: &str) -> 
 }
 
 /// **复活墓碑对象**（期 1 E-b 的 revive 半程）：逐条 `Revert` 其
-/// Tombstone 原子——与 `restore_object` 同一台机器（保原子血脉），
-/// 差别只在 changeset 归属由调用方统筹：复活与紧随的更新必须同属
-/// 一个变更集（见 `write_add_effect` 的复活支路）。返回被 revert 的
-/// 墓碑原子 id 清单。
 fn revive_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<Vec<String>> {
     let tombstones = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
@@ -8202,15 +7234,6 @@ fn revive_object(ctx: &mut ToolContext<'_>, object_id: &str) -> Result<Vec<Strin
 }
 
 /// **恢复已删除的对象** ✓（设计 783 的 `restore_object` ✓）。
-///
-/// 做法 ✓：找到删掉它的那些 `tombstone` 原子 ✓，**逐条 `Revert`** ✓，并把这些 revert
-/// 归入**一个变更集** ✓（与 `revert_changeset` 同一处理 ✓ ⇒ 这次恢复本身也能被一次撤销 ✓）。
-///
-/// **设计未规定"恢复"的语义 ⇒ 记录选择** ✓：走**历史**这条路 ✓（撤销删除 ✓），
-/// 而不是"新建一个同 id 的对象" ✗ —— 后者会丢掉它的原子血脉 ✓，
-/// 而本项目的一切都建立在"日志即真相"上 ✓。若对象**本来就没被删** ✓ 则明确报错 ✓。
-///
-/// **边界 ✓**：本片只恢复**对象** ✓（`layer` 的删除恢复尚未提供 ✓，需要时单独讨论 ✓）。
 fn write_restore_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let (tombstones, state_present, alive) = {
@@ -8292,15 +7315,6 @@ fn atom_summary(atom: &yanshi_core::Atom) -> Value {
 }
 
 /// **一个对象的原子版本链** ✓（设计 776 的 `get_object_history` ✓）。
-///
-/// **设计只列了名字 ⇒ 记录选择** ✓：这里报的是"这个对象**当前生效**的原子链" ✓
-///（`state.objects[id].versions` ✓，由折叠层维护 ✓）—— 也就是"它是怎么变成现在这样的" ✓。
-/// 因此它天然**不含**被 `supersede` 掉的中间版本 ✗（那些不在生效链上 ✓）；
-/// 想看**全部**经过的原子请用 `find_atom {object_id}` ✓（那是日志检索 ✓，两者互补 ✓）。
-///
-/// 每条还给出 `reverted` ✓：扫描日志里指向它的最近一次 `Revert`/`Reapply` ✓。
-/// **边界如实说明 ✓**：只做**一层**判定 ✓（与提交校验一致 ✓ —— 校验层目前不允许
-/// revert/reapply 一个 revert 原子 ✓，见 `revert_changeset` 的说明 ✓）。
 fn read_get_object_history(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
@@ -8352,27 +7366,6 @@ fn read_get_object_history(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
 }
 
 /// **按条件检索原子** ✓（设计 776 的 `find_atom` ✓）。
-///
-/// 与 `get_log` 的差别 ✓：这里多了 **`object_id` / `layer_id`** 两个过滤 ✓，
-/// 并且**报告匹配总数** ✓（`get_log` 只按 `limit` 返回 ✓，调用方无法知道还有多少 ✓）；
-/// 这两点正是"找某个对象到底经历了什么"时最需要的 ✓。
-/// **★ 笔触日志（Muse 建议 3，P1）★** —— 把原子日志里**笔触那一面**摊平成一行一笔 ✓。
-///
-/// **实现要点（都是实测确定的 ✓，不是猜的 ✗）**：
-///   * 笔触落盘时是 **`import_image`** 原子 ✓（`brush_stroke` 在服务端栅格化 ✓），
-///     它的 `source` 里才有坐标 ✓：`{kind:"brush", brush, color, points:[[x,y,pressure],…], size, …}` ✓，
-///     而 `region` 就是**笔触的包围盒** ✓ ⇒ 两者都要报 ✓；
-///   * **只列笔触** ✓：用 `source.kind` 判定（`brush`／`medium`／`draw` ✓），
-///     不靠 `kind == import_image` 一条 ✗（真正的 `import_image` 也会落成那个 kind ✗）；
-///   * **过滤 + 分页** ✓：`limit`（上限 500 ✓）/`offset`/`since_seq`/`layer_id`/`object_id`/`order` ✓；
-///   * **逐点 `time_ms` 拿不到** ✗（实测被丢掉 ✓）⇒ 只报**原子时间戳** ✓，不假装有 ✓。
-///
-/// 把 `color` 归一成 `{r,g,b,a}` 对象 ✓（YANSHI_ISSUES §22-24 的同类 ✓）
-///
-/// ∴ 为什么需要 ✗**：`get_stroke_log` 里 `color` **直接透传存储**✗，而存储里有**两种**形状 ✓ ——
-/// `{"a":255.0,"b":46,"g":73,"r":86}`（新 atom ✓）与 `[176,152,103]`（旧 atom ✓）。
-/// ⇒ **∴ 同一个接口、同一次返回里两种都有**✗ ⇒ **∴ 调用方必须两种都处理 ✗**。
-/// ∴ 而我的第一版分析就因此崩了**（`KeyError: 0` ✓）⇒ **∴ 所以**统一成对象 ✗（与 `sample_color` 等一致 ✓）。
 fn normalize_color(value: Option<&Value>) -> Value {
     let Some(value) = value else {
         return Value::Null;
@@ -8430,8 +7423,6 @@ fn read_get_stroke_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         let source = match atom.payload.get("source").filter(|value| value.is_object()) {
             Some(source) => source,
             None => {
-                // Shapes/fills also carry payload.data, but are not strokes.
-                // Only native point-based drawing/erasing belongs in this log.
                 if !matches!(atom.kind, AtomKind::DrawStroke | AtomKind::Erase) {
                     continue;
                 }
@@ -8565,7 +7556,6 @@ fn read_get_stroke_log(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 
 fn read_find_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let since = optional_count(args, "since_seq")?.unwrap_or(0);
-    //   调用方请求 5000、拿到 2000，而回执里**既没有 `limit`、也没有游标** ⇒
     let requested_limit = optional_count(args, "limit")?.unwrap_or(200);
     let limit = requested_limit.min(2000) as usize;
     let kind_filter = optional_str(args, "kind");
@@ -8606,8 +7596,6 @@ fn read_find_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .last()
         .and_then(|atom| atom.get("seq"))
         .and_then(Value::as_u64);
-    //   **⇒ 缺陷**：`truncated: total > limit` 与 `next_since`（末条的 seq）**各自独立算** ✗
-    //     ⇒ `limit: 0` 在非空文档上给出 **`returned: 0, truncated: true, next_since: null`** ✓
     let has_more = total > limit && next_since.is_some();
     Ok(json!({
         "ok": true,
@@ -8623,11 +7611,6 @@ fn read_find_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **两个序号之间的日志差分** ✓（设计 776 的 `get_diff` ✓）。
-///
-/// **设计只列了名字 ⇒ 记录选择** ✓：这里做的是**日志层**的差分 ✓ ——
-/// `(from_seq, to_seq]` 区间内的原子 ✓、按种类汇总 ✓、以及涉及到的对象与图层集合 ✓。
-/// 它**不**做像素/求值层差分 ✗（那会把"两个状态各渲染一遍"的成本塞进一个只读工具 ✓，
-/// 而且渲染缓存与容差语义会牵进来 ✓）—— 需要像素对比请用 `render_region` 各渲染一次 ✓。
 fn read_get_diff(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let from_seq = optional_count(args, "from_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(500).min(5000) as usize;
@@ -8672,12 +7655,6 @@ fn read_get_diff(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **引用图的向上方向** ✓（设计 776 的 `get_ancestors` ✓）。
-///
-/// **设计只列了名字 ⇒ 记录选择** ✓：历史组里这一对按**引用关系**解释 ✓ ——
-/// `ancestors` = "我依赖谁" ✓（例如实例 → master → … ✓），
-/// `descendants` = "谁依赖我" ✓（与 `get_dependency_graph` 的 `dependents` 同一套闭包 ✓）。
-/// **为什么这样选** ✓：对象**自身的原子版本链**已经由 `get_object_history` 提供 ✓，
-/// 两者不重复 ✓；而"依赖方向"在 `get_dependency_graph` 里已经算得很准 ✓，复用即可 ✓。
 fn read_get_ancestors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let state = document_state(ctx)?;
@@ -8758,60 +7735,15 @@ fn read_get_changesets(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// **整体撤销一个变更集** ✓（设计 793 ✓）。
-///
-/// 做法 ✓：为变更集里的**每条内容原子**提交一条 `Revert {target}` ✓，
-/// 并且这些 revert **自己也在一个变更集里** ✓（便于引用与续算 ✓）。
-///
-/// **边界如实说明 ✓（本轮实测出来的设计缺口 ✓）**：
-/// 设计 793 写着 `revert(revert(x)) ≡ reapply(x)` ✓，折叠层里**也预留了**这条语义 ✓，
-/// 但**提交校验**拒绝"revert/reapply 一个 revert 原子" ✗
-///（实测：`不能 revert 协作/历史原子 …（revert）` ✓、`不能 reapply …（revert）` ✓）
-/// ⇒ 已撤销的变更集**无法通过本工具再撤销回来** ✗。
-/// 因此这里**跳过历史原子并如实报告** `skipped_history_atoms` ✓，
-/// **不擅自**替用户决定放开哪一层 ✓（放开校验 ✓ 还是删掉折叠层的分支 ✗ 是**设计决策** ✓）。
-/// **一笔** ✓：`(object_id, [(seq, atom_id, kind)])` ✓。
-///
-/// **为什么抽别名** ✓：clippy 的 `type_complexity` 说它太复杂 ✓ —— 而这条 lint 其实在提示
-/// **"这个类型值得有个名字"** ✓：`undo_last` 与 `redo_last` 用的是**同一个概念** ✓
-/// ⇒ 有了名字，两处就**读得出是同一件事** ✓（否则每次都要重新解析一遍尖括号 ✗）。
 type Gesture = (Option<String>, Vec<(u64, String, String)>);
 
 /// **撤销最后 N 笔** ✓（目标 ⑦ ✓）—— **一笔 = 同一个 `object_id` 的全部原子** ✓。
-///
-/// **为什么需要它** ✓：`revert` 是**原子级**的 ✓（要调用方自己知道 atom id ✗）；
-/// 而人说的是"**撤销我刚画的那一笔**" ✓ ⇒ 这个工具就是那句话 ✓。
-///
-/// **判定"一笔"的依据** ✓：`Atom::object_id()` ✓ —— 一次落笔的对象就是那一笔 ✓
-///（笔迹 / 形状 / 渐变 / 纹理各是一个对象 ✓）⇒ 同一个 `object_id` 的原子**整组一起撤** ✓，
-/// 于是"一笔产生的多条原子"不会只撤掉一半 ✗（那会留下**半截笔迹** ✗ —— 比不撤更糟 ✓）。
-///
-/// **⚠️ 只撤"有对象的笔迹"，不碰结构原子** ✗ —— 这是**测试当场教我的** ✓：
-/// 我第一版把没有 `object_id` 的原子（例如 **`CreateLayer`** ✓）也各自算"一笔" ✓
-/// ⇒ 于是调用方说"撤 10 笔" ✓ 会**顺手把整个图层撤掉** ✗（连它里面的内容一起 ✓）。
-/// **那超出了他要的动作** ✗：他说的是"**撤销最后一笔**" ✓，而不是"删一层" ✓。
-/// ⇒ 于是这里只认**有 `object_id`** 的原子 ✓，并把**被跳过的非内容原子数**如实报出来 ✓
-///（否则调用方会以为"该撤的都撤了" ✓ —— 那又是一种"说做了其实没做" ✗）。
-/// **结构改动仍然能撤** ✓：用 `revert` / `revert_changeset` ✓（它们本来就在 ✓，粒度也合适 ✓）。
-///
-/// **两条沿用的既成规矩** ✓（从 `write_revert_changeset` 抄来的 ✓，不另发明 ✓）：
-/// 1. **历史原子本身不撤** ✗（`Revert` / `Reapply` ✓ —— 折叠层与校验层对它们的处理有分歧 ✓，
-///    本片**不擅自决定** ✓，只跳过并在结果里**如实报告** ✓）；
-/// 2. **撤销走 `write_history_atom`** ✓ —— 与 `revert` 工具**同一条路径** ✓
-///    ⇒ "界面撤销一笔"与"MCP 撤销一个原子"**共用同一套语义** ✓（两条路漂移是这个项目反复吃的亏 ✓）。
-///
-///    **把原子归并成"笔"** ✓：一笔 = 同一个 `object_id` 的全部原子，从新到旧 ✓。
-///    抽出来的理由（F02）✓：`undo` 与"只读的撤销状态查询"必须报**同一个数** ✓，
-///    各写一份必然漂移 ✓（本项目反复吃的亏 ✓）。它**只读** ✓：不改文档、不发 revert ✓。
-///    返回 `(gestures, ignored)` ✓：`ignored` 是**被跳过的非内容原子数** ✓（如实报告 ✓）。
 fn collect_gestures(
     document: &crate::document::Document,
     want_alive: bool,
 ) -> (Vec<Gesture>, usize) {
     let mut gestures: Vec<Gesture> = Vec::new();
     let mut ignored: usize = 0;
-    // 只认"当前还活着"的对象——这是实测逼出来的：
-    // 折叠层接受了它（幂等）⇒ 工具报 undone_count: 1，而画面一个像素都没变。
-    // 那是本项目最忌讳的一类："声称做了、其实没做"。
     let alive: std::collections::HashSet<String> = document
         .state()
         .alive_objects()
@@ -8823,7 +7755,6 @@ fn collect_gestures(
     let mut atoms: Vec<&yanshi_core::Atom> = all_atoms.iter().collect();
     atoms.sort_by_key(|atom| atom.seq);
     for atom in atoms.iter().rev() {
-        // 文档创建本身不算一笔（撤掉它等于把文档删了——那是另一个工具的事）。
         if atom.kind == yanshi_core::AtomKind::CreateDocument {
             continue;
         }
@@ -8862,9 +7793,6 @@ fn collect_gestures(
 }
 
 /// **只读的撤销状态** ✓（F02）：报"现在还能撤几笔／重做几笔"，**什么也不改**。
-///
-/// 与 `undo_last` 用**同一个** `collect_gestures` ✓ ⇒ 两边**不可能漂移** ✓。
-/// 查看器在**落笔之后**问一次它，就能把"撤销"按钮从禁用改成可用（**∴ 而空栈仍报 0 ⇒ 仍禁用 ✓**）。
 fn read_get_undo_status(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
         err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
@@ -8883,7 +7811,6 @@ fn write_undo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .and_then(Value::as_u64)
         .unwrap_or(1)
         .max(1) as usize;
-    // 归并走共用辅助函数（与只读的撤销状态查询必须报同一个数）。
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
         err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
@@ -8936,10 +7863,6 @@ fn write_undo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **重做最后 N 笔被撤销的笔迹** ✓（`undo_last` 的对称面 ✓）。
-///
-/// **判定** ✓：与 `undo_last` **同一套分组** ✓（同一个 `object_id` = 一笔 ✓），
-/// 只是候选换成"**对象已经不在状态里**"的那些 ✓（= 被撤掉的 ✓），动作换成 **`Reapply`** ✓
-///（设计 793：`revert(revert(x)) ≡ reapply(x)` ✓）。
 fn write_redo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let requested = args
         .get("count")
@@ -9014,11 +7937,6 @@ fn read_get_preferences(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 }
 
 /// **合并写入工作区偏好** ✓（目标 ⑧-1 ✓）。
-/// **`set_reference` / `clear_reference`**（AI 画家需求 P2-9 ✓）：**薄包装** ✓ ——
-/// 直接把键写进**既有的偏好**（`write_set_preferences` ✓）⇒ **文档一个字节都不碰** ✓
-/// ⇒ "参考图不许改文档""清掉必须可逆"两条**结构性成立** ✓（不是靠"我记得别写"✗，而是**根本没有写的路** ✓）。
-/// **落点必须明示**（C3）：参考图只记进偏好、**不跟着文档走** ⇒ 换进程需重设 ——
-/// 回执 `note` 与 registry summary 都写这句（同一事实三处同步：summary、这里、响应 note）。
 fn write_set_reference(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let blob_hash = require_str(args, "blob_hash")?;
     let parsed: yanshi_core::BlobHash = blob_hash.parse().map_err(|_| {
@@ -9090,7 +8008,6 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
-        //
         let mut targets: Vec<(String, bool)> = Vec::new();
         let mut found: usize = 0;
         let skipped_history = 0usize;
@@ -9106,7 +8023,6 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         }
         (targets, skipped_history)
     };
-    // **撤销逻辑与 `abort_changeset` 共用一份** ✓ —— 两个工具只差"changeset_id 从哪来" ✓；
     let (reverted_count, revert_changeset_id) = revert_changeset_atoms(ctx, &changeset_id)?;
     Ok(json!({
         "ok": true,
@@ -9119,31 +8035,6 @@ fn write_revert_changeset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
 }
 
 /// **笔迹路径编辑** ✓（设计 792 行：`path_edit`（split, merge, join, close, reverse, boolean,
-/// convert_to_shape, convert_to_path ✓））。
-///
-/// **本片只做三个算子** ✓，而且理由要说清楚 ✓：设计把 `path_edit` 列在工具表里 ✓，
-/// 但**没有规定"路径对象"在内核里怎么表达** ✗（`ObjectType` 里没有 Path ✓，
-/// `Region` 里的 `path` 是另一回事 ✓）。`split`/`merge`/`boolean`/`convert_to_*`
-/// 都需要那套模型 ✓ ⇒ 它们是**设计决策** ✓，本片**显式拒绝并说明** ✓，
-/// **不擅自发明** ✗（"静默接受一个不会生效的姿势"是本项目反复吃亏的地方 ✓）。
-///
-/// 能做且语义明确的是这三个 ✓ —— 它们都落在**既有**的笔迹几何上 ✓（`data.points` ✓）：
-/// * `reverse` ✓：反转点序 ✓。这条**不只是换个顺序** ✓：配合 `appearance` 的
-///   `paint_load`（墨沿笔迹耗尽 ✓）与 `mixing`（笔尖取下方已有色 ✓），
-///   反向之后**渲染结果会变** ✓ ⇒ 是一条可验证的性质 ✓；
-/// * `close` ✓：把首点追加到末尾 ✓（已闭合则**幂等** ✓）；
-/// * `join` ✓：把第二条笔迹的点接到第一条之后 ✓，并 tombstone 第二条 ✓（两步 ⇒ **一个变更集** ✓，
-///   与 `detach_instance` 同一处理 ✓）。
-///   **设计未规定合并后的画笔/外观归属 ⇒ 记录选择** ✓：保留**第一条**的
-///   `size`/`color`/`hardness`/`appearance` ✓（"接进第一条"是最小惊讶 ✓）。
-///
-/// **开始一个变更集** ✓（设计 793 ✓）。
-///
-/// **设计未规定 id 从哪来 ⇒ 记录选择** ✓：**由服务端生成并返回** ✓。
-/// 让调用方指定 id 需要一套校验与冲突规则 ✓，而设计没说 ✗ ⇒ 不擅自发明 ✗。
-///
-/// **设计未规定重复 begin 怎么办 ⇒ 记录选择** ✓：**报错** ✓ —— 静默复用会让调用方以为
-/// "新开了一个" ✓、静默新建会让前一个永远挂在打开状态 ✗，报错最诚实 ✓。
 fn write_begin_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     match ctx.workspace.begin_changeset(&ctx.doc_id, &ctx.session) {
         Some(changeset) => Ok(json!({"ok": true, "changeset_id": changeset, "open": true})),
@@ -9152,11 +8043,6 @@ fn write_begin_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Val
 }
 
 /// **Blob 三级生命周期与孤儿回收** ✓（设计 §6.3 ✓）。
-///
-/// **安全默认** ✓：`dry_run` 缺省为 **true** ✓ ⇒ 只报告 ✓。
-/// 真删要求**两个**条件同时成立 ✓（`dry_run: false` **且** `confirm: true` ✓）——
-/// 删除是**不可逆**的 ✓，本项目"不做不可逆动作"的纪律在这里落成一对明确的开关 ✓。
-/// 而且**只会删"已过 TTL 的孤儿"** ✓：活跃与历史一律不动 ✓（设计原话：GC 根集 = 全日志原子引用闭包 ✓）。
 fn write_blob_gc(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let dry_run = optional_bool(args, "dry_run").unwrap_or(true);
     let confirm = optional_bool(args, "confirm").unwrap_or(false);
@@ -9213,9 +8099,6 @@ fn write_blob_gc(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **把工具参数解析成原子** ✓（`submit_offline` 用 ✓）。
-///
-/// **设计没规定离线原子在工具层怎么表达 ⇒ 记录选择** ✓：`{kind, payload, actor?, session?}` ✓ ——
-/// `kind` 用与日志一致的序列化名 ✓（`"draw_stroke"` 之类 ✓），缺省 actor/session 取调用方 ✓。
 fn parse_offline_atoms(ctx: &ToolContext<'_>, args: &Value) -> Result<Vec<Atom>> {
     let entries = require_array(args, "atoms")?;
     if entries.is_empty() {
@@ -9254,12 +8137,6 @@ fn stash_reason(error: &YanshiError) -> String {
 }
 
 /// **重连时提交离线期间的原子** ✓（设计 §12.4 ✓）。
-///
-/// **整批要么全进日志、要么一条都不进** ✓（先 `validate_batch` 在状态副本上增量校验 ✓）——
-/// 逐条提交的话 ✓，第三条失败时前两条**已经进日志** ✗，那就不是"打包"而是"半途而废" ✗。
-///
-/// **校验失败 ⇒ 搁置（不自动 Rebase）** ✓（§897 ✓），并**如实返回** `stashed: true` ✓ +
-/// 原因 ✓ —— 调用方必须知道"这批原子没进日志 ✓、去哪找它们 ✓"，而不是只看到一句错误 ✗。
 fn write_submit_offline(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let atoms = parse_offline_atoms(ctx, args)?;
     let count = atoms.len();
@@ -9327,10 +8204,6 @@ fn read_list_stashes(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> 
 }
 
 /// **强制应用到当前 HEAD** ✓（§898 的第二种上层选择 ✓ —— 设计自己注明"**可能产生视觉错误**" ✓，
-/// 所以它**必须**是显式动作 ✓、绝不能自动发生 ✓）。
-///
-/// 失败时**原样留着** ✓（不取走 ✓）：重放失败说明它现在仍然应用不上 ✓ ⇒
-/// 丢掉它会**毁掉用户离线期间的工作** ✗（那是本项目最不能接受的失败方式 ✓）。
 fn write_apply_stash(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let stash_id = require_str(args, "stash_id")?;
     let entry = ctx
@@ -9376,9 +8249,6 @@ fn write_apply_stash(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **丢弃悬空变更集** ✓（§898 的第一种上层选择 ✓）。
-///
-/// **只丢"待重放"这件事** ✓，**不删 blob** ✗：§899 说 Stash 里的 blob 归历史级保留、不被 GC ✓ ——
-/// 抹掉历史不是"丢弃"的意思 ✓（本项目也没有 GC ✓）。
 fn write_discard_stash(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let stash_id = require_str(_args, "stash_id")?;
     let taken = ctx.workspace.take_stash(&stash_id)?;
@@ -9395,17 +8265,6 @@ fn write_discard_stash(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value
 }
 
 /// **重采样一个光栅对象** ✓（设计 777 的 `resample` ✓）。
-///
-/// **设计只给了名字 ⇒ 记录选择** ✓（详见 `yanshi_core::resample` 的模块说明 ✓）：
-/// 对象 = `raster_patch` ✓；输入只接受**原始 RGBA** ✓（其它 mime 明确拒绝 ✓）；
-/// 产出**新 blob + `supersede`** ✓ ⇒ **非破坏** ✓（旧原子留在日志 ✓、可撤销 ✓、可回放 ✓）。
-/// **缺省 `bilinear`** ✓ —— 介质笔触是连续调 ✓；像素画调用方请显式选 `nearest` ✓。
-///
-/// **两条不变量** ✓：
-/// * **blob 先行** ✓（先把新位图写进存储 ✓，再提交引用它的原子 ✓ —— 否则校验会拒 ✓）；
-/// * **介质描述符原样保留** ✓，并补上 `resampled_from` 记录来源与滤镜 ✓ ——
-///   设计 11.1 要求"插件 id + version 随原子记录 ✓、升级不自动改变旧文档渲染" ✓，
-///   而重采样**改了像素** ✓ ⇒ 必须让后来人能看出"这不是插件当初画的那份" ✓。
 fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let filter_name = optional_str(args, "filter").unwrap_or_else(|| "bilinear".to_owned());
@@ -9456,8 +8315,6 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         }
         (object.data.clone(), width, height, hash)
     };
-    //
-    //   且没有任何信号。所以这里在**取值的瞬间**就用 `try_from` 拒绝。
     let explicit_dimension = |key: &str| -> Result<Option<u32>> {
         match args.get(key).and_then(Value::as_u64) {
             None => Ok(None),
@@ -9479,7 +8336,6 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             return Err(err_detail!(InvalidArgument, "resample 需要 width 与 height，或 scale（二者之一，明确给 ✓）".to_owned()))
         }
     };
-    //     （`resample_refuses_target_sizes_beyond_the_canvas_limits` ✓）。
     const MAX_EDGE: u32 = 16_384;
     const MAX_PIXELS: u64 = 1 << 28;
     if target_w > MAX_EDGE || target_h > MAX_EDGE {
@@ -9552,28 +8408,6 @@ fn write_resample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **解决采样性替换冲突** ✓（设计 12.3 ✓ —— 设计把它写得非常明确 ✓，这一节是全篇最清楚的之一 ✓）。
-///
-/// **设计原话** ✓：`resolve_conflict` 是**组合宏、不是新原子类型** ✓ —— **折叠器零改动** ✓。
-/// 因此这里**只用既有原子种类** ✓ 展开出四种手段 ✓：
-///
-/// | resolution | 展开为 |
-/// |---|---|
-/// | `keep_ours` | 撤销对方原子 ✓ + 把我们的对象移回正式图层 ✓ |
-/// | `keep_theirs` | 撤销我们的对象 ✓ |
-/// | `discard` | 撤销双方 ✓ |
-/// | `merge` | **内容不动** ✓，只关闭冲突（上层自己编辑后再提交 ✓） |
-///
-/// **两处"照着设计做、但要把话说清"的地方** ✓：
-/// * 设计写的是 `tombstone(对方原子)` ✓ —— 但**原子不可墓碑化**（日志追加式 ✓，`tombstone` 的对象是
-///   对象/图层/选区 ✓）⇒ 这里用**既有机制 `Revert {target: 对方原子}`** 实现同一个意思
-///   "让对方的原子失效" ✓（这正是设计"组合宏、折叠器零改动"的本意 ✓）；
-/// * 设计写的是 `move(我方原子 → 正式图层)` ✓ —— 同样地，原子的归属不可改 ✓，
-///   改的是它**建出来的对象** ✓ ⇒ 用 `set_property {key: "layer_id"}` ✓（既有工具 ✓）。
-///
-/// **冲突图层在解决后 tombstone** ✓，而 `metadata.conflict` 标记**保留供审计** ✓（设计原话 ✓）——
-/// 因为 `Tombstone` 只标记"不再使用" ✓，不改元数据 ✓。
-///
-/// **整个宏归一个变更集** ✓ ⇒ 一次解决动作可整体撤销 ✓。
 fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let resolution = require_str(args, "resolution")?;
     const RESOLUTIONS: [&str; 4] = ["keep_ours", "keep_theirs", "discard", "merge"];
@@ -9607,7 +8441,6 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
             }
         }
     };
-    //
     let (ours, our_objects) = {
         let state = document_state(ctx)?;
         if !state.layers.contains_key(conflict_layer_id.as_str()) {
@@ -9680,7 +8513,6 @@ fn write_resolve_conflict(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
                 }
             }
         }
-        //
         if failure.is_none() {
             let object_ids: std::collections::BTreeSet<&String> = our_objects.iter().collect();
             for (atom_id, kind, payload) in &ours {
@@ -9774,10 +8606,6 @@ fn write_commit_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Va
 }
 
 /// **放弃当前变更集** ✓：把它里面的原子**整体撤销** ✓，然后关闭 ✓。
-///
-/// **设计未规定"放弃"是删除还是撤销 ⇒ 记录选择** ✓：**撤销** ✓ ——
-/// 本项目的日志是**追加式**的 ✓（删除不是一种操作 ✓），撤销既保留历史 ✓、
-/// 又能让"放弃"这件事本身**可再撤销** ✓（撤销归入一个新的变更集 ✓）。
 fn write_abort_changeset(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let Some(changeset) = ctx.workspace.close_changeset(&ctx.doc_id, &ctx.session) else {
         return Err(err_detail!(PreconditionFailed, "本会话没有打开的变更集（先 begin_changeset）".to_owned()));
@@ -9802,9 +8630,6 @@ fn changeset_atom_count(ctx: &ToolContext<'_>, changeset_id: &str) -> Result<usi
 }
 
 /// **撤销一个变更集里的全部原子** ✓ —— `revert_changeset` 与 `abort_changeset` 共用这一份 ✓。
-///
-/// **为什么抽出来** ✓：这两个工具的语义只差"从哪拿到 changeset_id" ✓（一个来自调用方参数 ✓、
-/// 一个来自打开的会话 ✓）⇒ 撤销逻辑**只应有一份** ✓（"同一事实两处各写一遍"迟早分叉 ✗）。
 fn revert_changeset_atoms(
     ctx: &mut ToolContext<'_>,
     changeset_id: &str,
@@ -9817,9 +8642,6 @@ fn revert_changeset_atoms(
             .log()
             .iter()
             .filter(|atom| atom.changeset_id.as_deref() == Some(changeset_id))
-            //
-            //
-            //   它们是**独立通道** ✓（与 `create_annotation` 自述的"**独立 append-only 通道，不进原子日志**" ✓
             .filter(|atom| !atom.kind.is_collab())
             .map(|atom| atom.id.clone())
             .collect()
@@ -9845,12 +8667,6 @@ fn revert_changeset_atoms(
 }
 
 /// **列出变更集** ✓（设计 793 的 `revert_changeset` 要撤销的对象）。
-///
-/// 为什么这一对很重要 ✓：本项目从第 36 轮起**已经在用变更集** ✓
-///（`detach_instance` ✓ 与 `path_edit join` ✓ 的两步原子 ✓ 都属于同一个变更集 ✓），
-/// 当时的说明写着"半成品能**一次整体撤销**" ✗ —— 而**当时并没有撤销它的工具** ✗✓。
-/// 也就是说那句承诺**兑现不了** ✓：这正是一处**我自己制造的诚实缺口** ✓，
-/// 本轮把它补上 ✓（`get_changesets` 看得到 ✓、`revert_changeset` 撤得掉 ✓）。
 fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let op = require_str(args, "op")?;
     let object_id = require_str(args, "object_id")?;
@@ -9858,18 +8674,12 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         "reverse" | "close" => {}
         "join" | "merge" => {}
         "split" => {}
-        // 同时它也是独立工具 ✓ ⇒ 两个入口**必须不分叉** ✓（各自实现一遍是本项目反复吃亏的地方 ✓）。
         "convert_to_shape" => {
             return write_convert_to_shape(ctx, args);
         }
-        // **`boolean`** ✓（设计 792 的最后一个算子 ✓）：几何在 `yanshi_render::polygon` ✓，
         "boolean" => {
             return write_path_boolean(ctx, args);
         }
-        // **`convert_to_path` 委托给独立工具** ✓ —— 设计把它列在 `path_edit` 的算子表里 ✓，
-        // 同时它也是独立工具 ✓ ⇒ 两个入口**不应分叉** ✓（与 `convert_to_shape` 同一处理 ✓）。
-        //
-        // 所以拒绝是**过度限制**了 ✓。现在：笔迹 ⇒ 转换 ✓；路径 ⇒ 工具自己给出明确报错 ✓
         "convert_to_path" => {
             return write_convert_to_path(ctx, args);
         }
@@ -9983,7 +8793,6 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         _ => {}
     }
 
-    //
     let is_merge = op == "merge";
     let other_id = require_str(args, "other_id")?;
     if other_id == object_id {
@@ -10050,7 +8859,6 @@ fn write_path_edit(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         if !is_path {
             return Err(err_detail!(InvalidArgument, "merge 只作用于路径（笔迹没有控制柄，接缝无从平滑；请用 join）".to_owned()));
         }
-        //
         let (sx, sy) = node_xy(&points[seam - 1]);
         let (nx, ny) = node_xy(&points[seam]);
         let chord = ((nx - sx).powi(2) + (ny - sy).powi(2)).sqrt();
@@ -10141,17 +8949,12 @@ fn write_history_atom(
     key: &str,
 ) -> Result<Value> {
     let target = require_str(args, key)?;
-    // 跨机 Undo 缺历史 Blob 原子级拦截（第二轮第 10 条）：模拟提交后的
-    // 有效 Bake 集，任一有效基底缺 Blob 就拒绝提交，状态不回退。
     if kind == AtomKind::Revert {
         guard_revert_missing_historical_blob(ctx, &target)?;
     }
     let result = ctx.commit(kind, json!({ "target": target }))?;
     let region = region_of(&result);
     let mut receipt = finish_mutation(ctx, &result, region)?;
-    // auto-bake 拦截注脚（bake 二期 item 2，设计 §9 决定 12）：目标是被有效 Bake
-    // 剪枝的内容类原子时，只附说明与 Bake seq，不改 revert 语义（undo_last 不走
-    // 这里：被剪枝的手势已计入 ignored，无需再注）。
     if kind == AtomKind::Revert {
         if let Some((bake_seq, note)) = bake_fold_note_for_revert(ctx, &target) {
             receipt["bake_folded"] = json!(true);
@@ -10170,16 +8973,6 @@ fn write_cancel_job(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **看在飞的变更操作** ✓（外部测试报告 P1）。
-///
-/// **为什么必须有这个观察口** ✗：报告的痛点原话是"用户**无法区分** '慢' 与 '挂死'" ✓ ——
-/// 客户端超时之后，调用方手里只有一个"超时" ✓，既不知道服务端还在不在跑 ✓，
-/// 也不知道它跑了多久 ✓ ⇒ 于是只能重试 ⇒ **重复落笔** ✗。
-/// 有了它：两次查询之间 `running_ms` **在变大** ⇒ 在动 ✓；操作不见了 ⇒ 已经结束 ✓
-///（再去核对 `head` ✓）。
-///
-/// `doc_id: "*"` ⇒ 看**所有**文档 ✓（多文档服务里排查"锁在哪"最有用 ✓）——
-/// 但**跨文档／`"*"` 需要 owner token** ✓（第 1440 轮审计：`doc_id` 是入参 ⇒ 不设限
-/// 就能拿一支 A 文档的 editor 令牌枚举**任意文档**的在飞操作 ✗）。
 fn read_get_inflight(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let registry = ctx.workspace.inflight();
     let wanted = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
@@ -10201,14 +8994,6 @@ fn read_get_inflight(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **请求取消在飞的变更操作** ✓（外部测试报告 P1）。
-///
-/// **语义** ✓：**协作式** —— 只是置一个标志 ✓；长循环在安全点（每笔/每段/每个子调用之前 ✓）
-/// 看到它 ⇒ 以 `cancelled` 收尾 ✓、不再提交新的原子 ✓；`batch` 还会把整批**回滚** ✓。
-/// 因此响应里的 `cancel_requested: true` 表示"请求已受理" ✓，
-/// **不**表示"活已经停了" ✗（这一点写清楚，免得调用方以为可以立刻重发 ✗）。
-///
-/// **角色** ✓：它不改文档 ✓（所以 `mutating: false` ✓，不会在"忙"时被自己拒掉 ✓），
-/// 但它是控制面动作 ⇒ **只允许有编辑权的角色** ✓（viewer 令牌不能打断别人的落笔 ✓）。
 fn write_cancel_operation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if !ctx.role.can_edit() {
         return Err(err_detail!(PermissionDenied, format!("该 token 的角色是 {} ⇒ 不允许取消别人的操作（读类查询不受限）", ctx.role.as_str())));
@@ -10237,9 +9022,6 @@ fn write_cancel_operation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
 }
 
 /// **`set_layer_blend`**（AI 画家需求 P1-4 ✓）：**薄包装** ✓ ——
-/// 直接转发给既有的 `set_property{key:"blend_mode"}` ✓（渲染器与 core **早就有**这条能力 ✓，
-/// 本轮只是给它一个符合直觉的名字 ✓；**不另存状态** ✗、**不与该属性分叉** ✗）。
-/// 读一支笔的原始 `.myb` JSON（名字放宽规则与落笔共用 `load_brush` ✓）。
 fn load_brush_json(ctx: &ToolContext<'_>, brush_name: &str) -> Result<(String, Value)> {
     let (name, _brush) = load_brush(ctx.workspace, brush_name)?;
     let source = ctx.workspace.resolve_asset("brush", &name)?;
@@ -10253,15 +9035,6 @@ fn load_brush_json(ctx: &ToolContext<'_>, brush_name: &str) -> Result<(String, V
 }
 
 /// 把改好的 `.myb` JSON 写回工作区缓存（`import_asset(overwrite)` ⇒ 预设覆盖内置；
-/// 与 `set_brush_dynamics` 同一手法 ✓，新工具共用这一份）。
-///
-/// **第 1440 轮：不再绕临时文件** ✓。原先是「写 `std::env::temp_dir()` ⇒ 把那个
-/// 绝对路径交给 `import_asset` 的 `path` 通道」⇒ 三个代价 ✗：
-/// ① 那个临时文件**从不删**（每次调用留一个 ✗）⇒ 现在是纯内存 ✓；
-/// ② `path` 通道是**外部调用方**用的，有工作区 root 沙箱 ⇒ 服务端自己走它
-///    会被拒（判据 `tool-brush-dynamics` 当场红 ✓）；
-/// ③ 字节本来就在内存里，先落盘再读回是白做的 IO。
-/// 现在走 `data_base64` ⇒ 校验、目录、覆盖语义**仍只有一份**（同一个 `write_import_asset` ✓）。
 fn persist_brush_json(ctx: &mut ToolContext<'_>, name: &str, data: &Value) -> Result<Value> {
     let bytes = serde_json::to_vec_pretty(data).map_err(|error| {
         err_detail!(PreconditionFailed, format!("{name} 的笔刷 JSON 序列化失败 ⇒ 未写入任何字节：{error}"))
@@ -10278,11 +9051,6 @@ fn persist_brush_json(ctx: &mut ToolContext<'_>, name: &str, data: &Value) -> Re
 }
 
 /// **`get_brush_dynamics`**：把一支笔的**全部**动力学读出来 —— 66 项设置的
-/// `base_value` ＋ 每条 inputs 曲线（含引擎不认识的未知输入/未知设置）。
-///
-/// **为什么需要它**（C1 现状清单短名单 #2）：此前 `get_brush_settings` 只给
-/// base_value，曲线是「写得进、读不回」⇒ 调参只能盲写。本工具补上读面；
-/// `format: "myb"` 时返回序列化后的完整 `.myb` 文本（可存档/迁移）。
 fn read_get_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let format = optional_str(args, "format").unwrap_or_else(|| "json".to_string());
@@ -10359,13 +9127,6 @@ fn read_get_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
 }
 
 /// **`set_brush_curve`**：写任意一条 `{设置} × {输入}` 曲线（原始偏移口径）。
-///
-/// **修的是 C1 短名单 #1**：老 `set_brush_dynamics` 的任意键分支只能改写已有
-/// input、且写出的 `{"points": …}` 与解析器不兼容（写坏整支笔）。本工具：
-/// 设置/输入名都用引擎规范名校验（未识别**报错**）、input 不存在就**新建**、
-/// 写**裸数组** `[[x, y], …]`（解析器 `RawSetting.inputs` 的原生格式）。
-/// 与 `set_brush_dynamics` 的分工：那边收「倍率」（ln 转换、7 个语义键），
-/// 这边收**原始偏移**（.myb 里的原值，任意组合）。
 fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let setting_name = require_str(args, "setting")?;
@@ -10402,7 +9163,6 @@ fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         }
         points.push((x, y));
     }
-    // 引擎要求 x 升序（libmypaint 口径）；稳定排序保留同 x 点的原有顺序（阶梯曲线靠它）。
     points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let (name, mut data) = load_brush_json(ctx, &brush_name)?;
     let (_, parsed) = load_brush(ctx.workspace, &brush_name)?;
@@ -10440,11 +9200,6 @@ fn write_set_brush_curve(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 }
 
 /// **`apply_curve_preset`**：一键套用命名曲线形状（倍率口径，快速通道）。
-///
-/// 形状点列（倍率，x = 归一输入 0..1）：linear / soft / hard 沿用 Web 查看器
-/// 既有三档；ease-in / ease-out / s-curve 为新增。`target` 缺省 `size_pressure`，
-/// 只能是 `set_brush_dynamics` 的七个语义键（倍率语义只在那里成立）；
-/// 任意 `{设置}_{输入}` 请用 `set_brush_curve`（原始偏移口径）。
 fn write_apply_curve_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     const SHAPES: [(&str, &[(f64, f64)]); 6] = [
         ("linear", &[(0.0, 0.5), (1.0, 1.0)]),
@@ -10504,10 +9259,6 @@ fn write_apply_curve_preset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 }
 
 /// **`set_brush_dynamics`**（AI 画家需求 P1-7 ✓）：把"倍率曲线"写进工作区缓存里的一份 `.myb` ✓。
-///
-/// **为什么必须落盘** ✗（本轮最值钱的判断 ✓）：`brush_stroke` **每次都重新 `load_brush`** ✓
-/// ⇒ 只改内存里的 `Brush` **留不到下一笔** ✗ ⇒ 那会是一个"**能在同一会话里骗过判据**"的假实现 ✗。
-/// **行业做法** ✓：改动力学 = **存一个笔刷预设** ✓（预设覆盖内置 ⇒ `resolve_asset` 缓存优先 ✓）。
 fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let curve = require_object(args, "curve")?;
@@ -10519,12 +9270,9 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     let mut data: Value = serde_json::from_str(&text).map_err(|error| {
         err_detail!(InvalidArgument, format!("{name} 不是合法的 .myb JSON：{error}"))
     })?;
-    // 真实 .myb 里只有 4 个设置带 inputs（oil-06-paint：opaque→speed1／opaque_multiply→pressure／
-    // 补到 7 条（含 tilt，虽然这份 .myb 没有 tilt 曲线，但别的笔可能有）。
     const MAPPING: [(&str, &str, &str); 7] = [
         ("size_pressure", "radius_logarithmic", "pressure"),
         ("opacity_pressure", "opaque", "pressure"),
-        // **一支都对不上**（实测：`tilt_declination` 86／`tilt_ascension` 10／`"tilt"` **0**）
         ("tilt_size", "radius_logarithmic", "tilt_declination"),
         ("size_speed", "radius_logarithmic", "speed1"),
         ("opacity_speed", "opaque", "speed1"),
@@ -10567,8 +9315,6 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         inputs.insert(input.to_string(), Value::Array(points));
         applied.push(json!({"curve": key, "setting": setting, "input": input}));
     }
-    // 任意 {设置}_{输入} 键：静态表只覆盖 3.7%（7/187），这里按名字解析，覆盖率直接到 100%。
-    // 规则：从键里找 `_`，取前缀当设置名；前缀必须在规范名里，且该设置真的带这个 inputs 键。
     {
         let rest: Vec<(String, Value)> = curve
             .as_object()
@@ -10652,14 +9398,6 @@ fn write_set_brush_dynamics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 }
 
 /// **`list_engine_capabilities`** ✓：一处导出引擎的**全部能力面** ✓。
-///
-/// **每个列表都引用引擎自己的常量** ✗（不是硬编码 ✓）：
-/// `BlendMode::NAMES`（11 ✓）／`FILTER_NAMES`（14 ✓）／`ADJUSTMENT_NAMES`（22 ✓）／
-/// `RETOUCH_KINDS`（4 ✓）／`LIQUIFY_KINDS`（3 ✓）／`BrushSetting::ALL`
-/// ⇒ **∴ 以后加一种混合模式/滤镜/修图/液化，只改一处，这里自动跟上 ✓**。
-///
-/// **介质**目前仍写在 `medium_stroke` 的参数说明里 ✗ ⇒ 这里**显式列出** ✓，并标注 `example-dab` 是**示例** ✓
-///（**∴ 它不是给成品用的 ✓**）。
 fn read_list_engine_capabilities(_ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
     let brush_settings: Vec<&str> = hokusai::BrushSetting::ALL
         .iter()
@@ -10674,16 +9412,12 @@ fn read_list_engine_capabilities(_ctx: &mut ToolContext<'_>, _args: &Value) -> R
         "liquify_kinds": yanshi_render::object::LIQUIFY_KINDS,
         "mediums": ["oil", "watercolor", "marker", "pencil", "pixel"],
         "example_mediums": ["example"],
-        //
-        //
         "dab_shape": {
             "supported": ["circle", "ellipse"],
             "verified_settings": ["elliptical_dab_ratio", "elliptical_dab_angle"],
             "unverified_settings": [],
             "note": "椭圆 dab 与角度都生效（外部复测实测：ratio=1 与 8 的像素不同、angle=0 与 90 得到\n                     明显不同的扁平笔触）。我此前把这两项列为 ignored 是错的——那只是'我没验证过'，\n                     不是'引擎不支持'。其余组合未逐一验证，标 unverified 而非 ignored。",
         },
-        // **retouch 的 kind 与工具名不一致**（第 1000+ 轮 ✓）：`RETOUCH_KINDS` 里是 `heal` ✗，
-        //   而工具叫 `heal_stamp` ✓ ⇒ **∴ agent 照 `retouch_kinds` 找工具会找不到 ✓**
         "retouch_kind_tools": {
             "clone_stamp": "clone_stamp",
             "heal": "heal_stamp",
@@ -10715,14 +9449,6 @@ fn read_list_engine_capabilities(_ctx: &mut ToolContext<'_>, _args: &Value) -> R
 }
 
 /// **`get_brush_settings`** ✓：把引擎真正实现的全部动力学读出来 ✓。
-///
-/// **为什么要它**：MCP 侧此前只能控 `size`/`opacity`/`hardness`/`color` 四项 ✗，
-/// 而 `hokusai` 实现了全部规范名 ✓ ⇒ agent 无法逐项调笔速、手抖、一笔内变色、厚涂涂抹
-/// ⇒ **画出来的笔迹"数学般干净"** ✗。本工具把能力面**完整暴露** ✓。
-///
-/// **未知项单列** ✓：`hokusai` 解析时把不认识的设置存进 `unknown_settings`（无损往返 ✓），
-/// 但那是从**结构体**读的；这里改从**原始 JSON** 比对 ✓ —— 更直接：`settings` 里有、而规范名里没有的键
-/// ⇒ **就是引擎忽略的** ✓（**∴ 这就是「高级特效没被使用」的实测证据 ✓**）。
 fn read_get_brush_settings(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let brush_name = require_str(args, "brush")?;
     let (name, _brush) = load_brush(ctx.workspace, &brush_name)?;
@@ -10804,8 +9530,6 @@ fn write_set_brush_setting(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
 fn write_set_layer_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let mode = require_str(args, "mode")?;
-    // **权威清单只有一份** ✓（`BlendMode::NAMES` ✓）—— 本文件此前**硬编码 7 个** ✗，
-    // 而渲染层能解析 10 个 ✓ ⇒ 已经漂移 ✓（`blend.rs` 的注释恰好警告过这种漂移 ✗）。
     const ALLOWED: [&str; yanshi_render::blend::BlendMode::NAMES.len()] =
         yanshi_render::blend::BlendMode::NAMES;
     let lowered = mode.to_ascii_lowercase();
@@ -10830,8 +9554,6 @@ fn write_set_property(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let value = args.get("value").cloned().unwrap_or(Value::Null);
     let object_id = optional_str(args, "object_id");
     let layer_id = optional_str(args, "layer_id");
-    // `layer_id` 是 `Option<String>`，下面建 payload 时会被部分移动，
-    // 故先记布尔值供提交后的 warning 判据用。
     let is_layer = layer_id.is_some();
     if object_id.is_none() && layer_id.is_none() {
         return Err(err_detail!(InvalidArgument, "set_property 需要 object_id 或 layer_id"));
@@ -10846,17 +9568,6 @@ fn write_set_property(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
     let result = ctx.commit(AtomKind::SetProperty, payload)?;
     let region = region_of(&result);
     let mut value = finish_mutation(ctx, &result, region)?;
-    // 报告 5/6 第 4 项：图层 set_property 改 background 的静默退化。
-    // 机理（fold.rs `apply_property_to_layer`）：图层没有 background 字段，
-    // 未知键落入 `other` 分支、只存进图层 metadata；渲染层只读文档底色
-    // `state.background`，故像素 0 变化，却仍回 ok:true。
-    // 选 warning 不选报错的依据：① 任务首选顶层 warning、保持 ok 语义兼容；
-    // ② 同路没有对同类情形报错的先例——未知键进 metadata 是 set_property 的
-    // 通用回落（对象侧同理），报错会改掉这条回落语义；③ 同仓先例（报告 4
-    // P4 颜色缺省、impasto 缺省零效果）皆为“行为不动、回执加 warning”。
-    // 只动图层一路：文档级（无 id 时本函数已报错）与 update_layer（自带
-    // allowlist 报错）两路一字不动；底色本身的行为也不动，rebackground
-    // 是功能候选，不在此开工。
     if is_layer && key == "background" {
         let note = "图层 set_property 的 background 未生效：图层没有 background 字段，\
             该值只存进图层 metadata，文档底色与渲染像素均未变；改底色目前没有合法入口，\
@@ -10914,11 +9625,6 @@ impl EffectKind {
 }
 
 /// 校验效果参数：内核没实现的类型/越界数值一律在工具层拒绝（5.7），不写入日志。
-/// 解析 `.cube` LUT 文本（Adobe／IRIDAS 口径的子集）：要求一行 `LUT_3D_SIZE n`
-/// 加之后 `n³` 行 `r g b`（红最快，与内核三线性插值的表顺序一致）。
-/// `DOMAIN_MIN`/`DOMAIN_MAX` 若出现则必须为 `[0 0 0]`／`[1 1 1]`（渲染层只认归一化表，
-/// 不做静默缩放）；`LUT_1D*` 不支持，直接报错而不是忽略。
-/// 返回 `(size, 扁平表)`，`size` 由调用方再限上限（本处只保证形状自洽）。
 fn parse_cube_lut(text: &str) -> Result<(u32, Vec<f32>)> {
     let err =
         |detail: String| err_detail!(InvalidArgument, detail);
@@ -10965,7 +9671,6 @@ fn parse_cube_lut(text: &str) -> Result<(u32, Vec<f32>)> {
                 }
             }
             _ => {
-                // 数据行：三个 0..1 数字。注意 `keyword` 本身就是第一个数字
                 let Some(size) = size else {
                     return Err(err(format!(
                         "第 {line_number} 行数据出现在 LUT_3D_SIZE 之前"
@@ -11024,10 +9729,6 @@ fn parse_cube_lut(text: &str) -> Result<(u32, Vec<f32>)> {
 }
 
 /// `color_lut` 的 `path` 参数处理：在 `add/update_adjustment` 写入文档前，
-/// 把 `.cube` 文件读入并解析，`size` + `table` 注入 params
-/// （渲染层只认这两个字段、不碰文件系统）。
-/// `path` 与 `size`/`table` 同时给 ⇒ `path` 覆盖（显式重新导入）；解析失败直接报错。
-/// **路径照 `put_blob`/`import_asset` 同一沙箱** ✓（第 1440 轮：原来 `read_to_string` 任意路径 ✗）。
 fn resolve_lut_path(
     name: &str,
     params: &mut serde_json::Map<String, Value>,
@@ -11072,25 +9773,6 @@ fn resolve_lut_path(
 }
 
 /// **impasto/relief 的 alpha 恒定警告探针**（报告 5+6 §2 第 2 项）。
-///
-/// 只在同时满足以下全部条件时返回一条警告文案（调用方把它以对象形态
-/// 追加到回执顶层 `warnings`，形态与折叠警告的 `{atom_id, seq, kind, detail}`
-/// 同款）：
-/// * 对象是滤镜且名字是 `relief`／`emboss`／`impasto`（内核 `FilterKind::from_name`
-///   把三者都映到 `Relief`，落存名不动）；
-/// * `height_source` 缺省（= `alpha`）或显式 `alpha`；`luminance` 不触发；
-/// * 滤镜不透明度 > 0 且 `strength` > 0（否则零效果另有原因，不归 alpha 恒定）；
-/// * 该滤镜下方内容（同层内按 `(z_index, seq, id)` 排在它之前的对象，与生产
-///   渲染同一顺序）渲染出的 f32 alpha 在有颜料像素上逐位恒定。
-///
-/// 恒定 ⇒ 高度场无梯度 ⇒ relief 因子恒 1 ⇒ 零效果是数学结论，不是启发式。
-/// 探针失败（状态读不到／渲染出错等）时返回 `None`：一次问不出来不得让
-/// 本次添加／更新失败。
-/// **代价**：命中前三条门时多做一次整层子集渲染（只对 relief 系 + alpha 源，
-/// 不论 `silent`／`preview` —— batch 默认静默，若按静默跳过则批量用户永远
-/// 看不到这条警告）。
-/// **已知漏报（只漏报、不误报）**：纯调整层播种在 `only_layer` 下不播种、
-/// 剪贴蒙版层在子集渲染里拿不到下方内容 ⇒ 子集为空 ⇒ `None`。
 fn relief_alpha_constant_detail(ctx: &mut ToolContext<'_>, object_id: &str) -> Option<String> {
     let state = document_state(ctx).ok()?;
     let object = state.objects.get(object_id)?;
@@ -11122,8 +9804,6 @@ fn relief_alpha_constant_detail(ctx: &mut ToolContext<'_>, object_id: &str) -> O
     if opacity <= 0.0 {
         return None;
     }
-    // 内核缺省 `strength` 0.6（`apply_filter` 的 `Relief` 分支）；<= 0 时
-    // relief 自身提前返回，零效果与 alpha 恒定无关。
     let strength = params
         .get("strength")
         .and_then(Value::as_f64)
@@ -11141,7 +9821,6 @@ fn relief_alpha_constant_detail(ctx: &mut ToolContext<'_>, object_id: &str) -> O
         }
     }
     let bbox = Bbox::new(0.0, 0.0, state.width as f64, state.height as f64);
-    // `state` 是克隆的所有权值，借用已结束；下面可拿 `document_mut`。
     let document = ctx.workspace.document_mut(&ctx.doc_id).ok()?;
     let alpha = document
         .below_objects_alpha_constant(bbox, &layer_id, &keep)
@@ -11176,8 +9855,6 @@ fn write_add_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind) -
     let mut params = args.get("params").cloned().unwrap_or_else(|| json!({}));
     if let Value::Object(map) = &mut params {
         resolve_lut_path(&name, map, ctx.workspace.root_path())?;
-        // path 只是导入手段：已解析为 size+table，存档里不留文件引用，
-        // 免得以后文件移动/删除导致 update 无端失败。
         map.remove("path");
     }
     validate_effect(kind, &name, &params)?;
@@ -11188,7 +9865,6 @@ fn write_add_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind) -
         .and_then(Value::as_f64)
         .unwrap_or(1.0)
         .clamp(0.0, 1.0);
-    // 转复活支路：Revert 墓碑 + 参数整组换新，响应以 revived 点名。
     if ensure_object_slot(ctx, &object_id)? == ObjectSlot::Tombstoned {
         return revive_effect_in_place(
             ctx,
@@ -11211,16 +9887,9 @@ fn write_add_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind) -
     if let Some(label) = optional_str(args, "name") {
         data["name"] = json!(label);
     }
-    // Y-05：RAW 缺省白平衡的落成估计随对象存一份（`is_raw_default_white_balance`
-    // 凭它认「未动过」：params == 存值或 (0, 0) 才豁免；用户改过 params 即
-    // 失认、视同人工）。只在调用方显式给 `raw_default_wb` 对象时才写；
-    // 其余调用方（手工 add_adjustment、auto 落成）不受影响。`write_update_effect`
-    // 只换 params、不动其余 data，存值挺过 auto 置零、重跑仍认得。
     if let Some(marker) = args.get("raw_default_wb").and_then(Value::as_object) {
         data["raw_default_wb"] = Value::Object(marker.clone());
     }
-    // 调整/滤镜只作用于**同层下方**内容（6.6），因此缺省把效果放在同层最上方：
-    // 否则默认 z 序会让它排在底图之前，表现为「加了调整却没有任何变化」。
     let z_index = match args.get("z_index").and_then(Value::as_i64) {
         Some(z_index) => z_index,
         None => {
@@ -11261,18 +9930,6 @@ fn write_add_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind) -
 }
 
 /// **复活并替换**（期 1 E-b）：`write_add_effect` 的墓碑支路。
-///
-/// 语义 = 「恢复旧身份 + 参数整组换新」：先 `revive_object` 撤销删除
-/// （保原子血脉），再一条 Supersede 把 `params` **整组替换**（不是
-/// `write_update_effect` 的键级合并——复活的调用方给的是完整新参数，
-/// 旧键残留就是语义错误）。成功响应带 `revived: true` 点名，不许
-/// 静默复活。
-///
-/// **一致性守卫**：对象类型／效果名／所属图层任一与墓碑旧身不一致
-/// ⇒ 拒绝（复活不是借尸还魂：换效果请先 `restore_object` 或换 id）。
-/// **changeset 统筹**：调用方已设/已开变更集则并入；否则自开一个、
-/// 收尾恢复——保证「复活 + 更新」同属一个可整体撤销的变更集。
-/// `revive_effect_in_place` 的入参束（本次新建的完整意图）。
 struct ReviveEffect<'a> {
     /// 调用方指定的目标图层（须与墓碑旧身所属图层一致）。
     layer_id: &'a str,
@@ -11330,7 +9987,6 @@ fn revive_effect_in_place(
             .with_object(object_id.to_owned()));
         }
     }
-    //
     let orphan: Option<(String, String)> =
         if existing.layer_id != layer_id && !state.layer_alive(&existing.layer_id) {
             state
@@ -11408,12 +10064,6 @@ fn revive_effect_in_place(
 }
 
 /// **批量配方 `apply_adjustments`**（包 B，2026-10-21）：一次调用按序建多个调整对象。
-///
-/// **原子性口径**：先**全量校验**（形状／图层存在／`validate_effect`／`object_id` 不冲突），
-/// 任一项非法 ⇒ **整组不落成**，且错误指明是第几项、什么错；全合法才进入提交阶段。
-/// 提交阶段的 z 序按配方顺序在同层内依次递增 ⇒ 落成顺序与配方顺序一致。
-/// （提交阶段若仍失败——例如与并发写入撞 id——已提交的前项不回滚；这一点在响应语义里
-/// 如实标注为「校验原子」而非「事务原子」。）
 fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let items = require_array(args, "adjustments")?;
     if items.is_empty() {
@@ -11424,7 +10074,6 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     }
     let default_layer = optional_str(args, "layer_id");
     let state = document_state(ctx)?;
-    // ---- 第一阶段：全量校验（这一段一个原子都不提交）----
     struct PreparedAdjustment {
         layer_id: String,
         name: String,
@@ -11437,7 +10086,6 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let mut prepared: Vec<PreparedAdjustment> = Vec::with_capacity(items.len());
     let mut seen_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (index, item) in items.iter().enumerate() {
-        // 错误统一包上「第几项」，保留原始错误码；detail 缺失时用错误码兜底，不许静默。
         let wrap = |error: YanshiError| {
             let detail = error
                 .context
@@ -11479,8 +10127,6 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         if !seen_ids.insert(object_id.clone()) {
             return Err(wrap(err_detail!(InvalidArgument, format!("object_id {object_id} 在配方内重复"))));
         }
-        // 批量配方只收全新 id：存活撞名与墓碑撞名分开说清（期 1 E-b）——
-        // 墓碑不是「已存在」，且它有复活出路，必须点名。
         match object_slot(&state, &object_id) {
             ObjectSlot::Alive => {
                 return Err(wrap(err_detail!(InvalidArgument, format!("object_id {object_id} 已存在"))));
@@ -11504,7 +10150,6 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
             z_index: item.get("z_index").and_then(Value::as_i64),
         });
     }
-    // ---- 第二阶段：按序提交（z 在同层内依次递增，保证落成顺序 = 配方顺序）----
     let mut next_z: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     for object in state.alive_objects() {
         let entry = next_z.entry(object.layer_id.clone()).or_insert(i64::MIN);
@@ -11529,7 +10174,6 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         if let Some(label) = &item.label {
             data["name"] = json!(label);
         }
-        //   **⇒ 为什么不是真事务**：原子是**逐条 append** 的，日志模型本身没有多原子事务 ✓
         let committed = object_ids.len();
         let atom_id = item.object_id.clone();
         let result = ctx.commit(
@@ -11584,9 +10228,6 @@ fn write_update_effect(ctx: &mut ToolContext<'_>, args: &Value, kind: EffectKind
             EffectKind::Filter => ObjectType::Filter,
         }
     {
-        // Y-07 指路（photo-bugfix-p1）：打错对象类型时只说「不是 XX 对象」
-        // 不够——调用方不知道该换哪个工具。仿 `ensure_stroke_restylable`
-        // 口径，按对象的实际类型指路（两类效果对象互指，别的类型给双向）。
         let pointer = match object.object_type {
             ObjectType::Filter => "请用 update_filter",
             ObjectType::Adjustment => "请用 update_adjustment",
@@ -11669,8 +10310,6 @@ fn shape_json_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
             }
             (bb.2 > bb.0 && bb.3 > bb.1).then_some(bb)
         }
-        // path 选区（曲线线第三包）：与 draw_shape 共用同一份校验解析，
-        // bbox 用控制点包围盒（`object::path_control_bbox`，保守且不展平）。
         "path" => {
             let parsed = yanshi_render::object::parse_path_subpaths(shape).ok()?;
             let (x, y, w, h) = yanshi_render::object::path_control_bbox(&parsed.subpaths)?;
@@ -11679,9 +10318,7 @@ fn shape_json_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
             }
             Some((x, y, x + w, y + h))
         }
-        //   **格式**：`bbox` 是**数组** `[x, y, w, h]`（`commit_bitmap_selection` 写的就是这个）
         "bitmap" => bitmap_bbox(shape),
-        //   **实测**：`list_selections` 里存储的 shape 是
         _ => bitmap_bbox(shape),
     }
 }
@@ -11698,12 +10335,6 @@ fn bitmap_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
 }
 
 /// 把两个选区形状按 `mode` 合成为一张位图：写 blob、注册掩膜、返回 `(bbox, blob_hash, png_len)`。
-///
-/// **三条 mode 同一条路线**（第 825 轮，台账三百二十七节）：光栅化 → 布尔 → L8 PNG。
-/// 为什么不能解析式算：`subtract` 的结果是「带洞的矩形」、`add` 是「两个分离矩形」，
-/// 都不是矩形 ⇒ 只有 `intersect` 能解析式覆盖，那会让三条走两条不同的路（必然漂移）。
-///
-/// 采样用 `coverage(x+0.5, y+0.5)`（像素中心）。全空时返回 `Ok(None)`。
 pub(super) fn merge_selection_shapes(
     ctx: &mut ToolContext<'_>,
     old_json: &Value,
@@ -11723,8 +10354,6 @@ pub(super) fn merge_selection_shapes(
     if w == 0 || h == 0 {
         return Ok(None);
     }
-    //   **问题**：`w`/`h` 是**两个选区包围盒的并**（`ob.0.min(nb.0)` …），
-    //   **修法**：先按画布求交（省内存），再封顶（挡住天文数字），**超限明确报错**
     const MAX_MERGE_PIXELS: usize = 64 * 1024 * 1024; // 8192×8192 = 64 MB
     let pixels = w.saturating_mul(h);
     if pixels > MAX_MERGE_PIXELS {
@@ -11770,7 +10399,6 @@ pub(super) fn merge_selection_shapes(
 }
 
 fn read_list_selections(ctx: &mut ToolContext<'_>) -> Result<Value> {
-    // 再拿 `ctx` 去 store 里读 bitmap blob 算面积。一趟做不了 —— `document_state(ctx)`
     let rows: Vec<_> = {
         let state = document_state(ctx)?;
         state
@@ -11793,13 +10421,11 @@ fn read_list_selections(ctx: &mut ToolContext<'_>) -> Result<Value> {
     };
     let mut selections: Vec<Value> = Vec::with_capacity(rows.len());
     for (id, shape, feather, mode, invert, linked_layer, refined_edges, _) in rows {
-        // `bitmap` 解 L8 blob 数非零像素，`polygon` 明说算不出来。
         let (area, area_exact) = selection_area_px(ctx, &shape);
         selections.push(json!({
             "selection_id": id,
             "shape": shape,
             "area": area,
-            // 不许让调用方把 `area: 0` 读成「空选区」（静默降级那条规矩）。
             "area_exact": area_exact,
             "feather": feather,
             "mode": mode,
@@ -11832,8 +10458,6 @@ fn write_retouch(ctx: &mut ToolContext<'_>, args: &Value, retouch_type: &str) ->
             }
         }
     }
-    // 涂抹的采样偏移由笔迹方向推导，不需要 `source_offset`；其余修图类型必须显式给出。
-    // 区域外扩有上限：超出后 tile 渲染取不到源像素，分块与整幅会静默不一致。
     let size_hint = args.get("size").and_then(Value::as_f64).unwrap_or(24.0);
     let reach_limit = yanshi_render::MAX_EFFECT_PADDING as f64;
     let enforce_reach = |reach: f64, what: &str| -> Result<()> {
@@ -11962,11 +10586,8 @@ fn write_patch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if !(0.0..=1.0).contains(&opacity) {
         return Err(err_detail!(InvalidArgument, format!("opacity 必须在 [0, 1] 内，得到 {opacity}")));
     }
-    // 1) 抓取源像素（原始 RGBA8；不写渲染缓存）。
     let (width, height, pixels) = ctx.workspace.render_region_raw(&ctx.doc_id, source)?;
-    // 2) blob 先行：提交顺序协议要求原子写入前引用必须已存在（12.2）。
     let blob_hash = ctx.workspace.store().put(&pixels)?;
-    // 3) 落到目标位置：`region` 即落点矩形（内核据此放置）。
     let object_id = optional_str(args, "object_id")
         .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
     let z_index = match args.get("z_index").and_then(Value::as_i64) {
@@ -12007,11 +10628,6 @@ fn write_patch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// 估计去雾参数（只读）：整幅渲染后按暗通道先验给出建议大气光。
-///
-/// 之所以做成**独立只读工具**而不是让滤镜内部估计：全局统计量若在滤镜内按区域计算，
-/// 同一像素在分块渲染与整幅渲染下结果不同，「分块 == 整幅」立刻失效（此前已踩过）。
-/// 估计值由调用方写进原子参数，因此渲染始终是逐像素确定性的；
-/// 这个两步式流程也天然适配 Phase 4b 的「估计 → 作为 patch 应用」。
 fn read_estimate_dehaze(ctx: &mut ToolContext<'_>) -> Result<Value> {
     let (width, height) = {
         let state = document_state(ctx)?;
@@ -12027,7 +10643,6 @@ fn read_estimate_dehaze(ctx: &mut ToolContext<'_>) -> Result<Value> {
     .ok_or_else(|| {
         err_detail!(InvalidArgument, "像素数与尺寸不匹配，无法估计")
     })?;
-    // 雾越浓（暗通道均值越高）建议越强，但留出保守上限。
     let suggested_omega = (0.6 + dark_mean * 0.6).clamp(0.6, 0.95);
     Ok(json!({
         "air": air,
@@ -12059,7 +10674,6 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
             }
         }
     }
-    // 只有推力模式需要方向；旋转/收缩由笔迹点位置决定。
     let (dx, dy) = if mode == "push" {
         let direction = require_array(args, "direction")?;
         let dx = direction.first().and_then(Value::as_f64).unwrap_or(0.0);
@@ -12076,7 +10690,6 @@ fn write_liquify(ctx: &mut ToolContext<'_>, args: &Value, mode: &str) -> Result<
         return Err(err_detail!(InvalidArgument, format!("size 必须在 [2, 2048] 内，得到 {size}")));
     }
     let strength = args.get("strength").and_then(Value::as_f64).unwrap_or(0.5);
-    // 收缩/膨胀需要符号，因此 pinch 允许负值。
     let (low, high) = if mode == "pinch" {
         (-2.0, 2.0)
     } else {
@@ -12162,9 +10775,6 @@ fn read_list_effects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             "adjustments": yanshi_render::ADJUSTMENT_NAMES,
             "filters": yanshi_render::FILTER_NAMES,
         },
-        // B 期项 13：`impasto` 已是内核 `relief` 的别名（工具层同样放行），
-        // 只是从未在列表里单列——这里补一条目，不动 `FILTER_NAMES` 常量与 relief 实现。
-        // 条目只写别名关系，不暗示厚涂可用（relief 的高度源问题是 C 期的事）。
         "filter_aliases": [{
             "name": "impasto",
             "alias_of": "relief",
@@ -12174,11 +10784,6 @@ fn read_list_effects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// 记录一条建议（12.6：`suggest` 原子**包含 patch**）。
-///
-/// patch 采用「工具调用序列」表示（`[{\"tool\": ..., \"arguments\": {...}}]`）：
-/// 这样 `accept_suggestion` 只需按序重新执行它们即可实现「→ reapply」，
-/// 且与 AI 的输出形式天然一致。这里只校验形状，工具名与参数在**接受时**校验
-/// —— 因为那时才知道当前 profile 暴露了哪些工具。
 fn write_suggest(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let patch = require_array(args, "patch")?;
     if patch.is_empty() {
@@ -12203,7 +10808,6 @@ fn write_suggest(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             }
         }
     }
-    // 优先级：0..9，缺省 5（中等）。用于 list_suggestions 排序，便于人工先看要紧的。
     let priority = match args.get("priority").and_then(Value::as_i64) {
         None => 5,
         Some(value) if (0..=9).contains(&value) => value,
@@ -12253,10 +10857,6 @@ fn all_implemented_profiles() -> Vec<Profile> {
 }
 
 /// 建议预览（不应用）：逐步校验并归类，供人工/AI 在应用前审阅。
-///
-/// 只做**静态**判断：工具是否存在、是否 mutating、参数是否通过校验、目标是谁、
-/// 属于哪类变更。精确的 dirty 范围需要在应用时才知道（内核按对象与效果计算），
-/// 因此这里如实说明，而不是猜一个数字。
 fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let suggestion_id = optional_str(args, "suggestion_id");
     let patch = if let Some(patch) = args.get("patch") {
@@ -12287,8 +10887,6 @@ fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let mut invalid = 0usize;
     let mut aggregate_affects = "none";
     let mut aggregate_region: Option<Bbox> = None;
-    // 依赖顺序模拟：按 patch 顺序跟踪「此刻已知的图层/对象」，
-    // 这样能挡住「先画后建图层」这类会在**接受过程中**失败、留下部分应用状态的补丁。
     let (mut known_layers, mut known_objects) = {
         let state = document_state(ctx)?;
         let layers: BTreeSet<String> = state
@@ -12320,7 +10918,6 @@ fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
             "layer_id": step_args.get("layer_id").cloned().unwrap_or(Value::Null),
             "object_id": step_args.get("object_id").cloned().unwrap_or(Value::Null),
         });
-        // 汇总：document > layer > region。
         match affects {
             "document" => aggregate_affects = "document",
             "layer" if aggregate_affects != "document" => aggregate_affects = "layer",
@@ -12333,7 +10930,6 @@ fn read_preview_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
                 None => bbox,
             });
         }
-        // 与接受路径共用同一个校验函数（未知工具、只读、参数、效果范围、引用顺序）。
         match check_single_step(
             &registry,
             &tool,
@@ -12445,7 +11041,6 @@ fn scopes_conflict(a: &SuggestScope, b: &SuggestScope) -> Option<String> {
         if !a.layers.is_disjoint(&b.layers) {
             return Some("同图层上存在作用于整层的改动（调整/滤镜）".to_owned());
         }
-        // 一方整层、另一方同层区域 → 仍然冲突。
         if layer_level(a) && !a.layers.is_disjoint(&b.layers) {
             return Some("一方作用于整层，另一方也改动该层".to_owned());
         }
@@ -12459,8 +11054,6 @@ fn scopes_conflict(a: &SuggestScope, b: &SuggestScope) -> Option<String> {
 }
 
 /// 单步校验：工具存在且 mutating、参数形状、效果类取值范围、引用顺序。
-///
-/// 预览与接受**共用这一个函数**，因此两条路径的标准不会分叉。
 fn check_single_step(
     registry: &ToolRegistry,
     tool: &str,
@@ -12480,10 +11073,6 @@ fn check_single_step(
 }
 
 /// 接受前的**全量预检**：任一步不合法就整体拒绝，避免「部分应用」。
-///
-/// 注意这不能覆盖**运行期**失败（例如折叠层的其它前置条件）；它覆盖的是
-/// 未知工具、只读步骤、参数非法与引用顺序这四类最常见问题——
-/// 也就是预览已经能报出来的那些。做完这轮预检后，接受要么全部落地，要么一步都没写。
 fn preflight_patch(ctx: &mut ToolContext<'_>, patch: &[Value]) -> Result<()> {
     let registry = ToolRegistry::with_profiles(&all_implemented_profiles());
     let (mut layers, mut objects) = {
@@ -12512,10 +11101,6 @@ fn preflight_patch(ctx: &mut ToolContext<'_>, patch: &[Value]) -> Result<()> {
 }
 
 /// 按 patch 顺序检查引用有效性，并更新「已知图层/对象」集合。
-///
-/// 规则：`create_layer`/`create_*`/`draw_*` 等创建型步骤把目标加入集合；
-/// 其余引用 `layer_id`/`object_id` 的步骤要求目标**此刻已存在**；
-/// `delete_*` 会把目标移出集合（后续再引用即报错）。
 fn check_step_order(
     tool: &str,
     args: &Value,
@@ -12584,14 +11169,8 @@ fn check_step_order(
 }
 
 /// 预估某一步骤的影响范围（按内核真实的 dirty 语义推导）。
-///
-/// 返回 `(affects, region)`：`affects` ∈ `document` / `layer` / `region` / `unknown`，
-/// `region` 为可推导时的影响包围盒。这是**预估**而不是实测：精确范围由内核在应用时
-/// 按对象与效果计算，这里只依据「效果类作用于整层」「几何类按包围盒」等既定语义给出，
-/// 目的是让审阅者在应用前知道量级（例如「这一步会改整层」）。
 fn estimate_step_impact(tool: &str, args: &Value) -> (&'static str, Option<Bbox>) {
     let number = |key: &str| args.get(key).and_then(Value::as_f64);
-    // 参数既可能平铺（`points`/`bbox`），也可能嵌在 `data` 里（工具调用的常见形状）。
     let data = args.get("data");
     let lookup = |key: &str| -> Option<&Value> {
         args.get(key)
@@ -12628,7 +11207,6 @@ fn estimate_step_impact(tool: &str, args: &Value) -> (&'static str, Option<Bbox>
             .and_then(Bbox::from_value)
             .or_else(|| lookup("bbox").and_then(Bbox::from_value))
             .or_else(|| {
-                // 形状对象的 bbox 常在 `data.geometry.bbox`。
                 data.and_then(|data| data.get("geometry"))
                     .and_then(|geometry| geometry.get("bbox"))
                     .and_then(Bbox::from_value)
@@ -12642,7 +11220,6 @@ fn estimate_step_impact(tool: &str, args: &Value) -> (&'static str, Option<Bbox>
         tool,
         "create_layer" | "reorder_layers" | "reorder_objects" | "delete_layer"
     ) {
-        // 图层结构变化按内核语义是整文档失效。
         return ("document", None);
     }
     if tool.starts_with("add_adjustment")
@@ -12650,20 +11227,16 @@ fn estimate_step_impact(tool: &str, args: &Value) -> (&'static str, Option<Bbox>
         || tool.starts_with("update_adjustment")
         || tool.starts_with("update_filter")
     {
-        // 6.6：调整/滤镜作用于同层下方全部内容 → 整层结构 dirty。
         return ("layer", None);
     }
     if tool == "set_property" {
         let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
         return match key {
-            // 这些属性会改变依赖闭包 → 整层。
             "z_index" | "visible" | "layer_id" | "mask_id" | "style_id" | "type" => ("layer", None),
-            // 其余属性（如元数据）按对象范围。
             _ => ("region", object_bbox_from_args(args)),
         };
     }
     if tool.starts_with("clone_stamp") || tool.starts_with("heal_stamp") || tool == "smudge" {
-        // 修图：笔迹范围 + 采样偏移/涂抹距离 + 笔刷半径。
         let size = number("size").unwrap_or(24.0);
         let reach = number("source_offset")
             .map(f64::abs)
@@ -12705,7 +11278,6 @@ fn estimate_step_impact(tool: &str, args: &Value) -> (&'static str, Option<Bbox>
         return ("region", object_bbox_from_args(args));
     }
     if tool.starts_with("create_mask") {
-        // 蒙版羽化会扩展到整层。
         return ("layer", None);
     }
     ("unknown", None)
@@ -12752,9 +11324,6 @@ fn tool_class(tool: &str) -> &'static str {
 }
 
 /// 接受建议：按序重放 patch（设计 12.6：`accept_suggestion → reapply`）。
-///
-/// 重放走**同一张工具分发表**，因此与人工操作完全同路径（同样的校验、dirty 传播与响应）。
-/// 只允许「会产生状态效果」的步骤：把只读工具塞进 patch 没有意义，也容易出现意外行为。
 fn write_accept_suggestion(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let suggestion_id = require_str(args, "suggestion_id")?;
     accept_one(ctx, &suggestion_id)
@@ -12805,7 +11374,6 @@ fn write_accept_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 /// 接受单条建议：查找 patch → 重放 → 提交接受原子 → 更新关联标注。
 fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     let suggestion_id = suggestion_id.to_owned();
-    // 1) 取出建议的 patch（必须是一条 suggest 原子）。
     let (patch, annotation_id) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
@@ -12833,11 +11401,6 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     if patch.is_empty() {
         return Err(err_detail!(InvalidArgument, "建议没有可重放的步骤"));
     }
-    // 1.5) 状态闸门（设计未规定，此处记录决定）：
-    //   * 已接受的建议 → **不再重复施加效果**，返回既有结果（`already_accepted: true`）。
-    //     理由：accept 的语义是「采纳这份提议」，重复采纳不该把效果叠两遍；
-    //     批量接受场景下 AI 很容易重复提交同一个 id，这属于必须防的footgun。
-    //   * 已拒绝的建议 → 拒绝接受（`precondition_failed`），避免状态自相矛盾。
     let (accepted_by, rejected_by) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
@@ -12870,11 +11433,8 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
     if let Some(reject_atom) = rejected_by {
         return Err(err_detail!(PreconditionFailed, format!("建议 {suggestion_id} 已被拒绝（原子 {reject_atom}），不能接受已拒绝的建议")));
     }
-    // 2) **全量预检**：任何一步不合法就整体拒绝，保证「要么全部落地、要么一步没写」。
-    //    注册表用「所有已实现 profile 的并集」，与 HTTP 服务端默认集一致。
     preflight_patch(ctx, &patch)?;
     let registry = ToolRegistry::with_profiles(&all_implemented_profiles());
-    // 3) 逐条重放。
     let mut applied: Vec<String> = Vec::new();
     for (index, step) in patch.iter().enumerate() {
         let tool = step.get("tool").and_then(Value::as_str).unwrap_or_default();
@@ -12888,7 +11448,6 @@ fn accept_one(ctx: &mut ToolContext<'_>, suggestion_id: &str) -> Result<Value> {
             applied.push(atom_id.to_owned());
         }
     }
-    // 4) 提交接受原子并更新关联标注。
     let result = ctx.commit(
         AtomKind::AcceptSuggestion,
         json!({
@@ -12983,8 +11542,6 @@ fn write_reject_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 
 /// 拒绝单条建议（含状态闸门，与接受侧镜像）。
 fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> Result<Value> {
-    // 先确认这确实是一条**已存在**的 suggest 原子。
-    //   测试发现：未知 id 竟然返回 ok。）
     {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
@@ -12997,9 +11554,6 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
             return Err(err_detail!(InvalidArgument, format!("{suggestion_id} 是 {} 原子，不是建议（suggest）", atom.kind)));
         }
     }
-    // 状态闸门（与 `accept_one` 镜像，避免自相矛盾的历史）：
-    //   * 已拒绝 → 幂等返回（不重复写原子）；
-    //   * 已接受 → `precondition_failed`（已采纳的建议不能被"拒绝"）。
     let (accepted_by, rejected_by) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
@@ -13035,12 +11589,10 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
         AtomKind::RejectSuggestion,
         json!({"target_atom_id": suggestion_id, "reason": reason}),
     )?;
-    // 把引用该建议的标注一并置为 rejected（12.6：记录原因 + 状态更新）。
     let (rejected_annotations, pending) = {
         let document = ctx.workspace.document_mut(&ctx.doc_id).map_err(|_| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
-        // 过滤条件没有 suggestion_id 字段，按状态取回后在内存里筛（待处理标注数量很小）。
         let filter = AnnotationFilter {
             status: Some(AnnotationStatus::Pending),
             suggestion_id: Some(suggestion_id.to_owned()),
@@ -13069,14 +11621,6 @@ fn reject_one(ctx: &mut ToolContext<'_>, suggestion_id: &str, reason: &str) -> R
 }
 
 /// **原子类型的统一拼法** ✓ —— 返回 **snake_case** ✓（`create_layer` ✓、`comment` ✓），
-/// **与 `get_log` 的序列化结果一致** ✓。
-///
-/// **为什么要有它** ✓（本轮修的真问题 ✓）：同一个概念此前有**两种拼法** ✗ ——
-/// `get_log` 直接序列化枚举 ✓ ⇒ `create_layer` ✓；而 `get_changesets` 用
-/// `format!("{:?}", kind).to_lowercase()` ✗ ⇒ `createlayer` ✗（**下划线没了** ✗）；
-/// 我上一轮加的 `get_atom` 也用了后者 ✗ ⇒ `Comment` ✗。
-/// ⇒ **同一个值在不同工具里拼法不同** ✓ 会让调用方**没法可靠地比较** ✓ —— 这是**产品缺陷** ✓，
-/// 不是测试写错 ✓（测试只是把它照出来了 ✓）。
 fn kind_label(kind: &AtomKind) -> String {
     serde_json::to_value(kind)
         .ok()
@@ -13085,12 +11629,6 @@ fn kind_label(kind: &AtomKind) -> String {
 }
 
 /// **`new_document` 回执的 root 标识**：只给**标识**，绝不给**原始路径**。
-///
-/// **为什么是规范化路径的 SHA-256**：同一 root 的不同写法（相对／绝对／符号链接）
-/// 必须落在同一个标识上，规范化先统一写法再哈希；不同 root 的路径不同 ⇒ 标识不同，
-/// 调用方跨会话比对标识就能发现走错 root。哈希不可逆，原始路径不会从回执里漏出去。
-/// 无持久化 root 的内存工作区没有路径可哈希，标识固定为 `in_memory`（它不是一个 root，
-/// 只是说明“没有 root”；两个内存工作区本来就不共享存储，不存在跨 root 静默新建）。
 fn root_identifier(workspace: &Workspace) -> String {
     match workspace.root_path() {
         Some(root) => {
@@ -13106,19 +11644,8 @@ fn root_identifier(workspace: &Workspace) -> String {
 }
 
 /// **`new_document`** ✓ —— 一键得到一块**空白画布** ✓（真实用户 §六-4 ✓）。
-///
-/// **用户的原话** ✓："同一 `--root` 下重复打开页面会载入同一文档，三次绘画叠在一张画布上；
-/// 自动化测试/创作时必须手动删 `--root` 目录或点新建，**没有 `new_document` 的 MCP 工具**" ✓。
-/// **为什么值得** ✓：**文档 id 就是持久单元** ✓（这是设计 ✓，不是缺陷 ✓）
-/// ⇒ 想要一块干净画布 ✓ 就得显式新建 ✓ ⇒ 那就给它一个明确的入口 ✓，而不是让人去删目录 ✗。
-///
-/// **与"文档隔离"的关系** ✓：本工具**不改变** id 语义 ✓ —— 它只是把"新建"这件事
-/// 从"手工删目录"变成"一次调用" ✓。想彼此隔离就**用不同的 doc_id** ✓（默认值已由 `--doc` 提供 ✓）。
-/// 同名处理见 `mode` 参数 ✓：缺省 open（打开）、create（严格新建）、reset（删后重建）✓ ——
-/// 续画流只依赖缺省 open，不动 ✓。
 fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
-    // 在同一 root 下标识相同，跨 root 标识不同；原始路径只进哈希，绝不进回执。
     let root_id = root_identifier(ctx.workspace);
     let width = optional_count(args, "width")?.map(|value| value.clamp(1, 65536) as u32);
     let height = optional_count(args, "height")?.map(|value| value.clamp(1, 65536) as u32);
@@ -13140,7 +11667,6 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         }
         _ => json!({"r": 255, "g": 255, "b": 255, "a": 255}),
     };
-    //（与 delete_document 同闸：权限闸 + 实时连接拒，删失败直接报错、不回落到打开）。
     let mode: &str =
         match args.get("mode") {
             None | Some(Value::Null) => "open",
@@ -13164,9 +11690,6 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         ctx.workspace.delete_document(&doc_id)?;
         reset_deleted = true;
     }
-    // 安全约束**不变** ✓：本工具**绝不清空**已有文档 ✓ —— "打开"就是不碰它的内容 ✓。
-    //
-    // "自建文档"的工具**不再预建** ✓（`ToolSpec::creates_own_document` ✓）⇒ 这里若只查
     if ctx.workspace.document_exists(&doc_id) {
         if ctx.workspace.open_document(&doc_id).is_ok() {
             let (existing_width, existing_height) = {
@@ -13247,7 +11770,6 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
                 error
             }
         })?;
-    // **新文档自带一个默认图层**（业界惯例：新建图像都有一层）——
     let default_layer = "layer_default";
     let mut receipt = json!({
         "doc_id": doc_id,
@@ -13259,10 +11781,7 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         "height": height,
         "blank": true,
         "default_layer": default_layer,
-        // 工具改不了客户端的会话归属 ✓，但可以把这件事**写在返回值里** ✓。
         "session_document": ctx.doc_id,
-        // **会话归属在客户端**（工具改不了它）⇒ 光说"你还在原文档"不够可操作 ✗：
-        // 必须**给出下一步**（把后续请求的 ?doc= 换成新 id）——这正是本项目对回执的一贯要求。
         "next": format!(
             "后续请求请把 ?doc={} 换成 ?doc={}（会话归属在客户端；本工具不会替你切）",
             ctx.doc_id, doc_id
@@ -13275,25 +11794,6 @@ fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **`medium_stroke`** ✓ —— 用**介质插件**画一笔 ✓（真实用户 P1-3 要的那件事 ✓）。
-///
-/// **它解决什么** ✓：油画/水彩这些质感原本**只有浏览器端能画** ✗
-///（插件是 wasm ✓，由浏览器各自实例化 ✓）⇒ MCP/agent 侧**完全用不上** ✓，
-/// 只能画出"均匀的面条线" ✗ —— 用户报告里"不够真实、艺术感不够"的根因之一 ✓。
-///
-/// **为什么服务端现在能画** ✓（两步 ✓）：
-/// 1. 插件是**纯 Rust 零依赖** ✓ ⇒ 加 `rlib` 就能当库链进来 ✓（工作区内部依赖 ✓，不引外部依赖 ✓）；
-/// 2. 它们原本**导出同名 C 符号** ✗ ⇒ 六个一起链会重复符号 ✗
-///    ⇒ 给导出名做了**平台分叉** ✓：wasm 照旧 `yanshi_dab` ✓（**已发布 ABI 不变** ✓），
-///    原生用 `yanshi_oil_dab` 等**唯一名** ✓ ⇒ **六个能同时链进同一个二进制** ✓。
-///
-/// **产出与浏览器端同形** ✓：`paint_stroke` 给出一块**直通 RGBA8** ✓ ⇒ 走 blob 先行 ✓
-/// 再用**同一个** `import_image` 提交 ✓（`bitmap` + `medium` 描述符 ✓）
-/// ⇒ 渲染路径、回放、撤销、以及"**插件 id + version 随对象记录**"全都自动一致 ✓
-///（升级插件不会悄悄改变旧文档 ✓ —— 设计 11.1 的硬要求 ✓）。
-/// **★ 解析 `symmetry` 参数 ✗ ★**（**第 253 轮 ✓）：**brush_stroke 与 medium_stroke **共用一份** ✓
-///
-/// **∴ 为什么抽出来 ✗**：**两处各写一遍**必然漂移**✗（**本仓反复吃过的亏 ✓）
-///   ＋ **∴ 词表与报错文案只有一份 ⇒ **加模式只改一处** ✓ ★★
 fn parse_symmetry_arg(args: &Value) -> Result<yanshi_render::Symmetry> {
     let name = optional_str(args, "symmetry").unwrap_or_else(|| "none".to_owned());
     match name.as_str() {
@@ -13305,8 +11805,6 @@ fn parse_symmetry_arg(args: &Value) -> Result<yanshi_render::Symmetry> {
 }
 
 /// **★ 把一块 RGBA 按画布中心线镜像 ✗ ★**（**第 253 轮 ✓）
-///
-/// **∴ `vertical` ＝ 左右镜像 ✗ `horizontal` ＝ 上下镜像** ✓（**与 dab 层那套同名同义 ✓）★
 fn mirror_rgba(rgba: &[u8], width: u32, height: u32, symmetry: yanshi_render::Symmetry) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let mut out = vec![0u8; rgba.len()];
@@ -13328,17 +11826,6 @@ fn mirror_rgba(rgba: &[u8], width: u32, height: u32, symmetry: yanshi_render::Sy
 }
 
 /// **★ 介质笔触的"每点颜色"（P1 缺口修复）★**（第 254 轮）
-///
-/// **为什么需要它**：端到端验收（`scripts/tool-vermeer-study.mjs`）实测报出
-/// "`medium_stroke` 不接受参数 `color_mixing`" ✗ —— 也就是说 **P2 ⑯ 的光谱混色只接进了
-/// `brush_stroke` 的 `color_to` 渐变**，而**介质路径（油画/水彩/马克笔/铅笔）画不出渐变** ✗。
-///
-/// **做法**：混色住在 `yanshi_render::color::mix_colors`（与本仓其它路径**同一处实现** ✓），
-/// 而 `yanshi-medium-host` **刻意不依赖内核**（那会把滤镜/瓦片拖进介质宿主 ✗）
-/// => 于是**在这里先算好每一点的颜色**，host 只负责"按点用色" ✓。
-///
-/// **默认不变**：没给 `color_to` => `None` => host 用整笔的 `color` ✓（老行为逐字节不变 ✓）。
-/// 加密后的路径点 ＋ 每点颜色（`medium_gradient_points` 的返回值 ✓）。
 type DenseStrokeGradient = (Vec<(f64, f64, f64)>, Vec<[f32; 4]>);
 
 fn medium_gradient_points(
@@ -13352,9 +11839,6 @@ fn medium_gradient_points(
         (color[1] * 255.0).round().clamp(0.0, 255.0) as u8,
         (color[2] * 255.0).round().clamp(0.0, 255.0) as u8,
     ];
-    //
-    // 如果只给**控制点**的颜色，中段的颜色就是 host 的**线性混合**，
-    //
     const SUBDIVISIONS: usize = 24;
     let mut dense_points: Vec<(f64, f64, f64)> = Vec::with_capacity(points.len() * SUBDIVISIONS);
     let mut dense_colors: Vec<[f32; 4]> = Vec::with_capacity(points.len() * SUBDIVISIONS);
@@ -13448,8 +11932,6 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     } else {
         points
     };
-    //
-    // 作用于 `color` 与 `color_to` 两处；非法值在这里就 `invalid_argument`（落笔前拒绝）。
     let color_space = parse_color_space_arg(args)?;
     let color = match args.get("color") {
         Some(value) if !value.is_null() => {
@@ -13467,10 +11949,7 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         }
         _ => [0.0, 0.0, 0.0, 1.0],
     };
-    //
     let (planned, _, _) = yanshi_medium_host::plan_region(&points, size)?;
-    //
-    // **工具此前从不告诉他画布多大** ✗ ⇒ 调用方只能**猜** ✓（猜错就整幅画错位 ✓）。
     let (canvas_width, canvas_height) = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -13555,7 +12034,6 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         import_args["object_id"] = json!(object_id);
     }
     let mut value = write_import_image(ctx, &import_args)?;
-    // **P2-8**：与 `brush_stroke` 同一条——`#RRGGBBAA` 的半透明 alpha 在这里也被丢掉
     for (key, source) in [
         ("color", args.get("color")),
         ("color_to", args.get("color_to")),
@@ -13608,7 +12086,6 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     }
     value["medium"] = json!({"id": spec.id, "version": spec.version});
     value["dabs"] = json!(points.len());
-    //     与 `brush_stroke` 的 `painted_pixels` 同一个意思 ✓（两族工具报同一件事 ✓）。
     let PaintedDelta {
         painted: painted_pixels,
         delta_max: paint_delta,
@@ -13626,9 +12103,6 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
             max_dab.unwrap_or(f64::NAN),
             size
         ));
-        // **反馈报告 5 §2**：夹紧此前只有 `size_clamped`／`size_clamp_note`，顶层
-        // 一条警告，写明请求值、夹紧后 `size_used` 与上限；不夹紧时不触发。
-        // 夹紧行为与 `size_used` 本身一字不动。
         let warning = format!(
             "请求 size={size_requested} 超过上限 {} ⇒ 已夹紧到 size_used={size} 落笔",
             max_dab.unwrap_or(f64::NAN)
@@ -13641,14 +12115,12 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     value["painted_pixels"] = json!(painted_pixels);
     value["painted_pixels_raw"] = json!(painted_pixels);
     value["paint_delta"] = json!(paint_delta);
-    //   `paint_delta` 一个像素就能顶到 255（边缘伪影可主导它），而 `paint_delta_median`
     value["paint_delta_median"] = json!(paint_distribution.median);
     value["paint_delta_p90"] = json!(paint_distribution.p90);
     value["paint_delta_p99"] = json!(paint_distribution.p99);
     value["changed_pixels"] = json!(paint_distribution.changed_pixels);
     value["ink_footprint_pixels"] = json!(ink_footprint_pixels);
     value["ink_mass"] = json!(ink_mass);
-    // **落笔顶层结论** ✓（A1/B1）：与 `brush_stroke` 共用 `landed_reason` ✓；本工具无选区裁剪 ⇒
     let (landed_reason, landed) = landed_reason(
         painted_pixels as u64,
         ink_footprint_pixels as u64,
@@ -13656,12 +12128,7 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     );
     value["landed"] = json!(landed);
     value["landed_reason"] = json!(landed_reason);
-    // **本次调用生效参数的回显** ✓（A5，与 `brush_stroke` 同例）：`wait_for_render`／
-    //   `wait_budget_ms`／`preview`／`silent`／`doc_id` 读 `ctx`（本工具不读当次调用的
-    //   `wait_for_render`／`preview` 参数 ⇒ 回显构造期值 ✓），`color_space` 按显式参数与
     value["applied"] = applied_echo(ctx, args);
-    //
-    //
 
     value["canvas"] = json!({"width": canvas_width, "height": canvas_height});
     value["outside_fraction"] = json!((outside_fraction * 1000.0).round() / 1000.0);
@@ -13682,10 +12149,6 @@ fn write_medium_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// 单通道差值分布（P-15）：同一遍遍历里由 256 桶直方图算出，不另扫一遍。
-///
-/// 口径：直方图只统计**改了的像素**（delta > 0）；一个像素都没改时三值全 0。
-/// 中位值／p90／p99 的规则统一是“累计 ≥ total×pct 的最小 d”。
-/// 与 `max_channel_delta`／`paint_delta` 是同一遍遍历的产物，口径一致。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DeltaDistribution {
     /// 改了的像素里，差值的中位值（p50）。
@@ -13699,15 +12162,11 @@ pub(crate) struct DeltaDistribution {
 }
 
 /// 256 桶直方图 → 差值分布（P-15；`brush_stroke`／`medium_stroke`／`draw_*` 三处共用）。
-///
-/// `hist[d]` 是差值恰好为 `d` 的像素数；只统计改了的像素（`hist[0]` 不进分位数）。
-/// `total == 0`（一个像素都没改）时三值全 0，不报空。
 pub(crate) fn delta_distribution(hist: &[u32; 256]) -> DeltaDistribution {
     let total: u32 = hist.iter().skip(1).sum();
     if total == 0 {
         return DeltaDistribution::default();
     }
-    // 最小 d 使得累计 ≥ total×pct（pct 取 50／90／99）。
     let quantile = |pct: u32| -> u8 {
         let mut cumulative: u32 = 0;
         for (d, count) in hist.iter().enumerate().skip(1) {
@@ -13741,33 +12200,6 @@ pub(crate) struct PaintedDelta {
 }
 
 /// **这一笔改了多少个像素** ✓（`medium_stroke` 的 `painted_pixels` ✓；2026-10-16 ✓）。
-///
-/// **为什么需要它** ✗：介质笔触此前**只有 `ok`** ✓ ⇒ 画面上**一个像素都没变**时也回 `ok=true` ✗
-/// ⇒ 调用方**无从判断**这一笔到底落没落墨 ✓（台账 §九 记的"静默无效果" ✓，它就是验收 v2 里
-/// "虹膜没显出来"✗ 与"底色花瓣痕"✗ 的**同一族**根因 ✓）。
-///
-/// **语义** ✓：`base` 是**这一笔之前**那块区域的原始 RGBA ✓（取不到 ⇒ `None` ✓），
-/// `produced` 是插件产出 ✓ ⇒ 返回**逐字节不同**的像素数 ✓。
-/// `base` 为 `None`（区域读失败／尺寸对不上 ✓）时退化为"**非全零**的像素数" ✓ ——
-/// 那是"笔触把墨落在空处"的最近似答案 ✓，且**不会**因为底色本身非零而虚高 ✗。
-///
-/// **只是报数** ✓：调用方可以据此报警 ✓，但**不改变** `ok` 语义 ✗
-///（台账 §十：那条"变了就报错"的检查上过又回退 ✓，因为它**从未生效**过 ✓）。
-/// ★ **一遍遍历同时算四个量** ✗**（第 100 轮 ✓；**∴ 性能修复 ✓**；A2 再添足迹与墨量 ✓）
-///
-/// **∴ 为什么要合并 ✗**：`max_channel_delta` 原先**自己又扫了一遍**✗ 整块区域
-/// ⇒ **∴ 在 4K 上那是 **67,108,864** 字节 ✗** ⇒ **∴ 实测 `brush_stroke` 中位
-/// **101.6 → 235.0 ms** ✗（**∴ +133 ms ✓，台账第一百一十三节 ✓**）
-/// ⇒ **∴ 而 `count_painted_pixels` **本来就在扫同一块**✗** ⇒ **∴ 合并后**零额外遍历 ✓**。
-///
-/// **∴ 四个量的语义**（A1 修过 `painted`／`delta` 的透明像素口径 ✓；足迹与墨量是新增 ✓）：
-/// · **`painted`** ✓ ⇒ **先跳过 alpha==0 的未触碰像素**（稀疏覆盖层 ✓）⇒ 再有 `base` 逐字节比较 ✓／
-///   无 `base` 判 `!= [0,0,0,0]` ✓（**∴ 旧口径只在无 `base` 时跳过 ⇒ 有基准时白底会数出假落墨 ✗**）
-/// · **`delta`** ✓ ⇒ 产出按 alpha **合成到底色再比 RGB** ✓（无 `base` 按**白底 255**合成 ✗）；
-///   alpha 通道不参与（不是可见颜色 ✓）⇒ **白上画白为 0** ✓（与 `brush_stroke` 的 `max_channel_delta` 同义 ✓）
-/// · **`footprint`** ✓ ⇒ 产出里 **alpha 非零**的像素数（与 `brush_stroke` 的 `ink_footprint_pixels` 同义 ✓）
-/// · **`mass`** ✓ ⇒ 落墨像素的 **alpha 字节之和（Σalpha，u64）** ⇒ 恒等式
-///   `0 ≤ mass ≤ footprint × 255`；与 `brush_stroke` 的 `ink_mass` 同口径 ✓
 fn count_painted_and_delta(base: Option<&[u8]>, produced: &[u8]) -> PaintedDelta {
     let mut painted = 0usize;
     let mut delta_max = 0u8;
@@ -13815,91 +12247,11 @@ fn count_painted_and_delta(base: Option<&[u8]>, produced: &[u8]) -> PaintedDelta
 }
 
 /// **`export_project`** ✓ —— 一键打成 `.yanshi` 工程包 ✓（真实用户提的缺口 ✓）。
-///
-/// **用户原话** ✓："目前仅支持 `export_png` ✓，缺少一键将 `atoms.jsonl`、`meta.json`
-/// 与 CAS blobs 归档为 `.yanshi` 工程文件的内置命令" ✓。
-///
-/// **它顺手解决了另一件事** ✓：用户此前**手工 zip** 文档目录 ✓ ⇒ 把磁盘上那份**过期的 `render.png` 缓存**
-/// 一起装了进去 ✓ ⇒ 四个工程包的预览**全是空白** ✗（实测缓存 `render.seq` 5–6 ✓ vs 原子 97–217 ✓）。
-/// ⇒ 本工具**当场渲染一张最新的** ✓ 写进包 ✓ ⇒ **从源头**不再有这个问题 ✓。
-///
-/// **格式** ✓：未压缩 **tar** ✓（零依赖手写 ✓，`tar -tf/-xOf` 就能看 ✓）。
-/// 不压缩的取舍写在 `archive.rs` 里 ✓（工程包主体是 PNG 与原始像素 ✓，本来也压不动 ✓）。
-/// **列出纹理缓存** ✓（只读 ✓）。
-///
-/// **为什么在工具层** ✓（用户新加的硬要求 ✓）：**MCP 与 Web 都要能用** ✓ ——
-/// 能力放在工具层 ✓ ⇒ 两边**自动同时获得** ✓；若只做在查看器里 ✗，MCP 就用不上 ✗ ✓。
-/// **列出某类资产** ✓（只读 ✓）—— **MCP 与 Web 共用同一个入口** ✓（用户那条硬要求 ✓）。
-/// **用 `.myb` 笔刷画一笔** ✓（Hokusai 引擎 ✓）。
-///
-/// **为什么照 `medium_stroke` 的样子写** ✓：那条路已经跑通并被用户用过 ✓ ——
-/// **先 `store().put(rgba)` 得到 blob ✓，再复用 `import_image` 提交引用它的原子** ✓。
-/// 两条引擎**共用同一个提交路径** ✓ ⇒ 提交语义（区域、blob 先行、对象 id ✓）**只有一份** ✓。
-///
-/// **补间必须自己做** ✗：Hokusai 的 `stroke_to` 要的是**连续的指针流** ✓
-/// ⇒ 只喂稀疏控制点会得到**离散盖章** ✗ —— 用户正是在介质那边报过这个 ✓
-/// ⇒ 这里按 **2px** 步长细分 ✓（比笔尖细得多 ✓），压力沿段线性插值 ✓。
-/// **读一个调色板的颜色** ✓（只读 ✓）—— **MCP 与 Web 共用** ✓（用户硬要求 ✓）。
-///
-/// **截断必须在响应里说清** ✗：用户导入的调色板可能上千色 ✓
-/// ⇒ 只给前 512 个却不说 ✓ ⇒ 调用方会以为"这个板就这么多" ✗
-///（"说了一半、不说另一半"和"接受了却没用"是同一类病 ✓）。
-/// **把一张纹理铺成背景** ✓（目标的第 ② 件 ✓）。
-///
-/// **三种铺法** ✓：`tile`（**默认** ✓ —— 纸张/画布本来就是可平铺的 ✓，而且**不插值** ⇒ 最保真 ✓）、
-/// `stretch`（拉伸到整幅 ✓）、`cover`（**等比**放大到铺满再居中裁 ✓ —— 不会把纸纹压扁 ✓）。
-///
-/// **为什么默认 tile** ✓：这批纹理是 ambientCG 的**无缝**纸张/纸板 ✓ ⇒ 平铺既省内存 ✓
-/// 又**不引入重采样** ✓（缩放会把纸纹糊掉 ✗）。`stretch`/`cover` 复用我们已有的
-/// `yanshi_core::resample` ✓（双线性 ✓）—— **不引新依赖** ✓。
-///
-/// **落到底部** ✓：背景就该在最下面 ✓ ⇒ 新建图层后用 `reorder_layers` 把它放到**最底层** ✓
-///（`create_layer` 会把新层放在最上面 ✗ —— 这一点与用户报过的"顺序"问题同源 ✓）。
-/// **渐变填充** ✓（目标 (d) ✓）—— 大面积底色的正路 ✓。
-///
-/// **为什么它比"用大笔刷铺"稳** ✓（用户报过"大面积背景难处理" ✓）：
-/// 笔刷铺底会留下**笔触边缘**与**采样噪声** ✗（他实测到的"横向条带"与"盖章圆点" ✓）；
-/// 而渐变是**纯函数** ✓：给定两端色与方向 ✓ ⇒ 逐像素可复现 ✓、没有随机、没有重叠 ✗ ✓。
-///
-/// **插值空间的选择** ✓（记录选择 ✓）：在 **sRGB 分量上直接线性插值** ✓ ——
-/// 这与多数图形软件的"默认渐变"一致 ✓、也与本项目的像素语义一致 ✓；
-/// **物理上更"对"的是线性光空间** ✗ ⇒ 那会明显改变中间的亮度 ✓
-/// ⇒ 留作**将来的可选参数** ✓，不在这里偷偷做掉 ✓（"悄悄改了效果"比"没做"更糟 ✗）。
-/// **体检一个 `.yanshi` 工程包**（期 2 块 3，D2）—— 只读，不改包、不改文档。
-///
-/// **回执是报告，不是开关**：缺本体时也回 `ok: true` + 完整计数，
-///
-/// 由 `complete` 布尔做裁决 —— 体检工具的职责是**把状态说清楚**，
-/// 而不是替调用方决定「能不能用」（那是导出/重放那两处的 B2 做的事）。
-/// 字段口径见 `crate::verify`：`missing_body` / `missing_derived` 两栏 +
-/// 恒等式 `missing_body + missing_derived == missing_total` 与
-/// `referenced == present_and_referenced + missing_total + omitted`；
-/// `complete` 为真 ⇔ `missing_body == 0`（只缺派生 tile ⇒ 完整，可重放）。
-/// **可重建缺失（`omitted`）的判定**：引用它的每一条净荷都满足
-/// `source.kind == "brush"` 且 `origin == "drawn"`（老日志无 `origin` 时按
-/// `source` 带笔刷名派生为 `drawn`）且笔刷不读画布 —— **不看包络 kind 名**
-/// （笔触包络 kind 就是 `import_image`，与照片导入同名）；
-/// 照片类无生成参数的本体缺失 ⇒ 真缺失 ⇒ `complete` 为假。
-/// 各栏计的都是**去重后的本体 blob 哈希数**，不是笔数（多笔共享同一哈希只计 1）。
-/// 另回 `stroke_count`（包内 live 笔数，与 `get_stroke_log` 的 `total` 同口径：
-/// 配方笔 + 矢量笔触）与 `stroke_reverted_excluded`（匹配为笔触但因最近一次
-/// 动作为 `revert` 而排除的笔数），恒等式
-/// `stroke_count + stroke_reverted_excluded == 全部匹配笔触原子数`；
-/// 无撤销时排除数为 0、此时笔数与原子计数一致，有撤销时两者不同——
-/// `stroke_count` 只数 live 笔。两栏只读，不参与 `complete` 的判定。
-/// `path` 是包文件路径（与 `import_project` 同一路：直接 `fs::read`，
-/// 读不到 ⇒ `reference_not_found`）。
 fn write_verify_package(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let path = require_str(args, "path")?;
     let bytes = std::fs::read(&path).map_err(|error| {
         err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}"))
     })?;
-    // **`omitted` 判定要真配方 + 真来源**（`verify` 模块只认回调，不碰工作区）：
-    // 引用净荷同时满足两条才算可重建缺失（`omitted`，不进 `missing_body`）：
-    // ① `source` 是笔刷配方且笔刷不读画布（`brush_source_is_replayable`）；
-    // ② `origin == "drawn"` —— **按 `payload.source.kind + origin` 判定，不按包络 kind 名**
-    // （笔触原子的包络 kind 就是 `import_image`，与照片导入同名；只看包络名会把
-    // 照片类（`source.kind != "brush"` 或 `origin != "drawn"`，无生成参数）本体缺失
     let workspace = &*ctx.workspace;
     let report = crate::verify::verify_package_bytes(&bytes, &|payload| {
         let origin_drawn = match payload.get("origin").and_then(Value::as_str) {
@@ -13938,9 +12290,6 @@ fn write_verify_package(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 }
 
 /// **导入 `.yanshi` 工程包** ✓（与 `export_project` 配对 ✓）。
-///
-/// **放在工具层** ✓ ⇒ **MCP 与 Web 都能用** ✓（用户那条硬要求 ✓）——
-/// 导出那边一直是这样 ✓，导入这边现在就补上 ✓。
 fn write_import_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let path = require_str(args, "path")?;
     let doc_id = optional_str(args, "doc_id");
@@ -13961,48 +12310,20 @@ fn write_import_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
 }
 
 /// **`delete_document`** ✓ —— 真正删掉一份文档 ✓
-///（与 HTTP 的 `DELETE /api/documents/<id>?confirm=<id>` **同一条实现** ✓：`Workspace::delete_document` ✓）。
-///
-/// **为什么参数叫 `document_id` 而不是 `doc_id`** ✗（这一点必须写清楚 ✓）：
-/// 两个入口都**先保证"会话文档"存在** ✓（HTTP 的 `tool_call_with` ✓ 与 MCP 的调用路径 ✓ 都有这一步 ✗）
-/// ⇒ 若要删的 id 放在 `doc_id` 上 ✓，删一份**不存在**的文档会**先被创建出来、再被删掉** ✓
-/// ⇒ "不存在"这条反例**永远触发不了** ✗，而且会**静默成功** ✓ —— 那正是最坏的一种回答 ✓。
-/// 分开命名之后 ✓：`doc_id` 仍是会话文档（由框架管 ✓），`document_id` 是**要被删掉的那一份** ✓。
-///
-/// **校验、占用检查、落盘删除**都在工作区那一份实现里 ✓ ⇒ 工具这一层只做**取名** ✓。
 fn write_delete_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let document_id = require_str(args, "document_id")?;
-    // **每文档令牌不许越界** ✓（第三方审计 P2-N1）：工具层唯一的角色闸在
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
     ctx.workspace.delete_document(&document_id)
 }
 
 /// **`release_document`** —— 把一份文档从内存里放下（与 HTTP 的
-/// `POST /api/documents/<id>/close` **同一条实现**：`Workspace::close_document`）。
-///
-/// **只放内存，不删磁盘** ✓：已提交的原子早已由提交路径的 `flush_journal` 落盘 ✓
-/// ⇒ 关闭只是把内存态摘掉并归还一次堆 ✓，磁盘上的原子日志与元数据一点不动 ✓，
-/// 下次 `reopen_document` 就回来 ✓。真删是 `delete_document` 的事 ✓，两者绝不混用 ✓。
-///
-/// **不存在就说「不存在」** ✓（与 `delete_document` 的硬规矩同一口径 ✓）：
-/// 内存里没有、磁盘上也没有 ⇒ `reference_not_found` ✓，而不是回一个
-/// `closed:false` 让人以为「已经放下了」✓。只在磁盘上有、内存里没有时，
-/// `closed:false` 才是诚实的回答 ✓（那份文档本来就已经不在内存里 ✓）。
-///
-/// **回执直通服务端语义** ✓：`closed` 是「这次调用是不是真的从内存里摘掉了一份」✓，
-/// `persisted` 照 HTTP 关闭路由的同一算法算 ✓（关闭后仍在 `list_documents` 里出现 ⇒
-/// 磁盘上还在 ✓）；纯内存工作区里关完就什么都不剩 ⇒ `persisted:false` ✓，如实说 ✓。
 fn write_release_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // 若放在 `doc_id` 上，框架会先把会话文档创建出来，「放不存在的文档」这条反例
     let document_id = require_str(args, "document_id")?;
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
     if !ctx.workspace.document_exists(&document_id) {
         return Err(err_detail!(ReferenceNotFound, format!("文档 {document_id} 不存在（内存里没有、磁盘上也没有），没有什么可放下")));
     }
     let closed = ctx.workspace.close_document(&document_id);
-    // Closing must not read and fold every unrelated persisted document just
-    // to answer whether this one remains on disk. After close_document the
-    // shared existence predicate checks persistence without loading history.
     let persisted = ctx.workspace.document_exists(&document_id);
     Ok(json!({
         "document_id": document_id,
@@ -14018,16 +12339,6 @@ fn write_release_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
 }
 
 /// **`reopen_document`** —— 把一份已落盘的文档重新装进内存（与服务端的
-/// `Workspace::open_document` **同一条实现**，不是新造的加载路径 ✓）。
-///
-/// **绝不新建** ✓：这是它与 `new_document` 的关键区别 ✓ —— `new_document` 对已存在
-/// 的 id 是「打开」，对不存在的 id 是「新建」✓；而这里磁盘上没有就直接报错 ✓，
-/// 绝不会悄悄建一块空白画布出来 ✓（否则调用方会把「重开失败」读成「重开成功，
-/// 但内容是空的」✓ —— 那正是静默降级 ✓）。
-///
-/// **重开后完好** ✓：打开走全量原子日志折叠 ✓（快照基座路径已停用，见
-/// `open_document_inner` 的注释 ✓），尺寸、原子数与 head_seq 与关闭前一致 ✓；
-/// 已在内存里时直接返回 ✓，不重复加载 ✓（`open_document` 的热开分支 ✓）。
 fn write_reopen_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let document_id = require_str(args, "document_id")?;
     crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &document_id)?;
@@ -14056,10 +12367,6 @@ fn write_reopen_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 }
 
 /// **`revoke_token`**（审计 H-2）：吊销本文档的一个 capability token ✓。
-///
-/// **只允许 owner** ✓：令牌是读写凭证 ⇒ editor 不该能吊销别人的（尤其是 owner 的）令牌 ✗。
-/// **内存与 `meta.json` 同步删** ✓：只删内存的话，进程重启会 `restore` 回来 ⇒ 泄露永久有效 ✗。
-/// **找不到就报错** ✓：静默成功会让调用方以为泄露的令牌已失效 ✗（审计的「静默降级」那一条）。
 fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if ctx.role != crate::token::Role::Owner {
         return Err(err_detail!(PermissionDenied, format!("吊销令牌只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来吊销）", ctx.role.as_str())));
@@ -14080,7 +12387,6 @@ fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **`gradient_blend`**（AI 画家需求 P0-1.2）：两点之间**位置与颜色同时插值**，逐笔交给
-/// **确定性 PRNG**（splitmix64 ✓）—— 同 seed ⇒ 同序列 ⇒ **同结果** ✓（本次改造的底线）。
 fn scatter_next(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -14091,7 +12397,6 @@ fn scatter_next(state: &mut u64) -> f64 {
 }
 
 /// **`scatter_strokes`**（AI 画家需求 P0-1.3）：区域里随机撒点 ✓，逐笔交给 `write_brush_stroke` ✓
-/// ⇒ 与手画**同一条落笔实现** ✓；**同 `seed` ⇒ 逐字节同结果** ✓（判据断言的正是这一条 ✓）。
 fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let brush = require_str(args, "brush")?;
@@ -14167,8 +12472,6 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     let (size_low, size_high) = range("size_range", 6.0, 18.0);
     let (opacity_low, opacity_high) = range("opacity_range", 0.4, 1.0);
     let direction = optional_str(args, "direction").unwrap_or_else(|| "random".to_string());
-    // **选区裁剪** ✓（外部 BUG-04 残留：全部落笔工具里只有 `scatter` 没接 ✗）
-    //   内部每笔都走 `write_brush_stroke` ✓ ⇒ 把那一个键**原样传下去**即可 ✓（不在工具层重复实现 ✓）。
     let clip = optional_str(args, "clip_to_selection").filter(|id| !id.trim().is_empty());
     let fixed_angle = match direction.as_str() {
         "horizontal" => Some(0.0_f64),
@@ -14186,7 +12489,6 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
 
     let mut state = seed;
     let mut placed = 0usize;
-    //   原来只保证**锚点**在多边形内 ✗ ⇒ 笔画的第二点与 dab 半径仍可越界 ✓
     let mut skipped_outside = 0usize;
     for _ in 0..count {
         ctx.check_cancelled()?;
@@ -14216,7 +12518,6 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
             "b": rgb[2] as f64,
             "a": ((rgb[3] as f64) * alpha).clamp(0.0, 255.0),
         });
-        // **一小段**（长度 ≈ 笔尖 ✓）：与 `gradient_blend` 同样的两点式 ✓（一个点会被判"没落下任何像素"✗）。
         let length = (size * 1.2).max(4.0);
         let mut stroke = json!({
             "layer_id": layer_id,
@@ -14231,7 +12532,6 @@ fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         if let Some(id) = &clip {
             stroke["clip_to_selection"] = json!(id);
         }
-        // **整块都要在里** ✓（锚点在内但半径越界 = 剪影边缘的脏笔 ✓）
         if let Some(points) = &polygon {
             let half = size / 2.0;
             let (x1, y1) = (x + angle.cos() * length, y + angle.sin() * length);
@@ -14317,14 +12617,12 @@ fn write_gradient_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     let (from_rgb, from_alpha) = rgba_of(&from_color, "from")?;
     let (to_rgb, to_alpha) = rgba_of(&to_color, "to")?;
 
-    // 单位方向（用于给两点足够间距；两点重合时取 (1,0)）。
     let span = ((to_x - from_x).powi(2) + (to_y - from_y).powi(2)).sqrt();
     let (unit_x, unit_y) = if span > 1e-9 {
         ((to_x - from_x) / span, (to_y - from_y) / span)
     } else {
         (1.0, 0.0)
     };
-    // **间距给足**：实测 1px 的两点会被判"没落下任何像素"，而 [[40,100,0.5],[140,100,0.5]] 成功。
     let gap = (size * 1.5).max(4.0);
 
     let mut object_ids: Vec<Value> = Vec::new();
@@ -14349,7 +12647,6 @@ fn write_gradient_blend(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
         if index + 1 == steps {
             last_color = hex.clone();
         }
-        // **两个点、间距给足、坐标取整、pressure 0.5** —— 照抄实测成功的那次调用。
         let stroke = json!({
             "layer_id": layer_id,
             "brush": brush,
@@ -14432,7 +12729,6 @@ fn write_gradient_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 
     let center = match args.get("center") {
         Some(value) => {
-            // 同一个工具里两种点/框写法**要么都收、要么都不收** ✗（只收一种 ⇒ 调用方要记两套 ✓）。
             let x = value.get("x").and_then(Value::as_f64).or_else(|| {
                 value
                     .as_array()
@@ -14498,11 +12794,7 @@ fn write_gradient_fill(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     Ok(value)
 }
 
-// `yanshi_render::color::rgb_to_hsv` ✓，说明也一并搬过去 ✓，这里留一句指路 ✓）：
-
 /// **解析 `{r,g,b,a}` 颜色参数** ✓（0..255 ✓；`a` 缺省 255 ✓）。
-/// **十六进制颜色**（测试报告第 1 条）✓ —— 支持 `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` ✓，
-/// 前面的 `#` 可省略 ✓。**解析不了返回 `None`** ✓，由调用方**明确报错** ✗ 而不是静默变黑 ✗。
 fn parse_hex_colour(text: &str) -> Option<[u8; 4]> {
     let trimmed = text.trim();
     let body = trimmed.strip_prefix('#').unwrap_or(trimmed);
@@ -14535,10 +12827,6 @@ fn parse_hex_colour(text: &str) -> Option<[u8; 4]> {
 }
 
 /// **颜色取值的统一入口**（对象或十六进制都认 ✓）—— **认不出来就报错** ✓。
-/// 这一条是报告里"静默变黑"的根因修复：以前只有对象一条路 ✓，字符串走 `.get("r")` 全是 `None` ✗
-/// ⇒ `unwrap_or(0.0)` ⇒ **全黑且无告警** ✗。
-/// **HSL 写法** ✓：`{h,s,l[,a]}` —— `h` 用度（0..360，自动回绕）；`s`、`l` 用 0..1，
-/// 若 > 1 则按 0..100 百分比理解（与 RGB"任一分量 > 1 按字节"的宽容口径同族 ✓）；`a` 同 RGB（0..255，缺省 255）。
 fn parse_colour_value(value: &Value, name: &str) -> Result<[u8; 4]> {
     if let Some(text) = value.as_str() {
         return parse_hex_colour(text).ok_or_else(|| {
@@ -14756,8 +13044,6 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
              ⇒ 想让纹理当背景，请**让它单独占一层**（不传 layer_id 就会自建一层并沉到最底）"
         );
     }
-    // 而本项目其它落笔工具（`medium_stroke` / `brush_stroke` ✓）都回 `region` ✓
-    // ⇒ **同一种语义在三个工具里要用同一个名字** ✗（各叫各的 ⇒ 调用方要记三套 ✓）。
     value["region"] = json!({"x": target_x, "y": target_y, "w": width, "h": height});
     value["is_patch"] = json!(region.is_some());
     value["tile_size"] = json!({"width": tile_width, "height": tile_height});
@@ -14768,28 +13054,9 @@ fn write_texture_background(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 }
 
 /// **一键有机底色 `toned_ground`**（反馈报告 §5.3，功能需求小到中）：
-/// `texture_background` 铺的是 CC0 纹理图片 ✗，不是笔触底色 ✗ ⇒ 这里用**仓库现成笔刷**
-/// 在**专用底层**上铺笔触 ⇒ 有质感的底色 ✓（不是平涂 ✗，不是平铺纹理图片 ✗）。
-/// **笔刷选 `Classic_Paint`** ✓：`opaque = 1.0` ⇒ 盖得满 ✓；`elliptical_dab_ratio = 5.19` 的
-/// 长椭圆 dab 沿行笔方向拉出刷痕 ✓；**没有 `random` 输入**（`offset_by_random = 0`、
-/// `radius_by_random = 0` ✓）⇒ 同输入逐笔可复现 ✓ —— `Dirty_Noise`/`Grain` 都吃 `random` ✗，
-/// 重复调用会逐笔漂移 ✗，当不了\"调两次结果一致\"的底 ✓。
-/// **排布** ✓：横向通笔、行距 = 笔径 × 0.30（`Classic_Paint` 的长椭圆 dab 竖直有效半高只有
-/// 约 0.25 笔径 ✗，行距必须小于两倍半高才盖得满 ✓）；每行颜色在请求色
-/// 上下按 `strength` 起伏（起伏量先**去均值** ⇒ 整幅均色贴住请求色 ✓，不漂移 ✓）；
-/// 行内带种子抖动（y 抖 ±笔径 × 0.15、压感 0.75..1.0 ⇒ 不是机械条纹 ✓）。
-/// **层序与幂等** ✓：底色层名固定为 `底色（笔触）`，每次调用先删掉同名旧层再重建并沉到
-/// 最底 ⇒ 重复调用**再生本层、不叠加、不越铺越暗** ✓；已有画作都在它上面 ⇒ 不受影响 ✓。
-/// **与 3.6b 纯色换底工具的关系** ✓：本项只管自己的底色层，**不动 3.6b 的工具** ✗；
-/// 两者叠加时的层序关系（谁在谁上）是跨工具联动工作，本项不做 ✗，见包内说明文档 ✓。
-/// **颜色口径** ✓：与 `new_document background` 同形 `{r,g,b,a}`（0..255 整数 ✓）；
-/// 但这里**严格校验** ✗ —— `parse_colour_value` 那套会把缺失通道静默补 0、把越界静默夹到 255 ✗，
-/// 底色工具抄它就会\"错色也照铺\" ✗ ⇒ 本函数缺失/非对象/缺通道/非整数/越界一律**明确报错** ✓，
-/// 不传颜色也报错 ✓，绝不静默铺底 ✗。
 const TONED_GROUND_LAYER_NAME: &str = "底色（笔触）";
 
 /// **确定性伪随机**（splitmix64 ✓）：`seed` 相同 ⇒ 行颜色与抖动逐位相同 ✓ ⇒
-/// 调两次的导出图逐位一致 ✓（笔刷本身无 `random` 输入 ⇒ 整条链可复现 ✓）。
 fn toned_ground_next(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -14953,7 +13220,6 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
             ]));
             x += point_step;
         }
-        // **逐笔走 `write_brush_stroke`** ✓（与 `scatter_strokes`/`gradient_blend` 同一条落笔实现 ✓，
         write_brush_stroke(
             ctx,
             &json!({
@@ -14983,20 +13249,6 @@ fn write_toned_ground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **改已有文档底色 `rebackground`**（反馈报告 §4 单拆项）：
-/// **只改底色** ✓：把当前打开文档的 `background` 换成给定的纯色 ⇒ 渲染侧
-/// `parse_background(&state.background)` 下一次出帧就读到新底色 ✓；图层、笔触、
-/// 画布尺寸**一律不动** ✗（想铺笔触质感底色是另一个工具的活 ✗，想给新文档底色
-/// 请在新建文档时给 ✗ —— 两者与本工具互补，不互相改写语义 ✗）。
-/// **必须是正式日志原子** ✓：落一条 `set_background` 原子 ⇒ 折叠进 `state.background` ✓、
-/// 落盘进原子日志 ✓ ⇒ 重开文档（全量日志重放 ✓）后仍在 ✓；**绝不**走「内存改状态
-/// 但不落原子、重开即丢」的捷径 ✗。配套：`dirty.rs` 里 `set_background` 是全量失效 ✓
-/// （底色是每块 tile 复合的基底 ⇒ 不全量就会让缓存 tile 继续用旧底色出帧 ✗）；
-/// 撤销/恢复：该原子种已进 `is_state_effect` ⇒ `revert`/`reapply` 能把它来回倒 ✓。
-/// **颜色严格校验** ✓（抄笔触底色工具的教训 ✗）：`parse_colour_value` 那套会把缺失通道
-/// 静默补 0、把越界静默夹到 255 ✗ ⇒ 底色工具抄它就会「错色也照改」✗ ⇒ 这里缺失/
-/// 非对象/缺通道/非整数/越界一律**明确报错** ✓，不传颜色也报错 ✓，绝不静默改底 ✗。
-/// **文档定位** ✓：按现有工具惯例，不另设文档参数 —— 作用于当前会话打开的文档
-/// （框架级 doc_id 字段已覆盖显式指定 ✓）；文档未打开时明确报错，不静默建文档 ✗。
 fn rebackground_channel(color: &Value, key: &str, required: bool) -> Result<u8> {
     match color.get(key) {
         None => {
@@ -15019,7 +13271,6 @@ fn rebackground_channel(color: &Value, key: &str, required: bool) -> Result<u8> 
 }
 
 fn write_rebackground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **先查文档开没开** ✓（删锚点工具同款教训 ✗）：折叠是容错的 ⇒ 只靠折叠层
     let previous_background = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             err_detail!(ReferenceNotFound, format!("文档 {} 未打开 ⇒ 先建文档或打开已有文档，再改底色", ctx.doc_id))
@@ -15045,8 +13296,6 @@ fn write_rebackground(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **`save_palette`**（AI 画家需求 P1-5 的写侧）：把 `colors` 规范成 `R G B` ⇒ 写一份临时 `.gpl` ⇒
-/// 交给**既有的资产导入**（`kind: palette` + `overwrite`）⇒ 再**回读**一次返回 ✓
-/// ⇒ 存进去就一定能读出来（与 `list_palette_colors` 同一条路 ✓，不另造存储 ✗）。
 fn write_save_palette(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let name = require_str(args, "name")?;
     let colors = require_array(args, "colors")?;
@@ -15136,10 +13385,6 @@ fn write_list_palette_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
 }
 
 /// **笔迹的区域** ✓（落笔前喂底图与落笔后读回像素**共用这一份** ✓）。
-///
-/// **为什么要抽出来** ✓：涂抹类笔刷需要**先知道区域** ✓ 才能把图层现有的像素喂进 surface ✓，
-/// 而"区域"原本是**落笔之后**才算的 ✗ ⇒ 如果两处各写一遍 ✓，
-/// 一旦哪天改了一处 ⇒ **底图与结果就会错位** ✗（表现为"涂抹抹到了偏一点的位置" ✓ —— 很难查 ✓）。
 fn brush_stroke_region(
     points: &[(f64, f64, f64)],
     size: Option<f64>,
@@ -15165,12 +13410,6 @@ fn brush_stroke_region(
 }
 
 /// **一次 `.myb` 落笔的纯计算结果** ✓（不碰文档 ✓、不提交原子 ✓）。
-///
-/// `brush_stroke`（画进文档 ✓）与 `brush_preview`（只出一张预览图 ✓）**共用**它 ✓ ——
-/// 两条路必须是**同一条落笔实现** ✗（各写一份迟早漂移 ✓，本项目对这种"两份实现"已有多次前科 ✓）。
-///
-/// **`pub(crate)`** ✓（P-2）：`replay_brush_paint` 是 `pub(crate)` 且返回它 ⇒
-/// 私有类型出现在公开接口里会报 `private_interfaces` 警告 ✗。
 pub(crate) struct BrushPaint {
     /// 解析后的资产名 ✓（形如 `2B_pencil.myb` ✓）。
     name: String,
@@ -15189,35 +13428,18 @@ pub(crate) struct BrushPaint {
     /// 真正落下的像素数 ✓（0 ⇒ 由 `paint_brush` 统一报错 ✓，不静默 ✓）。
     painted: usize,
     /// **这一笔最多把某个通道改了多少** ✓（0..255 ✓；**∴ 与 `painted` 互补 ✗**）。
-    ///
-    /// **∴ 薄涂笔的信号 ✗**：`thin_watercolor` 实测中位 **1**✗、最大 **6**✗（`pointy_ink` 是 **62**✓）。
-    /// ⇒ **∴ 所以**调用方能靠它区分「**画了**」✗ 与「**看得见**」✓ —— 后者才是用户要的 ✓。
     max_delta: u8,
     /// **差值分布** ✓（P-15）：与 `max_delta` 同一遍遍历算出，只统计改了的像素 ✓。
-    ///   单像素最大值会被边缘伪影主导（255 可能只来自个别像素），而 `median` 接近 0
-    ///   ⇒ 说明那 255 不是整笔的幅度。
     delta_distribution: DeltaDistribution,
     /// **这一笔是否吃了底图** ✓（第 215 轮 ✓）：等值于
-    /// `feed_base && brush_reads_the_canvas(&brush)` ✓。
-    ///
-    /// **为什么要报出来** ✗：涂抹类与混合类笔刷靠抹开画布上已有的颜色 ✓ ⇒ 服务端会先
-    /// `render_region_raw` 取整层合成再喂进 `surface` ✓；而判据的门面原先从**空** surface 起
-    /// ⇒ 这类笔刷**输入不等价** ✓（实测 386/796 条"差异" ✓），而**不吃画布**的笔刷又必须
-    /// **从空表面**比（喂了反而要剔"没碰过的像素"✗，实测喂了就 0 条相同 ✓）。
-    /// ⇒ 判据**无法**自己判断该不该喂 ✗ ⇒ 必须由**唯一的事实源**告出 ✓。
     fed_base: bool,
     /// **短笔触兜底提示**（反馈期 1：3.6a）✓：原路径撑不满一枚 dab 间距时，
-    /// 主遍延长落了一枚 dab，诊断事实（原长／间距／size）放在这里；
-    /// `None` = 本笔没触发兜底（正常笔画不带这条提示 ✓）。
     short_stroke_hint: Option<String>,
     /// **这一笔是不是纯橡皮擦除**（Y26-001 路线 B）：`true` ⇒ `rgba` 不是颜色，
-    /// 而是擦除系数缓冲（alpha = s，RGB = 0），提交时对象带 `blend: "erase"`，
-    /// fold 侧按 destination-out 合成。`false` ⇒ 老语义（source-over 颜色补丁）。
     is_erase: bool,
 }
 
 /// **时间戳 → 每步秒数**（`parse_brush_point_times` 与重放共用 ✓）——
-/// 同一份换算，不另写一遍（重放的 dtimes 必须与落笔时逐位相同 ✓，见 P-2）。
 fn dtimes_from_times(times: &[Option<f64>]) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::with_capacity(times.len());
     let mut previous_ms: Option<f64> = None;
@@ -15236,13 +13458,6 @@ fn dtimes_from_times(times: &[Option<f64>]) -> Vec<f64> {
 }
 
 /// **采样点解析** ✓：`[[x,y], [x,y,pressure?], ...]` ✓（`brush_stroke` / `brush_preview` 共用 ✓）。
-/// **★ 读 `points` 里**可选**的第 4 个元素 `time_ms`（P0 #3 ✓）★**
-///
-/// **∴ 为什么不改 `brush_points_from_json` 的返回类型 ✗**（**上一轮就是这么回退的 ✓）**：
-///   **∴ 那一维会波及 11+ 处调用点**✗（**点数组到处都在用 ✓）
-///     ⇒ **∴ 这里**单独读一遍第 4 项**✗ **只影响需要时间的那条路** ✓ ★★★
-/// **∴ 返回 ✗**：**每个点相对**上一个点**的**秒数**；**没有时间戳的点给 `-1`**✗
-///   **由 `stamp_stroke_from` 落回 `STEP_SECONDS`** ⇒ **∴ 老调用方行为**逐字节不变** ✓ ★★
 fn parse_brush_point_times(args: &Value) -> Result<Vec<f64>> {
     let Some(raw) = args.get("points").and_then(Value::as_array) else {
         return Ok(Vec::new());
@@ -15259,10 +13474,6 @@ fn parse_brush_point_times(args: &Value) -> Result<Vec<f64>> {
 }
 
 /// **★ 每个点都显式给了压力吗（P1 #11 humanize 的"爆炸半径开关"）★**（第 254 轮）
-///
-/// **为什么需要它**：需求要 `humanize` **默认 true**，但改了默认会动到既有的像素级判据。
-/// 所以约定：**显式给了压力 ⇒ 调用方在做精确控制 ⇒ humanize 什么都不做**；
-/// 只有"只给了坐标"（压力缺省 0.5）时才套拟人包络 —— 这正是「默认就好用」的落点。
 fn all_points_have_pressure(args: &Value) -> bool {
     match args.get("points").and_then(Value::as_array) {
         Some(items) if !items.is_empty() => items
@@ -15273,11 +13484,6 @@ fn all_points_have_pressure(args: &Value) -> bool {
 }
 
 /// **★ 整笔压力"几乎恒定"吗（真机报告 P1：`pressure_curve`）★**（第 254 轮）
-///
-/// **为什么需要它**：真机反馈"**笔触太硬**"——根因是**程序生成的压感是恒定值** ✓
-///（`0.8` 这种"正确但没感觉"的值 ✗）；人手下笔天生有"起轻行重收轻" ✓。
-/// **判据**：所有点的 pressure 与第一点之差 ≤ `0.06` ⇒ 视为"恒定" ✓
-///（容差取 6% 是为了**包住 `tremor` 的 ±3%** ✓ —— 包络在 tremor **之后**执行 ✓）。
 fn points_are_flat(points: &[(f64, f64, f64)]) -> bool {
     let Some(first) = points.first() else {
         return true;
@@ -15289,12 +13495,6 @@ fn points_are_flat(points: &[(f64, f64, f64)]) -> bool {
 }
 
 /// **★ 拟人起收笔包络（需求文档附录二）★**（第 254 轮）
-///
-/// 非对称：起笔 12% 快升、行笔 60% 平稳、收笔 28% 长尾衰减。
-/// **为什么收笔比起笔长**：起笔是"落笔"（手腕下落快 ✓）、收笔是"提笔"（手腕提起慢，
-/// 还要拉出笔锋 ✓）—— 文档把这句写得很清楚，这里照做。
-/// **确定性**：只依赖弧长参数，不用随机 ⇒ 同输入同输出 ✓。
-/// **就地改压力**（第三个分量）；几何不动（坐标不动 ⇒ 与 `time_ms`／`smooth` 都不冲突 ✓）。
 fn apply_humanize_envelope(points: &mut [(f64, f64, f64)]) {
     if points.len() < 2 {
         return;
@@ -15308,16 +13508,11 @@ fn apply_humanize_envelope(points: &mut [(f64, f64, f64)]) {
     let total = arc[points.len() - 1].max(1e-9);
     for (i, point) in points.iter_mut().enumerate() {
         let t = (arc[i] / total).clamp(0.0, 1.0);
-        // 两点短笔画时整条都落在过渡段里 => 探针实测压力被压到 0.06/0.03，几乎看不见。
-        // 所以：过渡段的**绝对长度**不超过 24px（起）/56px（收）=> 长笔画行为不变（它的 12%/28%
-        // 本来就更长），短笔画不会被压垮。
         let head_span = (0.12 * total).clamp(1e-6, 24.0);
         let tail_span = (0.28 * total).clamp(1e-6, 56.0);
         let envelope = if t < 0.12 && arc[i] < head_span {
-            // 起笔：指数型快升（0.12 处到 1.0），留 0.12 的下限，避免笔尖完全消失
             ((arc[i] / head_span).powf(0.6)).max(0.12)
         } else if t > 0.72 && (total - arc[i]) < tail_span {
-            // 收笔：幂函数长尾，末端保底 0.06 拉出尖锋
             (((total - arc[i]) / tail_span).powf(1.6)).max(0.06)
         } else {
             1.0
@@ -15327,14 +13522,6 @@ fn apply_humanize_envelope(points: &mut [(f64, f64, f64)]) {
 }
 
 /// **★ 退化成"一个点"的笔触自动展开（真机报告 P2 #1）★**（第 254 轮）
-///
-/// **现象**：画"点"是最常见的操作 ✓，但 `points: [[x,y],[x,y]]`（两个**相同坐标**）会被
-/// 判成"这一笔没落下任何像素" ✗ —— 报错信息很好 ✓（它给了两条出路 ✓），
-/// 但**每次画点都要记得"要给 3 个点"**很烦 ✓（用户原话："有点烦" ✓）。
-///
-/// **做法**：只在**所有点几乎同坐标**时（退化成一枚点）自动展开成三个**微偏移**点 ✓
-/// （位移 1px 量级 ⇒ 视觉上仍是一个点 ✓，但引擎能落下 dab ✓）。
-/// **正常笔触零影响** ✓（有位移就不动 ✓）；**确定性** ✓（偏移是固定值 ✓，不引入随机 ✓）。
 fn expand_degenerate_points(
     points: Vec<(f64, f64, f64)>,
     size: Option<f64>,
@@ -15377,7 +13564,6 @@ fn expand_degenerate_points(
 }
 
 /// 退化点的环相位：**只由坐标决定**（⇒ 可重放、可复现 ✓ 与 `path_guide`/`style` 那套确定性纪律一致 ✓）。
-/// 混列用大质数 ＋ 黄金比例乘法（`splitmix` 的形状 ✓）⇒ 相邻坐标的相位不会成比例地挨在一起 ✗。
 fn dot_phase(x: f64, y: f64) -> f64 {
     let mut h = x.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15);
     h ^= y.to_bits().wrapping_add(0x1656_67B1_9E37_79F9);
@@ -15391,7 +13577,6 @@ fn parse_brush_points(args: &Value) -> Result<Vec<(f64, f64, f64)>> {
 }
 
 /// **从 JSON 解析控制点** ✓ —— 落笔（`points` ✓）与"改色重跑"（对象上的 `source.points` ✓）
-/// 走的是**同一份**解析 ✗（各写一份必然漂移 ✓）。
 fn brush_points_from_json(value: Option<&Value>) -> Result<Vec<(f64, f64, f64)>> {
     let raw_points = value
         .and_then(Value::as_array)
@@ -15420,11 +13605,6 @@ fn brush_points_from_json(value: Option<&Value>) -> Result<Vec<(f64, f64, f64)>>
 }
 
 /// **显式 `color_space` 参数的解析**（C1）—— 只认 `"srgb"` / `"linear"` 两个值。
-///
-/// * 不传 / `null` ⇒ `None`（缺省：量级切换原样保留，浮点 = 线性）；
-/// * 其它字符串 / 非字符串 ⇒ `invalid_argument`，报错里列出两个允许值
-///   （非法输入不许看起来正常：静默回落到缺省等于撒谎）。
-/// * 与 `color_mixing`（渐变插值空间）是两回事，不要混淆。
 pub(crate) fn parse_color_space_arg(
     args: &Value,
 ) -> Result<Option<yanshi_render::color::ColorSpace>> {
@@ -15432,9 +13612,6 @@ pub(crate) fn parse_color_space_arg(
 }
 
 /// **从一个 JSON 值读 `color_space`**（C1）：`parse_color_space_arg` 的值形态，
-///
-/// 供重放路径复用 —— `source` 里记的就是调用方给的原话（`"srgb"` / `"linear"` / 缺省 `null`），
-/// 重放时按同一空间再解释一次，否则带显式空间落的一笔在 `update_stroke` / 重放时会变色。
 pub(crate) fn color_space_from_value(
     value: Option<&Value>,
 ) -> Result<Option<yanshi_render::color::ColorSpace>> {
@@ -15451,7 +13628,6 @@ pub(crate) fn color_space_from_value(
 }
 
 /// **对象式颜色落在哪个域** ✓（与 `parse_spec_color` 的对象分支**同一条规则** ✓：
-/// `r`/`g`/`b`/`a` 任一分量 > 1 ⇒ 字节域；全 ≤ 1 ⇒ 线性域）。
 pub(crate) fn object_color_is_byte_domain(map: &serde_json::Map<String, Value>) -> bool {
     map.iter().any(|(key, value)| {
         matches!(key.as_str(), "r" | "g" | "b" | "a")
@@ -15460,16 +13636,6 @@ pub(crate) fn object_color_is_byte_domain(map: &serde_json::Map<String, Value>) 
 }
 
 /// **颜色输入值实际走了哪个解释空间** ✓（A5 回显 `applied.color_space` ✓；C1 的参数在第 6 块加）。
-///
-/// 与 [`yanshi_render::color::parse_spec_color`] 的量级切换**同一条规则** ✓，不另起口径 ✓：
-/// 浮点数组／浮点对象（任一分量都不 > 1）⇒ `"linear"`；字节数组／字节对象（任一分量 > 1）⇒ `"srgb_bytes"`；
-/// hex 字符串 ⇒ `"hex"`。
-///
-/// **C1 已落地**：显式 `color_space` 参数来了之后，这里仍是"无参数时的推导" ✓，
-/// 由 [`effective_color_space`] 在显式参数时覆盖；回显词汇不改 ✓
-///（调用方按这三个值写断言，不会因 C1 而变 ✓）。
-///
-/// **没给 `color` 时不调用它** ✓（见 [`applied_echo_values`] ✓）：不编一个缺省空间 ✓。
 pub(crate) fn color_space_of(value: &Value) -> &'static str {
     match value {
         Value::String(text) if text.starts_with('#') => "hex",
@@ -15488,11 +13654,6 @@ pub(crate) fn color_space_of(value: &Value) -> &'static str {
 }
 
 /// **显式 `color_space` 下实际生效的解释空间**（C1 回显）—— 回显词汇与
-/// [`color_space_of`] 同一套（`"linear"` / `"srgb_bytes"` / `"hex"`）。
-///
-/// 显式参数只改**数组**的解释：对象式 / hex 走 [`yanshi_render::color::parse_spec_color`]
-/// 既有解析（对象按分量域切换、hex 恒为字节），不受参数影响 ⇒ 回显也不认领参数
-///（传了 `"linear"` 也照实报**生效值**而不是原话）。
 pub(crate) fn effective_color_space(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -15512,26 +13673,6 @@ pub(crate) fn effective_color_space(
 }
 
 /// **报告 5/6 第 6 项：显式 `linear` 下渐变两端混写判据**。
-///
-/// 钉死的“混写”只有一种（与报告 4 P4 的触发谓词空间不交，见下）：
-/// * `color_space` 显式传了 `"linear"`；
-/// * `color` 与 `color_to` 都给了，且一端是数组（显式 linear 下按线性直通解释），
-///   另一端是字节写法的对象式／hex（`parse_spec_color_with_space` 里非数组直接走既有解析：
-///   对象按分量域切换、hex 恒为 sRGB 字节，不受显式空间影响）；浮点对象式本身也在线性域，
-///   与数组同族 ⇒ 不触发。
-///
-/// 于是渐变两端实际按不同空间解码，而回执 `applied.color_space` 只回显 `color` 一端的
-/// 空间，另一端的解释被藏住 —— 这正是要警告的情形。
-///
-/// 不触发（与 P4 分工，合入后两条 warning 永不重叠）：
-/// * 不传空间：两端口径不同时 P4 已覆盖（任一浮点端走线性即报），本判据不报；
-/// * 显式 `"srgb"`：数组与对象式／hex 全是 sRGB 字节族，不存在混写；
-/// * 两端同族：数组＋数组（同为线性）、对象式＋hex（同为 sRGB 字节）；
-/// * 只给一端颜色：单色不存在“两端混写”（显式空间被对象式／hex 忽略是另一相邻项，
-///   且单色回执 `applied` 已照实报 `srgb_bytes`／`hex`，不在本项范围）。
-///
-/// 只产文案：调用方把它 push 进已有的 `warnings` 数组，不改任何现有字段语义、不改像素
-/// （判据函数本身是纯函数；落笔处的调用点也在提交之后、只改回执 `Value`）。
 pub(crate) fn mixed_color_space_warning(
     color: Option<&Value>,
     color_to: Option<&Value>,
@@ -15570,17 +13711,6 @@ pub(crate) fn mixed_color_space_warning(
 }
 
 /// **报告 4 P4：未传 `color_space` 且浮点色走了线性直通时的回执 warning 判据**。
-///
-/// 触发条件（缺一不可，全部按量级切换的既有口径，不另起规则）：
-/// * `color_space` 参数缺省（`None`，含显式 `null`）；
-/// * `color` 或 `color_to` 任一是浮点数组且按 [`effective_color_space`] 走了线性解释
-///   （全分量 ≤ 1 ⇒ `"linear"`）。
-///
-/// 不触发：显式传了 `"srgb"`／`"linear"`；字节数组（任一分量 > 1 ⇒ `"srgb_bytes"`）；
-/// 对象式／hex（恒为字节）；没给颜色。
-///
-/// 只产文案：调用方把它 push 进已有的 `warnings` 数组，不改任何现有字段语义、不改像素
-/// （判据函数本身是纯函数；落笔处的调用点也在提交之后、只改回执 `Value`）。
 pub(crate) fn default_linear_color_warning(
     color: Option<&Value>,
     color_to: Option<&Value>,
@@ -15599,21 +13729,6 @@ pub(crate) fn default_linear_color_warning(
 }
 
 /// **本次调用生效参数的回显对象** ✓（A5：只加在 `brush_stroke`／`medium_stroke` 回执 ✓）。
-///
-/// 取值一律是**实际生效**的，不是调用方原话的复述 ✓：`wait_for_render`／`wait_budget_ms`／
-/// `preview`／`silent`／`doc_id` 读 `ctx`（handler 已把当次调用的参数写进 `ctx` ✓，
-/// 如画笔侧的 `wait_for_render`／`preview` 就地改写 ✓）；`color_space` 按
-/// [`effective_color_space`] 从 `args["color"]` 与显式 `color_space` 参数推导 ✓。
-///
-/// **`wait_budget_ms` 是构造期配置值，不是实测等待** ✓：全仓没有消费点 ⇒ 诚实回显
-/// 构造期值（缺省 500），不装成"这次等了多久" ✓。
-///
-/// **`color_space` 只在给了 `color` 时出现** ✓：没给颜色 ⇒ 笔刷用自带色、介质用缺省黑，
-/// 那是笔刷／介质内部的事实，不由回显认领一个空间 ✓（与 `sensors_applied` 同例：传了才出现 ✓）。
-///
-/// **显式 `color_space` 来了之后**（C1）：`color_space` 参数是**本次调用实际生效的空间**
-///（`effective_color_space`：显式值只改数组的解释；对象式按分量域如实报 `"linear"`／`"srgb_bytes"`，
-/// hex 报 `"hex"`）。
 pub(crate) fn applied_echo_values(
     wait_for_render: bool,
     wait_budget_ms: u64,
@@ -15638,7 +13753,6 @@ pub(crate) fn applied_echo_values(
 
 /// [`applied_echo_values`] 的调用方形态 ✓：从 `ctx` 与 `args` 取值 ✓。
 pub(crate) fn applied_echo(ctx: &ToolContext<'_>, args: &Value) -> Value {
-    // **显式 `color_space` 在此解析**（C1）：走到回显时 handler 已校验过它
     let space = parse_color_space_arg(args).ok().flatten();
     applied_echo_values(
         ctx.wait_for_render,
@@ -15652,12 +13766,6 @@ pub(crate) fn applied_echo(ctx: &ToolContext<'_>, args: &Value) -> Value {
 }
 
 /// **色彩写法与其它绘制工具统一** ✓：`{r,g,b,a}`（0..255 ✓）、`[r,g,b,(a)]`（0..1 线性或 0..255 字节 ✓）、
-/// `"#RRGGBB"` / `"#RGB"` / `"#RRGGBBAA"` ✓ —— 全部交给渲染层的**同一个**解析器 ✓
-/// （`yanshi_render::color::parse_spec_color_with_space` ✓；各写一套必然漂移 ✓）。
-///
-/// 返回 `(hue, sat, value)` ✓（引擎要的 0..1 圆周分数 ✓，见 [`rgb_to_hsv`] ✓）。
-/// **颜色 → HSV（带显式空间）**（C1）：不传空间（`None`）⇒ 与既有量级切换逐字节相同；
-/// 显式空间 ⇒ 按 `parse_spec_color_with_space` 解释。
 fn brush_color_to_hsv_with_space(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -15669,11 +13777,6 @@ fn brush_color_to_hsv_with_space(
 }
 
 /// **`#RRGGBBAA` 的 alpha 被丢掉时要说出来** ✓（P2-8；期 2 块 2）：
-/// `brush_color_to_srgb_bytes` 只回 `[u8; 3]` ⇒ 8 位 hex 的 alpha 在此丢掉，且
-/// B4 的运行时回显只认对象式 `a` 键与数组 4 元、覆盖不到 hex 写法 ✗。
-/// 返回 `Some(alpha 字节)` 当且仅当颜色是 8 位 hex 且 alpha < 255（半透明）；
-/// 不透明（`FF`）与 6 位 hex 不报——调用方没损失任何信息 ✓。
-/// 对象式／数组的 alpha 是期 1 B4 的范围，不在这里重复报。
 fn hex_alpha_dropped(value: &Value) -> Option<u8> {
     let text = value.as_str()?;
     let hex = text.strip_prefix('#').unwrap_or(text);
@@ -15686,10 +13789,6 @@ fn hex_alpha_dropped(value: &Value) -> Option<u8> {
 }
 
 /// **颜色 → sRGB 字节（带显式空间）**（C1）：不传空间（`None`）⇒ 与既有量级切换逐字节相同；
-/// 显式空间 ⇒ 按 `parse_spec_color_with_space` 解释。
-///
-/// 一笔多色的**插值必须在显示空间**做 ✓：在 HSV 里插值会让"红 → 蓝"**绕道绿** ✗
-///（色相 0° → 240° 的直线穿过 120° ✓）。
 fn brush_color_to_srgb_bytes_with_space(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -15706,9 +13805,6 @@ fn brush_color_to_srgb_bytes_with_space(
 }
 
 /// **按弧长把路径加密到"够多段"** ✓ —— 一笔多色要沿长度均匀换色 ✓。
-///
-/// * `step`：目标段长（像素 ✓）；
-/// * `max_points`：上限 ✓（防病态输入 ✓，与补间那个 4096 上限同一个考虑 ✓）。
 fn densify_for_ramp(
     points: &[(f64, f64, f64)],
     step: f64,
@@ -15763,39 +13859,13 @@ fn densify_for_ramp(
     }
     out
 }
-// `yanshi_render::color::mix_colors(ColorMixing::Rgb, …)` —— **一处实现**，
-// 并且与 `color_mixing: "pigment"` 走同一条入口（`Rgb` 分支逐字节等价于原来的它）。
 
 /// **把控制点按 Catmull-Rom 重采样** ✓ —— 复用**渲染层那一份**插值 ✗（不自己写第二份 ✓）。
-///
-/// `draw_stroke` 的 `data.smooth` 与 `brush_stroke` 的 `smooth` **走的就是同一个函数** ✓
-/// ⇒ 两条路的"平滑"是**同一个东西** ✓（这与"预览与落笔共用 `paint_brush`"是同一条纪律 ✓）。
-///
-/// **为什么是插值而不是逼近** ✓（Catmull-Rom 过控制点 ✓）：画的人给的点**就是他点的位置** ✓
-/// ⇒ 平滑**不许把线拉离**那些点 ✗（渲染层已有测试钉住这一条 ✓）。
-//
-// **需求文档 P1 #8**："2–5Hz 手腕 + 8–12Hz 震颤的 1D value noise"。
-//
-// **为什么不是"随便加点随机"**：仓库 `apply_brush_style` 里**已经有**逐点白噪声抖动
-// （`scatter_next`，相邻点**独立**）=> 那是**白噪声**，视觉上像"砂纸"；而人的手是**带限**的：
-// 低频（2–5Hz）是手腕摆动、高频（8–12Hz）是生理性震颤 => 位移必须**沿笔迹缓慢变化**
-// （相邻点**相关**）才像手。本函数就是补这一块。
-//
-// **怎么做**：沿**弧长 s**（像素）采样 1D **value noise**：格点 `i = floor(s / λ)` 的值由
-// 确定性哈希给出，格点之间用**余弦插值**（=> 连续、可导、无尖角）。两个八度叠加：
-//   * 手腕：`λ_wrist` ≈ 90px（在常见落笔速度下落在几 Hz 量级）；
-//   * 震颤：`λ_tremor` ≈ 28px（更快、更小）。
-//   表达（几何量、可复现），并把这条换算关系写在注释里，避免假装精确。
-// 偏移方向取**局部法向**（与罩染同一套差分），再叠一个很小的压力调制（±3%）。
-//
-// **确定性与 opt-in**：格点值只由 `seed` 决定（无随机源、不读时钟）；**`amount <= 0` 或点数 < 2
-// 时原样返回** => 不给 `tremor` 参数时**点列一个都不动**（逐字节不变）。
 fn apply_tremor(points: &[(f64, f64, f64)], amount: f64, seed: u64) -> Vec<(f64, f64, f64)> {
     if amount <= 0.0 || points.len() < 2 {
         return points.to_vec();
     }
     let amount = amount.clamp(0.0, 1.0);
-    // 格点值：确定性哈希 => [-1, 1]
     let lattice = |index: i64| -> f64 {
         let mut x = (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ seed.wrapping_mul(0xD1B5_4A32_D192_ED03);
@@ -15806,7 +13876,6 @@ fn apply_tremor(points: &[(f64, f64, f64)], amount: f64, seed: u64) -> Vec<(f64,
         x ^= x >> 31;
         (x as f64 / u64::MAX as f64) * 2.0 - 1.0
     };
-    // 1D value noise（余弦插值）：λ = 波长（像素）
     let noise = |s: f64, lambda: f64| -> f64 {
         let t = s / lambda.max(1e-6);
         let i = t.floor();
@@ -15816,7 +13885,6 @@ fn apply_tremor(points: &[(f64, f64, f64)], amount: f64, seed: u64) -> Vec<(f64,
         let b = lattice(i as i64 + 1);
         a + (b - a) * smooth
     };
-    // 累计弧长
     let mut arc = vec![0.0_f64; points.len()];
     for i in 1..points.len() {
         let dx = points[i].0 - points[i - 1].0;
@@ -15837,25 +13905,13 @@ fn apply_tremor(points: &[(f64, f64, f64)], amount: f64, seed: u64) -> Vec<(f64,
         let s = arc[index];
         let wrist = noise(s, 90.0);
         let tremor = noise(s, 28.0);
-        // 两个八度的幅度：手腕为主、震颤为辅（合成后仍在 ±amount×2.5px 内）
         let offset = amount * (wrist * 1.8 + tremor * 0.7);
-        // 压力：很小的调制（±3%）—— 手抖也会让压力轻微起伏
         let pressure = (point.2 * (1.0 + 0.03 * wrist * amount)).clamp(0.0, 1.0);
         out.push((point.0 + nx * offset, point.1 + ny * offset, pressure));
     }
     out
 }
 
-//
-// **需求文档 P1 #10**："`brush_stroke` 加 `glaze: true` => 单笔自动拆为 3 遍微偏移薄涂
-// （每遍透明度低 0.08–0.16、每遍法向微偏移、越往后越集中）"——目的：**皮肤、头巾暗部的丝滑渐变**
-//
-// **本版怎么做（以及为什么这么做）**：
-//   * 一次 `brush_stroke` 只调一次 `paint_brush`（提交一个原子）=> 要"三遍"最省的做法是
-//     **在点列层面把三遍交错展开**：`p1(A), p2(B), p3(C), p4(A), …`。
-//   * **为什么不"先整遍 A、再整遍 B"**：`stamp_stroke_from` 是**按点序连续落笔**的
-//
-// **确定性**：偏移方向只由**局部切线**决定（相邻点差分），没有随机数；`passes <= 1` 或
 fn apply_glaze_passes(
     points: &[(f64, f64, f64)],
     passes: usize,
@@ -15867,7 +13923,6 @@ fn apply_glaze_passes(
     let passes = passes.min(8);
     let mut out = Vec::with_capacity(points.len() * passes);
     for (index, point) in points.iter().enumerate() {
-        // 局部切线：用前后邻点差分（端点用单侧差分）
         let prev = if index > 0 { points[index - 1] } else { *point };
         let next = if index + 1 < points.len() {
             points[index + 1]
@@ -15876,10 +13931,8 @@ fn apply_glaze_passes(
         };
         let (tx, ty) = (next.0 - prev.0, next.1 - prev.1);
         let norm = (tx * tx + ty * ty).sqrt().max(1e-9);
-        // 法向 = 切线逆时针转 90°
         let (nx, ny) = (-ty / norm, tx / norm);
         for pass in 0..passes {
-            // 对称扇形：中间那遍在原位，两侧各偏移
             let offset = (pass as f64 - (passes as f64 - 1.0) / 2.0) * spacing;
             out.push((point.0 + nx * offset, point.1 + ny * offset, point.2));
         }
@@ -15887,10 +13940,6 @@ fn apply_glaze_passes(
     out
 }
 
-//
-//
-//
-// **确定性**：只依赖几何（相邻三点的转角）与固定公式，没有随机数。
 fn apply_curvature_dwell(points: &[(f64, f64, f64)], strength: f64) -> Vec<(f64, f64, f64)> {
     if strength <= 0.0 || points.len() < 3 {
         return points.to_vec();
@@ -15900,14 +13949,12 @@ fn apply_curvature_dwell(points: &[(f64, f64, f64)], strength: f64) -> Vec<(f64,
     out.push(points[0]);
     for window in points.windows(3) {
         let (a, b, c) = (window[0], window[1], window[2]);
-        // 转角：0 = 直行，π = 掉头
         let (v1x, v1y) = (b.0 - a.0, b.1 - a.1);
         let (v2x, v2y) = (c.0 - b.0, c.1 - b.1);
         let n1 = (v1x * v1x + v1y * v1y).sqrt().max(1e-9);
         let n2 = (v2x * v2x + v2y * v2y).sqrt().max(1e-9);
         let cos = ((v1x * v2x + v1y * v2y) / (n1 * n2)).clamp(-1.0, 1.0);
         let turn = cos.acos();
-        // **三分之二幂律**：驻留量 ∝ (转角/π)^(2/3)
         let normalized = (turn / std::f64::consts::PI).clamp(0.0, 1.0);
         let extra = (strength * 8.0 * normalized.powf(2.0 / 3.0)).round() as usize;
         out.push(b);
@@ -15925,10 +13972,6 @@ fn apply_curvature_dwell(points: &[(f64, f64, f64)], strength: f64) -> Vec<(f64,
 }
 
 /// **Catmull-Rom 平滑**（把控制点当样条重采样 ⇒ 手写折线不再有硬角）。
-///
-/// **注**（第 254 轮）：这条文档注释被 `dwell` 那次插入**挤掉**过一版 —— 我把新函数的
-/// 注释块插在了它和函数之间，于是 clippy 的 `missing_docs` 报错。现在补回来，
-/// 并把新块挪到**它前面**（见上面的 `apply_curvature_dwell`）。
 pub fn smooth_stroke_points(points: &[(f64, f64, f64)]) -> Vec<(f64, f64, f64)> {
     let points: Vec<yanshi_render::brush::StrokePoint> = points
         .iter()
@@ -15945,16 +13988,6 @@ pub fn smooth_stroke_points(points: &[(f64, f64, f64)]) -> Vec<(f64, f64, f64)> 
 }
 
 /// **★ 大面积预览的点列（新功能问题 6）★**（第 254 轮）
-///
-/// **为什么需要它**：实测反馈 —— 某支水彩笔在**小图单笔**预览上看着轻盈好看 ✓，
-/// 但**大面积平涂时太透明**（6 笔下去几乎看不见 ✗）=> 只能改回另一支 ✗。
-/// **根因**：小图单笔看不出**覆盖力 / 叠加 / 透明度累积** ✓。
-/// **做法**：在同一块预览区域里**来回 5 趟** ✓ => 叠加效果就看得见了 ✓
-///（`preview_size: "single"` 是缺省、也就是今天的行为 ✓，`"area"` 才是这个 ✓）。
-///
-/// **几何**：横向跨度、起点与 `default_preview_points` 同一套 `margin` ✓
-/// （预览画布是按单笔那个尺寸开的 ✓，所以这里**只在它的范围内**来回 ✓）；
-/// 每趟 y 递增，5 趟都落在原单笔的纵向范围内 ✓ ⇒ **不会跑到画布外** ✓。
 fn area_preview_points(size: f64) -> Vec<(f64, f64, f64)> {
     let length = (size * 5.0).clamp(64.0, 160.0);
     let margin = size + 8.0;
@@ -15976,8 +14009,6 @@ fn area_preview_points(size: f64) -> Vec<(f64, f64, f64)> {
 }
 
 /// **预览用的固定采样笔迹** ✓ —— 同一支笔刷 ⇒ **逐字节相同**的预览 ✓（判据要用它 ✓）。
-///
-/// 一条**缓 S 形** ✓（不是直线 ✗）：笔尖的圆头 / 纹理 / 干湿只有在**转弯**处才看得出来 ✓。
 fn default_preview_points(size: f64) -> Vec<(f64, f64, f64)> {
     let length = (size * 5.0).clamp(64.0, 160.0);
     let margin = size + 8.0;
@@ -15992,7 +14023,6 @@ fn default_preview_points(size: f64) -> Vec<(f64, f64, f64)> {
 }
 
 /// 一次落笔的**区域** ✓（整数像素边界 ✓）—— 底图 / 读回 / 掩膜三处**必须用同一个** ✗
-/// （各算一份必然漂移 ✓）。
 #[derive(Clone, Copy)]
 struct PaintRegion {
     /// 左 ✓。
@@ -16023,12 +14053,6 @@ impl PaintRegion {
     }
 
     /// **裁到画布内** ✓ —— 区域与画布取**交集** ✓（画布之外没有像素 ✓）。
-    ///
-    /// **为什么必须裁** ✗（第 33 轮实测撞见 ✓）：`render_region_raw` 会把越界的区域**裁到画布内** ✓
-    /// ⇒ 回来的尺寸与请求的尺寸**对不上** ✓ ⇒ 底图被整块跳过 ✓
-    /// （只打一行"底图尺寸不符"✓）⇒ **靠近画布边缘的涂抹退化成"没有东西可抹"** ✗。
-    /// 裁一次 ✓ 之后：喂底图 ✓、读回 ✓、掩膜 ✓、对象区域 ✓ 用的是**同一份交集** ✓
-    /// ⇒ 边缘与中间的语义**完全一致** ✓。
     fn clamped(self, canvas_width: u32, canvas_height: u32) -> Self {
         let x0 = self.x0.clamp(0, canvas_width as i32);
         let y0 = self.y0.clamp(0, canvas_height as i32);
@@ -16046,9 +14070,6 @@ impl PaintRegion {
 }
 
 /// 把 surface 里某个区域读成 **RGBA8** ✓（`>> 7` 把 fix15 映回 0..255 ✓），并数出非空像素 ✓。
-///
-/// **为什么抽出来** ✓：`paint_brush` 要读**两次** —— 喂完底图读一次（落笔前的快照 ✓）、
-/// 落笔后读一次 ✓ —— 两次必须是**同一套读法** ✗（各写一遍必然漂移 ✓）。
 fn read_surface_region(
     surface: &hokusai::tile_mem::MemSurface,
     region: PaintRegion,
@@ -16070,7 +14091,6 @@ fn read_surface_region(
             };
             for row in 0..64i32 {
                 for column in 0..64i32 {
-                    //
                     let pixel = tile[row as usize][column as usize];
                     let alpha15 = u32::from(pixel[3]);
                     if row == 1 && column == 27 && std::env::var_os("YANSHI_OPEN_TIMING").is_some()
@@ -16109,24 +14129,9 @@ fn read_surface_region(
 }
 
 /// **★ 落笔 dab 循环的累计纳秒 ✗ ★**（**第 246 轮 ✓；用户裁定「先量笔触占比」✓）
-///
-/// **∴ 门控 ✗**：**只在 `YANSHI_RENDER_PROBE` 开着时累加 ✓（**∴ 生产路**零开销 ✓）★
 static STAMP_DAB_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-//
 
 /// **某设置的求值后值（只计 `brush_radius` 那条映射）**（P-4 跟进：水彩 s36 洗白）。
-///
-/// **为什么**：净室 `smudge_dab` 的拖曳与混合量一直只读 `base_value`，
-/// 而引擎侧按 dab 求值（`stroke.rs:798`）。`watercolor-02-paint` 的
-/// `smudge` 与 `smudge_length` 都挂了 `brush_radius` 曲线（小尺寸
-/// smudge 0.95／长度 0.1，大尺寸 0.3／0.03）——只读 base 会让小尺寸
-/// 丢掉拖曳泵：s36 实测 band mean|d| 7（基线 78）；只求长度不求量时
-/// 仍是 9（v2），量与长度都求值后才回到 78 一带（v3，见探针）。
-/// 拖曳泵要长度与混合量同时够：单拎一项只涨一两成，两项齐了才涨十倍。
-/// **范围**：只加 `brush_radius` 的贡献；其它输入（pressure/speed1/stroke/…）
-/// 沿用今天的行为（即不计入）——仓库里除水彩外没有 `brush_radius` 曲线，
-/// 其它笔刷的行为一位不动。`brush_radius` 整笔恒定，故每笔只求一次。
-/// 求值走 `InputMapping::eval` 本身（与引擎同一份实现），不另写插值。
 fn radius_evaluated_value(brush: &hokusai::Brush, setting: hokusai::BrushSetting) -> f64 {
     let sv = brush.get(setting);
     let mut value = f64::from(sv.base_value);
@@ -16139,12 +14144,8 @@ fn radius_evaluated_value(brush: &hokusai::Brush, setting: hokusai::BrushSetting
     value
 }
 
-// 8 个实参是落笔的完整上下文（笔刷／状态／画布／点列／上一点／时间基／
-// 传感器／掩膜跳过），拆结构体反而让三个调用点难读——与 `paint_brush`
-// 同一口径（13 个实参），用 allow，不拆。
 #[allow(clippy::too_many_arguments)]
 /// **接着上一段继续走** ✓ —— 多色笔迹要逐段换颜色 ✓，但**不能在段边界重新播种** ✗
-/// （那会在每个换色点多盖一枚 dab ✓ ⇒ 一串深色小点 ✗）。`previous` 由调用方跨段持有 ✓。
 fn stamp_stroke_from(
     brush: &hokusai::Brush,
     state: &mut hokusai::BrushState,
@@ -16153,41 +14154,22 @@ fn stamp_stroke_from(
     previous: &mut Option<(f64, f64, f64)>,
     dtimes: &[f64],
     sensors: BrushSensors,
-    // **掩膜遍跳过净室涂抹**：掩膜只记 dab 落点，涂抹只在落点盘内搬颜色、不扩大落点盘
     skip_smudge: bool,
 ) -> usize {
-    //   ＋ **∴ 为什么是**这里**✗ 而**不是 `yanshi-render::brush`** ✓**：
-    //       ＋ **∴ 而** `yanshi-render::brush::stamp_*` 是**渲染那条路**用的** ✓
-    //   ＋ **∴ 门控 ✗**：`YANSHI_RENDER_PROBE`（**∴ 关着时**只留一次 `Instant::now`
     let __t_stamp = std::time::Instant::now();
     let __stamp_probe = std::env::var_os("YANSHI_RENDER_PROBE").is_some();
     const STEP_SECONDS: f64 = 0.01;
-    // **净室揉合要用的三个量：只读一次**（笔刷自己的设置；`smudge = 0` 时下面整段都不执行）
-    // **注意**：`BrushSetting::base_value` 是 **f32**（`hokusai` 的口径）=> 转成 f64 再算
-    //（第一版直接传 f32 给要 f64 的 `smudge_dab`，编译报 E0308 三个参数全不匹配）。
     let smudge_amount =
         radius_evaluated_value(brush, hokusai::BrushSetting::Smudge).clamp(0.0, 1.0);
     let smudge_length = radius_evaluated_value(brush, hokusai::BrushSetting::SmudgeLength).max(0.0);
-    // 早写过："`size` 是直径像素，而 MyPaint 的设置叫 `radius_logarithmic`，存的是 ln(半径)"）。
-    // **实测踩到**：`size: 40`（直径）时探针报 `radius=2.9957` = **ln(20)**；
-    // 我第一版直接把它当半径 => 拖曳长度只有 3px => 判据与探针都看不出效果。
     let stroke_radius = f64::from(brush.get(hokusai::BrushSetting::Radius).base_value).exp();
     let stroke_radius = if stroke_radius.is_finite() && stroke_radius > 0.0 {
         stroke_radius
     } else {
         0.0
     };
-    // **拖曳长度（整笔恒定）**：求值后 `smudge_length × 像素半径`（见
-    // `radius_evaluated_value`：`brush_radius` 曲线要算进去，只读 base 会
-    // 让小尺寸丢掉拖曳泵）。≤ 0 时每步的涂抹都是空操作
     let drag_length = smudge_length * stroke_radius;
-    // **每步涂抹量（D 期，项 14）**：内循环每 2px 步调一次 `smudge_dab`，
-    // `tools_brush::smudge_step_amount`），否则大笔拖曳超施约 9.4 倍且随
-    // 尺寸增长。调用点仍每步拖（“沿途拖”的语义不变），变的只是每步的量。
     let smudge_step = smudge_step_amount(smudge_amount, stroke_radius, brush);
-    // ** pressure_shape / stroke_taper 要用**：预计算整笔总弧长（像素），
-    // 写入 BrushState。引擎每 dab 累加实际步进距离，算出归一化进度 t。
-    // 注意：不用 state.stroke_state——它是流式累积的"已走路程"，不知道总长度。
     let total_len: f32 = points
         .windows(2)
         .map(|w| {
@@ -16201,10 +14183,6 @@ fn stamp_stroke_from(
 
     let mut steps = 0usize;
     for (index, (x, y, pressure)) in points.iter().enumerate() {
-        //     实测回归：我第一版对没有时间戳的点也写成 `segment_seconds / divisions`，
-        //     而那时 `segment_seconds` 已经是 STEP_SECONDS => 每步被**除小了** =>
-        //     `stroke_smoothing::the_default_is_still_not_smoothed` 当场红
-        //     （"缺省行为逐字节不变"这条约束正是它守的）。
         let provided = dtimes.get(index).copied().unwrap_or(-1.0);
         let (segment_seconds, distribute) = if provided >= 0.0 {
             (provided, true)
@@ -16221,8 +14199,6 @@ fn stamp_stroke_from(
                     *pressure as f32,
                     sensors.xtilt,
                     sensors.ytilt,
-                    // **第一笔只播种**：这里恒用 STEP_SECONDS（与老行为一致；
-                    // 第一个点的 provided 本来就是 0，用真实值反而会改变老行为）
                     STEP_SECONDS,
                 );
                 steps += 1;
@@ -16235,10 +14211,6 @@ fn stamp_stroke_from(
                     let ix = px + (x - px) * t;
                     let iy = py + (y - py) * t;
                     let ip = pp + (pressure - pp) * t;
-                    // 历史注记：这里曾试过把相邻 dab 的位移 `(dx, dy)` 当这两个参数喂下去，
-                    // 从坐标与 dtime 内部算，不经这两个参数）。
-                    // tilt 全家输入（tilt / tilt_declination / tilt_ascension /
-                    // tilt_declinationx/y / attack_angle 的 ascension 基准）都由此派生。
                     brush.stroke_to(
                         state,
                         surface,
@@ -16247,21 +14219,12 @@ fn stamp_stroke_from(
                         ip as f32,
                         sensors.xtilt,
                         sensors.ytilt,
-                        //   （`divisions` 在这个分支里才有 —— 这就是上一版 E0425 的原因）
                         if distribute {
                             segment_seconds / divisions.max(1) as f64
                         } else {
                             STEP_SECONDS
                         },
                     );
-                    //   第一版只在**控制点**上拖 => 拖曳是"点状"的（实测：只有带边 1–2 行变色，
-                    //   因为两点笔迹只拖了 2 次、而中间的 dab 全没吃到）。
-                    //   挪进内循环后，整条笔迹**沿途**都在把"后方"的颜料搬过来 => 更像真实脏笔。
-                    //   方向用**这一段的运动方向**（`x-px, y-py`，`smudge_dab` 内部会归一化），
-                    //   长度 = `smudge_length × 像素半径`。只在 `smudge > 0` 的笔刷上生效。
-                    //   掩膜遍（`skip_smudge`）与拖曳长度 0 时不调：前者只记落点，后者是空操作。
-                    //   **D 期**：每步的量用归一后的 `smudge_step`（每 dab 间距累计恰为
-                    //   一名义量），不是名义量本身 —— 否则每步全量施加即超施约 9.4 倍。
                     if smudge_amount > 0.0 && !skip_smudge && drag_length > 0.0 {
                         yanshi_render::brush::smudge_dab(
                             surface,
@@ -16276,8 +14239,6 @@ fn stamp_stroke_from(
                 }
             }
         }
-        //   早先放在这里（每个**控制点**一次）=> 两点笔迹只拖 2 次、中间 dab 没吃到
-        //   => 拖曳是"点状"的。挪进内循环后沿途都拖，见上面 `stroke_to` 之后的那段。
         *previous = Some((*x, *y, *pressure));
     }
     if __stamp_probe {
@@ -16296,15 +14257,6 @@ fn stamp_stroke_from(
 }
 
 /// 这支笔刷**会不会读画布** ✓ —— 只有会读的才需要把底图喂进引擎 ✓（其余不喂 ✓，读回里自然只有这笔画下的墨 ✓）。
-///
-/// * `smudge > 0`：涂抹（靠"抹开画布上已有的颜色"✓）；
-/// * `colorize` / `posterize` / `lock_alpha`：按已有像素着色 / 只改 alpha ✓（dab 的混合读了底 ✓）。
-///
-/// 这条判断**不是省事** ✗，而是**正确性** ✓：喂了底图 ⇒ 落笔后 surface 里**整个区域**都有像素 ✓
-/// ⇒ 必须用掩膜把"没碰过的底图"剔掉 ✓（见 `paint_brush` 里"读回并写进图层"那一步对底图与落墨的重叠判断 ✓）。
-/// 绝大多数 `.myb` 笔刷不读画布 ✓ ⇒ 它们那条路连这个风险都没有 ✓。
-/// **`.myb` 文本会不会读画布** ✓ —— 给**没有 hokusai 依赖**的调用方（HTTP 层 ✓）用 ✓；
-/// 解析失败按 `false` 处理 ✓（那种笔刷反正也画不出来 ✓，由落笔路径自己报错 ✓）。
 pub fn myb_text_reads_the_canvas(text: &str) -> bool {
     hokusai::myb::from_str(text)
         .map(|brush| brush_reads_the_canvas(&brush))
@@ -16312,14 +14264,6 @@ pub fn myb_text_reads_the_canvas(text: &str) -> bool {
 }
 
 /// **★ 这支笔刷的压感映射（真机报告 2026-10-15：`pressure_curve` 只对敏感笔刷有效）★**
-///
-/// **为什么要报出来**：真机实测同一笔在 `pressure_curve: 「auto」` 下的差别——
-/// `2B_pencil` 墨量 **1023 → 3470**（差别巨大 ✓），而 `100%_Opaque` **完全看不出差别** ✗
-///（它的压感只挂在 `opaque_multiply` 的**阶跃**上 ⇒ 中段恒为 1 ✓）。
-/// => 与其让调用方自己猜"为什么没效果" ✗，不如**直接告诉它** ✓。
-///
-/// **判据（纯结构 ✓、不需要渲染 ✓、确定 ✓）**：某个设置的 `inputs` 里有 `pressure` ✓
-///（就是 `.myb` 的原始结构 ✓）。返回 `(是否吃压感, 哪些设置吃压感)` ✓。
 fn brush_pressure_response(brush: &hokusai::Brush) -> (bool, Vec<&'static str>) {
     let settings: Vec<&'static str> = hokusai::BrushSetting::ALL
         .iter()
@@ -16336,27 +14280,10 @@ fn brush_pressure_response(brush: &hokusai::Brush) -> (bool, Vec<&'static str>) 
 }
 
 /// **这支笔刷是不是纯橡皮**（Y26-001 路线 B）：**判定只有这一处** ✗ —— 实现已收拢进
-/// `yanshi_render::brush::brush_is_pure_eraser`（**∴ 服务端与 wasm 门面共用同一把尺子**✓，
-/// 见那里的文档 ✓）。这里只是**再导出**✓，让 `super::`／本文件调用点与既有单测不动 ✓。
 pub use yanshi_render::brush::brush_is_pure_eraser;
 
 /// **这支笔刷会不会读画布** ✓（涂抹 / colorize / posterize / lock_alpha ✓）—— 公开出来，
-/// 好让 HTTP 层在发 `.myb` 时**顺带告诉浏览器** ✓（第 68 轮定性：会读画布的笔刷**不能**本地预览 ✓，
-/// 因为门面没有 base 输入 ⇒ 两边起点不同 ✓）。**判定只有这一处** ✗（复制一份必然漂移 ✓）。
 pub fn brush_reads_the_canvas(brush: &hokusai::Brush) -> bool {
-    // `wet_round`（`smudge` base 0、pressure 曲线至约 1.0）被判不读画布，
-    // `paint_brush` 不喂底图（回执 `fed_base=false`），引擎涂抹只能采本笔自己的墨；
-    // 叠盖的笔触各成扁平胶囊，胶囊轮廓在密集重叠下织成环形网格。
-    // **D-4b 跟进：smudge 臂只做正值精炼** —— 服务端问的是“笔触结果会不会带入画布色”，
-    // 不是引擎记账门问的“映射是不是活动的”：引擎门（`stroke.rs` 的 `smudge_mapping_active`
-    // = `base != 0` 或有输入）只保证“ momentarily 求值为 0 的曲线驱动涂抹仍要衰减
-    // recentness”，而每 dab 的 smudge 量先钳到 [0, 1]（`stroke.rs:797` 与 `:1137-1140`），
-    // 量 ≤ 0 时 dab 色就是笔色本身、不混画布色。`Round` 的 smudge 曲线恒在 [-0.4, 0]、
-    // `Tail_Feathers` 的 smudge 输入全恒 0：两者钳后永远是 0，从不混画布色；
-    // 喂底图反而把 dab 以覆盖度画到底图上，存的是合成值而非纯色（半透明单测红：
-    // 纯红存成粉色）。判据因此是有效拾取：`base > 0` 或 `base + 各输入最大 y 之和 > 0`
-    // 都混不进画布色）。其余三臂（colorize / posterize / lock_alpha）不动：
-    // 仍是 `base > 0` 或带输入曲线。
     let smudge_reads = {
         let value = brush.get(hokusai::BrushSetting::Smudge);
         let max_sum: f32 = value
@@ -16381,49 +14308,15 @@ pub fn brush_reads_the_canvas(brush: &hokusai::Brush) -> bool {
         || reads(hokusai::BrushSetting::Colorize)
         || reads(hokusai::BrushSetting::Posterize)
         || reads(hokusai::BrushSetting::LockAlpha)
-        // 恒 `painted=0`。混橡皮（smudge 活动）已由 smudge 臂覆盖，不在这里重复。
         || brush_is_pure_eraser(brush)
 }
 
 /// **落墨掩膜** ✓ —— 用**同一支笔刷、同一条路径**在一块**空 surface** 上再走一遍 ✓，
-/// 得到"**这支笔自己把颜料放在了哪些像素上**" ✓（alpha > 0 即算 ✓，与颜色深浅无关 ✓）。
-///
-/// **为什么需要它** ✗：会读画布的笔刷（涂抹 / colorize 类 ✓）必须先把底图喂进引擎 ✓ ⇒
-/// 落笔后 surface 里**整个区域**都有像素 ✓；若原样导出 ✓，"**笔触的包围矩形**"就被当成新对象提交 ✓
-/// ⇒ 删掉底下的东西之后，画面里留下一块**直角矩形幽灵** ✗
-/// —— 这正是用户报的「`Flat2#1` 画叶子出矩形 artifact」✓（实测复现 ✓）。
-///
-/// **为什么不强改笔刷（opaque=1 / smudge=0）** ✗（我上一版就是这么写的 ✓，被实测否掉 ✗）：
-/// `Flat2#1` 的 `offset_by_random = 1.07` ✓ ⇒ 每一枚 dab 都会**随机偏移整整一个半径** ✓
-/// ⇒ "全部改成不透明"之后，所有 dab 的并集**盖满整个区域** ✗ ⇒ 掩膜等于没掩 ✓
-///（实测：`Flat2#1` / `ramon-Knife` 的对象里那 3 行绿条**一个不少** ✗）。
-/// **用真实笔刷** ✓ 就绕开了这个陷阱：它只标记"这支笔真的落过颜料"的地方 ✓。
-///
-/// **把整笔总弧长写进 `BrushState`** ✓ —— `pressure_shape`／`stroke_taper` 的**前置条件**。
-///
-/// **为什么必须有这一步**：引擎里两处启用条件都要求 `state.stroke_total_length > 1.0`
-/// （`vendor/hokusai-core/src/stroke.rs:471` 与 `:925`），而这个字段**只在 `state.rs:90` 声明过，
-/// 从来没被赋值** ⇒ 它恒为 0 ⇒ 两个参数**传了也完全不生效**（第 611 轮实测：四种取值像素数
-/// 全是 2438）。补丁包里的这段本该在 yanshi 侧，我第一次没应用成功，`.rej` 里躺了很多轮。
 fn prime_stroke_total_length(state: &mut hokusai::BrushState, points: &[(f64, f64, f64)]) {
     state.stroke_total_length = yanshi_core::stroke_length::total_length(points);
 }
 
 /// **落笔顶层结论的唯一口径** ✓（A1/B1；`brush_stroke` 与 `medium_stroke` 共用）
-///
-/// **判定顺序**（先判定的优先）：
-/// - `clipped == 0` ⇒ `clipped_empty` —— 选区／画布把整笔裁掉了，一像素都没落；
-/// - `ink_footprint == 0` ⇒ `zero_ink` —— 落了面积但足迹为 0（全透明一笔）；
-/// - `max_delta == 0` ⇒ `invisible_on_background` —— 落了墨但画面一个像素都没变（白上画白）；
-/// - 其余 ⇒ `painted`。
-///
-/// **保留值**：`brush_missing`（笔刷不存在）与 `out_of_canvas`（整笔在画布外）
-///
-/// 只是枚举里的保留项 —— 前者走"找不到笔刷"的错误出口、后者走 0 墨短路径的
-/// `PreconditionFailed`，都不经过回执 ⇒ 这里没有可达臂，只在文档里留名，免得调用方
-/// 以为枚举只有四项。
-///
-/// 返回 `(reason, landed)`：`landed` 为真当且仅当 `reason == "painted"`。
 pub(crate) fn landed_reason(
     clipped: u64,
     ink_footprint: u64,
@@ -16441,31 +14334,6 @@ pub(crate) fn landed_reason(
 }
 
 /// **纯涂抹笔刷（opaque = 0 ✓）在这里是空的** ✓ —— 那没关系 ✓：
-/// 它的成果是"**把已有的颜色抹开**" ✓ ⇒ 由"落笔前后有可见差异"那条判据接住 ✓（见调用处 ✓）。
-/// **短笔触兜底位移的唯一口径** ✓（第 640 轮；外部 `report.md` 的 D1 ✓）
-///
-/// **为什么需要它**：引擎按 **dab 间距 ≈ `size/4`** 落笔 ⇒ 位移小于间距时**一枚 dab 都不盖** ✗，
-/// 而回执仍是 `ok:true`（静默无操作 ✗）。所以"兜底位移"必须**随 size 增长** ✓。
-///
-/// **为什么是 `size * 0.5`**：它**大于**间距（`size/4`，留 2× 余量 ✓）、**小于半径**（`size/2`，✓
-/// 视觉上仍是一"点"而不是一道线 ✓），下限 4px 覆盖小笔刷 ✓。
-///
-/// **为什么必须有这一份**：此前三处各写一个数 ✗ —— `paint_mask` 用 `(size*0.25).clamp(2,32)` ✓、
-/// `brush_deposit_mask` 单点写死 **4.0** ✗、多点阈值也写死 **4.0** ✗ ⇒ 同一个语义三个口径，
-/// 而且**大笔刷那两处必然失效**（size=176 时间距 44 > 位移 4 ✗）—— 正是外部实测到的那条 ✓。
-/// **原子来源的唯一口径** ✓（第 659 轮；外部 `report.md` 的 D5）
-///
-/// **`kind` 说的是"像素最后存在哪"（存储形态）**，不是来源 ✗ —— 笔触原子在库里恒为
-/// `import_image` ⇒ 拿 `kind` 当来源证明，会把「画出来的笔」误判成「导入了一张图」✓。
-///
-/// **⇒ 四个取值**：
-/// - `drawn` —— 净荷里有 `source.brush`（这一笔是某支笔画出来的 ✓）
-/// - `imported` —— `import_image` 且没有画笔来源 ✓（文件／流导入 ✓）
-/// - `system` —— 建文档／建图层这类记账原子 ✓
-/// - `generated` —— 其它（几何形状、滤镜、实例…）✓
-///
-/// **⇒ 两处共用**：`ToolContext::commit`（**落账时写进 `payload.origin`** ✓）与
-/// `list_atoms`（老日志没有该字段时**读时派生**兜底 ✓）—— 一条事实一个写法 ✓。
 pub(crate) fn origin_of(kind: AtomKind, payload: &Value) -> &'static str {
     if payload
         .get("source")
@@ -16492,14 +14360,6 @@ pub(crate) fn deposit_nudge(size: f64) -> f64 {
 }
 
 /// **短路径延长**（反馈期 1：3.6a 短笔画单 dab 兜底）。
-///
-/// 引擎按 dab 间距盖章：首事件只播种，累计位移 < 间距时一枚 dab 都不盖。
-/// 本函数是“延长”这一事实的唯一写法：掩膜遍（`brush_deposit_mask`）与
-/// 主遍（`paint_brush`）共用它，两遍的触发值/目标值可以不同，但几何规则同一份。
-/// - `trigger`：总长 < trigger 才延长（等于 trigger 不延长——正常笔画不动）。
-/// - `target`：延长后的总长（须 ≥ trigger，否则延长了也未必够一枚 dab）。
-/// - 落点语义：起笔处不动；多点沿最后一段**非零**方向延长；单点或零长点列沿 +x 延长。
-/// - 返回 `None` = 不用延长（空点列、已够长、数值非法）。
 pub(crate) fn extend_short_path(
     points: &[(f64, f64, f64)],
     trigger: f64,
@@ -16527,7 +14387,6 @@ pub(crate) fn extend_short_path(
             return Some(out);
         }
     }
-    // 单点或全零长点列：沿 +x 延长。
     let mut out = points.to_vec();
     out.push((lx + need, ly, lp));
     Some(out)
@@ -16543,12 +14402,6 @@ fn brush_deposit_mask(
     let mut state = hokusai::BrushState::default();
     prime_stroke_total_length(&mut state, points);
     let mut surface = hokusai::tile_mem::MemSurface::new();
-    // Q5：短笔触兜底（对齐 Photoshop 单击落点语义）。
-    // 引擎按 dab 间距（≈ size/4）落笔：单点（零位移）或总长 < 间距时一枚 dab 都不盖，
-    // 导致 paint_mask 返回 ok:true 但 deposited:false（静默无操作）。
-    // 修法：走共用的 `extend_short_path`（触发值与目标值都是 `deposit_nudge(size)`，
-    // 反馈期 1 注：旧实现只在总长 > 0 时延长（全零长点列不延长）；现共用函数
-    // 对全零长点列也沿 +x 延长，与主遍的兜底一致（旧行为下这类笔触本来就 0 dab 报错）。
     let owned_points: Vec<(f64, f64, f64)>;
     let points: &[(f64, f64, f64)] =
         match extend_short_path(points, deposit_nudge(size), deposit_nudge(size)) {
@@ -16559,9 +14412,6 @@ fn brush_deposit_mask(
             None => points,
         };
     let mut previous: Option<(f64, f64, f64)> = None;
-    // **掩膜遍跳过净室涂抹**（P-4）：掩膜只记 dab 落点；涂抹只在落点盘内搬颜色，
-    // 正确性：读回用 `deposited || moved`——主遍涂抹改过的像素由 `moved`（容差 ±3）
-    // 独立守住，掩膜缩一圈只会丢「改动 ≤3 级」的晕边像素（肉眼不可见，属引擎量化噪声）。
     let _ = stamp_stroke_from(
         brush,
         &mut state,
@@ -16576,21 +14426,12 @@ fn brush_deposit_mask(
 }
 
 /// **解析一支 `.myb` 笔刷** ✓（工作区缓存优先 ✓，与落笔时同一套规则 ✓）。
-///
-/// **为什么抽出来** ✓：`paint_brush`（落笔 ✓）与"改色重跑"（`restyle_baked_brush_stroke` ✓）
-/// 都必须**解析出同一支笔刷** ✓ ⇒ 也要能问它"这支笔刷读不读画布" ✓（`brush_reads_the_canvas` ✓）。
-///
-/// **为什么收 `&Workspace` 而不是 `&ToolContext`** ✓：工程包导出要**在提交之外**
-/// 问"这条来源能不能重放" ✓（`export_project` 里没有 `ToolContext` ✓）——
-/// 而它用到的只有 `resolve_asset` / `list_assets` ✓ ⇒ 收工作区就够 ✓，
-/// 不必为了问一句话去造一个假上下文 ✗。
 fn load_brush(workspace: &Workspace, brush_name: &str) -> Result<(String, hokusai::Brush)> {
     let name = if brush_name.ends_with(".myb") {
         brush_name.to_owned()
     } else {
         format!("{brush_name}.myb")
     };
-    // 名字放宽：精确 → 大小写不敏感 → 报错里给最接近的候选与清单指引（错误信息必须能指导下一步）。
     let path = match workspace.resolve_asset("brush", &name) {
         Ok(path) => path,
         Err(original) => {
@@ -16636,29 +14477,11 @@ fn load_brush(workspace: &Workspace, brush_name: &str) -> Result<(String, hokusa
 }
 
 /// **一条 `import_image` 的 `source` 是不是"可重放的配方"** ✓ —— 工程包导出用它决定
-/// 能不能不装位图 ✓。
-///
-/// **判据只有两条** ✓（都要满足 ✓）：
-///
-/// * `kind == "brush"` ✓（介质 / 渐变 / 直接导入的图都没有配方 ✗）；
-/// * **笔刷不读画布** ✓（`!brush_reads_the_canvas` ✓）—— 这是**实质**的那一条 ✗：
-///   读画布的笔刷（`oil-03-paint.myb` 的 `smudge = 0.9` ✓）结果取决于**落笔时底下是什么** ✓
-///   ⇒ `source` 再全也重放不出同一张位图 ✗
-///   （实测：同参数、空画布 vs 绿底 ⇒ 6.2% 字节不同 ✓；真实 4K 工程里 369/376 条 `source`
-///   用的正是这种笔刷 ✓）。
-///
-/// **这不只是"省事"** ✗：把读画布的笔刷当可重放 ✗ ⇒ 导出的包**打开就是错的画** ✓
-/// ⇒ 那是**静默的错误画面** ✓（比"包大"糟糕得多 ✗）。
-///
-/// **光看笔刷名不算数** ✗：调用方（`export_project`）必须再**真的重跑一遍并比对哈希** ✓ ——
-/// 这条函数只回答"值不值得试" ✓。
 pub(crate) fn brush_source_is_replayable(workspace: &Workspace, source: &Value) -> bool {
     brush_source_replay_rejection(workspace, source).is_none()
 }
 
 /// **一个 `source` 为什么不可重放** ✓（`None` ＝ 可重放 ✓）—— 与
-/// [`brush_source_is_replayable`] **共用这一份判定** ✓（不是另写一遍 ✗ ⇒ 不会漂移 ✓）。
-/// 原因名是给**回执**看的定长标识 ✓（第 230 轮 ✓：CI 独有红只有计数没有原因 ⇒ 读不出方向 ✗）。
 fn brush_source_replay_rejection(workspace: &Workspace, source: &Value) -> Option<&'static str> {
     if source.get("kind").and_then(Value::as_str) != Some("brush") {
         return Some("kind_not_brush");
@@ -16679,11 +14502,6 @@ fn brush_source_replay_rejection(workspace: &Workspace, source: &Value) -> Optio
 }
 
 /// **从一条净荷里取笔触配方** ✓（P-2 / X-14）：`brush_stroke` 的原子把 `source`
-/// 放在净荷顶层 ✓；`update_stroke` 的 `supersede` 原子把它放在 `data` 下 ✓
-/// （`restyle_baked_brush_stroke` 写的新 `data` ✓）⇒ 两处都要认 ✗ ——
-/// 只认顶层会把换色后的那一笔判成 `no_source` ⇒ 整张位图进包 ✗
-/// （实测：换色后新绿那笔 `kept_no_recipe`，旧红那笔反倒 `omitted` ✓）。
-/// 缺失或显式 `null` ⇒ `None` ✓（与其它来源字段同例 ✓）。
 pub(crate) fn payload_brush_source(payload: &Value) -> Option<&Value> {
     payload
         .get("source")
@@ -16697,8 +14515,6 @@ pub(crate) fn payload_brush_source(payload: &Value) -> Option<&Value> {
 }
 
 /// **一类 `kept_no_recipe` 的唯一原因** ✓（第 230 轮 ✓，取**第一条不通过的净荷**的拒绝原因 ✓）：
-/// 判据据此能说清"是**没带配方**还是**笔刷读不出**"✗→✓ —— 以前只有个计数 ✓，
-/// CI 独有红（`kept_no_recipe=3`／本机 `omitted=2`）因此**无从定位** ✗。
 pub(crate) fn payloads_replay_rejection(
     workspace: &Workspace,
     payloads: Option<&Vec<Value>>,
@@ -16714,24 +14530,10 @@ pub(crate) fn payloads_replay_rejection(
             return reason;
         }
     }
-    // `kept_no_recipe` 的分支上理论到不了这里（全可重放 ⇒ 走 omitted 路 ✓）；
     "all_replayable_but_kept"
 }
 
 /// **按记录的 `source` 把一张位图重跑出来** ✓（工程包不带位图时，导入端用它补回来 ✓）。
-///
-/// **与 `brush_stroke` 共用 [`paint_brush`]** ✓ —— 不另写一条落笔实现 ✗
-/// （本项目对"两份实现迟早漂移"已有多次前科 ✓）。参数还原规则：
-///
-/// * `points` 记的**已经是**风格变换之后的点 ✓ ⇒ 这里不再套 `apply_brush_style` ✓；
-/// * `smooth` 为真时仍要**再平滑一次** ✓（与落笔时一致 ✓）；
-/// * `feed_base = false` ✓ —— **调用方必须先**用 [`brush_source_is_replayable`] 确认这支笔刷
-///   **不读画布** ✓；读画布的根本不该走到这里 ✗（走了也只会画出没有底图的错东西 ✗）。
-//
-//（压缩比 191×）；换快级别只省 41% 且包体积 2.4×，所以正解是"内容没变就别重做"。
-//
-//（`kept_no_recipe == kept_mismatch == kept_missing == 0`）。
-//
 type ExportResultKey = (String, String, u64, bool, String);
 type ExportResultValue = (Vec<u8>, crate::service::ExportStats);
 type ExportResultMap = std::collections::HashMap<ExportResultKey, ExportResultValue>;
@@ -16784,14 +14586,9 @@ fn export_result_remember(key: ExportResultKey, value: ExportResultValue) {
 }
 
 /// 尝试表里**每个文档**最多留这么多条（超出按创建顺序淘汰最旧的）✓。
-///
-/// **为什么必须有上限**：`try_stroke` 每次把整张 RGBA 放进 `ATTEMPTS` ✓ ⇒
-/// 不设上限就是**无界内存**（4K 试画一张 ~33 MB，几百次就 OOM）✗。
-/// **淘汰不静默** ✓：`try_stroke` 的响应里有 `evicted_attempts`／`evicted_count` ✓。
 const MAX_ATTEMPTS_PER_DOC: usize = 100;
 
 /// `log.jsonl` 保留的最大行数：一次尝试最多两行（try + commit/discard）⇒
-/// 100 条约 200 行 ✓，留 4 倍余量给跨重启的旧记录 ✓。
 const MAX_ATTEMPT_LOG_LINES: usize = MAX_ATTEMPTS_PER_DOC * 4;
 
 /// 磁盘上的尝试目录保留 7 天 ✓：跨进程重启仍可查是特性 ✓，但无界堆积会吃满 /tmp ✗。
@@ -16809,8 +14606,6 @@ fn attempt_root() -> std::path::PathBuf {
 }
 
 /// 淘汰**该文档**最旧的记录直到不超过 `cap`；返回被淘汰的 id ✓。
-///
-/// 只看 `doc_id` 相同的记录 ⇒ **一个文档的尝试不会挤掉别的文档的** ✓。
 fn evict_attempts_over_cap(map: &mut AttemptMap, doc_id: &str, cap: usize) -> Vec<String> {
     let mut mine: Vec<(u64, String)> = map
         .iter()
@@ -16834,9 +14629,6 @@ fn evict_attempts_over_cap(map: &mut AttemptMap, doc_id: &str, cap: usize) -> Ve
 static ATTEMPT_CLEANUP: std::sync::Once = std::sync::Once::new();
 
 /// 启动时清掉**过期**的尝试目录（最后修改早于 7 天）✓。
-///
-/// **为什么不删光**：`list_attempts` 承诺"跨进程重启仍在" ✓（读 `log.jsonl` ✓）
-/// ⇒ 删光会打破那个承诺 ✗；而**无界堆积**同样不行 ✗ ⇒ 所以按年龄清 ✓。
 fn cleanup_stale_attempt_dirs() {
     ATTEMPT_CLEANUP.call_once(|| {
         let removed = cleanup_attempt_dirs_older_than(
@@ -16850,8 +14642,6 @@ fn cleanup_stale_attempt_dirs() {
 }
 
 /// 删掉 `root` 下最新文件修改时间早于 `retention` 的目录；返回删除的个数 ✓。
-///
-/// **单独成函数是为了能对独立根目录测** ✓（真根目录被 `Once` 保护，测试删不动 ✓）。
 fn cleanup_attempt_dirs_older_than(
     root: &std::path::Path,
     retention: std::time::Duration,
@@ -16885,9 +14675,6 @@ fn cleanup_attempt_dirs_older_than(
 }
 
 /// 只保留 `log.jsonl` 的最后 `max_lines` 行 ✓（先淘汰旧记录 ✓）。
-///
-/// **为什么在写路径上做**：原注释说"超 100 条由 list_attempts 负责淘汰" ✗，
-/// 但它只读不写 ⇒ 从未真正淘汰过 ✗。写路径是唯一能安全重写日志的地方 ✓。
 fn prune_attempt_log(dir: &std::path::Path, max_lines: usize) {
     let path = dir.join("log.jsonl");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -16902,18 +14689,6 @@ fn prune_attempt_log(dir: &std::path::Path, max_lines: usize) {
 }
 
 /// **按记录的 `source` 把一笔重跑出来** ✓（export 重放证明与 `update_stroke` 共用 ✓）。
-///
-/// **与 `brush_stroke` 共用 [`paint_brush`]** ✓ —— 不另写一条落笔实现 ✗
-/// （本项目对"两份实现迟早漂移"已有多次前科 ✓）。参数还原规则：
-///
-/// * `points` 记的**已经是**风格变换之后的点 ✓ ⇒ 这里不再套 `apply_brush_style` ✓；
-/// * `smooth` 为真时仍要**再平滑一次** ✓（与落笔时一致 ✓）；
-/// * `feed_base = false` ✓ —— **调用方必须先**用 [`brush_source_is_replayable`] 确认这支笔刷
-///   **不读画布** ✓；读画布的根本不该走到这里 ✗（走了也只会画出没有底图的错东西 ✗）。
-/// * **`brush_params` / `times` / `color_mixing` 都随 `source` 一起重放** ✓（P-2 / X-14）：
-///   落笔时用的 dab 密度、点列时间与混色模式，不记下来重放就必然对不上字节 ✓
-///   （实测：`brush_params` 3/3 的笔、`t=0,100,200` 的笔，缺一项即 `kept_mismatch` ✓）。
-///   老笔触没记这三项 ⇒ 与老行为一致（`None` / `&[]` / `Rgb` ✓），不回填、不猜测 ✓。
 pub(crate) fn replay_brush_paint(ctx: &mut ToolContext<'_>, source: &Value) -> Result<BrushPaint> {
     let brush = source
         .get("brush")
@@ -16936,11 +14711,8 @@ pub(crate) fn replay_brush_paint(ctx: &mut ToolContext<'_>, source: &Value) -> R
         Some(value) => brush_sensors_from_value(value)?,
         None => BrushSensors::default(),
     };
-    // **`color_space` 也随 source 一起重放**（C1）：带显式空间落的一笔，打开 / 重放时
     let color_space = color_space_from_value(source.get("color_space"))?;
-    // **`brush_params` 随 source 一起重放**（X-14）：落笔时合并后的 dab 密度等覆盖，
     let brush_params = source.get("brush_params").filter(|value| !value.is_null());
-    // **点列时间随 source 一起重放**（P-2）：落笔时每点的 `time_ms` 决定速度输入，
     let dtimes: Vec<f64> = match source.get("times") {
         Some(Value::Array(items)) => {
             let times: Vec<Option<f64>> = items.iter().map(|item| item.as_f64()).collect();
@@ -16949,7 +14721,6 @@ pub(crate) fn replay_brush_paint(ctx: &mut ToolContext<'_>, source: &Value) -> R
         _ => Vec::new(),
     };
     let dtimes_ref: &[f64] = &dtimes;
-    // **混色模式随 source 一起重放**（P-2）：落笔时 `pigment` / `linear` 的笔，
     let color_mixing = match source.get("color_mixing") {
         None | Some(Value::Null) => yanshi_render::color::ColorMixing::Rgb,
         Some(Value::String(name)) => {
@@ -16992,15 +14763,6 @@ pub(crate) fn replay_brush_bitmap(
 }
 
 /// `brush_params` 子键描述表：`{规范名: 数值}` 里每个键的一句话语义。
-///
-/// **为什么这张表必须存在**：`brush_params` 是自由 Object（`additionalProperties: true`），
-/// 其子键（`.myb` 规范名）此前只在 `docs/design/brush-params.md` 有名字清单，
-/// 类型、缺省、语义全靠试错。本表把三者钉进 `brush_stroke` 的 schema 描述里。
-///
-/// **生成方式（表本身不手写）**：键集合取 `BrushSetting::ALL`（注册表是唯一来源）；
-/// 缺省值取空笔刷实测值（`hokusai::myb::from_str` 载入空 `.myb` 后的 `base_value`，
-/// 即 libmypaint 缺省）；语义行见 `BRUSH_PARAM_GLOSSES`（一处写、判据盯同步）。
-/// 注册表新增字段而此处未补语义行 ⇒ 描述里出现“语义待补”标记 ⇒ 判据红。
 const BRUSH_PARAM_GLOSSES: &[(&str, &str)] = &[
     ("opaque", "不透明度（0=透明，1=不透明）"),
     ("opaque_multiply", "不透明度乘数（缺省随压感 0→1）"),
@@ -17087,7 +14849,6 @@ pub(crate) struct BrushParamCatalogEntry {
 
 /// 生成描述表条目（键集合 = `BrushSetting::ALL`，缺省 = 空笔刷实测值）。
 pub(crate) fn brush_params_catalog_entries() -> Vec<BrushParamCatalogEntry> {
-    // 载入失败（静态 JSON 不可能失败）时退回全 0，保证 `tools/list` 不因此中断。
     let empty = hokusai::myb::from_str("{}").ok();
     hokusai::BrushSetting::ALL
         .iter()
@@ -17138,31 +14899,8 @@ pub(crate) fn brush_params_catalog_text() -> String {
 }
 
 /// **`.myb` 落笔的唯一实现** ✓ —— 解析笔刷 ✓、按 `size` / `color` 覆盖 ✓、补间 ✓、盖章 ✓、读回 RGBA ✓。
-///
-/// `feed_base`：是否把**目标区域现有的像素**喂进引擎 ✓ ——
-/// 涂抹类笔刷（`smudge > 0`）靠"抹开画布上已有的颜色"工作 ✓ ⇒ **文档里必须喂** ✓；
-/// **预览不喂** ✓（预览回答的是"这支笔刷长什么样"✓，不是"落在你这幅画上什么样"✗）——
-/// 于是涂抹类笔刷的预览**必然为空** ✓，由下面那段报错**说清原因** ✓（不静默 ✓）。
-// 8 个参数：ctx / 笔刷 / 点列 / size / color / **color_to** / opacity / 是否喂底图 ——
 #[allow(clippy::too_many_arguments)]
 /// **★ `brush_params`：覆盖 `.myb` 的**任意字段** ✗ ★**（**需求文档 P0 #4 ✓）★
-///
-/// **∴ 为什么可以这么短 ✗**（**读代码 ✓）**：**Hokusai 把设置做成了**枚举 ＋ 规范名** ✓
-///   ＋ `BrushSetting::ALL`（**可遍历 ✓）
-///   ＋ `cname()`（**它自己的注释：**"libmypaint canonical string name (matches `.myb` JSON keys)"** ✓）
-///   ＋ `brush.get_mut(setting).base_value`（**`brush_reads_the_canvas` 就是这么读的 ✓）
-///     ⇒ **∴ 于是**"覆盖任意字段"**就是一个循环**✗ 不用为每个字段写一遍** ✓ ★★★
-///
-/// **∴ 拼错**必须报错 ✗**（**判据 ③ ✓）**：**静默无效是最坏的**——用户以为调过了 ✓
-///   ⇒ **∴ 所以**报错时顺带给出**前缀相近的规范名**当候选 ✓ ★★
-/// **语义别名 → `.myb` 真名组** ✓（第 1000+ 轮 ✓）。
-///
-/// **为什么要有** ✗：`brush_params` 早已能覆盖全部规范名 ✓，但 agent 必须记住
-/// `slow_tracking`／`speed1_gamma`／`change_color_hsl_s` 这些**规范名** ✗ —— **∴ 这层糖就是为这个 ✓**。
-///
-/// **每组取的都是**同一件事的若干面**✗**：例如手抖 = 慢跟踪 ＋ 跟踪噪声 ＋ 随机偏移 ✓
-/// ⇒ **∴ 组名给一个值 ⇒ 组内每一项都设成它 ✓**（**∴ 简单、可预测、可判据 ✓**）。
-/// **四组语义别名的名字** ✓（`list_engine_capabilities` 与 `brush_params` 的说明共用这一处 ✓）。
 pub const BRUSH_ALIASES: [&str; 4] = [
     "hand_jitter",
     "speed_gain",
@@ -17186,12 +14924,6 @@ fn semantic_brush_alias(key: &str) -> Option<&'static [&'static str]> {
 }
 
 /// **别名展开的缩放系数** ✓（第 1000+ 轮 ✓）：**∴ 组名**不是"把同一个值复制到 N 个参数"✗** ——
-/// 各参数的**量纲不同** ✓ ⇒ **∴ 得各给一个系数 ✓**。
-///
-/// **∴ 为什么 `color_variance` 要 0.2 ✗**：实测（棕色 rgb(120,80,40) ＋ `color_variance: 0.15`）
-/// 色相从 **30.0°** 漂到 **84.2°**（**∴ 54.2° ✗，棕变绿 ✓**）⇒ **∴ 因为 `change_color_h` 拿到的是 0.15** ✓
-/// ⇒ **∴ 乘 0.2 ⇒ 0.03 ⇒ 约 ±11° ✓**（**∴ "一笔之内变色"的合理范围 ✓**）。
-/// **∴ 其余三组保持 1.0 ✓**：它们的成员量纲接近 ✓ ⇒ **∴ 不动 ⇒ 行为不变 ✓**（**∴ 只有 `color_variance` 变了 ✓**）。
 fn alias_scale(group_key: &str, name: &str) -> f32 {
     match (group_key, name) {
         ("color_variance", _) => 0.2,
@@ -17268,11 +15000,6 @@ fn preview_background(args: &Value) -> Option<[u8; 4]> {
 #[allow(clippy::too_many_arguments)] // 13 个实参：笔刷渲染的完整上下文，拆结构体反而更难读
 /// 意图级笔刷参数 → `brush_params` 别名，与显式 `brush_params` 合并（显式优先）。
 fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
-    // **意图参数 → brush_params 的映射**：
-    // - hand_tremor → hand_jitter 别名（语义组展开）
-    // - speed_ink → 直接传 speed_ink（hokusai 原生 setting，增量语义，不再走 speed_gain 别名）
-    // - color_breath → color_variance 别名（语义组展开）
-    // - paint_push → 非线性解耦映射（见下，不再走 smudge_amount 别名）
     const INTENT_ALIASES: [(&str, &str); 2] = [
         ("hand_tremor", "hand_jitter"),
         ("color_breath", "color_variance"),
@@ -17286,9 +15013,6 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             }
         }
     }
-    // **speed_ink 增量语义**：直接作为 hokusai 的 speed_ink setting 传入，
-    //   引擎在 stroke.rs 里用 norm_speed1/2 直接作用于 radius/opaque。
-    //   不再映射到 speed_gain 别名（那会覆盖笔刷原生的 speed1_gamma）。
     if let Some(v) = args.get("speed_ink").and_then(Value::as_f64) {
         let v = v.clamp(0.0, 1.0);
         if v > 0.0 {
@@ -17307,28 +15031,12 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             map.insert("stroke_taper".to_string(), json!(v));
         }
     }
-    // **dry_brush 枯笔**：Q6 三管齐下（专家方案）。
-    //   旧版只降 dabs_per_radius，在 v=0.8~1.0 时把线条变成「糖葫芦波点」，
-    //   真正的枯笔（Dry Bristles）必须：
-    //   1. dabs_per_radius 下限守 0.7（保证笔画方向不断成波点）；
-    //   2. 联动拉高横向分裂与半径随机（刷毛丝缕）；
-    //   3. 压低单 dab 不透明度（轻擦露底）。
-    //   dry_brush=0 → 不动（用笔刷原生）。
     if let Some(v) = args.get("dry_brush").and_then(Value::as_f64) {
         let v = v.clamp(0.0, 1.0);
         if v > 0.0 {
-            // 1. dab 密度：v=1 → 0.7（下限守住，不断波点）。
             let dabs = 2.0 - 1.3 * v.powf(1.2);
             map.insert("dabs_per_basic_radius".to_string(), json!(dabs));
             map.insert("dabs_per_actual_radius".to_string(), json!(dabs));
-            // 2. 刷毛丝缕：横向随机偏移 + 半径随机 + 椭圆压扁拉长。
-            //   小笔宽绝对像素下限：引擎侧偏移 σ = offset_by_random × base_radius、
-            //   半径抖动 σ_log = radius_by_random；相对量在小笔宽下只有亚像素
-            //   小笔宽的飞白不可见。size 是直径像素（与调用点缺省/下限一致），
-            //   下限取偏移 σ ≥ 1.5 px、半径抖动绝对 σ ≥ 1.0 px；
-            //   大笔宽时相对量已超下限，原行为不变。
-            //   （名义半径是近似：引擎侧 base_radius 是笔刷级常量、逐 dab 半径
-            //   还受压力曲线影响，此处只保证同量级，不写成精确保证。）
             let size = args
                 .get("size")
                 .and_then(Value::as_f64)
@@ -17340,12 +15048,9 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             map.insert("offset_by_random".to_string(), json!(offset));
             map.insert("radius_by_random".to_string(), json!(rad_random));
             map.insert("elliptical_dab_ratio".to_string(), json!(1.0 + 2.5 * v));
-            // 3. 单 dab 不透明度：轻擦露底。
             map.insert("opaque_multiply".to_string(), json!(1.0 - 0.55 * v));
         }
     }
-    // **edge_soft 边缘柔化**：hardness 反向映射
-    //   edge_soft=0 → 不动；edge_soft=1 → hardness=0（完全羽化）
     if let Some(v) = args.get("edge_soft").and_then(Value::as_f64) {
         let v = v.clamp(0.0, 1.0);
         if v > 0.0 {
@@ -17353,9 +15058,6 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             map.insert("hardness".to_string(), json!(hardness));
         }
     }
-    // **tilt_shade 侧锋排线**：扁笔 + 角度，模拟用笔侧面排线铺调子
-    //   tilt_shade=0 → 不动；tilt_shade=1 → 扁笔比例 3:1，角度 45°
-    //   素描排线、水彩铺调子用
     if let Some(v) = args.get("tilt_shade").and_then(Value::as_f64) {
         let v = v.clamp(0.0, 1.0);
         if v > 0.0 {
@@ -17365,9 +15067,6 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             map.insert("elliptical_dab_angle".to_string(), json!(angle));
         }
     }
-    // **scatter_texture 飞白肌理**：dab 位置随机散布 + 半径随机
-    //   scatter_texture=0 → 不动；scatter_texture=1 → 强烈斑驳
-    //   画斑驳墙面、岩石、树皮用
     if let Some(v) = args.get("scatter_texture").and_then(Value::as_f64) {
         let v = v.clamp(0.0, 1.0);
         if v > 0.0 {
@@ -17375,23 +15074,15 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             map.insert("radius_by_random".to_string(), json!(0.5 * v));
         }
     }
-    // **edge 边缘意图**：hard/soft/lost 三档，组合现有参数
-    //   hard: 不动（默认硬边）
-    //   soft: edge_soft=0.4 + paint_push=0.2（羽化边缘）
-    //   lost: paint_push=0.5 + opacity 降低（消失边，融入背景）
     if let Some(edge) = args.get("edge") {
         match edge.as_str() {
             Some("hard") => {}
             Some("soft") => {
                 let hardness = 0.8 * (1.0 - 0.4);
                 map.insert("hardness".to_string(), json!(hardness));
-                // paint_push 的非线性映射在下面单独处理，这里只设 hardness
-                // 实际组合由调用方同时传 edge="soft" + paint_push=0.2 实现
             }
             Some("lost") => {
-                // 消失边：hardness 降到最低，opacity 降到 0.6
                 map.insert("hardness".to_string(), json!(0.1));
-                // opacity 由调用方通过 color 的 alpha 或专门参数控制
             }
             Some(other) => {
                 return Err(err_detail!(InvalidArgument, format!("edge 只接受 hard/soft/lost，得到 \"{other}\"（可用值：hard=硬边、soft=羽化边、lost=消失边）")));
@@ -17401,10 +15092,6 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             }
         }
     }
-    // **paint_push 非线性解耦映射**（专家方案）：
-    // - smudge（混色比）= p^0.85 * 0.85，最高 0.85 保留 15% 笔刷色
-    // - smudge_length（拖尾留存）= 0.35 + 0.55 * p，必须从 0.35 起步才能拖动
-    // - smudge_transparency 固定 0.0，绝不随 p 增大（防空画布变橡皮擦）
     if let Some(v) = args.get("paint_push").and_then(Value::as_f64) {
         let p = v.clamp(0.0, 1.0);
         if p > 0.0 {
@@ -17426,8 +15113,6 @@ fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
 }
 
 /// 对选区覆盖率做方框模糊（`clip_to_selection` 的 feather 用）。
-/// 与蒙版路径（render.rs `apply_layer_mask`）一致：半径取 feather/2，边缘 clamp。
-/// 朴素 O(w*h*r) 实现；clip 区域是单笔包围盒，feather 半径通常很小，够用。
 fn box_blur_coverage(coverage: &mut yanshi_render::geometry::Coverage, radius: u32) {
     let (w, h) = (coverage.width as usize, coverage.height as usize);
     if w == 0 || h == 0 || radius == 0 || coverage.data.len() < w * h {
@@ -17464,11 +15149,6 @@ fn box_blur_coverage(coverage: &mut yanshi_render::geometry::Coverage, radius: u
 }
 
 /// Q4：为 `smart_*` 批量落笔预热裁剪掩膜缓存。
-///
-/// 解析 `selection_id`（支持 `"latest"`），把选区的覆盖率光栅化为包围盒网格
-/// （已含 `invert`/`feather`/`patches` 语义），存入 `ctx.cached_clip_mask`。
-/// 后续 `write_brush_stroke` 命中同一 id 时直接采样复用，不走慢路径。
-/// 选区不存在时返回错误（不静默）；`combined` 暂不支持（走慢路径）。
 pub fn precompute_clip_mask(
     ctx: &mut ToolContext<'_>,
     selection_id: &str,
@@ -17477,7 +15157,6 @@ pub fn precompute_clip_mask(
         return Err(err_detail!(InvalidArgument, "precompute_clip_mask 暂不支持 combined（走慢路径）".to_owned()));
     }
     let state = document_state(ctx)?;
-    // 解析 id（含 "latest"；必须用 map 的 key）。
     let sel_id = if selection_id == "latest" {
         let mut ordered: Vec<(&String, &yanshi_core::Selection)> = state
             .selections
@@ -17495,7 +15174,6 @@ pub fn precompute_clip_mask(
         err_detail!(ReferenceNotFound, format!("选区 {sel_id} 不存在"))
     })?;
 
-    // 包围盒：feather 外扩，裁剪到画布。
     let (bx, by, bw, bh) = selection_shape_bbox(&sel.shape).unwrap_or((0.0, 0.0, 0.0, 0.0));
     let f = sel.feather.ceil() as i32;
     let x0 = ((bx.floor() as i32) - f).max(0);
@@ -17507,7 +15185,6 @@ pub fn precompute_clip_mask(
     let mut data = vec![0.0f32; (w * h) as usize];
     if w > 0 && h > 0 {
         if !sel.patches.is_empty() {
-            // Q2：patches 用 CompiledMask 求值（几何底座 + patch 链）。
             let load_blob = |s: &str| {
                 s.parse::<yanshi_core::BlobHash>()
                     .ok()
@@ -17523,7 +15200,6 @@ pub fn precompute_clip_mask(
                 *v = compiled.sample(x0 + (i % w as usize) as i32, y0 + (i / w as usize) as i32);
             }
         } else {
-            // 纯几何/位图：SelectionShape::from_selection 已含 invert/feather。
             let _ =
                 yanshi_render::selection::ensure_bitmap_masks_registered(&[&sel.shape], &|hh| {
                     hh.parse::<yanshi_core::BlobHash>()
@@ -17551,10 +15227,6 @@ pub fn precompute_clip_mask(
 }
 
 /// Q4：`smart_*` 生成排线/撒点前的 bbox 早退检查。
-///
-/// 若 `clip_id` 非空且缓存（或实时计算）的掩膜包围盒与 `shape_bbox` 无交集，
-/// 返回 `true`（调用方应跳过该笔触/顶点的生成）。无交集时连 `write_brush_stroke`
-/// 都不调，省去无效的原子提交。
 pub fn clip_bbox_early_out(
     ctx: &mut ToolContext<'_>,
     clip_id: &str,
@@ -17563,7 +15235,6 @@ pub fn clip_bbox_early_out(
     if clip_id.is_empty() {
         return false;
     }
-    // 先看缓存，没有则实时预热（失败时保守返回 false，不早退）。
     let mask_opt = if let Some((id, m)) = ctx.cached_clip_mask.clone() {
         if id == clip_id {
             Some(m)
@@ -17587,7 +15258,6 @@ pub fn clip_bbox_early_out(
         mask.width as f64,
         mask.height as f64,
     );
-    // 无交集 → 早退。
     sx + sw <= mx0 || mx0 + mw <= sx || sy + sh <= my0 || my0 + mh <= sy
 }
 
@@ -17596,10 +15266,6 @@ fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
     if v.get("geometry").is_some() || v.get("bbox").is_some() {
         return Err(err_detail!(InvalidArgument, format!("{tool} 的 `shape` 用的是**平铺**形式：{{\"type\":\"rect\",\"x\":…,\"y\":…,\"w\":…,\"h\":…}} ／ {{\"type\":\"circle\",\"x\":…,\"y\":…,\"r\":…}} ／ {{\"type\":\"polygon\",\"points\":[[x,y],…]}} ✓ （`kind` 可以与 `type` 互换 ✓，但**不要**用 `bbox`／`geometry` ✗），而这次收到的是 `draw_shape.geometry` 那一套 ⇒ **不猜、不兜底成 (0,0,100,100)**（那会擦错地方还回 `ok:true` ✗）")));
     }
-    // 缺 `type` 时的推断只认 path 的特征键（`d` / `subpaths`）：带它们却
-    // 没有 type 的对象按 path 解析，**绝不**再静默吞成缺省 rect
-    // （实测事故：`{"d": "M…"}` 被吞成 (0,0,100,100) 矩形、结果全错还不报错）。
-    // 无 type 且只有 rect 键的存量写法维持缺省 rect 兼容。
     let t = match v
         .get("type")
         .and_then(Value::as_str)
@@ -17627,7 +15293,6 @@ fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
             })
         }
         "ellipse" => {
-            // 两种写法都认：x/y/w/h 或 cx/cy/rx/ry。
             if v.get("rx").is_some() || v.get("ry").is_some() {
                 Ok(PrimShape::Ellipse {
                     cx: num("cx"),
@@ -17670,9 +15335,6 @@ fn parse_prim_shape(v: &Value, tool: &str) -> Result<PrimShape> {
             Ok(PrimShape::Polygon { points })
         }
         "path" => {
-            // 两种给法二选一：`d`（SVG path 字符串，入口转 subpaths）或
-            // `subpaths`（结构化子路径）。校验只走渲染层同一份解析
-            // （`object::parse_path_subpaths`），工具层不写第二套。
             let invalid = |message: String| {
                 err_detail!(InvalidArgument, message)
             };
@@ -17734,13 +15396,11 @@ impl ParsedSmartShape {
 }
 
 /// 解析 smart_* 的 `shape` 参数（含可选 `"holes"`）。
-/// `tool` 只用于错误信息（如「smart_fill 缺少必填参数 shape」）。
 pub fn parse_smart_shape(shape: &Value, tool: &str) -> Result<ParsedSmartShape> {
     let outer = parse_prim_shape(shape, tool)?;
     let mut holes = Vec::new();
     if let Some(arr) = shape.get("holes").and_then(Value::as_array) {
         for h in arr {
-            // 简写：直接是点列 [[x,y],...] → 多边形孔洞。
             if h.as_array().is_some_and(|a| {
                 a.first()
                     .is_some_and(|p| p.as_array().is_some_and(|pair| pair.len() >= 2))
@@ -17766,7 +15426,6 @@ pub fn parse_smart_shape(shape: &Value, tool: &str) -> Result<ParsedSmartShape> 
             } else if h.is_object() {
                 holes.push(parse_prim_shape(h, tool)?);
             }
-            // 其他形状一律忽略（静默跳过坏孔洞，不让整个调用失败）。
         }
     }
     let bbox = outer.bbox();
@@ -17774,11 +15433,6 @@ pub fn parse_smart_shape(shape: &Value, tool: &str) -> Result<ParsedSmartShape> 
 }
 
 /// smart_* 共享：方向场（③ 方向场的基础设施）。
-///
-/// 三种来源：
-/// - `Constant(deg)`：全场恒定角度（旧 `blend_direction` 等单角参数的行为）。
-/// - `Guides(pts, eps_sq)`：`[[x,y,angle_deg],...]` 的带软核单位向量反距离加权插值。
-/// - `Grid{bbox,w,h,angles}`：降采样网格上的逐格角度（`direction_from` 产物）。
 #[derive(Debug, Clone)]
 pub enum DirectionField {
     /// 全场恒定角度（度）。
@@ -17810,7 +15464,6 @@ impl DirectionField {
     }
 
     /// 从 `direction_guides` 参数构造。`bbox` 用于计算软核半径。
-    /// 空数组返回 `None`（调用方回退到 Constant）。
     pub fn from_guides(v: &Value, bbox: (f64, f64, f64, f64)) -> Option<Self> {
         let arr = v.as_array()?;
         let mut points = Vec::new();
@@ -17838,7 +15491,6 @@ impl DirectionField {
     }
 
     /// 任意点 (x,y) 处的方向角（度）。Guides 用单位向量 IDW（p=2），
-    /// 绝不对角度数值直接线性插值（355° 与 5° 会错算成 180°）。
     pub fn angle_at(&self, x: f64, y: f64) -> f64 {
         match self {
             DirectionField::Constant(deg) => *deg,
@@ -17854,7 +15506,6 @@ impl DirectionField {
                     vy += w * rad.sin();
                 }
                 if vx.abs() < 1e-12 && vy.abs() < 1e-12 {
-                    // 完全抵消（理论上极罕见）：取第一个引导角。
                     points[0].2
                 } else {
                     vy.atan2(vx).to_degrees()
@@ -17869,7 +15520,6 @@ impl DirectionField {
                     ((x - bx0) / (bx1 - bx0).max(1e-9) * *w as f64).clamp(0.0, (*w - 1) as f64);
                 let fy =
                     ((y - by0) / (by1 - by0).max(1e-9) * *h as f64).clamp(0.0, (*h - 1) as f64);
-                // 最近邻采样（网格已平滑，无需双线性）。
                 let ix = fx.round() as usize;
                 let iy = fy.round() as usize;
                 angles[iy * *w + ix] as f64
@@ -17879,10 +15529,6 @@ impl DirectionField {
 }
 
 /// 从 `direction_from` 构造方向场网格：
-/// 把 `coverage(x,y)` 采样到 1/4 降采样网格（最大边 ≤256），3 轮可分离盒式模糊
-/// 去噪，再求 3×3 Sobel 梯度转角度。
-/// - `"mask_gradient"` / `"shape_normal"`：取 atan2(∇y, ∇x)（垂直边缘放射）。
-/// - `"shape_contour"`：取 atan2(∇x, −∇y)（顺着轮廓边缘环绕）。
 pub fn direction_field_from_coverage(
     coverage: &dyn Fn(f64, f64) -> f64,
     bbox: (f64, f64, f64, f64),
@@ -17891,7 +15537,6 @@ pub fn direction_field_from_coverage(
     let (bx0, by0, bx1, by1) = bbox;
     let bw = (bx1 - bx0).max(1.0);
     let bh = (by1 - by0).max(1.0);
-    // 1/4 降采样，最大边 ≤256。
     let scale = (bw.max(bh) / 4.0 / 256.0).clamp(0.25, 1.0);
     let gw = ((bw * scale).round() as usize).clamp(4, 256);
     let gh = ((bh * scale).round() as usize).clamp(4, 256);
@@ -17903,13 +15548,11 @@ pub fn direction_field_from_coverage(
             grid[gy * gw + gx] = coverage(x, y).clamp(0.0, 1.0);
         }
     }
-    // 3 轮可分离盒式模糊。半径 R = clamp(min(W,H)/10, 6, 24)（网格像素）。
     let r = ((gw.min(gh) as f64 / 10.0).round() as usize).clamp(1, 6);
     for _ in 0..3 {
         grid = box_blur_1d(&grid, gw, gh, r, true);
         grid = box_blur_1d(&grid, gw, gh, r, false);
     }
-    // Sobel → 角度。
     let mut angles = vec![0.0f32; gw * gh];
     for gy in 0..gh {
         for gx in 0..gw {
@@ -17946,7 +15589,6 @@ fn box_blur_1d(grid: &[f64], w: usize, h: usize, r: usize, horizontal: bool) -> 
     if horizontal {
         for y in 0..h {
             for x in 0..w {
-                // 边界处窗口截断，直接求和小窗口（避免滑动累积误差）。
                 let lo = x.saturating_sub(r);
                 let hi = (x + r).min(w - 1);
                 let mut s = 0.0;
@@ -17973,8 +15615,6 @@ fn box_blur_1d(grid: &[f64], w: usize, h: usize, r: usize, horizontal: bool) -> 
 }
 
 /// 从 smart_* 的 `args` 解析方向场参数。
-/// 优先级：`direction_guides` > `direction_from` > 回退 `fallback_deg`。
-/// 返回 `(field, guides_mean_deg)`，后者供 blend_direction 缺省时用。
 pub fn parse_direction_field(
     args: &Value,
     parsed: &ParsedSmartShape,
@@ -17983,7 +15623,6 @@ pub fn parse_direction_field(
     let bbox = parsed.bbox;
     if let Some(g) = args.get("direction_guides") {
         if let Some(field) = DirectionField::from_guides(g, bbox) {
-            // 引导向量的平均角（单位向量平均，防 355°/5° 问题）。
             let mut vx = 0.0;
             let mut vy = 0.0;
             if let DirectionField::Guides { points, .. } = &field {
@@ -18024,8 +15663,6 @@ pub fn parse_direction_field(
 /// 构造 Q1 变换矩阵：`M = T(translate) ∘ T(pivot) ∘ R(rotate) ∘ S(scale) ∘ T(-pivot)`。
 fn selection_affine(dx: f64, dy: f64, sx: f64, sy: f64, theta: f64, px: f64, py: f64) -> Affine2x3 {
     let (cos_t, sin_t) = (theta.cos(), theta.sin());
-    // x' = cos*sx*(x-px) - sin*sy*(y-py) + px + dx
-    // y' = sin*sx*(x-px) + cos*sy*(y-py) + py + dy
     [
         cos_t * sx,
         -sin_t * sy,
@@ -18055,7 +15692,6 @@ fn invert_affine(m: &Affine2x3) -> Option<Affine2x3> {
 }
 
 /// 双线性插值采样 u8 网格（Q1 位图选区逆向重采样）。越界按 0 处理
-/// （与已有的 `bilinear_sample_u8` 不同：那个是边缘钳制，用于纹理；这里选区外必须为 0）。
 fn bilinear_sample_u8_zero_fill(grid: &[u8], w: usize, h: usize, x: f64, y: f64) -> u8 {
     let x0 = x.floor() as i64;
     let y0 = y.floor() as i64;
@@ -18076,9 +15712,6 @@ fn bilinear_sample_u8_zero_fill(grid: &[u8], w: usize, h: usize, x: f64, y: f64)
 }
 
 /// 从选区 shape JSON 提取包围盒 `(x, y, w, h)`（Q1：算 pivot 缺省值与变换后 bbox 用）。
-///
-/// 支持 rect/ellipse 的 `x/y/w/h`、`x/y/width/height`、`bbox` 对象、`cx/cy/rx/ry`，
-/// polygon/lasso 的 `points`，bitmap 的 `bbox` 数组。`kind`/`type` 兼容（Q2）。
 fn selection_shape_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
     let kind = shape
         .get("kind")
@@ -18126,7 +15759,6 @@ fn selection_shape_bbox(shape: &Value) -> Option<(f64, f64, f64, f64)> {
             }
         }
         "path" => {
-            // path 选区（曲线线第三包）：同一份校验解析 + 控制点包围盒。
             let parsed = yanshi_render::object::parse_path_subpaths(shape).ok()?;
             yanshi_render::object::path_control_bbox(&parsed.subpaths)
         }
@@ -18164,7 +15796,6 @@ fn selection_shape_points(shape: &Value, bbox: (f64, f64, f64, f64)) -> Option<V
             Some(vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)])
         }
         "ellipse" | "circle" => {
-            // 离散为 64 顶点光滑多边形（专家方案）。
             let (x, y, w, h) = bbox;
             let (cx, cy, rx, ry) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
             Some(
@@ -18181,21 +15812,7 @@ fn selection_shape_points(shape: &Value, bbox: (f64, f64, f64, f64)) -> Option<V
 }
 
 /// **笔刷预览** ✓ —— 用**同一支笔刷真画一小笔** ✓，回一张小 PNG ✓。
-///
-/// **为什么需要它** ✓（用户：「201 支笔刷只有一个名字 ⇒ 选笔全凭猜，很不友好，web 上也是」✗）：
-/// 预览必须**就是那条落笔路径** ✓（与 `brush_stroke` 共用 `paint_brush` ✓）——
-/// 另画一份"示意图" ✗ 迟早与真笔触漂移 ✓（本项目对这种"两份实现"已有多次前科 ✓）。
-///
-/// **两个消费端同一份实现** ✓：MCP 拿 `image`（内嵌 base64 ✓，`include_image: true` ✓）
-/// 或 `thumb_url` ✓；Web 直接 `<img src=thumb_url>` ✓（`yanshi://blob/<hash>` 由 HTTP 层
-/// 改写成可 GET 的 URL ✓，见 `server.rs` 的 12.7 改写 ✓）。
-///
-/// **判据（能红 ✓）**：两支不同的笔刷 ⇒ 两张预览**必须不同** ✓（`blob_hash` 不同 ✓）；
-/// 同一支两次 ⇒ **逐字节相同** ✓（确定性 ✓）；**它不碰文档** ✓（head 不变 ✓）。
 fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // return_image 统一语义：max_px 传了就校验（非法在画笔前报错）；回图长边
-    // 上限 = 显式 max_px，或只传 return_image 时的缺省 512；只传旧
-    // include_image 且不传 max_px 时不设限（旧行为：全尺寸内嵌，不动）。
     let preview_explicit_max_px = explicit_max_px(args)?;
     let preview_wants_image = wants_return_image(args);
     let preview_max_px = preview_explicit_max_px.or_else(|| {
@@ -18231,17 +15848,13 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         args.get("color_to"),
         args.get("opacity").and_then(Value::as_f64),
         args.get("hardness").and_then(Value::as_f64),
-        // **`feed_base`：读了底图就对**（外部复测 G02 第三项）
         optional_bool(args, "read_canvas").unwrap_or(false),
         None,
         args.get("brush_params"),
         yanshi_render::color::ColorMixing::Rgb,
         &[],
         preview_background(args),
-        // **预览不带传感器**（回答的是"这支笔长什么样"，与 brush_stroke 的
         BrushSensors::default(),
-        // **显式 `color_space`**（P2-9）：与 `brush_stroke` 同口径 —— 只认 `"srgb"` / `"linear"`，
-        // 它只改**输入色**的解释（`color` / `color_to`），混色与输出仍恒为 sRGB（见下面的注）。
         parse_color_space_arg(args)?,
     )?;
     let (width, height) = (paint.width as u32, paint.height as u32);
@@ -18287,19 +15900,14 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         value["read_canvas_note"] =
             json!("read_canvas 只改变了笔刷是否走『读画布』那条路（会读画布的笔因此输出不同）；**底图内容仍未读入** ⇒ 预览里的底**仍是**空白**（渲染层未提交，见 brush-capability-gap 第一百七十八节）。所以『读数与画上去一致』**仍未达成**。");
     }
-    //   ⇒ **∴ 而它**与"底图读不到"**同源**✗**：**∴ `render_region_raw` 读的是**文档合成**✗**
     value["target_layer_supported"] = json!(false);
     value["target_layer_note"] = json!("预览不支持只读某一层（没有 layer_id 参数）：`render_region_raw` 读的是文档合成。要做这种预览，需要渲染层提供按层读取；这与「底图内容仍未读入」是同一处限制。要只看一层，用 export_png 的 layer_id（它走文档合成，能按层导出）。");
-    // **短笔触兜底提示**（反馈期 1：3.6a，与 `brush_stroke` 的 `warnings` 同形态）。
     if let Some(hint) = paint.short_stroke_hint {
         value["warnings"] = json!([hint]);
     }
     value["color_space"] = json!("srgb");
     value["color_space_note"] = json!("`brush_preview` 恒在 **sRGB 字节空间**混色（`ColorMixing::Rgb` 直接对 u8 插值；`Pigment` 也以 `ks_to_srgb` 结束）⇒ **不是 linear**。所以 `max_channel_delta` 这类差值也在 sRGB 里量；若你的参考图或计算在 linear/LAB/HSV 里，**Δ 不能直接比**。输入色的解释空间另见 `applied.color_space`（`color_space` 参数：`srgb`/`linear`，不传 ⇒ 量级切换；只改输入解释，不改混色与输出）。");
-    // **本次调用生效参数的回显**（P2-9，与 `brush_stroke` 同口径）：`applied.color_space`
-    // 回显输入色的实际解释空间（`color` 没给时不出现）；顶层 `color_space` 仍是混色与输出的空间。
     value["applied"] = applied_echo(ctx, args);
-    // 落盘（守卫与 export_png 共用 `guarded_output_path`），响应给 `image_file`
     if let Some(raw_path) = optional_str(args, "output_path") {
         let target = guarded_output_path(&raw_path)?;
         let overwritten = target.exists();
@@ -18342,7 +15950,6 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
                     value["image_omitted_reason"] = json!("预览图缩放或编码失败，未内嵌 base64");
                 }
             },
-            // 旧 include_image 单独调用：全尺寸内嵌，与从前逐字节一致。
             None => {
                 value["image"] = json!({
                     "mime_type": "image/png",
@@ -18357,19 +15964,7 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// **★ `swatch_brush_strokes`：试笔触（P0 #6 · 需求文档附录五）★**
-///
-/// **为什么要有它**：`brush_preview` 这名字**误导** —— AI 以为是「看笔刷外观」，
-/// 其实是「用这支笔画一条曲线试试」；而且它不能批量，试 3 个组合要 3 次调用，
-/// 试错成本高（画错了要 undo）。所以给一个**画家术语**的名字 + **批量**：
-/// 笔刷 × 颜色 × 路径一次出图对比，**不写文档、不生成 atom** => 可以放心试。
-///
-/// **怎么做到零重复**：每个组合**直接调用** `write_brush_preview`（合成一份它的参数），
-/// 于是「试画」与「预览」共用同一条落笔实现 —— 与 `brush_stroke` 也是同一条（只是
-/// `feed_base = false`、不提交）=> **试画效果 = 真画效果**。
 fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // return_image 统一语义：max_px 传了就在整批开始前校验（非法直接报错，
-    // 不进循环后才静默丢弃）；上限 = 显式值，或只传 return_image 时的 512，
-    // 只传旧 include_image 时为 None（子调用保持旧行为）。
     let swatch_explicit_max_px = explicit_max_px(args)?;
     let swatch_max_px = swatch_explicit_max_px.or_else(|| {
         if optional_bool(args, "return_image").unwrap_or(false) {
@@ -18408,8 +16003,6 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
             .unwrap_or("single"),
         "area" | "patch" | "large"
     );
-    // **出参 path 形态**（设计文档第 4 章 4.2/4.5）：`output_path` 在本工具是**目录**
-    //（一次调用产多张图）——先过输出守卫并建好，逐支把各自的文件名透传给
     let output_dir = match optional_str(args, "output_path") {
         Some(raw) => {
             let dir = guarded_output_path(&raw)?;
@@ -18461,19 +16054,11 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
                         sub.insert(key.to_owned(), value.clone());
                     }
                 }
-                // 外部复测 QY-G01：把 include_image 透传下去，但**最多 8 张**（超了不说"没有"，说原因）
-                // 外部复测 QY-G01：把 include_image 透传下去，但**最多 8 张**
-                // return_image 统一语义：与 include_image 同义触发回图；透传给
-                // brush_preview 时把长边上限也带过去（显式 max_px 优先，只传
-                // return_image 时带缺省 512；只传旧 include_image 时不带，
-                // 子调用保持旧的全尺寸行为）。
                 let wants_image = wants_return_image(args);
                 let wants_file = output_dir.is_some();
                 let image_allowed = (wants_image || wants_file) && swatches.len() < 8;
                 if image_allowed {
                     if let Some(dir) = &output_dir {
-                        // 文件形态优先：给了 output_path 就不内嵌（哪怕同时传了
-                        // include_image）——每条给的是 image_file，不是 base64。
                         let file = dir.join(format!("swatch_{}.png", swatches.len()));
                         sub.insert(
                             "output_path".to_owned(),
@@ -18486,7 +16071,6 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
                         }
                     }
                 }
-                //   ＋ **∴ 实测踩到 ✗**：**第一支用了 `Blender`（**纯揉合 ✓）✗ 空画布上什么都不沉积**✗
                 match write_brush_preview(ctx, &Value::Object(sub)) {
                     Ok(rendered) => swatches.push(json!({
                         "brush": brush,
@@ -18506,9 +16090,7 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
                             .unwrap_or(Value::Null),
                         "thumb_url": rendered.get("thumb_url").cloned().unwrap_or(Value::Null),
                         "mime_type": rendered.get("mime_type").cloned().unwrap_or(Value::Null),
-                        // 外部复测 QY-G01：透传 image 块（没有就 null，不伪装成功）
                         "image": rendered.get("image").cloned().unwrap_or(Value::Null),
-                        // 文件形态时透传 image_file（同上：没有就 null）
                         "image_file": rendered.get("image_file").cloned().unwrap_or(Value::Null),
                         "image_skipped": if (wants_image || wants_file) && !image_allowed {
                             json!("超过 8 张上限，用 thumb_url 取图")
@@ -18602,10 +16184,6 @@ fn write_list_assets(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **名字 → 用途标签**的启发式表 ✓（报告第 5 条 ✓：让"199 支笔刷"可按用途筛 ✓）。
-///
-/// **为什么是启发式而非人工标定** ✓：人工表要维护 200 条 ✓、且资产一变就漂移 ✗
-/// （本项目对"两份会漂移的清单"有多次前科 ✓）；名字派生**永远不会缺项** ✓，代价是**粗** ✓
-/// ⇒ 所以返回值里带 `tag_source` ✓，调用方知道它只是"帮你缩小范围" ✓（真伪仍以 `brush_preview` 为准 ✓）。
 const BRUSH_TAG_HINTS: &[(&str, &[&str])] = &[
     ("fur", &["fur", "hair", "bristle", "pelt"]),
     ("feather", &["feather", "plume", "wing"]),
@@ -18638,14 +16216,6 @@ const BRUSH_TAG_HINTS: &[(&str, &[&str])] = &[
 ];
 
 /// **导入一件资产** ✓ —— 用户明确要求"**Web 与 MCP 都要能导入**" ✓。
-///
-/// **两个来源** ✓，因为两个调用方的能力不同 ✓：
-/// * **`path`** ✓：服务器本地文件 ✓ —— MCP 与命令行最顺手 ✓；
-/// * **`blob`** ✓：先走**已有的一次性上传**（`POST /api/blob` ✓）再把句柄给它 ✓ ——
-///   **浏览器只能这么走** ✓（它拿不到服务器路径 ✓）。
-///
-/// **只做一条路会有一边用不了** ✗ ⇒ 两条都要 ✓，且**都汇进同一个内核方法** ✓（`import_asset` ✓）
-/// ⇒ 校验、目录、覆盖语义**只有一份** ✓。
 fn write_import_asset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let kind = require_str(args, "kind")?;
     let name = require_str(args, "name")?;
@@ -18653,9 +16223,6 @@ fn write_import_asset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         .get("overwrite")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // **来源三选一**（设计文档第 4 章 4.2 定版）：`path` / `blob` / `data_base64`
-    // `data_base64` 是本次新增的第三条通道（解码与体积上限都在 file_source 收口），
-    // 前两条的解析口径一字未动。
     let mut given: Vec<&str> = Vec::new();
     if optional_str(args, "path").is_some() {
         given.push("path");
@@ -18716,8 +16283,6 @@ fn write_import_asset(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **资产列表转 JSON** ✓（三类共用 ✓ ⇒ 三处不会各变一样 ✗）。
-/// **`usable` 直接取自内核** ✓ —— 工具层**不再自己判断** ✗（它曾经按扩展名猜 ✓，
-/// 把一张灰度 PNG 报成可用 ✗ ⇒ 导入时被解码器拒绝 ✓）。
 fn asset_entries_to_json(entries: &[crate::service::TextureEntry]) -> Vec<Value> {
     entries
         .iter()
@@ -18740,7 +16305,6 @@ fn asset_entries_to_json(entries: &[crate::service::TextureEntry]) -> Vec<Value>
 }
 
 /// **资产分类** ✓ —— 就是文件名前缀 ✓（不另造一套分类 ✗）：`classic-` / `deevad-` / `ramon-` /
-/// `brushkit-` ⇒ 那四个词 ✓；其余 ⇒ `其他` ✓。**名字里没有 `-` 的**也归 `其他` ✓。
 fn asset_category(name: &str) -> &'static str {
     for category in ["classic", "deevad", "ramon", "brushkit"] {
         if name.starts_with(category) {
@@ -18772,25 +16336,6 @@ fn write_list_textures(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// **客户端给的输出路径必须落在允许目录内** —— 第三方代码审计的 P0 第 1 条：
-/// `export_png` / `export_project` 原先直接 `std::fs::write(客户端给的路径)`，等于开放宿主机任意文件覆写
-///（我自己也踩过：一个示例写 `{"path":"x"}` 真在仓库根造出文件）。
-///
-/// **只给"写盘"用** ✗ —— 实测教训：一开始我把它也加到了 `import_asset`（那是**从路径读** ✓）上，
-/// 结果把**合法导入**一起拒了 ⇒ `assets_import.rs` 四条测试当场红 ✓（判据/测试抓住了 ✓）。
-///
-/// **幂等剥离 `exports/` 前缀** ✓（用户报告 2.1 ✓）：调用方写 `path: "exports/x.png"` 时 ✗，
-/// 老代码会再拼一次 `exports/` ⇒ 变成 `exports/exports/x.png` ✗，然后报 "No such file or directory" ✗
-/// （实测错误原文就是它 ✓）⇒ 调用方只能反直觉地**只传文件名** ✓。现在**两种写法等价** ✓。
-///
-/// **词法归一化**（消解 `.`／`..`，不碰文件系统 ✓）——第 1342 轮修 **X-01** 用。
-///
-/// **为什么必须有** ✗：`Path::starts_with` 是**按组件前缀**比较的，而它**不看 `..`** ⇒
-/// `/tmp/x/../../home/z/evil.png` 的组件前缀**确实是** `/tmp` ⇒ 于是**放行** ✗
-/// ⇒ 而随后 `fs::write` 会**解释 `..`** ⇒ 真的写到 `/home/z/` ⇒ **沙箱穿透** ✗
-/// （第 1342 轮实测：`ok=true`，文件落到许可目录之外 ✓）
-///
-/// **为什么是词法而不是 `canonicalize`** ✓：目标文件**可能还不存在** ⇒ `canonicalize` 会失败；
-/// 而词法归一化**不需要**存在性 ⇒ 与「守卫只看字符串」的语义一致 ✓
 fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
     let mut out = std::path::PathBuf::new();
     for part in path.components() {
@@ -18808,7 +16353,6 @@ fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// 规则：只接受**相对**路径 ✓；拒绝任何 `..` 组件 ✓；相对**导出目录**解析
-///（缺省 `./exports`，可用 `YANSHI_EXPORT_DIR` 改 ✓，目录不存在就自己建 ✓）；错误信息可照做 ✓。
 fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
     let candidate = std::path::Path::new(raw);
     let root = std::env::var("YANSHI_EXPORT_DIR")
@@ -18819,15 +16363,11 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
         return Err(err_detail!(PreconditionFailed, format!("导出目录 {} 建不出来 ⇒ {error}（可用 YANSHI_EXPORT_DIR 指定一个可写目录）", root.display())));
     }
     if normalized.is_absolute() {
-        // 为什么会放行临时目录：实测 `crates/yanshi-server/tests/brush_stroke.rs:264` 就是
         let normalized_root = normalize_lexically(&root);
         let normalized_temp = normalize_lexically(&std::env::temp_dir());
         let inside =
             normalized.starts_with(&normalized_root) || normalized.starts_with(&normalized_temp);
         if !inside {
-            // **反馈报告 2 期 4**：拒绝文案追加当前生效导出目录的绝对路径（策略不动，只补文案）——
-            // 相对缺省 ./exports 按进程工作目录解析；YANSHI_EXPORT_DIR 若是相对路径同样处理；
-            // 调用方照着这个绝对路径放文件就一定在允许目录内。
             let absolute_root = std::path::absolute(&normalized_root)
                 .map(|path| normalize_lexically(&path))
                 .unwrap_or_else(|_| normalized_root.clone());
@@ -18845,16 +16385,6 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
 }
 
 /// **导出失败删目标文件**（P2-12 的 RAII 守卫）。
-///
-/// **为什么需要它**：导出失败时，目标路径上若留着上一次成功的旧文件，
-/// 调用方按「文件存在」判断就会把**旧文件当成这次的新产物**（期 1 说明 §4：
-/// 「只有全新路径能保证『不产包』」）。修法不是「写前先删」（那会让
-/// 「写一半失败」也丢文件 —— 一样坏），而是：建守卫时**记下路径**，
-/// 任何 `Err` 返回都触发 `Drop` 删文件，成功时 `disarm`。
-/// 删失败（如文件已被别人删掉）**不报错** —— 守卫是清理，不是主流程。
-/// **代价如实写**：一次失败的导出会删掉该路径上已有的旧产物（它本可从
-/// 文档重新导出，包/图/视频都是可再生的）；换来的是「文件存在 ⇔ 这次
-/// 导出成功」这条恒成立的不变量。
 pub(crate) struct DeleteTargetOnFailure {
     path: Option<std::path::PathBuf>,
 }
@@ -18879,21 +16409,6 @@ impl Drop for DeleteTargetOnFailure {
 }
 
 /// **读取一条原子的完整记录（含净荷）** ✓ —— 补的是"**日志看得到、却不知道改了什么**"这个缺口 ✓。
-///
-/// **为什么需要它** ✓（本轮扫出来的 ✓）：全项目**只有 4 个只读工具会读净荷** ✓
-///（`get_object_history` ✓、`list_comments` ✓、`list_suggestions` ✓、`preview_suggestion` ✓），
-/// 而 `get_log` ✓ 与 `find_atom` ✓ **按设计只给元数据** ✗（前者是"MCP 轮询通道" ✓、后者是"检索" ✓）。
-/// ⇒ 结果是：**界面上能列出"发生了什么" ✓，却问不出"这一条到底改了什么"** ✗ ——
-/// 这正是我在评论面板上撞到过的那个缺口的**一般形式** ✓。
-///
-/// **为什么新加而不是改 `get_diff`** ✓：`get_diff`（设计 776 ✓）是"**两个序号之间的差分**" ✓，
-/// 改它的响应会动到既有调用方 ✗；而"**按 id 取一条**"是另一个正交的需要 ✓（点开历史里某一条 ✓）。
-/// **内核里本来就有** ✓：`Log::get(id)` ✓ ⇒ 这里只是把它**放行到工具面** ✓。
-/// **`revert_group`**：按组标识整组撤销。
-///
-/// **与 `revert_atoms` 的分工**：那个要调用方先自己 `list_atoms` 拿 id 列表；
-/// 这个只要一个 `group_id` ⇒ 一次操作（比如 `smart_fill` 产生的 14 笔）可以用一个 id 收回，
-/// 不必先查再撤。
 fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let group_id = require_str(args, "group_id")?;
     let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
@@ -18935,9 +16450,6 @@ fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **`revert_to_seq`**：撤销所有 `seq > n` 的笔迹原子（需求 v2 §4.4：阶段回退）。
-///
-/// **为什么不用循环 undo**：外部复测方的快照不恢复图层（`E765`/`E767`）⇒ 阶段回退没有可靠手段；
-/// 一句 `revert_to_seq` 比循环稳 ✓。
 fn write_revert_to_seq(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let target = optional_count(args, "seq")?.ok_or_else(|| {
         err_detail!(InvalidArgument, "seq 必填（撤销 seq 大于它的笔迹）")
@@ -18982,9 +16494,6 @@ fn write_revert_to_seq(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// **`revert_atoms`**：逐个撤销一组原子（需求 v2 §4.4：「找到坏笔 ⇒ 精准挖掉」）。
-///
-/// **为什么逐个而不是一条批量原子**：`revert` 的语义是"标记某个原子失效"，
-/// 一次一条；批量只是一层循环 ✗ ⇒ **∴ 不**引入新语义**✗**，也**不**让折叠器变复杂**✗**。
 fn write_revert_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let ids: Vec<String> = match args.get("atom_ids").and_then(Value::as_array) {
         Some(list) => list
@@ -19022,10 +16531,6 @@ fn write_revert_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **`try_batch`**：逐笔试算，不落笔（需求 v2 §三：一个部位通常 5~8 笔）。
-///
-/// **为什么逐笔而不是合成一张**：合成要自己拼区域、算叠加顺序，等于重写一遍合成器 ✗；
-/// 逐笔复用 `try_stroke` 的同一条路（`paint_brush`）⇒ **∴ 每笔的结果**与单笔试画**逐字节一致** ✓。
-/// **代价**：返回的是**每笔**的 bbox/pixels（不是合成后的），`commit_batch` 再按顺序贴回。
 fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let label = optional_str(args, "label");
@@ -19065,7 +16570,6 @@ fn write_try_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             }
         }
     }
-    // **顶层也要给 bbox 与 pixels_touched**（外部 §117）：他们按顶层字段取值，
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for r in &results {
         if let Some(bbox) = r.get("bbox").and_then(Value::as_array) {
@@ -19226,9 +16730,6 @@ fn read_list_attempts(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 }
 
 /// **`commit_stroke`**：把某次试画**原样贴回**文档（方案 B：存位图 ⇒ `committed_as=bitmap`）。
-///
-/// **为什么是位图而不是重放 dab**：重放要固化 dab 列表或 RNG seed（方案 A），
-/// 那需要改引擎内部；位图方案先让"试了能要"闭环，且逐像素与试画**必然一致** ✓。
 fn write_commit_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let attempt_id = require_str(args, "attempt_id")?;
     let record = {
@@ -19291,13 +16792,8 @@ fn write_commit_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// **`try_stroke`**：算一笔但**不落笔**（需求 v2 §二）。
-///
-/// **为什么能做到「不落笔」**：`paint_brush` 是纯计算 —— 它不调用 `commit` 也不调用
-/// `write_import_image`（实测函数体内这两类调用 0 次）。所以试画只需取它的返回，
-/// 不需要给引擎加开关。
 fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value> {
     cleanup_stale_attempt_dirs();
-    // **`layer_id` 在 spec 里非必填**：否则框架会在合并之前拒掉只给 `based_on` 的调用
     if optional_str(raw_args, "based_on").is_none() {
         for key in ["layer_id", "brush", "points"] {
             if raw_args.get(key).is_none() {
@@ -19365,7 +16861,6 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
         &[],
         None,
         sensors,
-        // **显式 `color_space`**（P2-9）：与 `brush_stroke` 同口径 —— 只认 `"srgb"` / `"linear"`，
         parse_color_space_arg(args)?,
     )?;
     let bbox = [
@@ -19374,10 +16869,6 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
         paint.x0 + paint.width as i32,
         paint.y0 + paint.height as i32,
     ];
-    // **尝试要落盘**（需求 v2 §5.2：会话常被打断，内存日志恰好在最需要时丢）。
-    //
-    // **为什么用系统临时目录**：`asset_dir` 只认 brush／texture／palette 三种（实测报
-    // 但不随工作区走 —— 这是**已知债**，等有工作区路径访问器再搬家。
     let attempt_dir = attempt_root().join(&ctx.doc_id);
     std::fs::create_dir_all(&attempt_dir).ok();
     let attempt_id = format!(
@@ -19466,13 +16957,9 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
             "试画不写入文档：没有原子、seq 不变、文件字节数不变；尝试表上限 {MAX_ATTEMPTS_PER_DOC} 条/文档 ⇒ 最旧的 {evicted_count} 条已淘汰（见 evicted_attempts）"
         ));
     }
-    // **本次调用生效参数的回显**（P2-9，与 `brush_stroke` 同口径）：`applied.color_space`
-    // 回显输入色的实际解释空间（`color` 没给时不出现）；其余字段是构造期值（同 `medium_stroke`）。
     out["applied"] = applied_echo(ctx, args);
-    // （守卫与 export_png 共用 `guarded_output_path`）、响应给 `image_file` 元数据；
     let output_path = optional_str(args, "output_path");
     if want_image || output_path.is_some() {
-        // The attempt keeps the original patch. Padding affects only its preview.
         let (canvas_w, canvas_h) = {
             let doc = ctx.workspace.document_mut(&ctx.doc_id)?;
             (doc.state().width as i64, doc.state().height as i64)
@@ -19524,10 +17011,6 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
 }
 
 /// 从原子净荷里取一个字符串字段（笔迹的层在顶层，笔刷名在 `source` 里）。
-///
-/// **为什么 `brush` 要往下找一层** ✗（外部 §109 实测：`list_atoms(brush=…)` 恒 0 条）：
-/// 笔迹是**渲染成 PNG 再当 `raster_patch` 导入**的 ✓ ⇒ 净荷顶层只有 `type`／`bitmap`／`region`／
-/// `layer_id` 这一批 ✗，而**笔刷名**记在 `payload.source.brush` ✓（`update_stroke` 重跑要靠它 ✓）。
 fn payload_str(atom: &yanshi_core::Atom, key: &str) -> Option<String> {
     if let Some(value) = atom.payload.get(key).and_then(Value::as_str) {
         return Some(value.to_owned());
@@ -19555,7 +17038,6 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .and_then(Value::as_bool)
         .unwrap_or(true);
     const MAX_THUMBS: usize = 20;
-    // **超过 `u32` 的写法仍在报告里挂着**：它会让 `as u32` 回绕成一个小边长，
     let thumb_size = {
         let asked = optional_count(args, "thumb_size")?.unwrap_or(0);
         u32::try_from(asked).map_err(|_| {
@@ -19589,20 +17071,11 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 .map(str::to_owned)
         })
         .collect();
-    //   **症状**：`limit` 上限 500、倒序、**没有 `offset`**、回执**只有 `count` 没有 `total`** ✗
     let offset = optional_count(args, "offset")?.unwrap_or(0) as usize;
     let mut matched = 0usize;
     let mut hidden_non_stroke = 0usize;
     let mut hits: Vec<Value> = Vec::new();
     for atom in document.log().atoms().iter().rev() {
-        //   **⇒ 缺陷**：原来 `hits.len() >= limit` 就 `break` ✗，随后 `truncated = hits.len() >= limit` ✗
-        //     ⇒ 正好有 `limit` 条匹配、**后面没东西了**，也报 `truncated: true` ✓（假阳性 ✓）；
-        //     且 `limit: 0` ⇒ `0 >= 0` ⇒ 同样报截断 ✓（与 `next_since`/`offset` 一起构成矛盾 ✓）。
-        //   **⇒ 修法**：**收到 limit+1 条**才停 ⇒ `has_more = 收进来的 > limit` ✓ 精确 ✓。
-        // **收到 limit+1 条之后不再收，但**继续数总数** ✓（第 779 轮；外部 D7）
-        //   **⇒ 缺陷**：原来是 `break` ✗ ⇒ 循环提前结束 ⇒ `matched` 只到 `limit+1` ✗
-        //     ⇒ 我第一版把 `total` 接在 `matched` 上，实测**3 笔只报 2** ✓（limit=1 ⇒ 收到 2 条就 break ✓）
-        //     无 offset 时 `limit=20` 很快填满，随后记账原子（建文档／建图层）也被数进 `total`，
         if let Some(min) = since_seq {
             if (atom.seq) <= min {
                 continue;
@@ -19623,7 +17096,6 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 continue;
             }
         }
-        // 已撤销的不列（缺省行为；调用方找到坏笔后 revert，它就该消失）
         if reverted.contains(&atom.id.to_string()) {
             continue;
         }
@@ -19656,12 +17128,10 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             hidden_non_stroke += 1;
             continue;
         }
-        // **过滤之后的第几条** ✓：先跳 `offset`，再收 `limit` ✓
         matched += 1;
         if matched <= offset {
             continue;
         }
-        // **探针上限**：`hits` 收到 `limit+1` 条之后不再收新条（`has_more` 的探针），
         if hits.len() > limit {
             continue;
         }
@@ -19682,8 +17152,6 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             "region": atom.payload.get("region").cloned().unwrap_or(Value::Null),
         }));
     }
-    // **缩略图**（外部复测方："我看图认那笔坏眼睛，比背 atom_id 靠谱"）。
-    // 免得为了缩略图写一条新的重采样路径）。截断的 id 会在 `thumbnail_skipped` 里列出来。
     let mut thumbs = 0usize;
     let mut skipped: Vec<String> = Vec::new();
     if want_thumb {
@@ -19709,7 +17177,6 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 }
             };
             if w > 0 && h > 0 {
-                // `w`/`h` 是 `u32`，而缩放循环里要 `usize`；且不能重绑定 `pixels` 的两条分支）。
                 let (ew, eh, ebytes): (u32, u32, Vec<u8>) =
                     if thumb_size > 0 && (w > thumb_size || h > thumb_size) {
                         let (wu, hu) = (w as usize, h as usize);
@@ -19737,14 +17204,12 @@ fn read_list_atoms(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             }
         }
     }
-    // **`limit: 0` 不许报截断** ✓（与 `find_atom` 同一条口径 ✓，第 731 轮）：
     let has_more = limit > 0 && hits.len() > limit;
     hits.truncate(limit);
     let truncated = has_more;
     Ok(json!({
         "atoms": hits,
         "count": hits.len(),
-        //   **⇒ 他们的实测**：`list_atoms(limit=2000)` ⇒ `returned=500 total=None truncated=True` ✗
         "total": matched,
         "hidden_non_stroke": hidden_non_stroke,
         "offset": offset,
@@ -19782,14 +17247,6 @@ fn read_get_atom(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **列出评论** ✓（协作通道的可读一侧 ✓）。
-///
-/// **为什么必须补这个工具** ✓（本轮实测出来的 ✓）：`comment` **能写** ✓，但**没有任何读工具** ✗ ——
-/// `get_log` 与 `find_atom` 都只返回**元数据** ✓（设计如此 ✓：它们分别是"MCP 轮询通道"与"检索" ✓，
-/// 返回 `actor/atom_id/kind/seq/timestamp` ✓，**不含净荷** ✗）⇒ 结果就是
-/// **评论写进去、却读不回来** ✗。而同族的 `list_annotations` ✓ 与 `list_suggestions` ✓ **都是有的** ✓
-/// ⇒ 评论缺了对称的那一半 ✓ —— 这是**产品缺口** ✓，不只是"界面少一块" ✓。
-///
-/// **净荷在日志里** ✓（`document.log()` 的原子带 `payload` ✓）⇒ 这里按通道过滤后把它取出来 ✓。
 fn read_list_comments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let since = optional_count(args, "since_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(50).clamp(1, 500) as usize;
@@ -19835,10 +17292,6 @@ fn read_list_comments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
         }));
     }
     let count = comments.len();
-    //
-    //   原来：`next_since` 取**匹配全集**的最大 seq，而数组只保留**最新** `limit` 条
-    //     （实测：5 条评论、`limit:2` ⇒ 只收到 2 条，其余 3 条没有任何信号地消失 ✓）。
-    //   现在：按升序取前 `limit` 条 ⇒ 游标之下没有漏网的 ✓；
     let truncated = count > limit;
     comments.truncate(limit);
     let returned = comments.len();
@@ -19861,7 +17314,6 @@ fn read_list_comments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> 
 /// 列出建议及其状态：状态由后续的 accept/reject 原子推导。
 fn read_list_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let filter = optional_str(args, "status");
-    // AI 侧轮询：`since_seq` 取增量，`limit`/`offset` 用于分页。
     let since = optional_count(args, "since_seq")?.unwrap_or(0);
     let limit = optional_count(args, "limit")?.unwrap_or(50).clamp(1, 500) as usize;
     let offset = optional_count(args, "offset")?.unwrap_or(0) as usize;
@@ -19869,7 +17321,6 @@ fn read_list_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
     })?;
     let log = document.log();
-    // 先收集 accept/reject 的结果，再给建议打状态。
     let mut accepted: BTreeSet<String> = BTreeSet::new();
     let mut rejected: BTreeMap<String, String> = BTreeMap::new();
     for atom in log.iter() {
@@ -19922,7 +17373,6 @@ fn read_list_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
             "reason": rejected.get(&atom.id).cloned().unwrap_or_default(),
         }));
     }
-    // 排序：优先级降序，其次 seq 升序（同优先级按时间先后）—— 让审阅者先看要紧的建议。
     suggestions.sort_by(|left, right| {
         let left_priority = left["priority"].as_i64().unwrap_or(5);
         let right_priority = right["priority"].as_i64().unwrap_or(5);
@@ -19938,7 +17388,6 @@ fn read_list_suggestions(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
         .iter()
         .filter(|suggestion| suggestion["status"] == json!("pending"))
         .count();
-    // 冲突检测：比较各**待处理**建议的作用域（同图层/同对象/区域相交）。
     let pending_patches: Vec<(String, SuggestScope)> = suggestions
         .iter()
         .filter(|suggestion| suggestion["status"] == json!("pending"))
@@ -20005,7 +17454,6 @@ fn write_checkpoint(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         payload["message"] = json!(message);
     }
     let result = ctx.commit(AtomKind::CreateCheckpoint, payload)?;
-    // 检查点关联快照由快照策略生成；这里同步尝试一次，保证时间旅行 O(1)（4.5/6.5）。
     let snapshot = ctx
         .workspace
         .document_mut(&ctx.doc_id)?
@@ -20060,28 +17508,13 @@ fn write_restore_checkpoint(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 }
 
 /// **P2-7**：batch 上限与分段 ——
-///   · `BATCH_MAX_CALLS = 500`：硬拒（`InvalidArgument`，指路"拆成多个 batch"）；
-///     probe2 最大批 150，技能安全线 25/批，500 是 3 倍以上余量 ✓。
-///   · `BATCH_SEGMENT_CALLS = 100`：每 100 个调用一段，段边界（含第 0 段之前）做水位检查 ✓；
-///     **分段只是处理/水位检查单位，变更集仍为整批一个** ✓ —— 取消仍整体回滚，
-///     `changeset_id` 语义不变（单字段不动，避免"只撤一段"的静默局部回滚陷阱 ✓）。
 const BATCH_MAX_CALLS: usize = 500;
 const BATCH_SEGMENT_CALLS: usize = 100;
 
 /// **P2-7**：batch 段边界水位检查 —— 任一触发即提前停止（已提交的保留，不回滚 ✓）：
-///   · 进程 RSS > batch 水位（`proc_rss_mb`；缺省 4 GiB，`YANSHI_BATCH_RSS_LIMIT_MB` 可覆盖，见 A 期 ✓）；
-///   · 系统 MemAvailable < 512MB（`proc_mem_available_mb`，保护小内存机器，如 1.27GB 的 Colab 会话 ✓）。
-///   非 Linux / 读不到 ⇒ `None`（fail-open：检查跳过，不拦批次 ✓）。
-/// **A 期（paint-r2-A）**：batch 水位不再是硬编码常量 ——
-///   `YANSHI_BATCH_RSS_LIMIT_MB` 可覆盖，缺省 4096（旧值，不变 ✓）。
-///   注意与 `YANSHI_DOC_MEMORY_BUDGET_MB` 的区别：后者只 gate 开文档
-///   （`service.rs` 的 `memory_budget_bytes`），不管 batch 落笔；两者是两个天花板，
-///   触发回执的 `memory_limits` 同时报当前值，免得再混为一谈 ✓。
-///   期 8 的 X-1（`BYTES_PER_ATOM` 校准）缓解的是重开预算，不是此处水位，两处无关 ✓。
 const BATCH_RSS_LIMIT_DEFAULT_MB: u64 = 4 * 1024;
 
 /// **A 期**：水位解析（纯函数，可单测 ✓）—— 解析失败 / 为 0 ⇒ 回退缺省
-///   （不编一个会立刻触发的 0 上限 ✓）。
 fn parse_batch_rss_limit_mb(text: Option<&str>) -> u64 {
     text.and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|limit| *limit >= 1)
@@ -20101,27 +17534,6 @@ fn batch_memory_limits_json() -> Value {
 }
 
 /// **报告 5 第 8 项：batch 回执事前压力信号** —— cgroup SIGKILL 事后无法打日志，
-///   真缺口在事前：batch 回执此前只有静态限额 `memory_limits`，没有任何实时水位。
-///   本函数只做一件事：把实时 RSS（与 `describe_canvas` 的 `server_rss_mb` **同一测量**，
-///   即下面的 `proc_rss_mb()`，`/proc/self/status` 的 VmRSS，不另发明口径 ✓）
-///   对照静态限额 `batch_rss_limit_mb()` 分档，档位写进回执 `memory_pressure`。
-///
-/// **阈值定义**（`ratio = server_rss_mb / batch_rss_limit_mb`，分母是**当前**限额值，
-///   含 `YANSHI_BATCH_RSS_LIMIT_MB` 覆盖后的值，不是写死的 4096 ✓）：
-///   · `low`：ratio < 50%（水位不到限额一半，正常）；
-///   · `moderate`：50% ≤ ratio < 75%（过半，下一批前值得看一眼）；
-///   · `high`：75% ≤ ratio < 100%（接近限额，长批前应先分阶段或释放文档）；
-///   · `critical`：ratio ≥ 100%（已到/超限额；段边界水位检查会在下一段前提前停）；
-///   · `unknown`：读不到 RSS（非 Linux 或 `/proc` 不可读）⇒ 不编数字，档位也报未知。
-///   分母恒 ≥ 1（`parse_batch_rss_limit_mb` 把 0 与解析失败都回退到缺省 4096）；
-///   直接传 0 的退化输入按 `critical` 计（分母无意义时不谎报低档 ✓）。
-///   **注意**：`doc_memory_budget_mb` **不参与分档** —— 它是开文档的预算门，
-///   与进程 RSS 不是同一口径；系统 `MemAvailable < 512MB` 的停批条件也不参与
-///   （那是另一条段边界触发线，见 `batch_watermark_reason_for_limit`，语义不动 ✓）。
-///   **采样点**：回执组装时（本批跑完之后）的一次读数 —— 它是**下一批的事前信号**，
-///   不是本批执行中的峰值（批中峰值由段边界水位检查守，触发走 `stopped_early` 路 ✓）。
-///   **只加字段**：不改 batch 执行、不改限额、不改停批谓词；§4 的预算字段
-///   （`ms_per_stroke_avg`、`recommended_max_atoms`）是功能候选，本项不开工 ✓。
 fn batch_memory_pressure_level(rss_mb: Option<u64>, rss_limit_mb: u64) -> &'static str {
     let Some(rss) = rss_mb else {
         return "unknown";
@@ -20142,8 +17554,6 @@ fn batch_memory_pressure_level(rss_mb: Option<u64>, rss_limit_mb: u64) -> &'stat
 }
 
 /// **报告 5 第 8 项**：往一条 batch 回执上挂实时信号 —— 两字段与 `memory_limits` 并列：
-///   `server_rss_mb`（`describe_canvas` 同口径，读不到时 `null`，不编数 ✓）与
-///   `memory_pressure`（上档位）。三条回执路（正常、提前停、取消）共用，免得漏一路 ✓。
 fn attach_batch_memory_signal(response: &mut Value) {
     let limit = batch_rss_limit_mb();
     let rss = proc_rss_mb();
@@ -20156,7 +17566,6 @@ fn batch_watermark_reason() -> Option<String> {
 }
 
 /// **P2-7**：水位谓词（纯函数，可单测 ✓）—— 读数是参数，`batch_watermark_reason` 只负责取数 ✓。
-///   水位取当前环境变量值（缺省 4096）；要断“覆盖生效”时用下面的 `_for_limit` 传显式水位 ✓。
 fn batch_watermark_reason_for(
     rss_mb: Option<u64>,
     mem_available_mb: Option<u64>,
@@ -20189,16 +17598,6 @@ fn batch_watermark_reason_for_limit(
 }
 
 /// **每笔取证摘要**（D1，期 2b）：`batch` 响应顶层 `stroke_evidence` 的一项 ——
-/// 与 `calls` 同下标（`stroke_evidence.len() == count` 本身就是一条恒等式 ✓）。
-///
-/// 字段名与 `brush_stroke` 回执一致（A1/A2 的定义，不另起名字 ✓）：
-/// `landed` + `painted_pixels_clipped` + `ink_mass`（墨量，Σalpha）+
-/// `max_channel_delta`。`medium_stroke` 的同义词**只在 batch 路径组装时归一**
-///（不改 medium 的回执 ✓）：`painted_pixels` 即 clipped（无选区裁剪）、
-/// `paint_delta` 即 `max_channel_delta`。
-/// 非笔触类子调用只有 `{index, tool, ok: true}`（不是笔，没取证可言 ⇒ 不编数字 ✓）；
-/// 失败的子调用带完整 `error`（与 `failed_calls` 里的同一份渲染错误 ✓）。
-/// 字段缺失时给 `null` 而不是 0（**可观测** ✓：断言断数值时 `null` 会红，0 会谎报 ✓）。
 fn batch_stroke_evidence(index: usize, name: &str, value: &Value, failed: bool) -> Value {
     if failed {
         return json!({
@@ -20231,29 +17630,6 @@ fn batch_stroke_evidence(index: usize, name: &str, value: &Value, failed: bool) 
 }
 
 /// **batch `validate_only` 干跑回执**（报告 4 小修，opt-in，缺省关）：
-/// 只校验、不执行。校验 = 正常路径逐笔执行前做的同一套检查（工具存在 +
-/// 不嵌套 batch + `validate_args`），只是**提前对全部子调用做完**，而不是
-/// 执行到第几笔才发现第几笔有问题。
-///
-/// 形状（与正常回执同口径，便于调用方复用同一读取逻辑）：
-/// - `ok` / `validated`：校验全过才为 `true`（干跑下 `ok` = 校验结论，不是
-///   “执行成功”——因为根本没执行，见 `executed: false`）；
-/// - `executed: false` 恒真：干跑不建 changeset、不改 `ctx`、不落原子；
-/// - `failed_calls`：与正常路径**同一形状**（`{index, name, error}`），列出
-///   校验失败项；无名子调用（缺 `tool`/`name`）的 `name` 为 `null`（正常路径
-///   里它是整批硬错，干跑下改列为失败项——干跑的本意就是把问题一次列全）；
-/// - `validated_calls`：每笔 `{index, tool, ok}` 一览（错误详情只在
-///   `failed_calls` 里，不重复贴）；
-/// - 恒等式与正常回执一致：`ok_count + fail_count == count`，其中 `count`
-///   是子调用个数（不是已执行数——干跑下执行数恒为 0）；
-/// - `changeset_id: null`：干跑不建变更集，`null` 是明说的“没有”，不是缺字段；
-/// - `head`：调用前原样（干跑不落原子 ⇒ 前后不变，调用方可自验）。
-///
-/// **口径边界（明说，不夸大）**：干跑只拦参数面问题（未知工具、未知参数、
-/// 缺必填、类型错、嵌套 batch）；执行期才暴露的问题（图层/文档不存在、画布
-/// 外、预算与水位）干跑拦不住，仍需真实执行才见。另：本函数之前已跑过的
-/// 整批前置门（空批、超 500、子调用 doc_id 不一致）对干跑同样生效——干跑
-/// 不绕过 P-10。
 fn batch_validate_only(ctx: &ToolContext<'_>, registry: &ToolRegistry, calls: &[Value]) -> Value {
     let mut failed_calls: Vec<Value> = Vec::new();
     let mut validated_calls: Vec<Value> = Vec::new();
@@ -20337,11 +17713,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     if calls.len() > BATCH_MAX_CALLS {
         return Err(err_detail!(InvalidArgument, format!("batch 一次最多 {BATCH_MAX_CALLS} 个调用，得到 {} ⇒ 拆成多个 batch 再调", calls.len())));
     }
-    // **P-10（paint-fix-p3）**：子调用的 doc_id 必须与本批一致 ——
-    // 全部子调用共用固定 doc_id 的 ctx，子调用 doc_id 被 validate_args 放行又无人读取，
-    // 静默落错文档是本仓"静默降级"点名的最坏组合。校验在落笔之前做：不一致就整批拒绝，
-    // 一个原子都不落；不带 doc_id 的子调用沿用本批 doc_id。
-    // （按子调用 doc_id 落笔是备选，因跨文档拆变更集语义而不做，另立项评估。）
     for (call_index, call) in calls.iter().enumerate() {
         let sub_doc_id = call
             .get("arguments")
@@ -20355,41 +17726,25 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         }
     }
     let registry = ToolRegistry::full();
-    // **报告 4 小修：`validate_only` 干跑（opt-in，缺省 false）** —— 放在一切
-    // 共享上下文变动（silent / changeset / batch_message）之前：干跑不建
-    // changeset、不改 ctx、不落原子；任一校验失败即整批 fast-fail（回执里
-    // `failed_calls` 列项），全过也只报告校验通过、不转执行。缺省（不传
-    // validate_only）跳过本分支，走下面的老路，一字不动。
     if optional_bool(args, "validate_only").unwrap_or(false) {
         return Ok(batch_validate_only(ctx, &registry, calls));
     }
     let changeset = Changeset::new_id();
-    // **D1（期 2 块 4）**：`silent` 缺省改为 `true` ✓ —— 一等批量工具的缺省就是
-    //   显式传 `silent:false` 可恢复旧行为（中途要看进展仍可用
     let previous_silent = ctx.silent;
     if optional_bool(args, "silent").unwrap_or(true) {
         ctx.silent = true;
     }
-    // **batch 顶层 `wait_for_render`**（反馈报告 2 期 1）：批量作画一键开关 ✓。
-    //     （下一笔回到批值 ✓）；`smart_*` 系内层笔触走自己的 `set_inner_wait_for_render`
     let batch_wait = optional_bool(args, "wait_for_render");
     let previous_wait = ctx.wait_for_render;
     if let Some(wait) = batch_wait {
         ctx.set_wait_for_render(wait);
     }
-    //   （`draw_shape` 这类带预览回执的工具会被连累 ✓）。
     let previous_preview = ctx.preview;
-    // 这期间别的写盘路径没有机会 ⇒ `render.png` 会冻结"整批时长" ✗（实测 300 笔 ⇒ 4~6 分钟 ✓）。
-    //   ⇒ 挂到 `ctx.batch_message` ✓ ⇒ `commit` 收口点把它写进**每条**原子的 `message` ✓
     let previous_message = std::mem::replace(&mut ctx.batch_message, optional_str(args, "message"));
-    //   slim 时只砍逐笔调用回执（calls 为空数组，省掉的条数记在 omitted_calls）；计数、失败项
-    //   （failed_calls 完整保留）、stroke_evidence、atom_ids、head、changeset_id、execution 仍保留。
-    //   注意：精简只改回执形状，不改执行——子调用照常顺序执行、照常落笔。
     let slim_receipt = optional_bool(args, "slim_receipt").unwrap_or(false);
     let preview_every = optional_count(args, "preview_every_n_strokes")?.unwrap_or(0);
     let preview_interval_ms = optional_count(args, "preview_interval_ms")?.unwrap_or(0);
     let mut last_preview = std::time::Instant::now();
-    // batch 内的原子共用一个变更集（5.6：一个 batch 通常对应一个变更集）。
     let previous = ctx.changeset.replace(changeset.clone());
     let mut results = Vec::new();
     let mut atom_ids = Vec::new();
@@ -20406,7 +17761,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             cancelled = Some(error);
             break;
         }
-        //   触发即提前停止：不再开始新子调用，已提交的保留（append-only，不回滚 ✓）。
         if call_index % BATCH_SEGMENT_CALLS == 0 {
             if let Some(reason) = batch_watermark_reason() {
                 stopped_early = Some(reason);
@@ -20459,7 +17813,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 }
                 Ok(()) => match dispatch(spec, ctx, &arguments) {
                     Ok(value) => ok_response(value),
-                    // 单个调用失败不回滚已提交的原子（append-only），逐项报告 5.7 错误。
                     Err(error) => {
                         let rendered = error_response(&error);
                         failed_calls.push(serde_json::json!({
@@ -20472,7 +17825,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                 },
             },
             None => {
-                // 工具不存在也走这里 ⇒ 同样要留痕（第 1000+ 轮）。
                 let rendered = error_response(&err_detail!(InvalidArgument, format!("batch 中的工具 {name} 不存在")));
                 failed_calls.push(serde_json::json!({
                     "index": call_index,
@@ -20491,7 +17843,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         if let Some(atom_id) = value.get("atom_id").and_then(Value::as_str) {
             atom_ids.push(json!(atom_id));
         }
-        // **汇总落墨量**（只有笔触类工具才有这两个字段 ⇒ 其余不计入分母）✓
         if let Some(painted) = value.get("painted_pixels").and_then(Value::as_u64) {
             painted_total += painted;
             stroke_calls += 1;
@@ -20509,7 +17860,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         results.push(json!({"tool": name, "result": value}));
         if want_preview {
             last_preview = std::time::Instant::now();
-            // **落盘那另一半**（测试报告 §一.4 的另一半 ✓）：`render.png` 平时只在"有人请求整幅渲染"时才写 ✓
             if due_by_time {
                 let size = ctx
                     .workspace
@@ -20537,7 +17887,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     ctx.silent = previous_silent;
     ctx.set_wait_for_render(previous_wait);
     ctx.preview = previous_preview;
-    // 撤销本身要提交原子（`ctx.commit` ✓），所以必须放在"取消检查"之外 ✓
     if let Some(error) = cancelled {
         let outcome = revert_changeset_atoms(ctx, &changeset);
         let (reverted, ok) = match outcome {
@@ -20561,7 +17910,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         .document(&ctx.doc_id)
         .map(|document| document.head_seq())
         .unwrap_or(0);
-    //   已提交的保留（append-only，不回滚 ✓），`calls` 里是已完成的子调用结果 ✓，
     if let Some(reason) = stopped_early {
         let mut response = error_response(&err_detail!(ResourceExhausted, reason));
         response["stopped_early"] = json!(true);
@@ -20571,8 +17919,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         response["total_calls"] = json!(calls.len());
         response["segments_completed"] = json!(results.len() / BATCH_SEGMENT_CALLS);
         response["changeset_id"] = json!(changeset);
-        // **精简回执**：提前停也一样砍逐笔调用回执（失败项仍在 failed_calls 里）。
-        //   非精简时这一行与旧行为逐字节同形。
         response["calls"] = if slim_receipt {
             json!([])
         } else {
@@ -20591,8 +17937,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         response["execution"] = execution_report(ctx);
         return Ok(response);
     }
-    // 画师报告："batch → 手动 render_region → 存文件 → 看，4 步 30 秒"✗）。
-    // **复用既有的 `read_render_region`** ✓（不另写渲染 ✓，含它已有的内嵌语义 ✓）。
     let preview_value = if args
         .get("preview")
         .and_then(Value::as_bool)
@@ -20614,15 +17958,11 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     };
     let failed_n = failed_calls.len();
     let total_n = results.len();
-    //   slim 时以空数组代之，省掉的条数记在 omitted_calls；失败项不受影响
-    //   （它们本来就在 failed_calls 里）。非精简时与旧行为完全相同。
     let calls_json = if slim_receipt {
         json!([])
     } else {
         json!(results)
     };
-    // **P5 顶层失败摘要**（报告 4 残留极小项）：只读 `ok` 的调用方在部分失败时
-    //   极小：只取首条的下标/工具名/错误码/原因概要，不复制 `failed_calls` 全量 ✓；
     let failure_summary = match failed_calls.first() {
         None => Value::Null,
         Some(first) => {
@@ -20679,7 +18019,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         "segments_completed": results.len() / BATCH_SEGMENT_CALLS,
         "stopped_early": false,
         "memory_limits": batch_memory_limits_json(),
-        // **批值回显** ✓（反馈报告 2 期 1）：证明顶层 `wait_for_render` 被读过 ✓
         "wait_for_render": batch_wait.map(Value::Bool).unwrap_or(Value::Null),
         "calls": calls_json,
         "stroke_evidence": stroke_evidence,
@@ -20702,11 +18041,6 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 }
 
 /// **这次调用是"同步做完"还是"把活留到下一次渲染"** ✓（外部测试报告 P1 的相关项）。
-///
-/// **判据不靠掐表** ✓：只看**未完成的渲染 job 数**（`JobManager::pending` ✓）——
-/// 重型原子（`raster_patch` / `filter` / `retouch` / `liquify` / `declare_head` ✓）
-/// 在 `wait_for_render=false` 或预算用尽时**会留在队列里** ✓，那就是"真的还没做完" ✓。
-/// 于是日志里不再出现"0 s 就返回"这种**看着像做完了**的假象 ✓。
 fn execution_report(ctx: &ToolContext<'_>) -> Value {
     let pending = ctx
         .workspace
@@ -20728,10 +18062,6 @@ fn execution_report(ctx: &ToolContext<'_>) -> Value {
         },
     })
 }
-
-// ---------------------------------------------------------------------------
-// 标注工具
-// ---------------------------------------------------------------------------
 
 fn annotation_target(value: &Value) -> Result<AnnotationTarget> {
     let kind = value
@@ -20795,8 +18125,6 @@ fn write_update_annotation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
     let intent = optional_str(args, "intent")
         .map(|text| AnnotationIntent::parse(&text))
         .transpose()?;
-    // 设计 4.6 只列三态、未规定转换规则：这里只接受 `pending`（重开），
-    // 其余状态转换必须走 resolve_annotation / reject_annotation，避免用 update 绕过状态机。
     let reopen = match optional_str(args, "status") {
         None => false,
         Some(status) if status == "pending" => true,
@@ -20809,7 +18137,6 @@ fn write_update_annotation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         .annotations_mut()
         .update(&id, content, intent, None, ctx.now)?;
     let annotation = if reopen {
-        // 重开会清空 resolved_by/resolved_at。
         document.annotations_mut().reopen(&id, ctx.now)?
     } else {
         annotation
@@ -20880,40 +18207,17 @@ fn read_get_annotation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
 }
 
 /// 参数对象必须是 JSON 对象（工具层统一入口校验）。
-///
-/// 这里做三件事（此前**只检查必填项是否存在** ✗，导致几类静默错误）：
-/// 1. **拒绝未知参数**：拼错的名字（如 `param` 写成 `params`）不会被静默忽略，
-///    而是报错并列出可用参数 —— 对 AI 与人都更有用；
-/// 2. 必填项存在性；
-/// 3. **声明类型校验**（`ParamKind` 此前只用于生成 MCP schema ✗）。
-///
-/// 可选参数显式传 `null` 视为"未提供"（客户端序列化常见）。
-/// **框架级参数**：由调用方（HTTP/MCP）用于定位文档与会话，不属于任何单个工具的参数表，
-/// 但会随参数体一起送达 —— 因此校验时必须放行。
-///
-/// 背景：MCP 层支持"工具参数里的 `doc_id` 优先"（`crates/yanshi-mcp/src/lib.rs`），
-/// 若把未知参数一律拒绝，就会**破坏 MCP 调用** ✗（该风险由 `tool_validation_audit` 与
-/// 既有的 MCP 测试共同暴露）。
 const FRAMEWORK_PARAMS: [&str; 3] = ["doc_id", "actor", "session"];
 
 /// 参数对象必须是 JSON 对象（工具层统一入口校验）。
-///
-/// 三件事（此前**只检查必填项是否存在**，导致几类静默错误）：
-/// 1. **拒绝未知参数**（框架级参数除外）：拼错的名字不会被静默忽略，而是报错并列出可用参数；
-/// 2. 必填项存在性；
-/// 3. **声明类型校验**（`ParamKind` 此前只用于生成 MCP inputSchema）。
 pub fn validate_args(spec: &ToolSpec, args: &Value) -> Result<()> {
     let object = args_object(args)?;
-    // 1) 未知参数（框架级参数除外）。
     for key in object.keys() {
         if FRAMEWORK_PARAMS.contains(&key.as_str()) {
             continue;
         }
         if !spec.params.iter().any(|param| param.name == key) {
             let accepted: Vec<&str> = spec.params.iter().map(|param| param.name).collect();
-            // B 期项 5：batch 顶层误传子工具参数时追加归属提示。
-            // 通用化：对未知 key 在全部工具参数表里匹配归属工具，不硬编码 layer_id；
-            // 只在 batch 上追加（其它工具的报错文本保持原样）。
             let mut detail = format!(
                 "{} 不接受参数 {key}（拼写错误？）；可用参数：{}；框架级参数：{}",
                 spec.name,
@@ -20949,7 +18253,6 @@ pub fn validate_args(spec: &ToolSpec, args: &Value) -> Result<()> {
             }
             continue;
         };
-        // 可选参数显式传 null：视为未提供。
         if value.is_null() && !param.required {
             continue;
         }
@@ -21014,15 +18317,12 @@ fn object_type_name(object_type: ObjectType) -> &'static str {
     }
 }
 
-// **二期语法糖**：SVG `d` 字符串 → subpaths JSON（纯语法层，校验仍走渲染层同一份）。
 #[path = "tools_pathd.rs"]
 mod tools_pathd;
 use tools_pathd::*;
-// **A1 路径数据面**：`get_path` 读回 + `edit_path` 节点级编辑（几何在渲染层纯函数）。
 #[path = "tools_pathdata.rs"]
 mod tools_pathdata;
 use tools_pathdata::*;
-// **Phase 2 拆分**（色彩体系规划）：蒙版工具已搬到「tools_mask.rs」（纯搬运，行为零变化）
 #[path = "tools_mask.rs"]
 mod tools_mask;
 use tools_mask::*;
@@ -21068,11 +18368,9 @@ pub use tools_short_summaries::TOOL_SHORT_SUMMARIES;
 #[path = "tools_effect.rs"]
 mod tools_effect;
 use tools_effect::*;
-// **期 4 D1**：频率分离 / 减淡加深（Retouch 层工具，见 tools_retouch.rs）
 #[path = "tools_retouch.rs"]
 mod tools_retouch;
 use tools_retouch::*;
-// **期 4 D3**：自动模式（Retouch 层工具，见 tools_auto.rs）
 #[path = "tools_auto.rs"]
 mod tools_auto;
 use tools_auto::*;
@@ -21089,19 +18387,11 @@ use tools_vector::*;
 #[path = "tools_bake.rs"]
 mod tools_bake;
 use tools_bake::*;
-// **auto-bake**（bake 二期 item 2）：阈值触发的搭便车压平，见 tools_autobake.rs。
 #[path = "tools_autobake.rs"]
 mod tools_autobake;
 use tools_autobake::*;
 
-
-
 /// **★ 实际渲染后端的标签 ✗ ★**（**第 500 轮 ✓）
-///
-/// **∴ 为什么需要它 ✗**：**两个渲染出口原来**硬编码 `"cpu"`**✗
-///   ⇒ **∴ 而**实测：**GPU 路在跑（**`gpu_stage_calls` 递增 ✓）时**响应仍报 `cpu`** ✓
-///     ⇒ **∴ 于是**：**同一事实**两个口径** ✓
-///       ⇒ **★ 所以 ✗ ★**：**统一读**`yanshi_render::last_backend()`** ✓ ★**** ✓✓
 #[must_use]
 pub(super) fn backend_label() -> &'static str {
     match yanshi_render::last_backend() {
@@ -21111,11 +18401,6 @@ pub(super) fn backend_label() -> &'static str {
 }
 
 /// **★ `max_channel_delta` 为 `null` 时的说明 ✗ ★**（**第 500 轮 ✓）
-///
-/// **∴ 两条都必须**永远为真**✗（**∴ 不许**声称硬件有无 ✓）**：
-///   ⇒ **∴ 走了 GPU 路 ✗**：**纯 GPU 路**不做运行时核对**✓（**用户第 499 轮裁定：不混用 ✓）
-///     ＋ **∴ 走了 CPU 路 ✗**：**本次就是 CPU 算的 ⇒ **没有可比的两条路** ✓
-///       ＋ **∴ 并指出**逐位一致的证据在哪 ✗**（**离线判据 ✓）★**** ✓✓
 #[must_use]
 pub(super) fn delta_note() -> &'static str {
     if backend_label() == "gpu" {
@@ -21125,7 +18410,6 @@ pub(super) fn delta_note() -> &'static str {
     }
 }
 
-// **几何（路线三）**：画布几何工具（resize/scale/rotate/flip/crop/extend）。
 #[path = "tools_geometry.rs"]
 mod tools_geometry;
 use tools_geometry::*;
@@ -21145,9 +18429,6 @@ mod dot_phase_tests {
     }
 
     /// **⇒ 坐标再大，相位也不能**塌成一片** ✅（第 1126 轮）：
-    ///   ⇒ 旧实现 `(x*73856093.0 + y*19349663.0) as i64` 在 `x > 1.2e11` 时**饱和**
-    ///     ⇒ `1e12` 与 `1e12+1` 得到**同一个**相位 ✗ ⇒ 点彩会显出人造的整齐感 ✗
-    ///   **变异**：把那行换回 `as i64` 的写法 ⇒ 本断言**红** ✓（两值相等）
     #[test]
     fn huge_coordinates_do_not_collapse_the_phase() {
         let a = dot_phase(1.0e12, 1.0e12);

@@ -1,17 +1,10 @@
 //! `fill` 必须真的改变像素。
-//!
-//! 用户报告 + API 实测发现的真实缺陷：`fill` 返回 `ok: true` 但**一点像素都不变** ✗。
-//! 根因：`ObjectType` 里**没有 Fill** ✓，fold 按 `payload.type` 决定对象类型、缺省落到
-//! **Stroke** ✗ —— 填充对象于是被当作"没有 points 的笔触"解析，什么都不画 ✓。
-//! 修法：工具层把 `{color, region}` 规范化为矩形形状（`bbox`）并显式声明 `type: "shape"` ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_fill", "human:1", "session:test")

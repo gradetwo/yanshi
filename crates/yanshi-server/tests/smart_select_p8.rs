@@ -1,22 +1,9 @@
 //! **P-8（paint-fix 期 5）**：`smart_select` 回执的 `effective_delta_e` 与
-//! `chain_step_delta_e`。
-//!
-//! **⇒ 两条行为** ✓（各有判据 ✓）：
-//!   ① `effective_delta_e` 必须是 ΔE_max（`wand_thresholds` 的第 1 个元素），
-//!      t=0.25 → 0.1456，t=0.45 → 0.3346 —— 旧代码取第 2 个元素 ΔE_in
-//!      （0.1165 @ t=0.25）错标成 ΔE_max；
-//!   ② `chain_step_delta_e` 必须是 0.5×ΔE_max（链式生长步限），
-//!      t=0.25 → 0.0728，t=0.45 → 0.1673。
-//!
-//! **⇒ 变异** ✓：把 `write_smart_select` 的解构改回 `(_, de_max, _, _)`
-//!   ⇒ ① 红（0.1165 ≠ 0.1456）；删 `chain_step_delta_e` 字段 ⇒ ② 红
-//!   （字段缺失）；把 `WAND_CHAIN_STEP_RATIO` 改成 0.25 ⇒ ② 红。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -52,7 +39,6 @@ fn select_at(workspace: &mut Workspace, tolerance: f64) -> serde_json::Value {
 }
 
 /// **① + ② @ t=0.25** ✓：`effective_delta_e` = ΔE_max = 0.1456，
-/// `chain_step_delta_e` = 0.5×ΔE_max = 0.0728。
 #[test]
 fn receipt_delta_e_at_quarter_tolerance() {
     let mut workspace = workspace();
@@ -75,7 +61,6 @@ fn receipt_delta_e_at_quarter_tolerance() {
 }
 
 /// **① + ② @ t=0.45** ✓：`effective_delta_e` = ΔE_max = 0.3346，
-/// `chain_step_delta_e` = 0.5×ΔE_max = 0.1673。
 #[test]
 fn receipt_delta_e_at_high_tolerance() {
     let mut workspace = workspace();

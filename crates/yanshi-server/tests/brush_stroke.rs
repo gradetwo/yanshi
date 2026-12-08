@@ -1,8 +1,4 @@
 //! **`.myb` 笔刷落笔** ✓（用户裁定采纳 Hokusai ✓；这是把 196 支现成笔刷接进来的那一步 ✓）。
-//!
-//! **为什么要单独测** ✓：这是**第二条笔触引擎** ✓与我们自己的介质插件 ABI 并列 ✓；
-//! 两者都汇进**同一个提交路径**（`store().put` → `import_image` ✓）⇒ 提交语义只有一份 ✓，
-//! 但**点 → 墨**这一段是 Hokusai 的事 ✓ ⇒ 必须有我们自己的断言把它钉住 ✓。
 
 mod common;
 use common::{registry};
@@ -16,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_brush_{}_{}", name, std::process::id()));
@@ -156,10 +151,8 @@ fn a_brush_imported_into_the_cache_shadows_the_bundled_one() {
 }
 
 /// **关于"某些笔刷画不出来"这条旧测试** ✓ —— 它被**证据推翻了** ✗，所以删掉 ✓。
-///
 #[test]
 fn a_smudge_brush_is_deterministic_and_works_over_paint() {
-    //
     let run = |name: &str| -> (u64, Vec<u8>) {
         let root = temp_dir(name);
         let _cleanup_5 = Cleanup(root.clone());
@@ -212,7 +205,6 @@ fn a_smudge_brush_is_deterministic_and_works_over_paint() {
 }
 
 /// **`brush_stroke` 能设颜色** ✓（AI 实测报的 P0 缺口 ✓）—— **判据必须是"两色不同"** ✗。
-///
 #[test]
 fn brush_stroke_accepts_a_colour_and_two_colours_differ() {
     let root = temp_dir("colour");
@@ -295,10 +287,6 @@ fn brush_stroke_accepts_a_colour_and_two_colours_differ() {
 }
 
 /// **`color` 与 `size` 相互独立** ✓ —— **只给颜色、不给 `size`** 时颜色也必须生效 ✓。
-///
-/// ⇒ 只给 `color` 不给 `size` 时颜色被**静默丢掉** ✗：返回 `ok` ✓、画面用的是 `.myb` 自带色 ✗
-/// —— 正是"返回 ok 却没有效果" ✓。判据与上一条同形 ✓：
-///
 #[test]
 fn brush_stroke_colours_without_a_size() {
     let root = temp_dir("colour_no_size");
@@ -366,7 +354,6 @@ fn brush_stroke_colours_without_a_size() {
 }
 
 /// **笔触不许把"区域矩形"烘进对象** ✓ —— 用户报的「`Flat2#1` 画叶子出矩形 artifact」的确切形状 ✓。
-///
 #[test]
 fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
     let root = temp_dir("no_bake");
@@ -445,7 +432,6 @@ fn a_stroke_does_not_bake_its_region_rectangle_into_the_object() {
 }
 
 /// **靠近画布边缘的涂抹必须照样能用** ✓ —— 区域越界时要**裁到画布内** ✓，而不是整块跳过 ✗。
-///
 #[test]
 fn a_smudge_brush_works_at_the_canvas_edge_too() {
     let root = temp_dir("smudge_edge");
@@ -513,7 +499,6 @@ fn a_smudge_brush_works_at_the_canvas_edge_too() {
 }
 
 /// **一笔多色（Loaded Brush）** ✓ —— 用户："一笔一色，花瓣渐变只能分两笔，交界硬" ✗。
-///
 #[test]
 fn brush_stroke_ramps_from_one_colour_to_another() {
     let root = temp_dir("ramp");
@@ -630,7 +615,6 @@ fn brush_stroke_refuses_colour_to_without_colour() {
 }
 
 /// **半透明笔触必须存"纯色 + 低 alpha"** ✓ —— 不许把颜色按覆盖度**预乘**进 RGB ✗。
-///
 #[test]
 fn a_semi_transparent_stroke_stores_the_pure_colour_not_a_premultiplied_one() {
     let root = temp_dir("premultiply");
@@ -684,8 +668,6 @@ fn a_semi_transparent_stroke_stores_the_pure_colour_not_a_premultiplied_one() {
 }
 
 /// **`brush_stroke` 的 `opacity` / `hardness` 真的进到引擎** ✓ ——
-///
-/// **判据（两条都能红 ✓，都不看"返回 ok"✗）**：
 #[test]
 fn brush_stroke_opacity_and_hardness_reach_the_engine() {
     let root = temp_dir("opacity_hardness");
@@ -740,7 +722,6 @@ fn brush_stroke_opacity_and_hardness_reach_the_engine() {
 }
 
 /// **落笔位置就是调用方要的位置** ✓ —— 外部 MCP 报告连着两轮说"坐标非线性偏移"✗，
-///
 #[test]
 fn a_stroke_lands_exactly_where_the_caller_asked() {
     let root = temp_dir("lands_where_asked");
@@ -799,7 +780,6 @@ fn a_stroke_lands_exactly_where_the_caller_asked() {
 }
 
 /// **整条笔迹在画布外 ⇒ 必须报"坐标在画布外"，不许报"换一支笔刷"** ✗。
-///
 #[test]
 fn a_stroke_entirely_outside_the_canvas_says_so_instead_of_blaming_the_brush() {
     let root = temp_dir("outside_canvas");
@@ -836,7 +816,6 @@ fn a_stroke_entirely_outside_the_canvas_says_so_instead_of_blaming_the_brush() {
 }
 
 /// **`classic-knife` 在全硬度／全不透明下必须真的落墨，且硬度必须被读**（第 1098 轮；外部 `qoder` 的 D12）
-///   ① `painted > 0` ⇒ 防「合法参数 + 成功回执 + 零产出」这种**静默失败** ✗
 #[test]
 fn classic_knife_paints_at_full_hardness_and_reads_hardness() {
     let root = temp_dir("d12_knife");
@@ -909,7 +888,6 @@ fn d139_silent_zero_coverage_grid() {
 }
 
 /// **★ 退化成一枚点的笔触必须是「圆斑」而不是「竖条」✗ ★**（外部第 12 轮 · 缺陷 H ✓）
-///
 #[test]
 fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
     let root = temp_dir("dot_shape");
@@ -985,7 +963,6 @@ fn a_degenerate_dot_is_a_round_blob_rather_than_a_vertical_brick() {
 }
 
 /// **P2-8：`#RRGGBBAA` 的半透明 alpha 被静默丢掉**（期 2 块 2）
-///
 #[test]
 fn hex_alpha_warns_only_when_semi_transparent() {
     let root = temp_dir("hex_alpha");
@@ -1039,7 +1016,6 @@ fn hex_alpha_warns_only_when_semi_transparent() {
 }
 
 /// **反馈期 4（5.2 涂抹自动拆分）的测试脚手架** ✓：与本文件既有 `workspace()` 同形，
-/// 只把画布尺寸参数化（既有 helper 写死 400×200，拆分测试要 9000 宽的长笔）。
 fn workspace_sized(root: &std::path::Path, width: u32, height: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
@@ -1079,10 +1055,6 @@ fn zone_diff_count(a: &[u8], b: &[u8], canvas_w: usize, x0: usize, x1: usize) ->
 }
 
 /// **反馈期 4（5.2）**：超预算长涂抹自动拆成一段组、一次 `revert_group` 全收回、
-/// 素 `undo_last` 只撤最后一段（不是整组撤销的等价物）、后段喂得到前段的墨。
-/// 几何（`ramon-Knife`：`smudge = 1.0`、`smudge_length = 0.5`）：
-/// 直线 200→8900（8700px）⇒ 预测 8700 × 100² × 3.5e-4 = 30,450ms > 30,000ms 预算 ⇒
-/// 本测试跑两遍等长涂抹（拆分一次 + 手动分段一次），墙钟约一分钟，属定向测试。
 #[test]
 fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
     let root = temp_dir("smudge_split");
@@ -1176,7 +1148,6 @@ fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
         "两段各有一个提交原子：{split}"
     );
     let split_pixels = render_all(&mut workspace, 9000.0, 300.0);
-    // 涂抹确实改动了红蓝交界区（非空转：两段都真的抹了颜色）。
     assert!(
         zone_diff_count(&base, &split_pixels, 9000, 4300, 4700) > 100,
         "交界区应当被涂抹改动（拆分不是空转）"
@@ -1200,7 +1171,6 @@ fn over_budget_smudge_splits_into_one_group_and_reverts_as_a_whole() {
     );
     let restored = render_all(&mut workspace, 9000.0, 300.0);
     assert_eq!(restored, base, "整组撤完后画面应当回到涂抹前（逐字节）");
-    // 自动拆分的后段喂到底图里确实含前段的墨（不是各抹各的底）。
     for (a, b) in [(200.0, 4550.0), (4550.0, 8900.0)] {
         let made = call(
             &mut workspace,
@@ -1316,7 +1286,6 @@ fn in_budget_smudge_stroke_is_not_split() {
 }
 
 /// **反馈期 4（5.2）**：可达超限仍走原 Err（不拆分、不跑光栅，快拒）。
-/// 500px 路径预测 43,750ms > 30,000ms 预算 ⇒ 原预算 Err（不是拆分错）。
 #[test]
 fn reach_over_cap_smudge_still_errors_without_splitting() {
     let root = temp_dir("smudge_split_reach");

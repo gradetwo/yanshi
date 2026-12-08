@@ -1,20 +1,9 @@
 //! **纹理填充**（`fill_region(texture=…)`）—— 外部第 71 次报告要的那个能力。
-//!
-//! **为什么这几条断言能红**（每条都对准一类"看起来对、其实错了"）：
-//! ① 源位图**左半红、右半蓝** ⇒ 填完之后目标区域**必须同时含红与蓝**
-//!    ⇒ 若取样退化成"全图平均"，整片只剩一个混合色 ⇒ 这条立刻红
-//!    （那正是对方 `E1761` 踩过的坑："平均会让深处看不出纹理" ✓）；
-//! ② `texture.type=region`（从图层形状取）**尚未实现** ⇒ 必须**报错并点名** region
-//!    （静默当"没有纹理"是本仓头号病症 ✓）；
-//! ③ 源矩形离目标太近且 `min_distance` 要求更远 ⇒ 必须**报错并点名** `min_distance`
-//!    （他的 `test1` 红褐竖痕就是采到了洞边缘的过渡色 ✓）；
-//! ④ 响应必须**回显** `source_gap_px`（传了纹理却不说它生效 = 撒谎 ✓）。
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_fill_texture", "human:1", "session:test")
@@ -58,8 +47,6 @@ fn first_layer(ctx: &mut ToolContext<'_>) -> String {
 }
 
 /// 调用一个**必须失败**的工具，返回错误文案（**文案要说清原因** ✓ 不是"出错了" ✗）。
-///
-/// **两条失败路都要认** ✓：工具错误既可能以 `{"ok":false, "context":{"detail":…}}` 返回，
 fn expect_error(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> String {
     let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         registry().call(ctx, name, args)
@@ -126,7 +113,6 @@ fn textured_fill_takes_each_pixel_from_the_source_instead_of_an_average() {
         Some(true),
         "fill_region 没成功：{filled}"
     );
-    // ④ 回显：传了纹理就说明它落地了（不说 = 撒谎）。
     let gap = filled
         .get("texture")
         .and_then(|texture| texture.get("source_gap_px"))
@@ -419,7 +405,6 @@ fn a_path_shaped_texture_fill_only_covers_the_path_not_its_bbox() {
     }
     let mut ctx = context(&mut workspace);
     let layer = first_layer(&mut ctx);
-    // 三角形 (16,16)-(56,16)-(36,56)：质心 ≈ (36,29) 在形内；
     let triangle = json!({
         "kind": "path",
         "subpaths": [{
@@ -519,7 +504,6 @@ fn repeated_pairs(row: &[[u64; 4]], period: usize) -> (usize, usize) {
 
 #[test]
 fn jitter_zero_tiles_exactly_and_jitter_one_breaks_the_period() {
-    // 本判据钉两件**结构**事（不断像素数）：
     for (jitter, expect_periodic) in [(None, true), (Some(1.0), false)] {
         let mut workspace = Workspace::in_memory(DocumentSettings::default());
         let hash = workspace
@@ -619,7 +603,6 @@ fn jitter_out_of_range_is_rejected_by_name() {
 
 #[test]
 fn a_small_source_block_warns_about_repeating_its_features() {
-    // **工具能算的**：目标面积 ÷ 源面积 ≈ 要复制多少次 ✓ ⇒ **超过 ~12 次就提醒** ✓（只提醒、不改行为 ✓）。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -710,7 +693,6 @@ fn a_region_texture_snapshots_the_document_instead_of_being_unsupported() {
     }
     let mut ctx = context(&mut workspace);
     let layer = first_layer(&mut ctx);
-    // 先铺一块**左红右蓝**的"画布内容"（8×8 的两半，落在 (100,4) 附近）。
     let left = registry().call(
         &mut ctx,
         "fill_region",
@@ -740,7 +722,6 @@ fn a_region_texture_snapshots_the_document_instead_of_being_unsupported() {
         "前置：蓝半没画上：{right}"
     );
 
-    // 再从那块区域取纹理，填到 (32,32,32,32)。
     let filled = registry().call(
         &mut ctx,
         "fill_region",
@@ -848,7 +829,6 @@ fn a_region_texture_keeps_the_jitter_knob() {
         }
         let mut ctx = context(&mut workspace);
         let layer = first_layer(&mut ctx);
-        // 铺一块 8×8 的"左红右蓝"（源区在 (52,4)），再用 region 把它填到别处。
         for (x, color) in [
             (52.0, json!([255, 0, 0, 255])),
             (56.0, json!([0, 0, 255, 255])),
@@ -914,7 +894,6 @@ fn a_region_texture_can_be_scoped_to_one_layer() {
         new_document(&mut ctx);
     }
     let mut ctx = context(&mut workspace);
-    // L_ref：左红右蓝（源区就取这一块）
     let made = registry().call(&mut ctx, "create_layer", &json!({"layer_id": "L_ref"}));
     assert_eq!(
         made.get("ok").and_then(Value::as_bool),
@@ -940,7 +919,6 @@ fn a_region_texture_can_be_scoped_to_one_layer() {
             "前置：L_ref 上色失败：{painted}"
         );
     }
-    // L_top：把**同一块源区**刷成绿（合成里会盖住 L_ref）
     let made_top = registry().call(&mut ctx, "create_layer", &json!({"layer_id": "L_top"}));
     assert_eq!(
         made_top.get("ok").and_then(Value::as_bool),
@@ -1160,7 +1138,6 @@ fn seam_min_error_makes_a_hard_cut_while_linear_blends() {
 
 #[test]
 fn a_tiny_patch_candidate_pool_warns_about_checkerboards() {
-    // ⇒ 工具必须**当场提醒**（只提醒、不改行为 ✓）：候选池 = `(w-patch+1)×(h-patch+1)` ✓。
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1309,7 +1286,6 @@ fn the_min_error_seam_stays_continuous_between_adjacent_rows() {
 
 #[test]
 fn patch_mode_has_no_periodic_peak_at_several_shifts() {
-    // 判据断结构量：横向 32 个采样点在位移 **4 / 8 / 12** 上，
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()
@@ -1439,7 +1415,6 @@ fn the_response_echoes_the_mode_and_seam_that_ran() {
 
 #[test]
 fn the_same_texture_and_region_synthesise_the_same_content_anywhere() {
-    // 判据断结构量：同一文档里**两处不同位置**用**同一纹理同一参数**填，
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let hash = workspace
         .store()

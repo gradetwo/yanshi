@@ -1,5 +1,3 @@
-//
-//
 use std::time::Instant;
 
 const LEN: usize = 2400 * 700 * 4; // **∴ 4K 分带的图层缓冲 ✓

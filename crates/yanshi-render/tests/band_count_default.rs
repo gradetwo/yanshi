@@ -1,24 +1,4 @@
 //! **★ 默认带数要**夹住**，**而**显式设置必须被尊重 ✗ ★**（第 23 轮 ✓；**阶段一第 5 条的落地判据 ✓**）。
-//!
-//! **∴ 为什么这条判据**不看墙钟** ✗ ★**：**墙钟**在**共享机器**上**会漂**✗
-//!   ⇒ **∴ 而**"**实际用了几条带**"**是**确定的整数 ✓**（`RenderStats::parallel_chunks` ✓）**
-//!     ⇒ **★ 所以**：**本判据**只断言带数**✗ ⇒ **∴ 它**永不 flaky ✓ ★**** ✓✓
-//!
-//! **∴ 判据背后的实测（**release ／ 4K ／ 4 层 ／ 本机 4 核 ✓）★**：
-//! ```text
-//! 1 带：墙钟 2818.2｜CPU 2770｜小页错误 341239｜VmHWM 1.09 GB
-//! 2 带：墙钟 2159.8／2169.4／2175.6｜CPU 3670／3620／3630｜VmHWM 1.42 GB
-//! 3 带：墙钟 2217.1｜CPU 4780
-//! 4 带：墙钟 2395.5／2204.3｜CPU 5070／4770｜VmHWM 1.48 GB
-//! ```
-//! ⇒ **∴ 2 带在**墙钟／CPU／驻留**三项上都最好 ✗ ⇒ **∴ 而 3／4 带**CPU 高约 31% ✓**
-//!   ⇒ **∴ 且**已排除「**池预算少算 ✓」这个嫌疑（**§21.2 ✓）⇒ **∴ 主因是**内存带宽／L3 争用 ✓**** ✓✓
-//!
-//! **∴ 变异 ✗ ★**：**把 `workers()` 里的 `.min(DEFAULT_BAND_CAP)` 去掉** ✗
-//!   ⇒ **∴ 第一条断言**必红 ✓**（**本机 ≥ 3 核时 `parallel_chunks > 2` ✓）** ✓✓
-//!
-//! **∴ 借鉴对应 ✗**：**Krita 的**LoD／分块**与 **GIMP 的**tile 化**都表明 ✗**
-//!   **并发粒度**不是**越细越好**✗（**∴ 内存带宽**是**共同约束 ✓）** ✓✓
 
 mod common;
 use common::{layer};
@@ -27,7 +7,6 @@ use yanshi_core::blob::MemoryBlobStore;
 use yanshi_core::state::{DocumentState, Object, ObjectType, Transform};
 use yanshi_render::render::DEFAULT_BAND_CAP;
 use yanshi_render::{Renderer, TileGrid};
-
 
 fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
     Object {
@@ -78,7 +57,6 @@ fn default_band_count_is_capped_and_explicit_is_honoured() {
     let store = MemoryBlobStore::new();
     let region = yanshi_core::Bbox::new(0.0, 0.0, 1024.0, 512.0);
 
-    // **① 默认。**
     let mut default_renderer =
         Renderer::new(TileGrid::new(256, state.width, state.height).unwrap());
     let default_out = default_renderer

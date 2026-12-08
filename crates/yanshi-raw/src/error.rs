@@ -1,7 +1,6 @@
 //! 展开链的结构化错误（口径对齐设计 5.8 错误分类表：零 panic、响亮失败）。
 
 /// yanshi-raw 的全部失败形态。解码与展开任一环节失败都走这里，
-/// 不许静默降级、不许画半张图（设计 NF2）。
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum RawError {
     /// 解码器拒绝（文件损坏／格式不支持／未知机型），含解码器错误原文。

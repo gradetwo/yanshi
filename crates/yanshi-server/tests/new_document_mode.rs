@@ -1,17 +1,9 @@
 //! **`new_document` 的 `mode` 参数** ✓（反馈报告 2 §4.6 期 2）。
-//!
-//! **钉住** ✓：① 缺省 open = 今天的行为（同 id ⇒ 打开、内容不动、传入的宽高与背景
-//! 原样列在 ignored 里）；② mode=create 在已存在时报错（不打开、不清空）；
-//! ③ mode=reset 在已存在时删后重建空白（新尺寸生效、旧墨归零）；
-//! ④ mode=reset 在不存在时就是新建（不谎报 reset）；⑤ 非法 mode 报错且报出合法取值；
-//! ⑥ reset 遵循与 delete_document 相同的权限闸（editor 不能跨文档删）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace, session_doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, session_doc, "human:1", "session:test")

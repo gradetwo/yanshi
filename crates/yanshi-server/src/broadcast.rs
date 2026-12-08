@@ -1,14 +1,4 @@
 //! 广播策略：控制流与数据流（设计文档 6.8 / 12.8）。
-//!
-//! | 类型 | 内容 | 广播策略 |
-//! |---|---|---|
-//! | **控制流** | **所有原子元数据**（全部 kind） | **全局广播** |
-//! | **数据流** | Tile 位图、缩略图位图、blob 二进制 | 视口订阅过滤 / 按需拉取 |
-//!
-//! 划界依据：客户端折叠状态需要**全部**原子元数据——创建类原子同样影响对象树，
-//! 漏收即状态不一致。原子元数据很小（大二进制已外置至 CAS），全量广播成本可忽略。
-//!
-//! 通道分工（6.7）：MCP stdio 走「提交 + 轮询」，不做推送；WS 推送只服务 Web 客户端。
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,15 +10,9 @@ use yanshi_render::tile::TileKey;
 pub type SubscriberId = u64;
 
 /// 单个订阅者队列的**数据流**上限（事件数）。
-///
-/// 超过后**只丢数据流**（tile / 缩略图）：它们可以按需重取；
-/// **控制流（原子）绝不因它丢**——丢了客户端折叠状态会与服务端静默不一致。
 pub const QUEUE_DATA_LIMIT: usize = 256;
 
 /// 单个订阅者队列的**硬上限**（事件数）。
-///
-/// 标记溢出并由推送线程断开连接（客户端重连后重新同步）。上限本身把慢客户端的
-/// 内存占用钉住（审计 P1-3）。
 pub const QUEUE_HARD_LIMIT: usize = 1024;
 
 fn is_data_event(event: &BroadcastEvent) -> bool {
@@ -80,10 +64,6 @@ fn default_zoom() -> f64 {
 
 impl Broadcaster {
     /// **★ 所有订阅者视口的**并集**（视口淘汰要用 ✓，2026-10-15 ✓）★**
-    ///
-    /// **★ 保守规则 ★**：**只要有一个订阅者没声明视口（`None`）⇒ 返回 `None`** ✓；
-    /// **零订阅者**也返回 `None` ✓（没有信息 ⇒ 不淘汰 ✓，安全优先 ✓）
-    ///
     pub fn viewport_union(&self) -> Option<Bbox> {
         let mut union: Option<Bbox> = None;
         for subscriber in self.subscribers.values() {
@@ -102,10 +82,6 @@ impl Broadcaster {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum BroadcastEvent {
     /// 控制流：原子元数据（大二进制已外置至 CAS，原子本体体积可忽略）。
-    ///
-    /// 这里携带**完整原子**而非仅摘要：客户端折叠状态需要全部原子（含创建类与
-    /// 载荷里的对象 id / 点列 / 颜色），只发 id/kind 会让客户端与服务端状态不一致
-    /// （6.8 的划界依据）。位图仍然不在广播里，客户端按需从 CAS 拉取。
     Atom {
         /// 原子 id。
         atom_id: String,
@@ -259,8 +235,6 @@ impl Broadcaster {
     }
 
     /// 控制流：把原子元数据广播给所有接收推送的订阅者。
-    ///
-    /// 不按视口过滤——漏收创建类原子会让客户端折叠状态与权威状态不一致。
     pub fn publish_atom(&mut self, atom: &Atom) -> Vec<Delivery> {
         let event = BroadcastEvent::Atom {
             atom_id: atom.id.clone(),
@@ -313,7 +287,6 @@ impl Broadcaster {
                 })
                 .collect();
             if visible.is_empty() {
-                // 视口与该批 tile 完全不相交：整批过滤。
                 self.stats.data_filtered += keys.len() as u64;
                 continue;
             }
@@ -381,7 +354,6 @@ impl Broadcaster {
     }
 
     /// 入队；返回是否真的排进去了（被上限丢掉的事件不计入投递）。
-    ///
     fn enqueue(&mut self, id: SubscriberId, event: BroadcastEvent) -> bool {
         let Some(queue) = self.queues.get_mut(&id) else {
             return false;
@@ -458,7 +430,6 @@ mod tests {
     }
 
     /// **★ `viewport_union` 的**保守规则**（2026-10-15 ✓）★**
-    ///
     #[test]
     fn viewport_union_is_conservative() {
         let mut broadcaster = Broadcaster::new();
@@ -541,13 +512,11 @@ mod tests {
         let near = broadcaster.subscribe("session:a", PushChannel::WebSocket);
         let far = broadcaster.subscribe("session:b", PushChannel::WebSocket);
         let no_viewport = broadcaster.subscribe("session:c", PushChannel::WebSocket);
-        // 视口覆盖 512×256 → 恰好包含 tile (0,0) 与 (1,0)。
         broadcaster.set_viewport(near, Some(Bbox::new(0.0, 0.0, 512.0, 256.0)), 1.0);
         broadcaster.set_viewport(far, Some(Bbox::new(8192.0, 8192.0, 64.0, 64.0)), 1.0);
 
         let keys = vec![TileKey::new(0, 0), TileKey::new(1, 0), TileKey::new(64, 64)];
         let deliveries = broadcaster.publish_tiles(256, &keys);
-        // near 收到 (0,0) 与 (1,0)；far 全部被过滤；无视口者按需全量。
         assert_eq!(deliveries.len(), 2);
         let near_events = broadcaster.drain(near);
         match &near_events[0] {
@@ -559,7 +528,6 @@ mod tests {
         assert!(broadcaster.drain(far).is_empty(), "视口外不推送数据流");
         assert_eq!(broadcaster.drain(no_viewport).len(), 1);
         let stats = broadcaster.stats();
-        // far 的 3 个 tile 全部被过滤；near 的 (64,64) 也被过滤。
         assert_eq!(stats.data_filtered, 4);
         assert_eq!(stats.data_deliveries, 2);
     }
@@ -594,7 +562,6 @@ mod tests {
     }
 
     /// **慢客户端（审计 P1-3）**：数据流排队到上限就被丢，**控制流不丢**。
-    ///
     #[test]
     fn queue_drops_data_flow_before_control_flow() {
         let mut broadcaster = Broadcaster::new();
@@ -665,7 +632,6 @@ mod tests {
         for _ in 0..QUEUE_DATA_LIMIT {
             broadcaster.publish_tiles(256, &keys);
         }
-        // 再灌控制流把队列正好填到硬上限（256 条数据流 + 768 条控制流）。
         for seq in 0..(QUEUE_HARD_LIMIT - QUEUE_DATA_LIMIT) {
             broadcaster.publish_job_finished(format!("job_{seq}"), "committed");
         }
@@ -681,7 +647,6 @@ mod tests {
             !broadcaster.take_overflowed(web),
             "队列里还有数据流可挤 ⇒ 不算溢出"
         );
-        // 把剩下的数据流全部挤掉仍未溢出；再挤不出来时才算溢出。
         for seq in 0..QUEUE_DATA_LIMIT - 1 {
             broadcaster.publish_job_finished(format!("job_more_{seq}"), "committed");
         }

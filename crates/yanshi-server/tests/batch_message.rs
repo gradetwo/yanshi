@@ -1,19 +1,8 @@
 //! **`batch.message` 必须真的写进原子**（第 724 轮；外部审计 S-02 第 ① 组）
-//!
-//! **⇒ 缺陷**：`message` 在注册表里声明了 ✓，而 handler **从没读过** ✗
-//!   ⇒ 调用方写了说明，**原子上什么也没有** ✓ —— 而 `Atom::message` 早就有、
-//!   `get_atom`／`get_stroke_log` 也都会回它 ⇒ 「声明了但不生效」= 静默降级 ✓。
-//!
-//! **⇒ 判据**（读侧用第 723 轮打通的 `get_stroke_log.message` ✓）：
-//! ① `batch` 带 `message` 画一笔 ⇒ 日志里那条的 `message` **等于**写入值 ✓；
-//! ② 再跑一个**不带** `message` 的批 ⇒ 那条的 `message` 必须是 `null` ✓（不许泄漏 ✓）。
-//! **变异**：让 handler 不读 `message` ⇒ ① 红 ✓；忘记还原 `ctx` ⇒ ② 红 ✓。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_bmsg", "human:1", "session:test")

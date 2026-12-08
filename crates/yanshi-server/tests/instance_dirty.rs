@@ -1,12 +1,4 @@
 //! 实例的**脏区传播**（设计 544："结构 dirty 的传播闭包包括实例引用 master 的传播"）。
-//!
-//! **先取证再动手** ✓ —— 本轮开工前我怀疑这里有一个真 bug ✗：
-//! 脏区规划用只吃 `&Object` 的 `object_bbox` ✓ ⇒ 实例包围盒**未知** ✓ ⇒
-//! 会落进"整层失效"的兜底 ✓。查完发现：**正确性没问题** ✓（兜底保住了 ✓），
-//! 只是**粒度很粗** ✓（一个实例动一下、整层重渲染 ✓）。
-//! 所以本轮的判据不是"有没有残留像素" ✗，而是"**是否精确**" ✓ ——
-//! 而这恰好也要**同时**做传播 ✓：一旦实例有了精确包围盒 ✓，
-//! master 改动若**不**传播到实例 ✓，实例的旧像素就会留在屏幕上 ✗（精度与传播是一对改动 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -14,8 +6,6 @@ use serde_json::json;
 use yanshi_core::{Atom, AtomKind, Bbox};
 use yanshi_render::dirty::{dependents_of, plan_dirty, DirtyKind};
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_idirty", "human:1", "session:test")
@@ -60,7 +50,6 @@ fn moving_a_master_invalidates_the_instances_that_reference_it() {
                     "local_transform": {"matrix": [1, 0, 0, 1, 120, 0], "pivot": [0, 0]}}),
         );
     }
-    // 依赖查询 ✓（`get_dependency_graph` 用的就是它 ✓）。
     let before = state_of(&mut workspace);
     assert_eq!(
         dependents_of(&before, "master"),

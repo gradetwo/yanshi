@@ -1,17 +1,10 @@
 //! 插件介质描述符：**`id + version` 随原子记录，升级不自动改变旧文档渲染** ✓
-//! （设计 11.1 的插件章节明确要求这两条 ✓）。
-//!
-//! 本文件先落"记录 + 校验 + 不变量"这三块基石 ✓ —— 真正的插件执行（油画等介质）
-//! 需要宿主侧的 WASM 运行时 ✓，属后续切片 ✓；但"旧文档渲染不被升级改写"这条不变量
-//! 必须**从第一天起**就成立 ✓，否则日后无法保证历史可复现 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_medium", "human:1", "session:test")

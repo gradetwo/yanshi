@@ -1,7 +1,4 @@
 //! C1-b 判据：预览档展开（`DevelopOptions.max_output_edge`）。
-//! 断结构与恒等式：尺寸被压到长边 = cap、record 如实记档、全档
-//! 逐位不变（None 时整步跳过）、越界响亮报错、旧记录（无
-//! `developed_max_edge` 字段）解析为全档。
 
 use yanshi_raw::frame::{CalibrationMatrix, CfaGrid, CfaPattern, Channel, RecordContext};
 use yanshi_raw::import::parse_raw_options;
@@ -41,7 +38,6 @@ fn preview_edge_caps_output_and_is_recorded() {
     let frame = gradient_frame(1600, 1200);
     let ctx = RecordContext::default();
 
-    // 预览档：长边恰为 cap、短边按比例（1200×800÷1600 = 600）。
     let options = DevelopOptions {
         max_output_edge: Some(800),
         ..DevelopOptions::default()
@@ -59,12 +55,10 @@ fn preview_edge_caps_output_and_is_recorded() {
         image.notes
     );
 
-    // 全档：尺寸原样、record 不记档。
     let full = develop(&frame, &DevelopOptions::default(), &ctx).expect("全档展开");
     assert_eq!((full.width, full.height), (1600, 1200));
     assert_eq!(full.record.developed_max_edge, None);
 
-    // cap ≥ 长边：尺寸不变，但档位照样记（记的是「按预览档展开」）。
     let options = DevelopOptions {
         max_output_edge: Some(8192),
         ..DevelopOptions::default()
@@ -76,8 +70,6 @@ fn preview_edge_caps_output_and_is_recorded() {
 
 #[test]
 fn preview_downscale_preserves_constant_field() {
-    // 恒色场经面积加权降采样仍是恒色场（内区逐像素近恒等）：
-    // 滤波若权重归一错了，这里立刻露馅。
     let (w, h) = (240usize, 160usize);
     let grid = CfaGrid::from_bayer(CfaPattern::Rggb);
     let mut frame = gradient_frame(w, h);
@@ -98,7 +90,6 @@ fn preview_downscale_preserves_constant_field() {
     };
     let preview = develop(&frame, &options, &ctx).expect("预览档");
     assert_eq!((preview.width, preview.height), (64, 42));
-    // 内区同位像素：预览（降采样自同一恒色场）与全档之差应 ~0。
     let (fx, fy) = (120usize, 80usize);
     let (px, py) = (32usize, 21usize);
     for c in 0..3 {
@@ -157,10 +148,8 @@ fn raw_options_preview_max_edge_parsing() {
     let parsed = parse_raw_options(Some(&serde_json::json!({"preview_max_edge": 800})))
         .expect("合法 preview_max_edge 应可解析");
     assert_eq!(parsed.develop.max_output_edge, Some(800));
-    // 缺省（不给键）= 全档。
     let parsed = parse_raw_options(None).expect("空 options");
     assert_eq!(parsed.develop.max_output_edge, None);
-    // 越界／类型错：逐项响亮报错。
     for bad in [
         serde_json::json!({"preview_max_edge": 63}),
         serde_json::json!({"preview_max_edge": 8193}),

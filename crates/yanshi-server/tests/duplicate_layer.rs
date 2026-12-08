@@ -1,17 +1,9 @@
 //! **复制图层** ✓（用户点名的图层功能之一 ✓，后端此前没有 ✗）。
-//!
-//! 断言集中在三件**容易做错**的事上 ✓：
-//! ① 副本**连对象一起**复制（不是空壳 ✓）；
-//! ② 副本落在原图层**正上方** ✓ —— 这需要同时提交完整 z 序 ✓，只给 `z_index + 1` 会**撞号** ✓，
-//!    撞号后由 id 决定先后 ✓ ⇒ "有时在上面、有时在下面" ✗（最难察觉的一类错 ✓）；
-//! ③ 一次变更集 ⇒ **一次撤销**干净 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_dup", "human:1", "session:test")

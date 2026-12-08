@@ -1,13 +1,4 @@
 //! **`export_timelapse`（绘画过程视频导出）的工具面测试**。
-//!
-//! **测试分工（所有者裁定：这个功能不在 GitHub CI 上测真编码）**：
-//! - 帧管线逻辑（选帧/缩放/缺 ffmpeg 文案）由 `tools_timelapse` 的单元测试
-//!   用假 sink 覆盖，**不依赖 ffmpeg**，哪里都能跑；
-//! - 本文件的常驻用例只断言**两个世界都成立**的不变量（空过程报错、
-//!   有 ffmpeg 就成功且有文件 / 没 ffmpeg 就报缺失错误且不留文件）；
-//! - 真编码端到端（ffprobe 验流、抽帧对内容、千笔耗时）是**本地验证**：
-//!   需 `YANSHI_TEST_TIMELAPSE_E2E=1` 才跑，缺 ffmpeg/ffprobe 时打印原因
-//!   并 skip —— CI 不必装 ffmpeg、更不会因此变红。
 
 mod common;
 use common::{registry};
@@ -22,9 +13,7 @@ impl Drop for Cleanup {
     }
 }
 
-
 fn workspace_with_doc(doc_id: &str, width: u32, height: u32) -> Workspace {
-    // 资产目录指向仓库里的 assets/（brush_stroke 的 .myb 在那里，与 brush_stroke.rs 同一做法）。
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =
         Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets));
@@ -131,7 +120,6 @@ fn export_either_succeeds_fully_or_fails_without_a_trace() {
         let bytes = std::fs::metadata(&out).unwrap().len();
         assert!(bytes > 0, "MP4 不应为空");
         assert_eq!(result["bytes"], json!(bytes), "{result}");
-        // job 里能读到同一份结果。
         let job = call(
             &mut workspace,
             "doc_dual",
@@ -241,7 +229,6 @@ fn png_mean_rgb(bytes: &[u8]) -> (f64, f64, f64) {
 }
 
 /// **真编码端到端（本地验证）**：混合 brush_stroke / medium_stroke / draw_shape
-/// 画两段，ffprobe 验流参数，抽帧与两个阶段的 export_png 分别对内容。
 #[test]
 fn e2e_real_encode_matches_probe_and_stage_renders() {
     if !e2e_gate() {
@@ -260,7 +247,6 @@ fn e2e_real_encode_matches_probe_and_stage_renders() {
     );
 
     let draw_phase = |workspace: &mut Workspace, offset: f64, green: u8| {
-        // 3 个形状 + 1 笔 brush + 1 笔 medium = 5 个 atom。
         for index in 0..3 {
             let made = call(
                 workspace,
@@ -300,7 +286,6 @@ fn e2e_real_encode_matches_probe_and_stage_renders() {
     };
 
     draw_phase(&mut workspace, 10.0, 80);
-    // 阶段一结束：atoms = create(1) + layer(1) + 5 = 7。先存一张阶段图。
     let dir = std::env::temp_dir().join(format!("yanshi_timelapse_e2e_{}", std::process::id()));
     let _cleanup_1 = Cleanup(dir.clone());
     let _ = std::fs::remove_dir_all(&dir);
@@ -335,7 +320,6 @@ fn e2e_real_encode_matches_probe_and_stage_renders() {
     assert_eq!(result["frames"], json!(2), "{result}");
     assert_eq!(result["atoms"], json!(12), "{result}");
 
-    // 同一文档再导一次：MP4 字节不必一致（编码器时间戳），但帧数/时长必须一致。
     let video2 = dir.join("process2.mp4");
     let again = call(
         &mut workspace,
@@ -381,8 +365,6 @@ fn e2e_real_encode_matches_probe_and_stage_renders() {
 }
 
 /// **千笔级耗时（本地验证）**：1100 个 atom 的文档导出，打印分段耗时供记录，
-/// 只断言「帧数与计划一致、文件可被 ffprobe 读」——耗时数字不做硬断言
-/// （机器差异太大，写进 README 由人读）。
 #[test]
 fn e2e_thousand_atom_document_timing() {
     if !e2e_gate() {
@@ -463,10 +445,6 @@ fn e2e_thousand_atom_document_timing() {
 }
 
 /// **E3：`export_timelapse` 回执回传分段账（apply／render／shrink 三段 ms）**。
-///
-/// **四层齐**：实现（`ReplayOutcome` 三段 + 回执三字段）／输入能触发
-/// （有 ffmpeg 时 6 形状真编码一趟）／断言（三字段是 u64、apply＋render
-/// 没 ffmpeg 时跳过（缺失路径已由常驻用例覆盖）；小工作量下 apply／render
 #[test]
 fn export_timelapse_receipt_carries_segment_ms() {
     if !ffmpeg_available() {
@@ -527,7 +505,6 @@ fn export_timelapse_receipt_carries_segment_ms() {
         json!(0),
         "MCP 路无原子级 shrink ⇒ shrink_ms 恒为 0：{result}"
     );
-    // 先断键存在：缺键时 `result[field]` 也会返回 Null，单断 `is_null()` 是安慰剂。
     for field in ["scale_ms", "write_ms"] {
         assert!(
             result.get(field).is_some(),

@@ -1,24 +1,4 @@
 //! **★ GPU 量化微基准（macOS／Linux 通用）✗ ★**
-//!
-//! **∴ 为什么需要它 ✗**：`tool-macos-gpu-benefit.mjs` 测的是**端到端** `render_region` ✓
-//!   ⇒ **∴ 而** L4 上的规模曲线测的是**纯量化**（f32→u8，不含合成 ✓）
-//!     ⇒ **∴ 两种口径**不能直接比** ✓
-//!       ⇒ **∴ 于是**：本 binary 只测量化一步 ✓，与 L4 的 `gpu_scale_sweep` 同口径 ✓
-//!         ⇒ **∴ macOS 上也能画出**规模曲线** ✓ ★**** ✓✓
-//!
-//! **∴ 用法 ✗**：
-//!   `cargo build --release -p yanshi-http --bin gpu_quantize_bench --features gpu`
-//!   `./target/release/gpu_quantize_bench --sizes 1000,3000,10000,30000,100000,300000,1000000,4000000 --runs 5`
-//!
-//! **∴ 输出 ✗**：JSON 数组到 stdout，每项：
-//!   `{ n, cpu_ms, gpu_ms, cpu_used_ms, gpu_used_ms, max_channel_delta, adapter_note }`
-//!   （ms 均为 5 次中位数；`cpu_used_ms`／`gpu_used_ms` 为进程 CPU 时间中位数 ✓）
-//!
-//! **∴ CPU 时间口径 ✗**：`libc::getrusage(RUSAGE_SELF)` ✓
-//!   ⇒ **∴ macOS／Linux 通用** ✓（**∴ 不像 `/proc/self/stat` 只在 Linux 有 ✓**）
-//!
-//! **∴ 硬约束 ✗**：`max_channel_delta` 必须为 0 ✓（**∴ GPU 与 CPU 逐位一致 ✓**）
-//!   ⇒ **∴ 若**非 0 ⇒ **∴ 本项 `ok: false`** ✓**** ✓✓
 
 #![cfg(feature = "gpu")]
 
@@ -37,13 +17,6 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 /// **★ 进程 CPU 时间（秒）★**：`getrusage(RUSAGE_SELF)` 的 utime+stime ✓
-///
-/// ```
-/// error[E0425]: cannot find type `rusage` in crate `libc`
-/// error[E0425]: cannot find function `getrusage` in crate `libc`
-/// error: could not compile `yanshi-http` (bin "gpu_quantize_bench")
-/// ```
-/// ⇒ 用 `#[cfg(unix)]` 分开 ✓：非 Unix 返回 **`None`** ✓（**不是** `0.0` ✗ ——
 #[cfg(unix)]
 fn proc_cpu_seconds() -> Option<f64> {
     unsafe {
@@ -109,7 +82,6 @@ fn parse_args() -> (Vec<usize>, usize) {
 fn main() {
     let (sizes, runs) = parse_args();
 
-    // **∴ LUT 与 L4 测试同一张表 ✓**（`yanshi_render::color::srgb_encode_table` ✓）
     let lut = yanshi_render::color::srgb_encode_table();
     let quantizer = match yanshi_gpu::Quantizer::new(lut) {
         Ok(q) => q,

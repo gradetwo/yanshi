@@ -1,17 +1,4 @@
 //! **`list_atoms` 的 `truncated` 不许假阳性**（第 733 轮；外部审计 S-07 第 ② 项）
-//!
-//! **⇒ 缺陷**：`truncated = hits.len() >= limit` ✗ ⇒
-//!   ① 匹配数**正好等于** `limit`、后面**没有**更多 ⇒ 也报 `truncated: true` ✓（假阳性 ✓）；
-//!   ② `limit: 0` ⇒ `0 >= 0` ⇒ 同样报截断 ✓（而一条都没返回 ✓）。
-//!
-//! **⇒ 为什么必须传 `include_non_stroke: true`** ✓（第 733 轮实测）：
-//!   缺省**只列带 `payload.source` 的笔迹** ✓ ⇒ 我上一轮的测试拿到的 `count` 是 **0** ✗
-//!   ⇒ 断言无从观察 ✓（那次判据被我删掉了 ✓，这是接上它的那次 ✓）。
-//!
-//! **⇒ 判据**（跨 `limit` 的恒等式 ✓）：先问全量得 `total` ⇒
-//!   · `expected = limit > 0 && limit < total`
-//!   · `truncated` 必须等于 `expected` ✓，且 `truncated` 与 `has_more` **一致** ✓
-//! **变异**：改回 `hits.len() >= limit`（且不截断列表）⇒ `limit == total` 那条红 ✓。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
@@ -24,8 +11,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_la", "human:1", "session:test")
@@ -93,7 +78,6 @@ fn list_atoms_only_reports_truncation_when_something_is_left() {
 }
 
 /// **`list_atoms` 必须给出过滤之后的匹配总数**（第 779 轮；外部 `qoder` 报告 D7）
-///
 #[test]
 fn list_atoms_reports_the_total_number_of_matches() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_total_{}", std::process::id()));
@@ -236,9 +220,6 @@ fn brush_call(
 }
 
 /// **P2-4：`total` 只数过滤后的匹配，页满之后记账原子不许混进来**（期 2 块 1）
-///
-///   页满之后所有原子都被**无过滤**计入 `matched`：无 offset 时 `limit=20` 很快填满，随后
-///
 #[test]
 fn list_atoms_total_counts_only_filtered_atoms() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_p24_{}", std::process::id()));
@@ -320,8 +301,6 @@ fn list_atoms_total_counts_only_filtered_atoms() {
 }
 
 /// **D3：上限 500 → 5000，600 笔文档一次取完**（期 2 块 1）
-///
-///   `total` 改成恒等于返回条数 ⇒ 小页上 `total=1≠600` 红（见上一条）✓。
 #[test]
 fn list_atoms_limit_5000_returns_600_strokes() {
     let root = std::env::temp_dir().join(format!("yanshi_atoms_d3_{}", std::process::id()));

@@ -1,8 +1,4 @@
 //! **调色板取色** ✓（目标的第 ① 件 ✓）。
-//!
-//! **两种来源都要测** ✓：内置的（`assets/palettes` ✓ —— 我们真会发出去的那批 ✓）
-//! 与工作区缓存里的（用户导入的 ✓）；**解析器要宽容但绝不骗人** ✗ ——
-//! 认不出的行跳过 ✓，可整份都认不出时必须**明确报错** ✓（而不是回一个空表让人以为"这个板是空的" ✗）。
 
 mod common;
 use common::{registry};
@@ -16,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_palette_{}_{}", name, std::process::id()));

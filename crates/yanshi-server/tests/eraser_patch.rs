@@ -1,7 +1,4 @@
 //! **纯橡皮补丁端到端**（Y26-001 路线 B）：`brush_stroke` 用纯橡皮笔刷擦除
-//! 已有底色 ⇒ 回执 `ok=true` 且渲染上真的少了墨（修前恒 `ok=false`／
-//! `precondition_failed`／`changed_px=0`）；擦除后同一层再画不透明笔 ⇒
-//! 墨恢复（erase 补丁不污染后续 source-over）；无标记的旧补丁语义不变
 ///（由对象解析单测 + 既有回归覆盖，这里只验行为）。
 use serde_json::json;
 use yanshi_core::Bbox;
@@ -83,7 +80,6 @@ fn pure_eraser_stroke_turns_green_and_really_erases() {
     fresh_with_base(&mut workspace);
     let before = render(&mut workspace);
     let center_before = pixel(&before, 64, 32);
-    // 底色带中心必须是不透明底色（否则“擦掉”无从谈起）。
     assert!(
         center_before[3] > 200,
         "底色带中心应不透明，实测 {center_before:?}"
@@ -110,7 +106,6 @@ fn pure_eraser_stroke_turns_green_and_really_erases() {
         rgb_delta > 50,
         "擦除后中心像素 RGB 应大变（底色→底衬），实测 {center_before:?} → {center_after:?}"
     );
-    // 带外像素（底色带外、文档内）必须逐字节不动：擦除不能漏到别处。
     assert_eq!(
         pixel(&before, 10, 60),
         pixel(&after, 10, 60),
@@ -119,7 +114,6 @@ fn pure_eraser_stroke_turns_green_and_really_erases() {
 }
 
 /// **擦除后同一层再画不透明笔 ⇒ 墨恢复**（erase 补丁在下的折叠顺序正确，
-/// 且后续 source-over 不受影响）。
 #[test]
 fn opaque_pen_repaints_over_erased_region() {
     let mut workspace = workspace("repaint");

@@ -1,13 +1,4 @@
 //! 冷启动测量探针（**默认 ignore**，只在有真实 4K 工程时手动跑）。
-//!
-//! 用法：
-//! ```text
-//! YANSHI_COLD_DOC_ROOT=/tmp/cold4k \
-//! YANSHI_COLD_DOC_ID=parrot-4k-bold \
-//!   cargo test -p yanshi-server --test coldstart_measure -- --ignored --nocapture
-//! ```
-//!
-//! 它**只测量、不断言**（数字随机器变化），断言在 `coldstart_reuse.rs` 里。
 
 use std::time::{Duration, Instant};
 
@@ -23,7 +14,6 @@ fn doc_id() -> String {
 }
 
 /// **一次"新客户端连接"**：新 `Workspace` + 打开文档 + 取文档预览（= 走 `ensure_document_thumbnail`）。
-/// 返回 (打开耗时, 预览耗时, 整幅渲染次数, 全量折叠次数)。
 fn connection_preview(root: &str, doc_id: &str) -> (Duration, Duration, usize, usize, usize) {
     let t = Instant::now();
     let mut workspace =
@@ -116,7 +106,6 @@ fn coldstart_connection_costs() {
 }
 
 /// **只测"把整幅 4K 图当预览基座"的固定成本**：解码 + 转线性 + 降采样。
-///
 #[test]
 #[ignore = "需要真实 4K 工程，手动运行"]
 fn persisted_full_frame_decode_cost() {

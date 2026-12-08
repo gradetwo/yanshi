@@ -1,10 +1,4 @@
 //! 逻辑快照与清理策略（设计文档 4.5 / 6.5）。
-//!
-//! **快照不是原子**：它是 L1 旁路缓存，不进入日志、不参与折叠。快照通过
-//! `seq_at` 锚定 `state@seq_n`（5.5 公式求值），带 CRC 自校验与活跃 blob Manifest。
-//!
-//! 清理例外（6.5）：用户显式 `checkpoint` 关联的快照不清理；最近 N 个
-//! `declare_head` 的 base 状态快照保留。
 
 use crate::atom::{AtomId, BlobHash};
 use crate::error::{ErrorCode, ErrorContext, Result, YanshiError};
@@ -79,8 +73,6 @@ impl Snapshot {
     }
 
     /// 由已经求得的状态生成快照（服务端已有 HEAD 状态时避免重复折叠）。
-    ///
-    /// `seq_at` 必须是该状态对应的序列位置（即 `state.head_seq` 或调用方确认的位置）。
     pub fn from_state(seq_at: Seq, base_ref: SnapshotBase, state: DocumentState) -> Result<Self> {
         let manifest: Vec<BlobHash> = state.active_blob_manifest().into_iter().collect();
         let mut snapshot = Self {
@@ -188,8 +180,6 @@ const CRC32_TABLE: [u32; 256] = {
 };
 
 /// 增量 CRC-32：`crc` 为未取反的中间状态，初始调用传入 `0xFFFF_FFFF`，
-/// 最终输出时需取反 `!crc`。与 [`crc32`] 结果一致：
-/// `crc32(data) == !crc32_update(0xFFFF_FFFF, data)`。
 pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     for &byte in data {
         crc = CRC32_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize] ^ (crc >> 8);
@@ -223,9 +213,6 @@ pub struct SnapshotDecision {
 }
 
 /// 判定是否需要生成快照（设计文档 6.5）。
-///
-/// `all_declare_heads_snapshotted` 由调用方保证：重型原子中的 `declare_head`
-/// 必须强制快照（本函数只识别 lag / idle / heavy 三类）。
 pub fn snapshot_decision(
     log: &AtomLog,
     last_snapshot_seq: Seq,
@@ -269,13 +256,9 @@ pub fn snapshot_decision(
 }
 
 /// 快照缓存：可 LRU 清理，但用户检查点关联的快照与最近 N 个 `declare_head`
-/// 的 base 快照不清理（设计文档 6.5）。
 #[derive(Debug)]
 pub struct SnapshotStore {
     snapshots: BTreeMap<SnapshotId, Snapshot>,
-    // Stored snapshots have no mutable accessor. Verify once on insertion,
-    // including replacement/import, rather than serializing every state on
-    // each latest/nearest lookup in the drawing hot path.
     verified_ids: BTreeSet<SnapshotId>,
     lru: VecDeque<SnapshotId>,
     pinned: BTreeSet<SnapshotId>,
@@ -479,7 +462,6 @@ mod tests {
 
     #[test]
     fn crc32_matches_known_vector() {
-        // 标准测试向量："123456789" → 0xCBF43926
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
     }
@@ -541,16 +523,13 @@ mod tests {
         let decision = snapshot_decision(&log, 3, 0, 0);
         assert!(!decision.needed);
 
-        // ≥ 30s 且有新原子。
         let decision = snapshot_decision(&log, 2, 1_000, 1_000 + 31_000);
         assert!(decision.needed);
         assert_eq!(decision.trigger, SnapshotTrigger::IdleWithNewAtoms);
 
-        // 未到阈值：只有 3 个原子且刚拍过快照。
         let decision = snapshot_decision(&log, 3, 1_000, 1_500);
         assert!(!decision.needed, "只有 3 个原子且未到 idle 阈值");
 
-        // 重型原子强制快照。
         let mut log = log;
         log.append(atom(
             AtomKind::Liquify,
@@ -662,7 +641,6 @@ mod tests {
         let mut store = SnapshotStore::new(1);
         let snap1 = Snapshot::create_at_head(&log, 4, "a_head1", &mut cache).unwrap();
         let snap2 = Snapshot::create_at_head(&log, 6, "a_head2", &mut cache).unwrap();
-        // 用户显式检查点与 declare_head base 的快照先固定，再写入。
         store.pin(snap1.id.clone());
         store.insert(snap1.clone());
         store.pin(snap2.id.clone());
@@ -671,7 +649,6 @@ mod tests {
         assert_eq!(pinned.len(), 2);
         assert_eq!(store.len(), 2, "被固定的快照在容量不足时仍保留");
 
-        // 未固定的快照仍会被 LRU 清理。
         let mut store = SnapshotStore::new(1);
         store.insert(snap1.clone());
         store.insert(snap2.clone());

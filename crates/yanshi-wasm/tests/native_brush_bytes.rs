@@ -1,11 +1,4 @@
 //! **原生一侧的笔刷字节**（第 245 轮）：判定"wasm 与 x86_64 是否逐字节一致"。
-//!
-//! **为什么需要它**：`scripts/wasm-smoke.sh` 的对照走**原子渲染**，不含 `.myb` 笔刷
-//! ⇒ 笔刷路径上"两个目标是否一致"**没有**判据 ✓。而 9 支带随机的笔在 wasm 与服务端
-//! 之间不一致（40 条真差异 ✓），候选只剩"编译目标不同 ⇒ f32 舍入不同" ✓。
-//!
-//! **它只产出字节** ✓：写到 `YANSHI_NATIVE_BRUSH_OUT`（缺省 /tmp/native_brush.bin）。
-//! 期望值由**外部**（服务端报的 blob）提供 ⇒ 这里**不写死**任何观测值 ✓。
 use std::path::PathBuf;
 
 #[test]
@@ -13,12 +6,10 @@ fn native_brush_region_bytes() {
     let brush = PathBuf::from("../../assets/brushes/8B_Pencil#1.myb");
     let myb = std::fs::read_to_string(&brush)
         .unwrap_or_else(|error| panic!("读不到 {}：{error}", brush.display()));
-    // 与判据完全相同的输入（pointList 与 size 见 scripts/kernel-brush-parity.mjs:37-38）。
     let request = serde_json::json!({
         "myb": myb,
         "points": [[40.0, 40.0, 1.0], [80.0, 40.0, 1.0]],
         "size": 40.0,
-        // **用判据自己的 red**（scripts/kernel-brush-parity.mjs:42 的 colours[0]）
         "color": { "r": 255, "g": 0, "b": 0, "a": 255 },
         "opacity": null,
         "hardness": null,

@@ -1,14 +1,4 @@
 //! **D139：落了墨但画面没变 ⇒ 必须给警告**（第 811 轮；用 `qoder` 给的调用复现 ✓）
-//!
-//! **⇒ 他们的复现调用**（原样）：800×800、背景 128 灰、`oil-06-paint`、`size 2.0`、
-//!   `color #848484`/`color_to #828282`、`opacity 0.35`、`hardness 0.62`、
-//!   `points [[400,400,0.9],[400.5,400,0.8]]`、`dabs_per_actual_radius=dabs_per_basic_radius=3`、`humanize=false`。
-//!   **⇒ 我这边实测**：`ok=true`、`painted_pixels=8`、`ink_footprint_pixels=6`、`steps=2`、
-//!     **`max_channel_delta=0`** ✓ ⇒ **账面有墨、画面无变化** ✓。
-//!
-//! **⇒ 判据**：① 这一笔必须带 `warning`，且文案同时提到「落了」与「画面」✓；
-//!   ② **对照**：一笔正常的不透明笔**不许**带 `warning` ✓（否则警告就没意义 ✓）。
-//! **⇒ 变异**：删掉那段检查 ⇒ ① 红 ✓；改成无条件警告 ⇒ ② 红 ✓。
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 /// **测试结束即删掉临时目录** ✓（第 814 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓）
@@ -90,7 +80,6 @@ fn a_stroke_that_leaves_the_picture_untouched_says_so() {
         "落了墨但画面没变时必须给警告，且要说清这两件事：{quiet}"
     );
 
-    // ② 对照：正常不透明的一笔不许带警告
     let mut ctx = ToolContext::new(&mut workspace, "doc_d139", "human:1", "s")
         .with_owner(true)
         .with_wait_for_render(true, 8_000);

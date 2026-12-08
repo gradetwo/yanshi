@@ -1,15 +1,4 @@
 //! 折叠代数不变量的属性测试（设计文档 5.3）。
-//!
-//! 五条不变量：
-//!
-//! 1. **幂等性**：`fold(atoms) == fold(atoms)`
-//! 2. **收敛性**：不同起点到达相同 head 的结果一致
-//! 3. **无孤儿引用**：折叠结果中不存在指向已失效原子的引用
-//! 4. **revert-reapply 往返**：`revert(x)` 后 `reapply(x)` 恢复 `x` 的效果（不恢复级联链）
-//! 5. **历史可重放**：任意 `state@seq_n` 在日志与 blob 完整时均可重放，GC 不破坏此性质
-//!
-//! 场景由 [`yanshi_core::testkit`] 生成：全部原子走真实的提交校验路径，
-//! 被拒绝的原子不进日志。
 
 use proptest::prelude::*;
 use std::collections::BTreeSet;
@@ -72,7 +61,6 @@ proptest! {
         let scenario = scenario(seed, steps, 0);
         let mut folder = IncrementalFolder::new();
         let mut chunk = 0usize;
-        // 分批推进，模拟新原子陆续到达。
         while chunk < scenario.log.len() {
             chunk += 3;
             let upto = scenario.log.atoms().get(chunk.saturating_sub(1)).map(|a| a.seq).unwrap_or(0);
@@ -80,7 +68,6 @@ proptest! {
         }
         let incremental = folder.fold_head(&scenario.log).unwrap();
         let full = state_at(&scenario.log, scenario.log.head_seq(), &mut StateAtCache::new()).unwrap();
-        //（增量折叠曾只返回"本次区间"的有效集/警告，长日志下会与完整求值分歧）。
         prop_assert_eq!(incremental.clone(), full.clone());
         prop_assert_eq!(full.state.clone(), scenario.final_state.clone());
     }
@@ -97,7 +84,6 @@ proptest! {
         prop_assert!(first.state.head_seq <= n);
         prop_assert_eq!(first.seq, n);
 
-        // 无 declare_head 的日志：state@n 必须等于对前缀的整体折叠。
         if scenario.log.last_declare_head_upto(n).is_none() {
             let direct = fold_atoms(Default::default(), scenario.log.atoms_upto(n));
             prop_assert_eq!(first.state.clone(), direct.state);
@@ -190,7 +176,6 @@ proptest! {
         )
         .unwrap();
 
-        // 历史与活跃 blob 全部仍可读回。
         for hash in &roots {
             prop_assert!(
                 scenario.store.exists(hash),
@@ -198,7 +183,6 @@ proptest! {
             );
             prop_assert!(scenario.store.get(hash).is_ok());
         }
-        // 重放结果不因 GC 改变。
         let after = state_at(&scenario.log, head, &mut StateAtCache::new()).unwrap().state;
         prop_assert_eq!(before, after);
     }
@@ -231,8 +215,6 @@ proptest! {
     }
 
     /// Y-08 R13：模糊流里的每条 `ReorderObjects` 原子，在其 seq 处求值，
-    /// `objects_in_layer` 的顺序必须等于它提交的 `order`，且 z 稠密。
-    /// （生成器只产合法重排；前缀求值不受其后 revert 影响。）
     #[test]
     fn reorder_objects_in_fuzz_matches_submitted_order(seed in any::<u64>(), steps in 24usize..48) {
         let scenario = scenario(seed, steps, 0);
@@ -296,11 +278,9 @@ proptest! {
         for id in &rejected {
             prop_assert!(scenario.log.get(id).is_none(), "被拒绝的原子 {id} 不应进日志");
         }
-        // seq 从 1 连续分配。
         for (index, atom) in scenario.log.iter().enumerate() {
             prop_assert_eq!(atom.seq, index as u64 + 1);
         }
-        // ULID 幂等：重放同一原子返回既有 seq。
         if let Some(atom) = scenario.log.head_atom() {
             let mut log = scenario.log.clone();
             let outcome = log.append(atom.clone()).unwrap();

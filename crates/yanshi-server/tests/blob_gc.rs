@@ -1,24 +1,9 @@
 //! Blob 三级生命周期与孤儿回收（设计 §6.3 ✓）。
-//!
-//! **设计原话** ✓：GC 根集 = **全日志原子引用闭包** ✓ —— "GC 永不删除被任何日志原子引用的 blob" ✓
-//!（"删 blob 等于部分删除原子" ✓）。三级：活跃 ✓ / 历史 ✓（**保留** ✓）/ 孤儿 ✓（TTL 7 天后清理 ✓）。
-//!
-//! **本文件钉的就是那条不变量** ✓：blob 只要被日志里任何原子引用过 ✓，就绝不进"可回收" ✓ ——
-//! 哪怕当前状态里已经看不到它（被 revert ✓）✓。这是"时间旅行 / Stash 重放还能取回像素"的前提 ✓。
-//!
-//! **断言一律针对具体 blob（看哈希清单 ✓），不看全局计数** ✗ —— 本轮实测：**一次提交会顺带产生预览 blob**
-//! ✓，它当时无人引用 ⇒ 进孤儿级 ✓ ⇒ 全局计数会被它搅乱 ✗。这条也写下来 ✓：**计数是给人看的，断言要看身份** ✓。
-//!
-//! **两条记录在案的取舍** ✓：① **Stash 里的原子算根** ✓（否则离线编辑会在重连前被清掉 ✗）；
-//! ② **暂不做 zstd 冷归档** ✓ —— 设计里"历史级 = 冷归档 + zstd" ✓，但那是**依赖决策** ✓，
-//! 不擅自引入 ✗（本版本只做分级与孤儿回收 ✓，即正确性最关键的那半 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_gc", "human:1", "session:test")

@@ -1,21 +1,9 @@
 //! **P-10（paint-fix-p3）**：batch 子调用的 doc_id 必须与本批一致。
-//!
-//! **⇒ 断什么** ✓：
-//!   ① 子调用 doc_id 与本批不一致 ⇒ 整批 `invalid_argument`，两个文档的原子数都不变；
-//!   ② 子调用 doc_id 与本批一致 ⇒ 正常落笔，落点文档 total 增加，另一文档不动；
-//!   ③ 不带顶层 doc_id（ctx 是 CLI 缺省 `default`）、子调用带 doc_id ⇒ 明确错误，
-//!      不再静默落进 default 文档，default 文档也不被建出来；
-//!   ④ 子调用不带 doc_id ⇒ 沿用本批 doc_id，落点仍是顶层文档；
-//!   ⑤ 子调用用 `args` 键（不是 `arguments`）带 doc_id 时同样校验。
-//!
-//! **⇒ 变异** ✓：删掉 `write_batch` 开头的 doc_id 校验 ⇒ ①③⑤ 红（笔落进错文档或
-//!   default）；把校验改成只警告不拒绝 ⇒ ①③⑤ 红。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 /// docA（512×512）与 docB（256×256），各建一层（`layer_docA` / `layer_docB`）。
 fn workspace() -> Workspace {
@@ -133,7 +121,6 @@ fn batch_accepts_matching_subcall_doc_id() {
 
 #[test]
 fn batch_without_top_level_doc_id_rejects_subcall_doc_id() {
-    // 不再静默落进 default 文档。
     let mut workspace = workspace();
     let before_a = head_seq(&workspace, "docA");
     let calls: Vec<serde_json::Value> = (0..3).map(|_| stroke("docA", "layer_docA")).collect();
@@ -199,7 +186,6 @@ fn batch_subcall_without_doc_id_uses_batch_doc_id() {
 
 #[test]
 fn batch_rejects_mismatch_in_args_key_too() {
-    // 子调用用 `args` 键（不是 `arguments`）带 doc_id 时同样校验。
     let mut workspace = workspace();
     let before_a = head_seq(&workspace, "docA");
     let before_b = head_seq(&workspace, "docB");

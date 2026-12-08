@@ -1,14 +1,4 @@
 //! **待办 ① 的判据（第 1 段 ✓）**：打开文档时"**从磁盘读了多少原子**"这个读数**是真的** ✓
-//!
-//! **为什么需要它** ✗（详见 `docs/design/vermeer-acceptance.md` §49 之补 ✓）：
-//! 待办 ①（快照落盘 ＋ 加载走"快照 ＋ 尾巴"）是**性能／存储**改动 ✓ ——
-//! 若判据断言**时间**或**内存峰值** ✗ ⇒ 极易抖动 ✗（本机与 CI 不可比 ✓）⇒
-//! 所以改断言"**打开时读入了多少**" ✓：**确定性** ✓、与机器快慢无关 ✓、且**变异能红** ✓。
-//!
-//! **本文件是两段式** ✓：
-//!   * **第 1 段（本文件现在就有 ✓）**：还没有快照 ⇒ 读数**必须等于原子总数** ✓；
-//!   * **第 2 段（等①的快照落地后再加 ✓）**：有快照 ⇒ 读数**必须明显变小** ✓
-//!     ⇒ 并把加载改回**全量读**做**变异** ⇒ 这一段**必须红** ✓。
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind, Seq};
 use yanshi_server::persist::FileStore;
@@ -145,7 +135,6 @@ fn save_snapshot_is_idempotent_and_lands_on_disk() {
 }
 
 /// **待办 ① 第②′步（行为）** ✓：**显式产出快照之后再提交一次** ⇒ 盘上**必须出现**快照文件 ✓。
-///
 #[test]
 fn a_commit_after_a_snapshot_writes_it_to_disk() {
     let root = temp_root("snapcommit");
@@ -193,8 +182,6 @@ fn a_commit_after_a_snapshot_writes_it_to_disk() {
 }
 
 /// **待办 ① 第③步（最强的一条）** ✓：**"快照 ＋ 尾巴"开出来的文档，
-///
-/// **`head_seq()` 对空尾巴仍返回 0** ✗ —— **已知瑕疵** ✓（修它要动 **128 个调用方** ✗ ⇒ 单独一笔 ✓）
 #[test]
 fn fast_open_matches_a_full_open() {
     let root = temp_root("fastopen");
@@ -265,7 +252,6 @@ fn fast_open_matches_a_full_open() {
 }
 
 /// **待办 ① 第③″-a 步** ✓：`load_latest_snapshot` —— "**有就用、没有／坏了就算了**" ✓。
-///
 #[test]
 fn load_latest_snapshot_returns_the_newest_one() {
     let root = temp_root("latest");
@@ -314,7 +300,6 @@ fn load_latest_snapshot_returns_the_newest_one() {
 }
 
 /// **★ 待办 ① 的收官判据（第 2 段）★** ✓：**有快照时，打开文档读入的原子数必须变少** ✓。
-///
 #[test]
 fn opening_with_a_snapshot_reads_less() {
     let root = temp_root("shrinks");
@@ -362,8 +347,6 @@ fn opening_with_a_snapshot_reads_less() {
         .expect("从快照冷开应当成功 ✓")
         .atoms_read_on_open();
     println!("  有快照 ⇒ 打开读入 {after}／{total} 颗 ✓（全量时是 {before} ✓）");
-    //
-    //
     assert_eq!(
         after, before,
         "**现在**冷开必须读满全量 {before} ✓（实测 {after} ✗）—— \

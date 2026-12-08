@@ -1,15 +1,4 @@
 //! **E3 timelapse 仪器正常化**：分段账默认打印、进度末行必现。
-//!
-//! **⇒ 为什么是真包 + 直跑二进制**：分段账与进度行都只在 `main.rs` 的
-//!   进程输出里出现，单元测试够不着 ⇒ 用 `CARGO_BIN_EXE_yanshi-timelapse`
-//!   直跑（与 `real_package_shrinks.rs` 同款夹具：真包 + `RAW_DIR` 落盘，
-//!   不依赖 ffmpeg）。
-//!
-//! **四层齐**：
-//! - 实现：`main.rs` 里分段账移出 `if probe`、循环后补打终行；
-//! - 输入能触发：真包跑完（**不带** `YANSHI_TIMELAPSE_PROBE`）；
-//! - 断言：① stdout 有五段分段账；② stderr 末行 `进度 {n}/{n}`（n = 包内原子数）；
-//! - 变异：分段账重新门控 ⇒ ① 红；删掉终行打印 ⇒ ② 红。
 
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
@@ -30,7 +19,6 @@ fn count_atoms_in_package(pack: &std::path::Path) -> usize {
 }
 
 /// stderr 里所有 `进度 X/Y` 行的最后一行 —— 定期行只在 `i % 25 == 0` 打，
-/// 终行才是 `X == Y` 的那一行（`grep '进度 <end>/'` 的判据就指它）。
 fn last_progress_line(stderr: &str) -> Option<(usize, usize)> {
     stderr
         .lines()
@@ -65,7 +53,6 @@ fn segment_account_prints_without_probe_env_and_final_progress_line_appears() {
     let mut ws = Workspace::with_file_store(root.clone(), DocumentSettings::default())
         .expect("ws")
         .with_assets_dir(Some(assets));
-    // 小画布 + 3 笔可重放笔刷（`2B_pencil.myb` 在 `export_small` 里已被证明），
     ws.create_document(NewDocument::new("d", 640, 480), "human:1", "s")
         .expect("create");
     let registry = ToolRegistry::with_profiles(&Profile::ALL);
@@ -103,8 +90,6 @@ fn segment_account_prints_without_probe_env_and_final_progress_line_appears() {
         .arg(&pack)
         .arg(root.join("out.mp4"))
         .env("YANSHI_TIMELAPSE_RAW_DIR", root.join("frames"))
-        // **关键**：不带 `YANSHI_TIMELAPSE_PROBE` —— 分段账必须照样出现；
-        // `env_remove` 是防父进程透传（测试跑者可能带了它）。
         .env_remove("YANSHI_TIMELAPSE_PROBE")
         .env_remove("YANSHI_TIMELAPSE_SHRINK")
         .output()
@@ -112,13 +97,10 @@ fn segment_account_prints_without_probe_env_and_final_progress_line_appears() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "timelapse 必须成功：\n{stderr}");
-    // ① **分段账默认打印**：五段（apply／shrink／render／scale／write）全在，
-    //   不带 `YANSHI_TIMELAPSE_PROBE` 也一样。
     assert!(
         stdout.contains("分段账（ms）★ apply ") && stdout.contains("｜write "),
         "不带 YANSHI_TIMELAPSE_PROBE 也必须打五段分段账：\n{stdout}"
     );
-    // ② **进度末行必现**：最后一行 `进度 X/Y` 必须是 `X == Y == 原子数`。
     let (numer, denom) = last_progress_line(&stderr).expect("至少要有一行进度");
     assert_eq!(
         (numer, denom),

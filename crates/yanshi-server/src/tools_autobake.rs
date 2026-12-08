@@ -1,14 +1,4 @@
 //! auto-bake（bake 二期 item 2）：阈值触发的搭便车压平。
-//!
-//! 口径（设计 `bake-phase2/designs/autobake.md` §9／§10，阈值经 2026-10-30 标定锁定）：
-//! * 硬阈值 2048 未 bake 内容原子／层（标定拐点），软线 1433（硬阈值的 70%）。
-//! * 开关两级：全局环境变量（缺省关）＋层元数据（显式值优先）；文档级暂缓，读全局。
-//! * 触发是搭便车：触发调用完成后同回执报告；批量内不评估、整批后一次、一次最多一层。
-//! * 门禁预授权与手动 bake 分离、缺省 false；门禁失败跳过＋告警且计数不重置。
-//! * bake 失败进 sticky 受阻态：手动 bake／recover／改设置清除；v1 不自动 recover。
-//! * v1 自动 bake 的 flatten_mask 恒 false（期 1 D11 双掩膜问题未修，修在 bake-document
-//!   分支的共用折叠臂；本分支不碰那条臂，免得合入冲突）。
-//! * 首版 Native／服务端，不含 WASM。
 
 use super::tools_bake::{census_layer_objects, effective_baked_blobs, render_and_commit_bake};
 use super::*;
@@ -30,8 +20,6 @@ pub(crate) const META_ALLOW_AUTO_CLIP: &str = "allow_auto_clip_off_canvas";
 pub(crate) const META_ALLOW_AUTO_FLATTEN: &str = "allow_auto_flatten_mask";
 
 /// 永不触发评估的工具（设计 §9 决定 8 的排除表＋update_layer：SetProperty 是内容类
-/// 原子，但 update_layer 本身是元数据操作，评估它会把“改设置”误当成“写内容”；
-/// 批量不在此表——批量子调用不走 registry.call，整批只在 registry.call 看到一次）。
 const NEVER_EVAL_TOOLS: [&str; 17] = [
     "bake_layer",
     "recover_baked_blobs",
@@ -61,7 +49,6 @@ pub(crate) fn auto_bake_global_enabled() -> bool {
 }
 
 /// 层元数据里的布尔值（非布尔一律当作未设置：fold 侧非布尔保持旧值，工具层在
-/// update_layer 已把非布尔挡在外面，这里不猜默认值）。
 fn layer_metadata_bool(
     state: &yanshi_core::DocumentState,
     layer_id: &str,
@@ -92,7 +79,6 @@ fn layer_preauth(state: &yanshi_core::DocumentState, layer_id: &str) -> (bool, b
 }
 
 /// 每层未 bake 内容原子数（与手动 bake 的水位口径一致：有效 Bake 的 max up_to_seq
-/// 之上、未被抑制的内容类原子，按当前对象归属落层；已删除层不计）。
 fn unbaked_counts(document: &crate::document::Document) -> std::collections::BTreeMap<String, u64> {
     let atoms = document.log().atoms();
     let suppressed = compute_suppressed(atoms);
@@ -125,8 +111,6 @@ fn unbaked_counts(document: &crate::document::Document) -> std::collections::BTr
 }
 
 /// 某层的最新有效 Bake（用于 get_bake_status 的 last_bake 与 revert 拦截的注脚）。
-/// origin 读法：载荷 origin == "auto" 为自动，否则为手动（含期 1 老原子那种
-/// commit 填的 "generated"——老原子没有自动 bake 一说，归手动是对的）。
 fn last_bake_for_layer(
     atoms: &[yanshi_core::Atom],
     layer_id: &str,
@@ -140,8 +124,6 @@ fn last_bake_for_layer(
         if found.as_ref().map(|(seq, _, _, _, _)| *seq).unwrap_or(0) > bake_seq {
             continue;
         }
-        // 烘焙原子按 seq 找回：BakeLayer 候选对应其 BakeLayer 原子（旧元组
-        // 的 atom_id 即此），BakeDocument 候选对应其 BakeDocument 原子。
         let bake_atom = atoms.iter().find(|a| a.seq == bake_seq);
         let atom_id = bake_atom.map(|a| a.id.clone()).unwrap_or_default();
         let origin = atoms
@@ -150,7 +132,6 @@ fn last_bake_for_layer(
             .and_then(|a| a.payload.get("origin").and_then(|v| v.as_str()))
             .unwrap_or("manual");
         let origin = if origin == "auto" { "auto" } else { "manual" };
-        // trigger 是对象（自动 bake）或缺失（手动 bake）：取 kind，无 kind 则读 manual。
         let trigger = atoms
             .iter()
             .find(|a| a.seq == bake_seq && a.kind == AtomKind::BakeLayer)
@@ -178,10 +159,6 @@ struct LayerEvalRow {
 }
 
 /// 搭便车评估（registry.call 的钩子，见 tools.rs）。
-///
-/// 只在触发调用**成功提交**后跑：调用本身失败（Err）不评估；调用成功但未追加
-/// 内容类原子（读／元数据／被排除的工具）也不评估。评估本身的 bake 失败**绝不**
-/// 让触发调用失败——失败转成 auto_bake 节里的 failed 状态＋受阻态。
 pub(crate) fn evaluate_auto_bake(
     ctx: &mut ToolContext<'_>,
     tool_name: &str,
@@ -191,7 +168,6 @@ pub(crate) fn evaluate_auto_bake(
         return None;
     }
     let head_before = head_before?;
-    // ---- 只读快照（一次借用内算完，放开后再做写操作）----
     let (head_after, appended_content, counts, layer_rows) = {
         let document = ctx.workspace.document(&ctx.doc_id)?;
         let head_after = document.head_seq();
@@ -200,7 +176,6 @@ pub(crate) fn evaluate_auto_bake(
             atom.seq > head_before && atom.seq <= head_after && is_bake_content_kind(atom.kind)
         });
         let counts = unbaked_counts(document);
-        // 每层一行：开关／来源／预授权／运行时态（get_bake_status 与评估共用口径）。
         let mut rows: Vec<LayerEvalRow> = Vec::new();
         for (layer_id, layer) in &document.state().layers {
             if layer.is_deleted() {
@@ -227,7 +202,6 @@ pub(crate) fn evaluate_auto_bake(
     if head_after <= head_before || !appended_content {
         return None;
     }
-    // ---- 同步运行时态（计数回落即清旗，不靠调用方记得清）----
     if let Ok(document) = ctx.workspace.document_mut(&ctx.doc_id) {
         let runtime = document.auto_bake_runtime_mut();
         for row in &layer_rows {
@@ -241,7 +215,6 @@ pub(crate) fn evaluate_auto_bake(
             }
         }
     }
-    // ---- 硬线候选：已启用、未受阻、计数达标；取最大计数，持平取层 id 最小 ----
     let mut hard: Vec<(u64, String)> = Vec::new();
     for row in &layer_rows {
         if row.enabled && !row.blocked && row.unbaked >= AUTO_BAKE_HARD_THRESHOLD {
@@ -250,15 +223,10 @@ pub(crate) fn evaluate_auto_bake(
     }
     hard.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     if let Some((unbaked_before, layer_id)) = hard.first().cloned() {
-        // 跳过去重时返回 None（无新信息就不挂节，调用方用 get_bake_status 查旧原因）；
-        // 此时顺落到软线检查：另一层若正好首越软线，仍可报它（一次调用最多一节不变）。
         if let Some(section) = bake_selected_layer(ctx, &layer_id, unbaked_before, &counts) {
             return Some(section);
         }
     }
-    // ---- 软线：已启用、未受阻、计数在 [软线, 硬线) 且本次越线未报过；同样一次最多一层 ----
-    // 已过硬线的层不归软线管：它的去向由硬线门禁决定（skipped＋原因，或 baked）；
-    // 硬线去重返回 None 时若落进软线，会把「已过硬阈值但被门禁拦下」说成
     let mut soft: Vec<(u64, String)> = Vec::new();
     for row in &layer_rows {
         if row.enabled
@@ -309,14 +277,12 @@ fn base_section_read(counts: &std::collections::BTreeMap<String, u64>) -> Value 
 }
 
 /// 对选中层做一次自动 bake：门禁失败 → 跳过（原因不变不重复报，返回 None）；
-/// 成功 → baked 节；渲染／写盘／提交失败 → failed 节＋受阻态（绝不抛给触发调用）。
 fn bake_selected_layer(
     ctx: &mut ToolContext<'_>,
     layer_id: &str,
     unbaked_before: u64,
     counts: &std::collections::BTreeMap<String, u64>,
 ) -> Option<Value> {
-    // 门禁普查（与手动 bake 同一份计数函数，同口径）。
     let (canvas_w, canvas_h, objects) = match ctx.workspace.document(&ctx.doc_id) {
         Some(document) => {
             let state = document.state();
@@ -354,7 +320,6 @@ fn bake_selected_layer(
         Some(document) => layer_preauth(document.state(), layer_id),
         None => (false, false, false),
     };
-    // 门禁失败 → 跳过＋告警，计数不重置（原因不变时不重复报）。
     let mut gate_reason: Option<String> = None;
     if (census.texts > 0 || census.vectors > 0) && !allow_rasterize {
         gate_reason = Some(format!(
@@ -400,8 +365,6 @@ fn bake_selected_layer(
         }]);
         return Some(section);
     }
-    // v1 flatten_mask 恒 false（D11 未修，见模块头注）；预授权值照常存、照常报，
-    // 但不生效——报出来，不静默吞掉用户的设置。
     let trigger = json!({
         "kind": "layer_waterline",
         "unbaked_before": unbaked_before,
@@ -409,7 +372,6 @@ fn bake_selected_layer(
     });
     match render_and_commit_bake(ctx, layer_id, false, Some("auto"), Some(trigger)) {
         Ok(performed) => {
-            // document_unbaked（baked 节里这个数就与真相相反）。
             let mut counts_after = counts.clone();
             if let Ok(document) = ctx.workspace.document_mut(&ctx.doc_id) {
                 let entry = document
@@ -505,7 +467,6 @@ pub(crate) fn clear_auto_bake_blocked_for_layer(ctx: &mut ToolContext<'_>, layer
 }
 
 /// recover 成功后清除全部存活层的受阻态（设计 §9 决定 10；清除后下次内容调用
-/// 重新尝试，仍失败则重新受阻——清除本身不掩盖故障）。
 pub(crate) fn clear_auto_bake_blocked_all(ctx: &mut ToolContext<'_>) {
     if let Ok(document) = ctx.workspace.document_mut(&ctx.doc_id) {
         let alive: Vec<String> = document
@@ -531,8 +492,6 @@ pub(crate) fn clear_auto_bake_state_for_settings_change(ctx: &mut ToolContext<'_
 }
 
 /// revert 拦截注脚（设计 §9 决定 12）：目标是被有效 Bake 剪枝的内容类原子时，
-/// 在 revert 回执上附 Bake 原子 seq 与说明——只加说明，不改 revert 语义
-/// （undo_last 不走这里：被剪枝的手势已计入 ignored，无需再注）。
 pub(crate) fn bake_fold_note_for_revert(
     ctx: &mut ToolContext<'_>,
     target_atom_id: &str,

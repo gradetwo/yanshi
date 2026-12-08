@@ -1,6 +1,3 @@
-//
-//
-//
 use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::geometry::polygon_coverage_clipped_impl;
@@ -57,7 +54,6 @@ fn polygon_coverage_fast_path_is_bit_identical_to_the_slow_path() {
 }
 
 /// **∴ 变异检验 ✗**：**若**边界判定失效（**全部像素只判 1 次 ✓）⇒ **∴ 结果**必然不同** ✓
-///
 #[test]
 fn dropping_the_boundary_guard_changes_the_result() {
     let pts = star_points();
@@ -84,7 +80,6 @@ fn dropping_the_boundary_guard_changes_the_result() {
 }
 
 /// **∴ A/B：内部快路径的收益 ✗**（**第 676 轮 ✓）★
-///
 #[test]
 fn fast_path_is_meaningfully_faster() {
     let pts = star_points();

@@ -1,6 +1,3 @@
-//
-//
-// **∴ 用法 ✗**：`cargo test -p yanshi-render --release --test decode_table_bench -- --ignored --nocapture` ★
 use std::time::Instant;
 use yanshi_render::color::{
     srgb_decode_table, u8x4_to_linear_premul, u8x4_to_linear_premul_with_table,

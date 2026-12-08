@@ -1,31 +1,4 @@
 //! PNG 输出（设计文档 7.5 / 18 章）与 **blob 存储共用**的 zlib 压缩原语。
-//!
-//! 编码：8 位 RGBA、无隔行、每条扫描线 filter 0；deflate 走
-//! **`flate2`（后端是 `zlib-rs`，纯 Rust）** ✓ —— 不再手写 Huffman/LZ77 ✓。
-//!
-//! **为什么是 `flate2` 而不是 `miniz_oxide`** ✓（这是本轮明确的取舍 ✓）：
-//! `flate2` 与 `zlib-rs` **本来就在依赖树里** ✓ —— `zip` 把它们带了进来 ✓（见 `Cargo.lock` ✓）
-//! ⇒ 本轮只是把**已有**的依赖暴露给 `yanshi-render` ✓，**没有新增任何包或版本** ✓
-//!（`Cargo.lock` 只多了一条 `yanshi-render → flate2` 的边 ✓）。
-//! `miniz_oxide` / `zopfli` / `libz-sys` / `fdeflate` 都**不在**锁文件里 ✗ ⇒ 选它们要新增包 ✓。
-//!
-//! **确定性** ✓（内容寻址与"导出可复现"的底线 ✓）：`zlib-rs` 是纯 Rust ✓，
-//! 不含随机数、时间、浮点 ✓；它的 SIMD（AVX2 / NEON / wasm simd128）**只加速字节比较** ✓，
-//! 每个变体都返回同一个"首个不同位置" ✓ ⇒ 与标量路径**逐位同结果** ✓。
-//! 压缩级别是**写死的常量** ✓（`DEFLATE_LEVEL` ✓）、策略用默认值 ✓
-//! ⇒ **同一份输入永远得到同一串字节** ✓，与平台无关 ✓ ——
-//! 这条由 `crates/yanshi-render/tests/deflate_determinism.rs`（含**黄金摘要** ✓）
-//! 和 `scripts/wasm-smoke.sh` 一系的跨目标比对钉住 ✓。
-//!
-//! **为什么换掉手写编码器** ✓：旧实现为 LZ77 建 `prev: vec![u32::MAX; raw.len()]` ✗
-//! ⇒ 8K 的 132 MB 原始数据要**单块约 530 MB** ✓（实测 4K 新增峰值 **130,420 KiB** ✓ ≈ `4 × 33.18 MB` ✓，8K **520,772 KiB** ✓）。
-//! 换成 zlib-rs 后，压缩状态的**大小与输入长度无关** ✓
-//!（固定 32 KiB 窗口 + 哈希表 + 32 KiB 输出缓冲 ✓）。
-//!
-//! **代价** ✓（两面都写 ✓）：`yanshi-render` 多了一个（已在树里的 ✓）第三方依赖 ✓，
-//! 编译时间与 wasm 体积会变 ✓（见提交信息里的实测 ✓）；
-//! 解压错误也从"自己写的 `None`"变成"第三方 crate 的错误" ✓ ⇒ 统一映射回 `None` ✓
-//!（对外语义不变 ✓，由 `blob_compression.rs` 与新的向后兼容判据守着 ✓）。
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -38,30 +11,21 @@ use flate2::Compression;
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
 /// 解码尺寸上限 —— **边长**（与 `yanshi-server` 建画布的口径一致，见 service.rs 的
-/// `MAX_CANVAS_EDGE`）：PNG 规范允许 2^31−1，但本仓的画布/位图路径不需要那么大。
 pub(crate) const MAX_DECODE_EDGE: u32 = 65535;
 
 /// 解码尺寸上限 —— **总像素**（= `yanshi-server::service` 的 `MAX_CANVAS_PIXELS = 1 << 28`）。
-/// **为什么放在解码入口而不是只在建画布时查**：位图可以在进画布之前先被解码
 pub(crate) const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
 /// IDAT（zlib 流本体）累计字节上限。deflate 实测最大压缩比在 1000 倍量级，
-/// 256 MiB 的 IDAT 已足够容纳任何**合法**的 ≤10.7 亿像素图形的最坏情况。
 const MAX_IDAT_BYTES: usize = 256 * 1024 * 1024;
 
 /// zlib **压缩级别** ✓（写死的常量 ✓ ⇒ 同一份输入永远得到同一串字节 ✓）。
-///
-/// 级别只改搜索参数 ✓ —— `deflate_memory.rs` 实测 1 MiB 与 16 MiB 输入的新增峰值 ✓。
-///
 const DEFLATE_LEVEL: u32 = 7;
 
 /// 输出缓冲的**预留上限** ✓（1 MiB ✓）。
-///
 const DEFLATE_RESERVE_MAX: usize = 1 << 20;
 
 /// 把 8 位 RGBA 像素编码为 PNG。
-///
-/// `rgba8` 长度必须是 `width * height * 4`，否则返回 `None`。
 pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;
@@ -71,15 +35,10 @@ pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
 
-    // 二期第 6 项：编码输出的前置分配转 fallible（签名不变、调用方
-    // 不动；分配失败返回 None 而不是进程 abort）。注意这只覆盖前置
-    // 分配：压缩流在编码中的增量增长仍走 infallible 路径（flate2 的
-    // Vec 写器没有 fallible 预留钩子；见 tools_bake.rs 头注释的清单）。
     let mut out = Vec::new();
     out.try_reserve_exact(expected / 4 + 128).ok()?;
     out.extend_from_slice(&SIGNATURE);
     write_chunk(&mut out, b"IHDR", &ihdr(width, height, 6));
-    // 流式写入：逐行喂 filter_byte + scanline 给 zlib 编码器，不构建完整 raw。
     let idat = {
         let reserve = (expected / 4 + 64).min(DEFLATE_RESERVE_MAX);
         let mut encoder_buf = Vec::new();
@@ -131,19 +90,12 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
     out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     out.extend_from_slice(kind);
     out.extend_from_slice(payload);
-    // 增量 CRC：省去与 payload 等大的临时 Vec 分配。
     let mut crc = yanshi_core::crc32_update(0xFFFF_FFFF, kind);
     crc = yanshi_core::crc32_update(crc, payload);
     out.extend_from_slice(&(!crc).to_be_bytes());
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-//
-// 旧实现的手写"固定 Huffman + LZ77"编码器与"完整 inflate"（stored/fixed/dynamic）
-
 /// 用给定级别压一段字节 ✓（zlib 容器 ✓，RFC 1950 ✓）。
-///
 fn zlib_at_level(raw: &[u8], level: u32) -> Vec<u8> {
     let reserve = (raw.len() / 4 + 64).min(DEFLATE_RESERVE_MAX);
     let mut encoder = ZlibEncoder::new(Vec::with_capacity(reserve), Compression::new(level));
@@ -152,13 +104,11 @@ fn zlib_at_level(raw: &[u8], level: u32) -> Vec<u8> {
 }
 
 /// **压缩一段字节**（zlib 容器 ✓，级别 6 ✓）—— 给 blob 存储与 PNG 复用 ✓。
-///
 pub fn zlib_compress(raw: &[u8]) -> Vec<u8> {
     zlib_at_level(raw, DEFLATE_LEVEL)
 }
 
 /// **压一遍，不划算就用 stored 块** ✓（stored 本身也是合法 zlib ✓）⇒ 对**不可压数据不膨胀** ✓
-///
 pub fn zlib_compress_best(raw: &[u8]) -> Vec<u8> {
     let packed = zlib_compress(raw);
     if packed.len() < raw.len() {
@@ -169,15 +119,12 @@ pub fn zlib_compress_best(raw: &[u8]) -> Vec<u8> {
 }
 
 /// **解压输出的硬上限** ✓（**防解压炸弹** ✓，2026-10-28）：**1 GiB ＋ 1 MiB** ✓。
-///
 pub const MAX_INFLATE_BYTES: u64 = (1 << 30) + (1 << 20);
 
 const _: () = assert!(MAX_INFLATE_BYTES >= MAX_DECODE_PIXELS * 4 + MAX_DECODE_EDGE as u64);
 const _: () = assert!(MAX_INFLATE_BYTES < (1 << 31));
 
 /// **解压** [`zlib_compress`] 的输出 ✓；不是 zlib 流就回 `None` ✓（调用方据此按原样处理 ✓）。
-///
-/// **∴ 上限**：输出超过 [`MAX_INFLATE_BYTES`] ⇒ `None` ✓（**不返回前 1 GiB 冒充成功** ✗）。
 pub fn zlib_decompress(stream: &[u8]) -> Option<Vec<u8>> {
     zlib_decompress_capped(stream, MAX_INFLATE_BYTES)
 }
@@ -203,11 +150,9 @@ fn zlib_decompress_capped(stream: &[u8], max_out: u64) -> Option<Vec<u8>> {
 }
 
 /// Adler-32 分块累加的安全块长上限 ✓。
-///
 const ADLER_CHUNK_MAX: usize = 5552;
 
 /// zlib 使用的 Adler-32 校验。
-///
 pub fn adler32(bytes: &[u8]) -> u32 {
     const MOD: u32 = 65_521;
     let mut a: u32 = 1;
@@ -223,19 +168,7 @@ pub fn adler32(bytes: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-//
-// Photoshop、截图工具几乎都用 dynamic Huffman ✓）。`zlib-rs` 是成熟实现 ✓，
-
 /// **png 解码** ✓（设计 791 行：`import_image` 接受 JPEG/PNG/WebP ✓）。
-///
-/// 所以**界面**这条路不缺 ✓；缺的是**工具/API**这条路 ✗ ——
-///
-/// 其它情况一律返回 `None` ✓ —— 由调用方给出**明确错误** ✓，
-///
-/// 返回 `(宽, 高, RGBA8)` ✓。
-/// PNG 块解析结果（`decode_png` 与 `decode_png_l8` 共用）。
 struct ParsedPng {
     width: u32,
     height: u32,
@@ -246,7 +179,6 @@ struct ParsedPng {
 }
 
 /// 走查 PNG 块结构并逐块校验 CRC，返回 IHDR 与拼接后的 IDAT。
-/// 不解释像素格式（由调用方按 `color_type` 分派）。
 fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
     if bytes.len() < 8 || bytes[..8] != SIGNATURE {
         return None;
@@ -300,9 +232,6 @@ fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
                 if width == 0 || height == 0 {
                     return None;
                 }
-                // 不设上限时，几百 KB 的 IDAT 可以 inflate 成 GB 级
-                //（上传限 64 MiB 只约束**压缩字节**）。
-                // 口径与 `yanshi-server` 建画布的 `MAX_CANVAS_PIXELS = 1 << 28` 一致。
                 if width > MAX_DECODE_EDGE || height > MAX_DECODE_EDGE {
                     return None;
                 }
@@ -336,7 +265,6 @@ fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
 }
 
 /// zlib 解码 + 逐扫描线反 filter（RFC 2083 §6），返回原始通道字节
-///（`宽*高*channels` 字节，不做 RGB→RGBA 扩展）。
 fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option<Vec<u8>> {
     if idat.len() < 6 || idat[0] & 0x0F != 8 {
         return None;
@@ -346,7 +274,6 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
     }
     let stride = width as usize * channels;
     let expected_len = (stride + 1) * height as usize;
-    // **解压输出一律封顶**（防解压炸弹 ✓）：不封顶的 `read_to_end` 让
     let mut decoder = ZlibDecoder::new(idat).take(expected_len as u64 + 1);
     let mut raw = Vec::new();
     if decoder.read_to_end(&mut raw).is_err() {
@@ -408,7 +335,6 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
             }
             _ => return None,
         }
-        // 原样返回**原始通道字节**；RGB→RGBA 的扩展由调用方（`decode_png`）统一做一次。
         pixels.extend_from_slice(&line);
         previous.copy_from_slice(&line);
     }
@@ -416,7 +342,6 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
 }
 
 /// 解码 PNG（8 位 RGB/RGBA），返回 (宽, 高, RGBA 字节)。
-///
 pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let parsed = parse_png_chunks(bytes)?;
     if parsed.bit_depth != 8 || parsed.interlace != 0 {
@@ -431,7 +356,6 @@ pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if channels == 4 {
         Some((parsed.width, parsed.height, raw))
     } else {
-        // RGB → RGBA（alpha 补 255）
         let mut pixels = Vec::with_capacity(parsed.width as usize * parsed.height as usize * 4);
         for chunk in raw.chunks_exact(3) {
             pixels.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
@@ -441,7 +365,6 @@ pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// 解码 8 位灰度 PNG（color type 0），返回 (宽, 高, 灰度字节)。
-/// 其他颜色类型显式拒绝（用 `decode_png`）。
 pub fn decode_png_l8(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let parsed = parse_png_chunks(bytes)?;
     if parsed.bit_depth != 8 || parsed.interlace != 0 || parsed.color_type != 0 {
@@ -518,14 +441,12 @@ mod tests {
 
     #[test]
     fn adler32_matches_known_vector() {
-        // 标准向量：adler32("Wikipedia") = 0x11E60398
         assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
         assert_eq!(adler32(b""), 1);
         assert_eq!(adler32(&[0u8; 1_000_000]), 0x4321_0001);
     }
 
     /// **分块上界判据**：`ADLER_CHUNK_MAX` 必须是**最大的**安全块长 ✓ ——
-    ///
     #[test]
     fn adler_chunk_bound_is_the_largest_safe_one() {
         const BASE_MINUS_ONE: u64 = 65_520;
@@ -545,7 +466,6 @@ mod tests {
     }
 
     /// **分块累加判据**：新的"块内不取模"必须与旧的"逐字节取模"**完全相等** ✓。
-    ///
     #[test]
     fn adler32_chunked_matches_the_reference() {
         /// 旧实现（逐字节取模）✓，作为参照 ✓。
@@ -583,16 +503,13 @@ mod tests {
         let pixels = tiny_pixels();
         let png = encode_png(2, 2, &pixels).unwrap();
         assert_eq!(&png[0..8], &SIGNATURE);
-        // 第一个块必须是 IHDR。
         assert_eq!(&png[12..16], b"IHDR");
         assert_eq!(u32::from_be_bytes([png[8], png[9], png[10], png[11]]), 13);
         assert_eq!(&png[16..20], &2u32.to_be_bytes());
         assert_eq!(&png[20..24], &2u32.to_be_bytes());
         assert_eq!(png[24], 8);
         assert_eq!(png[25], 6);
-        // 末尾是 IEND。
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
-        // IHDR CRC 自校验。
         let ihdr_crc = u32::from_be_bytes([png[29], png[30], png[31], png[32]]);
         assert_eq!(ihdr_crc, yanshi_core::crc32(&png[12..29]));
     }
@@ -716,7 +633,6 @@ mod tests {
 
     #[test]
     fn l8_png_round_trips() {
-        // 含 0/255 边界与渐变的灰度图。
         let gray: Vec<u8> = (0..64)
             .flat_map(|y| (0..48).map(move |x| ((x + y * 3) % 256) as u8))
             .collect();
@@ -724,7 +640,6 @@ mod tests {
         let (w, h, back) = decode_png_l8(&png).expect("自己编的 L8 必须能解回来");
         assert_eq!((w, h), (48, 64));
         assert_eq!(back, gray);
-        // 颜色类型拒绝：RGBA 的 PNG 不能被 L8 解码器接受。
         let rgba_png = encode_png(
             2,
             2,
@@ -737,7 +652,6 @@ mod tests {
             decode_png_l8(&rgba_png).is_none(),
             "color type 6 必须被拒绝"
         );
-        // 尺寸不符拒绝。
         assert!(encode_png_l8(4, 4, &[0u8; 15]).is_none());
         assert!(encode_png_l8(0, 4, &[]).is_none());
     }
@@ -815,9 +729,6 @@ mod tests {
 
 #[cfg(test)]
 mod png_bench {
-    //
-    // **∴ 动机 ✗**：**实测真 4K 工程的 `encode_png` ＝ **705 ms ＝ render_ms 的 26.4%****
-    // **∴ 用法 ✗**：`cargo test -p yanshi-render --release --lib png_bench -- --ignored --nocapture`
     use super::*;
 
     fn pattern(w: u32, h: u32) -> Vec<u8> {
@@ -872,7 +783,6 @@ mod png_bench {
     }
 
     /// **★ 四种 filter 的端到端判据 ✗ ★**（第 1000+ 轮 ✓）：
-    ///
     #[test]
     fn every_png_filter_type_round_trips_to_the_original_pixels() {
         const W: usize = 4;
@@ -928,7 +838,6 @@ mod png_bench {
                 raw.push(x.wrapping_sub(pred));
             }
         }
-        // 压成一个最小 PNG：IHDR + IDAT + IEND ✓（CRC 用本仓的 ✓）
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         std::io::Write::write_all(&mut z, &raw).expect("压缩扫描线");
         let idat = z.finish().expect("结束 zlib 流");
@@ -988,9 +897,7 @@ mod png_bench {
     #[test]
     fn huge_declared_png_is_refused_at_the_header_gate() {
         let idat = zlib_of(&[0u8; 16]);
-        // 边长超上限（70000 > MAX_DECODE_EDGE = 65535）。
         assert!(decode_png(&crafted_png(70000, 4, 6, &idat)).is_none());
-        // 总像素超上限（65535×65535 ≫ 1<<28）。
         assert!(decode_png(&crafted_png(65535, 65535, 6, &idat)).is_none());
         let good = encode_png(
             2,

@@ -1,20 +1,9 @@
 //! **P2-7**：batch 上限与分段 ✓。
-//!
-//! **⇒ 断什么** ✓：
-//!   ① 501 个调用 ⇒ 硬拒（`invalid_argument`，文案指路"拆成多个 batch" ✓）；
-//!   ② 500 个调用 ⇒ 通过，且 `segments_completed == 5`（500/100 ✓）、`stopped_early == false` ✓；
-//!   ③ 250 个调用 ⇒ `segments_completed == 2`（完整跑完的段数，向下取整 ✓）。
-//!   水位提前停的那条路（`stopped_early: true` 的响应形状）在这里**测不到**
-//!   （真实阈值 RSS > 4 GiB / MemAvailable < 512MB 在测试机上触发不了 ✓）⇒
-//!   谓词本身由 `tools_tests.rs` 的单测守着，真实阈值靠大文档对照实测 ✓。
-//!
-//! **⇒ 变异** ✓：把 `BATCH_MAX_CALLS` 改大 ⇒ ① 红；把 `BATCH_SEGMENT_CALLS` 改成 50 ⇒ ② 红。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

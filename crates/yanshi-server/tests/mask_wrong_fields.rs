@@ -1,20 +1,4 @@
 //! **`create_mask` 错字段名必须当场报错，而不是 `ok=true` 配一个不是调用方要的蒙版**
-//! （掩膜静默空覆盖稳健性缺陷，LOW，v0.3.2 范围）。
-//!
-//! **机制**：图层蒙版渲染（`render.rs parse_shape_coverage`）只认两组写法——
-//! `bbox` 对象（`{x, y, w|width, h|height}`）或顶层 `x/y/w/h`，读不到就退回
-//! 零面积矩形（`Bbox::new(0, 0, 0, 0)`）⇒ 覆盖全 0 ⇒ 整层被藏住。
-//! - 角点式 `x0/y0/x1/y1`：不被读 ⇒ 全 0（字面零覆盖，盒上探针实测）；
-//! - SVG 椭圆式 `cx/cy/rx/ry`：选区路径会归一成 bbox，但蒙版入口没有归一
-//!   ⇒ 同样全 0；另注意选区/CompiledMask 路径对同一形状会退化为覆盖全部
-//!   （两路径口径不一致，入口校验把两门一并关上）；
-//! - 零/负宽高：`has_area` 为假 ⇒ 退化为空。
-//!
-//! 三者此前在入口全不校验，`create_mask` 一律 `ok=true`。
-//! **修法**：入口具名报错（点名未被采纳的字段／缺失的字段／非正宽高），
-//! 渲染层 `parse_geom` 与选区路径不动；`from_selection` 克隆来的形状不验
-//! （选区合法形态，那条门的归一缺口另案处理）。
-//! **已确认不碰的既有行为**：无 shape ⇒ 报错；`kind: "bbox"` ⇒ 报错（白名单拒）。
 
 mod common;
 use common::call_ctx as call;
@@ -22,13 +6,11 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_mask_fields", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 4_000)
 }
-
 
 fn expect_invalid(ctx: &mut ToolContext<'_>, args: &Value) -> String {
     let response = call(ctx, "create_mask", args);
@@ -261,8 +243,6 @@ fn already_visible_failures_stay_visible() {
 }
 
 /// 渲染层读 bbox 的口径是「对象四元齐全才用它，否则回退顶层」
-/// （`parse_shape_coverage` 的 `Bbox::from_value(bbox).or_else(top-level)`）；
-/// 入口校验必须同口径，否则会误拒一个渲染层本来认得的顶层写法。
 #[test]
 fn incomplete_bbox_object_falls_back_to_flat_fields_like_the_renderer() {
     let (mut workspace, _) = fresh_with_stroke_and_mask(json!({

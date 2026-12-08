@@ -1,18 +1,4 @@
 //! DNG OpcodeList2 解析（DNG 规范 1.7 第 7 章，第四包）：只解析字节
-//! 结构，不碰解码器——字节由 `decode` 经 rawler 的 IFD 接口取得，
-//! 解析规则在本文件按规范原文实现：
-//! - 列表恒大端：u32 opcode 数；每条 = u32 ID + u32 版本 + u32 flags
-//!   + u32 参数字节数 + 参数区。
-//! - 本引擎执行的只有两项：WarpRectilinear（ID 1，畸变 + 横向色差）
-//!   与 FixVignetteRadial（ID 3，暗角增益）。其余 ID 逐项记名跳过
-//!   （坏点修复/GainMap 等不在本包范围），不静默吞。
-//! - WarpRectilinear2（ID 14）本包不执行：按规范的 skip rule，它后面
-//!   跟随的基线 WarpRectilinear 才是给旧读者的等价参数——但若文件
-//!   只有 2 代没有基线，本引擎如实跳过整项并留痕，不假装支持。
-//!
-//! 参数形态（规范原文）：WarpRectilinear = u32 N + N 组
-//! (kr0..kr3, kt0, kt1) f64 + (cx̂, ĉy) f64；N=1 全平面共用、
-//! N=平面数时逐平面。FixVignetteRadial = (k0..k4, cx̂, ĉy) f64。
 
 use crate::frame::{FileLensCorrection, WarpRectilinearSet};
 
@@ -36,8 +22,6 @@ fn be_f64(bytes: &[u8], offset: usize) -> Option<f64> {
 }
 
 /// 解析 OpcodeList2 字节。结构损坏（截断/计数对不上）⇒ 返回已解析
-/// 部分 + 注记说明在哪坏的——文件自带校正是逐项优先的数据源，
-/// 坏一半不许装作没这回事，也不许让整张图导入失败。
 pub fn parse_opcode_list2(bytes: &[u8]) -> (Option<FileLensCorrection>, Vec<String>) {
     let mut notes = Vec::new();
     let Some(count) = be_u32(bytes, 0) else {
@@ -79,9 +63,6 @@ pub fn parse_opcode_list2(bytes: &[u8]) -> (Option<FileLensCorrection>, Vec<Stri
         };
         match id {
             OP_WARP_RECTILINEAR => {
-                // 规范 skip rule 的镜像：本引擎不执行 V2，若 V2 在场且
-                // 本条紧跟其后，本条正是给旧读者的基线等价参数——
-                // 照常采用（我们就是「旧读者」口径）。
                 if prev_was_v2 {
                     saw_baseline_warp_after_v2 = true;
                 }
@@ -198,7 +179,6 @@ mod tests {
     fn parses_warp_and_vignette_and_records_skips() {
         let mut buf = Vec::new();
         push_u32(&mut buf, 3);
-        // WarpRectilinear, N=1
         let mut params = Vec::new();
         push_u32(&mut params, 1);
         for v in [1.01, -0.02, 0.003, 0.0, 0.001, -0.001] {
@@ -211,7 +191,6 @@ mod tests {
         push_u32(&mut buf, 0);
         push_u32(&mut buf, params.len() as u32);
         buf.extend_from_slice(&params);
-        // FixVignetteRadial
         let mut params = Vec::new();
         for v in [0.3, -0.05, 0.01, 0.0, 0.0, 0.5, 0.5] {
             push_f64(&mut params, v);
@@ -221,7 +200,6 @@ mod tests {
         push_u32(&mut buf, 0);
         push_u32(&mut buf, params.len() as u32);
         buf.extend_from_slice(&params);
-        // GainMap (ID 9)：不执行、记名跳过。
         push_u32(&mut buf, 9);
         push_u32(&mut buf, 0x0103_0000);
         push_u32(&mut buf, 1);

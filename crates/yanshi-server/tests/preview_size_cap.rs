@@ -1,26 +1,15 @@
 //! **`preview_size` 超过 256 时必须"说出来"**（外部 `bug_report.md` BUG-12 的一半）。
-//!
-//! **他们报的**：`get_document` 的缩略图只有 64/128/256 三档 ⇒ 细节目检只能走 `render_region`／`export_png`。
-//! **⇒ 能力缺口**（任意分辨率）另算 ✓；**本轮修的是"静默夹"** ✗：
-//!   原来传 `1024` 会**悄悄**给 256，调用方毫不知情 ✓。
-//!
-//! **判据断结构量**：
-//! ① 要 1024 ⇒ `preview_size_capped === true`、`preview_size_requested === 1024`、
-//!    `preview_size_effective === 256`，且 `warnings` 里有一条**点名三档与替代工具** ✓；
-//! ② 要 128 ⇒ **不许**出现 `preview_size_capped`（夹了才说 ✓，没夹就别啰嗦 ✓）。
 
 mod common;
 use common::call_ctx as call;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_preview_cap", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 #[test]
 fn asking_for_a_huge_preview_says_what_you_actually_got() {

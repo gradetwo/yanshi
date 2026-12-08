@@ -1,41 +1,4 @@
 //! **矢量布尔（多环 + 填充规则）** —— `combine_shapes` 的 vector 引擎后端。
-//!
-//! 与 [`crate::polygon`]（Greiner–Hormann、单环、退化即拒绝）的分工：
-//! 本模块吃**多环**操作数（带孔形状就是两环）、各自带填充规则
-//! （evenodd / nonzero），输出仍是多环（调用方以 evenodd 落成 path，
-//! 孔洞天然保留）。G–H 在这里撑不住的输入——共线重叠边、顶点相切、
-//! 一方包含另一方、操作数自交——本模块都要么给出正确结果、要么
-//! 明确报错，**不静默出空、不给近似轮廓冒充精确结果**。
-//!
-//! ## 算法（平面排列 / arrangement + 面分类，结构同 Bentley–Ottmann
-//! 之后的经典 arrangement 遍历，不是手搓扫描线）
-//!
-//! 1. **切边**：收集两操作数的全部边，两两求交（正交交叉、端点落边、
-//!    共线重叠的端点），在交点处把边切成原子段；重合点按 1e-7 网格
-//!    聚类成同一节点。共线重叠段按方向抵消计数（同操作数内反向共用
-//!    的边是内边、净计数为零 ⇒ 不是边界）。
-//! 2. **半边分类**：每条原子段生两条半边。对半边取「中点 + 左法线
-//!    ε」采样点（ε 自适应取到最近无关几何距离的 1/4），用**原始环组**
-//!    按各自填充规则判定采样点在 A / B 内的真伪，按 mode 合成
-//!    「左面被选中」。
-//! 3. **缝合边界**：左面选中、右面未选中的半边即结果边界；在节点处
-//!    按极角「逆向的顺时针前驱」规则续接成环（面恒在左 ⇒ 外环与孔
-//!    环方向自动相反），输出全部环。
-//!
-//! 采样分类的正确性依赖 ε 小于采样点到任何无关边的距离——切边后
-//! 任何边都不会穿过原子段中点（穿过必在该处成节点、段已被切），
-//! 所以 dmin > 0，ε = dmin/4 恒落在同一面内。这是可验证的结构
-//! 性质，不是经验参数。
-//!
-//! ## 数值纪律
-//! 全程 f64；角度比较只用象限 + 叉积（不用 atan2）；距离用 `.sqrt()`
-//! （IEEE 精确）。同输入同输出（HashMap 只做累加计数，遍历顺序由
-//! 节点/半边编号决定，结果环再按首点排序归一）。
-//!
-//! ## 复杂度与上限
-//! 切边是 O(S²) 两两求交、分类是 O(H·(S+R))，S 为总边数。形状展平
-//! 后边数通常在数百量级；硬上限 [`MAX_SEGMENTS`]，超限明确报错
-//! （TooComplex），不许跑到天荒地老也不许截断了事。
 
 use std::collections::HashMap;
 
@@ -141,7 +104,6 @@ fn validate_operand(rings: &[Vec<Point>], which: &str) -> Result<Vec<Vec<Point>>
                 cleaned.len()
             )));
         }
-        // 不全共线，不受此限）。
         let p0 = cleaned[0];
         let p1 = *cleaned
             .iter()
@@ -240,17 +202,12 @@ fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
 }
 
 /// 极角比较（不用 atan2）：`dir` 相对参考向量 `reference` 的
-/// 「顺时针转角」排序键比较——先按半平面、再按叉积。
-/// 返回 true 表示 `x` 的方向在从 `reference` 顺时针旋转时先于 `y` 到达。
 fn clockwise_before(reference: Point, x: Point, y: Point) -> bool {
-    // 把向量转到以 reference 为 0 角、顺时针为正的坐标系：
-    // 分量 (沿 reference, 顺时针垂直分量)。
     let rl = (reference.0 * reference.0 + reference.1 * reference.1).sqrt();
     let (ux, uy) = (reference.0 / rl, reference.1 / rl);
     let project = |v: Point| (v.0 * ux + v.1 * uy, v.0 * uy - v.1 * ux);
     let (ax, ay) = project(x);
     let (bx, by) = project(y);
-    // 顺时针角在 [0, 2π)：上半（ay<0，即逆时针侧）排在下半之后。
     let half = |vy: f64| {
         if vy > 0.0 {
             0 // 顺时针半圈 (0, π)
@@ -264,8 +221,6 @@ fn clockwise_before(reference: Point, x: Point, y: Point) -> bool {
     if ha != hb {
         return ha < hb;
     }
-    // 同半圈内定序：投影坐标里顺时针角 θ 的坐标是 (cosθ, sinθ)，
-    // 所以 x 先于 y（顺时针）⇔ cross(x, y) > 0。
     let cross = ax * by - ay * bx;
     if cross != 0.0 {
         return cross > 0.0;
@@ -274,9 +229,6 @@ fn clockwise_before(reference: Point, x: Point, y: Point) -> bool {
 }
 
 /// 多环矢量布尔：`a` / `b` 是环组（展平后的折线环，环不必回首），
-/// 各自按 `rule_a` / `rule_b` 解释填充；返回结果环组（evenodd 语义，
-/// 环方向混合：外环与孔环方向相反），结果为空集时返回空 Vec
-/// （那是合法结果，不是错误——调用方决定空集怎么报）。
 pub fn boolean_rings(
     a: &[Vec<Point>],
     rule_a: FillRule,
@@ -287,7 +239,6 @@ pub fn boolean_rings(
     let a_rings = validate_operand(a, "操作数 A")?;
     let b_rings = validate_operand(b, "操作数 B")?;
 
-    // ---- 1. 收集边 ----
     let mut segs: Vec<Seg> = Vec::new();
     for (operand, rings) in [(0u8, &a_rings), (1u8, &b_rings)] {
         for ring in rings {
@@ -313,9 +264,7 @@ pub fn boolean_rings(
         });
     }
 
-    // ---- 2. 两两求交、切边 ----
     let mut pool = NodePool::new();
-    // 每条边的切分点：(t, 节点 id)，含 t=0/1。
     let mut atomic: HashMap<(usize, usize), (i32, i32)> = HashMap::new();
     for i in 0..segs.len() {
         let s = segs[i];
@@ -328,7 +277,6 @@ pub fn boolean_rings(
             let (ex, ey) = (o.b.0 - o.a.0, o.b.1 - o.a.1);
             let denom = dx * ey - dy * ex;
             if denom.abs() > 1e-12 {
-                // 非平行：唯一交点（含端点接触的 T 形 / 顶点相触）。
                 let (fx, fy) = (o.a.0 - s.a.0, o.a.1 - s.a.1);
                 let t = (fx * ey - fy * ex) / denom;
                 let u = (fx * dy - fy * dx) / denom;
@@ -339,7 +287,6 @@ pub fn boolean_rings(
                     cuts.push((tc, id));
                 }
             } else {
-                // 平行：只在共线时处理——把对方端点投到本边上切分。
                 let cross = dx * (o.a.1 - s.a.1) - dy * (o.a.0 - s.a.0);
                 let scale = (dx * dx + dy * dy).sqrt().max(1.0);
                 if cross.abs() <= T_EPS * scale {
@@ -355,7 +302,6 @@ pub fn boolean_rings(
             }
         }
         cuts.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
-        // 合并同 t（同节点）的重复切分。
         let mut merged: Vec<(f64, usize)> = Vec::with_capacity(cuts.len());
         for cut in cuts {
             if let Some(last) = merged.last() {
@@ -383,7 +329,6 @@ pub fn boolean_rings(
             }
         }
     }
-    // 净计数双零的段不是任何区域的边界（内边 / 尖刺），剔除。
     let mut edges: Vec<(usize, usize)> = atomic
         .into_iter()
         .filter(|(_, nets)| *nets != (0, 0))
@@ -391,15 +336,9 @@ pub fn boolean_rings(
         .collect();
     edges.sort_unstable();
     if edges.is_empty() {
-        // 两操作数的边全部互相抵消（同环组反向叠合一类）：区域关系
-        // 由分类决定——没有任何边界段意味着结果要么空、要么是某
-        // 操作数全域。用采样点直接判：取 A 第一环的内部点试。
-        // 走到这里的情形极罕见（完全重合的环组），用包含关系兜底。
         return fallback_coincident(&a_rings, rule_a, &b_rings, rule_b, mode);
     }
 
-    // ---- 3. 半边与分类 ----
-    // 半边 2k: edges[k].0 -> edges[k].1；2k+1 反向。
     let half_count = edges.len() * 2;
     let he_from = |he: usize| -> usize {
         if he % 2 == 0 {
@@ -423,7 +362,6 @@ pub fn boolean_rings(
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let len = (dx * dx + dy * dy).sqrt();
         let mid = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
-        // 自适应 ε：到最近「无关几何」的距离的 1/4。
         let mut dmin = len / 2.0;
         for (id, &node) in pool.points.iter().enumerate() {
             if id == he_from(he) || id == he_to(he) {
@@ -451,9 +389,7 @@ pub fn boolean_rings(
         *slot = combine(mode, in_a, in_b);
     }
 
-    // ---- 4. 缝合边界 ----
     let is_boundary = |he: usize| -> bool { selected_left[he] && !selected_left[he ^ 1] };
-    // 每节点的出向边界半边。
     let mut outgoing: HashMap<usize, Vec<usize>> = HashMap::new();
     for he in 0..half_count {
         if is_boundary(he) {
@@ -476,8 +412,6 @@ pub fn boolean_rings(
             if node == he_from(start) && ring.len() >= 2 {
                 break;
             }
-            // 在 node 处选下一条：方向从「cur 的逆向」顺时针数第一条
-            // 出向边界半边（面恒在左的续接规则）。
             let rev = (
                 pool.points[he_from(cur)].0 - pool.points[node].0,
                 pool.points[he_from(cur)].1 - pool.points[node].1,
@@ -533,7 +467,6 @@ pub fn boolean_rings(
             rings.push(cleaned);
         }
     }
-    // 确定性输出：按首点坐标排序。
     rings.sort_by(|x, y| {
         x[0].0
             .partial_cmp(&y[0].0)
@@ -549,7 +482,6 @@ pub fn boolean_rings(
 }
 
 /// 边全部抵消时的兜底（两操作数边界完全重合，如同环或同环反向）：
-/// 区域只可能「相等 / 互补 / 一方为空」，用采样分类直接组装。
 fn fallback_coincident(
     a: &[Vec<Point>],
     rule_a: FillRule,
@@ -559,7 +491,6 @@ fn fallback_coincident(
 ) -> Result<Vec<Vec<Point>>, VecBoolError> {
     let a_refs: Vec<&[Point]> = a.iter().map(Vec::as_slice).collect();
     let b_refs: Vec<&[Point]> = b.iter().map(Vec::as_slice).collect();
-    // 用 A 第一环某条边的左采样点探 A 的内部是否非空、与 B 的关系。
     let probe = a[0][0];
     let next = a[0][1];
     let (dx, dy) = (next.0 - probe.0, next.1 - probe.1);
@@ -581,9 +512,6 @@ fn fallback_coincident(
     if !any_selected {
         return Ok(Vec::new());
     }
-    // 选中区域与 A 或 B 之一同界：直接回那一侧的环组（evenodd 归一
-    // 由调用方按 evenodd 落成；两侧填充规则不同而边界相同时，区
-    // 域集合相同，环组任选其一都对）。
     match mode {
         BooleanMode::Union | BooleanMode::Intersect => {
             let a_area = rings_evenodd_area(a);
@@ -598,7 +526,6 @@ fn fallback_coincident(
 }
 
 /// 环组在 evenodd 语义下的净面积（嵌套深度定符号）。
-/// 供恒等式测试与兜底路径用；环组的环应互不相交（可嵌套）。
 pub fn rings_evenodd_area(rings: &[Vec<Point>]) -> f64 {
     let mut total = 0.0;
     for (i, ring) in rings.iter().enumerate() {
@@ -607,8 +534,6 @@ pub fn rings_evenodd_area(rings: &[Vec<Point>]) -> f64 {
             if i == j || other.len() < 3 {
                 continue;
             }
-            // 用 ring 的顶点探包含：只认「严格在内」的顶点（在对方
-            // 边上的顶点不算，相切环靠其余顶点判定）。
             for &p in ring {
                 let on_edge = other
                     .iter()
@@ -643,7 +568,6 @@ mod tests {
     }
 
     fn circle_ring(cx: f64, cy: f64, r: f64, tol: f64) -> Vec<Point> {
-        // 用 path 的 κ 圆弧展平（与 server 层椭圆转环同一条路）。
         let kappa = 0.552_284_749_830_79;
         let d = r * kappa;
         let sub = crate::path::Subpath {
@@ -687,7 +611,6 @@ mod tests {
     fn rect_pairs_match_analytic_areas_exactly() {
         let a = vec![rect_ring(0.0, 0.0, 10.0, 10.0)];
         let b = vec![rect_ring(4.0, 4.0, 10.0, 10.0)];
-        // 交叠 6×6 = 36。
         let cases = [
             (BooleanMode::Union, 164.0),
             (BooleanMode::Intersect, 36.0),
@@ -706,8 +629,6 @@ mod tests {
 
     #[test]
     fn circle_circle_intersection_within_one_percent() {
-        // 两圆 r=50，圆心距 60：交集解析值
-        // 2r²·acos(d/2r) − (d/2)·√(4r²−d²)。
         let (r, d) = (50.0f64, 60.0f64);
         let a = vec![circle_ring(0.0, 0.0, r, 0.15)];
         let b = vec![circle_ring(d, 0.0, r, 0.15)];
@@ -721,7 +642,6 @@ mod tests {
             rel <= 0.01,
             "圆∩圆面积 {got} vs 解析 {analytic}，相对偏差 {rel:.4} 超 1%"
         );
-        // 并集恒等式：|A∪B| = |A| + |B| − |A∩B|（同一输出口径内自洽）。
         let union = run(a.clone(), b.clone(), BooleanMode::Union).expect("并集应成功");
         let union_area = rings_evenodd_area(&union);
         let single = rings_evenodd_area(&a);
@@ -730,7 +650,6 @@ mod tests {
             "并集恒等式不成立：{union_area} vs {}",
             2.0 * single - got
         );
-        // 圆面积本身对 πr² 的偏差（展平口径）也应在 1% 内。
         let circle_rel =
             (single - std::f64::consts::PI * r * r).abs() / (std::f64::consts::PI * r * r);
         assert!(circle_rel <= 0.01, "展平圆面积偏差 {circle_rel:.4}");
@@ -753,20 +672,17 @@ mod tests {
 
     #[test]
     fn holed_shape_boolean_keeps_the_hole() {
-        // A = 100×100 方块挖 40×40 洞（evenodd 两环）；B = 右半大矩形。
         let a = vec![
             rect_ring(0.0, 0.0, 100.0, 100.0),
             rect_ring(30.0, 30.0, 40.0, 40.0),
         ];
         let b = vec![rect_ring(50.0, -10.0, 100.0, 120.0)];
-        // 交集 = 右半 (50×100=5000) 减洞的右半 (20×40=800) = 4200。
         let out = run(a.clone(), b.clone(), BooleanMode::Intersect).expect("交集应成功");
         let got = rings_evenodd_area(&out);
         assert!(
             (got - 4200.0).abs() < 1e-6,
             "带孔交集应 4200，实得 {got}（{out:?}）"
         );
-        // A − B = 左半 (50×100=5000) 减洞左半 (20×40=800) = 4200。
         let out = run(a.clone(), b, BooleanMode::Subtract).expect("差集应成功");
         let got = rings_evenodd_area(&out);
         assert!((got - 4200.0).abs() < 1e-6, "带孔差集应 4200，实得 {got}");
@@ -776,7 +692,6 @@ mod tests {
         let got = rings_evenodd_area(&out);
         assert!((got - 8000.0).abs() < 1e-6, "保孔差集应 8000，实得 {got}");
         assert_eq!(out.len(), 2, "孔应保留为第二环，实得 {out:?}");
-        // 包含式挖洞：大方 − 内含小方 = 84（钥匙孔情形，输出必须是外环+孔环）。
         let outer = vec![rect_ring(0.0, 0.0, 10.0, 10.0)];
         let inner = vec![rect_ring(3.0, 3.0, 4.0, 4.0)];
         let out = run(outer, inner, BooleanMode::Subtract).expect("包含差集应成功");
@@ -787,21 +702,17 @@ mod tests {
     #[test]
     fn degenerate_inputs_error_or_answer_never_panic_never_silent() {
         let sq = vec![rect_ring(0.0, 0.0, 10.0, 10.0)];
-        // 相切（共享一条边、共线重叠）：并集 = 200，且必须是两个方
-        // 拼成的 20×10 区域——G–H 在这里直接拒绝，本实现要给对。
         let touching = vec![rect_ring(10.0, 0.0, 10.0, 10.0)];
         let out = run(sq.clone(), touching, BooleanMode::Union).expect("共边并集应成功");
         assert!(
             (rings_evenodd_area(&out) - 200.0).abs() < 1e-6,
             "共边并集 {out:?}"
         );
-        // 顶点相切（只共享一个角点）：并集 = 200、交集为空集（合法空，不是错误）。
         let corner = vec![rect_ring(10.0, 10.0, 10.0, 10.0)];
         let out = run(sq.clone(), corner.clone(), BooleanMode::Union).expect("点切并集应成功");
         assert!((rings_evenodd_area(&out) - 200.0).abs() < 1e-6);
         let out = run(sq.clone(), corner, BooleanMode::Intersect).expect("点切交集应成功（空集）");
         assert!(out.is_empty(), "点切交集应为空集，实得 {out:?}");
-        // 完全重合：并集 = 交集 = 100、差集 = 空。
         let out = run(sq.clone(), sq.clone(), BooleanMode::Union).expect("重合并集应成功");
         assert!(
             (rings_evenodd_area(&out) - 100.0).abs() < 1e-6,
@@ -813,7 +724,6 @@ mod tests {
         assert!(run(vec![], sq.clone(), BooleanMode::Union).is_err());
         let flat = vec![vec![(0.0, 0.0), (5.0, 0.0), (10.0, 0.0)]];
         assert!(run(flat, sq.clone(), BooleanMode::Union).is_err());
-        // 自交蝴蝶结（evenodd = 两三角形，各 25）：与自己并集 = 50。
         let bowtie = vec![vec![(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 10.0)]];
         let out = run(bowtie.clone(), bowtie, BooleanMode::Union).expect("自交并集应成功");
         let got = rings_evenodd_area(&out);

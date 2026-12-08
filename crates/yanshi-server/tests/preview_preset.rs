@@ -1,17 +1,10 @@
 //! 期 4 D2-1 集成测试：`preview_preset` 的渲染路径（走真实工具注册表 +
-//! 落盘工作区）。
-//!
-//! 与单元测试的分工：单元测试钉住盒式降采样、render 参数解析、尺度标注
-//! 的纯逻辑；这里钉住工具行为——无 render 时响应不变、有 render 时出图
-//! 且临时文档消失、原文档原子数不变、代理尺度下预览与真 apply 逐像素
-//! 相等、尺度标注随预设变化、非法 render 参数响亮拒绝。
 
 mod common;
 use common::call_owner as call;
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
-
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
@@ -39,7 +32,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
         .unwrap();
     workspace
 }
-
 
 /// 合成源图（64×48，全不透明）：水平渐变 + 纯色块。
 fn synthetic(width: u32, height: u32) -> Vec<u8> {
@@ -98,7 +90,6 @@ fn decode_preview_png(result: &Value) -> (u32, u32, Vec<u8>) {
 }
 
 /// 不给 render ⇒ 响应与此前一致：无 image 字段、notes 说“不渲染”、
-/// ops/op_count 齐全。
 #[test]
 fn preview_preset_without_render_is_unchanged() {
     let root = temp_dir("no_render");
@@ -139,7 +130,6 @@ fn preview_preset_without_render_is_unchanged() {
 }
 
 /// 有 render ⇒ 出图（原生 ≤ max_edge 故尺寸不变）、临时文档在
-/// list_documents 中消失、原文档 head_seq 不变。
 #[test]
 fn preview_preset_render_returns_image_and_cleans_up() {
     let root = temp_dir("render");
@@ -183,7 +173,6 @@ fn preview_preset_render_returns_image_and_cleans_up() {
 }
 
 /// 代理尺度一致性：原生即 ≤ max_edge 的小图，preview 渲染（png）与
-/// 真 apply 后整幅渲染逐像素相等——守“同一份展开 + 同一份落成”；
 #[test]
 fn preview_preset_render_matches_apply_at_proxy_scale() {
     let root = temp_dir("match");
@@ -217,7 +206,6 @@ fn preview_preset_render_matches_apply_at_proxy_scale() {
 }
 
 /// 尺度标注：含 clarity 的预设 ⇒ 非空且点名（空分支见单元测试的
-/// 合成操作串：22 套库预设全含尺度敏感操作，无库预设可测空分支）。
 #[test]
 fn preview_preset_render_notes_scale_sensitive_ops() {
     let root = temp_dir("notes");
@@ -243,8 +231,6 @@ fn preview_preset_render_notes_scale_sensitive_ops() {
 }
 
 /// 缺省渲染格式是 jpeg：不给 format ⇒ image_format 为 jpeg，且字节
-/// 以 JPEG SOI（FF D8 FF）开头（本仓无 JPEG 解码依赖进测试，故以
-/// 魔数断“确实是 JPEG”，不只断字段）。
 #[test]
 fn preview_preset_render_defaults_to_jpeg() {
     let root = temp_dir("jpeg");

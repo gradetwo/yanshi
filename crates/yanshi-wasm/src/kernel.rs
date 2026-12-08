@@ -1,14 +1,4 @@
 //! 平台无关的 WASM 计算内核（设计文档 13.3 / 6.1「计算内核层单一来源」）。
-//!
-//! 本模块不依赖 wasm 运行时，可在宿主上直接跑单测；[`crate::WasmKernel`] 只是它的薄包装。
-//!
-//! 职责：
-//!
-//! - 本地维护与服务端**同构**的原子日志与折叠状态（[`AtomLog`] + [`IncrementalFolder`]）；
-//! - 增量折叠 + 双 dirty 传播 + tile 失效（与服务端同一套 `yanshi-render` 代码，D0 bit-exact）；
-//! - 乐观渲染：拿到原子立刻出像素，不等服务端确认；
-//! - **LRU tile 内存池与水位兜底**（13.3）：硬上限 + 90% 水位主动淘汰，
-//!   并暴露 [`Kernel::evict_outside_viewport`] 给 JS 侧按视口联动。
 
 use std::collections::BTreeSet;
 
@@ -188,10 +178,6 @@ fn clamp_to_canvas(region: Bbox, width: u32, height: u32) -> Bbox {
 }
 
 /// 渲染错误到内核信封的映射（bake 二期第 4 项的缺 Blob 口径对齐）。
-///
-/// 缺压平基底必须报 `missing_baked_blob`（与服务端渲染口径一致：
-/// `yanshi_core::bake::missing_baked_blob_error` 的码）；其余渲染错误
-/// 仍按旧口径报 `invalid_argument`（JS 侧已有依赖，不扩大改动面）。
 fn render_error(error: yanshi_core::YanshiError) -> KernelError {
     if error.code == yanshi_core::ErrorCode::MissingBakedBlob {
         KernelError::new("missing_baked_blob", error.to_string())
@@ -211,10 +197,8 @@ pub struct Kernel {
     state: DocumentState,
     renderer: Renderer,
     /// 宿主侧 blob 存储（bake 二期第 4 项）：字节活在宿主后端里，
-    /// 不再是内核自有的 `MemoryBlobStore`（见 `host_blob` 模块文档）。
     store: HostBlobStore,
     /// **★ 缓存的 GPU 量化器 ✗ ★**（**第 487 轮 ✓；**目标第 6 条 ✓）
-    ///
     #[cfg(feature = "gpu")]
     gpu_quantizer: Option<yanshi_gpu::Quantizer>,
     viewport: Bbox,
@@ -242,9 +226,6 @@ impl std::fmt::Debug for Kernel {
 
 impl Kernel {
     /// 新建内核。
-    ///
-    /// `width`/`height` 来自服务端的文档摘要（13.1 edit 模式先行数据）；
-    /// `tile_size` 必须是渲染内核允许的分块（32/64/128/256/512）。
     pub fn new(
         doc_id: impl Into<String>,
         tile_size: u32,
@@ -263,7 +244,6 @@ impl Kernel {
     }
 
     /// 以指定宿主 blob 存储新建内核（测试故障注入与嵌入宿主用；
-    /// 常规路径走 [`Kernel::new`]，它用 [`HostBlobStore::new`] 的默认后端）。
     pub fn new_with_blob_store(
         doc_id: impl Into<String>,
         tile_size: u32,
@@ -352,22 +332,16 @@ impl Kernel {
     }
 
     /// 设置/更新**本地待提交覆盖层**（13.3 乐观渲染）。
-    ///
-    /// 覆盖层只改本地 `state` 的像素，`log` 完全不动——这样「拖动中的笔迹」不会污染
-    /// 原子日志，也不会因为反复 apply 同一个 id 而走幂等分支（历史缺陷：笔迹只画开头一段）。
-    /// 返回需要重绘的区域（旧覆盖层 ∪ 新覆盖层，保证上一帧的笔迹被擦掉）。
     pub fn set_preview_object(&mut self, json: &str) -> Result<Option<Bbox>, KernelError> {
         self.upsert_preview_object(json, true)
     }
 
     /// 更新覆盖层状态但**不失效 tile**：像素由 [`Kernel::extend_preview_stroke`] 的增量盖章维护，
-    /// 若每帧都失效整条笔迹的 tile，增量盖章会被打回整块重绘（实测浪费 ~130ms/帧）。
     fn upsert_preview_object(
         &mut self,
         json: &str,
         invalidate: bool,
     ) -> Result<Option<Bbox>, KernelError> {
-        // 覆盖层用**最小字段**构造，不要求调用方提供 versions/created_by 等日志语义字段。
         let value: Value = serde_json::from_str(json).map_err(|error| {
             KernelError::new("invalid_argument", format!("待提交对象解析失败：{error}"))
         })?;
@@ -388,7 +362,6 @@ impl Kernel {
             .and_then(Value::as_i64)
             .unwrap_or(i64::MAX);
 
-        // 目标图层不存在（或已删除）时退到第一个存活图层，避免覆盖层静默不可见。
         let layer_ok = self
             .state
             .layers
@@ -415,7 +388,6 @@ impl Kernel {
                 .get("visible")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
-            // G-03 bypass：预览对象也可由调用方传 enabled:false 停用。
             enabled: value
                 .get("enabled")
                 .and_then(Value::as_bool)
@@ -445,11 +417,6 @@ impl Kernel {
     }
 
     /// 更新待提交笔迹：失效覆盖层的 tile 并返回需要重绘的区域。
-    ///
-    /// **为什么不是增量盖章**：`Renderer::stamp_into_tiles_incremental` 的读改写路径实测会
-    /// 让 tile 丢掉场景内容（表现为画面上出现白块/内容消失，见 implementation-notes 的复盘），
-    /// 在定位清楚之前这里走「失效 + 客户端重绘」这条**已证正确**的路径。
-    /// 采样相位连续的增量能力（`StrokeCursor`）已在渲染内核里实现并单测通过，待缺陷修好后启用。
     pub fn extend_preview_stroke(&mut self, json: &str) -> Result<Option<Bbox>, KernelError> {
         let value: Value = serde_json::from_str(json).map_err(|error| {
             KernelError::new("invalid_argument", format!("待提交笔迹解析失败：{error}"))
@@ -460,10 +427,6 @@ impl Kernel {
         let incoming: Option<Vec<yanshi_render::brush::StrokePoint>> =
             geometry.as_ref().map(|geometry| geometry.points.clone());
 
-        // 笔迹是**追加式增长**的：本次只需失效「新增笔段」的 tile。
-        // 旧像素不会被擦除（点数只增不减），而失效的 tile 仍由权威状态重渲染，
-        // 因此正确性不依赖任何增量盖章，成本却从 O(整条笔迹) 降到 O(新增笔段)。
-        // 点列被替换（换工具/重开一笔）时才退回整段并集。
         let previous = self.preview_points.take();
         let mut bbox = self.upsert_preview_object(&value.to_string(), true)?;
         let is_extension = match (&previous, &incoming) {
@@ -506,19 +469,10 @@ impl Kernel {
     }
 
     /// 落笔提交：把覆盖层对应的原子并入本地日志，**并让受影响 tile 失效重算**。
-    ///
-    /// 返回 `CommitReport`（与 `apply_atom` 的 `dirty_bbox` 同形），调用方据此只重绘脏区。
-    ///
-    /// 与提交原子落在**不同图层**时不成立（新建图层后落笔），于是落笔后按 tile 渲染拿到的是
-    /// 旧内容，表现为"每次操作后画布空白、刷新或重做才可见"。现在与 `apply_atom` 走同一条
-    /// 失效路径（`plan_dirty_with_log` + `apply_dirty`），不再依赖该假设。
-    ///
-    /// 服务端权威 seq 与本地预测不一致时，调用方应改用 `resync()` 全量重建。
     pub fn commit_preview(&mut self, atom_json: &str) -> Result<CommitReport, KernelError> {
         let mut atom: Atom = serde_json::from_str(atom_json).map_err(|error| {
             KernelError::new("invalid_argument", format!("原子解析失败：{error}"))
         })?;
-        // 覆盖层对象从本地 state 摘掉：它的像素已经画进 tile，状态由新原子接管。
         self.preview_points = None;
         self.preview_cursor = None;
         self.state.objects.remove(PREVIEW_OBJECT_ID);
@@ -534,7 +488,6 @@ impl Kernel {
         }
         let applied_id = atom.id.clone();
         atom.seq = 0;
-        // 折叠前后都要有 state：脏区规划需要"前一份状态"。
         let previous = self.state.clone();
         let outcome = self
             .log
@@ -548,7 +501,6 @@ impl Kernel {
         self.state = folded.state;
         self.atoms_applied += 1;
 
-        // 与 apply_atom 相同的失效路径：落笔后必须重算受影响 tile，否则渲染读到旧内容。
         let applied = self.log.get(&applied_id).cloned();
         let dirty = match applied.as_ref() {
             Some(applied) => plan_dirty_with_log(&self.state, Some(&previous), &self.log, applied),
@@ -595,12 +547,6 @@ impl Kernel {
     }
 
     /// 写入宿主 blob（设计 6.3：blob 先行），返回 CAS 哈希。
-    ///
-    /// 走 [`HostBlobStore::put`]（bake 二期第 4 项）：哈希在 Rust 侧算，
-    /// 字节交给宿主后端（`wasm32` 下是 JS 堆内的宿主 store，不进 WASM
-    /// 线性内存）。`put` 不碰时钟，`created_at` 归宿主（记 `0`，与一期
-    /// `put_at(bytes, 0)` 的口径一致；内核不做 GC）——一期浏览器里
-    /// `blob_put` 曾因宿主时钟而 `unreachable` 的隐患随之消除。
     pub fn blob_put(&mut self, bytes: &[u8]) -> Result<String, KernelError> {
         self.store
             .put(bytes)
@@ -609,11 +555,6 @@ impl Kernel {
     }
 
     /// 读取宿主 blob。
-    ///
-    /// 缺失报 `reference_not_found`（文案沿用一期：需先 `blob_put`，
-    /// WASM 下即需先经宿主 store 推入）；宿主返回内容与哈希不符时
-    /// 报 `precondition_failed`（见 `host_blob` 模块文档的校验落点），
-    /// 不再一律折成 `resource_exhausted`。
     pub fn blob_get(&mut self, hash: &str) -> Result<Vec<u8>, KernelError> {
         let hash: BlobHash = hash
             .parse()
@@ -630,9 +571,6 @@ impl Kernel {
     }
 
     /// 宿主 store 里是否存在该 blob（非法哈希字符串返回 `false`）。
-    ///
-    /// 供 `WasmKernel::blob_has` 用：`blob_get` 在缺失时返回空数组，
-    /// 无法区分“缺失”与“空 blob”，探针必须走这条。
     pub fn blob_exists(&self, hash: &str) -> bool {
         hash.parse::<BlobHash>()
             .map(|parsed| self.store.exists(&parsed))
@@ -656,7 +594,6 @@ impl Kernel {
             .fold(&self.log, self.log.head_seq())
             .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?;
         self.state = folded.state;
-        // 全量装载后 tile 缓存全部失效（相当于 declare_head 跳变）。
         self.renderer.cache_mut().clear();
         self.atoms_applied = self.log.len() as u64;
         Ok(json!({
@@ -669,9 +606,6 @@ impl Kernel {
     }
 
     /// 应用一个原子（本地乐观渲染路径：拿到就画，不等服务端）。
-    ///
-    /// 原子必须带服务端权威 seq，且与本地 HEAD 连续；否则返回 `out_of_order`，
-    /// 调用方应通过 `get_log` 重新同步（12.4 断线重连）。
     pub fn apply_atom_json(&mut self, json: &str) -> Result<Value, KernelError> {
         let atom: Atom = serde_json::from_str(json).map_err(|error| {
             KernelError::new("invalid_argument", format!("原子解析失败：{error}"))
@@ -684,7 +618,6 @@ impl Kernel {
     pub fn apply_atom(&mut self, atom: Atom) -> Result<ApplyReport, KernelError> {
         let expected = self.log.head_seq() + 1;
         if atom.is_submitted() && atom.seq != expected {
-            // 幂等命中：同一 id 重复投递是正常的（重连补发）。
             if self.log.get(&atom.id).is_some() {
                 self.duplicates += 1;
                 let existing = self.log.get(&atom.id).expect("刚判定存在");
@@ -735,7 +668,6 @@ impl Kernel {
             self.duplicates += 1;
         }
 
-        // 13.3 水位兜底：达到 90% 就地淘汰，不等 JS 调用。
         self.enforce_watermark();
 
         Ok(ApplyReport {
@@ -751,21 +683,6 @@ impl Kernel {
     }
 
     /// **E2：一段原子一次折叠**（timelapse 段重放；交互落笔仍走逐原子的 [`Self::apply_atom`]）。
-    ///
-    /// 平方根因在每原子一次的全状态深拷贝（`remember()` + `previous` 克隆）；
-    /// 这里每段只付一次：段内原子先逐个 `log.append`（O(1) 摊还，日志完整性、
-    /// `head_seq`、幂等去重语义与逐原子路径相同），再调一次
-    /// `IncrementalFolder::fold`（段内不克隆状态；滚动 checkpoint 是
-    /// folder 自己的 `last`，只留最新一份），脏区取段内逐原子
-    /// `plan_dirty_with_log(末态, Some(段首态))` 的并集、tile 一次失效。
-    ///
-    /// 回退：段内含 `declare_head` 或结构类原子
-    /// （`yanshi_core::fold::segment_needs_atomic_path`）时整段走逐原子
-    /// `apply_atom`；`fold` 出错时状态恢复到段首、错误原样返回（日志里已进
-    /// 的原子由下一段的 `fold` 续折时一并算入，不丢状态）。
-    ///
-    /// 调用方喂的是带权威 seq 的已提交原子（timelapse 重放包）；报告里的
-    /// `atom_id`／`seq` 取段内最后一个原子，`dirty_*` 是全段并集。
     pub fn apply_segment(&mut self, atoms: Vec<Atom>) -> Result<ApplyReport, KernelError> {
         if atoms.is_empty() {
             return Ok(ApplyReport {
@@ -782,9 +699,6 @@ impl Kernel {
         if yanshi_core::fold::segment_needs_atomic_path(&atoms) {
             return self.apply_segment_atom_by_atom(atoms);
         }
-        // 预检 seq 连续性（与 `apply_atom` 同一条规则），**不改任何状态**：
-        // 失败时调用方可对本段做逐原子回放，行为与原来逐个 apply 完全相同。
-        // 已在日志里的 id 不推进 `expected`（`append` 会返回 `Duplicate`）。
         let mut expected = self.log.head_seq() + 1;
         for atom in &atoms {
             if self.log.get(&atom.id).is_some() {
@@ -801,8 +715,6 @@ impl Kernel {
             }
             expected += 1;
         }
-        // 段首状态**移出**而不是克隆：它是脏区规划的 `previous`，用完即丢；
-        // 段内唯一一次全状态深拷贝是下面 `fold` 里的 `remember()`。
         let segment_start = std::mem::replace(&mut self.state, DocumentState::empty());
         let mut appended: Vec<Atom> = Vec::with_capacity(atoms.len());
         let mut duplicates = 0u64;
@@ -832,12 +744,6 @@ impl Kernel {
             }
         };
         self.state = folded.state;
-        // 脏区：段内逐原子规划，**按 tile 键取并集**——与逐原子路逐 tile 相等。
-        // 注意不能先并 `DirtySet` 再一次 `apply_dirty`：`DirtySet::union`
-        // 也失效、帧重渲整幅。`apply_dirty` 本身只做缓存失效（不渲染），
-        // 逐原子调一次的代价是 O(脏 tile) 的集合操作，不进平方项。
-        // （段首态作 `previous`；中间态才脏的 tile 在末态里也不脏——帧只渲
-        // 末态与上一帧的差，中间位置不进帧。）
         let mut tile_set: BTreeSet<TileKey> = BTreeSet::new();
         let mut bbox: Option<Bbox> = None;
         let mut kind = DirtyKind::None;
@@ -878,9 +784,6 @@ impl Kernel {
     }
 
     /// `apply_segment` 的逐原子回退：段内含结构类原子／`declare_head` 时用。
-    /// 行为与调用方逐个调 `apply_atom` 完全相同（每原子一次 `previous`
-    /// 克隆与 `remember()`）；报告里的脏区是全段并集（tile 并集、bbox
-    /// 并集、类型取最重者），与快路报告同一口径。
     fn apply_segment_atom_by_atom(&mut self, atoms: Vec<Atom>) -> Result<ApplyReport, KernelError> {
         let mut tiles: Vec<TileKey> = Vec::new();
         let mut bbox: Option<Bbox> = None;
@@ -917,8 +820,6 @@ impl Kernel {
     }
 
     /// **E2 仪器**：折叠器计数（增量／续折／全量／重放原子数），供 timelapse
-    /// 分段账自证：段路下 `replayed_atoms ≈ N`、`full_steps = 1`、
-    /// `incremental_steps` 为段数级（段长置 1 时退回 N 量级）。
     pub fn fold_counters(&self) -> (usize, usize, usize, usize) {
         (
             self.folder.incremental_steps(),
@@ -929,9 +830,6 @@ impl Kernel {
     }
 
     /// 渲染区域（乐观渲染 / 校正渲染都用它）。
-    ///
-    /// # Errors
-    /// **∴ 区域无效** ⇒ **∴ 返回 `KernelError`** ✓
     #[cfg(feature = "gpu")]
     pub async fn render_region_rgba_async(&mut self, region: Bbox) -> Result<Vec<u8>, KernelError> {
         let rendered = self
@@ -975,13 +873,6 @@ impl Kernel {
     }
 
     /// **直绘**：用 `Renderer::render_region` 的 scratch 路径渲染一个小区域（不做 tile 组合）。
-    ///
-    /// 拖动中的笔迹区域通常只有几十像素见方，走 tile 组合哪怕 1px 变化也要重算整块 256² tile；
-    /// scratch 直绘只算该区域，代价与面积成正比。两者数值逐位一致（同一套渲染实现）。
-    ///
-    /// 历史缺陷：查看器一直在调用本方法，但**它此前并不存在** —— wasm 侧抛
-    /// `TypeError: ... is not a function`，异常被事件处理器吞掉，于是拖动中没有任何
-    /// `putImageData`，表现为「拖动无反馈、落笔后画布空白」。现在补上实现并由测试固定。
     pub fn render_region_direct_rgba(
         &mut self,
         x: u32,
@@ -998,8 +889,6 @@ impl Kernel {
     }
 
     /// 实现按 **tile 组合**而不是 `Renderer::render_region` 的 scratch 直绘：
-    /// 前者复用 LRU tile 缓存（首笔/缩放时只重算失效 tile），后者每次都会重绘区域内所有对象。
-    /// 单块 tile 仍由 `render_tile` 渲染，因此滤镜的邻域 padding 依旧正确（见 `render_tile` 文档）。
     pub fn render_region(&mut self, region: Bbox) -> Result<RenderResult, KernelError> {
         let grid = self.renderer.grid().clone();
         let clamped = clamp_to_canvas(region, grid.width(), grid.height());
@@ -1027,7 +916,6 @@ impl Kernel {
             let tile_size = tile.size() as i64;
             let dx = bounds.x as i64 - origin_x;
             let dy = bounds.y as i64 - origin_y;
-            // 按行切片拷贝（逐像素拷贝在 1024×1024 上要几十毫秒）。
             let first_column = dx.max(0);
             let last_column = (dx + tile_size).min(width as i64);
             if last_column <= first_column {
@@ -1055,7 +943,6 @@ impl Kernel {
             png,
             tiles,
             filter_padding: self.renderer.filter_padding(&self.state),
-            // tile 路径不收集对象解析告警；类型级告警以服务端为权威（客户端只负责像素）。
             warnings: Vec::new(),
         };
         self.enforce_watermark();
@@ -1175,7 +1062,6 @@ mod tests {
         assert_eq!(kernel.state().objects.len(), 2);
         assert_eq!(kernel.state().layers.len(), 2);
 
-        // 增量折叠结果必须与一次性全量折叠一致（客户端/服务端同构的前提）。
         let mut full = Kernel::new("doc_1", 32, 128, 128, DEFAULT_MEMORY_LIMIT).unwrap();
         let array = serde_json::to_string(&atoms).unwrap();
         full.load_atoms_json(&array).unwrap();
@@ -1191,13 +1077,11 @@ mod tests {
         let atoms = scene_atoms();
         let mut kernel = kernel_with(&atoms, DEFAULT_MEMORY_LIMIT);
 
-        // 幂等：重复投递同一 id 不改变状态。
         let report = kernel.apply_atom_json(&atoms[2].to_string()).unwrap();
         assert_eq!(report["report"]["duplicate"], json!(true));
         assert_eq!(kernel.head_seq(), 4);
         assert_eq!(kernel.stats().duplicates, 1);
 
-        // 跳号：必须报 out_of_order 让 JS 重新同步，而不是静默错位。
         let mut skipped = atoms[3].clone();
         skipped["id"] = json!("01AAAAAAAAAAAAAAAAAAAAAAAA09");
         skipped["seq"] = json!(9);
@@ -1231,7 +1115,6 @@ mod tests {
     #[test]
     fn watermark_auto_evicts_without_js_and_keeps_pixels_identical() {
         let atoms = scene_atoms();
-        // 只给 2 个 32×32 tile 的预算（每个 32*32*8 = 8KB），强制触发水位兜底。
         let tiny = 2 * 32 * 32 * 8;
         let mut kernel = kernel_with(&atoms, tiny);
         kernel.set_viewport(Bbox::new(0.0, 0.0, 64.0, 64.0));
@@ -1246,7 +1129,6 @@ mod tests {
         );
         assert!(kernel.stats().used_bytes <= kernel.memory_limit());
 
-        // 淘汰不得改变像素：与宽预算内核逐字节比对（D0 确定性 + 缓存无关性）。
         let generous = kernel_with(&atoms, DEFAULT_MEMORY_LIMIT);
         let mut generous = generous;
         let second = generous
@@ -1275,7 +1157,6 @@ mod tests {
         assert_eq!(kernel.stats().tiles, before - evicted);
         assert!(kernel.stats().cache_evictions >= evicted as u64);
 
-        // 视口内仍可渲染，且结果与全量渲染的对应区域一致。
         let after = kernel
             .render_region(Bbox::new(0.0, 0.0, 32.0, 32.0))
             .unwrap();
@@ -1293,9 +1174,6 @@ mod tests {
     }
 
     /// Phase 2 出口条件：客户端（按 tile 组合）与服务端（整幅区域渲染）必须 bit-exact。
-    ///
-    /// 这条测试曾经抓到真缺陷：服务端从 f32 scratch 直接转 u8、客户端经 f16 tile 转 u8，
-    /// 在舍入边界上差 149/4.2M 字节（如 32 vs 31）。现在两条路径都以 f16 为准。
     #[test]
     fn tile_composed_render_is_bit_exact_with_whole_region_render() {
         use yanshi_core::blob::MemoryBlobStore;
@@ -1350,7 +1228,6 @@ mod tests {
             .to_string()
         };
 
-        // 第一段。
         let first = kernel
             .set_preview_object(&stroke(json!([[10.0, 10.0], [40.0, 20.0]])))
             .unwrap()
@@ -1359,7 +1236,6 @@ mod tests {
         let painted = kernel
             .render_region(Bbox::new(0.0, 0.0, 128.0, 128.0))
             .unwrap();
-        // 笔迹中段被画上（背景是白色，取整行最小值判断）。
         let sample = |rgba: &[u8], x: u32, y: u32| {
             let index = ((y * 128 + x) * 4) as usize;
             rgba[index]
@@ -1368,7 +1244,6 @@ mod tests {
         let dark_before = dark(&painted.rgba8, 15);
         assert!(dark_before > 0, "第一段应画出来");
 
-        // 第二段（笔迹变长）：返回的区域必须覆盖新旧两段，且像素确实增长。
         let second = kernel
             .set_preview_object(&stroke(json!([[10.0, 10.0], [110.0, 90.0]])))
             .unwrap()
@@ -1386,18 +1261,15 @@ mod tests {
             "笔迹应随指针增长：{dark_before} → {dark_after}"
         );
 
-        // 覆盖层不写日志：原子数与 HEAD 都不变。
         assert_eq!(kernel.log().len(), log_before, "覆盖层不得写入原子日志");
         assert_eq!(kernel.head_seq(), head_before);
 
-        // 清除覆盖层后像素回到提交状态。
         let cleared = kernel.clear_preview().expect("应返回重绘区域");
         assert!(!kernel.has_preview());
         assert!(cleared.w > 0.0);
         let after = kernel
             .render_region(Bbox::new(0.0, 0.0, 128.0, 128.0))
             .unwrap();
-        // 与「从未设置覆盖层」的基线比较：场景本身的笔迹应原样回来，且不残留覆盖层像素。
         let mut baseline = kernel_with(&atoms, DEFAULT_MEMORY_LIMIT);
         let baseline = baseline
             .render_region(Bbox::new(0.0, 0.0, 128.0, 128.0))
@@ -1422,13 +1294,11 @@ mod tests {
             .map(|i| [10.0 + i as f64 * 11.0, 20.0 + i as f64 * 9.0])
             .collect();
 
-        // 增量：每帧多一个点。
         let mut incremental = kernel_with(&atoms, DEFAULT_MEMORY_LIMIT);
         for count in 1..=full_points.len() {
             incremental
                 .extend_preview_stroke(&stroke(full_points[..count].to_vec()))
                 .unwrap();
-            // 逐帧 1×1 探针会把局部渲染混进被测路径；仅在调试时启用。
             if std::env::var("YANSHI_DEBUG_PROBE").is_ok() {
                 let probe = incremental
                     .render_region(Bbox::new(36.0, 15.0, 1.0, 1.0))
@@ -1448,7 +1318,6 @@ mod tests {
             .render_region(Bbox::new(0.0, 0.0, 128.0, 128.0))
             .unwrap();
 
-        // 一次性整段覆盖层。
         let mut single = kernel_with(&atoms, DEFAULT_MEMORY_LIMIT);
         single
             .set_preview_object(&stroke(full_points[..full_points.len()].to_vec()))
@@ -1457,8 +1326,6 @@ mod tests {
             .render_region(Bbox::new(0.0, 0.0, 128.0, 128.0))
             .unwrap();
 
-        // 现状覆盖层路径（失效 + 客户端重绘）必须与一次性整段渲染**逐字节一致**：
-        // 像素始终由权威状态重建，不存在接缝叠加或内容丢失。
         let mut diff = 0usize;
         let mut far_from_stroke = 0usize;
         for (index, (a, b)) in incremental_pixels
@@ -1474,7 +1341,6 @@ mod tests {
             let pixel = index / 4;
             let x = (pixel % 128) as f64;
             let y = (pixel / 128) as f64;
-            // 笔迹是从 (10,20) 到 (98,92) 的一条带；离它 20px 之外不应有差异。
             let distance = point_segment_distance(x, y, 10.0, 20.0, 98.0, 92.0);
             if distance > 20.0 {
                 far_from_stroke += 1;
@@ -1522,12 +1388,9 @@ mod tests {
     }
 
     /// 压平基底缺 Blob 时，两条渲染路都必须报 `missing_baked_blob`
-    ///（与服务端渲染口径一致），而不是一期的 `invalid_argument`，
-    ///且绝不画出空白层（错误即失败，无像素返回）。
     #[test]
     fn missing_baked_base_renders_missing_baked_blob_error() {
         let mut kernel = kernel_with(&scene_atoms(), DEFAULT_MEMORY_LIMIT);
-        // scene_atoms 已建 128x128 文档 + layer_1（HEAD=4）；seq 5 为 bake_layer。
         let missing = BlobHash::from_bytes(b"never put into the host store");
         let atom = json!({"id": "01AAAAAAAAAAAAAAAAAAAAAAAA05", "seq": 5, "kind": "bake_layer",
             "actor": "human:1", "session": "s", "timestamp": 5,
@@ -1600,10 +1463,6 @@ mod second_layer_tests {
     }
 
     /// 回归：**第二个图层上的内容必须被内核渲染出来**。
-    ///
-    /// 实际使用中发现的缺陷：新建图层后画的内容服务端看得到、浏览器内核渲染为空白。
-    /// 症状是「每次操作后画布空白，刷新/重做才可见」——因为落笔总是发生在查看器自动创建
-    /// 的图层之上。这里用最小场景固定住：两个图层各画一笔，第二笔必须出现在渲染结果里。
     #[test]
     fn content_on_the_second_layer_is_rendered() {
         let mut kernel = Kernel::new("doc_1", 32, 128, 128, 8 * 1024 * 1024).unwrap();
@@ -1654,7 +1513,6 @@ mod second_layer_tests {
             .render_region(Bbox::new(0.0, 0.0, 128.0, 128.0))
             .expect("渲染应成功");
 
-        // 第二笔是红色，落在 y≈90、x∈[66,114]；统计该区域内的红色像素。
         let mut red_on_second = 0;
         for y in 80..100usize {
             for x in 60..120usize {
@@ -1669,7 +1527,6 @@ mod second_layer_tests {
                 }
             }
         }
-        // 第一笔在 y≈10，按同样方式统计。
         let mut dark_on_first = 0;
         for y in 0..25usize {
             for x in 0..50usize {
@@ -1729,9 +1586,6 @@ mod preview_commit_tests {
     }
 
     /// 回归（用户实际报告）：**在第二个图层上落笔后，画布不能变空白**。
-    ///
-    /// 走的是浏览器真实路径：`extend_preview_stroke` 增量盖章 → `commit_preview` 落笔。
-    /// 当覆盖层与提交原子不在同一图层时不成立 —— 落笔后按 tile 渲染读到旧内容。
     #[test]
     fn stroke_committed_on_the_second_layer_stays_visible() {
         let mut kernel = Kernel::new("doc_1", 32, 128, 128, 8 * 1024 * 1024).unwrap();
@@ -1739,7 +1593,6 @@ mod preview_commit_tests {
             kernel.apply_atom_json(&value.to_string()).unwrap();
         }
 
-        // 覆盖层：在第二个图层上画一笔。
         let preview = json!({"object_id": PREVIEW_OBJECT_ID, "layer_id": "layer_2",
                              "type": "stroke",
                              "data": {"points": [[20.0, 100.0], [100.0, 100.0]], "size": 10.0,
@@ -1748,7 +1601,6 @@ mod preview_commit_tests {
             .extend_preview_stroke(&preview.to_string())
             .expect("覆盖层盖章应成功");
 
-        // 落笔提交（seq 由内核补 0，此处不带 seq 走本地预测路径）。
         let atom = json!({"id": "01CCCCCCCCCCCCCCCCCCCCCCCC04", "kind": "draw_stroke",
                           "actor": "human:web", "session": "session:wasm", "timestamp": 4,
                           "payload": {"object_id": "obj_second", "layer_id": "layer_2",
@@ -1805,7 +1657,6 @@ mod preview_bbox_tests {
     }
 
     /// 查看器每次 pointermove 都会增量盖章，**每一次都必须返回可重绘的区域**。
-    /// 若某次返回 None，查看器就什么都画不出来（表现为拖动中没有反馈、落笔后画布空白）。
     #[test]
     fn every_preview_stamp_reports_a_repaint_bbox() {
         let mut kernel = setup();
@@ -1826,7 +1677,6 @@ mod preview_bbox_tests {
             "增量盖章必须给出新增笔段的脏区，否则查看器无法重绘（画布空白缺陷）"
         );
 
-        // 第三次：点列不变（例如合成事件重复），仍应给出可重绘区域或明确无变化，但不能 panic。
         let third = kernel.extend_preview_stroke(&preview(json!([
             [20.0, 100.0],
             [60.0, 100.0],
@@ -1842,9 +1692,6 @@ mod direct_render_tests {
     use serde_json::json;
 
     /// 回归：**预览盖章后立刻直接渲染**必须能工作（查看器每次 pointermove 都这么做）。
-    ///
-    /// 实际使用时表现为「拖动中无反馈、落笔后画布空白」：`render_region_direct_rgba`
-    /// 在 wasm 里 panic（JS 异常被事件处理器吞掉），于是没有任何 putImageData。
     #[test]
     fn direct_render_after_preview_on_second_layer() {
         let mut kernel = Kernel::new("doc_1", 32, 128, 128, 8 * 1024 * 1024).unwrap();
@@ -1889,7 +1736,6 @@ mod direct_render_tests {
     }
 
     /// **离线落笔那条路必须真的画出像素** ✓ —— 这是 `viewer-app.js` 的 `paintBrushOffline` 的内核一侧：
-    ///
     #[test]
     fn imported_raster_patch_pixels_render_locally() {
         let mut kernel = Kernel::new("doc_1", 256, 320, 240, DEFAULT_MEMORY_LIMIT).unwrap();

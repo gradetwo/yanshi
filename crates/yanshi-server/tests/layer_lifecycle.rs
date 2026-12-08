@@ -1,20 +1,9 @@
 //! 图层的**生命周期**：删除之后，它的 id 应当能**重新使用** ✓。
-//!
-//! 子 agent 实测（本轮问题清单 ✓）：删掉 `L_sky` 之后
-//! `create_layer {layer_id: "L_sky"}` 报 **"图层 L_sky 已存在"** ✗，
-//! 而对同一个 id 落笔又报 **"图层 L_sky 已删除，…被拒绝"** ✗ ——
-//! 同一个 id 同时"存在"又"已删除" ✓，两句提示自相矛盾 ✓，用户无法把名字收回来用 ✓。
-//!
-//! 根因：折叠层保留**墓碑**（`deleted_by` ✓ —— 删除可撤销的基础 ✓），
-//! 而 `CreateLayer` 用 `contains_key` 判冲突 ✗ ⇒ 墓碑也算"已存在" ✓。
-//! 正确谓词 `layer_alive` 本来就写在**紧邻**的 `parent_id` 检查里 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_life", "human:1", "session:test")
@@ -119,7 +108,6 @@ fn a_deleted_layer_id_can_be_reused_but_stays_unusable_until_recreated() {
 }
 
 /// **`if_exists="reuse"` 不得把墓碑说成「复用成功」** ✓。
-///
 #[test]
 fn if_exists_reuse_recreates_a_tombstone_instead_of_reporting_a_lie() {
     let mut workspace = workspace();

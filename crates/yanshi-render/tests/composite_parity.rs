@@ -1,6 +1,3 @@
-//
-//
-//
 #![cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 
 use yanshi_render::blend::over;
@@ -110,7 +107,6 @@ fn count_mismatch(a: &[f32], b: &[f32]) -> usize {
         .count()
 }
 
-
 fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter()
         .zip(b)
@@ -130,14 +126,9 @@ fn max_abs_diff_u8(a: &[u8], b: &[u8]) -> u8 {
         .unwrap_or(0)
 }
 
-//
-//
-// **★ 必须用**显式映射表** ✗ ★**：**`BlendMode` 的**枚举顺序**与
-//   `blend_channel` 的 **match 顺序不同**✗
 #[test]
 fn gpu_composite_matches_cpu_for_all_modes() {
     use yanshi_render::blend::BlendMode;
-    // **∴ (GPU 编码, BlendMode) ✗**：**与内核的 `blend_channel` 分支一一对应 ✓
     let table: [(u32, BlendMode); 10] = [
         (0, BlendMode::Normal),
         (1, BlendMode::Multiply),

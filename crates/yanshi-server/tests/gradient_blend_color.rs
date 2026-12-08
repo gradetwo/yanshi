@@ -1,13 +1,4 @@
 //! **P2-5：`gradient_blend` 的颜色三臂同口径**（期 2 块 2）
-//!
-//! **⇒ 缺陷**：`write_gradient_blend` 里的 `rgb_of` 自写了一套只认对象与 `#rrggbb` 的解析 ⇒
-//!   数组色（全引擎通用写法 `[235,215,200]`）被拒（`invalid_argument`）✗，且 `#RRGGBBAA` 与
-//!   数组 4 元的 alpha 被静默丢掉（`alpha_of` 只读对象 `a` 键）✗。
-//!
-//! **⇒ 判据**：同一对颜色用数组／对象／hex 三种写法各画一次 ⇒
-//!   `first_color`／`last_color` 三臂**逐字相同** ✓；`#RRGGBBAA` 的 alpha 进子笔颜色 ✓。
-//! **⇒ 变异**：把 `rgba_of` 换回只认对象+`#rrggbb` ⇒ 数组臂 `invalid_argument` 红 ✓；
-//!   alpha 改回只读对象 `a` ⇒ hex-8 臂的 `first_stroke.color.a` 不是 128 红 ✓。
 mod common;
 use common::{registry};
 use serde_json::json;
@@ -20,7 +11,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// 落盘工作区 + 内置资产目录指向**仓库里的 `assets/`** ✓（要画**真笔刷** ✓）。
 fn workspace(root: &std::path::Path, doc_id: &str) -> Workspace {

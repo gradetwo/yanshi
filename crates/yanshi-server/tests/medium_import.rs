@@ -1,20 +1,9 @@
 //! 介质描述符随 `import_image` 一并记录（设计 11.1 ✓）。
-//!
-//! **设计原话** ✓："插件 id + version 随原子记录，升级不自动改变旧文档渲染" ✓。
-//! 此前查看器用**两条**原子做这件事 ✗（导入 ✓ + `replace_object_data` 钉描述符 ✓）——
-//! 实测每次原子提交都有实打实的成本 ✓ ⇒ 一条原子能说清的事分两条就是白花钱 ✓。
-//!
-//! **两条性质** ✓：
-//! * **一条原子记全** ✓（描述符 + 位图 + 区域 ✓）；
-//! * **与老的两次提交在渲染相关字段上逐字一致** ✓ —— 这条是**兼容性守卫** ✓：
-//!   对象数据决定怎么画 ✓，它必须没变 ✓（多出来的只是描述符键 ✓，而设计要求记下它 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_mi", "human:1", "session:test")

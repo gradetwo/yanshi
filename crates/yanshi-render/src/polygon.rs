@@ -1,19 +1,4 @@
 //! **多边形布尔运算**（设计 792 的 `boolean` ✓）。
-//!
-//! **设计只给了名字 ⇒ 本模块记录全部取舍** ✓：
-//!
-//! * **算法**：Greiner–Hormann ✓（把两条多边形的边互相求交 ✓、按交点在边上的位置排序 ✓、
-//!   再按"进入/离开"标记沿交错的边表走一圈 ✓）。选它是因为**代码量可控、结果可预测** ✓，
-//!   而且四种运算（并 ✓、交 ✓、差 ✓、异或 ✓）共用同一套遍历 ✓。
-//! * **退化的处理方式是"拒绝"** ✓：交点在顶点上 ✓、两边共线重叠 ✓、平行无交点但重叠 ✓ ——
-//!   这些是 G–H 的**已知失效情形** ✓。本模块**明确返回错误** ✓，**绝不给出"看起来对、其实错"的
-//!   多边形** ✗（本项目反复强调：静默错误比不支持更糟 ✓）。
-//!   需要更强健时应当换成扫描线算法（Martinez–Rueda 一类 ✓）✓ —— 那是一次**有意的升级** ✓，
-//!   不是悄悄换掉 ✓。
-//! * **曲线先离散化** ✓：布尔结果只含**直线段** ✓ ⇒ 结果**不保留贝塞尔控制柄** ✓
-//!   （离散化用与渲染同级的细分 ✓ ⇒ 结果与渲染口径一致 ✓；代价是"布尔之后不能再平滑编辑曲线" ✗）。
-//! * **结果可能是多个环** ✓：不相交的两块、或"甜甜圈"式的挖洞 ✓ ⇒ 返回 `Vec<Vec<点>>` ✓，
-//!   由调用方决定怎么落成对象 ✓。
 
 /// 一个多边形顶点 ✓（只存坐标 ✓ —— 布尔结果不含控制柄 ✓）。
 pub type Point = (f64, f64);
@@ -160,7 +145,6 @@ fn segment_intersection(a1: Point, a2: Point, b1: Point, b2: Point) -> Option<(f
 }
 
 /// **"边界没有交叉"时的布尔结果** ✓（返回 `None` 表示"有交叉，交给遍历" ✓）。
-///
 fn no_intersection_case(
     a: &[Point],
     b: &[Point],
@@ -225,7 +209,6 @@ fn no_intersection_case(
 }
 
 /// **钥匙孔环** ✓：把内环（洞）通过一条缝接到外环上 ✓，形成一个**单一的简单多边形** ✓。
-///
 fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
     let (inner_index, _) = inner
         .iter()
@@ -265,7 +248,6 @@ fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
     for step in 0..=outer.len() {
         ring.push(outer[(outer_index + step) % outer.len()]);
     }
-    //
     let outer_sign = double_signed_area(outer).signum();
     let inner_sign = double_signed_area(inner).signum();
     let need_reverse = outer_sign * inner_sign > 0.0;
@@ -321,8 +303,6 @@ fn reject_collinear_overlap(a: &[Point], b: &[Point]) -> Result<(), BooleanError
 }
 
 /// **按边重建一条链表** ✓：每条边先放起点 ✓，再按 `alpha` 升序放它自己的交点 ✓，
-/// 然后把各边首尾相接 ✓。返回节点表 ✓ 与"交点 id ⇒ 节点下标"的映射 ✓。
-///
 fn rebuild_chain(
     points: &[Point],
     crossings: &[(usize, f64, usize, f64, Point)],
@@ -419,7 +399,6 @@ pub fn boolean(
     match mode {
         BooleanMode::Union => one_pass(a, b, false, false, mode),
         BooleanMode::Intersect => one_pass(a, b, true, true, mode),
-        //
         BooleanMode::Subtract => one_pass(a, &reverse(b), true, true, mode),
         BooleanMode::Xor => {
             let mut rings = one_pass(a, &reverse(b), true, true, mode)?;
@@ -484,7 +463,6 @@ fn one_pass(
 }
 
 /// **标记每个交点是"进入"还是"离开"** ✓。
-///
 fn mark_entries(chain: &mut [Node], other: &[Point], invert: bool) {
     let count = chain.len();
     if count == 0 {

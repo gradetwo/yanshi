@@ -1,8 +1,4 @@
 //! 对象 → 渲染图元解析（设计文档 4.2）。
-//!
-//! 解析是**只读**的：把 `Object.data` 中的类型专属字段翻译成内核可渲染的图元，
-//! 不修改状态。无法渲染的对象（尚未实现的类型、缺少字体、未实现的位图编解码）
-//! 返回 [`Primitive::Unsupported`]，由调用方计入告警而不是让整次渲染失败。
 
 use crate::brush::{BrushSpec, StrokeGeometry, StrokePoint};
 use crate::color::LinearRgba;
@@ -24,15 +20,12 @@ pub enum ShapeKind {
 }
 
 /// **修图（Retouch）引擎侧真正实现的种类** ✓（第 1000+ 轮 ✓）。
-///
 pub const RETOUCH_KINDS: [&str; 4] = ["clone_stamp", "heal", "smudge", "erase"];
 
 /// **液化（Liquify）引擎侧真正实现的模式** ✓（第 1000+ 轮 ✓）。
-///
 pub const LIQUIFY_KINDS: [&str; 3] = ["push", "twirl", "pinch"];
 
 /// **纹理填充的来源**（`fill_region(texture=…)` 的**对象**形态 ✓）。
-///
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShapeTexture {
     /// 源位图的 blob 哈希（内容寻址 ✓，与 `raster_patch` 同一条解码路 ✓）。
@@ -60,16 +53,10 @@ pub struct ShapeTexture {
     /// `patch` 模式的重叠怎么缝：`"linear"`（缺省）/ `"min_error"`（**按行最小误差切** ✓）。
     pub seam: String,
     /// **每块平铺的随机位移强度** ✓（`0.0..=1.0`，缺省 **0** = 原样平铺 ✓）。
-    ///
     pub jitter: f64,
 }
 
 /// **位图补丁的合成算子**（Y26-001 路线 B）：与 W3C 混合模式（`BlendMode`）
-/// 是两回事 —— 这里是 Porter-Duff 合成算子，只管「补丁怎么进图层」。
-/// `SourceOver` = 老语义（缺省：旧对象、旧工程、无标记对象一律走它）；
-/// `Erase` = destination-out：图层像素按 `(1 − s·opacity)` 缩放，s 是补丁
-/// alpha 通道里的擦除系数（直通空间，与颜色无关）。`Default` 必须是
-/// `SourceOver`，否则旧数据会被重解释。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PatchBlend {
     /// source-over（缺省，老语义）。
@@ -100,14 +87,12 @@ pub enum Primitive {
         /// 形状外接盒（文档坐标）。
         bbox: Bbox,
         /// 多边形顶点（`kind = Polygon` 时使用；`kind = Path` 时恒空，
-        /// 展平点列**禁止**回填到这里存进文档——几何只存控制点）。
         points: Vec<(f64, f64)>,
         /// 子路径列（仅 `kind = Path` 时非空；其余 kind 恒空）。
         subpaths: Vec<Subpath>,
         /// 填充规则（仅 `kind = Path` 有意义；缺省 evenodd）。
         fill_rule: FillRule,
         /// 载荷里是否显式给了填充色（仅 `kind = Path` 有意义）：
-        /// 其余 kind 恒为 true（形状总是填充，存量语义）。
         has_fill: bool,
         /// 填充色（直通线性）。
         color: LinearRgba,
@@ -117,8 +102,6 @@ pub enum Primitive {
         stroke_color: Option<LinearRgba>,
     },
     /// 文本（设计 4.2：`text` / `font` / `size` / `color` / `align`）。
-    ///
-    /// （设计 1175/1287 行要求"内嵌开源字体子集"，属多轮工程，已记录）。
     Text {
         /// 文本内容（`\n` 换行）。
         text: String,
@@ -158,32 +141,17 @@ pub enum Primitive {
         /// 放置位置（文档坐标左上角）。
         offset: (f64, f64),
         /// 待施加的画布仿射（画布原点枢轴，已折平）。
-        ///
-        /// IDENTITY = 只按 `offset` 放置（既有行为）；非 IDENTITY 时渲染期
-        /// 按 `transform ∘ 平移(offset)` 一次采样（与 BakedBase 同口径），
-        /// 折叠期绝不重采样。纯平移仍直接折进 `offset`（见
-        /// [`transform_primitive`]），不走这条采样路。
         transform: yanshi_core::bake::Affine2D,
         /// MIME 类型（内核目前只支持 `image/x-yanshi-raw`）。
         mime_type: String,
         /// **分块索引哈希** ✓（第 181 轮 ✓）：有它 ⇒ 渲染**只解覆盖请求区域**的块 ✓
         tiles: Option<String>,
         /// RAW 展开记录（`data.raw_develop`，相机 RAW 导入时落账）：对象层
-        /// **不透明透传**——只验「是对象」这一形态，不理解展开参数语义
-        /// （语义归 yanshi-raw，设计 9.3）；取图侧凭它重展开源 blob。
-        /// 非 RAW 对象恒 `None`，行为与旧工程逐位一致。
         raw_develop: Option<Value>,
         /// 合成算子（`data.blend`，Y26-001 路线 B）：缺省 `SourceOver`；
-        /// 未知值在解析时响亮 `Unsupported`，绝不静默当 source-over。
         blend: PatchBlend,
     },
     /// 压平基底（bake_layer 的产物）：画布 1:1 的单张位图 + 累积仿射。
-    ///
-    /// `transform` 缺省 IDENTITY；渲染期按累积矩阵**一次采样**，折叠期
-    /// 绝不重采样。`source_up_to_seq` 是该基底的水位（审计用）；
-    /// `bake_seq` 是产生该基底的 BakeLayer 原子 seq（自愈身份，与
-    /// recover 的 target_bake_seq、append_rebake 的 replaces_bake_seq、
-    /// Undo 拦截的 required_bake_seq 同一口径，绝不用水位代理它）。
     BakedBase {
         /// blob 引用（PNG，直通 RGBA8，与图层离屏缓冲同构直存）。
         blob: BlobHash,
@@ -199,9 +167,6 @@ pub enum Primitive {
         transform: yanshi_core::bake::Affine2D,
     },
     /// 修图（clone_stamp）：从**同一图层已绘制内容**按偏移采样后盖回。
-    ///
-    /// 指向历史状态的 `source_state_version` 采样尚未实现（设计 Phase 3 后续），
-    /// 当前语义等价于「源 = 应用本对象之前的图层内容」，即经典仿制图章。
     Retouch {
         /// 修图类型（`clone_stamp` / `heal`）。
         kind: String,
@@ -223,9 +188,6 @@ pub enum Primitive {
         deposit: f64,
     },
     /// 基础液化：把笔迹范围内的像素按方向推开（推力）。
-    ///
-    /// 采用**反向映射**：目标像素去「应用本对象之前」的副本采样，
-    /// 因此不会出现空洞，且位移只由原子参数决定（确定性）。
     Liquify {
         /// 模式：`push`（推力）/ `twirl`（旋转）/ `pinch`（收缩，负强度即膨胀）。
         mode: String,
@@ -247,10 +209,6 @@ pub enum Primitive {
 
 /// 解析对象的渲染图元。
 pub fn parse_object(object: &Object) -> Primitive {
-    // BakedBase 优先于 ObjectType：折叠期把压平基底写成 RasterPatch
-    // 对象 + `baked_base: true` 标记，渲染图元必须是 BakedBase 而非
-    // 普通 RasterPatch（纯平移时只平移原点，非平移仿射同样走渲染期
-    // 仿射采样；BakedBase 另有缺 Blob 严格报错）。
     if object.data.get("baked_base").and_then(Value::as_bool) == Some(true) {
         let blob = object
             .data
@@ -270,8 +228,6 @@ pub fn parse_object(object: &Object) -> Primitive {
                     .get("height")
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as u32,
-                // 旧基底（本字段落地前压平）无 bake_seq 时回落到水位：
-                // 那是历史兼容，不是口径——新折叠一律写 bake_seq。
                 bake_seq: object
                     .data
                     .get("bake_seq")
@@ -535,12 +491,9 @@ pub fn parse_object(object: &Object) -> Primitive {
 }
 
 /// 每段三次贝塞尔的**固定细分数** ✓。
-///
 const PATH_SUBDIVISIONS: usize = 16;
 
 /// **把路径铺平成折线** ✓（`nodes[{x,y,in,out}]` + `closed` ⇒ 点序列 ✓）。
-///
-/// 其中 `in`/`out` 是**相对节点的偏移** ✓（与常见钢笔工具一致 ✓）。
 pub fn flatten_path(nodes: &[Value], closed: bool) -> Vec<(f64, f64)> {
     let parsed: Vec<(f64, f64, f64, f64, f64, f64)> = nodes
         .iter()
@@ -581,9 +534,7 @@ pub fn flatten_path(nodes: &[Value], closed: bool) -> Vec<(f64, f64)> {
         let (bx, by, bix, biy, _box, _boy) = parsed[(index + 1) % parsed.len()];
         let (c1x, c1y) = (ax + aox, ay + aoy);
         let (c2x, c2y) = (bx + bix, by + biy);
-        //
         if aox == 0.0 && aoy == 0.0 && bix == 0.0 && biy == 0.0 {
-            //
             out.push((ax, ay));
             continue;
         }
@@ -608,8 +559,6 @@ pub fn flatten_path(nodes: &[Value], closed: bool) -> Vec<(f64, f64)> {
 }
 
 /// **路径对象** ✓（设计 792 与 11.1「矢量」所依赖的类型 ✓）。
-///
-/// 于是笔刷参数、`appearance`、选区约束、脏区与命中测试**全部自动继承** ✓，
 fn parse_path(data: &Value) -> Primitive {
     let Some(nodes) = data.get("nodes").and_then(Value::as_array) else {
         return Primitive::Unsupported {
@@ -661,11 +610,6 @@ pub struct ParsedPath {
 }
 
 /// 解析并校验 `kind = "path"` 的 geometry（详细设计 §4.2 校验表）。
-///
-/// 这是工具层与对象层**共用的同一份校验**（禁止再写第二套）：draw_shape 的
-/// 工具层校验、stroke_path 的内联 subpaths 校验都调它。任何非法载荷都返回
-/// 带字段路径的错误（如 `subpaths[2].segments[0].c1 必须是 [x, y] 两个有限数`），
-/// 绝不静默降级、绝不回退成别的形状。
 pub fn parse_path_subpaths(geometry: &Value) -> Result<ParsedPath, String> {
     let fill_rule = match geometry.get("fill_rule") {
         None => FillRule::EvenOdd,
@@ -759,10 +703,6 @@ fn parse_one_subpath(value: &Value, index: usize) -> Result<Subpath, String> {
 }
 
 /// 把 subpaths 序列化回与 [`parse_path_subpaths`] 输入**同构**的 JSON。
-///
-/// 字段形态与入库形态逐字一致（`start` / `closed` / `segments[{op,to|c1,c2,to}]`），
-/// 因此 `parse_path_subpaths(subpaths_to_json(x)) == x` 是逐位恒等式——
-/// `get_path` 读回与节点编辑写回都走这一份序列化，禁止再拼第二套 JSON。
 pub fn subpaths_to_json(subpaths: &[Subpath]) -> Value {
     Value::Array(
         subpaths
@@ -796,10 +736,6 @@ pub fn subpaths_to_json(subpaths: &[Subpath]) -> Value {
 }
 
 /// Path 的 base 包围盒 = 全部控制点（start + 每段 c1/c2/to）的包围盒。
-///
-/// Bézier 曲线恒在其控制多边形凸包内，所以这个盒保守且 O（点数）；
-/// 禁止用展平点列算 bbox（渲染期不能为了脏区先展平全图）。
-/// 返回 `(x, y, w, h)`；空 subpaths 返回 `None`。
 pub fn path_control_bbox(subpaths: &[Subpath]) -> Option<(f64, f64, f64, f64)> {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
@@ -833,9 +769,6 @@ pub fn path_control_bbox(subpaths: &[Subpath]) -> Option<(f64, f64, f64, f64)> {
 }
 
 fn parse_shape(data: &Value) -> Primitive {
-    // 形状数据形如：
-    //   {"geometry": {"kind": "rect", "bbox": {"x":0,"y":0,"w":10,"h":10}},
-    //    "color": [...], "stroke_width": 1.0, "stroke_color": [...]}
     let geometry = data.get("geometry").cloned().unwrap_or(Value::Null);
     let mut subpaths: Vec<Subpath> = Vec::new();
     let mut fill_rule = FillRule::EvenOdd;
@@ -847,13 +780,10 @@ fn parse_shape(data: &Value) -> Primitive {
             Ok(parsed) => {
                 subpaths = parsed.subpaths;
                 fill_rule = parsed.fill_rule;
-                // 开放路径纯描边、闭合路径只描边；给了 color 才填充。
                 has_fill = matches!(data.get("color"), Some(c) if !c.is_null());
                 ShapeKind::Path
             }
             Err(reason) => {
-                // 非法 path 载荷明确落 Unsupported 并带字段路径，**不回退成 Polygon**
-                //（历史上 "path" 被吞成多边形正是本期要修的静默降级）。
                 return Primitive::Unsupported {
                     reason: format!("path 载荷非法：{reason}"),
                 };
@@ -861,8 +791,6 @@ fn parse_shape(data: &Value) -> Primitive {
         },
         _ => ShapeKind::Rect,
     };
-    // 工具层会把它归一化成 `bbox` ✓，但**渲染层自己也该认** ✓ ——
-    // 否则任何绕过工具层写出来的文档（页面上直接改 ✓、手工编辑原子日志 ✓）
     let bbox = geometry
         .get("bbox")
         .and_then(Bbox::from_value)
@@ -904,8 +832,6 @@ fn parse_shape(data: &Value) -> Primitive {
         .unwrap_or(0.0)
         .max(0.0);
     let stroke_color = data.get("stroke_color").map(parse_color);
-    // 而这里（**构造 `Primitive::Shape` 的第三站** ✓）原先只读 `data` 顶层 ✗
-    // ⇒ `feather` 永远是 0 ⇒ `render.rs:798` 的 `if feather > 0.0` 永不成立 ✗
     let feather = data
         .get("geometry")
         .and_then(|g| g.get("feather"))
@@ -936,7 +862,6 @@ fn parse_shape(data: &Value) -> Primitive {
 }
 
 /// 解析 `texture` 对象 ✓（见 [`ShapeTexture`] ✓）。
-///
 fn parse_shape_texture(value: &Value) -> Result<ShapeTexture, String> {
     let object = value.as_object().ok_or_else(|| {
         "texture 必须是对象（{type:\"bitmap\", blob_hash, source:{x,y,w,h}, width, height}）"
@@ -1123,8 +1048,6 @@ fn parse_raster_patch(data: &Value) -> Primitive {
         };
     }
     let offset = region.map(|bbox| (bbox.x, bbox.y)).unwrap_or((0.0, 0.0));
-    // Unsupported（畸形落账不许静默当「没有」——取图侧会按缺省参数展开，
-    // 与导入期落账的参数不一致且无人知晓）。
     let raw_develop = match data.get("raw_develop") {
         None | Some(Value::Null) => None,
         Some(value @ Value::Object(_)) => Some(value.clone()),
@@ -1134,7 +1057,6 @@ fn parse_raster_patch(data: &Value) -> Primitive {
             };
         }
     };
-    // 合成算子（Y26-001 路线 B）：缺省 source-over（旧对象零改动）；`"erase"`
     let blend = match data.get("blend") {
         None | Some(Value::Null) => PatchBlend::SourceOver,
         Some(Value::String(value)) if value == "erase" => PatchBlend::Erase,
@@ -1169,23 +1091,10 @@ fn parse_raster_patch(data: &Value) -> Primitive {
 
 /// 解析颜色：支持 `[r, g, b, a]`（线性直通）与 `{"r": 0-255, ...}`（sRGB 字节）。
 pub fn parse_color(value: &Value) -> LinearRgba {
-    // 统一走 `color::parse_spec_color`（线性数组 / sRGB 字节数组 / 对象 / 十六进制）。
     crate::color::parse_spec_color(value).unwrap_or([0.0, 0.0, 0.0, 1.0])
 }
 
 /// 对象的效果包围盒（文档坐标）；无法判定时返回 `None`。
-///
-/// 该包围盒用于几何 dirty 传播（设计文档 6.6）：调用方取其并集作为失效区域。
-/// 把对象的仿射 `transform` 施加到**图元几何**上。
-///
-/// 因此 `move_object` / `transform_object` 返回 `ok: true` 却**没有任何视觉效果** ✓。
-///
-/// 位图补丁（`RasterPatch`）：纯平移折进原点，其余仿射复合进图元的
-///
-/// 返回"master 的图元 + 依次施加的变换" ✓，调用方按 [`transform_primitive`] 逐层施加即可 ✓：
-///
-///   因此在**工具层**创建时就明确拒绝 ✓（见 `create_instance` ✓），而不是默默忽略 ✓；
-///
 pub fn resolve_instance(
     state: &yanshi_core::DocumentState,
     object: &Object,
@@ -1259,11 +1168,9 @@ fn transform_from_value(value: &Value) -> Transform {
 }
 
 /// 变换合成 ✓：`outer ∘ inner` ⇒ 先用 `inner` 再用 `outer` ✓。
-///
 fn compose_transform(outer: &Transform, inner: &Transform) -> Transform {
     let outer_matrix = flatten(outer);
     let inner_matrix = flatten(inner);
-    // 2×3 仿射相乘 ✓（与 `transform_primitive` 同一约定 ✓）。
     let mut matrix = [0.0f64; 6];
     matrix[0] = outer_matrix[0] * inner_matrix[0] + outer_matrix[2] * inner_matrix[1];
     matrix[1] = outer_matrix[1] * inner_matrix[0] + outer_matrix[3] * inner_matrix[1];
@@ -1280,7 +1187,6 @@ fn compose_transform(outer: &Transform, inner: &Transform) -> Transform {
 }
 
 /// **带状态的包围盒** ✓ —— 实例要按 master 解析 ✓，所以包围盒必须能拿到 [`DocumentState`] ✓。
-///
 pub fn object_bbox_in(state: &yanshi_core::DocumentState, object: &Object) -> Option<Bbox> {
     if object.object_type != yanshi_core::ObjectType::Instance {
         return object_bbox(object);
@@ -1336,14 +1242,11 @@ fn flatten(transform: &Transform) -> [f64; 6] {
 }
 
 /// 对图元施加仿射变换 ✓（内核里**唯一**施加对象变换的入口 ✓）。
-///
-/// 返回图元本身（几何已就地变换 ✓）；恒等变换直接原样返回 ✓。
 pub fn transform_primitive(mut primitive: Primitive, transform: &Transform) -> Primitive {
     if transform.is_identity() {
         return primitive;
     }
     let map_point = |x: f64, y: f64| transform.apply_point(x, y);
-    // BakedBase 复合用：把对象 Transform（含枢轴）折成画布原点枢轴矩阵。
     let incoming_flat = {
         let m = transform.matrix;
         let (px, py) = (transform.pivot[0], transform.pivot[1]);
@@ -1388,7 +1291,6 @@ pub fn transform_primitive(mut primitive: Primitive, transform: &Transform) -> P
                 let (x, y) = map_point(point.0, point.1);
                 *point = (x, y);
             }
-            // Path 控制点同步变换：仿射变换 Bézier 控制点 = 精确变换后的曲线。
             for sub in subpaths.iter_mut() {
                 sub.start = map_point(sub.start.0, sub.start.1);
                 for seg in sub.segments.iter_mut() {
@@ -1418,12 +1320,6 @@ pub fn transform_primitive(mut primitive: Primitive, transform: &Transform) -> P
         Primitive::RasterPatch {
             offset, transform, ..
         } => {
-            // 纯平移且此前无待施加仿射时，沿用既有行为折进原点
-            // （位图路与分块路的坐标口径一字不动）。
-            // 其余仿射（翻转/旋转/缩放，或已有待施加仿射时再复合）：
-            // 不动像素、只把仿射复合进 `transform`，由渲染期一次采样
-            // （与 BakedBase 同口径）；只平移原点会把补丁范围的镜像
-            // 错算成原点镜像（flip 后包围盒误报越界、bake 门误拒）。
             let m = incoming_flat.0;
             let is_translation = m[0] == 1.0 && m[1] == 0.0 && m[2] == 0.0 && m[3] == 1.0;
             if transform.is_identity() && is_translation {
@@ -1436,15 +1332,10 @@ pub fn transform_primitive(mut primitive: Primitive, transform: &Transform) -> P
         Primitive::BakedBase {
             transform: affine, ..
         } => {
-            // 折叠期复合（第二轮第 1 条）：新变换在外层，即 M_new * M_old。
-            // `incoming_flat` 在 match 之前由函数参数的 Transform 折算
-            // （枢轴折进矩阵，与 fold.rs 的 flatten 同口径）。
             *affine = yanshi_core::bake::Affine2D::compose(incoming_flat, *affine);
         }
         Primitive::Liquify { .. } => {
-            // 液化的位移场按对象参数在本地计算；变换施加到其作用区域需要额外推导，
         }
-        // 调整/滤镜作用于整层、无自身几何；Text 目前仍是 Unsupported。
         Primitive::Adjustment { .. } | Primitive::Filter { .. } | Primitive::Unsupported { .. } => {
         }
     }
@@ -1452,19 +1343,12 @@ pub fn transform_primitive(mut primitive: Primitive, transform: &Transform) -> P
 }
 
 /// 对象的文档坐标包围盒（**已施加对象变换**）。
-/// 文本栅格化后的整数缩放倍率（内置字形高 7px）。
 pub fn text_scale_for_size(size: f64) -> u32 {
     let scale = (size.max(1.0) / crate::font::GLYPH_HEIGHT as f64).round() as i64;
     scale.clamp(1, 64) as u32
 }
 
 /// 对象的文档坐标包围盒（**已施加对象变换**）。
-/// 对**已解析并已施加变换**的图元算包围盒（反馈 3 期 A 抽出）。
-///
-/// 渲染循环先解析一次对象，裁剪用的包围盒直接由此函数从**同一份图元**算出，
-/// 不再为裁剪把对象解析第二遍。口径与旧 `object_bbox` 逐字一致：先施加对象
-/// 变换，再按变换后的图元算（查看器的「移动」工具正是用 list_objects 的 bbox
-/// 做命中测试，口径必须跟着走）。
 pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
     let local = match primitive {
         Primitive::Text {
@@ -1501,7 +1385,6 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
             if !min_x.is_finite() {
                 return None;
             }
-            // 影响半径 + 最大位移（强度按直径缩放）都要计入。
             let reach = size / 2.0 + strength.abs().clamp(0.0, 2.0) * size;
             Bbox::new(
                 min_x - reach,
@@ -1568,7 +1451,6 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
             ..
         } => {
             let base = if *kind == ShapeKind::Path && !subpaths.is_empty() {
-                // Path 的脏区按控制点包围盒（与 parse 的 base bbox 同口径）。
                 path_control_bbox(subpaths)
                     .map(|(x, y, w, h)| Bbox::new(x, y, w, h))
                     .unwrap_or(*bbox)
@@ -1599,8 +1481,6 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
             if transform.is_identity() {
                 Bbox::new(offset.0, offset.1, *width as f64, *height as f64)
             } else {
-                // 变换后实际范围：补丁局部矩形的四个角经
-                // `transform ∘ 平移(offset)` 后的外接矩形（与渲染采样同一矩阵）。
                 let placed = yanshi_core::bake::Affine2D::compose(
                     *transform,
                     yanshi_core::bake::Affine2D([1.0, 0.0, 0.0, 1.0, offset.0, offset.1]),
@@ -1630,7 +1510,6 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
             transform,
             ..
         } => {
-            // 变换后包围盒：四个角经仿射变换后取外接矩形。
             let corners = [
                 transform.apply_point(0.0, 0.0),
                 transform.apply_point(*width as f64, 0.0),
@@ -1650,7 +1529,6 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
             Bbox::new(min_x, min_y, max_x - min_x, max_y - min_y)
         }
         Primitive::Adjustment { .. } | Primitive::Filter { .. } => {
-            // 调整/滤镜作用于整层，包围盒由调用方按图层计算。
             Bbox::new(0.0, 0.0, 0.0, 0.0)
         }
         Primitive::Unsupported { .. } => return None,
@@ -1659,8 +1537,6 @@ pub fn bbox_of_primitive(primitive: &Primitive) -> Option<Bbox> {
 }
 
 /// 对象的包围盒（文档坐标）；无法判定时返回 None。
-///
-///（查看器的「移动」工具正是用 list_objects 的 bbox 做命中测试 ✓）。
 pub fn object_bbox(object: &Object) -> Option<Bbox> {
     bbox_of_primitive(&transform_primitive(
         parse_object(object),
@@ -1681,7 +1557,6 @@ pub fn layer_bbox(state: &yanshi_core::DocumentState, layer_id: &str) -> Option<
             }
             Some(_) => {}
             None => {
-                // 无法判定：保守返回整文档范围。
                 return Some(Bbox::new(0.0, 0.0, state.width as f64, state.height as f64));
             }
         }
@@ -1690,7 +1565,6 @@ pub fn layer_bbox(state: &yanshi_core::DocumentState, layer_id: &str) -> Option<
 }
 
 /// 仿射采样的目标缓冲描述（把 4 个目标参数收成 1 个，避免 clippy
-/// too_many_arguments；与 `sample_affine_rgba8` 的调用点同源）。
 #[derive(Debug, Clone, Copy)]
 pub struct AffineSampleDest {
     /// 目标缓冲在画布中的原点（缓冲像素坐标）。
@@ -1704,16 +1578,6 @@ pub struct AffineSampleDest {
 }
 
 /// 仿射采样（第二轮第 1、2 条）：渲染期一次采样，折叠期不重采样。
-///
-/// 输入 `src` 为直通 RGBA8（PNG 解码结果，与 bake 基底同构直存）；
-/// 输出为缓冲分辨率的直通 RGBA8，调用方再经既有 `blit` 转换进线性缓冲。
-/// 确定性：逆矩阵用 Q16.16 定点步进，双线性权重用 u64 整数运算，
-/// 越界邻点按 ClampToTransparent 计 0，绝不钳制到边缘像素。
-/// `dest_center(doc) = origin + local * step + step / 2`，LOD 步长同样适用。
-/// 仿射采样输出缓冲用 `try_reserve_exact`（二期第 6 项）：该函数在
-/// 生产路径上只有 BakedBase 渲染一个调用方，失败返回可观测的资源错
-/// 误而不是进程 abort；调用方（render.rs）用 `?` 直接传播。
-/// 尺寸乘积溢出同样走这条资源错误（不 wrap、不 panic）。
 pub fn sample_affine_rgba8(
     src: &[u8],
     src_w: u32,
@@ -1743,7 +1607,6 @@ pub fn sample_affine_rgba8(
     let Some(inv) = transform.inverse() else {
         return Ok(out);
     };
-    // 逆矩阵转 Q16.16 定点：inv * (dest_center) - 0.5 得到源像素索引浮点。
     let to_fixed = |v: f64| -> i64 { (v * 65536.0).round() as i64 };
     let [ia, ib, ic, id, ie, inf] = inv.0;
     let (fa, fb, fc, fd, fe, ff) = (
@@ -1758,10 +1621,8 @@ pub fn sample_affine_rgba8(
     let sh = src_h as i64;
     for dy in 0..dest_h as i64 {
         for dx in 0..dest_w as i64 {
-            // 目标像素中心（文档坐标，转 Q16.16）。
             let cx = ((dest_origin.0 + dx * step) as f64 + step as f64 / 2.0) * 65536.0;
             let cy = ((dest_origin.1 + dy * step) as f64 + step as f64 / 2.0) * 65536.0;
-            // 逆映射：先乘法定点（Q16.16 * Q16.16 -> Q32.32，再 >>16 回 Q16.16）。
             let mul = |m: i64, v: f64| -> i64 { ((m as i128 * v as i128) >> 16) as i64 };
             let sx_fixed = mul(fa, cx) + mul(fc, cy) + fe - 32768;
             let sy_fixed = mul(fb, cx) + mul(fd, cy) + ff - 32768;
@@ -1790,7 +1651,6 @@ pub fn sample_affine_rgba8(
             }
             let oi = ((dy * dest_w as i64 + dx) * 4) as usize;
             for c in 0..4 {
-                // 权重和恒为 65536^2；四舍五入到最近整数。
                 out[oi + c] = ((acc[c] + (1 << 31)) >> 32) as u8;
             }
         }
@@ -1799,12 +1659,6 @@ pub fn sample_affine_rgba8(
 }
 
 /// [`sample_affine_rgba8`] 的线性 f32 版：源是 RGB 三元组（RAW 展开路，
-/// 隐含不透明），与字节版同一逆映射与中心约定（目标像素中心经逆矩阵
-/// 再减半个源像素），边界外邻点权重计 0、分母不重归一（与字节版同口径，
-/// 整数映射时精确、无边缘增亮）。
-///
-/// 输出与目标缓冲同形（`dest_w × dest_h × 3`），调用方按自身不透明度
-/// 规则合成（`blit_linear` 口径：alpha = 不透明度）。
 pub fn sample_affine_linear(
     src: &[f32],
     src_w: u32,
@@ -1823,7 +1677,6 @@ pub fn sample_affine_linear(
     let sh = src_h as i64;
     for dy in 0..dest_h as i64 {
         for dx in 0..dest_w as i64 {
-            // 目标像素中心（文档坐标），与字节版同式。
             let cx = dest_origin.0 as f64 + dx as f64 * step + step / 2.0;
             let cy = dest_origin.1 as f64 + dy as f64 * step + step / 2.0;
             let sx = ia * cx + ic * cy + ie - 0.5;
@@ -1894,7 +1747,6 @@ mod tests {
                 ..
             }
         ));
-        // 2 倍缩放复合：角点 (4,3) -> (8,6)。
         let scaled = transform_primitive(
             prim,
             &Transform {
@@ -1911,8 +1763,6 @@ mod tests {
 
     #[test]
     fn baked_base_parse_uses_bake_atom_seq_not_waterlevel() {
-        // 口径：bake_seq 是 BakeLayer 原子 seq，水位只是上界，两者不同值时
-        // 不得互相代理；旧基底无 bake_seq 字段时才回落到水位（历史兼容）。
         let mk = |data: Value| {
             let object = Object {
                 seq: 1,
@@ -1961,7 +1811,6 @@ mod tests {
 
     #[test]
     fn affine_sample_identity_is_exact_and_outside_is_transparent() {
-        // 2x2 源：红绿 / 蓝白（直通 RGBA）。
         let src: Vec<u8> = vec![
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
         ];
@@ -1978,8 +1827,6 @@ mod tests {
             },
         )
         .expect("小尺寸采样缓冲分配不应失败");
-        // 目标 4x4、源 2x2、IDENTITY、原点 (0,0)：行主序下目标 (0,0)=红、
-        // (1,0)=绿、(2,0)=透明、(0,1)=蓝、(1,1)=白，其余全部透明。
         assert_eq!(&out[0..4], &[255, 0, 0, 255]);
         assert_eq!(&out[4..8], &[0, 255, 0, 255]);
         assert_eq!(&out[8..12], &[0, 0, 0, 0]);
@@ -1990,8 +1837,6 @@ mod tests {
     }
 
     /// 翻转后 RasterPatch 的包围盒必须按变换后四个角的外接矩形算，
-    /// 而不是只平移原点（旧行为：原点 (18,48) 被翻成 (182,48)，
-    /// 包围盒误报 [182,48,246,72] 越界，bake 门误拒）。
     #[test]
     fn raster_patch_flip_bbox_uses_transformed_corners() {
         let mut patch = object(
@@ -2003,7 +1848,6 @@ mod tests {
                 "region": {"x": 18, "y": 48, "w": 64, "h": 24},
             }),
         );
-        // 绕画布中心 x=100 的水平翻转（已折平的画布原点枢轴矩阵）。
         patch.transform = Transform {
             matrix: [-1.0, 0.0, 0.0, 1.0, 200.0, 0.0],
             pivot: [0.0, 0.0],
@@ -2016,7 +1860,6 @@ mod tests {
     }
 
     /// 纯平移仍走旧口径：折进原点、transform 保持 IDENTITY
-    ///（平移补丁的位图路与分块路一字不动）。
     #[test]
     fn raster_patch_translation_still_folds_into_offset() {
         let mut patch = object(
@@ -2046,14 +1889,12 @@ mod tests {
     }
 
     /// 线性采样与字节采样在整数翻转下逐通道一致（源 RGB 取 0/1 极值，
-    /// 双线性权重为 0/1 时无量化差）。
     #[test]
     fn affine_sample_linear_flip_matches_rgba8() {
         let rgb: Vec<f32> = vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         let rgba8: Vec<u8> = vec![
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
         ];
-        // 绕 2 宽图像中心 x=1 的水平翻转：局部→目标矩阵 [-1,0,0,1,2,0]。
         let flip = yanshi_core::bake::Affine2D([-1.0, 0.0, 0.0, 1.0, 2.0, 0.0]);
         let dest = AffineSampleDest {
             origin: (0, 0),
@@ -2064,7 +1905,6 @@ mod tests {
         let lin = sample_affine_linear(&rgb, 2, 2, flip, dest);
         let byt =
             sample_affine_rgba8(&rgba8, 2, 2, flip, dest).expect("小尺寸采样缓冲分配不应失败");
-        // 顶行：绿 / 红；底行：白 / 蓝。
         assert_eq!(&lin[0..6], &[0.0, 1.0, 0.0, 1.0, 0.0, 0.0]);
         assert_eq!(&lin[6..12], &[1.0, 1.0, 1.0, 0.0, 0.0, 1.0]);
         for (i, v) in lin.iter().enumerate() {
@@ -2172,8 +2012,6 @@ mod tests {
     }
 
     /// 反馈 3 期 A：`bbox_of_primitive`（渲染循环裁剪用）必须与旧 `object_bbox`
-    /// 逐字一致——恒等与平移变换、笔触／形状／位图补丁／文本四类全覆盖。
-    /// 平移情形是关键：忘施加变换时恒等情形仍绿、平移情形红。
     #[test]
     fn bbox_of_primitive_matches_object_bbox() {
         let cases = vec![
@@ -2213,7 +2051,6 @@ mod tests {
                 assert_eq!(via_primitive, object_bbox(&obj));
             }
         }
-        // Unsupported（缺 blob_hash 的位图补丁）两边都应是 None。
         let bad = object(
             ObjectType::RasterPatch,
             json!({"bitmap": {"blob_hash": "bad"}}),
@@ -2293,7 +2130,6 @@ mod tests {
             }
             other => panic!("期望 Path Shape，得到 {other:?}"),
         }
-        // object_bbox 与 parse 的 base bbox 同口径（无描边时不扩）。
         assert_eq!(
             object_bbox(&path).unwrap(),
             Bbox::new(-5.0, 0.0, 35.0, 40.0)
@@ -2329,34 +2165,27 @@ mod tests {
 
     #[test]
     fn shape_path_illegal_payloads_are_unsupported_with_field_paths() {
-        // 非法 path 载荷一律落 Unsupported 并带字段路径，**绝不回退成 Polygon**。
         let cases: Vec<(Value, &str)> = vec![
-            // 缺 c1：错误必须点名 subpaths[0].segments[0].c1。
             (
                 json!({"geometry": {"kind": "path", "subpaths": [{"start": [0, 0], "segments": [{"op": "C", "c2": [1, 1], "to": [2, 2]}]}]}}),
                 "subpaths[0].segments[0].c1",
             ),
-            // 未知段类型。
             (
                 json!({"geometry": {"kind": "path", "subpaths": [{"start": [0, 0], "segments": [{"op": "Q", "to": [2, 2]}]}]}}),
                 "subpaths[0].segments[0].op",
             ),
-            // 空 subpaths。
             (
                 json!({"geometry": {"kind": "path", "subpaths": []}}),
                 "subpaths",
             ),
-            // 空 segments。
             (
                 json!({"geometry": {"kind": "path", "subpaths": [{"start": [0, 0], "segments": []}]}}),
                 "subpaths[0].segments",
             ),
-            // 非法 fill_rule。
             (
                 json!({"geometry": {"kind": "path", "fill_rule": "winding", "subpaths": [{"start": [0, 0], "segments": [{"op": "L", "to": [1, 1]}]}]}}),
                 "fill_rule",
             ),
-            // start 不是有限数对。
             (
                 json!({"geometry": {"kind": "path", "subpaths": [{"start": [0], "segments": [{"op": "L", "to": [1, 1]}]}]}}),
                 "subpaths[0].start",
@@ -2554,7 +2383,6 @@ mod tests {
 
     #[test]
     fn subpaths_json_roundtrip_is_bitwise_identity() {
-        // 这里再逐个 to_bits 复核，防 == 把 -0.0/0.0 之类放过去）。
         let geometry = json!({
             "fill_rule": "nonzero",
             "subpaths": [
@@ -2632,7 +2460,6 @@ mod tests {
         assert_eq!((axis.as_str(), at_start, at_end), ("y", 0.0, 255.0));
     }
 
-    // **擦除标记解析**（Y26-001 路线 B）：缺省 source-over（旧对象零改动）；
     #[test]
     fn raster_patch_blend_marker_parses_and_unknown_is_loud() {
         let data = |blend: serde_json::Value| {

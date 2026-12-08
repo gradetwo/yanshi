@@ -1,16 +1,10 @@
 //! 工具清单防漂移：README/实现说明里声明的工具数量必须与注册表实际一致。
-//!
-//! 背景：README 曾长期写着「27 core tools / 49 tools in total」，而 Phase 4b 陆续新增的
-//! 建议类工具从未回填文档 —— 实际已达 64 个。数字写进文档却不被校验，就会变成谎言。
-//! 本测试把「文档声明的数字」与「注册表的真实数字」绑在一起。
 
 use std::path::PathBuf;
 
 use yanshi_server::{Profile, ToolRegistry};
 
 /// 两入口（mcp/http）服务端默认启用的 profile 集 —— 直接引用
-/// `Profile::DEFAULT`（Wang 2026-10-24 裁定的常用集），按构造与真实缺省
-/// 一致，不再手抄成员（手抄副本正是防漂移最容易漏掉的一环）。
 const DEFAULT_PROFILES: [Profile; 9] = Profile::DEFAULT;
 
 fn repo_root() -> PathBuf {
@@ -27,9 +21,6 @@ fn read(relative: &str) -> String {
 }
 
 /// 文档里声明的工具数量（`N core tools` / `N tools in total`，以及中文版）。
-/// 文档必须用锚点声明数量（数字在锚点**之前**，便于解析）：
-/// * 核心：`27 core tools`
-/// * 总数：`65 tools in total`
 fn declared_counts(text: &str) -> Option<(usize, usize)> {
     let core = find_first(text, &["core tools", "个核心工具"])?;
     let total = find_first(text, &["tools in total", "个工具。"])?;
@@ -39,7 +30,6 @@ fn declared_counts(text: &str) -> Option<(usize, usize)> {
 fn find_first(text: &str, needles: &[&str]) -> Option<usize> {
     for needle in needles {
         if let Some(index) = text.find(needle) {
-            // 向前扫描最近的数字（允许中间夹空格/括号等非数字字符，如 "(49 tools in total"）。
             let prefix = &text[..index];
             let digits: String = prefix
                 .chars()
@@ -97,9 +87,7 @@ fn documented_tool_counts_match_the_registry() {
     let actual_core = ToolRegistry::with_profiles(&[Profile::Core]).tools().len();
     println!("实际：core {actual_core} 个 / 全部 {actual_total} 个");
 
-    // 数量声明放在 docs/tools.md（README 保持精简）。
     // 注意：不要写成 `for relative in ["docs/tools.md"]` —— 新版 clippy 的
-    // `single_element_loop` 会把它判为错误（CI 的 stable 比本地新时才会出现）。
     let relative = "docs/tools.md";
     let text = read(relative);
     let (core, total) = declared_counts(&text)

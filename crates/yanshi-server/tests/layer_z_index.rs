@@ -1,26 +1,15 @@
 //! **`update_layer` 必须能改层级序号**（外部 `~/patch/bug_report.md` 的 BUG-20）。
-//!
-//! **他们报的**：`update_layer` 的属性白名单里没有 `z_index` ⇒ 传它会落进
-//! 「patch 中没有可修改的图层属性」⇒ 层级**只能在 `create_layer` 时定一次**，事后不可改；
-//! 而唯一的替代 `reorder_layers` 要求提交**全部存活图层的完整序列** ⇒ 构造错就整体错序。
-//!
-//! **⇒ 内核早就支持**（`yanshi-core/src/fold.rs` 的 `apply_property_to_layer` 里有
-//! `"z_index" => layer.z_index = …`）⇒ 只差工具层放行**一个键** ✓。
-//!
-//! **判据断结构量**（顺序），不断像素：`list_layers` 的 `layer_id` 序列在改完 `z_index` 后必须变 ✓。
 
 mod common;
 use common::call_ctx as call;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_zindex", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 /// `list_layers` 的图层 id 序列（自底向上）。
 fn order(ctx: &mut ToolContext<'_>) -> Vec<String> {

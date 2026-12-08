@@ -1,7 +1,4 @@
 //! 设计 v3 的判据测试：每条都对着两份实证报告（VERIFY-Q1Q5／VERIFY-Q2Q3Q4）
-//! 的**方法与恒等式**断，不对着单点数字断（仓库纪律：恒等式优于单点断言；
-//! 断言必须能红——钨丝灯一组特意保留了「WB 后置」的反面对照路，它必须
-//! 复现出 0.95/0.225 的撕裂，证明测量本身有牙，前置路再断撕裂不存在）。
 
 use yanshi_raw::develop::{
     apply_wb, composite_color_matrix, demosaic, normalize_mosaic, renormalized_wb_multipliers,
@@ -54,16 +51,10 @@ fn median(values: &mut [f32]) -> f32 {
     values[values.len() / 2]
 }
 
-// ---------------------------------------------------------------------------
-// 判据 1（VERIFY V3）：MHC 钨丝灯反例——WB 后置时校正项被原生响应撕裂
-// （0.95 vs 0.225、比 4.22、B@R 系数 3.17），WB 前置（本包管线顺序）时撕裂消失。
-// ---------------------------------------------------------------------------
-
 const T_W: usize = 48;
 const T_H: usize = 48;
 
 /// 已知场 E（二次曲面 ⇒ 轴向拉普拉斯为解析常数）：
-/// E = 0.25 + 0.08u + 0.06v + 0.30(u²+v²)，u=x/47、v=y/47。
 fn known_field(x: usize, y: usize) -> f32 {
     let u = x as f32 / 47.0;
     let v = y as f32 / 47.0;
@@ -92,7 +83,6 @@ fn tungsten_native_plane() -> Vec<f32> {
 }
 
 /// 量 (MHC − Bilinear) 在指定通道／指定采样位上除以 lapE 的中位比。
-/// `post_gains` 给定时先对两个输出逐通道乘增益再作差（WB 后置对照路）。
 fn correction_ratio(
     plane: &[f32],
     channel: Channel,
@@ -132,11 +122,6 @@ fn correction_ratio(
 
 #[test]
 fn tungsten_post_wb_control_reproduces_the_tear() {
-    // 对照路（专家反例的原始形态）：先解马赛克、后乘 WB 增益。
-    // 校正项里的拉普拉斯取自**未白平衡**的原生平面，于是 G 通道校正量
-    // 在 R 位是 α·1.9 = 0.95、在 B 位是 α·0.45 = 0.225 —— 比值恰为原生
-    // 响应比 1.9/0.45 = 4.22；B 通道在 R 位的校正系数是 gB·γ·1.9 = 3.17。
-    // 这一组必须成立，否则是测量没牙、下一条的「无撕裂」不算数。
     let plane = tungsten_native_plane();
     let gains = [1.0 / 1.9, 1.0, 1.0 / 0.45];
     let g_at_r = correction_ratio(&plane, Channel::G, Channel::R, Some(gains));
@@ -163,9 +148,6 @@ fn tungsten_post_wb_control_reproduces_the_tear() {
 
 #[test]
 fn tungsten_pre_wb_pipeline_has_no_tear() {
-    // 管线实际顺序（设计定版）：归一化 → WB（重归一化 min=1）→ MHC。
-    // WB 后三通道平面同为 s·E（s = 公共标量），校正量在 R 位与 B 位
-    // **相等**——0.95/0.225 的现象不出现、4.22 撕裂不存在。
     let native = tungsten_native_plane();
     let mut frame = base_frame(T_W, T_H);
     frame.black_levels = vec![0.0; 4];
@@ -179,9 +161,6 @@ fn tungsten_pre_wb_pipeline_has_no_tear() {
     let g_at_b = correction_ratio(&plane, Channel::G, Channel::B, None);
     let b_at_r = correction_ratio(&plane, Channel::B, Channel::R, None);
     let r_at_b = correction_ratio(&plane, Channel::R, Channel::B, None);
-    // 公共标量 s 的解析值：归一化把原生平面除以 20000/10000 = 2，
-    // min 重归一化把增益 [1/1.9, 1, 1/0.45] 变成 [1, 1.9, 4.222…]，
-    // 解析期望：G 校正 α·s = 0.475（两位相等）、R↔B 互校正 γ·s = 0.7125。
     let s = 1.9f32 * 10000.0 / 20000.0;
     assert!(
         (g_at_r - 0.5 * s).abs() < 0.03,
@@ -210,25 +189,14 @@ fn tungsten_pre_wb_pipeline_has_no_tear() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 判据 2（VERIFY W3）：中性 [1,1,1] ↦ [1,1,1]，误差 < 1e-5。
-// 用现实双标定 + 非平凡 WB 走完整 develop：常数场经全链必须仍是常数，
-// 这条恒等式由复合矩阵的行和归一化保证（单点断言换成全场逐像素断）。
-// ---------------------------------------------------------------------------
-
 #[test]
 fn neutral_constant_field_survives_full_develop() {
-    // 上的响应就是 n 的形状），WB 后才成为 [v, v, v]。若把马赛克写成跨通道
-    // 常数，那是「相机原生恰好等响应」的非中性色，链输出本就不该中性——
-    // 第一版测试正是这样写错、被实测数字当场纠正（0.876 ≠ 0.346 是链对、
-    // 测试错）。此处 n 由 wb_multipliers [1.72, 1, 1.39] 导出。
     let mut frame = base_frame(16, 16);
     let n = [1.0f32 / 1.72, 1.0, 1.0 / 1.39];
     let v = 0.3458f32;
     for y in 0..16 {
         for x in 0..16 {
             let channel = CfaPattern::Rggb.channel_at(x, y);
-            // 归一化后该通道采样 = v · n_c（逐相位同值，黑电平全相位同为 512）。
             frame.mosaic[y * 16 + x] = 512.0 + v * n[channel.index()] * (16383.0 - 512.0);
         }
     }
@@ -246,15 +214,10 @@ fn neutral_constant_field_survives_full_develop() {
             );
         }
     }
-    // 双标定走了插值路（α 有值），且留痕字段与输入一致。
     assert!(out.record.color_alpha.is_some(), "双标定应产生插值权重 α");
     assert_eq!(out.record.cfa, "RGGB");
     assert_eq!(out.record.version, 1);
 }
-
-// ---------------------------------------------------------------------------
-// 判据 3（VERIFY V5）：黑电平四相位独立——逐相位对解析值，
-// ---------------------------------------------------------------------------
 
 #[test]
 fn four_phase_black_levels_stay_independent() {
@@ -283,7 +246,6 @@ fn four_phase_black_levels_stay_independent() {
             "相位 {phase} 应为解析值 {expected}，实得 {actual}"
         );
     }
-    // 棋盘调制：两 G 相位之差应等于 δ 的解析效应（≈0.0017），不是 0。
     let modulation = (per_phase[1] - per_phase[2]).abs();
     let expected_modulation =
         ((3000.0f32 - 512.0) / (16383.0 - 512.0) - (3000.0f32 - 544.0) / (16383.0 - 544.0)).abs();
@@ -293,14 +255,9 @@ fn four_phase_black_levels_stay_independent() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 判据 4（设计 5.2／5.5）：出口无负值、NaN 不出门。
-// ---------------------------------------------------------------------------
-
 #[test]
 fn exit_has_no_negatives_and_nan_never_leaves() {
     let mut frame = base_frame(16, 16);
-    // 再注入 NaN／+Inf 坏读数：出口仍必须全有限、非负。
     for y in 0..16 {
         for x in 0..16 {
             frame.mosaic[y * 16 + x] = if (x + y) % 2 == 0 { 16000.0 } else { 600.0 };
@@ -320,13 +277,6 @@ fn exit_has_no_negatives_and_nan_never_leaves() {
     );
     assert!(out.rgb_linear.iter().all(|&v| v >= 0.0), "出口不许有负值");
 }
-
-// ---------------------------------------------------------------------------
-// 判据 5（设计 5.5）：复合色彩链——Bradford 在位（只测中性会被行和归一
-// 掩盖，VERIFY W3(c) 教训）：已知 XYZ 色经前向模型造相机 RGB，链输出
-// 必须与「独立用公布常数算出的 Bradford 适应期望」一致；且断言去掉
-// Bradford 时误差会大一个量级（判据有牙）。
-// ---------------------------------------------------------------------------
 
 fn mat_vec(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     [
@@ -359,7 +309,6 @@ fn composite_chain_applies_bradford_for_non_d65_white() {
             "链应还原场景白点：w_xyz={w_xyz:?}，期望 {w_d50:?}"
         );
     }
-    // 已知 XYZ 色 → 前向造「已白平衡相机 RGB」u = (CM·c) ./ n。
     let c = [0.30f32, 0.12, 0.02];
     let cam = mat_vec(&cm, c);
     let u = [
@@ -368,10 +317,6 @@ fn composite_chain_applies_bradford_for_non_d65_white() {
         cam[2] / neutral[2],
     ];
     let got = mat_vec(&m_total, u);
-    // 独立期望：Bradford 用公布的锥矩阵与其逆矩阵字面值在测试内另算一遍，
-    // 再乘公布的 XYZ(D65)→sRGB 常数（行和归一在合法输入下 ≈ 恒等，只差
-    // 公布常数自身的舍入 ~1e-4，故容差取 3e-3；而漏掉 Bradford 的误差
-    // 在 D50 白下是百分量级，下面单独断言这个差距存在）。
     const BRADFORD: [[f32; 3]; 3] = [
         [0.8951, 0.2664, -0.1614],
         [-0.7502, 1.7135, 0.0367],
@@ -415,11 +360,6 @@ fn composite_chain_applies_bradford_for_non_d65_white() {
         "本场景下 Bradford 不可或缺（与无适应之差应 >0.02，实得 {tear}）"
     );
 }
-
-// ---------------------------------------------------------------------------
-// 其余行为锁：四排列恒等场、WB 重归一化、pre_exposure 契约、电平非法、
-// 极小图不 panic、McCamy 在 develop.rs 的单元测试里（此处不重复）。
-// ---------------------------------------------------------------------------
 
 #[test]
 fn constant_color_field_is_exact_for_every_pattern_and_kind() {
@@ -504,7 +444,6 @@ fn pre_exposure_gain_and_contract_range() {
         "Baseline −0.5EV 应 ×0.7071，实得 {ratio}"
     );
     assert_eq!(based.record.baseline_exposure_ev, -0.5);
-    // 契约越界：报错不 clamp。
     options.pre_exposure_ev = 4.5;
     assert!(develop(&frame, &options, &RecordContext::default()).is_err());
     options.pre_exposure_ev = -4.0;

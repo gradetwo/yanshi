@@ -1,20 +1,10 @@
 //! `move_object` 必须真的移动像素（对象变换此前**根本没进内核**）。
-//!
-//! 隔离实测（本轮）：`move_object` 返回 `ok: true`，但渲染出的红色像素范围与
-//! `list_objects` 的 bbox **都完全没变** ✗。根因：`yanshi-render` 里**一处都没有读
-//! `object.transform`** ✓ —— `object_bbox` 的注释也写着「对象的仿射 transform 尚未进入内核」✓。
-//! 于是设计 13.3 的基础工具「移动/变换」形同虚设 ✓。
-//!
-//! 修法：`object::transform_primitive` 在解析后统一把变换施加到图元几何上 ✓，
-//! 且 `object_bbox` 也基于**变换后**的图元计算 ✓（剔除与命中测试随之正确 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_move", "human:1", "session:test")
@@ -78,7 +68,6 @@ fn move_object_shifts_rendered_pixels_and_bbox() {
     };
     assert_eq!(moved["ok"], json!(true), "{moved}");
 
-    // 像素必须**精确**平移 (60, 30) —— 此前返回 ok 但一个像素都不动。
     let after = red_bounds(&mut workspace).expect("移动后仍应有红色像素");
     assert_eq!(
         after,
@@ -86,7 +75,6 @@ fn move_object_shifts_rendered_pixels_and_bbox() {
         "像素应精确平移 (60,30)，实际 {after:?}（此前对象变换根本没进内核）"
     );
 
-    // 命中测试依赖的 bbox 也必须跟着走。
     let listed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_objects", &json!({}))
@@ -104,7 +92,6 @@ fn move_object_shifts_rendered_pixels_and_bbox() {
 }
 
 /// **移动后旧位置必须被失效并重绘** ✓ —— 用户实测：移动对象后画布**旧位置不刷新** ✗
-///
 #[test]
 fn moving_an_object_clears_the_pixels_it_left_behind() {
     let mut workspace = workspace();
@@ -166,7 +153,6 @@ fn moving_an_object_clears_the_pixels_it_left_behind() {
 }
 
 /// **`delta` 是增量、`transform` 是绝对值** ✓ —— 子 agent 报的 #6：
-///
 #[test]
 fn successive_deltas_compose_instead_of_replacing() {
     let mut workspace = workspace();
@@ -239,7 +225,6 @@ fn successive_deltas_compose_instead_of_replacing() {
 }
 
 /// **对象必须能回到原点** ✓ —— 子 agent 报的 #7：
-/// `move_object {delta:{0,0}}` / 单位矩阵都返回 ok 却**不改包围盒** ✗
 #[test]
 fn an_identity_transform_returns_the_object_to_the_origin() {
     let mut workspace = workspace();

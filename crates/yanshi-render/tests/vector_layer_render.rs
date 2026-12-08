@@ -1,8 +1,4 @@
 //! **原生矢量图层的单笔光栅缓存（路线甲 Phase 2）**：vector 图层的笔触
-//! 第二遍渲染只合成不重盖章、新增一笔只盖那一笔、缓存开/关像素一致 ✓。
-//!
-//! 证据面是渲染器暴露的计数（`vector_raster_stats`）：命中/未命中/实际
-//! 盖章 dab 数——断的全是**结构量与恒等式**，不断具体像素数 ✓。
 
 use serde_json::json;
 use yanshi_core::{
@@ -157,7 +153,6 @@ fn vector_layer_raster_cache_end_to_end() {
         "盖章增量应恰为新笔的 dab 数"
     );
 
-    // 全量失效（clear_all_caches）必须一并清掉单笔光栅缓存（仓库约定：
     renderer.clear_all_caches();
     assert_eq!(
         renderer.vector_raster_stats().entries,

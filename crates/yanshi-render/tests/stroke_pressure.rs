@@ -1,11 +1,4 @@
 //! **按点压力真的会改变渲染** ✓ —— 这是"面条线"问题的答案 ✓。
-//!
-//! **背景** ✓（真实用户报的 §四-12 ✓）：`draw_stroke` 的 `data` 说明里只写了
-//! `{points,size,color,hardness,opacity,seed}` ✗ ⇒ 看起来**没有**提按
-//! ⇒ agent 只好画**均匀粗细**的"面条线" ✗、油画的厚薄与水彩的枯湿都做不出来 ✗。
-//! **而内核其实早就支持** ✓（`StrokeGeometry::from_value` ✓：`pair.get(2)` 就是压力 ✓，
-//! 也接受 `{x,y,pressure}` 对象 ✓）⇒ **缺的是把它写出来** ✗，不是能力 ✗。
-//! 本测试把它**钉在代码里** ✓：以后谁把压力弄丢，这里会红 ✓。
 
 mod common;
 use common::{layer};
@@ -43,7 +36,6 @@ fn stroke_object(points: serde_json::Value, size: f64) -> Object {
         blobs: Vec::new(),
     }
 }
-
 
 fn render_with(object: Object) -> Vec<u8> {
     let store = MemoryBlobStore::new();

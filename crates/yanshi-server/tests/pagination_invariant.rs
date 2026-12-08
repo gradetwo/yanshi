@@ -1,20 +1,8 @@
 //! **`truncated` 与 `next_since` 必须自洽**（第 731 轮；外部审计 S-07 第 ③ 项）
-//!
-//! **⇒ 缺陷**：两个字段各自独立算 ⇒ `limit: 0` 在非空文档上给出
-//!   `returned: 0, truncated: true, next_since: null` ✓
-//!   ⇒ 调用方读到"还有更多，但没给游标" ⇒ **永远翻不到下一页** ✗（两个字段互相矛盾 ✓）。
-//!
-//! **⇒ 恒等式**（不是单点断言 ✓）：`truncated` ⇒ **满页** 且 **有游标**；且 `limit: 0` 不报截断 ✓。
-//!   对 `limit` 取 0／1／2／5 都成立 ✓ ⇒ 跨输入成立，不怕输入变 ✓。
-//!   **⚠ 我第一版写的是「truncated ⇔ 有 next_since」，被 `limit=5` 反例否掉了** ✓
-//!   （`next_since` 是**续读游标，总是给** ✓）⇒ 记录在此，别再写回去 ✓。
-//! **变异**：改回 `truncated: total > limit` ⇒ `limit: 0` 那条红 ✓。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_pg", "human:1", "session:test")
@@ -54,7 +42,6 @@ fn find_atom_never_says_truncated_without_a_cursor() {
         let truncated = page["truncated"].as_bool().unwrap_or(false);
         let has_cursor = page["next_since"].is_u64();
         let returned = page["returned"].as_u64().unwrap_or(0);
-        //    我第一次就是这么写的，被 `limit=5` 反例否掉了 ✓）。
         if truncated {
             assert_eq!(
                 returned, limit,
@@ -65,7 +52,6 @@ fn find_atom_never_says_truncated_without_a_cursor() {
                 "limit={limit}：说被截断却没给 next_since ⇒ 永远翻不到下一页"
             );
         }
-        // **`limit: 0` 不许报截断** ✓：一条都没给 ⇒ "还有更多"没有意义 ✓（这正是缺陷形态 ✓）
         if limit == 0 {
             assert!(
                 !truncated,

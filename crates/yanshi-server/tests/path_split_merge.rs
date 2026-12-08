@@ -1,21 +1,10 @@
 //! `path_edit` 的 `split` 与 `merge`（设计 792 ✓，模型已就位 ✓，本轮只补算子 ✓）。
-//!
-//! **设计只给了名字 ⇒ 记录选择** ✓：
-//! * `split` 只在**开放路径**上工作 ✓ —— 闭合环在**一个**节点处切不开 ✓（数学上需要两刀 ✓），
-//!   设计没说第二刀怎么给 ✓ ⇒ **明确拒绝** ✓；切口节点的控制柄**按归属分** ✓
-//!   （左半末节点留 `in` ✓、右半首节点留 `out` ✓）⇒ **两半合起来与原曲线一致** ✓；
-//! * `merge` = `join` **加上接缝切线对齐** ✓（弦长 1/3 ✓）⇒ 接缝平滑而不是折角 ✓。
-//!   若两者语义相同就应当只留一个名字 ✓；这里给出可验证的差别 ✓。
-//!
-//! 断言尽量落在**用户看得见**的量上（墨量 ✓、渲染差异 ✓），而不是内部字段 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_sm", "human:1", "session:test")
@@ -102,7 +91,6 @@ fn draw_path(workspace: &mut Workspace, registry: &ToolRegistry, object_id: &str
 }
 
 /// **切开之后两半的墨量之和 = 原来的墨量** ✓ —— 这条守住"控制柄按归属分" ✓。
-///
 #[test]
 fn splitting_a_path_keeps_the_total_ink() {
     let mut workspace = workspace();
@@ -317,7 +305,6 @@ fn merging_paths_smooths_the_seam_unlike_joining() {
     assert_eq!(join_nodes.len(), 5, "3 + 3 − 1（去重）= 5：{join_nodes:?}");
     assert_eq!(merge_nodes.len(), 5, "{merge_nodes:?}");
 
-    //
     let seam = 3usize;
     let last = &merge_nodes[seam - 1];
     let first = &merge_nodes[seam];
@@ -331,8 +318,6 @@ fn merging_paths_smooths_the_seam_unlike_joining() {
     let (bx, by) = xy(first);
     let chord = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
     assert!(chord > 1e-9, "接缝弦长不该为零：{merge_nodes:?}");
-    //
-    // 我第一版把期望写成"沿弦的 1/3" ✗ —— 而工具当时也正是那么做的 ✓ ⇒ 断言通过 ✓，
     let (px, py) = xy(&merge_nodes[seam - 2]);
     let (qx, qy) = xy(&merge_nodes[seam + 1]);
     let dir = |dx: f64, dy: f64| {

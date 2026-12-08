@@ -1,12 +1,4 @@
 //! 脚本可移植性守卫。
-//!
-//! 起因：`scripts/dev.sh` 里写了 `"…数据目录 $ROOT）"` —— 全角右括号紧跟变量名。
-//! Linux 的 bash 5 容忍这种写法，但 **macOS 自带的 bash 3.2** 会把多字节字符的首字节
-//! 当作变量名的一部分，于是报 `ROOT<乱码>: unbound variable` 而启动失败。
-//!
-//! 因此这里做两条检查（都在普通测试套件里跑，CI 的快速作业会执行）：
-//! 1. `scripts/*.sh` 与 `Makefile` 中，`$VAR` 之后**不得紧跟非 ASCII 字符** —— 必须写 `${VAR}`；
-//! 2. 每个脚本必须能通过 `bash -n`（语法检查），且带 shebang。
 
 use std::path::{Path, PathBuf};
 
@@ -39,7 +31,6 @@ fn variable_references(line: &str) -> Vec<(String, usize)> {
     while index < bytes.len() {
         if bytes[index] == '$' {
             if index + 1 < bytes.len() && bytes[index + 1] == '{' {
-                // ${VAR}：跳到右花括号。
                 if let Some(close) = bytes[index + 2..].iter().position(|c| *c == '}') {
                     let name: String = bytes[index + 2..index + 2 + close].iter().collect();
                     found.push((format!("${{{name}}}"), index + 2 + close + 1));
@@ -76,7 +67,6 @@ fn dollar_variables_never_touch_non_ascii_text() {
         };
         for (lineno, line) in text.lines().enumerate() {
             for (reference, end) in variable_references(line) {
-                // 只看未加花括号的引用；`${VAR}` 本身已安全。
                 if reference.starts_with("${") {
                     continue;
                 }
@@ -104,10 +94,8 @@ fn dollar_variables_never_touch_non_ascii_text() {
 }
 
 /// **`scripts/*.sh` 与 `Makefile` 不许用 bash 4+ 独有特性**（第 1018 轮新加）
-///
 #[test]
 fn scripts_avoid_bash4_only_features() {
-    // (子串, 人话) —— 用**纯子串**匹配（不引 regex 依赖）
     let forbidden: &[(&str, &str)] = &[
         (
             "declare -A",
@@ -133,7 +121,6 @@ fn scripts_avoid_bash4_only_features() {
             continue;
         };
         for (lineno, line) in text.lines().enumerate() {
-            // 跳过注释行（注释里提到这些词是**说明**，不是用法）
             if line.trim_start().starts_with('#') {
                 continue;
             }

@@ -1,22 +1,11 @@
 //! 跨工具校验审计：**接受 id 的工具在 id 不存在时必须报错，而不是静默成功**。
-//!
-//! 起因：`reject_suggestion` 曾对不存在的建议返回 `ok`（写入了无意义的原子）。
-//! 单个缺陷可以补一个测试，但更值得做的是**系统性地**扫这一整类问题：
-//! 「功能能跑、边界静默错误」是最难靠人工发现的一类 bug。
-//!
-//! 两个部分：
-//! 1. **空参扫描**：对注册表里每个工具用 `{}` 调用，只要求"不 panic、返回结构化结果" ——
-//!    防止 `unwrap`/越界之类的崩溃；
-//! 2. **伪 id 表**：对每个接受实体 id 的工具传入不存在的 id，断言返回错误码。
 
 mod common;
 use common::{workspace};
 use serde_json::{json, Value};
 use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
-
 fn registry() -> ToolRegistry {
-    // 全量 profile：审计要覆盖所有已实现工具。
     ToolRegistry::with_profiles(&Profile::ALL)
 }
 
@@ -33,14 +22,11 @@ fn bogus_id_cases() -> Vec<(&'static str, Value, Vec<&'static str>)> {
     let missing_annotation = json!({"annotation_id": "no_such_annotation"});
     let missing_suggestion = json!({"suggestion_id": "01ZZZZZZZZZZZZZZZZZZZZZZZZZZ"});
     let cases: Vec<(&'static str, Value, Vec<&'static str>)> = vec![
-        // 图层类
         (
             "delete_layer",
             missing_layer.clone(),
             vec!["reference_not_found"],
         ),
-        // 注：`reorder_layers` 先做「order 必须是全部存活图层的完整顺序」校验，
-        // 因此不存在的图层会以 `invalid_argument` 被拒（同样是正确行为）。
         (
             "reorder_layers",
             json!({"order": ["no_such_layer"]}),
@@ -56,7 +42,6 @@ fn bogus_id_cases() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             json!({"layer_id": "no_such_layer", "key": "visible", "value": {"visible": false}}),
             vec!["reference_not_found"],
         ),
-        // 对象类
         (
             "move_object",
             json!({"object_id": "no_such_object", "delta": {"x": 1.0, "y": 1.0}}),
@@ -82,7 +67,6 @@ fn bogus_id_cases() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             json!({"object_id": "no_such_object"}),
             vec!["reference_not_found"],
         ),
-        // 绘画/修图类（引用不存在的图层）
         (
             "draw_shape",
             json!({"layer_id": "no_such_layer", "data": {"geometry": {"kind": "rect", "bbox": {"x": 0, "y": 0, "w": 4, "h": 4}}, "color": {"r": 0, "g": 0, "b": 0, "a": 255}}}),
@@ -118,7 +102,6 @@ fn bogus_id_cases() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             json!({"layer_id": "no_such_layer", "points": [[1, 1]], "direction": [1.0, 0.0]}),
             vec!["reference_not_found"],
         ),
-        // 标注/建议类
         (
             "get_annotation",
             missing_annotation.clone(),
@@ -169,7 +152,6 @@ fn tools_reject_nonexistent_entity_ids() {
     let registry = registry();
     let mut failures = Vec::new();
     for (tool, args, allowed) in bogus_id_cases() {
-        // 每个用例用独立文档，避免相互影响（例如 delete_layer 会改变后续状态）。
         let mut workspace = workspace();
         workspace
             .create_document(
@@ -206,7 +188,6 @@ fn tools_reject_nonexistent_entity_ids() {
 }
 
 /// `preview_suggestion` 是**校验报告**：补丁里引用了未知工具时它**成功返回**，
-/// 但必须把该步标为非法（`applicable=false`）—— 这条断言把这个语义固定住。
 #[test]
 fn preview_reports_unknown_tools_instead_of_failing() {
     let registry = registry();
@@ -277,21 +258,16 @@ fn no_tool_panics_on_empty_arguments() {
 }
 
 /// 参数形状审计：类型错误、空数组、越界数值、**未知参数名**。
-///
-/// 最后一类最危险：若拼错的参数名被静默忽略，调用方会以为设置生效了，
-/// 实际却按默认值渲染 —— 属于"看起来成功、结果不对"的静默错误。
 #[test]
 fn malformed_arguments_are_rejected() {
     let registry = registry();
     let cases: Vec<(&str, Value, &str)> = vec![
-        // 类型错误：应为字符串却给数字。
         ("create_layer", json!({"layer_id": 42}), "layer_id 类型错误"),
         (
             "delete_layer",
             json!({"layer_id": ["a"]}),
             "layer_id 类型错误（数组）",
         ),
-        // 空数组：需要非空/有意义的数组。
         (
             "draw_stroke",
             json!({"layer_id": "layer_1", "data": {"points": [], "size": 2}}),
@@ -308,7 +284,6 @@ fn malformed_arguments_are_rejected() {
             json!({"suggestion_ids": []}),
             "空 suggestion_ids",
         ),
-        // 越界数值。
         (
             "add_filter",
             json!({"layer_id": "layer_1", "filter_name": "noise", "params": {"amount": 99}}),
@@ -324,7 +299,6 @@ fn malformed_arguments_are_rejected() {
             json!({"layer_id": "layer_1", "adjustment_type": "posterize", "params": {"levels": 1}}),
             "posterize.levels 越界",
         ),
-        // 未知参数名（拼写错误）：**若被静默忽略即为缺陷**。
         (
             "add_filter",
             json!({"layer_id": "layer_1", "filter_name": "noise", "param": {"amount": 0.1}}),
@@ -385,7 +359,6 @@ fn malformed_arguments_are_rejected() {
 }
 
 /// Y-07 指路（photo-bugfix-p1）：`update_adjustment` 打到 filter 对象
-/// （反之亦然）时，报错除「不是 XX 对象」外必须指路到正确的工具。
 #[test]
 fn update_effect_on_wrong_object_type_points_to_the_right_tool() {
     let registry = registry();
@@ -437,7 +410,6 @@ fn update_effect_on_wrong_object_type_points_to_the_right_tool() {
 }
 
 /// Y-06/G-09 schema 文案（photo-bugfix-p1）：恒等值与 hsl ranges、
-/// levels channel 必须写进工具 schema，不许只存在于实现注释里。
 #[test]
 fn effect_schema_states_identity_values_and_ranges() {
     let registry = registry();
@@ -477,7 +449,6 @@ fn effect_schema_states_identity_values_and_ranges() {
 }
 
 /// G-03 bypass（photo-bugfix-p1）：`update_object` 能开关 enabled，
-/// 停用的对象在 `list_effects` 与 `get_object` 回显里可见。
 #[test]
 fn update_object_toggles_enabled_and_echoes_it() {
     let registry = registry();
@@ -498,7 +469,6 @@ fn update_object_toggles_enabled_and_echoes_it() {
         &json!({"layer_id": "layer_1", "object_id": "fx_bypass", "adjustment_type": "exposure", "params": {"ev": 0.2}}),
     );
     assert_eq!(added["ok"], json!(true), "{added}");
-    // 缺省启用。
     let listed = registry.call(&mut ctx, "list_effects", &json!({}));
     assert_eq!(listed["effects"][0]["enabled"], json!(true), "{listed}");
     let toggled = registry.call(

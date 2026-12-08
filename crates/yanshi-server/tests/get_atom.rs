@@ -1,15 +1,9 @@
 //! **`get_atom`** ✓ —— 按 id 读一条原子的**完整记录（含净荷）** ✓。
-//!
-//! **为什么有这条测试** ✓：全项目只有四个只读工具会读净荷 ✓，而 `get_log` / `find_atom`
-//! **按设计只给元数据** ✗ ⇒ 界面上"看得到发生了什么 ✓、问不出这一条改了什么" ✗。
-//! 这条测试把"**按 id 能把净荷读回来**"钉死 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_atom", "human:1", "session:test")

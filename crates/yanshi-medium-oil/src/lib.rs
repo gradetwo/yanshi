@@ -1,45 +1,22 @@
 //! 油画 / 水彩介质插件 —— **ABI v2** ✓（设计 11.1：其他介质通过 WASM 插件扩展 ✓）。
-//!
-//! 与 v1 的差别是**宿主提供上下文** ✓：插件在 wasm 里读不到画布 ✗，所以宿主把
-//! 「笔尖色 / 目标处已有色 / 载墨 / 湿度」写进插件的**输入缓冲** ✓，插件据此模拟颜料行为 ✓：
-//!
-//! * **载墨（load）** ✓：每一笔消耗载体里的颜料 ⇒ 越画越淡 ✓，`load` 用尽即停笔 ✓（模拟"没颜料了" ✓）；
-//! * **混色（mixing）** ✓：笔尖颜色被**目标处已有色**按湿度拉过去 ⇒ 湿画法里颜色互相吃掉 ✓；
-//! * **鬃毛纹理** ✓：每个点由注入的 `seed` 派生一组"鬃毛"通道 ✓ ⇒ 条纹方向固定、可复现 ✓；
-//! * **干湿边缘** ✓：边缘略深、内部略浅 ✓（油画堆料的观感 ✓）；
-//! * **纹理强度（texture）** ✓：把上面那条鬃毛条纹**与**颗粒的**对比**按需削平 ✓ ——
-//!   0 = 原来那支鬃刷（默认 ✓）、1 = 近乎平坦的底涂 ✓。
-//!   加这个控件是因为**真实用户反馈**：`size=46`、`wetness=0.65`、密排平行笔触时
-//!   整片呈"麻布 / 编织垫"格纹 ✗ ⇒ 艺术家铺不出平滑底色 ✗ ⇒ "多强"该由画的人定 ✓。
-//!   削的是**对比**、不是**墨量** ✓（向**这枚 dab 自己夹过之后的**等效电平收 ✓，见 `oil_flat_coverage` ✓）⇒
-//!   拉高纹理不会让底涂变浓**也不会变淡** ✓、更不会引入任何新的随机源 ✓（逐字节可复现 ✓）。
-//!
-//! 边界与 v1 相同 ✓：**零依赖、不导入任何宿主函数** ✓（宿主加载时校验 `imports` 为空 ✓）、
-//! 随机性只来自 `seed` ✓、输出上限自报 `yanshi_max_dab` ✓、浮点属 **D2** ✓。
 
 /// ABI 版本：**2** ✓（v1 仍是 1 ✓ —— 两个版本并存正是"id + version 随对象记录"要支持的 ✓）。
 pub const ABI_VERSION: u32 = 2;
 /// 单点最大边长（像素），宿主据此施加配额 ✓。
 pub const MAX_DAB: u32 = 512;
 /// 输入缓冲长度：笔尖 RGBA(0-3)、目标 RGBA(4-7)、载墨(8)、湿度(9)、纹理强度(10) —— 共 **11** 个 f32 ✓。
-///
 pub const INPUT_FLOATS: u32 = 11;
 
 /// 鬃毛的通道条数（一个笔尖直径里画几道条纹 ✓）。
 const BRISTLES: f32 = 7.0;
 
 /// 鬃毛调制的**连续相位解析均值** ✓：`bristle = 0.55 + 0.45 * smoothstep(fract)` ✓，
-///
-/// 1. `f32::fract()` 对**负数返回负数** ✓（`(-3.2_f32).fract() == -0.2` ✓），
-///
 const BRISTLE_MEAN: f32 = 0.775;
 
 /// 颗粒调制的**解析均值** ✓：`grain = 1.0 - 0.15 * u` ✓，`u` 均匀 ∈ [0,1) ⇒ 均值 **1.0 - 0.075 = 0.925** ✓。
-///
 const GRAIN_MEAN: f32 = 0.925;
 
 /// 图案：**只由像素位置与 `seed` 定的鬃毛方向**决定 ✓（**不碰随机流** ✓）。
-///
 #[inline]
 fn oil_pattern(dx: f32, dy: f32, radius: f32, cos_a: f32, sin_a: f32) -> (f32, f32) {
     let edge = (1.0 - (dx * dx + dy * dy).sqrt() / radius).clamp(0.0, 1.0);
@@ -50,9 +27,6 @@ fn oil_pattern(dx: f32, dy: f32, radius: f32, cos_a: f32, sin_a: f32) -> (f32, f
 }
 
 /// **这枚 dab 自己的**、**夹过之后**的加权平均覆盖电平 ✓ —— 削平的目标 ✓。
-///
-/// 返回值是"**等效鬃毛电平**" ✓（不是 `[0.55,1.0]` 区间里的平均鬃毛 ✗）：
-///
 fn oil_flat_coverage(
     size: u32,
     radius: f32,
@@ -111,7 +85,6 @@ fn oil_dab_ptr_body() -> usize {
 }
 
 /// 把一项调制**向它的均值收** ✓：`t = 0` 原样 ✓、`t = 1` 完全变平 ✓。
-///
 #[inline]
 fn toward_mean(value: f32, mean: f32, t: f32) -> f32 {
     value + (mean - value) * t
@@ -127,17 +100,12 @@ fn splitmix64(state: &mut u64) -> u64 {
 }
 
 /// 由随机流取一个**良态**的鬃毛方向 ✓（0..=π 均匀角 ✓）。
-///
-/// marker 已按同纪律修过 ✓）。超大角喂 `sin/cos` 依赖 libm 的参数归约 ✗ ⇒
 fn bristle_angle(state: &mut u64) -> f32 {
     ((splitmix64(state) as u32) as f32 / u32::MAX as f32) * core::f32::consts::PI
 }
 
 /// 落一个点：`seed` 驱动鬃毛与颗粒 ✓，宿主上下文决定颜色与浓淡 ✓。
-///
-/// 返回写入的字节数（`size * size * 4` ✓）。
 fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
-    // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
     let size = size.clamp(1, MAX_DAB);
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;
     unsafe {
@@ -192,9 +160,6 @@ fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
     }
     size * size * 4
 }
-
-//
-//
 
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
@@ -268,7 +233,6 @@ pub extern "C" fn yanshi_oil_dab(seed: u32, size: u32, pressure_milli: u32) -> u
     oil_dab_body(seed, size, pressure_milli)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,7 +268,6 @@ mod tests {
     }
 
     /// 渲染一枚 dab ✓，返回 RGBA 字节 ✓（`written` 与缓冲长度都已核对 ✓）。
-    ///
     fn render(seed: u32, size: u32, pressure_milli: u32, texture: Option<f32>) -> Vec<u8> {
         let _guard = Guard::acquire();
         unsafe {
@@ -342,7 +305,6 @@ mod tests {
     }
 
     /// 平滑度度量一：**同一行内横向相邻像素 alpha 的平均绝对差** ✓（越高频越敏感 ✓）。
-    ///
     fn alpha_step_mean(bytes: &[u8], size: u32) -> f64 {
         let size = size as usize;
         let mut sum = 0.0_f64;
@@ -361,7 +323,6 @@ mod tests {
 
     /// 平滑度度量二：**alpha 的标准差** ✓（要求里提到的另一种度量 ✓，当佐证 ✓）。
     fn alpha_std_dev(bytes: &[u8], size: u32) -> f64 {
-        // 而 `as_chunks` 在这个工具链上还没稳定 ✗ ⇒ 不值得为一个测试引 nightly ✓）。
         let alphas: Vec<f64> = (0..bytes.len() / 4)
             .map(|pixel| bytes[pixel * 4 + 3] as f64)
             .collect();
@@ -404,8 +365,6 @@ mod tests {
     }
 
     /// **对着改动前比较** ✓：下面三个哈希是**改之前那版代码**跑出来的 ✓
-    ///
-    /// 超大参数归约 ✗ ⇒ arm64 与 wasm 可能画出**不同方向**的条纹（brush-parity 收的正是这类差 ✓）。
     #[test]
     fn texture_zero_matches_prechange_golden() {
         for (seed, size, pressure_milli, expected) in [
@@ -463,9 +422,6 @@ mod tests {
     }
 
     /// **削纹理不该改墨色** ✓：`texture = 1.0` 的平均 alpha 必须与 0.0 基本相等 ✓。
-    ///
-    ///   `f32::fract()` 对负数返回负数 ✓ ⇒ `bristle` 能冲到 2.3 ✓ ⇒ 有效均值 ≈ 0.81 ✓
-    ///
     #[test]
     fn texture_keeps_the_average_ink() {
         for (seed, size, pressure_milli) in [
@@ -502,7 +458,6 @@ mod tests {
     }
 
     /// 要求 4 ✓：低于 0 按 0 ✓、高于 1 按 1 ✓。
-    /// 顺手把 NaN 也钉住 ✓：`clamp` 对 NaN 返回 NaN ✓ ⇒ 整枚 dab 会被打成透明 ✗
     #[test]
     fn texture_is_clamped() {
         let zero = render(5, 19, 800, Some(0.0));

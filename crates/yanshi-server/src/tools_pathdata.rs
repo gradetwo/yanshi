@@ -1,12 +1,4 @@
 //! **路径数据面工具**（A1：`get_path` 读回 + `edit_path` 节点级编辑）。
-//!
-//! 此前 path 形状**只写不读**：`draw_shape` 能建、`get_object` 只能拿原始
-//! `data` JSON（调用方得自己懂入库形态），改一条边只能整形重发。本模块补
-//! 数据面：读回给结构化 subpaths + 等价 `d` + bbox + 总长；编辑给节点级
-//! 最小集（move/insert/delete/set_handle），几何运算全在渲染层纯函数
-//! （`yanshi_render::path`）里，本模块只做寻址、校验与落原子。
-//!
-//! **依赖**：`use super::*` 拿 `tools.rs` 的公共 helper（同 crate 子模块）。
 
 use super::*;
 
@@ -84,11 +76,6 @@ fn pathdata_index(args: &Value, key: &str) -> Result<usize> {
 }
 
 /// path 形状的完整读回（`get_path`，只读）。
-///
-/// 返回的是对象**本地坐标**几何（不含 `object.transform`，与 `get_object`
-/// 的 `data` 同一口径）：结构化 `subpaths`、可直接塞回 `draw_shape` 的
-/// 包围盒 `bbox`、展平总长 `length`（闭合含回首段）、每条子路径的
-/// `node_counts`（`edit_path` 的节点下标口径 = 段数 + 1）。
 pub(super) fn read_get_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let loaded = load_path_object(ctx, &object_id)?;
@@ -119,12 +106,6 @@ pub(super) fn read_get_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
 }
 
 /// 节点级编辑（`edit_path`，写）：四个算子共用一条路——改内存里的
-/// subpaths 克隆 → 用同一份校验复验整份几何 → 写回 `data.geometry`
-/// （subpaths 与 bbox 同步更新，bbox 不许留旧值骗脏区）→ Supersede 落原子。
-///
-/// 节点 / 控制柄语义（锚点下标、刚性平移跟随、de Casteljau 插点、删点
-/// 合并规则、直段升格补柄）全部定义在 `yanshi_render::path` 的四个纯
-/// 函数文档里，本函数不另立口径。
 pub(super) fn write_edit_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let object_id = require_str(args, "object_id")?;
     let op = require_str(args, "op")?;
@@ -169,7 +150,6 @@ pub(super) fn write_edit_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result
             yanshi_render::path::delete_path_node(sub, node)
         }
         _ => {
-            // set_handle
             let node = pathdata_index(args, "node")?;
             let side_name = require_str(args, "side")?;
             let Some(side) = yanshi_render::path::HandleSide::parse(&side_name) else {
@@ -181,7 +161,6 @@ pub(super) fn write_edit_path(ctx: &mut ToolContext<'_>, args: &Value) -> Result
     };
     op_result.map_err(|reason| invalid(format!("edit_path {op} 失败：{reason}")))?;
 
-    // 复验整份几何（同一份校验）：编辑产物若不合法，宁可整单拒绝也不落库。
     let subpaths_json = yanshi_render::object::subpaths_to_json(&subpaths);
     let check = json!({"fill_rule": loaded.fill_rule.as_str(), "subpaths": subpaths_json});
     yanshi_render::object::parse_path_subpaths(&check)

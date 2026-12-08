@@ -1,34 +1,8 @@
 //! **位图工具**（`put_blob` / `import_image`）。
-//!
-//! **为什么拆出来**（色彩体系规划 **Phase 2** + 外部评审报告第 15 项「tools.rs 拆分」）：
-//! `tools.rs` 已超 30000 行。本模块是**纯搬运**：行为**零变化**（全量测试通过即验收）。
-//!
-//! **依赖**：`use super::*` 拿 `tools.rs` 的公共 helper（同 crate 子模块可访问私有项）。
 
 use super::*;
 
 /// **把一个**服务端本地文件**放进内容寻址存储，返回 `blob_hash`** ✓
-/// （第 1228 轮；外部 §176/177 连续四次要求这个工具）
-///
-///   手写 `blobs/sha256/xx/yy/hex` **不够** —— 服务端用的是 `RenderCodec`
-///   （落盘格式 `[0x00][TAG][body]`，TAG=0 原始字节 / TAG=1 zlib）
-///   ⇒ 裸 PNG 的第一个字节 `0x89` 会让 `decode` 返回 `None` ⇒
-///   ⇒ 而 `BlobStore::put` **内部会过 `encode`** ⇒ 所以本工具替调用方把编码也做了 ✓
-///
-/// **路径限制**：只允许**服务端工作区 root 下**的文件（防任意文件读）。
-///
-/// **双通道扩展**（设计文档第 4 章）：本工具仍是 path 通道的入库端，新增两条：
-///      `crate::file_source::fetch_url`：超时／重定向／体积／类型五类分开报错）；
-///   ② 平铺参数 `data_base64`（与 `path` 二选一，同给 ⇒ 互斥报错，不静默取舍）。
-/// 三条通道的字节都过同一体积上限（`file_source::max_upload_bytes`，与 HTTP
-/// 本地 path 的沙箱口径（第 1230/1232 轮）原样保留，实现收进
-/// `file_source::resolve_local_path` 全仓共用（错误码与触发条件不变）。
-/// RAW 入库识别回显（设计 5.3，RAW 第二包）：feature `raw` 开时，经 render
-/// put_blob 的回显必须如实改报（调用方声明的 mime 只是声明，字节说了算），
-/// 并附 `detected` 概要。**只识别、不展开**（展开在取图侧，凭对象记录）。
-/// feature 关时本函数不存在：RAW 字节与基线一样按声明回显，之后
-/// import_image 的 `blob_decodable` 会如实报 false（关构建存不了能读的
-/// rawsrc，与基线行为一致）。
 #[cfg(feature = "raw")]
 fn merge_raw_detection(value: &mut Value, declared_mime: &str, bytes: &[u8]) {
     let Some(probe) = yanshi_render::probe_raw_source(bytes) else {
@@ -47,7 +21,6 @@ fn merge_raw_detection(value: &mut Value, declared_mime: &str, bytes: &[u8]) {
 }
 
 /// feature 关：不存在 RAW 识别（与基线一致的空操作，让三条通道的调用点
-/// 不必各写一份 cfg 分叉）。
 #[cfg(not(feature = "raw"))]
 fn merge_raw_detection(_value: &mut Value, _declared_mime: &str, _bytes: &[u8]) {}
 
@@ -108,7 +81,6 @@ pub(super) fn write_put_blob(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
             )),
         ));
     }
-    //   拒 `..` 组件（早退）＋ canonicalize 后必须落在工作区 root 之内（权威校验）。
     let (bytes, _resolved) =
         crate::file_source::resolve_local_path(&path, ctx.workspace.root_path(), cap)?;
     let hash = ctx.workspace.put_blob(&bytes)?;
@@ -124,10 +96,6 @@ pub(super) fn write_put_blob(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
 }
 
 /// 向响应对象的 `warnings` 数组追加一条（不存在时新建）。
-///
-/// Y-04/Y-01（photo-bugfix-p1）用：`write_import_image` 的 RAW 分支里，
-/// 计划警告（`outcome.warnings`）已在前面插进响应，这两条是导入期之后
-/// 才知道的事（缺省曝光对象已落成、留白量已算出），只能在这里追加。
 #[cfg(feature = "raw")]
 fn push_response_warning(object: &mut serde_json::Map<String, Value>, warning: String) {
     let mut warnings = object
@@ -142,8 +110,6 @@ fn push_response_warning(object: &mut serde_json::Map<String, Value>, warning: S
 pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let bitmap = require_object(args, "bitmap")?.clone();
-    // 白名单与 schema 描述一致：{blob_hash, size, mime_type} + 尺寸 {width, height}；
-    // 全仓内部调用点（tools.rs／tools_brush.rs／tools_bgfield.rs／tools_psd.rs）
     const BITMAP_KEYS: [&str; 5] = ["blob_hash", "size", "mime_type", "width", "height"];
     if let Some(obj) = bitmap.as_object() {
         for key in obj.keys() {
@@ -162,8 +128,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let region = parse_bbox(require_object(args, "region")?)?;
     let object_id = optional_str(args, "object_id")
         .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
-    //
-    //
     let mut blob_refs: Vec<Value> = vec![json!(bitmap
         .get("blob_hash")
         .and_then(Value::as_str)
@@ -180,22 +144,14 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "layer_id": layer_id,
         "type": "raster_patch",
         "bitmap": bitmap,
-        //   **根因**（第 1223 轮实测）：`yanshi-render/src/object.rs` 的 `parse_raster_patch`
-        //     **两个都没有 ⇒ 返回 `Primitive::Unsupported`**
-        //   **修法**：把 `region` 一起写进净荷（`parse_raster_patch` 优先读它）
         "region": {
             "x": region.x,
             "y": region.y,
             "w": region.w,
             "h": region.h,
         },
-        //
-        //
         "bitmap": bitmap,
         "refs": {"blobs": blob_refs},
-        //     · `one_atom_records_the_bitmap_and_the_medium_descriptor`
-        //     · `the_one_atom_form_matches_the_old_two_step_form_on_every_rendering_field`
-        //
         "region": {"x": region.x, "y": region.y, "w": region.w, "h": region.h},
         "width": region.w as u64,
         "height": region.h as u64,
@@ -215,16 +171,11 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             payload["source"] = source.clone();
         }
     }
-    // **擦除补丁标记**（Y26-001 路线 B）：`blend: "erase"` ⇒ 对象数据带此标记，
     if let Some(blend) = args.get("blend") {
         if !blend.is_null() {
             payload["blend"] = blend.clone();
         }
     }
-    // **RAW 源对象导入（设计 5.6／5.7，RAW 第二包）**：bitmap 声明为 rawsrc 时
-    // 先跑导入计划（解码一次、组装 record + raw_meta + warnings），record 写进
-    // 本仓头号大敌）。RAW 对象不建分块索引（tiles 是 RGBA8 字节路的东西，
-    // 线性展开不吃它）。
     #[cfg(feature = "raw")]
     let mut raw_import: Option<RawImportOutcome> = None;
     #[cfg(feature = "raw")]
@@ -236,9 +187,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         if yanshi_render::is_raw_source_mime(declared_mime) {
             let outcome = build_raw_import_plan(ctx, &bitmap, args.get("raw_options"))?;
             payload["raw_develop"] = outcome.record_json.clone();
-            // 期 4 D3 回测发现：raw_meta（EXIF，含 iso）此前只进响应回显、
-            // 在真实 RAW 导入上永远取不到。对象上同源补一份（加法字段，
-            // 解析侧只读已知键，不影响旧对象与渲染；响应回显不变）。
             payload["raw_meta"] = outcome.meta_json.clone();
             raw_import = Some(outcome);
         } else if let Some(options) = args.get("raw_options") {
@@ -248,10 +196,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }
     }
 
-    //
-    //       ```
-    //       ```
-    //   **∴ 根因 ✗**：**读侧**（**`render.rs:2973` 的分块路 ✓）**早就实现了**✗
     #[cfg(feature = "raw")]
     let skip_tiles = raw_import.is_some();
     #[cfg(not(feature = "raw"))]
@@ -272,8 +216,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }
     }
 
-    //     `export_png` 的 `render_warnings`（「位图补丁缺少 blob ⇒ 这一块没有画」）
-    //   **语义**：`ok` 不变（导入本身成功）；`blob_decodable=false` 是**能力信号**
     let hash_for_check = payload
         .get("bitmap")
         .and_then(|b| b.get("blob_hash"))
@@ -286,7 +228,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    // **`blob_decodable` 必须名副其实**：除了 blob 存在/信封可解，**格式**也要在内核
     let format_supported = yanshi_render::raster_mime_supported(&mime_for_check);
     let decodable = ctx.workspace.blob_decodable(&hash_for_check) && format_supported;
     let result = ctx.commit(AtomKind::ImportImage, payload)?;
@@ -310,29 +251,14 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             );
         }
     }
-    // RAW 导入的响应增量（设计 5.7 回显 + D1 缺省调整）：raw_meta 与落账
-    // record 同源于导入计划那一次解码；D1 的缺省 exposure 调整对象在这条
-    // 导入原子之后生成（同图层、原生调整形态），其 id 回显在响应里可查。
     #[cfg(feature = "raw")]
     if let Some(outcome) = raw_import {
         if let Some(object) = out.as_object_mut() {
             object.insert("raw_meta".to_owned(), outcome.meta_json.clone());
-            // Y-09 回显（photo-bugfix-p1）：`raw_develop` 记录此前只进对象
-            // 数据（`payload["raw_develop"]`），回执里没有——调用方看不到
-            // 展开参数。`raw_meta` 的同源邻行，一行补齐。
             object.insert("raw_develop".to_owned(), outcome.record_json.clone());
             if !outcome.warnings.is_empty() {
                 object.insert("warnings".to_owned(), json!(outcome.warnings));
             }
-            // B3 回显（photo-bugfix-p1）：声明 region 与方向换算后实际尺寸
-            // 的差只回显、不改语义——调用方自给 region 与方向后尺寸不匹配
-            // 时，`blit` 相交夹紧静默丢像素（ojigi 竖拍实测：下部裁掉、右
-            // 25% 留白），此前回执里没有任何观测出口。`cropped_px` 是展开
-            // 图超出声明 region 的像素（分块路被裁），`padded_px` 是声明
-            // region 内没有像素的留白；两组都为 0 即干净。只在 RAW 导入上
-            // 回显（非 RAW 不在导入期解码，实际尺寸导入时不可得）；region
-            // 尺寸以文档单位计，正常导入流 1 单位 = 1 像素。
-            // active-area 裁剪已含在展开尺寸里（meta 宽高即裁后帧口径）。
             let declared_w = region.w.max(0.0);
             let declared_h = region.h.max(0.0);
             let developed_w = outcome.developed_width as f64;
@@ -355,9 +281,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 "padded_px".to_owned(),
                 json!({"w": padded_w, "h": padded_h}),
             );
-            // Y-01 白边回显（photo-bugfix-p1，D-1 回显部分）：B3 的
-            // `padded_px` 已量化留白，这里只点名后果——留白区透明、导出
-            // 压平时呈白边。响亮报错/边缘复制另期，不做。
             if padded_w > 0.0 || padded_h > 0.0 {
                 push_response_warning(
                     object,
@@ -366,12 +289,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                     ),
                 );
             }
-            // B4 结构化回显（photo-bugfix-p1）：`lens_match` 此前只在
-            // `raw_develop` 记录与 warnings 文本里，批量驱动无法据此
-            // gating；顶层再给一份 + `lens_correction_applied` 布尔（有
-            // 实际施加的校正项才为真，`matched` 但三项皆空时为假——不许
-            // 拿空 profile 冒充校正过）。不阻断口径不变（fail-closed 须
-            // 上游定，见 raw_import.rs:313 钉死的判据）。
             if let Some(lens_match) = outcome
                 .record_json
                 .get("lens_match")
@@ -388,12 +305,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         let adjustment = spawn_default_exposure_adjustment(ctx, &layer_id)?;
         if let Some(object) = out.as_object_mut() {
             object.insert("default_adjustment".to_owned(), adjustment);
-            // Y-04 警告（photo-bugfix-p1）：RAW 导入缺省烘焙 +0.5EV——
-            // 行为不变（对象照常生成），只让回执点名这件事，调用方不再
-            // 以为「零调整」。数值取常量，不写死。Y-03 同步：基调也是缺省
-            // 烘焙的一部分，警告里一并点名（设计 §4⑥）——但必须读记录
-            // 里实际生效的档位：`tone=off` 时还写 "standard" 就是假话
-            // （本次真机验证 DSC00264 off 变体当场抓到这句）。
             let tone = outcome
                 .record_json
                 .get("tone")
@@ -404,12 +315,6 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 format!("已按 RAW 缺省曝光 +{DEFAULT_RAW_EXPOSURE_EV}EV 烘焙（基调 {tone}）"),
             );
         }
-        // Y-05：wb=auto 时把 C1 阶段 1 估计器接进来——导入期在 as-shot
-        // 显影之后算新锚点统计、调 estimate_wb，落成的 (T, Ti) 是一条
-        // 真实 white_balance 对象（与 auto 的 (T, Ti) 同源同值）；估计
-        // 为 (0, 0) 时不落对象（与 auto 的恒等跳过同口径）；跳过与渲染
-        // 失败都不阻断导入，但必须在 warnings 里点名原因，不许静默
-        // 回落 as-shot。as_shot 导入不进这支（outcome.wb_auto）。
         if outcome.wb_auto {
             match estimate_import_white_balance(ctx, &layer_id, &object_id) {
                 Ok(super::tools_auto::WbOutcome::Applied(
@@ -477,18 +382,13 @@ struct RawImportOutcome {
     meta_json: Value,
     warnings: Vec<String>,
     /// 方向换算后（+ 预览档降采样后）的展开尺寸（B3 回显用，与 `develop()`
-    /// 的 ⑧⑨ 两步同口径，见 `yanshi_raw::develop::developed_dimensions`）。
     developed_width: u32,
     developed_height: u32,
     /// 请求的 WB 模式是否为 auto（Y-05）：`plan.record.wb` 的原样转述，
-    /// 导入期凭它决定要不要跑 C1 估计器；as_shot 时不跑、不落对象、
-    /// 不改任何像素（R12 的 as_shot 不变性就靠这一位）。
     wb_auto: bool,
 }
 
 /// 取 RAW 源字节 → 解码一次 → 组装导入计划（设计 5.6/5.7）。
-/// 解码失败在此响亮报错：导入期就知道这份文件展开不了，好过建出一个
-/// 永远画不出来的对象（第一包 JPEG 漂移事故的教训）。
 #[cfg(feature = "raw")]
 fn build_raw_import_plan(
     ctx: &ToolContext<'_>,
@@ -535,11 +435,6 @@ fn build_raw_import_plan(
 }
 
 /// D1 缺省曝光调整的 EV（定版依据 = 合成 DNG 夹具实测，数字见本包 README）：
-/// 25% 满量程均匀场展开后中间调显示约 sRGB 112（EV 0，偏暗）；+0.5 EV 到
-/// 约 132（中灰区下沿）；+1.0 EV 时该场最强通道已触顶 255。故定 **+0.5** 为
-/// 保守起始值（对象可见、可改、可删），不是「正确曝光」断言。
-/// 两个常量不 gate 在 `raw` 后面（纯数值，不拉 raw 依赖），供
-/// `tools_auto` 的缺省对象豁免判定共用同一来源。
 pub(super) const DEFAULT_RAW_EXPOSURE_EV: f64 = 0.5;
 
 /// RAW 导入缺省曝光对象的名（与 `tools_auto` 豁免判定共用）。
@@ -549,9 +444,6 @@ pub(super) const RAW_DEFAULT_EXPOSURE_NAME: &str = "RAW 缺省曝光（自动生
 pub(super) const RAW_DEFAULT_WB_NAME: &str = "RAW 缺省白平衡（自动生成，可改可删）";
 
 /// D1（2026-10-22 定版）：RAW 导入自动生成一条缺省 exposure 调整——走既有
-/// 调整架构的原生入口（`write_add_effect`，与 `add_adjustment` 工具同一条
-/// 路），对象数据形态与手工添加逐字一致。生成失败响亮上抛：导入已成功
-/// 但缺省调整缺失必须让调用方知道，不许静默。
 #[cfg(feature = "raw")]
 fn spawn_default_exposure_adjustment(ctx: &mut ToolContext<'_>, layer_id: &str) -> Result<Value> {
     let adjustment_id = format!("obj_{}", yanshi_core::Ulid::new().encode());
@@ -571,15 +463,6 @@ fn spawn_default_exposure_adjustment(ctx: &mut ToolContext<'_>, layer_id: &str) 
 }
 
 /// Y-05：wb=auto 导入的白平衡估计（C1 阶段 1 估计器接线）。
-///
-/// 在导入原子已落账后，对源对象单独渲染（keep 只含该对象——调整/滤镜
-/// 对象排除在外，与 `write_auto_retouch` 的统计口径同源：全幅 bbox、
-/// `box_downsample` 到 `PROXY_MAX_EDGE`、`image_stats_rgba8`、再调
-/// 阶段 1 `estimate_wb`；同一份统计 auto 干跑会算出同一份 (T, Ti)，
-/// R12 的逐位相等断言就钉这一条）。
-/// 渲染失败不阻断导入：返回 `Err`（调用方转响亮警告，白平衡保持
-/// as-shot——估计是导入的增值，不是导入本身）。估计跳过
-/// （`WbOutcome::Skipped`）也经 `Ok` 回去，reason 原样进警告。
 #[cfg(feature = "raw")]
 fn estimate_import_white_balance(
     ctx: &mut ToolContext<'_>,
@@ -614,10 +497,6 @@ fn estimate_import_white_balance(
 }
 
 /// Y-05：RAW 导入（wb=auto）自动生成一条缺省 white_balance 调整——
-/// 走既有调整架构的原生入口（`write_add_effect`，与 `add_adjustment`
-/// 工具同一条路），对象数据形态与手工添加逐字一致，只多一个
-/// `raw_default_wb` 存值（落成估计原样，`is_raw_default_white_balance`
-/// 凭它认「未动过」）。生成失败响亮上抛（与缺省曝光同口径）。
 #[cfg(feature = "raw")]
 fn spawn_default_white_balance_adjustment(
     ctx: &mut ToolContext<'_>,

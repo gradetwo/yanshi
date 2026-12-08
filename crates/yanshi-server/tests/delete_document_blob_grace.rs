@@ -1,11 +1,4 @@
 //! **删文档不得误删别的服务刚写入的 blob**（GC 隔离分期；双服务同 root）。
-//!
-//! **⇒ 根因**：`delete_document` 按**本进程**可见的引用集删 blob——
-//! 别的进程刚 `put`、还没 `import` 的 blob 在这里是"零引用" ⇒ 被删，
-//! 对方 `import_image` 取不到文件（A2 并行梯度里文件没了的那一半）。
-//! **⇒ 修法**：删 blob 只删年龄 ≥ `DELETE_DOCUMENT_BLOB_GRACE_SECONDS` 的；
-//! 新鲜的留下来当孤儿，由 TTL GC 回收；回执用 `blobs_deferred_fresh` 说清。
-//! **变异**：把 `delete_document` 里的年龄门槛去掉 ⇒ ① 红 ✓。
 
 use serde_json::json;
 use std::time::{Duration, SystemTime};
@@ -98,8 +91,6 @@ fn backdate(path: &std::path::Path, secs: u64) {
 }
 
 /// **刚 put 的 blob 不得随文档删除而被删** ✓：
-///
-/// 别的服务刚 `put`、还没 `import` 的 blob，在删文档的服务看来是"零引用"；
 #[test]
 fn fresh_blob_survives_delete_document() {
     let root = temp_root("fresh");

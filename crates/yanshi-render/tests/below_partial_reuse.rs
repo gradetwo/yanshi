@@ -1,17 +1,4 @@
 //! **★ 部分复用：缓存里**有几格**就必须**用上几格** ✗ ★**（第 5 轮 ✓；**阶段一第 1 项的红判据 ✓**）。
-//!
-//! **∴ 借鉴来源 ✗ ★**：**GIMP `GimpProjection`** ✗**（[`app/core/gimpprojection.c`](https://gitlab.gnome.org/GNOME/gimp/-/blob/master/app/core/gimpprojection.c) ✓）：
-//!   **它的有效性**按 tile 记**✗（**invalid region 是**逐块**的 ✓）**
-//!   ⇒ **∴ 换到我们这里 ✗**：**"**缓存里有一格 ✓"**就**该用那一格**✗
-//!     ⇒ **∴ 而**不是**"**缺一格 ⇒ **整块作废** ✓" ✓**** ✓✓
-//!   **∴ 与它的差别 ✗**：**我们的**真值**是 **CPU 逐位一致** ✗**（**GIMP 不承诺 ✓）
-//!     ⇒ **∴ 所以**：**这条判据**同时**要求**像素与"**完整重算**"**逐字节相同 ✓**** ✓✓
-//!
-//! **∴ 为什么先立判据 ✗**：**目标**明文**"**先立刻观测 ＋ 红判据 ✗，**再改实现 ✓"
-//!   ⇒ **∴ 于是**：**本条**在**当前实现**下**必然红** ✗**（**`ready` 是全有或全无 ✓）
-//!     ⇒ **∴ 而**它**红了**才证明**判据有牙 ✓**** ✓✓
-//!
-//! **∴ 变异 ✗**：**把 `ready` 改回"**必须全有 ✓"**✗ ⇒ **∴ 本条**必红 ✓**** ✓✓
 
 mod common;
 use common::{layer};
@@ -46,7 +33,6 @@ fn object(id: &str, layer_id: &str, z: i64, data: serde_json::Value) -> Object {
 }
 
 /// **★ 三层文档 ✗ ★**：**下面两层有内容** ✗**，**最上层是活动层 ✓**。
-///
 fn document() -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_partial".to_owned());
@@ -74,7 +60,6 @@ fn document() -> DocumentState {
 }
 
 /// **★ 判据 ✗ ★**：**画布 512×512 ✗；below 的 tile 由 `BELOW_TILE` 决定** ✗（**与 `TileGrid` 的 64 无关 ✓）**
-///
 #[test]
 fn partial_below_cache_reuses_the_tiles_it_has() {
     let state = document();
@@ -82,7 +67,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
     let mut renderer = Renderer::new(TileGrid::new(64, state.width, state.height).unwrap());
     renderer.set_active_layer(Some("layer_top".to_owned()));
 
-    // **① 只渲左上 1 格。**
     let first = renderer
         .render_region(
             &state,
@@ -100,7 +84,6 @@ fn partial_below_cache_reuses_the_tiles_it_has() {
         first.stats.below_tiles_measured
     );
 
-    // **② 再渲左上 2 格：缓存里有 1 格，想要 2 格。**
     let r = renderer
         .render_region(
             &state,

@@ -1,9 +1,4 @@
 //! Tile、Tile 网格与 Tile 缓存（设计文档 6.4 / 8.4 / 13.3 / 14.1）。
-//!
-//! - L3 缓存：**Tile 是唯一物化形式**，图层级操作从 tiles 拼装，不存在独立的图层全量位图缓存。
-//! - 内存 tile 用 f16 线性预乘 RGBA（[`crate::half`]），`256×256` 或 `512×512`。
-//! - 缓存按字节预算做 LRU；客户端 WASM 侧另有「硬上限 90% 自动 evict」与
-//!   `evict_outside_viewport(bbox)` 的视口淘汰（设计文档 13.3）。
 
 use crate::color::{u8x4_to_linear_premul_with_table, LinearRgba};
 use crate::half::{f16_bits_to_f32, f32_to_f16_bits};
@@ -113,7 +108,6 @@ impl Tile {
     }
 
     /// **★★★ 逐行批量写入（**无边界检查 ⇒ 批量转换 ✓）✗ ★★★**（**第 632 轮 ✓）
-    ///
     pub fn write_row_f32(&mut self, y: u32, x0: u32, src: &[f32]) {
         debug_assert!(y < self.size, "write_row_f32: y 越界");
         debug_assert!(
@@ -139,7 +133,6 @@ impl Tile {
 
     /// 填充整块 tile。
     pub fn fill(&mut self, pixel: LinearRgba) {
-        // 量化一次，然后按 4 通道一组填充整个切片。
         let bits = [
             f32_to_f16_bits(pixel[0]),
             f32_to_f16_bits(pixel[1]),
@@ -166,7 +159,6 @@ impl Tile {
         let table = crate::color::srgb_encode_table();
         let width = self.size as usize;
         let mut out = vec![0u8; width * width * 4];
-        // 直接遍历底层 f16 切片，消除逐像素 get() 的边界检查与重复索引计算。
         for (src_pixel, dst_pixel) in self.pixels.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
             let pixel = [
                 f16_bits_to_f32(src_pixel[0]),
@@ -200,19 +192,16 @@ impl Tile {
 
         for row in 0..height {
             let row_start_pixel = (row * width) as usize;
-            // 严格复现原代码：源数据耗尽立即 return。
             if row_start_pixel >= max_src_pixels {
                 return;
             }
             let max_cols_in_row = (max_src_pixels - row_start_pixel).min(width as usize);
 
             let y = y0 + row as i64;
-            // 整行在 tile 垂直范围外：消耗源数据但不绘制。
             if y < 0 || y >= tile_s {
                 continue;
             }
 
-            // 预计算有效的目标列范围。
             let col_start = if x0 < 0 {
                 x0.saturating_neg().min(src_w) as u32
             } else {
@@ -238,8 +227,6 @@ impl Tile {
                     rgba8[index + 2],
                     rgba8[index + 3],
                 ];
-                // 保守透明标志：源 alpha > 0 则 over() 结果 alpha 必 > 0
-                //（result_a = src_a + dst_a * (1 - src_a) >= src_a）。
                 if pixel[3] != 0 {
                     wrote_opaque = true;
                 }
@@ -536,10 +523,7 @@ impl TileCache {
     }
 
     /// 视口淘汰：丢掉与视口不相交的 tile（13.3 `evict_outside_viewport`）。
-    ///
-    /// 与「dirty 失效」不同，这里丢掉的是仍然有效但不再可见的数据，因此计入淘汰统计（14.9）。
     pub fn evict_outside_viewport(&mut self, viewport: &Bbox) -> usize {
-        // 用 tile 边界与视口相交判定代替 HashSet。
         let doomed: Vec<TileKey> = self
             .tiles
             .keys()
@@ -564,7 +548,6 @@ impl TileCache {
             let Some((victim_key, victim_gen)) = self.order.pop_front() else {
                 break;
             };
-            // stale entry：该 key 在之后又被 touch 过，或已被 remove。
             if self.last_touched.get(&victim_key) != Some(&victim_gen) {
                 continue;
             }
@@ -603,11 +586,9 @@ impl TileCache {
     }
 
     fn touch(&mut self, key: TileKey) {
-        // O(1) 追加：只记录最新 generation，不扫描旧条目。
         self.generation += 1;
         self.last_touched.insert(key, self.generation);
         self.order.push_back((key, self.generation));
-        // 防止内存泄漏：stale entry 过多时触发压缩。
         if self.order.len() > self.tiles.len().max(1) * 2 + 64 {
             self.compact_order();
         }
@@ -618,7 +599,6 @@ impl TileCache {
         let mut seen = std::collections::HashSet::new();
         let mut new_order = VecDeque::with_capacity(self.tiles.len());
         for item in self.order.iter().rev() {
-            // 只保留仍在 tiles 中且是该 key 最新 generation 的条目。
             if self.tiles.contains_key(&item.0) && seen.insert(item.0) {
                 new_order.push_front(*item);
             }
@@ -631,11 +611,9 @@ impl TileCache {
             let Some((victim_key, victim_gen)) = self.order.pop_front() else {
                 break;
             };
-            // stale entry：该 key 在之后又被 touch 过，或已被 remove。
             if self.last_touched.get(&victim_key) != Some(&victim_gen) {
                 continue;
             }
-            // fresh entry：执行真正的淘汰。
             if let Some(tile) = self.tiles.remove(&victim_key) {
                 self.used_bytes = self.used_bytes.saturating_sub(tile.byte_len());
                 self.evictions += 1;
@@ -666,7 +644,6 @@ mod tests {
         assert!(grid.contains(TileKey::new(3, 2)));
         assert!(!grid.contains(TileKey::new(4, 2)));
 
-        // 边界裁剪：最后一个 tile 不足整块。
         let last = grid.bounds(TileKey::new(3, 2));
         assert_eq!(last, Bbox::new(96.0, 64.0, 4.0, 6.0));
     }
@@ -709,7 +686,6 @@ mod tests {
         assert!((pixel[0] - 0.25).abs() < 1e-4);
         assert!((pixel[3] - 1.0).abs() < 1e-6);
         assert!(!tile.is_transparent());
-        // 越界读写是安全的空操作。
         tile.set(9, 9, [1.0; 4]);
         assert_eq!(tile.get(9, 9), [0.0; 4]);
     }
@@ -736,7 +712,6 @@ mod tests {
         for key in [TileKey::new(0, 0), TileKey::new(1, 0)] {
             cache.insert(Tile::new(key, 32));
         }
-        // 访问 (0,0) 使其成为最近使用。
         assert!(cache.get(TileKey::new(0, 0)).is_some());
         cache.insert(Tile::new(TileKey::new(2, 0), 32));
         assert_eq!(cache.len(), 2);
@@ -796,14 +771,12 @@ mod tests {
         assert_eq!(cache.len(), 4);
         assert!((cache.watermark() - 1.0).abs() < 1e-9);
 
-        // 淘汰到一半预算：LRU 顺序是插入顺序，所以 (0,0)/(1,0) 先出局。
         let evicted = cache.evict_to_bytes(2 * 32 * 32 * 4 * 2);
         assert_eq!(evicted, 2);
         assert_eq!(cache.len(), 2);
         assert_eq!(cache.keys(), vec![TileKey::new(2, 0), TileKey::new(3, 0)]);
         assert!((cache.watermark() - 0.5).abs() < 1e-9);
 
-        // 视口淘汰与水位统计叠加。
         let removed = cache.evict_outside_viewport(&Bbox::new(0.0, 0.0, 96.0, 32.0));
         assert_eq!(removed, 1, "只保留 (2,0)：(3,0) 在视口外");
         assert_eq!(cache.len(), 1);

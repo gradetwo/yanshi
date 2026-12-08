@@ -1,20 +1,9 @@
 //! **只读的撤销状态**（F02）—— `get_undo_status` 必须与 `undo_last` 同源，且**什么都不改**。
-//!
-//! **为什么需要它**：`remaining_gestures` 原先**只由 `undo_last` / `redo_last` 的响应回报**，
-//! 于是"落笔之后到用户点撤销之前"，查看器**没有新数字** ⇒ 按钮停在禁用 ⇒「刚画完却不能撤销」。
-//! 修法是让查看器**随时问一次**只读状态 ⇒ **但前提是这个查询必须真的只读、且报同一个数**。
-//!
-//! **本测试钉住三条**（每条都能红）：
-//! ① 空文档 ⇒ `remaining_gestures == 0`（与 `undo_last` 的行为一致，**不是** `null` 也不是省略）；
-//! ② **连查两次 ⇒ 结果完全相同**（它不该消耗任何东西）；
-//! ③ **查它不改变文档** ⇒ 前后 `get_log` 的原子数一致（若它偷偷发 revert，这条立刻红）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_undo_status", "human:1", "session:test")
@@ -68,7 +57,6 @@ fn undo_status_is_read_only_and_reports_a_number() {
         "两次只读查询给出了不同的数 ⇒ 它不是只读的：{first} vs {second}"
     );
 
-    // ③ 查它不改变文档
     let after = atom_count(&mut ctx);
     assert_eq!(
         before, after,

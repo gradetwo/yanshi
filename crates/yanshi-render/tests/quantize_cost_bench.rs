@@ -1,7 +1,3 @@
-//
-//
-//
-// **∴ 用法 ✗**：`cargo test -p yanshi-render --release --test quantize_cost_bench --features gpu -- --nocapture`
 #![cfg(feature = "gpu")]
 use std::time::Instant;
 use yanshi_render::buffer::Buffer;

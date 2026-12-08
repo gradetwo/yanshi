@@ -1,27 +1,9 @@
 //! **P-12：draw_* 回执的像素取证字段** ✓
-//!
-//! **判据** ✓：
-//! ① 黑线（非静默）⇒ 五项字段都是数值，`painted > 0`、`max_channel_delta == 255`、
-//!    `clipped == painted`（全在画布内）、`footprint == clipped`、`landed == true`、
-//!    `delta_regime == "canvas_base"`、`changed_pixels > 0`。
-//! ② 白上画白 ⇒ `painted > 0`（覆盖口径，不是“变了几个像素”）、`max_channel_delta == 0`、
-//!    `delta_median == 0`、`changed_pixels == 0`、`landed == false`、
-//!    `landed_reason == "invisible_on_background"`。
-//! ③ 形状与填充 ⇒ 同样带数值取证。
-//! ④ 静默 batch 里的 draw_stroke 子调用 ⇒ 五项字段在位但为 null，`evidence_note` 点名
-//!    “静默”，且 batch 的 `stroke_evidence` 不编数字（仍是 `{index, tool, ok: true}`）。
-//! ⑤ `wait_for_render=false` ⇒ 五项字段为 null，`evidence_note` 点名 `wait_for_render=false`。
-//! ⑥ 擦除 ⇒ 同样带数值取证，`max_channel_delta > 0`（黑线被擦回白底）。
-//!
-//! **变异** ✓：把 `attach_draw_evidence` 的字段贴附删掉 ⇒ ①②③⑥ 红（字段变 null）；
-//! 把 `draw_evidence_capture` 的 silent 分支改成照常渲染 ⇒ ④ 红（字段变数值）；
-//! 把 `draw_evidence_compare` 的合成改成直接比 tile RGB ⇒ ② 红（白上画白报 255）。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -212,7 +194,6 @@ fn silent_batch_draw_stroke_reports_nulls_with_a_note() {
         .as_str()
         .unwrap_or_else(|| panic!("静默调用应带 evidence_note：{result}"));
     assert!(note.contains("静默"), "note 应点名静默：{note}");
-    // batch 的 stroke_evidence 不编数字（draw 子调用仍是“非笔触摘要”）。
     assert_eq!(
         made["stroke_evidence"][0],
         json!({"index": 0, "tool": "draw_stroke", "ok": true}),
@@ -250,9 +231,6 @@ fn wait_for_render_false_reports_nulls_with_a_note() {
 }
 
 /// **⑥ 擦除 ⇒ 同样带数值取证** ✓（黑线被擦回白底 ⇒ max > 0）。
-///
-/// erase 口径：`painted == changed_pixels`（实际擦除的像素，不是笔触几何足迹——
-/// erase 只扣图层 alpha，透明底 tile 上看不见）；`ink_mass` 恒 0（不产墨）。
 #[test]
 fn erase_carries_numeric_evidence() {
     let mut workspace = workspace();
@@ -280,7 +258,6 @@ fn erase_carries_numeric_evidence() {
     let (painted, _clipped, _footprint, delta, _regime) = five_fields(&erased);
     assert!(painted > 0, "擦除应有覆盖：{erased}");
     assert!(delta > 0, "黑线被擦回白底 ⇒ max 应大于 0：{erased}");
-    // erase 口径恒等式：painted 就是实际擦除的像素（== changed）。
     assert_eq!(
         painted,
         erased["changed_pixels"].as_u64().unwrap(),

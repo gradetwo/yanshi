@@ -1,8 +1,4 @@
 //! 几何与覆盖率光栅化（设计文档 8.1 / 8.4）。
-//!
-//! 所有形状都先光栅化成**覆盖率网格**（`0.0 – 1.0`，行主序），再参与合成。
-//! 覆盖率使用确定性算法：轴对齐矩形用解析面积，椭圆与多边形用固定超采样网格
-//! （默认 4×4），不使用任何平台相关的浮点库。
 
 use yanshi_core::Bbox;
 
@@ -82,10 +78,6 @@ fn grid_size(bbox: &Bbox) -> (i64, i64, i64, i64) {
 }
 
 /// 轴对齐矩形的精确覆盖率（像素与矩形的重叠面积）。
-/// 覆盖率生成的像素网格与裁剪区域求交；空交集返回 `None`。
-///
-/// 一块覆盖全画布的形状在渲染单个 tile 时，若按自身 bbox 生成覆盖率会白算十几倍
-/// （1024×1024 = 100 万像素 vs 256×256 = 6.5 万），因此生成阶段就要裁剪。
 fn clipped_grid(bbox: Bbox, clip: &Bbox) -> Option<(i64, i64, i64, i64)> {
     let (x0, y0, x1, y1) = grid_size(&bbox);
     let (cx0, cy0, cx1, cy1) = grid_size(clip);
@@ -171,7 +163,6 @@ pub fn rect_coverage_clipped(bbox: Bbox, clip: &Bbox) -> Coverage {
 static AB_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// **★ 旧路副本（**仅供探针 A/B ✓）✗ ★**（**第 684 轮 ✓）
-///
 #[must_use]
 fn rect_coverage_clipped_slow(bbox: Bbox, clip: &Bbox) -> Coverage {
     if bbox.w <= 0.0 || bbox.h <= 0.0 {
@@ -223,10 +214,6 @@ pub fn ellipse_coverage_clipped(bbox: Bbox, supersample: u32, clip: &Bbox) -> Co
     let ry = bbox.h / 2.0;
     let ss = supersample.max(1);
     let samples = (ss * ss) as f32;
-    //
-    //   **∴ `primitive:Shape` **2.5 µs／像素**✗
-    //
-    //
     let offs: Vec<f64> = (0..ss)
         .map(|i| (f64::from(i) + 0.5) / f64::from(ss))
         .collect();
@@ -267,7 +254,6 @@ pub fn polygon_coverage(points: &[(f64, f64)], supersample: u32) -> Coverage {
 
 /// 多边形覆盖率，只生成与 `clip` 相交的像素。
 pub fn polygon_coverage_clipped(points: &[(f64, f64)], supersample: u32, clip: &Bbox) -> Coverage {
-    //
     if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
         let t_fast = crate::probe::ProbeClock::now();
         let fast = polygon_coverage_clipped_impl(points, supersample, clip, false);
@@ -295,9 +281,6 @@ pub fn polygon_coverage_clipped(points: &[(f64, f64)], supersample: u32, clip: &
 }
 
 /// **★ `polygon_coverage_clipped` 的参数化实现 ✗ ★**（**第 676 轮 ✓）
-///
-/// # Errors
-/// **∴ 不返回 `Err`** ✓
 #[must_use]
 pub fn polygon_coverage_clipped_impl(
     points: &[(f64, f64)],
@@ -328,10 +311,6 @@ pub fn polygon_coverage_clipped_impl(
     let height = (y1 - y0).max(0) as u32;
     let ss = supersample.max(1);
     let samples = (ss * ss) as f32;
-    //
-    //   **∴ 对 ellipse 做同样的提升**⇒ **∴ `primitive:Shape` 合计 **−7.5%**** ✓
-    //
-    //
     let offs: Vec<f64> = (0..ss)
         .map(|i| (f64::from(i) + 0.5) / f64::from(ss))
         .collect();
@@ -345,9 +324,6 @@ pub fn polygon_coverage_clipped_impl(
         }
         rows.push(per_sy);
     }
-    //
-    //
-    //
     for py in 0..height {
         for px in 0..width {
             let mut hits = 0.0f32;
@@ -404,7 +380,6 @@ pub fn point_in_polygon(x: f64, y: f64, points: &[(f64, f64)]) -> bool {
 }
 
 /// **★ 固定 `y` 时各条跨 y 的边与水平线的**交点 x** ✗ ★**（第 210 轮 ✓；**CPU 成本调查 ✓）。
-///
 fn edge_thresholds_at(y: f64, points: &[(f64, f64)]) -> Vec<f64> {
     let mut out = Vec::new();
     let count = points.len();
@@ -426,17 +401,12 @@ fn edge_thresholds_at(y: f64, points: &[(f64, f64)]) -> Vec<f64> {
 }
 
 /// **★ 用**已排序的阈值**判定内外 ✗ ★**（**与 `point_in_polygon` **逐位等价** ✓）。
-///
 fn inside_from_thresholds(x: f64, thresholds: &[f64]) -> bool {
     let first_greater = thresholds.partition_point(|t| *t <= x);
     (thresholds.len() - first_greater) % 2 == 1
 }
 
 /// 带符号阈值（多环 / nonzero 用）：穿越表达式与 [`edge_thresholds_at`] 逐字相同，
-/// 每项多带一个方向：边向下穿过扫描线记 +1、向上记 −1。
-///
-/// 多环时把所有环的穿越并进同一张排序表：evenodd 看总数奇偶、nonzero 看
-/// `x` 右侧的带符号和——两种规则共用同一份穿越几何，不各算各的。
 fn signed_thresholds_at(y: f64, rings: &[&[(f64, f64)]]) -> Vec<(f64, i32)> {
     let mut out: Vec<(f64, i32)> = Vec::new();
     for points in rings {
@@ -475,10 +445,6 @@ fn inside_from_signed_thresholds(
 }
 
 /// 多环覆盖率（path 形状填充专用，曲线/路径一期 §4.4）。
-///
-/// 几何语义与 [`polygon_coverage_clipped`] 相同：同样的超采样、同样的逐行阈值
-/// 区别只有两点：输入是多个环（逐环以末点连回首点收尾，开放环即隐式闭合，
-/// 与 SVG 填充一致）、内外判定按 `rule` 走。老的单环 evenodd 路径一字未动（回归红线）。
 #[must_use]
 pub fn rings_coverage_clipped(
     rings: &[&[(f64, f64)]],
@@ -522,7 +488,6 @@ pub fn rings_coverage_clipped(
     let offs: Vec<f64> = (0..ss)
         .map(|i| (f64::from(i) + 0.5) / f64::from(ss))
         .collect();
-    // 逐行（子采样行）预计算带符号阈值，整行复用（与单环版同一成本模型）。
     let mut rows: Vec<Vec<Vec<(f64, i32)>>> = Vec::with_capacity(height as usize);
     for py in 0..height {
         let mut per_sy = Vec::with_capacity(ss as usize);
@@ -584,14 +549,6 @@ pub fn path_coverage_clipped(
 }
 
 /// 从折线展开 stamp 位置（等距采样，确定性）。
-///
-/// `points` 为 `(x, y, pressure)`；`spacing` 为 stamp 间距（像素）；
-/// `dash` 为可选的虚线段长度（`None` 表示实线）。
-/// 笔迹采样的跨帧游标（13.3 本地乐观渲染：逐段盖章必须与一次性整段逐点一致）。
-///
-/// `dashed_line` 每次都从弧长 0 重新起算采样相位，于是「每帧提交增长中的笔迹」会在
-/// 接缝处错开最多一个间距。携带游标即可让第 N 帧只产出弧长 `> consumed_arc` 的采样，
-/// 位置与一次性整段完全相同（抖动用的全局 stamp 序号也一并保持）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StrokeCursor {
     /// 已经产出过采样的弧长（上一帧末端的弧长）。
@@ -628,7 +585,6 @@ pub fn dashed_line_from(
         return stamps;
     }
     let spacing = cursor.spacing;
-    // 首帧补上起点（与 `dashed_line` 一致）。
     if cursor.stamp_index == 0 && cursor.consumed_arc <= 0.0 {
         let first = points[0];
         if dash.map(|d| (0.0f64 % (d * 2.0)) < d).unwrap_or(true) {
@@ -646,7 +602,6 @@ pub fn dashed_line_from(
             continue;
         }
         let segment_end = arc + segment;
-        // 只产出「上一帧尚未覆盖」的弧长区间。
         while cursor.next_at <= segment_end + 1e-9 {
             if cursor.next_at > cursor.consumed_arc + 1e-9 {
                 let t = ((cursor.next_at - arc) / segment).clamp(0.0, 1.0);
@@ -705,14 +660,8 @@ pub fn dashed_line(
 }
 
 /// 变间距采样整条折线：步长 = `spacing × scale(弧长进度)`。
-///
-/// 与 [`dashed_line`] 的唯一区别是步长随进度变（供 `spacing_curve` 用）：
-/// `scale` 恒为 1 时产出与 `dashed_line` **逐点相同**（同一起点、同样的
-/// `next_at <= arc + segment + 1e-9` 口径、同样的虚线相位计算）。
-/// `scale` 的返回值由调用方负责钳制在合理区间（如 `0.05..=1.0`）。
 
 /// Liang-Barsky slab intersection of segment `(x0, y0) -> (x1, y1)` with AABB `[min_x, max_x] x [min_y, max_y]`.
-/// Returns `Some((t_enter, t_exit))` within `[0.0, 1.0]` if the segment intersects the box.
 #[inline]
 fn clip_segment_to_aabb(
     x0: f64,
@@ -764,8 +713,6 @@ fn clip_segment_to_aabb(
 }
 
 /// Same exact sampling & phase as [`dashed_line`], but clips segments against AABB
-/// `[min_x, max_x] x [min_y, max_y]` in O(1) so out-of-bounds stamps are never allocated.
-/// Returns `(in_bounds_stamps, total_emitted_count)` where `total_emitted_count` matches `dashed_line().len()`.
 pub fn dashed_line_clipped(
     points: &[(f64, f64, f64)],
     spacing: f64,
@@ -825,7 +772,6 @@ pub fn dashed_line_clipped(
         };
         let enter_arc = arc + t_enter * segment - 1e-9;
         let exit_arc = (arc + t_exit * segment + 1e-9).min(seg_end);
-        // Fast-forward stamps before `enter_arc`
         if next_at < enter_arc {
             if dash.is_none() {
                 let skip = ((enter_arc - next_at) / spacing).floor() as usize;
@@ -855,7 +801,6 @@ pub fn dashed_line_clipped(
             }
             next_at += spacing;
         }
-        // Fast-forward stamps after `exit_arc` up to `seg_end`
         if next_at <= seg_end {
             if dash.is_none() {
                 let skip = ((seg_end - next_at) / spacing).floor() as usize + 1;
@@ -888,7 +833,6 @@ pub fn dashed_line_variable(
         return stamps;
     }
     let spacing = spacing.max(0.05);
-    // 进度口径：弧长 / 总弧长（先算总长，零长笔迹直接退回起点）。
     let mut total = 0.0f64;
     for window in points.windows(2) {
         let (x0, y0, _) = window[0];
@@ -968,7 +912,6 @@ mod cursor_tests {
         let spacing = 1.7;
         let one_shot = dashed_line(&points, spacing, None);
 
-        // 逐段推进（每帧多一个点）。
         let mut cursor = StrokeCursor::start(spacing);
         let mut incremental = Vec::new();
         for count in 1..=points.len() {
@@ -1017,7 +960,6 @@ mod tests {
             assert!((value - 1.0).abs() < 1e-6);
         }
 
-        // 半像素偏移：每个像素覆盖 0.5。
         let half = rect_coverage(Bbox::new(0.5, 0.0, 1.0, 1.0));
         assert_eq!(half.at(0, 0), 0.5);
         assert_eq!(half.at(1, 0), 0.5);
@@ -1025,7 +967,6 @@ mod tests {
 
     #[test]
     fn rect_coverage_clips_outside_pixels() {
-        // 网格按整数像素边界对齐：[-0.25, 0.25)² 覆盖 4 个像素的各 1/16。
         let coverage = rect_coverage(Bbox::new(-0.25, -0.25, 0.5, 0.5));
         assert_eq!((coverage.width, coverage.height), (2, 2));
         let total: f32 = coverage.data.iter().sum();
@@ -1040,18 +981,15 @@ mod tests {
     fn ellipse_coverage_is_centered_and_normalized() {
         let coverage = ellipse_coverage(Bbox::new(0.0, 0.0, 8.0, 8.0), DEFAULT_SUPERSAMPLE);
         assert_eq!((coverage.width, coverage.height), (8, 8));
-        // 中心像素高覆盖，角像素为 0。
         assert!(coverage.at(4, 4) > 0.9);
         assert_eq!(coverage.at(0, 0), 0.0);
         assert_eq!(coverage.at(7, 7), 0.0);
-        // 总覆盖率接近 π·r² = π·16 ≈ 50.27。
         let total: f32 = coverage.data.iter().sum();
         assert!((total - 50.27).abs() < 1.5, "total={total}");
     }
 
     #[test]
     fn polygon_coverage_matches_area() {
-        // 10×10 的直角三角形，面积 50。
         let triangle = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)];
         let coverage = polygon_coverage(&triangle, DEFAULT_SUPERSAMPLE);
         let total: f32 = coverage.data.iter().sum();
@@ -1063,12 +1001,10 @@ mod tests {
     fn polygon_hole_is_produced_by_subtracting_inner_shape() {
         let outer = polygon_coverage(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], 4);
         let inner = polygon_coverage(&[(3.0, 3.0), (7.0, 3.0), (7.0, 7.0), (3.0, 7.0)], 4);
-        // 覆盖率网格的局部原点是各自 bbox 的整数像素对齐点，用文档坐标取值更直观。
         assert_eq!(outer.at_doc(1.0, 1.0), 1.0, "外框内");
         assert_eq!(outer.at_doc(5.0, 5.0), 1.0, "外框内（中心）");
         assert_eq!(inner.at_doc(5.0, 5.0), 1.0, "内框覆盖中心");
         assert_eq!(inner.at_doc(1.0, 1.0), 0.0, "内框之外");
-        // 环形 = 外框 - 内框。
         assert_eq!(outer.at_doc(1.0, 1.0) - inner.at_doc(1.0, 1.0), 1.0);
         assert_eq!(outer.at_doc(5.0, 5.0) - inner.at_doc(5.0, 5.0), 0.0);
     }
@@ -1092,8 +1028,6 @@ mod tests {
 
     #[test]
     fn rings_coverage_single_ring_matches_polygon_bitwise() {
-        // 单环 evenodd 必须与老的 polygon_coverage_clipped 逐位一致
-        //（新多环实现的忠实性锁：同阈值表达式、同快路径、同累加方式）。
         let ring: Vec<(f64, f64)> = vec![(2.5, 1.5), (30.25, 4.75), (25.5, 28.5), (6.0, 22.25)];
         let clip = Bbox::new(0.0, 0.0, 40.0, 35.0);
         let old = polygon_coverage_clipped(&ring, 4, &clip);
@@ -1112,7 +1046,6 @@ mod tests {
         let inner_rev: Vec<(f64, f64)> =
             vec![(10.0, 10.0), (10.0, 30.0), (30.0, 30.0), (30.0, 10.0)];
         let clip = Bbox::new(0.0, 0.0, 40.0, 40.0);
-        // 同向嵌套：evenodd 中心挖洞、nonzero 中心叠加。
         let eo = rings_coverage_clipped(
             &[&outer[..], &inner[..]],
             4,
@@ -1136,7 +1069,6 @@ mod tests {
             crate::path::FillRule::NonZero,
         );
         assert_eq!(nz_rev.at_doc(20.0, 20.0), 0.0, "nonzero 反向嵌套中心应抵消");
-        // 覆盖总量：evenodd 环形 = 1600 − 400 = 1200；nonzero 叠加 = 1600（AA 带内容差）。
         let total_eo: f32 = eo.data.iter().sum();
         assert!(
             (total_eo - 1200.0).abs() < 20.0,
@@ -1151,8 +1083,6 @@ mod tests {
 }
 
 /// **可分离盒式模糊**（横纵各两遍 ≈ 高斯 ✓）—— 供 `fill_region` 羽化使用 ✓（测试报告 §二.1 ✓）。
-///
-/// **`radius == 0` ⇒ 原样返回** ✓ ⇒ 调用方据此保证"半径 0 ⇒ 逐字节不变" ✓。
 fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
     if radius == 0 || width == 0 || height == 0 {
         return data.to_vec();
@@ -1184,7 +1114,6 @@ fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<
 }
 
 /// 横向零填充盒式模糊的一遍 ✓（读 `src`、写 `dst` ✓）：**每像素 O(1)** ✓。
-///
 fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
     let inv = 1.0 / (2 * radius + 1) as f64;
     let mut prefix = vec![0.0f64; width + 1];
@@ -1206,7 +1135,6 @@ fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize
 }
 
 /// 纵向零填充盒式模糊的一遍 ✓（读 `src`、写 `dst` ✓）：**每像素 O(1)** ✓。
-///
 fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
     /// 每个分条的列数 ✓（32 列 × 8 字节 = 256 字节/行 ✓）。
     const COLUMN_STRIP: usize = 32;
@@ -1305,7 +1233,6 @@ mod feather_blur_tests {
     }
 
     /// **参照实现（语义金标准）** ✓：本轮性能改动**之前**的朴素内层循环 ✓，
-    ///
     fn box_blur_2d_reference(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
         if radius == 0 || width == 0 || height == 0 {
             return data.to_vec();
@@ -1353,7 +1280,6 @@ mod feather_blur_tests {
     }
 
     /// **核心正确性判据**：可分离前缀和实现 == 朴素二维参照（同一容差内 ✓）。
-    ///
     #[test]
     fn separable_blur_matches_the_naive_reference() {
         for (w, h) in [(37usize, 23usize), (16, 16), (1, 64), (64, 1)] {
@@ -1440,7 +1366,6 @@ mod feather_blur_tests {
     }
 
     /// **语义判据（复杂度）**：同一张图、**同一次运行**里比较 `radius = 8` 与 `radius = 128`
-    ///
     #[test]
     fn blur_work_does_not_grow_with_radius() {
         let (w, h) = (192usize, 192usize);
@@ -1467,12 +1392,8 @@ mod feather_blur_tests {
 }
 
 /// **羽化**：把已有覆盖率做一次模糊 ⇒ **边缘产生渐变** ✓（测试报告 §二.1 ✓）。
-///
-/// **`radius_px <= 0` ⇒ 原样返回** ✓ ⇒ `feather` 缺省 0 时**逐字节不变** ✓（调用方据此保证 ✓）。
-///
 pub fn feather_coverage(cov: &Coverage, radius_px: f64) -> Coverage {
     // 写成 is_nan() || <= 0.0 而不写 !(x > 0.0)：后者触发 clippy::neg_cmp_op_on_partial_ord，
-    // 而两者对 NaN 的行为一致（NaN 时都按「原样返回」处理）。
     if radius_px.is_nan() || radius_px <= 0.0 || cov.width == 0 || cov.height == 0 {
         return cov.clone();
     }
@@ -1594,7 +1515,6 @@ mod box_blur_golden_tests {
     use std::hash::{Hash, Hasher};
 
     /// **★ `box_blur_2d` 的黄金哈希探针（2026-10-15 ✓）★**
-    ///
     #[test]
     fn box_blur_2d_output_is_pinned() {
         let (w, h) = (96usize, 64usize);
@@ -1620,7 +1540,6 @@ mod box_blur_golden_tests {
         );
     }
     /// **★ 带处理与整幅**逐字节等价**（2026-10-15 ✓）★**
-    ///
     #[test]
     fn box_blur_2d_banded_matches_whole_frame() {
         let (w, h) = (37usize, 135usize);

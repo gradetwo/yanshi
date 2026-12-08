@@ -1,27 +1,4 @@
 //! **P-15：`max_channel_delta` 给分布，不只给单像素最大值** ✓
-//!
-//! **判据** ✓：
-//! ① 淡色笔（分诊的输入：`[0.98, 0.98, 0.98]`、size 30、oil-06-paint）⇒
-//!    实测 `max_channel_delta == 2`、`delta_median == 2`、`delta_p90 == 2`、
-//!    `delta_p99 == 2`、`changed_pixels > 0`（D4b 后 oil-06 的 smudge 喂底图，delta 按
-//!    canvas_base 算，全是 1，证明直方图真的在数数；Y26 pale_wash 修复后参照改画前
-//!    合成（真白 255，非喂底图读回的量化 254）⇒ 四个数由 1 变 2，档位仍是淡色小差）。
-//!    注意：分诊报的是 `max == 1`（`painted == 1110`），本输入实测 `max == 2`
-//!   （`painted == 8270`，几何不同：240px 长线 vs 分诊的短笔）；数值的档位（淡色小差）
-//!    一致，断言以本轮实测为准。
-//! ② 软笔深色大笔（`100%_Opaque`、黑色、size 60、hardness 0.5）⇒ `max == 255` 而
-//!    `0 < delta_median < 255`（边缘渐变 ⇒ 中位值被最大值甩开，证明 median 不是 max 的别名）、
-//!    `changed_pixels > 0`、`changed_pixels <= painted_pixels_clipped`。
-//!    注意：`hardness == 0.0` 时这支笔一墨不出（`precondition_failed`，
-//!    报错把原因写成“路径撑不满 dab 间距”——那是报错文案的老问题，与本期无关，
-//!    见 NOTES；本测试用 `hardness == 0.5`，实测 median 253）。
-//! ③ `medium_stroke`（oil）⇒ `paint_delta_median`／`paint_delta_p90`／`paint_delta_p99`／
-//!    `changed_pixels` 都是数值，`median <= paint_delta`，`changed_pixels > 0`。
-//! ④ `brush_preview` ⇒ 同一套分布字段都是数值（与 `brush_stroke` 同一套字段）。
-//!
-//! **变异** ✓：把 `delta_distribution` 的分位数改成恒返 `max` ⇒ ② 红（median 变 255）；
-//! 把直方图累加删掉 ⇒ ①②③④ 红（changed 变 0）；
-//! 把 `count_painted_and_delta` 的直方图删掉 ⇒ ③ 红。
 
 mod common;
 use common::{registry};
@@ -35,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {
@@ -71,7 +47,6 @@ fn setup_layer(workspace: &mut Workspace) {
 }
 
 /// **① 淡色笔 ⇒ `max == 2` 且分布全是 2** ✓（分诊复现的原样输入）。
-/// （D4b 后 canvas_base 口径；Y26 后画前合成参照，实测值见文件头注）。
 #[test]
 fn pale_wash_reports_small_uniform_delta() {
     let mut workspace = workspace("pale");
@@ -91,10 +66,6 @@ fn pale_wash_reports_small_uniform_delta() {
         json!(2),
         "淡色笔只得 2（本轮实测）：{made}"
     );
-    // D4b 后：oil-06 的 smudge（base 0 + stroke 曲线输入）翻为 fed_base=true，
-    // Y26 pale_wash：参照改画前合成（真白 255）后四个数由 1 变 2——漆色
-    // sRGB ≈ 253（0.98 linear），对真白差 2；旧 1 是喂底图读回的量化白 254
-    // 与截断合成共同作用的结果，不是另一档位（changed 像素数与均匀性不变）。
     assert_eq!(made["delta_median"], json!(2), "{made}");
     assert_eq!(made["delta_p90"], json!(2), "{made}");
     assert_eq!(made["delta_p99"], json!(2), "{made}");
@@ -105,7 +76,6 @@ fn pale_wash_reports_small_uniform_delta() {
 }
 
 /// **② 软笔深色大笔 ⇒ `max == 255` 而 `median < 255`** ✓（median 不是 max 的别名）。
-///
 #[test]
 fn soft_dark_stroke_median_is_below_max() {
     let mut workspace = workspace("soft");
@@ -202,12 +172,6 @@ fn brush_preview_reports_the_same_distribution_fields() {
 }
 
 /// **反馈期 1（3.6a）：短笔触兜底——工具级** ✓。
-///
-/// 口径：`100%_Opaque`、size 400（dab 间距约 45.7px）＋ 两点 4.2px 短路径，
-/// 旧行为是 `precondition_failed` 拒绝；新行为是 ok:true、painted_pixels > 0，
-/// 且 `warnings` 里有兜底提示（含“dab 间距”与“路径总长”诊断事实）。
-/// 对照：280px 正常路径同样 ok，但 `warnings` 里不许出现 dab 间距提示
-/// （正常笔画行为不变、也不带兜底提示）。
 #[test]
 fn short_stroke_lands_one_dab_with_hint() {
     let mut workspace = workspace("shortdab");

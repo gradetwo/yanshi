@@ -1,24 +1,8 @@
 //! **判据 1：wasm 量化路径去掉整幅 f32 副本后，输出逐字节不变。**
-//!
-//! 被judged 的改动在 `crates/yanshi-render/src/render.rs` 的
-//! `#[cfg(target_arch = "wasm32")] mod parallel_impl` 里：旧实现先
-//! `buffer.crop(&buffer.bbox())` 复制一份整幅 f32，再就地量化、再编码。
-//! 新实现（`Buffer::to_rgba8_quantized`）逐行读原始像素、边量化边编码进输出。
-//!
-//! 那一段在原生上被 `#[cfg]` 掉，**测试二进制跑不到它的函数体**。能跑到的是它现在
-//! 唯一调用的**目标无关**实现 `yanshi_render::Buffer::to_rgba8_quantized`
-//! （→ `yanshi_render::rows::encode_quantized_rows`），原生并行分支也调用同一份。
-//! 所以本判据比较的是 **wasm 分支实际执行的同一份代码**，而不是"另写一套等价实现"。
-//!
-//! 参照端是旧实现**逐字保留**的测试专用函数 [`copy_reference`]（见其文档）。
 
 use yanshi_render::{quantize_f16, Buffer};
 
 /// 旧 wasm 实现**逐字保留**的测试参照（`#[cfg(test)]` 等价物：只在本测试文件里）。
-///
-/// 这就是改动前 `render::parallel_impl`（wasm 变体）的 `quantize_to_rgba8` 函数体：
-/// 整幅 `crop` 出 f32 副本 → 就地量化到 f16 → 交给 `Buffer::to_rgba8` 编码。
-/// **不要**把它当生产实现；它存在的唯一目的是给新路径当字节金标准。
 fn copy_reference(buffer: &Buffer, background: Option<[u8; 4]>) -> Vec<u8> {
     let mut quantized = buffer.crop(&buffer.bbox());
     for value in quantized.pixels_mut() {
@@ -84,7 +68,6 @@ fn assert_bytes_identical(label: &str, left: &[u8], right: &[u8]) {
 }
 
 /// 形状覆盖：空、单像素、只有一行、只有一列、含前导空行（行长不整除 4）、
-/// 多行非方形、稍大的图（几百 KB，足以跨多行/多缓存行）。
 #[test]
 fn no_copy_path_is_byte_identical_to_the_copy_reference() {
     let shapes = [

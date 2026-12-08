@@ -1,16 +1,4 @@
 //! **介质插件宿主** ✓ —— 让**服务端/MCP 侧**也能画出油画、水彩等质感 ✓（真实用户 P1-3 ✓）。
-//!
-//! **为什么需要单独一个 crate** ✓：服务端 crate **禁止 `unsafe`** ✓（这是好约束 ✓，不破 ✓），
-//! 而调 C ABI 必须 `unsafe` ✗ ⇒ 把 FFI **关在一个地方** ✓，对外只暴露**安全接口** ✓。
-//!
-//! **为什么现在"六个都能链进来"** ✓：插件原本**导出同名符号** ✗ ⇒ 链接器报重复符号 ✗
-//! ⇒ 于是给它们加了**按目标平台分叉的导出名** ✓：
-//! wasm 构建照旧是 `yanshi_dab` ✓（**已发布 ABI 不变** ✓），原生构建是 `yanshi_oil_dab` 等 ✓
-//! ⇒ 六个插件的原生符号**互不冲突** ✓ ⇒ 可以同时链进同一个二进制 ✓✓。
-//!
-//! **与浏览器端逐条对齐** ✓（否则同一条笔触两侧画出来不一样 ✗）：
-//! 输入缓冲 10 个 f32（笔尖 RGBA / 目标 RGBA / 载墨 / 湿度 ✓）、每枚 dab **递增取种** ✓、
-//! 细笔尖按压力换算 `max(2, round(size * (0.45 + 0.55p)))` ✓ 且**居中** ✓、**source-over** 叠加 ✓。
 
 use std::sync::Mutex;
 use yanshi_core::{Bbox, ErrorCode, ErrorContext, Result, YanshiError};
@@ -74,10 +62,6 @@ pub fn medium_names() -> String {
 }
 
 /// **一笔介质的所有"笔刷参数"** ✓（打包在一起 ✓，免得函数参数越加越长 ✓）。
-///
-/// **为什么要这个结构** ✓：clippy 报 `paint_stroke_over` **参数 8 个超限** ✗。
-/// 而"允许它"（`#[allow(...)]`）只是把问题藏起来 ✗ —— 这些参数**本来就同属一组** ✓
-// **注意**：这里**不能再有 `Copy`** 了 —— `point_colors` 是 `Option<Vec<_>>`（P1 缺口修复）。
 #[derive(Clone, Debug)]
 pub struct StrokeSettings {
     /// 笔尖大小 ✓。
@@ -91,9 +75,6 @@ pub struct StrokeSettings {
     /// **纹理强度** ✓（0..=1 ✓；`0.0` 与"宿主不写它"逐字节等同 ✓）。
     pub texture: f64,
     /// **每一点的笔尖色（可选；P1 缺口修复）**：给 `Some` 时**按点**决定 dab 的颜色
-    ///
-    /// **为什么放在这里而不是在 host 里混色**：混色（含 P2 ⑯ 的光谱 K/S）住在
-    /// `yanshi-render::color`，而本 crate **刻意不依赖 `yanshi-render`**
     pub point_colors: Option<Vec<[f32; 4]>>,
 }
 
@@ -123,7 +104,6 @@ pub struct DabInput {
     /// 湿度 ✓。
     pub wetness: f32,
     /// **纹理强度** ✓（0..=1 ✓；真实用户报告"油画纹理过重"✓）。
-    ///
     pub texture: f32,
 }
 
@@ -145,7 +125,6 @@ fn floats_of(input: DabInput) -> [f32; 11] {
 }
 
 /// 一笔介质里**相邻两枚印章的间距** ✓（真实用户反馈调过一次 ✓）。
-///
 pub const fn spacing_divisor() -> f64 {
     8.0
 }
@@ -157,8 +136,6 @@ pub fn dab_size_for(size: f64, pressure: f64) -> u32 {
 }
 
 /// 把宿主上下文写进插件的输入缓冲 ✓（v2 插件才有 ✓）。
-///
-/// # Safety
 unsafe fn write_input(ptr: usize, len: u32, input: DabInput) {
     let floats = floats_of(input);
     let buffer = std::slice::from_raw_parts_mut(ptr as *mut f32, (len / 4) as usize);
@@ -168,9 +145,6 @@ unsafe fn write_input(ptr: usize, len: u32, input: DabInput) {
 }
 
 /// 读回插件写好的 dab ✓。
-///
-/// # Safety
-/// 调用方必须持有 `MEDIUM_LOCK` ✓，且 `written`/`ptr` 来自**刚返回的那个插件** ✓。
 unsafe fn read_dab(written: u32, ptr: usize) -> Option<(u32, Vec<u8>)> {
     if written == 0 {
         return None;
@@ -187,7 +161,6 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// 六个介质各一个四行小函数 ✓ —— **比宏更直白** ✓，也不用跟宏的卫生性规则较劲 ✗。
-///
 fn oil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
     let _guard = lock();
     unsafe {
@@ -266,19 +239,6 @@ fn example_dab(seed: u32, size: u32, pressure: u32, _input: DabInput) -> Option<
 }
 
 /// **★ 画布锚定的 dab 种子（P1 ⑦）★**（第 254 轮）
-///
-/// **为什么需要它**：介质颗粒的种子原本取自**笔触内序号**（`counter`）
-/// => 同一个画布点、两条不同路径到达时，**纹理图案不同** => 多笔的"飞白"对不齐
-/// （需求 P1 ⑦ 要的正是"多笔飞白在空间上对齐"）。
-/// 插件 ABI（`dab(medium, seed, size, pressure, input)`）**只收 seed**、没有画布坐标
-/// => 所以**画布锚定的正确做法是把 seed 换成画布坐标的整数哈希**，而不是改 ABI。
-///
-/// 纯整数哈希、无浮点、无随机 => 符合"内核两端同源"（见 `scripts/tool-kernel-determinism.mjs`）。
-///
-/// **量化**：坐标按 1px 格取整（亚像素抖动不该换种子）。
-///
-/// **注意**：本函数当前**只被单测使用**（尚未接线）—— 接线那一步要先证明
-/// "seed 完全决定颗粒"（见同文件的 `seed_fully_determines_the_dab`），再动 `paint_stroke_over`。
 #[must_use]
 pub fn canvas_seed(medium_id: &str, x: f64, y: f64, size: u32) -> u32 {
     let mut hash: u32 = 0x811C_9DC5;
@@ -300,8 +260,6 @@ pub fn canvas_seed(medium_id: &str, x: f64, y: f64, size: u32) -> u32 {
 }
 
 /// 画**一枚** dab ⇒ `(像素个数, RGBA 字节)` ✓。
-///
-/// **注意这不是边长** ✗：插件返回的 `written` 是 `size²×4` **字节** ✓ ⇒ `written/4` 是**像素个数** ✓；
 pub fn dab(
     medium: &MediumSpec,
     seed: u32,
@@ -354,9 +312,6 @@ fn composite_over(
 }
 
 /// **一整笔介质** ✓：折线走一遍 ✓，每个采样点盖一枚 dab ✓。
-///
-/// 返回 `(区域的文档坐标包围盒, 该区域的直通 RGBA8)` ✓ ⇒ 交给 `import_image` 就是**一条原子** ✓，
-///
 pub fn plan_region(points: &[(f64, f64, f64)], size: f64) -> Result<(Bbox, usize, usize)> {
     if points.is_empty() {
         return Err(YanshiError::new(
@@ -398,7 +353,6 @@ pub fn plan_region(points: &[(f64, f64, f64)], size: f64) -> Result<(Bbox, usize
 }
 
 /// **没有底色可读时的入口** ✓ —— 保持原语义（混色退化为笔尖自身 ✓）。
-///
 pub fn paint_stroke(
     medium_name: &str,
     points: &[(f64, f64, f64)],
@@ -455,9 +409,6 @@ pub fn paint_stroke_over(
     let origin_y = bbox.y;
     let base = base.filter(|pixels| pixels.len() >= width * height * 4);
     let mut region = vec![0u8; width * height * 4];
-    //
-    //
-    //
     let mut path: Vec<(f64, f64, f64)> = Vec::with_capacity(points.len() * 4);
     let mut path_colors: Vec<[f32; 4]> = Vec::with_capacity(points.len() * 4);
     for (index, point) in points.iter().enumerate() {
@@ -465,7 +416,6 @@ pub fn paint_stroke_over(
             let (px, py, pp) = points[index - 1];
             let (cx, cy, cp) = *point;
             let distance = ((cx - px).powi(2) + (cy - py).powi(2)).sqrt();
-            //
             let spacing = (dab_size_for(size, (pp + cp) / 2.0) as f64 / spacing_divisor()).max(1.0);
             let steps = ((distance / spacing).floor() as usize).min(4096);
             for step in 1..steps {
@@ -502,10 +452,6 @@ pub fn paint_stroke_over(
         let pressure = pressure.clamp(0.0, 1.0);
         let dab_size = dab_size_for(size, pressure).min(medium.max_dab);
         counter = counter.wrapping_add(1);
-        //   理由与证明见 `canvas_seed` 的文档与同文件的 `canvas_seed_tests`：
-        //   **注意（如实）**：这个对齐**无法**用"整笔渲染"直接观测（两条路径的历史必然不同，
-        //   见 docs/design/texture-gating.md 6.2），所以守它的是 **dab 级单测**，不是整笔比对。
-        //   `counter` 仍保留（如下一行的 `_ = counter`，避免未使用告警）。
         let _ = counter;
         let seed = canvas_seed(medium.id, *x, *y, dab_size);
         let target = base
@@ -631,10 +577,6 @@ mod tests {
         for medium in MEDIUMS {
             assert_eq!(medium.max_dab, 512, "{} 的 max_dab 应当是 512", medium.id);
         }
-        // 420 宽的笔落下去，**真的落墨**的区域必须 ≈420 宽（旧上限 64 时只有 ≈104）。
-        // 注意：`paint_stroke` 回的 `bbox` 是按请求 size **规划**的区域，不是实测落墨 ——
-        // 下限取 300：六支笔的实测带宽是 oil 460、水彩 446、marker 366、铅笔 452、
-        // 像素 460、示例 460（marker 笔尖不占满矩形，故低于其余五支；变异值 104 远低于界）。
         for medium in MEDIUMS {
             let points = vec![(100.0, 100.0, 1.0), (140.0, 100.0, 1.0)];
             let (bbox, rgba) =
@@ -727,8 +669,6 @@ mod readback_tests {
     }
 
     /// **回读画布真的改变了结果** ✓ —— 这就是用户报告的第 2 条 ✓。
-    ///
-    /// 判据 ✓：同一笔、同样的参数 ✓，**只换底色**（黑 vs 白 ✓）
     #[test]
     fn reading_the_canvas_back_changes_the_mix() {
         let points = vec![(30.0, 30.0, 1.0), (50.0, 36.0, 1.0), (70.0, 42.0, 1.0)];
@@ -859,11 +799,9 @@ mod stroke_continuity_tests {
     use super::*;
 
     /// **"像笔触"还是"像一串盖章"** ✓ —— 用**边缘起伏**来量 ✓（真实用户反馈 ✓）。
-    ///
     #[test]
     fn a_stroke_is_continuous_without_bare_patches() {
         let points = vec![(0.0, 60.0, 0.6), (140.0, 60.0, 0.8), (280.0, 60.0, 0.6)];
-        // 编译器当场指出 ✓（这就是"锚点/签名都要从文件里读"的又一次印证 ✓）。
         let settings = StrokeSettings {
             size: 80.0,
             color: [0.0, 0.0, 0.0, 1.0],
@@ -897,7 +835,6 @@ mod stroke_continuity_tests {
         );
         let highest = *edges.iter().min().unwrap();
         let lowest = *edges.iter().max().unwrap();
-        //
         let total_variation: usize = edges.windows(2).map(|pair| pair[0].abs_diff(pair[1])).sum();
         eprintln!(
             "  边缘：起伏 {} 像素、总变差 {}（笔尖 {} ⇒ 间距 size/{} ✓）",
@@ -920,7 +857,6 @@ mod interpolation_tests {
     use super::*;
 
     /// **稀疏控制点也要画出连成一气的笔触** ✓ —— 这是"一塌糊涂"最要命的一条 ✓。
-    ///
     #[test]
     fn sparse_control_points_still_paint_a_continuous_stroke() {
         let points = vec![(20.0, 40.0, 1.0), (180.0, 40.0, 1.0)];
@@ -996,7 +932,6 @@ mod interpolation_tests {
     }
 }
 
-//
 #[cfg(test)]
 mod canvas_seed_tests {
     use super::{canvas_seed, dab, spec, DabInput};
@@ -1014,19 +949,16 @@ mod canvas_seed_tests {
     #[test]
     fn canvas_seed_is_position_determined() {
         let a = canvas_seed("watercolor", 128.0, 96.0, 24);
-        // 同一坐标（含亚像素抖动）=> 同一种子
         assert_eq!(a, canvas_seed("watercolor", 128.0, 96.0, 24));
         assert_eq!(
             a,
             canvas_seed("watercolor", 128.2, 95.8, 24),
             "亚像素抖动不该换种子"
         );
-        // 换坐标 / 换介质 / 换尺寸 => 换种子
         assert_ne!(a, canvas_seed("watercolor", 129.0, 96.0, 24));
         assert_ne!(a, canvas_seed("watercolor", 128.0, 97.0, 24));
         assert_ne!(a, canvas_seed("pencil", 128.0, 96.0, 24));
         assert_ne!(a, canvas_seed("watercolor", 128.0, 96.0, 25));
-        // 确定性
         assert_eq!(a, canvas_seed("watercolor", 128.0, 96.0, 24));
     }
 
@@ -1038,7 +970,6 @@ mod canvas_seed_tests {
         let first = dab(&medium, seed, 24, 800, input()).expect("dab");
         let again = dab(&medium, seed, 24, 800, input()).expect("dab");
         assert_eq!(first, again, "同 seed 必须逐字节同 dab");
-        // 换 seed => 通常不同（若相同，说明种子没被用上 => 那"按坐标取种子"就不起作用了）
         let other = dab(&medium, seed ^ 0x9E37_79B1, 24, 800, input()).expect("dab");
         assert_ne!(first, other, "换 seed 后 dab 应当不同（否则种子没被用上）");
     }

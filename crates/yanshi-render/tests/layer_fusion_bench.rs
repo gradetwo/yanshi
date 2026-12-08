@@ -1,7 +1,3 @@
-//
-//
-//
-// **∴ 用法 ✗**：`cargo test -p yanshi-render --release --test layer_fusion_bench -- --nocapture`
 use std::time::Instant;
 use yanshi_render::blend::BlendMode;
 use yanshi_render::buffer::Buffer;

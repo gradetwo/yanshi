@@ -1,10 +1,4 @@
 //! **`.yanshi` 工程包导出** ✓（真实用户提的缺口 ✓）。
-//!
-//! **用户原话** ✓："缺少一键将 `atoms.jsonl`、`meta.json` 与 CAS blobs 归档为 `.yanshi`
-//! 工程文件的内置命令" ✓。
-//!
-//! **本测试的验收方式** ✓：导出之后**用系统的 `tar` 解开** ✓，逐项检查 ✓ ——
-//! **不用我自己写的解析器去读我自己写的包** ✗（那只是自证 ✓，两边一起错也测不出来 ✓）。
 
 mod common;
 use common::{registry};
@@ -19,7 +13,6 @@ impl Drop for Cleanup {
     }
 }
 
-
 /// 造一个**干净的**临时目录 ✓ —— **它会先把同名目录删掉** ✗ ⇒ 一个测试里**只能调一次** ✓。
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_pack_{}_{}", name, std::process::id()));
@@ -28,7 +21,6 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 /// **打出来的包：结构齐全、而且里面的预览是"画的"** ✓。
-///
 #[test]
 fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
     let root = temp_dir("export");
@@ -152,17 +144,10 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
 }
 
 /// **纯内存工作区也能导出完整工程包** ✓（补丁 0002 的行为变更）。
-///
-/// 本来就有（`Document::log()` 是折叠的唯一来源），拒绝没有必要：
-/// 内存模式正是最适合跑大画布的路径。补丁改为内存序列化出包，
-/// 本测试随之改钉新行为：导出成功 + 用 `verify_package` 判完整
-/// （`complete` 为真 ⇔ import 可重放，上游自己的判据）。
 #[test]
 fn exporting_from_a_memory_workspace_succeeds_with_a_complete_package() {
     let dir = temp_dir("mem_export");
     let _cleanup = Cleanup(dir.clone());
-    // temp_dir 只清旧目录、不建目录；内存工作区没有文件存储会顺带建根目录，
-    // 导出路径的父目录须自己先建出来，否则写包一步会报 No such file or directory。
     std::fs::create_dir_all(&dir).unwrap();
     let pack = dir.join("mem.yanshi");
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

@@ -1,30 +1,4 @@
 //! **绘画过程视频导出**（`export_timelapse`）。
-//!
-//! **为什么需要它**：过程视频此前只有 Web 端有（`assets/timelapse-local.js`，
-//! 浏览器里 WebCodecs 编码）；MCP 工具面没有出口 ⇒ agent 拿不到过程视频。
-//! 本工具在服务端补上：atom 日志**单趟增量重放**抓帧 ⇒ rawvideo 直灌
-//! **ffmpeg 子进程**（libx264）出 MP4。
-//!
-//! **快是硬指标，两条禁令**：
-//! - **严禁每帧从零重放、严禁每帧整幅重渲** —— 用一份临时 [`Document`] 按
-//!   抓帧点切段提交（E2：段内一次折叠，`remember()` 的全状态深拷贝从每原子
-//!   一次降到每段一次），状态只前进；抓帧走**脏区增量**：累积每条
-//!   atom 的 `dirty_bbox`，到抓帧点只渲脏区、贴回持久帧缓冲（实测整幅重渲
-//!   ~2.4 s/帧 ⇒ 千笔文档会到分钟级；脏区渲染与面积成正比，紧框约 55 ms）。
-//!   脏区规划与产品自己的增量预览共用同一套 `plan_dirty` ⇒ 可信度同源。
-//! - **严禁 PNG 帧序列落盘中转** —— 帧在内存里合成白底、转 rgb24 后直接写
-//!   ffmpeg 的 stdin，零中间编码、零中间文件。
-//!
-//! **ffmpeg 缺失 = 直接报错**（所有者裁定）：编码开始前先探测一次；
-//! 找不到就报带安装提醒的错误，不降级、不生成半成品。输出先写同目录
-//! `.part` 临时文件，成功才改名到目标路径 ⇒ 失败时目标路径不会留下残片。
-//!
-//! **Job**：导出登记为源文档上的一个 job（kind = `export_timelapse`），
-//! 每抓一帧更新一次进度（`get_job` 可读 `progress`），完成时把结果写进
-//! job 的 `result`；失败走 job 的 `failed` 并带同一份错误。
-//!
-//! **选帧与 Web 端保持同一观感**：缺省每 10 个 atom 一帧、30 fps、
-//! 最后一帧恒为终态；透明像素合成到白底（与 Web 端一致，否则编码后发黑）。
 
 use super::*;
 
@@ -47,21 +21,16 @@ const DEFAULT_MAX_FRAMES: usize = 1800;
 const TIMELAPSE_JOB_TTL_SECONDS: i64 = 3600;
 
 /// **缺 ffmpeg 时的错误**（所有者裁定：报错 + 安装提醒，不降级）。
-///
-/// 调用方（人或 agent）照着做就能解，不必再猜。
 fn missing_ffmpeg_error() -> YanshiError {
     crate::tools::err_detail!(PreconditionFailed, "导出过程视频需要 ffmpeg（H.264 编码），但在 PATH 里找不到 ffmpeg ⇒ 先安装再重试：Debian/Ubuntu：sudo apt install ffmpeg；macOS：brew install ffmpeg；Windows：winget install Gyan.FFmpeg（或从 ffmpeg.org 下载并把 bin 目录加入 PATH）")
 }
 
 /// **探测 ffmpeg 是否可用**（编码开始前调用一次）。
-///
-/// 不把环境问题伪装成别的东西。
 fn probe_ffmpeg() -> Result<()> {
     probe_ffmpeg_program("ffmpeg")
 }
 
 /// [`probe_ffmpeg`] 的可测内核：程序名可换 ⇒ 单测用一个不存在的名字
-/// 就能命中缺失分支，不必动进程的 PATH（测试并行跑，改环境变量会互相污染）。
 fn probe_ffmpeg_program(program: &str) -> Result<()> {
     match Command::new(program)
         .arg("-version")
@@ -77,9 +46,6 @@ fn probe_ffmpeg_program(program: &str) -> Result<()> {
 }
 
 /// **算步长**：每多少个 atom 抓一帧。
-///
-/// 优先级：显式 `frame_every` ＞ `duration_sec` 反推（目标帧数 = fps × 时长）。
-/// 之后还要过 `max_frames` 这一关：预计帧数超上限就把步长加大到刚好装得下
 fn compute_step(
     total_atoms: usize,
     frame_every: Option<u64>,
@@ -103,8 +69,6 @@ fn compute_step(
 }
 
 /// **抓帧计划**：提交完第 k 个 atom 后抓帧的 k 列表（1-based、升序、去重）。
-///
-/// 与 Web 端同一规则：`k % step == 0` 或 k 是最后一个 atom。
 fn plan_capture_counts(total_atoms: usize, step: usize) -> Vec<usize> {
     let mut counts = Vec::new();
     if total_atoms == 0 {
@@ -121,7 +85,6 @@ fn plan_capture_counts(total_atoms: usize, step: usize) -> Vec<usize> {
 }
 
 /// **输出尺寸**：按宽度上限等比缩小、从不放大，且两边向下取偶
-/// （`yuv420p` 要求偶数边，奇数边 ffmpeg 会直接拒绝）。
 fn output_size(doc_w: u32, doc_h: u32, width_cap: u32) -> (u32, u32) {
     if doc_w == 0 || doc_h == 0 {
         return (0, 0);
@@ -138,8 +101,6 @@ fn output_size(doc_w: u32, doc_h: u32, width_cap: u32) -> (u32, u32) {
 }
 
 /// **一帧像素：RGBA 合成到白底、转 rgb24**（与 Web 端同语义）。
-///
-/// 服务端跟齐，避免同一文档两端导出观感不同。
 fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len() / 4 * 3);
     for pixel in rgba.chunks_exact(4) {
@@ -159,9 +120,6 @@ fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
 }
 
 /// **ffmpeg 的命令行**（单独成函数 ⇒ 单测能钉住编码参数，不必真跑编码）。
-///
-/// 输入是 stdin 的 rawvideo（rgb24、无声），输出 libx264 + `yuv420p`
-/// （播放器兼容面最宽）；`+faststart` 把 moov 提前，方便边下边播。
 fn ffmpeg_args(
     out_w: u32,
     out_h: u32,
@@ -224,7 +182,6 @@ impl FfmpegSink {
             use std::io::Read;
             let mut text = String::new();
             let _ = stderr.read_to_string(&mut text);
-            // 只留尾巴：报错时给人看的是最后几行，不是整本日志。
             const KEEP: usize = 4096;
             if text.len() > KEEP {
                 text = text[text.len() - KEEP..].to_string();
@@ -296,8 +253,6 @@ struct ReplayOutcome {
     /// **缺派生 tile 的个数** ✓（B2 ✓）：重放渲染时报"缺少 blob"的派生引用数 ✓，
     missing_derived: usize,
     /// **E3：重放分段账（ms）** —— `apply` 是 `commit_as` 喂原子的累计耗时，
-    /// `render` 是 `render_region_raw` 的累计耗时，`shrink` 是原子级降采样耗时。
-    /// （帧缩放到输出尺寸的 resample 对应二进制的 `scale` 段，不在这三段内）。
     apply_ms: u64,
     render_ms: u64,
     shrink_ms: u64,
@@ -315,8 +270,6 @@ enum BlobSource {
 }
 
 /// **按值扫原子日志，给每个 blob 哈希标出来源** ✓（B2 ✓）。
-///
-/// 走法与 `check_package.py` 的 `blob_refs` 相同：递归走 JSON，路径里含
 fn classify_blob_refs(atoms: &[Atom]) -> std::collections::HashMap<String, BlobSource> {
     fn walk(
         value: &serde_json::Value,
@@ -399,13 +352,6 @@ fn extract_hex64(text: &str) -> Vec<String> {
 }
 
 /// **单趟增量重放抓帧**：把源文档的 atom 依次提交进一份临时文档，
-/// 到计划点就把当前画面送给 `sink`。
-///
-/// 画面维护在一块**持久帧缓冲**里：首帧整幅渲染；之后每帧只渲「上次抓帧
-/// 以来所有 atom 的 `dirty_bbox` 并集」（外扩 1px 防抗锯齿接缝），贴回缓冲。
-///
-/// `sink` 拿到的是**已合成白底、已缩放到输出尺寸**的 rgb24 字节；
-/// **测试不需要 ffmpeg**（所有者裁定：CI 不为这个功能装 ffmpeg）。
 #[allow(clippy::too_many_arguments)]
 fn replay_frames(
     atoms: &[Atom],
@@ -433,16 +379,11 @@ fn replay_frames(
         std::collections::HashSet::new();
     let mut missing_derived_hashes: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    // 持久帧缓冲（文档分辨率 RGBA）+ 自上次抓帧以来的待处理脏区。
     let mut frame: Option<(u32, u32, Vec<u8>)> = None;
     let mut pending: Option<Bbox> = None;
     let mut pending_full = true;
-    // **E2：按抓帧点切段**（段边界对齐抓帧点，与二进制路的 `frame_every`
-    // 对齐同理）：段内一次 `commit_segment_as`，段末再抓帧；`ReplayOutcome`
-    // 字段不动，B2 的缺本体失败语义不受段切分影响（分类仍逐原子做）。
     let mut segment: Vec<Atom> = Vec::new();
     let mut segment_start = 0usize;
-    // **E3：分段计时** —— apply（`commit_segment_as`）与 render（`render_region_raw`）
     let mut apply_ns: u128 = 0;
     let mut render_ns: u128 = 0;
     for (index, atom) in atoms.iter().enumerate() {
@@ -471,7 +412,6 @@ fn replay_frames(
                                 "第 {atom_committed} 个 atom（{atom_kind}）重放时被拒：{}",
                                 error.context.detail.as_deref().unwrap_or("")
                             ));
-                            // （`crates/yanshi-core/src/log.rs` ✓）在 `append_validated` 里
                             if error.code == ErrorCode::ReferenceNotFound {
                                 if let Some(hash) = error.context.blob_hash.as_deref() {
                                     let bare = hash.strip_prefix("sha256:").unwrap_or(hash);
@@ -504,8 +444,6 @@ fn replay_frames(
                 }
             }
             Err(error) => {
-                // 整段折叠失败（逐原子路里会是每原子各一条拒收警告）：记一段警告，
-                // 继续抓帧；段内原子已进日志、未折叠，下一段 `fold` 会一并算入。
                 outcome.warnings.push(format!(
                     "第 {}..{committed} 个 atom 段提交失败：{}",
                     segment_start + 1,
@@ -533,7 +471,6 @@ fn replay_frames(
             render_ns += t_render.elapsed().as_nanos();
             frame = Some((width, height, rgba));
         } else if let (Some(dirty), Some((frame_w, _, buffer))) = (pending, &mut frame) {
-            // 脏区取整并外扩 1px，再钳进画布（区域渲染在整数坐标上才逐像素可信）。
             let x0 = ((dirty.x.floor() as i64) - 1).max(0);
             let y0 = ((dirty.y.floor() as i64) - 1).max(0);
             let x1 = ((dirty.x + dirty.w).ceil() as i64 + 1).min(doc_w as i64);
@@ -546,8 +483,6 @@ fn replay_frames(
                 paste_region(buffer, *frame_w, x0 as u32, y0 as u32, width, height, &rgba);
             }
         }
-        // 只把警告挂在临时文档的 `last_render_warnings` 里 ✓（`document.rs` 的
-        // `note_render_stats` ✓），不读它就等于产出"看起来正常的缺块影片" ✓。
         for warning in scratch.last_render_warnings() {
             if !outcome.warnings.contains(warning) {
                 outcome.warnings.push(warning.clone());
@@ -558,7 +493,6 @@ fn replay_frames(
                         Some(BlobSource::Tile) => {
                             missing_derived_hashes.insert(hash);
                         }
-                        // 比如 tile 索引里的分块哈希（从不在原子日志里出现）或已被删的
                         Some(BlobSource::Body) | Some(BlobSource::Other) | None => {
                             missing_body_hashes.insert(hash);
                         }
@@ -592,7 +526,6 @@ fn replay_frames(
     outcome.missing_derived = missing_derived_hashes.len();
     outcome.apply_ms = (apply_ns / 1_000_000) as u64;
     outcome.render_ms = (render_ns / 1_000_000) as u64;
-    // 调用方（`write_export_timelapse` 的 `run` 闭包）收到 `Err` 后删
     if outcome.missing_body > 0 {
         return Err(crate::tools::err_detail!(ReferenceNotFound, format!("过程视频缺本体 blob ⇒ 无法导出（missing_body={}，missing_derived={}）⇒ 补齐被引用的本体 blob 再导出；只缺派生 tile 时仍可导出", outcome.missing_body, outcome.missing_derived )));
     }
@@ -603,12 +536,9 @@ fn replay_frames(
 pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
     let path = guarded_output_path(&require_str(args, "path")?)?;
-    // **导出失败删目标文件**（P2-12）：`.part` 临时文件那条清理路本来就有，
-    // 这里补的是**最终目标** —— 任何 `Err` 返回都删掉它（旧的也不留）。
     let mut delete_on_failure = DeleteTargetOnFailure::new(Some(path.clone()));
     let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
 
-    // 参数（越界值钳到可用范围，而不是让 ffmpeg 去报错）。
     let fps = optional_count(args, "fps")?
         .map(|value| value as u32)
         .unwrap_or(DEFAULT_FPS)
@@ -628,8 +558,6 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         .unwrap_or(DEFAULT_MAX_FRAMES)
         .max(1);
 
-    // 源文档快照：atom 全量克隆 + store + settings（之后重放不再借工作区，
-    // 进度更新要拿 `document_mut` 时就不会撞借用）。
     let (atoms, store, settings, source_w, source_h) = {
         let document = ctx.workspace.document(&doc_id).ok_or_else(|| {
             crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开 ⇒ 无法导出过程视频"))
@@ -650,7 +578,6 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         return Err(crate::tools::err_detail!(InvalidArgument, format!("文档 {doc_id} 尺寸不可用（{source_w}×{source_h}）")));
     }
 
-    // **编码开始前探测 ffmpeg**（所有者裁定）：缺了在建 job、抓帧之前就响亮
     probe_ffmpeg()?;
 
     let total = atoms.len();
@@ -658,7 +585,6 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     let capture: BTreeSet<usize> = plan_capture_counts(total, step).into_iter().collect();
     let (out_w, out_h) = output_size(source_w, source_h, width_cap);
 
-    // 临时输出：与目标同目录、先写它，成功才改名（失败不留半成品）。
     let tmp_path = path.with_extension("part.mp4");
 
     let job_id = {
@@ -745,7 +671,6 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         "source_height": source_h,
         "bytes": bytes,
         "elapsed_ms": started.elapsed().as_millis() as u64,
-        // `apply`/`render` 是重放实测，`shrink` 在 MCP 路恒为 0（无原子级 shrink）。
         "apply_ms": outcome.apply_ms,
         "render_ms": outcome.render_ms,
         "shrink_ms": outcome.shrink_ms,
@@ -785,7 +710,6 @@ mod tests {
 
     #[test]
     fn step_comes_from_frame_every_then_duration_then_default() {
-        // 显式 frame_every 优先。
         assert_eq!(compute_step(1000, Some(10), None, 30, 1800), 10);
         assert_eq!(compute_step(1000, Some(10), Some(5.0), 30, 1800), 10);
         assert_eq!(compute_step(1000, None, Some(5.0), 30, 1800), 7);
@@ -795,7 +719,6 @@ mod tests {
 
     #[test]
     fn max_frames_enlarges_the_step_instead_of_truncating() {
-        // 而计划仍含最后一帧（过程完整、只是更粗）。
         let step = compute_step(1_000_000, Some(10), None, 30, 1800);
         assert_eq!(step, 556);
         let plan = plan_capture_counts(1_000_000, step);
@@ -808,7 +731,6 @@ mod tests {
         assert_eq!(plan_capture_counts(0, 10), Vec::<usize>::new());
         assert_eq!(plan_capture_counts(1, 10), vec![1]);
         assert_eq!(plan_capture_counts(20, 10), vec![10, 20]);
-        // 步长不整除总数时，尾巴补上终态、且不重复。
         assert_eq!(plan_capture_counts(25, 10), vec![10, 20, 25]);
         assert_eq!(plan_capture_counts(105, 10).last(), Some(&105));
     }
@@ -817,13 +739,11 @@ mod tests {
     fn output_size_never_upscales_and_stays_even() {
         assert_eq!(output_size(800, 600, 2048), (800, 600));
         assert_eq!(output_size(4096, 2048, 2048), (2048, 1024));
-        // 奇数边向下取偶（yuv420p 的硬要求）。
         assert_eq!(output_size(801, 601, 2048), (800, 600));
         let (w, h) = output_size(3840, 2160, 1000);
         assert_eq!(w % 2, 0);
         assert_eq!(h % 2, 0);
         assert!(w <= 1000 && h <= 2160, "只缩不放：{w}×{h}");
-        // 退化尺寸不产出 0。
         assert_eq!(output_size(0, 100, 2048), (0, 0));
     }
 
@@ -869,7 +789,6 @@ mod tests {
 
     #[test]
     fn replay_with_a_fake_sink_produces_planned_frames_without_ffmpeg() {
-        // 这条测试**不依赖 ffmpeg**，CI 里照样跑。
         let store = std::sync::Arc::new(yanshi_core::MemoryBlobStore::new());
         let mut source = Document::create(
             store.clone(),
@@ -930,16 +849,12 @@ mod tests {
         for frame in &frames {
             assert_eq!(frame.len(), 64 * 48 * 3, "rgb24 帧大小 = 宽×高×3");
         }
-        // 内容在动：第一帧与最后一帧不同（形状逐个出现）。
         assert_ne!(frames[0], frames[2], "过程帧应当互不相同");
-        // 至少有一个像素接近 (200, 190, 40)（白底合成后不透明色不变）。
         let last = frames.last().unwrap();
         let has_last_color = last
             .chunks_exact(3)
             .any(|pixel| pixel[0] > 180 && pixel[1] > 170 && pixel[2] < 80);
         assert!(has_last_color, "最后一帧应包含最后一个形状的颜色");
-        // **脏区增量的根基断言**：贴出来的最后一帧必须与「整幅渲染终态」
-        // 逐像素一致 —— 否则脏区规划/贴回有洞，过程视频会悄悄丢内容。
         let (full_w, full_h, full_rgba) = source
             .render_region_raw(Bbox::new(0.0, 0.0, 64.0, 48.0))
             .unwrap();
@@ -952,10 +867,6 @@ mod tests {
     }
 
     /// **E2：段提交的终态必须与逐原子提交逐字段一致**（`replay_frames` 的
-    /// 段路与原来逐原子 `commit_as` 同源）；折叠器计数按段走（`open()` 的
-    /// `rebuild()` 已做一次空全量折叠，3 段各一次增量），`replayed_atoms ≈ N`。
-    ///
-    /// **变异**：把 `commit_segment_as` 快路里的 `work_state` 推进去掉
     #[test]
     fn commit_segment_as_matches_commit_as_and_counts_folds_by_segment() {
         let store = std::sync::Arc::new(yanshi_core::MemoryBlobStore::new());
@@ -1192,15 +1103,6 @@ mod tests {
 
     #[test]
     fn replay_outcome_carries_apply_render_shrink_ms() {
-        // **E3：`ReplayOutcome` 回传分段账（apply／render／shrink 三段 ms）**。
-        //
-        // **四层齐**：
-        // - 实现：`replay_frames` 里 `commit_as` 计进 apply、`render_region_raw`
-        //   计进 render；MCP 路无原子级 shrink ⇒ `shrink_ms` 恒为 0；
-        // - 输入能触发：400 个矩形原子 + 41 次抓帧的真重放（apply 与 render
-        //   都有实打实的工作量，毫秒级）；
-        // - 断言：三段都在 outcome 里；apply＋render > 0（真的量到了时间）；
-        //   每段 ≤ 整趟墙钟（单位是 ms 不是 ns）；shrink 恒为 0（口径所定）；
         let store = std::sync::Arc::new(yanshi_core::MemoryBlobStore::new());
         let mut source = Document::create(
             store.clone(),

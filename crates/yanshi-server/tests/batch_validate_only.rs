@@ -1,28 +1,9 @@
 //! **报告 4 小修：batch `validate_only` 干跑模式（opt-in，缺省关）**。
-//!
-//! **⇒ 断什么** ✓：
-//!   ① 干跑 + 含非法子调用 ⇒ 整批 fast-fail（`ok:false`、`validated:false`）、
-//!      `executed:false`、回执 `failed_calls` 列出校验失败项，**零原子落下**
-//!      （前后 `head_seq` 不变，合法子调用也不执行）；
-//!   ② 干跑 + 全合法 ⇒ 校验通过（`ok:true`、`validated:true`）且**不执行**
-//!      （`executed:false`、`atom_ids` 空、`head_seq` 不变）；
-//!   ③ **缺省行为不变**：同一批混合调用不传 `validate_only` ⇒ 仍是老语义——
-//!      逐笔执行、合法笔落下、非法笔进 `failed_calls`、不回滚（`head_seq` 恰好 +2）；
-//!   ④ 干跑 + 未知工具 / 嵌套 batch ⇒ 均为校验失败项，零原子落下；
-//!   ⑤ 干跑**不绕过 P-10**：子调用 doc_id 与本批不一致 ⇒ 仍是整批硬拒
-//!     （`invalid_argument`），零原子落下。
-//!
-//! **⇒ 变异** ✓：删掉 `write_batch` 里的干跑分支 ⇒ ①②④ 里合法笔会落下
-//!   （`head_seq` 变）或非法笔不再进 `failed_calls` ⇒ 红；把干跑分支改成
-//!   “预校验后照常执行” ⇒ ② 红（`executed` 仍真或 `head_seq` 变）；删掉
-//!   `validate_only` 的注册表参数 ⇒ 入口 `validate_args` 拒掉该参数，
-//!   ①②④⑤ 全红。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 /// docV（512×512）+ 一层 `L`。
 fn workspace() -> Workspace {
@@ -153,7 +134,6 @@ fn default_batch_semantics_unchanged_for_the_same_mixed_calls() {
     let before = head_seq(&workspace);
     let mut bad = stroke();
     bad["arguments"]["bogus_param_xyz"] = json!(1);
-    // 注意：与 ① 同一批调用，唯一差别是不传 validate_only。
     let made = run_batch(&mut workspace, json!({"calls": [stroke(), bad, stroke()]}));
     assert_eq!(
         made["ok"],

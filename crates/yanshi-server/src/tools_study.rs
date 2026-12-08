@@ -1,39 +1,4 @@
 //! 参考图只读分析：单质量块中轴骨架提取（`reference_trace_region`）。
-//!
-//! 本模块只做一件事：给定一幅参考图像与一个显式掩膜（掩膜 PNG 或多边形），
-//! 返回该掩膜内最大连通域的中轴直径路径、逐点半径、分层 RDP 简化中心线、
-//! 结构张量场角度与掩膜内平均色。工具是只读的：不接受 `doc_id`／`layer_id`，
-//! 不调用文档存储，不写任何原子；图像与掩膜路径必须落在工作区 `--root` 内
-//!（走 `file_source::resolve_local_path` 的唯一沙箱口径）。
-//!
-//! 算法来源（全部是已验证过的代码，不另起一套未经验证的实现）：
-//! - 欧氏距离变换（Felzenszwalb）、Zhang–Suen 细化、两次 BFS 直径主干、
-//!   RDP 简化、Scharr 结构张量：转录自专家修订版 study.rs，
-//!   其骨架已在 600×1000 柏树干段上验证（见模块末测试）。
-//! - 骨架分段排序与短分支剪除（`path_count` 诊断用）：转录自参考解构实验原型。
-//!
-//! 刻意不做的事（今天已证伪或未验证，写进来就是误导）：
-//! - 不做颜色分割：修订版 OKLab 区域生长在真实厚涂体块上 FAIL
-//!   （最大块仅占主干 14.7%／18.0%，是纹理条带不是质量块）。
-//!   调用方必须自己给出掩膜；工具只取其中最大连通域。
-//! - 不输出接缝：`seam_softness` 的掩膜邻接定义已证伪（硬轮廓报 0.944 软）。
-//! - 不输出压感映射：`pressure = r / Rmax` 的宽度映射已证伪
-//!   （传 size 则宽度钉死，不传则原生半径太小，两种模式下压感都不控宽度）。
-//! - 不输出 coherence：结构张量 coherence 只在内部作场角度的加权权重，
-//!   绝不输出、绝不设阈值——真实厚涂区 coherence 仅 0.15~0.25，
-//!   绝对二分（定向→1／平涂→0）已证伪。
-//! - 不输出作画阶段／媒介／速度步长推断：皆未经验证。
-//!
-//! 计算窗口：为省内存与耗时，EDT／细化／张量只在掩膜包围盒外扩
-//! `tensor_radius + 2` 的裁剪窗内算。外扩保证窗内掩膜像素的邻域完整，
-//! 故裁剪结果与整图计算逐位等价（EDT 的最近背景、细化的 1 邻域、
-//! 张量的平滑半径皆落在窗内）；包围盒本身由掩膜决定，不依赖调用方裁剪。
-//!
-//! 输出数字的诚实边界（也在工具 summary 里写明）：
-//! - 逐点半径仅量级参考：分叉迂回处噪声大，不可当精确宽度执行。
-//! - 中轴端点按半径内收（细化固有行为）。
-//! - 宽平区域（如柏树顶带）骨架端点不稳定：掩膜形状的共有局限，不是回归。
-//! - 掩膜触及图像边界时，边界处骨架可能被截断。
 
 use super::*;
 
@@ -148,8 +113,6 @@ fn zhang_suen_thinning(mask: &[bool], width: usize, height: usize) -> Vec<bool> 
                     if !skel[idx] {
                         continue;
                     }
-                    // P2..P9 顺时针邻域：P2（上）、P3（右上）、P4（右）、P5（右下）、
-                    // P6（下）、P7（左下）、P8（左）、P9（左上）。
                     let p2 = skel[(y - 1) * width + x] as u8;
                     let p3 = skel[(y - 1) * width + x + 1] as u8;
                     let p4 = skel[y * width + x + 1] as u8;
@@ -202,9 +165,7 @@ fn extract_main_trunk_path(skeleton: &[bool], width: usize, height: usize) -> Ve
         Some(idx) => idx,
         None => return Vec::new(),
     };
-    // 第 1 次 BFS：从任意骨架点出发，找到最远的端点 U。
     let (u, _) = bfs_farthest(first_node, skeleton, width, height);
-    // 第 2 次 BFS：从端点 U 出发，找到最远的另一端 V，并回溯出 U → V 的完整主干路径。
     let (v, parent) = bfs_farthest(u, skeleton, width, height);
     let mut path = Vec::new();
     let mut curr = Some(v);
@@ -338,7 +299,6 @@ fn compute_structure_tensor(
             let idx = |dx: isize, dy: isize| -> f32 {
                 lum[((y as isize + dy) as usize) * width + (x as isize + dx) as usize]
             };
-            // Scharr 3×3 核（比普通 Sobel 旋转不变性更好，角度更准）。
             let gx = -3.0 * idx(-1, -1) + 3.0 * idx(1, -1) - 10.0 * idx(-1, 0) + 10.0 * idx(1, 0)
                 - 3.0 * idx(-1, 1)
                 + 3.0 * idx(1, 1);
@@ -361,8 +321,6 @@ fn compute_structure_tensor(
         let xx = s_xx[i];
         let xy = s_xy[i];
         let yy = s_yy[i];
-        // 梯度主方向 = 0.5 · atan2(2·Jxy, Jxx − Jyy)；
-        // 笔触切线方向垂直于梯度主方向（加 π/2），等价于 0.5 · atan2(−2·Jxy, Jyy − Jxx)。
         let angle = 0.5 * (-2.0 * xy).atan2(yy - xx);
         tangent_angle[i] = angle;
         let trace = xx + yy;
@@ -426,7 +384,6 @@ fn box_blur_2d(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 }
 
 /// 无向角度的 coherence 加权二倍角圆均值，返回度数（0~180）。
-/// 权重为 0 的像素不贡献方向；全部权重为 0 时返回 0.0（平坦区无方向，不报错冒充）。
 fn weighted_mean_angle_deg(angles: &[f32], weights: &[f32]) -> f32 {
     let mut sin_2a = 0.0f32;
     let mut cos_2a = 0.0f32;
@@ -468,7 +425,6 @@ fn skel_degree(skel: &[bool], w: usize, h: usize, x: usize, y: usize) -> usize {
 }
 
 /// 把骨架像素走成路径：分叉点（度 ≥ 3）截断路径；环（无端点）从任意未访点起走。
-/// 返回的路径互不重叠（分叉像素归属先到的那条路径）。
 fn order_skeleton(skel: &[bool], w: usize, h: usize) -> Vec<Vec<(usize, usize)>> {
     let mut visited = vec![false; w * h];
     let mut paths = Vec::new();
@@ -566,7 +522,6 @@ fn order_skeleton(skel: &[bool], w: usize, h: usize) -> Vec<Vec<(usize, usize)>>
 }
 
 /// 4 连通最大连通域：单质量块语义——工具只分析掩膜内最大的一块，
-/// 其余碎块不进入骨架（碎块是阈值噪声或邻接体块，不是一笔）。
 fn largest_connected_component(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
     let mut best: Vec<bool> = vec![false; width * height];
     let mut best_count = 0usize;
@@ -643,7 +598,6 @@ fn mean_srgb(rgba: &[u8], mask: &[bool], width: usize, height: usize) -> [u8; 3]
 }
 
 /// RGBA 掩膜像素规则：alpha ≥ 128 且任一 RGB 通道 > 0。
-/// 全透明像素与纯黑像素皆不算掩膜（白底黑字掩膜与透明底白字掩膜皆可用）。
 fn mask_from_rgba(rgba: &[u8], width: usize, height: usize) -> Vec<bool> {
     let mut mask = vec![false; width * height];
     for i in 0..(width * height) {
@@ -682,7 +636,6 @@ fn fill_polygon(polygon: &[(f64, f64)], width: usize, height: usize) -> Vec<bool
         }
         crossings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         for pair in crossings.chunks_exact(2) {
-            // 像素中心规则：像素 (x, y) 的中心 (x + 0.5) 落在交点区间内才算入。
             let x_start = (pair[0] - 0.5).ceil().max(0.0) as usize;
             let x_end = (pair[1] - 0.5).ceil() as usize;
             for x in x_start..x_end.min(width) {
@@ -721,8 +674,6 @@ struct TraceOutput {
 }
 
 /// 单质量块骨架提取：`rgba` 为 RGBA8，`mask` 为调用方给定的显式掩膜。
-/// 返回 None 当且仅当掩膜为空、最大连通域为空或骨架退化（直径路径不足 2 点）——
-/// 调用方须把 None 报成错误，绝不返回空几何冒充成功。
 fn trace_region(
     rgba: &[u8],
     width: usize,
@@ -738,7 +689,6 @@ fn trace_region(
     if mask_pixels == 0 {
         return None;
     }
-    // 裁剪窗：包围盒外扩 tensor_radius + 2（见模块头注：与整图计算等价）。
     let pad = tensor_radius + 2;
     let cx0 = bbox[0].saturating_sub(pad);
     let cy0 = bbox[1].saturating_sub(pad);
@@ -774,7 +724,6 @@ fn trace_region(
     };
     let (fine_points, fine_radii) = pick(&rdp_simplify_indices(&trunk, dp_eps_fine));
     let (coarse_points, coarse_radii) = pick(&rdp_simplify_indices(&trunk, dp_eps_coarse));
-    // 场角：掩膜像素上 coherence 加权圆均值；直径角：直径路径点上同法加权。
     let mut f_angles = Vec::new();
     let mut f_weights = Vec::new();
     for y in 0..ch {
@@ -795,7 +744,6 @@ fn trace_region(
         d_weights.push(field.coherence[i]);
     }
     let diameter_angle_deg = weighted_mean_angle_deg(&d_angles, &d_weights);
-    // 诊断用分段数：最长段＋长度 ≥ 阈值的段（毛刺段不计）。
     let segments = order_skeleton(&skel, cw, ch);
     let mut seg_lens: Vec<usize> = segments.iter().map(|p| p.len()).collect();
     seg_lens.sort_unstable_by(|a, b| b.cmp(a));
@@ -804,7 +752,6 @@ fn trace_region(
         .enumerate()
         .filter(|(i, len)| *i == 0 || **len >= spur_prune_min_px)
         .count();
-    // 输出坐标平移回图像坐标。
     let shift = |(x, y): (usize, usize)| (x + cx0, y + cy0);
     let diameter_points: Vec<(usize, usize)> = trunk.iter().map(|&p| shift(p)).collect();
     let fine_points: Vec<(usize, usize)> = fine_points.iter().map(|&p| shift(p)).collect();
@@ -860,8 +807,6 @@ fn opt_f64(args: &Value, key: &str) -> Result<Option<f64>> {
 }
 
 /// `reference_trace_region`：只读，见模块头注。
-/// 不碰 `ctx.doc_id` 指向的文档（签名里没有文档寻址能力）；只读 `--root` 内的
-/// 图像与掩膜文件，返回 JSON，不写盘、不产生原子。
 pub(super) fn read_reference_trace_region(
     ctx: &mut ToolContext<'_>,
     args: &Value,
@@ -1024,7 +969,6 @@ mod tests {
 
     #[test]
     fn edt_matches_bruteforce_on_small_grid() {
-        // 7×5 网格，掩膜为两个分离点与一条短线：逐点比对暴力解。
         let (w, h) = (7, 5);
         let mut mask = vec![false; w * h];
         mask[w + 1] = true;
@@ -1056,7 +1000,6 @@ mod tests {
 
     #[test]
     fn rect_bar_skeleton_is_midline_with_half_height_radius() {
-        // 横条 100×20（x 10..=89，y 30..=49）：中轴应沿 y≈39.5，半径≈10。
         let (w, h) = (100, 80);
         let (rgba, mask) = rect_fixture(w, h, 10, 30, 89, 49, [40, 90, 160]);
         let out = trace_region(&rgba, w, h, &mask, 2, 2.0, 25).expect("横条应提得出骨架");
@@ -1082,10 +1025,6 @@ mod tests {
 
     #[test]
     fn disk_skeleton_degenerates_to_no_path() {
-        // 圆盘（中心 50,50，半径 20）：细化后骨架退化为单点，直径路径不足 2 点，
-        // 提取返回 None——与修订版代码行为一致（其注释称圆块用质心构造短笔触，
-        // 代码实际直接 return None，见验证收据缺陷 2）。工具对此类质量块应报错，
-        // 而不是编造一条中轴冒充成功。
         let (w, h) = (100, 100);
         let mut rgba = vec![255u8; w * h * 4];
         let mut mask = vec![false; w * h];
@@ -1111,8 +1050,6 @@ mod tests {
 
     #[test]
     fn tiered_rdp_fine_keeps_bend_coarse_drops_it() {
-        // 折线路径：细层（eps 2.0）保留弯折点，粗层（eps = 最大半径·0.15，取大半径）
-        // 只留首尾。直接测 RDP 本身，不依赖整管线。
         let pts: Vec<(usize, usize)> = vec![(0, 0), (50, 10), (100, 0)];
         let fine = rdp_simplify_indices(&pts, 2.0);
         assert_eq!(fine.len(), 3, "细层应保留弯折点");
@@ -1122,7 +1059,6 @@ mod tests {
 
     #[test]
     fn polygon_fill_uses_pixel_centers() {
-        // 10×10 正方形多边形（0,0)-(10,0)-(10,10)-(0,10)：像素中心规则下恰为 100 像素。
         let polygon = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
         let mask = fill_polygon(&polygon, 20, 20);
         assert_eq!(mask.iter().filter(|&&b| b).count(), 100);
@@ -1135,7 +1071,6 @@ mod tests {
 
     #[test]
     fn largest_component_drops_small_fragments() {
-        // 大块 20×20 ＋ 碎块 2×2：只保留大块。
         let (w, h) = (40, 40);
         let mut mask = vec![false; w * h];
         for y in 5..25 {
@@ -1154,7 +1089,6 @@ mod tests {
 
     #[test]
     fn mask_from_rgba_rule() {
-        // 白字透明底算入；纯黑算不入；全透明算不入；半透明（alpha 200）白字算入。
         let rgba: Vec<u8> = vec![
             255, 255, 255, 255, // 白不透明 → 入
             0, 0, 0, 255, // 纯黑不透明 → 不入
@@ -1167,7 +1101,6 @@ mod tests {
 
     #[test]
     fn registry_two_way_study_gating() {
-        // 无 Study 时工具不出现；有 Study 时出现且 mutating=false（只读）。
         let core = ToolRegistry::with_profiles(&[Profile::Core]);
         assert!(
             core.get("reference_trace_region").is_none(),
@@ -1226,9 +1159,6 @@ mod tests {
 
     #[test]
     fn trunk_regression_against_validated_revision() {
-        // 柏树干段回归：与专家修订版验证同一输入（600×1000 裁剪图＋掩膜）。
-        // 夹具不在仓库内（分析产物，不分发）：环境变量指向含 trunk_crop.png、
-        // trunk_mask.pgm 的目录；未设或文件缺失时跳过（CI 不跑此项，本地实测为准）。
         let dir = match std::env::var("YANSHI_STUDY_TRUNK_DIR") {
             Ok(d) => d,
             Err(_) => {
@@ -1267,20 +1197,17 @@ mod tests {
             out.field_angle_deg,
             out.diameter_angle_deg
         );
-        // 验证口径（修订版验证收据）：base_radius 落在 159–163 区间，mean_srgb 逐值相同。
         assert!(
             (159.0..=163.0).contains(&out.base_radius),
             "base_radius {}，期望落在 159–163",
             out.base_radius
         );
         assert_eq!(out.mean_color, [119, 106, 54]);
-        // 直径路径规模与修订版原始主干（1158 点）同量级；顶带分叉不在此断言内。
         assert!(
             (1000..=1300).contains(&out.diameter_points.len()),
             "直径路径 {} 点，期望 1000–1300（修订版 1158 点）",
             out.diameter_points.len()
         );
-        // 若同目录有修订版原始主干 JSON，逐点比对最近距离（移植逐位一致时应为 0）。
         let rev_path = format!("{dir}/rev_trunk_rawpath.json");
         if let Ok(rev_bytes) = std::fs::read(&rev_path) {
             let rev: Value =

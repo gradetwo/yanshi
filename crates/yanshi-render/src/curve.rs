@@ -1,34 +1,4 @@
 //! 笔触曲线：`size_curve` / `opacity_curve` / `pressure_curve`（设计文档 11.1 / 810 行）。
-//!
-//! 笔刷的 `advanced.appearance` 允许用**控制点数组**描述笔触随压力变化的响应：
-//!
-//! ```json
-//! {
-//!   "size_curve": [[0.0, 0.2], [0.5, 1.0], [1.0, 0.0]],
-//!   "opacity_curve": [[0.0, 0.0], [1.0, 1.0]],
-//!   "pressure_curve": [[0.0, 1.0], [1.0, 0.0]]
-//! }
-//! ```
-//!
-//! 每个控制点是 `[t, value]`，`t` 与 `value` 都在 `0..1`。曲线求值使用
-//! **Fritsch–Carlson 单调三次插值（PCHIP）**（控制点按 `t` 升序内部排序，端点外取端点值），
-//! 结果 clamp 到 `0..1`。PCHIP 保证：单调的控制点列求值后仍单调、求值不越出相邻
-//! 控制点的值域（零过冲）、控制点处一阶导连续。切线在构造期按 Fritsch–Butland
-//! 调和平均式预计算（端点取单侧割线斜率，割线斜率钳到 ±1e4 防极小区间放大），
-//! 求值期只做 Hermite 基组合与区间 clamp，全程 f32 四则运算，无 libm 依赖。
-//! N=2 时 Hermite 在数学上恒等于直线，求值直接走线性公式，与历史实现逐位一致。
-//!
-//! ## 与内核接线的语义
-//!
-//! [`StrokeCurves::modulate`] 是给 [`crate::brush`] 的接线入口：先用 `pressure` 曲线把
-//! 原始压力映射一次，再用**映射后的压力**分别查询 `size` / `opacity` 曲线，得到半径与
-//! alpha 的缩放系数，最后把半径钳到 `>= 0`、alpha 钳到 `0..1`。
-//!
-//! ## 确定性（D0）
-//!
-//! 本模块是纯函数：不读系统时钟、不做 I/O、不使用浮点环境之外的任何全局状态，
-//! 相同输入在任何平台上得到相同输出。非法输入一律**退化为恒等曲线 `constant(1.0)`**，
-//! 不 panic。
 
 use serde_json::Value;
 
@@ -45,16 +15,10 @@ fn normalize_unit(value: f32) -> f32 {
 }
 
 /// 单条笔触曲线：一组按 `t` 升序排列的控制点。
-///
-/// 内部不变量：`points` **永不为空**（空 / 非法输入退化为 [`Curve::constant`]），
-/// 且所有坐标都是有限值、`t` 与值都已 clamp 到 `0..1`。因此求值不会 panic。
 #[derive(Debug, Clone)]
 pub struct Curve {
     /// `(t, value)` 控制点，按 `t` 升序、`t` 相同者只保留第一个。
     points: Vec<(f32, f32)>,
-    // Fritsch–Carlson 切线（与 `points` 等长，构造期由 `compute_tangents` 填充）。
-    // 它是 `points` 的纯函数：相等判定只比 `points`（见手写 `PartialEq`），
-    // 避免浮点路径差异让语义相同的两条曲线被判不等。
     tangents: Vec<f32>,
 }
 
@@ -66,13 +30,6 @@ impl PartialEq for Curve {
 }
 
 /// Fritsch–Carlson 切线预计算（构造期一次性）。
-///
-/// - 割线斜率 `δ_k = (y_{k+1} − y_k) / h_k`，先钳到 ±1e4：去重后 `h_k` 仍可极小，
-///   不钳会让 δ 爆大并在调和平均里传播 Inf / NaN。
-/// - 端点取单侧割线：`m_0 = δ_0`、`m_{n−1} = δ_{n−2}`。
-///   否则用 Fritsch–Butland 调和平均 `m_k = (w1 + w2) / (w1/δ_{k−1} + w2/δ_k)`，
-///   其中 `w1 = 2h_k + h_{k−1}`、`w2 = h_k + 2h_{k−1}`（`h` 为相邻区间宽）。
-/// - N=2 时 `m_0 = m_1 = δ_0`，Hermite 退化为直线。
 fn compute_tangents(points: &[(f32, f32)]) -> Vec<f32> {
     let n = points.len();
     if n < 2 {
@@ -124,15 +81,6 @@ impl Curve {
     }
 
     /// 从 `serde_json::Value` 解析控制点数组。
-    ///
-    /// 接受 `[[0.0, 0.2], [0.5, 1.0], [1.0, 0.0]]` 形式（`t`、值均在 `0..1`）。
-    /// 以下情况一律**退化为 `constant(1.0)`**，不 panic：
-    ///
-    /// - `None`、非数组、空数组；
-    /// - 任一元素不是「恰好两个有限数」的数组（`null` / 字符串 / 嵌套 / NaN / ±Inf）。
-    ///
-    /// `t` 超出 `0..1` 时**不视为非法**，而是 clamp 到 `0..1`（文档域外的宽容处理）；
-    /// 值超出 `0..1` 时 clamp 到 `0..1`。
     pub fn from_value(value: Option<&Value>) -> Self {
         match value.and_then(Self::parse_points) {
             Some(points) => {
@@ -144,8 +92,6 @@ impl Curve {
     }
 
     /// 曲线是否「无形状」：只有一个控制点，或所有控制点取值相同（容差 `1e-6`）。
-    ///
-    /// 为真时内核可以走标量快路径，跳过逐 stamp 的插值。
     pub fn is_identity_or_constant(&self) -> bool {
         let first = self.points[0].1;
         self.points
@@ -154,9 +100,6 @@ impl Curve {
     }
 
     /// 求值：Fritsch–Carlson 单调三次插值（PCHIP）。
-    ///
-    /// - 返回值 clamp 到 `0..1`，且不越出所在区间两端控制点的值域（零过冲）；
-    /// - N=2 走线性公式，与 PCHIP 前的历史实现逐位一致。
     pub fn eval(&self, t: f32) -> f32 {
         let first = self.points[0];
         let last = self.points[self.points.len() - 1];
@@ -169,8 +112,6 @@ impl Curve {
         }
 
         if self.points.len() == 2 {
-            // N=2：Hermite 在数学上恒等于直线；直接用线性公式，
-            // 避免基函数重排带来的浮点漂移（逐位一致由测试锁死）。
             let (t0, v0) = first;
             let (t1, v1) = last;
             let span = t1 - t0;
@@ -181,8 +122,6 @@ impl Curve {
             return normalize_unit(v0 + (v1 - v0) * k);
         }
 
-        // 二分定位区间 k（`points[k].0 <= t < points[k+1].0`）；
-        // t 恰为内点控制点时 u=0，Hermite 基给出该点值本身。
         let k = self.points.partition_point(|point| point.0 <= t) - 1;
         let (t0, v0) = self.points[k];
         let (t1, v1) = self.points[k + 1];
@@ -197,7 +136,6 @@ impl Curve {
             + (u3 - 2.0 * u2 + u) * h * self.tangents[k]
             + (-2.0 * u3 + 3.0 * u2) * v1
             + (u3 - u2) * h * self.tangents[k + 1];
-        // FC 理论上已保证不越界；clamp 只防浮点毛刺（数值兜底）。
         normalize_unit(value.clamp(v0.min(v1), v0.max(v1)))
     }
 
@@ -219,15 +157,12 @@ impl Curve {
             if !t.is_finite() || !v.is_finite() {
                 return None;
             }
-            // t 超出文档域时按端点处理，值直接 clamp 到 0..1。
             let t = normalize_unit(t as f32);
             let v = normalize_unit(v as f32);
             points.push((t, v));
         }
 
-        // f32 无全序，用 total_cmp 保证跨平台一致（此处所有值均有限）。
         points.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // 同一 t 只保留排序后的第一个，避免零宽区间导致插值跳变。
         points.dedup_by(|a, b| (a.0 - b.0).abs() < EPS);
         if points.is_empty() {
             return None;
@@ -260,9 +195,6 @@ impl Default for StrokeCurves {
 
 impl StrokeCurves {
     /// 从 `advanced.appearance` 对象解析 `size_curve` / `opacity_curve` / `pressure_curve`
-    /// / `flow_curve` / `spacing_curve`。
-    ///
-    /// 键缺失、`appearance` 不是对象、或某条曲线非法时，对应曲线取恒等 `constant(1.0)`。
     pub fn from_appearance(appearance: &Value) -> StrokeCurves {
         let get = |key: &str| appearance.get(key);
         StrokeCurves {
@@ -285,7 +217,6 @@ impl StrokeCurves {
     }
 
     /// 间距乘子（progress 采样）：钳到 `0.05..=1.0` —— 0 会让采样步长为 0
-    /// （无限 stamp），下限与 `dashed_line` 的最小步长口径一致。
     pub fn spacing_scale(&self, progress: f64) -> f64 {
         let t = if progress.is_finite() {
             progress.clamp(0.0, 1.0) as f32
@@ -296,7 +227,6 @@ impl StrokeCurves {
     }
 
     /// 把**尺寸与不透明度曲线**作用到基础半径/alpha 上，采样参数是**笔迹进度** ✓。
-    ///
     pub fn modulate_shape(&self, base_radius: f64, base_alpha: f32, progress: f64) -> (f64, f32) {
         let t = if progress.is_finite() {
             progress.clamp(0.0, 1.0) as f32
@@ -322,12 +252,7 @@ impl StrokeCurves {
     }
 
     /// 把笔触曲线作用到基础半径与基础 alpha 上（内核接线入口）。
-    ///
-    /// 语义：`p = pressure.clamp(0, 1)`；`p' = pressure_curve.eval(p)`；
-    /// 半径 `= base_radius * size_curve.eval(p')`，alpha `= base_alpha * opacity_curve.eval(p')`。
-    /// 结果半径钳到 `>= 0`（NaN 记 0），alpha 钳到 `0..1`（NaN 记 0）。
     pub fn modulate(&self, base_radius: f64, base_alpha: f32, pressure: f64) -> (f64, f32) {
-        // 压力先归一化到 0..1（NaN / ±Inf 视为 0），再走压力曲线。
         let normalized = if pressure.is_finite() {
             pressure.clamp(0.0, 1.0) as f32
         } else {
@@ -395,7 +320,6 @@ mod tests {
             assert!((curve.eval(t) - 1.0).abs() < 1e-6, "t={t} 应恒为 1.0");
         }
         assert!(curve.is_identity_or_constant());
-        // 非有限 t 也退化到首点值，不 panic。
         assert!((curve.eval(f32::NAN) - 1.0).abs() < 1e-6);
         assert!((curve.eval(f32::INFINITY) - 1.0).abs() < 1e-6);
     }
@@ -404,15 +328,11 @@ mod tests {
     fn three_point_curve_has_exact_expected_values() {
         let curve = three_point();
         assert!(!curve.is_identity_or_constant());
-        // 写死期望值：PCHIP 下 (0, 0.2) → (0.5, 1.0) → (1.0, 0.0)。
-        // Hermite 手算：eval(0.25) = 0.7、eval(0.75) = 0.625
-        //（旧分段线性分别是 0.6 / 0.5 —— N≥3 存量曲线重放数值变化，属预期，见设计 §2.6）。
         assert!((curve.eval(0.0) - 0.2).abs() < 1e-6);
         assert!((curve.eval(0.25) - 0.7).abs() < 1e-6);
         assert!((curve.eval(0.5) - 1.0).abs() < 1e-6);
         assert!((curve.eval(0.75) - 0.625).abs() < 1e-6);
         assert!((curve.eval(1.0) - 0.0).abs() < 1e-6);
-        // 端点外取端点值。
         assert!((curve.eval(-1.0) - 0.2).abs() < 1e-6);
         assert!((curve.eval(3.0) - 0.0).abs() < 1e-6);
     }
@@ -427,12 +347,10 @@ mod tests {
 
     #[test]
     fn values_are_clamped_into_unit_range() {
-        // 值 1.5 → 1.0，值 -0.5 → 0.0。
         let curve = Curve::from_value(Some(&json!([[0.0, 1.5], [1.0, -0.5]])));
         assert!((curve.eval(0.0) - 1.0).abs() < 1e-6);
         assert!((curve.eval(0.5) - 0.5).abs() < 1e-6);
         assert!((curve.eval(1.0) - 0.0).abs() < 1e-6);
-        // 常量曲线同样 clamp。
         assert!((Curve::constant(1.5).eval(0.4) - 1.0).abs() < 1e-6);
         assert!((Curve::constant(-0.5).eval(0.4) - 0.0).abs() < 1e-6);
         assert!((Curve::constant(f32::NAN).eval(0.4) - 1.0).abs() < 1e-6);
@@ -488,12 +406,10 @@ mod tests {
         assert_eq!(curves.size, Curve::constant(1.0));
         assert_eq!(curves.opacity, Curve::constant(1.0));
         assert_eq!(curves.pressure, Curve::constant(1.0));
-        // 非对象 appearance 同样退化为恒等。
         assert_eq!(
             StrokeCurves::from_appearance(&Value::Null),
             StrokeCurves::default()
         );
-        // 恒等曲线下 modulate 原样返回（只做 clamp）。
         let (radius, alpha) = curves.modulate(5.0, 0.4, 0.3);
         assert!((radius - 5.0).abs() < 1e-6);
         assert!((alpha - 0.4).abs() < 1e-6);
@@ -519,24 +435,18 @@ mod tests {
             "pressure_curve": [[0.0, 1.0], [1.0, 0.0]],
         }));
 
-        // pressure=0.25 → 压力曲线映射为 0.75。
-        // size(0.75) = 0.5 + 0.5·0.75 = 0.875 → 半径 12.0·0.875 = 10.5。
-        // opacity(0.75) = 0.75 → alpha 0.8·0.75 = 0.6。
         let (radius, alpha) = curves.modulate(12.0, 0.8, 0.25);
         assert!((radius - 10.5).abs() < 1e-6, "radius={radius}");
         assert!((alpha - 0.6).abs() < 1e-6, "alpha={alpha}");
 
-        // pressure=1.0 → 映射为 0.0；size(0.0)=0.5、opacity(0.0)=0.0。
         let (radius, alpha) = curves.modulate(12.0, 0.8, 1.0);
         assert!((radius - 6.0).abs() < 1e-6, "radius={radius}");
         assert!((alpha - 0.0).abs() < 1e-6, "alpha={alpha}");
 
-        // 压力越界按 0..1 clamp：-0.5 → 0.0 → 映射为 1.0；size=1.0、opacity=1.0。
         let (radius, alpha) = curves.modulate(12.0, 0.8, -0.5);
         assert!((radius - 12.0).abs() < 1e-6, "radius={radius}");
         assert!((alpha - 0.8).abs() < 1e-6, "alpha={alpha}");
 
-        // 非有限压力按 0 处理。
         let (radius, alpha) = curves.modulate(12.0, 0.8, f64::NAN);
         assert!((radius - 12.0).abs() < 1e-6, "radius={radius}");
         assert!((alpha - 0.8).abs() < 1e-6, "alpha={alpha}");
@@ -587,7 +497,6 @@ mod tests {
 
     #[test]
     fn pchip_preserves_monotonicity() {
-        // 单调控制点列稠密采样 1001 点必须保持单调（容差 0：FC 的核心承诺）。
         let rising = Curve::from_value(Some(&json!([
             [0.0, 0.0],
             [0.3, 0.1],
@@ -620,7 +529,6 @@ mod tests {
             );
             previous = value;
         }
-        // 带平台段的单调数据：平台两侧切线为 0，不许在平台边缘鼓包。
         let plateau = Curve::from_value(Some(&json!([
             [0.0, 0.0],
             [0.3, 0.5],
@@ -641,7 +549,6 @@ mod tests {
 
     #[test]
     fn pchip_never_overshoots() {
-        // 固定种子伪随机 200 组控制点：每区间采样值必须落在该区间两端值域内（零过冲）。
         let mut state = 0x2545_f491u32;
         let mut next_unit = move || {
             state ^= state << 13;
@@ -677,7 +584,6 @@ mod tests {
 
     #[test]
     fn pchip_two_points_equals_legacy_linear() {
-        // N=2 与旧线性公式在 101 个采样点逐位相等（f32 位模式）。
         for raw in [
             [(0.2f32, 0.15f32), (0.9, 0.85)],
             [(0.0, 1.0), (1.0, 0.0)],
@@ -698,7 +604,6 @@ mod tests {
 
     #[test]
     fn pchip_smooth_at_knots() {
-        // [(0,0),(0.5,1),(1,0)] 在 x=0.5 两侧数值导数差 < 0.05（导数连续的定性断言）。
         let curve = Curve::from_value(Some(&json!([[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]])));
         let eps = 1e-3f32;
         let at = curve.eval(0.5);

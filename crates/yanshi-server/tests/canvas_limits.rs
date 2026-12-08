@@ -1,18 +1,4 @@
 //! **超过画布上限必须在建文档时就被拒**（第 772 轮）
-//!
-//! **⇒ 为什么要有**：`create_document` 里写着 `MAX_CANVAS_EDGE = 16384` 与 `MAX_CANVAS_PIXELS = 1<<28`
-//! （`service.rs:1222-1223` ✓），注释说"超过就必然 OOM，所以在这里拒绝" ✓
-//! ⇒ 而**它此前没有任何判据** ✗ ⇒ 那两个常量改大、或某条路径绕过它 ⇒ **OOM 而不是报错** ✓
-//! ⇒ 用户看到的是"服务卡死／被杀" ✗（正是最该挡住的一类失败 ✓）。
-//!
-//! **⇒ 判据（四条）**：
-//! ① 单边超限（20,000 × 64）⇒ `invalid_argument`，文案提到单边上限 ✓；
-//! ② 总面积超限但单边没超（16,384 × 16,384 ＝ 2.68 亿 > 1<<28 ＝ 2.68 亿……）
-//!    ⇒ 用一个**明确越界**的组合 ✓；
-//! ③ 边界内的（4,096 × 4,096）⇒ **必须成功** ✓（证明判据不是"什么都拒" ✓）；
-//! ④ 两条拒绝都**不许**是 OOM／panic ✓（测试跑到这里本身就是证据 ✓）。
-//!
-//! **变异**：把 `MAX_CANVAS_EDGE` 改到 1e9 ⇒ ① 会**成功** ⇒ 红 ✓。
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn workspace(root: &std::path::Path) -> Workspace {
@@ -49,8 +35,6 @@ fn oversized_canvases_are_refused_instead_of_exhausting_memory() {
         text.contains("16384") || text.contains("单边"),
         "拒绝的文案要说清单边上限，实测：{text}"
     );
-
-    // ② 总面积超限（16,384 × 16,384 ＝ 268,435,456 ＞ 1<<28 ＝ 268,435,456？）
 
     workspace
         .create_document(

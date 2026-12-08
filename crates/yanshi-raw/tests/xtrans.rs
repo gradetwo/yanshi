@@ -1,7 +1,4 @@
 //! ISSUE-3 判据：富士 X-Trans（6×6 CFA）解码与展开。
-//! 断言口径守仓规：断结构与恒等式（周期／相位／计数／采样位精确／
-//! 恒色场恒等），不断跨机器的像素统计。合成 DNG 经 decode 全路，
-//! 帧级判据经 develop 公开入口；真 RAF 文件按 NF3 只在本地验、不进仓。
 
 use yanshi_raw::develop::{demosaic, normalize_mosaic};
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
@@ -59,7 +56,6 @@ fn xtrans_grid_matches_fuji_pattern_structure() {
     assert_eq!(grid.period(), 6);
     assert_eq!(grid.bayer(), None, "X-Trans 不许被误认成 Bayer");
     assert_eq!(grid.name(), XTRANS_PATTERN);
-    // 通道计数是 X-Trans 的结构恒等式：G 20、R 8、B 8。
     let mut counts = [0usize; 3];
     for y in 0..6 {
         for x in 0..6 {
@@ -67,21 +63,18 @@ fn xtrans_grid_matches_fuji_pattern_structure() {
         }
     }
     assert_eq!(counts, [8, 20, 8], "R／G／B 格数应为 8／20／8");
-    // 周期性：平移整周期后通道不变。
     for y in 0..12 {
         for x in 0..12 {
             assert_eq!(grid.channel_at(x + 6, y), grid.channel_at(x, y));
             assert_eq!(grid.channel_at(x, y + 6), grid.channel_at(x, y));
         }
     }
-    // 形状非法必须响亮失败，不许静默构造。
     assert!(CfaGrid::new(6, vec![Channel::G; 35], "bad".to_string()).is_err());
     assert!(CfaGrid::new(1, vec![Channel::G; 1], "bad".to_string()).is_err());
 }
 
 #[test]
 fn bayer_grid_roundtrips_through_pattern() {
-    // 恒等式：CfaGrid::from_bayer 与 CfaPattern 在每个坐标上同通道同相位。
     for pattern in [
         CfaPattern::Rggb,
         CfaPattern::Bggr,
@@ -149,14 +142,12 @@ fn xtrans_gradient_stays_close_and_samples_are_exact() {
     for y in 0..h {
         for x in 0..w {
             let o = (y * w + x) * 3;
-            // 采样位本通道必须逐位取原样本（高光天花板语义的根）。
             let here = grid.channel_at(x, y);
             assert_eq!(
                 out[o + here.index()],
                 plane[y * w + x],
                 "({x},{y}) 采样位本通道被插值稀释"
             );
-            // 内区（避开边界反射带）与平滑真值的偏差须小。
             if (7..w - 7).contains(&x) && (7..h - 7).contains(&y) {
                 let t = truth(x, y);
                 for c in 0..3 {
@@ -269,7 +260,6 @@ fn synthetic_xtrans_dng_decodes_to_grid_frame() {
         "无裁剪时 36 相位黑电平应原样落帧"
     );
     assert_eq!(frame.white_levels, vec![16383.0; 36]);
-    // 解出的帧要能全链展开（结构断言：尺寸／有限性，不像素数）。
     let image = develop(frame, &DevelopOptions::default(), &RecordContext::default())
         .expect("解出的 X-Trans 帧必须可展开");
     assert_eq!((image.width, image.height), (w, h));
@@ -278,7 +268,6 @@ fn synthetic_xtrans_dng_decodes_to_grid_frame() {
 
 #[test]
 fn xtrans_preview_tier_uses_quick_demosaic_and_names_it() {
-    // 点名；全档展开不许出现快速路注记。
     let (w, h) = (48usize, 36usize);
     let mut mosaic = vec![0.0f32; w * h];
     for y in 0..h {

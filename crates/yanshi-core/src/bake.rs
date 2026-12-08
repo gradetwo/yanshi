@@ -1,8 +1,4 @@
 //! bake_layer 折叠语义与仿射校验（专家评审定版 + 第二轮 12 条）。
-//!
-//! 本模块只放**纯函数**：仿射矩阵、几何门禁、Fold Horizon 计算、
-//! 缺失 Blob / 哈希不一致 / 跨机 Undo 的结构化错误构造。
-//! 渲染（采样）与工具（回执）分别在 yanshi-render 与 yanshi-server。
 
 use crate::atom::{Atom, AtomKind};
 use crate::error::{ErrorCode, ErrorContext, Result, YanshiError};
@@ -11,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 仿射矩阵 `[a, b, c, d, e, f]`，与 [`crate::state::Transform`] 同约定：
-/// `x' = a*x + c*y + e`，`y' = b*x + d*y + f`，枢轴固定为画布原点 (0, 0)。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Affine2D(pub [f64; 6]);
@@ -71,7 +66,6 @@ impl Affine2D {
 }
 
 /// 包内有效 Bake 的一行引用（导入策略检查与重放自愈共用；不用 5 元组，
-/// 避免 clippy type_complexity）。
 #[derive(Debug, Clone)]
 pub struct BakeBlobRef {
     /// 图层 id。
@@ -87,9 +81,6 @@ pub struct BakeBlobRef {
 }
 
 /// 几何门禁：旋转只接受 90° 倍数；非均匀缩放默认关闭。
-///
-/// 剪切（列不正交）直接拒绝：BakedBase 的仿射只覆盖旋转 + 缩放 + 平移，
-/// 剪切不在第二轮 12 条的口径内，静默接受会改变像素语义。
 pub fn validate_affine(matrix: Affine2D, allow_non_uniform: bool) -> Result<()> {
     let [a, b, c, d, _, _] = matrix.0;
     if !matrix.0.iter().all(|v| v.is_finite()) {
@@ -175,9 +166,6 @@ pub fn is_bake_kind(kind: AtomKind) -> bool {
 }
 
 /// BakeDocument 原子的逐层条目：`(layer_id, up_to_seq, blob_hash, flatten_mask)`。
-///
-/// 条目缺字段时跳过该条（折叠校验臂另行对畸形原子报错；水位计算不因
-/// 一条坏条目静默吞掉整单，见校验臂）。
 pub fn bake_document_entries(atom: &Atom) -> Vec<(LayerId, Seq, String, bool)> {
     let Some(layers) = atom.payload.get("layers").and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -208,10 +196,6 @@ pub fn bake_document_entries(atom: &Atom) -> Vec<(LayerId, Seq, String, bool)> {
 }
 
 /// 从一段有效原子算 Fold Horizon：`layer_id -> max up_to_seq`。
-///
-/// 只统计**有效**（不在 `suppressed` 内）的 Bake 原子（BakeLayer 与
-/// BakeDocument 条目，不分种类取最大值）；被 revert 的 Bake 不产生屏障，
-/// 这是 Undo 后旧原子恢复的机制保证。
 pub fn compute_bake_horizon(
     atoms: &[Atom],
     suppressed: &BTreeSet<String>,

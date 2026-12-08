@@ -1,20 +1,10 @@
 //! `erase` 必须真的擦掉像素。
-//!
-//! 用户报告 + API 实测发现的缺陷：`erase` 返回 `ok: true` 但**着色像素一个都不减少** ✗。
-//! 根因：`ObjectType` 里没有 Erase 变体 ✓，fold 按 `payload.type` 决定类型、缺省落到
-//! **Stroke** ✗；而渲染层也**没有擦除图元、没有 destination-out 语义** ✗✓ ——
-//! 两处都缺，于是"橡皮"完全不生效 ✓。
-//!
-//! 修法：擦除归类为 `Retouch` 且 `retouch_type = "erase"`（折叠层补齐 ✓，因为查看器经
-//! `/api/atoms` 直提原子 ✓），渲染层按覆盖度扣除 alpha ✓（与画笔共用同一套衰减数学 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_erase", "human:1", "session:test")
@@ -23,7 +13,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
 }
 
 /// 统计区域内**仍是底色**（偏绿）的像素数。
-///
 fn green_pixels(workspace: &mut Workspace, x: f64, y: f64, w: f64, h: f64) -> usize {
     let (_, _, pixels) = workspace
         .render_region_raw("doc_erase", Bbox::new(x, y, w, h))
@@ -31,7 +20,6 @@ fn green_pixels(workspace: &mut Workspace, x: f64, y: f64, w: f64, h: f64) -> us
     pixels
         .chunks_exact(4)
         .filter(|pixel| {
-            // 底色 (40,160,90) 转显示空间后绿通道明显高于红/蓝。
             pixel[1] as i32 > pixel[0] as i32 + 20 && pixel[1] as i32 > pixel[2] as i32 + 20
         })
         .count()
@@ -51,7 +39,6 @@ fn erase_reduces_alpha_along_the_stroke() {
     {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
-        // 铺满底色。
         let filled = registry.call(
             &mut ctx,
             "fill",
@@ -76,7 +63,6 @@ fn erase_reduces_alpha_along_the_stroke() {
     };
     assert_eq!(erased["ok"], json!(true), "{erased}");
 
-    // 调试：折叠后该对象究竟是什么类型、data 里有什么。
     {
         let document = workspace.document_mut("doc_erase").unwrap();
         let objects: Vec<String> = document
@@ -99,7 +85,6 @@ fn erase_reduces_alpha_along_the_stroke() {
     );
     let centre = green_pixels(&mut workspace, 120.0, 120.0, 16.0, 16.0);
     assert_eq!(centre, 0, "笔迹中心应被完全擦除（仍是底色的像素 {centre}）");
-    // 远离笔迹的角落不受影响。
     let corner = green_pixels(&mut workspace, 0.0, 0.0, 24.0, 24.0);
     assert_eq!(
         corner,
@@ -109,7 +94,6 @@ fn erase_reduces_alpha_along_the_stroke() {
 }
 
 /// `data.region` 这一族写法是 `erase` 自己在 registry 里承诺的参数形状
-///
 #[test]
 fn erase_by_region_paints_and_dirties_only_that_region() {
     let mut workspace = workspace();
@@ -147,19 +131,16 @@ fn erase_by_region_paints_and_dirties_only_that_region() {
     };
     assert_eq!(erased["ok"], json!(true), "{erased}");
 
-    // ① 区域中心必须擦透。
     let centre = green_pixels(&mut workspace, 100.0, 88.0, 16.0, 16.0);
     assert_eq!(
         centre, 0,
         "region 中心应被完全擦除（仍是底色的像素 {centre}）"
     );
-    // ② 区域外（留出一个 size 的外扩余量）不应被动。
     let corner = green_pixels(&mut workspace, 0.0, 0.0, 30.0, 30.0);
     assert_eq!(corner, 30 * 30, "左上角不应被擦到");
     let after = green_pixels(&mut workspace, 0.0, 0.0, 256.0, 256.0);
     assert!(after < before, "区域擦除应减少底色像素：{before} → {after}");
 
-    // ③ dirty 必须是**几何**且收在 region 附近，而不是整层结构失效。
     assert_eq!(
         erased["dirty_kind"],
         json!("geometry"),

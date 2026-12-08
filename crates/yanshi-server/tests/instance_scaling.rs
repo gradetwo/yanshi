@@ -1,27 +1,4 @@
 //! 实例的**渲染成本上界**（设计 9.3 的"实例共享 Master 渲染缓存"何时才值得做）。
-//!
-//! **先量再改** ✓ —— 本轮本来打算实现 master 渲染缓存 ✓，量完发现**当前规模下不值得** ✗：
-//!
-//! | 场景 | 整幅 512×512 渲染 |
-//! |---|---|
-//! | 小 master（64²）× 0 个实例 | ~400 ms |
-//! | 小 master（64²）× 32 个实例 | ~430 ms（**+7%**） |
-//! | 大 master（384²）× 0 个实例 | ~450 ms |
-//! | 大 master（384²）× 8 个实例 | ~690 ms（**+53%**） |
-//!
-//! ⇒ 两个结论 ✓：
-//! * **每个实例的成本与 master 的尺寸成正比** ✓（384² 的 master 每实例约 30ms ✓；
-//!   64² 的 master 每实例约 1ms ✓）—— 这符合直觉 ✓：实例要**重新栅格化** master 的图元 ✓；
-//! * 整幅渲染本身由**帧成本**主导（~400ms ✓）⇒ 小 master 时实例几乎不花时间 ✓。
-//!
-//! ⇒ **触发条件（写进文档 ✓）**：当 master **很大**（百万像素级 ✓）**且**同一 master 有**多个实例**时，
-//! 9.3 的 master 缓存才会真正回本 ✓。在那之前加缓存是**过早优化** ✗：
-//! 它会带来缓存键、失效语义与"缓存不得改变渲染结果"这整套复杂度 ✓，
-//! 而收益在实测里还不到一成的量级 ✓。
-//!
-//! 这个测试**常驻** ✓ 并断言一个**宽松上界** ✓：小 master × 32 个实例不得比 0 个实例慢 1.6 倍以上 ✓。
-//! 它的作用是**守住退化** ✓（哪天真把实例路径写坏了 ✓，这里会先响 ✓），
-//! 而不是证明"现在很快" ✓。由 CI 的 `--ignored` 长跑作业执行 ✓（与 `perf_budget.rs` 同一条 ✓）。
 
 use serde_json::json;
 use yanshi_core::Bbox;
@@ -70,7 +47,6 @@ fn build(master_size: f64, instances: usize) -> (Workspace, ToolRegistry) {
 }
 
 /// 量 `rounds` 次整幅渲染的**中位数** ✓（中位数比平均更抗噪 ✓，CI 机器上尤其重要 ✓）。
-///
 fn median_full_render_ms(workspace: &mut Workspace, rounds: usize) -> f64 {
     let mut timings: Vec<f64> = Vec::new();
     for round in 0..rounds {
@@ -88,7 +64,6 @@ fn median_full_render_ms(workspace: &mut Workspace, rounds: usize) -> f64 {
 }
 
 /// **渲染真的产出了像素** ✓ —— 用**内容**而不是"花没花时间"做健全性判据 ✓。
-///
 fn rendered_pixels(workspace: &mut Workspace) -> usize {
     let (_, _, rgba) = workspace
         .render_region_raw("doc_scaling", Bbox::new(0.0, 0.0, 512.0, 512.0))

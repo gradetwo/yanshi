@@ -1,24 +1,4 @@
 //! **在飞变更操作的登记表 + 协作式取消** ✓（外部测试报告 P1）。
-//!
-//! **要解决的问题**（报告原话）✗：客户端超时**不会**让服务端停下来 ——
-//! 300 s 客户端超时后服务端仍在跑、文档仍被独占 ✓；调用方**分不清"慢"与"挂死"** ✗，
-//! 于是重试 ⇒ **重复落笔** ✗（真实事故：seq 477/478 的孤儿原子，最后靠手工删除 ✓）。
-//!
-//! 本模块只做两件事 ✓（都可观测 ✓）：
-//! 1. **在飞登记** ✓：同一文档上已有一个变更操作时，新的变更请求**被拒绝** ✓，
-//!    返回 `busy` ＋ "是哪个操作、已经跑了多久" ✓ ⇒ 重试不可能悄悄变成第二次落笔 ✓；
-//! 2. **协作式取消** ✓：`InflightOp` 里有一个 `AtomicBool` 取消标志 ✓ ——
-//!    长循环在**安全点**轮询它 ✓，置位后操作以 `cancelled` 收尾 ✓、不再提交新的原子 ✓。
-//!
-//! **为什么是"协作式"而不是"强杀"** ✓：本服务是**单进程同步**实现 ✓（`Workspace` 一把互斥锁 ✓），
-//! 强杀线程会留下半更新的渲染缓存与日志 ✗ ⇒ 取消必须在**循环的安全点**由执行者自己看到 ✓
-//!（Hokusai 内部的单次 dab 循环改不动 ✗，所以安全点是"每笔 / 每段 / 每次子提交之前"✓）。
-//!
-//! **为什么登记表可以脱离 `Workspace` 锁读** ✓：这是本模块存在的关键 ✗ ——
-//! 长操作**持有** `Workspace` 锁 ✓，若"忙不忙"也要先拿那把锁才能问 ✓，
-//! 那么第二个请求会**排队等到长操作结束** ✗（正是报告里的现象 ✓）。
-//! ⇒ 登记表用**自己的** `Mutex` ✓，并始终以 `Arc` 持有 ✓，
-//! HTTP 层在**取工作区锁之前**就能读它 ✓（`ServerState::inflight` ✓）。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -83,7 +63,6 @@ impl InflightOp {
     }
 
     /// **5.7 的 `busy` 错误** ✓：`retryable=false` ＋ 结构化上下文 ✓。
-    ///
     pub fn busy_error(&self, now: i64) -> YanshiError {
         let info = self.info(now);
         crate::tools::err_detail!(Busy, format!("文档 {} 上已有在飞的变更操作 {}（已运行 {} ms）⇒ 这次请求被拒绝 ✓。**不要盲目重试** ✗：你无法知道上一次超时的请求是否已经落笔 ✓⇒ 先 `get_inflight` 看它是否还在跑 ✓，或等它结束后核对 `head` 再决定 ✓；确实要中止它 ⇒ `cancel_operation` ✓", self.doc_id, self.tool, info.running_ms ))
@@ -120,7 +99,6 @@ pub struct InflightInfo {
 }
 
 /// 在飞变更操作的登记表（**自己的锁** ✓，见模块说明 ✓）。
-///
 #[derive(Debug, Default)]
 pub struct InflightRegistry {
     ops: Mutex<BTreeMap<String, Arc<InflightOp>>>,

@@ -1,20 +1,4 @@
 //! **★ GPU 每次调用的固定开销**分解** ✗ ★**（第 283 轮 ✓；**用户第 594 轮 ✓）。
-//!
-//! **∴ 为什么 ✗**：**第 280 轮实测**（**n 从 520 增到 4 M，**7700 倍 ✓）**✗**：
-//!   **∴ GPU 时间只从 **4.5 ms** 涨到 **14.6 ms**** ✓
-//!     ⇒ **★ 所以**：**它**被**固定开销**主导**✗ ⇒ **∴ 弄清**花在哪**才能摊薄** ✓ ★**** ✓✓
-//!
-//! **∴ 分四段量 ✗**：
-//!   **∴ ① 建 encoder ✗**：`create_command_encoder`
-//!   **∴ ② 建绑定组 ✗**：`create_bind_group`（**∴ 可**缓存 ✓）
-//!   **∴ ③ 提交 ✗**：`queue.submit`
-//!   **∴ ④ ★ 同步等待 ✗ ★**：`device.poll(Wait)` ⇒ **∴ 那**是**每帧必然的**停顿** ✓
-//!   **∴ ⑤ 读回 ✗**：`copy_buffer_to_buffer` ＋ `map_async`
-//!
-//! **∴ 且**：**小 n 上**还量**「**复用 encoder ＋ 缓冲**」**的对照** ✓
-//!   ⇒ **∴ 若**复用后**明显更快**✗ ⇒ **∴ 那**就是**摊薄的方向** ✓**** ✓✓
-//!
-//! `cargo test -p yanshi-http --features gpu --test gpu_overhead_breakdown -- --nocapture`
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};

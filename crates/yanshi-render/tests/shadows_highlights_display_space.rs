@@ -1,22 +1,4 @@
 //! **回归：`shadows_highlights` 的渲染结果必须是「显示空间单次 `toward()` 数学」**。
-//!
-//! **缺陷（实测定位）**：`shadows_highlights` 的掩码权重与 `toward()` 幅度是按
-//! **显示参照值**（sRGB 编码值，用户看到的 0..1）标定的，但旧实现直接把它们作用在
-//! **线性光**缓冲上。线性域里 sRGB 0.5 只对应 0.214、0.75 只对应 0.522 ⇒ 照片的主体
-//! 色调全挤在低线性区、暗部权重 `(1−L)²` 对几乎全图 ≈ 1、抬升量被成倍放大，
-//! 编码回显示后全图堆成近常数灰：
-//!   * 256 级灰渐变 + `shadows=0.6`：基线输出样本 `[149,149,151,154,162,176,197,225,255]`、
-//!     std **31.43**（原图 std 73.90）；单次显示空间数学应为 `[76,83,96,115,137,164,193,224,255]`、
-//!     std **54.63**。
-//!   * 同渐变 + `shadows=0.15`：基线黑端被抬到 **77**（显示值 0.30）；
-//!     文档数学只应抬到 `0.15×0.5 = 0.075` ⇒ **19**。
-//!   * 排除「重复施加」：基线输出与「线性域**单次**施加」模型逐点误差 0（std 31.44 对
-//!     实测 31.43），与「线性域两次」模型差达 21 ⇒ 每像素恰好施加了一次，病在作用空间。
-//!
-//! 本文件三条判据（都断**数值**，不断「不报错」）：
-//! ① 样本像素与独立复算的显示空间单次公式在 ±2 LSB 内一致；
-//! ② 输出 std 不塌（`shadows=0.6` 时 ≥ 45，期望 ≈54.6，基线 31.4 为红）；
-//! ③ 小参数 `shadows=0.15` 的黑端抬升 ≈19（基线 77 为红）。
 
 mod common;
 use common::{layer};
@@ -30,7 +12,6 @@ const H: u32 = 64;
 const SAMPLE_X: [usize; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
 
 /// 独立复算的期望值：显示空间（0..1）里的一次 `toward()` 数学，
-/// 公式抄自 `filter.rs` 的**文档口径**（权重按明度、幅度 = 参数×权重×剩余距离×0.5），
 fn expected_display(v: f64, shadows: f64, highlights: f64) -> f64 {
     let toward = |amount: f64, weight: f64, value: f64| {
         let room = if amount >= 0.0 { 1.0 - value } else { value };
@@ -41,7 +22,6 @@ fn expected_display(v: f64, shadows: f64, highlights: f64) -> f64 {
     (v + toward(shadows, shadow_weight, v) + toward(highlights, highlight_weight, v))
         .clamp(0.0, 1.0)
 }
-
 
 fn object(id: &str, ty: ObjectType, z: i64, data: serde_json::Value) -> Object {
     Object {
@@ -66,7 +46,6 @@ fn object(id: &str, ty: ObjectType, z: i64, data: serde_json::Value) -> Object {
 }
 
 /// 256 级灰渐变文档（raw 位图补丁）＋一个 `shadows_highlights` 调整对象，整幅渲染，
-/// 返回首行灰值（u8）与全行 std。
 fn render_gradient(shadows: f64, highlights: f64) -> (Vec<u8>, f64) {
     let mut rgba = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {

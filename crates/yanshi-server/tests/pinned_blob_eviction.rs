@@ -1,32 +1,9 @@
 //! **★ 目标第 5 条：钉住的 blob 不得被误删 ✗ ★**（第 952 轮 ✓；**A① 的教训 ✓**）。
-//!
-//! **∴ 为什么要有这条判据 ✗**：**代码里的保护**存在很久了 ✗**
-//!   （`document.rs:1200` 的 `if self.pinned_blobs.contains(old) { continue; }` ✓，
-//!   **注释写明是"**第 301 轮 ✓"**，**即 A① 的教训 ✓）**，
-//!   **而**在此之前**测试里**一个 `pinned_blobs` **都没用到 ✗**
-//!   ⇒ **★ 与 C5 同型 ✗**：**代码有保护 ✗，**判据没有 ⇒ **∴ 将来删掉它**不会有东西变红 ✓ ★**** ✓✓
-//!
-//! **∴ 事故原文（**`service.rs:986-989` ✓）★**：
-//!   > **调用栈实测**：`write_fill_region` → `finish_mutation` → `render_region`
-//!   > → `evict_replaced_previews` → `remove` ✓
-//!   > ⇒ **症状**：`set_reference` **当场成功** ✓、**下一次落笔**就从磁盘消失 ✗
-//!   > ⇒ `analyze_region` 报 `reference_not_found` ✓ —— **数据丢失**一类 ✓
-//!
-//! **∴ 判据用**公开入口 ✗**（**∴ 不**碰私有字段 ✓）**：
-//!   `Workspace::set_preferences({"reference.blob_hash": ...})` ✓
-//!   （`service.rs:964` ✓ ⇒ `:992-1004` 把该 hash 发给**每个**文档 ✓）。
-//!
-//! **∴ 防空转 ✗ ★**：**对照组**（**不 pin ✓）**必须**真的被淘汰掉 ✗**
-//!   ⇒ **∴ 否则**"**pin 住的还在**"**可能只是**"**这一轮**本来就没淘汰**" ✓**** ✓✓
-//!
-//! **∴ 变异 ✗**：**删掉** `document.rs` 的 `if self.pinned_blobs.contains(old) { continue; }` ✗**
-//!   ⇒ **∴ `pinned_blob_survives`** 必红 ✗**（**而对照组仍绿 ✓）** ✓✓
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_pin", "human:1", "session:test")
@@ -35,7 +12,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
 }
 
 /// **整幅铺一次底色** ⇒ **∴ 于是**文档级缩略图**被替换** ✓（**并**淘汰**上一份 ✓）**。
-///
 fn full_canvas_fill(workspace: &mut Workspace, object_id: &str, red: u8) {
     let mut ctx = context(workspace);
     let filled = registry().call(
@@ -76,7 +52,6 @@ fn pinned_blob_survives_preview_eviction() {
             workspace.set_preferences(&values).expect("设偏好");
         }
         full_canvas_fill(&mut workspace, "b_second", 220);
-        //   它只写 `last_render_blob`（降采样图不能冒充文档缩略图）⇒ 旧缩略图仍被
         workspace
             .document_mut("doc_pin")
             .expect("文档在")

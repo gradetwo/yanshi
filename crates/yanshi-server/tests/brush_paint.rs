@@ -1,15 +1,10 @@
 //! 笔刷「湿笔」接线：**载墨量 / 湿度耗墨 / 混色** ✓（设计 11.1 明确 MVP 要支持纹理、湿度和载墨量 ✓）。
-//!
-//! 与曲线/动力学/纹理**同一条盖章路径** ✓（`stamp_stroke_configured` ✓），
-//! 因此同样守住"无 `appearance` 时逐字节一致"的回归底线 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_paint", "human:1", "session:test")
@@ -84,7 +79,6 @@ fn a_wet_stroke_fades_along_its_length() {
     );
     let wet = render(&mut wet);
 
-    // 普通笔触：前后段应基本一致（这里比"后段不**比**前段更浅"）。
     let start_plain = pixel(&plain, 24, 32);
     let end_plain = pixel(&plain, 104, 32);
     let wet_start = pixel(&wet, 24, 32);
@@ -99,14 +93,12 @@ fn a_wet_stroke_fades_along_its_length() {
         "湿笔起笔处应有墨（前置条件），实际 {:?}",
         wet_start
     );
-    // 墨量衰减的可观测结果：后段比前段更淡（alpha 或颜色更接近白底）。
     assert!(
         wet_end[3] < wet_start[3] || wet_end[0] > wet_start[0],
         "湿笔应沿笔迹变淡（前 {:?} → 后 {:?}）",
         wet_start,
         wet_end
     );
-    // 而普通笔触不应有这样的衰减。
     assert!(
         end_plain[3] >= start_plain[3] && end_plain[0] <= start_plain[0] + 2,
         "普通笔触不应沿笔迹变淡（前 {:?} → 后 {:?}）",

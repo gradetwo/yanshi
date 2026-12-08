@@ -1,18 +1,4 @@
 //! **工程包体积专题的判据** ✓（目标原话："工程文件体积小，打开速度快" ✓）。
-//!
-//! 四条判据，每条都能**红** ✓（各自"变异了什么就会红"写在测试头上 ✓）：
-//!
-//! * (a) `every_package_blob_round_trips...` —— 包里每一个 blob 压了再解**逐字节相同** ✓；
-//! * (b) `a_small_export_omits_bitmaps...` —— 缺省导出**不装**可重放位图、包在界内 ✓，
-//!   而且**导入重放出来的画面逐像素等于原图** ✓（把位图加回来 ⇒ 体积断言当场红 ✓）；
-//! * (c) `a_canvas_reading_brush_blob_is_never_omitted` —— 读画布的笔刷（涂抹类 ✓）
-//!   **必须照装** ✓（把它也省掉 ⇒ 这条红 ✓）；
-//! * (d) `a_package_with_a_missing_blob_still_opens_and_warns` —— 真缺一个 blob 时
-//!   **文档照开、渲染不整体失败、告警说清缺了谁** ✓（把容忍改回 `?` ⇒ 这条红 ✓）；
-//!   `export_png` 自期 2 块 3（P2-11）起缺本体即失败、不产图（渲染路仍降级）。
-//!
-//! **为什么单独一个文件** ✓：体积专题的取舍（省什么、绝不省什么 ✓）是**一组**判据 ✓，
-//! 分散进别的测试会看不出它们是**同一条约束的四个面** ✗。
 
 mod common;
 use common::call_owner as call;
@@ -22,7 +8,6 @@ use yanshi_server::archive::{read_tar, write_tar, TarEntry};
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// **缺省导出的体积上界** ✓ —— 站在"日志只有几十 KB"这一边 ✓。
-///
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
@@ -31,7 +16,6 @@ impl Drop for Cleanup {
 }
 
 const SMALL_PACKAGE_BOUND: usize = 256 * 1024;
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_small_{}_{}", name, std::process::id()));
@@ -54,7 +38,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
         .unwrap();
     workspace
 }
-
 
 /// 画一条**可重放**的笔触 ✓（`2B_pencil` 的 `smudge = 0` ⇒ 不读画布 ✓）。
 fn pencil_stroke(
@@ -177,7 +160,6 @@ fn every_package_blob_round_trips_through_the_package_codec() {
 }
 
 /// **(b) 缺省导出不装可重放位图、包在界内，且导入重放后画面逐像素等于原图** ✓。
-///
 #[test]
 fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
     let root = temp_dir("small");
@@ -412,7 +394,6 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
 }
 
 /// **(c) 读画布的笔刷必须照装** ✓ —— 变异：把 `brush_reads_the_canvas` 那一条判据去掉 ⇒ 红 ✓。
-///
 #[test]
 fn a_canvas_reading_brush_blob_is_never_omitted() {
     let root = temp_dir("smudge");
@@ -445,8 +426,6 @@ fn a_canvas_reading_brush_blob_is_never_omitted() {
         !blob_entries(&entries).is_empty(),
         "读画布的笔刷重放不出来 ⇒ 它的位图**必须**留在包里 ✓（省了它 ⇒ 打开就是错的画 ✗）"
     );
-    //
-    // **变异**：把 `brush_source_is_replayable` 里的 `!brush_reads_the_canvas(&parsed)` 去掉
     let build_info = entries
         .iter()
         .find(|entry| entry.path == "BUILD-INFO")
@@ -465,8 +444,6 @@ fn a_canvas_reading_brush_blob_is_never_omitted() {
 }
 
 /// **(f) 配方"重跑得出来吗"必须**真的比哈希** ✗ —— 不是"有配方就信" ✓。
-///
-/// **变异**：把导出里那句 `BlobHash::from_bytes(&replayed) == hash` 改成永远为真
 #[test]
 fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
     let root = temp_dir("fake_recipe");
@@ -493,7 +470,6 @@ fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
         }
     }
     let hash = workspace.store().put(&rgba).expect("把伪造位图放进 CAS");
-    // **直接提交原子** ✓（不走 `import_image` 工具 ✓）：工具的参数表里没有 `source` ✓
     let payload = json!({
         "object_id": "fake1",
         "layer_id": "L",
@@ -548,10 +524,6 @@ fn a_blob_whose_recorded_recipe_does_not_reproduce_it_is_kept() {
 }
 
 /// **(d) 真缺一个 blob 时：文档照开、渲染不整体失败、告警说清缺了谁** ✓。
-///
-/// **P2-11（期 2 块 3）改了后半段**：`render_region` 仍降级出图 + 告警（渲染
-/// （旧断言 `ok: true` 已随行为变更改掉；`export_png` 的 `warnings`
-/// 仍在，只缺派生 tile 时才走它）。
 #[test]
 fn a_package_with_a_missing_blob_still_opens_and_warns() {
     let root = temp_dir("missing");
@@ -626,7 +598,6 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
         warnings.contains("缺少 blob") && warnings.contains(&dropped_hash),
         "告警必须说清缺的是哪一个 blob（要找 {dropped_hash}；实际告警：{warnings}）"
     );
-    // （渲染路 `render_region` 仍降级出图，那是另一条契约；出文件的那条不许
     let png_path = restore_root.join("missing.png");
     let exported_png = call(
         &mut restored,
@@ -659,8 +630,6 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
 }
 
 /// **(e) `--root` 还原那条路也必须能读回包里的 blob** ✓ —— 这是**产品实际用的**那条路
-///
-/// 或返回错字节 ⇒ 逐像素比对红 ✓。变异：把 `export_project` 的 `zlib_compress_best` 去掉 ⇒ 红 ✓。
 #[test]
 fn a_package_restores_through_root_and_renders_identically() {
     let root = temp_dir("root_restore");
@@ -716,7 +685,6 @@ fn a_package_restores_through_root_and_renders_identically() {
             std::fs::write(&target, &entry.bytes).unwrap();
         }
     }
-    // `FsBlobStore` ＋ `RenderCodec` ✓）⇒ `open_document` ⇒ 渲染 ✓。
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut restored =
         Workspace::with_file_store(restore_root.clone(), DocumentSettings::default())

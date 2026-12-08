@@ -1,31 +1,9 @@
 //! **报告 5 第 8 项**：batch 回执带实时信号 `server_rss_mb` 与 `memory_pressure`（事前预警）。
-//!
-//! **⇒ 断什么** ✓：
-//!   ① 正常批：回执含两新字段；`server_rss_mb` 是正整数，且与同一进程内
-//!     `describe_canvas` 的 `server_rss_mb` 同量级（同一测量口径 `proc_rss_mb`，
-//!     两次采样间 RSS 只会漂移几 MB，容差 256MB —— 量级错（KB 当 MB 之类）必超容差 ✓）；
-//!     `memory_pressure` 等于按“RSS / 当前限额 4096”分档算出的档位；
-//!     旧字段 `memory_limits` 语义不动（仍是 4096 / 2048）；
-//!   ② 失败批（1 成 1 败）：顶层 `ok:false`、`fail_count==1`，两新字段照常在，
-//!     不因此项崩坏（新字段只加在回执组装处，不碰失败留痕路径 ✓）；
-//!   ③ 提前停批（`YANSHI_BATCH_RSS_LIMIT_MB=1`）：`stopped_early==true`，
-//!     两新字段照常在，且档位必为 `critical`（真实 RSS 远大于 1MB ✓）；
-//!   ④ 空批：仍是原硬拒（`invalid_argument`、“至少需要一个调用”），
-//!     不因此项多出字段或改错（硬拒在回执组装前返回，路径不动 ✓）。
-//!
-//! **⇒ 为什么只有一个测试函数** ✓：③ 改进程全局环境变量，与
-//!   `batch_watermark_env.rs` 同款做法 —— 本文件内顺序跑、最后恢复环境，
-//!   且本文件是独立测试二进制，不影响其它测试进程 ✓。
-//!
-//! **⇒ 变异** ✓：删正常路的挂字段调用 ⇒ ① 红；把档位阈值改动 ⇒ ① 的档位恒等式红；
-//!   把挂字段改成读 `MemAvailable` ⇒ ① 的同口径容差红（可用内存与 RSS 量级不同 ✓）；
-//!   删提前停路的挂字段调用 ⇒ ③ 红 ✓。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn make_workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -92,7 +70,6 @@ fn assert_memory_signal(receipt: &serde_json::Value, limit_mb: u64) -> u64 {
 fn batch_receipt_carries_live_rss_and_pressure_level() {
     std::env::remove_var("YANSHI_BATCH_RSS_LIMIT_MB");
 
-    // ① 正常批：两新字段 + 同口径 + 旧限额不动。
     let mut workspace = make_workspace();
     let made = run_batch(
         &mut workspace,
@@ -121,7 +98,6 @@ fn batch_receipt_carries_live_rss_and_pressure_level() {
         "batch 的 server_rss_mb 必须与 describe_canvas 同口径（同进程两次采样，漂移应远小于 256MB）：batch={batch_rss} describe={describe_rss}"
     );
 
-    // ② 失败批：1 成 1 败，顶层 ok:false，信号字段照常在。
     let mut workspace = make_workspace();
     let failed = run_batch(
         &mut workspace,
@@ -139,7 +115,6 @@ fn batch_receipt_carries_live_rss_and_pressure_level() {
     assert_eq!(failed["count"], json!(2), "总数须为 2：{failed}");
     assert_memory_signal(&failed, 4096);
 
-    // ③ 提前停批：限额 1MB 下真实 RSS 必超限，档位必为 critical。
     std::env::set_var("YANSHI_BATCH_RSS_LIMIT_MB", "1");
     let mut workspace = make_workspace();
     let stopped = run_batch(
@@ -167,7 +142,6 @@ fn batch_receipt_carries_live_rss_and_pressure_level() {
     );
     std::env::remove_var("YANSHI_BATCH_RSS_LIMIT_MB");
 
-    // ④ 空批：原硬拒不变，不因此项崩坏或改错。
     let mut workspace = make_workspace();
     let empty = run_batch(&mut workspace, json!([]));
     assert_eq!(empty["ok"], json!(false), "空批应当被拒：{empty}");

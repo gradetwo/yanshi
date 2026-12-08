@@ -1,40 +1,18 @@
 //! **★ 可选的 GPU 加速层 ✗ ★**（第 300 轮 ✓；**目标第 6／7 条 ✓）。
-//!
-//! **∴ 为什么单独一个 crate ✗**：**第 295／296 轮**的架构决定**（**如实 ✓）**✗**：
-//!   **∴ 我**权衡过**把 `wgpu` 放进 `yanshi-render`**（**路 A ✓）✗
-//!     ⇒ **∴ 而** `yanshi-render` **也被 `yanshi-wasm` 依赖** ✓
-//!       ⇒ **∴ 那**会让 `wgpu` **进入内核的依赖图** ✓
-//!         ⇒ **★ 而** AGENTS.md 第 6 条 ＋ 目标第 6 条：**内核的体积与确定性**权重更高** ✓ ★**** ✓✓
-//!   **⇒ ★ 所以 ✗ ★**：**把 GPU 放进**独立 crate**✗
-//!     ⇒ **∴ 只**服务端**可选依赖它** ✓
-//!       ⇒ **∴ 于是**：**内核不受影响** ✗ ＋ **服务端**可以用 GPU** ✓ ★**** ✓✓
-//!
-//! **∴ 硬约束（**目标第 7 条 ✓）★**：**CPU 是真值**✗ ⇒ **∴ 本 crate**只**加速**✗
-//!   ⇒ **∴ 逐位一致**由**调用方**用 CPU 结果核对** ✓（**∴ 见 `yanshi-http` 的自检 ✓）** ✓✓
-//!
-//! **∴ 边界（**如实 ✓）★**：**本 crate**不**决定**该不该用 GPU**✗
-//!   ⇒ **∴ 那**由**调用方**按**规模阈值**决定** ✓（**`yanshi-http::gpu_policy` ✓）** ✓✓
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 use std::time::Instant;
 
 /// **★ 分块 ＋ 批量**的 GPU 量化 ✗ ★**（**∴ 只**这一条对外接口 ✓）。
-///
-/// **∴ 参数 ✗**：`lut` 是 **sRGB 编码查表**（**4097 项 ✓ —— **必须**与 CPU 用**同一张** ✓）
-///
-/// # Errors
-/// **∴ 没有适配器／拿不到设备／映射失败** ⇒ **∴ 返回 `Err`**（**∴ 调用方**据此回退 CPU** ✓）
 pub struct Quantizer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
     lut_buf: wgpu::Buffer,
     /// **★★★ 读回用的 staging buffer**池 ✗ ★★★**（**第 605 轮 ✓；目标第 5 条 ✓）
-    ///
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     /// **★★★ 通用缓冲池（**目标第 11 条后续 ✓）✗ ★★★**（**第 715 轮 ✓）
-    ///
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     adapter_note: String,
     /// **★ 适配器等级 ✗ ★**（**∴ 供**分档阈值**用 ✓ —— **第 322 轮 ✓）。
@@ -42,18 +20,15 @@ pub struct Quantizer {
 }
 
 /// **★ 低于它就走 CPU ✗ ★**（第 304 轮 ✓；**∴ 从 `yanshi-http` **移过来**** ✓）。
-///
 pub const GPU_MIN_PIXELS: usize = 1_000_000;
 
 /// **★ 独显阈值**为什么保持 22 500 ✗ ★**（**第 722 轮的教训 ✓）
-///
 #[must_use]
 pub const fn should_use_gpu(pixels: usize) -> bool {
     pixels >= GPU_MIN_PIXELS
 }
 
 /// **★ 按适配器等级取阈值 ✗ ★**（第 320 轮 ✓；**用户第 317 轮**以 L4 为准** ⇒ **∴ 但**核显也要照顾** ✓）。
-///
 #[must_use]
 pub const fn threshold_for(device_type: DeviceClass) -> usize {
     match device_type {
@@ -65,7 +40,6 @@ pub const fn threshold_for(device_type: DeviceClass) -> usize {
 }
 
 /// **★ 适配器等级 ✗ ★**（**∴ 只用我们关心的四类 ＋ 其它 ✓）。
-///
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceClass {
     /// **∴ 独立显卡 ✗**（**`DiscreteGpu` ✓）
@@ -87,14 +61,8 @@ pub const fn should_use_gpu_on(device_type: DeviceClass, pixels: usize) -> bool 
 }
 
 /// **★ 每块的输入字节上限 ✗ ★**（**第 496 轮：**从写死改为**按适配器上限自适应** ✓）
-///
-///       | 分块 | 墙钟中位 | CPU 中位 | 峰值 RSS |
-///       |---|---|---|---|
-///         `yanshi-render/tests/quantize_peak_memory.rs` 的
-///         `no_full_frame_f32_copy_is_allocated` 断言
 const CHUNK_BYTES_MIN: usize = 4 * 1024 * 1024;
 /// **★ 分块上限**按适配器等级**分档 ✗ ★**（**第 540 轮 ✓；目标第 4 条 ✓）
-///
 #[must_use]
 const fn chunk_bytes_cap(class: DeviceClass) -> usize {
     match class {
@@ -109,7 +77,6 @@ const fn chunk_bytes_cap(class: DeviceClass) -> usize {
 const BYTES_PER_PIXEL: usize = 16;
 
 /// **★ 主机侧分段计时 ✗ ★**（**第 498 轮 ✓）
-///
 static STAGE_UPLOAD_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STAGE_SUBMIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STAGE_READBACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -123,7 +90,6 @@ static WAIT_CPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 static STAGE_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// **★ 本进程的 CPU 时间（**utime+stime ⇒ 纳秒 ✓）✗ ★**（**第 246 轮 ✓）
-///
 #[cfg(target_os = "linux")]
 fn process_cpu_ns() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/stat").ok()?;
@@ -141,8 +107,6 @@ fn process_cpu_ns() -> Option<u64> {
 }
 
 /// **★ 读最近一次的分段计时 ✗ ★**
-///
-/// **∴ 返回 `(上行微秒, 提交微秒, 读回微秒, 次数)` ✗**：
 #[must_use]
 pub fn last_stage_timing() -> (u64, u64, u64, u64, u32) {
     let us = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed) / 1000;
@@ -156,15 +120,12 @@ pub fn last_stage_timing() -> (u64, u64, u64, u64, u32) {
 }
 
 /// **★ GPU 侧拷贝的时间（**微秒 ✓）✗ ★**（**第 246 轮 ✓；待办 2b ✓）
-///
 #[must_use]
 pub fn last_copy_timing_us() -> u64 {
     STAGE_COPY_NS.load(std::sync::atomic::Ordering::Relaxed) / 1000
 }
 
 /// **★ 本平台能不能用**同步**的 `Quantizer::new` ✗ ★**（**第 443 轮 ✓）
-///
-/// **∴ 返回值 ✗**：**`true` ＝ 本平台支持同步初始化**（**桌面 ✓）；
 #[must_use]
 pub const fn supports_sync_init() -> bool {
     !cfg!(target_arch = "wasm32")
@@ -172,12 +133,6 @@ pub const fn supports_sync_init() -> bool {
 
 impl Quantizer {
     /// **★ 建一个量化器 ✗ ★**（**∴ 成功 ⇒ GPU 可用 ✓）
-    ///
-    /// # Errors
-    /// **∴ 没有适配器或设备** ⇒ **∴ 返回 `Err`**（**∴ 调用方回退 CPU ✓）
-    ///
-    /// # Errors
-    /// **∴ 平台不支持同步初始化／没有适配器／没有设备** ⇒ **∴ 返回 `Err`** ✓
     pub fn new(lut: &[f32]) -> Result<Self, String> {
         if !supports_sync_init() {
             return Err("sync_init_unsupported_on_wasm32：本平台是单线程事件循环，\
@@ -188,9 +143,6 @@ impl Quantizer {
     }
 
     /// **★ 异步构造 ✗ ★**（**第 468 轮 ✓；**wasm 侧用它 ✓）
-    ///
-    /// # Errors
-    /// **∴ 没有适配器／没有设备** ⇒ **∴ 返回 `Err`** ✓
     pub async fn new_async(lut: &[f32]) -> Result<Self, String> {
         Self::new_async_inner(lut).await
     }
@@ -207,7 +159,6 @@ impl Quantizer {
             "adapter:{:?}:{:?}:{}",
             info.backend, info.device_type, info.name
         );
-        //           ⇒ **∴ 所以**：**只在 `YANSHI_RENDER_PROBE=1` 时才请求** ✓
         let probe_wants_timestamps = std::env::var_os("YANSHI_RENDER_PROBE").is_some()
             && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let required_features = if probe_wants_timestamps {
@@ -222,7 +173,6 @@ impl Quantizer {
             })
             .await
             .map_err(|e| format!("no_device:{e:?}"))?;
-        //       `ComputePass(ComputePassError { scope: Pass, inner: EncoderState(Invalid) })`
         device.on_uncaptured_error(Box::new(|e| {
             eprintln!("PROBE WGPU 真错误：{e:?}");
         }));
@@ -275,7 +225,6 @@ impl Quantizer {
     }
 
     /// **★ 适配器等级 ✗ ★**（第 322 轮 ✓；**∴ 供**分档阈值**用 ✓）。
-    ///
     #[must_use]
     pub fn device_class(&self) -> DeviceClass {
         self.device_class
@@ -285,13 +234,9 @@ impl Quantizer {
     const POOL_MAX: usize = 12;
 
     /// **★★★ 池的**字节预算** ✗ ★★★**（**第 716 轮 ✓）
-    ///
-    ///       ⇒ **★ 所以：**按字节预算收敛**✗ ⇒ **∴ 4K 只留 1–2 张** ✓ ★
-    ///
     const POOL_BUDGET_BYTES: u64 = 1280 * 1024 * 1024;
 
     /// **∴ 读池的字节预算 ✗**（**`YANSHI_GPU_POOL_BUDGET_MB` 可覆盖 ⇒ **∴ 供扫描 ✓）★
-    ///
     #[must_use]
     fn pool_budget_bytes() -> u64 {
         std::env::var("YANSHI_GPU_POOL_BUDGET_MB")
@@ -346,7 +291,6 @@ impl Quantizer {
     }
 
     /// **∴ 适配器允许的**单缓冲**上限（**字节 ✓）✗** ★
-    ///
     #[must_use]
     pub fn max_binding_bytes(&self) -> u64 {
         u64::from(self.device.limits().max_storage_buffer_binding_size)
@@ -359,9 +303,6 @@ impl Quantizer {
     }
 
     /// **★ 每块处理多少像素 ✗ ★**（**第 496 轮：**自适应 ✓）
-    ///
-    ///   2. `max_buffer_size` 的 **3/4**
-    ///
     #[must_use]
     pub fn per_chunk_pixels(&self, count: usize) -> usize {
         if let Some(raw) = std::env::var_os("YANSHI_GPU_CHUNK_BYTES") {
@@ -386,12 +327,6 @@ impl Quantizer {
     }
 
     /// **★ 量化一批像素 ✗ ★**（**∴ 分块 ＋ 批量 ＋ 一次 `Wait`** ✓）
-    ///
-    /// # Errors
-    /// **∴ 映射失败** ⇒ **∴ 返回 `Err`** ✓
-    ///
-    /// # Errors
-    /// **∴ 平台不支持／量化或映射失败** ⇒ **∴ 返回 `Err`** ✓
     pub fn quantize(
         &self,
         pixels: &[f32],
@@ -407,9 +342,6 @@ impl Quantizer {
     }
 
     /// **★ 异步量化 ✗ ★**（**wasm 侧用它 ✓）（**第 471 轮 ✓）
-    ///
-    /// # Errors
-    /// **∴ 量化或映射失败** ⇒ **∴ 返回 `Err`** ✓
     pub async fn quantize_async(
         &self,
         pixels: &[f32],
@@ -476,8 +408,6 @@ impl Quantizer {
                 }
             );
         }
-        //     `MAP usage can only be combined with the opposite COPY,
-        //      requested BufferUsages(MAP_READ | COPY_DST | QUERY_RESOLVE)`
         let (ts_query, ts_resolve, ts_read) = if time_gpu {
             let query = self.device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("yanshi-gpu-time"),
@@ -527,7 +457,6 @@ impl Quantizer {
                 None => params_bytes.extend_from_slice(&f32s_to_bytes(&[0.0, 0.0, 0.0, 0.0])),
             }
             debug_assert_eq!(params_bytes.len(), 32);
-            //     「**Copy of 0..32 would end up overrunning the bounds of the
             let pb = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: 32,
@@ -591,7 +520,6 @@ impl Quantizer {
                 enc.write_timestamp(query, 3);
             }
         }
-        // **∴ 分段②：提交（**submit ＋ 一次 poll ✓）★
         let t_sub = Instant::now();
         if let (Some(query), Some(resolve), Some(read)) =
             (ts_query.as_ref(), ts_resolve.as_ref(), ts_read.as_ref())
@@ -623,8 +551,6 @@ impl Quantizer {
                 signal_in_cb.signal();
             });
             let _ = self.device.poll(wgpu::PollType::Poll);
-            //   ＋ **∴ 而**本仓的结构**已给出半个答案 ✗**：**量化是**按带并行**的**（`render.rs:3903`
-            //     的 `thread::scope` ⇒ 每个带各调一次 `render_accumulation` ✓）
             let cpu_before = if probe_on { process_cpu_ns() } else { None };
             let t_wait = std::time::Instant::now();
             let ok = signal.wait_timeout(
@@ -747,7 +673,6 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 /// **★★★ 安全字节转换（**分块拷贝 ⇒ 比逐元素快 2.4 倍 ✓）★★★**（**第 610 轮 ✓）
-///
 fn f32s_to_bytes(v: &[f32]) -> Vec<u8> {
     let mut out = vec![0u8; v.len() * 4];
     for (c, x) in out.chunks_exact_mut(4).zip(v) {
@@ -757,7 +682,6 @@ fn f32s_to_bytes(v: &[f32]) -> Vec<u8> {
 }
 
 /// **∴ `bytes → f32`（**`f32s_to_bytes` 的逆 ✓）✗**（**第 698 轮 ✓）
-///
 fn bytes_to_f32s(data: &[u8]) -> Vec<f32> {
     let mut out = Vec::with_capacity(data.len() / 4);
     for c in data.chunks_exact(4) {
@@ -779,7 +703,6 @@ fn u32s_to_bytes(v: &[u32]) -> Vec<u8> {
 const SHADER: &str = include_str!("quantize.wgsl");
 
 /// **★ 极简 oneshot（**自带推进 ✓）✗ ★**（**第 471 轮 ✓）
-///
 struct OnceSignal {
     /// **∴ 拥有一个 `Device` 克隆 ✗**（**∴ `wgpu::Device` 内部是 Arc ⇒ 克隆很便宜 ✓）
     device: wgpu::Device,
@@ -807,8 +730,6 @@ impl OnceSignal {
     }
 
     /// **★ 同步等待（**阻塞 ＋ 超时 ＋ 自己驱动 device ✓）✗ ★**
-    ///
-    /// **∴ 返回值 ✗**：**`true` ＝ 就绪**｜**`false` ＝ 超时** ✓（**∴ 调用方**据此降级 CPU ✓）★
     fn wait_timeout(&self, deadline: std::time::Instant, interval: std::time::Duration) -> bool {
         loop {
             if self.ready.load(std::sync::atomic::Ordering::Acquire) {
@@ -851,7 +772,6 @@ mod tests {
     }
 
     /// **∴ 边界是闭的 ✗**（**∴ 与**旧判据同一形状 ✓）
-    ///
     #[test]
     #[ignore = "已知矛盾：Discrete(1_048_576) > Integrated(1_000_000)；等核显实测后一起重定"]
     fn discrete_threshold_must_not_exceed_the_integrated_one() {
@@ -888,7 +808,6 @@ mod tests {
 }
 
 /// **★ `f16` 的两条路 ✗ ★**（**第 544 轮 ✓；目标第 10 条 ✓）
-///
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum F16Path {
     /// **∴ 原生 WGSL `f16`** ✓（**需要 `SHADER_F16` ✓）—— **∴ 尚未实现** ✓
@@ -957,7 +876,6 @@ mod chunk_cap_tests {
 }
 
 /// **★ 要不要量 **GPU 自己的时间**** ✗ ★**（**第 546 轮 ✓；目标第 9 条 ✓）
-///
 #[must_use]
 pub const fn should_time_gpu(features: wgpu::Features, probe_on: bool) -> bool {
     probe_on && features.contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -1036,26 +954,15 @@ mod gpu_timestamp_gate_tests {
     }
 }
 
-//
-//
-//
 #[cfg(not(target_arch = "wasm32"))]
 impl Quantizer {
     /// **★ 用 GPU 做 source-over 合成（**Normal ✓）✗ ★**
-    ///
-    ///     ＋ **∴ 失败 ⇒ **返回 `None`**（**∴ 调用方**回退 CPU ✓）★
-    ///
-    /// # Errors
-    /// **∴ 本函数**不返回 `Err`** ✗：**任何失败**都映射成 `None`** ✓
     #[must_use]
     pub fn composite_normal(&self, src: &[f32], dst: &[f32]) -> Option<Vec<f32>> {
         self.composite_with_mode(src, dst, 0, 1.0)
     }
 
     /// **★ 指定 mode ＋ opacity 的合成 ✗ ★**（**第 628 轮 ✓）
-    ///
-    /// # Errors
-    /// **∴ 不返回 `Err`**✗：**任何失败**映射成 `None`** ✓
     #[must_use]
     pub fn composite_with_mode(
         &self,
@@ -1071,9 +978,6 @@ impl Quantizer {
     }
 
     /// **★★★ 可分离高斯模糊（**滤镜 GPU 化 ✓）✗ ★★★**（**第 698 轮 ✓）
-    ///
-    /// # Errors
-    /// **∴ 不返回 `Err`**：**任何失败映射成 `None`** ✓
     #[must_use]
     pub fn blur_gaussian(
         &self,
@@ -1104,7 +1008,6 @@ impl Quantizer {
     }
 
     /// **∴ 两个 pass 的实际执行 ✗**（**∴ 水平 ⇒ 中间 ⇒ 垂直 ⇒ 输出 ✓）★
-    // **∴ `allow(too_many_lines)` ✗**（**∴ 第 698 轮 ✓）：
     #[allow(clippy::too_many_lines)]
     #[allow(clippy::too_many_arguments)]
     async fn blur_async(
@@ -1414,7 +1317,6 @@ const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 const BLUR_WGSL: &str = include_str!("blur.wgsl");
 
 /// **∴ GPU 高斯模糊**实际被采用**的次数 ✗**（**第 698 轮 ✓）★
-///
 static BLUR_GPU_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// **∴ 读取 GPU 模糊被采用的次数 ✗** ★

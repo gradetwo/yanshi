@@ -1,9 +1,4 @@
 //! Y-08 期 4：`reorder_objects` 工具层 + 渲染层验收（R9–R12）。
-//!
-//! 构造与 `photo_adjust_package.rs` 同源：16×16 黑底文档 + `L` 图层整幅
-//! 低饱和填充 [160,150,140]，其上两条调整（`invert` 与
-//! `brightness_contrast{brightness:0.1}`）——两者不交换（先反色再提亮
-//! 与先提亮再反色差两倍提亮量），是 R9 像素判据的最小对子。
 
 mod common;
 use common::{registry, workspace};
@@ -11,8 +6,6 @@ use serde_json::{json, Value};
 use yanshi_core::{AtomKind, Bbox};
 use yanshi_render::dirty::plan_dirty;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc, "human:1", "session:test")
@@ -94,10 +87,8 @@ fn head_seq(workspace: &mut Workspace, doc: &str) -> u64 {
 }
 
 /// R9（硬判据）：两条调整交换顺序前后渲染像素不同；重排后渲染等于
-/// 一开始就按新顺序创建的渲染。只测 z_index 数字不算过。
 #[test]
 fn reorder_adjustments_changes_pixels() {
-    // A 顺序：invert 在下，brightness_contrast 在上。
     let mut ws_a = workspace();
     doc_with_fill(&mut ws_a, "doc_a");
     let inv = add_adjustment(&mut ws_a, "doc_a", "adj_inv", "invert", json!({}));
@@ -115,7 +106,6 @@ fn reorder_adjustments_changes_pixels() {
     let fill_id = ids_a[0].clone();
     let pixels_a = render(&mut ws_a, "doc_a");
 
-    // B 顺序：建的时候就反过来。
     let mut ws_b = workspace();
     doc_with_fill(&mut ws_b, "doc_b");
     let bc = add_adjustment(
@@ -134,7 +124,6 @@ fn reorder_adjustments_changes_pixels() {
         "invert 与 brightness_contrast 交换顺序，渲染像素必须不同（相同 ⇒ 顺序没进渲染）"
     );
 
-    // A 重排成 B 顺序后，渲染必须等于 B。
     let reordered = call(
         &mut ws_a,
         "doc_a",
@@ -155,8 +144,6 @@ fn reorder_adjustments_changes_pixels() {
 }
 
 /// R8（工具层）：重排后新建对象 ⇒ 缺省 z_index = max+1，落在栈顶。
-/// （max+1 是工具层 `write_add_effect` 的行为，fold 层缺省 z 是 0，
-/// 见 `fold.rs` 的 `reorder_objects_new_object_without_z_index_defaults_to_zero_at_fold_level`。）
 #[test]
 fn reorder_objects_new_object_lands_on_top() {
     let mut ws = workspace();
@@ -235,7 +222,6 @@ fn reorder_objects_dirties_whole_document() {
         json!({"layer_id": "L", "order": [fill_id, "adj_bc", "adj_inv"]}),
     );
     assert_eq!(reordered["ok"], json!(true), "{reordered}");
-    // 脏集：取日志里真正落成的重排原子，plan_dirty 必须是整幅。
     let state_after = ws
         .document("doc_dirty")
         .expect("文档应存在")
@@ -256,7 +242,6 @@ fn reorder_objects_dirties_whole_document() {
         "重排的脏集必须是整文档（v1 有意保守），实得 kind={:?}",
         dirty.kind
     );
-    // 画面更新：重排后渲染必须变。
     let after_pixels = render(&mut ws, "doc_dirty");
     assert_ne!(
         before_pixels, after_pixels,
@@ -265,7 +250,6 @@ fn reorder_objects_dirties_whole_document() {
 }
 
 /// R11：工具层传缺失一员的 order ⇒ 友好报错（期望 N 个、实际 M 个 +
-/// 缺失 id 清单），不提交原子。
 #[test]
 fn reorder_objects_tool_rejects_partial_order() {
     let mut ws = workspace();

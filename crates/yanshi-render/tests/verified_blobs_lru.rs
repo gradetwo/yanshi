@@ -1,6 +1,3 @@
-//
-//
-//
 use yanshi_render::backend_note::{blob_verified, mark_blob_verified, verified_blobs_len};
 
 #[test]

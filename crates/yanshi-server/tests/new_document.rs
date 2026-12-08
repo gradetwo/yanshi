@@ -1,9 +1,4 @@
 //! **`new_document`** ✓ —— 一键拿到**空白画布** ✓（真实用户 §六-4 ✓）。
-//!
-//! **用户原话** ✓："同一 `--root` 下重复打开页面会载入同一文档，三次绘画叠在一张画布上；
-//! 自动化测试/创作时必须手动删 `--root` 目录或点新建，**没有 `new_document` 的 MCP 工具**" ✓。
-//! **本测试钉住** ✓：① 新建后是**干净、尺寸正确**的画布 ✓；② **同 id 再建 ⇒ 覆盖** ✓（语义就是"给我一块新画布" ✓）；
-//! ③ 缺尺寸时的报错**能照做** ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -17,8 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_new", "human:1", "session:test")
@@ -140,11 +133,6 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 /// **"已存在"包括"磁盘上有、此刻没打开"** ✓ —— 工具自己的存在判据 ✓（真实缺陷 ✓ 2026-10-06 ✓）。
-///
-/// **为什么单列一条** ✗：入口（MCP ✓）现在**不再**替"自建文档"的工具预建目标 ✓
-/// ⇒ 工具若只用 `document_mut`（**只在内存里找** ✗）判断"是否存在" ✓，
-///
-/// **安全约束** ✓：本工具**绝不清空、绝不改尺寸** ✓ —— 请求里给**不同**的尺寸也必须原样不动 ✓
 #[test]
 fn an_on_disk_document_is_opened_and_never_resized() {
     let root = temp_dir("disk");
@@ -264,11 +252,6 @@ fn missing_dimensions_are_refused_with_an_example() {
 }
 
 /// **第 4 轮第 5 期：`new_document` 回执带 root 标识**（水墨第 2 项）。
-///
-/// **复现原状**：root A 与 root B 对同名文档调 `new_document`，两份回执除 timings 外
-/// 逐项相同且均无 root 字段，驱动方跨会话无法从回执发现走错 root。
-/// **修后**：两份回执在 `root_id` 上不同，其余字段相同；`root_id` 是规范化路径的
-/// SHA-256，原始路径绝不进回执；同 root 二次建文档仍是打开旧文档，行为不变。
 #[test]
 fn root_id_distinguishes_two_roots_and_never_leaks_the_path() {
     let root_a = temp_dir("root-a");
@@ -308,8 +291,6 @@ fn root_id_distinguishes_two_roots_and_never_leaks_the_path() {
         root_id_a, root_id_b,
         "不同 root 的标识必须可区分：{created_a} / {created_b}"
     );
-    // **除 root_id 与 timings 外逐项相同**（本期之前这两份回执除 timings 外全同；
-    // 现在只差标识；timings 是调用耗时，本来就逐次不同，不在此比）。
     for (key, value) in created_a.as_object().expect("回执是对象") {
         if key == "root_id" || key == "timings" {
             continue;
@@ -319,7 +300,6 @@ fn root_id_distinguishes_two_roots_and_never_leaks_the_path() {
             "除 root_id 外两份回执应逐项相同，字段 {key} 不同：{created_a} / {created_b}"
         );
     }
-    // **原始路径绝不进回执**（给定的写法与规范化后的写法都不许出现）。
     for (reply, root) in [(&created_a, &root_a), (&created_b, &root_b)] {
         let text = format!("{reply}");
         let raw = root.to_string_lossy().into_owned();
@@ -332,7 +312,6 @@ fn root_id_distinguishes_two_roots_and_never_leaks_the_path() {
             );
         }
     }
-    // **同 root 二次建文档仍是打开旧文档**，标识与新建时相同，内容与尺寸都不动。
     let opened_a = {
         let mut ctx = context(&mut workspace_a);
         registry().call(
@@ -349,9 +328,6 @@ fn root_id_distinguishes_two_roots_and_never_leaks_the_path() {
         (Some(320), Some(240)),
         "打开不许改尺寸：{opened_a}"
     );
-    // **两文档互不干扰**：只在 B 里画一笔，A 的画布仍是干净的。
-    // 注意：通用 context() 的会话文档是 doc_new，B 里的文档是 probe-same，
-    // 落笔必须用 probe-same 会话，否则会报“文档 doc_new 未打开”。
     {
         let mut ctx = ToolContext::new(&mut workspace_b, "probe-same", "human:1", "session:test")
             .with_owner(true)
@@ -420,8 +396,6 @@ fn in_memory_workspace_reports_in_memory_root_id() {
 }
 
 /// **`doc_id` 就是目录名 ⇒ 必须过同一份白名单（路径穿越）**。
-///
-///   `/tmp/yanshi-attempts` **之外**；持久层则会在 `doc_dir` 的 `debug_assert!` 上**直接 panic**
 #[test]
 fn new_document_rejects_doc_ids_that_escape_the_workspace() {
     let mut workspace = workspace();

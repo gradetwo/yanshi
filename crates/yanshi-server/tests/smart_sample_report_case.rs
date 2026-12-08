@@ -1,18 +1,4 @@
 //! 报告问题 #6：`smart_sample` 在报告参数下不得出规则竖条纹。
-//!
-//! 报告参数：1620×1920、samples=16、density=0.55、size=26、oil-01-paint、canvas。
-//! 旧行为：Pass 1 是 32 条横贯长轴的直笔（整条笔只取中心一点方向），Pass 2
-//! 仅 84 笔、笔长约 91 px，盖不住竖带；总笔数 149。
-//! 新行为：Pass 1 沿等明度切向行走（每步重取切向），平坦区回退方向按黄金角
-//! 逐笔旋转（不固定长轴）；Pass 2 笔数随面积缩放（报告参数下目标约 723）。
-//!
-//! 判据（均为结构量／下界，不写死系统笔数；变异：旧逻辑下本测试应红）：
-//! - 全幅总笔数远大于旧 149（下界 400）；
-//! - 笔数与面积成比例：全幅笔数 > 2 × 半幅笔数（旧逻辑下两档笔数基本相同）；
-//! - 全幅导出图不得是规则竖条纹：强梯度像素中水平梯度占比 < 0.6
-//!   （竖条纹的边缘是竖直的 ⇒ 梯度几乎全水平；斜带 + 圆 ⇒ 梯度方向分散）；
-//! - 结构可见：导出图与参考图的亮度相关 > 0.4（ sanity 项，只防空白／颜色全错，
-//!   不作竖条纹的判据——旧逻辑颜色也采对，故相关系数本身不判竖条纹）。
 
 mod common;
 use common::{registry};
@@ -20,8 +6,6 @@ use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 本测试落盘文件的清理器：Drop 时删文件。
-/// 注意：测试写的是共享 /tmp 里的单个文件，不是私有临时目录，
-/// 所以 Drop 只删该文件，绝不能 remove_dir_all（那会删 /tmp 本身）。
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {
@@ -29,7 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_file(&self.0);
     }
 }
-
 
 fn fresh_workspace(doc_w: u32, doc_h: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -46,7 +29,6 @@ fn fresh_workspace(doc_w: u32, doc_h: u32) -> Workspace {
 }
 
 fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
-    // 大画布上不等渲染：笔数不依赖渲染，导出时按需渲染即可。
     let mut ctx = ToolContext::new(workspace, "doc_ss6", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(false, 0);
@@ -61,9 +43,7 @@ fn reference_rgba(w: u32, h: u32) -> Vec<u8> {
     for y in 0..h {
         for x in 0..w {
             let (fx, fy) = (x as f64, y as f64);
-            // 对角带：到直线 y = 0.55x + 0.25h 的距离 < 0.08×min(w,h)。
             let d_band = (fy - 0.55 * fx - 0.25 * bh).abs() / (1.0f64 + 0.55f64 * 0.55).sqrt();
-            // 圆：中心 (0.5w, 0.35h)，半径 0.13×min(w,h)。
             let d_circle = ((fx - 0.5 * bw).powi(2) + (fy - 0.35 * bh).powi(2)).sqrt();
             let dark = d_band < 0.08 * min_dim || d_circle < 0.13 * min_dim;
             let (r, g, b) = if dark {
@@ -167,7 +147,6 @@ fn stripe_metrics(lum: &[f64], sw: usize, sh: usize) -> (usize, f64) {
             let mag = (gx * gx + gy * gy).sqrt();
             if mag > 40.0 {
                 strong += 1;
-                // 水平梯度：梯度方向与水平轴夹角 < 30°。
                 if gx.abs() > 1.732 * gy.abs() {
                     horizontal += 1;
                 }
@@ -206,22 +185,18 @@ fn smart_sample_report_case_no_vertical_stripes() {
     let ref_full = dir.join("yanshi-smartsample-report6-full-ref.png");
     let ref_small = dir.join("yanshi-smartsample-report6-small-ref.png");
     let export_full = dir.join("yanshi-smartsample-report6-full-export.png");
-    // 显式绑定守卫：判据 check-tests-clean-temp 只认 `x = Cleanup(` 的绑定形态。
     let _cleanup_ref_full = Cleanup(ref_full.clone());
     let _cleanup_ref_small = Cleanup(ref_small.clone());
     let _cleanup_export_full = Cleanup(export_full.clone());
     std::fs::write(&ref_full, reference_png(1620, 1920)).expect("参考图应当能落盘");
     std::fs::write(&ref_small, reference_png(810, 960)).expect("参考图应当能落盘");
 
-    // 全幅：报告参数原样。
     let mut ws_full = fresh_workspace(1620, 1920);
     let strokes_full = run_report_case(&mut ws_full, &ref_full.display().to_string(), 1620, 1920);
 
-    // 半幅：同参数、同比例内容，笔数应随面积成比例下降。
     let mut ws_small = fresh_workspace(810, 960);
     let strokes_small = run_report_case(&mut ws_small, &ref_small.display().to_string(), 810, 960);
 
-    // 全幅导出图：不得是规则竖条纹，结构可见。
     let (w, h, rgba) = export_rgba(&mut ws_full, &export_full.display().to_string());
     assert_eq!((w, h), (1620, 1920), "导出尺寸应当与文档一致");
     let (sw, sh, lum) = downsampled_luma(&rgba, w, h);
@@ -229,8 +204,6 @@ fn smart_sample_report_case_no_vertical_stripes() {
     let ref_rgba = reference_rgba(1620, 1920);
     let (_, _, ref_lum) = downsampled_luma(&ref_rgba, 1620, 1920);
     let corr = luma_correlation(&lum, &ref_lum);
-    // 先算全部度量、后统一断言——变异验证（旧逻辑）时计数断言先红，
-    // 也要能看到旧逻辑的 hfrac，否则无法判断判据本身是否有效。
     assert!(
         strokes_full > 400,
         "报告参数下总笔数应远大于旧 149，实测 {strokes_full}"

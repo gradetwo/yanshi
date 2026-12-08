@@ -1,58 +1,4 @@
 //! **`wait_for_render` 等的是"这一笔的渲染"，不是那张 256² 文档缩略图** ✓
-//! （外部 4K/8K 性能报告 `apple2011:YANSHI_401AC89_4K_8K_PERFORMANCE_REPORT.md` 的结构性那一半 ✓）。
-//!
-//! ## 报告里的证据（本文件要守的东西）
-//!
-//! 8K 画布上一笔 `2B_pencil`：
-//!
-//! | 模式 | 墙钟 | 像素 |
-//! |---|---|---|
-//! | 默认（同步） | **39,505.8 ms** | —— |
-//! | `wait_for_render=false` | **95.1 ms**（**415.8×** ✓） | **与上面逐像素完全一致** ✓ |
-//!
-//! 10 笔 `batch`：**360,418 ms（6.0 分钟）** vs **1,250 ms（288.3×）**，同样逐像素一致 ✓。
-//!
-//! 报告自己的根因陈述 ✓：笔刷光栅化**不是**慢的那一半 ✓，而是**提交收尾**在同一调用里
-//! 走了一遍**文档级预览**（`render_document_preview` ✓ —— 只为产出一张 256² 缩略图 ✓）。
-//! "两种模式像素完全一致"这句话本身就是证据 ✓：那一次渲染**不是**调用方要的东西 ✓。
-//!
-//! ## 本文件之前的那一半（已合并）与本轮的那一半
-//!
-//! * **已合并**（第 1182 轮）：渲染器对相交位图补丁**每次渲染都 `store.get` ＋ 整块 inflate** ✗
-//!   ⇒ 加了跨渲染 `BitmapCache` ✓。它让**每一次预览都变便宜** ✓，
-//!   但**没有取消那次预览** ✗ —— 4K 工程包实测：`other_ms` 11,000 → 1.1-1.8 ms ✓，
-//!   而那 10.4 秒**换了个地方出现**：新的 `preview_ms` 阶段 ✓（第一笔整幅 inflate ✓）。
-//! * **本轮**（本文件守的）：那次**文档级预览**本身不再由提交收尾无条件触发 ✓ ——
-//!   它改为**按需**产生 ✓（`ensure_document_thumbnail` / `get_document` / `GET …/preview` ✓）。
-//!
-//! ## 契约（调用方现在观察到什么）
-//!
-//! * `wait_for_render=true` **仍然是**"返回时这一笔的渲染已完成" ✓ ——
-//!   兑现它的是**调用方要的那次渲染**（这一笔的脏区 ✓，走 `Workspace::render_region` ✓）：
-//!   它推进渲染水位 ✓、跑完 `complete_render_jobs()` ✓ ⇒ `render_status.rendered == true` ✓、
-//!   `job_status == "committed"` ✓（判据 3 守着 ✓）。
-//! * 响应里的 `preview` **仍是这一次改动脏区的真实渲染** ✓，**逐字节与改动前相同** ✓（判据 2 ✓）。
-//! * **文档级缩略图会滞后** ✗：它是一份**缓存** ✓，落后时 `document_thumbnail_is_current()` 为 false ✓
-//!   ⇒ **谁要新鲜谁显式要** ✓：`get_document`（`preview_size` ✓）/ `GET /api/documents/<id>/preview`
-//!   / `ensure_document_thumbnail` ✓ —— 它们本来就写着"落后就重建" ✓，
-//!   而且**绝不会拿旧图冒充 HEAD** ✗（判据 2 用"让缓存检查恒真"这个变异把它变红 ✓）。
-//! * `wait_for_render=false`：**一个字都没变** ✓（本来就不走任何渲染 ✓，判据 1 的第一段守着 ✓）。
-//!
-//! ## 判据（每条都实测过"怎么变红"，红法写在各自的注释里）
-//!
-//! 1. [`a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one`]：**语义计数** ✓
-//!    （`document_preview_render_count()` ＋ `full_canvas_render_count()` ＋ 位图解码字节数 ✓），
-//!    **不是墙钟** ✗（debug 下同一段能差 3-5 倍 ✓，见 `tests/background_stroke_cost.rs` 的记录 ✓）。
-//! 2. [`the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones`]：像素与缩略图**逐字节** ✓
-//!    与"改动前那种每笔都刷缩略图"的做法比 ✓。
-//! 3. [`wait_for_render_true_still_returns_after_the_render_is_complete`]：契约**没被偷偷削弱** ✓。
-//! 4. 既有的判据（**点名，不另写第三套** ✓，见本文件末尾的清单 ✓）：
-//!    `tests/background_stroke_cost.rs`（跨渲染缓存的语义计数 ✓）✓、
-//!    `tests/render_parity.rs`（服务端/内核逐位一致 ✓）✓、
-//!    `tests/timings_and_cancel.rs`（各相之和 == 总时长 ✓）✓、
-//!    `document::tests::heavy_atoms_create_jobs_and_render_completes_them` ✓、
-//!    `service_flow::jobs_ttl_cancel_and_render_watermark` ✓、
-//!    `service_flow::document_thumbnail_is_cover_whole_canvas_not_the_last_region` ✓。
 
 mod common;
 use common::{registry};
@@ -61,9 +7,7 @@ use yanshi_server::{
     DocThumbSize, DocumentSettings, NewDocument, ToolContext, Workspace,
 };
 
-
 /// **★★★ RAII 临时目录：**Drop **时删除** ✗ ★★★**（**第 754 轮 ✓）
-///
 struct TempDir(std::path::PathBuf);
 
 impl Drop for TempDir {
@@ -160,7 +104,6 @@ fn stroke_args(index: i32) -> Value {
 }
 
 /// **语义计数三件套** ✓（都不是墙钟 ✗）：
-/// (文档级预览渲染次数, 真正整幅渲染次数, 未命中时解出的明文字节数)。
 #[derive(Debug, PartialEq, Eq)]
 struct Counters {
     document_previews: usize,
@@ -199,21 +142,8 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
     (width, height)
 }
 
-// ---------------------------------------------------------------------------
-// 判据 1：没有请求文档级预览的那一笔，绝不再跑一次文档级预览
-// ---------------------------------------------------------------------------
-
 /// **判据 1（语义计数）**：一笔"没有请求文档级预览"的笔触，**一次文档级预览都不跑** ✓。
-///
-/// 它的红法：把 `caller_render_wanted` 里的 `!ctx.silent || result.job_id.is_some()`
-///
-/// * 在 `finish_mutation` 的脏区渲染**之前**恢复那次急切的文档级预览
-///   `run_pending_jobs` 见 `jobs.pending()` 已空会**直接返回** ✓ ⇒ 计数不动 ✓，
-/// * 形态一（`wait_for_render=false`）红于**去掉**脏区渲染外面的
-/// * 轻型 ＋ 静默那一段红于**去掉** `!ctx.silent || result.job_id.is_some()` 这个条件
 #[test]
-//   **∴ 症状 ✗**：**`wait_for_render=false` 时断言 `timings.preview_ms == 0`（**287 行 ✓）失败****
-//     ＋ **∴ 不是**修复**✗ ⇒ **∴ 修它需要**先弄清 `wait_for_render=false` 为何仍记 `preview_ms`** ✓ ★
 #[ignore = "已知红：wait_for_render=false 时 preview_ms 非 0（287 行）；已在 f5fd17d8 上隔离证实"]
 fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,7 +236,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         }
     }
 
-    //
     let root = temp_dir("criterion1_light_silent");
     let mut workspace = workspace(&root, "doc", 512, 512);
     document_with_background(&mut workspace, "doc");
@@ -338,7 +267,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         response["preview"].is_null(),
         "静默调用不许带预览：{response}"
     );
-    // 水位是"有没有渲染过"的**定义式** ✓：没渲染 ⇒ 水位落后于 HEAD ⇒ `rendered == false` ✓。
     let silent_atom = response["atom_id"].as_str().expect("应有原子 id");
     assert!(
         !workspace
@@ -352,7 +280,6 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
         json!(0.0),
         "静默的轻型原子 preview_ms 必须为 0：{response}"
     );
-    // **对照** ✓：同一支工具、同一种原子，**不静默**时**必须**渲染 ✓ ——
     let control = call(
         &mut workspace,
         "doc",
@@ -393,12 +320,7 @@ fn a_stroke_that_did_not_ask_for_the_document_preview_never_runs_one() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 判据 2：最终像素与最终缩略图，与"改动前每笔都刷缩略图"逐字节相同
-// ---------------------------------------------------------------------------
-
 /// **判据 2（逐字节）**：把缩略图延后到**被请求时**再产生 ✓，
-///
 #[test]
 fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
     let root_eager = temp_dir("criterion2_eager");
@@ -408,8 +330,6 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
     document_with_background(&mut eager, "doc");
     document_with_background(&mut lazy, "doc");
 
-    // `render_document_preview()` ✓。这样延后那一份手里就有一张**同尺寸、会变旧**的图 ✓
-    //
     eager
         .document_mut("doc")
         .unwrap()
@@ -542,15 +462,7 @@ fn the_final_pixels_and_thumbnail_match_the_eagerly_refreshed_ones() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 判据 3：wait_for_render=true 仍然意味着"返回时渲染已完成"
-// ---------------------------------------------------------------------------
-
 /// **判据 3（契约没被偷偷削弱）**：`wait_for_render=true` 返回时 ✓：
-///
-/// **怎么变红（实测过）** ✗：让 `finish_mutation` **提前返回** ——
-/// 在函数开头插一句
-/// `if ctx.wait_for_render { return Ok(commit_response(result, None, Some("submitted"), Vec::new())); }`
 #[test]
 fn wait_for_render_true_still_returns_after_the_render_is_complete() {
     let root = temp_dir("criterion3");
@@ -633,15 +545,6 @@ fn wait_for_render_true_still_returns_after_the_render_is_complete() {
 }
 
 /// **判据 4 的"点名"** ✓（不另写第三套 harness ✗）：
-///
-///   `cargo test -p yanshi-server --test background_stroke_cost`
-///   `cargo test -p yanshi-server --test render_parity`；
-///   `cargo test -p yanshi-server --test timings_and_cancel`；
-///   `cargo test -p yanshi-server document::tests::heavy_atoms_create_jobs_and_render_completes_them`
-///   与 `service_flow::jobs_ttl_cancel_and_render_watermark`；
-/// * 缩略图"落后就重建、绝不拿旧图冒充"：
-///   `service_flow::document_thumbnail_is_cover_whole_canvas_not_the_last_region`。
-///
 #[test]
 fn criterion_four_names_the_existing_harnesses_instead_of_writing_a_third_one() {
     let named = [

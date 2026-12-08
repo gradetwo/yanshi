@@ -1,23 +1,10 @@
 //! **第 1440 轮审计：第四包（镜头校正重放）＋第五包（高光档位）的静默降级** ✓
-//!
-//! 上游 `c3743c12..e8b0ac47` 把「凭落账记录重放 RAW 展开」接进了
-//! `develop_raw_source_recorded`。审计查出四处**矛盾输入或降级不吭声**，
-//! 本文件逐处一条判据（**每条都能红**，变异见每处注释）。
-//!
-//! 判据断的全是**结构量**（错误码、点名文字、集合内容）——**不断像素** ✓
-//! （AGENTS.md 内核 ①：像素数跨不了机器）。
 use serde_json::json;
 use yanshi_raw::import::parse_raw_options;
 use yanshi_raw::lens::plan_from_applied_report;
 use yanshi_raw::{AppliedLensProfile, RawDevelopRecord};
 
 /// **① 显式写 `lens_correction:"off"` 又给 `lens_override` ⇒ 必须报错** ✓
-///
-/// **用户显式关校正的意图被静默吃掉**（静默降级第 4 形态：非法组合看起来正常）。
-///
-/// ⚠ **只判显式写过的那个 `off`**：`lens_correction` 的缺省本身就是 `Off`，
-/// 而「只给 `lens_override`」正是第四包的手动点名路径（`lens_pkg4.rs:208` 断言它
-/// **过度严格**的回归保险。
 #[test]
 fn off_with_override_is_rejected_instead_of_secretly_correcting() {
     let err = parse_raw_options(Some(&json!({
@@ -35,7 +22,6 @@ fn off_with_override_is_rejected_instead_of_secretly_correcting() {
         "错误信息要带上被矛盾的档位，实测：{text}"
     );
 
-    // 合法组合不许被误伤（**四个方向**都要成立，否则就是把缺陷换成新缺陷）：
     assert!(parse_raw_options(Some(&json!({"lens_correction": "off"}))).is_ok());
     assert!(parse_raw_options(Some(
         &json!({"lens_correction": "off", "lens_override": null})
@@ -75,9 +61,6 @@ fn half_broken_profile() -> AppliedLensProfile {
 }
 
 /// **② 部分重建失败必须点名丢了哪一项** ✓
-///
-/// 旧 `plan_from_applied` 只在**三项全丢**时返回 `None` ⇒ 像上面这种
-/// 重放像素与导入当时不同却没有任何信号。
 #[test]
 fn partially_rebuildable_plan_names_the_item_it_lost() {
     let profile = half_broken_profile();
@@ -117,7 +100,6 @@ fn partially_rebuildable_plan_names_the_item_it_lost() {
         "三项都可重建时不该点名任何项，实测 {dropped2:?}"
     );
 
-    // （`sources` 记 lensfun 路线，可 `distortion_ptlens` 与 `tca` 都是空的）
     let no_warp = serde_json::from_value::<AppliedLensProfile>(json!({
         "source_db": "fixture",
         "db_version": "1",
@@ -177,8 +159,6 @@ fn record_with(lens_match: Option<&str>, with_profile: bool) -> RawDevelopRecord
 }
 
 /// **③ `lens_match` 声称施加过校正、却没有 profile ⇒ 必须点名矛盾** ✓
-///
-/// 旧代码在这种情况下走「无校正」分支且**不警告**（只有「有 profile 但三项全丢」
 #[test]
 fn record_claiming_correction_without_profile_is_flagged() {
     for label in ["matched", "manual"] {
@@ -194,7 +174,6 @@ fn record_claiming_correction_without_profile_is_flagged() {
             gaps[0]
         );
     }
-    // 自洽的组合不许误伤（**恒假**的判据等于没判）：
     assert!(
         record_with(Some("off"), false).replay_gaps().is_empty(),
         "off 本来就没校正"
@@ -212,7 +191,6 @@ fn record_claiming_correction_without_profile_is_flagged() {
 }
 
 /// **④ 出处不许编造** ✓：有 profile 却缺 `lens_match` ⇒ 点名「record_unspecified」，
-/// 而不是旧版的 `unwrap_or("matched")` 凭空写一次出处。
 #[test]
 fn missing_provenance_is_named_not_invented() {
     let gaps = record_with(None, true).replay_gaps();
@@ -233,11 +211,6 @@ fn missing_provenance_is_named_not_invented() {
     assert!(record_with(Some("matched"), true).replay_gaps().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// ⑤–⑧ **取图侧的搬运**：上面三条是「能说出矛盾」，这一组证明矛盾真的
-// 被搬进 `develop_raw_source_recorded` 的 `warnings`（否则 `replay_gaps`
-// ---------------------------------------------------------------------------
-
 /// 合成 DNG 的字节（与 `render_hook.rs` 同法：8×8 常数 RGGB）。
 fn fixture_bytes() -> Vec<u8> {
     use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng};
@@ -254,7 +227,6 @@ fn fixture_bytes() -> Vec<u8> {
 }
 
 /// 取一份**真实记录**（展开期产出）再改镜头字段 ⇒ 记录形状永远跟 serde 同步，
-/// 不像手写 JSON 那样会在上游加字段时悄悄过期。
 fn record_json(mutate: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
     let bytes = fixture_bytes();
     let base = yanshi_render::develop_raw_source(&bytes, &yanshi_raw::DevelopOptions::default())

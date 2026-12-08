@@ -1,21 +1,4 @@
 //! **`.yanshi` 工程包：浏览器能下载** ✓ —— 判据 (①) 服务端那一半 ✓。
-//!
-//! **缺口** ✓：`export_project` 从前只把包写到**服务器上的路径** ✓（`path` 必填 ✓）
-//! ⇒ 浏览器**拿不到**那台机器上的文件 ✗。PNG 导出与诊断包早就有"可直接下载的地址" ✓
-//! （`yanshi://blob/<hash>` ⇒ HTTP 层改写成 `/api/blob/<hash>?doc=..&token=..` ✓），
-//! 工程包没有 ✓ ⇒ 这条判据守的就是"**返回的那个地址解出来的就是那个包**" ✓。
-//!
-//! **为什么断言"字节与哈希"，而不是"URL 字段存在"** ✗：
-//! 一个只回 `"url": "yanshi://blob/…"` 却指向**别的 blob**（或截断的字节）的实现 ✓
-//! 会让"字段存在"这条断言**照样绿** ✗ —— 而那正是"看起来能下载、下载下来打不开" ✗。
-//! ⇒ 这里把三份字节钉在一起：**磁盘上的包** ✓、**CAS 里按 URL 哈希取回的字节** ✓、
-//! **内容哈希**（`BlobHash::from_bytes` ✓，即 CAS 的寻址方式 ✓）；再用
-//! **导入路径真正用的那个读包器**（`yanshi_server::archive::read_tar` ✓，`service.rs` 的
-//! `import_project` 就是它 ✓）解一遍 ✓ —— 三处任何一处被改坏都会红 ✓。
-//!
-//! **变异（判据自己会不会红）** ✓：把 `write_export_project` 里的
-//! `store.put(&tar)` 换成 `store.put(&tar[..tar.len() - 1])`（或 `b"not a tar"` ✓）
-//! ⇒ "CAS 字节 = 磁盘字节" 与 `read_tar` 两条**当场红** ✓。
 
 mod common;
 use common::{registry};
@@ -31,7 +14,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// 造一个干净的临时目录（它先删同名目录 ⇒ 一个测试里只调一次）。
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -58,7 +40,6 @@ fn call(
 }
 
 /// **判据 ①** ✓：`export_project` 给出的地址，取回来就是**同一个包**（逐字节 + 哈希 + 能解包）。
-///
 #[test]
 fn the_returned_url_resolves_to_the_exact_package_bytes() {
     let root = temp_dir("download");
@@ -121,7 +102,6 @@ fn the_returned_url_resolves_to_the_exact_package_bytes() {
         "回执要给下载文件名：{exported}"
     );
 
-    // ② **磁盘上的那个包**（独立副本）。
     let on_disk = std::fs::read(&pack).expect("export_project 写了 path ⇒ 文件应当在");
     assert!(!on_disk.is_empty(), "包不该是空的");
     assert_eq!(
@@ -169,7 +149,6 @@ fn the_returned_url_resolves_to_the_exact_package_bytes() {
 }
 
 /// **判据 ③ 的服务端一半** ✓：**用下载路径产出的字节**导入到一个全新工作区 ⇒ 成功。
-///
 #[test]
 fn the_bytes_behind_the_url_import_into_a_fresh_workspace() {
     let root = temp_dir("download_import");
@@ -219,7 +198,6 @@ fn the_bytes_behind_the_url_import_into_a_fresh_workspace() {
     let imported = target
         .import_project(&bytes, Some("doc_copy"))
         .expect("下载路径的字节必须能导入");
-    // 注意：直接调 `Workspace::import_project` 不回 `ok` 字段 ✓（那是**工具注册表**包上的 ✓）；
     assert_eq!(imported["doc_id"], json!("doc_copy"), "{imported}");
     assert!(
         imported["atoms"].as_u64().unwrap_or(0) >= 2,

@@ -1,7 +1,4 @@
 //! 文档状态模型（设计文档 4.1 – 4.5）。
-//!
-//! 状态是折叠原子日志的结果，是内存里的缓存；历史才是资产。
-//! 本模块只描述状态形状与派生索引，不负责求值（见 [`crate::fold`]）与持久化。
 
 use crate::atom::{AtomId, BlobHash};
 use crate::ids::{
@@ -37,8 +34,6 @@ impl Transform {
     };
 
     /// 是否为单位变换。
-    /// 施加变换到一点：`p' = pivot + M·(p − pivot)`。
-    ///
     pub fn apply_point(&self, x: f64, y: f64) -> (f64, f64) {
         let [a, b, c, d, e, f] = self.matrix;
         let dx = x - self.pivot[0];
@@ -53,7 +48,6 @@ impl Transform {
     pub fn translation(&self) -> Option<(f64, f64)> {
         let [a, b, c, d, e, f] = self.matrix;
         if (a - 1.0).abs() < 1e-9 && b.abs() < 1e-9 && c.abs() < 1e-9 && (d - 1.0).abs() < 1e-9 {
-            // 枢轴对纯平移无影响。
             Some((e, f))
         } else {
             None
@@ -174,9 +168,6 @@ pub enum ObjectType {
     /// 对象组。
     Group,
     /// **路径**（设计 792 的 `path_edit` 与 11.1 的「矢量」所依赖的对象类型 ✓）。
-    ///
-    /// 与常见钢笔工具一致 ✓），`data.closed` 为布尔 ✓；相邻节点之间是**三次贝塞尔** ✓。
-    /// 于是笔刷参数、appearance、选区约束**全部自动继承** ✓，不需要第二套光栅器 ✓。
     Path,
 }
 
@@ -198,16 +189,12 @@ impl ObjectType {
 }
 
 /// 对象（设计文档 4.2）。
-///
-/// `versions` 与 `current_version` 记录该对象的有效原子链；
-/// 类型专属字段（points、geometry、text、params 等）存放在 `data` 中。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     /// 对象 id。
     pub id: ObjectId,
 
     /// **★ 加入顺序（2026-10-15 加 ✓）★**：来自创建它的那个原子的 `seq` ✓
-    ///
     #[serde(default)]
     pub seq: crate::ids::Seq,
     /// 所属图层（权威归属，设计文档 4.1）。
@@ -222,7 +209,6 @@ pub struct Object {
     #[serde(default = "default_true")]
     pub visible: bool,
     /// 启用（bypass 开关，G-03）：false 的对象渲染时跳过；缺省启用，
-    /// 老文档无此键时按 true 读（与 `visible` 同口径）。
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// 锁定。
@@ -273,7 +259,6 @@ impl Object {
 #[serde(rename_all = "snake_case")]
 pub enum MaskPatchOp {
     /// 笔刷沉积插值：`m_new = div255(m_old * (255 - d) + target * d)`，
-    /// 其中 `d` 为该像素的笔刷沉积度（0..255，存在 blob 里）。
     LerpDeposit,
     /// 阈值压缩快照：直接用 blob 里的灰度值替换该 bbox 内的蒙版值。
     ReplaceAll,
@@ -289,7 +274,6 @@ pub struct MaskPatchMeta {
     /// 合成操作。
     pub op: MaskPatchOp,
     /// 8 位灰度（L8）PNG 的 blob 哈希。
-    /// `LerpDeposit` 时存的是笔刷沉积度 `d`，`ReplaceAll` 时存的是绝对蒙版值。
     pub blob: BlobHash,
 }
 
@@ -320,7 +304,6 @@ pub struct Selection {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blobs: Vec<BlobHash>,
     /// 蒙版画笔的位图增量链（`paint_mask` 追加；`fold` 只做元数据折叠，不解码）。
-    /// 为空表示纯几何蒙版，走原有几何渲染路径。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patches: Vec<MaskPatchMeta>,
     /// 创建它的原子。
@@ -337,10 +320,6 @@ impl Selection {
     }
 
     /// 蒙版/选区的结构化指纹（渲染缓存用）。
-    ///
-    /// 代替 `format!("{self:?}")` —— Debug 字符串含全部字段且分配内存，
-    /// 位图化后会爆炸。只哈希影响渲染的字段；`deleted_by` 必须进指纹
-    /// （tombstone 后缓存须失效）。
     pub fn hash_fingerprint<H: std::hash::Hasher>(&self, h: &mut H) {
         use std::hash::Hash;
         self.id.hash(h);
@@ -353,9 +332,7 @@ impl Selection {
         self.mode.hash(h);
         self.linked_layer.hash(h);
         self.refined_edges.hash(h);
-        // 几何底座指纹（canonical JSON 字符串）。
         self.shape.to_string().hash(h);
-        // 位图笔迹指纹：内容寻址的 blob 哈希 + patch 元数据，O(patches) 极小。
         self.blobs.hash(h);
         for patch in &self.patches {
             patch.bbox.hash(h);
@@ -476,10 +453,6 @@ pub struct DeclareHead {
 }
 
 /// **★ 命名锚点（真机报告 2026-10-15：跨会话"错位"的解药）★**
-///
-/// 起稿阶段 `set_anchor` 定死左眼/右眼/鼻尖/嘴角 ✓，之后**所有会话**（以及**重启之后** ✓）
-/// 都用 `get_anchors` 读回**同一组坐标** ✓，不许重新估算 ✓。
-///
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Anchor {
     /// 画布坐标 x（逻辑像素 ✓，与 `points` 同一坐标系 ✓）。
@@ -510,7 +483,6 @@ pub struct DocumentState {
     #[serde(default)]
     pub background: Value,
     /// **★ 命名锚点（2026-10-15 真机报告）★**：`名称 => 坐标`，随文档持久化 ✓。
-    ///
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub anchors: BTreeMap<String, Anchor>,
     /// 介质。
@@ -571,10 +543,6 @@ impl Default for DocumentState {
 }
 
 /// **图层的内容指纹** ✓（第 99 轮 ✓）—— **纯函数** ✓，目标第 4 条（懒合成）的**失效信号** ✓。
-///
-/// * 加上**层自身**的属性：`z_index`／`visible`／`opacity`／`blend_mode`／`clipping_mask`／
-///
-/// **但绝不会让结果错** ✗？**——错** ✗：碰撞 ⇒ **误判"没变" ⇒ 返回旧像素 ⇒ 撒谎** ✗✓）
 pub fn layer_content_fingerprint(state: &DocumentState, layer_id: &str) -> u64 {
     /// FNV-1a 64 的**偏移基**与**质数** ✓（标准值 ✓）。
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -693,7 +661,6 @@ impl DocumentState {
     }
 
     /// 选区是否存活（未被 tombstone 删除）。
-    ///
     pub fn selection_alive(&self, selection_id: &str) -> bool {
         self.selections
             .get(selection_id)
@@ -711,8 +678,6 @@ impl DocumentState {
     }
 
     /// 活跃 blob Manifest：当前折叠状态引用的全部 blob（设计文档 6.3）。
-    ///
-    /// Manifest 的角色是**活跃集标记与冷热迁移依据，不是 GC 根集**。
     pub fn active_blob_manifest(&self) -> BTreeSet<BlobHash> {
         let mut manifest = BTreeSet::new();
         for layer in self.layers.values().filter(|l| !l.is_deleted()) {
@@ -734,9 +699,6 @@ impl DocumentState {
     }
 
     /// 比较文档内容，忽略折叠元数据（head 指针）。
-    ///
-    /// 用于 `revert` / `reapply` 往返等语义等价断言：撤销与恢复不改变文档内容，
-    /// 只改变 head 指针。
     pub fn same_content(&self, other: &Self) -> bool {
         let mut left = self.clone();
         let mut right = other.clone();
@@ -748,11 +710,8 @@ impl DocumentState {
     }
 
     /// 结构不变量检查：折叠结果中不得存在指向已失效实体的引用（设计文档 5.3）。
-    ///
-    /// 返回全部违规项，属性测试断言其为空。
     pub fn violations(&self) -> Vec<Violation> {
         let mut violations = Vec::new();
-        // 仅存活实体需要满足引用完整性：已 tombstone 的图层/对象不再是活引用。
         for layer in self.layers.values().filter(|l| !l.is_deleted()) {
             if let Some(parent) = &layer.parent_id {
                 match self.layers.get(parent) {
@@ -787,7 +746,6 @@ impl DocumentState {
                 }
             }
         }
-        // 图层组父链环检测。
         for layer in self.layers.values().filter(|l| !l.is_deleted()) {
             let mut seen = BTreeSet::new();
             let mut cursor = layer.parent_id.clone();
@@ -986,7 +944,6 @@ mod tests {
     }
 
     /// G-03 bypass：老文档（无 `enabled` 键）反序列化后缺省启用；
-    /// 显式 false 读回 false（往返不丢）。
     #[test]
     fn object_enabled_defaults_to_true_for_old_documents() {
         let old: Object = serde_json::from_value(json!({
@@ -1018,7 +975,6 @@ mod tests {
         state.objects.insert("o1".into(), object("o1", "l1", 0));
         assert!(state.is_consistent());
 
-        // 对象指向不存在的图层。
         state
             .objects
             .insert("o_bad".into(), object("o_bad", "l_missing", 1));
@@ -1029,7 +985,6 @@ mod tests {
                 if owner == "o_bad" && missing == "l_missing"
         )));
 
-        // 图层组父链成环。
         let mut child = layer("child", 1);
         child.parent_id = Some("parent".into());
         let mut parent = layer("parent", 2);

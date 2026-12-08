@@ -1,30 +1,10 @@
 //! 镜头校正数学（设计 5.9.2／5.9.3／5.9.6，第四包）：标定插值、
-//! 画幅换算、三项校正的评估（暗角增益场 / 畸变+TCA 复合 warp /
-//! 自动裁剪），以及「解析结果 ↔ 落账 profile」的双向构造——导入期
-//! 与取图期共用这一份实现，参数口径不许有第二个出处。
-//!
-//! 模型口径（与 Lensfun 公开文档一致，代码为自写实现）：
-//! - 畸变只认 PTLens：`r_d = r_u·((1−a−b−c) + c·r_u + b·r_u² + a·r_u³)`，
-//!   r 为半对角归一化半径；poly3 等其他模型的条目**跳过并留痕**。
-//! - 暗角只认 pa：`V(r) = 1 + k1·r² + k2·r⁴ + k3·r⁶`，增益 `1/V(r)`。
-//! - TCA：linear `r_R = vr·r, r_B = vb·r`；poly3 另加三次项
-//!   `+ br·r³ / + bb·r³`；G 为参照通道（系数恒 1）。
-//! - 画幅换算：`r_model = r_img·(C_cal/C_img)`——在标定口径里评估
-//!   完再折回像面，等价于多项式系数按 s 的幂缩放（暗角 k 按
-//!   s²/s⁴/s⁶、TCA 三次项按 s²），本模块在构造 plan 时一次性折算，
-//!   评估路径只剩像面口径一种，防两处换算不一致。
 
 use crate::frame::{
     AppliedLensProfile, LensCorrectionPlan, LensExif, TcaParams, VignetteModel, WarpModel,
     WarpRectilinearSet,
 };
 use crate::lens_db::{DistortionEntry, LensEntry, TcaEntry, VignettingEntry};
-
-// ---------------------------------------------------------------------------
-// 插值（设计 5.9.3）：畸变/TCA 对焦距线性；暗角三维（焦距线性、
-// 光圈 log2 EV 线性、距离 1/D 线性）。范围外一律钳到端档（clamp），
-// 不外推——外推径向多项式是经典的画面爆炸源。
-// ---------------------------------------------------------------------------
 
 /// 在有序刻度上找包围区间与局部权重 t∈[0,1]（范围外钳到端点）。
 fn bracket(scale: &[f32], x: f32) -> (usize, usize, f32) {
@@ -122,7 +102,6 @@ pub fn interpolate_tca(entries: &[TcaEntry], focal: f32) -> Option<TcaParams> {
     let (poly_b, vb) = at(scale[i1]);
     let mix = |a: f32, b: f32| a + (b - a) * t;
     Some(TcaParams {
-        // 两端模型不一致时按 poly3 处理（三次项在一端为 0，插值仍连续）。
         poly3: poly_a || poly_b,
         vr: mix(va[0], vb[0]),
         vb: mix(va[1], vb[1]),
@@ -141,9 +120,6 @@ pub struct VignettingInterp {
 }
 
 /// 暗角三维插值：先在每个包围焦距档内做 (光圈 log2, 距离 1/D) 双线性，
-/// 再对焦距线性混合。某焦距档内网格不全（缺角）时该档退化为同空间的
-/// 反距离加权（幂 2）——真实 Lensfun 数据个别焦距档确有缺格，静默
-/// 丢掉整项比降级插值更糟；网格齐全时走精确双线性，判据按此对账。
 pub fn interpolate_vignetting(
     entries: &[VignettingEntry],
     focal: f32,
@@ -186,8 +162,6 @@ pub fn interpolate_vignetting(
             return None;
         }
         let aps = sorted_unique(points.iter().map(|e| e.aperture));
-        // 距离轴按 1/D 排：倒数升序 ⇔ 距离降序，bracket 的下标要与
-        // 取值数组严格同序，下面取角点时按这份顺序回查原距离。
         let dists_desc = {
             let mut v = sorted_unique(points.iter().map(|e| e.distance));
             v.reverse();
@@ -199,9 +173,6 @@ pub fn interpolate_vignetting(
                 .find(|e| (e.aperture - ap).abs() < 1e-6 && (e.distance - d).abs() < 1e-6)
                 .map(|e| [e.k1, e.k2, e.k3])
         };
-        // 插值空间（设计 5.9.3）：光圈走 log2 EV、距离走 1/D——
-        // bracket 必须在变换后的刻度上找区间，拿原值线性找档会把
-        // 中点算偏（本函数的第一个判据就是为此而写）。
         let aps_log: Vec<f32> = aps.iter().map(|&a| libm::log2f(a)).collect();
         let dists_rec: Vec<f32> = dists_desc.iter().map(|&d| 1.0 / d).collect();
         let (a0, a1, ta) = bracket(&aps_log, libm::log2f(target_ap));
@@ -218,8 +189,6 @@ pub fn interpolate_vignetting(
             let hi = lerp3(c[2], c[3], td);
             return Some(lerp3(lo, hi, ta));
         }
-        // 网格缺角：(log2 光圈, 1/距离) 空间反距离加权（目标点与样本
-        // 重合时直接取该样本，避免 0 距离奇点）。
         let tx = libm::log2f(target_ap);
         let ty = 1.0 / target_dist;
         let mut sum = [0.0f32; 3];
@@ -260,13 +229,7 @@ pub fn interpolate_vignetting(
     })
 }
 
-// ---------------------------------------------------------------------------
-// 解析：库条目 + 拍摄参数 → 三项参数（库原样口径）+ 逐项状态。
-// 文件自带校正的合并在 import 层做（逐项优先），本层只管库一侧。
-// ---------------------------------------------------------------------------
-
 /// 一支镜头在本次拍摄参数下的解析结果（参数仍是库原样/标定口径，
-/// 画幅折算在构造 plan 时做）。
 pub struct LensfunResolution {
     pub distortion: Option<[f32; 3]>,
     pub distortion_skipped_non_ptlens: bool,
@@ -278,7 +241,6 @@ pub struct LensfunResolution {
 }
 
 /// 把库条目按拍摄参数解析成三项参数；焦距缺失 ⇒ `None`（无从插值，
-/// 自动与手动路径都一样——手动只定镜头身份，不编焦距）。
 pub fn resolve_lensfun(entry: &LensEntry, exif: &LensExif) -> Option<LensfunResolution> {
     let focal = exif.focal_mm?;
     if !focal.is_finite() || focal <= 0.0 {
@@ -303,23 +265,13 @@ pub fn resolve_lensfun(entry: &LensEntry, exif: &LensExif) -> Option<LensfunReso
     })
 }
 
-// ---------------------------------------------------------------------------
-// plan 构造（像面折算的唯一出处）：导入期与取图期（凭 profile 重建）
-// 都经这里，评估函数只认像面口径的 plan。
-// ---------------------------------------------------------------------------
-
 /// pa 参数的画幅折算：V 的自变量 r 按 s 放大 ⇒ k1 按 s²、k2 按
-/// s⁴、k3 按 s⁶ 折算后，同一多项式在像面 r 上成立。
 pub fn pa_effective(k: [f32; 3], s: f32) -> [f32; 3] {
     let s2 = s * s;
     [k[0] * s2, k[1] * s2 * s2, k[2] * s2 * s2 * s2]
 }
 
 /// 由（三项参数 + 各项来源 + 文件校正参数）组装 plan 与落账 profile。
-/// 来源逐项取值："lensfun" / "file_opcode" / "none" /
-/// "skipped_non_ptlens"（仅 distortion）。crop_scale 由调用方在拿到
-/// 帧尺寸后用 `auto_crop_scale` 算定再回填 profile（plan 本身不存
-/// scale，评估时由 develop 现算——同一个函数，两处同值）。
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_and_profile(
     distortion: Option<[f32; 3]>,
@@ -335,8 +287,6 @@ pub fn build_plan_and_profile(
     matched_via: &str,
     focal_mm_effective: Option<f32>,
 ) -> (LensCorrectionPlan, AppliedLensProfile) {
-    // 先凭引用把 profile 用的 opcode JSON 组好（file_warp/file_vignette
-    // 随后要 move 进 plan，先借用后移动，顺序不许反）。
     let opcode_json = if file_warp.is_some() || file_vignette.is_some() {
         let mut obj = serde_json::Map::new();
         if let Some((sets, center)) = &file_warp {
@@ -361,15 +311,11 @@ pub fn build_plan_and_profile(
         None
     };
     let mut plan = LensCorrectionPlan::default();
-    // 暗角：逐项优先已由调用方裁决——传进来的二选一。
     if let Some((k, center)) = file_vignette {
         plan.vignette = Some(VignetteModel::OpcodeGain { k, center });
     } else if let Some(pa) = vignetting_pa {
         plan.vignette = Some(VignetteModel::Pa(pa_effective(pa, crop_ratio)));
     }
-    // warp：文件 WarpRectilinear 在场即整项由它承担（畸变+逐平面
-    // 色差同在一个 opcode 里，库 TCA 不叠加——调用方在这种情况
-    // 下不会把库 TCA 传进来，见 import 的逐项裁决）。
     if let Some((sets, center)) = file_warp {
         plan.warp = Some(WarpModel::OpcodeWarp { sets, center });
     } else if distortion.is_some() || tca.is_some() {
@@ -403,10 +349,6 @@ pub fn build_plan_and_profile(
 }
 
 /// 取图期重建 ＋ **点名丢了哪几项**（第 1440 轮审计）。
-///
-/// 剩下那一项照样成 `Some`，被丢的那项（例如记为 `file_opcode` 却解析不出
-/// 参数的暗角）**没人知道** ⇒ 重放悄悄改了像素。返回的 `dropped` 逐项点名，
-/// 调用方必须把它变成可见警告（不许吞掉）。
 pub fn plan_from_applied_report(
     profile: &AppliedLensProfile,
 ) -> (Option<LensCorrectionPlan>, Vec<&'static str>) {
@@ -419,7 +361,6 @@ pub fn plan_from_applied_report(
             .unwrap_or("none")
             .to_string()
     };
-    // 文件校正参数（profile.opcode 的 JSON 原文）→ 结构。
     let file_warp = profile.opcode.as_ref().and_then(|op| {
         let warp = op.get("warp_rectilinear")?;
         let sets_json = warp.get("sets")?.as_array()?;
@@ -503,16 +444,9 @@ pub fn plan_from_applied_report(
 }
 
 /// 取图期重建：凭落账 profile 还原 plan（与导入期同一套折算）。
-/// profile 残缺到无法重建任一项 ⇒ 返回能重建的部分；三项全无 ⇒ None。
 pub fn plan_from_applied(profile: &AppliedLensProfile) -> Option<LensCorrectionPlan> {
     plan_from_applied_report(profile).0
 }
-
-// ---------------------------------------------------------------------------
-// 评估：暗角增益场 / warp 源坐标 / 自动裁剪 scale。
-// 坐标约定与 develop 其余步骤一致：像素中心在整数坐标，画面中心
-// ((w−1)/2, (h−1)/2)，半对角 = 中心到角点的距离。
-// ---------------------------------------------------------------------------
 
 /// 画面中心与半对角（像素）。
 fn frame_geometry(width: usize, height: usize) -> (f32, f32, f32) {
@@ -522,7 +456,6 @@ fn frame_geometry(width: usize, height: usize) -> (f32, f32, f32) {
 }
 
 /// 逐像素暗角增益场（与步骤 ② 施加的乘子同一份；同一份场还要喂
-/// ④′ 的高光阈值——设计 5.5 的接线义务，第四包履约点）。
 pub fn vignette_gain_field(model: &VignetteModel, width: usize, height: usize) -> Vec<f32> {
     let (cx, cy, half_diag) = frame_geometry(width, height);
     let mut field = vec![1.0f32; width * height];
@@ -535,14 +468,11 @@ pub fn vignette_gain_field(model: &VignetteModel, width: usize, height: usize) -
                     let r = libm::sqrtf(dx * dx + dy * dy) / half_diag;
                     let r2 = r * r;
                     let v = 1.0 + k[0] * r2 + k[1] * r2 * r2 + k[2] * r2 * r2 * r2;
-                    // V ≤ 0 是标定外推病态（增益发散）：钳到 20 倍增益
-                    // 并保持正有限（highlight_recover 的场合法性要求）。
                     field[y * width + x] = 1.0 / v.max(0.05);
                 }
             }
         }
         VignetteModel::OpcodeGain { k, center } => {
-            // DNG 口径：光心按归一化坐标定位，m = 光心到最远角点距离。
             let ox = center[0] * (width as f32 - 1.0);
             let oy = center[1] * (height as f32 - 1.0);
             let mut m = 0.0f32;
@@ -580,8 +510,6 @@ pub fn vignette_gain_field(model: &VignetteModel, width: usize, height: usize) -
 }
 
 /// warp 评估：输出像素 (x, y) 第 `channel` 通道应从源图哪个坐标采样
-/// （浮点像素坐标）。`crop_scale` ≥ 1：输出采样窗先绕画面中心按
-/// 1/scale 收缩（自动裁剪），再过 warp 模型。
 pub fn warp_source_coord(
     model: &WarpModel,
     channel: usize,
@@ -592,7 +520,6 @@ pub fn warp_source_coord(
     crop_scale: f32,
 ) -> (f32, f32) {
     let (cx, cy, half_diag) = frame_geometry(width, height);
-    // 自动裁剪的收缩（两模型共用同一语义）。
     let ox = cx + (x - cx) / crop_scale;
     let oy = cy + (y - cy) / crop_scale;
     match *model {
@@ -601,17 +528,13 @@ pub fn warp_source_coord(
             tca,
             crop_ratio: s,
         } => {
-            // 像面归一化位移 → 标定口径（×s）评估 PTLens → 折回（÷s）。
             let dx = (ox - cx) / half_diag * s;
             let dy = (oy - cy) / half_diag * s;
             let r = libm::sqrtf(dx * dx + dy * dy);
             let poly = (1.0 - a - b - c) + c * r + b * r * r + a * r * r * r;
-            // 病态参数下 poly 可 ≤ 0（映射折叠）：钳到小正值，采样由
-            // reflect 兜底，不许坐标翻负翻出画面外无界。
             let poly = poly.max(0.05);
             let mut sx = dx * poly;
             let mut sy = dy * poly;
-            // TCA：对畸变后的半径按通道缩放（G=1 为参照）。
             if let Some(t) = tca {
                 let factor = match channel {
                     0 => {
@@ -636,9 +559,6 @@ pub fn warp_source_coord(
             (cx + sx / s * half_diag, cy + sy / s * half_diag)
         }
         WarpModel::OpcodeWarp { ref sets, center } => {
-            // DNG 规范公式（1.7 第 7 章 WarpRectilinear）：坐标先归一化
-            // 到光心系（分母 m = 光心到最远像素距离），径向 f 多项式 +
-            // 切向项给出源位移；逐平面系数即逐通道（含横向色差）。
             let ocx = center[0] * (width as f32 - 1.0);
             let ocy = center[1] * (height as f32 - 1.0);
             let mut m = 0.0f32;
@@ -671,13 +591,9 @@ pub fn warp_source_coord(
 }
 
 /// 自动裁剪 scale（语义对齐 render `geo_auto_crop_scale`：只放大
-/// ≥ 1、让 warp 后的采样不越出源图）。算法：在画面周界与对角射线
-/// 上密采样输出点，二分找最小 scale 使全部通道的源坐标落回源图
-/// 参数到顶仍越界时按上限执行、采样端 reflect 兜底（不许无限找）。
 pub fn auto_crop_scale(model: &WarpModel, width: usize, height: usize) -> f32 {
     let in_bounds = |scale: f32| -> bool {
         let (w, h) = (width as f32 - 1.0, height as f32 - 1.0);
-        // 采样集：周界（步长 ≤ 8px）+ 四条对角线 + 中心十字。
         let mut samples: Vec<(f32, f32)> = Vec::new();
         let step = 8.0f32;
         let mut t = 0.0;
@@ -728,8 +644,6 @@ mod tests {
     use crate::lens_db::LensEntry;
 
     fn vig_grid() -> Vec<VignettingEntry> {
-        // 规则网格：focal {18, 35} × aperture {4, 8} × distance {1, 10}，
-        // k1 = focal/100 + log2(ap)/10 + (1/dist)，其余 0——期望值可手算。
         let mut out = Vec::new();
         for &f in &[18.0f32, 35.0] {
             for &ap in &[4.0f32, 8.0] {
@@ -752,7 +666,6 @@ mod tests {
     #[test]
     fn vignetting_trilinear_midpoint_matches_hand_computation() {
         let entries = vig_grid();
-        // 中点：focal 26.5、aperture 2^2.5、distance 使 1/d = 0.55。
         let got =
             interpolate_vignetting(&entries, 26.5, Some(libm::powf(2.0, 2.5)), Some(1.0 / 0.55))
                 .unwrap();
@@ -793,7 +706,6 @@ mod tests {
         ];
         let mid = interpolate_distortion(&entries, 26.5);
         assert_eq!(mid.ptlens, Some([0.01, -0.02, 0.005]));
-        // 范围外钳到端档。
         let clamped = interpolate_distortion(&entries, 100.0);
         assert_eq!(clamped.ptlens, Some([0.0, 0.0, 0.0]));
         let poly = vec![DistortionEntry {
@@ -809,7 +721,6 @@ mod tests {
 
     #[test]
     fn crop_conversion_scales_pa_coefficients_by_powers() {
-        // s=2：k 按 4/16/64 缩放（同一 V 在像面 r 上成立的代数恒等）。
         assert_eq!(pa_effective([0.1, 0.2, 0.3], 2.0), [0.4, 3.2, 19.2]);
         assert_eq!(pa_effective([0.1, 0.2, 0.3], 1.0), [0.1, 0.2, 0.3]);
     }

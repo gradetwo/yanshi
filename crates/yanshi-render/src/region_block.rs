@@ -1,20 +1,4 @@
 //! **RegionBlock 缓存** ✓（设计 §8.4 ✓）—— 命中时直接给**已量化的 u8 显示像素** ✓。
-//!
-//! **为什么要它** ✓（本轮实测换来的 ✓）：512² 区域、缓存命中时，
-//! 光是"把 f16 线性像素重量化成 u8 显示像素"就要 **18.9ms／72 ns 每像素** ✗，
-//! 而**零层纯管线**就已经 30.5ms ✗（占总成本的约 70% ✓，内容每层只加 1.3ms ✓）。
-//! 设计 §6.1 写着"内存 tile 用 **f16 线性** ✓，**持久缓存与网络传输用 u8/WebP（显示空间）**" ✓
-//! ⇒ **命中时本就该直接给已量化的字节** ✓，不必每次重量化 ✗ —— 本模块就是这件事 ✓。
-//!
-//! **字段照设计 §8.4** ✓：`coord` ✓、`size` ✓、`data: bytes` ✓、`hash` ✓、`version_atom` ✓、
-//! `layers` / `objects` ✓。
-//!
-//! **本轮的范围与取舍（记录 ✓）**：设计里的 `size` 是 `32 | 64 | 128` 的**小块** ✓，
-//! 其用意是**局部增量更新**（§8.2/§8.3 ✓）；但要按块渲染就必须处理**滤镜外扩跨块**的问题 ✗——
-//! 那会让"分块与整幅不一致" ✗，而这是本项目的**硬不变量** ✓（代码里专门有外扩截断的告警 ✓）。
-//! 所以本轮先做**区域级**的字节缓存 ✓（`coord` = 区域原点 ✓、`size` = 区域边长 ✓），
-//! 它**没有任何分块一致性风险** ✓，并且正好消掉上面那 19ms ✓；
-//! **按 128² 小块 + 脏区重叠失效**留给下一步 ✓（那时才需要动外扩语义 ✓）。
 
 use std::collections::BTreeMap;
 
@@ -30,12 +14,8 @@ pub struct BlockKey {
     /// 区域高 ✓ —— **区域级用法必须有它** ✗：请求的 bbox 会被裁剪到画布内 ✓，
     pub h: u32,
     /// **期 4 `lod`**：取样档位（0 = 全分辨率）。键的 `w`/`h` 是**该档位的输出像素数**
-    /// （`ceil(请求宽 / 2^lod)`），不是文档像素——否则 `lod: 1` 的 50×50 与
-    /// `lod: 0` 的 50×50 会共用一个键、像素互串；`lod` 维本身也进键（同尺寸不同档
-    /// 也不能串）。判据：同 `(region, lod, fingerprint)` 二次导出命中。
     pub lod: u32,
     /// **★★★ 第 247 轮：**这块字节是**哪个图层范围**渲出来的 ✗ ★★★**
-    ///       ＋ **∴ 若**与整幅共用一个键**✗ ⇒ **∴ 命中时会把**别的图层的像素**当成这一层的返回** ✓
     pub scope: u64,
 }
 
@@ -46,8 +26,6 @@ impl BlockKey {
     }
 
     /// 由浮点 bbox 与 `lod` 档位归一化出键（期 4）：`w`/`h` 是该档位的输出像素数
-    /// （`ceil(请求宽 / 2^lod)`）；`lod == 0` 时与 [`BlockKey::from_bbox`] 相同。
-    /// `lod` 必须 ≤ 3（调用方 `export_png` 已校验）。
     pub fn from_bbox_lod(x: f64, y: f64, w: f64, h: f64, lod: u32) -> Self {
         debug_assert!(lod <= 3, "BlockKey::from_bbox_lod: lod 必须 ≤ 3");
         let step = 1u32 << lod;
@@ -62,7 +40,6 @@ impl BlockKey {
     }
 
     /// **把键限定到「只渲染某一层」**✗ ★（**第 247 轮 ✓）
-    ///
     #[must_use]
     pub fn with_scope(mut self, scope: u64) -> Self {
         self.scope = scope;
@@ -70,8 +47,6 @@ impl BlockKey {
     }
 
     /// **图层 id ⇒ 稳定的 scope 值 ✗**（**FNV-1a 64 ✓，与 `content_hash` 同一套常数 ✓）
-    ///
-    /// **∴ 且**绝不允许返回 `0`**✗（**那是"全幅"的保留值 ✓）⇒ **∴ 撞上 0 就换成 1** ✓ ★★
     #[must_use]
     pub fn layer_scope(layer_id: &str) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -118,17 +93,11 @@ pub struct RegionBlockStats {
 }
 
 /// **区域字节缓存** ✓（容量按块数计 ✓；`version_atom` 变了即视为失效 ✓）。
-///
-/// 全幅块 4K 是 33MB、8K 是 132MB，16 块可达 528MB。现为**块数 + 字节双上限**
-/// （缺省 `DEFAULT_MAX_BYTES = 64 MiB`）：超字节时按版本最旧淘汰；单块本身超
-/// 预算时仍保留这一块（与 `BufferPool` 的"至少保留一张"同理——缓存"有"比"全无"
-/// 好，超预算的块只影响本块，不会把别的块挤光）。
 #[derive(Debug)]
 pub struct RegionBlockCache {
     blocks: BTreeMap<BlockKey, RegionBlock>,
     capacity: usize,
     /// 当前所有块 `data` 字节之和（`put`／`get` 的过期丢弃／`invalidate_before`／
-    /// `clear` 都同步维护——`bytes()` 读它，不遍历）。
     bytes: usize,
     /// 字节上限（见模块说明）。
     max_bytes: usize,
@@ -136,7 +105,6 @@ pub struct RegionBlockCache {
 }
 
 /// 区域字节缓存的缺省字节上限：64 MiB（4K 全幅块 33MB 能进一块；8K 全幅块
-/// 132MB 靠"单块超预算仍保留"例外进一块；两块 4K 全幅 66MB > 上限 ⇒ 旧的被汰）。
 pub const DEFAULT_REGION_BLOCK_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 impl RegionBlockCache {
@@ -218,7 +186,6 @@ impl RegionBlockCache {
     }
 
     /// 淘汰版本锚最旧的一块（确定性：并列时按键序 ✓，不用 HashMap 的随机序 ✗）。
-    /// 返回是否真淘汰了一块。
     fn evict_oldest(&mut self, except: Option<BlockKey>) -> bool {
         let victim = self
             .blocks
@@ -308,31 +275,6 @@ pub fn content_hash(bytes: &[u8]) -> String {
 }
 
 /// **★ 区域指纹 ✓ ★**（第 465 轮 ✓，#1 第一期重构为每层子哈希结构）：
-///
-/// **结构（#1 第一期）**：文档指纹＝色彩空间＋底色＋各层子哈希（按层 id 排序组合）
-/// ＋选区集合（Debug 串排序后哈希）；每层子哈希＝层参数＋蒙版结构化指纹＋
-///
-/// **相对旧函数的两处有意差异**（哈希值本身会变，但区域缓存只在内存内用，
-/// 旧条目顶多一次未命中，不涉及落盘兼容）：
-/// * 去掉每对象的 `data` Debug 格式化：`data` 的一切改动都经 `supersede`
-///   推新 `current_version`（见 `crates/yanshi-core/src/fold.rs`），版本已
-///   覆盖内容；格式化整个 `data` 是每对象 `O(data 字节)` 的成本，正是本期
-///   要消的那一笔。**等价性口径**：旧函数能检出的变化（内容、重排、层参数、
-///   蒙版、选区、底色）新函数全能检出，见本模块测试。
-/// * 补上 `transform.pivot`：旧函数只哈希矩阵，而 `transform_primitive` 会把
-///   新函数检出（属正确性收紧）。
-///
-/// **诚实限定**：纯函数形态下没有可信的层变化信号（`Layer.updated_by` 只在
-/// 改图层元数据／重排时写，画一笔不写它，不能当层变化信号），故第一期的
-/// 实际收益是把每对象成本从 `O(data 字节)` 降到 `O(1)` 小常数，并建立每层
-/// 可独立校验的结构；真正的"只重算变化层"需要第二期的层索引.
-/// **单层子哈希**（[`region_fingerprint`] 的组成部分）：层参数＋蒙版结构化指纹
-/// ＋该层各对象的小元组（按对象 id 排序，与存储顺序无关）。
-///
-/// 层参数与旧函数同一集合：`id`、`updated_by`、`blend_mode`、`opacity`、
-/// `visible`、`clipping_mask`、`mask_id`、蒙版结构化指纹（`state.masks`）。
-/// 每对象贡献＝`(id, z_index, current_version, transform 矩阵＋枢轴位表示)`：
-/// R10 的教训）；`data` 不在内（版本已覆盖，见上）。
 pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core::Layer) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -367,12 +309,10 @@ pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core
 }
 
 /// **文档指纹**：色彩空间＋底色＋各层子哈希（按层 id 排序）＋选区集合。
-/// **整块渲染结果**（**含所有层 ✓**）⇒ **∴ 排除上层 ⇒ 改上层后**返回旧块 ✗ ⇒ **＝ 撒谎 ✓**
 pub fn region_fingerprint(state: &yanshi_core::DocumentState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", state.color_space).hash(&mut h);
-    // ⇒ **表现**：「改了底色画面却不动」（本工具集成测试当场抓住 ✓）。
     format!("{:?}", state.background).hash(&mut h);
     let mut layers: Vec<&yanshi_core::Layer> = state.alive_layers();
     layers.sort_by(|a, b| a.id.cmp(&b.id));
@@ -458,7 +398,6 @@ mod tests {
     }
 
     /// **只改 `z_index`，指纹必须变（Y-08 期 4，R10）**：重排只改 z，
-    /// 渲染当成缓存命中，发旧像素（"排了但画面不动"）。
     #[test]
     fn fingerprint_changes_when_only_z_index_changes() {
         use serde_json::json;
@@ -525,7 +464,6 @@ mod tests {
     }
 
     /// **只改底色，指纹必须变（`rebackground`）**：底色是复合基底 ⇒ 改它不改
-    /// （本工具集成测试当场抓住：改底色后中心像素仍是白 ✗。）
     #[test]
     fn fingerprint_changes_when_only_background_changes() {
         use serde_json::json;
@@ -575,10 +513,8 @@ mod tests {
     }
 
     /// **RSS 修复 paint-rss：字节上限淘汰最旧的块，且 `bytes()` 与内容一致**。
-    ///
     #[test]
     fn byte_budget_evicts_the_oldest_block() {
-        // 预算 2 MiB；每块 1 MiB（512×512×4 B）。
         let mut cache = RegionBlockCache::new_with_byte_budget(16, 2 * 1024 * 1024);
         let a = BlockKey::from_bbox(0.0, 0.0, 512.0, 512.0);
         let b = BlockKey::from_bbox(512.0, 0.0, 512.0, 512.0);
@@ -609,17 +545,14 @@ mod tests {
     }
 
     /// **RSS 修复 paint-rss：同键覆盖与过期丢弃都要维护 `bytes()`**（恒等式：
-    /// `bytes()` 恒等于各块 `data.len()` 之和，判据不靠"数一遍"而靠记账一致）。
     #[test]
     fn bytes_accounting_survives_overwrite_and_stale_drop() {
         let mut cache = RegionBlockCache::new(16);
         let key = BlockKey::from_bbox(0.0, 0.0, 512.0, 512.0);
         cache.put(block(key, 7, 200));
         assert_eq!(cache.bytes(), 1024 * 1024);
-        // 同键同尺寸覆盖：字节数不变。
         cache.put(block(key, 7, 201));
         assert_eq!(cache.bytes(), 1024 * 1024, "同键覆盖不得虚增字节");
-        // 版本一变再取：旧块被当过期丢弃，字节归零。
         assert!(cache.get(key, 8).is_none());
         assert_eq!(cache.bytes(), 0, "过期丢弃后字节应归零");
         assert_eq!(cache.len(), 0);
@@ -695,7 +628,6 @@ mod tests {
     }
 
     /// **只改 B 层时 A 层子哈希不变、文档指纹变**（#1 第一期）：
-    /// 每层子哈希独立可验，是"只重算变化层"的结构前提。
     #[test]
     fn layer_fingerprint_stable_when_other_layer_changes() {
         let mut state = tb_state();
@@ -718,7 +650,6 @@ mod tests {
     }
 
     /// **只改变换（不推版本）指纹必须变**（#1 第一期；旧函数已含矩阵，
-    /// 此条守住回归）。
     #[test]
     fn fingerprint_detects_transform_only_change() {
         let mut state = tb_state();
@@ -764,7 +695,6 @@ mod tests {
     }
 
     /// **指纹与对象插入顺序无关**（#1 第一期）：层子哈希按对象 id 排序后
-    /// 组合；去掉排序时两份插入顺序相反的状态（8 对象）极大概率哈希不同。
     #[test]
     fn fingerprint_order_independent_of_insertion_order() {
         let mut state1 = yanshi_core::DocumentState::empty();

@@ -1,9 +1,4 @@
 //! **冲突图层的持久性** ✓（第 1440 轮审计）：`ensure_conflict_layer` 往内存日志里
-//! 追加了一枚系统 `create_layer` 原子并广播 ✓ —— 可它**不是**那次提交的结果原子 ✓，
-//! 冲突路径整体返回 `Err` ⇒ `Workspace::commit_timed` 的 `journal(...)` 被 `?` 跳过 ✗
-//! ⇒ **内存里有、磁盘上没有** ✗ ⇒ 重启后错误回执里承诺过的冲突图层**凭空消失** ✗。
-//!
-//! 本文件先让症状**当场红** ✓（修复前），修完后必须绿 ✓。
 
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind};
@@ -108,7 +103,6 @@ fn the_conflict_layer_survives_a_reopen_from_disk() {
 }
 
 /// **重开之后的第一次提交只许追加** ✗新原子 ✓，**不许把历史重写一遍** ✗（第 1440 轮 ✓）。
-///
 #[test]
 fn reopening_then_committing_appends_only_the_new_atom() {
     let root = temp_root("append_only");

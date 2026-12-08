@@ -1,31 +1,9 @@
 //! **区域作画量热力图 `stroke_heatmap`**（反馈报告 §5.6；分诊：无热力图工具，
-//! `analyze_region` 只给主色／亮度／冷暖比，不含笔数与墨量分布）。
-//!
-//! **⇒ 语义**：参数形状与 `render_region`／`analyze_region` 一致，`{x, y, w, h}`
-//! 或 `[x, y, w, h]`，画布像素、左上角原点；网格缺省边长 64，格数上限 10000。
-//! 每格给 `strokes`（进该格的去重前笔数：一笔进多格时每格计 1）／`points`（落
-//! 在该格的控制点数）／`ink_mass`（烘焙位图 tile 在该格内的 alpha 求和）。
-//! **⇒ 合计恒等式**：`total_strokes` 是去重笔数（≤ 各格 `strokes` 之和）；
-//! `total_points = Σ 格 points`；`total_ink_mass = Σ 格 ink_mass`；区域盖住整笔
-//! tile 时 `total_ink_mass` 等于该笔回执的 `ink_mass`。
-//! **⇒ 口径缺口**：`medium_stroke` 的介质笔是无 `source` 的 `ImportImage` 原子，
-//! 不在日志扫描内 ⇒ 热力图漏介质笔（本文件以同形的 `import_image` 钉住“导入图
-//! 不是笔”）；`draw_stroke` 笔无 tile ⇒ 只计笔数与点数，墨量不含它们
-//! （`strokes_without_ink` 计缺口笔数）。
-//! **⇒ 几何口径**（画布 200×200，`draw_stroke` 的 `region` =
-//! 点列包围盒向外扩 `size / 2 + 2`）：笔 A `[[10,10],[30,10]] size 5` ⇒
-//! `bbox {x: 5.5, y: 5.5, w: 29, h: 9}`；笔 B `[[150,150],[170,150]] size 5` ⇒
-//! `bbox {x: 145.5, y: 145.5, w: 29, h: 9}`（与 f48 同口径）。
-//!
-//! **⇒ 变异**：把墨量改成“整笔回执值平摊到各格”⇒ 笔刷双格测试红（格 ink 不再等于
-//! 回执）；把扫描改成“只认点列”⇒ 跨格笔的 `total_strokes` 去重测试红；把
-//! `strokes_without_ink` 改成恒 0 ⇒ 矢量笔测试红；把上限 10000 删掉 ⇒ 超限测试红。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -97,7 +75,6 @@ fn known_draw_strokes_land_in_the_right_cells_with_zero_ink() {
     assert_eq!(map["cols"], json!(2), "{map}");
     assert_eq!(map["rows"], json!(2), "{map}");
     assert_eq!(map["cells"].as_array().unwrap().len(), 4, "{map}");
-    // 近处一笔：两点都在 (0,0) 格，矢量笔无墨量，缺口计 1。
     assert_eq!(map["total_strokes"], json!(1), "{map}");
     assert_eq!(map["total_points"], json!(2), "{map}");
     assert_eq!(map["total_ink_mass"], json!(0), "{map}");
@@ -105,7 +82,6 @@ fn known_draw_strokes_land_in_the_right_cells_with_zero_ink() {
     assert_eq!(cell(&map, 0, 0)["strokes"], json!(1), "{map}");
     assert_eq!(cell(&map, 0, 0)["points"], json!(2), "{map}");
     assert_eq!(cell(&map, 0, 0)["ink_mass"], json!(0), "{map}");
-    // 其余三格全 0：远处一笔在区域外，空白格也是 0。
     for (col, row) in [(1, 0), (0, 1), (1, 1)] {
         assert_eq!(cell(&map, col, row)["strokes"], json!(0), "{map}");
         assert_eq!(cell(&map, col, row)["points"], json!(0), "{map}");
@@ -123,7 +99,6 @@ fn a_stroke_across_cells_counts_once_in_total_but_once_per_cell() {
         json!({"region": {"x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0}, "cell_size": 50.0}),
     );
     assert_eq!(map["ok"], json!(true), "{map}");
-    // 两点分属 (0,0) 与 (1,0) 两格；合计去重仍是 1 笔。
     assert_eq!(cell(&map, 0, 0)["strokes"], json!(1), "{map}");
     assert_eq!(cell(&map, 0, 0)["points"], json!(1), "{map}");
     assert_eq!(cell(&map, 1, 0)["strokes"], json!(1), "{map}");
@@ -192,7 +167,6 @@ fn default_cell_size_is_64_and_edge_cells_are_clipped() {
     assert_eq!(map["cell_size"], json!(64.0), "{map}");
     assert_eq!(map["cols"], json!(2), "{map}");
     assert_eq!(map["rows"], json!(2), "{map}");
-    // 边缘格按区域边界裁剪：100 = 64 + 36。
     assert_eq!(cell(&map, 1, 0)["x"], json!(64.0), "{map}");
     assert_eq!(cell(&map, 1, 0)["w"], json!(36.0), "{map}");
     assert_eq!(cell(&map, 1, 1)["y"], json!(64.0), "{map}");
@@ -205,25 +179,15 @@ fn malformed_region_and_cell_size_error_loudly_without_cells() {
     two_strokes(&mut workspace);
 
     let malformed = [
-        // 负宽。
         json!({"region": {"x": 0.0, "y": 0.0, "w": -10.0, "h": 50.0}}),
-        // 零高。
         json!({"region": {"x": 0.0, "y": 0.0, "w": 50.0, "h": 0.0}}),
-        // 缺字段。
         json!({"region": {"x": 0.0, "y": 0.0, "w": 50.0}}),
-        // 非数字。
         json!({"region": {"x": 0.0, "y": 0.0, "w": "wide", "h": 50.0}}),
-        // 数组长度不是 4。
         json!({"region": [0.0, 0.0, 50.0]}),
-        // 根本不是区域形状。
         json!({"region": "top-left"}),
-        // cell_size 为 0。
         json!({"region": {"x": 0.0, "y": 0.0, "w": 50.0, "h": 50.0}, "cell_size": 0.0}),
-        // cell_size 为负。
         json!({"region": {"x": 0.0, "y": 0.0, "w": 50.0, "h": 50.0}, "cell_size": -5.0}),
-        // cell_size 非数字。
         json!({"region": {"x": 0.0, "y": 0.0, "w": 50.0, "h": 50.0}, "cell_size": "wide"}),
-        // 格数超 10000：200×200 / 1 = 40000 格。
         json!({"region": {"x": 0.0, "y": 0.0, "w": 200.0, "h": 200.0}, "cell_size": 1.0}),
     ];
     for args in malformed {
@@ -270,7 +234,6 @@ fn imported_image_without_source_is_not_a_stroke() {
     let mut workspace = workspace();
     let created = call(&mut workspace, "create_layer", json!({"layer_id": "L"}));
     assert_eq!(created["ok"], json!(true), "{created}");
-    // 16×16 全不透明原图：与 medium_stroke 的原子同形（ImportImage、无 source）。
     let bytes: Vec<u8> = (0..16 * 16).flat_map(|_| [200u8, 30, 40, 255]).collect();
     let blob = workspace
         .store()
@@ -359,8 +322,6 @@ fn brush_strokes_report_exact_receipt_ink_per_cell() {
     let mut workspace = brush_workspace(&root);
     let created = brush_call(&mut workspace, "create_layer", json!({"layer_id": "L"}));
     assert_eq!(created["ok"], json!(true), "{created}");
-    // 两笔分处两格：b1 的 tile 在 x 10..90、y 30..90（(0,0) 格内）；b2 的 tile
-    // 在 x 310..390、y 120..180（(3,1) 格内）。边距留足，tile 不会跨格。
     let first = brush_call(
         &mut workspace,
         "brush_stroke",
@@ -390,7 +351,6 @@ fn brush_strokes_report_exact_receipt_ink_per_cell() {
     assert_eq!(map["rows"], json!(2), "{map}");
     assert_eq!(map["total_strokes"], json!(2), "{map}");
     assert_eq!(map["strokes_without_ink"], json!(0), "{map}");
-    // 且每格墨量精确等于对应那笔的回执值（不是“大于 0”这种安慰剂断言）。
     assert_eq!(
         map["total_ink_mass"],
         json!(ink_first + ink_second),
@@ -400,7 +360,6 @@ fn brush_strokes_report_exact_receipt_ink_per_cell() {
     assert_eq!(cell(&map, 0, 0)["strokes"], json!(1), "{map}");
     assert_eq!(cell(&map, 3, 1)["ink_mass"], json!(ink_second), "{map}");
     assert_eq!(cell(&map, 3, 1)["strokes"], json!(1), "{map}");
-    // 其余格全 0（笔数与墨量双 0）。
     for (col, row) in [(1, 0), (2, 0), (3, 0), (0, 1), (1, 1), (2, 1)] {
         assert_eq!(cell(&map, col, row)["strokes"], json!(0), "{map}");
         assert_eq!(cell(&map, col, row)["ink_mass"], json!(0), "{map}");

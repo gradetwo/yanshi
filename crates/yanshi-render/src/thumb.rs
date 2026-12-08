@@ -1,12 +1,4 @@
 //! 缩略图管线（设计文档 7 章）。
-//!
-//! 原子 → L2 状态 → ThumbState → ThumbBlock → 缩略图输出。
-//!
-//! - 分类与尺寸遵循 7.2：`doc_thumb` 64/128/256、`layer_thumb` 32/64、
-//!   `object_thumb` 16/32、`history_thumb` 32/64、`selection_thumb` 32。
-//! - 7.4 增量更新：缩略图分块（32×32），只重渲染 dirty 块。
-//! - 7.3 渲染方式：本模块实现「全分辨率降采样」（第 3 项）。
-//!   「对象重投影」与「低分辨率直接渲染」需要缩放渲染路径，属后续工作。
 
 use crate::buffer::Buffer;
 use crate::color::linear_premul_to_u8x4;
@@ -178,9 +170,6 @@ impl Thumb {
     }
 
     /// 内容在缩略图内的排布（保持宽高比、居中，其余留空）。
-    ///
-    /// 设计文档只规定缩略图边长（64/128/256 等），文档本身可能不是正方形；
-    /// 这里按“最长边适配 + 居中”排版，避免把内容拉伸变形。
     pub fn content_box(&self, doc_size: Bbox) -> Bbox {
         if doc_size.w <= 0.0 || doc_size.h <= 0.0 {
             return Bbox::new(0.0, 0.0, 0.0, 0.0);
@@ -211,7 +200,6 @@ impl Thumb {
         let y0 = (content.y + (doc_bbox.y - doc_size.y) * scale_y)
             .floor()
             .max(0.0) as u32;
-        // 右/下边界是开区间：用 `ceil - 1` 求最后一个被覆盖的像素。
         let x1 = (content.x + (doc_bbox.x + doc_bbox.w - doc_size.x) * scale_x)
             .ceil()
             .max(1.0) as u32;
@@ -248,7 +236,6 @@ impl Thumb {
     }
 
     /// 只刷新指定块，而 `source` **只覆盖文档的一部分** `source_doc` ✓（增量预览用）。
-    ///
     pub fn update_blocks_from_region(
         &mut self,
         source: &Buffer,
@@ -275,7 +262,6 @@ impl Thumb {
                     continue;
                 }
                 for thumb_x in start_x..end_x {
-                    // 缩略图内容区像素映射回源缓冲区的像素窗口。
                     let u0 = (thumb_x as f64 - content.x) / content.w;
                     let u1 = ((thumb_x + 1) as f64 - content.x) / content.w;
                     let v0 = (thumb_y as f64 - content.y) / content.h;
@@ -313,7 +299,6 @@ impl Thumb {
                             count += 1.0;
                         }
                     }
-                    // 若源窗口完全落在缓冲区之外，保持透明（不写入）。
                     if count == 0.0 {
                         continue;
                     }
@@ -336,8 +321,6 @@ impl Thumb {
 }
 
 /// 渲染一张缩略图（文档 / 图层 / 对象区域）。
-///
-/// `target` 为要生成缩略图的文档区域；`None` 表示整篇文档。
 pub fn render_thumbnail(
     renderer: &mut Renderer,
     state: &DocumentState,
@@ -479,7 +462,6 @@ mod tests {
             render_thumbnail(&mut renderer, &state, &store, ThumbKind::Doc64, None).unwrap();
         assert_eq!(thumb.size, 64);
         assert_eq!(thumb.rgba8.len(), 64 * 64 * 4);
-        // 左上区域是黑矩形，右下是白背景。
         let dark = thumb.pixel(4, 4).unwrap();
         assert!(dark[0] < 40, "{dark:?}");
         let light = thumb.pixel(60, 60).unwrap();
@@ -501,7 +483,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layer.size, 32);
-        // 目标区域整块都是黑矩形：四个角也是深色。
         assert!(layer.pixel(1, 1).unwrap()[0] < 40);
         assert!(layer.pixel(30, 30).unwrap()[0] < 40);
 
@@ -519,7 +500,6 @@ mod tests {
 
     #[test]
     fn non_square_documents_are_letterboxed() {
-        // 64×32 文档 → 64 方形缩略图：内容应为 64×32 居中，上下留空。
         let mut state = document_with_rect();
         state.width = 64;
         state.height = 32;
@@ -531,12 +511,10 @@ mod tests {
         assert_eq!((content.w, content.h), (64.0, 32.0));
         assert_eq!(content.y, 16.0, "纵向居中留白");
 
-        // 内容区之内有像素，之外透明。
         assert!(thumb.pixel(32, 32).unwrap()[3] > 0, "内容区内可见");
         assert_eq!(thumb.pixel(32, 4).unwrap(), [0, 0, 0, 0], "上方留白透明");
         assert_eq!(thumb.pixel(32, 60).unwrap(), [0, 0, 0, 0], "下方留白透明");
 
-        // dirty 块按内容区映射：整篇文档 → 覆盖全部块。
         let blocks = thumb.dirty_blocks_for(
             &Bbox::new(0.0, 0.0, 64.0, 32.0),
             Bbox::new(0.0, 0.0, 64.0, 32.0),
@@ -551,7 +529,6 @@ mod tests {
         let mut renderer = Renderer::new(TileGrid::new(32, 64, 64).unwrap());
         let full = render_thumbnail(&mut renderer, &state, &store, ThumbKind::Doc64, None).unwrap();
 
-        // 先渲染一份“空的”，再只更新 dirty 块。
         let region = Bbox::new(0.0, 0.0, 64.0, 64.0);
         let render = renderer.render_region(&state, &store, region).unwrap();
         let mut buffer = Buffer::new(0, 0, render.width, render.height);
@@ -573,7 +550,6 @@ mod tests {
         incremental.update_blocks(&buffer, region, &dirty);
         assert!(incremental.stats.blocks_rendered < incremental.stats.blocks_total);
 
-        // 只更新了 dirty 块：dirty 块内容与全量一致，其余保持透明。
         for (bx, by) in dirty {
             let bounds = incremental.block_bounds(bx, by);
             for y in (bounds.y as u32)..((bounds.y + bounds.h) as u32) {
@@ -587,7 +563,6 @@ mod tests {
             }
         }
 
-        // 更新全部块后与全量结果逐字节一致（幂等）。
         let mut again = Thumb::new(ThumbKind::Doc64);
         let all: BTreeSet<(u32, u32)> = (0..again.blocks_per_axis())
             .flat_map(|by| (0..again.blocks_per_axis()).map(move |bx| (bx, by)))
@@ -602,7 +577,6 @@ mod tests {
         let doc = Bbox::new(0.0, 0.0, 256.0, 256.0);
         let blocks = thumb.dirty_blocks_for(&Bbox::new(0.0, 0.0, 32.0, 32.0), doc);
         assert_eq!(blocks, [(0, 0)].into_iter().collect());
-        // 文档 (120,120,16,16) 映射到缩略图 (60,60)-(68,68)，跨 32px 块边界。
         let blocks = thumb.dirty_blocks_for(&Bbox::new(120.0, 120.0, 16.0, 16.0), doc);
         assert_eq!(
             blocks,
@@ -618,9 +592,6 @@ mod uniform_source_guard {
     use super::*;
 
     /// **缩块护栏**（第 1391 轮，目标 (B)③ 的前置）：**均匀源 ⇒ 内容区恰好一种颜色，留边全透明**。
-    ///
-    /// **为什么它是判据而不是"自我比较"**：它**不记录实现的输出**、**不硬写期望像素**
-    ///
     #[test]
     fn uniform_source_gives_uniform_content_and_transparent_padding() {
         let (w, h) = (320u32, 240u32);

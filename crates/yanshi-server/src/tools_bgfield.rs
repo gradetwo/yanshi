@@ -1,19 +1,4 @@
 //! **`fit_background_field`**：把**掩膜外**的像素拟合成**平滑背景场**，铺进**掩膜内**（第 1447 轮）。
-//!
-//! **⇒ 为什么有这个工具** ✓：外部（apple2011）在做"只画背景"，他的原话是
-//!   「一个工具直接把"掩膜外像素"拟合成平滑背景场并铺上 ⇒ 我就不用在自己这边写多项式」✓
-//! **⇒ ⇒ 而这个需求在本仓**本来就重复过**：`smart_sample` 也在用 8×8 的场近似参考图，
-//!   而他刚刚诊断出「插值点太少 ⇒ 必然斑块/竖纹」（`E1408`）⇒ **多项式场正好治根** ✓
-//!
-//! **⇒ 与 `smart_sample` 的分工**（写清楚，免得混用 ✗）：
-//! - **`smart_sample`**：把场变成**笔触**（要笔刷物理、要"画"的感觉）
-//! - **`fit_background_field`**：把场变成**像素**（不要笔触，只要"平滑的底"）
-//!   ⇒ **两者互补**：底用这个（一次落平），上面再用笔触画 ✓
-//!
-//! **⇒ 为什么用**多项式**而不是 bicubic 插值** ✗：
-//! 多项式是**全局**的（整幅一个式子）⇒ **不存在"格点"** ⇒ **结构上不可能有折痕** ✓；
-//! 而 bicubic 只是把折痕从 C⁰ 提到 C¹，采样线仍在 ✓
-//! ⇒ 代价：多项式**不能表示高频**（细节多的背景会糊）⇒ 所以 `degree` 可调到 3，且**返回残差**让调用方判断 ✓
 
 use serde_json::{json, Value};
 
@@ -29,10 +14,8 @@ fn term_count(degree: u32) -> usize {
 }
 
 /// 二维单项式基（归一化坐标 `u,v ∈ [0,1]`）在下标 `i` 处的值。
-///
 #[inline]
 fn basis(i: usize, u: f64, v: f64) -> f64 {
-    // 把线性下标展开成 (a,b)，a+b ≤ degree：按行枚举
     let mut idx = 0usize;
     let mut a_max = 0usize;
     loop {
@@ -54,7 +37,6 @@ fn basis(i: usize, u: f64, v: f64) -> f64 {
 fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
     for col in 0..n {
-        // 列主元
         let mut piv = col;
         for row in col + 1..n {
             if a[row][col].abs() > a[piv][col].abs() {
@@ -193,7 +175,6 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
             coeffs[c][i] = *v;
         }
     }
-    // 残差（RMS）
     let mut sq = [0.0f64; 3];
     for (row, y) in cache.iter().zip(ys.iter()) {
         for c in 0..3 {

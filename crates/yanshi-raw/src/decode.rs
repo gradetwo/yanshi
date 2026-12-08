@@ -1,28 +1,4 @@
 //! 解码边界（设计 5.2）：**全仓唯一允许 `use rawler` 的文件**（治理规矩同
-//! 「photo.rs 是唯一 JPEG 编解码接点」）。职责只有两件：把文件字节解码成
-//! rawler 的 `RawImage`，再把 `RawImage` 映射成本仓自有的 `RawFrame`——
-//! rawler 类型绝不外泄到展开管线（解码器可换、管线与判据不动）。
-//!
-//! ⚠️ 绝不调用 rawler 的 `apply_scaling` 做归一化：它内部的
-//! `correct_blacklevel_cfa` 会把负值 clip 到 0，与设计 5.2「下界不钳、
-//! 出口才截零」直接冲突。归一化在 `develop::normalize_mosaic` 自行实现。
-//!
-//! 已知解码器缺口（rawler 0.7.2 实测，见包 README 缺口清单）：
-//! - **BaselineExposure 读不到**：标签常量存在（DNG tag 50730），但解码器
-//!   不往 `RawImage` 上挂（`dng_tags` 从未被任何 decoder 填充）；
-//!   本模块如实返回 `baseline_exposure_ev: None`，不许硬编、不许猜。
-//! - `RawImage::cropped_cfa()` 在 0.7.2 是 `todo!()`，相位对齐在本模块
-//!   按 rawler 自家口径手工完成（见 `map_frame` 的相位换算注释）。
-//! - **方向（Orientation）**：rawler 0.7.2 的 `RawImage` 构造器把
-//!   orientation 写死 Normal（旁注 TODO fixme），构造后只有 DNG 与
-//!   QTK 解码器回填——其余格式（RW2／ORF／CR2／NEF／ARW…）的真值只在
-//!   EXIF 里。本模块以 `resolve_orientation` 拾取（EXIF 优先、字段
-//!   回退），frame 与 file_meta 同源同值。期 2 Y-02：MakerNote 厂商
-//!   方向（Sony 0x9400／Pentax ShotInfo）与 EXIF 交叉校验，冲突只进
-//!   `notes` 警告、不改取值（胜负未定，见 `orientation_conflict_note`）。
-//!   ⚠️ 迁移注记：导入期即展开
-//!   落盘，**修复前已导入的竖拍文档位图已经是横的**，本修复只对新
-//!   导入生效，存量文档的正解是重新导入。
 
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::Rect;
@@ -35,7 +11,6 @@ use crate::frame::{
 };
 
 /// 解码器身份（留痕记录用）。版本字面与 Cargo.toml 的 rawler 依赖锁定一致，
-/// 升级依赖时必须同步改这里——`decoder_version_matches_lockfile` 测试守着。
 pub const DECODER_NAME: &str = "rawler";
 pub const DECODER_VERSION: &str = "0.7.2";
 
@@ -49,12 +24,7 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedRaw> {
     let raw = decoder
         .raw_image(&source, &params, false)
         .map_err(|e| RawError::Decode(e.to_string()))?;
-    // 元数据整表失败不阻断展开（设计 5.7）：取不到就 None，展开照常。
     let mut metadata = decoder.raw_metadata(&source, &params).ok();
-    // rawler 0.7.2 的通用 EXIF 路径不读 LensMake／LensModel（只有 RAF／TFR
-    // 解码器单独补读，decoders/raf.rs:406）——镜头名是 raw_meta 与 D5 提示的
-    // 依据，在此经解码器公开的 ifd() 接口从 EXIF IFD 补读，口径与 RAF 一致。
-    // 补读失败不连累解码：镜头名缺失给 None（设计 5.7）。
     if let Some(metadata) = &mut metadata {
         if metadata.exif.lens_make.is_none() || metadata.exif.lens_model.is_none() {
             use rawler::decoders::WellKnownIFD;
@@ -73,7 +43,6 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedRaw> {
             }
         }
     }
-    // Y-02 交叉校验（期 2）：MakerNote 厂商方向与 EXIF 对照。
     let model = metadata.as_ref().map(|m| m.model.as_str()).unwrap_or("");
     let makernote_orientation = read_makernote_orientation(decoder.as_ref(), bytes, model);
     let mut decoded = map_decoded(
@@ -87,9 +56,6 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedRaw> {
 }
 
 /// 第四包补挂：文件自带镜头校正（DNG OpcodeList2）与本图画幅系数。
-/// 两者都只在 DNG/TIFF 系文件里经 IFD 可得；取不到不报错——镜头库
-/// 路径照常走，只是逐项优先时少了文件一侧（导入注记会说明画幅
-/// 换算按 s=1 的事实，不在这里静默）。
 fn attach_file_lens_and_crop(
     decoded: &mut DecodedRaw,
     decoder: &dyn rawler::decoders::Decoder,
@@ -98,8 +64,6 @@ fn attach_file_lens_and_crop(
     use rawler::decoders::WellKnownIFD;
     use rawler::formats::tiff::Value;
     use rawler::tags::DngTag;
-    // OpcodeList2（DNG tag 51009）：先 Raw IFD 再根 IFD（各家 DNG
-    // 写法落点不一，两处都探）。
     for wk in [WellKnownIFD::Raw, WellKnownIFD::Root] {
         if let Ok(Some(ifd)) = decoder.ifd(wk) {
             if let Some(entry) = ifd.get_entry(DngTag::OpcodeList2) {
@@ -124,8 +88,6 @@ fn attach_file_lens_and_crop(
             }
         }
     }
-    // 画幅系数：EXIF 35mm 等效焦距 / 实际焦距。rawler 的 Exif 结构
-    // 未收 35mm 等效字段，经 EXIF IFD 直读（口径同镜头名补读）。
     let focal = metadata
         .and_then(|m| m.exif.focal_length)
         .map(|r| r.as_f32());
@@ -160,14 +122,7 @@ fn map_decoded(
         )));
     }
     let (full_w, full_h) = (raw.width, raw.height);
-    // active area 裁剪（设计 5.2：展开坐标系 = active area）。裁剪窗
-    // 先算（C1-a，期 2）：像素只物化裁剪区——直接从整数源逐行转 f32
-    // 进目标 Vec，不再先整幅转 f32 再拷一份裁剪（旧形态下全幅 f32 与
-    // 裁剪 f32 同时存活，大图多吃一整幅 4 B/px）。转换是逐值恒等
-    // 映射（u16 → f32 精确），产物与旧路逐位相同。
     let (ax, ay, crop_w, crop_h, mut notes) = active_crop(&raw, full_w, full_h);
-    // 马赛克像素：整数读数原样进 f32；浮点读数一期不支持（HDR 浮点 DNG 等，
-    // 量纲约定未定版，不许拍脑袋选缩放），响亮报错、记 README 缺口。
     let mosaic: Vec<f32> = match &raw.data {
         RawImageData::Integer(values) => {
             if values.len() != full_w * full_h {
@@ -189,19 +144,11 @@ fn map_decoded(
             ));
         }
     };
-    // CFA 相位对齐（关键）：rawler 的 `camera.cfa` 锚在**全幅数据原点**
-    // （DNG 解码器会把文件内 active-area 相对的 CFAPattern 反向平移回全幅
-    // 口径，见 rawler dng.rs `get_cfa`），黑／白电平的四相位数组同理锚在
-    // 数据原点（rawler 自家 `correct_blacklevel_cfa` 即按 (y%2)*2+(x%2)
-    // 作用于未裁数据）。因此裁后帧的相位下标要按裁剪原点 (ax, ay) 的奇偶
-    // 换算，绝不能把全幅相位数组直接套到裁后帧上。
     let cfa = derive_cfa(&raw, ax, ay, crop_w, crop_h)?;
-    // 电平数组：levels 为空时 rawler 的 as_bayer_array 会 panic，先守一道。
     if raw.blacklevel.levels.is_empty() || raw.whitelevel.0.is_empty() {
         return Err(RawError::InvalidFrame("解码器未给出黑／白电平".to_string()));
     }
     let period = cfa.period();
-    // 黑电平带自报 RepeatDim（rawler BlackLevel.width/height），按周期口径换算。
     let black_full: Vec<f32> = raw.blacklevel.levels.iter().map(|v| v.as_f32()).collect();
     let black_levels = remap_levels(
         &black_full,
@@ -222,8 +169,6 @@ fn map_decoded(
         }
     };
     let white_levels = remap_levels(&white_full, white_w, white_h, period, ax, ay)?;
-    // WB：wb_coeffs 是 RGBE 四元组，Bayer 一期只取 RGB 三项（第 4 项 E 通道
-    // 不把坏乘子留给展开期。
     let wb = [raw.wb_coeffs[0], raw.wb_coeffs[1], raw.wb_coeffs[2]];
     let wb_multipliers = if wb.iter().all(|&v| v > 0.0 && v.is_finite()) {
         Some(wb)
@@ -231,8 +176,6 @@ fn map_decoded(
         None
     };
     let as_shot_neutral = wb_multipliers.map(|w| [1.0 / w[0], 1.0 / w[1], 1.0 / w[2]]);
-    // 色彩标定矩阵：HashMap<Illuminant, 平铺矩阵> → 自有结构（9 元取 3×3；
-    // 12 元是 RGBE 四通道，取前三行 RGB）。色温由光源枚举映射（标准 CCT）。
     let mut calibrations: Vec<CalibrationMatrix> = Vec::new();
     for (illuminant, flat) in &raw.color_matrix {
         let matrix = match flat.len() {
@@ -257,7 +200,6 @@ fn map_decoded(
             xyz_to_cam: matrix,
         });
     }
-    // 双标定按色温升序；超过两组时保留色温两端（rawler 实际至多双标定）。
     calibrations.sort_by(|a, b| {
         a.illuminant_kelvin
             .unwrap_or(f32::INFINITY)
@@ -270,10 +212,6 @@ fn map_decoded(
         calibrations = vec![first, last];
         notes.push("色彩标定矩阵超过两组，仅保留色温两端".to_string());
     }
-    // 方向拾取（期 1 B 项）：EXIF 优先、解码器字段回退，frame 与
-    // file_meta 同源同值。回退发生时把事实写进 notes——尤其非 DNG
-    // 文件 EXIF 缺失时，解码器字段恒为 Normal、未必是真值，不许
-    // 静默按 1 糊过去。
     let exif_orientation = metadata.and_then(|m| m.exif.orientation);
     let orientation = resolve_orientation(raw.orientation, exif_orientation);
     if !matches!(exif_orientation, Some(v) if (1..=8).contains(&v)) {
@@ -286,7 +224,6 @@ fn map_decoded(
             ),
         });
     }
-    // Y-02：MakerNote 冲突只警告、不改取值（胜负未定，见函数注）。
     if let Some(note) =
         orientation_conflict_note(exif_orientation, makernote_orientation, orientation)
     {
@@ -302,8 +239,6 @@ fn map_decoded(
         wb_multipliers,
         as_shot_neutral,
         color_matrices: calibrations,
-        // rawler 0.7.2 未暴露 BaselineExposure（本文件头注的实测缺口）：
-        // 如实 None；develop 会按 0 处理并写进展开注记，不许在此硬编。
         baseline_exposure_ev: None,
         orientation,
     };
@@ -312,17 +247,12 @@ fn map_decoded(
         frame,
         file_meta,
         notes,
-        // 画幅与文件自带校正由 decode_bytes 在解码器在场时补挂
-        // （map_decoded 只拿得到 RawImage，拿不到 IFD）；此处先给
-        // 缺省，decode_bytes 覆盖。
         crop_factor: None,
         file_lens: None,
     })
 }
 
 /// active area → (左, 上, 宽, 高)。缺失 = 全幅；形状非法 = 回退全幅
-/// （宽高口径以解码器为准，个别老文件的 ActiveArea 写错不许让展开全灭，
-/// 但回退事实要留痕——见调用处 notes）。
 fn active_crop(
     raw: &RawImage,
     full_w: usize,
@@ -347,8 +277,6 @@ fn rect_ltrb(rect: &Rect) -> [usize; 4] {
 }
 
 /// 由全幅 CFA 在裁后帧上推导 CFA 网格，并用探针点校验周期性
-/// （设计 5.2 推广，ISSUE-3）。支持任意方阵周期：Bayer（2×2，须命中
-/// 四排列之一，严格性与旧口径一致）与 X-Trans（6×6）同路；非方阵、
 fn derive_cfa(
     raw: &RawImage,
     ax: usize,
@@ -394,7 +322,6 @@ fn derive_cfa(
                 pattern: cfa.name.clone(),
             });
         };
-        // 2-周期探针：裁后帧的四角 + 中心邻域，全幅坐标逐点对照推导出的排列。
         let probes_x = [
             0usize,
             1,
@@ -424,8 +351,6 @@ fn derive_cfa(
         return Ok(crate::frame::CfaGrid::from_bayer(pattern));
     }
     let grid = crate::frame::CfaGrid::new(period, cells, cfa.name.clone())?;
-    // 周期探针：四角 + 中心各取一整周期块，全幅坐标逐格对照推导出的网格
-    // （防解码器给出的周期与真实排列不符、网格在帧内漂移）。
     let anchors_x = [0usize, crop_w / 2, crop_w.saturating_sub(period)];
     let anchors_y = [0usize, crop_h / 2, crop_h.saturating_sub(period)];
     for &oy in &anchors_y {
@@ -450,9 +375,6 @@ fn derive_cfa(
 }
 
 /// 全幅相位电平 → 裁后帧相位电平（周期 N 口径）：裁后相位 (x, y) 处的
-/// 电平等于全幅相位 ((ax+x)%N, (ay+y)%N) 处的电平（两边同为 N-周期）。
-/// 源数组须按其自报的 RepeatDim (src_w × src_h) 解释：与 CFA 同周期
-/// （N×N）时逐相位换算；1×1 时全相位广播同值；其余形状与目标周期
 fn remap_levels(
     full: &[f32],
     src_w: usize,
@@ -479,8 +401,6 @@ fn remap_levels(
 }
 
 /// 文件级元数据映射（设计 5.7 的 `raw_meta` 原料）。整表缺失 ⇒ 全 None，
-/// 不阻断展开；镜头口径 focal/fnumber 取 EXIF 实测（定版不取镜头库标称值，
-/// 5.6／Q4 裁决④：库的三元组在归一化下退化为标量，不许冒充修正）。
 fn map_file_meta(
     raw: &RawImage,
     metadata: Option<&rawler::decoders::RawMetadata>,
@@ -531,7 +451,6 @@ fn map_file_meta(
         fnumber,
         focal_mm,
         date_time_original: exif.and_then(|e| e.date_time_original.clone()),
-        // 与 frame 同源：用 map_decoded 已解析的方向值，不许在此另算一遍。
         orientation,
         bit_depth: Some(raw.bps as u32),
         source_format: source_format.to_string(),
@@ -539,11 +458,6 @@ fn map_file_meta(
 }
 
 /// MakerNote 厂商方向读取（期 2 Y-02）：经解码器公开的 `ifd()` 接口取
-/// EXIF IFD，再用 rawler 自家的 `parse_makernote`（ARW／PEF 解码器内部
-/// 同款调用，`OffsetMode::Absolute`）解析厂商块。`bytes` 是完整文件字节
-/// （解析器要在文件绝对偏移上取外联值，`Cursor` 复用它）。
-/// 与今日一致）；失败只丢校验，不丢解码。`model` 只用于 Pentax 表选择
-/// 与 ILCE-7M5/7RM6 的偏移修正，Sony 表选择看块首字节、自识别。
 fn read_makernote_orientation(
     decoder: &dyn rawler::decoders::Decoder,
     bytes: &[u8],
@@ -554,8 +468,6 @@ fn read_makernote_orientation(
     use rawler::formats::tiff::Value;
     use rawler::tags::ExifTag;
     let exif_ifd = decoder.ifd(WellKnownIFD::Exif).ok()??;
-    // 厂商块过短（<16 字节）不可能是真 MakerNote，且 rawler 的
-    // parse_makernote 会对短数据越界取片——先拦住。
     let entry = exif_ifd.get_entry(ExifTag::MakerNotes)?;
     let mn_len = match &entry.value {
         Value::Undefined(data) | Value::Byte(data) => data.len(),
@@ -571,7 +483,6 @@ fn read_makernote_orientation(
 }
 
 /// 已解析的 MakerNote IFD → 厂商方向（EXIF 式 1/3/6/8），纯函数。
-/// Sony 优先（0x9400 加密块），其次 Pentax ShotInfo 0x0226、LevelInfoK3III
 fn makernote_orientation_from_ifd(mn_ifd: &rawler::formats::tiff::IFD, model: &str) -> Option<u16> {
     if let Some(blob) = undefined_bytes(mn_ifd, 0x9400) {
         if let Some(v) = sony_camera_orientation(blob, model) {
@@ -605,16 +516,6 @@ fn undefined_bytes(mn_ifd: &rawler::formats::tiff::IFD, tag: u16) -> Option<&[u8
 }
 
 /// Sony `CameraOrientation`（ExifTool Sony.pm Tag9400a/b/c）：MakerNote
-/// 标签 0x9400 是一段加密二进制块，表选择看**加密后首字节**——0x07／0x09／
-/// 0x0a → 9400a（偏移 0x0028）、0x0c → 9400b（0x0024）、0x23／0x24／0x26／
-/// 0x28／0x31／0x32／0x33／0x41／0x43 → 9400c（0x0029）；三表值均为 EXIF
-/// 式 1／3／6／8。首字节 0x5e／0xe7／0x04 是双重加密（ExifTool 9.04–9.10
-/// 的写 bug），需解两次、按 9400a 读。ILCE-7M5／7RM6 在 0x001e 之后的偏移
-/// −1（Tag9400c 0x001e Hook 注明），`CameraOrientation` 落在 0x0028。
-/// 老 DSLR 表 Tag9400 的 0x0018（掩码 0x30）／NEX 初代 0x0016（掩码 0xc0）
-/// 在现行 ExifTool 里未接线，不做。首字节未识别／块太短／值不在 1／3／6／8
-/// 实证（2026-10-25，`p2/probe_9400.py`）：ILCE-6000×2 首字节 0x23、
-/// 解密[0x0029]=1；ILCE-7RM3 首字节 0x26、解密[0x0029]=8，均与 IFD0 一致。
 fn sony_camera_orientation(blob: &[u8], model: &str) -> Option<u16> {
     let (offset, double) = match blob.first() {
         Some(0x07) | Some(0x09) | Some(0x0a) => (0x0028, false),
@@ -639,8 +540,6 @@ fn sony_camera_orientation(blob: &[u8], model: &str) -> Option<u16> {
 }
 
 /// Sony 0x9400 块解密（ExifTool Sony.pm `Decipher`：置换密码 c = b³ % 249）。
-/// 字节 2..=247 按逆表还原，其余直通；立方 mod 249 在 0..=248 上是双射，
-/// 逆表唯一（249–255 从不参与加密，直通即是原值）。
 fn sony_decipher(data: &[u8]) -> Vec<u8> {
     let mut inv = [0u8; 256];
     for b in 0..=248u32 {
@@ -658,8 +557,6 @@ fn sony_decipher(data: &[u8]) -> Vec<u8> {
 }
 
 /// Pentax 机型门：ShotInfo 表只对 K-5／K-7／K-r／K-x 有效（ExifTool
-/// 条件 `Model =~ /K-(5|7|r|x)\b/`）。按空白切词精确匹配，`K-50` 这类
-/// 不命中。
 fn is_pentax_shotinfo_model(model: &str) -> bool {
     model
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
@@ -667,7 +564,6 @@ fn is_pentax_shotinfo_model(model: &str) -> bool {
 }
 
 /// Pentax ShotInfo（MakerNote 标签 0x0226，ExifTool Pentax.pm）：字节 1
-/// 是方向传感器读数——0x10 横／0x20 转 180／0x30 转 90 CW／0x40 转 270 CW；
 fn pentax_shotinfo_orientation(block: &[u8]) -> Option<u16> {
     match block.get(1) {
         Some(0x10) => Some(1),
@@ -679,7 +575,6 @@ fn pentax_shotinfo_orientation(block: &[u8]) -> Option<u16> {
 }
 
 /// Pentax LevelInfoK3III（MakerNote 标签 0x022b，仅 K-3 Mark III）：
-/// 字节 1：0 横／1 转 270 CW／2 转 180／3 转 90 CW；4／5（朝上／朝下）
 fn pentax_levelinfo_orientation(block: &[u8]) -> Option<u16> {
     match block.get(1) {
         Some(0) => Some(1),
@@ -691,8 +586,6 @@ fn pentax_levelinfo_orientation(block: &[u8]) -> Option<u16> {
 }
 
 /// 方向冲突警告（期 2 Y-02，纯函数）。**只警告、不改取值**：IFD0 是标准
-/// 字段，编辑器旋转只改 IFD0 不改 MakerNote，单一样本（原文件未随附、
-/// 无法独立验真）不足以翻转胜负——合并计划 D-3 批的也是「交叉校验 +
 fn orientation_conflict_note(
     exif: Option<u16>,
     maker: Option<u16>,
@@ -711,10 +604,6 @@ fn orientation_conflict_note(
 }
 
 /// 方向解析（期 1 B 项）：EXIF Orientation 优先，解码器字段回退。
-///
-/// rawler 0.7.2 的 `RawImage.orientation` 只对 DNG／QTK 可信（构造器
-/// 写死 Normal、两解码器回填），其余格式的真值在
-/// `metadata.exif.orientation`。EXIF 值合法（1–8）即采用；缺失或
 fn resolve_orientation(raw_orientation: Orientation, exif_tag: Option<u16>) -> u32 {
     match exif_tag {
         Some(v) if (1..=8).contains(&v) => u32::from(v),
@@ -738,8 +627,6 @@ fn orientation_u8(orientation: Orientation) -> u32 {
 }
 
 /// 标定光源 → 相关色温（标准 CCT，DNG/CIE 口径）。
-/// 无 CCT 定版值的光源（荧光灯各型等）返回 `None`——不许编一个数字进去，
-/// 复合色彩链遇 `None` 端会退单矩阵并注明（`develop::composite_color_matrix`）。
 fn illuminant_kelvin(illuminant: rawler::imgop::xyz::Illuminant) -> Option<f32> {
     use rawler::imgop::xyz::Illuminant::*;
     match illuminant {
@@ -756,8 +643,6 @@ fn illuminant_kelvin(illuminant: rawler::imgop::xyz::Illuminant) -> Option<f32> 
 }
 
 /// 源格式 sniff（留痕记录用）：只认文件头魔数，不猜机型。
-/// TIFF 家族细分（DNG 与厂商 TIFF-RAW 魔数相同）靠解码成功后的标签区分
-/// 不在本包范围：TIFF 一律记 "tiff"，DNG 的确切识别随导入链包补。
 fn sniff_format(bytes: &[u8]) -> String {
     if bytes.len() >= 16 && &bytes[0..16] == b"FUJIFILMCCD-RAW " {
         return "raf".to_string();
@@ -784,14 +669,6 @@ fn sniff_format(bytes: &[u8]) -> String {
 }
 
 /// RAW 容器 magic 签名白名单（探针第一道门；过门还要 rawler 认得出）。
-///
-/// TIFF 家族之外必须显式列变体签名，否则真 RAW 在第一道门就被误杀：
-/// Panasonic RW2 的版本字是 0x55（`II\x55\x00`）、Olympus ORF 是
-/// `IIRO` 与 `IIRS`——两者都不是 TIFF 42（`II\x2a\x00`），rawler 本可解码
-/// （2026-10-24 展示册选材实测：两格式真文件在此被拒、展开链无此门）。
-/// `IIRS` 是老款 Olympus 机身的 ORF 签名（C-5060WZ 等，2026-10-27 探针：
-/// olyC5060 的 `IIRS` 在此被拒、E-3 的 `IIRO` 能过；rawler 的 TIFF 读数
-/// 不校验魔数值、按 Make 标签分发 OrfDecoder，两签名下游同一条路）。
 fn has_raw_magic(bytes: &[u8]) -> bool {
     (bytes.len() >= 4
         && (&bytes[0..4] == b"II\x2a\x00"
@@ -804,14 +681,6 @@ fn has_raw_magic(bytes: &[u8]) -> bool {
 }
 
 /// 入库识别探针（设计 5.3，第二包）：判断一份字节是不是相机 RAW。
-///
-/// 口径 = **magic 签名 ∧ 解码器认得出**，两条都过才算：
-/// - magic 只认 RAW 容器签名（TIFF 家族含 RW2／ORF 变体签名／FUJIFILMCCD-RAW／CR3 的 ftyp crx）；
-/// - 再让 rawler 的解码器查找认一次——普通 TIFF 位图（截图等）魔数相同但
-///   比当场拒绝更糟，NF2）。
-///
-/// 命中后顺带给出机型概要（上传端 `decoded_from` 的原料）：元数据取不到
-/// 时 make/model 给 `None`，识别本身不失败（设计 5.7：像素才是主语）。
 pub fn probe_raw(bytes: &[u8]) -> Option<crate::frame::RawProbe> {
     if !has_raw_magic(bytes) {
         return None;
@@ -842,7 +711,6 @@ pub fn probe_raw(bytes: &[u8]) -> Option<crate::frame::RawProbe> {
 }
 
 /// 组装 `raw_meta` 回显（设计 5.7）：原料是同一次 `decode_bytes` 的产物，
-/// 回显与 metadata 落账共用这一份，禁止调用方再解析一遍字节。
 pub fn raw_meta(decoded: &DecodedRaw) -> crate::frame::RawMeta {
     let meta = &decoded.file_meta;
     let frame = &decoded.frame;
@@ -892,8 +760,6 @@ mod tests {
 
     #[test]
     fn decoder_version_matches_lockfile() {
-        // DECODER_VERSION 是手写常量：与 Cargo.lock 里 rawler 的实际锁定版本
-        // 对照，依赖升级忘了同步就红（留痕记录里的解码器版本不许说谎）。
         let manifest = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"),
         )
@@ -913,18 +779,12 @@ mod tests {
 
     #[test]
     fn resolve_orientation_prefers_valid_exif_over_decoder_field() {
-        // 期 1 B 项钉子：EXIF 合法值压过解码器字段——变异成「只用
-        // raw.orientation」时本条即红（ojigi RW2 的实测形态：
-        // 解码器写死 Normal、EXIF 是 8）。
-        // 期 2 Y-02：MakerNote 层在 orientation_conflict_note——冲突只警告，
-        // 不改此处口径（resolve_orientation 本身未动，本条原样成立）。
         assert_eq!(resolve_orientation(Orientation::Normal, Some(8)), 8);
         assert_eq!(resolve_orientation(Orientation::Rotate90, Some(8)), 8);
         assert_eq!(resolve_orientation(Orientation::Rotate270, Some(3)), 3);
         assert_eq!(resolve_orientation(Orientation::Normal, Some(1)), 1);
         assert_eq!(resolve_orientation(Orientation::Rotate90, None), 6);
         assert_eq!(resolve_orientation(Orientation::Rotate270, None), 8);
-        // EXIF 非法值（0／9）不许采用，回退字段；字段 Unknown 兜底 1。
         assert_eq!(resolve_orientation(Orientation::Normal, Some(0)), 1);
         assert_eq!(resolve_orientation(Orientation::Rotate90, Some(9)), 6);
         assert_eq!(resolve_orientation(Orientation::Unknown, None), 1);
@@ -933,26 +793,19 @@ mod tests {
 
     #[test]
     fn raw_magic_covers_rw2_and_orf_headers() {
-        // Panasonic RW2：TIFF 魔数变体 II\x55\x00（版本字 0x55 而非 0x2a）。
         assert!(has_raw_magic(b"II\x55\x00\x08\x00\x00\x00rest"));
-        // Olympus ORF：IIRO 签名（版本字 'RO'）。
         assert!(has_raw_magic(b"IIRO\x08\x00\x00\x00rest"));
-        // 老款 Olympus ORF：IIRS 签名（版本字 'RS'，C-5060WZ 等）。
-        // 2026-10-27：olyC5060 的 IIRS 在此被拒、E-3 的 IIRO 能过。
         assert!(has_raw_magic(b"IIRS\x08\x00\x00\x00rest"));
-        // 既有签名不许回退。
         assert!(has_raw_magic(b"II\x2a\x00rest"));
         assert!(has_raw_magic(b"MM\x00\x2arest"));
         assert!(has_raw_magic(b"FUJIFILMCCD-RAW rest"));
         let mut cr3 = b"\x00\x00\x00\x18".to_vec();
         cr3.extend_from_slice(b"ftypcrx ");
         assert!(has_raw_magic(&cr3));
-        // 非 RAW 容器不许命中。
         assert!(!has_raw_magic(b"\x89PNG\r\n\x1a\nrest"));
         assert!(!has_raw_magic(b"\xff\xd8\xff\xe0jpeg"));
         assert!(!has_raw_magic(b""));
         assert!(!has_raw_magic(b"II"));
-        // sniff 与探针同口径：新签名给出真格式名，不许笼统落 "raw"。
         assert_eq!(sniff_format(b"II\x55\x00rest"), "rw2");
         assert_eq!(sniff_format(b"IIROrest"), "orf");
         assert_eq!(sniff_format(b"IIRSrest"), "orf");
@@ -960,9 +813,6 @@ mod tests {
 
     #[test]
     fn phase_remap_follows_crop_origin_parity() {
-        // 全幅相位 [10, 20, 30, 40]，裁剪原点 (1, 0)：裁后相位 0 处对应
-        // 全幅 (1, 0) → 相位 1 → 20；整表应左旋一位行内交换。
-        // （remap_levels 的 N=2 特例，与旧 remap_phases 逐位同口径。）
         assert_eq!(
             remap_levels(&[10.0, 20.0, 30.0, 40.0], 2, 2, 2, 1, 0).unwrap(),
             vec![20.0, 10.0, 40.0, 30.0]
@@ -983,8 +833,6 @@ mod tests {
 
     #[test]
     fn level_remap_generalizes_to_xtrans_period() {
-        // 6×6 全幅电平 = 相位下标本身；裁剪原点 (1, 2) 时裁后相位 (x, y)
-        // 须取全幅相位 ((1+x)%6, (2+y)%6) 的值——逐相位恒等式核对。
         let full: Vec<f32> = (0..36).map(|p| p as f32).collect();
         let out = remap_levels(&full, 6, 6, 6, 1, 2).unwrap();
         for y in 0..6 {
@@ -997,9 +845,7 @@ mod tests {
         assert!(remap_levels(&full, 6, 6, 2, 0, 0).is_err());
     }
 
-    // ---- 期 2 Y-02：MakerNote 方向交叉校验 ----
     /// 测试用加密：Sony 置换密码的加密方向（c = b³ % 249），与
-    /// `sony_decipher` 互逆（实现侧只提供解密，加密只在测试里造块）。
     fn enc(b: u8) -> u8 {
         (u32::from(b).pow(3) % 249) as u8
     }
@@ -1038,8 +884,6 @@ mod tests {
 
     #[test]
     fn sony_9400c_reads_orientation_at_0x0029() {
-        // 实测锚点：ILCE-6000 首字节 0x23、[0x0029]=1；ILCE-7RM3 首字节
-        // 0x26、[0x0029]=8（probe_9400.py，三文件均与 IFD0 一致）。
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x24, 0x0029, 8), ""),
             Some(8)
@@ -1056,7 +900,6 @@ mod tests {
 
     #[test]
     fn sony_9400a_and_9400b_offsets() {
-        // 9400a（首字节 0x0a）：0x0028；9400b（首字节 0x0c）：0x0024。
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x0a, 0x0028, 6), ""),
             Some(6)
@@ -1065,7 +908,6 @@ mod tests {
             sony_camera_orientation(&sony_blob(0x0c, 0x0024, 3), ""),
             Some(3)
         );
-        // 反向：9400a 的块在 0x0029 放值也不许读（那是 Quality2 的位置）。
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x0a, 0x0029, 8), ""),
             None
@@ -1090,12 +932,10 @@ mod tests {
 
     #[test]
     fn sony_double_cipher_deciphers_twice() {
-        // 首字节 0x5e = 双重加密的 0x07；方向值也须加两次密。
         let mut blob = vec![0u8; 64];
         blob[0] = 0x5e;
         blob[0x0028] = enc(enc(6));
         assert_eq!(sony_camera_orientation(&blob, ""), Some(6));
-        // 对照：单层加密的 0x07 首字节同样走 9400a。变异「双重加密只解一次」
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x07, 0x0028, 6), ""),
             Some(6)
@@ -1104,8 +944,6 @@ mod tests {
 
     #[test]
     fn sony_7m5_shifts_offset_by_minus_one() {
-        // ExifTool Tag9400c 0x001e Hook 注明：ILCE-7M5／7RM6 在 0x001e 之后
-        // 的偏移 −1（无实物验证，按表证钉死；若实测不符，以实物为准改表）。
         assert_eq!(
             sony_camera_orientation(&sony_blob(0x24, 0x0028, 6), "ILCE-7M5"),
             Some(6)
@@ -1122,12 +960,10 @@ mod tests {
 
     #[test]
     fn pentax_shotinfo_and_levelinfo_maps() {
-        // ShotInfo 0x0226 字节 1：0x10 横／0x30 转 90 CW；0x50 朝上无信号。
         assert_eq!(pentax_shotinfo_orientation(&[0xf0, 0x10]), Some(1));
         assert_eq!(pentax_shotinfo_orientation(&[0xf0, 0x30]), Some(6));
         assert_eq!(pentax_shotinfo_orientation(&[0xf0, 0x50]), None);
         assert_eq!(pentax_shotinfo_orientation(&[0xf0]), None);
-        // LevelInfoK3III 0x022b 字节 1：0 横／1 转 270 CW／3 转 90 CW；4 无信号。
         assert_eq!(pentax_levelinfo_orientation(&[0, 0]), Some(1));
         assert_eq!(pentax_levelinfo_orientation(&[0, 1]), Some(8));
         assert_eq!(pentax_levelinfo_orientation(&[0, 3]), Some(6));
@@ -1146,7 +982,6 @@ mod tests {
 
     #[test]
     fn makernote_orientation_from_ifd_dispatches_by_tag() {
-        // Sony 0x9400 不看机型门；Pentax 两表看机型门。
         let sony = mn_ifd_with(0x9400, sony_blob(0x24, 0x0029, 8));
         assert_eq!(makernote_orientation_from_ifd(&sony, ""), Some(8));
         let pentax = mn_ifd_with(0x0226, vec![0xf0, 0x30]);
@@ -1167,7 +1002,6 @@ mod tests {
 
     #[test]
     fn orientation_conflict_note_warns_without_changing_value() {
-        // 冲突（EXIF 3 vs MakerNote 8，报告 Y-02 的 EXTA99 形态）：警告带双方值。
         let note = orientation_conflict_note(Some(3), Some(8), 3).expect("冲突须警告");
         assert!(
             note.contains('3') && note.contains('8'),
@@ -1179,7 +1013,6 @@ mod tests {
         let note = orientation_conflict_note(None, Some(8), 1).expect("回退不一致须提示");
         assert!(note.contains('8'), "提示须带 MakerNote 值：{note}");
         assert_eq!(orientation_conflict_note(None, Some(1), 1), None);
-        // EXIF 非法值（0）按缺失走回退分支。
         assert!(orientation_conflict_note(Some(0), Some(8), 1).is_some());
     }
 }

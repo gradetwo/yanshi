@@ -1,27 +1,9 @@
 //! **`tools.rs` 的单元测试**（原本是 `tools.rs` 末尾的 `#[cfg(test)] mod tests { … }`）。
-//!
-//! **为什么拆出来**（色彩体系规划 **Phase 2** + 外部评审报告第 15 项）。
-//! 本模块是**纯搬运**：行为**零变化**（全量测试通过即验收）。
-//!
-//! **为什么内层 `mod tests { }` 被去掉了** ✓（第 1279 轮实测）：
-//!   保留它会让层级变成 `tools::tools_tests::tests` ⇒ 于是测试里的 `use super::ALL_TOOLS`
-//!   少了一层 ⇒ 报 `unresolved import`（147 个错误同源）✗
-//!   ⇒ 去掉后 `super` 直接指向 `tools` ✓
-//!
-//! **跨模块 test 辅助**（`backend_label` / `delta_note`）放在**父模块** `tools.rs`，
-//! 因为 `tools_brush.rs` / `tools_read.rs` 的 test 也要用它们。
 
 #[cfg(test)]
 use super::*;
-//
-//
 #[test]
 fn dtimes_reach_the_engine() {
-    // 用资产里的 .myb（文本格式；`read_list_brushes` 就是这么读的）
-    //   单元测试的**当前目录是 crate 根**（crates/yanshi-server）=> 直接写
-    //   "assets/brushes/…" 会 panic「读不到测试用 .myb: No such file or directory」，
-    //   于是 A/B 比较**根本没跑**，白白怀疑了半天断言。用 env!("CARGO_MANIFEST_DIR")
-    //   拼绝对路径才是稳的。
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/brushes/");
     let text = std::fs::read_to_string(format!("{root}Clouds.myb"))
         .or_else(|_| std::fs::read_to_string(format!("{root}Blender.myb")))
@@ -65,15 +47,6 @@ fn dtimes_reach_the_engine() {
         fast_steps, slow_steps,
         "步数不该随 dtimes 变（真正的差别应当在像素上）"
     );
-    //   ＋ **实测**：同一串点、只把 `dtimes` 从 5ms 改成 500ms => 引擎产出的像素**不同**
-    //     => **`time_ms` 的接线真的到达引擎、并且真的改变了输出**。
-    //   ＋ **踩过的坑（值得记）**：这条测试第一次「失败」其实是**路径**问题 ——
-    //     单元测试的当前目录是 crate 根，`"assets/brushes/…"` 找不到 =>
-    //     `.expect()` 先 panic，**A/B 比较根本没跑**，我却一度以为「引擎不响应时间」。
-    //     修成 `CARGO_MANIFEST_DIR` 之后才拿到真结论。
-    //   ＋ **配套**：`scripts/tool-time-ms.mjs` 用的是同一套组合（`Clouds.myb` +
-    //     `speed1_slowness`/`speed1_gamma`/`dabs_per_second`）；用不吃时间的笔刷
-    //     （例如 `100%_Opaque` + `dabs_per_second`：那个只在**停笔**时补 dab）是看不出差别的。
     assert_ne!(
         fast_pixels, slow_pixels,
         "同一串点只改 dtimes（5ms vs 500ms）却产出**完全相同**的像素 \
@@ -81,16 +54,12 @@ fn dtimes_reach_the_engine() {
     );
 }
 
-//   这条判据的**鉴别力**在于"带限"：它必须与仓库既有的**白噪声**抖动区分开 ——
-//   白噪声相邻点**独立**（差分会很大），带限噪声相邻点**相关**（差分很小）。
 #[test]
 fn tremor_is_band_limited_and_off_by_default() {
     let line: Vec<(f64, f64, f64)> = (0..40).map(|i| (i as f64 * 8.0, 100.0, 0.5)).collect();
-    // 不给 amount => 原样
     assert_eq!(super::apply_tremor(&line, 0.0, 7), line);
     let jittered = super::apply_tremor(&line, 1.0, 7);
     assert_eq!(jittered.len(), line.len());
-    // **带限**：相邻点的**法向位移增量**必须小（白噪声会给到像素级跳变）
     let mut max_step: f64 = 0.0;
     for pair in jittered.windows(2) {
         let d = (pair[1].1 - pair[0].1).abs();
@@ -100,52 +69,41 @@ fn tremor_is_band_limited_and_off_by_default() {
         max_step < 1.2,
         "带限噪声的相邻位移增量应当很小（白噪声会跳几像素）：最大 {max_step}"
     );
-    // 但它**确实**不是直线（位移非零）
     let moved = jittered
         .iter()
         .zip(line.iter())
         .filter(|(a, b)| (a.1 - b.1).abs() > 0.05)
         .count();
     assert!(moved > 5, "颤动能动起来的点太少：{moved}");
-    // 幅度有界（<= amount × 2.5px）
     for point in &jittered {
         assert!((point.1 - 100.0).abs() <= 2.5 + 1e-9, "偏移越界：{point:?}");
     }
-    // 确定性：同种子逐位相同；换种子必须不同
     assert_eq!(jittered, super::apply_tremor(&line, 1.0, 7));
     assert_ne!(
         jittered,
         super::apply_tremor(&line, 1.0, 8),
         "换种子应当换波形"
     );
-    // 几何端点也不漂（首末点位移仍在界内）
     assert!((jittered[0].1 - 100.0).abs() <= 2.5 + 1e-9);
 }
 
 #[test]
 fn glaze_passes_are_interleaved_and_off_by_default() {
     let line: Vec<(f64, f64, f64)> = (0..5).map(|i| (i as f64 * 10.0, 50.0, 0.5)).collect();
-    // 1 遍（或不给）=> 原样
     assert_eq!(super::apply_glaze_passes(&line, 1, 3.0), line);
     assert_eq!(super::apply_glaze_passes(&line, 3, 0.0), line);
-    // 3 遍 => 点数 ×3，且**交错**（前三个点是同一个原始点的三份偏移）
     let glazed = super::apply_glaze_passes(&line, 3, 4.0);
     assert_eq!(glazed.len(), line.len() * 3, "3 遍应当把点数乘 3");
-    // 水平线的法向是竖向 => 同一个原始点的三份偏移应当在 **y 上**分开、x 相同
     assert!((glazed[0].0 - glazed[1].0).abs() < 1e-9);
     assert!((glazed[1].0 - glazed[2].0).abs() < 1e-9);
     assert!((glazed[0].1 - glazed[1].1).abs() > 1.0, "三遍必须真的错开");
-    // 对称扇形：中间那遍回到原位
     assert!((glazed[1].1 - 50.0).abs() < 1e-9, "中间那遍应当在原位");
-    // 端点不被挪出太远（保守：偏移 <= spacing × passes/2）
     for point in &glazed {
         assert!((point.1 - 50.0).abs() <= 4.0 * 2.0 + 1e-9);
     }
-    // 确定性
     assert_eq!(glazed, super::apply_glaze_passes(&line, 3, 4.0));
 }
 
-//   `dwell` 是**显式 opt-in**（缺省 0.0）=> 必须做到"不给就一个点都不加"。
 #[test]
 fn curvature_dwell_is_off_by_default_and_denser_at_corners() {
     let straight: Vec<(f64, f64, f64)> = (0..5).map(|i| (i as f64 * 10.0, 0.0, 0.5)).collect();
@@ -167,23 +125,16 @@ fn curvature_dwell_is_off_by_default_and_denser_at_corners() {
         dwelled.len(),
         corner.len()
     );
-    // 端点必须保住（几何整体不漂）
     assert_eq!(dwelled.first().copied(), Some(corner[0]));
     assert_eq!(dwelled.last().copied(), Some(corner[2]));
-    // 确定性
     assert_eq!(dwelled, super::apply_curvature_dwell(&corner, 1.0));
 }
 
-//   `humanize` 在服务端是**纯数据变换**（把每个点的压力乘以包络）；
-//   与其去图里猜"浓淡剖面"（实测不稳：`100%_Opaque` 的宽度不吃压感、`Clouds` 的墨斑驳），
-//   不如**直接断言数据**：中段保持、两端下降、且**收笔侧的过渡长于起笔侧**（12% vs 28%）。
 #[test]
 fn humanize_envelope_is_asymmetric() {
-    // 一条 33 点的直线，压力恒为 1.0（这样包络本身一眼可读）
     let mut points: Vec<(f64, f64, f64)> = (0..33).map(|i| (i as f64 * 10.0, 100.0, 1.0)).collect();
     let base = points.clone();
     super::apply_humanize_envelope(&mut points);
-    // 中段（40%~60%）应当**保持不变**（包络为 1）
     for (i, point) in points.iter().enumerate() {
         let t = i as f64 / 32.0;
         if (0.4..=0.6).contains(&t) {
@@ -194,7 +145,6 @@ fn humanize_envelope_is_asymmetric() {
             );
         }
     }
-    // 两端必须下降
     assert!(
         points[0].2 < 0.3,
         "起笔第一点压力应明显下降，实测 {}",
@@ -205,12 +155,10 @@ fn humanize_envelope_is_asymmetric() {
         "收笔最后一点压力应明显下降，实测 {}",
         points[32].2
     );
-    // 几何绝不能被改（humanize 只改压力）
     for (after, before) in points.iter().zip(base.iter()) {
         assert_eq!(after.0, before.0);
         assert_eq!(after.1, before.1);
     }
-    // **不对称**：统计"压力 < 0.5 的点数"，收笔侧必须**多于**起笔侧
     let head_low = (0..=16).filter(|i| points[*i].2 < 0.5).count();
     let tail_low = (16..33).filter(|i| points[*i].2 < 0.5).count();
     assert!(
@@ -222,10 +170,6 @@ fn humanize_envelope_is_asymmetric() {
 use super::ALL_TOOLS;
 
 /// **`brush_preview` 的参数面必须覆盖它实现里真正会读的名字**。
-///
-/// 实测报错原话：`brush_preview 不接受参数 hardness（拼写错误？）；可用参数：brush, si…`
-/// ⇒ 实现里读 `opacity`/`hardness`，而参数面里没有 ⇒ 调用方只能猜。
-/// 天生能红：从 `params` 里删掉任何一个名字，这个测试立刻失败。
 #[test]
 fn brush_preview_surface_covers_the_settings_its_implementation_reads() {
     let spec = ALL_TOOLS
@@ -244,9 +188,6 @@ fn brush_preview_surface_covers_the_settings_its_implementation_reads() {
 }
 
 /// **每个注册工具都必须有示例**（第 1135 轮：(B)① 的收尾）。
-///
-/// 既有那条只检查"示例里的参数名没有漂移"⇒ 它对**没有示例的工具**是**永久绿**的假判据 ✗。
-/// 这条补上：断言 `TOOL_EXAMPLES` 覆盖**全部**注册工具 ⇒ 以后新加工具而忘了写示例，它会立刻红 ✓。
 #[test]
 fn every_registered_tool_has_a_documented_example() {
     let missing: Vec<&str> = super::ALL_TOOLS
@@ -265,9 +206,6 @@ fn every_registered_tool_has_a_documented_example() {
 }
 
 /// **示例里的参数名必须都在该工具的参数面里**（两边不许漂移）。
-///
-/// 天生能红：示例里写错一个字（或参数面里删掉一个名字），这个测试立刻失败 ——
-/// 这正是"可复制调用示例"存在的意义：**能直接抄走**，而不是抄走之后被拒。
 #[test]
 fn every_documented_example_only_uses_declared_parameters() {
     for (name, example) in super::TOOL_EXAMPLES {
@@ -278,7 +216,6 @@ fn every_documented_example_only_uses_declared_parameters() {
         let declared: Vec<&str> = spec.params.iter().map(|parameter| parameter.name).collect();
         let parsed: serde_json::Value = serde_json::from_str(example)
             .unwrap_or_else(|error| panic!("{name} 的示例不是合法 JSON：{error}"));
-        // 逐条按"**那一步对应工具**的参数面"校验 ✓，并要求**最后一步是该工具本身** ✓。
         if let Some(steps) = parsed.as_array() {
             let last = steps.last().expect("多步示例不能是空数组");
             assert_eq!(
@@ -325,18 +262,12 @@ fn every_documented_example_only_uses_declared_parameters() {
     }
 }
 
-// ================= ②③④①⑤⑥ 六新功能单元测试（2026-10-19）=================
-// 断言设计原则：每条都能变红（见各测试末尾的"变异说明"注释）。
-// （父模块函数直接可用，无需 use super::，与既有测试一致。）
-
 fn json_shape(s: &str) -> serde_json::Value {
     serde_json::from_str(s).unwrap()
 }
 
-// ---- ② 带孔形状 ----
 #[test]
 fn smart_shape_hole_center_excluded() {
-    // rect 100×100，中央 20×20 方孔：孔心必须被排除，外层点保留。
     let v = json_shape(
         r#"{"type":"rect","x":0,"y":0,"w":100,"h":100,
             "holes":[[[40,40],[60,40],[60,60],[40,60]]]}"#,
@@ -345,12 +276,10 @@ fn smart_shape_hole_center_excluded() {
     assert!(p.contains(10.0, 10.0), "外层点应在内");
     assert!(!p.contains(50.0, 50.0), "孔洞中心必须被排除");
     assert!(!p.contains(200.0, 200.0), "外层外应在外");
-    // 变异说明：把 contains 改成只判 outer → 第二条变红。
 }
 
 #[test]
 fn smart_shape_hole_object_forms() {
-    // 孔洞支持完整子形状对象（ellipse 用 x/y/w/h 写法）。
     let v = json_shape(
         r#"{"type":"polygon","points":[[0,0],[100,0],[100,100],[0,100]],
             "holes":[{"type":"ellipse","x":40,"y":40,"w":20,"h":20}]}"#,
@@ -359,14 +288,10 @@ fn smart_shape_hole_object_forms() {
     assert_eq!(p.holes.len(), 1);
     assert!(!p.contains(50.0, 50.0), "椭圆孔心应被排除");
     assert!(p.contains(10.0, 10.0));
-    // 变异说明：ellipse 解析错成 rect → 孔心 (50,50) 仍在 40..60 方框内，
-    // 本测试不红；但 smart_shape_hole_center_excluded 的 rect 孔不受影响。
-    // 真正的 ellipse 形状断言由下一条覆盖。
 }
 
 #[test]
 fn smart_shape_ellipse_hole_is_round_not_square() {
-    // 椭圆孔是圆的不是方的：角点 (41,41) 距圆心 (50,50) 约 12.7 > r=10，应在内。
     let v = json_shape(
         r#"{"type":"rect","x":0,"y":0,"w":100,"h":100,
             "holes":[{"type":"ellipse","x":40,"y":40,"w":20,"h":20}]}"#,
@@ -374,7 +299,6 @@ fn smart_shape_ellipse_hole_is_round_not_square() {
     let p = parse_smart_shape(&v, "test").unwrap();
     assert!(!p.contains(50.0, 50.0), "圆心在孔内");
     assert!(p.contains(41.0, 41.0), "圆角外应在内（若误判为方孔则变红）");
-    // 变异说明：把 Ellipse::contains 改成矩形判定 → 第二条变红。
 }
 
 #[test]
@@ -386,7 +310,6 @@ fn smart_shape_polygon_with_holes_alias() {
     let p = parse_smart_shape(&v, "test").unwrap();
     assert!(matches!(p.outer, PrimShape::Polygon { .. }));
     assert!(!p.contains(50.0, 50.0));
-    // 变异说明：去掉 "polygon_with_holes" 分支 → parse 报错，测试变红。
 }
 
 #[test]
@@ -401,13 +324,10 @@ fn smart_shape_area_subtracts_holes() {
         (area - 9600.0).abs() < 1.0,
         "面积应为 10000-400=9600，得到 {area}"
     );
-    // 变异说明：area 不减孔洞 → 得到 10000，变红。
 }
 
 #[test]
 fn smart_shape_path_d_form_is_a_real_path() {
-    // type=path + d：三角形 (20,100) (100,20) (180,100)。contains/bbox/area
-    // 都按路径形状本身，不是控制点包围盒、更不是缺省矩形。
     let v = json_shape(r#"{"type":"path","d":"M20 100 L100 20 L180 100 Z"}"#);
     let p = parse_smart_shape(&v, "test").unwrap();
     assert!(matches!(p.outer, PrimShape::Path { .. }));
@@ -415,7 +335,6 @@ fn smart_shape_path_d_form_is_a_real_path() {
     assert_eq!(p.bbox, (20.0, 20.0, 180.0, 100.0));
     assert!(p.contains(100.0, 73.0), "三角形质心应在内");
     assert!(!p.contains(30.0, 30.0), "左上在三角形外（斜边 x+y=120）");
-    // 面积 = 底 160 × 高 80 / 2 = 6400（覆盖率口径，容差按边界长度给）。
     let area = p.area();
     assert!(
         (area - 6400.0).abs() < 48.0,
@@ -444,10 +363,6 @@ fn smart_shape_no_type_with_only_rect_keys_stays_rect() {
 
 #[test]
 fn smart_shape_curve_d_area_is_path_area_not_default_rect() {
-    // 外部复现样本（gradetwo 判据同款 d）：贝塞尔闭合路径。
-    // (150, 105.6)-(300, 134.5)；边界与闭合弦相交成双叶，填充面积是
-    // 两叶之和 ≈1400（带符号鞋带只会给出两叶之差 ≈75）；被吞成缺省
-    // 矩形时面积是 10000、bbox 是 (0,0,100,100)——三头都对不上。
     let v = json_shape(r#"{"d":"M 150,120 C 200,70 260,170 300,120 Z"}"#);
     let p = parse_smart_shape(&v, "fit_background_field").unwrap();
     let (x0, y0, x1, y1) = p.bbox;
@@ -472,7 +387,6 @@ fn smart_shape_curve_d_area_is_path_area_not_default_rect() {
 
 #[test]
 fn smart_shape_path_subpaths_fill_rules() {
-    // subpaths 给法 + fill_rule 语义：外环 0..100、内环 40..60（同为逆时针
     let subs = r#"[
         {"start":[0,0],"closed":true,"segments":[{"op":"L","to":[100,0]},{"op":"L","to":[100,100]},{"op":"L","to":[0,100]}]},
         {"start":[40,40],"closed":true,"segments":[{"op":"L","to":[60,40]},{"op":"L","to":[60,60]},{"op":"L","to":[40,60]}]}
@@ -519,7 +433,6 @@ fn smart_shape_path_errors_point_the_way() {
 
 #[test]
 fn smart_shape_no_holes_backward_compat() {
-    // 无 holes 时行为与旧解析一致。
     let v = json_shape(r#"{"type":"rect","x":10,"y":20,"w":30,"h":40}"#);
     let p = parse_smart_shape(&v, "test").unwrap();
     assert!(p.holes.is_empty());
@@ -528,15 +441,11 @@ fn smart_shape_no_holes_backward_compat() {
     assert!(!p.contains(0.0, 0.0));
 }
 
-// ---- smart_glaze 真椭圆（A3：rx≠ry 静默无效果修复）----
-
 /// 端到端跑一次 `smart_glaze`（内存工作区 + 真实笔刷落笔），返回其 JSON
-/// 结果；工具报错时把错误文本带出来（基线下真椭圆正是走这条路）。
 fn glaze_e2e(
     doc_id: &str,
     shape: serde_json::Value,
 ) -> std::result::Result<serde_json::Value, String> {
-    // 显式挂上仓库 assets（与 dtimes 测试拼 .myb 路径同口径）。
     let mut workspace =
         Workspace::in_memory(crate::document::DocumentSettings::default()).with_assets_dir(Some(
             std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")),
@@ -566,8 +475,6 @@ fn glaze_e2e(
 
 #[test]
 fn smart_glaze_true_ellipse_produces_strokes() {
-    // 真椭圆 rx=100、ry=40：基线下 kind_str 给 "ellipse"，而 glaze 的内缩与
-    // 作用量（成功笔触数）恒为 0。修后必须显著 >0 且每层都有排线。
     let r = glaze_e2e(
         "glaze_ellipse_doc",
         json!({"type": "ellipse", "cx": 150.0, "cy": 150.0, "rx": 100.0, "ry": 40.0}),
@@ -592,9 +499,6 @@ fn smart_glaze_true_ellipse_produces_strokes() {
 
 #[test]
 fn smart_glaze_circle_unchanged_identity() {
-    // 回归锁：rx==ry（圆）时与基线行为逐项一致 —— 同一几何分别用
-    // type=circle 与 type=ellipse(rx==ry) 两种写法给入，结果必须逐项相同；
-    // 再与基线（29e248bd）实测的作用量常数对照锁死。
     let circle = glaze_e2e(
         "glaze_circle_doc",
         json!({"type": "circle", "cx": 150.0, "cy": 150.0, "r": 60.0}),
@@ -608,7 +512,6 @@ fn smart_glaze_circle_unchanged_identity() {
     assert_eq!(circle["layer_lines"], as_ellipse["layer_lines"]);
     assert_eq!(circle["strokes"], as_ellipse["strokes"]);
     assert_eq!(circle["layer_dab_alphas"], as_ellipse["layer_dab_alphas"]);
-    // 基线对照常数（29e248bd 未改代码实测，见 A3 包 README）。
     assert_eq!(circle["strokes"], json!(37), "圆作用量与基线对照");
     assert_eq!(
         circle["layer_lines"],
@@ -618,8 +521,6 @@ fn smart_glaze_circle_unchanged_identity() {
 }
 
 /// 某点被多少层内缩椭圆覆盖 = 罩染在该点的「作用量」（层数越多罩得越浓）。
-/// 与生产路径同口径：逐层 inset = i*size*0.18，半轴走
-/// `glaze_ellipse_layer_radii`，点内判定走 `glaze_ellipse_contains`。
 fn glaze_cover_count(rx: f64, ry: f64, layers: usize, size: f64, px: f64, py: f64) -> usize {
     (0..layers)
         .filter(|&i| {
@@ -634,7 +535,6 @@ fn glaze_cover_count(rx: f64, ry: f64, layers: usize, size: f64, px: f64, py: f6
 
 #[test]
 fn smart_glaze_ellipse_q_profile() {
-    // 归一化距离：长轴上 90/100 与短轴上 36/40 是同一个 q=0.9。
     let q_long = glaze_ellipse_q(0.0, 0.0, 100.0, 40.0, 90.0, 0.0);
     let q_short = glaze_ellipse_q(0.0, 0.0, 100.0, 40.0, 0.0, 36.0);
     assert!(
@@ -645,7 +545,6 @@ fn smart_glaze_ellipse_q_profile() {
         (q_long - q_short).abs() < 1e-12,
         "等 q 点的 q 必须相等：{q_long} vs {q_short}"
     );
-    // 同一欧氏距离 90：短轴方向 q=2.25，远大于长轴方向的 0.9。
     let q_short_far = glaze_ellipse_q(0.0, 0.0, 100.0, 40.0, 0.0, 90.0);
     assert!(
         (q_short_far - 2.25).abs() < 1e-12,
@@ -655,18 +554,15 @@ fn smart_glaze_ellipse_q_profile() {
 
 #[test]
 fn smart_glaze_ellipse_layer_radii_rules() {
-    // 圆：与旧实现同一算术（r − inset），逐位相等，不是近似。
     assert_eq!(
         glaze_ellipse_layer_radii(60.0, 60.0, 2.7),
         Some((60.0 - 2.7, 60.0 - 2.7)),
         "圆的内缩半轴必须与基线算术逐位一致"
     );
-    // 第 0 层（inset=0）：真椭圆半轴原样返回，逐位相等。
     assert_eq!(
         glaze_ellipse_layer_radii(100.0, 40.0, 0.0),
         Some((100.0, 40.0))
     );
-    // 真椭圆内缩后仍是相似椭圆（同比例缩放）：半轴比保持 2.5。
     let (lrx, lry) = glaze_ellipse_layer_radii(100.0, 40.0, 2.7).expect("第 1 层应存在");
     assert!(
         (lrx / lry - 2.5).abs() < 1e-12,
@@ -674,7 +570,6 @@ fn smart_glaze_ellipse_layer_radii_rules() {
         lrx,
         lry
     );
-    // 短轴方向恰好退 inset_px：40 − lry = 2.7（归一化内缩的定义）。
     assert!(
         (40.0 - lry - 2.7).abs() < 1e-9,
         "短轴应恰退 2.7px，实测退 {}",
@@ -682,17 +577,12 @@ fn smart_glaze_ellipse_layer_radii_rules() {
     );
     assert_eq!(glaze_ellipse_layer_radii(100.0, 40.0, 40.0), None);
     assert_eq!(glaze_ellipse_layer_radii(100.0, 40.0, 41.0), None);
-    // 且短轴退量仍是 2.7 但等 q 覆盖（下一条）先红；本条半轴比断言亦红。
 }
 
 #[test]
 fn smart_glaze_ellipse_cover_count_decays_by_q() {
-    // rx=100、ry=40、3 层、size=15（逐层 inset 0 / 2.7 / 5.4）。
     let (rx, ry, layers, size) = (100.0, 40.0, 3usize, 15.0f64);
-    // 中心被全部 3 层覆盖。
     assert_eq!(glaze_cover_count(rx, ry, layers, size, 0.0, 0.0), 3);
-    // 等 q（0.9）点：长轴 (90,0) 与短轴 (0,36) 覆盖层数必须相等（同为 2：
-    // 第 2 层 k=0.865 < 0.9）。这是「衰减只依赖椭圆距离场」的核心恒等式。
     let c_long = glaze_cover_count(rx, ry, layers, size, 90.0, 0.0);
     let c_short = glaze_cover_count(rx, ry, layers, size, 0.0, 36.0);
     assert_eq!(c_long, 2, "长轴 q=0.9 处应覆盖 2 层，实测 {c_long}");
@@ -700,7 +590,6 @@ fn smart_glaze_ellipse_cover_count_decays_by_q() {
         c_long, c_short,
         "等 q 点覆盖层数必须相等：长轴 {c_long} vs 短轴 {c_short}"
     );
-    // 等 q（0.5）点同理：(50,0) 与 (0,20) 都被 3 层覆盖。
     assert_eq!(glaze_cover_count(rx, ry, layers, size, 50.0, 0.0), 3);
     assert_eq!(glaze_cover_count(rx, ry, layers, size, 0.0, 20.0), 3);
     let c_short_far = glaze_cover_count(rx, ry, layers, size, 0.0, 90.0);
@@ -709,7 +598,6 @@ fn smart_glaze_ellipse_cover_count_decays_by_q() {
         c_long > c_short_far,
         "同欧氏距离下长轴作用量应大于短轴：{c_long} vs {c_short_far}"
     );
-    // 沿长轴单调衰减：0 → 50 → 90 → 99 覆盖层数不增。
     let prof: Vec<usize> = [0.0, 50.0, 90.0, 99.0]
         .iter()
         .map(|&x| glaze_cover_count(rx, ry, layers, size, x, 0.0))
@@ -721,20 +609,16 @@ fn smart_glaze_ellipse_cover_count_decays_by_q() {
     assert_eq!(prof, vec![3, 3, 2, 1], "长轴剖面数值，实测 {prof:?}");
 }
 
-// ---- ③ 方向场 ----
 #[test]
 fn direction_field_guides_angle_wrap() {
-    // 355° 与 5° 的插值应 ≈0°，绝不能是 180°（角度数值线性插值的经典错）。
     let v = json_shape(r#"[[0,0,355],[100,0,5]]"#);
     let f = DirectionField::from_guides(&v, (0.0, 0.0, 100.0, 100.0)).unwrap();
     let a = f.angle_at(50.0, 0.0);
-    // 归一化到 [-180,180] 再断言接近 0。
     let norm = ((a + 180.0).rem_euclid(360.0)) - 180.0;
     assert!(
         norm.abs() < 10.0,
         "355°/5° 中点应≈0°，得到 {a}（若用角度线性插值会得 180°）"
     );
-    // 变异说明：把单位向量插值改成角度直接平均 → 得 180°，变红。
 }
 
 #[test]
@@ -760,7 +644,6 @@ fn direction_field_from_guides_empty_is_none() {
     assert!(DirectionField::from_guides(&v2, (0.0, 0.0, 100.0, 100.0)).is_none());
 }
 
-// ---- ④ fold ----
 #[test]
 fn fold_profile_values() {
     let p = get_texture_profile("fold");
@@ -769,12 +652,10 @@ fn fold_profile_values() {
     assert!((p.light_l_shift - 0.13).abs() < 1e-9);
     assert!((p.len_mult - 7.5).abs() < 1e-9);
     assert!((p.scatter - 0.22).abs() < 1e-9);
-    // 其余材质的偶极子字段必须为 0。
     for t in ["canvas", "fabric", "skin", "stone", "wood"] {
         let q = get_texture_profile(t);
         assert_eq!(q.pair_offset_mult, 0.0, "{t} 不应有偶极子");
     }
-    // 变异说明：改错任一标定值 → 对应断言变红。
 }
 
 #[test]
@@ -797,12 +678,10 @@ fn fold_dipole_colors_light_above_dark() {
         (light[3] - p.base_alpha * 0.85).abs() < 1e-9,
         "亮笔 Alpha 应为 base_alpha×0.85"
     );
-    // 变异说明：把 dark/light 配色写反 → 第一条变红。
 }
 
 #[test]
 fn fold_emits_paired_strokes() {
-    // fold 每次迭代发射暗+亮两笔：总数为偶数，且亮笔比暗笔宽 1.35×。
     let p = get_texture_profile("fold");
     let mut rng = TextureXorShift(12345);
     let inside = |_x: f64, _y: f64| true;
@@ -830,16 +709,13 @@ fn fold_emits_paired_strokes() {
         "fold 应成对发射，得到 {} 笔",
         strokes.len()
     );
-    // 相邻两笔为一组：第二笔（亮）比第一笔（暗）宽 1.35×。
     let ratio = strokes[1].size / strokes[0].size;
     assert!(
         (ratio - 1.35).abs() < 1e-9,
         "亮笔应为暗笔 1.35× 宽，得到 {ratio}"
     );
-    // 变异说明：去掉成对发射（只推暗笔）→ 总数为奇数或 ratio 断言变红。
 }
 
-// ---- ① smart_sample ----
 #[test]
 fn bilinear_field_samples_center_correctly() {
     let px: Vec<u8> = vec![
@@ -852,7 +728,6 @@ fn bilinear_field_samples_center_correctly() {
     ];
     let f = BilinearOklabField::build(&px, 4, 4, 4, (0.0, 0.0, 4.0, 4.0));
     let (rgb, _, _) = f.sample_at(2.0, 2.0); // 区域是 0..4 ⇒ 中心是 (2,2) ✓
-                                             // 应为灰色（r≈g≈b），明度在黑白之间。
     let mx = rgb.iter().cloned().fold(0f32, f32::max);
     let mn = rgb.iter().cloned().fold(1f32, f32::min);
     let spread = mx - mn;
@@ -861,15 +736,11 @@ fn bilinear_field_samples_center_correctly() {
         rgb[0] > 0.2 && rgb[0] < 0.9,
         "中心明度应在黑白之间，得到 {rgb:?}（双线性插值错则变红）"
     );
-    // 角点采样应接近原色。
     let (corner, _, _) = f.sample_at(0.2, 0.2);
     assert!(corner[0] < 0.2, "左上角应接近黑，得到 {corner:?}");
-    // 变异说明：把双线性改成最近邻 → 中心取到某格纯色（spread 仍小但值偏），
-    // 或角点采样错位 → 变红。
 }
 
 /// **格点边界处**不许有折痕**（第 1443 轮；外部 `E1408` 的根治判据）
-///
 #[test]
 fn field_has_no_crease_at_cell_boundary() {
     let (w, h, s) = (24usize, 4usize, 4usize);
@@ -886,11 +757,9 @@ fn field_has_no_crease_at_cell_boundary() {
         let (rgb, _, _) = f.sample_at(x, h as f64 / 2.0);
         0.2126 * f64::from(rgb[0]) + 0.7152 * f64::from(rgb[1]) + 0.0722 * f64::from(rgb[2])
     };
-    // **二阶差分**（步长 d）
     let d2 = |x: f64, d: f64| (lum(x + d) - 2.0 * lum(x) + lum(x - d)).abs() / (d * d);
     let d = 0.25;
     let knot = (w as f64) / 3.0;
-    // 格内：结点与中点之间
     let mid = (w as f64) / 3.0 + (w as f64) / 6.0;
     let at_knot = d2(knot, d);
     let away = d2(mid, d);
@@ -920,12 +789,10 @@ fn oklab_roundtrip_approx() {
             );
         }
     }
-    // 变异说明：改错任一矩阵系数 → 往返误差超标变红。
 }
 
 #[test]
 fn bilinear_field_transparent_pixels_skipped() {
-    // 全透明像素不参与平均：左半透明、右半白 → 场应为白色而非灰。
     let mut px = vec![0u8; 2 * 2 * 4];
     px[4] = 255;
     px[5] = 255;
@@ -935,34 +802,27 @@ fn bilinear_field_transparent_pixels_skipped() {
     px[13] = 255;
     px[14] = 255;
     px[15] = 255; // (1,1) 白不透明
-                  // (0,0),(0,1) 透明（a=0）
     let f = BilinearOklabField::build(&px, 2, 2, 4, (0.0, 0.0, 2.0, 2.0));
     let (rgb, _, _) = f.sample_at(1.5, 0.5);
     assert!(
         rgb[0] > 0.9 && rgb[1] > 0.9 && rgb[2] > 0.9,
         "透明像素不应拉低平均，得到 {rgb:?}"
     );
-    // 变异说明：去掉 a<16 跳过 → 平均被透明黑拉低，变红。
 }
 
-// ---- ⑤ smart_erase_shape ----
 #[test]
 fn erase_runs_skip_hole() {
-    // rect 100×100 带中央孔：每行的游程应断开，孔洞处无游程。
     let v = json_shape(
         r#"{"type":"rect","x":0,"y":0,"w":100,"h":100,
             "holes":[[[40,40],[60,40],[60,60],[40,60]]]}"#,
     );
     let p = parse_smart_shape(&v, "test").unwrap();
     let rows = erase_shape_runs(&p, false, 0.0, 0.0, 100.0, 100.0, 10.0, 2.0);
-    // y=50 行（穿过孔洞）：应有左右两段游程，中间 40..60 无覆盖。
     let mid = &rows[5];
     assert_eq!(mid.len(), 2, "孔洞行应断成两段，得到 {mid:?}");
     assert!(mid[0].1 < 40.0, "左段应在孔左，得到 {mid:?}");
     assert!(mid[1].0 >= 60.0, "右段应在孔右，得到 {mid:?}");
-    // y=10 行（无孔）：一段。
     assert_eq!(rows[1].len(), 1);
-    // 变异说明：游程不扣孔洞 → mid.len()==1，变红。
 }
 
 #[test]
@@ -970,16 +830,13 @@ fn erase_runs_invert_covers_outside() {
     let v = json_shape(r#"{"type":"rect","x":40,"y":40,"w":20,"h":20}"#);
     let p = parse_smart_shape(&v, "test").unwrap();
     let rows = erase_shape_runs(&p, true, 0.0, 0.0, 100.0, 100.0, 10.0, 2.0);
-    // y=50 行：形状内 40..60 不擦，两侧擦。
     let mid = &rows[5];
     assert_eq!(mid.len(), 2, "反相应擦形状两侧，得到 {mid:?}");
     assert!(mid[0].1 < 40.0);
     assert!(mid[1].0 > 60.0);
-    // 变异说明：invert 逻辑写反 → mid.len()==1（只擦形状内），变红。
 }
 
 /// **两套形状词汇不得互相兜底** ✓（实测事故 ✗）。
-///
 #[test]
 fn shape_from_the_other_vocabulary_is_rejected_not_defaulted() {
     for bad in [
@@ -1007,16 +864,13 @@ fn shape_from_the_other_vocabulary_is_rejected_not_defaulted() {
     );
 }
 
-// ---- ⑥ smart_hatch_follow ----
 #[test]
 fn guide_table_straight_line_tangent_zero() {
-    // 直线引导：切向 ≈0°，曲率 ≈0。
     let t = GuideTable::build(&[(0.0, 0.0), (100.0, 0.0)]).unwrap();
     let (_, _, tan, kap) = t.at(50.0);
     assert!(tan.abs() < 0.05, "直线切向应≈0，得到 {tan}");
     assert!(kap.abs() < 1e-6, "直线曲率应≈0，得到 {kap}");
     assert!(t.total > 99.0 && t.total < 101.0);
-    // 变异说明：切向算错 → tan 断言变红。
 }
 
 #[test]
@@ -1032,11 +886,9 @@ fn guide_table_arc_length_monotonic() {
 
 #[test]
 fn guide_table_curved_has_curvature() {
-    // 折线引导：转弯处曲率显著 >0。
     let t = GuideTable::build(&[(0.0, 0.0), (50.0, 0.0), (50.0, 50.0)]).unwrap();
     let max_k = t.rows.iter().map(|r| r.4).fold(0f64, f64::max);
     assert!(max_k > 0.01, "转弯处曲率应显著，得到 {max_k}");
-    // 变异说明：曲率恒返回 0 → 变红。
 }
 
 #[test]
@@ -1103,7 +955,6 @@ fn stroke_path_plan_profiles_and_time() {
         assert!(pair[1][3] > pair[0][3], "time_ms 必须严格单调递增");
     }
     assert_eq!(pts.last().unwrap()[3], 600.0, "末点 time = round(300/0.5)");
-    // constant：全点压感相等。
     let plan = plan_stroke_path(
         &[sub],
         20.0,
@@ -1137,7 +988,6 @@ fn stroke_path_plan_skips_zero_length_and_counts_closed_loop() {
     );
     assert_eq!(plan.skipped_subpaths, 1, "零长子路径应跳过并计数");
     assert_eq!(plan.strokes.len(), 1);
-    // 闭合子路径：回环段（50 的斜边）计入总长：30 + 40 + 50 = 120。
     let closed = yanshi_render::path::Subpath {
         start: (0.0, 0.0),
         segments: vec![
@@ -1159,13 +1009,11 @@ fn stroke_path_plan_skips_zero_length_and_counts_closed_loop() {
         "闭合回环总长应为 120，实测 {}",
         plan.length_total
     );
-    // 闭合笔的末点回到起点。
     let last = plan.strokes[0].last().unwrap();
     assert_eq!((last[0], last[1]), (0.0, 0.0));
 }
 
 /// **第 1440 轮审计**：`color_lut` 的 `path` 曾直接 `read_to_string` ✗ ⇒
-/// root 之外的任意绝对路径都能读。现在与 `put_blob`/`import_asset` 同一沙箱
 #[test]
 fn color_lut_path_must_stay_inside_the_workspace_root() {
     let pid = std::process::id();
@@ -1219,12 +1067,8 @@ fn color_lut_path_must_stay_inside_the_workspace_root() {
 }
 
 /// **dry_brush 小笔宽绝对像素下限**：映射层给偏移与半径抖动加下限
-/// （偏移 σ ≥ 1.5 px、半径抖动 σ ≥ 1.0 px），使 3–6 px 笔的飞白可见；
-/// 大笔宽时相对量已超下限，原值不变。
 #[test]
 fn dry_brush_small_width_gets_absolute_pixel_floor() {
-    // size 3、v=0.35：相对量 0.1575/0.1925 被下限抬起
-    // （半径 1.5：offset 下限 1.5/1.5、rad 下限 1.0/1.5）。
     let small = merge_intent_brush_params(&json!({ "dry_brush": 0.35, "size": 3.0 }))
         .unwrap()
         .expect("dry_brush 应产出映射");
@@ -1238,7 +1082,6 @@ fn dry_brush_small_width_gets_absolute_pixel_floor() {
         "size 3 时 radius 抖动应被下限抬到 1.0/1.5，实测 {}",
         small["radius_by_random"]
     );
-    // size 30、v=0.35：相对量 0.1575/0.1925 已超下限，原值不变。
     let large = merge_intent_brush_params(&json!({ "dry_brush": 0.35, "size": 30.0 }))
         .unwrap()
         .expect("dry_brush 应产出映射");
@@ -1252,7 +1095,6 @@ fn dry_brush_small_width_gets_absolute_pixel_floor() {
         "size 30 时 radius 抖动应保持原值 0.1925，实测 {}",
         large["radius_by_random"]
     );
-    // 不传 size：缺省 24（半径 12），相对量超下限，原值不变。
     let def = merge_intent_brush_params(&json!({ "dry_brush": 0.35 }))
         .unwrap()
         .expect("dry_brush 应产出映射");
@@ -1261,7 +1103,6 @@ fn dry_brush_small_width_gets_absolute_pixel_floor() {
         "缺省 size 时 offset 应保持原值 0.1575，实测 {}",
         def["offset_by_random"]
     );
-    // dry_brush=0：不动，映射为空。
     assert!(
         merge_intent_brush_params(&json!({ "dry_brush": 0.0, "size": 3.0 }))
             .unwrap()
@@ -1299,7 +1140,6 @@ fn edge_intent_rejects_unknown_values_with_allowed_list() {
     assert!(err.contains("必须是字符串"), "要说明类型要求：{err}");
 }
 
-
 /// `get_inflight`／`cancel_operation` 的 `doc_id` 是**入参** ✓ ⇒ 不设限时，
 #[test]
 fn inflight_tools_refuse_cross_document_targets_for_non_owner_tokens() {
@@ -1335,10 +1175,7 @@ fn inflight_tools_refuse_cross_document_targets_for_non_owner_tokens() {
     assert!(write_cancel_operation(&mut ctx, &json!({"doc_id": "doc_b"})).is_ok());
 }
 
-// ---- 期 1 E-b：对象槽位三态 ----
-
 /// `ensure_object_slot` 必须分清三态（期 1 E-b）：Absent 走新建、
-/// Alive 走更新、Tombstoned 走复活——三态混同正是「同 id 删后不能
 #[test]
 fn ensure_object_slot_distinguishes_three_states() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -1381,9 +1218,6 @@ fn ensure_object_slot_distinguishes_three_states() {
 }
 
 /// 纵深防御：`apply_allowlist` 求交为空必须响亮 panic 并点名冲突双方，
-/// 绝不静默生成空注册表（设计 §7「求交为空响亮失败」）。
-/// 正常组成下此路结构性不可达（白名单 ⊆ 自身基底展开，防漂移测试已钉死），
-/// 故直接对 helper 喂一个人造空交集，验证守卫本身能红。
 #[test]
 fn allowlist_empty_intersection_panics_naming_parties() {
     let requested: std::collections::BTreeSet<Profile> =
@@ -1412,7 +1246,6 @@ fn allowlist_empty_intersection_panics_naming_parties() {
 }
 
 /// 触发判据钉死（Wang 2026-10-24 裁定）：三层具名组成（ALL / IMPLEMENTED /
-/// DEFAULT）不收窄；只有最终用户显式点名的子集才触发白名单收窄。
 #[test]
 fn whitelist_trigger_only_for_explicit_subsets() {
     let as_set = |ps: &[Profile]| {
@@ -1444,8 +1277,6 @@ fn whitelist_trigger_only_for_explicit_subsets() {
 }
 
 /// **落笔顶层结论的判定顺序**（A1/B1）：四臂全覆盖 + 边界。
-///
-/// `landed` 为真当且仅当 reason 是 `painted`。
 #[test]
 fn landed_reason_four_arms() {
     assert_eq!(
@@ -1472,7 +1303,6 @@ fn landed_reason_four_arms() {
 
 #[test]
 fn landed_reason_precedence_and_boundaries() {
-    // **顺序即优先级**：三个零同时出现时，先判定的赢。
     assert_eq!(
         landed_reason(0, 0, 0),
         ("clipped_empty", false),
@@ -1483,9 +1313,7 @@ fn landed_reason_precedence_and_boundaries() {
         ("zero_ink", false),
         "足迹与 delta 同零 ⇒ 零墨先于白上画白"
     );
-    // **边界**：最小非零输入即落上。
     assert_eq!(landed_reason(1, 1, 1), ("painted", true), "1/1/1 ⇒ 落上了");
-    // **`landed` 与 reason 恒一致**：为真当且仅当 reason 是 `painted`。
     for (clipped, footprint, delta) in [
         (0, 0, 0),
         (0, 1, 1),
@@ -1504,7 +1332,6 @@ fn landed_reason_precedence_and_boundaries() {
 }
 
 /// `color_space_of` 三臂（A5）：与 `parse_spec_color` 的量级切换**同一条规则** ✓。
-///
 #[test]
 fn color_space_of_three_arms() {
     assert_eq!(
@@ -1536,8 +1363,6 @@ fn color_space_of_three_arms() {
 }
 
 /// `applied_echo_values` 回显的是**传入的值**，不是写死的缺省（A5）。
-///
-/// **变异**：把回显恒写缺省（`wait_for_render` 恒 `true`、`wait_budget_ms` 恒 500）
 #[test]
 fn applied_echo_values_echoes_given_values_not_defaults() {
     let applied = applied_echo_values(
@@ -1603,7 +1428,6 @@ fn applied_echo_values_omits_color_space_without_color() {
 }
 
 /// `parse_color_space_arg` 只认两个值（C1）：非法值报错并列出允许值；不传 / null ⇒ None。
-///
 #[test]
 fn parse_color_space_arg_accepts_only_srgb_and_linear() {
     use yanshi_render::color::ColorSpace;
@@ -1635,7 +1459,6 @@ fn parse_color_space_arg_accepts_only_srgb_and_linear() {
         parse_color_space_arg(&json!({"color_space": 3})).is_err(),
         "非字符串也必须拒绝"
     );
-    // **重放侧共用同一解析**：source 里记的原话（"srgb" / "linear" / 缺省 null）都能读回。
     assert_eq!(
         color_space_from_value(Some(&json!("srgb"))).unwrap(),
         Some(ColorSpace::Srgb),
@@ -1654,17 +1477,11 @@ fn parse_color_space_arg_accepts_only_srgb_and_linear() {
 }
 
 /// 报告 5/6 第 6 项：`mixed_color_space_warning` 只在「显式 linear＋渐变两端异族」时报。
-///
-/// 钉死定义：数组端（显式 linear 下线性直通）与对象式／hex 端（恒为 sRGB 字节）同现一笔。
-/// 与报告 4 P4 分工：P4 要求空间缺省，本判据要求空间显式 linear，两谓词空间不交，合入后
-/// 同一笔永不因这两项得两条 warning。
-///
 #[test]
 fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
     use yanshi_render::color::ColorSpace;
     let linear = Some(ColorSpace::Linear);
     let srgb = Some(ColorSpace::Srgb);
-    // 触发：数组端＋对象式端，两个方向都算混写。
     let note = mixed_color_space_warning(
         Some(&json!([0.47, 0.353, 0.235])),
         Some(&json!({"r": 120, "g": 90, "b": 60})),
@@ -1697,7 +1514,6 @@ fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
         .is_some(),
         "数组端＋hex 端同样是混写，也应报"
     );
-    // 不触发：不传空间——两端口径不同时属 P4（缺省线性）覆盖，本判据不抢报。
     assert!(
         mixed_color_space_warning(
             Some(&json!([120, 90, 60])),
@@ -1707,7 +1523,6 @@ fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
         .is_none(),
         "不传空间时本判据不报（P4 的地盘，合入后不重复）"
     );
-    // 不触发：显式 srgb 时两端全是 sRGB 字节族，不存在混写。
     assert!(
         mixed_color_space_warning(
             Some(&json!([0.47, 0.353, 0.235])),
@@ -1717,7 +1532,6 @@ fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
         .is_none(),
         "显式 srgb 下数组也被解释为 sRGB 字节，不应触发"
     );
-    // 不触发：两端同族——数组＋数组（同为线性）、对象式＋hex（同为 sRGB 字节）。
     assert!(
         mixed_color_space_warning(
             Some(&json!([0.47, 0.353, 0.235])),
@@ -1736,7 +1550,6 @@ fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
         .is_none(),
         "对象式＋hex 同为 sRGB 字节族（回显词不同而已），不应触发"
     );
-    // 不触发：只给一端颜色——单色无“两端混写”（相邻的显式空间被忽略项不在本项范围）。
     assert!(
         mixed_color_space_warning(Some(&json!({"r": 120, "g": 90, "b": 60})), None, linear)
             .is_none(),
@@ -1754,11 +1567,9 @@ fn mixed_color_space_warning_only_for_explicit_linear_gradient_mix() {
 }
 
 /// 报告 4 P4：`default_linear_color_warning` 只在「不传空间 + 浮点色走线性」时报。
-///
 #[test]
 fn default_linear_color_warning_only_for_default_float_linear() {
     use yanshi_render::color::ColorSpace;
-    // 触发：不传空间 + 浮点色（报告 4 探针同值）。
     let note = default_linear_color_warning(Some(&json!([0.5, 0.2, 0.2])), None, None)
         .expect("不传空间 + 浮点色必须报 warning");
     assert!(
@@ -1769,12 +1580,10 @@ fn default_linear_color_warning_only_for_default_float_linear() {
         note.contains("color_space=\"srgb\""),
         "文案必须给出显式 srgb 的出路：{note}"
     );
-    // 触发：color_to 单独是浮点色时同样走了线性解释，也报。
     assert!(
         default_linear_color_warning(None, Some(&json!([0.5, 0.2, 0.2])), None).is_some(),
         "color_to 浮点色在缺省下同样走线性，也应报"
     );
-    // 不触发：显式传了空间（srgb 与 linear 都不报——显式即知情）。
     assert!(
         default_linear_color_warning(Some(&json!([0.5, 0.2, 0.2])), None, Some(ColorSpace::Srgb))
             .is_none(),
@@ -1789,12 +1598,10 @@ fn default_linear_color_warning_only_for_default_float_linear() {
         .is_none(),
         "显式 linear 不应触发本 warning（显式即知情）"
     );
-    // 不触发：字节色（量级切换到 0–255，不是线性直通）。
     assert!(
         default_linear_color_warning(Some(&json!([128, 51, 51])), None, None).is_none(),
         "字节色不是线性直通，不应触发"
     );
-    // 不触发：对象式 / hex / 没给颜色。
     assert!(
         default_linear_color_warning(Some(&json!({"r": 128, "g": 51, "b": 51})), None, None)
             .is_none(),
@@ -1811,9 +1618,6 @@ fn default_linear_color_warning_only_for_default_float_linear() {
 }
 
 /// 显式 `color_space` 下的回显（C1）：回显的是**生效值**，不是原话 ——
-/// 对象式 / hex 传了显式空间也不认领它。
-///
-/// **变异**：回显恒写 `color_space_of` 的推导（无视显式参数）⇒ srgb 臂红；
 #[test]
 fn applied_echo_values_effective_space_with_explicit_param() {
     use yanshi_render::color::ColorSpace;
@@ -1944,7 +1748,6 @@ fn batch_rss_limit_defaults_to_4096_and_rejects_bad_values() {
 #[test]
 fn batch_memory_pressure_level_tiers_at_boundaries() {
     assert_eq!(batch_memory_pressure_level(None, 4096), "unknown");
-    // 缺省限额 4096 的阈值处：下侧一档、上侧一档。
     assert_eq!(batch_memory_pressure_level(Some(0), 4096), "low");
     assert_eq!(batch_memory_pressure_level(Some(2047), 4096), "low");
     assert_eq!(batch_memory_pressure_level(Some(2048), 4096), "moderate");
@@ -1953,12 +1756,10 @@ fn batch_memory_pressure_level_tiers_at_boundaries() {
     assert_eq!(batch_memory_pressure_level(Some(4095), 4096), "high");
     assert_eq!(batch_memory_pressure_level(Some(4096), 4096), "critical");
     assert_eq!(batch_memory_pressure_level(Some(5000), 4096), "critical");
-    // 分母是当前限额不是写死值：同一 RSS 在 1000 限额下档位上移。
     assert_eq!(batch_memory_pressure_level(Some(499), 1000), "low");
     assert_eq!(batch_memory_pressure_level(Some(500), 1000), "moderate");
     assert_eq!(batch_memory_pressure_level(Some(750), 1000), "high");
     assert_eq!(batch_memory_pressure_level(Some(1000), 1000), "critical");
-    // 退化分母不谎报低档。
     assert_eq!(batch_memory_pressure_level(Some(10), 0), "critical");
 }
 
@@ -1986,9 +1787,6 @@ fn batch_watermark_override_limit_takes_effect() {
 }
 
 /// **精简回执参数面（feedback5-feat-slim）**：`batch` 必须声明 `slim_receipt`
-/// 可选布尔参数，否则调用方传它会被参数校验以「不接受参数」拒绝（静默降级
-/// 的反面：声明了却不接受）。本条只钉参数面；参数「真的被读」由盒上
-/// 200 笔实测证明（完整回执与精简回执字符数不同、精简的 calls 为空数组）。
 #[test]
 fn batch_declares_slim_receipt_optional_boolean() {
     let spec = ALL_TOOLS
@@ -2012,8 +1810,6 @@ fn batch_declares_slim_receipt_optional_boolean() {
 }
 
 /// **D1（期 2b）：`batch_stroke_evidence` 的字段归一** ✓。
-///
-/// medium 回执由同义字段归一、非笔触不编数字、失败带完整 `error`、缺失字段给 `null`。
 #[test]
 fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
     let brush = json!({
@@ -2070,7 +1866,6 @@ fn batch_stroke_evidence_maps_brush_and_medium_receipts() {
 
 #[test]
 fn draw_text_position_accepts_both_array_and_dict() {
-    // **gt3 冷启动探针（2026-10-27）**：字典 `{"x":..,"y":..}` 曾被真字体路径
     assert_eq!(parse_position(&json!([100.0, 200.0])), (100.0, 200.0));
     assert_eq!(
         parse_position(&json!({"x": 100.0, "y": 200.0})),
@@ -2081,8 +1876,6 @@ fn draw_text_position_accepts_both_array_and_dict() {
     assert_eq!(parse_position(&json!("nope")), (0.0, 0.0));
     assert_eq!(parse_position(&json!(42)), (0.0, 0.0));
 }
-
-// 三层各自一条（内存淘汰／日志截断／过期目录清理），变异记录见 HANDOFF §74。
 
 fn attempt_record(doc_id: &str, created: u64) -> AttemptRecord {
     AttemptRecord {
@@ -2254,7 +2047,6 @@ fn create_layer_stops_at_the_per_document_cap() {
 }
 
 /// **P-4（涂抹预算）**：预测模型在标定锚点上分得清「预算内」与「预算外」。
-/// 变异：把 `SMUDGE_COST_PER_PX3_MS` 改小一个量级 ⇒ 650 那笔不再超预算，本测试红；
 #[test]
 fn smudge_budget_model_splits_the_calibration_anchors() {
     use super::tools_brush::smudge_stroke_cost_ms;
@@ -2268,13 +2060,11 @@ fn smudge_budget_model_splits_the_calibration_anchors() {
         outside > super::tools_brush::SMUDGE_BUDGET_MS,
         "size 650 应当超预算（预测 {outside:.0} ms）"
     );
-    // 模型是单调的：路径与半径任一增大，预测只增不减。
     assert!(smudge_stroke_cost_ms(2800.0, 150.0) < smudge_stroke_cost_ms(2800.0, 151.0));
     assert!(smudge_stroke_cost_ms(2800.0, 150.0) < smudge_stroke_cost_ms(2801.0, 150.0));
 }
 
 /// **反馈期 4（5.2 涂抹自动拆分）**：拆分阈值按期 2 新上限 512 校准（不是旧 128），
-/// 每段成本皆在预算内；退化情形不拆分（保留原 Err 路径）。
 #[test]
 fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
     use super::tools_brush::{
@@ -2282,13 +2072,11 @@ fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
         smudge_stroke_cost_ms, split_dtimes_by_arclength, split_points_by_arclength,
         SMUDGE_BUDGET_MS, SMUDGE_COST_PER_PX3_MS, SMUDGE_SPLIT_SAFETY,
     };
-    // 但本测试名与注释写明 512，旧 128 在此红）。
     assert_eq!(
         yanshi_render::MAX_EFFECT_PADDING,
         512,
         "期 2 已把区域外扩上限从 128 放宽到 512"
     );
-    // 段长上限（半径 130px 时约 4565px；安全系数 0.9 已计入）。
     let limit = smudge_split_segment_limit_px(130.0);
     assert!(
         (limit - 4565.0).abs() < 2.0,
@@ -2296,26 +2084,20 @@ fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
     );
     let plan = smudge_split_plan(9382.0, 130.0).expect("报告量级必须拆分");
     assert_eq!(plan.segments, 3, "9382 ÷ 4565 向上取整是 3 段");
-    // 均分后每段成本 ≤ 预算 × 安全系数（每段约 18.5 秒）。
     let seg_cost = smudge_stroke_cost_ms(9382.0 / 3.0, 130.0);
     assert!(
         seg_cost <= SMUDGE_BUDGET_MS * SMUDGE_SPLIT_SAFETY + 1.0,
         "每段成本应当 ≤ 预算 × 0.9（实测 {seg_cost:.0} ms）"
     );
-    // 预算内不拆分。
     assert!(smudge_split_plan(2800.0, 150.0).is_none());
-    // 刚在预算内不拆分、刚超预算拆 2 段（边界两侧各留 0.1% 余量，避浮点抖动）。
     let at_budget = SMUDGE_BUDGET_MS / (130.0 * 130.0 * SMUDGE_COST_PER_PX3_MS);
     assert!(smudge_split_plan(at_budget * 0.999, 130.0).is_none());
     assert_eq!(
         smudge_split_plan(at_budget * 1.01, 130.0).map(|p| p.segments),
         Some(2)
     );
-    // 段数超上限不拆分：64 段在半径 130 时只覆盖约 29.2 万 px，40 万 px 要 88 段。
     assert!(smudge_split_plan(400_000.0, 130.0).is_none());
-    // 段长上限低于 100px 下限不拆分：半径 1000 时上限约 77px。
     assert!(smudge_split_plan(10_000.0, 1000.0).is_none());
-    // 弧长切分：接点共享、段内原点保留、段长之和等于总长（不拉直折线）。
     let points = vec![
         (0.0, 0.0, 0.5),
         (100.0, 0.0, 0.5),
@@ -2334,7 +2116,6 @@ fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
         (total - 300.0).abs() < 1e-9,
         "各段弧长之和应当等于总长（{total}）"
     );
-    // 插值接点：直线两点切 2 段，接点在中点且压力线性插值。
     let line = vec![(0.0, 0.0, 0.0), (200.0, 0.0, 1.0)];
     let halves = split_points_by_arclength(&line, 2);
     assert_eq!(halves[0].last(), Some(&(100.0, 0.0, 0.5)));
@@ -2346,7 +2127,6 @@ fn smudge_split_plan_calibrated_to_new_reach_cap_512() {
 }
 
 /// **反馈期 4（5.2）**：可达量 = 拖曳 + 半径 + 2，与期 2 的 `enforce_reach` 同口径；
-/// 超 512 不拆分，`smudge = 0` 的笔不进拆分决策。
 #[test]
 fn smudge_reach_uses_drag_plus_radius_plus_two_against_cap_512() {
     use super::tools_brush::smudge_reach_px;
@@ -2362,7 +2142,6 @@ fn smudge_reach_uses_drag_plus_radius_plus_two_against_cap_512() {
         hokusai::SettingValue::constant(libm::log(100.0) as f32),
     );
     let reach = smudge_reach_px(&brush).expect("涂抹笔必有可达量");
-    // drag = 0.5 × 100 = 50；reach = 50 + 100 + 2 = 152 ≤ 512（f32 半径有约 1e-5 误差）。
     assert!(
         (reach - 152.0).abs() < 1e-3,
         "可达量应当是 152px（实测 {reach}）"
@@ -2387,7 +2166,6 @@ fn smudge_reach_uses_drag_plus_radius_plus_two_against_cap_512() {
 }
 
 /// **D 期（项 14）**：每步涂抹量归一到每 dab 间距一名义量。
-/// 变异：把指数写成 `spacing / 2`（倒置）⇒ 第二组断言红；把 helper 改回返回原量
 #[test]
 fn smudge_step_amount_normalises_per_dab_interval() {
     use super::tools_brush::smudge_step_amount;
@@ -2411,7 +2189,6 @@ fn smudge_step_amount_normalises_per_dab_interval() {
         (cumulative - 0.3).abs() < 1e-9,
         "每间距累计必须恰为一名义量 0.3（实测 {cumulative}）"
     );
-    // 边界恒等：0 与 1 不变；两率皆 0（引擎不盖 dab）时返回原量。
     assert_eq!(smudge_step_amount(0.0, 150.0, &brush), 0.0);
     assert_eq!(smudge_step_amount(1.0, 150.0, &brush), 1.0);
     let mut no_dabs = hokusai::Brush::default();
@@ -2427,8 +2204,6 @@ fn smudge_step_amount_normalises_per_dab_interval() {
 }
 
 /// **P-4 跟进（水彩 s36 洗白）**：净室的涂抹量与拖曳长度都读求值后值，
-/// 只计 `brush_radius` 那条映射。小尺寸（半径 18，ln≈2.89，正好落在
-/// 大尺寸（半径 150，ln≈5.01，落在 3.91～6.0 的 0 平段上）时曲线给 0
 #[test]
 fn radius_evaluated_value_reads_the_brush_radius_curves() {
     use hokusai::BrushSetting;
@@ -2443,8 +2218,6 @@ fn radius_evaluated_value_reads_the_brush_radius_curves() {
     length_map.points = vec![(1.0, 0.07), (2.89, 0.07), (3.91, 0.0), (6.0, 0.0)];
     length.inputs.push(length_map);
     brush.set(BrushSetting::SmudgeLength, length);
-    // 小尺寸：半径 18 px，ln(18)≈2.8904——拐点取 2.89（与 .myb 同值），
-    // 这样期望值是精确的 0.95／0.10，不受插值斜率影响。
     brush.set(BrushSetting::Radius, hokusai::SettingValue::constant(2.89));
     let small_amount = super::radius_evaluated_value(&brush, BrushSetting::Smudge);
     assert!(
@@ -2456,7 +2229,6 @@ fn radius_evaluated_value_reads_the_brush_radius_curves() {
         (small_length - 0.10).abs() < 1e-6,
         "size 36 的拖曳长度应当是 0.10（实测 {small_length}）"
     );
-    // size 300：半径 150 px。
     brush.set(
         BrushSetting::Radius,
         hokusai::SettingValue::constant(libm::log(150.0) as f32),
@@ -2471,7 +2243,6 @@ fn radius_evaluated_value_reads_the_brush_radius_curves() {
         (large_length - 0.03).abs() < 1e-6,
         "size 300 的拖曳长度应当是 0.03（实测 {large_length}）"
     );
-    // 没有曲线的笔刷：与今天只读 base 的行为完全一致。
     let plain = hokusai::Brush::default();
     let plain_base = f64::from(plain.get(BrushSetting::SmudgeLength).base_value);
     assert_eq!(
@@ -2481,10 +2252,6 @@ fn radius_evaluated_value_reads_the_brush_radius_curves() {
 }
 
 /// **P-15：`delta_distribution` 的分位数规则** ✓（纯函数，直接测）。
-///
-/// 口径：直方图只统计改了的像素（`hist[0]` 不进分位数）；分位数是“累计 ≥ total×pct
-/// 的最小 d”；一个像素都没改时三值全 0。
-/// 第一条红（median 变 0，因为未改的像素占多数）。
 #[test]
 fn delta_distribution_quantiles_follow_the_documented_rule() {
     let mut hist = [0u32; 256];
@@ -2501,7 +2268,6 @@ fn delta_distribution_quantiles_follow_the_documented_rule() {
     let dist = delta_distribution(&hist);
     assert_eq!((dist.median, dist.p90, dist.p99), (1, 1, 1));
     assert_eq!(dist.changed_pixels, 5);
-    // 判单像素 spike 靠 `changed_pixels == 1`，不靠 median）。
     let mut hist = [0u32; 256];
     hist[255] = 1;
     let dist = delta_distribution(&hist);
@@ -2513,10 +2279,6 @@ fn delta_distribution_quantiles_follow_the_documented_rule() {
 }
 
 /// **D-4b 回归：只靠曲线驱动涂抹的笔刷也读画布**。
-///
-/// `wet_round` 的 `smudge`：`base_value = 0`，但 `pressure` 曲线把它推到约 1.0；
-/// 引擎的涂抹门（`stroke.rs` 的 `smudge_mapping_active`）认“`base != 0` 或有输入”，
-/// 叠盖的笔触各成扁平胶囊，胶囊轮廓在密集重叠下织成环形网格（干笔软边加抖动不成囊，故无环）。
 #[test]
 fn reads_canvas_counts_curve_driven_smudge() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/brushes/");
@@ -2550,11 +2312,6 @@ fn reads_canvas_counts_curve_driven_smudge() {
         super::brush_reads_the_canvas(&knife),
         "base 驱动的涂抹笔刷保持读画布"
     );
-    // **D-4b 跟进：永不为正的 smudge 曲线不读画布**。
-    //
-    // `Round` 的 `smudge`：`base_value = 0`，但 `pressure` 曲线恒在 [-0.4, 0]，
-    // 钳后永远是 0，从不混画布色；判读画布会把纯红存成与白底合成过的粉色
-    //（半透明单测红）。正值精炼下它必须判 false（旧口径这里是 true，即红）。
     let round_text = std::fs::read_to_string(format!("{root}Round.myb")).expect("读不到 Round.myb");
     let round = hokusai::myb::from_str(&round_text).expect("解析 Round.myb 失败");
     assert_eq!(
@@ -2572,9 +2329,6 @@ fn reads_canvas_counts_curve_driven_smudge() {
     );
 }
 /// **反馈期 1（3.6a）：短路径延长的几何规则** ✓（纯函数，直接测）。
-///
-/// 口径：触发值是 dab 间距，目标值是 1.5× 间距；等于触发值不延长（正常笔画不动）；
-/// 起笔处不动；单点／零长点列沿 +x 延长；末段为零长时沿最后一段非零方向延长。
 #[test]
 fn extend_short_path_geometry() {
     let path_len = |points: &[(f64, f64, f64)]| -> f64 {
@@ -2583,7 +2337,6 @@ fn extend_short_path_geometry() {
             .map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt())
             .sum()
     };
-    // 极短路径：5px（3-4-5 三角）→ 延长到 1.5× 间距，起笔不动、沿原方向。
     let short = vec![(0.0, 0.0, 1.0), (3.0, 4.0, 1.0)];
     let extended = extend_short_path(&short, 45.66, 68.49).expect("5px < 间距，必须延长");
     assert_eq!(extended[0], (0.0, 0.0, 1.0), "起笔处不动");
@@ -2592,38 +2345,31 @@ fn extend_short_path_geometry() {
         "延长后总长 = 目标值"
     );
     assert!((extended[2].0 - 41.094).abs() < 1e-6 && (extended[2].1 - 54.792).abs() < 1e-6);
-    // 刚好小于间距：50px 路径、触发值 50.5 → 延长。
     let below = vec![(0.0, 0.0, 1.0), (30.0, 40.0, 1.0)];
     assert!(
         extend_short_path(&below, 50.5, 75.75).is_some(),
         "50 < 50.5，必须延长"
     );
-    // 等于间距：50px 路径、触发值 50 → 不延长（正常笔画行为不变的边界）。
     assert!(
         extend_short_path(&below, 50.0, 75.0).is_none(),
         "等于间距不延长"
     );
-    // 正常路径：200px → 不延长。
     let normal = vec![(0.0, 0.0, 1.0), (200.0, 0.0, 1.0)];
     assert!(
         extend_short_path(&normal, 45.66, 68.49).is_none(),
         "正常路径不动"
     );
-    // 单点：沿 +x 延长到目标值，压力不变。
     let single = vec![(7.0, 9.0, 0.5)];
     let extended = extend_short_path(&single, 45.66, 68.49).expect("单点必须延长");
     assert_eq!(extended, vec![(7.0, 9.0, 0.5), (75.49, 9.0, 0.5)]);
-    // 零长多点：沿 +x 延长。
     let zero = vec![(5.0, 5.0, 1.0), (5.0, 5.0, 1.0), (5.0, 5.0, 1.0)];
     let extended = extend_short_path(&zero, 45.66, 68.49).expect("零长点列必须延长");
     assert_eq!(extended.last().copied(), Some((73.49, 5.0, 1.0)));
-    // 末段零长：沿最后一段非零方向（30,40）延长到 90。
     let trailing_dup = vec![(0.0, 0.0, 1.0), (30.0, 40.0, 1.0), (30.0, 40.0, 1.0)];
     let extended = extend_short_path(&trailing_dup, 60.0, 90.0).expect("末段零长仍须延长");
     assert!((path_len(&extended) - 90.0).abs() < 1e-6);
     assert!((extended.last().unwrap().0 - 54.0).abs() < 1e-6);
     assert!((extended.last().unwrap().1 - 72.0).abs() < 1e-6);
-    // 空点列与非法数值：不延长（不 panic）。
     assert!(extend_short_path(&[], 45.66, 68.49).is_none());
     assert!(extend_short_path(&short, f64::NAN, 68.49).is_none());
     assert!(
@@ -2633,10 +2379,6 @@ fn extend_short_path_geometry() {
 }
 
 /// **反馈期 1（3.6a）：短路径延长后引擎至少落一枚 dab** ✓（落笔层实测）。
-///
-/// 口径：`100%_Opaque`、size 400（半径 200，dabs_per_basic_radius 2.18、
-/// 两点 4.2px 的原路径不延长时 0 像素，延长到 1.5× 间距后 > 0 像素。
-/// 这条直接证明“轻点至少落一枚 dab”，不是只证几何延长。
 #[test]
 fn short_stroke_extension_lands_at_least_one_dab() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/brushes/");
@@ -2696,18 +2438,8 @@ fn short_stroke_extension_lands_at_least_one_dab() {
 }
 
 /// **反馈 5+6（1pixel 零落墨）：满不透明落墨读回 alpha 必须为 255** ✓
-/// 两层断言，分工不同：
-/// ① 直接换算（担回归）：tile 像素 `[2560, 7680, 23040, 32768]`（直通色 (20,60,180)
-///    满不透明）读回 alpha 必须为 255 且 painted == 1。修前：32768 >> 7 = 256 转 u8 回绕成 0，
-///    读回 alpha 为 0，本层红（变异实测已证）。
-/// ② 落墨实测（端到端 sanity，不单独担回归）：`100%_Opaque` 全不透明硬笔、压力 1.0
-///   变异实测：本层修前也绿——盘内 tile alpha 落在 [32640,32767]，未触 32768 回绕阈值；
-///   真正打满 32768 的是 1pixel 硬笔路径（定位探针实测），故回归由 ① 担。
-/// 注意：只断言“存在 alpha == 255 的像素”是不够的——边缘半覆盖像素的 fix15 落在
-/// [32640,32767] 时修前也能读回 255（变异实测：第一版测试修前照样绿，已弃）。
 #[test]
 fn fully_opaque_stroke_reads_back_alpha_255() {
-    // ① 直接换算：手写一块满不透明 tile 像素。
     use hokusai::TiledSurface;
     let mut direct = hokusai::tile_mem::MemSurface::new();
     let tile = direct.tile_request_start(0, 0);
@@ -2716,8 +2448,6 @@ fn fully_opaque_stroke_reads_back_alpha_255() {
     let region = super::PaintRegion::from_bounds((0, 0, 64, 64, 64, 64));
     let (rgba, painted) = super::read_surface_region(&direct, region);
     let at = (10 * 64 + 10) * 4;
-    // alpha 必须精确为 255（本回归的主题）；RGB 允许 ±1（既有反预乘路径
-    // 用 32767 做乘数，2560×32767÷32768 取整后会丢 1 LSB，实测 (19,59,179)）。
     assert_eq!(
         rgba[at + 3],
         255,
@@ -2735,7 +2465,6 @@ fn fully_opaque_stroke_reads_back_alpha_255() {
         painted, 1,
         "只写了一个像素，painted 必须为 1，实测 {painted}"
     );
-    // ② 落墨实测：100%_Opaque（opaque 恒 1.0、压力 1.0 时 multiply 为 1.0）。
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/brushes/");
     let text =
         std::fs::read_to_string(format!("{root}100%_Opaque.myb")).expect("读不到测试用 .myb");
@@ -2747,7 +2476,6 @@ fn fully_opaque_stroke_reads_back_alpha_255() {
     brush
         .get_mut(hokusai::BrushSetting::DabsPerSecond)
         .base_value = 0.0;
-    // 密点列、压力 1.0：dab 间距约 11px，8px 点距保证 dab 盘重叠；(100,100) 在盘深内。
     let points: Vec<(f64, f64, f64)> = (0..20)
         .map(|i| (50.0 + i as f64 * 8.0, 100.0, 1.0))
         .collect();
@@ -2781,8 +2509,6 @@ fn fully_opaque_stroke_reads_back_alpha_255() {
 }
 
 /// **release/reopen 薄包装往返**：关闭后 closed 与持久化状态符合服务端语义，
-/// 重开后文档完好（原子数、head_seq、尺寸、渲染哈希一致），且两条反例都响亮：
-/// 放不存在的文档报错、重开不存在的文档报错且绝不新建。
 #[test]
 fn release_and_reopen_document_roundtrip() {
     let root = std::env::temp_dir().join(format!("yanshi-release-reopen-{}", std::process::id()));
@@ -2801,7 +2527,6 @@ fn release_and_reopen_document_roundtrip() {
         write_create_layer(&mut ctx, &json!({"layer_id": "p", "name": "p"})).unwrap();
     }
     let bbox = yanshi_core::Bbox::new(0.0, 0.0, 64.0, 48.0);
-    // 先取标量再渲染：文档借用必须先放下，否则可变借用编不过。
     let (atoms_before, head_before) = {
         let document = workspace.document("doc_rr").unwrap();
         assert_eq!((document.state().width, document.state().height), (64, 48));
@@ -2809,7 +2534,6 @@ fn release_and_reopen_document_roundtrip() {
     };
     let render_before = workspace.render_region("doc_rr", bbox).unwrap().blob_hash;
     assert!(atoms_before >= 1, "建层原子必须已落下，实测 {atoms_before}");
-    // 关闭：closed 为真、磁盘上还在、内存里确实没了。
     let released = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_rr", "test:1", "s");
         write_release_document(&mut ctx, &json!({"document_id": "doc_rr"})).unwrap()
@@ -2818,14 +2542,12 @@ fn release_and_reopen_document_roundtrip() {
     assert_eq!(released["persisted"], json!(true));
     assert_eq!(released["deleted"], json!(false));
     assert!(workspace.document("doc_rr").is_none());
-    // 磁盘上还在但内存里没有时再放一次：closed 为假、persisted 仍为真，不报错。
     let released_again = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_rr", "test:1", "s");
         write_release_document(&mut ctx, &json!({"document_id": "doc_rr"})).unwrap()
     };
     assert_eq!(released_again["closed"], json!(false));
     assert_eq!(released_again["persisted"], json!(true));
-    // 重开：这次真从磁盘装入，内容与关闭前一致。
     let reopened = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_rr", "test:1", "s");
         write_reopen_document(&mut ctx, &json!({"document_id": "doc_rr"})).unwrap()
@@ -2841,19 +2563,16 @@ fn release_and_reopen_document_roundtrip() {
         preview_after.blob_hash, render_before,
         "重开后整幅渲染哈希必须与关闭前一致（内容寻址，哈希等即 PNG 等）"
     );
-    // 已在内存里再重开：直接返回，不重复加载。
     let reopened_again = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_rr", "test:1", "s");
         write_reopen_document(&mut ctx, &json!({"document_id": "doc_rr"})).unwrap()
     };
     assert_eq!(reopened_again["reopened"], json!(false));
-    // 反例 1：放不存在的文档报错，不静默成功。
     let err = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_rr", "test:1", "s");
         write_release_document(&mut ctx, &json!({"document_id": "doc_nope"})).unwrap_err()
     };
     assert_eq!(err.code, ErrorCode::ReferenceNotFound);
-    // 反例 2：重开不存在的文档报错，且绝不新建（事后仍不存在）。
     let err = {
         let mut ctx = ToolContext::new(&mut workspace, "doc_rr", "test:1", "s");
         write_reopen_document(&mut ctx, &json!({"document_id": "doc_nope"})).unwrap_err()
@@ -2864,7 +2583,6 @@ fn release_and_reopen_document_roundtrip() {
 }
 
 /// **release/reopen 走真实注册表调用路径**：分发、必填参数校验、viewer 角色闸
-/// 都在 `ToolRegistry::call` 这一处生效（直接调 `write_*` 绕过了这三处）。
 #[test]
 fn release_and_reopen_document_via_registry() {
     let root =
@@ -2892,7 +2610,6 @@ fn release_and_reopen_document_via_registry() {
     assert_eq!(released["ok"], json!(true));
     assert_eq!(released["closed"], json!(true));
     assert_eq!(released["persisted"], json!(true));
-    // viewer 调变更类工具 ⇒ 角色闸在分发前拦下（与 HTTP 关闭路由的 viewer 禁令同口径）。
     ctx.role = crate::token::Role::Viewer;
     let denied = registry.call(
         &mut ctx,
@@ -2913,20 +2630,13 @@ fn release_and_reopen_document_via_registry() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-// **报告 5/6 第 1 项：`estimated_memory_bytes` 口径**（旧口径 `存活对象 × 180`
-// 是序列化量级，实测仅为 RSS 的约 1/882；现口径 = `bytes_per_atom_avg × 原子数`）。
-// 两档探针数直接取自分诊 §1/§6（201 原子 800×600 文档、12098 原子 4K 文档），
-// 单位统一用 MiB；分诊“12098 原子差约 5%”是十进制 GB 与 MiB 混算，
-// 同单位下差 < 0.01%，本测试按同单位断言。
 #[test]
 fn estimated_memory_bytes_uses_per_atom_average_not_180() {
-    // 201 原子档：avg = 30 MiB / 201 = 156503（与探针逐字一致）。
     let avg_small = (30u64 * 1_024 * 1_024) / 201;
     assert_eq!(avg_small, 156503, "探针 avg 复算必须一致，否则测试前提已变");
     let est_small = super::estimate_memory_bytes(Some(30), avg_small, 201, 200);
     assert_eq!(est_small, 156503 * 201, "estimated 必须等于 avg × 原子数");
     assert_eq!(est_small, 31_457_103);
-    // 旧口径会给 36000（= 180 × 200），新口径必须是内存量级而非序列化量级。
     assert_ne!(
         est_small, 36_000,
         "旧 180 常量口径必须被改掉（变异：改回 180 即红）"
@@ -2935,7 +2645,6 @@ fn estimated_memory_bytes_uses_per_atom_average_not_180() {
         est_small > 1_000_000,
         "201 原子文档的内存估计必须上 MB 量级，实测 {est_small}"
     );
-    // 取整误差界：0 ≤ rss_bytes − estimated < 原子数（floor 的余数性质）。
     let rss_bytes_small = 30u64 * 1_024 * 1_024;
     assert!(rss_bytes_small >= est_small);
     assert!(
@@ -2943,7 +2652,6 @@ fn estimated_memory_bytes_uses_per_atom_average_not_180() {
         "截断误差必须小于原子数，实测 {}",
         rss_bytes_small - est_small
     );
-    // 12098 原子档：avg = 2824 MiB / 12098 = 244765（与探针逐字一致）。
     let avg_large = (2824u64 * 1_024 * 1_024) / 12_098;
     assert_eq!(avg_large, 244765, "探针 avg 复算必须一致，否则测试前提已变");
     let est_large = super::estimate_memory_bytes(Some(2824), avg_large, 12_098, 12_097);
@@ -2959,18 +2667,13 @@ fn estimated_memory_bytes_uses_per_atom_average_not_180() {
 
 #[test]
 fn estimated_memory_bytes_small_doc_falls_back_to_rss_bytes() {
-    // 原子数 < 100 时 avg 报 0 = 不可判：退为进程 RSS 字节数，仍是内存量级，
-    // 而不是旧口径的数百字节（2 原子文档旧口径只给 360）。
     let est = super::estimate_memory_bytes(Some(11), 0, 2, 2);
     assert_eq!(est, 11 * 1_024 * 1_024);
-    // `/proc` 读不到时才退为旧量（内容规模、非内存），且仅此一路保留 180。
     let est_no_proc = super::estimate_memory_bytes(None, 0, 50, 49);
     assert_eq!(est_no_proc, 49 * 180);
 }
 
 /// **预算字段收缩版**（feedback5-feat-budget-fields）：`ms_per_stroke_avg` 的
-/// 公式与 0 笔行为。分子是同回执 `timings.total_ms`，3 位小数口径与
-/// `timings` 一致；分母为 0 时字段恒为 0.0（不可判），不是缺失键。
 #[test]
 fn ms_per_stroke_avg_formula_and_zero() {
     assert_eq!(super::ms_per_stroke_avg(10.0, 4), 2.5);
@@ -3005,7 +2708,6 @@ fn budget_fields_setup(doc_id: &str) -> super::Workspace {
 }
 
 /// `describe_canvas` 顶层回执带字段，且字段值等于公式值（容差内）；
-/// 其他工具（如 `get_document`）的回执不带该字段——证明“只在两处”。
 #[test]
 fn describe_canvas_receipt_carries_ms_per_stroke_avg() {
     let mut workspace = budget_fields_setup("budget_describe_doc");
@@ -3039,8 +2741,6 @@ fn describe_canvas_receipt_carries_ms_per_stroke_avg() {
 }
 
 /// `batch` 顶层回执带字段：2 笔纯笔触批次里 stroke_calls==2，
-/// 字段值等于 total_ms/2（容差内）；全是非笔触子调用的批次里
-/// stroke_calls==0，字段取 0.0。
 #[test]
 fn batch_receipt_carries_ms_per_stroke_avg() {
     let mut workspace = budget_fields_setup("budget_batch_doc");
@@ -3108,15 +2808,6 @@ fn batch_receipt_carries_ms_per_stroke_avg() {
     );
 }
 
-// ---- auto-bake 失败受阻（bake 二期 item 2）----
-//
-// 覆盖：软线首越发一次且不重复报；硬线 bake 失败进 sticky 受阻态（触发调用本身
-// 仍成功，失败只挂在 auto_bake 节里）；受阻后下一次内容调用不再重试；手动 bake
-// 成功清除受阻态。失败用可开关的测试存储注入（bake 走 put；put_cache 恒走内层，
-// 否则落笔路径的预览缓存先失败，测的就不是 bake）。
-//
-// 变异（每条都必须红）：
-
 /// put 可开关失败的 Blob 存储（测试注入）。
 struct ToggleFailBlobStore {
     inner: yanshi_core::blob::MemoryBlobStore,
@@ -3176,7 +2867,6 @@ fn auto_bake_failure_is_sticky_and_manual_bake_clears_it() {
         .unwrap();
     let registry = ToolRegistry::full();
     let mut ctx = ToolContext::new(&mut workspace, "doc_ab", "test:1", "s");
-    // 落笔不等待渲染：脏区预览的 put 也会撞上失败存储，测试只注入 bake 的 put。
     ctx.wait_for_render = false;
     let created = registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
     assert_eq!(created["ok"], json!(true), "建层失败：{created}");
@@ -3189,8 +2879,6 @@ fn auto_bake_failure_is_sticky_and_manual_bake_clears_it() {
     store
         .fail_put
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    // 计数口径（与手动 bake 水位一致）：update_layer 的 SetProperty 原子本身就是
-    // 第 2047 笔触发；笔号比阈值小 1 不是产品差一，是测试须把建设置那 1 笔算进去。
     let mut soft_resp = Value::Null;
     let mut over_soft_resp = Value::Null;
     let mut trigger_resp = Value::Null;
@@ -3210,7 +2898,6 @@ fn auto_bake_failure_is_sticky_and_manual_bake_clears_it() {
             _ => {}
         }
     }
-    // 软线：首越发一次，警告码对，且触发调用本身成功。
     assert_eq!(
         soft_resp["auto_bake"]["status"],
         json!("soft_line"),
@@ -3221,12 +2908,10 @@ fn auto_bake_failure_is_sticky_and_manual_bake_clears_it() {
         json!("AUTO_BAKE_SOFT_LINE"),
         "软线警告码不对：{soft_resp}"
     );
-    // 软线去重：已发过就不再带节。
     assert!(
         over_soft_resp.get("auto_bake").is_none(),
         "第 1433 笔不应再带 auto_bake 节（软线已发过）：{over_soft_resp}"
     );
-    // 硬线：bake 失败只挂节里，触发调用本身仍成功；失败原因须来自注入的存储。
     assert_eq!(
         trigger_resp["auto_bake"]["status"],
         json!("failed"),
@@ -3244,7 +2929,6 @@ fn auto_bake_failure_is_sticky_and_manual_bake_clears_it() {
             .contains("测试注入"),
         "失败原因须来自注入的存储 put：{trigger_resp}"
     );
-    // 受阻：下一次内容调用不再重试（无节），不是每次都失败刷屏。
     assert!(
         retry_resp.get("auto_bake").is_none(),
         "第 2048 笔不应再尝试 bake（受阻态）：{retry_resp}"
@@ -3255,13 +2939,11 @@ fn auto_bake_failure_is_sticky_and_manual_bake_clears_it() {
         status["layers"][0]["blocked"].is_string(),
         "受阻态须可见：{status}"
     );
-    // 末态：建设置 1 笔＋落笔 2049 笔＝2050 个未 bake 内容原子（受阻后计数不重置）。
     assert_eq!(
         status["layers"][0]["unbaked"],
         json!(2050),
         "受阻后计数不重置：{status}"
     );
-    // 手动 bake 成功清除受阻态（存储恢复后）。
     store
         .fail_put
         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -3288,7 +2970,6 @@ fn auto_bake_failure_is_sticky_and_manual_bake_clears_it() {
         "手动 bake 的来源须读作 manual：{status}"
     );
 }
-// ---- 几何（路线三）：位图蒙版重采样纯函数 ----
 use super::tools_geometry::resample_compiled;
 
 #[test]
@@ -3305,7 +2986,6 @@ fn geometry_resample_identity_returns_same_grid() {
 
 #[test]
 fn geometry_resample_flip_horizontal_is_an_exact_permutation() {
-    // 绕中心 (2,1) 左右翻：x' = -x+4；逆矩阵自逆。
     let compiled = yanshi_render::selection::CompiledMask {
         bbox: [0, 0, 4, 2],
         default_outside: 0.0,
@@ -3329,7 +3009,6 @@ fn geometry_resample_all_default_collapses_to_one_pixel() {
 }
 
 /// **纯橡皮判定**（Y26-001 路线 B）：只有 `eraser` 恒 1、无输入曲线、且三混色臂
-/// 都不拾取画布时才算纯橡皮 —— 此时引擎净效果是纯 alpha 缩放，擦除系数才可算。
 #[test]
 fn pure_eraser_predicate_covers_the_trigger_and_its_exclusions() {
     use hokusai::{BrushInput, BrushSetting, InputMapping};
@@ -3376,10 +3055,6 @@ fn pure_eraser_predicate_covers_the_trigger_and_its_exclusions() {
 }
 
 /// **#13 第一批：`brush_params` 描述表**（与 `BrushSetting::ALL` 同步生成）。
-///
-/// 断三条（缺一不可）：
-/// ② 每行都有语义（无“语义待补”标记 —— 标记出现即表未同步）；
-/// ③ 缺省值 == 空笔刷实测值（不是手抄数）。
 #[test]
 fn brush_params_catalog_matches_registry() {
     let entries = brush_params_catalog_entries();
@@ -3414,7 +3089,6 @@ fn brush_params_catalog_matches_registry() {
 }
 
 /// **#13 第一批：描述表进 schema** —— 渲染后的 `brush_stroke` schema 描述含全部键，
-/// 且不许出现“语义待补”标记（表只进 `brush_stroke` 一处，其余 `brush_params` 站点不动）。
 #[test]
 fn brush_params_catalog_rendered_in_brush_stroke_schema() {
     let registry = ToolRegistry::full();
@@ -3438,13 +3112,10 @@ fn brush_params_catalog_rendered_in_brush_stroke_schema() {
 }
 
 /// **#13 第一批：`tools/list` 查询** —— 空查询逐字节同构；`q` 大小写不敏感；
-/// `profile` 展开规则与 `with_profiles` 一致；`total` = 过滤后总数（切页前）；
-/// `offset` 越界 = 空页不报错；非法参数 = 错；未知字段忽略。
 #[test]
 fn tools_list_query_behaviour() {
     let registry = ToolRegistry::full();
 
-    // 空查询：逐字节同构，不加 total。
     let plain = registry.tools_list_json();
     let empty = ToolsListQuery::from_json(&json!({})).expect("空对象必须能解析");
     assert!(empty.is_empty());
@@ -3456,10 +3127,6 @@ fn tools_list_query_behaviour() {
     );
     assert!(filtered.get("total").is_none(), "空查询不许加 total 字段");
 
-    // q：大小写不敏感，命中名或完整描述含子串的工具；total = 全部命中数。
-    // **注意**：q 是对完整 summary 匹配（不是对清单里的短摘要）—— 清单条目
-    // 的 description 已是摘要，未必含查询子串（例：q=BRUSH 命中 `batch`，因其
-    // 完整描述提到 `brush_stroke`，而短摘要里没有 "brush"）。
     let q = ToolsListQuery::from_json(&json!({"q": "BRUSH"})).expect("q 必须能解析");
     let result = registry.tools_list_filtered(&q);
     let tools = result["tools"].as_array().expect("tools 必须是数组");
@@ -3486,7 +3153,6 @@ fn tools_list_query_behaviour() {
         "无分页时 total 必须 == 返回条数"
     );
 
-    // profile：查询路径与 with_profiles 路径的工具集合必须一致。
     let profile_query =
         ToolsListQuery::from_json(&json!({"profile": "photo"})).expect("profile 必须能解析");
     let via_query = registry.tools_list_filtered(&profile_query);
@@ -3505,7 +3171,6 @@ fn tools_list_query_behaviour() {
         "profile 查询的工具集合必须 == with_profiles 的集合"
     );
 
-    // 分页：limit 切页但 total 不变；offset 越界 = 空页不报错。
     let full_count = plain["tools"].as_array().expect("tools 必须是数组").len();
     let page_query = ToolsListQuery::from_json(&json!({"limit": 2})).expect("limit 必须能解析");
     let page = registry.tools_list_filtered(&page_query);
@@ -3529,7 +3194,6 @@ fn tools_list_query_behaviour() {
         "offset 越界时 total 照给"
     );
 
-    // 非法参数必须错（不静默吞掉）；未知字段忽略。
     assert!(
         ToolsListQuery::from_json(&json!({"q": 123})).is_err(),
         "q 非数字符串必须错"
@@ -3557,7 +3221,6 @@ fn tools_list_query_behaviour() {
 }
 
 /// #11 路线 B：`memory_status` 工具——缺省面 Core、只读、无参数；
-/// 调度成功且回执口径与 `Workspace::session_memory_status` 一致。
 #[test]
 fn memory_status_tool_is_core_readonly_and_dispatches() {
     let spec = super::ALL_TOOLS
@@ -3584,7 +3247,6 @@ fn memory_status_tool_is_core_readonly_and_dispatches() {
 }
 
 /// #11 路线 A：`commit_response` 只在采样点上带 `memory_status`——
-/// 有采样时透传级别与总量，无采样时一字不改（不多 null 字段）。
 #[test]
 fn commit_response_carries_memory_status_only_when_sampled() {
     let mut workspace = budget_fields_setup("mem_resp_doc");
@@ -3620,9 +3282,6 @@ fn commit_response_carries_memory_status_only_when_sampled() {
 }
 
 /// **两级帮助：每个注册工具恰有一条一句话摘要**（director-desk 借鉴）。
-///
-/// 表缺一项、或多一条孤儿，都会红（不是只在摘要被读到时才暴露）。
-/// 空表恒真被 `表长 == 注册表长` 这一条堵死。
 #[test]
 fn short_summaries_cover_every_registered_tool() {
     assert_eq!(
@@ -3652,8 +3311,6 @@ fn short_summaries_cover_every_registered_tool() {
             tool.name,
             summary.chars().count()
         );
-        // 摘要就得比原文短：完整描述本身已是一句话时，摘要与它相同也算过关，
-        // 但绝不许比原文更长（find_atom 曾因此让精简条目比完整契约还大）。
         assert!(
             summary.chars().count() <= tool.summary.chars().count(),
             "{} 的摘要比完整描述还长（摘要 {} 字，完整 {} 字）：{summary}",
@@ -3679,13 +3336,6 @@ fn short_summaries_cover_every_registered_tool() {
 }
 
 /// **两级帮助：精简条目处处比完整契约小**（相对断言，不写死字节数）。
-///
-/// 每条精简条目：无 `example`、inputSchema 无顶层 `description`、
-/// 任何一处 `description` 都 ≤240 字；且序列化后严格短于同一工具的完整契约。
-/// **否定对照**：`brush_stroke.brush_params` 的描述在完整契约里有（带参数目录表），
-/// 在精简条目里必须被截短到 ≤240 字（带 `…`）—— 裁剪若是摆设，这条立刻红。
-/// 字段本身必须还在：删掉会让 `mcp-schema-no-any` 这类判据丢关键参数的描述
-///（2026-11-11 两级帮助分支 CI：整删超长描述致 `brush_stroke.color` 消失而红）。
 #[test]
 fn slim_list_entries_are_smaller_than_full_contracts() {
     fn max_description_len(value: &Value) -> usize {
@@ -3739,7 +3389,6 @@ fn slim_list_entries_are_smaller_than_full_contracts() {
             "{name} 的完整契约 description 必须是完整 summary"
         );
     }
-    // 否定对照：裁剪真的在工作 —— 长描述被截短到 ≤240 字（带 `…`），而不是原样保留。
     let full_brush = super::tool_full_value("brush_stroke").expect("brush_stroke 有完整契约");
     assert!(
         full_brush["inputSchema"]["properties"]["brush_params"]["description"].is_string(),
@@ -3764,7 +3413,6 @@ fn slim_list_entries_are_smaller_than_full_contracts() {
 }
 
 /// **两级帮助：`yanshi_help` 的 names/topic/full 语义**（走注册表 `call`，
-/// 与 MCP/HTTP 同一条入口：先过 `validate_args`，再进 handler）。
 #[test]
 fn yanshi_help_names_topic_and_errors() {
     let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
@@ -3779,7 +3427,6 @@ fn yanshi_help_names_topic_and_errors() {
     let registry = ToolRegistry::full();
     let call = |ctx: &mut ToolContext<'_>, args: &Value| registry.call(ctx, "yanshi_help", args);
 
-    // names：完整契约（完整 summary + 完整 inputSchema + 示例）。
     let one = call(&mut ctx, &json!({"names": ["brush_stroke"]}));
     assert_eq!(one["ok"], json!(true), "names 应成功：{one}");
     assert_eq!(one["tools"][0]["name"], json!("brush_stroke"));
@@ -3804,7 +3451,6 @@ fn yanshi_help_names_topic_and_errors() {
     );
     assert_eq!(two["tools"].as_array().expect("tools 是数组").len(), 2);
 
-    // names + full:false：只给精简条目（无 example、description 是摘要）。
     let slim = call(&mut ctx, &json!({"names": ["brush_stroke"], "full": false}));
     assert_eq!(slim["ok"], json!(true), "full:false 应成功：{slim}");
     assert!(
@@ -3821,7 +3467,6 @@ fn yanshi_help_names_topic_and_errors() {
         "full:false 的 description 必须是一句话摘要：{slim}"
     );
 
-    // 响亮报错：空、超 3 个、未知名字，都不许静默跳过。
     let empty = call(&mut ctx, &json!({"names": []}));
     assert_eq!(empty["ok"], json!(false), "names 为空必须错：{empty}");
     assert!(
@@ -3843,7 +3488,6 @@ fn yanshi_help_names_topic_and_errors() {
         "未知工具名的报错要列候选：{unknown}"
     );
 
-    // topic：指引（组说明 + 该组工具的名字与摘要）。
     let topic = call(&mut ctx, &json!({"topic": "core"}));
     assert_eq!(topic["ok"], json!(true), "topic=core 应成功：{topic}");
     assert_eq!(topic["topic"], json!("core"));
@@ -3862,7 +3506,6 @@ fn yanshi_help_names_topic_and_errors() {
         "未知 topic 必须错：{bad_topic}"
     );
 
-    // 二选一与联用：names+topic 同给、都不给、topic+full，都错。
     let both = call(
         &mut ctx,
         &json!({"names": ["brush_stroke"], "topic": "core"}),
@@ -3879,8 +3522,6 @@ fn yanshi_help_names_topic_and_errors() {
 }
 
 /// **两级帮助：9 个 topic 全覆盖**（直接测 `topic_help`）。
-/// photo 组的名字集合必须 == `PHOTO_TOOLS`（白名单漂移会红）；
-/// 其余组的名字集合必须 == 该 profile 的注册工具集合。
 #[test]
 fn topic_help_covers_all_nine_topics() {
     let names_of = |value: &Value| {
@@ -3944,9 +3585,6 @@ fn topic_help_covers_all_nine_topics() {
 }
 
 /// **裁剪口径：超 240 字的 `description` 截短到 240 字（239 字 + `…`），其余一位不动**。
-/// 字段本身保留 —— 精简清单也要让人知道这个参数是干什么的
-///（`mcp-schema-no-any` 要求 `brush_stroke.color` 这类关键参数的描述在场；
-/// 2026-11-11 两级帮助分支 CI 曾整删超长描述，致两条判据同轮红）。
 #[test]
 fn trim_long_descriptions_truncates_long_prose() {
     let mut value = json!({

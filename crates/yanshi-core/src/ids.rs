@@ -1,7 +1,4 @@
 //! 标识与序号（设计文档 5.1）。
-//!
-//! 原子 `id` 由客户端生成、服务端按 id 去重，因此客户端标识必须**全局唯一且可排序**；
-//! 权威排序由服务端分配的 [`Seq`] 承担，ULID 只用于幂等去重与审计。
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -55,7 +52,6 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn process_seed() -> u64 {
     *PROCESS_SEED.get_or_init(|| {
-        // RandomState 由 OS 熵源播种，无需额外依赖。
         use std::collections::hash_map::RandomState;
         use std::hash::{BuildHasher, Hasher};
         let mut hasher = RandomState::new().build_hasher();
@@ -95,9 +91,6 @@ impl Ulid {
     }
 
     /// 生成新 ULID：时间戳 + 进程随机种子 + 进程内单调计数器。
-    ///
-    /// 同一进程内同一毫秒最多 65536 个标识；跨进程由随机种子区分。
-    /// 时间戳回拨时不保证字典序单调，但唯一性由种子与计数器保证。
     pub fn new() -> Self {
         let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
         let entropy = ((process_seed() as u128) << 16) | u128::from(counter & 0xFFFF);
@@ -198,8 +191,6 @@ pub enum UlidParseError {
 }
 
 /// 可确定性复现的标识生成器（测试、回放与 fuzz 使用）。
-///
-/// 服务端不需要它；它存在的目的是让属性测试在给定种子下完全可复现。
 #[derive(Debug, Clone)]
 pub struct UlidGen {
     next: u64,
@@ -288,7 +279,6 @@ mod tests {
             "01ARZ3NDEKTSV4RRFFQ69G5FAI".parse::<Ulid>(),
             Err(UlidParseError::Character('I'))
         ));
-        // 首字符只能取 0..7。
         assert!(matches!(
             "Z1ARZ3NDEKTSV4RRFFQ69G5FAV".parse::<Ulid>(),
             Err(UlidParseError::Overflow)

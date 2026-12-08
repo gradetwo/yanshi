@@ -1,18 +1,4 @@
 //! 端到端示例：提交 → 撤销 → 时间旅行 → GC。
-//!
-//! 运行：
-//!
-//! ```bash
-//! cargo run -p yanshi-core --example quickstart
-//! ```
-//!
-//! 示例演示设计文档中的核心闭环：
-//!
-//! 1. Blob 先行（6.3 提交顺序协议），原子后行；
-//! 2. 提交时校验（12.2）与 ULID 幂等（5.1）；
-//! 3. 折叠求值、`revert` 级联失效（5.3）；
-//! 4. `state@seq` 时间旅行（5.5）；
-//! 5. Blob 三级生命周期与 GC 根集（6.3 / 原则 21）。
 
 use serde_json::json;
 use yanshi_core::blob::{plan_gc, BlobStore, MemoryBlobStore, DEFAULT_ORPHAN_TTL_SECONDS};
@@ -23,7 +9,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = MemoryBlobStore::new();
     let mut log = AtomLog::new();
 
-    // 1) 大二进制先行：8192 字节的 RasterPatch 位图进入 CAS，原子只存引用。
     let bitmap = vec![0x5Au8; 8192];
     let bitmap_ref = yanshi_core::blob::stage_blob(&store, &bitmap, "image/webp")?;
     println!(
@@ -31,7 +16,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bitmap_ref.blob_hash, bitmap_ref.size, bitmap_ref.mime_type
     );
 
-    // 2) 依次提交原子；每次都走提交时校验。
     let mut pending = vec![
         Atom::new(
             AtomKind::CreateDocument,
@@ -78,7 +62,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // 3) ULID 幂等：重放同一原子只返回既有 seq，不产生新记录。
     if let Some(duplicate) = log.by_seq(seqs[2]).cloned() {
         let before = log.len();
         let outcome = log.append(duplicate)?;
@@ -99,7 +82,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         head_state.active_blob_manifest().len()
     );
 
-    // 4) 撤销 AI 的生成物：blob 从活跃集掉入历史级。
     let revert = Atom::new(
         AtomKind::Revert,
         "human:1",
@@ -108,7 +90,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let state = FoldEngine::new().fold(&log)?.state;
     let exists = |hash: &yanshi_core::BlobHash| store.exists(hash);
-    // 跨 actor revert 默认拒绝（12.5）；这里演示 owner 显式放行。
     let commit = CommitContext::new(&state, &exists, "human:1", "session:web")
         .allow_cross_actor_revert(true);
     let outcome = log.append_validated(revert, &commit)?;
@@ -120,7 +101,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reverted.active_blob_manifest().len()
     );
 
-    // 5) 时间旅行：回到撤销之前的 seq，状态可重放。
     let mut cache = StateAtCache::new();
     let past = state_at(&log, seqs[2], &mut cache)?;
     println!(
@@ -130,7 +110,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         past.state.active_blob_manifest().len()
     );
 
-    // 6) GC：根集 = 全日志引用闭包，只清理从未被引用的孤儿。
     let orphan = store.put(b"temp-upload")?;
     let now = yanshi_core::now_ms() + 30 * 24 * 60 * 60 * 1000;
     let plan = plan_gc(

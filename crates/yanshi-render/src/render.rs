@@ -1,21 +1,4 @@
 //! 文档渲染：图层隔离、区域渲染、位图补丁（设计文档 6.2 / 8.3 / 13.1）。
-//!
-//! 渲染只读状态，不看历史：**打开文档是读取渲染状态，不是重放历史**（6.2）。
-//!
-//! ## 管线
-//!
-//! 1. 按图层 z 序（升序）逐层渲染；
-//! 2. 层内按对象 z 序渲染：笔触 stamping、形状覆盖率填充与描边、位图补丁；
-//!    `Adjustment` / `Filter` 对象作用于同层中位于其下方的内容；
-//! 3. 图层蒙版、剪贴蒙版、图层不透明度，再按图层混合模式合成；
-//! 4. 结果裁剪到请求区域，切片写入 L3 tile 缓存，并输出显示空间 u8。
-//!
-//! ## 未实现类型的处理
-//!
-//! 文本光栅化（需要内嵌字体子集）、retouch/liquify、实例/组引用、
-//! WebP/AVIF 位图编解码尚未实现：这些对象被跳过并记入 [`RenderStats::unsupported`]，
-//! 而不是让整次渲染失败。位图补丁支持 `image/x-yanshi-raw`（内核内表示）、
-//! `image/png` 与 `image/jpeg`（后两者在内核里解码成 RGBA，见 [`fetch_raster_patch`]）。
 
 static PASS_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -45,7 +28,6 @@ pub struct RenderOptions {
     /// 滤镜 padding 上限（防止超大半径拖垮区域渲染）。
     pub max_filter_padding: u32,
     /// **★ 当前层 ✓ ★**（**目标第 4 条 ✓**；第 517 轮 ✓）：**画家正在改的那一层** ✓。
-    ///
     pub active_layer: Option<String>,
 }
 
@@ -55,7 +37,6 @@ impl Default for RenderOptions {
             include_hidden_layers: false,
             background: None,
             expand_for_filters: true,
-            // 与外扩上限保持一致：小于它会让声明了较大邻域的调用被静默截断。
             max_filter_padding: MAX_EFFECT_PADDING,
             active_layer: None,
         }
@@ -72,72 +53,46 @@ pub struct RenderStats {
     /// 因包围盒与渲染区域不相交而被裁剪的对象数（O(dirty) 渲染的关键）。
     pub objects_culled: usize,
     /// **为了"是否含涂抹/水彩笔刷"而做整份 JSON Debug 格式化的对象数**（第 549 轮 ✓）。
-    ///
     pub objects_smudge_scanned: usize,
     /// 未实现类型/格式的告警。
     pub unsupported: Vec<String>,
     /// **本次渲染里缺失的本体 blob 哈希**（期 2 块 3，P2-11）。
-    ///
-    /// 与 `unsupported` **同一来源**（`fetch_raster_patch` 的 `store.get`
-    /// 失败处）：告警是人读的句子，这里是机读的哈希 —— `export_png`
-    /// 靠它判定「缺的是本体还是派生」，不解析告警文本。
-    /// 去重：同一哈希一次渲染只记一次（缓存未命中时会重复取，见 `fetch`）。
     pub missing_blobs: Vec<String>,
     /// 写入缓存的 tile 数。
     pub tiles_rendered: usize,
     /// 复用缓存的 tile 数。
     pub tiles_reused: usize,
     /// **★ 本次渲染**想要几个 below tile ✗ ★**（第 2 轮 ✓；**纯观测 ✓）。
-    ///
     pub below_tiles_wanted: usize,
     /// **★ 其中**缓存里已有几个 ✗ ★**（**含"**算过且为空 ✓"的格 ✓）。
-    ///
     pub below_tiles_available: usize,
     /// **★ 实际**从缓存消费了几个 ✗ ★**（**当前策略：要么全要，要么一个不要 ✓）。
     pub below_tiles_reused: usize,
     /// **★ 这次渲染**到底有没有做过 below 判定 ✗ ★**（第 2 轮 ✓；**关键 ✓）。
-    ///
     pub below_tiles_measured: bool,
     /// **★ 算 `want_tiles` 用的那个盒 ✗ ★**（第 7 轮 ✓；**纯观测 ✓）。
-    ///
     pub below_want_bbox: (i64, i64, i64, i64),
     /// **★ 想要但缓存里没有的格数 ✗ ★**（第 8 轮 ✓；**纯观测 ✓）。
-    ///
     pub below_tiles_missing: usize,
     /// **★ 缺的那几格合起来覆盖的盒 ✗ ★**（第 8 轮 ✓；**纯观测 ✓）。
-    ///
     pub below_recompute_bbox: Option<(i64, i64, i64, i64)>,
     /// 本次为滤镜扩展的像素半径。
     pub filter_padding: u32,
     /// **本次渲染实际使用的并行 worker 数**（`1` ⇒ 串行路径）。
-    ///
-    /// **它不是计时**：这是"并行真的发生了"的**语义证据**（测试据此断言，而不是靠墙钟快慢）。
-    /// wasm32 上恒为 `1`（该目标没有共享内存线程，见 `parallel_impl` 的说明）。
     pub parallel_workers: usize,
     /// **本次渲染的并行分块数**（`0` ⇒ 未走并行路径）。
-    ///
-    /// 与 [`Self::parallel_workers`] 一起证明并行路径被走到；串行路径下两者分别是 `1`/`0`。
     pub parallel_chunks: usize,
     /// 本次渲染**新建**的图层缓冲个数（缓冲池的资源类判据用；**不是计时**）。
-    ///
-    /// 与 [`Self::layer_buffers_reused`] 一起构成"一次全幅渲染里分配 vs 复用"的语义证据：
-    /// 图层的层缓冲都来自 [`crate::buffer_pool::BufferPool`]，若每层都新建，这两项会是
-    /// `层数 / 0`——判据据此变红（而不是靠墙钟）。
     pub layer_buffers_allocated: usize,
     /// 本次渲染从缓冲池**复用**图层缓冲的次数（见 [`Self::layer_buffers_allocated`]）。
     pub layer_buffers_reused: usize,
 }
 
 /// **解码后的位图补丁缓存**（跨渲染复用；按字节预算做 LRU 淘汰）。
-///
-/// **预算的取舍** ✓：实测那份 4K 背景解出来是 33.2 MiB ✓ ⇒ 预算取 **64 MiB** 时
-/// 它能稳定常驻 ✓，而一笔的**工作集**（这块背景 ＋ 附近几枚小补丁 ✓）也在预算内 ✓。
-/// 代价是每文档最多多占 64 MiB 内存 ✓；超预算时按 LRU 淘汰 ✓ ——
 #[derive(Debug, Default)]
 struct BitmapCache {
     inner: std::sync::Mutex<BitmapCacheInner>,
     /// 同 key 在途解码的会合点（单飞用，见 `get_or_decode`）。
-    /// 免得 `Condvar::wait` 在单线程目标上留一个走不到的路径。
     #[cfg(not(target_arch = "wasm32"))]
     inflight_cv: std::sync::Condvar,
 }
@@ -167,26 +122,15 @@ struct BitmapCacheInner {
 const MAX_DECODED_BITMAP_BYTES: usize = 64 * 1024 * 1024;
 
 /// **位图缓存的预算** ✓（第 139 轮 ✓）：**至少 64 MiB，且至少能容纳两份"当前这一份"** ✓。
-///
-/// **既当"单份上限"又当"总预算"** ✗ ⇒ **8K 位图必然被拒 ⇒ 永不缓存** ✓
-/// ⇒ **∴ 预算取 `max(64 MiB, 2 × 本份)`** ✓ ⇒ **8K ⇒ 265 MiB** ✓，**仍由既有 LRU 淘汰兜住** ✓（目标第 5 条 ✓）。
-/// **432／334／3.4 ms** 与 **349／302／3.4 ms** ✓ ⇒ **∴ 预算不是瓶颈** ✗ ——
 fn bitmap_cache_budget(size: usize) -> usize {
     MAX_DECODED_BITMAP_BYTES.max(size.saturating_mul(2))
 }
 
 /// **一份解码好的位图补丁** ✓：`(宽, 高, RGBA8 明文)` ✓。
-///
-/// 已解码位图的载荷（第二包）：两种形态——
-/// `Rgba8` 是既有路（显示空间字节，`(宽, 高, RGBA 字节)`）；
-/// `Linear` 是 f32 线性直通路（`(宽, 高, 线性 RGB 三元组)`，相机 RAW 展开
-/// 的产物，**不量化回 8-bit**，设计 5.1 出口直通）。调用方按形态分派
-/// `blit_rgba8`／`blit_linear`，两条路互不换算。
 #[derive(Debug)]
 enum DecodedPixels {
     Rgba8(u32, u32, Vec<u8>),
     /// 线性载荷只由 feature `raw` 的取图分派构造，变体本身随 feature 门控
-    /// （关构建里它不存在，匹配臂同口径门控——不留死变体）。
     #[cfg(feature = "raw")]
     Linear(u32, u32, Vec<f32>),
 }
@@ -203,7 +147,6 @@ fn decoded_byte_len(pixels: &DecodedPixels) -> usize {
 }
 
 /// 探针采样（仅 Rgba8 载荷：探针的口径是字节非零计数，线性 f32 载荷
-/// 字节口径不同、暂不采样——不拿空切片冒充采样结果）。
 fn probe_decoded(kind: &str, key: &str, entry: &DecodedBitmap) {
     match &**entry {
         DecodedPixels::Rgba8(width, height, bytes) => {
@@ -224,7 +167,6 @@ static BELOW_MISSING: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 static BELOW_WANTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// **`by_sig` 分组数的"当前值"与"峰值"**（观测用，第 254 轮）：
-/// 淘汰策略的收益只有在"分组数真的顶到上限 `BELOW_SIG_GROUPS`"时才可能出现
 static BELOW_GROUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BELOW_GROUPS_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -243,7 +185,6 @@ fn take_tiles(
 }
 
 /// **把"取走 tile 表"与"清掉同签名分组"合成一步** ✓（第 683 轮）
-///
 fn take_tiles_dropping_sig(
     guard: &mut BelowTiles,
     sig: &[String],
@@ -268,7 +209,6 @@ pub fn reset_tiles_actually_copied() {
 }
 
 /// **`below` 缓存写入时"被克隆的 tile 条数"** ✓（第 671 轮；给判据用 ✓）
-///
 static BELOW_CACHE_TILES_CLONED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -299,13 +239,11 @@ pub fn below_groups_peak() -> usize {
 static RENDER_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// **★ 已发生的渲染次数 ✗ ★**（第 993 轮 ✓；**给调用方做**归属**用 ✓）。
-///
 pub fn renders_done() -> usize {
     RENDER_SEQ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// **★ 已盖的**印章总数** ✗ ★**（第 204 轮 ✓；**CPU 成本调查 ✓）。
-///
 static STAMPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// **∴ 记一笔印章 ✗**（`stamp_stroke` 的返回值 ＝ **画了几个章 ✓）**。
@@ -325,24 +263,17 @@ static ABOVE_REUSE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 const BELOW_TILE: i64 = 256;
 
 /// **below 缓存的**覆盖块数上限** ✓**（目标明文 ✓：**4K 一份 ~33 MB／8K 一份 ~133 MB ✗ ⇒ 必须按需块 ✓**）。
-///
 const BELOW_TILE_BUDGET: usize = 256;
 
 /// **★ 默认带数上限 ✗ ★**（第 23 轮 ✓；**实测驱动 ✓）。
-///
-///   （**∴ 且**已排除"**池预算少算 ✓"这个嫌疑 ⇒ **∴ 主因是**内存带宽／L3 争用 ✓）** ✓✓
 pub const DEFAULT_BAND_CAP: usize = 2;
 
-//
-// **∴ 背景 ✗**：**模型与工具**早就有**（`Layer.parent_id` ＋ `LayerType::LayerGroup` ✓
-//
 /// 「这一层含读画布类笔刷」的标记词（与旧 `format!("{:?}{:?}")` ＋ `contains` 同一集合）。
 const CANVAS_BRUSH_MARKERS: [&str; 6] =
     ["smudge", "watercolor", "watercolour", "oil", "涂抹", "水彩"];
 
 /// `text` 是否含 `needle`（ASCII 部分大小写不敏感，与旧的 `to_ascii_lowercase()` 同口径）。
 fn contains_marker(text: &str, needle: &str) -> bool {
-    // 字节窗口做 `eq_ignore_ascii_case`，与「整串先小写再 contains」等价且**不分配**。
     if needle.is_ascii() {
         let needle = needle.as_bytes();
         text.as_bytes()
@@ -354,13 +285,6 @@ fn contains_marker(text: &str, needle: &str) -> bool {
 }
 
 /// JSON 的**键**或**字符串值**里是否出现任一 [`CANVAS_BRUSH_MARKERS`]。
-///
-/// **为什么需要它**（性能）：原实现是 `format!("{:?}{:?}", data, metadata).to_ascii_lowercase()`
-/// 再对整串做 6 次 `contains` —— 每层每对象**每次渲染**都分配两个 `String`（`Debug` 全文 ＋
-///
-/// **等价性**：`serde_json::Value` 的 `Debug` 输出里，能承载这些标记词的只有**键**与
-/// **字符串值**（数字／布尔／null 只输出数字与英文关键字，不含这些字母组合；`String(`、
-/// `Map {`、`Array [` 这些装饰同理）。标记词不含任何需要 `Debug` 转义的字符，
 fn value_mentions_canvas_brush(value: &Value) -> bool {
     match value {
         Value::String(text) => CANVAS_BRUSH_MARKERS
@@ -404,34 +328,12 @@ fn effective_layer_factors(
 }
 
 /// **★ `by_sig` 最多保留几组切点 ✗ ★**（第 984 轮 ✓；**目标第 4 条 ✓）。
-///
-/// | 上限 | 墙钟中位 | 极差 | below 命中率 | groups 峰值 | RSS |
-/// |---|---|---|---|---|---|
-/// | 8（原值） | 40.6 ms | 40.9 ms | **48.6%** | 8 | 76 MB |
-/// | **4（现值）** | **32.8 ms** | 29.0 ms | **48.6%** | 4 | **53 MB** |
-/// | 2 | 34.4 ms | 45.1 ms | **48.6%** | 2 | 49 MB |
-///
-/// **代价（两面都写）**：8 组时"交替 8 种以上切点"能全命中；降到 4 后那类极端用法会**多回落、
-///
-//
-// ```
-//                        GROUPS=4     GROUPS=2
-//   below_groups_peak     4            2
-// ```
 const BELOW_SIG_GROUPS: usize = 2;
 
 /// **★ 默认**是否启用 `by_sig` 快照：**启用**（第 254 轮：先关掉、**又被判据纠正回来** ✗→✓）★**
-///
-/// ```text
-/// ③ 回到原切点必须复用（`by_sig` 里那一组还在）
-/// ```
-///
-/// 也是**任何**后续重估这笔账的人要用的工具 ✓。
-///
 const BELOW_SIG_ENABLED_BY_DEFAULT: bool = true;
 
 /// **★ `by_sig` 分组上限的**运行时**旋钮（第 254 轮；默认 = 常数 ⇒ 行为零变化 ✓）★**
-///
 pub fn below_sig_group_limit() -> usize {
     static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
@@ -447,12 +349,6 @@ pub fn below_sig_group_limit() -> usize {
 }
 
 /// **★ `by_sig` 到上限时：只淘汰**一组**（不再全清）★**（第 254 轮）
-///
-/// => 之后每一笔都要重新建组，命中率掉到 **0**，直到重新攒满。
-///
-/// => 命中率**单调不降**（这是理论上**严格不差**的改动；但"回落到旧字段/重算"的代价仍要
-///
-/// 返回 `true` 表示这次插入挤掉了一组。
 fn evict_one_sig_group(
     by_sig: &mut std::collections::HashMap<Vec<String>, SigTiles>,
     incoming: &[String],
@@ -461,8 +357,6 @@ fn evict_one_sig_group(
 }
 
 /// **★ 带显式上限的淘汰（测试用 ✓，与默认值解耦 ✓）★**
-///
-/// ⇒ 拆出带参数的形式，测试传**自己**要的上限 ✓（逻辑被测到 ✓，默认值可以自由调整 ✓）。
 fn evict_one_sig_group_with(
     by_sig: &mut std::collections::HashMap<Vec<String>, SigTiles>,
     incoming: &[String],
@@ -482,18 +376,6 @@ fn evict_one_sig_group_with(
 }
 
 /// **两块并集有无未渲染空洞**（层栈异常根因，2026-10-31 ✓）：
-/// **并集包围盒的每个像素都被两块之一覆盖** ⟺ 下列任一：
-/// （甲）一块包含另一块（并集＝容器本身，全覆盖）；
-/// （乙）同 x 范围且 y 区间重叠或相接；
-/// （丙）同 y 范围且 x 区间重叠或相接。
-/// 其余情形（分离、双向错位）下并集含空洞。
-/// **实测**：陈旧片 (176,361,23,21) 与新片 (181,256,63,5) 并成 68×126，
-/// 中间 y261..361 共 100 行是 `Buffer::new` 的全透明零值、从未渲染；
-/// **v1 教训**（盒上 retention 判据 0/6 实测）：漏了（甲）会致缓存萎缩——
-/// 局部重渲染把整 tile 大片换成小片，后续整区渲染再也命中不了；
-/// 包含合并恒安全（同 sig 下旧像素仍有效，新片赢重叠区），必须放行。
-/// **浮点口径**：片包围盒皆由 `floor`／`ceil` 取整而来，整数值 `==` 可靠；
-/// 非整数输入导致的不等只会保守地判为"有空洞"（丢缓存、下次重算），不撒谎。
 fn bboxes_merge_without_gap(a: &Bbox, b: &Bbox) -> bool {
     let same_x = a.x == b.x && a.right() == b.right();
     let same_y = a.y == b.y && a.bottom() == b.bottom();
@@ -509,7 +391,6 @@ fn bboxes_merge_without_gap(a: &Bbox, b: &Bbox) -> bool {
 }
 
 /// **缓存片合并守卫**（层栈异常修复 ✓）：只有并集无空洞时才按行合并；
-/// ＝覆盖声明，存入即承诺"框内像素皆已渲染"，空洞片绝不许入库。
 fn merge_cached_piece(
     old: &crate::buffer::Buffer,
     fresh: &crate::buffer::Buffer,
@@ -560,10 +441,6 @@ fn merge_by_rows(
 }
 
 /// **本带自有区域与 tile 的交集**（修进程级非确定性 ✓）：
-/// 并行分带时，每带的累积缓冲都含 `padding` 外扩；相邻两带在重叠区各算一份，
-/// 而羽化半径大于 `MAX_EFFECT_PADDING` 时两份的值不同（各截一侧邻域）。
-/// 若两份都写入 below/above 缓存，`merge_by_rows` 按写顺序取胜
-/// 且与冷渲染（无缓存）的逐带自有行逐位一致。
 fn owned_tile_bbox(tile: &Bbox, owned: &Bbox) -> Option<Bbox> {
     let x0 = tile.x.max(owned.x);
     let y0 = tile.y.max(owned.y);
@@ -577,13 +454,6 @@ fn owned_tile_bbox(tile: &Bbox, owned: &Bbox) -> Option<Bbox> {
 }
 
 /// **分带用的外扩：声明值，不钳**（修带截断 ✓）：
-/// 每带的累积缓冲必须覆「带 ± 声明外扩」，否则羽化/模糊半径大于
-/// `MAX_EFFECT_PADDING` 时，带界附近 `radius − padding` 行内的模糊窗口越出
-/// 缓冲边、缺失行被边行复制值替代（`box_blur` 的 clamp 复制边界语义），
-/// 并行与串行差出已批准的 D1（±1 LSB）之外（复现见
-/// `tests/band_truncation.rs`：羽化 400 时最大差 12 LSB，差异行 629–771）。
-/// D1 噪声）。步长取整与 `render_region_with_lod` 的 `padding` 同口径
-/// （累积缓冲原点须落在取样网格上）；`expand_for_filters` 关时为 0。
 fn band_padding_for(declared: u32, expand_for_filters: bool, step: u32) -> u32 {
     if !expand_for_filters {
         0
@@ -593,11 +463,6 @@ fn band_padding_for(declared: u32, expand_for_filters: bool, step: u32) -> u32 {
 }
 
 /// **★ below 的**分块**缓存 ✓ ★**（规格 §6.2 ✓／第 481 轮 ✓）：
-///
-/// 返回 `(tx0, ty0, tx1, ty1)`（**闭区间 ✓**）。
-///
-/// 而实际只覆盖第 0 块 ✓**）⇒ **∴ `want` 多要一格、而 `store` 里那格 `crop` 返回**空**被跳过 ✗
-/// **⚠️ 上限**：**`(x + w)` 必须 > `x`** ✓（**`w > 0` ⇒ 成立 ✓，否则上面已提前返回 ✓**）。
 #[allow(dead_code)] // **供 `want`／`store` 的注释引用 ✓；两处均已内联同一算式 ✓**
 fn below_tile_range(b: &yanshi_core::Bbox) -> (i64, i64, i64, i64) {
     let tx0 = (b.x.floor() as i64).div_euclid(BELOW_TILE);
@@ -613,13 +478,11 @@ pub fn note_below_reuse() {
 }
 
 /// **累计记下「**below 缓存缺了几格**」** ✓（第 341 轮 ✓，**纯观测 ✓）。
-///
 pub fn note_below_missing(count: usize) {
     BELOW_MISSING.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// **累计记下「**below 缓存想要几格**」** ✓（第 341 轮 ✓，**纯观测 ✓）。
-///
 pub fn note_below_wanted(count: usize) {
     BELOW_WANTED.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
 }
@@ -642,10 +505,6 @@ pub struct BitmapCacheStats {
 }
 
 /// 在途解码的认领（单飞用）：持有期间 key 在 `in_flight` 里；
-/// 释放时摘除并唤醒等候者。显式 `release()` 走正常路径；`Drop`
-/// 兜底解码 panic 的路径 —— 认领者中途死掉也不能把等候线程饿死。
-/// 释放只在**锁不在手里**时做（调用点都先 `drop(inner)`），否则
-/// 同一线程两次上锁会死锁。
 struct InFlightClaim<'a> {
     cache: &'a BitmapCache,
     key: &'a str,
@@ -677,20 +536,10 @@ impl Drop for InFlightClaim<'_> {
 
 impl BitmapCache {
     /// **取值，未命中则当场解码**（单飞：同一 key 只解一次 ✓）。
-    ///
-    /// 相机 RAW 的全幅 Linear 是**单 key**（整幅 968 MB @81MP），
-    /// OOM 的第二推手（第一推手是 `highlight_chroma_recover`
-    ///
-    /// `decode` 返回 `Ok(None)`（缺 blob / 格式未实现 ✓）⇒ 本函数也返回 `Ok(None)` ✓，
-    /// `decode` 返回 `Err` ⇒ 原样上抛 ✓（与没有缓存时的行为**逐字一致** ✓，不静默降级 ✗）。
     fn get_or_decode<F>(&self, key: &str, decode: F) -> Result<Option<DecodedBitmap>>
     where
         F: FnOnce() -> Result<Option<DecodedPixels>>,
     {
-        // 在途认领：持有期间 key 在 `in_flight` 里；释放（显式或
-        // Drop）时摘除并唤醒等候者 —— 解码 panic 也不会把等候线程
-        // 饿死。释放只在**锁不在手里**时做（下面的调用点都先
-        // `drop(inner)`），否则同一线程两次上锁会死锁。
         let mut claim = InFlightClaim {
             cache: self,
             key,
@@ -709,18 +558,15 @@ impl BitmapCache {
                         inner.order.push_back(moved);
                     }
                 }
-                //     ⇒ **∴ 排除法**到头了 ✓ ⇒ **∴ 换工具 ✗**：**让渲染器**自报
                 probe_decoded("hit", key, &entry);
                 return Ok(Some(entry));
             }
             if !inner.in_flight.contains(key) {
-                // 无人在途：认领，本线程去解码。
                 inner.in_flight.insert(key.to_owned());
                 claim.active = true;
                 drop(inner);
                 break;
             }
-            // 有人在途：等它出结果再复查（不重复解码）。
             #[cfg(not(target_arch = "wasm32"))]
             {
                 inner = self
@@ -730,9 +576,6 @@ impl BitmapCache {
             }
             #[cfg(target_arch = "wasm32")]
             {
-                // 单线程目标：不可能有他人在途；走到这里只可能是之前
-                // 一次解码 panic 残留的认领（正常路径 guard 的 Drop
-                // 会清掉）。直接接管，不等。
                 inner.in_flight.remove(key);
                 inner.in_flight.insert(key.to_owned());
                 claim.active = true;
@@ -754,7 +597,6 @@ impl BitmapCache {
         };
         let entry = std::sync::Arc::new(decoded);
         probe_decoded("decode", key, &entry);
-        // 个线程已经写好的分支已不可达，但留着当护栏（零成本）。
         let mut inner = self
             .inner
             .lock()
@@ -792,8 +634,6 @@ impl BitmapCache {
 }
 
 /// 在**已持有锁**的前提下放入一份解码结果；超预算按 LRU 淘汰 ✓。
-///
-/// 当预算小到连它都装不下时，宁可不缓存它，也不把别人挤光 ✓。
 fn insert_locked(inner: &mut BitmapCacheInner, key: String, entry: DecodedBitmap) {
     if inner.entries.contains_key(&key) {
         return;
@@ -818,9 +658,6 @@ fn insert_locked(inner: &mut BitmapCacheInner, key: String, entry: DecodedBitmap
 }
 
 /// **图层对象渲染的账本**（内部）。
-///
-/// `objects` / `objects_culled` 在并行分块下不能靠"每块各自 +1 再相加"得到：同一个对象
-/// `tests/tile_parallel.rs` 的 `parallel_stats_match_serial`）。
 #[derive(Default)]
 struct ObjectTrack {
     /// 参与渲染的对象 id（去重）。
@@ -835,8 +672,6 @@ struct ObjectTrack {
 
 impl ObjectTrack {
     /// 把另一块的账本并入自身（并行合并用；id 去重、告警保序去重）。
-    ///
-    /// 避免在 wasm 构建里留下 dead_code 警告（`scripts/build-warnings-check.sh` 会抓警告）。
     #[cfg(not(target_arch = "wasm32"))]
     fn merge(&mut self, other: ObjectTrack) {
         self.rendered.extend(other.rendered);
@@ -856,11 +691,8 @@ impl ObjectTrack {
 
 impl RenderStats {
     /// **把对象账本折算进统计**（`objects`/`objects_culled`/`unsupported`）。
-    ///
     fn absorb(&mut self, track: &ObjectTrack) {
         self.objects = track.rendered.len();
-        // **"被裁"的串行口径**是"与整幅外扩盒不相交" ⇔ 它在**每一块**里都没被渲染。
-        // 正确口径是「考虑过的对象（渲染 ∪ 被裁）− 渲染过的对象」。
         self.objects_culled = track
             .rendered
             .union(&track.culled)
@@ -873,7 +705,6 @@ impl RenderStats {
 }
 
 /// **★ 在一个**子矩形内**合成 ✗ ★**（第 10 轮 ✓；**部分复用的核心原语 ✓）。
-///
 fn composite_within(
     dst: &mut crate::buffer::Buffer,
     src: &crate::buffer::Buffer,
@@ -888,8 +719,6 @@ fn composite_within(
     let same = sub.bbox();
     let src_sub = src.crop(&same);
     sub.composite(&src_sub, mode, opacity);
-    // **期 4 `lod`**：拷回按**像素**宽高与局部偏移算（`bbox().w/h` 是文档像素，
-    // `step > 1` 时比像素数大 `step` 倍；`step == 1` 时与今天逐字等价）。
     let sub_box = sub.bbox();
     let dst_box = dst.bbox();
     let step = dst.step() as i64;
@@ -930,7 +759,6 @@ pub struct RegionRender {
     /// 显示空间 u8 RGBA（行主序）。
     pub rgba8: Vec<u8>,
     /// **★ 未量化的输出缓冲（**f16 线性 ＋ 合成完成 ✓）✗ ★**（**第 487 轮 ✓；**目标第 6 条 ✓）
-    ///
     pub buffer: Option<Buffer>,
     /// 涉及到的 tile。
     pub tiles: Vec<TileKey>,
@@ -955,9 +783,6 @@ impl RegionRender {
 }
 
 /// **RAW 源纹理上"被静默忽略"的参数清单** ✓（第 709 轮；外部审计 R-10）
-///
-///   而 RAW（线性）源那条分支**只做平铺采样** ✗ ⇒ 这三个参数**没有生效** ✓。
-/// **变异**：返回空 `Vec`（回到静默）⇒ 红 ✓。
 #[cfg(any(feature = "raw", test))]
 fn raw_texture_ignored_params(
     mode: &str,
@@ -978,7 +803,6 @@ fn raw_texture_ignored_params(
 }
 
 /// **`Retouch` 的落笔颜色** ✓（第 704 轮；外部审计 R-09）
-///
 fn retouch_color(straight: [f32; 3], deposit: f32) -> [f32; 3] {
     let darken = if deposit > 0.0 {
         1.0 - deposit.clamp(0.0, 1.0) * 0.35
@@ -993,7 +817,6 @@ fn retouch_color(straight: [f32; 3], deposit: f32) -> [f32; 3] {
 }
 
 /// **超预算时该丢哪些 tile** ✓（第 696 轮）：按 `recency` **从最久没用的开始** ✓
-///
 fn keys_to_evict(
     recency: &std::collections::VecDeque<(i64, i64)>,
     count: usize,
@@ -1002,8 +825,6 @@ fn keys_to_evict(
 }
 
 /// **一次写缓存之后的"淘汰结果"** ✓（第 707 轮；外部审计 R-02）
-///
-/// **变异**：把 ③ 去掉（返回原 `recency`）⇒ 红 ✓；把 ② 改成"丢最新的"⇒ 红 ✓。
 type TilePieces = Vec<((i64, i64), crate::buffer::Buffer)>;
 /// **tile 的年龄序列**（只放 key，最久没用的在前 ✓）。
 type TileRecency = std::collections::VecDeque<(i64, i64)>;
@@ -1068,12 +889,10 @@ struct BelowTiles {
     /// **★ 算过、且**确实为空**的 tile 键 ✗ ★**（第 771 轮 ✓；**目标第 4 条 ✓**）：
     empty: std::collections::HashSet<(i64, i64)>,
     /// **★ 按 `sig` 分组的格 ✗ ★**（第 974 轮 ✓；**目标第 4 条：**切点交替不许互相作废 ✓）：
-    ///     ⇒ **∴ 而**总格数**仍受** `BELOW_TILE_BUDGET` **与字节预算约束 ✓**** ✓✓
     by_sig: std::collections::HashMap<Vec<String>, SigTiles>,
 }
 
 /// **★ 按 `sig` 取这一组格 ✗ ★**（第 977 轮 ✓；**第 3 步 ✓**）：
-///   **∴ 返回 `None`` ⇒ **∴ 调用方**应当**判定为"**不命中 ✓"** ✓✓
 #[allow(clippy::type_complexity)]
 fn tiles_for_sig<'a>(
     cache: &'a BelowTiles,
@@ -1092,19 +911,14 @@ fn tiles_for_sig<'a>(
 }
 
 /// **★ 一组"**同 `sig`**"的格 ✗ ★**（第 975 轮 ✓）：**（**`tiles`, `empty` ✓）。
-///
 type SigTiles = (
     std::sync::Arc<Vec<((i64, i64), crate::buffer::Buffer)>>,
     std::collections::HashSet<(i64, i64)>,
 );
 
-//
 type AboveTiles = BelowTiles;
 
 /// **一份 below/above 缓存占的字节（RSS 修复 paint-rss）**：
-///
-/// 按指针去重只计一次；空 tile 只记键、不占内存。`Buffer` 按容量计（与
-/// `BufferPool` 的记账口径一致）。
 fn below_tiles_bytes(cache: &Option<BelowTiles>) -> usize {
     let Some(cache) = cache else {
         return 0;
@@ -1127,8 +941,6 @@ fn below_tiles_bytes(cache: &Option<BelowTiles>) -> usize {
 }
 
 /// 对象指纹缓存的键：`(对象 id, 版本, 变换矩阵按位)`。
-/// 变换必须进键——几何原子只改 transform、不改版本，只用 (id, version)
-/// 作键会在 flip 后命中旧指纹、below 缓存复用旧格。
 type FingerprintCacheKey = (String, String, [u64; 6]);
 
 /// **渲染器** ✓：把图层与对象渲染成像素 ✓，并持有各类**跨帧复用**的缓存 ✓
@@ -1137,26 +949,16 @@ pub struct Renderer {
     cache: TileCache,
     options: RenderOptions,
     /// **只渲染这一个图层** ✓（`None` ⇒ 全部 ✓）—— 单图层导出用 ✓。
-    ///
-    /// **为什么挂在渲染器上、而不是当每个方法的参数** ✓：图层过滤发生在**图层循环**里 ✓，
     only_layer: Option<String>,
     /// **并行 worker 数上限**（`None` ⇒ 自动取可用核数；`1` ⇒ 强制串行）。
-    ///
-    /// 存在的意义是**可判定性**：并行与串行的像素必须逐字节相同，测试需要一条
-    /// 「同一份文档、两种模式」的可控路径，而不是靠机器核数碰运气（见
-    /// `tests/tile_parallel.rs`）。
     max_workers: Option<usize>,
     /// **图层缓冲池**（见 [`crate::buffer_pool`]）：复用图层缓冲的底层分配，
-    /// 消灭"每层重新分配 + 清零"（4K 单层约 132.7 MB，5 层每帧约 663 MB）。
-    ///
     buffer_pool: crate::buffer_pool::BufferPool,
 
     /// **解码后的位图补丁缓存**（挂在这里 ⇒ 跨渲染、跨两阶段预览都复用 ✓）。
     bitmaps: BitmapCache,
 
     /// **编译后的蒙版位图缓存**（挂在这里 ⇒ 跨渲染复用 ✓）。
-    /// 蒙版一旦带上画笔 patch，每次渲染都要解 PNG + 光栅化；
-    /// 指纹见 [`yanshi_core::Selection::hash_fingerprint`]。
     masks: crate::selection::MaskCache,
 
     /// **below 缓存** ✓（见 [`BelowCache`] ✓）：**最上层以外**的合成结果 ✓。
@@ -1168,24 +970,12 @@ pub struct Renderer {
     vector_raster: std::sync::Mutex<crate::vector::VectorRasterCache>,
 
     /// **对象内容指纹缓存**：键为 `(对象 id, current_version)`，值为 [`object_fingerprint`] 的结果。
-    /// `Mutex` 与 `below`/`above` 同例：指纹循环在并行 tile 路径的 `&self` helper 里跑。
-    /// 键的安全性：对象内容只经原子变更，而每次触及对象的原子都会产生新的 `current_version`
-    ///（原子 id 全局唯一）；`Tombstone` 不改版本但改 `deleted_by`，而指纹循环先过滤已删除对象，
-    /// 故缓存查不到已删除对象；无版本对象（`None`）不缓存、每次重算。
-    /// 上限 65536 条，超限整表清空（正确性不受影响，只多算一次）；渲染器重建时随之丢弃。
     fp_cache: std::sync::Mutex<std::collections::HashMap<FingerprintCacheKey, String>>,
     /// **对象前置工作缓存**（#1 第一期，见 [`crate::prep_cache`]）：解析后图元＋包围盒，
-    /// 键为（对象 id、current_version、变换矩阵＋枢轴位表示），实例另含解析链。
-    /// `Mutex` 与 `below`/`above` 同例；开关见字段 `prep_cache_enabled`。
     prep_cache: std::sync::Mutex<crate::prep_cache::PrepCache>,
     /// 前置缓存开关：构造时读 `YANSHI_PREP_CACHE`（`0` ⇒ 关），
-    /// 测试与 A/B 对比可用 [`Self::set_prep_cache_enabled`] 改写；
-    /// 关时不读不写缓存、行为与未接入前一致。
     prep_cache_enabled: bool,
     /// **图层对象裁剪索引**（反馈 3 期 A）：每层一份按渲染顺序排列的裁剪计划
-    /// 缓存（见 [`LayerIndexEntry`]）。渲染走 `&self` 且多 tile 并行，故用
-    /// `Mutex`（与 `below`／`above`／`vector_raster` 同例）；锁中毒时退回逐对象
-    /// 现算，像素不受影响。
     layer_index: std::sync::Mutex<std::collections::HashMap<String, Vec<LayerIndexEntry>>>,
 }
 
@@ -1195,17 +985,12 @@ struct CullPlan {
     /// `true` ⇒ 本对象按整层处理（Adjustment／Filter／Unsupported），不裁剪。
     whole_layer: bool,
     /// `true` ⇒ 不缓存裁剪结论，每次现算（Instance：包围盒依赖 master，master
-    /// 索引关掉（`YANSHI_NO_LAYER_INDEX`）或锁中毒时全员 `live`，即改前路径。
     live: bool,
     /// 非整层且非 `live` 时的文档坐标包围盒（`None` ⇒ 按旧口径裁掉）。
     bbox: Option<Bbox>,
 }
 
 /// 反馈 3 期 A：索引缓存的一条。校验 = 对象 id＋版本＋变换位模式：
-/// fold 改对象必推进 `current_version`（见 `fold.rs`，创建与每次改动都写原子 id），
-/// 变换另作位比较，兜底不走原子直接改 `transform` 的情形；
-/// 数据内容本身不比（那正是要省掉的解析）——数据改动必须走原子改版本，
-/// 与 below 缓存／`layer_content_fingerprint` 同一条版本纪律。
 struct LayerIndexEntry {
     id: String,
     version: Option<String>,
@@ -1214,7 +999,6 @@ struct LayerIndexEntry {
 }
 
 /// 变换的位模式比较（`f64` 的 `PartialEq` 会把 `NaN != NaN`，位比较则同一比特
-/// 模式判相等，避免含 `NaN` 的变换每帧都触发重建；重建本身仍正确，只是慢）。
 fn transform_bits(transform: &yanshi_core::Transform) -> ([u64; 6], [u64; 2]) {
     let mut matrix = [0u64; 6];
     for (slot, value) in matrix.iter_mut().zip(transform.matrix.iter()) {
@@ -1234,15 +1018,11 @@ impl Renderer {
     }
 
     /// **★ 设置"当前层" ✓ ★**（**目标第 4 条 ✓**；第 519 轮 ✓）：**三段分解的切点 ✓**。
-    ///
-    /// **∴ 返回旧值 ✓**（**便于调用方还原 ✓**）。**∴ `None` ⇒ 退回"最上层以外"✓**。
     pub fn set_active_layer(&mut self, layer: Option<String>) -> Option<String> {
         std::mem::replace(&mut self.options.active_layer, layer)
     }
 
     /// **原生矢量单笔光栅缓存的字节上限**（反馈期 3 ✓）：调小立即按 LRU
-    /// 逐出到新上限内；锁中毒时静默跳过（与 `clear_caches` 同例——调用方
-    /// `YANSHI_VECTOR_RASTER_CACHE_MB` 是文档打开时的缺省来源，本方法是
     pub fn set_vector_raster_cache_budget(&mut self, max_bytes: usize) {
         if let Ok(mut guard) = self.vector_raster.lock() {
             guard.set_max_bytes(max_bytes);
@@ -1258,12 +1038,6 @@ impl Renderer {
     }
 
     /// **vector 图层的一笔：优先从单笔光栅缓存合成**（已提交笔触冻结 ✓），
-    /// 未命中才走引擎盖章路径并入缓存。返回本次**实际盖章**的 dab 数
-    ///
-    /// **像素等价性**：缓存里的单笔光栅由**同一个**盖章函数
-    /// （`stamp_stroke_configured_on`，经 `svg::render_stroke_buffer`）
-    /// 在该笔的紧凑包围盒里生成，再以 `Normal` 预乘 source-over 合成——
-    /// A/B 开关 `YANSHI_VECTOR_RASTER_CACHE=0` 关掉缓存走原路径（与
     fn stamp_stroke_via_cache(
         &self,
         layer_id: &str,
@@ -1313,14 +1087,11 @@ impl Renderer {
     }
 
     /// **★ 临时改输出底色 ✗ ★**（**第 253 轮 ✓；**单层导出要**透明底** ✓）
-    ///
-    ///   ＋ **∴ 所以 ✗**：**与 `set_only_layer` 同一形状**（**返回旧值 ✓ 调用方负责还原 ✓）★★
     pub fn set_background(&mut self, background: Option<[u8; 4]>) -> Option<[u8; 4]> {
         std::mem::replace(&mut self.options.background, background)
     }
 
     /// **覆盖并行度**（`1` ⇒ 强制串行；`0` 视为 `1`），返回原值。
-    /// `None` 恢复自动（可用核数）。
     pub fn set_max_workers(&mut self, workers: Option<usize>) -> Option<usize> {
         std::mem::replace(&mut self.max_workers, workers.map(|n| n.max(1)))
     }
@@ -1387,7 +1158,6 @@ impl Renderer {
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
         };
 
-        //   **∴ 用法 ✗**：**`YANSHI_RENDER_WORKERS=1` 强制单核 ✗**（**与 4 核对比 ✓）**
         if let Ok(raw) = std::env::var("YANSHI_RENDER_WORKERS") {
             if let Ok(n) = raw.trim().parse::<usize>() {
                 renderer.max_workers = Some(n.max(1));
@@ -1397,7 +1167,6 @@ impl Renderer {
     }
 
     /// **前置工作缓存读数**（#1 第一期）：命中／未命中／当前条目数。
-    /// 锁中毒时返回零读数（渲染本身不受影响，只是本次不走缓存）。
     pub fn prep_cache_stats(&self) -> crate::prep_cache::PrepCacheStats {
         if let Ok(cache) = self.prep_cache.lock() {
             return cache.stats();
@@ -1419,13 +1188,7 @@ impl Renderer {
         self.prep_cache_enabled = enabled;
     }
 
-
     /// Compute a tight step-aligned sub-buffer `(ox, oy, w, h)` for a sparse Normal-blend layer
-    /// that has no mask, style, clipping mask, or whole-layer effects.
-    ///
-    /// - `None`: fall back to full `(origin_x, origin_y, width, height)` buffer.
-    /// - `Some(None)`: layer has no intersecting active objects in this region (skip completely).
-    /// - `Some(Some((ox, oy, w, h)))`: tight aligned sub-buffer strictly smaller than 50% area.
     #[allow(clippy::too_many_arguments)]
     fn tight_layer_bounds(
         &self,
@@ -1448,7 +1211,6 @@ impl Renderer {
         {
             return None;
         }
-        // Only apply when the layer has no whole-layer objects or unknown-bbox objects.
         let mut union: Option<Bbox> = None;
         let mut any_object = false;
         for object in state.objects.values() {
@@ -1507,22 +1269,6 @@ impl Renderer {
     }
 
     /// **早裁包围盒**（在 [`Self::prep_entry`] **之前**给出与今日裁剪**同一口径**的盒子）。
-    ///
-    /// 也照样要付 `hash_data_value(&object.data)`（遍历整份 `data`）、前置缓存
-    /// `entry.clone()`，以及"读画布类笔刷"扫描里的 `format!("{:?}{:?}")`。
-    /// 盒子来自 `object_bbox_in` —— **与 `PrepEntry.bbox` 同一函数、同一输入**
-    ///
-    /// **外扩（羽化／模糊／阴影／笔宽）不在这里补**：本函数给的是**原始几何盒**；
-    /// 外扩全部发生在**区域侧**（`padding_for_region`／`global_padding`：蒙版羽化、
-    /// 形状 `geometry.feather`、滤镜邻域、涂抹 `smudge_length`），调用方拿它跟
-    ///
-    /// **返回 `None` 的四类（一律"不裁"，退回今日路径）**：
-    /// · `Adjustment`／`Filter`：整层作用，几何裁剪本来就不适用；
-    /// · `Instance`：盒子要解析 master 链（成本即 prep 主体，键还要含链上每一环）；
-    /// · `object_bbox_in` 返回 `None`：解析失败／退化几何 —— 未实现类型要靠它产生
-    ///
-    /// **失效**：条目按 `(id, current_version, 变换矩阵位, 枢轴位, 类型)` 校验
-    /// （见 `crate::prep_cache::EarlyBbox`）。`YANSHI_PREP_CACHE=0` 时本函数只现算、不查表。
     fn early_bbox(
         &self,
         state: &yanshi_core::DocumentState,
@@ -1551,11 +1297,6 @@ impl Renderer {
     }
 
     /// **取单个对象的预处理结果**（解析后图元＋包围盒，#1 第一期）：
-    /// （[`crate::prep_cache::compute_prep_entry`]）再存入；开关关或
-    /// 锁只在查／插时持有，计算在锁外；两线程同算一条目时后者覆盖，
-    /// 无害（同键内容必同：键已含版本、变换、data 哈希与类型）。
-    /// Pre-parse all active objects in `state` into a [`crate::prep_cache::PreparedDocument`]
-    /// and warm `prep_cache` in a single lock acquisition.
     pub fn prepare_document(
         &self,
         state: &yanshi_core::DocumentState,
@@ -1609,13 +1350,11 @@ impl Renderer {
     }
 
     /// **below 缓存**累计缺了几格** ✓**（第 341 轮 ✓，**纯观测 ✓）。
-    ///
     pub fn below_missing_count(&self) -> usize {
         BELOW_MISSING.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// **below 缓存**累计想要几格** ✓**（第 341 轮 ✓，**纯观测 ✓）。
-    ///
     pub fn below_wanted_count(&self) -> usize {
         BELOW_WANTED.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -1626,7 +1365,6 @@ impl Renderer {
     }
 
     /// **`above` 缓存现在有几条** ✓（第 787 轮；给"清缓存"判据用）
-    ///
     pub fn above_cache_entries(&self) -> usize {
         self.above
             .lock()
@@ -1675,13 +1413,6 @@ impl Renderer {
     }
 
     /// **渲染器侧常驻缓存保留字节之和（RSS 修复 paint-rss）**：
-    ///
-    /// BufferPool 保留 + TileCache 已用 + BitmapCache 明文 + below/above tile +
-    /// 蒙版编译缓存 + 矢量单笔光栅缓存。RegionBlockCache 在 `Document` 侧
-    /// （见 `Document::renderer_retained_bytes`）。这是 C2 预算闸"一份文档
-    /// 占多少"的估算口径——修前它只看原子数 + 位图字节（4K 全配方文档估
-    /// ~17MB，实测 ~260MB），预算闸 30 个文档全程不触发；修后估算与实测同量级，
-    /// 闸才能接住。
     pub fn retained_bytes(&self) -> usize {
         let pool = self.buffer_pool.stats().retained_bytes;
         let tiles = self.cache.stats().used_bytes;
@@ -1725,7 +1456,6 @@ impl Renderer {
     }
 
     /// **★ 清空**所有**渲染缓存 ✓ ★**（第 487 轮教训 ✓）：**新增缓存必须纳入这里 ✗**
-    ///
     pub fn clear_all_caches(&mut self) {
         self.cache.clear();
         if let Ok(mut guard) = self.below.lock() {
@@ -1779,12 +1509,8 @@ impl Renderer {
     }
 
     /// 对象内容指纹（带缓存）：命中时直接复用已算的指纹串，跳过整份 `data` 的 JSON 序列化。
-    /// 每笔预览都要给全层对象算指纹，而笔触 `data` 含 `source`（大区还有 `tiles`）时走
-    /// 锁只盖查与写两段短临界区，序列化本身在锁外（并行 tile 互不阻塞；重复算出同值也无害）。
     fn cached_fingerprint(&self, object: &Object) -> String {
         if let Some(version) = &object.current_version {
-            // 键必须含变换矩阵位：几何原子只改 transform、不改版本，
-            // 只用 (id, version) 作键会在 flip 后命中旧指纹、below 缓存复用旧格。
             let key = (
                 object.id.clone(),
                 version.clone(),
@@ -1808,9 +1534,6 @@ impl Renderer {
     }
 
     /// 渲染指定区域（文档坐标），取样步长 `1 << lod`（期 4 `export_png` 的 `lod`）：
-    /// 输出像素 `(i, j)` 采样文档坐标 `(x0 + i * (1 << lod), y0 + j * (1 << lod))`，
-    /// 不经过全分辨率中间缓冲；输出尺寸 `ceil(区域宽 / 2^lod) × ceil(区域高 / 2^lod)`。
-    /// `lod` 必须 ≤ 3（调用方 `export_png` 已校验）。
     pub fn render_region_with_lod(
         &mut self,
         state: &DocumentState,
@@ -1842,13 +1565,8 @@ impl Renderer {
             on: probe_on_reg,
         };
         let region = clamp_region(state, &bbox)?;
-        // **期 4 `lod`**：取样步长（`lod` 必须 ≤ 3，调用方 `export_png` 已校验）。
         debug_assert!(lod <= 3, "render_region_with_lod: lod 必须 ≤ 3");
         let step = 1u32 << lod;
-        // 位图选区（`smart_select`）：渲染准备阶段确保 blob 已解码注册。
-        // `SelectionShape::from_value` 是纯函数、拿不到存储；这里统一预热一次，
-        // fold 重放 / 跨进程重载后也不静默退化为空选区。无位图选区时零开销。
-        // 批量预热可能因 8 条上限淘汰本次请求的掩膜（见下 `stats.unsupported`）。
         let mut evicted_masks: Vec<String> = Vec::new();
         {
             let shapes: Vec<&serde_json::Value> = state
@@ -1881,13 +1599,8 @@ impl Renderer {
         } else {
             0
         };
-        // **期 4 `lod`**：外扩必须是步长的整数倍，否则累积缓冲的原点会偏离取样网格
-        // （输出像素整体平移）；向上取整（多给 ≤ step−1 px 外扩；`declared > padding`
-        // 的截断告警仍按取整后的值判断——取整只会多给，不会少给）。
         let padding = padding.div_ceil(step) * step;
-        // 串行路径继续用钳制后的 `padding`（逐位不变）；并行分带用声明外扩。
         let band_padding = band_padding_for(declared, self.options.expand_for_filters, step);
-        // 报告用的外扩框（口径与 `render_accumulation` 内部完全一致）。
         let padded = Bbox::new(
             region.x - padding as f64,
             region.y - padding as f64,
@@ -1904,34 +1617,24 @@ impl Renderer {
             ..RenderStats::default()
         };
         if declared > padding {
-            // 历史原子可能声明了超限外扩：必须可观测。分块带界已按声明外扩
-            // （修带截断后与整幅一致），截断只剩画布/区域边缘处大半径效果的
-            // 邻域不完整——仍报出来，不静默。
             stats.unsupported.push(format!(
                 "区域外扩被截断：声明 {declared}px，上限 {}px；带界已按声明外扩（与整幅一致），边缘处大半径效果的邻域仍不完整",
                 self.options.max_filter_padding
             ));
         }
-        // 批量预热被 8 条上限淘汰的位图选区：随后 `from_value` 绑定不到掩膜、
         for blob in evicted_masks {
             stats.unsupported.push(format!(
                 "位图选区蒙版因注册表 8 条上限被淘汰：{blob} ⇒ 该选区覆盖率退化为 0，裁剪到的对象不落笔；请把同时存活的位图选区减到 8 条以内（删无用选区）"
             ));
         }
 
-        // 背景：文档 background 为不透明时先铺底。
         let background = self
             .options
             .background
             .or_else(|| parse_background(&state.background));
-        // 阶段计时（诊断用，默认关闭）：`YANSHI_RENDER_PROBE=1` 时打印各阶段耗时。
-        // wasm32 下是空操作（见 `stage_probe` 的说明：`Instant` 在 wasm32 会 panic）。
         let mut probe = RenderProbe::default();
 
-        // **串行与并行在这里分派**：并行分块同样调用 `render_accumulation`（见其说明）⇒
-        // 两条路径算的是同一件事，区别只是"谁来算哪几行"。
         let workers = parallel_impl::workers(self.max_workers);
-        // **期 4 `lod`**：分派阈值按 LOD 像素数算（`step == 1` 时与今天相同）。
         let region_pixels = ((region.w.ceil().max(0.0) as u32).div_ceil(step) as usize)
             .saturating_mul((region.h.ceil().max(0.0) as u32).div_ceil(step) as usize);
         if probe_on_reg {
@@ -1943,7 +1646,6 @@ impl Renderer {
             );
         }
         let cropped = if workers > 1 && region_pixels >= PARALLEL_MIN_PIXELS {
-            // 区域足够大且核数 > 1：按行分块并行。**顺序无关性**见 `parallel_impl` 的说明。
             let (buffer, chunk_stats, chunk_probe, chunks) = parallel_impl::render_region(
                 self,
                 state,
@@ -1999,10 +1701,7 @@ impl Renderer {
             }
         };
 
-        // 切片入缓存（串行：缓存是 &mut self；见 `store_tiles` 的说明）。
         let mut probe_stage = stage_probe::Stage::start();
-        // **期 4 `lod`**：`step > 1` 时不写 tile 缓存（tile 键是文档坐标，LOD tile 会
-        // 毒化全分辨率复用；且 tile 组合是全分辨率语义）。
         let tiles = if step == 1 {
             self.store_tiles(&cropped)
         } else {
@@ -2010,11 +1709,6 @@ impl Renderer {
         };
         stats.tiles_rendered = tiles.len();
         let probe_crop = probe_stage.stop();
-        // 输出像素先按 **f16 量化**（14.1：内存 tile 用 f16 线性，合成正确性以 tile 为准），
-        // 再转显示空间。这样「整幅区域渲染」与「按 tile 组合渲染」（客户端 WASM 内核走后者）
-        // 逐字节一致，不会因 f32 scratch 与 f16 tile 的舍入差出现 ±1 分歧（Phase 2 bit-exact）；
-        // 且量化是就地计算，不依赖 tile 是否仍在缓存里（小预算下会被淘汰）。
-        //
         let mut probe_stage = stage_probe::Stage::start();
         let rgba8 = parallel_impl::quantize_to_rgba8(
             &cropped,
@@ -2050,14 +1744,6 @@ impl Renderer {
     }
 
     /// **纯调整层**：本层所有活动且可见/启用的对象都是 Adjustment 或 Filter，
-    /// 且至少有一个。这样的层自身不产生任何像素——按本文件顶部的语义，调整
-    /// 只作用于“同层中位于其下方的内容”，而空缓冲里没有内容可调；渲染时须
-    /// 先用下方已合成的内容播种（见 `render_accumulation` 的图层循环），否则
-    /// 它就是永久 no-op（dodge_burn_setup curves 变体即此例：减淡/加深层各
-    /// 只有一条 curves 对象 + 一张全黑蒙版）。
-    ///
-    /// 保守口径：不可见/禁用的对象不计入（渲染循环同样跳过它们）；Instance、
-    /// Group、未知类型一律按“有内容”处理（不播种），只留 Adjustment/Filter。
     fn layer_is_adjustment_only(state: &DocumentState, layer: &Layer) -> bool {
         let mut any = false;
         for obj in state.objects_in_layer(&layer.id) {
@@ -2075,11 +1761,6 @@ impl Renderer {
     }
 
     /// **区域渲染的公共内核**：在「区域 + 外扩」的缓冲上跑完整的图层循环，返回该缓冲（不裁剪）。
-    ///
-    /// 不会出现这个项目反复吃过的「两条路径漂移」。写 tile / 量化 / 外扩截断告警由
-    /// [`Self::render_region`] 统一处理（也正因此两块共用的收尾只有一处）。
-    // 参数多是因为它刻意把"渲染一份区域"的输入/输出都显式列出（便于分块调用方复用同一段）；
-    // 拆成结构体只会让调用点更绕，收益不明显。
     #[allow(clippy::too_many_arguments)]
     fn render_accumulation(
         &self,
@@ -2099,7 +1780,6 @@ impl Renderer {
             started: crate::probe::ProbeClock,
             label: String,
             on: bool,
-            //   ＋ **∴ 门控 ✗**：**与 `累计` 同一开关**（`YANSHI_RENDER_PROBE` ✓）★
             setup: Option<std::time::Duration>,
             after_loop: Option<std::time::Duration>,
             after_cache: Option<std::time::Duration>,
@@ -2143,8 +1823,6 @@ impl Renderer {
         );
         let origin_x = padded.x.floor() as i64;
         let origin_y = padded.y.floor() as i64;
-        // **期 4 `lod`**：宽高是 **LOD 像素数**（文档宽向上取整除以 step；格点锚在 `origin`；
-        // `step == 1` 时与今天逐字等价）。
         let step_i = step as i64;
         let width = (crate::buffer::div_ceil_i64(
             ((padded.x + padded.w).ceil() as i64 - origin_x).max(0),
@@ -2174,12 +1852,6 @@ impl Renderer {
         let mut visible_layer_ids: Vec<String> = Vec::new();
         let mut visible_opacity: Vec<f64> = Vec::new();
         let mut except_seen = false;
-        // **早裁区域**（给下面「读画布类笔刷」扫描用）：与 `layer_buffer.bbox()` 逐字同口径
-        // （`origin_{x,y}` ＋ `width/height × step`）再向外放 1px（`floor`/`ceil` 取整余量）
-        //
-        // **为什么可以按区域裁**：盒子与它不相交的对象，本次渲染在区域里**一个像素都落不进来**
-        // 区域外的对象不会出现在本次写进 below/above 的缓存片里；而含涂抹对象的区域
-        // 仍会走 `except_seen` ⇒ `cacheable = false` ⇒ 既不读也不写缓存（`render.rs:2556`）✓。
         let smudge_region = Bbox::new(
             origin_x as f64 - 1.0,
             origin_y as f64 - 1.0,
@@ -2200,7 +1872,6 @@ impl Renderer {
             if Self::layer_is_adjustment_only(state, layer) {
                 except_seen = true;
             }
-            // path 对象时，本层像素是**那个对象**的函数，而本层的内容指纹只含
             let mask_is_path_ref = layer
                 .mask_id
                 .as_deref()
@@ -2230,8 +1901,6 @@ impl Renderer {
                 if obj.object_type == yanshi_core::ObjectType::RasterPatch {
                     continue;
                 }
-                // **早裁**：区域外对象不必付一次键／字符串值遍历 —— 它落不进本次区域，
-                // 判定跳过它不会改变任何像素（见 `smudge_region`）。
                 let outside = self.early_bbox(state, obj).is_some_and(|bbox| {
                     !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&smudge_region))
                 });
@@ -2239,7 +1908,6 @@ impl Renderer {
                     continue;
                 }
                 stats.objects_smudge_scanned += 1;
-                // 结论与旧写法一致（等价性见 `value_mentions_canvas_brush`）。
                 if value_mentions_canvas_brush(&obj.data)
                     || value_mentions_canvas_brush(&obj.metadata)
                 {
@@ -2283,8 +1951,6 @@ impl Renderer {
             None => visible_layer_ids.len().saturating_sub(1),
         };
         let sig: Vec<String> = visible_ids.iter().take(split).cloned().collect();
-        // 快照只是背景色（单色填充就能重算），存它等于每文档白占一幅 f32 整幅
-        // 不写缓存；下次命中缺失时重算背景即可，像素结果不变（只是少一次复用）。
         let below_has_content = visible_has_objects.iter().take(split).any(|has| *has);
         if let Ok(probe) = std::env::var("YANSHI_BELOW_PROBE") {
             use std::io::Write;
@@ -2293,7 +1959,6 @@ impl Renderer {
                 .append(true)
                 .open(&probe)
             {
-                // **再用**一次 `write_all`**✗ ⇒ **∴ `O_APPEND` 的单次小写是**原子追加**✓
                 let mut sig_hash: u64 = 0xcbf2_9ce4_8422_2325;
                 for item in &sig {
                     for byte in item.as_bytes() {
@@ -2316,8 +1981,6 @@ impl Renderer {
             }
         }
         let req_id = RENDER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // **期 4 `lod`**：`step > 1` 时 below/above 复用停用（tile 键是文档坐标、存的是
-        // 全分辨率 f16 块，LOD 像素写进去会毒化全分辨率复用）；只影响缓存，不影响输出。
         let cacheable = step == 1 && split > 0 && !except_seen;
         let above_wanted = cacheable && visible_opacity.get(split).is_some_and(|o| *o < 1.0);
         let mut above_acc: Option<crate::buffer::Buffer> = None;
@@ -2354,12 +2017,6 @@ impl Renderer {
                             for k in &want_tiles {
                                 match tiles.iter().find(|(t, _)| t == k) {
                                     Some((_, b)) => {
-                                        //   below tile 按 256 格存，但 piece 可能只覆盖格内部分区域
-                                        //   （如并行分块或脏区渲染的 piece）。
-                                        //   （实测：L5 脏区 y=417–457 的 piece 被 R1 全画布复用，
-                                        //    黄带 y=256–283 丢失）。
-                                        //   判定：piece 必须**覆盖**"tile 格 ∩ 本次 wanted 区域"。
-                                        //
                                         let cell_x0 = k.0 as f64;
                                         let cell_y0 = k.1 as f64;
                                         let cell_x1 = cell_x0 + BELOW_TILE as f64;
@@ -2455,9 +2112,6 @@ impl Renderer {
                 None
             };
             if partial_below.is_some() {
-                // Missing tiles can surround a cached tile. Their bounding rectangle
-                // is useful for rasterization, but compositing that rectangle would
-                // blend the already cached tile a second time.
                 partial_below_regions = missing_tiles
                     .iter()
                     .map(|(x, y)| {
@@ -2624,8 +2278,6 @@ impl Renderer {
             let cached = if ready {
                 below.lock().ok().and_then(|g| {
                     let c = g.as_ref()?;
-                    //
-                    //
                     let (tiles, empty) = tiles_for_sig(c, &sig)?;
                     let mut out = accumulation.clone();
                     for k in &want_tiles {
@@ -2740,14 +2392,10 @@ impl Renderer {
             }
             stats.layers += 1;
             let mut probe_stage = stage_probe::Stage::start();
-            // **从池里取图层缓冲**（见 `crate::buffer_pool`）：归还即复用，消灭每层
-            // 132.7 MB 的重新分配 + 首次触碰（4K 5 层每帧约 663 MB）。
             let t_layer = crate::probe::ProbeClock::now();
             let (lb_ox, lb_oy, lb_w, lb_h) = if partial_below.is_none() && !env_trace_composite() {
                 match self.tight_layer_bounds(state, layer, origin_x, origin_y, width, height, step) {
                     Some(None) => {
-                        // Empty in this band: acquire a 0x0 buffer (0 bytes cleared/composited)
-                        // so buffer_pool accounting invariants remain exact across parallel bands.
                         let lb = self.buffer_pool.acquire_stepped(origin_x, origin_y, 0, 0, step);
                         if lb.was_reused() {
                             stats.layer_buffers_reused += 1;
@@ -2785,12 +2433,6 @@ impl Renderer {
             } else {
                 stats.layer_buffers_allocated += 1;
             }
-            //   下方已合成的内容拷进来，调整再作用于它。蒙版随后照常把 alpha
-            //   乘进缓冲（蒙版 0 处缓冲归零、合成时下方原样保留），所以 D&B 的
-            //   全黑蒙版仍是“先涂白再生效”，只是涂白后真的有效。
-            //   不播种的情形：`only_layer` 预览（下方未渲染，播种只能拿到背景，
-            //   会改预览语义）；`clipping_mask`（`multiply_alpha_by` 会把 RGB
-            //   再乘一次下方 alpha，已预乘的播种内容会被二次压暗）。
             if self.only_layer.is_none()
                 && !layer.clipping_mask
                 && Self::layer_is_adjustment_only(state, layer)
@@ -2824,7 +2466,6 @@ impl Renderer {
             }
             probe.render += probe_stage.stop();
             if layer.clipping_mask {
-                // 剪贴蒙版：用下方内容的 alpha 裁剪本层。
                 layer_buffer.multiply_alpha_by(&accumulation);
             }
             let opacity = if self.only_layer.is_some() {
@@ -3061,12 +2702,8 @@ impl Renderer {
                                 let _ = f.write_all(line.as_bytes());
                             }
                         }
-                        //   **⇒ 症状**：`YANSHI_RENDER_PROBE=1` 实测 246 s 的一帧里
                         let mut carried = guard.take().map(|c| c.by_sig).unwrap_or_default();
-                        //   内存上界不变（≤ BELOW_SIG_GROUPS），但保住的分组从 0 变成 n-1
-                        //   => 命中率单调不降。淘汰谁由**字典序**决定（确定性）。
                         evict_one_sig_group(&mut carried, &sig);
-                        // **观测**（纯读，不改行为）：把当前分组数与峰值记下来。
                         {
                             use std::sync::atomic::Ordering;
                             let now = carried.len();
@@ -3075,8 +2712,6 @@ impl Renderer {
                                 BELOW_GROUPS_PEAK.store(now, Ordering::Relaxed);
                             }
                         }
-                        //   **⇒ 症状**：`cargo test -p yanshi-render --test tile_parallel
-                        //     buffer_pool_budget_covers_every_concurrent_worker` 红：
                         let needs_write = merged_from_by_sig
                             || carried.get(&sig).is_none_or(|(tiles, _)| tiles.is_empty());
                         let shared = std::sync::Arc::new(merged);
@@ -3273,10 +2908,6 @@ impl Renderer {
     }
 
     /// 把一笔笔迹**增量盖章**到已缓存的 tile 上（13.3 本地乐观渲染的关键路径）。
-    ///
-    /// 与「失效整块 tile 后整块重绘」的区别：只对 `geometry` 覆盖到的 tile 做一次
-    /// stamping，成本 ∝ 笔段长度而不是整块面积；缓存缺失时先整块渲染一次。
-    /// 返回实际改动的 tile 键与它们的文档区域（供客户端局部重绘）。
     pub fn stamp_into_tiles(
         &mut self,
         state: &DocumentState,
@@ -3284,8 +2915,6 @@ impl Renderer {
         brush: &crate::brush::BrushSpec,
         geometry: &crate::brush::StrokeGeometry,
     ) -> Result<Vec<TileKey>> {
-        // **实测** ✓：**只失效 tile 缓存 ✗ ⇒ **∴ "盖章后再 `render_region`"复用了**盖章前**的
-        //（`incremental_stamp_matches_full_tile_re_render` ✓，**2／5 次复现 ✓**）⇒
         if let Ok(mut guard) = self.below.lock() {
             *guard = None;
         }
@@ -3296,9 +2925,6 @@ impl Renderer {
     }
 
     /// 增量盖章（跨帧连续采样）：`cursor` 保证逐段与一次性整段的 stamp 逐点相同。
-    ///
-    /// **暂勿用于产品路径**：读改写 tile 的路径实测会让 tile 丢掉场景内容
-    /// （见 `docs/design/implementation-notes.md` 的复盘），待缺陷定位后启用。
     pub fn stamp_into_tiles_incremental(
         &mut self,
         state: &DocumentState,
@@ -3307,8 +2933,6 @@ impl Renderer {
         geometry: &crate::brush::StrokeGeometry,
         cursor: &mut crate::geometry::StrokeCursor,
     ) -> Result<Vec<TileKey>> {
-        // **实测** ✓：**只失效 tile 缓存 ✗ ⇒ **∴ "盖章后再 `render_region`"复用了**盖章前**的
-        //（`incremental_stamp_matches_full_tile_re_render` ✓，**2／5 次复现 ✓**）⇒
         if let Ok(mut guard) = self.below.lock() {
             *guard = None;
         }
@@ -3327,7 +2951,6 @@ impl Renderer {
         bbox: Bbox,
         cursor: Option<&mut crate::geometry::StrokeCursor>,
     ) -> Result<Vec<TileKey>> {
-        // 采样只生成一次（跨 tile 共用），否则每个 tile 都会推进游标、产出不同采样。
         let samples: Vec<(f64, f64, f64)> = geometry
             .points
             .iter()
@@ -3355,7 +2978,6 @@ impl Renderer {
             .filter(|key| self.grid.contains(*key))
             .collect();
         for key in &keys {
-            // 缓存缺失（或已被淘汰）时先整块渲染一次，后续增量盖章才有底。
             if self.cache.get(*key).is_none() {
                 self.render_tile(state, store, *key)?;
             }
@@ -3380,14 +3002,6 @@ impl Renderer {
     }
 
     /// 文档内滤镜对象所需的最大邻域半径（像素）。
-    /// **区域相关**的外扩：整层类效果取全局半径，空间局部对象只在与其影响范围相交时计入。
-    ///
-    /// * 整层类（调整/滤镜/蒙版羽化）作用于整个图层缓冲，与区域无关 → 全局半径；
-    /// * 空间局部（修图/液化的源采样）只修改自身包围盒（含源偏移）内的像素 →
-    ///   只在与「区域 + 全局半径」相交时才把它的可达距离计入。
-    ///
-    /// 这样远离修图笔迹的 tile 不必按整篇文档的最大外扩渲染（实测可省约 2/3 面积），
-    /// 而正确性由「分块组合 == 整幅渲染」的测试与浏览器自检守住。
     pub fn padding_for_region(&self, state: &DocumentState, region: &Bbox) -> u32 {
         let global = self.global_padding(state);
         let reach_area = Bbox::new(
@@ -3416,7 +3030,6 @@ impl Renderer {
             padding = padding.max(radius + 1);
         }
         for object in state.alive_objects() {
-            //（`implementation-notes.md` 第 343 轮 ✓），而 `render.rs:755` 按**图层缓冲**裁剪覆盖率 ✓、
             if let Some(f) = object
                 .data
                 .get("geometry")
@@ -3429,7 +3042,6 @@ impl Renderer {
                     padding = padding.max(radius + 1);
                 }
             }
-            // 逐像素调整成立；lens/perspective 的源像素可偏离输出像素（见
             if object.object_type == yanshi_core::ObjectType::Adjustment {
                 let kind_name = object
                     .data
@@ -3517,7 +3129,6 @@ impl Renderer {
                 }
                 _ => continue,
             };
-            // 该对象本身的包围盒（含源偏移）与目标区域相交时才需要外扩。
             let bbox = crate::object::object_bbox(object);
             let Some(bbox) = bbox else {
                 padding = padding.max(reach);
@@ -3537,22 +3148,11 @@ impl Renderer {
     }
 
     /// 整篇文档的最大外扩（所有对象需求的并集；诊断与测试用）。
-    ///
-    /// 渲染路径请用 [`Renderer::padding_for_region`]：它按区域收紧外扩，避免远离修图笔迹的
-    /// tile 也按整篇文档的最大值膨胀缓冲。
     pub fn filter_padding(&self, state: &DocumentState) -> u32 {
         self.global_padding(state)
     }
 
     /// 反馈 3 期 A：取本层本帧的裁剪计划（与 `order` 等长、顺序一致）。
-    ///
-    /// 命中时只做 O(N) 的 (id, 版本, 变换) 标量校验：前缀一致的复用，首个不
-    /// 一致处起截断重建——新增对象多在渲染顺序尾部（新笔 `seq` 最大），故
-    /// 逐笔追加的常见情形只解析新增对象；中间插入／删除／改动则重建其后尾巴，
-    /// 仍正确。不可见／停用的对象建计划时不解析（循环本来就先跳过它们），
-    /// 记 `live`：一旦可见且版本未变（手写状态才可能），循环现算仍正确。
-    /// 建计划时的解析不进 `ObjectTimings`（那是循环内诊断）；建计划成本只
-    /// 在层内容变化时付一次，后续同内容渲染零解析。
     fn layer_cull_plans(&self, layer: &Layer, order: &[&Object]) -> Vec<CullPlan> {
         let disabled = env_no_layer_index();
         let mut guard = if disabled {
@@ -3590,7 +3190,6 @@ impl Renderer {
                 || !object.enabled
                 || object.object_type == yanshi_core::ObjectType::Instance
             {
-                // 实例不缓存（包围盒依赖 master）；不可见／停用不解析。
                 CullPlan {
                     whole_layer: false,
                     live: true,
@@ -3656,13 +3255,9 @@ impl Renderer {
         }
         let cull_plans = self.layer_cull_plans(layer, &__order);
         for (object, plan) in __order.into_iter().zip(cull_plans) {
-            // G-03 bypass：`enabled: false` 的对象渲染时跳过（与 `visible`
-            // 同门——调整/滤镜对象也走这条循环，停用即整项不生效）。
             if !object.visible || !object.enabled {
                 continue;
             }
-            // 期 A 索引命中：计划已判为不相交的对象零解析直接跳过（被裁对象
-            // 原先每帧付两次解析：画前一次＋包围盒一次；现付零次）。
             if !plan.whole_layer && !plan.live {
                 let intersects = plan
                     .bbox
@@ -3675,10 +3270,6 @@ impl Renderer {
                     continue;
                 }
             }
-            // **早裁**（在 `prep_entry` **之前**）：盒子与本次缓冲区域不相交的对象，
-            // 让它们不再付 `hash_data_value`（遍历整份 `data`）与 `entry.clone()`。
-            // 判定式与下面的 `intersects` **逐字同源**（`w > 0 && h > 0 && intersects`，
-            // 区域外扩（羽化／模糊／阴影／笔宽）已在 `layer_buffer.bbox()` 里
             let outside = self.early_bbox(state, object).is_some_and(|bbox| {
                 !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_buffer.bbox()))
             });
@@ -3686,10 +3277,6 @@ impl Renderer {
                 track.culled.insert(object.id.clone());
                 continue;
             }
-            // 几何裁剪：包围盒与渲染区域不相交的对象直接跳过。
-            // 调整/滤镜对象作用于整层、无法用几何裁剪；未实现类型必须保留以便产生告警。
-            // 导致 `move_object` 返回 ok 但画面不变）。
-            //（与 `transform_primitive` 逐层施加等价 ✓，见 `compose_transform` 的说明 ✓）。
             let mut probe_prep = stage_probe::Stage::start();
             let entry = self.prep_entry_arc(state, object);
             probe_objects.record("prep:parse+transform", probe_prep.stop());
@@ -3724,11 +3311,6 @@ impl Renderer {
             let mut probe_object_stage = stage_probe::Stage::start();
             match primitive {
                 Primitive::Stroke { geometry, brush } => {
-                    // **这里不许再乘对象级 `opacity`** ✗：`Primitive::Stroke` 的
-                    // `brush` 由 `BrushSpec::from_value(data)` 构造、**已经读过**
-                    // （实测：opacity 0.5、spacing 0.25 的笔平台 alpha 是
-                    // 对象级 `opacity` 只属于**没有**把 opacity 嵌进自身参数的
-                    // primitive（Shape／Adjustment／Filter／RasterPatch 等 ✓），
                     let appearance = crate::brush::StrokeAppearance::from_data(&object.data);
                     let clip = object_clip(state, &layer.id, object);
                     let coverage = clip.as_ref().map(|clip| {
@@ -3738,8 +3320,6 @@ impl Renderer {
                     let coverage_ref = coverage
                         .as_ref()
                         .map(|closure| closure as &dyn Fn(f64, f64) -> f32);
-                    // **路线甲 Phase 2**：vector 图层的原生笔触走单笔光栅缓存
-                    // **期 4 `lod`**：`step > 1` 时不走单笔光栅缓存（缓存的是全分辨率光栅）。
                     let via_cache = layer_buffer.step() == 1
                         && layer.layer_type == yanshi_core::LayerType::Vector
                         && object.object_type == yanshi_core::ObjectType::Stroke
@@ -3780,13 +3360,6 @@ impl Renderer {
                     feather,
                     texture,
                 } => {
-                    //
-                    // **∴ 为什么改 ✗**：**实测**（**第 204 轮 ✓）：**`primitive:Shape`**
-                    //
-                    //
-                    //
-                    //
-                    //   ＋ **`primitive:Shape` 每次耗时 ≤ 该 shape 面积 × 100 ns** ✓
                     let grow = if feather > 0.0 {
                         2.0 * feather.round().max(1.0)
                     } else {
@@ -3819,12 +3392,9 @@ impl Renderer {
                         w: (cx1 - cx0).max(0.0),
                         h: (cy1 - cy0).max(0.0),
                     };
-                    //   **∴ 为什么需要它 ✗**：**`primitive:Shape` **收窄范围**这个优化
                     let clip = if env_shape_full_scope() {
                         layer_bb
                     } else if feather > 0.0 {
-                        // 羽化时不能裁到「本次要写的缓冲」：`feather_coverage` 把自己网格的**边界**
-                        // （实测 100×80 的块：整幅渲染 α=255，1 像素高的区域读到 α=194）。
                         let canvas = Bbox::new(0.0, 0.0, state.width as f64, state.height as f64);
                         let fx0 = scope.x.max(canvas.x);
                         let fy0 = scope.y.max(canvas.y);
@@ -3840,9 +3410,6 @@ impl Renderer {
                         clip
                     };
                     let mut t_shape_cov = stage_probe::Stage::start();
-                    // Path 填充走规范折线多环覆盖率（§4.4，与 shape_coverage_in 同 clip 语义）；
-                    // shape_coverage_in 的签名没有 subpaths，Path 不经它
-                    //（二期蒙版 path 源走 mask_path_coverage，同一条覆盖率路）。
                     let mut coverage = if kind == ShapeKind::Path {
                         if has_fill {
                             crate::geometry::path_coverage_clipped(&subpaths, 4, &clip, fill_rule)
@@ -3869,7 +3436,6 @@ impl Renderer {
                             layer_buffer.fill_coverage(&coverage, color, BlendMode::Normal, opacity)
                         }
                         Some(spec) => {
-                            // ③ 源矩形与目标的间距由**工具侧**校验（这里只管画 ✓）。
                             let cache_key = format!(
                                 "{}|{}x{}|{}",
                                 spec.blob, spec.width, spec.height, spec.mime_type
@@ -3890,7 +3456,6 @@ impl Renderer {
                             else {
                                 continue;
                             };
-                            // 二者不符时（重放磁盘原子、非工具入口），用声明值会让像素索引
                             let (dec_w, dec_h) = match &*entry {
                                 DecodedPixels::Rgba8(w, h, _) => (*w, *h),
                                 #[cfg(feature = "raw")]
@@ -4019,8 +3584,6 @@ impl Renderer {
                                         if covered * 10 >= bw * bh {
                                             Some(field)
                                         } else {
-                                            // （经由 `RenderStats::unsupported` → 文档
-                                            //  `last_render_warnings` → 渲染响应 warnings ✓）。
                                             track.unsupported.push(format!(
                                                     "brightness_match 需要目标区域下方的已有内容作参考，\
                                                      但图层内容覆盖只有 {covered}/{} 像素（<10% ⇒ 视为无参考）\
@@ -4132,10 +3695,7 @@ impl Renderer {
                         }
                     }
                     probe_objects.record("shape:fill", t_shape_fill.stop());
-                    // **∴ outline 不单独插桩 ✗**（**第 672 轮 ✓）：**用「**其余 ＝ primitive:Shape − coverage − fill**」推断** ✓
                     if stroke_width > 0.0 {
-                        // Path 的描边轮廓 = 每条子路径的规范折线，逐条盖章
-                        //（闭合环已回首、开放路径不封口）；其余 kind 仍走 shape_outline。
                         let outlines: Vec<Vec<(f64, f64)>> = if kind == ShapeKind::Path {
                             subpaths
                                 .iter()
@@ -4240,14 +3800,7 @@ impl Renderer {
                     raw_develop,
                     blend,
                 } => {
-                    //
-                    //
-                    // `RenderedPreview.warnings` ✓ ⇒ 调用方看得见 ✓），而且要**说清缺哪个哈希/对象** ✓。
-                    // 分块并行时同一个补丁会被多块请求：**缓存已解码的字节**，
-                    // 否则 `store.get`（文件存储还要读盘）+ PNG 解码会被乘以块数（见 `BitmapCache`）。
                     let mut tile_fallback_note: Option<String> = None;
-                    // 分块路只覆盖轴对齐矩形：仿射补丁跳过它，走下面的整幅
-                    // 解码 + 一次采样路（分块索引的矩形拼贴表达不了翻转/旋转）。
                     if transform.is_identity() {
                         let d = layer_buffer.bbox();
                         let x0 = (offset.0 as i64).max(d.x as i64);
@@ -4263,7 +3816,6 @@ impl Renderer {
                                 if env_trace_cache_key() {
                                     eprintln!("TILE_PATH {hash}");
                                 }
-                                //     ⇒ **∴ 原因未定 ✗ ⇒ **∴ 改为**直接 `eprintln!` ＋ 直接读 `YANSHI_RENDER_PROBE`**✓
                                 let mut t_index = stage_probe::Stage::start();
                                 let index: crate::bitmap_tiles::BitmapIndex =
                                     serde_json::from_slice(&store.get(&hash).ok()?).ok()?;
@@ -4347,13 +3899,7 @@ impl Renderer {
                                 stitched
                             })();
                             if let Some(rgba) = stitched {
-                                //
-                                // （判据：`scripts/tool-bitmap-tiles-render.mjs` ✓ —— 它会红在这一条上 ✓。）
-                                //
                                 if rgba.chunks_exact(4).any(|pixel| pixel[3] > 0) {
-                                    // **擦除补丁走 destination-out**（Y26-001 路线 B）：系数图
-                                    // 的 alpha 就是擦除强度，`any(alpha > 0)` 的门与源语义一致
-                                    //（`s > 0` 才有擦除）。分块路的补丁恒无仿射，步长由缓冲自带。
                                     if blend == PatchBlend::Erase {
                                         layer_buffer.erase_rgba8(x0, y0, rw, rh, &rgba, opacity);
                                     } else {
@@ -4407,11 +3953,6 @@ impl Renderer {
                     if env_trace_cache_key() {
                         eprintln!("CACHE_KEY {blob}|{width}x{height}|{mime_type}");
                     }
-                    // 缓存键含 raw_develop 记录本身：同一源 blob 挂不同展开
-                    // 参数的对象展开结果不同，键不带记录会串味（第二包）。
-                    // C1-b（期 2）：预览档记录再加 `|preview<edge>` 后缀——
-                    // 档位是键的**语义维**，不许只埋在 record JSON 里
-                    // （预览与成品永不共用一份缓存条目）。
                     let cache_key = match &raw_develop {
                         Some(record) => {
                             let preview_suffix = record
@@ -4453,9 +3994,6 @@ impl Renderer {
                         }
                     }
                     let mut t_blit = stage_probe::Stage::start();
-                    // 仿射补丁（flip/rotate/scale）：与 BakedBase 同口径，
-                    // 渲染期按 `transform ∘ 平移(offset)` 一次采样；IDENTITY 时
-                    // 走既有直贴路（一字不动）。
                     if !transform.is_identity() {
                         let placed = yanshi_core::bake::Affine2D::compose(
                             transform,
@@ -4476,8 +4014,6 @@ impl Renderer {
                                 let sampled = crate::object::sample_affine_rgba8(
                                     bytes, *w, *h, placed, dest,
                                 )?;
-                                // 与 BakedBase 分支逐字节同口径：跳 alpha 0、
-                                // 预乘线性化后乘不透明度、source-over 合成。
                                 for ly in 0..bh {
                                     for lx in 0..bw {
                                         let idx = ((ly * bw + lx) * 4) as usize;
@@ -4494,9 +4030,6 @@ impl Renderer {
                                         for value in pixel.iter_mut() {
                                             *value *= opacity;
                                         }
-                                        // **擦除补丁走 destination-out**（Y26-001 路线 B）：系数图
-                                        // 的像素是 `(0,0,0,s)`，预乘后 alpha 通道即 `s·opacity`；
-                                        // `bytes4[3] == 0` 的跳过（上文）恰好是 `s = 0` 不擦。
                                         if blend == PatchBlend::Erase {
                                             layer_buffer.erase_at(lx, ly, pixel[3]);
                                         } else {
@@ -4521,9 +4054,6 @@ impl Renderer {
                                 let stepf = step.max(1) as f64;
                                 for ly in 0..bh {
                                     for lx in 0..bw {
-                                        // 足迹外（双线性核与源矩形无交）不写：
-                                        // 线性载荷无 alpha 通道，采样 0 无法区分“区外”
-                                        // 与“源本身就是黑”，必须用几何足迹判定。
                                         let cx = ox as f64 + lx as f64 * stepf + stepf / 2.0;
                                         let cy = oy as f64 + ly as f64 * stepf + stepf / 2.0;
                                         let sx = ia * cx + ic * cy + ie - 0.5;
@@ -4536,8 +4066,6 @@ impl Renderer {
                                             continue;
                                         }
                                         let idx = ((ly * bw + lx) * 3) as usize;
-                                        // `blit_linear` 口径：RGB 乘不透明度，
-                                        // alpha = 不透明度（线性补丁按不透明处理）。
                                         let pixel = [
                                             sampled[idx] * opacity,
                                             sampled[idx + 1] * opacity,
@@ -4550,13 +4078,8 @@ impl Renderer {
                             }
                         }
                     } else {
-                        // 载荷分派（第二包）：RGBA8 走字节路、线性载荷走 blit_linear
-                        // 直通路——两条路互不换算，线性值不许被量化成字节再贴。
                         match &*entry {
                             DecodedPixels::Rgba8(w, h, bytes) => {
-                                // **擦除补丁走 destination-out**（Y26-001 路线 B）。
-                                // 线性载荷路（`raw` 特性）到不了这里：解析期已拒绝
-                                // `erase + raw_develop` 组合，见 `parse_raster_patch`。
                                 if blend == PatchBlend::Erase {
                                     layer_buffer.erase_rgba8(
                                         offset.0 as i64,
@@ -4610,20 +4133,6 @@ impl Renderer {
                     source_up_to_seq: _,
                     transform,
                 } => {
-                    // BakedBase 渲染（第二轮第 1、2、9 条）：
-                    // 缺 Blob => 严格报错 FoldError::MissingBakedBlob，绝不画空白层；
-                    // 一般 RasterPatch 的缺 Blob 容忍（跳过 + 告警）**不适用于** BakedBase。
-                    // PNG 直通 RGBA8 与 bake 基底同构；IDENTITY 走 1:1 直贴，
-                    // 非 IDENTITY 走渲染期一次 Q16.16 定点双线性采样。
-                    // 报错里的 bake_seq 是 BakeLayer 原子 seq（自愈身份，可直
-                    // 接作 recover 的 target_bake_seq）；水位 source_up_to_seq
-                    // 只是该 Bake 覆盖的上界，此前误用它作代理值。
-                    // 此前每笔都 `store.get + decode_png`，4K 基底每笔重解
-                    // 约 46–73 ms；现首笔解码进缓存，之后每笔命中 Arc 克隆。
-                    // **严格语义不变**：缺 blob 仍报 MissingBakedBlob（闭包里
-                    // 直接 Err，`get_or_decode` 原样上抛）；RasterPatch 的
-                    // “缺 blob 容忍跳过”不适用于 BakedBase。
-                    // 键沿用 RasterPatch 格式：bake 产物即 PNG，同一 blob +
                     let cache_key = format!("{blob}|{width}x{height}|{PNG_MIME}");
                     let Some(entry) = bitmaps.get_or_decode(&cache_key, || {
                         let bytes = match store.get(&blob) {
@@ -4650,8 +4159,6 @@ impl Renderer {
                         Ok(Some(DecodedPixels::Rgba8(dw, dh, rgba8)))
                     })?
                     else {
-                        // 闭包从不返回 None（缺 blob 是 Err 而非 None）；
-                        // 防御性分支：万一将来改动，仍按严格语义报错。
                         return Err(yanshi_core::bake::missing_baked_blob_error(
                             &layer.id,
                             blob.as_str(),
@@ -4727,7 +4234,6 @@ impl Renderer {
                     position,
                     ..
                 } => {
-                    //
                     let text_clip = object_clip(state, &layer.id, object);
                     let coverage = |x: f64, y: f64| match &text_clip {
                         Some(clip) => clip.coverage(x, y),
@@ -4768,7 +4274,6 @@ impl Renderer {
                             .push(format!("修图类型未实现: {kind}（对象 {}）", object.id));
                         continue;
                     }
-                    // 擦除：按覆盖度扣除 alpha（destination-out 语义），不需要采样源像素。
                     if kind == "erase" {
                         let brush_radius = size.max(1.0) / 2.0;
                         let erase_hardness = hardness.clamp(0.0, 1.0);
@@ -4821,10 +4326,7 @@ impl Renderer {
                     }
                     let retouch_clip = object_clip(state, &layer.id, object);
                     let healing = kind == "heal";
-                    // 涂抹：偏移随笔迹方向变化（把后方像素拖到前方），
-                    // 仍然只从**应用本对象之前**的副本采样，因此确定且无自反馈。
                     let smudging = kind == "smudge";
-                    // 源必须是**应用本对象之前**的图层内容：先拷贝一份，避免自反馈。
                     let source = layer_buffer.clone();
                     let brush = crate::brush::BrushSpec {
                         size: size.max(1.0),
@@ -4844,7 +4346,6 @@ impl Renderer {
                     let origin = layer_buffer.origin();
                     let mut previous_stamp: Option<(f64, f64)> = None;
                     for (cx, cy) in stamps.iter().map(|s| (s.0, s.1)) {
-                        // 涂抹的每 stamp 采样偏移：沿笔迹方向后退 `smudge_length`。
                         let stamp_offset = if smudging {
                             match previous_stamp {
                                 Some((px, py)) => {
@@ -4867,7 +4368,6 @@ impl Renderer {
                             offset
                         };
                         previous_stamp = Some((cx, cy));
-                        // 采样源像素（文档坐标 + 偏移），越界则跳过该 stamp。
                         let sx = cx + stamp_offset.0 - origin.0 as f64;
                         let sy = cy + stamp_offset.1 - origin.1 as f64;
                         if sx < 0.0 || sy < 0.0 {
@@ -4887,18 +4387,12 @@ impl Renderer {
                             sampled[2] / sampled[3],
                         ];
                         if healing {
-                            // 修复画笔：保留源纹理，但把低频颜色/明度对齐到目标处。
-                            // 两侧均值都取自**应用本对象之前**的副本，因此结果确定且无自反馈。
                             let dest_x = (cx - origin.0 as f64).max(0.0) as u32;
                             let dest_y = (cy - origin.1 as f64).max(0.0) as u32;
                             let radius_u32 = radius.max(1.0) as u32;
                             let mut source_mean = [0.0f32; 3];
                             let mut dest_mean = [0.0f32; 3];
                             let mut samples_count = 0.0f32;
-                            // 8 个固定方向 × 半径中点，确定性采样。
-                            // 只统计**源与目标都不透明**的样本：图层缓冲在未绘制处是透明的，
-                            // 那种位置没有颜色信息可用；若一个有效样本都没有（例如目标处图层为空），
-                            // 就退回纯 clone 语义（不做低频校正）。
                             for step in 0..8 {
                                 let angle = std::f32::consts::TAU * (step as f32) / 8.0;
                                 let ox =
@@ -4977,14 +4471,8 @@ impl Renderer {
                         .sqrt()
                         .max(1e-9);
                     let (ux, uy) = (direction.0 / length, direction.1 / length);
-                    // 位移随距离平滑衰减，最大位移 = strength * 直径。
                     let max_shift = (strength.clamp(-2.0, 2.0)) * size;
                     let origin = layer_buffer.origin();
-                    // **只快照采样可能触达的区域**，而不是整层克隆。
-                    // 且成本随画布线性增长，而液化真正读取的范围只有「影响圈 + 最大位移」。
-                    // 采样点在文档坐标下最多偏离目标 `|max_shift|`，因此快照
-                    // = 各点圆 ± (radius + |max_shift| + 2) 与层缓冲求交；
-                    // 局部坐标换算后读到的像素与整层克隆时**完全相同**，故逐位等价。
                     let margin = max_shift.abs().ceil() + 2.0;
                     let mut snapshot_min_x = f64::INFINITY;
                     let mut snapshot_min_y = f64::INFINITY;
@@ -5004,16 +4492,10 @@ impl Renderer {
                     );
                     let source = layer_buffer.crop(&snapshot_bbox);
                     let source_origin = source.origin();
-                    // 注意：**采样夹取**用快照尺寸，而**迭代边界**仍用层缓冲尺寸 ——
-                    // 两者混用会让迭代被裁到快照范围、圈内像素被静默跳过（测试抓到的正是这个错）。
                     let source_width = source.width();
                     let source_height = source.height();
                     let width = layer_buffer.width();
                     let height = layer_buffer.height();
-                    // **只在受影响区域内迭代**：圆外像素的位移恒为 0，原代码路径在那里就是
-                    // `continue`（不改动像素），因此把循环收缩到「各点圆的外接正方形 ∩ 缓冲」
-                    // 是**逐位等价**的，却能把 1024² 的 100 万像素降到只处理圆覆盖的十余万像素。
-                    // （此前实测：size=400 的 twirl 净成本 110–130ms，其中绝大部分花在圆外像素上。）
                     let mut affected_min_x = f64::INFINITY;
                     let mut affected_min_y = f64::INFINITY;
                     let mut affected_max_x = f64::NEG_INFINITY;
@@ -5024,8 +4506,6 @@ impl Renderer {
                         affected_max_x = affected_max_x.max(px + radius);
                         affected_max_y = affected_max_y.max(py + radius);
                     }
-                    // **期 4 `lod`**：起止是**局部**坐标（文档偏移除以步长；`step == 1` 时与
-                    // 今天逐字等价；取 floor/ceil 的超集，圈外像素的位移恒为 0，不改动）。
                     let step_f = layer_buffer.step() as f64;
                     let start_x = (((affected_min_x - origin.0 as f64) / step_f)
                         .floor()
@@ -5058,7 +4538,6 @@ impl Renderer {
                     let row = (end_x - start_x) as usize;
                     for y in start_y..end_y {
                         for x in start_x..end_x {
-                            // 目标像素的文档坐标（期 4：局部坐标 × 步长）。
                             let document_x = origin.0 as f64 + x as f64 * step_f;
                             let document_y = origin.1 as f64 + y as f64 * step_f;
                             let mut shift_x = 0.0f64;
@@ -5070,11 +4549,9 @@ impl Renderer {
                                 if distance >= radius {
                                     continue;
                                 }
-                                // smoothstep 衰减：中心 1、边缘 0。
                                 let t = 1.0 - distance / radius;
                                 let falloff = t * t * (3.0 - 2.0 * t);
                                 match mode.as_str() {
-                                    // 旋转：把采样点绕中心转过 `strength × falloff` 弧度。
                                     "twirl" => {
                                         let angle = strength.clamp(-2.0, 2.0) * falloff;
                                         let (sin, cos) = (libm::sin(angle), libm::cos(angle));
@@ -5083,14 +4560,11 @@ impl Renderer {
                                         shift_x += dx - rotated_x;
                                         shift_y += dy - rotated_y;
                                     }
-                                    // 收缩：采样点向中心靠拢（采样更靠近中心的内容 →
-                                    // 内容看起来被吸向中心）。负强度即膨胀。
                                     "pinch" => {
                                         let scale = strength.clamp(-2.0, 2.0) * falloff;
                                         shift_x -= dx * scale;
                                         shift_y -= dy * scale;
                                     }
-                                    // 推力：沿 direction 平移。
                                     _ => {
                                         shift_x += ux * max_shift * falloff;
                                         shift_y += uy * max_shift * falloff;
@@ -5100,8 +4574,6 @@ impl Renderer {
                             if shift_x == 0.0 && shift_y == 0.0 {
                                 continue;
                             }
-                            // 反向映射：目标像素取「源 − 位移」处的**双线性**采样。
-                            // **期 4 `lod`**：采样位置换算成快照的**局部**坐标（除以步长）。
                             let sample_x = (document_x - shift_x - source_origin.0 as f64) / step_f;
                             let sample_y = (document_y - shift_y - source_origin.1 as f64) / step_f;
                             if sample_x < -1.0
@@ -5131,7 +4603,6 @@ impl Renderer {
                                 let bottom = p01[channel] + (p11[channel] - p01[channel]) * fx;
                                 out[channel] = top + (bottom - top) * fy;
                             }
-                            // `结果 = 操作前 + (操作后 − 操作前) × 覆盖度`。
                             match (&liquify_clip, &pre_targets) {
                                 (Some(clip), Some(pre_targets)) => {
                                     let coverage = clip
@@ -5170,7 +4641,6 @@ impl Renderer {
         let keys = self.grid.keys_for_bbox(&buffer.bbox());
         let mut stored = Vec::with_capacity(keys.len());
         for key in keys {
-            // 已有 tile 时只覆盖本次渲染真正覆盖到的像素，避免局部渲染清空其余像素。
             let previous = self.cache.peek(key).cloned();
             let tile = tile_from_buffer_preserving(buffer, &self.grid, key, previous);
             self.cache.insert(tile);
@@ -5181,20 +4651,6 @@ impl Renderer {
 }
 
 /// 内核内部使用的位图格式：未压缩 RGBA8（WebP/AVIF 编解码属传输层，尚未实现）。
-/// 渲染器保证「分块渲染 == 整幅渲染」的最大区域外扩量（像素）。
-///
-/// 邻域运算（滤镜、蒙版羽化、修图/液化的源采样）靠区域外扩来保证这一点；
-/// 外扩越大，单块缓冲越大（内存与耗时都线性增长），因此有上限。
-/// **参数超出该上限的调用必须被拒绝**：否则 tile 渲染取不到邻域/源像素，
-/// 客户端与服务端的结果会静默不一致（实测 `source_offset = 200` 时 bit-exact 失败）。
-///
-/// 上限 512（2026-10-29 反馈期 2 由 128 放宽）：4K 下常用揉合笔刷的
-/// 区域外扩 `smudge_length + size / 2 + 2` 可达约 188px（size 320 +
-/// smudge_length 26），旧 128 上限把它挡在门外；512 覆盖该组合并留有余量
-/// （size 320 时 smudge_length 可到 350），同时仍挡住两个参数同时顶满的
-/// 极端组合（外扩 > 512 的区域缓冲代价不再可控）。服务端
-/// `write_retouch` / `write_liquify` 的拒绝口径直接读本常量，两侧同源，
-/// 不许各自另写一个数。
 pub const MAX_EFFECT_PADDING: u32 = 512;
 
 /// 位图补丁的原始像素 MIME（RGBA8 直通字节）。
@@ -5210,10 +4666,6 @@ pub const PNG_MIME: &str = "image/png";
 pub const JPEG_MIME: &str = "image/jpeg";
 
 /// **RAW 源对象的 MIME**（RAW 导入设计 v3 §4.1 定版）：blob **内容是相机 RAW 原文件**
-/// 本人（CR2/NEF/DNG…），与「已解码 RGBA」的 [`RAW_RGBA_MIME`] 是**两个物种**、不许混淆。
-/// 第二包起：feature `raw` 开时它进 [`raster_mime_supported`] 清单（取图侧有
-/// 真实的线性展开路，`blob_decodable` 信号与实际行为重新对齐）；feature 关时
-/// **仍不进**——关构建既不能入库 rawsrc、也不能展开它，信号必须如实。
 pub const RAW_SOURCE_MIME: &str = "image/x-yanshi-rawsrc";
 
 /// 该 MIME 是否为 RAW 源对象（设计 §9.3 的最小判定挂接点）。
@@ -5226,8 +4678,6 @@ pub fn raster_mime_supported(mime_type: &str) -> bool {
     if mime_type == RAW_RGBA_MIME || mime_type == PNG_MIME || mime_type == JPEG_MIME {
         return true;
     }
-    // RAW 源只在 feature 开时算「可解码」：取图侧真有展开路才许报 true
-    // （信号与行为同源，防 JPEG 漂移事故同型复发）。
     #[cfg(feature = "raw")]
     if is_raw_source_mime(mime_type) {
         return true;
@@ -5236,7 +4686,6 @@ pub fn raster_mime_supported(mime_type: &str) -> bool {
 }
 
 /// **纹理合成**（Efros-Freeman 式；外部第 81 次的正式需求）✓：
-///
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_range_loop)]
 fn quilt_patches(
@@ -5454,12 +4903,6 @@ fn quilt_patches(
 }
 
 /// 读取并解码一个位图补丁（`Ok(None)` ⇒ 该对象应被跳过，告警已写入 `warnings`）。
-///
-/// `Ok(None)` **当且仅当** `store.get` 失败（缺 blob）：解码失败走 `Err`。
-/// （期 2 块 3，P2-11）；未实现格式那条 `Ok(None)` 不记（它不是缺 blob）。
-///
-/// 抽出来是为了让"缓存未命中"那条路径也能在 [`BitmapCache`] 的锁内执行
-/// （保证同一 blob 一次渲染只读/解码一次）。
 #[allow(clippy::too_many_arguments)]
 fn fetch_raster_patch(
     store: &dyn BlobStore,
@@ -5479,7 +4922,6 @@ fn fetch_raster_patch(
                 "位图补丁缺少 blob ⇒ 这一块**没有画**（对象 {object_id}，blob {blob}）：{error} \
                  —— 工程包可能省略了它而本地又重放不出来；画面因此可能不完整 ✓"
             ));
-            // **机读的缺失哈希**（与上面那句人话告警同源、同一次失败）：
             let missing = blob.to_string();
             if !missing_blobs.contains(&missing) {
                 missing_blobs.push(missing);
@@ -5515,8 +4957,6 @@ fn fetch_raster_patch(
         return Ok(Some(DecodedPixels::Rgba8(width, height, rgba8)));
     }
     if is_raw_source_mime(mime_type) {
-        // RAW 源对象取图（设计 5.1／5.8，第二包接入）：凭对象落账的
-        // raw_develop 记录重展开源字节，走线性路返回——**不量化回 8-bit**。
         #[cfg(feature = "raw")]
         {
             let developed = develop_raw_source_recorded(&bytes, raw_develop, warnings)?;
@@ -5526,9 +4966,6 @@ fn fetch_raster_patch(
                 developed.rgb_linear,
             )));
         }
-        // feature 关（设计 5.8 定版文案）：响亮 InvalidArgument 整幅失败——
-        // 不许静默不可见（第一包的「warning 并跳过」是当时的边界，第二包
-        // 起按设计表升级为响亮错误），更不许落进下面的 Unsupported 兜底。
         #[cfg(not(feature = "raw"))]
         {
             let _ = raw_develop;
@@ -5568,10 +5005,6 @@ fn fetch_raster_patch(
 }
 
 /// RAW 展开挂接点（设计 v3 §9.3，第一包的最小集）：feature `raw` 开时才存在。
-///
-/// 字节 → `yanshi_raw::decode_bytes` → `yanshi_raw::develop`，产出线性 f32 RGB
-/// 与 `raw_develop` 留痕记录。第二包起取图侧走 [`develop_raw_source_recorded`]
-/// （凭落账记录展开）；本函数保留给「显式参数展开」的调用方（集成测试钉住）。
 #[cfg(feature = "raw")]
 pub fn develop_raw_source(
     bytes: &[u8],
@@ -5581,7 +5014,6 @@ pub fn develop_raw_source(
     let ctx = yanshi_raw::record_context(&decoded);
     let mut developed = yanshi_raw::develop(&decoded.frame, options, &ctx)
         .map_err(raw_error_as_invalid_argument)?;
-    // 解码期注记（ActiveArea 回退等）在时序上在展开注记之前，并入同一出口。
     let mut notes = decoded.notes.clone();
     notes.extend(developed.notes.iter().cloned());
     developed.notes = notes;
@@ -5589,9 +5021,6 @@ pub fn develop_raw_source(
 }
 
 /// RAW 取图展开（设计 5.1，第二包）：凭对象 metadata 落账的 `raw_develop`
-/// 记录重展开——展开参数**只来自记录**（导入期落账的那一份），取图侧不
-/// 另设缺省之外的来源。记录缺失（手写对象／旧数据）⇒ 用缺省参数展开并把
-/// 报错——拿缺省参数顶上等于用错参数画图且无人知晓，不许。
 #[cfg(feature = "raw")]
 pub fn develop_raw_source_recorded(
     bytes: &[u8],
@@ -5602,10 +5031,6 @@ pub fn develop_raw_source_recorded(
 }
 
 /// RAW 预览取图（C1-b，期 2）：在记录参数之上**强制预览档**
-/// （`max_output_edge` 覆盖记录档位），产物 record 的
-/// `developed_max_edge` 记本次的 edge——调用方（如 D2-1 的像素级
-/// 预览）按渲染目标长边决定档位，预览结果走带 `|preview<edge>`
-/// 后缀的缓存键空间，永不与全档成品串味。
 #[cfg(feature = "raw")]
 pub fn develop_raw_source_preview(
     bytes: &[u8],
@@ -5617,8 +5042,6 @@ pub fn develop_raw_source_preview(
 }
 
 /// 取图展开的共用实现：`record_tier_override = Some(edge)` 时把展开
-/// 档位强制为预览档；`None` 时档位凭记录自身（`developed_max_edge`，
-/// 旧记录缺省 None = 全档）。
 #[cfg(feature = "raw")]
 fn develop_raw_source_tiered(
     bytes: &[u8],
@@ -5642,16 +5065,9 @@ fn develop_raw_source_tiered(
                 wb: record.wb,
                 demosaic: record.demosaic,
                 pre_exposure_ev: record.pre_exposure_ev,
-                // 高光档位凭记录（第五包）：旧记录无此字段、反序列化
-                // 时已缺省 Floor，与当时导入的像素口径一致。
                 highlight: record.highlight_recovery,
-                // 基调档位凭记录（Y-03）：旧记录无此字段、反序列化
-                // 时已缺省 Off（强度 0.0 配对），与当时导入的零调整
-                // 基线口径一致；新记录按落账的档位与强度重展开。
                 tone: record.tone,
                 tone_strength: record.tone_strength,
-                // 档位凭记录（C1-b）：记录是预览档就按预览档重展开，
-                // 是全档就全档——重放保真与导入当时同档。
                 max_output_edge: record.developed_max_edge,
             };
             if let Some(edge) = record_tier_override {
@@ -5659,8 +5075,6 @@ fn develop_raw_source_tiered(
             }
             let ctx = yanshi_raw::record_context(&decoded);
             warnings.extend(record.replay_gaps());
-            // 用同一套折算函数重建 plan 并走带校正的展开；profile
-            // 在场但三项皆不可重建时响亮提示，不许静默丢校正。
             let developed = match &record.applied_lens_profile {
                 Some(profile) => {
                     let (plan, dropped) = yanshi_raw::lens::plan_from_applied_report(profile);
@@ -5701,11 +5115,9 @@ fn develop_raw_source_tiered(
         }
         None => {
             let options = yanshi_raw::DevelopOptions {
-                // 无记录时档位只来自显式预览请求（C1-b），其余全缺省。
                 max_output_edge: record_tier_override,
                 ..yanshi_raw::DevelopOptions::default()
             };
-            // `DevelopOptions::default()` 的 `floor`／`off`，而**导入契约**的缺省是
             let highlight = match options.highlight {
                 yanshi_raw::HighlightMode::Chroma => "chroma",
                 yanshi_raw::HighlightMode::Floor => "floor",
@@ -5733,16 +5145,12 @@ fn develop_raw_source_tiered(
 }
 
 /// RAW 入库识别探针挂接点（设计 5.3，第二包）：server／http 的入库通道经
-/// 此判断一份字节是不是相机 RAW——识别逻辑本人在 yanshi-raw（`probe_raw`），
-/// 本函数只转手，让上层源码不出现解码器字样（第一包 grep 判据的延续）。
 #[cfg(feature = "raw")]
 pub fn probe_raw_source(bytes: &[u8]) -> Option<yanshi_raw::RawProbe> {
     yanshi_raw::probe_raw(bytes)
 }
 
 /// yanshi-raw 的结构化错误 → 内核错误：第一包统一映射 `InvalidArgument`
-/// （解码失败／参数非法／数据形态不支持都是「这份输入展开不了」），
-/// 细节全量保留在 detail 里，不许吞。
 #[cfg(feature = "raw")]
 fn raw_error_as_invalid_argument(error: yanshi_raw::RawError) -> YanshiError {
     YanshiError::new(
@@ -5791,26 +5199,12 @@ fn clamp_region(state: &DocumentState, bbox: &Bbox) -> Result<Bbox> {
 }
 
 /// **并行分块渲染**：按行把请求区域切块，各块走与串行**完全相同**的
-/// [`Renderer::render_accumulation`]，最后按文档坐标拼回。
-///
-/// 顺序无关性的根据：
-/// * **图层顺序没有被并行**：每块内部仍按 z 序逐层渲染并合成 —— 混合模式/透明度的顺序语义
-///   只发生在**同一像素**上，块与块之间没有共享像素。
-/// * **块与块写互不重叠的行**：每块拿到的是输出缓冲里**自己那几行**的可变切片
-/// * **邻域靠外扩而不是靠邻块**：滤镜/蒙版羽化/修图源采样都由 `padding` 提供邻域 ——
-///   每块按**整幅相同**的 padding 外扩（外扩由 `render_accumulation` 统一做）。
-///   把 padding 去掉就能看到接缝（变异演示见 `tests/tile_parallel.rs`）。
-///
-/// wasm32 上没有共享内存线程：该目标的 [`workers`] 恒为 1，且真正的线程代码**不参与编译**
-/// （`#[cfg]`），由 `scripts/wasm-smoke.sh` 在 node 里真跑一次渲染兜底。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod parallel_impl {
     use super::*;
-    // 分带切法与并发上限与 `Buffer::to_rgba8` 共用同一套（见 `crate::rows` 的说明）。
     use crate::rows::{split_bands, MAX_WORKERS, MIN_BAND_ROWS};
 
     /// **★★★ 输出量化的**带数**✗ 默认**与渲染分带一致**✗ 可用诊断开关单独放大** ★★★**
-    ///
     pub fn quantize_workers(explicit: Option<usize>) -> usize {
         if let Some(bands) = std::env::var("YANSHI_QUANTIZE_BANDS")
             .ok()
@@ -5826,12 +5220,6 @@ pub(crate) mod parallel_impl {
     pub fn workers(explicit: Option<usize>) -> usize {
         explicit
             .unwrap_or_else(|| {
-                //     ```text
-                //     1 带：墙钟 2818.2｜CPU 2770｜页错 341239｜VmHWM 1.09 GB
-                //     2 带：墙钟 2159.8／2169.4／2175.6｜CPU 3670／3620／3630｜VmHWM 1.42 GB
-                //     3 带：墙钟 2217.1｜CPU 4780
-                //     4 带：墙钟 2395.5／2204.3｜CPU 5070／4770｜VmHWM 1.48 GB
-                //     ```
                 let cap = std::env::var("YANSHI_BAND_CAP")
                     .ok()
                     .and_then(|raw| raw.trim().parse::<usize>().ok())
@@ -5846,8 +5234,6 @@ pub(crate) mod parallel_impl {
     }
 
     /// 并行渲染 `region`：返回**恰好覆盖 `region`** 的缓冲、合并后的统计、各阶段耗时、实际块数。
-    ///
-    /// `padding` 是区域级（钳制后）外扩，只用于统计口径；每带累积缓冲实际用
     #[allow(clippy::too_many_arguments)]
     pub fn render_region(
         renderer: &Renderer,
@@ -5860,14 +5246,9 @@ pub(crate) mod parallel_impl {
         workers: usize,
         step: u32,
     ) -> Result<(Buffer, RenderStats, RenderProbe, usize)> {
-        // `region` 来自 `clamp_region`，已是整数框。
         let rx = region.x.floor() as i64;
         let ry = region.y.floor() as i64;
-        // **期 4 `lod`**：输出是 LOD 像素（`lw × lh`），分带按 LOD 行分；`step == 1`
-        // 时与今天逐字等价（`div_ceil(1)` 是恒等）。
         let step_i = step as i64;
-        // **宽高要用"右/下边界 − 原点"**（不是 `w − x`）：`x`/`y` 是绝对文档坐标，
-        // 这个缺陷被 `crates/yanshi-server/tests/coldstart_reuse.rs` 抓住（脏区渲染返回 0×0）。
         let rw = ((region.x + region.w).ceil() as i64 - rx).max(0) as u32;
         let rh = ((region.y + region.h).ceil() as i64 - ry).max(0) as u32;
         let empty_stats = RenderStats {
@@ -5888,9 +5269,6 @@ pub(crate) mod parallel_impl {
         let by_rows = (lh / MIN_BAND_ROWS).max(1) as usize;
         let bands = split_bands(lh, wanted.min(by_rows));
         let chunks = bands.len();
-        // **告诉缓冲池本轮的真实并发块数**：池的字节预算 = 并发数 × 每块工作集
-        // （下界 `MIN_POOLED_BYTES`），这样 8K/4 worker 那种"每块 126.56 MiB、合计 506 MiB"
-        // 的工作集才留得住（写死 192 MiB 时只留得下 1 块，其余每层重新分配）。
         let probe_on_par = env_render_probe();
         let t_pool = crate::probe::ProbeClock::now();
         renderer.buffer_pool.begin_render_with(chunks, 2);
@@ -5915,7 +5293,6 @@ pub(crate) mod parallel_impl {
             );
         }
         let stride = lw as usize * 4;
-        // 把输出按行切成互不重叠的可变切片：这是"块之间没有共享像素"的机器保证。
         let mut slices: Vec<(&mut [f32], (u32, u32))> = Vec::with_capacity(chunks);
         {
             let mut rest: &mut [f32] = out.pixels_mut();
@@ -5934,8 +5311,6 @@ pub(crate) mod parallel_impl {
                 let mut handles = Vec::with_capacity(chunks);
                 let bitmaps_ref = bitmaps;
                 for (destination, (row_start, rows)) in slices {
-                    // **期 4 `lod`**：带是 LOD 行（`row_start`/`rows` 已是 LOD 行数），
-                    // 文档框 = 起始格点 × 步长。
                     let band = Bbox::new(
                         rx as f64,
                         (ry + row_start as i64 * step_i) as f64,
@@ -5997,10 +5372,7 @@ pub(crate) mod parallel_impl {
                                 step,
                             )?;
                             stats.absorb(&track);
-                            // 只把本块对应的行拷回输出；外扩出来的行丢弃。
                             let (origin_x, origin_y) = buffer.origin();
-                            // **期 4 `lod`**：源局部行／列 = 文档偏移除以步长（带原点与累积
-                            // 原点都在取样网格上，整除；`step == 1` 时与今天相同）。
                             let source_x = ((rx - origin_x) / step_i) as usize;
                             let source_y = ((band.y as i64 - origin_y) / step_i) as usize;
                             let source_width = buffer.width() as usize;
@@ -6036,7 +5408,6 @@ pub(crate) mod parallel_impl {
         for result in results {
             let (stats, track, probe) = result?;
             merged_stats.layers = merged_stats.layers.max(stats.layers);
-            // 缓冲取用计数**按块求和**（每块各自从池里取用；它跟 `layers` 不同，不是去重口径）。
             merged_stats.layer_buffers_allocated += stats.layer_buffers_allocated;
             merged_stats.layer_buffers_reused += stats.layer_buffers_reused;
             merged_stats.below_tiles_measured |= stats.below_tiles_measured;
@@ -6069,8 +5440,6 @@ pub(crate) mod parallel_impl {
     }
 
     /// **输出量化 + sRGB 编码**（按行并行）。
-    ///
-    /// 与 [`Buffer::to_rgba8`] **逐位等价**：每像素先量化到 f16，再按背景合成/编码；
     pub fn quantize_to_rgba8(
         buffer: &Buffer,
         background: Option<[u8; 4]>,
@@ -6078,13 +5447,9 @@ pub(crate) mod parallel_impl {
     ) -> Vec<u8> {
         let width = buffer.width() as usize;
         let height = buffer.height() as usize;
-        // 小图 / 单 worker / 空缓冲：不启线程（线程创建对小图是净亏），走**与 wasm 同一个**
-        // 无副本实现（`Buffer::to_rgba8_quantized`）。这样"串行量化"只有一处实现。
         if width == 0 || height == 0 || workers <= 1 || width * height < PARALLEL_MIN_PIXELS {
             return buffer.to_rgba8_quantized(background);
         }
-        //         ⇒ **★ 所以**：**`render_backend` **永远是 `cpu`****✗
-        //       ⇒ **∴ `render_backend` **才会如实**✗ ＋ **两本账**才出第二行** ✓
         #[cfg(feature = "gpu")]
         {
             if let Some(gpu) = // **∴ 这里**拿不到 blob 哈希**✗（**第 475 轮查明 ✓）：
@@ -6097,7 +5462,6 @@ pub(crate) mod parallel_impl {
         let source = buffer.as_f32();
         let bg_linear = background.map(crate::color::background_linear_premul);
         let bands = split_bands(height as u32, workers.clamp(1, MAX_WORKERS));
-        // 输出按行切成互不重叠的可变切片（块之间没有共享字节，拼回顺序也不影响结果）。
         let mut jobs: Vec<(&mut [u8], usize, usize)> = Vec::with_capacity(bands.len());
         let mut rest: &mut [u8] = &mut out;
         for (row_start, rows) in bands {
@@ -6109,7 +5473,6 @@ pub(crate) mod parallel_impl {
         std::thread::scope(|scope| {
             for (destination, row_start, rows) in jobs {
                 scope.spawn(move || {
-                    // 与 wasm 串行路径、`Buffer::to_rgba8_quantized` **同一个**逐像素实现。
                     crate::rows::encode_quantized_rows(
                         source,
                         destination,
@@ -6126,7 +5489,6 @@ pub(crate) mod parallel_impl {
 }
 
 /// **wasm32 串行回退**：`wasm32-unknown-unknown` 没有共享内存线程 ⇒ 恒为单 worker。
-///
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod parallel_impl {
     use super::*;
@@ -6137,15 +5499,11 @@ pub(crate) mod parallel_impl {
     }
 
     /// **★ wasm：输出量化也**永远串行**✗ ★**（**第 247 轮 ✓）
-    ///
-    ///             `cargo check --target wasm32-unknown-unknown`**（**仓里就是
     pub const fn quantize_workers(_explicit: Option<usize>) -> usize {
         1
     }
 
     /// 串行回退（本目标上 `workers()` 恒为 1，因此调用点不会走到这里；保留它是为了让
-    /// 强行抬高 worker 数的调用仍然得到**正确画面**而不是 panic）。
-    ///
     #[allow(clippy::too_many_arguments)]
     pub fn render_region(
         renderer: &Renderer,
@@ -6183,10 +5541,6 @@ pub(crate) mod parallel_impl {
     }
 
     /// **串行**输出量化 + sRGB 编码（wasm 上没有线程 ⇒ 逐行顺序处理）。
-    ///
-    /// **不复制整幅 f32**：旧实现先 `buffer.crop(&buffer.bbox())` 得到一份整幅副本
-    /// 现在直接走 [`Buffer::to_rgba8_quantized`]：逐行读原始像素、边量化边编码进输出。
-    /// 那条路径与原生串行回退、以及 [`crate::rows::encode_quantized_rows`] 是**同一份**
     pub fn quantize_to_rgba8(
         buffer: &Buffer,
         background: Option<[u8; 4]>,
@@ -6197,19 +5551,10 @@ pub(crate) mod parallel_impl {
 }
 
 /// **worker 上限策略的单一入口**：显式覆盖优先，其次可用核数；wasm 上恒为 1。
-///
-/// 不会出现"渲染说 4 核、量化说 1 核"这种漂移。
-///
-/// 按目标门控：wasm 上 `Buffer::to_rgba8` 走的是编译期串行分支、不引用它，
-/// 不门控会留下 `unused_imports` 警告（`scripts/build-warnings-check.sh` 会抓）。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use parallel_impl::workers;
 
 /// 渲染阶段计时探针（诊断用）。
-///
-/// **wasm32 上必须是空操作**：`crate::probe::ProbeClock::now()` 在 `wasm32-unknown-unknown`
-/// 上不支持，会直接 panic（曾因此让浏览器端每次渲染都崩，而原生测试全绿 ——
-/// 教训：原生通过不等于浏览器通过，探针一定要按目标平台分派）。
 #[cfg(not(target_arch = "wasm32"))]
 mod stage_probe {
     use std::sync::OnceLock;
@@ -6315,7 +5660,6 @@ mod stage_probe {
                  印章累计={} ★印章耗时={:.1}ms★",
                 scope.2, scope.3, scope.0, scope.1, scope.4, scope.5,
                 crate::render::stamps_done(),
-                //       ＋ **∴ 而**分母**就是那几笔的墙钟（**测量工具每笔都记 ✓）★
                 crate::brush::stamps_ns() as f64 / 1e6
             );
         }
@@ -6364,11 +5708,8 @@ mod stage_probe {
 }
 
 /// 探针标签：把对象标成「类型:细节」（如 `filter:gaussian_blur`、`liquify:pinch`），
-/// 以便分段计时直接回答"是哪个效果拖慢了整层"。
 #[cfg(not(target_arch = "wasm32"))]
 fn object_probe_label(object: &Object, primitive: &Primitive) -> String {
-    //   **∴ 修法 ✗**：**`kind` 缺失时**✗ ⇒ **∴ 落回** primitive 的**真名字** ✓**** ✓✓
-    //   **∴ 判据 ✗**：**探针报告里**不许**出现 `unknown`**（**除非** primitive 真的未知 ✓）
     let kind = object.data.get("kind").and_then(Value::as_str);
     let label = match primitive {
         Primitive::Filter { name, .. } => format!("filter:{name}"),
@@ -6383,8 +5724,6 @@ fn object_probe_label(object: &Object, primitive: &Primitive) -> String {
                 reason.split('：').next().unwrap_or(reason).trim()
             )
         }
-        //   **∴ 症状 ✗**：**我**原来写 `format!("primitive:{other:?}")`** ✗
-        //           ⇒ **∴ 我**误判**成 `Primitive::Stroke`**✗
         other => {
             let name = format!("{other:?}");
             let short = name
@@ -6395,7 +5734,6 @@ fn object_probe_label(object: &Object, primitive: &Primitive) -> String {
             format!("primitive:{short}")
         }
     };
-    // **∴ 有 `kind` 就用它**✗（**∴ 它**是**文档里的**真类型** ✓）；**没有**就**用** primitive 名 ✓。
     match kind {
         Some(kind) => kind.to_owned(),
         None => label,
@@ -6409,8 +5747,6 @@ fn object_probe_label(_object: &Object, _primitive: &Primitive) -> String {
 }
 
 /// **缓存指纹**（第 551 轮）：内容变 ⇒ 指纹必须变。
-///
-/// **为什么需要特例**：`format!("{:?}", o.data)` 是每层每对象一次**整份 JSON 的 Debug 格式化** ——
 pub fn object_fingerprint(object: &yanshi_core::Object) -> String {
     if object.object_type == yanshi_core::ObjectType::RasterPatch {
         let known = [
@@ -6492,17 +5828,12 @@ pub fn shape_coverage(kind: ShapeKind, bbox: Bbox, points: &[(f64, f64)]) -> Cov
 }
 
 /// 形状覆盖率，**只生成与 `clip` 相交的像素**。
-///
-/// 渲染单个 tile 时，一块覆盖全画布的形状若按自身 bbox 生成覆盖率会白算十几倍
-/// （1024×1024 vs 256×256）；逐像素的覆盖率只取决于该像素与形状的几何关系，
-/// 因此裁剪生成结果与全量生成在相交区域上完全一致（D0 不变）。
 pub fn shape_coverage_in(
     kind: ShapeKind,
     bbox: Bbox,
     points: &[(f64, f64)],
     clip: &Bbox,
 ) -> Coverage {
-    //   **∴ 为什么不用计时 API ✗**：**`render.rs` **会编译到 wasm**✗
     if env_render_probe() {
         let (tag, covered) = match kind {
             ShapeKind::Rect => ("Rect", "rect"),
@@ -6514,10 +5845,6 @@ pub fn shape_coverage_in(
                     ("Polygon<3", "rect")
                 }
             }
-            // 本函数签名没有 subpaths，Path 形状的填充不经这里
-            //（渲染主路径在 Primitive::Shape 分支直接走 path_coverage_clipped；
-            // 二期起蒙版 path 源走 mask_path_coverage 同一条覆盖率路，也不经
-            // 这里），探针里如实报「未覆盖」。
             ShapeKind::Path => ("Path", "none"),
         };
         eprintln!(
@@ -6536,29 +5863,17 @@ pub fn shape_coverage_in(
                 rect_coverage_clipped(bbox, clip)
             }
         }
-        // 真正的 Path 渲染在 Primitive::Shape 分支走 path_coverage_clipped，不经这里。
         ShapeKind::Path => Coverage::empty(),
     }
 }
 
 /// 蒙版形状是否以 `object_id` 引用一个 path 对象（二期：mask 源 = path）。
-///
-/// 这类蒙版的像素是**被引用对象**的函数，而图层指纹里只有蒙版自己的 JSON
-/// （与剪贴蒙版同例：整片不走缓存，宁慢勿错）。
 pub fn mask_shape_is_path_reference(shape: &Value) -> bool {
     shape.get("kind").and_then(Value::as_str) == Some("path")
         && shape.get("object_id").and_then(Value::as_str).is_some()
 }
 
 /// 蒙版 `kind = "path"` 形状的覆盖率（二期：mask 源 = path）。
-///
-/// 来源二选一：内联 `subpaths`（蒙版 shape 本身即一份 path geometry），或
-/// `object_id` 引用文档里已有的 path 形状对象。覆盖率与 path 形状填充走
-/// **同一条路**（[`crate::geometry::path_coverage_clipped`]：规范容差展平 +
-/// fill_rule），**不另写一套光栅化**。任何来源问题（两者同给/都不给、解析
-/// 失败、引用不存在/已删除/不是 path 形状）都返回 `Err(原因)`，由调用方记
-/// 告警——**绝不静默回退成 rect**（`parse_shape_coverage` 对未知 kind 的
-/// 存量回退不适用于 path：path 在进回退之前就被分流到这里）。
 pub fn mask_path_coverage(
     state: &DocumentState,
     shape: &Value,
@@ -6606,11 +5921,7 @@ pub fn mask_path_coverage(
 }
 
 /// 由蒙版 `shape` 字段构造覆盖率（支持 `{"kind": "rect"|"ellipse"|"polygon", ...}`；
-/// `kind = "path"` 且带内联 `subpaths` 时走 [`mask_path_coverage`] 的同一条
-/// 覆盖率路径，`object_id` 引用需要文档状态、只能经 `apply_layer_mask_warn`）。
 pub fn coverage_from_shape(shape: &Value) -> Coverage {
-    // 内联 path 蒙版与 clipped 版同路（`path_coverage_clipped`）：本函数没有
-    // `apply_layer_mask_warn` 会告警并按不施加蒙版处理，两处一致）。
     if shape.get("kind").and_then(Value::as_str) == Some("path") {
         if let Ok(parsed) = crate::object::parse_path_subpaths(shape) {
             if let Some((x, y, w, h)) = crate::object::path_control_bbox(&parsed.subpaths) {
@@ -6629,14 +5940,7 @@ pub fn coverage_from_shape(shape: &Value) -> Coverage {
 }
 
 /// 由蒙版 `shape` 字段构造覆盖率，但**只生成与 `clip` 相交的像素**。
-///
-/// 与 [`coverage_from_shape`] 在相交处**逐像素相同**（覆盖率只取决于该像素与形状的几何关系）。
-/// 分块渲染时这条很关键：否则**每一块**都要按整块蒙版的 bbox 重算覆盖率
-/// （实测一份 90% 画布大的椭圆蒙版把并行收益吃光：图层耗时从 1.7s 变成 4 块合计 7.3s）。
 fn coverage_from_shape_clipped(shape: &Value, clip: &Bbox) -> Coverage {
-    // 二期：内联 path 蒙版在这里同样成立（与 `apply_layer_mask_warn` 的带状态
-    // 路径共用 `path_coverage_clipped`）。`object_id` 引用需要文档状态、本
-    // 蒙版」处理，引用型蒙版不经本函数，两处不矛盾。
     if shape.get("kind").and_then(Value::as_str) == Some("path") {
         if let Ok(parsed) = crate::object::parse_path_subpaths(shape) {
             return crate::geometry::path_coverage_clipped(
@@ -6655,8 +5959,6 @@ fn coverage_from_shape_clipped(shape: &Value, clip: &Bbox) -> Coverage {
 /// 解析蒙版 `shape` 字段为（形状、bbox、顶点）。
 fn parse_shape_coverage(shape: &Value) -> (ShapeKind, Bbox, Vec<(f64, f64)>) {
     let kind = match shape.get("kind").and_then(Value::as_str) {
-        // `circle`/`lasso` 是与选区解析（`selection.rs parse_geom`）同口径的同义词：
-        // 蒙版白名单照认这两个名字（`create_mask` 的 validate_mask_shape_kind），
         Some("ellipse") | Some("circle") => ShapeKind::Ellipse,
         Some("polygon") | Some("lasso") => ShapeKind::Polygon,
         _ => ShapeKind::Rect,
@@ -6714,7 +6016,6 @@ fn apply_layer_mask_warn(
         return;
     };
     let Some(mask) = state.masks.get(mask_id) else {
-        // 引用不存在的蒙版必须可观测（9 章校验也会报 missing）。
         warnings.push(format!("蒙版不存在: {mask_id}（图层 {}）", layer.id));
         return;
     };
@@ -6722,8 +6023,6 @@ fn apply_layer_mask_warn(
         return;
     }
     if !mask.patches.is_empty() {
-        // 蒙版画笔：走 CompiledMask 查表（指纹缓存，跨块复用）。
-        // 语义与 `multiply_alpha_by` 快路径一致：RGBA 四通道同乘蒙版值。
         let load_blob = |s: &str| {
             s.parse::<yanshi_core::BlobHash>()
                 .ok()
@@ -6738,7 +6037,6 @@ fn apply_layer_mask_warn(
         for (index, pixel) in data.chunks_exact_mut(4).enumerate() {
             let x = (index % width) as i32;
             let y = (index / width) as i32;
-            // **期 4 `lod`**：`x`/`y` 是局部坐标，文档坐标 = 原点 + 局部 × 步长。
             let alpha = compiled.sample(origin_x as i32 + x * step, origin_y as i32 + y * step);
             for value in pixel.iter_mut() {
                 *value *= alpha;
@@ -6757,10 +6055,6 @@ fn apply_layer_mask_warn(
         layer_buffer.height(),
         layer_buffer.step(),
     );
-    // 渐变与位图遮罩：不走下面的 `coverage_from_shape_clipped`——它只认
-    // 直接用 `SelectionShape::coverage` 逐像素求值（与 CompiledMask 同口径；
-    // `from_selection` 并入顶层 invert；feather 对渐变不生效，
-    // `create_mask` 入口已保证渐变 feather 为 0）。
     if matches!(
         mask.shape.get("kind").and_then(Value::as_str),
         Some("linear_gradient") | Some("radial_gradient") | Some("bitmap")
@@ -6800,10 +6094,6 @@ fn apply_layer_mask_warn(
         return;
     }
     let coverage = if mask.shape.get("kind").and_then(Value::as_str) == Some("path") {
-        // 二期（mask 源 = path）：来源解析需要文档状态（object_id 引用），且
-        // 失败必须留告警——不走 `coverage_from_shape_clipped` 的无状态口径，
-        // 更不许落进 `parse_shape_coverage` 的 rect 回退里静默变形。
-        // 失败时与「蒙版不存在」同例：告警 + 本层不施加蒙版（可观测，不撒谎）。
         match mask_path_coverage(state, &mask.shape, &layer_buffer.bbox()) {
             Ok(coverage) => coverage,
             Err(reason) => {
@@ -6825,8 +6115,6 @@ fn apply_layer_mask_warn(
             }
         }
     }
-    // 羽化：对蒙版 alpha 做方框模糊（`feather` 是过渡总宽度，半径取一半）。
-    // 此前这里被静默忽略，表现为「设了羽化却没有软边」。
     if mask.feather > 0.0 {
         let radius = (mask.feather / 2.0).round().max(1.0) as u32;
         crate::filter::box_blur(&mut mask_buffer, radius, 1);
@@ -6861,7 +6149,6 @@ pub fn shape_outline(kind: ShapeKind, bbox: Bbox, points: &[(f64, f64)]) -> Vec<
             }
             outline
         }
-        // Path 的描边轮廓是逐子路径的规范折线（渲染主路径单独构造），
         ShapeKind::Path => Vec::new(),
     }
 }
@@ -6872,11 +6159,6 @@ pub fn tile_from_buffer(buffer: &Buffer, grid: &TileGrid, key: TileKey) -> Tile 
 }
 
 /// 由缓冲生成 tile；`previous` 非空时，**缓冲未覆盖的像素沿用旧 tile**。
-///
-/// 关键正确性：`render_region` 只渲染一小块区域（例如 1×1 探针或局部 dirty）时，
-/// 若把整块 tile 都按「缓冲未覆盖 = 透明」写回缓存，其余像素会被清空；
-/// 之后任何**按 tile 组合**的渲染（客户端 WASM 内核、增量 dirty 渲染）都会丢内容。
-/// 这是实测到的真实缺陷（表现为画面上出现白块/内容消失）。
 pub fn tile_from_buffer_preserving(
     buffer: &Buffer,
     grid: &TileGrid,
@@ -6889,9 +6171,6 @@ pub fn tile_from_buffer_preserving(
         Some(previous) if previous.size() == size => previous,
         _ => Tile::new(key, size),
     };
-    //
-    //         `x ∈ [max(0, buffer_origin_x − origin_x),
-    //                min(size, grid.width() − origin_x,
     let origin_x = bounds.x as i64;
     let origin_y = bounds.y as i64;
     let (buffer_origin_x, buffer_origin_y) = buffer.origin();
@@ -6925,9 +6204,6 @@ pub fn premultiplied(color: LinearRgba) -> LinearRgba {
 }
 
 /// 本图层相关的选区（含各自 `created_by`，用于判定"晚于选区创建"）✓。
-///
-/// 已删除的选区不参与 ✓。没有选区时返回空表 ⇒ **零开销** ✓。
-///
 pub fn object_clip(
     state: &DocumentState,
     layer_id: &str,
@@ -6976,7 +6252,6 @@ pub fn layer_selections(
         }
         out.push((
             selection.created_by.clone(),
-            // feather/mode/invert 在 struct 顶层字段；from_value(&shape) 会静默丢弃三者。
             crate::selection::SelectionShape::from_selection(selection),
         ));
     }
@@ -6984,7 +6259,6 @@ pub fn layer_selections(
 }
 
 /// **★ 只读位图探针 ✓ ★**（第 946 轮 ✓；**`YANSHI_BITMAP_PROBE=<文件>` ✓**）：
-///   **∴ 未设变量 ⇒ 立刻返回 ✗**（**∴ 零**行为影响 ✓）** ✓✓
 pub fn bitmap_probe(kind: &str, key: &str, width: u32, height: u32, bytes: &[u8]) {
     let Ok(path) = std::env::var("YANSHI_BITMAP_PROBE") else {
         return;
@@ -7009,11 +6283,6 @@ pub fn bitmap_probe(kind: &str, key: &str, width: u32, height: u32, bytes: &[u8]
 }
 
 /// **★ 渲染但不量化 ✗ ★**（**第 486 轮 ✓；**目标第 6 条 ✓）
-///
-///   ⇒ **∴ 它**：**渲染 ⇒ 拿 Buffer ⇒ `quantize_async` ⇒ 返回 RGBA8** ✓
-///
-/// # Errors
-/// **∴ 区域越界／存储读取失败** ⇒ **∴ 返回 `Err`** ✓
 pub fn render_region_unquantized(
     renderer: &Renderer,
     state: &DocumentState,
@@ -7023,8 +6292,6 @@ pub fn render_region_unquantized(
     background: Option<[u8; 4]>,
     workers: usize,
 ) -> Result<(Buffer, RenderStats, RenderProbe, usize)> {
-    // 转发器只收到一份 `padding`：原样同时当带外扩传（行为与修前一致；
-    // 外扩的「声明 vs 钳制」由调用方决定，服务端走 `render_region_with_lod`）。
     parallel_impl::render_region(
         renderer, state, store, region, padding, padding, background, workers, 1,
     )
@@ -7107,8 +6374,6 @@ mod tests {
     }
 
     /// 反馈 3 期 A：同一渲染器跨状态复用裁剪索引时，移动／删除／追加对象后
-    /// 的区域渲染必须与全新渲染器逐字节一致。区域渲染是判 stale 的关键：
-    /// 全幅渲染里旧包围盒仍相交、画出来也对，只有区域渲染能让 stale 包围盒
     #[test]
     fn layer_index_reused_render_matches_fresh_render() {
         let mut state = white_document();
@@ -7127,12 +6392,10 @@ mod tests {
             ),
         );
         let store = MemoryBlobStore::new();
-        // 区域 x=20..32：旧笔（包围盒约 x=2..14）不相交，新位置（x=18..30）相交。
         let region = Bbox::new(20.0, 0.0, 12.0, 32.0);
         let mut reused = renderer();
         let first = reused.render_region(&state, &store, region).unwrap();
         assert_eq!(first.pixel(4, 4), Some([255, 255, 255, 255]));
-        // 移动：变换＋版本双推进（fold 改对象时的真实形态）。
         let mut moved = state.clone();
         let obj = moved.objects.get_mut("obj_1").unwrap();
         obj.transform = Transform {
@@ -7147,7 +6410,6 @@ mod tests {
             second.pixel(4, 4).unwrap()[0] < 60,
             "移动后新位置应画出黑笔"
         );
-        // 删除：deleted_by＋版本推进后同区域应恢复白底。
         let mut deleted = moved.clone();
         let obj = deleted.objects.get_mut("obj_1").unwrap();
         obj.deleted_by = Some("a3".to_owned());
@@ -7233,7 +6495,6 @@ mod tests {
             "缓存复用不得改变像素"
         );
         assert_eq!(first.pixel(8, 20), second.pixel(8, 20));
-        // 变更 obj_2（新版本＋新位置）：缓存须失效，新像素须出现、旧位置须恢复。
         let mut changed = state.clone();
         let obj2 = changed.objects.get_mut("obj_2").unwrap();
         obj2.current_version = Some("a2".to_owned());
@@ -7252,8 +6513,6 @@ mod tests {
     }
 
     /// 仅改对象变换（不改版本、不改 data）时，两份指纹都必须变：
-    /// 否则几何原子（flip/rotate/scale 只复合 transform，不 supersede 对象）
-    /// 之后，区域字节缓存与 below 缓存都会命中旧像素、画面不动。
     #[test]
     fn fingerprints_change_when_only_object_transform_changes() {
         let mut state = white_document();
@@ -7292,12 +6551,9 @@ mod tests {
     }
 
     /// 翻转后的 RasterPatch 必须按仿射重采样画出镜像像素，
-    /// 而不是只把原点平移到镜像位置（旧行为：像素原样画在 [22,26)，
-    /// 且包围盒误报越界）。
     #[test]
     fn raster_patch_flip_renders_mirrored_pixels() {
         let store = MemoryBlobStore::new();
-        // 4 像素横条：红 / 绿 / 蓝 / 黑（全不透明，与白底可辨）。
         let pixels: Vec<u8> = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255];
         let blob = stage_blob(&store, &pixels, RAW_RGBA_MIME).unwrap();
         let mut state = white_document();
@@ -7325,8 +6581,6 @@ mod tests {
             plain.pixel(13, 10).unwrap()[0] < 60,
             "未翻转时 (13,10) 应为黑"
         );
-        // 绕画布中心 x=16 的水平翻转：范围 [10,14) 应成像到 [18,22)，
-        // 且像素顺序镜像（黑 / 蓝 / 绿 / 红）。
         state.objects.get_mut("obj_patch").unwrap().transform = Transform {
             matrix: [-1.0, 0.0, 0.0, 1.0, 32.0, 0.0],
             pivot: [0.0, 0.0],
@@ -7402,7 +6656,6 @@ mod tests {
     }
 
     /// G-03 bypass：停用的调整不生效（与没有这项调整一致）。
-    /// invert 在笔触之上（z=1）：启用时黑笔反成白，停用时黑笔还在。
     #[test]
     fn disabled_adjustment_is_skipped_in_render() {
         let mut state = white_document();
@@ -7486,7 +6739,6 @@ mod tests {
     }
 
     /// 历史事故回归：`color: [40, 120, 60, 255]` 曾被当作线性浮点直通，
-    /// alpha=255 直接饱和 → 画了一笔却只看到白色。字节数组与对象写法必须等价。
     #[test]
     fn byte_array_colors_paint_the_same_as_srgb_objects() {
         let stroke = |color: serde_json::Value| {
@@ -7522,14 +6774,11 @@ mod tests {
             );
             assert!(a[1] < 200, "x={x} 不应接近白色：{a:?}");
         }
-        // 笔迹之外仍是背景。
         assert_eq!(from_array.pixel(16, 2), Some([255, 255, 255, 255]));
     }
 
     /// 13.3 本地乐观渲染的关键不变量：把笔段**增量盖章**到缓存 tile 上，
-    /// 结果必须与「把这条笔迹整块重绘」逐字节一致（否则本地乐观画面与权威画面会漂移）。
     #[test]
-    // 而它自己的文档注释已声明"**暂勿用于产品路径**：**读改写 tile 的路径实测会让 tile 丢掉
     fn incremental_stamp_matches_full_tile_re_render() {
         let mut state = white_document();
         state.width = 128;
@@ -7537,7 +6786,6 @@ mod tests {
         let store = MemoryBlobStore::new();
         let grid = TileGrid::new(32, 128, 128).unwrap();
         let mut renderer = Renderer::with_budget(grid.clone(), 8 * 1024 * 1024);
-        // 先铺一层已有内容，确保增量盖章是「叠加」在缓存像素上。
         state.objects.insert(
             "bg".to_owned(),
             object(
@@ -7549,8 +6797,6 @@ mod tests {
                        "color": {"r": 240, "g": 240, "b": 240, "a": 255}}),
             ),
         );
-        //   **⇒ ⇒ 而 `clear_all_caches()` 的文档就写着这件事**（`render.rs:1244`
-        //     「`incremental_stamp_matches_full_tile_re_render` 因 `cache_mut().clear()`
         renderer.clear_all_caches();
         renderer
             .render_region(&state, &store, Bbox::new(0.0, 0.0, 128.0, 128.0))
@@ -7582,7 +6828,6 @@ mod tests {
             ],
             smooth: false, // 既有测试：不平滑（默认行为）
         };
-        // 分三段增量盖章（模拟拖动）。
         let segments = [
             StrokeGeometry {
                 points: whole.points[0..2].to_vec(),
@@ -7602,7 +6847,6 @@ mod tests {
             .render_region(&state, &store, Bbox::new(0.0, 0.0, 128.0, 128.0))
             .unwrap();
 
-        // 参考：把同一笔迹一次性盖到干净的缓存上（等价于整块重绘的像素）。
         let mut reference = Renderer::with_budget(grid.clone(), 8 * 1024 * 1024);
         reference.clear_all_caches();
         reference
@@ -7621,8 +6865,6 @@ mod tests {
             .zip(expected.rgba8.iter())
             .filter(|(a, b)| a != b)
             .count();
-        // 分段与整段在接缝处的盖章起点略有差异（间距累积），允许极小比例差异；
-        // 关键是不能整块漂移。
         assert!(
             diff * 200 < incremental.rgba8.len(),
             "增量盖章与整段盖章差异过大：{diff}/{} 字节",
@@ -7631,9 +6873,6 @@ mod tests {
     }
 
     /// 回归：局部区域渲染不得清空该 tile 的其余像素。
-    ///
-    /// 曾经 `store_tiles` 把「缓冲未覆盖 = 透明」整块写回缓存，于是 1×1 探针渲染
-    /// 会把整块 tile 抹空；之后任何按 tile 组合的渲染（客户端 WASM 内核）就丢内容。
     #[test]
     #[ignore = "已知红：tile 与整幅在抗锯齿边缘差 1/255；诊断见 scripts/criteria-known-red.txt（**第 1000+ 轮实测 30/30 绿 ⇒ 疑似已过时 ✗；未解释「当初为何红」前不删 ✓**）"]
     fn partial_region_render_preserves_untouched_tile_pixels() {
@@ -7659,7 +6898,6 @@ mod tests {
             .render_region(&state, &store, Bbox::new(0.0, 0.0, 64.0, 64.0))
             .unwrap();
 
-        // 局部渲染（1×1 探针）后，整幅组合渲染必须与第一次逐字节一致。
         let _ = renderer
             .render_region(&state, &store, Bbox::new(36.0, 15.0, 1.0, 1.0))
             .unwrap();
@@ -7674,7 +6912,6 @@ mod tests {
             .count();
         assert_eq!(diff, 0, "局部渲染不得改变其它像素（差异 {diff} 字节）");
 
-        // 也检查按 tile 直接读取的路径（客户端内核就是这么读的）。
         for key in [
             TileKey::new(0, 0),
             TileKey::new(1, 0),
@@ -7801,9 +7038,6 @@ mod tests {
         assert!(pixel[2] > 200, "{pixel:?}");
         assert!(inverted.stats.unsupported.is_empty());
 
-        // 未实现的类型必须产生告警且不改动像素（`curves` 已实现，这里用内核没有的类型）。
-        // 按引擎不变量：内容改动必须出新版本，否则 (id, current_version) 键的
-        // 指纹缓存会命中旧指纹，第二遍渲染复用首遍 tile，调整分派不再走。
         let adj = state.objects.get_mut("obj_adj").unwrap();
         adj.current_version = Some("a2".to_owned());
         adj.data = json!({"adjustment_type": "not_an_effect", "params": {}});
@@ -7813,14 +7047,6 @@ mod tests {
     }
 
     /// **dodge_burn_setup curves 变体疑似 no-op 的探针（回归）**：曲线调整对象
-    /// 单独落在空图层上（D&B curves 变体的结构：减淡/加深层各只有一条 curves
-    /// 对象 + 全黑蒙版）时，是否作用于下方图层的内容。
-    ///
-    /// 夹具：layer_1 中灰矩形（128），layer_2 上只有一条 dodge 曲线对象
-    /// （points 即 `db_curve_points(0.62)`：[[0,0],[0.214,0.3425],[1,1]]）。
-    /// 对照组把同一曲线对象放在 layer_1（与矩形同层）——按 render.rs:9 的
-    /// “调整只作用于同层下方内容”，对照组应提亮、探针组若也提亮则调整层
-    /// 看得到下方内容；若探针组仍是 128，则 curves 变体是 no-op。
     #[test]
     fn curves_adjustment_on_empty_layer_above_affects_content_below() {
         let gray_rect = json!({
@@ -7835,7 +7061,6 @@ mod tests {
             },
         });
         let store = MemoryBlobStore::new();
-        // 对照组：同层曲线 → 中灰应被提亮（128 → 约 160）。
         let mut control = white_document();
         control.objects.insert(
             "obj_gray".to_owned(),
@@ -7861,7 +7086,6 @@ mod tests {
         let px = out.pixel(5, 5).unwrap();
         assert!(px[0] > 145, "同层曲线应提亮中灰：{px:?}");
         assert!(out.stats.unsupported.is_empty());
-        // 探针组：曲线单独在上层空图层 → 应提亮下方中灰（D&B 结构）。
         let mut probe = white_document();
         probe.objects.insert(
             "obj_gray".to_owned(),
@@ -7996,7 +7220,6 @@ mod tests {
         )
         .unwrap()
         .expect("JPEG 位图补丁应被解码，而不是当作未实现格式跳过");
-        // （`allow(unreachable_patterns)` 只在这一处、只为了两种 feature 组合都能编 ✓）。
         #[allow(unreachable_patterns)]
         let (width, height, rgba) = match got {
             super::DecodedPixels::Rgba8(width, height, rgba) => (width, height, rgba),
@@ -8049,7 +7272,6 @@ mod tests {
     }
 
     /// **透视恒等在真实文档渲染里必须逐字节恒等**（缺陷：几何调整按带本地坐标算
-    /// 不变量有二：① 带恒等调整的渲染 == 不带调整的渲染（逐字节）；
     #[test]
     fn perspective_identity_is_exact_in_document_render() {
         let (width, height) = (200u32, 150u32);
@@ -8121,7 +7343,6 @@ mod tests {
         });
         let warped2 = renderer().render_document(&state, &store).unwrap();
         let serial2 = serial.render_document(&state, &store).unwrap();
-        // **非恒等重采样下串/并的容差口径**：源采样位置在窗口路径里多一次原点加减，
         let (mut off_by_one, mut off_by_more) = (0usize, 0usize);
         for (a, b) in warped2.rgba8.iter().zip(serial2.rgba8.iter()) {
             match a.abs_diff(*b) {
@@ -8147,7 +7368,6 @@ mod tests {
         let mut state = white_document();
         state.width = 64;
         state.height = 64;
-        // 目标处必须是**图层里已绘制**的内容（浅灰底），否则没有颜色信息可对齐。
         state.objects.insert(
             "obj_bg".to_owned(),
             object(
@@ -8159,7 +7379,6 @@ mod tests {
                        "color": {"r": 200, "g": 200, "b": 200, "a": 255}}),
             ),
         );
-        // 源：偏暗的蓝灰块（左上）。
         state.objects.insert(
             "obj_src".to_owned(),
             object(
@@ -8202,7 +7421,6 @@ mod tests {
             .unwrap()
             .pixel(44, 44)
             .unwrap();
-        // clone 直接搬来暗蓝灰；heal 应被浅灰底抬高，明显更接近底色。
         assert!(
             cloned[0] < 100 && cloned[2] > cloned[0],
             "clone 应搬来暗蓝灰：{cloned:?}"
@@ -8216,7 +7434,6 @@ mod tests {
                 < (cloned[0] as i32 - background[0] as i32).unsigned_abs(),
             "heal 应比 clone 更接近目标处底色：heal={healed:?} clone={cloned:?} bg={background:?}"
         );
-        // 未实现类型仍要告警。
         let mut bad = state.clone();
         bad.objects.insert(
             "obj_retouch".to_owned(),
@@ -8237,7 +7454,6 @@ mod tests {
     }
 
     /// `coverage_from_shape` 对内联 path 必须走 path 覆盖率路，**不许**被
-    ///
     #[test]
     fn coverage_from_shape_treats_inline_path_as_path_not_rect() {
         let shape = json!({"kind": "path", "subpaths": [
@@ -8245,15 +7461,12 @@ mod tests {
                 {"op": "L", "to": [40.0, 0.0]},
                 {"op": "L", "to": [0.0, 40.0]}]}]});
         let coverage = coverage_from_shape(&shape);
-        // 三角内（x + y 远小于 40）满覆盖、三角外零覆盖。
         assert!(coverage.at_doc(5.0, 5.0) > 0.5, "三角内应有覆盖率");
         assert_eq!(
             coverage.at_doc(30.0, 30.0),
             0.0,
             "三角外（包围盒内）必须零覆盖率——被吞成 Rect 就会在这里露馅"
         );
-        // 与主路径恒等：同 subpaths 走 `path_coverage_clipped`
-        //（clip = 控制点包围盒）逐格一致。
         let parsed = crate::object::parse_path_subpaths(&shape).unwrap();
         let reference = crate::geometry::path_coverage_clipped(
             &parsed.subpaths,
@@ -8263,11 +7476,9 @@ mod tests {
         );
         assert_eq!(coverage.bbox, reference.bbox);
         assert_eq!(coverage.data, reference.data);
-        // 一致），不许编造矩形。
         let referenced = coverage_from_shape(&json!({"kind": "path", "object_id": "obj_x"}));
         assert_eq!(referenced.width, 0);
         assert!(referenced.data.iter().all(|value| *value == 0.0));
-        // 老 kind 行为不变：rect 仍是满矩形。
         let rect = coverage_from_shape(
             &json!({"kind": "rect", "bbox": {"x": 0, "y": 0, "w": 40, "h": 40}}),
         );
@@ -8275,7 +7486,6 @@ mod tests {
     }
 
     /// 蒙版 `circle`/`lasso` 必须按选区解析的同义词渲成椭圆/多边形。
-    ///
     #[test]
     fn coverage_from_shape_honours_circle_and_lasso_synonyms() {
         let circle = coverage_from_shape(
@@ -8287,7 +7497,6 @@ mod tests {
             0.0,
             "圆的包围盒角上必须零覆盖率——被吞成 Rect 就会在这里露馅"
         );
-        // lasso 与 polygon 同义：顶点包围盒内的三角外像素必须零覆盖。
         let lasso = coverage_from_shape(&json!({
             "kind": "lasso",
             "bbox": {"x": 0, "y": 0, "w": 40, "h": 40},
@@ -8343,7 +7552,6 @@ mod tests {
 
         let store = MemoryBlobStore::new();
         let mut renderer = renderer();
-        // 左半矩形蒙版：右半应被裁掉。
         let masked = renderer
             .render_document(
                 &scene(
@@ -8354,14 +7562,12 @@ mod tests {
                 &store,
             )
             .unwrap();
-        // 合成结果叠在白色文档底上，因此按**颜色**判断：蒙版内是深色填充，蒙版外是白底。
         assert!(masked.pixel(16, 32).unwrap()[0] < 120, "蒙版内应保留内容");
         assert!(
             masked.pixel(48, 32).unwrap()[0] > 200,
             "蒙版外应被裁掉（露白底）"
         );
 
-        // 反选后相反。
         let inverted = renderer
             .render_document(
                 &scene(
@@ -8381,7 +7587,6 @@ mod tests {
             "反选后蒙版内应被裁掉"
         );
 
-        // 羽化：边界附近应出现中间值（软边）。
         let feathered = renderer
             .render_document(
                 &scene(
@@ -8398,7 +7603,6 @@ mod tests {
             "羽化后边界应是中间值（软边）：{edge}"
         );
 
-        // 引用不存在的蒙版必须告警而不是静默忽略。
         let mut broken = scene(
             json!({"kind": "rect", "bbox": {"x": 0, "y": 0, "w": 32, "h": 64}}),
             0.0,
@@ -8412,18 +7616,11 @@ mod tests {
     }
 
     /// 不变量：liquify 只影响其影响圈内的像素，**圆外像素必须逐位不变**。
-    ///
-    /// 这条性质正是「把循环收缩到受影响外接方框」优化所依赖的前提；
-    /// 一旦外框算错（漏掉某些像素），本测试就会红。
     #[test]
     fn liquify_leaves_pixels_outside_its_circles_untouched() {
         let mut state = white_document();
         state.width = 128;
         state.height = 128;
-        // 中心放一个小方块（周围留白）：这样 twirl/pinch 旋转缩放它、push 沿 x 推动它，
-        // 三种模式都会在影响圈内产生**可见**变化。
-        // 前两版 fixture 分别是纯色矩形与上下分界 —— 纯色旋转看不出变化，
-        // 水平分界沿 x 推动也看不出变化，于是"圈内应改变"的断言失败（都是 fixture 的问题）。
         state.objects.insert(
             "square".to_owned(),
             object(
@@ -8453,7 +7650,6 @@ mod tests {
                 ),
             );
             let after = renderer.render_document(&liquified_state, &store).unwrap();
-            // 影响圈半径 = size/2 = 32，中心 (64,64)。
             let mut outside_changed = Vec::new();
             let mut inside_changed = 0usize;
             for y in 0..128u32 {
@@ -8508,7 +7704,6 @@ mod tests {
     }
 
     /// 微基准：`Buffer` 访问器的成本（双线性采样每个目标像素要 4 次 get + 1 次 set）。
-    /// 结论：约 3ns —— 访问器**不是**热点（被向量化）。
     #[test]
     #[ignore = "诊断：Buffer 访问器成本"]
     fn buffer_accessor_cost_probe() {
@@ -8516,7 +7711,6 @@ mod tests {
         let mut buffer = Buffer::new(0, 0, width, width);
         buffer.fill([0.4, 0.5, 0.6, 1.0]);
         let samples = 160_000usize;
-        // 4 次 get + 1 次 set，模拟一次双线性采样并写回。
         let mut best = std::time::Duration::MAX;
         for _ in 0..3 {
             let started = crate::probe::ProbeClock::now();
@@ -8548,9 +7742,6 @@ mod tests {
     }
 
     /// 微基准：复刻 liquify twirl 的**内层数学**（距离 + smoothstep + sin_cos + 双线性），
-    /// 结论：**约 66ns/像素** —— 与实测液化净成本（约 30ms / 16 万像素 ≈ 190ns/像素）
-    /// 同量级，差额来自 `layer_buffer.clone()`（26MB）与循环开销；**没有**结构性重复
-    /// （整幅渲染 `tiles_rendered=1`，不是按 tile 重做）。
     #[test]
     #[ignore = "诊断：liquify 内层数学成本"]
     fn liquify_inner_math_probe() {
@@ -8651,7 +7842,6 @@ mod tests {
                 ),
             );
             let store = MemoryBlobStore::new();
-            // 先测「不加 liquify」的同一文档作为基线，再测加上之后的时间，两者相减才是 liquify 的成本。
             let without = state.objects.remove("liquify").unwrap();
             let mut renderer = renderer();
             let mut baseline = std::time::Duration::MAX;
@@ -8685,7 +7875,6 @@ mod tests {
         let mut state = white_document();
         state.width = 96;
         state.height = 96;
-        // 一半黑一半白的水平分界（y=48），便于观察旋转。
         state.objects.insert(
             "top".to_owned(),
             object(
@@ -8712,9 +7901,6 @@ mod tests {
             ),
         );
         let after = renderer.render_document(&state, &store).unwrap();
-        // 分界附近应出现旋转：左右两侧（相对中心对称）的分界高度不再相同。
-        // 用足够宽的扫描窗口，避免旋转把分界推出窗口导致误判。
-        // 分界高度 = 该列上最后一个暗像素的 y（从底部向上找）。
         let boundary = |buffer: &RegionRender, x: u32| {
             (8..88)
                 .rev()
@@ -8727,9 +7913,7 @@ mod tests {
             left, right,
             "旋转应让左右两侧的分界位置不同：{left:?} vs {right:?}"
         );
-        // 未旋转时两侧分界相同（对照）。
         assert_eq!(boundary(&before, 36), boundary(&before, 60));
-        // 远处不受影响。
         assert_eq!(before.pixel(2, 2).unwrap(), after.pixel(2, 2).unwrap());
         assert!(after.stats.unsupported.is_empty());
     }
@@ -8753,10 +7937,7 @@ mod tests {
         );
         let store = MemoryBlobStore::new();
         let mut renderer = renderer();
-        // 先渲染未液化的版本（对照组），再插入液化对象。
         let before = renderer.render_document(&state, &store).unwrap();
-        // 竖直分界在 x=48；把收缩中心放在右侧 (64,48)，径向缩放才会把边界拉向中心。
-        // （中心若正好落在分界线上，分界线是径向缩放的不变量，看不出效果。）
         state.objects.insert(
             "pinch".to_owned(),
             object(
@@ -8768,7 +7949,6 @@ mod tests {
             ),
         );
         let after = renderer.render_document(&state, &store).unwrap();
-        // 分界位置（y=48 上第一个变亮的 x）应因收缩而向中心移动。
         let edge = |buffer: &RegionRender| (8..88).find(|x| buffer.pixel(*x, 48).unwrap()[0] > 128);
         let before_edge = edge(&before).expect("原图应能找到分界");
         let after_edge = edge(&after).expect("收缩后仍应有分界");
@@ -8777,7 +7957,6 @@ mod tests {
             "pinch（中心在右）应把分界拉向中心：{before_edge} → {after_edge}"
         );
         assert!(after.stats.unsupported.is_empty());
-        // 未实现的模式必须告警。
         let mut bad = state.clone();
         bad.objects.insert(
             "warp".to_owned(),
@@ -8803,7 +7982,6 @@ mod tests {
         let mut state = white_document();
         state.width = 64;
         state.height = 64;
-        // 左半红、右半蓝的竖直边界在 x=32。
         for (id, x, color) in [
             ("obj_l", 0.0, json!({"r": 220, "g": 20, "b": 20, "a": 255})),
             ("obj_r", 32.0, json!({"r": 20, "g": 20, "b": 220, "a": 255})),
@@ -8820,7 +7998,6 @@ mod tests {
                 ),
             );
         }
-        // 在边界附近向右推：红色应向右侵入蓝区。
         state.objects.insert(
             "obj_liq".to_owned(),
             object(
@@ -8839,11 +8016,9 @@ mod tests {
             near[0] as i32 > 150 && near[2] < 150,
             "边界右移后 (34,32) 应偏红：{near:?}"
         );
-        // 远处不受影响。
         let far = pushed.pixel(62, 32).unwrap();
         assert!(far[2] > 180 && far[0] < 60, "远处应仍是蓝：{far:?}");
 
-        // 区域渲染必须与整幅一致（padding 覆盖位移）。
         let region = renderer
             .render_region(&state, &store, Bbox::new(20.0, 20.0, 24.0, 24.0))
             .unwrap();
@@ -8851,7 +8026,6 @@ mod tests {
             .render_region(&state, &store, Bbox::new(20.0, 20.0, 24.0, 24.0))
             .unwrap();
         assert_eq!(region.rgba8, full.rgba8);
-        // 整幅渲染在 (34,32) 的像素应等于区域渲染对应位置。
         let region_pixel = pushed.pixel(34, 32).unwrap();
         assert_eq!(region_pixel, near);
     }
@@ -8862,7 +8036,6 @@ mod tests {
         let mut state = white_document();
         state.width = 64;
         state.height = 64;
-        // 左半红、右半蓝（图层的两块不透明矩形）。
         for (id, x, color) in [
             ("obj_l", 0.0, json!({"r": 220, "g": 20, "b": 20, "a": 255})),
             ("obj_r", 32.0, json!({"r": 20, "g": 20, "b": 220, "a": 255})),
@@ -8881,7 +8054,6 @@ mod tests {
         }
         let store = MemoryBlobStore::new();
         let mut renderer = renderer();
-        // 从红区向右拖进蓝区：应把红色带进蓝区。
         state.objects.insert(
             "obj_smudge".to_owned(),
             object(
@@ -8909,7 +8081,6 @@ mod tests {
         let mut state = white_document();
         state.width = 64;
         state.height = 64;
-        // 源：左上 16×16 的红色块。
         state.objects.insert(
             "obj_src".to_owned(),
             object(
@@ -8921,7 +8092,6 @@ mod tests {
                        "color": {"r": 220, "g": 30, "b": 30, "a": 255}}),
             ),
         );
-        // 修图：在 (40,40) 处取样偏移 (-40,-40) → 等价于把左上角红块复制到右下角。
         state.objects.insert(
             "obj_clone".to_owned(),
             object(
@@ -8941,7 +8111,6 @@ mod tests {
             cloned[0] > 200 && cloned[1] < 60,
             "应复制到红色：{cloned:?}"
         );
-        // 未覆盖处不受影响。
         let untouched = rendered.pixel(30, 30).unwrap();
         assert!(
             untouched[0] > 240 && untouched[1] > 240,
@@ -8949,7 +8118,6 @@ mod tests {
         );
         assert!(rendered.stats.unsupported.is_empty());
 
-        // 区域渲染必须外扩到源像素：只渲染右下 16×16 也应得到同样的复制结果。
         let region = renderer
             .render_region(&state, &store, Bbox::new(36.0, 36.0, 16.0, 16.0))
             .unwrap();
@@ -8961,8 +8129,6 @@ mod tests {
     }
 
     /// **`filter_padding` 与 `global_padding` 必须同口径** ✓（第 711 轮；外部审计 R-11）
-    ///
-    /// **⇒ 判据**：在**同时含这两项**的文档上，两个函数的返回值必须相等 ✓
     #[test]
     fn filter_padding_matches_global_padding_on_feathered_shapes_and_smudges() {
         let mut state = white_document();
@@ -8977,7 +8143,6 @@ mod tests {
                        "geometry": {"feather": 20.0}}),
             ),
         );
-        // ② 带 `smudge_length` 的修图对象
         state.objects.insert(
             "retouch_smudge".to_owned(),
             object(
@@ -9054,7 +8219,6 @@ mod tests {
     }
 
     /// **P-3（期 1）夹具**：512×512 位图，左上 256² tile 全透明，不透明像素只在
-    /// 右下 tile（400,400）处。返回（store，未入库的整幅像素，tile 索引哈希串）。
     fn sparse_tile_index_fixture() -> (MemoryBlobStore, Vec<u8>, String) {
         let store = MemoryBlobStore::new();
         let mut pixels = vec![0u8; 512 * 512 * 4];
@@ -9087,7 +8251,6 @@ mod tests {
     }
 
     /// **P-3（期 1）**：分块路拼出全透明缓冲、落回整幅路**成功** ⇒ 不再进 `warnings` ✓
-    ///
     #[test]
     fn tile_fallback_success_is_quiet_not_a_warning() {
         let (store, pixels, index_hash) = sparse_tile_index_fixture();
@@ -9118,11 +8281,9 @@ mod tests {
     }
 
     /// **P-3（期 1）**：分块路拼出全透明缓冲、落回整幅路**失败**（整幅 blob 缺失）⇒ 注记仍要报 ✓
-    ///
     #[test]
     fn tile_fallback_failure_still_warns() {
         let (store, pixels, index_hash) = sparse_tile_index_fixture();
-        // 整幅 blob 故意不入库：落回路取不到它。
         let missing = yanshi_core::BlobHash::from_bytes(&pixels).to_string();
         let mut state = white_document();
         state.objects.insert(
@@ -9158,7 +8319,6 @@ mod tests {
     }
 
     /// **缺一个 blob ⇒ 跳过那一块 + 告警，绝不让整幅渲染失败** ✓（工程包体积专题 ✓）。
-    ///
     #[test]
     fn missing_blob_is_skipped_with_a_warning_not_fatal() {
         let store = MemoryBlobStore::new();
@@ -9198,7 +8358,6 @@ mod tests {
             "告警要说清缺了哪个 blob、以及那一块没画：{:?}",
             out.stats.unsupported
         );
-        // **机读的缺失哈希**（期 2 块 3，P2-11）：与告警同源，但 `export_png`
         assert_eq!(
             out.stats.missing_blobs,
             vec![missing],
@@ -9236,7 +8395,6 @@ mod tests {
     #[test]
     fn tile_cache_reuse_and_invalidation() {
         let mut state = white_document();
-        // 64×64 文档 + 32px tile = 4 个 tile。
         state.width = 64;
         state.height = 64;
         let grid = TileGrid::new(32, 64, 64).unwrap();
@@ -9375,7 +8533,6 @@ mod tests {
         assert!(state.is_consistent());
     }
     /// **★ `merge_by_rows` 的行为判据（2026-10-15 ✓）★**
-    ///
     #[test]
     fn merge_by_rows_keeps_the_union_and_the_blit_order() {
         let red: Vec<f32> = [1.0f32, 0.0, 0.0, 1.0].repeat(4 * 4);
@@ -9404,10 +8561,6 @@ mod tests {
     }
 
     /// **缓存片合并守卫：分离片只留新片**（层栈异常回归，2026-10-31 ✓）
-    ///
-    /// **实测几何**：陈旧片 (176,361,23,21) 与新片 (181,256,63,5) 分离，
-    /// 旧合并给出 68×126 并集、中间 100 行全透明空洞，读侧误判命中致底图发白。
-    /// （① 包围盒、② 像素；③ 谓词断言与体无关，变异下仍绿，盒上实测）。
     #[test]
     fn merge_cached_piece_disjoint_pieces_keep_fresh_only() {
         let dark: Vec<f32> = [0.2f32, 0.2, 0.2, 1.0].repeat(23 * 21);
@@ -9416,18 +8569,14 @@ mod tests {
         let fresh = crate::buffer::Buffer::from_f32(181, 256, 63, 5, &light).unwrap();
         assert_ne!(old.pixel(0, 0), fresh.pixel(0, 0), "前提：两块颜色必须不同");
         let merged = merge_cached_piece(&old, &fresh);
-        // ① 包围盒 ＝ 新片，不含空洞（旧并集 68×126 在此必须红）
         assert_eq!(merged.bbox(), fresh.bbox(), "分离片合并不得宣称并集覆盖");
         assert_eq!(merged.bbox(), Bbox::new(181.0, 256.0, 63.0, 5.0));
-        // ② 像素 ＝ 新片
         assert_eq!(merged.pixel(0, 0), fresh.pixel(0, 0));
         assert_eq!(merged.pixel(62, 4), fresh.pixel(62, 4));
-        // ③ 守卫谓词本身也判 false
         assert!(!bboxes_merge_without_gap(&old.bbox(), &fresh.bbox()));
     }
 
     /// **缓存片合并守卫：双向错位片只留新片**（`merge_by_rows` 旧单测的
-    /// 那对 (0,0,4,4)／(2,2,4,4) 在缓存层不得合并：并集含未覆盖角）。
     #[test]
     fn merge_cached_piece_offset_in_both_dimensions_keep_fresh_only() {
         let red: Vec<f32> = [1.0f32, 0.0, 0.0, 1.0].repeat(4 * 4);
@@ -9441,7 +8590,6 @@ mod tests {
     }
 
     /// **缓存片合并守卫：安全情形仍合并**（同 x 重叠、同 x 相接、同 y 相接
-    /// 三种并集无空洞；重叠处取新、独有处取旧，与 `merge_by_rows` 一致）。
     #[test]
     fn merge_cached_piece_safe_cases_still_merge() {
         let red: Vec<f32> = [1.0f32, 0.0, 0.0, 1.0].repeat(58 * 18);
@@ -9484,11 +8632,8 @@ mod tests {
     }
 
     /// **两带对同一 tile 的自有交集互不重叠**（修进程级非确定性 ✓）：
-    /// tile 跨带界时，上带只拥有上半行、下带只拥有下半行；两份交集拼起来
-    /// 变异：把 `owned_tile_bbox` 改成返回整 tile ⇒ ③（无重叠）红 ✓。
     #[test]
     fn owned_tile_bbox_splits_a_boundary_tile_without_overlap() {
-        // 带界 y=700 的 tile（256 格，行 512–767），上带拥有行 [0,700)，下带 [700,1400)。
         let tile = Bbox::new(0.0, 512.0, 256.0, 256.0);
         let top = Bbox::new(0.0, 0.0, 700.0, 700.0);
         let bottom = Bbox::new(0.0, 700.0, 700.0, 700.0);
@@ -9517,8 +8662,6 @@ mod tests {
     }
 
     /// **分带外扩取声明值、不钳**（修带截断 ✓）：
-    /// 声明 201（羽化 400）时带外扩就是 201，不是钳后的 128；`expand` 关时为 0；
-    /// 的端到端判据也会红——最大差回到 12 LSB）。
     #[test]
     fn band_padding_for_uses_declared_value_unclamped() {
         assert_eq!(
@@ -9534,7 +8677,6 @@ mod tests {
     }
 
     /// **`brightness_match` 无参考时必须留下可读痕迹** ✓（第 1440 轮审计 ✓）。
-    ///
     #[test]
     fn brightness_match_without_reference_warns_instead_of_skipping_silently() {
         let shape_data = |blob: &str, brightness_match: bool| {
@@ -9624,13 +8766,6 @@ mod tests {
         );
     }
     /// 单飞：8 线程同时抢同一 key，只解一次（81MP RAW 全幅 Linear
-    /// 是单 key，4 条带同瞬未命中会各解一遍 —— 旧行为）。
-    /// 并发来自 `rows::for_each_band_mut`（其 scoped 线程在 cfg 门控的
-    /// 执行器函数里；本文件守卫测试 `thread_code_is_cfg_gated_out_of_wasm`
-    /// 只允许 `std::thread` 出现在 `parallel_impl` 内，测试里不直接写它，
-    /// 也不用 `std::thread::sleep`）。
-    /// 触发条件：decode 闭包里一段纯计算（约几十毫秒）拉长竞跑窗口，
-    /// 8 线程必须全挤进等候分支；否则只剩第一个线程在跑、测试恒绿。
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn bitmap_cache_single_flight_decodes_once() {
@@ -9649,7 +8784,6 @@ mod tests {
             let got = cache
                 .get_or_decode("same-key", || {
                     decoded_times.fetch_add(1, Ordering::SeqCst);
-                    // 拉长竞跑窗口：纯计算顶住约几十毫秒，等候者在此期间到达并挂起。
                     let mut acc = 0u64;
                     for i in 0..30_000_000u64 {
                         acc = acc.wrapping_add(i ^ (i << 7));
@@ -9684,10 +8818,8 @@ mod tests {
     }
 
     /// BakedBase 走位图缓存：首笔解码一次，第二笔命中、不重复解码。
-    /// 首笔 misses 必须恰为 1、第二笔 hits 必须 ≥1 —— 改回直解路时
     #[test]
     fn baked_base_uses_bitmap_cache_across_renders() {
-        // 32×32 纯红 PNG 作压平基底（与 bake 产物同构：PNG 直通 RGBA8）。
         let mut rgba = vec![0u8; 32 * 32 * 4];
         for px in rgba.chunks_exact_mut(4) {
             px[0] = 255;
@@ -9729,7 +8861,6 @@ mod tests {
             track.unsupported
         );
         let first_bytes = buf.to_rgba8(None);
-        // 第二笔：同一缓存、同一基底，不得重复解码。
         let mut buf2 = Buffer::new(0, 0, 32, 32);
         let mut track2 = ObjectTrack::default();
         r.render_layer_objects(&state, &store, &layer, &mut buf2, &mut track2, &bitmaps)
@@ -9778,7 +8909,6 @@ mod tests {
     }
 
     /// **前置缓存：二次渲染命中、像素逐字节一致**（#1 第一期）。
-    /// 不是"大于 0"）；像素用整块字节比对；另断言墨点在场（防空缓冲恒等）。
     #[test]
     fn prep_cache_second_render_hits_and_pixels_identical() {
         let mut state = white_document();
@@ -9843,7 +8973,6 @@ mod tests {
     }
 
     /// **前置缓存关时像素与开时一致、且不产生任何命中／未命中计数**
-    /// （#1 第一期；开关是 `set_prep_cache_enabled`，构造缺省读环境变量）。
     #[test]
     fn prep_cache_off_renders_identical_pixels() {
         let mut state = white_document();
@@ -9925,7 +9054,6 @@ mod tests {
             .unwrap();
         let first_bytes = buf.to_rgba8(None);
         assert_eq!(alpha(&first_bytes, 8, 4), 255, "首渲应在 (8,4) 落墨");
-        // 只改变换，不推版本（组变换／Move 的直接写矩阵路与此同型）。
         let obj = state.objects.get_mut("obj_1").unwrap();
         obj.transform.matrix = [1.0, 0.0, 0.0, 1.0, 8.0, 0.0];
         let mut buf2 = Buffer::new(0, 0, 32, 32);
@@ -9948,9 +9076,6 @@ mod tests {
     }
 
     /// **实例：master 内容改（supersede 推新版本）后实例不得用旧几何**
-    /// 注：master 用 Shape 矩形——今日 `object_bbox_in` 把 master 数据硬套
-    /// 成 Shape 算盒，非 Shape master 的盒退化为零尺寸、实例恒被裁
-    /// （既有缺陷，另报；本判据在能渲染的路径上验失效）。
     #[test]
     fn prep_cache_instance_master_content_change_busts_key() {
         let mut state = white_document();
@@ -9999,7 +9124,6 @@ mod tests {
             255,
             "首渲实例矩形应在 (8,24) 落墨"
         );
-        // 模拟 supersede：data 与 current_version 一起换。
         let master = state.objects.get_mut("master_1").unwrap();
         master.data = json!({"geometry": {"kind": "rect", "bbox": {"x": 16, "y": 4, "w": 8, "h": 8}},
                              "color": {"r": 0, "g": 0, "b": 0, "a": 255}});
@@ -10067,7 +9191,6 @@ mod tests {
             255,
             "首渲实例矩形应在 (8,24) 落墨"
         );
-        // 只改 master 变换，不推版本。
         let master = state.objects.get_mut("master_1").unwrap();
         master.transform.matrix = [1.0, 0.0, 0.0, 1.0, 8.0, 0.0];
         let second_bytes = render(&r, &state);
@@ -10085,7 +9208,6 @@ mod tests {
     }
 
     /// **实例：master 被删后实例不得画出已删 master 的旧几何**
-    /// 对照是"无 master、无实例"的空渲染（不是"像素全零"的单点断言）。
     #[test]
     fn prep_cache_instance_master_delete_draws_nothing() {
         let mut state = white_document();
@@ -10144,7 +9266,6 @@ mod tests {
     }
 
     /// **快照实例：master 改动后快照实例不受影响、且命中旧条目**
-    /// （#1 第一期）：快照键只跟实例自身，master 的版本／变换都不入键。
     #[test]
     fn prep_cache_snapshot_instance_ignores_master_changes() {
         let mut state = white_document();
@@ -10159,8 +9280,6 @@ mod tests {
                        "color": {"r": 0, "g": 0, "b": 0, "a": 255}}),
             ),
         );
-        // 快照实例的真实形态（fold 产出）：master_ref 仍在，另加 sync_policy
-        // none 与 snapshot；渲染走快照（矩形），不走 master 的矩形。
         state.objects.insert(
             "inst_1".to_owned(),
             object(
@@ -10215,13 +9334,7 @@ mod tests {
     }
 }
 
-//
-// **能红能绿**：改之前（`carried.clear()`）撞上限会把 8 组**全清** => 下面第一条断言
 /// **淘汰顺序的判据** ✓（第 696 轮）：超预算时**先丢最久没用的** ✓，不是"先丢最早插入的" ✗
-///
-/// **RAW 源纹理上被忽略的参数必须被列出来** ✓（第 709 轮；外部审计 R-10）
-///
-/// **变异**：让函数恒返回空 `Vec`（回到静默）⇒ 红 ✓。
 #[cfg(test)]
 mod raw_texture_params_tests {
     use super::raw_texture_ignored_params;
@@ -10270,8 +9383,6 @@ mod retouch_color_tests {
 }
 
 /// **写缓存之后的淘汰计划** ✓（第 707 轮；外部审计 R-02）
-///
-/// **变异**：让 `plan_below_write` 返回原 `recency` ⇒ ③ 红 ✓；丢"最新的" ⇒ ② 红 ✓。
 #[cfg(test)]
 mod below_write_plan_tests {
     use super::*;
@@ -10356,12 +9467,10 @@ mod by_sig_budget_tests {
     fn hitting_the_limit_drops_one_group_not_all() {
         let mut by_sig: std::collections::HashMap<Vec<String>, SigTiles> =
             std::collections::HashMap::new();
-        // 先塞满上限
         for index in 0..BELOW_SIG_GROUPS {
             by_sig.insert(sig(&format!("g{index:02}")), dummy());
         }
         assert_eq!(by_sig.len(), BELOW_SIG_GROUPS);
-        // 再插一组新的 => 只该挤掉一组
         let incoming = sig("zz-new");
         assert!(
             evict_one_sig_group_with(&mut by_sig, &incoming, BELOW_SIG_GROUPS),
@@ -10375,19 +9484,16 @@ mod by_sig_budget_tests {
         by_sig.insert(incoming.clone(), dummy());
         assert_eq!(by_sig.len(), BELOW_SIG_GROUPS, "插进去之后仍在上限内");
         assert!(by_sig.contains_key(&incoming), "**刚插入的那组必须在**");
-        // 淘汰的是**字典序最小**的 => 确定性
         assert!(
             !by_sig.contains_key(&sig("g00")),
             "应当淘汰字典序最小的 g00"
         );
-        // 已在表里的 sig 不该触发淘汰
         let present = by_sig.keys().next().cloned().expect("表非空（上面刚插过）");
         assert!(!evict_one_sig_group_with(
             &mut by_sig,
             &present,
             BELOW_SIG_GROUPS
         ));
-        // 没到上限时也不淘汰
         let mut small: std::collections::HashMap<Vec<String>, SigTiles> =
             std::collections::HashMap::new();
         small.insert(sig("only"), dummy());
@@ -10401,9 +9507,6 @@ mod by_sig_budget_tests {
 }
 
 /// **★ RAW 边界锁（设计 v3 §9.3）★**
-///
-/// 第一包边界：rawsrc 不进 `raster_mime_supported`。第二包起边界按 feature
-/// 入库也不能展开它，信号必须如实）。谁把两边的口径写串，这两条立刻红。
 #[cfg(test)]
 mod raw_boundary_tests {
     use super::{is_raw_source_mime, raster_mime_supported, JPEG_MIME, PNG_MIME, RAW_SOURCE_MIME};
@@ -10435,7 +9538,6 @@ mod raw_boundary_tests {
     }
 
     /// feature 开时挂接点可调用：垃圾字节必须走响亮的解码失败，
-    /// 不许 panic、不许静默产出空图（证明 §9.3 的入口真的接上了展开链）。
     #[cfg(feature = "raw")]
     #[test]
     fn develop_raw_source_rejects_garbage_bytes_loudly() {
@@ -10445,7 +9547,6 @@ mod raw_boundary_tests {
     }
 
     /// feature 关：含 rawsrc 的对象取图必须按设计 5.8 **响亮报错**
-    /// （不是 warning 跳过、不是落进「格式未实现」兜底）。
     #[cfg(not(feature = "raw"))]
     #[test]
     fn fetch_rawsrc_without_feature_is_the_loud_5_8_error() {
@@ -10473,7 +9574,6 @@ mod raw_boundary_tests {
     }
 
     /// feature 开：rawsrc 取图走线性路，且产物与直接 develop 逐值一致；
-    /// 记录缺失时缺省展开 + warning（设计 5.3）。
     #[cfg(feature = "raw")]
     #[test]
     fn fetch_rawsrc_with_feature_returns_linear_develop_output() {
@@ -10575,11 +9675,6 @@ mod quilt_degenerate_tests {
 }
 
 /// **canvas-brush 判定：新旧实现同结论锁**（`value_mentions_canvas_brush` 的等价性判据）。
-///
-/// 旧实现：`format!("{:?}{:?}", data, metadata).to_ascii_lowercase()` 后对整串做 6 次 `contains`。
-/// 新实现：逐**键**／逐**字符串值**比较（不分配）。本模块把旧表达式当作 oracle 逐例复算。
-///
-/// **变异**：删掉 `CANVAS_BRUSH_MARKERS` 任一项、或让 `contains_marker` 恒 `false`
 #[cfg(test)]
 mod canvas_brush_marker_tests {
     use super::{contains_marker, value_mentions_canvas_brush, CANVAS_BRUSH_MARKERS};
@@ -10649,9 +9744,6 @@ mod canvas_brush_marker_tests {
     }
 
     /// 调用点把 `data` 与 `metadata` **分别**判一次 ⇒ 与旧实现「两串拼起来再判」等价。
-    ///
-    /// 拼接口不会造出跨界的标记：`Debug` 的结尾必是 `"`／`}`／`]`／数字／
-    /// `true`/`false`/`null`，而开头必是 `"`／`{`／`[`／数字／`t`/`f`/`n`，
     #[test]
     fn data_and_metadata_are_scanned_independently_like_the_call_site() {
         let pairs = [
@@ -10683,7 +9775,6 @@ mod canvas_brush_marker_tests {
         assert!(!contains_marker("crayon", "oil"));
     }
 }
-
 
 #[inline(always)]
 fn cached_env_flag(slot: &'static std::sync::OnceLock<bool>, key: &str) -> bool {

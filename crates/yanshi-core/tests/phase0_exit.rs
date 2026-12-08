@@ -1,9 +1,4 @@
 //! Phase 0 出口条件与极端序列（设计文档 16 / 19）。
-//!
-//! - 极端原子序列：`create → supersede → revert(supersede) → revert(create) → reapply(create)`，
-//!   验证无孤儿对象与悬挂指针。
-//! - `revert → GC 周期 → reapply`，验证历史级 blob 取回正确（GC 不破坏可回放性）。
-//! - 10 万原子折叠 fuzz（`#[ignore]`，由 CI 的 `--ignored` 长跑作业执行）。
 
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -90,7 +85,6 @@ fn extreme_sequence_has_no_orphans_or_dangling_pointers() {
     assert_eq!(object.layer_id, "layer_1");
     assert!(result.state.layer_alive(&object.layer_id));
 
-    // 折叠结果与任意起点求值一致。
     for n in 0..=log.head_seq() {
         let evaluated = state_at(&log, n, &mut StateAtCache::new()).unwrap();
         assert!(evaluated.state.violations().is_empty(), "n={n}");
@@ -130,7 +124,6 @@ fn revert_gc_cycle_then_reapply_keeps_history_retrievable() {
     let state_with_patch = fold(&log);
     assert!(state_with_patch.active_blob_manifest().contains(&blob_hash));
 
-    // revert：blob 从活跃集掉到历史级。
     log.append(atom(
         AtomKind::Revert,
         "a_revert",
@@ -140,7 +133,6 @@ fn revert_gc_cycle_then_reapply_keeps_history_retrievable() {
     let reverted = fold(&log);
     assert!(!reverted.active_blob_manifest().contains(&blob_hash));
 
-    // GC 周期：历史级 blob 必须保留。
     let now = yanshi_core::now_ms() + 90 * 24 * 60 * 60 * 1000;
     let plan = plan_gc(
         &store,
@@ -169,7 +161,6 @@ fn revert_gc_cycle_then_reapply_keeps_history_retrievable() {
     assert!(report.deleted.is_empty());
     assert!(store.exists(&blob_hash));
 
-    // reapply：历史级 blob 取回成功，状态回到撤销前。
     log.append(atom(
         AtomKind::Reapply,
         "a_reapply",
@@ -221,7 +212,6 @@ fn fuzz_100k_atoms_keeps_all_invariants() {
         scenario.stats.rejections_by_code
     );
 
-    // 完整折叠（从空白起点重放全部原子）。
     let fold_started = Instant::now();
     let full = state_at(&scenario.log, head, &mut StateAtCache::new()).unwrap();
     let fold_elapsed = fold_started.elapsed();
@@ -236,7 +226,6 @@ fn fuzz_100k_atoms_keeps_all_invariants() {
         "增量维护的状态必须与完整折叠收敛"
     );
 
-    // GC 不破坏可回放性。
     let manifest = full.state.active_blob_manifest();
     let roots: BTreeSet<BlobHash> = scenario.log.blob_roots();
     let now = yanshi_core::now_ms() + 30 * 24 * 60 * 60 * 1000;
@@ -257,12 +246,9 @@ fn fuzz_100k_atoms_keeps_all_invariants() {
         assert!(scenario.store.exists(hash), "历史 blob {hash} 被误删");
     }
 
-    // 稳定性：重复求值一致（幂等性）。
     let again = state_at(&scenario.log, head, &mut StateAtCache::new()).unwrap();
     assert_eq!(again.state, full.state);
 
-    // `fold_atoms` 不带 declare_head 跳变语义（5.5 由 state@seq 承担），
-    // 因此只对同一输入的重复折叠断言幂等。
     let naive_a = fold_atoms(DocumentState::empty(), scenario.log.atoms());
     let naive_b = fold_atoms(DocumentState::empty(), scenario.log.atoms());
     assert_eq!(naive_a.state, naive_b.state);

@@ -1,9 +1,4 @@
 //! **工程包导入** ✓（与 `export_project` 配对 ✓ —— 用户当初报的正是"没有导入导出工程" ✓）。
-//!
-//! **本测试的核心是"往返之后像素一致"** ✓：导出 ⇒ 导入到**另一个工作区** ⇒ 两边各渲染一次 ⇒
-//! **逐字节比对** ✓。**为什么用像素而不是"导入成功了"** ✗：
-//! 一个只回了 `ok: true` 而内容其实丢了的导入 ✓ 与"接受了却没用"是同一类病 ✓
-//!（用户当初手工 zip 就得到过"预览全空白"的包 ✓）。
 
 mod common;
 use common::{registry};
@@ -17,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_imp_{}_{}", name, std::process::id()));
@@ -252,7 +246,6 @@ fn a_blob_whose_content_does_not_match_its_hash_is_refused() {
 }
 
 /// **有 blob 却没有 `blobs.encoding` ⇒ 拒绝** ✓（**不做"默认按明文读"的静默兜底** ✗）。
-///
 #[test]
 fn a_package_with_blobs_but_no_encoding_manifest_is_refused() {
     let root = temp_dir("no_manifest");
@@ -288,7 +281,6 @@ fn a_package_with_blobs_but_no_encoding_manifest_is_refused() {
 }
 
 /// **`import_project` 指定新 `doc_id` 时，元数据必须落在新文档的目录**（第 728 轮；外部审计 S-04）
-///
 #[test]
 fn importing_under_a_new_id_writes_meta_into_the_new_document_directory() {
     let root_a = temp_dir("meta728_a");

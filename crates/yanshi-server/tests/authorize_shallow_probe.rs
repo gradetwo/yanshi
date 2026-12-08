@@ -1,12 +1,4 @@
 //! 05 复审 NEW-C1：**未认证的鉴权请求不许触发全量日志读取与折叠**。
-//!
-//! 旧实现 `Workspace::authorize` 在查令牌**之前**就 `load_atoms`（读盘解析整份日志）
-//! ＋ `open_document`（全量折叠 ＋ 渲染缓存分配）⇒ 无效令牌的匿名请求也能逼服务端做全量 IO。
-//! 现在远端请求先走 meta.json 浅探针，通过后才付打开的代价。
-//!
-//! **变异可红**：把令牌检查挪回 `load_atoms` 之后（旧顺序）⇒
-//! 测试「无效令牌」「缺令牌」当场红（计数 ≠ 0）；「有效令牌仍要打开」保证输入
-//! 真的触发了重活路径（断言不是恒绿的安慰剂）。
 
 use std::path::PathBuf;
 use yanshi_server::token::TransportKind;
@@ -36,7 +28,6 @@ fn authorize_rejects_without_touching_the_atom_log() {
     let root = temp_root("doc");
     let _cleanup = Cleanup(root.clone());
     let doc_id = "auth_probe_doc";
-    // 第一个进程：建文档（创建原子落盘）＋ 签发 editor 令牌。
     let token = {
         let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
         ws.create_document(NewDocument::new(doc_id, 32, 32), "human:1", "s")

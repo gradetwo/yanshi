@@ -1,10 +1,4 @@
 //! `get_document` 的计数必须与 `list_objects` / `list_layers` **同一口径** ✓。
-//!
-//! 子 agent 实测（本轮的问题清单 ✓）：删掉 6 个图层之后**同一瞬间**，
-//! `get_document` 报 501 个对象 / 14 个图层 ✗，而 `list_objects`/`list_layers` 报 259 / 6 ✓。
-//! 根因：折叠层**保留墓碑**（`deleted_by` ✓ —— 这是"删除可撤销、日志可重放"的基础 ✓），
-//! 而 `summary_json` 直接数 `state.objects.len()` ✗ ⇒ 把墓碑也算了进去 ✓。
-//! 同一个界面里两个数不一致 ✓，用户会以为数据坏了 ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -19,8 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_file(&self.0);
     }
 }
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_summary", "human:1", "session:test")
@@ -136,7 +128,6 @@ fn the_document_summary_counts_live_entities_only() {
 }
 
 /// **关掉的文档也必须报出真实计数** ✓（回归测试 ✓ —— 修复前这里恒为 0 ✓）。
-///
 #[test]
 fn closed_documents_report_their_real_counts() {
     let mut root = std::env::temp_dir();
@@ -198,7 +189,6 @@ fn closed_documents_report_their_real_counts() {
 }
 
 /// **三条路的计数必须是同一个数** ✓（打开中 / 关闭后 / `get_document` ✓）。
-///
 #[test]
 fn list_and_summary_agree_on_live_counts_for_open_and_closed_documents() {
     let mut root = std::env::temp_dir();

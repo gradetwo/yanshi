@@ -1,14 +1,4 @@
 //! JPEG 解码（`jpeg-decoder` 纯 Rust 依赖 ✓）+ EXIF 方向最小解析 ✓。
-//!
-//! **为什么用外部依赖** ✓：JPEG 的 DCT/Huffman 解码器不在本仓库自研范围内 ✓
-//! （与 PSD 走 `ag-psd` 同理 ✓）。**依赖代价**：`jpeg-decoder 0.3`，纯 Rust、
-//! 传递依赖为 rayon 一系（rayon/rayon-core/crossbeam-*/either，见 Cargo.lock——
-//! 旧说法"传递依赖 0"与 lock 实测不符，以 lock 为准 ✓）、wasm32 可用 ✓。
-//!
-//! **语义**：
-//! - 只收 L8（灰度）与 RGB24（彩色）；CMYK32/L16 等 ⇒ `None`（**显式失败，不静默** ✓）
-//! - JPEG 无 alpha ⇒ alpha=255 ✓
-//! - EXIF Orientation（APP1）自动应用旋转/翻转 ✓（`jpeg-decoder` 不管 EXIF ✓）
 use std::io::Cursor;
 
 use jpeg_decoder::{Decoder, PixelFormat};
@@ -27,7 +17,6 @@ fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
             continue;
         }
         let marker = bytes[i + 1];
-        // 独立标记（RSTn/SO/EOI/TEM）没有长度字段。
         if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
             i += 2;
             continue;
@@ -36,7 +25,6 @@ fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
             return None; // EOI 之前没有 SOF
         }
         if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-            // SOF 载荷：长度 2 + 精度 1 + 高 2 + 宽 2。
             if i + 9 > bytes.len() {
                 return None;
             }
@@ -68,12 +56,10 @@ fn declared_size_within_limit(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// JPEG → RGBA8（与 `crate::png::decode_png` 返回口径一致 ✓）。
-///
 pub fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if !is_jpeg(bytes) {
         return None;
     }
-    // `decode()` 内部按 SOF 尺寸直接分配，解码**之后**再查就已经晚了。
     declared_size_within_limit(bytes)?;
     let mut decoder = Decoder::new(Cursor::new(bytes));
     let pixels = decoder.decode().ok()?;
@@ -112,8 +98,6 @@ pub fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// APP1 `Exif\0\0` 段里 IFD0 的 Orientation 标签（0x0112），最小解析。
-///
-/// 缺失/损坏/格式不对 ⇒ 1（正常）。返回 1..=8。
 pub fn exif_orientation(bytes: &[u8]) -> u8 {
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return 1;
@@ -125,7 +109,6 @@ pub fn exif_orientation(bytes: &[u8]) -> u8 {
         }
         let marker = bytes[pos + 1];
         pos += 2;
-        // 独立标记（无长度字段）与填充字节。
         if marker == 0xD8 {
             continue;
         }
@@ -135,7 +118,6 @@ pub fn exif_orientation(bytes: &[u8]) -> u8 {
         if marker == 0x00 {
             continue;
         }
-        // SOS 之后是图像数据，不再有文件头段。
         if marker == 0xDA {
             return 1;
         }
@@ -201,7 +183,6 @@ fn parse_exif_orientation(payload: &[u8]) -> Option<u8> {
         if read16(&tiff[entry..entry + 2]) != 0x0112 {
             continue;
         }
-        // Orientation 是 SHORT（类型 3）×1：值在 value 字段的前两个字节。
         let (ty, cnt) = (
             read16(&tiff[entry + 2..entry + 4]),
             read32(&tiff[entry + 4..entry + 8]),
@@ -218,10 +199,6 @@ fn parse_exif_orientation(payload: &[u8]) -> Option<u8> {
 }
 
 /// EXIF Orientation 变换（输出像素 (x,y) 取自源 (sx,sy)，按 EXIF 规范）。
-///
-/// 索引映射走内核共用实现 [`yanshi_core::orientation`]（RAW 展开链的 f32 路
-/// 用同一份，设计 5.7「应抽共用实现而非复制第二份」）；本函数只做 u8 RGBA
-/// 的搬运。返回（新宽，新高，新像素）。orientation 非法或长度不对 ⇒ 原样返回。
 pub fn apply_orientation(
     rgba: &[u8],
     width: u32,
@@ -297,22 +274,17 @@ mod tests {
 
     #[test]
     fn exif_orientation_parses_little_and_big_endian() {
-        // 小端 Orientation=6。
         let jpeg = fake_jpeg(&app1_payload(true, 6));
         assert_eq!(exif_orientation(&jpeg), 6);
-        // 大端 Orientation=3。
         let jpeg = fake_jpeg(&app1_payload(false, 3));
         assert_eq!(exif_orientation(&jpeg), 3);
     }
 
     #[test]
     fn exif_orientation_defaults_to_one_on_garbage() {
-        // 不是 JPEG。
         assert_eq!(exif_orientation(b"not a jpeg"), 1);
-        // APP1 不是 Exif 开头。
         let jpeg = fake_jpeg(b"nonsense payload");
         assert_eq!(exif_orientation(&jpeg), 1);
-        // 没有 APP1 段。
         assert_eq!(exif_orientation(&[0xFF, 0xD8, 0xFF, 0xD9]), 1);
     }
 
@@ -333,38 +305,30 @@ mod tests {
     #[test]
     fn orientation_transforms_pin_all_eight_cases() {
         let src = labeled(3, 2);
-        // 1：原样。
         let (w, h, out) = apply_orientation(&src, 3, 2, 1);
         assert_eq!((w, h), (3, 2));
         assert_eq!(out, src);
-        // 2：水平翻转。out(0,0) ← in(2,0) = 2。
         let (w, h, out) = apply_orientation(&src, 3, 2, 2);
         assert_eq!((w, h), (3, 2));
         assert_eq!(pixel_index(&out, w, 0, 0), 2);
         assert_eq!(pixel_index(&out, w, 2, 1), 3);
-        // 3：180°。out(0,0) ← in(2,1) = 5。
         let (w, _h, out) = apply_orientation(&src, 3, 2, 3);
         assert_eq!(pixel_index(&out, w, 0, 0), 5);
         assert_eq!(pixel_index(&out, w, 2, 1), 0);
-        // 4：垂直翻转。out(0,0) ← in(0,1) = 3。
         let (w, _h, out) = apply_orientation(&src, 3, 2, 4);
         assert_eq!(pixel_index(&out, w, 0, 0), 3);
-        // 5：转置（3×2 → 2×3）。out(0,0) ← in(0,0) = 0；out(1,2) ← in(2,1) = 5。
         let (w, h, out) = apply_orientation(&src, 3, 2, 5);
         assert_eq!((w, h), (2, 3));
         assert_eq!(pixel_index(&out, w, 0, 0), 0);
         assert_eq!(pixel_index(&out, w, 1, 2), 5);
-        // 6：顺时针 90°。out(0,0) ← in(0,1) = 3。
         let (w, h, out) = apply_orientation(&src, 3, 2, 6);
         assert_eq!((w, h), (2, 3));
         assert_eq!(pixel_index(&out, w, 0, 0), 3);
         assert_eq!(pixel_index(&out, w, 1, 2), 2);
-        // 7：逆转置。out(0,0) ← in(2,1) = 5。
         let (w, h, out) = apply_orientation(&src, 3, 2, 7);
         assert_eq!((w, h), (2, 3));
         assert_eq!(pixel_index(&out, w, 0, 0), 5);
         assert_eq!(pixel_index(&out, w, 1, 2), 0);
-        // 8：逆时针 90°。out(0,0) ← in(2,0) = 2。
         let (w, h, out) = apply_orientation(&src, 3, 2, 8);
         assert_eq!((w, h), (2, 3));
         assert_eq!(pixel_index(&out, w, 0, 0), 2);
@@ -460,10 +424,8 @@ mod tests {
 
     const PLAIN_JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQIBAQEBAQIBAQECAgICAgICAgIDAwQDAwMDAwICAwQDAwQEBAQEAgMFBQQEBQQEBAT/2wBDAQEBAQEBAQIBAQIEAwIDBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAT/wAARCAAEAAYDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD2P/gnz/yLv/c469/6pv8AZQr9V/Z9f8kNh/8AslMi/wDXl+Op/n9+23/5Qo8a/wDtIDOf/UvxLP/Z";
 
-    // 同图 + EXIF Orientation=6。
     const EXIF6_JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQIBAQEBAQIBAQECAgICAgICAgIDAwQDAwMDAwICAwQDAwQEBAQEAgMFBQQEBQQEBAT/2wBDAQEBAQEBAQIBAQIEAwIDBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAT/wAARCAAEAAYDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD2P/gnz/yLv/c469/6pv8AZQr9V/Z9f8kNh/8AslMi/wDXl+Op/n9+23/5Qo8a/wDtIDOf/UvxLP/Z";
 
-    // 8×8 灰度夹具：(i*37)%256 渐变（Pillow 生成；3×2 的极小灰度图 jpeg-decoder 会报
     const GRAY_JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQIBAQEBAQIBAQECAgICAgICAgIDAwQDAwMDAwICAwQDAwQEBAQEAgMFBQQEBQQEBAT/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/AOL8IfBrwr8Q/CuufsW/sW6t4f8ABf7JHgvw/dx/tk/tkx6rbeHPCvxU0rTraSXX9B0HxA7pb2vgq1t4bk6vrxlSPW44poYZV0RZ59f/AP/Z";
 
     fn approx(pixel: &[u8], expected: [u8; 3], tol: i32, label: &str) {
@@ -498,7 +460,6 @@ mod tests {
             assert_eq!(pixel[1], pixel[2], "灰度应 g=b：{pixel:?}");
             assert_eq!(pixel[3], 255);
         }
-        // 夹具是 (i*37)%256 渐变：第一个是 0（近黑）、第七个是 222（亮）。
         assert!(rgba[0] < 16, "第一像素应近黑：{}", rgba[0]);
         let seventh = rgba[6 * 4];
         assert!(seventh > 190, "第七像素应亮：{seventh}");

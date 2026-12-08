@@ -1,21 +1,10 @@
 //! `resolve_conflict`（设计 12.3 ✓ —— 设计把这一节写得**非常明确** ✓，含四种手段的展开表 ✓）。
-//!
-//! **设计原话** ✓：`resolve_conflict` 是**组合宏、不是新原子类型** ✓ —— **折叠器零改动** ✓。
-//! 本文件因此**不检查内核改动** ✗，而是检查：四种手段各自的**展开结果** ✓。
-//!
-//! **一处设计与本仓库模型的落差，如实记下** ✓：设计表写 `tombstone(我方原子)` 与
-//! `move(我方原子 → 正式图层)` ✓，但本仓库里**原子既不能墓碑化、归属也不可改**（日志追加式 ✓）。
-//! 工具因此用同一模型里的对应机制 ✓：让原子失效 = `Revert` ✓；搬移 = 对象型提交改对象的 `layer_id` ✓、
-//! 原子型提交（像素补丁 ✓）**改投正式图层重提交** ✓。本用例用**对象型**提交（`import_image`
-//! + `sampling: true` ✓，§12.3 认这种 ✓）⇒ 能对"移回正式图层"做强断言 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind};
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_rc", "human:1", "session:test")
@@ -225,9 +214,6 @@ fn discard_drops_both_and_merge_only_closes_the_conflict() {
             assert!(ours_gone, "discard 应撤销我们这一侧：{resolved}");
             assert_eq!(resolved["reverted_opponent"], json!(true), "{resolved}");
         } else {
-            // **`merge` 只关闭冲突标记** ✓（设计原话："上层手动编辑后自行提交；工具仅关闭冲突标记" ✓）。
-            //
-            // 所以真正该钉住的是：**工具没有主动撤销任何一方** ✓
             assert_eq!(
                 resolved["tombstoned_ours"],
                 json!(0),

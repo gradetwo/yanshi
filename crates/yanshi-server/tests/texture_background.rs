@@ -1,9 +1,4 @@
 //! **纹理背景** ✓（目标第 ② 件 ✓）。
-//!
-//! **它比"导入成图层"多做了什么** ✓：**自己沉到最底** ✓ ——
-//! `create_layer` 会把新层放在**最上面** ✗，而"背景"必须在**最下面** ✓
-//!（用户先前报过"图层顺序与预期不一致" ✓，根因之一就是新建层的落点 ✓）。
-//! ⇒ 这条测试专门断言**背景在最底** ✓。
 
 mod common;
 use common::{registry};
@@ -17,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_texbg_{}_{}", name, std::process::id()));
@@ -72,7 +66,6 @@ fn the_background_layer_goes_to_the_bottom() {
         call(&mut workspace, "create_layer", json!({ "layer_id": "art" }))["ok"],
         json!(true)
     );
-    // 用缺省图层参数 ✓ ⇒ 工具应当**自己新建并沉底** ✓。
     let made = call(
         &mut workspace,
         "texture_background",
@@ -242,7 +235,6 @@ fn the_warning_about_a_non_empty_layer_actually_fires() {
 }
 
 /// **给了 `region` ⇒ 只铺那一块，而且当"补丁"而不是"背景"** ✓。
-///
 #[test]
 fn a_region_makes_a_patch_that_does_not_get_pushed_to_the_bottom() {
     let root = temp_dir("patch");

@@ -1,13 +1,4 @@
 //! **两个写者不能悄悄写出重复 `seq`**（第 748 轮；台账三百三十的「根因待定」）
-//!
-//! **⇒ 症状**（外部 §238，1 小时工作受损）：一个原子与另一原子**同 `seq`** ⇒ `AtomLog::with_atoms`
-//!   拒绝加载 ⇒ **整份文档打不开** ✓（止血已做：打开时重编号 ✓；**根因一直待定** ✓）。
-//!
-//! **⇒ 本判据要回答的问题**：**两个 `Workspace` 指向同一个落盘根、各自打开同一文档、各画一笔**
-//!   ⇒ 磁盘上的 `atoms.jsonl` 会不会出现**重复 `seq`**？✓（台账里的候选 ①：两个进程各有自己的 `next_seq` ✓）
-//!
-//! **⇒ 判据**：上述情形跑完之后，重新打开该文档**必须成功**，且日志里的 `seq` **必须唯一** ✓。
-//! **变异**：让第二个写者复用陈旧的 `next_seq` ⇒ 红 ✓。
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
@@ -145,7 +136,6 @@ fn two_writers_on_the_same_root_do_not_duplicate_sequences() {
 }
 
 /// **删掉文档后，"上次看到的盘上长度"也必须被清掉**（第 767 轮）
-///
 #[test]
 fn deleting_a_document_clears_its_journal_length_cache() {
     let root = std::env::temp_dir().join(format!("yanshi_disklen_{}", std::process::id()));

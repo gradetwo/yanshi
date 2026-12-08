@@ -1,16 +1,4 @@
 //! **★ timelapse 的**增量重放驱动**✗ ★**（**第 249 轮 ✓）
-//!
-//! **∴ 为什么要有这个 lib ✗**（**而**不是把逻辑写在 `main.rs` 里 ✓）★**：
-//!   ＋ **∴ 判据要能**直接调它**✗** ⇒ **∴ 二进制里的函数**测试碰不到** ✓
-//!     ＋ **∴ 而**"增量帧必须等于整幅重渲"**是这次优化的**命门**✗
-//!       ⇒ **∴ 必须有**能红的测试**把它钉住** ✓ ★★
-//!   ＋ **∴ 而**浏览器那侧（PWA／web）将来要用**同一套逻辑**✗ ⇒ **∴ 放 lib 里**
-//!     才好被两边共用** ✓ ★
-//!
-//! **∴ 增量怎么算 ✗**：**内核每吃一个 atom 都会报**它脏了哪些 tile**（`last_dirty_tiles` ✓）
-//!   ＋ **∴ 我在**两次出帧之间**把它们**并起来**✗（**∴ 不假设内核会替我累积 ✓）
-//!     ⇒ **∴ 出帧时**只渲染那个并集的 bbox ✗ 再 blit 进一份**持久 RGBA 缓冲** ✓
-//!       ＋ **∴ 而**第一次（或没拿到脏信息时）**回退成整幅** ✓（**∴ 正确优先 ✗ 快其次 ✓）★★
 
 use std::collections::BTreeSet;
 
@@ -19,8 +7,6 @@ use yanshi_core::Bbox;
 use yanshi_wasm::{Kernel, KernelError};
 
 /// **RGBA8 → RGB24 ＋ 盒平均缩小，但只算"受影响的那块输出像素"**（第 556 轮）。
-///
-/// `out_rows` / `out_cols` 是**输出空间**的行、列范围（左闭右开）。
 pub fn scale_rgb_region(
     src: &[u8],
     src_size: (u32, u32),
@@ -117,7 +103,6 @@ pub struct Timeline {
     /// 上面那个缓冲的尺寸 ✓（变了就整幅重算 ✓）。
     scaled_dims: (u32, u32),
     /// **★★★ 两次出帧之间累计的脏 tile **集合** ✗ ★★★**（**第 249 轮续 ✓）
-    ///
     dirty: BTreeSet<(u32, u32)>,
     /// **画布背景色** ✓（从 `create_document` 里记下来 ✓）：还没放过任何对象时，
     background: [u8; 4],
@@ -174,7 +159,6 @@ impl Timeline {
     }
 
     /// **记背景色 ＋ 判断"还没放过对象"** ✓（第 620 轮）：`apply` 与
-    /// `apply_segment` 共用——它是 O(1) 的 JSON 读，不进热路径，段内仍逐原子记。
     fn note_atom_json(&mut self, atom_json: &str) {
         if let Ok(atom) = serde_json::from_str::<Value>(atom_json) {
             match atom.get("kind").and_then(Value::as_str) {
@@ -198,7 +182,6 @@ impl Timeline {
     }
 
     /// **吃一个 atom ✗ 并把它的脏 tile 并进待渲集合** ✓ ★
-    ///
     pub fn apply(&mut self, atom_json: &str) -> Result<Value, KernelError> {
         self.note_atom_json(atom_json);
         let out = self.kernel.apply_atom_json(atom_json)?;
@@ -209,11 +192,6 @@ impl Timeline {
     }
 
     /// **E2：吃一段 atom**（`main.rs` 按 `frame_every` 切段后调；段长缺省
-    /// = `frame_every`，不另引参数）。
-    ///
-    /// 记账仍逐原子做（见 [`Self::note_atom_json`]）；折叠与脏区一次走
-    /// `Kernel::apply_segment`（段内不克隆状态、脏 tile 一次并进待渲集合），
-    /// `frame()`／`frame_rgb_scaled()`／`stats` 的语义与逐原子路完全相同。
     pub fn apply_segment(&mut self, atom_jsons: &[String]) -> Result<Value, KernelError> {
         let mut atoms = Vec::with_capacity(atom_jsons.len());
         for atom_json in atom_jsons {
@@ -231,14 +209,12 @@ impl Timeline {
     }
 
     /// **E2 仪器**：折叠器计数（增量／续折／全量／重放原子数），见
-    /// [`yanshi_wasm::Kernel::fold_counters`]。
     #[must_use]
     pub fn fold_counters(&self) -> (usize, usize, usize, usize) {
         self.kernel.fold_counters()
     }
 
     /// **出一帧 ✗ 返回持久缓冲的 RGBA8（**整幅 ✓）★
-    ///
     pub fn frame(&mut self) -> Result<&[u8], KernelError> {
         let mut dirty = std::mem::take(&mut self.dirty);
         if !self.have_frame {
@@ -270,7 +246,6 @@ impl Timeline {
                 (y1 + 1).saturating_mul(self.tile).min(self.doc_h),
             ))
         };
-        //   ⇒ 判据 `blank_frames_are_background_not_full_renders`（`incremental_matches_full.rs` ✓）
         if self.only_document_and_layers {
             let pixel = self.background;
             for chunk in self.frame.chunks_exact_mut(4) {
@@ -292,7 +267,6 @@ impl Timeline {
             self.have_frame = true;
             return Ok(&self.frame);
         }
-        //     脏 8×8 tile ⇒ 被拆成 **8 条 1 行高的 run** ✗）⇒ 每条 run 都要一次 `render_region`，
         let mut runs: Vec<(u32, u32, u32)> = Vec::new(); // (y, x0, x1)
         let rows: BTreeSet<u32> = dirty.iter().map(|(_, y)| *y).collect();
         for y in rows {
@@ -338,8 +312,6 @@ impl Timeline {
     }
 
     /// **出一帧"降采样后的 RGB24"**（第 556 轮）：内部只更新**脏区对应的输出像素** ✓。
-    ///
-    /// **为什么快**：整幅缩小一次要 ~3.9 s（`4608×8192 → 960×1707` 实测），而每帧真正变的
     pub fn frame_rgb_scaled(&mut self, out_w: u32, out_h: u32) -> Result<&[u8], KernelError> {
         self.frame()?;
         if self.scaled_dims != (out_w, out_h)
@@ -410,10 +382,8 @@ impl Timeline {
                 let s = (src_row + col * 4) as usize;
                 let d = (dst_row + col * 4) as usize;
                 if s + 4 <= rendered.rgba8.len() && d + 4 <= self.frame.len() {
-                    //     `out_a = sa + da·(1-sa)`、`out_c = (sc·sa + dc·da·(1-sa)) / out_a`
                     let mut src = [0u8; 4];
                     src.copy_from_slice(&rendered.rgba8[s..s + 4]);
-                    //   **⇒ 为什么基准该是背景**：`render_region` 返回的是「这一区域**现在**应该长什么样」✓
                     let base = self.background;
                     self.frame[d..d + 4].copy_from_slice(&over_pixel(base, src));
                 }
@@ -446,9 +416,6 @@ impl Timeline {
 }
 
 /// **一个像素的 `over` 合成**（非预乘 RGBA）✓ —— 第 1575 轮抽成**纯函数**，于是**可单测** ✓
-///
-///   * `src.a == 0` ⇒ **原样返回 dst**（透明的东西不该改变任何像素）✓
-///   * `src.a == 255` ⇒ **原样返回 src**（不透明的东西完全盖住）✓
 #[must_use]
 pub fn over_pixel(dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
     let sa = f32::from(src[3]) / 255.0;
@@ -576,7 +543,6 @@ mod scaled_bench {
     use super::scale_rgb_region;
 
     /// **量一下"只算脏区"到底省多少**（`--nocapture` 时打印）。
-    /// 4608×8192 → 960×1707 的画布上，一个 256×256 的脏区对应约 53×53 个输出像素。
     #[test]
     fn dirty_region_scaling_is_much_cheaper_than_full() {
         let (sw, sh, ow, oh) = (4608u32, 8192u32, 960u32, 1707u32);

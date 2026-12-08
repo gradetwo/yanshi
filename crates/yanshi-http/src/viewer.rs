@@ -1,17 +1,6 @@
 //! 最小 Web 查看器（设计文档 6.2 / 7 章 / 10 章 / 12.8）。
-//!
-//! 单页 HTML + 内联 JS，无任何前端依赖：
-//!
-//! - 通过 `POST /api/documents` 打开/新建文档，把 capability token 放进 URL；
-//! - 通过 WebSocket 订阅：控制流（全部原子元数据）实时进入日志面板，
-//!   数据流（tile/缩略图）按视口驱动重渲染；
-//! - 画笔/矩形/椭圆直接调用工具层，服务端返回 10.1 响应与预览地址；
-//! - 撤销/重做走 `revert` / `reapply`，时间旅行走 `revert_to`。
-//!
-//! 该页面是 Phase 1 的「最小 Web 查看器」交付物；完整编辑器属后续阶段。
 
 /// 查看器页面（HTML + CSS + JS）。
-/// **发页面时把只读工具清单注入进去** ✓ —— 来源是 `yanshi-server` 的 `ALL_TOOLS` ✓，
 pub fn page_with_read_tools() -> String {
     let names: Vec<String> = yanshi_server::tools::ALL_TOOLS
         .iter()
@@ -1219,8 +1208,6 @@ const PAGE_TAIL_B: &str = r##"</script>
 "##;
 
 /// **整页模板** ✓ —— **瘦身后**：CSS、双语词表与三份过程视频资产都走**同源外链**
-/// （`/viewer.css`／`/i18n.js`／`/mp4-lite.js`／`/webm-lite.js`／`/timelapse-local.js`，
-///
 fn page_template() -> String {
     let raw = [
         PAGE_HEAD,
@@ -1233,9 +1220,6 @@ fn page_template() -> String {
 }
 
 /// **合成时剥离 HTML 注释** ✓（本轮瘦身）—— 标记常量里的说明注释是**给读源码的人看的文档**，
-/// 随页面出厂只占字节（实测三段常量里 77 段、约 38 KB）。源头一个字不动，只剥**发出形态**：
-/// 逐段扫描，`<script>…</script>` 区块**原样保留**（脚本内容不是标记，里面的 `<!--` 形
-/// 行为不变的依据：HTML 注释不产生 DOM 节点、不影响渲染与脚本执行；剥离不增删任何空白
 fn strip_html_comments(template: &str) -> String {
     let bytes = template.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1281,7 +1265,6 @@ pub fn app_script() -> &'static str {
 }
 
 /// **★ 极简 MP4 封装器资产 ✗ ★**（**第 249 轮 ✓）
-///
 pub fn mp4_script() -> &'static str {
     include_str!("../assets/mp4-lite.js")
 }
@@ -1335,7 +1318,6 @@ mod tests {
     }
 
     /// **★★★ 过程视频的三份资产是**外链**资产 ✗ ★★★**（第 249 轮立的是「独立成块内联」；
-    ///
     #[test]
     fn the_timelapse_assets_are_external_assets_loaded_before_the_main_script() {
         let page = page_template();
@@ -1486,7 +1468,6 @@ mod tests {
         ] {
             assert!(page_template().contains(needle), "查看器缺少 {needle}");
         }
-        // 无外部依赖（不加载 CDN 脚本或字体）。
         assert!(!page_template().contains("http://cdn"));
         assert!(!page_template().contains("https://cdn"));
         assert!(!page_template().contains("<script src=\"http"));
@@ -1510,9 +1491,6 @@ mod tests {
     }
 
     /// 回归：内联脚本里 `const preview = $("preview")` 与 `async function preview()`
-    /// 曾经同名冲突，导致整页 JS 直接 SyntaxError（浏览器里白屏）。
-    ///
-    /// 只检查**顶层**（花括号深度 0）声明：函数/块内的同名变量是合法的遮蔽。
     #[test]
     fn viewer_script_has_no_duplicate_top_level_declarations() {
         let mut script = String::new();
@@ -1532,7 +1510,6 @@ mod tests {
         let mut names: Vec<&str> = Vec::new();
         let mut depth: i32 = 0;
         for raw_line in script.lines() {
-            // 去掉行注释后统计花括号深度（跳过字符串字面量里的括号）。
             let line = match raw_line.split_once("//") {
                 Some((code, _)) if !code.contains('"') && !code.contains('\'') => code,
                 _ => raw_line,
@@ -1587,10 +1564,6 @@ mod tests {
             duplicates.is_empty(),
             "查看器脚本顶层存在重复声明（会导致 SyntaxError）：{duplicates:?}"
         );
-        // **JS ↔ wasm 接口面一致性**：查看器里调用的每个 `state.kernel.<方法>` 都必须在
-        // wasm 绑定里真实存在。实际缺陷：查看器长期调用 `render_region_direct_rgba`，而该方法
-        // 从未实现 —— 浏览器抛 "not a function" 被事件处理器吞掉，表现为「拖动无反馈、
-        // 操作后画布空白」。这类名字不匹配在 Rust 侧编译期发现不了，必须在这里拦住。
         let wasm_bindings = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yanshi-wasm/src/lib.rs"),
         )
@@ -1608,7 +1581,6 @@ mod tests {
                 .chars()
                 .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
                 .collect();
-            // 只检查方法调用（后面紧跟括号），跳过属性读取。
             if rest[name.len()..].starts_with('(')
                 && !name.is_empty()
                 && !exported.contains(&name.as_str())

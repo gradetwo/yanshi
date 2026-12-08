@@ -1,18 +1,4 @@
 //! **解码位图缓存不得改变像素** ✓（性能修复的正确性判据 ✓）。
-//!
-//! 背景：一份带位图补丁（`raster_patch` ✓）的文档，在**每一次**渲染时都会
-//! `store.get` ＋ 解压相交的每个补丁 ✓ ⇒ 一张覆盖整幅画布的背景补丁每笔都被
-//! 完整解压一遍 ✓（外部性能报告里那个恒定 ~11 s ✓）。修复是**跨渲染缓存已解码的
-//! 字节** ✓（`Renderer::bitmap_cache_stats` ✓）—— 而缓存最怕的是"给出与冷路径
-//! 不同的像素" ✗（内容寻址让这不可能 ✓，但**判据要自己说出来** ✓，不靠推理 ✓）。
-//!
-//! **判据（能红 ✓）**：同一个区域
-//! ① 冷缓存渲染 ✓、② 另一块先渲染把缓存捂热再渲染同一块 ✓、
-//! ③ 换一个全新渲染器（冷缓存）渲染同一块 ✓
-//! —— 三者必须**逐字节相同** ✓。
-//!
-//! **变异（让它红）** ✗：把缓存里存下的字节改一个（例如解压后把某个像素 +1 ✓）
-//! ⇒ ②与①③立刻不同 ⇒ 本条红 ✓。
 
 use serde_json::json;
 use yanshi_core::blob::{stage_blob, MemoryBlobStore};
@@ -100,8 +86,6 @@ fn the_decoded_bitmap_cache_never_changes_pixels() {
     let grid = TileGrid::new(side, 64, 64).unwrap();
     let whole = Bbox::new(0.0, 0.0, side as f64, side as f64);
 
-    // ① 冷缓存：同一台渲染器第一次渲染整幅。
-    //
     let mut reused = Renderer::new(grid.clone()).with_max_workers(1);
     let cold = reused.render_region(&state, &store, whole).unwrap().rgba8;
     assert_eq!(
@@ -124,7 +108,6 @@ fn the_decoded_bitmap_cache_never_changes_pixels() {
     );
     let warm = reused.render_region(&state, &store, whole).unwrap().rgba8;
 
-    // ③ 全新渲染器（冷缓存）渲染整幅。
     let mut fresh = Renderer::new(grid).with_max_workers(1);
     let fresh_bytes = fresh.render_region(&state, &store, whole).unwrap().rgba8;
 

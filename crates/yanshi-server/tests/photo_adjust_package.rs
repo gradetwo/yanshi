@@ -1,13 +1,9 @@
 //! 包 B（2026-10-21）服务端集成测试：vibrance 两层对齐的全链往返、
-//! `get_histogram` 三种作用域、`apply_adjustments` 批量配方的原子校验。
-//!
-//! 断言口径：精确数值与恒等/非恒等关系，不许只断「不报错」。
 
 mod common;
 use common::{workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
-
 
 fn make_registry() -> ToolRegistry {
     ToolRegistry::with_profiles(&Profile::ALL)
@@ -75,8 +71,6 @@ fn add_adjustment(
 }
 
 /// **vibrance 全链往返**：经工具建 → 渲染必须是真 Vibrance（与 saturation 恒等对照不同）→
-/// `list_effects` 读回的名字再提交，渲染逐像素不变（不被偷换）→ 旧别名也可达且同结果、
-/// 别名的参数域与规范名一致（amount=9 必须被拒）。
 #[test]
 fn vibrance_end_to_end_is_reachable_and_roundtrips() {
     let mut ws_sat = workspace();
@@ -91,7 +85,6 @@ fn vibrance_end_to_end_is_reachable_and_roundtrips() {
         "saturation(amount=1) 应恒等（对照基线）"
     );
 
-    // 实验组：vibrance(amount=1) 对低饱和色非恒等（蓝通道明显下降）。
     let mut ws_vib = workspace();
     doc_with_low_saturation_fill(&mut ws_vib, "doc_vib");
     let added = add_adjustment(&mut ws_vib, "doc_vib", "vibrance", json!({"amount": 1.0}));
@@ -127,7 +120,6 @@ fn vibrance_end_to_end_is_reachable_and_roundtrips() {
         "读回再提交的渲染必须逐像素一致（往返不被偷换）"
     );
 
-    // 旧别名 vibrance_natural：可达、同结果；且参数域与规范名一致（amount=9 被拒）。
     let mut ws_alias = workspace();
     doc_with_low_saturation_fill(&mut ws_alias, "doc_alias");
     let alias_added = add_adjustment(
@@ -189,7 +181,6 @@ fn get_histogram_scopes_report_exact_buckets() {
         registry.call(&mut ctx, "get_histogram", &args)
     };
 
-    // 文档作用域（缺省）：32 像素，16 黑 16 白。
     let doc = call(&mut ws, json!({}));
     assert_eq!(doc["ok"], json!(true), "{doc}");
     assert_eq!(doc["scope"], json!("document"));
@@ -204,7 +195,6 @@ fn get_histogram_scopes_report_exact_buckets() {
     assert_eq!(doc["summary"]["r"]["max"], json!(255));
     assert_eq!(doc["summary"]["r"]["p95"], json!(255));
 
-    // 区域作用域：左半纯黑、右半纯白。
     let left = call(&mut ws, json!({"region": {"x": 0, "y": 0, "w": 4, "h": 4}}));
     assert_eq!(left["scope"], json!("region"));
     assert_eq!(left["pixels"], json!(16));
@@ -216,8 +206,6 @@ fn get_histogram_scopes_report_exact_buckets() {
     assert_eq!(right["summary"]["r"]["mean"], json!(255.0));
     assert_eq!(right["summary"]["r"]["median"], json!(255));
 
-    // 图层作用域：走既有单层渲染出口（`render_region_raw_layer`）——它仍合成在文档
-    // 「别的图层不参与」。断它实测的精确口径，不按想象中的透明口径写。
     let layer = call(&mut ws, json!({"layer_id": "L"}));
     assert_eq!(layer["scope"], json!("layer"));
     assert_eq!(layer["pixels"], json!(32));
@@ -229,7 +217,6 @@ fn get_histogram_scopes_report_exact_buckets() {
     assert_eq!(layer["channels"]["r"][255], json!(16));
     assert_eq!(layer["channels"]["a"][255], json!(32));
 
-    // 不存在的图层要报错，不许静默回全文档。
     let missing = call(&mut ws, json!({"layer_id": "nope"}));
     assert_eq!(missing["ok"], json!(false), "{missing}");
     assert_eq!(missing["error_code"], json!("reference_not_found"));
@@ -268,7 +255,6 @@ fn apply_adjustments_is_ordered_and_atomic_on_invalid() {
             .collect()
     };
 
-    // 合法 3 项：落成 3 个、顺序与配方一致。
     let applied = {
         let mut ctx = context(&mut ws, "doc_adj");
         registry.call(
@@ -301,7 +287,6 @@ fn apply_adjustments_is_ordered_and_atomic_on_invalid() {
         "落成顺序必须与配方顺序一致"
     );
 
-    // 第 2 项类型非法：第 1 项再合法也不许落成，总数不变，报错指明「第 2 项」。
     let rejected = {
         let mut ctx = context(&mut ws, "doc_adj");
         registry.call(
@@ -322,7 +307,6 @@ fn apply_adjustments_is_ordered_and_atomic_on_invalid() {
     assert!(detail.contains("第 2 项"), "报错必须指明是第几项：{detail}");
     assert_eq!(effect_types(&mut ws).len(), 3, "非法配方整组不落成");
 
-    // 第 1 项参数越界（saturation amount 上限 8）：同样整组不落成、指明「第 1 项」。
     let rejected_param = {
         let mut ctx = context(&mut ws, "doc_adj");
         registry.call(
@@ -341,7 +325,6 @@ fn apply_adjustments_is_ordered_and_atomic_on_invalid() {
     assert!(detail.contains("第 1 项"), "报错必须指明是第几项：{detail}");
     assert_eq!(effect_types(&mut ws).len(), 3, "参数非法的配方整组不落成");
 
-    // 空配方与不存在的图层都要报错。
     let empty = {
         let mut ctx = context(&mut ws, "doc_adj");
         registry.call(

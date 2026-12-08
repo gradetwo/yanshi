@@ -1,19 +1,9 @@
 //! Phase 4b 验收：**标注 → AI 解析 → AI 建议 → 人类接受 → 应用 → 状态更新**。
-//!
-//! 设计 13.4（第 976 行）规定的工作流：
-//! 「人类标注 → AI 解析 → AI 建议 → 人类预览 → 接受/拒绝 → 应用 → 状态更新」；
-//! AI 侧通过 `list_annotations(status=pending)` 或 WS 事件感知新标注（第 976 行）。
-//! 设计 12.6：`accept_suggestion → reapply`、`reject_suggestion → 记录原因`。
-//!
-//! 本测试把这条链**逐段断言**，任何一段断裂都会失败 ✓（此前的经验：能力常常已经存在，
-//! 但缺少一次端到端验证，真实缺口就藏在中间某一段 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_ann", "human:1", "session:test")
@@ -37,7 +27,6 @@ fn annotation_to_ai_suggestion_to_acceptance() {
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
     }
 
-    // ① 人类标注：区域 + 意图 + 文字说明。
     let annotation = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -59,7 +48,6 @@ fn annotation_to_ai_suggestion_to_acceptance() {
         .expect("create_annotation 应返回标注 id")
         .to_owned();
 
-    // ② AI 侧轮询：pending 列表里必须能看到它（设计指定的感知方式）。
     let pending = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "list_annotations", &json!({"status": "pending"}))
@@ -76,7 +64,6 @@ fn annotation_to_ai_suggestion_to_acceptance() {
         "pending 列表应包含刚创建的标注：{pending}"
     );
 
-    // ③ AI 提出**可执行补丁**（设计：suggest 携带 patch 步骤）。
     let suggestion = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -99,7 +86,6 @@ fn annotation_to_ai_suggestion_to_acceptance() {
         .expect("suggest 应返回建议 id")
         .to_owned();
 
-    // ④ 标注应记下这条建议的来源（设计 4.6 的 `suggestion_id` 字段）。
     let linked = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -134,7 +120,6 @@ fn annotation_to_ai_suggestion_to_acceptance() {
         "接受建议后应真实产生对象（此前 {before}，之后 {after}）—— patch 必须被重放"
     );
 
-    // ⑥ 状态更新：关联标注应变为 resolved，并记录 resolved_by（设计 12.6 + 4.6）。
     let resolved = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -155,7 +140,6 @@ fn annotation_to_ai_suggestion_to_acceptance() {
 }
 
 /// 拒绝分支：`reject_suggestion` 必须记录原因，并把关联标注置为 `rejected`
-/// （设计 12.6：`reject_suggestion → 记录原因`；4.6 的三态里 rejected 不参与 resolved 口径）。
 #[test]
 fn rejecting_a_suggestion_marks_the_annotation_rejected() {
     let mut workspace = workspace();

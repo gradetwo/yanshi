@@ -1,17 +1,4 @@
 //! **位图选区（`create_mask{kind:bitmap}` → `create_selection{from_mask}`）必须能裁剪**。
-//!
-//! **实测的缺陷**（第 2665 轮）：`clip_to_selection` 指向位图选区时
-//! `ok:true` 却 **`painted_pixels_clipped=0`、`clip_coverage=0.0`** ⇒ **一个像素都不落** ✗
-//! （他们 `E1742` 一族是同一处）。
-//!
-//! **两处根因（同一族，第三次）**：
-//! ① 选区的 `bbox` 是**数组** `[x,y,w,h]`，而裁剪那段只按**对象**读 ⇒ 读出 `(0,0,0,0)` ⇒ 裁剪框空 ✗；
-//! ② 真正查表那一步（`SelectionShape::parse_geom`）**只认 `blob`**，而选区存的是 **`blob_hash`**
-//!    ⇒ `mask=None` ⇒ 覆盖率恒 0 ✗（注册那边早就两种键都收了 ✓）。
-//!
-//! **判据断结构量**（两个方向成对 ✓）：
-//! ① 蒙版**不透明**的那一半必须有墨（`painted_pixels_clipped > 0` ＋ 采样点非白）；
-//! ② 蒙版**透明**的那一半必须一点墨都没有（否则就是「按 bbox 裁剪」✗）。
 
 mod common;
 use common::call_ctx as call;
@@ -23,13 +10,11 @@ fn workspace() -> Workspace {
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_bitmap_clip", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 /// 64×64 的蒙版位图：**左半不透明**（alpha 255）、**右半全透明**（alpha 0）。
 fn mask_bytes() -> Vec<u8> {

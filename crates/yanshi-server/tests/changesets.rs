@@ -1,14 +1,9 @@
 //! **变更集** ✓（设计 793）—— "**把接下来这一串动作打包 ✓，不满意就整体撤销**" ✓。
-//!
-//! **为什么有这条测试** ✓：`begin/commit/abort/get_changesets/revert_changeset` 此前在查看器里**零引用** ✗
-//! ⇒ 用户拿不到"**成组撤销**"这个能力 ✓。先把行为钉死 ✓，再让它出现在界面上 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_cs", "human:1", "session:test")
@@ -59,7 +54,6 @@ fn a_committed_changeset_is_listed_with_its_atoms() {
     assert_eq!(listed["ok"], json!(true), "{listed}");
     let changesets = listed["changesets"].as_array().expect("应返回 changesets");
     assert_eq!(changesets.len(), 1, "应当只有刚提交的一个：{listed}");
-    // **变更集里应当包含那两条 create_layer** ✓（外加 begin 自己 ✓）。
     let kinds = changesets[0]["kinds"].as_array().expect("应有 kinds");
     let create_layers = kinds
         .iter()

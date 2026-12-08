@@ -1,19 +1,8 @@
 //! **笔迹日志的每条都要带 `message`**（第 723 轮；外部审计 S-02 第 ① 组）
-//!
-//! **⇒ 缺陷**：`Atom::message` 一直存在 ✓（`get_atom` 一直在回 ✓），
-//!   而 `get_stroke_log` 的条目**没有这个字段** ✗ ⇒ 说明文字在日志视图里**不可见** ✓
-//!   ⇒ 只能一条条 `get_atom` 去翻 ⇒ 等于没有 ✓。
-//!
-//! **⇒ 判据**：每一条**都有** `message` 键 ✓（值是 `null` 也合格 ✓）；
-//!   并且**那个键真的来自原子**（不是常量 `null`）—— 用「同一批里两笔不同」证明不了，
-//!   所以这里只钉「键存在」，由变异（删掉那行 ⇒ 键消失）保证它测的是那段代码 ✓。
-//! **变异**：把 `"message": atom.message,` 删掉 ⇒ 第一条红 ✓。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_slog_msg", "human:1", "session:test")

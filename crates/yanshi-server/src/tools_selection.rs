@@ -1,15 +1,8 @@
 //! **选区工具**（`create_selection` / `delete_selection` + 它们用的 `selection_area_px`）。
-//!
-//! **为什么拆出来**（色彩体系规划 **Phase 2**）：`tools.rs` 已超 30000 行。
-//! 本模块是**纯搬运**：行为**零变化**（全量测试通过即验收）。
-//!
-//! **依赖**：`use super::*` 拿 `tools.rs` 的公共 helper（同 crate 子模块可访问私有项）。
 
 use super::*;
 
 /// 把 `rect`／`ellipse`／`circle` 选区形状里的**数组写法** `bbox: [x, y, w, h]`
-///
-/// 只碰这三种形状：`bitmap` 的 `bbox` **本来就该是数组**（`selection_shape_bbox` 的
 fn normalize_bbox_shape(shape: &mut Value) -> Result<()> {
     let kind = shape
         .get("kind")
@@ -55,8 +48,6 @@ fn normalize_bbox_shape(shape: &mut Value) -> Result<()> {
 /// 创建蒙版：内核按形状覆盖率调制图层 alpha（支持羽化与反选）。
 pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let selection_id = require_str(args, "selection_id")?;
-    // Q2：`from_mask` 一键转换（传 mask_id）：克隆该蒙版的 shape/feather/invert/blobs/patches。
-    // 显式传的 shape/feather/invert 优先于蒙版的值。
     #[allow(clippy::type_complexity)]
     let from_mask_shape: Option<(Value, f64, bool, Vec<String>, Vec<Value>)> =
         if let Some(mask_id) = optional_str(args, "from_mask") {
@@ -81,7 +72,6 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
             None
         };
     let mut shape = if let Some((s, _, _, _, _)) = &from_mask_shape {
-        // from_mask 时 shape 可选：没传就用蒙版的。
         if args.get("shape").and_then(Value::as_object).is_some() {
             require_object(args, "shape")?.clone()
         } else {
@@ -90,7 +80,6 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     } else {
         require_object(args, "shape")?.clone()
     };
-    //   **⇒ 现象**：`create_selection(shape.kind=spiral)` 回 `ok=true` ✗ ⇒ 而**没有任何工具认领它**
     if from_mask_shape.is_none() {
         let kind = shape
             .get("kind")
@@ -134,28 +123,12 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     {
         return Err(crate::tools::err_detail!(InvalidArgument, "shape 必须带 kind（rect/ellipse/polygon/path），from_mask 时可省略".to_owned()));
     }
-    // **`bbox` 的两种写法必须在入口归一**（实测缺陷 ✓）：工具面别处到处是**数组**包围盒
-    // （`export_png`/`render_region` 的 `region: [0,0,64,64]` ✓、位图选区的 `shape.bbox` ✓）
     normalize_bbox_shape(&mut shape)?;
-    // F2：kind=path 的选区形状在入口处理 `d` 语法糖（与 `create_mask` 同
-    // 口径，只用既有 `parse_svg_d` 一份解析器）：d 转 subpaths 并摘掉
-    // （落库只存结构化形态），再走渲染层同一份校验
-    // （`object::parse_path_subpaths`）——此前带 d 的选区形状落库后在
-    // 渲染层被判非法、静默退化成空选（v8 实测只能先建蒙版中转）。
-    // 带 `object_id` 的是引用形态（校验归引用解析侧），不在这里验。
     let path_kind = shape
         .get("kind")
         .or_else(|| shape.get("type"))
         .and_then(Value::as_str)
         == Some("path");
-    // A1：`shape:{kind:"path", object_id}` 引用已有 path 对象建选区——与
-    // `create_mask` 的 object_id **同一口径**：二选一（与 subpaths / d 同给
-    // 报错）、引用先验存在性 / 存活 / 是 path 形状（复用蒙版的同一份
-    // `validate_mask_path_shape`，不许写第二套）、坏 id 明确报错不静默回退。
-    // 与蒙版的差别只在落库形态：蒙版在渲染期按引用现解（`mask_path_coverage`
-    // 拿得到文档状态），而选区覆盖率走无状态的 `SelectionShape::from_value`
-    // 留痕来源），渲染口径因此与内联写法逐像素同源；被引用对象之后再改，
-    // 本选区不跟随（要跟随请用 create_mask 的引用形态）。
     if path_kind && shape.get("object_id").is_some() {
         if shape.get("subpaths").is_some() || shape.get("d").is_some() {
             return Err(crate::tools::err_detail!(InvalidArgument, "shape 的 object_id 与 subpaths / d 只能给一个（二选一）".to_owned()));
@@ -234,7 +207,6 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
     if let Some(linked) = optional_str(args, "linked_layer") {
         payload["linked_layer"] = json!(linked);
     }
-    // Q2：from_mask 时携带蒙版的 blobs 与 patches。
     if let Some((_, _, _, blobs, patches)) = &from_mask_shape {
         if !blobs.is_empty() {
             payload["refs"] = json!({ "blobs": blobs });
@@ -243,11 +215,6 @@ pub(super) fn write_create_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
             payload["patches"] = Value::Array(patches.clone());
         }
     }
-    // 落盘是 `state.selections.insert(…)`（覆盖式），而 spec 承诺的是「组合」。
-    //   （真正的布尔合并见 docs/design/brush-capability-gap.md 三百二十七节的 4 步清单，
-    //     第 1、4 步已完成，第 2、3 步待做。）
-    // 三条 mode **同一条路线**（不许分叉）：光栅化旧形状 → 光栅化新形状 → 按 mode 合成 →
-    // L8 PNG → 注册 → 把 payload 的 shape 换成 `{kind:"bitmap", bbox, blob}`。
     if mode != "new" {
         let state = document_state(ctx)?;
         if let Some(existing) = state.selections.get(&selection_id) {
@@ -282,12 +249,6 @@ pub(super) fn write_delete_selection(ctx: &mut ToolContext<'_>, args: &Value) ->
 }
 
 /// 选区面积（像素）与其是否**只能取近似**。
-///
-/// `selection.shape` 是落盘后的 JSON（`rect`／`polygon`／`bitmap`），不是 `SelectionShape`
-/// - `rect`：`w * h`，**精确**
-/// - `ellipse`：`π * (w/2) * (h/2)`，**精确**（相对解析式）
-/// - 其余（`polygon`／`bitmap`）：**算不出来** ⇒ 返回 `(0.0, false)`
-///   ⇒ 调用方必须看第二个返回值，不许把 0 当成「空选区」（**静默降级**那条规矩）。
 pub(super) fn selection_area_px(ctx: &mut ToolContext<'_>, shape: &Value) -> (f64, bool) {
     let kind = shape.get("kind").and_then(Value::as_str).unwrap_or("");
     let source = shape.get("bbox").filter(|v| v.is_object()).unwrap_or(shape);
@@ -299,7 +260,6 @@ pub(super) fn selection_area_px(ctx: &mut ToolContext<'_>, shape: &Value) -> (f6
             true,
         ),
         "bitmap" => {
-            // 位图选区（布尔合并 / smart_select 产出）：解 L8 blob，数非零像素。
             let Some(text) = shape
                 .get("blob")
                 .or_else(|| shape.get("blob_hash"))
@@ -382,7 +342,6 @@ pub(super) fn selection_area_px(ctx: &mut ToolContext<'_>, shape: &Value) -> (f6
     }
 }
 
-
 /// 对 `[x, y]` 形式的 JSON 坐标点原地施加仿射（非该形态的值不动）。
 fn affine_json_point(value: &mut Value, apply: &dyn Fn(f64, f64) -> (f64, f64)) {
     if let Some(arr) = value.as_array_mut() {
@@ -397,15 +356,9 @@ fn affine_json_point(value: &mut Value, apply: &dyn Fn(f64, f64) -> (f64, f64)) 
 }
 
 /// 选区变换（`transform_selection`）：Q1 双轨制。
-///
-/// 纯几何选区（`patches` 为空且 `kind != "bitmap"`）在 JSON 几何层原地精确变换；
-/// 位图选区（`kind == "bitmap"` 或 `patches` 非空）做逆向双线性重采样。
-/// `feather` 乘面积缩放因子 `sqrt(|sx*sy|)`，`invert`/`mode`/`id` 不动。
-/// 通过 `AtomKind::UpdateSelection` 提交。
 pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let selection_id_in = require_str(args, "selection_id")?;
     let state = document_state(ctx)?;
-    // 解析 selection_id（含 "latest"：按 created_by 取最新；必须用 map 的 key）。
     let selection_id = if selection_id_in == "latest" {
         let mut ordered: Vec<(&String, &yanshi_core::Selection)> = state
             .selections
@@ -426,7 +379,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         return Err(crate::tools::err_detail!(ReferenceNotFound, format!("选区 {selection_id} 已删除")));
     }
 
-    // ---- 参数 ----
     let (dx, dy) = args
         .get("translate")
         .and_then(Value::as_array)
@@ -468,7 +420,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
     let bbox = selection_shape_bbox(&shape).ok_or_else(|| {
         crate::tools::err_detail!(InvalidArgument, format!("选区 {selection_id} 的形状无法解析包围盒（kind={kind}）" ))
     })?;
-    // pivot 缺省为包围盒中心。
     let (px, py) = args
         .get("pivot")
         .and_then(Value::as_array)
@@ -487,16 +438,12 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
     let m = selection_affine(dx, dy, sx, sy, theta, px, py);
     let apply =
         |x: f64, y: f64| -> (f64, f64) { (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]) };
-    // feather 按面积缩放因子调整（专家方案）；invert 不动。
     let new_feather = sel.feather * (sx.abs() * sy.abs()).sqrt();
 
     let is_bitmap = kind == "bitmap" || !sel.patches.is_empty();
     let new_shape: Value;
     let note: String;
     if is_bitmap {
-        // ---- 位图轨：逆向双线性重采样 ----
-        // 源位图：kind=="bitmap" 时读 shape.blob；几何+patches 时先用 CompiledMask
-        // 把「几何底座 + patch 链」烘焙成位图（否则 patches 会丢失）。
         let (src_data, sw, sh, src_ox, src_oy): (Vec<u8>, usize, usize, f64, f64) = if kind
             == "bitmap"
         {
@@ -515,7 +462,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
                 bbox.1,
             )
         } else {
-            // 几何底座 + patches：烘焙 bbox 区域。
             let load_blob = |s: &str| {
                 s.parse::<yanshi_core::BlobHash>()
                     .ok()
@@ -540,7 +486,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
             }
             (data, iw, ih, ix0 as f64, iy0 as f64)
         };
-        // 变换后包围盒：4 角点变换后取 min/max。
         let (bx0, by0, bw0, bh0) = bbox;
         let corners = [
             apply(bx0, by0),
@@ -568,7 +513,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         let inv = invert_affine(&m).ok_or_else(|| {
             crate::tools::err_detail!(InvalidArgument, "变换矩阵退化（行列式为 0），无法求逆".to_owned())
         })?;
-        // 源位图是 bbox 原点为 (src_ox, src_oy) 的裁剪块；源坐标 = 逆矩阵(目标画布坐标) - 原点。
         let mut out = vec![0u8; (iw as usize) * (ih as usize)];
         for y in 0..ih as usize {
             for x in 0..iw as usize {
@@ -597,17 +541,10 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
             obj.insert("kind".to_owned(), json!("bitmap"));
             obj.insert("bbox".to_owned(), json!([ix0, iy0, iw, ih]));
             obj.insert("blob".to_owned(), json!(blob_str.clone()));
-            // 注意：patches 非空的几何选区转位图后，patches 语义已烘焙进新位图，
-            // 故不再保留旧 patches（由 UpdateSelection 的 shape 替换体现）。
         }
         new_shape = s;
         note = format!("位图逆向双线性重采样：{sw}x{sh} → {iw}x{ih}");
-        // patches 已烘焙：通过 shape 替换体现，见下。
     } else if kind == "path" {
-        // ---- 几何轨：path → 全部坐标点施同一仿射 ----
-        // Bézier 的仿射不变性：变换 start 与每段的 c1/c2/to 即精确变换整条曲线，
-        // 所以平移 / 缩放 / 旋转同一条路（不许分叉，分叉必然漂移）；
-        // `kind` 与 `fill_rule` 保持，零精度损失（不像旋转轨要转 polygon）。
         let mut s = shape.clone();
         if let Some(subs) = s.get_mut("subpaths").and_then(Value::as_array_mut) {
             for sub in subs.iter_mut() {
@@ -628,16 +565,13 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         new_shape = s;
         note = "几何精确变换（path 全部坐标点仿射，kind/fill_rule 保持）".to_owned();
     } else if theta.abs() < 1e-9 {
-        // ---- 几何轨：无旋转 → 直接改 bbox（零精度损失）----
         let (x, y, w, h) = bbox;
         let (nx, ny) = apply(x, y);
-        // 负缩放时规范化（宽高取绝对值，原点取最小角）。
         let (nx2, ny2) = apply(x + w, y + h);
         let (fx0, fx1) = (nx.min(nx2), nx.max(nx2));
         let (fy0, fy1) = (ny.min(ny2), ny.max(ny2));
         let mut s = shape.clone();
         if let Some(obj) = s.as_object_mut() {
-            // 统一写成规范 x/y/w/h（解析器兼容旧式 width/height）。
             obj.insert("x".to_owned(), json!(fx0));
             obj.insert("y".to_owned(), json!(fy0));
             obj.insert("w".to_owned(), json!(fx1 - fx0));
@@ -653,8 +587,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         new_shape = s;
         note = "几何精确变换（bbox 原地更新）".to_owned();
     } else {
-        // ---- 几何轨：含旋转 → 顶点左乘矩阵 ----
-        // rect → 4 顶点 polygon；ellipse → 64 顶点 polygon；polygon 直接变换顶点。
         let pts = selection_shape_points(&shape, bbox).ok_or_else(|| {
             crate::tools::err_detail!(InvalidArgument, format!("选区 {selection_id} 的形状不支持旋转变换（kind={kind}）" ))
         })?;
@@ -689,8 +621,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
         );
     }
 
-    // 通过 UpdateSelection 提交（不改 id/mode/patches；位图轨的 patches 烘焙已在 shape 里体现，
-    // 但 patches 字段本身保留——其求值由 clip 路径的 CompiledMask 钩子处理，见 Q2）。
     let payload = json!({
         "selection_id": selection_id,
         "shape": new_shape,
@@ -708,11 +638,6 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
 }
 
 /// 按图层不透明像素建选区（`select_opaque_pixels`）：Q1。
-///
-/// Photoshop「Ctrl+点击图层缩略图」语义：`coverage(x,y) = alpha(x,y)` 直接映射，
-/// 不做硬二值化（无 1px 白边/黑边）。可选 `min_alpha` 过滤飞白、`binarize` 硬二值化
-///（不推荐）、`close_pinholes` 闭合 ≤8px² 微孔（复用 `smart_select` 的 `pinhole_close`）。
-/// 落盘复用 `commit_bitmap_selection`。
 pub(super) fn write_select_opaque_pixels(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     let selection_id = optional_str(args, "selection_id").unwrap_or_else(|| {
@@ -736,7 +661,6 @@ pub(super) fn write_select_opaque_pixels(ctx: &mut ToolContext<'_>, args: &Value
     let mode = optional_str(args, "mode").unwrap_or_else(|| "new".to_owned());
     let feather = args.get("feather").and_then(Value::as_f64).unwrap_or(0.0);
 
-    // 读整图层像素（与 smart_select 同一入口，严格用返回的 (rw, rh) 算 stride）。
     let state = document_state(ctx)?;
     let canvas_w = state.width as usize;
     let canvas_h = state.height as usize;
@@ -752,7 +676,6 @@ pub(super) fn write_select_opaque_pixels(ctx: &mut ToolContext<'_>, args: &Value
         return Err(crate::tools::err_detail!(Degraded, format!("render_region_raw_layer 返回字节不足：{rw}x{rh} 需要 {}，实际 {}", rw * rh * 4, raw.len() )));
     }
 
-    // coverage = alpha 直接映射（关键：不做硬二值化）。
     let min_a_u8 = (min_alpha * 255.0).round() as u8;
     let mut mask = vec![0u8; rw * rh];
     let mut any = false;

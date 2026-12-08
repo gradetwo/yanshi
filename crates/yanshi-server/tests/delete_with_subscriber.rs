@@ -1,11 +1,4 @@
 //! **有实时连接在用时，删文档必须被拒**（第 770 轮；外部审计 S-05 的**运行时**判据）
-//!
-//! **⇒ 原判据只是源码比对** ✗（`check-ws-subscriber-shared.mjs` 查「计数存在共享 `Arc` 里」✓）
-//!   ⇒ 它**证明不了**"真的有连接时会拒删" ✓ —— 而那正是用户会遇到的判断 ✓。
-//!
-//! **⇒ 判据（运行时）**：① 订阅一个实时通道 ⇒ `delete_document` **必须**返回 `conflict` ✓
-//! 且文案提到连接数 ✓；② 释放订阅（通道 drop ✓）⇒ **删除成功** ✓。
-//! **变异**：把 `delete_document` 里那段 `subscribers > 0` 的判断去掉 ⇒ ① 红 ✓。
 use yanshi_server::broadcast::PushChannel;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 

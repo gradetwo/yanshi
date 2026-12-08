@@ -1,5 +1,3 @@
-//
-//
 use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::geometry::rect_coverage_clipped;
@@ -80,7 +78,6 @@ fn precomputed_overlap_x_is_bit_identical() {
 }
 
 /// **∴ 变异检验 ✗**：**忽略边界分数**（**把 overlap_x 当成恒 1 ✓）⇒ **∴ 必红** ✓
-///
 #[test]
 fn ignoring_the_boundary_fraction_changes_the_result() {
     let bbox = Bbox::new(100.3, 50.7, 200.4, 120.2);

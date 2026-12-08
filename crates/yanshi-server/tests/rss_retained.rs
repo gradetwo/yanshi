@@ -1,25 +1,10 @@
 //! RSS 修复 paint-rss 的回归判据（进程内）：一份 4K 全配方文档的渲染侧常驻
-//! 缓存必须有界；预算闸的估算必须覆盖实测；关掉重建不得棘轮。
-//!
-//! 口径：直接读 `Document::renderer_retained_bytes()`（字节数，与机器无关），
-//! 不断 RSS（RSS 随机器与分配器变，留给驱动臂 `tool-rss-locate.mjs` 的
-//! A1/A2/B/C 四臂去量）。配方复用定位驱动的 R-5 配方（同种子、同笔、
-//! 同补丁坐标，笔数减到 8——保留量主要来自导出填满的缓存，与笔数弱相关）。
-//! 导出确定性（会话内逐字节相同）由 `export_png` 既有判据守，这里只量保留量。
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// **单文档渲染侧常驻上限（RSS 修复 paint-rss，2026-10-26 实测标定）**：
-///
-/// 4K 全配方文档（8 笔 + 1 次位图补丁 + 1 次导出）落定后的
-/// `renderer_retained_bytes()`。修前同配方约 260MB（定位报告 §1，
-/// 驱动臂 A1 实测每文档 +132–321MB，均值 ~260MB）；修后由 tile 64MB + 区域块
-/// ~42MB + 池 ~18.5MB + 位图 ~7MB 组成（实测落定 134,298,280 字节；
-/// below 已归零——下方层全空时不存背景 tile，见 render.rs `below_has_content`）。
-/// **本数是上限不是均值**：取实测值上浮约 25% 的余量；若实现改动让它系统性抬高，
-/// 先修实现、再改数，不要直接放宽（放宽等于把判据改成安慰剂）。
 const MAX_RETAINED_BYTES_PER_DOC: usize = 160 * 1024 * 1024;
 
 struct Cleanup(std::path::PathBuf);
@@ -28,7 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_rss_{}_{}", name, std::process::id()));
@@ -150,7 +134,6 @@ fn build_full_recipe_doc(
     eprintln!(
         "RSS-RETAINED {doc} afterStrokes total={total} pool={pool} tile={tile} bitmap={bitmap} region={region}"
     );
-    // 位图补丁（驱动 tex/erase/serase 三选一中的 tex：800×1120 平铺背景）。
     let out = call(
         workspace,
         doc,
@@ -180,7 +163,6 @@ fn build_full_recipe_doc(
 }
 
 /// **4K 全配方文档的渲染侧常驻有界**：落定保留量 ≤ 上限，且预算闸的估算
-/// 必须覆盖实测（否则闸对 30 文档轮次永远不触发，见定位报告 §5 第 3 条）。
 #[test]
 fn full_recipe_doc_retained_is_bounded_and_estimated() {
     let root = temp_dir("retained");
@@ -193,13 +175,11 @@ fn full_recipe_doc_retained_is_bounded_and_estimated() {
         retained <= MAX_RETAINED_BYTES_PER_DOC,
         "4K 全配方文档落定保留 {retained} 字节，超过上限 {MAX_RETAINED_BYTES_PER_DOC} 字节（修前约 260MB）"
     );
-    // 大缓冲只留一张（池规则的端到端回响；单元判据在 buffer_pool.rs）。
     let large = workspace
         .document_mut("rss-doc-0")
         .map(|d| d.buffer_pool_stats().retained_large_buffers)
         .unwrap_or(usize::MAX);
     assert!(large <= 1, "池里大缓冲只能留 1 张，实测 {large} 张");
-    // 预算闸估算必须覆盖实测保留量（估算 = 原子×300KB + 保留量，恒 ≥ 保留量）。
     let infos = workspace.loaded_documents();
     assert_eq!(infos.len(), 1, "应只有一份已载入文档");
     let estimated = infos[0].estimated_bytes as usize;

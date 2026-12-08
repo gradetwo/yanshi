@@ -1,8 +1,4 @@
 //! **一键有机底色 `toned_ground`**（反馈报告 §5.3）。
-//!
-//! **判据用真实像素** ✓：导出 PNG ⇒ 用本仓库自己的解码器读回来 ⇒ 算均色与标准差 ✓
-//! （**不**只看工具回没回 `ok` ✓ —— 那是自证 ✓）。
-//! 每个 case 用**独立文档** ✓（AGENTS.md 第 916 轮教训：共用文档会让前一段的墨污染后一段 ✓）。
 
 mod common;
 use common::{registry};
@@ -16,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_toned_{}_{}", name, std::process::id()));

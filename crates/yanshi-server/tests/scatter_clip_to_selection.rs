@@ -1,14 +1,4 @@
 //! **`scatter_strokes` 也要能按选区裁剪**（外部 `~/patch/bug_report.md` BUG-04 残留第 3 条）。
-//!
-//! **他们报的**：「`scatter_strokes` 是全部落笔工具中**唯一没有接入** `clip_to_selection` 的」
-//! ⇒ 在剪影边缘附近撒点**只能靠调用侧自行钳制** ✗，或改用 `brush_stroke + clip_to_selection`（丢掉散点语义）。
-//!
-//! **本判据断结构量**：选区 = 左半 `rect(0,0,32,64)` ⇒ 撒 `count=400` 笔之后
-//! ① **选区里**必须有墨（否则"裁剪"可以靠"一笔都不画"作弊 ✗）；
-//! ② **选区外**必须**一点墨都没有**（这就是裁剪的全部意义）；
-//! ③ 响应要**回显** `clip_to_selection`（不回声 = 调用方无法确认它生效 ✓）。
-//!
-//! **变异**：把 `clip_to_selection` 不透传（`if let Some` 那段删掉）⇒ ② 红（右半出现墨）。
 
 mod common;
 use common::call_ctx as call;
@@ -20,13 +10,11 @@ fn workspace() -> Workspace {
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_scatter_clip", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 /// 取若干个点的 RGBA（`null` 记成全透明）。
 fn samples(ctx: &mut ToolContext<'_>, points: &[[i32; 2]]) -> Vec<[u64; 4]> {
@@ -66,7 +54,6 @@ fn scatter_strokes_only_lands_inside_the_selection() {
             "new_document",
             &json!({"doc_id": "doc_scatter_clip", "width": 64, "height": 64}),
         );
-        // 选区 = **左半**（x 0..32）。
         let selection = call(
             &mut ctx,
             "create_selection",
@@ -110,14 +97,12 @@ fn scatter_strokes_only_lands_inside_the_selection() {
             > 0,
         "至少要有落笔（否则本判据的 ① 只是「什么都没做」✗）：{scattered}"
     );
-    // ③ 回显
     assert_eq!(
         scattered.get("clip_to_selection").and_then(Value::as_str),
         Some("left_half"),
         "响应必须回显生效的选区（不回声 ⇒ 调用方无法确认它生效 ✓）：{scattered}"
     );
 
-    // ① 选区里必须有墨（左半取 8 点）
     let inside = samples(
         &mut ctx,
         &[
@@ -137,7 +122,6 @@ fn scatter_strokes_only_lands_inside_the_selection() {
         "选区**里面**必须有墨（否则裁掉的其实是全部 ✗）⇒ 实测 {inked_inside}/8 有墨：{inside:?}"
     );
 
-    // ② 选区外必须**一点墨都没有**（右半取 12 点）
     let outside = samples(
         &mut ctx,
         &[
@@ -164,7 +148,6 @@ fn scatter_strokes_only_lands_inside_the_selection() {
 
 #[test]
 fn scatter_keeps_the_whole_dab_inside_the_polygon_not_just_the_anchor() {
-    // **外部 `bug_report.md` BUG-04 残留第 2 条**：锚点在内，但**笔段第二点与 dab 半径**仍可越出多边形 ✓
     let mut workspace = workspace();
     {
         let mut ctx = context(&mut workspace);
@@ -207,7 +190,6 @@ fn scatter_keeps_the_whole_dab_inside_the_polygon_not_just_the_anchor() {
         "`strokes + skipped_outside` 不许超过 `count` ⇒ 实测 {placed} + {skipped}"
     );
 
-    // 形内（三角形中部）必须有墨
     let inside = samples(&mut ctx, &[[32, 20], [28, 26], [36, 28], [30, 34]]);
     assert!(
         inside.iter().any(|rgba| has_ink(*rgba)),

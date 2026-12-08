@@ -1,14 +1,4 @@
 //! **P2-9：`color_space` 补齐 `try_stroke` / `brush_preview`** ✓
-//!
-//! 与期 1 C1（`brush_stroke` / `medium_stroke`）同口径：显式参数只认 `"srgb"` / `"linear"`，
-//! 不传 ⇒ 现行量级切换；非法值 ⇒ `invalid_argument`；回执 `applied.color_space` 回显
-//! 实际生效的单位。`update_stroke` 的三路见 `tests/update_stroke.rs`。
-//!
-//! **判据** ✓：① `try_stroke` srgb 臂回显 `srgb_bytes`、缺省臂回显 `linear`，
-//! 两臂的区域图 base64 **不同**（行为真有区别，不只是回显换了个词 ✓）；
-//! ② 非法值 ⇒ `ok:false` + `invalid_argument`；③ `based_on` 继承空间；
-//! ④ `brush_preview` srgb/linear 两臂 `max_channel_delta` 分开（白底 178 vs 106），
-//! 顶层 `color_space` 仍是 `"srgb"`（混色与输出的空间，不受参数影响 ✓）。
 
 mod common;
 use common::{registry};
@@ -22,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `try_stroke` / `brush_preview` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {

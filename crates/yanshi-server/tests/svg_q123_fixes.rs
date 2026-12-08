@@ -1,13 +1,4 @@
 //! **SVG 复测三问题修复的端到端判据**（2026-10-21 ✓）。
-//!
-//! - **Q3**：`draw_stroke` 的 `data.opacity` 曾被消费两次（`BrushSpec::from_value`
-//!   读一次、渲染器对象通路再乘一次）⇒ 半透明笔按 opacity² 落墨。
-//!   判据：opacity 0.5 的笔在 PNG 里的平台 alpha 必须是
-//!   `1 − 0.5⁴ = 0.9375` 对应的颜色，而不是双算的 `1 − 0.75⁴ = 0.6836`。
-//! - **Q1**：`flatten_opacity` 曾逐层各自对文档背景压平 ⇒ 多层笔触的顶层
-//!   不透明后把下层贡献全遮掉（中心差 20 通道）。修法是**累积压平**
-//!   （第 k 层 emit 色 = 前 k 层依次合成后的颜色）＋**真实 backdrop 均质判据**
-//!   （异质底色不许用单色糊 ⇒ 回退位图并计数）。
 
 mod common;
 use common::{registry, workspace};
@@ -22,8 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_file(&self.0);
     }
 }
-
-
 
 fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc, "human:1", "session:test")
@@ -179,7 +168,6 @@ fn stroke_opacity_is_applied_once_not_twice() {
     let (w, _h, rgba) = export_png_pixels(&mut workspace, "doc_q3", "q3");
     let idx = (180 * w as usize + 240) * 4;
     let center = [rgba[idx], rgba[idx + 1], rgba[idx + 2]];
-    // 双算时单 dab alpha 变 0.25、平台 0.6836、中心是 (219, 156, 156)。
     let expected = mix_bytes([200, 40, 40], [255, 255, 255], 0.9375);
     assert_eq!(expected, [204, 81, 81], "公式锚点先自检：{expected:?}");
     assert_rgb_near(center, expected, 2, "Q3 中心像素");

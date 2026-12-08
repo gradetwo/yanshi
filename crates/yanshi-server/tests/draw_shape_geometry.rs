@@ -1,16 +1,9 @@
 //! **`draw_shape` 的几何校验** ✓ —— 真实用户报的 P0：「**画了个寂寞**」✗。
-//!
-//! **原症状** ✓：四种常见写法**全部返回 `ok: true`** ✓，而对象 bbox 是 `[0,0,0,0]` ✗、渲染一片空白 ✗
-//! ⇒ **存了一个解析不了的几何** ✓ ⇒ 用户以为是自己画错了 ✗。
-//! **修法** ✓：在共享的 `write_draw` 里校验 ✓ ⇒ **解析不了就明确报错** ✗，并且**不留空对象** ✓。
-//! **本测试就是那条复现** ✓（把"当时踩到的四种写法"逐个钉住 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_shape", "human:1", "session:test")
@@ -154,7 +147,6 @@ fn the_documented_geometry_forms_still_work() {
 }
 
 /// **扁平写法真的能画** ✓（真实用户第二次报告 ✓）。
-///
 #[test]
 fn the_flat_bbox_spelling_really_draws() {
     let mut workspace = workspace();

@@ -1,17 +1,10 @@
 //! A1 路径数据面端到端判据：`get_path` 读回往返恒等、`edit_path` 节点级
-//! 编辑（局部性 + 读回核对）、`create_selection` 的 `shape:{object_id}`
-//! 引用形态与内联形态逐像素等价。
-//!
-//! 往返恒等的口径是**渲染逐像素一致**（不是「不报错」）：读回的
-//! `geometry` 与 `d` 分别重建同一形状，三次渲染两两逐字节相等。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_a1", "human:1", "session:test")
@@ -93,16 +86,13 @@ fn get_path_readback_and_roundtrip_identity() {
 
     let got = call(&mut workspace, "get_path", json!({"object_id": "p1"}));
     assert_eq!(got["ok"], json!(true), "{got}");
-    // 结构化读回与写入逐值一致（数字在测试里全用 f64 字面量）。
     assert_eq!(got["subpaths"], donut_subpaths(), "{got}");
     assert_eq!(got["fill_rule"], json!("evenodd"));
-    // 等价 d：绝对命令、最短往返数字、Z 收尾。
     assert_eq!(
         got["d"],
         json!("M 16 16 L 64 16 L 64 64 L 16 64 Z M 24 24 L 40 24 L 40 40 L 24 40 Z"),
         "{got}"
     );
-    // 控制点包围盒 = 外环范围；总长 = 外环 192 + 内环 64 = 256（直段精确）。
     assert_eq!(
         got["bbox"],
         json!({"x": 16.0, "y": 16.0, "w": 48.0, "h": 48.0})
@@ -189,7 +179,6 @@ fn edit_path_move_node_is_local() {
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
     let before = render(&mut workspace);
 
-    // 把 A 的节点 1（(40,8)）移到 (48,8)。
     let edited = call(
         &mut workspace,
         "edit_path",
@@ -203,8 +192,6 @@ fn edit_path_move_node_is_local() {
     );
     let after = render(&mut workspace);
 
-    // 局部性强断言：B 所在区域（x,y ≥ 80）逐像素零变化；全部变化都落在
-    // A 的新旧范围并集（x ≤ 56、y ≤ 48，含抗锯齿余量）之内；且确实有变化。
     let mut changed = 0usize;
     for y in 0..128usize {
         for x in 0..128usize {
@@ -229,7 +216,6 @@ fn edit_path_move_node_is_local() {
             );
         }
     }
-    // 读回核对：bbox 仍含 B（总盒不变），节点数不变。
     let got = call(&mut workspace, "get_path", json!({"object_id": "e1"}));
     assert_eq!(got["node_counts"], json!([4, 4]), "{got}");
     assert_eq!(
@@ -266,8 +252,6 @@ fn edit_path_insert_delete_set_handle_via_readback() {
     let after_insert = render(&mut workspace);
     assert_eq!(before, after_insert, "直段插点不应改变任何像素");
 
-    // set_handle（节点 1 的 out，直段升格）：c1 = 给定点、c2 = 段上 2/3 点。
-    // 段是 (40,16)→(64,16)（插点后），2/3 点 = (56,16)。
     let handled = call(
         &mut workspace,
         "edit_path",
@@ -281,8 +265,6 @@ fn edit_path_insert_delete_set_handle_via_readback() {
         "{handled}"
     );
 
-    // delete_node（删刚插的节点 1）：相邻两段合并——入段是直段、出段是
-    // 三次段 ⇒ 三次段，c1 取被删锚点 (40,16)、c2 取出段 c2 (56,16)。
     let deleted = call(
         &mut workspace,
         "edit_path",
@@ -296,7 +278,6 @@ fn edit_path_insert_delete_set_handle_via_readback() {
         "{deleted}"
     );
 
-    // 错误面：未知算子 / 越界 subpath / 越界 node / 开放末节点 set_handle out。
     let bad_op = call(
         &mut workspace,
         "edit_path",
@@ -375,8 +356,6 @@ fn changed_mask(workspace: &mut Workspace, baseline: &[u8], line_id: &str) -> Ve
 fn selection_by_object_id_matches_inline_and_errors_explicitly() {
     let mut workspace = workspace();
     setup(&mut workspace);
-    // 被引用的 path 对象（画出来只为让它存在；等价比较用「落笔改动掩码」，
-    // 与 selection_path.rs 同口径，基准渲染已包含它）。
     let drawn = draw_path(
         &mut workspace,
         "src",
@@ -385,7 +364,6 @@ fn selection_by_object_id_matches_inline_and_errors_explicitly() {
     assert_eq!(drawn["ok"], json!(true), "{drawn}");
     let baseline = render(&mut workspace);
 
-    // 引用形态建选区。
     let by_ref = call(
         &mut workspace,
         "create_selection",
@@ -394,7 +372,6 @@ fn selection_by_object_id_matches_inline_and_errors_explicitly() {
                 "feather": 0.0, "invert": false, "mode": "new"}),
     );
     assert_eq!(by_ref["ok"], json!(true), "{by_ref}");
-    // 落库是展开后的内联快照：有 subpaths、有 resolved_from、无 object_id。
     let listed = call(&mut workspace, "list_selections", json!({}));
     let shape = &listed["selections"][0]["shape"];
     assert_eq!(shape["kind"], json!("path"), "{listed}");

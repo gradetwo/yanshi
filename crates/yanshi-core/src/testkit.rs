@@ -1,13 +1,4 @@
 //! 确定性场景生成器：属性测试、fuzz 与基准共用。
-//!
-//! 生成器按“客户端提交”的真实路径驱动引擎：先按设计文档 6.3 把 blob 写入 CAS，
-//! 再用 [`crate::log::AtomLog::append_validated`] 提交原子（走 12.2 提交时校验），
-//! 被拒绝的原子**不进日志**并记录错误码。
-//!
-//! 折叠侧采用设计文档 6.2/6.5 的策略：以快照为基线、只在快照窗口内重放，
-//! 因此 10 万原子级别的场景也不会退化成 O(n²)。
-//!
-//! 生成器使用固定种子的 [`crate::ids::UlidGen`]，同一 seed 完全可复现。
 
 use crate::atom::{Atom, AtomKind, BlobHash, BlobRef};
 use crate::blob::{BlobStore, MemoryBlobStore};
@@ -65,9 +56,6 @@ impl ScenarioConfig {
     }
 
     /// 大规模 fuzz 场景（Phase 0 出口条件：10 万原子）。
-    ///
-    /// 撤销比例刻意低于小规模属性测试：10 万原子下每次撤销都要在快照窗口内重放，
-    /// 小规模测试负责高密度覆盖撤销语义，这里负责长历史与规模。
     pub fn fuzz(seed: u64, steps: usize) -> Self {
         Self {
             seed,
@@ -237,7 +225,6 @@ struct Model {
 }
 
 /// 存活实体视图：图层、对象（含归属图层）、风格、蒙版、选区 ✓。
-///
 #[derive(Debug, Default, Clone)]
 struct AliveView {
     layers: Vec<String>,
@@ -314,11 +301,9 @@ pub fn generate(config: &ScenarioConfig) -> Scenario {
     let mut stats = ScenarioStats::default();
     let mut snapshots: Vec<Snapshot> = Vec::new();
 
-    // 折叠基线：快照状态 + 基线之后的原子重放（6.2 / 6.5）。
     let mut base_state = DocumentState::empty();
     let mut base_seq: Seq = 0;
     let mut state = DocumentState::empty();
-    // 跨步复用 `state@seq` 缓存：日志只追加，已求值的 seq 结果永远有效。
     let mut state_cache = crate::seq::StateAtCache::new();
 
     for step in 0..config.steps {
@@ -368,8 +353,6 @@ pub fn generate(config: &ScenarioConfig) -> Scenario {
             error_code: None,
         });
 
-        // 折叠推进：declare_head 触发起点跳变（完整求值），撤销/恢复在窗口内重放，
-        // 其余原子直接应用。窗口由快照基线保证（6.2 / 6.5）。
         match kind {
             AtomKind::DeclareHead => match crate::seq::state_at(&log, seq, &mut state_cache) {
                 Ok(evaluated) => {
@@ -384,9 +367,7 @@ pub fn generate(config: &ScenarioConfig) -> Scenario {
                 state = fold_atoms(base_state.clone(), slice).state;
             }
             _ => {
-                // 刚追加的原子就是 head，无需按 seq 反查。
                 if let Some(head) = log.head_atom().cloned() {
-                    // 与折叠器保持一致：precondition 失败即为级联失效，不得单方面应用。
                     if precondition(&state, &head).is_ok() {
                         let _ = apply(&mut state, &head);
                         state.head_seq = head.seq;
@@ -433,7 +414,6 @@ fn update_model(
     kind: AtomKind,
     base_seq: Seq,
 ) {
-    // 存活实体直接从折叠状态派生，保证生成器只会挑选真实存活的目标。
     let alive = alive_view(state);
     model.layers = alive.layers;
     model.objects = alive.objects;
@@ -465,7 +445,6 @@ fn update_model(
         }
         _ => {}
     }
-    // 撤销目标不得越出当前基线窗口，否则窗口重放不再等价于完整折叠。
     model.revertable.retain(|(_, seq)| *seq > base_seq);
     model
         .suppressed
@@ -484,7 +463,6 @@ fn build_atom(
     session: &str,
     step: usize,
 ) -> Atom {
-    // 实体 id 由步号派生：天然唯一，且不依赖提交是否成功。
     let new_layer = format!("layer_{step}");
     let new_object = format!("obj_{step}");
     let new_style = format!("style_{step}");
@@ -576,7 +554,6 @@ fn build_atom(
             )
         }
         Op::SetPropertyLayer => {
-            //（图层锁也有 `lock_layer`/`unlock_layer` 两个专门工具 ✓，fuzz 由它们覆盖 ✓）。
             let layer_id = rng.pick(&model.unlocked_layers).unwrap_or_default();
             let (key, value) = match rng.below(3) {
                 0 => ("visible", json!(rng.permille(500))),
@@ -605,7 +582,6 @@ fn build_atom(
             )
         }
         Op::ReorderObjects => {
-            // 随机挑一个有 ≥2 个存活对象的图层，随机打乱其 order 生成原子。
             let candidates: Vec<String> = state
                 .alive_layers()
                 .iter()
@@ -771,7 +747,6 @@ fn build_atom(
             )
         }
         Op::RevertStaleTarget => {
-            // 刻意构造一个指向很旧原子的 revert：覆盖跨求值起点 / 已出窗口的拒绝路径。
             let target = model
                 .revertable
                 .first()
@@ -883,14 +858,12 @@ fn choose_op(
     config: &ScenarioConfig,
     step: usize,
 ) -> Op {
-    // 开头先建立文档、图层与对象，之后按权重随机。
     if state.doc_id.is_none() {
         return Op::CreateDocument;
     }
     if model.layers.is_empty() {
         return Op::CreateLayer;
     }
-    // 保证带 blob 的场景一定覆盖“大二进制外置 + 提交顺序协议”。
     if config.blob_bytes > 0 && step == 2 {
         return Op::RasterPatch;
     }
@@ -908,7 +881,6 @@ fn choose_op(
         return Op::Retouch;
     }
 
-    // 实体数量上限：达到上限后只做修改类操作，避免状态无界增长。
     let can_add_layer = model.layers.len() < config.max_entities;
     let can_add_object = model.objects.len() < config.max_entities * 2;
     let can_add_aux = model.styles.len() < config.max_entities

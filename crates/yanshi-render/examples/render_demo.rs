@@ -1,11 +1,4 @@
 //! 端到端示例：从原子日志渲染出一张 PNG（设计文档 6.1 / 7 章 / 8.3）。
-//!
-//! ```bash
-//! cargo run -p yanshi-render --example render_demo
-//! ```
-//!
-//! 示例覆盖：原子提交 → 折叠 → 计算内核层渲染（线性光、预乘 alpha、f16 tile）→
-//! 图层混合与蒙版 → 调整与滤镜对象 → dirty 失效 → 缩略图 → PNG 输出。
 
 use serde_json::json;
 use std::path::PathBuf;
@@ -20,7 +13,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = MemoryBlobStore::new();
     let mut log = AtomLog::new();
 
-    // 1) 提交：文档 + 两个图层 + 笔触 + 形状 + 蒙版 + 调整 + 滤镜。
     let atoms = vec![
         Atom::new(
             AtomKind::CreateDocument,
@@ -46,7 +38,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "session:web",
             json!({"layer_id": "layer_ink", "name": "ink"}),
         ),
-        // 天空：几个半透明椭圆叠出渐变感。
         Atom::new(
             AtomKind::DrawShape,
             "ai:1",
@@ -74,7 +65,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             }),
         ),
-        // 山：多边形。
         Atom::new(
             AtomKind::DrawShape,
             "ai:1",
@@ -91,7 +81,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             }),
         ),
-        // 笔触：带压力的两段线。
         Atom::new(
             AtomKind::DrawStroke,
             "human:1",
@@ -125,7 +114,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             }),
         ),
-        // 形状描边：矩形边框。
         Atom::new(
             AtomKind::DrawShape,
             "human:1",
@@ -141,7 +129,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             }),
         ),
-        // 调整对象：整层提饱和（作用于此对象下方的内容）。
         Atom::new(
             AtomKind::CreateObject,
             "human:1",
@@ -154,7 +141,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "data": {"adjustment_type": "saturation", "params": {"amount": 1.3}},
             }),
         ),
-        // 滤镜对象：轻高斯模糊压在天空层上。
         Atom::new(
             AtomKind::CreateObject,
             "human:1",
@@ -167,7 +153,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "data": {"filter_name": "gaussian_blur", "params": {"sigma": 1.2}},
             }),
         ),
-        // 蒙版：把天空层右侧裁掉一块（演示图层蒙版）。
         Atom::new(
             AtomKind::CreateMask,
             "human:1",
@@ -197,7 +182,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("已提交 {} 个原子", log.len());
 
-    // 2) 折叠到 HEAD。
     let state = FoldEngine::new().fold(&log)?.state;
     println!(
         "HEAD seq={}：图层 {}，对象 {}，活跃 blob {}",
@@ -207,7 +191,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.active_blob_manifest().len()
     );
 
-    // 3) 渲染整篇文档。
     let grid =
         TileGrid::new(64, state.width, state.height).ok_or("tile 边长必须是 32/64/128/256/512")?;
     let mut renderer = Renderer::new(grid);
@@ -226,7 +209,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  告警：{warning}");
     }
 
-    // 4) 写 PNG（全尺寸 + 缩略图）。
     let out_dir = PathBuf::from("target/render-demo");
     std::fs::create_dir_all(&out_dir)?;
     let full_path = out_dir.join("yanshi-demo.png");
@@ -238,7 +220,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     yanshi_render::write_png_file(&thumb_path, thumb.size, thumb.size, &thumb.rgba8)?;
     println!("写出 {}", thumb_path.display());
 
-    // 5) dirty 传播演示：模拟一次笔触编辑，看看失效了哪些 tile。
     let mut edited = state.clone();
     let new_object = yanshi_core::Object {
         seq: 0,
@@ -277,7 +258,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dirty.kind, dirty.reason, tiles
     );
 
-    // 6) 只重渲染失效 tile 的区域，验证增量路径可用。
     let region = Bbox::new(0.0, 128.0, 256.0, 64.0);
     let incremental = renderer.render_region(&edited, &store, region)?;
     println!(

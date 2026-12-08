@@ -1,20 +1,4 @@
 //! **`above` 缓存命中时必须跳过上方那些层**（第 714 轮；外部审计 R-01 第 ① 项）
-//!
-//! **⇒ 缺陷**：`if above_ready && index_here > split` 被嵌在
-//!   `if reused && index_here < split` **里面** ⇒ `index_here` 不可能同时 `<` 与 `>` `split`
-//!   ⇒ **内层判断永远不可达** ✗ ⇒ `above` 命中之后**上方那些层照样被重渲** ✓（白算 ✓）。
-//!
-//! **⇒ 为什么以前没被发现** ✗：`above` 只在 `above_wanted` 成立时启用 ✓ ⇒ 条件是
-//!   `split > 0 && !except_seen && 可见不透明度(split 那层) < 1.0` ✓ —— **要求分割层半透明** ✓，
-//!   而仓库里**没有一个夹具满足它** ✓（第 705 轮实测：连渲两次 `above_reuse_count` 是 `0 ⇒ 0` ✗）。
-//!   ⇒ **所以本文件先造出这个夹具** ✓（3 层、活动层在中间、**那一层 `opacity: 0.5`** ✓）。
-//!
-//! **⇒ 判据**：第二次渲染（`above` 命中）**渲染过的图层数必须是 0** ✓
-//!   （下方由 `below` 命中跳过、上方由 `above` 命中跳过 ✓）。
-//!   **变异**：把 ① 那句挪回 `index_here < split` 里面 ⇒ 上方两层会被渲染 ⇒ `layers == 2` ⇒ 红 ✓。
-//!
-//! **⇒ 同时钉住像素**：第二次渲染必须与**新渲染器**的整幅渲染**逐字节相同** ✓
-//!   （这防「跳过过头」把上方层丢掉 ✗ —— 与 R-01 第 ② 项配套 ✓）。
 use serde_json::json;
 use yanshi_core::blob::MemoryBlobStore;
 use yanshi_core::state::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
@@ -106,12 +90,10 @@ fn a_hit_on_the_above_cache_skips_the_layers_it_already_holds() {
     let mut renderer = Renderer::new(TileGrid::new(64, state.width, state.height).unwrap());
     renderer.set_active_layer(Some("L1".to_owned()));
 
-    // ① 第一次：把 below 与 above 都填上
     let first = renderer
         .render_region(&state, &store, bbox)
         .expect("first render");
     let above_before = renderer.above_reuse_count();
-    // ② 第二次：本次不许再"走一遍上方层"
     let second = renderer
         .render_region(&state, &store, bbox)
         .expect("second render");
@@ -126,7 +108,6 @@ fn a_hit_on_the_above_cache_skips_the_layers_it_already_holds() {
         second.stats.layers
     );
 
-    // ③ 像素必须与"从零渲染"逐字节相同（防跳过过头）
     let mut fresh = Renderer::new(TileGrid::new(64, state.width, state.height).unwrap());
     fresh.set_active_layer(Some("L1".to_owned()));
     let truth = fresh
@@ -140,7 +121,6 @@ fn a_hit_on_the_above_cache_skips_the_layers_it_already_holds() {
 }
 
 /// **空白 tile 也算"缓存里有"**（第 715 轮；外部审计 R-01 第 ② 项）
-///
 #[test]
 fn an_empty_above_tile_still_counts_as_cached() {
     let mut state = document();
@@ -177,7 +157,6 @@ fn an_empty_above_tile_still_counts_as_cached() {
 }
 
 /// **`clear_all_caches` 必须连 `above` 一起清**（第 761 轮；外部审计 R-07 的**运行时判据**）
-///
 #[test]
 fn clearing_caches_stops_the_above_cache_from_hitting() {
     let state = document();
@@ -196,7 +175,6 @@ fn clearing_caches_stops_the_above_cache_from_hitting() {
         "连渲两次都没建立 above 缓存（{primed} 条）⇒ 这条判据测不到东西（先看夹具）"
     );
 
-    //   **⇒ 为什么不再用累积命中数** ✗：一次 `render_region` 内部可能**多遍**渲染 ✓
     renderer.clear_all_caches();
     assert_eq!(
         renderer.above_cache_entries(),

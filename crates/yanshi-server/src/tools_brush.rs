@@ -1,19 +1,8 @@
 //! **笔刷落笔工具**（`brush_stroke`）。
-//!
-//! **为什么拆出来**（色彩体系规划 **Phase 2** + 外部评审报告第 15 项）。
-//! 本模块是**纯搬运**：行为**零变化**（全量测试通过即验收）。
-//!
-//! **注**：`brush_preview` 不在这里 —— 它与选区 helper 交错，留待后续。
-//! 本模块的顶层项/方法/字段是 `pub(super)`（`tools.rs` 的 `#[cfg(test)]` 会引用）。
 
 use super::*;
 
 /// **真实传感器输入**（`brush_stroke` 的 `sensors` 参数）✓。
-///
-/// 此前宿主把 `stroke_to` 的 xtilt/ytilt 恒喂 0、引擎又把 `viewzoom` /
-/// 本结构把四路真实信号带进来：xtilt/ytilt 走 `stroke_to` 的既有参数，
-/// viewzoom / barrel_rotation 走 `hokusai::Brush` 的宿主字段（不进 `.myb`）。
-/// **缺省全 0 = 历史行为逐位一致**（引擎注释与回归测试守住）。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct BrushSensors {
     /// 笔尖倾斜 X 分量（-1..1，与引擎 `stroke_to` 的 xtilt 同口径）。
@@ -54,7 +43,6 @@ pub(super) fn brush_sensors_from_value(value: &Value) -> Result<BrushSensors> {
 }
 
 /// **`color` 里带了会被忽略的 alpha 吗（B4）**：对象式含 `a` 键，或数组 4 元。
-/// （只认 `color.a` 这一处：`#RRGGBBAA` 的 alpha 是颜色值的一部分，不叫 `color.a`。）
 fn color_has_alpha(value: &Value) -> bool {
     if let Some(object) = value.as_object() {
         return object.contains_key("a");
@@ -63,8 +51,6 @@ fn color_has_alpha(value: &Value) -> bool {
 }
 
 /// **`color.a` 折成的透明度系数** ✓（P-19：把 `a` 乘进有效 opacity ✓）。
-///
-/// * `color_space: "linear"` 时数组不做量级切换，`a` 直接是 0..1（与
 fn color_alpha_factor(
     value: &Value,
     space: Option<yanshi_render::color::ColorSpace>,
@@ -97,12 +83,6 @@ fn color_alpha_factor(
 }
 
 /// **画一段并提交** ✓（反馈期 4：涂抹预算闸自动拆分的落点 ✓）。
-///
-/// 原先 `write_brush_stroke` 里“单次 `paint_brush` → 单次提交”的一段，原样抽出：
-/// 调用方责任：
-///   不重设就只有首段带组）；本函数在提交前统一设成 `seg_group_id`（`Some` 时），
-/// * `seg_points_source` 记该段的**落笔后点列**（拆分点列是变换后的最终点列，
-///   重放时不再对已平滑点列二次平滑，见 `write_brush_stroke` 的拆分分支注释）。
 #[allow(clippy::too_many_arguments)]
 fn paint_and_commit_brush_segment(
     ctx: &mut ToolContext<'_>,
@@ -134,7 +114,6 @@ fn paint_and_commit_brush_segment(
     let hardness_source = args.get("hardness").cloned().unwrap_or(Value::Null);
     let symmetry_name = optional_str(args, "symmetry").unwrap_or_else(|| "none".to_owned());
     let sensors_source = args.get("sensors").cloned().unwrap_or(Value::Null);
-    // **组 id 每提交必重设** ✓（`commit` 的 `take()` 语义，见本函数文档）：
     if let Some(group_id) = seg_group_id {
         ctx.pending_group_id = Some(group_id.to_owned());
     }
@@ -172,20 +151,12 @@ fn paint_and_commit_brush_segment(
         is_erase,
     } = paint;
     let composite_started = std::time::Instant::now();
-    //     任何调用者传了空串（`unwrap_or_default()` 的常见写法）都会去找 `id=""` 的选区
     if let Some(id) = optional_str(args, "clip_to_selection").filter(|s| !s.trim().is_empty()) {
         let state = document_state(ctx)?;
-        // Q4 快路径：`smart_*` 预热的缓存命中时，直接从缓存网格采样，
-        // 跳过下面的慢速光栅化（document_state 拉取 + 形状光栅化 + 羽化模糊）。
-        // （"latest" 在预热时已解析为具体 id；"combined" 不进缓存，走慢路径。）
         let fast_mask: Option<std::sync::Arc<PrecomputedClipMask>> = ctx
             .cached_clip_mask
             .clone()
             .and_then(|(cid, m)| if cid == id { Some(m) } else { None });
-        // ②(b)：组合选区裁剪。当 id 为 "combined"，或为 "latest"/"1"/"true"/"all"
-        // 且存在 Add/Subtract/Intersect 组合链时，用渲染层现成的 SelectionSet
-        // 做逐像素组合覆盖度（每个子选区有 bbox 快速剔除，2~3 个选区仅 +2ns）。
-        // 单选区或无组合链时走原有的单选区 O(1) 路径，零性能影响。
         let want_combined = id.as_str() == "combined" || {
             let mut count = 0usize;
             let mut has_chain = false;
@@ -237,7 +208,6 @@ fn paint_and_commit_brush_segment(
                         } else if selection.shape.get("kind").and_then(Value::as_str)
                             == Some("bitmap")
                         {
-                            //     （`kind: bitmap` 形如 `{blob_hash, width?, height?}`；
                             let num = |k: &str| selection.shape.get(k).and_then(Value::as_f64);
                             let (w, h) = (num("width"), num("height"));
                             match (w, h) {
@@ -321,9 +291,7 @@ fn paint_and_commit_brush_segment(
             })
             .collect();
         let wanted = matches!(id.as_str(), "1" | "true" | "latest" | "all");
-        // ②(b)："combined" 不找名字叫 combined 的选区，直接用组合集。
         let picked = if combined_set.is_some() && id.as_str() == "combined" {
-            // 占位：组合路径不需要单个选区；alive 非空已由 want_combined 保证。
             alive.last().cloned()
         } else if wanted {
             alive.last().cloned()
@@ -334,12 +302,6 @@ fn paint_and_commit_brush_segment(
             return Err(crate::tools::err_detail!(ReferenceNotFound, format!("找不到可裁剪的选区 {id} ⇒ 现有：{}（也可用 \"latest\" 取最新那个 ✓）", if alive.is_empty() { "（一个都没有 ✓）".to_string() } else { alive .iter() .map(|(name, _)| name.clone()) .collect::<Vec<_>>() .join(", ") } )));
         };
         let clip = yanshi_core::Bbox::new(x0 as f64, y0 as f64, width as f64, height as f64);
-        // 只读 shape 会静默丢弃二者（mode 对单个选区裁剪无意义，故不处理）。
-        // ②(b)：组合路径时跳过单选区网格构建（逐像素走 SelectionSet）。
-        // Q2：选区带 paint_mask 增量（patches 非空）时，用 CompiledMask 求值
-        // （「几何底座 + patch 链」语义；SelectionShape 不读 patches）。
-        // CompiledMask 已内含 invert/feather，故跳过后面的二次处理。
-        // Q4 快路径：缓存命中时直接采样（已含全部语义），跳过慢速光栅化。
         let coverage = if let Some(mask) = fast_mask {
             let gw = width.max(1) as u32;
             let gh = height.max(1) as u32;
@@ -415,8 +377,6 @@ fn paint_and_commit_brush_segment(
                     }
                     "ellipse" => yanshi_render::geometry::ellipse_coverage_clipped(bbox, 4, &clip),
                     "bitmap" => {
-                        // 位图选区（`smart_select`）：先确保 blob 已解码注册，再逐像素查表。
-                        // 未注册成功时覆盖率全 0（宁可不落笔，不可错落笔）。
                         let gw = width.max(1) as u32;
                         let gh = height.max(1) as u32;
                         let mut data = vec![0.0f32; (gw * gh) as usize];
@@ -448,7 +408,6 @@ fn paint_and_commit_brush_segment(
                         }
                     }
                     "path" => {
-                        // **先拿到 `subpaths`（已有或从 `d` 解析），再交给与 `draw_shape`
                         let geometry: Option<Value> = if let Some(subpaths) = shape.get("subpaths")
                         {
                             Some(json!({
@@ -482,9 +441,6 @@ fn paint_and_commit_brush_segment(
                 };
                 (coverage, false)
             };
-            // ★ 应用之前被静默丢弃的 invert/feather（与蒙版路径 render.rs apply_layer_mask 一致：
-            // 反选逐像素取反；羽化对方框模糊，半径取 feather/2）。
-            // Q2：CompiledMask 路径（skip_post）已内含二者，跳过。
             let mut coverage = coverage;
             if !skip_post {
                 if let Some(sel) = sel {
@@ -514,8 +470,6 @@ fn paint_and_commit_brush_segment(
             let step = width.max(1);
             let document_x = f64::from(x0) + (pixel % step) as f64;
             let document_y = f64::from(y0) + (pixel / step) as f64;
-            // ②(b)：组合选区时逐像素查 SelectionSet（各形状自带 mode/invert/feather）；
-            // 否则走原有的单选区 Coverage 网格采样。
             let inside = if let Some(set) = combined_set.as_ref() {
                 f64::from(set.coverage(document_x, document_y)).clamp(0.0, 1.0)
             } else if let Some(coverage) = coverage.as_ref() {
@@ -541,7 +495,6 @@ fn paint_and_commit_brush_segment(
                 1.0
             };
             if inside <= 0.0 {
-                //   被裁掉的透明像素本来就没画，数进来会让 `painted_pixels_clipped = painted - dropped`
                 if rgba[index] != 0
                     || rgba[index + 1] != 0
                     || rgba[index + 2] != 0
@@ -635,25 +588,17 @@ fn paint_and_commit_brush_segment(
         "source": {
             "kind": "brush",
             "brush": name,
-            // **`brush_params` 也要进 `source`**（X-14）：落笔时合并后的 dab 密度等覆盖
             "brush_params": seg_brush_params.cloned().unwrap_or(Value::Null),
             "points": seg_points_source,
             "times": seg_times_source,
             "size": size_source,
             "color": color_source,
             "color_to": color_to_source,
-            // **显式 `color_space` 也要进 `source`**（C1）：否则 `update_stroke` / 重放时
-            // 丢掉空间、笔变色；没传记 `null`，与其它来源字段同例。
             "color_space": args.get("color_space").cloned().unwrap_or(Value::Null),
-            // **混色模式也要进 `source`**（P-2）：`pigment` / `linear` 的笔，重放用缺省
             "color_mixing": args.get("color_mixing").cloned().unwrap_or(Value::Null),
             "smooth": smooth_source,
             "opacity": opacity_source,
             "hardness": hardness_source,
-            //（`render/src/brush.rs:4` 明说"同一份历史在任何平台重放出相同笔迹"），
-            // 而它从**对象 `data`** 读 `seed`（`brush.rs:206/229`），**缺省 0**（`:199`）。
-            // **不写会依赖默认值**：一旦默认值变了，同一份历史就重放不出同样的像素 ——
-            // 这里的默认值与引擎保持一致（0），调用方给了就用调用方的。
             "seed": args.get("seed").and_then(serde_json::Value::as_u64).unwrap_or(0),
             "symmetry": symmetry_name,
             "sensors": sensors_source,
@@ -671,9 +616,6 @@ fn paint_and_commit_brush_segment(
         },
         "region": {"x": x0, "y": y0, "w": width, "h": height},
     });
-    // **擦除标记**（Y26-001 路线 B）：纯橡皮段的系数缓冲必须带 `blend: "erase"`，
-    // 否则 fold 侧按 source-over 合成，黑底系数会被当成黑墨贴回去。
-    // `write_import_image` 按 `medium`／`source` 的同例把它写进对象数据。
     if is_erase {
         import_args["blend"] = json!("erase");
     }
@@ -742,13 +684,6 @@ struct BrushSegmentPainted {
 }
 
 /// **拆分决策** ✓（反馈期 4）：返回 `Some` 当且仅当同时满足——
-/// * 探针笔刷（`size` + `brush_params` 覆盖后）按 `check_smudge_budget` 本会 Err；
-/// * 可达 `drag + size/2 + 2 ≤ MAX_EFFECT_PADDING`（期 2 新上限，当前值 512，
-/// * 拆分计划成立，且每段重算成本 ≤ 预算（否则不拆）。
-///
-/// 其余一切情形返回 `None` ⇒ 主函数走原单笔路，行为一位不动：
-/// 探针取不到笔刷／覆盖失败时也返回 `None`（原路会报出真正的错，不在这里改写错因）；
-/// 可达超限时同样 `None` ⇒ 原路的预算 Err 就是任务说的“可达超限仍走原 Err”。
 struct SmudgeSplitDecision {
     /// 沿用的调用方 `group_id`，或服务端生成的 `split_<ulid>`。
     group_id: String,
@@ -774,8 +709,6 @@ fn decide_smudge_split(
     size: Option<f64>,
 ) -> Option<SmudgeSplitDecision> {
     let brush_name = require_str(args, "brush").ok()?;
-    // 载笔刷 → 传感器 → `size` 改半径 → `brush_params` 最后覆盖（它优先）。
-    // 颜色／不透明度／硬度不影响预算输入，不探。
     let (_, mut brush) = load_brush(ctx.workspace, &brush_name).ok()?;
     brush.viewzoom = sensors.viewzoom;
     brush.barrel_rotation = sensors.barrel_rotation_deg;
@@ -829,16 +762,12 @@ fn decide_smudge_split(
 }
 
 pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // **裁剪累计量现由 `paint_and_commit_brush_segment` 按段返回、分支处聚合** ✓
-    // Validate output options before rasterization or committing a stroke.
     let anchor_mode = optional_str(args, "anchor_mode").unwrap_or_else(|| "data".to_owned());
     if anchor_mode != "data" {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("anchor_mode 只支持 data（缺省）—— {anchor_mode} 还没实现：dual（两张图：干净 ＋ 带 Overlay）需要额外的缩略图合成通道，已记录在需求文档 P1 #12" )));
     }
-    // **笔迹标签**：`brush_stroke` 最终走 `write_import_image` 的 `ctx.commit` ⇒ 那里会取走它 ✓。
     ctx.pending_label = optional_str(args, "label");
     ctx.pending_group_id = optional_str(args, "group_id");
-    // ★ **`wait_for_render` 参数 ✗**：**∴ 缺省不给 ⇒ 保持 true（现有行为 ✓）**
     if let Some(wait) = args.get("wait_for_render").and_then(Value::as_bool) {
         ctx.set_wait_for_render(wait);
     }
@@ -857,8 +786,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         _ => BrushSensors::default(),
     };
     let points = apply_brush_style(points, args)?;
-    // **曲线尺吸附**（二期 `path_guide`）：只拉落点坐标 (x, y)，压感逐位不动；
-    // 来源（含下方 `points_source` 的回放记录），与 style 变换同例。
     let points: Vec<(f64, f64, f64)> = if args.get("path_guide").is_some() {
         let coords: Vec<(f64, f64)> = points.iter().map(|p| (p.0, p.1)).collect();
         let snapped = apply_path_guide_xy(ctx, args, coords)?;
@@ -870,7 +797,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     } else {
         points
     };
-    //     ＋ **∴ 而** `yanshi-render::brush` 是**渲染那条路**用的** ✓
     let symmetry = parse_symmetry_arg(args)?;
     let points_source = json!(points
         .iter()
@@ -900,7 +826,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             return Err(crate::tools::err_detail!(InvalidArgument, format!("opacity 必须在 0..1（给了 {raw}）⇒ 越界不再静默夹紧；0 = 全透明，1 = 全不透明" )));
         }
     }
-    //
     let (doc_width, doc_height) = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -923,19 +848,10 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     } else {
         points
     };
-    //   需求文档附录二：非对称起收笔包络 —— 起笔 12%（快升）、行笔 60%（平稳）、收笔 28%（长尾）。
-    //   **爆炸半径怎么控住**（本轮的设计决定，写清楚免得后人踩）：
-    //     * **调用方显式给了每个点的压力** => `humanize` **什么都不做**（一个像素都不改）
-    //       => 既有的像素级判据不受影响；
-    //     * **没给压力（缺省 0.5）** => 才套包络 —— 这就是「默认就好用」：AI 通常只给坐标。
-    //   **包络施加在**平滑之后**的点上**：Catmull-Rom 已经把压力插值平滑过，再套包络才不会出折角。
     let points = match args.get("dwell").and_then(Value::as_f64) {
         Some(strength) => apply_curvature_dwell(&points, strength),
         None => points,
     };
-    //   给了才叠**带限**的 1D value noise（手腕 λ≈90px ＋ 震颤 λ≈28px，沿局部法向）——
-    //   与仓库既有的**白噪声**抖动（`apply_brush_style` 的 `scatter_next`）不同：
-    //   白噪声相邻点独立（像砂纸），带限噪声相邻点相关（像手）。
     let points = match args.get("tremor").and_then(Value::as_f64) {
         Some(amount) => {
             let seed = args.get("tremor_seed").and_then(Value::as_u64).unwrap_or(0);
@@ -944,19 +860,12 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         None => points,
     };
     let mut points = points;
-    //
-    // **现在**：
     let pressure_curve = optional_str(args, "pressure_curve").unwrap_or_else(|| "flat".to_owned());
-    //   **正确语义**：
     let envelope_wanted = if !all_points_have_pressure(args) {
         true
     } else {
         matches!(pressure_curve.as_str(), "auto") && points_are_flat(&points)
     };
-    // **B4：包络没补上时要出声**（只回显，不改行为、不改缺省）——**必须在套包络之前算**：
-    //   `apply_humanize_envelope` 就地改压力，算晚了就看不出原来是起伏还是恒定。
-    //   只在显式传了才信号（缺省调用不刷警告）：
-    //     （起伏压力 / 恒定压力 + `flat` 缺省）；`humanize:false` 是显式关包络，不出声。
     let envelope_warning: Option<String> = {
         let auto_explicit = args.get("pressure_curve").and_then(Value::as_str) == Some("auto");
         let humanize_explicit = optional_bool(args, "humanize") == Some(true);
@@ -982,10 +891,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     if optional_bool(args, "humanize").unwrap_or(true) && envelope_wanted {
         apply_humanize_envelope(&mut points);
     }
-    //   `glaze: true` => 3 遍（可调 `glaze_passes`）**微偏移薄涂**：几何由
-    //   `apply_glaze_passes` **交错展开**（p1(A),p2(B),p3(C),p4(A)…）—— 先整遍 A 再整遍 B 会在
-    //   `rgb`（**缺省**）=> 与仓库既有的 `lerp_srgb` 完全同口径 => **逐字节不变**；
-    //   `pigment` => 光谱 K/S 混色（黄+蓝=绿，而不是灰）。
     let color_mixing = match optional_str(args, "color_mixing") {
         Some(name) => yanshi_render::color::ColorMixing::parse(&name).ok_or_else(|| {
             crate::tools::err_detail!(InvalidArgument, format!("未知 color_mixing {name} ⇒ 可用：rgb（缺省）/ linear（物理正确混色）/ pigment（光谱颜料）" ))
@@ -998,7 +903,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             .and_then(Value::as_u64)
             .unwrap_or(3)
             .clamp(1, 8) as usize;
-        // "微偏移"：间距与笔尖尺寸成比例（缺省 size 24 => 间距约 4.3px）
         let size = args
             .get("size")
             .and_then(Value::as_f64)
@@ -1012,20 +916,9 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .get("opacity")
         .and_then(Value::as_f64)
         .map(|value| value / glaze_passes as f64);
-    // 意图参数（hand_tremor 等）展开成 brush_params 别名，与显式 brush_params 合并（显式优先）
     let merged_brush_params = merge_intent_brush_params(args)?;
 
-    // 作用于 `color` 与 `color_to` 两处；非法值在这里就 `invalid_argument`（落笔前拒绝）。
     let color_space = parse_color_space_arg(args)?;
-    //
-    // 之后 `value["brush"]` 起的全部回执字段（`landed`／`anchors`／`warnings`／`delta_regime`
-    //
-    // * 每段一次 `paint_brush` + 一次 `write_import_image` 提交（段内喂底图读的是
-    // * 各段同属一次 `brush_stroke` 调用 ⇒ 天然同一变更集（`commit` 的变更集复用）；
-    //   组 id 每段提交前由 helper 重设（`take()` 只取走一次，不重设就只有首段带组）；
-    //   等价物（回执 `undo_note` 明说整组撤销走 `revert_group`，不改 `collect_gestures` 语义）；
-    // * 段 `source` 记该段的落笔后点列、`smooth: false`（点列已是平滑后结果，重放时
-    //   不再二次平滑；`glaze`／`tremor`／`dwell` 本就不进 `source`，与单笔路同例）
     let (
         mut value,
         name,
@@ -1089,7 +982,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             }
         }
         if let Some(error) = failed {
-            // 再以同组 `revert_group` 收回已提交段；回滚本身失败也不掩盖原错。
             ctx.pending_group_id = None;
             ctx.pending_label = None;
             let rolled_back = write_revert_group(ctx, &json!({"group_id": plan.group_id}))
@@ -1105,7 +997,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 )),
             ));
         }
-        // 覆盖率按“总留存／总铺开”合并（与单笔路 `kept / total` 同口径）。
         let total_painted: usize = seg_values.iter().map(|s| s.painted).sum();
         let total_dropped: usize = seg_values.iter().map(|s| s.dropped).sum();
         let any_clipped = seg_values.iter().any(|s| s.clip_coverage.is_some());
@@ -1128,7 +1019,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 )
             },
         );
-        // 脏区改写成各段区域并集（末段一家的脏区会漏掉前面段的区域）。
         let mut value = seg_values
             .last()
             .expect("拆分至少两段，末段必在")
@@ -1240,8 +1130,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     value["painted_pixels"] = json!(painted);
     value["painted_pixels_raw"] = json!(painted);
     value["painted_pixels_clipped"] = json!(painted.saturating_sub(clipped_away));
-    //   恒等式 `0 ≤ ink_mass ≤ ink_footprint_pixels × 255`；现由
-    //   `paint_and_commit_brush_segment` 在段内从**裁剪后**缓冲算出（拆分路为各段求和）⇒
     value["ink_footprint_pixels"] = json!(ink_footprint_pixels);
     value["ink_mass"] = json!(ink_mass);
     value["ink_pixels"] = json!(ink_footprint_pixels);
@@ -1249,7 +1137,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         value["clip_coverage"] = json!(coverage);
     }
     value["max_channel_delta"] = json!(max_delta);
-    //   单像素最大值会被边缘伪影主导（255 可能只来自个别像素），而 `delta_median`
     value["delta_median"] = json!(delta_distribution.median);
     value["delta_p90"] = json!(delta_distribution.p90);
     value["delta_p99"] = json!(delta_distribution.p99);
@@ -1261,8 +1148,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     );
     value["landed"] = json!(landed);
     value["landed_reason"] = json!(landed_reason);
-    // **本次调用生效参数的回显** ✓（A5）：`wait_for_render`／`wait_budget_ms`／`preview`／
-    //   `silent`／`doc_id` 读 `ctx`（本函数开头已把当次调用的 `wait_for_render`／`preview`
     value["applied"] = applied_echo(ctx, args);
     let background_from_state = ctx
         .workspace
@@ -1291,22 +1176,8 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             "viewzoom": sensors.viewzoom,
         });
     }
-    // ★ **`render_backend`：这台机器走的是哪条渲染路** ✗**（第 108 轮 ✓）
-    //
-    //     **∴ 两地的 `render_backend` **都是 `cpu`**✗** ⇒ **∴ 所以**真实原因**仍未定**✗**
-    //
-    // **∴ 与 `medium_stroke` 的 `render_backend` **同一个函数**✗**（`backend_label` ✓）⇒ **∴ 两族一致 ✓**
     value["render_backend"] = json!(backend_label());
     value["region"] = json!({"x": x0, "y": y0, "w": width, "h": height});
-    // **★ P1 #12 视觉锚点（data 模式）★**（第 254 轮）
-    //   需求："AI 看缩略图要能精准接下一笔，不能盲猜坐标"。文档自己说缩略图那一半**已经有了**
-    //   （框架在 `ctx.commit` 时附）=> 这里补的是**结构化锚点**那一半：
-    //     * `last_stroke.start/end`：这一笔的首末控制点（**精确坐标**，不用从像素里估）；
-    //     * `last_stroke.bbox`：这一笔的脏区（复用上面已经算好的 region）；
-    //     * `grid`：坐标标尺（`grid_spacing` 可调，缺省 200 —— 与需求文档里的示例一致）；
-    //     * `canvas`：画布尺寸（AI 好把锚点映射回缩略图）。
-    //
-    // 只有配了 `dabs_per_second` 的笔刷（或速度敏感项 `speed1_*`/`speed2_*` 非 0）才吃时间戳；
     if dtimes.iter().any(|seconds| *seconds > 0.0) {
         let time_sensitive = load_brush(ctx.workspace, &brush_name)
             .map(|(_, mut brush)| {
@@ -1331,8 +1202,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             );
         }
     }
-    // **★ 视觉锚点（P1 ⑫）★**：`data`（缺省）＝ 一张干净图 ＋ 结构化锚点；
-    //   `dual`（两张图：干净 ＋ 带 Overlay）**本版未实现** => 明确报错，不静默当 data。
     {
         let spacing = args
             .get("grid_spacing")
@@ -1363,7 +1232,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
              x {x0}..{x1}、y {y0}..{y1}）—— 画布外的墨不会落上，这不是坐标偏移 ✗"
         )]);
     }
-    // **B4：传了却不生效的参数进 `warnings`**（与上面"部分越界"那条同一形态：已有就 push，没有就建）。
     let mut b4_notes: Vec<String> = Vec::new();
     if let Some(note) = envelope_warning {
         b4_notes.push(note);
@@ -1379,11 +1247,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             _ => value["warnings"] = json!(b4_notes),
         }
     }
-    // **反馈期 1（3.6a）：短笔触兜底提示** —— 路径撑不满 dab 间距时不再拒绝，
-    // 而是延长落一枚 dab；诊断事实（原长／间距／size）降为 `warnings` 里的一条提示，
-    // 与“部分越界”／B4 同形态（已有就 push，没有就建）。
-    // 旧拒绝文案仍留在 `paint_brush` 的 0 墨分支里，那是其它真 0 墨情形（透明／涂抹／不可见色）
-    // 的最后防线，不是本兜底的残留。
     if let Some(hint) = short_stroke_hint {
         match value.get_mut("warnings") {
             Some(Value::Array(items)) => items.push(json!(hint)),
@@ -1415,11 +1278,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             }
         }
     }
-    // **报告 5/6 第 6 项：显式 linear 下渐变两端混写 warning**（只加回执字段，不改像素与现有字段）：
-    //   显式 `color_space="linear"` 且 `color`／`color_to` 一端数组、一端对象式／hex 时进已有的
-    //   `warnings` 数组（与上面各条同一形态：已有就 push，没有就建）；不传空间、显式 srgb、
-    //   两端同族、只给一端时判据函数返回 None，不报。判据见 `mixed_color_space_warning`。
-    //   调用点在提交之后：只改回执 `Value`，已落库的像素不受影响。
     if let Some(note) =
         mixed_color_space_warning(Some(&color_source), Some(&color_to_source), color_space)
     {
@@ -1428,11 +1286,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             _ => value["warnings"] = json!([note]),
         }
     }
-    // **报告 4 P4：缺省线性直通 warning**（只加回执字段，不改像素与现有字段）：
-    //   不传 color_space 且 color / color_to 实际走了线性直通解释时进已有的 `warnings`
-    //   数组（与上面各条同一形态：已有就 push，没有就建）；显式传空间、字节色、
-    //   对象式 / hex、没给颜色时判据函数返回 None，不报。判据见 `default_linear_color_warning`。
-    //   调用点在提交之后：只改回执 `Value`，已落库的像素不受影响。
     if let Some(note) =
         default_linear_color_warning(Some(&color_source), Some(&color_to_source), color_space)
     {
@@ -1445,17 +1298,6 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 }
 
 /// **智能填充**：输入形状 + 主方向，自动生成带人味的排线填充。
-///
-/// 与 `fill_region` 的区别：`fill_region` 是 flat 的塑料感填充；
-/// `smart_fill` 是一笔一笔用真实笔刷画出来的排线，每条线带方向抖动 +
-/// `hand_tremor` + `pressure_shape`，像真人排线。
-///
-/// smart_* 共享：带孔形状解析（② 带孔形状的基础设施）。
-///
-/// 把原来散落在 5 个 `write_smart_*` 里的 shape 解析收敛到一处，
-/// 并支持 `"holes"`（outer − inner）：`contains()` 自动减去孔洞。
-/// 排线类工具用 `contains()` 做游程切分时，穿过孔洞的线会在孔边缘
-/// 自然断开成独立笔触（带起收压感），而不是被选区硬裁成刀切边。
 #[derive(Debug, Clone)]
 pub enum PrimShape {
     /// 轴对齐矩形：左上角 `(x, y)`，宽 `w`、高 `h`。
@@ -1486,10 +1328,6 @@ pub enum PrimShape {
         points: Vec<(f64, f64)>,
     },
     /// 任意路径（曲线/路径一、二期的数据模型）：结构化子路径 + 填充规则。
-    ///
-    /// `rings` 是构造时用**同一份展平**（`path::flatten_subpath`）得到的
-    /// 折线环，`contains` 走**同一份多环填充判定**（`path::rings_fill_contains`，
-    /// 即渲染层 `path_fill_contains` 的后半段）——工具层不另起展平/命中实现。
     Path {
         /// 结构化子路径（已过 `object::parse_path_subpaths` 校验）。
         subpaths: Vec<yanshi_render::path::Subpath>,
@@ -1502,7 +1340,6 @@ pub enum PrimShape {
 
 impl PrimShape {
     /// 由结构化子路径构造 path 形状：展平只在这里做一次（同一份
-    /// `path::flatten_subpath`），之后 contains/bbox/area 都读折线环。
     pub fn from_path(
         subpaths: Vec<yanshi_render::path::Subpath>,
         fill_rule: yanshi_render::path::FillRule,
@@ -1579,7 +1416,6 @@ impl PrimShape {
                     let (bx0, by0, bx1, by1) = self.bbox();
                     return px >= bx0 && px <= bx1 && py >= by0 && py <= by1;
                 }
-                // Ray casting
                 let mut inside = false;
                 let n = points.len();
                 let mut j = n - 1;
@@ -1625,10 +1461,6 @@ impl PrimShape {
                 fill_rule,
                 ..
             } => {
-                // 面积 = 填充覆盖率之和，走渲染层同一条光栅路
-                // （`geometry::path_coverage_clipped`，与 filled_pixels 同口径）。
-                // 不用鞋带公式：边界自交的路径（波浪线 + 闭合弦那种双叶形）
-                // 带符号鞋带会把两叶相减，而填充语义要的是两叶之和。
                 let (x0, y0, x1, y1) = self.bbox();
                 if x1 <= x0 || y1 <= y0 {
                     return 0.0;
@@ -1642,7 +1474,6 @@ impl PrimShape {
     }
 
     /// 与旧代码 `shape_type` 字符串的对应：rect / circle / ellipse / polygon。
-    /// circle 是 rx==ry 的 ellipse 的别名（旧 smart_* 只认 circle）。
     pub fn kind_str(&self) -> &'static str {
         match self {
             PrimShape::Rect { .. } => "rect",
@@ -1667,12 +1498,9 @@ impl PrimShape {
     }
 }
 
-
 /// **涂抹笔触的成本预算** ✓（P-4）：`smudge > 0` 且拖曳长度 > 0 的笔，印章成本 ≈
-/// 路径长 × 半径² × k（每步在 `(2r)²` 盘里逐像素涂抹；k 由修后实测标定，见下）。
 pub(super) const SMUDGE_BUDGET_MS: f64 = 30_000.0;
 /// 标定（2026-10-28，修后，yanshi-4）：watercolor-02 size 100/200/300 给
-/// 2.57e-4～2.71e-4 ms/px³；取 3.5e-4 留约 30% 余量（盖住压力导致的半径上浮）。
 pub(super) const SMUDGE_COST_PER_PX3_MS: f64 = 3.5e-4;
 
 /// 涂抹印章的预测耗时（毫秒）：路径长（px）× 半径²（px²）× k。
@@ -1681,18 +1509,13 @@ pub(super) fn smudge_stroke_cost_ms(path_len_px: f64, radius_px: f64) -> f64 {
 }
 
 /// **拆分安全系数** ✓（反馈期 4）：段长上限 = 预算 ÷ (r² × k) × 本系数。
-/// 0.9 吸收压力致半径上浮（k 本身已有约 30% 余量，见 `SMUDGE_COST_PER_PX3_MS` 注释；
-/// 系数再小就会把段数虚增一个量级，0.9 是“刚好盖住上浮”的取舍）。
 pub(super) const SMUDGE_SPLIT_SAFETY: f64 = 0.9;
 /// **拆分段数上限** ✓（反馈期 4）：段数超过它 ⇒ 拆分无意义，保留原 Err 路径。
-/// 64 段在半径 130px 时覆盖约 29 万 px 路径（整幅 4K 对角线的 50 倍以上）；
-/// 超过它的长笔不是“涂抹一笔”，而是调用方该分批的作业。
 pub(super) const SMUDGE_SPLIT_MAX_SEGMENTS: usize = 64;
 /// **拆分段长下限** ✓（反馈期 4）：段长上限低于它 ⇒ 段比一枚 dab 间距还短，
 pub(super) const SMUDGE_SPLIT_MIN_SEGMENT_PX: f64 = 100.0;
 
 /// **拆分计划** ✓（反馈期 4）：超预算长笔按预算切成的段数。
-/// 均分（而非按上限切出末段余数）⇒ 各段成本均衡，且每段成本 ≤ 预算 × 安全系数。
 pub(super) struct SmudgeSplitPlan {
     /// 段数（≥ 2）。
     pub segments: usize,
@@ -1704,8 +1527,6 @@ pub(super) fn smudge_split_segment_limit_px(radius_px: f64) -> f64 {
 }
 
 /// **拆分计划** ✓（反馈期 4；纯函数，可单测）：
-/// * 预算内 ⇒ `None`（不拆分，走原单笔路）；
-/// * 否则 `Some`（段数 = 向上取整，段长 = 路径均分 ⇒ 每段成本 ≤ 预算 × 0.9）。
 pub(super) fn smudge_split_plan(path_len_px: f64, radius_px: f64) -> Option<SmudgeSplitPlan> {
     if path_len_px <= 0.0 || radius_px <= 0.0 {
         return None;
@@ -1725,9 +1546,6 @@ pub(super) fn smudge_split_plan(path_len_px: f64, radius_px: f64) -> Option<Smud
 }
 
 /// **涂抹可达量** ✓（反馈期 4；与期 2 同口径）：
-/// `drag + size/2 + 2`，其中 `drag` = 求值后 `smudge_length` × 半径（与
-/// `check_smudge_budget` 里的拖曳算法逐字一致），`size/2` = 半径。
-/// 预算闸不生效的笔（`smudge = 0` 或拖曳 0）⇒ `None`（拆分决策不调用它）。
 pub(super) fn smudge_reach_px(brush: &hokusai::Brush) -> Option<f64> {
     let smudge_amount = brush.get(hokusai::BrushSetting::Smudge).base_value;
     if smudge_amount <= 0.0 {
@@ -1743,8 +1561,6 @@ pub(super) fn smudge_reach_px(brush: &hokusai::Brush) -> Option<f64> {
 }
 
 /// **按累计弧长均分点列** ✓（反馈期 4；纯函数，可单测）：
-/// 每段 = 接点（起）＋ 段内全部原点 ＋ 接点（止）；相邻段**共享接点**
-/// 零长腿（连续重复点）跳过，不除零；`segments < 2` 或总长 0 ⇒ 原样返回一整段。
 pub(super) fn split_points_by_arclength(
     points: &[(f64, f64, f64)],
     segments: usize,
@@ -1829,13 +1645,6 @@ pub(super) fn brush_points_path_len_px(points: &[(f64, f64, f64)]) -> f64 {
 }
 
 /// **每步涂抹量（D 期，项 14）**：`stamp_stroke_from` 每 2px 插值步调一次
-/// 为 0.38、size 600 为 0.76 的尺寸 scaling 根源）。
-/// 归一：`amount_step = 1 - (1 - amount)^(2 / spacing)`，使每 dab 间距内的
-/// `spacing` 取引擎 `count_dabs_to` 的同一口径：`dpar / actual_radius +
-/// dpbr / base_radius`（`dabs_per_second` 项：三支涉事笔刷皆为 0，见 .myb；
-/// 其它笔刷若有时间项，本式只计距离项，量取下界，不放大）。
-/// `actual_radius = base_radius = radius_px`（引擎注记：实际半径不受随机扰动）。
-/// 边界：`spacing ≤ 0` 或两率皆 0（引擎不盖 dab）时返回原量，不放大不缩小。
 pub(super) fn smudge_step_amount(amount: f64, radius_px: f64, brush: &hokusai::Brush) -> f64 {
     if amount <= 0.0 || amount >= 1.0 || radius_px <= 0.0 {
         return amount.clamp(0.0, 1.0);
@@ -1859,8 +1668,6 @@ pub(super) fn smudge_step_amount(amount: f64, radius_px: f64, brush: &hokusai::B
 }
 
 /// 涂抹预算检查 ✓：只对「涂抹真的会跑」的笔生效（`smudge > 0` 且拖曳长度 > 0）。
-/// `smudge_length = 0` 的笔（如 oil-01-paint）涂抹是空操作，不在此列。
-/// 半径与涂抹量都取**覆盖后**的笔刷值（`size`／`brush_params` 已应用）。
 pub(super) fn check_smudge_budget(
     brush: &hokusai::Brush,
     points: &[(f64, f64, f64)],
@@ -1871,9 +1678,6 @@ pub(super) fn check_smudge_budget(
         return Ok(());
     }
     let radius_px = f64::from(brush.get(hokusai::BrushSetting::Radius).base_value).exp();
-    // 拖曳长度取求值后值（`radius_evaluated_value`）：`brush_radius` 曲线
-    // 要算进去，大尺寸下它等于 base，小尺寸下它更大——预算的闸门与报错数字
-    // 都要与实际跑的拖曳一致。
     let drag_length =
         radius_evaluated_value(brush, hokusai::BrushSetting::SmudgeLength).max(0.0) * radius_px;
     if drag_length <= 0.0 {
@@ -1906,7 +1710,6 @@ pub(super) fn paint_brush(
     color_mixing: yanshi_render::color::ColorMixing,
     dtimes: &[f64],
     background: Option<[u8; 4]>,
-    // `stamp_stroke_from`，viewzoom / barrel_rotation 在下面写到 Brush 宿主字段）。
     sensors: BrushSensors,
     color_space: Option<yanshi_render::color::ColorSpace>,
 ) -> Result<BrushPaint> {
@@ -1948,22 +1751,10 @@ pub(super) fn paint_brush(
         }
         brush.set(
             hokusai::BrushSetting::Radius,
-            // 内核注释早记过这条教训（"这一层里也曾有 `.ln(` 与 `.powi(2)`"）。
             hokusai::SettingValue::constant(libm::log(diameter / 2.0) as f32),
         );
     }
 
-    // **反馈期 1（3.6a）：短笔画单 dab 兜底** —— 原路径撑不满一枚 dab 间距时，
-    // 轻点至少落一枚 dab，不再 0 落墨报错；诊断事实降为回执里的提示（见 `short_stroke_hint`）。
-    // 间距口径：引擎每 dab 的位移 ≈ 半径 / (dabs_per_actual_radius + dabs_per_basic_radius)
-    // （`count_dabs_to`：dist/radius*dpar + dist/base_radius*dpbr；起笔时 actual=base）。
-    // 延长到 1.5× 间距（留余量对冲压感曲线造成的半径变化）；视觉上仍是一次轻点，不是拉出一条线。
-    // 落点语义：起笔处不动（`extend_short_path`：多点沿末段方向延长，单点沿 +x 延长）。
-    // 总长 ≥ 间距的正常笔画原样不动。只对会落墨的笔生效（opaque > 0）：
-    // 透明笔（P-19）与纯涂抹笔的 0 墨仍是正确行为，不由这里兜底。
-    // 注意：`brush_params` 在下面才事后覆盖（它能改 dabs/opaque），本处用的是覆盖前的值；
-    // 覆盖后才把间距改大的笔，兜底可能不够，仍走下面的 0 墨分支（残留，见包说明）。
-    // 位置：必须在区域计算之前（延长后的端点要进区域），且在 `size` 已写入半径之后。
     let owned_points: Vec<(f64, f64, f64)>;
     let mut short_stroke_hint: Option<String> = None;
     let points: &[(f64, f64, f64)] = {
@@ -2051,18 +1842,12 @@ pub(super) fn paint_brush(
             );
         }
     }
-    //
-    // **做法与介质那条路完全一致** ✓：`render_region_raw` 取底图 ✓（那边叫 `base` ✓），
-    // **`render_region_raw` 回的是 `(宽, 高, rgba)`** ✗（不是裸像素 ✓）⇒ 解构 ✓，
     if let Some(params) = brush_params {
         let applied = apply_brush_params(&mut brush, params)?;
         let _ = applied;
     }
     let reads_canvas = feed_base && brush_reads_the_canvas(&brush);
-    //   只对「涂抹真的会跑」的笔生效（`smudge > 0` 且拖曳长度 > 0；`smudge_length = 0` 的笔
-    //   如 oil-01-paint 的涂抹是空操作，走 `smudge_dab` 早返，成本不在此列）。
     check_smudge_budget(&brush, points, size)?;
-    // **光栅阶段之一：喂底图** ✓（P2）—— `render_region_raw` 是真正的渲染，
     let base_started = std::time::Instant::now();
     if reads_canvas {
         let bbox = yanshi_core::Bbox::new(
@@ -2071,12 +1856,6 @@ pub(super) fn paint_brush(
             seed_region.width as f64,
             seed_region.height as f64,
         );
-        // A paint operation samples its own layer; layerless previews retain
-        // their explicit document-context semantics.
-        // `render_region_raw_layer` 叠文档背景 ⇒ 空层取回不透明白底 ⇒ 在白底上落笔
-        // 会把不透明白晕烘进笔触对象（jitter C⑧ 实测：空层红笔 fringe [255,244,242,255]，
-        // 与白底上门面输出逐字节同值；种子区外两者全同、种子区内才分叉）。
-        // `render_region_layer_rgba` 只带本层自身像素（透明底），空层即全零 ⇒ 与门面空底图等价。
         let base_result = match read_layer {
             Some(layer_id) => ctx
                 .workspace
@@ -2094,7 +1873,6 @@ pub(super) fn paint_brush(
                 );
             }
             if base_ok {
-                // 内核那一份已在第 245 轮改成调 yanshi_render::brush::feed_base ✓。
                 let fed = yanshi_render::brush::feed_base(
                     &mut surface,
                     seed_region.x0,
@@ -2117,7 +1895,6 @@ pub(super) fn paint_brush(
     };
     let stamp_started = std::time::Instant::now();
     let steps = match color_to {
-        //
         Some(color_to) => {
             let Some(from) = color else {
                 return Err(crate::tools::err_detail!(InvalidArgument, "要给 color_to（一笔多色）就必须同时给 color ✓：起点色不猜 —— 不给的话只能拿 .myb 自带色当起点 ✗，画面会与调用方以为的不一样 ✓"));
@@ -2136,8 +1913,6 @@ pub(super) fn paint_brush(
                 } else {
                     cursor as f64 / seats as f64
                 };
-                // **P2 #16**：`Rgb` => 与仓库既有的 `lerp_srgb` 同口径（逐字节相同）；
-                // `Pigment` => 光谱 K/S 混色（黄+蓝=绿，而不是灰）。
                 let bytes =
                     yanshi_render::color::mix_colors(color_mixing, from_bytes, to_bytes, t as f32);
                 let (hue, saturation, value) =
@@ -2184,10 +1959,6 @@ pub(super) fn paint_brush(
                 );
             }
             {
-                //   之前这里调的是 `stamp_stroke(...)`，那个包装内部固定传 `&[]`
-                //   => 走这条分支时 `time_ms` 白传了（判据实测：几何相同、只改间隔，画面
-                //   逐字节相同）。改成显式走 `stamp_stroke_from(..., dtimes)`，用局部
-                //   `previous` 保持「每次调用从头开始」的语义（与 `stamp_stroke` 一致）。
                 let mut previous_here = None;
                 let steps = stamp_stroke_from(
                     &brush,
@@ -2228,7 +1999,6 @@ pub(super) fn paint_brush(
     let read_started = std::time::Instant::now();
     let (mut rgba, mut painted) = read_surface_region(&surface, region);
     if reads_canvas {
-        // `scripts/check-deposit-mask-time-base.mjs` 的 ③ 号检查**匹配不到 `dtimes`**
         let paint_size = size.unwrap_or(20.0);
         let deposit = brush_deposit_mask(&brush, paint_size, points, region, dtimes);
         let before = before_pixels.as_deref().unwrap_or(&[]);
@@ -2255,12 +2025,6 @@ pub(super) fn paint_brush(
             }
         }
     }
-    // **纯橡皮：surface → 擦除系数缓冲**（Y26-001 路线 B）—— 必须在掩膜之后、
-    // `max_delta` 之前：掩膜已把「没碰过的底图」清零，剩下的就是本笔真的擦过的
-    // 像素；`max_delta` 的 source-over 公式对系数缓冲恰好给出擦除幅度
-    // 系数 `s = 1 − surf_a/base_a`（直通 alpha 空间算：补丁 blob 本来就是直通
-    // RGBA8，`read_surface_region` 已反预乘，RGB 不参与）。`base_a = 0` 的像素
-    // `painted` 按系数重数：`s > 0` 才算擦到，否则空层上的橡皮仍走下面的 0 墨诊断。
     let is_erase = reads_canvas && brush_is_pure_eraser(&brush);
     if is_erase {
         if let Some(before) = before_pixels.as_deref() {
@@ -2291,18 +2055,9 @@ pub(super) fn paint_brush(
             painted = erased;
         }
     }
-    //
-    //
     let (max_delta, delta_distribution) = {
         let mut max_delta: u8 = 0;
         let mut hist = [0u32; 256];
-        // **Y26 pale_wash：delta 参照是画前合成，不是绘画底图**（与绘画底图脱钩）：
-        // 喂底图（`before_pixels`）在 6fe383bf 后是本层透明底：空层上近白漆对透明黑
-        // 差 ≈ 218，而白画布上淡色洗染肉眼几乎不变，报 218 会误导（`canvas_base` 的
-        // 长期含义是“对画布（合成后可见画面）的变化量”）。所以喂底图的笔另取参照：
-        // 落笔前整幅合成（`render_region_raw`，含背景与全部图层）裁剪到笔触区。
-        // 退回旧参照（喂底图），不报凑数的数。非喂底图的笔（`reads_canvas=false`）
-        // 保持旧口径（背景兜底），不动重放／预览等不读画布的路。
         let delta_before: Option<Vec<u8>> = if reads_canvas {
             let bbox = yanshi_core::Bbox::new(
                 region.x0 as f64,
@@ -2325,11 +2080,9 @@ pub(super) fn paint_brush(
         };
         let before = delta_before.as_deref().or(before_pixels.as_deref());
         for index in (0..rgba.len()).step_by(4) {
-            //
             if before.is_none() && rgba[index + 3] == 0 {
                 continue;
             }
-            //
             let mut delta: u8 = 0;
             for channel in 0..4 {
                 let background_byte =
@@ -2365,8 +2118,6 @@ pub(super) fn paint_brush(
     };
 
     ctx.time(Phase::Raster, read_started);
-    // **反馈期 1 注**：撑不满 dab 间距的短笔触已在上面兜底（延长落一枚 dab），
-    // 走到这里的 0 墨是**其它**真 0 墨情形（透明／涂抹／不可见色等），下面的分因诊断仍适用。
     if painted == 0 {
         let smudge = brush.get(hokusai::BrushSetting::Smudge).base_value;
         if smudge > 0.0 {
@@ -2376,20 +2127,12 @@ pub(super) fn paint_brush(
         if opaque <= 0.0 {
             return Err(crate::tools::err_detail!(PreconditionFailed, "这一笔没落下任何像素 ⇒ 有效 opacity 是 0（`color.a=0` 或 `opacity: 0`）✓：透明度为 0 的笔本来就不会落墨 ✓，不是路径太短、也不是笔刷不对 ✓。**想要墨** ⇒ 把 `color.a` / `opacity` 设大；**想要的就是透明** ⇒ 这笔不用画 ✓。" .to_owned()));
         }
-        // 橡皮在空 surface 上不会增加 alpha；不能由零墨推断路径太短。
-        // 这里修正恢复建议，不冒充已经补齐跨对象的 MyPaint 橡皮合成。
         if brush.get(hokusai::BrushSetting::Eraser).base_value > 0.0 {
             return Err(crate::tools::err_detail!(PreconditionFailed, format!("笔刷「{name}」启用了 eraser，但这次没有产生可提交的擦除结果。这不能证明路径太短，继续加长路径不是可靠的恢复办法。请先确认目标图层已有颜料；若仍无变化，请用专用 erase 工具（data.points/size/hardness/opacity）擦除同一图层，并保留本次参数供排查。" )));
         }
-        //
         let dabs_basic = brush
             .get(hokusai::BrushSetting::DabsPerBasicRadius)
             .base_value;
-        // **兜底消息要落在真实根因上**（外部独立测试 DEF-04）：调用方**往往已经给了 size**，
-        // "试试给 size" 会把人引向已经试过的路。真实机制是：dab 间距随 size 增大
-        // （间距 ≈ 半径 / dabs_per_basic_radius），路径总长撑不满一枚 dab 间距时就是 0 dab。
-        //
-        //     抗锯齿那档的原因已修掉——`hardness_new <= 0` 时跳过 AA 调整，
         let hint: String = if dabs_basic <= 0.0 {
             let n = points.len();
             let path_len: f64 = points
@@ -2464,7 +2207,6 @@ pub(super) fn paint_brush(
 }
 
 /// **笔触风格** ✓（AI 画家需求 P2-8）：**只改压感/位置，不碰渲染** ✓。
-/// **缺省（没给 `style`）⇒ 原样返回** ⇒ 老行为**逐字节不变** ✓（本仓库的老规矩 ✓）。
 pub(super) fn apply_brush_style(
     mut points: Vec<(f64, f64, f64)>,
     args: &Value,

@@ -1,15 +1,4 @@
 //! wasm 目标守卫：限制会编译进 wasm32 的代码里对「宿主专属 std」的使用。
-//!
-//! 背景：`std::time::Instant::now()` 在 `wasm32-unknown-unknown` 上**不受支持并 panic**，
-//! 而 `cargo test` 在宿主上跑，完全看不到这个问题 —— 上一轮一个诊断探针就这样让
-//! 浏览器端每次渲染都崩，原生却全绿。
-//!
-//! 本守卫采用「**带理由的白名单绊线**」：统计各 crate 里 `Instant::now` / `SystemTime::now`
-//! 的出现次数，只有与白名单**完全一致**才通过。任何新增用法都会让测试失败，
-//! 迫使作者显式确认「它是否按目标平台门控」——而不是悄悄溜进去。
-//!
-//! 它是**启发式**而非证明：真正的运行时证明由 `scripts/wasm-smoke.sh` 提供
-//! （在 node 里真跑一次 wasm 渲染）。两层一起用：这一层在写代码时即时反馈，那一层保底。
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +14,6 @@ fn allowlist() -> Vec<(&'static str, usize, &'static str)> {
              （而它红在**只改 README** 的提交上也能复现 ⇒ 与本轮改动无关 ✓）。",
         ),
 
-        //     ＋ **∴ 与**本白名单里** `rows.rs`／`render.rs` 那两条**同理由** ✓ ★
         (
             "crates/yanshi-render/src/brush.rs",
             1,

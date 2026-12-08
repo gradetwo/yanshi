@@ -1,15 +1,9 @@
 //! **导入资产** ✓（用户明确要求："**Web 与 MCP 都要能导入**笔刷、纹理、调色板" ✓）。
-//!
-//! **两条来源** ✓，因为两个调用方的能力不同 ✓：`path`（服务器本地文件 ✓，MCP 顺手 ✓）
-//! 与 `blob`（浏览器先上传再用 ✓ —— 它拿不到服务器路径 ✓）。
-//! **只做一条路会有一边用不了** ✗ ⇒ 两条都要 ✓，且都汇进**同一个内核方法** ✓
-//!（`Workspace::import_asset` ✓）⇒ 校验、目录、覆盖语义**只有一份** ✓。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_asset_{}_{}", name, std::process::id()));
@@ -209,7 +203,6 @@ fn an_unknown_kind_lists_the_supported_ones() {
 }
 
 /// **随发行包发布的资产必须真的可用** ✓ —— 这条守卫如果早存在 ✓，
-///
 #[test]
 fn every_bundled_asset_is_actually_usable() {
     let root = temp_dir("bundled_usable");
@@ -260,9 +253,6 @@ fn every_bundled_asset_is_actually_usable() {
 }
 
 /// **P-18：`list_assets` 只列该类扩展名的文件** ✓（paint-fix 期 7）。
-///
-/// **四层齐**：实现（`list_assets` 里按 `asset_layout` 的扩展名过滤）／输入能触发
-/// （仓库 `assets/brushes` 里本来就有 `CASE-NOTES.md` 与 `LICENSE-CC0.txt` 两份
 #[test]
 fn list_assets_only_lists_files_with_the_kinds_extension() {
     let root = temp_dir("p18_filter");
@@ -276,7 +266,6 @@ fn list_assets_only_lists_files_with_the_kinds_extension() {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace = workspace(&root).with_assets_dir(Some(assets.clone()));
 
-    // 笔刷：只留 .myb；两份说明文件必须消失；条数等于盘上的 .myb 数。
     let got = call(&mut workspace, "list_assets", json!({ "kind": "brush" }));
     assert_eq!(got["ok"], json!(true), "{got}");
     let entries = got["assets"].as_array().cloned().unwrap_or_default();
@@ -313,7 +302,6 @@ fn list_assets_only_lists_files_with_the_kinds_extension() {
         "笔刷条数应等于盘上的 .myb 数（不多不少）：{names:?}"
     );
 
-    // `list_brushes` 同口径：count 与过滤后的列表一致，且没有 null 条目。
     let listed = call(&mut workspace, "list_brushes", json!({}));
     assert_eq!(listed["ok"], json!(true), "{listed}");
     assert_eq!(
@@ -356,7 +344,6 @@ fn list_assets_only_lists_files_with_the_kinds_extension() {
 }
 
 /// **第 1440 轮审计**：`import_asset` 的 `path` 曾直接 `std::fs::read` ✗ ⇒
-/// root 之外的任意绝对路径都能读、也没有体积上限。现在走 `put_blob` 同一份沙箱
 #[test]
 fn a_path_source_respects_the_same_sandbox_as_put_blob() {
     let root = temp_dir("sandbox");
@@ -421,12 +408,6 @@ fn a_path_source_respects_the_same_sandbox_as_put_blob() {
 }
 
 /// **服务端自己的写路径不许借用 `path` 通道**（第 1440 轮：我自己引入的回归，必须有判据守着）。
-///
-/// ⇒ 沙箱一落地，**服务端自己的三个工具就被自己拒了** ✗
-///
-/// ① 三个工具在**有 root 的工作区**上照常成功 ⇒ 证明它们不再需要那条通道 ✓；
-/// ② 调用**之后**系统临时目录里没有本进程留下的 `yanshi-brush-*`／`yanshi-palette-*`
-///
 #[test]
 fn the_server_writing_tools_do_not_borrow_the_path_channel() {
     let root = temp_dir("internal_round_trip");

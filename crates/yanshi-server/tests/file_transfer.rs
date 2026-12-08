@@ -1,13 +1,4 @@
 //! **文件传输双通道**（设计文档 `yanshi-RAW导入-需求与详细设计-20261021.md` 第 4 章）。
-//!
-//! 判据的形状（按仓库 AGENTS.md 的内核）：**恒等式优先于单点断言**——
-//!   · 入参侧：同一份字节走 本地 path／http URL／`data_base64` 三条通道入库
-//!     ⇒ `blob_hash` **必须相等**（CAS 的 hash 就是字节身份，不相等即通道改了字节）；
-//!   · 出参侧：同一预览走 内嵌 base64 与 `output_path` 落盘 ⇒ 文件字节与解码后的
-//!     base64 **逐字节相等**；
-//!   · 错误侧：互斥／缺参／类型不符都必须**带错误码且文案点名缺什么**，不许静默。
-//!
-//! HTTP 一律走本文件内的 127.0.0.1 回环服务器（零外网依赖）。
 
 mod common;
 use common::{registry};
@@ -33,7 +24,6 @@ fn png_bytes() -> Vec<u8> {
     yanshi_server::base64::decode(PNG_B64).expect("测试图 base64 必须可解")
 }
 
-
 fn temp_dir(name: &str) -> PathBuf {
     let path =
         std::env::temp_dir().join(format!("yanshi_filexfer_{}_{}", name, std::process::id()));
@@ -57,7 +47,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: Value) -> Value {
 }
 
 /// 笔刷类工具要能解析笔刷资产：与 tests/brush_preview.rs 同款的
-/// in-memory 工作区 + 仓库 assets 目录（落盘工作区在 /tmp 下解析不到笔刷）。
 fn brush_workspace() -> Workspace {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut workspace =
@@ -73,7 +62,6 @@ fn brush_workspace() -> Workspace {
 }
 
 /// 出参落盘守卫读 `YANSHI_EXPORT_DIR`——本测试二进制内统一指到临时目录
-/// （进程级 env，同二进制内的用例共享同一导出根，互不干扰因为文件名各异）。
 fn exports_root() -> PathBuf {
     static ONCE: std::sync::Once = std::sync::Once::new();
     let dir = std::env::temp_dir().join(format!("yanshi_filexfer_exports_{}", std::process::id()));
@@ -90,8 +78,6 @@ fn detail(response: &Value) -> String {
         .unwrap_or_default()
         .to_owned()
 }
-
-// ───────────────────────── 回环 HTTP 服务器 ─────────────────────────
 
 /// 起一个只服务本测试的回环服务器；路由按 path 分发，线程随进程退出而亡。
 fn serve(routes: Vec<(&'static str, u16, &'static str, Vec<u8>)>) -> String {
@@ -144,8 +130,6 @@ fn serve(routes: Vec<(&'static str, u16, &'static str, Vec<u8>)>) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-// ───────────────────────── put_blob：三通道恒等 ─────────────────────────
-
 #[test]
 fn put_blob_three_channels_land_on_the_same_hash() {
     std::env::set_var("YANSHI_ALLOW_PRIVATE_URL_FETCH", "1");
@@ -171,7 +155,6 @@ fn put_blob_three_channels_land_on_the_same_hash() {
     for (label, resp) in [("path", &by_path), ("base64", &by_b64), ("url", &by_url)] {
         assert_eq!(resp["ok"], json!(true), "{label} 通道应成功：{resp}");
     }
-    // **恒等式**：三条通道的 blob_hash 必须相等——hash 即字节身份。
     assert_eq!(
         by_path["blob_hash"], by_b64["blob_hash"],
         "path 与 base64 通道字节不一致"
@@ -183,7 +166,6 @@ fn put_blob_three_channels_land_on_the_same_hash() {
     assert_eq!(by_b64["source"], json!("base64"));
     assert_eq!(by_url["source"], json!("url"));
     assert_eq!(by_url["detected_format"], json!("png"));
-    // 本地 path 通道的响应**不许长新字段**（老客户端逐字兼容）。
     assert!(
         by_path.get("source").is_none(),
         "本地 path 响应形状变了：{by_path}"
@@ -242,8 +224,6 @@ fn put_blob_rejects_conflicts_and_bad_base64() {
 }
 
 /// B2（photo-bugfix-p1）：缺省上限由 64MiB 上调至 256MiB 后，70MiB 文件
-/// 经 path 通道 `put_blob` 必须成功——旧缺省下同一文件报 `ResourceExhausted`
-///（80MP 实测 `put_blob` 503 的同根）。写零字节文件即可验上限，不必是真图。
 #[test]
 fn put_blob_accepts_file_over_old_64mib_cap() {
     let root = temp_dir("putblob_big");
@@ -259,8 +239,6 @@ fn put_blob_accepts_file_over_old_64mib_cap() {
     assert_eq!(resp["ok"], json!(true), "70MiB 文件应放行：{resp}");
     assert_eq!(resp["size"], json!(size), "应回显实际字节数：{resp}");
 }
-
-// ───────────────────────── URL 拉取细则（fetch 层） ─────────────────────────
 
 #[test]
 fn fetch_follows_redirects_and_classifies_failures() {
@@ -334,8 +312,6 @@ fn fetch_follows_redirects_and_classifies_failures() {
     );
 }
 
-// ───────────────────────── import_asset：第三条通道 ─────────────────────────
-
 #[test]
 fn import_asset_accepts_base64_and_rejects_mixed_sources() {
     let root = temp_dir("asset_b64");
@@ -387,8 +363,6 @@ fn import_asset_accepts_base64_and_rejects_mixed_sources() {
     );
 }
 
-// ───────────────────────── 出参侧：落盘与内嵌逐字节一致 ─────────────────────────
-
 #[test]
 fn render_region_output_path_matches_the_inline_bytes() {
     let root = temp_dir("region_out");
@@ -422,7 +396,6 @@ fn render_region_output_path_matches_the_inline_bytes() {
         "元数据字节数应与内嵌一致：{meta}"
     );
     let on_disk = std::fs::read(exports.join("region.png")).expect("文件应已落盘");
-    // **恒等式**：落盘字节 == 内嵌字节（同一预览两种去向，不许各编一份）。
     assert_eq!(on_disk, inline_png, "落盘 PNG 与内嵌 PNG 逐字节不一致");
 
     let raw_conflict = call(

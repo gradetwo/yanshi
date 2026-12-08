@@ -1,50 +1,4 @@
 //! **对象前置工作缓存**（#1 第一期，路线 A）：把渲染循环里每对象必做的
-//! 前置工作（解析＋变换＋包围盒）按对象缓存一次，二次渲染直接复用。
-//!
-//! **为什么是这里**：单文档对象数 N 上升时，`render_layer_objects` 的前置工作
-//! 逐对象线性增长（每对象两次解析：一次取图元、一次在 `object_bbox_in` 里取
-//! 包围盒），是总耗时随 N² 增长的两处前置成本之一。
-//!
-//! **键的安全性**：键＝（对象 id、current_version、变换矩阵＋枢轴位表示、
-//! `data` 结构哈希、对象类型标记）——即提案原键（版本＋data 哈希＋变换）
-//! 再加两项补全（类型不在 `data` 里、枢轴不在矩阵里，缺一则撞键）。
-//! `fold` 的实证（见 `crates/yanshi-core/src/fold.rs`）说明版本与 data
-//! 在真实原子流里是同变的：`data` 的一切改动都发生在 `supersede_object`
-//! 之后（`SetProperty` 先 `supersede` 再 `apply_property_to_object`，快照
-//! 写／删也在同一原子内；`Fill`/`Erase`/`Retouch`/`Liquify`/`Supersede`／
-//! `Move`/`Transform` 也都先 `supersede`），而 `supersede` 必推
-//! `current_version` 为新原子 id。但**键不能只靠版本**：手写状态
-//! （测试 helper 固定写 `current_version = "a1"`）会把不同内容写进同一
-//! （id、版本）——实测：`heal` 测试在同一渲染器上先后插入同 id、同版本、
-//! 不同 `data` 的对象，省掉 data 哈希的键撞了、heal 画成 clone 的旧图元。
-//! 故 data 哈希必须在内（每对象一次无分配的结构遍历，远廉于解析）；
-//! 版本仍保留（与 `fp_cache` 同形，且真实原子流里它是内容变化的主信号）。
-//! * 不推版本的改动只有两类：`transform`（`Move`/`Transform` 的组变换、
-//!   `SetProperty` 内的组成员平移都直接写矩阵）与 `z_index`（只影响顺序，
-//!   不影响单对象预处理）⇒ **变换矩阵＋枢轴的位表示必须单列入键**，
-//!   `z_index` 不入键。
-//! * 实例：解析链上的每一环（`master_ref` 指向的对象）都入键；链上任一环
-//!   的版本／变换／data 一变 ⇒ 键变 ⇒ 旧条目不用。快照实例（`sync_policy: none`）
-//!   的解析不走链（`resolve_instance` 先于链行走返回快照），故只跟自身。
-//!   链断裂（master 缺失／已删／成环／超 64 层）⇒ 不建键、不缓存，
-//!   走今日原路径（`resolve_instance` 返回 `None` ⇒ `Unsupported`，不画）。
-//!   因此**已删 master 的旧条目永远查不到**：删 master 后建键直接失败，
-//!   恢复后键与旧条目相同、内容也相同，命中正确。
-//!
-//! **条目**：变换后图元＋包围盒（包围盒由 `object_bbox_in` 原样算出，与循环
-//! 今日的裁剪口径同一函数、同一输入）。整层作用图元（`Adjustment`／`Filter`／
-//! `Unsupported`）循环本来就不算包围盒，条目里记 `None`。
-//!
-//! **容量与开关**：上限 262144 条，超限整表清空（正确性不受影响，
-//! 只多算一次）；渲染器重建时随之丢弃。
-//! 上限为什么是 262144 而不是沿用 `fp_cache` 的 65536：渲染每遍都顺序
-//! 扫描全部对象，低于工作集的任何淘汰（整表清空、LRU 皆然）都会让下一
-//! 遍命中为零——实测：100k 文档在 65536 上限下冷暖两遍命中皆 0。
-//! 262144 覆盖提案的 10 万目标（留 2.6 倍余量）；超此规模的文档仍会
-//! 撞悬崖（每遍清表、暖渲无收益），届时须换按字节预算的淘汰（后续工作，
-//! 不在本期）。
-//! `YANSHI_PREP_CACHE=0` 关掉缓存走原路径（A/B 对比与判据用；开关读一次
-//! 存在渲染器字段里，不逐对象读环境变量）。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,23 +14,19 @@ use crate::object::{
 pub const PREP_CACHE_CAP: usize = 262144;
 
 /// 解析链上的一环：对象身份＋版本＋变换（位表示，`-0.0` 与 `0.0` 区分、
-/// `NaN` 负载不坍缩——位表示比 `f64` 本身更严，不会把两个不同的变换当成一个）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PrepChainLink {
     /// 对象 id。
     pub id: String,
     /// `current_version`（`None` ⇒ 无版本对象，不缓存：与 `fp_cache` 同例，
-    /// 无版本对象每次重算，不进表）。
     pub version: Option<String>,
     /// `transform.matrix` 的位表示。
     pub matrix: [u64; 6],
     /// `transform.pivot` 的位表示（旧指纹与旧 `fp_cache` 键都漏了它，
     pub pivot: [u64; 2],
     /// `data` 的结构哈希（无分配遍历，见 [`hash_data_value`]；64 位碰撞
-    /// 概率与本仓既有的 `region_fingerprint` 同级，可接受）。
     pub data_hash: u64,
     /// 对象类型标记（`data` 里没有类型，`parse_object` 按类型分派 ⇒
-    /// 同 id、同版本、同 data、不同类型也必须换键）。
     pub object_type: u8,
 }
 
@@ -88,7 +38,6 @@ pub enum PrepCacheKey {
     /// 快照实例（`sync_policy: none`）：解析不走链，只跟自身。
     InstanceSnapshot(PrepChainLink),
     /// 跟随实例：自身＋解析链（链上每一环都是 `master_ref` 指向的对象，
-    /// 按行走顺序排列；最终 master 在链尾）。
     InstanceChain {
         /// 实例自身。
         head: PrepChainLink,
@@ -118,22 +67,6 @@ pub struct PrepCacheStats {
 }
 
 /// **早裁包围盒条目**（见 `Renderer::early_bbox`）。
-///
-/// 要遍历整份 `data`。而早裁的意义正是**在建键之前**把不可能相交的对象剔掉，
-/// 所以这张表用一个**便宜**的指纹：
-///
-/// * `current_version` —— `fold` 里一切 `data` 写入（`replace_object_data`、
-///   `set_property`、`Fill`/`Erase`/`Retouch`/`Supersede`…）都先经
-///   `supersede_object`（`crates/yanshi-core/src/fold.rs:2384`）把
-/// * `matrix`/`pivot` 位表示 —— 唯一**不**推版本的写入是 `transform`
-/// * `object_type` —— 类型不在 `data` 里，`parse_object` 按类型分派。
-///
-/// **这与 `Renderer::cached_fingerprint`（`render.rs:1944`）已有的键是同一个假设**
-/// （那里也只用了 `(id, version, matrix bits)`）。
-///
-/// **已知残余（两面）**：手写状态若复用同 id ＋ 同版本而换不同 `data`
-/// （测试 helper `object()` 固定写 `current_version = "a1"`），这里会读到旧盒子
-/// 且 `None`（解析失败／退化几何）一律不裁 —— 未实现类型仍能产生告警。
 #[derive(Debug, Clone)]
 struct EarlyBbox {
     version: String,
@@ -162,10 +95,6 @@ pub struct PrepCache {
 }
 
 /// Pre-parsed document snapshot holding shared `Arc<PrepEntry>` values for all active objects.
-///
-/// Built once per `DocumentState` (via [`PreparedDocument::from_state`] or
-/// `Renderer::prepare_document`) so multi-tile / multi-band rendering avoids repeated
-/// JSON parsing and deep `Primitive` cloning.
 #[derive(Debug, Clone)]
 pub struct PreparedDocument {
     entries: HashMap<String, Arc<PrepEntry>>,
@@ -234,7 +163,6 @@ impl PrepCache {
     }
 
     /// 存：超限先整表清空再存（正确性不受影响，只多算一次；
-    /// 见模块文档：顺序全扫描下容量必须覆盖工作集才有暖收益）。
     pub fn insert(&mut self, key: PrepCacheKey, entry: PrepEntry) {
         self.insert_arc(key, Arc::new(entry));
     }
@@ -274,7 +202,6 @@ impl PrepCache {
     }
 
     /// **早裁存表**。无版本对象不存（与 [`prep_key_for`] 同例：没有版本就不能
-    /// 断言内容没变）。超限整表清空（与 [`Self::insert`] 同一策略）。
     pub fn store_bbox(&mut self, object: &Object, bbox: Option<Bbox>) {
         let Some(version) = object.current_version.clone() else {
             return;
@@ -305,13 +232,11 @@ impl PrepCache {
 }
 
 /// 环境开关的缺省值：`YANSHI_PREP_CACHE=0` ⇒ 关，其余（含未设）⇒ 开。
-/// 渲染器构造时读一次（见 `Renderer::new`），不逐对象读环境变量。
 pub fn prep_cache_enabled_from_env() -> bool {
     std::env::var_os("YANSHI_PREP_CACHE").is_none_or(|v| v != "0")
 }
 
 /// `data` 的结构哈希：无分配递归遍历（不经过 `Debug` 格式化字符串，
-/// 故远廉于旧 `region_fingerprint` 的每对象格式化）。
 fn hash_data_value(value: &Value) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -390,18 +315,12 @@ fn link_of(object: &Object) -> PrepChainLink {
 }
 
 /// 为单个对象建前置缓存键（`None` ⇒ 不缓存，走原路径现算）。
-///
-/// 与 [`resolve_instance`] 逐支镜像：快照路径先于链行走返回，链行走
-/// 每次取 `master_ref.object_id`、查 `state.objects`、判已删、遇实例继续、
-/// 遇最终 master 停止，上限 64 层。任一支失败（无 `master_ref`、master
 pub fn prep_key_for(state: &DocumentState, object: &Object) -> Option<PrepCacheKey> {
-    // 无版本对象不缓存（与 `fp_cache` 同例）：版本是 data 的唯一覆盖信号，
     let _ = object.current_version.as_ref()?;
     let head = link_of(object);
     if object.object_type != ObjectType::Instance {
         return Some(PrepCacheKey::Plain(head));
     }
-    // 快照路径：`sync_policy: none` 时 `resolve_instance` 先于链行走返回
     if object.data.get("sync_policy").and_then(Value::as_str) == Some("none") {
         if object.data.get("snapshot").is_some() {
             return Some(PrepCacheKey::InstanceSnapshot(head));
@@ -430,7 +349,6 @@ pub fn prep_key_for(state: &DocumentState, object: &Object) -> Option<PrepCacheK
 }
 
 /// 现算一条前置条目：**逐行复现今日循环的预处理段**（解析＋变换＋包围盒），
-/// 不改任何语义 —— 缓存填充的成本就是今日成本，命中的成本是零。
 pub fn compute_prep_entry(state: &DocumentState, object: &Object) -> PrepEntry {
     let primitive = if object.object_type == ObjectType::Instance {
         match resolve_instance(state, object) {

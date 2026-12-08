@@ -1,16 +1,4 @@
 //! **工程包：零依赖的 tar 写入** ✓（真实用户提的缺口 ✓："缺一键把 `atoms.jsonl`、`meta.json`
-//! 与 CAS blobs 归档为 `.yanshi` 工程文件的内置命令" ✓）。
-//!
-//! **为什么是 tar 而不是 zip** ✓：zip 需要 **deflate** ✗（要么引依赖 ✓ 要么手写压缩 ✓），
-//! 而本项目的硬约束是**零外部依赖** ✓。tar **只是一层 512 字节头 + 原样数据** ✓
-//! ⇒ 手写 60 行 ✓、**任何系统都能 `tar -xf` 打开** ✓、内容还能直接 `tar -xOf` 看 ✓ ✓。
-//! **代价** ✗：不压缩 ✓（工程包主体是 PNG/原始像素 ✓，本来就压不动 ✓）。
-//!
-//! **格式细节（ustar ✓，都按 POSIX 来 ✓）**：
-//! 头部 512 字节 ✓ —— `name[100] mode[8] uid[8] gid[8] size[12] mtime[12] chksum[8] typeflag[1]
-//! linkname[100] magic[6] version[2] uname[32] gname[32] devmajor[8] devminor[8] prefix[155] pad[12]` ✓；
-//! 数字用**八进制 ASCII**、以 `NUL` 结尾 ✓；校验和 = 把 `chksum` 字段当**空格**时整头的字节和 ✓；
-//! 数据后面补到 512 的整数倍 ✓；结尾是**两个全零块** ✓。
 
 use yanshi_core::Result;
 
@@ -90,14 +78,12 @@ fn split_path(path: &str) -> (Option<String>, String) {
 }
 
 /// **读一个 tar** ✓（与 `write_tar` 配对的 ustar 读取器 ✓，**零依赖** ✓）。
-///
 pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
     let mut entries = Vec::new();
     let mut offset = 0usize;
     let mut zero_blocks = 0usize;
     while offset + 512 <= bytes.len() {
         let header = &bytes[offset..offset + 512];
-        // **两个全零块 ⇒ 结束** ✓（POSIX ✓）；**一个也当结束** ✓（宽容一点 ✓，有些工具只写一个 ✓）。
         if header.iter().all(|byte| *byte == 0) {
             zero_blocks += 1;
             offset += 512;
@@ -177,7 +163,6 @@ mod tests {
     use super::*;
 
     /// **写出来的 tar 必须能被系统 `tar` 打开** ✓ —— 这是"格式对不对"的唯一真判据 ✓。
-    ///
     #[test]
     fn the_tar_we_write_is_readable_by_system_tar() {
         let dir = std::env::temp_dir().join(format!("yanshi_tar_{}", std::process::id()));

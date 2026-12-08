@@ -1,9 +1,4 @@
 //! 通用光栅笔刷 stamping（设计文档 11.1）。
-//!
-//! MVP 只做通用光栅笔刷：可调大小、流量、不透明度、硬度、间距、抖动。
-//! 抖动由原子 `seed` 驱动（[`crate::prng`]），因此同一份历史在任何平台重放出相同笔迹。
-//!
-//! 其他介质（油画、水彩、马克笔、铅笔、像素、矢量）通过 WASM 插件扩展，属远期项。
 
 use crate::blend::BlendMode;
 use crate::buffer::Buffer;
@@ -29,7 +24,6 @@ pub struct StrokeGeometry {
     /// 采样点序列。
     pub points: Vec<StrokePoint>,
     /// 渲染时是否做 **Catmull-Rom 平滑** ✓（默认 **false** ✓ ⇒ 既有文档逐字节不变 ✓）。
-    ///
     pub smooth: bool,
 }
 
@@ -66,7 +60,6 @@ impl StrokeGeometry {
 }
 
 /// **按"给定色相邻范围"抖动一枚印章的颜色** ✓（真实用户 §六-13 的"破色" ✓）。
-///
 fn jitter_color(color: [f32; 3], jitter: f32, seed: u64, index: u64) -> [f32; 3] {
     let mut rng = crate::Prng::new(seed ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let amount = jitter * 0.5;
@@ -81,7 +74,6 @@ fn jitter_color(color: [f32; 3], jitter: f32, seed: u64, index: u64) -> [f32; 3]
 pub const SMOOTH_SUBDIVISIONS: usize = 8;
 
 /// **可选的笔迹平滑（Catmull-Rom 重采样）** ✓ —— 默认**关闭** ✓。
-///
 pub fn catmull_rom_smooth(points: &[StrokePoint], subdivisions: usize) -> Vec<StrokePoint> {
     if points.len() < 3 || subdivisions < 2 {
         return points.to_vec();
@@ -112,7 +104,6 @@ pub fn catmull_rom_smooth(points: &[StrokePoint], subdivisions: usize) -> Vec<St
         for step in 1..subdivisions {
             let t = step as f64 / subdivisions as f64;
             let (t2, t3) = (t * t, t * t * t);
-            //   0.5 * (2*b + (-a + c) t + (2a - 5b + 4c - d) t² + (-a + 3b - 3c + d) t³)
             let interp = |a: f64, b: f64, c: f64, d: f64| -> f64 {
                 0.5 * ((2.0 * b)
                     + (-a + c) * t
@@ -131,8 +122,6 @@ pub fn catmull_rom_smooth(points: &[StrokePoint], subdivisions: usize) -> Vec<St
 }
 
 /// **★ 对称模式 ✗ ★**（**第 251 轮 ✓）：**画一笔 ⇒ 自动在**镜像位置**再盖一遍** ✓
-///
-///   ＋ **∴ 借鉴成熟软件 ✗**：**Krita／Procreate 的对称都是**工具态**✗
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Symmetry {
     /// 关（缺省 ✓）。
@@ -219,9 +208,6 @@ impl Default for BrushSpec {
 
 impl BrushSpec {
     /// 由对象 `data` 解析（键：size/color/color_space/opacity/flow/hardness/spacing/jitter/seed/blend_mode）。
-    ///
-    /// `color` 可以是 `[r, g, b, a]`（线性直通）或 `{"r": 0-255, "g": ..., "b": ..., "a": ...}`（sRGB 字节）。
-    /// `color_space`（P2-9，与 `update_stroke` 的 `core.color_space` 同名）显式改写数组的解释：
     pub fn from_value(value: &Value) -> Self {
         let mut spec = Self::default();
         if let Some(size) = value.get("size").and_then(Value::as_f64) {
@@ -258,7 +244,6 @@ impl BrushSpec {
             spec.symmetry = Symmetry::from_name(symmetry);
         }
         if let Some(color) = value.get("color") {
-            // **显式空间**（P2-9）：`data.color_space` 是 `update_stroke` 写进来的原话；
             let space = value
                 .get("color_space")
                 .and_then(Value::as_str)
@@ -277,11 +262,6 @@ impl BrushSpec {
 }
 
 /// 把一笔笔迹 stamp 到缓冲区（文档坐标）。
-///
-/// 返回值是实际产生的 stamp 数，便于可观测性与测试。
-/// 笔触的**外观参数**（设计 808 行 `advanced.appearance` 的子集）✓。
-///
-/// （`no_appearance_is_byte_identical_to_the_previous_path`）。
 #[derive(Debug, Clone, Default)]
 pub struct StrokeAppearance {
     /// 大小 / 不透明度 / 压力曲线 ✓。
@@ -326,7 +306,6 @@ impl StrokeAppearance {
 }
 
 /// **统一**的笔触盖章路径 ✓：可选外观参数（曲线/动力学/纹理）+ 可选选区覆盖度 ✓。
-///
 pub fn stamp_stroke_configured(
     buffer: &mut Buffer,
     brush: &BrushSpec,
@@ -364,8 +343,6 @@ pub fn stamp_stroke_configured_on(
         .iter()
         .map(|point| (point.x, point.y, point.pressure))
         .collect();
-    // **间距曲线**（`spacing_curve`）：只在外观有效且曲线非恒等时走变间距采样；
-    // 其余情况走原 `dashed_line`（恒等曲线下变间距采样与它逐点相同，但不换路径
     let no_appearance = appearance.is_none_or(|a| !a.active);
     if no_appearance && brush.symmetry == Symmetry::None && brush.jitter <= 0.0 {
         let max_radius = brush.size / 2.0;
@@ -467,7 +444,6 @@ fn stamp_samples_with_appearance(
             appearance
                 .curves
                 .modulate_shape(base_radius, base_alpha, progress);
-        // ①a **流量曲线**：`base_alpha` 里已含 `brush.flow`（标量），这里再乘
         let alpha = alpha * appearance.curves.flow_scale(progress);
         let p = if pressure.is_finite() {
             pressure.clamp(0.0, 1.0)
@@ -502,7 +478,6 @@ fn stamp_samples_with_appearance(
         if alpha <= 0.0 {
             continue;
         }
-        //
         let jittered = if appearance.dynamics.color_jitter > 0.0 {
             jitter_color(
                 [brush.color[0], brush.color[1], brush.color[2]],
@@ -576,9 +551,6 @@ pub fn stamp_stroke_on(
 }
 
 /// 笔迹的**增量**盖章：只画上一帧之后新增的采样，并推进游标。
-///
-/// 与 [`stamp_stroke`] 的区别是采样相位跨帧连续，因此「拖动中逐帧盖章」与
-/// 「落笔后一次性整段盖章」产出**逐点相同**的 stamp（13.3 本地乐观渲染的保真度前提）。
 pub fn stamp_stroke_incremental(
     buffer: &mut Buffer,
     brush: &BrushSpec,
@@ -596,7 +568,6 @@ pub fn stamp_stroke_incremental(
 }
 
 /// 把预先生成的采样盖章到缓冲（抖动序号从 0 起，与一次性整段一致）。
-///
 pub fn feed_base(
     surface: &mut hokusai::tile_mem::MemSurface,
     x0: i32,
@@ -642,13 +613,6 @@ pub fn feed_base(
 }
 
 /// **这支笔刷是不是纯橡皮**（Y26-001 路线 B）：`eraser` 恒为 1 且无输入曲线，
-/// 且 smudge / colorize / posterize 三臂都不拾取画布色 —— 此时引擎对每枚 dab
-/// 落笔 surface 与喂入的底图之间只有 alpha 在变，擦除系数 `s = 1 - surf_a/base_a`
-/// 不走擦除路（保持老行为：喂底图、source-over 提交，擦除被稀释但不丢色）。
-/// `particules_eraser`（eraser 0 + pressure 输入）与 `Eraser.myb`（smudge 1.0）都不满足。
-/// lock_alpha 不排除：`color_a = 0` 时引擎跳过 lock_alpha 分支（`brushmodes.rs:282`），
-/// 它对纯橡皮是惰性的。
-///
 pub fn brush_is_pure_eraser(brush: &hokusai::Brush) -> bool {
     let eraser = brush.get(hokusai::BrushSetting::Eraser);
     if eraser.base_value < 1.0 || !eraser.inputs.is_empty() {
@@ -663,31 +627,7 @@ pub fn brush_is_pure_eraser(brush: &hokusai::Brush) -> bool {
         && !reads(hokusai::BrushSetting::Posterize)
 }
 
-//
-// **为什么自己写而不是改内核**（决策与证据都在这）：
-//   * 需求文档 P0 #1 要"脏笔拾取 ⇒ 湿画法（Blender 复活，只能 Source-Over 的问题）"；
-//   * 实测**排除**了三个可能：① 底图**确实喂进来了**（`brush_stroke` 回执 `fed_base=true`、
-//     `painted_pixels=5109`、`steps=51`）；② **不是参数问题**（`smudge`/`smudge_length`/
-//     `smudge_radius_log`/`smudge_transparency` 各种组合、含全开，跨色边界后**带外仍是纯白**）；
-//     ③ **不是"内核没写"**（`hokusai-core 0.3.0` 的 `brushmodes.rs` 有真的 smudge bucket cache）。
-//   => 缺口在这条落笔路径的接法上，而内核是 `crates.io` 的依赖（改它要 vendor + 维护 patch）
-//   => **决策：在我们自己的渲染层做净室实现**（确定性、可控、可判）。
-//
-// **语义（干净、可判、可红）**：
-//   * **只对 `amount > 0` 生效**（调用方只在笔刷 `smudge > 0` 时传）=> 既有像素级判据**一位都不动**；
-//   * 采样 = **把整个 dab 足迹沿运动方向的反方向平移 `length_px`**（经典"拖曳"）：
-//     于是笔尖**后方**的颜色被带进当前位置 => 跨色边界时边界色会被拖出来；
-//   * 混合是**线性**的（`out = dst*(1-a) + src*a`），无随机数 => 同输入同输出；
-//     混合在**预乘空间**做（tile 是 fix15 预乘值）：直通色只在两输入直通色之间
-//     取值，永不超调；与透明源混合时直通色不动、只稀释 alpha（D 期修）。
-//   * 颜色按 `u16`（`<<7` 缩放）与 `feed_base` 同一套表示，读写口径一致。
-//
-// 返回被改写的像素数（供判据/探针看"到底动了多少"）。
-
 /// 净室揉合：把 dab 足迹后方（沿运动反方向 `length_px`）的颜色按 `amount` 拖进当前位置。
-///
-/// 只读采样矩形与 dab 足迹两块，先读后写，因此与 tile 布局无关；
-/// 无随机数（确定性）；`amount <= 0` 或方向未知（第一枚 dab）时返回 0、不动任何像素。
 pub fn smudge_dab(
     surface: &mut hokusai::tile_mem::MemSurface,
     center: (f64, f64),
@@ -700,13 +640,9 @@ pub fn smudge_dab(
         return 0;
     }
     let amount = amount.clamp(0.0, 1.0) as f32;
-    //   曾经写成"平移 0 做原地混匀"，但**平移 0 时每个像素采样的就是它自己** =>
-    //   `out = dst*(1-a) + dst*a = dst` => **数学上必然是空操作**（测试也是这样红的）。
-    //   => 物理上也对：第一枚 dab 后面没有"后方颜料"可拖 => 什么都不该发生。
     if direction.0 == 0.0 && direction.1 == 0.0 {
         return 0;
     }
-    // 是 0：这支笔此前每步都在为一次空操作付全部 `powf` 成本）。
     if length_px <= 0.0 {
         return 0;
     }
@@ -727,11 +663,6 @@ pub fn smudge_dab(
     if x1 < x0 || y1 < y0 {
         return 0;
     }
-    //   第一版是"一趟里直接读采样点"，但采样点会落到**别的 tile**，而一趟里只有当前
-    //   tile 可读 => 我加了"跨 tile 就跳过"的保守分支 => 结果**在 tile 边界上完全失效**
-    //   （64px 的 tile 边界到处都在）。单测当场把它钉住：色边界造在 x=64 => 红没被拖出来。
-    //   => 现在：先把**采样矩形**整块读进本地缓冲（半径量级，很小），再按 dab 足迹写回
-    //      => 与 tile 布局**完全无关**，任何边界都对。
     let (sx0, sy0, sx1, sy1) = (
         x0 + shift_x.floor() as i32,
         y0 + shift_y.floor() as i32,
@@ -762,16 +693,6 @@ pub fn smudge_dab(
         }
     }
     let mut touched = 0usize;
-    //   tile 像素是 fix15 **预乘**值（vendor `tile.rs`：premultiplied alpha）⇒
-    //   涂抹混合必须在预乘空间做：`out = dst*(1-a) + src*a`，四通道同式。
-    //   旧实现把预乘值当直通色，先 sRGB 解码再混合、写回时却不再乘回 alpha：
-    //   读回（反预乘除 alpha）后直通色被放大 —— 与透明源混合时墨 60 读回约 84，
-    //   每步复利到白（纸色底淡色扇弧）；同色异 alpha 时直通 64 读回约 91
-    //   （半透明水彩漆上的淡隙条纹）。预乘插值是凸组合：结果恒在两输入之间，
-    //   不可能超出、也不可能提亮；与透明源混合时直通色一位不动、只稀释 alpha，
-    //   正是“拖空处只把漆抹薄”的语义。不透明像素上预乘 = 直通，amount=0/1
-    //   两端与旧实现逐位一致；中间量上旧实现是双重 gamma 变换后的混合，与
-    //   服务端 feed_base／读回（皆无 gamma 变换）本就不一致，改后反而一致。
     {
         use hokusai::TiledSurface;
         for tile_y in y0.div_euclid(64)..=y1.div_euclid(64) {
@@ -796,7 +717,6 @@ pub fn smudge_dab(
                         }
                         let src = sample[(qy - sy0) as usize * sample_w + (qx - sx0) as usize];
                         let dst = tile[row as usize][column as usize];
-                        // 预乘插值（见上面 D 期注记）：四通道同式，凸组合，无超调。
                         let mix = |d: u16, s: u16| -> u16 {
                             (f32::from(d) * (1.0 - amount) + f32::from(s) * amount)
                                 .round()
@@ -822,7 +742,6 @@ pub fn smudge_dab(
 }
 
 /// **★★★ 印章热循环的**累计纳秒**✗ ★★★**（**第 246 轮 ✓；用户裁定「先量笔触占比」✓）
-///
 static STAMP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// **∴ 探针开着吗 ✗**（**∴ 只读一次环境 ✓）★
@@ -844,7 +763,6 @@ pub fn reset_stamps_ns() {
 }
 
 /// **★ 印章计时的**守卫**✗ ★**（**∴ 离开作用域即累加 ✓）**（**第 246 轮 ✓）
-///
 struct StampTimer(Option<crate::probe::ProbeClock>);
 
 impl Drop for StampTimer {
@@ -865,15 +783,11 @@ fn note_stamp_time(started: crate::probe::ProbeClock) {
 }
 
 /// **把一行 dab 盖到缓冲区上**（服务端与服务端预览共用 ✓；参数与语义保持原样 ✓）。
-///
 pub fn stamp_samples(buffer: &mut Buffer, brush: &BrushSpec, stamps: &[(f64, f64, f64)]) -> usize {
     stamp_samples_from(buffer, brush, stamps, 0)
 }
 
 /// 与 [`stamp_samples_from`] 相同，但按**选区覆盖度**衰减每个印章的强度 ✓。
-///
-/// `docs/design/implementation-notes.md`）。
-///
 pub fn stamp_samples_clipped(
     buffer: &mut Buffer,
     brush: &BrushSpec,
@@ -1114,15 +1028,6 @@ pub fn stamp_samples_from(
 }
 
 /// 画一个圆形 stamp（软边由硬度控制；覆盖率按像素中心到笔尖中心的距离）。
-///
-/// 内层循环先把 stamp 的包围盒裁剪到缓冲区范围，再走 [`Buffer::blend_at`] 的
-/// 直接索引路径，避免逐像素的边界判断与坐标换算（渲染热路径）。
-/// 遍历一个圆形笔刷印章覆盖到的像素，回调 `(local_x, local_y, coverage)`。
-///
-/// `draw_stamp`（画）与 `erase_stamp`（擦）必须**共用同一套衰减数学** ——
-///
-/// 注意：当前热路径已切换到 DabCache 掩膜（[`stamp_mask_cached`]），此函数保留
-/// 作为数学定义的参考实现（`compute_dab_mask` 的注释以它为准），暂不删除。
 #[allow(dead_code)]
 fn for_each_covered_pixel(
     buffer: &Buffer,
@@ -1138,9 +1043,6 @@ fn for_each_covered_pixel(
     let document_x1 = (center_x + radius).ceil() as i64;
     let document_y1 = (center_y + radius).ceil() as i64;
 
-    // 裁剪到缓冲区范围（局部坐标）。
-    // **期 4 `lod`**：局部坐标只取落在取样格点上的（格点锚在缓冲原点）；`step == 1` 时
-    // 与今天逐字等价（`div_ceil_i64`／`div_euclid` 在步长 1 时就是恒等）。
     let step = buffer.step() as i64;
     let start_x = crate::buffer::div_ceil_i64(document_x0 - origin_x, step).max(0);
     let start_y = crate::buffer::div_ceil_i64(document_y0 - origin_y, step).max(0);
@@ -1192,7 +1094,6 @@ fn for_each_covered_pixel(
 }
 
 /// 擦除印章：按覆盖度**扣除 alpha**（预乘语义下的 destination-out）。
-///
 pub fn erase_stamp(
     buffer: &mut Buffer,
     center_x: f64,
@@ -1213,7 +1114,6 @@ pub fn erase_stamp(
 }
 
 /// 与 [`erase_stamp`] 相同，但**逐像素**乘以选区覆盖度 ✓ —— 选区外一个像素都不擦 ✓。
-///
 #[allow(clippy::too_many_arguments)]
 pub fn erase_stamp_clipped(
     buffer: &mut Buffer,
@@ -1285,7 +1185,6 @@ pub(crate) fn erase_stamp_clipped_with_pressure(
 }
 
 /// 与 [`draw_stamp`] 相同，但**逐像素**乘以选区覆盖度 ✓。
-///
 #[allow(clippy::too_many_arguments)]
 pub fn draw_stamp_clipped(
     buffer: &mut Buffer,
@@ -1365,9 +1264,6 @@ pub fn draw_stamp(
 }
 
 /// 与 [`draw_stamp`] 相同，但多一个 `pressure` 参数用于 DabCache 的压感自动检测。
-///
-/// `stamp_samples_from` 等持有真实压力的调用方应走这里；直接调 [`draw_stamp`]
-/// 的外部调用方（`render.rs`）压力恒为 1.0，走缓存路径。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_stamp_with_pressure(
     buffer: &mut Buffer,
@@ -1406,8 +1302,6 @@ pub(crate) fn draw_stamp_with_pressure(
 
 #[cfg(test)]
 mod dab_quantisation_impact {
-    //
-    //
     use super::*;
 
     #[test]
@@ -1456,7 +1350,6 @@ mod dab_quantisation_impact {
 }
 
 /// **★ 组件级 A/B：掩膜缓存的收益 ✗ ★**（**第 731 轮 ✓）
-///
 #[cfg(test)]
 mod dab_cache_ab {
     use super::*;
@@ -1487,7 +1380,6 @@ mod dab_cache_ab {
 }
 
 /// **★★★ 不变量判据：`clear()` 之后一切状态必须**等价于新建** ✗ ★★★**（**第 742 轮 ✓）
-///
 #[cfg(test)]
 mod dab_cache_invariants {
     use super::*;
@@ -1664,7 +1556,6 @@ mod tests {
 
     #[test]
     fn brush_spec_honors_explicit_color_space() {
-        // **P2-9**：`data.color_space` 改写浮点数组的解释（与 `update_stroke` 同口径）。
         let color = json!([0.5, 0.25, 0.0, 1.0]);
         let linear = BrushSpec::from_value(&json!({"color": color}));
         assert_eq!(
@@ -1705,7 +1596,6 @@ mod tests {
         };
         let stamps = stamp_stroke(&mut buffer, &brush, &line_stroke());
         assert!(stamps > 10, "间距 1px，应有足量 stamp：{stamps}");
-        // 笔迹沿途有像素，笔迹之外没有。
         for x in 4..=28 {
             assert!(
                 buffer.pixel(x, 8)[3] > 0.9,
@@ -1747,13 +1637,10 @@ mod tests {
             },
             &stroke,
         );
-        // 硬边：半径内满覆盖；软边：过渡带半透明（半径 4，像素 10 距中心 2.5）。
         assert!(hard.pixel(10, 8)[3] > 0.9, "{:?}", hard.pixel(10, 8));
         let soft_edge = soft.pixel(10, 8)[3];
         assert!((0.05..0.95).contains(&soft_edge), "soft edge={soft_edge}");
-        // 更靠外（距中心 3.5）覆盖率更低。
         assert!(soft.pixel(11, 8)[3] < soft_edge, "软边应向外递减");
-        // 中心区域：硬边满覆盖，软边因为中心像素中心距笔尖中心 0.707 而略低。
         assert!(hard.pixel(8, 8)[3] > 0.95);
         assert!(
             soft.pixel(8, 8)[3] > 0.8,
@@ -1787,7 +1674,6 @@ mod tests {
     }
 
     /// **★★★ 对称模式 ✗ 判据（**第 251 轮 ✓）★★★**
-    ///
     #[test]
     fn vertical_symmetry_mirrors_pixels_exactly() {
         let (w, h) = (64u32, 48u32);
@@ -2194,7 +2080,6 @@ mod smoothing_tests {
         let (plain_count, plain_top) = ink(false);
         let (smooth_count, smooth_top) = ink(true);
         assert!(plain_count > 0 && smooth_count > 0, "两种都应有墨");
-        //
         assert!(
             plain_count != smooth_count || plain_top != smooth_top,
             "平滑开关必须改变渲染结果（两者完全相同：{plain_count}/{plain_top}）"
@@ -2208,30 +2093,6 @@ mod smoothing_tests {
 }
 
 /// 笔刷印章覆盖度掩膜缓存（D1 精度，±1 LSB）。
-///
-/// 同一笔刷连续盖章时，半径/硬度/子像素偏移的组合高度重复。
-/// 缓存掩膜可省掉每印章每像素的 `sqrt` + 距离计算。
-///
-/// 量化策略（D1）：
-/// - 半径 → 0.5px（15px 笔刷上误差 <2%，视觉不可辨）
-/// - 硬度 → 1%
-/// - 子像素偏移 → 1/4 px（16 种组合）
-///
-/// 三个保护（guard）：
-/// - **压感 bypass（Guard 0）**：检测到 Wacom 等压感设备的压力连续变化时，
-///   整个笔触直接计算，不查缓存。压力变化 → 半径变化 → 缓存必然 miss，
-///   省掉 HashMap 查找的开销。鼠标/MCP 的 pressure 恒定，不受影响。
-/// - **小笔刷 bypass（Guard 1）**：半径 < 5px 时直接计算，不查缓存。
-///   小掩膜本身计算便宜，哈希查找的开销占比反而更高。
-/// - **LRU 上限 64 条（Guard 2）**：超出时淘汰最久未用，防止频繁换参数时缓存无限膨胀。
-///   tick 严格递增，淘汰结果确定（同输入同输出）。
-///
-/// 实测（`black_box` 防作弊，1000 印章 × 多轮，掩膜计算微基准，两次运行）：
-/// - 正常连续盖章：命中率 ~84%，掩膜查找 ~40-50x（端到端加速取决于盖章管线占比）
-/// - 小笔刷（<5px）：bypass，与直接计算持平（~1.0x，噪声范围内，不变慢）
-/// - 频繁换参数：~1.0x，LRU 开销可忽略（最坏情况不比直接计算慢）
-///
-/// 全程 safe，无 `unsafe`，遵守 `#![forbid(unsafe_code)]`。
 pub struct DabCache {
     map: std::collections::HashMap<DabKey, DabEntry>,
     /// 单调递增的访问序号，用于 LRU。
@@ -2251,7 +2112,6 @@ pub struct DabCache {
     /// 下一个写入位置。
     pressure_pos: usize,
     /// 压感模式：检测到压力连续变化时为 true，此时 bypass 缓存。
-    /// 鼠标/MCP 的 pressure 恒定，永远不会进入此模式。
     pressure_mode: bool,
 }
 
@@ -2265,23 +2125,18 @@ struct DabEntry {
 }
 
 /// 小笔刷阈值：半径小于此值时直接计算，不查缓存。
-/// 小笔刷掩膜计算便宜，缓存查找的哈希开销占比高，bypass 反而更快。
 const SMALL_BRUSH_RADIUS: f64 = 5.0;
 
 /// LRU 上限：最多保留的缓存条目数，超出时淘汰最久未用。
 const MAX_CACHE_ENTRIES: usize = 64;
 
 /// 压感检测窗口：连续多少个印章的 pressure 用于判定。
-/// 16 个印章约覆盖一次短笔触的起笔段，足够区分"恒定"与"变化"。
 const PRESSURE_WINDOW: usize = 16;
 
 /// 进入压感模式的方差阈值（std > 0.05）。
-/// 鼠标/MCP 的 pressure 恒为 1.0，方差为 0；
-/// Wacom 运笔时压力在 0.1~1.0 间连续变化，std 通常 > 0.05。
 const PRESSURE_ENTER_VARIANCE: f32 = 0.0025;
 
 /// 退出压感模式的方差阈值（std < 0.01）。
-/// 迟滞设计：进入难、退出更难，防止在阈值附近抖动。
 const PRESSURE_EXIT_VARIANCE: f32 = 0.0001;
 
 impl DabCache {
@@ -2328,9 +2183,6 @@ impl DabCache {
     }
 
     /// 笔触结束：重置压感检测状态。
-    ///
-    /// 调用方在一次笔触结束时调用，下次笔触重新检测。
-    /// 即使不调用，压力稳定后也会通过迟滞阈值自动退出压感模式。
     pub fn end_stroke(&mut self) {
         self.pressure_len = 0;
         self.pressure_pos = 0;
@@ -2338,18 +2190,6 @@ impl DabCache {
     }
 
     /// 记录一次 pressure 采样，更新压感检测状态。
-    ///
-    /// 固定窗口方差检测 + 迟滞：
-    /// - 窗口未满（< 16 个采样）时不判定，避免起笔误判。
-    /// - 方差 > 0.0025（std > 0.05）→ 进入压感模式。
-    /// - 方差 < 0.0001（std < 0.01）→ 退出压感模式。
-    ///
-    /// 阈值依据：鼠标/MCP 的 pressure 恒为 1.0（方差为 0）；
-    /// Wacom 轻触 0.1~0.3、重压 0.8~1.0，运笔时 std 通常 > 0.05。
-    /// 恒定中等压力（如 Wacom 稳定保持 0.5）方差为 0，不会误判——
-    /// 此时半径恒定，缓存本来就能命中，bypass 与否无区别。
-    ///
-    /// 确定性：固定窗口 + 固定阈值，同输入序列必得同判定。
     #[inline]
     fn note_pressure(&mut self, pressure: f32) {
         let p = pressure.clamp(0.0, 1.0);
@@ -2378,17 +2218,6 @@ impl DabCache {
     }
 
     /// 获取或计算掩膜。返回 (掩膜数据, 宽, 高)。
-    ///
-    /// 掩膜覆盖 `[-radius, +radius]` 的正方形区域，中心在子像素偏移处。
-    ///
-    /// `pressure`：0.0..1.0。鼠标/MCP 传 1.0（恒定）；Wacom 传真实压力。
-    /// 用于 Guard 0 的压感自动检测。
-    ///
-    /// Guard 0（压感 bypass）：检测到压力连续变化时直接计算，不查缓存。
-    /// 压力变化 → 半径变化 → 缓存必然 miss，省掉 HashMap 查找开销。
-    ///
-    /// Guard 1（小笔刷 bypass）：`radius < SMALL_BRUSH_RADIUS` 时直接计算，
-    /// 不查缓存。小笔刷掩膜计算便宜，哈希查找开销占比高。
     fn get_or_compute(
         &mut self,
         radius: f64,
@@ -2397,7 +2226,6 @@ impl DabCache {
         sub_y: f64,
         pressure: f32,
     ) -> &(Vec<f32>, u32, u32) {
-        // Guard 0: 压感模式直接计算，不走缓存。
         self.note_pressure(pressure);
         if self.pressure_mode {
             self.pressure_bypasses += 1;
@@ -2407,7 +2235,6 @@ impl DabCache {
             entry.2 = h;
             return self.scratch.as_ref().unwrap();
         }
-        // Guard 1: 小笔刷直接计算，复用 scratch 缓冲避免每 dab 堆分配。
         if radius < SMALL_BRUSH_RADIUS {
             self.bypasses += 1;
             let entry = self.scratch.get_or_insert_with(|| (Vec::new(), 0, 0));
@@ -2436,8 +2263,6 @@ impl DabCache {
                 sxq as f64 / 4.0,
                 syq as f64 / 4.0,
             );
-            // Guard 2：真正的 LRU——淘汰最久未用的一条。
-            // tick 严格递增，不会有并列，淘汰结果是确定的。
             if self.map.len() >= MAX_CACHE_ENTRIES {
                 if let Some(victim) = self
                     .map
@@ -2479,24 +2304,11 @@ impl Default for DabCache {
 }
 
 thread_local! {
-    // 线程本地 DabCache：笔刷渲染热路径的掩膜缓存。
-    //
-    // 用 `thread_local!` 而非 `OnceLock`/`Mutex`：渲染是单线程热循环，
-    // 原子检查或锁的开销在每个印章上都会被放大（rusty-painter 实测 OnceLock 占 13% CPU）。
-    // `RefCell` 的 borrow 检查是纯用户态，零原子开销。
     static DAB_CACHE: std::cell::RefCell<DabCache> =
         std::cell::RefCell::new(DabCache::new());
 }
 
 /// 用 DabCache 的掩膜盖章：从缓存取掩膜，逐像素回调 `(local_x, local_y, coverage)`。
-///
-/// 坐标映射：掩膜是边长 `ceil(2*radius)+2` 的正方形，掩膜像素 `(mx, my)`
-/// 对应文档像素 `(x0+mx, y0+my)`，其中 `x0 = floor(center_x - radius)`，
-/// 子像素相位 `sub_x = (center_x - radius) - x0` 烘焙进缓存键。
-/// 掩膜内的覆盖度数学定义与 [`for_each_covered_pixel`] 一致（同一個 smoothstep）。
-///
-/// `pressure` 用于压感自动检测：恒定压力（鼠标/MCP）走缓存；
-/// 检测到压力连续变化（Wacom）时自动 bypass，整笔直接计算。
 #[inline(always)]
 fn dab_cache_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2677,12 +2489,10 @@ mod dab_cache_tests {
     #[test]
     fn dab_cache_hit_rate_improves_with_repetition() {
         let mut cache = DabCache::new();
-        // 模拟连续盖章：相同硬度，平滑变化的半径
         for i in 0..200 {
             let radius = 15.0 + libm::sin(i as f64 * 0.05) * 2.0;
             cache.get_or_compute(radius, 0.75, 0.1, 0.2, 1.0);
         }
-        // 至少 50% 命中（量化后半径重复）
         assert!(
             cache.hit_rate() > 0.5,
             "hit rate too low: {}",
@@ -2692,11 +2502,9 @@ mod dab_cache_tests {
 
     #[test]
     fn dab_cache_quantization_is_bounded() {
-        // 0.5px 量化：15px 笔刷上最大误差 0.25px ≈ 1.6%
         let mut cache = DabCache::new();
         let (m1, _, _) = cache.get_or_compute(15.0, 0.75, 0.0, 0.0, 1.0).clone();
         let (m2, _, _) = cache.get_or_compute(15.24, 0.75, 0.0, 0.0, 1.0).clone();
-        // 15.0 和 15.24 量化到同一档（30），掩膜应完全相同
         assert_eq!(m1.len(), m2.len());
         for (a, b) in m1.iter().zip(m2.iter()) {
             assert!((a - b).abs() < 1e-6);
@@ -2705,14 +2513,11 @@ mod dab_cache_tests {
 
     #[test]
     fn dab_cache_small_brush_bypass() {
-        // Guard 1: 半径 < 5px 直接计算，不进缓存
         let mut cache = DabCache::new();
         let (m1, _, _) = cache.get_or_compute(3.0, 0.75, 0.0, 0.0, 1.0).clone();
         let (m2, _, _) = cache.get_or_compute(3.0, 0.75, 0.0, 0.0, 1.0).clone();
-        // bypass 不计入 hit/miss，只计 bypass
         assert_eq!(cache.bypass_count(), 2);
         assert_eq!(cache.hits + cache.misses, 0);
-        // 但结果必须正确（与直接计算一致）
         let (direct, _, _) = compute_dab_mask(3.0, 0.75, 0.0, 0.0);
         assert_eq!(m1.len(), direct.len());
         for (a, b) in m1.iter().zip(direct.iter()) {
@@ -2723,38 +2528,29 @@ mod dab_cache_tests {
 
     #[test]
     fn dab_cache_lru_eviction() {
-        // Guard 2：真正的 LRU——淘汰最久未用，而不是 FIFO 或随机。
         let mut cache = DabCache::new();
-        // 与 get_or_compute 相同的键量化逻辑（硬度 0.75 → 75，子像素 0 → 0）
         let key_of = |r: f64| ((r * 2.0).round() as u32, 75u8, 0u8, 0u8);
-        // 填满 64 条：半径 5.0, 6.0, …, 68.0（量化键互不相同）
         for i in 0..64 {
             cache.get_or_compute(5.0 + i as f64, 0.75, 0.0, 0.0, 1.0);
         }
         assert_eq!(cache.map.len(), 64);
-        // 再碰一下第 0 条（半径 5.0），让它成为"最近使用"
         cache.get_or_compute(5.0, 0.75, 0.0, 0.0, 1.0);
-        // 插入第 65 条，触发淘汰
         cache.get_or_compute(5.0 + 64.0, 0.75, 0.0, 0.0, 1.0);
         assert_eq!(cache.map.len(), 64, "cache must stay capped at 64");
-        // 半径 5.0 刚被用过，必须还在
         assert!(
             cache.map.contains_key(&key_of(5.0)),
             "recently used entry must survive eviction"
         );
-        // 半径 6.0 最久未用，必须被淘汰（真 LRU；FIFO 会错误淘汰 5.0）
         assert!(
             !cache.map.contains_key(&key_of(6.0)),
             "least recently used entry must be evicted"
         );
-        // 淘汰后仍能正常工作
         let (m, _, _) = cache.get_or_compute(10.0, 0.75, 0.0, 0.0, 1.0).clone();
         assert!(!m.is_empty());
     }
 
     #[test]
     fn dab_cache_pressure_constant_uses_cache() {
-        // Guard 0: 鼠标/MCP 的 pressure 恒为 1.0，方差为 0，不应进入压感模式。
         let mut cache = DabCache::new();
         for i in 0..100 {
             let radius = 15.0 + libm::sin(i as f64 * 0.05) * 2.0;
@@ -2774,10 +2570,8 @@ mod dab_cache_tests {
 
     #[test]
     fn dab_cache_pressure_varying_bypasses() {
-        // Guard 0: Wacom 运笔压力连续变化（0.2~1.0 正弦），应进入压感模式并 bypass。
         let mut cache = DabCache::new();
         for i in 0..100 {
-            // 模拟压感：压力在 0.2~1.0 间连续变化，半径随压力调制
             let pressure = 0.6 + 0.4 * libm::sin(i as f64 * 0.3);
             let radius = 15.0 * (0.5 + 0.5 * pressure);
             cache.get_or_compute(radius, 0.75, 0.1, 0.2, pressure as f32);
@@ -2794,15 +2588,12 @@ mod dab_cache_tests {
 
     #[test]
     fn dab_cache_pressure_recovers_when_stable() {
-        // 迟滞：压力变化 → 进入压感模式；压力稳定一段时间 → 自动退出。
         let mut cache = DabCache::new();
-        // 先变化 32 个，进入压感模式
         for i in 0..32 {
             let pressure = 0.6 + 0.4 * libm::sin(i as f64 * 0.3);
             cache.get_or_compute(15.0, 0.75, 0.1, 0.2, pressure as f32);
         }
         assert!(cache.in_pressure_mode());
-        // 再稳定 32 个（pressure 恒为 1.0），应自动退出
         for _ in 0..32 {
             cache.get_or_compute(15.0, 0.75, 0.1, 0.2, 1.0);
         }
@@ -2814,7 +2605,6 @@ mod dab_cache_tests {
 
     #[test]
     fn dab_cache_end_stroke_resets_pressure() {
-        // end_stroke() 立即重置压感状态，下一笔重新检测。
         let mut cache = DabCache::new();
         for i in 0..32 {
             let pressure = 0.6 + 0.4 * libm::sin(i as f64 * 0.3);
@@ -2823,7 +2613,6 @@ mod dab_cache_tests {
         assert!(cache.in_pressure_mode());
         cache.end_stroke();
         assert!(!cache.in_pressure_mode());
-        // 下一笔恒定压力，正常用缓存
         for _ in 0..32 {
             cache.get_or_compute(15.0, 0.75, 0.1, 0.2, 1.0);
         }
@@ -2833,9 +2622,7 @@ mod dab_cache_tests {
 
     #[test]
     fn dab_cache_pressure_bypass_result_is_correct() {
-        // 压感 bypass 的结果必须与直接计算一致（只是不走缓存）。
         let mut cache = DabCache::new();
-        // 先进入压感模式
         for i in 0..32 {
             let pressure = 0.6 + 0.4 * libm::sin(i as f64 * 0.3);
             cache.get_or_compute(15.0, 0.75, 0.1, 0.2, pressure as f32);
@@ -2855,12 +2642,6 @@ mod dab_cache_tests {
     }
 }
 
-//
-// **为什么要单测而不是只靠端到端判据**：揉合是**纯几何 ＋ 固定公式**的像素变换
-//
-// **场景**：左半红（220,30,30）、右半白（255,255,255）；笔尖**从红往白走**（方向 +x）
-// => 采样点落在**后方**（红区）=> 边界处的 dab 必须把**红拖进白区**。
-// 反过来再验**阴性**：`amount = 0`（= 非揉合笔刷）时**一个像素都不许动**。
 #[cfg(test)]
 mod smudge_tests {
     use super::smudge_dab;
@@ -2901,7 +2682,6 @@ mod smudge_tests {
     }
 
     fn is_reddish(px: [u16; 4]) -> bool {
-        // u16 表示是 `u8 << 7`：红 ≈ 220<<7 = 28160，白 = 255<<7 = 32640
         px[0] > 26_000 && px[1] < 20_000 && px[2] < 20_000
     }
 
@@ -2909,7 +2689,6 @@ mod smudge_tests {
     fn smudge_drags_the_rear_colour_across_the_edge() {
         let split = 64;
         let mut surface = surface_with_edge(split);
-        // 笔尖在边界上，**方向 +x**（从红往白走），拖曳长度 20px
         let before = read(&mut surface, split as i32 + 6, 32);
         assert!(!is_reddish(before), "边界右侧本该是白的：{before:?}");
         let touched = smudge_dab(
@@ -2949,10 +2728,6 @@ mod smudge_tests {
     fn smudge_without_direction_does_nothing() {
         let split = 64;
         let mut surface = surface_with_edge(split);
-        // 第一条 dab 没有"后方"（方向未知）=> 只播种、不动。
-        // 这条测试**曾经写错**：那时"方向未知"走的是"平移 0 的原地混匀"，而**平移 0 时
-        // 每个像素采样的就是它自己** => `out = dst*(1-a) + dst*a = dst` => 数学上必然是
-        // 空操作（测试因此红）。改成明确语义"方向未知 => 返回 0"之后才自洽。
         let touched = smudge_dab(
             &mut surface,
             (split as f64, 32.0),
@@ -2970,9 +2745,6 @@ mod smudge_tests {
     fn smudge_with_zero_length_is_a_noop() {
         let split = 64;
         let mut surface = surface_with_edge(split);
-        // 这条断言钉的是**语义**，不是早返本身：去掉早返、走完整循环，结果仍是 0 像素
-        // 被改 —— 早返只是省掉那趟循环的成本（`oil-01-paint` 的 `smudge_length` 是 0，
-        // 此前每步都在为这次空操作付全部 `powf` 成本）。
         for length in [0.0, -5.0] {
             let touched = smudge_dab(
                 &mut surface,
@@ -3011,12 +2783,6 @@ mod smudge_tests {
     }
 
     /// 项 15 回归：与透明源混合不得提亮直通色（旧实现：墨 60 → 读回约 84，复利到白）。
-    ///
-    /// 左侧透明、右侧不透明墨 `[60,50,40,255]`，笔尖在交界、向 +x 运动、拖曳 20px：
-    /// 墨区左缘像素的采样点落在透明区（`src alpha = 0`）。涂抹只能稀释 alpha，
-    /// 直通色必须保持为墨色；旧实现把预乘值当直通色做 sRGB 解码混合，读回时除以
-    /// 混后 alpha，墨色被放大 —— 纸色底上这就是淡色扇弧（深色不透明底上无放大，
-    /// 与探针“深色底弧不可见”一致）。
     #[test]
     fn smudge_mixing_with_transparent_preserves_straight_colour() {
         let (w, h) = (128usize, 64usize);
@@ -3052,12 +2818,6 @@ mod smudge_tests {
     }
 
     /// 项 14 回归：同一直通色、不同 alpha 的两块预乘像素混合，直通色不得漂移。
-    ///
-    /// 左侧墨预乘（直通 64，alpha 255）、右侧墨预乘（直通约 64，alpha 32），笔尖在
-    /// 交界、向 +x 运动、拖曳 20px、量 0.3：右侧像素的采样点落在左侧。旧实现在
-    /// alpha 不一致时把预乘值当直通色混合，读回直通约 92（比两输入都亮得多）——
-    /// 半透明水彩漆上这就是淡隙条纹的来源（dab 边缘与重叠区的 alpha 本来就起伏，
-    /// 每步涂抹都把 alpha 起伏翻成亮度起伏）。
     #[test]
     fn smudge_same_straight_colour_different_alpha_stays_put() {
         let (w, h) = (128usize, 64usize);

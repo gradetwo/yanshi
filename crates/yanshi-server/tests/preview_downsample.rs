@@ -1,5 +1,4 @@
 //! 变更后预览降采样（P-01 M1）：大画布上变更的响应预览按档位渲染，
-//! 导出与像素读数不受影响，整幅缓存不被降采样图污染。
 
 mod common;
 use common::{registry, workspace};
@@ -10,15 +9,12 @@ const W: u32 = 2048;
 const H: u32 = 1536;
 
 /// 临时导出文件（`std::env::temp_dir()`）的 Drop 清理器 —— 仓规要求：
-/// 用了 `temp_dir()` 的测试必须有清理器（否则 panic 时文件留在 1.9GB 的 /tmp tmpfs 上）。
 struct Cleanup(std::path::PathBuf);
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
 }
-
-
 
 fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc, "human:1", "session:test")
@@ -80,7 +76,6 @@ fn mutation_preview_is_downsampled_on_large_canvas() {
     setup(&mut workspace, "doc_down");
     let response = wide_stroke(&mut workspace, "doc_down");
     assert_eq!(response["ok"], json!(true), "{response}");
-    // 前提：脏区长边确实 > 1600，否则档位没生效、测试本身无意义。
     let dirty_w = response["dirty_bbox"][2].as_f64().unwrap_or(0.0);
     assert!(
         dirty_w > 1600.0,
@@ -106,15 +101,10 @@ fn mutation_preview_is_downsampled_on_large_canvas() {
         (width as u32, height as u32),
         "预览 blob 的 PNG 尺寸应当与回执一致"
     );
-    // 局部脏区渲染**不提升**文档缩略图指针（与 `render_region` 的 7.3 规则一致：
-    // 只有覆盖整幅画布的渲染才是「文档级」预览；局部变更后预览只刷新 256²
-    // 像素基座，指针仍落后——否则 `ensure_document_thumbnail` 会误判磁盘基座
-    // 已新鲜而跳过落盘，破掉冷启动复用的落后基座前提）。
     assert!(
         !workspace.document_thumbnail_is_current("doc_down"),
         "局部变更后文档缩略图指针应当仍落后（与 render_region 一致）"
     );
-    // 但下一次文档级预览（`get_document`）必须兑现出新鲜的 256² 缩略图。
     let document = {
         let mut ctx = context(&mut workspace, "doc_down");
         registry().call(&mut ctx, "get_document", &json!({ "preview_size": 256 }))
@@ -124,7 +114,6 @@ fn mutation_preview_is_downsampled_on_large_canvas() {
 }
 
 /// 降采样预览不改变文档像素：同一笔，有预览与无预览的两份文档，全幅导出逐字节相同；
-/// 且降采样预览不污染整幅缓存（随后一次显式全幅渲染必须真渲染、不命中，第二次才命中）。
 #[test]
 fn mutation_preview_does_not_change_full_export() {
     let mut with_preview = workspace();
@@ -170,7 +159,6 @@ fn mutation_preview_does_not_change_full_export() {
     let b = export(&mut without_preview, "doc_b", "b");
     assert_eq!(a, b, "有预览与无预览的全幅导出必须逐字节相同");
 
-    // 整幅缓存未被污染：第一次显式全幅渲染是真渲染（不命中），且给出全幅像素。
     assert_eq!(with_preview.document_full_frame_hits("doc_a"), 0);
     let first = {
         let mut ctx = context(&mut with_preview, "doc_a");
@@ -187,7 +175,6 @@ fn mutation_preview_does_not_change_full_export() {
         0,
         "降采样预览后第一次全幅请求不得命中整幅缓存"
     );
-    // 第二次同一请求命中（整幅缓存机制本身仍工作）。
     let _second = {
         let mut ctx = context(&mut with_preview, "doc_a");
         registry().call(

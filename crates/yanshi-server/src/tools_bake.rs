@@ -1,39 +1,10 @@
 //! bake_layer / bake_document / recover_baked_blobs（专家评审定版 + 第二轮 12 条）。
-//!
-//! 口径要点（与 `docs/` 里的 bake 说明同源，工具回执以这里为准）：
-//! * 单层 scope（bake_layer）与文档级 scope（bake_document，单原子、多层
-//!   条目）；基底是画布 1:1 直通 RGBA8 PNG，锚点 (0,0)，不接受缩放参数。
-//! * 压平渲染用克隆状态去外壳（opacity=1、blend=normal、clipping=false，
-//!   默认 mask 剥离），否则外壳会在之后整幅合成里被乘第二次。
-//! * 掩膜例外（D11 定夺）：`flatten_mask=true` 时基底像素已含掩膜，折叠期
-//!   消费掩膜（清层 `mask_id`），否则合成再乘一次成二次作用；消费后对该层
-//!   的掩膜编辑由工具层拒绝（须先 revert 该 Bake），见
-//!   `guard_mask_link_not_flatten_baked`。
-//! * 门禁（第二轮第 12 条）：`allow_rasterize_editable` / `allow_clip_off_canvas`
-//!   默认均为 false；含文本、矢量或越界图元时默认直接返回工具错误
-//!   （is_error），绝不只塞进 warnings。`reject_on_lossy` 已废弃，不再接受。
-//! * 自愈（第二轮第 4、5 条）：常规折叠/渲染缺 Blob 严格报错，绝不自动重放；
-//!   显式入口只有 `recover_baked_blobs` 与导入的 `missing_blob_policy`。
-//! * 哈希不一致缺省 strict；显式 `on_hash_mismatch: "append_rebake"` 时才
-//!   把真实哈希入库并在日志末尾追加一条新 Bake 原子（单层形态，带
-//!   `replaces_bake_seq` 审计元数据），绝不改写历史原子。
 
 use super::*;
 use yanshi_core::bake::{is_bake_content_kind, is_bake_kind, Affine2D};
 use yanshi_core::{Atom, AtomKind, BlobHash};
 
 /// 单次 bake 的 OOM 守卫（第二轮第 11 条 + 二期第 6 项）：离屏/PNG
-/// 输入缓冲、仿射采样输出缓冲、PNG 编码输出的前置分配用
-/// `try_reserve_exact`，失败返回可观测的资源错误且原状态不动。
-/// 仍走 infallible 路径的（与 export_png 同口径，bake 不单独分叉）：
-/// ① 渲染器内部 `Buffer`（`new_stepped` 的 `vec![0.0; len]`）：渲染
-/// 器全路径共用，改 fallible 要动全部渲染调用方，属渲染器级改动；
-/// ② `decode_png`/`unfilter_png` 的输出缓冲：全图加载共用解码器，
-/// 改 fallible 牵连全部图片加载调用方；
-/// ③ 压缩流编码中的增量增长（flate2 的 Vec 写器无 fallible 预留钩
-/// 子；要覆盖须自写 fallible 写器并重验逐字节一致基线）；
-/// ④ `render_layer_bake_base` 的整份状态克隆：核心 API 级改动。
-/// 以上四处 bake 与 export_png 共用同一实现，bake 不比导出差。
 fn try_reserve_bytes(len: usize) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| {
@@ -43,7 +14,6 @@ fn try_reserve_bytes(len: usize) -> Result<Vec<u8>> {
 }
 
 /// 有效 Bake 的一行引用（BakeLayer 原子一行，BakeDocument 原子按条目展开
-/// 多行；每层取 seq 最大的有效者时不分种类）。
 #[derive(Debug, Clone)]
 pub(crate) struct BakedBlobCandidate {
     pub(crate) layer_id: String,
@@ -72,15 +42,8 @@ impl BakedBlobCandidate {
 }
 
 /// 全部未被抑制的 Bake 原子（每层多条，不只取最新一条；文档级原子按条目展开）。
-///
-/// recover_baked_blobs 必须用它而不能只用 effective_baked_blobs：
-/// Undo 场景要恢复的恰恰是被新 Bake 取代的**历史**基底（Undo 当前 Bake
-/// 后它会重新生效）；只取每层最新一条会漏掉它，恢复回执 recovered=0，
-/// 随后 Undo 仍被拦截（判据 ⑦ 的红即由此来）。
 pub(crate) fn all_valid_baked_blobs(atoms: &[Atom]) -> Vec<BakedBlobCandidate> {
     let suppressed = yanshi_core::fold::compute_suppressed(atoms);
-    // append_rebake 会追加一条带 `replaces_bake_seq` 的新 Bake；被它取代的旧
-    // 都对同一条重放并再追加一条（日志无界增长、strict 永久报错）。
     let replaced: std::collections::BTreeSet<u64> = atoms
         .iter()
         .filter_map(|atom| {
@@ -151,8 +114,6 @@ pub(crate) fn effective_baked_blobs(atoms: &[Atom]) -> Vec<BakedBlobCandidate> {
 }
 
 /// 某层最新有效 Bake（不分种类）；无有效 Bake 时为 None。
-/// 掩膜守卫用它判定「最新有效 Bake 是否为 flatten bake」：只有最新者为
-/// flatten 时才拒绝掩膜编辑；之后一次普通 bake 会解除守卫（新掩膜只作用一次）。
 pub(crate) fn latest_effective_bake_for_layer(
     atoms: &[Atom],
     layer_id: &str,
@@ -163,8 +124,6 @@ pub(crate) fn latest_effective_bake_for_layer(
 }
 
 /// 重放自愈核心：用 `seq <= up_to_seq` 且排除目标 Bake 原子（不分种类）
-/// 的子集建临时文档（旁路剪枝屏障），渲染目标层透明基底并编码 PNG。
-/// 返回 `(png_bytes, blob_hash)`；调用方负责 SHA 校验与入库决策。
 fn replay_baked_blob(
     store: &std::sync::Arc<dyn yanshi_core::blob::BlobStore>,
     atoms: &[Atom],
@@ -173,14 +132,6 @@ fn replay_baked_blob(
     flatten_mask: bool,
     target_bake_seq: u64,
 ) -> Result<(Vec<u8>, BlobHash)> {
-    // **重放子集必须含更早的 Bake**（只排除目标 Bake 本身，不分种类）：
-    // 压平后追加的 Move/Transform 瞄准的是基底对象（`baked:{layer}`）；
-    // 若把全部 Bake 排除，变换原子失去目标、折叠时只剩级联警告，
-    // 重放渲染的是未变换的原始笔触，哈希恒不一致（判据 ⑪ 的红即由此来）。
-    // 目标 Bake 自身的 seq 恒大于 up_to_seq（up_to_seq 是提交前 head），
-    // 这里再显式按 seq 排除一次，防畸形原子（up_to_seq 指到自身之后）。
-    // 更早 Bake 的 Blob 必须已在存储中（recover 按 seq 顺序先修更早者；
-    // 导入自愈里缺更早 Blob 时渲染直接报 missing_baked_blob，不静默）。
     let subset: Vec<Atom> = atoms
         .iter()
         .filter(|a| a.seq <= up_to_seq && !(is_bake_kind(a.kind) && a.seq == target_bake_seq))
@@ -218,7 +169,6 @@ pub(crate) struct LayerCensus {
 }
 
 /// 层内对象分项计数：与期 1 `write_bake_layer` 里的循环逐字同口径
-/// （已压平基底本身不计入 images；越界用带变换的包围盒判）。
 pub(crate) fn census_layer_objects(
     objects: &[yanshi_core::Object],
     canvas_w: u32,
@@ -250,7 +200,6 @@ pub(crate) fn census_layer_objects(
             }
             yanshi_core::ObjectType::RasterPatch => {
                 if object.data.get("baked_base").and_then(|v| v.as_bool()) == Some(true) {
-                    // 已压平的基底本身不是“新图元”：再压平时它会被旧基底渲染取代。
                 } else {
                     images += 1;
                 }
@@ -260,7 +209,6 @@ pub(crate) fn census_layer_objects(
             yanshi_core::ObjectType::Filter => filters += 1,
             _ => {}
         }
-        // 越界判定：用带变换的包围盒与画布求交之外的部分。
         if let Some(bbox) = yanshi_render::object::object_bbox(object) {
             let x0 = bbox.x;
             let y0 = bbox.y;
@@ -291,9 +239,6 @@ pub(crate) fn census_layer_objects(
 }
 
 /// 一次 bake 的渲染 → 写 Blob → 校验 → 计数 → 提交（手动与自动共用）。
-///
-/// `origin`／`trigger` 为 None 时载荷与期 1 完全相同（手动 bake 不写审计字段，
-/// `ctx.commit` 照旧填 `generated`）；自动 bake 传 `origin="auto"` 与 trigger 对象。
 pub(crate) struct BakePerformed {
     pub up_to_seq: u64,
     pub width: u32,
@@ -315,7 +260,6 @@ pub(crate) fn render_and_commit_bake(
     origin: Option<&str>,
     trigger: Option<Value>,
 ) -> Result<BakePerformed> {
-    // ---- 只读渲染（失败则日志零修改）----
     let up_to_seq = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -330,7 +274,6 @@ pub(crate) fn render_and_commit_bake(
     let png = yanshi_render::png::encode_png(bw, bh, &png_input).ok_or_else(|| {
         crate::tools::err_detail!(InvalidArgument, "bake_layer PNG 编码失败：日志未改动，可直接重试")
     })?;
-    // ---- 写 Blob 并校验（失败则日志零修改）----
     let blob_hash = ctx.workspace.store().put(&png)?;
     let stored = ctx.workspace.store().get(&blob_hash)?;
     if stored != png {
@@ -339,7 +282,6 @@ pub(crate) fn render_and_commit_bake(
     if BlobHash::from_bytes(&png) != blob_hash {
         return Err(crate::tools::err_detail!(PreconditionFailed, "bake_layer Blob 哈希校验失败：日志未改动"));
     }
-    // ---- 追加原子并更新内存折叠态 ----
     let (superseded_atom_count, superseded_min_seq) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
@@ -417,7 +359,6 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     if args.get("reject_on_lossy").is_some() {
         return Err(crate::tools::err_detail!(InvalidArgument, "reject_on_lossy 已废弃：请用 allow_rasterize_editable / allow_clip_off_canvas（默认均为 false）"));
     }
-    // ---- 快照：层内对象分项计数 + 门禁判定（只读，不渲染）----
     let (canvas_w, canvas_h, layer_name, layer_mask, objects) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
@@ -470,7 +411,6 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         single_baked,
     } = census_layer_objects(&objects, canvas_w, canvas_h);
     if single_baked {
-        // 仅有 1 个未改动 BakedBase 且其后无新内容原子：no-op（不查日志外的状态）。
         let source_up_to_seq = objects[0]
             .data
             .get("source_up_to_seq")
@@ -506,16 +446,12 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             }));
         }
     }
-    // ---- 门禁：默认拦截（工具错误，不是 warnings）----
     if (texts > 0 || vectors > 0) && !allow_rasterize_editable {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 含文本 {texts} 个、矢量 {vectors} 个：默认不栅格化可编辑图元 ⇒ 请显式传 allow_rasterize_editable=true 确认（回执 warnings 将记 TEXT_RASTERIZED / VECTOR_RASTERIZED 审计条目）" )));
     }
     if !clipped.is_empty() && !allow_clip_off_canvas {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("图层 {layer_id} 有 {} 个图元越界：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）", clipped.len() )));
     }
-    // ---- 渲染 → 写 Blob → 校验 → 计数 → 提交（与 auto-bake 共用核）----
-    // 手动 bake 写 origin="manual"（设计 §5.1 的两值之一；老原子无此字段，
-    // 读时按“非 auto 即 manual”归一，见 get_bake_status 的 last_bake.origin）。
     let BakePerformed {
         up_to_seq,
         width: bw,
@@ -529,9 +465,7 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         ..
     } = render_and_commit_bake(ctx, &layer_id, flatten_mask, Some("manual"), None)?;
     let mut value = finish_mutation(ctx, &result, None)?;
-    // 手动 bake 证明该层可 bake，下次内容调用不必再被旧失败拦着）。
     super::tools_autobake::clear_auto_bake_blocked_for_layer(ctx, &layer_id);
-    // ---- 回执（必填字段 + 警告分级）----
     let mut warnings: Vec<Value> = Vec::new();
     if liquify > 0 {
         warnings.push(json!({
@@ -602,8 +536,6 @@ pub(super) fn write_bake_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
 }
 
 /// 按快照算层有效可见性：与渲染侧 `effective_layer_factors` 同口径——
-/// 本层 visible 与父链 visible 相与；遇缺失/已删除父层断链（不取该父值）；
-/// 64 跳上限防环。D13 Q1：父组不可见而子层 visible=true 的子层仍算不可见。
 fn snapshot_effective_visible(
     parents: &std::collections::BTreeMap<String, (bool, Option<String>, bool)>,
     layer_id: &str,
@@ -629,10 +561,6 @@ fn snapshot_effective_visible(
 }
 
 /// 掩膜编辑守卫（D11 配套规则）：目标层的最新有效 Bake（不分种类）为
-/// flatten bake 时，拒绝给该层挂掩膜（`update_layer` 的 `mask_id` patch）。
-/// 否则折叠期已消费的 mask_id 会被复活，合成再乘一次成二次作用。
-/// 守卫只在工具层：直接经原子提交的旁路不在此拦截（与一期工具层门禁同口径）。
-/// 之后一次普通 bake（flatten_mask=false）会解除守卫：新掩膜只作用一次。
 pub(crate) fn guard_mask_link_not_flatten_baked(
     ctx: &mut ToolContext<'_>,
     layer_id: &str,
@@ -652,13 +580,6 @@ pub(crate) fn guard_mask_link_not_flatten_baked(
 }
 
 /// bake_document 工具（文档级逐层压平，单原子、多层条目）。
-///
-/// 顺序沿用一期：调用开始一次快照（文档头 seq）→ 枚举分类 → 统一门禁
-/// （任一待压平层触发即整单工具错误）→ 逐层孤立渲染 → 逐层写 Blob 并校验
-/// → 最后提交单个 BakeDocument 原子。全部层 no-op 时不追加原子、不推进水位。
-/// 计数口径：`layers` 含待压平层与 no-op 层（空层 no-op 同时进跳过清单）；
-/// 删除层不枚举，组层无自有对象不是候选（D13 Q2）；跳过层不推进水位、
-/// 不产生 Blob。no-op 层的取代计数按本次调用计（0），不追溯旧 Bake 的范围。
 pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let allow_rasterize_editable = optional_bool(args, "allow_rasterize_editable").unwrap_or(false);
     let allow_clip_off_canvas = optional_bool(args, "allow_clip_off_canvas").unwrap_or(false);
@@ -666,7 +587,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     if args.get("reject_on_lossy").is_some() {
         return Err(crate::tools::err_detail!(InvalidArgument, "reject_on_lossy 已废弃：请用 allow_rasterize_editable / allow_clip_off_canvas（默认均为 false）"));
     }
-    // ---- 快照：调用开始时只取一次文档头 seq + 全部层（含 live 对象）----
     struct LayerSnap {
         id: String,
         name: String,
@@ -703,7 +623,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
                     .collect(),
             });
         }
-        // Z 序自底向上；z_index 相同按 id 确定顺序。
         snaps.sort_by_key(|a| (a.z_index, a.id.clone()));
         (
             state.width,
@@ -713,20 +632,15 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             parents,
         )
     };
-    // ---- 枚举分类（Z 序）----
-    // 待压平层：(snap 下标, 图元计数)。
     let mut to_bake: Vec<(usize, LayerCensus)> = Vec::new();
-    // layers[] 行：(z_index, 行)；no-op 行分类时即填好，applied 行提交后补。
     let mut layer_rows: Vec<(i64, Value)> = Vec::new();
     let mut skipped_layers: Vec<Value> = Vec::new();
     let mut skip_warnings: Vec<Value> = Vec::new();
     let mut no_op_already_count = 0usize;
     for (idx, snap) in snaps.iter().enumerate() {
-        // 删除层不枚举（审计完整性见设计 4.4 的 DELETED_LAYER 码位）。
         if snap.deleted {
             continue;
         }
-        // 组层无自有对象不是候选，不进跳过清单（容器不是内容层，D13 Q2）。
         if snap.is_group && snap.objects.is_empty() {
             continue;
         }
@@ -772,7 +686,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             }));
             continue;
         }
-        // 纯调整层：层内只有 Adjustment 或 Filter 对象（设计 1.5 节）。
         if snap.objects.iter().all(|o| {
             matches!(
                 o.object_type,
@@ -792,7 +705,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             }));
             continue;
         }
-        // no-op 已压平：仅有 1 个未改动 BakedBase 且其后无新内容原子。
         let single_baked = snap.objects.len() == 1
             && snap.objects[0]
                 .data
@@ -857,7 +769,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         let counts = census_layer_objects(&snap.objects, canvas_w, canvas_h);
         to_bake.push((idx, counts));
     }
-    // ---- 统一门禁：任一待压平层触发即整单工具错误（跳过层不触发）----
     let gate_text_layers: Vec<&str> = to_bake
         .iter()
         .filter(|(_, c)| c.texts > 0 || c.vectors > 0)
@@ -874,7 +785,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     if !gate_clip_layers.is_empty() && !allow_clip_off_canvas {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("待压平层有图元越界（层：{}）：默认不丢弃越界像素 ⇒ 请显式传 allow_clip_off_canvas=true 确认（回执 warnings 将记 CLIPPED_OFF_CANVAS_PIXELS 明细）", gate_clip_layers.join("、") )));
     }
-    // ---- 逐层孤立渲染 + 写 Blob 并校验（失败则日志零修改）----
     struct BakedLayer {
         snap_idx: usize,
         blob_hash: String,
@@ -996,7 +906,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             warnings,
         });
     }
-    // ---- 提交单个文档级原子（全部层 no-op 时不提交）----
     let total_effective = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -1012,7 +921,6 @@ pub(super) fn write_bake_document(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let layer_count_no_op = layer_rows.len();
     let layer_count_skipped = skipped_layers.len();
     if baked.is_empty() {
-        // 全部层 no-op：不追加原子、不推进水位（D12）。
         let status = if no_op_already_count > 0 {
             "no_op_all_already_baked"
         } else {
@@ -1130,11 +1038,6 @@ fn optional_seq(args: &Value, key: &str) -> Result<Option<u64>> {
 }
 
 /// recover_baked_blobs 工具（第二轮第 4、5 条：唯一常规自愈入口）。
-///
-/// 参数：`layer_id?`（缺省全部层）、`up_to_seq?`（按内容水位过滤）、
-/// `target_seq?`（按 Bake 原子 seq 过滤，Undo 拦截文案给的 `recovery_action` 用这个）、
-/// `on_hash_mismatch?`（缺省 `"strict"`；显式 `"append_rebake"` 才追加新 Bake 原子）。
-/// 常规折叠/渲染缺 Blob 时**不**走这里，仍严格报错；成本挂在本调用回执。
 pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_filter = optional_str(args, "layer_id");
     let up_to_seq_filter = optional_seq(args, "up_to_seq")?;
@@ -1146,17 +1049,13 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
     }
     let started = std::time::Instant::now();
     let store = ctx.workspace.store();
-    // 先收齐待修复项（避免在遍历日志时持有文档借用）。
     let (atoms, candidates): (Vec<Atom>, Vec<BakedBlobCandidate>) = {
         let document = ctx.workspace.document(&ctx.doc_id).ok_or_else(|| {
             crate::tools::err_detail!(ReferenceNotFound, format!("文档 {} 未打开", ctx.doc_id))
         })?;
         let atoms = document.log().atoms().to_vec();
-        // 恢复面是全部未被抑制的 Bake（含历史基底），不是只取每层最新。
         let mut candidates = all_valid_baked_blobs(&atoms);
         if let Some(layer_id) = &layer_filter {
-            // 与 get_bake_status 同口径：层不存在/已删除报 404，而不是 ok+recovered:0
-            //（拼错层名时后者会静默清掉全部层的受阻态）。
             let alive = document
                 .state()
                 .layers
@@ -1183,7 +1082,6 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
         let bake_seq = candidate.bake_seq;
         let up_to_seq = candidate.up_to_seq;
         let expected_hash = &candidate.blob_hash;
-        // 该 Bake 记录的 flatten_mask（单层载荷或文档条目），重放须同口径。
         let flatten_mask = candidate.flatten_mask;
         let hash: BlobHash = expected_hash.parse().map_err(|_| {
             crate::tools::err_detail!(InvalidArgument, format!("Bake 原子里的 blob_hash 非法：{expected_hash}"))
@@ -1202,7 +1100,6 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
                     &actual_hash.to_string(),
                 ));
             }
-            // append_rebake：真实哈希入库 + 日志末尾新 Bake 原子，绝不改历史。
             let new_hash = ctx.workspace.store().put(&png)?;
             debug_assert_eq!(new_hash, actual_hash);
             let result = ctx.commit(
@@ -1249,8 +1146,6 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
             "blob_hash": expected_hash,
         }));
     }
-    // auto-bake 受阻态清除（bake 二期 item 2，设计 §9 决定 10）：recover 成功是
-    // bake，仍失败则重新受阻（清除本身不掩盖故障）。
     super::tools_autobake::clear_auto_bake_blocked_all(ctx);
     Ok(json!({
         "recovered": healed.len(),
@@ -1262,8 +1157,6 @@ pub(super) fn write_recover_baked_blobs(ctx: &mut ToolContext<'_>, args: &Value)
 }
 
 /// Undo 原子级拦截（第二轮第 10 条）：在 Revert 提交**之前**模拟提交后
-/// 的有效 Bake 集；若其中任一有效基底缺 Blob，拒绝提交（状态不回退、
-/// 有效集不污染），并返回结构化指引。
 pub(crate) fn guard_revert_missing_historical_blob(
     ctx: &mut ToolContext<'_>,
     target_atom_id: &str,
@@ -1274,7 +1167,6 @@ pub(crate) fn guard_revert_missing_historical_blob(
         })?;
         (document.log().atoms().to_vec(), document.head_seq())
     };
-    // 虚拟 Revert 原子（seq = head+1，不进日志，只用于有效集模拟）。
     let mut virtual_revert = Atom::new(
         AtomKind::Revert,
         "guard".to_owned(),
@@ -1296,8 +1188,6 @@ pub(crate) fn guard_revert_missing_historical_blob(
         if store.exists(&hash) {
             continue;
         }
-        // 找出该基底对应的 Bake 原子 seq（不分种类；文档条目按条目哈希匹配，
-        // 用于指引里的 required_bake_seq）。
         let required_bake_seq = simulated
             .iter()
             .find(|a| {

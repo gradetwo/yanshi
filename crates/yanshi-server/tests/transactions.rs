@@ -1,23 +1,10 @@
 //! `begin_transaction` / `commit_transaction`（设计 777 ✓）。
-//!
-//! **设计只给了名字、一个字语义都没写 ⇒ 记录选择** ✓：
-//! **事务 = 带"失败回滚"的变更集** ✓ —— 既然设计把它们与 changeset 并列 ✓，就必须**有区别** ✓，
-//! 否则就该合成一个名字 ✓。我取的区别是：**事务内某次写操作失败时，把事务中已经落下的原子整体撤销** ✓
-//! （变更集只分组 ✓、不回滚 ✓）。
-//!
-//! **两条对立的行为都要钉住** ✓：
-//! * **写失败 ⇒ 回滚** ✓（并**如实报告** `rolled_back` ✓，否则调用方会以为只有这一步失败 ✗）；
-//! * **读失败 ⇒ 不回滚** ✓ —— 这条同样重要 ✗：查一次东西就把人家的编辑撤了，是灾难 ✗。
-//!
-//! 判定"写"用的是 `ToolSpec` 现成的 `mutating` 标志 ✓，而不是另列一张表 ✗（那张表迟早会漏 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_tx", "human:1", "session:test")
@@ -82,7 +69,6 @@ fn a_failed_write_inside_a_transaction_rolls_it_back() {
         assert_eq!(rolled["ok"], json!(true), "应如实报告回滚：{failed}");
         assert_eq!(rolled["reverted"], json!(1), "第一笔应被撤销：{failed}");
     }
-    // ④ 画布回到事务之前 ✓，事务也已关闭 ✓（再 commit 应报错 ✓）。
     assert_eq!(ink(&mut workspace), before, "回滚之后画面应回到事务之前");
     let mut ctx = context(&mut workspace);
     let again = registry.call(&mut ctx, "commit_transaction", &json!({}));
@@ -163,7 +149,6 @@ fn a_failed_read_does_not_roll_back() {
         registry.call(&mut ctx, "begin_transaction", &json!({}));
         let drawn = registry.call(&mut ctx, "draw_stroke", &good_stroke("s1", 20.0));
         assert_eq!(drawn["ok"], json!(true), "{drawn}");
-        // 一次**失败的读** ✓（对象不存在 ⇒ `get_object_history` 报 reference_not_found ✓，它是只读工具 ✓）。
         let failed = registry.call(
             &mut ctx,
             "get_object_history",

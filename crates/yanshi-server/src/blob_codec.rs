@@ -1,10 +1,4 @@
 //! **存储编码的注入实现** ✓：用 `yanshi_render::png` 的 deflate ✓ ——
-//! 实现是 `flate2`＋`zlib-rs` ✓（**早就在依赖树里** ✓：`zip` 带进来的 ✓ ⇒ **零新增包** ✓，见 `png.rs` 文件头 ✓）。
-//!
-//! 为什么放在这里而不是 core ✓：core 定义接口（`BlobCodec` ✓）、**不依赖 render** ✓；
-//! server 两边都依赖得上 ✓ ⇒ 由它注入最自然 ✓（见 `blob.rs` 的 `BlobCodec` 说明 ✓）。
-//! **哈希仍对明文算** ✓（那是 core 的 `put` 做的 ✓）⇒ 内容寻址/去重/导入对账都不受影响 ✓
-//! —— 这条不变量由 `crates/yanshi-core/tests/blob_codec.rs` 守着 ✓。
 use yanshi_core::blob::BlobCodec;
 use yanshi_render::png::{zlib_compress_best, zlib_decompress};
 
@@ -13,17 +7,14 @@ use yanshi_render::png::{zlib_compress_best, zlib_decompress};
 pub struct RenderCodec;
 
 /// **落盘格式（新 ✓）**：`[0x00][tag]` ＋ 负载 ✓
-///
 const TAG_PLAIN: u8 = 0;
 const TAG_ZLIB: u8 = 1;
 
 /// **∴ 压到什么程度才值得压 ✗**：**省不到 1% 就不压 ✓**。
-///
 const MIN_SAVING: f64 = 0.99;
 
 impl BlobCodec for RenderCodec {
     /// **★ 补齐注释里那句「不划算就用 stored 块」✗ ★**（第 1000+ 轮 ✓；**实测驱动 ✓**）：
-    ///
     fn encode(&self, plain: &[u8]) -> Vec<u8> {
         let packed = zlib_compress_best(plain);
         if (packed.len() + 2) as f64 >= plain.len() as f64 * MIN_SAVING {
@@ -75,7 +66,6 @@ mod tests {
     }
 
     /// **★ 判据 ①（**今天应当是**红的**✗ ★）**：**不可压的数据**不得被编码**撑大** ✓
-    ///
     #[test]
     fn incompressible_data_must_not_be_inflated_by_the_encoder() {
         let codec = RenderCodec;
@@ -94,7 +84,6 @@ mod tests {
     }
 
     /// **★ 判据 ②（**今天应当是**绿的**✓ ★）**：**可压的数据**必须**仍然被压** ✓
-    ///
     #[test]
     fn compressible_data_must_still_be_compressed() {
         let codec = RenderCodec;
@@ -129,7 +118,6 @@ mod tests {
 }
 
 /// **★ 判据 ④（**兼容是硬要求 ✓**）**：**旧格式（纯 zlib 流，无标记）必须仍能解** ✓
-///
 #[cfg(test)]
 mod legacy_compat_tests {
     use super::*;
@@ -154,15 +142,6 @@ mod legacy_compat_tests {
 #[cfg(test)]
 mod probe_bare_png {
     //! **探针**（第 1235 轮）：`RenderCodec::decode` 对**裸 PNG**（没有 0x00 头）到底返回什么？
-    //!
-    //! **为什么需要这个探针** ✗：我第 1234 轮想做 `import_image` 的 `blob_decodable`，
-    //! 而两次实测都说「裸 PNG 也能解出东西」⇒ 与我读代码的结论（`_ => zlib_decompress`
-    //! 应该失败）**不符** ⇒ 所以先在这里**直接问**，不再靠读码猜。
-    //!
-    //! **诊断三层**（每层单独断言，这样红的时候能指出是哪一层）：
-    //!   ① 裸 PNG 的 `decode` 是 `None` 还是 `Some`？
-    //!   ② 若是 `Some`，解出来多少字节？前 8 字节是什么？
-    //!   ③ 包头（`\x00\x00` + PNG）的 `decode` 是 `Some` 吗？解出来是原 PNG 吗？
 
     use super::{BlobCodec, RenderCodec};
 
@@ -229,8 +208,6 @@ mod probe_bare_png {
                 &b[..b.len().min(8)]
             ))
         );
-        // **不在这里断言「应该是 None」** —— 那取决于旧格式兼容策略。
-        // 本探针的职责是**把事实打出来**，让下一轮据此设计 `blob_decodable`。
 
         let wrapped = [b"\x00\x00".as_slice(), &png].concat();
         let ok = codec.decode(&wrapped);

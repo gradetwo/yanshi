@@ -1,20 +1,9 @@
 //! **批量静默提交** ✓（真实用户 §五-5 ✓）。
-//!
-//! **用户原话** ✓："批处理提交时为每个细分笔触**实时生成预览**与原子快照 ✓，
-//! 在大画布大规模排线时产生**额外的 CAS 临时 IO**" ✗ ⇒ 建议支持批次静默提交 ✓。
-//!
-//! **本测试的判据** ✓：`batch` 里**每一个子结果**带不带 `preview` ✓ ——
-//! 那是"省下来了没有"最直接的观测点 ✓（不用去数 IO ✓）。
-//! **而且必须验"显式 `silent: false` 时仍然有"** ✓ —— 否则我可能只是把预览**整个删掉了** ✗，
-//! 那会静默改变所有既有调用方的返回 ✓（比不做更糟 ✗）。
-//! **D1（期 2 块 4）**：缺省改为静默 ⇒ 不写 `silent` 时子结果**不带**预览 ✓，
-//! 显式 `silent: false` 才恢复每笔带预览 ✓。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());

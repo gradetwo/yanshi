@@ -1,18 +1,10 @@
 //! 报告 5/6 第 4 项：图层 `set_property` 改 `background` 不许再静默 ok:true。
-//!
-//! 机理：图层没有 `background` 字段，`fold::apply_property_to_layer` 的
-//! `other` 分支只把值存进图层 metadata；渲染层只读文档底色
-//! `state.background`，故像素 0 变化。修法是顶层 `warnings` 给可观测信号，
-//! `ok` 语义与落库（metadata 仍写、重放不变）一字不动；文档级与
-//! `update_layer` 两路不在本件范围，行为保持原样。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_bg", "human:1", "session:test")
@@ -54,7 +46,6 @@ fn render(workspace: &mut Workspace) -> Vec<u8> {
 }
 
 /// 图层改 background：ok 仍为 true，但顶层 warnings 必须点名未生效，
-/// 且渲染像素逐字节不变（复现探针的 0 像素变化，但不再无信号）。
 #[test]
 fn layer_set_property_background_warns_and_changes_no_pixels() {
     let (mut workspace, registry) = setup();
@@ -98,7 +89,6 @@ fn normal_layer_property_change_has_no_background_warning() {
 }
 
 /// 文档级与 update_layer 两路不在本件范围：行为保持原样，不被本件带偏。
-/// 文档级（无 id）仍报错；update_layer 不认 background 补丁仍报错。
 #[test]
 fn document_and_update_layer_routes_unchanged() {
     let (mut workspace, registry) = setup();

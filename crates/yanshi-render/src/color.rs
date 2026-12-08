@@ -1,8 +1,4 @@
 //! 色彩空间与 alpha 表示（设计文档 6.1）。
-//!
-//! - 合成在**线性光空间**进行，alpha 使用**预乘**表示。
-//! - 输出转换到目标色彩空间（sRGB 传递函数）后才量化到 u8。
-//! - 该定义进入 D0 基线：任何平台上的同一份代码必须得到相同的位结果。
 
 /// 线性光、预乘 alpha 的 RGBA 像素。
 pub type LinearRgba = [f32; 4];
@@ -28,13 +24,6 @@ pub fn linear_to_srgb(value: f32) -> f32 {
 }
 
 /// **扩展（保符号）sRGB 编码**：线性 → 显示，定义域为全体实数。
-///
-/// 与 [`linear_to_srgb`] 的区别只在**不钳 `[0, 1]`**：`> 1` 的 HDR 线性值沿
-/// 幂段自然延拓（编码值 > 1），负值镜像延拓（`enc(−v) = −enc(v)`，保符号）。
-/// 显示空间算子（期 3 A 族：brightness_contrast／color_balance／
-/// selective_color／clarity／vignette）必须走这一对函数——若在编码前钳
-/// `[0, 1]`，第一个显示算子就会把 HDR 高光压成 1.0 后再也回不来
-/// （专家 Q1-a 红线）。`[0, 1]` 内与 [`linear_to_srgb`] **逐位一致**。
 pub fn srgb_encode_extended(value: f32) -> f32 {
     if value < 0.0 {
         -srgb_encode_extended(-value)
@@ -46,9 +35,6 @@ pub fn srgb_encode_extended(value: f32) -> f32 {
 }
 
 /// **扩展（保符号）sRGB 解码**：[`srgb_encode_extended`] 的逆。
-///
-/// `[0, 1]` 内与 [`srgb_to_linear`] **逐位一致**；显示值 > 1 解出 > 1 的
-/// 线性值，负显示值镜像（保符号）。
 pub fn srgb_decode_extended(value: f32) -> f32 {
     if value < 0.0 {
         -srgb_decode_extended(-value)
@@ -60,16 +46,9 @@ pub fn srgb_decode_extended(value: f32) -> f32 {
 }
 
 /// 解码方向 sRGB 查找表的项数：输入是 **u8** ⇒ 定义域只有 **256** 个值。
-///
-/// 与编码方向的 [`SRGB_ENCODE_LUT_SIZE`]（4097 项、属 D1 显示路径、允许 ±1 LSB）本质不同：
-/// 查表与直接计算**逐位相同**（D0 基线不受影响）。
 const SRGB_DECODE_LUT_SIZE: usize = 256;
 
 /// 字节 → 线性光的**精确**查找表（表项由**同一个** [`srgb_to_linear`] 逐项生成）。
-///
-/// 为什么不能用近似公式：color.rs 头注释把该转换列入 **D0 基线**（同一份代码在任何平台
-/// 必须给出相同位结果）。表项既然就是该函数的值，查表只是省掉每分量一次 `libm::powf`，
-/// **不引入任何新算式**。与编码表同构，用 `OnceLock` 只算一次。
 fn srgb_decode_lut() -> &'static [f32; SRGB_DECODE_LUT_SIZE] {
     static LUT: std::sync::OnceLock<[f32; SRGB_DECODE_LUT_SIZE]> = std::sync::OnceLock::new();
     LUT.get_or_init(|| {
@@ -82,15 +61,9 @@ fn srgb_decode_lut() -> &'static [f32; SRGB_DECODE_LUT_SIZE] {
 }
 
 /// 解码方向 sRGB 查找表（fix15 输入）：输入是 **u16**（`u8 << 7`，满量程 32640）⇒ 定义域只有 **32641** 个值。
-///
-/// 与编码方向的 [`SRGB_ENCODE_LUT_SIZE`]（4097 项、属 D1 显示路径、允许 ±1 LSB）本质不同：
-/// 查表与直接计算**逐位相同**（D0 基线不受影响）。
-/// 注：`smudge_dab` 自 D 期起不再用此表（预乘插值无需解码）；表仍由下方测试覆盖。
 const SRGB_DECODE_FIX15_LUT_SIZE: usize = 32641;
 
 /// fix15（`u8 << 7`）→ 线性光的**精确**查找表（表项由**同一个** [`srgb_to_linear`] 逐项生成）。
-///
-/// 与 [`srgb_decode_lut`] 同构，用 `OnceLock` 只算一次。
 fn srgb_decode_fix15_lut() -> &'static [f32; SRGB_DECODE_FIX15_LUT_SIZE] {
     static LUT: std::sync::OnceLock<[f32; SRGB_DECODE_FIX15_LUT_SIZE]> = std::sync::OnceLock::new();
     LUT.get_or_init(|| {
@@ -103,16 +76,11 @@ fn srgb_decode_fix15_lut() -> &'static [f32; SRGB_DECODE_FIX15_LUT_SIZE] {
 }
 
 /// **取出 fix15 解码查表**（供逐像素循环**只取一次**）。
-///
-/// 动机与 [`srgb_decode_table`] 相同：循环外取一次，省掉每像素的 `OnceLock` 原子检查。
 pub fn srgb_decode_fix15_table() -> &'static [f32; SRGB_DECODE_FIX15_LUT_SIZE] {
     srgb_decode_fix15_lut()
 }
 
 /// 用**已取好的表**做一次 fix15 解码（与 `srgb_to_linear(value as f32 / 32640.0)` 逐位一致）。
-///
-/// 超量程值钳到表尾：`srgb_to_linear` 本就把输入钳到 `[0, 1]`，而表尾正是
-/// `srgb_to_linear(1.0)`，两者一致。
 #[inline]
 pub fn decode_fix15_with_table(table: &[f32; SRGB_DECODE_FIX15_LUT_SIZE], value: u16) -> f32 {
     table[(value as usize).min(SRGB_DECODE_FIX15_LUT_SIZE - 1)]
@@ -124,9 +92,6 @@ pub fn byte_to_linear(byte: u8) -> f32 {
 }
 
 /// **取出解码查表**（供逐像素循环**只取一次**）。
-///
-/// 动机：`byte_to_linear()` 每次调用都要过一遍 `OnceLock` 的原子检查，
-/// （与 [`srgb_encode_table`] 同构，见其注释。）
 pub fn srgb_decode_table() -> &'static [f32; SRGB_DECODE_LUT_SIZE] {
     srgb_decode_lut()
 }
@@ -153,12 +118,6 @@ pub fn u8x4_to_linear_premul_with_table(
 }
 
 /// 显示编码用的 sRGB 查找表（**仅用于显示/预览/缩略图等输出编码**）。
-///
-/// 设计 6.1 把「合成后端层、预览、缩略图」列为 **D1（允许 ±1 LSB）**，且设计方已批准显示路径
-/// 使用该精度；计算内核的 tile 数据（f16 线性预乘）仍是 **D0**，不受影响。
-///
-/// 表项由**同一个** `linear_to_srgb` 公式生成（不是另一套近似），误差只来自索引量化：
-///
 pub const SRGB_ENCODE_LUT_SIZE: usize = 4097;
 
 fn srgb_encode_lut() -> &'static [f32; SRGB_ENCODE_LUT_SIZE] {
@@ -181,9 +140,6 @@ pub fn linear_to_srgb_fast(value: f32) -> f32 {
 }
 
 /// 线性光分量 → 字节（四舍五入到最近整数）。
-///
-/// 显示/预览/缩略图走查表版（D1，±1 LSB）；需要严格等于数学定义的调用方用
-/// [`linear_to_byte_exact`]。
 pub fn linear_to_byte(value: f32) -> u8 {
     (linear_to_srgb_fast(value) * 255.0 + 0.5)
         .floor()
@@ -209,7 +165,6 @@ pub fn u8x4_to_linear_premul(pixel: [u8; 4]) -> LinearRgba {
 }
 
 /// **取出显示编码查表** ✓（供逐像素循环**只取一次** ✓）。
-///
 pub fn srgb_encode_table() -> &'static [f32; SRGB_ENCODE_LUT_SIZE] {
     srgb_encode_lut()
 }
@@ -342,7 +297,6 @@ pub fn composite_over_linear_u8lut(
 }
 
 /// **带表版本** ✓：与 [`linear_premul_to_u8x4`] 逐位一致 ✓（同一套算式 ✓），
-/// 只是把表当参数传进来 ✓ ⇒ 逐像素循环可以只取一次表 ✓（实测动机见 [`srgb_encode_table`] ✓）。
 #[inline(always)]
 pub fn linear_premul_to_u8x4_with(
     table: &[f32; SRGB_ENCODE_LUT_SIZE],
@@ -382,7 +336,6 @@ pub fn composite_over_linear_with(
 }
 
 /// 把 u8 背景色解码为**线性预乘**（供逐像素合成复用 ✓）。
-///
 pub fn background_linear_premul(background: [u8; 4]) -> LinearRgba {
     u8x4_to_linear_premul(background)
 }
@@ -399,7 +352,6 @@ pub fn composite_over_linear(pixel: LinearRgba, bg: LinearRgba) -> [u8; 4] {
 }
 
 /// 把预乘像素合成到不透明背景上，输出显示空间 u8 RGBA。
-///
 pub fn composite_over_background(pixel: LinearRgba, background: [u8; 4]) -> [u8; 4] {
     composite_over_linear(pixel, background_linear_premul(background))
 }
@@ -439,7 +391,6 @@ mod tests {
         assert!((srgb_to_linear(1.0) - 1.0).abs() < 1e-6);
         assert_eq!(linear_to_srgb(0.0), 0.0);
         assert!((linear_to_srgb(1.0) - 1.0).abs() < 1e-6);
-        // 中灰：sRGB 0.5 ≈ 线性 0.2140。
         assert!((srgb_to_linear(0.5) - 0.214_041).abs() < 1e-4);
     }
 
@@ -450,11 +401,9 @@ mod tests {
             assert_eq!(srgb_encode_extended(v), linear_to_srgb(v), "enc {v}");
             assert_eq!(srgb_decode_extended(v), srgb_to_linear(v), "dec {v}");
         }
-        // HDR：线性 4.0 编码 > 1（不被钳到 1），且往返还原。
         let encoded = srgb_encode_extended(4.0);
         assert!(encoded > 1.7, "HDR 编码不得钳到 1：{encoded}");
         assert!((srgb_decode_extended(encoded) - 4.0).abs() < 1e-4);
-        // 负值镜像保符号。
         assert_eq!(srgb_encode_extended(-0.5), -srgb_encode_extended(0.5));
         assert!((srgb_decode_extended(-0.735_4) + 0.5).abs() < 1e-3);
         assert!((srgb_decode_extended(srgb_encode_extended(-2.5)) + 2.5).abs() < 1e-4);
@@ -479,7 +428,6 @@ mod tests {
                 "fix15={value}"
             );
         }
-        // 超量程值钳到表尾（即 `srgb_to_linear(1.0)`），与直接计算的钳制一致。
         assert_eq!(
             decode_fix15_with_table(table, u16::MAX),
             srgb_to_linear(1.0)
@@ -518,7 +466,6 @@ mod tests {
             composite_over_background(opaque_red, white),
             [255, 0, 0, 255]
         );
-        // 全透明像素 = 背景。
         assert_eq!(
             composite_over_background([0.0, 0.0, 0.0, 0.0], white),
             [255, 255, 255, 255]
@@ -526,9 +473,6 @@ mod tests {
     }
 
     /// **核心判据**：解码表对**全部 256 个字节**都必须与直接计算**逐位相同**（D0）。
-    ///
-    /// 为什么这条能红：表项一旦不来自同一个 `srgb_to_linear`（换成近似、或索引差一档），
-    /// 它守的性质正是 color.rs 头注释写进 D0 基线的那条：查表结果 == 函数值，不是"接近"。
     #[test]
     fn decode_lut_is_bit_identical_to_direct_formula() {
         for byte in 0..=255u8 {
@@ -544,12 +488,6 @@ mod tests {
 }
 
 /// **显式颜色单位**（C1）：调用方用 `color_space` 参数说清浮点数组是什么空间。
-///
-/// 只有**数组写法**受它影响 —— 对象式 `{r,g,b,a}` 与 hex 字符串恒为 sRGB 字节，
-/// 与参数无关（与 `parse_spec_color` 的既有口径一致）：
-/// * `None`（不传参数）⇒ 就是 `parse_spec_color` 本身：量级切换原样保留；
-///   已有分量 > 1 时直接就是字节分支（与不传时同一条路）；
-///   浮点原样取（负值 / 非有限仍拒绝，与既有线性分支同一条校验）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ColorSpace {
     /// 0..1 浮点数组按 sRGB 字节解释（`v*255` 取整再解码）。
@@ -560,9 +498,6 @@ pub enum ColorSpace {
 
 impl ColorSpace {
     /// **按名解析**（P2-9）：`update_stroke` 写进对象 `data.color_space` 的字符串，
-    /// 渲染侧（`BrushSpec::from_value`）读回时用它 —— 与服务端
-    /// `color_space_from_value` 认同一套名字（`"srgb"` / `"linear"`），
-    /// 这里只做防御性回落：不认的名字按缺省量级切换解释，不静默编一个空间）。
     pub fn from_name(text: &str) -> Option<Self> {
         match text {
             "srgb" => Some(Self::Srgb),
@@ -582,7 +517,6 @@ pub fn parse_spec_color_with_space(
         None => return parse_spec_color(value),
         Some(space) => space,
     };
-    // **对象式 / hex 不受空间参数影响**：直接走既有解析（对象自身有域切换，hex 恒为字节）。
     if !matches!(value, Value::Array(_)) {
         return parse_spec_color(value);
     }
@@ -594,7 +528,6 @@ pub fn parse_spec_color_with_space(
     match space {
         ColorSpace::Srgb => {
             if numbers.iter().all(|component| *component <= 1.0) {
-                // **不夹紧**：负分量要留给字节分支的范围校验去拒绝（夹紧会把它静默吃成 0）。
                 let bytes: Vec<Value> = numbers
                     .iter()
                     .map(|component| Value::from((component * 255.0).round()))
@@ -605,7 +538,6 @@ pub fn parse_spec_color_with_space(
             }
         }
         ColorSpace::Linear => {
-            // **线性直通**：与 `parse_spec_color` 线性分支同一段逻辑，唯独**不做量级切换**。
             let channel = |index: usize, default: f32| {
                 numbers.get(index).copied().unwrap_or(default as f64) as f32
             };
@@ -627,18 +559,6 @@ pub fn parse_spec_color_with_space(
 }
 
 /// 解析工具/原子里的颜色描述，统一为**直通线性** RGBA（`0..1`）。
-///
-/// 接受三种写法（工具层与渲染层共用同一实现，避免出现两套解析）：
-///
-/// | 写法 | 含义 |
-/// |---|---|
-/// | `[r, g, b]` / `[r, g, b, a]`，所有分量 ≤ 1 | 直通线性（alpha 缺省 1.0） |
-/// | `[r, g, b, a]`，任一分量 > 1 | sRGB 字节 `0-255`（Agent 常写 `[40,120,60,255]`） |
-/// | `{"r": 0-1, "g": …, "b": …, "a": …}`，所有分量 ≤ 1 | 直通线性（alpha 缺省 1.0；与数组分支同一条域切换） |
-/// | `"#RRGGBB"` / `"#RRGGBBAA"` / `"#RGB"` | sRGB 十六进制 |
-///
-/// 历史事故：`[40, 120, 60, 255]` 曾被当作线性浮点直通，alpha = 255 直接饱和成白色，
-/// 于是「画了一笔却什么都没看见」。字节写法与 `{"r": …}` 必须等价。
 pub fn parse_spec_color(value: &serde_json::Value) -> Option<LinearRgba> {
     use serde_json::Value;
     match value {
@@ -679,16 +599,11 @@ pub fn parse_spec_color(value: &serde_json::Value) -> Option<LinearRgba> {
             }
         }
         Value::Object(map) => {
-            // 由调用方给出"可用写法"的错误信息 ✓（三个工具共用这一个解析器 ✓，一处修好全都受益 ✓）。
             for key in map.keys() {
                 if !matches!(key.as_str(), "r" | "g" | "b" | "a") {
                     return None;
                 }
             }
-            // **对象分支的域切换**（对象浮点修）：与数组分支同一条规则——
-            // 被 round 成 (1,1,1) 近黑，且 `a: 1.0` 被当成 1/255 近透明；
-            // 非数字的 present 值必须整体拒绝（旧行为）：缺键才取缺省，
-            // 现值不是数字不能当成缺键，否则 `{"r": "red"}` 会静默变成黑色。
             let raw = |key: &str| -> Option<Option<f64>> {
                 match map.get(key) {
                     None => Some(None),
@@ -805,7 +720,6 @@ mod spec_color_tests {
         let object = parse_spec_color(&json!({"r": 128, "g": 64, "b": 0, "a": 255})).unwrap();
         assert_eq!(bytes, object, "字节数组与对象写法必须等价");
 
-        // 历史事故：255 的 alpha 曾被当成线性浮点 → 饱和成白色。
         let green = parse_spec_color(&json!([40, 120, 60, 255])).unwrap();
         assert!((green[3] - 1.0).abs() < 1e-6, "alpha 应为 1：{green:?}");
         assert!(
@@ -839,7 +753,6 @@ mod spec_color_tests {
     fn object_float_form_uses_linear_domain() {
         let mid = parse_spec_color(&json!({"r": 0.5, "g": 0.5, "b": 0.5})).unwrap();
         assert_eq!(mid, [0.5, 0.5, 0.5, 1.0]);
-        // 与数组写法等价。
         assert_eq!(
             mid,
             parse_spec_color(&json!([0.5, 0.5, 0.5])).unwrap(),
@@ -848,7 +761,6 @@ mod spec_color_tests {
         let with_alpha =
             parse_spec_color(&json!({"r": 0.5, "g": 0.25, "b": 0.0, "a": 1.0})).unwrap();
         assert_eq!(with_alpha, [0.5, 0.25, 0.0, 1.0]);
-        // 字节对象不变（含 a=1.0 的混合域特例，与数组分支同一条）。
         let bytes = parse_spec_color(&json!({"r": 200, "g": 100, "b": 50, "a": 1.0})).unwrap();
         assert_eq!(
             bytes,
@@ -856,12 +768,10 @@ mod spec_color_tests {
             "对象字节与数组字节必须等价"
         );
         assert!((bytes[3] - 1.0).abs() < 1e-6, "a=1.0 ⇒ 不透明：{bytes:?}");
-        // 黑在两域下结果相同（不怕域切换改写既有用例）。
         assert_eq!(
             parse_spec_color(&json!({"r": 0, "g": 0, "b": 0})).unwrap(),
             [0.0, 0.0, 0.0, 1.0]
         );
-        // 负分量在线性域仍被拒绝。
         assert!(parse_spec_color(&json!({"r": -0.5, "g": 0.0, "b": 0.0})).is_none());
     }
 
@@ -951,7 +861,6 @@ mod spec_color_tests {
 
     #[test]
     fn color_space_leaves_object_and_hex_alone() {
-        // 对象式 / hex 不受参数影响（恒为字节）。
         for space in [Some(ColorSpace::Srgb), Some(ColorSpace::Linear)] {
             assert_eq!(
                 parse_spec_color_with_space(&json!({"r": 115, "g": 97, "b": 77}), space).unwrap(),
@@ -968,7 +877,6 @@ mod spec_color_tests {
 
     #[test]
     fn color_space_rejects_bad_components() {
-        // 负分量：srgb（交给字节分支拒）与 linear（线性分支拒）都拒绝。
         assert!(
             parse_spec_color_with_space(&json!([-0.1, 0.5, 0.5]), Some(ColorSpace::Srgb)).is_none(),
             "srgb 负分量应被拒绝"
@@ -1022,7 +930,6 @@ mod lut_tests {
 }
 
 /// **RGB 字节 → HSV（色相是 0–1 的圆周分数）** ✓ —— 从 `yanshi-server` 搬来的**唯一一处**实现 ✓。
-///
 pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
     let max = rf.max(gf).max(bf);
@@ -1043,14 +950,10 @@ pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     } else {
         delta / max
     };
-    // `hokusai-core-0.3.0/src/color.rs` 里 `hsv_to_rgb` 第一行就是 `let h = (hsv.h.rem_euclid(1.0)) * 6.0;`
     (hue / 360.0, sat, max)
 }
 
 /// **HSL → sRGB（u8）**。
-///
-/// **口径**：`h` 用**度**（0..360，会自动回绕，360=0）；`s`、`l` 用 0..1 的分数。
-/// 与 `rgb_to_hsv` 的"H 用度"口径一致，调用方传人类直觉的度数即可。
 pub fn hsl_to_srgb(h_deg: f64, s: f64, l: f64) -> [u8; 3] {
     let h = h_deg.rem_euclid(360.0) / 360.0;
     let s = s.clamp(0.0, 1.0);
@@ -1089,8 +992,6 @@ pub fn hsl_to_srgb(h_deg: f64, s: f64, l: f64) -> [u8; 3] {
 }
 
 /// **线性 sRGB → CIE Lab（D65 白点）**（测试报告 §三.2 ✓）。
-///
-/// **没有"和参考图比差多少"** ✗ ⇒ 报告说的"AI 纯盲调参数"就来自这里 ✓。
 pub fn linear_to_lab(linear: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = linear;
     let x = 0.4124 * r + 0.3576 * g + 0.1805 * b;
@@ -1109,7 +1010,6 @@ pub fn linear_to_lab(linear: [f32; 3]) -> [f32; 3] {
 }
 
 /// **CIE Lab → 线性 sRGB（D65 白点）**：`linear_to_lab` 的逆 ✓。
-///
 pub fn lab_to_linear(lab: [f32; 3]) -> [f32; 3] {
     let (l, a, b) = (lab[0], lab[1], lab[2]);
     let fy = (l + 16.0) / 116.0;
@@ -1192,14 +1092,11 @@ mod lab_delta_e_tests {
 }
 
 /// **★ 颜色混合模式（P2 #16）★**（第 254 轮）
-///
-/// 需求要 `color_mixing: "rgb"|"pigment"`，**默认 rgb**；`rgb` 必须与今天**逐字节相同**。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorMixing {
     /// sRGB 空间线性插值 —— **缺省**，与今天的画布逐字节相同。
     Rgb,
     /// **线性光混色**（sRGB → linear → 混合 → sRGB）：**物理正确**的混色。
-    ///
     Linear,
     /// **光谱颜料混色**（Kubelka-Munk 的 K/S 空间）：黄 + 蓝 => **绿**，而不是灰。
     Pigment,
@@ -1229,12 +1126,6 @@ impl ColorMixing {
 }
 
 /// 按模式混合两个 sRGB 字节色：`t=0` 返回 `a`、`t=1` 返回 `b`。
-///
-/// **`Rgb`**：与仓库既有的 `lerp_srgb` 同一口径（逐通道线性插值、四舍五入）。
-/// **`Pigment`**：交给 MIT 的 `neco-pigment`（41 采样光谱 ＋ K/S 空间混合；纯函数、无随机）。
-/// *为什么用库而不是自实现*：本会话实测过"**逐通道** K-M 自实现"——黄+蓝会得到 `[2,2,2]`
-/// （近黑、无偏色），因为逐通道模型无法表达真实颜料那种**宽而平滑**的光谱反射。
-/// 详见 `docs/design/pigment-mixing.md`（含两面评估与供应链风险）。
 #[must_use]
 pub fn mix_colors(mode: ColorMixing, a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
@@ -1264,7 +1155,6 @@ pub fn mix_colors(mode: ColorMixing, a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] 
             [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
         }
         ColorMixing::Pigment => {
-            // sRGB 字节 => [0,1] 线性（库自己的口径），混合后再编回字节。
             let to_unit = |c: u8| f32::from(c) / 255.0;
             let (from, to) = (
                 [to_unit(a[0]), to_unit(a[1]), to_unit(a[2])],
@@ -1274,7 +1164,6 @@ pub fn mix_colors(mode: ColorMixing, a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] 
                 neco_pigment::rgb_to_ks(from[0], from[1], from[2]),
                 neco_pigment::rgb_to_ks(to[0], to[1], to[2]),
             ) else {
-                // 极端输入（NaN 等）=> 退回 rgb 口径，绝不 panic
                 return mix_colors(ColorMixing::Rgb, a, b, t);
             };
             let mixed = neco_pigment::ks_mix(&from_ks, &to_ks, t);
@@ -1286,9 +1175,6 @@ pub fn mix_colors(mode: ColorMixing, a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] 
 }
 
 /// **★ P2 #16 的决定性判据（数据层）★**（第 254 轮）
-///
-/// **要证的命题**：**颜料模式给"绿"，RGB 模式给"灰"**。
-/// 判据对 `ColorMixing::Rgb` **天生为红**（灰的三分量必然几乎相等）=> 有鉴别力。
 #[cfg(test)]
 mod pigment_mixing_tests {
     use super::{mix_colors, ColorMixing};
@@ -1301,10 +1187,8 @@ mod pigment_mixing_tests {
     fn pigment_mode_makes_green_where_rgb_mode_makes_grey() {
         let yellow = [255, 255, 0];
         let blue = [0, 0, 255];
-        // 对照：rgb 模式必然是灰
         let rgb = mix_colors(ColorMixing::Rgb, yellow, blue, 0.5);
         assert!(spread(rgb) <= 2, "rgb 模式必须是灰：{rgb:?}");
-        // 颜料模式：明显偏绿 + 明显有色
         let pigment = mix_colors(ColorMixing::Pigment, yellow, blue, 0.5);
         assert!(
             i32::from(pigment[1]) > i32::from(pigment[0]) + 30,
@@ -1314,16 +1198,13 @@ mod pigment_mixing_tests {
             spread(pigment) > 40,
             "颜料模式必须**有色**（不是灰）：{pigment:?}；rgb 模式给 {rgb:?}"
         );
-        // 端点不漂
         assert_eq!(mix_colors(ColorMixing::Pigment, yellow, blue, 0.0), yellow);
         assert_eq!(mix_colors(ColorMixing::Pigment, yellow, blue, 1.0), blue);
-        // 确定性
         assert_eq!(
             mix_colors(ColorMixing::Pigment, yellow, blue, 0.5),
             pigment,
             "同输入必须逐位可复现"
         );
-        // 名字解析
         assert_eq!(ColorMixing::parse("Pigment"), Some(ColorMixing::Pigment));
         assert_eq!(ColorMixing::parse("rgb"), Some(ColorMixing::Rgb));
         assert_eq!(ColorMixing::parse("mixbox"), None);
@@ -1331,15 +1212,12 @@ mod pigment_mixing_tests {
     }
 }
 
-//
-// => 这里把它钉住：如果这条红了，说明**这对颜色**在光谱路径上退化了（例如 K-S 反解失败后回落 rgb）。
 #[cfg(test)]
 mod medium_gradient_mixing_tests {
     use super::{mix_colors, ColorMixing};
 
     #[test]
     fn the_medium_gradient_pair_differs_between_pigment_and_rgb() {
-        // 与 `scripts/tool-medium-color-mixing.mjs` 用的是同一对颜色
         let warm = [240_u8, 210, 60];
         let cool = [60_u8, 90, 210];
         let rgb = mix_colors(ColorMixing::Rgb, warm, cool, 0.5);
@@ -1357,15 +1235,12 @@ mod mixed_domain_probe {
     use super::parse_spec_color;
     use serde_json::json;
 
-    //   注意：这条测不出「下游那处 alpha 修复」的变异 —— 那个修复影响不在这层。
     #[test]
     fn byte_array_alpha_and_magnitude_are_sane() {
         let a = parse_spec_color(&json!([200, 200, 200, 1])).unwrap();
         let b = parse_spec_color(&json!([100, 100, 100, 1])).unwrap();
         let c = parse_spec_color(&json!([40, 120, 60, 255])).unwrap();
-        // 字节数组：alpha=1 应视为**不透明**
         assert_eq!(a[3], 1.0, "a=1 在字节数组里必须是不透明");
-        // 200 与 100 必须反解成**不同**的线性值（同值 = alpha/幅度被吃了）
         assert!(
             (a[0] - b[0]).abs() > 0.1,
             "200 与 100 必须不同：{:?} vs {:?}",
@@ -1389,14 +1264,10 @@ mod mixed_domain_probe {
 #[cfg(test)]
 mod linear_mixing_tests {
     //! **`ColorMixing::Linear` 的判据**（第 1291 轮；色彩体系规划 Phase 1）
-    //!
-    //! **要证的命题**：线性混色与 sRGB 混色**必须不同**，且**差 35 级左右**。
-    //! ⇒ 所以这条断言**有鉴别力**（若 `Linear` 被误实现成 `Rgb`，它会红）。
 
     use super::{mix_colors, ColorMixing};
 
     /// **红 + 蓝各 50%**：线性空间给出更亮的结果（`(0.590, …, 0.590)` vs `(0.450, …, 0.450)`）。
-    ///
     #[test]
     fn linear_mixing_differs_from_srgb_mixing_by_about_35_levels() {
         let red = [204u8, 25, 25]; // ≈ (0.8, 0.1, 0.1)
@@ -1405,7 +1276,6 @@ mod linear_mixing_tests {
         let srgb = mix_colors(ColorMixing::Rgb, red, blue, 0.5);
         let linear = mix_colors(ColorMixing::Linear, red, blue, 0.5);
 
-        // **线性必须更亮**（红/蓝分量）—— 这就是「物理正确」的方向
         assert!(
             linear[0] > srgb[0],
             "线性混色的红分量必须大于 sRGB：linear={linear:?} srgb={srgb:?}"

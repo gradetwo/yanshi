@@ -1,9 +1,4 @@
 //! **P-16：`oil-06-paint` 的"不按时间出 dab"警告，同一会话同一笔刷只报一次**
-//! （paint-fix 期 7）。
-//!
-//! **四层齐**：实现（去重状态在 `Workspace` 上，键 = 会话 + 笔刷）／输入能触发
-//! （`oil-06-paint` + 20 点四元点列，`time_ms` 递增，分诊复现同款输入）／
-//! 断言（见下）／变异（删掉去重 ⇒ 5 笔出 5 条警告 ⇒ 红）。
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 

@@ -1,19 +1,4 @@
 //! **★ 批量提交 vs 逐块提交：把同步等待摊薄 ✗ ★**（第 284 轮 ✓；**用户第 594 轮 ✓）。
-//!
-//! **∴ 依据 ✗**：**第 283 轮分解实测**（**n=4096 ✓）**✗**：
-//!   **∴ `device.poll(Wait)` ✗**：**★ 2.329 ms（71.5%）★**
-//!   **∴ 建 encoder ✗**：**0.017 ms（0.5%）** ⇒ **∴ 所以**「**复用 encoder**」**没用** ✓
-//!   ⇒ **★ 所以**：**正确的杠杆是**把等待摊薄**✗（**一次 Wait 等 N 块 ✓）★**** ✓✓
-//!
-//! **∴ 本判据 ✗**：**同一份总工作**（**N 块 × 每块 n 像素 ✓）走两条路**✗：
-//!   **∴ ① 逐块 ✗**：**每块**各建 encoder ＋ submit ＋ **Wait**  ✓
-//!   **∴ ② 批量 ✗**：**N 块放进**同一个 encoder**✗ ⇒ **∴ 只**一次 `Wait`** ✓**** ✓✓
-//!   ⇒ **∴ 断言 ✗**：**① ② 的结果**必须**逐位相同**（**∴ 不许**为了快而少算 ✓）★**** ✓✓
-//!      ＋ **∴ 并**打印**两本账**（**时间 ＋ 进程 CPU ✓）** ✓✓
-//!
-//! **∴ 变异点 ✗**：**批量路**故意**漏掉最后一块**✗ ⇒ **∴ 逐位断言**必红** ✓**** ✓✓
-//!
-//! `cargo test -p yanshi-http --features gpu --test gpu_batch_submit -- --nocapture`
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};
@@ -152,7 +137,6 @@ fn batch_submit_is_faster_and_bit_identical() {
     };
 
     const RUNS: usize = 5;
-    // **∴ ① 逐块：每块一次 submit ＋ 一次 Wait ✓**
     let mut per_ms = Vec::new();
     let mut per_cpu = Vec::new();
     let mut per_out: Vec<Vec<u32>> = Vec::new();
@@ -182,7 +166,6 @@ fn batch_submit_is_faster_and_bit_identical() {
         per_out = outs;
     }
 
-    // **∴ ② 批量：全部编码进**一个 encoder**✗ ⇒ **∴ 只一次 submit ＋ 一次 Wait** ✓
     let mut bat_ms = Vec::new();
     let mut bat_cpu = Vec::new();
     let mut bat_out: Vec<Vec<u32>> = Vec::new();

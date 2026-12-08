@@ -1,21 +1,9 @@
 //! **P2-6**：`smart_*` 前置图层校验（fail-fast）+ 内层预览缺省关。
-//!
-//! **⇒ 两条行为** ✓（各有判据 ✓）：
-//!   ① 给了不存在的 `layer_id` ⇒ **落笔前**就报 `reference_not_found`，且错误里列出现有图层
-//!      （probe2 的教训：`smart_hatch_follow` 曾算完 1259 笔、`raster_ms=41586` 后才报，空烧 50s ✓）；
-//!   ② 内层笔触缺省不等渲染 ⇒ 一次 `smart_fill` 的响应里 `timings.preview_calls == 0`
-//!      （`preview_calls` 是语义计数 ✓，与墙钟无关 ⇒ 跨机器稳定 ✓）；
-//!      显式传 `wait_for_render: true` ⇒ `preview_calls > 0`（证明这个参数**被读过** ✓，
-//!      不是只声明不生效 ✓）。
-//!
-//! **⇒ 变异** ✓：逐个删掉某工具的校验 ⇒ 对应那条 fail-fast 测试红 ✓；
-//!   把 `set_inner_wait_for_render` 的缺省改回 `true` ⇒ ② 的缺省臂红、显式臂仍绿 ✓。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -223,7 +211,6 @@ fn smart_fill_inner_strokes_skip_render_by_default() {
         preview_calls, 0,
         "缺省时内层笔触不应产生预览阶段记数（否则每笔都在等脏区渲染）：{made:?}"
     );
-    // ② **显式 `wait_for_render: true`** ✓：恢复逐笔等渲染 ⇒ 至少一次预览记数 ✓
     let mut args_true = args.clone();
     args_true["wait_for_render"] = json!(true);
     let made = {

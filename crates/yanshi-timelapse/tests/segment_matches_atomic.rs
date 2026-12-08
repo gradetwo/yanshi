@@ -1,19 +1,4 @@
 //! **E2：段重放的帧必须与逐原子重放逐像素一致**（设计文档 §7-2）。
-//!
-//! **∴ 为什么这是段化的命门 ✗**：段化只许省"每原子一次的全状态深拷贝"，
-//!   不许改任何一帧的像素——脏区并集少一个 tile、回退/切分路走错一步，
-//!   帧就会悄悄丢内容 ✗ ⇒ 所以同包双路跑（段路 vs 原子路），每帧逐字节比 ✓
-//!
-//! **∴ 变异（能红的根据 ✓，2026-10-26 实测）**：
-//!   ＋ 把 `apply_segment` 里脏区并集的累积改成"只记最后一个 atom" ⇒
-//!     第 2 帧起丢 tile ⇒ 本文件第一条红 ✓（前提：包带
-//!     `"type": "raster_patch"`，否则脏区退化成整层、变异测不出来——
-//!     2026-10-26 曾因此假绿，见 `brush_package` 的注释）
-//!   ＋ 把 `segment_needs_atomic_path` 的判定恒取假 ⇒ 帧臂**不**红（快路
-//!     的 `fold` 续折 + `plan_dirty_with_log` 递归 revert 目标已能正确
-//!     处理；回退是纵深防御）⇒ 但 revert／declare_head 两臂的**计数臂**红
-//!     （增量步数从 ≈250 跌到 2）✓
-//!   ＋ 把 `fold_counters` 的 `incremental_steps` 恒报 0 ⇒ 计数臂红 ✓
 
 use serde_json::{json, Value};
 use yanshi_timelapse::Timeline;
@@ -54,8 +39,6 @@ fn lcg(state: &mut u64) -> u64 {
 }
 
 /// **N 笔纯色补丁包**：`create_document` + `create_layer` + N 个
-/// `import_image`（48×48，位置/颜色由 LCG 定，与 E2 基线包同形）。
-/// 返回（原子行，{颜色 → 位图}）。
 fn brush_package(n: usize) -> (Vec<String>, Vec<(String, Vec<u8>)>) {
     let (dw, dh) = (512u32, 512u32);
     let palette: [[u8; 4]; 4] = [
@@ -99,10 +82,6 @@ fn brush_package(n: usize) -> (Vec<String>, Vec<(String, Vec<u8>)>) {
             (i + 3) as u64,
             "import_image",
             json!({
-                // **`"type": "raster_patch"` 不可省**：缺了它折叠层把对象当默认
-                // `Stroke`（`fold.rs` 的 `parse_object_type` 兜底），`parse_stroke`
-                // （只记最后一个 atom）测不出来（实测：单原子脏区即整幅 16 tile）。
-                // 真实包（`gen_e2_pkg.py`）带这个字段，测试包必须同形。
                 "type": "raster_patch",
                 "layer_id": "L1",
                 "object_id": format!("o{i}"),
@@ -128,8 +107,6 @@ fn build(doc: &str, blobs: &[(String, Vec<u8>)]) -> Timeline {
 type FoldCounters = (usize, usize, usize, usize);
 
 /// **双路跑**：原子路（逐个 `apply`）与段路（按 `segment` 切段调
-/// `apply_segment`），在每个出帧边界都出一帧，返回两路的帧序列与段路的
-/// 折叠器计数（供回退臂断言“回退确被执行”）。
 fn run_both(
     atoms: &[String],
     blobs: &[(String, Vec<u8>)],
@@ -184,14 +161,11 @@ fn segment_replay_matches_atomic_frame_for_frame() {
 }
 
 /// **含 revert 的段走回退路，帧仍须一致**：第 300 笔被 revert（目标在段首
-/// 之前），该段回退逐原子——帧不能因此不同。
 #[test]
 fn segment_with_revert_falls_back_and_still_matches() {
     let (mut atoms, blobs) = brush_package(600);
-    // revert 放在第 301 个原子（seq 301，目标是第 300 笔 `p297`）：
     let target = "p297";
     atoms.insert(300, atom("r0", 301, "revert", json!({"target": target})));
-    // 插入后 seq 要重排（`apply_atom` 要求连续 seq）。
     let atoms: Vec<String> = atoms
         .iter()
         .enumerate()
@@ -210,7 +184,6 @@ fn segment_with_revert_falls_back_and_still_matches() {
     {
         assert_eq!(a, b, "含 revert 的包：第 {index} 帧必须逐字节相同");
     }
-    // 增量步数应为段内原子数级（≈250），而不是快路的每段 1 次；若判定被
     let (inc, _reb, _full, _replayed) = counters;
     assert!(
         inc > 100,
@@ -219,7 +192,6 @@ fn segment_with_revert_falls_back_and_still_matches() {
 }
 
 /// **含 declare_head 的段走切分路，帧仍须一致**：`declare_head` 以第 100
-/// 笔为新起点（`revert_to` 语义），该段整段回退逐原子。
 #[test]
 fn segment_with_declare_head_falls_back_and_still_matches() {
     let (mut atoms, blobs) = brush_package(600);
@@ -258,7 +230,6 @@ fn segment_with_declare_head_falls_back_and_still_matches() {
 }
 
 /// **仪器自证**：同包同原子数，段长 250 时 `incremental_steps` 为段数级、
-/// 段长 1 时退回 N 量级；两路 `replayed_atoms` 都 ≈ N、`full_steps` 都 = 1。
 #[test]
 fn fold_counters_prove_segmenting_is_what_changed_the_cost() {
     let (atoms, blobs) = brush_package(600);

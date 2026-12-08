@@ -1,9 +1,4 @@
 //! **原生矢量图层工具**（路线甲 Phase 2 第一增量）：矢量笔触的写侧校验、
-//! 脊线截断橡皮（`vector_erase`）、脊线命中测试（`vector_hit_test`），
-//! 以及「光栅通路工具不许落到矢量图层」的守卫。
-//!
-//! **共同纪律：无静默降级** ✓——矢量层不接受的东西一律显式报错并列全
-//! 原因；作用不到的对象逐项计数返回；没碰到的笔触连数据都不重写 ✓。
 
 use super::*;
 
@@ -30,11 +25,6 @@ pub(super) fn require_vector_layer(ctx: &ToolContext<'_>, layer_id: &str) -> Res
 }
 
 /// **矢量笔触的写侧校验**（`draw_stroke` 落到矢量图层时 ✓）：只接受能被
-/// 脊线 + 剖面**完整表示**的笔参数；表示不了的逐项列出、整笔拒绝 ✓
-///
-/// 接受：size/color/opacity/flow/hardness/spacing/pressure_size/
-/// 拒绝：无 CSS 对应的混合模式（add/subtract）、不认识的混合模式名、
-/// appearance（曲线/动力学/纹理/载墨）、jitter > 0、symmetry ≠ none、
 pub(super) fn validate_vector_stroke_data(layer_id: &str, data: &Value) -> Result<()> {
     let mut violations: Vec<String> = Vec::new();
     if let Some(mode_name) = data.get("blend_mode").and_then(Value::as_str) {
@@ -80,8 +70,6 @@ pub(super) fn validate_vector_stroke_data(layer_id: &str, data: &Value) -> Resul
 }
 
 /// **光栅通路工具落到矢量图层的守卫**（在 `dispatch_inner` 入口统一拦 ✓）：
-/// 这些工具按像素工作（介质笔/像素擦除/蒙版涂抹/smart 像素族/位图导入），
-/// 只拦带顶层 `layer_id` 且能查到图层的调用（查不到 ⇒ 交给工具自己报错 ✓）。
 pub(super) fn vector_layer_tool_guard(
     tool: &str,
     ctx: &ToolContext<'_>,
@@ -138,8 +126,6 @@ fn points_to_value(points: &[yanshi_render::brush::StrokePoint]) -> Value {
 }
 
 /// **矢量橡皮**（脊线截断 ✓）：擦除轨迹 + 半径扫过的带内的脊线区段被切掉，
-/// 一笔可被截成多段（首段以 `supersede` 写回原对象、其余段新建对象、
-/// 整笔擦光的走 tombstone ✓）。逐笔结果计数如实返回；橡皮没碰到的笔
 pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_vector_layer(ctx, &layer_id)?;
@@ -243,7 +229,6 @@ pub(super) fn write_vector_erase(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 }
 
 /// **矢量笔触命中测试**（只读 ✓）：给定文档坐标点，返回该矢量图层里
-/// 判定 = 点到脊线的距离 ≤ 该点剖面半径 + tolerance（工具面缺省 0 ✓）。
 pub(super) fn read_vector_hit_test(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
     require_vector_layer(ctx, &layer_id)?;

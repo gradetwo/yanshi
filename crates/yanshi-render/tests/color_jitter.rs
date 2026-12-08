@@ -1,13 +1,4 @@
 //! **颜色抖动（破色）** ✓ —— 真实用户 §六-13 要的那件事 ✓。
-//!
-//! **用户原话** ✓："每次 `draw_stroke` 都要传完整 hex 颜色 ✓，没有'在画布上混色'的机制 ✗
-//! ⇒ 专业油画的'**破色**'（broken color）与'并置'技巧难以实现 ✓，
-//! agent 只能预先算好几十个 hex 值硬编码" ✗；
-//! 他要的是"笔触支持 `color_jitter`（**在给定色相邻范围内随机取色** ✓）" ✓。
-//!
-//! **三条判据** ✓：① 缺省 `0` 时与"根本没这个键"**逐字节相同** ✓（老文档一个像素不变 ✓）；
-//! ② 打开之后同一笔里的颜色**确实更花** ✓（不然等于没做 ✓）；③ 颜色**在目标色附近游走** ✓、
-//! **整体不跑偏** ✓（不然就是"换了颜色" ✗，不是"破色" ✓）。
 
 mod common;
 use common::{layer};
@@ -17,7 +8,6 @@ use yanshi_core::{
 };
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::TileGrid;
-
 
 /// 画一条**宽笔**的横线 ✓，返回渲染结果 ✓。`jitter` 为 `None` 表示**根本不写这个键** ✓。
 fn render_stroke(jitter: Option<f64>) -> Vec<u8> {
@@ -29,7 +19,6 @@ fn render_stroke(jitter: Option<f64>) -> Vec<u8> {
         "seed": 7,
     });
     if let Some(jitter) = jitter {
-        //
         data["appearance"] = json!({ "dynamics": { "color_jitter": jitter } });
     }
     let object = Object {

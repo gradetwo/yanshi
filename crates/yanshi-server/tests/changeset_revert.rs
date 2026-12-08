@@ -1,18 +1,10 @@
 //! 变更集的**读取与整体撤销**（设计 793：`revert_changeset` 整体撤销一个变更集 ✓）。
-//!
-//! **这一轮补的是我自己挖的坑** ✓：第 36 轮给 `detach_instance` 加了变更集 ✓
-//!（两步原子归一个变更集 ✓），说明里写着"半成品能**一次整体撤销**" ✗ ——
-//! 而**当时并没有撤销它的工具** ✗✓。`path_edit join` 第 39 轮又加了一处同样的承诺 ✓。
-//! 承诺兑现不了，就等于把缺口写成了特性 ✓ ⇒ 本轮补上 ✓：
-//! `get_changesets`（看得到 ✓）+ `revert_changeset`（撤得掉 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_cs", "human:1", "session:test")
@@ -142,7 +134,6 @@ fn reverting_the_detach_changeset_restores_the_instance() {
         "画面应当与脱离前完全一致（这才是「整体撤销」的意义）"
     );
 
-    //
     let revert_changeset = reverted["revert_changeset_id"]
         .as_str()
         .unwrap_or_default()

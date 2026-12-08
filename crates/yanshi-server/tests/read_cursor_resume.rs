@@ -1,20 +1,9 @@
 //! **读侧的游标与整数参数** —— 三条「声明了却没生效」的病。
-//!
-//! 三条断言各自对准一类「看起来对、其实错了」✓：
-//! ① `list_comments` 的 `next_since` 取的是**匹配全集**的最大 seq，而交付的却是**最新一页** ✗
-//!    ⇒ 比这一页更早的那些评论**永远不会再被返回**（客户端照着游标轮询 ⇒ 静默丢消息 ✓）；
-//! ② `find_atom` 把 `limit` 悄悄夹到 2000，回执里**既没有 `limit`、也没有游标** ✗
-//!    ⇒ 第 2001 条之后的原子**取不到**，而 `truncated` 把「被你夹了」与「还有下一页」混成一句话 ✓；
-//! ③ `validate_args` 对 `Integer` 接受**负数**与**整数形态的浮点**（`-1`／`5.0` ✓），
-//!    而处理侧统一用 `Value::as_u64` 取数 ⇒ 这两类值**变成 `None`**，
-//!    于是**静默回落到缺省**（`since_seq:-1` ⇒ 当成 0 ⇒ 返回全量 ✓）——
-//!    本仓把它列为静默降级形态 4（非法输入看起来正常 ✓）。
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_cursor", "human:1", "session:test")
@@ -56,7 +45,6 @@ fn array(value: &Value, key: &str) -> Vec<Value> {
 }
 
 /// ① **照着 `next_since` 轮询，一条都不能丢** ✓。
-///
 #[test]
 fn polling_the_comment_cursor_delivers_every_comment() {
     let mut workspace = workspace_with_document();

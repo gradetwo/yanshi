@@ -1,22 +1,4 @@
 //! 示范笔刷介质插件 —— 展示第三方如何按 **原始 wasm ABI** 写一个介质 ✓。
-//!
-//! 设计 11.1 规定：其他介质（油画、水彩、马克笔、铅笔、像素、矢量）通过 **WASM 插件**扩展 ✓，
-//! 并给了插件边界：**无网络、注入确定性 PRNG、配额、D2 浮点等级** ✓。
-//! 本 crate 就是这条边界的最小示范 ✓：
-//! * **零依赖** ✓、**不导入任何宿主函数** ✓（`imports` 为空 ✓）⇒ 天然**无网络、无时钟** ✓。
-//!   （这里用 `std` 只为拿到 `sqrt`/`clamp` 这类数学函数 ✓ —— wasm32-unknown-unknown 的 std
-//!   不提供任何真正的宿主能力 ✓，而"能不能触网"由**宿主是否提供相应 import**决定 ✓，
-//!   本插件一个 import 都没有 ✓，宿主会在加载时**校验 imports 为空** ✓。）
-//! * 随机数**只**来自宿主传入的 seed ✓（内部 splitmix64 ✓）⇒ **确定性** ✓、同 seed 逐字节一致 ✓；
-//! * 输出写在插件**自己的线性内存**的固定缓冲里 ✓，宿主通过 `yanshi_dab_ptr`/`yanshi_max_dab`
-//!   读取并据此施加**配额** ✓；
-//! * 浮点结果按设计属于 **D2 等级** ✓（不要求跨端逐位一致 ✓）。
-//!
-//! 编译（宿主侧无需任何工具链改动 ✓）：
-//! ```sh
-//! cargo build -p yanshi-medium-example --target wasm32-unknown-unknown --release
-//! cp target/wasm32-unknown-unknown/release/yanshi_medium_example.wasm assets/mediums/example-dab.wasm
-//! ```
 
 /// ABI 版本：宿主必须核对 ✓（不匹配就拒绝加载 ✓）。
 pub const ABI_VERSION: u32 = 1;
@@ -52,10 +34,7 @@ fn splitmix64(state: &mut u64) -> u64 {
 }
 
 /// 生成一个"点"：`seed` 驱动、`radius` 控制软边 ✓。
-///
-/// 返回写入的字节数（`size * size * 4` ✓）；宿主据此读取缓冲 ✓。
 fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
-    // `clamp(1, MAX_DAB)` 与原写法**语义等价**：`size: u32` 除 0 外都 ≥ 1，
     let size = size.clamp(1, MAX_DAB);
     let hardness = (hardness_milli.min(1000)) as f32 / 1000.0;
     let bytes = size * size * 4;
@@ -94,9 +73,6 @@ fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
     }
     bytes
 }
-
-//
-//
 
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]

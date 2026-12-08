@@ -1,18 +1,4 @@
 //! # 偃师 Yanshi WASM 计算内核绑定
-//!
-//! 把计算内核层（`yanshi-core` 折叠求值 + `yanshi-render` 笔触/混合/滤镜/缩略图）
-//! 编译到 `wasm32-unknown-unknown`，给 Web 编辑器做**本地乐观渲染**（设计文档 13.3 / 6.1）。
-//!
-//! 设计要点：
-//!
-//! - **单一来源**：与服务端共用同一套 Rust 计算内核，D0 bit-exact；本 crate 只做绑定，
-//!   不含任何渲染逻辑（逻辑全在 [`kernel`]，可在宿主上跑单测）。
-//! - **调用约定**：全部返回 JSON 文本信封 `{"ok":true,...}` / `{"ok":false,...}`（5.7 形状），
-//!   避免在 ABI 上引入 `JsValue` 异常路径，JS 侧处理统一。
-//! - **零拷贝倾向**：像素以 `Vec<u8>` 返回 → wasm-bindgen 直接给 `Uint8Array`，
-//!   JS 侧可零拷贝塞进 `ImageData`；PNG 字节用于与服务端比对哈希（bit-exact 验收）。
-//! - **内存**（13.3）：硬上限 + 90% 水位内部自动淘汰，另暴露
-//!   `evict_outside_viewport` 供 JS 按视口主动淘汰。
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -42,14 +28,11 @@ fn envelope(result: Result<Value, KernelError>) -> String {
 }
 
 /// **★ 页面里有没有 `navigator.gpu` ✗ ★**（**第 444 轮 ✓；**零新依赖 ✓）
-///
-/// **∴ 失败**不假装** ✗**：**任何一步拿不到** ⇒ **∴ 返回 `false`** ✓
 fn page_has_webgpu() -> bool {
     js_page_has_webgpu()
 }
 
 /// **★ 内联一小段 JS ✗ ★**（**第 444 轮 ✓；**零新 crate ✓）
-///
 #[wasm_bindgen(inline_js = r#"
 export function __yanshi_page_has_webgpu() {
   try {
@@ -74,7 +57,6 @@ pub struct WasmKernel {
 #[wasm_bindgen]
 impl WasmKernel {
     /// 新建内核：`doc_id`、tile 尺寸（32/64/128/256/512）、画布宽高、内存硬上限（字节）。
-    /// 收一段 JSON 请求 ⇒ 成功返回像素 ✓；失败返回 `undefined` ✓（**与"零长度成功"可区分** ✓）。
     pub fn paint_brush(&self, request_json: &str) -> Vec<u8> {
         match crate::brush::paint(request_json) {
             Ok(rgba) => rgba,
@@ -91,7 +73,6 @@ impl WasmKernel {
     }
 
     /// **这支笔刷是不是纯橡皮** ✓（Y26-001 路线 B ⇒ **本地能力边界要能自己判**✓）：
-    ///
     pub fn brush_is_pure_eraser(&self, myb: &str) -> String {
         envelope(
             hokusai::myb::from_str(myb)
@@ -101,7 +82,6 @@ impl WasmKernel {
     }
 
     /// **可选平滑** ✓ —— 与服务端 `brush_stroke.smooth` **同一条实现** ✓
-    ///
     pub fn smooth_stroke_json(&self, points_json: &str) -> String {
         envelope(
             crate::brush::smooth_points_json(points_json)
@@ -135,7 +115,6 @@ impl WasmKernel {
     }
 
     /// **★ 如实上报本内核用了**哪个渲染后端** ✗ ★**（**第 444 轮 ✓；**目标第 7 条 ✓）
-    ///
     pub fn backend_report_json(&self) -> String {
         let in_page = page_has_webgpu();
         json!({
@@ -172,7 +151,6 @@ impl WasmKernel {
     }
 
     /// **★ 异步渲染区域（**GPU 量化路 ✓）✗ ★**（**第 487 轮 ✓；**目标第 6 条 ✓）
-    ///
     #[cfg(feature = "gpu")]
     #[wasm_bindgen]
     pub async fn render_region_rgba_async(&mut self, x: f64, y: f64, w: f64, h: f64) -> Vec<u8> {
@@ -211,9 +189,6 @@ impl WasmKernel {
     }
 
     /// 直绘一个小区域（拖动中的笔迹反馈）。
-    ///
-    /// 查看器一直依赖它；此前该方法**并不存在**，JS 抛 `TypeError: ... is not a function`
-    /// 被事件处理器吞掉，于是拖动与落笔后画布都没有内容（「操作后画布空白」缺陷）。
     pub fn render_region_direct_rgba(&mut self, x: f64, y: f64, w: f64, h: f64) -> Vec<u8> {
         self.inner
             .render_region_direct_rgba(
@@ -226,8 +201,6 @@ impl WasmKernel {
     }
 
     /// 设置/更新**本地待提交覆盖层**（拖动中的笔迹），返回需要重绘的区域。
-    ///
-    /// 覆盖层不进原子日志：落笔时才用 `apply_atom_json` + `POST /api/atoms` 提交最终原子。
     pub fn set_preview_object(&mut self, json: &str) -> String {
         match self.inner.set_preview_object(json) {
             Ok(bbox) => json!({
@@ -254,10 +227,6 @@ impl WasmKernel {
     }
 
     /// 落笔提交：合并进本地日志并**失效重算受影响 tile**，返回
-    /// `{ok, report: {seq, dirty_bbox, dirty_tiles, head}}`。
-    ///
-    /// 调用方应据此重绘 `dirty_bbox`；不要再假定"覆盖层像素已在 tile 里"（那条假设在
-    /// 覆盖层与提交原子落在不同图层时不成立，会造成落笔后画布空白）。
     pub fn commit_preview(&mut self, atom_json: &str) -> String {
         match self.inner.commit_preview(atom_json) {
             Ok(report) => json!({"ok": true, "report": report, "seq": report.seq}).to_string(),
@@ -337,15 +306,11 @@ impl WasmKernel {
     }
 
     /// 宿主 store 里有没有该 blob（`blob_get` 缺失时返回空数组，
-    /// 无法区分“缺失”与“空 blob”，探针走这条；非法哈希返回 `false`）。
     pub fn blob_has(&self, hash: &str) -> bool {
         self.inner.blob_exists(hash)
     }
 
     /// 宿主 store 信息 JSON：后端名、条数、是否已外部化到宿主。
-    ///
-    /// `externalized_to_host` 只在 `wasm32` 目标下为真（字节在 JS 堆）；
-    /// Native 下后端是进程内测试替身，如实报 `false`，不假装已外部化。
     pub fn blob_store_info_json(&self) -> String {
         json!({
             "ok": true,
@@ -363,20 +328,12 @@ impl WasmKernel {
 }
 
 /// **原生对照入口**（第 245 轮）：把 `brush::paint` 暴露给**本机测试**。
-///
-/// **为什么需要它**：`paint_brush` 是 wasm-bindgen 门面上的**方法**，而本机测试
-/// 唯一能判定笔刷差异**是否可修**的问题**无法实测**。
-///
-/// **它只转发**：不改变任何行为，不参与浏览器路径。
-/// **代价**：公开面多一个函数（文档与稳定性成本）。**收益**：把推断变成实测。
 #[doc(hidden)]
 pub fn paint_brush_bytes_for_test(request_json: &str) -> Option<Vec<u8>> {
     crate::brush::paint(request_json).ok()
 }
 
 /// **★ 内核真值：把**线性预乘 f32 像素**量化成 u8 RGBA ✗ ★**（第 60 轮 ✓）。
-///
-///   （**`pixels.len() % 4 == 0` ✓）⇒ **∴ 返回**等长的 u8 RGBA ✓**
 #[wasm_bindgen]
 pub fn quantize_reference_rgba(pixels: &[f32]) -> Vec<u8> {
     let count = pixels.len() / 4;
@@ -452,7 +409,6 @@ mod tests {
         let mut kernel = WasmKernel::new("doc_1", 32, 64, 64, DEFAULT_MEMORY_LIMIT as f64).unwrap();
         assert_eq!(kernel.head_seq(), 0.0);
 
-        // 原子：create_document + create_layer + 一笔。
         let atoms = [
             json!({"id": "01AAAAAAAAAAAAAAAAAAAAAAAA01", "seq": 1, "kind": "create_document",
                    "actor": "human:1", "session": "s", "timestamp": 1,
@@ -485,7 +441,6 @@ mod tests {
             &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
         );
 
-        // blob 往返（经宿主 store，不再是内核自有 HashMap）。
         let stored: Value = serde_json::from_str(&kernel.blob_put(&[9, 8, 7])).unwrap();
         let hash = stored["blob_hash"].as_str().unwrap().to_owned();
         assert_eq!(kernel.blob_get(&hash), vec![9, 8, 7]);
@@ -499,19 +454,16 @@ mod tests {
             json!(cfg!(target_arch = "wasm32"))
         );
 
-        // 统计与水位。
         let stats: Value = serde_json::from_str(&kernel.stats_json()).unwrap();
         assert_eq!(stats["head_seq"], json!(3));
         assert!(stats["cache_hits"].as_u64().unwrap() > 0);
         assert!(kernel.memory_watermark() > 0.0);
         assert!(kernel.memory_usage() > 0.0);
 
-        // 出错时是 5.7 形状而不是异常。
         let error: Value = serde_json::from_str(&kernel.apply_atom_json("{not json")).unwrap();
         assert_eq!(error["ok"], json!(false));
         assert_eq!(error["error_code"], json!("invalid_argument"));
 
-        // 待提交覆盖层：增长 - 清除，且不动原子日志。
         let head = kernel.head_seq();
         let preview = json!({"layer_id": "layer_1", "type": "stroke", "data": {"points": [[6.0, 40.0], [50.0, 46.0]], "size": 5.0}});
         let first: Value =
@@ -520,7 +472,6 @@ mod tests {
         assert!(first["dirty_bbox"].is_array());
         assert!(kernel.has_preview());
         assert_eq!(kernel.head_seq(), head, "覆盖层不改 HEAD");
-        // 增量路径。
         let extended: Value = serde_json::from_str(
             &kernel.extend_preview_stroke(&json!({"layer_id": "layer_1", "type": "stroke", "data": {"points": [[6.0, 40.0], [20.0, 44.0]], "size": 5.0}}).to_string()),
         )
@@ -537,7 +488,6 @@ mod tests {
         assert_eq!(cleared["has_preview"], json!(false));
         assert!(!kernel.has_preview());
 
-        // 视口淘汰返回数量。
         let evicted = kernel.evict_outside_viewport(0.0, 0.0, 32.0, 32.0);
         assert!(evicted <= 4);
         let _ = kernel.version();
@@ -545,9 +495,6 @@ mod tests {
 }
 
 /// **★ 内核的**异步 GPU 探测**✗ ★**（**第 480 轮 ✓；**目标第 6 条 ✓）
-///
-/// **∴ 返回 ✗**：**一段 JSON**✗（**∴ 含**`ok`／`adapter`／`error` ✓）
-///
 #[cfg(feature = "gpu")]
 #[wasm_bindgen]
 pub async fn gpu_probe_async() -> String {
@@ -569,10 +516,6 @@ pub async fn gpu_probe_async() -> String {
 }
 
 /// **★ 内核的**异步 GPU 量化**✗ ★**（**第 480 轮 ✓）
-///
-///   ⇒ **∴ 返回 ✗**：**量化后的 RGBA8 字节** ✓
-///
-///   ⇒ **∴ 且**：**返回值**与 CPU 路**逐字节相同** ✓（**∴ 由 crate 内部核对 ✓）★**** ✓✓
 #[cfg(feature = "gpu")]
 #[wasm_bindgen]
 pub async fn gpu_quantize_async(pixels: Vec<f32>, count: usize) -> Vec<u8> {

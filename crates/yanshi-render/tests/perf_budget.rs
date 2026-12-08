@@ -1,9 +1,4 @@
 //! 性能预算验收（设计文档 8.5 / 14.10），由 CI 的 `--ignored` 长跑作业执行。
-//!
-//! 预算表关键行：区域渲染（缓存命中 < 10ms / 未命中简单 < 100ms / 未命中含滤镜 < 300ms）、
-//! 区域缩略图更新（缓存命中 < 5ms，需要重渲染 < 15ms）。
-//!
-//! 共享 CI 运行器的抖动较大，因此断言留了数倍余量，同时把实测值打印出来供回归对比。
 
 mod common;
 use common::{layer, base_object};
@@ -15,8 +10,6 @@ use yanshi_render::render::Renderer;
 use yanshi_render::thumb::{render_thumbnail, ThumbKind};
 use yanshi_render::tile::{TileGrid, TileKey};
 use yanshi_render::Prng;
-
-
 
 /// 构造一个 1024×1024、`strokes` 笔笔触 + 若干形状的文档。
 fn benchmark_document(strokes: usize, with_blur: bool) -> DocumentState {
@@ -54,7 +47,6 @@ fn benchmark_document(strokes: usize, with_blur: bool) -> DocumentState {
             ),
         );
     }
-    // 一些半透明形状，制造混合与 overdraw。
     for index in 0..8 {
         state.objects.insert(
             format!("shape_{index}"),
@@ -94,7 +86,6 @@ fn benchmark_document(strokes: usize, with_blur: bool) -> DocumentState {
 }
 
 fn bench(label: &str, iterations: u32, mut body: impl FnMut()) -> Duration {
-    // 预热一次，避免把首次分配算进预算。
     body();
     let started = Instant::now();
     for _ in 0..iterations {
@@ -106,14 +97,11 @@ fn bench(label: &str, iterations: u32, mut body: impl FnMut()) -> Duration {
 }
 
 /// 覆盖率裁剪回归（14.10 / Phase 2 首笔预算的基础）：
-/// 一块覆盖全画布的背景 + 若干对象时，渲染**单个 tile** 的成本必须与 tile 面积成正比，
-/// 而不是与对象自身 bbox（整幅画布）成正比。
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（8.5 / 14.10）"]
 fn perf_tile_render_is_clipped_to_the_target_buffer() {
     let store = MemoryBlobStore::new();
     let mut state = benchmark_document(10, false);
-    // 再加一块覆盖整幅画布的背景矩形：未裁剪时它会让每个 tile 都按 1024×1024 迭代。
     state.objects.insert(
         "bg_full".to_owned(),
         base_object(
@@ -144,7 +132,6 @@ fn perf_tile_render_is_clipped_to_the_target_buffer() {
             .render_region(&state, &store, Bbox::new(100.0, 200.0, 512.0, 504.0))
             .unwrap();
     });
-    // 缓存命中必须走 `render_tile`（`render_region` 是 scratch 直绘，不读缓存）。
     renderer.cache_mut().clear();
     let _ = renderer
         .render_tile(&state, &store, TileKey::new(1, 1))
@@ -156,8 +143,6 @@ fn perf_tile_render_is_clipped_to_the_target_buffer() {
     });
     println!("（裁剪前实测：单块 81.7ms、区域 145ms）");
 
-    //
-    // 单块要进 10ms 以内还需要「笔触采样按 tile 裁剪」。
     let region_ratio = region.as_secs_f64() / tile.as_secs_f64().max(1e-6);
     assert!(
         tile < Duration::from_millis(150),
@@ -181,7 +166,6 @@ fn perf_budget_region_render_and_thumbnails() {
     let state = benchmark_document(60, false);
     let grid = TileGrid::new(256, 1024, 1024).unwrap();
 
-    // 1) 区域渲染（缓存命中）：第二次取同一 tile 应走缓存。
     let mut renderer = Renderer::new(grid.clone());
     let region = Bbox::new(0.0, 0.0, 256.0, 256.0);
     renderer.render_region(&state, &store, region).unwrap();
@@ -192,14 +176,12 @@ fn perf_budget_region_render_and_thumbnails() {
         std::hint::black_box(tile.byte_len());
     });
 
-    // 2) 区域渲染（未命中，简单区域）：每次新建渲染器，强制全量重算。
     let simple = bench("区域渲染（未命中，256×256，60 笔）", 3, || {
         let mut fresh = Renderer::new(grid.clone());
         let out = fresh.render_region(&state, &store, region).unwrap();
         std::hint::black_box(out.rgba8.len());
     });
 
-    // 3) 区域渲染（未命中，含滤镜）：高斯模糊需要 padding。
     let filtered_state = benchmark_document(60, true);
     let filtered = bench("区域渲染（未命中，含高斯模糊）", 3, || {
         let mut fresh = Renderer::new(grid.clone());
@@ -209,8 +191,6 @@ fn perf_budget_region_render_and_thumbnails() {
         std::hint::black_box(out.rgba8.len());
     });
 
-    // 4) 区域缩略图更新（8.5：缓存命中 < 5ms，需要重渲染 < 15ms）。
-    //    区域取 64×64（“区域缩略图”的典型粒度），另打印整篇文档缩略图作为信息项。
     let thumb_region = Bbox::new(64.0, 64.0, 64.0, 64.0);
     let mut thumb_renderer = Renderer::new(grid.clone());
     render_thumbnail(
@@ -245,7 +225,6 @@ fn perf_budget_region_render_and_thumbnails() {
     );
     println!("整篇文档缩略图 {doc_thumb:?}（信息项）");
 
-    // 预算断言（留 5 倍余量以吸收共享运行器抖动）。
     assert!(
         cached < Duration::from_millis(50),
         "缓存命中区域渲染超预算：{cached:?}（设计目标 < 10ms）"
@@ -263,7 +242,6 @@ fn perf_budget_region_render_and_thumbnails() {
         "区域缩略图更新超预算：{thumb:?}（设计目标 < 15ms，留 5 倍以上余量吸收 CI 抖动）"
     );
 
-    // 5) 整文档渲染（信息项，用于跟踪吞吐回归）。
     let mut full = Renderer::new(grid);
     let whole = bench(
         "整文档渲染（1024×1024，60 笔 + 8 形状）",
@@ -295,7 +273,6 @@ fn perf_overdraw_and_cache_hit_rate() {
     );
     assert_eq!(tiles, 16, "1024×1024 / 256 = 16 个 tile");
 
-    // 第二次渲染：命中的 tile 不需要重算（这里比较的是缓存命中计数增长）。
     let before = renderer.cache().stats().hits;
     for key in [TileKey::new(0, 0), TileKey::new(1, 1), TileKey::new(2, 2)] {
         renderer.render_tile(&state, &store, key).unwrap();
@@ -308,14 +285,6 @@ fn perf_overdraw_and_cache_hit_rate() {
         renderer.cache().stats().misses
     );
 }
-
-// ---------------------------------------------------------------------------
-// Phase 3 全效果文档的 release 预算与逐类成本
-//
-// 说明：此前记录的「1024² 全效果渲染 182 秒」是 **debug** 构建的数字，
-// release 下同一份工作约 4 秒（约 40× 差距）。这个用例在 release 下打印逐类成本，
-// 并为「全效果文档」设一条预算，防止后续改动把成本推高。
-// ---------------------------------------------------------------------------
 
 fn effects_object(id: &str, object_type: ObjectType, z: i64, data: serde_json::Value) -> Object {
     Object {
@@ -472,7 +441,6 @@ fn perf_phase3_effects_on_a_large_canvas() {
     let store = MemoryBlobStore::new();
     let grid = TileGrid::new(256, 1024, 1024).unwrap();
 
-    // 逐类成本：无效果 / 全效果 的整幅渲染。
     let mut timings: Vec<(&str, Duration)> = Vec::new();
     for (label, with_effects) in [("仅形状+笔迹", false), ("全效果", true)] {
         let state = effects_document(with_effects);
@@ -490,8 +458,6 @@ fn perf_phase3_effects_on_a_large_canvas() {
         timings.push((label, elapsed));
     }
 
-    // 单块 tile 冷渲染（客户端组合路径的成本单位）。
-    // 区域相关外扩的意义就在这里：远离修图笔迹的 tile 不必按整篇文档的最大外扩渲染。
     let state = effects_document(true);
     let mut far_elapsed = None;
     let mut near_elapsed = None;
@@ -536,7 +502,6 @@ fn perf_phase3_effects_on_a_large_canvas() {
 }
 
 /// **诊断：512² 区域渲染 ~170ns/像素 到底花在哪** ✓（承接上一条诊断 ✓）。
-///
 #[test]
 #[ignore = "诊断：把 512² 区域渲染的成本拆到每一段"]
 fn diagnose_quantise_cost() {
@@ -603,12 +568,6 @@ fn diagnose_quantise_cost() {
 }
 
 /// **测量：4K 全幅渲染的"图层缓冲分配 vs 复用"**（`--release --ignored`）。
-///
-/// 分配 + 清零 + 首次触碰）。两种模式在**同一个 release 二进制、同一个进程**里跑：
-/// - `pool`：默认池化（同一渲染器跨帧复用）；
-///
-/// 先各预热一帧、再取 `ROUNDS` 帧平均。计时只作参考（本机噪声大）；
-/// **语义计数** `layer_buffers_allocated / reused` 才是硬证据。
 #[test]
 #[ignore = "性能测量：4K 全幅的图层缓冲分配/复用（用 --release --ignored 跑）"]
 fn measure_layer_buffer_pool_on_4k_full_frame() {
@@ -653,7 +612,6 @@ fn measure_layer_buffer_pool_on_4k_full_frame() {
         (per_buffer * LAYERS as u64) / (1024 * 1024)
     );
 
-    // ① 池化。
     let pooled_elapsed = {
         let mut renderer =
             Renderer::with_budget(grid.clone(), 64 * 1024 * 1024).with_max_workers(1);
@@ -674,7 +632,6 @@ fn measure_layer_buffer_pool_on_4k_full_frame() {
         elapsed
     };
 
-    // ② 每层新建（= 改造前）。两个渲染器分开建，避免池把内存占着影响 ② 的分配行为。
     let fresh_elapsed = {
         let mut renderer = Renderer::with_budget(grid, 64 * 1024 * 1024).with_max_workers(1);
         renderer.buffer_pool().set_enabled(false);

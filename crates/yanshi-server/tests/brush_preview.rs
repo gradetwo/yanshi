@@ -1,22 +1,9 @@
 //! **笔刷预览** ✓（用户：「201 支笔刷只有一个名字 ⇒ 选笔全凭猜，很不友好，**web 上也是**」✗）。
-//!
-//! **判据四条，每条都能红** ✓（"能红"= 出事时它必须失败 ✗）：
-//! ① **两支不同的笔刷 ⇒ 两张预览必须不同** ✓
-//!    —— "预览画成固定样子 / 忽略笔刷参数" ✗ 会被这条当场抓住 ✓；
-//! ② **同一支两次 ⇒ 逐字节相同** ✓（确定性 ✓ —— 本项目的硬要求 ✓）；
-//! ③ **它不碰文档** ✓（`head_seq` 与对象数不变 ✓）—— 预览绝不能顺手留下原子 ✗；
-//! ④ **颜色真的进了预览** ✓（红/蓝两张，方向检查 ✓：红 ⇒ R 最大 ✓、蓝 ⇒ B 最大 ✓）
-//!    —— 顺带钉住 `color` 的三种写法（这里用 `"#RRGGBB"` ✓，正是 Web 颜色选择器给的那种 ✓）。
-//!
-//! **为什么必须与 `brush_stroke` 同源** ✓：预览若另画一份"示意图" ✗，
-//! 迟早与真笔触漂移 ✓ ⇒ 判据①就是**同一支笔刷经两条路**必须给出同一支笔的样子 ✓
-//! （实现上两者共用 `paint_brush` ✓）。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 /// 内存工作区 + **仓库里的 `assets/`** ✓（预览要真读 `.myb` ✓，不造假 ✓）。
 fn workspace() -> Workspace {
@@ -228,9 +215,6 @@ fn a_smudge_brush_explains_why_its_preview_is_empty() {
 }
 
 /// **`list_assets` 的笔刷必须带分类** ✓（用户："只返回名字，无缩略图/分类" ✗）。
-///
-/// **为什么分类放在工具层** ✓：查看器下拉里的分组与 MCP 拿到的是**同一份** ✗
-///
 #[test]
 fn list_assets_labels_every_brush_with_a_category() {
     let mut workspace = workspace();

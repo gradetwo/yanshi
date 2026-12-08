@@ -1,20 +1,4 @@
 //! 内嵌的 **1-bit 位图字体图集**（Latin + 基础 CJK）✓。
-//!
-//! 设计 1175 / 1287 行要求「内嵌开源字体子集，禁用平台相关 hinting，首版仅 Latin/CJK 基础」，
-//! 并把「字体版权 / 跨端一致性」列为风险项 ✓。做法与理由见 `assets/fonts/README.md`：
-//! 复杂度留在**生成期**（`scripts/build-bitmap-font.py` ✓，开发工具 ✓），
-//! 运行期零依赖、零文件 IO（`include_bytes!` ✓）、零平台差异 ✓ —— wasm 同样可用 ✓。
-//!
-//! 覆盖：ASCII + **GB2312 一级与二级字库**（3755 + 3008 个汉字 ✓）+ GB2312 符号区 ✓。
-//!
-//! 字体来源：**Noto Sans CJK SC Regular**（`noto-fonts-cjk 20240730-1` ✓），
-//! **SIL OFL 1.1** ✓（授权全文随仓库：`assets/fonts/LICENSE-OFL-NotoSansCJK.txt` ✓）。
-//!
-//! 文件格式（小端）：
-//! ```text
-//! magic "YFNT" | cell_w u8 | cell_h u8 | count u32 | count × (codepoint u32, bitmap[32])
-//! ```
-//! 码位**升序**存放 ⇒ 二分查找 ✓。
 
 /// 图集二进制（编译期嵌入 ⇒ 无运行时文件读取 ✓，wasm 亦可用 ✓）。
 static ATLAS: &[u8] = include_bytes!("../../../assets/fonts/yanshi-bitmap-16.bin");

@@ -1,14 +1,4 @@
 //! 混合模式与合成（设计文档 6.1）。
-//!
-//! 采用 W3C Compositing and Blending Level 1 的公式，在**线性光空间**、**预乘 alpha**
-//! 表示下计算：
-//!
-//! ```text
-//! co = (1 - αb)·αs·Cs + (1 - αs)·αb·Cb + αs·αb·B(Cb, Cs)
-//! αo = αs + αb·(1 - αs)
-//! ```
-//!
-//! 其中 `Cs`、`Cb` 为直通（非预乘）分量，`B` 为混合函数；`co` 已是预乘结果。
 
 use crate::color::{unpremultiply, LinearRgba};
 
@@ -59,9 +49,6 @@ impl BlendMode {
     ];
 
     /// **受支持的全部混合模式名** ✓（真实用户报告里"非法值被静默写入" ✓ ⇒ 校验需要一份权威清单 ✓）。
-    ///
-    /// **为什么集中在这里** ✓：渲染层与工具层**必须用同一份** ✗ ——
-    /// 各写一份必然漂移 ✓ ⇒ 于是"工具说合法、渲染不认"或反过来 ✗。
     pub const NAMES: [&'static str; 13] = [
         "normal",
         "multiply",
@@ -79,8 +66,6 @@ impl BlendMode {
     ];
 
     /// **严格解析** ✓：不认识就返回 `None` ✓（供**入口**做校验 ✓）。
-    ///
-    /// **工具层**面对的是**正要写进去的值** ✓ ⇒ 必须**严格** ✓（拒绝并说明可用值 ✓）。
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "normal" => Some(Self::Normal),
@@ -138,7 +123,6 @@ impl BlendMode {
                 }
             }
             Self::Overlay => {
-                // HardLight(Cs, Cb)：以 base 决定分支。
                 if cb <= 0.5 {
                     2.0 * cb * cs
                 } else {
@@ -150,10 +134,7 @@ impl BlendMode {
             Self::Add => (cb + cs).min(1.0),
             Self::Subtract => (cb - cs).max(0.0),
             Self::Difference => (cb - cs).abs(),
-            // 这里唯一的钳制是本函数对**全部模式**统一的输出阶段钳制（与既有
-            // 输出阶段一致 ✓），`blend=0/1` 时即表现为 `base∓1` 的钳制 ✓。
             Self::LinearLight => cb + 2.0 * cs - 1.0,
-            //
             Self::SoftLight => {
                 if cs <= 0.5 {
                     cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)
@@ -174,7 +155,6 @@ impl BlendMode {
 /// 按混合模式把 `source` 合成到 `backdrop` 上（两者均为线性光预乘像素）。
 pub fn blend_pixel(mode: BlendMode, source: LinearRgba, backdrop: LinearRgba) -> LinearRgba {
     if mode == BlendMode::Normal {
-        // Normal 在预乘表示下无需反预乘，直接叠加（热路径）。
         return over(source, backdrop);
     }
     let alpha_s = source[3].clamp(0.0, 1.0);
@@ -199,9 +179,6 @@ pub fn blend_pixel(mode: BlendMode, source: LinearRgba, backdrop: LinearRgba) ->
 }
 
 /// source-over 合成（等价于 [`BlendMode::Normal`]）。
-///
-/// 在预乘表示下就是 `co = Ps + Pb·(1 - αs)`、`αo = αs + αb·(1 - αs)`，
-/// 与 W3C 公式在实数上等价，且避免了两次反预乘除法（渲染热路径）。
 pub fn over(source: LinearRgba, backdrop: LinearRgba) -> LinearRgba {
     let alpha_s = source[3];
     if alpha_s <= 0.0 {
@@ -233,11 +210,6 @@ pub fn scale_alpha(pixel: LinearRgba, opacity: f32) -> LinearRgba {
 #[cfg(test)]
 mod tests {
     /// **★ `ALL` 必须含**每一个变体 ✗**（第 1000 轮加的不变量）
-    ///
-    ///   `ALL`   = 12 项（每个变体一个）
-    ///   `NAMES` = 13 项（= `ALL` 的 `as_str()` ＋ `linear_dodge` 这个**别名**）
-    ///
-    ///   单点断言「NAMES.len() == 13」在**新增变体**时也会红，但那是对的；
     #[test]
     fn names_is_all_plus_aliases() {
         use std::collections::HashSet;
@@ -246,11 +218,9 @@ mod tests {
             .map(|m| m.as_str())
             .collect();
         let names: HashSet<&str> = crate::blend::BlendMode::NAMES.iter().copied().collect();
-        // `ALL` 的每个名字都必须在 `NAMES` 里
         for name in &from_all {
             assert!(names.contains(name), "NAMES 漏了 ALL 里的 {name}");
         }
-        // 差集必须**只有别名**（每个别名都必须能 parse 成 ALL 里已有的某个变体）
         let extras: Vec<&&str> = names.difference(&from_all).collect();
         for extra in &extras {
             let parsed = crate::blend::BlendMode::parse(extra);
@@ -261,7 +231,6 @@ mod tests {
                 "NAMES 里的 {extra} 解析成 {parsed:?}，但它不在 ALL 里"
             );
         }
-        // 已知的那个别名必须真的在差集里（否则说明 NAMES 与 ALL 的关系变了）
         assert!(
             extras.iter().any(|e| **e == "linear_dodge"),
             "差集里应有 linear_dodge（实测差集 = {extras:?}）"
@@ -291,7 +260,6 @@ mod tests {
         for name in EXPECTED {
             assert!(got.contains(&name), "ALL 漏了 {name}（实测 ALL = {got:?}）");
         }
-        // **往返**：ALL 里每个名字都必须能被 parse 还原（防 as_str 与 parse 漂移）
         for mode in crate::blend::BlendMode::ALL {
             assert_eq!(
                 crate::blend::BlendMode::parse(mode.as_str()),
@@ -314,7 +282,6 @@ mod tests {
         let source = px(0.0, 0.4, 0.0, 0.5);
         let out = over(source, backdrop);
         assert!((out[3] - 0.75).abs() < 1e-6);
-        // 预乘结果：co = Cs·αs + Cb_premul·(1 - αs)
         assert!((out[1] - 0.4).abs() < 1e-6, "source 绿通道贡献 0.8·0.5");
         assert!(
             (out[0] - 0.1).abs() < 1e-6,
@@ -330,7 +297,6 @@ mod tests {
             let out = blend_pixel(mode, source, backdrop);
             assert!((out[3] - 1.0).abs() < 1e-6);
         }
-        // Normal 模式整体替换。
         let out = over(source, backdrop);
         for channel in 0..3 {
             assert!((out[channel] - source[channel]).abs() < 1e-6);
@@ -413,7 +379,6 @@ mod mode_name_tests {
     use super::*;
 
     /// **`from_name` 的清单必须与枚举一样全** ✓ —— 真实用户报告引出的**真 bug** ✓。
-    ///
     #[test]
     fn every_mode_name_round_trips_through_from_name() {
         for name in BlendMode::NAMES {
@@ -461,7 +426,6 @@ mod color_dodge_tests {
     }
 
     /// **清单与解析必须一致** ✓（这条守的正是"渲染层与工具层各写一份必然漂移" ✗）。
-    ///
     #[test]
     fn the_name_list_round_trips_through_parsing() {
         for name in BlendMode::NAMES {
@@ -481,12 +445,9 @@ mod linear_and_soft_light_tests {
     use super::BlendMode;
 
     /// **线性光**（期 4 D1-1）：`blend = 0.5` 时输出恒等于底色（全值域抽样）；
-    /// `blend = 0/1` 时为 `base∓1` 的钳制；f32 闭式误差须在专家容差内
-    ///（max < 5e-6、mean < 5e-7）——变异：公式改成 overlay 时中间值断言红。
     #[test]
     fn blend_linear_light_identity_endpoints() {
         let mode = BlendMode::LinearLight;
-        // blend = 0.5 ⇒ out = base（全值域抽样）。
         for i in 0..=20 {
             let base = i as f32 / 20.0;
             let out = mode.blend_channel(base, 0.5);
@@ -495,7 +456,6 @@ mod linear_and_soft_light_tests {
                 "blend=0.5 时 base={base} 应原样返回，实测 {out}"
             );
         }
-        // blend = 0 ⇒ base − 1 钳制到 0；blend = 1 ⇒ base + 1 钳制到 1。
         assert!((mode.blend_channel(0.3, 0.0) - 0.0).abs() < 1e-6);
         assert!((mode.blend_channel(1.0, 0.0) - 0.0).abs() < 1e-6);
         assert!((mode.blend_channel(0.3, 1.0) - 1.0).abs() < 1e-6);
@@ -509,7 +469,6 @@ mod linear_and_soft_light_tests {
             (BlendMode::Overlay.blend_channel(0.3, 0.6) - 0.5).abs() > 0.05,
             "变异对照：overlay 在同点上必须与线性光拉开差距，否则本断言无区分力"
         );
-        // f32 容差：不触发钳制的网格上 max < 5e-6、mean < 5e-7。
         let mut max_err = 0.0f32;
         let mut sum_err = 0.0f32;
         let mut count = 0u32;
@@ -534,19 +493,15 @@ mod linear_and_soft_light_tests {
     }
 
     /// **柔光**（期 4 D1-2）：W3C 闭式的三组对照值（±1/255）——
-    /// (0.5, 0.25) 走 `Cs ≤ 0.5` 支；(0.5, 0.75) 走 `Cb > 0.25` 的平方根支；
-    ///
     #[test]
     fn blend_soft_light_ps_reference_values() {
         let mode = BlendMode::SoftLight;
         let tol = 1.0f32 / 255.0;
-        // Cs ≤ 0.5 支：0.5 − (1 − 0.5)·0.5·0.5 = 0.375。
         let out = mode.blend_channel(0.5, 0.25);
         assert!(
             (out - 0.375).abs() <= tol,
             "柔光 (0.5,0.25) 应为 0.375，实测 {out}"
         );
-        // Cb > 0.25 平方根支：0.5 + 0.5·(√0.5 − 0.5) ≈ 0.6036。
         let out = mode.blend_channel(0.5, 0.75);
         assert!(
             (out - 0.6036).abs() <= tol,

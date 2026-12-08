@@ -1,51 +1,4 @@
 //! **诊断包：把排查一次事故所需的信息与文件打成*一个*压缩包（zip）** ✓。
-//!
-//! ## 为什么会有这个模块
-//!
-//! P0 报告说"一份文档丢了几小时的工作" ✓，而复盘时**柜台是空的** ✗：
-//! 那份最终拿到的复现材料**并没有复现丢失** ✓ ⇒ 谁也无法回答
-//! "当时磁盘上的原子日志是不是本来就缺一截" ✗。更糟的是 MCP stdio 模式
-//! **没有日志文件** ✗ —— 它的 stderr 由客户端丢弃 ✓ ⇒ 事发之后**没有任何东西可查** ✗。
-//! panic 摘要另有可选文件兜底（`YANSHI_PANIC_LOG`，见 [`install_panic_hook`]）：
-//! 设了才追加一行，不设行为不变 ✓。
-//!
-//! 所以这个模块只做一件事：**在事故发生时，把能拿到的证据一次性收齐、压成 zip 交出来** ✓。
-//! 两个面（MCP/工具 与 Web 查看器）**共用本模块的 [`collect`]** ✓
-//! ⇒ 包内 **条目不会漂移** ✓（两个面各自实现一份必然漂移 ✗ —— 本项目的老毛病 ✓）。
-//!
-//! ## 归档格式与取舍（依赖决策，两面都写 ✓）
-//!
-//! **格式：zip（DEFLATE，纯 Rust 的 miniz_oxide 后端）** ✓。
-//!
-//! * **收益** ✓：任何维护者手上都有能打开 `.zip` 的东西 ✓（`unzip` / 资源管理器 /
-//!   Python 的 `zipfile` / 本仓库的测试 ✓）—— 排查材料最怕"打不开" ✗；
-//!   `zip` crate 处理了 CRC、中央目录与真实读取器兼容这些**容易写错**的部分 ✓
-//!   （本项目 `archive.rs` 的手写 tar 之所以可行，是因为 tar **只是一层 512 字节头** ✓；
-//!   zip 不是 ✓ ⇒ 按 AGENTS.md 的判据，**成熟 crate 是更好的取舍** ✓）。
-//! * **代价** ✓：新增 7 个包（`zip` / `flate2` / `miniz_oxide` / `crc32fast` /
-//!   `indexmap` / `hashbrown` / `equivalent` / `typed-path` 中的直接与传递项 ✓），
-//!   实测 `cargo fetch` 多下载约 200 KB、**构建时间多几秒** ✓；
-//!   `--offline` 环境下需要这些包已在缓存里 ✓。默认特性**没有**启用 ✓ ——
-//!   只开 `deflate-flate2`（miniz_oxide ✓），**不引** zopfli / bzip2 / zstd / lzma / aes ✓
-//!   （默认特性会把它们与七八种压缩后端全拉进来 ✗，体积与供应链面都不划算 ✓）。
-//!
-//! ## 隐私与体积（硬要求）
-//!
-//! * 归档里**不许**出现认证令牌、会话机密或绝对家目录路径 ✓ ——
-//!   所有文本条目都过 [`redact_text`] / [`redact_value`] ✓，并写出 `privacy.json` 如实报告洗了多少处 ✓；
-//! * 归档**有上限** ✓：未压缩内容 ≤ [`MAX_CONTENT_BYTES`]（3 MiB）✓，
-//!   zip 本身 ≤ [`MAX_ARCHIVE_BYTES`]（4 MiB）✓ ⇒ 超了就**按固定顺序裁剪并记录** ✓，绝不无限增长 ✓；
-//! * stderr 走**环形缓冲** ✓（[`LOG_RING_CAPACITY`] 行）✓ —— 只保留最近若干行 ✓，
-//!   容量固定 ✓，内存不会随运行时长增长 ✓。
-//!
-//! ## 明确**采集不到**的东西（写在包里也写在这里）
-//!
-//! * **进程 fd 2 上由第三方/panic 直接写出的字节** ✗：本 crate 有 `#![forbid(unsafe_code)]` ✓，
-//!   无法 `dup2` 接管 stderr ✓；我们只捕获**经本模块 [`log_line`] 走出的行** ✓
-//!   （服务端自己的启动信息、工具失败、以及 panic hook 转进来的 panic 摘要 ✓）。
-//! * **已经翻页掉的原子** ✗：只带日志尾部（[`MAX_ATOM_TAIL`] 条 ✓），更早的只给计数与首个 seq ✓。
-//! * **二进制像素全量** ✗：只带当前缩略图（若已在 CAS 里且 ≤ [`MAX_THUMBNAIL_BYTES`] ✓）。
-//! * **历史 stderr** ✗：环形缓冲被覆盖掉的行只报"丢了多少行" ✓。
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -78,12 +31,7 @@ pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 /// 记录最近多少次工具调用的耗时 + 告警 ✓。
 pub const MAX_TIMING_RECORDS: usize = 32;
 
-// ---------------------------------------------------------------------------
-// ① stderr 环形缓冲
-// ---------------------------------------------------------------------------
-
 /// **固定容量的 stderr 环形缓冲** ✓。
-///
 #[derive(Debug)]
 struct LogRing {
     lines: VecDeque<String>,
@@ -143,8 +91,6 @@ fn log_ring() -> &'static Mutex<LogRing> {
 }
 
 /// **写一行服务端日志** ✓ —— 同时进环形缓冲 ✓ 与真实 stderr ✓。
-///
-/// 服务端自己的诊断输出都应该走这里 ✓（启动信息 ✓、工具失败 ✓、panic 摘要 ✓）；
 pub fn log_line(text: impl AsRef<str>) {
     let text = text.as_ref();
     if let Ok(mut ring) = log_ring().lock() {
@@ -196,7 +142,6 @@ fn panic_log_path() -> Option<std::path::PathBuf> {
 }
 
 /// panic 摘要 best-effort 追加进文件一行 ✓：所有失败静默忽略 ✓（hook 里再出
-/// 错只会添乱 ✗；调用方不得用返回值判成功 ✗）。
 fn append_panic_log(path: &std::path::Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -209,7 +154,6 @@ fn append_panic_log(path: &std::path::Path, line: &str) {
 }
 
 /// 安装 panic hook：把 panic 摘要转进环形缓冲，再交给原来的 hook ✓。
-///
 pub fn install_panic_hook() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
@@ -224,10 +168,6 @@ pub fn install_panic_hook() {
         }));
     });
 }
-
-// ---------------------------------------------------------------------------
-// ② 最近的工具结果（阶段耗时 + 告警）—— "工具结果里已经有的那份" ✓
-// ---------------------------------------------------------------------------
 
 /// 一条工具结果的观察记录 ✓。
 #[derive(Debug, Clone)]
@@ -244,7 +184,6 @@ fn tool_ring() -> &'static Mutex<VecDeque<ToolRecord>> {
 }
 
 /// **记下一条工具结果** ✓（由 [`crate::tools::ToolRegistry::call`] 在收口处调用 ✓）。
-///
 pub fn record_tool_result(tool: &str, response: &Value) {
     let record = ToolRecord {
         tool: tool.to_owned(),
@@ -285,10 +224,6 @@ pub fn clear_tool_results() {
         ring.clear();
     }
 }
-
-// ---------------------------------------------------------------------------
-// ③ 去密（隐私硬要求）
-// ---------------------------------------------------------------------------
 
 /// 抹除后的占位串 ✓（判据可以据此确认"这里被洗过" ✓）。
 pub const REDACTED: &str = "[已抹除]";
@@ -502,10 +437,6 @@ pub fn redact_value(value: &Value, secrets: &[String]) -> Value {
     Redactor::new(secrets).value(value)
 }
 
-// ---------------------------------------------------------------------------
-// ④ 采集请求 / 上限 / 结果
-// ---------------------------------------------------------------------------
-
 /// 归档的大小与条数上限 ✓ —— **每个都有默认值，且永远有上限** ✓。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -537,7 +468,6 @@ impl Default for Limits {
 }
 
 /// **某一个面在采集时提供的、只有它自己知道的事实** ✓。
-///
 #[derive(Debug, Clone, Default)]
 pub struct SurfaceFacts {
     /// 哪个面发起的（`mcp` / `web` / `tool` / `embed` ✓）。
@@ -617,7 +547,6 @@ impl DiagnosticsBundle {
 }
 
 /// **打包成 zip** ✓（DEFLATE ✓，固定权限 ✓）。
-///
 fn write_zip(entries: &[TarEntry]) -> Result<Vec<u8>> {
     use zip::write::SimpleFileOptions;
     use zip::CompressionMethod;
@@ -641,12 +570,7 @@ fn write_zip(entries: &[TarEntry]) -> Result<Vec<u8>> {
     Ok(cursor.into_inner())
 }
 
-// ---------------------------------------------------------------------------
-// ⑤ 采集
-// ---------------------------------------------------------------------------
-
 /// 包内条目的固定清单 ✓（**两个面逐字相同** ✓ —— 这就是"条目不会漂移"的落点 ✓）。
-///
 pub const ENTRY_NAMES: &[&str] = &[
     "README.txt",
     "build.json",
@@ -665,13 +589,11 @@ pub const ENTRY_NAMES: &[&str] = &[
 ];
 
 /// **采集**：把两个面共用的那一份证据收齐 ✓（**唯一的实现** ✓）。
-///
 pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<DiagnosticsBundle> {
     let doc_id = request.doc_id.as_str();
     let limits = request.limits;
     let mut notes: Vec<String> = Vec::new();
 
-    // ---- 文档元数据 -------------------------------------------------------
     let summary = workspace.summary_json(doc_id)?;
     let (atom_lines_all, atom_total, log_head_seq) = atom_lines(workspace, doc_id);
     let open_documents: Vec<Value> = workspace
@@ -702,8 +624,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
             "open_document_count".to_owned(),
             json!(open_documents.len()),
         );
-        // C2（期 2）：已载入文档的内存观测 + 卸载留痕——预算卸载
-        // 不许静默，诊断里必须看得见每份文档的估算驻留与卸载账。
         let loaded: Vec<Value> = workspace
             .loaded_documents()
             .into_iter()
@@ -734,7 +654,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         open_documents.len()
     ));
 
-    // ---- 原子日志尾部 -----------------------------------------------------
     let atom_cap = limits.max_atoms.min(atom_lines_all.len());
     let start = atom_lines_all.len().saturating_sub(atom_cap);
     let mut atom_lines: Vec<String> = atom_lines_all[start..].to_vec();
@@ -748,7 +667,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         ));
     }
 
-    // ---- 渲染告警（含被跳过的补丁）---------------------------------------
     let last_render_warnings = workspace.last_render_warnings(doc_id);
     let recent = recent_tool_results();
     let recent_warnings: Vec<Value> = recent
@@ -782,10 +700,8 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         ));
     }
 
-    // ---- 缩略图 -----------------------------------------------------------
     let (thumbnail_bytes, thumbnail_meta) = read_thumbnail(workspace, doc_id, limits, &mut notes);
 
-    // ---- stderr -----------------------------------------------------------
     let all_log_lines = log_lines();
     let ring = log_stats();
     let mut stderr_text = String::new();
@@ -958,7 +874,6 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         entry.bytes = redactor.text(&text).into_bytes();
     }
 
-    // ---- 最终上限断言 -----------------------------------------------------
     let mut content_bytes: usize = entries.iter().map(|entry| entry.bytes.len()).sum();
     if content_bytes > limits.max_content_bytes {
         while content_bytes > limits.max_content_bytes {
@@ -1161,7 +1076,6 @@ fn halve_entry(entries: &mut [TarEntry], path: &str) {
 }
 
 /// **按固定顺序裁剪**：缩略图 → 原子 → stderr ✓，每一步都记进说明 ✓。
-///
 fn trim_to_budget(
     entries: &mut [TarEntry],
     atom_lines: &mut Vec<String>,

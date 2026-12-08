@@ -1,18 +1,4 @@
 //! **MCP 的 stdio 循环必须给每行设上限**（第 739 轮；外部审计 S-08）
-//!
-//! **⇒ 缺陷**：`reader.lines()` **无上限** ✗ ⇒ 一个**不带换行**的超大输入就能让 MCP 进程
-//!   把内存吃光 ✓（HTTP 层早有 64 KiB 的 `read_line_bounded` ✓ —— **一道门有锁、一道没有** ✓）。
-//!
-//! **⇒ 判据（P-1，paint-fix-p3 改；本期补 id 回带）**：喂一段**超过上限**的输入 ⇒ `serve` 必须**返回 Ok**，
-//!   stdout 有一条**点名 65536 上限**的 JSON-RPC 错误回执（码 -32600；id 取自行首前缀，
-//!   取不到时才是 null），下一行 ping 仍有响应（进程存活 ✓）；上限本身保持 64 KiB 不变 ✓。
-//!   排空本身另设 1 MiB 丢弃上限：行尾一直不来、丢弃量越过该上限时才返回 Err。
-//! **变异**：改回 `reader.lines()` ⇒ 它会把整段读进内存并**正常返回** ⇒ 第一条红 ✓；
-//!   把超限改回 `return Err` ⇒ 第一条红（serve 返回 Err）✓；
-//!   删掉错误回执 ⇒ 第一条红（没有错误行）✓；
-//!   把丢弃上限改大 ⇒ 第三条红（不再返回 Err）✓；
-//!   删掉 id 回带 ⇒ 带 id 的超长行测试红（回执 id 变 null，客户端匹配不到）✓；
-//!   把回带改成首次出现 ⇒ 嵌套 id 测试红（嵌套 id 被误当请求 id）✓。
 use std::io::Cursor;
 use yanshi_mcp::{serve, McpOptions};
 
@@ -69,7 +55,6 @@ fn a_line_beyond_the_cap_without_newline_is_discarded_too() {
 
 #[test]
 fn a_line_without_newline_past_the_discard_cap_still_fails() {
-    // 长度算法：65,537 字节越过行上限（第 65,537 个字节让 bytes.len() > 65536），
     let input = vec![b'x'; 64 * 1024 + 1024 * 1024 + 2];
     let mut output: Vec<u8> = Vec::new();
     let result = serve(Cursor::new(input), &mut output, McpOptions::default());
@@ -98,7 +83,6 @@ fn normal_lines_still_work() {
 
 #[test]
 fn overlong_line_with_early_id_is_answered_with_that_id() {
-    // 构造：tools/call，id=7，message 里填 x 到整行 70,000 字节；之后再发一行 ping。
     let head = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"batch\",\"arguments\":{\"calls\":[],\"message\":\"";
     let tail = "\"}}}\n";
     let pad = 70_000 - head.len() - tail.len();
@@ -134,7 +118,6 @@ fn overlong_line_with_early_id_is_answered_with_that_id() {
 
 #[test]
 fn overlong_line_with_string_id_is_answered_with_that_string_id() {
-    // 字符串 id 同理：回执 id 必须是原字符串。
     let head = "{\"jsonrpc\":\"2.0\",\"id\":\"req-abc\",\"method\":\"tools/call\",\"params\":{\"name\":\"batch\",\"arguments\":{\"calls\":[],\"message\":\"";
     let tail = "\"}}}\n";
     let pad = 70_000 - head.len() - tail.len();

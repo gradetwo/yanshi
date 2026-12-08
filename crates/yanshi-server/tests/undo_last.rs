@@ -1,9 +1,4 @@
 //! **撤销粒度：`undo_last`** ✓（目标 ⑦ ✓）—— "撤销我刚画的那一笔" ✓。
-//!
-//! **为什么要它** ✓：`revert` 是**原子级**的 ✓（得先知道 atom id ✗），而人说的是"撤销这一笔" ✓。
-//! **判据（用像素 ✓，不看返回值 ✓）**：
-//! **撤掉的必须恰好是最后一笔** ✓ —— 前三笔的画面减去第三笔 ⇒ 与"只画前两笔"的画面**逐字节相同** ✓；
-//! 而"再撤一次没有可撤"必须**明说** ✗（不能静默成功 ✓）。
 
 mod common;
 use common::{registry};
@@ -17,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_undo_{}_{}", name, std::process::id()));
@@ -205,7 +199,6 @@ fn undo_last_can_take_several_and_says_when_there_is_nothing_left() {
 }
 
 /// **重做：把最近撤掉的那一笔恢复回来** ✓（`redo_last` ✓ —— 设计的 `revert(revert(x)) ≡ reapply(x)` ✓）。
-///
 #[test]
 fn redo_last_brings_back_exactly_one_gesture() {
     let root = temp_dir("redo");
@@ -256,7 +249,6 @@ fn redo_last_brings_back_exactly_one_gesture() {
         "要说清没有可撤的：{nothing}"
     );
 
-    //
     let redone = call(&mut workspace, "redo_last", json!({}));
     assert_eq!(redone["ok"], json!(true), "{redone}");
     assert_eq!(
@@ -309,7 +301,6 @@ fn redo_last_brings_back_exactly_one_gesture() {
 }
 
 /// **蒙版涂抹也算"一笔"** ✓ —— 实测逼出来的回归（网页里"撤销"按钮撤错了对象 ✓）。
-///
 #[test]
 fn undo_last_reverts_the_mask_stroke_itself() {
     let root = temp_dir("mask_stroke");

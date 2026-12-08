@@ -1,11 +1,4 @@
 //! 文档级 capability token 与会话（设计文档 12.7）。
-//!
-//! Phase 1 即实现文档级 capability token（随机不可猜 URL）。原子 `actor` 字段与会话认证绑定：
-//!
-//! - **MCP stdio**：本地进程豁免鉴权。
-//! - **HTTP / WebSocket**：走 capability token。
-//! - **Token 发放**：打开文档返回内嵌 token 的 URL；后续请求携带 token。
-//! - Phase 5 扩展为 owner/editor/viewer 角色权限；这里已预留 [`Role`]。
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,7 +11,6 @@ use yanshi_core::{ActorId, Result, SessionId};
 pub const TOKEN_HEX_LEN: usize = 64;
 
 /// **每个文档的令牌上限**（审计 P2-1）。
-///
 pub const MAX_TOKENS_PER_DOCUMENT: usize = 256;
 
 /// 文档级 capability token。
@@ -28,7 +20,6 @@ pub struct CapabilityToken(String);
 
 impl CapabilityToken {
     /// 生成新令牌：**256 bit 全部来自 OS CSPRNG** ✓（32 字节 ⇒ 64 位小写十六进制）。
-    ///
     pub fn generate() -> Self {
         let mut bytes = [0u8; TOKEN_HEX_LEN / 2];
         getrandom::fill(&mut bytes)
@@ -98,9 +89,6 @@ impl Role {
 }
 
 /// **每文档令牌不许越界到别的文档** ✓（第 1440 轮审计 · **单一实现** ✓ ——
-/// 工具层 `get_inflight`/`cancel_operation` 与控制面 `control_plane` **都调这一份** ✓，
-///
-/// **洞的形状** ✗：`doc_id` 是这些工具的**入参** ✓ ⇒ 拿着文档 A 的一个 editor 令牌
 pub fn ensure_doc_scope(authorized: &str, role: Role, wanted: &str) -> Result<()> {
     if wanted == authorized || role == Role::Owner {
         return Ok(());
@@ -176,9 +164,6 @@ impl Session {
 }
 
 /// 令牌的查表键：`SHA-256(token)`（64 位小写十六进制）✓（审计 M-2）。
-///
-/// 就返回 ✗ ⇒ 单次查表的耗时随「与真实键共享的前缀长度」变化 ⇒ 逐字节可测的旁路 ✓；
-///
 pub(crate) fn token_digest(token: &str) -> String {
     let mut key = String::with_capacity(TOKEN_HEX_LEN);
     for byte in Sha256::digest(token.as_bytes()) {
@@ -258,7 +243,6 @@ impl TokenAuthority {
     }
 
     /// 按**已存的摘要**恢复令牌 ✓（审计 H-2③：`meta.json` 里只有摘要 ✓）。
-    ///
     pub fn restore_digest(&mut self, digest: &str, actor: &str, role: Role) -> Result<()> {
         let digest = CapabilityToken::parse(digest)?.as_str().to_owned();
         self.insert(
@@ -315,6 +299,7 @@ impl TokenAuthority {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yanshi_core::ErrorCode;
 
     #[test]
     fn generated_tokens_are_unique_and_well_formed() {
@@ -342,7 +327,6 @@ mod tests {
         let (token, evicted) = authority.issue("human:1", Role::Editor);
         assert_eq!(evicted, 0, "空表签发不淘汰任何东西");
 
-        // stdio / 进程内：豁免鉴权，按 owner 处理。
         let principal = authority
             .authorize(None, TransportKind::Stdio, "local:stdio")
             .unwrap();
@@ -356,7 +340,6 @@ mod tests {
             "embedded"
         );
 
-        // HTTP / WS：必须带有效令牌。
         let error = authority
             .authorize(None, TransportKind::Http, "x")
             .unwrap_err();
@@ -367,7 +350,6 @@ mod tests {
         assert_eq!(principal.actor, "human:1");
         assert!(principal.role.can_edit());
 
-        // 无效令牌。
         let bogus = CapabilityToken::generate();
         assert_eq!(
             authority
@@ -377,7 +359,6 @@ mod tests {
             ErrorCode::PermissionDenied
         );
 
-        // 吊销后失效。
         assert!(authority.revoke(&token));
         assert_eq!(authority.len(), 0);
         assert!(authority

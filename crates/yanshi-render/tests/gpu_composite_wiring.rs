@@ -1,7 +1,3 @@
-//
-//
-//
-//
 #![cfg(feature = "gpu")]
 use std::time::Instant;
 use yanshi_render::blend::BlendMode;
@@ -22,7 +18,6 @@ fn fill(buf: &mut Buffer, seed: u32) {
 }
 
 /// **∴ CPU 三步（**真值 ✓）★
-///
 fn cpu_three_steps(
     layer: &Buffer,
     mode: BlendMode,
@@ -140,7 +135,6 @@ fn below_the_threshold_the_gpu_path_is_not_taken() {
 }
 
 /// **★★★ A/B：GPU 合成相对 CPU 三步的**性能收益** ✗ ★★★**（**第 691 轮 ✓）
-///
 #[test]
 fn gpu_composite_throughput_versus_cpu() {
     std::env::set_var("YANSHI_GPU_COMPOSITE", "1");
@@ -191,14 +185,6 @@ fn gpu_composite_throughput_versus_cpu() {
 }
 
 /// **★★★ 收益判据：合成走 GPU**必须不慢于** CPU 三步** ✗ ★★★**（**第 246 轮 ✓；待办 3 ✓）
-///
-///   ```
-///   ★ 1024x1024：GPU min  792.26 ms（采用 7 次）｜CPU 三步 min  435.51 ms｜提速 0.55×
-///   ★ 1920x1080：GPU min 1620.15 ms（采用 9 次）｜CPU 三步 min  870.64 ms｜提速 0.54×
-///   ★ 3840x2160：GPU min 6228.76 ms（采用 11 次）｜CPU 三步 min 3475.27 ms｜提速 0.56×
-///   ```
-///
-///   -- --ignored --nocapture gpu_composite_must_not_be_slower_than_the_cpu_three_steps`
 #[test]
 #[ignore = "已知红：L4 上合成走 GPU 是 0.54–0.56×（负收益）；转绿要先融合传输或按操作分阈值"]
 fn gpu_composite_must_not_be_slower_than_the_cpu_three_steps() {

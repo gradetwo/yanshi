@@ -1,17 +1,8 @@
 //! **`get_stroke_log.group_id` 必须真的筛**（第 721 轮；外部审计 S-02 第 ① 组）
-//!
-//! **⇒ 缺陷**：`group_id` 在 `tools_registry.rs` 声明了 ✓（文档说"可按它筛 ✓"），
-//!   而 handler **从没读过**它 ✗ ⇒ 传了也**返回全部** ✓ —— 「声明了但不生效」= 静默降级 ✓。
-//!
-//! **⇒ 判据**：两组笔（`group_id` 不同）⇒ 按其中一组筛，**只返回那一组** ✓；
-//!   不传 `group_id` ⇒ 两组都在 ✓（缺省行为不变 ✓）。
-//! **变异**：去掉那段 `if group_filter … { continue; }` ⇒ 第一条红（两组都回来）✓。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_group", "human:1", "session:test")

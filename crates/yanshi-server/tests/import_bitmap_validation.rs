@@ -1,9 +1,4 @@
 //! **import_image 的 bitmap 必须严格校验** ✓（报告问题 3）。
-//!
-//! 此前 bitmap 只要求是对象：缺 blob_hash 只补空串、全程不拒收 ⇒ 回执 ok:true、
-//! blob_decodable:false、导出纯背景，调用方误判"导入底图不可用" ✗。
-//! 修后：白名单 {blob_hash, size, mime_type, width, height} 之外的键 ⇒ 拒绝；
-//! 缺 blob_hash 或为空 ⇒ 拒绝；put_blob → import_image 的正确流程不受影响 ✓。
 
 mod common;
 use common::call_ctx as call;
@@ -25,13 +20,11 @@ fn workspace(root: &std::path::Path) -> Workspace {
         .with_assets_dir(Some(assets))
 }
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_import_val", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 fn detail_of(body: &Value) -> String {
     body.get("context")
@@ -53,7 +46,6 @@ fn setup_doc(name: &str) -> (Cleanup, Workspace) {
     std::fs::create_dir_all(&root).expect("建根");
     let mut workspace = workspace(&root);
     {
-        // new_document 工具建文档并带默认图层（与 zero_ink_advice 同款写法）。
         let mut ctx = context(&mut workspace);
         call(
             &mut ctx,
@@ -65,7 +57,6 @@ fn setup_doc(name: &str) -> (Cleanup, Workspace) {
 }
 
 /// **未知键必须拒绝** ✓：bitmap 里多一个 `path`（报告里误用的形状）⇒
-/// 不能静默忽略，必须点名这个键报错。
 #[test]
 fn bitmap_with_unknown_key_is_rejected() {
     let (_cleanup, mut workspace) = setup_doc("unknown");
@@ -97,7 +88,6 @@ fn bitmap_with_unknown_key_is_rejected() {
 }
 
 /// **缺 blob_hash 必须拒绝** ✓：只给白名单内的键、但没有 blob_hash ⇒
-/// 不能补空串一路 ok:true；空串同样拒绝。
 #[test]
 fn bitmap_without_blob_hash_is_rejected() {
     let (_cleanup, mut workspace) = setup_doc("nohash");

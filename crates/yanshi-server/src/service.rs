@@ -1,7 +1,4 @@
 //! 工作区/服务：多文档注册表与会话编排（设计文档 3 章服务端）。
-//!
-//! [`Workspace`] 负责：文档创建与打开、持久化（原子 JSONL + CAS + 渲染缓存）、
-//! 提交路径的落盘、令牌发放与鉴权、以及给工具层使用的统一入口。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,11 +20,6 @@ use crate::token::{CapabilityToken, Principal, Role, TransportKind};
 pub const PREVIEW_PENDING_GRACE_MS: i64 = 200;
 
 /// 确保存在文档级缩略图并返回它的地址（6.2「打开即图片」）。
-///
-/// 已有缓存（渲染过全幅或从磁盘恢复）直接返回；否则按 `preview_size` 生成一张。
-///
-/// **∴ 不动 `ensure_document_thumbnail` 的返回类型 ✓**（**改它会波及两个调用点 ✗**）。
-///
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewState {
     /// **已就绪 ✓**：**URL 可直接取图 ✓**。
@@ -39,19 +31,9 @@ pub enum PreviewState {
 }
 
 /// **工程包里 `blobs/` 的编码** ✓ —— 写进 `blobs.encoding` ✓，导入端据此解码 ✓。
-///
 const PACKAGE_BLOB_ENCODING: &str = "zlib";
 
 /// **每原子的内存估算口径**（P-8/X-1：按冷重开实测校准）。
-/// （P21-DESIGN.md §1.3）。旧值 300 KB/原子来自一份已渲染文档的
-/// 现由 `renderer_retained_bytes()` 另行实测叠加，再按 300 KB 算
-/// 缺省 2,048 MB 预算下被误拒。
-/// 新值 **100 KB/原子**：在冷重开实测（0.069 MB/原子）上留约 45%
-/// 余量；预算闸本身不动（缺省仍 2,048 MB，超限仍拒绝），只改
-/// 估算口径。两处共用同一份：blob GC 闸（估「全打开」的代价）与
-/// C2 文档预算闸（估「已载入」的驻留）——口径只许有一个出处，
-/// 两处各写一份必然漂移。
-/// 「造几个原子能越过 1 MB 的测试预算」⇒ 写死个数会随口径校准第二次漂移
 pub const BYTES_PER_ATOM: u64 = 100 * 1_024;
 
 /// 文档缩略图尺寸档位（7.3 分级；`Skip` 表示不生成）。
@@ -122,11 +104,6 @@ pub struct DocumentSummary {
 }
 
 /// **已载入文档的内存观测**（C2，期 2）：`Workspace::loaded_documents`
-/// 的一行。`estimated_bytes` = 原子估算（BYTES_PER_ATOM 口径）+
-/// 渲染侧常驻缓存实测——与预算闸的判定同源，观测与处置不许两套数。
-/// （RSS 修复 paint-rss：实测口径从"只看位图"扩到"全部渲染缓存"，见
-/// `estimate_loaded_doc_bytes`；`retained_bytes` 把其中渲染侧那份单列，
-/// 判据据此算"待载入文档的原子口径"而不必反推常量。）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoadedDocumentInfo {
     /// 文档 id。
@@ -138,16 +115,12 @@ pub struct LoadedDocumentInfo {
     /// 位图缓存实测字节。
     pub cache_bytes: u64,
     /// 渲染侧常驻缓存实测字节（池保留 + tile + 位图 + 区域块 +
-    /// below/above + 蒙版 + 矢量光栅；`estimated_bytes` 里渲染侧那份）。
     pub retained_bytes: u64,
     /// 最近使用序号（工作区单调递增；越大越新，LRU 卸载按它升序）。
     pub last_used_seq: u64,
 }
 
 /// **单份文档的会话内存量度**（#11 路线 A/B）：`SessionMemoryStatus`
-/// 的一行。磁盘量度是原子日志的真实字节（`atoms.jsonl` stat，
-/// O(1)），不是原子数 × 100 KiB 的估算——后者在重位图文档上
-/// 高估约 5 倍；渲染量度是 `renderer_retained_bytes()` 的实测保留字节。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocMemoryStatus {
     /// 文档 id。
@@ -161,7 +134,6 @@ pub struct DocMemoryStatus {
 }
 
 /// **会话内存回执**（#11 路线 A/B）：进程内全部已载入文档量度
-/// 之和（OOM 是进程级事件，单文档口径拦不住多文档累积）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionMemoryStatus {
     /// 全部已载入文档量度之和。
@@ -173,12 +145,10 @@ pub struct SessionMemoryStatus {
     /// 距硬闸的余量（`hard_bytes` 饱和减 `total_bytes`）。
     pub headroom_bytes: u64,
     /// 级别：`ok`（总量 < 警告阈值）、`warn`（警告阈值 ≤ 总量 ≤ 硬闸阈值）、
-    /// `over`（总量 > 硬闸阈值）。
     pub level: &'static str,
     /// 分文档量度（按 doc_id 排序）。
     pub documents: Vec<DocMemoryStatus>,
     /// 进程 RSS 字节（Linux 下读 `/proc/self/statm`；非 Linux 为 `null`，
-    /// 只作回执参照，不作判定——RSS 无法归因到单个文档）。
     pub process_rss_bytes: Option<u64>,
 }
 
@@ -196,13 +166,11 @@ impl SessionMemoryStatus {
 }
 
 /// **文档卸载观测**（C2，期 2）：预算卸载不许静默——计数与最近
-/// 一次留痕经 `Workspace::doc_eviction_stats` 与诊断响应可见。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocEvictionStats {
     /// 累计卸载次数。
     pub evictions: u64,
     /// 选候选时因 busy（inflight / 打开的 changeset / transaction）
-    /// 被跳过的累计次数。
     pub skipped_busy: u64,
     /// 最近一次被卸载的文档。
     pub last_evicted_doc: Option<String>,
@@ -211,8 +179,6 @@ pub struct DocEvictionStats {
 }
 
 /// **悬空变更集（Stash）** ✓ —— 设计 §12.4 ✓。
-///
-/// **设计给了行为、没给工具名 ⇒ 记录选择** ✓：
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Stash {
     /// 悬空变更集 id ✓（`stash_<ULID>` ✓）——`list/apply/discard` 都用它 ✓。
@@ -234,7 +200,6 @@ pub struct Stash {
 }
 
 /// **Blob 三级生命周期** ✓（设计 §6.3 ✓）。
-///
 #[derive(Clone, Debug, Default)]
 pub struct BlobLifecycle {
     /// **本次分级考虑了几份文档** ✓ —— 分类是否可信，看这个数一眼就知道 ✓
@@ -256,7 +221,6 @@ pub struct BlobLifecycle {
     /// 可回收孤儿的字节数 ✓。
     pub collectible_bytes: u64,
     /// 各级的**哈希清单** ✓ —— 审计需要 ✓，测试也靠它做"针对具体 blob"的断言 ✓
-    ///
     pub active_hashes: Vec<String>,
     /// 历史级的哈希清单 ✓。
     pub history_hashes: Vec<String>,
@@ -265,19 +229,6 @@ pub struct BlobLifecycle {
 }
 
 /// **把资产目录解析成一个真实存在的路径** ✓（真实用户报告 ✓）。
-///
-///    rustc 1.100（2026-11-09 发布）改放到 `target/debug/build/<crate>/<hash>/out/`
-///    （六级上跳才到仓库根；写死级数与 d9d9b99a 的 `..` 上跳在 2026-11-14 新头 CI 上
-///
-/// **一个都找不到就返回 `(None, 注记)`** ✓（调用方据此启动失败 ✓，
-///
-/// 但缺 `brushes/` 与 `textures/`** ⇒ 直接返回 `(None, 注记)`，**不再**试默认候选 ✓
-/// **“显式”由调用方确认**：`explicit=true` 表示这条路径是用户真的给过的
-/// （CLI `--assets-dir` 或 `YANSHI_ASSETS_DIR`），不是缺省值；缺省 `"assets"`
-/// （`explicit=false`）即使在当前目录存在但无子目录，也**不**触发上面这条 loud
-/// 分支，而是走回退链 —— 否则在 `crates/yanshi-http/` 这类自带 `assets/`（放
-/// js/css）但无 `brushes/`/`textures/` 的目录里按缺省启动会被误杀
-/// （`asset_paths_survive_foreign_cwd` 的红灯就是这么来的）。
 pub fn resolve_assets_dir(
     configured: Option<std::path::PathBuf>,
     explicit: bool,
@@ -291,7 +242,6 @@ pub fn resolve_assets_dir(
             candidates.push(bin_dir.join("../share/yanshi"));
             candidates.push(bin_dir.join("assets"));
             candidates.push(bin_dir.join("../../assets"));
-            // rustc 1.100（2026-11-09 发布）改放到 `target/debug/build/<crate>/<hash>/out/`
             for ancestor in bin_dir.ancestors().skip(3).take(6) {
                 candidates.push(ancestor.join("assets"));
             }
@@ -349,13 +299,10 @@ pub struct TextureEntry {
     /// **来源** ✓：`bundled` = 随发行包发布 ✓；`cache` = 抓到工作区里的 ✓。
     pub source: &'static str,
     /// **这个文件到底能不能用** ✓ —— **由内核判定** ✗，不是调用方看扩展名猜的 ✓。
-    ///
-    /// **为什么放进内核** ✓（真实事故 ✓）：我第一版让工具层"看扩展名"算可用性 ✗
     pub usable: bool,
 }
 
 /// **读一个目录里的纹理文件** ✓（不存在 ⇒ 空表 ✓ —— "还没下载过"是**正常状态** ✗，不是错误 ✓）。
-///
 fn parse_gimp_palette(text: &str) -> Vec<PaletteColor> {
     let mut colors = Vec::new();
     for line in text.lines() {
@@ -448,8 +395,6 @@ fn parse_hex_color(text: &str) -> Option<(u8, u8, u8)> {
 }
 
 /// **资产种类 ⇒ 子目录 + 允许的扩展名** ✓（三类共用 ✓）。
-///
-/// **为什么把这张表放在内核** ✓：工具层、缓存目录、内置目录、扩展名校验**都读它** ✓
 fn asset_layout(kind: &str) -> Result<(&'static str, &'static [&'static str])> {
     Ok(match kind {
         "brush" => ("brushes", &["myb"] as &[&str]),
@@ -462,7 +407,6 @@ fn asset_layout(kind: &str) -> Result<(&'static str, &'static [&'static str])> {
 }
 
 /// **这个资产文件能不能真的被我们用** ✓。
-///
 fn asset_file_usable(kind: &str, path: &std::path::Path, extension: &str) -> bool {
     match kind {
         "texture" => extension == "png" && png_is_decodable(path),
@@ -507,7 +451,6 @@ fn file_starts_with(path: &std::path::Path, prefix: &[u8]) -> bool {
 }
 
 /// **读 PNG 头判断解码器能不能吃** ✓（只读前 33 字节 ✓，不解整幅 ✓ ⇒ 列表也很快 ✓）。
-///
 fn png_is_decodable(path: &std::path::Path) -> bool {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -568,42 +511,28 @@ fn read_texture_dir(path: &std::path::Path) -> Result<Vec<(String, u64)>> {
 pub struct Workspace {
     store: Arc<dyn BlobStore>,
     /// **在飞变更操作登记表** ✓（外部测试报告 P1 ✓）。
-    ///
-    /// **为什么放在这里而不是 HTTP 层** ✗：MCP／嵌入式／测试也走工具层 ✓，
     inflight: Arc<InflightRegistry>,
     documents: BTreeMap<String, Document>,
     persist: Option<FileStore>,
     /// **每个文档上次看到的 `atoms.jsonl` 长度** ✓（第 762 轮，性能）
-    ///
     disk_len_seen: std::collections::HashMap<String, u64>,
     /// **工作区级偏好** ✓（收藏的笔刷、最近使用…… ✓）。
-    ///
-    /// 并在工具返回里**说清这一点** ✓ —— 不让人以为重启后还在 ✓）。
     preferences: BTreeMap<String, Value>,
     /// **随发行包一起发布的资产根目录** ✓（仓库里是 `assets/` ✓）。
-    ///
     assets_dir: Option<std::path::PathBuf>,
     settings: DocumentSettings,
     created: u64,
     /// **已 `begin` 但尚未 `commit`/`abort` 的变更集** ✓（键 = 文档 + 会话 ✓）。
-    ///
-    /// 因为工具层只能经由 `ctx.workspace` 拿到共享状态 ✓ —— 放别处就得把状态一路穿进上下文 ✗。
     open_changesets: BTreeMap<(String, String), ChangesetId>,
     /// **"不按时间出 dab"警告已报过的（会话，笔刷）** ✓（P-16）。
-    ///
     warned_time_insensitive_brushes: std::collections::HashSet<(String, String)>,
     /// **处于事务中的那些"打开的变更集"** ✓（键同上一张表 ✓）。
-    ///
-    /// 依据只有工具表里的并列命名 ✓（`begin_changeset/…` 与 `begin_transaction/commit_transaction` ✓）——
     transactions: BTreeMap<(String, String), ChangesetId>,
     /// **悬空变更集** ✓（设计 §12.4 ✓）。带 `FileStore` 时会落到 `<root>/stash/<id>.json` ✓ ——
     stashes: BTreeMap<String, Stash>,
     /// **★ 预览"已入队等待"的起始时刻 ✓ ★**（第 594 轮 ✓；**异步预览设计 ④⑤ ✓**）：
     preview_pending_at: std::collections::BTreeMap<String, i64>,
     /// **C2 文档预算（期 2）：每份已载入文档的最近使用序号**。
-    /// `open_document` / `create_document` 每次成功都刷新；预算闸按
-    /// 它升序选 LRU 卸载候选。序号只在内存里——它排序的是「本进程
-    /// 的使用热度」，重启后从空开始是对的。
     doc_last_used: BTreeMap<String, u64>,
     /// 最近使用序号的单调分配器（与 `doc_last_used` 同源）。
     doc_use_seq: u64,
@@ -614,7 +543,6 @@ pub struct Workspace {
     /// **C2 卸载留痕**：最近一次卸载的 (doc_id, 原因)。
     doc_last_eviction: Option<(String, String)>,
     /// **#11 会话内存采样状态**：成功提交的原子计数（每 100 个
-    /// 一个采样点）与上次附加回执时的级别。
     session_commits: u64,
     /// 上次附加回执时的级别（`ok` / `warn` / `over`，初始 `ok`）。
     session_memory_last_level: &'static str,
@@ -639,43 +567,28 @@ pub struct ExportStats {
     /// 位图**压缩后**字节之和 ✓（**∴ 它决定包体积 ✓**）。
     pub blob_bytes_packed: usize,
     /// **被"可重放证明"省掉**的位图个数 ✓（= 重放后哈希一致 ⇒ 不装 ✓）。
-    ///
     pub omitted: usize,
     /// **没有可重放配方** ⇒ 照装 ✓ 的个数（笔刷读画布／非笔刷来源 ✓）。
     pub kept_no_recipe: usize,
     /// **`kept_no_recipe` 为什么成立** ✓，按位图分类计数（第 230 轮 ✓，为 CI 独有红定位 ✓）。
-    ///
-    /// 键是原因名（`no_source`／`kind_not_brush`／`brush_absent`／`brush_unreadable`／
     pub kept_no_recipe_reasons: std::collections::BTreeMap<&'static str, usize>,
     /// **有配方但重放对不上** ⇒ 照装 ✓ 的个数（宁可包大，也要能打开 ✓）。
     pub kept_mismatch: usize,
     /// **引用了但存储里没有** ✗ 的**本体**位图个数（第 70 轮 ✓，真实用户报告 ✓）。
-    ///
-    /// 成功返回的统计里它恒为 0 ✓；失败时个数进报错文案 ✓。
     pub kept_missing: usize,
     /// **缺本体 blob 的具体清单** ✓（哪些本体位图没装进包 ✓）—— **必须报出来** ✗，静默就是撒谎 ✓。
     pub missing: Vec<String>,
     /// **缺本体 blob 的个数** ✓（B2 ✓）：引用了但存储里没有的本体位图数 ✓。
-    ///
     pub missing_body: usize,
     /// **缺派生 tile 的个数** ✓（B2 ✓）：引用了但存储里没有的派生 tile 索引数 ✓。
-    ///
-    /// **B 期项 7/8（出口侧口径）**：本栏只数**存储里缺失**的派生索引；
-    /// 按设计未装包的派生总数另见 `derived_not_packaged`，不计入本栏。
     pub missing_derived: usize,
     /// **按设计未装包的派生 tile 数** ✓（B 期项 7/8，出口侧口径）：
-    /// `payload.tiles` 里引用、且不是本体引用的 tile 索引总数——
-    /// 与 `missing_derived` 的区别：`missing_derived` 只数其中存储里
-    /// 不存在的那部分（存储缺失）；本栏数的是全部按设计未装包的。
     pub derived_not_packaged: usize,
     /// **bake frontier 口径**（第二轮第 9 条）：`blob_bundle_mode="frontier"`
-    /// 时被剔除的历史 Bake Blob 数（日志中有 Bake 引用——单层或文档级条目——
-    /// 但不在有效集内，且未被任何存活对象引用）；`all_history` 时恒为 0。
     pub frontier_omitted_historical_blobs: usize,
 }
 
 /// **导出"可重放证明"的进程内缓存** ✓（第 39 轮 ✓）。
-///
 type ExportProofKey = (String, String, String, String);
 /// 缓存的类型别名 ✓ —— **必须单独起名** ✗：直接把这一长串写进 `static`／返回值会被
 type ExportProofCache = std::sync::Mutex<std::collections::HashSet<ExportProofKey>>;
@@ -686,8 +599,6 @@ fn export_proof_cache() -> &'static ExportProofCache {
 }
 
 /// **键 ＝ 重放的四个输入** ✓（缺一不可 ✗）：`(crate 版本, 配方 canonical 串, 笔刷内容哈希, 目标哈希)` ✓。
-///
-/// **解析不出笔刷 ⇒ 返回 `None`** ✓（**保守回退** ⇒ 不缓存 ✓ ⇒ 照旧重放 ✓）。
 fn export_proof_key(
     workspace: &Workspace,
     source: &serde_json::Value,
@@ -719,7 +630,6 @@ fn export_proof_lookup(key: &ExportProofKey) -> bool {
 }
 
 /// 证明缓存的条目上限 ✓：键含**笔刷内容哈希** ⇒ 不同笔刷可持续撑大它 ✗。
-///
 const MAX_EXPORT_PROOF_ENTRIES: usize = 4096;
 
 /// 记入缓存 ✓。
@@ -734,7 +644,6 @@ fn export_proof_remember(key: &ExportProofKey) {
 
 impl Workspace {
     /// **开始一个变更集** ✓（设计 793 的 `begin_changeset` ✓）。
-    ///
     pub fn begin_changeset(&mut self, doc_id: &str, session: &str) -> Option<ChangesetId> {
         let key = (doc_id.to_owned(), session.to_owned());
         if self.open_changesets.contains_key(&key) {
@@ -753,8 +662,6 @@ impl Workspace {
     }
 
     /// **"不按时间出 dab"警告是否已对这个（会话，笔刷）报过** ✓（P-16）。
-    ///
-    /// 未报过 ⇒ 登记并返回 `false`（调用方这次要报 ✓）；报过 ⇒ 返回 `true`
     pub fn mark_time_warning_shown(&mut self, session: &str, brush: &str) -> bool {
         !self
             .warned_time_insensitive_brushes
@@ -762,9 +669,6 @@ impl Workspace {
     }
 
     /// **统计 blob 的三级生命周期** ✓（设计 §6.3 ✓，只读 ✓）。
-    ///
-    /// ⇒ 而调用方通常只看 `import_image` 的返回 ⇒ **把「原子提交成功」误读成「位图导入成功」** ✗
-    ///
     pub fn blob_decodable(&self, hash: &str) -> bool {
         let Ok(parsed) = hash.parse::<yanshi_core::BlobHash>() else {
             return false;
@@ -781,10 +685,6 @@ impl Workspace {
     }
 
     /// **把一个字节块放进内容寻址存储，返回 `blob_hash`** ✓（第 1228 轮；外部 §176/177 要的 `put_blob`）
-    ///
-    /// 手写文件**不够**（服务端用的是 `RenderCodec`：落盘格式 `[0x00][TAG][body]`，
-    /// 裸 PNG 的第一个字节 `0x89` 会让 `decode` 返回 `None`）⇒ 所以必须由服务端自己写。
-    ///
     pub fn put_blob(&mut self, bytes: &[u8]) -> Result<String> {
         let persist = self.persist.as_ref().ok_or_else(|| {
             crate::tools::err_detail!(PreconditionFailed, "工作区没有持久化存储 ⇒ 不能写 blob（用 --root 启动才有）")
@@ -793,14 +693,11 @@ impl Workspace {
     }
 
     /// **统计 blob 的三级生命周期** ✓（设计 §6.3 ✓，只读 ✓）。
-    ///
     pub fn blob_lifecycle(&mut self, ttl_days: i64, now_ms: i64) -> Result<BlobLifecycle> {
         let known: Vec<String> = match &self.persist {
             Some(persist) => persist.list_documents()?,
             None => self.documents.keys().cloned().collect(),
         };
-        //     ① **所有文档**（`open_document`）② **所有原子 clone 进一份合并日志**
-        //     超过上限就**返回可重试的错误**，并在 `context.detail` 里给出**两个数字**
         const GC_MEMORY_BUDGET_DEFAULT_BYTES: u64 = 1_536 * 1_024 * 1_024; // 1.5 GiB
         let budget_bytes: u64 = std::env::var("YANSHI_GC_MEMORY_BUDGET_MB")
             .ok()
@@ -822,7 +719,6 @@ impl Workspace {
             .values()
             .map(|document| document.log().len() as u64)
             .sum();
-        // 估算口径 = 模块级 BYTES_PER_ATOM（与 C2 文档预算闸共用一份）。
         let estimate = (unloaded_atoms + loaded_atoms).saturating_mul(BYTES_PER_ATOM);
         if estimate > budget_bytes {
             return Err(crate::tools::err_detail!(ResourceExhausted, format!("blob_gc 需要把所有文档载入内存来算引用闭包 ⇒ 估算 **{} MB**（{} 个原子 × ≈100 KB/原子）超过本服务的上限 **{} MB** ⇒ **已拒绝，进程不会被 OOM 杀掉**。出路：① 先 `close_document` 掉不用的文档再跑；② 分阶段跑（关掉一批、跑一次）；③ 真的只需要**计划**时，给 `dry_run:true` 也要走同一条闸（本函数就是它）", estimate / (1_024 * 1_024), unloaded_atoms + loaded_atoms, budget_bytes / (1_024 * 1_024), )));
@@ -896,8 +792,6 @@ impl Workspace {
     }
 
     /// **回收已过 TTL 的孤儿 blob** ✓（设计 §6.3 ✓）。
-    ///
-    /// 引用一旦写进日志 ✓ 该 blob 就已进根集 ✓）。返回真正删掉的条数与字节 ✓。
     pub fn collect_orphan_blobs(&mut self, hashes: &[String]) -> Result<(usize, u64)> {
         let mut removed = 0usize;
         let mut freed = 0u64;
@@ -977,7 +871,6 @@ impl Workspace {
     }
 
     /// **开始一个事务** ✓（设计 777 只给了名字 ⇒ 语义见 `transactions` 字段的说明 ✓）。
-    ///
     pub fn begin_transaction(&mut self, doc_id: &str, session: &str) -> Option<ChangesetId> {
         let changeset = self.begin_changeset(doc_id, session)?;
         self.transactions
@@ -1006,7 +899,6 @@ impl Workspace {
     }
 
     /// **这个工作区会不会把偏好落盘** ✓（纯内存模式 ⇒ 否 ✓）。
-    ///
     pub fn is_file_backed(&self) -> bool {
         self.persist.is_some()
     }
@@ -1032,8 +924,6 @@ impl Workspace {
     }
 
     /// **合并写入偏好** ✓（`null` 表示**删掉这个键** ✓ —— 否则"清空收藏"只能靠写空数组 ✓，
-    ///
-    /// 纯内存模式**只改内存** ✓，但调用方能从返回里看出这一点 ✓（见工具层的 `persisted` ✓）。
     pub fn set_preferences(&mut self, values: &serde_json::Map<String, Value>) -> Result<Value> {
         for (key, value) in values {
             if value.is_null() {
@@ -1050,8 +940,6 @@ impl Workspace {
                 crate::tools::err_detail!(PreconditionFailed, format!("写不进偏好文件 {}：{error}", path.display()))
             })?;
         }
-        // 参考图是**用 `render_region` 产出**的 ✓ ⇒ 它天然落在"预览缓存"的管理范围里 ✓
-        //   `finish_mutation` → `render_region` → `evict_replaced_previews` → `remove` ✓）
         let mut pinned = std::collections::BTreeSet::new();
         if let Some(text) = self
             .preferences
@@ -1142,7 +1030,6 @@ impl Workspace {
     }
 
     /// **在飞操作登记表的共享句柄** ✓（外部测试报告 P1）。
-    ///
     pub fn inflight(&self) -> &Arc<InflightRegistry> {
         &self.inflight
     }
@@ -1170,10 +1057,7 @@ impl Workspace {
         session: &str,
     ) -> Result<&mut Document> {
         let doc_id = spec.doc_id.clone();
-        //   `attempt_root().join(&doc_id)` 落到 `/tmp/yanshi-attempts` **之外**；
-        //   持久层则会在 `doc_dir` 的 `debug_assert!` 上 panic（debug）或静默改道
         crate::persist::FileStore::validate_doc_id(&doc_id)?;
-        //   **⇒ 注意**：`new_document` **工具**那条路早有 `clamp(1, 65536)` ✓
         const MAX_CANVAS_EDGE: u32 = 16_384;
         const MAX_CANVAS_PIXELS: u64 = 1 << 28;
         if spec.width > MAX_CANVAS_EDGE || spec.height > MAX_CANVAS_EDGE {
@@ -1191,10 +1075,6 @@ impl Workspace {
                 return Err(crate::tools::err_detail!(PreconditionFailed, format!("文档 {doc_id} 已存在于磁盘")));
             }
         }
-        // 修前闸只接在 `open_document_inner` 里，新建走 `create_document` 全程
-        // （定位报告 §5 第 3 条）。新建文档磁盘原子数为 0、入量估算为 0，
-        // 注意顺序：先过闸、再创建——闸拒绝时新文档尚未创建，无半截状态；
-        // 闸里卸载的是**别的**文档，不含本 id。
         self.enforce_doc_budget_for_open(&doc_id)?;
         let document = Document::create(
             Arc::clone(&self.store),
@@ -1204,11 +1084,8 @@ impl Workspace {
             self.settings.clone(),
         )?;
         self.documents.insert(doc_id.clone(), document);
-        // C2：新建即载入、即「刚使用过」——记 LRU 序号。
         self.touch_doc(&doc_id);
         self.created += 1;
-        // 水位与落盘同步推进 ✓（旧写法自己循环 `append_atom` ✗ ⇒ 水位会停在 0 ⇒ 下次提交**重复追加** ✓）。
-        // 水位与落盘同步推进 ✓（旧写法自己循环 `append_atom` ✗ ⇒ 水位会停在 0 ⇒ 下次提交**重复追加** ✓）。
         self.flush_journal(&doc_id)?;
         if let Some(persist) = &self.persist {
             persist.save_meta(&DocumentMeta {
@@ -1230,8 +1107,6 @@ impl Workspace {
     }
 
     /// 复制一个文档为**新 id 的副本**（"另存为"）。
-    ///
-    /// 返回重放的原子数 ✓。
     pub fn duplicate_document(
         &mut self,
         from: &str,
@@ -1261,8 +1136,6 @@ impl Workspace {
     }
 
     /// **C2 预算读取**（期 2）：`YANSHI_DOC_MEMORY_BUDGET_MB`
-    /// （缺省 2048 MB）——沿 GC 闸形态：调用时现读、解析失败回退
-    /// 缺省（可调才可测；小内存部署可调低，宁可拒绝不被 OOM 杀）。
     pub(crate) fn memory_budget_bytes() -> u64 {
         std::env::var("YANSHI_DOC_MEMORY_BUDGET_MB")
             .ok()
@@ -1272,8 +1145,6 @@ impl Workspace {
     }
 
     /// **C2 数量护栏读取**（期 2）：`YANSHI_DOC_MAX_LOADED`
-    /// （缺省 64）——预算闸之外的第二道廉价护栏，防句柄泄漏型
-    /// 累积；软闸：无空闲文档可卸时放行，不把服务卡死。
     fn doc_max_loaded() -> usize {
         std::env::var("YANSHI_DOC_MAX_LOADED")
             .ok()
@@ -1283,9 +1154,6 @@ impl Workspace {
     }
 
     /// **#11 会话内存闸阈值读取**：`YANSHI_SESSION_MEMORY_WARN_MB`
-    /// （缺省 2048 MB）与 `YANSHI_SESSION_MEMORY_HARD_MB`（缺省
-    /// 4096 MB）——沿 C2 预算闸形态：调用时现读、解析失败回退
-    /// 缺省（可调才可测；以 8 GiB 容器为参照，小机器调低）。
     pub(crate) fn session_memory_warn_bytes() -> u64 {
         std::env::var("YANSHI_SESSION_MEMORY_WARN_MB")
             .ok()
@@ -1304,8 +1172,6 @@ impl Workspace {
     }
 
     /// **进程 RSS 字节**（#11 回执的参照量，不作判定）：Linux 下读
-    /// `/proc/self/statm` 第二字段 × 4096；非 Linux 返回 `None`
-    ///（与 `yanshi-http` 的 RSS 口径同源，方向反了不能复用那边的助手）。
     fn process_rss_bytes() -> Option<u64> {
         #[cfg(target_os = "linux")]
         {
@@ -1320,14 +1186,6 @@ impl Workspace {
     }
 
     /// 一份已载入文档的估算驻留：原子口径 + 渲染侧常驻缓存**实测**
-    /// （原子口径只计日志加状态加折叠；位图-heavy 文档的渲染缓存
-    /// 另行叠实测——设计 C2 的硬要求）。
-    ///
-    /// 修前这里只加 `bitmap_cache_stats().bytes`（位图约 5–15MB），4K 全配方
-    /// 文档估 ~17MB、实测 ~260MB ⇒ 2GB 预算下 30 个文档全程不触发卸载
-    /// （定位报告 §5 第 3 条）。现加 `renderer_retained_bytes()`（池保留 +
-    /// tile + 位图 + 区域块 + below/above + 蒙版 + 矢量光栅），估算与实测同量级，
-    /// 预算闸才能接住。`LoadedDocumentInfo.cache_bytes` 仍只报位图（字段语义不变）。
     fn estimate_loaded_doc_bytes(document: &Document) -> u64 {
         (document.atom_count() as u64)
             .saturating_mul(BYTES_PER_ATOM)
@@ -1335,15 +1193,6 @@ impl Workspace {
     }
 
     /// **#11 会话内存量度**（路线 A/B 的同一口径）：进程内全部已载入
-    /// 文档的磁盘原子日志字节（`atoms.jsonl` stat，O(1)）＋渲染侧
-    /// 实测保留字节之和。磁盘量度不用原子数 × 100 KiB（重位图文档
-    /// 高估约 5 倍）；进程 RSS 只作回执参照，不作判定。
-    ///
-    /// **成本口径**（实测）：`renderer_retained_bytes()` 不是纯 O(1)——
-    /// below/above tile 求和与编译蒙版求和遍历的是画布规模的有界
-    /// 集合（tile 数、蒙版数），不随会话原子数增长；其余分量是维护
-    /// 型计数器。提交路径每笔调用的成本与会话长度无关，不引入
-    /// O(N) 会话长度成本；路线 A 的附加仍按采样点，不逐笔放大回执。
     pub(crate) fn session_memory_status(&self) -> SessionMemoryStatus {
         let warn = Self::session_memory_warn_bytes();
         let hard = Self::session_memory_hard_bytes();
@@ -1377,8 +1226,6 @@ impl Workspace {
     }
 
     /// **#11 路线 A 采样**：成功提交后调用。量度每笔都算（成本与
-    /// 会话长度无关，见 `session_memory_status`），回执只在采样点
-    /// 附加：每 100 次成功提交，或级别距上次附加变化时。
     fn attach_session_memory_sample(&mut self, result: &mut CommitResult) {
         self.session_commits += 1;
         let status = self.session_memory_status();
@@ -1389,9 +1236,6 @@ impl Workspace {
     }
 
     /// **#11 路线 C 硬闸（单条）**：提交**之前**算量度，总量超过
-    /// 硬闸阈值即拒绝——不追加原子、不 journal（拒绝不丢已有工作）。
-    /// 拒绝形态复用 `ResourceExhausted`（与开文档闸、GC 闸同一哲学，
-    /// 不新设错误码）；detail 里给量度、阈值、出路。硬闸默认开启。
     fn check_session_memory_hard_gate(&self) -> Result<()> {
         let status = self.session_memory_status();
         if status.total_bytes > status.hard_bytes {
@@ -1403,9 +1247,6 @@ impl Workspace {
     }
 
     /// **#11 路线 C 硬闸（整批）**：整批先估算，超阈值整批拒绝，
-    /// 不做批内部分提交。增量口径 = 目标文档实测平均磁盘字节
-    /// （journal_len / 原子数；无原子时为 0）× 批原子数——批量
-    /// 提交的磁盘增长事先可算，不靠原子数 × 100 KiB 的高估口径。
     fn check_session_memory_hard_gate_for_batch(
         &self,
         doc_id: &str,
@@ -1433,8 +1274,6 @@ impl Workspace {
     }
 
     /// 文档是否「使用中」：有 inflight 操作、或有打开的
-    /// changeset / transaction ⇒ 预算卸载必须跳过（卸掉正在
-    /// 编辑的文档等于把用户手里的工作抽走）。
     fn document_is_busy(&self, doc_id: &str) -> bool {
         self.inflight.op(doc_id).is_some()
             || self
@@ -1455,7 +1294,6 @@ impl Workspace {
     }
 
     /// 选卸载候选：已载入文档里**最久未用且空闲**的一份（不含
-    /// `exclude`）；途经的 busy 文档逐个计数后跳过（跳过并计数，
     fn lru_idle_candidate(&mut self, exclude: &str) -> Option<String> {
         let mut by_age: Vec<(u64, String)> = self
             .documents
@@ -1475,20 +1313,15 @@ impl Workspace {
     }
 
     /// 执行一次预算卸载（纯内存动作：持久化在盘，下次打开从
-    /// 原子日志重载）并留痕。
     fn evict_document_for_budget(&mut self, doc_id: &str, reason: &str) {
         self.documents.remove(doc_id);
         self.doc_last_used.remove(doc_id);
         self.doc_evictions += 1;
         self.doc_last_eviction = Some((doc_id.to_owned(), reason.to_owned()));
-        // RSS 修复 paint-rss：只丢文档不归还堆，卸载的内存仍有 ~60% 滞留 arena
         yanshi_heap::release_heap_to_os();
     }
 
     /// **C2 预算闸**（期 2）：在真正装入一份**尚未载入**的文档
-    /// 之前调用。先过数量护栏（软），再过内存预算（硬）：估算
-    /// 总量超预算 ⇒ 按 LRU 卸载空闲文档腾位；全部不可卸载且仍
-    /// （不许硬开到 OOM，与 GC 闸同一处置哲学）。
     fn enforce_doc_budget_for_open(&mut self, incoming_doc_id: &str) -> Result<()> {
         let max_loaded = Self::doc_max_loaded();
         while self.documents.len() >= max_loaded {
@@ -1501,8 +1334,6 @@ impl Workspace {
             }
         }
         let budget_bytes = Self::memory_budget_bytes();
-        // 待载入文档按其磁盘原子数估算（位图缓存尚未产生，按 0）；
-        // 与 GC 闸一样先读一遍原子计数，不为估算另开近似通道。
         let incoming_atoms = match &self.persist {
             Some(persist) => persist
                 .load_atoms(incoming_doc_id)
@@ -1533,7 +1364,6 @@ impl Workspace {
     }
 
     /// **已载入文档的内存观测**（C2 只读出口）：每文档的原子数、
-    /// 估算驻留（与预算闸同源）、位图缓存实测、最近使用序号。
     pub fn loaded_documents(&self) -> Vec<LoadedDocumentInfo> {
         self.documents
             .iter()
@@ -1565,12 +1395,10 @@ impl Workspace {
     }
 
     /// 打开（或返回已打开的）文档：从磁盘加载日志并重建状态。
-    /// 供 `get_document` 以 `open_ms` 报出 ✓（**加载在工具开始之前 ⇒ 装不进 `total_ms`** ✗）。
     pub fn open_document(&mut self, doc_id: &str) -> Result<&mut Document> {
         crate::persist::FileStore::validate_doc_id(doc_id)?;
         let started = std::time::Instant::now();
         self.open_document_inner(doc_id)?;
-        // C2：打开即「使用」——刷新 LRU 序号（冷开、热开都算）。
         self.touch_doc(doc_id);
         let ms = started.elapsed().as_millis() as u64;
         let document = self.open_document_inner(doc_id)?;
@@ -1582,10 +1410,7 @@ impl Workspace {
 
     fn open_document_inner(&mut self, doc_id: &str) -> Result<&mut Document> {
         if !self.documents.contains_key(doc_id) {
-            // C2 预算闸（期 2）：装入前先腾位/拒绝——闸只对「新
-            // 装入」触发，已载入文档的热开不重复过闸。
             self.enforce_doc_budget_for_open(doc_id)?;
-            // 读代码只能把候选排到 `load_atoms`／`load_render`／`load_preview`／`load_meta`
             let timing = std::env::var_os("YANSHI_OPEN_TIMING").is_some();
             let mut marks: Vec<(&str, std::time::Instant)> = Vec::new();
             let mut mark = |name: &'static str| {
@@ -1603,10 +1428,6 @@ impl Workspace {
             let (atoms, base, render, preview) = match &self.persist {
                 Some(persist) => {
                     mark("load_atoms");
-                    //
-                    //
-                    //
-                    //   （或提交路径能区分"快照基座 ＋ tail" ✓）⇒ 那时**带着判据**（冷开 ⇒ 续写 ⇒ 层/对象/锚点
                     let (atoms, base) = (persist.load_atoms(doc_id)?, None);
                     mark("load_render");
                     let render = persist.load_render(doc_id)?;
@@ -1636,9 +1457,6 @@ impl Workspace {
             }
             document.set_atoms_read_on_open(atoms_len as u64);
             if let Some((seq, png)) = render {
-                // 打开即图片（14.5/6.2）：**复用持久化渲染**，不重放历史。
-                //
-                // `restore_persisted_render` **不解码像素** ✗（4K 解码实测 153.7s ✓）——
                 let hash = self.store.put(&png)?;
                 if timing {
                     mark("after_render_put");
@@ -1655,7 +1473,6 @@ impl Workspace {
                 }
                 document.restore_persisted_preview(seq, hash, &png);
             }
-            // 恢复令牌（12.7）。
             if let Some(persist) = &self.persist {
                 if timing {
                     mark("before_meta");
@@ -1698,9 +1515,6 @@ impl Workspace {
             let head = document.log().head_seq();
             document.set_journal_watermark(head);
             self.documents.insert(doc_id.to_owned(), document);
-            //
-            // 那条路**根本不经过 `import_project`** ✓（没有工具调用 ✓）⇒ 只有渲染器直接读 CAS ✓。
-            //
             let (replayed, unreplayable) = self.materialize_pending_replayable_blobs(doc_id)?;
             if replayed > 0 || unreplayable > 0 {
                 if let Some(document) = self.documents.get_mut(doc_id) {
@@ -1741,7 +1555,6 @@ impl Workspace {
     }
 
     /// **只读判断："这份文档已经存在"** ✓ —— **内存里已打开 ✓ 或磁盘上有它的目录 ✓**。
-    ///
     pub fn document_exists(&self, doc_id: &str) -> bool {
         let in_memory = self.documents.contains_key(doc_id);
         match &self.persist {
@@ -1751,7 +1564,6 @@ impl Workspace {
     }
 
     /// 可变文档引用。
-    /// GC 的输入：**所有文档**引用闭包的并集（安全），加上某个文档的日志/Manifest（分类诊断）。
     fn gc_inputs(
         &self,
         now: i64,
@@ -1765,12 +1577,6 @@ impl Workspace {
         for document in self.documents.values() {
             extra_roots.extend(document.gc_roots(now)?);
         }
-        // 磁盘文档：本进程未加载的已落盘文档，其日志引用同样是 GC 根。
-        // 只看内存会把它们引用的旧 blob 判成孤儿删掉（另一进程的文档再打开
-        // 就缺像素）。已在内存的跳过（上面已并入）；读日志失败时直接报错、
-        // 不回收——删数据不可逆，根集不明时宁可不删（fail-closed）。
-        // 日志引用是活跃 Manifest 的超集（Manifest 里的 blob 都来自某原子），
-        // 所以只并日志根就够了；钉住 blob 是纯内存状态、无落盘，不在本修复内。
         if let Some(persist) = &self.persist {
             for doc_id in persist.list_documents()? {
                 if self.documents.contains_key(&doc_id) {
@@ -1833,10 +1639,6 @@ impl Workspace {
     }
 
     /// **工作区级**孤儿回收（设计 6.3）：根集 = **所有文档**的日志引用闭包 ∪ 各自活跃 Manifest。
-    ///
-    /// 为什么必须跨文档：GC 按根集删除「孤儿」，而一个 blob 可能被**别的文档**引用。
-    /// 只按当前文档取根集会把其它文档引用的 blob 判成孤儿并删掉（数据丢失）。
-    /// 这一点由干跑实测发现：某工作区 280 个 blob 在单文档视角下**全部**显示为孤儿。
     pub fn collect_garbage(
         &self,
         now: i64,
@@ -1862,7 +1664,6 @@ impl Workspace {
     }
 
     /// **取可变文档引用** ✓（**只在内存里找** ✗ —— 不加载 ✓、不创建 ✓）。
-    ///
     pub fn document_mut(&mut self, doc_id: &str) -> Result<&mut Document> {
         self.documents.get_mut(doc_id).ok_or_else(|| {
             crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
@@ -1871,32 +1672,25 @@ impl Workspace {
 
     /// 关闭文档（释放内存；持久化内容保留）。
     pub fn close_document(&mut self, doc_id: &str) -> bool {
-        // C2：LRU 记账随文档一并摘除（序号本身单调，不复用）。
         self.doc_last_used.remove(doc_id);
         let removed = self.documents.remove(doc_id).is_some();
         if removed {
-            // RSS 修复 paint-rss：只丢文档不归还堆，关完仍有 ~60% 滞留 arena
             yanshi_heap::release_heap_to_os();
         }
         removed
     }
 
     /// **★ 重新从磁盘加载某文档（`--watch` 用 ✓，2026-10-15 ✓）★**
-    ///
-    /// ⇒ 之后工具侧再提交时按**自己的记账**发 `seq` ⇒ **可能撞号** ✗（两条不同原子共用一个 `seq` ✗）。
-    /// **没打开过也不报错** ✓（`close_document` 丢掉一个不存在的东西只是返回 `false` ✓）。
     pub fn reload_document(&mut self, doc_id: &str) -> Result<&mut Document> {
         self.close_document(doc_id);
         self.open_document(doc_id)
     }
     /// **诊断出口**：`disk_len_seen` 里还有多少条 ✓（第 767 轮，给判据用）
-    ///
     pub fn disk_len_cache_entries(&self) -> usize {
         self.disk_len_seen.len()
     }
 
     /// **真正删掉一份文档** ✓（原子日志与元数据从磁盘上一并移除 ✓）。
-    ///
     pub fn delete_document(&mut self, doc_id: &str) -> Result<Value> {
         if doc_id.is_empty()
             || doc_id.contains('/')
@@ -1925,10 +1719,6 @@ impl Workspace {
             .difference(&referenced_elsewhere)
             .map(|hash| hash.to_string())
             .collect();
-        // **跨服务误删防护**（GC 隔离分期）：`only_here` 是"只有这份文档引用"，
-        // 但"引用"只看**本进程**——别的服务刚 `put`、还没 `import` 的 blob
-        // 只删年龄 ≥ 门槛的；新鲜的留下来当孤儿，由 TTL GC 回收。
-        // `list()` 失败或 blob 不在清单里时宁可全留（fail-safe），不可误删。
         let now = yanshi_core::now_ms();
         let ages: std::collections::BTreeMap<String, i64> = self
             .store()
@@ -1957,7 +1747,6 @@ impl Workspace {
         if let Some(dir) = &dir {
             if persisted {
                 freed_bytes = directory_bytes(dir);
-                // 否则句柄仍指着已 unlink 的 inode，后续追加会"成功"写进一个谁也读不到的
                 if let Some(persist) = self.persist.as_ref() {
                     persist.close_journal_handle(doc_id);
                 }
@@ -1968,12 +1757,9 @@ impl Workspace {
         }
         let removed_from_memory = self.documents.remove(doc_id).is_some();
         if removed_from_memory {
-            // RSS 修复 paint-rss：与 `close_document` 同理——删完即归还一次堆
-            // （定位报告 §3.2：DELETE 删完仍滞留 59.5%，与 close 同形）。
             yanshi_heap::release_heap_to_os();
         }
         self.disk_len_seen.remove(doc_id);
-        //（上面已按年龄筛过：`deletable` 才进删除，新鲜的留在 `deferred_fresh` 里。）
         let (blobs_deleted, blob_bytes_freed) = self.collect_orphan_blobs(&deletable)?;
         Ok(json!({
             "ok": true,
@@ -1993,7 +1779,6 @@ impl Workspace {
     }
 
     /// **某一份文档引用到的 blob 集合** ✓（日志的引用闭包 ＋ 活跃 Manifest ✓）。
-    ///
     fn document_blob_roots(
         &self,
         doc_id: &str,
@@ -2013,7 +1798,6 @@ impl Workspace {
     }
 
     /// **除 `skip` 之外，整个工作区引用到的 blob** ✓
-    ///
     fn referenced_blobs_except(
         &self,
         skip: Option<&str>,
@@ -2139,7 +1923,6 @@ impl Workspace {
     }
 
     /// **`commit` 的带计时版本** ✓（外部测试报告 P2）：分项耗时写进 `phases` ✓（微秒 ✓）。
-    ///
     pub fn commit_timed(
         &mut self,
         doc_id: &str,
@@ -2148,9 +1931,7 @@ impl Workspace {
         owner: bool,
         phases: &mut CommitPhases,
     ) -> Result<CommitResult> {
-        // **#11 路线 C**：硬闸在提交之前（先算量度再落原子；拒绝不追加原子、不 journal）。
         self.check_session_memory_hard_gate()?;
-        // 旧写法 `commit_as_timed(...)?` 会**短路掉落盘** ⇒ 那条原子只在内存 ✗ ⇒ 重开就没了 ✓。
         let attempt = {
             let document = self.document_mut(doc_id)?;
             document.commit_as_timed(atom, actor, owner, None, phases)
@@ -2194,11 +1975,9 @@ impl Workspace {
         changeset_id: ChangesetId,
         phases: &mut CommitPhases,
     ) -> Result<Vec<CommitResult>> {
-        // **#11 路线 C**：整批先估算再落原子，超阈值整批拒绝（不做批内部分提交）。
         self.check_session_memory_hard_gate_for_batch(doc_id, atoms.len())?;
         let mut results = Vec::with_capacity(atoms.len());
         for atom in atoms {
-            // **同 `commit_timed` 的规矩** ✓：先落盘（按水位 ✓）再传播提交结果 ⇒
             let attempt = {
                 let document = self.document_mut(doc_id)?;
                 document.commit_as_timed(atom, actor, owner, Some(changeset_id.clone()), phases)
@@ -2238,7 +2017,6 @@ impl Workspace {
     }
 
     /// **只渲染某一层，透明底** ✓（笔刷本层底图用 ✓）—— 语义见 `Document::render_region_layer_rgba` ✓。
-    /// 与 `render_region_raw_layer` 不同：那条叠文档背景，空层会取回不透明白底；
     pub fn render_region_layer_rgba(
         &mut self,
         doc_id: &str,
@@ -2262,11 +2040,6 @@ impl Workspace {
     }
 
     /// 渲染区域。
-    ///
-    /// 只有覆盖整幅画布的渲染才落盘为「HEAD 渲染缓存」（14.5 打开即图片）；
-    /// 局部 dirty 渲染虽然也进 CAS，但不会覆盖文档级缓存。
-    /// 渲染区域并返回原始 RGBA8（供 `patch` 抓取源像素；不触碰渲染缓存状态）。
-    ///
     pub fn render_region_raw(&mut self, doc_id: &str, bbox: Bbox) -> Result<(u32, u32, Vec<u8>)> {
         self.render_region_raw_with_lod(doc_id, bbox, 0)
     }
@@ -2305,15 +2078,12 @@ impl Workspace {
     }
 
     /// **渲染区域、完成 job，但既不编码也不落盘** ✓（第 5 轮 ✓，P0 预览解耦 ✓）。
-    ///
     pub fn render_region_complete_jobs(&mut self, doc_id: &str, bbox: Bbox) -> Result<()> {
         let document = self.document_mut(doc_id)?;
         document.render_region_complete_jobs(bbox)
     }
 
     /// 变更后预览：降采样渲染并返回可展示的预览（P-01 M1 ✓）。
-    ///
-    /// 都写会把"落后基座"提前刷成 HEAD、破掉冷启动复用的增量前提
     pub fn render_region_preview(&mut self, doc_id: &str, bbox: Bbox) -> Result<RenderedPreview> {
         let document = self.document_mut(doc_id)?;
         document.render_region_preview(bbox)
@@ -2339,7 +2109,6 @@ impl Workspace {
     }
 
     /// **★ 单层缩略图预览（不污染文档级缓存）✗ ★**（第 185 轮 ✓）。
-    ///
     pub fn render_region_layer(
         &mut self,
         doc_id: &str,
@@ -2351,8 +2120,6 @@ impl Workspace {
     }
 
     /// **最近一次渲染里被跳过的东西** ✓（裸像素出口的告警通道 ✓，见
-    ///
-    /// **为什么需要它** ✗：`render_region_raw` / `render_region_raw_layer` 的返回类型是
     pub fn last_render_warnings(&self, doc_id: &str) -> Vec<String> {
         self.document(doc_id)
             .map(|document| document.last_render_warnings().to_vec())
@@ -2360,10 +2127,6 @@ impl Workspace {
     }
 
     /// **最近一次渲染里缺失的本体 blob 哈希**（期 2 块 3，P2-11）。
-    ///
-    /// 与 `last_render_warnings` **同一条 funnel**（`Document::note_render_stats`
-    /// 里一起记）：告警是人读的句子，这里是机读的哈希 —— `export_png`
-    /// 靠它判定「缺的是本体还是派生」，**不解析告警文本**（人话会变，哈希不会）。
     pub fn last_missing_blobs(&self, doc_id: &str) -> Vec<String> {
         self.document(doc_id)
             .map(|document| document.last_missing_blobs().to_vec())
@@ -2371,12 +2134,6 @@ impl Workspace {
     }
 
     /// **导入一个 `.yanshi` 工程包** ✓（真实用户报过的另一半 ✓：导出有了 ✓，导入一直没有 ✗）。
-    ///
-    /// 包内 atoms.jsonl 的有效 Bake 集合（导入策略检查用）：按全日志
-    /// compute_suppressed 算有效集，每层取 seq 最大的有效 Bake（不分种类，
-    /// 文档级原子按条目展开）；原子 JSON 损坏行按 Value 保守识别为有效
-    /// （不因解析失败放过一个历史 Blob）。
-    /// 返回 `(layer_id, bake_seq, up_to_seq, blob_hash, flatten_mask)`。
     fn effective_bake_blobs_in_package(
         atoms_text: &str,
     ) -> (Vec<yanshi_core::Atom>, Vec<yanshi_core::bake::BakeBlobRef>) {
@@ -2392,7 +2149,6 @@ impl Workspace {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
                         let kind = value.get("kind").and_then(|v| v.as_str()).unwrap_or("");
                         if kind == "bake_document" {
-                            // 文档级原子按条目展开为多行（与正常解析路径同口径）。
                             let payload = value.get("payload");
                             let seq = value.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
                             if let Some(layers) = payload
@@ -2526,15 +2282,11 @@ impl Workspace {
     }
 
     /// 导入工程包（默认口径：缺有效压平基底 Blob 时直接拒绝导入；
-    /// 要重放自愈请用 [`Self::import_project_with_policy`] 并传
-    /// `missing_blob_policy="replay_and_heal"`）。
     pub fn import_project(&mut self, bytes: &[u8], requested: Option<&str>) -> Result<Value> {
         self.import_project_with_policy(bytes, requested, "error")
     }
 
     /// 带缺失 Blob 策略的导入（第二轮第 4 条）：`missing_blob_policy` 缺省
-    /// `"error"`；显式 `"replay_and_heal"` 时在打开文档后对缺失的有效 Bake
-    /// 基底做一次日志重放自愈（严格 SHA 校验，不一致直接报错，不顶替）。
     pub fn import_project_with_policy(
         &mut self,
         bytes: &[u8],
@@ -2562,7 +2314,6 @@ impl Workspace {
             } else if path == "meta.json" {
                 meta_text = Some(String::from_utf8_lossy(&entry.bytes).into_owned());
             } else if path == "render.png" {
-                // **seq 缺省 0** ✓，随后若包里有 `render.seq` 就覆盖它 ✓
                 void_seq(&mut render, 0, entry.bytes.clone());
             } else if path == "render.seq" {
                 let text = String::from_utf8_lossy(&entry.bytes);
@@ -2599,8 +2350,6 @@ impl Workspace {
         if self.document_exists(&doc_id) {
             return Err(crate::tools::err_detail!(Conflict, format!("文档 {doc_id} 已经存在 ⇒ **不会覆盖** ✗ ⇒ 请换一个 doc_id（或先把它删掉 / 移走 ✓）" )));
         }
-        //
-        //
         if !blobs.is_empty() {
             match blob_encoding.as_deref() {
                 Some(PACKAGE_BLOB_ENCODING) => {}
@@ -2627,10 +2376,6 @@ impl Workspace {
             }
             restored += 1;
         }
-        // **bake 缺失 Blob 策略**（第二轮第 4 条）：在写 atoms.jsonl 与
-        // open_document **之前**检查包内有效 BakeLayer 集合；此时 CAS 已 put
-        // 不留半成品文档。`replay_and_heal` 在此先行重放验哈希，失败同样在
-        // 落盘前报错；成功后才继续落盘与打开。
         let (baked_blobs_healed, replayed_ms, replayed_atom_count) = {
             let store = self.store();
             let (all_atoms, effective_bakes) = Self::effective_bake_blobs_in_package(&atoms_text);
@@ -2662,10 +2407,6 @@ impl Workspace {
             let started = std::time::Instant::now();
             if missing_blob_policy == "replay_and_heal" {
                 for bake in &missing {
-                    // 重放子集含更早 Bake（只排除目标 Bake 本身，不分种类）：
-                    // 压平后变换瞄准基底对象，排除全部 Bake 会使变换失 target、
-                    // 哈希恒不一致（与 tools_bake::replay_baked_blob 同一修法，
-                    // 见该处注释）。
                     let subset: Vec<yanshi_core::Atom> = all_atoms
                         .iter()
                         .filter(|atom| {
@@ -2763,11 +2504,6 @@ impl Workspace {
     }
 
     /// **把省掉的"可重放位图"按日志重跑回来** ✓（`export_project` 的另一半 ✓）。
-    ///
-    /// **两条路都要它** ✓：① `import_project` 走工具导入 ✓；② **把包解开到 `--root/`**
-    /// （README 的还原方式 ✓）**完全不经过工具层** ✗ ⇒ 只有 `open_document` 这一处能兜住 ✓。
-    ///
-    /// **返回值**：`(补回来的条数, 补不回来的条数)` ✓（第 942 轮 ✓）。
     fn materialize_pending_replayable_blobs(&mut self, doc_id: &str) -> Result<(usize, usize)> {
         let store = self.store();
         let (pending, mut unreplayable): (Vec<(yanshi_core::BlobHash, serde_json::Value)>, usize) = {
@@ -2775,10 +2511,6 @@ impl Workspace {
                 return Ok((0, 0));
             };
             let mut pending = Vec::new();
-            // 照片 / 媒体原子根本没有 `source`，读画布笔刷的配方也不可重放 ——
-            // 只堵了有配方那条路；无配方本体缺失同样是真实丢失，必须进
-            // `unreplayable`，不能跳过。计数按引用原子数（与 `replayed` 同口径，
-            // 不是去重后的哈希数 —— `verify_package` 那边才是去重计数）。
             let mut unreplayable = 0usize;
             for atom in document.log().iter() {
                 let payload = &atom.payload;
@@ -2805,8 +2537,6 @@ impl Workspace {
             (pending, unreplayable)
         };
         let mut replayed = 0usize;
-        // （`unreplayable` 已在上面的收集段声明：有配方重放失败与无配方缺失
-        // 都进同一个计数，见收集段注释。）
         for (hash, source) in pending {
             match crate::tools::replay_brush_bitmap(self, doc_id, &source) {
                 Ok(bytes) if yanshi_core::BlobHash::from_bytes(&bytes) == hash => {
@@ -2820,8 +2550,6 @@ impl Workspace {
     }
 
     /// **纹理缓存目录** ✓（`<root>/textures` ✓ —— **不入 git** ✗）。
-    ///
-    /// 而**工具**负责把它**列出来**给 MCP 与 Web 用 ✓（能力在工具层 ⇒ 两边同时可用 ✓）。
     pub fn texture_cache_dir(&self, dir: Option<&str>) -> Result<std::path::PathBuf> {
         let Some(persist) = self.persist.as_ref() else {
             return Err(crate::tools::err_detail!(PreconditionFailed, "纹理缓存需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它们"));
@@ -2834,16 +2562,13 @@ impl Workspace {
     }
 
     /// **指定随发行包发布的资产根目录** ✓（仓库里是 `assets/` ✓；包内是 `share/yanshi` ✓）。
-    ///
     pub fn with_assets_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.assets_dir = dir;
         self
     }
 
     /// **列出某类资产** ✓（`kind` ∈ `brush` / `texture` / `palette` ✓）。
-    ///
     pub fn list_assets(&self, kind: &str) -> Result<Vec<TextureEntry>> {
-        // `assets/brushes` 里的 `CASE-NOTES.md` 与 `LICENSE-CC0.txt` 也被当成笔刷列出来 ✓
         let (sub, extensions) = asset_layout(kind)?;
         let mut found: Vec<TextureEntry> = Vec::new();
         let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -2876,14 +2601,11 @@ impl Workspace {
     }
 
     /// **纹理** ✓ = `list_assets("texture")` 的薄包装 ✓。
-    ///
-    /// **为什么保留它** ✓：`list_textures` 是**已经交付并测过**的工具 ✓，
     pub fn list_textures(&self, _dir: Option<&str>) -> Result<Vec<TextureEntry>> {
         self.list_assets("texture")
     }
 
     /// **导入一件资产** ✓（笔刷 / 纹理 / 调色板 ✓）—— **MCP 与 Web 共用这一个入口** ✓。
-    ///
     pub fn import_asset(
         &self,
         kind: &str,
@@ -2919,7 +2641,6 @@ impl Workspace {
     }
 
     /// **把资产名解析成实际文件路径** ✓（**缓存优先、内置其次** ✓ —— 与列举时的优先级一致 ✓）。
-    ///
     pub fn resolve_asset(&self, kind: &str, name: &str) -> Result<std::path::PathBuf> {
         let (sub, _) = asset_layout(kind)?;
         let clean = asset_file_name(name)?;
@@ -2954,8 +2675,6 @@ impl Workspace {
     }
 
     /// **读一个调色板的颜色** ✓（`.gpl` / `.kpl` / `.json` ✓）—— **MCP 与 Web 共用这一个入口** ✓。
-    ///
-    /// **这里返回全部** ✓ —— 截断与"截断了没有"归**工具层**报 ✓
     pub fn palette_colors(&self, name: &str) -> Result<Vec<PaletteColor>> {
         let path = self.resolve_asset("palette", name)?;
         let text = std::fs::read_to_string(&path).map_err(|error| {
@@ -2975,7 +2694,6 @@ impl Workspace {
         if colors.is_empty() {
             return Err(crate::tools::err_detail!(PreconditionFailed, format!("{} 里没解析出任何颜色 ⇒ 多半不是这两种格式", path.display() )));
         }
-        // **不在内核里截断** ✓：截断与"截断了没有"都归**工具层**报 ✓
         Ok(colors)
     }
 
@@ -2989,9 +2707,6 @@ impl Workspace {
     }
 
     /// **把一份文档打成 `.yanshi` 工程包** ✓（真实用户提的缺口 ✓）。
-    ///
-    /// （同参数、空画布 vs 绿底 ⇒ 6.2% 字节不同 ✓；真实 4K 工程 369/376 条 `source` 正是这种 ✓）
-    ///
     pub fn export_project(
         &mut self,
         doc_id: &str,
@@ -3001,7 +2716,6 @@ impl Workspace {
         if !matches!(blob_bundle_mode, "frontier" | "all_history") {
             return Err(crate::tools::err_detail!(InvalidArgument, "blob_bundle_mode 只接受 frontier（默认：完整原子日志 + 当前折叠必需的活跃 Blob）或 all_history（连同被新 Bake 或 Undo 遮蔽的历史 Blob 全量打包）"));
         }
-        //
         let dir = self.persist.as_ref().map(|persist| persist.doc_dir(doc_id));
         let _e3_t0 = std::time::Instant::now();
         let _e3 = |tag: &str| {
@@ -3023,7 +2737,6 @@ impl Workspace {
             })?,
             None => self.in_memory_atoms_jsonl(doc_id)?,
         };
-        //
         _e3("read_atoms");
         let mut wanted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut tile_wanted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -3036,8 +2749,6 @@ impl Workspace {
             }
             match serde_json::from_str::<serde_json::Value>(line) {
                 Ok(atom) => {
-                    //
-                    //
                     if let Some(blobs) = atom
                         .get("refs")
                         .or_else(|| atom.get("payload").and_then(|payload| payload.get("refs")))
@@ -3070,11 +2781,6 @@ impl Workspace {
             }
         }
         _e3("parse_and_collect");
-        // **bake frontier 分流**（第二轮第 9 条）：只剔除“历史 Bake Blob”——
-        // 日志中有 Bake 引用（单层或文档级条目）、但不在有效集内、且未被
-        // 任何存活对象引用的那部分；其余历史 blob（旧笔触位图等）不受本参数
-        // 影响，仍走下面的可重放判定。有效集按全日志 compute_suppressed 算
-        // （与折叠同源）。
         let mut frontier_omitted_historical_blobs = 0usize;
         if blob_bundle_mode == "frontier" {
             let mut all_bake_hashes: std::collections::BTreeSet<String> =
@@ -3100,8 +2806,6 @@ impl Workspace {
                     }
                     all_atoms.push(atom);
                 } else if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-                    // 原子 JSON 损坏时仍按 Value 保守识别（当作有效 Bake 参与检查，
-                    // 不因解析失败就悄悄放过一个历史 Blob）。
                     let kind = value.get("kind").and_then(|v| v.as_str()).unwrap_or("");
                     if kind == "bake_layer" {
                         if let Some(hash) = value
@@ -3205,16 +2909,10 @@ impl Workspace {
             });
         }
         let head = self.document_mut(doc_id)?.head_seq();
-        // 导入端本来就把 `render.png` 当**可选** ✓（`Option` ✓，缺省空 ✓）⇒ 去掉它**向后兼容** ✓。
         entries.push(crate::archive::TarEntry {
             path: "render.seq".to_owned(),
             bytes: head.to_string().into_bytes(),
         });
-        // ＝ `yanshi_render::png::zlib_compress_best` / `zlib_decompress` ✓）。
-        //
-        // 由 `crates/yanshi-core/tests/blob_codec.rs` 与 `crates/yanshi-render/src/png.rs` 的
-        //
-        //
         entries.push(crate::archive::TarEntry {
             path: "blobs.encoding".to_owned(),
             bytes: PACKAGE_BLOB_ENCODING.as_bytes().to_vec(),
@@ -3225,7 +2923,6 @@ impl Workspace {
         let mut packed_bytes = 0usize;
         let mut omitted = 0usize;
         let mut kept_no_recipe = 0usize;
-        // （`kept_no_recipe=3`／本机 `omitted=2`）**读不出方向** ✗ ⇒ 每类原因分别记数 ✓。
         let mut kept_no_recipe_reasons: std::collections::BTreeMap<&'static str, usize> =
             Default::default();
         let mut kept_mismatch = 0usize;
@@ -3233,20 +2930,13 @@ impl Workspace {
         let mut missing: Vec<String> = Vec::new();
         let mut missing_body = 0usize;
         let mut missing_derived = 0usize;
-        // **B 期项 7/8**：按设计未装包的派生总数（见 `ExportStats::derived_not_packaged`）。
         let mut derived_not_packaged = 0usize;
-        // **缺席本体的裸哈希**（与上面 `missing` 里的人话清单并存）：
-        // `verify_package` 靠它区分「存储里就没有」（真缺）与「导出时有意省掉」
-        // （`omitted`）—— 只看计数分不出来，必须有名有姓的清单。
-        // 写进包里 `BUILD-INFO` 的 `missing_blobs:` 行（期 2 块 3，D2）。
         let mut missing_hashes: Vec<String> = Vec::new();
         _e3("pack_headers");
         for hash_text in &wanted {
             let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
                 crate::tools::err_detail!(InvalidArgument, format!("日志里有一个不合法的 blob 引用：{hash_text}"))
             })?;
-            // ⇒ 即使这张位图随后被**省掉**（`omitted` ✓），也先把**整张位图的字节**
-            //
             if !include_bitmaps {
                 let all_replayable = refs_by_blob.get(hash_text).is_some_and(|payloads| {
                     !payloads.is_empty()
@@ -3262,8 +2952,6 @@ impl Workspace {
                         .find_map(crate::tools::payload_brush_source)
                         .cloned()
                         .unwrap_or(Value::Null);
-                    //
-                    //
                     let proof_key = export_proof_key(self, &source, &hash);
                     if let Some(key) = &proof_key {
                         if export_proof_lookup(key) {
@@ -3319,13 +3007,10 @@ impl Workspace {
             });
             blob_count += 1;
         }
-        // —— 渲染时索引取不到就落回整幅路（`render.rs` 的分块路取不到索引 ⇒
         for hash_text in &tile_wanted {
             if wanted.contains(hash_text) {
                 continue;
             }
-            // **B 期项 7/8**：只要是 tile 引用而非本体引用，导出时就按设计不装包——
-            // 无论存储里在不在，都先计入本栏；存储缺失的那部分另由 `missing_derived` 数。
             derived_not_packaged += 1;
             let hash: yanshi_core::BlobHash = hash_text.parse().map_err(|_| {
                 crate::tools::err_detail!(InvalidArgument, format!("日志里有一个不合法的 tile 引用：{hash_text}"))
@@ -3337,10 +3022,6 @@ impl Workspace {
         if missing_body > 0 {
             return Err(crate::tools::err_detail!(ReferenceNotFound, format!("工程包缺本体 blob ⇒ 无法导出（missing_body={missing_body}，missing_derived={missing_derived}）⇒ 补齐被引用的本体 blob 再导出；只缺派生 tile 时仍可导出" )));
         }
-        // **机读行（期 2 块 3，D2）**：`verify_package` 的 `omitted≠missing`
-        // 判定要读它们 —— `include_bitmaps` 决定「省掉」合不合法，
-        // `missing_blobs:` 逐行记导出时存储里就没有的本体（老包没有这两行
-        // 时，`verify_package` 一律按「真缺」保守处理）。
         let missing_lines = missing_hashes
             .iter()
             .map(|hash| format!("missing_blobs: {hash}\n"))
@@ -3352,7 +3033,6 @@ impl Workspace {
             .join("|");
         entries.push(crate::archive::TarEntry {
             path: "BUILD-INFO".to_owned(),
-            // **版本与 commit 一起进包** ✓（用户提过的排查需求 ✓）：拿到包就知道是哪一版产的 ✓。
             bytes: format!(
                 "name: yanshi\ndoc_id: {doc_id}\nhead_seq: {head}\nblobs: {blob_count}\n\
                  blobs_omitted_replayable: {omitted}\n\
@@ -3414,7 +3094,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **把一张"整幅"PNG 存成渲染缓存** ✓（`render.png` + `render.seq` ✓，"打开即图片" 14.5 ✓）。
-    ///
     fn in_memory_atoms_jsonl(&self, doc_id: &str) -> Result<String> {
         let document = self.documents.get(doc_id).ok_or_else(|| {
             crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
@@ -3451,7 +3130,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **把一张"整幅"PNG 存成渲染缓存** ✓（`render.png` + `render.seq` ✓，"打开即图片" 14.5 ✓）。
-    ///
     pub fn cache_full_frame_png(&mut self, doc_id: &str, png: &[u8]) -> Result<()> {
         let head = self.document_mut(doc_id)?.head_seq();
         if let Some(persist) = &self.persist {
@@ -3482,8 +3160,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **★ 查询某文档的预览状态 ✓ ★**（第 589 轮 ✓）。
-    ///
-    /// ⇒ **∴ 下一轮**把"未就绪"那一段换成**入队 ＋ 返回 `Pending`**✗（**设计文档第九节 ✓**）。
     pub fn preview_state(&mut self, doc_id: &str, size: DocThumbSize) -> Result<PreviewState> {
         if self.document_thumbnail_is_current(doc_id) {
             if let Some(url) = self
@@ -3496,8 +3172,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
         if matches!(size, DocThumbSize::Skip) {
             return Ok(PreviewState::Unavailable);
         }
-        // **★ ④ 首次：入队 ＋ 返回 `Pending` ✓（**不渲染 ✗**）★**（第 594 轮 ✓）——
-        // **∴ 响应立刻返回 ✓**；**而**下一次提交收尾**的 `run_pending_jobs`（**只要 `pending()` 非空
         let now = yanshi_core::now_ms();
         match self.preview_pending_at.get(doc_id).copied() {
             Some(started) if now - started < PREVIEW_PENDING_GRACE_MS => Ok(PreviewState::Pending),
@@ -3508,7 +3182,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                     .map(PreviewState::Ready)
                     .unwrap_or(PreviewState::Unavailable))
             }
-            // **首次 ⇒ 入队 ＋ 记时 ＋ 返回 `Pending` ✓**。
             None => {
                 if let Some(doc) = self.documents.get_mut(doc_id) {
                     doc.mark_preview_pending("server:preview".to_owned());
@@ -3527,8 +3200,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **★ 标记「预览已推迟过一次」✗ 并返回**之前**是否已推迟**✗ ★**（**第 247 轮 ✓）
-    ///
-    /// **∴ 文档不在时 ✗**：**按「已经推迟过」返回**✗（**∴ 于是**照旧走就地路 ✓）
     pub fn mark_preview_deferred(&mut self, doc_id: &str) -> bool {
         self.document_mut(doc_id)
             .map(|d| d.mark_preview_deferred())
@@ -3536,7 +3207,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **确保文档缩略图存在 ✓**（**按需生成并落盘 ✓**；**已是最新 ⇒ 直接返回已存 URL ✓**）。
-    /// **⚠️ 返回值**：**`Option<String>` ＝ URL ✓｜`None` ＝ `Skip`（**调用方明确不要图 ✓**）** ——
     pub fn ensure_document_thumbnail(
         &mut self,
         doc_id: &str,
@@ -3544,7 +3214,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     ) -> Result<Option<String>> {
         {
             let document = self.document_mut(doc_id)?;
-            // 只有与 HEAD 一致的缩略图才算「打开即图片」的缓存；落后则重新生成。
             if document.document_thumbnail_is_current() {
                 if let Some(url) = document.document_thumbnail_url() {
                     return Ok(Some(url));
@@ -3572,7 +3241,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **把当前文档预览落盘** ✓（若它已与 HEAD 一致 ✓）——「打开即图片」的写入端 ✓。
-    ///
     pub fn cache_document_preview(&mut self, doc_id: &str) -> Result<()> {
         let Some(persist) = self.persist.clone() else {
             return Ok(());
@@ -3605,7 +3273,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// 发放令牌并持久化（12.7）；返回 `(令牌, 被淘汰的旧令牌数)` ✓（审计 P2-1）。
-    ///
     pub fn issue_token(
         &mut self,
         doc_id: &str,
@@ -3626,8 +3293,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// 吊销令牌（审计 H-2）：**内存与 `meta.json` 同步删除** ✓ ⇒ 重启后不会复活 ✓。
-    ///
-    /// 返回 `(是否真的删掉了, 剩余令牌数)`：前者让调用方区分「吊销成功」与「本来就没有」✗。
     pub fn revoke_token(&mut self, doc_id: &str, token: &CapabilityToken) -> Result<(bool, usize)> {
         let (removed, remaining) = {
             let document = self.document_mut(doc_id)?;
@@ -3641,14 +3306,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// 鉴权（决定提交时的 actor 与权限）。
-    ///
-    /// 文档若尚未打开但磁盘存在，会先按需加载（含 token 恢复，12.7）——
-    /// HTTP/WS 请求带着 token 打进来时不该因为进程刚重启就失败。
-    ///
-    /// 旧实现无条件先 `load_atoms`（读盘解析整份日志）＋ `open_document`（全量折叠 ＋
-    /// 与已修的 P0-1 同类（副作用跑在闸前），只是漏在**读**路径上。
-    /// 现在远端请求先用 **meta.json 浅探针**查令牌表（令牌本来就在 meta 里，不需要折叠），
-    /// 通过后才付打开的代价；本地传输（stdio／进程内，受信）维持旧顺序。
     pub fn authorize(
         &mut self,
         doc_id: &str,
@@ -3666,15 +3323,12 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
                     self.open_document(doc_id)?;
                 }
             } else {
-                // 后面的全量打开只有已认证的请求才能触发。
                 let Some(token) = token else {
                     return Err(crate::tools::err_detail!(PermissionDenied, "缺少 capability token"));
                 };
                 if !self.token_known_on_disk(doc_id, token)? {
                     return Err(crate::tools::err_detail!(PermissionDenied, "capability token 无效或已吊销"));
                 }
-                // **如实说边界**：浅探针防的是「**无效令牌免费触发重活**」；
-                // 持**有效令牌**的请求仍要付一次冷开——那是它本来就该付的。
                 self.open_document(doc_id)?;
             }
         }
@@ -3685,7 +3339,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// 令牌是否在该文档 `meta.json` 的令牌表里（[`Workspace::authorize`] 的浅探针）。
-    ///
     fn token_known_on_disk(&self, doc_id: &str, token: &CapabilityToken) -> Result<bool> {
         let Some(persist) = &self.persist else {
             return Ok(false);
@@ -3708,9 +3361,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// 文档数量。
-    /// 汇总所有已打开文档的渲染缓存统计（`/health` 用）。
-    ///
-    /// 分组数顶到 `BELOW_SIG_GROUPS` 上限"，从而判断淘汰策略有没有生效的机会。
     pub fn below_groups_count(&self) -> usize {
         yanshi_render::render::below_groups_count()
     }
@@ -3721,9 +3371,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **below 复用的累计次数**（所有文档求和）—— 与 `below_missing_count`/`below_wanted_count`
-    /// 配对，判据据此算自洽性。
-    ///
-    /// => 规矩见 `AGENTS.md`：新增方法要插在**整段文档注释之前**。
     pub fn below_reuse_count(&self) -> usize {
         self.documents.values().map(|d| d.below_reuse_count()).sum()
     }
@@ -3745,7 +3392,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **★ 某一个文档的 below 复用计数 ✓ ★**（第 535 轮 ✓）：**只读转发 ✓**。
-    ///
     pub fn document_below_tiles(&self, doc_id: &str) -> (usize, usize, usize, usize) {
         self.document(doc_id)
             .map(|d| d.below_tiles())
@@ -3767,7 +3413,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **★ 某一个文档的 `above` 复用计数 ✓ ★**（第 704 轮 ✓）：**只读转发 ✓**。
-    ///
     pub fn document_above_reuse_count(&self, doc_id: &str) -> usize {
         self.document(doc_id)
             .map(|d| d.above_reuse_count())
@@ -3787,7 +3432,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **★ 区域字节缓存的命中／未命中（**全文档求和 ✓）✗ ★**（**第 247 轮 ✓）
-    ///
     pub fn region_cache_hits_misses(&self) -> (u64, u64, u64, u64) {
         let mut hits = 0u64;
         let mut misses = 0u64;
@@ -3830,9 +3474,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// 所有已打开文档的像素缓冲**估算上界**（按「每层整幅 RGBA8」计）。
-    ///
-    /// 注意这是**上界**而非实测：图层实际存的是矢量/原子描述，只有在渲染成栅格时才占用
-    /// 相应内存（实测 4K/10 图层 RSS 约 0.08GB，而该估算为 0.63GB）。命名上明确 `estimate`。
     pub fn pixel_bytes_estimate(&self) -> usize {
         self.documents
             .values()
@@ -3897,8 +3538,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **落盘这份文档日志里"还没在盘上"的全部原子，再存快照** ✓。
-    ///
-    /// 而**冲突拒绝**这条路径在返回 Err **之前**已经把冲突图层原子追加进了日志 ✓
     fn journal(&mut self, doc_id: &str) -> Result<()> {
         self.flush_journal(doc_id)?;
         let Some(persist) = &self.persist else {
@@ -3917,7 +3556,6 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
     }
 
     /// **把 `journal_watermark + 1 ..= head_seq` 的原子逐条落盘** ✓（`journal` 的落笔部分 ✓）。
-    ///
     pub fn sync_next_seq_from_disk(&mut self, doc_id: &str) -> Result<()> {
         let Some(persist) = &self.persist else {
             return Ok(());
@@ -4017,7 +3655,6 @@ fn void_seq(slot: &mut Option<(u64, Vec<u8>)>, seq: u64, png: Vec<u8>) {
 }
 
 /// **读工作区的偏好文件** ✓（不存在 / 坏了 ⇒ **空表** ✓，并且**不报错** ✓）。
-///
 fn read_preferences(persist: &FileStore) -> BTreeMap<String, Value> {
     let path = persist.root().join("preferences.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -4030,7 +3667,6 @@ fn read_preferences(persist: &FileStore) -> BTreeMap<String, Value> {
 }
 
 /// **一个目录下所有文件的字节数** ✓（只用于删除回执里那句"释放了多少" ✓）。
-///
 fn directory_bytes(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -4050,7 +3686,6 @@ fn directory_bytes(dir: &std::path::Path) -> u64 {
 }
 
 /// **落盘但没载入的 Stash 引用到的 blob** ✓（`<root>/stash/*.json` ✓）。
-///
 fn persisted_stash_roots(persist: &FileStore) -> std::collections::BTreeSet<yanshi_core::BlobHash> {
     let mut roots = std::collections::BTreeSet::new();
     let Ok(entries) = std::fs::read_dir(persist.root().join("stash")) else {
@@ -4078,6 +3713,7 @@ fn persisted_stash_roots(persist: &FileStore) -> std::collections::BTreeSet<yans
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yanshi_core::ErrorCode;
     use serde_json::json;
 
     fn temp_root(tag: &str) -> std::path::PathBuf {
@@ -4118,7 +3754,6 @@ mod tests {
         assert_eq!(summary["width"], json!(32));
         assert_eq!(summary["head_seq"], json!(2));
 
-        // 重复创建同名文档被拒绝。
         assert_eq!(
             workspace
                 .create_document(NewDocument::new("doc_1", 32, 32), "human:1", "session:a")
@@ -4171,7 +3806,6 @@ mod tests {
             assert!(workspace.capability_url("doc_1", &token).contains("token="));
         }
 
-        // 重启：新工作区从磁盘恢复。
         let mut workspace = Workspace::with_file_store(&root, settings).unwrap();
         assert!(workspace.is_empty(), "打开时按需加载");
         let summaries = workspace.list_documents().unwrap();
@@ -4187,7 +3821,6 @@ mod tests {
             "打开即图片：渲染缓存直接可用（14.5）"
         );
         assert!(document.latest_preview_url().is_some());
-        // 令牌恢复后可鉴权。
         let principal = workspace
             .authorize("doc_1", Some(&token), TransportKind::Http, "x")
             .unwrap();
@@ -4300,7 +3933,6 @@ mod tests {
     }
 
     /// #11 回执阈值测试共用锁：环境变量是进程全局的，并行测试
-    /// 改阈值会互相干扰——所有改阈值的测试都持这把锁，改完恢复原值。
     static SESSION_MEMORY_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn session_memory_env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -4325,8 +3957,6 @@ mod tests {
     }
 
     /// #11 路线 B：量度口径与缺省阈值——总量等于分文档之和，
-    /// 警告 2048 MB、硬闸 4096 MB、余量等于硬闸减总量、级别 ok；
-    /// 纯内存工作区没有持久层，磁盘量度为 0。
     #[test]
     fn session_memory_status_shape_and_defaults() {
         let _guard = session_memory_env_lock();
@@ -4368,7 +3998,6 @@ mod tests {
     }
 
     /// #11 路线 A：每 100 次成功提交采样——前 99 笔回执不带字段，
-    /// 第 100 笔带，第 101 笔又不带。
     #[test]
     fn session_memory_sampling_every_100_commits() {
         let _guard = session_memory_env_lock();
@@ -4423,8 +4052,6 @@ mod tests {
     }
 
     /// #11 路线 A：级别变化即时附加——警告阈值调到 0 MB 时首笔
-    /// 即跨进 warn 级并附加；阈值恢复缺省后下笔跨回 ok 级再附加；
-    /// 级别不变的下一笔不附加。
     #[test]
     fn session_memory_level_change_attaches() {
         let _guard = session_memory_env_lock();
@@ -4483,7 +4110,6 @@ mod tests {
     }
 
     /// #11 路线 C：超硬闸的单条提交被拒绝（ResourceExhausted），
-    /// head 不推进、文档仍在；阈值恢复后同一笔可续（被拒那笔从未进日志）。
     #[test]
     fn session_memory_hard_gate_rejects_and_preserves_work() {
         let _guard = session_memory_env_lock();
@@ -4544,7 +4170,6 @@ mod tests {
     }
 
     /// #11 路线 C：超硬闸的整批提交整批拒绝（一条原子也不进），
-    /// 阈值恢复后整批可续（两笔全进）。
     #[test]
     fn session_memory_hard_gate_batch_rejects_atomically() {
         let _guard = session_memory_env_lock();
@@ -4613,7 +4238,6 @@ mod tests {
     }
 
     /// #11 软硬分离：警告级（warn）只报不拒——警告阈值调到 0 MB
-    /// 时提交仍成功，且回执附加 warn 级。
     #[test]
     fn session_memory_hard_gate_warn_level_still_passes() {
         let _guard = session_memory_env_lock();

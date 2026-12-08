@@ -1,21 +1,10 @@
 //! 选区管线认 `path` 形状（曲线线第三包）。
-//!
-//! 本包之前的现状：`create_selection` 只透传 shape JSON 不校验几何，而渲染期
-//! `SelectionShape` 不认 `path` ⇒ 落进未知 kind 的「覆盖全部」分支 ⇒
-//! **path 选区会静默变成全选**（静默降级）。本文件逐条锁住修复：
-//! 曲线选区约束落笔、evenodd 挖孔、位图布尔合并（subtract)、
-//! `transform_selection` 对 path 的精确仿射。
-//!
-//! 判据刻意不依赖具体颜色：只比较「绘制前后哪些像素被改动」及其位置
-//! （与 `selection_clip.rs` 同一口径）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_selpath", "human:1", "session:test")
@@ -117,7 +106,6 @@ fn path_selection_clips_stroke_to_curve_area() {
     let mut workspace = workspace();
     let baseline = setup(&mut workspace);
 
-    // 圆选区：圆心 (64,64)、r=30。
     let created = create_selection(
         &mut workspace,
         "sel1",
@@ -126,7 +114,6 @@ fn path_selection_clips_stroke_to_curve_area() {
     );
     assert_eq!(created["ok"], json!(true), "{created}");
 
-    // 横贯整幅的粗线：只应改动圆内的像素。
     let drawn = draw_line(
         &mut workspace,
         "z_line",
@@ -146,7 +133,6 @@ fn path_selection_clips_stroke_to_curve_area() {
         pixel(&baseline, 10, 64),
         "圆外 (10,64) 不应被改动（修复前 path 落进全选分支，这里会变色）"
     );
-    // 全部改动像素都必须落在圆内（带 1.5px 抗锯齿余量）。
     for y in 0..128usize {
         for x in 0..128usize {
             if pixel(&after, x, y) != pixel(&baseline, x, y) {
@@ -166,7 +152,6 @@ fn path_selection_evenodd_hole_stays_unpainted() {
     let mut workspace = workspace();
     let baseline = setup(&mut workspace);
 
-    // 同心双环 evenodd：外 r=34、内 r=12，中心是洞。
     let created = create_selection(
         &mut workspace,
         "sel1",
@@ -177,7 +162,6 @@ fn path_selection_evenodd_hole_stays_unpainted() {
     );
     assert_eq!(created["ok"], json!(true), "{created}");
 
-    // 大胶囊笔触盖住整片区域（无选区时中心、环带、外侧都会被改）。
     let drawn = draw_line(
         &mut workspace,
         "z_blob",
@@ -209,8 +193,6 @@ fn path_selection_subtract_merge_uses_bitmap_boolean() {
     let mut workspace = workspace();
     let _baseline = setup(&mut workspace);
 
-    // 旧形状用扁平 x/y/w/h 形：`shape_json_bbox`（布尔合并的 bbox 入口）的
-    // rect 臂只认这一形（既存契约，本包未动）；`bbox` 对象形它取不到盒。
     let created = create_selection(
         &mut workspace,
         "s",
@@ -219,7 +201,6 @@ fn path_selection_subtract_merge_uses_bitmap_boolean() {
     );
     assert_eq!(created["ok"], json!(true), "{created}");
 
-    // subtract 一个 path 圆：走既有位图布尔合并（修复前 shape_json_bbox 不认
     let merged = create_selection(
         &mut workspace,
         "s",
@@ -232,7 +213,6 @@ fn path_selection_subtract_merge_uses_bitmap_boolean() {
         "path subtract 合并应成功：{merged}"
     );
 
-    // 合并产物是位图选区（结构断言）。
     let listed = {
         let registry = registry();
         let mut ctx = context(&mut workspace);
@@ -243,11 +223,6 @@ fn path_selection_subtract_merge_uses_bitmap_boolean() {
         json!("bitmap"),
         "合并后应为位图选区：{listed}"
     );
-    // 合并内容断言（走 list 的面积：bitmap 面积是解 blob 数非零像素，精确口径）：
-    // 期望 ≈ 矩形 96×96 − 圆 π·18² ≈ 8198。若 path 覆盖率仍落进全选分支，
-    // 注：合并后位图选区的**渲染裁剪**不在本用例范围——已用对照实验确认：
-    // 素的 rect−rect subtract 合并在本测试 harness 下落笔同样被全面抑制
-    // （changed=0），是与本包无关的既存行为（见包内 README）。
     let area = listed["selections"][0]["area"].as_f64().unwrap();
     assert_eq!(
         listed["selections"][0]["area_exact"],
@@ -293,7 +268,6 @@ fn transform_selection_moves_and_rotates_path_exactly() {
         listed["selections"][0]["shape"].clone()
     };
 
-    // 平移 (10, 5)：全部坐标点精确平移（修复前 selection_shape_bbox 不认
     let moved = {
         let reg = registry();
         let mut ctx = context(&mut workspace);
@@ -320,7 +294,6 @@ fn transform_selection_moves_and_rotates_path_exactly() {
         json!([30.0, 105.0])
     );
 
-    // 旋转 90°×4 = 恒等（关系断言）：kind 保持 path、坐标回到原值（浮点容差）。
     for i in 0..4 {
         let rotated = {
             let reg = registry();
@@ -344,7 +317,6 @@ fn transform_selection_moves_and_rotates_path_exactly() {
                 json!("path"),
                 "旋转后应仍是 path（不转 polygon）：{once}"
             );
-            // 旋转保距：start 到 pivot 的距离不变。
             let start = &once["subpaths"][0]["start"];
             let (sx, sy) = (start[0].as_f64().unwrap(), start[1].as_f64().unwrap());
             let dist = ((sx - 64.0).powi(2) + (sy - 64.0).powi(2)).sqrt();
@@ -361,12 +333,6 @@ fn transform_selection_moves_and_rotates_path_exactly() {
     );
     assert_eq!(back["fill_rule"], json!("nonzero"), "fill_rule 应保持");
 }
-
-// ---------------------------------------------------------------------------
-// F2：create_selection 的 path 选区直收 `d`（此前只认 subpaths，带 d 的
-// 只能先建蒙版中转）。入口转 subpaths（与 create_mask 同口径，只用既有
-// parse_svg_d 一份解析器），落库只存结构化形态。
-// ---------------------------------------------------------------------------
 
 /// 与 `circle_subpath(64, 64, 30)` 等价的 d 字符串（同一 kappa 常数、同一批
 fn circle_d_64_30() -> String {
@@ -430,7 +396,6 @@ fn path_selection_accepts_d_and_matches_subpaths_form() {
     let mut workspace = workspace();
     let baseline = setup(&mut workspace);
 
-    // 基准相：subpaths 写法。
     let created = create_selection(
         &mut workspace,
         "sel_sub",
@@ -452,7 +417,6 @@ fn path_selection_accepts_d_and_matches_subpaths_form() {
     );
     assert_eq!(removed["ok"], json!(true), "{removed}");
 
-    // d 相：同一圆改用 d 字符串。
     let created = create_selection(
         &mut workspace,
         "sel_d",
@@ -461,7 +425,6 @@ fn path_selection_accepts_d_and_matches_subpaths_form() {
     );
     assert_eq!(created["ok"], json!(true), "d 写法应被接受：{created}");
 
-    // 落库只存结构化形态：读回的 shape 应有 subpaths、无 d。
     let listed = call_tool(&mut workspace, "list_selections", json!({}));
     let shape = &listed["selections"][0]["shape"];
     assert_eq!(shape["kind"], json!("path"), "{listed}");

@@ -1,10 +1,4 @@
 //! C1-a 判据：展开缓冲复用（⑥ 原地矩阵 + ⑧ 前释放上游缓冲 + 方向
-//! 恒等跳拷贝）必须**逐位守恒**。金值 = 改造前实现在同一合成帧上的
-//! 输出 FNV-1a 哈希（盒 yanshi-dev、release、基线 d9bb487 实测回填）；
-//! 任一像素漂移都会翻哈希。探针帧（左红右蓝）专守「原地变换误读
-//! 已写像素」这类跨像素污染——污染一出现，哈希与探针断言一起红。
-//!
-//! 变异：把 ⑥ 改成「先写 R 再用新 R 算 G」的跨分量误读 ⇒ 本文件红。
 
 use yanshi_raw::develop::{develop, develop_with_lens, LensExecution};
 use yanshi_raw::frame::{
@@ -136,7 +130,6 @@ fn chroma_options() -> DevelopOptions {
 
 #[test]
 fn develop_bayer_transpose_bit_identical() {
-    // Bayer + 双标定 + Chroma 高光 + orientation=8（转置类）。
     let frame = bayer_frame(8);
     let image = develop(&frame, &chroma_options(), &RecordContext::default()).expect("展开");
     assert_eq!(
@@ -153,7 +146,6 @@ fn develop_bayer_transpose_bit_identical() {
 
 #[test]
 fn develop_lens_plan_bit_identical() {
-    // 镜头计划（暗角场 + warp）+ orientation=6。
     let frame = bayer_frame(6);
     let options = chroma_options();
     let plan = LensCorrectionPlan {
@@ -182,7 +174,6 @@ fn develop_lens_plan_bit_identical() {
 
 #[test]
 fn develop_xtrans_rotate180_bit_identical() {
-    // X-Trans + orientation=3（180°）。
     let frame = xtrans_frame(3);
     let image = develop(
         &frame,
@@ -200,8 +191,6 @@ fn develop_xtrans_rotate180_bit_identical() {
 
 #[test]
 fn develop_in_place_probe_frame_has_no_cross_pixel_bleed() {
-    // 左半 R 采样位高值、右半 B 采样位高值、G 全场中值：原地矩阵步
-    // 若误读已写像素，左右两半的输出会互相污染出可测的量级差。
     let (w, h) = (32usize, 16usize);
     let grid = CfaGrid::from_bayer(CfaPattern::Rggb);
     let mut mosaic = vec![0.0f32; w * h];
@@ -227,7 +216,6 @@ fn develop_in_place_probe_frame_has_no_cross_pixel_bleed() {
     )
     .expect("探针帧展开");
     assert_eq!(fnv1a(&image.rgb_linear), GOLD_PROBE, "探针帧漂移");
-    // 结构断言（与金值互为表里）：左半均值 R 应显著大于右半均值 R。
     let mean_r = |x0: usize, x1: usize| -> f32 {
         let mut sum = 0.0f32;
         let mut n = 0usize;
@@ -245,7 +233,6 @@ fn develop_in_place_probe_frame_has_no_cross_pixel_bleed() {
     );
 }
 
-// 金值（基线实现实测回填；占位 0 时对应条目必然红——故意的，先红后填）。
 const GOLD_BAYER_ORIENT8: u64 = 2806226866006716599;
 const GOLD_LENS_ORIENT6: u64 = 9668569528247697681;
 const GOLD_XTRANS_ORIENT3: u64 = 9977003406416021175;

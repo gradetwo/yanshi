@@ -1,7 +1,4 @@
 //! 文档与代码一致性：效果算子清单不得与内核常量静默分叉。
-//!
-//! 背景：此前多轮手工同步文档时，有一次"同步"其实是**空操作**（目标文本并不存在），
-//! 但结论被当成已完成。用测试固定这类断言，比依赖人工仔细更可靠。
 
 use std::path::PathBuf;
 
@@ -23,7 +20,6 @@ fn read(name: &str) -> String {
 /// 每个调整/滤镜名字都要出现在两份 README 与设计实现说明里。
 #[test]
 fn every_effect_name_is_documented() {
-    // 效果清单放在 docs/tools.md（README 保持精简，只留命令与安装/编译步骤）。
     let docs = [
         ("docs/tools.md", read("docs/tools.md")),
         (
@@ -87,7 +83,6 @@ fn documented_effect_counts_match_the_kernel() {
 }
 
 /// 两份 README 的算子清单应逐项对应：README 里出现的每个内核名字都要在中文版里也出现。
-///
 #[test]
 fn readmes_agree_on_the_effect_inventory() {
     let english = read("README.md");
@@ -109,11 +104,6 @@ fn readmes_agree_on_the_effect_inventory() {
 }
 
 /// 单效果成本预算：把「哪个效果变慢」变成**点名式**回归（而不是整档超预算后无从下手）。
-///
-/// 512² 缓冲、各效果**默认参数**、release 下取 3 次最小值；预算留足噪声余量
-/// （本机 >4ms 量级单次计时波动可达 3×，见 implementation-notes 的多次警示）。
-///
-/// 实测表见 implementation-notes「单效果成本（512²，默认参数）」；超预算时本测试会**报出名字**。
 #[test]
 #[ignore = "性能预算：CI 用 --ignored 执行（单效果成本，512²）"]
 fn single_effect_cost_budget() {
@@ -131,7 +121,6 @@ fn single_effect_cost_budget() {
 
     let mut rows: Vec<(String, Duration)> = Vec::new();
 
-    // 滤镜：默认参数（与工具层一致）。
     for name in yanshi_render::FILTER_NAMES {
         let params = match name {
             "dehaze" => serde_json::json!({"air": [0.85, 0.85, 0.85]}),
@@ -167,8 +156,6 @@ fn single_effect_cost_budget() {
         println!("  {name}: {elapsed:?}");
     }
 
-    // 预算：调整类应 < 60ms；滤镜类应 < 200ms（模糊类默认半径下）。
-    // 超预算时报出**具体名字**，让回归一眼可定位。
     for (name, elapsed) in &rows {
         let budget = if name.starts_with("adjustment:") {
             Duration::from_millis(60)
@@ -184,9 +171,6 @@ fn single_effect_cost_budget() {
 }
 
 /// 方框模糊的**半径伸缩**诊断（滑动窗口应呈 O(1)/像素，即耗时基本不随半径增长）。
-///
-/// 背景：设计方已批准模糊族放宽到 D1，朴素窗口求和（O(radius)/像素）被换成滑动窗口。
-/// 改前同批次实测：`clarity` 半径 4/16/64 → 33 / 81 / **288ms**（近似线性增长）。
 #[test]
 #[ignore = "性能：方框模糊半径伸缩（滑动窗口后应近似平坦）"]
 fn box_blur_cost_is_flat_in_radius() {
@@ -215,7 +199,6 @@ fn box_blur_cost_is_flat_in_radius() {
         println!("  clarity radius {radius}: {best:?}");
         report.push((radius, best));
     }
-    // 滑动窗口下，半径 64 不应比半径 4 慢出一个数量级（改前是 288ms vs 33ms ≈ 8.7×）。
     let slowest = report.iter().map(|(_, elapsed)| *elapsed).max().unwrap();
     let fastest = report.iter().map(|(_, elapsed)| *elapsed).min().unwrap();
     assert!(
@@ -225,15 +208,6 @@ fn box_blur_cost_is_flat_in_radius() {
 }
 
 /// 显示编码查找表的收益（**同批次对照**，避免本机计时噪声）。
-///
-/// 结论来自三轮实验（同一批次内比较，均为 1024² 满屏半透明像素合成到白底并编码）：
-/// * 把常量背景转换提到循环外：**1.03×** —— 编译器自己就做了提升，无效；
-/// * 反预乘由除法改倒数乘法：**反而更慢** —— 除法不是瓶颈；
-/// * **sRGB 编码查表**：135.9ms → **74.1ms（1.84×）**，最大字节差 1（设计已批准显示路径 D1）。
-///
-/// 这里比较「库内现状（查找表）」与「逐步 `powf` 的精确实现」，并断言两者字节差 ≤1 LSB。
-/// 若将来有人把显示编码改回精确实现，这条断言会失败；实现端到端实测（1024² 重文档的
-/// `量化` 阶段）：39.1ms → 30.0ms。
 #[test]
 #[ignore = "性能：显示编码查找表收益（同批次对照）"]
 fn srgb_encode_lut_is_faster_than_powf() {
@@ -247,7 +221,6 @@ fn srgb_encode_lut_is_faster_than_powf() {
     }
     let background = [255u8, 255, 255, 255];
 
-    // 基准：逐步 `powf` 的精确实现（库内的 linear_to_byte_exact）。
     let mut exact = Duration::MAX;
     let mut exact_bytes: Vec<u8> = Vec::new(); // 精确实现最后一次的输出，用于字节比较
     for _ in 0..3 {
@@ -280,7 +253,6 @@ fn srgb_encode_lut_is_faster_than_powf() {
         exact_bytes = out;
     }
 
-    // 库内现状：显示编码走查找表。
     let mut with_lut = Duration::MAX;
     let mut max_delta = 0i32;
     for _ in 0..3 {

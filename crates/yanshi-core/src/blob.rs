@@ -1,18 +1,4 @@
 //! Blob 内容寻址存储、提交顺序协议与三级生命周期（设计文档 6.3 / 原则 21）。
-//!
-//! - 超过 4KB 的 payload 走 CAS，原子只存 `{blob_hash, size, mime_type}` 引用。
-//! - 提交顺序协议：**blob 先行**（`.tmp` + `rename` 原子落盘），原子后行；
-//!   服务端校验原子引用的所有 blob 已存在，缺失则拒绝。
-//! - 三级生命周期：
-//!
-//! | 级别 | 定义 | GC |
-//! |---|---|---|
-//! | 活跃 | 当前 HEAD 折叠状态引用的 blob（活跃 Manifest） | 保留 |
-//! | 历史 | 被日志中任何原子引用、但不在当前折叠状态（revert 中、被 declare_head 甩出、Stash 中） | 保留 |
-//! | 孤儿 | 上传成功但从未被任何原子引用（提交失败/中断） | TTL 7 天后清理 |
-//!
-//! **GC 根集 = 全日志原子引用闭包**。GC 永不删除被任何日志原子引用的 blob——
-//! 删 blob 等于部分删除原子，违反原则 2/21。Manifest 只用于活跃集标记与冷热迁移。
 
 use crate::atom::{BlobHash, BlobRef};
 use crate::error::{ErrorCode, ErrorContext, Result, YanshiError};
@@ -30,12 +16,6 @@ use std::sync::Mutex;
 pub const DEFAULT_ORPHAN_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 /// **删除文档时删 blob 的年龄门槛（秒）**：只有比这更老的 blob 才随文档删除而删。
-///
-/// **为什么需要它**：`delete_document` 按**本进程**可见的引用集删 blob——
-/// 别的服务刚 `put`、还没 `import` 的 blob，在这里是"零引用"，一删对方的
-/// `import_image` 就取不到文件（双服务同 root 的 A2 并行梯度事故）。
-/// （正常情形：文档建了很久、blob 早已入库）照删，删文档立刻还空间的行为不变。
-/// 被门槛拦下的新鲜 blob 不丢：它成了孤儿，由 TTL GC（默认 7 天）回收。
 pub const DELETE_DOCUMENT_BLOB_GRACE_SECONDS: i64 = 60;
 
 /// 超过该字节数的 payload 必须走 CAS（设计文档 6.3），定义见 [`crate::atom`]。
@@ -72,7 +52,6 @@ impl BlobEntry {
 }
 
 /// **blob 的存储编码** ✓ —— 让存储层能压/解，同时**不破坏内容寻址** ✓。
-///
 pub trait BlobCodec: Send + Sync + std::fmt::Debug {
     /// 明文 ⇒ 落盘字节（**必须是** [`BlobCodec::decode`] 能还原的形式 ✓）。
     fn encode(&self, plain: &[u8]) -> Vec<u8>;
@@ -98,17 +77,14 @@ impl BlobCodec for PlainCodec {
 /// 内容寻址存储接口。
 pub trait BlobStore: Send + Sync {
     /// **本存储是否遇到过"文件系统不支持 fsync"** ✓（真实用户报的第 2 条 ✓）。
-    ///
     fn unsupported_sync(&self) -> bool {
         false
     }
 
     /// 写入内容并返回哈希（同哈希幂等去重）。
-    ///
     fn put(&self, bytes: &[u8]) -> Result<BlobHash>;
 
     /// **写入"可重建的缓存"内容** ✓（第 1400 轮 ✓）：**内容寻址与去重语义与 `put` 完全相同** ✗，
-    ///
     fn put_cache(&self, bytes: &[u8]) -> Result<BlobHash> {
         self.put(bytes)
     }
@@ -129,9 +105,6 @@ pub trait BlobStore: Send + Sync {
     fn remove(&self, hash: &BlobHash) -> Result<bool>;
 
     /// **降冷：把热区的 blob 移入冷归档** ✓（设计 §6.3 的后台迁移 ✓）。
-    ///
-    /// 返回 `(迁移条数, 迁移字节数)` ✓（设计要求可观测 ✓）。
-    ///
     fn demote(&self, _hashes: &[BlobHash]) -> Result<(usize, u64)> {
         Ok((0, 0))
     }
@@ -228,9 +201,6 @@ pub struct GcReport {
 }
 
 /// 生成 GC 计划。
-///
-/// `active_manifest` 是当前折叠状态的活跃 blob 清单（`DocumentState::active_blob_manifest()`）；
-/// `extra_roots` 覆盖快照 Manifest 与 Stash 中的引用（它们同样属于历史资产）。
 pub fn plan_gc(
     store: &dyn BlobStore,
     log: &AtomLog,
@@ -282,7 +252,6 @@ pub fn plan_gc(
     plan.orphans.sort_by(|a, b| a.blob_hash.cmp(&b.blob_hash));
     plan.expiring.sort_by(|a, b| a.blob_hash.cmp(&b.blob_hash));
 
-    // 防御：可达性检查——任何根集内的 blob 都不允许进入 expiring。
     plan.expiring
         .retain(|entry| !roots.contains(&entry.blob_hash));
     Ok(plan)
@@ -408,7 +377,6 @@ impl BlobStore for MemoryBlobStore {
 pub struct FsBlobStore {
     root: PathBuf,
     /// **这台机器上 fsync 是否不被支持** ✓（真实用户报的第 2 条 ✓：9p/NFS 上 `ENOTSUP` ✗）。
-    ///
     unsupported_sync: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// **冷归档目录** ✓：与热区**同构** ✓（`<root>/cold/sha256/xx/yy/<hex>` ✓）⇒ 迁移就是"改名" ✓。
     cold: PathBuf,
@@ -445,7 +413,6 @@ impl FsBlobStore {
     }
 
     /// **本存储是否遇到过"文件系统不支持 fsync"** ✓（真实用户报的第 2 条 ✓）。
-    ///
     pub fn unsupported_sync(&self) -> bool {
         self.unsupported_sync
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -512,7 +479,6 @@ impl FsBlobStore {
 }
 
 /// **判断一个 fsync 错误是否属于"文件系统不支持"** ✓（真实用户报的第 2 条 ✓）。
-///
 fn is_unsupported_sync(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::Unsupported || error.raw_os_error() == Some(95)
 }
@@ -605,7 +571,6 @@ impl BlobStore for FsBlobStore {
     }
 
     /// **降冷：热区 ⇒ 冷归档** ✓（设计 §6.3 的后台迁移 ✓）。
-    ///
     fn demote(&self, hashes: &[BlobHash]) -> Result<(usize, u64)> {
         let mut moved = 0usize;
         let mut bytes = 0u64;
@@ -670,7 +635,6 @@ impl FsBlobStore {
         let dir = target.parent().expect("CAS 路径必有父目录");
         fs::create_dir_all(dir).map_err(|error| io_error(dir, error))?;
         step("create_dir");
-        // 并发写入安全：先写唯一 .tmp，再 rename（同哈希并发时 rename 幂等）。
         static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
         let tmp = dir.join(format!(
             ".{}.{}.{}.tmp",
@@ -771,7 +735,6 @@ mod tests {
     }
 
     /// **`put_cache` 必须与 `put` 有完全相同的语义** ✓（第 60+ 轮 ✓，判据先行 ✓）。
-    ///
     #[test]
     fn put_cache_has_identical_semantics_to_put() {
         let dir = std::env::temp_dir().join(format!("yanshi-putcache-{}", std::process::id()));
@@ -839,7 +802,6 @@ mod tests {
         let entries = store.list().unwrap();
         assert_eq!(entries.len(), 1, "同哈希并发写入必须去重为一份");
         assert_eq!(store.get(&hashes[0]).unwrap(), *payload);
-        // 没有遗留 .tmp 文件。
         let dir = store.path_of(&hashes[0]).parent().unwrap().to_path_buf();
         let leftovers: Vec<String> = fs::read_dir(&dir)
             .unwrap()
@@ -856,11 +818,9 @@ mod tests {
         let store = MemoryBlobStore::new();
         let history_blob = store.put_at(b"history", 1_000).unwrap();
         let orphan_old = store.put_at(b"orphan-old", 1_000).unwrap();
-        // 距今 1000 秒：未超 7 天 TTL。
         let orphan_fresh = store.put_at(b"orphan-fresh", 999_000_000).unwrap();
 
         let log = log_with_blob(&history_blob, "a_obj");
-        // 该 blob 被 revert：不在活跃 Manifest，但仍是历史资产。
         let active_manifest = BTreeSet::new();
         let now = 1_000_000_000;
         let plan = plan_gc(
@@ -948,7 +908,6 @@ mod tests {
     }
 
     /// **降冷之后仍能按需取回** ✓（设计 §6.3：历史 blob "保留，可按需取回" ✓）。
-    ///
     #[test]
     fn demoted_blobs_are_still_readable_and_counted_once() {
         let dir = std::env::temp_dir().join(format!("yanshi-cold-{}", std::process::id()));
@@ -996,7 +955,6 @@ mod sync_policy_tests {
     use super::*;
 
     /// **降级策略：只放过"不支持"，其余照旧失败** ✓（真实用户报的第 2 条 ✓）。
-    ///
     #[test]
     fn unsupported_sync_is_degraded_but_other_errors_are_not() {
         let unsupported = std::io::Error::from_raw_os_error(95);

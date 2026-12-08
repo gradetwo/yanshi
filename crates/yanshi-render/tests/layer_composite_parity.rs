@@ -1,5 +1,3 @@
-//
-//
 use yanshi_render::blend::BlendMode;
 use yanshi_render::buffer::Buffer;
 

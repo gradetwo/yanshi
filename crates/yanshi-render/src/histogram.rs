@@ -1,10 +1,4 @@
 //! **直方图统计**（纯函数，无 IO）：对 RGBA8 像素算每通道 256 桶计数、
-//! 亮度桶与摘要（均值／最小／最大／百分位）。
-//!
-//! 亮度用**整数** Rec.601 近似 `(299·r + 587·g + 114·b + 500) / 1000`：
-//! 全程整数运算 ⇒ 跨平台逐位一致（不用浮点舍入当判据 ✓）。
-//! 百分位定义钉死为「最小的、累计计数 ≥ ⌈p/100·N⌉ 的桶值」（下分位口径），
-//! 测试按这条定义断精确值。
 
 /// 一条通道（或亮度）的 256 桶摘要。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,12 +35,10 @@ pub struct Histogram {
 }
 
 /// 由桶求第 `percent` 百分位（下分位口径）：最小的、累计计数 ≥ ⌈percent/100·count⌉ 的桶值。
-/// `count == 0` 或 `percent` 不在 (0, 100] 时返回 0（percent=100 ⇒ max）。
 pub fn percentile(buckets: &[u64; 256], count: u64, percent: u32) -> u8 {
     if count == 0 || percent == 0 || percent > 100 {
         return 0;
     }
-    // ⌈percent·count / 100⌉，整数运算避免浮点边界漂移。
     let rank = (u128::from(percent) * u128::from(count)).div_ceil(100) as u64;
     let mut cumulative = 0u64;
     for (value, bucket) in buckets.iter().enumerate() {
@@ -166,8 +158,6 @@ mod tests {
         assert_eq!(histogram.b[0], 256);
         assert_eq!(histogram.a[255], 256);
         assert_eq!(histogram.luma.iter().sum::<u64>(), 256);
-        // 纯红像素的亮度 = (299·r + 500) / 1000（整数除）：亮度 76 ⟺ 75500 ≤ 299r < 76500
-        // ⟺ r ∈ {253, 254, 255}，恰 3 个。
         assert_eq!(histogram.luma[76], 3, "亮度 76 的纯红像素应恰为 3 个");
         assert_eq!(histogram.luma[0], 2, "亮度 0 的 r 取值应为 0..=1 共 2 个");
         let summary = summarize(&histogram.r, histogram.count);

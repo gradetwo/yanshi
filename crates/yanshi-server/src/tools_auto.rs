@@ -1,57 +1,4 @@
 //! 期 4 D3：自动模式 `auto_retouch`（Retouch 层工具）。
-//!
-//! 每个参数的值都由有原理的算法从图像统计里求出；甜点带只作
-//! 先验（收缩目标）/钳制/低置信回退，不作估计本身。估计器是纯函数
-//! `ImageStats → Params`（另加全分辨率噪声 σ̂ 与 ISO 先验），
-//! 可单测、可回测；工具层只负责取数、校验、落成、报告。
-//!
-//! 响应形状（设计 §5 D3 + 落实时的三处定形，见 phase4-notes.md）：
-//! - `applied[]`：**只含实际落成的对象**（每项：group、object_id、
-//!   type、params、confidence、rationale）；
-//! - `dry_run` 或 `strength = 0` 时 `applied: []`，另给同形的
-//!   `planned[]`（收缩后、强度缩放前的估计值——答「算法认为该是
-//!   什么」，而非「落了什么」）；
-//! - `skipped[]`：每对象一项（未请求的组也逐项列出，原因写明
-//!   「未请求（不在 groups 白名单内）」，不许悄悄消失）；
-//! - `scene_flags[]` 与 `stats{}`（估计用到的关键统计 + noise/iso）。
-//!
-//! 多对象组（设计「每组一对象」字面容不下，故定形）：细节组落
-//! `auto_clarity`/`auto_texture`/`auto_dehaze` 三个对象，降噪组落
-//! `auto_denoise`/`auto_sharpen` 两个对象；其余组单对象。去雾归
-//! 细节组（Presence 三件套同组，见 `estimate_detail`）。
-//!
-//! 对象命名：单对象组「自动基线 · <组名>」，多对象组
-//! 「自动基线 · <组名> · <type>」（如「自动基线 · 细节 · clarity」）。
-//! 同层重跑原地更新（确定性 id + 期 1 E-b 复活路）；跨层重跑则在
-//! 原层原地更新（与 `apply_preset` 的确定性 id 同语义，见工具说明）。
-//!
-//! 估计取自**未调整的源**，不是图层的当前渲染：工具以
-//! `render_layer_objects_subset` 只渲染目标层的位图/RAW 源对象
-//! （调整/滤镜对象一律排除在外——含已落成的 auto 对象与人工对象）。
-//! 否则重跑会在已修正的画面上再估一次，估计自我抵消、重跑不幂等
-//! （实测：合成图上第二跑的饱和度估计落入甜点带，第一跑落成的
-//! saturation 对象变残留）。子集渲染背景置空（调用方语义），
-//! 不透明照片层上与单层渲染逐像素一致；透明像素不计入统计。
-//!
-//! 落成复用 D2-1 的 `land_expanded_ops`（展开器与落成循环各一份，
-//! 不许复制第二份）：auto 的操作串以 `ExpandedOp` 表达，名字由
-//! namer 闭包按 object_id 查表给（apply/preview 仍传 preset 名闭包）。
-//! P-01 M2：落成期间暂置 `silent` + `wait_for_render`（不产中间预览），
-//! 落成后只渲一次终态预览；对象集合与参数值与改前完全一致。
-//! 单 changeset：调用方已打开变更集时并入（不关闭）；否则 auto
-//! 自己 `begin_changeset`，成功后关闭，失败时只关闭标记——原子回滚
-//! 由注册表事务层负责（与 `apply_preset` 同机制；本函数不手动
-//! revert，重复 revert 会二次撤销）。第一阶段已全量校验
-//! （`validate_effect` + 更新路径类型一致），落成失败只剩不可预期的
-//! workspace 错误。
-//!
-//! 恒等对象跳过（逐对象规则）：估计值恰为恒等（ev=0、(T, Ti)=(0, 0)、
-//! vibrance=0、saturation=1.0、clarity/texture=0、dehaze=0、
-//! denoise luminance=0、色阶/影调双中性）时不落该对象——
-//! `applied[]` 只含真正改变画面的对象；重跑时某组新跳过不会删掉
-//! 旧对象（v1 已知局限，见 phase4-notes.md）：`skipped` 项里点名残留的
-//! `stale_object_id` 并提示手动删除（photo-bugfix-p1；默认删除的误删
-//! 风险是期 5 明确记录的否决理由，故只回显、不删）。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -67,31 +14,15 @@ use super::tools_effect::validate_effect;
 use super::{document_state, optional_str, write_update_effect, EffectKind, ToolContext};
 use crate::timings::Phase;
 
-// ---------------------------------------------------------------------------
-// 标定常数（回测前为初值，见 phase4-notes.md「D3 待标定」）
-// ---------------------------------------------------------------------------
-
 /// 曝光中调目标（线性中位；夜景 0.08、雪景 0.18、
-/// 舞台 ×0.9 均为结构调整，不是权重收缩）。
-///
-/// 0.09 由 3a 期标定（2026-10-25）：旧值 0.12 作纯增益目标时渲染 p50
-/// 系统性高于金成图（中位分支三张 +0.04/+0.09/+0.16；金 p50 中心 0.33
-/// 对应线性 ≈0.09；levels 白点拉伸 ×1/0.75 是放大器，见 p3a-DESIGN.md）。
 const EXPOSURE_T_MID: f32 = 0.09;
 /// 曝光高光护栏目标（线性 P99.5，初值 0.95）。
 const EXPOSURE_T_CLIP: f32 = 0.95;
 /// 高光护栏锚点饱和门限：P99.5 ≥ 此值时锚点已触顶、失信息量，
-/// 回退到 P99（再饱和则退 P95），见 C5-2。
 const EXPOSURE_ANCHOR_SATURATED: f32 = 0.98;
 /// 高光护栏小亮斑判据：P99 < 此比 × P99.5 时顶部 0.5% 是孤立亮斑
-/// （灯池/太阳盘），不应用它帽死整图，改用 P99 作锚，见 C2。
-/// 标定：01242 线性比 ≈0.85，其余 5 张 ≥0.94。
 const EXPOSURE_ANCHOR_PATCH_RATIO: f32 = 0.90;
 /// 小亮斑判据的下界（长尾保护）：P99 < 此比 × P99.5 时顶部 0.5%
-/// 横跨很宽的亮度带（钠灯街面/立面那种成片亮区），不是孤立亮斑，
-/// 护栏正在做真功——沿用 P99.5，不放松。标定（三点）：colorcast
-/// 0.52 放松即坏（ev 0.755→1.2 夜景上钳，road 门破）；01242
-/// ≈0.85、underexposed 0.89 放松即好；下界取 0.75 留裕量。
 const EXPOSURE_ANCHOR_TAIL_MIN: f32 = 0.75;
 /// 曝光 ΔEV 钳制域。
 const EXPOSURE_EV_RANGE: (f32, f32) = (-1.5, 2.0);
@@ -113,30 +44,19 @@ const TONE_BUDGET: f32 = 0.3;
 /// 白平衡钳制域（内核 temperature/tint 域 [−1, 1] 内的保守域）。
 const WB_RANGE: (f32, f32) = (-0.85, 0.85);
 /// 白平衡锚点过少时的置信低门限（设计三触发之外的扩展，见估计器注）。
-/// 定值 100（C1 阶段 3 标定：回测集未触及——最小锚点数 53198，属退化
-/// 情形地板；无证据改动）。
 const WB_MIN_CANDIDATES: usize = 100;
 /// 白平衡护栏 G2：钳制饱和检测边（C1 §6；钳制域 ±0.85，留 0.01 容差——
-/// 反解落在 0.84–0.85 之间即视为「顶到边」；反解天然算出 0.845 而未被
-/// 钳制时同样是「诉求近表达域边界」，同等处理）。
-/// **永久保留**（C1 §6.5）：分轴反解后每轴仍有钳制边，饱和检测是 A3
-/// 教训的制度化，不随重设计废止；阈值 0.84 由阶段 2 复核。
 const WB_SATURATION_EDGE: f32 = 0.84;
 /// C1 阶段 1（S1+S2）：锚点集质量门——锚点召回率低于此值 ⇒ 置信 low
 const WB_ANCHOR_MIN_INLIER_RATIO: f32 = 0.5;
 /// C1 阶段 1（S1+S2）：锚点集质量门——色度散布（MAD）高于此值 ⇒
-/// 置信 low（定值，C1 阶段 3 标定：落在 beamcreek 0.1225 与
-/// overexposed 0.1935 之间的间隙内；0.12 会误标 beamcreek）。
 const WB_ANCHOR_MAX_SPREAD: f32 = 0.15;
 
 /// 色彩：vibrance 触发带（S̄ < 0.34 加 vibrance；S̄ > 0.50 减 saturation；
-/// 其间为甜点带，不动）。
 const COLOR_VIBRANCE_TRIGGER: f32 = 0.34;
 /// 色彩：saturation 触发带上沿。
 const COLOR_SATURATION_TRIGGER: f32 = 0.50;
 /// 色彩：暖调豁免门限——S̄ > 0.50 时暖色相占比（hue_histogram 桶 0–5 与 35 号
-/// 之和，S·V 加权）超此值即判定暖调内容，跳过 saturation 回落
-/// （A-05：暖调场景的高饱和是内容，不是过饱和）；非暖场景仍回落。
 const COLOR_WARM_EXEMPT: f32 = 0.5;
 /// vibrance 系数与上限；肤色代理高时上限收紧。
 const COLOR_VIBRANCE_COEF: f32 = 1.6;
@@ -150,7 +70,6 @@ const COLOR_SKIN_VIBRANCE: f32 = 0.18;
 const DETAIL_SKIN_PORTRAIT: f32 = 0.25;
 
 /// 细节：微对比目标 E*（**未标定初值**，回测以三源 E 值 + 金 clarity
-/// 反推，见 phase4-notes.md）。
 const DETAIL_E_TARGET: f32 = 0.04;
 /// 细节：高频比目标 R*（**未标定初值**，同上）。
 const DETAIL_R_TARGET: f32 = 0.5;
@@ -164,14 +83,6 @@ const DETAIL_TEXTURE_RANGE: (f32, f32) = (-0.15, 0.25);
 const DETAIL_FLAT_E: f32 = 0.001;
 
 /// 去雾：暗通道均值触发点与系数、上限。
-///
-/// 本期只做上限 0.45 → 0.15 止血（C3/A-04）：金参考最大值 0.16，旧上限
-/// 放任 3–10 倍过量（A-04 的 0.421 即上限产物）。触发改看暗通道低百分位
-/// （dark_p10）的重设计推迟到期 4（与 C1 WB 重设计同批）：回测证明当前
-/// colorcast 触点的 road 门全靠旧均值公式的 dehaze 0.039 在撑（金配方
-/// 该处用分区 WB、dehaze 为 0；auto 的 WB 估计 (0, 0) 已坏），p10 触发
-/// 一上就把 road 门从 −43.0% 打回 −0.7%。待 C1 给出真 WB 杠杆后再换
-/// 触发变量；`dark_p10` 统计量与回显已就位，供期 4 标定复用，见 p3a-DESIGN.md。
 const DEHAZE_TRIGGER: f32 = 0.04;
 /// 去雾系数。
 const DEHAZE_COEF: f32 = 1.2;
@@ -179,21 +90,10 @@ const DEHAZE_COEF: f32 = 1.2;
 const DEHAZE_MAX: f32 = 0.15;
 
 /// 降噪：σ̂ → luminance 系数与上限；ISO 先验档位。
-/// 系数 20.0 由期 4 回测定版（2026-10-24）：旧初值 6.0 在三张金
-/// 参考上系统性偏小 3.3–7.3 倍（中位 3.8 倍）；×20 使 luminance
-/// 中位偏差由 0.185 降到 0.032（欠曝 0.218/金 0.25、过曝
-/// 0.152/0.15，夜景 ORF 0.137/0.30 仍低，属暗景提亮后噪声放大的
-/// 结构残差，不靠再放大全局系数追——低 ISO 上限 0.25 与高 ISO
-/// 地板 0.32/0.45 继续兜底两端）。
 const DENOISE_SIGMA_COEF: f32 = 20.0;
 /// 降噪 luminance 上限。
 const DENOISE_MAX: f32 = 0.8;
 /// 降噪 color = luminance × 系数；detail 为模式常数（不随强度缩放）。
-/// 系数 1.5 由期 4 回测定版（2026-10-24）：旧值 0.8 下三张金
-/// color/luminance 比恒为 1.4/2.0/1.5（中位 1.5），auto 派生值
-/// 系统性偏低（中位差 0.178）；×1.5 后中位差 0.071（欠曝
-/// 0.327/0.35、过曝 0.229/0.30，夜景 0.206/0.45 仍低，同 luminance
-/// 的暗景结构残差）；color 仍受 min(…, 1.0) 封顶。
 const DENOISE_COLOR_COEF: f32 = 1.5;
 /// 降噪 detail 模式常数。
 const DENOISE_DETAIL: f32 = 0.6;
@@ -228,22 +128,17 @@ const SCENE_BACKLIT_P95: f32 = 0.90;
 const SCENE_BACKLIT_P50: (f32, f32) = (0.3, 0.6);
 
 /// 代理图长边上限（设计 D3：统计在 ≤1024 代理上算；噪声例外，
-/// 全分辨率另算，见 `noise_sigma_rgba8` 文档）。
-/// 代理图长边上限（Y-05：`pub(super)`——导入期统计与 auto 同口径）。
 pub(super) const PROXY_MAX_EDGE: u32 = 1024;
 
 /// 组白名单（设计固定 8 组；去雾挂在细节组下，不另立组；曲线组 p3b-2
-/// 新增，落 WB 之后、色彩之前）。
 const GROUPS: [&str; 8] = [
     "exposure", "levels", "tone", "wb", "curves", "color", "detail", "noise",
 ];
 
 /// 色阶黑点中性门限（线性标度；p3b-2 A-03：由 0.01 降为 0.001——
-/// 金黑点 ≈ 线性 p0.1（≈0.0015），0.01 门限把一切真黑点都钉成 0）。
 const LEVELS_BLACK_NEUTRAL: f32 = 0.001;
 
 /// 影调高光审美压基底（p3b-2：金高光压是审美性的，clip=0 时金仍压
-/// −0.25；非夜景一律先压基底，再按 clip 分档附加）。
 const TONE_HIGHLIGHT_AESTHETIC_BASE: f32 = 0.25;
 /// 高光 clip 附加压（clip_high_ratio > 0.02 时附加）。
 const TONE_HIGHLIGHT_CLIP_HIGH: f32 = 0.20;
@@ -257,7 +152,6 @@ const CURVES_LIFT_MAX: f32 = 0.05;
 /// 曲线顶端压缩基底（金共有的审美顶压，clip=0 的欠曝金顶压 −0.045）。
 const CURVES_TOP_BASE: f32 = 0.045;
 /// 曲线顶端压缩 clip 系数（C = 基底 + 系数 × sqrt(clip)，次线性——
-/// clip 比饱和快，顶压不应随 clip 线性疯长）。
 const CURVES_TOP_CLIP_COEF: f32 = 0.40;
 /// 曲线顶端压缩上限。
 const CURVES_TOP_MAX: f32 = 0.20;
@@ -269,8 +163,6 @@ const CURVES_CHANNEL_TOP_COEF: f32 = 1.1;
 const CURVES_CHANNEL_TOP_MAX: f32 = 0.12;
 
 /// 置信：高 ⇒ 权重 1；低 ⇒ 权重 0.5（设计「减半施加」统一规则）。
-/// Y-05：`pub(super)`——导入期（`tools_bitmap`）复用同一估计器，
-/// 回显里要读 `as_str`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Confidence {
     /// 高置信。
@@ -298,7 +190,6 @@ impl Confidence {
 }
 
 /// 场景旗标（全部进 `scene_flags`；除单色外一律收缩、不硬跳过）。
-/// Y-05：`pub(super)`——导入期复用 `classify_scene` + `estimate_wb`。
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct SceneFlags {
     /// 单色（S̄ < 0.045）：wb/color 硬跳过的唯一保留情形。
@@ -386,12 +277,7 @@ struct AutoPlan {
     scene: SceneFlags,
 }
 
-// ---------------------------------------------------------------------------
-// 纯估计器
-// ---------------------------------------------------------------------------
-
 /// 主导色相桶（桶号，占比）：色相直方图最大桶；并列时取小编号
-/// （确定性输出）。分类器与回显共用。
 fn dominant_hue(stats: &ImageStats) -> (usize, f32) {
     stats.hue_histogram.iter().enumerate().fold(
         (0usize, 0.0f32),
@@ -406,7 +292,6 @@ fn dominant_hue(stats: &ImageStats) -> (usize, f32) {
 }
 
 /// 场景分类（纯函数；门限见模块常量）。
-/// Y-05：`pub(super)`——导入期复用。
 pub(super) fn classify_scene(stats: &ImageStats) -> SceneFlags {
     let p50 = stats.luma_p50 as f32 / 255.0;
     let p5 = stats.luma_p5 as f32 / 255.0;
@@ -435,8 +320,6 @@ fn shrink(estimate: f32, neutral: f32, weight: f32) -> f32 {
 }
 
 /// 曝光估计：线性域闭式 ΔEV = log2(min(T_mid/P50, T_clip/P99.5))。
-/// 返回（收缩后 ev、置信、依据、逆光转移量——供影调组用，
-/// 非逆光时为 0；转移 = 减半掉的 ev 差 × 1/3，见 `estimate_tone`）。
 fn estimate_exposure(stats: &ImageStats, scene: &SceneFlags) -> (f32, Confidence, String, f32) {
     let mut t_mid = EXPOSURE_T_MID;
     let mut target_note = String::new();
@@ -452,12 +335,6 @@ fn estimate_exposure(stats: &ImageStats, scene: &SceneFlags) -> (f32, Confidence
     }
     let p50 = stats.linear_p50;
     let p995 = stats.linear_p995;
-    // 高光护栏锚点选择（C2 + C5-2）：P99.5 触顶失信息量、或被孤立亮斑
-    // （灯池/太阳盘）抬高时，改用更低百分位作锚；否则沿用 P99.5。
-    // 小亮斑放松只在带内（0.75 ≤ P99/P99.5 < 0.90）：比值过低是长尾
-    // （成片亮区，护栏正在做真功），放松会把 ev 放过大（colorcast
-    // 实测 0.52 ⇒ ev 1.2、road 门破）。锚点只决定「护栏看哪一档亮度」，
-    // T_clip=0.95 本身不动。
     let (anchor, anchor_name) = if p995 >= EXPOSURE_ANCHOR_SATURATED {
         if stats.linear_p99 < EXPOSURE_ANCHOR_SATURATED {
             (stats.linear_p99, "P99（P99.5 已触顶回退）")
@@ -522,10 +399,6 @@ fn estimate_exposure(stats: &ImageStats, scene: &SceneFlags) -> (f32, Confidence
 }
 
 /// 色阶估计：曝光缩放后的黑/白点。百分位是单调变换下的分位数（显示
-/// × 2^ev、不必重排样本；钳制与中性/钉死判定仍在线性域做（端点物理
-/// 位置与旧口径一致），**发射时才编码成显示值**（期 2 A1：内核 levels
-/// 已改显示口径，auto 须发显示值，否则黑点会被再压约 12×）。
-/// 返回 None（整组恒等 ⇒ 跳过）或 (black, white, 白点是否被钳到 1.0)。
 fn estimate_levels(
     stats: &ImageStats,
     ev: f32,
@@ -546,7 +419,6 @@ fn estimate_levels(
     let white_final = if white_pinned { 1.0 } else { white };
     let shrunk_black = shrink(black_final, 0.0, confidence.weight());
     let shrunk_white = shrink(white_final, 1.0, confidence.weight());
-    // 发射显示值：端点是同一物理点，只是内核现在按显示空间插值。
     let black_out = srgb_encode_extended(shrunk_black);
     let white_out = srgb_encode_extended(shrunk_white);
     let rationale = format!(
@@ -564,17 +436,6 @@ fn estimate_levels(
 }
 
 /// 曲线估计（p3b-2 C4：新增第 8 组）：全局 RGB S 曲线 + 逐通道顶端曲线。
-///
-/// RGB S（5 个控制点，x 固定）：暗端 lift `L = 0.40 × p25_pre`（钳
-/// [0, 0.05]）——p25_pre 量暗部有多暗，暗部越暗暗端越要提起来立结构；
-/// 顶端压缩 `C = 0.045 + 0.40 × sqrt(clip)`（钳 [0, 0.20]）——基底
-/// 0.045 是金共有的审美顶压，clip 项次线性（clip 比饱和快，顶压不应
-/// 随 clip 线性疯长）。控制点 y 单调增（L ≤ 0.05、C ≤ 0.20 时恒成立，
-/// 最紧一段 0.5→0.75 差 0.25−0.5L−0.3C ≥ 0.165），内核单调插值安全。
-/// 逐通道只做顶端：`clip_c > 0.02` 时发 `[[0,0],[0.75,0.75],[1,1−D]]`，
-/// `D = min(1.1 × clip_c, 0.12)`；暗端留恒等（金修正 0.005–0.008，
-/// 但 WB 残差不可测、锚点失衡解释不了，无可验证的驱动量——已知边界）。
-/// RGB 曲线恒发（C 基底 0.045 保证非恒等）；逐通道无触发时只发 RGB。
 struct CurvesEstimate {
     /// RGB S 曲线 5 个控制点（[x, y]）。
     rgb_points: [[f32; 2]; 5],
@@ -632,9 +493,6 @@ fn estimate_curves(stats: &ImageStats) -> CurvesEstimate {
 }
 
 /// 影调估计：曝光前显示 p25（p3b-2 解耦：shadows 量「暗部结构再立起来」，
-/// 不是「提亮后还暗不暗」——曝光一提亮，曝光后 p25 过触发点就把 shadows
-/// 压到 0 是旧 bug）与 clip_hi；夜景 highlights 归零；逆光 shadows
-/// 叠加转移量；highlights 另有审美压基底 −0.25（金亮而不爆也压）。
 fn estimate_tone(
     stats: &ImageStats,
     ev: f32,
@@ -678,21 +536,6 @@ fn estimate_tone(
 }
 
 /// 白平衡增益反推：由目标增益 ĝ 求 (T, Ti)，分轴比值反解（C1 阶段 2，S3）。
-///
-/// 内核增益（filter.rs white_balance）：R×(1+0.35T+0.15Ti)、
-/// G×(1−0.15Ti)、B×(1−0.35T+0.15Ti)。两轴各取自己的比值、互不借用
-/// 对方的信息：T 轴只看 R/B 比 ρ = ĝR/ĝB，取 Ti = 0 时的精确反解
-/// T = (ρ−1)/(0.35(ρ+1))；Ti 轴只看 G/√(RB) 比 s = ĝG/√(ĝR·ĝB)，
-/// 取 T = 0 时的精确反解 Ti = (1−s)/(0.15(1+s))。
-/// 阶段 1 的联合 Gauss–Newton 修正被取消：它把三通道共模残差（增益
-/// 整体缩放）倒进 Ti——中性锚点 (u, v) = (0.2, −0.2) 本无 G 方向偏色，
-/// 联合反解却给出 Ti ≈ +0.089（R6）；分轴反解给 Ti = 0（精确）。
-/// 代价是系统偏差：真实 (T0, Ti0) 下两轴互相污染对方的比值，
-/// |T0|, |Ti0| ≤ 0.25 时每轴偏差 ≤ 0.02，极值 (±0.5, ∓0.5) 时 Ti
-/// 偏差达 −0.060——见 `wb_synthetic_bias_decoupled` 的实测分档断言，
-/// 不是推理值。偏差随 |Ti| 增大而增大（T 轴公式忽略 Ti 对 R/B 的
-/// 影响），但温和区（auto 的实际工作区）内 ≤ 0.02。
-/// 返回值逐轴钳制到 `WB_RANGE`；饱和检测由调用方逐轴做。
 fn invert_wb_gains(target: [f32; 3]) -> (f32, f32) {
     let (gr, gg, gb) = (target[0], target[1], target[2]);
     let rho = gr / gb;
@@ -703,9 +546,6 @@ fn invert_wb_gains(target: [f32; 3]) -> (f32, f32) {
 }
 
 /// `estimate_wb` 的出口：落成或跳过。跳过必带 reason（点名触发的门编号
-/// 与事实数值，C1 §6 G3——不许静默降级；`plan_auto` 的跳过组仍走既有
-/// `skipped` 路径，只 reason 来源改由本枚举提供）。
-/// Y-05：`pub(super)`——导入期复用。
 pub(super) enum WbOutcome {
     /// 落成：(temperature, tint, confidence, rationale)。
     Applied(f32, f32, Confidence, String),
@@ -714,8 +554,6 @@ pub(super) enum WbOutcome {
 }
 
 /// 由锚点色度中位 (u, v) = (ln(R/G), ln(B/G)) 求目标增益（几何均值
-/// 归一，与旧 `mu` 路径同构：R = e^u、G = 1、B = e^v，几何均值
-/// e^((u+v)/3)；中性锚点 (0, 0) ⇒ 增益 [1, 1, 1]）。
 fn wb_gains_from_anchor_chroma(chroma_median: [f32; 2]) -> [f32; 3] {
     let (u, v) = (chroma_median[0], chroma_median[1]);
     [
@@ -726,23 +564,6 @@ fn wb_gains_from_anchor_chroma(chroma_median: [f32; 2]) -> [f32; 3] {
 }
 
 /// 白平衡估计（C1 阶段 2，S3：分轴反解 + 分轴置信；S1 逐像素色度锚 +
-/// S2 Planck 滤波提前不变；定位说明：RAW 的机内白平衡已在 develop 时施加，
-/// 本组估的是**显影后残余色偏**，不是重做机内白平衡）。
-/// 输入是新锚点集统计（信号带内过 Planck 门的逐像素近中性集的色度中位）；
-/// 增益反解走分轴 `invert_wb_gains`：T 只看 R/B 比、Ti 只看 G/√(RB) 比，
-/// 各轴独立（阶段 1 的联合 Gauss–Newton 修正已取消，见该函数注）。
-/// 置信分轴（S3）：锚点集质量（数 / 召回率 / 散布）是两轴共用的证据，
-/// 另一轴不受影响；舞台收缩逐轴取更小者。组置信 high 当且仅当质量好且
-/// 两轴皆未饱和。
-/// 置信重定义（取代现行三量触发）：锚点数 < 100 / 召回率低 / 散布大 ⇒ low；
-/// 锚点集为空 ⇒ `wb_no_neutral_anchor` 诚实跳过（D-WB3 的合格形态之一；
-/// 旧"增益无定义"跳过是不合格形态，不许再报）。
-/// 护栏继承（C1 §6.5）：G2（钳制饱和检测）永久保留，分轴后每轴各有钳制边
-/// （阈值 0.84 由阶段 2 复核：保留——阶段 1 的护栏结果在分轴下逐项复现，
-/// 见 `wb_guardrail_*`）；G1 的 0.005 锚点下限由信号带下沿 0.02 + 对数地板
-/// 接替；G3（reason / rationale 点名）永久保留。
-/// 返回落成或跳过（跳过必带 reason，点名门编号与事实数值）。
-/// Y-05：`pub(super)`——导入期（`tools_bitmap`）复用同一估计器。
 pub(super) fn estimate_wb(stats: &ImageStats, scene: &SceneFlags) -> WbOutcome {
     if scene.monochrome {
         return WbOutcome::Skipped("单色画面，白平衡无物理意义".to_owned());
@@ -757,19 +578,13 @@ pub(super) fn estimate_wb(stats: &ImageStats, scene: &SceneFlags) -> WbOutcome {
     }
     let gains = wb_gains_from_anchor_chroma(stats.wb_anchor_chroma_median);
     let (temperature, tint) = invert_wb_gains(gains);
-    // 护栏 G2（§6.5 永久保留）：反解顶到钳制边 = 诉求超出表达域。
-    // 分轴检测（S3）：每轴各有一条钳制边，饱和只认定在顶到的那条轴上。
     let t_saturated = temperature.abs() >= WB_SATURATION_EDGE;
     let ti_saturated = tint.abs() >= WB_SATURATION_EDGE;
     let saturated = t_saturated || ti_saturated;
-    // 锚点集质量（§4.3，取代现行三量触发）：锚点数 / 召回率 / 散布。
     let small = stats.wb_anchor_count < WB_MIN_CANDIDATES;
     let low_inlier = stats.wb_anchor_inlier_ratio < WB_ANCHOR_MIN_INLIER_RATIO;
     let wide_spread = stats.wb_anchor_chroma_spread > WB_ANCHOR_MAX_SPREAD;
     let quality_low = small || low_inlier || wide_spread;
-    // 锚点不可信且反解已饱和 ⇒ 任何落成值都是错的，跳过（§6.3 G1+G2
-    // 组合处置在新锚点下的形态：G1 的 0.005 下限由信号带下沿接替）。
-    // 跳过仍是整组（S3 不改跳过规则，只改落成时的权重分配）。
     if saturated && quality_low {
         let saturated_axes = match (t_saturated, ti_saturated) {
             (true, true) => "T 轴与 Ti 轴均",
@@ -789,9 +604,6 @@ pub(super) fn estimate_wb(stats: &ImageStats, scene: &SceneFlags) -> WbOutcome {
             tint
         ));
     }
-    // 分轴置信与权重（S3）：组置信 high 当且仅当质量好且两轴皆未饱和；
-    // 每轴权重 = min（该轴 G2 0.25（若饱和）、质量 0.5（若质量低）、
-    // 舞台权重），一轴饱和不拖带另一轴。
     let confidence = if quality_low || saturated {
         Confidence::Low
     } else {
@@ -863,14 +675,6 @@ pub(super) fn estimate_wb(stats: &ImageStats, scene: &SceneFlags) -> WbOutcome {
 }
 
 /// 色彩估计：vibrance 优先（S̄ < 0.34 时加 vibrance，saturation 不动；
-/// S̄ > 0.50 时减 saturation，vibrance 不动；其间甜点带不动）。
-/// 返回 (vibrance, saturation, rationale)；单色时调用方跳过整组。
-///
-/// **底稿修正（内核语义为准）**：内核 `saturation(amount)` 是乘子
-/// （1.0 = 恒等），故底稿「saturation = clamp((0.46−S̄)×0.8, −0.3, 0)」
-/// 缺 +1.0——照底稿会给负值，内核域 [0, 8] 虽放行数值但语义是
-/// 负乘子钳零 = 整图去灰，错得离谱。此处实现为
-/// `1.0 + clamp((0.46−S̄)×0.8, −0.3, 0)` ∈ [0.7, 1.0]。
 fn estimate_color(stats: &ImageStats, scene: &SceneFlags) -> (f32, f32, String) {
     let mean_s = stats.mean_saturation;
     let mut vibrance = 0.0f32;
@@ -888,8 +692,6 @@ fn estimate_color(stats: &ImageStats, scene: &SceneFlags) -> (f32, f32, String) 
         );
         branch = "S̄ < 0.34 ⇒ vibrance 优先";
     } else if mean_s > COLOR_SATURATION_TRIGGER {
-        // 暖调豁免（A-05）：暖色相占多数时高饱和是内容（日落/钨丝灯/
-        // 暖木），不是过饱和，不抽 saturation；非暖场景仍回落。
         let warm_share: f32 =
             stats.hue_histogram[0..6].iter().sum::<f32>() + stats.hue_histogram[35];
         if warm_share > COLOR_WARM_EXEMPT {
@@ -912,8 +714,6 @@ fn estimate_color(stats: &ImageStats, scene: &SceneFlags) -> (f32, f32, String) 
 }
 
 /// 细节估计：clarity（微对比 E 对目标 E*）、texture（高频比对目标
-/// R*），同式 clamp；去雾（暗通道均值）挂本组。
-/// 返回 (clarity, texture, dehaze, rationale)；clarity/texture 为 None
 fn estimate_detail(
     stats: &ImageStats,
     scene: &SceneFlags,
@@ -938,9 +738,6 @@ fn estimate_detail(
         texture = Some(shrink(texture_raw, 0.0, Confidence::Low.weight()));
     }
     let _ = scene;
-    // 去雾（C3/A-04）：本期只压上限 0.45 → 0.15 止血，触发仍用均值公式
-    // (dark_mean−0.04)×1.2。p10 触发推迟到期 4：回测证明 colorcast 的 road
-    // 门全靠均值公式的 dehaze 0.039 在撑（见上常量注释），现阶段不可换。
     let dehaze = if stats.dark_mean <= DEHAZE_TRIGGER {
         0.0
     } else {
@@ -996,8 +793,6 @@ struct SharpenEstimate {
 }
 
 /// 降噪与锐化估计（σ̂ + ISO 先验）。
-/// 返回 (denoise, sharpen, rationale)；denoise 为 None ⇒ 降噪对象
-/// （σ̂ > 0.28 时锐化只会放大噪声）。
 fn estimate_noise(
     inputs: &EstimateInputs,
     scene: &SceneFlags,
@@ -1023,7 +818,6 @@ fn estimate_noise(
             Some(base)
         }
         None => {
-            // 地板/上限结构，中档与低档为本实现的操作定义，见 notes）。
             confidence_note = "（σ̂ 缺失，ISO 先验估计，置信低）".to_owned();
             match iso {
                 Some(value) if value >= 3200 => Some(0.45),
@@ -1078,13 +872,10 @@ fn estimate_noise(
 }
 
 /// 强度缩放：`中性 + (估计 − 中性) × strength`（denoise detail 与
-/// sharpen radius 为模式常数，不缩放——调用方按类型名跳过对应键）。
 fn scale_params(type_name: &str, params: &mut Value, strength: f32) {
     let Some(map) = params.as_object_mut() else {
         return;
     };
-    // 曲线组（p3b-2）：params 是非数值的 points 数组 + channel 字符串，
-    // 上面通用数值循环碰不到；按点把 y 向恒等线（y=x）插值缩放。
     if type_name == "curves" {
         if let Some(Value::Array(points)) = map.get_mut("points") {
             for point in points.iter_mut() {
@@ -1119,7 +910,6 @@ fn scale_params(type_name: &str, params: &mut Value, strength: f32) {
 }
 
 /// 组装完整计划（纯函数；强度缩放不在此做，由工具层落成前做，
-/// 以便 dry_run/strength=0 时报告收缩后估计值）。
 fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
     let stats = inputs.stats;
     let scene = classify_scene(stats);
@@ -1135,7 +925,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
             });
         };
 
-    // 曝光（全组共用置信；色阶/影调继承它，见设计「同批样本」）。
     let (ev, ev_confidence, ev_rationale, transfer) = estimate_exposure(stats, &scene);
     if want("exposure") {
         if ev == 0.0 {
@@ -1182,7 +971,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
         skip_unrequested("levels", "auto_levels", &mut skipped);
     }
 
-    // 影调。
     let (shadows, highlights, tone_rationale) =
         estimate_tone(stats, ev, transfer, &scene, ev_confidence);
     if want("tone") {
@@ -1208,8 +996,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
         skip_unrequested("tone", "auto_tone", &mut skipped);
     }
 
-    // 白平衡（单色硬跳过；锚点集为空 ⇒ `wb_no_neutral_anchor` 诚实跳过；
-    // 锚点质量低 + 反解饱和 ⇒ 护栏跳过整组（reason 点名门编号与事实数值）；
     if want("wb") {
         match estimate_wb(stats, &scene) {
             WbOutcome::Applied(temperature, tint, confidence, rationale)
@@ -1241,8 +1027,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
         skip_unrequested("wb", "auto_white_balance", &mut skipped);
     }
 
-    // 曲线（p3b-2 C4：第 8 组；RGB S 恒发，逐通道顶端按 clip 门限发；
-    // 位置在 WB 之后、色彩之前，与金 recipe 顺序一致）。
     if want("curves") {
         let curves = estimate_curves(stats);
         objects.push(PlannedObject {
@@ -1271,7 +1055,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
         skip_unrequested("curves", "auto_curves", &mut skipped);
     }
 
-    // 色彩（单色硬跳过；vibrance 与 saturation 各一对象）。
     if want("color") {
         if scene.monochrome {
             for (object_id, _) in [
@@ -1286,7 +1069,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
             }
         } else {
             let (vibrance, saturation, rationale) = estimate_color(stats, &scene);
-            // vibrance；反之亦然；甜点带时两项皆跳过。
             if vibrance != 0.0 {
                 objects.push(PlannedObject {
                     group: "color",
@@ -1329,7 +1111,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
         skip_unrequested("color", "auto_saturation", &mut skipped);
     }
 
-    // 细节（clarity/texture/dehaze 三对象；平坦时前两项跳过）。
     if want("detail") {
         let (clarity, texture, dehaze, rationale) = estimate_detail(stats, &scene);
         match clarity {
@@ -1400,7 +1181,6 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
         skip_unrequested("detail", "auto_dehaze", &mut skipped);
     }
 
-    // 降噪（denoise/sharpen 两对象）。
     if want("noise") {
         let (denoise, sharpen, rationale) = estimate_noise(inputs, &scene);
         match denoise {
@@ -1454,17 +1234,12 @@ fn plan_auto(inputs: &EstimateInputs, requested: &[String]) -> AutoPlan {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 工具层
-// ---------------------------------------------------------------------------
-
 /// 工具错误辅助（InvalidArgument/PreconditionFailed/ReferenceNotFound）。
 fn auto_err(code: ErrorCode, detail: String) -> YanshiError {
     YanshiError::new(code, ErrorContext::detail(detail))
 }
 
 /// 默认源图层：按 z_index 升序，首个含 ≥1 个 alive `raster_patch`
-/// 对象的图层（RAW 导入同样落 `raster_patch`，见 `import_image`）。
 fn resolve_default_layer(state: &yanshi_core::DocumentState) -> Result<String> {
     let mut layers: Vec<_> = state.layers.values().collect();
     layers.sort_by_key(|layer| layer.z_index);
@@ -1502,12 +1277,6 @@ fn resolve_iso(state: &yanshi_core::DocumentState, layer_id: &str) -> Option<u32
 }
 
 /// RAW 缺省曝光豁免判定（期 4 D3 回测发现的缺口）：RAW 导入在源图层
-/// 生成一条缺省 exposure 对象（名与 ev 见 `tools_bitmap` 同名常量）。
-/// 它是显影管线的一部分，不是人工精修，故 force 检查不把它当「人工
-/// 对象」；但只认「系统状态」的：类型 exposure + 名全匹配 + ev 为
-/// 0.5（未动过的导入值）或 0.0（已被 auto 置零过的同一对象——重跑仍
-/// 豁免；用户手动置零亦无害：该对象对渲染的贡献本就为零，无叠加）。
-/// 其余一切（改过 ev、换过名、非 exposure 类型）一律视为人工。
 fn is_raw_default_exposure(object_type: ObjectType, data: &Value) -> bool {
     object_type == ObjectType::Adjustment
         && data.get("adjustment_type").and_then(Value::as_str) == Some("exposure")
@@ -1522,8 +1291,6 @@ fn is_raw_default_exposure(object_type: ObjectType, data: &Value) -> bool {
 type WbPair = (Option<f64>, Option<f64>);
 
 /// 缺省白平衡对象的当前 params 与落成存值（豁免谓词与落成置零共用
-/// 同一次读取，免得两处各算一遍漂移；不用裸嵌套元组——clippy
-/// type_complexity 不许）。
 struct RawDefaultWbValues {
     current: WbPair,
     landed: WbPair,
@@ -1552,16 +1319,6 @@ fn raw_default_wb_values(data: &Value) -> RawDefaultWbValues {
 }
 
 /// RAW 缺省白平衡豁免判定（Y-05，`is_raw_default_exposure` 的同类扩展）：
-/// RAW 导入（wb=auto）时在源图层生成一条缺省 white_balance 对象
-/// （名见 `tools_bitmap` 同名常量）。它是显影管线的一部分，不是人工
-/// 精修，故 force 检查不把它当「人工对象」；但只认「系统状态」：
-/// 类型 white_balance + 名全匹配 + params 等于对象上存的落成估计
-/// （`data["raw_default_wb"]`，导入期随对象写下）或 (0, 0)（已被 auto
-/// 置零过的同一对象——重跑仍豁免；用户手动置零亦无害：该对象对渲染
-/// 的贡献本就为零，无叠加）。曝光的落成值是常量 0.5、可直接比值，
-/// 白平衡的落成值逐张照片不同，必须靠存值比对——名 + 类型 alone 不够：
-/// 否则用户改过 params 的缺省对象也会被 auto 静默置零（与曝光谓词
-/// 「其余一切一律视为人工」同一条防线）。其余一切一律视为人工。
 fn is_raw_default_white_balance(object_type: ObjectType, data: &Value) -> bool {
     if object_type != ObjectType::Adjustment
         || data.get("adjustment_type").and_then(Value::as_str) != Some("white_balance")
@@ -1579,7 +1336,6 @@ fn is_raw_default_white_balance(object_type: ObjectType, data: &Value) -> bool {
 
 /// `auto_retouch`：统计 → 估计 →（校验 →）落成 → 报告。
 pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    // ---- 参数解析（非法值一律报错，不静默默认）----
     let layer_arg = optional_str(args, "layer_id");
     let strength = args.get("strength").and_then(Value::as_f64).unwrap_or(1.0);
     if !(0.0..=1.0).contains(&strength) {
@@ -1624,7 +1380,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .unwrap_or(false);
     let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
 
-    // ---- 图层解析与 force 检查（落成前全部做完）----
     let state = document_state(ctx)?;
     let layer_id = match &layer_arg {
         Some(id) => {
@@ -1641,18 +1396,11 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let layer = state.layers.get(&layer_id).expect("图层已验存在");
     let layer_name = layer.name.clone();
     let alive = state.alive_objects();
-    // C5-8（photo-bugfix-p1）：重跑时新跳过的组若层上有旧 `auto_*` 对象
-    // 残留，响应须点名（只回显、不删——默认删除的误删风险是期 5 明确记录
-    // 的否决理由）。此处先取快照：其后只做渲染读，不落原子，`skipped`
-    // 组装时它仍是当前状态。
     let stale_auto: HashSet<String> = alive
         .iter()
         .filter(|object| object.layer_id == layer_id && object.id.starts_with("auto_"))
         .map(|object| object.id.clone())
         .collect();
-    // force 检查：非 auto 调整/滤镜对象里，RAW 缺省曝光/白平衡对象
-    // （系统状态）豁免——其 id 留待落成时处理（对应组落成则置零，
-    // 未落成则原状）。
     let (raw_defaults, raw_default_wb, manual): (Vec<String>, Vec<String>, Vec<String>) = alive
         .iter()
         .filter(|object| {
@@ -1699,8 +1447,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     let iso = resolve_iso(&state, &layer_id);
     let (doc_width, doc_height) = (state.width, state.height);
-    // 子集渲染的 keep 集：目标层 alive 位图/RAW 源对象（调整/滤镜
-    // 对象排除在外，见模块卷首——重跑幂等的关键）。
     let keep: std::collections::BTreeSet<String> = alive
         .iter()
         .filter(|object| {
@@ -1716,7 +1462,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     drop(state);
 
-    // ---- 渲染：全幅（噪声用）+ 代理（其余统计用）----
     let bbox = Bbox::new(0.0, 0.0, doc_width as f64, doc_height as f64);
     let (src_width, src_height, full_pixels) = ctx
         .workspace
@@ -1744,7 +1489,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         ));
     }
 
-    // ---- 估计（纯函数）----
     let inputs = EstimateInputs {
         stats: &stats,
         noise_sigma,
@@ -1752,7 +1496,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     };
     let plan = plan_auto(&inputs, &groups);
 
-    // ---- 报告素材（applied/planned/skipped 共用形状）----
     let entry_of = |object: &PlannedObject, params: &Value| {
         json!({
             "group": object.group,
@@ -1772,8 +1515,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 "object_id": entry.object_id,
                 "reason": entry.reason,
             });
-            // C5-8（photo-bugfix-p1）：本次跳过、但层上旧对象仍存活——
-            // 点名残留 id + 提示手动删；不删（误删风险见上）。
             if stale_auto.contains(&entry.object_id) {
                 item["stale_object_id"] = json!(entry.object_id);
                 item["reason"] = json!(format!(
@@ -1785,10 +1526,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         })
         .collect();
     let scene_json: Vec<Value> = plan.scene.names().iter().map(|name| json!(name)).collect();
-    // 回显新锚点与分类依据（3a 期新增字段；旧字段不动）：护栏锚 P99、
-    // 去雾下沿 dark_p10、主导色相桶与占比（分类误触可复核）。
-    // 3b 期回显扩展（旧字段不动）：curves/tone/levels 标定与 WB 护栏
-    // 复核用的百分位与逐通道低百分位（只回显、不改估计）。
     let (hue_max_bucket, hue_max_share) = dominant_hue(&stats);
     let stats_json = json!({
         "luma_p50": stats.luma_p50,
@@ -1822,7 +1559,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "wb_anchor_luma_band": stats.wb_anchor_luma_band,
     });
 
-    // ---- 只报告（dry_run / strength=0）：零原子 ----
     if dry_run || strength == 0.0 {
         let planned: Vec<Value> = plan
             .objects
@@ -1854,8 +1590,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }));
     }
 
-    // ---- 第一阶段：全量校验（每笔过 validate_effect；更新路径要求
-    // 类型一致——与 apply_preset 第一阶段同纪律）----
     let state = document_state(ctx)?;
     let alive_map: BTreeMap<String, &yanshi_core::Object> = state
         .alive_objects()
@@ -1914,17 +1648,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     drop(state);
 
-    // ---- 落成（单 changeset；谁打开谁关闭）----
-    // P-01 M2：打包落成——落成循环里每笔 `write_add/update_effect`
-    // 24MP 上 ≈ 73–85 s），其中 `auto_sharpen` 还是 filter 对象
-    //（CreateObject 的 `type == "filter"` 是 heavy 原子、带 job，
-    // 见 `Atom::is_heavy`）——光置 `silent` 压不住它：`finish_mutation`
-    // 见 job 仍会走 `render_region_complete_jobs` 再渲一次。因此
-    // 落成期间同时暂置 `silent = true` 与 `wait_for_render = false`
-    //（batch 置 `silent` 的既定做法 + 同一规矩：共享上下文上的标志，
-    // 用完必须还原）；落成后只渲一次终态预览（它收尾完成全部 job，
-    // 见 `Document::render_region_preview` 的 `complete_render_jobs`）。
-    // 对象集合与参数值与改前完全一致，只少中间预览。
     let exposure_lands = ops.iter().any(|op| op.object_id == "auto_exposure");
     let wb_lands = ops.iter().any(|op| op.object_id == "auto_white_balance");
     let opened_here = ctx
@@ -1936,10 +1659,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     ctx.silent = true;
     ctx.wait_for_render = false;
     let landed: Result<(LandedOps, Vec<String>, Vec<String>)> = (|| {
-        // RAW 缺省曝光置零（曝光落成时）：未动过的缺省对象（ev 0.5）
-        // 必须先置零，否则缺省 +0.5 与自动估计叠加，落成结果 ≠ 源上
-        // 估计；已被置零过的（ev 0.0）无需再动。置零与落成同属一个
-        // changeset，失败时注册表事务层一并回滚。
         let mut neutralized: Vec<String> = Vec::new();
         if exposure_lands {
             for default_id in &raw_defaults {
@@ -1966,13 +1685,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 }
             }
         }
-        // RAW 缺省白平衡置零（白平衡落成时）：未动过的缺省对象（params
-        // == 对象上存的落成估计）必须先置零，否则缺省估计与自动估计
-        // 叠加，落成结果 ≠ 源上估计；已被置零过的（(0, 0)）无需再动。
-        // 置零与落成同属一个 changeset，失败时注册表事务层一并回滚。
-        // 比对以对象上存的 `raw_default_wb` 为准（逐张照片的落成值
-        // 不同，不能写死常量）；`write_update_effect` 只换 params，
-        // 存值本身保留，重跑仍认得（见 `raw_default_wb_values`）。
         let mut neutralized_wb: Vec<String> = Vec::new();
         if wb_lands {
             for default_id in &raw_default_wb {
@@ -1998,8 +1710,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 }
             }
         }
-        // 落成循环要的是「当前 alive 且在目标层」的映射；第一阶段的
-        // 映射不复用（其间状态可能已变），此处重新读。
         let state_now = document_state(ctx)?;
         let alive_refs: BTreeMap<String, &yanshi_core::Object> = state_now
             .alive_objects()
@@ -2007,8 +1717,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             .filter(|object| object.layer_id == layer_id)
             .map(|object| (object.id.clone(), *object))
             .collect();
-        // 注意：alive_refs 借 state_now，而 land_expanded_ops 借 ctx——
-        // 两者互不相干；state_now 在调用返回后才释放。
         let result = land_expanded_ops(ctx, &layer_id, &ops, &alive_refs, &|op| {
             labels.get(&op.object_id).cloned().unwrap_or_default()
         });
@@ -2025,9 +1733,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             landed
         }
         Err(error) => {
-            // 只关闭自己打开的标记，不手动 revert：注册表事务层会在
-            // 工具返回 Err 后回滚已落原子（与 apply_preset 同机制），
-            // 手动 revert 再叠加一次会二次撤销。
             if opened_here {
                 ctx.workspace.close_changeset(&ctx.doc_id, &ctx.session);
             }
@@ -2035,13 +1740,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         }
     };
 
-    // ---- 终态预览（一次；P-01 M2）----
-    // 与改前每笔 `finish_mutation` 同一条渲染路，只做一次。调用方
-    // 不等渲染（`wait_for_render = false`）⇒ 不渲（与改前每笔一致）；
-    // 跑完 job（轻原子无 job 也走这条：一次全幅脏区渲染，`preview_calls`
-    // 同样记 1 次——与 `finish_mutation` 两分支都记 `Phase::Preview`
-    // 有）。失败路径已在上面提前返回，不渲（回滚后旧预览仍有效，比
-    // 留中间态预览更正确）。
     if !ops.is_empty() && ctx.wait_for_render {
         let preview_started = std::time::Instant::now();
         let region = Bbox::new(0.0, 0.0, doc_width as f64, doc_height as f64);
@@ -2054,7 +1752,6 @@ pub(super) fn write_auto_retouch(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         ctx.time(Phase::Preview, preview_started);
     }
 
-    // ---- 回执（applied 只含落成对象，含更新/复活路径点名）----
     let mut applied: Vec<Value> = Vec::new();
     for object in &plan.objects {
         let mut params = object.params.clone();
@@ -2169,8 +1866,6 @@ mod tests {
     }
 
     /// 曝光闭式：中位分支与高光护栏分支各取小者（变异：护栏分支
-    /// 被删 ⇒ 第二组算出 +1.0 而非 −0.06 ⇒ 红）；另覆锚点选择
-    /// （C2 小亮斑回退 P99、长尾保护沿用 P99.5、C5-2 触顶回退 P99）。
     #[test]
     fn exposure_closed_form_branches() {
         let no_scene = SceneFlags::default();
@@ -2216,8 +1911,6 @@ mod tests {
             rationale.contains("顶部亮斑孤立"),
             "rationale 应点名小亮斑回退，实得：{rationale}"
         );
-        // P99.5=0.5630、P99=0.2931（比 0.52 < 下界 0.75，成片亮区，
-        // 回测里该变异使 ev 0.755→1.2、road 门破）。
         let stats = stats_with(|stats| {
             stats.linear_p50 = 0.0054;
             stats.linear_p99 = 0.2931;
@@ -2235,10 +1928,6 @@ mod tests {
     }
 
     /// 色阶取曝光缩放后百分位：同一统计、两个 ev ⇒ 黑白点跟着动
-    /// 期 2 A1 改写：发射的是**显示值**（线性百分位编码后发出）——
-    /// ev=0：线性黑 0.02 → 显示 0.1517、白 0.9 → 0.9547；
-    /// ev=1：线性黑 0.04 → 显示 0.2209、白钳 1.0。
-    /// p3b-2 A-03：黑点统计量由线性 p0.2 改为 p0.1（金黑点 ≈ p0.1）。
     #[test]
     fn levels_follow_exposure_scaling() {
         let stats = stats_with(|stats| {
@@ -2268,12 +1957,6 @@ mod tests {
     }
 
     /// 白平衡反推：目标增益 ⇒ (T, Ti) ⇒ 内核增益与目标差 < 0.01。
-    /// 阶段 2（S3）改写：反解是分轴比值公式（T 只看 R/B 比、Ti 只看
-    /// G/√(RB) 比），不再是阶段 1 的联合 Gauss–Newton 修正。断言按分轴
-    /// 重写：除逐通道增益差 < 0.01 外，另钉分轴精确值——目标
-    /// [1.1073, 0.9966, 0.9060] 的分轴反解为 (T, Ti) ≈ (0.286, 0.017)，
-    /// 联合反解在此目标上给出 (0.288, 0.037)（Ti 被共模残差拖带
-    /// +0.020），故精确值断言同时是分轴/联合的判别器。
     #[test]
     fn wb_inversion_reproduces_kernel_gains() {
         let target = [1.1073f32, 0.9966, 0.9060];
@@ -2295,8 +1978,6 @@ mod tests {
                 target[channel]
             );
         }
-        // 分轴比值在单轴为 0 时精确：R−B 差由 T 单独决定，修正后
-        // R−B 差不应被另一轴的残差带偏到 0.01 外（与上断言同界，互为印证）。
         assert!(
             (gains[0] - gains[2] - (target[0] - target[2])).abs() < 0.01,
             "R−B 差应保持"
@@ -2304,15 +1985,8 @@ mod tests {
     }
 
     /// 白平衡锚点质量触发 ⇒ 置信低 + 收缩权重进 rationale（C1 阶段 1：
-    /// 旧 log-chromaticity 三量触发已退役——置信改算锚点集自身质量，
-    /// 见 `estimate_wb`；本测试由 `wb_log_chromaticity_trigger_shrinks`
-    /// 改写，口径变更记入提交说明，不许静默放宽）。
-    /// 对照组（散布 0）应 high + 全额；触发组（散布 0.3 > 0.15 门）
     #[test]
     fn wb_anchor_quality_trigger_shrinks() {
-        // 锚点色度中位 (0, ln 0.8)：目标增益 [0.928, 0.928, 1.161]，
-        // 分轴反解 (T, Ti) ≈ (−0.317, 0.371)，未顶钳制边（阶段 2 改写：
-        // 阶段 1 的联合反解给 (−0.332, 0.356)，Ti 被共模残差拖带）。
         let base = stats_with(|stats| {
             stats.wb_anchor_chroma_median = [0.0, -0.2231];
         });
@@ -2391,7 +2065,6 @@ mod tests {
     }
 
     /// 饱和度底稿修正：S̄=0.55 时 saturation 应为 1.0 + 负向修正
-    /// 且负值过不了 validate_effect 的 [0, 8] 域）。
     #[test]
     fn saturation_is_multiplier_not_delta() {
         let stats = stats_with(|stats| {
@@ -2485,8 +2158,6 @@ mod tests {
     }
 
     /// Y-05：缺省白平衡豁免判定：名 + 类型 + params==存值/(0, 0)
-    /// 全匹配才豁免（存值是逐张照片的落成估计，见
-    /// `is_raw_default_white_balance`）。
     #[test]
     fn raw_default_white_balance_predicate() {
         let name = RAW_DEFAULT_WB_NAME;
@@ -2552,7 +2223,6 @@ mod tests {
     }
 
     /// T_mid 标定（C5-6）：01244 实测数（P50=0.0438、P99.5=0.2612、
-    /// ev=1.039（旧 T_mid 0.12 时为 1.453，过曝 0.8 档；变异：T_mid
     #[test]
     fn t_mid_recalibrated_mid_branch() {
         let stats = stats_with(|stats| {
@@ -2568,10 +2238,6 @@ mod tests {
     }
 
     /// 去雾上限止血（C3/A-04）：01242 实测 dark_mean=0.224 ⇒ 均值公式
-    /// (0.224−0.04)×1.2=0.221，钳到上限 0.15（旧上限 0.45 时放任 0.221，
-    /// 不着——回测 road 门全靠该值在撑（金配方该处用分区 WB），本期不
-    /// 动触发只压上限正是为此。触发改看 dark_p10 的重设计推迟到期 4
-    /// （与 C1 WB 同批，见常量注释与 p3a-DESIGN.md）。
     #[test]
     fn dehaze_cap_bounds_systematic_overuse() {
         let indoor = stats_with(|stats| {
@@ -2635,12 +2301,6 @@ mod tests {
     }
 
     /// 护栏 §6.4-1（C1 阶段 1 改写）：01242 实测锚点色度（旧 p2.5
-    /// [0.0018, 0.0015, 0.0009] 的 (u, v) = (ln 1.2, ln 0.6) ≈
-    /// (0.182, −0.511)，反解双顶钳制边 (−0.850, 0.765)）+ 锚点集过小
-    /// ⇒ 质量低 + 饱和 ⇒ 跳过整组，reason 点名 G2 与锚点事实；`plan_auto`
-    /// G2 门被删 ⇒ 质量低单触 low + 0.5 落成 ⇒ 红；小锚点门被删 ⇒
-    /// 口径变更（记入提交说明）：G1 的 0.005 锚点下限已由信号带下沿
-    /// 接替（§6.5 复核），本测试的"双触"现为"锚点质量低 + G2 饱和"。
     #[test]
     fn wb_guardrail_both_gates_skip() {
         let stats = stats_with(|stats| {
@@ -2697,9 +2357,6 @@ mod tests {
     /// 护栏 §6.4-2：锚点质量好 + 反解双顶钳制边 ⇒ G2 单触 ⇒ 强制
     #[test]
     fn wb_guardrail_clamp_only_forces_low_quarter_weight() {
-        // 锚点色度中位 (0, ln 0.3)：几何均值归一 ⇒ 目标增益
-        // [0.669, 0.669, 2.232]，反解 (T, Ti) = (−0.850, 0.850)
-        // 双顶钳制边；锚点集质量好，G2 单触。
         let stats = stats_with(|stats| {
             stats.wb_anchor_chroma_median = [0.0, -1.2040];
         });
@@ -2726,17 +2383,8 @@ mod tests {
     }
 
     /// 护栏 G1 的阶段 1 形态：锚点集过小（< 100）、反解未饱和 ⇒
-    /// 强制 low + 权重 0.5（沿用现行 low 规则），rationale 点名锚点
-    /// 质量低（变异：小锚点门被删 ⇒ high + 全额 (0, 0.392) 落成 ⇒ 红）。
-    /// 口径变更（记入提交说明）：旧 G1 是"锚点 p2.5 < 0.005"，已由
-    /// 信号带下沿接替；本测试改钉"锚点数 < 100 ⇒ low + 0.5"。
-    /// 阶段 2 改写：分轴反解给 (T, Ti) ≈ (0, 0.392)，阶段 1 的联合反解
-    /// 给 (0, 0.346)（Ti 被共模残差压低），tint 期望随之 0.173 → 0.196。
     #[test]
     fn wb_guardrail_anchor_only_forces_low_half_weight() {
-        // 锚点色度中位 (ln(0.004/0.0045), ln(0.004/0.0045)) ≈
-        // (−0.118, −0.118)：分轴反解 (T, Ti) ≈ (0, 0.392)，未顶钳制边；
-        // 锚点数 50 < 100，质量低单触。
         let stats = stats_with(|stats| {
             stats.wb_anchor_chroma_median = [-0.1178, -0.1178];
             stats.wb_anchor_count = 50;
@@ -2766,10 +2414,6 @@ mod tests {
     }
 
     /// 护栏 × 舞台（§6.3）：stage 收缩与护栏收缩取更小者，不许叠加。
-    /// G2 单触（护栏 0.25）+ 舞台锚点质量好（舞台 0.5）⇒ 0.25；
-    /// 锚点质量低（护栏 0.5）+ 舞台低（0.2）⇒ 0.2；G2 + 锚点质量低
-    /// ⇒ 护栏跳过整组（§6.3 G1+G2 组合处置的新锚点形态——反解已饱和
-    /// 且锚点不可信时任何落成值都是错的）。
     #[test]
     fn wb_guardrail_stage_takes_min_weight() {
         let stats = stats_with(|stats| {
@@ -2791,7 +2435,6 @@ mod tests {
             rationale.contains("与护栏取更小者"),
             "rationale 应点名取更小者，实得：{rationale}"
         );
-        // 锚点质量低（散布 0.3）+ 反解未饱和 + 舞台低 ⇒ min(0.5, 0.2) = 0.2。
         let low_stats = stats_with(|stats| {
             stats.wb_anchor_chroma_median = [0.0, -0.2231];
             stats.wb_anchor_chroma_spread = 0.3;
@@ -2806,7 +2449,6 @@ mod tests {
             (temperature - (-0.0635)).abs() < 0.002 && (tint - 0.0743).abs() < 0.002,
             "min(0.5, 0.2) 应为 0.2 ⇒ (−0.317, 0.371) × 0.2，实得 ({temperature}, {tint})"
         );
-        // G2 + 锚点质量低 ⇒ 跳过（不是 min 落成）。
         let saturated_low = stats_with(|stats| {
             stats.wb_anchor_chroma_median = [0.0, -1.2040];
             stats.wb_anchor_chroma_spread = 0.3;
@@ -2823,10 +2465,6 @@ mod tests {
     }
 
     /// R5 `wb_sodium_no_clamp_high_confidence`：钠灯合成统计（B 锚点
-    /// 两档（皆为合格）：(A) 统计层诚实路径——钠灯像素过不了 Planck
-    /// 门，锚点集为空 ⇒ `wb_no_neutral_anchor` 跳过（D-WB3）；
-    /// (B) 估计层应力——锚点色度中位 (0, ln 0.05) 迫使反解双顶钳制边
-    /// 去掉空锚点跳过 ⇒ (A) 落成 ⇒ 红）。
     #[test]
     fn wb_sodium_no_clamp_high_confidence() {
         let empty = stats_with(|stats| {
@@ -2869,14 +2507,8 @@ mod tests {
     }
 
     /// R7 `wb_confidence_uses_anchor_set`：同一统计、锚点质量连续变化
-    /// 时输出连续变化（无隐藏台阶）；门触发本身是显式台阶，必须在
-    /// rationale 里点名，不能静默跳变。单色跳过部分沿用既有断言
-    /// `scene_shrinkage_no_hidden_steps`，此处不重复。
-    /// 口径变更（记入提交说明）：旧"G1 下限"显式台阶现为"锚点数 100 门"。
-    /// 第二组 rationale 无"锚点质量低" ⇒ 红。）
     #[test]
     fn wb_confidence_uses_anchor_set() {
-        // 连续变化：锚点色度微扰（u 0 → ln 1.05），两组皆在门上且反解
         let base = stats_with(|stats| {
             stats.wb_anchor_chroma_median = [0.0, -0.2231];
         });
@@ -2908,8 +2540,6 @@ mod tests {
             (t1 - t0).abs() > 1e-6 || (ti1 - ti0).abs() > 1e-6,
             "输出须随锚点变化（常量估计即红）"
         );
-        // 显式台阶：同一色度中位，锚点数越过 100 门（1000 → 50）⇒
-        // 强制 low + 权重 0.5，rationale 点名锚点质量低（不是静默跳变）。
         let above = stats_with(|stats| {
             stats.wb_anchor_chroma_median = [0.0, -0.2231];
             stats.wb_anchor_count = 1000;
@@ -2951,18 +2581,7 @@ mod tests {
         );
     }
 
-    // R1–R4（阶段 1，统计层）：已在 `yanshi-render/src/stats.rs` 的测试
-    // 模块落实为真测试（`wb_anchor_is_per_pixel` /
-    // `wb_anchor_excludes_no_signal` /
-    // `wb_planck_prefilter_excludes_green` /
-    // `wb_anchor_stats_streaming_exact`）；此处的阶段 0 占位随阶段 1
-    // 落地删除，不留 `todo!` 占位。
-
     /// R6 `wb_decoupled_axes`（C1 阶段 2，S3 落地）：合成锚点（R/B 证据
-    /// 锚点 (u, v) = (0.2, −0.2)：u + v = 0 ⇒ 无 G 方向偏色（目标增益
-    /// G/√(RB) = 1）；分轴反解 T ≈ −0.564、Ti = 0。阶段 1 的联合反解
-    /// 在此锚点上给出 Ti ≈ +0.089（Gauss–Newton 步把共模残差倒进 Ti），
-    /// 是 T→Ti 的拖带；分轴反解消除它。
     #[test]
     fn wb_decoupled_axes_r6() {
         let stats = stats_with(|stats| {
@@ -2995,9 +2614,6 @@ mod tests {
     }
 
     /// S3 分轴权重：T 轴饱和、Ti 轴未饱和时，T 轴收缩 0.25、Ti 轴全额
-    /// 落成——一轴饱和不拖带另一轴（阶段 1 的共享权重会把 Ti 也压到
-    /// 0.25）。锚点 (u, v) = (0.2468, −0.3668)：R/B 比迫使 T 顶到
-    /// −0.85，G/√(RB) 比给出 Ti ≈ 0.200。
     #[test]
     fn wb_decoupled_axes_single_axis_saturation() {
         let stats = stats_with(|stats| {
@@ -3026,17 +2642,8 @@ mod tests {
     }
 
     /// §4.4 合成图断言先行（阶段 2）：已知 (T0, Ti0) 的合成中性渐变
-    /// ⇒ 锚点色度中位反推目标增益 ⇒ 分轴反解的系统偏差实测分档。
-    /// 温和档 |T0|, |Ti0| ≤ 0.25（auto 的实际工作区）：每轴偏差 ≤ 0.02；
-    /// 极值档 |T0|, |Ti0| ≤ 0.5：偏差 ≤ 0.065（实测最坏 Ti 偏差 −0.060，
-    /// 在 (T0, Ti0) = (±0.5, −0.5)；分轴公式忽略另一轴对比值的影响，
-    /// 偏差随 |Ti| 增大而增大——这是分轴的已知代价，不是 bug）。
-    /// 合成统计经 `estimate_wb` 全程（锚点中位 → 目标增益 → 分轴反解 →
-    /// 权重），两档的反解皆未饱和、质量好，权重 1.0 不掩盖偏差。
     #[test]
     fn wb_synthetic_bias_decoupled() {
-        // 已知 (T0, Ti0) 的内核增益 → 锚点色度中位 (u, v) 的逆映射：
-        // u = ln(ĝG/ĝR)，v = ln(ĝG/ĝB)（`wb_gains_from_anchor_chroma` 的逆）。
         fn synthetic_stats(t0: f32, ti0: f32) -> ImageStats {
             let gains = [
                 1.0 + 0.35 * t0 + 0.15 * ti0,
@@ -3103,7 +2710,6 @@ mod tests {
     }
 
     /// p3b-2 tone：shadows 触发用曝光前 p25（解耦）。合成：linear_p25
-    /// 旧公式（曝光后）给 0，新公式给 (0.16−0.128)/0.16×0.3≈0.0593。
     #[test]
     fn tone_shadows_uses_pre_exposure_p25() {
         let stats = stats_with(|stats| {
@@ -3165,9 +2771,6 @@ mod tests {
     }
 
     /// p3b-2 C4：RGB S 曲线 L/C 公式（欠曝/过曝两组金统计量拟合）。
-    /// 欠曝（p25=0.00381、clip=0）：L=0.0194、C=0.045；过曝
-    /// （p25=0.009638、clip=0.0725）：L=0.0390、C=0.1527。
-    /// 另断关系：y 单调增、y(0.25)>0.25（暗 lift）、y(1)<1（顶压）。
     #[test]
     fn curves_rgb_lift_and_top_formula() {
         let under = stats_with(|stats| {
@@ -3210,7 +2813,6 @@ mod tests {
                 "过曝 RGB 曲线控制点应≈{want:?}，实得 {got:?}"
             );
         }
-        // 关系断言：单调增（内核单调插值的前提）、暗 lift、顶压。
         for window in estimate.rgb_points.windows(2) {
             assert!(
                 window[1][1] > window[0][1],
@@ -3287,7 +2889,6 @@ mod tests {
             estimate_levels(&neutral, 0.0, Confidence::High).is_none(),
             "p0.1=0.0005 且白点顶时色阶应整体跳过"
         );
-        // 门限分界：p0.1=0.005 在新门限（0.001）之上、在旧门限（0.01）
         let mid = stats_with(|stats| {
             stats.linear_p01 = 0.005;
             stats.linear_p02 = 0.0;
@@ -3302,7 +2903,6 @@ mod tests {
     }
 
     /// p3b-2 scale_params：curves 按点向恒等线插值缩放。strength=0.5
-    /// 时 y' = x + (y−x)×0.5；strength=0 时全回恒等。
     #[test]
     fn scale_params_curves_interpolates_toward_identity() {
         let mut params = json!({"channel": "rgb", "points": [[0, 0], [0.25, 0.3], [0.5, 0.5], [0.75, 0.7], [1, 0.9]]});

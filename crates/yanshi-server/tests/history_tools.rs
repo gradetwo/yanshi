@@ -1,18 +1,9 @@
 //! history 组的**只读**工具（设计 776 只列了名字 ⇒ 语义由本仓库定义并记录 ✓）。
-//!
-//! 五个工具的分工 ✓（互不重复 ✓）：
-//! * `get_object_history` ✓：一个对象**当前生效的原子版本链**（它是怎么变成现在这样的 ✓）；
-//! * `find_atom` ✓：**日志检索**（比 `get_log` 多了 `object_id`/`layer_id` 过滤 ✓ + **匹配总数** ✓）；
-//! * `get_diff` ✓：**日志层**的两个序号之差（原子 ✓、按种类汇总 ✓、涉及的对象与图层 ✓）；
-//! * `get_ancestors` / `get_descendants` ✓：**引用图**的上下两个方向 ✓
-//!   （对象自身的原子链归 `get_object_history` ✓ ⇒ 两者不重叠 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_hist", "human:1", "session:test")
@@ -67,7 +58,6 @@ fn object_history_lists_the_effective_version_chain() {
         "落笔 + close 应有两条生效版本：{history}"
     );
     assert!(
-        // 测试当场指出 ✓；工具本身是对的 ✓）。
         versions
             .iter()
             .any(|atom| atom["kind"] == json!("draw_stroke")),
@@ -130,7 +120,6 @@ fn find_atom_filters_by_object_and_reports_the_total() {
     assert_eq!(found["total_matched"], json!(2), "{found}");
     assert_eq!(found["truncated"], json!(false), "{found}");
 
-    // **截断要如实报告** ✓：limit 1 ⇒ 只返回 1 条 ✓，但总数仍是 2 ✓。
     let limited = {
         let mut ctx = context(&mut workspace);
         registry.call(

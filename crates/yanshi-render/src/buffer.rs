@@ -1,7 +1,4 @@
 //! 区域像素缓冲（设计文档 6.4 / 8.3）。
-//!
-//! Tile 是缓存与持久化的唯一物化形式；**渲染计算在区域缓冲区上进行**，
-//! 这样滤镜、图层混合等需要邻域或整层的运算可以正确工作，最后再切片进 tile 缓存。
 
 use crate::blend::{blend_pixel, over, BlendMode};
 use crate::color::{premultiply, LinearRgba};
@@ -9,8 +6,6 @@ use crate::geometry::Coverage;
 use yanshi_core::Bbox;
 
 /// **★ `Quantizer` 的**进程级缓存**✗ ★**（**第 512 轮 ✓）
-///
-///   ＋ **∴ `--gpu off` 在调用它**之前**就返回**✗ ⇒ **∴ 那个模式**不碰缓存** ✓ ★**** ✓✓
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub(crate) fn quantizer_cache() -> &'static std::sync::Mutex<Option<yanshi_gpu::Quantizer>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<yanshi_gpu::Quantizer>>> =
@@ -19,10 +14,6 @@ pub(crate) fn quantizer_cache() -> &'static std::sync::Mutex<Option<yanshi_gpu::
 }
 
 /// **★★★ 取（必要时**创建**）进程级 GPU 量化器 ✗ ★★★**（**第 246 轮 ✓）
-///
-///     （**∴ 否则**那个参数**说了假话**✗ 而**判据 ② 正是守它的 ✓）★
-///
-/// **∴ 返回值 ✗**：**`true` ＝ 可用**｜**`false` ＝ 不可用（**模式／适配器／创建失败 ✓）** ✓
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub(crate) fn ensure_quantizer(lut: &[f32]) -> bool {
     if crate::gpu_disabled() {
@@ -45,7 +36,6 @@ pub(crate) fn ensure_quantizer(lut: &[f32]) -> bool {
 }
 
 /// **∴ 看缓存里**已经有**的设备等级 ✗**（**第 246 轮 ✓；**滤镜门槛分档要用 ✓）
-///
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[must_use]
 pub(crate) fn quantizer_device_class() -> Option<yanshi_gpu::DeviceClass> {
@@ -57,7 +47,6 @@ pub(crate) fn quantizer_device_class() -> Option<yanshi_gpu::DeviceClass> {
 }
 
 /// **∴ 测试用：清空进程级量化器缓存 ✗**（**第 246 轮 ✓）
-///
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn clear_quantizer_cache_for_test() -> bool {
@@ -71,9 +60,6 @@ pub fn clear_quantizer_cache_for_test() -> bool {
 }
 
 /// 有符号整数的上取整除法（`a` 可为负，`b` 必须 > 0；取样步长恒 > 0）。
-///
-/// 标准库的 `i64::div_ceil` 仍是不稳定特性（`int_roundings`，Rust 1.99 未稳定），
-/// 这里用稳定的 [`i64::div_euclid`] 手写（`b > 0` 时：整除取商，否则 floor 商 + 1）。
 pub(crate) fn div_ceil_i64(a: i64, b: i64) -> i64 {
     debug_assert!(b > 0, "div_ceil_i64: 除数必须 > 0");
     let q = a.div_euclid(b);
@@ -85,19 +71,9 @@ pub(crate) fn div_ceil_i64(a: i64, b: i64) -> i64 {
 }
 
 /// **缓冲区的像素数硬上限** ✓（2026-10-28，审计 Batch 2）：`1 << 28` ✓ ——
-///
 pub const MAX_BUFFER_PIXELS: usize = 1 << 28;
 
 /// 线性光、预乘 alpha 的区域缓冲区（行主序）。
-///
-/// **取样步长 `step`**（期 4，`export_png` 的 `lod`）：缓冲像素 `(lx, ly)` 对应文档坐标
-/// `(origin_x + lx * step, origin_y + ly * step)`。`step == 1` 即今天的行为（逐像素）；
-/// `step == 2^k` 时缓冲只有 `ceil(文档宽 / step) × ceil(文档高 / step)` 个像素，渲染取样
-/// 密度即 `1 / step`——输出像素 `(i, j)` 采样文档坐标 `(x0 + i * step, y0 + j * step)` 的
-/// 那个文档像素（点采样），不经过全分辨率中间缓冲。`bbox()` 恒返回**文档范围**
-/// （`width * step`），局部索引方法（`pixel`／`set_pixel`／`blend`／`fill`／`to_rgba8`）
-/// 只认局部坐标，与步长无关；文档坐标与局部坐标的换算只发生在 `blit_*`／`fill_coverage*`／
-/// `crop`／`copy_region_into`／`composite*` 里。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Buffer {
     origin_x: i64,
@@ -137,7 +113,6 @@ impl Buffer {
             height,
             step: step.max(1),
             pixels: {
-                // **分配探针**：`Buffer::new` 绕过池的那些路径（直接 `vec!`）。
                 let len = Self::pixel_count(width, height).saturating_mul(4);
                 let location = std::panic::Location::caller();
                 crate::alloc_probe::record_site(
@@ -207,7 +182,6 @@ impl Buffer {
     }
 
     /// 缓冲区覆盖的文档范围（`step > 1` 时宽高是文档像素数 `width * step`，
-    /// 不是缓冲像素数——凡按文档坐标裁剪／求交的代码都读它）。
     pub fn bbox(&self) -> Bbox {
         Bbox::new(
             self.origin_x as f64,
@@ -228,24 +202,17 @@ impl Buffer {
     }
 
     /// 原始 f32 切片（线性预乘）。
-    /// 可变访问底层 f32 像素（用于就地量化；不改尺寸与原点）。
-    /// 只读访问底层 f32 像素（行优先，RGBA 预乘线性）。
-    ///
     #[must_use]
     pub fn pixels(&self) -> &[f32] {
         &self.pixels
     }
 
     /// **∴ 可变像素视图 ✗**（**写入用 ✓）★
-    ///
     pub fn pixels_mut(&mut self) -> &mut [f32] {
         &mut self.pixels
     }
 
     /// 由 f32 线性预乘像素构造（长度必须为 `width * height * 4`）。
-    ///
-    /// 与 `blit_rgba8` 的区别是**不经过 8 位量化**——tile 增量盖章每帧都要读改写，
-    /// 走 u8 会在多帧后累积可见漂移。
     pub fn from_f32(
         origin_x: i64,
         origin_y: i64,
@@ -267,7 +234,6 @@ impl Buffer {
     }
 
     /// 由 f32 线性预乘像素构造（**move 语义，不拷**）✓ —— 与 `from_f32` 同一校验 ✓。
-    ///
     pub fn from_f32_vec(
         origin_x: i64,
         origin_y: i64,
@@ -325,7 +291,6 @@ impl Buffer {
     /// 以指定混合模式叠加。
     pub fn blend_mode(&mut self, x: u32, y: u32, source: LinearRgba, mode: BlendMode) {
         if mode == BlendMode::Normal {
-            // 热路径：预乘表示的 source-over 不需要反预乘。
             self.blend(x, y, source);
             return;
         }
@@ -334,8 +299,6 @@ impl Buffer {
     }
 
     /// 直接索引的 source-over（调用方保证坐标已裁剪在缓冲区内）。
-    ///
-    /// 用于笔刷 stamping 等内层热路径：省去逐像素的边界判断与局部坐标换算。
     #[inline(always)]
     pub fn blend_at(&mut self, x: u32, y: u32, source: LinearRgba) {
         debug_assert!(x < self.width && y < self.height, "blend_at 越界");
@@ -348,8 +311,6 @@ impl Buffer {
     }
 
     /// **单像素 destination-out**（Y26-001 路线 B，仿射采样路）：调用方保证
-    /// 坐标已裁剪在缓冲区内。`strength` 已含 opacity（`s·opacity`），钳到 [0, 1]；
-    /// 全部 4 个通道同乘 `(1 − strength)`（预乘表示下的 destination-out）。
     #[inline(always)]
     pub fn erase_at(&mut self, x: u32, y: u32, strength: f32) {
         debug_assert!(x < self.width && y < self.height, "erase_at 越界");
@@ -383,15 +344,10 @@ impl Buffer {
             color[3].clamp(0.0, 1.0),
         ];
         let opacity = opacity.clamp(0.0, 1.0);
-        // **期 4 `lod`**：`step > 1` 时只取落在取样格点上的文档像素（点采样）——
-        // 输出像素 `(lx, ly)` 采样文档坐标 `(origin_x + lx * step, origin_y + ly * step)`；
-        // 覆盖率网格本身仍是全密度算的（`shape_coverage_in` 那一步不省），这里只省
-        // 「填」的遍历。`step == 1` 走下面原路（逐字节与 686 轮的切片优化一致）。
         if self.step > 1 {
             self.fill_coverage_strided(coverage, base, mode, opacity);
             return;
         }
-        // 只遍历「覆盖率网格 ∩ 本缓冲」——未裁剪的调用方（例如蒙版）也不会白跑。
         let doc_x0 = coverage.bbox.x as i64;
         let doc_y0 = coverage.bbox.y as i64;
         let start_x = (self.origin_x - doc_x0).max(0) as u32;
@@ -459,7 +415,6 @@ impl Buffer {
         let step = self.step as i64;
         let doc_x0 = coverage.bbox.x as i64;
         let doc_y0 = coverage.bbox.y as i64;
-        // 相交的文档范围（半开）。
         let ix0 = self.origin_x.max(doc_x0);
         let iy0 = self.origin_y.max(doc_y0);
         let ix1 = (self.origin_x + self.width as i64 * step).min(doc_x0 + coverage.width as i64);
@@ -467,7 +422,6 @@ impl Buffer {
         if ix1 <= ix0 || iy1 <= iy0 {
             return;
         }
-        // 取样格点锚在本缓冲原点：第一个格点 ≥ 相交左／上界。
         let first_lx = div_ceil_i64(ix0 - self.origin_x, step);
         let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
         let last_lx = (ix1 - 1 - self.origin_x) / step;
@@ -497,7 +451,6 @@ impl Buffer {
     }
 
     /// **按像素取色填充**（第 1621 轮；外部 `fill_region(texture=)` 的渲染腿）
-    ///
     pub fn fill_coverage_sampled(
         &mut self,
         coverage: &Coverage,
@@ -505,8 +458,6 @@ impl Buffer {
         mode: BlendMode,
         opacity: f32,
     ) {
-        // **期 4 `lod`**：`step > 1` 时只在取样格点上问 `sample`（点采样，文档坐标仍是
-        // 被采的那个文档像素的坐标）；`step == 1` 走下面原路。
         if self.step > 1 {
             self.fill_coverage_sampled_strided(coverage, sample, mode, opacity);
             return;
@@ -613,7 +564,6 @@ impl Buffer {
         if factor <= 0.0 && mode == BlendMode::Normal {
             return;
         }
-        // Fast path: same step + aligned origin delta + Normal blend => contiguous row SIMD.
         if mode == BlendMode::Normal && source.step == self.step {
             let step = self.step as i64;
             let dx = source.origin_x - self.origin_x;
@@ -680,8 +630,6 @@ impl Buffer {
     }
 
     /// 以 u8 RGBA（显示空间，直通 alpha）覆盖写入，用于 RasterPatch / import_image。
-    ///
-    /// `x`/`y` 为文档坐标左上角；`opacity` 为额外不透明度。
     pub fn blit_rgba8(
         &mut self,
         x: i64,
@@ -692,12 +640,10 @@ impl Buffer {
         opacity: f32,
     ) {
         let factor = opacity.clamp(0.0, 1.0);
-        // **期 4 `lod`**：`step > 1` 时只取落在取样格点上的源像素（点采样）。
         if self.step > 1 {
             self.blit_rgba8_strided(x, y, width, height, rgba8, factor);
             return;
         }
-        // **只遍历与自身相交的行列**：过去整块补丁（例如覆盖全画布的 import_image）在每个
         let col_start = (self.origin_x - x).max(0);
         let row_start = (self.origin_y - y).max(0);
         let col_end = (self.origin_x + self.width as i64 - x).min(width as i64);
@@ -731,12 +677,6 @@ impl Buffer {
     }
 
     /// 以 f32 线性 RGB 三元组（不透明）写入，与 [`Buffer::blit_rgba8`] 并列的
-    /// 显示空间量化**——值 >1（HDR）与负值都不在此处截断，截断归出口
-    /// （`to_rgba8` 的显示编码）。语义与 blit_rgba8 一致：`opacity` 额外缩放、
-    /// 走同一 blend（Normal 即覆盖写入）。
-    ///
-    /// 通用能力：任何「已经在线性空间里算好的像素」都走这里（相机 RAW 展开
-    /// 是第一个用户），本函数不认识任何来源格式。
     pub fn blit_linear(
         &mut self,
         x: i64,
@@ -747,12 +687,10 @@ impl Buffer {
         opacity: f32,
     ) {
         let factor = opacity.clamp(0.0, 1.0);
-        // **期 4 `lod`**：`step > 1` 时只取落在取样格点上的源像素（点采样）。
         if self.step > 1 {
             self.blit_linear_strided(x, y, width, height, rgb_linear, factor);
             return;
         }
-        // 相交裁剪与 blit_rgba8 同口径（只遍历相交行列，跳过的迭代本就不写）。
         let col_start = (self.origin_x - x).max(0);
         let row_start = (self.origin_y - y).max(0);
         let col_end = (self.origin_x + self.width as i64 - x).min(width as i64);
@@ -827,12 +765,6 @@ impl Buffer {
     }
 
     /// **destination-out 擦除**（Y26-001 路线 B）：与 [`Buffer::blit_rgba8`] 同口径
-    /// 的遍历（相交裁剪 + `step > 1` 步长分支），但源字节不是颜色，而是擦除系数
-    /// 图：`rgba8` 的 alpha 通道 = 擦除强度 s（0..255），RGB 被忽略。
-    /// 每像素按 `layer *= (1 − s·opacity)` 缩放全部 4 个通道（预乘表示下的
-    /// destination-out）。`s = 0` 的像素不动；越界与长度不足时与 blit 同例
-    /// （跳过／提前返回），绝不写坏邻像素。LOD 步长分支同样擦除（不静默跳过），
-    /// 与 blit 的点采样口径一致。
     pub fn erase_rgba8(
         &mut self,
         x: i64,
@@ -965,8 +897,6 @@ impl Buffer {
 
     /// 裁剪到文档坐标范围（不相交则返回空缓冲区）。
     pub fn crop(&self, bbox: &Bbox) -> Buffer {
-        // **期 4 `lod`**：输出像素是落在相交文档范围内的取样格点（格点锚在本缓冲原点），
-        // 像素数 = 格点数；`step == 1` 时退化为今天的 `x1 - x0`（原点与像素数都一致）。
         let step = self.step as i64;
         let x0 = (bbox.x.floor() as i64).max(self.origin_x);
         let y0 = (bbox.y.floor() as i64).max(self.origin_y);
@@ -997,21 +927,7 @@ impl Buffer {
     }
 
     /// 导出为 u8 RGBA（显示空间）；`background` 为不透明底色。
-    ///
-    /// 本机（非 `wasm32`）上**按行并行**，细节见 [`Buffer::to_rgba8_blocks`]；
-    ///
-    /// **为什么需要它**：`crop` 每次调用都 `Buffer::new`（**绕过缓冲池**）—— 实测一帧 2048² 渲染里
-    /// 有 **66 次 `Buffer::new`、合计 128 MB 全部来自 `crop`**（`docs/design/render-memory-account.md`
-    /// 第十节）。要池化，就得让调用方先 `pool.acquire(x0, y0, w, h)` 借一块**正好尺寸**的缓冲，
-    /// 再把像素**拷进去** => 于是有了本函数。
-    ///
-    /// **与 `crop` 的语义必须逐字节一致**：裁剪框先按本缓冲的 `origin/size` **同一套** `floor/ceil/min/max`
-    /// 夹紧，然后把 `out` 的 `(0,0)..(w,h)` 填成对应像素。
-    /// **目标尺寸必须正好等于夹紧后的尺寸**，否则返回 `false`（不猜、不越界）——
-    /// 那正是"从池里按这个尺寸借"要保证的事。
     pub fn copy_region_into(&self, bbox: &Bbox, out: &mut Buffer) -> bool {
-        // **期 4 `lod`**：与 `crop` 同口径——输出像素是落在相交文档范围内的取样格点；
-        // `step == 1` 时退化为今天的行为。
         let step = self.step as i64;
         let x0 = (bbox.x.floor() as i64).max(self.origin_x);
         let y0 = (bbox.y.floor() as i64).max(self.origin_y);
@@ -1040,28 +956,16 @@ impl Buffer {
     }
 
     /// **把本缓冲编码成 sRGB RGBA8**（`background` 为 `None` 时用文档/透明底）。
-    ///
-    /// **规矩见 `AGENTS.md`**：新增代码要插在**整段文档注释之前**（本会话已因此踩坑**四次**）。
     pub fn to_rgba8(&self, background: Option<[u8; 4]>) -> Vec<u8> {
         self.to_rgba8_blocks(background, None).0
     }
 
     /// 同 [`Buffer::to_rgba8`]，但可指定 worker 上限，并回报**并行分块数**。
-    ///
-    ///   `wasm32` 上恒为串行（`render::workers` 在该目标恒返回 1）。
-    /// * 第二个返回值沿用 `RenderStats::parallel_chunks` 的口径：
-    ///   **`0` = 走串行**（小图 / 单 worker / 只有一行 / 空缓冲），**`≥ 2` = 并行块数**
-    ///   （`std::thread::scope` 实际起的 worker 数；按构造不会等于 1）。
-    ///   这是给判据的**语义观测值** —— 墙钟会被机器负载骗过
-    ///   （见 `tests/tile_parallel.rs` 的说明）。
-    ///
-    /// **输出字节与并行度无关**：每行只由自己那 4 个 f32 决定，块与块之间没有共享状态
     pub fn to_rgba8_blocks(
         &self,
         background: Option<[u8; 4]>,
         workers: Option<usize>,
     ) -> (Vec<u8>, usize) {
-        // ③走一次 `extend_from_slice`（容量检查 ✗）⇒ 512² 下是 26 万次 × 3 类开销 ✗。
         let bg_linear = background.map(crate::color::background_linear_premul);
         let table = crate::color::srgb_encode_u8_table();
         let bg_u8 = bg_linear.map(|bg| crate::color::linear_premul_to_u8x4_u8lut(table, bg));
@@ -1119,9 +1023,6 @@ impl Buffer {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let workers = crate::render::workers(workers).min(crate::rows::MAX_WORKERS);
-            // 三个条件缺一不可：① 有并行度；② 像素数够多（阈值与依据见 `crate::rows`）；
-            // ③ **行数够切**——宽而只有一两行的图（例如 16384×1）按行只能切出 1 块，
-            // 那时起线程是纯开销、没有任何并行，也必须走串行。
             if workers <= 1
                 || width * height < crate::rows::PARALLEL_MIN_PIXELS
                 || crate::rows::split_bands(height as u32, workers).len() <= 1
@@ -1136,27 +1037,12 @@ impl Buffer {
     }
 
     /// 导出为 u8 RGBA，但**先把每个通道量化到 f16**（与 [`Buffer::to_rgba8`] 的唯一区别）。
-    ///
-    /// 渲染管线的输出走这一条：内存 tile 用 f16 线性保存，整幅输出也先量化到 f16 再编码，
-    /// 「整幅区域渲染」与「按 tile 组合渲染」才逐字节一致（见
-    /// `render::create_region_render` 附近的说明）。
-    ///
-    /// 峰值少 506 MiB。这是 wasm 串行路径与原生串行回退**共用**的实现，也是原生测试
-    /// 能直接跑到 wasm 分支同一份代码的入口。
-    ///
-    /// `wasm32` 与桌面都可用（本函数不按目标门控），并且恒为串行：wasm 上没有线程，
-    /// 桌面上并行版由 `render::parallel_impl::quantize_to_rgba8` 在更大的图上调用
-    /// [`crate::rows::encode_quantized_rows`] 分带完成。
-    ///
     #[cfg(feature = "gpu")]
     fn note_backend(backend: crate::Backend) {
         crate::set_last_backend(backend);
     }
 
     /// **★ 试一次 GPU 量化 ✗ ★**（第 306 轮 ✓；**只在 `--features gpu` 时编译 ✓）。
-    ///
-    ///   ⇒ **∴ 若**有任何**字节不同** ⇒ **∴ 返回 `None`** ⇒ **∴ 调用方**回退 CPU** ✓
-    ///
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     /// **★ 提升为 `pub(crate)` ✗ ★**（**第 449 轮 ✓）：**并行路也要能试 GPU** ✓
     pub(crate) fn try_quantize_on_gpu(
@@ -1168,17 +1054,12 @@ impl Buffer {
     }
 
     /// **★ 带 blob 键的版本（**方案甲 ✓）✗ ★**（**第 475 轮 ✓）
-    ///
     #[cfg(feature = "gpu")]
     /// **★ 核对键 ✗ ★**（**第 543 轮抽出 ⇒ 判据可直测 ✓；目标第 7 条 ✓）
-    ///
     pub(crate) fn verify_key_with(&self, blob: Option<&str>) -> String {
         match blob {
             Some(b) => b.to_owned(),
             None => {
-                //
-                //
-                //
                 const FNV128_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
                 const FNV128_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
                 let mut h: u128 = FNV128_OFFSET;
@@ -1191,8 +1072,6 @@ impl Buffer {
         }
     }
 
-    //     ＋ **∴ 且**它调用 `Self::note_backend` 与 `quantizer_cache()`**✗
-    //           （**E0433 `yanshi_gpu`／E0425 `quantizer_cache`／E0599 `note_backend` ✓）
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     pub(crate) fn try_quantize_on_gpu_keyed(
         &self,
@@ -1205,10 +1084,6 @@ impl Buffer {
             return None;
         }
         let lut = crate::color::srgb_encode_table();
-        //
-        //               vs `--gpu on` 34.9 ms**（**∴ 而** `backend` 仍是 `cpu` ⇒ **∴ 白付 ✓）★
-        //
-        //
         let cache = quantizer_cache();
         if !ensure_quantizer(lut) {
             return None;
@@ -1234,11 +1109,6 @@ impl Buffer {
             crate::set_render_delta(Some(0));
             return Some(gpu);
         }
-        //
-        //   **不要混用**。两边纯路线都各自优化可以到位后再考虑协同，各自做擅长的，
-        //
-        //
-        //
         let force_skip = std::env::var_os("YANSHI_GPU_SKIP_VERIFY").is_some();
         let opt_in_verify = std::env::var_os("YANSHI_GPU_VERIFY").is_some();
         if force_skip || !opt_in_verify {
@@ -1246,7 +1116,6 @@ impl Buffer {
             crate::set_render_delta(None);
             return Some(gpu);
         }
-        //
         #[cfg(not(target_arch = "wasm32"))]
         let t_verify = crate::probe::ProbeClock::now();
         let (width, height) = (self.width as usize, self.height as usize);
@@ -1288,7 +1157,6 @@ impl Buffer {
     }
 
     /// **输出量化 ＋ sRGB 编码 ✗**（**与 `Buffer::to_rgba8` 逐位等价 ✓）。
-    ///
     #[must_use]
     pub fn to_rgba8_quantized(&self, background: Option<[u8; 4]>) -> Vec<u8> {
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
@@ -1301,7 +1169,6 @@ impl Buffer {
 
         let width = self.width as usize;
         let height = self.height as usize;
-        //             `backend = gpu` **而** `max_channel_delta = null`** ✓ ★**** ✓✓
         let mut out = vec![0u8; width * height * 4];
         if width == 0 || height == 0 {
             return out;
@@ -1318,7 +1185,6 @@ impl Buffer {
     }
 
     /// 仅保留 alpha 通道，颜色置零（用于裁剪 / 蒙版测试）。
-    ///
     #[must_use]
     pub fn row_pixels(&self, y: u32, x0: u32, len_pixels: u32) -> &[f32] {
         let width = self.width as usize;
@@ -1327,9 +1193,6 @@ impl Buffer {
     }
 
     /// **★ 只保留 alpha，RGB 清零 ✗ ★**（**蒙版语义 ✓）
-    ///
-    ///   **∴ 第 632 轮我插 `row_pixels` 时 ✗**：**锚点选成了本函数的**签名行**✗
-    ///   **∴ 教训 ✗**：**锚点式插入**必须**连下一个条目的文档注释一起考虑**✗
     pub fn keep_alpha_only(&mut self) {
         for chunk in self.pixels.chunks_exact_mut(4) {
             chunk[0] = 0.0;
@@ -1349,11 +1212,7 @@ impl Buffer {
     }
 
     /// 用另一缓冲区的 alpha 乘以自身（剪贴蒙版、图层蒙版）。
-    ///
-    ///       ＋ **∴ 那**与原逻辑**等价**（**原逻辑** `pixel()` 越界返回 `[0;4]` ⇒ alpha ＝ 0 ✓）
-    ///
     pub fn multiply_alpha_by(&mut self, mask: &Buffer) {
-        // **期 4 `lod`**：快路径还要求同步长（否则像素逐位 zip 会错位）。
         let same_origin_and_size = self.origin_x == mask.origin_x
             && self.origin_y == mask.origin_y
             && self.width == mask.width
@@ -1373,8 +1232,6 @@ impl Buffer {
             }
             return;
         }
-        // **期 4 `lod`**：行／列都按文档坐标换算（各自除以自己的 step）；文档行不在
-        // 掩膜格点上时整行 alpha ＝ 0；`step == 1` 时与今天逐字等价。
         for y in 0..self.height {
             let doc_y = self.origin_y + y as i64 * self.step as i64;
             let mask_y_rel = doc_y - mask.origin_y;
@@ -1390,8 +1247,6 @@ impl Buffer {
                 }
                 continue;
             }
-            // **期 4 `lod`**：`x_lo`／`x_hi` 是 self **局部**坐标（文档坐标除以 self.step
-            // 再向格点对齐）；`step == 1` 时与今天逐字等价。
             let mask_y = mask_y_rel / mask_step;
             let x_lo = div_ceil_i64(mask.origin_x - self.origin_x, self.step as i64).max(0);
             let x_hi = (self.width as i64).min(div_ceil_i64(
@@ -1419,7 +1274,6 @@ impl Buffer {
                 let dst_start = row + (x_lo as usize) * 4;
                 let n = (x_hi - x_lo) as usize;
                 for i in 0..n {
-                    // **期 4 `lod`**：`step == 1` 时 `rel / 1` 与旧式 `x_lo + i − base_dx` 相同。
                     let doc_x = self.origin_x + (x_lo + i as i64) * self.step as i64;
                     let rel = doc_x - mask.origin_x;
                     let base = dst_start + i * 4;
@@ -1440,9 +1294,6 @@ impl Buffer {
     }
 
     /// **就地把本缓冲改写为指定尺寸/原点的全透明缓冲**（缓冲池复用路径）。
-    ///
-    /// 与 [`Buffer::new`] 的唯一区别是**不新建底层分配**（容量够时 `Vec` 原地复用）：
-    /// `clear` + `resize(len, 0.0)` 会把新长度的**每一个元素**都写成 `0.0`
     pub fn reset(&mut self, origin_x: i64, origin_y: i64, width: u32, height: u32, step: u32) {
         self.origin_x = origin_x;
         self.origin_y = origin_y;
@@ -1455,7 +1306,6 @@ impl Buffer {
     }
 
     /// 底层分配的**像素容量**（≥ [`Buffer::len`]）。
-    ///
     pub fn capacity_pixels(&self) -> usize {
         self.pixels.capacity() / 4
     }
@@ -1467,8 +1317,6 @@ impl Buffer {
 }
 
 /// **★ `Buffer` 丢弃时登记（2026-10-15 ✓）★**
-///
-/// **成本** ✓：探针**关着**时只是一次 `OnceLock` 读 ＋ 立即返回 ✓
 impl Drop for Buffer {
     fn drop(&mut self) {
         crate::alloc_probe::record(
@@ -1509,7 +1357,6 @@ mod tests {
             BlendMode::Normal,
             1.0,
         );
-        // ① **每处都来自采样器**（不出现"平均色"紫）
         let left = buffer.pixel(0, 0);
         let right = buffer.pixel(3, 0);
         assert!(left[0] > 0.9 && left[2] < 0.1, "左半必须红：{left:?}");
@@ -1530,10 +1377,8 @@ mod tests {
             BlendMode::Normal,
             1.0,
         );
-        // **覆盖率为 0 的像素一个字节都不碰**（背景保持透明）
         let untouched = buffer.pixel(0, 0);
         assert!(untouched[3] < 0.01, "覆盖率 0 处不许落笔：{untouched:?}");
-        // **而覆盖率 1 处是采样器的绿**（真实源色，不是混合色）
         let painted = buffer.pixel(1, 0);
         assert!(
             painted[1] > 0.9 && painted[0] < 0.1 && painted[2] < 0.1,
@@ -1644,8 +1489,6 @@ mod quantize_parallel_tests {
 
 #[cfg(all(test, feature = "gpu"))]
 mod verify_key_tests {
-    //
-    //
     use super::*;
 
     impl Buffer {
@@ -1678,24 +1521,10 @@ mod verify_key_tests {
     }
 }
 
-//
-//   **∴ 渲染路径原来走三步 ✗**（**render.rs:2007–2013 ✓）：
-//
-//
 impl Buffer {
     /// **★ 一次遍历：不透明度 ＋ 以 `mode` 合成到自身 ✗ ★**
-    ///
-    ///   ① `layer.multiply_alpha(opacity)`
-    ///   ② `self.composite(&layer, mode, 1.0)`
-    ///
-    /// # Errors
-    /// **∴ 不返回 `Err`**✗：**越界像素**按 `composite` 的语义跳过** ✓
-    ///
-    /// **∴ 返回 `None` ⇒ 调用方**回退 CPU** ✓（**∴ 内核契约也是这个语义 ✓）★
-    ///
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     /// **★★★ CPU 的**单点真值**：给定目标像素，算出它**应该**是什么 ✗ ★★★**（**第 756 轮 ✓）
-    ///
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     fn cpu_composite_pixel(
         &self,
@@ -1729,7 +1558,6 @@ impl Buffer {
     }
 
     /// **★★★ 抽检哨兵：**GPU 输出与 CPU 单点真值**逐位一致**吗 ✗ ★★★**（**第 756 轮 ✓）
-    ///
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     #[doc(hidden)]
     pub fn composite_sentinel_agrees(
@@ -1799,7 +1627,6 @@ impl Buffer {
     }
 
     /// **融合版图层合成（**目标第 11 条 ✓）✗**：**把 `layer` 按 `opacity` 与 `mode` 合成到自身** ✓
-    ///
     pub fn composite_with_layer(&mut self, layer: &Buffer, mode: crate::BlendMode, opacity: f32) {
         #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
         if std::env::var_os("YANSHI_GPU_COMPOSITE").is_some() {
@@ -1819,7 +1646,6 @@ impl Buffer {
 }
 
 /// **★★★ `BlendMode` ⇒ GPU 的 mode 编码 ✗ ★★★**（**第 689 轮 ✓）
-///
 #[cfg(feature = "gpu")]
 #[must_use]
 pub fn gpu_mode_code(mode: crate::BlendMode) -> Option<u32> {
@@ -1840,7 +1666,6 @@ pub fn gpu_mode_code(mode: crate::BlendMode) -> Option<u32> {
 }
 
 /// **∴ GPU 合成路径的**确认探针** ✗**（**第 689 轮 ✓）
-///
 #[cfg(feature = "gpu")]
 /// **∴ 合成抽检哨兵**失败**的次数 ✗**（**第 756 轮 ✓）★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
@@ -1860,7 +1685,6 @@ pub fn reset_composite_sentinel_failures() {
     COMPOSITE_SENTINEL_FAILURES.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-//   **∴ 修法选择 ✗**：**加 `#[cfg(...)]`**✗ 而**不是** `#[allow(dead_code)]`** ✓
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 fn gpu_composite_note(reason: &str) {
     if std::env::var_os("YANSHI_RENDER_PROBE").is_some() {
@@ -1869,10 +1693,8 @@ fn gpu_composite_note(reason: &str) {
 }
 
 /// **∴ GPU 合成**实际被采用**的次数 ✗**（**第 690 轮 ✓）★
-///
 #[cfg(feature = "gpu")]
 /// **★★★ 合成走 GPU 的**最小像素数** ✗ ★★★**（**第 719 轮 ✓；目标第 11 条 ✓）
-///
 #[cfg(feature = "gpu")]
 const COMPOSITE_MIN_PIXELS: usize = 1_000_000;
 
@@ -1893,9 +1715,6 @@ pub fn reset_gpu_composite_calls() {
 }
 
 /// **∴ 显式初始化 GPU（**供测试与启动路径用 ✓）✗**（**第 690 轮 ✓）★
-///
-/// # Errors
-/// **∴ 返回 `Err` ✗**：**GPU 不可用时**返回错误文本**（**调用方决定是否回退 ✓）★
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub fn init_gpu_quantizer(lut: Vec<f32>) -> Result<(), String> {
     let cache = quantizer_cache();
@@ -1908,10 +1727,6 @@ pub fn init_gpu_quantizer(lut: Vec<f32>) -> Result<(), String> {
     Ok(())
 }
 
-//
-// **为什么这条"有牙"**：内存修的前提是"把 `crop` 换成 `pool.acquire` + `copy_region_into`
-// **不改画面**" => 必须**逐字节**证明等价。同时要证明：尺寸不匹配时返回 `false`（不猜不越界）、
-// 夹紧规则与 `crop` 一致（框越界时按 origin/size 夹）、以及**它自己不分配**（探针 `buffer_fresh` 不增）。
 #[cfg(test)]
 mod copy_region_tests {
     use super::Buffer;
@@ -1932,7 +1747,6 @@ mod copy_region_tests {
     #[test]
     fn copy_region_into_matches_crop_and_allocates_nothing() {
         let source = sample(40, 30);
-        // 故意**部分越界**的框：顺带验证"夹紧规则与 crop 一致"
         let bbox = Bbox {
             x: 5.0,
             y: 25.0,
@@ -1946,7 +1760,6 @@ mod copy_region_tests {
             expected.width(),
             expected.height(),
         );
-        // **探针口径**：调用前后 `buffer_fresh` 不该增加（本函数不分配）
         alloc_probe::reset();
         let before = alloc_probe::snapshot();
         assert!(
@@ -1958,7 +1771,6 @@ mod copy_region_tests {
             before[2].1, after[2].1,
             "copy_region_into 不许自己分配（BufferFresh 计数不该变）"
         );
-        // **逐字节等价**
         assert_eq!(out.width(), expected.width());
         assert_eq!(out.height(), expected.height());
         for y in 0..out.height() {
@@ -1970,7 +1782,6 @@ mod copy_region_tests {
                 );
             }
         }
-        // **尺寸不匹配 => false**
         let mut wrong = Buffer::new(0, 0, 1, 1);
         assert!(
             !source.copy_region_into(&bbox, &mut wrong),
@@ -1979,7 +1790,6 @@ mod copy_region_tests {
     }
 
     /// blit_linear（第二包）：线性值直通写入——含 >1 的 HDR 值不截断、
-    /// alpha 恒按不透明落账；opacity 走预乘缩放；负偏移只写相交部分。
     #[test]
     fn blit_linear_writes_values_verbatim_including_above_one() {
         let mut buffer = Buffer::new(0, 0, 3, 2);
@@ -2001,7 +1811,6 @@ mod copy_region_tests {
     #[test]
     fn blit_linear_opacity_scales_premultiplied_and_offset_clips() {
         let mut buffer = Buffer::new(0, 0, 2, 1);
-        // 源 2×1，贴到 (-1, 0)：只有源第 2 个像素落在画布 (0,0)。
         let rgb: Vec<f32> = vec![9.0, 9.0, 9.0, 0.4, 0.6, 0.8];
         buffer.blit_linear(-1, 0, 2, 1, &rgb, 0.5);
         assert_eq!(buffer.pixel(0, 0), [0.2, 0.3, 0.4, 0.5]);
@@ -2024,15 +1833,12 @@ mod copy_region_tests {
         assert_eq!(buffer.len(), 4, "缓冲像素数不受 step 影响");
     }
 
-    // **destination-out 擦除**（Y26-001 路线 B）：系数图的 alpha 是擦除强度，
-    // RGB 被忽略；图层像素按 (1 − s·opacity) 缩放；s = 0 不动。
     #[test]
     fn erase_rgba8_scales_layer_by_one_minus_strength() {
         let mut buffer = Buffer::new(0, 0, 2, 2);
         buffer.set_pixel(0, 0, [0.4, 0.6, 0.8, 1.0]);
         buffer.set_pixel(1, 0, [0.4, 0.6, 0.8, 1.0]);
         buffer.set_pixel(0, 1, [0.2, 0.2, 0.2, 0.5]);
-        // RGB 故意写非零：擦除路必须忽略颜色，只读 alpha。
         let coeffs = [99, 88, 77, 255, 99, 88, 77, 128, 0, 0, 0, 0, 0, 0, 0, 0];
         buffer.erase_rgba8(0, 0, 2, 2, &coeffs, 1.0);
         assert_eq!(buffer.pixel(0, 0), [0.0; 4]);

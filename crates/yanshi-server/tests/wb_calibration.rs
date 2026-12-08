@@ -1,29 +1,4 @@
 //! C1 阶段 3 标定网格（`wb_calibration`）：信号带 × Planck 门的回测标定。
-//!
-//! **门控**：输入在仓库外，CI 没有它们。
-//! - `YANSHI_C1_GOLD_DIR`：5 张金参考 RAW 所在目录（`downloads-arw/` 口径；
-//!   DSC01242/01244 ARW、forest DNG、bathroom CR2、beamcreek ARW）。
-//! - `YANSHI_AUTO_BACKTEST_DIR`：showcase 根目录（`downloads/` 下 3 张回测
-//!   触点 RAW：ricketts CR2、blown_sky ARW、night ORF）。
-//!
-//! 任一变量未设置/指向不存在的目录时**跳过**（打印原因后返回）；指向存在
-//! 的目录但文件缺失时**响亮失败**。
-//!
-//! 方法：每张图导入后全幅渲染一次（as-shot，`lens_correction=auto`，与 R10
-//! 探针同口径），再对同一像素阵列扫 27 组统计参数
-//! （band_low {0.01, 0.02, 0.03} × band_high {0.40, 0.50, 0.60} ×
-//!  δ {0.08, 0.12, 0.16}），逐组打印锚点表（CALGRID 行，供
-//!  `wb_calibration_counterfactual.py` 反事实计算落成 WB 与 Δ金）。
-//! 统计参数只改变锚点集（count/band/recall/median/spread）；舞台标志
-//! （hue 直方图 max + luma p50）与锚点参数无关，每图只算一次并随行打印。
-//!
-//! 本测试不判阈值——阈值定版由标定报告（回测证据）决定；它只钉住两点：
-//! 1. 缺省组合 (0.02, 0.50, 0.12) 的锚点表须与 R10 基线探针逐项一致
-//!    （测量工具先被测量；不一致即停，不标定）；
-//! 2. 5 张金 + colorcast 的舞台标志须与基线一致（01242 与 colorcast 为
-//!    舞台，其余非舞台）。
-//!
-//! 阈值定版后，本测试的缺省组合断言即为该定版的回归守卫。
 
 mod common;
 use common::call_owner as call;
@@ -34,9 +9,7 @@ use yanshi_server::tools::box_downsample;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 /// 代理图长边上限（须与 `tools_auto.rs` 的 `PROXY_MAX_EDGE` 一致；
-/// 缺省组合钉住 R10 基线会捕获漂移）。
 const PROXY_MAX_EDGE: u32 = 1024;
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_cal_{name}_{}", std::process::id()));
@@ -51,23 +24,16 @@ impl Drop for Cleanup {
     }
 }
 
-
 /// 标定图：金参考（有金 WB + 基线锚点表钉住）或回测触点（只打印）。
 struct CalImage {
     name: &'static str,
     /// 所在目录下文件名。
     file: &'static str,
     /// 画布（rawpy `sizes` 宽高，未换轴；探针口径——`drive.native_dims` 的
-    /// `raw.sizes` + flip 换轴。rawler 的 `decode_bytes` 帧尺寸与 rawpy
-    /// `sizes` 在多数图上一致，唯 beamcreek 差 24px（6024 vs 6048），
-    /// 必须用探针口径，不能用帧尺寸。方向换轴（5–8）运行时按
-    /// `decode_bytes` 的 orientation 做，与探针的 flip 换轴同义。
-    /// 注意：`raw_dims.py` 量的不是 `sizes`（它是另一口径），不许用它。）
     canvas: (u32, u32),
     /// 金 WB (T, Ti)；触点为 None。
     gold: Option<(f32, f32)>,
     /// 基线锚点表（R10 探针，缺省组合）：(band, count, median_u, median_v, spread)。
-    /// 有基线者钉住；无基线者只打印。
     baseline: Option<(usize, usize, f32, f32, f32)>,
     /// 舞台标志期望值（None = 只打印不判）。
     stage_expected: Option<bool>,
@@ -138,7 +104,6 @@ const TOUCHPOINT_IMAGES: [CalImage; 3] = [
         file: "20221118_0018.ORF",
         canvas: (5240, 3912),
         gold: None,
-        // facade 探针口径（lens=auto）的基线锚点表。
         baseline: Some((209930, 99675, 0.226, -0.263, 0.155)),
         stage_expected: Some(true),
     },
@@ -153,8 +118,6 @@ fn run_one(dir: &std::path::Path, image: &CalImage) {
     );
     let raw_bytes = std::fs::read(&raw_path).expect("读 RAW");
     let decoded = yanshi_raw::decode_bytes(&raw_bytes).expect("解码 RAW 取方向");
-    // 画布 = 硬编码的 rawpy 活动区尺寸（见 `CalImage::canvas`）+ 方向换轴；
-    // 不用 `decoded.frame` 的全幅尺寸（与 rawpy 差数十至上百像素，见上）。
     let (mut dev_w, mut dev_h) = image.canvas;
     if (5..=8).contains(&decoded.file_meta.orientation) {
         std::mem::swap(&mut dev_w, &mut dev_h);
@@ -203,11 +166,6 @@ fn run_one(dir: &std::path::Path, image: &CalImage) {
         }),
     );
     assert_eq!(imported["ok"], json!(true), "RAW 导入应成功：{imported}");
-    // 删缺省曝光对象（与 R10 探针 `retouch.import_photo` 同口径）：
-    // RAW 导入缺省烘焙 +0.5EV（`spawn_default_exposure_adjustment`），
-    // 不删则统计口径为 harness 口径（带烘焙），与探针口径的基线锚点表
-    // 不一致——本测试第二版即因此在 01242 上 p50 差 1 LSB（64 vs ≤63），
-    // 舞台标志翻转。删后渲染即探针口径（无烘焙）。
     if let Some(object_id) = imported["default_adjustment"]["object_id"].as_str() {
         let deleted = call(
             &mut workspace,
@@ -222,14 +180,6 @@ fn run_one(dir: &std::path::Path, image: &CalImage) {
         );
     }
 
-    // 全幅渲染一次（as-shot），再按生产口径降采样到 ≤1024 代理；
-    // 27 组参数共用同一代理像素阵列（统计层只在代理上算，见 tools_auto.rs
-    // 的 PROXY_MAX_EDGE；全幅像素直接算会得到另一套 hue/p50，舞台标志
-    // 与锚点数皆与生产不一致——本测试的第一版即因此在 01242 上失败）。
-    // 渲染用 `render_layer_objects_subset`（生产 auto 的同一入口：只渲
-    // 源图层 RasterPatch 对象、背景置空），不用 `render_region_raw`
-    // （后者会把缺省背景与调整对象合成进来；beamcreek 等暗图在带沿
-    // 附近的像素多，0.55% 的带计数差即由此来）。
     let bbox = Bbox::new(0.0, 0.0, dev_w as f64, dev_h as f64);
     let mut keep = std::collections::BTreeSet::new();
     keep.insert("photo".to_string());
@@ -244,7 +194,6 @@ fn run_one(dir: &std::path::Path, image: &CalImage) {
         "CALGRID {}：缺省组合锚点集不许为空（基线探针有锚点）",
         image.name
     );
-    // 舞台标志（与锚点参数无关）：hue 直方图最大桶 > 0.45 且 luma p50 < 0.25。
     let max_hue = default
         .hue_histogram
         .iter()
@@ -265,7 +214,6 @@ fn run_one(dir: &std::path::Path, image: &CalImage) {
     if let Some((t, ti)) = image.gold {
         eprintln!("CALGOLD {} T={:.2} Ti={:.2}", image.name, t, ti);
     }
-    // 缺省组合钉住基线（测量工具先被测量）。
     if let Some((band, count, mu, mv, spread)) = image.baseline {
         assert_eq!(
             default.wb_anchor_band_count, band,

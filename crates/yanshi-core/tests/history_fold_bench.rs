@@ -1,17 +1,4 @@
 //! 历史折叠的**可复现**基准（默认 `#[ignore]`，不进 CI 时间预算）。
-//!
-//! 用法（拿真实工程日志当输入，例如 `/tmp/parrot1k/root/atoms.jsonl`）：
-//!
-//! ```text
-//! YANSHI_PERF_LOG=/tmp/parrot1k/root/atoms.jsonl \
-//!   cargo test -p yanshi-core --test history_fold_bench -- --ignored --nocapture
-//! ```
-//!
-//! 它回答一个问题：**每次提交的历史折叠成本会不会随日志长度增长**。
-//! 做法是从 seq 1 逐条前推整条日志，按深度分桶统计单次折叠耗时，并同时打印
-//! `incremental_steps / rebase_steps / full_steps / replayed_atoms` 四个计数器 ——
-//! 判据是**语义的**（计数器），耗时只是旁证（见 `src/seq.rs` 里的
-//! `appending_reverts_never_falls_back_to_a_full_replay`）。
 
 use std::time::{Duration, Instant};
 use yanshi_core::seq::{state_at, IncrementalFolder, StateAtCache};
@@ -58,7 +45,6 @@ fn per_commit_fold_cost_by_depth() {
         let t0 = Instant::now();
         let folded = folder.fold(&log, seq).expect("折叠");
         let cost = t0.elapsed();
-        // 旁证：完整求值在同一步上的成本（增量折叠要打败的就是它）。
         let _ = folded;
         let acc = &mut buckets[((seq - 1) / BUCKET) as usize];
         if matches!(kind, AtomKind::Revert | AtomKind::Reapply) {
@@ -89,7 +75,6 @@ fn per_commit_fold_cost_by_depth() {
             acc.revert / acc.revert_n.max(1),
         );
     }
-    // 与完整求值逐字段一致（基准也必须先是对的）。
     let incremental = folder.fold_head(&log).expect("收尾折叠");
     let full = state_at(&log, head, &mut StateAtCache::new()).expect("完整求值");
     assert!(incremental == full, "增量折叠必须与完整求值逐字段一致");

@@ -1,24 +1,4 @@
 //! **期 4 `lod`**：`render_region_with_lod` 的三条等价判据 ✓
-//!
-//! **∴ 为什么要有这个文件 ✗**：`lod` 是**取样密度**（输出像素 (i,j) 采文档坐标
-//!   (x0 + i·2^lod, y0 + j·2^lod)）✓ —— 一旦步长算错一位、或两路（串行／并行）
-//!   密度不一致 ⇒ 画面**错位或丢笔触** ✗，而回执里的 `lod` 字段照样回显「1」✓
-//!   （**回执撒谎** ✗ —— 仓库列的**静默降级形态** ✓）。
-//!
-//! **∴ 三条判据**（每条都能红 ✓）：
-//!   ① `lod: 0` 与今天的 `render_region` **逐字节相同**（缺省等价 ✓）；
-//!   ② `lod: 1/2` 的输出与全幅同倍率 **bilinear 下采样**逐像素相同、
-//!      最大单通道差 ≤ 1（设计 §2 E1 验收 ② ✓）；
-//!   ③ `region` 渲染与全幅裁出同一区域**逐像素相同**（设计 §2 E1 验收 ② ✓）。
-//!
-//! **∴ 夹具的取舍（诚实声明）**：形状边全部落在**偶数坐标**上（8/16/32/40/48）。
-//!   点采样与 bilinear 下采样在**偶数边**处数学上一致（k=1 时 bilinear 是整 2×2 块均值，
-//!   采样点正好落在块的左上角 ⇒ 值相等 ✓）；**奇数坐标的硬边**与斜边处两者必然有差
-//!   （点采样取单点、bilinear 取块均值，差可达数十 LSB）—— 那是**点采样语义本身**的
-//!   性质，不是实现 bug ✓；真实内容（笔触软边、纹理）上的实测最大差见 8K 文档量测
-//!   （包说明），不在本文件里用一个人为放宽的容差把它盖过去 ✓。
-//!   **变异**：步长取 `2^(lod+1)` ⇒ ② 的尺寸与像素全错 ⇒ 红 ✓；
-//!   步长只进串行路不进并行路 ⇒ 并行分带错位 ⇒ ② 红 ✓。
 mod common;
 use common::{layer};
 use serde_json::json;
@@ -27,7 +7,6 @@ use yanshi_core::resample::{resample_rgba, ResampleFilter};
 use yanshi_core::state::{DocumentState, Object, ObjectType, Transform};
 use yanshi_core::Bbox;
 use yanshi_render::{Renderer, TileGrid};
-
 
 fn rect(id: &str, layer_id: &str, z: i64, bbox: (f64, f64, f64, f64), colour: [u8; 3]) -> Object {
     Object {

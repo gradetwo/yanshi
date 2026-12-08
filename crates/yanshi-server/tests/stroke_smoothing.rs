@@ -1,20 +1,4 @@
 //! **笔迹平滑** ✓（`draw_stroke` 的 `data.smooth` ✓ / `brush_stroke` 的 `smooth` ✓）
-//! —— 用户手写的折线不再有硬角 ✓（原话："12 瓣花手写 60 个坐标"✗）。
-//!
-//! **两条路、同一个实现** ✓：渲染层 `catmull_rom_smooth`（`draw_stroke` 在**渲染时**插值 ✓、
-//! 日志里存的仍是**原始采样点** ✓）与工具层 `smooth_stroke_points`（`brush_stroke` 在**落笔前**
-//! 把控制点重采样 ✓）—— 不自己写第二份插值 ✗。
-//!
-//! **判据（每条都能红 ✓）**：
-//! ① **不给 `smooth` ⇒ 与"显式 false"逐字节相同** ✓（老调用方与老文档不受影响 ✓）；
-//! ② **给了 `smooth` ⇒ 画面必须变** ✓（两条路各测一次 ✓）；
-//! ③ **控制点没被拉走** ✓：曲线**过**这些点（Catmull-Rom 是插值样条 ✓）
-//!    ⇒ 起点周围那块墨**基本不变**（≤5% ✓）—— 能挡住"把线拉直 / 缩短"那种假平滑 ✗；
-//! ④ **平滑 == 手工把同一条曲线加密后传进去** ✓（**逐字节相同** ✓）——
-//!    这条是**最强的**判据 ✓：它同时钉住"用了哪一种插值" ✓ 与"细分数是多少" ✓。
-//!    （我第一版写的是"总墨量必须下降" ✗ —— 实测**不成立** ✓：brush_stroke 那条路
-//!      会把控制点加密 ⇒ 引擎的 dab 排布跟着变 ✓ ⇒ 平滑后墨**更多**（6280 → 6457 ✓）。
-//!      "墨量往哪边变"本来就不是平滑的定义 ✗ ⇒ 换成"与手工曲线逐字节相同" ✓。）
 
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
@@ -76,7 +60,6 @@ fn layer_pixels(workspace: &mut Workspace, layer: &str) -> Vec<u8> {
 }
 
 /// 两个计数"足够接近" ✓（差 ≤5% ✓）—— 用于"曲线仍然过控制点 ✓、没被拉走" ✓。
-///
 fn close_enough(a: usize, b: usize) -> bool {
     let (a, b) = (a as i64, b as i64);
     (a - b).abs() * 20 <= a.max(b)

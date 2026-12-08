@@ -1,16 +1,4 @@
 //! **★ GPU 量化必须与 CPU 真值**逐位相同** ✗ ★**（第 277 轮 ✓；**目标第 7 条 ✓）。
-//!
-//! **∴ 真值 ✗**：`yanshi_render` 的 `Buffer::to_rgba8_quantized`（**唯一逐像素实现 ✓）
-//! **∴ 五步（**第 273 轮读出 ✓）✗**：
-//!   ① `quantize_f16`（**已逐位证明 ✓，第 276 轮 ✓）
-//!   ② `a = clamp(x[3], 0, 1)`；**`a <= 0` ⇒ `[0,0,0,0]`**
-//!   ③ `encode_with_table`（**★ 纯查表 ✗ —— **无插值** ✓）⇒ **∴ 上传 LUT 即可一致** ✓
-//!   ④ `byte(v) = floor(encode * 255 + 0.5).clamp(0,255)`
-//!   ⑤ `out = [byte(x0/a), byte(x1/a), byte(x2/a), floor(a*255+0.5).clamp(0,255)]`
-//!
-//! **∴ 变异点 ✗**：**把 `floor(x+0.5)` 改成 `round`**✗ ⇒ **∴ 在**负数或 .5 边界**上会分叉** ✓
-//!
-//! `cargo test -p yanshi-http --features gpu --test gpu_quantize_parity`
 #![cfg(feature = "gpu")]
 
 use std::task::{Context, Poll};

@@ -1,8 +1,4 @@
 //! IEEE-754 binary16（f16）存储与转换（设计文档 6.1）。
-//!
-//! 内存 tile 用 **f16 线性**保存：合成正确性依赖线性空间与足够精度，
-//! 而持久缓存与网络传输用 u8/WebP（显示空间）。f16 往返必须确定，
-//! 因此这里手写位级转换（round-to-nearest-even），不依赖平台或第三方库。
 
 /// f32 → f16 位模式（round-to-nearest-even；溢出为 ±Inf，过小为 ±0）。
 #[inline]
@@ -13,7 +9,6 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
     let mantissa = bits & 0x007F_FFFF;
 
     if exponent == 0xFF {
-        // Inf / NaN（保留 NaN 的静默化）。
         return sign | 0x7C00 | (u16::from(mantissa != 0) * 0x0200);
     }
 
@@ -24,7 +19,6 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
     }
 
     if unbiased >= -14 {
-        // 规格化数。
         let mut half_exp = (unbiased + 15) as u32;
         let mut half_mant = mantissa >> 13;
         let round_bit = (mantissa >> 12) & 1;
@@ -42,7 +36,6 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
         return sign | ((half_exp as u16) << 10) | half_mant as u16;
     }
 
-    // 次正规数或零。
     if unbiased < -25 {
         return sign;
     }
@@ -72,7 +65,6 @@ pub fn f16_bits_to_f32(bits: u16) -> f32 {
         if mantissa == 0 {
             sign
         } else {
-            // 次正规数：规格化到 f32。
             let mut exp = 127 - 15 + 1;
             let mut m = mantissa;
             while m & 0x0400 == 0 {
@@ -144,7 +136,6 @@ mod tests {
 
     #[test]
     fn rounding_is_round_to_nearest_even() {
-        // 1.0 与下一个 f16（0x3C01 = 1.0009765625）之间的中点应落到偶数尾数。
         let next = f16_bits_to_f32(0x3C01);
         let midpoint = (1.0 + next) / 2.0;
         assert_eq!(f32_to_f16_bits(midpoint), 0x3C00, "中点取偶");
@@ -156,7 +147,6 @@ mod tests {
 
     #[test]
     fn subnormal_boundary_carries_into_normal_range() {
-        // 最大次正规数 0x03FF 与最小规格化数 0x0400 之间。
         assert_eq!(f32_to_f16_bits(f16_bits_to_f32(0x03FF)), 0x03FF);
         assert_eq!(f32_to_f16_bits(f16_bits_to_f32(0x0400)), 0x0400);
         let midpoint = (f16_bits_to_f32(0x03FF) + f16_bits_to_f32(0x0400)) / 2.0;
@@ -165,7 +155,6 @@ mod tests {
 
     #[test]
     fn linear_range_is_dense_enough_for_alpha() {
-        // 0..1 之间的 alpha 量化误差应小于 1/1024（f16 在 [0.5,1) 的步长为 2^-11）。
         let mut worst = 0.0f32;
         for step in 0..=1000 {
             let value = step as f32 / 1000.0;

@@ -1,49 +1,11 @@
 //! **带 `texture_background` 背景层的文档：单笔成本必须有界** ✓（外部性能报告
-//! `yanshi-fc33320-性能问题-20261006` ✓）。
-//!
-//! **报告的原话** ✗：4K 文档 ＋ 一张 4K `texture_background` 背景层 ⇒
-//! **每一笔** `brush_stroke` 的 `other_ms` 恒定为 ~10.6-11.8 s ✓，与笔刷大小
-//! （12 vs 60 ✓）和 atom 数（~25 ✓）**都无关** ✓；而被静默跳过的笔（点距 <2px、
-//! 不落墨 ✓）`other_ms` 只有 1-3 ms ✓ ⇒ "不落墨 ⇒ ≈0，一落墨 ⇒ ≈11 秒" ✓。
-//!
-//! **实测到的成因**（本文件的第一条判据就是它的机器化 ✓）：服务端把 blob 交给
-//! [`yanshi_server::blob_codec`] 的 deflate 编码存盘 ✓，而渲染器**每一次渲染**都会
-//! 对相交的每个位图补丁 `store.get` ＋ 解压 ✓ ⇒ 一张**覆盖整幅画布**的背景补丁
-//! （3840×2160×4 ＝ **33.2 MiB** 明文 ✓）**每笔都被完整解压一遍** ✓ ——
-//! 成本 ∝ **补丁面积**（＝画布面积 ✓），与"这一笔多大"无关 ✓ ⇒ 那个恒定的 11 秒 ✓。
-//!
-//! 判据三条（每条都能红 ✓，红法写在各自的注释里 ✓）：
-//! 1. [`the_background_patch_is_decoded_once_not_per_stroke`]：预热之后，
-//!    **后续每一笔最多只解压一个新补丁** ✓（背景不再被重复解压 ✓）。
-//! 2. [`a_warm_stroke_never_decodes_a_canvas_sized_blob`]：预热之后，一笔**解出来的
-//!    明文字节**必须**严格小于背景补丁本身** ✓ —— 阈值就是背景那张图的字节数 ✓
-//!    （自校准 ✓，不是拍脑袋的毫秒数 ✓）：修复前每一笔都要重新解出整幅背景（＝阈值以上 ✗），
-//!    修复后一笔只解出自己那一小块墨（≈ 23 KiB ≪ 1 MiB ✓）。
-//!    这条同时就是"**成本不再随画布面积重复出现**"的机器化 ✓：
-//!    逐字节成本 ∝ 画布面积 ✓，而它的上界是**一张背景图**、与"第几笔"无关 ✓。
-//! 3. [`a_background_stroke_populates_the_preview_phase`]：新阶段
-//!    `preview_ms` **真的有值** ✓，且**残差不再是主导** ✓。
-//!
-//! **为什么不用墙钟做判据** ✗：debug 档下 512² 的一笔 preview 里，
-//! "缩略图编码 / 图层合成"等固定开销占比很大 ✓，并行分块又会把同一段
-//! 解压时间按块数重复计入 ✓ ⇒ 同机重复跑能差出 3-5 倍 ✓（实测在并发构建时
-//! 出现过 5.05 与 0.45 两个比值 ✓）。**墙钟对照放在真实 4K 工程包的 release 实测里**
-//! （见 `docs/design/implementation-notes.md` 本轮记录 ✓），判据则用与调度无关的
-//! **补丁解码次数与字节数** ✓。
-//!
-//! 像素正确性（"同一笔仍是同样的像素"）由既有的逐字节判据守着 ✓
-//! （`tests/render_parity.rs` 的服务端/内核 bit-exact ✓、`yanshi-render` 里
-//! `bitmap_cache.rs` 的"冷缓存 vs 热缓存逐字节相同" ✓）—— 缓存只搬字节、不改字节 ✓。
 
 mod common;
 use common::{registry};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
-
 /// **★ 临时目录的**守卫**✗ ★**（**第 529 轮 ✓）
-///
-/// **∴ 修法 ✗**：**返回一个 Drop 守卫**✗（**∴ 不引依赖 ✓）
 struct TempRoot(std::path::PathBuf);
 
 impl TempRoot {
@@ -142,7 +104,6 @@ fn missed_bytes(workspace: &Workspace) -> u64 {
 }
 
 /// **判据 1（语义）**：背景补丁**只解压一次** ✓，后续每一笔最多只解压一个新补丁 ✓。
-///
 #[test]
 fn the_background_patch_is_decoded_once_not_per_stroke() {
     for side in [256u32, 512u32] {
@@ -150,7 +111,6 @@ fn the_background_patch_is_decoded_once_not_per_stroke() {
         let root = root;
         let mut workspace = workspace(root.path(), side);
         document_with_background(&mut workspace);
-
 
         let mut previous = misses(&workspace);
         let _ = previous; // **下面仍要用它比较** ✓（此处仅保留已测量的基线 ✓）
@@ -170,7 +130,6 @@ fn the_background_patch_is_decoded_once_not_per_stroke() {
 }
 
 /// **判据 2（成本上界，与调度无关）**：预热之后，一笔**解出来的明文字节**
-///
 #[test]
 fn a_warm_stroke_never_decodes_a_canvas_sized_blob() {
     for side in [256u32, 512u32] {
@@ -197,7 +156,6 @@ fn a_warm_stroke_never_decodes_a_canvas_sized_blob() {
 }
 
 /// **判据 3（阶段计时）**：`preview_ms` 真的有值 ✓，且残差**不再是主导** ✓。
-///
 #[test]
 fn a_background_stroke_populates_the_preview_phase() {
     let root = temp_dir("phases");

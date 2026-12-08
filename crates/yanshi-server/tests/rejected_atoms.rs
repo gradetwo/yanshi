@@ -1,21 +1,9 @@
 //! **被拒绝的操作不该在日志里留下痕迹** ✓ —— 子 agent 报的 G2 后半：
-//! 6 次被拒的 `create_layer` 把 `head_seq` 从 255 推到了 261 ✗。
-//!
-//! 这条要求很实在 ✓：
-//! * 客户端会为**无内容变化**的 head 白白重同步一次 ✗（介质那轮刚把重同步改成增量 ✓）；
-//! * 日志被垃圾填满 ✓，重放成本随之上升 ✓（而重放成本正是文档规模的主要开销 ✓）；
-//! * 用户看到"操作失败"但历史里多了一条 ✓，无法理解 ✓。
-//!
-//! `AtomLog::append_validated` 的设计已经写明"校验失败时原子**不进日志**" ✓，
-//! 所以这里量的是**实际行为**是否与设计一致 ✓，并覆盖两条拒绝路径：
-//! **提交时校验**（`MustNotExist` ✓）与**折叠时校验**（墓碑 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_reject", "human:1", "session:test")

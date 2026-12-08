@@ -1,16 +1,9 @@
 //! 期 4 D3 集成测试：`auto_retouch` 走真实工具注册表 + 落盘工作区。
-//!
-//! 与单元测试的分工：单元测试钉住估计公式；这里钉住工具落成——
-//! 只报告零原子、落成与重跑原地更新、人工层拒绝与 force、默认图层
-//! 解析、组白名单与 skipped、非法参数。回测三触点（真实 RAW 照片
-//! 的像素级验收）不在此文件：输入在仓库外，见 `auto_backtest.rs`
-//!（`YANSHI_AUTO_BACKTEST_DIR` 门控）。
 
 mod common;
 use common::call_owner as call;
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
-
 
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
 pub struct TempCleanup(pub std::path::PathBuf);
@@ -39,9 +32,7 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
     workspace
 }
 
-
 /// 合成源图（64×48，全不透明）：水平渐变 + 高频竖条纹 + 纯色块
-///（与 D1 集成测试同图，便于跨工具对照）。
 fn synthetic(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height as usize {
@@ -220,8 +211,6 @@ fn auto_retouch_rerun_updates_in_place() {
 }
 
 /// C5-8（photo-bugfix-p1）：重跑时某组新跳过，旧 `auto_*` 对象不自动
-/// 删除，但响应必须在 `skipped` 项里点名残留 id（`stale_object_id`）并
-/// 提示手动删；从未落成的对象不得带该字段；旧对象本身仍在（只回显、不删）。
 #[test]
 fn auto_retouch_rerun_skipped_names_stale_objects() {
     let root = temp_dir("stale");
@@ -255,7 +244,6 @@ fn auto_retouch_rerun_skipped_names_stale_objects() {
     );
     landed.sort();
 
-    // 第二跑一个组都不请求：全部走「未请求」跳过，run-1 落成的对象全成残留。
     let second = call(
         &mut workspace,
         doc,
@@ -340,7 +328,6 @@ fn auto_retouch_refuses_manual_layer_without_force() {
 }
 
 /// 默认图层解析：缺省 layer_id 时取按 z 序首个含位图对象的图层；
-/// 全文档无位图层时明确拒绝。
 #[test]
 fn auto_retouch_default_layer_resolution() {
     let root = temp_dir("default");
@@ -365,7 +352,6 @@ fn auto_retouch_default_layer_resolution() {
         "缺省应选中含位图的图层而非空层"
     );
 
-    // helper：本函数内已有同名局部变量遮蔽 helper 函数名）。
     let root2 = temp_dir("default_empty");
     let _cleanup = TempCleanup(root2.clone());
     let doc2 = "doc_auto_no_bitmap";
@@ -389,7 +375,6 @@ fn auto_retouch_default_layer_resolution() {
 }
 
 /// 组白名单：只请求 exposure 时 applied 只含曝光组；其余组逐对象
-/// 出现在 skipped 里且原因点名「未请求」。
 #[test]
 fn auto_retouch_groups_whitelist_and_skipped() {
     let root = temp_dir("groups");
@@ -527,9 +512,6 @@ fn auto_allows_untouched_raw_default_exposure_and_neutralizes_it() {
 }
 
 /// P-01 M2：auto 落成打包——一次 `auto_retouch` 只渲一次终态预览，且
-/// 落成的对象集（组/id/类型/参数）与 `dry_run` 计划逐项一致；重跑
-/// （全部走更新路径）同样只渲一次。判据用 `timings.preview_calls`
-///（置零本身不许再多一次预览）。
 #[test]
 fn auto_retouch_batched_landing_single_preview() {
     let root = temp_dir("m2");
@@ -594,7 +576,6 @@ fn auto_retouch_batched_landing_single_preview() {
         "打包落成应只渲 1 次预览，实得 {preview_calls}：{first}"
     );
 
-    // 重跑（全部走更新路径）同样只渲一次，对象集与计划一致。
     let second = call(
         &mut workspace,
         doc,
@@ -688,8 +669,6 @@ fn auto_rerun_after_neutralization_still_allowed() {
         json!(["raw_default_3"])
     );
 
-    // 重跑：缺省对象已被置零（ev 0.0），仍属系统状态，不应拒绝；
-    // 且无物可置零，回执应为空表（不是重复点名）。
     let second = call(
         &mut workspace,
         doc,

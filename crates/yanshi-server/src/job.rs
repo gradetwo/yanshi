@@ -1,8 +1,4 @@
 //! Job 协议（设计文档 6.7）。
-//!
-//! 统一异步操作模型：语义工具返回 `job_id`，状态机
-//! `submitted → running → committed(atom_id) / failed(error_code) / cancelled / expired`。
-//! 外部服务挂死由 TTL 兜底，不产生永久悬挂 job。
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -254,7 +250,6 @@ impl JobManager {
     }
 
     /// 完成一个**不产出 atom** 的 job，并登记它的结果
-    /// （如导出文件的路径与统计；产出 atom 的仍走 [`Self::complete`]）。
     pub fn complete_with_result(
         &mut self,
         id: &str,
@@ -337,9 +332,6 @@ impl JobManager {
     }
 
     /// 硬容量上限：超出时淘汰最旧的 job（无论状态）。
-    ///
-    /// 被淘汰的 job 之后查询返回 `job_not_found`（5.7 明确允许「已被 TTL 清理」这一情形）；
-    /// 未完成就被淘汰的计入 `expired`，作为 TTL 兜底的另一种形式。
     fn enforce_capacity(&mut self) {
         while self.jobs.len() > self.max_jobs {
             let Some(oldest) = self.order.pop_front() else {
@@ -370,7 +362,7 @@ fn invalid_transition(id: &str, from: JobStatus, to: JobStatus) -> YanshiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yanshi_core::ErrorContext;
+    use yanshi_core::ErrorCode;
 
     #[test]
     fn lifecycle_transitions_follow_the_state_machine() {
@@ -382,7 +374,6 @@ mod tests {
         );
 
         assert_eq!(manager.begin(&id, 1_100).unwrap(), JobStatus::Running);
-        // 不能重复进入 running。
         assert!(manager.begin(&id, 1_200).is_err());
         assert_eq!(
             manager.complete(&id, "atom_1", 1_300).unwrap(),
@@ -391,7 +382,6 @@ mod tests {
         let job = manager.get(&id, 1_400).unwrap();
         assert_eq!(job.atom_id.as_deref(), Some("atom_1"));
         assert!(job.status.is_terminal());
-        // 终态不可再取消。
         assert!(manager.cancel(&id, 1_500).is_err());
         assert_eq!(manager.submitted(), 1);
     }
@@ -408,7 +398,6 @@ mod tests {
             JobStatus::Expired
         );
         assert_eq!(manager.expired(), 1);
-        // 取消/失败对终态无效。
         assert_eq!(
             manager.fail(&id, &not_found("x"), 1).unwrap_err().code,
             ErrorCode::JobNotFound
@@ -437,7 +426,6 @@ mod tests {
             manager.submit(format!("task_{index}"), "s", 0);
         }
         assert!(manager.len() <= 4, "容量上限生效：{}", manager.len());
-        // 过了 TTL 后 GC 清理终态 job。
         let removed = manager.gc(10 * 1000 + 1);
         assert!(removed >= 1);
         assert!(!manager.pending().iter().any(|job| job.id == first));
@@ -466,7 +454,6 @@ mod tests {
         let job = manager.get(&id, 5).unwrap();
         assert_eq!(job.result.unwrap()["path"], serde_json::json!("x.mp4"));
         assert!(job.atom_id.is_none(), "不产 atom 的 job 不应冒出 atom_id");
-        // 终态之后进度不可再改。
         assert!(manager
             .set_progress(&id, serde_json::json!({"frames_done": 9}), 6)
             .is_err());

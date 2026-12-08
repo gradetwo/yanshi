@@ -1,8 +1,5 @@
 #![allow(unsafe_code)]
 //! Runtime-dispatched SIMD kernels (x86_64 AVX2 / F16C) with portable scalar fallbacks.
-//!
-//! All kernels use standard IEEE-754 `mul` + `add` (never fused FMA) and round-to-nearest-even
-//! F16C conversions so outputs remain bit-identical across native x86_64 and wasm32.
 
 use crate::color::{
     composite_over_linear_u8lut, linear_premul_to_u8x4_u8lut, LinearRgba, SRGB_ENCODE_LUT_SIZE,
@@ -25,7 +22,6 @@ fn has_f16c() -> bool {
 }
 
 /// Premultiplied source-over compositing for a contiguous row of RGBA `f32` pixels:
-/// `dst = src * factor + dst * (1.0 - src.a * factor)` (skipping `src.a * factor <= 0.0`).
 #[inline]
 pub fn composite_normal_row(dst: &mut [f32], src: &[f32], factor: f32) {
     debug_assert_eq!(dst.len(), src.len());
@@ -73,9 +69,7 @@ unsafe fn composite_normal_row_avx2(dst: &mut [f32], src: &[f32], factor: f32) {
     while i + 8 <= len {
         let s_raw = _mm256_loadu_ps(src.as_ptr().add(i));
         let s = _mm256_mul_ps(s_raw, v_factor);
-        // Broadcast each pixel's alpha (lane 3 and lane 7) across its 4 lanes.
         let sa = _mm256_permute_ps(s, 0xFF);
-        // Mask: lanes where sa > 0.0 (preserving exact scalar `if sa <= 0.0 { continue; }`).
         let gt_zero = _mm256_cmp_ps(sa, v_zero, _CMP_GT_OQ);
         if _mm256_movemask_ps(gt_zero) != 0 {
             let d = _mm256_loadu_ps(dst.as_ptr().add(i));
@@ -92,7 +86,6 @@ unsafe fn composite_normal_row_avx2(dst: &mut [f32], src: &[f32], factor: f32) {
 }
 
 /// Premultiplied source-over stroke dab row blending:
-/// for each pixel with `cov > 0.0`, `a = ca * cov`, `dst = color * a + dst * (1 - a)`.
 #[inline]
 pub fn blend_stroke_row(dst: &mut [f32], mask_row: &[f32], cr: f32, cg: f32, cb: f32, ca: f32) {
     debug_assert_eq!(dst.len(), mask_row.len() * 4);
@@ -179,7 +172,6 @@ unsafe fn blend_stroke_row_avx2(
 }
 
 /// Quantize a row of linear `f32` RGBA pixels to IEEE-754 f16 precision and encode to sRGB `u8`.
-/// Uses hardware `F16C` (`vcvtps2ph` + `vcvtph2ps`, 8 floats / 2 pixels per step) on x86_64.
 pub fn encode_quantized_row_simd(
     src: &[f32],
     dst: &mut [u8],
@@ -336,9 +328,7 @@ unsafe fn encode_quantized_row_f16c(
     }
 }
 
-
 /// Contiguous row multiply-accumulate: `dst[i] += src[i] * weight`.
-/// Uses IEEE-754 `mul` + `add` (no FMA) so it is bit-identical to scalar accumulation.
 #[inline]
 pub fn add_scaled_row(dst: &mut [f32], src: &[f32], weight: f32) {
     debug_assert_eq!(dst.len(), src.len());
@@ -388,10 +378,7 @@ unsafe fn add_scaled_row_avx2(dst: &mut [f32], src: &[f32], weight: f32) {
     }
 }
 
-
 /// Convert a slice of `f32` values into IEEE-754 binary16 bit patterns (`u16`).
-/// Uses hardware `AVX + F16C` (`vcvtps2ph`, 8 floats per instruction) on x86_64.
-/// In-place conversion of `src` (`f32`) into `dst` (`u16` binary16 bit patterns) using AVX+F16C.
 #[inline]
 pub fn f32_slice_to_f16_bits_into(src: &[f32], dst: &mut [u16]) {
     debug_assert_eq!(src.len(), dst.len());
@@ -409,7 +396,6 @@ pub fn f32_slice_to_f16_bits_into(src: &[f32], dst: &mut [u16]) {
 }
 
 /// Convert a slice of `f32` values into IEEE-754 binary16 bit patterns (`u16`).
-/// Uses hardware `AVX + F16C` (`vcvtps2ph`, 8 floats per instruction) on x86_64.
 pub fn f32_slice_to_f16_bits(src: &[f32]) -> Vec<u16> {
     let mut out = vec![0u16; src.len()];
     f32_slice_to_f16_bits_into(src, &mut out);
@@ -434,7 +420,6 @@ unsafe fn f32_slice_to_f16_bits_f16c(src: &[f32], dst: &mut [u16]) {
         i += 1;
     }
 }
-
 
 /// Fill a slice of `f32` RGBA pixels with a constant 4-channel pixel using AVX2 stores.
 #[inline]

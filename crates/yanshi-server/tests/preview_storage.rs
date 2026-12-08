@@ -1,17 +1,9 @@
 //! 提交流水线的存储语义（设计决策 A）：**提交只写 256² 文档预览**，整幅 PNG 仅在显式导出时生成。
-//!
-//! 背景：此前每个提交都 `render_region(整幅)` 并写 PNG 进 CAS，实测一个工作区累积到
-//! **1.3GB / 245 个 PNG（平均约 5MB）**。设计方确认改为 A，前提是**体验不受影响**：
-//! 画布像素由内核或客户端显式 `render_region` 提供，缩略图本来就是 256²。
-//!
-//! 本文件把这两件事都固定住：提交产物必须小；显式导出必须仍然给出整幅像素。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::{json, Value};
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_preview", "human:1", "session:test")
@@ -79,7 +71,6 @@ fn commits_store_only_a_small_document_preview() {
         assert_eq!(response["ok"], json!(true), "{response}");
         let bytes = blob_for(&response, &workspace, "blob_hash");
         let (width, height) = png_size(&bytes);
-        // 提交只允许产生**局部区域**预览或 256² 文档预览，绝不产生整幅 PNG。
         assert!(
             width <= 256 || height <= 256,
             "提交产物不应是整幅 PNG：实际 {width}×{height}，{} 字节",
@@ -135,7 +126,6 @@ fn explicit_region_render_still_returns_the_full_canvas() {
 }
 
 /// 重活原子（滤镜）会走异步渲染 job：其收尾**不得**写整幅 PNG，
-/// 只能生成 256² 文档级预览（设计决策 A 的核心，也是此前 1.3GB 的主要来源）。
 #[test]
 fn heavy_atom_commit_does_not_store_a_full_canvas_png() {
     let mut workspace = workspace();
@@ -161,7 +151,6 @@ fn heavy_atom_commit_does_not_store_a_full_canvas_png() {
             }),
         );
     }
-    // 滤镜是外扩类效果，服务端会排成重型 job（wait_for_render 会在预算内跑完）。
     let response = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -173,8 +162,6 @@ fn heavy_atom_commit_does_not_store_a_full_canvas_png() {
     };
     assert_eq!(response["ok"], json!(true), "{response}");
 
-    // 提交之后：**不得**写整幅 PNG。重活原子的预览是脏区（本例 900×660），
-    // 而文档级预览（缩略图）必须是 256² 的小图 —— 两者都不是整幅。
     let blob = blob_for(&response, &workspace, "thumb_url");
     let (width, height) = png_size(&blob);
     assert!(
@@ -182,9 +169,6 @@ fn heavy_atom_commit_does_not_store_a_full_canvas_png() {
         "重活提交不得写整幅 PNG：实际 {width}×{height}"
     );
 
-    // 文档级预览（`get_document` 的 thumb_url）必须是 256² 的小图。
-    //
-    //     **∴ 不写 `preview_size` ⇒ **首次读**只报 `pending`**✗（**∴ 它**不许阻塞 ✓）；
     let document = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "get_document", &json!({ "preview_size": 256 }))
@@ -197,8 +181,6 @@ fn heavy_atom_commit_does_not_store_a_full_canvas_png() {
         png_size(&thumb).0,
         thumb.len()
     );
-    // 字节数只作粗略上界：模糊渐变内容的 256² PNG 也可能到数百 KB，
-    // 关键性质是**分辨率**（256² 而非整幅）与「远小于整幅 PNG（实测约 5MB）」。
     assert!(
         thumb.len() < 1024 * 1024,
         "文档级预览 {} 字节过大（不应是整幅 PNG）",

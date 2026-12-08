@@ -1,12 +1,4 @@
 //! **报告 5/6 第 6 项：`brush_stroke` 显式 linear 下渐变两端混写 warning**。
-//!
-//! 钉死定义（与报告 4 P4 分工）：只在显式 `color_space="linear"` 且 `color` 与
-//! `color_to` 一端数组、一端对象式／hex 时报；不传空间（P4 的地盘）、显式 srgb、
-//! 两端同族、只给一端时不报。只加回执字段，不改缺省语义、不改像素：
-//! * 混写笔 ⇒ 回执 `warnings` 里有一条含「混写」与「linear」的提示；
-//! * 混写笔与两端同族对照笔（端点解码字节相同）⇒ 整幅渲染 RGBA 逐字节相同，
-//!   且像素派生回执量一致（warning 代码在提交之后、只改回执 `Value`，落库像素不受影响）。
-//! * 两笔各用独立工作区／独立文档（上一笔的墨不许污染下一笔的采样，见仓库 AGENTS.md 第 916 轮教训）。
 use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
@@ -40,8 +32,6 @@ fn workspace(tag: &str) -> (Cleanup, Workspace) {
         .with_wait_for_render(true, 4_000);
     let layer = registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
     assert_eq!(layer["ok"], json!(true), "{layer}");
-    // 显式绑定守卫：判据 check-tests-clean-temp 只认 `x = Cleanup(` 的绑定形态，
-    // 元组里直接写 `Cleanup(root)` 会被判为“从未绑定”（语义相同，但结构检查认不出）。
     let cleanup = Cleanup(root);
     (cleanup, workspace)
 }
@@ -97,7 +87,6 @@ fn mixed_note(out: &Value) -> String {
 #[test]
 fn explicit_linear_gradient_mix_warns() {
     let (_cleanup, mut workspace) = workspace("mixed");
-    // 混写：显式 linear＋数组起点（线性直通）＋对象式末端（恒为 sRGB 字节）。
     let out = stroke(
         &mut workspace,
         "o_mixed",
@@ -106,7 +95,6 @@ fn explicit_linear_gradient_mix_warns() {
         Some("linear"),
     );
     assert_eq!(out["ok"], json!(true), "{out}");
-    // 回执 applied 只回显 color 一端的空间（linear），末端的 sRGB 解释被藏住——正是警告的理由。
     assert_eq!(
         out["applied"]["color_space"],
         json!("linear"),
@@ -122,7 +110,6 @@ fn explicit_linear_gradient_mix_warns() {
 #[test]
 fn non_mixed_gradients_do_not_warn() {
     let (_cleanup, mut workspace) = workspace("nonmixed");
-    // 纯 linear：显式 linear＋数组＋数组。
     let pure_linear = stroke(
         &mut workspace,
         "o_pure_linear",
@@ -135,7 +122,6 @@ fn non_mixed_gradients_do_not_warn() {
         !has_mixed_warning(&pure_linear),
         "纯 linear 两端不应触发本 warning：{pure_linear}"
     );
-    // 纯 sRGB 字节族：显式 linear＋对象式＋hex（回显词不同，但同为字节解释）。
     let pure_srgb = stroke(
         &mut workspace,
         "o_pure_srgb",
@@ -148,7 +134,6 @@ fn non_mixed_gradients_do_not_warn() {
         !has_mixed_warning(&pure_srgb),
         "对象式＋hex 同为 sRGB 字节族，不应触发本 warning：{pure_srgb}"
     );
-    // 显式 srgb：数组端也被解释为 sRGB 字节，不存在混写。
     let explicit_srgb = stroke(
         &mut workspace,
         "o_explicit_srgb",
@@ -161,8 +146,6 @@ fn non_mixed_gradients_do_not_warn() {
         !has_mixed_warning(&explicit_srgb),
         "显式 srgb 下两端同为 sRGB 字节，不应触发本 warning：{explicit_srgb}"
     );
-    // 不传空间＋字节起点＋浮点末端：两端口径不同，但属 P4（缺省线性）覆盖，
-    // 本判据不抢报——合入后该笔只得 P4 一条，不重复。
     let defaulted = stroke(
         &mut workspace,
         "o_defaulted",
@@ -179,8 +162,6 @@ fn non_mixed_gradients_do_not_warn() {
 
 #[test]
 fn mixed_pixels_equal_same_bytes_control() {
-    // 混写笔：显式 linear，数组浮点起点解码为 [182,160,133]（探针 07 同值），
-    // 对象式末端解码为 [120,90,60]。
     let (_cleanup_a, mut mixed_ws) = workspace("mixed_px");
     let mixed = stroke(
         &mut mixed_ws,
@@ -191,8 +172,6 @@ fn mixed_pixels_equal_same_bytes_control() {
     );
     assert_eq!(mixed["ok"], json!(true), "{mixed}");
     assert!(has_mixed_warning(&mixed), "混写笔应带 warning：{mixed}");
-    // 对照笔：显式 linear，两端都用对象式（同为 sRGB 字节族，不触发本 warning），
-    // 端点字节与混写笔的解码结果相同。
     let (_cleanup_b, mut control_ws) = workspace("control_px");
     let control = stroke(
         &mut control_ws,

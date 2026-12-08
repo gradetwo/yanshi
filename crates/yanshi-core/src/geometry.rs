@@ -1,15 +1,10 @@
 //! 几何（路线三）的纯函数：仿射合成与选区形状变换。
-//!
-//! 本模块不碰 blob 存储、不做渲染、不读磁盘 —— 折叠层是纯状态函数，
-//! 位图蒙版的重采样由工具层在提交前算好、随原子载荷提交（见工具层说明），
-//! 折叠层只按载荷应用（替换 patch），撤销靠排除几何原子恢复原 patch。
 
 use crate::atom::{AtomKind, BlobHash};
 use crate::state::{MaskPatchMeta, MaskPatchOp, Transform};
 use serde_json::Value;
 
 /// 把带枢轴的变换折成纯 2×3 矩阵：`T(pivot) · M · T(-pivot)`。
-///
 pub fn flatten_transform(transform: &Transform) -> [f64; 6] {
     let m = transform.matrix;
     let (px, py) = (transform.pivot[0], transform.pivot[1]);
@@ -58,8 +53,6 @@ pub fn translation_of_flat(flat: &[f64; 6]) -> Option<(f64, f64)> {
 }
 
 /// 从几何原子载荷的 `affine: {matrix, pivot}` 解析变换；缺失或非法时返回单位矩阵。
-///
-/// 折叠层的 precondition 已把关（非法矩阵直接拒原子），这里的回退只防手写日志。
 pub fn transform_from_affine_payload(payload: &Value) -> Transform {
     let Some(value) = payload.get("affine") else {
         return Transform::IDENTITY;
@@ -149,7 +142,6 @@ fn map_point_in_array(point: &mut Value, flat: &[f64; 6]) {
 }
 
 fn map_bbox_object(bbox: &mut Value, flat: &[f64; 6]) {
-    // 位图选区：`bbox` 是数组 `[x, y, w, h]`（`selection.rs` 的 bitmap 分支）。
     if let Some(arr) = bbox.as_array_mut() {
         if arr.len() == 4 {
             let (Some(x), Some(y), Some(w), Some(h)) = (
@@ -186,13 +178,6 @@ fn map_bbox_object(bbox: &mut Value, flat: &[f64; 6]) {
 }
 
 /// 对选区/蒙版的 `shape` JSON 施加几何仿射。
-///
-/// 覆盖渲染层 `SelectionGeom` 的全部几何形：
-/// rect/ellipse（`{x,y,w,h}` 或 `{bbox}`）、polygon/lasso（`points`）、
-/// linear_gradient（`start`/`end`）、radial_gradient（`bbox`）、
-/// path 内联 `subpaths`（`start` 与各段 `to`/`c1`/`c2`）。
-/// path 引用（`kind: "path"` 且只有 `object_id`）不动 —— 它跟随被引用对象。
-/// 未知形原样保留（折叠层不猜形状语义；工具层不为未知形承诺精确性）。
 pub fn transform_shape(shape: &mut Value, flat: &[f64; 6]) {
     let Some(obj) = shape.as_object_mut() else {
         return;
@@ -209,7 +194,6 @@ pub fn transform_shape(shape: &mut Value, flat: &[f64; 6]) {
     if let Some(bbox) = obj.get_mut("bbox") {
         map_bbox_object(bbox, flat);
     }
-    // `{x,y,w,h}`（或 `{x,y,width,height}`）与 `bbox` 二选一：有 bbox 的形不重复映射。
     let size_keys = if obj.contains_key("w") && obj.contains_key("h") {
         Some(("w", "h"))
     } else if obj.contains_key("width") && obj.contains_key("height") {

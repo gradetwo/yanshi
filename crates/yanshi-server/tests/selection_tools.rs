@@ -1,17 +1,9 @@
 //! 选区工具（设计 4.4；语义由用户确认为**路线 A：约束落笔**）。
-//!
-//! 设计只给了选区的**数据模型**与类型清单 ✓，未规定它对落笔的作用 ✓；
-//! 用户拍板：选区只约束**之后新落笔**的像素 ✓、不改写已有内容 ✓、删掉选区后
-//! 已画内容保持不变 ✓（约束在渲染期按日志重算，因此可撤销 ✓）。
-//!
-//! 本测试覆盖工具层的创建 / 列出 / 删除与参数校验；**渲染期的裁剪**由渲染侧测试覆盖。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_sel", "human:1", "session:test")
@@ -31,7 +23,6 @@ fn selections_can_be_created_listed_and_deleted() {
         .unwrap();
     let registry = registry();
 
-    // 创建：矩形选区 + 羽化 + 反选字段。
     let created = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -52,7 +43,6 @@ fn selections_can_be_created_listed_and_deleted() {
     assert_eq!(listed["selections"][0]["selection_id"], json!("sel1"));
     assert_eq!(listed["selections"][0]["feather"], json!(4.0));
 
-    // 删除（tombstone）：选区消失。
     let deleted = {
         let mut ctx = context(&mut workspace);
         registry.call(
@@ -81,14 +71,12 @@ fn selection_arguments_are_validated() {
         .unwrap();
     let registry = registry();
     let mut ctx = context(&mut workspace);
-    // 缺 kind
     let bad_shape = registry.call(
         &mut ctx,
         "create_selection",
         &json!({"selection_id": "s", "shape": {"bbox": {"x": 0, "y": 0, "w": 1, "h": 1}}}),
     );
     assert_eq!(bad_shape["ok"], json!(false), "{bad_shape}");
-    // 非法 mode
     let bad_mode = registry.call(
         &mut ctx,
         "create_selection",
@@ -97,7 +85,6 @@ fn selection_arguments_are_validated() {
                 "mode": "union"}),
     );
     assert_eq!(bad_mode["ok"], json!(false), "{bad_mode}");
-    // 羽化越界
     let bad_feather = registry.call(
         &mut ctx,
         "create_selection",
@@ -109,17 +96,6 @@ fn selection_arguments_are_validated() {
 }
 
 /// **删掉的选区，id 必须能再用** ✓（真机复现的 bug ✓）。
-///
-/// **症状 ✗**：`delete_selection` 之后 ✓
-/// `list_selections` 报 0 条 ✓、`get_document` 报 `selections: 0` ✓ ——
-/// 但用**同一个 id** 再 `create_selection` 却回「选区 Q1 已存在」✗
-/// ⇒ 两句互相矛盾 ✓、而且**没有任何出路** ✓（换 id 只是绕开 ✓、
-/// 对一个固定工作流（比如总用 "sel_main"）就是永久报废这个名字 ✓）。
-///
-/// **根因 ✗**：`CreateSelection` 的"不许重名"检查写的是 `contains_key` ✓ ⇒
-/// **把墓碑也算成占用** ✗；而 `CreateLayer` 早就改成"只与存活的冲突" ✓
-///（`fold.rs` 的 `CreateLayer` 注释里记着一模一样的教训 ✓）。
-/// **蒙版／风格同形** ✓（`create_mask` 撞墓碑也会永久报废 id ✓）。
 #[test]
 fn a_deleted_selection_id_can_be_reused() {
     let mut workspace = workspace();

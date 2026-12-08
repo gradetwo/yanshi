@@ -1,18 +1,4 @@
 //! **`brush_stroke` 必须区分"印章面积"与"真正落墨"**（第 784 轮；外部 `qoder` D139 的可测量部分）
-//!
-//! **⇒ 为什么要这个字段** ✗：他们的 D139 说「有印章、但一个像素都没落墨」是**静默区** ✓
-//!   而回执里只有 `painted_pixels`（**印章面积** ✓）⇒ 它**看不出**这件事 ✓
-//!   （实测：一笔全透明参数照样 `painted_pixels = 324` ✓）。
-//!
-//! **⇒ 判据（恒等式，跨输入成立 ✓）**：
-//!   ① `ink_footprint_pixels ≤ painted_pixels` ✓ —— 落墨像素不可能超过印章面积 ✓；
-//!   ② 不透明的一笔 `ink_footprint_pixels ≥ 1` ✓ —— 否则这个字段没有意义 ✓；
-//!   ③ 两条接口口径不同：`size=6` 与 `size=1.5` 的 `painted_pixels` **必须不同** ✓
-//!      （证明它真的随参数变 ✓，不是常量 ✓）。
-//! **⇒ 变异**：① 把 `ink_footprint_pixels` 写成 `painted + 1` ⇒ 第一条红 ✓；
-//!   ② 写成 `0` ⇒ 第二条红 ✓。
-//! **⇒ 坦白**：把 `ink_pixels` 直接写成 `painted_pixels` 的**副本**时本判据**抓不到** ✓
-//!   （实测 `size=6` 两者都是 324 ✓）⇒ 那时要靠 D139 的复现来抓 ✓，而**我还缺那组参数** ✓。
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 /// **测试结束即删掉临时目录** ✓（第 814 轮；`/tmp` 是 1.9 GB 的 tmpfs ✓）
@@ -73,12 +59,10 @@ fn ink_pixels_never_exceeds_the_stamp_area_and_is_positive_for_an_opaque_stroke(
         thick["ink_pixels"], thick["ink_footprint_pixels"],
         "`ink_pixels` 只是兼容别名，值必须与 `ink_footprint_pixels` 相同"
     );
-    // ② 不透明的一笔必须真的落墨
     assert!(
         ink >= 1,
         "不透明的一笔 `ink_pixels` 必须 ≥1，实测 {ink}：{thick}"
     );
-    // ① 恒等式：落墨像素 ≤ 印章面积
     assert!(
         ink <= painted,
         "`ink_pixels`({ink}) 不可能超过 `painted_pixels`({painted})：{thick}"
@@ -101,14 +85,8 @@ fn ink_pixels_never_exceeds_the_stamp_area_and_is_positive_for_an_opaque_stroke(
 }
 
 /// **`color.a` 乘进整笔 opacity** ✓（P-19，paint-fix 期 7）。
-///
 #[test]
 fn colour_alpha_multiplies_into_opacity() {
-    // **每笔一个独立文档**（D4b 跟进）：8B_Pencil#1 是读画布笔刷，
-    // `max_channel_delta` 走 `canvas_base` 口径、与落笔前真画布比；
-    // 同一文档里顺序画同几何的几笔，后一笔的基准里就含前一笔的墨，
-    // 跨笔比较不再同基准（首笔 235、对红线 52），与 `color.a` 无关。
-    // 各笔独立文档后每笔基准都是白底，比较才回到 P-19 本意。
     let mut ws_opaque = setup("alpha_a255");
     let mut ws_no_alpha = setup("alpha_no_a");
     let mut ws_half = setup("alpha_a110");
@@ -165,11 +143,6 @@ fn colour_alpha_multiplies_into_opacity() {
         "o_a110",
         json!({"r": 200, "g": 20, "b": 20, "a": 110}),
     );
-    // **读画布笔刷的 `painted_pixels` 允许 ≤2 像素的掩膜量化差**（D4b 跟进）：
-    // `paint_brush` 的防幽灵掩膜只留「落过颜料或改动 >3 级」的像素；
-    // P-19 把掩膜遍的 deposit alpha 同样乘 0.43，晕边上 2 个改动 ≤3 级的像素
-    // deposit alpha 量化到 0 后被掩膜清零（不透明那笔则留住），肉眼不可见。
-    // 几何本身用 `region` 钉死（两笔同为 [1,1,46,46]），不拿像素数充当几何。
     assert_eq!(
         half["region"], opaque["region"],
         "半透明只改透明度，不改印章几何：{half} vs {opaque}"
@@ -196,7 +169,6 @@ fn colour_alpha_multiplies_into_opacity() {
         delta_half > 0 && delta_half < delta_opaque,
         "a=110 的色差应在 0 与不透明之间，实测 {delta_half} vs {delta_opaque}：{half}"
     );
-    // 数组写法同口径：`[200, 20, 20, 110]` 的墨量与对象式 `a=110` 相同。
     let half_array = sample(&mut ws_half_arr, "o_a110_arr", json!([200, 20, 20, 110]));
     assert_eq!(
         half_array["ink_mass"], half["ink_mass"],
@@ -279,7 +251,6 @@ fn colour_alpha_multiplies_into_opacity() {
 }
 
 /// **`max_channel_delta` 必须说清自己在哪个 regime 下量的**（第 808 轮；外部 `qoder` D193）
-///
 #[test]
 fn max_channel_delta_names_the_regime_it_was_measured_in() {
     let mut workspace = setup("regime");
@@ -317,7 +288,6 @@ fn max_channel_delta_names_the_regime_it_was_measured_in() {
 }
 
 /// **`max_channel_delta` 在没有基准时必须比**文档背景**，不是恒白 255**（第 809 轮）
-///
 #[test]
 fn the_channel_delta_compares_against_the_document_background() {
     for (tag, doc, color, expect_low, weight_of_expectation) in [
@@ -389,7 +359,6 @@ fn the_channel_delta_compares_against_the_document_background() {
 }
 
 /// **预览回执与提交回执用同一套字段**（第 832 轮；外部 §7 第 10 条"没有公共词汇"）
-///
 #[test]
 fn swatch_items_carry_the_same_ink_fields_as_a_committed_stroke() {
     let mut workspace = setup("swatch_ink");

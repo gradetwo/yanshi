@@ -1,22 +1,9 @@
 //! **图层/对象锁定必须被强制** ✓（本轮补齐 ✓）。
-//!
-//! **开工前的实测** ✓：`locked` 只被**记录与回报** ✓，内核对它**没有任何检查** ✗ ——
-//! 也就是说"锁定图层"此前是个**点了没用的标签** ✗：锁了照样能画、能删 ✓。
-//! 这正是本项目一路在消灭的"**静默失效**" ✓。
-//!
-//! 校验放在**提交层**（`log::validate_commit` ✓）而不是 `fold::precondition` ✓：
-//! 后者返回 `Err` 只**警告并跳过** ✓，只有前者才**拒绝提交** ✓（这个亏本项目吃过多次 ✓）。
-//!
-//! 规则（少而清楚 ✓）：对象自身或其图层被锁 ⇒ 拒绝修改 ✓；
-//! 例外是 `locked` / `visible` 这两个**管理性属性** ✓（否则永远解不开锁 ✓）；
-//! **图层自己的**改名/可见性/不透明度/顺序**不受**图层锁影响 ✓（锁的是内容 ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_lock", "human:1", "session:test")

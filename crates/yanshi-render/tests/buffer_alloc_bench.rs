@@ -1,8 +1,3 @@
-//
-//     ＋ **∴ 而** `render.rs:1257` 的 `Buffer::new`／`Buffer::filled` **在 4K 上是**：
-//
-//
-// **∴ 用法 ✗**：`cargo test -p yanshi-render --release --test buffer_alloc_bench -- --nocapture`
 use std::time::Instant;
 use yanshi_render::buffer::Buffer;
 

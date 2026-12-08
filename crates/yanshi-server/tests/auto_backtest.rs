@@ -1,36 +1,4 @@
 //! 期 4 D3 回测（D3-4）：`auto_retouch` 对 3 份金参考精修的对照。
-//!
-//! **门控**：输入（3 张 RAW + 3 份金 recipe）在仓库外，CI 没有它们，
-//! 故本文件不是常规集成测试——环境变量 `YANSHI_AUTO_BACKTEST_DIR`
-//! 未设置/指向不存在的目录时**跳过**（打印原因后直接返回，不算失败）；
-//! 指向存在的目录但文件缺失时**响亮失败**（承诺了输入却没有）。
-//! 变量值 = showcase 根目录（含 `downloads/` 与 `work/retouch/`）。
-//!
-//! 运行（盒上，raw feature 必须开，否则 import_image 拒 raw_options）：
-//! `cargo test -p yanshi-server --features raw --test auto_backtest -- --nocapture`
-//! 并设置 `YANSHI_AUTO_BACKTEST_DIR=~/workspace/yanshi-showcase`。
-//!
-//! 断言（设计 §5 D3 三触点，硬门）与报告（偏差表，只打印、不判）：
-//! - 触点 1（underexposed）：auto 后显示 p50 ≥ 0.20（相对基线 0.141
-//!   的实质提亮）且与金成图 p50 之差 ≤ 0.06（金锚定），且新 clip_hi
-//!   ≤ 3%。**原设计带 [0.30, 0.55] 已废止**：实测金成图（工作区归档
-//!   的 `underexposed__final.jpg`，本 harness 用 `decode_jpeg` 现量）
-//!   p50 = 0.255——金参考自己都达不到 0.30；一个金都失败的带子不能
-//!   拿来卡 auto（那等于要求 auto 比人工金参考更亮，即过曝化）。
-//!   触点改为金锚定（见 phase4-notes 回测节）；
-//! - 触点 2（overexposed）：highlights 组 ≤ −0.15（或有有效理由的
-//!   跳过），且 clip_hi 不比基线增加；
-//! - 触点 3（colorcast）：钠灯路 R−B 残差降 ≥ 40%（同 recipe 探区测量法），
-//!   且 facade 中性区 R−B 变化 ≤ 0.02；
-//! - 偏差表：每参数 |auto − gold|（3 张取 median/max；n=3 故 p90 ≈ max，
-//!   如实写 max 不写 p90）+ 非可比项点名（curves、locals、levels 对
-//!   curves、sharpen/denoise-detail 超出 auto 甜点钳制域等）；
-//!   超甜点带半宽的参数由 phase4-notes 人工归因，不在本测试里硬判
-//!   （归因是判断，不是数字能自动下的结论）。
-//!
-//! 导入口径：recipe 的 `raw_options` 原样透传（金参考的显影条件）；
-//! 画布 = 展开尺寸（`decode_bytes` 帧尺寸 + EXIF orientation 换轴）；
-//! auto 调用缺省全部组、strength=1、默认图层解析。
 
 mod common;
 use common::call_owner as call;
@@ -38,16 +6,13 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_backtest_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     path
 }
 
-
 /// 显示亮度桶（整数 Rec.601，与统计层同口径）⇒ p50 与 clip_hi。
-/// 全幅渲染上直接算（不降采样：clip_hi 经降采样会失真）。
 fn luma_p50_and_clip(pixels: &[u8]) -> (f32, f32) {
     let mut buckets = [0u64; 256];
     let mut count = 0u64;
@@ -176,7 +141,6 @@ fn num(value: &Value) -> Option<f64> {
 }
 
 /// 在曲线控制点上做分段线性采样（内核用单调插值，此处为偏差表近似；
-/// 控制点处两者一致，点间差在 0.005 量级内）。
 fn sample_curve(points: &Value, x: f64) -> Option<f64> {
     let pts: Vec<(f64, f64)> = points
         .as_array()?
@@ -220,7 +184,6 @@ fn auto_backtest_three_touchstones() {
         return;
     }
 
-    // 单张失败不中断：三张的 stats/偏差表都要看到，最后汇总断言
     let mut failures: Vec<String> = Vec::new();
     for photo in PHOTOS {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -241,7 +204,6 @@ fn auto_backtest_three_touchstones() {
                 serde_json::from_str(&std::fs::read_to_string(&recipe_path).expect("读 recipe"))
                     .expect("解析 recipe");
             let raw_options = recipe["raw_options"].clone();
-            // 金成图 p50（触点 1 的锚）：归档的最终 JPG 现量，不写死数字。
             let gold_jpg_path = root
                 .join("work")
                 .join("retouch")
@@ -258,7 +220,6 @@ fn auto_backtest_three_touchstones() {
             drop(gold_pixels);
             eprintln!("BACKTEST {}：金成图 p50={gold_p50:.3}", photo.name);
 
-            // 展开尺寸：帧尺寸 + EXIF orientation 换轴（5–8 为 90°/270° 系）。
             let decoded = yanshi_raw::decode_bytes(&raw_bytes).expect("解码 RAW 取尺寸");
             let (mut dev_w, mut dev_h) = (decoded.frame.width as u32, decoded.frame.height as u32);
             if (5..=8).contains(&decoded.file_meta.orientation) {
@@ -320,7 +281,6 @@ fn auto_backtest_three_touchstones() {
                 photo.name, imported["raw_meta"]["iso"]
             );
 
-            // 基线：全幅渲染（未 auto）+ 探区 R−B。
             let bbox = Bbox::new(0.0, 0.0, dev_w as f64, dev_h as f64);
             let (_, _, base_pixels) = workspace
                 .render_region_raw(&doc, bbox)
@@ -347,7 +307,6 @@ fn auto_backtest_three_touchstones() {
                 photo.name
             );
 
-            // auto（缺省：全部组、strength=1、默认图层）。
             let auto = call(&mut workspace, &doc, "auto_retouch", json!({}));
             assert_eq!(auto["ok"], json!(true), "auto 应成功：{auto}");
             eprintln!("BACKTEST {}：auto stats={}", photo.name, auto["stats"]);
@@ -373,7 +332,6 @@ fn auto_backtest_three_touchstones() {
                 );
             }
 
-            // auto 后：全幅渲染 + 探区 R−B。
             let (_, _, auto_pixels) = workspace
                 .render_region_raw(&doc, bbox)
                 .expect("auto 后全幅渲染");
@@ -403,7 +361,6 @@ fn auto_backtest_three_touchstones() {
                     .map(|(_, value)| *value)
             };
 
-            // ---- 三触点（硬门）----
             match photo.name {
                 "underexposed" => {
                     assert!(
@@ -479,7 +436,6 @@ fn auto_backtest_three_touchstones() {
                 photo.name
             );
 
-            // ---- 偏差表（只打印，不硬判；归因见 phase4-notes）----
             let gold = gold_globals(&recipe);
             let gold_of = |type_name: &str| -> Option<&Value> {
                 gold.iter()
@@ -603,10 +559,6 @@ fn auto_backtest_three_touchstones() {
                     photo.name
                 );
             }
-            // curves（p3b-2：auto 有 curves 组后逐项可比）：rgb 在金控制
-            // 点 x 处采样 auto 曲线 y 逐点比；逐通道只比顶端下拉
-            // D = 1 − y(1.0)（暗端 auto 留恒等，金修正 0.005–0.008，
-            // 不强制）。
             for (name, params) in gold.iter().filter(|(name, _)| name == "curves") {
                 let _ = name;
                 let channel = params["channel"].as_str().unwrap_or("?");

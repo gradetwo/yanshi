@@ -1,15 +1,4 @@
 //! PNG **解码**（设计 791 行：`import_image` 接受 JPEG/PNG/WebP ✓）。
-//!
-//! 浏览器端已经能用 `createImageBitmap` 解码任意格式 ✓ ⇒ **界面**这条路不缺 ✓；
-//! 缺的是**工具/API**这条路 ✗ —— 服务端此前只收原始 RGBA ✓，
-//! 界面是自己先解成 raw 再上传的 ✓，于是把这个缺口遮住了 ✓。
-//!
-//! 测试分三层 ✓，一层比一层更"像真实的别人家的 PNG" ✓：
-//! ① **往返**：本仓库编码器产出的 PNG（`flate2`＋`zlib-rs` + filter 0 ✓）解回来必须**逐字节一致** ✓；
-//! ② **真实编码器**：PIL/zlib 产出的 PNG ✓，其中 `large_rgb.png` 用的是 **dynamic Huffman**（BTYPE=2 ✓）
-//!    —— 这才是现实里绝大多数 PNG 的形态 ✓，也是本轮把解码器换成 `zlib-rs` 后**必须仍然支持**的一条 ✓
-//!    （旧的手写 inflate 自己实现了 dynamic ✓；新解码器要能接住同一批文件 ✓）；
-//! ③ **显式拒绝**：16 位、CRC 损坏、截断 ⇒ 必须返回 `None` ✓ 而不是画出半张图 ✓。
 
 use yanshi_render::png::{decode_png, encode_png};
 

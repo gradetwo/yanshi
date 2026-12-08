@@ -1,7 +1,4 @@
 //! 第四包判据（镜头校正）：Lensfun 解析/匹配/插值的集成面、三项
-//! 校正全链、文件自带校正逐项优先、lens_override 真实现、off 逐位
-//! 一致。形状按仓库纪律：warp 用**线性斜坡 + 公式手算**作 oracle
-//! （双线性插值对线性函数精确，输出应恰等于源坐标），不用实现比实现。
 
 use serde_json::json;
 use yanshi_raw::develop::warp_rgb;
@@ -102,25 +99,17 @@ fn fixture_db() -> LensDb {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 打包子集与匹配（判据：识别 → 匹配）
-// ---------------------------------------------------------------------------
-
 #[test]
 fn bundled_subset_matches_common_lenses() {
     let db = bundled_db();
-    // 下界断言（不钉死总数）：6 支常用镜头 + 6 支 v5 增补（2026-10-25，
-    // photo-bugfix-p1）；总数只会随增补变大，变小即有人误删了条目。
     assert!(
         db.lenses.len() >= 12,
         "打包子集应含 6 支常用镜头 + 6 支 v5 增补镜头"
     );
-    // EXIF 常见写法：无厂商前缀、无空格。
     let (entry, via) = find_lens(&db, None, Some("EF-S18-135mm f/3.5-5.6 IS USM"))
         .expect("EF-S 18-135 应在子集中命中");
     assert!(entry.model.contains("18-135"));
     assert!(via == "exact" || via == "contains");
-    // 完整厂商+型号写法。
     let (_, via) = find_lens(&db, Some("Canon"), Some("Canon EF 24-105mm f/4L IS USM"))
         .expect("24-105 应命中");
     assert_eq!(via, "exact");
@@ -143,11 +132,6 @@ fn ambiguous_containment_is_unmatched() {
     assert!(find_lens(&db, None, Some("Acme Zoom")).is_none());
     assert!(find_lens(&db, None, Some("Acme Zoom 24-70mm f/2.8")).is_some());
 }
-
-// ---------------------------------------------------------------------------
-// 全链：auto 匹配 → plan/profile 落账 → 带校正展开（判据：全链走通 +
-// record 与 develop 同源 + 自动裁剪落账与现算同值）
-// ---------------------------------------------------------------------------
 
 #[test]
 fn auto_full_chain_matches_corrects_and_records() {
@@ -173,19 +157,14 @@ fn auto_full_chain_matches_corrects_and_records() {
     assert_eq!(profile.sources["tca"], json!("lensfun"));
     assert_eq!(profile.focal_mm_effective, Some(24.0));
     let lens_plan = plan.lens_plan.as_ref().expect("matched 必须有执行 plan");
-    // 落账的 crop scale 与凭 plan 现算同值（同一个函数的两处调用）。
     if let Some(warp) = &lens_plan.warp {
         assert_eq!(
             profile.crop_scale_applied,
             auto_crop_scale(warp, decoded.frame.width, decoded.frame.height)
         );
     }
-    // 凭落账 profile 重建 plan 必须与导入期 plan 逐项相等（取图路径
-    // 与导入路径同源的判据）。
     let rebuilt = plan_from_applied(profile).expect("profile 应可重建 plan");
     assert_eq!(&rebuilt, lens_plan);
-    // 带校正展开：输出尺寸不变（恒等于 active area），且与导入期
-    // record 逐字段同源（同参数 + 同 profile + 同解码上下文组装）。
     let developed = develop_with_lens(
         &decoded.frame,
         &plan.options.develop,
@@ -203,10 +182,6 @@ fn auto_full_chain_matches_corrects_and_records() {
     );
     assert_eq!(plan.record, developed.record);
 }
-
-// ---------------------------------------------------------------------------
-// lens_override 真实现（判据：手动命中 + 查无此镜报错）
-// ---------------------------------------------------------------------------
 
 #[test]
 fn lens_override_manual_and_unknown_errors() {
@@ -232,10 +207,6 @@ fn lens_override_manual_and_unknown_errors() {
         "报错要指明 lens_override：{error}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// 文件自带校正逐项优先（判据：防重复——文件在场项不叠加库同项）
-// ---------------------------------------------------------------------------
 
 #[test]
 fn file_opcode_items_win_over_db_per_item() {
@@ -270,7 +241,6 @@ fn file_opcode_items_win_over_db_per_item() {
     )
     .unwrap();
     let profile = plan.record.applied_lens_profile.as_ref().unwrap();
-    // 暗角归文件、畸变/TCA 归库：逐项来源如实落账。
     assert_eq!(profile.sources["vignetting"], json!("file_opcode"));
     assert_eq!(profile.sources["distortion"], json!("lensfun"));
     assert_eq!(profile.sources["tca"], json!("lensfun"));
@@ -291,7 +261,6 @@ fn file_opcode_items_win_over_db_per_item() {
         "防重复的裁决要进 warnings：{:?}",
         plan.warnings
     );
-    // profile 重建往返一致。
     let rebuilt = plan_from_applied(profile).unwrap();
     assert_eq!(&rebuilt, lens_plan);
     let _ = WarpRectilinearSet {
@@ -299,10 +268,6 @@ fn file_opcode_items_win_over_db_per_item() {
         kt: [0.0, 0.0],
     };
 }
-
-// ---------------------------------------------------------------------------
-// db_unavailable 只剩库整体为空一种情形
-// ---------------------------------------------------------------------------
 
 #[test]
 fn empty_db_with_auto_is_db_unavailable() {
@@ -322,10 +287,6 @@ fn empty_db_with_auto_is_db_unavailable() {
     assert_eq!(plan.record.lens_match.as_deref(), Some("db_unavailable"));
     assert!(plan.lens_plan.is_none());
 }
-
-// ---------------------------------------------------------------------------
-// off / 零参数恒等：与第三包逐位一致（D5 纪律的判据）
-// ---------------------------------------------------------------------------
 
 #[test]
 fn identity_plan_is_bitwise_identical_to_plain_develop() {
@@ -366,15 +327,9 @@ fn identity_plan_is_bitwise_identical_to_plain_develop() {
     assert_eq!(plain.rgb_linear, with.rgb_linear, "零参数校正必须逐位恒等");
 }
 
-// ---------------------------------------------------------------------------
-// warp 的公式 oracle：线性斜坡经 PTLens warp 后，输出值应恰等于按
-// 公式手算的源坐标（双线性对线性函数精确）。
-// ---------------------------------------------------------------------------
-
 #[test]
 fn ptlens_warp_matches_formula_oracle_on_ramp() {
     let (w, h) = (64usize, 64usize);
-    // R 通道 = x 斜坡，G 通道 = y 斜坡，B = 0。
     let mut rgb = vec![0.0f32; w * h * 3];
     for y in 0..h {
         for x in 0..w {
@@ -392,8 +347,6 @@ fn ptlens_warp_matches_formula_oracle_on_ramp() {
     let out = warp_rgb(&rgb, w, h, &model);
     let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
     let half = libm::sqrtf(cx * cx + cy * cy);
-    // 取源坐标不出界的内点（贴边点会撞 reflect-101 边界折返，
-    // 斜坡 oracle 在折返区不成立——那是边界口径，不是 warp 公式）。
     for (x, y) in [(50usize, 32usize), (10, 10), (58, 4), (32, 58)] {
         let dx = (x as f32 - cx) / half;
         let dy = (y as f32 - cy) / half;
@@ -429,15 +382,10 @@ fn opcode_warp_identity_set_is_bitwise_identity() {
     assert_eq!(out, rgb, "kr0=1 其余 0 的 WarpRectilinear 必须是恒等");
 }
 
-// ---------------------------------------------------------------------------
-// 暗角：角部亮度比判据（校正后角部/中心 ≈ 1，未校正时 ≈ V(角)）
-// ---------------------------------------------------------------------------
-
 #[test]
 fn vignetting_correction_restores_corner_brightness() {
     let (w, h) = (32usize, 32usize);
     let pa = [-0.30f32, 0.05, 0.0];
-    // 模拟带暗角的马赛克：归一化值 = 0.5 × V(r)（V 按像素自身半径）。
     let mut frame = base_frame(w, h);
     let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
     let half = libm::sqrtf(cx * cx + cy * cy);
@@ -495,7 +443,6 @@ fn vignetting_correction_restores_corner_brightness() {
         ratio_fixed > 0.93,
         "校正后角部/中心应接近 1，实得 {ratio_fixed}"
     );
-    // 增益场本身：角点增益 = 1/V(1) = 1/0.75。
     let field = vignette_gain_field(&VignetteModel::Pa(pa), w, h);
     assert!((field[0] - 1.0 / 0.75).abs() < 1e-5);
     assert!((field[16 * w + 16] - 1.0).abs() < 0.02);

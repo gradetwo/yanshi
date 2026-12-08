@@ -1,31 +1,4 @@
 //! **文件来源解析**（设计文档《RAW 导入支持：需求与详细设计》第 4 章的落地，单一来源）。
-//!
-//! 本模块只做一件事：把调用方给的文件字节弄到手。各工具不再各自读文件、
-//! 各自拼错误——三条通道（本地 `path`／http(s) URL／`data_base64`）在这里收口。
-//! 规则全部来自设计文档第 4 章（定版），逐条对应：
-//!
-//! - **平铺二选一**（4.2）：`path` 与 `data_base64` 同给 ⇒ `InvalidArgument`，
-//!   不做静默优先级；与工具既有的 blob 来源构成三来源互斥时，判定也在本模块
-//!   （[`check_exclusive`]），文案全仓一份。
-//! - **`path` 双形态**（4.2）：`http://`／`https://` 开头 ⇒ URL 拉取（[`fetch_url`]）；
-//!   其余 scheme 的 `://` 一律拒绝（本地文件走路径形态，不要用 `file://` 绕）；
-//!   再其余就是本地路径，沙箱沿用 `put_blob` 已落地的口径（拒 `..` 组件 +
-//!   canonicalize 后必须落在工作区 root 内），实现只此一份（[`resolve_local_path`]）。
-//! - **体积上限同源**（4.3）：[`max_upload_bytes`] 是全仓唯一出处——缺省 256MiB，
-//!   可用环境变量 `YANSHI_MAX_UPLOAD_BYTES` 覆盖；`yanshi-http` 的 `blob_upload`
-//!   也调它，不在两处各写一份。三条通道都受它约束。
-//! - **URL 拉取细则**（4.3）：协议白名单只有 http/https；连接超时
-//!   [`CONNECT_TIMEOUT`]（10s）、总超时 [`TOTAL_TIMEOUT`]（30s）；重定向最多
-//!   [`MAX_REDIRECTS`]（5）跳且禁止 https→http 降级；响应体积边读边计数、
-//!   超限即断；`Content-Type` 须为 `image/*` 或 `application/octet-stream`，
-//!   且入库前以 magic bytes 复核真实格式（CT 与 magic 不符以 magic 为准，
-//!   在产物里如实标注）；五类失败（连接／状态码／超时／超限／类型）分开报错，
-//!   文案都带 URL 与类别词，不许合并成一句「下载失败」。
-//!
-//! 信任模型（4.3/4.4）：本地 MCP 场景下调用者即机器所有者，path/URL 都是
-//! 调用者对自己资源的引用 ⇒ **URL 拉取默认拒绝私网/环回/链路本地地址** ✓（审计 M-1：SSRF）；
-//! 本机调试确需访问 localhost 时用 `YANSHI_ALLOW_PRIVATE_URL_FETCH=1` 显式打开 ✓。
-//! 上面的超时／体积／降级三条是防失控与事故的最小防护，不是防调用者本人。
 
 use std::io::Read;
 use std::net::ToSocketAddrs;
@@ -36,15 +9,9 @@ use serde_json::Value;
 use yanshi_core::{ErrorCode, ErrorContext, Result, YanshiError};
 
 /// 上传／拉取的体积上限缺省值（256MiB）——与 `yanshi-http` 的 `blob_upload` 同源。
-/// 2026-10-25 由 64MiB 上调：未压缩 14-bit RAW 约 38MP 即撞旧线，80MP 文件
-/// （131,372,032 字节）`put_blob` 直接 503；256MiB 覆盖全部 80MP 未压缩 RAW
-/// 与绝大多数 42MP 文件。仍是单素材源的防护值，不是协议限制——超限报错
-/// 文案仍带两个数字（实际字节 + 上限）；更大文件用 `YANSHI_MAX_UPLOAD_BYTES` 覆盖。
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
 
 /// 全仓唯一的体积上限出处：环境变量 `YANSHI_MAX_UPLOAD_BYTES` 覆盖，缺省
-/// [`DEFAULT_MAX_UPLOAD_BYTES`]。解析不出的值按缺省处理（与 HTTP 上传端点
-/// 原有口径逐字一致——那份实现已改为调本函数，不再各写一份）。
 pub fn max_upload_bytes() -> usize {
     std::env::var("YANSHI_MAX_UPLOAD_BYTES")
         .ok()
@@ -104,7 +71,6 @@ pub fn is_http_url(text: &str) -> bool {
 }
 
 /// 取 `scheme://` 里的 scheme（没有 `://` 时为 None）——用来拒绝 `file://` 等
-/// 想绕过本地路径形态的写法（设计 4.3 协议白名单）。
 pub fn url_scheme(text: &str) -> Option<&str> {
     let (scheme, _) = text.split_once("://")?;
     if !scheme.is_empty()
@@ -119,7 +85,6 @@ pub fn url_scheme(text: &str) -> Option<&str> {
 }
 
 /// 三来源互斥判定（设计 4.2 定版）：`given` 是本次实际给了的来源名
-/// 文案逐项列出给了哪些、只能给一个。不存在「谁优先」——同给就是错。
 pub fn check_exclusive(given: &[&str]) -> Result<()> {
     if given.len() > 1 {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("来源互斥：{} 只能给一个（本次给了 {} 个：{}）", given.join(" / "), given.len(), given.join("、"), )));
@@ -128,7 +93,6 @@ pub fn check_exclusive(given: &[&str]) -> Result<()> {
 }
 
 /// 体积上限校验（设计 4.3/4.4）：超限 ⇒ `ResourceExhausted`，文案与 HTTP
-/// 上传端点的 413 同结构（「…字节超过上限 …」）。
 pub fn check_size(what: &str, len: usize, cap: usize) -> Result<()> {
     if len > cap {
         return Err(crate::tools::err_detail!(ResourceExhausted, format!("{what} {len} 字节超过上限 {cap}")));
@@ -137,7 +101,6 @@ pub fn check_size(what: &str, len: usize, cap: usize) -> Result<()> {
 }
 
 /// 解析 `data_base64` 参数：纯 base64 正文（设计 4.2：不带 `data:` 前缀，
-/// 解出的字节同样过体积上限。
 pub fn decode_base64_param(args: &Value, key: &str, cap: usize) -> Result<Option<Vec<u8>>> {
     let Some(text) = args.get(key).and_then(Value::as_str) else {
         return Ok(None);
@@ -153,10 +116,6 @@ pub fn decode_base64_param(args: &Value, key: &str, cap: usize) -> Result<Option
 }
 
 /// 本地路径解析（设计 4.4：沿用 `put_blob` 第 1230/1232 轮已落地的沙箱，
-/// 本函数是那套口径的唯一实现，`put_blob` 与后续工具共用）：
-/// 相对路径相对 root 解析（工具文档口径：相对 --root），不相对进程 CWD——
-/// 否则 root 内的文件读不到、CWD 下的同名文件会被误读（2026-10-23 实测缺陷）。
-/// 无 root 的工作区不支持 path 形态，明确报错（不静默回退到别处读）。
 pub fn resolve_local_path(
     raw: &str,
     root: Option<&Path>,
@@ -165,8 +124,6 @@ pub fn resolve_local_path(
     if raw.split(['/', '\\']).any(|seg| seg == "..") {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("path 不许含 `..` 组件（防路径穿越）：{raw}")));
     }
-    // 相对路径先拼 root 再 canonicalize：canonicalize 本身按进程 CWD 解析，
-    // 不拼 root 则与文档口径（相对 --root）不符（见函数头注）。
     let candidate = match root {
         Some(root) if !Path::new(raw).is_absolute() => root.join(raw),
         _ => PathBuf::from(raw),
@@ -203,7 +160,6 @@ pub fn resolve_local_path(
 }
 
 /// magic bytes 认格式（设计 4.3 的复核口径）：只认入库链真能消费的签名，
-/// 认不出返回 None（由调用方按「声明类型 vs 实测」规则处置，不在这里报错）。
 pub fn detect_format(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         b if b.starts_with(b"\x89PNG\r\n\x1a\n") => Some("png"),
@@ -211,7 +167,6 @@ pub fn detect_format(bytes: &[u8]) -> Option<&'static str> {
         b if b.starts_with(b"GIF8") => Some("gif"),
         b if b.starts_with(b"BM") => Some("bmp"),
         b if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" => Some("webp"),
-        // TIFF 家族：DNG/CR2/NEF/ORF/RW2 都是它（RAW 的容器签名）。
         b if b.starts_with(b"II*\x00") || b.starts_with(b"MM\x00*") => Some("tiff"),
         b if b.starts_with(b"8BPS") => Some("psd"),
         _ => None,
@@ -246,7 +201,6 @@ fn content_type_mismatch(content_type: Option<&str>, detected: Option<&str>) -> 
 }
 
 /// 把一个重定向的 `Location` 拼成下一个完整 URL（相对引用按 RFC 3986 常见
-/// 形态处理：绝对 URL／协议相对／绝对路径／相对路径／仅查询）。拼不出返回 None。
 fn resolve_location(current: &str, location: &str) -> Option<String> {
     if is_http_url(location) {
         return Some(location.to_owned());
@@ -262,7 +216,6 @@ fn resolve_location(current: &str, location: &str) -> Option<String> {
     if location.starts_with('/') {
         return Some(format!("{scheme}://{authority}{location}"));
     }
-    // 相对路径：以当前路径的目录为基底合并（去掉最后一段后拼接）。
     let base_dir = match _path.rfind('/') {
         Some(idx) => &_path[..=idx],
         None => "/",
@@ -336,7 +289,6 @@ fn url_host_port(url: &str) -> Option<(String, u16)> {
 }
 
 /// 拉取前校验目标主机 ✓：解析出的**任何**地址落在私网/环回/链路本地 ⇒ 拒绝 ✓。
-///
 fn ensure_public_fetch_target(url: &str) -> Result<()> {
     if allow_private_url_fetch() {
         return Ok(());
@@ -369,8 +321,6 @@ pub fn fetch_url(url: &str) -> Result<FetchedUrl> {
 }
 
 /// [`fetch_url`] 的可调版本：超时做成参数只是为了让判据能在毫秒级造出
-/// 超时现场（定版常量仍是 [`CONNECT_TIMEOUT`]／[`TOTAL_TIMEOUT`]，
-/// 工具层只调 [`fetch_url`]）。
 pub fn fetch_url_with(
     url: &str,
     cap: usize,
@@ -389,10 +339,6 @@ pub fn fetch_url_with(
     } else {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（协议）：URL 形态不正确：{url}")));
     }
-    // **手动跟随重定向**：ureq 自带跟随没法逐跳执行「禁 https→http 降级」，
-    // 所以关掉自动跟随（max_redirects=0 且不把 3xx 当错误），自己一跳一跳走，
-    // 每一跳都重过协议白名单与降级检查。状态码也不让 ureq 翻译成错误——
-    // 五类失败要在这里分开报，文案自己写。
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(connect_timeout))
         .timeout_global(Some(total_timeout))
@@ -450,8 +396,6 @@ pub fn fetch_url_with(
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        // **类型第一道筛子**（设计 4.3）：声明类型必须是 image/* 或
-        // application/octet-stream，其余直接拒（还没读字节就拒，省流量）。
         if let Some(ct) = content_type.as_deref() {
             let base = ct
                 .split(';')
@@ -463,8 +407,6 @@ pub fn fetch_url_with(
                 return Err(crate::tools::err_detail!(InvalidArgument, format!("拉取失败（类型）：{current} 的 Content-Type 是 {ct}，只接受 image/* 或 application/octet-stream" )));
             }
         }
-        // **体积第二道筛子**：Content-Length 先判（有的话），再边读边计数、
-        // 超限即断（设计 4.3：无 Content-Length 时靠计数兜底）。
         if let Some(len) = response
             .headers()
             .get("content-length")
@@ -492,8 +434,6 @@ pub fn fetch_url_with(
                 }
             }
         }
-        // application/octet-stream 是「调用方自称不透明字节」，不做硬拒
-        // （put_blob 是通用入库端，PSD 等字节也从这条路走，签名表认得出就标注）。
         let detected = detect_format(&bytes);
         let declared_image = content_type
             .as_deref()
@@ -521,7 +461,6 @@ pub fn fetch_url_with(
 }
 
 /// ureq 的错误翻成五类里的「连接／超时」两类（其余类在调用点就地判）。
-/// 超时优先认 `Error::Timeout`；DNS／连接／协议／TLS 都归连接类，文案带原文。
 fn map_fetch_error(
     url: &str,
     error: &ureq::Error,
@@ -550,8 +489,6 @@ mod tests {
 
     #[test]
     fn relative_path_resolves_against_root_not_cwd() {
-        // 回归（2026-10-23 实测）：相对路径必须相对 root 解析，
-        // 进程 CWD 下的同名文件不得被误读。
         let root =
             std::env::temp_dir().join(format!("yanshi-file-source-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -637,11 +574,7 @@ mod tests {
 
     #[test]
     fn default_cap_is_256mib_and_check_size_enforces_it() {
-        // B2（photo-bugfix-p1）：缺省由 64MiB 上调至 256MiB——80MP 文件
-        // 131,372,032 字节在旧缺省下 `put_blob` 直接 503，新缺省须放行；
-        // 上限本身仍生效，超限报错文案须带两个数字（实际字节 + 上限）。
         assert_eq!(DEFAULT_MAX_UPLOAD_BYTES, 256 * 1024 * 1024);
-        // `max_upload_bytes()` 只有环境变量未设时才取缺省；设了则以变量为准。
         if std::env::var("YANSHI_MAX_UPLOAD_BYTES").is_err() {
             assert_eq!(max_upload_bytes(), DEFAULT_MAX_UPLOAD_BYTES);
         }

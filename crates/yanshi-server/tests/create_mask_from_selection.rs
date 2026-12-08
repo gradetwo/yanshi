@@ -1,30 +1,15 @@
 //! **`create_mask{from_selection}`** —— 文档说「此时 `shape` 可省略」，而 schema 把它标成必填。
-//!
-//! **实测事故**（外部第 10 轮评测包 `selection-mask-flat-rect`，状态 `needs-inspection`）：
-//! ```text
-//! create_mask {mask_id:"mask", from_selection:"sel"}
-//! → {"error_code":"invalid_argument","context":{"detail":"缺少必填参数 shape"}}
-//! ```
-//! ⇒ 派发前的**必填校验**按 `inputSchema.required` 拦下 ✗ ⇒ **文档里写的用法一次也用不了** ✓
-//! （本仓的"**描述说支持、schema 拒绝**"家族：与 `color` 声明成 `Object` 那次同型 ✓）。
-//!
-//! **本测试钉三条**：
-//! ① `from_selection` + 无 `shape` ⇒ **必须成功**（并回显 mask_id）；
-//! ② 显式 `shape` 仍然优先（不因 ① 而破坏"两者都给时 shape 赢"的语义）；
-//! ③ 两者都不给 ⇒ 报错**同时点名** `shape` 与 `from_selection`（不要只说缺 shape）。
 
 mod common;
 use common::{registry, call_ctx as call};
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_mask_from_sel", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 fn expect_error(ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> String {
     let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -68,7 +53,6 @@ fn create_mask_from_selection_works_without_shape_and_says_so_when_both_are_miss
         );
     }
     let mut ctx = context(&mut workspace);
-    // 造一个选区，供 `from_selection` 转换（`latest` 取最近建的那个）。
     let selection = call(
         &mut ctx,
         "create_selection",
@@ -104,7 +88,6 @@ fn create_mask_from_selection_works_without_shape_and_says_so_when_both_are_miss
         "刚由选区转换出来的蒙版应当可以落笔：{painted}"
     );
 
-    // ② 显式 shape 仍然优先。
     let explicit = call(
         &mut ctx,
         "create_mask",

@@ -1,34 +1,4 @@
 //! **冷启动复用判据**（性能专题）：打开一份已有持久化渲染的文档时，
-//! **不许**整幅重渲染画布、**不许**重放整篇日志。
-//!
-//! ## 为什么判据要数"次数"，不量"墙钟"
-//!
-//! 真实 4K 工程（494 atom / 318 个存活位图对象 / 395 个 `import_image`）实测（debug 构建）：
-//!
-//! | 阶段 | 耗时 |
-//! |---|---|
-//! | 读 494 行 atoms.jsonl | 31 ms |
-//! | **折叠整篇日志（`state@HEAD`）** | **30 ms** |
-//! | 首次文档预览（`render_document_preview`，整幅） | **122 s** |
-//! | 首次整幅区域渲染（`render_region`，整幅） | **142~202 s** |
-//! | 解码已落盘的整幅 4K PNG（想拿它当预览基座） | **153.7 s** ✗ |
-//!
-//! ⇒ **∴ "36 秒一次性重放"不是日志折叠** ✗（它是 **30 毫秒** ✓），
-//! 而是**整幅全分辨率渲染** ✓；而且**每个新连接**只要磁盘缓存的 seq 一落后就重来一遍 ✗。
-//! 墙钟随机器差两个数量级 ✓ ⇒ 判据只数**语义次数** ✓（整幅渲染几次、全量折叠几次 ✓），
-//! 在慢机器上也**秒级**跑完 ✓。
-//!
-//! ## 什么像素可以安全复用 ✓ / 什么绝对不行 ✗
-//!
-//! **只有"小图文档预览"（256² `preview.png`）可以做增量基座** ✓，理由是三条都可证 ✓：
-//! 1. **尺寸**：它由 `render_document_preview` 自己产生 ✓ ⇒ 与整幅重算的下采样**同一条代码** ✓；
-//! 2. **新鲜度**：`preview.seq` 与 `(seq, HEAD]` 的脏区一起用 ✓ —— 脏区外扩到**整块**后才刷新 ✓
-//!    ⇒ 缩略图与整幅重算**逐像素一致** ✓（判据里有逐字节比对 ✓）；
-//! 3. **可证伪**：脏区算不出来（`Unknown`）时**不建基座** ✓ ⇒ 退回整幅 ✓，绝不拿旧像素充新 ✗。
-//!
-//! **整幅 4K `render.png` 绝不能当预览基座** ✗：解码它 **153.7s** ＋ u8→线性 **26.4s**
-//! ＝ **183.6s** ✓，比整幅重渲染（122s）还贵 ✗ ⇒ 那是**负优化** ✓。它只用来回答
-//! "给我整幅画布" ✓，而且**只在 `seq == HEAD` 时** ✓（只需读 PNG 头里的尺寸 ✓，不解码 ✗）。
 
 mod common;
 use common::{registry};
@@ -57,7 +27,6 @@ fn file_workspace(root: &Path) -> Workspace {
     Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
         .expect("打开落盘工作区")
 }
-
 
 fn new_document(workspace: &mut Workspace) {
     workspace
@@ -127,8 +96,6 @@ fn full_render_reference(workspace: &mut Workspace) -> Vec<u8> {
 }
 
 /// **判据 1**：持久化预览落后 HEAD 时，它仍要作为**增量基座**被复用
-///
-/// 或者让 `restore_persisted_preview` 不建像素基座（`document_thumb = None`）
 #[test]
 fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canvas() {
     let root = temp_root("reuse");
@@ -147,7 +114,6 @@ fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canva
         json!([[40.0, 40.0], [210.0, 130.0]]),
     );
 
-    // 磁盘上的**小图**预览缓存（`preview.png` + `preview.seq`）＝ 当时 HEAD。
     workspace
         .ensure_document_thumbnail(DOC, DocThumbSize::S256)
         .expect("生成并落盘文档预览");
@@ -160,7 +126,6 @@ fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canva
     assert_eq!(base.0, base_head);
     assert_eq!(png_size(&base.1), (256, 256), "预览基座必须是 256² 小图");
 
-    // HEAD 前进（磁盘预览因此**落后**）。
     draw(
         &mut workspace,
         "obj_extra",
@@ -225,8 +190,6 @@ fn reopened_document_reuses_the_persisted_preview_instead_of_rendering_the_canva
 }
 
 /// **判据 2**：持久化**整幅**渲染与 HEAD **一致**时，整幅 `render_region` **直接命中**那份缓存
-///
-/// （或让 `current_full_frame_preview` 恒返回 `None`）⇒ 计数变成 1 ⇒ 第一条断言失败。
 #[test]
 fn current_persisted_full_frame_is_served_without_rendering() {
     let root = temp_root("current");
@@ -244,7 +207,6 @@ fn current_persisted_full_frame_is_served_without_rendering() {
         "obj_a",
         json!([[60.0, 90.0], [420.0, 300.0]]),
     );
-    // 整幅渲染 ⇒ `Workspace::render_region` 会把整幅 PNG 落盘为 HEAD 渲染缓存。
     let first = workspace.render_region(DOC, canvas()).expect("整幅渲染");
     let first_png = workspace.store().get(&first.blob_hash).expect("取整幅 PNG");
     assert_eq!((first.width, first.height), (SIDE, SIDE));
@@ -281,8 +243,6 @@ fn current_persisted_full_frame_is_served_without_rendering() {
 }
 
 /// **判据 2 的反例（负例）**：持久化渲染**落后** HEAD 时**绝不许**把它当成 HEAD 返回 ✗。
-///
-/// 落后的旧图被当成 HEAD 返回 ⇒ `assert_ne!` 与计数断言同时失败 ✓。
 #[test]
 fn stale_persisted_render_is_never_served_as_the_current_canvas() {
     let root = temp_root("stale");
@@ -342,9 +302,6 @@ fn stale_persisted_render_is_never_served_as_the_current_canvas() {
 }
 
 /// **判据 3**：磁盘上的 `render.png` 也可能是 **256² 缩略图**
-///（那会返回一张 256² 的图，分辨率都不对 ✗）。
-///
-/// `(width, height) != (self.state.width, self.state.height)` 尺寸判断删掉
 #[test]
 fn persisted_thumbnail_is_not_mistaken_for_a_full_frame_render() {
     let root = temp_root("thumb");
@@ -362,7 +319,6 @@ fn persisted_thumbnail_is_not_mistaken_for_a_full_frame_render() {
         "obj_a",
         json!([[70.0, 70.0], [430.0, 260.0]]),
     );
-    // 只落盘一张 256² 文档缩略图（`Workspace::thumbnail` 会写 `render.png` ✓）。
     let thumb = workspace
         .thumbnail(DOC, ThumbKind::Doc256, None)
         .expect("生成文档缩略图");

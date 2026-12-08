@@ -1,22 +1,10 @@
 //! `path_edit`（设计 792 行）——**本片只做三个算子** ✓，其余**显式拒绝** ✓。
-//!
-//! 设计把 `path_edit` 列进工具表 ✓，但**没有规定「路径对象」在内核里怎么表达** ✗
-//!（`ObjectType` 里没有 Path ✓；`Region` 里的 `path` 是另一回事 ✓）。
-//! `split`/`merge`/`boolean`/`convert_to_*` 都需要那套模型 ✓ ⇒ 是**设计决策** ✓，
-//! 本片不擅自发明 ✓，而是**明确报错并说明** ✓。
-//!
-//! 能做且语义明确的是 `reverse` / `close` / `join` ✓ —— 它们都落在**既有**的笔迹几何上 ✓。
-//! 其中 `reverse` 有一条**可验证**的性质 ✓：配合 `appearance.paint_load`（墨沿笔迹耗尽 ✓），
-//! 反向之后**渲染结果会变** ✓，而且"深淡两端会互换" ✓ —— 这条断言比"点序反了"强得多 ✓
-//!（点序反了是**实现** ✓，深浅互换才是**用户看得见的效果** ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_path", "human:1", "session:test")
@@ -272,12 +260,7 @@ fn operations_that_need_an_unspecified_path_model_are_refused() {
         .unwrap();
     let registry = registry();
     draw_long_stroke(&mut workspace, &registry);
-    // 已作为独立工具 ✓，作为 `path_edit` 算子没有意义 ✓）之外，**全部已实现** ✓。
-    //
-    // 却漏了更早的 `path_edit.rs` ✗，而后者测的正是**同一个工具** ✓。
-    // **教训** ✓：选测试的判据应当是"**这个工具/模块的测试文件有哪些**" ✓，
     {
-        // 第 52 轮又把 `convert_to_path` 作为算子**委托**给了独立工具 ✓。
         let mut ctx = context(&mut workspace);
         let unknown = registry.call(
             &mut ctx,
@@ -335,8 +318,6 @@ fn operations_that_need_an_unspecified_path_model_are_refused() {
 }
 
 /// **`convert_to_path` 作为算子时，与独立工具同一条路** ✓（用户会把笔迹当"路径"转 ✓）。
-///
-/// 但**笔迹 ⇒ 路径**恰恰是它该做的事 ✓ ⇒ 拒绝是过度限制 ✗。现在委托给独立工具 ✓。
 #[test]
 fn the_convert_to_path_operator_delegates_to_the_tool() {
     let mut workspace = workspace();

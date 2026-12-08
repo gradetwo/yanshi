@@ -1,17 +1,4 @@
 //! 几何 / 结构双 dirty 传播（设计文档 6.6 / 8.4）。
-//!
-//! | 类型 | 触发 | 传播范围 |
-//! |---|---|---|
-//! | **几何 dirty** | draw_stroke、fill、move 等 | 受影响对象的 bbox 并集 |
-//! | **结构 dirty** | revert、supersede、tombstone、declare_head、z_index、visible、图层归属变更 | 依赖图传播闭包中所有对象的效果 bbox 并集 |
-//!
-//! 属性变更（`z_index`、`visible`、归属）不对应几何 bbox，必须通过依赖图算出受影响对象集，
-//! 再取其 bbox 并集标记 tile 失效——这正是本模块的职责。
-//!
-//! ## 保守性约定
-//!
-//! 无法精确判定依赖关系时（实例/组引用尚未解析、调整对象影响范围未知、目标实体已从状态中消失），
-//! 本模块**宁可放大**失效范围（整层或整文档），因为这只会多渲染，不会留下陈旧 tile。
 
 use crate::object::{layer_bbox, object_bbox, object_bbox_in};
 use crate::tile::{TileGrid, TileKey};
@@ -169,9 +156,6 @@ const GEOMETRY_KINDS: [AtomKind; 8] = [
 ];
 
 /// 依据原子规划失效范围（设计文档 6.6）。
-///
-/// `previous` 为变更前的状态，用于计算被删除对象的包围盒；
-/// 传 `None` 时对「目标已消失」的情况保守返回全量失效。
 pub fn plan_dirty(
     state: &DocumentState,
     previous: Option<&DocumentState>,
@@ -206,8 +190,6 @@ pub fn plan_dirty(
             DirtySet::whole_document(state, format!("{} 改变图层结构", atom.kind))
         }
         AtomKind::ReorderObjects => {
-            // v1 有意保守：重排改变层内所有对象的相对顺序，调整/滤镜的作用域
-            // 是"其下方的对象"，窄闭包可算但须证明不漏刷，另议（Y-08 Q5）。
             DirtySet::whole_document(state, format!("{} 改变图层内对象结构", atom.kind))
         }
         AtomKind::CreateSelection => {
@@ -221,9 +203,6 @@ pub fn plan_dirty(
         {
             DirtySet::whole_document(state, "tombstone 删除选区/蒙版/风格")
         }
-        // 通用对象创建：按**对象类型**判定失效范围。
-        // 调整/滤镜作用于同层下方全部内容（6.6），必须有整层结构 dirty，
-        // 否则新建一个调色对象不会触发任何重绘（曾经的缺口：落到 `_ => none()`）。
         AtomKind::CreateObject => {
             let object_type = atom
                 .object_id()
@@ -244,7 +223,6 @@ pub fn plan_dirty(
         AtomKind::Move | AtomKind::Transform | AtomKind::Supersede => {
             dirty_for_object(state, previous, atom, "结构/几何修改")
         }
-        // **改已有文档底色 ⇒ 整幅失效** ✓：底色是每块 tile 复合的基底（`render.rs`
         AtomKind::BakeLayer => {
             DirtySet::whole_document(state, "bake_layer 替换整层图元（基底 Blob 换新）")
         }
@@ -252,8 +230,6 @@ pub fn plan_dirty(
             DirtySet::whole_document(state, "bake_document 逐层替换图元（各层基底 Blob 换新）")
         }
         AtomKind::SetBackground => DirtySet::whole_document(state, "set_background 改变文档底色"),
-        // 没有「只脏一块」的说法，落到按对象/按层失效会让缓存 tile 继续用旧
-        // 尺寸与旧变换出帧（改了画布画面却不动的静默退化）。
         AtomKind::ResizeCanvasBounds
         | AtomKind::ScaleCanvas
         | AtomKind::RotateCanvas
@@ -266,8 +242,6 @@ pub fn plan_dirty(
             if atom.object_id().is_some() {
                 dirty_for_object(state, previous, atom, "几何修改")
             } else if let Some(region) = exact_bitmap_region(&atom.payload) {
-                //
-                // 整个图层（4K 下约 135 个 tile）全部标脏、并在每个 tile 上重新复合该层
                 DirtySet::geometry(region, format!("{kind} 精确区域"))
             } else {
                 dirty_for_layer(state, atom.layer_id(), format!("{kind} 影响整层"))
@@ -313,12 +287,9 @@ pub fn plan_dirty_with_log(
 }
 
 /// `revert`／`reapply` 链的最大解包层数 ✓（2026-10-28，审计 Batch 2）。
-///
-/// 成环 ✓ ⇒ 不设上限就会死循环或耗尽栈 ✓。超过上限时返回**全量失效** ✓（保守但正确 ✓）。
 pub const MAX_REVERT_DEPTH: usize = 64;
 
 /// 撤销/恢复都会改变有效集：放大为结构 dirty ✓，但保留目标的 bbox ✓。
-///
 fn amplify_revert(inner: DirtySet, hops: usize, target_kind: AtomKind) -> DirtySet {
     match inner.kind {
         DirtyKind::None => {
@@ -390,8 +361,6 @@ fn dirty_for_object(
                         }
                     }
                 }
-                // 包围盒一并失效（与实例 dependents 同理，现/旧两态都查）。
-                // 只失效对象自身 bbox 会少报：蒙版失效、羽化外扩等情形下
                 if let Some(host_bbox) = mask_host_bbox(state, object_id) {
                     union = union_bbox(union, host_bbox);
                 }
@@ -413,14 +382,12 @@ fn dirty_for_object(
                 );
             }
         }
-        // 对象存在但包围盒未知（文本/实例等）：整层失效。
         return dirty_for_layer(
             state,
             Some(object.layer_id.as_str()),
             format!("{reason}: {object_id} 包围盒未知"),
         );
     }
-    // 对象已被删除：用变更前的包围盒。
     if let Some(previous) = previous {
         if let Some(object) = previous.objects.get(object_id) {
             if let Some(bbox) = object_bbox(object) {
@@ -439,7 +406,6 @@ fn dirty_for_object(
 }
 
 /// **反向依赖** ✓：哪些对象在（传递地）引用 `object_id` 作为 master ✓（设计 544 的传播闭包 ✓）。
-///
 pub fn dependents_of(state: &DocumentState, object_id: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut frontier: Vec<String> = vec![object_id.to_owned()];
@@ -476,7 +442,6 @@ pub fn dependents_of(state: &DocumentState, object_id: &str) -> Vec<String> {
 }
 
 /// 蒙版形状以 `object_id` 引用的对象（二期 mask 源 = path 的引用形态；
-/// 与 `render::mask_shape_is_path_reference` 同一判定，这里取被引用 id）。
 fn mask_referenced_object(shape: &Value) -> Option<&str> {
     if shape.get("kind").and_then(Value::as_str) != Some("path") {
         return None;
@@ -485,11 +450,6 @@ fn mask_referenced_object(shape: &Value) -> Option<&str> {
 }
 
 /// **反向依赖**：哪些图层挂着「以 `object_id` 为 path 源」的蒙版 ✓。
-///
-/// 宿主图层的像素是被引用对象的函数（蒙版覆盖率经 `mask_path_coverage`
-/// 与实例依赖 master 同理（[`dependents_of`]）。引用关系没有索引：
-/// 文档规模小，按本模块的保守约定每次扫描 `state.masks` + `state.layers`
-/// 即可；已删除的蒙版/图层不产生渲染效果，不算宿主。
 pub fn mask_host_layers_of(state: &DocumentState, object_id: &str) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     for layer in state.layers.values() {
@@ -528,8 +488,6 @@ fn mask_host_bbox(state: &DocumentState, object_id: &str) -> Option<Bbox> {
 }
 
 /// **精确区域**：仅当 atom 的像素**已经烘焙成位图**、且 payload 给了 `region` 时返回它。
-///
-/// 由渲染侧再加工（例如 `fill_region` 的 `feather` 模糊、滤镜外扩），真实受影响范围会
 fn exact_bitmap_region(payload: &Value) -> Option<Bbox> {
     payload.get("bitmap")?;
     if payload.get("feather").is_some() {
@@ -571,8 +529,6 @@ fn dirty_for_tombstone(
     atom: &Atom,
 ) -> DirtySet {
     if let Some(object_id) = atom.object_id() {
-        // 删除对象会改变同层后续对象的 z 序与合成结果：升级为结构 dirty，
-        // 闭包 = 该对象（变更前 bbox）+ 同层仍存活的对象。
         let layer_id = previous
             .and_then(|previous| previous.objects.get(object_id))
             .map(|object| object.layer_id.clone())
@@ -604,7 +560,6 @@ fn dirty_for_tombstone(
                 });
             }
         }
-        // 现/旧两态都查（引用关系在哪一态成立都算）。
         for source in [Some(state), previous].into_iter().flatten() {
             for host in mask_host_layers_of(source, object_id) {
                 for hosted in source.objects_in_layer(&host) {
@@ -626,7 +581,6 @@ fn dirty_for_tombstone(
         }
         DirtySet::structure(objects, bbox, "tombstone 影响整层")
     } else if let Some(layer_id) = atom.layer_id() {
-        // 图层 tombstone 会级联删除后代与其中对象。
         let dirty = dirty_for_layer(state, Some(layer_id), "图层 tombstone".to_owned());
         if let Some(previous) = previous {
             let objects: BTreeSet<ObjectId> = previous
@@ -666,14 +620,12 @@ fn dirty_for_property(
         .unwrap_or_default();
     let structural = STRUCTURE_PROPERTIES.contains(&key);
     if !structural {
-        // 例如 opacity / blend_mode / 自定义属性：按受影响实体处理。
         return if atom.object_id().is_some() {
             dirty_for_object(state, previous, atom, "属性修改")
         } else {
             dirty_for_layer(state, atom.layer_id(), format!("属性修改 {key}"))
         };
     }
-    // 图层归属变更会让对象在两个图层间移动：两侧都要重算，保守全量失效。
     if key == "layer_id" && atom.object_id().is_some() {
         return DirtySet::whole_document(state, "图层归属变更 layer_id");
     }
@@ -702,7 +654,6 @@ fn dirty_for_property(
         None => {
             let layer_id = atom.layer_id();
             let mut dirty = dirty_for_layer(state, layer_id, format!("结构属性 {key}"));
-            // 图层归属/父链变化可能影响后代图层。
             if key == "parent_id" || key == "layer_id" {
                 dirty = DirtySet::whole_document(state, format!("图层归属变更 {key}"));
             }
@@ -712,19 +663,10 @@ fn dirty_for_property(
 }
 
 /// 依赖图传播闭包（设计文档 6.6）：从种子对象出发，收集所有可能受其影响的对象。
-///
-/// 闭包包含：
-/// - 种子对象自身；
-/// - 同图层中 `z_index` 不小于种子的对象（其上方的调整/滤镜对象会作用于它）；
-/// - 以种子为 master 的实例；
-/// - 成员引用种子的对象组；
-/// - 实例/组的 master 对象（反向：实例的渲染结果依赖 master）；
-/// - 以种子为 path 源的蒙版的宿主图层的全部对象（蒙版覆盖率依赖它）。
 pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> BTreeSet<ObjectId> {
     let mut closure = seeds.clone();
     let mut queue: VecDeque<ObjectId> = seeds.iter().cloned().collect();
 
-    // 预索引：实例 → master、组 → 成员。
     let mut instances_of: Vec<(ObjectId, ObjectId)> = Vec::new();
     let mut groups_of: Vec<(ObjectId, ObjectId)> = Vec::new();
     for object in state.objects.values() {
@@ -758,25 +700,21 @@ pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> B
         };
         let mut affected: Vec<ObjectId> = Vec::new();
 
-        // 1) 同层中位于其上的对象（调整/滤镜会作用于下方所有内容）。
         for sibling in state.objects_in_layer(&object.layer_id) {
             if sibling.z_index >= object.z_index {
                 affected.push(sibling.id.clone());
             }
         }
-        // 2) 以当前对象为 master 的实例。
         for (instance, master) in &instances_of {
             if master == &current {
                 affected.push(instance.clone());
             }
         }
-        // 3) 引用当前对象的组。
         for (group, member) in &groups_of {
             if member == &current {
                 affected.push(group.clone());
             }
         }
-        // 4) 当前对象如果是实例，其 master 改变也会影响自身（反向传播）。
         if let Some(master) = object
             .data
             .get("master_ref")
@@ -785,7 +723,6 @@ pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> B
         {
             affected.push(master.to_owned());
         }
-        //（蒙版覆盖率是它的函数，宿主层整体都是下游）。
         for host in mask_host_layers_of(state, &current) {
             for hosted in state.objects_in_layer(&host) {
                 affected.push(hosted.id.clone());
@@ -802,8 +739,6 @@ pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> B
 }
 
 /// 把 dirty 集合转换为需要失效的 tile（设计文档 6.6）。
-///
-/// 全量失效返回网格内全部 tile。
 pub fn invalidated_tiles(grid: &TileGrid, state: &DocumentState, dirty: &DirtySet) -> Vec<TileKey> {
     match dirty.kind {
         DirtyKind::None => Vec::new(),
@@ -821,7 +756,6 @@ pub fn invalidated_tiles(grid: &TileGrid, state: &DocumentState, dirty: &DirtySe
 #[cfg(test)]
 mod tests {
     /// 选区是"结构性"的：建立与删除都必须**整文档失效** ✓。
-    ///
     #[test]
     fn selection_atoms_invalidate_the_whole_document() {
         let mut state = DocumentState::empty();
@@ -861,7 +795,6 @@ mod tests {
     use yanshi_core::{Layer, LayerType, Object, ObjectType, Transform};
 
     /// **精确位图区域**：当 atom 的像素**已经烘焙成位图**、且 payload 给了 `region` 时，
-    ///
     #[test]
     fn an_exact_bitmap_import_only_invalidates_its_own_region() {
         let state = state_with_layers();
@@ -1010,7 +943,6 @@ mod tests {
         );
         let dirty = plan_dirty(&state, None, &atom);
         assert_eq!(dirty.kind, DirtyKind::Structure);
-        // 闭包包含同层中 z_index >= 0 的所有对象。
         assert!(dirty.objects.contains("obj_a"));
         assert!(dirty.objects.contains("obj_b"));
         let bbox = dirty.bbox.unwrap();
@@ -1146,8 +1078,6 @@ mod tests {
     }
 
     /// 场景：`layer_1` 上有 path 对象 `path_src`（(0,0) 起 10×10）；
-    /// `layer_2` 上有远离它的 `host_obj`（(90,90) 起 20×20），且 `layer_2`
-    /// 挂着以 `path_src` 为源的蒙版 `mask_1`。
     fn state_with_path_mask() -> DocumentState {
         let mut state = state_with_layers();
         state.objects.insert(
@@ -1191,8 +1121,6 @@ mod tests {
     }
 
     /// **改被引用 path ⇒ 宿主图层标脏** ✓（二期遗留限制的正题）。
-    ///
-    /// 脏区只剩 path 旧∪新 (0,0)-(30,30)，宿主对象 (90,90)-(110,110)
     #[test]
     fn moving_a_mask_referenced_path_dirties_the_host_layer() {
         let previous = state_with_path_mask();
@@ -1215,7 +1143,6 @@ mod tests {
             tiles.contains(&TileKey::new(2, 2)),
             "宿主对象所在 tile (2,2) 必须失效，实际 {tiles:?}"
         );
-        // 这条专杀「只并旧态宿主」的变异（现态那半被摘掉时必然红）。
         let dirty_no_previous = plan_dirty(&state, None, &atom);
         let bbox = dirty_no_previous.bbox.expect("几何失效必须给 bbox");
         assert!(
@@ -1225,8 +1152,6 @@ mod tests {
     }
 
     /// **对象已不在现态（删除走的不是 tombstone 原子）时**，`dirty_for_object`
-    /// 单独一条断言守它，防镜像漏改）。
-    ///
     #[test]
     fn moving_a_deleted_mask_referenced_path_dirties_the_host_layer() {
         let previous = state_with_path_mask();
@@ -1243,7 +1168,6 @@ mod tests {
     }
 
     /// **删被引用对象 ⇒ 宿主图层进结构 dirty** ✓：蒙版随之失效（渲染侧
-    ///
     #[test]
     fn tombstoning_a_mask_referenced_path_dirties_the_host_layer() {
         let previous = state_with_path_mask();
@@ -1265,7 +1189,6 @@ mod tests {
     }
 
     /// **结构属性改到被引用对象 ⇒ 闭包要走到宿主图层** ✓（`visible` 等
-    ///
     #[test]
     fn structural_property_on_a_mask_referenced_path_reaches_the_host_layer() {
         let state = state_with_path_mask();
@@ -1288,8 +1211,6 @@ mod tests {
     }
 
     /// **回归**：没有蒙版引用时，脏区与本包改动前**逐项一致**——
-    /// 只有 path 自身的旧∪新，不多一分（恒等式级断言，不是单点快照：
-    /// 输入的旧/新位置决定期望值）。
     #[test]
     fn unreferenced_path_move_dirties_only_its_own_union() {
         let mut previous = state_with_layers();
@@ -1360,7 +1281,6 @@ mod tests {
     }
 
     /// **超深／成环的 revert 链不许死循环或爆栈** ✓（2026-10-28，审计 Batch 2）：
-    /// **变异**：删掉 `hops > MAX_REVERT_DEPTH` 那段 ⇒ 跑到链尾正常返回 ⇒
     #[test]
     fn a_revert_chain_deeper_than_the_cap_falls_back_to_full() {
         let mut log = AtomLog::new();

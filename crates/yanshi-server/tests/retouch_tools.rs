@@ -1,7 +1,4 @@
 //! 期 4 D1 集成测试：频率分离 / 减淡加深（走真实工具注册表 + 落盘工作区）。
-//!
-//! 与单元测试的分工：单元测试钉住烘焙公式与自检界；这里钉住工具落成
-//! ——组结构、渲染重建、空层拒绝零原子、蒙版全黑行为、灰层填充、幂等。
 
 mod common;
 use common::call_owner as call;
@@ -9,9 +6,7 @@ use serde_json::{json, Value};
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
-
 /// **⇒ 临时目录必须在测试结束时删掉** ✓（第 930 轮；`check-tests-clean-temp` 抓到的 ✓）
-/// **⇒ 为什么** ✗：`/tmp` 是 **1.9 GB tmpfs** ✓ ⇒ 漏删会把 `bash` 都撑死 ✗
 pub struct TempCleanup(pub std::path::PathBuf);
 impl Drop for TempCleanup {
     fn drop(&mut self) {
@@ -37,7 +32,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
         .unwrap();
     workspace
 }
-
 
 /// 合成源图（64×48，全不透明）：水平渐变 + 高频竖条纹 + 纯色块。
 fn synthetic(width: u32, height: u32) -> Vec<u8> {
@@ -93,8 +87,6 @@ fn full_bbox(width: u32, height: u32) -> Bbox {
 }
 
 /// 两段像素**不等**时给一条能看的摘要（通道差个数、单通道最大差、第一处不同）✓。
-/// **为什么不用 `assert_eq!(Vec<u8>, Vec<u8>)`** ✗：整幅十进制数组会打进日志 ✓
-/// 实测一次失败就喷出 **36 KB** ✗ CI 日志里没人能从中看出"差在哪、差多少"✓。
 fn pixel_diff(before: &[u8], after: &[u8]) -> Option<String> {
     if before == after {
         return None;
@@ -125,14 +117,6 @@ fn pixel_diff(before: &[u8], after: &[u8]) -> Option<String> {
 }
 
 /// 两段像素在**给定 LSB 界**内是否一致：超界时给一条能看的摘要 ✓（口径同 [`pixel_diff`] ✗）。
-///
-/// **为什么要有一条"界"版本**（第五轮 ✓ `soft_light` 修好之后实测出来的）：
-/// 中性字节 188 的残差在**两条渲染路上不一样** ✗ 拿"逐字节相同"去问其中一条就会假红 ✓：
-/// * `sample_colors`（HTTP 那条）在 256 点 × 红色阶底色的扫描上 **187／188 都是 0 残差** ✓
-///   而 186／189 各偏 1 ⇒ 188 确实是中性的最近整数 ✓；
-/// * `render_region_raw`（引擎渲染那条 ✓ 多走一层瓦片 f16 ✓ 与频率分离那条测试同一现象 ✓）
-///   在合成渐变图上 **4096 个通道（32×32×4）里有 912 个偏 1**（例：底色 63 → 64 ✓ 实测 ✓）
-///   ⇒ 最大残差仍是 1 LSB ⇒ 界就取 1 ✓ 不取 0 ✓ 也不放大到"看起来差不多"✗。
 fn pixel_diff_bounded(before: &[u8], after: &[u8], bound: i32) -> Option<String> {
     if before.len() != after.len() {
         return Some(format!("长度不同：{} vs {}", before.len(), after.len()));
@@ -165,8 +149,6 @@ fn pixel_diff_bounded(before: &[u8], after: &[u8], bound: i32) -> Option<String>
 }
 
 /// 频率分离端到端：组渲染（源图层隐藏后）与源图逐像素比对，
-/// 界与单元测试的实测刻画界一致（引擎渲染多走一层瓦片 f16，
-/// 故亮区界放宽到 4 LSB——若实测 tighter 再收紧，见注释）。
 #[test]
 fn frequency_separation_reconstructs_source() {
     let root = temp_dir("fs");
@@ -188,7 +170,6 @@ fn frequency_separation_reconstructs_source() {
     let group_id = result["group_id"].as_str().expect("回组 id").to_owned();
     let low_id = result["low_layer_id"].as_str().expect("回低频层 id");
     let high_id = result["high_layer_id"].as_str().expect("回高频层 id");
-    // 组结构：组内恰好 4 层（自下而上：低频、低频绘画、高频、高频绘画）。
     let state = workspace.document(doc).unwrap().state().clone();
     let children: Vec<_> = state
         .layers
@@ -202,7 +183,6 @@ fn frequency_separation_reconstructs_source() {
         "高频层必须是 linear_light"
     );
     assert!(state.layers.contains_key(low_id), "低频层存在");
-    // 源图层隐藏后整幅渲染 = 组单独渲染，与源图比对。
     let hidden = call(
         &mut workspace,
         doc,
@@ -218,7 +198,6 @@ fn frequency_separation_reconstructs_source() {
     let mut bright_max_error = 0i32;
     let mut sum_error = 0i64;
     for (index, (a, b)) in rendered.iter().zip(reference.iter()).enumerate() {
-        // alpha 通道不参与重建比较（组 alpha 规则见工具说明）。
         if index % 4 == 3 {
             continue;
         }
@@ -243,7 +222,6 @@ fn frequency_separation_reconstructs_source() {
 }
 
 /// 空层调用 ⇒ precondition_failed，且 head_seq 不变（零原子落账）。
-/// 变异：错误被吞（返回 ok）⇒ 本条红；原子偷偷落账 ⇒ head_seq 变 ⇒ 红。
 #[test]
 fn frequency_separation_rejects_empty_layer() {
     let root = temp_dir("fs_empty");
@@ -282,8 +260,6 @@ fn frequency_separation_rejects_empty_layer() {
 }
 
 /// D&B curves 变体：两层、两 curves 对象（EOTF 转换后的中点）、两蒙版全黑
-/// （黑蒙版 ⇒ 曲线零生效 ⇒ 整幅渲染 = 源图 ✓ 蒙版确实是闸门）✓
-/// **涂开蒙版 ⇒ 画面真的动，而且方向对**（dodge 变亮 ✓ 再开 burn 往回压 ✓ 第六轮起 ✓）。
 #[test]
 fn dodge_burn_curves_mode_creates_masked_pair() {
     let root = temp_dir("db_curves");
@@ -309,7 +285,6 @@ fn dodge_burn_curves_mode_creates_masked_pair() {
     assert_eq!(layer_ids, 2, "curves 变体应建 2 层");
     assert_eq!(object_ids, 2, "curves 变体应建 2 个 curves 对象");
     assert_eq!(mask_ids, 2, "curves 变体应建 2 张蒙版");
-    // 对象参数：中点是 EOTF 转换后的线性点（不是显示值原样）。
     let state = workspace.document(doc).unwrap().state().clone();
     let mut mids = Vec::new();
     for object in state.alive_objects() {
@@ -322,7 +297,6 @@ fn dodge_burn_curves_mode_creates_masked_pair() {
         }
     }
     assert_eq!(mids.len(), 2, "应恰好 2 条 curves 曲线");
-    // 显示 0.5 → 线性 0.2140；减淡 0.62 → 0.3423；加深 0.38 → 0.1192（±0.002）。
     for (x, y) in &mids {
         assert!(
             (x - 0.2140).abs() < 0.002,
@@ -422,7 +396,6 @@ fn dodge_burn_curves_mode_creates_masked_pair() {
 }
 
 /// D&B gray 变体：灰层填**本引擎柔光的中性字节 188**、blend_mode=soft_light，
-/// 并且**建组前后整幅合成逐字节相同**（这才是"不改变画面"那句话的验收口 ✓）。
 #[test]
 fn dodge_burn_gray_mode_creates_gray_layer() {
     let root = temp_dir("db_gray");
@@ -458,7 +431,6 @@ fn dodge_burn_gray_mode_creates_gray_layer() {
     let state = workspace.document(doc).unwrap().state().clone();
     let gray_layer = state.layers.get(&layer_id).expect("灰层存在");
     assert_eq!(gray_layer.blend_mode, "soft_light", "灰层必须是 soft_light");
-    // 而工具自己的 note 明说"soft_light 下不改变画面"✓ 那句话在当时是假的 ✗。
     let (_, _, composed) = workspace
         .render_region_raw(doc, full_bbox(width, height))
         .expect("灰层盖上后应当能渲染");
@@ -467,7 +439,6 @@ fn dodge_burn_gray_mode_creates_gray_layer() {
         None,
         "中性灰层盖上前后整幅合成必须落在 1 LSB 内（超出就说明铺的不是中性字节）"
     );
-    // **方向断言（本轮 `soft_light` 修复的守卫）**：`blend.rs` 的提亮支原先把 W3C 三次式
     for (label, x) in [("暗端", 2u32), ("亮端", 26u32)] {
         let white = call(
             &mut workspace,
@@ -511,8 +482,6 @@ fn dodge_burn_gray_mode_creates_gray_layer() {
         dark_after < dark_before,
         "灰层上铺黑必须**压暗**（底色 {dark_before} ⇒ 实测 {dark_after}）"
     );
-    // 填充值断言不能直接单层渲染：单层渲染会把 soft_light 合成到底色上
-    // 先把 blend 切回 normal 再单层渲染 ⇒ 此时除刚涂的两处笔触外都应是 188 灰
     let unblended = call(
         &mut workspace,
         doc,
@@ -585,22 +554,6 @@ fn dodge_burn_setup_is_idempotent() {
 }
 
 /// **复用回执念的是「这个组实际是哪条路建的」**，不是本次请求想要的那条（第五轮）
-///
-/// **⇒ 缺陷**：旧实现在复用分支上把**请求的** `mode` 抄进 `effective` / `neutral_gray` ✗
-///   于是「先 `gray` 建组、再拿同名请求 `curves`」这一步会回
-///   `effective:false / neutral_gray:null` ✗ **而磁盘上那张 `soft_light` 灰层明明改得到画面** ✓
-///   ⇒ 回执与事实相反（说它不动、其实动 ✓）＝ 本项目禁止的那种静默 ✗
-///   而且这条**只有拿两个不同模式打同一个组名才看得见** ✓ 既有的幂等测试两次都打 `curves` ✗
-///   ⇒ 看不见 ✓（`tool-dodge-burn-effective.mjs` 的 C 臂同样两次同模式 ✗ 也看不见 ✓）。
-/// **⇒ 判据**：① 灰组复用 ⇒ `mode == "gray"` ∧ `effective == true` ∧ `neutral_gray == 188` ✓
-///   即使本次请求 `curves` ✓；`note` 必须**明说**这次请求与既有组不一致 ✓；
-///   ② 分类来自图层本身（那个孩子的 `blend_mode` 确实是 `soft_light` ✓ 不是照抄请求 ✓）；
-///   ③ 把灰层删掉、组名还活着 ⇒ 说不出是哪条路 ⇒ `mode: null` ∧ `effective == false`
-///   ∧ `ineffective_reason` 说清"组里没有减淡加深的层了"✗ 不许假装成 `curves` ✓；
-///   ④ 全程零原子落账 ✓ 组 id 不变 ✓。
-/// **⇒ 变异**：把 `mode: reused_mode` 改回 `mode: mode` ⇒ ① 红 ✓；
-///   把 `effective` 写成 `mode != "curves"`（照请求算）⇒ ① 红 ✓；
-///   删掉 ③ 那档（`else { None }` 写成 `Some("curves")`）⇒ ③ 红 ✓。
 #[test]
 fn dodge_burn_setup_reuse_reports_the_existing_group_mode() {
     let root = temp_dir("db_reuse_mode");
@@ -695,14 +648,6 @@ fn dodge_burn_setup_reuse_reports_the_existing_group_mode() {
 }
 
 /// **P2-10：`dodge_burn_setup` 的 `mask_ids` 标注 dodge/burn 角色**（期 2 块 2）
-///
-/// **⇒ 缺陷**：`mask_ids` 只有数组、无角色——调用方只能按 `[dodge, burn]` 顺序猜 ✗；
-///   复用路径上数组还是按 id 排过的集合，顺序更不可靠 ✗。
-///
-/// **⇒ 判据**：新建 curves 组 ⇒ `masks.dodge == mask_ids[0]`、`masks.burn == mask_ids[1]` ✓，
-///   且按 `mask_id` 找到的图层名字对得上（dodge ⇒「减淡 · Dodge」）✓；
-///   二次调用（already_exists）⇒ 同一张映射 ✓；gray 组 ⇒ 两格都是 null ✓。
-/// **⇒ 变异**：`masks` 的两格对调 ⇒ 名字断言红 ✓；复用路径不给 `masks` ⇒ 二次调用断言红 ✓。
 #[test]
 fn dodge_burn_setup_masks_label_roles() {
     let root = temp_dir("db_masks");
@@ -727,7 +672,6 @@ fn dodge_burn_setup_masks_label_roles() {
         first["masks"]["burn"], mask_ids[1],
         "masks.burn 必须等于 mask_ids[1]：{first}"
     );
-    // 角色必须名副其实：按 mask_id 找到图层，名字对得上。
     let state = ws.document(doc).unwrap().state().clone();
     let layer_named = |mask: &str| {
         state
@@ -746,7 +690,6 @@ fn dodge_burn_setup_masks_label_roles() {
         Some("加深 · Burn".to_owned()),
         "masks.burn 指的图层必须是加深层"
     );
-    // 复用路径给出同一张映射（按名认角色，不靠数组顺序）。
     let second = call(
         &mut ws,
         doc,
@@ -783,14 +726,6 @@ fn dodge_burn_setup_masks_label_roles() {
 }
 
 /// **命名配方：组层落盘只存词干名 + `metadata.name_recipe`**（2026-11-17）
-///
-/// **⇒ 缺陷**：旧实现把组名拼成「{base} · 减淡加深」成品名落进工程 ⇒
-///   界面语言换了组名还是中文（写死在数据里 ✗）。
-/// **⇒ 判据**：① 组层 `name` == 词干（源图层名）✓；② `metadata` ==
-///   `{"name_recipe": {"kind": "dodge_burn", "base": 词干}}` ✓；
-///   ③ `list_layers` 把 metadata 透传出来 ✓（界面拼显示名的数据通路 ✓）；
-///   ④ 落盘 `atoms.jsonl` 里**没有**成品名字符串、有配方 ✓。
-/// **⇒ 变异**：组名改回拼成品名 ⇒ ①④ 红 ✓；不写 metadata ⇒ ②③ 红 ✓。
 #[test]
 fn dodge_burn_group_stores_name_recipe_not_composed_name() {
     let root = temp_dir("db_recipe");
@@ -817,7 +752,6 @@ fn dodge_burn_group_stores_name_recipe_not_composed_name() {
         json!({"name_recipe": {"kind": "dodge_burn", "base": "源图"}}),
         "组层 metadata 必须带命名配方"
     );
-    // ③ list_layers 透传（界面拼显示名靠这一格）。
     let listed = call(&mut workspace, doc, "list_layers", json!({}));
     let row = listed["layers"]
         .as_array()
@@ -835,7 +769,6 @@ fn dodge_burn_group_stores_name_recipe_not_composed_name() {
         json!("源图"),
         "list_layers 的 name 仍是词干（显示名由界面拼）"
     );
-    // ④ 落盘实证：原子日志里有配方、无成品名（append_atom 每条 flush ✓ 可直接读）。
     let journal = std::fs::read_to_string(root.join("docs").join(doc).join("atoms.jsonl"))
         .expect("落盘工作区必须有 atoms.jsonl");
     assert!(
@@ -849,13 +782,6 @@ fn dodge_burn_group_stores_name_recipe_not_composed_name() {
 }
 
 /// **旧格式工程复用：只有成品名、没有配方的组也要认出来**（2026-11-17）
-///
-/// **⇒ 背景**：命名配方上线前建的组，落盘名是「{base} · 减淡加深」成品名、
-///   没有 metadata 配方。若认组只认配方 ⇒ 旧工程再调一次就叠第二套 ✗。
-/// **⇒ 判据**：手工按旧格式建组（成品名 + 一个「减淡 · Dodge」孩子）⇒
-///   再调 `dodge_burn_setup` ⇒ `already_exists=true`、回旧组 id、零原子
-///   落账 ✓；且旧组的名字与 metadata **不被改写**（不迁移 ✓）。
-/// **⇒ 变异**：认组只查配方 ⇒ 本条红（会新建第二套）✓。
 #[test]
 fn dodge_burn_setup_reuses_legacy_composed_name_group() {
     let root = temp_dir("db_legacy");
@@ -863,7 +789,6 @@ fn dodge_burn_setup_reuses_legacy_composed_name_group() {
     let doc = "doc_db_legacy";
     let mut workspace = workspace(&root, doc, 32, 32);
     let src = setup_source(&mut workspace, doc, 32, 32);
-    // 按旧格式手工建组：成品名、无配方；孩子按复用路径认角色的口径放一个。
     let group = call(
         &mut workspace,
         doc,

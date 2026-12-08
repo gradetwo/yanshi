@@ -1,27 +1,4 @@
 //! 导入计划（设计 5.6／5.7，第二包；镜头与高光档位第四/五包）：
-//! 把「一份 RAW 字节 + 调用方给的 `raw_options`」变成导入期需要的
-//! 全部产物——落账用的 `raw_develop` 记录、回显用的 `raw_meta`、
-//! 镜头校正计划、以及必须让调用方看见的 warnings。
-//!
-//! 为什么在本 crate 组装：record 与 meta 的字段语义归 yanshi-raw（设计 9.3），
-//! server 只做不透明透传与落账；两份产物同源于同一次解码，禁止调用方再
-//! 解析一遍字节（设计 5.7「禁止两处各解析」）。
-//!
-//! D5 口径（2026-10-22 定版，第四包沿用）：`lens_correction` 缺省
-//! `"off"`（不动像素、与前三包逐位一致）。第四包起镜头库已接入：
-//! `"auto"` 走「文件自带校正逐项优先 + Lensfun 匹配」解析（见
-//! `resolve_lens`），库整体不可用才落 `db_unavailable`；
-//! `lens_override` 接真实现——点名库中不存在的镜头仍响亮报错
-//! （手动指定是调用方的明确意图，静默忽略等于骗他）。
-//!
-//! 高光档位（第五包）：`highlight_recovery` 缺省 `"chroma"`——新导入
-//! 走真色度恢复并把档位落进 record；`"floor"` 回到第三包保底机制。
-//! 旧对象无此字段、按 Floor 重展开（见 frame 的字段口径）。
-//!
-//! 基调曲线（Y-03）：`tone` 缺省 `"standard"`——新导入带基调曲线并把
-//! 档位与强度落进 record；`"off"` 回到现行零调整链（N1）。
-//! 旧对象无此字段、按 Off 重展开（见 frame 的字段口径）。
-//! `tone_strength` 缺省 1.0，域 [0, 1]，越界响亮报错、不 clamp。
 
 use serde_json::Value;
 
@@ -56,10 +33,6 @@ pub struct ParsedRawOptions {
 
 impl Default for ParsedRawOptions {
     fn default() -> Self {
-        // 导入缺省与 DevelopOptions::default 的区别只在高光档位与基调：
-        // 新导入缺省 chroma（第五包）与 tone=standard（Y-03），而 develop()
-        // 的库级缺省保持 Floor / Off——旧记录/旧调用方的像素口径不许被
-        // 缺省值偷偷改掉。
         let develop = DevelopOptions {
             highlight: HighlightMode::Chroma,
             tone: ToneMode::Standard,
@@ -81,9 +54,6 @@ pub struct ImportPlan {
     pub warnings: Vec<String>,
     pub options: ParsedRawOptions,
     /// 本次导入解析出的镜头校正计划（record 里 applied profile 的
-    /// 孪生体）：导入期若要立即出图，用它调 `develop_with_lens`；
-    /// 取图期则凭 record 的 profile 重建（`lens::plan_from_applied`），
-    /// 两条路同源同值。
     pub lens_plan: Option<LensCorrectionPlan>,
 }
 
@@ -101,7 +71,6 @@ const RAW_OPTION_KEYS: [&str; 9] = [
 ];
 
 /// 解析并校验 `raw_options`（设计 5.6 参数表）：枚举外／越界／类型不对
-/// 一律 `InvalidOption` 逐项指明，不 clamp、不静默取舍。
 pub fn parse_raw_options(raw_options: Option<&Value>) -> Result<ParsedRawOptions> {
     let mut parsed = ParsedRawOptions::default();
     let Some(value) = raw_options else {
@@ -151,9 +120,6 @@ pub fn parse_raw_options(raw_options: Option<&Value>) -> Result<ParsedRawOptions
         };
         parsed.develop.pre_exposure_ev = ev as f32;
     }
-    // 预览档（C1-b，期 2）：导入即按预览档落账时用——record 会记
-    // developed_max_edge，此后每次取图都按预览档重展开（要成品
-    // 须以全档重新导入/改档，不许拿预览记录冒充全档）。
     if let Some(edge) = object.get("preview_max_edge") {
         let Some(edge) = edge.as_u64() else {
             return Err(RawError::InvalidOption(format!(
@@ -167,8 +133,6 @@ pub fn parse_raw_options(raw_options: Option<&Value>) -> Result<ParsedRawOptions
         }
         parsed.develop.max_output_edge = Some(edge as u32);
     }
-    // 基调曲线（Y-03，⑧′）：缺省 standard（导入缺省，见 ParsedRawOptions）；
-    // `tone_strength` 的域检查由下面的 `validate()` 守（越界响亮报错、不 clamp）。
     if let Some(tone) = object.get("tone") {
         parsed.develop.tone = match tone.as_str() {
             Some("off") => ToneMode::Off,
@@ -210,10 +174,6 @@ pub fn parse_raw_options(raw_options: Option<&Value>) -> Result<ParsedRawOptions
             parsed.lens_override = Some(text.to_string());
         }
     }
-    //
-    // ⚠ 只判**显式写过**的 `off`：`lens_correction` 缺省就是 `Off`（D5 定版），
-    // 而「只给 `lens_override`」正是第四包的手动点名路径（`lens_pkg4.rs:208` 断言
-    // 要和我们对齐」那条）。
     let explicit_off = object.get("lens_correction").and_then(|v| v.as_str()) == Some("off");
     if explicit_off && parsed.lens_override.is_some() {
         return Err(RawError::InvalidOption(format!(
@@ -238,16 +198,11 @@ pub fn parse_raw_options(raw_options: Option<&Value>) -> Result<ParsedRawOptions
 }
 
 /// 由解码产物 + 已解析参数组装导入计划。
-///
-/// record 的生效量（重归一化 WB 乘子／色彩链 α／Baseline 缺省）与 `develop`
-/// 走同一批函数现算，保证「导入期落账的 record」与「取图期按 record 重展开」
-/// 逐字段一致（判据在集成测试里对账）。
 pub fn plan_import(decoded: &DecodedRaw, raw_options: Option<&Value>) -> Result<ImportPlan> {
     plan_import_with_db(decoded, raw_options, None)
 }
 
 /// 同 `plan_import`，但镜头库可由调用方注入（测试与外挂部署用）：
-/// `db = None` 时用进程生效库（打包子集 + `YANSHI_LENSFUN_DIR` 外挂）。
 pub fn plan_import_with_db(
     decoded: &DecodedRaw,
     raw_options: Option<&Value>,
@@ -256,16 +211,11 @@ pub fn plan_import_with_db(
     let options = parse_raw_options(raw_options)?;
     let frame = &decoded.frame;
     let mut warnings = decoded.notes.clone();
-    // 生效量与 develop 同源现算（同一批函数、同一份帧）。
     let multipliers = renormalized_wb_multipliers(frame)?;
     let neutral = as_shot_neutral(frame)?;
     let mut color_notes = Vec::new();
     let composite = composite_color_matrix(&frame.color_matrices, neutral, &mut color_notes)?;
     warnings.extend(color_notes);
-    // Y-05：wb=auto 不再在此警告「等同 as_shot」——显影本身仍用 as-shot
-    // 乘子，但自动估计已由导入期（import_image）落成缺省白平衡对象，
-    // 估计事实（锚点数/(T, Ti)/跳过原因）由导入响应回显；本计划只组
-    // 装 record，不再替导入期背「等同」的说法。
     let baseline = match frame.baseline_exposure_ev {
         Some(ev) => ev,
         None => {
@@ -276,7 +226,6 @@ pub fn plan_import_with_db(
         }
     };
     let meta = raw_meta(decoded);
-    // 镜头解析（第四包）：off 只落痕；auto/override 走完整解析。
     let (lens_match, applied, lens_plan) = resolve_lens(
         decoded,
         &meta,
@@ -307,14 +256,6 @@ pub fn plan_import_with_db(
 }
 
 /// 镜头解析总入口：返回 (lens_match 标签, 落账 profile, 执行 plan)。
-///
-/// 优先级与状态机（设计 5.9 定版）：
-///   命中后仍以文件自带校正逐项优先（手动只定镜头身份，不覆盖文件
-///   已声明的校正——那是相机厂对这支镜头的逐项裁决）。
-///   优先、库补其余项；只有文件项、库未命中时同样成 plan，
-///   lens_match 记 "matched"、出处记 file_opcode（五态里没有
-///   「file」态，像素上确有校正生效时不许记 unmatched 骗人）。
-///   db_unavailable + warning，不阻断导入（沿用第二包口径）。
 #[allow(clippy::too_many_arguments)]
 fn resolve_lens(
     decoded: &DecodedRaw,
@@ -337,7 +278,6 @@ fn resolve_lens(
         }
         return Ok((Some("off".to_string()), None, None));
     }
-    // 生效库：注入优先，否则进程库（子集保底 + 外挂合并）。
     let owned_db;
     let db: &LensDb = match db {
         Some(db) => db,
@@ -352,7 +292,6 @@ fn resolve_lens(
     let has_file_items = file
         .map(|f| f.warp_sets.is_some() || f.vignette_k.is_some())
         .unwrap_or(false);
-    // 镜头身份：override 手动点名，或 EXIF 自动匹配。
     let manual = options.lens_override.is_some();
     let found = if let Some(name) = &options.lens_override {
         match lens_db::find_lens_by_name(db, name) {
@@ -395,7 +334,6 @@ fn resolve_lens(
         ));
         return Ok((Some("unmatched".to_string()), None, None));
     }
-    // 逐项合并：文件项在场即该项归文件，库只补缺项（防重复校正）。
     let exif = decoded.file_meta.lens_exif.clone().unwrap_or_default();
     let resolution = found.and_then(|(entry, _)| lens::resolve_lensfun(entry, &exif));
     let (entry, via) = found.unzip();
@@ -463,7 +401,6 @@ fn resolve_lens(
             );
         }
     }
-    // 画幅换算 s = C_cal / C_img：两端齐备才算，缺一端按 1 并留痕。
     let (crop_ratio, crop_assumed) = match (entry.and_then(|e| e.cropfactor), decoded.crop_factor) {
         (Some(cal), Some(img)) if img > 0.0 => (cal / img, false),
         _ => (1.0, entry.is_some()),
@@ -496,8 +433,6 @@ fn resolve_lens(
         || tca.is_some()
         || vignetting_pa.is_some();
     if !any_item {
-        // 匹配到了镜头（或文件只有不执行项）但三项皆空：如实落账，
-        // 不许拿空 profile 冒充校正过。
         warnings.push(
             "镜头校正无任何可执行标定项（库条目无标定/模型不受支持，文件亦无自带校正），\
              本次未施加校正"
@@ -519,7 +454,6 @@ fn resolve_lens(
     });
     if let Some(e) = entry {
         if e.center.is_some() {
-            // <center> 光心偏移本阶段不消费（设计定版）：回显里如实标注。
             sources["center"] = serde_json::json!("ignored");
         }
     }
@@ -557,8 +491,6 @@ fn resolve_lens(
         &matched_via,
         res.map(|r| r.focal_mm_effective).or(exif.focal_mm),
     );
-    // 自动裁剪 scale 在导入期按帧尺寸算定落账；develop 取图时用
-    // 同一个函数现算，两处同值（集成判据对账）。
     if let Some(warp) = &plan.warp {
         profile.crop_scale_applied = lens::auto_crop_scale(warp, width, height);
     }
@@ -582,8 +514,6 @@ mod tests {
         assert_eq!(parsed.develop.pre_exposure_ev, 0.0);
         assert_eq!(parsed.lens_correction, LensCorrection::Off);
         assert_eq!(parsed.lens_override, None);
-        // Y-03：导入缺省 tone=standard / strength=1.0；结构体缺省
-        // 仍是 Off（N5），两者分清。
         assert_eq!(parsed.develop.tone, ToneMode::Standard);
         assert_eq!(parsed.develop.tone_strength, 1.0);
         assert_eq!(DevelopOptions::default().tone, ToneMode::Off);

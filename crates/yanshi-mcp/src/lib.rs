@@ -1,38 +1,4 @@
 //! # 偃师 Yanshi MCP stdio 服务器
-//!
-//! 把 [`yanshi_server`] 的工具协议层暴露给 Agent（设计文档 3 章协议、10 章工具、12.7 鉴权）。
-//!
-//! - **传输**：MCP stdio —— 每行一个 JSON-RPC 2.0 消息（本地进程，豁免鉴权）。
-//! - **方法**：`initialize`、`tools/list`、`tools/call`、`ping`；
-//!   `notifications/initialized` 等通知不回复。
-//! - **通道分工**（6.7）：stdio 统一走「提交 + 轮询」，不做推送；Agent 用
-//!   `get_job` / `get_render_status` / `get_log` 轮询。
-//! - **profile**（10.2）：`--profile core,annotation,semantic` 控制注册的工具集。
-//!
-//! ```
-//! use std::io::Cursor;
-//! use yanshi_mcp::{serve, McpOptions};
-//!
-//! let mut input = Vec::new();
-//! input.extend_from_slice(
-//!     br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#
-//! );
-//! input.push(b'\n');
-//! input.extend_from_slice(br#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
-//! input.push(b'\n');
-//!
-//! let mut output = Vec::new();
-//! // **资产目录要显式给** ✓（B3：`Server::new` 在找不到资产时失败 ✓）——
-//! // rustdoc 把示例拷到临时目录下跑 ⇒ 可执行文件旁的候选全 miss ⇒
-//! // 只剩这里给的仓库资产目录能命中 ✓。
-//! let mut options = McpOptions::default();
-//! options.assets_dir =
-//!     Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
-//! serve(Cursor::new(input), &mut output, options).unwrap();
-//! let text = String::from_utf8(output).unwrap();
-//! assert!(text.contains("\"protocolVersion\""));
-//! assert!(text.contains("\"tools\""));
-//! ```
 
 use serde_json::{json, Value};
 use std::io::{BufReader, Read, Write};
@@ -69,7 +35,6 @@ pub struct McpOptions {
     /// 资产目录（`--assets-dir` / `YANSHI_ASSETS_DIR` / 缺省 `"assets"`）——
     pub assets_dir: Option<std::path::PathBuf>,
     /// **这条路径是不是用户真的给过的** ✓（`--assets-dir` / `YANSHI_ASSETS_DIR` ✓，不是缺省 `"assets"` ✓）：
-    /// 缺省值即使在当前目录存在但缺 `brushes/` / `textures/` 子目录，也**不**触发
     pub assets_dir_explicit: bool,
     /// 默认文档 id（工具参数里的 `doc_id` 优先）。
     pub doc_id: String,
@@ -80,15 +45,12 @@ pub struct McpOptions {
     /// 启用的 profile。
     pub profiles: Vec<Profile>,
     /// 是否等待渲染（`wait_for_render`，6.7）。
-    ///
-    /// 它保证返回时该原子 `rendered == true` 且 `job_status == "committed"` ✓。
     pub wait_for_render: bool,
     /// 等待预算（毫秒）。
     pub wait_budget_ms: u64,
     /// 是否在 `tools/call` 结果里内嵌图像（≤512px）。
     pub inline_images: bool,
     /// **★ 是否监视 `--root/docs/*/atoms.jsonl`（`--watch`，默认 false ✗）★**
-    ///
     pub watch: bool,
 }
 
@@ -101,7 +63,6 @@ impl Default for McpOptions {
             doc_id: "default".to_owned(),
             width: 1024,
             height: 1024,
-            // 作为和 ALL 区分，ALL 包含系统所有功能和工具，default 只包含常用的」✓）：
             profiles: Profile::DEFAULT.to_vec(),
             wait_for_render: true,
             wait_budget_ms: 500,
@@ -169,7 +130,6 @@ impl McpOptions {
                         .map_err(|_| "--wait-budget 必须是整数".to_owned())?
                 }
                 "--no-inline-images" => options.inline_images = false,
-                // `--list-tools` 由 main 处理；这里接受以免被当成未知参数。
                 "--list-tools" => {}
                 other => return Err(format!("未知参数 {other}")),
             }
@@ -225,12 +185,9 @@ pub struct Server {
 
 impl Server {
     /// 以选项构造（文件存储失败时回退内存并给出警告；**写锁冲突例外**，P-13：
-    ///
-    /// 返回的错误信息就是 `resolve_assets_dir` 的注记串（含找过的路径 ✓）。
     pub fn new(options: McpOptions) -> Result<Self, String> {
         let settings = DocumentSettings::default();
         let workspace = match &options.root {
-            //
             Some(root) => match Workspace::with_file_store(root.clone(), settings.clone()) {
                 Ok(workspace) => workspace,
                 Err(err) if err.code == yanshi_core::ErrorCode::Conflict => {
@@ -246,7 +203,6 @@ impl Server {
             },
             None => Workspace::in_memory(settings),
         }
-        // **这条正是"MCP 与 Web 都要能用"的落法** ✓ —— 两边都经**工具层** ✓ ⇒ 结果一致 ✓。
         .with_assets_dir(match yanshi_server::service::resolve_assets_dir(
             options.assets_dir.clone(),
             options.assets_dir_explicit,
@@ -301,22 +257,16 @@ impl Server {
     }
 
     /// 工具清单（不建工作区、不解析资产目录；`--list-tools` 用）。
-    ///
-    /// **为什么单列** ✓：`--list-tools` 只列工具名 ⇒ 不该因为资产目录找不到而失败 ✓
     pub fn tools_list_for(profiles: &[Profile]) -> Value {
         ToolRegistry::with_profiles(profiles).tools_list_json()
     }
 
     /// 工具清单（`tools/list`，带查询）。
-    ///
-    /// 查询参数见 `ToolsListQuery`（`q`／`profile`／`limit`／`offset`，全可选）。
-    /// **全不传时输出与 `tools_list` 逐字节相同**（不加 `total`）——老客户端不受影响。
     pub fn tools_list_filtered(&self, query: &ToolsListQuery) -> Value {
         self.registry.tools_list_filtered(query)
     }
 
     /// 工具清单（`tools/list`）。
-    ///
     pub fn tools_list(&self) -> Value {
         self.registry.tools_list_json()
     }
@@ -327,7 +277,6 @@ impl Server {
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        // 通知（无 id）不回复。
         if id.is_none() || method.starts_with("notifications/") {
             return None;
         }
@@ -336,8 +285,6 @@ impl Server {
 
         let response = match method {
             "initialize" => {
-                // **P-11（paint-fix-p3）**：重复 initialize 只加一条 note，不改变行为 ——
-                // 按 MCP 规范重连后重发 initialize 的合法客户端不能被报错打断。
                 let already = self.initialized;
                 self.initialized = true;
                 let mut result = json!({
@@ -356,8 +303,6 @@ impl Server {
             }
             "ping" => Ok(json!({})),
             "tools/list" => match ToolsListQuery::from_json(&params) {
-                // **查询参数非法是调用方错误**（不是静默忽略）：按 JSON-RPC 惯例
-                // 报 `INVALID_PARAMS`（-32602）并说清原因。
                 Ok(query) => Ok(self.tools_list_filtered(&query)),
                 Err(message) => Err((error_code::INVALID_PARAMS, message)),
             },
@@ -405,21 +350,15 @@ impl Server {
             ));
         }
 
-        // 文档：参数 doc_id 优先，其次 CLI 默认值。
         let doc_id = arguments
             .get("doc_id")
             .and_then(Value::as_str)
             .unwrap_or(&self.options.doc_id)
             .to_owned();
-        // **自己建文档的工具不替它预建** ✗（真实缺陷 ✓ 2026-10-06 ✓）：
-        // `open_or_create` 参数里的 `doc_id` ✓ ⇒ `new_document` 想建的"全新 id"到工具里
-        // **已经存在** ✗ ⇒ 工具走"打开"分支 ✓ ⇒ 尺寸被丢掉（实测恒 1024×1024 ✗），
-        // 判据由工具自己声明 ✓（`ToolSpec::creates_own_document` ✓）—— 一处定义 ✓。
         let pre_create = !self
             .registry
             .get(name)
             .is_some_and(|spec| spec.creates_own_document());
-        // **只读工具不替调用方建文档** ✓（第 636 轮；外部 `report.md` 的 D10 ✓）
         if pre_create
             && self.workspace.document(&doc_id).is_none()
             && doc_id != self.options.doc_id
@@ -444,7 +383,6 @@ impl Server {
             }
         }
 
-        // 现在：只要这次调用**显式**给了 `doc_id` ✓（`new_document` ✓、或任何带该参数的工具 ✓），
         if arguments.get("doc_id").and_then(Value::as_str).is_some() {
             self.options.doc_id = doc_id.clone();
         }
@@ -485,7 +423,6 @@ impl Server {
         )
         .with_owner(true)
         .with_wait_for_render(self.options.wait_for_render, self.options.wait_budget_ms)
-        // **告诉工具层"这个面是什么"** ✓：`collect_diagnostics` 的 build/config/extra 全从这里来 ✓
         .with_diagnostics_facts(facts);
 
         let mut result = self.registry.call(&mut context, name, &arguments);
@@ -529,7 +466,6 @@ fn tool_error(response: &Value) -> Value {
 }
 
 /// 采集诊断时要抹掉的机密值（环境里的密钥都要洗掉 ✓）。
-///
 fn diagnostics_secrets() -> Vec<String> {
     let mut secrets = Vec::new();
     for key in [
@@ -548,15 +484,6 @@ fn diagnostics_secrets() -> Vec<String> {
 }
 
 /// 把工具返回的 JSON 包装成 MCP `tools/call` 结果。
-///
-/// 7.5 的工具返回默认是 URL；当结果里带 `image`（小尺寸预览）时额外发一条
-/// MCP `image` content，避免 Agent 无法 fetch 任意 URL。
-///
-/// 失败信封的结构化回执（报告 #4）：`isError` 为真时（即回执顶层 `ok` 为
-/// false；A6 方案 ①：`ok` 即全成），结果里另带 `structuredContent`，内容与
-/// text 块是同一份回执 JSON。调用方不要只读 `isError` 就丢弃回执：取
-/// `result["structuredContent"]["all_ok"]` / `["failed_calls"]` 即可结构化地
-/// 拿到失败详情；text 块保留不动，老客户端行为不变。成功时不带此字段。
 pub fn tool_result(value: Value, inline_images: bool) -> Value {
     let is_error = value.get("ok").and_then(Value::as_bool) == Some(false);
     let mut content = Vec::new();
@@ -653,15 +580,12 @@ pub fn tool_result(value: Value, inline_images: bool) -> Value {
     content.insert(0, json!({"type": "text", "text": text_value.to_string()}));
     let mut result = json!({"content": content, "isError": is_error});
     if is_error {
-        // 失败信封的结构化回执（报告 #4）：与 text 块同一份回执 JSON，
-        // 供调用方直接取字段，不必解析 text 字符串。成功时不带此字段。
         result["structuredContent"] = text_value;
     }
     result
 }
 
 /// **P-20：父死子死** ✓ —— `serve` 起始拉一个看门线程 ✓。
-///
 #[cfg(unix)]
 fn spawn_parent_watchdog() {
     let parent = std::os::unix::process::parent_id();
@@ -680,13 +604,6 @@ fn spawn_parent_watchdog() {
 }
 
 /// 从已缓冲的行前缀里取出顶层 JSON-RPC `id`（超限行错误回执用）。
-///
-/// 无报错的静默挂起（2026-10-29 成本重测实测：65,400 字节过、65,700 字节挂）。
-/// 但真实请求的 id 总在行首（`{"jsonrpc":"2.0","id":…,"method":…,"params":…}`），
-/// **只认深度 1 的 `id` 键**：params 里嵌套的 `id` 不是请求 id，拿它当回执 id 会把
-/// 找不到（无 id / 垃圾行 / 值不完整 / 整数溢出）时返回 None，调用方回 null，与旧行为一致。
-/// 残留口径：id 在 64 KiB 之后才出现时（params 写在 id 前面）仍回 null——盖它的办法
-/// 在客户端（null id 错误也当报错处理），见包说明。
 fn top_level_request_id(prefix: &[u8]) -> Option<Value> {
     fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
         while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
@@ -879,17 +796,11 @@ pub fn serve<R: Read, W: Write>(
         }
     }
     let mut reader = BufReader::new(reader);
-    //     （码 -32600，文案说清 65536 上限与"拆成更小的 batch"），serve 继续循环、不退出
-    //     （P-1，paint-fix-p3）；排空本身另设丢弃上限，行尾一直不来才返回 Err
-    //     （`mcp_line_cap`）。
     const MAX_LINE: usize = 64 * 1024;
-    // **P-1（paint-fix-p3）**：超限行的丢弃上限 —— 排空剩余字节时行尾一直不来也不能无限等；
-    // 超过该量仍无行尾时返回 Err（进程退出，旧行为只留给这种病态输入）。
     const MAX_DISCARD: usize = 1024 * 1024;
     loop {
         let mut bytes: Vec<u8> = Vec::new();
         let mut one = [0u8; 1];
-        // 超限行：已越过上限，不再攒字节，只数丢掉的量。
         let mut over_limit = false;
         let mut discarded: usize = 0;
         loop {
@@ -917,8 +828,6 @@ pub fn serve<R: Read, W: Write>(
                 break;
             }
             if bytes.len() > MAX_LINE {
-                // **P-1**：超限不再 return Err 杀进程 —— 排空该行剩余字节，
-                // 写一条 JSON-RPC 错误回执，然后继续循环；上限本身不变。
                 over_limit = true;
             }
         }
@@ -926,7 +835,6 @@ pub fn serve<R: Read, W: Write>(
             break;
         }
         if over_limit {
-            // 取不到（无 id / 垃圾行）时仍回 null，与旧行为一致。
             let reply_id = top_level_request_id(&bytes).unwrap_or(Value::Null);
             let response = json!({
                 "jsonrpc": "2.0",
@@ -1006,8 +914,6 @@ mod tests {
 
         let response = call(&mut server, 2, "tools/list", json!({}));
         let tools = response["result"]["tools"].as_array().unwrap();
-        // **不要硬编码工具数量** ✗ —— 本轮新增 `replace_object_data` 时，
-        // 这里写死的 27 直接让测试变红 ✓，而它真正想守的是"MCP 暴露的工具与注册表一致" ✓。
         let registry: Vec<String> =
             yanshi_server::ToolRegistry::with_profiles(yanshi_server::Profile::DEFAULT.as_ref())
                 .tools()
@@ -1045,7 +951,6 @@ mod tests {
         ] {
             assert!(names.contains(&expected), "缺少 {expected}: {names:?}");
         }
-        // 输入 schema 是合法 JSON Schema。
         let schema = &tools[0]["inputSchema"];
         assert_eq!(schema["type"], "object");
         assert!(schema["properties"].is_object());
@@ -1054,7 +959,6 @@ mod tests {
     #[test]
     fn yanshi_help_returns_full_contracts_and_topic_guides() {
         let mut server = server();
-        // names → 完整契约：与 HTTP 详情同一形状（名字 + 完整 summary + 完整 inputSchema + 示例）。
         let result = text_of(&tool(
             &mut server,
             "yanshi_help",
@@ -1078,7 +982,6 @@ mod tests {
             result["tools"][0].get("example").is_some(),
             "完整契约必须带 example：{result}"
         );
-        // 同一工具在 tools/list 里的精简条目必须更短（无 example、description 是摘要）。
         let listed = call(&mut server, 2, "tools/list", json!({}));
         let slim = listed["result"]["tools"]
             .as_array()
@@ -1096,7 +999,6 @@ mod tests {
                 < serde_json::to_string(&result["tools"][0]).unwrap().len(),
             "清单条目必须严格短于完整契约"
         );
-        // topic → 指引。
         let guide = text_of(&tool(&mut server, "yanshi_help", json!({"topic": "photo"})));
         assert_eq!(guide["ok"], json!(true), "topic=photo 应成功：{guide}");
         assert_eq!(guide["topic"], json!("photo"));
@@ -1104,11 +1006,6 @@ mod tests {
             !guide["tools"].as_array().unwrap().is_empty(),
             "photo 组指引不能为空"
         );
-        // 未知名字 → 工具级错误回执（isError，不静默跳过）。协议层 JSON-RPC
-        // 错误只用于 tools/call 本身的问题（缺 name、arguments 不是对象、调了
-        // 注册表里没有的工具名）；yanshi_help 收到、再对 `names` 里的未知名
-        // 报错，是工具执行错，按 MCP 约定走 isError 回执（回执里带
-        // `reference_not_found` 与最接近的候选）。
         let response = call(
             &mut server,
             3,
@@ -1148,7 +1045,6 @@ mod tests {
     #[test]
     fn end_to_end_draw_render_and_poll() {
         let mut server = server();
-        // 文档按需创建。
         let document = text_of(&tool(&mut server, "get_document", json!({})));
         assert_eq!(document["width"], json!(32));
         assert_eq!(document["head_seq"], json!(1));
@@ -1175,7 +1071,6 @@ mod tests {
         ));
         assert_eq!(stroke["dirty_kind"], json!("geometry"));
 
-        // 显式区域渲染（含内嵌图像）。
         let render = tool(
             &mut server,
             "render_region",
@@ -1187,7 +1082,6 @@ mod tests {
         assert_eq!(render["content"][1]["type"], json!("image"));
         assert_eq!(render["content"][1]["mimeType"], json!("image/png"));
 
-        // 渲染状态与日志轮询（stdio 不做推送，6.7）。
         let status = text_of(&tool(
             &mut server,
             "get_render_status",
@@ -1249,7 +1143,6 @@ mod tests {
             "未实现的语义工具不注册"
         );
 
-        // 标注流：创建 → 列表 → 解决。
         let created = text_of(&tool(
             &mut server,
             "create_annotation",
@@ -1300,7 +1193,6 @@ mod tests {
             .collect();
         assert_eq!(matching.len(), 2, "batch 内原子共享变更集");
 
-        // 嵌套 batch 被拒绝。
         let nested = tool(
             &mut server,
             "batch",
@@ -1326,7 +1218,6 @@ mod tests {
             "draw_stroke",
             json!({"layer_id": "layer_1", "data": {"points": [[2.0, 2.0], [8.0, 8.0]], "size": 3.0}}),
         );
-        // 重型原子：declare_head（6.5）——`--no-wait` 下立即返回 job_pending。
         let log = text_of(&tool(&mut server, "get_log", json!({})));
         let first_atom = log["atoms"][0]["atom_id"].as_str().unwrap().to_owned();
         let head = text_of(&tool(
@@ -1344,7 +1235,6 @@ mod tests {
         assert_eq!(job["status"], json!("submitted"));
         assert_eq!(job["terminal"], json!(false));
 
-        // 渲染水位不推进，Agent 用 get_render_status 轮询。
         let status = text_of(&tool(
             &mut server,
             "get_render_status",
@@ -1352,7 +1242,6 @@ mod tests {
         ));
         assert_eq!(status["rendered"], json!(false));
 
-        // 显式渲染后 job 完成、水位推进。
         let render = tool(
             &mut server,
             "render_region",
@@ -1459,10 +1348,8 @@ mod tests {
     }
 
     /// P-13（paint-fix-p7）：写锁冲突时 `Server::new` 必须**启动失败**，不回退内存。
-    ///
     #[test]
     fn write_lock_conflict_fails_startup_instead_of_falling_back_to_memory() {
-        // 一个还活着的子进程的 pid：写进锁文件，模拟另一进程持有这个 root。
         let mut child = std::process::Command::new("sleep")
             .arg("30")
             .spawn()
@@ -1494,7 +1381,6 @@ mod tests {
     }
 
     /// P-11（paint-fix-p3）：重复 initialize 只加 note，不改变行为 ——
-    /// 两次与三次 initialize 之后 batch 全部成功，fail_count 是 0。
     #[test]
     fn repeated_initialize_only_adds_a_note_and_batch_still_works() {
         let mut server = server();
@@ -1528,7 +1414,6 @@ mod tests {
             "第三次 initialize 同样只加 note：{third}"
         );
 
-        // 两次与三次 initialize 之后 batch 全部成功。
         tool(&mut server, "create_layer", json!({"layer_id": "layer_1"}));
         let batch = text_of(&tool(
             &mut server,
@@ -1548,7 +1433,6 @@ mod tests {
         );
         assert_eq!(batch["count"], json!(3));
         assert_eq!(batch["fail_count"], json!(0));
-        // 建文档 1 个原子 + 建层 1 个原子 + 3 笔 = 5 个原子。
         let log = text_of(&tool(&mut server, "get_log", json!({})));
         assert_eq!(
             log["count"],
@@ -1579,7 +1463,6 @@ mod tests {
         assert_eq!(text_receipt["ok_count"], json!(1));
         assert_eq!(text_receipt["fail_count"], json!(1));
         assert_eq!(text_receipt["failed_calls"].as_array().unwrap().len(), 1);
-        // 结构化回执：与 text 块同一份 JSON，可直接取字段，不必解析字符串。
         let structured = &result["structuredContent"];
         assert!(
             structured.is_object(),
@@ -1591,12 +1474,10 @@ mod tests {
             structured, &text_receipt,
             "structuredContent 应与 text 块同一份回执"
         );
-        // 其余笔照常落上：好笔的原子在回执里。
         assert!(
             !text_receipt["atom_ids"].as_array().unwrap().is_empty(),
             "好笔应照常落上：{text_receipt}"
         );
-        // 失败原因应是整条在画布外（不是笔刷找不到之类别的错误）。
         let failed_entry = serde_json::to_string(&structured["failed_calls"][0]).unwrap();
         assert!(
             failed_entry.contains("外面"),

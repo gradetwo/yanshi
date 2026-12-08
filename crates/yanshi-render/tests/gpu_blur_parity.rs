@@ -1,6 +1,3 @@
-//
-//
-//
 #![cfg(feature = "gpu")]
 use yanshi_render::buffer::Buffer;
 use yanshi_render::color::srgb_encode_table;
@@ -87,7 +84,6 @@ fn gpu_gaussian_blur_matches_cpu() {
 }
 
 /// **★★★ A/B：GPU 高斯模糊相对 CPU 的**真实加速比**（**多轮 ＋ min／median／max ✓）✗ ★★★**
-///
 #[test]
 #[ignore = "基准：用 --ignored 显式运行"]
 fn gpu_blur_speedup_versus_cpu() {
@@ -159,9 +155,6 @@ fn gpu_blur_speedup_versus_cpu() {
 }
 
 /// **★★★ 判据：超预算 ⇒ **自适应降级**（**快速回退 ✓）✗ ★★★**（**第 706 轮 ✓）
-///
-///   **∴ ① 预算 ＝ 0 ms ⇒ **∴ 一次调用后**必然降级** ✓
-///       ＋ **∴ ③ 反向**（**预算极大 ⇒ **∴ 不降级 ✓）⇒ **∴ 即**变异检验** ✓ ★
 #[test]
 fn an_over_budget_blur_degrades_to_the_cpu() {
     let lut = srgb_encode_table();

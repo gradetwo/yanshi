@@ -1,10 +1,4 @@
 //! **从 `yanshi-brush-wasm` 照抄过来的笔刷预览内核** ✓（(A)③：让**一份**实现同时服务服务端与浏览器 ✓）。
-//!
-//! **纪律** ✓：这里是**照抄**，**不改语义** ✗ —— 改语义就等于造出**第三份实现** ✓，
-//! 而那正是本项要消灭的东西 ✓。C-ABI 那层（`#[no_mangle]` 的六个导出 ✓）**没有搬** ✓ ——
-//! 绑定生成（wasm-bindgen）会接管内存管道 ✓（见第 189 轮 ✓）。
-//!
-//! 与门面的唯一差别 ✓：可见性（`pub(crate)` ✓，供 `lib.rs` 里的 bindgen 方法调用 ✓）。
 #![allow(dead_code)]
 
 use serde::Deserialize;
@@ -64,7 +58,6 @@ pub(crate) struct PaintRequest {
     /// 要**读回**的文档区域 ✓（输出就是这块的 `w*h*4` 字节 ✓）。
     region: Region,
     /// **底图**（第 209 轮）：目标区域现有的像素 ✓，行优先 RGBA8 ✓。
-    ///
     base: Option<Base>,
 }
 
@@ -77,7 +70,6 @@ pub(crate) struct Base {
 }
 
 /// **颜色 → HSV** ✓（与服务端 `brush_color_to_hsv` 同一条数学 ✓）。
-///
 pub(crate) fn colour_to_hsv(colour: &Colour) -> (f32, f32, f32) {
     yanshi_render::color::rgb_to_hsv(colour.r, colour.g, colour.b)
 }
@@ -97,10 +89,6 @@ pub(crate) fn configure(mut brush: hokusai::Brush, request: &PaintRequest) -> ho
         );
     }
     if let Some(colour) = request.color.as_ref() {
-        // **alpha 收下但不用它改不透明度** —— 与**服务端逐字一致**：服务端的 `paint_brush`
-        // 只把颜色的 H/S/V 喂给引擎、**忽略 alpha**；这里若拿 alpha 去覆盖不透明度，
-        // 就会与服务端分歧（判据 `scripts/wasm-brush-parity.mjs` 会红）。
-        // 所以显式读一次并写明理由：**既不是悄悄忽略，也不制造分歧**。
         let _alpha_like_the_server = colour.a;
         let (hue, sat, value) = colour_to_hsv(colour);
         brush.set(
@@ -134,8 +122,6 @@ pub(crate) fn stamp(
     surface: &mut hokusai::tile_mem::MemSurface,
     points: &[[f64; 3]],
 ) -> usize {
-    //   **问题**：原来只有服务端的 `prime_stroke_total_length` 算它，**wasm 侧没有**
-    //   **修法**：调 `yanshi_core::stroke_length::total_length`（与服务端**同一个函数**）
     let tuple_points: Vec<(f64, f64, f64)> = points.iter().map(|p| (p[0], p[1], p[2])).collect();
     state.stroke_total_length = yanshi_core::stroke_length::total_length(&tuple_points);
     const STEP_SECONDS: f64 = 0.01;
@@ -281,7 +267,6 @@ pub(crate) fn paint(request_json: &str) -> Result<Vec<u8>, String> {
 }
 
 /// **可选平滑** ✓ —— 与服务端 `brush_stroke.smooth` **同一条实现** ✓
-///
 pub(crate) fn smooth_points_json(points_json: &str) -> Result<Value, String> {
     let raw: Vec<[f64; 3]> =
         serde_json::from_str(points_json).map_err(|error| format!("点列不是合法 JSON：{error}"))?;

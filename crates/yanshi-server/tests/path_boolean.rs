@@ -1,22 +1,10 @@
 //! `path_edit` 的 `boolean`（设计 792 的最后一个算子 ✓）。
-//!
-//! **设计只给了名字 ⇒ 记录选择** ✓：模式由参数给出（`union`/`intersect`/`subtract`/`xor` ✓）——
-//! 四种运算显然都需要 ✓，与其发明四个工具名 ✗ 不如一个工具加一个模式 ✓；
-//! 来源可以是路径 ✓、笔迹 ✓ 或既有多边形形状 ✓；结果落成**形状对象** ✓（多环就多个 ✓）；
-//! 新建结果 + tombstone 两个输入 ✓，**全部一个变更集** ✓ ⇒ 一次可撤回 ✓。
-//!
-//! **退化输入明确报错** ✓（交点在顶点上 ✓、共线重叠 ✓、零面积 ✓）—— 几何层**拒绝** ✓，
-//! 错误原文直接回给调用方 ✓。**绝不给出"看起来对、其实错"的多边形** ✗。
-//!
-//! 断言里的面积**从几何推导** ✓（容斥原理 ✓），不写死"结果多边形应该长什么样" ✗。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_bool", "human:1", "session:test")

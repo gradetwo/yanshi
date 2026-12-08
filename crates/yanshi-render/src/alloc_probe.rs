@@ -1,15 +1,4 @@
 //! **★ 渲染分配的探针（DEF-03 / 内存账目的**前置条件**）★**（第 254 轮）
-//!
-//! **为什么要它**：这一题我**连续错了三次**（"每层一个全幅缓冲" ✗、"无上限 tile 缓存" ✗、
-//! 早先"import_image 1.7 GB" ✗）—— 三次都是**拿一个数字当结论**。`/health` 的聚合计数
-//! （`rss_bytes`、`cache_stats`）**回答不了**"这一帧的字节是**谁**分配的、是**新分配**还是**复用**"
-//! => 所以先加这个探针，让账目从推断变成实测。
-//!
-//! **门控**：只在 `YANSHI_ALLOC_PROBE` 开着时累加（环境变量**每进程读一次**，`OnceLock`）
-//! => **生产路径零开销** ✓（与 `brush.rs` 里 `YANSHI_RENDER_PROBE` 同一套规矩）。
-//!
-//! **口径**：只记**字节数**与**次数**，按**固定的几个分配点**分类（定长数组 ＋ 原子 => 无锁、无分配，
-//! 不会因为"记录分配"而自己产生分配 ✓）。**不记调用栈、不记地址**（那会引入锁与分配 ✓）。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -133,14 +122,6 @@ pub fn summary() -> String {
         .join("｜")
 }
 
-// ---------------------------------------------------------------------------
-//
-// 光有"哪个分配点、多少字节"还不够（第一次归因读出"256 MB / 69 次绕过池"，
-// 但**不知道是哪 69 次**）。这里用 `#[track_caller]` + `Location::caller()`
-// 把调用点的 `file:line` 也记下来。
-//
-// **开销**：只在探针**开着**时才进这张表（`Mutex<HashMap>` 只在开机时被碰）
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -156,8 +137,6 @@ pub fn record_site(point: AllocPoint, bytes: usize, file: &'static str, line: u3
         return;
     };
     let table = guard.get_or_insert_with(HashMap::new);
-    // => 用"文件 + 行号"映射成 `Box::leak` 的静态串（**只在开机时**，可接受）。
-    // 更省的做法是只记 `file`（下面两种都留：按文件聚合 + 精确到行的前 N 个）。
     let entry = table.entry(file).or_insert((0, 0));
     entry.0 += bytes as u64;
     entry.1 += 1;
@@ -197,15 +176,12 @@ mod tests {
     use super::{record, reset, snapshot, AllocPoint};
 
     /// **探针的本职**：记账要**分类准确**、**可以清零**、并且**关着的时候不许影响别的东西**。
-    /// 注意：本测试**不设环境变量**（探针多半是关的）=> 它只校验"关着时是安全的空操作"，
-    /// 以及"开了之后累加正确"（用 `YANSHI_ALLOC_PROBE` 跑一遍才算全验，见脚本）。
     #[test]
     fn probe_records_and_resets() {
         reset();
         let before = snapshot();
         record(AllocPoint::Other, 123);
         let after = snapshot();
-        // 关着时：什么都不动（生产零开销的口径）
         if std::env::var_os("YANSHI_ALLOC_PROBE").is_none() {
             assert_eq!(before, after, "探针关着时不许记账");
         } else {

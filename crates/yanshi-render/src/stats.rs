@@ -1,47 +1,14 @@
 //! **图像统计层**（期 4 D3 前置，纯函数，无 IO）：对 RGBA8 代理图算
-//! `auto_retouch` 估计器所需的全部统计量。
-//!
-//! 口径总则（设计 §5 D3）：除曝光与 WB（线性域）外，统计在显示空间
-//! （RGBA8 渲染输出）上算；线性口径参数按 §9.1 的 EOTF 换算转过去，
-//! 换算复用 `color` 模块的扩展传输对，不另写。
-//!
-//! 两个亮度定义，各自有主，不得混用：
-//! - 显示亮度：整数 Rec.601 `(299·r + 587·g + 114·b + 500) / 1000`
-//!   （与 `histogram` 模块同一公式），用于显示百分位与 clip 比；
-//! - 线性亮度：解码后 Rec.709（0.2126/0.7152/0.0722），用于曝光估值。
-//!
-//! 百分位口径：显示侧用 256 桶下分位（与 `histogram::percentile`
-//! 同定义：最小的、累计 ≥ ⌈p/100·N⌉ 的桶）；线性侧对排序样本用
-//! 同一下分位（索引 ⌈p/100·N⌉−1）。`p` 为小数时（如 p0.1/p99.9）
-//! 同样按 ⌈p/100·N⌉ 取秩。
-//!
-//! alpha 口径：alpha == 0 的像素不参与任何统计（无颜色信息，计入
-//! 只会把黑色当内容）；半透明像素按直出 RGB 原样参与（渲染输出
-//! 的 straight 值，见调用方）。
 
 use crate::color::srgb_decode_extended;
 
 /// C1 阶段 1（S1+S2，见 C1-WB-REDESIGN.md §4.3）：白平衡锚点信号带
-/// （线性亮度，Rec.709，与 `linear_*` 同口径）——定值 [0.02, 0.5]
-/// （C1 阶段 3 标定：5 金 + 3 触点 × 27 组合反事实；下沿 0.01 添暗噪
-/// 致 beamcreek 失守、0.03 在 δ=0.16 时破 forest；上沿在 [0.40, 0.60]
-/// 不敏感）。下沿 0.02 高于 log-chromaticity 对数地板
-/// 0.005 一个量级，留信噪比裕量；上沿 0.5 避开近饱和区。这不是期 5
-/// `c2b8877` 的掩码下限（那是"在最暗集合里换一批更亮的最暗像素"），
-/// 这是"放弃最暗集合、改以色度选像素"。
 pub const WB_ANCHOR_LUMA_BAND: (f32, f32) = (0.02, 0.5);
 
 /// C1 阶段 1（S2）：Planck 前置门 δ——候选像素先过 Planck 轴距离门
-/// 再进锚点集；定值 0.12（C1 阶段 3 标定：δ=0.08 使 bathroom 召回
-/// 01242 Ti 恶化）。
-/// Planck 轴为过 D65 白点的直线近似（Q2 已决：沿用直线近似，不引
-/// CIE 1931 表；δ 标定时把近似误差算进裕量）。
 pub const WB_ANCHOR_PLANCK_DELTA: f32 = 0.12;
 
 /// C1 阶段 3：白平衡锚点参数（信号带 + Planck 门），供标定实验传参。
-/// 生产路径恒用 `WbAnchorParams::default()`（= 上述两常量），单一事实
-/// 来源仍在常量处；标定实验（`wb_calibration` 回测）用显式参数扫网格，
-/// 不改常量、不改生产行为。
 #[derive(Debug, Clone, Copy)]
 pub struct WbAnchorParams {
     /// 信号带（线性亮度，Rec.709），缺省 `WB_ANCHOR_LUMA_BAND`。
@@ -60,28 +27,16 @@ impl Default for WbAnchorParams {
 }
 
 /// C1 阶段 1：log-chromaticity 对数地板——任一通道低于此值者不算
-/// (u, v)（防对数爆炸）。
 pub const WB_ANCHOR_LOG_FLOOR: f32 = 0.005;
 
 /// C1 阶段 1：色度直方图口径——(u, v) ∈ [−5.2, 5.2]（通道 ∈
-/// [0.005, 0.75] 时比值 ∈ [1/150, 150]，ln ∈ [−5.01, 5.01]，留裕量），
 const WB_CHROMA_HIST_LO: f32 = -5.2;
 const WB_CHROMA_HIST_WIDTH: f32 = 0.001;
 const WB_CHROMA_HIST_BINS: usize = 10400;
 /// C1 阶段 1：色度散布（MAD）直方图口径——d = max(|u−u中位|, |v−v中位|)
-/// ∈ [0, 10.4]，桶宽同 0.001。
 const WB_SPREAD_HIST_BINS: usize = 10400;
 
 /// 噪声估计的校准系数 κ（期 4 D3 标定常数）。
-///
-/// 取 1.0，不取专家给的 ≈1.25——实测钉死：独立高斯噪声合成图上
-/// κ=1.25 恰好高估 25%（σ 0.03 测得 0.0377 ≈ 1.25×0.03），而本
-/// 构造按推导对独立噪声无偏（MAD×1.4826/√6 还原二阶差分的 σ，
-/// 再乘局部 Anscombe 斜率中位数还原亮度域），κ=1.0 时合成图
-/// 读数即真值。stride-3 已越过 demosaic 核支撑（≤ ±2 像素），
-/// 故不另给相关性修正；真实照片上残余的弱相关若使读数偏低，
-/// 由去噪 ×6 系数的回测标定吸收，不把偏差藏进 κ（若复核方
-/// 的 1.25 来自另一差分构造，请以该构造的推导为准，见 gradetwo 说明）。
 pub const NOISE_KAPPA: f32 = 1.0;
 
 /// 一幅 RGBA8 图的统计量（期 4 D3，供 `auto_retouch` 估计器用）。
@@ -118,12 +73,8 @@ pub struct ImageStats {
     /// 分通道 ≥ 253 的像素比（[R, G, B]）。
     pub channel_clip_high: [f32; 3],
     /// 线性亮度 p0.1（0–1 线性标度；A-03 黑点用——金黑点 ≈ 线性 p0.1，
-    /// 不是 p0.2；曝光缩放与 EOTF 均为单调变换，曝光后显示黑点 =
-    /// encode(2^ev × 本值），色阶估计直接用它，不必重排样本）。
     pub linear_p01: f32,
     /// 线性亮度 p0.2（0–1 线性标度；曝光缩放与 EOTF 均为单调变换，
-    /// 故曝光后显示黑点 = encode(2^ev × 本值），色阶估计直接用它，
-    /// 不必重排样本）。
     pub linear_p02: f32,
     /// 线性亮度 p5（0–1 线性标度）。
     pub linear_p5: f32,
@@ -134,7 +85,6 @@ pub struct ImageStats {
     /// 线性亮度 p95（0–1 线性标度）。
     pub linear_p95: f32,
     /// 线性亮度 p99（0–1 线性标度；曝光高光护栏的回退锚：P99.5 饱和或
-    /// 被孤立亮斑抬高时改用本值，见 `tools_auto` 锚点选择）。
     pub linear_p99: f32,
     /// 线性亮度 p99.5（0–1 线性标度，曝光高光护栏用）。
     pub linear_p995: f32,
@@ -145,42 +95,28 @@ pub struct ImageStats {
     /// 饱和度 p90（HSV，0–1）。
     pub saturation_p90: f32,
     /// 36 桶色相直方图（每桶 10°，S·V 加权，归一化和为 1；权重
-    /// 全零时全零）。
     pub hue_histogram: [f32; 36],
     /// 肤色代理占比（色相 [8°, 50°]、S [0.15, 0.75]、V [0.15, 0.95]；
-    /// 命名与文档都写明是**代理量**，不是肤色检测）。
     pub skin_proxy_ratio: f32,
     /// C1 阶段 1（S1+S2）：白平衡锚点像素数——信号带内过 Planck 门
-    /// 的逐像素近中性像素数（新锚点集的大小）。
     pub wb_anchor_count: usize,
     /// C1 阶段 1：信号带内像素数（锚点召回率的分母；为 0 时
-    /// `wb_anchor_inlier_ratio` 为 0）。
     pub wb_anchor_band_count: usize,
     /// C1 阶段 1：锚点召回率 = 锚点数 / 信号带内像素数（S2 前置后
-    /// 锚点集内在轴比恒高，故改记召回率；设计 §4.3）。
     pub wb_anchor_inlier_ratio: f32,
     /// C1 阶段 1：锚点集 (u, v) = (ln(R/G), ln(B/G)) 的逐轴中位
-    /// （直方图流式聚合，桶宽 0.001，中位误差 ≤ 0.0005）。
     pub wb_anchor_chroma_median: [f32; 2],
     /// C1 阶段 1：锚点集色度散布 = 锚点像素的 max(|u−u中位|,
-    /// |v−v中位|) 的中位（MAD 形态；直方图流式聚合，桶宽 0.001）。
     pub wb_anchor_chroma_spread: f32,
     /// C1 阶段 1：实际采用的信号带（回带以便复核）。
     pub wb_anchor_luma_band: (f32, f32),
     /// 暗通道均值（显示空间 min(R, G, B)/255 的均值，与
-    /// `estimate_atmospheric_light` 的 dark_mean 同定义，去雾用；
-    /// 不透明图上两者相等，透明像素口径不同：本统计跳过 alpha == 0，
-    /// 而 `estimate_atmospheric_light` 按 RGB 计入）。
     pub dark_mean: f32,
     /// 暗通道 p10（显示空间 min(R, G, B)/255 的低百分位，去雾第二证据：
-    /// 雾均匀抬起整图暗通道下沿，内容亮区只抬均值不抬下沿，故触发看
-    /// 下沿不看均值；与 `dark_mean` 同定义、同源）。
     pub dark_p10: f32,
     /// 微对比量 E：显示亮度（0–1）的平均 |Laplacian|（代理图，
-    /// clarity 估计用；边界 1 像素不参与）。
     pub micro_contrast: f32,
     /// 高频比：半径 1 高通能量 / 半径 4 高通能量（盒式模糊近似，
-    /// texture 估计用；分母为零时为 0）。
     pub hf_ratio: f32,
 }
 
@@ -231,7 +167,6 @@ impl ImageStats {
 }
 
 /// 由 256 桶求第 `p`（0 < p ≤ 100，可小数）百分位：下分位口径，
-/// 秩 = ⌈p/100·N⌉（至少 1），返回最小的累计 ≥ 秩的桶值。
 fn bucket_percentile(buckets: &[u64; 256], count: u64, p: f64) -> u8 {
     if count == 0 || p.is_nan() || p <= 0.0 || p > 100.0 {
         return 0;
@@ -248,7 +183,6 @@ fn bucket_percentile(buckets: &[u64; 256], count: u64, p: f64) -> u8 {
 }
 
 /// 由排序样本求第 `p`（0 < p ≤ 100）百分位：下分位口径，
-/// 索引 = ⌈p/100·N⌉ − 1（钳到 [0, N−1]）。
 fn sorted_percentile(sorted: &[f32], p: f32) -> f32 {
     if sorted.is_empty() || p.is_nan() || p <= 0.0 || p > 100.0 {
         return 0.0;
@@ -293,7 +227,6 @@ fn chroma_hist_index(value: f32, lo: f32, width: f32, bins: usize) -> usize {
 }
 
 /// 直方图中位（下分位口径，秩 ⌈0.5·N⌉，与 `sorted_percentile` 同约定）：
-/// 返回含中位秩的桶中心。桶宽 0.001 ⇒ 误差 ≤ 0.0005（R4 断言钉住）。
 fn histogram_median(buckets: &[u64], count: u64, lo: f32, width: f32) -> f32 {
     if count == 0 {
         return 0.0;
@@ -310,13 +243,11 @@ fn histogram_median(buckets: &[u64], count: u64, lo: f32, width: f32) -> f32 {
 }
 
 /// 对 RGBA8 像素（行优先、每像素 4 字节）算 `ImageStats`。
-/// 输入通常是长边 ≤ 1024 的代理图；不足 4 字节的尾巴不计。
 pub fn image_stats_rgba8(pixels: &[u8], width: u32, height: u32) -> ImageStats {
     image_stats_rgba8_with_params(pixels, width, height, &WbAnchorParams::default())
 }
 
 /// `image_stats_rgba8` 的标定入口：锚点信号带与 Planck 门由参数传入。
-/// 生产路径恒走 `image_stats_rgba8`（即缺省参数），与常量逐位一致。
 pub fn image_stats_rgba8_with_params(
     pixels: &[u8],
     width: u32,
@@ -329,7 +260,6 @@ pub fn image_stats_rgba8_with_params(
     if w == 0 || h == 0 {
         return stats;
     }
-    // 第一遍：逐像素累积（亮度桶、通道 clip、线性样本、HSV、暗通道）。
     let mut luma_buckets = [0u64; 256];
     let mut channel_buckets = [[0u64; 256]; 3];
     let mut linear_luma: Vec<f32> = Vec::new();
@@ -339,8 +269,6 @@ pub fn image_stats_rgba8_with_params(
     let mut skin_count = 0u64;
     let mut dark_sum = 0.0f32;
     let mut dark_channel: Vec<f32> = Vec::new();
-    // C1 阶段 1（S1+S2）：逐像素色度锚的流式聚合——只留直方图计数，
-    // 不许把全图 (u, v) 数组留在内存（设计 §4.3）。
     let mut wb_band_count = 0usize;
     let mut wb_anchor_count = 0usize;
     let mut wb_hist_u = [0u64; WB_CHROMA_HIST_BINS];
@@ -364,11 +292,6 @@ pub fn image_stats_rgba8_with_params(
         ];
         let lin_luma = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
         linear_luma.push(lin_luma);
-        // C1 阶段 1（S1+S2）：逐像素色度锚——信号带 + Planck 前置门，
-        // 双重过滤后进锚点集（两层门是"与"关系，缺一不可：贴轴的黑点
-        // 由信号带下沿筛掉，带内的有色主体由 Planck 门筛掉）。
-        // 信号带内像素计入分母（锚点召回率）；任一通道低于对数地板者
-        // 算不出 (u, v)，只计分母、不进锚点。
         if (wb.luma_band.0..=wb.luma_band.1).contains(&lin_luma)
             && lin[0] <= 0.75
             && lin[1] <= 0.75
@@ -456,9 +379,6 @@ pub fn image_stats_rgba8_with_params(
     stats.dark_mean = dark_sum / nf;
     dark_channel.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     stats.dark_p10 = sorted_percentile(&dark_channel, 10.0);
-    // C1 阶段 1（S1+S2）：锚点集统计——(u, v) 中位由直方图流式聚合；
-    // 色度散布（MAD）须先知中位，故第二遍重算 (u, v) 后取
-    // max(|u−u中位|, |v−v中位|) 的中位（同样直方图聚合，不留数组）。
     stats.wb_anchor_count = wb_anchor_count;
     stats.wb_anchor_band_count = wb_band_count;
     stats.wb_anchor_luma_band = wb.luma_band;
@@ -503,17 +423,12 @@ pub fn image_stats_rgba8_with_params(
         stats.wb_anchor_chroma_spread =
             histogram_median(&spread_hist, count, 0.0, WB_CHROMA_HIST_WIDTH);
     }
-    // 第二遍：二维量（微对比、高频比）需要行邻域，单独走。
     stats.micro_contrast = micro_contrast(pixels, w, h);
     stats.hf_ratio = hf_ratio(pixels, w, h);
     stats
 }
 
 /// 微对比量 E：显示亮度（0–1）的平均 |Laplacian|，核
-/// [0 1 0; 1 −4 1; 0 1 0]，边界 1 像素不参与；alpha == 0 者按 0 计
-/// （透明区无亮度，与统计口径一致：透明像素不参与第一遍，
-/// 但二维量按画布几何走，透明区亮度 0 会抬 E——代理图为照片层
-/// 时不透明，此分支不触发）。
 fn micro_contrast(pixels: &[u8], width: usize, height: usize) -> f32 {
     if width < 3 || height < 3 {
         return 0.0;
@@ -547,8 +462,6 @@ fn micro_contrast(pixels: &[u8], width: usize, height: usize) -> f32 {
 }
 
 /// 高频比：半径 1 高通能量 / 半径 4 高通能量。盒式模糊近似：
-/// hp1 = luma − 3×3 均值，hp4 = luma − 9×9 均值；能量 = 平方均值；
-/// 公共内区（去 4 像素边）上算；分母为零时为 0。
 fn hf_ratio(pixels: &[u8], width: usize, height: usize) -> f32 {
     if width < 9 || height < 9 {
         return 0.0;
@@ -601,19 +514,6 @@ fn hf_ratio(pixels: &[u8], width: usize, height: usize) -> f32 {
 }
 
 /// 噪声 σ̂（期 4 D3，Q2-d 改版；底稿 demosaic 后 MAD 法废止）。
-///
-/// 构造（开发期定版，见测试）：显示亮度（0–255 计数值）先过
-/// Anscombe 平方根稳定化 y = 2√(v + 3/8)，再取 stride-3 二阶差分
-/// d = y[i] − 2y[i+3] + y[i+6]（行向与列向）；demosaic 相关长度
-/// 约 2 像素，stride-3 使差分样本近乎独立。σ̂ 由 MAD 稳健估计，
-/// 并按局部 Anscombe 斜率中位数还原到亮度域：
-///
-/// σ̂ = κ · 1.4826 · MAD(d) / √6 · median(√(v̄ + 3/8)) / 255
-///
-/// 其中 v̄ 为每组差分三元组的亮度均值。κ 标定见 `NOISE_KAPPA`。
-/// 注意：本估计须在**全分辨率**像素上算——盒式降采样会把噪声
-/// 压掉数倍（分辨率相关的因子，κ 吸收不了），代理图只用于其余
-/// 统计；工具层在降采样前取全幅像素调本函数。
 pub fn noise_sigma_rgba8(pixels: &[u8], width: u32, height: u32, kappa: f32) -> Option<f32> {
     let w = width as usize;
     let h = height as usize;
@@ -675,7 +575,6 @@ mod tests {
     /// 已知分布像素阵：百分位与解析值逐一相等（变异：索引差一 ⇒ 红）。
     #[test]
     fn percentiles_exact_on_synthetic() {
-        // 100 像素：亮度 0×10、64×40、128×30、255×20（下分位口径）。
         let mut pixels = Vec::new();
         for (value, count) in [(0u8, 10usize), (64, 40), (128, 30), (255, 20)] {
             for _ in 0..count {
@@ -693,7 +592,6 @@ mod tests {
         assert_eq!(stats.luma_p95, 255);
         assert_eq!(stats.luma_p99, 255);
         assert_eq!(stats.luma_p999, 255);
-        // clip：亮度 ≤2 者 10/100；≥253 者 20/100。
         assert!((stats.clip_low_ratio - 0.10).abs() < 1e-6);
         assert!((stats.clip_high_ratio - 0.20).abs() < 1e-6);
     }
@@ -718,7 +616,6 @@ mod tests {
     }
 
     /// 暗通道 p10：灰阶分布 0×5、100×45、200×50 ⇒ p10 取第 10 个样本
-    /// （下分位口径，秩 ⌈10⌉ = 10）= 100/255；均值 145/255 作对照
     #[test]
     fn dark_p10_low_percentile_shape() {
         let mut pixels = Vec::new();
@@ -741,14 +638,10 @@ mod tests {
     }
 
     /// 注入 σ 已知的高斯噪声到平坦图：新估计（Anscombe + stride-3
-    /// 二阶差分，κ = 1.0）的 σ̂ 误差 ≤ ±20%；变异：换回 demosaic
-    /// 由本测试钉死，不许凭专家数改回）。
     #[test]
     fn noise_sigma_recovers_injected() {
-        // 确定性伪随机（xorshift，不引新依赖）。
         let mut state: u64 = 0x9E3779B97F4A7C15;
         let mut next_gaussian = || {
-            // Box–Muller（u1, u2 ∈ (0, 1]）。
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
@@ -782,7 +675,6 @@ mod tests {
     }
 
     /// 暗通道均值与 `estimate_atmospheric_light` 的 dark_mean 同定义：
-    /// 同一像素阵两处算出的 dark_mean 必须相等（防漂移）。
     #[test]
     fn dark_mean_matches_atmospheric_light() {
         let mut pixels = Vec::new();
@@ -802,9 +694,6 @@ mod tests {
     }
 
     /// R1 `wb_anchor_is_per_pixel`（C1 阶段 1）：左半纯黑块 + 右半
-    /// 中性灰阶（微暖）⇒ 新锚点色度 = 右半灰阶的中位色度，与黑块无关
-    /// 被拿掉 ⇒ 黑块仍进不了锚点（通道 < 对数地板），故本测试另断言
-    /// 锚点数恰为右半像素数，黑块一粒未进）。
     #[test]
     fn wb_anchor_is_per_pixel() {
         let mut pixels = Vec::new();
@@ -823,10 +712,6 @@ mod tests {
             "召回率应为 1.0，实得 {}",
             stats.wb_anchor_inlier_ratio
         );
-        // 灰阶中位（字节 105 附近）：线性域 u = ln(decode(113/255) /
-        // decode(105/255)) ≈ 0.156、v ≈ −0.167（注意：(u, v) 是线性
-        // 通道比的对数，EOTF 的幂律会放大字节比——字节比 ln(113/105)
-        // ≈ 0.073 不是 u 的值，写错过一次，见本断言的修正记录）。
         assert!(
             (stats.wb_anchor_chroma_median[0] - 0.156).abs() < 0.01,
             "锚点 u 中位应 ≈ 0.156（右半灰阶微暖，线性域），实得 {}",
@@ -840,9 +725,6 @@ mod tests {
     }
 
     /// R2 `wb_anchor_excludes_no_signal`（C1 阶段 1）：全图通道
-    /// < 0.005 的合成近黑图 ⇒ 锚点集为空；信号带内但 B 通道为零的
-    /// 钠灯色像素 ⇒ 进信号带分母、不进锚点（变异：信号带下沿被拿掉
-    /// ⇒ 近黑图锚点集非空 ⇒ 红；对数地板被拿掉 ⇒ 钠灯像素进锚点 ⇒ 红）。
     #[test]
     fn wb_anchor_excludes_no_signal() {
         let mut pixels = Vec::new();
@@ -853,7 +735,6 @@ mod tests {
         assert_eq!(stats.wb_anchor_band_count, 0, "近黑图信号带应为空");
         assert_eq!(stats.wb_anchor_count, 0, "近黑图锚点集应为空");
         assert_eq!(stats.wb_anchor_inlier_ratio, 0.0, "召回率应为 0");
-        // 钠灯色：线性亮度 0.132 ∈ 信号带，但 B = 0 < 对数地板。
         let mut sodium = Vec::new();
         for _ in 0..100 {
             sodium.extend_from_slice(&[200, 30, 0, 255]);
@@ -871,8 +752,6 @@ mod tests {
     }
 
     /// R3 `wb_planck_prefilter_excludes_green`（C1 阶段 1）：绿林合成图
-    /// （暗部纯绿 + 中部中性灰）⇒ 锚点集不含暗部绿像素，锚点色度中位
-    /// 本测试同时断言召回率恰为 0.5，证明绿像素被门拦在分母里）。
     #[test]
     fn wb_planck_prefilter_excludes_green() {
         let mut pixels = Vec::new();
@@ -899,8 +778,6 @@ mod tests {
     }
 
     /// R4 `wb_anchor_stats_streaming_exact`（C1 阶段 1）：已知分布小图，
-    /// 流式直方图聚合的 (u, v) 中位与散布与暴力全量计算一致（容差：
-    /// 中位 ≤ 0.001、散布 ≤ 0.002，皆为桶宽量级；变异：直方图桶宽
     #[test]
     fn wb_anchor_stats_streaming_exact() {
         let mut pixels = Vec::new();
@@ -914,7 +791,6 @@ mod tests {
         }
         let stats = image_stats_rgba8(&pixels, 200, 1);
         assert_eq!(stats.wb_anchor_count, 200, "200 像素应全进锚点");
-        // 暴力全量：同一批像素、同一门，逐个算 (u, v) 后排序取中位与 MAD。
         let mut us: Vec<f32> = Vec::new();
         let mut vs: Vec<f32> = Vec::new();
         for pixel in pixels.chunks_exact(4) {

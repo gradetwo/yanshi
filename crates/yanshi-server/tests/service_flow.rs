@@ -55,7 +55,6 @@ fn sampling_replace_conflict_creates_conflict_layer_and_returns_error() {
     let mut workspace = workspace();
     setup(&mut workspace);
 
-    // 会话 A 的采样性替换（retouch，基区域 0,0,32,32）。
     let first = workspace
         .commit(
             "doc_1",
@@ -75,7 +74,6 @@ fn sampling_replace_conflict_creates_conflict_layer_and_returns_error() {
         .unwrap();
     assert_eq!(first.seq, 4);
 
-    // 会话 B 在重叠区域做采样性替换 → conflict（12.3 第 2 步）。
     let error = workspace
         .commit(
             "doc_1",
@@ -100,14 +98,12 @@ fn sampling_replace_conflict_creates_conflict_layer_and_returns_error() {
         .expect("错误里带冲突图层 id")
         .to_owned();
 
-    // 冲突图层由系统 actor 创建，且带 metadata.conflict 供审计。
     let document = workspace.document("doc_1").unwrap();
     let layer = document.state().layers.get(&conflict_layer).unwrap();
     assert_eq!(layer.created_by, document.log().atoms().last().unwrap().id);
     assert_eq!(layer.metadata["conflict"], json!(true));
     assert_eq!(layer.name, "conflict");
 
-    // 非重叠区域的并发采样性替换不受影响。
     let ok = workspace
         .commit(
             "doc_1",
@@ -127,7 +123,6 @@ fn sampling_replace_conflict_creates_conflict_layer_and_returns_error() {
         .unwrap();
     assert!(ok.seq > first.seq);
 
-    // 客户端换新 ULID 改投冲突图层即可提交（12.3 第 3 步）。
     let retry = workspace
         .commit(
             "doc_1",
@@ -153,7 +148,6 @@ fn jobs_ttl_cancel_and_render_watermark() {
     let mut workspace = workspace();
     setup(&mut workspace);
 
-    // 重型原子（liquify）→ job；wait_for_render = false 时不自动完成。
     let result = workspace
         .commit(
             "doc_1",
@@ -183,11 +177,9 @@ fn jobs_ttl_cancel_and_render_watermark() {
     assert_eq!(job.status.as_str(), "submitted");
     assert_eq!(job.ttl, yanshi_server::DEFAULT_JOB_TTL_SECONDS);
 
-    // 渲染水位落后 → get_render_status 报 false。
     let status = workspace.render_status("doc_1", &result.atom_id).unwrap();
     assert!(!status.rendered);
 
-    // run_pending_jobs 完成渲染与 job。
     let completed = workspace
         .document_mut("doc_1")
         .unwrap()
@@ -197,7 +189,6 @@ fn jobs_ttl_cancel_and_render_watermark() {
     let status = workspace.render_status("doc_1", &result.atom_id).unwrap();
     assert!(status.rendered);
 
-    // 已完成的 job 不能重复取消；终态可查询。
     let cancel = workspace
         .document_mut("doc_1")
         .unwrap()
@@ -205,7 +196,6 @@ fn jobs_ttl_cancel_and_render_watermark() {
         .cancel(&job_id, now);
     assert!(cancel.is_err(), "终态不可取消");
 
-    // 另一个 job 可取消（TTL 内）。
     let second = workspace
         .commit(
             "doc_1",
@@ -229,7 +219,6 @@ fn jobs_ttl_cancel_and_render_watermark() {
         .unwrap();
     assert_eq!(cancelled.as_str(), "cancelled");
 
-    // 未知 job → job_not_found（5.7）。
     assert_eq!(
         workspace
             .document_mut("doc_1")
@@ -249,13 +238,11 @@ fn broadcast_separates_control_and_data_flow() {
     let document = workspace.document_mut("doc_1").unwrap();
     let web = document.subscribe("session:web", PushChannel::WebSocket);
     let stdio = document.subscribe("session:mcp", PushChannel::Poll);
-    // Web 客户端只订阅左上角 32×32 视口。
     document
         .broadcaster_mut()
         .set_viewport(web, Some(Bbox::new(0.0, 0.0, 32.0, 32.0)), 1.0);
     document.broadcaster_mut().drain(web); // 清掉建文档阶段的事件
 
-    // 控制流：创建图层这种“不落在视口里”的原子也必须广播。
     workspace
         .commit(
             "doc_1",
@@ -279,7 +266,6 @@ fn broadcast_separates_control_and_data_flow() {
     );
     assert_eq!(document.broadcaster().queued(stdio), 0, "stdio 不接收推送");
 
-    // 数据流：视口外的 tile 不推送。
     let far = TileKey::new(2, 2); // 64..96 的 tile
     document.broadcaster_mut().publish_tiles(32, &[far]);
     assert_eq!(document.broadcaster_mut().drain(web).len(), 0, "视口外过滤");
@@ -329,7 +315,6 @@ fn annotations_stay_out_of_the_atom_log() {
     );
     assert_eq!(resolved["annotation"]["status"], json!("resolved"));
 
-    // 标注不进入主原子日志（4.6）。
     let document = workspace.document("doc_1").unwrap();
     assert_eq!(document.atom_count(), atoms_before, "标注不产生原子");
     assert_eq!(document.annotations().len(), 1);
@@ -345,7 +330,6 @@ fn time_travel_and_checkpoint_restore() {
     let mut workspace = workspace();
     setup(&mut workspace);
 
-    // 记录 seq 3（笔触刚画完）的状态。
     let snapshot_seq = 3u64;
     let before = {
         let document = workspace.document_mut("doc_1").unwrap();
@@ -354,7 +338,6 @@ fn time_travel_and_checkpoint_restore() {
     assert_eq!(before.objects.len(), 1);
     assert_eq!(before.objects["obj_1"].versions.len(), 1);
 
-    // 再改一版 + 建检查点。
     workspace
         .commit(
             "doc_1",
@@ -383,7 +366,6 @@ fn time_travel_and_checkpoint_restore() {
         .unwrap();
     assert!(checkpoint.seq >= 5);
 
-    // 当前状态有两个版本；时间旅行回到 seq 3 只有一个。
     let head_state = workspace.document("doc_1").unwrap().state().clone();
     assert_eq!(head_state.objects["obj_1"].versions.len(), 2);
     let past = workspace
@@ -394,7 +376,6 @@ fn time_travel_and_checkpoint_restore() {
         .state;
     assert_eq!(past.objects["obj_1"].versions.len(), 1);
 
-    // declare_head 回到 seq 3 → HEAD 求值起点跳变，全量失效。
     let declare = workspace.document("doc_1").unwrap().declare_head_atom(
         "human:1",
         "session:a",
@@ -438,7 +419,6 @@ fn document_thumbnail_is_cover_whole_canvas_not_the_last_region() {
     let store = workspace.store();
     let mut context = ToolContext::new(&mut workspace, "doc_1", "human:1", "session:web");
 
-    // 小范围笔触 → dirty 区域预览是局部图。
     let stroke = registry.call(
         &mut context,
         "draw_stroke",
@@ -460,9 +440,6 @@ fn document_thumbnail_is_cover_whole_canvas_not_the_last_region() {
         "局部预览：{region_w}×{region_h}"
     );
 
-    // get_document 返回的是**文档级**缩略图（覆盖整幅画布，缺省 256），不是那张局部图。
-    //
-    //   **∴ 不写 `preview_size` ⇒ **首次读只报 `pending`**（**不阻塞 ✓）✗ 而**本测试要的就是图** ✓
     let document = registry.call(
         &mut context,
         "get_document",
@@ -480,11 +457,9 @@ fn document_thumbnail_is_cover_whole_canvas_not_the_last_region() {
     let (thumb_w, thumb_h) = png_size(&thumb_png);
     assert_eq!((thumb_w, thumb_h), (256, 256), "文档级缩略图固化为 256×256");
 
-    // 第二次调用直接复用缓存（不重新生成）。
     let cached = registry.call(&mut context, "get_document", &json!({}));
     assert_eq!(cached["thumb_url"], document["thumb_url"]);
 
-    // `preview_size: false` 明确跳过缩略图；64 档位给出小图。
     let skipped = registry.call(
         &mut context,
         "get_document",
@@ -497,7 +472,6 @@ fn document_thumbnail_is_cover_whole_canvas_not_the_last_region() {
         &json!({"region": {"x": 0, "y": 0, "w": 96, "h": 96}}),
     );
     assert_eq!(small["ok"], json!(true));
-    // 覆盖整幅画布的渲染会成为文档级预览（96 >= 96 画布）。
     let full = registry.call(
         &mut context,
         "render_region",
@@ -516,8 +490,6 @@ fn document_thumbnail_is_cover_whole_canvas_not_the_last_region() {
         "整幅渲染会替换文档级预览（打开即图片）"
     );
 
-    // 再改一笔：HEAD 前进而缩略图落在后面 → 必须重新生成，不能返回过期缓存
-    // （否则「打开即图片」会显示旧画面）。
     let later = registry.call(
         &mut context,
         "draw_stroke",
@@ -570,7 +542,6 @@ fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
         "create_layer",
         &json!({"layer_id": "layer_1"}),
     );
-    // 一块中灰矩形，便于观察调色/模糊效果。
     registry.call(
         &mut context,
         "draw_shape",
@@ -584,7 +555,6 @@ fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
         }),
     );
 
-    // 采样函数：把 render_region 的结果 PNG 解出某像素。
     let sample = |context: &mut ToolContext<'_>, x: u32, y: u32| -> [u8; 4] {
         let response = registry.call(
             context,
@@ -610,7 +580,6 @@ fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
     let before = sample(&mut context, 40, 40);
     assert_eq!(before[0], 128, "底色应为中灰：{before:?}");
 
-    // 1) 调整：反相 → 像素反转；dirty 应为整层结构。
     let inverted = registry.call(
         &mut context,
         "add_adjustment",
@@ -618,18 +587,14 @@ fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
     );
     assert_eq!(inverted["ok"], json!(true), "{inverted}");
     assert_eq!(inverted["dirty_kind"], json!("structure"), "调整影响整层");
-    // 内核在线性光里做反相，因此 sRGB 字节 128 会落到亮部（≈229）而不是 127。
     let after = sample(&mut context, 40, 40);
     assert!(after[0] > 200, "线性光反相应把中灰推到亮部，得到 {after:?}");
     assert_eq!(after[0], after[1], "灰度像素反相后仍为中性灰：{after:?}");
 
-    // 2) 参数校验：未实现的类型/越界参数一律 invalid_argument 且不写日志。
-    // 通过工具读原子数（`context` 已可变借用 workspace，不能再直接访问）。
     let atoms_before = registry.call(&mut context, "get_document", &json!({}))["atoms"]
         .as_u64()
         .unwrap();
     for (name, payload) in [
-        // 刻意用**明确不存在**的名字，避免"实现了该类型就要回来改测试"的反复（已换过四次）。
         (
             "add_adjustment",
             json!({"layer_id": "layer_1", "adjustment_type": "not_an_effect"}),
@@ -667,7 +632,6 @@ fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
         "被拒绝的效果不得写入日志"
     );
 
-    // 3) 滤镜：高斯模糊应把硬边缘抹开（边缘像素被拉近底色）。
     let sharp_edge = sample(&mut context, 8, 8);
     let blurred = registry.call(
         &mut context,
@@ -678,7 +642,6 @@ fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
     let soft_edge = sample(&mut context, 8, 8);
     assert_ne!(sharp_edge, soft_edge, "模糊必须改变边缘像素");
 
-    // 4) 更新滤镜参数（叠加到现有参数上）。
     let effects = registry.call(&mut context, "list_effects", &json!({}));
     assert_eq!(effects["count"], json!(2), "{effects}");
     let filter_object = effects["effects"]
@@ -705,7 +668,6 @@ fn adjustment_and_filter_tools_change_pixels_and_are_reversible() {
         .clone();
     assert_eq!(sigma, json!(6.0), "参数应被叠加更新");
 
-    // 删除滤镜 → 像素回到「只有反相」的状态（append-only：用 tombstone 而不是改历史）。
     let deleted = registry.call(
         &mut context,
         "delete_object",
@@ -741,7 +703,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         &json!({"layer_id": "layer_1"}),
     );
 
-    // 左上角放一块红，再用仿制图章把它复制到右下角。
     registry.call(
         &mut context,
         "draw_shape",
@@ -791,7 +752,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
     let after = sample(&mut context, 60, 60);
     assert!(after[0] > 180 && after[1] < 90, "应复制到红色：{after:?}");
 
-    // 修复画笔：同一位置同一源，颜色应向目标处靠拢。
     let healed = registry.call(
         &mut context,
         "heal_stamp",
@@ -805,7 +765,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         "heal 应比 clone 更接近白色目标处：clone={after:?} heal={healed_pixel:?}"
     );
 
-    // 自检用的 raw 输出：返回原始 RGBA8 blob，供客户端逐像素比对。
     let raw = registry.call(
         &mut context,
         "render_region",
@@ -823,8 +782,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         .unwrap();
     assert_eq!(store.get(&raw_hash).unwrap().len(), 32 * 32 * 4);
 
-    // 区域外扩上限：offset/size 组合超出内核可达范围时必须拒绝（否则分块与整幅会不一致）。
-    // 上限已由反馈期 2 从 128 放宽到 512：拒绝组合相应改为外扩 610（600 + 16/2 + 2）。
     let too_far = registry.call(
         &mut context,
         "clone_stamp",
@@ -843,7 +800,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         "错误信息应说明原因：{too_far}"
     );
 
-    // 涂抹：方向由笔迹推导，无需 source_offset。
     let smudged = registry.call(
         &mut context,
         "smudge",
@@ -863,7 +819,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         "{bad_smudge}"
     );
 
-    // 图章补丁：把源区域（左上红块）抓成 blob 后落到右下。
     let patched = registry.call(
         &mut context,
         "patch",
@@ -887,7 +842,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         "{bad_patch}"
     );
 
-    // 液化（推力）：把边界附近的像素推开；零方向与越界强度必须被拒。
     let pushed = registry.call(
         &mut context,
         "liquify_push",
@@ -913,7 +867,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         );
     }
 
-    // 分通道色阶与色调分离：可用且参数校验按效果区分。
     for (adjustment, params) in [
         (
             "levels",
@@ -932,7 +885,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         ("levels", json!({"channel": "cyan"})),
         ("posterize", json!({"levels": 1})),
         ("color_balance", json!({"shadows": [0.1, 0.2]})),
-        // 四个分量 → 非法（三分量且在范围内才是合法的，上面接受用例已覆盖）。
         ("split_toning", json!({"shadows": [0.1, 0.2, 0.3, 0.4]})),
         ("vibrance", json!({"amount": 9.0})),
         (
@@ -953,7 +905,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         );
     }
 
-    // 液化三模式：twirl / pinch 可用（pinch 允许负强度=膨胀），模式参数校验按名区分。
     let twirled = registry.call(
         &mut context,
         "liquify_twirl",
@@ -991,7 +942,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         "push 必须给 direction"
     );
 
-    // 参数校验：零偏移无意义、点列非法都要被拒。
     for payload in [
         json!({"layer_id": "layer_1", "points": [[64.0, 64.0]], "source_offset": [0.0, 0.0]}),
         json!({"layer_id": "layer_1", "points": [], "source_offset": [10.0, 10.0]}),
@@ -1006,7 +956,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
         );
     }
 
-    // 撤销（tombstone）后回到白底。
     let list = registry.call(&mut context, "list_objects", &json!({"type": "retouch"}));
     let object_id = list["objects"][0]["object_id"].as_str().unwrap().to_owned();
     let deleted = registry.call(
@@ -1023,11 +972,6 @@ fn clone_stamp_copies_content_and_is_reversible() {
 }
 
 /// 反馈期 2：涂抹区域外扩上限 128 → 512 的服务端口径。
-///
-/// 单独立文档（不与 clone_stamp 测试共享状态，避免大尺寸涂抹污染其像素断言）。
-/// 报告组合（size 320 + smudge_length 26，外扩 26 + 160 + 2 = 188）在旧上限下
-/// 被拒、新上限下必须通过；边界 512 通过、513 仍拒绝并说明原因；
-/// 旧小尺寸组合仍通过（行为不变；小尺寸涂抹的像素行为由 clone_stamp 测试守）。
 #[test]
 fn smudge_reach_cap_512_accepts_report_case_and_rejects_over_cap() {
     let mut workspace = workspace();
@@ -1117,7 +1061,6 @@ fn mask_clips_layer_content_end_to_end() {
         "create_layer",
         &json!({"layer_id": "layer_1"}),
     );
-    // 铺满整层的深色，再用左半蒙版裁掉右半。
     registry.call(
         &mut context,
         "draw_shape",
@@ -1176,7 +1119,6 @@ fn mask_clips_layer_content_end_to_end() {
         "蒙版外应被裁掉（露白底）"
     );
 
-    // 参数校验。
     for payload in [
         json!({"mask_id": "m2", "shape": {}}),
         json!({"mask_id": "m2", "shape": {"kind": "rect"}, "feather": 9999}),
@@ -1217,7 +1159,6 @@ fn suggestions_are_recorded_listed_and_rejected() {
         &json!({"layer_id": "layer_1"}),
     );
 
-    // 人类标注（4a 已有能力），AI 解析后给出建议（4b）。
     let annotation = registry.call(
         &mut context,
         "create_annotation",
@@ -1236,7 +1177,6 @@ fn suggestions_are_recorded_listed_and_rejected() {
         "应能看到待处理标注：{pending}"
     );
 
-    // AI 建议：patch 是一串工具调用，accept 时按序重放。
     let annotation_id = annotation["annotation_id"]
         .as_str()
         .unwrap_or("anno_1")
@@ -1259,7 +1199,6 @@ fn suggestions_are_recorded_listed_and_rejected() {
     assert_eq!(suggestion["steps"], json!(2));
     let suggestion_id = suggestion["suggestion_id"].as_str().unwrap().to_owned();
 
-    // 形状校验：空 patch / 缺 tool / arguments 非对象都要被拒。
     for payload in [
         json!({"patch": []}),
         json!({"patch": [{"arguments": {}}]}),
@@ -1274,7 +1213,6 @@ fn suggestions_are_recorded_listed_and_rejected() {
         );
     }
 
-    // 列表：默认 pending；按状态过滤可用。
     let listed = registry.call(&mut context, "list_suggestions", &json!({}));
     assert_eq!(
         listed["suggestions"].as_array().unwrap().len(),
@@ -1291,7 +1229,6 @@ fn suggestions_are_recorded_listed_and_rejected() {
         2
     );
 
-    // 把标注关联到建议，然后拒绝：应记录原因并把标注置为 rejected。
     let linked = registry.call(
         &mut context,
         "create_annotation",
@@ -1307,7 +1244,6 @@ fn suggestions_are_recorded_listed_and_rejected() {
     );
     assert_eq!(rejected["ok"], json!(true), "{rejected}");
     assert_eq!(rejected["reason"], json!("方向不对"));
-    // 两个：
     assert_eq!(
         rejected["rejected_annotations"].as_array().unwrap().len(),
         2,
@@ -1340,13 +1276,11 @@ fn capability_tokens_gate_http_and_allow_stdio() {
         .unwrap()
         .0;
 
-    // stdio（本地进程）豁免鉴权。
     let principal = workspace
         .authorize("doc_1", None, TransportKind::Stdio, "local:stdio")
         .unwrap();
     assert_eq!(principal.role, Role::Owner);
 
-    // HTTP 需要令牌。
     assert_eq!(
         workspace
             .authorize("doc_1", None, TransportKind::Http, "x")
@@ -1369,7 +1303,6 @@ fn orphan_blobs_are_reclaimed_but_history_is_kept() {
     workspace
         .create_document(NewDocument::new("doc_1", 32, 32), "human:1", "session:a")
         .unwrap();
-    // 位图补丁（引用 blob）→ 撤销 → 历史级保留。
     let bitmap = vec![7u8; 64 * 4];
     let blob = workspace.store().put(&bitmap).unwrap();
     workspace
@@ -1431,7 +1364,6 @@ fn orphan_blobs_are_reclaimed_but_history_is_kept() {
             false,
         )
         .unwrap();
-    // 撤销该原子：blob 掉到历史级。
     workspace
         .commit(
             "doc_1",
@@ -1446,7 +1378,6 @@ fn orphan_blobs_are_reclaimed_but_history_is_kept() {
         )
         .unwrap_err(); // 原子 id 不是 obj_patch_atom，拒绝
 
-    // 孤儿 blob：上传但从未被引用。
     let orphan = workspace.store().put(b"never-referenced").unwrap();
     let (report, plan) = workspace
         .document("doc_1")
@@ -1484,7 +1415,6 @@ fn invalid_colors_are_rejected_and_byte_arrays_paint_correctly() {
         &json!({"layer_id": "layer_1"}),
     );
 
-    // 非法颜色在工具层就被拒绝（不会写入原子）。
     for bad in [
         json!([0.2, 0.3]),
         json!({"r": 300, "g": 0, "b": 0}),
@@ -1504,7 +1434,6 @@ fn invalid_colors_are_rejected_and_byte_arrays_paint_correctly() {
             .contains("颜色格式非法"));
     }
 
-    // 字节数组与 {r,g,b,a} 两种写法渲染出同样的绿色笔迹（历史白色事故的回归）。
     for (label, color) in [
         ("array", json!([40, 120, 60, 255])),
         ("object", json!({"r": 40, "g": 120, "b": 60, "a": 255})),
@@ -1527,7 +1456,6 @@ fn invalid_colors_are_rejected_and_byte_arrays_paint_correctly() {
         let png = store.get(&hash).unwrap();
         let (width, height, pixels) = decode_png(&png);
         assert!(width > 0 && height > 0);
-        // 预览区域就是 dirty bbox：找一个落在线上的像素看它是不是绿色。
         let painted = pixels
             .chunks(4)
             .filter(|pixel| {
@@ -1553,7 +1481,6 @@ fn invalid_colors_are_rejected_and_byte_arrays_paint_correctly() {
 }
 
 /// 极简 PNG 解码 ✓ —— **直接复用内核的解码器** ✓（`yanshi_render::png::decode_png` ✓）。
-///
 fn decode_png(bytes: &[u8]) -> (usize, usize, Vec<u8>) {
     let (width, height, pixels) =
         yanshi_render::png::decode_png(bytes).expect("必须是内核能解的 PNG");
@@ -1564,16 +1491,12 @@ fn decode_png(bytes: &[u8]) -> (usize, usize, Vec<u8>) {
 fn tool_layer_covers_core_workflow() {
     let mut workspace = workspace();
     let registry = ToolRegistry::core();
-    // **不要硬编码数量** ✗：本轮新增工具时，写死的 27 让本测试变红 ✓，
-    // 而它真正要守的是"核心工作流所需的工具都在" ✓（下方逐一调用即验证 ✓）。
-    // 因此只保留下界断言 ✓，避免以后每加一个工具就要改一次数字 ✓。
     assert!(
         registry.len() >= 25,
         "核心层工具数明显偏少（{}），注册表可能没建全",
         registry.len()
     );
 
-    // 文档按需创建（MCP 路径会先 open_or_create；这里手动建）。
     workspace
         .create_document(NewDocument::new("doc_wf", 64, 64), "human:1", "session:web")
         .unwrap();
@@ -1622,7 +1545,6 @@ fn tool_layer_covers_core_workflow() {
     assert_eq!(deleted["ok"], json!(true));
     assert_eq!(deleted["dirty_kind"], json!("structure"), "删除影响整层");
 
-    // 被删除后不能再改。
     let rejected = registry.call(
         &mut context,
         "update_object",
@@ -1631,7 +1553,6 @@ fn tool_layer_covers_core_workflow() {
     assert_eq!(rejected["ok"], json!(false));
     assert_eq!(rejected["error_code"], json!("precondition_failed"));
 
-    // 撤销删除。
     let reverted = registry.call(
         &mut context,
         "revert",
@@ -1729,7 +1650,6 @@ fn accept_suggestion_replays_the_patch_and_resolves_annotations() {
     );
     assert_eq!(linked["ok"], json!(true), "{linked}");
 
-    // 只读步骤不得作为补丁步骤。
     let read_only = registry.call(
         &mut context,
         "suggest",
@@ -1747,7 +1667,6 @@ fn accept_suggestion_replays_the_patch_and_resolves_annotations() {
         "{refused}"
     );
 
-    // 接受：patch 真正重放 + 标注置为 resolved。
     let accepted = registry.call(
         &mut context,
         "accept_suggestion",
@@ -1782,7 +1701,6 @@ fn accept_suggestion_replays_the_patch_and_resolves_annotations() {
             .any(|item| item["suggestion_id"] == json!(suggestion_id)),
         "{listed}"
     );
-    // 未知建议必须报引用错误。
     let missing = registry.call(
         &mut context,
         "accept_suggestion",
@@ -1836,7 +1754,6 @@ fn preview_suggestion_validates_without_applying() {
         ]}),
     );
     assert_eq!(preview["total_steps"], json!(5), "{preview}");
-    // 影响范围预估：效果类=整层、修图=区域，汇总取更保守者。
     let steps = preview["steps"].as_array().unwrap();
     assert_eq!(
         steps[0]["affects"],
@@ -1861,14 +1778,12 @@ fn preview_suggestion_validates_without_applying() {
     assert_eq!(steps[2]["valid"], json!(false), "只读工具应判非法");
     assert_eq!(steps[3]["valid"], json!(false), "未知工具应判非法");
     assert_eq!(steps[4]["valid"], json!(false), "越界参数应判非法");
-    // 预览必须无副作用：HEAD 不变。
     let head_after = registry.call(&mut context, "get_document", &json!({}))["head_seq"].clone();
     assert_eq!(
         head_before, head_after,
         "预览不得写入日志：{head_before} vs {head_after}"
     );
 
-    // 全部合法时可应用。
     let good = registry.call(
         &mut context,
         "preview_suggestion",
@@ -1883,7 +1798,6 @@ fn preview_suggestion_validates_without_applying() {
     );
     assert_eq!(good["estimated_dirty"], json!("document"));
 
-    // 纯几何补丁：汇总应为 region，并给出并集包围盒。
     let geometric = registry.call(
         &mut context,
         "preview_suggestion",
@@ -1906,11 +1820,9 @@ fn preview_suggestion_validates_without_applying() {
         "并集应含矩形：{geometric}"
     );
 
-    // 用 suggestion_id 预览已记录的建议。
     let suggestion = registry.call(
         &mut context,
         "suggest",
-        // 用**已存在**的图层：suggest 会提交原子，引用不存在的目标会被折叠拒绝。
         &json!({"patch": [{"tool": "add_adjustment", "arguments": {"layer_id": "layer_1",
             "adjustment_type": "invert"}}]}),
     );
@@ -1952,7 +1864,6 @@ fn batch_accept_and_suggestion_paging() {
         &json!({"layer_id": "layer_1"}),
     );
 
-    // 三条可接受的建议 + 一条坏的（未知建议 id）。
     let mut ids = Vec::new();
     for (adjustment, params) in [
         ("invert", json!({})),
@@ -1970,7 +1881,6 @@ fn batch_accept_and_suggestion_paging() {
         ids.push(response["suggestion_id"].clone());
     }
 
-    // 分页与增量：limit/offset/total 一致，since_seq 能取增量。
     let all = registry.call(&mut context, "list_suggestions", &json!({"limit": 2}));
     assert_eq!(all["total"], json!(3), "{all}");
     assert_eq!(
@@ -1999,7 +1909,6 @@ fn batch_accept_and_suggestion_paging() {
         "since_seq 应只返回增量：{since_last}"
     );
 
-    // 批量接受：3 条成功 + 1 条未知（不中断整批）。
     let mut batch = ids.clone();
     batch.push(json!("01ZZZZZZZZZZZZZZZZZZZZZZZZZZ"));
     let accepted = registry.call(
@@ -2012,14 +1921,12 @@ fn batch_accept_and_suggestion_paging() {
     let results = accepted["results"].as_array().unwrap();
     assert_eq!(results[3]["ok"], json!(false));
     assert_eq!(results[3]["error_code"], json!("reference_not_found"));
-    // 全部达成 accepted 状态。
     let done = registry.call(
         &mut context,
         "list_suggestions",
         &json!({"status": "accepted"}),
     );
     assert_eq!(done["total"], json!(3), "{done}");
-    // 空列表与超限列表要被拒。
     for payload in [
         json!({"suggestion_ids": []}),
         json!({"suggestion_ids": [1, 2]}),
@@ -2056,7 +1963,6 @@ fn dehaze_estimate_then_apply_changes_pixels() {
         "create_layer",
         &json!({"layer_id": "layer_1"}),
     );
-    // 雾化画面：彩色场景与白雾按 0.5 混合（暗通道先验要求各通道有差异）。
     registry.call(
         &mut context,
         "draw_shape",
@@ -2093,7 +1999,6 @@ fn dehaze_estimate_then_apply_changes_pixels() {
         ]
     };
 
-    // 只读估计：返回可用的大气光与建议强度。
     let estimate = registry.call(&mut context, "estimate_dehaze", &json!({}));
     assert_eq!(estimate["ok"], json!(true), "{estimate}");
     let air = estimate["air"].clone();
@@ -2105,7 +2010,6 @@ fn dehaze_estimate_then_apply_changes_pixels() {
     assert!(omega.as_f64().unwrap() > 0.5, "建议强度应合理：{estimate}");
 
     let before = sample(&mut context, 24, 48);
-    // 参数驱动滤镜：air 缺失必须被拒（防止滤镜内部做全局估计）。
     let missing_air = registry.call(
         &mut context,
         "add_filter",
@@ -2126,7 +2030,6 @@ fn dehaze_estimate_then_apply_changes_pixels() {
     assert_eq!(applied["dirty_kind"], json!("structure"));
     let after = sample(&mut context, 24, 48);
     assert_ne!(before, after, "去雾必须改变像素：{before:?} → {after:?}");
-    // 暗部应更暗（对比度回升）。
     assert!(
         after[0] < before[0] + 5,
         "暗部不应变亮：{before:?} → {after:?}"
@@ -2158,7 +2061,6 @@ fn preview_detects_patch_order_problems() {
         &json!({"layer_id": "existing"}),
     );
 
-    // 顺序错误：先往新图层画，再创建它。
     let wrong = registry.call(
         &mut context,
         "preview_suggestion",
@@ -2178,10 +2080,8 @@ fn preview_detects_patch_order_problems() {
             .contains("尚未创建"),
         "错误信息应指出顺序问题：{wrong}"
     );
-    // patch 自身的模拟不应改变文档。
     let head_before = registry.call(&mut context, "get_document", &json!({}))["head_seq"].clone();
 
-    // 正确顺序：先创建图层再画 → 两步都合法。
     let right = registry.call(
         &mut context,
         "preview_suggestion",
@@ -2194,7 +2094,6 @@ fn preview_detects_patch_order_problems() {
     );
     assert_eq!(right["applicable"], json!(true), "{right}");
 
-    // 对象引用：patch 内先创建对象再更新它 → 合法；更新不存在的对象 → 非法。
     let update_existing = registry.call(
         &mut context,
         "preview_suggestion",
@@ -2228,7 +2127,6 @@ fn preview_detects_patch_order_problems() {
             .contains("不存在"),
         "{update_missing}"
     );
-    // 预览全程无副作用。
     let head_after = registry.call(&mut context, "get_document", &json!({}))["head_seq"].clone();
     assert_eq!(head_before, head_after, "预览不得写入日志");
 }
@@ -2254,7 +2152,6 @@ fn suggestion_conflicts_are_reported() {
         .with_wait_for_render(true, 500);
     registry.call(&mut context, "create_layer", &json!({"layer_id": "L"}));
 
-    // 两条都在 L 层上做整层调整 → 必然冲突（作用于整层）。
     for summary in ["提亮", "压暗"] {
         registry.call(
             &mut context,
@@ -2264,7 +2161,6 @@ fn suggestion_conflicts_are_reported() {
                               "params": {"ev": if summary == "提亮" { 0.3 } else { -0.3 }}}}]}),
         );
     }
-    // 一条在远角画小矩形（与上面的整层改动同层 → 仍冲突，因为一方是整层）。
     registry.call(
         &mut context,
         "suggest",
@@ -2308,7 +2204,6 @@ fn disjoint_suggestions_do_not_conflict() {
         .with_owner(true)
         .with_wait_for_render(true, 500);
     registry.call(&mut context, "create_layer", &json!({"layer_id": "L"}));
-    // 不传 object_id（带了会走 supersede 语义、要求对象已存在），靠**区域不相交**区分。
     for (summary, x) in [("left", 8.0), ("right", 80.0)] {
         let response = registry.call(
             &mut context,
@@ -2349,9 +2244,6 @@ fn accept_preflights_the_whole_patch_before_writing() {
         .with_wait_for_render(true, 500);
     registry.call(&mut context, "create_layer", &json!({"layer_id": "L"}));
 
-    // 第 1 步合法、第 2 步是只读工具 → 预检整体拒绝。
-    // （注意：引用不存在的图层连 suggest 都提交不了 —— 折叠层的引用校验会挡下，
-    //   因此这里用「只读步骤」构造，语义无歧义。）
     let suggestion = registry.call(
         &mut context,
         "suggest",
@@ -2387,7 +2279,6 @@ fn accept_preflights_the_whole_patch_before_writing() {
         "应说明是只读步骤：{rejected}"
     );
 
-    // 关键断言：**一步都没写**（HEAD 与对象数都不变），不留下部分应用状态。
     let head_after = registry.call(&mut context, "get_document", &json!({}))["head_seq"].clone();
     let objects_after = registry.call(&mut context, "list_objects", &json!({}))["count"].clone();
     assert_eq!(
@@ -2396,7 +2287,6 @@ fn accept_preflights_the_whole_patch_before_writing() {
     );
     assert_eq!(objects_before, objects_after, "预检失败不得创建对象");
 
-    // 完全合法的补丁（两步都在已存在的图层上）应完整落地。
     let good = registry.call(
         &mut context,
         "suggest",
@@ -2432,10 +2322,6 @@ fn accept_preflights_the_whole_patch_before_writing() {
 }
 
 /// 回归：补丁里「先创建图层、再在同一条补丁内绘制」必须能记录并成功接受。
-///
-/// 修复前这类建议**连 suggest 都提交不了**：`validate_secondary_refs` 会把 payload 中
-/// 嵌套步骤里的 `layer_id` 当成该原子自身的引用（refs 是递归收集的），
-/// 于是按「必须已存在」拒绝了整条建议。协作原子不产生状态效果，豁免该校验。
 #[test]
 fn patch_can_create_and_use_a_layer_within_one_suggestion() {
     let mut workspace = workspace();
@@ -2473,7 +2359,6 @@ fn patch_can_create_and_use_a_layer_within_one_suggestion() {
     );
     let suggestion_id = suggestion["suggestion_id"].as_str().unwrap().to_owned();
 
-    // 预览也应认为可应用（顺序正确）。
     let preview = registry.call(
         &mut context,
         "preview_suggestion",
@@ -2493,7 +2378,6 @@ fn patch_can_create_and_use_a_layer_within_one_suggestion() {
         "{accepted}"
     );
 
-    // 像素真的出现了：新图层上的红色方块。
     let response = registry.call(
         &mut context,
         "render_region",
@@ -2515,7 +2399,6 @@ fn patch_can_create_and_use_a_layer_within_one_suggestion() {
 }
 
 /// 建议接受的**状态闸门**（设计未规定，此处固定行为防 footgun）：
-/// 已接受的建议不得重复施加效果；已拒绝的建议不得再被接受。
 #[test]
 fn accept_is_not_reapplied_and_rejected_suggestions_cannot_be_accepted() {
     let mut workspace = workspace();
@@ -2565,7 +2448,6 @@ fn accept_is_not_reapplied_and_rejected_suggestions_cannot_be_accepted() {
         ]
     };
 
-    // 先接受一次：曝光 +1EV。
     let suggestion = registry.call(
         &mut context,
         "suggest",
@@ -2586,7 +2468,6 @@ fn accept_is_not_reapplied_and_rejected_suggestions_cannot_be_accepted() {
     );
     let after_first = sample(&mut context);
 
-    // 再次接受同一条：不得重复施加（否则像素会再亮一档）。
     let second = registry.call(
         &mut context,
         "accept_suggestion",
@@ -2605,7 +2486,6 @@ fn accept_is_not_reapplied_and_rejected_suggestions_cannot_be_accepted() {
         "重复接受不得改变像素：{after_first:?} → {after_second:?}"
     );
 
-    // 已拒绝的建议不得被接受。
     let rejected = registry.call(
         &mut context,
         "suggest",
@@ -2637,7 +2517,6 @@ fn accept_is_not_reapplied_and_rejected_suggestions_cannot_be_accepted() {
         "{refused}"
     );
 
-    // 批量接受：重复 id 不应造成二次施加效果（两次都 ok，第二次是幂等返回）。
     let batch = registry.call(
         &mut context,
         "accept_suggestions",
@@ -2703,13 +2582,11 @@ fn preview_flags_references_after_deletion_in_the_same_patch() {
             .contains("尚未创建"),
         "应指出引用问题：{preview}"
     );
-    // 预览无副作用。
     let head = registry.call(&mut context, "get_document", &json!({}))["head_seq"].clone();
     assert!(head.as_u64().unwrap() > 0);
 }
 
 /// 标注状态机（设计 4.6 只列三态，转换规则未规定 → 此处固定行为）：
-/// 幂等解决、禁止 resolved↔rejected 直接翻转、可重开、删除是软删除且允许从任意状态执行。
 #[test]
 fn annotation_lifecycle_rules_are_enforced() {
     let mut workspace = workspace();
@@ -2738,7 +2615,6 @@ fn annotation_lifecycle_rules_are_enforced() {
         response["annotation_id"].as_str().unwrap().to_owned()
     };
 
-    // 幂等：重复 resolve 不新增版本、不动 revision。
     let first = create(&mut context, "第一次");
     let resolved = registry.call(
         &mut context,
@@ -2758,7 +2634,6 @@ fn annotation_lifecycle_rules_are_enforced() {
         "重复解决应幂等：{again}"
     );
 
-    // 禁止直接用 reject 翻转一个已解决的标注。
     let flipped = registry.call(
         &mut context,
         "reject_annotation",
@@ -2777,7 +2652,6 @@ fn annotation_lifecycle_rules_are_enforced() {
         "错误应提示先重开：{flipped}"
     );
 
-    // 重开后可以再解决（reopen 必须清空 resolved_by/resolved_at）。
     let reopened = registry.call(
         &mut context,
         "update_annotation",
@@ -2800,7 +2674,6 @@ fn annotation_lifecycle_rules_are_enforced() {
     assert_eq!(reopened["annotation"]["content"], json!("重开后的描述"));
     assert_eq!(reopened["pending"], json!(1));
 
-    // update_annotation 不接受其它状态（不得绕过状态机）。
     let bypass = registry.call(
         &mut context,
         "update_annotation",
@@ -2808,7 +2681,6 @@ fn annotation_lifecycle_rules_are_enforced() {
     );
     assert_eq!(bypass["error_code"], json!("invalid_argument"), "{bypass}");
 
-    // 软删除：允许从任意状态执行，记录仍可取回（append-only 资产不可回滚删除）。
     let second = create(&mut context, "待删除");
     registry.call(
         &mut context,
@@ -2866,7 +2738,6 @@ fn suggestion_priority_is_validated_and_orders_the_list() {
         .with_wait_for_render(true, 500);
     registry.call(&mut context, "create_layer", &json!({"layer_id": "L"}));
 
-    // 故意按「低 → 高 → 缺省」的顺序创建，检验排序而非插入顺序。
     for (summary, priority) in [("低", Some(1)), ("高", Some(9)), ("缺省", None)] {
         let mut payload = json!({"summary": summary, "patch": [{"tool": "add_adjustment",
             "arguments": {"layer_id": "L", "adjustment_type": "invert"}}]});
@@ -2881,7 +2752,6 @@ fn suggestion_priority_is_validated_and_orders_the_list() {
             "响应应回显生效的优先级：{response}"
         );
     }
-    // 越界优先级必须被拒。
     for invalid in [-1, 10] {
         let response = registry.call(
             &mut context,
@@ -2952,7 +2822,6 @@ fn annotations_can_be_filtered_by_suggestion() {
     );
     let suggestion_id = suggestion["suggestion_id"].as_str().unwrap().to_owned();
 
-    // 两条引用该建议、一条不引用。
     for (content, linked) in [("一", true), ("二", true), ("三", false)] {
         let mut payload = json!({"type": "region", "content": content, "intent": "modify",
             "target": {"type": "region", "bbox": {"x": 0, "y": 0, "w": 8, "h": 8}}});
@@ -2975,7 +2844,6 @@ fn annotations_can_be_filtered_by_suggestion() {
     );
     let all = registry.call(&mut context, "list_annotations", &json!({}));
     assert_eq!(all["count"], json!(3), "{all}");
-    // 组合过滤：状态 + 建议。
     let pending_linked = registry.call(
         &mut context,
         "list_annotations",
@@ -2983,7 +2851,6 @@ fn annotations_can_be_filtered_by_suggestion() {
     );
     assert_eq!(pending_linked["count"], json!(2), "{pending_linked}");
 
-    // 接受建议后，这两条应被置为 resolved，因此 pending+suggestion_id 筛出 0 条。
     registry.call(
         &mut context,
         "accept_suggestion",
@@ -3036,7 +2903,6 @@ fn batch_reject_is_symmetric_with_batch_accept() {
         );
         ids.push(response["suggestion_id"].as_str().unwrap().to_owned());
     }
-    // 第三条先接受，之后批量拒绝它应当失败（precondition_failed）。
     let accepted = registry.call(
         &mut context,
         "accept_suggestion",
@@ -3075,7 +2941,6 @@ fn batch_reject_is_symmetric_with_batch_accept() {
         "{rejected}"
     );
 
-    // 幂等：单条重复拒绝不再写原子。
     let again = registry.call(
         &mut context,
         "reject_suggestion",
@@ -3089,7 +2954,6 @@ fn batch_reject_is_symmetric_with_batch_accept() {
         "重复拒绝不应再改动标注：{again}"
     );
 
-    // 列表状态：两条 rejected、一条 accepted。
     let listed = registry.call(&mut context, "list_suggestions", &json!({}));
     let statuses: Vec<String> = listed["suggestions"]
         .as_array()
@@ -3109,9 +2973,6 @@ fn batch_reject_is_symmetric_with_batch_accept() {
 }
 
 /// 多级撤销/重做：连续 revert 两笔 → 两笔都消失；再 reapply → 按原序恢复。
-///
-/// 语义依据 `fold.rs`：`revert(revert(x)) ≡ reapply(x)`，因此**重做的目标是原始原子**。
-/// 这是查看器「撤销/重做」按钮背后的完整行为，逐像素在服务端验证（不依赖浏览器）。
 #[test]
 fn multi_step_undo_and_redo_restore_pixels_in_order() {
     let mut workspace = workspace();
@@ -3166,7 +3027,6 @@ fn multi_step_undo_and_redo_restore_pixels_in_order() {
     assert!(ink(&mut ctx, 60.0, 60.0) > 0, "第一笔应可见");
     assert!(ink(&mut ctx, 260.0, 260.0) > 0, "第二笔应可见");
 
-    // 撤销第二笔 → 只剩第一笔。
     assert_eq!(
         call(&mut ctx, "revert", json!({ "atom_id": atom_b }))["ok"],
         json!(true)
@@ -3174,7 +3034,6 @@ fn multi_step_undo_and_redo_restore_pixels_in_order() {
     assert!(ink(&mut ctx, 60.0, 60.0) > 0, "撤销第二笔后第一笔仍在");
     assert_eq!(ink(&mut ctx, 260.0, 260.0), 0, "撤销第二笔后第二笔消失");
 
-    // 再撤销第一笔 → 两笔都消失（多级撤销）。
     assert_eq!(
         call(&mut ctx, "revert", json!({ "atom_id": atom_a }))["ok"],
         json!(true)
@@ -3182,7 +3041,6 @@ fn multi_step_undo_and_redo_restore_pixels_in_order() {
     assert_eq!(ink(&mut ctx, 60.0, 60.0), 0, "多级撤销后第一笔也消失");
     assert_eq!(ink(&mut ctx, 260.0, 260.0), 0);
 
-    // 重做第一笔（reapply 目标是**原始原子**）→ 只有第一笔回来。
     assert_eq!(
         call(&mut ctx, "reapply", json!({ "atom_id": atom_a }))["ok"],
         json!(true)
@@ -3232,7 +3090,6 @@ fn revert_to_restores_the_state_at_that_atom() {
     };
     assert!(ink(&mut ctx) > 0, "笔画应可见");
 
-    // 回到「刚创建图层」那一刻：笔画还未提交，画布应为空。
     assert_eq!(
         call(&mut ctx, "revert_to", json!({ "atom_id": layer_atom }))["ok"],
         json!(true)

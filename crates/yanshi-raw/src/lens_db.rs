@@ -1,12 +1,4 @@
 //! Lensfun 镜头数据库（设计 5.9.1／5.9.4，第四包）：**只用数据、自写
-//! 解析**——Lensfun 的库代码是 LGPL，不链接、不翻译其代码；数据库本身
-//! 以 CC-BY-SA 发布，本模块只读 XML 数据文件，署名随数据走（打包子集
-//! 的出处与授权见 `data/ATTRIBUTION.md`）。
-//!
-//! 解析器是手写的单用途扫描器：只认 Lensfun 数据库的实际形状
-//! （`<lens>` 条目 + `<calibration>` 里的 distortion/tca/vignetting），
-//! 不冒充通用 XML 解析器。坏条目逐条跳过并计数，不许一份坏数据毒化
-//! 整库；整库为空才是响亮的失败（由调用方按 db_unavailable 落痕）。
 
 use std::path::Path;
 
@@ -15,7 +7,6 @@ use std::path::Path;
 pub struct DistortionEntry {
     pub focal: f32,
     /// 模型名字面（"ptlens" / "poly3" / …）；非 ptlens 的条目保留在
-    /// 数据里，由解析层跳过并留痕，**不许误读**（设计 5.9.2）。
     pub model: String,
     pub a: f32,
     pub b: f32,
@@ -57,7 +48,6 @@ pub struct LensEntry {
     /// 标定画幅的裁切系数 C_cal（画幅换算用，设计 5.9.3）。
     pub cropfactor: Option<f32>,
     /// `<center>` 光心偏移：本阶段不消费（设计 5.9 定版忽略并留痕），
-    /// 只解析落账，让「忽略」是有记录的忽略。
     pub center: Option<[f32; 2]>,
     pub distortion: Vec<DistortionEntry>,
     pub tca: Vec<TcaEntry>,
@@ -88,8 +78,6 @@ pub struct LensDb {
 }
 
 /// 名称归一化（匹配专用）：小写 + 只留字母数字。EXIF 的
-/// 「EF-S18-135mm f/3.5-5.6 IS USM」与库里的「Canon EF-S 18-135mm
-/// f/3.5-5.6 IS USM」在空格/标点差异下必须能对上，靠的就是这一步。
 pub fn normalize_name(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
@@ -98,12 +86,6 @@ pub fn normalize_name(text: &str) -> String {
 }
 
 /// 在库中匹配镜头（设计 5.9.4 定版顺序）：
-/// 1. maker+model 归一化**全等**（任一别名命中即算）；
-/// 2. model-only 全等（EXIF 厂商字段缺失/异写时的兜底）；
-/// 3. 归一化**包含**——仅当候选唯一时才认，歧义即未匹配
-///    （认错镜头比不认更糟：会把别人的标定乘到这张图上）。
-///
-/// 返回 (条目, matched_via)：matched_via ∈ "exact" / "contains"。
 pub fn find_lens<'a>(
     db: &'a LensDb,
     make: Option<&str>,
@@ -123,8 +105,6 @@ pub fn find_lens<'a>(
         names.extend(entry.aliases.iter().map(|a| normalize_name(a)));
         names
     };
-    // 1) maker+model 全等：EXIF 显示名常已是「maker model」拼接，
-    //    与条目的完整 lens_id 比；也认 maker 与 model 分开的全等组合。
     for entry in &db.lenses {
         let id = normalize_name(&entry.lens_id());
         if (!want_full.is_empty() && id == want_full) || id == want_model {
@@ -134,7 +114,6 @@ pub fn find_lens<'a>(
             return Some((entry, "exact"));
         }
     }
-    // 2) 包含：唯一才认。
     let mut candidates: Vec<&LensEntry> = Vec::new();
     for entry in &db.lenses {
         let id = normalize_name(&entry.lens_id());
@@ -154,7 +133,6 @@ pub fn find_lens<'a>(
 }
 
 /// 按名字面在库中找镜头（lens_override 的手动路径）：把调用方给的
-/// 整个字符串先当 model 全等/包含找，再拆首词当 maker 重试。
 pub fn find_lens_by_name<'a>(db: &'a LensDb, name: &str) -> Option<(&'a LensEntry, &'static str)> {
     if let Some(found) = find_lens(db, None, Some(name)) {
         return Some(found);
@@ -162,10 +140,6 @@ pub fn find_lens_by_name<'a>(db: &'a LensDb, name: &str) -> Option<(&'a LensEntr
     let (first, rest) = name.trim().split_once(char::is_whitespace)?;
     find_lens(db, Some(first), Some(rest))
 }
-
-// ---------------------------------------------------------------------------
-// XML 扫描器（单用途）：在字节流上找标签与属性，不建 DOM。
-// ---------------------------------------------------------------------------
 
 /// XML 实体还原（Lensfun 数据里实际出现的五种 + 数字实体）。
 fn unescape_xml(text: &str) -> String {
@@ -226,13 +200,7 @@ fn attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
             }
             return None;
         }
-        // 这次命中的是更长属性名的一部分（如 focal 命中 focalmax），
-        // 从命中点后移一位继续找。
         search = &search[pos + 1..];
-        // 防止 `focal` 误命中 `focalmax=` 时把别人的值读走：如果紧跟
-        // key 的是非空白非等号字符，上面的 strip_prefix('=') 已失败，
-        // 这里继续循环即可；但要防 key 出现在值里造成的死循环——
-        // search 严格缩短，必然终止。
         let _ = search;
     }
 }
@@ -254,7 +222,6 @@ fn element_text(xml: &str, tag: &str) -> Option<String> {
 }
 
 /// 解析一份 Lensfun 格式 XML 文本为条目列表。返回 (条目, 跳过数)：
-/// 缺 maker/model 的 `<lens>` 计为跳过，其余尽力解析。
 pub fn parse_lensfun_xml(xml: &str) -> (Vec<LensEntry>, usize) {
     let mut lenses = Vec::new();
     let mut skipped = 0usize;
@@ -276,7 +243,6 @@ pub fn parse_lensfun_xml(xml: &str) -> (Vec<LensEntry>, usize) {
 
 fn parse_lens_block(block: &str) -> Option<LensEntry> {
     let maker = element_text(block, "maker")?;
-    // model 可能有多个（多语言）：第一个无 lang 的为主型号，其余进别名。
     let mut model: Option<String> = None;
     let mut aliases: Vec<String> = Vec::new();
     let mut scan = block;
@@ -308,7 +274,6 @@ fn parse_lens_block(block: &str) -> Option<LensEntry> {
         tca: Vec::new(),
         vignetting: Vec::new(),
     };
-    // <center x=".." y=".."/>：只落账不消费（本阶段忽略，设计定版）。
     if let Some(pos) = block.find("<center") {
         let tail = &block[pos..];
         if let Some(gt) = tail.find('>') {
@@ -318,7 +283,6 @@ fn parse_lens_block(block: &str) -> Option<LensEntry> {
             }
         }
     }
-    // calibration 子条目：按标签名逐个扫（自闭合标签）。
     for (tag, _) in [("distortion", 0), ("tca", 0), ("vignetting", 0)] {
         let mut scan = block;
         let needle = format!("<{tag}");
@@ -377,12 +341,7 @@ fn parse_lens_block(block: &str) -> Option<LensEntry> {
     Some(entry)
 }
 
-// ---------------------------------------------------------------------------
-// 装载：打包子集（保底）+ 外挂目录（同 ID 优先覆盖）
-// ---------------------------------------------------------------------------
-
 /// 打包子集 XML（从 Lensfun 数据库摘录的常用镜头，出处/授权见
-/// `data/ATTRIBUTION.md`），编译期嵌入，保证无外挂时也有保底库。
 pub const BUNDLED_SUBSET_XML: &str = include_str!("../data/lensfun-subset.xml");
 
 /// 打包子集的版本字面（与摘录时上游 db timestamp 对应，见 ATTRIBUTION）。
@@ -400,7 +359,6 @@ pub fn bundled_db() -> LensDb {
 }
 
 /// 从目录装外挂库：读全部 `*.xml`（文件名排序，装载确定性），
-/// 版本取目录下 `timestamp.txt`（Lensfun 发布口径），无则记 "unknown"。
 pub fn load_db_dir(dir: &Path) -> std::io::Result<LensDb> {
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -430,8 +388,6 @@ pub fn load_db_dir(dir: &Path) -> std::io::Result<LensDb> {
 }
 
 /// 合并两份库：`over` 中与 `base` 同 ID（maker+model 归一化全等）的
-/// 条目**替换** base 条目，其余追加（设计定版：外挂同 ID 优先）。
-/// 合并后的 source/version 以 `over` 为准（实际生效的是它）。
 pub fn merge_db(base: LensDb, over: LensDb) -> LensDb {
     let mut lenses = base.lenses;
     for entry in over.lenses {
@@ -454,8 +410,6 @@ pub fn merge_db(base: LensDb, over: LensDb) -> LensDb {
 }
 
 /// 本进程的生效库：打包子集保底；环境变量 `YANSHI_LENSFUN_DIR`
-/// 指向外挂目录且装载成功时合并覆盖。装载失败不静默：返回注记，
-/// 由导入层写进 warnings（库本身退回子集，不算 db_unavailable）。
 pub fn default_db() -> (LensDb, Vec<String>) {
     let mut notes = Vec::new();
     let base = bundled_db();
@@ -529,7 +483,6 @@ mod tests {
             lenses,
             skipped_entries: 0,
         };
-        // EXIF 无空格无厂商写法：归一化后包含且唯一。
         let (_, via) = find_lens(&db, None, Some("Zoom18-135mm f/3.5-5.6")).unwrap();
         assert_eq!(via, "contains");
         let (_, via) = find_lens(
@@ -548,7 +501,6 @@ mod tests {
         assert_eq!(db.version, BUNDLED_SUBSET_VERSION);
         assert_eq!(db.skipped_entries, 0);
         assert!(db.lenses.len() >= 12);
-        // 2026-10-25（photo-bugfix-p1）增补的 6 支：每支都在库里且至少有一条标定。
         let added = [
             "Nikkor Z 24-70mm f/4 S",
             "Nikkor Z 24-120mm f/4 S",
@@ -563,7 +515,6 @@ mod tests {
             let items = entry.distortion.len() + entry.tca.len() + entry.vignetting.len();
             assert!(items > 0, "镜头 {name} 无标定条目");
         }
-        // M.Zuiko EZ 上游只有畸变标定（无 tca/vignetting）：只做畸变校正。
         let (ez, _) = find_lens(
             &db,
             Some("Olympus"),
@@ -572,7 +523,6 @@ mod tests {
         .unwrap();
         assert!(!ez.distortion.is_empty());
         assert!(ez.tca.is_empty() && ez.vignetting.is_empty());
-        // 三支实拍可匹配的口径（rawler 上报的厂商+型号）：
         let (_, via) = find_lens(&db, Some("Nikon"), Some("Nikkor Z 24-70mm f/4 S")).unwrap();
         assert_eq!(via, "exact");
         let (_, via) = find_lens(
@@ -589,7 +539,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(via, "contains");
-        // Sigma APO 170-500mm 上游无此条目：不许误匹配到别的 Sigma 镜头。
         assert!(find_lens(
             &db,
             Some("Sigma"),

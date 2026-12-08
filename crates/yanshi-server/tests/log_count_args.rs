@@ -1,22 +1,8 @@
 //! **`get_log` 的计数参数：负数要响亮、整数浮点要接受**（第 716 轮；外部审计 S-01）
-//!
-//! **⇒ 缺陷**：`validate_args` 对 `ParamKind::Integer` 放行 `-1` 与 `5.0` ✓，
-//!   而取值用 `optional_u64`（＝`Value::as_u64`）对这两类**一律返回 `None`** ✗
-//!   ⇒ `.unwrap_or(缺省)` **静默接管**：`since_seq: -1` 被当成 `0`（**返回全量、回执一切正常** ✓）、
-//!   `limit: -5` 被当成 `200` ✓ —— 本仓「静默降级形态 4」✓。
-//!
-//! **⇒ 判据**：
-//! ① `since_seq: -1` ⇒ **必须 `invalid_argument`**（不许静默当 0）✓
-//! ② `limit: 5.0` ⇒ **接受**（整数浮点就是 5 ✓；原来会被当成 200 ✗）
-//! ③ 不传 ⇒ 缺省行为不变（`ok: true`）✓
-//!
-//! **变异**：把取值改回 `optional_u64(...).unwrap_or(…)` ⇒ ① 红（它会给 `ok: true`）✓。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_log", "human:1", "session:test")
@@ -78,7 +64,6 @@ fn a_negative_since_seq_is_rejected_instead_of_silently_meaning_zero() {
 }
 
 /// **`blob_gc.ttl_days` 与试画的 `margin` 同样不许静默**（第 717 轮；外部审计 S-01）
-///
 #[test]
 fn negative_count_arguments_are_rejected_on_blob_gc_too() {
     let mut workspace = workspace();

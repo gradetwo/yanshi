@@ -1,9 +1,4 @@
 //! Append-Only 原子日志（设计文档 5.1 / 12.1 / 12.2）。
-//!
-//! - 原子只追加，不删除、不修改；服务端按接收顺序分配权威 `seq`。
-//! - 客户端生成 ULID，服务端按 id 去重，从而获得幂等与重试安全。
-//! - 提交时在**当前状态**上做 precondition 校验：引用不存在 → 拒绝；
-//!   引用已被 tombstone → 拒绝；blob 缺失 → 拒绝（提交顺序协议，6.3）。
 
 use crate::atom::{Atom, AtomId, AtomKind, BlobHash};
 use crate::conflict::{find_conflict, is_sampling_replace};
@@ -103,7 +98,6 @@ fn object_ref_mode(kind: AtomKind) -> RefMode {
         | AtomKind::Transform
         | AtomKind::SetProperty
         | AtomKind::Tombstone => RefMode::MustExist,
-        // 绘制类：对象不存在则创建，存在则叠加新版本。
         AtomKind::DrawStroke
         | AtomKind::DrawShape
         | AtomKind::DrawText
@@ -154,10 +148,6 @@ impl AtomLog {
     }
 
     /// 由已带 seq 的原子恢复日志（服务端重启恢复、测试构造）。
-    ///
-    /// 原子按 seq 排序；id 与 seq 必须唯一。
-    ///
-    /// **注意** ✓：`head_seq()` **不**知道 `base_seq` ✗（空尾巴时仍返回 0 ✓）——
     pub fn with_base_seq(base_seq: Seq, atoms: Vec<Atom>) -> Result<Self> {
         let mut log = Self::with_atoms(atoms)?;
         log.next_seq = log.next_seq.max(base_seq + 1);
@@ -165,7 +155,6 @@ impl AtomLog {
     }
 
     /// **从一批原子建日志** ✓（会按 `(seq, id)` 排序 ✓、查重复 ✓、并把 `next_seq` 推到"末个 + 1" ✓）。
-    ///
     pub fn with_atoms(mut atoms: Vec<Atom>) -> Result<Self> {
         atoms.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         let mut log = Self::new();
@@ -203,8 +192,6 @@ impl AtomLog {
     }
 
     /// 无条件追加（服务端内部、测试与重放路径）。按 id 幂等去重。
-    ///
-    /// 面向客户端提交的路径请用 [`AtomLog::append_validated`]。
     pub fn append(&mut self, mut atom: Atom) -> Result<AppendOutcome> {
         if let Some(index) = self.by_id.get(&atom.id) {
             return Ok(AppendOutcome::Duplicate {
@@ -221,7 +208,6 @@ impl AtomLog {
     }
 
     /// **并入"别的写者"已经落盘的原子**（第 754 轮；台账三百三十的下一步）
-    ///
     pub fn adopt(&mut self, extra: Vec<Atom>) {
         for atom in extra {
             if self.by_id.contains_key(&atom.id) {
@@ -243,15 +229,11 @@ impl AtomLog {
     }
 
     /// 提交时校验（设计文档 12.2）+ 追加。
-    ///
-    /// 校验失败时原子**不进日志**，返回 `precondition_failed` / `reference_not_found`
-    /// / `conflict` / `permission_denied` 等错误。
     pub fn append_validated(
         &mut self,
         atom: Atom,
         commit: &CommitContext<'_>,
     ) -> Result<AppendOutcome> {
-        // 幂等命中优先于一切校验：重试同一原子必须成功。
         if let Some(index) = self.by_id.get(&atom.id) {
             return Ok(AppendOutcome::Duplicate {
                 seq: self.atoms[*index].seq,
@@ -266,10 +248,7 @@ impl AtomLog {
         self.validate_blobs(atom, commit)?;
         self.validate_primary_refs(atom, commit.state)?;
         self.validate_secondary_refs(atom, commit.state)?;
-        //
-        //（见 `fold.rs` 的折叠循环 ✓）⇒ 原子被**静默丢弃** ✓、工具却返回 `ok: true` ✓，
         self.validate_instance_cycles(atom, commit.state)?;
-        // `append_validated` 会**接受**它 ✓，工具返回 `ok: true` ✓，
         self.validate_layer_parent_cycles(atom, commit.state)?;
         self.validate_object_type(atom)?;
         self.validate_property_values(atom)?;
@@ -319,7 +298,6 @@ impl AtomLog {
                 RefMode::Ignore => {}
             }
         }
-        // set_property 的属性值引用（mask_id / style_id / parent_id / layer_id）。
         if atom.kind == AtomKind::SetProperty {
             if let (Some(key), Some(value)) = (
                 crate::atom::payload_str(&atom.payload, "key"),
@@ -344,8 +322,6 @@ impl AtomLog {
                 }
             }
         }
-        // 蒙版 / 选区 / 风格的主实体引用（创建类原子要求尚不存在）。
-        //
         if aux_ref_mode(atom.kind) == RefMode::MustNotExist {
             if let Some(mask_id) = crate::atom::payload_str(&atom.payload, "mask_id") {
                 let mode = crate::atom::payload_str(&atom.payload, "mode").unwrap_or("new");
@@ -367,7 +343,6 @@ impl AtomLog {
                 }
             }
             if let Some(selection_id) = crate::atom::payload_str(&atom.payload, "selection_id") {
-                // 注意 `atom.payload` 里的 `mode` 是 `tools.rs` 写进去的，缺省即 `new`。
                 let mode = crate::atom::payload_str(&atom.payload, "mode").unwrap_or("new");
                 if mode == "new" && state.selection_alive(selection_id) {
                     return Err(YanshiError::new(
@@ -444,7 +419,6 @@ impl AtomLog {
     }
 
     /// 图层父链成环（2026-10-28，审计 Batch 2）：`CreateLayer.parent_id` ✓ 与
-    ///
     fn validate_layer_parent_cycles(&self, atom: &Atom, state: &DocumentState) -> Result<()> {
         let parent = match atom.kind {
             AtomKind::CreateLayer => atom.payload.get("parent_id"),
@@ -468,10 +442,6 @@ impl AtomLog {
     }
 
     fn validate_secondary_refs(&self, atom: &Atom, state: &DocumentState) -> Result<()> {
-        // 纯协作原子（不产生状态效果、不参与折叠，见设计 5.2 注）不校验二次引用：
-        // `refs` 是**递归**收集的（供依赖追踪/CAS 使用），而协作原子会把 payload 里
-        // 嵌套的内容（例如 suggest 的 patch 步骤）也收集进来。那些引用属于**将来要执行的
-        // 步骤**，不属于该原子自身，按「必须已存在」校验会误拒「补丁内先建后用」这类用法。
         if matches!(
             atom.kind,
             AtomKind::Comment
@@ -561,10 +531,6 @@ impl AtomLog {
     }
 
     /// **未知的对象类型必须被拒绝** ✓ —— 否则会被静默兜底成笔迹 ✗。
-    ///
-    /// 也会掉进去 ✓ ⇒ 对象建出来了、命令返回 ok ✓、渲染却是空的 ✗ ——
-    ///
-    /// `fold::precondition` 返回 `Err` 只会**警告并跳过** ✓，只有这里的 `Err` 才**拒绝提交** ✓。
     fn validate_object_type(&self, atom: &Atom) -> Result<()> {
         if !matches!(atom.kind, AtomKind::CreateObject | AtomKind::ImportImage) {
             return Ok(());
@@ -599,7 +565,6 @@ impl AtomLog {
     }
 
     /// **`set_property` 的值类型校验** ✓（第 1440 轮审计）。
-    ///
     fn validate_property_values(&self, atom: &Atom) -> Result<()> {
         if atom.kind != AtomKind::SetProperty {
             return Ok(());
@@ -672,7 +637,6 @@ impl AtomLog {
     }
 
     /// **`create_document` 的宽高必须是有界整数** ✓（第 1440 轮审计）。
-    ///
     fn validate_document_size(&self, atom: &Atom) -> Result<()> {
         if atom.kind != AtomKind::CreateDocument {
             return Ok(());
@@ -708,9 +672,6 @@ impl AtomLog {
     }
 
     /// **锁定必须被强制** ✓ —— 否则"锁定图层"只是个**点了没用的标签** ✗。
-    ///
-    /// `fold::precondition` 返回 `Err` 只**警告并跳过** ✓，只有 `validate_commit` 的 `Err` 才**拒绝提交** ✓。
-    ///
     fn validate_lock(&self, atom: &Atom, state: &DocumentState) -> Result<()> {
         if atom.kind == AtomKind::SetProperty {
             let key = atom.payload.get("key").and_then(serde_json::Value::as_str);
@@ -744,8 +705,6 @@ impl AtomLog {
                 )
                 .with_atom(atom.id.clone()));
             }
-            //
-            // 而实际上 `draw_stroke` / `draw_shape` / `fill` 等**隐式新建**对象的原子
             if let Some(layer_id) = atom
                 .payload
                 .get("layer_id")
@@ -787,8 +746,6 @@ impl AtomLog {
                     )
                     .with_atom(atom.id.clone()));
                 };
-                //
-                //
                 let revertible = target.kind.is_state_effect()
                     || matches!(target.kind, AtomKind::Revert | AtomKind::Reapply);
                 if !revertible {
@@ -801,7 +758,6 @@ impl AtomLog {
                     )
                     .with_atom(atom.id.clone()));
                 }
-                // 跨 declare_head 的撤销无法仅凭 base_state(H_n) 表达（见 seq 模块约定）。
                 if target.seq <= commit.state.eval_origin_seq() {
                     return Err(YanshiError::new(
                         ErrorCode::InvalidArgument,
@@ -851,7 +807,6 @@ impl AtomLog {
     }
 
     /// `declare_head` 的 base 必须指向**已存在且不晚于当前 head** 的原子或检查点，
-    /// 否则 `state@seq` 公式的递归定义无法终止（设计文档 5.5）。
     fn validate_declare_head(&self, atom: &Atom, state: &DocumentState) -> Result<()> {
         let base = match crate::fold::parse_head_base(&atom.payload) {
             Ok(base) => base,
@@ -881,8 +836,6 @@ impl AtomLog {
                 }
             }
             HeadBase::Checkpoint(checkpoint_id) => {
-                // 检查点从日志解析（设计文档 4.5：轻量元数据原子），
-                // 因此即使它不在当前折叠窗口内也能作为求值起点。
                 let anchor =
                     crate::seq::checkpoint_anchor_seq(self, &checkpoint_id, self.head_seq())
                         .or_else(|| {
@@ -925,9 +878,6 @@ impl AtomLog {
     }
 
     /// 并发窗口：`parents` 所指向 head 之后的原子（离线重连时 parents 可能落后）。
-    ///
-    /// 窗口按设计文档 6.2 的重放上限截断为最近 [`CONFLICT_WINDOW_ATOMS`] 个原子：
-    /// 超出窗口的并发互踩不再由服务端自动判定，交由 `resolve_conflict` 人工处理。
     fn concurrent_window<'a>(&'a self, atom: &'a Atom) -> impl Iterator<Item = &'a Atom> + 'a {
         let parents_head = atom
             .parents
@@ -952,7 +902,6 @@ impl AtomLog {
     }
 
     /// **把 `next_seq` 至少推到 `seq`** ✓（第 752 轮；台账三百三十的**正确修法**）
-    ///
     pub fn bump_next_seq_at_least(&mut self, seq: Seq) {
         if self.next_seq <= seq {
             self.next_seq = seq + 1;
@@ -985,9 +934,6 @@ impl AtomLog {
     }
 
     /// 按 seq 取原子。
-    ///
-    /// 二分查找 O(log n)：seq 连续时等价于下标 -1，但 [`AtomLog::with_atoms`]
-    /// 允许从带空洞的日志恢复，因此这里不做下标假设。
     pub fn by_seq(&self, seq: Seq) -> Option<&Atom> {
         if seq == 0 {
             return None;
@@ -1048,8 +994,6 @@ impl AtomLog {
     }
 
     /// **GC 根集的 blob 部分 = 全日志原子引用闭包**（设计文档 6.3 / 原则 21）。
-    ///
-    /// 只要某个 blob 被日志中任意原子引用过，它就是历史资产，永不删除。
     pub fn blob_roots(&self) -> BTreeSet<BlobHash> {
         let mut roots = BTreeSet::new();
         for atom in &self.atoms {
@@ -1119,7 +1063,6 @@ mod tests {
     use serde_json::json;
 
     /// **`adopt` 的语义**（第 756 轮）：保留外来 `seq` ✓、插到正确位置 ✓、同 `id` 幂等 ✓、
-    ///
     #[test]
     fn adopt_keeps_foreign_sequences_and_translates_indexes() {
         let mut first = create_doc();
@@ -1274,7 +1217,6 @@ mod tests {
         assert_eq!(err.context.blob_hash.as_deref(), Some(blob.as_str()));
         assert_eq!(log.len(), 3, "校验失败不进日志");
 
-        // blob 先行后，同一原子可提交。
         let yes = |_: &BlobHash| true;
         let ctx = CommitContext::new(&state, &yes, "human:1", "session:a");
         assert!(log.append_validated(atom, &ctx).unwrap().is_appended());
@@ -1332,9 +1274,6 @@ mod tests {
     }
 
     /// **父链成环必须在提交期被拒** ✓（2026-10-28，审计 Batch 2）。
-    ///
-    /// 每一步单看都合法 ✓，合起来成环 ✓ ⇒ 必须在**写入**时返回 `Err` ✓
-    /// （只放进折叠期的话，原子被静默丢弃而工具返回 `ok: true` ✗）。
     #[test]
     fn commit_rejects_a_parent_id_rewrite_that_closes_a_cycle() {
         let mut log = log_with_head();
@@ -1418,7 +1357,6 @@ mod tests {
         let state = state_at_head(&log);
         let none = |_: &BlobHash| false;
 
-        // 不能 revert 协作原子。
         let comment = Atom::new(
             AtomKind::Comment,
             "human:1",
@@ -1439,7 +1377,6 @@ mod tests {
             ErrorCode::InvalidArgument
         );
 
-        // 跨 actor revert 默认拒绝，owner 权限放行。
         let cross = Atom::new(
             AtomKind::Revert,
             "human:2",
@@ -1476,7 +1413,6 @@ mod tests {
             .with_id("atom_blob_a"),
         )
         .unwrap();
-        // 该原子随后被 revert，但 blob 仍是历史资产。
         log.append(
             Atom::new(
                 AtomKind::Revert,
@@ -1506,7 +1442,6 @@ mod tests {
         assert_eq!(log.by_seq(4), None);
         assert_eq!(log.by_seq(99), None);
 
-        // 带空洞的日志（恢复路径）同样正确。
         let mut sparse = log.atoms().to_vec();
         sparse[2].seq = 10;
         let sparse = AtomLog::with_atoms(sparse).unwrap();
@@ -1535,7 +1470,6 @@ mod tests {
         use serde_json::json;
 
         /// 协作原子 payload 里嵌套的 patch 步骤引用了尚未存在的实体时，
-        /// **不得**把它当成该原子自身的引用而拒绝（否则「补丁内先建层再画」根本无法记录）。
         #[test]
         fn nested_patch_refs_do_not_invalidate_a_suggestion() {
             let atom = Atom::new(
@@ -1553,7 +1487,6 @@ mod tests {
                     ]
                 }),
             );
-            // refs 仍是**递归**收集的（依赖追踪需要），但二次引用校验对协作原子豁免。
             assert!(
                 atom.refs.layers.iter().any(|id| id == "layer_new"),
                 "递归收集应保留嵌套引用：{:?}",

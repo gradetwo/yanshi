@@ -1,19 +1,4 @@
 //! **脚本卫生** ✓：`scripts/*.sh` 里不允许出现"**被引用却从未赋值**"的变量 ✗。
-//!
-//! **为什么值得一条测试** ✓（真实翻车 ✓）：我把 `host_os` 改名成 `target_triple` 时**漏改了一处引用** ✗
-//! ⇒ 脚本带着 `set -u` ✓ ⇒ 用户在自己的 **macOS** 上跑 `make release` ⇒
-//! `scripts/package-release.sh: line 447: host_os: unbound variable` ✗ ✓ ——
-//! **本机 Linux 上跑不到那一行**（那是"非 Linux"分支 ✓）⇒ **本地全绿也拦不住** ✗ ✓。
-//! 这与"大小写冲突在 Linux 上看不出来"是同一种病 ✓ ⇒ **只有扫一遍才能挡住** ✓。
-//!
-//! **判定规则** ✓（刻意保守 ✓，宁可漏报、也不要误报 ✓）：
-//! * 只看**小写**变量名 ✓ —— 全大写按约定当**环境变量** ✓（`YANSHI_*` / `PORT` / `HOME`…… ✓）；
-//! * `local x` / `x=` / `x+=` / `for x in` / `read [-r] x` / `x=$(…)` 都算"赋值" ✓；
-//! * 函数名、位置参数（`$1` ✓）、特殊变量（`$?` `$@` `$#` `$$` `$!` `$-` `$*` ✓）跳过 ✓。
-//! * **带引号的 heredoc 体不扫** ✓ —— `<<'TAG'` 里是字面量，bash 不展开，
-//!   里面的 `$var` 不是 bash 引用（MSI 的 `<<'PS1'` 里 PowerShell 的 `$cmd`／
-//!   `$env`／`$false`／`$here`／`$i`／`$r` 就是这么被误报的 ✓）；不带引号的
-//!   heredoc（`<<EOF`）会展开 ⇒ 继续扫 ✓。
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -60,7 +45,6 @@ fn every_script_variable_is_assigned_somewhere() {
     let mut problems = Vec::new();
     for script in &scripts {
         let raw = std::fs::read_to_string(script).expect("脚本应当是 UTF-8");
-        // `<<-'TAG'`）时体是字面量，bash 不展开，里面的 `$var` 不是 bash 引用。
         let mut kept: Vec<&str> = Vec::new();
         let mut heredoc: Option<String> = None;
         for line in raw.lines() {

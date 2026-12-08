@@ -1,27 +1,4 @@
 //! **事故日志判据**：对真实工程日志（含检查点与撤销交错）验证
-//! "编辑路径 == 冷重放"，并核对有效集与存活补丁数。
-//!
-//! 用法（事故日志不在仓库里，用环境变量指过去）：
-//!
-//! ```text
-//! YANSHI_P0_LOG=/tmp/p0real/bug_pkg/doc/atoms.jsonl \
-//!   cargo test -p yanshi-core --test p0_incident_replay -- --nocapture
-//! ```
-//!
-//! 日志（667 个原子）的结构：`create_document` 1 ＋ `create_checkpoint` 33 ＋
-//! `draw_shape` 2 ＋ `import_image` 529 ＋ `revert` 102，**没有 `declare_head`**。
-//! 102 个撤销**各指向一个不同的 `import_image`**（没有撤销-撤销、没有重复撤销），
-//! 因此日志自身的语义是唯一确定的：**102 个补丁失效、427 个存活**，
-//! 其中 seq 652–657（末尾六个"隐形釉面"笔触）失效、651 存活。
-//!
-//! 判据（三条，全部由日志自身的语义导出，不依赖任何金标准图片）：
-//! 1. **编辑路径 == 冷重放**：逐 seq 比对整个 `StateAt`（状态 ＋ 有效集 ＋ 警告）；
-//! 2. **有效集计数**：`suppressed` 恰为 102，且每个被撤销的目标都是 `import_image`；
-//! 3. **存活补丁计数**：`import_image` 总数 − `suppressed` == 427，
-//!    且 seq 652–657 失效、651 存活。
-//!
-//! 未设 `YANSHI_P0_LOG` 时**跳过**（与 `history_fold_bench` 同一约定）——
-//! 这条日志是用户作品的原子流，不适合签进仓库。
 
 use yanshi_core::seq::{state_at, IncrementalFolder, StateAtCache};
 use yanshi_core::{Atom, AtomKind, AtomLog};
@@ -48,7 +25,6 @@ fn incident_log_editor_and_cold_replay_agree_field_for_field() {
     let log = load(&path);
     let head = log.head_seq();
 
-    // ① 编辑路径（逐条前推）== 冷重放（每步一个全新缓存），逐字段。
     let mut folder = IncrementalFolder::new();
     let mut divergences = 0usize;
     for n in 1..=head {
@@ -74,7 +50,6 @@ fn incident_log_editor_and_cold_replay_agree_field_for_field() {
 
     let cold = state_at(&log, head, &mut StateAtCache::new()).expect("冷重放 head");
 
-    // ② 有效集计数：每个撤销各指一个不同的 `import_image`。
     let images: Vec<&Atom> = log
         .iter()
         .filter(|a| a.kind == AtomKind::ImportImage)
@@ -116,7 +91,6 @@ fn incident_log_editor_and_cold_replay_agree_field_for_field() {
         "有效集大小必须等于被撤销的目标数"
     );
 
-    // ③ 存活补丁计数（事故日志：529 − 102 == 427）。
     if head == 667 && images.len() == 529 {
         assert_eq!(
             cold.suppressed.len(),

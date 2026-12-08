@@ -1,9 +1,4 @@
 //! 文本对象必须真的渲染出像素（设计 4.2 的 `Text`：text / font / size / color / align）。
-//!
-//! 背景：`AtomKind::DrawText` 与 `draw_text` 工具一直都在 ✓，但内核把 `ObjectType::Text`
-//! 映射成 `Primitive::Unsupported` ✗ —— 于是"文本工具"画不出任何东西 ✓。
-//! 本轮接入**路线 A 的最小切片**：内置 5×7 ASCII 位图字体（零依赖、无外部字体资产 ✓；
-//! CJK 字体子集属后续项 ✓，设计 1175/1287 行）。
 
 mod common;
 use common::{registry, workspace};
@@ -12,8 +7,6 @@ use yanshi_core::Bbox;
 use yanshi_core::{Atom, AtomKind};
 use yanshi_server::{NewDocument, ToolContext, Workspace};
 
-
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_text", "human:1", "session:test")
         .with_owner(true)
@@ -21,7 +14,6 @@ fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
 }
 
 /// 区域内**红字**像素数与其首个位置。
-///
 fn ink(
     workspace: &mut Workspace,
     x: f64,
@@ -88,7 +80,6 @@ fn draw_text_renders_pixels_at_the_given_position() {
         (10..12).contains(&fx) && (10..12).contains(&fy),
         "文本应从给定位置 (10,10) 开始（实测首个有墨像素在 ({fx},{fy})）"
     );
-    // 单字符 5×7、scale=1 的 'A' 共 18 个像素 —— 注意要在**文字所在位置**取样
     let (one, _) = ink(&mut workspace, 10.0, 10.0, 5.0, 8.0);
     assert_eq!(
         one, 18,
@@ -110,7 +101,6 @@ fn text_alignment_shifts_the_start_column() {
     {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "create_layer", &json!({"layer_id": "L"}));
-        // 右对齐：用一个自身宽度已知的盒子（内置字体等宽，2 字符 = 10px）。
         registry.call(
             &mut ctx,
             "draw_text",
@@ -120,7 +110,6 @@ fn text_alignment_shifts_the_start_column() {
                              "position": [10.0, 10.0], "align": "right"}}),
         );
     }
-    // 内置字体的右对齐需要调用方给出盒宽；未给时按文本自身宽度，因此起点仍在 10。
     let (_, first) = ink(&mut workspace, 0.0, 0.0, 64.0, 32.0);
     let (fx, _) = first.expect("应能找到有墨像素");
     assert!(
@@ -168,8 +157,6 @@ fn cjk_text_renders_through_the_embedded_atlas() {
         fx >= 8 && fy >= 8,
         "CJK 文本应从给定位置开始（实测首个有墨像素在 ({fx},{fy})）"
     );
-    //
-    // **行为有意改变（已显式改写）** ✓：此前 render 分支先把磅值换算成 5×7 的缩放
     assert!(
         (600..900).contains(&count),
         "三个 CJK 字的像素数应在实测量级内（实际 {count}；修复前是 182 ✓）"
@@ -177,7 +164,6 @@ fn cjk_text_renders_through_the_embedded_atlas() {
 }
 
 /// 文本是**可编辑的文本对象** ✓（不是烘焙进像素的位图 ✓）。
-///
 #[test]
 fn text_stays_an_editable_object() {
     let mut workspace = workspace();
@@ -224,7 +210,6 @@ fn text_stays_an_editable_object() {
         .commit("doc_text", atom, "human:web", false)
         .expect("supersede 应被接受");
 
-    // ① 渲染必须跟着变（内容确实是"活的"）。
     let (after_count, _) = ink(&mut workspace, 0.0, 0.0, 200.0, 96.0);
     assert!(
         after_count != before_count,

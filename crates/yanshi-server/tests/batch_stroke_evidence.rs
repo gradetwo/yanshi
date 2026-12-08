@@ -1,19 +1,4 @@
 //! **D1：`batch` 每笔取证摘要 `stroke_evidence`**（期 2b）✓
-//!
-//! 摘要与 `calls` 同下标：`stroke_evidence.len() == count`；每笔笔触给
-//! `landed` / `painted_pixels_clipped` / `ink_mass` / `max_channel_delta`
-//!（字段名与 `brush_stroke` 回执一致 ✓；`medium_stroke` 的 `paint_delta`
-//! 在此归一为 `max_channel_delta` ✓）；失败的笔带完整 `error` ✓。
-//!
-//! **判据** ✓：① 10 笔 ⇒ 每笔摘要四字段都是数值、与子结果回执的同名字段一致、
-//! `ok_count + fail_count == count`、顶层无图（`preview` null、子结果无 `image`）；
-//! ② 1 笔故意失败（不存在的笔刷）⇒ 顶层 `ok:false`、`fail_count == 1`、
-//! 失败笔摘要带完整 `error`；③ 1 笔 `medium_stroke` ⇒ 摘要字段由 `paint_delta` /
-//! `painted_pixels` 归一而来，仍为数值；④ 非笔触子调用（`draw_shape`）⇒
-//! 摘要只有 `{index, tool, ok: true}`，不编取证数字。
-//!
-//! **变异**（判据脚本头有对应条目）：删掉一次 `push` ⇒ ① 的长度恒等式红；
-//! 把 `paint_delta` 的回落删掉 ⇒ ③ 红；把 `error` 换成空对象 ⇒ ② 红。
 
 mod common;
 use common::{registry};
@@ -27,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn workspace(name: &str) -> Workspace {

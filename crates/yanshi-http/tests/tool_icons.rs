@@ -1,12 +1,4 @@
 //! **工具栏的每个按钮都必须有图标** ✓。
-//!
-//! **为什么有这条测试** ✓：渲染按钮时用的是
-//! `TOOL_ICONS[key] || ""` ✓ ⇒ **某个工具没定义图标时，按钮会渲染成一个空 svg** ✗
-//! —— 页面上就是**一个看不见、也点不到的按钮** ✗。
-//! **这真的发生过** ✓：两轮前我加「标注」工具时**漏了它的图标** ✗ ⇒ 工具栏里多了一个空位 ✓
-//!（我是靠"把工具表与图标表**交叉核对**"才发现的 ✓，不是靠看 ✓）。
-//! **所以这条守卫是结构性的** ✓：以后**加工具就必须同时给图标** ✓，
-//! 否则**测试直接红** ✓ —— 不靠记性 ✓（本项目自己的纪律 ✓）。
 
 /// 从源码里取出一个以 `const NAME = {` 开头、以 `\n};` 结束的块 ✓。
 fn block<'a>(source: &'a str, name: &str) -> &'a str {
@@ -14,8 +6,6 @@ fn block<'a>(source: &'a str, name: &str) -> &'a str {
         .find(&format!("const {name} "))
         .unwrap_or_else(|| panic!("找不到 {name} 的定义"));
     let rest = &source[start..];
-    //
-    // 也当成"工具表"来解析 ✓ ⇒ 于是从一句注释里捡出 `"读"` 当成工具名 ✓ ⇒ 报"工具没有图标" ✗，
     let end_object = rest.find("\n};");
     let end_array = rest.find("\n];");
     let end = match (end_object, end_array) {
@@ -52,7 +42,6 @@ fn every_tool_button_has_an_icon() {
         have.len()
     );
 
-    // 工具表里的每一项 ✓：取其 `icon`（或退回到 `tool`/`id` ✓）。
     let mut missing: Vec<String> = Vec::new();
     let mut checked = 0usize;
     for entry in tools.split('{').skip(1) {

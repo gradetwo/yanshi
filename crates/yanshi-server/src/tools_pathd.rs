@@ -1,22 +1,8 @@
 //! **SVG `d` 字符串语法糖**（曲线/路径二期 §9）。
-//!
-//! tools 层把 `d` 解析成与 draw_shape 完全同构的 subpaths JSON，再交给
-//! 渲染层的同一份校验（`object::parse_path_subpaths`）——本模块只做
-//! 「字符串 → 结构」的语法层转换，**不做第二套语义校验**（段数、坐标
-//! 有限性等语义错误仍由那一份校验报出）。
-//!
-//! 支持的命令：`M/m`（moveto，其后坐标对隐含 lineto）、`L/l`、`C/c`、
-//! `Q/q`（按公式转 C：`c1 = P0 + 2/3(Q − P0)`、`c2 = P3 + 2/3(Q − P3)`）、
-//! `H/h`、`V/v`（转 L）、`Z/z`。小写为相对命令（坐标相对当前点；C 的
-//! 两个控制点与终点都相对该段起点）。数字按 SVG 语法扫描：符号与小数点
-//! 可作隐含分隔（`10-20`、`1.5.5` 合法），支持科学计数法。
-//! 任何语法错误都返回带**字符下标**的原因；不支持的命令（S/T/A 等）
-//! 明确报错，不静默忽略。
 
 use serde_json::{json, Value};
 
 /// 解析 SVG path `d` 字符串 → subpaths JSON 数组
-/// （形态与 `object::parse_path_subpaths` 的输入一致）。
 pub(crate) fn parse_svg_d(d: &str) -> Result<Value, String> {
     let mut parser = DParser {
         chars: d.chars().collect(),
@@ -80,8 +66,6 @@ impl DParser {
         if digits == 0 {
             return None;
         }
-        // 指数部：只有「e/E 后跟（可带符号的）数字」时才吃，否则留给命令字母
-        //（`e` 本身不是命令，但 `1e` 这类坏串要在这里判掉而不是吞掉 e）。
         if matches!(at(i), Some('e') | Some('E')) {
             let mut j = i + 1;
             if matches!(at(j), Some('+') | Some('-')) {
@@ -93,7 +77,6 @@ impl DParser {
                 }
                 i = j;
             } else {
-                // 坏指数：整串数字判非法（位置回到数字起点）。
                 self.pos = start;
                 return None;
             }
@@ -134,7 +117,6 @@ impl DParser {
         let mut open: Option<SubBuilder> = None;
         let mut cur = (0.0f64, 0.0f64);
         let mut start = (0.0f64, 0.0f64);
-        // 隐含重复用的当前命令（大写字母 + 是否相对）；M 之后置为 L。
         let mut active: Option<(char, bool)> = None;
         let mut seen_moveto = false;
 
@@ -187,7 +169,6 @@ impl DParser {
                             segments: Vec::new(),
                             closed: false,
                         });
-                        // M 的隐含重复是 lineto（同相对性）。
                         active = Some(('L', relative));
                     }
                     'L' | 'C' | 'Q' | 'H' | 'V' => {
@@ -311,7 +292,6 @@ impl DParser {
                     } else {
                         ((qx, qy), (x, y))
                     };
-                    // 二次 → 三次升阶：c1 = P0 + 2/3(Q − P0)，c2 = P3 + 2/3(Q − P3)。
                     let p0 = *cur;
                     let c1 = (
                         p0.0 + 2.0 / 3.0 * (q.0 - p0.0),
@@ -376,7 +356,6 @@ mod tests {
 
     #[test]
     fn implicit_lineto_after_moveto_and_relative_commands() {
-        // M 后坐标对隐含 L；小写是相对命令。
         let subs = parse("m 10 10 20 0 l 5 5");
         let sub = &subs[0];
         assert_eq!(sub["start"], json!([10.0, 10.0]));
@@ -406,7 +385,6 @@ mod tests {
 
     #[test]
     fn quadratic_is_promoted_with_the_svg_formula() {
-        // P0=(0,0)，Q=(30,60)，P3=(90,0)：c1 = (20,40)，c2 = (50,40)。
         let subs = parse("M 0 0 Q 30 60 90 0");
         let seg = &subs[0]["segments"][0];
         assert_eq!(seg["op"], json!("C"));
@@ -449,28 +427,21 @@ mod tests {
 
     #[test]
     fn errors_carry_char_positions() {
-        // 不支持的命令 A：第 6 个字符（下标从 0 数）。
         let err = parse_svg_d("M 0 0 A 1 1").unwrap_err();
         assert!(err.contains("@字符6"), "实测：{err}");
-        // 数字打头。
         let err = parse_svg_d("10 10").unwrap_err();
         assert!(err.contains("必须以 M/m 开头"), "实测：{err}");
-        // C 参数不完整：错在串尾附近，必须带位置。
         let err = parse_svg_d("M 0 0 C 1 2 3").unwrap_err();
         assert!(err.contains("@字符"), "实测：{err}");
-        // Z 后直接跟数字。
         let err = parse_svg_d("M 0 0 L 1 1 Z 5").unwrap_err();
         assert!(err.contains("@字符"), "实测：{err}");
-        // 空串。
         assert!(parse_svg_d("   ").is_err());
-        // 无法识别的字符。
         let err = parse_svg_d("M 0 0 #").unwrap_err();
         assert!(err.contains("@字符6"), "实测：{err}");
     }
 
     #[test]
     fn moveto_only_subpath_is_left_for_the_shared_validator() {
-        // 语法层只管字符串 → 结构；「段数 ≥ 1」是语义校验的活（同一份校验报）。
         let subs = parse("M 3 4");
         assert_eq!(subs[0]["segments"], json!([]));
     }

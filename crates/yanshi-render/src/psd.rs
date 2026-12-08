@@ -1,19 +1,4 @@
 //! **PSD 只读导入** ✓（设计第 17 章把"PSD 只读导入"列为后续项 ✓ —— 本轮实现它 ✓）。
-//!
-//! **契约：只读、且只取"合成图"** ✓（与设计一致 ✓）：
-//! * **不做**图层结构导入 ✗（PSD 的图层、蒙版、混合模式、智能对象都不搬 ✓）；
-//! * **不做**写入 ✗（不产出 PSD ✓，也不改动源文件 ✓）；
-//! * 取的是文件里那张**已经合成好的整幅图** ✓ ⇒ 结果作为**一个** `raster_patch` 交出去 ✓，
-//!   于是它和"导入一张 PNG"走**同一条**下游路径 ✓（blob 先行 ✓、原子记录 ✓、可撤销 ✓）。
-//!
-//! **为什么值得做** ✓：PSD 是绘画与设计行业的事实交换格式 ✓ ——
-//! 用户第一步几乎总是"把手上的 PSD 拿进来继续画" ✓，而这一步此前**完全没有** ✗。
-//!
-//! **明确拒绝、不猜** ✗（本项目一贯的纪律 ✓）：版本非 1 ✓、位深非 8 ✓、色彩模式非 RGB ✓、
-//! 或者遇到本解析器不支持的段 ✓ ⇒ **逐条给具体原因** ✓，绝不"尽力而为地画一半" ✗
-//! —— 半个画面比明确的报错更糟 ✓。
-//!
-//! **依赖** ✓：零依赖手写 ✓（PackBits 变体 RLE ✓ + 原始两种压缩 ✓）。
 
 /// 解析错误 ✓（每条都带上**具体原因** ✓，便于工具层原样回报 ✓）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +37,6 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 /// **解析 PSD，取出合成图** ✓ ⇒ `(宽, 高, RGBA8)` ✓。
-///
 pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
     if bytes.len() < 26 {
         return Err(PsdError::new("文件太短，不像 PSD"));
@@ -66,7 +50,6 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
             "PSD 版本 {version} 不支持（只支持版本 1；版本 2 是 PSB 大文档格式）"
         )));
     }
-    // 6..12 是 6 字节保留区 ✓（必须为 0 ✓，但读的时候容忍非零 ✓ —— 有些工具会写脏数据 ✓）。
     let channels = u16_at(bytes, 12).unwrap_or(0);
     let height = u32_at(bytes, 14).unwrap_or(0);
     let width = u32_at(bytes, 18).unwrap_or(0);
@@ -194,7 +177,6 @@ fn packbits_row(row: &[u8], out: &mut Vec<u8>) -> Result<(), PsdError> {
 }
 
 /// **写一个最小可用的 PSD** ✓ —— **只给测试与往返自检用** ✗（本项目**不产出** PSD ✓，只读 ✓）。
-///
 pub fn encode_psd(
     width: u32,
     height: u32,
@@ -377,10 +359,6 @@ mod tests {
     }
 }
 
-//
-//
-//   ⇒ **∴ 于是**：**换库／改库**不会波及工具层** ✓（**∴ 也**好测 ✓）★★
-
 /// **★ PSD 里的一层（**或一组 ✓）✗ ★**（**第 253 轮 ✓；**只留要映射的字段 ✓）★
 #[derive(Debug, Clone, PartialEq)]
 pub struct PsdLayerNode {
@@ -424,7 +402,6 @@ pub struct PsdLayerTree {
 }
 
 /// **把 `ag-psd` 的混合模式映射到本仓词表 ✗**（**显式匹配 ✗ 不靠 `Debug` 名** ✓）★
-///
 fn map_blend(mode: ag_psd::psd::BlendMode) -> Option<&'static str> {
     use ag_psd::psd::BlendMode as M;
     Some(match mode {
@@ -497,7 +474,6 @@ fn layer_to_node(layer: &ag_psd::psd::Layer, unmapped: &mut Vec<String>) -> PsdL
 }
 
 /// **★ 要写出去的一层 ✗ ★**（**第 253 轮 ✓）：**与 `PsdLayerNode` 对称 ✓
-///
 #[derive(Debug, Clone, PartialEq)]
 pub struct PsdOutLayer {
     /// 图层名 ✓。
@@ -577,7 +553,6 @@ fn out_to_ag(layer: &PsdOutLayer) -> ag_psd::psd::Layer {
 }
 
 /// **★ 把一棵（自有类型的）图层树**写成 PSD 字节** ✗ ★**（**第 253 轮 ✓）★
-///
 #[must_use]
 pub fn write_layer_tree(
     width: u32,

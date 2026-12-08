@@ -1,8 +1,4 @@
 //! SHA-1（FIPS 180-1 / RFC 3174）。
-//!
-//! WebSocket 握手需要 `SHA1(key + GUID)` 再 base64。整个仓库坚持零网络/加密依赖，
-//! 因此这里手写一份**仅用于握手**的 SHA-1 实现（不用于签名或密码学安全场景；
-//! 17 章远期项会用 Ed25519 做签名）。
 
 /// SHA-1 摘要长度。
 pub const DIGEST_LEN: usize = 20;
@@ -70,7 +66,6 @@ impl Sha1 {
     /// 完成并输出 20 字节摘要。
     pub fn finalize(mut self) -> [u8; DIGEST_LEN] {
         let length_bits = self.length_bits;
-        // padding: 0x80 后补零到 56 mod 64，再附 64 位大端长度。
         self.update_raw(&[0x80]);
         while self.buffered != 56 {
             self.update_raw(&[0x00]);
@@ -187,7 +182,6 @@ mod tests {
             "一百万个 'a'"
         );
 
-        // 分块喂入与一次性结果一致（覆盖 64 字节边界与跨块拼接）。
         for chunk in [1usize, 7, 63, 64, 65, 127, 128, 1000] {
             let mut hasher = Sha1::new();
             for piece in data.chunks(chunk) {
@@ -199,7 +193,6 @@ mod tests {
 
     #[test]
     fn padding_boundaries_are_handled() {
-        // 55、56、64 字节边界正好落在 padding 分界上。
         for length in [54usize, 55, 56, 57, 63, 64, 65, 119, 120, 121] {
             let data = vec![0x5Au8; length];
             let mut hasher = Sha1::new();

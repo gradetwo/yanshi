@@ -1,7 +1,4 @@
 //! 标注通道（设计文档 4.6 / 13.4）。
-//!
-//! 标注走**独立 append-only 通道**，不进入主原子日志，不参与折叠。
-//! 更新以「追加新版本」表达，读取时取每个 id 的最新版本。
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -358,8 +355,6 @@ impl AnnotationStore {
     }
 
     /// 记录"这条标注派生出的建议 id"（设计 4.6 的 `Annotation.suggestion_id`）。
-    ///
-    /// 幂等：已链到同一建议时直接返回当前版本（不新增版本、不动 revision）。
     pub fn link_suggestion(
         &mut self,
         id: &str,
@@ -383,10 +378,6 @@ impl AnnotationStore {
     }
 
     /// 标记解决（可由某个原子触发，见 12.6 `accept_suggestion → reapply`）。
-    ///
-    /// 状态机（设计 4.6 只列了三态，未规定转换规则，此处记录决定）：
-    /// * 已 resolved → **幂等**返回当前版本（不新增版本、不动 revision）；
-    /// * 已 rejected → `precondition_failed`（必须先重开，避免历史自相矛盾）。
     pub fn resolve(&mut self, id: &str, atom_id: Option<AtomId>, now: i64) -> Result<Annotation> {
         self.transition_gated(id, AnnotationStatus::Resolved, atom_id, now)
     }
@@ -460,7 +451,6 @@ impl AnnotationStore {
     ) -> Result<Annotation> {
         let current = self.get(id)?;
         if current.status == status {
-            // 幂等：不新增版本、不递增 revision。
             return Ok(current);
         }
         if matches!(
@@ -538,6 +528,7 @@ fn not_found(id: &str) -> YanshiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yanshi_core::ErrorCode;
 
     fn input(intent: AnnotationIntent) -> NewAnnotation {
         NewAnnotation {
@@ -663,7 +654,6 @@ mod tests {
 
     #[test]
     fn annotations_never_touch_the_atom_log() {
-        // 标注通道与原子日志完全独立：这里只用本地通道 API 验证其自洽性。
         let mut store = AnnotationStore::new();
         for index in 0..5 {
             store.create(

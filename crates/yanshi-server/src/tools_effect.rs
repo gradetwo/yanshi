@@ -1,16 +1,9 @@
 //! **滤镜/效果的参数校验**（`validate_effect` 及其辅助）。
-//!
-//! **为什么拆出来**（色彩体系规划 **Phase 2** + 外部评审报告第 15 项）。
-//! 本模块是**纯搬运**：行为**零变化**（全量测试通过即验收）。
-//!
-//! **边界**：起点 `validate_effect`，终点 `write_add_effect` 之前（后者是工具入口，留在 `tools.rs`）。
 
 use super::*;
 
 pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> Result<()> {
     let aliased = kind == EffectKind::Filter && matches!(name, "emboss" | "impasto");
-    // **调整别名也要放行**（2026-10-21 包 B）：`vibrance_natural` 是内核 `from_name`
-    // 保留的 Vibrance 旧别名（已落存文档靠它渲染）；规范名 `vibrance` 本就在白名单里。
     let aliased = aliased || (kind == EffectKind::Adjustment && name == "vibrance_natural");
     if !kind.supported().contains(&name) && !aliased {
         return Err(crate::tools::err_detail!(InvalidArgument, format!("内核未实现该{}：{name}；支持 {}", match kind { EffectKind::Adjustment => "调整类型", EffectKind::Filter => "滤镜", }, kind.supported().join(" / ") )));
@@ -22,11 +15,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         return Err(crate::tools::err_detail!(InvalidArgument, "params 必须是 JSON 对象"));
     };
     let number = |key: &str| object.get(key).and_then(Value::as_f64);
-    // 参数范围按内核的数学假设逐项校验。注意同名参数在不同效果里含义不同
-    // （`radius` 对模糊滤镜是像素、对暗角是归一化半径；`amount` 对饱和度/锐化/噪点各异），
-    // 因此必须**按效果名**分别限定，否则会出现「合法参数被拒」或「非法参数放行」。
-    // 别名按规范名查表（只影响本函数的校验口径，落存的原始名字不动）：
-    // `vibrance_natural` 与 `vibrance` 同一张参数表（amount 0..2）。
     let name = match name {
         "vibrance_natural" => "vibrance".to_owned(),
         other => other.to_owned(),
@@ -40,9 +28,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         (EffectKind::Adjustment, "posterize") => &[("levels", 2.0, 64.0)],
         (EffectKind::Adjustment, "red_eye") => &[("strength", 0.0, 1.0), ("threshold", 0.5, 10.0)],
         (EffectKind::Adjustment, "vibrance") => &[("amount", 0.0, 2.0)],
-        // 色彩平衡的档位是 [r,g,b]（分量范围在下面的逐项检查里完成）；
-        // amount 是期 3 A2 新增的数值键 [0,1]（非空表会同时启用未知键拒绝，
-        // shadows/midtones/highlights 都在 NON_NUMERIC 白名单里，不受影响）。
         (EffectKind::Adjustment, "color_balance") => &[("amount", 0.0, 1.0)],
         (EffectKind::Adjustment, "split_toning") => &[("balance", -1.0, 1.0), ("amount", 0.0, 1.0)],
         (EffectKind::Adjustment, "denoise") => &[
@@ -57,7 +42,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             ("tca_b", 0.9, 1.1),
             ("vignette_strength", 0.0, 1.0),
         ],
-        // 透视四边形在下面的逐项检查里完成（形状 + 凸性）。
         (EffectKind::Adjustment, "perspective") => &[("k1", -1.0, 1.0), ("k2", -1.0, 1.0)],
         (EffectKind::Adjustment, "levels") => &[
             ("black", 0.0, 1.0),
@@ -160,7 +144,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
     }
     if name == "levels" {
         if let Some(channel) = object.get("channel").and_then(Value::as_str) {
-            // 分通道色阶：与 curves 同一套通道命名。
             if !["rgb", "r", "g", "b"].contains(&channel) {
                 return Err(crate::tools::err_detail!(InvalidArgument, format!("levels 的 channel 只能是 rgb/r/g/b，得到 {channel}" )));
             }
@@ -172,8 +155,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         }
     }
     if name == "dehaze" && kind == EffectKind::Filter {
-        // 大气光必须是调用方给定的 [r,g,b]（滤镜内部不做全局估计，否则分块 != 整幅）。
-        // **只限滤镜版**：调整版 dehaze（包 D）在渲染层内估计大气光、不收 air 参数，
         let air = object.get("air").ok_or_else(|| {
             crate::tools::err_detail!(InvalidArgument, "dehaze 需要 air: [r,g,b]（可用 estimate_dehaze 估计）")
         })?;
@@ -193,9 +174,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         }
     }
     if kind == EffectKind::Filter && matches!(name.as_str(), "relief" | "emboss" | "impasto") {
-        // C 期（项 12）：`height_source` 只收 `alpha`（缺省，旧行为）与 `luminance`
-        //（RGB 亮度高度，全不透明层也有效果）；别名 emboss/impasto 走同一 relief
-        // 实现，故同受此校验。非法值（包括非字符串）明确报错，不静默回落。
         if let Some(value) = object.get("height_source") {
             let ok = value
                 .as_str()
@@ -240,7 +218,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         }
     }
     if name == "perspective" {
-        // 四边形：4 个 [x, y]，必须凸（叉积同号；内核与工具层用同一判据 ✓）。
         let quad = object.get("quad").ok_or_else(|| {
             crate::tools::err_detail!(InvalidArgument, "perspective 需要 quad: [[x,y]×4]")
         })?;
@@ -310,7 +287,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         }
     }
     if name == "black_and_white" {
-        // weights：三个数字即可（允许负权／大于 1 的权，只要有限）。
         if let Some(weights) = object.get("weights") {
             let Some(array) = weights.as_array().filter(|array| array.len() == 3) else {
                 return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 weights 必须是三个分量"));
@@ -324,7 +300,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 }
             }
         }
-        // 期 4 D2-2：amount 可选，数字且在 [0,1] 内（越界报错，不静默钳制）。
         if let Some(amount) = object.get("amount") {
             let Some(value) = amount.as_f64() else {
                 return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 amount 必须是数字"));
@@ -346,7 +321,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
                 }
             }
         }
-        // D2-2b：ranges 结构校验——档名白名单、每档一个乘子、域 [0, 2]；
         if let Some(ranges) = object.get("ranges") {
             let Some(ranges_obj) = ranges.as_object() else {
                 return Err(crate::tools::err_detail!(InvalidArgument, "black_and_white 的 ranges 必须是对象"));
@@ -364,7 +338,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
             }
         }
     }
-    // 期 4 D2-3：hsl 的 ranges 结构校验——档名白名单、三键数值域；
     if name == "hsl" {
         if let Some(ranges) = object.get("ranges") {
             let Some(ranges_obj) = ranges.as_object() else {
@@ -503,7 +476,6 @@ pub(super) fn validate_effect(kind: EffectKind, name: &str, params: &Value) -> R
         }
     }
     if name == "color_lut" {
-        // 给了 path：文件内容由 add/update 路径上的 resolve_lut_path 解析校验
         let has_path = object.get("path").and_then(Value::as_str).is_some();
         let size = object.get("size").and_then(Value::as_u64);
         let table = object.get("table").and_then(Value::as_array);
@@ -565,7 +537,6 @@ mod presence_validation_tests {
 
     #[test]
     fn black_and_white_amount_is_validated_in_zero_to_one() {
-        // 期 4 D2-2：amount 可选，数字且在 [0,1] 内；越界报错，不静默钳制。
         assert!(
             validate_effect(
                 EffectKind::Adjustment,
@@ -704,9 +675,6 @@ mod presence_validation_tests {
 
     #[test]
     fn hsl_scalar_bounds_align_with_renderer() {
-        // G-09 补充件：标量表须与渲染器 `hsl_with_ranges` 的钳制逐值对齐
-        // （hue ±360、saturation 0..8、lightness ±1）；旧表 hue ±180 / sat 0..4
-        // 会把渲染器接得住的合法调用先拒了。
         for (params, what) in [
             (json!({"hue": 270.0}), "hue 270 应通过（渲染器钳 ±360）"),
             (json!({"hue": -360.0}), "hue -360 应通过（边界）"),
@@ -761,7 +729,6 @@ mod presence_validation_tests {
 
     #[test]
     fn calibrate_primaries_params_are_validated_in_minus_100_to_100() {
-        // D1-c：六个参数各可选、数字且在 [-100, 100] 内；越界/非数字报错，不静默钳制。
         assert!(
             validate_effect(
                 EffectKind::Adjustment,
@@ -806,7 +773,6 @@ mod presence_validation_tests {
 
     #[test]
     fn relief_height_source_validation() {
-        // C 期（项 12）：缺省与两合法值放行；非法值与非字符串明确报错。
         for name in ["relief", "emboss", "impasto"] {
             assert!(
                 validate_effect(EffectKind::Filter, name, &json!({})).is_ok(),

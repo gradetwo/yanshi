@@ -1,8 +1,4 @@
 //! **工作区偏好** ✓（目标 ⑧-1：笔刷收藏 / 最近使用 ✓）。
-//!
-//! **为什么它该在工具层** ✓：能力要**两边都能用** ✓ —— MCP 端也要能读出"这个人常用哪些笔刷" ✓，
-//! 所以它不是界面本地存储 ✗（`localStorage` 那种东西 MCP 端永远看不到 ✓）。
-//! **判据重点**：**重开工作区之后还在** ✓ —— 否则"收藏"只是本次会话的错觉 ✓。
 
 mod common;
 use common::{registry};
@@ -16,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_pref_{}_{}", name, std::process::id()));

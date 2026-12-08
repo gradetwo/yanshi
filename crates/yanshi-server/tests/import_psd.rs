@@ -1,15 +1,9 @@
 //! `import_psd` ✓（设计第 17 章的"PSD 只读导入" ✓）。
-//!
-//! **契约** ✓：只取**合成图** ✓ ⇒ 一个 `raster_patch` ✓；**不导入图层结构** ✗、**不写回 PSD** ✗。
-//! 断言分两类 ✓：① **像素要对** ✓（用渲染器提供的写入器造一份 PSD ✓ ⇒ 往返比对 ✓）；
-//! ② **不支持的输入要明确报错** ✗（绝不"画一半" ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_psd", "human:1", "session:test")
@@ -85,8 +79,6 @@ fn importing_a_psd_brings_in_its_composite() {
             );
         }
     }
-    //
-    // **从对象数据里取哈希** ✓，不猜工具返回值的字段路径 ✗ —— 我第一版猜 `imported["bitmap"]` ✗
     let object_hash = {
         let state = workspace.document_mut("doc_psd").unwrap().state().clone();
         state

@@ -1,11 +1,4 @@
 //! **导入之后的画**必须还是有内容的（第 825 轮；追 798 轮"往返后导出字节相同"的谜）
-//!
-//! **⇒ 要判定的假设**：798 那次「丢掉 tombstone ⇒ 导出字节不变」到底是
-//!   ① 变异没生效，还是 ② **导入后画面本来就是空的**（那两种情况下都"相同" ✓）。
-//! **⇒ 判据（三步，全部结构量）**：
-//!   ① 画一笔 ⇒ `export_png` ⇒ **必须有非背景像素** ✓（否则"画上了"这件事本身没成立 ✓）；
-//!   ② `export_project` → `import_project` ⇒ `export_png` ⇒ **同样必须有非背景像素** ✓；
-//!   ③ 两次导出的**像素**必须相同 ✓（往返保真 ✓，比压缩字节可靠 ✓）。
 use serde_json::json;
 use yanshi_render::png::decode_png;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};

@@ -1,9 +1,3 @@
-// **★★★ 判据：`fill_coverage` 的 Normal 快路（`blend_at`）必须与旧路（`blend_mode`）**逐位一致**** ★★★
-//
-//   **∴ `blend` ⇒ **两次**边界检查 ＋ **两次**索引计算**✗
-//     ＋ **∴ 而** `blend_at` **只有一次索引** ⇒ **∴ 每像素**省 2＋2** ✓
-//     ＋ **∴ 而** `blend_at` **只有**一般分支** ⇒ **∴ 等价性**必须验证** ✓
-//
 use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::blend::BlendMode;
@@ -146,7 +140,6 @@ fn a_wrong_inverse_would_be_detected() {
 }
 
 /// **∴ A/B：`blend_at` 相对 `blend` 的收益 ✗**（**第 678 轮 ✓）★
-///
 #[test]
 fn blend_at_beats_blend_mode_measurably() {
     let (w, h) = (1920u32, 1080u32);

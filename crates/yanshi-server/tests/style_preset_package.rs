@@ -1,7 +1,4 @@
 //! 风格预设系统集成测试（设计 `docs/design/style-preset-system.md`）。
-//!
-//! 断言口径与 `photo_adjust_package.rs` 一致：精确数值/恒等与非恒等关系，
-//! 不许只断「不报错」。像素断言只断**方向/非恒等**，不断绝对像素值（跨机器稳定）。
 
 mod common;
 use common::{workspace};
@@ -9,7 +6,6 @@ use serde_json::{json, Map, Value};
 use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 
 /// 内置首批预设 id 全表（与 `crates/yanshi-server/data/style-presets.json` 对账；
-/// 数据文件少一套或改名，这里先红）。
 const PRESET_IDS: [&str; 22] = [
     "japanese_airy",
     "ccd",
@@ -35,7 +31,6 @@ const PRESET_IDS: [&str; 22] = [
     "pastoral_cream",
 ];
 
-
 fn make_registry() -> ToolRegistry {
     ToolRegistry::with_profiles(&Profile::ALL)
 }
@@ -58,10 +53,6 @@ fn doc_with_fill(workspace: &mut Workspace, doc: &str) {
 }
 
 /// 同上，填充色由调用方定。测试 ② 用 [100,90,80]：小清新修正段（曝光 +0.05
-/// 叠加 s_h 0.1/−0.1）在 [160,150,140] 上的净效应只有约 +0.4/255（两步几乎
-/// 抵消），u8 取整后恰好恒等，守卫断言只剩 1 LSB 余量；期 2 A2 改亮度比回写
-/// 后蓝通道从 140.6 滑到 140.4、守卫翻红——探针本身太弱，不是产品退化。
-/// [100,90,80] 上净效应约 +4~+5/255，新旧口径下都明显非恒等，守卫有余量。
 fn doc_with_fill_color(workspace: &mut Workspace, doc: &str, color: [i64; 3]) {
     workspace
         .create_document(
@@ -112,8 +103,6 @@ fn error_detail(result: &Value) -> String {
 }
 
 /// ① 22 套内置预设全部能展开、落成对象，且对测试填充非恒等（逐套核）。
-/// 例外说明：本测试的填充是**平坦单色**，纯空间类效果（暗角中心、颗粒的块效应）
-/// 若某套未来改成纯空间配方，这里会红，届时应按设计文档口径单独说明而不是放宽断言。
 #[test]
 fn all_22_presets_apply_land_objects_and_change_pixels() {
     let mut ws = workspace();
@@ -121,7 +110,6 @@ fn all_22_presets_apply_land_objects_and_change_pixels() {
     let base = center_pixel(&mut ws, "doc_base");
     assert_eq!(base, vec![160, 150, 140, 255], "填充色渲染应逐字节还原");
 
-    // 先对账清单：list_presets 必须恰好给出这 22 套。
     let listed = call(&mut ws, "doc_base", "list_presets", json!({}));
     assert_eq!(listed["ok"], json!(true), "{listed}");
     assert_eq!(listed["count"], json!(22), "内置预设必须是 22 套：{listed}");
@@ -134,7 +122,6 @@ fn all_22_presets_apply_land_objects_and_change_pixels() {
     for id in PRESET_IDS {
         assert!(listed_ids.contains(&id), "list_presets 缺少 {id}");
     }
-    // 按标签筛选真的生效（夜景子集非空且每项都带该标签）。
     let night = call(&mut ws, "doc_base", "list_presets", json!({"tag": "夜景"}));
     let night_presets = night["presets"].as_array().unwrap();
     assert!(!night_presets.is_empty(), "夜景标签不该为空集");
@@ -184,11 +171,8 @@ fn all_22_presets_apply_land_objects_and_change_pixels() {
 }
 
 /// ② strength=0：风格段恒等 ⇒ 渲染与「只施修正段」逐像素一致；
-/// 且与原图不同（证明修正段确实落了，不是整组空转）。
 #[test]
 fn strength_zero_style_segment_is_identity_over_correction() {
-    // 实验组：整套预设 strength=0（含修正段）。探针用 [100,90,80]（见
-    // doc_with_fill_color 注释：[160,150,140] 上修正段净效应亚 LSB）。
     let mut ws_a = workspace();
     doc_with_fill_color(&mut ws_a, "doc_a", [100, 90, 80]);
     let applied = call(
@@ -200,7 +184,6 @@ fn strength_zero_style_segment_is_identity_over_correction() {
     assert_eq!(applied["ok"], json!(true), "{applied}");
     let pixel_full = center_pixel(&mut ws_a, "doc_a");
 
-    // 对照组：按 preview 的展开清单，只把修正段逐笔用既有工具落成。
     let mut ws_b = workspace();
     doc_with_fill_color(&mut ws_b, "doc_b", [100, 90, 80]);
     let base = center_pixel(&mut ws_b, "doc_b");
@@ -302,7 +285,6 @@ fn second_apply_updates_in_place_not_stacks() {
 }
 
 /// ④ 未知预设 / 未知旋钮 / strength 越界 / 旋钮越界：都报错，且错误文本含具体名字/值；
-/// 且失败后文档里不许留下任何预设对象（全量校验、整组不落）。
 #[test]
 fn invalid_inputs_error_with_names_and_commit_nothing() {
     let mut ws = workspace();
@@ -365,13 +347,11 @@ fn invalid_inputs_error_with_names_and_commit_nothing() {
 }
 
 /// ⑤ knob 覆盖只改变其目标参数：preview 对比——除目标操作的目标参数外，
-/// 全部操作的参数逐项相等；且目标参数确实变了（不是空转）。
 #[test]
 fn knob_override_changes_only_its_target_param() {
     let mut ws = workspace();
     doc_with_fill(&mut ws, "doc_knob");
 
-    // 从 get_preset 读旋钮的真实映射（不抄写数据，避免数据改名后测试还绿着骗人）。
     let definition = call(
         &mut ws,
         "doc_knob",

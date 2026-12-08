@@ -1,31 +1,4 @@
 //! **导出重放证明：配方必须记全** ✓（P-2 / X-14）。
-//!
-//! **为什么有这条测试** ✓：`export_project` 逐 blob 重放证明时，
-//! `source` 里缺 `brush_params` / 点列时间 / `color_mixing` 任一项，
-//! 重放就画不出同一笔 ⇒ `kept_mismatch` ⇒ 整张位图进包 ✓
-//!（实测：油画 `kept_mismatch` 19,910 / 19,943 个 blob，占比 99.8% ✓）。
-//!
-//! **判据** ✓：① 带 `brush_params` 3/3 的笔 ⇒ 导出 `omitted == 1`、
-//! `kept_mismatch == 0`；② 带 4 元点时间 `t=0,100,200` 的笔 ⇒ 同上；
-//! ③ 两者组合 ⇒ 同上；④ `update_stroke` 换色后 ⇒ 新 `source` 仍带
-//! `brush_params` 与 `times`、旧红与新绿两张位图导出都 `omitted`；⑤ 老笔触（无新字段）⇒
-//! 仍按老行为导出（`omitted == 1`，与修复前一致 ✓）。
-//!
-//! **每条测试的笔都不同** ✓（点位与颜色各不相同）：证明缓存是进程内的，
-//! 键含目标哈希 —— 两条测试若画出同一张位图，后一条会命中前一条的证明，
-//! 断言就测不到重放本身 ✗（`update_stroke` 那条换色后位图不同，不在此列 ✓）。
-//!
-//! **每条测试的文档 id 也不同** ✓：导出结果缓存也是进程内的，键含 `doc_id` +
-//! `head_seq` ⇒ 同名文档会互相命中缓存、后一条测试拿到前一条的包 ✗
-//!（实测：五条测试同名 `doc_p2` 时三条读到别人的原子 ✓）。
-//!
-//! **恒等式** ✓（跨输入成立）：`kept_mismatch + kept_no_recipe == blob_count`
-//!（`blob_count` 只计装进包的；`omitted` 的不装、缺失的也不装 ✓）。
-//!
-//! **变异**（每条断言各一次，见本期说明）：
-//! ① `source` 不记 `brush_params` ⇒ ①③ 红；② 重放不取 `times` ⇒ ②③ 红；
-//! ③ `restyle` 重建旧字段清单 ⇒ ④ 红；④ 共享重放改回 `brush_params=None` ⇒ ①②③④ 全红；
-//! ⑤ 导出只认净荷顶层 `source`（不认 `data` 下）⇒ ④ 红（新绿判 `no_source`）。
 
 mod common;
 use common::{registry};
@@ -40,9 +13,7 @@ impl Drop for Cleanup {
     }
 }
 
-
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
-/// 返回工作区、根目录与文档 id（**每条测试的文档 id 都不同** ✓ ——
 fn workspace(name: &str) -> (Workspace, std::path::PathBuf, String) {
     let root = std::env::temp_dir().join(format!("yanshi_p2_proof_{name}_{}", std::process::id()));
     let _cleanup = Cleanup(root.clone());
@@ -126,7 +97,6 @@ fn atoms_of(root: &std::path::Path, name: &str) -> Vec<serde_json::Value> {
 }
 
 /// **包里最后一笔笔触的 `source`** ✓（`update_stroke` 后是合并后的那份 ✓）。
-///
 fn stroke_source(root: &std::path::Path, name: &str) -> serde_json::Value {
     let atoms = atoms_of(root, name);
     let found = atoms.iter().rev().find(|a| {

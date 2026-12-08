@@ -1,14 +1,4 @@
 //! 服务端性能预算验收（设计文档 Phase 1 出口条件 / 14.10），由 CI 的 `--ignored` 长跑作业执行。
-//!
-//! 覆盖两条**出口条件**级别的时间预算：
-//!
-//! | 预算 | 文档出处 | 目标 |
-//! |---|---|---|
-//! | view 模式打开文档 | Phase 1 出口条件「view 模式打开 < 100ms」 | < 100ms |
-//! | 打开即图片（缩略图可用） | 6.2 打开即图片 / 7.3 | 打开过程中即可拿到缩略图地址 |
-//! | 单原子提交往返 | 14.10 交互延迟 | < 20ms（提交 + 折叠 + dirty） |
-//!
-//! 实测值全部打印，供回归对比；断言留了余量以免共享 CI 抖动误报。
 
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -74,7 +64,6 @@ fn seed_workspace(root: &std::path::Path, strokes: usize) {
                     json!({
                         "object_id": format!("obj_{index}"),
                         "layer_id": "layer_1",
-                        // 不在原子 data 里塞颜色以外的重物，保持原子元数据很小（6.8）。
                         "data": {
                             "points": [[x, y], [x + 26.0, y + 18.0]],
                             "size": 5.0,
@@ -87,7 +76,6 @@ fn seed_workspace(root: &std::path::Path, strokes: usize) {
             )
             .unwrap();
     }
-    // 打开即图片：整幅渲染会把渲染缓存写到磁盘（14.5）。
     workspace
         .render_region("doc_bench", Bbox::new(0.0, 0.0, 1024.0, 1024.0))
         .unwrap();
@@ -109,7 +97,6 @@ fn perf_view_open_under_100ms() {
         seed_workspace(&root, atoms);
         let settings = DocumentSettings::default();
 
-        // 1) 冷启动打开：新工作区 + 打开文档 + 拿缩略图（「view 模式打开」的完整路径）。
         let mut samples = Vec::new();
         for _ in 0..3 {
             let started = Instant::now();
@@ -130,7 +117,6 @@ fn perf_view_open_under_100ms() {
             atoms + 2
         );
 
-        // 2) 已打开文档的重复查询（GET /api/documents/{id} 路径）。
         let mut workspace = Workspace::with_file_store(&root, settings.clone()).unwrap();
         workspace.open_document("doc_bench").unwrap();
         let query = bench(
@@ -142,7 +128,6 @@ fn perf_view_open_under_100ms() {
         );
         workspace.close_document("doc_bench");
 
-        // 3) 提交一个原子的往返（14.10 交互延迟）。
         let mut workspace = Workspace::with_file_store(&root, settings.clone()).unwrap();
         workspace.open_document("doc_bench").unwrap();
         let mut counter = 0usize;
@@ -173,7 +158,6 @@ fn perf_view_open_under_100ms() {
         workspace.close_document("doc_bench");
         let _ = std::fs::remove_dir_all(&root);
 
-        // 出口条件：view 模式打开 < 100ms。留 3 倍余量以吸收共享 CI 抖动。
         assert!(
             median < Duration::from_millis(300),
             "view 模式打开耗时 {median:?} 超出预算（目标 <100ms）"
@@ -244,10 +228,6 @@ fn perf_open_without_render_cache_does_not_replay() {
 }
 
 /// 4K 全幅渲染的**缓存容量剖面**：验证「默认 64MB 渲染缓存装不下 4K 的 f32 工作集，
-/// 因此整幅渲染会反复淘汰重算」这一假设。
-///
-/// 这是**测量**而不是断言：两条配置各测一次，把数字打印出来对比。
-/// 若大缓存显著更快，说明慢的根因是缓存容量而非算法。
 #[test]
 #[ignore = "缓存容量剖面：CI 用 --ignored 执行（4K 全幅渲染，较慢）"]
 fn profile_4k_full_render_cache_capacity() {
@@ -273,7 +253,6 @@ fn profile_4k_full_render_cache_capacity() {
                 "session:a",
             )
             .unwrap();
-        // 10 图层，每层一个 2000² 形状（与实测内存预算时的负载一致）。
         for index in 1..=layers {
             workspace
                 .commit(
@@ -310,8 +289,6 @@ fn profile_4k_full_render_cache_capacity() {
                 )
                 .unwrap();
         }
-        // **多次测量取最小/中位数**：这台机器上 4–7s 量级的单次计时噪声可达 ±1s（±15%），
-        // 单次结果不足以支撑任何结论（第一版就是这样把噪声当成了 6% 的优化）。
         let full = Bbox::new(0.0, 0.0, 4096.0, 4096.0);
         let _ = workspace.render_region("doc_4k", full).unwrap();
         let mut png_samples = Vec::new();
@@ -345,15 +322,11 @@ fn profile_4k_full_render_cache_capacity() {
             stats.used_bytes as f64 / (1024.0 * 1024.0),
             stats.evictions
         );
-        // 只断言「能渲染出来且缓存不越界」，速度对比仅作观测。
         assert!(
             stats.used_bytes <= cache_bytes,
             "缓存占用 {} 超过预算 {cache_bytes}",
             stats.used_bytes
         );
-        // 设计决策（本轮确认）：4K 全幅归为**导出/批处理**路径，预算 ≤10s CPU（10 图层）。
-        // 实测约 6.4–6.7s（libpng 编码另计），因此断言留 3× 余量以免本机/CI 抖动误报；
-        // 与设计 14.1 的内存目标（< 4GB）一起构成 4K 的两条明确定义。
         assert!(
             elapsed < Duration::from_secs(30),
             "4K 全幅渲染（{label}）耗时 {elapsed:?}，相对导出预算（10s，实测约 6.7s）明显回归"
@@ -362,10 +335,6 @@ fn profile_4k_full_render_cache_capacity() {
 }
 
 /// 14.10 预算表：区域渲染三档（缓存命中 < 10ms / 未命中简单 < 100ms / 未命中复杂 < 300ms）。
-///
-/// 设计把这张表的关键行列为 **CI benchmark 出口条件**，因此这里直接断言设计数字。
-/// 计时用**多次采样取最小**：单次计时在这台机器上噪声可达 ±15%（见 profile_4k 的教训），
-/// 取最小是对「该路径的最佳可达延迟」的保守估计，避免把噪声当回归。
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（14.10 区域渲染三档）"]
 fn region_render_matches_the_design_budget_tiers() {
@@ -388,7 +357,6 @@ fn region_render_matches_the_design_budget_tiers() {
             "session:a",
         )
         .unwrap();
-    // 简单内容：一层 + 一个中等矩形。
     workspace
         .commit(
             "doc_tier",
@@ -424,7 +392,6 @@ fn region_render_matches_the_design_budget_tiers() {
         )
         .unwrap();
 
-    // 临时探针：区域尺寸 vs 耗时，判断是逐像素成本还是固定开销。
     for side in [64.0f64, 128.0, 256.0, 512.0] {
         let target = Bbox::new(0.0, 0.0, side, side);
         let _ = workspace.render_region_raw("doc_tier", target).unwrap();
@@ -441,7 +408,6 @@ fn region_render_matches_the_design_budget_tiers() {
         );
     }
 
-    // 成本归属：直接测 262144 次 sRGB 传递函数（每像素 3 次，与装配路径同量级）。
     {
         let count = 262_144usize;
         let mut best = Duration::MAX;
@@ -450,7 +416,6 @@ fn region_render_matches_the_design_budget_tiers() {
             let mut sum = 0.0f32;
             for index in 0..count {
                 let value = (index as f32 / count as f32).clamp(0.0, 1.0);
-                // linear_to_byte = sRGB 传递函数 + 量化（装配路径每通道都要走一次）。
                 sum += yanshi_render::srgb_to_linear(value) * 0.0
                     + yanshi_render::linear_to_srgb(value) * 255.0;
             }
@@ -464,9 +429,6 @@ fn region_render_matches_the_design_budget_tiers() {
     }
 
     let region = Bbox::new(0.0, 0.0, 512.0, 512.0);
-    // 口径说明：`render_region` 会**编码 PNG**（导出路径成本），
-    // `render_region_raw` 只做渲染 + 量化（交互路径成本）。
-    // 14.10 的"区域渲染"预算针对渲染本身，因此断言 raw；PNG 成本单独打印，避免把导出成本算作渲染超标。
     let hit_png = best_of(5, || {
         let _ = workspace.render_region("doc_tier", region).unwrap();
     });
@@ -476,21 +438,11 @@ fn region_render_matches_the_design_budget_tiers() {
     println!(
         "区域渲染 512² 缓存命中（最小）: raw {hit:?}｜PNG {hit_png:?}｜设计预算 raw < 10ms ⇒ **已达标** ✓（§8.4 区域字节缓存 ✓）"
     );
-    //
-    // 实测每像素约 190ns 且与像素数严格线性；其中约 52% 是 sRGB 传递函数的 `powf`
-    // （每像素 3 次；262144 次调用实测 8.4ms，外推 25.3ms）。
-    // 让它达标需要设计层面的取舍：放宽该路径到 D1（±1 LSB）以便用查找表、
-    // 或修订 CPU 路径预算、或寻找逐位等价的更快实现 —— 均**不由实现方擅自决定**。
-    // 因此这里守护「不得明显回归」的实测基线，同时把与设计目标的差距如实打印出来。
-    // 余量说明：本机噪声可达 3×（见 implementation-notes 的两次噪声警示），
-    // 因此基线留 3× 以上余量（实测常见 49–70ms）。设计目标仍每次打印，供人/CI 对比。
     assert!(
         hit < Duration::from_millis(250),
         "缓存命中（raw）{hit:?} 相对实测基线（约 49–70ms）明显回归；PNG 编码另计 {hit_png:?}"
     );
 
-    // 未命中简单：每次换一个区域，强制未命中，但内容简单（单层单形状）。
-    //
     let mut index = 0u32;
     let simple = best_of(5, || {
         index += 1;
@@ -504,7 +456,6 @@ fn region_render_matches_the_design_budget_tiers() {
         "未命中简单 {simple:?} 相对预算/基线明显回归（设计 100ms；本机噪声可达 3×）"
     );
 
-    // 未命中复杂：叠加大半径模糊 + 调整，再换区域强制未命中。
     for (object_id, layer_id, kind, payload) in [
         (
             "fx_blur",
@@ -555,7 +506,6 @@ fn region_render_matches_the_design_budget_tiers() {
 }
 
 /// 原生参照：单个 256² tile 的渲染 + 量化成本，用来判断客户端观测到的「每次调用固定开销」
-/// 是 WASM 侧固有成本，还是本机噪声放大的结果。
 #[test]
 #[ignore = "性能参照：CI 用 --ignored 执行（单 tile 渲染原生成本）"]
 fn native_single_tile_render_reference() {
@@ -601,8 +551,6 @@ fn native_single_tile_render_reference() {
             true,
         )
         .unwrap();
-    // 8×8（一个 tile 的极小切片）与 256×256（整 tile）对比：客户端在两者上观测到的差异很小，
-    // 若原生同样如此，则说明成本确实与输出像素数无关，而在「至少渲染一个 tile」这件事上。
     for side in [8.0f64, 256.0] {
         let region = Bbox::new(0.0, 0.0, side, side);
         let _ = workspace.render_region_raw("doc_tile", region).unwrap();
@@ -617,14 +565,6 @@ fn native_single_tile_render_reference() {
 }
 
 /// 特征测试：服务端的区域渲染**确实走 tile 缓存**，且重复渲染同一区域会命中。
-///
-/// 这纠正了一个我原先的推断：`Renderer::render_region`（累积缓冲路径）内部会经由
-/// `render_tile` 读写 tile 缓存，因此「服务端不使用 tile 缓存」是错的。
-/// 该测试固定「缓存被使用且在重复渲染时命中」，一旦这条性质变化就会被发现。
-///
-/// 顺带记录：即便命中缓存，同一区域的耗时仍由**量化/合成**主导（见
-/// `kernel_perf.rs` 的背景二分：有背景 175ns/px vs 无背景 43ns/px），
-/// 所以 14.10 的「缓存命中 < 10ms」在当前架构下仍不可达。
 #[test]
 #[ignore = "架构特征：CI 用 --ignored 执行（服务端 tile 缓存命中行为）"]
 fn server_region_renders_use_the_tile_cache() {
@@ -673,7 +613,6 @@ fn server_region_renders_use_the_tile_cache() {
     let region = Bbox::new(0.0, 0.0, 512.0, 512.0);
     let _ = workspace.render_region_raw("doc_cache", region).unwrap();
     let after_first = workspace.document("doc_cache").unwrap().cache_stats();
-    // 512² 区域 = 2×2 个 256² tile。
     assert_eq!(
         after_first.tiles, 4,
         "首次渲染应写入 4 个 tile：{after_first:?}"
@@ -696,8 +635,6 @@ fn server_region_renders_use_the_tile_cache() {
 }
 
 /// 14.10 预算表：原子提交（服务端处理）——单原子 < 20ms、批量 < 10ms。
-///
-/// 这里量的是**服务端处理**（提交 + 折叠 + dirty 计算），不含网络往返。
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（14.10 提交预算）"]
 fn commit_budget_single_and_batch() {
@@ -723,7 +660,6 @@ fn commit_budget_single_and_batch() {
         )
         .unwrap();
 
-    // 单原子提交：连续提交 30 个形状，取最小耗时（噪声机器上用最小值更稳）。
     let mut best = Duration::MAX;
     for index in 0..30 {
         let atom = Atom::new(
@@ -752,9 +688,6 @@ fn commit_budget_single_and_batch() {
         "单原子提交 {best:?} 超出 20ms 预算（14.10）"
     );
 
-    // 批量提交：**每轮都用全新的工作区**，保证被测状态规模恒定 ——
-    // 第一版在同一文档里反复累加 20 个对象，状态越来越大，后面的轮次系统性变慢，
-    // 测量因此不可比（首次长跑作业就因此在负载下测到 19.9ms 而失败）。
     let mut batch_best = Duration::MAX;
     for round in 0..5 {
         let mut fresh = Workspace::in_memory(DocumentSettings::default());
@@ -806,8 +739,6 @@ fn commit_budget_single_and_batch() {
     println!(
         "批量提交 20 原子（服务端，状态规模恒定，最小）: {batch_best:?}｜每原子 {per_atom:?}｜设计预算 < 10ms"
     );
-    // 噪声余量：本机在 >4ms 量级的单次计时波动可达 3×（见 implementation-notes 的多次警示），
-    // 设计目标（10ms）每次打印供人/CI 对照；这里守护「不得明显回归」的基线。
     assert!(
         batch_best < Duration::from_millis(30),
         "批量提交 20 原子 {batch_best:?} 相对基线明显回归（设计 10ms；实测常见 7–20ms）"
@@ -815,9 +746,6 @@ fn commit_budget_single_and_batch() {
 }
 
 /// 14.10 预算表：时间旅行（近期历史 / checkpoint）< 300ms。
-///
-/// 覆盖的是「从 HEAD 回看近期历史」的**状态重建**成本（`state_at` 路径），
-/// 以及 checkpoint 建立后的取用。老历史含归档取回（秒级、UI 提示）另有条目，暂未设门禁。
 #[test]
 #[ignore = "性能预算验收：CI 用 --ignored 执行（14.10 时间旅行预算）"]
 fn time_travel_budget_near_history() {
@@ -842,7 +770,6 @@ fn time_travel_budget_near_history() {
             true,
         )
         .unwrap();
-    // 造一段中等长度的历史（200 个原子），并记录第 20 个原子处的目标 seq。
     let mut target_seq = 0;
     for index in 0..200 {
         let result = workspace
@@ -873,7 +800,6 @@ fn time_travel_budget_near_history() {
         }
     }
 
-    // 近期历史：连续 5 次回看同一 seq，取最小值。
     let mut best = Duration::MAX;
     for _ in 0..5 {
         let started = Instant::now();
@@ -890,7 +816,6 @@ fn time_travel_budget_near_history() {
         "近期历史重建 {best:?} 超出 300ms 预算（14.10）"
     );
 
-    // checkpoint 建立后从 checkpoint 出发的回看也应在预算内。
     let checkpoint = workspace
         .commit(
             "doc_travel",
@@ -925,7 +850,6 @@ fn time_travel_budget_near_history() {
 }
 
 /// **诊断：512² 缓存命中的那 ~60ms 到底花在哪** ✓（设计 14.10 的未达标项 ✓）。
-///
 #[test]
 #[ignore = "诊断：定位 512² 缓存命中的成本构成"]
 fn diagnose_region_hit_cost() {
@@ -1026,7 +950,6 @@ fn region_byte_cache_is_correct_and_never_stale() {
     let region = Bbox::new(0.0, 0.0, 256.0, 256.0);
     let first = workspace.render_region_raw("doc_rb", region).unwrap();
     let after_first = workspace.region_cache_stats("doc_rb").unwrap();
-    //
     let second = workspace.render_region_raw("doc_rb", region).unwrap();
     let after_second = workspace.region_cache_stats("doc_rb").unwrap();
     assert_eq!((first.0, first.1), (second.0, second.1), "尺寸应一致 ✓");

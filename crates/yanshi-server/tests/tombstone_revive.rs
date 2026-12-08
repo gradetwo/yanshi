@@ -1,16 +1,9 @@
 //! 期 1 E-b 回归（墓碑复活并替换，fold 不动、工具层实现）。
-//!
-//! 背景：确定性 object_id（预设展开产物）撞已删除对象的墓碑时，fold 的
-//! CreateObject 用 contains_key 判冲突 ⇒ 二次 apply_preset 报「对象 X
-//! 已存在」整组失败。E-b 后：写入路径先 Revert 墓碑原子复活对象、再走
-//! 更新整组换新参数，响应点名 revived；复活与更新同属一个 changeset、
-//! 可整体撤销回墓碑态。
 
 mod common;
 use common::{workspace};
 use serde_json::{json, Value};
 use yanshi_server::{NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
-
 
 fn context<'a>(workspace: &'a mut Workspace, doc: &str) -> ToolContext<'a> {
     ToolContext::new(workspace, doc, "human:1", "session:test")
@@ -257,7 +250,6 @@ fn add_adjustment_revives_tombstoned_object() {
         json!(true),
         "写入路径响应必须以 revived 点名该对象：{revived}"
     );
-    // 整组换新（不是合并）：旧参数里的 contrast 不许残留。
     let params = object_params(&mut ws, "doc", "adj_1");
     assert_eq!(params["brightness"], json!(-0.25), "参数应为新值：{params}");
     assert!(
@@ -267,8 +259,6 @@ fn add_adjustment_revives_tombstoned_object() {
 }
 
 /// **删掉预设落过的图层 ⇒ 换个图层再落同一套预设必须成功** ✓（真机换来的事故 ✓）。
-///
-/// 换到哪一层都撞同一块墓碑 ⇒ "换图层"根本走不通 ✓，"移层"也没有对应的工具 ✓
 #[test]
 fn apply_preset_lands_on_a_new_layer_after_its_old_layer_is_deleted() {
     let mut ws = workspace();

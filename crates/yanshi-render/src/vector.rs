@@ -1,26 +1,4 @@
 //! 原生矢量笔触（路线甲 Phase 2 第一增量）：**脊线几何 + 原生直出 + 单笔光栅缓存**。
-//!
-//! **真相源是表示 A**（脊线 + 剖面：`StrokeGeometry` 的点列与压力 + `BrushSpec`
-//! 的尺寸/硬度/流量等剖面参数，与 `draw_stroke` 落盘的对象 `data` 逐字对应 ✓）；
-//! 轮廓（表示 B）永远是**派生**：
-//! - 渲染时由引擎盖章路径从脊线重新光栅化（见 [`VectorRasterCache`]）；
-//! - 导出 SVG 时由 [`export_stroke_native`] 解析地从脊线生成（路线 A 包络线），
-//!   **不经过光栅场**——这正是它与 Phase 1 路线乙（先光栅化、再从 alpha 场
-//!   提轮廓拟合）的区别 ✓。
-//!
-//! 本模块提供四件事：
-//! 1. [`spine_hit`] / [`hit_test`]：按脊线距离 + 剖面半径的 stroke 级命中测试；
-//! 2. [`erase_spine`]：矢量橡皮的脊线截断（擦除带内的脊线区段被切掉，
-//!    一笔可被截成多段，每段保留原剖面参数）；
-//! 3. [`export_stroke_native`]：原生矢量笔触的 SVG 直出（分类不过线时
-//!    **显式**回退并给出机器可读原因，不静默降级 ✓）；
-//! 4. [`VectorRasterCache`]：矢量图层的单笔光栅缓存——已提交笔触冻结成
-//!    缓存位图，单笔新增/修改只光栅化该笔（「冻结前缀 + 活跃尾部增量」
-//!    在工具面的落法 ✓），命中/盖章计数可观测。
-//!
-//! **与 `svg.rs` 的关系**：本模块**不改** Phase 1 的任何既有函数，只复用其
-//! 公开件（dab 序列复刻、解析包络线、轮廓拟合、α_eff 校准公式）⇒
-//! Phase 1 被上游修复时，本模块的 rebase 面只剩本文件与挂载点 ✓。
 
 use crate::blend::BlendMode;
 use crate::brush::{BrushSpec, StrokeAppearance, StrokeGeometry, StrokePoint, Symmetry};
@@ -41,7 +19,6 @@ pub fn spine_radius(brush: &BrushSpec, pressure: f64) -> f64 {
 }
 
 /// 笔触的**有效脊线**：`smooth` 时是渲染端实际使用的 Catmull-Rom 采样
-///
 pub fn effective_spine(geometry: &StrokeGeometry) -> Vec<StrokePoint> {
     if geometry.smooth {
         crate::brush::catmull_rom_smooth(&geometry.points, crate::brush::SMOOTH_SUBDIVISIONS)
@@ -133,8 +110,6 @@ pub struct SpineHit {
 }
 
 /// 按脊线距离 + 剖面半径测量一笔与查询点的关系（stroke 级命中测试的内核 ✓）。
-///
-/// 脊线为空 ⇒ `None`（无可命中之物，调用方据此如实返回未命中 ✓）。
 pub fn spine_hit(brush: &BrushSpec, geometry: &StrokeGeometry, query: Pt) -> Option<SpineHit> {
     let spine = effective_spine(geometry);
     if spine.is_empty() {
@@ -186,13 +161,6 @@ pub struct SpineErase {
 }
 
 /// **矢量橡皮：按脊线截断**——擦除轨迹（折线）半径 `eraser_radius` 扫过的带
-///
-/// 算法：
-/// - 与擦除带**肯定不相交**的脊线段（段到擦除折线的最短距离 > 带宽上限）
-/// - 可能相交的段按 `≤ eraser_radius/2`（钳制在 `[0.1, 1.0]` px）细分采样，
-///   逐采样判定 `dist(采样, 擦除折线) ≤ eraser_radius + 该点剖面半径`，
-///
-/// `smooth` 笔触先物化有效脊线再截断（截断结果应由调用方以 `smooth = false`
 pub fn erase_spine(
     brush: &BrushSpec,
     geometry: &StrokeGeometry,
@@ -209,7 +177,6 @@ pub fn erase_spine(
         return untouched;
     }
     let spine = effective_spine(geometry);
-    // 带宽判定函数：`f(p) = dist(p, 擦除折线) − (eraser_radius + 该点剖面半径)`，
     let band = |p: StrokePoint| -> f64 {
         polyline_distance(eraser, (p.x, p.y)) - (eraser_radius + spine_radius(brush, p.pressure))
     };
@@ -328,7 +295,6 @@ pub fn erase_spine(
 }
 
 /// taper 尖端位置（与 `svg.rs` 的同名私有函数同算法——那边不公开，
-/// 这里按公开的 `SvgDab` 字段复刻一份：起收笔处半径 `< 1.5px` 的极值点
 fn native_taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
     let mut tips = Vec::new();
     for cluster in clusters {
@@ -358,11 +324,6 @@ fn native_taper_tips(clusters: &[Vec<SvgDab>]) -> Vec<Pt> {
 }
 
 /// **原生矢量笔触的 SVG 直出**：只走解析路线（dab 序列复刻 → 解析包络线 →
-/// Phase 1 `svg::export_stroke`（路线乙，含 alpha 场兜底）的根本区别。
-///
-/// 外观（曲线/动力学/纹理）启用、混合模式无 CSS 对应、抖动 > 0、对称镜像、
-/// 软边（与 Phase 1 同判据：`hardness < 0.75` 且 fringe > 2px）、脊线自交
-/// （包络线表达不了自交处的叠色）、任一簇拟合失败。
 pub fn export_stroke_native(
     brush: &BrushSpec,
     geometry: &StrokeGeometry,
@@ -419,9 +380,6 @@ pub fn export_stroke_native(
     let mut contours = Vec::new();
     for cluster in &clusters {
         let loop_pts = svg::envelope_contour(cluster);
-        // 本函数曾是全仓唯一还走旧固定容差入口（`fit_closed_contour`，
-        // ε_fit = 0.6px）的生产调用——对 r = 1.5 的分隔线级细线那是半径的
-        // 40%，轮廓偏差实测达 0.57px、过不了 validate 的 P95 线
         let mut radii: Vec<f64> = cluster.iter().map(|d| d.radius).collect();
         radii.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let cluster_radius = radii
@@ -452,7 +410,6 @@ pub fn export_stroke_native(
 }
 
 /// 对象数据的指纹（FNV-1a over 规范 JSON 串 + 变换参数的位模式 ✓）。
-///
 pub fn stroke_fingerprint(data: &Value, transform: &[f64]) -> u64 {
     fn write_hash(hash: &mut u64, bytes: &[u8]) {
         for byte in bytes {
@@ -486,10 +443,6 @@ pub struct VectorRasterStats {
 }
 
 /// 单笔光栅缓存字节上限的环境变量（反馈期 3 ✓；单位兆字节）。
-///
-/// 参照批水位 `YANSHI_BATCH_RSS_LIMIT_MB` 的先例：环境变量覆盖、缺省不变、
-/// 非法值静默回落缺省。缺省 = 不设上限（与旧行为一致：只增不减，close 再 open
-/// 才释放）；配了正整数后缓存按 LRU 逐出，被逐条目下次渲染按需重算、像素不变。
 pub const VECTOR_RASTER_CACHE_ENV_VAR: &str = "YANSHI_VECTOR_RASTER_CACHE_MB";
 
 /// 缺省上限：无上限（旧行为 ✓）。
@@ -514,16 +467,6 @@ struct CacheEntry {
 }
 
 /// **矢量图层的单笔光栅缓存**（冻结前缀 + 活跃尾部增量的落点 ✓）。
-///
-/// 以 `(图层 id, 对象 id)` 为键缓存每笔的光栅（紧凑包围盒缓冲、文档坐标
-///
-/// 一笔就多一表项，只能靠删对象或关文档释放，这正是“内存只增不减、close
-/// 再 open 才释放”的无界分量（tile／区域／位图／缓冲池早已有界 LRU）。
-/// 现加 `max_bytes`：缺省无上限（旧行为不变）；`YANSHI_VECTOR_RASTER_CACHE_MB`
-/// 配了正整数后，插入与调小上限时都按 LRU（`order` 队首最旧）逐出，直到
-/// 字节达标或只剩刚放进的一块（单块超预算仍保留，与区域缓存同例——缓存
-/// “有”比“全无”好，超预算的块不挤光别的块）。逐出只影响速度：被逐条目
-/// 下次渲染走同一条盖章路径重算（指纹门控不变），像素与冷路径逐位相同，
 pub struct VectorRasterCache {
     entries: HashMap<(String, String), CacheEntry>,
     /// LRU 顺序：队首最旧、队尾最新；命中与插入都把键移到队尾 ✓。
@@ -583,7 +526,6 @@ impl VectorRasterCache {
     }
 
     /// 按 LRU 逐出到字节上限内；`keep` 指定的键永不被逐（刚放进的那块 ✓）。
-    /// 只剩一块时停（单块超预算仍保留 ✓）。返回逐出数。
     fn evict_to_fit(&mut self, keep: Option<&(String, String)>) -> usize {
         let mut evicted = 0;
         while self.bytes > self.max_bytes && self.entries.len() > 1 {
@@ -616,7 +558,6 @@ impl VectorRasterCache {
     }
 
     /// 当前缓存的单笔光栅字节之和（按缓冲容量计；RSS 修复 paint-rss：
-    /// C2 预算闸估算口径的一部分）。
     pub const fn bytes(&self) -> usize {
         self.bytes
     }
@@ -905,7 +846,6 @@ mod tests {
     fn native_export_rejects_what_it_cannot_represent() {
         let g = line(&[(20.0, 50.0), (180.0, 50.0)]);
         let appearance = StrokeAppearance::default();
-        // 无 CSS 对应的混合模式 ⇒ blend_mode ✓。
         let mut b = brush(20.0);
         b.blend_mode = BlendMode::Add;
         assert_eq!(
@@ -1122,14 +1062,6 @@ mod tests {
 
     #[test]
     fn native_export_thin_line_contour_stays_on_capsule_across_phases() {
-        // 回归（2026-10-21 logo 实验渲染级对比抓到的真缺陷）：size 3 /
-        // spacing 0.1 的两点直线（logo 横版分隔线的构造）在原生直出里
-        // 畸变成水滴形——本函数当时是全仓唯一还走旧固定容差入口
-        // （`fit_closed_contour`、ε_fit = 0.6px = r 的 40%）的生产调用，
-        // 轮廓偏差随绝对位置的浮点相位漂移（旧分支构建实测：同一条线在
-        // y0 = 88 处拟合控制点被拉出 −29.37px、渲回墨宽 3 → 14px；
-        // y0 = 68 处却正常）。判据是胶囊边界恒等式：采样拟合轮廓、逐点
-        // 量「到脊线段的距离 − r」，全相位 ≤ 0.25px（修复前实测最坏
         let appearance = StrokeAppearance::default();
         let capsule_dev = |b: &BrushSpec, g: &StrokeGeometry, canvas: (u32, u32), r: f64| {
             let exported = export_stroke_native(b, g, &appearance, canvas);
@@ -1175,7 +1107,6 @@ mod tests {
         let original = line(&[(356.0, 88.0), (356.0, 272.0)]);
         let dev = capsule_dev(&thin, &original, (1120, 360), 1.5);
         assert!(dev <= 0.25, "原案轮廓偏差 {dev:.3}px 超线");
-        // 相位扫：竖线 y0 = 40..=130、横线 x0 = 40..=120（步长 1/2）——
         for k in 0..=90 {
             let y0 = 40.0 + f64::from(k);
             let g = line(&[(356.0, y0), (356.0, y0 + 184.0)]);
@@ -1192,7 +1123,6 @@ mod tests {
 
     #[test]
     fn native_export_thick_line_matches_legacy_fit() {
-        // 原生直出的轮廓必须与旧入口对同一包络线的拟合逐点一致。
         let appearance = StrokeAppearance::default();
         let b = brush(20.0);
         let g = line(&[(20.0, 50.0), (180.0, 50.0)]);

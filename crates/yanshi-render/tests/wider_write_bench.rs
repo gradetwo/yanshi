@@ -1,6 +1,3 @@
-//
-//
-//
 use std::time::Instant;
 
 const N: usize = 3840 * 2160 * 4;

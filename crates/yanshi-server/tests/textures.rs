@@ -1,12 +1,4 @@
 //! **纹理缓存** ✓（用户裁定：下载到**本地缓存** ✓，不入 git ✗）。
-//!
-//! **背景** ✓：CC0 纹理最小的 `1K-PNG` 就有 **13.6MB** ✓（实测自 ambientCG 的 API ✓）
-//! ⇒ 几十张就是几百 MB ✗ ⇒ **签进 git 会把仓库撑爆** ✓ ⇒ 权威副本放**工作区** ✓、
-//! 由 **`scripts/fetch-textures.sh`** 填充 ✓、由**工具**列给 **MCP 与 Web** 用 ✓
-//!（能力在工具层 ⇒ 两边同时可用 ✓，这是用户新加的硬要求 ✓）。
-//!
-//! **本测试不联网** ✓ —— 它只往缓存目录里摆文件 ✓，然后断言"列得对不对" ✓。
-//! **联网那一段是脚本的事** ✓，不该让单元测试去依赖网络 ✗（否则它会随机变红 ✓）。
 
 mod common;
 use common::{registry};
@@ -20,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// 干净的临时目录 ✓（**会先删同名目录** ✗ ⇒ 一个测试里只调一次 ✓）。
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -44,7 +35,6 @@ fn workspace(root: &std::path::Path) -> Workspace {
 }
 
 /// **造一个头部合法的 PNG** ✓（33 字节就够 ✓ —— 可用性探测只读头 ✓）。
-///
 fn png_header(depth: u8, color: u8, interlace: u8) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
     bytes.extend_from_slice(&13u32.to_be_bytes());
@@ -82,7 +72,6 @@ fn an_empty_cache_is_an_empty_list_with_a_hint_not_an_error() {
 }
 
 /// **列出来的东西** ✓：按名字排序 ✓、带上字节数 ✓、**并标明能不能直接用** ✓。
-///
 #[test]
 fn the_list_reports_name_size_and_usability() {
     let root = temp_dir("list");
@@ -133,8 +122,6 @@ fn the_list_reports_name_size_and_usability() {
 }
 
 /// **纯内存工作区：能列内置 ✓、但必须说清"不能导入"** ✗。
-///
-/// ⇒ 一律报错**过于严格** ✗。**可是**"静默返回空表"更坏 ✗ ——
 #[test]
 fn an_in_memory_workspace_lists_bundled_assets_but_says_importing_needs_a_root() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -195,8 +182,6 @@ fn a_directory_name_cannot_escape_the_workspace() {
 }
 
 /// **资产目录要能被解析成一个"真的存在"的目录** ✓（真实用户报告 ✓）。
-///
-/// **要么换成一个真的存在的** ✓、**要么在说明里写清找过哪些** ✓（不能悄悄返回一个空目录 ✗）。
 #[test]
 fn the_assets_directory_resolves_to_something_real_or_says_what_it_tried() {
     use yanshi_server::service::resolve_assets_dir;
@@ -241,7 +226,6 @@ fn explicit_existing_assets_dir_without_subdirs_fails_loudly() {
     let _cleanup = Cleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建空资产目录");
-    // 注意：故意不建 brushes/ 与 textures/，模拟旧路径残留但资产已搬走。
     let (resolved, note) = resolve_assets_dir(Some(root.clone()), true);
     assert!(
         resolved.is_none(),
@@ -258,7 +242,6 @@ fn explicit_existing_assets_dir_without_subdirs_fails_loudly() {
 }
 
 /// **缺省值即使存在但缺 brushes/ 与 textures/，也不触发 loud 分支** ✓
-/// 回归对象：`asset_paths_survive_foreign_cwd` —— 在 `crates/yanshi-http/` 这类自带
 #[test]
 fn default_assets_dir_without_subdirs_falls_back_instead_of_failing_loudly() {
     use yanshi_server::service::resolve_assets_dir;
@@ -273,7 +256,6 @@ fn default_assets_dir_without_subdirs_falls_back_instead_of_failing_loudly() {
     let _cleanup = Cleanup(root.clone());
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("建空资产目录");
-    // 注意：故意不建 brushes/ 与 textures/，模拟缺省 `assets/` 恰好存在但无资产子目录。
     let (resolved, note) = resolve_assets_dir(Some(root.clone()), false);
     assert!(
         !note.contains("不再静默回退"),

@@ -1,17 +1,8 @@
 //! **`get_log` 的 `next_since` 必须是本页最大的 seq**（第 734 轮；外部审计 S-07 第 ① 项）
-//!
-//! **⇒ 缺陷**：游标取 `atoms.last()` ✗ ⇒ `order: "newest"` 时**最后一条是最旧的** ✓
-//!   ⇒ 游标**往回退** ⇒ 调用方拿它续读会**重复上一页**（甚至永远推不动 ✓）。
-//!
-//! **⇒ 恒等式**（不是单点 ✓）：**`next_since` = 本页 `seq` 的最大值，与 `order` 无关** ✓
-//!   —— "我已经看到哪了"只取决于**最大的那个序号** ✓。
-//! **变异**：改回 `atoms.last()` ⇒ `order: newest` 那条红 ✓（游标会比本页最大值小 ✓）。
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_gl", "human:1", "session:test")

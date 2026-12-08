@@ -1,15 +1,4 @@
 //! **`export_png` 必须反映 tombstone**（第 823 轮；台账第四百七十九节的二分实验）
-//!
-//! **⇒ 要回答的问题**：第 798 轮我做了变异「导入时丢掉 tombstone 行」⇒ **PNG 字节不变** ✗
-//!   而我在台账里给出的解释（"导出拿到包里带来的 `render.png` 缓存"）**是错的** ✗
-//!   —— `service.rs:3098` 写着 `export_png` 走 `render_region_raw` ✓ ⇒ **绕过缓存** ✓。
-//!
-//! **⇒ 这个判据比的是**像素**而不是压缩字节** ✓：
-//!   ① 画两笔到 `layer_default` ⇒ 删掉该层（tombstone）⇒ `export_png`
-//!   ② 同一个根里**再建一份文档**，同样的两笔但**不删层** ⇒ `export_png`
-//!   ③ 两份 PNG 解成 RGBA ⇒ **必须不同** ✓（删层之后那两笔看不见 ✓）
-//!
-//! **⇒ 变异**：让 `delete_layer` 不落 tombstone（或让渲染忽略它）⇒ 两份相同 ⇒ 红 ✓。
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
 

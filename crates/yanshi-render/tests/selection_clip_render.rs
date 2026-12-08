@@ -1,32 +1,4 @@
 //! 渲染器级最小用例：选区「约束落笔」。
-//!
-//! **当前状态（本轮核实 ✓）**：**接线已在**（`render.rs` 的笔画/形状/填充/文本四条路径都施加了覆盖度 ✓），
-//! 本用例与 `yanshi-server/tests/selection_clip.rs` 的 **6 条用例全部正常通过** ✓、
-//! **没有任何 `#[ignore]`** ✓。下面那段"接线仍撤回"是**历史记录** ✓ —— 我保留它 ✓，
-//! 因为它把问题**精确定位到脏区渲染**的推理过程很有价值 ✓；但**不要再按它判断现状** ✗。
-//!
-//! ---
-//!
-//! （以下为历史记录：接线撤回期间写的分析）
-//!
-//! 本用例证明**内核侧的裁剪做法是对的**（把选区覆盖度折进印章 ✓）：
-//! 它在渲染器层面前通过 ✓（选区内照常、选区外被裁、已有内容不变）；
-//! 但在**服务端分次（脏区）渲染**下，走裁剪分支时笔画会被丢掉 ✗（用户会丢失笔画 ✗），
-//! 因此接线撤回 ✓。内核部件另有独立单测（`brush::tests::clipped_stamping_respects_coverage` ✓）。
-//! 接线恢复后本用例应去掉 `#[ignore]` ✓ —— **这件事已经发生** ✓（见文首当前状态 ✓）。
-//!
-//! 本用例的价值：它证明**裁剪逻辑本身是对的**（选区内照常、选区外被裁、已有内容不动 ✓），
-//! 从而把上一轮服务端的失败精确定位到**分次（脏区）渲染**上 ✓：
-//! 调试输出显示只有笔画对象被裁 ✓、但被裁**两次**且区域 origin 不同 ✓ —— 说明服务端每次都新建
-//! 只覆盖脏区的缓冲区 ✓，而"还原绘制前像素"的写法要求缓冲区里**已有完整基底** ✗，
-//! 于是第二次渲染把选区外的已有内容还原成了空白 ✗（用户会看到"内容消失" ✓）。
-//!
-//! 接线改成"在对象贡献处施加掩码"后（见 implementation-notes 的方案），
-//! 本用例应恢复为普通测试 ✓。
-//!
-//! 上一轮在**服务端**路径上接线后出现"选区内的落笔也消失" ✗，已撤回并记录。
-//! 本文件按计划把问题压到**渲染器内部** ✓ —— 不经服务端、不经原子日志、不经异步渲染 ✓，
-//! 用两三个对象与一个选区就能判定接线到底错在哪里 ✓。
 
 use serde_json::json;
 use yanshi_core::{DocumentState, Layer, LayerType, Object, ObjectType, Transform};
@@ -102,7 +74,6 @@ fn document(with_selection: bool) -> DocumentState {
     });
     state.objects.insert(background.id.clone(), background);
 
-    // ② 选区：中间竖带（40..56）。
     if with_selection {
         let mut selection = yanshi_core::Selection {
             id: "sel_1".to_owned(),
@@ -173,20 +144,17 @@ fn selection_clips_new_painting_inside_and_leaves_older_content_alone() {
         pixel(&with, 10, 32)
     );
 
-    // 选区**内**：笔画应当照常画上（与"无选区"时一致）。
     assert_eq!(
         pixel(&with, 48, 32),
         pixel(&without, 48, 32),
         "选区内的落笔必须与无选区时相同（上一轮接线失败时这里会丢掉笔画）"
     );
-    // 选区**外**：应保持底色，即与"无选区"时不同（无选区时那里是笔画色）。
     let outside = pixel(&with, 10, 32);
     let outside_without = pixel(&without, 10, 32);
     assert_ne!(
         outside, outside_without,
         "选区外不应有新落笔（应当仍是底色）"
     );
-    // 底色形状本身不受影响：远离笔画的角落两者应相同。
     assert_eq!(
         pixel(&with, 4, 4),
         pixel(&without, 4, 4),

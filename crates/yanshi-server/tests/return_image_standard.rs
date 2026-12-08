@@ -1,12 +1,4 @@
 //! **`return_image` 标准化**（feedback5-feat-return-image）：
-//!
-//! 统一语义：缺省关图（不请求不回图）；请求回图时回一张内嵌图；
-//! max_px 是长边上限（缺省 512、钳制 1..=8192），超限自动缩小并回
-//! scaled_from，缩小失败才回 image_omitted 与原因。
-//!
-//! 覆盖：render_region、export_png、brush_preview、swatch_brush_strokes
-//! 与注册表里 9 只 smart_ 工具；每只都验三态（不请求无图／请求有图／
-//! 小 max_px 缩小受限）。旧 include_image 的行为另有单测钉住（全尺寸内嵌）。
 
 mod common;
 use common::{registry};
@@ -14,8 +6,6 @@ use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
 
 /// 本测试落盘的单个 png 的清理器：Drop 时删文件。
-/// 注意：测试写的是共享 /tmp 里的单个文件，不是私有临时目录，
-/// 所以 Drop 只删该文件，绝不能 remove_dir_all（那会删 /tmp 本身）。
 struct Cleanup(std::path::PathBuf);
 
 impl Drop for Cleanup {
@@ -23,7 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_file(&self.0);
     }
 }
-
 
 fn fresh_workspace(doc_w: u32, doc_h: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -67,7 +56,6 @@ fn paint_solid_base(workspace: &mut Workspace) {
 fn no_setup(_workspace: &mut Workspace) {}
 
 /// 同一工具跑三遍（每遍 fresh 文档，避免重复落笔互相干扰）：
-/// 不请求／请求回图／请求回图 + max_px=16。
 fn three_calls(
     tool: &str,
     setup: fn(&mut Workspace),
@@ -161,7 +149,6 @@ fn render_region_return_image() {
         json!({"region": [0, 0, 32, 32], "return_image": true}),
     );
     assert_image(&with_image, "render_region", Some(512));
-    // 旧开关仍是同义（别名语义），且超限自动缩小而非报错。
     let legacy = call(
         &mut workspace,
         "render_region",
@@ -172,7 +159,6 @@ fn render_region_return_image() {
         legacy.get("scaled_from").is_some(),
         "render_region 超限缩小后应当回 scaled_from：{legacy}"
     );
-    // 内嵌图应当是真能解码的 PNG，且尺寸与字段一致。
     let data = legacy["image"]["data"].as_str().unwrap_or("");
     let png = yanshi_server::base64::decode(data).expect("内嵌图应当是合法 base64");
     let (width, height, _) =
@@ -191,9 +177,6 @@ fn render_region_return_image() {
 fn export_png_return_image() {
     let dir = std::env::temp_dir();
     let path = dir.join("yanshi-return-image-test.png");
-    // 显式绑定守卫：判据 check-tests-clean-temp 只认 `x = Cleanup(` 的绑定形态，
-    // 且要求 Drop 清理器真的被实例化（只声明不绑定同样判红，见 colorspace 跟进 23e7d461）。
-    // 守卫活到测试结束，panic 路径同样清掉落盘文件。
     let _cleanup = Cleanup(path.clone());
     let path_str = path.display().to_string();
     let mut workspace = fresh_workspace(64, 64);
@@ -233,7 +216,6 @@ fn brush_preview_return_image_and_legacy_full_size() {
         json!({"brush": "Classic_Paint", "return_image": true}),
     );
     assert_image(&with_image, "brush_preview", Some(512));
-    // 宽自定义笔迹 + 小 max_px：新开关受限。
     let capped = call(
         &mut workspace,
         "brush_preview",
@@ -249,7 +231,6 @@ fn brush_preview_return_image_and_legacy_full_size() {
         capped.get("scaled_from").is_some(),
         "brush_preview 超限缩小后应当回 scaled_from：{capped}"
     );
-    // 旧 include_image 单独调用：保持全尺寸内嵌（不被缺省 512 截断）。
     let legacy = call(
         &mut workspace,
         "brush_preview",
@@ -426,7 +407,6 @@ fn smart_hatch_follow_return_image() {
 
 #[test]
 fn smart_return_image_rejects_bad_max_px_before_painting() {
-    // max_px 非法必须在落笔前报错：笔数应当为 0（副作用与结论不能矛盾）。
     let mut workspace = fresh_workspace(400, 400);
     let response = call(
         &mut workspace,

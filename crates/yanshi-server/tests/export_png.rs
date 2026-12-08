@@ -1,8 +1,4 @@
 //! **`export_png`** ✓ —— 任意尺寸、**真的落盘** ✓（真实用户报的 §P2-6 ✓）。
-//!
-//! **原症状** ✓：`render_region` 的 `include_image` **上限 512px** ✗，超了只回
-//! `yanshi://blob/...` ✗ —— **伪协议** ✓，进程外取不到 ✗ ⇒ 导出这一步**没有出口** ✗。
-//! **本测试用"自己的解码器读回来"证明它是真 PNG** ✓，而不是只看返回的字节数 ✓。
 
 mod common;
 use common::{registry, workspace};
@@ -16,8 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_png", "human:1", "session:test")
@@ -158,7 +152,6 @@ fn bad_arguments_are_refused_with_a_reason() {
             "nearest",
         ),
         (
-            // **审计驱动的话术变更**：`/proc/...` 现在在**更早**的路径守卫处就被拒了
             "路径在允许目录之外",
             json!({"path": "/proc/definitely/not/writable/x.png"}),
             "拒绝写",
@@ -201,7 +194,6 @@ fn export_rejection_names_the_effective_export_dir() {
         detail.contains("拒绝写 /proc/definitely/not/writable/x.png：只能写进导出目录（缺省 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录"),
         "旧句应当保留：{detail}"
     );
-    // ② 新值：当前生效导出目录的绝对路径（缺省 ./exports 按进程工作目录解析；
     let expected = match std::env::var("YANSHI_EXPORT_DIR") {
         Ok(dir) => {
             let path = std::path::PathBuf::from(dir);
@@ -225,7 +217,6 @@ fn export_rejection_names_the_effective_export_dir() {
 }
 
 /// **整幅导出要顺手刷新"打开即图片"缓存** ✓（真实用户工程包里那张**空 `render.png`** 的根因 ✓）。
-///
 #[test]
 fn a_full_frame_export_refreshes_the_render_cache() {
     let root = std::env::temp_dir().join(format!("yanshi_cache_{}", std::process::id()));
@@ -303,7 +294,6 @@ fn a_full_frame_export_refreshes_the_render_cache() {
 }
 
 /// **期 4 `lod`**：`export_png` 的回执必须**真的读 `lod`** ✓（不是只在 schema 里声明 ✓）。
-///
 #[test]
 fn lod_is_read_and_reported() {
     let mut workspace = workspace();
@@ -450,7 +440,6 @@ fn region_fully_outside_is_refused() {
 }
 
 /// **期 4 缓存**：同 `(region, lod, fingerprint)` 二次导出 ⇒ 命中 +1 且告警一致 ✓，
-///
 #[test]
 fn lod_cache_hit_identity() {
     let mut workspace = workspace();
@@ -505,8 +494,6 @@ fn lod_cache_hit_identity() {
 }
 
 /// **期 4 像素等价（server 路）**：`lod: 1` 的导出 ≈ 全幅同倍率 bilinear 下采样，
-///
-/// 笔触/纹理等真实内容上的实测最大差见 8K 文档量测（包说明）。
 #[test]
 fn lod_pixel_equivalence_on_real_content() {
     use yanshi_core::resample::{resample_rgba, ResampleFilter};
@@ -557,7 +544,6 @@ fn lod_pixel_equivalence_on_real_content() {
 }
 
 /// **P-3（期 1）＋反馈 5 第 7 项**：`export_png` 回执必须用一句话说清预览水位 ✓
-///
 #[test]
 fn export_png_receipt_names_preview_watermark_with_rendered_seq_alias() {
     let mut workspace = workspace();
@@ -579,7 +565,6 @@ fn export_png_receipt_names_preview_watermark_with_rendered_seq_alias() {
         note.contains("预览水位") && note.contains("与本次导出完整性无关"),
         "回执必须说清 preview_watermark 是预览水位、与导出完整性无关：{exported}"
     );
-    // 正名在、别名在、两值恒等——恒等式，不是两个单点断言。
     assert!(
         exported["head_seq"].is_number()
             && exported["preview_watermark"].is_number()

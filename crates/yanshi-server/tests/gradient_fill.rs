@@ -1,9 +1,4 @@
 //! **渐变填充** ✓（目标 (d) ✓ —— 针对用户报过的"大面积背景难处理" ✓）。
-//!
-//! **为什么要它** ✓：他实测到的背景毛病是笔刷铺出来的**笔触边缘**（"横向条带" ✓）与
-//! **采样噪声**（"盖章圆点" ✓）；而渐变是**纯函数** ✓ —— 没有随机、没有重叠 ✗。
-//! **判据用真实像素** ✓：导出 PNG ⇒ 用本仓库自己的解码器读回来 ⇒ 比对角落与中心 ✓
-//!（**不**只看工具回没回 `ok` ✓ —— 那是自证 ✓）。
 
 mod common;
 use common::{registry};
@@ -17,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_grad_{}_{}", name, std::process::id()));
@@ -290,8 +284,6 @@ fn an_unknown_kind_lists_the_supported_ones() {
 }
 
 /// **单图层导出：只导出指定那一层** ✓（用户报过的缺口 ✓）。
-///
-/// 就会把**别的图层**的像素当成这一层的返回 ✓ —— 这类 bug **只在缓存命中时**发作 ✓（最难查 ✓）。
 #[test]
 fn exporting_one_layer_leaves_the_other_layer_out() {
     let root = temp_dir("one_layer");

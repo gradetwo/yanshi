@@ -1,21 +1,4 @@
 //! **零像素笔触的建议必须落在真实原因上**（外部评测包 `B3`）。
-//!
-//! **他们报的**：`size=120`、两点、路径总长 **15.2px** 的笔被拒画，而报错首推
-//! 「加大 size 到 4 以上」⇒ 对 `size=120` 是**无效建议**（真实原因是路径太短）。
-//!
-//! **本判据钉三条**（各自对应一次真实的误诊）：
-//! ① **大笔刷 ＋ 短路径不再变成 0 像素** —— 当前 HEAD 实测 **9712 像素、steps=9** ✓
-//!    （他们那次是整笔拒画 ⇒ 这条会盯住回归）；
-//! ② **超短路径现在兜底落墨**（反馈期 1，3.6a：`calligraphy` size=2、路径总长 0.4px ⇒
-//!    撑不满一个 dab 间距；旧行为是拒绝，新行为是 ok:true、落墨、回执 warnings 里
-//!    带兜底提示，诊断事实（原长／间距／size）保留在提示里）。
-//! ③ **真零墨仍拒绝**（与 ② 同几何、只把 color.a 置 0 ⇒ 有效 opacity 为 0；
-//!    透明笔不兜底 ⇒ “0 像素不许 ok:true”的不变量移到这里）。
-//! ④ **涂抹类判据优先于透明判据**（报告问题 5）：`oil-mop`（opaque=0.0、smudge=1.0）
-//!    在空画布上必须报涂抹类，不能误报“有效 opacity 是 0”；非涂抹笔刷 + 透明仍报透明。
-//!
-//! **变异**：把真零墨改回 `ok:true` ⇒ ③ 红（该拒绝的成了成功）；把兜底提示删掉 ⇒
-//! ② 红（诊断事实丢了）；把透明笔也兜底 ⇒ ③ 红（不该落墨的落了墨）。
 
 mod common;
 use common::call_ctx as call;
@@ -27,13 +10,11 @@ fn workspace() -> Workspace {
     Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets))
 }
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_zero_ink", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 fn detail_of(body: &Value) -> String {
     body.get("context")
@@ -80,8 +61,6 @@ fn a_large_brush_on_a_short_path_paints_and_a_tiny_size_still_explains_itself() 
         "这一笔必须落墨（他们当时是 0 像素）⇒ 实测 painted_pixels={painted}"
     );
 
-    //    撑不满一个 dab 间距；旧行为是拒绝，新行为是沿末段方向延长到 1.5× 间距、
-    //    至少落一枚 dab，诊断事实降为回执 warnings 里的一条兜底提示）。
     let tiny = call(
         &mut ctx,
         "brush_stroke",

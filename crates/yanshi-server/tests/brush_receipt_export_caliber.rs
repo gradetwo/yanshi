@@ -1,29 +1,4 @@
 //! **`brush_stroke` 回执 `max_channel_delta` 必须与导出光栅同一口径**
-//! （名画临摹第 3 轮 §7 glazing 项；第 3 轮量测 `MEASUREMENTS-ROUND3.md`
-//! 「D 期遗留：glazing 回执 max_channel_delta 254」）。
-//!
-//! **复现（修复前，9045faeb 量测值）**：p4d 几何（纸色底 215/198/168，
-//! 线性中墨，size 90，opacity 0.6，dabs 3/3，对角 130px 笔）——
-//! 纸色底 glazing 回执 delta 254（median 2，p90 244，p99 254），
-//! 导出走廊亮于纸色像素 0 个、最大差仅 4 级；
-//! Round_Bl 回执 delta 205，导出最大差 18 级。
-//!
-//! **根因**：`paint_brush` 的喂底图分支拿直通 tile 的 RGBA 与落笔前像素
-//! 逐通道直比（含 alpha 通道、未做 source-over 合成），而导出图是
-//! tile 按 Normal source-over 合成后的光栅。涂抹笔晕边低 alpha 像素
-//! 的 alpha 差（|a − 255| ≈ 244–254）在导出 RGB 里根本不出现。
-//! draw 路（`draw_evidence_compare`）早就是“合成后再比 RGB”口径，
-//! 本测试钉住 brush 路与它一致。
-//!
-//! **判据（恒等式，跨输入成立）**：同一笔的回执 `max_channel_delta`
-//! 与导出 PNG 对底色的最大 RGB 通道差之差 ≤ 容差。容差取 8 级：
-//! 回执侧底图经 fix15 读回（±1–2 级量化）与导出侧折叠渲染
-//! （±1–2 级）各有量化噪声，8 级是两者噪声之和再留余量；
-//! 修复前差值是 250 级（glazing）与 187 级（Round_Bl），
-//! 容差 8 级不可能把旧口径放过去。
-//!
-//! **变异**：把喂底图分支改回“直通 RGBA 逐通道直比（含 alpha）”⇒
-//! 两测试都红（glazing 回执 254 对导出 4，Round_Bl 回执 205 对导出 18）。
 
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolContext, ToolRegistry, Workspace};
@@ -71,7 +46,6 @@ fn call(workspace: &mut Workspace, tool: &str, args: serde_json::Value) -> serde
 }
 
 /// 第 3 轮 p4d 几何的点列（量测脚本 `line_pts4` 的输出值；第 4 分量
-/// time_ms 在本引擎 `dabs_per_second = 0` 时不影响出 dab，故只传前三项）。
 const GLAZING_POINTS: [[f64; 3]; 4] = [
     [150.0, 570.0, 0.496],
     [193.3, 590.0, 0.656],
@@ -97,7 +71,6 @@ fn check_case(tag: &str, brush: &str, points: [[f64; 3]; 4]) {
         "brush_stroke",
         json!({
             "layer_id": "L", "brush": brush,
-            // 线性中墨（量测脚本 MID = lin(148, 136, 114)）。
             "color": [0.2961, 0.2462, 0.1683],
             "size": 90.0, "points": points,
             "opacity": 0.6,
@@ -105,8 +78,6 @@ fn check_case(tag: &str, brush: &str, points: [[f64; 3]; 4]) {
         }),
     );
     assert_eq!(made["ok"], json!(true), "{made}");
-    // **必须走喂底图分支**，否则本测试量的是另一条路（无基准分支本来就
-    // 合成到背景再比，旧口径下也会“碰巧”过）。
     assert_eq!(
         made["fed_base"],
         json!(true),

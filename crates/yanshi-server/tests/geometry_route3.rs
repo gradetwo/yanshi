@@ -1,21 +1,15 @@
 //! **几何（路线三）**：六个画布几何工具的服务端集成测试。
-//!
-//! 每操作一测：工具调用 + 回执尺寸/比例 + `get_object` 变换断言；
-//! 另测显式拒绝（非 90° 旋转、非均匀缩放未开 flag、越界 crop、
-//! anchor 误用于 crop）与每操作撤销往返（`revert` 后尺寸与变换复原）。
 
 mod common;
 use common::call_ctx as call;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_geometry_route3", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 fn ok(value: &Value, what: &str) -> Value {
     assert_eq!(
@@ -119,14 +113,12 @@ fn geometry_scale_receipt_and_transform_and_undo() {
     assert_eq!(scaled["effective_scale_x"], json!(2.0));
     assert_eq!(scaled["effective_scale_y"], json!(2.0));
     assert_eq!(scaled["anchor"], json!([100.0, 50.0]));
-    // 锚点 A 的直接后果：绕中心缩放后旧画布矩形超出新画布，裁剪必须可观测。
     assert!(
         scaled["clip_note"]
             .as_str()
             .is_some_and(|note| note.contains("裁剪")),
         "绕中心缩放的裁剪提示必须在回执里：{scaled}"
     );
-    // 笔触精确，文本受限标注。
     assert_eq!(
         scaled["limited_objects"]
             .as_array()
@@ -139,13 +131,11 @@ fn geometry_scale_receipt_and_transform_and_undo() {
     );
     assert_eq!(doc_size(&mut ctx), (400, 200));
     let object = get_object(&mut ctx, &stroke_id);
-    // 绕中心 (100,50) 缩 2 倍：x' = 2x-100，y' = 2y-50。
     assert_eq!(
         object["transform"]["matrix"],
         json!([2.0, 0.0, 0.0, 2.0, -100.0, -50.0]),
         "笔触变换应复合缩放：{object}"
     );
-    // 撤销往返：尺寸与变换都复原。
     let atom_id = scaled["atom_id"]
         .as_str()
         .expect("回执应有 atom_id")
@@ -186,7 +176,6 @@ fn geometry_rotate_90_swaps_size_and_undo() {
     );
     assert_eq!(doc_size(&mut ctx), (100, 200));
     let object = get_object(&mut ctx, &stroke_id);
-    // 顺时针 90° 绕中心 (100,50)：x' = -(y-50)+100 = -y+150；y' = (x-100)+50 = x-50。
     assert_eq!(
         object["transform"]["matrix"],
         json!([0.0, 1.0, -1.0, 0.0, 150.0, -50.0]),
@@ -219,7 +208,6 @@ fn geometry_flip_crop_extend_resize_each_round_trip() {
     );
     assert_eq!(doc_size(&mut ctx), (200, 100));
     let object = get_object(&mut ctx, &stroke_id);
-    // 左右翻绕中心 (100,50)：x' = -x+200。
     assert_eq!(
         object["transform"]["matrix"],
         json!([-1.0, 0.0, 0.0, 1.0, 200.0, 0.0]),
@@ -353,7 +341,6 @@ fn geometry_rejections_are_explicit() {
     let bad_scale = call(&mut ctx, "scale_canvas", &json!({"scale": 0}));
     expect_error(&bad_scale, "scale 为 0");
 
-    // 拒绝之后文档尺寸不变（没有静默落原子）。
     assert_eq!(doc_size(&mut ctx), (200, 100));
 }
 
@@ -379,7 +366,6 @@ fn geometry_translation_liquify_is_limited_not_silent() {
             .filter_map(|entry| entry["object_id"].as_str().map(str::to_owned))
             .collect()
     };
-    // 裁剪是纯平移：液化必须标注（位移场不跟随），文本精确平移不标注。
     let cropped = ok(
         &call(
             &mut ctx,
@@ -406,8 +392,6 @@ fn geometry_translation_liquify_is_limited_not_silent() {
         "revert crop_canvas",
     );
     assert_eq!(doc_size(&mut ctx), (200, 100));
-    // 扩展是纯平移（left, top）：液化必须标注（位移场不跟随，与裁剪同理），
-    // 文本精确平移，不标注。
     let extended = ok(
         &call(
             &mut ctx,
@@ -434,7 +418,6 @@ fn geometry_translation_liquify_is_limited_not_silent() {
         "revert extend_canvas",
     );
     assert_eq!(doc_size(&mut ctx), (200, 100));
-    // 缩放与旋转/翻转口径一致：液化仍在受限标注里（不是拒绝）。
     let scaled = ok(
         &call(
             &mut ctx,
@@ -454,8 +437,6 @@ fn geometry_crop_array_region_accepted_object_unchanged() {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     let stroke_id = setup(&mut workspace);
     let mut ctx = context(&mut workspace);
-    // 数组形 [x, y, w, h] 必须被接受（判据 tool-region-shape-parity 要求），
-    // 且与 object 形走同一条归一化逻辑：尺寸与笔触变换矩阵相同。
     let cropped = ok(
         &call(
             &mut ctx,
@@ -482,7 +463,6 @@ fn geometry_crop_array_region_accepted_object_unchanged() {
         "revert crop_canvas array",
     );
     assert_eq!(doc_size(&mut ctx), (200, 100));
-    // object 形行为不变：同一区域裁剪，结果与数组形逐项相同。
     let cropped = ok(
         &call(
             &mut ctx,

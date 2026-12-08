@@ -1,23 +1,15 @@
 //! **多边形选区的 `area` 不许再报 0**（`bug_report.md` BUG-06 那一族）。
-//!
-//! **为什么**：`list_selections` 的 `area` 对 `polygon`/`lasso` 原来一律 `(0.0, false)` ✗
-//! ⇒ 而 `area: 0.0` **长得像"这个选区是空的"** ✓ ⇒ 调用方据此以为"没选中任何东西" ✗。
-//!
-//! **判据断结构量**：三角形 `(0,0)-(40,0)-(20,40)` ⇒ 鞋带面积 = `0.5 × 40 × 40 = 800` ✓，
-//! 且 `area_exact: true` ✓；顶点不足 3 个 ⇒ 仍报 `(0.0, false)`（**说"算不出来"**，不是假装 0 ✓）。
 
 mod common;
 use common::call_ctx as call;
 use serde_json::{json, Value};
 use yanshi_server::{DocumentSettings, ToolContext, Workspace};
 
-
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_poly_area", "human:1", "session:test")
         .with_owner(true)
         .with_wait_for_render(true, 8_000)
 }
-
 
 fn area_of(ctx: &mut ToolContext<'_>, selection_id: &str) -> (f64, bool) {
     let listed = call(ctx, "list_selections", &json!({}));

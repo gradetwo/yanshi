@@ -1,27 +1,9 @@
 //! **A 期（paint-r2-A）**：batch 水位环境变量覆盖 + 触发回执报两个上限 ✓。
-//!
-//! **⇒ 断什么** ✓：
-//!   ① 缺省：不设 `YANSHI_BATCH_RSS_LIMIT_MB` 时，正常 batch 回执的
-//!     `memory_limits.batch_rss_limit_mb == 4096`（旧硬编码值，行为不变 ✓）；
-//!   ② 覆盖：设 `YANSHI_BATCH_RSS_LIMIT_MB=1` 时，同一批在第 0 段前即触发
-//!     （真实进程 RSS 远大于 1MB），`stopped_early == true`、
-//!     `completed_calls == 0`，且触发回执的 `memory_limits` 同时报
-//!     `batch_rss_limit_mb == 1` 与当前的文档预算值；
-//!   ③ 文档预算本身不动：`doc_memory_budget_mb` 仍由
-//!     `YANSHI_DOC_MEMORY_BUDGET_MB`（缺省 2048）决定，与 batch 水位无关 ✓。
-//!
-//! **⇒ 为什么只有一个测试函数** ✓：环境变量是进程全局的；多函数并行跑会互相干扰
-//!   （`doc_budget.rs` 同款做法）。本文件内两段顺序跑、最后恢复环境，
-//!   且本文件是独立测试二进制，不影响其它测试进程 ✓。
-//!
-//! **⇒ 变异** ✓：把缺省改大 ⇒ ① 红；把回执字段删掉 ⇒ ①② 红；
-//!   把谓词改回硬编码 4096 ⇒ ② 的 `stopped_early` 断言红（1MB 覆盖失效 ⇒ 批跑完）✓。
 
 mod common;
 use common::{registry};
 use serde_json::json;
 use yanshi_server::{DocumentSettings, NewDocument, ToolContext, Workspace};
-
 
 fn make_workspace() -> Workspace {
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
@@ -46,7 +28,6 @@ fn run_batch(workspace: &mut Workspace, count: usize) -> serde_json::Value {
 }
 
 /// 当前文档预算（MB）：与服务端 `memory_budget_bytes` 同口径（缺省 2048），
-///
 fn expected_doc_budget_mb() -> u64 {
     std::env::var("YANSHI_DOC_MEMORY_BUDGET_MB")
         .ok()
@@ -57,7 +38,6 @@ fn expected_doc_budget_mb() -> u64 {
 
 #[test]
 fn batch_watermark_env_override_and_trigger_receipt_limits() {
-    // ① 缺省：水位 4096，正常跑完，回执含两个上限。
     std::env::remove_var("YANSHI_BATCH_RSS_LIMIT_MB");
     let mut workspace = make_workspace();
     let made = run_batch(&mut workspace, 5);
@@ -73,7 +53,6 @@ fn batch_watermark_env_override_and_trigger_receipt_limits() {
         "文档预算应当是 YANSHI_DOC_MEMORY_BUDGET_MB 的当前值（缺省 2048），与 batch 水位无关：{made}"
     );
 
-    // ② 覆盖：水位 1MB 时同一批在第 0 段前触发，触发回执同时报两个上限。
     std::env::set_var("YANSHI_BATCH_RSS_LIMIT_MB", "1");
     let mut workspace = make_workspace();
     let made = run_batch(&mut workspace, 5);

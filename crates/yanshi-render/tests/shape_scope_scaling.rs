@@ -1,7 +1,3 @@
-//
-//   **∴ `primitive:Shape` 的**收窄范围**优化（**第 206 轮：**273.6 ⇒ 十几 ms，~10× ✓）
-//
-//
 use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::object::ShapeKind;

@@ -1,15 +1,4 @@
 //! **Hokusai 接入的第一条证据** ✓：我们 vendor 的 CC0 笔刷**真的能被它加载并落笔** ✓。
-//!
-//! **这是政策变更的第一个落地物** ✓（用户裁定：采纳 Hokusai ✓）：
-//! 本项目此前**只有一个依赖 `wasm-bindgen`** ✓ ⇒ 现在多了 `hokusai-core` / `hokusai-brush` /
-//! `hokusai-tile-mem`（以及它们带的 `thiserror` ✓）✓ ⇒ 这条**必须写进 README** ✓，
-//! 否则下一个人会以为"零依赖"还是红线 ✓。
-//!
-//! **为什么先写这条测试** ✓（内核先行 ✓）：`.myb` 解析 + 笔触引擎是**陌生的外部代码** ✓ ⇒
-//! 在把 196 支笔刷接进界面之前 ✓，先用**最小的可证事实**把它钉住：
-//! **能解析 ✓、能落笔 ✓、真的在 tile 上留下了像素 ✓**。
-//! **它证明不了**的也写清 ✗：这里**不**比较像素值 ✓、**不**证明与 libmypaint 的对齐度 ✗
-//!（那是 Hokusai 自己的 188/196 parity 结论 ✓，不是我们测的 ✓）。
 
 use hokusai::tile_mem::MemSurface;
 use hokusai::{myb, Brush, BrushState};

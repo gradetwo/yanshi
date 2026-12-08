@@ -1,15 +1,8 @@
 //! **PSD 工具**（`import_psd` / `export_psd_layers` / `import_psd_layers`）。
-//!
-//! **为什么拆出来**（色彩体系规划 **Phase 2** + 外部评审报告第 15 项「tools.rs 拆分」）。
-//! 本模块是**纯搬运**：行为**零变化**（全量测试通过即验收）。
-//!
-//! **注**：`tools_io.rs` 里的 `export_psd_layers` 曾留在 `tools.rs`，
-//! 因为它不在 `export_project`..`export_png` 的连续段内 ⇒ **这一刀把它和两个 import 一起搬** ✓
 
 use super::*;
 
 /// **只读导入 PSD 的合成图** ✓（设计第 17 章把它列为后续项 ✓ —— 这一轮实现 ✓）。
-///
 pub(super) fn write_import_psd(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let blob_hash = require_str(args, "blob_hash")?;
     let parsed: yanshi_core::BlobHash = blob_hash.parse().map_err(|_| {
@@ -39,9 +32,6 @@ pub(super) fn write_import_psd(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
 }
 
 /// **★★★ 按**图层树**导入 PSD ✗ ★★★**（**第 253 轮 ✓；**用户建议的第 ③ 项 ✓）
-///
-///     ⇒ **∴ 本工具**建图层但不栅格化**✗ 并把每一层**列进 `skipped`** ✓（**不静默 ✓）★
-///
 pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     /// **∴ 一层要用的字段 ✗**（**`clippy::type_complexity` ✓）★
     type LayerRow = (
@@ -93,7 +83,6 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
         let (_w, _h, rgba) = document.render_region_raw(bbox)?;
         rgba
     };
-    //   —— **∴ 库被关在 `yanshi_render::psd` 里 ✓ 换库不波及工具层 ✓）★★
     let make_layer = |id: &str,
                       name: &str,
                       kind: &str,
@@ -176,9 +165,6 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
         "canvas": {"w": doc_w, "h": doc_h},
         "note": "Phase 1：每层 rect 用整幅画布（不做内容裁剪 ⇒ 文件偏大但位置绝对正确）；蒙版／图层效果／智能对象不导出；组只导一层",
     });
-    // **出参 path 形态**（设计文档第 4 章 4.2/4.5）：给了 `output_path` 就把同一份
-    // 字节再落一份到磁盘（守卫与 export_png 共用 `guarded_output_path`），
-    // 响应只多 `path`/`mime_type`/`overwritten` 三个元数据字段，不回字节；
     if let Some(raw_path) = optional_str(args, "output_path") {
         let target = guarded_output_path(&raw_path)?;
         let overwritten = target.exists();
@@ -233,7 +219,6 @@ pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
             }
         }
     }
-    //
     fn walk(
         ctx: &mut ToolContext<'_>,
         nodes: &[yanshi_render::psd::PsdLayerNode],
@@ -265,7 +250,6 @@ pub(super) fn write_import_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
             *next_z += 1;
             if node.is_group {
                 stats.groups += 1;
-                //   ＋ **∴ 我第一版只对**非组**设了 opacity／visible／blend** ✗
                 write_update_layer(
                     ctx,
                     &json!({

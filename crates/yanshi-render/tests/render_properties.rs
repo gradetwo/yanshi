@@ -1,11 +1,4 @@
 //! 渲染内核的属性测试：D0 确定性、分块无关性、增量与全量一致、缓存淘汰安全。
-//!
-//! 这些不变量把设计文档的若干要求变成可执行断言：
-//!
-//! - **D0 bit-exact（6.1）**：同一状态重复渲染逐字节一致。
-//! - **tile 分块不影响结果（6.4）**：Tile 是缓存与物化形式，不是语义单位。
-//! - **O(dirty) 渲染（6.2/6.6）**：dirty 集合之外的像素必须与重算结果完全一致。
-//! - **缓存淘汰安全（13.3）**：淘汰只影响性能，不影响像素。
 
 mod common;
 use common::{layer};
@@ -19,7 +12,6 @@ use yanshi_render::render::Renderer;
 use yanshi_render::thumb::{render_thumbnail, Thumb, ThumbKind};
 use yanshi_render::tile::{TileGrid, TileKey};
 use yanshi_render::Prng;
-
 
 fn shape(id: &str, layer_id: &str, z: i64, bbox: [f64; 4], color: serde_json::Value) -> Object {
     Object {
@@ -181,7 +173,6 @@ proptest! {
     fn cache_eviction_does_not_change_pixels(seed in any::<u64>(), objects in 1usize..12) {
         let state = random_document(seed, 64, objects);
         let store = MemoryBlobStore::new();
-        // 预算仅容纳一个 tile：强制反复淘汰。
         let grid = TileGrid::new(32, 64, 64).unwrap();
         let mut renderer = Renderer::with_budget(grid, 32 * 32 * 4 * 2);
         let thrashing = renderer.render_document(&state, &store).unwrap().rgba8;
@@ -201,7 +192,6 @@ proptest! {
         let mut renderer = Renderer::new(TileGrid::new(32, 96, 96).unwrap());
         let old = renderer.render_document(&before, &store).unwrap().rgba8;
 
-        // 施加一次编辑：新增一条笔触。
         let mut rng = Prng::new(edit);
         let mut after = before.clone();
         let (x0, y0) = (rng.range(0.0, 80.0) as f64, rng.range(0.0, 80.0) as f64);
@@ -225,7 +215,6 @@ proptest! {
         let dirty = plan_dirty(&after, Some(&before), &atom);
         prop_assert!(!dirty.is_none(), "新增笔触必须产生 dirty");
 
-        // 引擎的契约：**失效 tile 集合必须覆盖所有真正变化的像素**。
         let grid = TileGrid::new(32, 96, 96).unwrap();
         let keys = yanshi_render::dirty::invalidated_tiles(&grid, &after, &dirty);
         prop_assert!(!keys.is_empty(), "新增笔触必须失效至少一个 tile");
@@ -276,7 +265,6 @@ proptest! {
         let full = render_thumbnail(&mut renderer, &state, &store, ThumbKind::Doc64, None)
             .unwrap();
 
-        // 用渲染输出手工重采样，逐字节比较。
         let render = renderer
             .render_document(&state, &store)
             .unwrap();
@@ -289,7 +277,6 @@ proptest! {
         }
         let mut manual = Thumb::new(ThumbKind::Doc64);
         manual.update_full(&buffer, Bbox::new(0.0, 0.0, 96.0, 96.0));
-        // 临时诊断 ④：冷 document 路径 —— 区分"冷路径错"与"暖路径被缓存毒化"。
         {
             let mut r_cold = Renderer::new(TileGrid::new(32, 96, 96).unwrap());
             let render_cold = r_cold.render_document(&state, &store).unwrap();
@@ -315,7 +302,6 @@ proptest! {
         }
         prop_assert_eq!(full.rgba8.clone(), manual.rgba8.clone());
 
-        // 只更新部分块：其它块保持原值（未更新的块不写入）。
         let mut incremental = full.clone();
         incremental.rgba8 = vec![0; full.rgba8.len()];
         let dirty_blocks = incremental.dirty_blocks_for(
@@ -365,13 +351,11 @@ proptest! {
         let expected: BTreeSet<TileKey> = grid.keys_for_bbox(&region).into_iter().collect();
         let actual: BTreeSet<TileKey> = out.tiles.iter().copied().collect();
         prop_assert_eq!(expected, actual);
-        // 状态未被渲染修改（渲染只读状态）。
         prop_assert!(state.is_consistent());
     }
 }
 
 /// **移动**同样要满足"失效 tile 覆盖所有变化像素" ✓ —— 用户实测的残影就是这么来的 ✗：
-///
 #[test]
 fn dirty_set_covers_both_ends_of_a_move() {
     let mut checked = 0usize;

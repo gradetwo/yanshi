@@ -1,33 +1,14 @@
 //! **工具注册表**（`ALL_TOOLS` + 参数常量）——**纯数据**，无逻辑。
-//!
-//! **为什么拆出来**（色彩体系规划 **Phase 2** + 外部评审报告第 15 项）。
-//! 本模块是**纯搬运**：行为**零变化**（全量测试通过即验收）。
-//!
-//! **边界**：`ID_ARGS` / `LAYER_ID` 两个参数常量、`pub const ALL_TOOLS: &[ToolSpec]`，
-//! 以及 `PHOTO_TOOLS` / `SVG_TOOLS` 两个 workflow 预设白名单常量（设计 §7 F 族）。
-//! `dispatch` **留在 `tools.rs`**（它含逻辑）。
-//!
-//! **可见性**：`ALL_TOOLS` 保持 `pub`（父模块 `use tools_registry::*` 即可用 ✓）。
 
 use super::*;
-
-// ---------------------------------------------------------------------------
-// 工具表（10.2）
-// ---------------------------------------------------------------------------
 
 const ID_ARGS: &[ParamSpec] = &[param!("object_id", String, true, "对象 id")];
 const LAYER_ID: &[ParamSpec] = &[param!("layer_id", String, true, "图层 id")];
 
 /// import_image 的参数表（RAW 第二包，设计 9.4 条件注册）：
-/// feature `raw` **关**时与基线逐项一致（多一个参数都算漂移，注册表守卫
-/// 测试钉死）；**开**时恰好多一组 `raw_options`——工具总数不变。
 #[cfg(not(feature = "raw"))]
 const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("layer_id", String, true, "目标图层"),
-    // **`width`／`height` 放在 `bitmap` **里面**，不是顶层** ✓（第 921 轮；我为此撞过两次 ✗）
-    //   **⇒ 依据** ✗：顶层给 `height` 会被框架拒绝 ✓（错误信息列出可用参数 ✓），
-    //     而 `bitmap.width`／`bitmap.height` 是**接受**的 ✓（真包导出里就是这么写的 ✓）
-    //   ⇒ 所以描述里要写清位置 ✓ —— 否则调用方（包括我自己的探针 ✓）会照 top-level 写 ✗。
     param!(
         "bitmap",
         Object,
@@ -42,11 +23,6 @@ const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
         false,
         "{id,version} 介质描述符：随这条原子一并记录（设计 11.1）"
     ),
-    // **文本溯源（draw-text ③，设计 §2.3）**：与 `draw_text` 真字体路径产出的
-    // `text_provenance` 同形；给了 ⇒ 随原子记在对象顶层，`export_svg` 对它出真
-    // `<text>`（子集 blob 同时登记进 `refs.blobs`，GC 可见）；不给 ⇒ 普通位图，
-    // 行为不变。实现侧 `write_import_image` 早已认它，只差注册表这一行
-    // （加参数必须同时登记——本文件 import_image 条目下的注释 ✓）。
     param!(
         "text_provenance",
         Object,
@@ -58,25 +34,16 @@ const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
 #[cfg(feature = "raw")]
 const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("layer_id", String, true, "目标图层"),
-    // **`width`／`height` 放在 `bitmap` **里面**，不是顶层** ✓（第 921 轮；我为此撞过两次 ✗）
-    //   **⇒ 依据** ✗：顶层给 `height` 会被框架拒绝 ✓（错误信息列出可用参数 ✓），
-    //     而 `bitmap.width`／`bitmap.height` 是**接受**的 ✓（真包导出里就是这么写的 ✓）
-    //   ⇒ 所以描述里要写清位置 ✓ —— 否则调用方（包括我自己的探针 ✓）会照 top-level 写 ✗。
     param!("bitmap", Object, true, "{blob_hash,size,mime_type}；**尺寸写在这里面**：{width,height}（不是顶层）"),
     param!("region", Any, true, "放置区域 {x,y,w,h}"),
     param!("object_id", String, false, "对象 id（缺省自动生成）"),
     param!("medium", Object, false, "{id,version} 介质描述符：随这条原子一并记录（设计 11.1）"),
-    // **文本溯源（draw-text ③，设计 §2.3）**：与 `draw_text` 真字体路径产出的
-    // `text_provenance` 同形；给了 ⇒ 随原子记在对象顶层，`export_svg` 对它出真
-    // `<text>`（子集 blob 同时登记进 `refs.blobs`，GC 可见）；不给 ⇒ 普通位图，
-    // 行为不变（与关构建的基线逐项一致，只差 `raw_options` 一组 ✓）。
     param!("text_provenance", Object, false, "文本溯源对象 {text,font,size,font_size_svg,color_rgba,align,position,baseline,anchor,units_per_em,line_height_units,subset_blob,subset_format,fallback_reason}（设计 §2.3）"),
     param!("raw_options", Object, false, "仅当 bitmap 是 RAW 源（mime image/x-yanshi-rawsrc）时可用：展开参数 {wb: as_shot|auto（缺省 as_shot）, demosaic: malvar|bilinear（缺省 malvar）, pre_exposure_ev: -4..4（缺省 0，不 clamp、越界报错）, lens_correction: off|auto（缺省 off，D5 定版；auto = 文件自带校正逐项优先 + Lensfun 库匹配）, lens_override: string|null（手动点名镜头库中的镜头，查无此镜报错）, highlight_recovery: chroma|floor（缺省 chroma 真色度恢复，floor = 第三包保底机制）, tone: off|standard（缺省 standard，显影期基调曲线；off = 现行零调整链）, tone_strength: 0..1（缺省 1.0，越界报错、不 clamp；tone=off 时忽略）}；给到非 RAW blob 报错"),
 ];
 
 /// 核心层 142 个 + 扩展组中已实现的工具（10.2）。
 pub const ALL_TOOLS: &[ToolSpec] = &[
-    // ---- 查询 ----
     ToolSpec {
         name: "get_document",
         profile: Profile::Core,
@@ -89,8 +56,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             "缩略图档位 64/128/256 或 false 跳过（缺省 256）"
         )],
     },
-    // **★ 命名锚点（真机报告 2026-10-15）★**：解决"跨会话坐标漂移 ⇒ 草稿层与彩色层错位" ✓。
-    //   三个工具刻意用**最小**接口（Muse 的方案原文 ✓）：set / get / delete ✓。
     ToolSpec {
         name: "set_anchor",
         profile: Profile::Core,
@@ -131,10 +96,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         ],
     },
     ToolSpec {
-        // **只读的"观察口"** ✓（第 856 轮 ✓）：外部实测报告 #13 —— "一旦落笔，画布就变成
-        // **完全不透明的黑盒**" ✗ ⇒ agent 只能"导出 PNG 再解析" ✓。
-        // 本工具**不改动画面的任何像素** ✓（只渲染 1×1 区域并读出 ✓）⇒
-        // 它同时解掉另一处待决策：`tool-reference-delta-e` 的"**想测量却必须先改画面**" ✗。
         name: "sample_color",
         profile: Profile::Core,
         summary: "读取画布上某一点的**显示空间颜色**（只读 ✓，不改变画面 ✓）。落笔后用它可以自查颜色，不必导出 PNG 再解析 ✓",
@@ -145,9 +106,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         ],
     },
     ToolSpec {
-        // **批量取色** ✓（YANSHI_ISSUES §18.2 ✓）：`sample_color` 每个点要渲染**两次**
-        // （`render_region` ＋ `render_region_raw` ✗）⇒ 一笔一取色要付 N 倍代价 ✗。
-        // 这里**一次调用、一次渲染**（覆盖所有点的包围盒 ✓），再按坐标索引像素 ✓。
         name: "sample_colors",
         profile: Profile::Core,
         summary: "一次读多个点的颜色（只读 ✓）：一次渲染覆盖所有点的包围盒，再逐点索引 ⇒ 比 N 次 sample_color 省得多",
@@ -209,21 +167,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         params: NO_PARAMS,
     },
     ToolSpec {
-        // **一次拿画布状态** ✓（YANSHI_ISSUES §18.4 ✓）
-        //   ⇒ **∴ 报告里说"一次调用拿到尺寸 ＋ 层列表 ＋ 选区 ＋ 掩码"✗ ⇒ **∴ 免得 agent 打四五次 ✓**
         name: "describe_canvas",
         profile: Profile::Core,
-        // **反馈期 3 补记**：单笔光栅缓存现可配上限（`YANSHI_VECTOR_RASTER_CACHE_MB`，
-        //   兆字节；非法值静默回落缺省 = 不设上限）⇒ 配了上限后按 LRU 逐出、被逐
-        //   笔触按需重算、像素不变 ⇒ 下面的 summary 由“只能 close 重开”改成
-        //   “缺省仍只增不减、配上限后不再是唯一出路”的条件写法 ✓。
-        // **★ 把"内存只增不减"这条实测性质写进工具面 ★**（第 1560 轮；外部 `B5`）
-        //   **⇒ 他们的原话**：「服务端内存只增不减，只能靠 close/reopen 释放 ⇒
-        //     这个性质**我是自己试出来的**，工具面没有告诉我」✗
-        //   **⇒ ⇒ 他们的实测**：`close → reopen` ⇒ **4 450 MB → 1 736 MB**（16k 原子回放 0.8 s）✓
-        //     ⇒ 以及 **≈ 300 KB/原子**（3 600 原子 ⇒ RSS 1 088 MB）✓
-        //   **⇒ ⇒ ⇒ 所以**：**summary 直接说清**三件事 —— RSS 会随原子增长、
-        //     **`/api/documents` 的 close+open 能释放**、单会话有天花板但文档本身没有 ✓
         summary: "一次返回画布状态：尺寸、层列表、选区、掩码，外加**真实内存**（`server_rss_mb`）\
                   与**每原子均值**（`bytes_per_atom_avg`，<100 原子时报 0=不可判）\
                   及**内存估计**（`estimated_memory_bytes`：原子数≥100 时 = `bytes_per_atom_avg` × 原子数\
@@ -240,22 +185,12 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         params: &[],
     },
     ToolSpec {
-        // **★ 一个工具问"另一个工具怎么调" ★**（第 1557 轮；外部 `B10` 的建议）
-        //   **他们的原话**：「这些工具的报错都列了合法参数（比大多数工具强），但我是靠
-        //     **连续 4 次撞墙**才拼出正确签名的。建议…或提供 `explain_tool`」✓
-        //   **⇒ ⇒ 所以**：把**已经存在**的 spec 与 schema **原样吐出来** ⇒ 不必去 `tools/list`
-        //     里翻（AI 常常只读 summary 就开始调）✓
-        //   **⇒ ⇒ ⇒ 三个字段是重点**：**`required`（互斥时谁必填）、`params` 的描述（含单位）、
-        //     `mutating`（会不会改文档）** ✓ —— 这三样正是"撞墙"的来源 ✓
         name: "explain_tool",
         profile: Profile::Core,
         summary: "查一个工具怎么调：**必填项／可选参数／单位与取值范围／是否改文档**（只读 ✓）。\
                   比 `tools/list` 好读（单工具、含 required 与互斥说明），\
                   也免去「先调错一次、从报错里拼签名」",
         mutating: false,
-        // **两个写法都收** ✓（外部第 10 轮：`tool` 是人的第一反应 ⇒ 只收 `name` 就让人白失败一次 ✗）。
-        // 两者都**不必填**在 schema 层（由 handler 校验并给出有用的话）✓；
-        // 都给时以 `name` 为准 ✓（更具体的那个）。
         params: &[
             param!(
                 "name",
@@ -272,10 +207,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         ],
     },
     ToolSpec {
-        // **★ 两级帮助（director-desk 借鉴）★**：`tools/list` 只发精简发现（名字 + 一句话摘要 +
-        // 裁剪版 inputSchema），完整契约走这里 ⇒ 每次广播不再带全部工具的完整参数面与示例。
-        // `names` 取 1–3 个工具的完整契约（参数面 + 示例）；`topic` 取一组工具的指引；
-        // `full: false` 时 names 只给精简条目。两者同给、或都不给，都响亮报错。
         name: "yanshi_help",
         profile: Profile::Core,
         summary: "查工具的完整契约或某组工具的指引：`names` 取 1–3 个工具的完整参数面与示例，`topic` 取一组工具的指引（core／history／changeset／retouch／conflict／annotation／collab／structure／photo）。只读。",
@@ -369,21 +300,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
                  （并回 scaled_from 记录原尺寸 ✓）；连缩小都失败才回 image_omitted + 原因 ✓。"
             ),
             param!("max_px", Number, false, "内嵌图的长边上限，缺省 512，钳制到 1 到 8192；超限自动缩小到该长边内并回 scaled_from，缩小失败才回 image_omitted 与原因。"),
-            // **★ `active_layer` ✓ ★**（**目标第 4 条 ✓**；第 529 轮 ✓）：
-            // **∴ 三段合成的切点放在该层上 ⇒ 改它时只重渲该层，其下复用 ✓**；
-            // **∴ 不传 ⇒ 切在"最上层以外"✓（**与今天一致 ✓**）**。
-            // **⚠️ 它必须在这里声明 ✗** —— **∴ 未声明的键**进不了 `args` ✗**
-            //（**实测：`args` 键只有 `doc_id`／`raw`／`region` ✓，`active_layer` 被丢弃 ✓**）。
-            // **★ `layer_id`：只渲染**指定的一层** ✗ ★**（第 185 轮 ✓；**PWA 实测 P1-2 ✓）**：
-            //   **∴ 为什么必须有它 ✗**：**图层面板**要给**每一行**一张缩略图**✗
-            //     ⇒ **∴ 那**必须能**单独渲染一层** ✓**** ✓✓
-            //   **⚠️ 与上面 `active_layer` **同一个坑** ✗**：**未声明的键**进不了 `args` ✗**
-            //     ⇒ **∴ 我**第一版**只**读了 `args["layer_id"]`**✗
-            //       ⇒ **∴ 而**实测**回了**：**
-            //         `render_region 不接受参数 layer_id（拼写错误？）`** ✓**** ✓✓
-            //       ⇒ **★ 所以**：**读参数**与**声明参数**是**两件事** ✓ ★**** ✓✓
-            //   **∴ 与** `active_layer` 的**差别 ✗**：**那个**切三段合成**✗；**这个**只画一层 ✓**
-            //     ⇒ **∴ 语义**不同**✗ ⇒ **∴ 不能**互相代替 ✓**** ✓✓
             param!(
                 "layer_id",
                 String,
@@ -400,8 +316,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
 
         ],
     },
-    // **诊断包** ✓（P0 事故复盘：事发时柜台是空的 ✓）—— 见 `crate::diagnostics` ✓。
-    // **必须非变更** ✓：只读令牌（viewer）也要能收集证据 ✓，否则"出事了却只有 owner 能取证"✓。
     ToolSpec {
         name: "collect_diagnostics",
         profile: Profile::Core,
@@ -428,7 +342,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             ),
         ],
     },
-    // ---- 图层 ----
     ToolSpec {
         name: "create_layer",
         profile: Profile::Core,
@@ -457,9 +370,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
                 false,
                 "重名时的行为：缺省 error（返回 precondition_failed）；**reuse** = 已存在就复用、不报错也不新建（返回 reused: true）"
             ),
-            // **框架层的参数白名单** ✓（0020 ✓）：不给它登记，客户端传 `metadata` 会被
-            // 当场拒成 `invalid_argument`（"create_layer 不接受参数 metadata（拼写错误？）"）
-            // ⇒ 于是"名字按配方拼"这件事只能留在客户端内存里 ✗ 一刷新就退回字面名 ✗。
             param!(
                 "metadata",
                 Object,
@@ -518,12 +428,10 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("order", Array, true, "完整对象 id 顺序（自底向上）"),
         ],
     },
-    // ---- 导入 ----
     ToolSpec {
         name: "put_blob",
         profile: Profile::Core,
         summary: "把一个服务端本地文件放进内容寻址存储，返回 blob_hash（import_image 的前置）",
-        // **不是 `mutating`**：它只写 blob 存储，**不动文档状态**（不产生原子）✓
         mutating: false,
         params: &[
             param!("path", String, false, "服务端本地文件路径（相对 --root，或 root 下的绝对路径）；**也可以直接给 http(s) URL** ⇒ 先拉取再入库（连接 10s／总 30s 超时、重定向 ≤5 跳且禁 https→http 降级、体积上限与上传同源 256MiB、五类失败分开报错）；与 data_base64 二选一，同给报错"),
@@ -536,9 +444,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         profile: Profile::Core,
         summary: "导入位图（blob 先行，创建像素图层对象）",
         mutating: true,
-        // **加参数就必须同时登记** ✓ —— 这个错我犯过三次 ✗（`at`、`right_id`、`shape_id`、
-        // `path_id` ✓），每次都是框架先报错、测试后失败 ✓。参数表在 IMPORT_IMAGE_PARAMS
-        // （feature `raw` 开时多一组 raw_options，关时与基线逐项一致，RAW 第二包）✓。
         params: IMPORT_IMAGE_PARAMS,
     },
     ToolSpec {
@@ -559,12 +464,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "delete_selection",
         profile: Profile::Structure,
-        // **这句以前写的是**「已画内容按日志重算恢复原样」** ⇒ 实测**不是这样** ✗**（第 1554 轮；外部 `B7`）
-        //   **⇒ 他们的实测**：被该选区裁剪过的笔触，删除选区前后**墨迹完全一致**（3812 px、x 0.23–0.35 不变）✓
-        //   **⇒ ⇒ 而本仓的测试注释也写「已画内容保持不变」**（`tests/selection_tools.rs:5`）✓
-        //     ⇒ **所以是 summary 一家写错**，实现与测试都是对的 ✓
-        //   **⇒ ⇒ ⇒ 后果**：他们**因为相信 summary**，设计了"绝不删选区"的绕行方案、**白绕一圈** ✗
-        //     ⇒ **一句错文档的代价 = 一轮工程决策** ✓（**文档也是接口**）
         summary: "删除选区（tombstone）：删除后笔触/擦除不再受约束；**已画内容不变** \
                   （裁剪在渲染期按日志重算，但**删选区不会重算已提交的笔触** ⇒ \
                   与 `tests/selection_tools.rs` 的实测一致）",
@@ -578,7 +477,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         mutating: false,
         params: &[],
     },
-    // ---- 绘制 ----
     ToolSpec {
         name: "draw_stroke",
         profile: Profile::Core,
@@ -604,28 +502,12 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "fill_region",
         profile: Profile::Core,
-        // **AI 画家需求 P0-1.1**：一次完成**带形状**的填充 ✓（矩形/椭圆/多边形 ✓）。
-        // **复用既有的形状绘制** ✓：映射成 `draw_shape` 认的 `{kind, bbox}`（见 `object.rs:518` ✓ /
-        // `selection.rs:14` ✓ 里记的 `rect | ellipse | polygon | lasso`）⇒ **不另写绘制** ✗。
-        // **`texture` 已落地** ✓（外部第 71 次报告 ✓）：**bitmap 来源**（blob_hash + source 矩形）✓
-        // ⇒ 每像素按**最近源像素**取样 ✓（`fill_coverage_sampled` ✓）。
-        // **`region` 来源也已落地** ✓（第 2680 轮 ⇒ 第四轮把描述补上 ✓）：把**文档当前合成**在
-        //   `source` 那块矩形的像素**就地拍成 blob** ⇒ 之后**完全走 bitmap 那条路** ✓
-        //   ⇒ 实测 `{type:"region", source:{x:4,y:4,w:8,h:8}}` 在目标处读到源块的 `[255,0,0]` ✓
-        //   ⇒ 而这里原本写着「region 来源尚未实现」✗ ⇒ **过时的描述让人主动放弃可用的能力** ✗
-        //     （同仓 `draw_text` 那条实测纠正的教训 ✓）
         summary: "按形状填充一块区域（rect/ellipse/polygon/**path**；opacity 乘进颜色的 a，**对象／数组／`#rrggbb` 三种颜色写法都吃 `opacity`**）；texture 传对象即可用**位图纹理填充**（{type:\"bitmap\", blob_hash, source:{x,y,w,h}, width, height}，每像素按最近源像素取色、羽化只乘 alpha），或 {type:\"region\", source:{x,y,w,h}} **从文档当前画面就地取纹理**（先把源区域画好再指向它）。**要『整体压暗/提亮但保住对比度』请用图层混合模式**（不在这里）：建一层灰再 set_property(key=blend_mode, value=multiply) —— multiply 在 sRGB 空间做 new=old×k，均值和 std 同时按 k 缩；而 fill 的 opacity 是叠加式 new=old×(1−a)+c×a，std 会按 (1−a) 被压扁（第 833 轮，外部 §139）",
         mutating: true,
         params: &[
             param!("layer_id", String, true, "目标图层"),
-            // **描述要跟上能力** ✓：本仓库的教训是"**过时的描述会让 agent 主动放弃可用的能力**" ✗
-            // （见下面 `draw_text` 那条实测纠正 ✓）⇒ `feather` 在**同一句里**说清 ✓。
             param!("shape", Object, true, "{type: rect|ellipse|polygon|path, x,y,w,h | cx,cy,rx,ry | points | path 给 d（SVG 路径字符串）或 subpaths，可带 fill_rule: evenodd|nonzero（缺省 evenodd）；可选 feather = 羽化半径（像素，缺省 0 = 不羽化）}"),
             param!("feather", Number, false, "羽化半径（像素；也可写进 shape.feather；缺省 0 = 不羽化）；实际模糊在渲染侧做，文档里存的是这个参数"),
-            // **类型要与实现一致** ✗（第 842 轮 ✓，外部报告 #10 ✓）：实现走 `.and_then(Value::as_str)` ✓
-            // ⇒ 它**接受** "#rrggbb" ✓，而这里原本声明成 `Object` ✗ ⇒ **字符串在 schema 层就被拒** ✓
-            // ⇒ 调用方按描述传 `"#rrggbb"` 会拿到 `expected object, got string` ✗ ——
-            // **"描述说支持、schema 拒绝"** ✓ ⇒ 与同仓 `brush_stroke` / `preview` / `test_color` 一致 ⇒ 用 `Any` ✓。
             param!("color", Any, false, "填充色 {r,g,b,a} 或 #rrggbb；**任一分量 > 1 即按字节**（0..255），否则按 0..1 的比例。**给了 `texture` 时可省略**（那时颜色全部来自源位图）"),
             param!("opacity", Number, false, "不透明度 0..1（乘进颜色的 a；缺省 1）"),
             param!("texture", Any, false, "**纹理填充**（缺省 = 纯色；`\"smooth\"` 同缺省）⇒ 传对象：{\"type\":\"bitmap\", \"blob_hash\":\"<源位图哈希>\", \"source\":{x,y,w,h}（源矩形，文档坐标）, \"width\":…, \"height\":…（源位图像素尺寸）, \"mime_type\":\"image/x-yanshi-raw\"（可选）, \"min_distance\":25（也可写 min_distance_from_target；与目标的最小间距，缺省 0 = 不拦）, \"jitter\":0.3（**可选，0..1**：每个平铺块整体随机平移 ±jitter/2×源块边长 ⇒ **防「墙纸重复」**；缺省 0 = 原样平铺，逐字节等同旧行为）}。语义：**每个像素从源矩形按最近源像素取色**（**不是全图平均** —— 平均会让深处看不出纹理）；**羽化只乘 alpha**（颜色不被背景污染）；宽度/高度比源矩形大时**按模平铺**。**`type:\"region\"` 也已实现** ✓（第 2680 轮 ⇒ 第四轮把描述补上 ✓）：给 {\"type\":\"region\", \"source\":{x,y,w,h}} ⇒ 服务端把**文档当前合成**在那块矩形的像素**就地拍成 blob**（blob_hash/width/height 由服务端填 ✓），然后**完全走 bitmap 同一条路** ✓（`mode`/`patch`/`overlap`/`candidates`/`seam`/`brightness_match`/`jitter`/`min_distance` 都继承 ✓）⇒ **先把源那块画好再指向它**，不必自己导出位图 ✓"),
@@ -671,13 +553,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("virtual_speed", Number, false, "虚拟手速 px/ms（缺省 0.5）：决定烘焙点的 time_ms 与吃速度的笔刷行为"),
             param!("preview", Boolean, false, "缺省 true = 每笔产出预览图；false = 不产出（连续落笔提速；透传 brush_stroke）"),
             param!("wait_for_render", Boolean, false, "缺省 true = 等渲染落盘再返回；false = 不等（透传 brush_stroke）"),
-            // **★ 补上两个**早就该有的参数** ★**（第 1556 轮；外部 `B9`）
-            //   **⇒ 外部实测**：`stroke_path` 不接受 `clip_to_selection` / `opacity`，
-            //     而报错**猜「拼写错误？」** ✗（**因为它们在 spec 里没列，校验先拒** ✓）
-            //   **⇒ ⇒ 而实现**早就透传了**：本工具把 `args` 克隆后只剔除**自己的 7 个键**，
-            //     剩下的**原样交给 `brush_stroke`** ✓ ⇒ **所以缺的只是 spec 这两行** ✓
-            //   **⇒ ⇒ ⇒ 而 `brush_stroke` 两个都有**（`opacity` 映射 MyPaint 的 `opaque`、
-            //     `clip_to_selection` 支持 `latest`/`combined`）⇒ **补齐即等价** ✓
             param!("opacity", Number, false, "整笔不透明度 0..1（**透传 brush_stroke**：映射到 MyPaint 的 `opaque`，即每枚 dab 的不透明度）；缺省用 .myb 自带的"),
             param!("clip_to_selection", String, false, "只把墨落在该选区里（**透传 brush_stroke**：选区 id / latest / combined，add·subtract·intersect 生效）；缺省不裁剪"),
         ],
@@ -702,19 +577,12 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         name: "list_fonts",
         profile: Profile::Core,
         mutating: false,
-        // **字体方案 Phase 3**：让 MCP／无头侧**先知道有哪些字体**（否则 `draw_text{font:…}`
-        // 只能靠猜 ✓）。**∴ 列的是**系统字体 + 预置字体**（`assets/fonts/` ✓）★
         summary: "列出可用字体族（系统字体 + assets/fonts 里的预置字体）⇒ 给 draw_text 的 font 参数用",
         params: &[],
     },
     ToolSpec {
         name: "draw_text",
         profile: Profile::Core,
-        // **实测纠正** ✓（外部绘画 agent 报 ✓）：它用 `draw_text{"text":"YANSHI 黄昏 ab"}` 一次就
-        // **完整画出两个汉字** ✓，而描述里还写着"CJK 字体子集属后续项" ✗
-        // ⇒ **过时的描述会让 agent 主动放弃可用的能力** ✗（与"参数被静默忽略"是同一类损失 ✓）。
-        // **真字体路（2026-10-27）**：`font` 给真字体名时服务端栅格化 + 记文本溯源 ⇒
-        // `export_svg` 出真 `<text>`（OFL 字体子集内嵌 ✓）；含 `\n` 时响亮拒绝（单行 ✓）。
         summary: "绘制文本对象：font=builtin 时内核用内置位图字体光栅化（ASCII 与常用 CJK 都能画）；font=真字体名时服务端栅格化（引擎渲染用）+ 记文本溯源，export_svg 出真 <text>（OFL 字体子集内嵌；含换行符时响亮拒绝，只支持单行）。font=builtin 时回执带像素取证字段（同 draw_stroke；真字体路走 import_image，不带本字段）；静默调用或 wait_for_render=false 时为 null 并附 evidence_note。",
         mutating: true,
         params: &[
@@ -733,9 +601,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "fill",
         profile: Profile::Core,
-        // **描述必须说出参数藏在哪** ✗：外部绘画 agent 实测把它当 Photoshop 的"填充"用 ✓
-        //（`fill {x:0,y:0,w:900,h:700}` 或 `fill {color:…, region:…}` ✓）⇒ 一律被拒 ✓，
-        // 而它把"没填上"归因成**坐标偏移** ✗ —— 一句话的描述要负一半责任 ✓。
         summary: "用纯色填充：颜色与区域**都放在 `data` 里** ⇒ `data:{color, region:{x,y,w,h}}`，或 `data:{color, object_id}` 只填某个对象；要画纯色矩形也可以用 `draw_shape`（kind=rect）✓。回执带像素取证字段（painted_pixels、painted_pixels_clipped、ink_footprint_pixels、max_channel_delta、delta_regime，另有分布与 landed）：实际渲染时给实数；静默调用或 wait_for_render=false 时为 null 并附 evidence_note。",
         mutating: true,
         params: &[
@@ -759,7 +624,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("object_id", String, false, "对象 id（缺省自动生成）"),
         ],
     },
-    // ---- 修改 ----
     ToolSpec {
         name: "update_object",
         profile: Profile::Core,
@@ -1064,9 +928,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "path_edit",
         profile: Profile::Structure,
-        // ⚠️ **summary 不要再枚举 op** ✗（第 870 轮 ✓，子代理实测发现过时 ✓）：
-        // 旧文写「本片只实现 reverse/close/join」✗，而实际 op 已有 merge/split（见下一行 ✓）
-        // ⇒ 枚举会**随实现漂移** ✗ ⇒ 改为**指向参数**（参数本身就是权威 ✓，不会过时 ✓）。
         summary: "笔迹路径编辑（设计 792；**支持哪些操作见 op 参数** ✓ —— 不在摘要里枚举 ✓，避免随实现漂移 ✗）",
         mutating: true,
         params: &[
@@ -1075,13 +936,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("other_id", String, false, "join / merge 的第二个对象"),
             param!("at", Integer, false, "split 的切口节点下标（仅开放路径）"),
             param!("right_id", String, false, "split 产生的右半 id；缺省自动生成"),
-            // `convert_to_shape` 经 `path_edit` 调用时也用这两个参数 ✓
-            //（上一轮踩过同一坑：加了算子却忘了登记参数 ✓ ⇒ 框架的参数校验直接拒绝 ✓）。
             param!("shape_id", String, false, "convert_to_shape 产生的形状 id；缺省自动生成"),
-            // `convert_to_path` 经 `path_edit` 调用时用它 ✓。
-            // **这是第三次犯同一个错** ✗（前两次是 `at`/`right_id` 与 `shape_id` ✓）：
-            // 加算子/委托时**必须同时登记参数** ✓ —— 框架会在第一次调用时报出来 ✓，
-            // 但那时已经是测试失败 ✓。以后加算子时**先写参数表** ✓。
             param!("path_id", String, false, "convert_to_path 产生的路径 id；缺省自动生成"),
             param!("mode", String, false, "boolean 的模式：union | intersect | subtract | xor"),
             param!("result_id", String, false, "boolean 结果 id 前缀；缺省自动生成"),
@@ -1209,11 +1064,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("transform", Object, false, "{matrix,pivot} 仿射变换"),
         ],
     },
-    // ---- 画布几何（路线三）----
-    // 锚点是变换枢轴：缩放与旋转绕锚点，锚点画布坐标不动。
-    // 命名锚点换算：center/top_left/top_right/bottom_left/bottom_right/
-    // top_center/bottom_center/left_center/right_center 按当前画布尺寸算；
-    // 其余名字查文档命名锚点表。回执含新尺寸、实际生效比例与受限对象。
     ToolSpec {
         name: "resize_canvas_bounds",
         profile: Profile::Core,
@@ -1278,7 +1128,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("margins", Object, true, "{left,top,right,bottom} 非负整数像素，至少一边 > 0"),
         ],
     },
-    // ---- 删除 ----
     ToolSpec {
         name: "replace_object_data",
         profile: Profile::Core,
@@ -1297,7 +1146,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         mutating: true,
         params: ID_ARGS,
     },
-    // ---- 原生矢量（路线甲）----
     ToolSpec {
         name: "vector_erase",
         profile: Profile::Core,
@@ -1336,7 +1184,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             ),
         ],
     },
-    // ---- 撤销 ----
     ToolSpec {
         name: "revert_group",
         profile: Profile::Core,
@@ -1368,7 +1215,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "redo_last",
         profile: Profile::Core,
-        // **与 `undo_last` 对称** ✓（设计 793：`revert(revert(x)) ≡ reapply(x)` ✓）。
         summary: "重做最后 N 笔被撤销的笔迹（发给 `reapply`；同样不动结构原子）",
         mutating: true,
         params: &[param!("count", Integer, false, "重做几笔（缺省 1）")],
@@ -1376,17 +1222,11 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "undo_last",
         profile: Profile::Core,
-        // **给人用的粒度** ✓（目标 ⑦ ✓）：调用方只想说"撤销最后一笔" ✓，
-        // 而不该被迫先自己找出原子 id ✓（那是 `revert` 的粒度 ✓，对人不合适 ✓）。
         summary: "撤销最后 N 笔**笔迹**（一笔 = 同一个 object_id 的全部原子）；**不动结构**（图层等）与历史原子",
         mutating: true,
         params: &[param!("count", Integer, false, "撤销几笔（缺省 1）")],
     },
     ToolSpec {
-        // **只读的撤销状态** ✓（F02 ✓）：`remaining_gestures` **本来只由 `undo_last` / `redo_last`
-        // 的响应回报** ✗ ⇒ 落笔之后查看器**没有新数字** ✗ ⇒ 「刚画完却不能撤销」 ✓。
-        // 这个工具**只算不动** ✓：复用 `collect_gestures`（与 `undo_last` **同一个数** ✓），
-        // 不改文档、不发 revert ✓ ⇒ 查看器可以**随时问一次** ✓。
         name: "get_undo_status",
         profile: Profile::Core,
         summary: "只读查询可撤销/可重做的笔数（不改变任何内容）：复用撤销路径的同一套归并，保证与 undo_last 报的数一致。落笔之后问它即可刷新界面按钮。",
@@ -1400,23 +1240,12 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         mutating: true,
         params: &[param!("atom_id", String, true, "目标原子 id")],
     },
-    // ---- 历史 ----
     ToolSpec {
         name: "set_reference",
         profile: Profile::Core,
-        // **AI 画家需求 P2-9**：临摹时**半透明看参考图** ✓，不用来回切窗口 ✓。
-        // **关键取舍** ✓：参考图**只记进偏好** ✓（`reference.blob_hash/opacity/position` ✓），
-        // **绝不写进任何图层** ✗ ⇒ 文档**逐字节不受影响** ✓（判据断言的正是这条 ✓）⇒ `mutating: false` ✓；
-        // 偏好不跟着文档走 ⇒ **换进程需重设**（C3：summary 与回执 note 同写这句）。
-        // 显示由查看器负责 ✓（在画布上叠一层半透明图 ✓，服务端不参与绘制 ✓）。
         summary: "设置参考图（只记进偏好，不写进文档；换进程需重设；查看器负责半透明叠加）；用 clear_reference 移除",
         mutating: false,
         params: &[
-            // **前置条件必须写在参数说明里** ✓（第 875 轮）
-            //   **⇒ 为什么** ✗：`set_reference` **拒绝**存储里不存在的哈希 ✓（"存下来也永远比不了" ✓）
-            //     ⇒ 而这条**先前只写在错误信息里** ✗ ⇒ 调用方（**包括我自己写的判据** ✓）
-            //       可以照着 spec 传一个"形似"的 `sha256:000…0` ✓ ⇒ 被拒 ⇒ **误以为是功能缺失** ✓
-            //       （那条判据就这样误诊了三个多月 ✓ —— 第 867 轮才查明 ✓）
             param!("blob_hash", String, true, "参考图的 blob 哈希（sha256:…）；**必须先在存储里**（用 `put_blob`／`import_image` 造出来）⇒ **不存在的哈希会被拒绝**（它存下来也永远比不了）"),
             param!("opacity", Number, false, "不透明度 0..1（缺省 0.5）"),
             param!("position", Object, false, "显示位置 {x, y, w, h}（缺省铺满画布）"),
@@ -1425,7 +1254,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "clear_reference",
         profile: Profile::Core,
-        // **移除参考图** ✓ —— 同样**只动偏好** ✓ ⇒ 文档逐字节不变 ✓（可逆 ✓）。
         summary: "移除参考图（只把偏好里的键删掉；文档从未被改过 ⇒ 自然逐字节还原）",
         mutating: false,
         params: &[],
@@ -1433,9 +1261,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "get_preferences",
         profile: Profile::Core,
-        // **工作区级偏好** ✓（目标 ⑧-1 ✓：收藏的笔刷、最近使用 ✓）。
-        // **为什么做成工具** ✓：界面要存"我收藏了哪几支" ✓ —— 那也得**两边都能用** ✓
-        //（MCP 端同样能读到"这个人常用什么" ✓），所以它属于工具层 ✓，不是界面本地存储 ✗。
         summary: "读工作区偏好（收藏的笔刷等）；可只取指定的几个键",
         mutating: false,
         params: &[param!("keys", Array, false, "只要这几个键（缺省全部）")],
@@ -1457,8 +1282,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("limit", Integer, false, "最多返回条数"),
             param!("kind", String, false, "按原子类型过滤"),
             param!("actor", String, false, "按操作者过滤"),
-            // **★ 必须在这里声明 ✗ ★**（第 187 轮 ✓）：**未声明的键**进不了 `args` ✗**
-            //   ⇒ **∴ 只读 `args["order"]` **不**够 ✓（**上一轮 `layer_id` 踩过 ✓）** ✓✓
             param!(
                 "order",
                 String,
@@ -1468,7 +1291,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             ),
         ],
     },
-    // ---- Job ----
     ToolSpec {
         name: "get_job",
         profile: Profile::Core,
@@ -1477,11 +1299,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         params: &[param!("job_id", String, true, "job id")],
     },
     ToolSpec {
-        // 设计 6.3 的孤儿 GC。此前 `Document::collect_garbage` 已实现但**没有任何入口** ✗：
-        // 渲染产生的 blob（预览/导出/逐像素自检）不属于任何原子引用，属于「孤儿」，
-        // 只能靠 TTL 到期回收，而没有任何东西触发 GC。实测一个工作区因此累积到 1.3GB。
-        //
-        // 默认**干跑**（`confirm=false`）只报告，不删除任何东西；`confirm=true` 才真正回收。
         name: "collect_garbage",
         profile: Profile::Structure,
         summary: "Blob 孤儿回收（设计 6.3）：默认只报告，confirm=true 才删除",
@@ -1510,7 +1327,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         mutating: false,
         params: &[param!("job_id", String, true, "job id")],
     },
-    // ---- 在飞操作：观察与取消（外部测试报告 P1）----
     ToolSpec {
         name: "get_inflight",
         profile: Profile::Core,
@@ -1522,12 +1338,9 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         name: "cancel_operation",
         profile: Profile::Core,
         summary: "**请求取消当前文档上在飞的变更操作**（协作式：长循环在安全点看到标志后停手，不再提交新原子；`batch` 会整体回滚）。这是超时客户端的\"中止\"按钮，不是重试",
-        // **声明成非变更工具** ✗：它**不碰文档** ✓；但它是控制面动作 ⇒ 在实现里**显式查角色** ✓
-        //（若声明成 mutating ✓，那么"忙时"它自己会被 busy 拒绝 ✗ —— 那正是最需要它的时候 ✗）。
         mutating: false,
         params: &[param!("doc_id", String, false, "文档 id（缺省 = 当前文档）")],
     },
-    // ---- 批量 ----
     ToolSpec {
         name: "batch",
         profile: Profile::Core,
@@ -1584,7 +1397,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             ),
         ],
     },
-    // ---- 扩展：history ----
     ToolSpec {
         name: "checkpoint",
         profile: Profile::History,
@@ -1627,7 +1439,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         mutating: true,
         params: &[param!("checkpoint_id", String, true, "检查点 id")],
     },
-    // ---- 扩展：annotation ----
     ToolSpec {
         name: "create_annotation",
         profile: Profile::Annotation,
@@ -1712,7 +1523,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         mutating: false,
         params: &[param!("annotation_id", String, true, "标注 id")],
     },
-    // ---- 扩展：structure（蒙版；内核已实现按形状覆盖率 + 羽化 + 反选调制图层 alpha）----
     ToolSpec {
         name: "create_mask",
         profile: Profile::Structure,
@@ -1720,9 +1530,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         mutating: true,
         params: &[
             param!("mask_id", String, true, "蒙版 id"),
-            // **不是必填** ✓（外部第 10 轮 `selection-mask-flat-rect` 实测 ✓）：给了 `from_selection`
-            // 时形状从选区克隆 ✓，而这里原来标 `required: true` ✗ ⇒ **派发前的必填校验**直接拦下
-            // ⇒ **文档里写的「此时 shape 可省略」一次也用不了** ✗（"描述说支持、schema 拒绝"家族 ✓）。
             param!("shape", Object, false, "几何 {kind:rect|ellipse|polygon|path/bitmap/linear_gradient/radial_gradient, bbox, points?}（circle 是 ellipse 的同义、lasso 是 polygon 的同义）；**与 `from_selection` 二选一**（后者会把选区的形状/羽化/反选/位图一并克隆过来）。kind 与 type 互为别名（只有 type 时按 type 走）；kind=path 时三选一：subpaths（内联子路径，与 draw_shape 的 path geometry 同格式）、d（SVG path 字符串，入口转 subpaths）或 object_id（引用已有 path 形状对象），覆盖率走 path 填充同一条路；kind=linear_gradient 时给 start/end（[x,y] 或 {x,y}，start 一侧为 1、end 一侧为 0，过渡带就是 start→end 的距离）；kind=radial_gradient 时给 bbox + falloff（0–1，过渡带占半径比例，0=硬边、1=全程渐变）；渐变 kind 不收 feather（传非零会报错）"),
             param!("feather", Number, false, "羽化过渡宽度（像素，缺省 0）"),
             param!("invert", Boolean, false, "反选（缺省 false）"),
@@ -1773,7 +1580,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("invert", Boolean, false, "反选（缺省 false；烤进网格）"),
         ],
     },
-    // ---- 扩展：retouch（调色与滤镜；内核已实现的子集）----
     ToolSpec {
         name: "add_adjustment",
         profile: Profile::Retouch,
@@ -1864,7 +1670,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         mutating: false,
         params: &[param!("layer_id", String, false, "按图层过滤")],
     },
-    // ---- 风格预设系统（设计 docs/design/style-preset-system.md；展开器在 presets.rs）----
     ToolSpec {
         name: "list_presets",
         profile: Profile::Retouch,
@@ -1910,7 +1715,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("render", Object, false, "可选渲染：{max_edge 缺省 512（128–2048）, format png|jpeg 缺省 jpeg}；不给则只展开不渲染"),
         ],
     },
-    // ---- 扩展：retouch（修图）----
     ToolSpec {
         name: "estimate_dehaze",
         profile: Profile::Retouch,
@@ -2061,7 +1865,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("z_index", Integer, false, "层内 z 序（缺省放到同层最上方）"),
         ],
     },
-    // ---- 扩展：collab ----
     ToolSpec {
         name: "suggest",
         profile: Profile::Collab,
@@ -2125,17 +1928,10 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "new_document",
         profile: Profile::Core,
-        // **描述必须与实现一致** ✓（真实用户报告 ✓）：它原来写着"新建（**或清空重建**）" ✗
-        // ⇒ 而实现**明确拒绝**覆盖已存在的 id ✓ ⇒ **遵循这份描述的 Agent 会撞墙** ✗ ——
-        // 契约与行为不符 ✓ 比功能缺失更坏 ✗（调用方会按描述写出**必然失败**的代码 ✓）。
-        // **语义照实写清** ✓：新画布 = **新的 doc_id** ✓（文档 id 就是持久单元 ✓，这是设计 ✓）。
         summary: "新建文档（doc_id / 宽高 / 背景色 / mode）：新 id ⇒ 建好并返回 created:true / opened:false；**若该 doc_id 已存在 ⇒ 缺省打开它**（返回 opened:true / created:false，内容与尺寸都不动，传入的宽高与背景会原样列在 ignored 里）；要一块干净画布请换新 doc_id；mode=open 为缺省（已存在⇒打开，不存在⇒新建），mode=create 为严格新建（已存在⇒报错，不打开、不清空），mode=reset 为清空重建（已存在⇒删后重建空白，不存在⇒新建）；回执带 root_id（持久化 root 为规范化路径的 sha256 标识，内存工作区为 in_memory，原始路径绝不进回执）——跨 root 同名文档的回执除 timings 外不再相同，凭 root_id 即可发现走错 root",
         mutating: true,
         params: &[
             param!("doc_id", String, false, "文档 id（缺省用当前会话的文档）"),
-            // **尺寸只在"真的要新建"时必填** ✓（契约一致性修复 ✓）：打开已存在文档时
-            // 尺寸由既有文档决定 ✓ ⇒ 若标成必填 ✗，描述里的"已存在 ⇒ 打开它"这条路径
-            // 就会被参数校验拦下（"缺少必填参数 width" ✗），描述与行为互相矛盾 ✓。
             param!("width", Integer, false, "宽（像素）——新建画布时必填；打开已存在文档时可不传"),
             param!("height", Integer, false, "高（像素）——新建画布时必填；打开已存在文档时可不传"),
             param!("background", Object, false, "背景 {r,g,b,a}（0..255；缺省不透明白）"),
@@ -2152,7 +1948,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("medium", String, true, "介质 id：oil | watercolor | marker | pencil | pixel | example"),
             param!("points", Array, true, "笔迹采样点 [[x,y,pressure?], ...]（pressure 0..1）"),
             param!("size", Number, false, "笔尖大小（缺省 24；上限 512，超限夹紧并回 size_used）"),
-            // **写法与画笔 / 形状 / 笔迹统一** ✓：同一个解析器 ✓ ⇒ 用户不必记三套 ✓。
             param!("color", Any, false, "笔尖色：{r,g,b,a}（0..255）/ [r,g,b,(a)]（0..1 线性或 0..255 字节） ⇒ **任一分量 > 1 即按 0..255 字节解释**（想要近黑请用 `#RRGGBB` 或 `{r:1,…}`） / \"#RRGGBB\"（缺省不透明黑）；显式空间见 `color_space`（不传 ⇒ 量级切换）"),
             param!("color_to", Any, false, "**末端颜色**（写法同 color）⇒ 一笔之内从 color 渐变到它（**介质也能画渐变了** ✓，第 254 轮补：验收实测过它缺失 ✗）；给了它就必须同时给 color ✓（解释空间同 `color_space`）。**`color_to.a` 目前仍被忽略**（`color_to` 只取 RGB）"),
             param!("color_space", String, false, "颜色解释空间（C1）：`srgb` ⇒ 0..1 浮点数组按 sRGB 字节解释（`v*255` 取整再解码）；`linear` ⇒ 浮点数组按线性直通（即使分量 > 1 也不按字节解释）；不传 ⇒ 现行量级切换（任一分量 > 1 即字节，否则线性）。作用于 `color` 与 `color_to`；对象式 / hex 恒为字节，不受本参数影响。回执 `applied.color_space` 回显实际生效的单位（`linear` / `srgb_bytes` / `hex`）"),
@@ -2190,7 +1985,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "import_project",
         profile: Profile::Core,
-        // **与 `export_project` 配对** ✓（用户当初报的正是"没有导入导出工程" ✓；导出早就有了 ✓，导入一直没有 ✗）。
         summary: "导入 .yanshi 工程包（未压缩 tar）；**不会覆盖**已存在的 doc_id，blob 会按内容哈希核对",
         mutating: true,
         params: &[
@@ -2211,8 +2005,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "delete_document",
         profile: Profile::Core,
-        // **产品负责人要的是"真删"** ✓ —— 原来的 `DELETE` 路由只关内存 ✗
-        //（那是"隐藏"不是"缺失" ✓）：现在**两个面**都能真删 ✓，而且共用同一个实现 ✓。
         summary: "**真删**一份文档（磁盘上的原子日志与元数据目录一并移除）；有实时连接时拒绝；**只删只有它引用的 blob**，被别的文档或 Stash 引用的一律保留（其他来源的孤儿不在范围内）",
         mutating: true,
         params: &[param!(
@@ -2225,9 +2017,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "release_document",
         profile: Profile::Core,
-        // **与 HTTP 的关闭路由同一条实现**（`Workspace::close_document`）：只把文档从
-        // 内存里放下，磁盘上的原子日志与元数据一点不动，下次重开就回来；真删是
-        // `delete_document` 的事，两者绝不混用。
         summary: "把一份文档从内存里放下（释放内存与堆，不删磁盘）：已在内存返回 closed 为真，磁盘上还在返回 persisted 为真；不存在的文档报错，不静默成功；重开请用 reopen_document，真删请用 delete_document",
         mutating: true,
         params: &[param!(
@@ -2240,9 +2029,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "reopen_document",
         profile: Profile::Core,
-        // **与服务端的打开路径同一条实现**（`Workspace::open_document`）：从磁盘原子
-        // 日志全量折叠装回内存；与 `new_document` 的关键区别是绝不新建——磁盘上
-        // 没有就报错，而不是悄悄建一块空白画布。
         summary: "把一份已落盘的文档重新装进内存：从磁盘原子日志全量折叠，尺寸与原子数与关闭前一致；绝不新建，不存在的文档报错；已在内存里直接返回，不重复加载；放下内存请用 release_document",
         mutating: true,
         params: &[param!(
@@ -2267,19 +2053,11 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "scatter_strokes",
         profile: Profile::Core,
-        // **AI 画家需求 P0-1.3**：区域内随机撒笔触 —— 画头发、胡须、背景纹理、破碎色彩的核心工具。
-        // **必带 `seed`**：本仓库的底线是"同输入 ⇒ 逐字节同输出"，随机撒点若不可复现就没法评审与回归。
         summary: "在区域内随机撒一批笔触（必带 seed ⇒ 同 seed 逐字节可复现）；画毛发/背景纹理/破碎色彩",
         mutating: true,
         params: &[
             param!("layer_id", String, true, "目标图层"),
             param!("seed", Number, true, "随机种子（必填；同 seed ⇒ 同结果）"),
-            // **`points` 要写进声明** ✓（外部 `bug_report.md` BUG-04 的 ROI 第 3 条 ✓）：
-            //   能力**早就有**（多边形内重采样 + 如实计数 ✓，配 `tool-scatter-polygon.mjs` ✓），
-            //   而声明只写 `{x, y, w, h}` ✗ ⇒ **能力存在但没公开** ✗（调用方按声明面不敢用 ✓）。
-            //   ⚠️ 他们说"按声明面调用会被 `validate_args` 拒绝" ✗ —— **实测不成立** ✓
-            //   （`area:{points:…}` 直接 `ok:true` ✓：嵌套对象是 `additionalProperties:true` ✓），
-            //   所以这是**文档缺口**，不是拒绝 ✓。
             param!("area", Object, true, "撒点区域：`{x, y, w, h}` 矩形，或 `{points: [[x,y], …]}` 多边形（≥3 点多边形内重采样，落不下就少落并如实计数）"),
             param!("palette", Array, true, "颜色数组 [{r,g,b,a} 或 #rrggbb]（随机取用）"),
             param!("count", Number, false, "撒几笔（缺省 24，上限 2000）"),
@@ -2287,17 +2065,12 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("size_range", Array, false, "笔尖直径范围 [min, max]（缺省 [6, 18]）"),
             param!("opacity_range", Array, false, "不透明度范围 [min, max]（缺省 [0.4, 1.0]）"),
             param!("direction", String, false, "random（缺省）/ horizontal / vertical / 角度数字"),
-            // **接上选区裁剪** ✓（外部 `bug_report.md` BUG-04 残留第 3 条 ✓）：
-            //   全部落笔工具里**只有 `scatter_strokes` 没接** `clip_to_selection` ✗ ——
-            //   而它内部逐笔调的就是 `write_brush_stroke` ✓（那条链早就支持 ✓）⇒ 只差**传下去** ✓。
             param!("clip_to_selection", String, false, "只把散点落在该选区里（透传 `brush_stroke`：选区 id / latest / combined）；缺省不裁剪"),
         ],
     },
     ToolSpec {
         name: "gradient_blend",
         profile: Profile::Core,
-        // **AI 画家需求 P0-1.2**：用户实测"左暗右亮要手动拼 20 笔" ⇒ 这里把"拼笔"交给服务端。
-        // 它**逐笔调用 `write_brush_stroke`** ⇒ 与手画**同一条落笔实现**（不是另一套笔触）。
         summary: "两点之间自动生成过渡笔触（位置与颜色同时插值）；笔数 = steps（缺省 64，可调 2..200）⇒ 替代手动拼笔",
         mutating: true,
         params: &[
@@ -2313,8 +2086,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "gradient_fill",
         profile: Profile::Core,
-        // **针对用户报过的"大面积背景难处理"** ✓：平铺纹理是一条路 ✓，**渐变**是另一条 ✓ ——
-        // 而且渐变**不带纹理噪声** ✓，做天空、底色、光照过渡比笔刷铺要稳得多 ✓。
         summary: "在图层或指定区域填渐变（linear 线性 / radial 径向）；双色、可给角度与中心",
         mutating: true,
         params: &[
@@ -2332,9 +2103,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "texture_background",
         profile: Profile::Core,
-        // **它改文档** ✓ ⇒ `mutating: true`（新建图层 + 落一层底图 ✓；`update_layer` 的强制检查会认它 ✓）。
-        // **两种用法** ✓：不给 `region` ⇒ **整幅背景** ✓（自建一层并**沉到最底** ✓）；
-        // 给了 `region` ⇒ **纹理补丁** ✓（只在那一块铺 ✓、**不重排图层** ✗、没给 layer_id 时新建一层放在**原位** ✓）。
         summary: "把 CC0 纹理铺成背景或补丁（tile/stretch/cover；给 region 就只铺那一块）",
         mutating: true,
         params: &[
@@ -2345,11 +2113,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("object_id", String, false, "对象 id（缺省自动生成）"),
         ],
     },
-    // **bake_layer / bake_document / recover_baked_blobs（专家评审定版 + 第二轮 12 条）**：
-    //   单层压平为 1 张画布 1:1 基底 Blob + Fold Horizon 剪枝屏障；
-    //   文档级压平逐层同形态、单原子多层条目；
-    //   门禁默认拦截（allow_rasterize_editable / allow_clip_off_canvas 均为 false）；
-    //   自愈只走显式 recover_baked_blobs / 导入 missing_blob_policy，常规折叠绝不自动重放。
     ToolSpec {
         name: "bake_layer",
         profile: Profile::Core,
@@ -2385,10 +2148,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("on_hash_mismatch", String, false, "哈希不一致口径：strict（默认，报错拒绝写入）或 append_rebake（真实哈希入库 + 追加新 Bake 原子）"),
         ],
     },
-    // **get_bake_status（bake 二期 item 2，auto-bake 只读观察口）**：
-    //   查全局开关、硬阈值／软线、文档未 bake 总数与每层状态（开关来源、预授权、
-    //   软线已发、受阻原因、门禁跳过原因、最新有效 Bake 的 seq／哈希／来源／触发）。
-    //   只读，不产生原子；文档级开关 v1 不存在，文档级读全局值。
     ToolSpec {
         name: "get_bake_status",
         profile: Profile::Core,
@@ -2401,14 +2160,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "rebackground",
         profile: Profile::Core,
-        // **反馈报告 §4 单拆项**：只改**已有**文档的底色 ✓。
-        // **分工** ✓：新建文档时的底色在新建时给（建文档那一刻才生效 ✓）；
-        // 笔触质感底色是另一个工具的活（铺一层笔触，不动文档底色 ✓）；
-        // 本工具不动图层与笔触，只换文档底色本身 ✓ —— 三者互补，不互相改写语义 ✓。
-        // **持久性** ✓：落一条正式底色原子（`set_background`）⇒ 折叠进文档状态、
-        // 落盘进原子日志 ⇒ 重开文档后仍在 ✓；不是内存改状态不落原子的捷径 ✗。
-        // **文案里不用反引号写名字** ✓：普查脚本会扫描述里的反引号名并要求分类 ✓
-        // ⇒ 本工具的描述与参数描述一律不用反引号，普查无名可分 ✓。
         summary: "改已有文档的底色：把当前打开文档的背景色换成给定的纯色，落一条正式底色原子，重开文档后仍在；只改底色，不动图层、笔触与画布尺寸",
         mutating: true,
         params: &[
@@ -2418,13 +2169,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "toned_ground",
         profile: Profile::Core,
-        // **反馈报告 §5.3**：`texture_background` 铺的是 CC0 纹理图片 ✗，不是笔触底色 ✗
-        // ⇒ 这里用**现成笔刷**在专用底层上铺笔触 ⇒ 有机底色 ✓。
-        // **一键 = 参数少** ✓：颜色必填（与 new_document background 同形 {r,g,b,a} ✓）；
-        // 纹理只留 `strength`（明暗起伏幅度 ✓）与 `seed`（可复现 ✓）两个可选 ✓。
-        // **幂等** ✓：每次调用先删掉上次的底色层再重建 ⇒ 重复调用不叠加、不越铺越暗 ✓。
-        // **层序** ✓：底色层永远在最底 ⇒ 已有画作在其上不受影响 ✓（与 3.6b 纯色换底工具的
-        // 关系见包内说明文档：本项只管自己的底色层，不动 3.6b 的工具；跨工具联动是后续工作 ✓）。
         summary: "一键铺笔触质感底色（专用底层底色层；颜色必填；重复调用再生本层、不叠加）",
         mutating: true,
         params: &[
@@ -2436,11 +2180,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "save_palette",
         profile: Profile::Core,
-        // **AI 画家需求 P1-5（写的一侧）**：读的一侧早有 `list_palette_colors`，缺的是"把一份调色板存下来"。
-        // **格式走 `.gpl`**（GIMP 调色板）—— 见 `service.rs:1687` 的解析器：它只认 `.gpl`/`.kpl`/`.json`，
-        // 而 `.gpl` 天生是**扁平列表**，与 `colors: [...]` 同形（`.json` 那种是**命名字典**，塞不进扁平数组）。
-        // **名字必须带扩展名**（`import_asset` 的硬约束：扩展名要与种类相符）。
-        // 内部复用既有的资产导入路径 ⇒ 存进去就**读得出来**（与 `list_palette_colors` 同源）。
         summary: "把一份调色板按名字存进工作区（.gpl；同名覆盖）；存完直接回读返回",
         mutating: false,
         params: &[
@@ -2451,27 +2190,10 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "analyze_region",
         profile: Profile::Core,
-        // **AI 画家需求 P2-10**：让 AI **先看再画** ✓（读一块区域的主色/亮度/冷暖 ✓）。
-        // **纯读** ✓ ⇒ `mutating: false`（与 render_region 同类 ✓）。
-        // **字段定义写在这里** ✓（别让调用方猜 ✗）：
-        //   `dominant_colors` —— 每通道取**高 4 位**分桶 ✓（16³ 桶 ✓）⇒ 按像素数排序 ✓
-        //     ⇒ 每项给该桶内像素的**平均色** ✓ 与 `count`/`share` ✓（比回桶中心准 ✓）；
-        //   `avg_brightness` —— `0.299r + 0.587g + 0.114b` 的均值 ÷ 255 ✓（**0..1** ✓）；
-        //   `warm_cool_ratio` —— **暖像素占（暖+冷）的比例** ✓（`r > b` 记暖 ✓、`b > r` 记冷 ✓，
-        //     相等不计 ✓）⇒ **恒在 0..1** ✓、**不会除零** ✓（红块≈1 ✓、蓝块≈0 ✓）。
         summary: "分析一块区域的颜色：主色（分桶取平均）/ 平均亮度（0..1）/ 暖冷比（暖/(暖+冷)，0..1）",
         mutating: false,
         params: &[
             param!("region", Any, true, "区域 {x,y,w,h} 或 [x,y,w,h]（同 render_region）"),
-            // **`compare_with_reference` 归位到只读工具** ✓（A① ✓，第 298 轮 ✓）：
-            // 实现**本来就在这里**（`read_analyze_region` 内 ✓），而**声明**原先错放在
-            // `gradient_fill` 上 ✗（那个工具**从未实现**它 ✓）⇒ 于是 `analyze_region` 会**拒绝**
-            // 这个参数 ✓（错误体："`analyze_region` 不接受参数 `compare_with_reference`；可用参数：`region`" ✓）
-            // ⇒ `tool-reference-delta-e.mjs` 长期红 ✓。
-            // **∴ 本轮把声明挪到实现所在处** ✓，并把 `gradient_fill` 上那条**从未兑现**的声明删掉 ✓
-            //（删掉不是"减功能" ✓，而是**删掉一句谎报** ✓ —— `gradient_fill` 从来不比 ΔE ✓）。
-            // **为什么不挪实现** ✗：`gradient_fill` 是**会画画**的工具 ✓ ⇒ 连调三次就画三次 ✗
-            // ⇒ "不改画面就问 ΔE"这条路只有**只读工具**能给 ✓ ⇒ 语义本来就在 `analyze_region` ✓。
             param!("compare_with_reference", Boolean, false, "true = 与文档的参考图逐像素比 ΔE（CIE76）；缺参考图 / 尺寸不一致会**明确作答**，不会静默给 0"),
 
         ],
@@ -2479,14 +2201,6 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "stroke_heatmap",
         profile: Profile::History,
-        // **反馈 5.6**：区域作画量热力图 —— 不是 `analyze_region` 的变体（那个只读
-        // 最终像素颜色），而是笔触日志的聚合视图：每格给笔数／点数／墨量。
-        // **口径必须写在描述里**（调用方不读实现，只读描述）：
-        // 笔数与点数走与 `get_stroke_log` 同一扫描（已撤销排除）；墨量是烘焙位图
-        // tile 的逐像素 alpha 求和，只覆盖带 tile 的笔（实为笔刷笔）；
-        // `medium_stroke` 的介质笔不在扫描内（无 `source` 的 `ImportImage` 原子），
-        // `draw_stroke` 笔只计笔数与点数、墨量不含它们（缺口见回执的
-        // `strokes_without_ink`）。一笔进多格时每格计 1，`total_strokes` 去重只计 1。
         summary: "把一块区域划成网格，每格给笔数/点数/墨量：笔数与点数走与 get_stroke_log 同一日志扫描（已撤销排除），墨量是烘焙位图 tile 的逐像素 alpha 求和（只覆盖带 tile 的笔刷笔；medium_stroke 的介质笔不在扫描内，draw_stroke 笔只计笔数与点数，缺口见 strokes_without_ink）",
         mutating: false,
         params: &[
@@ -2507,30 +2221,9 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "brush_stroke",
         profile: Profile::Core,
-        // **Hokusai 引擎驱动的笔触** ✓（用户裁定：采纳 Hokusai ✓）。
-        // **它和 `medium_stroke` 的关系** ✓：两条独立引擎 ✓ ——
-        // 介质插件是我们自己的 wasm ABI ✓，Hokusai 读的是 libmypaint 的 `.myb` ✓
-        // ⇒ 前者给"我们自己的介质" ✓，后者给"**196 支现成的 MyPaint 笔刷**" ✓。
-        // **选用指南必须写在描述里** ✓（AI 外部实测 ✓：它**误用 `medium_stroke` 画了四版** ✗，
-        // 才发现这个工具才是"真笔刷" ✓ —— 因为描述里只说了"怎么调"，**没说"什么时候该用它"** ✗）。
-        // **行业做法** ✓：好的工具/API 文档第一句就是"**何时用它、而不是用它的邻居**" ✓
-        //（MCP 官方对工具描述的要求也是这一条 ✓：模型靠它选工具 ✓）。
         summary: "**要 MyPaint 笔刷物理（dab / 笔毛 / 干湿 / 压感）就用这个** ✓：**要载墨量／湿度／光谱混色（一笔蘸多少颜料、湿画法 vs 干笔）⇒ 用 `medium_stroke` 的 `load`／`wetness`／`color_mixing=pigment`，不是这里的 `brush_params`** ✓（**∵ `.myb` 的规范名里没有这两项** ✓）；201 支 .myb 笔刷，可带 color 画彩色、带 color_to 画**一笔多色**（Loaded Brush ✓）。                  与邻居的分工：要**介质插件**（油画 / 水彩 / 马克笔 / 铅笔 / 像素的我们自己的模拟）用 medium_stroke；                  要**纯几何、无物理**的矢量笔迹用 draw_stroke。                  **★ ⚠️ 切换笔刷或改 `brush_params` 之前，先用 `swatch_brush_strokes` 批量试 3–5 支，选最好的再真画 ★**（实测教训：AI 直接真画试错 ⇒ 画坏要 undo ⇒ 效率低一半 ✗。真画一笔 = 写文档 + 生成 atom + 污染历史；**swatch 不写文档、不生成 atom ⇒ 试 10 支也不心疼** ✓）。                  工作流：`list_brushes` 查 → `swatch_brush_strokes` 批量试 → 选一支 `brush_stroke` 真画 → 看缩略图 → 不满意再 swatch 换 ✓（**不要只试一次就开画** ✗）。                  **★ 压感指南 ★**：`points` 的第三个分量是 **pressure 0..1** ✓，它**按点生效**（不是整笔一个值 ✓）。**每一笔都该起伏**：起笔 **0.2–0.3** → 行笔 **0.8–1.0** → 收笔 **0.2–0.3** ✓；转折/顿笔处可以**短距离内压低再抬起**（形成「顿」✓）。**全程 0.8 会让笔触像矢量图** ✗（粗细一致、边缘生硬 ✓）—— 可直接抄的示例：`points: [[40,100,0.25],[110,96,0.9],[180,104,0.95],[250,100,0.3]]` ✓。**⚠️ `pressure_curve: 「auto」` 只对「压感敏感」的笔刷有效** ✓ —— 先用 `list_brushes` 的 `pressure_sensitive`／`pressure_settings` 确认（实测 `2B_pencil` 墨量 **1023→3470** ✓，而 `100%_Opaque` 几乎看不出差别 ✗）。                  **每条笔触只作用于它自己的图层** ✓：跨图层只是普通叠加；介质的湿搅 / 混色**不跨图层** ✓（先把底下那层画完，或用同一层叠 ✓）。                  **覆盖率／落墨量以 clipped 为准** ✓：`painted_pixels` 只是裁剪前的铺开面积（同值字段 `painted_pixels_raw`），真实落墨看 `painted_pixels_clipped`；顶层 `landed`／`landed_reason` 直接给结论。",
         mutating: true,
         params: &[
-            // **预览开关** ✓（第 5 轮 ✓，P0 ✓）：连续作画时 `preview: false` ⇒ 这一笔不产出预览图 ✓
-            // ⇒ 只省编码与回执体积，渲染遍照常走（`wait_for_render: true` 时），不省单笔 wall 时间 ✓
-            //   （反馈报告 2 期 1 定准：真开关是 `wait` 不是 `preview`；且 `brush_stroke` 回执本就
-            //   不带预览图，`preview` 对本工具无可见效果 ✓）；默认 `true` ⇒ 行为不变 ✓。
-            // **★ P0 #4：覆盖 `.myb` 的任意字段 ✗ ★**（**名字用 libmypaint 规范名 ✓ ＝ `.myb` 的 JSON 键 ✓）
-            //   ⇒ **∴ AI 不必换笔刷文件就能调** `smudge`／`opaque`／`dabs_per_actual_radius` 这类** ✓ ★★★
-            // **★ `dabs_per_basic_radius` 控 dab 间距 ✓**（第 1589 轮观察已订正）
-            //   **⇒ 机理**：2 px 只是服务端插值步，dab 累计跨步结转 ⇒
-            //     **间距不受 2 px 步长限制** ✓（笔刷自己的 `dabs_per_basic_radius` 不被覆盖 ✓）
-            //   **⇒ ⇒ 实测限定**：第 1589 轮直线（size 4）剖面三档相同、急弯弧 painted
-            //     **886 / 876 / 890**（±1.6%）**只在密铺饱和区 painted 指标看不出** ✓
-            //   **⇒ ⇒ ⇒ 稀疏见效需压低 dpar 与 dpbr** ✓（密铺时 dab 重叠，间距效应被浓度掩盖 ✓）
-            //   **⇒ ⇒ ⇒ ⇒ 要更密 ⇒ 加笔数、加 `size`、用 `smudge`**（**`smudge` 实测有效**）✓
             param!(
                 "brush_params",
                 Object,
@@ -2615,24 +2308,14 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             ),
             param!("sensors", Object, false, "真实传感器输入（缺省不传 = 全 0 = 历史行为）：{xtilt: -1..1, ytilt: -1..1, twist_deg: 0..360, viewzoom: log(缩放倍率)}，各字段可省略。喂给引擎的 tilt 全家 / barrel_rotation / viewzoom 输入——笔刷在这些输入上挂了曲线时才有效果（用 get_brush_dynamics 查）；越界报错不夹紧"),
             param!("layer_id", String, true, "目标图层"),
-            // **★ 对称模式 ✗ ★**（**第 251 轮 ✓）：**画一笔同时在**镜像位置**再画一遍** ✓
-            //   ＋ **∴ 借鉴 ✗**：**Krita／Procreate 的对称是**工具态**✗ 不写进笔迹数据**
-            //     ⇒ **∴ 撤销／清画布**都不影响它 ✓ ★
-            //   ＋ **∴ 取值 ✗**：`none`（缺省）／`vertical`（**轴=画布竖直中线 ✓）／
-            //     `horizontal`（**轴=水平中线 ✓）✗ 别的值**报错 ✗ 不静默** ✓ ★★
             param!("symmetry", String, false, "对称模式：none（缺省）/ vertical / horizontal ⇒ 一笔画两份（镜像那份与原笔压力相同）"),
-            // **P1 #12 视觉锚点**（第 254 轮）：回执里除了缩略图，再给**结构化锚点**（精确坐标），
-            // AI 据此接下一笔，不必从像素里估。
             param!("anchor_mode", String, false, "视觉锚点：**`data`（缺省，也是当前唯一可用的值）** ⇒ 一张干净缩略图 ＋ `anchors` 结构化数据（笔画起止/包围盒/栅格/画布尺寸 ✓）。**本参数只提供 `data`** ✓；`dual`（两张图：干净 ＋ 带 Overlay）**本版未实现**，传了会**明确报错**（不静默降级 ✓），已记在需求文档 P1 #12。**`data` 已足够**：AI 按 `canvas` 尺寸等比换算即可在缩略图上定位 ✓"),
             param!("grid_spacing", Number, false, "anchors.grid.spacing（画布坐标的标尺间距，缺省 200）"),
-            // **P1 #11 humanize**（第 254 轮）：默认拟人（非对称起收笔包络）；只在调用方**没给压力**时生效。
             param!("humanize", Boolean, false, "拟人模式（缺省 true）：点里**没给压力**时套上非对称起收笔包络（起 12%／行 60%／收 28%）；显式给了压力则一位像素都不改；传 false 走精确坐标"),
             param!("pressure_curve", String, false, "**只影响「给了恒定压感」这一种情况** ✓：`flat`（**缺省** ⇒ 不动你给的 pressure ✓）/ `auto`（**推荐** ✓）＝当你给的是**整笔恒定**的 pressure（如全程 0.8）时**自动补上起轻行重收轻的包络** ⇒ 笔触不再像矢量图 ✓（程序生成的坐标最容易犯 ✗）；给了**有起伏**的 pressure 时 `auto` 也**原样尊重** ✓。**没给 pressure 时**由 `humanize` 决定（开着就加包络 ✓，与本参数无关 ✓）；**`humanize:false` 时一律不动** ✓。**⚠️ 只对「压感敏感」的笔刷有效** ✓ —— 用 `list_brushes` 看每支的 `pressure_sensitive`／`pressure_settings` ✓（实测 `2B_pencil` 墨量 1023→3470 ✓，而 `100%_Opaque` 几乎看不出差别 ✗：它的压感只作用在 `opaque_multiply` 的阶跃上 ✓）"),
             param!("dwell", Number, false, "曲率驻留 0..1（**缺省不给 ⇒ 点列一个都不动**）：转弯处按 κ^(2/3) 多插点 ⇒ 拐角颜料更足（P1 #8 的一半；刻意 opt-in，免得动到既有像素判据）"),
-            // **P1 #8 生理颤动**：opt-in（缺省不给 => 点列一个都不动）。
             param!("tremor", Number, false, "生理颤动 0..1（**缺省不给 => 点列一个都不动**）：叠一层**带限** 1D value noise（手腕 λ≈90px ＋ 震颤 λ≈28px，沿局部法向）—— 与仓库既有的白噪声抖动不同，它相邻点相关 => 像手而不是像砂纸"),
             param!("tremor_seed", Integer, false, "颤动噪声种子（缺省 0；同种子同波形 => 确定性）"),
-            // **P1 #10 罩染**：opt-in（缺省不给 => 点列与透明度都不动）。
             param!("glaze", Boolean, false, "罩染（缺省 false）：true => 单笔自动拆成多遍**微偏移薄涂**（古典油画的透明罩染；整笔透明度按遍数摊薄），适合皮肤/暗部的丝滑渐变"),
             param!("glaze_passes", Integer, false, "罩染遍数 1..8（缺省 3；只在 `glaze: true` 时有意义）。**实测范围（第 254 轮）**：变暗随遍数增长、**8 遍即饱和**（8 与 12 逐像素**完全相同** ⇒ 再多没有意义）；常用 **2–3**（皮肤/暗部统一）／**5–8**（厚重罩染）✓"),
             param!("brush", String, true, "笔刷名（assets/brushes 或工作区缓存里的 .myb；可省 .myb）"),
@@ -2645,20 +2328,10 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
                  speed1_*／speed2_*／dabs_per_second 才有意义；不给 ⇒ 与以前逐字节相同）"
             ),
             param!("size", Number, false, "覆盖笔刷自带半径（直径像素；不给就用 .myb 里的设置）"),
-            // **AI 实测报的 P0 缺口** ✓：本工具**以前不能设颜色** ✗ ⇒
-            // "有 myPaint 物理但不能画彩色" ✓，而能设色的 `medium_stroke` / `draw_stroke` **没有 myPaint 物理** ✗
-            // ⇒ **没有任何一个工具同时具备两者** ✓。
-            // **做法照 MyPaint** ✓（不自己发明 ✓）：颜色就是 `.myb` 的 `color_h/s/v` ✓ ⇒ 给了就**覆盖** ✓
-            // —— 与"在 MyPaint 里选了笔刷之后照常选颜色"完全一致 ✓。
-            // **写法与其它绘制工具统一** ✓（本轮 ✓）：`parse_spec_color` ✓ 收 `{r,g,b,a}` /
-            // `[r,g,b,(a)]`（0..1 线性或 0..255 字节）/ `"#RRGGBB"` ✓ ——
-            // Web 的颜色选择器给的就是 `"#RRGGBB"` ✓（此前查看器只传 `undefined` ✗ ⇒ 选了色也画不上 ✗）。
             param!("color", Any, false, "笔尖颜色：{r,g,b,a}（0..255）/ [r,g,b,(a)]（0..1 线性或 0..255 字节） ⇒ **任一分量 > 1 即按 0..255 字节解释**（想要近黑请用 `#RRGGBB` 或 `{r:1,…}`） / \"#RRGGBB\" ⇒ **覆盖 .myb 默认色** ✓；不给则用笔刷自带色。**`a` 乘进整笔 opacity**（P-19：`a=255` 时与以前逐位相同；`a=0` 时按零墨规矩拒绝（`precondition_failed`，与 `opacity: 0` 同款）；不给 `a` 与 `a=255` 等价） ✓；显式空间见 `color_space`（不传 ⇒ 量级切换）"),
             param!("color_mixing", String, false, "`color` → `color_to` 的**混色空间**：`rgb`（缺省，sRGB 空间插值 ⇒ 与以前逐字节相同）/ `linear`（线性光混色，物理正确：红+蓝各 50% 比 rgb **亮 35 级**）/ `pigment`（光谱 K/S 混合：黄+蓝混出绿）。**不给 `color_to` 时无意义**"),
             param!("color_to", Any, false, "**末端颜色**（写法同 color）⇒ 一笔之内从 color 渐变到它（Loaded Brush ✓）：花瓣 / 叶尖那种渐变**一笔就能画** ✓，不必分两笔（交界不会有硬边 ✓）；给了它就必须同时给 color ✓（解释空间同 `color_space`）。**`color_to.a` 目前仍被忽略**（渐变只用单一 opacity；透明度请用 `opacity`）"),
             param!("color_space", String, false, "颜色解释空间（C1）：`srgb` ⇒ 0..1 浮点数组按 sRGB 字节解释（`v*255` 取整再解码）；`linear` ⇒ 浮点数组按线性直通（即使分量 > 1 也不按字节解释）；不传 ⇒ 现行量级切换（任一分量 > 1 即字节，否则线性）。作用于 `color` 与 `color_to`；对象式 / hex 恒为字节，不受本参数影响。回执 `applied.color_space` 回显实际生效的单位（`linear` / `srgb_bytes` / `hex`）"),
-            // **与 `draw_stroke` 对齐** ✓（外部绘画 agent 实测痛点 ✓："要 MyPaint 物理"和"要能控透明度"
-            // 以前**无法同时满足** ✗ ⇒ 它只能放弃画笔/介质引擎、改用 `draw_stroke` 画云 ✓）。
             param!("opacity", Number, false, "整笔不透明度 0..1（映射到 MyPaint 的 `opaque` = **每枚 dab 的不透明度** ✓）；缺省用 `.myb` 自带的 ✓"),
             param!("hardness", Number, false, "笔尖硬度 0..1（映射到 MyPaint 的 `hardness` ✓：0=软边、1=硬边）；缺省用 `.myb` 自带的 ✓"),
             param!("smooth", Boolean, false, "true ⇒ 把 points 当 **Catmull-Rom 平滑样条的控制点**（曲线过这些点，不把它们拉走）⇒ 手写的折线不再有硬角；缺省 false ⇒ 与前完全一致"),
@@ -2775,8 +2448,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("color", Array, false, "肌理基准色 [r,g,b] 0..1；缺省或 \"auto\" 时自动采样图层平均色"),
             param!("brush", String, false, "笔刷名，缺省 calligraphy"),
             param!("layer_id", String, true, "图层 id（必填）"),
-            // **P2-6**：缺省改 `false`（见 `set_inner_wait_for_render`；此前缺省 `true`，
-            //   内层每笔等渲染 —— tex_fold 实测 22.4 ms/笔 ⇒ 6.6 ms/笔，**3.4×**）。
             param!("wait_for_render", Boolean, false, "内层每条笔触是否等渲染完成（缺省 false = 只落原子、不等渲染；显式 true = 逐笔等渲染，代价是回执变慢）"),
             CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统一回图开关：true 时在回执里附加一张内嵌图，缺省 false 不回图。图取自形状包围盒的渲染。"),
             param!("max_px", Number, false, "回图长边上限：显式传了就钳制到 1 到 8192，超限自动缩小到该长边内并回 scaled_from；不传时缺省 512。只在请求回图时生效。"),
@@ -2831,9 +2502,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("texture_type", String, false, "笔触肌理风格：smooth/fabric/fold/canvas/skin/stone/wood，缺省 fabric"),
             param!("density", Number, false, "铺笔密度 0..1，缺省 0.6"),
             param!("size", Number, false, "基准笔刷直径，缺省按区域自适应"),
-            // **`brush` 之前漏声明** ✓（第 720 轮；外部审计 S-02 第 ② 组）
-            //   ⇒ handler 一直读它（缺省 `calligraphy` ✓）而 `validate_args` 只放行声明过的键 ✗
-            //   ⇒ **传 `brush` 就 `invalid_argument`** ⇒ 用户**没法换笔刷** ✓（能力不可达 ✓）。
             param!("brush", String, false, "用哪支笔刷画这些笔触（缺省 calligraphy ✓）"),
             param!("layer_id", String, true, "目标绘制图层 id（必填）"),
                         param!("wait_for_render", Boolean, false, "内层每条笔触是否等渲染完成（缺省 false = 只落原子、不等渲染；显式 true = 逐笔等渲染，代价是回执变慢）"),
@@ -2910,8 +2578,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
         name: "swatch_brush_strokes",
         profile: Profile::Core,
         mutating: false,
-        // **需求文档附录五（P0）**：画家术语「swatch」＝试色试笔。与 `brush_preview` 同一条落笔
-        // 实现，但**批量**（笔刷 × 颜色 × 路径）且**不写文档、不生成 atom** => 可以放心试。
         summary: "试笔触（swatch）：笔刷 × 颜色 × 路径**批量**试画，一次返回多张对比图；**不写文档、不生成 atom** => 满意了再用 brush_stroke 真画。                  **★ 工作流（必读）★**：**每次落笔前 —— 尤其切换笔刷或改 `brush_params` 时 —— 先 swatch 试 3–5 支，选最好的再真画；不要只试一次就开画** ✗（实测教训：只在开画前试过一次 => 之后全是盲选；真画一笔 = 写文档 + 生成 atom + 画坏要 undo，而 **swatch 试 10 支也不心疼** ✓）。                  批量用法：**一次给 N 支笔刷 × M 组参数**（例：3 支 × opaque 0.5/0.9 = 6 张对比图）=> 一次看完再选 ✓。                  **⚠️ 小图好看 ≠ 大面积好用** ✗（实测：某水彩笔在小预览上轻盈好看，大面积平涂 6 笔几乎看不见 ✓）：铺大色前**多试几笔叠加**，或先在小区域真画一笔看覆盖力 ✓。                  **⚠️ 涂抹类笔刷（如 `oil-mop`）要求画布上先有颜色** => 空画布上试会报「没有可抹的像素」✓：先铺底色再试 ✓。                  顶层 `ok` 即全成（与 `all_ok` 一致 ✓，A6 方案 ①）：有试笔失败 ⇒ `ok:false`，逐项的错误在 `swatches[].error` ✓。",
         params: &[
             param!("brushes", Array, true, "要试的笔刷名（.myb，可省扩展名；也可给单个字符串）"),
@@ -2920,8 +2586,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("colors", Array, false, "要试的颜色（#RRGGBB 或 {r,g,b,a}；缺省用当前/默认色）"),
             param!("paths", Array, false, "要试的路径（每条是 [[x,y,pressure],…]；缺省用内置试笔路径）"),
             param!("size", Number, false, "笔尖直径（像素，缺省 24，上限 512）"),
-            // **涂抹类笔刷要先有颜色可抹** ⇒ 试笔这一层也要能铺底/读画布 ✓
-            //   （第 1132 轮补：此前给涂抹笔刷的错误消息写着"先铺底色再试"，而这里没有入口 ✗）
             param!("background", Any, false, "预览底色（写法同 color）：**先把预览区铺满它再落笔** ⇒ 涂抹类笔刷（如 `oil-mop`）在试笔时也有东西可抹 ✓；缺省纯白底（与以前逐字节相同 ✓）"),
             param!("read_canvas", Boolean, false, "true ⇒ 预览读**文档已有的可见像素**（同 brush_preview.read_canvas ✓）⇒ 涂抹/混色笔刷能在「已画的画面」上试 ✓；缺省 false"),
             param!("opacity", Number, false, "不透明度覆盖 0–1（同 brush_stroke ✓）"),
@@ -2937,8 +2601,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "brush_preview",
         profile: Profile::Core,
-        // **不改文档 ⇒ mutating: false** ✓（它只画一张小图并存进 blob CAS ✓）；
-        // 但**要读笔刷资产** ✓ ⇒ 需要工作区能解析 `assets/brushes` ✓。
         summary: "**选笔刷之前先看它长什么样** ✓：用同一支 .myb 笔刷真画一小笔，回一张小 PNG（thumb_url）；                 与 brush_stroke 共用同一条落笔实现，所以预览就是真实笔触，不是示意图。                  两支不同的笔刷 ⇒ 两张预览不同 ✓；同一支两次 ⇒ 逐字节相同 ✓。",
         mutating: false,
         params: &[
@@ -2949,21 +2611,10 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("color_to", Any, false, "末端颜色（**写法同 color** ✓ ⇒ 任一分量 > 1 即按 0..255 字节解释 ✓）⇒ 预览里也能看到**一笔多色** ✓（与落笔同一条实现 ✓）"),
             param!("color_space", String, false, "颜色解释空间（P2-9，与 `brush_stroke` 同口径）：`srgb` ⇒ 0..1 浮点数组按 sRGB 字节解释（`v*255` 取整再解码）；`linear` ⇒ 浮点数组按线性直通（即使分量 > 1 也不按字节解释）；不传 ⇒ 现行量级切换（任一分量 > 1 即字节，否则线性）。作用于 `color` 与 `color_to`；对象式 / hex 恒为字节，不受本参数影响。回执 `applied.color_space` 回显输入色的实际解释空间（`linear` / `srgb_bytes` / `hex`）；顶层 `color_space` 仍是混色与输出的空间（恒 `srgb`），两者不要混淆"),
             param!("smooth", Boolean, false, "true ⇒ 与 brush_stroke 的 smooth 同一条平滑 ✓（预览所见 = 落笔所得）"),
-            // **这两个实现里一直在读、参数面里却没有** ✗ —— 实测报错原话：
-            // "brush_preview 不接受参数 hardness（拼写错误？）；可用参数：brush, si…" ✓
-            //（第 82 轮实测 ✓）⇒ 调用方**无从知道**能覆盖它们 ✓，只能猜 ✗。
-            // 现在补上 ✓ —— 与 `brush_stroke` 的语义**完全一致** ✓（都是"这一笔用多少不透明度 / 多硬的边"✓）。
             param!("opacity", Number, false, "不透明度覆盖 0–1（同 brush_stroke ✓；不给则用 .myb 自带 ✓）"),
             param!("hardness", Number, false, "硬度覆盖 0–1（同 brush_stroke ✓；不给则用 .myb 自带 ✓）"),
             param!("background", Any, false, "预览的底色（同 `color` 的写法 ✓）：**给了就先把它铺满预览区** ✓ ⇒ 能看「落在深色底上是什么样」✓（不给 ⇒ 纯白底，与以前逐字节相同 ✓）"),
             param!("read_canvas", Boolean, false, "true ⇒ **预览会读文档已有的可见像素** ✓（同 `brush_stroke` 的 `feed_base`）⇒ 能看「落在**已画的画面**上是什么样」✓（**外部复测 G02 的第三项** ✓；缺省 false ⇒ 与以前逐字节相同 ✓）"),
-            // ★ **`brush_params` 必须声明 ✗** ★**（外部复测 QY-G02 ✓）
-            //
-            // **∴ 而 handler **早就**转发它了**✗**（**∴ `:17396` 的 `args.get("brush_params")` ✓，
-            //   **∴ 第 254 轮修过的真 bug ✓**）
-            //   ⇒ **∴ 但** spec **没声明**✗** ⇒ **∴ schema 校验**直接拒绝**✗**
-            //   ⇒ **∴ 于是**"用预览试 `brush_params`"✗ **做不到**✗ ✓
-            // **∴ 所以**只是**补个声明**✗ ⇒ **∴ 实现与落笔完全同一套**✓**（**∴ 天然一致 ✓**）✓
             param!("brush_params", Object, false, "覆盖 .myb 字段（与 `brush_stroke` **同一套** ✓）：**批量试「同一支笔刷的不同参数」就用它** ✓（例：`{\"opaque\": 0.2}` ✓；不给 ⇒ 用 .myb 自带 ✓）"),
             param!(
                 "include_image",
@@ -2980,9 +2631,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "list_assets",
         profile: Profile::Core,
-        // **契约纠错** ✓（真实使用探针 2026-10-25 ✓）：原描述断言"没有 list_brushes /
-        // list_textures ✗" ⇒ 与实现相反 ✓（两者都在 dispatch ✓、list_brushes 有自己的
-        // ToolSpec ✓）⇒ 按这份描述行事的 Agent 会绕路 ✗。改成如实说明三者关系 ✓。
         summary: "列出某类资产（**笔刷/纹理/调色板都从这里查 ✓**）：kind 取 brush ⇒ 201 支 .myb，                  texture ⇒ PNG 纹理，palette ⇒ 调色板。另有专用快捷入口：`list_brushes` ✓ 与 `list_textures` ✓（list_textures 就是本工具 kind=texture 的薄包装 ✓，口径一致 ✓）；不可直接使用的文件（如说明文档）会带 `usable:false` 原样列出 ✓ ⇒ 选材质请筛 usable ✓。",
         mutating: false,
         params: &[
@@ -3000,8 +2648,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "import_asset",
         profile: Profile::Core,
-        // **不改文档 ⇒ mutating: false** ✓（它只往工作区缓存里写文件 ✓）。
-        // 但**仍需落盘工作区** ✓ —— 纯内存模式会**明确拒绝** ✓（而不是假装成功 ✗）。
         summary: "导入资产到工作区缓存：笔刷 .myb / 纹理 .png / 调色板 .json .kpl .gpl .txt",
         mutating: false,
         params: &[
@@ -3018,9 +2664,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
         profile: Profile::Core,
         summary: "列出可用纹理（内置 assets/textures + 工作区缓存 <root>/textures）",
         mutating: false,
-        // **参数表就是契约** ✗：此前这里挂着一个 `dir` ✓，而实现**忽略**它 ✗
-        // ⇒ 调用方传了也不会变 ✓ ⇒ 正是"**接受了却没用**" ✓ ⇒ 去掉它 ✓
-        //（要按种类看资产用 `list_assets` ✓）。
         params: &[],
     },
     ToolSpec {
@@ -3041,9 +2684,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("height", Integer, false, "输出高"),
             param!("max_edge", Integer, false, "限制最长边（按比例缩放；与 width/height 二选一）"),
             param!("filter", String, false, "nearest | bilinear（缺省 bilinear）"),
-            // **★ 第 1199 轮**：外部 §164 报「连续两次导出 43194 像素不同」⇒
-            //   而 render_region 的 CAS 哈希相同 ⇒ 非确定源在导出后半段（缩放/编码）
-            //   ⇒ 本参数**禁止缩放 + 强制 Nearest** ⇒ 让「改一处测指标」可复现
             param!("deterministic", Boolean, false, "true ⇒ 禁止缩放并强制 nearest，保证同一文档两次导出逐像素相同（外部 §164）"),
             param!("layer_id", String, false, "只导出这一层（**忽略它的可见性** ✓；缺省导出整幅合成）"),            param!("return_image", Boolean, false, "统一回图开关：true 时在落盘回执之外再附加一张内嵌图，即本次导出的图再按 max_px 缩一份；缺省 false 只落盘不回图。"),
             param!("max_px", Number, false, "回图长边上限：显式传了就钳制到 1 到 8192，超限自动缩小到该长边内并回 scaled_from；不传时缺省 512。只在请求回图时生效。"),
@@ -3090,7 +2730,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
         name: "export_timelapse",
         profile: Profile::Core,
         summary: "把绘画过程导出成 MP4 视频：服务端单趟增量重放 atom 日志抓帧 ⇒ ffmpeg（libx264）编码落盘；以 job 登记进度，可用 get_job 看 progress",
-        // **不改文档 ⇒ mutating: false** ✓（与 export_png 同口径：它写文件，但不动文档 ✓）。
         mutating: false,
         params: &[
             param!(
@@ -3122,10 +2761,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("color_space", String, false, "颜色解释空间（P2-9，与 `brush_stroke` 同口径）：`srgb` ⇒ 0..1 浮点数组按 sRGB 字节解释（`v*255` 取整再解码）；`linear` ⇒ 浮点数组按线性直通（即使分量 > 1 也不按字节解释）；不传 ⇒ 现行量级切换（任一分量 > 1 即字节，否则线性）。作用于 `color`；对象式 / hex 恒为字节，不受本参数影响。回执 `applied.color_space` 回显实际生效的单位（`linear` / `srgb_bytes` / `hex`）"),
             param!("opacity", Number, false, "整笔不透明度 0..1"),
             param!("hardness", Number, false, "笔尖硬度 0..1"),
-            // **`sensors` 之前漏声明** ✓（第 719 轮；外部审计 S-02 第 ② 组）
-            //   ⇒ handler 一直在读它 ✓（压感／倾斜／速度，见 `brush_sensors_from_value` ✓）
-            //   而 `validate_args` 只放行**声明过**的键 ✗ ⇒ 传它就 `invalid_argument`
-            //   ⇒ **这条能力（真实压感）从上线起就不可达** ✗ —— 声明与实现对不上，谁也发现不了 ✓。
             param!("sensors", Any, false, "压感／倾斜／速度：{\"pressure\":0..1,\"tilt_x\":…,\"tilt_y\":…,\"velocity\":…}（缺省全 0 = 无压感）"),
             param!("want_image", Boolean, false, "缺省 true = 返回区域图（base64 PNG）；false = 只返回包围盒与像素数"),
             param!("output_path", String, false, "给了就把区域图 PNG 落盘到该路径（导出目录或系统临时目录内，守卫同 export_png），响应给 image_file 元数据；它本身即「要图」，不必再传 want_image"),
@@ -3266,16 +2901,9 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("object_id", String, false, "被评论的对象"),
         ],
     },
-    // ---- 扩展：structure ----
     ToolSpec {
         name: "set_brush_dynamics",
         profile: Profile::Core,
-        // **AI 画家需求 P1-7**：默认 pressure→size 是线性的 ⇒ 画不出"轻入重出"。
-        // **行业口径（查过权威实现 ✓）**：MyPaint/.myb 里曲线是 `settings[设置].inputs[输入] = [[输入值, 偏移]]`，
-        // 而**偏移在对数域**（`radius_logarithmic` 的 `base_value` 就是 `ln(半径)`）⇒
-        // ⇒ **本工具收的是"倍率"，写进去的是 `ln(倍率)`** ✓（写在这里，别让调用方猜 ✗）。
-        // **改完落回工作区缓存里的同名 `.myb`** ✓（= MyPaint 的"预设覆盖内置" ✓；内置资产**一个字节不动** ✓）
-        // ⇒ 后续 `brush_stroke` **自然读到** ✓（这条正是"持久化"的关键 ✓）。
         summary: "设置笔刷动力学曲线：curve 里的值是**倍率**（如 1.5 = 粗一半）⇒ 按 ln(倍率) 写进 .myb 的对数偏移；改完存回工作区缓存（覆盖内置）",
         mutating: false,
         params: &[
@@ -3291,9 +2919,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "get_brush_dynamics",
         profile: Profile::Core,
-        // **为什么需要它**（C1 现状清单短名单 #2）：`get_brush_settings` 只给 base_value，
-        // 曲线「写得进、读不回」⇒ 调参盲写。本工具把 66 项的 base + 全部 inputs 曲线
-        // （含未知输入/未知设置）一次读全；format=myb 时给完整 .myb 文本。
         summary: "读出一支笔刷的全部动力学曲线：66 项设置的 base_value ＋ 每条 inputs 映射曲线（原始偏移）；format=myb 时返回完整 .myb 文本",
         mutating: false,
         params: &[
@@ -3304,10 +2929,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "set_brush_curve",
         profile: Profile::Core,
-        // **修 C1 短名单 #1**：老 set_brush_dynamics 的任意键分支只能改写已有 input、
-        // 且写出的 {"points": …} 与解析器不兼容（写坏整支笔，已实测）。
-        // 本工具：规范名校验（未识别报错）、input 不存在就新建、写裸数组（解析器原生格式）、
-        // 收**原始偏移**（与倍率口径的 set_brush_dynamics 分工，summary 里写清）。
         summary: "写任意一条笔刷动力学曲线（原始偏移口径）：setting/input 用 .myb 规范名，points 是 [[输入值, 偏移], …]；input 不存在会自动新建，名字写错会报错",
         mutating: false,
         params: &[
@@ -3320,9 +2941,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "apply_curve_preset",
         profile: Profile::Core,
-        // **曲线形状快速通道**（C1 短名单 #5）：此前只有 Web 查看器里 3 档写死的
-        // size_pressure 形状，MCP 侧没有。这里给 6 个命名形状（倍率点列在实现里写死、
-        // README/工具说明可查），经 set_brush_dynamics 的语义键通道落盘。
         summary: "一键套用命名曲线形状（倍率口径）：shape ∈ linear/soft/hard/ease-in/ease-out/s-curve，target 缺省 size_pressure（限七个语义键）",
         mutating: false,
         params: &[
@@ -3334,11 +2952,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "list_engine_capabilities",
         profile: Profile::Core,
-        // **为什么要它** ✗：能力面此前**散落各处** —— 滤镜/调整/混合各有 `NAMES` 常量 ✓，
-        // 修图/液化只是渲染器里的字符串比较 ✗（本轮才提成 `RETOUCH_KINDS`/`LIQUIFY_KINDS` ✓），
-        // 笔刷动力学要靠 `get_brush_settings` 读**某一支笔**才知道 ✓，介质又只写在参数说明里 ✗
-        // ⇒ **∴ agent 无法"先看有什么、再决定画什么"** ✗。
-        // **本工具一处导出全部 ✓，且每个列表都**引用引擎自己的常量**✗**（不是硬编码 ✗）⇒ **∴ 加一种只改一处 ✓**。
         summary: "列出引擎的全部能力面：混合模式／滤镜／调整／修图种类／液化模式／介质／笔刷动力学名字",
         mutating: false,
         params: &[],
@@ -3346,12 +2959,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "get_brush_settings",
         profile: Profile::Core,
-        // **为什么需要它**：引擎（`hokusai`）实现了全部 MyPaint 动力学 ✓，
-        // 而 MCP 侧此前只有 `size`/`opacity`/`hardness`/`color` 四个旋钮 ✗
-        // ⇒ agent 无法逐项调 `speed1_gamma`／`slow_tracking`／`change_color_*`／`smudge_length` 等
-        // ⇒ 只能从 199 支固定预设里挑 ⇒ **画不出真实笔速、手抖与一笔内变色** ✗
-        // **本工具把全部规范名读出来** ✓，并**单独列出引擎不认识的项** ✓
-        //（`hokusai` 会保留未知项做无损往返 ✓ ⇒ 那一栏就是「引擎忽略了什么」的实测证据 ✓）。
         summary: "读出一支笔刷的全部 MyPaint 动力学（逐项读 `base_value`），并单独列出引擎不认识的设置",
         mutating: false,
         params: &[param!("brush", String, true, "笔刷名（同 brush_stroke，可省 .myb）")],
@@ -3359,12 +2966,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "set_brush_setting",
         profile: Profile::Core,
-        // **只写 `base_value`**（基准值 ✓），**不动 `inputs` 动力学曲线** ✗ —— 曲线归 `set_brush_dynamics` ✓。
-        // 名字用 `BrushSetting::from_cname` 校验 ✓（那是 `.myb` 的官方标识符 ✓）⇒ **未知名报错并给候选** ✓。
-        // 落盘沿用 `set_brush_dynamics` 的手法 ✓（`persist_brush_json` ⇒ `import_asset(overwrite)` ✓）
-        // ⇒ 覆盖工作区缓存里的同名笔刷 ✓（内置资产一个字节不动 ✓）。
-        // **第 1440 轮**：那一手法原先要「写临时文件再交 `path`」✗，现在正文直接走 `data_base64` ✓
-        //（`path` 通道带工作区沙箱 ⇒ 服务端自己走它会被拒 ✗；临时文件也从不删 ✗）。
         summary: "设一笔刷的单项 MyPaint 动力学基准值（名字用 .myb 的规范名，如 smudge / speed1_gamma / change_color_h）",
         mutating: false,
         params: &[
@@ -3376,10 +2977,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "set_layer_blend",
         profile: Profile::Core,
-        // **AI 画家需求 P1-4**：`multiply` 是**罩染**的基础 ✓（报告："现在只能调 opacity 硬叠 ⇒ 颜色发脏"✗）。
-        // **查过现状** ✓：渲染器的 `BlendMode`（`blend.rs:17` ✓）与合成（`render.rs:294` ✓）**早就有** ✓，
-        // 图层字段 `blend_mode` 也**早就被解析** ✓（`fold.rs:1348` ✓）⇒ 缺的**只是这个友好名字** ✓。
-        // ⇒ 本工具是**薄包装** ✓：转发给既有的 `set_property` ✓（不另有状态 ✗、不与它分叉 ✓）。
         summary: "设置图层混合模式（normal/multiply/screen/overlay/darken/lighten/add）—— 罩染用 multiply",
         mutating: true,
         params: &[
@@ -3416,9 +3013,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "list_brushes",
         profile: Profile::Core,
-        // **P1 #9（第 254 轮）**：原来写死 4 支内置笔刷、而且看不到工作区 => AI 不知道有哪 201 支
-        // `.myb` 可挑，也不知道 `brush_params` 的字段叫什么。现在枚举走仓库已有的资产枚举，
-        // 并附上**规范字段名全表**（与 P0 #4 的 `brush_params` 配对）。
         summary: "列出可用 .myb 笔刷（含各自参数摘要 ＋ 规范字段名全表）=> 先看有哪些笔刷，再决定 brush 与 brush_params；不传分页参数时返回过滤后的完整列表，传了分页参数时只返回对应的一页并附过滤后总数与下一页起点",
         mutating: false,
         params: &[
@@ -3448,7 +3042,6 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             ),
         ],
     },
-    // ---- 扩展：study（参考图只读分析；须显式 --profile study 点名）----
     ToolSpec {
         name: "reference_trace_region",
         profile: Profile::Study,
@@ -3495,23 +3088,8 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     },
 ];
 
-// ---------------------------------------------------------------------------
-// workflow 预设白名单（Photo / Svg，设计 §7 F 族）
-// ---------------------------------------------------------------------------
-
 /// **Photo（修图）预设的工具白名单** ✓ —— 与 `ALL_TOOLS` 同源同文件 ✓。
-///
-/// **它是什么** ✗：`Profile::Photo` 不展开为「加层」✗ ⇒ 它贡献这份名单 ✓，
-/// `ToolRegistry::with_profiles` 在**显式子集请求**时用它与分层展开集求交 ✓
-/// （**触发口径**见 `tools.rs` 的 `with_profiles` ✓：ALL 全集组成与缺省会话
-/// **不**触发收窄 ✓ —— Wang 2026-10-24 裁定「ALL 要包含所有的」✓）。
-///
-/// **维护纪律** ✓：名单里每个名字**必须**存在于 `ALL_TOOLS` 且分层 ∈ Photo
-/// 基底集 {Core, History, Changeset, Retouch, Structure} ✓ ⇒ 由测试
-/// `photo_allowlist_names_all_registered` 守 ✗（塞不存在的名字 ⇒ 红 ✓）。
-/// 新工具进预设 = **只改这一处** ✓。
 pub const PHOTO_TOOLS: &[&str] = &[
-    // ---- 文档与会话 ----
     "new_document",
     "list_documents",
     "get_document",
@@ -3532,12 +3110,10 @@ pub const PHOTO_TOOLS: &[&str] = &[
     "collect_diagnostics",
     "explain_tool",
     "list_engine_capabilities",
-    // ---- 导入与资产 ----
     "put_blob",
     "import_image",
     "import_asset",
     "list_assets",
-    // ---- 图层与对象 ----
     "create_layer",
     "update_layer",
     "delete_layer",
@@ -3557,7 +3133,6 @@ pub const PHOTO_TOOLS: &[&str] = &[
     "replace_object_data",
     "transform_object",
     "set_property",
-    // ---- 修图（Retouch 全层） ----
     "resample",
     "add_adjustment",
     "apply_adjustments",
@@ -3580,7 +3155,6 @@ pub const PHOTO_TOOLS: &[&str] = &[
     "smudge",
     "heal_stamp",
     "clone_stamp",
-    // ---- 蒙版与选区 ----
     "create_mask",
     "paint_mask",
     "delete_mask",
@@ -3590,14 +3164,12 @@ pub const PHOTO_TOOLS: &[&str] = &[
     "list_selections",
     "transform_selection",
     "select_opaque_pixels",
-    // ---- 分析取样 ----
     "get_histogram",
     "sample_color",
     "sample_colors",
     "analyze_region",
     "render_region",
     "describe_canvas",
-    // ---- 历史与变更集 ----
     "undo_last",
     "redo_last",
     "get_undo_status",
@@ -3611,10 +3183,8 @@ pub const PHOTO_TOOLS: &[&str] = &[
     "commit_transaction",
     "get_changesets",
     "revert_changeset",
-    // ---- 导出 ----
     "export_png",
     "export_book_pngs",
-    // ---- 精修最小绘画 ----
     "draw_stroke",
     "fill_region",
     "erase",
@@ -3624,11 +3194,7 @@ pub const PHOTO_TOOLS: &[&str] = &[
 ];
 
 /// **Svg（矢量）预设的工具白名单** ✓ —— 维护纪律同 [`PHOTO_TOOLS`] ✓：
-/// 每个名字必须存在于 `ALL_TOOLS` 且分层 ∈ Svg 基底集
-/// {Core, History, Changeset, Structure} ✓（**不含任何 Retouch 照片面** ✓），
-/// 由测试 `svg_allowlist_names_all_registered` 守 ✓。
 pub const SVG_TOOLS: &[&str] = &[
-    // ---- 文档与会话（同 Photo） ----
     "new_document",
     "list_documents",
     "get_document",
@@ -3649,12 +3215,10 @@ pub const SVG_TOOLS: &[&str] = &[
     "collect_diagnostics",
     "explain_tool",
     "list_engine_capabilities",
-    // ---- 导入与资产（同 Photo） ----
     "put_blob",
     "import_image",
     "import_asset",
     "list_assets",
-    // ---- 图层与对象（Photo 同组去 replace_object_data，加组操作） ----
     "create_layer",
     "update_layer",
     "delete_layer",
@@ -3678,7 +3242,6 @@ pub const SVG_TOOLS: &[&str] = &[
     "remove_from_group",
     "set_group_transform",
     "revert_group",
-    // ---- 矢量著录 ----
     "get_path",
     "edit_path",
     "path_edit",
@@ -3700,10 +3263,8 @@ pub const SVG_TOOLS: &[&str] = &[
     "list_selections",
     "transform_selection",
     "select_opaque_pixels",
-    // ---- 文本 ----
     "draw_text",
     "list_fonts",
-    // ---- 实例 ----
     "create_instance",
     "detach_instance",
     "link_to_master",
@@ -3711,7 +3272,6 @@ pub const SVG_TOOLS: &[&str] = &[
     "get_resolved_state",
     "update_override",
     "update_sync_policy",
-    // ---- 历史与变更集（同 Photo） ----
     "undo_last",
     "redo_last",
     "get_undo_status",
@@ -3725,12 +3285,8 @@ pub const SVG_TOOLS: &[&str] = &[
     "commit_transaction",
     "get_changesets",
     "revert_changeset",
-    // ---- 导出 ----
     "export_svg",
     "export_png",
     "export_book_pngs",
 ];
 
-// ---------------------------------------------------------------------------
-// 分发
-// ---------------------------------------------------------------------------

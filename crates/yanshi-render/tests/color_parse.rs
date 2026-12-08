@@ -1,5 +1,4 @@
 /// **颜色对象里的未知键必须被拒绝** ✗ —— 真实 MCP 报告（2026-10-03 ✓）：
-/// `gradient_fill{from:{color:"#FF0000"}}` 返回 `ok=true` ✓ 而画出来**全黑** ✗，
 #[test]
 fn an_unknown_key_in_a_colour_object_is_refused() {
     use serde_json::json;

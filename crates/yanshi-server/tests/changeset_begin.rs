@@ -1,24 +1,10 @@
 //! `begin_changeset` / `commit_changeset` / `abort_changeset`（设计 793 的 changeset 组 ✓）。
-//!
-//! **设计只给了名字 ⇒ 记录选择** ✓：
-//! * **变更集 id 由服务端生成** ✓（让调用方指定需要一套校验与冲突规则 ✓，设计没说 ✗ ⇒ 不擅自发明 ✗）；
-//! * **重复 `begin` ⇒ 报错** ✓：静默复用会让调用方以为"新开了一个" ✓、
-//!   静默新建会让前一个永远挂在打开状态 ✗ ⇒ 报错最诚实 ✓；
-//! * **`abort` 是"撤销"而不是"删除"** ✓：本项目的日志是**追加式**的 ✓（删除不是一种操作 ✓），
-//!   撤销既保留历史 ✓、又让"放弃"这件事本身**可再撤销** ✓；
-//! * **打开状态按 (文档 + 会话) 存** ✓（眼下 HTTP 会话固定 ✓ ⇒ 等价于按文档 ✓；
-//!   将来真按连接区分会话时 ✓ 这里不用改 ✓）。
-//!
-//! 断言的落点 ✓：**"并入"看 `get_changesets` 的原子数** ✓、**"放弃"看画面回到原样** ✓ ——
-//! 都是用户/调用方**看得见**的量 ✓，不是内部字段 ✓。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_core::Bbox;
 use yanshi_server::{NewDocument, ToolContext, ToolRegistry, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_cb", "human:1", "session:test")
@@ -99,7 +85,6 @@ fn begin_gathers_following_commits_until_commit_closes_it() {
         json!(2),
         "两笔都应并入同一个变更集：{entry}"
     );
-    // `commit` ⇒ 收尾 ✓。
     let committed = {
         let mut ctx = context(&mut workspace);
         registry.call(&mut ctx, "commit_changeset", &json!({}))

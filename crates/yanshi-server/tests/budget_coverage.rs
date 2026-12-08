@@ -1,11 +1,4 @@
 //! 设计 14.10 预算表的**覆盖情况**必须可核对。
-//!
-//! 设计原文称「本表关键行纳入 CI benchmark 套件，自动回归」—— 这句话若无校验，
-//! 就只是愿望。本测试解析 `docs/design/implementation-notes.md` 里的覆盖表并检查：
-//!
-//! 1. 预算项**集合**与设计 14.10 的条目一一对应（删行即失败）；
-//! 2. 状态为「已覆盖」时，证据中的 `文件::测试函数`（或脚本路径）**必须真实存在**；
-//! 3. 非「已覆盖」的行必须写明**理由** —— 允许未覆盖，不允许含糊。
 
 use std::path::{Path, PathBuf};
 
@@ -77,7 +70,6 @@ fn coverage_rows() -> Vec<Row> {
 
 /// `path::function` 或脚本路径是否存在。
 fn evidence_exists(root: &Path, evidence: &str) -> bool {
-    // 证据里可能同时列多个（用「；」或空白分隔）；逐个检查第一个可解析的。
     let token = evidence
         .split(['；', ';', ' '])
         .find(|token| token.contains("::") || token.contains('/'))

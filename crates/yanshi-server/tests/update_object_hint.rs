@@ -1,8 +1,4 @@
 //! update_object 空补丁报错必须指路 update_stroke（报告 5 分诊 §1）。
-//!
-//! 探针（基线 91d1d454）：`update_object` 只覆盖 7 个属性键，`patch {"opacity": 0.5}`
-//! 报错“patch 中没有可修改的对象属性”且不指向改笔入口。本件只改报错文本：
-//! 原文保留、原错误码不变，末尾追加“改笔用 update_stroke”；属性覆盖集合不动。
 
 use serde_json::json;
 use yanshi_core::{Atom, AtomKind, DocId};

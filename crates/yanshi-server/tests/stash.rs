@@ -1,22 +1,9 @@
 //! 悬空变更集 / Stash（设计 §12.4 ✓）。
-//!
-//! **设计给了行为、没给工具名 ⇒ 记录选择** ✓：`submit_offline` ✓（重连时提交离线原子 ✓）、
-//! `list_stashes` ✓（UI 的"分支对比"素材 ✓）、`apply_stash` ✓（§898 的"强制应用到当前 HEAD" ✓）、
-//! `discard_stash` ✓（§898 的"丢弃" ✓）。三者恰好对应设计写明的三种上层选择 ✓
-//!（丢弃 / 强制应用 / **基于 HEAD 重新生成** ✗ —— 最后这种是**上层自己重新编辑** ✓，
-//! 服务端没有可做的事 ✓，所以**不造一个假工具** ✗）。
-//!
-//! **两条最要紧的性质** ✓：
-//! * **整批要么全进日志、要么一条都不进** ✓（§897"原子及 blob **一起**打包" ✓）——
-//!   逐条提交的话第三条失败时前两条已经进日志 ✗，那不是打包而是半途而废 ✗；
-//! * **丢弃不删 blob** ✓（§899：Stash 的 blob 归历史级保留、不被 GC ✓）。
 
 mod common;
 use common::{registry, workspace};
 use serde_json::json;
 use yanshi_server::{NewDocument, ToolContext, Workspace};
-
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_st", "human:1", "session:test")

@@ -1,9 +1,4 @@
 //! RAW 第二包（入库链）判据，feature `raw` 开时编译：
-//!   a 端到端（put_blob → import_image → 落账 record 逐项 → 渲染像素与
-//!     直接 develop 一致，PNG 量化口径 ±1 LSB）；
-//!   b/c raw_meta 与夹具写入值、raw_options 误用与非法值的响亮报错；
-//!   e 注册表差集恰好 = raw_options；h D1 缺省曝光调整恰一条、PNG 不生成；
-//!   j put_blob 通道 hash = 内容寻址 hash（与 store 直存一致）。
 #![cfg(feature = "raw")]
 
 mod common;
@@ -21,7 +16,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_raw2_{}_{}", name, std::process::id()));
@@ -93,13 +87,6 @@ fn fixture_bytes() -> Vec<u8> {
 }
 
 /// 中性灰场夹具（R12 Applied 用例专用）：均匀马赛克 + 单位色彩矩阵 +
-/// AsShotNeutral [1.0, 1.0, 0.85]。标定来历（探针实测，勿凭手感改常数）：
-/// 缺省矩阵把灰变成强偏色（行和 0.47/1.12/0.83，Planck 距离 1.5，0 锚点），
-/// 单位矩阵 + neutral [1,1,1] 得纯灰（单色跳过），neutral R 从 1.15 扫到
-/// 0.3 时 (u,v) 随 R 陡移（色调曲线放大，约 3.6 倍于对数线性），R=1.00
-/// 一档落成 Applied：锚点色度中位 (u,v)=(−0.084, 0.191)、散布 0.001、
-/// Planck 距离 0.076 < 0.12 门，置信 high，(T, Ti)=(0.387, −0.116)；
-/// R=0.95 及以下仍跳过——过零点很窄，改常数前先跑探针重标。
 fn neutral_fixture_bytes() -> Vec<u8> {
     let mut spec = SyntheticDng {
         width: 24,
@@ -143,7 +130,6 @@ fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
     let mut workspace = file_workspace(&root);
     create_layer(&mut workspace);
 
-    // 入库（put_blob 的 path 通道）：字节被识别为 RAW、原样存入。
     let absolute = root.join("shot.dng").to_string_lossy().into_owned();
     let put = call(
         &mut workspace,
@@ -155,15 +141,12 @@ fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
     assert_eq!(put["detected"]["format"], json!("raw"), "{put}");
     assert_eq!(put["detected"]["make"], json!("YanshiFixture"), "{put}");
     let blob_hash = put["blob_hash"].as_str().unwrap().to_owned();
-    // 判据 j（put_blob 侧）：hash = 内容寻址结果（与 store 直存同字节同 hash），
-    // 且存入的字节与源逐字节相同。
     let direct_hash = workspace.store().put(&bytes).unwrap().to_string();
     assert_eq!(blob_hash, direct_hash, "put_blob 的 hash 必须等于内容寻址");
     let parsed: yanshi_core::BlobHash = blob_hash.parse().unwrap();
     let stored = workspace.store().get(&parsed).unwrap();
     assert_eq!(stored, bytes, "存入字节必须与源逐字节相同（原样入库）");
 
-    // 导入：响应带 raw_meta + D1 缺省调整；对象落账 raw_develop。
     let imported = call(
         &mut workspace,
         "import_image",
@@ -175,8 +158,6 @@ fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
     assert_eq!(imported["blob_decodable"], json!(true), "{imported}");
-    // 判据 b（响应侧）：raw_meta 与夹具写入值逐项相等（全量逐项在
-    // yanshi-raw 的 pkg2_chain 测试里钉死，这里钉响应真的带同一份）。
     let meta = &imported["raw_meta"];
     assert_eq!(meta["make"], json!("YanshiFixture"), "{imported}");
     assert_eq!(meta["model"], json!("Synthetic One"), "{imported}");
@@ -193,7 +174,6 @@ fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
                 && w.as_str().unwrap_or("").contains("未启用")),
         "D5 提示缺失：{imported}"
     );
-    // 判据 h：响应回显缺省调整（值与 README 定版 +0.5 一致）。
     assert_eq!(
         imported["default_adjustment"]["adjustment_type"],
         json!("exposure")
@@ -204,7 +184,6 @@ fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
         .unwrap()
         .to_owned();
 
-    // 落账 record 与导入计划逐项相等（同一份解析，禁止两处各算）。
     let data = object_data(&workspace, "raw_1");
     let record = &data["raw_develop"];
     let decoded = yanshi_raw::decode_bytes(&bytes).unwrap();
@@ -215,18 +194,12 @@ fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
     assert_eq!(record["lens_match"], json!("off"));
     assert_eq!(record["orientation_applied"], json!(1));
 
-    // 判据 h（状态侧）：图层上恰好一条调整对象、原生形态、可查。
     let ids = layer_object_ids(&workspace);
     assert_eq!(ids.len(), 2, "图层应只有位图对象 + 一条缺省调整：{ids:?}");
     let adjustment = object_data(&workspace, &adjustment_id);
     assert_eq!(adjustment["adjustment_type"], json!("exposure"));
     assert_eq!(adjustment["params"]["ev"], json!(0.5));
 
-    // 删掉缺省调整（D1 可删）后渲染：像素与直接 develop 一致（±1 LSB，
-    // PNG/显示量化口径，color.rs 头注）。直接 develop 须用导入计划的
-    // 同一份参数（Y-03：tone 导入缺省 standard，与
-    // `DevelopOptions::default()` 的 Off 不同——两个缺省值分清；
-    // 与高光档位 chroma/floor 的既有分歧同口径）。
     let deleted = call(
         &mut workspace,
         "delete_object",
@@ -259,7 +232,6 @@ fn end_to_end_raw_import_records_metadata_and_renders_like_direct_develop() {
 fn raw_options_on_non_raw_blob_and_illegal_values_are_loud_errors() {
     let mut workspace = memory_workspace();
     create_layer(&mut workspace);
-    // 一张普通 PNG blob（1×1 标准测试图）。
     let png = yanshi_server::base64::decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
     )
@@ -281,7 +253,6 @@ fn raw_options_on_non_raw_blob_and_illegal_values_are_loud_errors() {
         "报错必须指明 raw_options：{misused}"
     );
 
-    // RAW blob + 非法枚举 / 越界 EV / lens_override：逐项响亮报错。
     let bytes = fixture_bytes();
     let raw_hash = workspace.store().put(&bytes).unwrap().to_string();
     for (options, needle) in [
@@ -311,7 +282,6 @@ fn raw_options_on_non_raw_blob_and_illegal_values_are_loud_errors() {
         );
     }
 
-    // PNG 正常导入不生成缺省调整、不带 raw_meta（判据 h 的反面）。
     let png_import = call(
         &mut workspace,
         "import_image",
@@ -337,8 +307,6 @@ fn raw_options_on_non_raw_blob_and_illegal_values_are_loud_errors() {
 
 #[test]
 fn lens_correction_auto_records_unmatched_without_blocking() {
-    // 第四包起镜头库已接入：夹具镜头（FixtureOptics）不在打包子集
-    // 行为变化来自第四包落地，断言随之更新；不阻断导入的口径不变。
     let mut workspace = memory_workspace();
     create_layer(&mut workspace);
     let bytes = fixture_bytes();
@@ -371,8 +339,6 @@ fn lens_correction_auto_records_unmatched_without_blocking() {
 }
 
 /// B4 结构化回显（photo-bugfix-p1）：`lens_match` 与
-/// `lens_correction_applied` 必须在 `import_image` 响应顶层可读（驱动
-/// gating 用），而不只藏在 `raw_develop` 记录与 warnings 文本里。夹具
 #[test]
 fn lens_match_and_correction_applied_are_top_level_fields() {
     let mut workspace = memory_workspace();
@@ -400,7 +366,6 @@ fn lens_match_and_correction_applied_are_top_level_fields() {
         json!(false),
         "未匹配时不得谎称已校正：{imported}"
     );
-    // 恒等式：顶层回显与落账记录同值（两处各自合法却互相矛盾是最坏的漂移）。
     let data = object_data(&workspace, "raw_auto_echo");
     assert_eq!(
         imported["lens_match"], data["raw_develop"]["lens_match"],
@@ -409,7 +374,6 @@ fn lens_match_and_correction_applied_are_top_level_fields() {
 }
 
 /// B3 回显（photo-bugfix-p1）：声明 region 与方向换算后实际尺寸不匹配
-/// 时，回执必须点名裁剪/留边量（只回显、不改语义）。夹具 24×16、方向 1。
 #[test]
 fn import_image_echoes_crop_and_padding_amounts() {
     let mut workspace = memory_workspace();
@@ -427,8 +391,6 @@ fn import_image_echoes_crop_and_padding_amounts() {
             }),
         )
     };
-    // region 小于实际：展开图超出部分被裁（ojigi 竖拍的同构：横 region
-    // 套竖图，下部裁掉）。
     let small = import("raw_crop_small", 10.0, 10.0);
     assert_eq!(small["ok"], json!(true), "{small}");
     assert_eq!(
@@ -437,12 +399,10 @@ fn import_image_echoes_crop_and_padding_amounts() {
     );
     assert_eq!(small["cropped_px"], json!({"w": 14.0, "h": 6.0}), "{small}");
     assert_eq!(small["padded_px"], json!({"w": 0.0, "h": 0.0}), "{small}");
-    // region 大于实际：声明区内没有像素的部分留白。
     let big = import("raw_crop_big", 30.0, 20.0);
     assert_eq!(big["ok"], json!(true), "{big}");
     assert_eq!(big["cropped_px"], json!({"w": 0.0, "h": 0.0}), "{big}");
     assert_eq!(big["padded_px"], json!({"w": 6.0, "h": 4.0}), "{big}");
-    // region 与实际一致：两组都为 0（干净导入也有回显，不是缺字段）。
     let exact = import("raw_crop_exact", 24.0, 16.0);
     assert_eq!(exact["ok"], json!(true), "{exact}");
     assert_eq!(exact["cropped_px"], json!({"w": 0.0, "h": 0.0}), "{exact}");
@@ -455,7 +415,6 @@ fn import_image_echoes_crop_and_padding_amounts() {
 }
 
 /// Y-09 回显（photo-bugfix-p1）：`raw_develop` 记录此前只进对象数据，
-/// 回执里没有。响应里的 `raw_develop` 必须与对象数据里的同源一致。
 #[test]
 fn import_image_echoes_raw_develop() {
     let mut workspace = memory_workspace();
@@ -486,7 +445,6 @@ fn import_image_echoes_raw_develop() {
 }
 
 /// Y-04 警告（photo-bugfix-p1）：RAW 导入缺省烘焙 +0.5EV 是行为，
-/// 回执此前不点名。warnings 里必须有一行说清这件事。
 #[test]
 fn import_image_warns_about_default_raw_exposure() {
     let mut workspace = memory_workspace();
@@ -513,8 +471,6 @@ fn import_image_warns_about_default_raw_exposure() {
         ),
         "warnings 必须点名缺省曝光烘焙与缺省基调 standard：{response}"
     );
-    // Y-03：显式 tone=off 时警告必须如实写 off，不许还写 standard
-    // （真机验证 DSC00264 off 变体当场抓到的假话）。
     let off_response = call(
         &mut workspace,
         "import_image",
@@ -545,7 +501,6 @@ fn import_image_warns_about_default_raw_exposure() {
 }
 
 /// Y-01 白边回显（photo-bugfix-p1，D-1 回显部分）：留白（padded_px > 0）
-/// 时 warnings 必须点名「导出压平时呈白边」；干净导入没有这行。
 #[test]
 fn import_image_warns_about_white_edge_when_padded() {
     let mut workspace = memory_workspace();
@@ -605,7 +560,6 @@ fn registry_diff_is_exactly_the_raw_options_group() {
 }
 
 /// 强红场夹具（Y-05 跳过分支用）：RGGB 相位上 R 拉满、G/B 贴黑电平——
-/// 有色但无近 Planck 锚点，应走 `wb_no_neutral_anchor` 跳过。
 fn red_fixture_bytes() -> Vec<u8> {
     let mosaic: Vec<u16> = (0..24 * 16)
         .map(|i| {
@@ -628,17 +582,12 @@ fn red_fixture_bytes() -> Vec<u8> {
 }
 
 /// R12（Y-05）：合成 RAW 以 wb=auto 导入 ⇒ 响应带 `default_white_balance`，
-/// 其 (T, Ti) 与 auto 干跑（同统计、同估计器）逐位相等；落账对象是真
-/// white_balance 调整（名 + 存值 + params 三者一致）；响应里不再出现
-/// 「一期等同 as_shot」；as_shot 对照不落对象、像素口径不变（见 e2e）。
 #[test]
 fn wb_auto_import_spawns_real_object() {
     let mut workspace = memory_workspace();
     create_layer(&mut workspace);
     let created2 = call(&mut workspace, "create_layer", json!({"layer_id": "L2"}));
     assert_eq!(created2["ok"], json!(true), "{created2}");
-    // 中性夹具（非梯度夹具）：梯度夹具无近 Planck 锚点，走跳过分支；
-    // Applied 用例须用中性灰场（见 neutral_fixture_bytes 的标定注记）。
     let bytes = neutral_fixture_bytes();
     let raw_hash = workspace.store().put(&bytes).unwrap().to_string();
 
@@ -653,8 +602,6 @@ fn wb_auto_import_spawns_real_object() {
         }),
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
-    // 回显形状（Y-09 同源邻行 + Y-05 估计事实）：对象 id/类型/参数 +
-    // 置信 + rationale（锚点数/召回率/散布点名数字）。
     let echo = imported["default_white_balance"].clone();
     assert!(
         echo.is_object(),
@@ -682,7 +629,6 @@ fn wb_auto_import_spawns_real_object() {
         rationale.contains("锚点") && rationale.contains("召回率"),
         "rationale 须点名锚点数与召回率：{rationale}"
     );
-    // 「等同 as_shot」的说法必须消失（整份响应逐字查，不只 warnings）。
     assert!(
         !format!("{imported}").contains("一期等同 as_shot"),
         "响应里不许再出现「一期等同 as_shot」：{imported}"
@@ -695,7 +641,6 @@ fn wb_auto_import_spawns_real_object() {
             .contains("已按 C1 估计落成缺省白平衡")),
         "warnings 必须点名缺省白平衡已落成：{imported}"
     );
-    // 恒等式：回显与落账对象同值（两处各自合法却互相矛盾是最坏的漂移）。
     let wb_id = echo["object_id"].as_str().unwrap().to_owned();
     let data = object_data(&workspace, &wb_id);
     assert_eq!(data["adjustment_type"], json!("white_balance"));
@@ -712,14 +657,10 @@ fn wb_auto_import_spawns_real_object() {
         data["raw_default_wb"], echo["params"],
         "存值必须等于落成估计（auto 凭它认未动过）：{data}"
     );
-    // 落账 record 仍记请求值 auto（不许靠本字段猜乘子，见 frame.rs）。
     let record = &object_data(&workspace, "raw_wb_auto")["raw_develop"];
     assert_eq!(record["wb"], json!("auto"));
-    // 图层对象数恒等式：位图 + 缺省曝光 + 缺省白平衡 = 3。
     let ids = layer_object_ids(&workspace);
     assert_eq!(ids.len(), 3, "wb=auto 导入后图层应恰好 3 对象：{ids:?}");
-    // 逐位相等：同层干跑 auto（wb 组）的计划值必须等于落成值（同统计、
-    // 同估计器；strength=1 时缩放是恒等，见 scale_params 中性值 0）。
     let dry = call(
         &mut workspace,
         "auto_retouch",
@@ -733,7 +674,6 @@ fn wb_auto_import_spawns_real_object() {
         "干跑计划值必须与导入落成值逐位相等：{dry} vs {echo}"
     );
 
-    // as-shot 对照（另一图层，keep 集不混图）：不落对象、不改口径。
     let as_shot = call(
         &mut workspace,
         "import_image",
@@ -758,9 +698,6 @@ fn wb_auto_import_spawns_real_object() {
 }
 
 /// R12（Y-05，跳过分支）：无近 Planck 锚点的有色场 ⇒ 不落对象，
-/// warnings 点名 `wb_no_neutral_anchor`，白平衡保持 as-shot；图层
-/// 只有位图 + 缺省曝光两对象。G1+G2 双触的 reason 文案另由
-/// tools_auto 单元测试钉死（saturated_low 组），此处钉导入侧映射。
 #[test]
 fn wb_auto_import_skips_honestly_without_neutral_anchor() {
     let mut workspace = memory_workspace();
@@ -801,13 +738,10 @@ fn wb_auto_import_skips_honestly_without_neutral_anchor() {
 }
 
 /// R12（Y-05，不叠加）：wb=auto 导入后跑 auto（wb 组、无 force）⇒
-/// 不报人工对象阻断；缺省白平衡先置零（neutralized 点名），auto 的
-/// (T, Ti) 与导入落成值逐位相等；存值挺过置零，重跑仍豁免。
 #[test]
 fn auto_retouch_zeroes_default_white_balance_instead_of_stacking() {
     let mut workspace = memory_workspace();
     create_layer(&mut workspace);
-    // 中性夹具（同测试 1 的理由）：须落成 Applied，梯度夹具走跳过。
     let bytes = neutral_fixture_bytes();
     let raw_hash = workspace.store().put(&bytes).unwrap().to_string();
     let imported = call(
@@ -829,7 +763,6 @@ fn auto_retouch_zeroes_default_white_balance_instead_of_stacking() {
     let wb_id = echo["object_id"].as_str().unwrap().to_owned();
     let landed_params = echo["params"].clone();
 
-    // 首跑：无 force 也必须放行（豁免），缺省对象置零、auto 值逐位相等。
     let auto1 = call(
         &mut workspace,
         "auto_retouch",
@@ -863,7 +796,6 @@ fn auto_retouch_zeroes_default_white_balance_instead_of_stacking() {
         zeroed["raw_default_wb"], landed_params,
         "存值必须挺过置零（重跑认它的凭证）：{zeroed}"
     );
-    // 重跑：已置零对象仍豁免（不再重复置零），auto 值仍逐位相等。
     let auto2 = call(
         &mut workspace,
         "auto_retouch",
@@ -881,7 +813,6 @@ fn auto_retouch_zeroes_default_white_balance_instead_of_stacking() {
         applied2[0]["params"], landed_params,
         "重跑 auto 值仍须逐位相等：{auto2}"
     );
-    // 恒等式：缺省对象 (0,0) + auto 对象 (T,Ti) = 单份估计，无叠加。
     let final_data = object_data(&workspace, &wb_id);
     assert_eq!(
         final_data["params"],

@@ -1,26 +1,4 @@
 //! **带截断（band truncation）复现**：蒙版羽化半径超过 `MAX_EFFECT_PADDING`（512；
-//! 反馈期 2 前为 128）时，并行分带与串行整幅的渲染差超过已批准的 D1（±1 LSB）。
-//!
-//! 机制（源码核对，非猜测；以下为修前 128 上限下的失效模式，现带外扩已不钳）：
-//! * `declared = padding_for_region`（蒙版羽化取 `feather/2 + 1`）在
-//!   `render_region_with_lod` 被钳到 `max_filter_padding`（默认 512；修前 128）；
-//! * 并行每带 `render_accumulation(band, padding = 128)`，带缓冲只覆「带 ±128」；
-//! * 蒙版羽化在层缓冲内做 `box_blur`（`filter.rs`，边界语义是 **clamp 复制**），
-//!   带界附近 `radius − padding` 行内窗口越出缓冲边、缺失行被边行复制值替代；
-//! * 串行整幅缓冲含全画布，同一位置看到真值 ⇒ 两边算出的蒙版 alpha 不同，
-//!   合成后像素差可达十几 LSB。
-//!
-//! 这**不是** D1 文档里说的「滑动窗口浮点求和顺序」那 ±1 LSB（见
-//! `filter.rs::blur_horizontal` 的说明）：那一条只在窗口起点不同时产生累积
-//! 误差；截断是缺失真邻域，是另一路误差源，且只在 `radius > padding` 时出现
-//! （`tile_parallel.rs` 的 D1 判据用羽化 12 ⇒ 半径 6 ≪ 128，截断从未被触发）。
-//!
-//! 判据：羽化 400（半径 200，声明 201）的文档，串行与并行（2 带，界 y=700）
-//! 渲染的 `rgba8` 必须落在 D1 内（最大差 ≤1 LSB，且差异字节 <1%）。
-//! 修前红（差超过 D1），修后绿。另附一个更宽画布（2000×1400）的同形 case。
-//!
-//! 视觉产物：设环境变量 `BANDTRUNC_OUT=<目录>` 时，把串行 / 并行 / 差值图
-//! （差值 ×20 放大的灰度）写成 PNG，供 1:1 与 3x 目检；CI 默认不写文件。
 
 mod common;
 use common::{layer};
@@ -29,7 +7,6 @@ use yanshi_core::blob::MemoryBlobStore;
 use yanshi_core::{DocumentState, Object, ObjectType, Selection, Transform};
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::TileGrid;
-
 
 fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::Value) -> Object {
     Object {
@@ -54,8 +31,6 @@ fn object(id: &str, layer_id: &str, kind: ObjectType, z: i64, data: serde_json::
 }
 
 /// 截断复现文档：底色满幅矩形 + 一层同尺寸强对比矩形，其蒙版是纵贯带界的椭圆。
-///
-/// 下过渡边（y=850）落在带 0 缓冲边（700+128=828）之外、模糊窗口（y=699 时
 fn truncation_document(width: u32, height: u32, feather: f64) -> DocumentState {
     let mut state = DocumentState::empty();
     state.doc_id = Some("doc_band_truncation".to_owned());
@@ -94,7 +69,6 @@ fn truncation_document(width: u32, height: u32, feather: f64) -> DocumentState {
                    "color": {"r": 240, "g": 200, "b": 60, "a": 255}}),
         ),
     );
-    // 椭圆：x 方向留 5% 边，y 方向中心 650、竖半径 200（下过渡边 y=850）。
     let ex = w * 0.05;
     state.masks.insert(
         "mask_1".to_owned(),
@@ -172,7 +146,6 @@ fn assert_within_d1(tag: &str, width: u32, height: u32, feather: f64) {
     let (mut serial, mut parallel) = renderers(width, height);
     let a = serial.render_document(&state, &store).unwrap();
     let b = parallel.render_document(&state, &store).unwrap();
-    // 前置条件：并行真的分了 2 带（否则是空转的绿）。
     assert_eq!(a.stats.parallel_chunks, 0, "串行不应分块");
     assert_eq!(
         b.stats.parallel_chunks, 2,
@@ -211,15 +184,12 @@ fn wider_canvas_feather_beyond_padding_matches_serial_within_d1() {
 }
 
 /// 大半径应力：羽化 1000（半径 500，声明 501）——带外扩不设上限的凭据。
-/// 若带外扩在某处被再钳一次，本判据立刻红（最大差回到两位数）。
 #[test]
 fn huge_feather_matches_serial_within_d1() {
     assert_within_d1("700x1400-f1000", 700, 1400, 1000.0);
 }
 
 /// 超新上限应力：羽化 1200（半径 600，声明 601 > 512）——串行区域外扩仍被
-/// 新上限钳住，但并行分带按声明外扩；整幅串行与并行仍须落在 D1 内。
-/// （反馈期 2 后旧 501 声明已落入上限内，本 case 接替“超上限”覆盖。）
 #[test]
 fn feather_beyond_new_padding_matches_serial_within_d1() {
     assert_within_d1("700x1400-f1200", 700, 1400, 1200.0);

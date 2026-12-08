@@ -1,16 +1,4 @@
 //! **`update_stroke`** ✓（设计 10.3 的**三层参数** ✓）—— "画完之后**改这一笔**" ✓。
-//!
-//! **为什么有这条测试** ✓：这个工具此前**一个测试都没提过** ✗（零覆盖 ✓），
-//! 而查看器本轮把它做成了「改笔触」✓ ⇒ 先把行为钉死 ✓。
-//! 判据两条**事实** ✓：① **对象数据真的变了** ✓（`get_object` 的响应里对象字段在**顶层** ✓）；
-//! ② **渲染出来的像素真的变了** ✓（`render_region` 在文档空间 ✓）。
-//!
-//! **第 31 轮补的两条** ✓（用户报的 P0 ✓：`ok:true` 但颜色没变 ✗）：
-//! * **判据必须能红** ✓：**两次调用、两种颜色** ⇒ 像素必须**不同** ✓ + **方向检查** ✓
-//!   （红 ⇒ R 占主导 ✓、绿 ⇒ G ✓、蓝 ⇒ B ✓）⇒ "固定画成某一色"也会被抓住 ✓；
-//! * **烘进 blob 的光栅对象必须被拒绝** ✓：`brush_stroke` 落笔的产物是 `raster_patch` ✓，
-//!   颜色在落笔时就烘进 blob ✓ ⇒ `data.color` **不参与渲染** ✗。
-//!   拒绝之前它返回 `ok` 却**一个像素都不动** ✗（实测 96000 字节逐字节相同 ✓）。
 
 mod common;
 use common::{registry, workspace};
@@ -24,7 +12,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 /// **落盘工作区 + 仓库里的 `assets/`** ✓ —— `brush_stroke` 要从那儿读 `.myb` 笔刷 ✓。
 fn asset_workspace(name: &str) -> Workspace {
@@ -48,7 +35,6 @@ fn asset_workspace(name: &str) -> Workspace {
         .unwrap();
     workspace
 }
-
 
 fn context<'a>(workspace: &'a mut Workspace) -> ToolContext<'a> {
     ToolContext::new(workspace, "doc_us", "human:1", "session:test")
@@ -86,7 +72,6 @@ fn pixels(workspace: &mut Workspace, width: f64, height: f64) -> Vec<u8> {
 }
 
 /// **各通道占主导的像素数** ✓（通道 ≥200 且比另外两个通道高 60 ✓ ⇒ 只看**明确的主色** ✓）。
-///
 fn dominant(pixels: &[u8]) -> (usize, usize, usize) {
     let (mut red, mut green, mut blue) = (0, 0, 0);
     for pixel in pixels.chunks_exact(4) {
@@ -205,10 +190,6 @@ fn updating_one_core_field_leaves_the_others_alone() {
 }
 
 /// **画笔落下的笔触必须能真换色** ✓ —— 用户报的 P0 的**正面判据** ✓。
-///
-/// **修的是什么** ✗：光栅补丁的颜色**烘进像素** ✓ ⇒ 以前只改 `data.color` ⇒ 返回 `ok` 而**像素一点没变** ✗
-///
-/// **判据（三条 ✓）**：① 返回 ok ✓；② **像素真的变成新颜色** ✓（方向检查：红笔 R 主导 ⇒ 换成蓝笔后 B 主导 ✓）；
 #[test]
 #[ignore = "已知红：250 行断言失败；已在 f5fd17d8 上隔离证实为既有红"]
 fn update_stroke_recolours_a_brush_stroke() {
@@ -276,8 +257,6 @@ fn update_stroke_recolours_a_brush_stroke() {
 }
 
 /// **没留下来源的光栅对象仍然明确拒绝** ✓（导入图 / 介质笔触 / 渐变 ✓ —— 它们反推不出画法 ✓）。
-///
-/// **判据** ✓：返回 `ok:false` ✓、错误里点名"没有留下来源参数" ✓、数据与像素**一个字节都不动** ✓。
 #[test]
 fn update_stroke_refuses_a_raster_without_a_source() {
     let mut workspace = workspace();
@@ -294,7 +273,6 @@ fn update_stroke_refuses_a_raster_without_a_source() {
         "gradient_fill",
         json!({
             "layer_id": "L", "object_id": "G1",
-            // **起点/终点色都是 `{r,g,b,a}` 对象** ✓（0..255 ✓）—— 参数名照工具 schema ✓，不猜 ✓。
             "from": {"r": 255, "g": 0, "b": 0, "a": 255},
             "to": {"r": 0, "g": 0, "b": 255, "a": 255}
         }),
@@ -319,8 +297,6 @@ fn update_stroke_refuses_a_raster_without_a_source() {
 }
 
 /// **P2-9：`update_stroke` 认 `color_space`（光栅重跑）** ✓
-///
-///（blob 哈希 + source 记录），不断"画布显示了什么"；矢量路径的像素断言见下一条测试。
 #[test]
 fn update_stroke_accepts_color_space_on_a_brush_stroke() {
     let mut workspace = asset_workspace("color_space");
@@ -387,7 +363,6 @@ fn update_stroke_accepts_color_space_on_a_brush_stroke() {
 }
 
 /// **P2-9：`update_stroke` 非法 `color_space` ⇒ `invalid_argument`** ✓
-///
 #[test]
 fn update_stroke_rejects_an_unknown_color_space() {
     let mut workspace = workspace();
@@ -415,7 +390,6 @@ fn update_stroke_rejects_an_unknown_color_space() {
 }
 
 /// **P2-9：`update_stroke` 的 `color_space` 在矢量笔迹上生效** ✓
-///
 #[test]
 fn update_stroke_color_space_changes_a_vector_stroke() {
     let mut workspace = workspace();

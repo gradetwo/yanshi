@@ -1,56 +1,4 @@
 //! **服务端工程包体检 `verify_package`**（期 2 块 3，D2）。
-//!
-//! **为什么需要它**（D2 的缺口）：`export_project` 只报单栏 `missing`，
-//! 而一个包能不能重放，取决于**缺的是本体还是派生** —— 缺本体 ⇒ 那些笔触
-//! 渲染成空白（D172 的空影片）；只缺派生 tile ⇒ 实测能重放（tile 由本体
-//! 重建）。调用方拿到包之后、重放之前，必须能**机读**地问一句「这包齐不齐」。
-//!
-//! **canonical tile 规则**（期 2 开工即定，收敛两条旧口径）：
-//! - 上游 `ca58be7`：JSON 里**键名恰为 `tiles`** 的哈希 ⇒ 派生（豁免）；
-//! - 期 1 B2：**路径子串**（`bitmap`/`refs`/`mask`/`patch` ⇒ 本体，
-//!   `tiles` ⇒ 派生，**本体胜出**、未知 ⇒ 本体 fail-safe）；
-//! - 本模块：**两条的并集** —— 同一个哈希在日志里所有出现位置的类别取并集，
-//!   本体胜出；一次都没被认出来 ⇒ 本体（fail-safe）。
-//!   与 `scripts/check_package.py`（独立口径）的 `classify` 逐字等价：
-//!   路径含 `tiles` ⇒ 派生，否则含 `bitmap`/`refs`/`mask`/`patch` ⇒ 本体，
-//!   否则其它 ⇒ 本模块把「其它」也收进本体（fail-safe），于是
-//!   `missing_body + missing_derived == missing_total` **恒成立**。
-//!
-//! **`omitted ≠ missing`**：导出时有意省掉的位图（`include_bitmaps: false`
-//! 且配方可重放 ⇒ `BUILD-INFO` 里 `blobs_omitted_replayable` 记数）**不是**
-//! 缺失 —— 包里没有它，但导入端能从日志重跑出来。本模块的判定：
-//! 缺本体 ⇒ `missing_body`；可重放省掉 ⇒ `omitted`（单独一栏，
-//! **不进** `missing_total`）；于是恒等式是
-//! `referenced == present_and_referenced + missing_total + omitted`，
-//! 而任务书那条 `referenced == present + missing_total` 在「包里没有孤儿
-//! blob 且 `omitted == 0`」时与之一致（样本包满足这两条）。
-//! 省掉的判定要**可决定**，不能只看计数：`BUILD-INFO` 里新增两行
-//! （`service.rs` 的 `export_project` 写）：`include_bitmaps: true|false`
-//! 与 `missing_blobs: <hash>`（每缺一个一行）。缺席本体 blob 的判定顺序：
-//! ① 在 `missing_blobs` 清单里 ⇒ 存储里就没有 ⇒ `missing_body`；
-//! ② `include_bitmaps: false` 且引用它的每一条净荷都带可重放笔刷配方
-//! ⇒ `omitted`；③ 其余 ⇒ `missing_body`。老包没有这两行时 ①② 不适用，
-//! 一律按 ③（保守：宁可报缺，不可放过）。
-//!
-//! **可重建缺失的分流口径**（第 4 轮第 3 期口径簇，`omitted` 即「可重建缺失」）：
-//! ② 的「可重放笔刷配方」必须同时含来源 —— 引用净荷的
-//! `payload.source.kind == "brush"` **且** `payload.origin == "drawn"`
-//! （调用方 `write_verify_package` 的回调里 gate；老日志无 `origin` 时按
-//! `source` 带笔刷名派生为 `drawn`，与 `origin_of` 首条一致）。
-//! **包络 kind 名永远不作判定依据**：笔触原子以光栅对象形式存储，包络 kind
-//! 就是 `import_image`（`atoms.jsonl` 与 `list_atoms` 皆然），而 `get_stroke_log`
-//! 的 kind 是语义名 `brush` —— 两层各说各的；反作弊与核包一律按
-//! `payload.source.kind + origin` 判定。照片类（`import_image` 工具导入的用户
-//! 照片，无生成参数）本体缺失无法重建 ⇒ 那种 `missing_body` 是**真实丢失**，
-//! `complete` 为假；只有 `brush + drawn` 的笔触本体缺失才记可重建缺失，
-//! 不单独判不合格。
-//!
-//! **计数口径**：`missing_body` / `missing_derived` / `omitted` 计的都是
-//! **去重后的本体 blob 哈希数**，不是笔数（多笔共享同一哈希只计 1 ——
-//! 240 笔笔触只对应 17 个哈希；派生 tile 另计，不混进本体栏）。
-//! **存储侧 ≠ 包内口径**：导出回执的 `missing_body` 是存储侧口径（成功导出时
-//! 恒为 0，因为本体缺会直接让导出失败）；包自含性只能用本工具的包内口径判，
-//! 不能拿导出回执的 `missing_body == 0` 当「包齐了」。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,11 +18,6 @@ pub enum RefClass {
 }
 
 /// 引用类别的**最终裁决**：本体胜出；未知 ⇒ 本体（fail-safe）。
-///
-/// **为什么未知也要算本体**：分类器没认出来的引用，默认它重要 ——
-///
-/// 误报成「缺本体」只会让人多查一次，误报成「只缺派生」会把一个
-/// 坏包放过去。fail-safe 的方向只能是前者。
 pub fn resolve_class(classes: &BTreeSet<RefClass>) -> RefClass {
     if classes.contains(&RefClass::Body) {
         RefClass::Body
@@ -86,10 +29,6 @@ pub fn resolve_class(classes: &BTreeSet<RefClass>) -> RefClass {
 }
 
 /// **按值扫 64 位十六进制哈希**（与 `check_package.py` 的 `HEX64` 同口径）。
-///
-/// 手写扫描，不引 `regex`：整段文本里最长的 `[0-9a-f]` 连续段恰好 64 位
-/// 才算（65 位及更长的段一个都不算 —— 与正则的两侧否定前瞻同一语义）。
-/// 大写十六进制不算（blob 哈希恒小写；`check_package.py` 亦然）。
 pub fn scan_hex64(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let bytes = text.as_bytes();
@@ -129,10 +68,6 @@ pub fn hash_from_str(raw: &str) -> Option<String> {
 }
 
 /// **一条引用路径的类别**（与 `check_package.py` 的 `classify` 逐字等价）。
-///
-/// 路径是点分键路径（数组记 `[]`，如 `.payload.tiles`、`.refs.blobs[]`）：
-/// 否则其它。**注意顺序**：`tiles` 优先于本体子串（与 py 同序）——
-/// 同一哈希在别处还有本体出现时，由 `resolve_class` 的本体胜出兜底。
 fn classify_path(path: &str) -> RefClass {
     let lowered = path.to_lowercase();
     if lowered.contains("tiles") {
@@ -149,10 +84,6 @@ fn classify_path(path: &str) -> RefClass {
 }
 
 /// **递归扫一个 JSON 值**，把每个 blob 引用的出现类别记进 `out`。
-///
-/// `path` 是当前值的点分路径（根调用传 `""`，对象键续 `.key`，数组续 `[]`）。
-/// 只认**字符串值**里的哈希（与 py 的 `blob_refs` 同口径：数字、布尔里的
-/// 64 位串不算引用）。
 pub fn collect_classes(value: &Value, path: &str, out: &mut BTreeMap<String, BTreeSet<RefClass>>) {
     match value {
         Value::Object(map) => {
@@ -175,9 +106,6 @@ pub fn collect_classes(value: &Value, path: &str, out: &mut BTreeMap<String, BTr
 }
 
 /// **给一条内存里的原子做分类**（`export_png` 的缺本体检查用，与日志行同一口径）。
-///
-/// `payload` 走 `payload` 前缀的 JSON  walk（路径形如
-/// `payload.bitmap.blob_hash`）；`refs.blobs` 里的哈希是结构化引用，
 pub fn collect_atom_classes(
     payload: &Value,
     refs_blobs: &[String],
@@ -256,23 +184,12 @@ pub struct PackageReport {
     /// 人读的判定说明（机读字段在上面；这里只解释，不承载判定）。
     pub warnings: Vec<String>,
     /// 包内原子日志的 live 笔数（与 `get_stroke_log` 的 `total` 同口径：
-    /// 净荷 `source.kind` 为 `brush`/`medium`/`draw` 的原子，或
-    /// `draw_stroke`/`erase` 且净荷 `data` 为对象的矢量笔触；已撤销的笔不算）。
     pub stroke_count: usize,
     /// 匹配为笔触、但因最近一次动作是 `revert` 而被排除的笔数。
-    /// 恒等式：`stroke_count + stroke_reverted_excluded == 全部匹配笔触原子数`；
-    /// 无撤销时 `stroke_reverted_excluded == 0`，此时 `stroke_count` 与
-    /// 原子计数一致；有撤销时两者不同——`stroke_count` 只数 live 笔。
     pub stroke_reverted_excluded: usize,
 }
 
 /// **一条包内原子是不是 `get_stroke_log` 会数的笔触**（同一判定，不读工作区）。
-///
-/// ① 净荷 `source` 为对象时看 `source.kind`：`brush`/`medium`/`draw` 才算
-/// （笔刷/媒介/矢量笔触的配方都在这里，与原子 `kind` 无关——笔触原子在库里
-/// 也可能以 `import_image` 的 `kind` 落账）；② `source` 不是对象时，只认
-/// `draw_stroke`/`erase` 且净荷 `data` 为对象的矢量笔触（`fill`/`draw_shape`/
-/// `draw_text` 等带 `data` 的非笔触不在此列）。
 fn atom_is_stroke(atom: &Value) -> bool {
     let payload = atom.get("payload").unwrap_or(&Value::Null);
     if let Some(source) = payload.get("source").filter(|value| value.is_object()) {
@@ -291,12 +208,6 @@ fn atom_is_stroke(atom: &Value) -> bool {
 }
 
 /// **数包内原子日志的 live 笔数**，返回 `(stroke_count, stroke_reverted_excluded)`。
-///
-/// 撤销按**最近一次动作**算（与分诊基线 `get_stroke_log` 同机制）：
-/// 扫一遍 `revert`/`reapply` 原子，记每个 `target` 的最后动作；
-/// 最后动作为 `revert` 的目标笔触排除在 live 之外，`reapply` 回来的重新算 live。
-/// 解析失败的行既不是笔触也不是撤销动作，直接跳过（`unparsable_lines`
-/// 那一栏已经记了它们，不在这里重复计数）。
 pub fn count_live_strokes(atoms_text: &str) -> (usize, usize) {
     let atoms: Vec<Value> = atoms_text
         .lines()
@@ -347,10 +258,6 @@ pub fn count_live_strokes(atoms_text: &str) -> (usize, usize) {
 }
 
 /// **体检一个 `.yanshi` 包的字节**（`verify_package` 的实现本体）。
-///
-/// `is_replayable`：判断一条引用净荷是否带可重放笔刷配方
-/// （调用方传 `brush_source_is_replayable` 那条判定；本模块不碰工作区）。
-/// 缺席本体 blob 的判定顺序见模块头：① `BUILD-INFO` 的 `missing_blobs`
 pub fn verify_package_bytes(
     bytes: &[u8],
     is_replayable: &dyn Fn(&Value) -> bool,
@@ -361,11 +268,7 @@ pub fn verify_package_bytes(
         return Err(crate::tools::err_detail!(InvalidArgument, "包里根本没有 atoms.jsonl ⇒ 这不是一个可重放的工程包".to_owned()));
     };
     let atoms_text = String::from_utf8_lossy(&atoms_entry.bytes).into_owned();
-    // **引用集按文本口径**（与 `check_package.py` 的 `scanned` 同口径）：
-    // 下面按本体 fail-safe 处理，而不是悄悄漏掉）。
     let referenced = scan_hex64(&atoms_text);
-    // **包内集**（与 py 同口径：`blobs/` 下、末段 64 字符 —— 不校验十六进制，
-    // 口径一致才能逐项对上；包内 blob 名本来就是哈希）。
     let mut present = BTreeSet::new();
     for entry in &entries {
         let parts: Vec<&str> = entry.path.split('/').collect();
@@ -382,7 +285,6 @@ pub fn verify_package_bytes(
         .find(|entry| entry.path == "BUILD-INFO")
         .map(|entry| parse_build_info(&String::from_utf8_lossy(&entry.bytes)))
         .unwrap_or_default();
-    // **逐行解析**：类别 + 每条哈希的引用净荷（供 `omitted` 判定用）。
     let mut classes: BTreeMap<String, BTreeSet<RefClass>> = BTreeMap::new();
     let mut payloads_by_hash: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut unparsable_lines = 0usize;
@@ -418,7 +320,6 @@ pub fn verify_package_bytes(
         match class {
             RefClass::Derived => missing_derived_hashes.push(hash.clone()),
             RefClass::Body | RefClass::Other => {
-                // **本体缺席的三段判定**（见模块头）：清单在先，可重放在中。
                 if build_info.missing_declared.contains(hash) {
                     missing_body_hashes.push(hash.clone());
                 } else if build_info.include_bitmaps == Some(false) {
@@ -461,7 +362,6 @@ pub fn verify_package_bytes(
             "原子日志里有 {unparsable_lines} 行解析失败，它们的引用按本体 fail-safe 计入 missing_body"
         ));
     }
-    // **笔数只读、不参与校验**：只加两个只读计数，不改上面任何一栏的语义与判定。
     let (stroke_count, stroke_reverted_excluded) = count_live_strokes(&atoms_text);
     Ok(PackageReport {
         referenced: referenced.len(),
@@ -552,8 +452,6 @@ mod tests {
     }
 
     /// **第 4 轮第 3 期口径簇的回调口径**（与 `write_verify_package` 的回调同款，
-    /// 减去「笔刷不读画布」那条工作区判定 —— 本模块不碰工作区）：
-    /// `source.kind == "brush"` 且 `origin == "drawn"`（无 `origin` 时按
     fn r3_replayable(payload: &Value) -> bool {
         let origin_drawn = match payload.get("origin").and_then(Value::as_str) {
             Some(origin) => origin == "drawn",
@@ -572,7 +470,6 @@ mod tests {
     }
 
     /// **包络 kind 不作判定依据 + 去重计数**：3 笔笔触共享同一本体哈希、
-    /// `omitted == 1`（不是 3 笔），`missing_body == 0`，`complete` 为真。
     fn brush_atom(hash: &str, origin: Option<&str>) -> Value {
         let mut payload = json!({
             "source": {"kind": "brush", "brush": "2B_pencil.myb", "points": [[0, 0, 0.5]]},
@@ -658,7 +555,6 @@ mod tests {
     }
 
     /// **live 笔数口径**：`brush`/`medium`/`draw` 配方笔 + 矢量 `draw_stroke`
-    /// 都算；`fill`/`draw_shape`/`import_image`（无配方）不算；坏行跳过不算。
     #[test]
     fn live_stroke_count_matches_get_stroke_log_matching() {
         let text = [

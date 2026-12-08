@@ -1,15 +1,4 @@
 //! 判据：**预览也必须说清"哪些补丁没画"** ✗。
-//!
-//! 用户看到的常常不是 `render_region` 的结果，而是**缩略图预览**（打开文档、提交一笔
-//! 之后的 `preview.thumb_url`）✓。真实事故复盘暴露的缺口是：`render_document_preview`
-//! 渲染时跳过了补丁，却**既不留 `last_render_warnings`、也不把告警放进返回的
-//! `warnings`** ✗，而 `PreviewInfo::to_json` 也**整个丢掉** `warnings` ✗
-//! ⇒ 一张"缺了补丁的画"被静默地交给用户 ✓ —— 它和"数据丢了"长得一模一样 ✗。
-//!
-//! 变异（任一处即可让本判据红 ✓）：
-//! * 把 `Document::render_document_preview` 里新加的 `self.last_render_warnings = …`
-//!   与返回值的 `warnings: render_warnings` 去掉；
-//! * 或把 `PreviewInfo::to_json` 里新加的 `"warnings"` 键去掉。
 
 mod common;
 use common::call_owner as call;
@@ -24,7 +13,6 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -50,7 +38,6 @@ fn workspace(root: &std::path::Path, doc: &str, width: u32, height: u32) -> Work
         .unwrap();
     workspace
 }
-
 
 #[test]
 fn document_preview_reports_patches_it_could_not_draw() {
@@ -92,7 +79,6 @@ fn document_preview_reports_patches_it_could_not_draw() {
     let doctored = root.join("doctored.yanshi");
     std::fs::write(&doctored, write_tar(&entries)).expect("写回包");
 
-    // 导入到新工作区：文档照开（缺一个补丁不该让整包失败）。
     let restore_root = temp_dir("restore");
     let mut restored =
         Workspace::with_file_store(restore_root.clone(), DocumentSettings::default())
@@ -108,7 +94,6 @@ fn document_preview_reports_patches_it_could_not_draw() {
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
 
-    // **打开文档时用户看到的那张预览**：必须报出"这块没画"。
     let preview = restored
         .document_mut(doc)
         .expect("文档已打开")
@@ -120,7 +105,6 @@ fn document_preview_reports_patches_it_could_not_draw() {
         "预览跳过了补丁却一个告警都没有 ⇒ 静默的不完整画面：{joined}"
     );
 
-    // 提交响应里的 `preview.warnings` 也必须带上（`PreviewInfo::to_json`）。
     let as_json = PreviewInfo::Fresh(Box::new(preview)).to_json();
     let warnings = as_json["warnings"].to_string();
     assert!(
@@ -128,8 +112,6 @@ fn document_preview_reports_patches_it_could_not_draw() {
         "`preview` 字段丢了告警 ⇒ 客户端看不到：{as_json}"
     );
 
-    // 证据：把 `document.rs` 里 4 处 `last_render_warnings = ...unsupported.clone()` 换成
-    // 它们是**裸像素出口**（`render_region` 的调用方）唯一能拿到的告警来源，所以必须有人守。
     let recorded = restored
         .document(doc)
         .expect("文档已打开")
