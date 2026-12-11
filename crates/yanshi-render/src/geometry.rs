@@ -575,8 +575,8 @@ fn inside_from_thresholds(x: f64, thresholds: &[f64]) -> bool {
     (thresholds.len() - first_greater) % 2 == 1
 }
 
-fn signed_thresholds_at(y: f64, rings: &[&[(f64, f64)]]) -> Vec<(f64, i32)> {
-    let mut out: Vec<(f64, i32)> = Vec::new();
+fn signed_thresholds_at_into(y: f64, rings: &[&[(f64, f64)]], out: &mut Vec<(f64, i32)>) {
+    out.clear();
     for points in rings {
         let count = points.len();
         if count == 0 {
@@ -593,22 +593,7 @@ fn signed_thresholds_at(y: f64, rings: &[&[(f64, f64)]]) -> Vec<(f64, i32)> {
             j = i;
         }
     }
-    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    out
-}
-
-fn inside_from_signed_thresholds(
-    x: f64,
-    thresholds: &[(f64, i32)],
-    rule: crate::path::FillRule,
-) -> bool {
-    let first_greater = thresholds.partition_point(|t| t.0 <= x);
-    match rule {
-        crate::path::FillRule::EvenOdd => (thresholds.len() - first_greater) % 2 == 1,
-        crate::path::FillRule::NonZero => {
-            thresholds[first_greater..].iter().map(|t| t.1).sum::<i32>() != 0
-        }
-    }
+    out.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 }
 
 /// 多环覆盖率（path 形状填充专用，曲线/路径一期 §4.4）。
@@ -651,46 +636,127 @@ pub fn rings_coverage_clipped(
     let width = (x1 - x0).max(0) as u32;
     let height = (y1 - y0).max(0) as u32;
     let ss = supersample.max(1);
+    let ss_f = ss as f32;
     let samples = (ss * ss) as f32;
     let offs: Vec<f64> = (0..ss)
         .map(|i| (f64::from(i) + 0.5) / f64::from(ss))
         .collect();
-    let mut rows: Vec<Vec<Vec<(f64, i32)>>> = Vec::with_capacity(height as usize);
-    for py in 0..height {
-        let mut per_sy = Vec::with_capacity(ss as usize);
-        for sy in 0..ss {
-            let y = y0 as f64 + py as f64 + offs[sy as usize];
-            per_sy.push(signed_thresholds_at(y, rings));
-        }
-        rows.push(per_sy);
-    }
-    let mut data = Vec::with_capacity((width * height) as usize);
-    for py in 0..height {
-        for px in 0..width {
-            let mut hits = 0.0f32;
-            let lo = x0 as f64 + px as f64;
-            let hi = lo + 1.0;
-            for sy in 0..ss {
-                let thresholds = &rows[py as usize][sy as usize];
-                let i = thresholds.partition_point(|t| t.0 <= lo);
-                let has_crossing = i < thresholds.len() && thresholds[i].0 <= hi;
-                if has_crossing {
-                    for sx in 0..ss {
-                        let x = x0 as f64 + px as f64 + offs[sx as usize];
-                        if inside_from_signed_thresholds(x, thresholds, rule) {
-                            hits += 1.0;
-                        }
-                    }
+    let (wu, hu) = (width as usize, height as usize);
+    let mut data = vec![0.0f32; wu * hu];
+    let x0_f = x0 as f64;
+    let y0_f = y0 as f64;
+    let offs_ref = offs.as_slice();
+    let is_even_odd = matches!(rule, crate::path::FillRule::EvenOdd);
+
+    let render_band = |py_start: usize, band: &mut [f32]| {
+        let mut thresholds: Vec<(f64, i32)> = Vec::with_capacity(64);
+        for (ry_idx, row) in band.chunks_exact_mut(wu).enumerate() {
+            let py = py_start + ry_idx;
+            let row_y = y0_f + py as f64;
+            for &off_y in offs_ref {
+                signed_thresholds_at_into(row_y + off_y, rings, &mut thresholds);
+                let tlen = thresholds.len();
+                if tlen == 0 {
+                    continue;
+                }
+                let mut idx = thresholds.partition_point(|t| t.0 <= x0_f);
+                let mut winding: i32 = if is_even_odd {
+                    0
                 } else {
-                    let x = x0 as f64 + px as f64 + offs[0];
-                    if inside_from_signed_thresholds(x, thresholds, rule) {
-                        hits += ss as f32;
+                    thresholds[idx..].iter().map(|t| t.1).sum()
+                };
+                let mut px = 0usize;
+                while px < wu {
+                    let lo = x0_f + px as f64;
+                    while idx < tlen && thresholds[idx].0 <= lo {
+                        winding -= thresholds[idx].1;
+                        idx += 1;
+                    }
+                    let hi = lo + 1.0;
+                    if idx < tlen && thresholds[idx].0 <= hi {
+                        let mut sub_idx = idx;
+                        let mut sub_w = winding;
+                        let mut h = 0.0f32;
+                        for &off_x in offs_ref {
+                            let x = lo + off_x;
+                            while sub_idx < tlen && thresholds[sub_idx].0 <= x {
+                                sub_w -= thresholds[sub_idx].1;
+                                sub_idx += 1;
+                            }
+                            let inside = if is_even_odd {
+                                (tlen - sub_idx) & 1 == 1
+                            } else {
+                                sub_w != 0
+                            };
+                            if inside {
+                                h += 1.0;
+                            }
+                        }
+                        row[px] += h;
+                        px += 1;
+                    } else {
+                        let inside = if is_even_odd {
+                            (tlen - idx) & 1 == 1
+                        } else {
+                            winding != 0
+                        };
+                        let run_end = if idx < tlen {
+                            ((thresholds[idx].0 - x0_f).floor() as i64)
+                                .clamp(px as i64 + 1, wu as i64)
+                                as usize
+                        } else {
+                            wu
+                        };
+                        if inside {
+                            for v in &mut row[px..run_end] {
+                                *v += ss_f;
+                            }
+                        }
+                        px = run_end;
                     }
                 }
             }
-            data.push(hits / samples);
+            for v in row.iter_mut() {
+                if *v != 0.0 {
+                    *v /= samples;
+                }
+            }
         }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let did_parallel = {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && wu * hu >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(height, workers);
+            if bands.len() > 1 {
+                let mut rest = data.as_mut_slice();
+                let mut jobs = Vec::with_capacity(bands.len());
+                for &(y_off, band_rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(band_rows as usize * wu);
+                    jobs.push((y_off as usize, head));
+                    rest = tail;
+                }
+                let work_ref = &render_band;
+                std::thread::scope(|scope| {
+                    for (y_off, band) in jobs {
+                        scope.spawn(move || work_ref(y_off, band));
+                    }
+                });
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let did_parallel = false;
+    if !did_parallel {
+        render_band(0, &mut data);
     }
+
     Coverage {
         bbox: Bbox::new(x0 as f64, y0 as f64, width as f64, height as f64),
         width,

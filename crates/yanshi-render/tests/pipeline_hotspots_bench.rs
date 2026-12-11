@@ -1,8 +1,12 @@
 use std::time::Instant;
 use yanshi_core::Bbox;
+use yanshi_render::blend::BlendMode;
 use yanshi_render::buffer::Buffer;
-use yanshi_render::filter::{dehaze, denoise};
-use yanshi_render::geometry::{ellipse_coverage_clipped, polygon_coverage_clipped};
+use yanshi_render::filter::{clarity_adjustment, dehaze, denoise};
+use yanshi_render::geometry::{
+    ellipse_coverage_clipped, polygon_coverage_clipped, rings_coverage_clipped,
+};
+use yanshi_render::path::FillRule;
 use yanshi_render::png::{decode_png, encode_png};
 use yanshi_render::thumb::{Thumb, ThumbKind};
 
@@ -115,4 +119,39 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(cov);
     });
     println!("BENCH polygon_coverage_1024_ss4: {poly_ms:.2} ms");
+
+    // 7. Rings coverage (compound path with hole, NonZero, 1024x1024 ss=4)
+    let mut inner_ring = Vec::with_capacity(64);
+    for i in 0..64 {
+        let angle = -(i as f64) * std::f64::consts::TAU / 64.0;
+        let r = if i % 2 == 0 { 160.0 } else { 90.0 };
+        inner_ring.push((512.0 + r * angle.cos(), 512.0 + r * angle.sin()));
+    }
+    let rings: [&[(f64, f64)]; 2] = [star.as_slice(), inner_ring.as_slice()];
+    let rings_ms = measure_min_ms(5, || {
+        let cov = rings_coverage_clipped(&rings, 4, &clip_1k, FillRule::NonZero);
+        std::hint::black_box(cov);
+    });
+    println!("BENCH rings_coverage_1024_nonzero_ss4: {rings_ms:.2} ms");
+
+    // 8. Clarity adjustment (guided_detail_adjust, 1920x1080)
+    let clarity_ms = measure_min_ms(3, || {
+        let mut buf = base_1080p.clone();
+        clarity_adjustment(&mut buf, 0.55);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH clarity_adjustment_1920x1080: {clarity_ms:.2} ms");
+
+    // 9. fill_coverage (1920x1080 Normal)
+    let cov_1080p = ellipse_coverage_clipped(
+        Bbox::new(20.0, 20.0, 1880.0, 1040.0),
+        4,
+        &Bbox::new(0.0, 0.0, 1920.0, 1080.0),
+    );
+    let fill_cov_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.fill_coverage(&cov_1080p, [0.8, 0.3, 0.2, 0.7], BlendMode::Normal, 0.85);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH fill_coverage_1920x1080_normal: {fill_cov_ms:.2} ms");
 }

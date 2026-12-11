@@ -2886,28 +2886,70 @@ fn guided_detail_adjust(
     if w == 0 || h == 0 {
         return;
     }
-    let n = (w * h) as usize;
+    let (wu, hu) = (w as usize, h as usize);
+    let n = wu * hu;
     let mut luma = vec![0.0f32; n];
-    for (i, pixel) in buffer.pixels().chunks_exact(4).enumerate() {
-        let a = pixel[3];
-        if a > 0.0 {
-            let straight = [pixel[0] / a, pixel[1] / a, pixel[2] / a];
-            luma[i] = 0.2126 * srgb_encode_extended_fast(straight[0])
-                + 0.7152 * srgb_encode_extended_fast(straight[1])
-                + 0.0722 * srgb_encode_extended_fast(straight[2]);
+    let extract_luma = |src: &[f32], dst: &mut [f32]| {
+        for (px, slot) in src.chunks_exact(4).zip(dst.iter_mut()) {
+            let a = px[3];
+            if a > 0.0 {
+                let inv_a = 1.0 / a;
+                *slot = 0.2126 * srgb_encode_extended_fast(px[0] * inv_a)
+                    + 0.7152 * srgb_encode_extended_fast(px[1] * inv_a)
+                    + 0.0722 * srgb_encode_extended_fast(px[2] * inv_a);
+            }
         }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let did_parallel_luma = {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(h, workers);
+            if bands.len() > 1 {
+                let src_all = buffer.pixels();
+                let mut rest = luma.as_mut_slice();
+                let mut jobs = Vec::with_capacity(bands.len());
+                for &(y0, band_rows) in &bands {
+                    let count = band_rows as usize * wu;
+                    let src_slice = &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
+                    let (head, tail) = rest.split_at_mut(count);
+                    jobs.push((src_slice, head));
+                    rest = tail;
+                }
+                let ext_ref = &extract_luma;
+                std::thread::scope(|scope| {
+                    for (src_slice, dst_slice) in jobs {
+                        scope.spawn(move || ext_ref(src_slice, dst_slice));
+                    }
+                });
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let did_parallel_luma = false;
+    if !did_parallel_luma {
+        extract_luma(buffer.pixels(), &mut luma);
     }
+
     let mut base = luma.clone();
     guided_filter_self(&mut base, w, h, radius, epsilon);
-    for y in 0..h {
-        for x in 0..w {
-            let i = (y * w + x) as usize;
-            let pixel = buffer.pixel(x, y);
-            let alpha = pixel[3];
+
+    let luma_ref = luma.as_slice();
+    let base_ref = base.as_slice();
+    parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
+        let start = y0 * wu;
+        for (i, px) in band.chunks_exact_mut(4).enumerate() {
+            let alpha = px[3];
             if alpha <= 0.0 {
                 continue;
             }
-            let l = luma[i];
+            let idx = start + i;
+            let l = luma_ref[idx];
             if l <= 0.0 {
                 continue;
             }
@@ -2917,18 +2959,16 @@ fn guided_detail_adjust(
             } else {
                 1.0
             };
-            let new_luma = l + amount * (l - base[i]) * weight;
+            let new_luma = l + amount * (l - base_ref[idx]) * weight;
             let scale = (new_luma / l).max(0.0);
             if (scale - 1.0).abs() <= 1e-6 {
                 continue;
             }
-            buffer.set_pixel(
-                x,
-                y,
-                [pixel[0] * scale, pixel[1] * scale, pixel[2] * scale, alpha],
-            );
+            px[0] *= scale;
+            px[1] *= scale;
+            px[2] *= scale;
         }
-    }
+    });
 }
 
 /// **局部对比调整（Presence Clarity）**：`amount` −1..1，0 = 逐位恒等 ✓。
