@@ -52,7 +52,7 @@ fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
         let half = size as f32 / 2.0;
         let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
         let coarseness = 0.55 + 0.45 * ((splitmix64(&mut state) as u32) as f32 / u32::MAX as f32);
-        let pressure_curve = pressure.powf(1.5);
+        let pressure_curve = libm::powf(pressure, 1.5);
         let dab = &mut *core::ptr::addr_of_mut!(DAB);
         for y in 0..size {
             for x in 0..size {
@@ -68,7 +68,7 @@ fn pencil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                     dab[index + 3] = 0;
                     continue;
                 }
-                let soft = edge.powf(1.35);
+                let soft = libm::powf(edge, 1.35);
                 let noise = (splitmix64(&mut state) >> 40) as f32 / 16_777_215.0;
                 let grain = 1.0 - coarseness * (1.0 - noise) * (1.0 - pressure * 0.55);
                 let sparse = if grain < 0.28 { 0.0 } else { grain };

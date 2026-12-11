@@ -69,7 +69,7 @@ impl Brush {
         if state.skip_distance > 0.001 {
             let dx_skip = state.skip_last_x - x;
             let dy_skip = state.skip_last_y - y;
-            let dist = dx_skip.hypot(dy_skip);
+            let dist = libm::hypotf(dx_skip, dy_skip);
             state.skip_last_x = x;
             state.skip_last_y = y;
             state.skipped_dtime += dtime;
@@ -99,11 +99,10 @@ impl Brush {
             // (after the reset's memset). hokusai used to skip straight
             // to the reset path with the raw `x, y`, losing both the RNG
             // sequence offset AND the per-stroke initial noise vector.
-            let base_radius_init = self
-                .get(BrushSetting::Radius)
-                .base_value
-                .exp()
-                .clamp(0.2, 1000.0);
+            let base_radius_init = libm::expf(
+                self.get(BrushSetting::Radius).base_value,
+            )
+            .clamp(0.2, 1000.0);
             let noise_init = base_radius_init * self.get(BrushSetting::TrackingNoise).base_value;
             let (mut seed_x, mut seed_y) = (x, y);
             if noise_init > 0.001 {
@@ -221,7 +220,7 @@ impl Brush {
             (0.0, 90.0, 0.0)
         } else {
             let m = (xtilt * xtilt + ytilt * ytilt).sqrt().min(1.0);
-            (m, 90.0 - m * 60.0, (-xtilt).atan2(ytilt).to_degrees())
+            (m, 90.0 - m * 60.0, libm::atan2f(-xtilt, ytilt).to_degrees())
         };
 
         // --- Constant per-dab inputs -----------------------------------------
@@ -247,18 +246,17 @@ impl Brush {
 
         // libmypaint applies `INPUT(PRESSURE) = STATE(PRESSURE) *
         // expf(BASEVAL(PRESSURE_GAIN_LOG))` (mypaint-brush.c:688).
-        let pressure_gain = self.get(BrushSetting::PressureGainLog).base_value.exp();
+        let pressure_gain = libm::expf(self.get(BrushSetting::PressureGainLog).base_value);
 
         // libmypaint's *base_radius* is `expf(BASEVAL(RADIUS_LOGARITHMIC))` —
         // a brush-level constant unaffected by per-event input curves.
         // Several downstream calculations (offset_by_random jitter, the
         // dabs_per_basic_radius term, tracking_noise) scale by it rather
         // than the current dab radius.
-        let base_radius = self
-            .get(BrushSetting::Radius)
-            .base_value
-            .exp()
-            .clamp(0.2, 1000.0);
+        let base_radius = libm::expf(
+            self.get(BrushSetting::Radius).base_value,
+        )
+        .clamp(0.2, 1000.0);
 
         // --- Slow tracking: advance smoothed position toward the event ------
         // libmypaint applies an exponential moving average with time
@@ -271,7 +269,7 @@ impl Brush {
         let approach = if slow > 1e-3 {
             // C: `1 - exp_decay(BASEVAL(SLOW_TRACKING), 100.0 * dtime)`
             // — keep the same operation order for f32 bit-parity.
-            1.0 - (-((100.0 * dtime) as f32) / slow).exp()
+            1.0 - libm::expf(-((100.0 * dtime) as f32) / slow)
         } else {
             1.0
         };
@@ -420,11 +418,11 @@ impl Brush {
             // Per-step velocity, libmypaint style (viewzoom = 1).
             let norm_dx = step_dx / step_dtime_c;
             let norm_dy = step_dy / step_dtime_c;
-            let norm_speed = norm_dx.hypot(norm_dy);
+            let norm_speed = libm::hypotf(norm_dx, norm_dy);
             let norm_dist = {
                 let ndx = step_dx / step_dtime_c / base_radius;
                 let ndy = step_dy / step_dtime_c / base_radius;
-                ndx.hypot(ndy) * step_dtime_c
+                libm::hypotf(ndx, ndy) * step_dtime_c
             };
 
             // Advance tilt state toward the event's target. libmypaint
@@ -460,7 +458,7 @@ impl Brush {
             // 累加真实像素弧长，算归一化进度 t = current / total。
             // 注意：不用 state.stroke_state——它是流式累积的"已走路程"，
             // 不知道总长度，短笔会只有起笔细、长笔会中段突然收细。
-            state.stroke_current_length += step_dx.hypot(step_dy);
+            state.stroke_current_length += libm::hypotf(step_dx, step_dy);
             let stroke_progress = if state.stroke_total_length > 1e-3 {
                 (state.stroke_current_length / state.stroke_total_length).clamp(0.0, 1.0)
             } else {
@@ -476,7 +474,7 @@ impl Brush {
                     // 正值：中间粗两头细（带均值补偿的 sin^2 包络）。
                     // sin^2 在 t=0/1 处导数为 0，起收笔有柔和触纸过渡。
                     let s = pressure_shape;
-                    let bell = (std::f32::consts::PI * t).sin().powi(2);
+                    let bell = libm::sinf(std::f32::consts::PI * t).powi(2);
                     (1.0 - 0.80 * s) + (1.05 * s) * bell
                 } else {
                     // 负值：书法顿笔出锋（前 8% 藏锋顿笔，后 92% 幂次出锋）。
@@ -488,7 +486,7 @@ impl Brush {
                         0.5 + 0.5 * (u * u * (3.0 - 2.0 * u)) // smoothstep
                     } else {
                         let u = (t - attack) / (1.0 - attack);
-                        (1.0 - u).powf(1.6) // 幂指数 1.6：前中段有肉，后半段收尖
+                        libm::powf(1.0 - u, 1.6) // 幂指数 1.6：前中段有肉，后半段收尖
                     };
                     (1.0 - s) + s * (0.08 + 1.07 * curve)
                 };
@@ -570,11 +568,10 @@ impl Brush {
             // SETTING() holds the previous step's values — read them from
             // the carried `prev_settings`.
             const GRID_SIZE: f32 = 256.0;
-            let gscale = state
-                .prev_settings
-                .get(BrushSetting::GridmapScale)
-                .exp()
-                .max(1e-3);
+            let gscale = libm::expf(
+                state.prev_settings.get(BrushSetting::GridmapScale),
+            )
+            .max(1e-3);
             let gscale_x = state.prev_settings.get(BrushSetting::GridmapScaleX);
             let gscale_y = state.prev_settings.get(BrushSetting::GridmapScaleY);
             let scaled_size = gscale * GRID_SIZE;
@@ -609,13 +606,13 @@ impl Brush {
                     dab_inputs.get(BrushInput::AttackAngle),
                 );
             }
-            let dab_radius = dab_sv.get(BrushSetting::Radius).exp().clamp(0.2, 1000.0);
+            let dab_radius = libm::expf(dab_sv.get(BrushSetting::Radius)).clamp(0.2, 1000.0);
             state.actual_radius = dab_radius;
 
             // ===== Post-evaluate STATE updates (libmypaint:732-797) =====
             let slow_per_dab_d = dab_sv.get(BrushSetting::SlowTrackingPerDab).max(0.0);
             let fac_ax = if slow_per_dab_d > 1e-3 {
-                1.0 - (-step_ddab / slow_per_dab_d).exp()
+                1.0 - libm::expf(-step_ddab / slow_per_dab_d)
             } else {
                 1.0
             };
@@ -625,12 +622,12 @@ impl Brush {
             let slow1_d = dab_sv.get(BrushSetting::Speed1Slowness).max(0.0);
             let slow2_d = dab_sv.get(BrushSetting::Speed2Slowness).max(0.0);
             let fac1 = if slow1_d > 1e-3 {
-                1.0 - (-step_dtime_c / slow1_d).exp()
+                1.0 - libm::expf(-step_dtime_c / slow1_d)
             } else {
                 1.0
             };
             let fac2 = if slow2_d > 1e-3 {
-                1.0 - (-step_dtime_c / slow2_d).exp()
+                1.0 - libm::expf(-step_dtime_c / slow2_d)
             } else {
                 1.0
             };
@@ -638,16 +635,16 @@ impl Brush {
             state.norm_speed2_slow += (norm_speed - state.norm_speed2_slow) * fac2;
 
             let speed_off_slow_d = dab_sv.get(BrushSetting::OffsetBySpeedSlowness);
-            let speed_off_tc = ((speed_off_slow_d * 0.01).exp() - 1.0).max(0.002);
-            let fac_dx = 1.0 - (-step_dtime_c / speed_off_tc).exp();
+            let speed_off_tc = (libm::expf(speed_off_slow_d * 0.01) - 1.0).max(0.002);
+            let fac_dx = 1.0 - libm::expf(-step_dtime_c / speed_off_tc);
             state.norm_dx_slow += (norm_dx - state.norm_dx_slow) * fac_dx;
             state.norm_dy_slow += (norm_dy - state.norm_dy_slow) * fac_dx;
 
             let dir_filter_d = dab_sv.get(BrushSetting::DirectionFilter).max(0.0);
-            let dir_time_const = (dir_filter_d * 0.5).exp() - 1.0;
-            let step_in_dabtime = step_dx.hypot(step_dy);
+            let dir_time_const = libm::expf(dir_filter_d * 0.5) - 1.0;
+            let step_in_dabtime = libm::hypotf(step_dx, step_dy);
             let dir_fac = if dir_time_const > 1e-3 {
-                1.0 - (-step_in_dabtime / dir_time_const).exp()
+                1.0 - libm::expf(-step_in_dabtime / dir_time_const)
             } else {
                 1.0
             };
@@ -672,7 +669,7 @@ impl Brush {
             // signal), otherwise modulos `1 + stroke_holdtime` so periodic
             // stroke-driven curves cycle.
             {
-                let stroke_freq = (-dab_sv.get(BrushSetting::StrokeDurationLogarithmic)).exp();
+                let stroke_freq = libm::expf(-dab_sv.get(BrushSetting::StrokeDurationLogarithmic));
                 let stroke_wrap = 1.0 + dab_sv.get(BrushSetting::StrokeHoldtime).max(0.0);
                 let mut stroke_advance = (state.stroke_state + norm_dist * stroke_freq).max(0.0);
                 if stroke_advance >= stroke_wrap {
@@ -692,7 +689,7 @@ impl Brush {
             // the per-dab step time.
             let cust_slow = dab_sv.get(BrushSetting::CustomInputSlowness).max(0.0);
             let cust_fac = if cust_slow > 1e-3 {
-                1.0 - (-0.1 / cust_slow).exp()
+                1.0 - libm::expf(-0.1 / cust_slow)
             } else {
                 1.0
             };
@@ -774,7 +771,7 @@ impl Brush {
             if rad_random_raw != 0.0 {
                 let noise = state.rng.next_gauss() * rad_random;
                 let new_log = dab_sv.get(BrushSetting::Radius) + noise;
-                draw_radius = new_log.exp().clamp(0.2, 1000.0);
+                draw_radius = libm::expf(new_log).clamp(0.2, 1000.0);
                 let alpha_correction = (dab_radius / draw_radius).powi(2);
                 if alpha_correction <= 1.0 {
                     dab_opaque_scale = alpha_correction;
@@ -810,7 +807,7 @@ impl Brush {
                 // libmypaint threshold we resample the canvas.
                 let recentness = state.prev_col_recentness * update_factor;
                 state.prev_col_recentness = recentness;
-                let threshold = (0.5 * update_factor).powf(smudge_length_log).min(1.0) + 1e-16;
+                let threshold = libm::powf(0.5 * update_factor, smudge_length_log).min(1.0) + 1e-16;
 
                 let (sr, sg, sb, sa) = if recentness < threshold {
                     // First call after a long pause initialises the
@@ -827,7 +824,7 @@ impl Brush {
                     // radius_by_random branch a few lines earlier). For
                     // brushes whose noise meaningfully shifts the radius
                     // the smudge sample needs to scale with it.
-                    let smudge_radius = (draw_radius * smudge_radius_log.exp()).clamp(0.2, 1000.0);
+                    let smudge_radius = (draw_radius * libm::expf(smudge_radius_log)).clamp(0.2, 1000.0);
                     // libmypaint's `update_smudge_color` passes
                     // `legacy_smudge ? -1.0 : paint_factor` to
                     // `surface2_get_color`. paint_mode > 0 triggers
@@ -915,7 +912,7 @@ impl Brush {
             if speed_ink > 0.0 {
                 let s1 = state.norm_speed1_slow.clamp(0.0, 2.0);
                 // 快则锋瘦但墨不散：只收半径，不降不透明度（避免退化成铅笔）
-                let radius_factor = (-0.6 * speed_ink * s1).exp();
+                let radius_factor = libm::expf(-0.6 * speed_ink * s1);
                 draw_radius = (draw_radius * radius_factor).clamp(0.2, 1000.0);
             }
             // ** stroke_taper 意图参数 **：起收锋（几何收细）。
@@ -1093,9 +1090,9 @@ fn opaque_multiplier(brush: &Brush, sv: &SettingValues) -> f32 {
 fn breath_wave(phase: f32, seed_offset: f32) -> f32 {
     let p = phase + seed_offset;
     let tau = std::f32::consts::TAU;
-    (p * tau).sin() * 0.55
-        + (p * 1.618034 * tau + 1.23).sin() * 0.30
-        + (p * 2.414213 * tau + 3.45).sin() * 0.15
+    libm::sinf(p * tau) * 0.55
+        + libm::sinf(p * 1.618034 * tau + 1.23) * 0.30
+        + libm::sinf(p * 2.414213 * tau + 3.45) * 0.15
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1284,7 +1281,7 @@ fn build_dab(    brush: &Brush,
         }
         dabs_per_pixel = 1.0 + opaque_linearize * (dabs_per_pixel - 1.0);
         let beta = 1.0 - opaque;
-        let beta_dab = beta.powf(1.0 / dabs_per_pixel);
+        let beta_dab = libm::powf(beta, 1.0 / dabs_per_pixel);
         opaque = (1.0 - beta_dab).clamp(0.0, 1.0);
     }
     // radius_by_random's `(orig/new)²` density compensation, post-linearize
@@ -1404,11 +1401,10 @@ fn count_dabs_to(
     tgt_y: f32,
     dt_left: f32,
 ) -> f32 {
-    let base_radius = brush
-        .get(BrushSetting::Radius)
-        .base_value
-        .exp()
-        .clamp(0.2, 1000.0);
+    let base_radius = libm::expf(
+        brush.get(BrushSetting::Radius).base_value,
+    )
+    .clamp(0.2, 1000.0);
     if state.actual_radius == 0.0 {
         state.actual_radius = base_radius;
     }
@@ -1417,13 +1413,13 @@ fn count_dabs_to(
     let dy = tgt_y - cur_y;
     let dist = if state.actual_elliptical_ratio > 1.0 {
         let angle_rad = radians_c(state.actual_elliptical_angle);
-        let cs = angle_rad.cos();
-        let sn = angle_rad.sin();
+        let cs = libm::cosf(angle_rad);
+        let sn = libm::sinf(angle_rad);
         let yyr = (dy * cs - dx * sn) * state.actual_elliptical_ratio;
         let xxr = dy * sn + dx * cs;
         (yyr * yyr + xxr * xxr).sqrt()
     } else {
-        dx.hypot(dy)
+        libm::hypotf(dx, dy)
     };
 
     let dpar_state = state.dabs_per_actual_radius;
@@ -1468,7 +1464,7 @@ fn directional_offsets(
     direction_angle_dy: f32,
     ascension_deg: f32,
 ) -> (f32, f32) {
-    let offset_mult = sv.get(BrushSetting::OffsetMultiplier).exp();
+    let offset_mult = libm::expf(sv.get(BrushSetting::OffsetMultiplier));
     if !offset_mult.is_finite() {
         return (0.0, 0.0);
     }
@@ -1485,14 +1481,14 @@ fn directional_offsets(
     // multiplied by `base_radius * exp(offset_multiplier)` (often tens of
     // pixels) before landing on the canvas.
     let angle_deg =
-        ((degrees_c(direction_angle_dy.atan2(direction_angle_dx)) - 90.0) as f32) % 360.0;
+        ((degrees_c(libm::atan2f(direction_angle_dy, direction_angle_dx)) - 90.0) as f32) % 360.0;
     let viewrotation = 0.0_f32;
 
     #[inline]
     fn add_polar(dx: &mut f32, dy: &mut f32, angle: f32, factor: f32) {
         let a = angle as f64;
-        *dx = (*dx as f64 + a.cos() * factor as f64) as f32;
-        *dy = (*dy as f64 + a.sin() * factor as f64) as f32;
+        *dx = (*dx as f64 + libm::cos(a) * factor as f64) as f32;
+        *dy = (*dy as f64 + libm::sin(a) * factor as f64) as f32;
     }
 
     let offset_angle = sv.get(BrushSetting::OffsetAngle);
@@ -1588,7 +1584,7 @@ fn attack_angle(ascension_deg: f32, dx_raw: f32, dy_raw: f32) -> f32 {
     // FROM the pen ascension TO (stroke direction + 90°). No
     // zero-direction special case: C's `atan2f(0, 0)` is 0, so a fresh
     // stroke starts at +90.
-    let target = mod_arith_c((degrees_c(dy_raw.atan2(dx_raw)) + 90.0) as f32, 360.0);
+    let target = mod_arith_c((degrees_c(libm::atan2f(dy_raw, dx_raw)) + 90.0) as f32, 360.0);
     smallest_angular_diff(ascension_deg, target)
 }
 
@@ -1600,11 +1596,11 @@ fn speed_input(speed_norm: f32, gamma_log: f32) -> f32 {
     // evaluated in double before narrowing. The precision mix matters —
     // speed feeds curves whose outputs scale base_radius-sized offsets,
     // so a 1-ulp drift here visibly displaces scatter-brush dabs.
-    let gamma = gamma_log.exp();
+    let gamma = libm::expf(gamma_log);
     let m = 0.015_f32 * (45.0 + gamma);
-    let c1 = (((45.0_f32 + gamma) as f64).ln()) as f32;
+    let c1 = libm::log((45.0_f32 + gamma) as f64) as f32;
     let q = 0.5_f32 - m * c1;
-    (((gamma + speed_norm) as f64).ln() * m as f64 + q as f64) as f32
+    (libm::log((gamma + speed_norm) as f64) * m as f64 + q as f64) as f32
 }
 
 /// libmypaint's `INPUT(DIRECTION)` — 180°-folded direction in *degrees*.
@@ -1613,7 +1609,7 @@ fn speed_input(speed_norm: f32, gamma_log: f32) -> f32 {
 /// `hard_minimum=0, hard_maximum=180` in libmypaint's
 /// `brushsettings.json`.
 fn direction_input(dx: f32, dy: f32) -> f32 {
-    mod_arith_c((degrees_c(dy.atan2(dx)) + 180.0) as f32, 180.0)
+    mod_arith_c((degrees_c(libm::atan2f(dy, dx)) + 180.0) as f32, 180.0)
 }
 
 /// libmypaint's `INPUT(DIRECTION_ANGLE)` — full 360° direction in *degrees*.
@@ -1623,7 +1619,7 @@ fn direction_angle(dx: f32, dy: f32) -> f32 {
     // C: `fmodf(DEGREES(dir_angle_360) + viewrotation + 360.0, 360.0)` —
     // fmod, not euclidean mod (atan2 output + 360 is never negative
     // anyway).
-    ((degrees_c(dy.atan2(dx)) + 360.0) as f32) % 360.0
+    ((degrees_c(libm::atan2f(dy, dx)) + 360.0) as f32) % 360.0
 }
 
 #[cfg(test)]

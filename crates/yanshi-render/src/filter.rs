@@ -1364,7 +1364,24 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
     if nonzero_row_span(buffer.pixels(), w * 4, h).is_none() {
         return;
     }
-    let source = buffer.pixels().to_vec();
+    thread_local! {
+        static MOTION_BLUR_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut source_buf = MOTION_BLUR_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    source_buf.clear();
+    source_buf.extend_from_slice(buffer.pixels());
+    struct MotionBlurScratchGuard(Vec<f32>);
+    impl Drop for MotionBlurScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                MOTION_BLUR_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let source_guard = MotionBlurScratchGuard(source_buf);
+    let source: &[f32] = &source_guard.0;
     let radians = angle_degrees.to_radians();
     let (dx, dy) = (libm::cosf(radians), libm::sinf(radians));
     let offsets: Vec<(f32, f32)> = (0..samples)

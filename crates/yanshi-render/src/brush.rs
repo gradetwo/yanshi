@@ -671,74 +671,95 @@ pub fn smudge_dab(
     );
     let sample_w = (sx1 - sx0 + 1).max(1) as usize;
     let sample_h = (sy1 - sy0 + 1).max(1) as usize;
-    let mut sample = vec![[0u16; 4]; sample_w * sample_h];
-    {
-        use hokusai::TiledSurface;
-        for tile_y in sy0.div_euclid(64)..=sy1.div_euclid(64) {
-            for tile_x in sx0.div_euclid(64)..=sx1.div_euclid(64) {
-                let tile = surface.tile_request_start(tile_x, tile_y);
-                for row in 0..64i32 {
-                    for column in 0..64i32 {
-                        let px = tile_x * 64 + column;
-                        let py = tile_y * 64 + row;
-                        if px < sx0 || py < sy0 || px > sx1 || py > sy1 {
-                            continue;
-                        }
-                        let at = (py - sy0) as usize * sample_w + (px - sx0) as usize;
-                        sample[at] = tile[row as usize][column as usize];
+    let need = sample_w * sample_h;
+    thread_local! {
+        static SMUDGE_SCRATCH: std::cell::RefCell<Vec<[u16; 4]>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SMUDGE_SCRATCH.with(|cell| {
+        let mut sample = cell.borrow_mut();
+        sample.clear();
+        sample.resize(need, [0u16; 4]);
+        {
+            use hokusai::TiledSurface;
+            for tile_y in sy0.div_euclid(64)..=sy1.div_euclid(64) {
+                let row_start = (sy0 - tile_y * 64).clamp(0, 63);
+                let row_end = (sy1 - tile_y * 64).clamp(0, 63);
+                for tile_x in sx0.div_euclid(64)..=sx1.div_euclid(64) {
+                    let col_start = (sx0 - tile_x * 64).clamp(0, 63);
+                    let col_end = (sx1 - tile_x * 64).clamp(0, 63);
+                    let tile = surface.tile_request_start(tile_x, tile_y);
+                    let span = (col_end - col_start + 1) as usize;
+                    let dst_x0 = (tile_x * 64 + col_start - sx0) as usize;
+                    for row in row_start..=row_end {
+                        let dst_y = (tile_y * 64 + row - sy0) as usize;
+                        let dst_off = dst_y * sample_w + dst_x0;
+                        sample[dst_off..dst_off + span]
+                            .copy_from_slice(&tile[row as usize][col_start as usize..=col_end as usize]);
                     }
+                    surface.tile_request_end(tile_x, tile_y);
                 }
-                surface.tile_request_end(tile_x, tile_y);
             }
         }
-    }
-    let mut touched = 0usize;
-    {
-        use hokusai::TiledSurface;
-        for tile_y in y0.div_euclid(64)..=y1.div_euclid(64) {
-            for tile_x in x0.div_euclid(64)..=x1.div_euclid(64) {
-                let tile = surface.tile_request_start(tile_x, tile_y);
-                for row in 0..64i32 {
-                    for column in 0..64i32 {
-                        let px = tile_x * 64 + column;
+        let mut touched = 0usize;
+        let inv_amount = 1.0 - amount;
+        let r2 = r * r;
+        {
+            use hokusai::TiledSurface;
+            for tile_y in y0.div_euclid(64)..=y1.div_euclid(64) {
+                let row_start = (y0 - tile_y * 64).clamp(0, 63);
+                let row_end = (y1 - tile_y * 64).clamp(0, 63);
+                for tile_x in x0.div_euclid(64)..=x1.div_euclid(64) {
+                    let col_start = (x0 - tile_x * 64).clamp(0, 63);
+                    let col_end = (x1 - tile_x * 64).clamp(0, 63);
+                    let tile = surface.tile_request_start(tile_x, tile_y);
+                    for row in row_start..=row_end {
                         let py = tile_y * 64 + row;
-                        if px < x0 || py < y0 || px > x1 || py > y1 {
-                            continue;
-                        }
-                        let ddx = px as f64 + 0.5 - cx;
                         let ddy = py as f64 + 0.5 - cy;
-                        if ddx * ddx + ddy * ddy > r * r {
+                        let ddy2 = ddy * ddy;
+                        if ddy2 > r2 {
                             continue;
                         }
-                        let qx = (px as f64 + shift_x).floor() as i32;
                         let qy = (py as f64 + shift_y).floor() as i32;
-                        if qx < sx0 || qy < sy0 || qx > sx1 || qy > sy1 {
+                        if qy < sy0 || qy > sy1 {
                             continue;
                         }
-                        let src = sample[(qy - sy0) as usize * sample_w + (qx - sx0) as usize];
-                        let dst = tile[row as usize][column as usize];
-                        let mix = |d: u16, s: u16| -> u16 {
-                            (f32::from(d) * (1.0 - amount) + f32::from(s) * amount)
-                                .round()
-                                .clamp(0.0, 65535.0) as u16
-                        };
-                        let out = [
-                            mix(dst[0], src[0]),
-                            mix(dst[1], src[1]),
-                            mix(dst[2], src[2]),
-                            mix(dst[3], src[3]),
-                        ];
-                        if out != dst {
-                            tile[row as usize][column as usize] = out;
-                            touched += 1;
+                        let src_row_off = (qy - sy0) as usize * sample_w;
+                        let tile_row = &mut tile[row as usize];
+                        for column in col_start..=col_end {
+                            let px = tile_x * 64 + column;
+                            let ddx = px as f64 + 0.5 - cx;
+                            if ddx * ddx + ddy2 > r2 {
+                                continue;
+                            }
+                            let qx = (px as f64 + shift_x).floor() as i32;
+                            if qx < sx0 || qx > sx1 {
+                                continue;
+                            }
+                            let src = sample[src_row_off + (qx - sx0) as usize];
+                            let dst = tile_row[column as usize];
+                            let mix = |d: u16, s: u16| -> u16 {
+                                (f32::from(d) * inv_amount + f32::from(s) * amount)
+                                    .round()
+                                    .clamp(0.0, 65535.0) as u16
+                            };
+                            let out = [
+                                mix(dst[0], src[0]),
+                                mix(dst[1], src[1]),
+                                mix(dst[2], src[2]),
+                                mix(dst[3], src[3]),
+                            ];
+                            if out != dst {
+                                tile_row[column as usize] = out;
+                                touched += 1;
+                            }
                         }
                     }
+                    surface.tile_request_end(tile_x, tile_y);
                 }
-                surface.tile_request_end(tile_x, tile_y);
             }
         }
-    }
-    touched
+        touched
+    })
 }
 
 static STAMP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -10,3 +10,4 @@ description = "水彩介质插件（ABI v2）：渗开的不规则边界、边�
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+libm.workspace = true

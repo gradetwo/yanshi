@@ -199,7 +199,7 @@ pub fn mix_colors(a: [f32; 4], b: [f32; 4], fac: f32, paint_mode: f32) -> [f32; 
             // here shifted every smudge-bucket mix by its ~2 % error, and
             // the bucket → dab colour → canvas → resample feedback loop
             // amplified that into a visible colour drift (Round#1).
-            mix[i] = spec_a[i].powf(sfac_a) * spec_b[i].powf(sfac_b);
+            mix[i] = libm::powf(spec_a[i], sfac_a) * libm::powf(spec_b[i], sfac_b);
         }
         let (r, g, b_) = spectral_to_rgb(&mix);
         result[0] = r;
@@ -254,7 +254,7 @@ mod tests {
         let yellow = rgb_to_spectral(1.0, 1.0, 0.0);
         let mut mix = [0.0_f32; 10];
         for i in 0..10 {
-            mix[i] = blue[i].powf(0.5) * yellow[i].powf(0.5);
+            mix[i] = libm::powf(blue[i], 0.5) * libm::powf(yellow[i], 0.5);
         }
         let (r, g, b) = spectral_to_rgb(&mix);
         // Green channel should dominate, with red and blue both lower.

@@ -175,8 +175,8 @@ pub fn draw_dab_default<S: TiledSurface + ?Sized>(surface: &mut S, dab: &Dab) ->
     // the `*2`, then promoted to double for the M_PI multiply and narrowed
     // back. Keep the same rounding points.
     let angle = ((dab.angle / 360.0 * 2.0) as f64 * std::f64::consts::PI) as f32;
-    let cs = angle.cos();
-    let sn = angle.sin();
+    let cs = libm::cosf(angle);
+    let sn = libm::sinf(angle);
     // libmypaint's render_dab_mask uses per-pixel sub-pixel sampling
     // (calculate_rr_antialiased) for `radius < 3`. Larger dabs fall back
     // to the plain rr formula since aliasing is invisible. Pre-compute

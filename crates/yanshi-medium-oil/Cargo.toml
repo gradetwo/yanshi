@@ -10,3 +10,4 @@ description = "油画/水彩介质插件：ABI v2（宿主注入笔尖色、目�
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+libm.workspace = true

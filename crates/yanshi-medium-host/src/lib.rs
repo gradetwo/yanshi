@@ -141,12 +141,20 @@ unsafe fn write_input(ptr: usize, len: u32, input: DabInput) {
     }
 }
 
-unsafe fn read_dab(written: u32, ptr: usize) -> Option<(u32, Vec<u8>)> {
+unsafe fn read_dab_into(written: u32, ptr: usize, out: &mut Vec<u8>) -> Option<u32> {
     if written == 0 {
         return None;
     }
-    let bytes = std::slice::from_raw_parts(ptr as *const u8, written as usize).to_vec();
-    Some((written / 4, bytes))
+    let slice = std::slice::from_raw_parts(ptr as *const u8, written as usize);
+    out.clear();
+    out.extend_from_slice(slice);
+    Some(written / 4)
+}
+
+unsafe fn read_dab(written: u32, ptr: usize) -> Option<(u32, Vec<u8>)> {
+    let mut bytes = Vec::new();
+    let count = read_dab_into(written, ptr, &mut bytes)?;
+    Some((count, bytes))
 }
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
@@ -250,6 +258,71 @@ pub fn canvas_seed(medium_id: &str, x: f64, y: f64, size: u32) -> u32 {
     mix(yi as u32);
     mix((yi >> 32) as u32);
     hash
+}
+
+/// 画一枚 dab 到可复用缓冲区 `out`，避免每枚 dab 重复堆分配。
+pub fn dab_into(
+    medium: &MediumSpec,
+    seed: u32,
+    size: u32,
+    pressure_milli: u32,
+    input: DabInput,
+    out: &mut Vec<u8>,
+) -> Option<u32> {
+    let _guard = lock();
+    unsafe {
+        match medium.id {
+            "oil" => {
+                write_input(
+                    yanshi_medium_oil::yanshi_oil_input_ptr(),
+                    yanshi_medium_oil::yanshi_oil_input_len(),
+                    input,
+                );
+                let written = yanshi_medium_oil::yanshi_oil_dab(seed, size, pressure_milli);
+                read_dab_into(written, yanshi_medium_oil::yanshi_oil_dab_ptr(), out)
+            }
+            "watercolor" => {
+                write_input(
+                    yanshi_medium_watercolor::yanshi_watercolor_input_ptr(),
+                    yanshi_medium_watercolor::yanshi_watercolor_input_len(),
+                    input,
+                );
+                let written = yanshi_medium_watercolor::yanshi_watercolor_dab(seed, size, pressure_milli);
+                read_dab_into(written, yanshi_medium_watercolor::yanshi_watercolor_dab_ptr(), out)
+            }
+            "marker" => {
+                write_input(
+                    yanshi_medium_marker::yanshi_marker_input_ptr(),
+                    yanshi_medium_marker::yanshi_marker_input_len(),
+                    input,
+                );
+                let written = yanshi_medium_marker::yanshi_marker_dab(seed, size, pressure_milli);
+                read_dab_into(written, yanshi_medium_marker::yanshi_marker_dab_ptr(), out)
+            }
+            "pencil" => {
+                write_input(
+                    yanshi_medium_pencil::yanshi_pencil_input_ptr(),
+                    yanshi_medium_pencil::yanshi_pencil_input_len(),
+                    input,
+                );
+                let written = yanshi_medium_pencil::yanshi_pencil_dab(seed, size, pressure_milli);
+                read_dab_into(written, yanshi_medium_pencil::yanshi_pencil_dab_ptr(), out)
+            }
+            "pixel" => {
+                write_input(
+                    yanshi_medium_pixel::yanshi_pixel_input_ptr(),
+                    yanshi_medium_pixel::yanshi_pixel_input_len(),
+                    input,
+                );
+                let written = yanshi_medium_pixel::yanshi_pixel_dab(seed, size, pressure_milli);
+                read_dab_into(written, yanshi_medium_pixel::yanshi_pixel_dab_ptr(), out)
+            }
+            _ => {
+                let written = yanshi_medium_example::yanshi_example_dab(seed, size, pressure_milli);
+                read_dab_into(written, yanshi_medium_example::yanshi_example_dab_ptr(), out)
+            }
+        }
+    }
 }
 
 /// 画**一枚** dab ⇒ `(像素个数, RGBA 字节)` ✓。
@@ -409,7 +482,16 @@ pub fn paint_stroke_over(
             let (cx, cy, cp) = *point;
             let distance = ((cx - px).powi(2) + (cy - py).powi(2)).sqrt();
             let spacing = (dab_size_for(size, (pp + cp) / 2.0) as f64 / spacing_divisor()).max(1.0);
-            let steps = ((distance / spacing).floor() as usize).min(4096);
+            let raw_steps = (distance / spacing).floor() as usize;
+            if raw_steps > 4096 {
+                return Err(YanshiError::new(
+                    ErrorCode::ResourceExhausted,
+                    ErrorContext::detail(format!(
+                        "介质笔触单段插值步数超限（{raw_steps} > 4096）⇒ 请拆分长笔画或增大笔尖尺寸"
+                    )),
+                ));
+            }
+            let steps = raw_steps;
             for step in 1..steps {
                 let t = step as f64 / steps as f64;
                 path.push((px + (cx - px) * t, py + (cy - py) * t, pp + (cp - pp) * t));

@@ -47,9 +47,9 @@ fn edge_wobble(seed: u64, angle: f32) -> f32 {
     let angle = angle.rem_euclid(core::f32::consts::TAU);
     let mut state = seed ^ angle_bucket(angle);
     let base = unit_interval(splitmix64(&mut state));
-    let a = (angle * 3.0 + base * core::f32::consts::TAU).sin();
-    let b = (angle * 7.0 + base * core::f32::consts::PI).sin();
-    let c = (angle * 13.0 + base * core::f32::consts::FRAC_PI_2).sin();
+    let a = libm::sinf(angle * 3.0 + base * core::f32::consts::TAU);
+    let b = libm::sinf(angle * 7.0 + base * core::f32::consts::PI);
+    let c = libm::sinf(angle * 13.0 + base * core::f32::consts::FRAC_PI_2);
     (a * 0.5 + b * 0.3 + c * 0.2) * 0.5 + 0.5
 }
 
@@ -84,7 +84,7 @@ fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                 let dx = x as f32 + 0.5 - radius;
                 let dy = y as f32 + 0.5 - radius;
                 let distance = (dx * dx + dy * dy).sqrt();
-                let angle = dy.atan2(dx);
+                let angle = libm::atan2f(dy, dx);
                 let wobble = 0.72 + 0.28 * edge_wobble(seed as u64, angle);
                 let edge_radius = radius * wobble;
                 let index = ((y * size + x) * 4) as usize;
@@ -99,7 +99,7 @@ fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
                 let ring = 1.0 - ((t - 0.78) / 0.32).abs();
                 let deposit = 0.62 + 0.62 * smooth(ring.clamp(0.0, 1.0));
                 let grain = 1.0 - 0.22 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
-                let flow = 0.9 + 0.1 * (angle * 5.0 + seed as f32).sin();
+                let flow = 0.9 + 0.1 * libm::sinf(angle * 5.0 + seed as f32);
                 let coverage = (pigment_base * deposit * grain * flow).clamp(0.0, 1.0);
                 dab[index] = (mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0) as u8;
                 dab[index + 1] = (mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0) as u8;

@@ -10,3 +10,4 @@ description = "铅笔介质插件：ABI v2（软圆尖、压力驱动深浅、�
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+libm.workspace = true

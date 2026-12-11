@@ -644,7 +644,7 @@ impl Quantizer {
     }
 }
 
-fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+fn block_on<T, F: std::future::Future<Output = Result<T, String>>>(fut: F) -> Result<T, String> {
     use std::task::{Context, Poll};
     let waker = std::task::Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -656,7 +656,7 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
             return v;
         }
         if std::time::Instant::now() >= deadline {
-            panic!("GPU future 超过 60 秒未完成 ⇒ **∴ 视为** GPU 卡死**（**第 818 轮加的超时 ✓）");
+            return Err("GPU future 超过 60 秒未完成（已超时降级回退 CPU）".to_owned());
         }
         std::thread::sleep(step);
     }

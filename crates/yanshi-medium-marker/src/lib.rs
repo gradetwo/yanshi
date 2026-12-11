@@ -53,7 +53,7 @@ fn marker_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
         let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
         let nib_angle =
             ((splitmix64(&mut state) as u32) as f32 / u32::MAX as f32) * core::f32::consts::PI;
-        let (sin_a, cos_a) = (nib_angle.sin(), nib_angle.cos());
+        let (sin_a, cos_a) = (libm::sinf(nib_angle), libm::cosf(nib_angle));
         let nib_ratio = 0.42;
         let dab = &mut *core::ptr::addr_of_mut!(DAB);
         for y in 0..size {

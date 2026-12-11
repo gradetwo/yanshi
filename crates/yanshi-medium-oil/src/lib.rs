@@ -109,7 +109,7 @@ fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
         let radius = size as f32 / 2.0;
         let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
         let bristle_angle = bristle_angle(&mut state);
-        let (sin_a, cos_a) = (bristle_angle.sin(), bristle_angle.cos());
+        let (sin_a, cos_a) = (libm::sinf(bristle_angle), libm::cosf(bristle_angle));
         let flat_level = if texture > 0.0 {
             oil_flat_coverage(size, radius, cos_a, sin_a, pressure, load)
         } else {
