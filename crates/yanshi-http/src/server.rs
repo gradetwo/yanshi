@@ -2941,7 +2941,7 @@ fn index_json(entries: &[(String, u64)]) -> Value {
     )
 }
 
-const BRAND_FILES: [(&str, &str); 14] = [
+const BRAND_FILES: [(&str, &str); 15] = [
     ("svg/favicon.svg", "image/svg+xml"),
     ("svg/icon-light.svg", "image/svg+xml"),
     ("svg/icon-dark.svg", "image/svg+xml"),
@@ -2956,6 +2956,7 @@ const BRAND_FILES: [(&str, &str); 14] = [
     ("png/favicon-180.png", "image/png"),
     ("png/favicon.ico", "image/x-icon"),
     ("png/yanshi-icon-256.png", "image/png"),
+    ("png/yanshi-icon-512.png", "image/png"),
 ];
 
 /// **Service Worker**（离线优先 PWA 第一步）：缓存外壳，服务端不在时页面仍能打开。

@@ -1326,6 +1326,11 @@ pub fn develop_with_lens(
             *value *= gain;
         }
     }
+    if options.wb == crate::frame::WbMode::Auto {
+        notes.push(
+            "wb=auto 当前未实现独立自动白平衡估计，已回退使用文件 as-shot 白平衡乘子".to_string(),
+        );
+    }
     let multipliers = renormalized_wb_multipliers(frame)?;
     apply_wb(&mut plane, frame, multipliers);
     let quick_grid = options.max_output_edge.is_some() && frame.cfa.bayer().is_none();

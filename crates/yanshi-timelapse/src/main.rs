@@ -52,9 +52,23 @@ fn main() -> Result<()> {
     let mut argv: Vec<String> = std::env::args().collect();
     let mut max_w = MAX_W;
     let mut max_h = MAX_H;
+    let mut fps: u32 = 30;
     let mut index = 1;
     while index < argv.len() {
         let flag = argv[index].clone();
+        if flag == "--fps" {
+            let Some(value) = argv.get(index + 1).and_then(|s| s.parse::<u32>().ok()) else {
+                eprintln!("❌ `--fps` 后面要跟一个正整数（帧率 1..=120）");
+                std::process::exit(2);
+            };
+            if !(1..=120).contains(&value) {
+                eprintln!("❌ `--fps {value}` 超出范围（允许 1..=120）");
+                std::process::exit(2);
+            }
+            fps = value;
+            argv.drain(index..=index + 1);
+            continue;
+        }
         if flag == "--width" || flag == "--max-dim" {
             let Some(value) = argv.get(index + 1).and_then(|s| s.parse::<u32>().ok()) else {
                 eprintln!("❌ `{flag}` 后面要跟一个正整数（像素）");
@@ -346,7 +360,7 @@ fn main() -> Result<()> {
         "-s",
         &format!("{out_w}x{out_h}"),
         "-framerate",
-        "30",
+        &fps.to_string(),
         "-i",
         "-",
         "-c:v",

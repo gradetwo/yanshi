@@ -454,6 +454,29 @@ impl Server {
                 )
             }
         };
+        if let Value::Array(items) = message {
+            if items.is_empty() {
+                return Some(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {"code": error_code::INVALID_REQUEST, "message": "空 JSON-RPC 批量请求数组非法"},
+                    })
+                    .to_string(),
+                );
+            }
+            let mut responses = Vec::with_capacity(items.len());
+            for item in &items {
+                if let Some(resp) = self.handle_message(item) {
+                    responses.push(resp);
+                }
+            }
+            return if responses.is_empty() {
+                None
+            } else {
+                Some(Value::Array(responses).to_string())
+            };
+        }
         self.handle_message(&message).map(|value| value.to_string())
     }
 }

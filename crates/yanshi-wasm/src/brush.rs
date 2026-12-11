@@ -183,6 +183,67 @@ pub(crate) fn stamp(
     steps
 }
 
+/// 时间基笔刷插值入口：`points` 每项为 `[x, y, pressure, time_sec]`，按真实时间差 `dt`
+/// 喂给 `brush.stroke_to`，使 `dabs_per_second` 等笔速动力学参数响应真实快慢笔（FG-03）。
+pub fn stamp_points_timed(
+    brush: &mut hokusai::Brush,
+    state: &mut hokusai::BrushState,
+    surface: &mut hokusai::tile_mem::MemSurface,
+    points: &[[f64; 4]],
+) -> usize {
+    let tuple_points: Vec<(f64, f64, f64)> = points.iter().map(|p| (p[0], p[1], p[2])).collect();
+    state.stroke_total_length = yanshi_core::stroke_length::total_length(&tuple_points);
+    const MIN_DT: f64 = 1e-4;
+    const DEFAULT_STEP_SECONDS: f64 = 0.01;
+    let mut previous: Option<(f64, f64, f64, f64)> = None;
+    let mut steps = 0usize;
+    for point in points {
+        let (x, y, pressure, time_s) = (point[0], point[1], point[2], point[3]);
+        match previous {
+            None => {
+                brush.stroke_to(
+                    state,
+                    surface,
+                    x as f32,
+                    y as f32,
+                    pressure as f32,
+                    0.0,
+                    0.0,
+                    DEFAULT_STEP_SECONDS,
+                );
+                steps += 1;
+            }
+            Some((px, py, pp, pt)) => {
+                let distance = (((x - px) * (x - px)) + ((y - py) * (y - py))).sqrt();
+                let seg_dt = (time_s - pt).max(MIN_DT);
+                let dist_divs = (distance / 2.0).ceil() as usize;
+                let time_divs = (seg_dt / DEFAULT_STEP_SECONDS).ceil() as usize;
+                let divisions = dist_divs.max(time_divs).clamp(1, 4096);
+                let step_dt = (seg_dt / divisions as f64).max(MIN_DT);
+                for step in 1..=divisions {
+                    let t = step as f64 / divisions as f64;
+                    let ix = px + (x - px) * t;
+                    let iy = py + (y - py) * t;
+                    let ip = pp + (pressure - pp) * t;
+                    brush.stroke_to(
+                        state,
+                        surface,
+                        ix as f32,
+                        iy as f32,
+                        ip as f32,
+                        0.0,
+                        0.0,
+                        step_dt,
+                    );
+                    steps += 1;
+                }
+            }
+        }
+        previous = Some((x, y, pressure, time_s));
+    }
+    steps
+}
+
 pub(crate) fn read_back(surface: &hokusai::tile_mem::MemSurface, region: &Region) -> Vec<u8> {
     let mut out = Vec::with_capacity((region.w.max(0) * region.h.max(0) * 4) as usize);
     for row in 0..region.h.max(0) {
