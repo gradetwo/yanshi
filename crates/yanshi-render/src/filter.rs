@@ -1,10 +1,12 @@
 //! 调整与滤镜内核（设计文档 4.2 / 6.1）。
 
 use crate::buffer::Buffer;
+#[cfg(test)]
+use crate::color::srgb_decode_extended_fast;
 use crate::color::{
-    linear_to_srgb, srgb_decode_extended_fast, srgb_decode_extended_fast_with_table,
-    srgb_decode_f32_table, srgb_encode_extended_fast, srgb_encode_extended_fast_with_table,
-    srgb_encode_table, srgb_to_linear, SRGB_ENCODE_LUT_SIZE,
+    linear_to_srgb, srgb_decode_extended_fast_with_table, srgb_decode_f32_table,
+    srgb_encode_extended_fast, srgb_encode_extended_fast_with_table, srgb_encode_table,
+    srgb_to_linear, SRGB_ENCODE_LUT_SIZE,
 };
 
 #[inline(always)]
@@ -700,6 +702,7 @@ fn melissa_decode(d: [f32; 3], inverse: &[[f32; 3]; 3]) -> [f32; 3] {
 
 const SELECTIVE_COLOR_WHITES_FLOOR: f32 = 0.20;
 
+#[cfg(test)]
 fn selective_weights(d: [f32; 3]) -> [f32; 9] {
     let max = d[0].max(d[1]).max(d[2]);
     let min = d[0].min(d[1]).min(d[2]);
@@ -743,33 +746,132 @@ fn selective_weights(d: [f32; 3]) -> [f32; 9] {
     w
 }
 
-fn selective_apply_display(d: [f32; 3], ranges: &[[f32; 4]; 9]) -> [f32; 3] {
-    let w = selective_weights(d);
-    let mut offset = [0.0f32; 4];
-    for (range, weight) in ranges.iter().zip(w.iter()) {
-        if *weight != 0.0 {
-            for (slot, value) in offset.iter_mut().zip(range.iter()) {
-                *slot += value * weight;
-            }
+#[inline(always)]
+fn selective_apply_display_masked(
+    d: [f32; 3],
+    ranges: &[[f32; 4]; 9],
+    active_mask: u16,
+) -> [f32; 3] {
+    let max = d[0].max(d[1]).max(d[2]);
+    let min = d[0].min(d[1]).min(d[2]);
+    let span = max - min;
+    let lightness = (max + min) * 0.5;
+    let blacks = ((0.375 - lightness) * 8.0).clamp(0.0, 1.0);
+    let whites = ((lightness - 0.625) * 8.0).clamp(0.0, 1.0);
+    let neutrals = 1.0 - blacks - whites;
+    let q = (span * 12.5).clamp(0.0, 1.0);
+    let w6 = whites * (1.0 - q).max(SELECTIVE_COLOR_WHITES_FLOOR);
+    let w7 = neutrals * (1.0 - q);
+    let w8 = blacks * (1.0 - q);
+    let hue_share = (1.0 - w6 - w7 - w8).max(0.0);
+
+    let mut o0 = 0.0f32;
+    let mut o1 = 0.0f32;
+    let mut o2 = 0.0f32;
+    let mut o3 = 0.0f32;
+
+    if (active_mask & 0x3f) != 0 && span > 1e-6 && hue_share > 0.0 {
+        let med = d[0] + d[1] + d[2] - max - min;
+        let primary = if d[0] == max {
+            0
+        } else if d[1] == max {
+            2
+        } else {
+            4
+        };
+        let dual = if d[2] == min {
+            1
+        } else if d[0] == min {
+            3
+        } else {
+            5
+        };
+        let inv_span = hue_share / span;
+        if (active_mask & (1 << primary)) != 0 {
+            let wp = (max - med) * inv_span;
+            let r = &ranges[primary];
+            o0 += r[0] * wp;
+            o1 += r[1] * wp;
+            o2 += r[2] * wp;
+            o3 += r[3] * wp;
+        }
+        if (active_mask & (1 << dual)) != 0 {
+            let wd = (med - min) * inv_span;
+            let r = &ranges[dual];
+            o0 += r[0] * wd;
+            o1 += r[1] * wd;
+            o2 += r[2] * wd;
+            o3 += r[3] * wd;
         }
     }
-    if offset == [0.0; 4] {
+    if (active_mask & (1 << 6)) != 0 && w6 != 0.0 {
+        let r = &ranges[6];
+        o0 += r[0] * w6;
+        o1 += r[1] * w6;
+        o2 += r[2] * w6;
+        o3 += r[3] * w6;
+    }
+    if (active_mask & (1 << 7)) != 0 && w7 != 0.0 {
+        let r = &ranges[7];
+        o0 += r[0] * w7;
+        o1 += r[1] * w7;
+        o2 += r[2] * w7;
+        o3 += r[3] * w7;
+    }
+    if (active_mask & (1 << 8)) != 0 && w8 != 0.0 {
+        let r = &ranges[8];
+        o0 += r[0] * w8;
+        o1 += r[1] * w8;
+        o2 += r[2] * w8;
+        o3 += r[3] * w8;
+    }
+    if o0 == 0.0 && o1 == 0.0 && o2 == 0.0 && o3 == 0.0 {
         return d;
     }
     let mut cmyk = rgb_to_cmyk(d);
-    for (slot, delta) in cmyk.iter_mut().zip(offset.iter()) {
-        if *delta != 0.0 {
-            let value = *slot;
-            let room = if *delta >= 0.0 { 1.0 - value } else { value };
-            *slot = (value + delta * room).clamp(0.0, 1.0);
-        }
+    if o0 != 0.0 {
+        let v = cmyk[0];
+        let room = if o0 >= 0.0 { 1.0 - v } else { v };
+        cmyk[0] = (v + o0 * room).clamp(0.0, 1.0);
+    }
+    if o1 != 0.0 {
+        let v = cmyk[1];
+        let room = if o1 >= 0.0 { 1.0 - v } else { v };
+        cmyk[1] = (v + o1 * room).clamp(0.0, 1.0);
+    }
+    if o2 != 0.0 {
+        let v = cmyk[2];
+        let room = if o2 >= 0.0 { 1.0 - v } else { v };
+        cmyk[2] = (v + o2 * room).clamp(0.0, 1.0);
+    }
+    if o3 != 0.0 {
+        let v = cmyk[3];
+        let room = if o3 >= 0.0 { 1.0 - v } else { v };
+        cmyk[3] = (v + o3 * room).clamp(0.0, 1.0);
     }
     cmyk_to_rgb_display(cmyk)
 }
 
+#[cfg(test)]
+fn selective_apply_display(d: [f32; 3], ranges: &[[f32; 4]; 9]) -> [f32; 3] {
+    let mut mask = 0u16;
+    for (i, r) in ranges.iter().enumerate() {
+        if *r != [0.0; 4] {
+            mask |= 1 << i;
+        }
+    }
+    selective_apply_display_masked(d, ranges, mask)
+}
+
 /// **可选颜色**（**期 3 A3：全面显示空间重写，原地替换旧线性硬分类版**）。
 pub fn selective_color(buffer: &mut Buffer, ranges: &[[f32; 4]; 9]) {
-    if ranges.iter().all(|range| *range == [0.0; 4]) {
+    let mut active_mask = 0u16;
+    for (i, range) in ranges.iter().enumerate() {
+        if *range != [0.0; 4] {
+            active_mask |= 1 << i;
+        }
+    }
+    if active_mask == 0 {
         return;
     }
     let inverse = mat3_inverse(&SRGB_TO_PROPHOTO)
@@ -783,7 +885,7 @@ pub fn selective_color(buffer: &mut Buffer, ranges: &[[f32; 4]; 9]) {
             srgb_encode_extended_fast_with_table(enc_lut, pp[1]),
             srgb_encode_extended_fast_with_table(enc_lut, pp[2]),
         ];
-        let out = selective_apply_display(d, ranges);
+        let out = selective_apply_display_masked(d, ranges, active_mask);
         if out != d {
             let pp_out = [
                 srgb_decode_extended_fast_with_table(dec_lut, out[0]),
@@ -1564,10 +1666,20 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
     let source: &[f32] = &source_guard.0;
     let radians = angle_degrees.to_radians();
     let (dx, dy) = (libm::cosf(radians), libm::sinf(radians));
-    let offsets: Vec<(f32, f32)> = (0..samples)
+    let offsets: Vec<(f32, f32, i64, usize, usize)> = (0..samples)
         .map(|i| {
             let t = (i as f32 / (samples - 1) as f32 - 0.5) * distance;
-            (dx * t, dy * t)
+            let offset_x = dx * t;
+            let offset_y = dy * t;
+            let ox_pos = (offset_x + 0.5).floor() as i64;
+            let neg_border = if offset_x < 0.0 {
+                ((-offset_x).ceil() as usize).min(w)
+            } else {
+                0
+            };
+            let x0 = neg_border.max((-ox_pos).clamp(0, w as i64) as usize);
+            let x1 = ((w as i64 - ox_pos).clamp(0, w as i64) as usize).max(x0);
+            (offset_x, offset_y, ox_pos, x0, x1)
         })
         .collect();
     let scale = 1.0 / samples as f32;
@@ -1578,19 +1690,9 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
         for (ry, dst_row) in band.chunks_exact_mut(row_len).enumerate() {
             let y_f = (y0 + ry) as f32;
             dst_row.fill(0.0);
-            for &(offset_x, offset_y) in &offsets {
+            for &(offset_x, offset_y, ox_pos, x0, x1) in &offsets {
                 let sy = (y_f + offset_y).round().clamp(0.0, max_y) as usize;
                 let src_row = &source[sy * row_len..(sy + 1) * row_len];
-                // For x + offset_x >= 0, `(x as f32 + offset_x).round() == x + (offset_x + 0.5).floor()`.
-                let ox_pos = (offset_x + 0.5).floor() as i64;
-                let neg_border = if offset_x < 0.0 {
-                    ((-offset_x).ceil() as usize).min(w)
-                } else {
-                    0
-                };
-                let x0 = neg_border.max((-ox_pos).clamp(0, w as i64) as usize);
-                let x1 = (w as i64 - ox_pos).clamp(0, w as i64) as usize;
-                let x1 = x1.max(x0);
                 for x in 0..x0 {
                     let sx = (x as f32 + offset_x).round().clamp(0.0, max_x) as usize * 4;
                     let dp = &mut dst_row[x * 4..x * 4 + 4];
@@ -1613,9 +1715,7 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
                     dp[3] += src_row[sx + 3];
                 }
             }
-            for v in dst_row.iter_mut() {
-                *v *= scale;
-            }
+            crate::simd::scale_in_place(dst_row, scale);
         }
     });
 }
@@ -1727,6 +1827,7 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
     thread_local! {
         static GLOW_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     let len = buffer.pixels().len();
     let mut scratch = GLOW_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     scratch.clear();
@@ -1739,26 +1840,30 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
         scratch,
     )
     .expect("glow scratch len matches buffer");
-    let mut any_highlight = false;
-    for (src, dst) in buffer
-        .pixels()
-        .chunks_exact(4)
-        .zip(highlights.pixels_mut().chunks_exact_mut(4))
-    {
-        let alpha = src[3];
-        if alpha > 0.0
-            && (LUMA[0] * src[0] + LUMA[1] * src[1] + LUMA[2] * src[2]) > threshold * alpha
-        {
-            dst.copy_from_slice(src);
-            any_highlight = true;
+    let src_all = buffer.pixels();
+    let row_len = w * 4;
+    let any_flag = std::sync::atomic::AtomicBool::new(false);
+    parallel_row_bands(highlights.pixels_mut(), w, h, |y0, band| {
+        let src_band = &src_all[y0 * row_len..y0 * row_len + band.len()];
+        let mut local_any = false;
+        for (src, dst) in src_band.chunks_exact(4).zip(band.chunks_exact_mut(4)) {
+            let alpha = src[3];
+            if alpha > 0.0
+                && (LUMA[0] * src[0] + LUMA[1] * src[1] + LUMA[2] * src[2]) > threshold * alpha
+            {
+                dst.copy_from_slice(src);
+                local_any = true;
+            }
         }
-    }
-    if !any_highlight {
+        if local_any {
+            any_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    if !any_flag.load(std::sync::atomic::Ordering::Relaxed) {
         GLOW_SCRATCH.with(|cell| *cell.borrow_mut() = highlights.into_pixels());
         return;
     }
     box_blur(&mut highlights, radius.clamp(1, 64), 2);
-    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     let row_len = w * 4;
     let bloom_pixels = highlights.pixels();
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
@@ -2162,7 +2267,24 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
     }
 
     // 1-channel scalar transmission map (4x less memory & blur work than RGBA Buffer).
-    let mut transmission = vec![0.0f32; n];
+    thread_local! {
+        static DEHAZE_TRANS_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut trans_vec = DEHAZE_TRANS_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    trans_vec.clear();
+    trans_vec.resize(n, 0.0);
+    struct DehazeTransGuard(Vec<f32>);
+    impl Drop for DehazeTransGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 8 * 1024 * 1024 {
+                v.clear();
+                DEHAZE_TRANS_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let mut trans_guard = DehazeTransGuard(trans_vec);
+    let transmission = trans_guard.0.as_mut_slice();
     let extract_chunk = |src: &[f32], dst: &mut [f32]| {
         for (px, slot) in src.chunks_exact(4).zip(dst.iter_mut()) {
             let dark = px[0].min(px[1]).min(px[2]);
@@ -2176,7 +2298,7 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
             let bands = crate::rows::split_bands(height, workers);
             if bands.len() > 1 {
                 let src_all = buffer.pixels();
-                let mut rest = transmission.as_mut_slice();
+                let mut rest = &mut *transmission;
                 let mut jobs = Vec::with_capacity(bands.len());
                 for &(y0, band_rows) in &bands {
                     let count = band_rows as usize * wu;
@@ -2202,12 +2324,12 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
     #[cfg(target_arch = "wasm32")]
     let did_parallel_extract = false;
     if !did_parallel_extract {
-        extract_chunk(buffer.pixels(), &mut transmission);
+        extract_chunk(buffer.pixels(), transmission);
     }
 
-    box_blur_scalar(&mut transmission, width, height, 4);
+    box_blur_scalar(transmission, width, height, 4);
 
-    let trans_ref = transmission.as_slice();
+    let trans_ref: &[f32] = &*transmission;
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         let start = y0 * wu;
         for (i, px) in band.chunks_exact_mut(4).enumerate() {
@@ -2401,6 +2523,8 @@ pub fn vignette(
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
     let row_len = width * 4;
+    let enc_lut = srgb_encode_table();
+    let dec_lut = srgb_decode_f32_table();
     parallel_row_bands(buffer.pixels_mut(), width, height, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
             let y = y0 + ry;
@@ -2424,20 +2548,32 @@ pub fn vignette(
                 let inv_a = 1.0 / alpha;
                 if p[0] == p[1] && p[1] == p[2] {
                     if p[0] != 0.0 {
-                        let v = srgb_decode_extended_fast(
-                            srgb_encode_extended_fast(p[0] * inv_a) * falloff,
+                        let v = srgb_decode_extended_fast_with_table(
+                            dec_lut,
+                            srgb_encode_extended_fast_with_table(enc_lut, p[0] * inv_a) * falloff,
                         ) * alpha;
                         p[0] = v;
                         p[1] = v;
                         p[2] = v;
                     }
                 } else {
-                    for v in p.iter_mut().take(3) {
-                        if *v != 0.0 {
-                            *v = srgb_decode_extended_fast(
-                                srgb_encode_extended_fast(*v * inv_a) * falloff,
-                            ) * alpha;
-                        }
+                    if p[0] != 0.0 {
+                        p[0] = srgb_decode_extended_fast_with_table(
+                            dec_lut,
+                            srgb_encode_extended_fast_with_table(enc_lut, p[0] * inv_a) * falloff,
+                        ) * alpha;
+                    }
+                    if p[1] != 0.0 {
+                        p[1] = srgb_decode_extended_fast_with_table(
+                            dec_lut,
+                            srgb_encode_extended_fast_with_table(enc_lut, p[1] * inv_a) * falloff,
+                        ) * alpha;
+                    }
+                    if p[2] != 0.0 {
+                        p[2] = srgb_decode_extended_fast_with_table(
+                            dec_lut,
+                            srgb_encode_extended_fast_with_table(enc_lut, p[2] * inv_a) * falloff,
+                        ) * alpha;
                     }
                 }
             }
@@ -2445,6 +2581,7 @@ pub fn vignette(
     });
 }
 
+#[allow(dead_code)]
 fn sample_edge_clamped(buffer: &Buffer, sx: i64, sy: i64) -> [f32; 4] {
     let (w, h) = (buffer.width() as i64, buffer.height() as i64);
     buffer.pixel(
@@ -2463,46 +2600,148 @@ fn catmull_weights(t: f32) -> [f32; 4] {
     ]
 }
 
-/// **双三次采样**（预乘 RGBA 直接插值 + 2×2 内圈钳制）。
-pub fn sample_catmull_rom(buffer: &Buffer, x: f32, y: f32) -> [f32; 4] {
+#[inline]
+fn sample_catmull_rom_slice(pixels: &[f32], w: usize, h: usize, x: f32, y: f32) -> [f32; 4] {
     let xi = x.floor() as i64;
     let yi = y.floor() as i64;
-    let (tx, ty) = (x - xi as f32, y - yi as f32);
-    let mut px = [[[0.0f32; 4]; 4]; 4];
-    for (j, row) in px.iter_mut().enumerate() {
-        for (i, slot) in row.iter_mut().enumerate() {
-            *slot = sample_edge_clamped(buffer, xi + i as i64 - 1, yi + j as i64 - 1);
+    let (wx, wy) = (
+        catmull_weights(x - xi as f32),
+        catmull_weights(y - yi as f32),
+    );
+    let row_len = w * 4;
+    if xi >= 1 && xi + 2 < w as i64 && yi >= 1 && yi + 2 < h as i64 {
+        let base_x = (xi as usize - 1) * 4;
+        let y0 = (yi as usize - 1) * row_len + base_x;
+        let r0 = &pixels[y0..y0 + 16];
+        let r1 = &pixels[y0 + row_len..y0 + row_len + 16];
+        let r2 = &pixels[y0 + row_len * 2..y0 + row_len * 2 + 16];
+        let r3 = &pixels[y0 + row_len * 3..y0 + row_len * 3 + 16];
+        let mut out = [0.0f32; 4];
+        for c in 0..4 {
+            let h0 = wx[0] * r0[c] + wx[1] * r0[4 + c] + wx[2] * r0[8 + c] + wx[3] * r0[12 + c];
+            let h1 = wx[0] * r1[c] + wx[1] * r1[4 + c] + wx[2] * r1[8 + c] + wx[3] * r1[12 + c];
+            let h2 = wx[0] * r2[c] + wx[1] * r2[4 + c] + wx[2] * r2[8 + c] + wx[3] * r2[12 + c];
+            let h3 = wx[0] * r3[c] + wx[1] * r3[4 + c] + wx[2] * r3[8 + c] + wx[3] * r3[12 + c];
+            let v = wy[0] * h0 + wy[1] * h1 + wy[2] * h2 + wy[3] * h3;
+            let lo = r1[4 + c].min(r1[8 + c]).min(r2[4 + c]).min(r2[8 + c]);
+            let hi = r1[4 + c].max(r1[8 + c]).max(r2[4 + c]).max(r2[8 + c]);
+            out[c] = v.clamp(lo, hi);
         }
+        out[3] = out[3].clamp(0.0, 1.0);
+        out[0] = out[0].max(0.0);
+        out[1] = out[1].max(0.0);
+        out[2] = out[2].max(0.0);
+        return out;
     }
-    let (wx, wy) = (catmull_weights(tx), catmull_weights(ty));
+    let w_max = (w - 1) as i64;
+    let h_max = (h - 1) as i64;
+    let xs = [
+        (xi - 1).clamp(0, w_max) as usize * 4,
+        xi.clamp(0, w_max) as usize * 4,
+        (xi + 1).clamp(0, w_max) as usize * 4,
+        (xi + 2).clamp(0, w_max) as usize * 4,
+    ];
+    let ys = [
+        (yi - 1).clamp(0, h_max) as usize * row_len,
+        yi.clamp(0, h_max) as usize * row_len,
+        (yi + 1).clamp(0, h_max) as usize * row_len,
+        (yi + 2).clamp(0, h_max) as usize * row_len,
+    ];
     let mut out = [0.0f32; 4];
     for c in 0..4 {
-        let mut row = [0.0f32; 4];
+        let mut row_vals = [0.0f32; 4];
         for j in 0..4 {
-            row[j] = wx[0] * px[j][0][c]
-                + wx[1] * px[j][1][c]
-                + wx[2] * px[j][2][c]
-                + wx[3] * px[j][3][c];
+            let r = &pixels[ys[j]..ys[j] + row_len];
+            row_vals[j] = wx[0] * r[xs[0] + c]
+                + wx[1] * r[xs[1] + c]
+                + wx[2] * r[xs[2] + c]
+                + wx[3] * r[xs[3] + c];
         }
-        out[c] = wy[0] * row[0] + wy[1] * row[1] + wy[2] * row[2] + wy[3] * row[3];
-    }
-    let (mut lo, mut hi) = ([f32::INFINITY; 4], [f32::NEG_INFINITY; 4]);
-    for row in px.iter().take(3).skip(1) {
-        for cell in row.iter().take(3).skip(1) {
-            for (c, &v) in cell.iter().enumerate() {
-                lo[c] = lo[c].min(v);
-                hi[c] = hi[c].max(v);
-            }
-        }
-    }
-    for c in 0..4 {
-        out[c] = out[c].clamp(lo[c], hi[c]);
+        let v =
+            wy[0] * row_vals[0] + wy[1] * row_vals[1] + wy[2] * row_vals[2] + wy[3] * row_vals[3];
+        let p11 = pixels[ys[1] + xs[1] + c];
+        let p12 = pixels[ys[1] + xs[2] + c];
+        let p21 = pixels[ys[2] + xs[1] + c];
+        let p22 = pixels[ys[2] + xs[2] + c];
+        let lo = p11.min(p12).min(p21).min(p22);
+        let hi = p11.max(p12).max(p21).max(p22);
+        out[c] = v.clamp(lo, hi);
     }
     out[3] = out[3].clamp(0.0, 1.0);
-    for v in out.iter_mut().take(3) {
-        *v = v.max(0.0);
-    }
+    out[0] = out[0].max(0.0);
+    out[1] = out[1].max(0.0);
+    out[2] = out[2].max(0.0);
     out
+}
+
+#[inline]
+fn sample_catmull_rom_channel(
+    pixels: &[f32],
+    w: usize,
+    h: usize,
+    x: f32,
+    y: f32,
+    ch: usize,
+) -> f32 {
+    let xi = x.floor() as i64;
+    let yi = y.floor() as i64;
+    let (wx, wy) = (
+        catmull_weights(x - xi as f32),
+        catmull_weights(y - yi as f32),
+    );
+    let row_len = w * 4;
+    if xi >= 1 && xi + 2 < w as i64 && yi >= 1 && yi + 2 < h as i64 {
+        let base_x = (xi as usize - 1) * 4 + ch;
+        let y0 = (yi as usize - 1) * row_len + base_x;
+        let r0 = &pixels[y0..y0 + 16 - ch];
+        let r1 = &pixels[y0 + row_len..y0 + row_len + 16 - ch];
+        let r2 = &pixels[y0 + row_len * 2..y0 + row_len * 2 + 16 - ch];
+        let r3 = &pixels[y0 + row_len * 3..y0 + row_len * 3 + 16 - ch];
+        let h0 = wx[0] * r0[0] + wx[1] * r0[4] + wx[2] * r0[8] + wx[3] * r0[12];
+        let h1 = wx[0] * r1[0] + wx[1] * r1[4] + wx[2] * r1[8] + wx[3] * r1[12];
+        let h2 = wx[0] * r2[0] + wx[1] * r2[4] + wx[2] * r2[8] + wx[3] * r2[12];
+        let h3 = wx[0] * r3[0] + wx[1] * r3[4] + wx[2] * r3[8] + wx[3] * r3[12];
+        let v = wy[0] * h0 + wy[1] * h1 + wy[2] * h2 + wy[3] * h3;
+        let lo = r1[4].min(r1[8]).min(r2[4]).min(r2[8]);
+        let hi = r1[4].max(r1[8]).max(r2[4]).max(r2[8]);
+        return v.clamp(lo, hi).max(0.0);
+    }
+    let w_max = (w - 1) as i64;
+    let h_max = (h - 1) as i64;
+    let xs = [
+        (xi - 1).clamp(0, w_max) as usize * 4 + ch,
+        xi.clamp(0, w_max) as usize * 4 + ch,
+        (xi + 1).clamp(0, w_max) as usize * 4 + ch,
+        (xi + 2).clamp(0, w_max) as usize * 4 + ch,
+    ];
+    let ys = [
+        (yi - 1).clamp(0, h_max) as usize * row_len,
+        yi.clamp(0, h_max) as usize * row_len,
+        (yi + 1).clamp(0, h_max) as usize * row_len,
+        (yi + 2).clamp(0, h_max) as usize * row_len,
+    ];
+    let mut row_vals = [0.0f32; 4];
+    for j in 0..4 {
+        let r = &pixels[ys[j]..ys[j] + row_len];
+        row_vals[j] = wx[0] * r[xs[0]] + wx[1] * r[xs[1]] + wx[2] * r[xs[2]] + wx[3] * r[xs[3]];
+    }
+    let v = wy[0] * row_vals[0] + wy[1] * row_vals[1] + wy[2] * row_vals[2] + wy[3] * row_vals[3];
+    let p11 = pixels[ys[1] + xs[1]];
+    let p12 = pixels[ys[1] + xs[2]];
+    let p21 = pixels[ys[2] + xs[1]];
+    let p22 = pixels[ys[2] + xs[2]];
+    let lo = p11.min(p12).min(p21).min(p22);
+    let hi = p11.max(p12).max(p21).max(p22);
+    v.clamp(lo, hi).max(0.0)
+}
+
+/// **双三次采样**（预乘 RGBA 直接插值 + 2×2 内圈钳制）。
+pub fn sample_catmull_rom(buffer: &Buffer, x: f32, y: f32) -> [f32; 4] {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if w == 0 || h == 0 {
+        return [0.0; 4];
+    }
+    sample_catmull_rom_slice(buffer.pixels(), w, h, x, y)
 }
 
 /// **逆映射遍历器**：对输出画布每个像素用 `map` 求源坐标并采样写回。
@@ -2511,10 +2750,24 @@ pub fn warp_buffer(buffer: &mut Buffer, map: impl Fn(f32, f32) -> (f32, f32) + S
     if w == 0 || h == 0 {
         return;
     }
-    let snapshot: Vec<f32> = buffer.pixels().to_vec();
-    let (ox, oy) = buffer.origin();
-    let reader = Buffer::from_f32_vec(ox, oy, w, h, snapshot)
-        .expect("warp_buffer：快照尺寸与原 Buffer 一致");
+    thread_local! {
+        static WARP_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut snapshot = WARP_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    snapshot.clear();
+    snapshot.extend_from_slice(buffer.pixels());
+    struct WarpScratchGuard(Vec<f32>);
+    impl Drop for WarpScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                WARP_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let guard = WarpScratchGuard(snapshot);
+    let src_pixels: &[f32] = &guard.0;
     let (wu, hu) = (w as usize, h as usize);
     let max_x = (w - 1) as f32;
     let max_y = (h - 1) as f32;
@@ -2527,7 +2780,7 @@ pub fn warp_buffer(buffer: &mut Buffer, map: impl Fn(f32, f32) -> (f32, f32) + S
                 let pixel = if sx < 0.0 || sy < 0.0 || sx > max_x || sy > max_y {
                     [0.0; 4]
                 } else {
-                    sample_catmull_rom(&reader, sx, sy)
+                    sample_catmull_rom_slice(src_pixels, wu, hu, sx, sy)
                 };
                 px.copy_from_slice(&pixel);
             }
@@ -2711,10 +2964,24 @@ fn merged_geo_warp(
     let scale = geo_auto_crop_scale(quad, lens, frame);
     let (cx, cy) = (frame.0 / 2.0, frame.1 / 2.0);
     let (v1, v2) = (2.0 * lens.vignette_strength, 0.5 * lens.vignette_strength);
-    let snapshot: Vec<f32> = buffer.pixels().to_vec();
-    let (ox, oy) = buffer.origin();
-    let reader = Buffer::from_f32_vec(ox, oy, w, h, snapshot)
-        .expect("merged_geo_warp：快照尺寸与原 Buffer 一致");
+    thread_local! {
+        static GEO_WARP_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut snapshot = GEO_WARP_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    snapshot.clear();
+    snapshot.extend_from_slice(buffer.pixels());
+    struct GeoScratchGuard(Vec<f32>);
+    impl Drop for GeoScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                GEO_WARP_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let guard = GeoScratchGuard(snapshot);
+    let src_pixels: &[f32] = &guard.0;
     let bbox = buffer.bbox();
     let (fox, foy) = (bbox.x as f32, bbox.y as f32);
     let (wu, hu) = (w as usize, h as usize);
@@ -2722,6 +2989,8 @@ fn merged_geo_warp(
     let max_y = (h - 1) as f32;
     let in_window = |sx: f32, sy: f32| sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y;
     let row_len = wu * 4;
+    let tca_r_active = lens.tca_r != 1.0;
+    let tca_b_active = lens.tca_b != 1.0;
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
             let dy = foy + (y0 + ry) as f32;
@@ -2733,23 +3002,37 @@ fn merged_geo_warp(
                     px.copy_from_slice(&[0.0; 4]);
                     continue;
                 }
-                let base = sample_catmull_rom(&reader, lx, ly);
+                let base = sample_catmull_rom_slice(src_pixels, wu, hu, lx, ly);
                 let gain = 1.0 / (1.0 + v1 * r2 + v2 * r2 * r2);
-                let sample_channel = |ch: usize, tca: f32| {
-                    if tca == 1.0 {
-                        base[ch]
+                let r_val = if !tca_r_active {
+                    base[0]
+                } else {
+                    let (sx, sy) = (
+                        cx + (gx - cx) * lens.tca_r - fox,
+                        cy + (gy - cy) * lens.tca_r - foy,
+                    );
+                    if in_window(sx, sy) {
+                        sample_catmull_rom_channel(src_pixels, wu, hu, sx, sy, 0)
                     } else {
-                        let (sx, sy) = (cx + (gx - cx) * tca - fox, cy + (gy - cy) * tca - foy);
-                        if in_window(sx, sy) {
-                            sample_catmull_rom(&reader, sx, sy)[ch]
-                        } else {
-                            0.0
-                        }
+                        0.0
                     }
                 };
-                px[0] = (sample_channel(0, lens.tca_r) * gain).max(0.0);
+                let b_val = if !tca_b_active {
+                    base[2]
+                } else {
+                    let (sx, sy) = (
+                        cx + (gx - cx) * lens.tca_b - fox,
+                        cy + (gy - cy) * lens.tca_b - foy,
+                    );
+                    if in_window(sx, sy) {
+                        sample_catmull_rom_channel(src_pixels, wu, hu, sx, sy, 2)
+                    } else {
+                        0.0
+                    }
+                };
+                px[0] = (r_val * gain).max(0.0);
                 px[1] = (base[1] * gain).max(0.0);
-                px[2] = (sample_channel(2, lens.tca_b) * gain).max(0.0);
+                px[2] = (b_val * gain).max(0.0);
                 px[3] = base[3];
             }
         }
@@ -2851,17 +3134,39 @@ fn geo_displacement_bound(
 fn box_blur_scalar_horiz_band(band: &mut [f32], w: usize, r: i64, inv_window: f32) {
     let mut row = vec![0.0f32; w];
     let w_max = w as i64 - 1;
+    let ru = r as usize;
+    let mid_end = w.saturating_sub(ru + 1);
     for dst_row in band.chunks_exact_mut(w) {
         row.copy_from_slice(dst_row);
         let mut acc = 0.0f32;
         for offset in -r..=r {
             acc += row[offset.clamp(0, w_max) as usize];
         }
-        for x in 0..w {
-            dst_row[x] = acc * inv_window;
-            if (x as i64) < w_max {
-                acc -= row[(x as i64 - r).clamp(0, w_max) as usize];
-                acc += row[(x as i64 + r + 1).clamp(0, w_max) as usize];
+        if ru < mid_end {
+            for x in 0..ru {
+                dst_row[x] = acc * inv_window;
+                acc -= row[0];
+                acc += row[(x + ru + 1).min(w - 1)];
+            }
+            for x in ru..mid_end {
+                dst_row[x] = acc * inv_window;
+                acc -= row[x - ru];
+                acc += row[x + ru + 1];
+            }
+            for x in mid_end..w {
+                dst_row[x] = acc * inv_window;
+                if (x as i64) < w_max {
+                    acc -= row[(x as i64 - r).clamp(0, w_max) as usize];
+                    acc += row[w - 1];
+                }
+            }
+        } else {
+            for x in 0..w {
+                dst_row[x] = acc * inv_window;
+                if (x as i64) < w_max {
+                    acc -= row[(x as i64 - r).clamp(0, w_max) as usize];
+                    acc += row[(x as i64 + r + 1).clamp(0, w_max) as usize];
+                }
             }
         }
     }
@@ -2904,7 +3209,24 @@ fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     }
 
     // Vertical pass: row-major sliding accumulator driven by AVX2 row kernels (sequential cache access).
-    let snapshot = data[..w * h].to_vec();
+    thread_local! {
+        static SCALAR_VERT_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut snapshot_vec = SCALAR_VERT_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    snapshot_vec.clear();
+    snapshot_vec.extend_from_slice(&data[..w * h]);
+    struct ScalarVertGuard(Vec<f32>);
+    impl Drop for ScalarVertGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 8 * 1024 * 1024 {
+                v.clear();
+                SCALAR_VERT_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let snapshot_guard = ScalarVertGuard(snapshot_vec);
+    let snapshot: &[f32] = &snapshot_guard.0;
     let h_max = h as i64 - 1;
     let mut acc = vec![0.0f32; w];
     for offset in -r..=r {
@@ -2954,12 +3276,38 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
     }
 
     // Reuse mean_ii in-place for `a` and mean_i in-place for `b` (saves 2 full-frame allocations).
-    for (mi, mii) in mean_i.iter_mut().zip(mean_ii.iter_mut()) {
-        let m = *mi;
-        let var = (*mii - m * m).max(0.0);
-        let a_val = var / (var + epsilon);
-        *mii = a_val;
-        *mi = m * (1.0 - a_val);
+    #[cfg(not(target_arch = "wasm32"))]
+    let gf_workers = if n >= crate::rows::PARALLEL_MIN_PIXELS {
+        crate::render::workers(None).min(crate::rows::MAX_WORKERS)
+    } else {
+        1
+    };
+    #[cfg(target_arch = "wasm32")]
+    let gf_workers = 1usize;
+
+    if gf_workers > 1 {
+        let chunk = n.div_ceil(gf_workers);
+        std::thread::scope(|scope| {
+            for (mi_c, mii_c) in mean_i.chunks_mut(chunk).zip(mean_ii.chunks_mut(chunk)) {
+                scope.spawn(move || {
+                    for (mi, mii) in mi_c.iter_mut().zip(mii_c.iter_mut()) {
+                        let m = *mi;
+                        let var = (*mii - m * m).max(0.0);
+                        let a_val = var / (var + epsilon);
+                        *mii = a_val;
+                        *mi = m * (1.0 - a_val);
+                    }
+                });
+            }
+        });
+    } else {
+        for (mi, mii) in mean_i.iter_mut().zip(mean_ii.iter_mut()) {
+            let m = *mi;
+            let var = (*mii - m * m).max(0.0);
+            let a_val = var / (var + epsilon);
+            *mii = a_val;
+            *mi = m * (1.0 - a_val);
+        }
     }
     let a = &mut mean_ii;
     let b = &mut mean_i;
@@ -2983,7 +3331,29 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
         box_blur_scalar(b, w, h, radius);
     }
 
-    if blend >= 1.0 {
+    if gf_workers > 1 {
+        let chunk = n.div_ceil(gf_workers);
+        std::thread::scope(|scope| {
+            for ((yc, ac), bc) in y
+                .chunks_mut(chunk)
+                .zip(a.chunks(chunk))
+                .zip(b.chunks(chunk))
+            {
+                scope.spawn(move || {
+                    if blend >= 1.0 {
+                        for ((yv, &av), &bv) in yc.iter_mut().zip(ac.iter()).zip(bc.iter()) {
+                            *yv = av * *yv + bv;
+                        }
+                    } else {
+                        for ((yv, &av), &bv) in yc.iter_mut().zip(ac.iter()).zip(bc.iter()) {
+                            let filtered = av * *yv + bv;
+                            *yv += blend * (filtered - *yv);
+                        }
+                    }
+                });
+            }
+        });
+    } else if blend >= 1.0 {
         for ((yv, &av), &bv) in y.iter_mut().zip(a.iter()).zip(b.iter()) {
             *yv = av * *yv + bv;
         }
@@ -3009,9 +3379,25 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     }
     let (wu, hu) = (w as usize, h as usize);
     let n = wu * hu;
-    let mut y = vec![0.0f32; n];
-    let mut cb = vec![0.0f32; n];
-    let mut cr = vec![0.0f32; n];
+    thread_local! {
+        static DENOISE_YCBCR_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut ycbcr_vec = DENOISE_YCBCR_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    ycbcr_vec.clear();
+    ycbcr_vec.resize(n * 3, 0.0);
+    struct DenoiseYcbcrGuard(Vec<f32>);
+    impl Drop for DenoiseYcbcrGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 24 * 1024 * 1024 {
+                v.clear();
+                DENOISE_YCBCR_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let mut ycbcr_guard = DenoiseYcbcrGuard(ycbcr_vec);
+    let (y, cb_cr) = ycbcr_guard.0.split_at_mut(n);
+    let (cb, cr) = cb_cr.split_at_mut(n);
 
     // Fused RGBA -> √Linear -> YCbCr encode (eliminates r, g, b, alpha intermediate buffers).
     const INV_0886: f32 = 0.5 / 0.886;
@@ -3048,9 +3434,9 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
             let bands = crate::rows::split_bands(h, workers);
             if bands.len() > 1 {
                 let src_all = buffer.pixels();
-                let mut rest_y = y.as_mut_slice();
-                let mut rest_cb = cb.as_mut_slice();
-                let mut rest_cr = cr.as_mut_slice();
+                let mut rest_y = &mut *y;
+                let mut rest_cb = &mut *cb;
+                let mut rest_cr = &mut *cr;
                 let mut jobs = Vec::with_capacity(bands.len());
                 for &(y0, band_rows) in &bands {
                     let count = band_rows as usize * wu;
@@ -3081,7 +3467,7 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     let did_parallel_encode = false;
 
     if !did_parallel_encode {
-        encode_chunk(buffer.pixels(), &mut y, &mut cb, &mut cr);
+        encode_chunk(buffer.pixels(), y, cb, cr);
     }
 
     let chroma_r = (color * 12.0).round() as u32;
@@ -3094,17 +3480,17 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
         if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
             std::thread::scope(|scope| {
                 let h_cb = if chroma_r > 0 {
-                    Some(scope.spawn(|| box_blur_scalar(&mut cb, w, h, chroma_r)))
+                    Some(scope.spawn(|| box_blur_scalar(cb, w, h, chroma_r)))
                 } else {
                     None
                 };
                 let h_cr = if chroma_r > 0 {
-                    Some(scope.spawn(|| box_blur_scalar(&mut cr, w, h, chroma_r)))
+                    Some(scope.spawn(|| box_blur_scalar(cr, w, h, chroma_r)))
                 } else {
                     None
                 };
                 if luminance > 0.0 {
-                    guided_filter_self_blend(&mut y, w, h, luma_r, epsilon, luminance);
+                    guided_filter_self_blend(y, w, h, luma_r, epsilon, luminance);
                 }
                 if let Some(handle) = h_cb {
                     let _ = handle.join();
@@ -3115,29 +3501,29 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
             });
         } else {
             if luminance > 0.0 {
-                guided_filter_self_blend(&mut y, w, h, luma_r, epsilon, luminance);
+                guided_filter_self_blend(y, w, h, luma_r, epsilon, luminance);
             }
             if chroma_r > 0 {
-                box_blur_scalar(&mut cb, w, h, chroma_r);
-                box_blur_scalar(&mut cr, w, h, chroma_r);
+                box_blur_scalar(cb, w, h, chroma_r);
+                box_blur_scalar(cr, w, h, chroma_r);
             }
         }
     }
     #[cfg(target_arch = "wasm32")]
     {
         if luminance > 0.0 {
-            guided_filter_self_blend(&mut y, w, h, luma_r, epsilon, luminance);
+            guided_filter_self_blend(y, w, h, luma_r, epsilon, luminance);
         }
         if chroma_r > 0 {
-            box_blur_scalar(&mut cb, w, h, chroma_r);
-            box_blur_scalar(&mut cr, w, h, chroma_r);
+            box_blur_scalar(cb, w, h, chroma_r);
+            box_blur_scalar(cr, w, h, chroma_r);
         }
     }
 
     // Parallel YCbCr -> Linear RGBA decode (alpha preserved in-place from buffer.pixels()).
-    let y_ref = y.as_slice();
-    let cb_ref = cb.as_slice();
-    let cr_ref = cr.as_slice();
+    let y_ref: &[f32] = &*y;
+    let cb_ref: &[f32] = &*cb;
+    let cr_ref: &[f32] = &*cr;
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         let start = y0 * wu;
         for (i, px) in band.chunks_exact_mut(4).enumerate() {
@@ -3165,10 +3551,7 @@ fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
         if alpha <= 0.0 {
             continue;
         }
-        let dark = (pixel[0] / alpha)
-            .min(pixel[1] / alpha)
-            .min(pixel[2] / alpha)
-            .clamp(0.0, 1.0);
+        let dark = (pixel[0].min(pixel[1]).min(pixel[2]) / alpha).clamp(0.0, 1.0);
         let bin = ((dark * (BINS - 1) as f32) as usize).min(BINS - 1);
         hist[bin] += 1;
         total += 1;
@@ -3194,12 +3577,11 @@ fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
         if alpha <= 0.0 {
             continue;
         }
-        let straight = [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha];
-        let dark = straight[0].min(straight[1]).min(straight[2]);
-        if dark >= thresh {
-            for (slot, value) in air.iter_mut().zip(straight.iter()) {
-                *slot += value;
-            }
+        if pixel[0].min(pixel[1]).min(pixel[2]) >= thresh * alpha {
+            let inv_a = 1.0 / alpha;
+            air[0] += pixel[0] * inv_a;
+            air[1] += pixel[1] * inv_a;
+            air[2] += pixel[2] * inv_a;
             count += 1;
         }
     }
@@ -3353,13 +3735,33 @@ pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
     let Some((mut cur_y0, mut cur_y1)) = nonzero_row_span(buffer.pixels(), w * 4, h) else {
         return;
     };
+    thread_local! {
+        static BOX_BLUR_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     let r = radius as usize;
-    let mut snapshot = Vec::new();
+    let snapshot = BOX_BLUR_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    struct BoxBlurScratchGuard(Vec<f32>);
+    impl Drop for BoxBlurScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                BOX_BLUR_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let mut snapshot_guard = BoxBlurScratchGuard(snapshot);
     for _ in 0..passes {
         blur_horizontal_range(buffer, radius, cur_y0, cur_y1 + 1);
         let next_y0 = cur_y0.saturating_sub(r);
         let next_y1 = (cur_y1 + r).min(h - 1);
-        blur_vertical_with_scratch_range(buffer, radius, &mut snapshot, next_y0, next_y1 + 1);
+        blur_vertical_with_scratch_range(
+            buffer,
+            radius,
+            &mut snapshot_guard.0,
+            next_y0,
+            next_y1 + 1,
+        );
         cur_y0 = next_y0;
         cur_y1 = next_y1;
     }

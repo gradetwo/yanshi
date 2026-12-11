@@ -7,8 +7,9 @@ use yanshi_render::buffer::Buffer;
 use yanshi_render::filter::{
     black_and_white_with_ranges, brightness_contrast, clarity_adjustment, color_balance, color_lut,
     curves, dehaze, denoise, edge_detect, estimate_atmospheric_light, gaussian_blur,
-    gaussian_blur_rgba8, gradient_map, hsl_with_ranges, levels, pixelate, radial_blur, relief,
-    selective_color, shadows_highlights, split_toning, HslRangeOffset,
+    gaussian_blur_rgba8, glow, gradient_map, high_pass, hsl_with_ranges, lens_correction, levels,
+    motion_blur, pixelate, radial_blur, relief, selective_color, shadows_highlights, sharpen,
+    split_toning, vignette, HslRangeOffset,
 };
 use yanshi_render::geometry::{
     ellipse_coverage_clipped, polygon_coverage_clipped, rings_coverage_clipped,
@@ -502,4 +503,78 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(bytes);
     });
     println!("BENCH png_encode_1920x1080: {png_enc_ms:.2} ms");
+
+    // 36. vignette (1920x1080)
+    let vig_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        vignette(&mut buf, 0.75, 0.45, 0.5, (1920.0, 1080.0));
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH vignette_1920x1080: {vig_ms:.2} ms");
+
+    // 37. motion_blur (1920x1080, samples=16)
+    let mb_ms = measure_min_ms(3, || {
+        let mut buf = base_1080p.clone();
+        motion_blur(&mut buf, 30.0, 24.0, 16);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH motion_blur_1920x1080_s16: {mb_ms:.2} ms");
+
+    // 38. glow (1920x1080)
+    let glow_ms = measure_min_ms(3, || {
+        let mut buf = base_1080p.clone();
+        glow(&mut buf, 0.4, 12, 1.2);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH glow_1920x1080: {glow_ms:.2} ms");
+
+    // 39. sharpen (1920x1080)
+    let shp_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        sharpen(&mut buf, 1.5, 3);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH sharpen_1920x1080: {shp_ms:.2} ms");
+
+    // 40. high_pass (1920x1080)
+    let hp_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        high_pass(&mut buf, 8);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH high_pass_1920x1080: {hp_ms:.2} ms");
+
+    // 41. lens_correction (1920x1080, warp_buffer + Catmull-Rom)
+    let lc_ms = measure_min_ms(3, || {
+        let mut buf = base_1080p.clone();
+        lens_correction(
+            &mut buf,
+            -0.25,
+            0.1,
+            0.02,
+            -0.02,
+            0.3,
+            false,
+            (1920.0, 1080.0),
+        );
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH lens_correction_1920x1080: {lc_ms:.2} ms");
+
+    // 42. to_rgba8 (1920x1080 with background)
+    let to8_ms = measure_min_ms(5, || {
+        let out = base_1080p.to_rgba8(Some([255, 255, 255, 255]));
+        std::hint::black_box(out);
+    });
+    println!("BENCH to_rgba8_1920x1080: {to8_ms:.2} ms");
+
+    // 43. Buffer::composite (1920x1080 Normal)
+    let mut comp_src = Buffer::new(0, 0, 1920, 1080);
+    fill_buf(&mut comp_src, 0xFACE_B00C);
+    let comp_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.composite(&comp_src, BlendMode::Normal, 0.75);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH composite_1920x1080_normal: {comp_ms:.2} ms");
 }

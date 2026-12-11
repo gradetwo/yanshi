@@ -675,6 +675,96 @@ fn composite_within(
     opacity: f32,
     area: &yanshi_core::Bbox,
 ) {
+    let factor = opacity.clamp(0.0, 1.0);
+    if factor <= 0.0 || area.w <= 0.0 || area.h <= 0.0 {
+        return;
+    }
+    let step = dst.step() as i64;
+    if src.step() == dst.step() && step > 0 {
+        let dst_box = dst.bbox();
+        let src_box = src.bbox();
+        let dx_src = src_box.x as i64 - dst_box.x as i64;
+        let dy_src = src_box.y as i64 - dst_box.y as i64;
+        if dx_src % step == 0 && dy_src % step == 0 {
+            let ax0 = ((area.x.floor() as i64 - dst_box.x as i64).div_euclid(step)).max(0);
+            let ay0 = ((area.y.floor() as i64 - dst_box.y as i64).div_euclid(step)).max(0);
+            let ax1 = ((((area.x + area.w).ceil() as i64 - dst_box.x as i64) + step - 1)
+                .div_euclid(step))
+            .min(dst.width() as i64);
+            let ay1 = ((((area.y + area.h).ceil() as i64 - dst_box.y as i64) + step - 1)
+                .div_euclid(step))
+            .min(dst.height() as i64);
+            let off_x = dx_src / step;
+            let off_y = dy_src / step;
+            let x0 = ax0.max(off_x);
+            let y0 = ay0.max(off_y);
+            let x1 = ax1.min(off_x + src.width() as i64);
+            let y1 = ay1.min(off_y + src.height() as i64);
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            let cols = (x1 - x0) as usize;
+            let rows = (y1 - y0) as usize;
+            let dst_w = dst.width() as usize;
+            let src_w = src.width() as usize;
+            let dst_x0 = x0 as usize;
+            let src_x0 = (x0 - off_x) as usize;
+            let src_y0 = (y0 - off_y) as usize;
+            let dst_y0 = y0 as usize;
+            let row_floats = cols * 4;
+            let dst_row_len = dst_w * 4;
+            let src_row_len = src_w * 4;
+            let src_pixels = src.pixels();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && cols * rows >= crate::rows::PARALLEL_MIN_PIXELS {
+                    let bands = crate::rows::split_bands(rows as u32, workers);
+                    if bands.len() > 1 {
+                        let mut rest = &mut dst.pixels_mut()
+                            [dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len];
+                        let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                        for (rel_y, band_rows) in &bands {
+                            let (head, tail) = rest.split_at_mut(*band_rows as usize * dst_row_len);
+                            jobs.push((*rel_y as usize, head));
+                            rest = tail;
+                        }
+                        std::thread::scope(|scope| {
+                            for (rel_y, dst_band) in jobs {
+                                scope.spawn(move || {
+                                    let band_rows = dst_band.len() / dst_row_len;
+                                    for r in 0..band_rows {
+                                        let sy = src_y0 + rel_y + r;
+                                        let s_off = sy * src_row_len + src_x0 * 4;
+                                        let d_off = r * dst_row_len + dst_x0 * 4;
+                                        crate::simd::composite_blend_row(
+                                            &mut dst_band[d_off..d_off + row_floats],
+                                            &src_pixels[s_off..s_off + row_floats],
+                                            factor,
+                                            mode,
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
+            let dst_pixels = dst.pixels_mut();
+            for r in 0..rows {
+                let s_off = (src_y0 + r) * src_row_len + src_x0 * 4;
+                let d_off = (dst_y0 + r) * dst_row_len + dst_x0 * 4;
+                crate::simd::composite_blend_row(
+                    &mut dst_pixels[d_off..d_off + row_floats],
+                    &src_pixels[s_off..s_off + row_floats],
+                    factor,
+                    mode,
+                );
+            }
+            return;
+        }
+    }
     let mut sub = dst.crop(area);
     if sub.is_empty() {
         return;
