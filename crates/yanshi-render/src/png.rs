@@ -306,69 +306,81 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
         raw.truncate(total_pixels);
         return Some(raw);
     }
-    let mut pixels: Vec<u8> = Vec::with_capacity(total_pixels);
-    let zero_prev: Vec<u8> = vec![0u8; stride];
     for row in 0..height as usize {
         let filter = raw[row * (stride + 1)];
         let start = row * (stride + 1) + 1;
-        let src = &raw[start..start + stride];
-        let prev_start = row.saturating_sub(1) * stride;
         let cur_start = row * stride;
-        pixels.extend_from_slice(src);
-        let (prev_slice, line) = pixels.split_at_mut(cur_start);
-        let previous: &[u8] = if row == 0 {
-            &zero_prev
+        raw.copy_within(start..start + stride, cur_start);
+        if row == 0 {
+            let line = &mut raw[..stride];
+            match filter {
+                0 | 2 => {}
+                1 | 4 => {
+                    for i in channels..stride {
+                        line[i] = line[i].wrapping_add(line[i - channels]);
+                    }
+                }
+                3 => {
+                    for i in channels..stride {
+                        line[i] = line[i].wrapping_add(line[i - channels] >> 1);
+                    }
+                }
+                _ => return None,
+            }
         } else {
-            &prev_slice[prev_start..]
-        };
-        match filter {
-            0 => {}
-            1 => {
-                for i in channels..stride {
-                    line[i] = line[i].wrapping_add(line[i - channels]);
+            let (prev_slice, tail) = raw.split_at_mut(cur_start);
+            let previous = &prev_slice[cur_start - stride..];
+            let line = &mut tail[..stride];
+            match filter {
+                0 => {}
+                1 => {
+                    for i in channels..stride {
+                        line[i] = line[i].wrapping_add(line[i - channels]);
+                    }
                 }
+                2 => {
+                    for i in 0..stride {
+                        line[i] = line[i].wrapping_add(previous[i]);
+                    }
+                }
+                3 => {
+                    for i in 0..channels {
+                        line[i] = line[i].wrapping_add(previous[i] >> 1);
+                    }
+                    for i in channels..stride {
+                        let pred =
+                            ((u16::from(line[i - channels]) + u16::from(previous[i])) >> 1) as u8;
+                        line[i] = line[i].wrapping_add(pred);
+                    }
+                }
+                4 => {
+                    for i in 0..channels {
+                        line[i] = line[i].wrapping_add(previous[i]);
+                    }
+                    for i in channels..stride {
+                        let a = line[i - channels];
+                        let b = previous[i];
+                        let c = previous[i - channels];
+                        let p = i32::from(a) + i32::from(b) - i32::from(c);
+                        let pa = (p - i32::from(a)).abs();
+                        let pb = (p - i32::from(b)).abs();
+                        let pc = (p - i32::from(c)).abs();
+                        let predictor = if pa <= pb && pa <= pc {
+                            a
+                        } else if pb <= pc {
+                            b
+                        } else {
+                            c
+                        };
+                        line[i] = line[i].wrapping_add(predictor);
+                    }
+                }
+                _ => return None,
             }
-            2 => {
-                for i in 0..stride {
-                    line[i] = line[i].wrapping_add(previous[i]);
-                }
-            }
-            3 => {
-                for i in 0..channels {
-                    line[i] = line[i].wrapping_add(previous[i] >> 1);
-                }
-                for i in channels..stride {
-                    let pred =
-                        ((u16::from(line[i - channels]) + u16::from(previous[i])) >> 1) as u8;
-                    line[i] = line[i].wrapping_add(pred);
-                }
-            }
-            4 => {
-                for i in 0..channels {
-                    line[i] = line[i].wrapping_add(previous[i]);
-                }
-                for i in channels..stride {
-                    let a = line[i - channels];
-                    let b = previous[i];
-                    let c = previous[i - channels];
-                    let p = i32::from(a) + i32::from(b) - i32::from(c);
-                    let pa = (p - i32::from(a)).abs();
-                    let pb = (p - i32::from(b)).abs();
-                    let pc = (p - i32::from(c)).abs();
-                    let predictor = if pa <= pb && pa <= pc {
-                        a
-                    } else if pb <= pc {
-                        b
-                    } else {
-                        c
-                    };
-                    line[i] = line[i].wrapping_add(predictor);
-                }
-            }
-            _ => return None,
         }
     }
-    Some(pixels)
+    raw.truncate(total_pixels);
+    Some(raw)
 }
 
 /// 解码 PNG（8 位 RGB/RGBA），返回 (宽, 高, RGBA 字节)。

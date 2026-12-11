@@ -733,12 +733,16 @@ unsafe fn fill_rgba_f32_avx2(pixels: &mut [f32], pixel: LinearRgba) {
 enum FastBlendOp {
     Multiply,
     Screen,
+    Overlay,
     Darken,
     Lighten,
     Add,
     Subtract,
     Difference,
     Exclusion,
+    HardLight,
+    LinearLight,
+    PinLight,
 }
 
 /// Premultiplied compositing for a contiguous row of RGBA `f32` pixels under any [`BlendMode`].
@@ -760,12 +764,16 @@ pub fn composite_blend_row(dst: &mut [f32], src: &[f32], factor: f32, mode: Blen
         }
         BlendMode::Multiply => Some(FastBlendOp::Multiply),
         BlendMode::Screen => Some(FastBlendOp::Screen),
+        BlendMode::Overlay => Some(FastBlendOp::Overlay),
         BlendMode::Darken => Some(FastBlendOp::Darken),
         BlendMode::Lighten => Some(FastBlendOp::Lighten),
         BlendMode::Add => Some(FastBlendOp::Add),
         BlendMode::Subtract => Some(FastBlendOp::Subtract),
         BlendMode::Difference => Some(FastBlendOp::Difference),
         BlendMode::Exclusion => Some(FastBlendOp::Exclusion),
+        BlendMode::HardLight => Some(FastBlendOp::HardLight),
+        BlendMode::LinearLight => Some(FastBlendOp::LinearLight),
+        BlendMode::PinLight => Some(FastBlendOp::PinLight),
         _ => None,
     };
     if let Some(op) = fast_op {
@@ -826,12 +834,34 @@ fn composite_fast_blend_row_scalar(dst: &mut [f32], src: &[f32], factor: f32, op
             let mid = match op {
                 FastBlendOp::Multiply => bc * sc,
                 FastBlendOp::Screen => sa * bc + ba * sc - bc * sc,
+                FastBlendOp::Overlay => {
+                    if 2.0 * bc <= ba {
+                        2.0 * bc * sc
+                    } else {
+                        sa * ba - 2.0 * (ba - bc) * (sa - sc)
+                    }
+                }
                 FastBlendOp::Darken => (sa * bc).min(ba * sc),
                 FastBlendOp::Lighten => (sa * bc).max(ba * sc),
                 FastBlendOp::Add => (sa * bc + ba * sc).min(sa * ba),
                 FastBlendOp::Subtract => (sa * bc - ba * sc).max(0.0),
                 FastBlendOp::Difference => (sa * bc - ba * sc).abs(),
                 FastBlendOp::Exclusion => sa * bc + ba * sc - 2.0 * bc * sc,
+                FastBlendOp::HardLight => {
+                    if 2.0 * sc <= sa {
+                        2.0 * bc * sc
+                    } else {
+                        sa * ba - 2.0 * (ba - bc) * (sa - sc)
+                    }
+                }
+                FastBlendOp::LinearLight => (bc * sa + 2.0 * sc * ba - sa * ba).clamp(0.0, sa * ba),
+                FastBlendOp::PinLight => {
+                    if 2.0 * sc <= sa {
+                        (bc * sa).min(2.0 * sc * ba)
+                    } else {
+                        (bc * sa).max(2.0 * sc * ba - sa * ba)
+                    }
+                }
             };
             d[ch] = inv_ba * s_c + inv_sa * b_c + mid;
         }
@@ -881,6 +911,18 @@ unsafe fn composite_fast_blend_row_avx2(
                     let t3 = _mm256_mul_ps(bc, sc);
                     _mm256_sub_ps(_mm256_add_ps(t1, t2), t3)
                 }
+                FastBlendOp::Overlay => {
+                    let lo = _mm256_mul_ps(v_two, _mm256_mul_ps(bc, sc));
+                    let hi = _mm256_sub_ps(
+                        _mm256_mul_ps(sa, ba),
+                        _mm256_mul_ps(
+                            v_two,
+                            _mm256_mul_ps(_mm256_sub_ps(ba, bc), _mm256_sub_ps(sa, sc)),
+                        ),
+                    );
+                    let mask = _mm256_cmp_ps(_mm256_mul_ps(v_two, bc), ba, _CMP_LE_OQ);
+                    _mm256_blendv_ps(hi, lo, mask)
+                }
                 FastBlendOp::Darken => _mm256_min_ps(_mm256_mul_ps(sa, bc), _mm256_mul_ps(ba, sc)),
                 FastBlendOp::Lighten => _mm256_max_ps(_mm256_mul_ps(sa, bc), _mm256_mul_ps(ba, sc)),
                 FastBlendOp::Add => _mm256_min_ps(
@@ -900,6 +942,37 @@ unsafe fn composite_fast_blend_row_avx2(
                     let t2 = _mm256_mul_ps(ba, sc);
                     let t3 = _mm256_mul_ps(v_two, _mm256_mul_ps(bc, sc));
                     _mm256_sub_ps(_mm256_add_ps(t1, t2), t3)
+                }
+                FastBlendOp::HardLight => {
+                    let lo = _mm256_mul_ps(v_two, _mm256_mul_ps(bc, sc));
+                    let hi = _mm256_sub_ps(
+                        _mm256_mul_ps(sa, ba),
+                        _mm256_mul_ps(
+                            v_two,
+                            _mm256_mul_ps(_mm256_sub_ps(ba, bc), _mm256_sub_ps(sa, sc)),
+                        ),
+                    );
+                    let mask = _mm256_cmp_ps(_mm256_mul_ps(v_two, sc), sa, _CMP_LE_OQ);
+                    _mm256_blendv_ps(hi, lo, mask)
+                }
+                FastBlendOp::LinearLight => {
+                    let saba = _mm256_mul_ps(sa, ba);
+                    let val = _mm256_sub_ps(
+                        _mm256_add_ps(
+                            _mm256_mul_ps(bc, sa),
+                            _mm256_mul_ps(v_two, _mm256_mul_ps(sc, ba)),
+                        ),
+                        saba,
+                    );
+                    _mm256_min_ps(_mm256_max_ps(val, v_zero), saba)
+                }
+                FastBlendOp::PinLight => {
+                    let bcsa = _mm256_mul_ps(bc, sa);
+                    let two_scba = _mm256_mul_ps(v_two, _mm256_mul_ps(sc, ba));
+                    let lo = _mm256_min_ps(bcsa, two_scba);
+                    let hi = _mm256_max_ps(bcsa, _mm256_sub_ps(two_scba, _mm256_mul_ps(sa, ba)));
+                    let mask = _mm256_cmp_ps(_mm256_mul_ps(v_two, sc), sa, _CMP_LE_OQ);
+                    _mm256_blendv_ps(hi, lo, mask)
                 }
             };
 

@@ -1039,6 +1039,7 @@ impl Buffer {
         let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
         let last_lx = (ix1 - 1 - self.origin_x) / step;
         let last_ly = (iy1 - 1 - self.origin_y) / step;
+        let decode_table = crate::color::srgb_decode_table();
         for ly in first_ly..=last_ly {
             let doc_y = self.origin_y + ly * step;
             let row = doc_y - y;
@@ -1055,7 +1056,7 @@ impl Buffer {
                     rgba8[index + 2],
                     rgba8[index + 3],
                 ];
-                let mut pixel = crate::color::u8x4_to_linear_premul(bytes);
+                let mut pixel = crate::color::u8x4_to_linear_premul_with_table(decode_table, bytes);
                 for value in pixel.iter_mut() {
                     *value *= factor;
                 }

@@ -577,4 +577,28 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(&buf);
     });
     println!("BENCH composite_1920x1080_normal: {comp_ms:.2} ms");
+
+    // 44. Buffer::composite Overlay (1920x1080)
+    let ov_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.composite(&comp_src, BlendMode::Overlay, 0.8);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH composite_1920x1080_overlay: {ov_ms:.2} ms");
+
+    // 45. Buffer::composite HardLight (1920x1080)
+    let hl_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.composite(&comp_src, BlendMode::HardLight, 0.8);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH composite_1920x1080_hardlight: {hl_ms:.2} ms");
+
+    // 46. Buffer::composite LinearLight (1920x1080)
+    let ll_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.composite(&comp_src, BlendMode::LinearLight, 0.8);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH composite_1920x1080_linearlight: {ll_ms:.2} ms");
 }

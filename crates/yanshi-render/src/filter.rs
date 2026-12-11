@@ -1023,18 +1023,19 @@ pub fn saturation(buffer: &mut Buffer, amount: f32) {
     }
     for_each_straight_color(buffer, |color| {
         let luma = LUMA[0] * color[0] + LUMA[1] * color[1] + LUMA[2] * color[2];
-        for value in color.iter_mut() {
-            *value = (luma + (*value - luma) * amount).clamp(0.0, 1.0);
-        }
+        let base = luma * (1.0 - amount);
+        color[0] = (base + color[0] * amount).clamp(0.0, 1.0);
+        color[1] = (base + color[1] * amount).clamp(0.0, 1.0);
+        color[2] = (base + color[2] * amount).clamp(0.0, 1.0);
     });
 }
 
 /// 反相（在线性光空间取补）。
 pub fn invert(buffer: &mut Buffer) {
     for_each_straight_color(buffer, |color| {
-        for value in color.iter_mut() {
-            *value = 1.0 - *value;
-        }
+        color[0] = 1.0 - color[0];
+        color[1] = 1.0 - color[1];
+        color[2] = 1.0 - color[2];
     });
 }
 
@@ -1098,9 +1099,11 @@ pub fn vibrance(buffer: &mut Buffer, amount: f32) {
         };
         let k = amount * (1.0 - saturation);
         let luma = LUMA[0] * color[0] + LUMA[1] * color[1] + LUMA[2] * color[2];
-        for value in color.iter_mut() {
-            *value = (*value + (*value - luma) * k).clamp(0.0, 1.0);
-        }
+        let kp1 = 1.0 + k;
+        let offset = -luma * k;
+        color[0] = (color[0] * kp1 + offset).clamp(0.0, 1.0);
+        color[1] = (color[1] * kp1 + offset).clamp(0.0, 1.0);
+        color[2] = (color[2] * kp1 + offset).clamp(0.0, 1.0);
     });
 }
 
@@ -1138,7 +1141,8 @@ pub fn film_grain(buffer: &mut Buffer, amount: f32, size: u32, seed: u64) {
                 if alpha == 0.0 {
                     continue;
                 }
-                let luma = (LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]) / alpha.max(1e-3);
+                let inv_a = 1.0 / alpha.max(1e-3);
+                let luma = (LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]) * inv_a;
                 let centered = 2.0 * luma.clamp(0.0, 1.0) - 1.0;
                 let delta = grain_scale * (1.0 - centered * centered) * alpha;
                 p[0] += delta;
@@ -1351,11 +1355,15 @@ pub fn hsl(buffer: &mut Buffer, hue_degrees: f32, saturation: f32, lightness: f3
     }
     for_each_straight_color(buffer, |color| {
         let (h, s, l) = hsl_decompose(color);
+        let l_out = (l + lightness).clamp(0.0, 1.0);
+        if s == 0.0 || saturation == 0.0 {
+            *color = [l_out, l_out, l_out];
+            return;
+        }
         let mut h = h + hue_shift;
         h -= h.floor();
-        let s = (s * saturation).clamp(0.0, 1.0);
-        let l = (l + lightness).clamp(0.0, 1.0);
-        *color = hsl_compose(h, s, l);
+        let s_out = (s * saturation).clamp(0.0, 1.0);
+        *color = hsl_compose(h, s_out, l_out);
     });
 }
 
@@ -1375,13 +1383,8 @@ pub struct HslRangeOffset {
     pub lightness: f32,
 }
 
-#[inline]
-fn hsl_range_pair(hue_degrees: f32) -> (usize, usize, f32) {
-    let h = if (0.0..360.0).contains(&hue_degrees) {
-        hue_degrees
-    } else {
-        hue_degrees.rem_euclid(360.0)
-    };
+#[inline(always)]
+fn hsl_range_pair_bounded(h: f32) -> (usize, usize, f32) {
     if h < 30.0 {
         (0, 1, h * (1.0 / 30.0))
     } else if h < 60.0 {
@@ -1399,6 +1402,16 @@ fn hsl_range_pair(hue_degrees: f32) -> (usize, usize, f32) {
     } else {
         (7, 0, (h - 315.0) * (1.0 / 45.0))
     }
+}
+
+#[inline]
+fn hsl_range_pair(hue_degrees: f32) -> (usize, usize, f32) {
+    let h = if (0.0..360.0).contains(&hue_degrees) {
+        hue_degrees
+    } else {
+        hue_degrees.rem_euclid(360.0)
+    };
+    hsl_range_pair_bounded(h)
 }
 
 /// **逐通道 HSL**（期 4 D2-3）：在**显示编码空间**分类与运算（照
@@ -1437,7 +1450,7 @@ pub fn hsl_with_ranges(
             srgb_encode_extended_fast_with_table(enc_lut, color[2]),
         ];
         let (h, s, l) = hsl_decompose(&enc);
-        let (lo, hi, w1) = hsl_range_pair(h * 360.0);
+        let (lo, hi, w1) = hsl_range_pair_bounded((h * 360.0).clamp(0.0, 359.99997));
         let w0 = 1.0 - w1;
         let c0 = clamped[lo];
         let c1 = clamped[hi];
