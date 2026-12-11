@@ -1,6 +1,7 @@
 #![allow(unsafe_code)]
 //! Runtime-dispatched SIMD kernels (x86_64 AVX2 / F16C) with portable scalar fallbacks.
 
+use crate::blend::{blend_pixel, BlendMode};
 use crate::color::{
     composite_over_linear_u8lut, linear_premul_to_u8x4_u8lut, LinearRgba, SRGB_ENCODE_LUT_SIZE,
 };
@@ -728,6 +729,200 @@ unsafe fn fill_rgba_f32_avx2(pixels: &mut [f32], pixel: LinearRgba) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FastBlendOp {
+    Multiply,
+    Screen,
+    Darken,
+    Lighten,
+    Add,
+    Subtract,
+    Difference,
+    Exclusion,
+}
+
+/// Premultiplied compositing for a contiguous row of RGBA `f32` pixels under any [`BlendMode`].
+///
+/// Uses division-free AVX2 kernels for the 8 algebraic separable modes (`Multiply`, `Screen`,
+/// `Darken`, `Lighten`, `Add`, `Subtract`, `Difference`, `Exclusion`), delegates `Normal` to
+/// [`composite_normal_row`], and uses a tight slice loop with `sa <= 0` fast-skip for the rest.
+#[inline]
+pub fn composite_blend_row(dst: &mut [f32], src: &[f32], factor: f32, mode: BlendMode) {
+    debug_assert_eq!(dst.len(), src.len());
+    debug_assert_eq!(dst.len() % 4, 0);
+    if factor <= 0.0 || dst.is_empty() {
+        return;
+    }
+    let fast_op = match mode {
+        BlendMode::Normal => {
+            composite_normal_row(dst, src, factor);
+            return;
+        }
+        BlendMode::Multiply => Some(FastBlendOp::Multiply),
+        BlendMode::Screen => Some(FastBlendOp::Screen),
+        BlendMode::Darken => Some(FastBlendOp::Darken),
+        BlendMode::Lighten => Some(FastBlendOp::Lighten),
+        BlendMode::Add => Some(FastBlendOp::Add),
+        BlendMode::Subtract => Some(FastBlendOp::Subtract),
+        BlendMode::Difference => Some(FastBlendOp::Difference),
+        BlendMode::Exclusion => Some(FastBlendOp::Exclusion),
+        _ => None,
+    };
+    if let Some(op) = fast_op {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if has_avx2() && dst.len() >= 8 {
+                // SAFETY: runtime AVX2 check passed; slices have identical lengths and valid alignment for unaligned loads/stores.
+                unsafe { composite_fast_blend_row_avx2(dst, src, factor, op) };
+                return;
+            }
+        }
+        composite_fast_blend_row_scalar(dst, src, factor, op);
+        return;
+    }
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let sa = s[3] * factor;
+        if sa <= 0.0 {
+            continue;
+        }
+        let scaled = [s[0] * factor, s[1] * factor, s[2] * factor, sa];
+        let ba = d[3];
+        if ba <= 0.0 {
+            d.copy_from_slice(&scaled);
+            continue;
+        }
+        let out = blend_pixel(mode, scaled, [d[0], d[1], d[2], ba]);
+        d.copy_from_slice(&out);
+    }
+}
+
+#[inline]
+fn composite_fast_blend_row_scalar(dst: &mut [f32], src: &[f32], factor: f32, op: FastBlendOp) {
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let sr = s[0] * factor;
+        let sg = s[1] * factor;
+        let sb = s[2] * factor;
+        let sa_raw = s[3] * factor;
+        let sa = sa_raw.clamp(0.0, 1.0);
+        if sa <= 0.0 {
+            continue;
+        }
+        let ba = d[3].clamp(0.0, 1.0);
+        if ba <= 0.0 {
+            d[0] = sr;
+            d[1] = sg;
+            d[2] = sb;
+            d[3] = sa_raw;
+            continue;
+        }
+        let inv_sa = 1.0 - sa;
+        let inv_ba = 1.0 - ba;
+        let src_c = [sr, sg, sb];
+        for ch in 0..3 {
+            let s_c = src_c[ch];
+            let b_c = d[ch];
+            let sc = s_c.clamp(0.0, sa);
+            let bc = b_c.clamp(0.0, ba);
+            let mid = match op {
+                FastBlendOp::Multiply => bc * sc,
+                FastBlendOp::Screen => sa * bc + ba * sc - bc * sc,
+                FastBlendOp::Darken => (sa * bc).min(ba * sc),
+                FastBlendOp::Lighten => (sa * bc).max(ba * sc),
+                FastBlendOp::Add => (sa * bc + ba * sc).min(sa * ba),
+                FastBlendOp::Subtract => (sa * bc - ba * sc).max(0.0),
+                FastBlendOp::Difference => (sa * bc - ba * sc).abs(),
+                FastBlendOp::Exclusion => sa * bc + ba * sc - 2.0 * bc * sc,
+            };
+            d[ch] = inv_ba * s_c + inv_sa * b_c + mid;
+        }
+        d[3] = sa + ba * inv_sa;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn composite_fast_blend_row_avx2(
+    dst: &mut [f32],
+    src: &[f32],
+    factor: f32,
+    op: FastBlendOp,
+) {
+    use std::arch::x86_64::*;
+
+    let len = dst.len();
+    let v_factor = _mm256_set1_ps(factor);
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_two = _mm256_set1_ps(2.0);
+    let v_abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFF_FFFFu32 as i32));
+    let mut i = 0usize;
+
+    while i + 8 <= len {
+        let s_raw = _mm256_mul_ps(_mm256_loadu_ps(src.as_ptr().add(i)), v_factor);
+        let sa_raw = _mm256_permute_ps(s_raw, 0xFF);
+        let sa = _mm256_min_ps(_mm256_max_ps(sa_raw, v_zero), v_one);
+        let sa_gt_zero = _mm256_cmp_ps(sa, v_zero, _CMP_GT_OQ);
+        if _mm256_movemask_ps(sa_gt_zero) != 0 {
+            let d = _mm256_loadu_ps(dst.as_ptr().add(i));
+            let ba_raw = _mm256_permute_ps(d, 0xFF);
+            let ba = _mm256_min_ps(_mm256_max_ps(ba_raw, v_zero), v_one);
+            let ba_gt_zero = _mm256_cmp_ps(ba, v_zero, _CMP_GT_OQ);
+
+            let inv_sa = _mm256_sub_ps(v_one, sa);
+            let inv_ba = _mm256_sub_ps(v_one, ba);
+            let sc = _mm256_min_ps(_mm256_max_ps(s_raw, v_zero), sa);
+            let bc = _mm256_min_ps(_mm256_max_ps(d, v_zero), ba);
+
+            let mid = match op {
+                FastBlendOp::Multiply => _mm256_mul_ps(bc, sc),
+                FastBlendOp::Screen => {
+                    let t1 = _mm256_mul_ps(sa, bc);
+                    let t2 = _mm256_mul_ps(ba, sc);
+                    let t3 = _mm256_mul_ps(bc, sc);
+                    _mm256_sub_ps(_mm256_add_ps(t1, t2), t3)
+                }
+                FastBlendOp::Darken => _mm256_min_ps(_mm256_mul_ps(sa, bc), _mm256_mul_ps(ba, sc)),
+                FastBlendOp::Lighten => _mm256_max_ps(_mm256_mul_ps(sa, bc), _mm256_mul_ps(ba, sc)),
+                FastBlendOp::Add => _mm256_min_ps(
+                    _mm256_add_ps(_mm256_mul_ps(sa, bc), _mm256_mul_ps(ba, sc)),
+                    _mm256_mul_ps(sa, ba),
+                ),
+                FastBlendOp::Subtract => _mm256_max_ps(
+                    _mm256_sub_ps(_mm256_mul_ps(sa, bc), _mm256_mul_ps(ba, sc)),
+                    v_zero,
+                ),
+                FastBlendOp::Difference => _mm256_and_ps(
+                    _mm256_sub_ps(_mm256_mul_ps(sa, bc), _mm256_mul_ps(ba, sc)),
+                    v_abs_mask,
+                ),
+                FastBlendOp::Exclusion => {
+                    let t1 = _mm256_mul_ps(sa, bc);
+                    let t2 = _mm256_mul_ps(ba, sc);
+                    let t3 = _mm256_mul_ps(v_two, _mm256_mul_ps(bc, sc));
+                    _mm256_sub_ps(_mm256_add_ps(t1, t2), t3)
+                }
+            };
+
+            let rgb = _mm256_add_ps(
+                _mm256_add_ps(_mm256_mul_ps(inv_ba, s_raw), _mm256_mul_ps(inv_sa, d)),
+                mid,
+            );
+            let out_a = _mm256_add_ps(sa, _mm256_mul_ps(ba, inv_sa));
+            // Lanes 3 and 7 are alpha (mask 0b1000_1000 = 0x88).
+            let blended = _mm256_blend_ps::<0x88>(rgb, out_a);
+            // If ba <= 0, result is s_raw verbatim (matches blend_pixel).
+            let with_ba = _mm256_blendv_ps(s_raw, blended, ba_gt_zero);
+            // If sa <= 0, keep d verbatim.
+            let out = _mm256_blendv_ps(d, with_ba, sa_gt_zero);
+            _mm256_storeu_ps(dst.as_mut_ptr().add(i), out);
+        }
+        i += 8;
+    }
+    if i < len {
+        composite_fast_blend_row_scalar(&mut dst[i..], &src[i..], factor, op);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -776,5 +971,56 @@ mod tests {
             .map(|&v| crate::half::f32_to_f16_bits(v))
             .collect();
         assert_eq!(simd, scalar);
+    }
+
+    #[test]
+    fn composite_blend_row_matches_blend_pixel_all_20_modes() {
+        // Odd pixel count (19) exercises AVX2 loop + scalar tail, zero alpha, full alpha,
+        // fractional alpha, and out-of-gamut/HDR channels.
+        let mut src = Vec::with_capacity(19 * 4);
+        let mut dst_init = Vec::with_capacity(19 * 4);
+        for i in 0..19usize {
+            let sa = match i % 5 {
+                0 => 0.0,
+                1 => 1.0,
+                _ => (i as f32 * 0.17) % 1.0,
+            };
+            let ba = match i % 4 {
+                0 => 0.0,
+                1 => 1.0,
+                _ => (i as f32 * 0.23 + 0.1) % 1.0,
+            };
+            let hdr_boost = if i == 17 { 1.35 } else { 1.0 };
+            src.extend_from_slice(&[
+                ((i as f32 * 0.13) % 1.0) * sa * hdr_boost,
+                ((i as f32 * 0.29) % 1.0) * sa,
+                ((i as f32 * 0.41) % 1.0) * sa,
+                sa,
+            ]);
+            dst_init.extend_from_slice(&[
+                ((i as f32 * 0.31) % 1.0) * ba,
+                ((i as f32 * 0.19) % 1.0) * ba * hdr_boost,
+                ((i as f32 * 0.37) % 1.0) * ba,
+                ba,
+            ]);
+        }
+        for &mode in &BlendMode::ALL {
+            for &factor in &[0.0f32, 0.65, 1.0] {
+                let mut got = dst_init.clone();
+                composite_blend_row(&mut got, &src, factor, mode);
+                let mut expected = dst_init.clone();
+                for (d, s) in expected.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    let scaled = [s[0] * factor, s[1] * factor, s[2] * factor, s[3] * factor];
+                    let out = blend_pixel(mode, scaled, [d[0], d[1], d[2], d[3]]);
+                    d.copy_from_slice(&out);
+                }
+                for (idx, (&a, &b)) in got.iter().zip(expected.iter()).enumerate() {
+                    assert!(
+                        (a - b).abs() < 1e-5,
+                        "mode={mode:?} factor={factor} idx={idx}: got={a} expected={b}"
+                    );
+                }
+            }
+        }
     }
 }

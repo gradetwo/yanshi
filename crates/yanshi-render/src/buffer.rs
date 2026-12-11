@@ -562,10 +562,10 @@ impl Buffer {
     /// 以 `mode` 把整块 `source` 合成到自身对应位置（按文档坐标对齐）。
     pub fn composite(&mut self, source: &Buffer, mode: BlendMode, opacity: f32) {
         let factor = opacity.clamp(0.0, 1.0);
-        if factor <= 0.0 && mode == BlendMode::Normal {
+        if factor <= 0.0 {
             return;
         }
-        if mode == BlendMode::Normal && source.step == self.step {
+        if source.step == self.step {
             let step = self.step as i64;
             let dx = source.origin_x - self.origin_x;
             let dy = source.origin_y - self.origin_y;
@@ -613,10 +613,11 @@ impl Buffer {
                                             let sy = y0 as usize + rel_y + r;
                                             let src_start = (sy * src_w + sx_idx) * 4;
                                             let dst_start = r * dst_row_len + dx_idx * 4;
-                                            crate::simd::composite_normal_row(
+                                            crate::simd::composite_blend_row(
                                                 &mut dst_band[dst_start..dst_start + row_floats],
                                                 &src_pixels[src_start..src_start + row_floats],
                                                 factor,
+                                                mode,
                                             );
                                         }
                                     });
@@ -630,10 +631,11 @@ impl Buffer {
                     let dy_idx = (sy + off_y) as usize;
                     let src_start = (sy as usize * src_w + sx_idx) * 4;
                     let dst_start = (dy_idx * dst_w + dx_idx) * 4;
-                    crate::simd::composite_normal_row(
+                    crate::simd::composite_blend_row(
                         &mut self.pixels[dst_start..dst_start + row_floats],
                         &source.pixels[src_start..src_start + row_floats],
                         factor,
+                        mode,
                     );
                 }
                 return;
