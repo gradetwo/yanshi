@@ -779,10 +779,15 @@ fn push_frame(
     account.render_ns += render_ns;
     account.frame_render_ns.push(render_ns);
     let t_scale = Instant::now();
-    let copy = scaled.len().min(frame.len());
-    scaled[..copy].copy_from_slice(&frame[..copy]);
+    let rgb: &[u8] = if frame.len() == scaled.len() {
+        frame
+    } else {
+        let copy = scaled.len().min(frame.len());
+        scaled[..copy].copy_from_slice(&frame[..copy]);
+        &scaled[..]
+    };
     account.scale_ns += t_scale.elapsed().as_nanos();
-    if scaled.iter().all(|byte| *byte == 0) {
+    if rgb.iter().all(|byte| *byte == 0) {
         anyhow::bail!(
             "第 {} 帧缩小后全是 0（画布 {}×{} ⇒ 输出 {}×{}）⇒ 拒绝写出空帧",
             *frames + 1,
@@ -792,7 +797,6 @@ fn push_frame(
             layout.out_h
         );
     }
-    let rgb = &scaled[..];
     let t_write = Instant::now();
     sink.write(rgb)?;
     account.write_ns += t_write.elapsed().as_nanos();

@@ -8,6 +8,8 @@ use yanshi_server::{Profile, ToolContext, ToolRegistry, ToolsListQuery};
 
 /// MCP 协议版本（与 MCP 规范 2024-11-05 对齐）。
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
+/// 支持协商的 MCP 协议版本列表（UX-04：兼容 2025-03-26 与 2024-11-05）。
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
 /// 服务器名。
 pub const SERVER_NAME: &str = "yanshi-mcp";
 /// 服务器版本。
@@ -287,9 +289,23 @@ impl Server {
             "initialize" => {
                 let already = self.initialized;
                 self.initialized = true;
+                let requested = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or(PROTOCOL_VERSION);
+                let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
+                    requested
+                } else {
+                    PROTOCOL_VERSION
+                };
                 let mut result = json!({
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {"tools": {"listChanged": false}},
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "tools": {"listChanged": false},
+                        "resources": {"listChanged": false},
+                        "prompts": {"listChanged": false},
+                        "logging": {}
+                    },
                     "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                     "instructions": "偃师 Yanshi 无头绘画引擎。用 get_document/get_state 看状态，\
                                      用 draw_*/fill/erase 画，用 render_region 看预览，\
@@ -302,6 +318,35 @@ impl Server {
                 Ok(result)
             }
             "ping" => Ok(json!({})),
+            "resources/list" => Ok(json!({
+                "resources": [{
+                    "uri": "yanshi://document/current",
+                    "name": "Current Yanshi Document State",
+                    "mimeType": "application/json",
+                }]
+            })),
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                if uri == "yanshi://document/current" {
+                    let text = json!({
+                        "doc_id": self.options.doc_id,
+                        "server": SERVER_NAME,
+                        "version": SERVER_VERSION,
+                    })
+                    .to_string();
+                    Ok(json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text,
+                        }]
+                    }))
+                } else {
+                    Err((error_code::INVALID_PARAMS, format!("未知资源 URI: {uri}")))
+                }
+            }
+            "prompts/list" => Ok(json!({ "prompts": [] })),
+            "logging/setLevel" => Ok(json!({})),
             "tools/list" => match ToolsListQuery::from_json(&params) {
                 Ok(query) => Ok(self.tools_list_filtered(&query)),
                 Err(message) => Err((error_code::INVALID_PARAMS, message)),
@@ -1528,5 +1573,23 @@ mod tests {
         let receipt = text_of(&result);
         assert_eq!(receipt["all_ok"], json!(true));
         assert_eq!(receipt["fail_count"], json!(0));
+    }
+
+    #[test]
+    fn ux04_protocol_negotiation_and_capabilities() {
+        let mut server = Server::new(McpOptions::default()).expect("mcp server");
+        let reply_str = server
+            .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)
+            .expect("init reply");
+        let reply: Value = serde_json::from_str(&reply_str).expect("parse init reply");
+        assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
+        assert!(reply["result"]["capabilities"]["resources"].is_object());
+        assert!(reply["result"]["capabilities"]["prompts"].is_object());
+        assert!(reply["result"]["capabilities"]["logging"].is_object());
+        let res_str = server
+            .handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#)
+            .expect("resources/list");
+        let res: Value = serde_json::from_str(&res_str).expect("parse resources/list");
+        assert_eq!(res["result"]["resources"][0]["uri"], "yanshi://document/current");
     }
 }

@@ -268,21 +268,12 @@ impl Timeline {
             return Ok(&self.frame);
         }
         let mut runs: Vec<(u32, u32, u32)> = Vec::new(); // (y, x0, x1)
-        let rows: BTreeSet<u32> = dirty.iter().map(|(_, y)| *y).collect();
-        for y in rows {
-            let mut run: Option<(u32, u32)> = None;
-            for (x, _) in dirty.iter().filter(|(_, ty)| *ty == y) {
-                match run {
-                    Some((start, end)) if *x == end + 1 => run = Some((start, *x)),
-                    Some((start, end)) => {
-                        runs.push((y, start, end));
-                        run = Some((*x, *x));
-                    }
-                    None => run = Some((*x, *x)),
-                }
-            }
-            if let Some((start, end)) = run {
-                runs.push((y, start, end));
+        let mut sorted: Vec<(u32, u32)> = dirty.iter().map(|&(x, y)| (y, x)).collect();
+        sorted.sort_unstable();
+        for (y, x) in sorted {
+            match runs.last_mut() {
+                Some((ry, _, end)) if *ry == y && x == *end + 1 => *end = x,
+                _ => runs.push((y, x, x)),
             }
         }
         let mut merged: Vec<(u32, u32, u32, u32)> = Vec::new(); // (y0, y1, x0, x1)
