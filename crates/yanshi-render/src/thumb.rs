@@ -1,7 +1,7 @@
 //! 缩略图管线（设计文档 7 章）。
 
 use crate::buffer::Buffer;
-use crate::color::linear_premul_to_u8x4;
+use crate::color::{linear_premul_to_u8x4_u8lut, srgb_encode_u8_table};
 use crate::render::Renderer;
 use std::collections::BTreeSet;
 use yanshi_core::{Bbox, BlobStore, DocumentState, Result};
@@ -248,73 +248,171 @@ impl Thumb {
             self.stats.blocks_rendered = 0;
             return;
         }
-        let mut rendered = 0usize;
-        for (block_x, block_y) in blocks {
-            let bounds = self.block_bounds(*block_x, *block_y);
-            let start_x = bounds.x as u32;
-            let start_y = bounds.y as u32;
-            let end_x = (bounds.x + bounds.w) as u32;
-            let end_y = (bounds.y + bounds.h) as u32;
-            for thumb_y in start_y..end_y {
-                let row_v0 = (thumb_y as f64 - content.y) / content.h;
-                let row_v1 = ((thumb_y + 1) as f64 - content.y) / content.h;
-                if row_v1 <= 0.0 || row_v0 >= 1.0 {
+        let src_w = source.width() as usize;
+        let src_h = source.height() as usize;
+        if src_w == 0 || src_h == 0 || blocks.is_empty() {
+            self.stats.blocks_rendered = blocks.len();
+            self.stats.source_pixels = src_w * src_h;
+            return;
+        }
+        let src_pixels = source.pixels();
+        let src_row_len = src_w * 4;
+        let encode_table = srgb_encode_u8_table();
+        let inv_content_w = 1.0 / content.w;
+        let inv_content_h = 1.0 / content.h;
+        let inv_src_doc_w = 1.0 / source_doc.w.max(1e-9);
+        let inv_src_doc_h = 1.0 / source_doc.h.max(1e-9);
+        let src_wf = src_w as f64;
+        let src_hf = src_h as f64;
+        let thumb_size = self.size as usize;
+        let thumb_row_bytes = thumb_size * 4;
+
+        // Precompute source X range for every thumb_x column once.
+        let mut col_ranges = vec![(0usize, 0usize); thumb_size];
+        for (thumb_x, slot) in col_ranges.iter_mut().enumerate() {
+            let u0 = (thumb_x as f64 - content.x) * inv_content_w;
+            let u1 = ((thumb_x + 1) as f64 - content.x) * inv_content_w;
+            if u1 <= 0.0 || u0 >= 1.0 {
+                continue;
+            }
+            let doc_x0 = doc_size.x + u0.clamp(0.0, 1.0) * doc_size.w;
+            let doc_x1 = doc_size.x + u1.clamp(0.0, 1.0) * doc_size.w;
+            let sx0 = (((doc_x0 - source_doc.x) * inv_src_doc_w).clamp(0.0, 1.0) * src_wf)
+                .floor()
+                .max(0.0) as usize;
+            let sx1 = (((doc_x1 - source_doc.x) * inv_src_doc_w).clamp(0.0, 1.0) * src_wf)
+                .ceil()
+                .max(1.0) as usize;
+            let sx1_clamped = sx1.max(sx0 + 1).min(src_w);
+            if sx0 < sx1_clamped {
+                *slot = (sx0, sx1_clamped);
+            }
+        }
+
+        // Group dirty blocks by block_y stripe so stripes own disjoint horizontal slices of self.rgba8.
+        let blocks_per_axis = self.blocks_per_axis() as usize;
+        let mut stripes: Vec<Vec<u32>> = vec![Vec::new(); blocks_per_axis];
+        for &(bx, by) in blocks {
+            if (by as usize) < blocks_per_axis {
+                stripes[by as usize].push(bx);
+            }
+        }
+        let col_ranges_ref = &col_ranges;
+
+        let render_stripe = |by: usize, bxs: &[u32], stripe_buf: &mut [u8]| {
+            if bxs.is_empty() {
+                return;
+            }
+            let stripe_y0 = by * THUMB_BLOCK as usize;
+            let stripe_rows = stripe_buf.len() / thumb_row_bytes;
+            for ry in 0..stripe_rows {
+                let thumb_y = stripe_y0 + ry;
+                let v0 = (thumb_y as f64 - content.y) * inv_content_h;
+                let v1 = ((thumb_y + 1) as f64 - content.y) * inv_content_h;
+                if v1 <= 0.0 || v0 >= 1.0 {
                     continue;
                 }
-                for thumb_x in start_x..end_x {
-                    let u0 = (thumb_x as f64 - content.x) / content.w;
-                    let u1 = ((thumb_x + 1) as f64 - content.x) / content.w;
-                    let v0 = (thumb_y as f64 - content.y) / content.h;
-                    let v1 = ((thumb_y + 1) as f64 - content.y) / content.h;
-                    if u1 <= 0.0 || u0 >= 1.0 {
-                        continue; // 留白区域保持透明
-                    }
-                    let doc_x0 = doc_size.x + u0.clamp(0.0, 1.0) * doc_size.w;
-                    let doc_x1 = doc_size.x + u1.clamp(0.0, 1.0) * doc_size.w;
-                    let doc_y0 = doc_size.y + v0.clamp(0.0, 1.0) * doc_size.h;
-                    let doc_y1 = doc_size.y + v1.clamp(0.0, 1.0) * doc_size.h;
-                    let to_source_x = |doc_x: f64| {
-                        ((doc_x - source_doc.x) / source_doc.w.max(1e-9)).clamp(0.0, 1.0)
-                            * source.width() as f64
-                    };
-                    let to_source_y = |doc_y: f64| {
-                        ((doc_y - source_doc.y) / source_doc.h.max(1e-9)).clamp(0.0, 1.0)
-                            * source.height() as f64
-                    };
-                    let source_x0 = to_source_x(doc_x0).floor().max(0.0) as u32;
-                    let source_y0 = to_source_y(doc_y0).floor().max(0.0) as u32;
-                    let source_x1 = to_source_x(doc_x1).ceil().max(1.0) as u32;
-                    let source_y1 = to_source_y(doc_y1).ceil().max(1.0) as u32;
-                    let mut accumulator = [0.0f64; 4];
-                    let mut count = 0.0f64;
-                    for source_y in source_y0..source_y1.max(source_y0 + 1) {
-                        for source_x in source_x0..source_x1.max(source_x0 + 1) {
-                            if source_x >= source.width() || source_y >= source.height() {
-                                continue;
-                            }
-                            let pixel = source.pixel(source_x, source_y);
-                            for channel in 0..4 {
-                                accumulator[channel] += pixel[channel] as f64;
-                            }
-                            count += 1.0;
+                let doc_y0 = doc_size.y + v0.clamp(0.0, 1.0) * doc_size.h;
+                let doc_y1 = doc_size.y + v1.clamp(0.0, 1.0) * doc_size.h;
+                let sy0 = (((doc_y0 - source_doc.y) * inv_src_doc_h).clamp(0.0, 1.0) * src_hf)
+                    .floor()
+                    .max(0.0) as usize;
+                let sy1 = (((doc_y1 - source_doc.y) * inv_src_doc_h).clamp(0.0, 1.0) * src_hf)
+                    .ceil()
+                    .max(1.0) as usize;
+                let sy1_clamped = sy1.max(sy0 + 1).min(src_h);
+                if sy0 >= sy1_clamped {
+                    continue;
+                }
+                let y_count = sy1_clamped - sy0;
+                let dst_row = &mut stripe_buf[ry * thumb_row_bytes..(ry + 1) * thumb_row_bytes];
+                for &bx in bxs {
+                    let start_x = (bx * THUMB_BLOCK) as usize;
+                    let end_x = (start_x + THUMB_BLOCK as usize).min(thumb_size);
+                    for (thumb_x, &(sx0, sx1_clamped)) in
+                        col_ranges_ref.iter().enumerate().take(end_x).skip(start_x)
+                    {
+                        if sx0 >= sx1_clamped {
+                            continue;
                         }
+                        let mut acc0 = 0.0f32;
+                        let mut acc1 = 0.0f32;
+                        let mut acc2 = 0.0f32;
+                        let mut acc3 = 0.0f32;
+                        let x_start = sx0 * 4;
+                        let x_end = sx1_clamped * 4;
+                        for sy in sy0..sy1_clamped {
+                            let row_slice =
+                                &src_pixels[sy * src_row_len + x_start..sy * src_row_len + x_end];
+                            for px in row_slice.chunks_exact(4) {
+                                acc0 += px[0];
+                                acc1 += px[1];
+                                acc2 += px[2];
+                                acc3 += px[3];
+                            }
+                        }
+                        let inv_count = 1.0 / (y_count * (sx1_clamped - sx0)) as f32;
+                        let averaged = [
+                            acc0 * inv_count,
+                            acc1 * inv_count,
+                            acc2 * inv_count,
+                            acc3 * inv_count,
+                        ];
+                        let bytes = linear_premul_to_u8x4_u8lut(encode_table, averaged);
+                        let off = thumb_x * 4;
+                        dst_row[off..off + 4].copy_from_slice(&bytes);
                     }
-                    if count == 0.0 {
-                        continue;
-                    }
-                    let averaged = [
-                        (accumulator[0] / count) as f32,
-                        (accumulator[1] / count) as f32,
-                        (accumulator[2] / count) as f32,
-                        (accumulator[3] / count) as f32,
-                    ];
-                    let bytes = linear_premul_to_u8x4(averaged);
-                    let index = ((thumb_y * self.size + thumb_x) * 4) as usize;
-                    self.rgba8[index..index + 4].copy_from_slice(&bytes);
                 }
             }
-            rendered += 1;
+        };
+
+        let non_empty_stripes = stripes.iter().filter(|s| !s.is_empty()).count();
+        #[cfg(not(target_arch = "wasm32"))]
+        let used_parallel = {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1
+                && non_empty_stripes > 1
+                && src_w * src_h >= crate::rows::PARALLEL_MIN_PIXELS
+            {
+                let mut jobs: Vec<(usize, &[u32], &mut [u8])> =
+                    Vec::with_capacity(non_empty_stripes);
+                let mut rest = self.rgba8.as_mut_slice();
+                for (by, bxs) in stripes.iter().enumerate() {
+                    let stripe_rows = (THUMB_BLOCK as usize)
+                        .min(thumb_size.saturating_sub(by * THUMB_BLOCK as usize));
+                    let (head, tail) = rest.split_at_mut(stripe_rows * thumb_row_bytes);
+                    if !bxs.is_empty() {
+                        jobs.push((by, bxs.as_slice(), head));
+                    }
+                    rest = tail;
+                }
+                let work_ref = &render_stripe;
+                std::thread::scope(|scope| {
+                    for (by, bxs, slice) in jobs {
+                        scope.spawn(move || work_ref(by, bxs, slice));
+                    }
+                });
+                true
+            } else {
+                false
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let used_parallel = false;
+
+        if !used_parallel {
+            let mut rest = self.rgba8.as_mut_slice();
+            for (by, bxs) in stripes.iter().enumerate() {
+                let stripe_rows = (THUMB_BLOCK as usize)
+                    .min(thumb_size.saturating_sub(by * THUMB_BLOCK as usize));
+                let (head, tail) = rest.split_at_mut(stripe_rows * thumb_row_bytes);
+                if !bxs.is_empty() {
+                    render_stripe(by, bxs.as_slice(), head);
+                }
+                rest = tail;
+            }
         }
+        let rendered = blocks.len();
         self.stats.blocks_rendered = rendered;
         self.stats.source_pixels = (source.width() * source.height()) as usize;
     }

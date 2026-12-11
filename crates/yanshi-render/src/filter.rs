@@ -2521,22 +2521,72 @@ fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
 }
 
 fn guided_filter_self(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32) {
+    guided_filter_self_blend(y, w, h, radius, epsilon, 1.0);
+}
+
+fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32, blend: f32) {
     let n = (w * h) as usize;
     let mut mean_i = y.to_vec();
-    box_blur_scalar(&mut mean_i, w, h, radius);
-    let mut mean_ii: Vec<f32> = y.iter().map(|v| v * v).collect();
-    box_blur_scalar(&mut mean_ii, w, h, radius);
-    let mut a = vec![0.0f32; n];
-    let mut b = vec![0.0f32; n];
-    for i in 0..n {
-        let var = (mean_ii[i] - mean_i[i] * mean_i[i]).max(0.0);
-        a[i] = var / (var + epsilon);
-        b[i] = mean_i[i] * (1.0 - a[i]);
+    let mut mean_ii: Vec<f32> = y.iter().map(|&v| v * v).collect();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
+            std::thread::scope(|scope| {
+                let h1 = scope.spawn(|| box_blur_scalar(&mut mean_i, w, h, radius));
+                box_blur_scalar(&mut mean_ii, w, h, radius);
+                let _ = h1.join();
+            });
+        } else {
+            box_blur_scalar(&mut mean_i, w, h, radius);
+            box_blur_scalar(&mut mean_ii, w, h, radius);
+        }
     }
-    box_blur_scalar(&mut a, w, h, radius);
-    box_blur_scalar(&mut b, w, h, radius);
-    for i in 0..n {
-        y[i] = a[i] * y[i] + b[i];
+    #[cfg(target_arch = "wasm32")]
+    {
+        box_blur_scalar(&mut mean_i, w, h, radius);
+        box_blur_scalar(&mut mean_ii, w, h, radius);
+    }
+
+    // Reuse mean_ii in-place for `a` and mean_i in-place for `b` (saves 2 full-frame allocations).
+    for (mi, mii) in mean_i.iter_mut().zip(mean_ii.iter_mut()) {
+        let m = *mi;
+        let var = (*mii - m * m).max(0.0);
+        let a_val = var / (var + epsilon);
+        *mii = a_val;
+        *mi = m * (1.0 - a_val);
+    }
+    let a = &mut mean_ii;
+    let b = &mut mean_i;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
+            std::thread::scope(|scope| {
+                let h1 = scope.spawn(|| box_blur_scalar(a, w, h, radius));
+                box_blur_scalar(b, w, h, radius);
+                let _ = h1.join();
+            });
+        } else {
+            box_blur_scalar(a, w, h, radius);
+            box_blur_scalar(b, w, h, radius);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        box_blur_scalar(a, w, h, radius);
+        box_blur_scalar(b, w, h, radius);
+    }
+
+    if blend >= 1.0 {
+        for ((yv, &av), &bv) in y.iter_mut().zip(a.iter()).zip(b.iter()) {
+            *yv = av * *yv + bv;
+        }
+    } else {
+        for ((yv, &av), &bv) in y.iter_mut().zip(a.iter()).zip(b.iter()) {
+            let filtered = av * *yv + bv;
+            *yv += blend * (filtered - *yv);
+        }
     }
 }
 
@@ -2552,55 +2602,153 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     if luminance == 0.0 && color == 0.0 {
         return;
     }
-    let n = (w * h) as usize;
-    let mut r = vec![0.0f32; n];
-    let mut g = vec![0.0f32; n];
-    let mut b = vec![0.0f32; n];
-    let mut alpha = vec![0.0f32; n];
-    for (i, pix) in buffer.pixels().chunks_exact(4).enumerate() {
-        let a = pix[3];
-        alpha[i] = a;
-        if a > 0.0 {
-            r[i] = (pix[0] / a).max(0.0).sqrt();
-            g[i] = (pix[1] / a).max(0.0).sqrt();
-            b[i] = (pix[2] / a).max(0.0).sqrt();
-        }
-    }
+    let (wu, hu) = (w as usize, h as usize);
+    let n = wu * hu;
     let mut y = vec![0.0f32; n];
     let mut cb = vec![0.0f32; n];
     let mut cr = vec![0.0f32; n];
-    for i in 0..n {
-        y[i] = 0.299 * r[i] + 0.587 * g[i] + 0.114 * b[i];
-        cb[i] = 0.5 * (b[i] - y[i]) / 0.886 + 0.5;
-        cr[i] = 0.5 * (r[i] - y[i]) / 0.701 + 0.5;
+
+    // Fused RGBA -> √Linear -> YCbCr encode (eliminates r, g, b, alpha intermediate buffers).
+    const INV_0886: f32 = 0.5 / 0.886;
+    const INV_0701: f32 = 0.5 / 0.701;
+    let encode_chunk = |src: &[f32], y_dst: &mut [f32], cb_dst: &mut [f32], cr_dst: &mut [f32]| {
+        for (((pix, yo), cbo), cro) in src
+            .chunks_exact(4)
+            .zip(y_dst.iter_mut())
+            .zip(cb_dst.iter_mut())
+            .zip(cr_dst.iter_mut())
+        {
+            let a = pix[3];
+            if a > 0.0 {
+                let inv_a = 1.0 / a;
+                let r = (pix[0] * inv_a).max(0.0).sqrt();
+                let g = (pix[1] * inv_a).max(0.0).sqrt();
+                let b = (pix[2] * inv_a).max(0.0).sqrt();
+                let yy = 0.299 * r + 0.587 * g + 0.114 * b;
+                *yo = yy;
+                *cbo = (b - yy) * INV_0886 + 0.5;
+                *cro = (r - yy) * INV_0701 + 0.5;
+            } else {
+                *yo = 0.0;
+                *cbo = 0.5;
+                *cro = 0.5;
+            }
+        }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let did_parallel_encode = {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(h, workers);
+            if bands.len() > 1 {
+                let src_all = buffer.pixels();
+                let mut rest_y = y.as_mut_slice();
+                let mut rest_cb = cb.as_mut_slice();
+                let mut rest_cr = cr.as_mut_slice();
+                let mut jobs = Vec::with_capacity(bands.len());
+                for &(y0, band_rows) in &bands {
+                    let count = band_rows as usize * wu;
+                    let src_slice = &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
+                    let (yh, yt) = rest_y.split_at_mut(count);
+                    let (cbh, cbt) = rest_cb.split_at_mut(count);
+                    let (crh, crt) = rest_cr.split_at_mut(count);
+                    jobs.push((src_slice, yh, cbh, crh));
+                    rest_y = yt;
+                    rest_cb = cbt;
+                    rest_cr = crt;
+                }
+                let enc_ref = &encode_chunk;
+                std::thread::scope(|scope| {
+                    for (s, ys, cbs, crs) in jobs {
+                        scope.spawn(move || enc_ref(s, ys, cbs, crs));
+                    }
+                });
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let did_parallel_encode = false;
+
+    if !did_parallel_encode {
+        encode_chunk(buffer.pixels(), &mut y, &mut cb, &mut cr);
     }
-    if luminance > 0.0 {
-        let radius = (1.0 + detail * 8.0).round() as u32;
-        let epsilon = 1e-4 + luminance * 5e-3;
-        let mut filtered = y.clone();
-        guided_filter_self(&mut filtered, w, h, radius, epsilon);
-        for i in 0..n {
-            y[i] += luminance * (filtered[i] - y[i]);
+
+    let chroma_r = (color * 12.0).round() as u32;
+    let luma_r = (1.0 + detail * 8.0).round() as u32;
+    let epsilon = 1e-4 + luminance * 5e-3;
+
+    // Run Y guided filter, Cb blur, and Cr blur concurrently (3 independent planes).
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
+            std::thread::scope(|scope| {
+                let h_cb = if chroma_r > 0 {
+                    Some(scope.spawn(|| box_blur_scalar(&mut cb, w, h, chroma_r)))
+                } else {
+                    None
+                };
+                let h_cr = if chroma_r > 0 {
+                    Some(scope.spawn(|| box_blur_scalar(&mut cr, w, h, chroma_r)))
+                } else {
+                    None
+                };
+                if luminance > 0.0 {
+                    guided_filter_self_blend(&mut y, w, h, luma_r, epsilon, luminance);
+                }
+                if let Some(handle) = h_cb {
+                    let _ = handle.join();
+                }
+                if let Some(handle) = h_cr {
+                    let _ = handle.join();
+                }
+            });
+        } else {
+            if luminance > 0.0 {
+                guided_filter_self_blend(&mut y, w, h, luma_r, epsilon, luminance);
+            }
+            if chroma_r > 0 {
+                box_blur_scalar(&mut cb, w, h, chroma_r);
+                box_blur_scalar(&mut cr, w, h, chroma_r);
+            }
         }
     }
-    let chroma_r = (color * 12.0).round() as u32;
-    if chroma_r > 0 {
-        box_blur_scalar(&mut cb, w, h, chroma_r);
-        box_blur_scalar(&mut cr, w, h, chroma_r);
+    #[cfg(target_arch = "wasm32")]
+    {
+        if luminance > 0.0 {
+            guided_filter_self_blend(&mut y, w, h, luma_r, epsilon, luminance);
+        }
+        if chroma_r > 0 {
+            box_blur_scalar(&mut cb, w, h, chroma_r);
+            box_blur_scalar(&mut cr, w, h, chroma_r);
+        }
     }
-    let out = buffer.pixels_mut();
-    for i in 0..n {
-        let yy = y[i];
-        let rr = (yy + 1.402 * (cr[i] - 0.5)).max(0.0);
-        let gg = (yy - 0.344136 * (cb[i] - 0.5) - 0.714136 * (cr[i] - 0.5)).max(0.0);
-        let bb = (yy + 1.772 * (cb[i] - 0.5)).max(0.0);
-        let a = alpha[i];
-        let base = i * 4;
-        out[base] = (rr * rr * a).clamp(0.0, a);
-        out[base + 1] = (gg * gg * a).clamp(0.0, a);
-        out[base + 2] = (bb * bb * a).clamp(0.0, a);
-        out[base + 3] = a;
-    }
+
+    // Parallel YCbCr -> Linear RGBA decode (alpha preserved in-place from buffer.pixels()).
+    let y_ref = y.as_slice();
+    let cb_ref = cb.as_slice();
+    let cr_ref = cr.as_slice();
+    parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
+        let start = y0 * wu;
+        for (i, px) in band.chunks_exact_mut(4).enumerate() {
+            let idx = start + i;
+            let yy = y_ref[idx];
+            let cbd = cb_ref[idx] - 0.5;
+            let crd = cr_ref[idx] - 0.5;
+            let rr = (yy + 1.402 * crd).max(0.0);
+            let gg = (yy - 0.344136 * cbd - 0.714136 * crd).max(0.0);
+            let bb = (yy + 1.772 * cbd).max(0.0);
+            let a = px[3];
+            px[0] = (rr * rr * a).clamp(0.0, a);
+            px[1] = (gg * gg * a).clamp(0.0, a);
+            px[2] = (bb * bb * a).clamp(0.0, a);
+        }
+    });
 }
 
 fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {

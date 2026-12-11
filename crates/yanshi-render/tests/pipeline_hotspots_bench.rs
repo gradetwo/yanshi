@@ -1,0 +1,87 @@
+use std::time::Instant;
+use yanshi_core::Bbox;
+use yanshi_render::buffer::Buffer;
+use yanshi_render::filter::denoise;
+use yanshi_render::png::{decode_png, encode_png};
+use yanshi_render::thumb::{Thumb, ThumbKind};
+
+fn fill_buf(buf: &mut Buffer, seed: u32) {
+    let mut st = seed | 1;
+    for px in buf.pixels_mut().chunks_exact_mut(4) {
+        st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let a = ((st >> 9) & 0xff) as f32 / 255.0;
+        let b = ((st >> 17) & 0xff) as f32 / 255.0;
+        px.copy_from_slice(&[a * b, a * (1.0 - b), a * 0.5, a]);
+    }
+}
+
+fn fill_rgba8(w: u32, h: u32, seed: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    let mut st = seed | 1;
+    for (i, px) in out.chunks_exact_mut(4).enumerate() {
+        st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let x = (i % w as usize) as u8;
+        let y = (i / w as usize) as u8;
+        px[0] = x.wrapping_add((st >> 24) as u8 & 0x0f);
+        px[1] = y.wrapping_add((st >> 16) as u8 & 0x0f);
+        px[2] = x.wrapping_add(y);
+        px[3] = 255;
+    }
+    out
+}
+
+fn measure_min_ms<F: FnMut()>(rounds: usize, mut f: F) -> f64 {
+    let mut best = f64::INFINITY;
+    for _ in 0..rounds {
+        let t = Instant::now();
+        f();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if ms < best {
+            best = ms;
+        }
+    }
+    best
+}
+
+#[test]
+#[ignore = "基准：用 cargo test --release --test pipeline_hotspots_bench -- --ignored --nocapture 显式运行"]
+fn pipeline_hotspots_benchmark() {
+    // 1. Thumb downsampling: 1600x1600 -> 256x256
+    let mut src_thumb = Buffer::new(0, 0, 1600, 1600);
+    fill_buf(&mut src_thumb, 0x1234_5678);
+    let doc_box = Bbox::new(0.0, 0.0, 1600.0, 1600.0);
+    let mut thumb = Thumb::new(ThumbKind::Doc256);
+    let thumb_ms = measure_min_ms(5, || {
+        thumb.update_full(&src_thumb, doc_box);
+        std::hint::black_box(&thumb.rgba8);
+    });
+    println!("BENCH thumb_update_full_1600_to_256: {thumb_ms:.2} ms");
+
+    // 2. PNG decode: 2048x2048 RGBA
+    let rgba = fill_rgba8(2048, 2048, 0xABCD_1234);
+    let png_bytes = encode_png(2048, 2048, &rgba).expect("encode_png");
+    let png_ms = measure_min_ms(5, || {
+        let decoded = decode_png(&png_bytes).expect("decode_png");
+        std::hint::black_box(decoded);
+    });
+    println!("BENCH png_decode_2048x2048: {png_ms:.2} ms");
+
+    // 3. Denoise: 1024x1024 & 1920x1080
+    let mut base_1k = Buffer::new(0, 0, 1024, 1024);
+    fill_buf(&mut base_1k, 0xDEAD_BEEF);
+    let denoise_1k_ms = measure_min_ms(5, || {
+        let mut buf = base_1k.clone();
+        denoise(&mut buf, 0.6, 0.5, 0.5);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH denoise_1024x1024: {denoise_1k_ms:.2} ms");
+
+    let mut base_1080p = Buffer::new(0, 0, 1920, 1080);
+    fill_buf(&mut base_1080p, 0xCAFE_BABE);
+    let denoise_1080p_ms = measure_min_ms(3, || {
+        let mut buf = base_1080p.clone();
+        denoise(&mut buf, 0.6, 0.5, 0.5);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH denoise_1920x1080: {denoise_1080p_ms:.2} ms");
+}

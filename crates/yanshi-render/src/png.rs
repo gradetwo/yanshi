@@ -84,9 +84,10 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
     out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     out.extend_from_slice(kind);
     out.extend_from_slice(payload);
-    let mut crc = yanshi_core::crc32_update(0xFFFF_FFFF, kind);
-    crc = yanshi_core::crc32_update(crc, payload);
-    out.extend_from_slice(&(!crc).to_be_bytes());
+    let mut crc = flate2::Crc::new();
+    crc.update(kind);
+    crc.update(payload);
+    out.extend_from_slice(&crc.sum().to_be_bytes());
 }
 
 fn zlib_at_level(raw: &[u8], level: u32) -> Vec<u8> {
@@ -159,16 +160,16 @@ pub fn adler32(bytes: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-struct ParsedPng {
+struct ParsedPng<'a> {
     width: u32,
     height: u32,
     bit_depth: u8,
     color_type: u8,
     interlace: u8,
-    idat: Vec<u8>,
+    idat: std::borrow::Cow<'a, [u8]>,
 }
 
-fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
+fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng<'_>> {
     if bytes.len() < 8 || bytes[..8] != SIGNATURE {
         return None;
     }
@@ -178,7 +179,7 @@ fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
     let mut color_type = 0u8;
     let mut interlace = 0u8;
     let mut bit_depth = 0u8;
-    let mut idat: Vec<u8> = Vec::new();
+    let mut idat: Option<std::borrow::Cow<'_, [u8]>> = None;
     let mut seen_header = false;
     loop {
         if position + 8 > bytes.len() {
@@ -203,9 +204,10 @@ fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
             bytes[payload_end + 2],
             bytes[payload_end + 3],
         ]);
-        let mut crc = yanshi_core::crc32_update(0xFFFF_FFFF, kind);
-        crc = yanshi_core::crc32_update(crc, payload);
-        if !crc != expected {
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(payload);
+        if crc.sum() != expected {
             return None;
         }
         match kind {
@@ -229,17 +231,26 @@ fn parse_png_chunks(bytes: &[u8]) -> Option<ParsedPng> {
                 }
                 seen_header = true;
             }
-            b"IDAT" => {
-                if idat.len().saturating_add(payload.len()) > MAX_IDAT_BYTES {
-                    return None;
+            b"IDAT" => match &mut idat {
+                None => {
+                    if payload.len() > MAX_IDAT_BYTES {
+                        return None;
+                    }
+                    idat = Some(std::borrow::Cow::Borrowed(payload));
                 }
-                idat.extend_from_slice(payload);
-            }
+                Some(existing) => {
+                    if existing.len().saturating_add(payload.len()) > MAX_IDAT_BYTES {
+                        return None;
+                    }
+                    existing.to_mut().extend_from_slice(payload);
+                }
+            },
             b"IEND" => break,
             _ => {}
         }
         position = payload_end + 4;
     }
+    let idat = idat?;
     if !seen_header || idat.is_empty() {
         return None;
     }
@@ -264,44 +275,65 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
     let expected_len = (stride + 1) * height as usize;
     let mut decoder = ZlibDecoder::new(idat).take(expected_len as u64 + 1);
     let mut raw = Vec::new();
+    raw.try_reserve_exact(expected_len).ok()?;
     if decoder.read_to_end(&mut raw).is_err() {
         return None;
     }
     if raw.len() != expected_len {
         return None;
     }
-    let mut pixels: Vec<u8> = Vec::with_capacity(width as usize * height as usize * channels);
-    let mut previous: Vec<u8> = vec![0u8; stride];
-    let mut line: Vec<u8> = vec![0u8; stride];
+    let total_pixels = stride * height as usize;
+    // Fast path: if every scanline uses filter 0 (None), compact in-place inside `raw` with ZERO second allocation!
+    let all_none = (0..height as usize).all(|row| raw[row * (stride + 1)] == 0);
+    if all_none {
+        for row in 0..height as usize {
+            let src_start = row * (stride + 1) + 1;
+            let dst_start = row * stride;
+            raw.copy_within(src_start..src_start + stride, dst_start);
+        }
+        raw.truncate(total_pixels);
+        return Some(raw);
+    }
+    let mut pixels: Vec<u8> = Vec::with_capacity(total_pixels);
+    let zero_prev: Vec<u8> = vec![0u8; stride];
     for row in 0..height as usize {
         let filter = raw[row * (stride + 1)];
         let start = row * (stride + 1) + 1;
         let src = &raw[start..start + stride];
+        let prev_start = row.saturating_sub(1) * stride;
+        let cur_start = row * stride;
+        pixels.extend_from_slice(src);
+        let (prev_slice, line) = pixels.split_at_mut(cur_start);
+        let previous: &[u8] = if row == 0 {
+            &zero_prev
+        } else {
+            &prev_slice[prev_start..]
+        };
         match filter {
-            0 => line.copy_from_slice(src),
+            0 => {}
             1 => {
-                line[..channels].copy_from_slice(&src[..channels]);
                 for i in channels..stride {
-                    line[i] = src[i].wrapping_add(line[i - channels]);
+                    line[i] = line[i].wrapping_add(line[i - channels]);
                 }
             }
             2 => {
                 for i in 0..stride {
-                    line[i] = src[i].wrapping_add(previous[i]);
+                    line[i] = line[i].wrapping_add(previous[i]);
                 }
             }
             3 => {
                 for i in 0..channels {
-                    line[i] = src[i].wrapping_add((u16::from(previous[i]) / 2) as u8);
+                    line[i] = line[i].wrapping_add(previous[i] >> 1);
                 }
                 for i in channels..stride {
-                    let pred = ((u16::from(line[i - channels]) + u16::from(previous[i])) / 2) as u8;
-                    line[i] = src[i].wrapping_add(pred);
+                    let pred =
+                        ((u16::from(line[i - channels]) + u16::from(previous[i])) >> 1) as u8;
+                    line[i] = line[i].wrapping_add(pred);
                 }
             }
             4 => {
                 for i in 0..channels {
-                    line[i] = src[i].wrapping_add(previous[i]);
+                    line[i] = line[i].wrapping_add(previous[i]);
                 }
                 for i in channels..stride {
                     let a = line[i - channels];
@@ -318,13 +350,11 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
                     } else {
                         c
                     };
-                    line[i] = src[i].wrapping_add(predictor);
+                    line[i] = line[i].wrapping_add(predictor);
                 }
             }
             _ => return None,
         }
-        pixels.extend_from_slice(&line);
-        previous.copy_from_slice(&line);
     }
     Some(pixels)
 }
