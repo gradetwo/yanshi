@@ -1752,33 +1752,36 @@ pub fn edge_detect(buffer: &mut Buffer, strength: f32) {
         }
     }
     let row_len = w * 4;
-    let pixels = buffer.pixels_mut();
-    for y in 0..h {
-        let ym = y.saturating_sub(1);
-        let yp = (y + 1).min(h - 1);
-        let row = &mut pixels[y * row_len..(y + 1) * row_len];
-        for x in 0..w {
-            let xm = x.saturating_sub(1);
-            let xp = (x + 1).min(w - 1);
-            let tl = luma[ym * w + xm];
-            let tc = luma[ym * w + x];
-            let tr = luma[ym * w + xp];
-            let ml = luma[y * w + xm];
-            let mr = luma[y * w + xp];
-            let bl = luma[yp * w + xm];
-            let bc = luma[yp * w + x];
-            let br = luma[yp * w + xp];
-            let gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br;
-            let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
-            let mag = (gx * gx + gy * gy).sqrt() * strength;
-            let p = &mut row[x * 4..x * 4 + 4];
-            let a = p[3];
-            let v = mag.clamp(0.0, 1.0) * a;
-            p[0] = v;
-            p[1] = v;
-            p[2] = v;
+    parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+            let y = y0 + ry;
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            let row_m = &luma[ym * w..(ym + 1) * w];
+            let row_c = &luma[y * w..(y + 1) * w];
+            let row_p = &luma[yp * w..(yp + 1) * w];
+            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                let xm = x.saturating_sub(1);
+                let xp = (x + 1).min(w - 1);
+                let tl = row_m[xm];
+                let tc = row_m[x];
+                let tr = row_m[xp];
+                let ml = row_c[xm];
+                let mr = row_c[xp];
+                let bl = row_p[xm];
+                let bc = row_p[x];
+                let br = row_p[xp];
+                let gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br;
+                let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+                let mag = (gx * gx + gy * gy).sqrt() * strength;
+                let a = px[3];
+                let v = mag.clamp(0.0, 1.0) * a;
+                px[0] = v;
+                px[1] = v;
+                px[2] = v;
+            }
         }
-    }
+    });
 }
 
 /// 径向缩放模糊（FG-07）：沿画布中心射线方向均匀采样平均。
@@ -2093,26 +2096,33 @@ pub fn sample_catmull_rom(buffer: &Buffer, x: f32, y: f32) -> [f32; 4] {
 }
 
 /// **逆映射遍历器**：对输出画布每个像素用 `map` 求源坐标并采样写回。
-pub fn warp_buffer(buffer: &mut Buffer, map: impl Fn(f32, f32) -> (f32, f32)) {
+pub fn warp_buffer(buffer: &mut Buffer, map: impl Fn(f32, f32) -> (f32, f32) + Sync) {
     let (w, h) = (buffer.width(), buffer.height());
     if w == 0 || h == 0 {
         return;
     }
     let snapshot: Vec<f32> = buffer.pixels().to_vec();
     let (ox, oy) = buffer.origin();
-    let reader =
-        Buffer::from_f32(ox, oy, w, h, &snapshot).expect("warp_buffer：快照尺寸与原 Buffer 一致");
-    for y in 0..h {
-        for x in 0..w {
-            let (sx, sy) = map(x as f32, y as f32);
-            let pixel = if sx < 0.0 || sy < 0.0 || sx > (w - 1) as f32 || sy > (h - 1) as f32 {
-                [0.0; 4]
-            } else {
-                sample_catmull_rom(&reader, sx, sy)
-            };
-            buffer.set_pixel(x, y, pixel);
+    let reader = Buffer::from_f32_vec(ox, oy, w, h, snapshot)
+        .expect("warp_buffer：快照尺寸与原 Buffer 一致");
+    let (wu, hu) = (w as usize, h as usize);
+    let max_x = (w - 1) as f32;
+    let max_y = (h - 1) as f32;
+    let row_len = wu * 4;
+    parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
+        for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+            let fy = (y0 + ry) as f32;
+            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                let (sx, sy) = map(x as f32, fy);
+                let pixel = if sx < 0.0 || sy < 0.0 || sx > max_x || sy > max_y {
+                    [0.0; 4]
+                } else {
+                    sample_catmull_rom(&reader, sx, sy)
+                };
+                px.copy_from_slice(&pixel);
+            }
         }
-    }
+    });
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2293,47 +2303,47 @@ fn merged_geo_warp(
     let (v1, v2) = (2.0 * lens.vignette_strength, 0.5 * lens.vignette_strength);
     let snapshot: Vec<f32> = buffer.pixels().to_vec();
     let (ox, oy) = buffer.origin();
-    let reader = Buffer::from_f32(ox, oy, w, h, &snapshot)
+    let reader = Buffer::from_f32_vec(ox, oy, w, h, snapshot)
         .expect("merged_geo_warp：快照尺寸与原 Buffer 一致");
     let bbox = buffer.bbox();
     let (fox, foy) = (bbox.x as f32, bbox.y as f32);
-    let in_window =
-        |sx: f32, sy: f32| sx >= 0.0 && sy >= 0.0 && sx <= (w - 1) as f32 && sy <= (h - 1) as f32;
-    for y in 0..h {
-        for x in 0..w {
-            let (dx, dy) = (fox + x as f32, foy + y as f32);
-            let (gx, gy, r2) = geo_source_for(hom.as_ref(), lens, scale, frame, dx, dy);
-            let (lx, ly) = (gx - fox, gy - foy);
-            if !in_window(lx, ly) {
-                buffer.set_pixel(x, y, [0.0; 4]);
-                continue;
-            }
-            let base = sample_catmull_rom(&reader, lx, ly);
-            let gain = 1.0 / (1.0 + v1 * r2 + v2 * r2 * r2);
-            let sample_channel = |ch: usize, tca: f32| {
-                if tca == 1.0 {
-                    base[ch]
-                } else {
-                    let (sx, sy) = (cx + (gx - cx) * tca - fox, cy + (gy - cy) * tca - foy);
-                    if in_window(sx, sy) {
-                        sample_catmull_rom(&reader, sx, sy)[ch]
-                    } else {
-                        0.0
-                    }
+    let (wu, hu) = (w as usize, h as usize);
+    let max_x = (w - 1) as f32;
+    let max_y = (h - 1) as f32;
+    let in_window = |sx: f32, sy: f32| sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y;
+    let row_len = wu * 4;
+    parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
+        for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+            let dy = foy + (y0 + ry) as f32;
+            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                let dx = fox + x as f32;
+                let (gx, gy, r2) = geo_source_for(hom.as_ref(), lens, scale, frame, dx, dy);
+                let (lx, ly) = (gx - fox, gy - foy);
+                if !in_window(lx, ly) {
+                    px.copy_from_slice(&[0.0; 4]);
+                    continue;
                 }
-            };
-            buffer.set_pixel(
-                x,
-                y,
-                [
-                    (sample_channel(0, lens.tca_r) * gain).max(0.0),
-                    (base[1] * gain).max(0.0),
-                    (sample_channel(2, lens.tca_b) * gain).max(0.0),
-                    base[3],
-                ],
-            );
+                let base = sample_catmull_rom(&reader, lx, ly);
+                let gain = 1.0 / (1.0 + v1 * r2 + v2 * r2 * r2);
+                let sample_channel = |ch: usize, tca: f32| {
+                    if tca == 1.0 {
+                        base[ch]
+                    } else {
+                        let (sx, sy) = (cx + (gx - cx) * tca - fox, cy + (gy - cy) * tca - foy);
+                        if in_window(sx, sy) {
+                            sample_catmull_rom(&reader, sx, sy)[ch]
+                        } else {
+                            0.0
+                        }
+                    }
+                };
+                px[0] = (sample_channel(0, lens.tca_r) * gain).max(0.0);
+                px[1] = (base[1] * gain).max(0.0);
+                px[2] = (sample_channel(2, lens.tca_b) * gain).max(0.0);
+                px[3] = base[3];
+            }
         }
-    }
+    });
 }
 
 /// **镜头校正**（手动参数；单次逆映射 ✓）。`k1/k2` 畸变、`tca_r/tca_b` 色差、
@@ -2428,44 +2438,79 @@ fn geo_displacement_bound(
     (bound + cell + 1.0).ceil() as u32
 }
 
+fn box_blur_scalar_horiz_band(band: &mut [f32], w: usize, r: i64, inv_window: f32) {
+    let mut row = vec![0.0f32; w];
+    let w_max = w as i64 - 1;
+    for dst_row in band.chunks_exact_mut(w) {
+        row.copy_from_slice(dst_row);
+        let mut acc = 0.0f32;
+        for offset in -r..=r {
+            acc += row[offset.clamp(0, w_max) as usize];
+        }
+        for x in 0..w {
+            dst_row[x] = acc * inv_window;
+            if (x as i64) < w_max {
+                acc -= row[(x as i64 - r).clamp(0, w_max) as usize];
+                acc += row[(x as i64 + r + 1).clamp(0, w_max) as usize];
+            }
+        }
+    }
+}
+
 fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     if radius == 0 || w == 0 || h == 0 {
         return;
     }
     let (w, h) = (w as usize, h as usize);
-    let window = (radius as usize * 2 + 1) as f32;
+    let inv_window = 1.0 / (radius as usize * 2 + 1) as f32;
     let r = radius as i64;
-    let mut row = vec![0.0f32; w];
-    for y in 0..h {
-        let base = y * w;
-        row.copy_from_slice(&data[base..base + w]);
-        let mut acc = 0.0f32;
-        for offset in -r..=r {
-            acc += row[offset.clamp(0, w as i64 - 1) as usize];
-        }
-        for x in 0..w {
-            data[base + x] = acc / window;
-            if (x as i64) + 1 < w as i64 {
-                acc -= row[(x as i64 - r).clamp(0, w as i64 - 1) as usize];
-                acc += row[(x as i64 + r + 1).clamp(0, w as i64 - 1) as usize];
+
+    // Horizontal pass: parallel row bands when large enough.
+    let mut horiz_done = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(h as u32, workers);
+            if bands.len() > 1 {
+                let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
+                let mut rest = &mut data[..w * h];
+                for &(_, band_rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(band_rows as usize * w);
+                    jobs.push(head);
+                    rest = tail;
+                }
+                std::thread::scope(|scope| {
+                    for band in jobs {
+                        scope.spawn(move || box_blur_scalar_horiz_band(band, w, r, inv_window));
+                    }
+                });
+                horiz_done = true;
             }
         }
     }
-    let mut col = vec![0.0f32; h];
-    for x in 0..w {
-        for y in 0..h {
-            col[y] = data[y * w + x];
-        }
-        let mut acc = 0.0f32;
-        for offset in -r..=r {
-            acc += col[offset.clamp(0, h as i64 - 1) as usize];
-        }
-        for y in 0..h {
-            data[y * w + x] = acc / window;
-            if (y as i64) + 1 < h as i64 {
-                acc -= col[(y as i64 - r).clamp(0, h as i64 - 1) as usize];
-                acc += col[(y as i64 + r + 1).clamp(0, h as i64 - 1) as usize];
-            }
+    if !horiz_done {
+        box_blur_scalar_horiz_band(&mut data[..w * h], w, r, inv_window);
+    }
+
+    // Vertical pass: row-major sliding accumulator driven by AVX2 row kernels (sequential cache access).
+    let snapshot = data[..w * h].to_vec();
+    let h_max = h as i64 - 1;
+    let mut acc = vec![0.0f32; w];
+    for offset in -r..=r {
+        let sy = offset.clamp(0, h_max) as usize;
+        crate::simd::add_row(&mut acc, &snapshot[sy * w..(sy + 1) * w]);
+    }
+    for y in 0..h {
+        crate::simd::scale_row(&mut data[y * w..(y + 1) * w], &acc, inv_window);
+        if y + 1 < h {
+            let leave = (y as i64 - r).clamp(0, h_max) as usize;
+            let enter = (y as i64 + r + 1).clamp(0, h_max) as usize;
+            crate::simd::slide_acc_row(
+                &mut acc,
+                &snapshot[enter * w..(enter + 1) * w],
+                &snapshot[leave * w..(leave + 1) * w],
+            );
         }
     }
 }
