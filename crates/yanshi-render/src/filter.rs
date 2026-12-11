@@ -5,8 +5,7 @@ use crate::buffer::Buffer;
 use crate::color::srgb_decode_extended_fast;
 use crate::color::{
     linear_to_srgb, srgb_decode_extended_fast_with_table, srgb_decode_f32_table,
-    srgb_encode_extended_fast, srgb_encode_extended_fast_with_table, srgb_encode_table,
-    srgb_to_linear, SRGB_ENCODE_LUT_SIZE,
+    srgb_encode_extended_fast_with_table, srgb_encode_table, srgb_to_linear, SRGB_ENCODE_LUT_SIZE,
 };
 
 #[inline(always)]
@@ -455,20 +454,18 @@ pub fn black_and_white_with_ranges(
         return;
     }
     let clamped: [f32; 8] = std::array::from_fn(|i| ranges[i].clamp(0.0, 2.0));
-    let enc_lut = srgb_encode_table();
     for_each_straight_color(buffer, |color| {
         let input = *color;
-        let gray = weights[0] * color[0] + weights[1] * color[1] + weights[2] * color[2];
-        let enc = [
-            srgb_encode_extended_fast_with_table(enc_lut, color[0]),
-            srgb_encode_extended_fast_with_table(enc_lut, color[1]),
-            srgb_encode_extended_fast_with_table(enc_lut, color[2]),
-        ];
-        let (h, s, _) = hsl_decompose(&enc);
-        let (lo, hi, w1) = hsl_range_pair(h * 360.0);
-        let band_mix = (1.0 - w1) * clamped[lo] + w1 * clamped[hi];
-        let multiplier = 1.0 + s * (band_mix - 1.0);
-        let gray = gray * multiplier;
+        let mut gray = weights[0] * input[0] + weights[1] * input[1] + weights[2] * input[2];
+        if input[0] != input[1] || input[1] != input[2] {
+            let enc = crate::simd::srgb_encode_rgb_fast(input);
+            let (h, s, _) = hsl_decompose(&enc);
+            if s > 0.0 {
+                let (lo, hi, w1) = hsl_range_pair_bounded((h * 360.0).clamp(0.0, 359.99997));
+                let band_mix = (1.0 - w1) * clamped[lo] + w1 * clamped[hi];
+                gray *= 1.0 + s * (band_mix - 1.0);
+            }
+        }
         *color = bw_output(input, gray, tint, amount);
     });
 }
@@ -564,11 +561,12 @@ fn soft_knee_gap(ratio: f32) -> f32 {
 
 const SHADOWS_HIGHLIGHTS_MAGENTA_M0: f32 = 0.005;
 
+#[inline(always)]
 fn magenta_gap_factor(m: f32) -> f32 {
     if m <= 0.0 {
         1.0
     } else {
-        let x = m / SHADOWS_HIGHLIGHTS_MAGENTA_M0;
+        let x = m * (1.0 / SHADOWS_HIGHLIGHTS_MAGENTA_M0);
         1.0 / (1.0 + x * x)
     }
 }
@@ -589,14 +587,12 @@ pub fn shadows_highlights(buffer: &mut Buffer, shadows: f32, highlights: f32) {
     if shadows == 0.0 && highlights == 0.0 {
         return;
     }
-    let enc_lut = srgb_encode_table();
-    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
-        let mut display = [
-            srgb_encode_extended_fast_with_table(enc_lut, color[0].clamp(0.0, 1.0)),
-            srgb_encode_extended_fast_with_table(enc_lut, color[1].clamp(0.0, 1.0)),
-            srgb_encode_extended_fast_with_table(enc_lut, color[2].clamp(0.0, 1.0)),
-        ];
+        let mut display = crate::simd::srgb_encode_rgb_fast([
+            color[0].clamp(0.0, 1.0),
+            color[1].clamp(0.0, 1.0),
+            color[2].clamp(0.0, 1.0),
+        ]);
         let luma =
             (LUMA[0] * display[0] + LUMA[1] * display[1] + LUMA[2] * display[2]).clamp(0.0, 1.0);
         let shadow_weight = (1.0 - luma) * (1.0 - luma);
@@ -609,9 +605,9 @@ pub fn shadows_highlights(buffer: &mut Buffer, shadows: f32, highlights: f32) {
             let ratio = target_luma / luma;
             let magenta = (display[0] - display[1]).min(display[2] - display[1]);
             let gap = magenta_aware_gap(soft_knee_gap(ratio), magenta);
-            for value in display.iter_mut() {
-                *value = (target_luma + (*value - luma) * gap).clamp(0.0, 1.0);
-            }
+            display[0] = (target_luma + (display[0] - luma) * gap).clamp(0.0, 1.0);
+            display[1] = (target_luma + (display[1] - luma) * gap).clamp(0.0, 1.0);
+            display[2] = (target_luma + (display[2] - luma) * gap).clamp(0.0, 1.0);
         } else {
             for value in display.iter_mut() {
                 let current = *value;
@@ -620,11 +616,7 @@ pub fn shadows_highlights(buffer: &mut Buffer, shadows: f32, highlights: f32) {
                 *value = next.clamp(0.0, 1.0);
             }
         }
-        *color = [
-            srgb_decode_extended_fast_with_table(dec_lut, display[0]),
-            srgb_decode_extended_fast_with_table(dec_lut, display[1]),
-            srgb_decode_extended_fast_with_table(dec_lut, display[2]),
-        ];
+        *color = crate::simd::srgb_decode_rgb_fast(display);
     });
 }
 
@@ -684,9 +676,9 @@ fn mat3_inverse(m: &[[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
 fn melissa_encode(color: [f32; 3]) -> [f32; 3] {
     let pp = mat3_apply(&SRGB_TO_PROPHOTO, color);
     [
-        srgb_encode_extended_fast(pp[0]),
-        srgb_encode_extended_fast(pp[1]),
-        srgb_encode_extended_fast(pp[2]),
+        crate::color::srgb_encode_extended_fast(pp[0]),
+        crate::color::srgb_encode_extended_fast(pp[1]),
+        crate::color::srgb_encode_extended_fast(pp[2]),
     ]
 }
 
@@ -828,7 +820,7 @@ fn selective_apply_display_masked(
     if o0 == 0.0 && o1 == 0.0 && o2 == 0.0 && o3 == 0.0 {
         return d;
     }
-    let mut cmyk = rgb_to_cmyk(d);
+    let mut cmyk = rgb_to_cmyk_with_max(d, max);
     if o0 != 0.0 {
         let v = cmyk[0];
         let room = if o0 >= 0.0 { 1.0 - v } else { v };
@@ -876,38 +868,33 @@ pub fn selective_color(buffer: &mut Buffer, ranges: &[[f32; 4]; 9]) {
     }
     let inverse = mat3_inverse(&SRGB_TO_PROPHOTO)
         .expect("SRGB_TO_PROPHOTO 是常量矩阵且可逆（由 melissa 往返测试钉死）");
-    let enc_lut = srgb_encode_table();
-    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
         let pp = mat3_apply(&SRGB_TO_PROPHOTO, *color);
-        let d = [
-            srgb_encode_extended_fast_with_table(enc_lut, pp[0]),
-            srgb_encode_extended_fast_with_table(enc_lut, pp[1]),
-            srgb_encode_extended_fast_with_table(enc_lut, pp[2]),
-        ];
+        let d = crate::simd::srgb_encode_rgb_fast(pp);
         let out = selective_apply_display_masked(d, ranges, active_mask);
         if out != d {
-            let pp_out = [
-                srgb_decode_extended_fast_with_table(dec_lut, out[0]),
-                srgb_decode_extended_fast_with_table(dec_lut, out[1]),
-                srgb_decode_extended_fast_with_table(dec_lut, out[2]),
-            ];
+            let pp_out = crate::simd::srgb_decode_rgb_fast(out);
             *color = mat3_apply(&inverse, pp_out);
         }
     });
 }
 
+#[cfg(test)]
 fn rgb_to_cmyk(color: [f32; 3]) -> [f32; 4] {
-    let max = color[0].max(color[1]).max(color[2]);
+    rgb_to_cmyk_with_max(color, color[0].max(color[1]).max(color[2]))
+}
+
+#[inline(always)]
+fn rgb_to_cmyk_with_max(color: [f32; 3], max: f32) -> [f32; 4] {
     let k = 1.0 - max;
     if k >= 1.0 {
         return [0.0, 0.0, 0.0, 1.0];
     }
-    let denom = 1.0 - k;
+    let inv_denom = 1.0 / (1.0 - k);
     [
-        (1.0 - color[0] - k) / denom,
-        (1.0 - color[1] - k) / denom,
-        (1.0 - color[2] - k) / denom,
+        (max - color[0]) * inv_denom,
+        (max - color[1]) * inv_denom,
+        (max - color[2]) * inv_denom,
         k,
     ]
 }
@@ -983,9 +970,14 @@ pub fn brightness_contrast(buffer: &mut Buffer, brightness: f32, contrast: f32) 
     };
     for_each_straight_color(buffer, |c| {
         let lum_in = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let r_out = map_ch(c[0]);
-        let g_out = map_ch(c[1]);
-        let b_out = map_ch(c[2]);
+        let [r_out, g_out, b_out] = if (0.0..=1.0).contains(&c[0])
+            && (0.0..=1.0).contains(&c[1])
+            && (0.0..=1.0).contains(&c[2])
+        {
+            crate::simd::eval_lut_4097_rgb(&lut, *c)
+        } else {
+            [map_ch(c[0]), map_ch(c[1]), map_ch(c[2])]
+        };
         if lum_in > 0.0 {
             let lum_out = 0.2126 * r_out + 0.7152 * g_out + 0.0722 * b_out;
             let ratio = (lum_out / lum_in).max(0.0);
@@ -1027,15 +1019,13 @@ pub fn levels_channel(buffer: &mut Buffer, black: f32, white: f32, gamma: f32, c
     let white = white.clamp(black + 1e-3, 1.0);
     let inv_span = 1.0 / (white - black);
     let inverse_gamma = 1.0 / gamma.max(1e-3);
-    let enc_lut = srgb_encode_table();
-    let dec_lut = srgb_decode_f32_table();
     let map_exact = |value: f32| {
-        let display = srgb_encode_extended_fast_with_table(enc_lut, value);
+        let display = linear_to_srgb(value);
         let normalized = ((display - black) * inv_span).clamp(0.0, 1.0);
-        srgb_decode_extended_fast_with_table(dec_lut, libm::powf(normalized, inverse_gamma))
+        srgb_to_linear(libm::powf(normalized, inverse_gamma))
     };
-    let black_linear = srgb_decode_extended_fast_with_table(dec_lut, black);
-    let white_linear = srgb_decode_extended_fast_with_table(dec_lut, white);
+    let black_linear = srgb_to_linear(black);
+    let white_linear = srgb_to_linear(white);
     let lut: [f32; SRGB_ENCODE_LUT_SIZE] =
         std::array::from_fn(|i| map_exact(i as f32 * (1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32)));
     let map = |value: f32| {
@@ -1163,29 +1153,18 @@ pub fn color_balance(
     let shadows = shadows.map(prep);
     let midtones = midtones.map(prep);
     let highlights = highlights.map(prep);
-    let enc_lut = srgb_encode_table();
-    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
-        let d0 = srgb_encode_extended_fast_with_table(enc_lut, color[0]);
-        let d1 = srgb_encode_extended_fast_with_table(enc_lut, color[1]);
-        let d2 = srgb_encode_extended_fast_with_table(enc_lut, color[2]);
+        let [d0, d1, d2] = crate::simd::srgb_encode_rgb_fast(*color);
         let luma = (LUMA[0] * d0 + LUMA[1] * d1 + LUMA[2] * d2).clamp(0.0, 1.0);
         let inv_luma = 1.0 - luma;
         let sw = inv_luma * inv_luma;
         let hw = luma * luma;
         let mw = (1.0 - sw - hw).max(0.0);
-        color[0] = srgb_decode_extended_fast_with_table(
-            dec_lut,
+        *color = crate::simd::srgb_decode_rgb_fast([
             d0 + shadows[0] * sw + midtones[0] * mw + highlights[0] * hw,
-        );
-        color[1] = srgb_decode_extended_fast_with_table(
-            dec_lut,
             d1 + shadows[1] * sw + midtones[1] * mw + highlights[1] * hw,
-        );
-        color[2] = srgb_decode_extended_fast_with_table(
-            dec_lut,
             d2 + shadows[2] * sw + midtones[2] * mw + highlights[2] * hw,
-        );
+        ]);
     });
 }
 
@@ -1205,41 +1184,28 @@ pub fn split_toning(
     let shadows = shadows.map(|value| value.clamp(-1.0, 1.0) * amount);
     let highlights = highlights.map(|value| value.clamp(-1.0, 1.0) * amount);
     let lo = 0.25 + balance.clamp(-1.0, 1.0) * 0.25;
-    let enc_lut = srgb_encode_table();
-    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
         let orig = *color;
         let orig_luma = LUMA[0] * orig[0] + LUMA[1] * orig[1] + LUMA[2] * orig[2];
-        let d0 = srgb_encode_extended_fast_with_table(enc_lut, orig[0]);
-        let d1 = srgb_encode_extended_fast_with_table(enc_lut, orig[1]);
-        let d2 = srgb_encode_extended_fast_with_table(enc_lut, orig[2]);
+        let [d0, d1, d2] = crate::simd::srgb_encode_rgb_fast(orig);
         let y = LUMA[0] * d0 + LUMA[1] * d1 + LUMA[2] * d2;
         let t = ((y - lo) * 2.0).clamp(0.0, 1.0);
         let hw = t * t * (3.0 - 2.0 * t);
         let sw = 1.0 - hw;
-        let lin = [
-            srgb_decode_extended_fast_with_table(
-                dec_lut,
-                d0 + shadows[0] * sw + highlights[0] * hw,
-            ),
-            srgb_decode_extended_fast_with_table(
-                dec_lut,
-                d1 + shadows[1] * sw + highlights[1] * hw,
-            ),
-            srgb_decode_extended_fast_with_table(
-                dec_lut,
-                d2 + shadows[2] * sw + highlights[2] * hw,
-            ),
-        ];
+        let lin = crate::simd::srgb_decode_rgb_fast([
+            d0 + shadows[0] * sw + highlights[0] * hw,
+            d1 + shadows[1] * sw + highlights[1] * hw,
+            d2 + shadows[2] * sw + highlights[2] * hw,
+        ]);
         let new_luma = LUMA[0] * lin[0] + LUMA[1] * lin[1] + LUMA[2] * lin[2];
         let scale = if new_luma > 1e-6 {
             orig_luma / new_luma
         } else {
             1.0
         };
-        for channel in 0..3 {
-            color[channel] = (lin[channel] * scale).clamp(0.0, 1.0);
-        }
+        color[0] = (lin[0] * scale).clamp(0.0, 1.0);
+        color[1] = (lin[1] * scale).clamp(0.0, 1.0);
+        color[2] = (lin[2] * scale).clamp(0.0, 1.0);
     });
 }
 
@@ -1378,33 +1344,29 @@ pub struct HslRangeOffset {
 
 #[inline(always)]
 fn hsl_range_pair_bounded(h: f32) -> (usize, usize, f32) {
-    if h < 30.0 {
-        (0, 1, h * (1.0 / 30.0))
-    } else if h < 60.0 {
-        (1, 2, (h - 30.0) * (1.0 / 30.0))
-    } else if h < 120.0 {
-        (2, 3, (h - 60.0) * (1.0 / 60.0))
-    } else if h < 180.0 {
-        (3, 4, (h - 120.0) * (1.0 / 60.0))
-    } else if h < 240.0 {
-        (4, 5, (h - 180.0) * (1.0 / 60.0))
+    if h < 180.0 {
+        if h < 60.0 {
+            if h < 30.0 {
+                (0, 1, h * (1.0 / 30.0))
+            } else {
+                (1, 2, (h - 30.0) * (1.0 / 30.0))
+            }
+        } else if h < 120.0 {
+            (2, 3, (h - 60.0) * (1.0 / 60.0))
+        } else {
+            (3, 4, (h - 120.0) * (1.0 / 60.0))
+        }
     } else if h < 280.0 {
-        (5, 6, (h - 240.0) * (1.0 / 40.0))
+        if h < 240.0 {
+            (4, 5, (h - 180.0) * (1.0 / 60.0))
+        } else {
+            (5, 6, (h - 240.0) * (1.0 / 40.0))
+        }
     } else if h < 315.0 {
         (6, 7, (h - 280.0) * (1.0 / 35.0))
     } else {
         (7, 0, (h - 315.0) * (1.0 / 45.0))
     }
-}
-
-#[inline]
-fn hsl_range_pair(hue_degrees: f32) -> (usize, usize, f32) {
-    let h = if (0.0..360.0).contains(&hue_degrees) {
-        hue_degrees
-    } else {
-        hue_degrees.rem_euclid(360.0)
-    };
-    hsl_range_pair_bounded(h)
 }
 
 /// **逐通道 HSL**（期 4 D2-3）：在**显示编码空间**分类与运算（照
@@ -1434,14 +1396,8 @@ pub fn hsl_with_ranges(
     {
         return;
     }
-    let enc_lut = srgb_encode_table();
-    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
-        let enc = [
-            srgb_encode_extended_fast_with_table(enc_lut, color[0]),
-            srgb_encode_extended_fast_with_table(enc_lut, color[1]),
-            srgb_encode_extended_fast_with_table(enc_lut, color[2]),
-        ];
+        let enc = crate::simd::srgb_encode_rgb_fast(*color);
         let (h, s, l) = hsl_decompose(&enc);
         let (lo, hi, w1) = hsl_range_pair_bounded((h * 360.0).clamp(0.0, 359.99997));
         let w0 = 1.0 - w1;
@@ -1464,11 +1420,7 @@ pub fn hsl_with_ranges(
         let s_new = (s * saturation * (1.0 + range_sat_delta)).clamp(0.0, 1.0);
         let l_new = (l + lightness + range_light).clamp(0.0, 1.0);
         let composed = hsl_compose(h_new, s_new, l_new);
-        *color = [
-            srgb_decode_extended_fast_with_table(dec_lut, composed[0]),
-            srgb_decode_extended_fast_with_table(dec_lut, composed[1]),
-            srgb_decode_extended_fast_with_table(dec_lut, composed[2]),
-        ];
+        *color = crate::simd::srgb_decode_rgb_fast(composed);
     });
 }
 
@@ -1634,9 +1586,7 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
             *c = hsl_compose(h, eval_lut_4097(&lut, s.clamp(0.0, 1.0)), l);
         }),
         _ => for_each_straight_color(buffer, |c| {
-            c[0] = eval_lut_4097(&lut, c[0].clamp(0.0, 1.0));
-            c[1] = eval_lut_4097(&lut, c[1].clamp(0.0, 1.0));
-            c[2] = eval_lut_4097(&lut, c[2].clamp(0.0, 1.0));
+            *c = crate::simd::eval_lut_4097_rgb(&lut, *c);
         }),
     }
 }
@@ -2581,24 +2531,15 @@ pub fn vignette(
                     p[2] = v;
                 }
             } else {
-                if p[0] != 0.0 {
-                    p[0] = srgb_decode_extended_fast_with_table(
-                        dec_lut,
-                        srgb_encode_extended_fast_with_table(enc_lut, p[0]) * falloff,
-                    );
-                }
-                if p[1] != 0.0 {
-                    p[1] = srgb_decode_extended_fast_with_table(
-                        dec_lut,
-                        srgb_encode_extended_fast_with_table(enc_lut, p[1]) * falloff,
-                    );
-                }
-                if p[2] != 0.0 {
-                    p[2] = srgb_decode_extended_fast_with_table(
-                        dec_lut,
-                        srgb_encode_extended_fast_with_table(enc_lut, p[2]) * falloff,
-                    );
-                }
+                let d = crate::simd::srgb_encode_rgb_fast([p[0], p[1], p[2]]);
+                let out = crate::simd::srgb_decode_rgb_fast([
+                    d[0] * falloff,
+                    d[1] * falloff,
+                    d[2] * falloff,
+                ]);
+                p[0] = out[0];
+                p[1] = out[1];
+                p[2] = out[2];
             }
         } else {
             let inv_a = 1.0 / alpha;
@@ -2613,24 +2554,16 @@ pub fn vignette(
                     p[2] = v;
                 }
             } else {
-                if p[0] != 0.0 {
-                    p[0] = srgb_decode_extended_fast_with_table(
-                        dec_lut,
-                        srgb_encode_extended_fast_with_table(enc_lut, p[0] * inv_a) * falloff,
-                    ) * alpha;
-                }
-                if p[1] != 0.0 {
-                    p[1] = srgb_decode_extended_fast_with_table(
-                        dec_lut,
-                        srgb_encode_extended_fast_with_table(enc_lut, p[1] * inv_a) * falloff,
-                    ) * alpha;
-                }
-                if p[2] != 0.0 {
-                    p[2] = srgb_decode_extended_fast_with_table(
-                        dec_lut,
-                        srgb_encode_extended_fast_with_table(enc_lut, p[2] * inv_a) * falloff,
-                    ) * alpha;
-                }
+                let d =
+                    crate::simd::srgb_encode_rgb_fast([p[0] * inv_a, p[1] * inv_a, p[2] * inv_a]);
+                let out = crate::simd::srgb_decode_rgb_fast([
+                    d[0] * falloff,
+                    d[1] * falloff,
+                    d[2] * falloff,
+                ]);
+                p[0] = out[0] * alpha;
+                p[1] = out[1] * alpha;
+                p[2] = out[2] * alpha;
             }
         }
     };
@@ -3692,11 +3625,17 @@ fn guided_detail_adjust(
     let extract_luma = |src: &[f32], dst: &mut [f32]| {
         for (px, slot) in src.chunks_exact(4).zip(dst.iter_mut()) {
             let a = px[3];
-            if a > 0.0 {
+            if a == 1.0 {
+                let d = crate::simd::srgb_encode_rgb_fast([px[0], px[1], px[2]]);
+                *slot = 0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2];
+            } else if a > 0.0 {
                 let inv_a = 1.0 / a;
-                *slot = 0.2126 * srgb_encode_extended_fast(px[0] * inv_a)
-                    + 0.7152 * srgb_encode_extended_fast(px[1] * inv_a)
-                    + 0.0722 * srgb_encode_extended_fast(px[2] * inv_a);
+                let d = crate::simd::srgb_encode_rgb_fast([
+                    px[0] * inv_a,
+                    px[1] * inv_a,
+                    px[2] * inv_a,
+                ]);
+                *slot = 0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2];
             }
         }
     };

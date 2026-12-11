@@ -1536,6 +1536,111 @@ pub fn radial_blur_pixel(
     }
 }
 
+/// Fast 3-channel sRGB encode (SSE2 degree-7 Chebyshev polynomial on `x86_64` for `[0, 1]`,
+/// exact `srgb_encode_extended` fallback if any channel is outside `[0, 1]`).
+#[inline(always)]
+pub fn srgb_encode_rgb_fast(rgb: [f32; 3]) -> [f32; 3] {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; pure register arithmetic on 4-lane XMM values.
+        unsafe {
+            let v = _mm_set_ps(0.0, rgb[2], rgb[1], rgb[0]);
+            let v_zero = _mm_setzero_ps();
+            let v_one = _mm_set1_ps(1.0);
+            let in_range = _mm_and_ps(_mm_cmpge_ps(v, v_zero), _mm_cmple_ps(v, v_one));
+            if (_mm_movemask_ps(in_range) & 0x7) == 0x7 {
+                let lin = _mm_mul_ps(v, _mm_set1_ps(12.92));
+                let t = _mm_sqrt_ps(_mm_sqrt_ps(v));
+                let mut p = _mm_set1_ps(-0.067_992_26);
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(0.358_946_38));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(-0.833_786_55));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(1.146_515));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(-1.120_849_3));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(1.450_242));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(0.125_506_09));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(-0.058_581_68));
+                let le_lin = _mm_cmple_ps(v, _mm_set1_ps(0.003_130_8));
+                let res = _mm_or_ps(_mm_and_ps(le_lin, lin), _mm_andnot_ps(le_lin, p));
+                let eq_one = _mm_cmpeq_ps(v, v_one);
+                let final_v = _mm_or_ps(_mm_and_ps(eq_one, v_one), _mm_andnot_ps(eq_one, res));
+                let mut out = [0.0f32; 4];
+                _mm_storeu_ps(out.as_mut_ptr(), final_v);
+                return [out[0], out[1], out[2]];
+            }
+        }
+    }
+    [
+        crate::color::srgb_encode_extended_fast(rgb[0]),
+        crate::color::srgb_encode_extended_fast(rgb[1]),
+        crate::color::srgb_encode_extended_fast(rgb[2]),
+    ]
+}
+
+/// Fast 3-channel sRGB decode (SSE2 `u^2 * P_5(u^(1/4))` Chebyshev polynomial on `x86_64` for `[0, 1]`,
+/// exact `srgb_decode_extended` fallback if any channel is outside `[0, 1]`).
+#[inline(always)]
+pub fn srgb_decode_rgb_fast(rgb: [f32; 3]) -> [f32; 3] {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; pure register arithmetic on 4-lane XMM values.
+        unsafe {
+            let v = _mm_set_ps(0.0, rgb[2], rgb[1], rgb[0]);
+            let v_zero = _mm_setzero_ps();
+            let v_one = _mm_set1_ps(1.0);
+            let in_range = _mm_and_ps(_mm_cmpge_ps(v, v_zero), _mm_cmple_ps(v, v_one));
+            if (_mm_movemask_ps(in_range) & 0x7) == 0x7 {
+                let lin = _mm_mul_ps(v, _mm_set1_ps(1.0 / 12.92));
+                let u = _mm_mul_ps(_mm_add_ps(v, _mm_set1_ps(0.055)), _mm_set1_ps(1.0 / 1.055));
+                let t = _mm_sqrt_ps(_mm_sqrt_ps(u));
+                let mut p = _mm_set1_ps(-0.027_101_511);
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(0.147_810_01));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(-0.386_835_16));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(1.024_366_9));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(0.256_027_37));
+                p = _mm_add_ps(_mm_mul_ps(p, t), _mm_set1_ps(-0.014_267_676_5));
+                let poly = _mm_mul_ps(_mm_mul_ps(u, u), p);
+                let le_lin = _mm_cmple_ps(v, _mm_set1_ps(0.040_45));
+                let res = _mm_or_ps(_mm_and_ps(le_lin, lin), _mm_andnot_ps(le_lin, poly));
+                let eq_one = _mm_cmpeq_ps(v, v_one);
+                let final_v = _mm_or_ps(_mm_and_ps(eq_one, v_one), _mm_andnot_ps(eq_one, res));
+                let mut out = [0.0f32; 4];
+                _mm_storeu_ps(out.as_mut_ptr(), final_v);
+                return [out[0], out[1], out[2]];
+            }
+        }
+    }
+    [
+        crate::color::srgb_decode_extended_fast(rgb[0]),
+        crate::color::srgb_decode_extended_fast(rgb[1]),
+        crate::color::srgb_decode_extended_fast(rgb[2]),
+    ]
+}
+
+/// Bounds-check-free 3-channel linear-interpolated 4097-entry LUT lookup.
+#[inline(always)]
+pub fn eval_lut_4097_rgb(
+    lut: &[f32; crate::color::SRGB_ENCODE_LUT_SIZE],
+    rgb: [f32; 3],
+) -> [f32; 3] {
+    const SCALE: f32 = (crate::color::SRGB_ENCODE_LUT_SIZE - 1) as f32;
+    const MAX_IDX: usize = crate::color::SRGB_ENCODE_LUT_SIZE - 2;
+    let p = lut.as_ptr();
+    let eval = |v: f32| -> f32 {
+        let scaled = v.clamp(0.0, 1.0) * SCALE;
+        let idx = (scaled as usize).min(MAX_IDX);
+        let frac = scaled - idx as f32;
+        // SAFETY: `idx <= SRGB_ENCODE_LUT_SIZE - 2`, so `idx + 1 < SRGB_ENCODE_LUT_SIZE`.
+        unsafe {
+            let a = *p.add(idx);
+            let b = *p.add(idx + 1);
+            a + (b - a) * frac
+        }
+    };
+    [eval(rgb[0]), eval(rgb[1]), eval(rgb[2])]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
