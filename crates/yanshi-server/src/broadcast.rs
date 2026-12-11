@@ -122,6 +122,28 @@ pub enum BroadcastEvent {
         /// 待处理标注数。
         pending: usize,
     },
+    /// 协作在线感知与光标广播（FG-09：join / leave / cursor）。
+    Presence {
+        /// 操作者标识。
+        actor: String,
+        /// 在线动作。
+        action: PresenceAction,
+        /// 文档坐标光标（仅 cursor 或可选附带）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<[f64; 2]>,
+    },
+}
+
+/// 在线感知动作（FG-09）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceAction {
+    /// 加入文档协作会话。
+    Join,
+    /// 离开文档协作会话。
+    Leave,
+    /// 光标位置更新。
+    Cursor,
 }
 
 /// 一次投递。
@@ -311,6 +333,25 @@ impl Broadcaster {
     }
 
     /// 数据流：缩略图更新。
+    /// 协作在线感知与光标广播（FG-09）：推送给所有接受推送的订阅者。
+    pub fn publish_presence(
+        &mut self,
+        actor: impl Into<String>,
+        action: PresenceAction,
+        cursor: Option<[f64; 2]>,
+    ) -> Vec<Delivery> {
+        let event = BroadcastEvent::Presence {
+            actor: actor.into(),
+            action,
+            cursor,
+        };
+        self.stats.control_events += 1;
+        let deliveries = self.deliver(event);
+        self.stats.control_deliveries += deliveries.len() as u64;
+        deliveries
+    }
+
+    /// 投递缩略图更新。
     pub fn publish_thumbnail(&mut self, kind: ThumbKind) -> Vec<Delivery> {
         self.stats.data_events += 1;
         let deliveries = self.deliver(BroadcastEvent::Thumbnail { kind });
@@ -671,5 +712,19 @@ mod tests {
             !broadcaster.take_overflowed(web),
             "退订必须清掉溢出标记（否则标记会留在集合里）"
         );
+    }
+
+    #[test]
+    fn fg09_presence_event_roundtrip_and_delivery() {
+        let mut hub = Broadcaster::new();
+        let sub = hub.subscribe("session:a", PushChannel::WebSocket);
+        let deliveries = hub.publish_presence("alice", PresenceAction::Cursor, Some([120.0, 45.5]));
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].subscriber, sub);
+        let json = serde_json::to_value(&deliveries[0].event).expect("serialize presence");
+        assert_eq!(json["event"], "presence");
+        assert_eq!(json["actor"], "alice");
+        assert_eq!(json["action"], "cursor");
+        assert_eq!(json["cursor"], serde_json::json!([120.0, 45.5]));
     }
 }

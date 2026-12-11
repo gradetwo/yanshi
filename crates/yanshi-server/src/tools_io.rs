@@ -421,15 +421,48 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             )
         })?
     };
+    let format = match optional_str(args, "format").as_deref() {
+        None | Some("png") | Some("PNG") => "png",
+        Some("jpeg") | Some("jpg") | Some("JPEG") | Some("JPG") => "jpeg",
+        Some(other) => {
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!("未知导出格式 {other} ⇒ 支持 png / jpeg")
+            ))
+        }
+    };
+    let quality = optional_count(args, "quality")?
+        .unwrap_or(90)
+        .clamp(1, 100) as u8;
     let png_started = std::time::Instant::now();
-    let png = yanshi_render::png::encode_png(target_w, target_h, &scaled);
+    let png = if format == "jpeg" {
+        let mut rgb = Vec::with_capacity((target_w as usize) * (target_h as usize) * 3);
+        for px in scaled.chunks_exact(4) {
+            let a = px[3] as u32;
+            let inv = 255 - a;
+            rgb.push(((px[0] as u32 * a + 255 * inv + 127) / 255) as u8);
+            rgb.push(((px[1] as u32 * a + 255 * inv + 127) / 255) as u8);
+            rgb.push(((px[2] as u32 * a + 255 * inv + 127) / 255) as u8);
+        }
+        let mut out = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+        enc.encode(&rgb, target_w, target_h, image::ExtendedColorType::Rgb8)
+            .map_err(|error| {
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("JPEG 编码失败（{target_w}×{target_h}）：{error}")
+                )
+            })?;
+        out
+    } else {
+        yanshi_render::png::encode_png(target_w, target_h, &scaled).ok_or_else(|| {
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("PNG 编码失败 ✓（{target_w}×{target_h} 不可用 ⇒ 请给一个合理尺寸）")
+            )
+        })?
+    };
     ctx.time(Phase::Png, png_started);
-    let png = png.ok_or_else(|| {
-        crate::tools::err_detail!(
-            InvalidArgument,
-            format!("PNG 编码失败 ✓（{target_w}×{target_h} 不可用 ⇒ 请给一个合理尺寸）")
-        )
-    })?;
     let covers_frame = region.x <= 0.0
         && region.y <= 0.0
         && region.w
@@ -450,7 +483,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             format!("写文件失败：{} ⇒ {error}", path.display())
         )
     })?;
-    if covers_frame && lod == 0 && target_w == width && target_h == height {
+    if format == "png" && covers_frame && lod == 0 && target_w == width && target_h == height {
         let _ = ctx.workspace.cache_full_frame_png(&ctx.doc_id, &png);
     }
     let (head_seq, rendered_seq) = ctx
@@ -461,6 +494,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     delete_on_failure.disarm();
     let mut export_value = json!({
         "path": path,
+        "format": format,
         "width": target_w,
         "height": target_h,
         "bytes": png.len(),

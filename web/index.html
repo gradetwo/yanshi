@@ -1406,6 +1406,24 @@ async function fetchOrLocal(url, options) {
   //     ⇒ **∴ 实测**：`rl:before-fetch`**出现** ＋ `rl:fetch-ok`**没有** ✓**
   //   **∴ 而**"**网络优先 ✓"**这条设计**✗（**第 171 轮 ✓）**
   //     ⇒ **∴ 让**第一件事**就是**等网络** ⇒ **∴ 所以必须**配上限 ✓**
+  // RS-05: move ?token= out of API fetch URLs into Authorization: Bearer header
+  const fetchWithBearer = (rawUrl, rawOptions) => {
+    const opts = boundedOptions(rawOptions);
+    try {
+      const u = new URL(String(rawUrl), location.href);
+      if (u.origin === location.origin && u.pathname.startsWith("/api/") && u.searchParams.has("token")) {
+        const tok = u.searchParams.get("token");
+        if (tok) {
+          u.searchParams.delete("token");
+          const headers = new Headers(opts.headers || undefined);
+          if (!headers.has("Authorization")) headers.set("Authorization", "Bearer " + tok);
+          opts.headers = headers;
+          return fetch(u.pathname + u.search, opts);
+        }
+      }
+    } catch (_) {}
+    return fetch(rawUrl, opts);
+  };
   const boundedOptions = (rawOptions) => {
     const out = Object.assign({}, rawOptions || {});
     if (!out.signal && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
@@ -1480,7 +1498,7 @@ async function fetchOrLocal(url, options) {
       const probe = new URL(url, location.href);
       if (probe.pathname.endsWith("/api/tools/render_region") || probe.pathname === "/api/tools/render_region") {
         try {
-          return await fetch(url, boundedOptions(options));
+          return await fetchWithBearer(url, options);
         } catch (error) {
           return new Response("{}", { status: 503, headers: { "content-type": "application/json" } });
         }
@@ -1519,7 +1537,7 @@ async function fetchOrLocal(url, options) {
           ? AbortSignal.timeout(5000)
           : undefined;
       }
-      return fetch(url, forwardOptions);
+      return fetchWithBearer(url, forwardOptions);
   }
   const key = localKey(url) + (toolName ? "|tool:" + toolName : "") +
     (options && options.body ? "|args:" + bodyDigest(options.body) : "") +
@@ -1531,7 +1549,7 @@ async function fetchOrLocal(url, options) {
       return new Response(localBytes, { status: 200, headers: { "content-type": "application/octet-stream" } });
     }
     try {
-      const response = await fetch(url, boundedOptions(options));
+      const response = await fetchWithBearer(url, options);
       try {
         if (response && response.ok) await localBytesPut(key, await response.clone().arrayBuffer());
       } catch (error) {
@@ -1554,7 +1572,7 @@ async function fetchOrLocal(url, options) {
   // —— 这也是 **(A)⑥"SW 升级不脏读"** 的同一条原则 ✓。
   try {
     folMark("网络优先-发起");
-    const response = await fetch(url, boundedOptions(options));
+    const response = await fetchWithBearer(url, options);
     try {
       if (response && response.ok) {
         const text = await response.clone().text();
