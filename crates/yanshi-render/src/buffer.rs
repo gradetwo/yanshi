@@ -250,6 +250,11 @@ impl Buffer {
         })
     }
 
+    /// 消费 `Buffer` 并取回底层像素 `Vec<f32>`（供滤镜 scratch 复用，零额外分配）。
+    pub fn into_pixels(mut self) -> Vec<f32> {
+        std::mem::take(&mut self.pixels)
+    }
+
     /// 只读访问底层 f32 像素（行优先，RGBA 预乘线性）。
     pub fn as_f32(&self) -> &[f32] {
         &self.pixels

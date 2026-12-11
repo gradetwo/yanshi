@@ -64,7 +64,14 @@ pub fn blend_css(mode: BlendMode) -> Option<&'static str> {
         BlendMode::Difference => Some("difference"),
         BlendMode::ColorDodge => Some("color-dodge"),
         BlendMode::SoftLight => Some("soft-light"),
-        BlendMode::Add | BlendMode::Subtract | BlendMode::LinearLight => None,
+        BlendMode::ColorBurn => Some("color-burn"),
+        BlendMode::HardLight => Some("hard-light"),
+        BlendMode::Exclusion => Some("exclusion"),
+        BlendMode::Hue => Some("hue"),
+        BlendMode::Saturation => Some("saturation"),
+        BlendMode::Color => Some("color"),
+        BlendMode::Luminosity => Some("luminosity"),
+        BlendMode::Add | BlendMode::Subtract | BlendMode::LinearLight | BlendMode::PinLight => None,
     }
 }
 
@@ -1962,12 +1969,15 @@ mod tests {
                 Some(_) => mapped += 1,
                 None => assert!(matches!(
                     mode,
-                    BlendMode::Add | BlendMode::Subtract | BlendMode::LinearLight
+                    BlendMode::Add
+                        | BlendMode::Subtract
+                        | BlendMode::LinearLight
+                        | BlendMode::PinLight
                 )),
             }
         }
-        assert_eq!(mapped, 9);
-        assert_eq!(BlendMode::ALL.len(), 12);
+        assert_eq!(mapped, 16);
+        assert_eq!(BlendMode::ALL.len(), 20);
         assert_eq!(blend_css_name("multiply"), Some("multiply"));
         assert_eq!(blend_css_name("add"), None);
         assert_eq!(blend_css_name("linear_dodge"), None);

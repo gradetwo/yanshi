@@ -632,11 +632,12 @@ const P2_ADJUSTMENT_NAMES = [
 const P2_FILTER_NAMES = [
   "box_blur", "blur", "gaussian_blur", "motion_blur", "sharpen", "noise", "vignette",
   "glow", "clarity", "dehaze", "film_grain", "brightness_contrast", "saturation",
-  "invert", "relief",
+  "invert", "relief", "pixelate", "threshold", "high_pass", "edge_detect", "radial_blur",
 ];
 const P2_BLEND_NAMES = ["normal", "multiply", "screen", "overlay", "darken", "lighten",
-                        "add", "linear_dodge", "subtract", "color_dodge", "difference",
-                        "linear_light", "soft_light"];
+                        "add", "linear_dodge", "subtract", "color_dodge", "color_burn",
+                        "difference", "exclusion", "hard_light", "linear_light", "soft_light",
+                        "pin_light", "hue", "saturation", "color", "luminosity"];
 const P2_BRUSH_SETTING_NAMES = [
   "opaque", "opaque_multiply", "opaque_linearize", "radius_logarithmic", "hardness",
   "anti_aliasing", "dabs_per_basic_radius", "dabs_per_actual_radius", "dabs_per_second",

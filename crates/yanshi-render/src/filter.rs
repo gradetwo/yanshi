@@ -301,6 +301,16 @@ pub enum FilterKind {
     FilmGrain,
     /// **厚涂浮雕（P2 #15）**：alpha 当高度场，法向 + 光源的明度偏置。
     Relief,
+    /// **像素化 / 马赛克（FG-07）**：按块求均值填充。
+    Pixelate,
+    /// **阈值二值化（FG-07）**：按亮度阈值切分黑白。
+    Threshold,
+    /// **高通滤镜（FG-07）**：`0.5 + (src - blur)`，保留高频纹理。
+    HighPass,
+    /// **边缘检测（FG-07）**：Sobel 梯度幅值。
+    EdgeDetect,
+    /// **径向模糊（FG-07）**：沿画布中心方向多点采样缩放模糊。
+    RadialBlur,
 }
 
 impl FilterKind {
@@ -321,6 +331,11 @@ impl FilterKind {
             "brightness_contrast" => Some(Self::BrightnessContrast),
             "saturation" => Some(Self::Saturation),
             "invert" => Some(Self::Invert),
+            "pixelate" => Some(Self::Pixelate),
+            "threshold" => Some(Self::Threshold),
+            "high_pass" => Some(Self::HighPass),
+            "edge_detect" => Some(Self::EdgeDetect),
+            "radial_blur" => Some(Self::RadialBlur),
             _ => None,
         }
     }
@@ -342,6 +357,11 @@ impl FilterKind {
             Self::BrightnessContrast => "brightness_contrast",
             Self::Saturation => "saturation",
             Self::Invert => "invert",
+            Self::Pixelate => "pixelate",
+            Self::Threshold => "threshold",
+            Self::HighPass => "high_pass",
+            Self::EdgeDetect => "edge_detect",
+            Self::RadialBlur => "radial_blur",
         }
     }
 
@@ -378,7 +398,14 @@ impl FilterKind {
             Self::Glow | Self::Clarity => (radius.ceil() as u32).saturating_mul(2),
             Self::Dehaze => 8,
             Self::FilmGrain => 0,
-            Self::Relief => 1,
+            Self::Relief | Self::EdgeDetect => 1,
+            Self::HighPass => radius.ceil() as u32,
+            Self::Pixelate => params
+                .get("block_size")
+                .and_then(Value::as_u64)
+                .unwrap_or(8)
+                .clamp(2, 128) as u32,
+            Self::RadialBlur => 16,
             _ => 0,
         }
     }
@@ -1450,10 +1477,26 @@ pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
     if nonzero_row_span(buffer.pixels(), w * 4, h).is_none() {
         return;
     }
-    let mut blurred = buffer.clone();
+    thread_local! {
+        static SHARPEN_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let len = buffer.pixels().len();
+    let mut scratch = SHARPEN_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    scratch.clear();
+    scratch.extend_from_slice(buffer.pixels());
+    let mut blurred = Buffer::from_f32_vec(
+        buffer.origin().0,
+        buffer.origin().1,
+        buffer.width(),
+        buffer.height(),
+        scratch,
+    )
+    .expect("scratch len matches buffer");
+    debug_assert_eq!(blurred.pixels().len(), len);
     box_blur(&mut blurred, radius.clamp(1, 8), 1);
     let dst_pixels = buffer.pixels_mut();
     let low_pixels = blurred.pixels();
+    let mut parallel_done = false;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
@@ -1461,13 +1504,13 @@ pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
             let bands = crate::rows::split_bands(h as u32, workers);
             if bands.len() > 1 {
                 let row_len = w * 4;
-                let mut rest_dst = dst_pixels;
+                let mut rest_dst = &mut *dst_pixels;
                 let mut rest_low = low_pixels;
                 let mut jobs = Vec::with_capacity(bands.len());
                 for (_, rows) in &bands {
-                    let len = *rows as usize * row_len;
-                    let (dh, dt) = rest_dst.split_at_mut(len);
-                    let (lh, lt) = rest_low.split_at(len);
+                    let seg_len = *rows as usize * row_len;
+                    let (dh, dt) = rest_dst.split_at_mut(seg_len);
+                    let (lh, lt) = rest_low.split_at(seg_len);
                     jobs.push((dh, lh));
                     rest_dst = dt;
                     rest_low = lt;
@@ -1477,11 +1520,14 @@ pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
                         scope.spawn(move || crate::simd::sharpen_mix_row(d, l, amount));
                     }
                 });
-                return;
+                parallel_done = true;
             }
         }
     }
-    crate::simd::sharpen_mix_row(dst_pixels, low_pixels, amount);
+    if !parallel_done {
+        crate::simd::sharpen_mix_row(dst_pixels, low_pixels, amount);
+    }
+    SHARPEN_SCRATCH.with(|cell| *cell.borrow_mut() = blurred.into_pixels());
 }
 
 /// 噪点：按 `seed` 逐像素确定性生成（随机量只来自原子 seed，保证可复现）。
@@ -1525,12 +1571,21 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
     if intensity <= 0.0 {
         return;
     }
-    let mut highlights = Buffer::new(
+    thread_local! {
+        static GLOW_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let len = buffer.pixels().len();
+    let mut scratch = GLOW_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    scratch.clear();
+    scratch.resize(len, 0.0);
+    let mut highlights = Buffer::from_f32_vec(
         buffer.origin().0,
         buffer.origin().1,
         buffer.width(),
         buffer.height(),
-    );
+        scratch,
+    )
+    .expect("glow scratch len matches buffer");
     let mut any_highlight = false;
     for (src, dst) in buffer
         .pixels()
@@ -1546,6 +1601,7 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
         }
     }
     if !any_highlight {
+        GLOW_SCRATCH.with(|cell| *cell.borrow_mut() = highlights.into_pixels());
         return;
     }
     box_blur(&mut highlights, radius.clamp(1, 64), 2);
@@ -1560,6 +1616,186 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
         dst[2] = (dst[2] + bloom[2] * intensity).clamp(0.0, alpha);
         dst[3] = alpha;
     }
+    GLOW_SCRATCH.with(|cell| *cell.borrow_mut() = highlights.into_pixels());
+}
+
+/// 像素化 / 马赛克（FG-07）：按 `block_size × block_size` 块均值填充。
+pub fn pixelate(buffer: &mut Buffer, block_size: u32) {
+    let block = block_size.clamp(2, 128) as usize;
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let pixels = buffer.pixels_mut();
+    let row_len = w * 4;
+    let mut by = 0;
+    while by < h {
+        let y_end = (by + block).min(h);
+        let mut bx = 0;
+        while bx < w {
+            let x_end = (bx + block).min(w);
+            let mut sum = [0.0f32; 4];
+            let mut count = 0u32;
+            for y in by..y_end {
+                let row = &pixels[y * row_len..(y + 1) * row_len];
+                for x in bx..x_end {
+                    let i = x * 4;
+                    sum[0] += row[i];
+                    sum[1] += row[i + 1];
+                    sum[2] += row[i + 2];
+                    sum[3] += row[i + 3];
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                let inv = 1.0 / count as f32;
+                let avg = [sum[0] * inv, sum[1] * inv, sum[2] * inv, sum[3] * inv];
+                for y in by..y_end {
+                    let row = &mut pixels[y * row_len..(y + 1) * row_len];
+                    for x in bx..x_end {
+                        let i = x * 4;
+                        row[i..i + 4].copy_from_slice(&avg);
+                    }
+                }
+            }
+            bx = x_end;
+        }
+        by = y_end;
+    }
+}
+
+/// 阈值二值化（FG-07）：按 Rec.709 亮度阈值输出黑白，保留原 alpha。
+pub fn threshold_filter(buffer: &mut Buffer, level: f32) {
+    let level = level.clamp(0.0, 1.0);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        for p in band.chunks_exact_mut(4) {
+            let a = p[3];
+            if a <= 0.0 {
+                continue;
+            }
+            let luma = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / a;
+            let v = if luma >= level { a } else { 0.0 };
+            p[0] = v;
+            p[1] = v;
+            p[2] = v;
+        }
+    });
+}
+
+/// 高通滤镜（FG-07）：`0.5 + (src - blur)`，复用于频率分离与细节增强。
+pub fn high_pass(buffer: &mut Buffer, radius: u32) {
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let mut blurred = buffer.clone();
+    box_blur(&mut blurred, radius.clamp(1, 32), 2);
+    for (dst, low) in buffer
+        .pixels_mut()
+        .chunks_exact_mut(4)
+        .zip(blurred.pixels().chunks_exact(4))
+    {
+        let a = dst[3];
+        if a <= 0.0 {
+            continue;
+        }
+        let inv_a = 1.0 / a;
+        let low_a = low[3].max(1e-6);
+        let inv_la = 1.0 / low_a;
+        for c in 0..3 {
+            let s = dst[c] * inv_a;
+            let l = low[c] * inv_la;
+            dst[c] = (0.5 + (s - l)).clamp(0.0, 1.0) * a;
+        }
+    }
+}
+
+/// 边缘检测（FG-07）：3×3 Sobel 亮度梯度幅值。
+pub fn edge_detect(buffer: &mut Buffer, strength: f32) {
+    let strength = strength.clamp(0.0, 8.0);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if w < 2 || h < 2 || strength <= 0.0 {
+        return;
+    }
+    let mut luma = vec![0.0f32; w * h];
+    for (i, p) in buffer.pixels().chunks_exact(4).enumerate() {
+        let a = p[3];
+        if a > 0.0 {
+            luma[i] = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / a;
+        }
+    }
+    let row_len = w * 4;
+    let pixels = buffer.pixels_mut();
+    for y in 0..h {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h - 1);
+        let row = &mut pixels[y * row_len..(y + 1) * row_len];
+        for x in 0..w {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(w - 1);
+            let tl = luma[ym * w + xm];
+            let tc = luma[ym * w + x];
+            let tr = luma[ym * w + xp];
+            let ml = luma[y * w + xm];
+            let mr = luma[y * w + xp];
+            let bl = luma[yp * w + xm];
+            let bc = luma[yp * w + x];
+            let br = luma[yp * w + xp];
+            let gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br;
+            let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+            let mag = (gx * gx + gy * gy).sqrt() * strength;
+            let p = &mut row[x * 4..x * 4 + 4];
+            let a = p[3];
+            let v = mag.clamp(0.0, 1.0) * a;
+            p[0] = v;
+            p[1] = v;
+            p[2] = v;
+        }
+    }
+}
+
+/// 径向缩放模糊（FG-07）：沿画布中心射线方向均匀采样平均。
+pub fn radial_blur(buffer: &mut Buffer, strength: f32, samples: u32, canvas: (f64, f64)) {
+    let strength = strength.clamp(0.0, 1.0);
+    let samples = samples.clamp(2, 32) as usize;
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    if w == 0 || h == 0 || strength <= 0.0 {
+        return;
+    }
+    let src = buffer.pixels().to_vec();
+    let origin = buffer.bbox();
+    let cx = (canvas.0 * 0.5 - origin.x) as f32;
+    let cy = (canvas.1 * 0.5 - origin.y) as f32;
+    let max_x = (w - 1) as f32;
+    let max_y = (h - 1) as f32;
+    let inv_n = 1.0 / samples as f32;
+    let row_len = w * 4;
+    parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+            let fy = (y0 + ry) as f32;
+            let dy = fy - cy;
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                let fx = x as f32;
+                let dx = fx - cx;
+                let mut acc = [0.0f32; 4];
+                for s in 0..samples {
+                    let t = (s as f32 * inv_n) * strength;
+                    let sx = (fx - dx * t).round().clamp(0.0, max_x) as usize;
+                    let sy = (fy - dy * t).round().clamp(0.0, max_y) as usize;
+                    let idx = (sy * w + sx) * 4;
+                    acc[0] += src[idx];
+                    acc[1] += src[idx + 1];
+                    acc[2] += src[idx + 2];
+                    acc[3] += src[idx + 3];
+                }
+                p[0] = acc[0] * inv_n;
+                p[1] = acc[1] * inv_n;
+                p[2] = acc[2] * inv_n;
+                p[3] = acc[3] * inv_n;
+            }
+        }
+    });
 }
 
 /// 局部对比度（clarity）：大半径非锐化掩模，并按亮度做中间调加权。
@@ -2984,7 +3220,7 @@ pub const ADJUSTMENT_NAMES: [&str; 26] = [
 ];
 
 /// 内核支持的滤镜名。
-pub const FILTER_NAMES: [&str; 15] = [
+pub const FILTER_NAMES: [&str; 20] = [
     "box_blur",
     "blur",
     "gaussian_blur",
@@ -3000,6 +3236,11 @@ pub const FILTER_NAMES: [&str; 15] = [
     "saturation",
     "invert",
     "relief",
+    "pixelate",
+    "threshold",
+    "high_pass",
+    "edge_detect",
+    "radial_blur",
 ];
 
 #[cfg(test)]
@@ -3032,6 +3273,11 @@ mod name_whitelist_tests {
             "saturation",
             "invert",
             "relief",
+            "pixelate",
+            "threshold",
+            "high_pass",
+            "edge_detect",
+            "radial_blur",
         ];
         for name in aliases {
             let known = FilterKind::from_name(name).is_some();
@@ -3804,6 +4050,28 @@ pub fn apply_filter(
             params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ),
         FilterKind::Invert => invert(&mut filtered),
+        FilterKind::Pixelate => pixelate(
+            &mut filtered,
+            params.get("block_size").and_then(Value::as_u64).unwrap_or(8) as u32,
+        ),
+        FilterKind::Threshold => threshold_filter(
+            &mut filtered,
+            params.get("level").and_then(Value::as_f64).unwrap_or(0.5) as f32,
+        ),
+        FilterKind::HighPass => high_pass(
+            &mut filtered,
+            params.get("radius").and_then(Value::as_u64).unwrap_or(3) as u32,
+        ),
+        FilterKind::EdgeDetect => edge_detect(
+            &mut filtered,
+            params.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+        ),
+        FilterKind::RadialBlur => radial_blur(
+            &mut filtered,
+            params.get("strength").and_then(Value::as_f64).unwrap_or(0.15) as f32,
+            params.get("samples").and_then(Value::as_u64).unwrap_or(12) as u32,
+            canvas,
+        ),
     }
     if (opacity - 1.0).abs() < f32::EPSILON {
         *buffer = filtered;
@@ -8179,6 +8447,27 @@ mod audit_lock_tests_1440 {
                     chunk
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fg07_new_filters_execute_cleanly() {
+        for (name, params) in [
+            ("pixelate", serde_json::json!({"block_size": 4})),
+            ("threshold", serde_json::json!({"level": 0.5})),
+            ("high_pass", serde_json::json!({"radius": 2})),
+            ("edge_detect", serde_json::json!({"strength": 1.5})),
+            ("radial_blur", serde_json::json!({"strength": 0.2, "samples": 6})),
+        ] {
+            let mut buf = Buffer::new(0, 0, 16, 16);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let v = if x < 8 { 0.2 } else { 0.8 };
+                    buf.set_pixel(x, y, [v, v * 0.5, 0.1, 1.0]);
+                }
+            }
+            assert!(crate::filter::apply_filter(&mut buf, name, &params, 1.0, (16.0, 16.0)));
+            assert!(buf.pixels().iter().all(|v| v.is_finite()));
         }
     }
 }

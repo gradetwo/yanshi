@@ -1247,6 +1247,8 @@ pub(crate) fn draw_stamp_clipped_with_pressure(
     let bh = buffer.height();
     let step_u32 = buffer.step();
     let step = step_u32 as f64;
+    let bw_usize = bw as usize;
+    let pixels = buffer.pixels_mut();
     stamp_mask_cached(
         (origin_x, origin_y, bw, bh, step_u32),
         center_x,
@@ -1266,10 +1268,17 @@ pub(crate) fn draw_stamp_clipped_with_pressure(
                 return;
             }
             let source = [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha];
+            let idx = (y as usize * bw_usize + x as usize) * 4;
+            let dst = &mut pixels[idx..idx + 4];
             if use_fast_path {
-                buffer.blend_at(x, y, source);
+                let inv = 1.0 - alpha;
+                dst[0] = source[0] + dst[0] * inv;
+                dst[1] = source[1] + dst[1] * inv;
+                dst[2] = source[2] + dst[2] * inv;
+                dst[3] = alpha + dst[3] * inv;
             } else {
-                buffer.blend_mode(x, y, source, mode);
+                let out = crate::blend::blend_pixel(mode, source, [dst[0], dst[1], dst[2], dst[3]]);
+                dst.copy_from_slice(&out);
             }
         },
     );
@@ -1303,13 +1312,16 @@ pub(crate) fn draw_stamp_with_pressure(
 ) {
     let use_fast_path = mode == BlendMode::Normal;
     let (origin_x, origin_y) = buffer.origin();
+    let bw = buffer.width();
     let geom = (
         origin_x,
         origin_y,
-        buffer.width(),
+        bw,
         buffer.height(),
         buffer.step(),
     );
+    let bw_usize = bw as usize;
+    let pixels = buffer.pixels_mut();
     stamp_mask_cached(
         geom,
         center_x,
@@ -1323,10 +1335,17 @@ pub(crate) fn draw_stamp_with_pressure(
                 return;
             }
             let source = [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha];
+            let idx = (y as usize * bw_usize + x as usize) * 4;
+            let dst = &mut pixels[idx..idx + 4];
             if use_fast_path {
-                buffer.blend_at(x, y, source);
+                let inv = 1.0 - alpha;
+                dst[0] = source[0] + dst[0] * inv;
+                dst[1] = source[1] + dst[1] * inv;
+                dst[2] = source[2] + dst[2] * inv;
+                dst[3] = alpha + dst[3] * inv;
             } else {
-                buffer.blend_mode(x, y, source, mode);
+                let out = crate::blend::blend_pixel(mode, source, [dst[0], dst[1], dst[2], dst[3]]);
+                dst.copy_from_slice(&out);
             }
         },
     );
