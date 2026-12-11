@@ -1774,7 +1774,6 @@ pub fn noise(buffer: &mut Buffer, amount: f32, seed: u64) {
 
 /// 辉光：提取高光区域模糊后**加性**合成（bloom）。
 pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let threshold = threshold.clamp(0.0, 1.0);
     let intensity = intensity.clamp(0.0, 4.0);
     if intensity <= 0.0 {
@@ -1802,19 +1801,7 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
     let any_flag = std::sync::atomic::AtomicBool::new(false);
     parallel_row_bands(highlights.pixels_mut(), w, h, |y0, band| {
         let src_band = &src_all[y0 * row_len..y0 * row_len + band.len()];
-        let mut local_any = false;
-        for (src, dst) in src_band.chunks_exact(4).zip(band.chunks_exact_mut(4)) {
-            let alpha = src[3];
-            if alpha > 0.0
-                && (LUMA[0] * src[0] + LUMA[1] * src[1] + LUMA[2] * src[2]) > threshold * alpha
-            {
-                dst.copy_from_slice(src);
-                local_any = true;
-            } else {
-                dst.copy_from_slice(&[0.0; 4]);
-            }
-        }
-        if local_any {
+        if crate::simd::glow_extract_row(src_band, band, threshold) {
             any_flag.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
@@ -1827,13 +1814,7 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
     let bloom_pixels = highlights.pixels();
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         let bloom_band = &bloom_pixels[y0 * row_len..y0 * row_len + band.len()];
-        for (dst, bloom) in band.chunks_exact_mut(4).zip(bloom_band.chunks_exact(4)) {
-            let alpha = (dst[3] + bloom[3] * intensity).clamp(0.0, 1.0);
-            dst[0] = (dst[0] + bloom[0] * intensity).clamp(0.0, alpha);
-            dst[1] = (dst[1] + bloom[1] * intensity).clamp(0.0, alpha);
-            dst[2] = (dst[2] + bloom[2] * intensity).clamp(0.0, alpha);
-            dst[3] = alpha;
-        }
+        crate::simd::glow_add_bloom_row(band, bloom_band, intensity);
     });
     GLOW_SCRATCH.with(|cell| *cell.borrow_mut() = highlights.into_pixels());
 }
@@ -1922,8 +1903,8 @@ pub fn threshold_filter(buffer: &mut Buffer, level: f32) {
             if a <= 0.0 {
                 continue;
             }
-            let luma = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / a;
-            let v = if luma >= level { a } else { 0.0 };
+            let luma_premul = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+            let v = if luma_premul >= level * a { a } else { 0.0 };
             p[0] = v;
             p[1] = v;
             p[2] = v;
@@ -1961,13 +1942,17 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
             if a <= 0.0 {
                 continue;
             }
-            let inv_a = 1.0 / a;
-            let low_a = low[3].max(1e-6);
-            let inv_la = 1.0 / low_a;
-            for c in 0..3 {
-                let s = dst[c] * inv_a;
-                let l = low[c] * inv_la;
-                dst[c] = (0.5 + (s - l)).clamp(0.0, 1.0) * a;
+            let low_a = low[3];
+            if a == 1.0 && low_a == 1.0 {
+                dst[0] = (0.5 + (dst[0] - low[0])).clamp(0.0, 1.0);
+                dst[1] = (0.5 + (dst[1] - low[1])).clamp(0.0, 1.0);
+                dst[2] = (0.5 + (dst[2] - low[2])).clamp(0.0, 1.0);
+            } else {
+                let inv_a = 1.0 / a;
+                let inv_la = 1.0 / low_a.max(1e-6);
+                dst[0] = (0.5 + (dst[0] * inv_a - low[0] * inv_la)).clamp(0.0, 1.0) * a;
+                dst[1] = (0.5 + (dst[1] * inv_a - low[1] * inv_la)).clamp(0.0, 1.0) * a;
+                dst[2] = (0.5 + (dst[2] * inv_a - low[2] * inv_la)).clamp(0.0, 1.0) * a;
             }
         }
     });
@@ -2317,12 +2302,17 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
             if alpha <= 0.0 {
                 continue;
             }
-            let t = libm::sqrtf(trans_ref[start + i].clamp(0.0, 1.0)).clamp(t_floor, 1.0);
+            let t = trans_ref[start + i]
+                .clamp(0.0, 1.0)
+                .sqrt()
+                .clamp(t_floor, 1.0);
             let inv_t = 1.0 / t;
-            let inv_a = 1.0 / alpha;
-            let s0 = px[0] * inv_a;
-            let s1 = px[1] * inv_a;
-            let s2 = px[2] * inv_a;
+            let (s0, s1, s2) = if alpha == 1.0 {
+                (px[0], px[1], px[2])
+            } else {
+                let inv_a = 1.0 / alpha;
+                (px[0] * inv_a, px[1] * inv_a, px[2] * inv_a)
+            };
             let lum_in = 0.2126 * s0 + 0.7152 * s1 + 0.0722 * s2;
             let lum_recovered = (lum_in - air_luma) * inv_t + air_luma;
             let mut recovered = [
@@ -2342,9 +2332,15 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
                     }
                 }
             }
-            px[0] = recovered[0].clamp(0.0, 1.0) * alpha;
-            px[1] = recovered[1].clamp(0.0, 1.0) * alpha;
-            px[2] = recovered[2].clamp(0.0, 1.0) * alpha;
+            if alpha == 1.0 {
+                px[0] = recovered[0].clamp(0.0, 1.0);
+                px[1] = recovered[1].clamp(0.0, 1.0);
+                px[2] = recovered[2].clamp(0.0, 1.0);
+            } else {
+                px[0] = recovered[0].clamp(0.0, 1.0) * alpha;
+                px[1] = recovered[1].clamp(0.0, 1.0) * alpha;
+                px[2] = recovered[2].clamp(0.0, 1.0) * alpha;
+            }
         }
     });
 }
@@ -3406,10 +3402,20 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
         {
             let a = pix[3];
             if a > 0.0 {
-                let inv_a = 1.0 / a;
-                let r = (pix[0] * inv_a).max(0.0).sqrt();
-                let g = (pix[1] * inv_a).max(0.0).sqrt();
-                let b = (pix[2] * inv_a).max(0.0).sqrt();
+                let (r, g, b) = if a == 1.0 {
+                    (
+                        pix[0].max(0.0).sqrt(),
+                        pix[1].max(0.0).sqrt(),
+                        pix[2].max(0.0).sqrt(),
+                    )
+                } else {
+                    let inv_a = 1.0 / a;
+                    (
+                        (pix[0] * inv_a).max(0.0).sqrt(),
+                        (pix[1] * inv_a).max(0.0).sqrt(),
+                        (pix[2] * inv_a).max(0.0).sqrt(),
+                    )
+                };
                 let yy = 0.299 * r + 0.587 * g + 0.114 * b;
                 *yo = yy;
                 *cbo = (b - yy) * INV_0886 + 0.5;
@@ -3525,25 +3531,44 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
             let gg = (yy - 0.344136 * cbd - 0.714136 * crd).max(0.0);
             let bb = (yy + 1.772 * cbd).max(0.0);
             let a = px[3];
-            px[0] = (rr * rr * a).clamp(0.0, a);
-            px[1] = (gg * gg * a).clamp(0.0, a);
-            px[2] = (bb * bb * a).clamp(0.0, a);
+            if a == 1.0 {
+                px[0] = (rr * rr).min(1.0);
+                px[1] = (gg * gg).min(1.0);
+                px[2] = (bb * bb).min(1.0);
+            } else {
+                px[0] = (rr * rr * a).clamp(0.0, a);
+                px[1] = (gg * gg * a).clamp(0.0, a);
+                px[2] = (bb * bb * a).clamp(0.0, a);
+            }
         }
     });
 }
 
 fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
     const BINS: usize = 512;
+    const SCALE: f32 = (BINS - 1) as f32;
     let mut hist = [0u64; BINS];
+    let mut sum_r = [0.0f64; BINS];
+    let mut sum_g = [0.0f64; BINS];
+    let mut sum_b = [0.0f64; BINS];
     let mut total = 0u64;
     for pixel in buffer.pixels().chunks_exact(4) {
         let alpha = pixel[3];
         if alpha <= 0.0 {
             continue;
         }
-        let dark = (pixel[0].min(pixel[1]).min(pixel[2]) / alpha).clamp(0.0, 1.0);
-        let bin = ((dark * (BINS - 1) as f32) as usize).min(BINS - 1);
+        let (r, g, b) = if alpha == 1.0 {
+            (pixel[0], pixel[1], pixel[2])
+        } else {
+            let inv_a = 1.0 / alpha;
+            (pixel[0] * inv_a, pixel[1] * inv_a, pixel[2] * inv_a)
+        };
+        let dark = r.min(g).min(b).clamp(0.0, 1.0);
+        let bin = ((dark * SCALE) as usize).min(BINS - 1);
         hist[bin] += 1;
+        sum_r[bin] += f64::from(r);
+        sum_g[bin] += f64::from(g);
+        sum_b[bin] += f64::from(b);
         total += 1;
     }
     if total == 0 {
@@ -3551,37 +3576,31 @@ fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
     }
     let need = ((total as f64 * 0.001).ceil() as u64).max(1);
     let mut acc = 0u64;
-    let mut thresh_bin = BINS - 1;
+    let mut ar = 0.0f64;
+    let mut ag = 0.0f64;
+    let mut ab = 0.0f64;
     for bin in (0..BINS).rev() {
-        acc += hist[bin];
-        if acc >= need {
-            thresh_bin = bin;
-            break;
+        let c = hist[bin];
+        if c > 0 {
+            acc += c;
+            ar += sum_r[bin];
+            ag += sum_g[bin];
+            ab += sum_b[bin];
+            if acc >= need {
+                break;
+            }
         }
     }
-    let thresh = thresh_bin as f32 / (BINS - 1) as f32;
-    let mut air = [0.0f32; 3];
-    let mut count = 0u64;
-    for pixel in buffer.pixels().chunks_exact(4) {
-        let alpha = pixel[3];
-        if alpha <= 0.0 {
-            continue;
-        }
-        if pixel[0].min(pixel[1]).min(pixel[2]) >= thresh * alpha {
-            let inv_a = 1.0 / alpha;
-            air[0] += pixel[0] * inv_a;
-            air[1] += pixel[1] * inv_a;
-            air[2] += pixel[2] * inv_a;
-            count += 1;
-        }
-    }
-    if count == 0 {
+    if acc == 0 {
         return [0.95, 0.95, 0.95];
     }
-    let scale = 1.0 / count as f32;
-    for value in air.iter_mut() {
-        *value = (*value * scale).clamp(0.05, 1.0);
-    }
+    let scale = 1.0 / acc as f64;
+    let air = [
+        (ar * scale) as f32,
+        (ag * scale) as f32,
+        (ab * scale) as f32,
+    ]
+    .map(|v| v.clamp(0.05, 1.0));
     damp_air_chromaticity(air)
 }
 

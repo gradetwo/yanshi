@@ -794,6 +794,23 @@ pub fn composite_blend_row(dst: &mut [f32], src: &[f32], factor: f32, mode: Blen
         composite_fast_blend_row_scalar(dst, src, factor, op);
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let hsl_op = match mode {
+            BlendMode::Hue => Some(HslBlendOp::Hue),
+            BlendMode::Saturation => Some(HslBlendOp::Saturation),
+            BlendMode::Color => Some(HslBlendOp::Color),
+            BlendMode::Luminosity => Some(HslBlendOp::Luminosity),
+            _ => None,
+        };
+        if let Some(op) = hsl_op {
+            if has_avx2() && dst.len() >= 32 {
+                // SAFETY: runtime AVX2 check passed; slices have identical lengths (% 4 == 0).
+                unsafe { composite_hsl_blend_row_avx2(dst, src, factor, op) };
+                return;
+            }
+        }
+    }
     for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
         let sa = s[3] * factor;
         if sa <= 0.0 {
@@ -1639,6 +1656,401 @@ pub fn eval_lut_4097_rgb(
         }
     };
     [eval(rgb[0]), eval(rgb[1]), eval(rgb[2])]
+}
+
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+enum HslBlendOp {
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn composite_hsl_blend_row_avx2(dst: &mut [f32], src: &[f32], factor: f32, op: HslBlendOp) {
+    use std::arch::x86_64::*;
+
+    #[inline(always)]
+    unsafe fn transpose4(
+        r0: __m128,
+        r1: __m128,
+        r2: __m128,
+        r3: __m128,
+    ) -> (__m128, __m128, __m128, __m128) {
+        let t0 = _mm_unpacklo_ps(r0, r1);
+        let t1 = _mm_unpackhi_ps(r0, r1);
+        let t2 = _mm_unpacklo_ps(r2, r3);
+        let t3 = _mm_unpackhi_ps(r2, r3);
+        (
+            _mm_movelh_ps(t0, t2),
+            _mm_movehl_ps(t2, t0),
+            _mm_movelh_ps(t1, t3),
+            _mm_movehl_ps(t3, t1),
+        )
+    }
+
+    #[inline(always)]
+    unsafe fn load_soa8(ptr: *const f32) -> (__m256, __m256, __m256, __m256) {
+        let (r0, g0, b0, a0) = transpose4(
+            _mm_loadu_ps(ptr),
+            _mm_loadu_ps(ptr.add(4)),
+            _mm_loadu_ps(ptr.add(8)),
+            _mm_loadu_ps(ptr.add(12)),
+        );
+        let (r1, g1, b1, a1) = transpose4(
+            _mm_loadu_ps(ptr.add(16)),
+            _mm_loadu_ps(ptr.add(20)),
+            _mm_loadu_ps(ptr.add(24)),
+            _mm_loadu_ps(ptr.add(28)),
+        );
+        (
+            _mm256_insertf128_ps(_mm256_castps128_ps256(r0), r1, 1),
+            _mm256_insertf128_ps(_mm256_castps128_ps256(g0), g1, 1),
+            _mm256_insertf128_ps(_mm256_castps128_ps256(b0), b1, 1),
+            _mm256_insertf128_ps(_mm256_castps128_ps256(a0), a1, 1),
+        )
+    }
+
+    #[inline(always)]
+    unsafe fn store_soa8(ptr: *mut f32, r: __m256, g: __m256, b: __m256, a: __m256) {
+        let (p0, p1, p2, p3) = transpose4(
+            _mm256_castps256_ps128(r),
+            _mm256_castps256_ps128(g),
+            _mm256_castps256_ps128(b),
+            _mm256_castps256_ps128(a),
+        );
+        _mm_storeu_ps(ptr, p0);
+        _mm_storeu_ps(ptr.add(4), p1);
+        _mm_storeu_ps(ptr.add(8), p2);
+        _mm_storeu_ps(ptr.add(12), p3);
+        let (p4, p5, p6, p7) = transpose4(
+            _mm256_extractf128_ps(r, 1),
+            _mm256_extractf128_ps(g, 1),
+            _mm256_extractf128_ps(b, 1),
+            _mm256_extractf128_ps(a, 1),
+        );
+        _mm_storeu_ps(ptr.add(16), p4);
+        _mm_storeu_ps(ptr.add(20), p5);
+        _mm_storeu_ps(ptr.add(24), p6);
+        _mm_storeu_ps(ptr.add(28), p7);
+    }
+
+    let v_factor = _mm256_set1_ps(factor);
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_eps = _mm256_set1_ps(1e-6);
+    let v_tiny = _mm256_set1_ps(1e-30);
+    let v_abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFF_FFFF));
+    let v_lr = _mm256_set1_ps(0.3);
+    let v_lg = _mm256_set1_ps(0.59);
+    let v_lb = _mm256_set1_ps(0.11);
+
+    let lum_v = |r: __m256, g: __m256, b: __m256| -> __m256 {
+        _mm256_add_ps(
+            _mm256_add_ps(_mm256_mul_ps(v_lr, r), _mm256_mul_ps(v_lg, g)),
+            _mm256_mul_ps(v_lb, b),
+        )
+    };
+    let sat_v = |r: __m256, g: __m256, b: __m256| -> __m256 {
+        let mx = _mm256_max_ps(_mm256_max_ps(r, g), b);
+        let mn = _mm256_min_ps(_mm256_min_ps(r, g), b);
+        _mm256_sub_ps(mx, mn)
+    };
+    // Algebraic branchless set_sat: for c in {r,g,b}, (c - mn) * (s / span) if span > 1e-6 else 0.
+    let set_sat_v = |r: __m256, g: __m256, b: __m256, s: __m256| -> (__m256, __m256, __m256) {
+        let mx = _mm256_max_ps(_mm256_max_ps(r, g), b);
+        let mn = _mm256_min_ps(_mm256_min_ps(r, g), b);
+        let span = _mm256_sub_ps(mx, mn);
+        let ok = _mm256_cmp_ps(span, v_eps, _CMP_GT_OQ);
+        let scale = _mm256_and_ps(ok, _mm256_div_ps(s, _mm256_max_ps(span, v_eps)));
+        (
+            _mm256_mul_ps(_mm256_sub_ps(r, mn), scale),
+            _mm256_mul_ps(_mm256_sub_ps(g, mn), scale),
+            _mm256_mul_ps(_mm256_sub_ps(b, mn), scale),
+        )
+    };
+    let set_lum_v =
+        |r: __m256, g: __m256, b: __m256, l_target: __m256| -> (__m256, __m256, __m256) {
+            let d = _mm256_sub_ps(l_target, lum_v(r, g, b));
+            let mut cr = _mm256_add_ps(r, d);
+            let mut cg = _mm256_add_ps(g, d);
+            let mut cb = _mm256_add_ps(b, d);
+            let l = lum_v(cr, cg, cb);
+            let n = _mm256_min_ps(_mm256_min_ps(cr, cg), cb);
+            let x = _mm256_max_ps(_mm256_max_ps(cr, cg), cb);
+            let l_minus_n = _mm256_sub_ps(l, n);
+            let neg_mask = _mm256_and_ps(
+                _mm256_cmp_ps(n, v_zero, _CMP_LT_OQ),
+                _mm256_cmp_ps(_mm256_and_ps(l_minus_n, v_abs_mask), v_eps, _CMP_GT_OQ),
+            );
+            let neg_scale = _mm256_div_ps(l, _mm256_blendv_ps(v_one, l_minus_n, neg_mask));
+            cr = _mm256_blendv_ps(
+                cr,
+                _mm256_add_ps(l, _mm256_mul_ps(_mm256_sub_ps(cr, l), neg_scale)),
+                neg_mask,
+            );
+            cg = _mm256_blendv_ps(
+                cg,
+                _mm256_add_ps(l, _mm256_mul_ps(_mm256_sub_ps(cg, l), neg_scale)),
+                neg_mask,
+            );
+            cb = _mm256_blendv_ps(
+                cb,
+                _mm256_add_ps(l, _mm256_mul_ps(_mm256_sub_ps(cb, l), neg_scale)),
+                neg_mask,
+            );
+
+            let x_minus_l = _mm256_sub_ps(x, l);
+            let hi_mask = _mm256_and_ps(
+                _mm256_cmp_ps(x, v_one, _CMP_GT_OQ),
+                _mm256_cmp_ps(_mm256_and_ps(x_minus_l, v_abs_mask), v_eps, _CMP_GT_OQ),
+            );
+            let hi_scale = _mm256_div_ps(
+                _mm256_sub_ps(v_one, l),
+                _mm256_blendv_ps(v_one, x_minus_l, hi_mask),
+            );
+            cr = _mm256_blendv_ps(
+                cr,
+                _mm256_add_ps(l, _mm256_mul_ps(_mm256_sub_ps(cr, l), hi_scale)),
+                hi_mask,
+            );
+            cg = _mm256_blendv_ps(
+                cg,
+                _mm256_add_ps(l, _mm256_mul_ps(_mm256_sub_ps(cg, l), hi_scale)),
+                hi_mask,
+            );
+            cb = _mm256_blendv_ps(
+                cb,
+                _mm256_add_ps(l, _mm256_mul_ps(_mm256_sub_ps(cb, l), hi_scale)),
+                hi_mask,
+            );
+
+            (
+                _mm256_min_ps(_mm256_max_ps(cr, v_zero), v_one),
+                _mm256_min_ps(_mm256_max_ps(cg, v_zero), v_one),
+                _mm256_min_ps(_mm256_max_ps(cb, v_zero), v_one),
+            )
+        };
+
+    let len = dst.len();
+    let mut i = 0usize;
+    let d_ptr = dst.as_mut_ptr();
+    let s_ptr = src.as_ptr();
+    while i + 32 <= len {
+        let (sr_raw, sg_raw, sb_raw, sa_raw) = load_soa8(s_ptr.add(i));
+        let sr = _mm256_mul_ps(sr_raw, v_factor);
+        let sg = _mm256_mul_ps(sg_raw, v_factor);
+        let sb = _mm256_mul_ps(sb_raw, v_factor);
+        let sa_u = _mm256_mul_ps(sa_raw, v_factor);
+        let sa = _mm256_min_ps(_mm256_max_ps(sa_u, v_zero), v_one);
+        let sa_pos = _mm256_cmp_ps(sa, v_zero, _CMP_GT_OQ);
+        if _mm256_movemask_ps(sa_pos) == 0 {
+            i += 32;
+            continue;
+        }
+        let (dr, dg, db, da_u) = load_soa8(d_ptr.add(i));
+        let ba = _mm256_min_ps(_mm256_max_ps(da_u, v_zero), v_one);
+        let ba_pos = _mm256_cmp_ps(ba, v_zero, _CMP_GT_OQ);
+
+        let inv_sa_u = _mm256_div_ps(v_one, _mm256_max_ps(sa_u, v_tiny));
+        let inv_ba_u = _mm256_div_ps(v_one, _mm256_max_ps(da_u, v_tiny));
+        let cs_r_un = _mm256_mul_ps(sr, inv_sa_u);
+        let cs_g_un = _mm256_mul_ps(sg, inv_sa_u);
+        let cs_b_un = _mm256_mul_ps(sb, inv_sa_u);
+        let cb_r_un = _mm256_mul_ps(dr, inv_ba_u);
+        let cb_g_un = _mm256_mul_ps(dg, inv_ba_u);
+        let cb_b_un = _mm256_mul_ps(db, inv_ba_u);
+
+        let cs_r = _mm256_min_ps(_mm256_max_ps(cs_r_un, v_zero), v_one);
+        let cs_g = _mm256_min_ps(_mm256_max_ps(cs_g_un, v_zero), v_one);
+        let cs_b = _mm256_min_ps(_mm256_max_ps(cs_b_un, v_zero), v_one);
+        let cb_r = _mm256_min_ps(_mm256_max_ps(cb_r_un, v_zero), v_one);
+        let cb_g = _mm256_min_ps(_mm256_max_ps(cb_g_un, v_zero), v_one);
+        let cb_b = _mm256_min_ps(_mm256_max_ps(cb_b_un, v_zero), v_one);
+
+        let (bl_r, bl_g, bl_b) = match op {
+            HslBlendOp::Hue => {
+                let (tr, tg, tb) = set_sat_v(cs_r, cs_g, cs_b, sat_v(cb_r, cb_g, cb_b));
+                set_lum_v(tr, tg, tb, lum_v(cb_r, cb_g, cb_b))
+            }
+            HslBlendOp::Saturation => {
+                let (tr, tg, tb) = set_sat_v(cb_r, cb_g, cb_b, sat_v(cs_r, cs_g, cs_b));
+                set_lum_v(tr, tg, tb, lum_v(cb_r, cb_g, cb_b))
+            }
+            HslBlendOp::Color => set_lum_v(cs_r, cs_g, cs_b, lum_v(cb_r, cb_g, cb_b)),
+            HslBlendOp::Luminosity => set_lum_v(cb_r, cb_g, cb_b, lum_v(cs_r, cs_g, cs_b)),
+        };
+
+        let w_s = _mm256_mul_ps(_mm256_sub_ps(v_one, ba), sa);
+        let w_b = _mm256_mul_ps(_mm256_sub_ps(v_one, sa), ba);
+        let w_m = _mm256_mul_ps(sa, ba);
+
+        let mix_r = _mm256_add_ps(
+            _mm256_add_ps(_mm256_mul_ps(w_s, cs_r_un), _mm256_mul_ps(w_b, cb_r_un)),
+            _mm256_mul_ps(w_m, bl_r),
+        );
+        let mix_g = _mm256_add_ps(
+            _mm256_add_ps(_mm256_mul_ps(w_s, cs_g_un), _mm256_mul_ps(w_b, cb_g_un)),
+            _mm256_mul_ps(w_m, bl_g),
+        );
+        let mix_b = _mm256_add_ps(
+            _mm256_add_ps(_mm256_mul_ps(w_s, cs_b_un), _mm256_mul_ps(w_b, cb_b_un)),
+            _mm256_mul_ps(w_m, bl_b),
+        );
+        let mix_a = _mm256_sub_ps(_mm256_add_ps(sa, ba), w_m);
+
+        // If ba <= 0, result is src_scaled; if sa <= 0, result is dst unchanged.
+        let r_when_sa = _mm256_blendv_ps(sr, mix_r, ba_pos);
+        let g_when_sa = _mm256_blendv_ps(sg, mix_g, ba_pos);
+        let b_when_sa = _mm256_blendv_ps(sb, mix_b, ba_pos);
+        let a_when_sa = _mm256_blendv_ps(sa_u, mix_a, ba_pos);
+
+        let out_r = _mm256_blendv_ps(dr, r_when_sa, sa_pos);
+        let out_g = _mm256_blendv_ps(dg, g_when_sa, sa_pos);
+        let out_b = _mm256_blendv_ps(db, b_when_sa, sa_pos);
+        let out_a = _mm256_blendv_ps(da_u, a_when_sa, sa_pos);
+        store_soa8(d_ptr.add(i), out_r, out_g, out_b, out_a);
+        i += 32;
+    }
+    let mode = match op {
+        HslBlendOp::Hue => BlendMode::Hue,
+        HslBlendOp::Saturation => BlendMode::Saturation,
+        HslBlendOp::Color => BlendMode::Color,
+        HslBlendOp::Luminosity => BlendMode::Luminosity,
+    };
+    while i + 4 <= len {
+        let sa = src[i + 3] * factor;
+        if sa > 0.0 {
+            let scaled = [
+                src[i] * factor,
+                src[i + 1] * factor,
+                src[i + 2] * factor,
+                sa,
+            ];
+            let ba = dst[i + 3];
+            if ba <= 0.0 {
+                dst[i..i + 4].copy_from_slice(&scaled);
+            } else {
+                let out = blend_pixel(mode, scaled, [dst[i], dst[i + 1], dst[i + 2], ba]);
+                dst[i..i + 4].copy_from_slice(&out);
+            }
+        }
+        i += 4;
+    }
+}
+
+/// SSE2 glow highlight-extraction row kernel: copies pixels whose Rec.709 luma exceeds
+/// `threshold * alpha` (with `alpha > 0`), zeros all others, and returns whether any pixel matched.
+#[inline]
+pub fn glow_extract_row(src: &[f32], dst: &mut [f32], threshold: f32) -> bool {
+    debug_assert_eq!(src.len(), dst.len());
+    debug_assert_eq!(src.len() % 4, 0);
+    let mut any = false;
+    let mut i = 0usize;
+    let len = src.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; slice bounds checked by `i + 16 <= len`.
+        unsafe {
+            let s_ptr = src.as_ptr();
+            let d_ptr = dst.as_mut_ptr();
+            let v_zero = _mm_setzero_ps();
+            let v_lr = _mm_set1_ps(0.2126);
+            let v_lg = _mm_set1_ps(0.7152);
+            let v_lb = _mm_set1_ps(0.0722);
+            let v_thr = _mm_set1_ps(threshold);
+            while i + 16 <= len {
+                let p0 = _mm_loadu_ps(s_ptr.add(i));
+                let p1 = _mm_loadu_ps(s_ptr.add(i + 4));
+                let p2 = _mm_loadu_ps(s_ptr.add(i + 8));
+                let p3 = _mm_loadu_ps(s_ptr.add(i + 12));
+                let t0 = _mm_unpacklo_ps(p0, p1);
+                let t1 = _mm_unpackhi_ps(p0, p1);
+                let t2 = _mm_unpacklo_ps(p2, p3);
+                let t3 = _mm_unpackhi_ps(p2, p3);
+                let r = _mm_movelh_ps(t0, t2);
+                let g = _mm_movehl_ps(t2, t0);
+                let b = _mm_movelh_ps(t1, t3);
+                let a = _mm_movehl_ps(t3, t1);
+                let luma = _mm_add_ps(
+                    _mm_add_ps(_mm_mul_ps(v_lr, r), _mm_mul_ps(v_lg, g)),
+                    _mm_mul_ps(v_lb, b),
+                );
+                let keep = _mm_and_ps(
+                    _mm_cmpgt_ps(a, v_zero),
+                    _mm_cmpgt_ps(luma, _mm_mul_ps(v_thr, a)),
+                );
+                let bits = _mm_movemask_ps(keep);
+                if bits == 0 {
+                    _mm_storeu_ps(d_ptr.add(i), v_zero);
+                    _mm_storeu_ps(d_ptr.add(i + 4), v_zero);
+                    _mm_storeu_ps(d_ptr.add(i + 8), v_zero);
+                    _mm_storeu_ps(d_ptr.add(i + 12), v_zero);
+                } else {
+                    any = true;
+                    _mm_storeu_ps(d_ptr.add(i), if (bits & 1) != 0 { p0 } else { v_zero });
+                    _mm_storeu_ps(d_ptr.add(i + 4), if (bits & 2) != 0 { p1 } else { v_zero });
+                    _mm_storeu_ps(d_ptr.add(i + 8), if (bits & 4) != 0 { p2 } else { v_zero });
+                    _mm_storeu_ps(d_ptr.add(i + 12), if (bits & 8) != 0 { p3 } else { v_zero });
+                }
+                i += 16;
+            }
+        }
+    }
+    while i + 4 <= len {
+        let a = src[i + 3];
+        if a > 0.0 && (0.2126 * src[i] + 0.7152 * src[i + 1] + 0.0722 * src[i + 2]) > threshold * a
+        {
+            dst[i..i + 4].copy_from_slice(&src[i..i + 4]);
+            any = true;
+        } else {
+            dst[i..i + 4].copy_from_slice(&[0.0; 4]);
+        }
+        i += 4;
+    }
+    any
+}
+
+/// SSE2 glow additive bloom-composite row kernel.
+#[inline]
+pub fn glow_add_bloom_row(dst: &mut [f32], bloom: &[f32], intensity: f32) {
+    debug_assert_eq!(dst.len(), bloom.len());
+    debug_assert_eq!(dst.len() % 4, 0);
+    let mut i = 0usize;
+    let len = dst.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; slice bounds checked by `i + 4 <= len`.
+        unsafe {
+            let d_ptr = dst.as_mut_ptr();
+            let b_ptr = bloom.as_ptr();
+            let v_int = _mm_set1_ps(intensity);
+            let v_zero = _mm_setzero_ps();
+            let v_one = _mm_set1_ps(1.0);
+            while i + 4 <= len {
+                let d = _mm_loadu_ps(d_ptr.add(i));
+                let b = _mm_loadu_ps(b_ptr.add(i));
+                let sum = _mm_add_ps(d, _mm_mul_ps(b, v_int));
+                let a_broadcast = _mm_shuffle_ps(sum, sum, 0xFF);
+                let alpha = _mm_min_ps(_mm_max_ps(a_broadcast, v_zero), v_one);
+                let clamped = _mm_min_ps(_mm_max_ps(sum, v_zero), alpha);
+                _mm_storeu_ps(d_ptr.add(i), clamped);
+                i += 4;
+            }
+        }
+    }
+    while i + 4 <= len {
+        let alpha = (dst[i + 3] + bloom[i + 3] * intensity).clamp(0.0, 1.0);
+        dst[i] = (dst[i] + bloom[i] * intensity).clamp(0.0, alpha);
+        dst[i + 1] = (dst[i + 1] + bloom[i + 1] * intensity).clamp(0.0, alpha);
+        dst[i + 2] = (dst[i + 2] + bloom[i + 2] * intensity).clamp(0.0, alpha);
+        dst[i + 3] = alpha;
+        i += 4;
+    }
 }
 
 #[cfg(test)]
