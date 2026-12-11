@@ -588,7 +588,7 @@ fn websocket_overflow_disconnects_a_stalled_subscriber() {
     let state = handle.state();
     let limit = yanshi_server::broadcast::QUEUE_HARD_LIMIT;
     {
-        let mut workspace = state.workspace.lock().expect("工作区锁");
+        let mut workspace = state.workspace.write().expect("工作区锁");
         let document = workspace.document_mut("doc_slow").expect("文档");
         let broadcaster = document.broadcaster_mut();
         for seq in 0..=limit {

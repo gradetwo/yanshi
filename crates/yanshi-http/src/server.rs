@@ -5,7 +5,7 @@ use std::io::{BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -242,7 +242,7 @@ impl HttpOptions {
 /// 共享服务状态。
 pub struct ServerState {
     /// 工作区。
-    pub workspace: Mutex<Workspace>,
+    pub workspace: RwLock<Workspace>,
     /// **在飞变更操作登记表** ✓（外部测试报告 P1）。
     pub inflight: Arc<yanshi_server::InflightRegistry>,
     /// 工具注册表。
@@ -268,7 +268,7 @@ impl std::fmt::Debug for ServerState {
         f.debug_struct("ServerState")
             .field(
                 "documents",
-                &self.workspace.lock().map(|w| w.len()).unwrap_or(0),
+                &self.workspace.read().map(|w| w.len()).unwrap_or(0),
             )
             .field("requests", &self.requests.load(Ordering::Relaxed))
             .finish()
@@ -492,7 +492,7 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
     let registry = ToolRegistry::with_profiles(&options.profiles);
     let inflight = Arc::clone(workspace.inflight());
     let state = Arc::new(ServerState {
-        workspace: Mutex::new(workspace),
+        workspace: RwLock::new(workspace),
         inflight,
         registry,
         options: options.clone(),
@@ -927,7 +927,7 @@ fn health(state: &ServerState, request: &Request) -> Response {
     }
     let documents = state
         .workspace
-        .lock()
+        .read()
         .map(|workspace| workspace.len())
         .unwrap_or(0);
     Response::json(
@@ -991,7 +991,7 @@ fn health(state: &ServerState, request: &Request) -> Response {
             "gpu_mode": GPU_MODE.get().cloned().unwrap_or_else(|| "auto".to_owned()),
             "blob_fsync": if state
                 .workspace
-                .lock()
+                .read()
                 .map(|workspace| workspace.store().unsupported_sync())
                 .unwrap_or(false)
             {
@@ -1005,28 +1005,28 @@ fn health(state: &ServerState, request: &Request) -> Response {
 }
 
 fn below_groups_count(state: &ServerState) -> serde_json::Value {
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return json!(0);
     };
     json!(workspace.below_groups_count())
 }
 
 fn below_groups_peak_count(state: &ServerState) -> serde_json::Value {
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return json!(0);
     };
     json!(workspace.below_groups_peak())
 }
 
 fn below_reuse_count(state: &ServerState) -> serde_json::Value {
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return json!({"error": "工作区锁中毒"});
     };
     json!(workspace.below_reuse_count())
 }
 
 fn region_cache_stats(state: &ServerState) -> serde_json::Value {
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return json!({"error": "工作区锁中毒"});
     };
     let (hits, misses, stale, evicted) = workspace.region_cache_hits_misses();
@@ -1034,14 +1034,14 @@ fn region_cache_stats(state: &ServerState) -> serde_json::Value {
 }
 
 fn below_missing_count(state: &ServerState) -> serde_json::Value {
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return json!({"error": "工作区锁中毒"});
     };
     json!(workspace.below_missing_count())
 }
 
 fn below_wanted_count(state: &ServerState) -> serde_json::Value {
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return json!({"error": "工作区锁中毒"});
     };
     json!(workspace.below_wanted_count())
@@ -1181,7 +1181,7 @@ fn gpu_probe() -> (bool, String) {
 }
 
 fn bitmap_cache_stats(state: &ServerState) -> serde_json::Value {
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return json!({"error": "工作区锁中毒"});
     };
     let (hits, misses) = workspace.bitmap_cache_hits_misses();
@@ -1190,7 +1190,7 @@ fn bitmap_cache_stats(state: &ServerState) -> serde_json::Value {
 }
 
 fn cache_stats(state: &ServerState) -> serde_json::Value {
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return json!({"error": "工作区锁中毒"});
     };
     let (tiles, used_bytes, evictions, misses, hits) = workspace.cache_stats();
@@ -1214,7 +1214,7 @@ fn list_documents(state: &ServerState, request: &Request) -> Response {
     if let Some(response) = require_write_access(state, request) {
         return response;
     }
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return internal("工作区锁中毒");
     };
     match workspace.list_documents() {
@@ -1260,7 +1260,7 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
                 )),
             ));
         }
-        let Ok(mut workspace) = state.workspace.lock() else {
+        let Ok(mut workspace) = state.workspace.write() else {
             return internal("工作区锁中毒");
         };
         let copied = match workspace.duplicate_document(&from, &doc_id, &actor, "session:web") {
@@ -1317,7 +1317,7 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
     if let Some(response) = require_write_access(state, request) {
         return response;
     }
-    let Ok(mut workspace) = state.workspace.lock() else {
+    let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
     let mut spec = NewDocument::new(doc_id.clone(), width, height);
@@ -1628,7 +1628,7 @@ fn import_finish(state: &ServerState, request: &Request, upload_id: &str) -> Res
         }
     };
     let actor = "human:web";
-    let Ok(mut workspace) = state.workspace.lock() else {
+    let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
     let imported = match workspace.import_project(&bytes, doc_id.as_deref()) {
@@ -1670,7 +1670,7 @@ fn authorize(
         .map_err(|error| Response::from_error(&error))?;
     let mut workspace = state
         .workspace
-        .lock()
+        .write()
         .map_err(|_| internal("工作区锁中毒"))?;
     workspace
         .authorize(doc_id, token.as_ref(), TransportKind::Http, "local:http")
@@ -1692,7 +1692,7 @@ fn authorize_with_token(
     };
     let mut workspace = state
         .workspace
-        .lock()
+        .write()
         .map_err(|_| internal("工作区锁中毒"))?;
     workspace
         .authorize(doc_id, token.as_ref(), TransportKind::Http, "local:http")
@@ -1703,7 +1703,7 @@ fn document_summary(state: &ServerState, request: &Request, doc_id: &str) -> Res
     if let Err(response) = authorize(state, request, doc_id) {
         return response;
     }
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return internal("工作区锁中毒");
     };
     let size = workspace
@@ -1731,7 +1731,7 @@ fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
         Ok(principal) => principal,
         Err(response) => return response,
     };
-    let Ok(mut workspace) = state.workspace.lock() else {
+    let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
     if workspace.document(&doc_id).is_none() {
@@ -1847,7 +1847,7 @@ fn close_document(state: &ServerState, request: &Request, doc_id: &str) -> Respo
             principal.role.as_str()
         ));
     }
-    let Ok(mut workspace) = state.workspace.lock() else {
+    let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
     let closed = workspace.close_document(doc_id);
@@ -1885,7 +1885,7 @@ fn delete_document(state: &ServerState, request: &Request, doc_id: &str) -> Resp
             return crate::http::bad_request(detail);
         }
     }
-    let Ok(mut workspace) = state.workspace.lock() else {
+    let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
     match workspace.delete_document(doc_id) {
@@ -1989,12 +1989,19 @@ fn blob_upload(state: &ServerState, request: &Request) -> Response {
              或先转成 PNG（见设计 791 行）",
         );
     }
-    let Ok(workspace) = state.workspace.lock() else {
-        return internal("工作区锁中毒");
+    let store = {
+        let Ok(workspace) = state.workspace.read() else {
+            return internal("工作区锁中毒");
+        };
+        workspace.store()
     };
-    match workspace.store().put(&body) {
+    // PF-01: perform CAS disk write outside workspace lock
+    match store.put(&body) {
         Ok(hash) => {
             if encoded_original {
+                let Ok(workspace) = state.workspace.read() else {
+                    return internal("工作区锁中毒");
+                };
                 if let Err(reason) =
                     record_reference_source(state, &workspace, &doc_id, &hash.to_string())
                 {
@@ -2118,23 +2125,27 @@ fn blob_by_hash(state: &ServerState, request: &Request, hash: &str) -> Response 
     let Ok(hash) = hash.parse::<yanshi_core::BlobHash>() else {
         return crate::http::bad_request("非法 blob hash");
     };
-    let Ok(workspace) = state.workspace.lock() else {
-        return internal("工作区锁中毒");
+    let store = {
+        let Ok(workspace) = state.workspace.read() else {
+            return internal("工作区锁中毒");
+        };
+        let store = workspace.store();
+        if !store.exists(&hash) {
+            return crate::http::not_found(format!("blob {hash} 不存在"));
+        }
+        let allowed = principal.role == Role::Owner
+            || state.blob_referenced(&workspace, &doc_id, &hash)
+            || state.derived_for_doc(&hash.to_string(), &doc_id)
+            || reference_source_owned(state, &workspace, &doc_id, &hash.to_string());
+        if !allowed {
+            return crate::http::forbidden(format!(
+                "blob {hash} 不属于文档 {doc_id}（未被其日志引用、也非其派生产物）⇒ \
+                 跨文档读 blob 需要 owner 令牌"
+            ));
+        }
+        store
     };
-    let store = workspace.store();
-    if !store.exists(&hash) {
-        return crate::http::not_found(format!("blob {hash} 不存在"));
-    }
-    let allowed = principal.role == Role::Owner
-        || state.blob_referenced(&workspace, &doc_id, &hash)
-        || state.derived_for_doc(&hash.to_string(), &doc_id)
-        || reference_source_owned(state, &workspace, &doc_id, &hash.to_string());
-    if !allowed {
-        return crate::http::forbidden(format!(
-            "blob {hash} 不属于文档 {doc_id}（未被其日志引用、也非其派生产物）⇒ \
-             跨文档读 blob 需要 owner 令牌"
-        ));
-    }
+    // PF-01: read blob bytes from CAS outside workspace lock
     match store.get(&hash) {
         Ok(bytes) => Response::bytes(200, sniff_blob_mime(&bytes), bytes)
             .with_header("Cache-Control", "public, max-age=31536000, immutable"),
@@ -2252,7 +2263,7 @@ fn tool_call_with(
         None
     };
 
-    let Ok(mut workspace) = state.workspace.lock() else {
+    let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
     let pre_create = !state
@@ -3016,7 +3027,7 @@ fn atom_list(state: &ServerState, request: &Request) -> Response {
         Ok(value) => value.min(100_000) as usize,
         Err(detail) => return crate::http::bad_request(detail),
     };
-    let Ok(workspace) = state.workspace.lock() else {
+    let Ok(workspace) = state.workspace.read() else {
         return internal("工作区锁中毒");
     };
     let Some(document) = workspace.document(&doc_id) else {
@@ -3069,7 +3080,7 @@ fn atom_submit(state: &ServerState, request: &Request) -> Response {
     if atom.id.is_empty() {
         return crate::http::bad_request("原子缺少客户端生成的 id（ULID）");
     }
-    let Ok(mut workspace) = state.workspace.lock() else {
+    let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
     if workspace.document(&doc_id).is_none() {
@@ -3205,7 +3216,7 @@ fn handle_websocket(
 
     let session = format!("session:ws:{}", yanshi_core::Ulid::new().encode());
     let subscriber = {
-        let Ok(mut workspace) = state.workspace.lock() else {
+        let Ok(mut workspace) = state.workspace.write() else {
             return Ok(());
         };
         if workspace.document(&doc_id).is_none() {
@@ -3237,7 +3248,7 @@ fn handle_websocket(
             let log = root.join("docs").join(push_doc.clone()).join("atoms.jsonl");
             let head = state
                 .workspace
-                .lock()
+                .write()
                 .ok()
                 .and_then(|mut workspace| {
                     workspace
@@ -3270,7 +3281,7 @@ fn handle_websocket(
                                     polled.skipped
                                 );
                             }
-                            if let Ok(mut workspace) = push_state.workspace.lock() {
+                            if let Ok(mut workspace) = push_state.workspace.write() {
                                 if let Err(error) = workspace.reload_document(&push_doc) {
                                     eprintln!(
                                         "yanshi-serve --watch: 重载 {push_doc} 失败: {error}"
@@ -3294,7 +3305,7 @@ fn handle_websocket(
                 }
             }
             let (events, overflowed) = {
-                let Ok(mut workspace) = push_state.workspace.lock() else {
+                let Ok(mut workspace) = push_state.workspace.write() else {
                     break;
                 };
                 let Ok(document) = workspace.document_mut(&push_doc) else {
@@ -3366,7 +3377,7 @@ fn handle_websocket(
 
     closed.store(true, Ordering::SeqCst);
     let _ = pusher.join();
-    if let Ok(mut workspace) = state.workspace.lock() {
+    if let Ok(mut workspace) = state.workspace.write() {
         if let Ok(document) = workspace.document_mut(&doc_id) {
             document
                 .broadcaster_mut()
@@ -3395,7 +3406,7 @@ fn handle_ws_message(
             let zoom = message.get("zoom").and_then(Value::as_f64).unwrap_or(1.0);
             let applied = state
                 .workspace
-                .lock()
+                .write()
                 .ok()
                 .and_then(|mut workspace| {
                     workspace.document_mut(doc_id).ok().map(|document| {
@@ -3431,7 +3442,7 @@ fn handle_ws_message(
                 match control_plane(state, role, doc_id, name, &arguments) {
                     Some((_, value)) => value,
                     None => {
-                        let Ok(mut workspace) = state.workspace.lock() else {
+                        let Ok(mut workspace) = state.workspace.write() else {
                             let _ = send_json(
                                 write_stream,
                                 &json!({"type": "error", "request_id": request_id,
@@ -3683,7 +3694,7 @@ mod tests {
         let workspace = Workspace::in_memory(settings);
         let inflight = Arc::clone(workspace.inflight());
         ServerState {
-            workspace: Mutex::new(workspace),
+            workspace: RwLock::new(workspace),
             inflight,
             registry: ToolRegistry::full(),
             options: HttpOptions {
@@ -3907,7 +3918,7 @@ mod tests {
 
     /// 建一个文档并返回 Editor token（本模块多个测试需要）。
     fn editor_token(state: &ServerState, doc_id: &str) -> String {
-        let mut workspace = state.workspace.lock().unwrap();
+        let mut workspace = state.workspace.write().unwrap();
         workspace
             .create_document(NewDocument::new(doc_id, 32, 32), "human:1", "session:test")
             .unwrap();
@@ -4032,7 +4043,7 @@ mod tests {
             "RAW 必须原样存入（不展开、不转码）：{uploaded}"
         );
         let hash = uploaded["blob_hash"].as_str().unwrap().to_owned();
-        let workspace = state.workspace.lock().unwrap();
+        let workspace = state.workspace.read().unwrap();
         let direct = workspace.store().put(&bytes).unwrap().to_string();
         assert_eq!(hash, direct, "HTTP 通道的 hash 必须等于内容寻址结果");
         let parsed: yanshi_core::BlobHash = hash.parse().unwrap();
@@ -4192,7 +4203,7 @@ mod tests {
             .to_owned();
         let bytes = state
             .workspace
-            .lock()
+            .read()
             .unwrap()
             .store()
             .get(&hash.parse().unwrap())
