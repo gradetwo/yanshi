@@ -743,6 +743,9 @@ enum FastBlendOp {
     HardLight,
     LinearLight,
     PinLight,
+    SoftLight,
+    ColorDodge,
+    ColorBurn,
 }
 
 /// Premultiplied compositing for a contiguous row of RGBA `f32` pixels under any [`BlendMode`].
@@ -774,6 +777,9 @@ pub fn composite_blend_row(dst: &mut [f32], src: &[f32], factor: f32, mode: Blen
         BlendMode::HardLight => Some(FastBlendOp::HardLight),
         BlendMode::LinearLight => Some(FastBlendOp::LinearLight),
         BlendMode::PinLight => Some(FastBlendOp::PinLight),
+        BlendMode::SoftLight => Some(FastBlendOp::SoftLight),
+        BlendMode::ColorDodge => Some(FastBlendOp::ColorDodge),
+        BlendMode::ColorBurn => Some(FastBlendOp::ColorBurn),
         _ => None,
     };
     if let Some(op) = fast_op {
@@ -861,6 +867,43 @@ fn composite_fast_blend_row_scalar(dst: &mut [f32], src: &[f32], factor: f32, op
                     } else {
                         (bc * sa).max(2.0 * sc * ba - sa * ba)
                     }
+                }
+                FastBlendOp::SoftLight => {
+                    let cb = bc / ba;
+                    let cs = sc / sa;
+                    let b = if cs <= 0.5 {
+                        cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)
+                    } else {
+                        let d = if cb <= 0.25 {
+                            ((16.0 * cb - 12.0) * cb + 4.0) * cb
+                        } else {
+                            cb.sqrt()
+                        };
+                        cb + (2.0 * cs - 1.0) * (d - cb)
+                    };
+                    sa * ba * b.clamp(0.0, 1.0)
+                }
+                FastBlendOp::ColorDodge => {
+                    let cb = bc / ba;
+                    let cs = sc / sa;
+                    let b = if cs >= 1.0 {
+                        1.0
+                    } else {
+                        (cb / (1.0 - cs)).clamp(0.0, 1.0)
+                    };
+                    sa * ba * b
+                }
+                FastBlendOp::ColorBurn => {
+                    let cb = bc / ba;
+                    let cs = sc / sa;
+                    let b = if cb >= 1.0 {
+                        1.0
+                    } else if cs <= 0.0 {
+                        0.0
+                    } else {
+                        (1.0 - ((1.0 - cb) / cs).min(1.0)).clamp(0.0, 1.0)
+                    };
+                    sa * ba * b
                 }
             };
             d[ch] = inv_ba * s_c + inv_sa * b_c + mid;
@@ -973,6 +1016,78 @@ unsafe fn composite_fast_blend_row_avx2(
                     let hi = _mm256_max_ps(bcsa, _mm256_sub_ps(two_scba, _mm256_mul_ps(sa, ba)));
                     let mask = _mm256_cmp_ps(_mm256_mul_ps(v_two, sc), sa, _CMP_LE_OQ);
                     _mm256_blendv_ps(hi, lo, mask)
+                }
+                FastBlendOp::SoftLight => {
+                    let v_eps = _mm256_set1_ps(1e-30);
+                    let v_half = _mm256_set1_ps(0.5);
+                    let v_quarter = _mm256_set1_ps(0.25);
+                    let v_16 = _mm256_set1_ps(16.0);
+                    let v_12 = _mm256_set1_ps(12.0);
+                    let v_4 = _mm256_set1_ps(4.0);
+                    let cb_s = _mm256_div_ps(bc, _mm256_max_ps(ba, v_eps));
+                    let cs_s = _mm256_div_ps(sc, _mm256_max_ps(sa, v_eps));
+                    let two_cs = _mm256_mul_ps(v_two, cs_s);
+                    let lo = _mm256_sub_ps(
+                        cb_s,
+                        _mm256_mul_ps(
+                            _mm256_sub_ps(v_one, two_cs),
+                            _mm256_mul_ps(cb_s, _mm256_sub_ps(v_one, cb_s)),
+                        ),
+                    );
+                    let d_poly = _mm256_mul_ps(
+                        _mm256_add_ps(
+                            _mm256_mul_ps(_mm256_sub_ps(_mm256_mul_ps(v_16, cb_s), v_12), cb_s),
+                            v_4,
+                        ),
+                        cb_s,
+                    );
+                    let d_sqrt = _mm256_sqrt_ps(cb_s);
+                    let d = _mm256_blendv_ps(
+                        d_sqrt,
+                        d_poly,
+                        _mm256_cmp_ps(cb_s, v_quarter, _CMP_LE_OQ),
+                    );
+                    let hi = _mm256_add_ps(
+                        cb_s,
+                        _mm256_mul_ps(_mm256_sub_ps(two_cs, v_one), _mm256_sub_ps(d, cb_s)),
+                    );
+                    let b = _mm256_min_ps(
+                        _mm256_max_ps(
+                            _mm256_blendv_ps(hi, lo, _mm256_cmp_ps(cs_s, v_half, _CMP_LE_OQ)),
+                            v_zero,
+                        ),
+                        v_one,
+                    );
+                    _mm256_mul_ps(_mm256_mul_ps(sa, ba), b)
+                }
+                FastBlendOp::ColorDodge => {
+                    let v_eps = _mm256_set1_ps(1e-30);
+                    let cb_s = _mm256_div_ps(bc, _mm256_max_ps(ba, v_eps));
+                    let cs_s = _mm256_div_ps(sc, _mm256_max_ps(sa, v_eps));
+                    let denom = _mm256_max_ps(_mm256_sub_ps(v_one, cs_s), v_eps);
+                    let raw =
+                        _mm256_min_ps(_mm256_max_ps(_mm256_div_ps(cb_s, denom), v_zero), v_one);
+                    let cs_ge_one = _mm256_cmp_ps(cs_s, v_one, _CMP_GE_OQ);
+                    let b = _mm256_blendv_ps(raw, v_one, cs_ge_one);
+                    _mm256_mul_ps(_mm256_mul_ps(sa, ba), b)
+                }
+                FastBlendOp::ColorBurn => {
+                    let v_eps = _mm256_set1_ps(1e-30);
+                    let cb_s = _mm256_div_ps(bc, _mm256_max_ps(ba, v_eps));
+                    let cs_s = _mm256_div_ps(sc, _mm256_max_ps(sa, v_eps));
+                    let denom = _mm256_max_ps(cs_s, v_eps);
+                    let raw = _mm256_sub_ps(
+                        v_one,
+                        _mm256_min_ps(_mm256_div_ps(_mm256_sub_ps(v_one, cb_s), denom), v_one),
+                    );
+                    let cs_le_zero = _mm256_cmp_ps(cs_s, v_zero, _CMP_LE_OQ);
+                    let cb_ge_one = _mm256_cmp_ps(cb_s, v_one, _CMP_GE_OQ);
+                    let step1 = _mm256_blendv_ps(raw, v_zero, cs_le_zero);
+                    let b = _mm256_min_ps(
+                        _mm256_max_ps(_mm256_blendv_ps(step1, v_one, cb_ge_one), v_zero),
+                        v_one,
+                    );
+                    _mm256_mul_ps(_mm256_mul_ps(sa, ba), b)
                 }
             };
 
@@ -1148,6 +1263,276 @@ unsafe fn keep_alpha_only_slice_avx2(dst: &mut [f32]) {
         chunk[0] = 0.0;
         chunk[1] = 0.0;
         chunk[2] = 0.0;
+    }
+}
+
+/// Fast trilinear 3D LUT lookup for an already-validated cell `i000` (`i000 + z_stride + y_stride + 5 < table.len()`).
+#[inline(always)]
+pub fn lut_trilinear_sample(
+    table: &[f32],
+    i000: usize,
+    y_stride: usize,
+    z_stride: usize,
+    fr: f32,
+    fg: f32,
+    fb: f32,
+) -> [f32; 3] {
+    let i100 = i000 + 3;
+    let i010 = i000 + y_stride;
+    let i110 = i010 + 3;
+    let i001 = i000 + z_stride;
+    let i101 = i001 + 3;
+    let i011 = i001 + y_stride;
+    let i111 = i011 + 3;
+    assert!(i111 + 2 < table.len());
+    // SAFETY: `i111 + 2 < table.len()` is asserted above and all other indices are `<= i111`.
+    unsafe {
+        let p = table.as_ptr();
+        let trilerp = |c: usize| -> f32 {
+            let v000 = *p.add(i000 + c);
+            let v100 = *p.add(i100 + c);
+            let v010 = *p.add(i010 + c);
+            let v110 = *p.add(i110 + c);
+            let v001 = *p.add(i001 + c);
+            let v101 = *p.add(i101 + c);
+            let v011 = *p.add(i011 + c);
+            let v111 = *p.add(i111 + c);
+            let c00 = v000 + (v100 - v000) * fr;
+            let c10 = v010 + (v110 - v010) * fr;
+            let c01 = v001 + (v101 - v001) * fr;
+            let c11 = v011 + (v111 - v011) * fr;
+            let c0 = c00 + (c10 - c00) * fg;
+            let c1 = c01 + (c11 - c01) * fg;
+            (c0 + (c1 - c0) * fb).clamp(0.0, 1.0)
+        };
+        [trilerp(0), trilerp(1), trilerp(2)]
+    }
+}
+
+/// Fast 4-channel interior Catmull-Rom tap (SSE2 on x86_64, scalar fallback elsewhere).
+/// Caller guarantees `y0 + 3 * row_len + 16 <= pixels.len()`.
+#[inline(always)]
+pub fn sample_catmull_rom_interior(
+    pixels: &[f32],
+    y0: usize,
+    row_len: usize,
+    wx: [f32; 4],
+    wy: [f32; 4],
+) -> [f32; 4] {
+    debug_assert!(y0 + row_len * 3 + 16 <= pixels.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; caller guarantees all 4x4 RGBA taps are in bounds.
+        unsafe {
+            let p = pixels.as_ptr().add(y0);
+            let wx0 = _mm_set1_ps(wx[0]);
+            let wx1 = _mm_set1_ps(wx[1]);
+            let wx2 = _mm_set1_ps(wx[2]);
+            let wx3 = _mm_set1_ps(wx[3]);
+
+            let r0 = p;
+            let h0 = _mm_add_ps(
+                _mm_add_ps(
+                    _mm_mul_ps(wx0, _mm_loadu_ps(r0)),
+                    _mm_mul_ps(wx1, _mm_loadu_ps(r0.add(4))),
+                ),
+                _mm_add_ps(
+                    _mm_mul_ps(wx2, _mm_loadu_ps(r0.add(8))),
+                    _mm_mul_ps(wx3, _mm_loadu_ps(r0.add(12))),
+                ),
+            );
+
+            let r1 = p.add(row_len);
+            let p11 = _mm_loadu_ps(r1.add(4));
+            let p12 = _mm_loadu_ps(r1.add(8));
+            let h1 = _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(wx0, _mm_loadu_ps(r1)), _mm_mul_ps(wx1, p11)),
+                _mm_add_ps(
+                    _mm_mul_ps(wx2, p12),
+                    _mm_mul_ps(wx3, _mm_loadu_ps(r1.add(12))),
+                ),
+            );
+
+            let r2 = r1.add(row_len);
+            let p21 = _mm_loadu_ps(r2.add(4));
+            let p22 = _mm_loadu_ps(r2.add(8));
+            let h2 = _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(wx0, _mm_loadu_ps(r2)), _mm_mul_ps(wx1, p21)),
+                _mm_add_ps(
+                    _mm_mul_ps(wx2, p22),
+                    _mm_mul_ps(wx3, _mm_loadu_ps(r2.add(12))),
+                ),
+            );
+
+            let r3 = r2.add(row_len);
+            let h3 = _mm_add_ps(
+                _mm_add_ps(
+                    _mm_mul_ps(wx0, _mm_loadu_ps(r3)),
+                    _mm_mul_ps(wx1, _mm_loadu_ps(r3.add(4))),
+                ),
+                _mm_add_ps(
+                    _mm_mul_ps(wx2, _mm_loadu_ps(r3.add(8))),
+                    _mm_mul_ps(wx3, _mm_loadu_ps(r3.add(12))),
+                ),
+            );
+
+            let v = _mm_add_ps(
+                _mm_add_ps(
+                    _mm_mul_ps(_mm_set1_ps(wy[0]), h0),
+                    _mm_mul_ps(_mm_set1_ps(wy[1]), h1),
+                ),
+                _mm_add_ps(
+                    _mm_mul_ps(_mm_set1_ps(wy[2]), h2),
+                    _mm_mul_ps(_mm_set1_ps(wy[3]), h3),
+                ),
+            );
+            let lo = _mm_min_ps(_mm_min_ps(p11, p12), _mm_min_ps(p21, p22));
+            let hi = _mm_max_ps(_mm_max_ps(p11, p12), _mm_max_ps(p21, p22));
+            let clamped = _mm_max_ps(_mm_min_ps(_mm_max_ps(v, lo), hi), _mm_setzero_ps());
+            let mut out = [0.0f32; 4];
+            _mm_storeu_ps(out.as_mut_ptr(), clamped);
+            out[3] = out[3].min(1.0);
+            out
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let r0 = &pixels[y0..y0 + 16];
+        let r1 = &pixels[y0 + row_len..y0 + row_len + 16];
+        let r2 = &pixels[y0 + row_len * 2..y0 + row_len * 2 + 16];
+        let r3 = &pixels[y0 + row_len * 3..y0 + row_len * 3 + 16];
+        let mut out = [0.0f32; 4];
+        for c in 0..4 {
+            let h0 = wx[0] * r0[c] + wx[1] * r0[4 + c] + wx[2] * r0[8 + c] + wx[3] * r0[12 + c];
+            let h1 = wx[0] * r1[c] + wx[1] * r1[4 + c] + wx[2] * r1[8 + c] + wx[3] * r1[12 + c];
+            let h2 = wx[0] * r2[c] + wx[1] * r2[4 + c] + wx[2] * r2[8 + c] + wx[3] * r2[12 + c];
+            let h3 = wx[0] * r3[c] + wx[1] * r3[4 + c] + wx[2] * r3[8 + c] + wx[3] * r3[12 + c];
+            let v = wy[0] * h0 + wy[1] * h1 + wy[2] * h2 + wy[3] * h3;
+            let lo = r1[4 + c].min(r1[8 + c]).min(r2[4 + c]).min(r2[8 + c]);
+            let hi = r1[4 + c].max(r1[8 + c]).max(r2[4 + c]).max(r2[8 + c]);
+            out[c] = v.clamp(lo, hi);
+        }
+        out[3] = out[3].clamp(0.0, 1.0);
+        out[0] = out[0].max(0.0);
+        out[1] = out[1].max(0.0);
+        out[2] = out[2].max(0.0);
+        out
+    }
+}
+
+/// Fast single-channel interior Catmull-Rom tap.
+/// Caller guarantees `y0 + 3 * row_len + 12 < pixels.len()`.
+#[inline(always)]
+pub fn sample_catmull_rom_channel_interior(
+    pixels: &[f32],
+    y0: usize,
+    row_len: usize,
+    wx: [f32; 4],
+    wy: [f32; 4],
+) -> f32 {
+    debug_assert!(y0 + row_len * 3 + 12 < pixels.len());
+    // SAFETY: caller guarantees all 16 single-channel taps are in bounds.
+    unsafe {
+        let p0 = pixels.as_ptr().add(y0);
+        let p1 = p0.add(row_len);
+        let p2 = p1.add(row_len);
+        let p3 = p2.add(row_len);
+        let h0 = wx[0] * *p0 + wx[1] * *p0.add(4) + wx[2] * *p0.add(8) + wx[3] * *p0.add(12);
+        let p11 = *p1.add(4);
+        let p12 = *p1.add(8);
+        let h1 = wx[0] * *p1 + wx[1] * p11 + wx[2] * p12 + wx[3] * *p1.add(12);
+        let p21 = *p2.add(4);
+        let p22 = *p2.add(8);
+        let h2 = wx[0] * *p2 + wx[1] * p21 + wx[2] * p22 + wx[3] * *p2.add(12);
+        let h3 = wx[0] * *p3 + wx[1] * *p3.add(4) + wx[2] * *p3.add(8) + wx[3] * *p3.add(12);
+        let v = wy[0] * h0 + wy[1] * h1 + wy[2] * h2 + wy[3] * h3;
+        let lo = p11.min(p12).min(p21).min(p22);
+        let hi = p11.max(p12).max(p21).max(p22);
+        v.clamp(lo, hi).max(0.0)
+    }
+}
+
+/// Fast 4-channel RGBA ray accumulation for `radial_blur` (SSE2 on x86_64).
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub fn radial_blur_pixel(
+    src: &[f32],
+    row_len: usize,
+    mut sx_f: f32,
+    mut sy_f: f32,
+    dx_step: f32,
+    dy_step: f32,
+    samples: usize,
+    inv_n: f32,
+    safe: bool,
+    max_x_hi: f32,
+    max_y_hi: f32,
+) -> [f32; 4] {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; in the `safe` branch both endpoints lie in
+        // `[0.5, w - 0.5] x [0.5, h - 0.5]`, and in the clamped branch indices are clamped in bounds.
+        unsafe {
+            let src_ptr = src.as_ptr();
+            let mut acc = _mm_setzero_ps();
+            if safe {
+                for _ in 0..samples {
+                    let idx = (sy_f as usize) * row_len + (sx_f as usize) * 4;
+                    acc = _mm_add_ps(acc, _mm_loadu_ps(src_ptr.add(idx)));
+                    sx_f -= dx_step;
+                    sy_f -= dy_step;
+                }
+            } else {
+                for _ in 0..samples {
+                    let sx = sx_f.clamp(0.0, max_x_hi) as usize;
+                    let sy = sy_f.clamp(0.0, max_y_hi) as usize;
+                    let idx = sy * row_len + sx * 4;
+                    acc = _mm_add_ps(acc, _mm_loadu_ps(src_ptr.add(idx)));
+                    sx_f -= dx_step;
+                    sy_f -= dy_step;
+                }
+            }
+            let out_v = _mm_mul_ps(acc, _mm_set1_ps(inv_n));
+            let mut out = [0.0f32; 4];
+            _mm_storeu_ps(out.as_mut_ptr(), out_v);
+            out
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut a0 = 0.0f32;
+        let mut a1 = 0.0f32;
+        let mut a2 = 0.0f32;
+        let mut a3 = 0.0f32;
+        if safe {
+            for _ in 0..samples {
+                let idx = (sy_f as usize) * row_len + (sx_f as usize) * 4;
+                // SAFETY: both ray endpoints lie in `[0.5, w - 0.5] x [0.5, h - 0.5]`.
+                unsafe {
+                    a0 += *src.get_unchecked(idx);
+                    a1 += *src.get_unchecked(idx + 1);
+                    a2 += *src.get_unchecked(idx + 2);
+                    a3 += *src.get_unchecked(idx + 3);
+                }
+                sx_f -= dx_step;
+                sy_f -= dy_step;
+            }
+        } else {
+            for _ in 0..samples {
+                let sx = sx_f.clamp(0.0, max_x_hi) as usize;
+                let sy = sy_f.clamp(0.0, max_y_hi) as usize;
+                let idx = sy * row_len + sx * 4;
+                a0 += src[idx];
+                a1 += src[idx + 1];
+                a2 += src[idx + 2];
+                a3 += src[idx + 3];
+                sx_f -= dx_step;
+                sy_f -= dy_step;
+            }
+        }
+        [a0 * inv_n, a1 * inv_n, a2 * inv_n, a3 * inv_n]
     }
 }
 

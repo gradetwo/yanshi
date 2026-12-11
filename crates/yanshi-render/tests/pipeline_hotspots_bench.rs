@@ -6,10 +6,10 @@ use yanshi_render::brush::draw_stamp;
 use yanshi_render::buffer::Buffer;
 use yanshi_render::filter::{
     black_and_white_with_ranges, brightness_contrast, clarity_adjustment, color_balance, color_lut,
-    curves, dehaze, denoise, edge_detect, estimate_atmospheric_light, gaussian_blur,
+    curves, dehaze, denoise, edge_detect, estimate_atmospheric_light, film_grain, gaussian_blur,
     gaussian_blur_rgba8, glow, gradient_map, high_pass, hsl_with_ranges, lens_correction, levels,
-    motion_blur, pixelate, radial_blur, relief, selective_color, shadows_highlights, sharpen,
-    split_toning, vignette, HslRangeOffset,
+    motion_blur, pixelate, radial_blur, relief, relief_with_height_source, selective_color,
+    shadows_highlights, sharpen, split_toning, vignette, HeightSource, HslRangeOffset,
 };
 use yanshi_render::geometry::{
     ellipse_coverage_clipped, polygon_coverage_clipped, rings_coverage_clipped,
@@ -601,4 +601,52 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(&buf);
     });
     println!("BENCH composite_1920x1080_linearlight: {ll_ms:.2} ms");
+
+    // 47. Buffer::composite SoftLight (1920x1080)
+    let sl_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.composite(&comp_src, BlendMode::SoftLight, 0.8);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH composite_1920x1080_softlight: {sl_ms:.2} ms");
+
+    // 48. Buffer::composite ColorDodge (1920x1080)
+    let cd_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.composite(&comp_src, BlendMode::ColorDodge, 0.8);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH composite_1920x1080_colordodge: {cd_ms:.2} ms");
+
+    // 49. Buffer::composite ColorBurn (1920x1080)
+    let cb_blend_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.composite(&comp_src, BlendMode::ColorBurn, 0.8);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH composite_1920x1080_colorburn: {cb_blend_ms:.2} ms");
+
+    // 50. curves Lab L channel (1920x1080)
+    let crv_l_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        curves(&mut buf, &curve_pts, "l");
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH curves_lab_l_1920x1080: {crv_l_ms:.2} ms");
+
+    // 51. relief_with_height_source Luminance (1920x1080)
+    let rel_lum_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        relief_with_height_source(&mut buf, 45.0, 35.0, 0.8, 1.2, HeightSource::Luminance);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH relief_luminance_1920x1080: {rel_lum_ms:.2} ms");
+
+    // 52. film_grain (1920x1080, size=2)
+    let fg_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        film_grain(&mut buf, 0.4, 2, 42);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH film_grain_1920x1080: {fg_ms:.2} ms");
 }

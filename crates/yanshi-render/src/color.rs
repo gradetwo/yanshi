@@ -1011,42 +1011,60 @@ pub fn hsl_to_srgb(h_deg: f64, s: f64, l: f64) -> [u8; 3] {
     ]
 }
 
+/// Fast deterministic cube root for positive `f32` (`t > 0.008856`).
+/// IEEE-754 bit-hack initial guess + 1 Halley step + 1 Newton step reaches ~1 ULP accuracy
+/// using only basic IEEE arithmetic (100% cross-platform deterministic).
+#[inline(always)]
+fn cbrt_pos_fast(x: f32) -> f32 {
+    let y0 = f32::from_bits(x.to_bits() / 3 + 0x2a51_7d47);
+    let y0_3 = y0 * y0 * y0;
+    let y1 = y0 * (y0_3 + 2.0 * x) / (2.0 * y0_3 + x);
+    (2.0 * y1 + x / (y1 * y1)) * (1.0 / 3.0)
+}
+
 /// **线性 sRGB → CIE Lab（D65 白点）**（测试报告 §三.2 ✓）。
+#[inline]
 pub fn linear_to_lab(linear: [f32; 3]) -> [f32; 3] {
+    const INV_XN: f32 = 1.0 / 0.95047;
+    const INV_ZN: f32 = 1.0 / 1.08883;
+    const LAB_OFFSET: f32 = 16.0 / 116.0;
     let [r, g, b] = linear;
-    let x = 0.4124 * r + 0.3576 * g + 0.1805 * b;
-    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let z = 0.0193 * r + 0.1192 * g + 0.9505 * b;
-    let (xn, yn, zn) = (0.95047_f32, 1.0_f32, 1.08883_f32);
-    let f = |t: f32| {
+    let x_n = (0.4124 * INV_XN) * r + (0.3576 * INV_XN) * g + (0.1805 * INV_XN) * b;
+    let y_n = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let z_n = (0.0193 * INV_ZN) * r + (0.1192 * INV_ZN) * g + (0.9505 * INV_ZN) * b;
+    #[inline(always)]
+    fn f(t: f32) -> f32 {
         if t > 0.008_856 {
-            libm::cbrtf(t)
+            cbrt_pos_fast(t)
         } else {
-            7.787 * t + 16.0 / 116.0
+            7.787 * t + LAB_OFFSET
         }
-    };
-    let (fx, fy, fz) = (f(x / xn), f(y / yn), f(z / zn));
+    }
+    let (fx, fy, fz) = (f(x_n), f(y_n), f(z_n));
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
 /// **CIE Lab → 线性 sRGB（D65 白点）**：`linear_to_lab` 的逆 ✓。
+#[inline]
 pub fn lab_to_linear(lab: [f32; 3]) -> [f32; 3] {
+    const INV_116: f32 = 1.0 / 116.0;
+    const INV_500: f32 = 1.0 / 500.0;
+    const INV_200: f32 = 1.0 / 200.0;
+    const LAB_OFFSET: f32 = 16.0 / 116.0;
+    const INV_7_787: f32 = 1.0 / 7.787;
     let (l, a, b) = (lab[0], lab[1], lab[2]);
-    let fy = (l + 16.0) / 116.0;
-    let (fx, fz) = (a / 500.0 + fy, fy - b / 200.0);
-    let finv = |t: f32| {
+    let fy = (l + 16.0) * INV_116;
+    let (fx, fz) = (a * INV_500 + fy, fy - b * INV_200);
+    #[inline(always)]
+    fn finv(t: f32) -> f32 {
         let t3 = t * t * t;
         if t3 > 0.008_856 {
             t3
         } else {
-            (t - 16.0 / 116.0) / 7.787
+            (t - LAB_OFFSET) * INV_7_787
         }
-    };
-    let (x, y, z) = (
-        0.95047_f32 * finv(fx),
-        1.0_f32 * finv(fy),
-        1.08883_f32 * finv(fz),
-    );
+    }
+    let (x, y, z) = (0.95047_f32 * finv(fx), finv(fy), 1.08883_f32 * finv(fz));
     [
         3.2406 * x - 1.5372 * y - 0.4986 * z,
         -0.9689 * x + 1.8758 * y + 0.0415 * z,
