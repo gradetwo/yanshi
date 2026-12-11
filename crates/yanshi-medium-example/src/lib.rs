@@ -28,44 +28,50 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
+/// 无锁可重入渲染单枚示范 dab（PF-04）。
+pub fn render_dab_into(seed: u32, size: u32, hardness_milli: u32, dab: &mut [u8]) -> u32 {
     let size = size.clamp(1, MAX_DAB);
     let hardness = (hardness_milli.min(1000)) as f32 / 1000.0;
-    let bytes = size * size * 4;
+    let bytes = (size * size * 4) as usize;
+    if dab.len() < bytes {
+        return 0;
+    }
     let mut state = (seed as u64) ^ 0x5DEE_CE66_D1CE_4E5B;
     let tint = splitmix64(&mut state) as u32;
     let radius = size as f32 / 2.0;
     let hard = radius * hardness;
-    unsafe {
-        let dab = &mut *core::ptr::addr_of_mut!(DAB);
-        for y in 0..size {
-            for x in 0..size {
-                let dx = x as f32 + 0.5 - radius;
-                let dy = y as f32 + 0.5 - radius;
-                let distance = (dx * dx + dy * dy).sqrt();
-                let coverage = if distance <= hard {
-                    1.0
-                } else if radius > hard {
-                    let t = 1.0 - (distance - hard) / (radius - hard);
-                    (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let index = ((y * size + x) * 4) as usize;
-                let noise = splitmix64(&mut state) as u32;
-                let r = (((tint >> 24) & 0xFF) as f32 * 0.5 + (noise >> 24) as f32 * 0.5) as u8;
-                let g = (((tint >> 16) & 0xFF) as f32 * 0.5 + ((noise >> 16) & 0xFF) as f32 * 0.5)
-                    as u8;
-                let b =
-                    (((tint >> 8) & 0xFF) as f32 * 0.5 + ((noise >> 8) & 0xFF) as f32 * 0.5) as u8;
-                dab[index] = r;
-                dab[index + 1] = g;
-                dab[index + 2] = b;
-                dab[index + 3] = (coverage * 255.0) as u8;
-            }
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 + 0.5 - radius;
+            let dy = y as f32 + 0.5 - radius;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let coverage = if distance <= hard {
+                1.0
+            } else if radius > hard {
+                let t = 1.0 - (distance - hard) / (radius - hard);
+                (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let index = ((y * size + x) * 4) as usize;
+            let noise = splitmix64(&mut state) as u32;
+            let r = (((tint >> 24) & 0xFF) as f32 * 0.5 + (noise >> 24) as f32 * 0.5) as u8;
+            let g = (((tint >> 16) & 0xFF) as f32 * 0.5 + ((noise >> 16) & 0xFF) as f32 * 0.5) as u8;
+            let b = (((tint >> 8) & 0xFF) as f32 * 0.5 + ((noise >> 8) & 0xFF) as f32 * 0.5) as u8;
+            dab[index] = r;
+            dab[index + 1] = g;
+            dab[index + 2] = b;
+            dab[index + 3] = (coverage * 255.0) as u8;
         }
     }
-    bytes
+    bytes as u32
+}
+
+fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
+    unsafe {
+        let dab = &mut *core::ptr::addr_of_mut!(DAB);
+        render_dab_into(seed, size, hardness_milli, dab)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

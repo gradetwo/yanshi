@@ -1,9 +1,6 @@
 //! **介质插件宿主** ✓ —— 让**服务端/MCP 侧**也能画出油画、水彩等质感 ✓（真实用户 P1-3 ✓）。
 
-use std::sync::Mutex;
 use yanshi_core::{Bbox, ErrorCode, ErrorContext, Result, YanshiError};
-
-static MEDIUM_LOCK: Mutex<()> = Mutex::new(());
 
 /// 一个介质的元信息 ✓（**id + version 随对象记录** ✓ —— 设计 11.1 的硬要求 ✓）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,112 +130,6 @@ pub fn dab_size_for(size: f64, pressure: f64) -> u32 {
     (scaled.round() as i64).max(2) as u32
 }
 
-unsafe fn write_input(ptr: usize, len: u32, input: DabInput) {
-    let floats = floats_of(input);
-    let buffer = std::slice::from_raw_parts_mut(ptr as *mut f32, (len / 4) as usize);
-    for (slot, value) in buffer.iter_mut().zip(floats.iter()) {
-        *slot = *value;
-    }
-}
-
-unsafe fn read_dab_into(written: u32, ptr: usize, out: &mut Vec<u8>) -> Option<u32> {
-    if written == 0 {
-        return None;
-    }
-    let slice = std::slice::from_raw_parts(ptr as *const u8, written as usize);
-    out.clear();
-    out.extend_from_slice(slice);
-    Some(written / 4)
-}
-
-unsafe fn read_dab(written: u32, ptr: usize) -> Option<(u32, Vec<u8>)> {
-    let mut bytes = Vec::new();
-    let count = read_dab_into(written, ptr, &mut bytes)?;
-    Some((count, bytes))
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    MEDIUM_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn oil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
-    let _guard = lock();
-    unsafe {
-        write_input(
-            yanshi_medium_oil::yanshi_oil_input_ptr(),
-            yanshi_medium_oil::yanshi_oil_input_len(),
-            input,
-        );
-        let written = yanshi_medium_oil::yanshi_oil_dab(seed, size, pressure);
-        read_dab(written, yanshi_medium_oil::yanshi_oil_dab_ptr())
-    }
-}
-
-fn watercolor_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
-    let _guard = lock();
-    unsafe {
-        write_input(
-            yanshi_medium_watercolor::yanshi_watercolor_input_ptr(),
-            yanshi_medium_watercolor::yanshi_watercolor_input_len(),
-            input,
-        );
-        let written = yanshi_medium_watercolor::yanshi_watercolor_dab(seed, size, pressure);
-        read_dab(
-            written,
-            yanshi_medium_watercolor::yanshi_watercolor_dab_ptr(),
-        )
-    }
-}
-
-fn marker_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
-    let _guard = lock();
-    unsafe {
-        write_input(
-            yanshi_medium_marker::yanshi_marker_input_ptr(),
-            yanshi_medium_marker::yanshi_marker_input_len(),
-            input,
-        );
-        let written = yanshi_medium_marker::yanshi_marker_dab(seed, size, pressure);
-        read_dab(written, yanshi_medium_marker::yanshi_marker_dab_ptr())
-    }
-}
-
-fn pencil_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
-    let _guard = lock();
-    unsafe {
-        write_input(
-            yanshi_medium_pencil::yanshi_pencil_input_ptr(),
-            yanshi_medium_pencil::yanshi_pencil_input_len(),
-            input,
-        );
-        let written = yanshi_medium_pencil::yanshi_pencil_dab(seed, size, pressure);
-        read_dab(written, yanshi_medium_pencil::yanshi_pencil_dab_ptr())
-    }
-}
-
-fn pixel_dab(seed: u32, size: u32, pressure: u32, input: DabInput) -> Option<(u32, Vec<u8>)> {
-    let _guard = lock();
-    unsafe {
-        write_input(
-            yanshi_medium_pixel::yanshi_pixel_input_ptr(),
-            yanshi_medium_pixel::yanshi_pixel_input_len(),
-            input,
-        );
-        let written = yanshi_medium_pixel::yanshi_pixel_dab(seed, size, pressure);
-        read_dab(written, yanshi_medium_pixel::yanshi_pixel_dab_ptr())
-    }
-}
-
-fn example_dab(seed: u32, size: u32, pressure: u32, _input: DabInput) -> Option<(u32, Vec<u8>)> {
-    let _guard = lock();
-    unsafe {
-        let written = yanshi_medium_example::yanshi_example_dab(seed, size, pressure);
-        read_dab(written, yanshi_medium_example::yanshi_example_dab_ptr())
-    }
-}
-
 /// **★ 画布锚定的 dab 种子（P1 ⑦）★**（第 254 轮）
 #[must_use]
 pub fn canvas_seed(medium_id: &str, x: f64, y: f64, size: u32) -> u32 {
@@ -260,7 +151,7 @@ pub fn canvas_seed(medium_id: &str, x: f64, y: f64, size: u32) -> u32 {
     hash
 }
 
-/// 画一枚 dab 到可复用缓冲区 `out`，避免每枚 dab 重复堆分配。
+/// 无锁可重入画一枚 dab 到可复用缓冲区 `out`（PF-04：消除全局 `MEDIUM_LOCK` 与每 dab 拷贝）。
 pub fn dab_into(
     medium: &MediumSpec,
     seed: u32,
@@ -269,60 +160,32 @@ pub fn dab_into(
     input: DabInput,
     out: &mut Vec<u8>,
 ) -> Option<u32> {
-    let _guard = lock();
-    unsafe {
-        match medium.id {
-            "oil" => {
-                write_input(
-                    yanshi_medium_oil::yanshi_oil_input_ptr(),
-                    yanshi_medium_oil::yanshi_oil_input_len(),
-                    input,
-                );
-                let written = yanshi_medium_oil::yanshi_oil_dab(seed, size, pressure_milli);
-                read_dab_into(written, yanshi_medium_oil::yanshi_oil_dab_ptr(), out)
-            }
-            "watercolor" => {
-                write_input(
-                    yanshi_medium_watercolor::yanshi_watercolor_input_ptr(),
-                    yanshi_medium_watercolor::yanshi_watercolor_input_len(),
-                    input,
-                );
-                let written = yanshi_medium_watercolor::yanshi_watercolor_dab(seed, size, pressure_milli);
-                read_dab_into(written, yanshi_medium_watercolor::yanshi_watercolor_dab_ptr(), out)
-            }
-            "marker" => {
-                write_input(
-                    yanshi_medium_marker::yanshi_marker_input_ptr(),
-                    yanshi_medium_marker::yanshi_marker_input_len(),
-                    input,
-                );
-                let written = yanshi_medium_marker::yanshi_marker_dab(seed, size, pressure_milli);
-                read_dab_into(written, yanshi_medium_marker::yanshi_marker_dab_ptr(), out)
-            }
-            "pencil" => {
-                write_input(
-                    yanshi_medium_pencil::yanshi_pencil_input_ptr(),
-                    yanshi_medium_pencil::yanshi_pencil_input_len(),
-                    input,
-                );
-                let written = yanshi_medium_pencil::yanshi_pencil_dab(seed, size, pressure_milli);
-                read_dab_into(written, yanshi_medium_pencil::yanshi_pencil_dab_ptr(), out)
-            }
-            "pixel" => {
-                write_input(
-                    yanshi_medium_pixel::yanshi_pixel_input_ptr(),
-                    yanshi_medium_pixel::yanshi_pixel_input_len(),
-                    input,
-                );
-                let written = yanshi_medium_pixel::yanshi_pixel_dab(seed, size, pressure_milli);
-                read_dab_into(written, yanshi_medium_pixel::yanshi_pixel_dab_ptr(), out)
-            }
-            _ => {
-                let written = yanshi_medium_example::yanshi_example_dab(seed, size, pressure_milli);
-                read_dab_into(written, yanshi_medium_example::yanshi_example_dab_ptr(), out)
-            }
+    let clamped = size.clamp(1, medium.max_dab);
+    let needed = (clamped as usize) * (clamped as usize) * 4;
+    out.resize(needed, 0);
+    let floats = floats_of(input);
+    let written = match medium.id {
+        "oil" => yanshi_medium_oil::render_dab_into(seed, clamped, pressure_milli, &floats, out),
+        "watercolor" => {
+            yanshi_medium_watercolor::render_dab_into(seed, clamped, pressure_milli, &floats, out)
         }
+        "marker" => {
+            yanshi_medium_marker::render_dab_into(seed, clamped, pressure_milli, &floats, out)
+        }
+        "pencil" => {
+            yanshi_medium_pencil::render_dab_into(seed, clamped, pressure_milli, &floats, out)
+        }
+        "pixel" => {
+            yanshi_medium_pixel::render_dab_into(seed, clamped, pressure_milli, &floats, out)
+        }
+        _ => yanshi_medium_example::render_dab_into(seed, clamped, pressure_milli, out),
+    };
+    if written == 0 {
+        out.clear();
+        return None;
     }
+    out.truncate(written as usize);
+    Some(written / 4)
 }
 
 /// 画**一枚** dab ⇒ `(像素个数, RGBA 字节)` ✓。
@@ -333,14 +196,9 @@ pub fn dab(
     pressure_milli: u32,
     input: DabInput,
 ) -> Option<(u32, Vec<u8>)> {
-    match medium.id {
-        "oil" => oil_dab(seed, size, pressure_milli, input),
-        "watercolor" => watercolor_dab(seed, size, pressure_milli, input),
-        "marker" => marker_dab(seed, size, pressure_milli, input),
-        "pencil" => pencil_dab(seed, size, pressure_milli, input),
-        "pixel" => pixel_dab(seed, size, pressure_milli, input),
-        _ => example_dab(seed, size, pressure_milli, input),
-    }
+    let mut bytes = Vec::new();
+    let count = dab_into(medium, seed, size, pressure_milli, input, &mut bytes)?;
+    Some((count, bytes))
 }
 
 fn composite_over(
@@ -690,10 +548,17 @@ mod tests {
 mod probe_tests {
     use super::*;
 
+    unsafe fn write_input(ptr: usize, len: u32, input: DabInput) {
+        let floats = floats_of(input);
+        let buffer = std::slice::from_raw_parts_mut(ptr as *mut f32, (len / 4) as usize);
+        for (slot, value) in buffer.iter_mut().zip(floats.iter()) {
+            *slot = *value;
+        }
+    }
+
     /// **最小往返** ✓：把上下文写进插件的输入缓冲 ✓，再**从同一地址读回来** ✓。
     #[test]
     fn the_input_buffer_round_trips() {
-        let _guard = lock();
         let ptr = yanshi_medium_oil::yanshi_oil_input_ptr();
         let len = yanshi_medium_oil::yanshi_oil_input_len();
         eprintln!(
@@ -1046,5 +911,35 @@ mod canvas_seed_tests {
         assert_eq!(first, again, "同 seed 必须逐字节同 dab");
         let other = dab(&medium, seed ^ 0x9E37_79B1, 24, 800, input()).expect("dab");
         assert_ne!(first, other, "换 seed 后 dab 应当不同（否则种子没被用上）");
+    }
+
+    #[test]
+    fn pf04_lock_free_concurrent_dabs_and_fg01_texture() {
+        let input_plain = DabInput {
+            tip: [0.8, 0.3, 0.2, 1.0],
+            target: [0.1, 0.2, 0.9, 1.0],
+            load: 1.0,
+            wetness: 0.0,
+            texture: 0.0,
+        };
+        let input_textured = DabInput {
+            tip: [0.8, 0.3, 0.2, 1.0],
+            target: [0.1, 0.2, 0.9, 1.0],
+            load: 1.0,
+            wetness: 0.6,
+            texture: 0.8,
+        };
+        // Concurrent threads render all 6 media without any global lock
+        std::thread::scope(|scope| {
+            for m in crate::MEDIUMS {
+                scope.spawn(move || {
+                    let (_, a) = dab(&m, 42, 24, 900, input_plain).expect("plain dab");
+                    let (_, b) = dab(&m, 42, 24, 900, input_textured).expect("textured dab");
+                    if matches!(m.id, "oil" | "watercolor" | "marker" | "pencil" | "pixel") {
+                        assert_ne!(a, b, "FG-01: medium {} should respond to wetness/texture", m.id);
+                    }
+                });
+            }
+        });
     }
 }

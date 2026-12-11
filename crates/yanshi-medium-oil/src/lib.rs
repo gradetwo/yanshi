@@ -92,60 +92,71 @@ fn bristle_angle(state: &mut u64) -> f32 {
     ((splitmix64(state) as u32) as f32 / u32::MAX as f32) * core::f32::consts::PI
 }
 
-fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
+/// 无锁可重入渲染单枚油画 dab 到调用方提供的 `dab` 缓冲（PF-04）。
+pub fn render_dab_into(
+    seed: u32,
+    size: u32,
+    pressure_milli: u32,
+    input: &[f32; 11],
+    dab: &mut [u8],
+) -> u32 {
     let size = size.clamp(1, MAX_DAB);
+    let bytes = (size * size * 4) as usize;
+    if dab.len() < bytes {
+        return 0;
+    }
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;
-    unsafe {
-        let input = &*core::ptr::addr_of!(INPUT);
-        let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
-        let (dst_r, dst_g, dst_b, _dst_a) = (input[4], input[5], input[6], input[7]);
-        let load = input[8];
-        let wetness = input[9];
-        let texture = input[10].clamp(0.0, 1.0);
-        let texture = if texture.is_nan() { 0.0 } else { texture };
-        if load <= 0.0 || tip_a <= 0.0 {
-            return 0; // 没颜料了 ✓（模拟载墨耗尽 ✓）。
-        }
-        let radius = size as f32 / 2.0;
-        let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
-        let bristle_angle = bristle_angle(&mut state);
-        let (sin_a, cos_a) = (libm::sinf(bristle_angle), libm::cosf(bristle_angle));
-        let flat_level = if texture > 0.0 {
-            oil_flat_coverage(size, radius, cos_a, sin_a, pressure, load)
-        } else {
-            BRISTLE_MEAN
-        };
-        let dab = &mut *core::ptr::addr_of_mut!(DAB);
-        for y in 0..size {
-            for x in 0..size {
-                let dx = x as f32 + 0.5 - radius;
-                let dy = y as f32 + 0.5 - radius;
-                let (edge, bristle) = oil_pattern(dx, dy, radius, cos_a, sin_a);
-                if edge <= 0.0 {
-                    let index = ((y * size + x) * 4) as usize;
-                    dab[index] = 0;
-                    dab[index + 1] = 0;
-                    dab[index + 2] = 0;
-                    dab[index + 3] = 0;
-                    continue;
-                }
-                let bristle = toward_mean(bristle, flat_level, texture);
-                let rim = 1.0 - edge;
-                let body = bristle * (0.75 + 0.45 * rim);
-                let pull = (wetness * 0.65).clamp(0.0, 0.95);
-                let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
-                let coverage = (edge.sqrt() * body * pressure * load).clamp(0.0, 1.0);
-                let grain = 1.0 - 0.15 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
-                let grain = toward_mean(grain, GRAIN_MEAN, texture);
-                let index = ((y * size + x) * 4) as usize;
-                dab[index] = ((mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0)) as u8;
-                dab[index + 1] = ((mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0)) as u8;
-                dab[index + 2] = ((mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0)) as u8;
-                dab[index + 3] = ((coverage * grain) * 255.0).clamp(0.0, 255.0) as u8;
+    let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
+    let (dst_r, dst_g, dst_b, _dst_a) = (input[4], input[5], input[6], input[7]);
+    let load = input[8];
+    let wetness = input[9];
+    let texture = input[10].clamp(0.0, 1.0);
+    let texture = if texture.is_nan() { 0.0 } else { texture };
+    if load <= 0.0 || tip_a <= 0.0 {
+        return 0;
+    }
+    let radius = size as f32 / 2.0;
+    let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
+    let bristle_angle = bristle_angle(&mut state);
+    let (sin_a, cos_a) = (libm::sinf(bristle_angle), libm::cosf(bristle_angle));
+    let flat_level = if texture > 0.0 {
+        oil_flat_coverage(size, radius, cos_a, sin_a, pressure, load)
+    } else {
+        BRISTLE_MEAN
+    };
+    let pull = (wetness * 0.65).clamp(0.0, 0.95);
+    let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 + 0.5 - radius;
+            let dy = y as f32 + 0.5 - radius;
+            let (edge, bristle) = oil_pattern(dx, dy, radius, cos_a, sin_a);
+            let index = ((y * size + x) * 4) as usize;
+            if edge <= 0.0 {
+                dab[index..index + 4].fill(0);
+                continue;
             }
+            let bristle = toward_mean(bristle, flat_level, texture);
+            let rim = 1.0 - edge;
+            let body = bristle * (0.75 + 0.45 * rim);
+            let coverage = (edge.sqrt() * body * pressure * load).clamp(0.0, 1.0);
+            let grain = 1.0 - 0.15 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
+            let grain = toward_mean(grain, GRAIN_MEAN, texture);
+            dab[index] = ((mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0)) as u8;
+            dab[index + 1] = ((mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0)) as u8;
+            dab[index + 2] = ((mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0)) as u8;
+            dab[index + 3] = ((coverage * grain) * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
-    size * size * 4
+    bytes as u32
+}
+
+fn oil_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
+    unsafe {
+        let input = &*core::ptr::addr_of!(INPUT);
+        let dab = &mut *core::ptr::addr_of_mut!(DAB);
+        render_dab_into(seed, size, pressure_milli, input, dab)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

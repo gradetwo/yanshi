@@ -5,7 +5,7 @@ pub const ABI_VERSION: u32 = 2;
 /// 单点最大边长（像素），宿主据此施加配额 ✓。
 pub const MAX_DAB: u32 = 512;
 /// 输入缓冲长度：笔尖 RGBA(0-3)、目标 RGBA(4-7)、载墨(8)、湿度(9) ✓。
-pub const INPUT_FLOATS: u32 = 10;
+pub const INPUT_FLOATS: u32 = 11;
 
 static mut DAB: [u8; (MAX_DAB * MAX_DAB * 4) as usize] = [0; (MAX_DAB * MAX_DAB * 4) as usize];
 static mut INPUT: [f32; INPUT_FLOATS as usize] = [0.0; INPUT_FLOATS as usize];
@@ -61,54 +61,70 @@ fn unit_interval(raw: u64) -> f32 {
     (raw as u32) as f32 / u32::MAX as f32
 }
 
-fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
+/// 无锁可重入渲染单枚水彩 dab（PF-04 + FG-01 纸纹与湿边颜料沉淀调制）。
+pub fn render_dab_into(
+    seed: u32,
+    size: u32,
+    pressure_milli: u32,
+    input: &[f32; 11],
+    dab: &mut [u8],
+) -> u32 {
     let size = size.clamp(1, MAX_DAB);
+    let bytes = (size * size * 4) as usize;
+    if dab.len() < bytes {
+        return 0;
+    }
     let pressure = (pressure_milli.min(1000)) as f32 / 1000.0;
-    unsafe {
-        let input = &*core::ptr::addr_of!(INPUT);
-        let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
-        let (dst_r, dst_g, dst_b, _) = (input[4], input[5], input[6], input[7]);
-        let load = input[8];
-        let wetness = input[9];
-        if load <= 0.0 || tip_a <= 0.0 {
-            return 0; // 没水/没颜料 ✓。
-        }
-        let radius = size as f32 / 2.0;
-        let mut state = (seed as u64) ^ 0xA076_1D64_78BD_642F;
-        let pigment_base = 0.42 * pressure * load;
-        let pull = (wetness * 0.8).clamp(0.0, 0.9); // 水多则目标色混得更多 ✓。
-        let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
-        let dab = &mut *core::ptr::addr_of_mut!(DAB);
-        for y in 0..size {
-            for x in 0..size {
-                let dx = x as f32 + 0.5 - radius;
-                let dy = y as f32 + 0.5 - radius;
-                let distance = (dx * dx + dy * dy).sqrt();
-                let angle = libm::atan2f(dy, dx);
-                let wobble = 0.72 + 0.28 * edge_wobble(seed as u64, angle);
-                let edge_radius = radius * wobble;
-                let index = ((y * size + x) * 4) as usize;
-                if distance > edge_radius {
-                    dab[index] = 0;
-                    dab[index + 1] = 0;
-                    dab[index + 2] = 0;
-                    dab[index + 3] = 0;
-                    continue;
-                }
-                let t = distance / edge_radius.max(0.001);
-                let ring = 1.0 - ((t - 0.78) / 0.32).abs();
-                let deposit = 0.62 + 0.62 * smooth(ring.clamp(0.0, 1.0));
-                let grain = 1.0 - 0.22 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
-                let flow = 0.9 + 0.1 * libm::sinf(angle * 5.0 + seed as f32);
-                let coverage = (pigment_base * deposit * grain * flow).clamp(0.0, 1.0);
-                dab[index] = (mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0) as u8;
-                dab[index + 1] = (mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0) as u8;
-                dab[index + 2] = (mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0) as u8;
-                dab[index + 3] = (coverage * 255.0).clamp(0.0, 255.0) as u8;
+    let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
+    let (dst_r, dst_g, dst_b, _) = (input[4], input[5], input[6], input[7]);
+    let load = input[8];
+    let wetness = input[9];
+    let texture = if input[10].is_nan() { 0.0 } else { input[10].clamp(0.0, 1.0) };
+    if load <= 0.0 || tip_a <= 0.0 {
+        return 0;
+    }
+    let radius = size as f32 / 2.0;
+    let mut state = (seed as u64) ^ 0xA076_1D64_78BD_642F;
+    let pigment_base = 0.42 * pressure * load;
+    let pull = (wetness * 0.8).clamp(0.0, 0.9);
+    let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 + 0.5 - radius;
+            let dy = y as f32 + 0.5 - radius;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let angle = libm::atan2f(dy, dx);
+            let wobble = 0.72 + 0.28 * edge_wobble(seed as u64, angle);
+            let edge_radius = radius * wobble;
+            let index = ((y * size + x) * 4) as usize;
+            if distance > edge_radius {
+                dab[index..index + 4].fill(0);
+                continue;
             }
+            let t = distance / edge_radius.max(0.001);
+            let ring = 1.0 - ((t - 0.78) / 0.32).abs();
+            // FG-01: texture > 0 激活纸纹颗粒与边缘颜料沉淀（texture == 0 保持原配方）
+            let settling = 1.0 + texture * 0.35 * smooth(((t - 0.65) / 0.35).clamp(0.0, 1.0));
+            let deposit = (0.62 + 0.62 * smooth(ring.clamp(0.0, 1.0))) * settling;
+            let raw_noise = (splitmix64(&mut state) >> 40) as f32 / 16_777_215.0;
+            let paper_tooth = 1.0 - (0.22 + 0.28 * texture) * raw_noise;
+            let flow = 0.9 + 0.1 * libm::sinf(angle * 5.0 + seed as f32);
+            let coverage = (pigment_base * deposit * paper_tooth * flow).clamp(0.0, 1.0);
+            dab[index] = (mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0) as u8;
+            dab[index + 1] = (mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0) as u8;
+            dab[index + 2] = (mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0) as u8;
+            dab[index + 3] = (coverage * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
-    size * size * 4
+    bytes as u32
+}
+
+fn watercolor_dab_body(seed: u32, size: u32, pressure_milli: u32) -> u32 {
+    unsafe {
+        let input = &*core::ptr::addr_of!(INPUT);
+        let dab = &mut *core::ptr::addr_of_mut!(DAB);
+        render_dab_into(seed, size, pressure_milli, input, dab)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
