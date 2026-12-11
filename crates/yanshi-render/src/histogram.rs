@@ -87,25 +87,85 @@ pub fn summarize(buckets: &[u64; 256], count: u64) -> ChannelSummary {
     }
 }
 
+struct LocalBuckets {
+    r: [u32; 256],
+    g: [u32; 256],
+    b: [u32; 256],
+    a: [u32; 256],
+    luma: [u32; 256],
+}
+
+fn accumulate_histogram_u32(pixels: &[u8]) -> LocalBuckets {
+    let mut out = LocalBuckets {
+        r: [0u32; 256],
+        g: [0u32; 256],
+        b: [0u32; 256],
+        a: [0u32; 256],
+        luma: [0u32; 256],
+    };
+    for pixel in pixels.chunks_exact(4) {
+        let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
+        out.r[usize::from(r)] += 1;
+        out.g[usize::from(g)] += 1;
+        out.b[usize::from(b)] += 1;
+        out.a[usize::from(a)] += 1;
+        let luma = (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) + 500) / 1000;
+        out.luma[luma as usize] += 1;
+    }
+    out
+}
+
+fn merge_u32_buckets(dst: &mut Histogram, src: &LocalBuckets) {
+    for i in 0..256 {
+        dst.r[i] += u64::from(src.r[i]);
+        dst.g[i] += u64::from(src.g[i]);
+        dst.b[i] += u64::from(src.b[i]);
+        dst.a[i] += u64::from(src.a[i]);
+        dst.luma[i] += u64::from(src.luma[i]);
+    }
+}
+
 /// 对 RGBA8 字节（行优先、每像素 4 字节）算直方图。
 pub fn histogram_rgba8(pixels: &[u8]) -> Histogram {
+    let pixel_count = pixels.len() / 4;
+    let aligned = &pixels[..pixel_count * 4];
     let mut histogram = Histogram {
         r: [0; 256],
         g: [0; 256],
         b: [0; 256],
         a: [0; 256],
         luma: [0; 256],
-        count: 0,
+        count: pixel_count as u64,
     };
-    for pixel in pixels.chunks_exact(4) {
-        let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
-        histogram.r[usize::from(r)] += 1;
-        histogram.g[usize::from(g)] += 1;
-        histogram.b[usize::from(b)] += 1;
-        histogram.a[usize::from(a)] += 1;
-        let luma = (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) + 500) / 1000;
-        histogram.luma[luma as usize] += 1;
-        histogram.count += 1;
+    if pixel_count == 0 {
+        return histogram;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && pixel_count >= crate::rows::PARALLEL_MIN_PIXELS {
+            let chunk_pixels = pixel_count.div_ceil(workers).min(u32::MAX as usize);
+            let chunk_bytes = chunk_pixels * 4;
+            let partials: Vec<_> = std::thread::scope(|scope| {
+                let handles: Vec<_> = aligned
+                    .chunks(chunk_bytes)
+                    .map(|chunk| scope.spawn(move || accumulate_histogram_u32(chunk)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("histogram worker panicked"))
+                    .collect()
+            });
+            for partial in &partials {
+                merge_u32_buckets(&mut histogram, partial);
+            }
+            return histogram;
+        }
+    }
+    let max_u32_bytes = (u32::MAX as usize).min(1 << 28) * 4;
+    for chunk in aligned.chunks(max_u32_bytes) {
+        let partial = accumulate_histogram_u32(chunk);
+        merge_u32_buckets(&mut histogram, &partial);
     }
     histogram
 }

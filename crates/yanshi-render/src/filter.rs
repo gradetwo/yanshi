@@ -1633,6 +1633,41 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
     GLOW_SCRATCH.with(|cell| *cell.borrow_mut() = highlights.into_pixels());
 }
 
+fn pixelate_band(band: &mut [f32], w: usize, band_rows: usize, block: usize) {
+    let row_len = w * 4;
+    let mut by = 0;
+    while by < band_rows {
+        let y_end = (by + block).min(band_rows);
+        let rows_in_block = y_end - by;
+        let mut bx = 0;
+        while bx < w {
+            let x_end = (bx + block).min(w);
+            let cols_in_block = x_end - bx;
+            let mut s0 = 0.0f32;
+            let mut s1 = 0.0f32;
+            let mut s2 = 0.0f32;
+            let mut s3 = 0.0f32;
+            for y in by..y_end {
+                let row = &band[y * row_len + bx * 4..y * row_len + x_end * 4];
+                for p in row.chunks_exact(4) {
+                    s0 += p[0];
+                    s1 += p[1];
+                    s2 += p[2];
+                    s3 += p[3];
+                }
+            }
+            let inv = 1.0 / (rows_in_block * cols_in_block) as f32;
+            let avg = [s0 * inv, s1 * inv, s2 * inv, s3 * inv];
+            for y in by..y_end {
+                let row = &mut band[y * row_len + bx * 4..y * row_len + x_end * 4];
+                crate::simd::fill_rgba_f32(row, avg);
+            }
+            bx = x_end;
+        }
+        by = y_end;
+    }
+}
+
 /// 像素化 / 马赛克（FG-07）：按 `block_size × block_size` 块均值填充。
 pub fn pixelate(buffer: &mut Buffer, block_size: u32) {
     let block = block_size.clamp(2, 128) as usize;
@@ -1641,41 +1676,35 @@ pub fn pixelate(buffer: &mut Buffer, block_size: u32) {
         return;
     }
     let pixels = buffer.pixels_mut();
-    let row_len = w * 4;
-    let mut by = 0;
-    while by < h {
-        let y_end = (by + block).min(h);
-        let mut bx = 0;
-        while bx < w {
-            let x_end = (bx + block).min(w);
-            let mut sum = [0.0f32; 4];
-            let mut count = 0u32;
-            for y in by..y_end {
-                let row = &pixels[y * row_len..(y + 1) * row_len];
-                for x in bx..x_end {
-                    let i = x * 4;
-                    sum[0] += row[i];
-                    sum[1] += row[i + 1];
-                    sum[2] += row[i + 2];
-                    sum[3] += row[i + 3];
-                    count += 1;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        let block_rows = h.div_ceil(block);
+        if workers > 1 && block_rows > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
+            let row_len = w * 4;
+            let bands = crate::rows::split_bands(block_rows as u32, workers);
+            if bands.len() > 1 {
+                let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                let mut rest = pixels;
+                let mut y_cursor = 0usize;
+                for &(_, b_rows) in &bands {
+                    let y_next = (y_cursor + b_rows as usize * block).min(h);
+                    let rows_here = y_next - y_cursor;
+                    let (head, tail) = rest.split_at_mut(rows_here * row_len);
+                    jobs.push((rows_here, head));
+                    rest = tail;
+                    y_cursor = y_next;
                 }
-            }
-            if count > 0 {
-                let inv = 1.0 / count as f32;
-                let avg = [sum[0] * inv, sum[1] * inv, sum[2] * inv, sum[3] * inv];
-                for y in by..y_end {
-                    let row = &mut pixels[y * row_len..(y + 1) * row_len];
-                    for x in bx..x_end {
-                        let i = x * 4;
-                        row[i..i + 4].copy_from_slice(&avg);
+                std::thread::scope(|scope| {
+                    for (rows_here, band) in jobs {
+                        scope.spawn(move || pixelate_band(band, w, rows_here, block));
                     }
-                }
+                });
+                return;
             }
-            bx = x_end;
         }
-        by = y_end;
     }
+    pixelate_band(pixels, w, h, block);
 }
 
 /// 阈值二值化（FG-07）：按 Rec.709 亮度阈值输出黑白，保留原 alpha。

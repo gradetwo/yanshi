@@ -614,6 +614,259 @@ fn point_on_segment(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> bool {
     dot >= 0.0 && dot <= len_sq
 }
 
+struct PolyMaskEdge {
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    dx: f64,
+    dy: f64,
+    len_sq: f64,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+
+fn build_poly_mask_edges(points: &[(f64, f64)]) -> Vec<PolyMaskEdge> {
+    let count = points.len();
+    let mut edges = Vec::with_capacity(count);
+    let mut j = count - 1;
+    for i in 0..count {
+        let (ax, ay) = points[j];
+        let (bx, by) = points[i];
+        let dx = bx - ax;
+        let dy = by - ay;
+        edges.push(PolyMaskEdge {
+            ax,
+            ay,
+            bx,
+            by,
+            dx,
+            dy,
+            len_sq: dx * dx + dy * dy,
+            min_x: ax.min(bx),
+            max_x: ax.max(bx),
+            min_y: ay.min(by),
+            max_y: ay.max(by),
+        });
+        j = i;
+    }
+    edges
+}
+
+#[inline]
+fn poly_edge_dist_sq(px: f64, py: f64, edge: &PolyMaskEdge) -> f64 {
+    if edge.len_sq <= 0.0 {
+        let ex = px - edge.ax;
+        let ey = py - edge.ay;
+        return ex * ex + ey * ey;
+    }
+    let t = (((px - edge.ax) * edge.dx + (py - edge.ay) * edge.dy) / edge.len_sq).clamp(0.0, 1.0);
+    let ex = px - (edge.ax + t * edge.dx);
+    let ey = py - (edge.ay + t * edge.dy);
+    ex * ex + ey * ey
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_polygon_band(
+    edges: &[PolyMaskEdge],
+    feather: f64,
+    invert: bool,
+    ux0: i32,
+    y_start: i32,
+    bw: usize,
+    band_rows: usize,
+    out: &mut [u8],
+) {
+    let half = if feather > 0.0 && feather.is_finite() {
+        feather * 0.5
+    } else {
+        0.0
+    };
+    let half_sq = half * half;
+    let inside_u8: u8 = if invert { 0 } else { 255 };
+    let outside_u8: u8 = if invert { 255 } else { 0 };
+    let mut crossings: Vec<f64> = Vec::with_capacity(edges.len());
+    let mut min_dist_sq: Vec<f64> = if half > 0.0 {
+        vec![half_sq; bw]
+    } else {
+        Vec::new()
+    };
+
+    for rel_y in 0..band_rows {
+        let y = (y_start + rel_y as i32) as f64;
+        let row = &mut out[rel_y * bw..(rel_y + 1) * bw];
+
+        // 1. 收集当前扫描线的射线交点并排序
+        crossings.clear();
+        for edge in edges {
+            let yi = edge.by;
+            let yj = edge.ay;
+            if (yi > y) != (yj > y) {
+                let t = (y - yi) / (yj - yi);
+                crossings.push(edge.bx + t * (edge.ax - edge.bx));
+            }
+        }
+        crossings.sort_unstable_by(f64::total_cmp);
+
+        // 2. 用交点区间批量填充内/外初值
+        let mut x_cursor = 0usize;
+        let mut inside = (crossings.len() & 1) == 1;
+        for &xc in &crossings {
+            let cut = ((xc.ceil() as i32) - ux0).clamp(0, bw as i32) as usize;
+            if cut > x_cursor {
+                row[x_cursor..cut].fill(if inside { inside_u8 } else { outside_u8 });
+                x_cursor = cut;
+            }
+            inside = !inside;
+        }
+        if x_cursor < bw {
+            row[x_cursor..bw].fill(if inside { inside_u8 } else { outside_u8 });
+        }
+
+        if half <= 0.0 {
+            // 无羽化：只需补齐恰好落在边上的点（与 in_polygon::point_on_segment 一致）
+            for edge in edges {
+                if y < edge.min_y - 1e-9 || y > edge.max_y + 1e-9 {
+                    continue;
+                }
+                let x0 = ((edge.min_x - 1e-9).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
+                let x1 = ((edge.max_x + 1e-9).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
+                for (offset, cell) in row[x0..x1].iter_mut().enumerate() {
+                    let x = (ux0 + (x0 + offset) as i32) as f64;
+                    if point_on_segment(x, y, (edge.ax, edge.ay), (edge.bx, edge.by)) {
+                        *cell = inside_u8;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 3. 有羽化：只对 Y 落在 [edge.min_y - half, edge.max_y + half] 内的边，
+        //    在局部 X 区间更新 min_dist_sq，并只对 min_dist_sq < half_sq 的边界像素算 sqrt + feather。
+        let mut touched_min = bw;
+        let mut touched_max = 0usize;
+        for edge in edges {
+            if y < edge.min_y - half || y > edge.max_y + half {
+                continue;
+            }
+            let x0 = ((edge.min_x - half).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
+            let x1 = ((edge.max_x + half).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
+            if x0 >= x1 {
+                continue;
+            }
+            if touched_min == bw {
+                min_dist_sq[x0..x1].fill(half_sq);
+                touched_min = x0;
+                touched_max = x1;
+            } else {
+                if x0 < touched_min {
+                    min_dist_sq[x0..touched_min].fill(half_sq);
+                    touched_min = x0;
+                }
+                if x1 > touched_max {
+                    min_dist_sq[touched_max..x1].fill(half_sq);
+                    touched_max = x1;
+                }
+            }
+            for (offset, slot) in min_dist_sq[x0..x1].iter_mut().enumerate() {
+                let d2 = poly_edge_dist_sq((ux0 + (x0 + offset) as i32) as f64, y, edge);
+                if d2 < *slot {
+                    *slot = d2;
+                }
+            }
+        }
+        if touched_min < touched_max {
+            for xx in touched_min..touched_max {
+                let d2 = min_dist_sq[xx];
+                if d2 < half_sq {
+                    let is_in = row[xx] == inside_u8;
+                    let d = d2.sqrt();
+                    let sdf = if is_in { -d } else { d };
+                    let base = feather_coverage(sdf, feather);
+                    let c = clamp01(if invert { 1.0 - base } else { base });
+                    row[xx] = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+fn rasterize_base_shape(
+    base_shape: &SelectionShape,
+    ux0: i32,
+    uy0: i32,
+    bw: usize,
+    bh: usize,
+    grid: &mut [u8],
+) {
+    match &base_shape.geom {
+        SelectionGeom::CoverAll => {
+            grid.fill(if base_shape.invert { 0 } else { 255 });
+            return;
+        }
+        SelectionGeom::Empty => {
+            grid.fill(if base_shape.invert { 255 } else { 0 });
+            return;
+        }
+        SelectionGeom::Polygon { points } if points.len() >= 3 => {
+            let edges = build_poly_mask_edges(points);
+            let feather = base_shape.feather;
+            let invert = base_shape.invert;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && bw * bh >= crate::rows::PARALLEL_MIN_PIXELS {
+                    crate::rows::for_each_band_mut(
+                        bh,
+                        bw,
+                        workers,
+                        grid,
+                        |row_start, rows, band| {
+                            rasterize_polygon_band(
+                                &edges,
+                                feather,
+                                invert,
+                                ux0,
+                                uy0 + row_start as i32,
+                                bw,
+                                rows,
+                                band,
+                            );
+                        },
+                    );
+                    return;
+                }
+            }
+            rasterize_polygon_band(&edges, feather, invert, ux0, uy0, bw, bh, grid);
+            return;
+        }
+        _ => {}
+    }
+
+    let eval_band = |row_start: usize, rows: usize, band: &mut [u8]| {
+        for rel_y in 0..rows {
+            let y = (uy0 + (row_start + rel_y) as i32) as f64;
+            let row = &mut band[rel_y * bw..(rel_y + 1) * bw];
+            for (xx, cell) in row.iter_mut().enumerate() {
+                let c = base_shape.coverage((ux0 + xx as i32) as f64, y);
+                *cell = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && bw * bh >= crate::rows::PARALLEL_MIN_PIXELS {
+            crate::rows::for_each_band_mut(bh, bw, workers, grid, eval_band);
+            return;
+        }
+    }
+    eval_band(0, bh, grid);
+}
+
 fn parse_bbox(value: &Value) -> Option<(f64, f64, f64, f64)> {
     let source = value.get("bbox").filter(|v| v.is_object()).unwrap_or(value);
     let x = source.get("x").and_then(Value::as_f64);
@@ -995,16 +1248,11 @@ impl CompiledMask {
         let mut grid = vec![default_outside_u8; (bw as usize) * (bh as usize)];
 
         if !has_replace_all && bw > 0 && bh > 0 {
-            for yy in 0..bh {
-                for xx in 0..bw {
-                    let c = base_shape.coverage((ux0 + xx) as f64, (uy0 + yy) as f64);
-                    grid[(yy as usize) * (bw as usize) + (xx as usize)] =
-                        (c * 255.0).round().clamp(0.0, 255.0) as u8;
-                }
-            }
+            rasterize_base_shape(&base_shape, ux0, uy0, bw as usize, bh as usize, &mut grid);
         }
 
         if bw > 0 && bh > 0 {
+            let bw_usize = bw as usize;
             for patch in &mask.patches[start_idx..] {
                 let blob_bytes = match load_blob(patch.blob.as_str()) {
                     Some(b) => b,
@@ -1018,23 +1266,39 @@ impl CompiledMask {
                 if bw2 != pw as i32 || bh2 != ph as i32 {
                     continue; // 尺寸不符：坏数据，跳过
                 }
+                let x_start = ux0.max(px);
+                let y_start = uy0.max(py);
+                let x_end = ux1.min(px + pw as i32);
+                let y_end = uy1.min(py + ph as i32);
+                if x_start >= x_end || y_start >= y_end {
+                    continue;
+                }
+                let copy_w = (x_end - x_start) as usize;
+                let src_x0 = (x_start - px) as usize;
+                let dst_x0 = (x_start - ux0) as usize;
                 let target = u32::from(patch.target_u8);
-                for yy in 0..ph as i32 {
-                    for xx in 0..pw as i32 {
-                        let gx = px + xx;
-                        let gy = py + yy;
-                        if gx < ux0 || gy < uy0 || gx >= ux1 || gy >= uy1 {
-                            continue;
+                match patch.op {
+                    MaskPatchOp::ReplaceAll => {
+                        for gy in y_start..y_end {
+                            let src_off = ((gy - py) as usize) * (pw as usize) + src_x0;
+                            let dst_off = ((gy - uy0) as usize) * bw_usize + dst_x0;
+                            grid[dst_off..dst_off + copy_w]
+                                .copy_from_slice(&gray[src_off..src_off + copy_w]);
                         }
-                        let dst_idx = ((gy - uy0) as usize) * (bw as usize) + ((gx - ux0) as usize);
-                        let d = u32::from(gray[(yy as usize) * (pw as usize) + (xx as usize)]);
-                        match patch.op {
-                            MaskPatchOp::ReplaceAll => {
-                                grid[dst_idx] = d as u8;
-                            }
-                            MaskPatchOp::LerpDeposit => {
-                                let m_old = u32::from(grid[dst_idx]);
-                                grid[dst_idx] = div255(m_old * (255 - d) + target * d);
+                    }
+                    MaskPatchOp::LerpDeposit => {
+                        for gy in y_start..y_end {
+                            let src_off = ((gy - py) as usize) * (pw as usize) + src_x0;
+                            let dst_off = ((gy - uy0) as usize) * bw_usize + dst_x0;
+                            let src_row = &gray[src_off..src_off + copy_w];
+                            let dst_row = &mut grid[dst_off..dst_off + copy_w];
+                            for (dst_cell, &d_u8) in dst_row.iter_mut().zip(src_row.iter()) {
+                                if d_u8 == 0 {
+                                    continue;
+                                }
+                                let d = u32::from(d_u8);
+                                let m_old = u32::from(*dst_cell);
+                                *dst_cell = div255(m_old * (255 - d) + target * d);
                             }
                         }
                     }
@@ -2527,4 +2791,56 @@ fn selection_from_value_path_gives_nonempty_rings() {
     let outside = shape.coverage(20.0, 150.0);
     assert!(inside > 0.5, "中心必须被覆盖 ⇒ 实测 {inside}");
     assert!(outside < 0.5, "外部不该被覆盖 ⇒ 实测 {outside}");
+}
+
+#[cfg(test)]
+#[test]
+fn compiled_mask_polygon_fast_path_matches_naive_coverage() {
+    let mut pts = Vec::new();
+    for i in 0..32 {
+        let ang = (i as f64) * std::f64::consts::TAU / 32.0;
+        let r = if i % 2 == 0 { 90.0 } else { 42.0 };
+        pts.push(serde_json::json!([
+            128.0 + r * ang.cos(),
+            128.0 + r * ang.sin()
+        ]));
+    }
+    for &(feather, invert) in &[(0.0, false), (12.0, false), (12.0, true)] {
+        let sel = Selection {
+            id: "parity-poly".to_string(),
+            shape: serde_json::json!({"kind": "polygon", "points": pts}),
+            feather,
+            mode: "new".to_string(),
+            invert,
+            linked_layer: None,
+            refined_edges: false,
+            blobs: Vec::new(),
+            patches: Vec::new(),
+            created_by: "test".to_string(),
+            deleted_by: None,
+        };
+        let compiled = CompiledMask::build(&sel, 256, 256, &|_| None);
+        let mut base_shape = SelectionShape::from_value(&sel.shape);
+        base_shape.feather = feather;
+        base_shape.invert = invert;
+        let [ux0, uy0, bw, bh] = compiled.bbox;
+        let mut max_diff = 0i32;
+        for yy in 0..bh {
+            for xx in 0..bw {
+                let expected = (base_shape.coverage((ux0 + xx) as f64, (uy0 + yy) as f64) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as i32;
+                let actual =
+                    i32::from(compiled.grid[(yy as usize) * (bw as usize) + (xx as usize)]);
+                let diff = (expected - actual).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                }
+            }
+        }
+        assert_eq!(
+            max_diff, 0,
+            "polygon CompiledMask fast path diverged (feather={feather}, invert={invert})"
+        );
+    }
 }

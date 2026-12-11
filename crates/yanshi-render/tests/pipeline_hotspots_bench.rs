@@ -1,13 +1,16 @@
 use std::time::Instant;
 use yanshi_core::Bbox;
+use yanshi_core::Selection;
 use yanshi_render::blend::BlendMode;
 use yanshi_render::buffer::Buffer;
-use yanshi_render::filter::{clarity_adjustment, dehaze, denoise};
+use yanshi_render::filter::{clarity_adjustment, dehaze, denoise, pixelate};
 use yanshi_render::geometry::{
     ellipse_coverage_clipped, polygon_coverage_clipped, rings_coverage_clipped,
 };
+use yanshi_render::histogram::histogram_rgba8;
 use yanshi_render::path::FillRule;
 use yanshi_render::png::{decode_png, encode_png};
+use yanshi_render::selection::CompiledMask;
 use yanshi_render::thumb::{Thumb, ThumbKind};
 
 fn fill_buf(buf: &mut Buffer, seed: u32) {
@@ -154,4 +157,44 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(&buf);
     });
     println!("BENCH fill_coverage_1920x1080_normal: {fill_cov_ms:.2} ms");
+
+    // 10. CompiledMask::build (feathered 64-vertex star selection on 1024x1024)
+    let pts_json: Vec<serde_json::Value> = star
+        .iter()
+        .map(|&(x, y)| serde_json::json!([x, y]))
+        .collect();
+    let sel = Selection {
+        id: "bench-sel".to_string(),
+        shape: serde_json::json!({"kind": "polygon", "points": pts_json}),
+        feather: 12.0,
+        mode: "new".to_string(),
+        invert: false,
+        linked_layer: None,
+        refined_edges: false,
+        blobs: Vec::new(),
+        patches: Vec::new(),
+        created_by: "bench".to_string(),
+        deleted_by: None,
+    };
+    let mask_ms = measure_min_ms(3, || {
+        let m = CompiledMask::build(&sel, 1024, 1024, &|_| None);
+        std::hint::black_box(m);
+    });
+    println!("BENCH compiled_mask_feathered_poly_1024: {mask_ms:.2} ms");
+
+    // 11. histogram_rgba8 (4K 3840x2160)
+    let rgba_4k = fill_rgba8(3840, 2160, 0x55AA_1234);
+    let hist_ms = measure_min_ms(5, || {
+        let h = histogram_rgba8(&rgba_4k);
+        std::hint::black_box(h);
+    });
+    println!("BENCH histogram_rgba8_4k: {hist_ms:.2} ms");
+
+    // 12. pixelate (1920x1080, block=16)
+    let pix_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        pixelate(&mut buf, 16);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH pixelate_1920x1080_b16: {pix_ms:.2} ms");
 }
