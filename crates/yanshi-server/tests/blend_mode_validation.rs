@@ -36,7 +36,7 @@ fn set_blend(workspace: &mut Workspace, value: serde_json::Value) -> serde_json:
 #[test]
 fn an_unknown_blend_mode_is_refused_with_the_available_list() {
     let mut workspace = workspace();
-    for bad in [json!("invalid_str"), json!("color_burn"), json!("")] {
+    for bad in [json!("invalid_str"), json!("vivid_light"), json!("")] {
         let refused = set_blend(&mut workspace, bad.clone());
         assert_eq!(refused["ok"], json!(false), "{bad} 应当被拒：{refused}");
         assert_eq!(
