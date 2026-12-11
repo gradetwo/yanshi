@@ -39,12 +39,24 @@ pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
         encoder_buf.try_reserve_exact(reserve).ok()?;
         let mut encoder = ZlibEncoder::new(encoder_buf, Compression::new(DEFLATE_LEVEL));
         let row_bytes = width as usize * 4;
-        let filter_zero: [u8; 1] = [0];
-        for row in 0..height as usize {
-            encoder.write_all(&filter_zero).expect("内存编码不会失败");
+        let stride = row_bytes + 1;
+        // Batch rows into a 64 KiB-aligned staging chunk so ZlibEncoder avoids per-row 1-byte writes.
+        let rows_per_batch = (65536 / stride).max(1).min(height as usize);
+        let mut batch = vec![0u8; rows_per_batch * stride];
+        let mut row = 0usize;
+        let h = height as usize;
+        while row < h {
+            let take = (h - row).min(rows_per_batch);
+            for r in 0..take {
+                let dst = &mut batch[r * stride..(r + 1) * stride];
+                dst[0] = 0;
+                let src_off = (row + r) * row_bytes;
+                dst[1..].copy_from_slice(&rgba8[src_off..src_off + row_bytes]);
+            }
             encoder
-                .write_all(&rgba8[row * row_bytes..(row + 1) * row_bytes])
+                .write_all(&batch[..take * stride])
                 .expect("内存编码不会失败");
+            row += take;
         }
         encoder.finish().expect("结束 zlib 流不会失败")
     };

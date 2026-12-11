@@ -1317,6 +1317,26 @@ pub(crate) fn draw_stamp_with_pressure(
     let geom = (origin_x, origin_y, bw, buffer.height(), buffer.step());
     let bw_usize = bw as usize;
     let pixels = buffer.pixels_mut();
+    if use_fast_path
+        && color[3] > 0.0
+        && stamp_mask_rows_cached(
+            geom,
+            center_x,
+            center_y,
+            radius,
+            hardness,
+            pressure,
+            |ly, lx_base, mask_row| {
+                let start = (ly * bw_usize + lx_base) * 4;
+                let dst_row = &mut pixels[start..start + mask_row.len() * 4];
+                crate::simd::blend_stroke_row(
+                    dst_row, mask_row, color[0], color[1], color[2], color[3],
+                );
+            },
+        )
+    {
+        return;
+    }
     stamp_mask_cached(
         geom,
         center_x,
@@ -2359,6 +2379,63 @@ thread_local! {
 fn dab_cache_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("YANSHI_DAB_CACHE").is_none_or(|v| v != "0"))
+}
+
+/// When `step == 1` and the dab cache is enabled, invoke `visit_row(ly, lx_start, mask_row)`
+/// for each overlapping row of the cached dab mask; returns `true` if handled, `false` otherwise.
+fn stamp_mask_rows_cached(
+    geom: (i64, i64, u32, u32, u32),
+    center_x: f64,
+    center_y: f64,
+    radius: f64,
+    hardness: f64,
+    pressure: f32,
+    mut visit_row: impl FnMut(usize, usize, &[f32]),
+) -> bool {
+    let (origin_x, origin_y, bw_u32, bh_u32, step_u32) = geom;
+    if step_u32 != 1 || !dab_cache_enabled() {
+        return false;
+    }
+    let bw = bw_u32 as i64;
+    let bh = bh_u32 as i64;
+    if bw <= 0 || bh <= 0 {
+        return true;
+    }
+    let x0 = (center_x - radius).floor() as i64;
+    let y0 = (center_y - radius).floor() as i64;
+    let x1 = (center_x + radius).ceil() as i64;
+    let y1 = (center_y + radius).ceil() as i64;
+    let lx0 = (x0 - origin_x).max(0);
+    let ly0 = (y0 - origin_y).max(0);
+    let lx1 = (x1 - origin_x).min(bw - 1);
+    let ly1 = (y1 - origin_y).min(bh - 1);
+    if lx1 < lx0 || ly1 < ly0 {
+        return true;
+    }
+    let sub_x = (center_x - radius) - x0 as f64;
+    let sub_y = (center_y - radius) - y0 as f64;
+    DAB_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let (mask, w, h) = cache.get_or_compute(radius, hardness, sub_x, sub_y, pressure);
+        let w = *w as usize;
+        let h = *h as usize;
+        let ly_start = ly0.max(y0 - origin_y);
+        let ly_end = ly1.min(y0 + h as i64 - 1 - origin_y);
+        let lx_start = lx0.max(x0 - origin_x);
+        let lx_end = lx1.min(x0 + w as i64 - 1 - origin_x);
+        if ly_start > ly_end || lx_start > lx_end {
+            return;
+        }
+        let mx_start = (origin_x + lx_start - x0) as usize;
+        let count = (lx_end - lx_start + 1) as usize;
+        let lx_base = lx_start as usize;
+        for ly in ly_start..=ly_end {
+            let my = (origin_y + ly - y0) as usize;
+            let row = &mask[my * w + mx_start..my * w + mx_start + count];
+            visit_row(ly as usize, lx_base, row);
+        }
+    });
+    true
 }
 
 fn stamp_mask_cached(

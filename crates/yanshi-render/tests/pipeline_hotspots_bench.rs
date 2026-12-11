@@ -2,11 +2,13 @@ use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_core::Selection;
 use yanshi_render::blend::BlendMode;
+use yanshi_render::brush::draw_stamp;
 use yanshi_render::buffer::Buffer;
 use yanshi_render::filter::{
-    brightness_contrast, clarity_adjustment, color_lut, curves, dehaze, denoise,
-    gaussian_blur_rgba8, gradient_map, hsl_with_ranges, levels, pixelate, relief, selective_color,
-    shadows_highlights, HslRangeOffset,
+    black_and_white_with_ranges, brightness_contrast, clarity_adjustment, color_balance, color_lut,
+    curves, dehaze, denoise, edge_detect, estimate_atmospheric_light, gaussian_blur,
+    gaussian_blur_rgba8, gradient_map, hsl_with_ranges, levels, pixelate, radial_blur, relief,
+    selective_color, shadows_highlights, split_toning, HslRangeOffset,
 };
 use yanshi_render::geometry::{
     ellipse_coverage_clipped, polygon_coverage_clipped, rings_coverage_clipped,
@@ -411,4 +413,93 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(m);
     });
     println!("BENCH compiled_mask_feathered_ellipse_1024: {ell_mask_ms:.2} ms");
+
+    // 27. draw_stamp (200 dabs of radius 48 on 1024x1024)
+    let stamp_ms = measure_min_ms(5, || {
+        let mut buf = Buffer::new(0, 0, 1024, 1024);
+        for i in 0..200 {
+            let x = 100.0 + (i as f64) * 4.0;
+            let y = 512.0 + ((i as f64) * 0.15).sin() * 180.0;
+            draw_stamp(
+                &mut buf,
+                x,
+                y,
+                48.0,
+                0.4,
+                [0.2, 0.5, 0.8, 0.35],
+                BlendMode::Normal,
+            );
+        }
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH draw_stamp_200_r48: {stamp_ms:.2} ms");
+
+    // 28. estimate_atmospheric_light (1920x1080 RGBA8)
+    let atm_ms = measure_min_ms(5, || {
+        let res = estimate_atmospheric_light(1920, 1080, &rgba_1080p);
+        std::hint::black_box(res);
+    });
+    println!("BENCH estimate_atmospheric_light_1080p: {atm_ms:.2} ms");
+
+    // 29. black_and_white_with_ranges (1920x1080)
+    let bw_ranges = [1.2, 1.1, 0.9, 0.85, 1.0, 1.3, 1.15, 0.95];
+    let bw_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        black_and_white_with_ranges(&mut buf, [0.2126, 0.7152, 0.0722], None, 1.0, &bw_ranges);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH bw_with_ranges_1920x1080: {bw_ms:.2} ms");
+
+    // 30. color_balance (1920x1080)
+    let cb_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        color_balance(
+            &mut buf,
+            [0.15, -0.05, -0.1],
+            [0.05, 0.08, -0.04],
+            [-0.08, 0.02, 0.12],
+            0.8,
+        );
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH color_balance_1920x1080: {cb_ms:.2} ms");
+
+    // 31. split_toning (1920x1080)
+    let st_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        split_toning(&mut buf, [-0.1, 0.0, 0.2], [0.2, 0.1, -0.05], 0.15, 0.6);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH split_toning_1920x1080: {st_ms:.2} ms");
+
+    // 32. radial_blur (1920x1080, samples=16)
+    let rb_ms = measure_min_ms(3, || {
+        let mut buf = base_1080p.clone();
+        radial_blur(&mut buf, 0.12, 16, (1920.0, 1080.0));
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH radial_blur_1920x1080_s16: {rb_ms:.2} ms");
+
+    // 33. edge_detect (1920x1080)
+    let ed_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        edge_detect(&mut buf, 1.5);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH edge_detect_1920x1080: {ed_ms:.2} ms");
+
+    // 34. gaussian_blur (1920x1080, sigma=4.0)
+    let gb_ms = measure_min_ms(3, || {
+        let mut buf = base_1080p.clone();
+        gaussian_blur(&mut buf, 4.0);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH gaussian_blur_1920x1080_s4: {gb_ms:.2} ms");
+
+    // 35. encode_png (2048x2048 RGBA8)
+    let png_enc_ms = measure_min_ms(3, || {
+        let bytes = encode_png(1920, 1080, &rgba_1080p).unwrap();
+        std::hint::black_box(bytes);
+    });
+    println!("BENCH png_encode_1920x1080: {png_enc_ms:.2} ms");
 }

@@ -449,20 +449,22 @@ pub fn black_and_white_with_ranges(
     ranges: &[f32; 8],
 ) {
     let amount = amount.clamp(0.0, 1.0);
+    if amount <= 0.0 {
+        return;
+    }
+    let clamped: [f32; 8] = std::array::from_fn(|i| ranges[i].clamp(0.0, 2.0));
+    let enc_lut = srgb_encode_table();
     for_each_straight_color(buffer, |color| {
         let input = *color;
         let gray = weights[0] * color[0] + weights[1] * color[1] + weights[2] * color[2];
         let enc = [
-            srgb_encode_extended_fast(color[0]),
-            srgb_encode_extended_fast(color[1]),
-            srgb_encode_extended_fast(color[2]),
+            srgb_encode_extended_fast_with_table(enc_lut, color[0]),
+            srgb_encode_extended_fast_with_table(enc_lut, color[1]),
+            srgb_encode_extended_fast_with_table(enc_lut, color[2]),
         ];
         let (h, s, _) = hsl_decompose(&enc);
-        let band_weights = hsl_range_weights(h * 360.0);
-        let mut band_mix = 0.0f32;
-        for (weight, range) in band_weights.iter().zip(ranges.iter()) {
-            band_mix += weight * range.clamp(0.0, 2.0);
-        }
+        let (lo, hi, w1) = hsl_range_pair(h * 360.0);
+        let band_mix = (1.0 - w1) * clamped[lo] + w1 * clamped[hi];
         let multiplier = 1.0 + s * (band_mix - 1.0);
         let gray = gray * multiplier;
         *color = bw_output(input, gray, tint, amount);
@@ -477,6 +479,9 @@ pub fn black_and_white(
     amount: f32,
 ) {
     let amount = amount.clamp(0.0, 1.0);
+    if amount <= 0.0 {
+        return;
+    }
     for_each_straight_color(buffer, |color| {
         let input = *color;
         let gray = weights[0] * color[0] + weights[1] * color[1] + weights[2] * color[2];
@@ -1054,28 +1059,34 @@ pub fn color_balance(
     if amount <= 0.0 || (shadows == [0.0; 3] && midtones == [0.0; 3] && highlights == [0.0; 3]) {
         return;
     }
-    let clamp_component = |value: f32| value.clamp(-1.0, 1.0);
-    let shadows = shadows.map(clamp_component);
-    let midtones = midtones.map(clamp_component);
-    let highlights = highlights.map(clamp_component);
+    let scale = 0.25 * amount;
+    let prep = |value: f32| value.clamp(-1.0, 1.0) * scale;
+    let shadows = shadows.map(prep);
+    let midtones = midtones.map(prep);
+    let highlights = highlights.map(prep);
+    let enc_lut = srgb_encode_table();
+    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
-        let d = [
-            srgb_encode_extended_fast(color[0]),
-            srgb_encode_extended_fast(color[1]),
-            srgb_encode_extended_fast(color[2]),
-        ];
-        let luma = (LUMA[0] * d[0] + LUMA[1] * d[1] + LUMA[2] * d[2]).clamp(0.0, 1.0);
-        let shadow_weight = (1.0 - luma) * (1.0 - luma);
-        let highlight_weight = luma * luma;
-        let midtone_weight = (1.0 - shadow_weight - highlight_weight).max(0.0);
-        for channel in 0..3 {
-            let delta = (shadows[channel] * shadow_weight
-                + midtones[channel] * midtone_weight
-                + highlights[channel] * highlight_weight)
-                * 0.25
-                * amount;
-            color[channel] = srgb_decode_extended_fast(d[channel] + delta);
-        }
+        let d0 = srgb_encode_extended_fast_with_table(enc_lut, color[0]);
+        let d1 = srgb_encode_extended_fast_with_table(enc_lut, color[1]);
+        let d2 = srgb_encode_extended_fast_with_table(enc_lut, color[2]);
+        let luma = (LUMA[0] * d0 + LUMA[1] * d1 + LUMA[2] * d2).clamp(0.0, 1.0);
+        let inv_luma = 1.0 - luma;
+        let sw = inv_luma * inv_luma;
+        let hw = luma * luma;
+        let mw = (1.0 - sw - hw).max(0.0);
+        color[0] = srgb_decode_extended_fast_with_table(
+            dec_lut,
+            d0 + shadows[0] * sw + midtones[0] * mw + highlights[0] * hw,
+        );
+        color[1] = srgb_decode_extended_fast_with_table(
+            dec_lut,
+            d1 + shadows[1] * sw + midtones[1] * mw + highlights[1] * hw,
+        );
+        color[2] = srgb_decode_extended_fast_with_table(
+            dec_lut,
+            d2 + shadows[2] * sw + midtones[2] * mw + highlights[2] * hw,
+        );
     });
 }
 
@@ -1092,26 +1103,35 @@ pub fn split_toning(
     if amount <= 0.0 {
         return;
     }
-    let shadows = shadows.map(|value| value.clamp(-1.0, 1.0));
-    let highlights = highlights.map(|value| value.clamp(-1.0, 1.0));
-    let mid = 0.5 + balance.clamp(-1.0, 1.0) * 0.25;
+    let shadows = shadows.map(|value| value.clamp(-1.0, 1.0) * amount);
+    let highlights = highlights.map(|value| value.clamp(-1.0, 1.0) * amount);
+    let lo = 0.25 + balance.clamp(-1.0, 1.0) * 0.25;
+    let enc_lut = srgb_encode_table();
+    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
         let orig = *color;
         let orig_luma = LUMA[0] * orig[0] + LUMA[1] * orig[1] + LUMA[2] * orig[2];
-        let d = [
-            srgb_encode_extended_fast(orig[0]),
-            srgb_encode_extended_fast(orig[1]),
-            srgb_encode_extended_fast(orig[2]),
+        let d0 = srgb_encode_extended_fast_with_table(enc_lut, orig[0]);
+        let d1 = srgb_encode_extended_fast_with_table(enc_lut, orig[1]);
+        let d2 = srgb_encode_extended_fast_with_table(enc_lut, orig[2]);
+        let y = LUMA[0] * d0 + LUMA[1] * d1 + LUMA[2] * d2;
+        let t = ((y - lo) * 2.0).clamp(0.0, 1.0);
+        let hw = t * t * (3.0 - 2.0 * t);
+        let sw = 1.0 - hw;
+        let lin = [
+            srgb_decode_extended_fast_with_table(
+                dec_lut,
+                d0 + shadows[0] * sw + highlights[0] * hw,
+            ),
+            srgb_decode_extended_fast_with_table(
+                dec_lut,
+                d1 + shadows[1] * sw + highlights[1] * hw,
+            ),
+            srgb_decode_extended_fast_with_table(
+                dec_lut,
+                d2 + shadows[2] * sw + highlights[2] * hw,
+            ),
         ];
-        let y = LUMA[0] * d[0] + LUMA[1] * d[1] + LUMA[2] * d[2];
-        let t = ((y - (mid - 0.25)) / 0.5).clamp(0.0, 1.0);
-        let highlight_weight = t * t * (3.0 - 2.0 * t);
-        let shadow_weight = 1.0 - highlight_weight;
-        let mut lin = [0.0; 3];
-        for channel in 0..3 {
-            let tint = shadows[channel] * shadow_weight + highlights[channel] * highlight_weight;
-            lin[channel] = srgb_decode_extended_fast(d[channel] + amount * tint);
-        }
         let new_luma = LUMA[0] * lin[0] + LUMA[1] * lin[1] + LUMA[2] * lin[2];
         let scale = if new_luma > 1e-6 {
             orig_luma / new_luma
@@ -1145,9 +1165,16 @@ pub fn red_eye(buffer: &mut Buffer, strength: f32, threshold: f32) {
 pub fn posterize(buffer: &mut Buffer, levels: u32) {
     let levels = levels.clamp(2, 64);
     let steps = (levels - 1) as f32;
+    let inv_steps = 1.0 / steps;
     for_each_straight_color(buffer, |color| {
         for value in color.iter_mut() {
-            *value = (*value * steps).round() / steps;
+            let scaled = *value * steps;
+            let q = if scaled >= 0.0 {
+                (scaled + 0.5) as u32 as f32
+            } else {
+                scaled.round()
+            };
+            *value = q * inv_steps;
         }
     });
 }
@@ -1235,8 +1262,6 @@ pub const HSL_RANGE_NAMES: [&str; 8] = [
     "reds", "oranges", "yellows", "greens", "aquas", "blues", "purples", "magentas",
 ];
 
-const HSL_RANGE_CENTERS: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 280.0, 315.0];
-
 /// 单档偏移（期 4 D2-3）：`hue` 为度（加性）；`saturation` / `lightness` 为
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HslRangeOffset {
@@ -1246,33 +1271,6 @@ pub struct HslRangeOffset {
     pub saturation: f32,
     /// 明度偏移（百分比，以 `lightness/100` 加性偏移）。
     pub lightness: f32,
-}
-
-fn hsl_range_weights(hue_degrees: f32) -> [f32; 8] {
-    let h = hue_degrees.rem_euclid(360.0);
-    let mut weights = [0.0f32; 8];
-    for (i, center) in HSL_RANGE_CENTERS.iter().enumerate() {
-        let diff = (h - center + 540.0).rem_euclid(360.0) - 180.0;
-        let side_dist = if diff >= 0.0 {
-            let next = HSL_RANGE_CENTERS[(i + 1) % 8];
-            (next - center).rem_euclid(360.0)
-        } else {
-            let prev = HSL_RANGE_CENTERS[(i + 7) % 8];
-            (center - prev).rem_euclid(360.0)
-        };
-        weights[i] = if side_dist > 0.0 {
-            (1.0 - diff.abs() / side_dist).max(0.0)
-        } else {
-            0.0
-        };
-    }
-    let sum: f32 = weights.iter().sum();
-    if sum > 0.0 {
-        for weight in weights.iter_mut() {
-            *weight /= sum;
-        }
-    }
-    weights
 }
 
 #[inline]
@@ -1919,13 +1917,66 @@ pub fn edge_detect(buffer: &mut Buffer, strength: f32) {
     if w < 2 || h < 2 || strength <= 0.0 {
         return;
     }
-    let mut luma = vec![0.0f32; w * h];
-    for (i, p) in buffer.pixels().chunks_exact(4).enumerate() {
-        let a = p[3];
-        if a > 0.0 {
-            luma[i] = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / a;
+    thread_local! {
+        static EDGE_LUMA_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut luma = EDGE_LUMA_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    luma.resize(w * h, 0.0);
+    let src_px = buffer.pixels();
+    let extract_luma = |px_band: &[f32], out_band: &mut [f32]| {
+        for (p, dst) in px_band.chunks_exact(4).zip(out_band.iter_mut()) {
+            let a = p[3];
+            *dst = if a > 0.0 {
+                (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / a
+            } else {
+                0.0
+            };
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let did_par = {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(h as u32, workers);
+            if bands.len() > 1 {
+                let mut jobs: Vec<(&[f32], &mut [f32])> = Vec::with_capacity(bands.len());
+                let mut rest = luma.as_mut_slice();
+                for &(y_off, rows) in &bands {
+                    let count = rows as usize * w;
+                    let (head, tail) = rest.split_at_mut(count);
+                    let src_start = y_off as usize * w * 4;
+                    jobs.push((&src_px[src_start..src_start + count * 4], head));
+                    rest = tail;
+                }
+                std::thread::scope(|scope| {
+                    for (s, d) in jobs {
+                        scope.spawn(move || extract_luma(s, d));
+                    }
+                });
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let did_par = false;
+    if !did_par {
+        extract_luma(src_px, &mut luma);
+    }
+    struct EdgeLumaGuard(Vec<f32>);
+    impl Drop for EdgeLumaGuard {
+        fn drop(&mut self) {
+            let v = std::mem::take(&mut self.0);
+            if v.capacity() <= 8 * 1024 * 1024 {
+                EDGE_LUMA_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
         }
     }
+    let luma_guard = EdgeLumaGuard(luma);
+    let luma: &[f32] = &luma_guard.0;
     let row_len = w * 4;
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
@@ -1967,36 +2018,82 @@ pub fn radial_blur(buffer: &mut Buffer, strength: f32, samples: u32, canvas: (f6
     if w == 0 || h == 0 || strength <= 0.0 {
         return;
     }
-    let src = buffer.pixels().to_vec();
+    thread_local! {
+        static RADIAL_BLUR_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut src_buf = RADIAL_BLUR_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    src_buf.clear();
+    src_buf.extend_from_slice(buffer.pixels());
+    struct RadialBlurScratchGuard(Vec<f32>);
+    impl Drop for RadialBlurScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                RADIAL_BLUR_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let src_guard = RadialBlurScratchGuard(src_buf);
+    let src: &[f32] = &src_guard.0;
     let origin = buffer.bbox();
     let cx = (canvas.0 * 0.5 - origin.x) as f32;
     let cy = (canvas.1 * 0.5 - origin.y) as f32;
     let max_x = (w - 1) as f32;
     let max_y = (h - 1) as f32;
     let inv_n = 1.0 / samples as f32;
+    let step_t = inv_n * strength;
+    let max_t = ((samples - 1) as f32) * step_t;
     let row_len = w * 4;
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
             let fy = (y0 + ry) as f32;
             let dy = fy - cy;
+            let dy_step = dy * step_t;
+            let end_y = fy - dy * max_t;
+            let y_safe = end_y >= 0.0 && end_y <= max_y;
             for (x, p) in row.chunks_exact_mut(4).enumerate() {
                 let fx = x as f32;
                 let dx = fx - cx;
-                let mut acc = [0.0f32; 4];
-                for s in 0..samples {
-                    let t = (s as f32 * inv_n) * strength;
-                    let sx = (fx - dx * t).round().clamp(0.0, max_x) as usize;
-                    let sy = (fy - dy * t).round().clamp(0.0, max_y) as usize;
-                    let idx = (sy * w + sx) * 4;
-                    acc[0] += src[idx];
-                    acc[1] += src[idx + 1];
-                    acc[2] += src[idx + 2];
-                    acc[3] += src[idx + 3];
+                let dx_step = dx * step_t;
+                let end_x = fx - dx * max_t;
+                let mut a0 = 0.0f32;
+                let mut a1 = 0.0f32;
+                let mut a2 = 0.0f32;
+                let mut a3 = 0.0f32;
+                let mut sx_f = fx + 0.5;
+                let mut sy_f = fy + 0.5;
+                if y_safe && end_x >= 0.0 && end_x <= max_x {
+                    for _ in 0..samples {
+                        let sx = sx_f as usize;
+                        let sy = sy_f as usize;
+                        let idx = (sy * w + sx) * 4;
+                        a0 += src[idx];
+                        a1 += src[idx + 1];
+                        a2 += src[idx + 2];
+                        a3 += src[idx + 3];
+                        sx_f -= dx_step;
+                        sy_f -= dy_step;
+                    }
+                } else {
+                    let max_x_hi = max_x + 0.5;
+                    let max_y_hi = max_y + 0.5;
+                    for _ in 0..samples {
+                        let sx = sx_f.clamp(0.0, max_x_hi) as usize;
+                        let sy = sy_f.clamp(0.0, max_y_hi) as usize;
+                        let idx = (sy * w + sx) * 4;
+                        a0 += src[idx];
+                        a1 += src[idx + 1];
+                        a2 += src[idx + 2];
+                        a3 += src[idx + 3];
+                        sx_f -= dx_step;
+                        sy_f -= dy_step;
+                    }
                 }
-                p[0] = acc[0] * inv_n;
-                p[1] = acc[1] * inv_n;
-                p[2] = acc[2] * inv_n;
-                p[3] = acc[3] * inv_n;
+                p[0] = a0 * inv_n;
+                p[1] = a1 * inv_n;
+                p[2] = a2 * inv_n;
+                p[3] = a3 * inv_n;
             }
         }
     });
@@ -2151,41 +2248,133 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
 }
 
 /// 暗通道均值与「大气光」估计（供只读工具 `estimate_dehaze` 使用）。
+struct AtmBuckets {
+    counts: [u32; 256],
+    sum_r: [u64; 256],
+    sum_g: [u64; 256],
+    sum_b: [u64; 256],
+    dark_sum: u64,
+}
+
+fn accumulate_atm_buckets(slice: &[u8]) -> AtmBuckets {
+    let mut b = AtmBuckets {
+        counts: [0u32; 256],
+        sum_r: [0u64; 256],
+        sum_g: [0u64; 256],
+        sum_b: [0u64; 256],
+        dark_sum: 0,
+    };
+    for p in slice.chunks_exact(4) {
+        let r = p[0];
+        let g = p[1];
+        let bl = p[2];
+        let d = r.min(g).min(bl);
+        let di = usize::from(d);
+        b.counts[di] += 1;
+        b.sum_r[di] += u64::from(r);
+        b.sum_g[di] += u64::from(g);
+        b.sum_b[di] += u64::from(bl);
+        b.dark_sum += u64::from(d);
+    }
+    b
+}
+
+/// 估计图像的大气光颜色与暗通道最亮 0.1% 均值，供去雾滤镜与测试复用。
 pub fn estimate_atmospheric_light(
     width: u32,
     height: u32,
     rgba8: &[u8],
 ) -> Option<([f32; 3], f32)> {
-    let expected = (width as usize) * (height as usize) * 4;
+    let count = (width as usize).checked_mul(height as usize)?;
+    let expected = count.checked_mul(4)?;
     if rgba8.len() < expected || width == 0 || height == 0 {
         return None;
     }
-    let mut dark_channels: Vec<(f32, usize)> = Vec::with_capacity(expected / 4);
-    let mut sum = 0.0f32;
-    for index in 0..expected / 4 {
-        let base = index * 4;
-        let r = rgba8[base] as f32 / 255.0;
-        let g = rgba8[base + 1] as f32 / 255.0;
-        let b = rgba8[base + 2] as f32 / 255.0;
-        let dark = r.min(g).min(b);
-        sum += dark;
-        dark_channels.push((dark, index));
-    }
-    let count = dark_channels.len().max(1);
-    dark_channels.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let active = &rgba8[..expected];
+    let buckets = {
+        #[cfg(not(target_arch = "wasm32"))]
+        let par_result = {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && count >= crate::rows::PARALLEL_MIN_PIXELS {
+                let chunk_bytes = count.div_ceil(workers) * 4;
+                let partials: Vec<AtmBuckets> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = active
+                        .chunks(chunk_bytes)
+                        .map(|c| scope.spawn(move || accumulate_atm_buckets(c)))
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("atm worker panicked"))
+                        .collect()
+                });
+                let mut merged = AtmBuckets {
+                    counts: [0u32; 256],
+                    sum_r: [0u64; 256],
+                    sum_g: [0u64; 256],
+                    sum_b: [0u64; 256],
+                    dark_sum: 0,
+                };
+                for part in &partials {
+                    merged.dark_sum += part.dark_sum;
+                    for i in 0..256 {
+                        merged.counts[i] += part.counts[i];
+                        merged.sum_r[i] += part.sum_r[i];
+                        merged.sum_g[i] += part.sum_g[i];
+                        merged.sum_b[i] += part.sum_b[i];
+                    }
+                }
+                Some(merged)
+            } else {
+                None
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let par_result: Option<AtmBuckets> = None;
+        par_result.unwrap_or_else(|| accumulate_atm_buckets(active))
+    };
+
     let take = ((count as f32 * 0.001).ceil() as usize).max(1);
-    let mut air = [0.0f32; 3];
-    for (_, index) in dark_channels.iter().take(take) {
-        let base = index * 4;
-        air[0] += rgba8[base] as f32 / 255.0;
-        air[1] += rgba8[base + 1] as f32 / 255.0;
-        air[2] += rgba8[base + 2] as f32 / 255.0;
+    let mut remaining = take;
+    let mut air_r: u64 = 0;
+    let mut air_g: u64 = 0;
+    let mut air_b: u64 = 0;
+    for d in (0..256usize).rev() {
+        let c = buckets.counts[d] as usize;
+        if c == 0 {
+            continue;
+        }
+        if c <= remaining {
+            air_r += buckets.sum_r[d];
+            air_g += buckets.sum_g[d];
+            air_b += buckets.sum_b[d];
+            remaining -= c;
+            if remaining == 0 {
+                break;
+            }
+        } else {
+            let target_d = d as u8;
+            for p in active.chunks_exact(4) {
+                if p[0].min(p[1]).min(p[2]) == target_d {
+                    air_r += u64::from(p[0]);
+                    air_g += u64::from(p[1]);
+                    air_b += u64::from(p[2]);
+                    remaining -= 1;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+            }
+            break;
+        }
     }
-    let scale = 1.0 / take as f32;
-    for value in air.iter_mut() {
-        *value = (*value * scale).clamp(0.05, 1.0);
-    }
-    Some((damp_air_chromaticity(air), sum / count as f32))
+    let scale = 1.0 / (take as f32 * 255.0);
+    let air = [
+        (air_r as f32 * scale).clamp(0.05, 1.0),
+        (air_g as f32 * scale).clamp(0.05, 1.0),
+        (air_b as f32 * scale).clamp(0.05, 1.0),
+    ];
+    let dark_mean = buckets.dark_sum as f32 / (count as f32 * 255.0);
+    Some((damp_air_chromaticity(air), dark_mean))
 }
 
 /// 暗角：按到画布中心的归一化距离做平滑衰减。
@@ -3263,10 +3452,10 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
             let a = s[3];
             if a > 0.0 {
                 let inv_a = 1.0 / a;
-                d[0] = ((s[0] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
-                d[1] = ((s[1] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
-                d[2] = ((s[2] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
-                d[3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+                d[0] = ((s[0] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                d[1] = ((s[1] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                d[2] = ((s[2] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                d[3] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             } else {
                 d[0] = 0;
                 d[1] = 0;
@@ -3410,18 +3599,20 @@ fn blur_horizontal_range(buffer: &mut Buffer, radius: u32, y_start: usize, y_end
 
 #[inline]
 fn nonzero_row_span(pixels: &[f32], row_len: usize, height: usize) -> Option<(usize, usize)> {
-    let mut first = None;
-    let mut last = 0usize;
-    for y in 0..height {
-        let row = &pixels[y * row_len..(y + 1) * row_len];
-        if row.iter().any(|&v| v != 0.0) {
-            if first.is_none() {
-                first = Some(y);
-            }
-            last = y;
-        }
-    }
-    first.map(|y0| (y0, last))
+    let first = (0..height).find(|&y| {
+        pixels[y * row_len..(y + 1) * row_len]
+            .iter()
+            .any(|&v| v != 0.0)
+    })?;
+    let last = (first..height)
+        .rev()
+        .find(|&y| {
+            pixels[y * row_len..(y + 1) * row_len]
+                .iter()
+                .any(|&v| v != 0.0)
+        })
+        .unwrap_or(first);
+    Some((first, last))
 }
 
 fn blur_vertical_with_scratch_range(
@@ -3574,8 +3765,25 @@ fn convolve_vertical_range(
     if width == 0 || height == 0 || rows == 0 {
         return;
     }
+    thread_local! {
+        static CONVOLVE_V_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     let row_len = width * 4;
-    let snapshot = buffer.pixels().to_vec();
+    let mut snap_buf = CONVOLVE_V_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    snap_buf.clear();
+    snap_buf.extend_from_slice(buffer.pixels());
+    struct ConvolveVScratchGuard(Vec<f32>);
+    impl Drop for ConvolveVScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                CONVOLVE_V_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let snap_guard = ConvolveVScratchGuard(snap_buf);
+    let snapshot: &[f32] = &snap_guard.0;
     parallel_row_bands(
         &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len],
         width,
@@ -3583,7 +3791,7 @@ fn convolve_vertical_range(
         |rel_y, band| {
             convolve_vertical_band(
                 band,
-                &snapshot,
+                snapshot,
                 width,
                 height,
                 y_start + rel_y,
@@ -4609,9 +4817,15 @@ pub fn apply_filter(
         ),
     }
     if let Some(filtered) = owned_scratch {
-        for (b, a) in buffer.pixels_mut().iter_mut().zip(filtered.pixels().iter()) {
-            *b += (*a - *b) * opacity;
-        }
+        let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+        let filt_px = filtered.pixels();
+        let row_len = w * 4;
+        parallel_row_bands(buffer.pixels_mut(), w, h, |rel_y, band| {
+            let src = &filt_px[rel_y * row_len..rel_y * row_len + band.len()];
+            for (b, &a) in band.iter_mut().zip(src.iter()) {
+                *b += (a - *b) * opacity;
+            }
+        });
     }
     true
 }
