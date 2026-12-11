@@ -1207,16 +1207,9 @@ pub fn posterize(buffer: &mut Buffer, levels: u32) {
     let levels = levels.clamp(2, 64);
     let steps = (levels - 1) as f32;
     let inv_steps = 1.0 / steps;
-    for_each_straight_color(buffer, |color| {
-        for value in color.iter_mut() {
-            let scaled = *value * steps;
-            let q = if scaled >= 0.0 {
-                (scaled + 0.5) as u32 as f32
-            } else {
-                scaled.round()
-            };
-            *value = q * inv_steps;
-        }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::posterize_row(band, steps, inv_steps);
     });
 }
 
@@ -3207,15 +3200,19 @@ fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
         crate::simd::add_row(&mut acc, &snapshot[sy * w..(sy + 1) * w]);
     }
     for y in 0..h {
-        crate::simd::scale_row(&mut data[y * w..(y + 1) * w], &acc, inv_window);
+        let dst_row = &mut data[y * w..(y + 1) * w];
         if y + 1 < h {
             let leave = (y as i64 - r).clamp(0, h_max) as usize;
             let enter = (y as i64 + r + 1).clamp(0, h_max) as usize;
-            crate::simd::slide_acc_row(
+            crate::simd::blur_vert_step(
+                dst_row,
                 &mut acc,
                 &snapshot[enter * w..(enter + 1) * w],
                 &snapshot[leave * w..(leave + 1) * w],
+                inv_window,
             );
+        } else {
+            crate::simd::scale_row(dst_row, &acc, inv_window);
         }
     }
 }
@@ -3973,20 +3970,16 @@ fn blur_horizontal_band(pixels: &mut [f32], width: usize, radius: u32) {
                 acc[3] += row[enter + 3] - row[leave + 3];
             }
         }
-        // Unclamped hot interior
-        for x in inner_start..inner_end {
-            let dst = x * 4;
-            out_row[dst] = acc[0] * inv_window;
-            out_row[dst + 1] = acc[1] * inv_window;
-            out_row[dst + 2] = acc[2] * inv_window;
-            out_row[dst + 3] = acc[3] * inv_window;
-            let leave = (x - r) * 4;
-            let enter = (x + r + 1) * 4;
-            acc[0] += row[enter] - row[leave];
-            acc[1] += row[enter + 1] - row[leave + 1];
-            acc[2] += row[enter + 2] - row[leave + 2];
-            acc[3] += row[enter + 3] - row[leave + 3];
-        }
+        // Unclamped hot interior (SSE2 4-lane accumulator in XMM)
+        crate::simd::blur_horizontal_interior(
+            &row,
+            out_row,
+            &mut acc,
+            inner_start,
+            inner_end,
+            r,
+            inv_window,
+        );
         // Right border (clamped)
         for x in inner_end..width {
             let dst = x * 4;
@@ -4082,7 +4075,6 @@ fn blur_vertical_with_scratch_range(
     y_start: usize,
     y_end: usize,
 ) {
-    const STRIP: usize = 1024;
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
     if width == 0 || height == 0 || y_start >= y_end {
@@ -4090,39 +4082,26 @@ fn blur_vertical_with_scratch_range(
     }
     let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
     let radius = radius as i64;
-    let last = height as i64 - 1;
     let row_len = width * 4;
     snapshot.clear();
     snapshot.extend_from_slice(buffer.pixels());
-    let pixels = buffer.pixels_mut();
-    let mut acc = [0.0f32; STRIP];
-    let mut s_off = 0usize;
-    while s_off < row_len {
-        let len = (row_len - s_off).min(STRIP);
-        let acc_s = &mut acc[..len];
-        acc_s.fill(0.0);
-        for offset in -radius..=radius {
-            let sy = (y_start as i64 + offset).clamp(0, last) as usize;
-            let base = sy * row_len + s_off;
-            crate::simd::add_row(acc_s, &snapshot[base..base + len]);
-        }
-        for y in y_start..y_end {
-            let dst_base = y * row_len + s_off;
-            crate::simd::scale_row(&mut pixels[dst_base..dst_base + len], acc_s, inv_window);
-            if y + 1 < y_end {
-                let leave_y = (y as i64 - radius).clamp(0, last) as usize;
-                let enter_y = (y as i64 + radius + 1).clamp(0, last) as usize;
-                let e_base = enter_y * row_len + s_off;
-                let l_base = leave_y * row_len + s_off;
-                crate::simd::slide_acc_row(
-                    acc_s,
-                    &snapshot[e_base..e_base + len],
-                    &snapshot[l_base..l_base + len],
-                );
-            }
-        }
-        s_off += len;
+    #[allow(unused_mut, unused_assignments)]
+    let mut workers = 1usize;
+    #[cfg(not(target_arch = "wasm32"))]
+    if width * (y_end - y_start) >= crate::rows::PARALLEL_MIN_PIXELS {
+        workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
     }
+    crate::simd::blur_vertical_strips(
+        buffer.pixels_mut(),
+        snapshot,
+        row_len,
+        height,
+        y_start,
+        y_end,
+        radius,
+        inv_window,
+        workers,
+    );
 }
 
 #[cfg(test)]

@@ -2295,6 +2295,288 @@ pub fn vibrance_row(pixels: &mut [f32], amount: f32) {
     }
 }
 
+/// SSE2 unclamped interior sliding-window pass for RGBA horizontal box blur.
+/// Processes pixels `x in inner_start..inner_end` keeping `acc` in a single XMM register.
+#[inline]
+pub fn blur_horizontal_interior(
+    row: &[f32],
+    out_row: &mut [f32],
+    acc: &mut [f32; 4],
+    inner_start: usize,
+    inner_end: usize,
+    r: usize,
+    inv_window: f32,
+) {
+    if inner_start >= inner_end {
+        return;
+    }
+    debug_assert!((inner_end - 1 + r + 1) * 4 + 4 <= row.len());
+    debug_assert!(inner_end * 4 <= out_row.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; bounds verified by caller (`inner_start >= r`, `inner_end <= width - r - 1`).
+        unsafe {
+            let src_ptr = row.as_ptr();
+            let dst_ptr = out_row.as_mut_ptr();
+            let mut v_acc = _mm_loadu_ps(acc.as_ptr());
+            let v_inv = _mm_set1_ps(inv_window);
+            for x in inner_start..inner_end {
+                let dst = x * 4;
+                _mm_storeu_ps(dst_ptr.add(dst), _mm_mul_ps(v_acc, v_inv));
+                let leave = _mm_loadu_ps(src_ptr.add((x - r) * 4));
+                let enter = _mm_loadu_ps(src_ptr.add((x + r + 1) * 4));
+                v_acc = _mm_add_ps(v_acc, _mm_sub_ps(enter, leave));
+            }
+            _mm_storeu_ps(acc.as_mut_ptr(), v_acc);
+            return;
+        }
+    }
+    #[allow(unreachable_code)]
+    for x in inner_start..inner_end {
+        let dst = x * 4;
+        out_row[dst] = acc[0] * inv_window;
+        out_row[dst + 1] = acc[1] * inv_window;
+        out_row[dst + 2] = acc[2] * inv_window;
+        out_row[dst + 3] = acc[3] * inv_window;
+        let leave = (x - r) * 4;
+        let enter = (x + r + 1) * 4;
+        acc[0] += row[enter] - row[leave];
+        acc[1] += row[enter + 1] - row[leave + 1];
+        acc[2] += row[enter + 2] - row[leave + 2];
+        acc[3] += row[enter + 3] - row[leave + 3];
+    }
+}
+
+/// Fused vertical box-blur step: `dst[i] = acc[i] * inv_window; acc[i] += enter[i] - leave[i]`.
+/// Halves accumulator load/store traffic compared to separate `scale_row` + `slide_acc_row`.
+#[inline]
+pub fn blur_vert_step(
+    dst: &mut [f32],
+    acc: &mut [f32],
+    enter: &[f32],
+    leave: &[f32],
+    inv_window: f32,
+) {
+    let len = dst.len();
+    let mut i = 0usize;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() {
+            // SAFETY: runtime AVX2 check passed; all 4 slices have length `len`.
+            unsafe {
+                blur_vert_step_avx2(dst, acc, enter, leave, inv_window);
+            }
+            return;
+        }
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; bounds checked by `i + 4 <= len`.
+        unsafe {
+            let v_inv = _mm_set1_ps(inv_window);
+            let dp = dst.as_mut_ptr();
+            let ap = acc.as_mut_ptr();
+            let ep = enter.as_ptr();
+            let lp = leave.as_ptr();
+            while i + 4 <= len {
+                let a = _mm_loadu_ps(ap.add(i));
+                _mm_storeu_ps(dp.add(i), _mm_mul_ps(a, v_inv));
+                let e = _mm_loadu_ps(ep.add(i));
+                let l = _mm_loadu_ps(lp.add(i));
+                _mm_storeu_ps(ap.add(i), _mm_add_ps(a, _mm_sub_ps(e, l)));
+                i += 4;
+            }
+        }
+    }
+    while i < len {
+        let a = acc[i];
+        dst[i] = a * inv_window;
+        acc[i] = a + (enter[i] - leave[i]);
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blur_vert_step_avx2(
+    dst: &mut [f32],
+    acc: &mut [f32],
+    enter: &[f32],
+    leave: &[f32],
+    inv_window: f32,
+) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let mut i = 0usize;
+    let v_inv = _mm256_set1_ps(inv_window);
+    let dp = dst.as_mut_ptr();
+    let ap = acc.as_mut_ptr();
+    let ep = enter.as_ptr();
+    let lp = leave.as_ptr();
+    while i + 8 <= len {
+        let a = _mm256_loadu_ps(ap.add(i));
+        _mm256_storeu_ps(dp.add(i), _mm256_mul_ps(a, v_inv));
+        let e = _mm256_loadu_ps(ep.add(i));
+        let l = _mm256_loadu_ps(lp.add(i));
+        _mm256_storeu_ps(ap.add(i), _mm256_add_ps(a, _mm256_sub_ps(e, l)));
+        i += 8;
+    }
+    while i < len {
+        let a = *ap.add(i);
+        *dp.add(i) = a * inv_window;
+        *ap.add(i) = a + (*ep.add(i) - *lp.add(i));
+        i += 1;
+    }
+}
+
+/// Parallel column-strip vertical box blur for both RGBA (`row_len = w*4`) and scalar (`row_len = w`) buffers.
+/// Bitwise identical to serial vertical sliding window because each worker owns disjoint column strips.
+#[allow(clippy::too_many_arguments)]
+pub fn blur_vertical_strips(
+    dst: &mut [f32],
+    snapshot: &[f32],
+    row_len: usize,
+    height: usize,
+    y_start: usize,
+    y_end: usize,
+    radius: i64,
+    inv_window: f32,
+    workers: usize,
+) {
+    const STRIP: usize = 1024;
+    if row_len == 0 || height == 0 || y_start >= y_end {
+        return;
+    }
+    let last = height as i64 - 1;
+    let run_range = |dst_ptr: *mut f32, col_start: usize, col_end: usize| {
+        let mut acc = [0.0f32; STRIP];
+        let mut s_off = col_start;
+        while s_off < col_end {
+            let len = (col_end - s_off).min(STRIP);
+            let acc_s = &mut acc[..len];
+            acc_s.fill(0.0);
+            for offset in -radius..=radius {
+                let sy = (y_start as i64 + offset).clamp(0, last) as usize;
+                let base = sy * row_len + s_off;
+                add_row(acc_s, &snapshot[base..base + len]);
+            }
+            for y in y_start..y_end {
+                let dst_base = y * row_len + s_off;
+                // SAFETY: each worker owns strictly disjoint `[col_start..col_end)` within every row `y`.
+                let dst_slice =
+                    unsafe { std::slice::from_raw_parts_mut(dst_ptr.add(dst_base), len) };
+                if y + 1 < y_end {
+                    let leave_y = (y as i64 - radius).clamp(0, last) as usize;
+                    let enter_y = (y as i64 + radius + 1).clamp(0, last) as usize;
+                    let e_base = enter_y * row_len + s_off;
+                    let l_base = leave_y * row_len + s_off;
+                    blur_vert_step(
+                        dst_slice,
+                        acc_s,
+                        &snapshot[e_base..e_base + len],
+                        &snapshot[l_base..l_base + len],
+                        inv_window,
+                    );
+                } else {
+                    scale_row(dst_slice, acc_s, inv_window);
+                }
+            }
+            s_off += len;
+        }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    if workers > 1 && row_len * (y_end - y_start) >= 64 * 1024 {
+        let chunks = workers.min(row_len.div_ceil(64));
+        if chunks > 1 {
+            // Wrap raw pointer as usize so worker closures are `Send` (disjoint column ranges guaranteed).
+            let dst_addr = dst.as_mut_ptr() as usize;
+            let chunk_w = (row_len.div_ceil(chunks) + 7) & !7;
+            std::thread::scope(|scope| {
+                let mut c0 = 0usize;
+                while c0 < row_len {
+                    let c1 = (c0 + chunk_w).min(row_len);
+                    let run_ref = &run_range;
+                    scope.spawn(move || run_ref(dst_addr as *mut f32, c0, c1));
+                    c0 = c1;
+                }
+            });
+            return;
+        }
+    }
+    run_range(dst.as_mut_ptr(), 0, row_len);
+}
+
+/// SSE2 posterize row kernel for premultiplied RGBA (`levels` steps, 3 channels simultaneously).
+#[inline]
+pub fn posterize_row(pixels: &mut [f32], steps: f32, inv_steps: f32) {
+    debug_assert_eq!(pixels.len() % 4, 0);
+    let mut i = 0usize;
+    let len = pixels.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; bounds checked by `i + 4 <= len`.
+        unsafe {
+            let ptr = pixels.as_mut_ptr();
+            let v_zero = _mm_setzero_ps();
+            let v_half = _mm_set1_ps(0.5);
+            let v_steps = _mm_set1_ps(steps);
+            let v_inv_steps = _mm_set1_ps(inv_steps);
+            let rgb_mask = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+            while i + 4 <= len {
+                let a = *ptr.add(i + 3);
+                if a > 0.0 {
+                    let p = _mm_loadu_ps(ptr.add(i));
+                    let scaled = if a == 1.0 {
+                        _mm_mul_ps(p, v_steps)
+                    } else {
+                        _mm_mul_ps(p, _mm_set1_ps(steps / a))
+                    };
+                    let ge_zero = _mm_cmpge_ps(scaled, v_zero);
+                    if (_mm_movemask_ps(ge_zero) & 0x7) == 0x7 {
+                        let q = _mm_cvtepi32_ps(_mm_cvttps_epi32(_mm_add_ps(scaled, v_half)));
+                        let res = if a == 1.0 {
+                            _mm_mul_ps(q, v_inv_steps)
+                        } else {
+                            _mm_mul_ps(q, _mm_set1_ps(inv_steps * a))
+                        };
+                        let out = _mm_or_ps(_mm_and_ps(rgb_mask, res), _mm_andnot_ps(rgb_mask, p));
+                        _mm_storeu_ps(ptr.add(i), out);
+                    } else {
+                        let inv_a = 1.0 / a;
+                        for c in 0..3 {
+                            let sc = *ptr.add(i + c) * inv_a * steps;
+                            let q = if sc >= 0.0 {
+                                (sc + 0.5) as u32 as f32
+                            } else {
+                                sc.round()
+                            };
+                            *ptr.add(i + c) = q * inv_steps * a;
+                        }
+                    }
+                }
+                i += 4;
+            }
+        }
+    }
+    while i + 4 <= len {
+        let a = pixels[i + 3];
+        if a > 0.0 {
+            let inv_a = 1.0 / a;
+            for c in 0..3 {
+                let sc = pixels[i + c] * inv_a * steps;
+                let q = if sc >= 0.0 {
+                    (sc + 0.5) as u32 as f32
+                } else {
+                    sc.round()
+                };
+                pixels[i + c] = q * inv_steps * a;
+            }
+        }
+        i += 4;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
