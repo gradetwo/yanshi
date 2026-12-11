@@ -1632,7 +1632,6 @@ impl CompiledMask {
                 let copy_w = (x_end - x_start) as usize;
                 let src_x0 = (x_start - px) as usize;
                 let dst_x0 = (x_start - ux0) as usize;
-                let target = u32::from(patch.target_u8);
                 match patch.op {
                     MaskPatchOp::ReplaceAll => {
                         for gy in y_start..y_end {
@@ -1643,19 +1642,13 @@ impl CompiledMask {
                         }
                     }
                     MaskPatchOp::LerpDeposit => {
+                        let target_u8 = patch.target_u8;
                         for gy in y_start..y_end {
                             let src_off = ((gy - py) as usize) * (pw as usize) + src_x0;
                             let dst_off = ((gy - uy0) as usize) * bw_usize + dst_x0;
                             let src_row = &gray[src_off..src_off + copy_w];
                             let dst_row = &mut grid[dst_off..dst_off + copy_w];
-                            for (dst_cell, &d_u8) in dst_row.iter_mut().zip(src_row.iter()) {
-                                if d_u8 == 0 {
-                                    continue;
-                                }
-                                let d = u32::from(d_u8);
-                                let m_old = u32::from(*dst_cell);
-                                *dst_cell = div255(m_old * (255 - d) + target * d);
-                            }
+                            crate::simd::lerp_deposit_u8_row(dst_row, src_row, target_u8);
                         }
                     }
                 }

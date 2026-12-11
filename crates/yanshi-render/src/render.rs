@@ -4519,16 +4519,28 @@ impl Renderer {
                         snapshot_max_x = snapshot_max_x.max(px + radius + margin);
                         snapshot_max_y = snapshot_max_y.max(py + radius + margin);
                     }
-                    let snapshot_bbox = Bbox::new(
-                        snapshot_min_x,
-                        snapshot_min_y,
-                        snapshot_max_x - snapshot_min_x,
-                        snapshot_max_y - snapshot_min_y,
-                    );
-                    let source = layer_buffer.crop(&snapshot_bbox);
-                    let source_origin = source.origin();
-                    let source_width = source.width();
-                    let source_height = source.height();
+                    let step_i = layer_buffer.step() as i64;
+                    let sx_clamped0 = (snapshot_min_x.floor() as i64).max(origin.0);
+                    let sy_clamped0 = (snapshot_min_y.floor() as i64).max(origin.1);
+                    let sx_clamped1 = (snapshot_max_x.ceil() as i64)
+                        .min(origin.0 + layer_buffer.doc_width() as i64);
+                    let sy_clamped1 = (snapshot_max_y.ceil() as i64)
+                        .min(origin.1 + layer_buffer.doc_height() as i64);
+                    if sx_clamped1 <= sx_clamped0 || sy_clamped1 <= sy_clamped0 {
+                        continue;
+                    }
+                    let first_sx = (sx_clamped0 - origin.0 + step_i - 1).div_euclid(step_i);
+                    let first_sy = (sy_clamped0 - origin.1 + step_i - 1).div_euclid(step_i);
+                    let source_width =
+                        ((sx_clamped1 - 1 - origin.0) / step_i - first_sx + 1) as u32;
+                    let source_height =
+                        ((sy_clamped1 - 1 - origin.1) / step_i - first_sy + 1) as u32;
+                    let source_origin =
+                        (origin.0 + first_sx * step_i, origin.1 + first_sy * step_i);
+                    thread_local! {
+                        static LIQUIFY_SRC_SCRATCH: std::cell::RefCell<Vec<f32>> =
+                            const { std::cell::RefCell::new(Vec::new()) };
+                    }
                     let width = layer_buffer.width();
                     let height = layer_buffer.height();
                     let mut affected_min_x = f64::INFINITY;
@@ -4560,104 +4572,204 @@ impl Renderer {
                         .max(0.0) as u32
                         + 1)
                     .min(height);
+                    let span_w = (end_x - start_x) as usize;
+                    let span_h = (end_y - start_y) as usize;
+                    if span_w == 0 || span_h == 0 || source_width == 0 || source_height == 0 {
+                        continue;
+                    }
                     let pre_targets: Option<Vec<LinearRgba>> = liquify_clip.as_ref().map(|_| {
-                        let mut values =
-                            Vec::with_capacity(((end_x - start_x) * (end_y - start_y)) as usize);
+                        let mut values = Vec::with_capacity(span_w * span_h);
+                        let buf_w = width as usize;
+                        let buf_px = layer_buffer.pixels();
                         for y in start_y..end_y {
-                            for x in start_x..end_x {
-                                values.push(layer_buffer.pixel(x, y));
+                            let base = (y as usize * buf_w + start_x as usize) * 4;
+                            for px in buf_px[base..base + span_w * 4].chunks_exact(4) {
+                                values.push([px[0], px[1], px[2], px[3]]);
                             }
                         }
                         values
                     });
-                    let row = (end_x - start_x) as usize;
-                    for y in start_y..end_y {
-                        for x in start_x..end_x {
-                            let document_x = origin.0 as f64 + x as f64 * step_f;
-                            let document_y = origin.1 as f64 + y as f64 * step_f;
-                            let mut shift_x = 0.0f64;
-                            let mut shift_y = 0.0f64;
-                            for (px, py) in &points {
-                                let dx = document_x - px;
-                                let dy = document_y - py;
-                                let distance = (dx * dx + dy * dy).sqrt();
-                                if distance >= radius {
-                                    continue;
-                                }
-                                let t = 1.0 - distance / radius;
-                                let falloff = t * t * (3.0 - 2.0 * t);
-                                match mode.as_str() {
-                                    "twirl" => {
-                                        let angle = strength.clamp(-2.0, 2.0) * falloff;
-                                        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
-                                        let rotated_x = dx * cos - dy * sin;
-                                        let rotated_y = dx * sin + dy * cos;
-                                        shift_x += dx - rotated_x;
-                                        shift_y += dy - rotated_y;
-                                    }
-                                    "pinch" => {
-                                        let scale = strength.clamp(-2.0, 2.0) * falloff;
-                                        shift_x -= dx * scale;
-                                        shift_y -= dy * scale;
-                                    }
-                                    _ => {
-                                        shift_x += ux * max_shift * falloff;
-                                        shift_y += uy * max_shift * falloff;
-                                    }
-                                }
+                    #[derive(Clone, Copy)]
+                    enum LiquifyKind {
+                        Twirl,
+                        Pinch,
+                        Push,
+                    }
+                    let kind = match mode.as_str() {
+                        "twirl" => LiquifyKind::Twirl,
+                        "pinch" => LiquifyKind::Pinch,
+                        _ => LiquifyKind::Push,
+                    };
+                    let r2 = radius * radius;
+                    let inv_r = 1.0 / radius;
+                    let clamped_strength = strength.clamp(-2.0, 2.0);
+                    let push_x = ux * max_shift;
+                    let push_y = uy * max_shift;
+                    let inv_step = 1.0 / step_f;
+                    let origin_x_f = origin.0 as f64;
+                    let origin_y_f = origin.1 as f64;
+                    let src_origin_x_f = source_origin.0 as f64;
+                    let src_origin_y_f = source_origin.1 as f64;
+                    let width_f = width as f64;
+                    let height_f = height as f64;
+                    let src_w_usize = source_width as usize;
+                    let src_w_max = source_width as i64 - 1;
+                    let src_h_max = source_height as i64 - 1;
+                    let dst_row_len = width as usize * 4;
+                    let points_ref = points.as_slice();
+                    let clip_ref = liquify_clip.as_ref();
+                    let pre_ref = pre_targets.as_deref();
+
+                    LIQUIFY_SRC_SCRATCH.with(|cell| {
+                        let mut scratch = cell.borrow_mut();
+                        let row_floats = src_w_usize * 4;
+                        let need = row_floats * source_height as usize;
+                        if scratch.len() < need {
+                            scratch.resize(need, 0.0);
+                        }
+                        let src_pixels: &[f32] = {
+                            let buf_px = layer_buffer.pixels();
+                            let sx0_f = first_sx as usize * 4;
+                            let sy0_u = first_sy as usize;
+                            for ry in 0..source_height as usize {
+                                let s_off = (sy0_u + ry) * dst_row_len + sx0_f;
+                                let d_off = ry * row_floats;
+                                scratch[d_off..d_off + row_floats]
+                                    .copy_from_slice(&buf_px[s_off..s_off + row_floats]);
                             }
-                            if shift_x == 0.0 && shift_y == 0.0 {
-                                continue;
-                            }
-                            let sample_x = (document_x - shift_x - source_origin.0 as f64) / step_f;
-                            let sample_y = (document_y - shift_y - source_origin.1 as f64) / step_f;
-                            if sample_x < -1.0
-                                || sample_y < -1.0
-                                || sample_x > width as f64
-                                || sample_y > height as f64
-                            {
-                                continue;
-                            }
-                            let x0 = sample_x.floor();
-                            let y0 = sample_y.floor();
-                            let fx = (sample_x - x0) as f32;
-                            let fy = (sample_y - y0) as f32;
-                            let clamp =
-                                |value: i64, limit: u32| value.clamp(0, limit as i64 - 1) as u32;
-                            let x0i = clamp(x0 as i64, source_width);
-                            let y0i = clamp(y0 as i64, source_height);
-                            let x1i = clamp(x0 as i64 + 1, source_width);
-                            let y1i = clamp(y0 as i64 + 1, source_height);
-                            let p00 = source.pixel(x0i, y0i);
-                            let p10 = source.pixel(x1i, y0i);
-                            let p01 = source.pixel(x0i, y1i);
-                            let p11 = source.pixel(x1i, y1i);
-                            let mut out = [0.0f32; 4];
-                            for channel in 0..4 {
-                                let top = p00[channel] + (p10[channel] - p00[channel]) * fx;
-                                let bottom = p01[channel] + (p11[channel] - p01[channel]) * fx;
-                                out[channel] = top + (bottom - top) * fy;
-                            }
-                            match (&liquify_clip, &pre_targets) {
-                                (Some(clip), Some(pre_targets)) => {
-                                    let coverage = clip
-                                        .coverage(document_x + 0.5, document_y + 0.5)
-                                        .clamp(0.0, 1.0);
-                                    let index =
-                                        (y - start_y) as usize * row + (x - start_x) as usize;
-                                    let previous = pre_targets[index];
-                                    if coverage < 1.0 {
-                                        for channel in 0..4 {
-                                            out[channel] = previous[channel]
-                                                + (out[channel] - previous[channel]) * coverage;
+                            &scratch[..need]
+                        };
+
+                        let process_band =
+                            |rel_y_start: usize, band_rows: usize, dst_band: &mut [f32]| {
+                                let mut row_pts: Vec<(f64, f64, f64)> =
+                                    Vec::with_capacity(points_ref.len());
+                                for ry in 0..band_rows {
+                                    let y = start_y + (rel_y_start + ry) as u32;
+                                    let document_y = origin_y_f + y as f64 * step_f;
+                                    row_pts.clear();
+                                    let mut row_min_x = f64::INFINITY;
+                                    let mut row_max_x = f64::NEG_INFINITY;
+                                    for &(px, py) in points_ref {
+                                        let dy = document_y - py;
+                                        let dy2 = dy * dy;
+                                        if dy2 < r2 {
+                                            let half_w = (r2 - dy2).sqrt();
+                                            row_min_x = row_min_x.min(px - half_w);
+                                            row_max_x = row_max_x.max(px + half_w);
+                                            row_pts.push((px, dy, dy2));
                                         }
                                     }
-                                    layer_buffer.set_pixel(x, y, out);
+                                    if row_pts.is_empty() {
+                                        continue;
+                                    }
+                                    let x_lo =
+                                        (((row_min_x - origin_x_f) * inv_step).floor().max(0.0)
+                                            as u32)
+                                            .max(start_x)
+                                            .min(end_x);
+                                    let x_hi =
+                                        (((row_max_x - origin_x_f) * inv_step).ceil().max(0.0)
+                                            as u32
+                                            + 1)
+                                        .max(x_lo)
+                                        .min(end_x);
+                                    let dst_row =
+                                        &mut dst_band[ry * dst_row_len..(ry + 1) * dst_row_len];
+                                    let pre_row_off = (rel_y_start + ry) * span_w;
+                                    for x in x_lo..x_hi {
+                                        let document_x = origin_x_f + x as f64 * step_f;
+                                        let mut shift_x = 0.0f64;
+                                        let mut shift_y = 0.0f64;
+                                        for &(px, dy, dy2) in &row_pts {
+                                            let dx = document_x - px;
+                                            let d2 = dx * dx + dy2;
+                                            if d2 >= r2 {
+                                                continue;
+                                            }
+                                            let distance = d2.sqrt();
+                                            let t = 1.0 - distance * inv_r;
+                                            let falloff = t * t * (3.0 - 2.0 * t);
+                                            match kind {
+                                                LiquifyKind::Twirl => {
+                                                    let angle = clamped_strength * falloff;
+                                                    let (sin, cos) =
+                                                        (libm::sin(angle), libm::cos(angle));
+                                                    let rotated_x = dx * cos - dy * sin;
+                                                    let rotated_y = dx * sin + dy * cos;
+                                                    shift_x += dx - rotated_x;
+                                                    shift_y += dy - rotated_y;
+                                                }
+                                                LiquifyKind::Pinch => {
+                                                    let scale = clamped_strength * falloff;
+                                                    shift_x -= dx * scale;
+                                                    shift_y -= dy * scale;
+                                                }
+                                                LiquifyKind::Push => {
+                                                    shift_x += push_x * falloff;
+                                                    shift_y += push_y * falloff;
+                                                }
+                                            }
+                                        }
+                                        if shift_x == 0.0 && shift_y == 0.0 {
+                                            continue;
+                                        }
+                                        let sample_x =
+                                            (document_x - shift_x - src_origin_x_f) * inv_step;
+                                        let sample_y =
+                                            (document_y - shift_y - src_origin_y_f) * inv_step;
+                                        if sample_x < -1.0
+                                            || sample_y < -1.0
+                                            || sample_x > width_f
+                                            || sample_y > height_f
+                                        {
+                                            continue;
+                                        }
+                                        let x0 = sample_x.floor();
+                                        let y0 = sample_y.floor();
+                                        let fx = (sample_x - x0) as f32;
+                                        let fy = (sample_y - y0) as f32;
+                                        let x0i = (x0 as i64).clamp(0, src_w_max) as usize;
+                                        let y0i = (y0 as i64).clamp(0, src_h_max) as usize;
+                                        let x1i = (x0 as i64 + 1).clamp(0, src_w_max) as usize;
+                                        let y1i = (y0 as i64 + 1).clamp(0, src_h_max) as usize;
+                                        let i00 = (y0i * src_w_usize + x0i) * 4;
+                                        let i10 = (y0i * src_w_usize + x1i) * 4;
+                                        let i01 = (y1i * src_w_usize + x0i) * 4;
+                                        let i11 = (y1i * src_w_usize + x1i) * 4;
+                                        let p00 = &src_pixels[i00..i00 + 4];
+                                        let p10 = &src_pixels[i10..i10 + 4];
+                                        let p01 = &src_pixels[i01..i01 + 4];
+                                        let p11 = &src_pixels[i11..i11 + 4];
+                                        let mut out = [0.0f32; 4];
+                                        for c in 0..4 {
+                                            let top = p00[c] + (p10[c] - p00[c]) * fx;
+                                            let bottom = p01[c] + (p11[c] - p01[c]) * fx;
+                                            out[c] = top + (bottom - top) * fy;
+                                        }
+                                        if let (Some(clip), Some(pre)) = (clip_ref, pre_ref) {
+                                            let coverage = clip
+                                                .coverage(document_x + 0.5, document_y + 0.5)
+                                                .clamp(0.0, 1.0);
+                                            if coverage < 1.0 {
+                                                let previous =
+                                                    pre[pre_row_off + (x - start_x) as usize];
+                                                for c in 0..4 {
+                                                    out[c] = previous[c]
+                                                        + (out[c] - previous[c]) * coverage;
+                                                }
+                                            }
+                                        }
+                                        let di = x as usize * 4;
+                                        dst_row[di..di + 4].copy_from_slice(&out);
+                                    }
                                 }
-                                _ => layer_buffer.set_pixel(x, y, out),
-                            }
-                        }
-                    }
+                            };
+
+                        let dst_slice = &mut layer_buffer.pixels_mut()
+                            [start_y as usize * dst_row_len..end_y as usize * dst_row_len];
+                        process_band(0, span_h, dst_slice);
+                    });
                     continue;
                 }
                 Primitive::Unsupported { reason } => {

@@ -2988,6 +2988,70 @@ unsafe fn smudge_mix_u16_row_sse2(
     touched
 }
 
+/// Exact `div255(m_old * (255 - d) + target * d)` per byte for selection mask `LerpDeposit`.
+#[inline]
+pub fn lerp_deposit_u8_row(dst: &mut [u8], src: &[u8], target: u8) {
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if dst.len() >= 8 {
+            // SAFETY: SSE2 is baseline on x86_64; slice lengths match and bounds are checked.
+            unsafe { lerp_deposit_u8_row_sse2(dst, src, target) };
+            return;
+        }
+    }
+    lerp_deposit_u8_row_scalar(dst, src, target);
+}
+
+#[inline]
+fn lerp_deposit_u8_row_scalar(dst: &mut [u8], src: &[u8], target: u8) {
+    let t = u32::from(target);
+    for (m, &d_u8) in dst.iter_mut().zip(src.iter()) {
+        if d_u8 == 0 {
+            continue;
+        }
+        let d = u32::from(d_u8);
+        let x = u32::from(*m) * (255 - d) + t * d;
+        let x128 = x + 128;
+        *m = ((x128 + (x128 >> 8)) >> 8) as u8;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn lerp_deposit_u8_row_sse2(dst: &mut [u8], src: &[u8], target: u8) {
+    use std::arch::x86_64::*;
+
+    let n = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let s_ptr = src.as_ptr();
+    let v_zero = _mm_setzero_si128();
+    let v_255 = _mm_set1_epi16(255);
+    let v_128 = _mm_set1_epi16(128);
+    let v_target = _mm_set1_epi16(i16::from(target));
+
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let s8 = _mm_loadl_epi64(s_ptr.add(i) as *const __m128i);
+        // Fast skip if all 8 deposit bytes are zero
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(s8, v_zero)) & 0xff) != 0xff {
+            let d8 = _mm_loadl_epi64(d_ptr.add(i) as *const __m128i);
+            let s16 = _mm_unpacklo_epi8(s8, v_zero);
+            let d16 = _mm_unpacklo_epi8(d8, v_zero);
+            let inv = _mm_sub_epi16(v_255, s16);
+            // Max value: 255*255 + 128 = 65153; + (65153 >> 8) = 65407 <= 65535 (fits unsigned u16!)
+            let x = _mm_add_epi16(_mm_mullo_epi16(d16, inv), _mm_mullo_epi16(v_target, s16));
+            let x128 = _mm_add_epi16(x, v_128);
+            let res16 = _mm_srli_epi16(_mm_add_epi16(x128, _mm_srli_epi16(x128, 8)), 8);
+            let res8 = _mm_packus_epi16(res16, v_zero);
+            _mm_storel_epi64(d_ptr.add(i) as *mut __m128i, res8);
+        }
+        i += 8;
+    }
+    if i < n {
+        lerp_deposit_u8_row_scalar(&mut dst[i..], &src[i..], target);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3204,5 +3268,20 @@ mod tests {
         let t_scalar = smudge_mix_u16_row_scalar(&mut dst_scalar, &src, 0.6, 0.4);
         assert_eq!(t_simd, t_scalar);
         assert_eq!(dst_simd, dst_scalar);
+    }
+
+    #[test]
+    fn lerp_deposit_u8_row_matches_scalar_bitwise() {
+        let src: Vec<u8> = (0..=255u8).collect();
+        for target in [0u8, 127, 255] {
+            let mut dst_simd: Vec<u8> = (0..=255u8).rev().collect();
+            let mut dst_scalar = dst_simd.clone();
+            lerp_deposit_u8_row(&mut dst_simd, &src, target);
+            lerp_deposit_u8_row_scalar(&mut dst_scalar, &src, target);
+            assert_eq!(
+                dst_simd, dst_scalar,
+                "lerp_deposit mismatch for target={target}"
+            );
+        }
     }
 }

@@ -1305,12 +1305,15 @@ impl Buffer {
             height,
             self.step,
         );
-        for y in 0..height {
-            for x in 0..width {
-                let source_x = (first_x + x as i64) as u32;
-                let source_y = (first_y + y as i64) as u32;
-                out.set_pixel(x, y, self.pixel(source_x, source_y));
-            }
+        let row_floats = width as usize * 4;
+        let src_row_len = self.width as usize * 4;
+        let sx0 = first_x as usize * 4;
+        let sy0 = first_y as usize;
+        for y in 0..height as usize {
+            let src_off = (sy0 + y) * src_row_len + sx0;
+            let dst_off = y * row_floats;
+            out.pixels[dst_off..dst_off + row_floats]
+                .copy_from_slice(&self.pixels[src_off..src_off + row_floats]);
         }
         out
     }
