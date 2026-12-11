@@ -258,10 +258,8 @@ impl Thumb {
         let src_pixels = source.pixels();
         let src_row_len = src_w * 4;
         let encode_table = srgb_encode_u8_table();
-        let inv_content_w = 1.0 / content.w;
-        let inv_content_h = 1.0 / content.h;
-        let inv_src_doc_w = 1.0 / source_doc.w.max(1e-9);
-        let inv_src_doc_h = 1.0 / source_doc.h.max(1e-9);
+        let src_doc_w = source_doc.w.max(1e-9);
+        let src_doc_h = source_doc.h.max(1e-9);
         let src_wf = src_w as f64;
         let src_hf = src_h as f64;
         let thumb_size = self.size as usize;
@@ -270,17 +268,17 @@ impl Thumb {
         // Precompute source X range for every thumb_x column once.
         let mut col_ranges = vec![(0usize, 0usize); thumb_size];
         for (thumb_x, slot) in col_ranges.iter_mut().enumerate() {
-            let u0 = (thumb_x as f64 - content.x) * inv_content_w;
-            let u1 = ((thumb_x + 1) as f64 - content.x) * inv_content_w;
+            let u0 = (thumb_x as f64 - content.x) / content.w;
+            let u1 = ((thumb_x + 1) as f64 - content.x) / content.w;
             if u1 <= 0.0 || u0 >= 1.0 {
                 continue;
             }
             let doc_x0 = doc_size.x + u0.clamp(0.0, 1.0) * doc_size.w;
             let doc_x1 = doc_size.x + u1.clamp(0.0, 1.0) * doc_size.w;
-            let sx0 = (((doc_x0 - source_doc.x) * inv_src_doc_w).clamp(0.0, 1.0) * src_wf)
+            let sx0 = (((doc_x0 - source_doc.x) / src_doc_w).clamp(0.0, 1.0) * src_wf)
                 .floor()
                 .max(0.0) as usize;
-            let sx1 = (((doc_x1 - source_doc.x) * inv_src_doc_w).clamp(0.0, 1.0) * src_wf)
+            let sx1 = (((doc_x1 - source_doc.x) / src_doc_w).clamp(0.0, 1.0) * src_wf)
                 .ceil()
                 .max(1.0) as usize;
             let sx1_clamped = sx1.max(sx0 + 1).min(src_w);
@@ -307,17 +305,17 @@ impl Thumb {
             let stripe_rows = stripe_buf.len() / thumb_row_bytes;
             for ry in 0..stripe_rows {
                 let thumb_y = stripe_y0 + ry;
-                let v0 = (thumb_y as f64 - content.y) * inv_content_h;
-                let v1 = ((thumb_y + 1) as f64 - content.y) * inv_content_h;
+                let v0 = (thumb_y as f64 - content.y) / content.h;
+                let v1 = ((thumb_y + 1) as f64 - content.y) / content.h;
                 if v1 <= 0.0 || v0 >= 1.0 {
                     continue;
                 }
                 let doc_y0 = doc_size.y + v0.clamp(0.0, 1.0) * doc_size.h;
                 let doc_y1 = doc_size.y + v1.clamp(0.0, 1.0) * doc_size.h;
-                let sy0 = (((doc_y0 - source_doc.y) * inv_src_doc_h).clamp(0.0, 1.0) * src_hf)
+                let sy0 = (((doc_y0 - source_doc.y) / src_doc_h).clamp(0.0, 1.0) * src_hf)
                     .floor()
                     .max(0.0) as usize;
-                let sy1 = (((doc_y1 - source_doc.y) * inv_src_doc_h).clamp(0.0, 1.0) * src_hf)
+                let sy1 = (((doc_y1 - source_doc.y) / src_doc_h).clamp(0.0, 1.0) * src_hf)
                     .ceil()
                     .max(1.0) as usize;
                 let sy1_clamped = sy1.max(sy0 + 1).min(src_h);
