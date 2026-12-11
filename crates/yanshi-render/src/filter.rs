@@ -1617,17 +1617,19 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
         return;
     }
     box_blur(&mut highlights, radius.clamp(1, 64), 2);
-    for (dst, bloom) in buffer
-        .pixels_mut()
-        .chunks_exact_mut(4)
-        .zip(highlights.pixels().chunks_exact(4))
-    {
-        let alpha = (dst[3] + bloom[3] * intensity).clamp(0.0, 1.0);
-        dst[0] = (dst[0] + bloom[0] * intensity).clamp(0.0, alpha);
-        dst[1] = (dst[1] + bloom[1] * intensity).clamp(0.0, alpha);
-        dst[2] = (dst[2] + bloom[2] * intensity).clamp(0.0, alpha);
-        dst[3] = alpha;
-    }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    let row_len = w * 4;
+    let bloom_pixels = highlights.pixels();
+    parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        let bloom_band = &bloom_pixels[y0 * row_len..y0 * row_len + band.len()];
+        for (dst, bloom) in band.chunks_exact_mut(4).zip(bloom_band.chunks_exact(4)) {
+            let alpha = (dst[3] + bloom[3] * intensity).clamp(0.0, 1.0);
+            dst[0] = (dst[0] + bloom[0] * intensity).clamp(0.0, alpha);
+            dst[1] = (dst[1] + bloom[1] * intensity).clamp(0.0, alpha);
+            dst[2] = (dst[2] + bloom[2] * intensity).clamp(0.0, alpha);
+            dst[3] = alpha;
+        }
+    });
     GLOW_SCRATCH.with(|cell| *cell.borrow_mut() = highlights.into_pixels());
 }
 
@@ -1716,24 +1718,25 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
     )
     .expect("high_pass scratch len");
     box_blur(&mut blurred, radius.clamp(1, 32), 2);
-    for (dst, low) in buffer
-        .pixels_mut()
-        .chunks_exact_mut(4)
-        .zip(blurred.pixels().chunks_exact(4))
-    {
-        let a = dst[3];
-        if a <= 0.0 {
-            continue;
+    let row_len = w * 4;
+    let low_pixels = blurred.pixels();
+    parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        let low_band = &low_pixels[y0 * row_len..y0 * row_len + band.len()];
+        for (dst, low) in band.chunks_exact_mut(4).zip(low_band.chunks_exact(4)) {
+            let a = dst[3];
+            if a <= 0.0 {
+                continue;
+            }
+            let inv_a = 1.0 / a;
+            let low_a = low[3].max(1e-6);
+            let inv_la = 1.0 / low_a;
+            for c in 0..3 {
+                let s = dst[c] * inv_a;
+                let l = low[c] * inv_la;
+                dst[c] = (0.5 + (s - l)).clamp(0.0, 1.0) * a;
+            }
         }
-        let inv_a = 1.0 / a;
-        let low_a = low[3].max(1e-6);
-        let inv_la = 1.0 / low_a;
-        for c in 0..3 {
-            let s = dst[c] * inv_a;
-            let l = low[c] * inv_la;
-            dst[c] = (0.5 + (s - l)).clamp(0.0, 1.0) * a;
-        }
-    }
+    });
     HIGH_PASS_SCRATCH.with(|cell| *cell.borrow_mut() = blurred.into_pixels());
 }
 
@@ -1849,20 +1852,22 @@ pub fn clarity(buffer: &mut Buffer, amount: f32, radius: u32) {
     )
     .expect("clarity scratch len");
     box_blur(&mut blurred, radius.clamp(2, 64), 2);
-    for (dst, low) in buffer
-        .pixels_mut()
-        .chunks_exact_mut(4)
-        .zip(blurred.pixels().chunks_exact(4))
-    {
-        let alpha = dst[3];
-        let max_c = alpha.max(0.0);
-        let luma = (LUMA[0] * dst[0] + LUMA[1] * dst[1] + LUMA[2] * dst[2]).clamp(0.0, 1.0);
-        let centered = 2.0 * luma - 1.0;
-        let weight = amount * (1.0 - centered * centered).clamp(0.0, 1.0);
-        dst[0] = (dst[0] + weight * (dst[0] - low[0])).clamp(0.0, max_c);
-        dst[1] = (dst[1] + weight * (dst[1] - low[1])).clamp(0.0, max_c);
-        dst[2] = (dst[2] + weight * (dst[2] - low[2])).clamp(0.0, max_c);
-    }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    let row_len = w * 4;
+    let low_pixels = blurred.pixels();
+    parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        let low_band = &low_pixels[y0 * row_len..y0 * row_len + band.len()];
+        for (dst, low) in band.chunks_exact_mut(4).zip(low_band.chunks_exact(4)) {
+            let alpha = dst[3];
+            let max_c = alpha.max(0.0);
+            let luma = (LUMA[0] * dst[0] + LUMA[1] * dst[1] + LUMA[2] * dst[2]).clamp(0.0, 1.0);
+            let centered = 2.0 * luma - 1.0;
+            let weight = amount * (1.0 - centered * centered).clamp(0.0, 1.0);
+            dst[0] = (dst[0] + weight * (dst[0] - low[0])).clamp(0.0, max_c);
+            dst[1] = (dst[1] + weight * (dst[1] - low[1])).clamp(0.0, max_c);
+            dst[2] = (dst[2] + weight * (dst[2] - low[2])).clamp(0.0, max_c);
+        }
+    });
     CLARITY_SCRATCH.with(|cell| *cell.borrow_mut() = blurred.into_pixels());
 }
 
