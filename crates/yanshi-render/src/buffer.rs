@@ -685,6 +685,9 @@ impl Buffer {
         opacity: f32,
     ) {
         let factor = opacity.clamp(0.0, 1.0);
+        if factor <= 0.0 {
+            return;
+        }
         if self.step > 1 {
             self.blit_rgba8_strided(x, y, width, height, rgba8, factor);
             return;
@@ -697,6 +700,86 @@ impl Buffer {
             return;
         }
         let decode_table = crate::color::srgb_decode_table();
+        let max_src_index = ((row_end - 1) * width as i64 + (col_end - 1)) as usize * 4 + 3;
+        if max_src_index < rgba8.len() {
+            let cols = (col_end - col_start) as usize;
+            let rows = (row_end - row_start) as usize;
+            let src_w = width as usize;
+            let dst_w = self.width as usize;
+            let dst_row_len = dst_w * 4;
+            let dst_x0 = (x + col_start - self.origin_x) as usize;
+            let dst_y0 = (y + row_start - self.origin_y) as usize;
+            let src_x0 = col_start as usize;
+            let src_y0 = row_start as usize;
+            let full_opacity = factor >= 1.0;
+
+            let blit_band = |rel_y: usize, dst_band: &mut [f32]| {
+                let band_rows = dst_band.len() / dst_row_len;
+                for r in 0..band_rows {
+                    let sy = src_y0 + rel_y + r;
+                    let src_start = (sy * src_w + src_x0) * 4;
+                    let dst_start = r * dst_row_len + dst_x0 * 4;
+                    let src_row = &rgba8[src_start..src_start + cols * 4];
+                    let dst_row = &mut dst_band[dst_start..dst_start + cols * 4];
+                    for (d, s) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+                        let a_u8 = s[3];
+                        if a_u8 == 0 {
+                            continue;
+                        }
+                        if a_u8 == 255 && full_opacity {
+                            d[0] = decode_table[s[0] as usize];
+                            d[1] = decode_table[s[1] as usize];
+                            d[2] = decode_table[s[2] as usize];
+                            d[3] = 1.0;
+                            continue;
+                        }
+                        let pixel = crate::color::u8x4_to_linear_premul_with_table(
+                            decode_table,
+                            [s[0], s[1], s[2], a_u8],
+                        );
+                        let p0 = pixel[0] * factor;
+                        let p1 = pixel[1] * factor;
+                        let p2 = pixel[2] * factor;
+                        let p3 = pixel[3] * factor;
+                        let inv = 1.0 - p3;
+                        d[0] = p0 + d[0] * inv;
+                        d[1] = p1 + d[1] * inv;
+                        d[2] = p2 + d[2] * inv;
+                        d[3] = p3 + d[3] * inv;
+                    }
+                }
+            };
+
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && cols * rows >= crate::rows::PARALLEL_MIN_PIXELS {
+                    let bands = crate::rows::split_bands(rows as u32, workers);
+                    if bands.len() > 1 {
+                        let mut rest =
+                            &mut self.pixels[dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len];
+                        let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                        for (rel_y, band_rows) in &bands {
+                            let (head, tail) = rest.split_at_mut(*band_rows as usize * dst_row_len);
+                            jobs.push((*rel_y as usize, head));
+                            rest = tail;
+                        }
+                        let work_ref = &blit_band;
+                        std::thread::scope(|scope| {
+                            for (rel_y, dst_band) in jobs {
+                                scope.spawn(move || work_ref(rel_y, dst_band));
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
+            blit_band(
+                0,
+                &mut self.pixels[dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len],
+            );
+            return;
+        }
         for row in row_start..row_end {
             for col in col_start..col_end {
                 let index = ((row * width as i64 + col) * 4) as usize;
@@ -731,6 +814,9 @@ impl Buffer {
         opacity: f32,
     ) {
         let factor = opacity.clamp(0.0, 1.0);
+        if factor <= 0.0 {
+            return;
+        }
         if self.step > 1 {
             self.blit_linear_strided(x, y, width, height, rgb_linear, factor);
             return;
@@ -740,6 +826,76 @@ impl Buffer {
         let col_end = (self.origin_x + self.width as i64 - x).min(width as i64);
         let row_end = (self.origin_y + self.height as i64 - y).min(height as i64);
         if col_end <= col_start || row_end <= row_start {
+            return;
+        }
+        let max_src_index = ((row_end - 1) * width as i64 + (col_end - 1)) as usize * 3 + 2;
+        if max_src_index < rgb_linear.len() {
+            let cols = (col_end - col_start) as usize;
+            let rows = (row_end - row_start) as usize;
+            let src_w = width as usize;
+            let dst_w = self.width as usize;
+            let dst_row_len = dst_w * 4;
+            let dst_x0 = (x + col_start - self.origin_x) as usize;
+            let dst_y0 = (y + row_start - self.origin_y) as usize;
+            let src_x0 = col_start as usize;
+            let src_y0 = row_start as usize;
+            let full_opacity = factor >= 1.0;
+            let inv = 1.0 - factor;
+
+            let blit_band = |rel_y: usize, dst_band: &mut [f32]| {
+                let band_rows = dst_band.len() / dst_row_len;
+                for r in 0..band_rows {
+                    let sy = src_y0 + rel_y + r;
+                    let src_start = (sy * src_w + src_x0) * 3;
+                    let dst_start = r * dst_row_len + dst_x0 * 4;
+                    let src_row = &rgb_linear[src_start..src_start + cols * 3];
+                    let dst_row = &mut dst_band[dst_start..dst_start + cols * 4];
+                    if full_opacity {
+                        for (d, s) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(3)) {
+                            d[0] = s[0];
+                            d[1] = s[1];
+                            d[2] = s[2];
+                            d[3] = 1.0;
+                        }
+                    } else {
+                        for (d, s) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(3)) {
+                            d[0] = s[0] * factor + d[0] * inv;
+                            d[1] = s[1] * factor + d[1] * inv;
+                            d[2] = s[2] * factor + d[2] * inv;
+                            d[3] = factor + d[3] * inv;
+                        }
+                    }
+                }
+            };
+
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && cols * rows >= crate::rows::PARALLEL_MIN_PIXELS {
+                    let bands = crate::rows::split_bands(rows as u32, workers);
+                    if bands.len() > 1 {
+                        let mut rest =
+                            &mut self.pixels[dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len];
+                        let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                        for (rel_y, band_rows) in &bands {
+                            let (head, tail) = rest.split_at_mut(*band_rows as usize * dst_row_len);
+                            jobs.push((*rel_y as usize, head));
+                            rest = tail;
+                        }
+                        let work_ref = &blit_band;
+                        std::thread::scope(|scope| {
+                            for (rel_y, dst_band) in jobs {
+                                scope.spawn(move || work_ref(rel_y, dst_band));
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
+            blit_band(
+                0,
+                &mut self.pixels[dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len],
+            );
             return;
         }
         for row in row_start..row_end {
@@ -1239,21 +1395,68 @@ impl Buffer {
 
     /// **★ 只保留 alpha，RGB 清零 ✗ ★**（**蒙版语义 ✓）
     pub fn keep_alpha_only(&mut self) {
-        for chunk in self.pixels.chunks_exact_mut(4) {
-            chunk[0] = 0.0;
-            chunk[1] = 0.0;
-            chunk[2] = 0.0;
+        let pixels = (self.width as usize) * (self.height as usize);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && pixels >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(self.height, workers);
+                if bands.len() > 1 {
+                    let row_len = self.width as usize * 4;
+                    let mut rest = self.pixels.as_mut_slice();
+                    let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
+                    for &(_, band_rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(band_rows as usize * row_len);
+                        jobs.push(head);
+                        rest = tail;
+                    }
+                    std::thread::scope(|scope| {
+                        for band in jobs {
+                            scope.spawn(move || crate::simd::keep_alpha_only_slice(band));
+                        }
+                    });
+                    return;
+                }
+            }
         }
+        crate::simd::keep_alpha_only_slice(&mut self.pixels);
     }
 
     /// 乘以 alpha 系数（蒙版、图层不透明度）。
     pub fn multiply_alpha(&mut self, factor: f32) {
         let factor = factor.clamp(0.0, 1.0);
-        for chunk in self.pixels.chunks_exact_mut(4) {
-            for value in chunk.iter_mut() {
-                *value *= factor;
+        if factor >= 1.0 {
+            return;
+        }
+        if factor <= 0.0 {
+            self.pixels.fill(0.0);
+            return;
+        }
+        let pixels = (self.width as usize) * (self.height as usize);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && pixels >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(self.height, workers);
+                if bands.len() > 1 {
+                    let row_len = self.width as usize * 4;
+                    let mut rest = self.pixels.as_mut_slice();
+                    let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
+                    for &(_, band_rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(band_rows as usize * row_len);
+                        jobs.push(head);
+                        rest = tail;
+                    }
+                    std::thread::scope(|scope| {
+                        for band in jobs {
+                            scope.spawn(move || crate::simd::scale_in_place(band, factor));
+                        }
+                    });
+                    return;
+                }
             }
         }
+        crate::simd::scale_in_place(&mut self.pixels, factor);
     }
 
     /// 用另一缓冲区的 alpha 乘以自身（剪贴蒙版、图层蒙版）。
@@ -1265,17 +1468,106 @@ impl Buffer {
             && self.step == mask.step;
         let mask_w = mask.width as usize;
         if same_origin_and_size {
-            for (dst_px, mask_px) in self
-                .pixels
-                .chunks_exact_mut(4)
-                .zip(mask.pixels.chunks_exact(4))
+            let pixels = (self.width as usize) * (self.height as usize);
+            #[cfg(not(target_arch = "wasm32"))]
             {
-                let alpha = mask_px[3];
-                for value in dst_px.iter_mut() {
-                    *value *= alpha;
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && pixels >= crate::rows::PARALLEL_MIN_PIXELS {
+                    let bands = crate::rows::split_bands(self.height, workers);
+                    if bands.len() > 1 {
+                        let row_len = self.width as usize * 4;
+                        let mut rest_dst = self.pixels.as_mut_slice();
+                        let mut rest_mask = mask.pixels.as_slice();
+                        let mut jobs: Vec<(&mut [f32], &[f32])> = Vec::with_capacity(bands.len());
+                        for &(_, band_rows) in &bands {
+                            let len = band_rows as usize * row_len;
+                            let (dh, dt) = rest_dst.split_at_mut(len);
+                            let (mh, mt) = rest_mask.split_at(len);
+                            jobs.push((dh, mh));
+                            rest_dst = dt;
+                            rest_mask = mt;
+                        }
+                        std::thread::scope(|scope| {
+                            for (db, mb) in jobs {
+                                scope.spawn(move || crate::simd::multiply_alpha_row(db, mb));
+                            }
+                        });
+                        return;
+                    }
                 }
             }
+            crate::simd::multiply_alpha_row(&mut self.pixels, &mask.pixels);
             return;
+        }
+        if self.step == mask.step {
+            let step = self.step as i64;
+            let dx = mask.origin_x - self.origin_x;
+            let dy = mask.origin_y - self.origin_y;
+            if dx % step == 0 && dy % step == 0 {
+                let off_x = dx / step;
+                let off_y = dy / step;
+                let dst_w = self.width as usize;
+                let dst_h = self.height as usize;
+                let dst_row_len = dst_w * 4;
+                let mask_pixels = &mask.pixels;
+                let x_lo = off_x.max(0).min(self.width as i64) as usize;
+                let x_hi = (off_x + mask.width as i64).clamp(0, self.width as i64) as usize;
+                let mask_x0 = (x_lo as i64 - off_x) as usize;
+                let overlap_floats = x_hi.saturating_sub(x_lo) * 4;
+                let mask_h = mask.height as i64;
+
+                let process_band = |y0: usize, dst_band: &mut [f32]| {
+                    let band_rows = dst_band.len() / dst_row_len;
+                    for r in 0..band_rows {
+                        let y = (y0 + r) as i64;
+                        let my = y - off_y;
+                        let row = &mut dst_band[r * dst_row_len..(r + 1) * dst_row_len];
+                        if my < 0 || my >= mask_h || overlap_floats == 0 {
+                            row.fill(0.0);
+                            continue;
+                        }
+                        if x_lo > 0 {
+                            row[..x_lo * 4].fill(0.0);
+                        }
+                        if x_hi < dst_w {
+                            row[x_hi * 4..].fill(0.0);
+                        }
+                        let mask_start = (my as usize * mask_w + mask_x0) * 4;
+                        crate::simd::multiply_alpha_row(
+                            &mut row[x_lo * 4..x_lo * 4 + overlap_floats],
+                            &mask_pixels[mask_start..mask_start + overlap_floats],
+                        );
+                    }
+                };
+
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                    if workers > 1 && dst_w * dst_h >= crate::rows::PARALLEL_MIN_PIXELS {
+                        let bands = crate::rows::split_bands(self.height, workers);
+                        if bands.len() > 1 {
+                            let mut rest = self.pixels.as_mut_slice();
+                            let mut jobs: Vec<(usize, &mut [f32])> =
+                                Vec::with_capacity(bands.len());
+                            for (rel_y, band_rows) in &bands {
+                                let (head, tail) =
+                                    rest.split_at_mut(*band_rows as usize * dst_row_len);
+                                jobs.push((*rel_y as usize, head));
+                                rest = tail;
+                            }
+                            let work_ref = &process_band;
+                            std::thread::scope(|scope| {
+                                for (rel_y, db) in jobs {
+                                    scope.spawn(move || work_ref(rel_y, db));
+                                }
+                            });
+                            return;
+                        }
+                    }
+                }
+                process_band(0, &mut self.pixels);
+                return;
+            }
         }
         for y in 0..self.height {
             let doc_y = self.origin_y + y as i64 * self.step as i64;

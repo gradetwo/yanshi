@@ -923,6 +923,161 @@ unsafe fn composite_fast_blend_row_avx2(
     }
 }
 
+/// In-place contiguous slice scale: `dst[i] *= weight`.
+#[inline]
+pub fn scale_in_place(dst: &mut [f32], weight: f32) {
+    if dst.is_empty() || weight == 1.0 {
+        return;
+    }
+    if weight == 0.0 {
+        dst.fill(0.0);
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed.
+            unsafe { scale_in_place_avx2(dst, weight) };
+            return;
+        }
+    }
+    for v in dst.iter_mut() {
+        *v *= weight;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scale_in_place_avx2(dst: &mut [f32], weight: f32) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let vw = _mm256_set1_ps(weight);
+    let ptr = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let a0 = _mm256_loadu_ps(ptr.add(i));
+        let a1 = _mm256_loadu_ps(ptr.add(i + 8));
+        _mm256_storeu_ps(ptr.add(i), _mm256_mul_ps(a0, vw));
+        _mm256_storeu_ps(ptr.add(i + 8), _mm256_mul_ps(a1, vw));
+        i += 16;
+    }
+    while i + 8 <= len {
+        let a0 = _mm256_loadu_ps(ptr.add(i));
+        _mm256_storeu_ps(ptr.add(i), _mm256_mul_ps(a0, vw));
+        i += 8;
+    }
+    for v in &mut dst[i..] {
+        *v *= weight;
+    }
+}
+
+/// Premultiplied RGBA row mask multiply: for each pixel, `dst[0..4] *= mask[3]`.
+#[inline]
+pub fn multiply_alpha_row(dst: &mut [f32], mask: &[f32]) {
+    debug_assert_eq!(dst.len(), mask.len());
+    debug_assert_eq!(dst.len() % 4, 0);
+    if dst.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slices have identical lengths.
+            unsafe { multiply_alpha_row_avx2(dst, mask) };
+            return;
+        }
+    }
+    multiply_alpha_row_scalar(dst, mask);
+}
+
+#[inline]
+fn multiply_alpha_row_scalar(dst: &mut [f32], mask: &[f32]) {
+    for (d, m) in dst.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+        let a = m[3];
+        d[0] *= a;
+        d[1] *= a;
+        d[2] *= a;
+        d[3] *= a;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn multiply_alpha_row_avx2(dst: &mut [f32], mask: &[f32]) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let dptr = dst.as_mut_ptr();
+    let mptr = mask.as_ptr();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let m0 = _mm256_loadu_ps(mptr.add(i));
+        let m1 = _mm256_loadu_ps(mptr.add(i + 8));
+        let a0 = _mm256_permute_ps(m0, 0xFF);
+        let a1 = _mm256_permute_ps(m1, 0xFF);
+        let d0 = _mm256_loadu_ps(dptr.add(i));
+        let d1 = _mm256_loadu_ps(dptr.add(i + 8));
+        _mm256_storeu_ps(dptr.add(i), _mm256_mul_ps(d0, a0));
+        _mm256_storeu_ps(dptr.add(i + 8), _mm256_mul_ps(d1, a1));
+        i += 16;
+    }
+    while i + 8 <= len {
+        let m0 = _mm256_loadu_ps(mptr.add(i));
+        let a0 = _mm256_permute_ps(m0, 0xFF);
+        let d0 = _mm256_loadu_ps(dptr.add(i));
+        _mm256_storeu_ps(dptr.add(i), _mm256_mul_ps(d0, a0));
+        i += 8;
+    }
+    if i < len {
+        multiply_alpha_row_scalar(&mut dst[i..], &mask[i..]);
+    }
+}
+
+/// Zero RGB channels while preserving alpha across an RGBA `f32` slice.
+#[inline]
+pub fn keep_alpha_only_slice(dst: &mut [f32]) {
+    debug_assert_eq!(dst.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed.
+            unsafe { keep_alpha_only_slice_avx2(dst) };
+            return;
+        }
+    }
+    for chunk in dst.chunks_exact_mut(4) {
+        chunk[0] = 0.0;
+        chunk[1] = 0.0;
+        chunk[2] = 0.0;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn keep_alpha_only_slice_avx2(dst: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let ptr = dst.as_mut_ptr();
+    let zero = _mm256_setzero_ps();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let d0 = _mm256_loadu_ps(ptr.add(i));
+        let d1 = _mm256_loadu_ps(ptr.add(i + 8));
+        _mm256_storeu_ps(ptr.add(i), _mm256_blend_ps::<0x88>(zero, d0));
+        _mm256_storeu_ps(ptr.add(i + 8), _mm256_blend_ps::<0x88>(zero, d1));
+        i += 16;
+    }
+    while i + 8 <= len {
+        let d0 = _mm256_loadu_ps(ptr.add(i));
+        _mm256_storeu_ps(ptr.add(i), _mm256_blend_ps::<0x88>(zero, d0));
+        i += 8;
+    }
+    for chunk in dst[i..].chunks_exact_mut(4) {
+        chunk[0] = 0.0;
+        chunk[1] = 0.0;
+        chunk[2] = 0.0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1022,5 +1177,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn alpha_and_scale_simd_kernels_match_scalar_bitwise() {
+        let mask: Vec<f32> = (0..19 * 4).map(|i| (i as f32 * 0.013) % 1.0).collect();
+        let init: Vec<f32> = (0..19 * 4)
+            .map(|i| ((i * 5) as f32 * 0.017) % 1.0)
+            .collect();
+
+        let mut got_mul = init.clone();
+        let mut exp_mul = init.clone();
+        multiply_alpha_row(&mut got_mul, &mask);
+        multiply_alpha_row_scalar(&mut exp_mul, &mask);
+        assert_eq!(got_mul, exp_mul);
+
+        let mut got_scale = init.clone();
+        let mut exp_scale = init.clone();
+        scale_in_place(&mut got_scale, 0.375);
+        for v in &mut exp_scale {
+            *v *= 0.375;
+        }
+        assert_eq!(got_scale, exp_scale);
+
+        let mut got_alpha = init.clone();
+        let mut exp_alpha = init;
+        keep_alpha_only_slice(&mut got_alpha);
+        for c in exp_alpha.chunks_exact_mut(4) {
+            c[0] = 0.0;
+            c[1] = 0.0;
+            c[2] = 0.0;
+        }
+        assert_eq!(got_alpha, exp_alpha);
     }
 }
