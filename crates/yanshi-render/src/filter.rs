@@ -490,15 +490,9 @@ pub fn black_and_white(
 
 /// **通道混合器**：`out_i = Σ_j M[i][j]·in_j + K[i]`，输出钳制 [0,1]。
 pub fn channel_mixer(buffer: &mut Buffer, matrix: [[f32; 3]; 3], constants: [f32; 3]) {
-    for_each_straight_color(buffer, |color| {
-        let input = *color;
-        for (index, slot) in color.iter_mut().enumerate() {
-            *slot = (matrix[index][0] * input[0]
-                + matrix[index][1] * input[1]
-                + matrix[index][2] * input[2]
-                + constants[index])
-                .clamp(0.0, 1.0);
-        }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::channel_mixer_row(band, matrix, constants);
     });
 }
 
@@ -951,13 +945,11 @@ pub fn brightness_contrast(buffer: &mut Buffer, brightness: f32, contrast: f32) 
     if brightness == 0.0 && contrast == 1.0 {
         return;
     }
-    let enc_lut = srgb_encode_table();
-    let dec_lut = srgb_decode_f32_table();
     let b_shift = brightness * 0.5 - 0.5;
     let map_exact = |v: f32| -> f32 {
-        let d = srgb_encode_extended_fast_with_table(enc_lut, v);
+        let d = crate::color::srgb_encode_extended(v);
         let shifted = (d + b_shift) * contrast + 0.5;
-        srgb_decode_extended_fast_with_table(dec_lut, shifted)
+        crate::color::srgb_decode_extended(shifted)
     };
     let lut: [f32; SRGB_ENCODE_LUT_SIZE] =
         std::array::from_fn(|i| map_exact(i as f32 * (1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32)));
@@ -990,26 +982,21 @@ pub fn brightness_contrast(buffer: &mut Buffer, brightness: f32, contrast: f32) 
 
 /// 饱和度（`amount`：0 = 灰度，1 = 不变，>1 增强）。
 pub fn saturation(buffer: &mut Buffer, amount: f32) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let amount = amount.max(0.0);
     if amount == 1.0 {
         return;
     }
-    for_each_straight_color(buffer, |color| {
-        let luma = LUMA[0] * color[0] + LUMA[1] * color[1] + LUMA[2] * color[2];
-        let base = luma * (1.0 - amount);
-        color[0] = (base + color[0] * amount).clamp(0.0, 1.0);
-        color[1] = (base + color[1] * amount).clamp(0.0, 1.0);
-        color[2] = (base + color[2] * amount).clamp(0.0, 1.0);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::saturation_row(band, amount);
     });
 }
 
 /// 反相（在线性光空间取补）。
 pub fn invert(buffer: &mut Buffer) {
-    for_each_straight_color(buffer, |color| {
-        color[0] = 1.0 - color[0];
-        color[1] = 1.0 - color[1];
-        color[2] = 1.0 - color[2];
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::invert_rgb_row(band);
     });
 }
 
@@ -1056,26 +1043,13 @@ pub fn levels(buffer: &mut Buffer, black: f32, white: f32, gamma: f32) {
 
 /// 自然饱和度：**低饱和**像素提升更强，高饱和像素几乎不动（避免过饱和与色偏）。
 pub fn vibrance(buffer: &mut Buffer, amount: f32) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let amount = amount.clamp(0.0, 2.0);
     if amount <= 0.0 {
         return;
     }
-    for_each_straight_color(buffer, |color| {
-        let max = color[0].max(color[1]).max(color[2]);
-        let min = color[0].min(color[1]).min(color[2]);
-        let saturation = if max <= 0.0 {
-            0.0
-        } else {
-            ((max - min) / max).clamp(0.0, 1.0)
-        };
-        let k = amount * (1.0 - saturation);
-        let luma = LUMA[0] * color[0] + LUMA[1] * color[1] + LUMA[2] * color[2];
-        let kp1 = 1.0 + k;
-        let offset = -luma * k;
-        color[0] = (color[0] * kp1 + offset).clamp(0.0, 1.0);
-        color[1] = (color[1] * kp1 + offset).clamp(0.0, 1.0);
-        color[2] = (color[2] * kp1 + offset).clamp(0.0, 1.0);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::vibrance_row(band, amount);
     });
 }
 
@@ -1216,11 +1190,13 @@ pub fn red_eye(buffer: &mut Buffer, strength: f32, threshold: f32) {
     if strength <= 0.0 {
         return;
     }
+    let inv_threshold = 1.0 / threshold;
     for_each_straight_color(buffer, |color| {
         let (r, g, b) = (color[0], color[1], color[2]);
-        let redness = r / (g + b + 1e-4);
-        let weight = ((redness - threshold) / threshold).clamp(0.0, 1.0);
-        if weight > 0.0 {
+        let denom = g + b + 1e-4;
+        if r > threshold * denom {
+            let redness = r / denom;
+            let weight = ((redness - threshold) * inv_threshold).min(1.0);
             color[0] = r + strength * weight * (g.max(b) - r);
         }
     });
@@ -1431,10 +1407,9 @@ pub fn exposure(buffer: &mut Buffer, ev: f32) {
         return;
     }
     let factor = libm::powf(2.0, ev);
-    for_each_straight_color(buffer, |color| {
-        color[0] = (color[0] * factor).clamp(0.0, 1.0);
-        color[1] = (color[1] * factor).clamp(0.0, 1.0);
-        color[2] = (color[2] * factor).clamp(0.0, 1.0);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::scale_rgb_clamp_row(band, [factor, factor, factor]);
     });
 }
 
@@ -1450,10 +1425,9 @@ pub fn white_balance(buffer: &mut Buffer, temperature: f32, tint: f32) {
     let r_mul = 1.0 + warm + magenta;
     let g_mul = 1.0 - magenta;
     let b_mul = 1.0 - warm + magenta;
-    for_each_straight_color(buffer, |color| {
-        color[0] = (color[0] * r_mul).clamp(0.0, 1.0);
-        color[1] = (color[1] * g_mul).clamp(0.0, 1.0);
-        color[2] = (color[2] * b_mul).clamp(0.0, 1.0);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::scale_rgb_clamp_row(band, [r_mul, g_mul, b_mul]);
     });
 }
 
@@ -3252,31 +3226,69 @@ fn guided_filter_self(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32) 
 
 fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32, blend: f32) {
     let n = (w * h) as usize;
-    let mut mean_i = y.to_vec();
-    let mut mean_ii: Vec<f32> = y.iter().map(|&v| v * v).collect();
-
-    #[allow(unused_mut, unused_assignments)]
-    let mut did_par_mean = false;
-    #[cfg(not(target_arch = "wasm32"))]
-    if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
-        std::thread::scope(|scope| {
-            let h1 = scope.spawn(|| box_blur_scalar(&mut mean_i, w, h, radius));
-            box_blur_scalar(&mut mean_ii, w, h, radius);
-            let _ = h1.join();
-        });
-        did_par_mean = true;
+    thread_local! {
+        static GUIDED_FILTER_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    if !did_par_mean {
-        box_blur_scalar(&mut mean_i, w, h, radius);
-        box_blur_scalar(&mut mean_ii, w, h, radius);
+    let mut scratch = GUIDED_FILTER_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    scratch.clear();
+    scratch.resize(n * 2, 0.0);
+    struct GuidedScratchGuard(Vec<f32>);
+    impl Drop for GuidedScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                GUIDED_FILTER_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
     }
+    let mut scratch_guard = GuidedScratchGuard(scratch);
+    let (mean_i, mean_ii) = scratch_guard.0.split_at_mut(n);
 
-    // Reuse mean_ii in-place for `a` and mean_i in-place for `b` (saves 2 full-frame allocations).
     #[allow(unused_mut, unused_assignments)]
     let mut gf_workers = 1usize;
     #[cfg(not(target_arch = "wasm32"))]
     if n >= crate::rows::PARALLEL_MIN_PIXELS {
         gf_workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+    }
+
+    if gf_workers > 1 {
+        let chunk = n.div_ceil(gf_workers);
+        std::thread::scope(|scope| {
+            for ((yc, mi_c), mii_c) in y
+                .chunks(chunk)
+                .zip(mean_i.chunks_mut(chunk))
+                .zip(mean_ii.chunks_mut(chunk))
+            {
+                scope.spawn(move || {
+                    for ((&v, mi), mii) in yc.iter().zip(mi_c.iter_mut()).zip(mii_c.iter_mut()) {
+                        *mi = v;
+                        *mii = v * v;
+                    }
+                });
+            }
+        });
+    } else {
+        for ((&v, mi), mii) in y.iter().zip(mean_i.iter_mut()).zip(mean_ii.iter_mut()) {
+            *mi = v;
+            *mii = v * v;
+        }
+    }
+
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_par_mean = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    if gf_workers > 1 {
+        std::thread::scope(|scope| {
+            let h1 = scope.spawn(|| box_blur_scalar(mean_i, w, h, radius));
+            box_blur_scalar(mean_ii, w, h, radius);
+            let _ = h1.join();
+        });
+        did_par_mean = true;
+    }
+    if !did_par_mean {
+        box_blur_scalar(mean_i, w, h, radius);
+        box_blur_scalar(mean_ii, w, h, radius);
     }
 
     if gf_workers > 1 {
@@ -3303,8 +3315,8 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
             *mi = m * (1.0 - a_val);
         }
     }
-    let a = &mut mean_ii;
-    let b = &mut mean_i;
+    let a = mean_ii;
+    let b = mean_i;
 
     #[allow(unused_mut, unused_assignments)]
     let mut did_par_ab = false;
@@ -3850,17 +3862,33 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
     }
     let (w, h) = (width as usize, height as usize);
     let row_len = w * 4;
-    let mut buffer = Buffer::new(0, 0, width, height);
+    thread_local! {
+        static GAUSS_RGBA8_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut scratch = GAUSS_RGBA8_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if scratch.len() != count * 4 {
+        scratch.resize(count * 4, 0.0);
+    }
+    let mut buffer = Buffer::from_f32_vec(0, 0, width, height, scratch)
+        .expect("gaussian_blur_rgba8 scratch len");
     const INV255: f32 = 1.0 / 255.0;
     parallel_row_bands(buffer.pixels_mut(), w, h, |rel_y, dst_band| {
         let src_band = &pixels[rel_y * row_len..rel_y * row_len + dst_band.len()];
         for (s, d) in src_band.chunks_exact(4).zip(dst_band.chunks_exact_mut(4)) {
-            let a = f32::from(s[3]) * INV255;
-            let k = a * INV255;
-            d[0] = f32::from(s[0]) * k;
-            d[1] = f32::from(s[1]) * k;
-            d[2] = f32::from(s[2]) * k;
-            d[3] = a;
+            let a_u8 = s[3];
+            if a_u8 == 255 {
+                d[0] = f32::from(s[0]) * INV255;
+                d[1] = f32::from(s[1]) * INV255;
+                d[2] = f32::from(s[2]) * INV255;
+                d[3] = 1.0;
+            } else {
+                let a = f32::from(a_u8) * INV255;
+                let k = a * INV255;
+                d[0] = f32::from(s[0]) * k;
+                d[1] = f32::from(s[1]) * k;
+                d[2] = f32::from(s[2]) * k;
+                d[3] = a;
+            }
         }
     });
     gaussian_blur(&mut buffer, sigma);
@@ -3870,12 +3898,17 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
         let src_band = &src_f32[row_start * row_len..(row_start + rows) * row_len];
         for (s, d) in src_band.chunks_exact(4).zip(dst_band.chunks_exact_mut(4)) {
             let a = s[3];
-            if a > 0.0 {
+            if a >= 1.0 {
+                d[0] = (s[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                d[1] = (s[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                d[2] = (s[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                d[3] = 255;
+            } else if a > 0.0 {
                 let inv_a = 1.0 / a;
                 d[0] = ((s[0] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 d[1] = ((s[1] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 d[2] = ((s[2] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                d[3] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                d[3] = (a * 255.0 + 0.5) as u8;
             } else {
                 d[0] = 0;
                 d[1] = 0;
@@ -3884,15 +3917,22 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
             }
         }
     };
+    let mut par_done = false;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
         if workers > 1 && count >= crate::rows::PARALLEL_MIN_PIXELS {
             crate::rows::for_each_band_mut(h, row_len, workers, &mut out, convert_out);
-            return out;
+            par_done = true;
         }
     }
-    convert_out(0, h, &mut out);
+    if !par_done {
+        convert_out(0, h, &mut out);
+    }
+    let recycled = buffer.into_pixels();
+    if recycled.capacity() <= 16 * 1024 * 1024 {
+        GAUSS_RGBA8_SCRATCH.with(|c| *c.borrow_mut() = recycled);
+    }
     out
 }
 

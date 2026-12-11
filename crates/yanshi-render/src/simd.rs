@@ -2053,6 +2053,248 @@ pub fn glow_add_bloom_row(dst: &mut [f32], bloom: &[f32], intensity: f32) {
     }
 }
 
+/// SSE2 premultiplied-RGBA RGB scale + clamp `[0, alpha]` (used by `exposure` and `white_balance`).
+/// Algebraically identical to unpremultiply -> `(c * mul).clamp(0, 1)` -> repremultiply for `a > 0`.
+#[inline]
+pub fn scale_rgb_clamp_row(pixels: &mut [f32], mul: [f32; 3]) {
+    debug_assert_eq!(pixels.len() % 4, 0);
+    let mut i = 0usize;
+    let len = pixels.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; bounds checked by `i + 4 <= len`.
+        unsafe {
+            let ptr = pixels.as_mut_ptr();
+            let v_mul = _mm_set_ps(1.0, mul[2], mul[1], mul[0]);
+            let v_zero = _mm_setzero_ps();
+            while i + 4 <= len {
+                let p = _mm_loadu_ps(ptr.add(i));
+                let a = _mm_shuffle_ps(p, p, 0xFF);
+                let a_pos = _mm_cmpgt_ps(a, v_zero);
+                let scaled = _mm_min_ps(_mm_max_ps(_mm_mul_ps(p, v_mul), v_zero), a);
+                let out = _mm_or_ps(_mm_and_ps(a_pos, scaled), _mm_andnot_ps(a_pos, p));
+                _mm_storeu_ps(ptr.add(i), out);
+                i += 4;
+            }
+        }
+    }
+    while i + 4 <= len {
+        let a = pixels[i + 3];
+        if a > 0.0 {
+            pixels[i] = (pixels[i] * mul[0]).clamp(0.0, a);
+            pixels[i + 1] = (pixels[i + 1] * mul[1]).clamp(0.0, a);
+            pixels[i + 2] = (pixels[i + 2] * mul[2]).clamp(0.0, a);
+        }
+        i += 4;
+    }
+}
+
+/// SSE2 premultiplied-RGBA RGB invert (`a - c` for `a > 0`, alpha preserved).
+#[inline]
+pub fn invert_rgb_row(pixels: &mut [f32]) {
+    debug_assert_eq!(pixels.len() % 4, 0);
+    let mut i = 0usize;
+    let len = pixels.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; bounds checked by `i + 4 <= len`.
+        unsafe {
+            let ptr = pixels.as_mut_ptr();
+            let v_zero = _mm_setzero_ps();
+            // Mask to keep alpha lane unchanged (0x0000_0000 in lane 3, 0xFFFF_FFFF in lanes 0..3).
+            let rgb_mask = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+            while i + 4 <= len {
+                let p = _mm_loadu_ps(ptr.add(i));
+                let a = _mm_shuffle_ps(p, p, 0xFF);
+                let mask = _mm_and_ps(_mm_cmpgt_ps(a, v_zero), rgb_mask);
+                let inv = _mm_sub_ps(a, p);
+                let out = _mm_or_ps(_mm_and_ps(mask, inv), _mm_andnot_ps(mask, p));
+                _mm_storeu_ps(ptr.add(i), out);
+                i += 4;
+            }
+        }
+    }
+    while i + 4 <= len {
+        let a = pixels[i + 3];
+        if a > 0.0 {
+            pixels[i] = a - pixels[i];
+            pixels[i + 1] = a - pixels[i + 1];
+            pixels[i + 2] = a - pixels[i + 2];
+        }
+        i += 4;
+    }
+}
+
+/// SSE2 premultiplied-RGBA saturation adjustment (operates directly in premultiplied space).
+#[inline]
+pub fn saturation_row(pixels: &mut [f32], amount: f32) {
+    debug_assert_eq!(pixels.len() % 4, 0);
+    let inv_amount = 1.0 - amount;
+    let mut i = 0usize;
+    let len = pixels.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; bounds checked by `i + 4 <= len`.
+        unsafe {
+            let ptr = pixels.as_mut_ptr();
+            let v_zero = _mm_setzero_ps();
+            let v_amount = _mm_set1_ps(amount);
+            let rgb_mask = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+            while i + 4 <= len {
+                let a_scalar = *ptr.add(i + 3);
+                if a_scalar > 0.0 {
+                    let p = _mm_loadu_ps(ptr.add(i));
+                    let luma =
+                        0.2126 * *ptr.add(i) + 0.7152 * *ptr.add(i + 1) + 0.0722 * *ptr.add(i + 2);
+                    let base = _mm_set1_ps(luma * inv_amount);
+                    let a = _mm_set1_ps(a_scalar);
+                    let res = _mm_min_ps(
+                        _mm_max_ps(_mm_add_ps(base, _mm_mul_ps(p, v_amount)), v_zero),
+                        a,
+                    );
+                    let out = _mm_or_ps(_mm_and_ps(rgb_mask, res), _mm_andnot_ps(rgb_mask, p));
+                    _mm_storeu_ps(ptr.add(i), out);
+                }
+                i += 4;
+            }
+        }
+    }
+    while i + 4 <= len {
+        let a = pixels[i + 3];
+        if a > 0.0 {
+            let luma = 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+            let base = luma * inv_amount;
+            pixels[i] = (base + pixels[i] * amount).clamp(0.0, a);
+            pixels[i + 1] = (base + pixels[i + 1] * amount).clamp(0.0, a);
+            pixels[i + 2] = (base + pixels[i + 2] * amount).clamp(0.0, a);
+        }
+        i += 4;
+    }
+}
+
+/// SSE2 premultiplied-RGBA 3x3 + constant channel mixer (operates directly in premultiplied space).
+#[inline]
+pub fn channel_mixer_row(pixels: &mut [f32], matrix: [[f32; 3]; 3], constants: [f32; 3]) {
+    debug_assert_eq!(pixels.len() % 4, 0);
+    let mut i = 0usize;
+    let len = pixels.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; bounds checked by `i + 4 <= len`.
+        unsafe {
+            let ptr = pixels.as_mut_ptr();
+            let v_zero = _mm_setzero_ps();
+            let col0 = _mm_set_ps(0.0, matrix[2][0], matrix[1][0], matrix[0][0]);
+            let col1 = _mm_set_ps(0.0, matrix[2][1], matrix[1][1], matrix[0][1]);
+            let col2 = _mm_set_ps(0.0, matrix[2][2], matrix[1][2], matrix[0][2]);
+            let col3 = _mm_set_ps(1.0, constants[2], constants[1], constants[0]);
+            while i + 4 <= len {
+                let a_scalar = *ptr.add(i + 3);
+                if a_scalar > 0.0 {
+                    let p = _mm_loadu_ps(ptr.add(i));
+                    let r = _mm_shuffle_ps(p, p, 0x00);
+                    let g = _mm_shuffle_ps(p, p, 0x55);
+                    let b = _mm_shuffle_ps(p, p, 0xAA);
+                    let a = _mm_shuffle_ps(p, p, 0xFF);
+                    let sum = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(col0, r), _mm_mul_ps(col1, g)),
+                        _mm_add_ps(_mm_mul_ps(col2, b), _mm_mul_ps(col3, a)),
+                    );
+                    let clamped = _mm_min_ps(_mm_max_ps(sum, v_zero), a);
+                    _mm_storeu_ps(ptr.add(i), clamped);
+                }
+                i += 4;
+            }
+        }
+    }
+    while i + 4 <= len {
+        let a = pixels[i + 3];
+        if a > 0.0 {
+            let (r, g, b) = (pixels[i], pixels[i + 1], pixels[i + 2]);
+            pixels[i] = (matrix[0][0] * r + matrix[0][1] * g + matrix[0][2] * b + constants[0] * a)
+                .clamp(0.0, a);
+            pixels[i + 1] =
+                (matrix[1][0] * r + matrix[1][1] * g + matrix[1][2] * b + constants[1] * a)
+                    .clamp(0.0, a);
+            pixels[i + 2] =
+                (matrix[2][0] * r + matrix[2][1] * g + matrix[2][2] * b + constants[2] * a)
+                    .clamp(0.0, a);
+        }
+        i += 4;
+    }
+}
+
+/// SSE2 premultiplied-RGBA vibrance adjustment (operates directly in premultiplied space).
+#[inline]
+pub fn vibrance_row(pixels: &mut [f32], amount: f32) {
+    debug_assert_eq!(pixels.len() % 4, 0);
+    let mut i = 0usize;
+    let len = pixels.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; bounds checked by `i + 4 <= len`.
+        unsafe {
+            let ptr = pixels.as_mut_ptr();
+            let v_zero = _mm_setzero_ps();
+            let rgb_mask = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+            while i + 4 <= len {
+                let a_scalar = *ptr.add(i + 3);
+                if a_scalar > 0.0 {
+                    let r = *ptr.add(i);
+                    let g = *ptr.add(i + 1);
+                    let b = *ptr.add(i + 2);
+                    let max = r.max(g).max(b);
+                    let min = r.min(g).min(b);
+                    let sat = if max <= 0.0 {
+                        0.0
+                    } else {
+                        ((max - min) / max).clamp(0.0, 1.0)
+                    };
+                    let k = amount * (1.0 - sat);
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    let p = _mm_loadu_ps(ptr.add(i));
+                    let kp1 = _mm_set1_ps(1.0 + k);
+                    let offset = _mm_set1_ps(-luma * k);
+                    let a = _mm_set1_ps(a_scalar);
+                    let res = _mm_min_ps(
+                        _mm_max_ps(_mm_add_ps(_mm_mul_ps(p, kp1), offset), v_zero),
+                        a,
+                    );
+                    let out = _mm_or_ps(_mm_and_ps(rgb_mask, res), _mm_andnot_ps(rgb_mask, p));
+                    _mm_storeu_ps(ptr.add(i), out);
+                }
+                i += 4;
+            }
+        }
+    }
+    while i + 4 <= len {
+        let a = pixels[i + 3];
+        if a > 0.0 {
+            let (r, g, b) = (pixels[i], pixels[i + 1], pixels[i + 2]);
+            let max = r.max(g).max(b);
+            let min = r.min(g).min(b);
+            let sat = if max <= 0.0 {
+                0.0
+            } else {
+                ((max - min) / max).clamp(0.0, 1.0)
+            };
+            let k = amount * (1.0 - sat);
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let kp1 = 1.0 + k;
+            let offset = -luma * k;
+            pixels[i] = (r * kp1 + offset).clamp(0.0, a);
+            pixels[i + 1] = (g * kp1 + offset).clamp(0.0, a);
+            pixels[i + 2] = (b * kp1 + offset).clamp(0.0, a);
+        }
+        i += 4;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
