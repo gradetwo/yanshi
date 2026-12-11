@@ -5328,9 +5328,17 @@ const BLEND_MODE_LABELS = {
   linear_dodge: "线性减淡（相加的别名）",
   subtract: "相减",
   color_dodge: "颜色减淡",
+  color_burn: "颜色加深",
   difference: "差值",
+  exclusion: "排除",
+  hard_light: "强光",
   linear_light: "线性光",
   soft_light: "柔光",
+  pin_light: "点光",
+  hue: "色相",
+  saturation: "饱和度",
+  color: "颜色",
+  luminosity: "明度",
 };
 
 let layerLockById = new Map();

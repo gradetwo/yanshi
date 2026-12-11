@@ -715,41 +715,21 @@ fn composite_within(
             let dst_row_len = dst_w * 4;
             let src_row_len = src_w * 4;
             let src_pixels = src.pixels();
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-                if workers > 1 && cols * rows >= crate::rows::PARALLEL_MIN_PIXELS {
-                    let bands = crate::rows::split_bands(rows as u32, workers);
-                    if bands.len() > 1 {
-                        let mut rest = &mut dst.pixels_mut()
-                            [dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len];
-                        let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
-                        for (rel_y, band_rows) in &bands {
-                            let (head, tail) = rest.split_at_mut(*band_rows as usize * dst_row_len);
-                            jobs.push((*rel_y as usize, head));
-                            rest = tail;
-                        }
-                        std::thread::scope(|scope| {
-                            for (rel_y, dst_band) in jobs {
-                                scope.spawn(move || {
-                                    let band_rows = dst_band.len() / dst_row_len;
-                                    for r in 0..band_rows {
-                                        let sy = src_y0 + rel_y + r;
-                                        let s_off = sy * src_row_len + src_x0 * 4;
-                                        let d_off = r * dst_row_len + dst_x0 * 4;
-                                        crate::simd::composite_blend_row(
-                                            &mut dst_band[d_off..d_off + row_floats],
-                                            &src_pixels[s_off..s_off + row_floats],
-                                            factor,
-                                            mode,
-                                        );
-                                    }
-                                });
-                            }
-                        });
-                        return;
-                    }
-                }
+            if crate::render::parallel_impl::composite_within_bands(
+                dst.pixels_mut(),
+                dst_y0,
+                dst_x0,
+                dst_row_len,
+                src_pixels,
+                src_y0,
+                src_x0,
+                src_row_len,
+                rows,
+                cols,
+                factor,
+                mode,
+            ) {
+                return;
             }
             let dst_pixels = dst.pixels_mut();
             for r in 0..rows {
@@ -5531,6 +5511,58 @@ pub(crate) mod parallel_impl {
         });
         out
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn composite_within_bands(
+        dst_pixels: &mut [f32],
+        dst_y0: usize,
+        dst_x0: usize,
+        dst_row_len: usize,
+        src_pixels: &[f32],
+        src_y0: usize,
+        src_x0: usize,
+        src_row_len: usize,
+        rows: usize,
+        cols: usize,
+        factor: f32,
+        mode: BlendMode,
+    ) -> bool {
+        let workers = workers(None).min(MAX_WORKERS);
+        if workers <= 1 || cols * rows < crate::rows::PARALLEL_MIN_PIXELS {
+            return false;
+        }
+        let bands = split_bands(rows as u32, workers);
+        if bands.len() <= 1 {
+            return false;
+        }
+        let row_floats = cols * 4;
+        let mut rest = &mut dst_pixels[dst_y0 * dst_row_len..(dst_y0 + rows) * dst_row_len];
+        let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+        for (rel_y, band_rows) in &bands {
+            let (head, tail) = rest.split_at_mut(*band_rows as usize * dst_row_len);
+            jobs.push((*rel_y as usize, head));
+            rest = tail;
+        }
+        std::thread::scope(|scope| {
+            for (rel_y, dst_band) in jobs {
+                scope.spawn(move || {
+                    let band_rows = dst_band.len() / dst_row_len;
+                    for r in 0..band_rows {
+                        let sy = src_y0 + rel_y + r;
+                        let s_off = sy * src_row_len + src_x0 * 4;
+                        let d_off = r * dst_row_len + dst_x0 * 4;
+                        crate::simd::composite_blend_row(
+                            &mut dst_band[d_off..d_off + row_floats],
+                            &src_pixels[s_off..s_off + row_floats],
+                            factor,
+                            mode,
+                        );
+                    }
+                });
+            }
+        });
+        true
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -5591,6 +5623,24 @@ pub(crate) mod parallel_impl {
         _workers: usize,
     ) -> Vec<u8> {
         buffer.to_rgba8_quantized(background)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub const fn composite_within_bands(
+        _dst_pixels: &mut [f32],
+        _dst_y0: usize,
+        _dst_x0: usize,
+        _dst_row_len: usize,
+        _src_pixels: &[f32],
+        _src_y0: usize,
+        _src_x0: usize,
+        _src_row_len: usize,
+        _rows: usize,
+        _cols: usize,
+        _factor: f32,
+        _mode: BlendMode,
+    ) -> bool {
+        false
     }
 }
 

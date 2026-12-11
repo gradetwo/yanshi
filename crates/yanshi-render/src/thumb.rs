@@ -367,38 +367,40 @@ impl Thumb {
         };
 
         let non_empty_stripes = stripes.iter().filter(|s| !s.is_empty()).count();
+        #[allow(unused_mut, unused_assignments)]
+        let mut used_parallel = false;
         #[cfg(not(target_arch = "wasm32"))]
-        let used_parallel = {
-            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-            if workers > 1
-                && non_empty_stripes > 1
-                && src_w * src_h >= crate::rows::PARALLEL_MIN_PIXELS
-            {
-                let mut jobs: Vec<(usize, &[u32], &mut [u8])> =
-                    Vec::with_capacity(non_empty_stripes);
-                let mut rest = self.rgba8.as_mut_slice();
-                for (by, bxs) in stripes.iter().enumerate() {
-                    let stripe_rows = (THUMB_BLOCK as usize)
-                        .min(thumb_size.saturating_sub(by * THUMB_BLOCK as usize));
-                    let (head, tail) = rest.split_at_mut(stripe_rows * thumb_row_bytes);
-                    if !bxs.is_empty() {
-                        jobs.push((by, bxs.as_slice(), head));
+        {
+            used_parallel = {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1
+                    && non_empty_stripes > 1
+                    && src_w * src_h >= crate::rows::PARALLEL_MIN_PIXELS
+                {
+                    let mut jobs: Vec<(usize, &[u32], &mut [u8])> =
+                        Vec::with_capacity(non_empty_stripes);
+                    let mut rest = self.rgba8.as_mut_slice();
+                    for (by, bxs) in stripes.iter().enumerate() {
+                        let stripe_rows = (THUMB_BLOCK as usize)
+                            .min(thumb_size.saturating_sub(by * THUMB_BLOCK as usize));
+                        let (head, tail) = rest.split_at_mut(stripe_rows * thumb_row_bytes);
+                        if !bxs.is_empty() {
+                            jobs.push((by, bxs.as_slice(), head));
+                        }
+                        rest = tail;
                     }
-                    rest = tail;
+                    let work_ref = &render_stripe;
+                    std::thread::scope(|scope| {
+                        for (by, bxs, slice) in jobs {
+                            scope.spawn(move || work_ref(by, bxs, slice));
+                        }
+                    });
+                    true
+                } else {
+                    false
                 }
-                let work_ref = &render_stripe;
-                std::thread::scope(|scope| {
-                    for (by, bxs, slice) in jobs {
-                        scope.spawn(move || work_ref(by, bxs, slice));
-                    }
-                });
-                true
-            } else {
-                false
-            }
-        };
-        #[cfg(target_arch = "wasm32")]
-        let used_parallel = false;
+            };
+        }
 
         if !used_parallel {
             let mut rest = self.rgba8.as_mut_slice();

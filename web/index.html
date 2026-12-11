@@ -8383,14 +8383,20 @@ const BLEND_MODE_LABELS = {
   darken: "变暗",
   lighten: "变亮",
   add: "相加",
-  // **`linear_dodge` 是 `add` 的别名** ✓（内核 `NAMES` 里两个都在 ✓ 存储**照原样留** ✗ 不归一 ✓）
-  // ⇒ 界面也必须各给一项 ✓ 否则"服务端说 linear_dodge、界面显示 add"又是一处不同源 ✓。
   linear_dodge: "线性减淡（相加的别名）",
   subtract: "相减",
   color_dodge: "颜色减淡",
+  color_burn: "颜色加深",
   difference: "差值",
+  exclusion: "排除",
+  hard_light: "强光",
   linear_light: "线性光",
   soft_light: "柔光",
+  pin_light: "点光",
+  hue: "色相",
+  saturation: "饱和度",
+  color: "颜色",
+  luminosity: "明度",
 };
 
 /// **`list_layers` 里"这层锁不锁、叫什么"的抄录** ✓（`layer_id → {locked, name}` ✓）。

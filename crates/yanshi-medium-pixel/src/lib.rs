@@ -45,9 +45,7 @@ pub fn render_dab_into(
     }
     let paints = pressure_milli > 0;
     let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
-    let (dst_r, dst_g, dst_b, _dst_a) = (input[4], input[5], input[6], input[7]);
     let load = input[8];
-    let wetness = input[9].clamp(0.0, 1.0);
     let texture = if input[10].is_nan() {
         0.0
     } else {
@@ -57,10 +55,9 @@ pub fn render_dab_into(
         dab[..bytes].fill(0);
         return 0;
     }
-    let pull = (wetness * 0.5).clamp(0.0, 0.5);
-    let r = ((tip_r * (1.0 - pull) + dst_r * pull).clamp(0.0, 1.0) * 255.0).round() as u8;
-    let g = ((tip_g * (1.0 - pull) + dst_g * pull).clamp(0.0, 1.0) * 255.0).round() as u8;
-    let b = ((tip_b * (1.0 - pull) + dst_b * pull).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let r = (tip_r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (tip_g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (tip_b.clamp(0.0, 1.0) * 255.0).round() as u8;
     let a = (tip_a.clamp(0.0, 1.0) * 255.0).round() as u8;
     const BAYER2X2: [[f32; 2]; 2] = [[0.25, 0.75], [0.75, 0.25]];
     for y in 0..size {

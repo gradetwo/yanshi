@@ -2051,36 +2051,38 @@ pub fn edge_detect(buffer: &mut Buffer, strength: f32) {
             };
         }
     };
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_par = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let did_par = {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(h as u32, workers);
-            if bands.len() > 1 {
-                let mut jobs: Vec<(&[f32], &mut [f32])> = Vec::with_capacity(bands.len());
-                let mut rest = luma.as_mut_slice();
-                for &(y_off, rows) in &bands {
-                    let count = rows as usize * w;
-                    let (head, tail) = rest.split_at_mut(count);
-                    let src_start = y_off as usize * w * 4;
-                    jobs.push((&src_px[src_start..src_start + count * 4], head));
-                    rest = tail;
-                }
-                std::thread::scope(|scope| {
-                    for (s, d) in jobs {
-                        scope.spawn(move || extract_luma(s, d));
+    {
+        did_par = {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(h as u32, workers);
+                if bands.len() > 1 {
+                    let mut jobs: Vec<(&[f32], &mut [f32])> = Vec::with_capacity(bands.len());
+                    let mut rest = luma.as_mut_slice();
+                    for &(y_off, rows) in &bands {
+                        let count = rows as usize * w;
+                        let (head, tail) = rest.split_at_mut(count);
+                        let src_start = y_off as usize * w * 4;
+                        jobs.push((&src_px[src_start..src_start + count * 4], head));
+                        rest = tail;
                     }
-                });
-                true
+                    std::thread::scope(|scope| {
+                        for (s, d) in jobs {
+                            scope.spawn(move || extract_luma(s, d));
+                        }
+                    });
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             }
-        } else {
-            false
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let did_par = false;
+        };
+    }
     if !did_par {
         extract_luma(src_px, &mut luma);
     }
@@ -2304,38 +2306,41 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
             *slot = (1.0 - dark * omega_over_air).clamp(0.0, 1.0);
         }
     };
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_parallel_extract = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let did_parallel_extract = {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(height, workers);
-            if bands.len() > 1 {
-                let src_all = buffer.pixels();
-                let mut rest = &mut *transmission;
-                let mut jobs = Vec::with_capacity(bands.len());
-                for &(y0, band_rows) in &bands {
-                    let count = band_rows as usize * wu;
-                    let src_slice = &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
-                    let (head, tail) = rest.split_at_mut(count);
-                    jobs.push((src_slice, head));
-                    rest = tail;
-                }
-                let ext_ref = &extract_chunk;
-                std::thread::scope(|scope| {
-                    for (src_slice, dst_slice) in jobs {
-                        scope.spawn(move || ext_ref(src_slice, dst_slice));
+    {
+        did_parallel_extract = {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(height, workers);
+                if bands.len() > 1 {
+                    let src_all = buffer.pixels();
+                    let mut rest = &mut *transmission;
+                    let mut jobs = Vec::with_capacity(bands.len());
+                    for &(y0, band_rows) in &bands {
+                        let count = band_rows as usize * wu;
+                        let src_slice =
+                            &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
+                        let (head, tail) = rest.split_at_mut(count);
+                        jobs.push((src_slice, head));
+                        rest = tail;
                     }
-                });
-                true
+                    let ext_ref = &extract_chunk;
+                    std::thread::scope(|scope| {
+                        for (src_slice, dst_slice) in jobs {
+                            scope.spawn(move || ext_ref(src_slice, dst_slice));
+                        }
+                    });
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             }
-        } else {
-            false
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let did_parallel_extract = false;
+        };
+    }
     if !did_parallel_extract {
         extract_chunk(buffer.pixels(), transmission);
     }
@@ -2427,44 +2432,46 @@ pub fn estimate_atmospheric_light(
     }
     let active = &rgba8[..expected];
     let buckets = {
+        #[allow(unused_mut, unused_assignments)]
+        let mut par_result: Option<AtmBuckets> = None;
         #[cfg(not(target_arch = "wasm32"))]
-        let par_result = {
-            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-            if workers > 1 && count >= crate::rows::PARALLEL_MIN_PIXELS {
-                let chunk_bytes = count.div_ceil(workers) * 4;
-                let partials: Vec<AtmBuckets> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = active
-                        .chunks(chunk_bytes)
-                        .map(|c| scope.spawn(move || accumulate_atm_buckets(c)))
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().expect("atm worker panicked"))
-                        .collect()
-                });
-                let mut merged = AtmBuckets {
-                    counts: [0u32; 256],
-                    sum_r: [0u64; 256],
-                    sum_g: [0u64; 256],
-                    sum_b: [0u64; 256],
-                    dark_sum: 0,
-                };
-                for part in &partials {
-                    merged.dark_sum += part.dark_sum;
-                    for i in 0..256 {
-                        merged.counts[i] += part.counts[i];
-                        merged.sum_r[i] += part.sum_r[i];
-                        merged.sum_g[i] += part.sum_g[i];
-                        merged.sum_b[i] += part.sum_b[i];
+        {
+            par_result = {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && count >= crate::rows::PARALLEL_MIN_PIXELS {
+                    let chunk_bytes = count.div_ceil(workers) * 4;
+                    let partials: Vec<AtmBuckets> = std::thread::scope(|scope| {
+                        let handles: Vec<_> = active
+                            .chunks(chunk_bytes)
+                            .map(|c| scope.spawn(move || accumulate_atm_buckets(c)))
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|h| h.join().expect("atm worker panicked"))
+                            .collect()
+                    });
+                    let mut merged = AtmBuckets {
+                        counts: [0u32; 256],
+                        sum_r: [0u64; 256],
+                        sum_g: [0u64; 256],
+                        sum_b: [0u64; 256],
+                        dark_sum: 0,
+                    };
+                    for part in &partials {
+                        merged.dark_sum += part.dark_sum;
+                        for i in 0..256 {
+                            merged.counts[i] += part.counts[i];
+                            merged.sum_r[i] += part.sum_r[i];
+                            merged.sum_g[i] += part.sum_g[i];
+                            merged.sum_b[i] += part.sum_b[i];
+                        }
                     }
+                    Some(merged)
+                } else {
+                    None
                 }
-                Some(merged)
-            } else {
-                None
-            }
-        };
-        #[cfg(target_arch = "wasm32")]
-        let par_result: Option<AtmBuckets> = None;
+            };
+        }
         par_result.unwrap_or_else(|| accumulate_atm_buckets(active))
     };
 
@@ -3269,34 +3276,29 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
     let mut mean_i = y.to_vec();
     let mut mean_ii: Vec<f32> = y.iter().map(|&v| v * v).collect();
 
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_par_mean = false;
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
-            std::thread::scope(|scope| {
-                let h1 = scope.spawn(|| box_blur_scalar(&mut mean_i, w, h, radius));
-                box_blur_scalar(&mut mean_ii, w, h, radius);
-                let _ = h1.join();
-            });
-        } else {
-            box_blur_scalar(&mut mean_i, w, h, radius);
+    if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
+        std::thread::scope(|scope| {
+            let h1 = scope.spawn(|| box_blur_scalar(&mut mean_i, w, h, radius));
             box_blur_scalar(&mut mean_ii, w, h, radius);
-        }
+            let _ = h1.join();
+        });
+        did_par_mean = true;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
+    if !did_par_mean {
         box_blur_scalar(&mut mean_i, w, h, radius);
         box_blur_scalar(&mut mean_ii, w, h, radius);
     }
 
     // Reuse mean_ii in-place for `a` and mean_i in-place for `b` (saves 2 full-frame allocations).
+    #[allow(unused_mut, unused_assignments)]
+    let mut gf_workers = 1usize;
     #[cfg(not(target_arch = "wasm32"))]
-    let gf_workers = if n >= crate::rows::PARALLEL_MIN_PIXELS {
-        crate::render::workers(None).min(crate::rows::MAX_WORKERS)
-    } else {
-        1
-    };
-    #[cfg(target_arch = "wasm32")]
-    let gf_workers = 1usize;
+    if n >= crate::rows::PARALLEL_MIN_PIXELS {
+        gf_workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+    }
 
     if gf_workers > 1 {
         let chunk = n.div_ceil(gf_workers);
@@ -3325,21 +3327,18 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
     let a = &mut mean_ii;
     let b = &mut mean_i;
 
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_par_ab = false;
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
-            std::thread::scope(|scope| {
-                let h1 = scope.spawn(|| box_blur_scalar(a, w, h, radius));
-                box_blur_scalar(b, w, h, radius);
-                let _ = h1.join();
-            });
-        } else {
-            box_blur_scalar(a, w, h, radius);
+    if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
+        std::thread::scope(|scope| {
+            let h1 = scope.spawn(|| box_blur_scalar(a, w, h, radius));
             box_blur_scalar(b, w, h, radius);
-        }
+            let _ = h1.join();
+        });
+        did_par_ab = true;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
+    if !did_par_ab {
         box_blur_scalar(a, w, h, radius);
         box_blur_scalar(b, w, h, radius);
     }
@@ -3440,44 +3439,47 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
         }
     };
 
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_parallel_encode = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let did_parallel_encode = {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(h, workers);
-            if bands.len() > 1 {
-                let src_all = buffer.pixels();
-                let mut rest_y = &mut *y;
-                let mut rest_cb = &mut *cb;
-                let mut rest_cr = &mut *cr;
-                let mut jobs = Vec::with_capacity(bands.len());
-                for &(y0, band_rows) in &bands {
-                    let count = band_rows as usize * wu;
-                    let src_slice = &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
-                    let (yh, yt) = rest_y.split_at_mut(count);
-                    let (cbh, cbt) = rest_cb.split_at_mut(count);
-                    let (crh, crt) = rest_cr.split_at_mut(count);
-                    jobs.push((src_slice, yh, cbh, crh));
-                    rest_y = yt;
-                    rest_cb = cbt;
-                    rest_cr = crt;
-                }
-                let enc_ref = &encode_chunk;
-                std::thread::scope(|scope| {
-                    for (s, ys, cbs, crs) in jobs {
-                        scope.spawn(move || enc_ref(s, ys, cbs, crs));
+    {
+        did_parallel_encode = {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(h, workers);
+                if bands.len() > 1 {
+                    let src_all = buffer.pixels();
+                    let mut rest_y = &mut *y;
+                    let mut rest_cb = &mut *cb;
+                    let mut rest_cr = &mut *cr;
+                    let mut jobs = Vec::with_capacity(bands.len());
+                    for &(y0, band_rows) in &bands {
+                        let count = band_rows as usize * wu;
+                        let src_slice =
+                            &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
+                        let (yh, yt) = rest_y.split_at_mut(count);
+                        let (cbh, cbt) = rest_cb.split_at_mut(count);
+                        let (crh, crt) = rest_cr.split_at_mut(count);
+                        jobs.push((src_slice, yh, cbh, crh));
+                        rest_y = yt;
+                        rest_cb = cbt;
+                        rest_cr = crt;
                     }
-                });
-                true
+                    let enc_ref = &encode_chunk;
+                    std::thread::scope(|scope| {
+                        for (s, ys, cbs, crs) in jobs {
+                            scope.spawn(move || enc_ref(s, ys, cbs, crs));
+                        }
+                    });
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             }
-        } else {
-            false
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let did_parallel_encode = false;
+        };
+    }
 
     if !did_parallel_encode {
         encode_chunk(buffer.pixels(), y, cb, cr);
@@ -3488,42 +3490,34 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     let epsilon = 1e-4 + luminance * 5e-3;
 
     // Run Y guided filter, Cb blur, and Cr blur concurrently (3 independent planes).
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_par_ycbcr = false;
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
-            std::thread::scope(|scope| {
-                let h_cb = if chroma_r > 0 {
-                    Some(scope.spawn(|| box_blur_scalar(cb, w, h, chroma_r)))
-                } else {
-                    None
-                };
-                let h_cr = if chroma_r > 0 {
-                    Some(scope.spawn(|| box_blur_scalar(cr, w, h, chroma_r)))
-                } else {
-                    None
-                };
-                if luminance > 0.0 {
-                    guided_filter_self_blend(y, w, h, luma_r, epsilon, luminance);
-                }
-                if let Some(handle) = h_cb {
-                    let _ = handle.join();
-                }
-                if let Some(handle) = h_cr {
-                    let _ = handle.join();
-                }
-            });
-        } else {
+    if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
+        std::thread::scope(|scope| {
+            let h_cb = if chroma_r > 0 {
+                Some(scope.spawn(|| box_blur_scalar(cb, w, h, chroma_r)))
+            } else {
+                None
+            };
+            let h_cr = if chroma_r > 0 {
+                Some(scope.spawn(|| box_blur_scalar(cr, w, h, chroma_r)))
+            } else {
+                None
+            };
             if luminance > 0.0 {
                 guided_filter_self_blend(y, w, h, luma_r, epsilon, luminance);
             }
-            if chroma_r > 0 {
-                box_blur_scalar(cb, w, h, chroma_r);
-                box_blur_scalar(cr, w, h, chroma_r);
+            if let Some(handle) = h_cb {
+                let _ = handle.join();
             }
-        }
+            if let Some(handle) = h_cr {
+                let _ = handle.join();
+            }
+        });
+        did_par_ycbcr = true;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
+    if !did_par_ycbcr {
         if luminance > 0.0 {
             guided_filter_self_blend(y, w, h, luma_r, epsilon, luminance);
         }
@@ -3656,38 +3650,41 @@ fn guided_detail_adjust(
             }
         }
     };
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_parallel_luma = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let did_parallel_luma = {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(h, workers);
-            if bands.len() > 1 {
-                let src_all = buffer.pixels();
-                let mut rest = luma.as_mut_slice();
-                let mut jobs = Vec::with_capacity(bands.len());
-                for &(y0, band_rows) in &bands {
-                    let count = band_rows as usize * wu;
-                    let src_slice = &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
-                    let (head, tail) = rest.split_at_mut(count);
-                    jobs.push((src_slice, head));
-                    rest = tail;
-                }
-                let ext_ref = &extract_luma;
-                std::thread::scope(|scope| {
-                    for (src_slice, dst_slice) in jobs {
-                        scope.spawn(move || ext_ref(src_slice, dst_slice));
+    {
+        did_parallel_luma = {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(h, workers);
+                if bands.len() > 1 {
+                    let src_all = buffer.pixels();
+                    let mut rest = luma.as_mut_slice();
+                    let mut jobs = Vec::with_capacity(bands.len());
+                    for &(y0, band_rows) in &bands {
+                        let count = band_rows as usize * wu;
+                        let src_slice =
+                            &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
+                        let (head, tail) = rest.split_at_mut(count);
+                        jobs.push((src_slice, head));
+                        rest = tail;
                     }
-                });
-                true
+                    let ext_ref = &extract_luma;
+                    std::thread::scope(|scope| {
+                        for (src_slice, dst_slice) in jobs {
+                            scope.spawn(move || ext_ref(src_slice, dst_slice));
+                        }
+                    });
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             }
-        } else {
-            false
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let did_parallel_luma = false;
+        };
+    }
     if !did_parallel_luma {
         extract_luma(buffer.pixels(), &mut luma);
     }

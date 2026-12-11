@@ -3157,8 +3157,8 @@ fn compiled_mask_polygon_fast_path_matches_naive_coverage() {
         let ang = (i as f64) * std::f64::consts::TAU / 32.0;
         let r = if i % 2 == 0 { 90.0 } else { 42.0 };
         pts.push(serde_json::json!([
-            128.0 + r * ang.cos(),
-            128.0 + r * ang.sin()
+            128.0 + r * libm::cos(ang),
+            128.0 + r * libm::sin(ang)
         ]));
     }
     for &(feather, invert) in &[(0.0, false), (12.0, false), (12.0, true)] {
@@ -3211,7 +3211,7 @@ fn compiled_mask_path_fast_path_matches_naive_coverage() {
         for i in 0..24 {
             let ang = (i as f64) * std::f64::consts::TAU / 24.0;
             let r = if i % 2 == 0 { r_out } else { r_in };
-            let pt = [cx + r * ang.cos(), cy + r * ang.sin()];
+            let pt = [cx + r * libm::cos(ang), cy + r * libm::sin(ang)];
             if i == 0 {
                 start_pt = pt;
             } else {

@@ -282,35 +282,37 @@ pub fn ellipse_coverage_clipped(bbox: Bbox, supersample: u32, clip: &Bbox) -> Co
         }
     };
 
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_parallel = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let did_parallel = {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && wu * hu >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(height, workers);
-            if bands.len() > 1 {
-                let mut rest = data.as_mut_slice();
-                let mut jobs = Vec::with_capacity(bands.len());
-                for &(y_off, band_rows) in &bands {
-                    let (head, tail) = rest.split_at_mut(band_rows as usize * wu);
-                    jobs.push((y_off as usize, head));
-                    rest = tail;
-                }
-                let work_ref = &render_band;
-                std::thread::scope(|scope| {
-                    for (y_off, band) in jobs {
-                        scope.spawn(move || work_ref(y_off, band));
+    {
+        did_parallel = {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && wu * hu >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(height, workers);
+                if bands.len() > 1 {
+                    let mut rest = data.as_mut_slice();
+                    let mut jobs = Vec::with_capacity(bands.len());
+                    for &(y_off, band_rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(band_rows as usize * wu);
+                        jobs.push((y_off as usize, head));
+                        rest = tail;
                     }
-                });
-                true
+                    let work_ref = &render_band;
+                    std::thread::scope(|scope| {
+                        for (y_off, band) in jobs {
+                            scope.spawn(move || work_ref(y_off, band));
+                        }
+                    });
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             }
-        } else {
-            false
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let did_parallel = false;
+        };
+    }
     if !did_parallel {
         render_band(0, &mut data);
     }
@@ -485,35 +487,37 @@ pub fn polygon_coverage_clipped_impl(
             }
         };
 
+        #[allow(unused_mut, unused_assignments)]
+        let mut did_parallel = false;
         #[cfg(not(target_arch = "wasm32"))]
-        let did_parallel = {
-            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-            if workers > 1 && wu * hu >= crate::rows::PARALLEL_MIN_PIXELS {
-                let bands = crate::rows::split_bands(height, workers);
-                if bands.len() > 1 {
-                    let mut rest = data.as_mut_slice();
-                    let mut jobs = Vec::with_capacity(bands.len());
-                    for &(y_off, band_rows) in &bands {
-                        let (head, tail) = rest.split_at_mut(band_rows as usize * wu);
-                        jobs.push((y_off as usize, head));
-                        rest = tail;
-                    }
-                    let work_ref = &render_band;
-                    std::thread::scope(|scope| {
-                        for (y_off, band) in jobs {
-                            scope.spawn(move || work_ref(y_off, band));
+        {
+            did_parallel = {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && wu * hu >= crate::rows::PARALLEL_MIN_PIXELS {
+                    let bands = crate::rows::split_bands(height, workers);
+                    if bands.len() > 1 {
+                        let mut rest = data.as_mut_slice();
+                        let mut jobs = Vec::with_capacity(bands.len());
+                        for &(y_off, band_rows) in &bands {
+                            let (head, tail) = rest.split_at_mut(band_rows as usize * wu);
+                            jobs.push((y_off as usize, head));
+                            rest = tail;
                         }
-                    });
-                    true
+                        let work_ref = &render_band;
+                        std::thread::scope(|scope| {
+                            for (y_off, band) in jobs {
+                                scope.spawn(move || work_ref(y_off, band));
+                            }
+                        });
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }
-            } else {
-                false
-            }
-        };
-        #[cfg(target_arch = "wasm32")]
-        let did_parallel = false;
+            };
+        }
         if !did_parallel {
             render_band(0, &mut data);
         }
@@ -724,35 +728,37 @@ pub fn rings_coverage_clipped(
         }
     };
 
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_parallel = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let did_parallel = {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && wu * hu >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(height, workers);
-            if bands.len() > 1 {
-                let mut rest = data.as_mut_slice();
-                let mut jobs = Vec::with_capacity(bands.len());
-                for &(y_off, band_rows) in &bands {
-                    let (head, tail) = rest.split_at_mut(band_rows as usize * wu);
-                    jobs.push((y_off as usize, head));
-                    rest = tail;
-                }
-                let work_ref = &render_band;
-                std::thread::scope(|scope| {
-                    for (y_off, band) in jobs {
-                        scope.spawn(move || work_ref(y_off, band));
+    {
+        did_parallel = {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && wu * hu >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(height, workers);
+                if bands.len() > 1 {
+                    let mut rest = data.as_mut_slice();
+                    let mut jobs = Vec::with_capacity(bands.len());
+                    for &(y_off, band_rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(band_rows as usize * wu);
+                        jobs.push((y_off as usize, head));
+                        rest = tail;
                     }
-                });
-                true
+                    let work_ref = &render_band;
+                    std::thread::scope(|scope| {
+                        for (y_off, band) in jobs {
+                            scope.spawn(move || work_ref(y_off, band));
+                        }
+                    });
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             }
-        } else {
-            false
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let did_parallel = false;
+        };
+    }
     if !did_parallel {
         render_band(0, &mut data);
     }
