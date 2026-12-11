@@ -718,8 +718,8 @@ mod linear_and_soft_light_tests {
         ] {
             let out = crate::blend::blend_pixel(mode, cs, cb);
             assert!((out[3] - 1.0).abs() < 1e-5);
-            for c in 0..3 {
-                assert!(out[c].is_finite() && (0.0..=1.0).contains(&out[c]));
+            for &v in &out[..3] {
+                assert!(v.is_finite() && (0.0..=1.0).contains(&v));
             }
         }
         let white = [1.0f32, 1.0, 1.0, 1.0];

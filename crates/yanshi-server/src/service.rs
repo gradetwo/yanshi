@@ -1,5 +1,7 @@
 //! 工作区/服务：多文档注册表与会话编排（设计文档 3 章服务端）。
 
+type DiskSummaryCache = std::collections::HashMap<String, (Option<(u64, u128)>, DocumentSummary)>;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -507,6 +509,7 @@ fn read_texture_dir(path: &std::path::Path) -> Result<Vec<(String, u64)>> {
 }
 
 /// 多文档工作区。
+/// 工作区多文档容器。
 pub struct Workspace {
     store: Arc<dyn BlobStore>,
     /// **在飞变更操作登记表** ✓（外部测试报告 P1 ✓）。
@@ -516,8 +519,7 @@ pub struct Workspace {
     /// **每个文档上次看到的 `atoms.jsonl` 长度** ✓（第 762 轮，性能）
     disk_len_seen: std::collections::HashMap<String, u64>,
     /// 未载入文档的摘要缓存：`doc_id -> ((atoms_len, atoms_mtime_ns), DocumentSummary)`，避免 `list_documents` O(N×M) 全量重放。
-    disk_summary_cache:
-        std::sync::Mutex<std::collections::HashMap<String, (Option<(u64, u128)>, DocumentSummary)>>,
+    disk_summary_cache: std::sync::Mutex<DiskSummaryCache>,
     /// **工作区级偏好** ✓（收藏的笔刷、最近使用…… ✓）。
     preferences: BTreeMap<String, Value>,
     /// **随发行包一起发布的资产根目录** ✓（仓库里是 `assets/` ✓）。

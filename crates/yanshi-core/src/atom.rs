@@ -272,11 +272,11 @@ fn collect_payload_blobs(value: &Value, key: Option<&str>, out: &mut BTreeSet<Bl
                 collect_payload_blobs(item, key, out);
             }
         }
-        Value::String(text) => {
-            if matches!(key, Some("blob_hash") | Some("blob")) && text.starts_with("sha256:") {
-                if let Ok(hash) = BlobHash::from_str(text) {
-                    out.insert(hash);
-                }
+        Value::String(text)
+            if matches!(key, Some("blob_hash") | Some("blob")) && text.starts_with("sha256:") =>
+        {
+            if let Ok(hash) = BlobHash::from_str(text) {
+                out.insert(hash);
             }
         }
         _ => {}

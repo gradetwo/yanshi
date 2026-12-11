@@ -3494,6 +3494,7 @@ pub fn event_kind(event: &yanshi_server::BroadcastEvent) -> &'static str {
         yanshi_server::BroadcastEvent::Thumbnail { .. } => "thumbnail",
         yanshi_server::BroadcastEvent::JobFinished { .. } => "job_finished",
         yanshi_server::BroadcastEvent::Annotation { .. } => "annotation",
+        yanshi_server::BroadcastEvent::Presence { .. } => "presence",
     }
 }
 
