@@ -260,6 +260,46 @@ fn collect_refs(value: &Value, key: Option<&str>, refs: &mut Refs) {
     }
 }
 
+fn collect_payload_blobs(value: &Value, key: Option<&str>, out: &mut BTreeSet<BlobHash>) {
+    match value {
+        Value::Object(map) => {
+            for (child_key, child) in map {
+                collect_payload_blobs(child, Some(child_key.as_str()), out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_payload_blobs(item, key, out);
+            }
+        }
+        Value::String(text) => {
+            if matches!(key, Some("blob_hash") | Some("blob")) && text.starts_with("sha256:") {
+                if let Ok(hash) = BlobHash::from_str(text) {
+                    out.insert(hash);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn payload_references_blob(value: &Value, key: Option<&str>, target: &BlobHash) -> bool {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .any(|(child_key, child)| payload_references_blob(child, Some(child_key.as_str()), target)),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| payload_references_blob(item, key, target)),
+        Value::String(text) => {
+            matches!(key, Some("blob_hash") | Some("blob"))
+                && text.starts_with("sha256:")
+                && BlobHash::from_str(text).ok().as_ref() == Some(target)
+        }
+        _ => false,
+    }
+}
+
 fn dedup_list<T: Ord>(list: &mut Vec<T>) {
     list.sort();
     list.dedup();
@@ -450,6 +490,7 @@ impl AtomKind {
                 | Self::CreateLayer
                 | Self::CreateObject
                 | Self::CreateSelection
+                | Self::UpdateSelection
                 | Self::CreateMask
                 | Self::UpdateMask
                 | Self::DeleteMask
@@ -467,6 +508,8 @@ impl AtomKind {
                 | Self::Move
                 | Self::Transform
                 | Self::SetProperty
+                | Self::SetAnchor
+                | Self::DeleteAnchor
                 | Self::SetBackground
                 | Self::ResizeCanvasBounds
                 | Self::ScaleCanvas
@@ -506,6 +549,9 @@ impl AtomKind {
                 | Self::UpdateMask
                 | Self::DeleteMask
                 | Self::CreateSelection
+                | Self::UpdateSelection
+                | Self::SetAnchor
+                | Self::DeleteAnchor
                 | Self::BakeLayer
                 | Self::BakeDocument
         )
@@ -542,11 +588,12 @@ impl AtomKind {
     }
 
     /// 全部原子类型，便于穷举测试。
-    pub const ALL: [AtomKind; 42] = [
+    pub const ALL: [AtomKind; 45] = [
         Self::CreateDocument,
         Self::CreateLayer,
         Self::CreateObject,
         Self::CreateSelection,
+        Self::UpdateSelection,
         Self::CreateMask,
         Self::UpdateMask,
         Self::DeleteMask,
@@ -564,6 +611,8 @@ impl AtomKind {
         Self::Move,
         Self::Transform,
         Self::SetProperty,
+        Self::SetAnchor,
+        Self::DeleteAnchor,
         Self::SetBackground,
         Self::ResizeCanvasBounds,
         Self::ScaleCanvas,
@@ -775,9 +824,25 @@ impl Atom {
 
     /// 全部 blob 引用（含 payload 中未登记到 `refs` 的部分，双保险）。
     pub fn all_blob_refs(&self) -> BTreeSet<BlobHash> {
-        let mut set = self.refs.blob_set();
-        set.extend(Refs::from_payload(&self.payload).blobs);
+        let mut set = BTreeSet::new();
+        self.collect_blob_refs(&mut set);
         set
+    }
+
+    /// 把本原子的全部 blob 引用直接写入 `out`，避免逐原子分配临时 `Refs`/`BTreeSet`。
+    pub fn collect_blob_refs(&self, out: &mut BTreeSet<BlobHash>) {
+        for hash in &self.refs.blobs {
+            out.insert(hash.clone());
+        }
+        collect_payload_blobs(&self.payload, None, out);
+    }
+
+    /// 短路判定本原子是否引用了指定 blob（零集合分配）。
+    pub fn references_blob(&self, target: &BlobHash) -> bool {
+        if self.refs.blobs.iter().any(|h| h == target) {
+            return true;
+        }
+        payload_references_blob(&self.payload, None, target)
     }
 }
 
@@ -920,6 +985,12 @@ mod tests {
         assert!(AtomKind::Supersede.is_state_effect());
         assert!(AtomKind::Tombstone.is_state_effect());
         assert!(AtomKind::SetProperty.is_state_effect());
+        assert!(AtomKind::UpdateSelection.is_state_effect());
+        assert!(AtomKind::UpdateSelection.affects_structure());
+        assert!(AtomKind::SetAnchor.is_state_effect());
+        assert!(AtomKind::SetAnchor.affects_structure());
+        assert!(AtomKind::DeleteAnchor.is_state_effect());
+        assert!(AtomKind::DeleteAnchor.affects_structure());
         assert!(AtomKind::Retouch.is_sampling_replace());
         assert!(!AtomKind::DrawStroke.is_sampling_replace());
         assert!(AtomKind::DrawStroke.is_generative());

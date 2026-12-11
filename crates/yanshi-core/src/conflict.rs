@@ -1,6 +1,6 @@
 //! 采样性替换的并发冲突检测（设计文档 12.3）。
 
-use crate::atom::{payload_str, Atom, AtomKind, Refs};
+use crate::atom::{payload_str, Atom, AtomKind};
 use crate::error::{ErrorCode, ErrorContext, Result, YanshiError};
 use crate::ids::{ActorId, LayerId, SessionId};
 use crate::state::DocumentState;
@@ -225,11 +225,6 @@ pub fn is_conflict_layer(atom: &Atom) -> bool {
             .and_then(|m| m.get("conflict"))
             .and_then(Value::as_bool)
             .unwrap_or(false)
-}
-
-/// 便捷：该原子声明的引用（供调用方做冲突层落点校验时复用）。
-pub fn atom_refs(atom: &Atom) -> &Refs {
-    &atom.refs
 }
 
 #[cfg(test)]

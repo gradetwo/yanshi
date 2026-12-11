@@ -301,7 +301,7 @@ impl MemoryBlobStore {
     /// 以指定写入时间放入内容（TTL 测试用）。
     pub fn put_at(&self, bytes: &[u8], created_at: i64) -> Result<BlobHash> {
         let hash = BlobHash::from_bytes(bytes);
-        let mut entries = self.entries.lock().expect("内存 CAS 锁未中毒");
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries
             .entry(hash.clone())
             .or_insert_with(|| (bytes.to_vec(), created_at));
@@ -310,7 +310,7 @@ impl MemoryBlobStore {
 
     /// 当前条目数。
     pub fn len(&self) -> usize {
-        self.entries.lock().expect("内存 CAS 锁未中毒").len()
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// 是否为空。
@@ -327,7 +327,7 @@ impl BlobStore for MemoryBlobStore {
     fn get(&self, hash: &BlobHash) -> Result<Vec<u8>> {
         self.entries
             .lock()
-            .expect("内存 CAS 锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .get(hash)
             .map(|(bytes, _)| bytes.clone())
             .ok_or_else(|| missing_blob(hash))
@@ -336,14 +336,14 @@ impl BlobStore for MemoryBlobStore {
     fn exists(&self, hash: &BlobHash) -> bool {
         self.entries
             .lock()
-            .expect("内存 CAS 锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .contains_key(hash)
     }
 
     fn size(&self, hash: &BlobHash) -> Option<u64> {
         self.entries
             .lock()
-            .expect("内存 CAS 锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .get(hash)
             .map(|(bytes, _)| bytes.len() as u64)
     }
@@ -352,7 +352,7 @@ impl BlobStore for MemoryBlobStore {
         Ok(self
             .entries
             .lock()
-            .expect("内存 CAS 锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|(hash, (bytes, created_at))| BlobEntry {
                 blob_hash: hash.clone(),
@@ -366,7 +366,7 @@ impl BlobStore for MemoryBlobStore {
         Ok(self
             .entries
             .lock()
-            .expect("内存 CAS 锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .remove(hash)
             .is_some())
     }
@@ -405,6 +405,32 @@ impl FsBlobStore {
             codec: std::sync::Arc::new(PlainCodec),
             unsupported_sync,
         })
+    }
+
+    /// 清理崩溃或写失败遗留的 `.tmp` 临时文件，返回清理数量。
+    pub fn sweep_tmp_files(&self) -> usize {
+        let mut removed = 0usize;
+        let Ok(buckets) = fs::read_dir(&self.root) else {
+            return 0;
+        };
+        for bucket in buckets.flatten() {
+            let path = bucket.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with('.') && name.ends_with(".tmp") && fs::remove_file(&p).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+        removed
     }
 
     /// 根目录。
@@ -639,6 +665,15 @@ impl FsBlobStore {
             std::process::id(),
             TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
+        struct TmpCleanup<'a>(&'a std::path::Path, bool);
+        impl Drop for TmpCleanup<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    let _ = fs::remove_file(self.0);
+                }
+            }
+        }
+        let mut cleanup = TmpCleanup(&tmp, true);
         {
             let mut file = fs::File::create(&tmp).map_err(|error| io_error(&tmp, error))?;
             let stored = self.codec.encode(bytes);
@@ -653,6 +688,13 @@ impl FsBlobStore {
         }
         step("sync");
         fs::rename(&tmp, &target).map_err(|error| io_error(&target, error))?;
+        cleanup.1 = false;
+        if sync {
+            #[cfg(unix)]
+            if let Ok(dir_file) = fs::File::open(dir) {
+                let _ = sync_or_degrade(&dir_file);
+            }
+        }
         step("rename");
         Ok(hash)
     }

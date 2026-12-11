@@ -207,21 +207,29 @@ impl AtomLog {
 
     /// **并入"别的写者"已经落盘的原子**（第 754 轮；台账三百三十的下一步）
     pub fn adopt(&mut self, extra: Vec<Atom>) {
+        let mut need_reorder = false;
         for atom in extra {
             if self.by_id.contains_key(&atom.id) {
                 continue;
             }
-            let index = self
-                .atoms
-                .partition_point(|existing| existing.seq <= atom.seq);
             self.next_seq = self.next_seq.max(atom.seq + 1);
-            let inserted = atom.id.clone();
-            self.by_id.insert(inserted.clone(), index);
-            self.atoms.insert(index, atom);
-            for (key, value) in self.by_id.iter_mut() {
-                if key != &inserted && *value >= index {
-                    *value += 1;
-                }
+            let is_tail = self
+                .atoms
+                .last()
+                .map_or(true, |last| last.seq <= atom.seq);
+            let idx = self.atoms.len();
+            self.by_id.insert(atom.id.clone(), idx);
+            self.atoms.push(atom);
+            if !is_tail {
+                need_reorder = true;
+            }
+        }
+        if need_reorder {
+            self.atoms.sort_by_key(|a| a.seq);
+            self.by_id.clear();
+            self.by_id.reserve(self.atoms.len());
+            for (idx, atom) in self.atoms.iter().enumerate() {
+                self.by_id.insert(atom.id.clone(), idx);
             }
         }
     }
@@ -995,7 +1003,7 @@ impl AtomLog {
     pub fn blob_roots(&self) -> BTreeSet<BlobHash> {
         let mut roots = BTreeSet::new();
         for atom in &self.atoms {
-            roots.extend(atom.all_blob_refs());
+            atom.collect_blob_refs(&mut roots);
         }
         roots
     }
@@ -1004,7 +1012,7 @@ impl AtomLog {
     pub fn atoms_referencing_blob(&self, hash: &BlobHash) -> Vec<&Atom> {
         self.atoms
             .iter()
-            .filter(|a| a.all_blob_refs().contains(hash))
+            .filter(|a| a.references_blob(hash))
             .collect()
     }
 }

@@ -111,6 +111,10 @@ impl TailFollower {
                 self.offset += read as u64;
                 self.skipped_lines += 1;
                 out.skipped += 1;
+                eprintln!(
+                    "yanshi-core::watch: skipped oversized atom line (> {} bytes) at offset {}",
+                    MAX_POLL_BYTES, self.offset
+                );
                 return Ok(out);
             }
         };

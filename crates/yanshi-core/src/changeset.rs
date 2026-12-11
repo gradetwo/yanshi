@@ -2,7 +2,7 @@
 
 use crate::atom::{Atom, AtomId, AtomKind};
 use crate::error::{ErrorCode, ErrorContext, Result, YanshiError};
-use crate::ids::{ActorId, ChangesetId, Seq, SessionId, Ulid};
+use crate::ids::{ActorId, ChangesetId, Seq, Ulid};
 use crate::log::AtomLog;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -98,7 +98,7 @@ impl Changeset {
                 )
                 .with_atom(atom_id.clone()));
             }
-            if !target.kind.is_state_effect() && target.kind != AtomKind::Tombstone {
+            if !target.kind.is_state_effect() {
                 continue;
             }
             plan.push(
@@ -183,15 +183,6 @@ impl ChangesetBuilder {
     pub fn finish(self) -> Changeset {
         self.changeset
     }
-}
-
-/// 便捷：会话 + actor 组合。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActorSession {
-    /// 操作者。
-    pub actor: ActorId,
-    /// 会话。
-    pub session: SessionId,
 }
 
 #[cfg(test)]
