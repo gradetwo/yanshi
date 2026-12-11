@@ -503,7 +503,7 @@ impl Buffer {
     pub fn fill_coverage_sampled(
         &mut self,
         coverage: &Coverage,
-        sample: impl Fn(i32, i32) -> LinearRgba,
+        sample: impl Fn(i32, i32) -> LinearRgba + Sync,
         mode: BlendMode,
         opacity: f32,
     ) {
@@ -521,37 +521,89 @@ impl Buffer {
             return;
         }
         let opacity = opacity.clamp(0.0, 1.0);
-        for y in start_y..end_y as u32 {
-            let local_y = (doc_y0 + y as i64 - self.origin_y) as u32;
-            let row = (y * coverage.width) as usize;
-            let row_start = row + start_x as usize;
-            let row_end = row + end_x as usize;
-            let local_x0 = (doc_x0 + start_x as i64 - self.origin_x) as u32;
-            let doc_y = doc_y0 + y as i64;
-            for (dx, &coverage_value) in coverage.data[row_start..row_end].iter().enumerate() {
-                if coverage_value <= 0.0 {
-                    continue;
+        if opacity <= 0.0 {
+            return;
+        }
+        let overlap_w = (end_x as u32 - start_x) as usize;
+        let overlap_h = (end_y as u32 - start_y) as usize;
+        let local_x0 = (doc_x0 + start_x as i64 - self.origin_x) as usize;
+        let local_y0 = (doc_y0 + start_y as i64 - self.origin_y) as usize;
+        let dst_row_len = self.width as usize * 4;
+        let cov_width = coverage.width as usize;
+        let cov_x0 = start_x as usize;
+        let doc_x_base = (doc_x0 + start_x as i64) as i32;
+        let doc_y_base = (doc_y0 + start_y as i64) as i32;
+        let cov_data = coverage.data.as_slice();
+        let is_normal = mode == BlendMode::Normal;
+
+        let process_band = |band_y_off: usize, band_rows: usize, dst_band: &mut [f32]| {
+            for rel_y in 0..band_rows {
+                let y_idx = band_y_off + rel_y;
+                let doc_y = doc_y_base + y_idx as i32;
+                let cov_start = (start_y as usize + y_idx) * cov_width + cov_x0;
+                let cov_row = &cov_data[cov_start..cov_start + overlap_w];
+                let dst_start = rel_y * dst_row_len + local_x0 * 4;
+                let dst_row = &mut dst_band[dst_start..dst_start + overlap_w * 4];
+                for (dx, (&coverage_value, dst)) in
+                    cov_row.iter().zip(dst_row.chunks_exact_mut(4)).enumerate()
+                {
+                    if coverage_value <= 0.0 {
+                        continue;
+                    }
+                    let texel = sample(doc_x_base + dx as i32, doc_y);
+                    let alpha = texel[3].clamp(0.0, 1.0) * coverage_value * opacity;
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let r = texel[0].clamp(0.0, 1.0) * alpha;
+                    let g = texel[1].clamp(0.0, 1.0) * alpha;
+                    let b = texel[2].clamp(0.0, 1.0) * alpha;
+                    if alpha >= 1.0 {
+                        dst[0] = r;
+                        dst[1] = g;
+                        dst[2] = b;
+                        dst[3] = alpha;
+                    } else if is_normal {
+                        let inv = 1.0 - alpha;
+                        dst[0] = r + dst[0] * inv;
+                        dst[1] = g + dst[1] * inv;
+                        dst[2] = b + dst[2] * inv;
+                        dst[3] = alpha + dst[3] * inv;
+                    } else {
+                        let out =
+                            blend_pixel(mode, [r, g, b, alpha], [dst[0], dst[1], dst[2], dst[3]]);
+                        dst.copy_from_slice(&out);
+                    }
                 }
-                let local_x = local_x0 + dx as u32;
-                let doc_x = doc_x0 + start_x as i64 + dx as i64;
-                let texel = sample(doc_x as i32, doc_y as i32);
-                let rgb = [
-                    texel[0].clamp(0.0, 1.0),
-                    texel[1].clamp(0.0, 1.0),
-                    texel[2].clamp(0.0, 1.0),
-                ];
-                let alpha = texel[3].clamp(0.0, 1.0) * coverage_value * opacity;
-                let source = premultiply([rgb[0], rgb[1], rgb[2], alpha]);
-                if alpha <= 0.0 {
-                } else if alpha >= 1.0 {
-                    self.set_pixel(local_x, local_y, source);
-                } else if mode == BlendMode::Normal {
-                    self.blend_at(local_x, local_y, source);
-                } else {
-                    self.blend_mode(local_x, local_y, source, mode);
+            }
+        };
+
+        let dst_slice =
+            &mut self.pixels[local_y0 * dst_row_len..(local_y0 + overlap_h) * dst_row_len];
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && overlap_w * overlap_h >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(overlap_h as u32, workers);
+                if bands.len() > 1 {
+                    let mut jobs: Vec<(usize, usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                    let mut rest = dst_slice;
+                    for &(y_off, rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(rows as usize * dst_row_len);
+                        jobs.push((y_off as usize, rows as usize, head));
+                        rest = tail;
+                    }
+                    let work_ref = &process_band;
+                    std::thread::scope(|scope| {
+                        for (y_off, rows, band) in jobs {
+                            scope.spawn(move || work_ref(y_off, rows, band));
+                        }
+                    });
+                    return;
                 }
             }
         }
+        process_band(0, overlap_h, dst_slice);
     }
 
     /// `fill_coverage_sampled` 的步长分支（`step > 1` 才调用）。

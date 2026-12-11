@@ -793,6 +793,177 @@ fn rasterize_polygon_band(
     }
 }
 
+fn build_path_mask_edges(rings: &[Vec<(f64, f64)>]) -> Vec<PolyMaskEdge> {
+    let total: usize = rings
+        .iter()
+        .map(|r| if r.len() >= 2 { r.len() } else { 0 })
+        .sum();
+    let mut edges = Vec::with_capacity(total);
+    for ring in rings {
+        let count = ring.len();
+        if count < 2 {
+            continue;
+        }
+        let mut j = count - 1;
+        for i in 0..count {
+            let (ax, ay) = ring[j];
+            let (bx, by) = ring[i];
+            let dx = bx - ax;
+            let dy = by - ay;
+            edges.push(PolyMaskEdge {
+                ax,
+                ay,
+                bx,
+                by,
+                dx,
+                dy,
+                len_sq: dx * dx + dy * dy,
+                min_x: ax.min(bx),
+                max_x: ax.max(bx),
+                min_y: ay.min(by),
+                max_y: ay.max(by),
+            });
+            j = i;
+        }
+    }
+    edges
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_path_band(
+    edges: &[PolyMaskEdge],
+    fill_rule: crate::path::FillRule,
+    feather: f64,
+    invert: bool,
+    ux0: i32,
+    y_start: i32,
+    bw: usize,
+    band_rows: usize,
+    out: &mut [u8],
+) {
+    let half = if feather > 0.0 && feather.is_finite() {
+        feather * 0.5
+    } else {
+        0.0
+    };
+    let half_sq = half * half;
+    let inside_u8: u8 = if invert { 0 } else { 255 };
+    let outside_u8: u8 = if invert { 255 } else { 0 };
+    let mut crossings: Vec<(f64, i32)> = Vec::with_capacity(edges.len());
+    let mut min_dist_sq: Vec<f64> = if half > 0.0 {
+        vec![half_sq; bw]
+    } else {
+        Vec::new()
+    };
+
+    for rel_y in 0..band_rows {
+        let y = (y_start + rel_y as i32) as f64;
+        let row = &mut out[rel_y * bw..(rel_y + 1) * bw];
+
+        // 1. 收集当前扫描线的射线交点与环绕增量并排序
+        crossings.clear();
+        for edge in edges {
+            let yi = edge.by;
+            let yj = edge.ay;
+            if (yi > y) != (yj > y) {
+                let t = (y - yi) / (yj - yi);
+                let xc = edge.bx + t * (edge.ax - edge.bx);
+                let dw = if yj > yi { 1 } else { -1 };
+                crossings.push((xc, dw));
+            }
+        }
+        crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+        // 2. 用交点区间批量填充内/外初值（支持 EvenOdd 与 NonZero）
+        let mut x_cursor = 0usize;
+        let mut rem_count = crossings.len();
+        let mut rem_winding: i32 = crossings.iter().map(|c| c.1).sum();
+        for &(xc, dw) in &crossings {
+            let cut = ((xc.ceil() as i32) - ux0).clamp(0, bw as i32) as usize;
+            if cut > x_cursor {
+                let inside = match fill_rule {
+                    crate::path::FillRule::EvenOdd => (rem_count & 1) == 1,
+                    crate::path::FillRule::NonZero => rem_winding != 0,
+                };
+                row[x_cursor..cut].fill(if inside { inside_u8 } else { outside_u8 });
+                x_cursor = cut;
+            }
+            rem_count -= 1;
+            rem_winding -= dw;
+        }
+        if x_cursor < bw {
+            let inside = match fill_rule {
+                crate::path::FillRule::EvenOdd => (rem_count & 1) == 1,
+                crate::path::FillRule::NonZero => rem_winding != 0,
+            };
+            row[x_cursor..bw].fill(if inside { inside_u8 } else { outside_u8 });
+        }
+
+        if half <= 0.0 {
+            for edge in edges {
+                if y < edge.min_y || y > edge.max_y {
+                    continue;
+                }
+                let x0 = (edge.min_x.floor() as i32 - ux0).clamp(0, bw as i32) as usize;
+                let x1 = (edge.max_x.ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
+                for (offset, cell) in row[x0..x1].iter_mut().enumerate() {
+                    let x = (ux0 + (x0 + offset) as i32) as f64;
+                    if poly_edge_dist_sq(x, y, edge) == 0.0 {
+                        *cell = inside_u8;
+                    }
+                }
+            }
+            continue;
+        }
+
+        let mut touched_min = bw;
+        let mut touched_max = 0usize;
+        for edge in edges {
+            if y < edge.min_y - half || y > edge.max_y + half {
+                continue;
+            }
+            let x0 = ((edge.min_x - half).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
+            let x1 = ((edge.max_x + half).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
+            if x0 >= x1 {
+                continue;
+            }
+            if touched_min == bw {
+                min_dist_sq[x0..x1].fill(half_sq);
+                touched_min = x0;
+                touched_max = x1;
+            } else {
+                if x0 < touched_min {
+                    min_dist_sq[x0..touched_min].fill(half_sq);
+                    touched_min = x0;
+                }
+                if x1 > touched_max {
+                    min_dist_sq[touched_max..x1].fill(half_sq);
+                    touched_max = x1;
+                }
+            }
+            for (offset, slot) in min_dist_sq[x0..x1].iter_mut().enumerate() {
+                let d2 = poly_edge_dist_sq((ux0 + (x0 + offset) as i32) as f64, y, edge);
+                if d2 < *slot {
+                    *slot = d2;
+                }
+            }
+        }
+        if touched_min < touched_max {
+            for xx in touched_min..touched_max {
+                let d2 = min_dist_sq[xx];
+                if d2 < half_sq {
+                    let is_in = row[xx] == inside_u8;
+                    let d = d2.sqrt();
+                    let sdf = if is_in { -d } else { d };
+                    let base = feather_coverage(sdf, feather);
+                    let c = clamp01(if invert { 1.0 - base } else { base });
+                    row[xx] = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
 fn rasterize_base_shape(
     base_shape: &SelectionShape,
     ux0: i32,
@@ -840,6 +1011,44 @@ fn rasterize_base_shape(
                 }
             }
             rasterize_polygon_band(&edges, feather, invert, ux0, uy0, bw, bh, grid);
+            return;
+        }
+        SelectionGeom::Path { rings, fill_rule } => {
+            let edges = build_path_mask_edges(rings);
+            let feather = base_shape.feather;
+            let invert = base_shape.invert;
+            let rule = *fill_rule;
+            if edges.is_empty() {
+                grid.fill(if invert { 255 } else { 0 });
+                return;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && bw * bh >= crate::rows::PARALLEL_MIN_PIXELS {
+                    crate::rows::for_each_band_mut(
+                        bh,
+                        bw,
+                        workers,
+                        grid,
+                        |row_start, rows, band| {
+                            rasterize_path_band(
+                                &edges,
+                                rule,
+                                feather,
+                                invert,
+                                ux0,
+                                uy0 + row_start as i32,
+                                bw,
+                                rows,
+                                band,
+                            );
+                        },
+                    );
+                    return;
+                }
+            }
+            rasterize_path_band(&edges, rule, feather, invert, ux0, uy0, bw, bh, grid);
             return;
         }
         _ => {}
@@ -2841,6 +3050,73 @@ fn compiled_mask_polygon_fast_path_matches_naive_coverage() {
         assert_eq!(
             max_diff, 0,
             "polygon CompiledMask fast path diverged (feather={feather}, invert={invert})"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn compiled_mask_path_fast_path_matches_naive_coverage() {
+    let mut subpaths = Vec::new();
+    for (cx, cy, r_out, r_in) in [(96.0, 128.0, 72.0, 34.0), (160.0, 128.0, 68.0, 32.0)] {
+        let mut segs = Vec::new();
+        let mut start_pt = [0.0, 0.0];
+        for i in 0..24 {
+            let ang = (i as f64) * std::f64::consts::TAU / 24.0;
+            let r = if i % 2 == 0 { r_out } else { r_in };
+            let pt = [cx + r * ang.cos(), cy + r * ang.sin()];
+            if i == 0 {
+                start_pt = pt;
+            } else {
+                segs.push(serde_json::json!({"op": "L", "to": pt}));
+            }
+        }
+        subpaths.push(serde_json::json!({
+            "start": start_pt,
+            "closed": true,
+            "segments": segs
+        }));
+    }
+    for &(rule, feather, invert) in &[
+        ("nonzero", 0.0, false),
+        ("nonzero", 12.0, false),
+        ("evenodd", 12.0, true),
+    ] {
+        let sel = Selection {
+            id: "parity-path".to_string(),
+            shape: serde_json::json!({"kind": "path", "fill_rule": rule, "subpaths": subpaths}),
+            feather,
+            mode: "new".to_string(),
+            invert,
+            linked_layer: None,
+            refined_edges: false,
+            blobs: Vec::new(),
+            patches: Vec::new(),
+            created_by: "test".to_string(),
+            deleted_by: None,
+        };
+        let compiled = CompiledMask::build(&sel, 256, 256, &|_| None);
+        let mut base_shape = SelectionShape::from_value(&sel.shape);
+        base_shape.feather = feather;
+        base_shape.invert = invert;
+        let [ux0, uy0, bw, bh] = compiled.bbox;
+        let mut max_diff = 0i32;
+        for yy in 0..bh {
+            for xx in 0..bw {
+                let expected = (base_shape.coverage((ux0 + xx) as f64, (uy0 + yy) as f64) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as i32;
+                let actual =
+                    i32::from(compiled.grid[(yy as usize) * (bw as usize) + (xx as usize)]);
+                let diff = (expected - actual).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                }
+            }
+        }
+        assert_eq!(
+            max_diff, 0,
+            "path CompiledMask fast path diverged (rule={rule}, feather={feather}, invert={invert})"
         );
     }
 }

@@ -3,7 +3,9 @@ use yanshi_core::Bbox;
 use yanshi_core::Selection;
 use yanshi_render::blend::BlendMode;
 use yanshi_render::buffer::Buffer;
-use yanshi_render::filter::{clarity_adjustment, dehaze, denoise, pixelate};
+use yanshi_render::filter::{
+    clarity_adjustment, color_lut, dehaze, denoise, hsl_with_ranges, pixelate, HslRangeOffset,
+};
 use yanshi_render::geometry::{
     ellipse_coverage_clipped, polygon_coverage_clipped, rings_coverage_clipped,
 };
@@ -197,4 +199,104 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(&buf);
     });
     println!("BENCH pixelate_1920x1080_b16: {pix_ms:.2} ms");
+
+    // 13. CompiledMask::build (feathered multi-ring Path selection, 1024x1024, nonzero)
+    let mut path_rings = Vec::new();
+    for (cx, cy, r_out, r_in) in [(360.0, 512.0, 260.0, 120.0), (680.0, 512.0, 240.0, 110.0)] {
+        let mut segs = Vec::new();
+        let mut start_pt = [0.0, 0.0];
+        for i in 0..32 {
+            let ang = (i as f64) * std::f64::consts::TAU / 32.0;
+            let r = if i % 2 == 0 { r_out } else { r_in };
+            let pt = [cx + r * ang.cos(), cy + r * ang.sin()];
+            if i == 0 {
+                start_pt = pt;
+            } else {
+                segs.push(serde_json::json!({"op": "L", "to": pt}));
+            }
+        }
+        path_rings.push(serde_json::json!({
+            "start": start_pt,
+            "closed": true,
+            "segments": segs
+        }));
+    }
+    let path_sel = Selection {
+        id: "bench-path-sel".to_string(),
+        shape: serde_json::json!({"kind": "path", "fill_rule": "nonzero", "subpaths": path_rings}),
+        feather: 12.0,
+        mode: "new".to_string(),
+        invert: false,
+        linked_layer: None,
+        refined_edges: false,
+        blobs: Vec::new(),
+        patches: Vec::new(),
+        created_by: "bench".to_string(),
+        deleted_by: None,
+    };
+    let path_mask_ms = measure_min_ms(3, || {
+        let m = CompiledMask::build(&path_sel, 1024, 1024, &|_| None);
+        std::hint::black_box(m);
+    });
+    println!("BENCH compiled_mask_feathered_path_1024: {path_mask_ms:.2} ms");
+
+    // 14. hsl_with_ranges (1920x1080, 8-range per-channel HSL)
+    let mut hsl_ranges = [HslRangeOffset::default(); 8];
+    hsl_ranges[0] = HslRangeOffset {
+        hue: 12.0,
+        saturation: 18.0,
+        lightness: -5.0,
+    };
+    hsl_ranges[3] = HslRangeOffset {
+        hue: -15.0,
+        saturation: 25.0,
+        lightness: 8.0,
+    };
+    hsl_ranges[5] = HslRangeOffset {
+        hue: 8.0,
+        saturation: -20.0,
+        lightness: 10.0,
+    };
+    let hsl_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        hsl_with_ranges(&mut buf, 5.0, 1.15, 0.03, &hsl_ranges);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH hsl_with_ranges_1920x1080: {hsl_ms:.2} ms");
+
+    // 15. color_lut (1920x1080, 33^3 3D LUT)
+    let lut_n = 33usize;
+    let mut lut_table = Vec::with_capacity(lut_n * lut_n * lut_n * 3);
+    for b in 0..lut_n {
+        for g in 0..lut_n {
+            for r in 0..lut_n {
+                lut_table.push((r as f32 / (lut_n - 1) as f32).powf(0.92));
+                lut_table.push((g as f32 / (lut_n - 1) as f32).powf(1.03));
+                lut_table.push((b as f32 / (lut_n - 1) as f32).powf(1.08));
+            }
+        }
+    }
+    let lut_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        color_lut(&mut buf, lut_n as u32, &lut_table);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH color_lut_33_1920x1080: {lut_ms:.2} ms");
+
+    // 16. fill_coverage_sampled (1920x1080 textured/gradient fill)
+    let sampled_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.fill_coverage_sampled(
+            &cov_1080p,
+            |x, y| {
+                let u = (x as f32) * (1.0 / 1920.0);
+                let v = (y as f32) * (1.0 / 1080.0);
+                [u, v, (1.0 - u) * 0.6, 0.85]
+            },
+            BlendMode::Normal,
+            0.9,
+        );
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH fill_coverage_sampled_1920x1080: {sampled_ms:.2} ms");
 }

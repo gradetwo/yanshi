@@ -782,56 +782,54 @@ pub fn color_lut(buffer: &mut Buffer, size: u32, table: &[f32]) {
     if size < 2 || table.len() != size * size * size * 3 {
         return;
     }
+    let scale = (size - 1) as f32;
+    let max_lo = size - 2;
+    let y_stride = size * 3;
+    let z_stride = size * size * 3;
     for_each_straight_color(buffer, |color| {
-        *color = lut_sample(size, table, *color);
+        *color = lut_sample_fast(table, scale, max_lo, y_stride, z_stride, *color);
     });
 }
 
-fn lut_sample(size: usize, table: &[f32], color: [f32; 3]) -> [f32; 3] {
-    let scale = (size - 1) as f32;
-    let mut lo = [0usize; 3];
-    let mut frac = [0.0f32; 3];
-    for axis in 0..3 {
-        let pos = color[axis].clamp(0.0, 1.0) * scale;
-        let base = pos.floor() as usize;
-        if base >= size - 1 {
-            lo[axis] = size - 2;
-            frac[axis] = 1.0;
-        } else {
-            lo[axis] = base;
-            frac[axis] = pos - base as f32;
-        }
-    }
-    let mut out = [0.0f32; 3];
-    for dz in 0..2usize {
-        for dy in 0..2usize {
-            for dx in 0..2usize {
-                let weight = corner_weight(dx, frac[0])
-                    * corner_weight(dy, frac[1])
-                    * corner_weight(dz, frac[2]);
-                if weight == 0.0 {
-                    continue;
-                }
-                let index = (((lo[2] + dz) * size + (lo[1] + dy)) * size + (lo[0] + dx)) * 3;
-                for (channel, slot) in out.iter_mut().enumerate() {
-                    *slot += weight * table[index + channel];
-                }
-            }
-        }
-    }
-    [
-        out[0].clamp(0.0, 1.0),
-        out[1].clamp(0.0, 1.0),
-        out[2].clamp(0.0, 1.0),
-    ]
-}
+#[inline(always)]
+fn lut_sample_fast(
+    table: &[f32],
+    scale: f32,
+    max_lo: usize,
+    y_stride: usize,
+    z_stride: usize,
+    color: [f32; 3],
+) -> [f32; 3] {
+    let pr = color[0].clamp(0.0, 1.0) * scale;
+    let pg = color[1].clamp(0.0, 1.0) * scale;
+    let pb = color[2].clamp(0.0, 1.0) * scale;
+    let r0 = (pr as usize).min(max_lo);
+    let g0 = (pg as usize).min(max_lo);
+    let b0 = (pb as usize).min(max_lo);
+    let fr = pr - r0 as f32;
+    let fg = pg - g0 as f32;
+    let fb = pb - b0 as f32;
 
-fn corner_weight(offset: usize, frac: f32) -> f32 {
-    if offset == 1 {
-        frac
-    } else {
-        1.0 - frac
+    let i000 = b0 * z_stride + g0 * y_stride + r0 * 3;
+    let i100 = i000 + 3;
+    let i010 = i000 + y_stride;
+    let i110 = i010 + 3;
+    let i001 = i000 + z_stride;
+    let i101 = i001 + 3;
+    let i011 = i001 + y_stride;
+    let i111 = i011 + 3;
+
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let c00 = table[i000 + c] + (table[i100 + c] - table[i000 + c]) * fr;
+        let c10 = table[i010 + c] + (table[i110 + c] - table[i010 + c]) * fr;
+        let c01 = table[i001 + c] + (table[i101 + c] - table[i001 + c]) * fr;
+        let c11 = table[i011 + c] + (table[i111 + c] - table[i011 + c]) * fr;
+        let c0 = c00 + (c10 - c00) * fg;
+        let c1 = c01 + (c11 - c01) * fg;
+        out[c] = (c0 + (c1 - c0) * fb).clamp(0.0, 1.0);
     }
+    out
 }
 
 /// 亮度/对比度（**期 3 A1：显示空间枢轴口径，原地替换旧线性口径**）。
@@ -1094,20 +1092,30 @@ pub fn posterize(buffer: &mut Buffer, levels: u32) {
     });
 }
 
+#[inline(always)]
 fn hsl_decompose(color: &[f32; 3]) -> (f32, f32, f32) {
     let (r, g, b) = (color[0], color[1], color[2]);
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let chroma = max - min;
-    let l = (max + min) / 2.0;
+    let l = (max + min) * 0.5;
     let h = if chroma <= 0.0 {
         0.0
-    } else if max == r {
-        ((g - b) / chroma).rem_euclid(6.0) / 6.0
-    } else if max == g {
-        (((b - r) / chroma) + 2.0) / 6.0
     } else {
-        (((r - g) / chroma) + 4.0) / 6.0
+        let inv_c = 1.0 / chroma;
+        let seg = if max == r {
+            let s = (g - b) * inv_c;
+            if s < 0.0 {
+                s + 6.0
+            } else {
+                s
+            }
+        } else if max == g {
+            (b - r) * inv_c + 2.0
+        } else {
+            (r - g) * inv_c + 4.0
+        };
+        seg * (1.0 / 6.0)
     };
     let s = if l <= 0.0 || l >= 1.0 {
         0.0
@@ -1117,11 +1125,19 @@ fn hsl_decompose(color: &[f32; 3]) -> (f32, f32, f32) {
     (h, s, l)
 }
 
+#[inline(always)]
 fn hsl_compose(h: f32, s: f32, l: f32) -> [f32; 3] {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h * 6.0) % 2.0 - 1.0).abs());
-    let m = l - c / 2.0;
-    let (r1, g1, b1) = match (h * 6.0) as u32 {
+    let h6 = h * 6.0;
+    let sector = h6 as u32;
+    let f = h6 - sector as f32;
+    let x = if (sector & 1) == 0 {
+        c * f
+    } else {
+        c * (1.0 - f)
+    };
+    let m = l - c * 0.5;
+    let (r1, g1, b1) = match sector {
         0 => (c, x, 0.0),
         1 => (x, c, 0.0),
         2 => (0.0, c, x),
@@ -1195,6 +1211,32 @@ fn hsl_range_weights(hue_degrees: f32) -> [f32; 8] {
     weights
 }
 
+#[inline]
+fn hsl_range_pair(hue_degrees: f32) -> (usize, usize, f32) {
+    let h = if (0.0..360.0).contains(&hue_degrees) {
+        hue_degrees
+    } else {
+        hue_degrees.rem_euclid(360.0)
+    };
+    if h < 30.0 {
+        (0, 1, h * (1.0 / 30.0))
+    } else if h < 60.0 {
+        (1, 2, (h - 30.0) * (1.0 / 30.0))
+    } else if h < 120.0 {
+        (2, 3, (h - 60.0) * (1.0 / 60.0))
+    } else if h < 180.0 {
+        (3, 4, (h - 120.0) * (1.0 / 60.0))
+    } else if h < 240.0 {
+        (4, 5, (h - 180.0) * (1.0 / 60.0))
+    } else if h < 280.0 {
+        (5, 6, (h - 240.0) * (1.0 / 40.0))
+    } else if h < 315.0 {
+        (6, 7, (h - 280.0) * (1.0 / 35.0))
+    } else {
+        (7, 0, (h - 315.0) * (1.0 / 45.0))
+    }
+}
+
 /// **逐通道 HSL**（期 4 D2-3）：在**显示编码空间**分类与运算（照
 pub fn hsl_with_ranges(
     buffer: &mut Buffer,
@@ -1206,6 +1248,22 @@ pub fn hsl_with_ranges(
     let hue_shift = hue_degrees.clamp(-360.0, 360.0) / 360.0;
     let saturation = saturation.clamp(0.0, 8.0);
     let lightness = lightness.clamp(-1.0, 1.0);
+    let clamped: [(f32, f32, f32); 8] = std::array::from_fn(|i| {
+        (
+            ranges[i].hue.clamp(-180.0, 180.0) * (1.0 / 360.0),
+            ranges[i].saturation.clamp(-100.0, 100.0) * 0.01,
+            ranges[i].lightness.clamp(-100.0, 100.0) * 0.01,
+        )
+    });
+    if hue_shift == 0.0
+        && saturation == 1.0
+        && lightness == 0.0
+        && clamped
+            .iter()
+            .all(|&(dh, ds, dl)| dh == 0.0 && ds == 0.0 && dl == 0.0)
+    {
+        return;
+    }
     for_each_straight_color(buffer, |color| {
         let enc = [
             srgb_encode_extended_fast(color[0]),
@@ -1213,28 +1271,27 @@ pub fn hsl_with_ranges(
             srgb_encode_extended_fast(color[2]),
         ];
         let (h, s, l) = hsl_decompose(&enc);
-        let weights = hsl_range_weights(h * 360.0);
-        let mut range_hue = 0.0f32;
-        let mut range_sat_factor = 1.0f32;
-        let mut range_light = 0.0f32;
-        for (weight, offset) in weights.iter().zip(ranges.iter()) {
-            range_hue += weight * offset.hue.clamp(-180.0, 180.0);
-            range_sat_factor += weight * (offset.saturation.clamp(-100.0, 100.0) / 100.0);
-            range_light += weight * (offset.lightness.clamp(-100.0, 100.0) / 100.0);
-        }
+        let (lo, hi, w1) = hsl_range_pair(h * 360.0);
+        let w0 = 1.0 - w1;
+        let c0 = clamped[lo];
+        let c1 = clamped[hi];
+        let range_hue_turn = w0 * c0.0 + w1 * c1.0;
+        let range_sat_delta = w0 * c0.1 + w1 * c1.1;
+        let range_light = w0 * c0.2 + w1 * c1.2;
         if hue_shift == 0.0
             && saturation == 1.0
             && lightness == 0.0
-            && range_hue == 0.0
-            && range_sat_factor == 1.0
+            && range_hue_turn == 0.0
+            && range_sat_delta == 0.0
             && range_light == 0.0
         {
             return;
         }
-        let h = (h + hue_shift + range_hue / 360.0).rem_euclid(1.0);
-        let s = (s * saturation * range_sat_factor).clamp(0.0, 1.0);
-        let l = (l + lightness + range_light).clamp(0.0, 1.0);
-        let composed = hsl_compose(h, s, l);
+        let mut h_new = h + hue_shift + range_hue_turn;
+        h_new -= h_new.floor();
+        let s_new = (s * saturation * (1.0 + range_sat_delta)).clamp(0.0, 1.0);
+        let l_new = (l + lightness + range_light).clamp(0.0, 1.0);
+        let composed = hsl_compose(h_new, s_new, l_new);
         *color = [
             srgb_decode_extended_fast(composed[0]),
             srgb_decode_extended_fast(composed[1]),
