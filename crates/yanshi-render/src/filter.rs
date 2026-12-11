@@ -949,21 +949,31 @@ pub fn film_grain(buffer: &mut Buffer, amount: f32, size: u32, seed: u64) {
     }
     let size = size.clamp(1, 8) as i64;
     let origin = buffer.bbox();
+    let ox = origin.x as i64;
+    let oy = origin.y as i64;
+    let scale = amount * 0.25;
     let row_len = w * 4;
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
-            let block_y = (origin.y as i64 + (y0 + ry) as i64).div_euclid(size) as u64;
+            let block_y = (oy + (y0 + ry) as i64).div_euclid(size) as u64;
             let row_hash = block_y.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            let mut cur_bx = ox.div_euclid(size) as u64;
+            let mut rem = (size - ox.rem_euclid(size)) as usize;
+            let mut grain_scale = Prng::derive(seed, row_hash.wrapping_add(cur_bx)).signed() * scale;
+            for p in row.chunks_exact_mut(4) {
+                if rem == 0 {
+                    cur_bx = cur_bx.wrapping_add(1);
+                    rem = size as usize;
+                    grain_scale = Prng::derive(seed, row_hash.wrapping_add(cur_bx)).signed() * scale;
+                }
+                rem -= 1;
                 let alpha = p[3];
                 if alpha == 0.0 {
                     continue;
                 }
-                let block_x = (origin.x as i64 + x as i64).div_euclid(size) as u64;
-                let grain = Prng::derive(seed, row_hash.wrapping_add(block_x)).signed();
                 let luma = (LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]) / alpha.max(1e-3);
                 let centered = 2.0 * luma.clamp(0.0, 1.0) - 1.0;
-                let delta = grain * amount * (1.0 - centered * centered) * 0.25 * alpha;
+                let delta = grain_scale * (1.0 - centered * centered) * alpha;
                 p[0] += delta;
                 p[1] += delta;
                 p[2] += delta;
@@ -1689,7 +1699,20 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
     if w == 0 || h == 0 {
         return;
     }
-    let mut blurred = buffer.clone();
+    thread_local! {
+        static HIGH_PASS_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut scratch = HIGH_PASS_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    scratch.clear();
+    scratch.extend_from_slice(buffer.pixels());
+    let mut blurred = Buffer::from_f32_vec(
+        buffer.origin().0,
+        buffer.origin().1,
+        buffer.width(),
+        buffer.height(),
+        scratch,
+    )
+    .expect("high_pass scratch len");
     box_blur(&mut blurred, radius.clamp(1, 32), 2);
     for (dst, low) in buffer
         .pixels_mut()
@@ -1709,6 +1732,7 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
             dst[c] = (0.5 + (s - l)).clamp(0.0, 1.0) * a;
         }
     }
+    HIGH_PASS_SCRATCH.with(|cell| *cell.borrow_mut() = blurred.into_pixels());
 }
 
 /// 边缘检测（FG-07）：3×3 Sobel 亮度梯度幅值。
@@ -1805,30 +1829,36 @@ pub fn clarity(buffer: &mut Buffer, amount: f32, radius: u32) {
     if amount <= 0.0 {
         return;
     }
-    let mut blurred = buffer.clone();
-    box_blur(&mut blurred, radius.clamp(2, 64), 2);
-    let width = buffer.width();
-    let height = buffer.height();
-    for y in 0..height {
-        for x in 0..width {
-            let source = buffer.pixel(x, y);
-            let alpha = source[3];
-            let low = blurred.pixel(x, y);
-            let luma =
-                (LUMA[0] * source[0] + LUMA[1] * source[1] + LUMA[2] * source[2]).clamp(0.0, 1.0);
-            let centered = 2.0 * luma - 1.0;
-            let midtone_weight = (1.0 - centered * centered).clamp(0.0, 1.0);
-            let mut out = [0.0f32; 4];
-            out[3] = alpha;
-            for channel in 0..3 {
-                let detail = source[channel] - low[channel];
-                out[channel] = (source[channel] + amount * detail * midtone_weight)
-                    .max(0.0)
-                    .min(alpha.max(0.0));
-            }
-            buffer.set_pixel(x, y, out);
-        }
+    thread_local! {
+        static CLARITY_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
+    let mut scratch = CLARITY_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    scratch.clear();
+    scratch.extend_from_slice(buffer.pixels());
+    let mut blurred = Buffer::from_f32_vec(
+        buffer.origin().0,
+        buffer.origin().1,
+        buffer.width(),
+        buffer.height(),
+        scratch,
+    )
+    .expect("clarity scratch len");
+    box_blur(&mut blurred, radius.clamp(2, 64), 2);
+    for (dst, low) in buffer
+        .pixels_mut()
+        .chunks_exact_mut(4)
+        .zip(blurred.pixels().chunks_exact(4))
+    {
+        let alpha = dst[3];
+        let max_c = alpha.max(0.0);
+        let luma = (LUMA[0] * dst[0] + LUMA[1] * dst[1] + LUMA[2] * dst[2]).clamp(0.0, 1.0);
+        let centered = 2.0 * luma - 1.0;
+        let weight = amount * (1.0 - centered * centered).clamp(0.0, 1.0);
+        dst[0] = (dst[0] + weight * (dst[0] - low[0])).clamp(0.0, max_c);
+        dst[1] = (dst[1] + weight * (dst[1] - low[1])).clamp(0.0, max_c);
+        dst[2] = (dst[2] + weight * (dst[2] - low[2])).clamp(0.0, max_c);
+    }
+    CLARITY_SCRATCH.with(|cell| *cell.borrow_mut() = blurred.into_pixels());
 }
 
 fn damp_air_chromaticity(air: [f32; 3]) -> [f32; 3] {
@@ -3549,10 +3579,16 @@ pub fn apply_adjustment(
     if opacity <= 0.0 {
         return true;
     }
-    let mut adjusted = buffer.clone();
+    let full_opacity = (opacity - 1.0).abs() < f32::EPSILON;
+    let in_place = full_opacity && !matches!(kind, AdjustmentKind::Perspective);
+    let mut owned_scratch = if in_place { None } else { Some(buffer.clone()) };
+    let adjusted: &mut Buffer = match owned_scratch.as_mut() {
+        Some(buf) => buf,
+        None => buffer,
+    };
     match kind {
         AdjustmentKind::BrightnessContrast => brightness_contrast(
-            &mut adjusted,
+            adjusted,
             params
                 .get("brightness")
                 .and_then(Value::as_f64)
@@ -3563,12 +3599,12 @@ pub fn apply_adjustment(
                 .unwrap_or(1.0) as f32,
         ),
         AdjustmentKind::Saturation => saturation(
-            &mut adjusted,
+            adjusted,
             params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ),
-        AdjustmentKind::Invert => invert(&mut adjusted),
+        AdjustmentKind::Invert => invert(adjusted),
         AdjustmentKind::Levels => levels_channel(
-            &mut adjusted,
+            adjusted,
             params.get("black").and_then(Value::as_f64).unwrap_or(0.0) as f32,
             params.get("white").and_then(Value::as_f64).unwrap_or(1.0) as f32,
             params.get("gamma").and_then(Value::as_f64).unwrap_or(1.0) as f32,
@@ -3578,33 +3614,33 @@ pub fn apply_adjustment(
                 .unwrap_or("rgb"),
         ),
         AdjustmentKind::Vibrance => vibrance(
-            &mut adjusted,
+            adjusted,
             params.get("amount").and_then(Value::as_f64).unwrap_or(0.5) as f32,
         ),
         AdjustmentKind::SplitToning => split_toning(
-            &mut adjusted,
+            adjusted,
             triple(params.get("shadows")),
             triple(params.get("highlights")),
             params.get("balance").and_then(Value::as_f64).unwrap_or(0.0) as f32,
             params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ),
         AdjustmentKind::ColorBalance => color_balance(
-            &mut adjusted,
+            adjusted,
             triple(params.get("shadows")),
             triple(params.get("midtones")),
             triple(params.get("highlights")),
             params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ),
         AdjustmentKind::Posterize => posterize(
-            &mut adjusted,
+            adjusted,
             params.get("levels").and_then(Value::as_u64).unwrap_or(6) as u32,
         ),
         AdjustmentKind::Exposure => exposure(
-            &mut adjusted,
+            adjusted,
             params.get("ev").and_then(Value::as_f64).unwrap_or(0.0) as f32,
         ),
         AdjustmentKind::WhiteBalance => white_balance(
-            &mut adjusted,
+            adjusted,
             params
                 .get("temperature")
                 .and_then(Value::as_f64)
@@ -3622,7 +3658,7 @@ pub fn apply_adjustment(
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0) as f32;
             match params.get("ranges").and_then(Value::as_object) {
-                None => hsl(&mut adjusted, hue, saturation, lightness),
+                None => hsl(adjusted, hue, saturation, lightness),
                 Some(ranges_obj) => {
                     let mut ranges = [HslRangeOffset::default(); 8];
                     for (index, name) in HSL_RANGE_NAMES.iter().enumerate() {
@@ -3642,12 +3678,12 @@ pub fn apply_adjustment(
                             };
                         }
                     }
-                    hsl_with_ranges(&mut adjusted, hue, saturation, lightness, &ranges)
+                    hsl_with_ranges(adjusted, hue, saturation, lightness, &ranges)
                 }
             }
         }
         AdjustmentKind::Curves => curves(
-            &mut adjusted,
+            adjusted,
             &curve_points(params),
             params
                 .get("channel")
@@ -3659,9 +3695,9 @@ pub fn apply_adjustment(
                 fixed_floats(params.get("tint"), 3).map(|values| [values[0], values[1], values[2]]);
             let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32;
             match bw_ranges(params) {
-                None => black_and_white(&mut adjusted, bw_weights(params), tint, amount),
+                None => black_and_white(adjusted, bw_weights(params), tint, amount),
                 Some(ranges) => black_and_white_with_ranges(
-                    &mut adjusted,
+                    adjusted,
                     bw_weights(params),
                     tint,
                     amount,
@@ -3674,21 +3710,21 @@ pub fn apply_adjustment(
                 Some(values) => [values[0], values[1], values[2]],
                 None => [0.0, 0.0, 0.0],
             };
-            channel_mixer(&mut adjusted, mixer_matrix(params), constants)
+            channel_mixer(adjusted, mixer_matrix(params), constants)
         }
         AdjustmentKind::CalibratePrimaries => {
-            channel_mixer(&mut adjusted, calibrate_primaries_matrix(params), [0.0; 3])
+            channel_mixer(adjusted, calibrate_primaries_matrix(params), [0.0; 3])
         }
-        AdjustmentKind::GradientMap => gradient_map(&mut adjusted, &gradient_stops(params)),
+        AdjustmentKind::GradientMap => gradient_map(adjusted, &gradient_stops(params)),
         AdjustmentKind::ShadowsHighlights => shadows_highlights(
-            &mut adjusted,
+            adjusted,
             params.get("shadows").and_then(Value::as_f64).unwrap_or(0.0) as f32,
             params
                 .get("highlights")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0) as f32,
         ),
-        AdjustmentKind::SelectiveColor => selective_color(&mut adjusted, &selective_ranges(params)),
+        AdjustmentKind::SelectiveColor => selective_color(adjusted, &selective_ranges(params)),
         AdjustmentKind::ColorLut => {
             let size = params.get("size").and_then(Value::as_u64).unwrap_or(0) as u32;
             let table: Vec<f32> = params
@@ -3702,10 +3738,10 @@ pub fn apply_adjustment(
                         .collect()
                 })
                 .unwrap_or_default();
-            color_lut(&mut adjusted, size, &table)
+            color_lut(adjusted, size, &table)
         }
         AdjustmentKind::RedEye => red_eye(
-            &mut adjusted,
+            adjusted,
             params
                 .get("strength")
                 .and_then(Value::as_f64)
@@ -3716,7 +3752,7 @@ pub fn apply_adjustment(
                 .unwrap_or(2.0) as f32,
         ),
         AdjustmentKind::Denoise => denoise(
-            &mut adjusted,
+            adjusted,
             params
                 .get("luminance")
                 .and_then(Value::as_f64)
@@ -3725,7 +3761,7 @@ pub fn apply_adjustment(
             params.get("color").and_then(Value::as_f64).unwrap_or(0.5) as f32,
         ),
         AdjustmentKind::Lens => lens_correction(
-            &mut adjusted,
+            adjusted,
             params.get("k1").and_then(Value::as_f64).unwrap_or(0.0) as f32,
             params.get("k2").and_then(Value::as_f64).unwrap_or(0.0) as f32,
             params.get("tca_r").and_then(Value::as_f64).unwrap_or(1.0) as f32,
@@ -3745,7 +3781,7 @@ pub fn apply_adjustment(
                 return false;
             };
             if !perspective_warp(
-                &mut adjusted,
+                adjusted,
                 quad,
                 params.get("k1").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 params.get("k2").and_then(Value::as_f64).unwrap_or(0.0) as f32,
@@ -3759,32 +3795,24 @@ pub fn apply_adjustment(
             }
         }
         AdjustmentKind::Dehaze => dehaze_adjustment(
-            &mut adjusted,
+            adjusted,
             params.get("amount").and_then(Value::as_f64).unwrap_or(0.0) as f32,
         ),
         AdjustmentKind::Clarity => clarity_adjustment(
-            &mut adjusted,
+            adjusted,
             params.get("amount").and_then(Value::as_f64).unwrap_or(0.0) as f32,
         ),
         AdjustmentKind::Texture => texture_adjustment(
-            &mut adjusted,
+            adjusted,
             params.get("amount").and_then(Value::as_f64).unwrap_or(0.0) as f32,
         ),
     }
-    if (opacity - 1.0).abs() < f32::EPSILON {
-        *buffer = adjusted;
-    } else {
-        let width = buffer.width();
-        let height = buffer.height();
-        for y in 0..height {
-            for x in 0..width {
-                let before = buffer.pixel(x, y);
-                let after = adjusted.pixel(x, y);
-                let mut mixed = [0.0f32; 4];
-                for channel in 0..4 {
-                    mixed[channel] = before[channel] + (after[channel] - before[channel]) * opacity;
-                }
-                buffer.set_pixel(x, y, mixed);
+    if let Some(adjusted) = owned_scratch {
+        if full_opacity {
+            *buffer = adjusted;
+        } else {
+            for (b, a) in buffer.pixels_mut().iter_mut().zip(adjusted.pixels().iter()) {
+                *b += (*a - *b) * opacity;
             }
         }
     }
@@ -3861,62 +3889,55 @@ pub fn relief_with_height_source(
     ];
     let gain = height_gain.max(0.0);
     let (w, h) = (width as i32, height as i32);
-    let snapshot: Vec<f32> = buffer.pixels().to_vec();
-    let alpha_at = |pixels: &[f32], x: i32, y: i32| -> f32 {
-        let cx = x.clamp(0, w - 1) as usize;
-        let cy = y.clamp(0, h - 1) as usize;
-        pixels[(cy * width as usize + cx) * 4 + 3].clamp(0.0, 1.0)
-    };
-    let height_at = |pixels: &[f32], x: i32, y: i32| -> f32 {
-        let cx = x.clamp(0, w - 1) as usize;
-        let cy = y.clamp(0, h - 1) as usize;
-        let base = (cy * width as usize + cx) * 4;
-        match height_source {
-            HeightSource::Alpha => pixels[base + 3].clamp(0.0, 1.0),
-            HeightSource::Luminance => {
-                ((pixels[base] + pixels[base + 1] + pixels[base + 2]) / 3.0).clamp(0.0, 1.0)
-            }
-        }
-    };
-    let mut shaded: Vec<(usize, [f32; 3])> = Vec::new();
-    for y in 1..h - 1 {
-        for x in 1..w - 1 {
-            let a_here = alpha_at(&snapshot, x, y);
-            if a_here <= 0.0 {
-                continue;
-            }
-            let h_here = height_at(&snapshot, x, y);
-            let hx = |dx: i32, dy: i32| -> f32 {
-                if alpha_at(&snapshot, x + dx, y + dy) > 0.0 {
-                    height_at(&snapshot, x + dx, y + dy)
-                } else {
-                    h_here
+    thread_local! {
+        static RELIEF_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    RELIEF_SCRATCH.with(|cell| {
+        let mut snapshot = cell.borrow_mut();
+        snapshot.clear();
+        snapshot.extend_from_slice(buffer.pixels());
+        let snap = snapshot.as_slice();
+        let stride = width as usize;
+        let alpha_at = |x: i32, y: i32| -> f32 {
+            snap[(y as usize * stride + x as usize) * 4 + 3].clamp(0.0, 1.0)
+        };
+        let height_at = |x: i32, y: i32| -> f32 {
+            let base = (y as usize * stride + x as usize) * 4;
+            match height_source {
+                HeightSource::Alpha => snap[base + 3].clamp(0.0, 1.0),
+                HeightSource::Luminance => {
+                    ((snap[base] + snap[base + 1] + snap[base + 2]) / 3.0).clamp(0.0, 1.0)
                 }
-            };
-            let dhdx = (hx(1, 0) - hx(-1, 0)) * 0.5 * gain;
-            let dhdy = (hx(0, 1) - hx(0, -1)) * 0.5 * gain;
-            let (nx, ny) = (-dhdx, -dhdy);
-            let norm = (nx * nx + ny * ny + 1.0).sqrt();
-            let dot = (nx * light[0] + ny * light[1] + light[2]) / norm;
-            let tilt = dot - light[2] / norm;
-            let factor = (1.0 + strength * tilt).clamp(0.0, 4.0);
-            let base = (y as usize * width as usize + x as usize) * 4;
-            shaded.push((
-                base,
-                [
-                    (snapshot[base] * factor).clamp(0.0, 1.0),
-                    (snapshot[base + 1] * factor).clamp(0.0, 1.0),
-                    (snapshot[base + 2] * factor).clamp(0.0, 1.0),
-                ],
-            ));
+            }
+        };
+        let pixels = buffer.pixels_mut();
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                if alpha_at(x, y) <= 0.0 {
+                    continue;
+                }
+                let h_here = height_at(x, y);
+                let hx = |dx: i32, dy: i32| -> f32 {
+                    if alpha_at(x + dx, y + dy) > 0.0 {
+                        height_at(x + dx, y + dy)
+                    } else {
+                        h_here
+                    }
+                };
+                let dhdx = (hx(1, 0) - hx(-1, 0)) * 0.5 * gain;
+                let dhdy = (hx(0, 1) - hx(0, -1)) * 0.5 * gain;
+                let (nx, ny) = (-dhdx, -dhdy);
+                let norm = (nx * nx + ny * ny + 1.0).sqrt();
+                let dot = (nx * light[0] + ny * light[1] + light[2]) / norm;
+                let tilt = dot - light[2] / norm;
+                let factor = (1.0 + strength * tilt).clamp(0.0, 4.0);
+                let base = (y as usize * stride + x as usize) * 4;
+                pixels[base] = (snap[base] * factor).clamp(0.0, 1.0);
+                pixels[base + 1] = (snap[base + 1] * factor).clamp(0.0, 1.0);
+                pixels[base + 2] = (snap[base + 2] * factor).clamp(0.0, 1.0);
+            }
         }
-    }
-    let pixels = buffer.pixels_mut();
-    for (base, rgb) in shaded {
-        pixels[base] = rgb[0];
-        pixels[base + 1] = rgb[1];
-        pixels[base + 2] = rgb[2];
-    }
+    });
 }
 
 /// 应用一个滤镜对象；返回是否被识别。
@@ -3933,19 +3954,24 @@ pub fn apply_filter(
     if opacity <= 0.0 {
         return true;
     }
-    let mut filtered = buffer.clone();
+    let full_opacity = (opacity - 1.0).abs() < f32::EPSILON;
+    let mut owned_scratch = if full_opacity { None } else { Some(buffer.clone()) };
+    let filtered: &mut Buffer = match owned_scratch.as_mut() {
+        Some(buf) => buf,
+        None => buffer,
+    };
     match kind {
         FilterKind::BoxBlur => box_blur(
-            &mut filtered,
+            filtered,
             params.get("radius").and_then(Value::as_u64).unwrap_or(1) as u32,
             params.get("passes").and_then(Value::as_u64).unwrap_or(1) as u32,
         ),
         FilterKind::GaussianBlur => gaussian_blur(
-            &mut filtered,
+            filtered,
             params.get("sigma").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ),
         FilterKind::MotionBlur => motion_blur(
-            &mut filtered,
+            filtered,
             params.get("angle").and_then(Value::as_f64).unwrap_or(0.0) as f32,
             params
                 .get("distance")
@@ -3962,7 +3988,7 @@ pub fn apply_filter(
                 },
             };
             relief_with_height_source(
-                &mut filtered,
+                filtered,
                 params
                     .get("azimuth")
                     .and_then(Value::as_f64)
@@ -3983,34 +4009,34 @@ pub fn apply_filter(
             )
         }
         FilterKind::Sharpen => sharpen(
-            &mut filtered,
+            filtered,
             params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32,
             params.get("radius").and_then(Value::as_u64).unwrap_or(2) as u32,
         ),
         FilterKind::Noise => noise(
-            &mut filtered,
+            filtered,
             params.get("amount").and_then(Value::as_f64).unwrap_or(0.05) as f32,
             params.get("seed").and_then(Value::as_u64).unwrap_or(0),
         ),
         FilterKind::FilmGrain => film_grain(
-            &mut filtered,
+            filtered,
             params.get("amount").and_then(Value::as_f64).unwrap_or(0.3) as f32,
             params.get("size").and_then(Value::as_u64).unwrap_or(2) as u32,
             params.get("seed").and_then(Value::as_u64).unwrap_or(0),
         ),
         FilterKind::Dehaze => dehaze(
-            &mut filtered,
+            filtered,
             triple(params.get("air")),
             params.get("omega").and_then(Value::as_f64).unwrap_or(0.85) as f32,
             params.get("floor").and_then(Value::as_f64).unwrap_or(0.1) as f32,
         ),
         FilterKind::Clarity => clarity(
-            &mut filtered,
+            filtered,
             params.get("amount").and_then(Value::as_f64).unwrap_or(0.5) as f32,
             params.get("radius").and_then(Value::as_u64).unwrap_or(8) as u32,
         ),
         FilterKind::Glow => glow(
-            &mut filtered,
+            filtered,
             params
                 .get("threshold")
                 .and_then(Value::as_f64)
@@ -4022,7 +4048,7 @@ pub fn apply_filter(
                 .unwrap_or(0.8) as f32,
         ),
         FilterKind::Vignette => vignette(
-            &mut filtered,
+            filtered,
             params
                 .get("strength")
                 .and_then(Value::as_f64)
@@ -4035,7 +4061,7 @@ pub fn apply_filter(
             canvas,
         ),
         FilterKind::BrightnessContrast => brightness_contrast(
-            &mut filtered,
+            filtered,
             params
                 .get("brightness")
                 .and_then(Value::as_f64)
@@ -4046,48 +4072,36 @@ pub fn apply_filter(
                 .unwrap_or(1.0) as f32,
         ),
         FilterKind::Saturation => saturation(
-            &mut filtered,
+            filtered,
             params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ),
-        FilterKind::Invert => invert(&mut filtered),
+        FilterKind::Invert => invert(filtered),
         FilterKind::Pixelate => pixelate(
-            &mut filtered,
+            filtered,
             params.get("block_size").and_then(Value::as_u64).unwrap_or(8) as u32,
         ),
         FilterKind::Threshold => threshold_filter(
-            &mut filtered,
+            filtered,
             params.get("level").and_then(Value::as_f64).unwrap_or(0.5) as f32,
         ),
         FilterKind::HighPass => high_pass(
-            &mut filtered,
+            filtered,
             params.get("radius").and_then(Value::as_u64).unwrap_or(3) as u32,
         ),
         FilterKind::EdgeDetect => edge_detect(
-            &mut filtered,
+            filtered,
             params.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ),
         FilterKind::RadialBlur => radial_blur(
-            &mut filtered,
+            filtered,
             params.get("strength").and_then(Value::as_f64).unwrap_or(0.15) as f32,
             params.get("samples").and_then(Value::as_u64).unwrap_or(12) as u32,
             canvas,
         ),
     }
-    if (opacity - 1.0).abs() < f32::EPSILON {
-        *buffer = filtered;
-    } else {
-        let width = buffer.width();
-        let height = buffer.height();
-        for y in 0..height {
-            for x in 0..width {
-                let before = buffer.pixel(x, y);
-                let after = filtered.pixel(x, y);
-                let mut mixed = [0.0f32; 4];
-                for channel in 0..4 {
-                    mixed[channel] = before[channel] + (after[channel] - before[channel]) * opacity;
-                }
-                buffer.set_pixel(x, y, mixed);
-            }
+    if let Some(filtered) = owned_scratch {
+        for (b, a) in buffer.pixels_mut().iter_mut().zip(filtered.pixels().iter()) {
+            *b += (*a - *b) * opacity;
         }
     }
     true
