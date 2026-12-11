@@ -515,6 +515,10 @@ pub struct Workspace {
     persist: Option<FileStore>,
     /// **每个文档上次看到的 `atoms.jsonl` 长度** ✓（第 762 轮，性能）
     disk_len_seen: std::collections::HashMap<String, u64>,
+    /// 未载入文档的摘要缓存：`doc_id -> ((atoms_len, atoms_mtime_ns), DocumentSummary)`，避免 `list_documents` O(N×M) 全量重放。
+    disk_summary_cache: std::sync::Mutex<
+        std::collections::HashMap<String, (Option<(u64, u128)>, DocumentSummary)>,
+    >,
     /// **工作区级偏好** ✓（收藏的笔刷、最近使用…… ✓）。
     preferences: BTreeMap<String, Value>,
     /// **随发行包一起发布的资产根目录** ✓（仓库里是 `assets/` ✓）。
@@ -974,6 +978,7 @@ impl Workspace {
             documents: BTreeMap::new(),
             persist: None,
             disk_len_seen: std::collections::HashMap::new(),
+            disk_summary_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             assets_dir: None,
             preferences: BTreeMap::new(),
             open_changesets: BTreeMap::new(),
@@ -1011,6 +1016,7 @@ impl Workspace {
             preferences: read_preferences(&persist),
             persist: Some(persist),
             disk_len_seen: std::collections::HashMap::new(),
+            disk_summary_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             assets_dir: None,
             settings,
             created: 0,
@@ -1889,44 +1895,58 @@ impl Workspace {
                 if summaries.contains_key(&doc_id) {
                     continue;
                 }
+                let fp = persist.atoms_fingerprint(&doc_id);
+                if let Some(cached) = self
+                    .disk_summary_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&doc_id)
+                    .filter(|(cached_fp, _)| *cached_fp == fp)
+                    .map(|(_, summary)| summary.clone())
+                {
+                    summaries.insert(doc_id.clone(), cached);
+                    continue;
+                }
                 let meta = persist.load_meta(&doc_id)?;
                 let atoms = persist.load_atoms(&doc_id)?;
                 let folded = yanshi_core::fold::fold_atoms(
                     yanshi_core::state::DocumentState::default(),
                     &atoms,
                 );
-                summaries.insert(
-                    doc_id.clone(),
-                    DocumentSummary {
-                        doc_id: doc_id.clone(),
-                        width: if folded.state.width > 0 {
-                            folded.state.width
-                        } else {
-                            meta.as_ref().map_or(0, |meta| meta.width)
-                        },
-                        height: if folded.state.height > 0 {
-                            folded.state.height
-                        } else {
-                            meta.as_ref().map_or(0, |meta| meta.height)
-                        },
-                        atoms: atoms.len(),
-                        head_seq: atoms.last().map(|atom| atom.seq).unwrap_or(0),
-                        layers: folded
-                            .state
-                            .layers
-                            .values()
-                            .filter(|layer| !layer.is_deleted())
-                            .count(),
-                        objects: folded
-                            .state
-                            .objects
-                            .values()
-                            .filter(|object| !object.is_deleted())
-                            .count(),
-                        created_at: meta.as_ref().map(|meta| meta.created_at).unwrap_or(0),
-                        persisted: true,
+                let summary = DocumentSummary {
+                    doc_id: doc_id.clone(),
+                    width: if folded.state.width > 0 {
+                        folded.state.width
+                    } else {
+                        meta.as_ref().map_or(0, |meta| meta.width)
                     },
-                );
+                    height: if folded.state.height > 0 {
+                        folded.state.height
+                    } else {
+                        meta.as_ref().map_or(0, |meta| meta.height)
+                    },
+                    atoms: atoms.len(),
+                    head_seq: atoms.last().map(|atom| atom.seq).unwrap_or(0),
+                    layers: folded
+                        .state
+                        .layers
+                        .values()
+                        .filter(|layer| !layer.is_deleted())
+                        .count(),
+                    objects: folded
+                        .state
+                        .objects
+                        .values()
+                        .filter(|object| !object.is_deleted())
+                        .count(),
+                    created_at: meta.as_ref().map(|meta| meta.created_at).unwrap_or(0),
+                    persisted: true,
+                };
+                self.disk_summary_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(doc_id.clone(), (fp, summary.clone()));
+                summaries.insert(doc_id.clone(), summary);
             }
         }
         Ok(summaries.into_values().collect())

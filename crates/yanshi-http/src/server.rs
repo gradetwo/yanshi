@@ -576,6 +576,7 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream) -> std::io::Res
         } else {
             route(&state, &request)
         };
+        let response = response.maybe_gzip(request.header("accept-encoding"));
         if is_head {
             response.write_head(&mut writer, keep_alive)?;
         } else {
@@ -2228,6 +2229,26 @@ fn tool_call_with(
         return Response::json(status, &value);
     }
 
+    // PF-01: 外部 URL 拉取在全局 workspace 锁外执行，避免 10-30s 网络 IO 阻塞其他文档与只读请求。
+    let prefetched_url = if name == "put_blob"
+        && arguments.get("data_base64").and_then(Value::as_str).is_none()
+    {
+        if let Some(url) = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|u| yanshi_server::file_source::is_http_url(u))
+        {
+            match yanshi_server::file_source::fetch_url(url) {
+                Ok(fetched) => Some((url.to_owned(), fetched)),
+                Err(error) => return Response::from_error(&error),
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let Ok(mut workspace) = state.workspace.lock() else {
         return internal("工作区锁中毒");
     };
@@ -2273,6 +2294,9 @@ fn tool_call_with(
     .with_role(principal.role)
     .with_wait_for_render(true, 500)
     .with_diagnostics_facts(diagnostics_facts);
+    if let Some((url, fetched)) = prefetched_url {
+        context = context.with_prefetched_url(url, fetched);
+    }
     let value = state.registry.call(&mut context, name, &arguments);
     let mut value = if state.options.rewrite_blob_urls {
         let origin = request_origin(state, request);
@@ -2667,9 +2691,14 @@ fn brush_text_asset(state: &ServerState, file: &str) -> Response {
     let mut path = root.join("brushes").join(file);
     if !path.exists() {
         let encoded = file.replace('%', "%25").replace('#', "%23");
-        let alt = root.join("brushes").join(&encoded);
-        if alt.exists() {
-            path = alt;
+        let pwa_restored = file.replace("_pct_", "%").replace("_n_", "#");
+        let pwa_encoded = pwa_restored.replace('%', "%25").replace('#', "%23");
+        for candidate in [&encoded, &pwa_restored, &pwa_encoded] {
+            let alt = root.join("brushes").join(candidate);
+            if alt.exists() {
+                path = alt;
+                break;
+            }
         }
     }
 
@@ -3508,6 +3537,16 @@ pub fn routes() -> BTreeMap<&'static str, &'static str> {
         ("GET /brand/{file}", "品牌资源（SVG 与预渲染 PNG）"),
         ("GET /favicon.svg", "站点图标（SVG / PNG / ICO）"),
         ("GET /ws?doc=&token=", "WebSocket 升级与推送（需 token）"),
+        ("GET /api/effects", "效果与滤镜目录（含参数默认值）"),
+        ("POST /api/documents/import", "导入工程包或外部文档（需 token）"),
+        ("GET /brushes/{file}", "笔刷预设资源（*.myb，兼容 PWA 重命名与 URL 编码）"),
+        ("GET /manifest.webmanifest", "PWA 应用清单"),
+        ("GET /service-worker.js", "PWA 离线缓存 Service Worker"),
+        ("GET /icons/{file}", "PWA 应用图标（SVG / PNG）"),
+        ("GET /i18n.js", "查看器九语言词表"),
+        ("GET /api-local.js", "查看器本地/离线 API 适配层"),
+        ("GET /store.js", "查看器本地持久化存储层"),
+        ("GET /brush-local.js", "查看器本地笔刷引擎封装"),
     ])
 }
 

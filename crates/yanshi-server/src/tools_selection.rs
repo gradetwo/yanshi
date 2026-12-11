@@ -556,7 +556,7 @@ pub(super) fn write_transform_selection(ctx: &mut ToolContext<'_>, args: &Value)
             }
         }
         let png = yanshi_render::png::encode_png_l8(iw as u32, ih as u32, &out)
-            .expect("内存 PNG 编码不会失败");
+            .ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）"))?;
         let blob_hash = ctx.workspace.store().put(&png)?;
         let blob_str = blob_hash.to_string();
         yanshi_render::selection::register_bitmap_mask(

@@ -342,6 +342,50 @@ impl Response {
     }
 
     /// 响应 `HEAD` 请求：头部（含 `Content-Length`）与 `GET` 完全一致，但**不写响应体**。
+    /// 若客户端支持 gzip 且响应体为可压缩文本/JSON/JS/SVG/WASM（≥ 1024 字节），返回 gzip 压缩后的响应。
+    pub fn maybe_gzip(mut self, accept_encoding: Option<&str>) -> Self {
+        let accepts = accept_encoding.is_some_and(|v| {
+            v.split(',')
+                .any(|part| part.trim().split(';').next().is_some_and(|enc| enc.trim().eq_ignore_ascii_case("gzip")))
+        });
+        if !accepts || self.body.len() < 1024 {
+            return self;
+        }
+        if self
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
+        {
+            return self;
+        }
+        let ct = self.content_type.to_ascii_lowercase();
+        let compressible = ct.starts_with("text/")
+            || ct.starts_with("application/javascript")
+            || ct.starts_with("application/json")
+            || ct.starts_with("image/svg+xml")
+            || ct.starts_with("application/wasm")
+            || ct.starts_with("application/manifest+json");
+        if !compressible {
+            return self;
+        }
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        let mut encoder = GzEncoder::new(Vec::with_capacity(self.body.len() / 2), Compression::fast());
+        if encoder.write_all(&self.body).is_ok() {
+            if let Ok(compressed) = encoder.finish() {
+                if compressed.len() < self.body.len() {
+                    self.body = compressed;
+                    self.headers.push(("Content-Encoding".to_owned(), "gzip".to_owned()));
+                    if !self.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("vary")) {
+                        self.headers.push(("Vary".to_owned(), "Accept-Encoding".to_owned()));
+                    }
+                }
+            }
+        }
+        self
+    }
+
+    /// 写出响应头（HEAD 请求用）。
     pub fn write_head<W: Write>(&self, writer: &mut W, keep_alive: bool) -> io::Result<()> {
         self.write_inner(writer, keep_alive, false)
     }

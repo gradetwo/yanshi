@@ -47,7 +47,10 @@ pub(super) fn write_put_blob(ctx: &mut ToolContext<'_>, args: &Value) -> Result<
         None => require_str(args, "path")?,
     };
     if crate::file_source::is_http_url(&path) {
-        let fetched = crate::file_source::fetch_url(&path)?;
+        let fetched = match ctx.take_prefetched_url(&path) {
+            Some(fetched) => fetched,
+            None => crate::file_source::fetch_url(&path)?,
+        };
         let hash = ctx.workspace.put_blob(&fetched.bytes)?;
         let declared = optional_str(args, "mime_type").unwrap_or_else(|| "image/png".to_owned());
         let mut value = json!({
@@ -195,6 +198,16 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 
     #[cfg(feature = "raw")]
     let skip_tiles = raw_import.is_some();
+    #[cfg(not(feature = "raw"))]
+    {
+        if let Some(options) = args.get("raw_options") {
+            if !options.is_null() {
+                crate::tools::bail_invalid!(
+                    "当前构建未启用 raw feature，无法使用 raw_options（请使用 --features raw 重新编译，或去掉 raw_options）"
+                );
+            }
+        }
+    }
     #[cfg(not(feature = "raw"))]
     let skip_tiles = false;
     if region.w.max(region.h) >= 64.0 && !skip_tiles {

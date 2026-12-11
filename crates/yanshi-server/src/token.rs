@@ -175,9 +175,33 @@ pub(crate) fn token_digest(token: &str) -> String {
 }
 
 /// 令牌管理器：一个文档一份 capability token 集合。
+/// 从环境变量 `YANSHI_TOKEN_TTL_SECS` 读取默认令牌过期时长（毫秒）；未设置或 ≤ 0 表示永不过期。
+pub fn default_token_ttl_ms() -> Option<i64> {
+    std::env::var("YANSHI_TOKEN_TTL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|&secs| secs > 0)
+        .map(|secs| secs.saturating_mul(1000))
+}
+
+#[derive(Debug, Clone)]
+struct TokenEntry {
+    principal: Principal,
+    #[allow(dead_code)]
+    issued_at: i64,
+    expires_at: Option<i64>,
+}
+
+impl TokenEntry {
+    fn is_expired_at(&self, now_ms: i64) -> bool {
+        self.expires_at.is_some_and(|exp| now_ms >= exp)
+    }
+}
+
+/// 令牌管理器：一个文档一份 capability token 集合。
 #[derive(Debug, Default)]
 pub struct TokenAuthority {
-    tokens: BTreeMap<String, Principal>,
+    tokens: BTreeMap<String, TokenEntry>,
     /// **签发顺序** ✓（`BTreeMap` 按摘要排序，给不出「最早」✗）⇒ 淘汰 FIFO 要单独记 ✓。
     order: VecDeque<String>,
 }
@@ -188,14 +212,29 @@ impl TokenAuthority {
         Self::default()
     }
 
-    /// 发放令牌；返回 `(令牌, 被淘汰的旧令牌数)` ✓（审计 P2-1）。
+    /// 发放令牌（若配置了 `YANSHI_TOKEN_TTL_SECS` 则自动带过期时间）；返回 `(令牌, 被淘汰的旧令牌数)` ✓（审计 P2-1）。
     pub fn issue(&mut self, actor: impl Into<ActorId>, role: Role) -> (CapabilityToken, usize) {
+        self.issue_with_ttl(actor, role, default_token_ttl_ms())
+    }
+
+    /// 发放带显式 TTL（毫秒）的令牌；`ttl_ms = None` 表示永不过期。
+    pub fn issue_with_ttl(
+        &mut self,
+        actor: impl Into<ActorId>,
+        role: Role,
+        ttl_ms: Option<i64>,
+    ) -> (CapabilityToken, usize) {
         let token = CapabilityToken::generate();
-        self.insert(
+        let now = yanshi_core::now_ms();
+        self.insert_entry(
             token_digest(token.as_str()),
-            Principal {
-                actor: actor.into(),
-                role,
+            TokenEntry {
+                principal: Principal {
+                    actor: actor.into(),
+                    role,
+                },
+                issued_at: now,
+                expires_at: ttl_ms.map(|ttl| now.saturating_add(ttl)),
             },
         );
         let evicted = self.trim_to_cap();
@@ -204,9 +243,50 @@ impl TokenAuthority {
 
     /// 插入一条（新签发或从盘上恢复）；**只在首次插入时记顺序** ✓。
     fn insert(&mut self, digest: String, principal: Principal) {
-        if self.tokens.insert(digest.clone(), principal).is_none() {
+        let now = yanshi_core::now_ms();
+        self.insert_entry(
+            digest,
+            TokenEntry {
+                principal,
+                issued_at: now,
+                expires_at: None,
+            },
+        );
+    }
+
+    fn insert_entry(&mut self, digest: String, entry: TokenEntry) {
+        if self.tokens.insert(digest.clone(), entry).is_none() {
             self.order.push_back(digest);
         }
+    }
+
+    /// 带签发/过期时间恢复一条已持久化的令牌摘要。
+    pub fn restore_digest_with_expiry(
+        &mut self,
+        digest: &str,
+        actor: &str,
+        role: Role,
+        issued_at: Option<i64>,
+        expires_at: Option<i64>,
+    ) -> Result<()> {
+        let digest = CapabilityToken::parse(digest)?.as_str().to_owned();
+        let now = yanshi_core::now_ms();
+        if expires_at.is_some_and(|exp| now >= exp) {
+            return Ok(());
+        }
+        self.insert_entry(
+            digest,
+            TokenEntry {
+                principal: Principal {
+                    actor: actor.to_owned(),
+                    role,
+                },
+                issued_at: issued_at.unwrap_or(now),
+                expires_at,
+            },
+        );
+        self.trim_to_cap();
+        Ok(())
     }
 
     /// 超过上限 ⇒ 淘汰最早签发的那枚；返回淘汰数 ✓。
@@ -268,12 +348,16 @@ impl TokenAuthority {
         self.tokens.is_empty()
     }
 
-    /// 解析令牌对应的主体（不校验传输）。
+    /// 解析令牌对应的主体（不校验传输；已过期返回 None）。
     pub fn principal_of(&self, token: &CapabilityToken) -> Option<&Principal> {
-        self.tokens.get(&token_digest(token.as_str()))
+        let now = yanshi_core::now_ms();
+        self.tokens
+            .get(&token_digest(token.as_str()))
+            .filter(|entry| !entry.is_expired_at(now))
+            .map(|entry| &entry.principal)
     }
 
-    /// 鉴权：本地传输豁免；其他传输必须提供有效令牌。
+    /// 鉴权：本地传输豁免；其他传输必须提供未过期的有效令牌。
     pub fn authorize(
         &self,
         token: Option<&CapabilityToken>,
@@ -292,12 +376,18 @@ impl TokenAuthority {
                 "缺少 capability token"
             ));
         };
-        self.tokens
-            .get(&token_digest(token.as_str()))
-            .cloned()
-            .ok_or_else(|| {
-                crate::tools::err_detail!(PermissionDenied, "capability token 无效或已吊销")
-            })
+        let now = yanshi_core::now_ms();
+        match self.tokens.get(&token_digest(token.as_str())) {
+            Some(entry) if entry.is_expired_at(now) => Err(crate::tools::err_detail!(
+                PermissionDenied,
+                "capability token 已过期，请重新打开文档签发新令牌"
+            )),
+            Some(entry) => Ok(entry.principal.clone()),
+            None => Err(crate::tools::err_detail!(
+                PermissionDenied,
+                "capability token 无效或已吊销"
+            )),
+        }
     }
 }
 

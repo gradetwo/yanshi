@@ -352,6 +352,10 @@ pub struct ToolContext<'a> {
     diagnostics_facts: Option<crate::diagnostics::SurfaceFacts>,
     /// Q4：`smart_*` 批量落笔时的裁剪掩膜缓存。
     pub cached_clip_mask: Option<(String, std::sync::Arc<PrecomputedClipMask>)>,
+    /// 本次工具调用起始时刻（用于 `wait_budget_ms` 真实预算控制）。
+    call_started: std::time::Instant,
+    /// HTTP 入口在全局锁外预拉取的外部 URL 结果（避免持锁等待网络 IO）。
+    prefetched_url: Option<(String, crate::file_source::FetchedUrl)>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -382,6 +386,8 @@ impl<'a> ToolContext<'a> {
             inflight: None,
             diagnostics_facts: None,
             cached_clip_mask: None,
+            call_started: std::time::Instant::now(),
+            prefetched_url: None,
         }
     }
 
@@ -402,6 +408,35 @@ impl<'a> ToolContext<'a> {
         self.wait_for_render = wait;
         self.wait_budget_ms = budget_ms;
         self
+    }
+
+    /// 挂载在锁外预拉取的 URL 结果（供 `put_blob` 直接消费）。
+    pub fn with_prefetched_url(
+        mut self,
+        url: impl Into<String>,
+        fetched: crate::file_source::FetchedUrl,
+    ) -> Self {
+        self.prefetched_url = Some((url.into(), fetched));
+        self
+    }
+
+    /// 取出与指定 URL 匹配的预拉取结果。
+    pub(crate) fn take_prefetched_url(&mut self, url: &str) -> Option<crate::file_source::FetchedUrl> {
+        if self
+            .prefetched_url
+            .as_ref()
+            .is_some_and(|(cached_url, _)| cached_url == url)
+        {
+            self.prefetched_url.take().map(|(_, fetched)| fetched)
+        } else {
+            None
+        }
+    }
+
+    /// 检查是否仍在 `wait_budget_ms` 同步等待预算内。
+    pub(crate) fn within_wait_budget(&self) -> bool {
+        self.wait_budget_ms > 0
+            && (self.call_started.elapsed().as_millis() as u64) < self.wait_budget_ms
     }
 
     /// 就地设置「是否等到渲染落盘再返回」✓
@@ -1694,7 +1729,15 @@ fn finish_mutation(
     let caller_render_wanted = preview_region.is_some() && (!ctx.silent || result.job_id.is_some());
     let mut preview = None;
     let mut caller_render_done = false;
-    if ctx.wait_for_render && caller_render_wanted {
+    let mut budget_warnings: Vec<Value> = Vec::new();
+    let mut budget_ok = ctx.within_wait_budget();
+    if ctx.wait_for_render && caller_render_wanted && !budget_ok {
+        budget_warnings.push(json!({
+            "kind": "raster_pending",
+            "message": format!("wait_budget_ms={} 预算已耗尽，跳过同步渲染等待并降级为 raster_pending", ctx.wait_budget_ms)
+        }));
+    }
+    if ctx.wait_for_render && caller_render_wanted && budget_ok {
         if let Some(bbox) = preview_region {
             let preview_started = std::time::Instant::now();
             let document = ctx.workspace.document_mut(&ctx.doc_id)?;
@@ -1718,9 +1761,10 @@ fn finish_mutation(
         }
     }
 
+    budget_ok = ctx.within_wait_budget();
     let mut job_status = None;
     if let Some(job_id) = &result.job_id {
-        if ctx.wait_for_render {
+        if ctx.wait_for_render && (caller_render_done || budget_ok) {
             if caller_render_done {
                 let document = ctx.workspace.document_mut(&ctx.doc_id)?;
                 let job = document.jobs_mut().get(job_id, ctx.now)?;
@@ -1745,7 +1789,7 @@ fn finish_mutation(
             preview = Some(PreviewInfo::Cached(url));
         }
     }
-    if ctx.preview && ctx.wait_for_render && !ctx.silent && preview.is_none() {
+    if ctx.preview && ctx.wait_for_render && budget_ok && !ctx.silent && preview.is_none() {
         let size = DocThumbSize::S256;
         let preview_started = std::time::Instant::now();
         if let Some(url) = ctx.workspace.ensure_document_thumbnail(&ctx.doc_id, size)? {
@@ -1757,7 +1801,7 @@ fn finish_mutation(
         result,
         preview.as_ref(),
         job_status.as_deref(),
-        Vec::new(),
+        budget_warnings,
     ))
 }
 
@@ -10671,7 +10715,7 @@ pub(super) fn merge_selection_shapes(
         return Ok(None);
     }
     let png =
-        yanshi_render::png::encode_png_l8(w as u32, h as u32, &out).expect("内存 PNG 编码不会失败");
+        yanshi_render::png::encode_png_l8(w as u32, h as u32, &out).ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）"))?;
     let png_len = png.len();
     let hash_str = ctx.workspace.store().put(&png)?.to_string();
     yanshi_render::selection::register_bitmap_mask(

@@ -496,10 +496,11 @@ fn replay_frames(
         pending = None;
         pending_full = false;
         let (_, _, buffer) = frame.as_ref().expect("抓帧前帧缓冲必然已建");
-        let scaled = if doc_w == out_w && doc_h == out_h {
-            buffer.clone()
+        let scaled_owned;
+        let scaled: &[u8] = if doc_w == out_w && doc_h == out_h {
+            buffer.as_slice()
         } else {
-            yanshi_core::resample::resample_rgba(
+            scaled_owned = yanshi_core::resample::resample_rgba(
                 buffer,
                 doc_w,
                 doc_h,
@@ -512,9 +513,10 @@ fn replay_frames(
                     InvalidArgument,
                     format!("帧缩放失败（{doc_w}×{doc_h} ⇒ {out_w}×{out_h}）")
                 )
-            })?
+            })?;
+            scaled_owned.as_slice()
         };
-        sink(&flatten_to_rgb24(&scaled))?;
+        sink(&flatten_to_rgb24(scaled))?;
         outcome.frames += 1;
         on_progress(outcome.frames, capture_counts.len());
     }

@@ -1,6 +1,16 @@
 //! 文件持久化（设计文档 18 章：本地文件 + Blob CAS）。
 
 use crate::token::{token_digest, CapabilityToken, Role};
+
+fn fsync_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("YANSHI_FSYNC")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    })
+}
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -158,6 +168,12 @@ pub struct TokenRecord {
     pub actor: String,
     /// 角色。
     pub role: Role,
+    /// 签发时间戳（Unix 毫秒，兼容旧 meta.json 缺省为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued_at: Option<i64>,
+    /// 过期时间戳（Unix 毫秒，None 表示永不过期）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 fn hash_legacy_tokens(meta: &mut DocumentMeta) {
@@ -291,6 +307,17 @@ impl FileStore {
         self.root.join("docs").join(safe)
     }
 
+    /// 返回文档 `atoms.jsonl` 的 `(字节长度, 修改时间纳秒)` 指纹，供工作区清单缓存失效判定。
+    pub fn atoms_fingerprint(&self, doc_id: &str) -> Option<(u64, u128)> {
+        let meta = fs::metadata(self.atoms_path(doc_id)).ok()?;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        Some((meta.len(), mtime))
+    }
+
     fn atoms_path(&self, doc_id: &str) -> PathBuf {
         self.doc_dir(doc_id).join("atoms.jsonl")
     }
@@ -351,8 +378,20 @@ impl FileStore {
         fs::create_dir_all(&shard_dir).map_err(|error| io_error(&shard_dir, error))?;
         let bytes = assemble_snapshot_bytes(&shard_dir, snapshot)?;
         let temporary = path.with_extension("json.tmp");
-        fs::write(&temporary, &bytes).map_err(|error| io_error(&temporary, error))?;
+        {
+            let mut f = fs::File::create(&temporary).map_err(|error| io_error(&temporary, error))?;
+            f.write_all(&bytes).map_err(|error| io_error(&temporary, error))?;
+            if fsync_enabled() {
+                let _ = f.sync_data();
+            }
+        }
         fs::rename(&temporary, &path).map_err(|error| io_error(&path, error))?;
+        if fsync_enabled() {
+            #[cfg(unix)]
+            if let Ok(dir_file) = fs::File::open(&dir) {
+                let _ = dir_file.sync_all();
+            }
+        }
         Ok(true)
     }
 
@@ -365,7 +404,11 @@ impl FileStore {
                 .with_atom(atom.id.clone())
         })?;
         writeln!(file, "{line}").map_err(|error| io_error(&path, error))?;
+        // 注：std::fs::File::flush 为 no-op；如需强刷盘防 OS 崩溃丢尾原子，请设置 YANSHI_FSYNC=1
         file.flush().map_err(|error| io_error(&path, error))?;
+        if fsync_enabled() {
+            let _ = file.sync_data();
+        }
         Ok(())
     }
 
@@ -578,10 +621,14 @@ impl FileStore {
         hash_legacy_tokens(&mut meta);
         let digest = token_digest(token.as_str());
         meta.tokens.retain(|record| record.token != digest);
+        let issued_at = yanshi_core::now_ms();
+        let expires_at = crate::token::default_token_ttl_ms().map(|ttl| issued_at.saturating_add(ttl));
         meta.tokens.push(TokenRecord {
             token: digest,
             actor: actor.to_owned(),
             role,
+            issued_at: Some(issued_at),
+            expires_at,
         });
         if meta.tokens.len() > crate::token::MAX_TOKENS_PER_DOCUMENT {
             let excess = meta.tokens.len() - crate::token::MAX_TOKENS_PER_DOCUMENT;
