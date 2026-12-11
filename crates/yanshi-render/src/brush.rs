@@ -702,7 +702,8 @@ pub fn smudge_dab(
             }
         }
         let mut touched = 0usize;
-        let inv_amount = 1.0 - amount;
+        let shift_x_i = shift_x.floor() as i32;
+        let shift_y_i = shift_y.floor() as i32;
         let r2 = r * r;
         {
             use hokusai::TiledSurface;
@@ -710,8 +711,14 @@ pub fn smudge_dab(
                 let row_start = (y0 - tile_y * 64).clamp(0, 63);
                 let row_end = (y1 - tile_y * 64).clamp(0, 63);
                 for tile_x in x0.div_euclid(64)..=x1.div_euclid(64) {
-                    let col_start = (x0 - tile_x * 64).clamp(0, 63);
-                    let col_end = (x1 - tile_x * 64).clamp(0, 63);
+                    let tile_x0 = tile_x * 64;
+                    let col_start = (x0 - tile_x0).clamp(0, 63);
+                    let col_end = (x1 - tile_x0).clamp(0, 63);
+                    let src_col_min = (sx0 - shift_x_i - tile_x0).max(col_start);
+                    let src_col_max = (sx1 - shift_x_i - tile_x0).min(col_end);
+                    if src_col_min > src_col_max {
+                        continue;
+                    }
                     let tile = surface.tile_request_start(tile_x, tile_y);
                     for row in row_start..=row_end {
                         let py = tile_y * 64 + row;
@@ -720,40 +727,38 @@ pub fn smudge_dab(
                         if ddy2 > r2 {
                             continue;
                         }
-                        let qy = (py as f64 + shift_y).floor() as i32;
+                        let qy = py + shift_y_i;
                         if qy < sy0 || qy > sy1 {
                             continue;
                         }
-                        let src_row_off = (qy - sy0) as usize * sample_w;
-                        let tile_row = &mut tile[row as usize];
-                        for column in col_start..=col_end {
-                            let px = tile_x * 64 + column;
-                            let ddx = px as f64 + 0.5 - cx;
-                            if ddx * ddx + ddy2 > r2 {
-                                continue;
+                        let half_w = (r2 - ddy2).sqrt();
+                        let px_lo = (cx - half_w - 0.5).ceil() as i32;
+                        let px_hi = (cx + half_w - 0.5).floor() as i32;
+                        let mut c_lo = (px_lo - tile_x0).max(src_col_min);
+                        let mut c_hi = (px_hi - tile_x0).min(src_col_max);
+                        while c_lo <= c_hi {
+                            let ddx = (tile_x0 + c_lo) as f64 + 0.5 - cx;
+                            if ddx * ddx + ddy2 <= r2 {
+                                break;
                             }
-                            let qx = (px as f64 + shift_x).floor() as i32;
-                            if qx < sx0 || qx > sx1 {
-                                continue;
-                            }
-                            let src = sample[src_row_off + (qx - sx0) as usize];
-                            let dst = tile_row[column as usize];
-                            let mix = |d: u16, s: u16| -> u16 {
-                                (f32::from(d) * inv_amount + f32::from(s) * amount)
-                                    .round()
-                                    .clamp(0.0, 65535.0) as u16
-                            };
-                            let out = [
-                                mix(dst[0], src[0]),
-                                mix(dst[1], src[1]),
-                                mix(dst[2], src[2]),
-                                mix(dst[3], src[3]),
-                            ];
-                            if out != dst {
-                                tile_row[column as usize] = out;
-                                touched += 1;
-                            }
+                            c_lo += 1;
                         }
+                        while c_hi >= c_lo {
+                            let ddx = (tile_x0 + c_hi) as f64 + 0.5 - cx;
+                            if ddx * ddx + ddy2 <= r2 {
+                                break;
+                            }
+                            c_hi -= 1;
+                        }
+                        if c_lo > c_hi {
+                            continue;
+                        }
+                        let span = (c_hi - c_lo + 1) as usize;
+                        let src_row_off = (qy - sy0) as usize * sample_w;
+                        let src_x = (tile_x0 + c_lo + shift_x_i - sx0) as usize;
+                        let dst_slice = &mut tile[row as usize][c_lo as usize..=c_hi as usize];
+                        let src_slice = &sample[src_row_off + src_x..src_row_off + src_x + span];
+                        touched += crate::simd::smudge_mix_u16_row(dst_slice, src_slice, amount);
                     }
                     surface.tile_request_end(tile_x, tile_y);
                 }
@@ -1132,15 +1137,51 @@ pub fn erase_stamp(
     hardness: f64,
     strength: f64,
 ) {
-    erase_stamp_clipped(
-        buffer,
+    let strength = strength.clamp(0.0, 1.0);
+    if strength <= 0.0 {
+        return;
+    }
+    let (origin_x, origin_y) = buffer.origin();
+    let bw = buffer.width();
+    let geom = (origin_x, origin_y, bw, buffer.height(), buffer.step());
+    let bw_usize = bw as usize;
+    let strength_f32 = strength as f32;
+    let pixels = buffer.pixels_mut();
+    if stamp_mask_rows_cached(
+        geom,
         center_x,
         center_y,
         radius,
         hardness,
-        strength,
-        &|_, _| 1.0,
-    )
+        1.0,
+        |ly, lx_base, mask_row| {
+            let start = (ly * bw_usize + lx_base) * 4;
+            let dst_row = &mut pixels[start..start + mask_row.len() * 4];
+            crate::simd::erase_stroke_row(dst_row, mask_row, strength_f32);
+        },
+    ) {
+        return;
+    }
+    stamp_mask_cached(
+        geom,
+        center_x,
+        center_y,
+        radius,
+        hardness,
+        1.0,
+        |x, y, stamp_coverage| {
+            let keep = 1.0 - stamp_coverage * strength_f32;
+            if keep >= 1.0 {
+                return;
+            }
+            let idx = (y as usize * bw_usize + x as usize) * 4;
+            let dst = &mut pixels[idx..idx + 4];
+            dst[0] *= keep;
+            dst[1] *= keep;
+            dst[2] *= keep;
+            dst[3] *= keep;
+        },
+    );
 }
 
 /// 与 [`erase_stamp`] 相同，但**逐像素**乘以选区覆盖度 ✓ —— 选区外一个像素都不擦 ✓。
@@ -1157,6 +1198,11 @@ pub fn erase_stamp_clipped(
     erase_stamp_clipped_with_pressure(
         buffer, center_x, center_y, radius, hardness, strength, coverage, 1.0,
     );
+}
+
+thread_local! {
+    static CLIP_MASK_SCRATCH: std::cell::RefCell<Vec<f32>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1179,9 +1225,49 @@ pub(crate) fn erase_stamp_clipped_with_pressure(
     let bh = buffer.height();
     let step_u32 = buffer.step();
     let step = step_u32 as f64;
+    let geom = (origin_x, origin_y, bw, bh, step_u32);
+    let bw_usize = bw as usize;
     let strength_f32 = strength as f32;
+    let pixels = buffer.pixels_mut();
+    if stamp_mask_rows_cached(
+        geom,
+        center_x,
+        center_y,
+        radius,
+        hardness,
+        pressure,
+        |ly, lx_base, mask_row| {
+            let document_y = origin_y as f64 + ly as f64 + 0.5;
+            let doc_x_base = origin_x as f64 + lx_base as f64 + 0.5;
+            CLIP_MASK_SCRATCH.with(|cell| {
+                let mut eff = cell.borrow_mut();
+                eff.clear();
+                eff.reserve(mask_row.len());
+                let mut any = false;
+                for (i, &cov) in mask_row.iter().enumerate() {
+                    if cov > 0.0 {
+                        let sel = coverage(doc_x_base + i as f64, document_y).clamp(0.0, 1.0);
+                        let m = cov * sel;
+                        if m > 0.0 {
+                            any = true;
+                        }
+                        eff.push(m);
+                    } else {
+                        eff.push(0.0);
+                    }
+                }
+                if any {
+                    let start = (ly * bw_usize + lx_base) * 4;
+                    let dst_row = &mut pixels[start..start + mask_row.len() * 4];
+                    crate::simd::erase_stroke_row(dst_row, &eff, strength_f32);
+                }
+            });
+        },
+    ) {
+        return;
+    }
     stamp_mask_cached(
-        (origin_x, origin_y, bw, bh, step_u32),
+        geom,
         center_x,
         center_y,
         radius,
@@ -1198,17 +1284,12 @@ pub(crate) fn erase_stamp_clipped_with_pressure(
             if keep >= 1.0 {
                 return;
             }
-            let pixel = buffer.pixel(x, y);
-            buffer.set_pixel(
-                x,
-                y,
-                [
-                    pixel[0] * keep,
-                    pixel[1] * keep,
-                    pixel[2] * keep,
-                    pixel[3] * keep,
-                ],
-            );
+            let idx = (y as usize * bw_usize + x as usize) * 4;
+            let dst = &mut pixels[idx..idx + 4];
+            dst[0] *= keep;
+            dst[1] *= keep;
+            dst[2] *= keep;
+            dst[3] *= keep;
         },
     );
 }
@@ -1242,16 +1323,65 @@ pub(crate) fn draw_stamp_clipped_with_pressure(
     coverage: &dyn Fn(f64, f64) -> f32,
     pressure: f32,
 ) {
+    if color[3] <= 0.0 {
+        return;
+    }
     let use_fast_path = mode == BlendMode::Normal;
     let (origin_x, origin_y) = buffer.origin();
     let bw = buffer.width();
     let bh = buffer.height();
     let step_u32 = buffer.step();
     let step = step_u32 as f64;
+    let geom = (origin_x, origin_y, bw, bh, step_u32);
     let bw_usize = bw as usize;
     let pixels = buffer.pixels_mut();
+    if stamp_mask_rows_cached(
+        geom,
+        center_x,
+        center_y,
+        radius,
+        hardness,
+        pressure,
+        |ly, lx_base, mask_row| {
+            let document_y = origin_y as f64 + ly as f64 + 0.5;
+            let doc_x_base = origin_x as f64 + lx_base as f64 + 0.5;
+            CLIP_MASK_SCRATCH.with(|cell| {
+                let mut eff = cell.borrow_mut();
+                eff.clear();
+                eff.reserve(mask_row.len());
+                let mut any = false;
+                for (i, &cov) in mask_row.iter().enumerate() {
+                    if cov > 0.0 {
+                        let sel = coverage(doc_x_base + i as f64, document_y).clamp(0.0, 1.0);
+                        let m = cov * sel;
+                        if m > 0.0 {
+                            any = true;
+                        }
+                        eff.push(m);
+                    } else {
+                        eff.push(0.0);
+                    }
+                }
+                if any {
+                    let start = (ly * bw_usize + lx_base) * 4;
+                    let dst_row = &mut pixels[start..start + mask_row.len() * 4];
+                    if use_fast_path {
+                        crate::simd::blend_stroke_row(
+                            dst_row, &eff, color[0], color[1], color[2], color[3],
+                        );
+                    } else {
+                        crate::simd::blend_stroke_mode_row(
+                            dst_row, &eff, color[0], color[1], color[2], color[3], mode,
+                        );
+                    }
+                }
+            });
+        },
+    ) {
+        return;
+    }
     stamp_mask_cached(
-        (origin_x, origin_y, bw, bh, step_u32),
+        geom,
         center_x,
         center_y,
         radius,
@@ -1311,30 +1441,36 @@ pub(crate) fn draw_stamp_with_pressure(
     mode: BlendMode,
     pressure: f32,
 ) {
+    if color[3] <= 0.0 {
+        return;
+    }
     let use_fast_path = mode == BlendMode::Normal;
     let (origin_x, origin_y) = buffer.origin();
     let bw = buffer.width();
     let geom = (origin_x, origin_y, bw, buffer.height(), buffer.step());
     let bw_usize = bw as usize;
     let pixels = buffer.pixels_mut();
-    if use_fast_path
-        && color[3] > 0.0
-        && stamp_mask_rows_cached(
-            geom,
-            center_x,
-            center_y,
-            radius,
-            hardness,
-            pressure,
-            |ly, lx_base, mask_row| {
-                let start = (ly * bw_usize + lx_base) * 4;
-                let dst_row = &mut pixels[start..start + mask_row.len() * 4];
+    if stamp_mask_rows_cached(
+        geom,
+        center_x,
+        center_y,
+        radius,
+        hardness,
+        pressure,
+        |ly, lx_base, mask_row| {
+            let start = (ly * bw_usize + lx_base) * 4;
+            let dst_row = &mut pixels[start..start + mask_row.len() * 4];
+            if use_fast_path {
                 crate::simd::blend_stroke_row(
                     dst_row, mask_row, color[0], color[1], color[2], color[3],
                 );
-            },
-        )
-    {
+            } else {
+                crate::simd::blend_stroke_mode_row(
+                    dst_row, mask_row, color[0], color[1], color[2], color[3], mode,
+                );
+            }
+        },
+    ) {
         return;
     }
     stamp_mask_cached(
@@ -2559,30 +2695,28 @@ fn compute_dab_mask_into(
 ) -> (u32, u32) {
     let hard_edge = radius * hardness.clamp(0.0, 1.0);
     let soft_span = (radius - hard_edge).max(1e-6);
-    let radius_squared = radius * radius;
-    let hard_edge_squared = hard_edge * hard_edge;
+    let radius_sq_f32 = (radius * radius) as f32;
+    let hard_edge_f32 = hard_edge as f32;
+    let hard_edge_sq_f32 = (hard_edge * hard_edge) as f32;
+    let inv_soft_span_f32 = (1.0 / soft_span) as f32;
+    let dx0_f32 = (-radius - sub_x + 0.5) as f32;
 
     let size = (radius * 2.0).ceil() as u32 + 2;
-    mask.clear();
-    mask.reserve((size * size) as usize);
+    let stride = size as usize;
+    mask.resize(stride * stride, 0.0);
 
-    for my in 0..size {
-        let dy = my as f64 - radius - sub_y + 0.5;
-        let dy2 = dy * dy;
-        for mx in 0..size {
-            let dx = mx as f64 - radius - sub_x + 0.5;
-            let distance_squared = dx * dx + dy2;
-            let coverage = if distance_squared > radius_squared {
-                0.0
-            } else if distance_squared <= hard_edge_squared {
-                1.0
-            } else {
-                let distance = distance_squared.sqrt();
-                let t = 1.0 - (distance - hard_edge) / soft_span;
-                (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0)
-            };
-            mask.push(coverage as f32);
-        }
+    for my in 0..stride {
+        let dy = (my as f64 - radius - sub_y + 0.5) as f32;
+        let row = &mut mask[my * stride..(my + 1) * stride];
+        crate::simd::fill_dab_mask_row(
+            row,
+            dx0_f32,
+            dy * dy,
+            radius_sq_f32,
+            hard_edge_f32,
+            hard_edge_sq_f32,
+            inv_soft_span_f32,
+        );
     }
     (size, size)
 }

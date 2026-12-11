@@ -2577,6 +2577,417 @@ pub fn posterize_row(pixels: &mut [f32], steps: f32, inv_steps: f32) {
     }
 }
 
+/// Fill one row of a circular dab coverage mask (0.0..=1.0).
+/// `dx0` is the x-offset at index 0 (`-radius - sub_x + 0.5`), incrementing by 1.0 per pixel.
+#[inline]
+pub fn fill_dab_mask_row(
+    row: &mut [f32],
+    dx0: f32,
+    dy2: f32,
+    radius_sq: f32,
+    hard_edge: f32,
+    hard_edge_sq: f32,
+    inv_soft_span: f32,
+) {
+    if dy2 > radius_sq {
+        row.fill(0.0);
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && row.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slice length bounds checked inside loop.
+            unsafe {
+                fill_dab_mask_row_avx2(
+                    row,
+                    dx0,
+                    dy2,
+                    radius_sq,
+                    hard_edge,
+                    hard_edge_sq,
+                    inv_soft_span,
+                );
+            }
+            return;
+        }
+    }
+    fill_dab_mask_row_scalar(
+        row,
+        dx0,
+        dy2,
+        radius_sq,
+        hard_edge,
+        hard_edge_sq,
+        inv_soft_span,
+    );
+}
+
+#[inline]
+fn fill_dab_mask_row_scalar(
+    row: &mut [f32],
+    dx0: f32,
+    dy2: f32,
+    radius_sq: f32,
+    hard_edge: f32,
+    hard_edge_sq: f32,
+    inv_soft_span: f32,
+) {
+    for (i, out) in row.iter_mut().enumerate() {
+        let dx = dx0 + i as f32;
+        let d2 = dx * dx + dy2;
+        *out = if d2 > radius_sq {
+            0.0
+        } else if d2 <= hard_edge_sq {
+            1.0
+        } else {
+            let t = 1.0 - (d2.sqrt() - hard_edge) * inv_soft_span;
+            (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0)
+        };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fill_dab_mask_row_avx2(
+    row: &mut [f32],
+    dx0: f32,
+    dy2: f32,
+    radius_sq: f32,
+    hard_edge: f32,
+    hard_edge_sq: f32,
+    inv_soft_span: f32,
+) {
+    use std::arch::x86_64::*;
+
+    let n = row.len();
+    let ptr = row.as_mut_ptr();
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_two = _mm256_set1_ps(2.0);
+    let v_three = _mm256_set1_ps(3.0);
+    let v_step = _mm256_set1_ps(8.0);
+    let v_dy2 = _mm256_set1_ps(dy2);
+    let v_r2 = _mm256_set1_ps(radius_sq);
+    let v_hard = _mm256_set1_ps(hard_edge);
+    let v_h2 = _mm256_set1_ps(hard_edge_sq);
+    let v_inv_soft = _mm256_set1_ps(inv_soft_span);
+    let mut v_dx = _mm256_add_ps(
+        _mm256_set1_ps(dx0),
+        _mm256_set_ps(7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0),
+    );
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let v_d2 = _mm256_add_ps(_mm256_mul_ps(v_dx, v_dx), v_dy2);
+        let m_in = _mm256_cmp_ps(v_d2, v_r2, _CMP_LE_OQ);
+        let in_bits = _mm256_movemask_ps(m_in);
+        if in_bits == 0 {
+            _mm256_storeu_ps(ptr.add(i), v_zero);
+        } else {
+            let m_hard = _mm256_cmp_ps(v_d2, v_h2, _CMP_LE_OQ);
+            if _mm256_movemask_ps(m_hard) == 0xff {
+                _mm256_storeu_ps(ptr.add(i), v_one);
+            } else {
+                let dist = _mm256_sqrt_ps(v_d2);
+                let t = _mm256_sub_ps(
+                    v_one,
+                    _mm256_mul_ps(_mm256_sub_ps(dist, v_hard), v_inv_soft),
+                );
+                let t2 = _mm256_mul_ps(t, t);
+                let smooth = _mm256_mul_ps(t2, _mm256_sub_ps(v_three, _mm256_mul_ps(v_two, t)));
+                let clamped = _mm256_min_ps(_mm256_max_ps(smooth, v_zero), v_one);
+                let with_hard = _mm256_blendv_ps(clamped, v_one, m_hard);
+                let masked = _mm256_and_ps(with_hard, m_in);
+                _mm256_storeu_ps(ptr.add(i), masked);
+            }
+        }
+        v_dx = _mm256_add_ps(v_dx, v_step);
+        i += 8;
+    }
+    if i < n {
+        fill_dab_mask_row_scalar(
+            &mut row[i..],
+            dx0 + i as f32,
+            dy2,
+            radius_sq,
+            hard_edge,
+            hard_edge_sq,
+            inv_soft_span,
+        );
+    }
+}
+
+/// Premultiplied destination-out eraser dab row:
+/// `dst[i] *= 1.0 - mask_row[i] * strength` for `mask_row[i] > 0.0`.
+#[inline]
+pub fn erase_stroke_row(dst: &mut [f32], mask_row: &[f32], strength: f32) {
+    debug_assert_eq!(dst.len(), mask_row.len() * 4);
+    if strength <= 0.0 || mask_row.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && mask_row.len() >= 2 {
+            // SAFETY: runtime AVX2 check passed; slice lengths verified by debug_assert and loop bounds.
+            unsafe { erase_stroke_row_avx2(dst, mask_row, strength) };
+            return;
+        }
+    }
+    erase_stroke_row_scalar(dst, mask_row, strength);
+}
+
+#[inline]
+fn erase_stroke_row_scalar(dst: &mut [f32], mask_row: &[f32], strength: f32) {
+    for (&cov, d) in mask_row.iter().zip(dst.chunks_exact_mut(4)) {
+        if cov > 0.0 {
+            let keep = 1.0 - cov * strength;
+            if keep < 1.0 {
+                d[0] *= keep;
+                d[1] *= keep;
+                d[2] *= keep;
+                d[3] *= keep;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn erase_stroke_row_avx2(dst: &mut [f32], mask_row: &[f32], strength: f32) {
+    use std::arch::x86_64::*;
+
+    let n = mask_row.len();
+    let ptr = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 2 <= n {
+        let c0 = *mask_row.get_unchecked(i);
+        let c1 = *mask_row.get_unchecked(i + 1);
+        if c0 > 0.0 || c1 > 0.0 {
+            let k0 = if c0 > 0.0 { 1.0 - c0 * strength } else { 1.0 };
+            let k1 = if c1 > 0.0 { 1.0 - c1 * strength } else { 1.0 };
+            let v_k = _mm256_set_ps(k1, k1, k1, k1, k0, k0, k0, k0);
+            let p = ptr.add(i * 4);
+            let d = _mm256_loadu_ps(p);
+            _mm256_storeu_ps(p, _mm256_mul_ps(d, v_k));
+        }
+        i += 2;
+    }
+    if i < n {
+        erase_stroke_row_scalar(&mut dst[i * 4..], &mask_row[i..], strength);
+    }
+}
+
+/// Premultiplied stroke/coverage row blending for any `BlendMode`:
+/// builds a compact premultiplied source span over the active (non-zero) portion of `mask_row`
+/// and dispatches to `composite_blend_row` (AVX2 for all 20 blend modes).
+#[inline]
+pub fn blend_stroke_mode_row(
+    dst: &mut [f32],
+    mask_row: &[f32],
+    cr: f32,
+    cg: f32,
+    cb: f32,
+    ca: f32,
+    mode: BlendMode,
+) {
+    debug_assert_eq!(dst.len(), mask_row.len() * 4);
+    if ca <= 0.0 || mask_row.is_empty() {
+        return;
+    }
+    if mode == BlendMode::Normal {
+        blend_stroke_row(dst, mask_row, cr, cg, cb, ca);
+        return;
+    }
+    let mut lo = 0usize;
+    let mut hi = mask_row.len();
+    while lo < hi && mask_row[lo] <= 0.0 {
+        lo += 1;
+    }
+    while hi > lo && mask_row[hi - 1] <= 0.0 {
+        hi -= 1;
+    }
+    if lo >= hi {
+        return;
+    }
+    let span = hi - lo;
+    thread_local! {
+        static STROKE_SRC_SCRATCH: std::cell::RefCell<Vec<f32>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    STROKE_SRC_SCRATCH.with(|cell| {
+        let mut src = cell.borrow_mut();
+        let need = span * 4;
+        if src.len() < need {
+            src.resize(need, 0.0);
+        }
+        let src_slice = &mut src[..need];
+        fill_premul_stroke_src(src_slice, &mask_row[lo..hi], cr, cg, cb, ca);
+        composite_blend_row(&mut dst[lo * 4..hi * 4], src_slice, 1.0, mode);
+    });
+}
+
+#[inline]
+fn fill_premul_stroke_src(src: &mut [f32], mask: &[f32], cr: f32, cg: f32, cb: f32, ca: f32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && mask.len() >= 2 {
+            // SAFETY: runtime AVX2 check passed; `src.len() == mask.len() * 4`.
+            unsafe { fill_premul_stroke_src_avx2(src, mask, cr, cg, cb, ca) };
+            return;
+        }
+    }
+    for (&cov, out) in mask.iter().zip(src.chunks_exact_mut(4)) {
+        let a = if cov > 0.0 { ca * cov } else { 0.0 };
+        out[0] = cr * a;
+        out[1] = cg * a;
+        out[2] = cb * a;
+        out[3] = a;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fill_premul_stroke_src_avx2(
+    src: &mut [f32],
+    mask: &[f32],
+    cr: f32,
+    cg: f32,
+    cb: f32,
+    ca: f32,
+) {
+    use std::arch::x86_64::*;
+
+    let n = mask.len();
+    let ptr = src.as_mut_ptr();
+    let v_color = _mm256_set_ps(1.0, cb, cg, cr, 1.0, cb, cg, cr);
+    let mut i = 0usize;
+    while i + 2 <= n {
+        let c0 = *mask.get_unchecked(i);
+        let c1 = *mask.get_unchecked(i + 1);
+        let a0 = if c0 > 0.0 { ca * c0 } else { 0.0 };
+        let a1 = if c1 > 0.0 { ca * c1 } else { 0.0 };
+        let v_a = _mm256_set_ps(a1, a1, a1, a1, a0, a0, a0, a0);
+        _mm256_storeu_ps(ptr.add(i * 4), _mm256_mul_ps(v_color, v_a));
+        i += 2;
+    }
+    if i < n {
+        let cov = *mask.get_unchecked(i);
+        let a = if cov > 0.0 { ca * cov } else { 0.0 };
+        let base = i * 4;
+        *ptr.add(base) = cr * a;
+        *ptr.add(base + 1) = cg * a;
+        *ptr.add(base + 2) = cb * a;
+        *ptr.add(base + 3) = a;
+    }
+}
+
+/// Mix a contiguous row of `[u16; 4]` pixels: `dst = round(dst * (1 - amount) + src * amount)`.
+/// Returns the number of pixels whose value changed.
+#[inline]
+pub fn smudge_mix_u16_row(dst: &mut [[u16; 4]], src: &[[u16; 4]], amount: f32) -> usize {
+    debug_assert_eq!(dst.len(), src.len());
+    let inv_amount = 1.0 - amount;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if dst.len() >= 2 {
+            // SAFETY: SSE2 is baseline on x86_64; slice lengths match and bounds are checked.
+            return unsafe { smudge_mix_u16_row_sse2(dst, src, amount, inv_amount) };
+        }
+    }
+    smudge_mix_u16_row_scalar(dst, src, amount, inv_amount)
+}
+
+#[inline]
+fn smudge_mix_u16_row_scalar(
+    dst: &mut [[u16; 4]],
+    src: &[[u16; 4]],
+    amount: f32,
+    inv_amount: f32,
+) -> usize {
+    let mut touched = 0usize;
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        if d == s {
+            continue;
+        }
+        let mix = |dv: u16, sv: u16| -> u16 {
+            (f32::from(dv) * inv_amount + f32::from(sv) * amount)
+                .round()
+                .clamp(0.0, 65535.0) as u16
+        };
+        let out = [
+            mix(d[0], s[0]),
+            mix(d[1], s[1]),
+            mix(d[2], s[2]),
+            mix(d[3], s[3]),
+        ];
+        if out != *d {
+            *d = out;
+            touched += 1;
+        }
+    }
+    touched
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn smudge_mix_u16_row_sse2(
+    dst: &mut [[u16; 4]],
+    src: &[[u16; 4]],
+    amount: f32,
+    inv_amount: f32,
+) -> usize {
+    use std::arch::x86_64::*;
+
+    let n = dst.len();
+    let d_ptr = dst.as_mut_ptr() as *mut __m128i;
+    let s_ptr = src.as_ptr() as *const __m128i;
+    let v_zero = _mm_setzero_si128();
+    let v_zero_f = _mm_setzero_ps();
+    let v_max_f = _mm_set1_ps(65535.0);
+    let v_half = _mm_set1_ps(0.5);
+    let v_amt = _mm_set1_ps(amount);
+    let v_inv = _mm_set1_ps(inv_amount);
+    let v_bias = _mm_set1_epi32(32768);
+    let v_sign = _mm_set1_epi16(-32768i16);
+
+    let mut touched = 0usize;
+    let mut i = 0usize;
+    while i + 2 <= n {
+        let dp = (d_ptr as *mut [u16; 4]).add(i) as *mut __m128i;
+        let sp = (s_ptr as *const [u16; 4]).add(i) as *const __m128i;
+        let d_u16 = _mm_loadu_si128(dp);
+        let s_u16 = _mm_loadu_si128(sp);
+        if _mm_movemask_epi8(_mm_cmpeq_epi16(d_u16, s_u16)) != 0xffff {
+            let d0 = _mm_cvtepi32_ps(_mm_unpacklo_epi16(d_u16, v_zero));
+            let s0 = _mm_cvtepi32_ps(_mm_unpacklo_epi16(s_u16, v_zero));
+            let m0 = _mm_add_ps(_mm_mul_ps(d0, v_inv), _mm_mul_ps(s0, v_amt));
+            let c0 = _mm_min_ps(_mm_max_ps(_mm_add_ps(m0, v_half), v_zero_f), v_max_f);
+            let i0 = _mm_sub_epi32(_mm_cvttps_epi32(c0), v_bias);
+
+            let d1 = _mm_cvtepi32_ps(_mm_unpackhi_epi16(d_u16, v_zero));
+            let s1 = _mm_cvtepi32_ps(_mm_unpackhi_epi16(s_u16, v_zero));
+            let m1 = _mm_add_ps(_mm_mul_ps(d1, v_inv), _mm_mul_ps(s1, v_amt));
+            let c1 = _mm_min_ps(_mm_max_ps(_mm_add_ps(m1, v_half), v_zero_f), v_max_f);
+            let i1 = _mm_sub_epi32(_mm_cvttps_epi32(c1), v_bias);
+
+            let out_u16 = _mm_xor_si128(_mm_packs_epi32(i0, i1), v_sign);
+            let eq_mask = _mm_movemask_epi8(_mm_cmpeq_epi16(out_u16, d_u16));
+            if eq_mask != 0xffff {
+                _mm_storeu_si128(dp, out_u16);
+                if (eq_mask & 0x00ff) != 0x00ff {
+                    touched += 1;
+                }
+                if (eq_mask & 0xff00) != 0xff00 {
+                    touched += 1;
+                }
+            }
+        }
+        i += 2;
+    }
+    if i < n {
+        touched += smudge_mix_u16_row_scalar(&mut dst[i..], &src[i..], amount, inv_amount);
+    }
+    touched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2708,5 +3119,90 @@ mod tests {
             c[2] = 0.0;
         }
         assert_eq!(got_alpha, exp_alpha);
+    }
+
+    #[test]
+    fn fill_dab_mask_row_matches_scalar() {
+        let mut simd_row = vec![0.0f32; 37];
+        let mut scalar_row = vec![0.0f32; 37];
+        let r = 16.5f32;
+        let hard = r * 0.5;
+        let inv_soft = 1.0 / (r - hard);
+        fill_dab_mask_row(
+            &mut simd_row,
+            -17.25,
+            36.0,
+            r * r,
+            hard,
+            hard * hard,
+            inv_soft,
+        );
+        fill_dab_mask_row_scalar(
+            &mut scalar_row,
+            -17.25,
+            36.0,
+            r * r,
+            hard,
+            hard * hard,
+            inv_soft,
+        );
+        for (a, b) in simd_row.iter().zip(scalar_row.iter()) {
+            assert!((a - b).abs() < 1e-6, "dab mask mismatch: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn erase_stroke_row_matches_scalar() {
+        let mask = [0.0f32, 0.25, 0.0, 0.0, 0.75, 1.0, 0.5];
+        let mut dst_simd: Vec<f32> = (0..mask.len() * 4)
+            .map(|i| (i as f32 + 1.0) * 0.03)
+            .collect();
+        let mut dst_scalar = dst_simd.clone();
+        erase_stroke_row(&mut dst_simd, &mask, 0.8);
+        erase_stroke_row_scalar(&mut dst_scalar, &mask, 0.8);
+        for (a, b) in dst_simd.iter().zip(dst_scalar.iter()) {
+            assert!((a - b).abs() < 1e-6, "erase mismatch: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn blend_stroke_mode_row_matches_blend_pixel() {
+        let mask = [0.0f32, 0.0, 0.4, 0.9, 1.0, 0.2, 0.0];
+        let (cr, cg, cb, ca) = (0.3, 0.6, 0.85, 0.7);
+        for mode in [BlendMode::Multiply, BlendMode::Overlay, BlendMode::Color] {
+            let mut dst_simd: Vec<f32> = (0..mask.len() * 4)
+                .map(|i| ((i * 19 + 7) % 100) as f32 / 100.0)
+                .collect();
+            let mut dst_ref = dst_simd.clone();
+            blend_stroke_mode_row(&mut dst_simd, &mask, cr, cg, cb, ca, mode);
+            for (i, &cov) in mask.iter().enumerate() {
+                if cov > 0.0 {
+                    let a = ca * cov;
+                    let src = [cr * a, cg * a, cb * a, a];
+                    let d = &mut dst_ref[i * 4..i * 4 + 4];
+                    let out = crate::blend::blend_pixel(mode, src, [d[0], d[1], d[2], d[3]]);
+                    d.copy_from_slice(&out);
+                }
+            }
+            for (a, b) in dst_simd.iter().zip(dst_ref.iter()) {
+                assert!((a - b).abs() < 1e-4, "mode {mode:?} mismatch: {a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn smudge_mix_u16_row_matches_scalar() {
+        let src: Vec<[u16; 4]> = (0..11)
+            .map(|i| [i * 5000, i * 3333, 65535 - i * 4000, 65535])
+            .collect();
+        let mut dst_simd: Vec<[u16; 4]> = (0..11)
+            .map(|i| [i * 2000, 60000 - i * 3000, i * 1111, 50000])
+            .collect();
+        dst_simd[3] = src[3]; // identical pixel check
+        let mut dst_scalar = dst_simd.clone();
+        let t_simd = smudge_mix_u16_row(&mut dst_simd, &src, 0.6);
+        let t_scalar = smudge_mix_u16_row_scalar(&mut dst_scalar, &src, 0.6, 0.4);
+        assert_eq!(t_simd, t_scalar);
+        assert_eq!(dst_simd, dst_scalar);
     }
 }

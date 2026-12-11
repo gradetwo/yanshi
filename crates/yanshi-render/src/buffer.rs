@@ -362,94 +362,85 @@ impl Buffer {
         if eff_alpha <= 0.0 {
             return;
         }
-        if mode == BlendMode::Normal {
-            let self_w = self.width as usize;
-            let dst_row_len = self_w * 4;
-            let cov_w = coverage.width as usize;
-            let local_x0 = (doc_x0 + start_x as i64 - self.origin_x) as usize;
-            let local_y0 = (doc_y0 + start_y as i64 - self.origin_y) as usize;
-            let count = (end_x - start_x as i64) as usize;
-            let rows = (end_y - start_y as i64) as usize;
-            let sx0 = start_x as usize;
-            let sy0 = start_y as usize;
-            let cov_data = coverage.data.as_slice();
-            let (r, g, b_ch) = (base[0], base[1], base[2]);
+        let self_w = self.width as usize;
+        let dst_row_len = self_w * 4;
+        let cov_w = coverage.width as usize;
+        let local_x0 = (doc_x0 + start_x as i64 - self.origin_x) as usize;
+        let local_y0 = (doc_y0 + start_y as i64 - self.origin_y) as usize;
+        let count = (end_x - start_x as i64) as usize;
+        let rows = (end_y - start_y as i64) as usize;
+        let sx0 = start_x as usize;
+        let sy0 = start_y as usize;
+        let cov_data = coverage.data.as_slice();
+        let (r, g, b_ch) = (base[0], base[1], base[2]);
 
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-                if workers > 1 && count * rows >= crate::rows::PARALLEL_MIN_PIXELS {
-                    let bands = crate::rows::split_bands(rows as u32, workers);
-                    if bands.len() > 1 {
-                        let mut rest = &mut self.pixels
-                            [local_y0 * dst_row_len..(local_y0 + rows) * dst_row_len];
-                        let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
-                        for &(rel_y, band_rows) in &bands {
-                            let (head, tail) = rest.split_at_mut(band_rows as usize * dst_row_len);
-                            jobs.push((rel_y as usize, head));
-                            rest = tail;
-                        }
-                        std::thread::scope(|scope| {
-                            for (rel_y, dst_band) in jobs {
-                                scope.spawn(move || {
-                                    let band_rows = dst_band.len() / dst_row_len;
-                                    for dr in 0..band_rows {
-                                        let y = sy0 + rel_y + dr;
-                                        let row = y * cov_w + sx0;
-                                        let cov_row = &cov_data[row..row + count];
-                                        let dst_start = dr * dst_row_len + local_x0 * 4;
-                                        crate::simd::blend_stroke_row(
-                                            &mut dst_band[dst_start..dst_start + count * 4],
-                                            cov_row,
-                                            r,
-                                            g,
-                                            b_ch,
-                                            eff_alpha,
-                                        );
-                                    }
-                                });
-                            }
-                        });
-                        return;
+        let process_row = |dst_row: &mut [f32], cov_row: &[f32]| {
+            if mode == BlendMode::Normal {
+                crate::simd::blend_stroke_row(dst_row, cov_row, r, g, b_ch, eff_alpha);
+            } else if eff_alpha < 1.0 {
+                crate::simd::blend_stroke_mode_row(dst_row, cov_row, r, g, b_ch, eff_alpha, mode);
+            } else {
+                for (&cov, dst_px) in cov_row.iter().zip(dst_row.chunks_exact_mut(4)) {
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let alpha = eff_alpha * cov;
+                    let source = [r * alpha, g * alpha, b_ch * alpha, alpha];
+                    if alpha >= 1.0 {
+                        dst_px.copy_from_slice(&source);
+                    } else {
+                        let out = crate::blend::blend_pixel(
+                            mode,
+                            source,
+                            [dst_px[0], dst_px[1], dst_px[2], dst_px[3]],
+                        );
+                        dst_px.copy_from_slice(&out);
                     }
                 }
             }
-            for dr in 0..rows {
-                let y = sy0 + dr;
-                let row = y * cov_w + sx0;
-                let cov_row = &cov_data[row..row + count];
-                let dst_start = ((local_y0 + dr) * self_w + local_x0) * 4;
-                crate::simd::blend_stroke_row(
-                    &mut self.pixels[dst_start..dst_start + count * 4],
-                    cov_row,
-                    r,
-                    g,
-                    b_ch,
-                    eff_alpha,
-                );
+        };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && count * rows >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(rows as u32, workers);
+                if bands.len() > 1 {
+                    let mut rest =
+                        &mut self.pixels[local_y0 * dst_row_len..(local_y0 + rows) * dst_row_len];
+                    let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                    for &(rel_y, band_rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(band_rows as usize * dst_row_len);
+                        jobs.push((rel_y as usize, head));
+                        rest = tail;
+                    }
+                    std::thread::scope(|scope| {
+                        for (rel_y, dst_band) in jobs {
+                            scope.spawn(move || {
+                                let band_rows = dst_band.len() / dst_row_len;
+                                for dr in 0..band_rows {
+                                    let y = sy0 + rel_y + dr;
+                                    let row = y * cov_w + sx0;
+                                    let cov_row = &cov_data[row..row + count];
+                                    let dst_start = dr * dst_row_len + local_x0 * 4;
+                                    process_row(
+                                        &mut dst_band[dst_start..dst_start + count * 4],
+                                        cov_row,
+                                    );
+                                }
+                            });
+                        }
+                    });
+                    return;
+                }
             }
-            return;
         }
-        for y in start_y..end_y as u32 {
-            let local_y = (doc_y0 + y as i64 - self.origin_y) as u32;
-            let row = (y * coverage.width) as usize;
-            let row_start = row + start_x as usize;
-            let row_end = row + end_x as usize;
-            let local_x0 = (doc_x0 + start_x as i64 - self.origin_x) as u32;
-            for (dx, &coverage_value) in coverage.data[row_start..row_end].iter().enumerate() {
-                if coverage_value <= 0.0 {
-                    continue;
-                }
-                let local_x = local_x0 + dx as u32;
-                let alpha = base[3] * coverage_value * opacity;
-                let source = premultiply([base[0], base[1], base[2], alpha]);
-                if alpha <= 0.0 {
-                } else if alpha >= 1.0 {
-                    self.set_pixel(local_x, local_y, source);
-                } else {
-                    self.blend_mode(local_x, local_y, source, mode);
-                }
-            }
+        for dr in 0..rows {
+            let y = sy0 + dr;
+            let row = y * cov_w + sx0;
+            let cov_row = &cov_data[row..row + count];
+            let dst_start = ((local_y0 + dr) * self_w + local_x0) * 4;
+            process_row(&mut self.pixels[dst_start..dst_start + count * 4], cov_row);
         }
     }
 
