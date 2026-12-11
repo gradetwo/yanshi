@@ -1079,6 +1079,9 @@ impl Buffer {
             self.erase_rgba8_strided(x, y, width, height, rgba8, factor);
             return;
         }
+        if factor <= 0.0 {
+            return;
+        }
         let col_start = (self.origin_x - x).max(0);
         let row_start = (self.origin_y - y).max(0);
         let col_end = (self.origin_x + self.width as i64 - x).min(width as i64);
@@ -1086,25 +1089,73 @@ impl Buffer {
         if col_end <= col_start || row_end <= row_start {
             return;
         }
-        for row in row_start..row_end {
-            for col in col_start..col_end {
-                let index = ((row * width as i64 + col) * 4) as usize;
-                if index + 3 >= rgba8.len() {
+        let src_w = width as usize;
+        let max_rows_in_src = if src_w == 0 {
+            0
+        } else {
+            rgba8.len() / (src_w * 4)
+        };
+        let safe_row_end = (row_end as usize).min(max_rows_in_src);
+        let row_start_u = row_start as usize;
+        let col_start_u = col_start as usize;
+        let overlap_w = (col_end - col_start) as usize;
+        if safe_row_end <= row_start_u || overlap_w == 0 {
+            return;
+        }
+        let overlap_h = safe_row_end - row_start_u;
+        let local_x0 = (x + col_start - self.origin_x) as usize;
+        let local_y0 = (y + row_start - self.origin_y) as usize;
+        let dst_row_len = self.width as usize * 4;
+        let src_row_len = src_w * 4;
+        let scale = factor * (1.0 / 255.0);
+
+        let erase_band = |band_y_off: usize, band_rows: usize, dst_band: &mut [f32]| {
+            for rel_y in 0..band_rows {
+                let src_row_idx = row_start_u + band_y_off + rel_y;
+                let src_off = src_row_idx * src_row_len + col_start_u * 4;
+                let src_slice = &rgba8[src_off..src_off + overlap_w * 4];
+                let dst_off = rel_y * dst_row_len + local_x0 * 4;
+                let dst_slice = &mut dst_band[dst_off..dst_off + overlap_w * 4];
+                for (s, d) in src_slice.chunks_exact(4).zip(dst_slice.chunks_exact_mut(4)) {
+                    let a = s[3];
+                    if a == 0 {
+                        continue;
+                    }
+                    let keep = 1.0 - f32::from(a) * scale;
+                    d[0] *= keep;
+                    d[1] *= keep;
+                    d[2] *= keep;
+                    d[3] *= keep;
+                }
+            }
+        };
+
+        let dst_slice =
+            &mut self.pixels[local_y0 * dst_row_len..(local_y0 + overlap_h) * dst_row_len];
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && overlap_w * overlap_h >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(overlap_h as u32, workers);
+                if bands.len() > 1 {
+                    let mut jobs: Vec<(usize, usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                    let mut rest = dst_slice;
+                    for &(y_off, rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(rows as usize * dst_row_len);
+                        jobs.push((y_off as usize, rows as usize, head));
+                        rest = tail;
+                    }
+                    let work_ref = &erase_band;
+                    std::thread::scope(|scope| {
+                        for (y_off, rows, band) in jobs {
+                            scope.spawn(move || work_ref(y_off, rows, band));
+                        }
+                    });
                     return;
-                }
-                let strength = (rgba8[index + 3] as f32 / 255.0) * factor;
-                if strength <= 0.0 {
-                    continue;
-                }
-                let keep = 1.0 - strength;
-                let local_x = (x + col - self.origin_x) as u32;
-                let local_y = (y + row - self.origin_y) as u32;
-                let base = ((local_y * self.width + local_x) * 4) as usize;
-                for channel in 0..4 {
-                    self.pixels[base + channel] *= keep;
                 }
             }
         }
+        erase_band(0, overlap_h, dst_slice);
     }
 
     /// `erase_rgba8` 的步长分支（`step > 1` 才调用）：源补丁是全密度的，只采格点。

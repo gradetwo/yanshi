@@ -4,7 +4,9 @@ use yanshi_core::Selection;
 use yanshi_render::blend::BlendMode;
 use yanshi_render::buffer::Buffer;
 use yanshi_render::filter::{
-    clarity_adjustment, color_lut, dehaze, denoise, hsl_with_ranges, pixelate, HslRangeOffset,
+    brightness_contrast, clarity_adjustment, color_lut, curves, dehaze, denoise,
+    gaussian_blur_rgba8, gradient_map, hsl_with_ranges, levels, pixelate, relief, selective_color,
+    shadows_highlights, HslRangeOffset,
 };
 use yanshi_render::geometry::{
     ellipse_coverage_clipped, polygon_coverage_clipped, rings_coverage_clipped,
@@ -299,4 +301,114 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(&buf);
     });
     println!("BENCH fill_coverage_sampled_1920x1080: {sampled_ms:.2} ms");
+
+    // 17. shadows_highlights (1920x1080)
+    let sh_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        shadows_highlights(&mut buf, 0.45, -0.35);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH shadows_highlights_1920x1080: {sh_ms:.2} ms");
+
+    // 18. levels (1920x1080)
+    let lvl_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        levels(&mut buf, 0.05, 0.92, 1.18);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH levels_1920x1080: {lvl_ms:.2} ms");
+
+    // 19. curves RGB (1920x1080, 5 control points)
+    let curve_pts = [
+        (0.0, 0.0),
+        (0.25, 0.18),
+        (0.5, 0.54),
+        (0.75, 0.84),
+        (1.0, 1.0),
+    ];
+    let crv_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        curves(&mut buf, &curve_pts, "rgb");
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH curves_rgb_1920x1080: {crv_ms:.2} ms");
+
+    // 20. brightness_contrast (1920x1080)
+    let bc_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        brightness_contrast(&mut buf, 0.15, 1.25);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH brightness_contrast_1920x1080: {bc_ms:.2} ms");
+
+    // 21. selective_color (1920x1080)
+    let mut sel_ranges = [[0.0f32; 4]; 9];
+    sel_ranges[0] = [0.2, -0.1, 0.15, 0.0];
+    sel_ranges[4] = [-0.15, 0.1, -0.2, 0.05];
+    sel_ranges[7] = [0.05, -0.05, 0.08, 0.0];
+    let sc_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        selective_color(&mut buf, &sel_ranges);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH selective_color_1920x1080: {sc_ms:.2} ms");
+
+    // 22. gradient_map (1920x1080, 5 stops)
+    let gm_stops = [
+        (0.0, [0.05, 0.02, 0.12]),
+        (0.25, [0.22, 0.08, 0.35]),
+        (0.5, [0.75, 0.25, 0.20]),
+        (0.75, [0.95, 0.72, 0.22]),
+        (1.0, [1.0, 0.98, 0.92]),
+    ];
+    let gm_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        gradient_map(&mut buf, &gm_stops);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH gradient_map_1920x1080: {gm_ms:.2} ms");
+
+    // 23. relief (1920x1080)
+    let rel_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        relief(&mut buf, 45.0, 35.0, 0.8, 1.2);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH relief_1920x1080: {rel_ms:.2} ms");
+
+    // 24. erase_rgba8 (1920x1080)
+    let rgba_1080p = fill_rgba8(1920, 1080, 0x3377_99BB);
+    let erase_ms = measure_min_ms(5, || {
+        let mut buf = base_1080p.clone();
+        buf.erase_rgba8(0, 0, 1920, 1080, &rgba_1080p, 0.75);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH erase_rgba8_1920x1080: {erase_ms:.2} ms");
+
+    // 25. gaussian_blur_rgba8 (1920x1080, sigma=3.0)
+    let gblur8_ms = measure_min_ms(3, || {
+        let out = gaussian_blur_rgba8(&rgba_1080p, 1920, 1080, 3.0);
+        std::hint::black_box(out);
+    });
+    println!("BENCH gaussian_blur_rgba8_1920x1080: {gblur8_ms:.2} ms");
+
+    // 26. CompiledMask::build (feathered ellipse, 1024x1024)
+    let ell_sel = Selection {
+        id: "bench-ell-sel".to_string(),
+        shape: serde_json::json!({"kind": "ellipse", "bbox": {"x": 64.0, "y": 64.0, "w": 896.0, "h": 896.0}}),
+        feather: 16.0,
+        mode: "new".to_string(),
+        invert: false,
+        linked_layer: None,
+        refined_edges: false,
+        blobs: Vec::new(),
+        patches: Vec::new(),
+        created_by: "bench".to_string(),
+        deleted_by: None,
+    };
+    let ell_mask_ms = measure_min_ms(5, || {
+        let m = CompiledMask::build(&ell_sel, 1024, 1024, &|_| None);
+        std::hint::black_box(m);
+    });
+    println!("BENCH compiled_mask_feathered_ellipse_1024: {ell_mask_ms:.2} ms");
 }

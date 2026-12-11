@@ -487,7 +487,9 @@ fn path_signed_distance(
     x: f64,
     y: f64,
 ) -> f64 {
-    let mut min_dist = f64::INFINITY;
+    let mut min_dist_sq = f64::INFINITY;
+    let mut crossings: i64 = 0;
+    let mut winding: i64 = 0;
     for ring in rings {
         let count = ring.len();
         if count < 2 {
@@ -495,15 +497,40 @@ fn path_signed_distance(
         }
         let mut j = count - 1;
         for i in 0..count {
-            let d = segment_distance(x, y, ring[j], ring[i]);
-            if d < min_dist {
-                min_dist = d;
+            let (xi, yi) = ring[i];
+            let (xj, yj) = ring[j];
+            let dx = xi - xj;
+            let dy = yi - yj;
+            let len_sq = dx * dx + dy * dy;
+            let d2 = if len_sq <= 0.0 {
+                let ex = x - xj;
+                let ey = y - yj;
+                ex * ex + ey * ey
+            } else {
+                let t = (((x - xj) * dx + (y - yj) * dy) / len_sq).clamp(0.0, 1.0);
+                let ex = x - (xj + t * dx);
+                let ey = y - (yj + t * dy);
+                ex * ex + ey * ey
+            };
+            if d2 < min_dist_sq {
+                min_dist_sq = d2;
+            }
+            if (yi > y) != (yj > y) {
+                let t = (y - yi) / (yj - yi);
+                if x < xi + t * (xj - xi) {
+                    crossings += 1;
+                    winding += if yj > yi { 1 } else { -1 };
+                }
             }
             j = i;
         }
     }
-    let ring_refs: Vec<&[(f64, f64)]> = rings.iter().map(Vec::as_slice).collect();
-    if crate::path::rings_fill_contains(&ring_refs, fill_rule, (x, y)) {
+    let min_dist = min_dist_sq.sqrt();
+    let inside = match fill_rule {
+        crate::path::FillRule::EvenOdd => crossings % 2 == 1,
+        crate::path::FillRule::NonZero => winding != 0,
+    };
+    if inside {
         -min_dist
     } else {
         min_dist
@@ -980,6 +1007,126 @@ fn rasterize_base_shape(
         SelectionGeom::Empty => {
             grid.fill(if base_shape.invert { 255 } else { 0 });
             return;
+        }
+        SelectionGeom::Rect { bbox } => {
+            let (bx, by, rbw, rbh) = *bbox;
+            let bx1 = bx + rbw;
+            let by1 = by + rbh;
+            let feather = base_shape.feather;
+            let invert = base_shape.invert;
+            let half = if feather > 0.0 && feather.is_finite() {
+                feather * 0.5
+            } else {
+                0.0
+            };
+            let inside_u8: u8 = if invert { 0 } else { 255 };
+            let outside_u8: u8 = if invert { 255 } else { 0 };
+            let eval_rect = |row_start: usize, rows: usize, band: &mut [u8]| {
+                for rel_y in 0..rows {
+                    let y = (uy0 + (row_start + rel_y) as i32) as f64;
+                    let row = &mut band[rel_y * bw..(rel_y + 1) * bw];
+                    let dy = (by - y).max(y - by1);
+                    if dy >= half && (half > 0.0 || dy > 0.0) {
+                        row.fill(outside_u8);
+                        continue;
+                    }
+                    let y_deep_in = dy <= -half && (half > 0.0 || dy <= 0.0);
+                    for (xx, cell) in row.iter_mut().enumerate() {
+                        let x = (ux0 + xx as i32) as f64;
+                        let dx = (bx - x).max(x - bx1);
+                        if y_deep_in && dx <= -half {
+                            *cell = inside_u8;
+                            continue;
+                        }
+                        let sdf = match (dx > 0.0, dy > 0.0) {
+                            (true, true) => (dx * dx + dy * dy).sqrt(),
+                            (true, false) => dx,
+                            (false, true) => dy,
+                            (false, false) => dx.max(dy),
+                        };
+                        let base = feather_coverage(sdf, feather);
+                        let c = clamp01(if invert { 1.0 - base } else { base });
+                        *cell = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                if workers > 1 && bw * bh >= crate::rows::PARALLEL_MIN_PIXELS {
+                    crate::rows::for_each_band_mut(bh, bw, workers, grid, eval_rect);
+                    return;
+                }
+            }
+            eval_rect(0, bh, grid);
+            return;
+        }
+        SelectionGeom::Ellipse { bbox } => {
+            let (bx, by, ebw, ebh) = *bbox;
+            let a = ebw * 0.5;
+            let b = ebh * 0.5;
+            if a > 0.0 && b > 0.0 && a.is_finite() && b.is_finite() {
+                let cx = bx + a;
+                let cy = by + b;
+                let inv_a = 1.0 / a;
+                let inv_b = 1.0 / b;
+                let two_inv_a = 2.0 * inv_a;
+                let two_inv_b = 2.0 * inv_b;
+                let min_ab = -a.min(b);
+                let feather = base_shape.feather;
+                let invert = base_shape.invert;
+                let half = if feather > 0.0 && feather.is_finite() {
+                    feather * 0.5
+                } else {
+                    0.0
+                };
+                let inside_u8: u8 = if invert { 0 } else { 255 };
+                let outside_u8: u8 = if invert { 255 } else { 0 };
+                let eval_ellipse = |row_start: usize, rows: usize, band: &mut [u8]| {
+                    for rel_y in 0..rows {
+                        let y = (uy0 + (row_start + rel_y) as i32) as f64;
+                        let ny = (y - cy) * inv_b;
+                        let ny2 = ny * ny;
+                        let gy = two_inv_b * ny;
+                        let gy2 = gy * gy;
+                        let row = &mut band[rel_y * bw..(rel_y + 1) * bw];
+                        for (xx, cell) in row.iter_mut().enumerate() {
+                            let nx = ((ux0 + xx as i32) as f64 - cx) * inv_a;
+                            let f = nx * nx + ny2 - 1.0;
+                            let gx = two_inv_a * nx;
+                            let grad_sq = gx * gx + gy2;
+                            let sdf = if grad_sq > 0.0 && grad_sq.is_finite() {
+                                f / grad_sq.sqrt()
+                            } else {
+                                min_ab
+                            };
+                            if half > 0.0 {
+                                if sdf <= -half {
+                                    *cell = inside_u8;
+                                } else if sdf >= half {
+                                    *cell = outside_u8;
+                                } else {
+                                    let base = feather_coverage(sdf, feather);
+                                    let c = clamp01(if invert { 1.0 - base } else { base });
+                                    *cell = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+                                }
+                            } else {
+                                *cell = if sdf <= 0.0 { inside_u8 } else { outside_u8 };
+                            }
+                        }
+                    }
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+                    if workers > 1 && bw * bh >= crate::rows::PARALLEL_MIN_PIXELS {
+                        crate::rows::for_each_band_mut(bh, bw, workers, grid, eval_ellipse);
+                        return;
+                    }
+                }
+                eval_ellipse(0, bh, grid);
+                return;
+            }
         }
         SelectionGeom::Polygon { points } if points.len() >= 3 => {
             let edges = build_poly_mask_edges(points);

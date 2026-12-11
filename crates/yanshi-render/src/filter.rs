@@ -2,8 +2,18 @@
 
 use crate::buffer::Buffer;
 use crate::color::{
-    linear_to_srgb, srgb_decode_extended_fast, srgb_encode_extended_fast, srgb_to_linear,
+    linear_to_srgb, srgb_decode_extended_fast, srgb_decode_extended_fast_with_table,
+    srgb_decode_f32_table, srgb_encode_extended_fast, srgb_encode_extended_fast_with_table,
+    srgb_encode_table, srgb_to_linear, SRGB_ENCODE_LUT_SIZE,
 };
+
+#[inline(always)]
+fn eval_lut_4097(lut: &[f32; SRGB_ENCODE_LUT_SIZE], v: f32) -> f32 {
+    let scaled = v * (SRGB_ENCODE_LUT_SIZE - 1) as f32;
+    let idx = (scaled as usize).min(SRGB_ENCODE_LUT_SIZE - 2);
+    let frac = scaled - idx as f32;
+    lut[idx] + (lut[idx + 1] - lut[idx]) * frac
+}
 use crate::prng::Prng;
 use serde_json::Value;
 
@@ -491,11 +501,23 @@ pub fn channel_mixer(buffer: &mut Buffer, matrix: [[f32; 3]; 3], constants: [f32
 /// **渐变映射**：以线性 Rec709 明度为横坐标，在 `stops`（[位置, 颜色]，位置 0..1）
 pub fn gradient_map(buffer: &mut Buffer, stops: &[(f32, [f32; 3])]) {
     const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+    const LUT_N: usize = 1025;
     let fallback = [(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])];
     let stops: &[(f32, [f32; 3])] = if stops.len() >= 2 { stops } else { &fallback };
+    let lut: [[f32; 3]; LUT_N] =
+        std::array::from_fn(|i| gradient_sample(stops, i as f32 * (1.0 / (LUT_N - 1) as f32)));
     for_each_straight_color(buffer, |color| {
         let luma = (LUMA[0] * color[0] + LUMA[1] * color[1] + LUMA[2] * color[2]).clamp(0.0, 1.0);
-        *color = gradient_sample(stops, luma);
+        let scaled = luma * (LUT_N - 1) as f32;
+        let idx = (scaled as usize).min(LUT_N - 2);
+        let frac = scaled - idx as f32;
+        let c0 = lut[idx];
+        let c1 = lut[idx + 1];
+        *color = [
+            c0[0] + (c1[0] - c0[0]) * frac,
+            c0[1] + (c1[1] - c0[1]) * frac,
+            c0[2] + (c1[2] - c0[2]) * frac,
+        ];
     });
 }
 
@@ -560,11 +582,13 @@ pub fn shadows_highlights(buffer: &mut Buffer, shadows: f32, highlights: f32) {
     if shadows == 0.0 && highlights == 0.0 {
         return;
     }
+    let enc_lut = srgb_encode_table();
+    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
         let mut display = [
-            linear_to_srgb(color[0]),
-            linear_to_srgb(color[1]),
-            linear_to_srgb(color[2]),
+            srgb_encode_extended_fast_with_table(enc_lut, color[0].clamp(0.0, 1.0)),
+            srgb_encode_extended_fast_with_table(enc_lut, color[1].clamp(0.0, 1.0)),
+            srgb_encode_extended_fast_with_table(enc_lut, color[2].clamp(0.0, 1.0)),
         ];
         let luma =
             (LUMA[0] * display[0] + LUMA[1] * display[1] + LUMA[2] * display[2]).clamp(0.0, 1.0);
@@ -590,9 +614,9 @@ pub fn shadows_highlights(buffer: &mut Buffer, shadows: f32, highlights: f32) {
             }
         }
         *color = [
-            srgb_to_linear(display[0]),
-            srgb_to_linear(display[1]),
-            srgb_to_linear(display[2]),
+            srgb_decode_extended_fast_with_table(dec_lut, display[0]),
+            srgb_decode_extended_fast_with_table(dec_lut, display[1]),
+            srgb_decode_extended_fast_with_table(dec_lut, display[2]),
         ];
     });
 }
@@ -649,6 +673,7 @@ fn mat3_inverse(m: &[[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
     ])
 }
 
+#[cfg(test)]
 fn melissa_encode(color: [f32; 3]) -> [f32; 3] {
     let pp = mat3_apply(&SRGB_TO_PROPHOTO, color);
     [
@@ -658,6 +683,7 @@ fn melissa_encode(color: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+#[cfg(test)]
 fn melissa_decode(d: [f32; 3], inverse: &[[f32; 3]; 3]) -> [f32; 3] {
     let pp = [
         srgb_decode_extended_fast(d[0]),
@@ -743,11 +769,23 @@ pub fn selective_color(buffer: &mut Buffer, ranges: &[[f32; 4]; 9]) {
     }
     let inverse = mat3_inverse(&SRGB_TO_PROPHOTO)
         .expect("SRGB_TO_PROPHOTO 是常量矩阵且可逆（由 melissa 往返测试钉死）");
+    let enc_lut = srgb_encode_table();
+    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
-        let d = melissa_encode(*color);
+        let pp = mat3_apply(&SRGB_TO_PROPHOTO, *color);
+        let d = [
+            srgb_encode_extended_fast_with_table(enc_lut, pp[0]),
+            srgb_encode_extended_fast_with_table(enc_lut, pp[1]),
+            srgb_encode_extended_fast_with_table(enc_lut, pp[2]),
+        ];
         let out = selective_apply_display(d, ranges);
         if out != d {
-            *color = melissa_decode(out, &inverse);
+            let pp_out = [
+                srgb_decode_extended_fast_with_table(dec_lut, out[0]),
+                srgb_decode_extended_fast_with_table(dec_lut, out[1]),
+                srgb_decode_extended_fast_with_table(dec_lut, out[2]),
+            ];
+            *color = mat3_apply(&inverse, pp_out);
         }
     });
 }
@@ -837,30 +875,34 @@ pub fn brightness_contrast(buffer: &mut Buffer, brightness: f32, contrast: f32) 
     if brightness == 0.0 && contrast == 1.0 {
         return;
     }
+    let enc_lut = srgb_encode_table();
+    let dec_lut = srgb_decode_f32_table();
+    let b_shift = brightness * 0.5 - 0.5;
+    let map_exact = |v: f32| -> f32 {
+        let d = srgb_encode_extended_fast_with_table(enc_lut, v);
+        let shifted = (d + b_shift) * contrast + 0.5;
+        srgb_decode_extended_fast_with_table(dec_lut, shifted)
+    };
+    let lut: [f32; SRGB_ENCODE_LUT_SIZE] =
+        std::array::from_fn(|i| map_exact(i as f32 * (1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32)));
+    let map_ch = |v: f32| -> f32 {
+        if (0.0..=1.0).contains(&v) {
+            eval_lut_4097(&lut, v)
+        } else {
+            map_exact(v)
+        }
+    };
     for_each_straight_color(buffer, |c| {
-        let d = [
-            srgb_encode_extended_fast(c[0]),
-            srgb_encode_extended_fast(c[1]),
-            srgb_encode_extended_fast(c[2]),
-        ];
         let lum_in = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let shifted = [
-            (d[0] + brightness * 0.5 - 0.5) * contrast + 0.5,
-            (d[1] + brightness * 0.5 - 0.5) * contrast + 0.5,
-            (d[2] + brightness * 0.5 - 0.5) * contrast + 0.5,
-        ];
-        let lum_out = 0.2126 * srgb_decode_extended_fast(shifted[0])
-            + 0.7152 * srgb_decode_extended_fast(shifted[1])
-            + 0.0722 * srgb_decode_extended_fast(shifted[2]);
+        let r_out = map_ch(c[0]);
+        let g_out = map_ch(c[1]);
+        let b_out = map_ch(c[2]);
         if lum_in > 0.0 {
+            let lum_out = 0.2126 * r_out + 0.7152 * g_out + 0.0722 * b_out;
             let ratio = (lum_out / lum_in).max(0.0);
             *c = [c[0] * ratio, c[1] * ratio, c[2] * ratio];
         } else {
-            *c = [
-                srgb_decode_extended_fast(shifted[0]),
-                srgb_decode_extended_fast(shifted[1]),
-                srgb_decode_extended_fast(shifted[2]),
-            ];
+            *c = [r_out, g_out, b_out];
         }
     });
 }
@@ -869,6 +911,9 @@ pub fn brightness_contrast(buffer: &mut Buffer, brightness: f32, contrast: f32) 
 pub fn saturation(buffer: &mut Buffer, amount: f32) {
     const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let amount = amount.max(0.0);
+    if amount == 1.0 {
+        return;
+    }
     for_each_straight_color(buffer, |color| {
         let luma = LUMA[0] * color[0] + LUMA[1] * color[1] + LUMA[2] * color[2];
         for value in color.iter_mut() {
@@ -890,22 +935,38 @@ pub fn invert(buffer: &mut Buffer) {
 pub fn levels_channel(buffer: &mut Buffer, black: f32, white: f32, gamma: f32, channel: &str) {
     let black = black.clamp(0.0, 0.999);
     let white = white.clamp(black + 1e-3, 1.0);
+    let inv_span = 1.0 / (white - black);
     let inverse_gamma = 1.0 / gamma.max(1e-3);
-    let map = |value: f32| {
-        let display = srgb_encode_extended_fast(value);
-        let normalized = ((display - black) / (white - black)).clamp(0.0, 1.0);
-        srgb_decode_extended_fast(libm::powf(normalized, inverse_gamma))
+    let enc_lut = srgb_encode_table();
+    let dec_lut = srgb_decode_f32_table();
+    let map_exact = |value: f32| {
+        let display = srgb_encode_extended_fast_with_table(enc_lut, value);
+        let normalized = ((display - black) * inv_span).clamp(0.0, 1.0);
+        srgb_decode_extended_fast_with_table(dec_lut, libm::powf(normalized, inverse_gamma))
     };
-    for_each_straight_color(buffer, |color| match channel {
-        "r" => color[0] = map(color[0]),
-        "g" => color[1] = map(color[1]),
-        "b" => color[2] = map(color[2]),
-        _ => {
-            for value in color.iter_mut() {
-                *value = map(*value);
-            }
+    let black_linear = srgb_decode_extended_fast_with_table(dec_lut, black);
+    let white_linear = srgb_decode_extended_fast_with_table(dec_lut, white);
+    let lut: [f32; SRGB_ENCODE_LUT_SIZE] =
+        std::array::from_fn(|i| map_exact(i as f32 * (1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32)));
+    let map = |value: f32| {
+        if value <= black_linear {
+            0.0
+        } else if value >= white_linear {
+            1.0
+        } else {
+            eval_lut_4097(&lut, value)
         }
-    });
+    };
+    match channel {
+        "r" => for_each_straight_color(buffer, |color| color[0] = map(color[0])),
+        "g" => for_each_straight_color(buffer, |color| color[1] = map(color[1])),
+        "b" => for_each_straight_color(buffer, |color| color[2] = map(color[2])),
+        _ => for_each_straight_color(buffer, |color| {
+            color[0] = map(color[0]);
+            color[1] = map(color[1]);
+            color[2] = map(color[2]);
+        }),
+    }
 }
 
 /// 色阶（三通道同时）。
@@ -928,11 +989,10 @@ pub fn vibrance(buffer: &mut Buffer, amount: f32) {
         } else {
             ((max - min) / max).clamp(0.0, 1.0)
         };
-        let weight = 1.0 - saturation;
+        let k = amount * (1.0 - saturation);
         let luma = LUMA[0] * color[0] + LUMA[1] * color[1] + LUMA[2] * color[2];
         for value in color.iter_mut() {
-            let boosted = *value + (*value - luma) * amount * weight;
-            *value = boosted.clamp(0.0, 1.0);
+            *value = (*value + (*value - luma) * k).clamp(0.0, 1.0);
         }
     });
 }
@@ -1157,9 +1217,13 @@ pub fn hsl(buffer: &mut Buffer, hue_degrees: f32, saturation: f32, lightness: f3
     let hue_shift = hue_degrees.clamp(-360.0, 360.0) / 360.0;
     let saturation = saturation.clamp(0.0, 8.0);
     let lightness = lightness.clamp(-1.0, 1.0);
+    if hue_shift == 0.0 && saturation == 1.0 && lightness == 0.0 {
+        return;
+    }
     for_each_straight_color(buffer, |color| {
         let (h, s, l) = hsl_decompose(color);
-        let h = (h + hue_shift).rem_euclid(1.0);
+        let mut h = h + hue_shift;
+        h -= h.floor();
         let s = (s * saturation).clamp(0.0, 1.0);
         let l = (l + lightness).clamp(0.0, 1.0);
         *color = hsl_compose(h, s, l);
@@ -1264,11 +1328,13 @@ pub fn hsl_with_ranges(
     {
         return;
     }
+    let enc_lut = srgb_encode_table();
+    let dec_lut = srgb_decode_f32_table();
     for_each_straight_color(buffer, |color| {
         let enc = [
-            srgb_encode_extended_fast(color[0]),
-            srgb_encode_extended_fast(color[1]),
-            srgb_encode_extended_fast(color[2]),
+            srgb_encode_extended_fast_with_table(enc_lut, color[0]),
+            srgb_encode_extended_fast_with_table(enc_lut, color[1]),
+            srgb_encode_extended_fast_with_table(enc_lut, color[2]),
         ];
         let (h, s, l) = hsl_decompose(&enc);
         let (lo, hi, w1) = hsl_range_pair(h * 360.0);
@@ -1293,20 +1359,24 @@ pub fn hsl_with_ranges(
         let l_new = (l + lightness + range_light).clamp(0.0, 1.0);
         let composed = hsl_compose(h_new, s_new, l_new);
         *color = [
-            srgb_decode_extended_fast(composed[0]),
-            srgb_decode_extended_fast(composed[1]),
-            srgb_decode_extended_fast(composed[2]),
+            srgb_decode_extended_fast_with_table(dec_lut, composed[0]),
+            srgb_decode_extended_fast_with_table(dec_lut, composed[1]),
+            srgb_decode_extended_fast_with_table(dec_lut, composed[2]),
         ];
     });
 }
 
 /// 曝光：线性光下按 EV 整体缩放（`2^ev`）。
 pub fn exposure(buffer: &mut Buffer, ev: f32) {
-    let factor = libm::powf(2.0, ev.clamp(-10.0, 10.0));
+    let ev = ev.clamp(-10.0, 10.0);
+    if ev == 0.0 {
+        return;
+    }
+    let factor = libm::powf(2.0, ev);
     for_each_straight_color(buffer, |color| {
-        for value in color.iter_mut() {
-            *value = (*value * factor).clamp(0.0, 1.0);
-        }
+        color[0] = (color[0] * factor).clamp(0.0, 1.0);
+        color[1] = (color[1] * factor).clamp(0.0, 1.0);
+        color[2] = (color[2] * factor).clamp(0.0, 1.0);
     });
 }
 
@@ -1314,12 +1384,18 @@ pub fn exposure(buffer: &mut Buffer, ev: f32) {
 pub fn white_balance(buffer: &mut Buffer, temperature: f32, tint: f32) {
     let temperature = temperature.clamp(-1.0, 1.0);
     let tint = tint.clamp(-1.0, 1.0);
+    if temperature == 0.0 && tint == 0.0 {
+        return;
+    }
     let warm = 0.35 * temperature;
     let magenta = 0.15 * tint;
+    let r_mul = 1.0 + warm + magenta;
+    let g_mul = 1.0 - magenta;
+    let b_mul = 1.0 - warm + magenta;
     for_each_straight_color(buffer, |color| {
-        color[0] = (color[0] * (1.0 + warm + magenta)).clamp(0.0, 1.0);
-        color[1] = (color[1] * (1.0 - magenta)).clamp(0.0, 1.0);
-        color[2] = (color[2] * (1.0 - warm + magenta)).clamp(0.0, 1.0);
+        color[0] = (color[0] * r_mul).clamp(0.0, 1.0);
+        color[1] = (color[1] * g_mul).clamp(0.0, 1.0);
+        color[2] = (color[2] * b_mul).clamp(0.0, 1.0);
     });
 }
 
@@ -1421,13 +1497,21 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
         return;
     }
     let curve = MonotoneCurve::new(points);
+    let lut: [f32; SRGB_ENCODE_LUT_SIZE] =
+        std::array::from_fn(|i| curve.eval(i as f32 * (1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32)));
     match channel {
-        "r" => for_each_straight_color(buffer, |c| c[0] = curve.eval(c[0].clamp(0.0, 1.0))),
-        "g" => for_each_straight_color(buffer, |c| c[1] = curve.eval(c[1].clamp(0.0, 1.0))),
-        "b" => for_each_straight_color(buffer, |c| c[2] = curve.eval(c[2].clamp(0.0, 1.0))),
+        "r" => {
+            for_each_straight_color(buffer, |c| c[0] = eval_lut_4097(&lut, c[0].clamp(0.0, 1.0)))
+        }
+        "g" => {
+            for_each_straight_color(buffer, |c| c[1] = eval_lut_4097(&lut, c[1].clamp(0.0, 1.0)))
+        }
+        "b" => {
+            for_each_straight_color(buffer, |c| c[2] = eval_lut_4097(&lut, c[2].clamp(0.0, 1.0)))
+        }
         "l" => for_each_straight_color(buffer, |c| {
             let lab = crate::color::linear_to_lab(*c);
-            let new_l = curve.eval((lab[0] / 100.0).clamp(0.0, 1.0)) * 100.0;
+            let new_l = eval_lut_4097(&lut, (lab[0] * 0.01).clamp(0.0, 1.0)) * 100.0;
             let back = crate::color::lab_to_linear([new_l, lab[1], lab[2]]);
             c[0] = back[0].clamp(0.0, 1.0);
             c[1] = back[1].clamp(0.0, 1.0);
@@ -1435,16 +1519,18 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
         }),
         "h" => for_each_straight_color(buffer, |c| {
             let (h, s, l) = hsl_decompose(c);
-            *c = hsl_compose(curve.eval(h).rem_euclid(1.0), s, l);
+            let mut h_new = eval_lut_4097(&lut, h.clamp(0.0, 1.0));
+            h_new -= h_new.floor();
+            *c = hsl_compose(h_new, s, l);
         }),
         "s" => for_each_straight_color(buffer, |c| {
             let (h, s, l) = hsl_decompose(c);
-            *c = hsl_compose(h, curve.eval(s.clamp(0.0, 1.0)), l);
+            *c = hsl_compose(h, eval_lut_4097(&lut, s.clamp(0.0, 1.0)), l);
         }),
         _ => for_each_straight_color(buffer, |c| {
-            c[0] = curve.eval(c[0].clamp(0.0, 1.0));
-            c[1] = curve.eval(c[1].clamp(0.0, 1.0));
-            c[2] = curve.eval(c[2].clamp(0.0, 1.0));
+            c[0] = eval_lut_4097(&lut, c[0].clamp(0.0, 1.0));
+            c[1] = eval_lut_4097(&lut, c[1].clamp(0.0, 1.0));
+            c[2] = eval_lut_4097(&lut, c[2].clamp(0.0, 1.0));
         }),
     }
 }
@@ -3153,39 +3239,51 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
     if width == 0 || height == 0 {
         return Vec::new();
     }
+    let (w, h) = (width as usize, height as usize);
+    let row_len = w * 4;
     let mut buffer = Buffer::new(0, 0, width, height);
-    for (index, chunk) in pixels.chunks_exact(4).enumerate() {
-        let x = (index % width as usize) as u32;
-        let y = (index / width as usize) as u32;
-        let a = chunk[3] as f32 / 255.0;
-        buffer.set_pixel(
-            x,
-            y,
-            [
-                chunk[0] as f32 / 255.0 * a,
-                chunk[1] as f32 / 255.0 * a,
-                chunk[2] as f32 / 255.0 * a,
-                a,
-            ],
-        );
-    }
+    const INV255: f32 = 1.0 / 255.0;
+    parallel_row_bands(buffer.pixels_mut(), w, h, |rel_y, dst_band| {
+        let src_band = &pixels[rel_y * row_len..rel_y * row_len + dst_band.len()];
+        for (s, d) in src_band.chunks_exact(4).zip(dst_band.chunks_exact_mut(4)) {
+            let a = f32::from(s[3]) * INV255;
+            let k = a * INV255;
+            d[0] = f32::from(s[0]) * k;
+            d[1] = f32::from(s[1]) * k;
+            d[2] = f32::from(s[2]) * k;
+            d[3] = a;
+        }
+    });
     gaussian_blur(&mut buffer, sigma);
     let mut out = vec![0u8; count * 4];
-    for (index, chunk) in out.chunks_exact_mut(4).enumerate() {
-        let x = (index % width as usize) as u32;
-        let y = (index / width as usize) as u32;
-        let pixel = buffer.pixel(x, y);
-        let a = pixel[3];
-        let straight = if a > 0.0 {
-            [pixel[0] / a, pixel[1] / a, pixel[2] / a]
-        } else {
-            [0.0, 0.0, 0.0]
-        };
-        chunk[0] = (straight[0].clamp(0.0, 1.0) * 255.0).round() as u8;
-        chunk[1] = (straight[1].clamp(0.0, 1.0) * 255.0).round() as u8;
-        chunk[2] = (straight[2].clamp(0.0, 1.0) * 255.0).round() as u8;
-        chunk[3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let src_f32 = buffer.pixels();
+    let convert_out = |row_start: usize, rows: usize, dst_band: &mut [u8]| {
+        let src_band = &src_f32[row_start * row_len..(row_start + rows) * row_len];
+        for (s, d) in src_band.chunks_exact(4).zip(dst_band.chunks_exact_mut(4)) {
+            let a = s[3];
+            if a > 0.0 {
+                let inv_a = 1.0 / a;
+                d[0] = ((s[0] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                d[1] = ((s[1] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                d[2] = ((s[2] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                d[3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+            } else {
+                d[0] = 0;
+                d[1] = 0;
+                d[2] = 0;
+                d[3] = 0;
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && count >= crate::rows::PARALLEL_MIN_PIXELS {
+            crate::rows::for_each_band_mut(h, row_len, workers, &mut out, convert_out);
+            return out;
+        }
     }
+    convert_out(0, h, &mut out);
     out
 }
 
@@ -4177,9 +4275,15 @@ pub fn apply_adjustment(
         if full_opacity {
             *buffer = adjusted;
         } else {
-            for (b, a) in buffer.pixels_mut().iter_mut().zip(adjusted.pixels().iter()) {
-                *b += (*a - *b) * opacity;
-            }
+            let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+            let adj_px = adjusted.pixels();
+            let row_len = w * 4;
+            parallel_row_bands(buffer.pixels_mut(), w, h, |rel_y, band| {
+                let src = &adj_px[rel_y * row_len..rel_y * row_len + band.len()];
+                for (b, &a) in band.iter_mut().zip(src.iter()) {
+                    *b += (a - *b) * opacity;
+                }
+            });
         }
     }
     true
@@ -4264,45 +4368,71 @@ pub fn relief_with_height_source(
         snapshot.extend_from_slice(buffer.pixels());
         let snap = snapshot.as_slice();
         let stride = width as usize;
-        let alpha_at = |x: i32, y: i32| -> f32 {
-            snap[(y as usize * stride + x as usize) * 4 + 3].clamp(0.0, 1.0)
-        };
-        let height_at = |x: i32, y: i32| -> f32 {
-            let base = (y as usize * stride + x as usize) * 4;
-            match height_source {
-                HeightSource::Alpha => snap[base + 3].clamp(0.0, 1.0),
-                HeightSource::Luminance => {
-                    ((snap[base] + snap[base + 1] + snap[base + 2]) / 3.0).clamp(0.0, 1.0)
-                }
+        let row_len = stride * 4;
+        let half_gain = 0.5 * gain;
+        let lx = light[0];
+        let ly = light[1];
+        let is_alpha_height = matches!(height_source, HeightSource::Alpha);
+        let h_usize = h as usize;
+        let w_usize = w as usize;
+        let height_at = |base: usize| -> f32 {
+            if is_alpha_height {
+                snap[base + 3].clamp(0.0, 1.0)
+            } else {
+                ((snap[base] + snap[base + 1] + snap[base + 2]) * (1.0 / 3.0)).clamp(0.0, 1.0)
             }
         };
-        let pixels = buffer.pixels_mut();
-        for y in 1..h - 1 {
-            for x in 1..w - 1 {
-                if alpha_at(x, y) <= 0.0 {
+        parallel_row_bands(buffer.pixels_mut(), stride, h_usize, |rel_y, band| {
+            let band_rows = band.len() / row_len;
+            for local_y in 0..band_rows {
+                let y = rel_y + local_y;
+                if y == 0 || y + 1 >= h_usize {
                     continue;
                 }
-                let h_here = height_at(x, y);
-                let hx = |dx: i32, dy: i32| -> f32 {
-                    if alpha_at(x + dx, y + dy) > 0.0 {
-                        height_at(x + dx, y + dy)
+                let row_base = y * row_len;
+                let dst_row = &mut band[local_y * row_len..(local_y + 1) * row_len];
+                for x in 1..w_usize - 1 {
+                    let base = row_base + x * 4;
+                    if snap[base + 3] <= 0.0 {
+                        continue;
+                    }
+                    let h_here = height_at(base);
+                    let b_r = base + 4;
+                    let b_l = base - 4;
+                    let b_d = base + row_len;
+                    let b_u = base - row_len;
+                    let hr = if snap[b_r + 3] > 0.0 {
+                        height_at(b_r)
                     } else {
                         h_here
-                    }
-                };
-                let dhdx = (hx(1, 0) - hx(-1, 0)) * 0.5 * gain;
-                let dhdy = (hx(0, 1) - hx(0, -1)) * 0.5 * gain;
-                let (nx, ny) = (-dhdx, -dhdy);
-                let norm = (nx * nx + ny * ny + 1.0).sqrt();
-                let dot = (nx * light[0] + ny * light[1] + light[2]) / norm;
-                let tilt = dot - light[2] / norm;
-                let factor = (1.0 + strength * tilt).clamp(0.0, 4.0);
-                let base = (y as usize * stride + x as usize) * 4;
-                pixels[base] = (snap[base] * factor).clamp(0.0, 1.0);
-                pixels[base + 1] = (snap[base + 1] * factor).clamp(0.0, 1.0);
-                pixels[base + 2] = (snap[base + 2] * factor).clamp(0.0, 1.0);
+                    };
+                    let hl = if snap[b_l + 3] > 0.0 {
+                        height_at(b_l)
+                    } else {
+                        h_here
+                    };
+                    let hd = if snap[b_d + 3] > 0.0 {
+                        height_at(b_d)
+                    } else {
+                        h_here
+                    };
+                    let hu = if snap[b_u + 3] > 0.0 {
+                        height_at(b_u)
+                    } else {
+                        h_here
+                    };
+                    let nx = -(hr - hl) * half_gain;
+                    let ny = -(hd - hu) * half_gain;
+                    let inv_norm = 1.0 / (nx * nx + ny * ny + 1.0).sqrt();
+                    let tilt = (nx * lx + ny * ly) * inv_norm;
+                    let factor = (1.0 + strength * tilt).clamp(0.0, 4.0);
+                    let out = x * 4;
+                    dst_row[out] = (snap[base] * factor).clamp(0.0, 1.0);
+                    dst_row[out + 1] = (snap[base + 1] * factor).clamp(0.0, 1.0);
+                    dst_row[out + 2] = (snap[base + 2] * factor).clamp(0.0, 1.0);
+                }
             }
-        }
+        });
     });
 }
 
