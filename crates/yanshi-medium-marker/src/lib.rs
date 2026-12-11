@@ -55,7 +55,11 @@ pub fn render_dab_into(
     let (tip_r, tip_g, tip_b, tip_a) = (input[0], input[1], input[2], input[3]);
     let (dst_r, dst_g, dst_b, dst_a) = (input[4], input[5], input[6], input[7]);
     let load = input[8];
-    let texture = if input[10].is_nan() { 0.0 } else { input[10].clamp(0.0, 1.0) };
+    let texture = if input[10].is_nan() {
+        0.0
+    } else {
+        input[10].clamp(0.0, 1.0)
+    };
     if load <= 0.0 || tip_a <= 0.0 {
         return 0;
     }
@@ -85,7 +89,8 @@ pub fn render_dab_into(
                 continue;
             }
             let coverage = (alpha_shape * pressure * load.min(1.0)).clamp(0.0, 1.0);
-            let grain = 1.0 - (0.05 + 0.18 * texture) * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
+            let grain = 1.0
+                - (0.05 + 0.18 * texture) * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
             dab[index] = ((mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0)) as u8;
             dab[index + 1] = ((mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0)) as u8;
             dab[index + 2] = ((mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0)) as u8;

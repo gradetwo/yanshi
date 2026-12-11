@@ -79,7 +79,11 @@ pub fn render_dab_into(
     let (dst_r, dst_g, dst_b, _) = (input[4], input[5], input[6], input[7]);
     let load = input[8];
     let wetness = input[9];
-    let texture = if input[10].is_nan() { 0.0 } else { input[10].clamp(0.0, 1.0) };
+    let texture = if input[10].is_nan() {
+        0.0
+    } else {
+        input[10].clamp(0.0, 1.0)
+    };
     if load <= 0.0 || tip_a <= 0.0 {
         return 0;
     }

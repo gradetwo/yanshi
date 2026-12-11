@@ -421,7 +421,10 @@ impl<'a> ToolContext<'a> {
     }
 
     /// 取出与指定 URL 匹配的预拉取结果。
-    pub(crate) fn take_prefetched_url(&mut self, url: &str) -> Option<crate::file_source::FetchedUrl> {
+    pub(crate) fn take_prefetched_url(
+        &mut self,
+        url: &str,
+    ) -> Option<crate::file_source::FetchedUrl> {
         if self
             .prefetched_url
             .as_ref()
@@ -10714,8 +10717,9 @@ pub(super) fn merge_selection_shapes(
     if !any {
         return Ok(None);
     }
-    let png =
-        yanshi_render::png::encode_png_l8(w as u32, h as u32, &out).ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）"))?;
+    let png = yanshi_render::png::encode_png_l8(w as u32, h as u32, &out).ok_or_else(|| {
+        crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）")
+    })?;
     let png_len = png.len();
     let hash_str = ctx.workspace.store().put(&png)?.to_string();
     yanshi_render::selection::register_bitmap_mask(

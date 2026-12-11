@@ -959,12 +959,14 @@ pub fn film_grain(buffer: &mut Buffer, amount: f32, size: u32, seed: u64) {
             let row_hash = block_y.wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let mut cur_bx = ox.div_euclid(size) as u64;
             let mut rem = (size - ox.rem_euclid(size)) as usize;
-            let mut grain_scale = Prng::derive(seed, row_hash.wrapping_add(cur_bx)).signed() * scale;
+            let mut grain_scale =
+                Prng::derive(seed, row_hash.wrapping_add(cur_bx)).signed() * scale;
             for p in row.chunks_exact_mut(4) {
                 if rem == 0 {
                     cur_bx = cur_bx.wrapping_add(1);
                     rem = size as usize;
-                    grain_scale = Prng::derive(seed, row_hash.wrapping_add(cur_bx)).signed() * scale;
+                    grain_scale =
+                        Prng::derive(seed, row_hash.wrapping_add(cur_bx)).signed() * scale;
                 }
                 rem -= 1;
                 let alpha = p[3];
@@ -3696,13 +3698,9 @@ pub fn apply_adjustment(
             let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32;
             match bw_ranges(params) {
                 None => black_and_white(adjusted, bw_weights(params), tint, amount),
-                Some(ranges) => black_and_white_with_ranges(
-                    adjusted,
-                    bw_weights(params),
-                    tint,
-                    amount,
-                    &ranges,
-                ),
+                Some(ranges) => {
+                    black_and_white_with_ranges(adjusted, bw_weights(params), tint, amount, &ranges)
+                }
             }
         }
         AdjustmentKind::ChannelMixer => {
@@ -3955,7 +3953,11 @@ pub fn apply_filter(
         return true;
     }
     let full_opacity = (opacity - 1.0).abs() < f32::EPSILON;
-    let mut owned_scratch = if full_opacity { None } else { Some(buffer.clone()) };
+    let mut owned_scratch = if full_opacity {
+        None
+    } else {
+        Some(buffer.clone())
+    };
     let filtered: &mut Buffer = match owned_scratch.as_mut() {
         Some(buf) => buf,
         None => buffer,
@@ -4078,7 +4080,10 @@ pub fn apply_filter(
         FilterKind::Invert => invert(filtered),
         FilterKind::Pixelate => pixelate(
             filtered,
-            params.get("block_size").and_then(Value::as_u64).unwrap_or(8) as u32,
+            params
+                .get("block_size")
+                .and_then(Value::as_u64)
+                .unwrap_or(8) as u32,
         ),
         FilterKind::Threshold => threshold_filter(
             filtered,
@@ -4090,11 +4095,17 @@ pub fn apply_filter(
         ),
         FilterKind::EdgeDetect => edge_detect(
             filtered,
-            params.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+            params
+                .get("strength")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32,
         ),
         FilterKind::RadialBlur => radial_blur(
             filtered,
-            params.get("strength").and_then(Value::as_f64).unwrap_or(0.15) as f32,
+            params
+                .get("strength")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.15) as f32,
             params.get("samples").and_then(Value::as_u64).unwrap_or(12) as u32,
             canvas,
         ),
@@ -8471,7 +8482,10 @@ mod audit_lock_tests_1440 {
             ("threshold", serde_json::json!({"level": 0.5})),
             ("high_pass", serde_json::json!({"radius": 2})),
             ("edge_detect", serde_json::json!({"strength": 1.5})),
-            ("radial_blur", serde_json::json!({"strength": 0.2, "samples": 6})),
+            (
+                "radial_blur",
+                serde_json::json!({"strength": 0.2, "samples": 6}),
+            ),
         ] {
             let mut buf = Buffer::new(0, 0, 16, 16);
             for y in 0..16 {
@@ -8480,7 +8494,13 @@ mod audit_lock_tests_1440 {
                     buf.set_pixel(x, y, [v, v * 0.5, 0.1, 1.0]);
                 }
             }
-            assert!(crate::filter::apply_filter(&mut buf, name, &params, 1.0, (16.0, 16.0)));
+            assert!(crate::filter::apply_filter(
+                &mut buf,
+                name,
+                &params,
+                1.0,
+                (16.0, 16.0)
+            ));
             assert!(buf.pixels().iter().all(|v| v.is_finite()));
         }
     }

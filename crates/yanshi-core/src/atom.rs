@@ -285,9 +285,9 @@ fn collect_payload_blobs(value: &Value, key: Option<&str>, out: &mut BTreeSet<Bl
 
 fn payload_references_blob(value: &Value, key: Option<&str>, target: &BlobHash) -> bool {
     match value {
-        Value::Object(map) => map
-            .iter()
-            .any(|(child_key, child)| payload_references_blob(child, Some(child_key.as_str()), target)),
+        Value::Object(map) => map.iter().any(|(child_key, child)| {
+            payload_references_blob(child, Some(child_key.as_str()), target)
+        }),
         Value::Array(items) => items
             .iter()
             .any(|item| payload_references_blob(item, key, target)),

@@ -213,10 +213,7 @@ impl AtomLog {
                 continue;
             }
             self.next_seq = self.next_seq.max(atom.seq + 1);
-            let is_tail = self
-                .atoms
-                .last()
-                .map_or(true, |last| last.seq <= atom.seq);
+            let is_tail = self.atoms.last().map_or(true, |last| last.seq <= atom.seq);
             let idx = self.atoms.len();
             self.by_id.insert(atom.id.clone(), idx);
             self.atoms.push(atom);

@@ -424,7 +424,10 @@ impl FsBlobStore {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with('.') && name.ends_with(".tmp") && fs::remove_file(&p).is_ok() {
+                    if name.starts_with('.')
+                        && name.ends_with(".tmp")
+                        && fs::remove_file(&p).is_ok()
+                    {
                         removed += 1;
                     }
                 }

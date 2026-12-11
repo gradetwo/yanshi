@@ -11527,6 +11527,34 @@ window.addEventListener("keydown", (event) => {
   stageNotice("不用手动保存：每一笔都已经落盘了（顶栏「已保存」是同一份记录）", false);
 });
 
+// UX-02: '?' 快捷键速查弹窗（汇总工具栏 title 中隐藏的全部快捷键）
+window.addEventListener("keydown", (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key !== "?") return;
+  const target = event.target;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable) return;
+  event.preventDefault();
+  let dlg = document.getElementById("yanshiShortcutsModal");
+  if (dlg) { dlg.remove(); return; }
+  dlg = document.createElement("div");
+  dlg.id = "yanshiShortcutsModal";
+  dlg.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;";
+  const items = Array.from(document.querySelectorAll("button[title]"))
+    .map((b) => [b.textContent.trim() || b.id, b.getAttribute("title")])
+    .filter(([, t]) => t && /[A-Za-z0-9+\[\]]/.test(t))
+    .slice(0, 28);
+  const rows = items.map(([k, t]) => `<tr><td style="padding:4px 10px;opacity:.85">${k.replace(/</g,"&lt;")}</td><td style="padding:4px 10px">${t.replace(/</g,"&lt;")}</td></tr>`).join("");
+  dlg.innerHTML = `<div style="background:#1e1e22;color:#eee;border:1px solid #3a3a44;border-radius:10px;padding:16px 20px;max-width:560px;max-height:75vh;overflow:auto;font:13px/1.5 system-ui,sans-serif;box-shadow:0 12px 36px rgba(0,0,0,.5)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <strong>快捷键速查（按 ? 或 Esc 关闭）</strong>
+      <button id="yanshiShortcutsClose" style="background:none;border:none;color:#aaa;font-size:18px;cursor:pointer">×</button>
+    </div>
+    <table style="width:100%;border-collapse:collapse">${rows}</table>
+  </div>`;
+  dlg.addEventListener("click", (e) => { if (e.target === dlg || e.target.id === "yanshiShortcutsClose") dlg.remove(); });
+  document.body.appendChild(dlg);
+});
+
 board.addEventListener("pointerdown", (event) => {
   // **手形（或中键、空格）时不许落笔** ✗ —— 用户实测："小手会像画笔一样画上去" ✓；
   // 与平移那条**共用同一个判定** ✓（详见 `wantsPanEvent` 的说明 ✓）。

@@ -1088,7 +1088,9 @@ static REGISTRY_ORDER: std::sync::LazyLock<Mutex<Vec<String>>> =
 
 /// 把解码后的位图掩膜注册进全局表（写时 / 渲染准备阶段调用）。
 pub fn register_bitmap_mask(blob_hash: String, mask: Arc<DecodedBitmapMask>) {
-    let mut guard = BITMAP_MASK_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = BITMAP_MASK_REGISTRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut order = REGISTRY_ORDER.lock().unwrap_or_else(|e| e.into_inner());
     if !guard.contains_key(&blob_hash) {
         order.push(blob_hash.clone());
@@ -1163,7 +1165,9 @@ pub fn ensure_bitmap_masks_registered(
             requested.push(blob.to_owned());
         }
         {
-            let guard = BITMAP_MASK_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = BITMAP_MASK_REGISTRY
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if guard.contains_key(blob) {
                 continue;
             }
@@ -1210,7 +1214,9 @@ pub fn ensure_bitmap_masks_registered(
             None => failed.push(blob.to_owned()),
         }
     }
-    let guard = BITMAP_MASK_REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = BITMAP_MASK_REGISTRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let evicted: Vec<String> = requested
         .into_iter()
         .filter(|blob| !failed.contains(blob) && !guard.contains_key(blob))
@@ -2385,9 +2391,9 @@ mod bitmap_mask_registry_tests {
     //! **N3B-01 判据**（第三轮复审 P1）：位图掩膜注册表必须有上限。
 
     use super::{
-        ensure_bitmap_masks_registered, get_bitmap_mask, register_bitmap_mask, MAX_REGISTERED_MASKS,
+        ensure_bitmap_masks_registered, get_bitmap_mask, register_bitmap_mask,
         registered_bitmap_mask_count, unregister_bitmap_mask, DecodedBitmapMask, SelectionShape,
-        Value,
+        Value, MAX_REGISTERED_MASKS,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -2407,7 +2413,10 @@ mod bitmap_mask_registry_tests {
             register_bitmap_mask(format!("cap_{i}"), dummy(1));
         }
         let n = registered_bitmap_mask_count();
-        assert!(n <= MAX_REGISTERED_MASKS, "注册表超过上限：{n} > {MAX_REGISTERED_MASKS}");
+        assert!(
+            n <= MAX_REGISTERED_MASKS,
+            "注册表超过上限：{n} > {MAX_REGISTERED_MASKS}"
+        );
         for i in 0..total {
             unregister_bitmap_mask(&format!("cap_{i}"));
         }
@@ -2436,7 +2445,9 @@ mod bitmap_mask_registry_tests {
     /// 复现：一次批量预热超过上限的位图选区 ⇒ 最早的一条被 FIFO 淘汰，
     #[test]
     fn bulk_ensure_over_capacity_silently_drops_earliest_masks() {
-        let names: Vec<String> = (0..=MAX_REGISTERED_MASKS).map(|i| format!("repro_drop_{i}")).collect();
+        let names: Vec<String> = (0..=MAX_REGISTERED_MASKS)
+            .map(|i| format!("repro_drop_{i}"))
+            .collect();
         for name in &names {
             unregister_bitmap_mask(name);
         }

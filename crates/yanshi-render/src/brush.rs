@@ -693,8 +693,9 @@ pub fn smudge_dab(
                     for row in row_start..=row_end {
                         let dst_y = (tile_y * 64 + row - sy0) as usize;
                         let dst_off = dst_y * sample_w + dst_x0;
-                        sample[dst_off..dst_off + span]
-                            .copy_from_slice(&tile[row as usize][col_start as usize..=col_end as usize]);
+                        sample[dst_off..dst_off + span].copy_from_slice(
+                            &tile[row as usize][col_start as usize..=col_end as usize],
+                        );
                     }
                     surface.tile_request_end(tile_x, tile_y);
                 }
@@ -1313,13 +1314,7 @@ pub(crate) fn draw_stamp_with_pressure(
     let use_fast_path = mode == BlendMode::Normal;
     let (origin_x, origin_y) = buffer.origin();
     let bw = buffer.width();
-    let geom = (
-        origin_x,
-        origin_y,
-        bw,
-        buffer.height(),
-        buffer.step(),
-    );
+    let geom = (origin_x, origin_y, bw, buffer.height(), buffer.step());
     let bw_usize = bw as usize;
     let pixels = buffer.pixels_mut();
     stamp_mask_cached(

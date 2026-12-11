@@ -227,8 +227,16 @@ impl BlendMode {
 
     /// 三通道混合 `B(Cb, Cs)`（对非可分离 HSL 模式使用 W3C Compositing Level 1 规范公式）。
     pub fn blend_rgb(self, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
-        let cb = [cb[0].clamp(0.0, 1.0), cb[1].clamp(0.0, 1.0), cb[2].clamp(0.0, 1.0)];
-        let cs = [cs[0].clamp(0.0, 1.0), cs[1].clamp(0.0, 1.0), cs[2].clamp(0.0, 1.0)];
+        let cb = [
+            cb[0].clamp(0.0, 1.0),
+            cb[1].clamp(0.0, 1.0),
+            cb[2].clamp(0.0, 1.0),
+        ];
+        let cs = [
+            cs[0].clamp(0.0, 1.0),
+            cs[1].clamp(0.0, 1.0),
+            cs[2].clamp(0.0, 1.0),
+        ];
         match self {
             Self::Hue => set_lum(set_sat(cs, sat(cb)), lum(cb)),
             Self::Saturation => set_lum(set_sat(cb, sat(cs)), lum(cb)),
@@ -270,7 +278,11 @@ fn clip_color(mut c: [f32; 3]) -> [f32; 3] {
             *v = l + (*v - l) * scale;
         }
     }
-    [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]
+    [
+        c[0].clamp(0.0, 1.0),
+        c[1].clamp(0.0, 1.0),
+        c[2].clamp(0.0, 1.0),
+    ]
 }
 
 #[inline]
@@ -459,7 +471,10 @@ mod tests {
     fn transparent_source_is_identity() {
         let backdrop = px(0.3, 0.3, 0.3, 0.4);
         for mode in BlendMode::ALL {
-            assert_eq!(crate::blend::blend_pixel(mode, [0.0; 4], backdrop), backdrop);
+            assert_eq!(
+                crate::blend::blend_pixel(mode, [0.0; 4], backdrop),
+                backdrop
+            );
         }
         let source = px(1.0, 1.0, 1.0, 0.0);
         assert_eq!(over(source, backdrop), backdrop);

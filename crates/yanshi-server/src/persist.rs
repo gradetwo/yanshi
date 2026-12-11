@@ -379,8 +379,10 @@ impl FileStore {
         let bytes = assemble_snapshot_bytes(&shard_dir, snapshot)?;
         let temporary = path.with_extension("json.tmp");
         {
-            let mut f = fs::File::create(&temporary).map_err(|error| io_error(&temporary, error))?;
-            f.write_all(&bytes).map_err(|error| io_error(&temporary, error))?;
+            let mut f =
+                fs::File::create(&temporary).map_err(|error| io_error(&temporary, error))?;
+            f.write_all(&bytes)
+                .map_err(|error| io_error(&temporary, error))?;
             if fsync_enabled() {
                 let _ = f.sync_data();
             }
@@ -622,7 +624,8 @@ impl FileStore {
         let digest = token_digest(token.as_str());
         meta.tokens.retain(|record| record.token != digest);
         let issued_at = yanshi_core::now_ms();
-        let expires_at = crate::token::default_token_ttl_ms().map(|ttl| issued_at.saturating_add(ttl));
+        let expires_at =
+            crate::token::default_token_ttl_ms().map(|ttl| issued_at.saturating_add(ttl));
         meta.tokens.push(TokenRecord {
             token: digest,
             actor: actor.to_owned(),

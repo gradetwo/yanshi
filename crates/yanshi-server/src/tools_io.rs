@@ -431,9 +431,7 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             ))
         }
     };
-    let quality = optional_count(args, "quality")?
-        .unwrap_or(90)
-        .clamp(1, 100) as u8;
+    let quality = optional_count(args, "quality")?.unwrap_or(90).clamp(1, 100) as u8;
     let png_started = std::time::Instant::now();
     let png = if format == "jpeg" {
         let mut rgb = Vec::with_capacity((target_w as usize) * (target_h as usize) * 3);

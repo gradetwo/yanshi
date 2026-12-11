@@ -936,7 +936,11 @@ mod canvas_seed_tests {
                     let (_, a) = dab(&m, 42, 24, 900, input_plain).expect("plain dab");
                     let (_, b) = dab(&m, 42, 24, 900, input_textured).expect("textured dab");
                     if matches!(m.id, "oil" | "watercolor" | "marker" | "pencil" | "pixel") {
-                        assert_ne!(a, b, "FG-01: medium {} should respond to wetness/texture", m.id);
+                        assert_ne!(
+                            a, b,
+                            "FG-01: medium {} should respond to wetness/texture",
+                            m.id
+                        );
                     }
                 });
             }

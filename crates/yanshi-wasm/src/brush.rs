@@ -226,14 +226,7 @@ pub fn stamp_points_timed(
                     let iy = py + (y - py) * t;
                     let ip = pp + (pressure - pp) * t;
                     brush.stroke_to(
-                        state,
-                        surface,
-                        ix as f32,
-                        iy as f32,
-                        ip as f32,
-                        0.0,
-                        0.0,
-                        step_dt,
+                        state, surface, ix as f32, iy as f32, ip as f32, 0.0, 0.0, step_dt,
                     );
                     steps += 1;
                 }

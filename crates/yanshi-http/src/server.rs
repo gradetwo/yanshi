@@ -2231,7 +2231,10 @@ fn tool_call_with(
 
     // PF-01: 外部 URL 拉取在全局 workspace 锁外执行，避免 10-30s 网络 IO 阻塞其他文档与只读请求。
     let prefetched_url = if name == "put_blob"
-        && arguments.get("data_base64").and_then(Value::as_str).is_none()
+        && arguments
+            .get("data_base64")
+            .and_then(Value::as_str)
+            .is_none()
     {
         if let Some(url) = arguments
             .get("path")

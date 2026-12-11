@@ -516,9 +516,8 @@ pub struct Workspace {
     /// **每个文档上次看到的 `atoms.jsonl` 长度** ✓（第 762 轮，性能）
     disk_len_seen: std::collections::HashMap<String, u64>,
     /// 未载入文档的摘要缓存：`doc_id -> ((atoms_len, atoms_mtime_ns), DocumentSummary)`，避免 `list_documents` O(N×M) 全量重放。
-    disk_summary_cache: std::sync::Mutex<
-        std::collections::HashMap<String, (Option<(u64, u128)>, DocumentSummary)>,
-    >,
+    disk_summary_cache:
+        std::sync::Mutex<std::collections::HashMap<String, (Option<(u64, u128)>, DocumentSummary)>>,
     /// **工作区级偏好** ✓（收藏的笔刷、最近使用…… ✓）。
     preferences: BTreeMap<String, Value>,
     /// **随发行包一起发布的资产根目录** ✓（仓库里是 `assets/` ✓）。

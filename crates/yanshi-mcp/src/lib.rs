@@ -1590,6 +1590,9 @@ mod tests {
             .handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#)
             .expect("resources/list");
         let res: Value = serde_json::from_str(&res_str).expect("parse resources/list");
-        assert_eq!(res["result"]["resources"][0]["uri"], "yanshi://document/current");
+        assert_eq!(
+            res["result"]["resources"][0]["uri"],
+            "yanshi://document/current"
+        );
     }
 }

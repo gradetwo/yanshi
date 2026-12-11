@@ -56,7 +56,8 @@ pub fn render_dab_into(seed: u32, size: u32, hardness_milli: u32, dab: &mut [u8]
             let index = ((y * size + x) * 4) as usize;
             let noise = splitmix64(&mut state) as u32;
             let r = (((tint >> 24) & 0xFF) as f32 * 0.5 + (noise >> 24) as f32 * 0.5) as u8;
-            let g = (((tint >> 16) & 0xFF) as f32 * 0.5 + ((noise >> 16) & 0xFF) as f32 * 0.5) as u8;
+            let g =
+                (((tint >> 16) & 0xFF) as f32 * 0.5 + ((noise >> 16) & 0xFF) as f32 * 0.5) as u8;
             let b = (((tint >> 8) & 0xFF) as f32 * 0.5 + ((noise >> 8) & 0xFF) as f32 * 0.5) as u8;
             dab[index] = r;
             dab[index + 1] = g;

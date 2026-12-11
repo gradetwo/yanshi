@@ -4604,8 +4604,13 @@ pub(super) fn commit_bitmap_selection(
             cropped[y * (bw as usize)..(y + 1) * (bw as usize)]
                 .copy_from_slice(&mask[src_off..src_off + (bw as usize)]);
         }
-        let png = yanshi_render::png::encode_png_l8(bw as u32, bh as u32, &cropped)
-            .ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）"))?;
+        let png =
+            yanshi_render::png::encode_png_l8(bw as u32, bh as u32, &cropped).ok_or_else(|| {
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    "内存 PNG 编码失败（尺寸或缓冲长度不合法）"
+                )
+            })?;
         let png_len = png.len();
         let blob_hash = ctx.workspace.store().put(&png)?;
         let blob_str = blob_hash.to_string();

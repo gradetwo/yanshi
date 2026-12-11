@@ -146,7 +146,12 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             Some(snapshot) => snapshot,
             None => {
                 let png = yanshi_render::png::encode_png_l8(tw as u32, th as u32, &trimmed)
-                    .ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）"))?;
+                    .ok_or_else(|| {
+                        crate::tools::err_detail!(
+                            InvalidArgument,
+                            "内存 PNG 编码失败（尺寸或缓冲长度不合法）"
+                        )
+                    })?;
                 (
                     "lerp_deposit",
                     [canvas_tx0, canvas_ty0, tw as i32, th as i32],
@@ -155,8 +160,13 @@ pub(super) fn write_paint_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             }
         }
     } else {
-        let png = yanshi_render::png::encode_png_l8(tw as u32, th as u32, &trimmed)
-            .ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）"))?;
+        let png =
+            yanshi_render::png::encode_png_l8(tw as u32, th as u32, &trimmed).ok_or_else(|| {
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    "内存 PNG 编码失败（尺寸或缓冲长度不合法）"
+                )
+            })?;
         (
             "lerp_deposit",
             [canvas_tx0, canvas_ty0, tw as i32, th as i32],
@@ -246,8 +256,9 @@ fn bake_mask_snapshot(
             snap[y * bw + x] = grid[(by0 + y) * sw + (bx0 + x)];
         }
     }
-    let png = yanshi_render::png::encode_png_l8(bw as u32, bh as u32, &snap)
-        .ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）"))?;
+    let png = yanshi_render::png::encode_png_l8(bw as u32, bh as u32, &snap).ok_or_else(|| {
+        crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）")
+    })?;
     Ok(Some((
         "replace_all",
         [sx0 + bx0 as i32, sy0 + by0 as i32, bw as i32, bh as i32],
@@ -869,8 +880,9 @@ pub(super) fn write_create_range_mask(ctx: &mut ToolContext<'_>, args: &Value) -
     let grid = bake_range_grid(&source, width as usize, height as usize, &range, invert);
     let matched = grid.iter().filter(|&&v| v > 0).count();
     let mean = grid.iter().map(|&v| f64::from(v)).sum::<f64>() / (grid.len() as f64 * 255.0);
-    let png =
-        yanshi_render::png::encode_png_l8(width, height, &grid).ok_or_else(|| crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）"))?;
+    let png = yanshi_render::png::encode_png_l8(width, height, &grid).ok_or_else(|| {
+        crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）")
+    })?;
     let blob_hash = ctx.workspace.put_blob(&png)?;
     let payload = json!({
         "mask_id": mask_id,
