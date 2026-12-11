@@ -1,7 +1,8 @@
 use std::time::Instant;
 use yanshi_core::Bbox;
 use yanshi_render::buffer::Buffer;
-use yanshi_render::filter::denoise;
+use yanshi_render::filter::{dehaze, denoise};
+use yanshi_render::geometry::{ellipse_coverage_clipped, polygon_coverage_clipped};
 use yanshi_render::png::{decode_png, encode_png};
 use yanshi_render::thumb::{Thumb, ThumbKind};
 
@@ -84,4 +85,34 @@ fn pipeline_hotspots_benchmark() {
         std::hint::black_box(&buf);
     });
     println!("BENCH denoise_1920x1080: {denoise_1080p_ms:.2} ms");
+
+    // 4. Dehaze: 1920x1080
+    let dehaze_ms = measure_min_ms(3, || {
+        let mut buf = base_1080p.clone();
+        dehaze(&mut buf, [0.9, 0.92, 0.95], 0.85, 0.1);
+        std::hint::black_box(&buf);
+    });
+    println!("BENCH dehaze_1920x1080: {dehaze_ms:.2} ms");
+
+    // 5. Ellipse coverage: 1024x1024 ss=4
+    let clip_1k = Bbox::new(0.0, 0.0, 1024.0, 1024.0);
+    let ellipse_box = Bbox::new(12.3, 18.7, 998.4, 985.2);
+    let ellipse_ms = measure_min_ms(5, || {
+        let cov = ellipse_coverage_clipped(ellipse_box, 4, &clip_1k);
+        std::hint::black_box(cov);
+    });
+    println!("BENCH ellipse_coverage_1024_ss4: {ellipse_ms:.2} ms");
+
+    // 6. Polygon coverage: 64-vertex star on 1024x1024 ss=4
+    let mut star = Vec::with_capacity(64);
+    for i in 0..64 {
+        let angle = (i as f64) * std::f64::consts::TAU / 64.0;
+        let r = if i % 2 == 0 { 480.0 } else { 220.0 };
+        star.push((512.0 + r * angle.cos(), 512.0 + r * angle.sin()));
+    }
+    let poly_ms = measure_min_ms(5, || {
+        let cov = polygon_coverage_clipped(&star, 4, &clip_1k);
+        std::hint::black_box(cov);
+    });
+    println!("BENCH polygon_coverage_1024_ss4: {poly_ms:.2} ms");
 }

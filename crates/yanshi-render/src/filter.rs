@@ -1882,37 +1882,84 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
     let floor = floor.clamp(0.02, 0.8);
     let air = damp_air_chromaticity(air.map(|value| value.clamp(0.05, 1.0)));
     let air_luma = (0.2126 * air[0] + 0.7152 * air[1] + 0.0722 * air[2]).max(1e-3);
+    let omega_over_air = omega / air_luma;
     let t_floor = floor.max(0.25 - 0.05 * omega);
     let width = buffer.width();
     let height = buffer.height();
-    let mut transmission = Buffer::new(buffer.origin().0, buffer.origin().1, width, height);
-    for y in 0..height {
-        for x in 0..width {
-            let pixel = buffer.pixel(x, y);
-            let dark = pixel[0].min(pixel[1]).min(pixel[2]);
-            let t = (1.0 - omega * dark / air_luma).clamp(0.0, 1.0);
-            transmission.set_pixel(x, y, [t, t, t, 1.0]);
-        }
+    let (wu, hu) = (width as usize, height as usize);
+    let n = wu * hu;
+    if n == 0 {
+        return;
     }
-    box_blur(&mut transmission, 4, 1);
-    for y in 0..height {
-        for x in 0..width {
-            let pixel = buffer.pixel(x, y);
-            let alpha = pixel[3];
+
+    // 1-channel scalar transmission map (4x less memory & blur work than RGBA Buffer).
+    let mut transmission = vec![0.0f32; n];
+    let extract_chunk = |src: &[f32], dst: &mut [f32]| {
+        for (px, slot) in src.chunks_exact(4).zip(dst.iter_mut()) {
+            let dark = px[0].min(px[1]).min(px[2]);
+            *slot = (1.0 - dark * omega_over_air).clamp(0.0, 1.0);
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let did_parallel_extract = {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && n >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(height, workers);
+            if bands.len() > 1 {
+                let src_all = buffer.pixels();
+                let mut rest = transmission.as_mut_slice();
+                let mut jobs = Vec::with_capacity(bands.len());
+                for &(y0, band_rows) in &bands {
+                    let count = band_rows as usize * wu;
+                    let src_slice = &src_all[y0 as usize * wu * 4..(y0 as usize * wu + count) * 4];
+                    let (head, tail) = rest.split_at_mut(count);
+                    jobs.push((src_slice, head));
+                    rest = tail;
+                }
+                let ext_ref = &extract_chunk;
+                std::thread::scope(|scope| {
+                    for (src_slice, dst_slice) in jobs {
+                        scope.spawn(move || ext_ref(src_slice, dst_slice));
+                    }
+                });
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let did_parallel_extract = false;
+    if !did_parallel_extract {
+        extract_chunk(buffer.pixels(), &mut transmission);
+    }
+
+    box_blur_scalar(&mut transmission, width, height, 4);
+
+    let trans_ref = transmission.as_slice();
+    parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
+        let start = y0 * wu;
+        for (i, px) in band.chunks_exact_mut(4).enumerate() {
+            let alpha = px[3];
             if alpha <= 0.0 {
                 continue;
             }
-            let t = libm::sqrtf(transmission.pixel(x, y)[0].clamp(0.0, 1.0)).clamp(t_floor, 1.0);
-            let straight = [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha];
-            let lum_in = 0.2126 * straight[0] + 0.7152 * straight[1] + 0.0722 * straight[2];
-            let lum_recovered = (lum_in - air_luma) / t + air_luma;
-            let mut recovered = [0.0f32; 3];
-            for channel in 0..3 {
-                let per_channel = (straight[channel] - air[channel]) / t + air[channel];
-                recovered[channel] = 0.65 * per_channel + 0.35 * lum_recovered;
-            }
-            let chroma_in = straight[0].max(straight[1]).max(straight[2])
-                - straight[0].min(straight[1]).min(straight[2]);
+            let t = libm::sqrtf(trans_ref[start + i].clamp(0.0, 1.0)).clamp(t_floor, 1.0);
+            let inv_t = 1.0 / t;
+            let inv_a = 1.0 / alpha;
+            let s0 = px[0] * inv_a;
+            let s1 = px[1] * inv_a;
+            let s2 = px[2] * inv_a;
+            let lum_in = 0.2126 * s0 + 0.7152 * s1 + 0.0722 * s2;
+            let lum_recovered = (lum_in - air_luma) * inv_t + air_luma;
+            let mut recovered = [
+                0.65 * ((s0 - air[0]) * inv_t + air[0]) + 0.35 * lum_recovered,
+                0.65 * ((s1 - air[1]) * inv_t + air[1]) + 0.35 * lum_recovered,
+                0.65 * ((s2 - air[2]) * inv_t + air[2]) + 0.35 * lum_recovered,
+            ];
+            let chroma_in = s0.max(s1).max(s2) - s0.min(s1).min(s2);
             if chroma_in <= 0.03 && t >= 0.5 {
                 let lum_out = 0.2126 * recovered[0] + 0.7152 * recovered[1] + 0.0722 * recovered[2];
                 if lum_out > 1e-6 {
@@ -1924,14 +1971,11 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
                     }
                 }
             }
-            let mut out = [0.0f32; 4];
-            out[3] = alpha;
-            for channel in 0..3 {
-                out[channel] = recovered[channel].clamp(0.0, 1.0) * alpha;
-            }
-            buffer.set_pixel(x, y, out);
+            px[0] = recovered[0].clamp(0.0, 1.0) * alpha;
+            px[1] = recovered[1].clamp(0.0, 1.0) * alpha;
+            px[2] = recovered[2].clamp(0.0, 1.0) * alpha;
         }
-    }
+    });
 }
 
 /// 暗通道均值与「大气光」估计（供只读工具 `estimate_dehaze` 使用）。
