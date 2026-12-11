@@ -1,5 +1,8 @@
 # 部署方式矩阵（**含 GPU 优先与 fallback ✓**）
 
+> **状态核正（2026-12-11）**：PWA（`web/manifest.webmanifest` + `service-worker.js`）与 Cloudflare Worker（`worker/` + `wrangler.toml`）两种部署形态均已落地并在线运行，下文「待建」标记为历史规划快照。
+
+
 **用户要求（第 601 轮 ✓）**：
 > 1. **再增加一个轻量级部署：可部署到 Cloudflare Workers，并作为 PWA 使用，其后端不再连服务器 ✗**；
 > 2. **所有部署方式都要**GPU 优先**✗，**GPU 没有或人为强制关闭时才用 CPU ✓****。

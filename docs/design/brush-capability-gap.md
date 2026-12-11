@@ -1,5 +1,8 @@
 # 引擎能力 vs MCP 暴露 —— 审计表（第 1000+ 轮，**只写读到的** ✓）
 
+> **状态核正（2026-12-11）**：本文为历史差距分析快照，文中滤镜/调整/工具计数（14/12/151）已落后于当前主干（注册表 225 工具、15 滤镜、26 调整）；最新工具数请以 `node scripts/check-tool-counts.mjs` 为准。另外 `yanshi-wasm` 已新增时间基入口 `stamp_points_timed`（FG-03），`hokusai-core` 与全部介质已切到 `libm`（RS-04）。
+
+
 **审计口径**：`crates/yanshi-render/src/{object,filter,blend}.rs`、`crates/yanshi-wasm/src/brush.rs`、
 `crates/yanshi-server/src/tools.rs`（19,019 行）、`web/brushes/`（199 支 `.myb`）、`web/mediums/`（6 个 wasm）、
 **`hokusai-core-0.3.0/src/setting.rs` 的 `define_settings!` 宏**（**这是笔刷动力学的权威清单 ✓**）。

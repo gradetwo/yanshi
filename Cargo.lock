@@ -2936,6 +2936,7 @@ version = "0.3.2"
 name = "yanshi-http"
 version = "0.3.2"
 dependencies = [
+ "flate2",
  "libc",
  "serde",
  "serde_json",
@@ -2978,14 +2979,23 @@ dependencies = [
 [[package]]
 name = "yanshi-medium-marker"
 version = "0.3.2"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "yanshi-medium-oil"
 version = "0.3.2"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "yanshi-medium-pencil"
 version = "0.3.2"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "yanshi-medium-pixel"
@@ -2994,6 +3004,9 @@ version = "0.3.2"
 [[package]]
 name = "yanshi-medium-watercolor"
 version = "0.3.2"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "yanshi-raw"

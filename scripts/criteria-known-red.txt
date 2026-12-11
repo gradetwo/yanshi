@@ -528,7 +528,7 @@ browser-ui-check.mjs  # 间歇：内核报 ok+给盒子但画出来是旧像素�
 # **转绿条件** ✓：① 真正实现参考图叠加 ✓；② 夹具改成"先 `render_region` 产出一个真 blob ⇒ 再用它 ✓"；
 #   ③ 并证明"设／清参考图对文档渲染**逐字节无影响**" ✓。
 # **同类条目** ✓（同一根因、同一处置 ✓）：`tool-reference-overlay.mjs` ✓、`tool-example-acceptance.mjs` ✓。
-tool-bitmap-decode-scope.mjs  # **类型：规格先行（位图未分块存储）** ✓
+tool-bitmap-decode-scope.mjs  # **类型：规格先行（位图分块存储已落地于 render.rs，待核验解耦判据后移出）** ✓
 #
 # **★★★ 第 747 轮曾登记为已知红；本轮移出 ✓ ★★★**
 #   `check-gpu-map-async-errors.mjs` 当时钉的是「GPU 读回必须判 `map_async` 回调结果」的规格 ✓。

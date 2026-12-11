@@ -215,7 +215,7 @@ echo "CI 口径=$ALL｜自检口径=$SELF｜豁免=$EXEMPT"
 **∴ 判据**：**∴ 一个标识**能用**✗** 的条件**✗** 是**「**下一次运行时**它**还是同一个**」**✗**
 ⇒ **∴ 分片号**不是**✗** ⇒ **∴ 判据名**是**✗** ✓
 
-**⚠ 权威名单不是这张表，是 `scripts/criteria-known-red.txt`**（第 886 轮纠正）
+**⚠ 权威名单不是这张表，是 `scripts/criteria-known-red.txt`**（第 886 轮纠正；2026-12-11 复核：当前 active 仅剩 2 条 `browser-ui-check.mjs` 与 `tool-bitmap-decode-scope.mjs`，上表其余条目均已移出或仅作历史解释）
 
 ```
 **∴ 实测**（第 886 轮）：txt 里有 **30 条**（browser-* 19 ＋ tool-* 11），
