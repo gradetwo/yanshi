@@ -1326,9 +1326,8 @@ fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<
         .min(MAX_BAND_ROWS.saturating_sub(2 * radius).max(BAND_ROWS));
     let halo = 2 * radius;
     let mut out = vec![0.0f32; data.len()];
-    let mut y0 = 0usize;
-    while y0 < height {
-        let y1 = (y0 + band_rows).min(height);
+
+    let process_band = |y0: usize, y1: usize, out_band: &mut [f32]| {
         let src_y0 = y0.saturating_sub(halo);
         let src_y1 = (y1 + halo).min(height);
         let bh = src_y1 - src_y0;
@@ -1339,7 +1338,39 @@ fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<
             box_blur_vertical(&tmp, &mut cur, width, bh, radius);
         }
         let skip = (y0 - src_y0) * width;
-        out[y0 * width..y1 * width].copy_from_slice(&cur[skip..skip + (y1 - y0) * width]);
+        out_band.copy_from_slice(&cur[skip..skip + (y1 - y0) * width]);
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && width * height >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(height as u32, workers);
+            if bands.len() > 1 {
+                let mut rest = out.as_mut_slice();
+                let mut jobs = Vec::with_capacity(bands.len());
+                for &(y_off, rows) in &bands {
+                    let y0 = y_off as usize;
+                    let y1 = y0 + rows as usize;
+                    let (head, tail) = rest.split_at_mut(rows as usize * width);
+                    jobs.push((y0, y1, head));
+                    rest = tail;
+                }
+                let work_ref = &process_band;
+                std::thread::scope(|scope| {
+                    for (y0, y1, band_slice) in jobs {
+                        scope.spawn(move || work_ref(y0, y1, band_slice));
+                    }
+                });
+                return out;
+            }
+        }
+    }
+
+    let mut y0 = 0usize;
+    while y0 < height {
+        let y1 = (y0 + band_rows).min(height);
+        process_band(y0, y1, &mut out[y0 * width..y1 * width]);
         y0 = y1;
     }
     out
@@ -1348,6 +1379,9 @@ fn box_blur_2d(data: &[f32], width: usize, height: usize, radius: usize) -> Vec<
 fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
     let inv = 1.0 / (2 * radius + 1) as f64;
     let mut prefix = vec![0.0f64; width + 1];
+    let inner_lo = radius.min(width);
+    let inner_hi = width.saturating_sub(radius).max(inner_lo);
+    let span = 2 * radius + 1;
     for y in 0..height {
         let row = &src[y * width..y * width + width];
         prefix[0] = 0.0;
@@ -1357,10 +1391,21 @@ fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize
             *slot = sum;
         }
         let out = &mut dst[y * width..y * width + width];
-        for (x, slot) in out.iter_mut().enumerate() {
-            let lo = x.saturating_sub(radius);
+        for (x, slot) in out[..inner_lo].iter_mut().enumerate() {
             let hi = (x + radius + 1).min(width);
-            *slot = ((prefix[hi] - prefix[lo]) * inv) as f32;
+            *slot = (prefix[hi] * inv) as f32;
+        }
+        if inner_lo < inner_hi {
+            let p_lo = &prefix[..inner_hi - inner_lo];
+            let p_hi = &prefix[span..span + (inner_hi - inner_lo)];
+            for ((slot, &hi_v), &lo_v) in out[inner_lo..inner_hi].iter_mut().zip(p_hi).zip(p_lo) {
+                *slot = ((hi_v - lo_v) * inv) as f32;
+            }
+        }
+        for (i, slot) in out[inner_hi..].iter_mut().enumerate() {
+            let x = inner_hi + i;
+            let lo = x.saturating_sub(radius);
+            *slot = ((prefix[width] - prefix[lo]) * inv) as f32;
         }
     }
 }

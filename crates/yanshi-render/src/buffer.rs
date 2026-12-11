@@ -527,7 +527,13 @@ impl Buffer {
         let cov_data = coverage.data.as_slice();
         let is_normal = mode == BlendMode::Normal;
 
+        let use_simd_blend = !is_normal && opacity < 1.0;
         let process_band = |band_y_off: usize, band_rows: usize, dst_band: &mut [f32]| {
+            let mut src_row = if use_simd_blend {
+                vec![0.0f32; overlap_w * 4]
+            } else {
+                Vec::new()
+            };
             for rel_y in 0..band_rows {
                 let y_idx = band_y_off + rel_y;
                 let doc_y = doc_y_base + y_idx as i32;
@@ -535,6 +541,46 @@ impl Buffer {
                 let cov_row = &cov_data[cov_start..cov_start + overlap_w];
                 let dst_start = rel_y * dst_row_len + local_x0 * 4;
                 let dst_row = &mut dst_band[dst_start..dst_start + overlap_w * 4];
+                if use_simd_blend {
+                    let mut lo = 0usize;
+                    let mut hi = overlap_w;
+                    while lo < hi && cov_row[lo] <= 0.0 {
+                        lo += 1;
+                    }
+                    while hi > lo && cov_row[hi - 1] <= 0.0 {
+                        hi -= 1;
+                    }
+                    if lo >= hi {
+                        continue;
+                    }
+                    for (offset, (&cov, src_px)) in cov_row[lo..hi]
+                        .iter()
+                        .zip(src_row[lo * 4..hi * 4].chunks_exact_mut(4))
+                        .enumerate()
+                    {
+                        if cov <= 0.0 {
+                            src_px.fill(0.0);
+                            continue;
+                        }
+                        let texel = sample(doc_x_base + (lo + offset) as i32, doc_y);
+                        let alpha = texel[3].clamp(0.0, 1.0) * cov * opacity;
+                        if alpha <= 0.0 {
+                            src_px.fill(0.0);
+                            continue;
+                        }
+                        src_px[0] = texel[0].clamp(0.0, 1.0) * alpha;
+                        src_px[1] = texel[1].clamp(0.0, 1.0) * alpha;
+                        src_px[2] = texel[2].clamp(0.0, 1.0) * alpha;
+                        src_px[3] = alpha;
+                    }
+                    crate::simd::composite_blend_row(
+                        &mut dst_row[lo * 4..hi * 4],
+                        &src_row[lo * 4..hi * 4],
+                        1.0,
+                        mode,
+                    );
+                    continue;
+                }
                 for (dx, (&coverage_value, dst)) in
                     cov_row.iter().zip(dst_row.chunks_exact_mut(4)).enumerate()
                 {

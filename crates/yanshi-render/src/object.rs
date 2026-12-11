@@ -1608,42 +1608,99 @@ pub fn sample_affine_rgba8(
     );
     let sw = src_w as i64;
     let sh = src_h as i64;
-    for dy in 0..dest_h as i64 {
-        for dx in 0..dest_w as i64 {
-            let cx = ((dest_origin.0 + dx * step) as f64 + step as f64 / 2.0) * 65536.0;
+    let sw_u = src_w as usize;
+    let dw_u = dest_w as usize;
+    let row_bytes = dw_u * 4;
+    let mul = |m: i64, v: f64| -> i64 { ((m as i128 * v as i128) >> 16) as i64 };
+    let cx0 = (dest_origin.0 as f64 + step as f64 / 2.0) * 65536.0;
+    let sx_base_x = mul(fa, cx0) + fe - 32768;
+    let sy_base_x = mul(fb, cx0) + ff - 32768;
+    let sx_step = fa.wrapping_mul(step);
+    let sy_step = fb.wrapping_mul(step);
+
+    let render_band = |y_start: usize, band: &mut [u8]| {
+        for (ry, dst_row) in band.chunks_exact_mut(row_bytes).enumerate() {
+            let dy = (y_start + ry) as i64;
             let cy = ((dest_origin.1 + dy * step) as f64 + step as f64 / 2.0) * 65536.0;
-            let mul = |m: i64, v: f64| -> i64 { ((m as i128 * v as i128) >> 16) as i64 };
-            let sx_fixed = mul(fa, cx) + mul(fc, cy) + fe - 32768;
-            let sy_fixed = mul(fb, cx) + mul(fd, cy) + ff - 32768;
-            let x0 = sx_fixed.div_euclid(65536);
-            let y0 = sy_fixed.div_euclid(65536);
-            let fx = (sx_fixed.rem_euclid(65536)) as u64;
-            let fy = (sy_fixed.rem_euclid(65536)) as u64;
-            let w00 = (65536 - fx) * (65536 - fy);
-            let w10 = fx * (65536 - fy);
-            let w01 = (65536 - fx) * fy;
-            let w11 = fx * fy;
-            let mut acc = [0u64; 4];
-            for (nx, ny, w) in [
-                (x0, y0, w00),
-                (x0 + 1, y0, w10),
-                (x0, y0 + 1, w01),
-                (x0 + 1, y0 + 1, w11),
-            ] {
-                if w == 0 || nx < 0 || ny < 0 || nx >= sw || ny >= sh {
-                    continue;
+            let mut sx_fixed = sx_base_x + mul(fc, cy);
+            let mut sy_fixed = sy_base_x + mul(fd, cy);
+            for dst_px in dst_row.chunks_exact_mut(4) {
+                let x0 = sx_fixed >> 16;
+                let y0 = sy_fixed >> 16;
+                let fx = (sx_fixed & 0xffff) as u64;
+                let fy = (sy_fixed & 0xffff) as u64;
+                let inv_fx = 65536 - fx;
+                let inv_fy = 65536 - fy;
+                let w00 = inv_fx * inv_fy;
+                let w10 = fx * inv_fy;
+                let w01 = inv_fx * fy;
+                let w11 = fx * fy;
+                if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
+                    let i00 = (y0 as usize * sw_u + x0 as usize) * 4;
+                    let i10 = i00 + 4;
+                    let i01 = i00 + sw_u * 4;
+                    let i11 = i01 + 4;
+                    let p00 = &src[i00..i00 + 4];
+                    let p10 = &src[i10..i10 + 4];
+                    let p01 = &src[i01..i01 + 4];
+                    let p11 = &src[i11..i11 + 4];
+                    for c in 0..4 {
+                        let acc = p00[c] as u64 * w00
+                            + p10[c] as u64 * w10
+                            + p01[c] as u64 * w01
+                            + p11[c] as u64 * w11;
+                        dst_px[c] = ((acc + (1 << 31)) >> 32) as u8;
+                    }
+                } else if x0 >= -1 && y0 >= -1 && x0 < sw && y0 < sh {
+                    let mut acc = [0u64; 4];
+                    for (nx, ny, w) in [
+                        (x0, y0, w00),
+                        (x0 + 1, y0, w10),
+                        (x0, y0 + 1, w01),
+                        (x0 + 1, y0 + 1, w11),
+                    ] {
+                        if w == 0 || nx < 0 || ny < 0 || nx >= sw || ny >= sh {
+                            continue;
+                        }
+                        let idx = (ny as usize * sw_u + nx as usize) * 4;
+                        for c in 0..4 {
+                            acc[c] += src[idx + c] as u64 * w;
+                        }
+                    }
+                    for c in 0..4 {
+                        dst_px[c] = ((acc[c] + (1 << 31)) >> 32) as u8;
+                    }
                 }
-                let idx = ((ny * sw + nx) * 4) as usize;
-                for c in 0..4 {
-                    acc[c] += src[idx + c] as u64 * w;
-                }
+                sx_fixed = sx_fixed.wrapping_add(sx_step);
+                sy_fixed = sy_fixed.wrapping_add(sy_step);
             }
-            let oi = ((dy * dest_w as i64 + dx) * 4) as usize;
-            for c in 0..4 {
-                out[oi + c] = ((acc[c] + (1 << 31)) >> 32) as u8;
+        }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && dw_u * dest_h as usize >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(dest_h, workers);
+            if bands.len() > 1 {
+                let mut rest = out.as_mut_slice();
+                let mut jobs = Vec::with_capacity(bands.len());
+                for &(y_off, band_rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(band_rows as usize * row_bytes);
+                    jobs.push((y_off as usize, head));
+                    rest = tail;
+                }
+                let work_ref = &render_band;
+                std::thread::scope(|scope| {
+                    for (y_off, band) in jobs {
+                        scope.spawn(move || work_ref(y_off, band));
+                    }
+                });
+                return Ok(out);
             }
         }
     }
+    render_band(0, &mut out);
     Ok(out)
 }
 
@@ -1657,44 +1714,108 @@ pub fn sample_affine_linear(
 ) -> Vec<f32> {
     let (dest_origin, dest_w, dest_h) = (dest.origin, dest.width, dest.height);
     let step = dest.step.max(1) as f64;
-    let mut out = vec![0.0f32; (dest_w as usize) * (dest_h as usize) * 3];
+    let dw_u = dest_w as usize;
+    let row_len = dw_u * 3;
+    let mut out = vec![0.0f32; row_len * dest_h as usize];
     let Some(inv) = transform.inverse() else {
         return out;
     };
     let [ia, ib, ic, id, ie, inf] = inv.0;
     let sw = src_w as i64;
     let sh = src_h as i64;
-    for dy in 0..dest_h as i64 {
-        for dx in 0..dest_w as i64 {
-            let cx = dest_origin.0 as f64 + dx as f64 * step + step / 2.0;
-            let cy = dest_origin.1 as f64 + dy as f64 * step + step / 2.0;
-            let sx = ia * cx + ic * cy + ie - 0.5;
-            let sy = ib * cx + id * cy + inf - 0.5;
-            let x0 = sx.floor() as i64;
-            let y0 = sy.floor() as i64;
-            let fx = sx - x0 as f64;
-            let fy = sy - y0 as f64;
-            let mut acc = [0.0f64; 3];
-            for (nx, ny, w) in [
-                (x0, y0, (1.0 - fx) * (1.0 - fy)),
-                (x0 + 1, y0, fx * (1.0 - fy)),
-                (x0, y0 + 1, (1.0 - fx) * fy),
-                (x0 + 1, y0 + 1, fx * fy),
-            ] {
-                if w == 0.0 || nx < 0 || ny < 0 || nx >= sw || ny >= sh {
-                    continue;
-                }
-                let idx = ((ny * sw + nx) * 3) as usize;
-                for c in 0..3 {
-                    acc[c] += src[idx + c] as f64 * w;
+    let sw_u = src_w as usize;
+    let half_step = step * 0.5;
+    let ox_base = dest_origin.0 as f64 + half_step;
+    let oy_base = dest_origin.1 as f64 + half_step;
+
+    let render_band = |y_start: usize, band: &mut [f32]| {
+        for (ry, dst_row) in band.chunks_exact_mut(row_len).enumerate() {
+            let cy = oy_base + (y_start + ry) as f64 * step;
+            let row_sx = ic * cy + ie - 0.5;
+            let row_sy = id * cy + inf - 0.5;
+            for (dx, dst_px) in dst_row.chunks_exact_mut(3).enumerate() {
+                let cx = ox_base + dx as f64 * step;
+                let sx = ia * cx + row_sx;
+                let sy = ib * cx + row_sy;
+                let x0 = sx.floor() as i64;
+                let y0 = sy.floor() as i64;
+                let fx = sx - x0 as f64;
+                let fy = sy - y0 as f64;
+                let inv_fx = 1.0 - fx;
+                let inv_fy = 1.0 - fy;
+                let w00 = inv_fx * inv_fy;
+                let w10 = fx * inv_fy;
+                let w01 = inv_fx * fy;
+                let w11 = fx * fy;
+                if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
+                    let i00 = (y0 as usize * sw_u + x0 as usize) * 3;
+                    let i10 = i00 + 3;
+                    let i01 = i00 + sw_u * 3;
+                    let i11 = i01 + 3;
+                    let p00 = &src[i00..i00 + 3];
+                    let p10 = &src[i10..i10 + 3];
+                    let p01 = &src[i01..i01 + 3];
+                    let p11 = &src[i11..i11 + 3];
+                    dst_px[0] = (p00[0] as f64 * w00
+                        + p10[0] as f64 * w10
+                        + p01[0] as f64 * w01
+                        + p11[0] as f64 * w11) as f32;
+                    dst_px[1] = (p00[1] as f64 * w00
+                        + p10[1] as f64 * w10
+                        + p01[1] as f64 * w01
+                        + p11[1] as f64 * w11) as f32;
+                    dst_px[2] = (p00[2] as f64 * w00
+                        + p10[2] as f64 * w10
+                        + p01[2] as f64 * w01
+                        + p11[2] as f64 * w11) as f32;
+                } else if x0 >= -1 && y0 >= -1 && x0 < sw && y0 < sh {
+                    let mut acc = [0.0f64; 3];
+                    for (nx, ny, w) in [
+                        (x0, y0, w00),
+                        (x0 + 1, y0, w10),
+                        (x0, y0 + 1, w01),
+                        (x0 + 1, y0 + 1, w11),
+                    ] {
+                        if w == 0.0 || nx < 0 || ny < 0 || nx >= sw || ny >= sh {
+                            continue;
+                        }
+                        let idx = (ny as usize * sw_u + nx as usize) * 3;
+                        acc[0] += src[idx] as f64 * w;
+                        acc[1] += src[idx + 1] as f64 * w;
+                        acc[2] += src[idx + 2] as f64 * w;
+                    }
+                    dst_px[0] = acc[0] as f32;
+                    dst_px[1] = acc[1] as f32;
+                    dst_px[2] = acc[2] as f32;
                 }
             }
-            let oi = ((dy * dest_w as i64 + dx) * 3) as usize;
-            for c in 0..3 {
-                out[oi + c] = acc[c] as f32;
+        }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && dw_u * dest_h as usize >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(dest_h, workers);
+            if bands.len() > 1 {
+                let mut rest = out.as_mut_slice();
+                let mut jobs = Vec::with_capacity(bands.len());
+                for &(y_off, band_rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(band_rows as usize * row_len);
+                    jobs.push((y_off as usize, head));
+                    rest = tail;
+                }
+                let work_ref = &render_band;
+                std::thread::scope(|scope| {
+                    for (y_off, band) in jobs {
+                        scope.spawn(move || work_ref(y_off, band));
+                    }
+                });
+                return out;
             }
         }
     }
+    render_band(0, &mut out);
     out
 }
 
