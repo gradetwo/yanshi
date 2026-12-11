@@ -2149,7 +2149,16 @@ pub fn gpu_mode_code(mode: crate::BlendMode) -> Option<u32> {
         B::Add => 7,
         B::Subtract => 8,
         B::Difference => 9,
-        B::SoftLight | B::LinearLight => return None,
+        B::SoftLight
+        | B::LinearLight
+        | B::ColorBurn
+        | B::HardLight
+        | B::Exclusion
+        | B::PinLight
+        | B::Hue
+        | B::Saturation
+        | B::Color
+        | B::Luminosity => return None,
     })
 }
 

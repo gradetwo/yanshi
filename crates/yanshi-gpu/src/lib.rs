@@ -662,6 +662,10 @@ fn block_on<T, F: std::future::Future<Output = Result<T, String>>>(fut: F) -> Re
     }
 }
 
+fn block_on_opt<T, F: std::future::Future<Output = Option<T>>>(fut: F) -> Option<T> {
+    block_on(async move { fut.await.ok_or_else(String::new) }).ok()
+}
+
 fn f32s_to_bytes(v: &[f32]) -> Vec<u8> {
     let mut out = vec![0u8; v.len() * 4];
     for (c, x) in out.chunks_exact_mut(4).zip(v) {
@@ -958,7 +962,7 @@ impl Quantizer {
         if mode > 9 {
             return None;
         }
-        block_on(self.composite_async(src, dst, mode, opacity.clamp(0.0, 1.0)))
+        block_on_opt(self.composite_async(src, dst, mode, opacity.clamp(0.0, 1.0)))
     }
 
     /// **★★★ 可分离高斯模糊（**滤镜 GPU 化 ✓）✗ ★★★**（**第 698 轮 ✓）
@@ -988,7 +992,7 @@ impl Quantizer {
         for weight in kernel.iter_mut() {
             *weight /= sum;
         }
-        block_on(self.blur_async(pixels, width, height, radius as u32, &kernel, sigma))
+        block_on_opt(self.blur_async(pixels, width, height, radius as u32, &kernel, sigma))
     }
 
     /// **∴ 两个 pass 的实际执行 ✗**（**∴ 水平 ⇒ 中间 ⇒ 垂直 ⇒ 输出 ✓）★
