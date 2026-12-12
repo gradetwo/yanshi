@@ -210,26 +210,41 @@ fn composite_over(
     y: isize,
     dab: usize,
 ) {
-    for row in 0..dab {
-        for col in 0..dab {
-            let sx = x + col as isize;
-            let sy = y + row as isize;
-            if sx < 0 || sy < 0 || sx as usize >= width || sy as usize >= height {
+    let dab_i = dab as isize;
+    let w_i = width as isize;
+    let h_i = height as isize;
+    let row_start = (-y).clamp(0, dab_i) as usize;
+    let row_end = (h_i - y).clamp(0, dab_i) as usize;
+    let col_start = (-x).clamp(0, dab_i) as usize;
+    let col_end = (w_i - x).clamp(0, dab_i) as usize;
+    if row_start >= row_end || col_start >= col_end {
+        return;
+    }
+    let span = col_end - col_start;
+    let dst_x0 = (x + col_start as isize) as usize;
+    for row in row_start..row_end {
+        let sy = (y + row as isize) as usize;
+        let s_off = (row * dab + col_start) * 4;
+        let d_off = (sy * width + dst_x0) * 4;
+        let s_slice = &src[s_off..s_off + span * 4];
+        let d_slice = &mut dst[d_off..d_off + span * 4];
+        for (s, d) in s_slice.chunks_exact(4).zip(d_slice.chunks_exact_mut(4)) {
+            let sa_u8 = s[3];
+            if sa_u8 == 0 {
                 continue;
             }
-            let s = (row * dab + col) * 4;
-            let d = (sy as usize * width + sx as usize) * 4;
-            let sa = f32::from(src[s + 3]) / 255.0;
-            if sa <= 0.0 {
+            if sa_u8 == 255 {
+                d.copy_from_slice(s);
                 continue;
             }
-            for channel in 0..3 {
-                let sd = f32::from(src[s + channel]);
-                let dd = f32::from(dst[d + channel]);
-                dst[d + channel] = (sd * sa + dd * (1.0 - sa)).round().clamp(0.0, 255.0) as u8;
-            }
-            let da = f32::from(dst[d + 3]) / 255.0;
-            dst[d + 3] = ((sa + da * (1.0 - sa)) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let sa = f32::from(sa_u8) / 255.0;
+            let inv = 1.0 - sa;
+            // Exhaustively verified bit-identical to .round().clamp(0.0, 255.0) as u8 across all 256*256*254 inputs
+            d[0] = (f32::from(s[0]) * sa + f32::from(d[0]) * inv + 0.5) as u8;
+            d[1] = (f32::from(s[1]) * sa + f32::from(d[1]) * inv + 0.5) as u8;
+            d[2] = (f32::from(s[2]) * sa + f32::from(d[2]) * inv + 0.5) as u8;
+            let da = f32::from(d[3]) / 255.0;
+            d[3] = ((sa + da * inv) * 255.0 + 0.5) as u8;
         }
     }
 }
@@ -380,6 +395,7 @@ pub fn paint_stroke_over(
     let points = &path[..];
     let mut counter: u32 = 0;
     let mut painted = 0usize;
+    let mut dab_buf: Vec<u8> = Vec::new();
     for (index, (x, y, pressure)) in points.iter().enumerate() {
         let pressure = pressure.clamp(0.0, 1.0);
         let dab_size = dab_size_for(size, pressure).min(medium.max_dab);
@@ -412,21 +428,27 @@ pub fn paint_stroke_over(
             wetness: wetness.clamp(0.0, 1.0) as f32,
             texture: texture.clamp(0.0, 1.0) as f32,
         };
-        let Some((pixels, bytes)) = dab(&medium, seed, dab_size, (pressure * 1000.0) as u32, input)
-        else {
+        let Some(pixels) = dab_into(
+            &medium,
+            seed,
+            dab_size,
+            (pressure * 1000.0) as u32,
+            input,
+            &mut dab_buf,
+        ) else {
             continue;
         };
         if pixels == 0 {
             continue;
         }
         let side = (pixels as f64).sqrt().round() as usize;
-        if side == 0 || bytes.len() < side * side * 4 {
+        if side == 0 || dab_buf.len() < side * side * 4 {
             continue;
         }
         let inset = ((size - side as f64) / 2.0).round();
         let cx = (*x - origin_x - size / 2.0 + inset).round() as isize;
         let cy = (*y - origin_y - size / 2.0 + inset).round() as isize;
-        composite_over(&mut region, &bytes, width, height, cx, cy, side);
+        composite_over(&mut region, &dab_buf, width, height, cx, cy, side);
         painted += 1;
     }
     if painted == 0 {

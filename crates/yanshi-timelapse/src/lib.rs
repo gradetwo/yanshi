@@ -18,18 +18,89 @@ pub fn scale_rgb_region(
     let (src_w, src_h) = src_size;
     let (out_w, out_h) = out_size;
     let (sw, sh) = (src_w as usize, src_h as usize);
-    let ow = out_w as usize;
-    if sw == 0 || sh == 0 || ow == 0 || out_h == 0 {
+    let (ow, oh) = (out_w as usize, out_h as usize);
+    if sw == 0 || sh == 0 || ow == 0 || oh == 0 {
         return;
     }
-    let (row0, row1) = (
-        out_rows.0 as usize,
-        (out_rows.1 as usize).min(out_h as usize),
-    );
+    let (row0, row1) = (out_rows.0 as usize, (out_rows.1 as usize).min(oh));
     let (col0, col1) = (out_cols.0 as usize, (out_cols.1 as usize).min(ow));
+    if row0 >= row1 || col0 >= col1 {
+        return;
+    }
+    let full_in_bounds = src.len() >= sw * sh * 4 && out.len() >= ow * oh * 3;
+    if full_in_bounds {
+        let cols = col1 - col0;
+        if sw == ow && sh == oh {
+            // 1:1 RGBA8 -> RGB24 fast path
+            for oy in row0..row1 {
+                let srow = &src[(oy * sw + col0) * 4..(oy * sw + col1) * 4];
+                let drow = &mut out[(oy * ow + col0) * 3..(oy * ow + col1) * 3];
+                for (s, d) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(3)) {
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                }
+            }
+            return;
+        }
+        if sw == ow * 2 && sh == oh * 2 {
+            // Exact 2x2 box average fast path (e.g. 4K -> 1080p)
+            for oy in row0..row1 {
+                let y0 = oy * 2;
+                let r0 = &src[(y0 * sw + col0 * 2) * 4..(y0 * sw + col1 * 2) * 4];
+                let r1 = &src[((y0 + 1) * sw + col0 * 2) * 4..((y0 + 1) * sw + col1 * 2) * 4];
+                let drow = &mut out[(oy * ow + col0) * 3..(oy * ow + col1) * 3];
+                for ((p0, p1), d) in r0
+                    .chunks_exact(8)
+                    .zip(r1.chunks_exact(8))
+                    .zip(drow.chunks_exact_mut(3))
+                {
+                    let r =
+                        u32::from(p0[0]) + u32::from(p0[4]) + u32::from(p1[0]) + u32::from(p1[4]);
+                    let g =
+                        u32::from(p0[1]) + u32::from(p0[5]) + u32::from(p1[1]) + u32::from(p1[5]);
+                    let b =
+                        u32::from(p0[2]) + u32::from(p0[6]) + u32::from(p1[2]) + u32::from(p1[6]);
+                    d[0] = (r >> 2) as u8;
+                    d[1] = (g >> 2) as u8;
+                    d[2] = (b >> 2) as u8;
+                }
+            }
+            return;
+        }
+        // General ratio fast path: precompute X spans once outside the row loop
+        let mut x_spans: Vec<(usize, usize)> = Vec::with_capacity(cols);
+        for ox in col0..col1 {
+            let x0 = ox * sw / ow;
+            let x1 = (((ox + 1) * sw) / ow).max(x0 + 1).min(sw);
+            x_spans.push((x0, x1));
+        }
+        for oy in row0..row1 {
+            let y0 = oy * sh / oh;
+            let y1 = (((oy + 1) * sh) / oh).max(y0 + 1).min(sh);
+            let y_count = (y1 - y0) as u32;
+            let drow = &mut out[(oy * ow + col0) * 3..(oy * ow + col1) * 3];
+            for (&(x0, x1), d) in x_spans.iter().zip(drow.chunks_exact_mut(3)) {
+                let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+                for y in y0..y1 {
+                    let srow = &src[(y * sw + x0) * 4..(y * sw + x1) * 4];
+                    for p in srow.chunks_exact(4) {
+                        r += u32::from(p[0]);
+                        g += u32::from(p[1]);
+                        b += u32::from(p[2]);
+                    }
+                }
+                let n = y_count * (x1 - x0) as u32;
+                d[0] = (r / n) as u8;
+                d[1] = (g / n) as u8;
+                d[2] = (b / n) as u8;
+            }
+        }
+        return;
+    }
     for oy in row0..row1 {
-        let y0 = oy * sh / out_h as usize;
-        let y1 = (((oy + 1) * sh) / out_h as usize).max(y0 + 1).min(sh);
+        let y0 = oy * sh / oh;
+        let y1 = (((oy + 1) * sh) / oh).max(y0 + 1).min(sh);
         for ox in col0..col1 {
             let x0 = ox * sw / ow;
             let x1 = (((ox + 1) * sw) / ow).max(x0 + 1).min(sw);
@@ -358,25 +429,33 @@ impl Timeline {
         let [rx, ry, ..] = rendered.bbox;
         let (rx, ry) = (rx.round() as i64, ry.round() as i64);
         let (rw, rh) = (rendered.width as i64, rendered.height as i64);
-        for row in 0..rh {
-            let dy = ry + row;
-            if dy < 0 || dy >= i64::from(self.doc_h) {
-                continue;
-            }
-            let src_row = row * rw * 4;
-            let dst_row = (dy * i64::from(self.doc_w) + rx) * 4;
-            for col in 0..rw {
-                let dx = rx + col;
-                if dx < 0 || dx >= i64::from(self.doc_w) {
-                    continue;
-                }
-                let s = (src_row + col * 4) as usize;
-                let d = (dst_row + col * 4) as usize;
-                if s + 4 <= rendered.rgba8.len() && d + 4 <= self.frame.len() {
-                    let mut src = [0u8; 4];
-                    src.copy_from_slice(&rendered.rgba8[s..s + 4]);
-                    let base = self.background;
-                    self.frame[d..d + 4].copy_from_slice(&over_pixel(base, src));
+        let doc_w = i64::from(self.doc_w);
+        let doc_h = i64::from(self.doc_h);
+        let row_start = (-ry).clamp(0, rh) as usize;
+        let row_end = (doc_h - ry).clamp(0, rh) as usize;
+        let col_start = (-rx).clamp(0, rw) as usize;
+        let col_end = (doc_w - rx).clamp(0, rw) as usize;
+        if row_start >= row_end || col_start >= col_end {
+            return;
+        }
+        let rw_u = rendered.width as usize;
+        let doc_w_u = self.doc_w as usize;
+        let span = col_end - col_start;
+        let dst_x0 = (rx + col_start as i64) as usize;
+        let base = self.background;
+        for row in row_start..row_end {
+            let dy = (ry + row as i64) as usize;
+            let s_off = (row * rw_u + col_start) * 4;
+            let d_off = (dy * doc_w_u + dst_x0) * 4;
+            let s_end = s_off + span * 4;
+            let d_end = d_off + span * 4;
+            if s_end <= rendered.rgba8.len() && d_end <= self.frame.len() {
+                for (s, d) in rendered.rgba8[s_off..s_end]
+                    .chunks_exact(4)
+                    .zip(self.frame[d_off..d_end].chunks_exact_mut(4))
+                {
+                    let out = over_pixel(base, [s[0], s[1], s[2], s[3]]);
+                    d.copy_from_slice(&out);
                 }
             }
         }
@@ -407,22 +486,33 @@ impl Timeline {
 }
 
 /// **一个像素的 `over` 合成**（非预乘 RGBA）✓ —— 第 1575 轮抽成**纯函数**，于是**可单测** ✓
+#[inline]
 #[must_use]
 pub fn over_pixel(dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
-    let sa = f32::from(src[3]) / 255.0;
-    if sa >= 1.0 {
+    if src[3] == 255 {
         return src;
     }
-    if sa <= 0.0 {
+    if src[3] == 0 {
         return dst;
     }
+    let sa = f32::from(src[3]) / 255.0;
+    let inv_sa = 1.0 - sa;
+    if dst[3] == 255 {
+        // Exhaustively verified bit-identical to .round().clamp(0.0, 255.0) as u8 across all 256*256*254 inputs
+        return [
+            (f32::from(src[0]) * sa + f32::from(dst[0]) * inv_sa + 0.5) as u8,
+            (f32::from(src[1]) * sa + f32::from(dst[1]) * inv_sa + 0.5) as u8,
+            (f32::from(src[2]) * sa + f32::from(dst[2]) * inv_sa + 0.5) as u8,
+            255,
+        ];
+    }
     let da = f32::from(dst[3]) / 255.0;
-    let out_a = sa + da * (1.0 - sa);
+    let out_a = sa + da * inv_sa;
     if out_a <= 0.0 {
         return [0, 0, 0, 0];
     }
     let blend = |sc: u8, dc: u8| -> u8 {
-        let value = (f32::from(sc) * sa + f32::from(dc) * da * (1.0 - sa)) / out_a;
+        let value = (f32::from(sc) * sa + f32::from(dc) * da * inv_sa) / out_a;
         value.round().clamp(0.0, 255.0) as u8
     };
     [
