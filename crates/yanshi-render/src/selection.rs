@@ -956,6 +956,7 @@ fn build_poly_mask_edges(points: &[(f64, f64)]) -> Vec<PolyMaskEdge> {
         });
         j = i;
     }
+    edges.sort_unstable_by(|a, b| a.min_y.total_cmp(&b.min_y));
     edges
 }
 
@@ -991,7 +992,16 @@ fn rasterize_polygon_band(
     let half_sq = half * half;
     let inside_u8: u8 = if invert { 0 } else { 255 };
     let outside_u8: u8 = if invert { 255 } else { 0 };
-    let mut crossings: Vec<f64> = Vec::with_capacity(edges.len());
+    let pad = if half > 0.0 { half } else { 1e-9 };
+    let mut crossings: Vec<f64> = Vec::with_capacity(32);
+    let mut active: Vec<usize> = Vec::with_capacity(32);
+    let first_y = y_start as f64;
+    let mut next_edge = edges.partition_point(|e| e.min_y - pad <= first_y);
+    for (idx, e) in edges[..next_edge].iter().enumerate() {
+        if e.max_y + pad >= first_y {
+            active.push(idx);
+        }
+    }
     let mut min_dist_sq: Vec<f64> = if half > 0.0 {
         vec![half_sq; bw]
     } else {
@@ -1002,9 +1012,18 @@ fn rasterize_polygon_band(
         let y = (y_start + rel_y as i32) as f64;
         let row = &mut out[rel_y * bw..(rel_y + 1) * bw];
 
+        while next_edge < edges.len() && edges[next_edge].min_y - pad <= y {
+            if edges[next_edge].max_y + pad >= y {
+                active.push(next_edge);
+            }
+            next_edge += 1;
+        }
+        active.retain(|&idx| edges[idx].max_y + pad >= y);
+
         // 1. 收集当前扫描线的射线交点并排序
         crossings.clear();
-        for edge in edges {
+        for &idx in &active {
+            let edge = &edges[idx];
             let yi = edge.by;
             let yj = edge.ay;
             if (yi > y) != (yj > y) {
@@ -1031,10 +1050,8 @@ fn rasterize_polygon_band(
 
         if half <= 0.0 {
             // 无羽化：只需补齐恰好落在边上的点（与 in_polygon::point_on_segment 一致）
-            for edge in edges {
-                if y < edge.min_y - 1e-9 || y > edge.max_y + 1e-9 {
-                    continue;
-                }
+            for &idx in &active {
+                let edge = &edges[idx];
                 let x0 = ((edge.min_x - 1e-9).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
                 let x1 = ((edge.max_x + 1e-9).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
                 for (offset, cell) in row[x0..x1].iter_mut().enumerate() {
@@ -1047,14 +1064,11 @@ fn rasterize_polygon_band(
             continue;
         }
 
-        // 3. 有羽化：只对 Y 落在 [edge.min_y - half, edge.max_y + half] 内的边，
-        //    在局部 X 区间更新 min_dist_sq，并只对 min_dist_sq < half_sq 的边界像素算 sqrt + feather。
+        // 3. 有羽化：只对活跃边在局部 X 区间更新 min_dist_sq，并只对 min_dist_sq < half_sq 的边界像素算 sqrt + feather。
         let mut touched_min = bw;
         let mut touched_max = 0usize;
-        for edge in edges {
-            if y < edge.min_y - half || y > edge.max_y + half {
-                continue;
-            }
+        for &idx in &active {
+            let edge = &edges[idx];
             let x0 = ((edge.min_x - half).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
             let x1 = ((edge.max_x + half).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
             if x0 >= x1 {
@@ -1130,6 +1144,7 @@ fn build_path_mask_edges(rings: &[Vec<(f64, f64)>]) -> Vec<PolyMaskEdge> {
             j = i;
         }
     }
+    edges.sort_unstable_by(|a, b| a.min_y.total_cmp(&b.min_y));
     edges
 }
 
@@ -1153,7 +1168,16 @@ fn rasterize_path_band(
     let half_sq = half * half;
     let inside_u8: u8 = if invert { 0 } else { 255 };
     let outside_u8: u8 = if invert { 255 } else { 0 };
-    let mut crossings: Vec<(f64, i32)> = Vec::with_capacity(edges.len());
+    let pad = half;
+    let mut crossings: Vec<(f64, i32)> = Vec::with_capacity(64);
+    let mut active: Vec<usize> = Vec::with_capacity(64);
+    let first_y = y_start as f64;
+    let mut next_edge = edges.partition_point(|e| e.min_y - pad <= first_y);
+    for (idx, e) in edges[..next_edge].iter().enumerate() {
+        if e.max_y + pad >= first_y {
+            active.push(idx);
+        }
+    }
     let mut min_dist_sq: Vec<f64> = if half > 0.0 {
         vec![half_sq; bw]
     } else {
@@ -1164,9 +1188,18 @@ fn rasterize_path_band(
         let y = (y_start + rel_y as i32) as f64;
         let row = &mut out[rel_y * bw..(rel_y + 1) * bw];
 
+        while next_edge < edges.len() && edges[next_edge].min_y - pad <= y {
+            if edges[next_edge].max_y + pad >= y {
+                active.push(next_edge);
+            }
+            next_edge += 1;
+        }
+        active.retain(|&idx| edges[idx].max_y + pad >= y);
+
         // 1. 收集当前扫描线的射线交点与环绕增量并排序
         crossings.clear();
-        for edge in edges {
+        for &idx in &active {
+            let edge = &edges[idx];
             let yi = edge.by;
             let yj = edge.ay;
             if (yi > y) != (yj > y) {
@@ -1204,10 +1237,8 @@ fn rasterize_path_band(
         }
 
         if half <= 0.0 {
-            for edge in edges {
-                if y < edge.min_y || y > edge.max_y {
-                    continue;
-                }
+            for &idx in &active {
+                let edge = &edges[idx];
                 let x0 = (edge.min_x.floor() as i32 - ux0).clamp(0, bw as i32) as usize;
                 let x1 = (edge.max_x.ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
                 for (offset, cell) in row[x0..x1].iter_mut().enumerate() {
@@ -1222,10 +1253,8 @@ fn rasterize_path_band(
 
         let mut touched_min = bw;
         let mut touched_max = 0usize;
-        for edge in edges {
-            if y < edge.min_y - half || y > edge.max_y + half {
-                continue;
-            }
+        for &idx in &active {
+            let edge = &edges[idx];
             let x0 = ((edge.min_x - half).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
             let x1 = ((edge.max_x + half).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
             if x0 >= x1 {

@@ -362,6 +362,54 @@ pub fn polygon_coverage_clipped(points: &[(f64, f64)], supersample: u32, clip: &
     polygon_coverage_clipped_impl(points, supersample, clip, false)
 }
 
+#[derive(Clone, Copy)]
+struct ScanEdge {
+    y_min: f64,
+    y_max: f64,
+    xi: f64,
+    yi: f64,
+    dx: f64,
+    dy: f64,
+    dir: i32,
+}
+
+fn build_scan_edges_from_rings(
+    rings: &[&[(f64, f64)]],
+    clip_y0: f64,
+    clip_y1: f64,
+) -> Vec<ScanEdge> {
+    let cap: usize = rings.iter().map(|r| r.len()).sum();
+    let mut edges = Vec::with_capacity(cap);
+    for &points in rings {
+        let count = points.len();
+        if count == 0 {
+            continue;
+        }
+        let mut j = count - 1;
+        for i in 0..count {
+            let (xi, yi) = points[i];
+            let (xj, yj) = points[j];
+            if yi != yj {
+                let (y_min, y_max, dir) = if yj > yi { (yi, yj, 1) } else { (yj, yi, -1) };
+                if y_max > clip_y0 && y_min < clip_y1 {
+                    edges.push(ScanEdge {
+                        y_min,
+                        y_max,
+                        xi,
+                        yi,
+                        dx: xj - xi,
+                        dy: yj - yi,
+                        dir,
+                    });
+                }
+            }
+            j = i;
+        }
+    }
+    edges.sort_unstable_by(|a, b| a.y_min.total_cmp(&b.y_min));
+    edges
+}
+
 /// **★ `polygon_coverage_clipped` 的参数化实现 ✗ ★**（**第 676 轮 ✓）
 #[must_use]
 pub fn polygon_coverage_clipped_impl(
@@ -427,14 +475,41 @@ pub fn polygon_coverage_clipped_impl(
         let ss_f = ss as f32;
         let x0_f = x0 as f64;
         let y0_f = y0 as f64;
+        let y1_f = y1 as f64;
         let offs_ref = offs.as_slice();
+        let edges = build_scan_edges_from_rings(&[points], y0_f, y1_f);
+        let edges_ref = edges.as_slice();
         let render_band = |py_start: usize, band: &mut [f32]| {
             let mut thresholds: Vec<f64> = Vec::with_capacity(32);
+            let mut active: Vec<ScanEdge> = Vec::with_capacity(32);
+            let first_y = y0_f + py_start as f64 + offs_ref[0];
+            let mut next_edge = edges_ref.partition_point(|e| e.y_min <= first_y);
+            for e in &edges_ref[..next_edge] {
+                if e.y_max > first_y {
+                    active.push(*e);
+                }
+            }
             for (ry_idx, row) in band.chunks_exact_mut(wu).enumerate() {
                 let py = py_start + ry_idx;
                 let row_y = y0_f + py as f64;
                 for &off_y in offs_ref {
-                    edge_thresholds_at_into(row_y + off_y, points, &mut thresholds);
+                    let y = row_y + off_y;
+                    while next_edge < edges_ref.len() && edges_ref[next_edge].y_min <= y {
+                        let e = edges_ref[next_edge];
+                        if e.y_max > y {
+                            active.push(e);
+                        }
+                        next_edge += 1;
+                    }
+                    active.retain(|e| e.y_max > y);
+                    thresholds.clear();
+                    for e in &active {
+                        let t = (y - e.yi) / e.dy;
+                        thresholds.push(e.xi + t * e.dx);
+                    }
+                    thresholds.sort_unstable_by(|a, b| {
+                        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+                    });
                     let tlen = thresholds.len();
                     if tlen == 0 {
                         continue;
@@ -579,27 +654,6 @@ fn inside_from_thresholds(x: f64, thresholds: &[f64]) -> bool {
     (thresholds.len() - first_greater) % 2 == 1
 }
 
-fn signed_thresholds_at_into(y: f64, rings: &[&[(f64, f64)]], out: &mut Vec<(f64, i32)>) {
-    out.clear();
-    for points in rings {
-        let count = points.len();
-        if count == 0 {
-            continue;
-        }
-        let mut j = count - 1;
-        for i in 0..count {
-            let (xi, yi) = points[i];
-            let (xj, yj) = points[j];
-            if (yi > y) != (yj > y) {
-                let t = (y - yi) / (yj - yi);
-                out.push((xi + t * (xj - xi), if yj > yi { 1 } else { -1 }));
-            }
-            j = i;
-        }
-    }
-    out.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-}
-
 /// 多环覆盖率（path 形状填充专用，曲线/路径一期 §4.4）。
 #[must_use]
 pub fn rings_coverage_clipped(
@@ -649,16 +703,43 @@ pub fn rings_coverage_clipped(
     let mut data = vec![0.0f32; wu * hu];
     let x0_f = x0 as f64;
     let y0_f = y0 as f64;
+    let y1_f = y1 as f64;
     let offs_ref = offs.as_slice();
     let is_even_odd = matches!(rule, crate::path::FillRule::EvenOdd);
+    let edges = build_scan_edges_from_rings(rings, y0_f, y1_f);
+    let edges_ref = edges.as_slice();
 
     let render_band = |py_start: usize, band: &mut [f32]| {
         let mut thresholds: Vec<(f64, i32)> = Vec::with_capacity(64);
+        let mut active: Vec<ScanEdge> = Vec::with_capacity(64);
+        let first_y = y0_f + py_start as f64 + offs_ref[0];
+        let mut next_edge = edges_ref.partition_point(|e| e.y_min <= first_y);
+        for e in &edges_ref[..next_edge] {
+            if e.y_max > first_y {
+                active.push(*e);
+            }
+        }
         for (ry_idx, row) in band.chunks_exact_mut(wu).enumerate() {
             let py = py_start + ry_idx;
             let row_y = y0_f + py as f64;
             for &off_y in offs_ref {
-                signed_thresholds_at_into(row_y + off_y, rings, &mut thresholds);
+                let y = row_y + off_y;
+                while next_edge < edges_ref.len() && edges_ref[next_edge].y_min <= y {
+                    let e = edges_ref[next_edge];
+                    if e.y_max > y {
+                        active.push(e);
+                    }
+                    next_edge += 1;
+                }
+                active.retain(|e| e.y_max > y);
+                thresholds.clear();
+                for e in &active {
+                    let t = (y - e.yi) / e.dy;
+                    thresholds.push((e.xi + t * e.dx, e.dir));
+                }
+                thresholds.sort_unstable_by(|a, b| {
+                    a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+                });
                 let tlen = thresholds.len();
                 if tlen == 0 {
                     continue;
