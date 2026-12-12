@@ -5,13 +5,6 @@ use crate::buffer::Buffer;
 use crate::color::srgb_decode_extended_fast;
 use crate::color::{linear_to_srgb, srgb_to_linear, SRGB_ENCODE_LUT_SIZE};
 
-#[inline(always)]
-fn eval_lut_4097(lut: &[f32; SRGB_ENCODE_LUT_SIZE], v: f32) -> f32 {
-    let scaled = v * (SRGB_ENCODE_LUT_SIZE - 1) as f32;
-    let idx = (scaled as usize).min(SRGB_ENCODE_LUT_SIZE - 2);
-    let frac = scaled - idx as f32;
-    lut[idx] + (lut[idx + 1] - lut[idx]) * frac
-}
 use crate::prng::Prng;
 use serde_json::Value;
 
@@ -419,25 +412,6 @@ impl FilterKind {
     }
 }
 
-fn bw_output(input: [f32; 3], gray: f32, tint: Option<[f32; 3]>, amount: f32) -> [f32; 3] {
-    let bw = match tint {
-        Some(tint) => [
-            (gray * tint[0]).clamp(0.0, 1.0),
-            (gray * tint[1]).clamp(0.0, 1.0),
-            (gray * tint[2]).clamp(0.0, 1.0),
-        ],
-        None => {
-            let gray = gray.clamp(0.0, 1.0);
-            [gray, gray, gray]
-        }
-    };
-    let mut out = input;
-    for i in 0..3 {
-        out[i] = input[i] * (1.0 - amount) + bw[i] * amount;
-    }
-    out
-}
-
 /// **8 色档黑白混合**（D2-2b）：在现行 RGB 三权灰度上，再按色相档权重缩放。
 pub fn black_and_white_with_ranges(
     buffer: &mut Buffer,
@@ -468,10 +442,9 @@ pub fn black_and_white(
     if amount <= 0.0 {
         return;
     }
-    for_each_straight_color(buffer, |color| {
-        let input = *color;
-        let gray = weights[0] * color[0] + weights[1] * color[1] + weights[2] * color[2];
-        *color = bw_output(input, gray, tint, amount);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::black_and_white_row(band, weights, tint, amount);
     });
 }
 
@@ -485,24 +458,22 @@ pub fn channel_mixer(buffer: &mut Buffer, matrix: [[f32; 3]; 3], constants: [f32
 
 /// **渐变映射**：以线性 Rec709 明度为横坐标，在 `stops`（[位置, 颜色]，位置 0..1）
 pub fn gradient_map(buffer: &mut Buffer, stops: &[(f32, [f32; 3])]) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     const LUT_N: usize = 1025;
     let fallback = [(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])];
     let stops: &[(f32, [f32; 3])] = if stops.len() >= 2 { stops } else { &fallback };
-    let lut: [[f32; 3]; LUT_N] =
-        std::array::from_fn(|i| gradient_sample(stops, i as f32 * (1.0 / (LUT_N - 1) as f32)));
-    for_each_straight_color(buffer, |color| {
-        let luma = (LUMA[0] * color[0] + LUMA[1] * color[1] + LUMA[2] * color[2]).clamp(0.0, 1.0);
-        let scaled = luma * (LUT_N - 1) as f32;
-        let idx = (scaled as usize).min(LUT_N - 2);
-        let frac = scaled - idx as f32;
-        let c0 = lut[idx];
-        let c1 = lut[idx + 1];
-        *color = [
-            c0[0] + (c1[0] - c0[0]) * frac,
-            c0[1] + (c1[1] - c0[1]) * frac,
-            c0[2] + (c1[2] - c0[2]) * frac,
-        ];
+    let mut lut_r = [0.0f32; LUT_N];
+    let mut lut_g = [0.0f32; LUT_N];
+    let mut lut_b = [0.0f32; LUT_N];
+    let inv = 1.0 / (LUT_N - 1) as f32;
+    for i in 0..LUT_N {
+        let c = gradient_sample(stops, i as f32 * inv);
+        lut_r[i] = c[0];
+        lut_g[i] = c[1];
+        lut_b[i] = c[2];
+    }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::gradient_map_row(band, &lut_r, &lut_g, &lut_b);
     });
 }
 
@@ -917,25 +888,16 @@ pub fn levels_channel(buffer: &mut Buffer, black: f32, white: f32, gamma: f32, c
     let white_linear = srgb_to_linear(white);
     let lut: [f32; SRGB_ENCODE_LUT_SIZE] =
         std::array::from_fn(|i| map_exact(i as f32 * (1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32)));
-    let map = |value: f32| {
-        if value <= black_linear {
-            0.0
-        } else if value >= white_linear {
-            1.0
-        } else {
-            eval_lut_4097(&lut, value)
-        }
+    let ch = match channel {
+        "r" => 0u8,
+        "g" => 1u8,
+        "b" => 2u8,
+        _ => 3u8,
     };
-    match channel {
-        "r" => for_each_straight_color(buffer, |color| color[0] = map(color[0])),
-        "g" => for_each_straight_color(buffer, |color| color[1] = map(color[1])),
-        "b" => for_each_straight_color(buffer, |color| color[2] = map(color[2])),
-        _ => for_each_straight_color(buffer, |color| {
-            color[0] = map(color[0]);
-            color[1] = map(color[1]);
-            color[2] = map(color[2]);
-        }),
-    }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::levels_row(band, &lut, black_linear, white_linear, ch);
+    });
 }
 
 /// 色阶（三通道同时）。
@@ -1062,15 +1024,9 @@ pub fn red_eye(buffer: &mut Buffer, strength: f32, threshold: f32) {
     if strength <= 0.0 {
         return;
     }
-    let inv_threshold = 1.0 / threshold;
-    for_each_straight_color(buffer, |color| {
-        let (r, g, b) = (color[0], color[1], color[2]);
-        let denom = g + b + 1e-4;
-        if r > threshold * denom {
-            let redness = r / denom;
-            let weight = ((redness - threshold) * inv_threshold).min(1.0);
-            color[0] = r + strength * weight * (g.max(b) - r);
-        }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::red_eye_row(band, strength, threshold);
     });
 }
 
@@ -1341,36 +1297,28 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
     let curve = MonotoneCurve::new(points);
     let lut: [f32; SRGB_ENCODE_LUT_SIZE] =
         std::array::from_fn(|i| curve.eval(i as f32 * (1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32)));
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     match channel {
-        "r" => {
-            for_each_straight_color(buffer, |c| c[0] = eval_lut_4097(&lut, c[0].clamp(0.0, 1.0)))
-        }
-        "g" => {
-            for_each_straight_color(buffer, |c| c[1] = eval_lut_4097(&lut, c[1].clamp(0.0, 1.0)))
-        }
-        "b" => {
-            for_each_straight_color(buffer, |c| c[2] = eval_lut_4097(&lut, c[2].clamp(0.0, 1.0)))
-        }
-        "l" => {
-            let (w, h) = (buffer.width() as usize, buffer.height() as usize);
-            parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
-                crate::simd::curves_l_row(band, &lut);
-            });
-        }
-        "h" => {
-            let (w, h) = (buffer.width() as usize, buffer.height() as usize);
-            parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
-                crate::simd::curves_hs_row(band, &lut, true);
-            });
-        }
-        "s" => {
-            let (w, h) = (buffer.width() as usize, buffer.height() as usize);
-            parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
-                crate::simd::curves_hs_row(band, &lut, false);
-            });
-        }
-        _ => for_each_straight_color(buffer, |c| {
-            *c = crate::simd::eval_lut_4097_rgb(&lut, *c);
+        "r" => parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+            crate::simd::curves_rgb_row(band, &lut, 0);
+        }),
+        "g" => parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+            crate::simd::curves_rgb_row(band, &lut, 1);
+        }),
+        "b" => parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+            crate::simd::curves_rgb_row(band, &lut, 2);
+        }),
+        "l" => parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+            crate::simd::curves_l_row(band, &lut);
+        }),
+        "h" => parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+            crate::simd::curves_hs_row(band, &lut, true);
+        }),
+        "s" => parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+            crate::simd::curves_hs_row(band, &lut, false);
+        }),
+        _ => parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+            crate::simd::curves_rgb_row(band, &lut, 3);
         }),
     }
 }
@@ -1757,16 +1705,7 @@ pub fn edge_detect(buffer: &mut Buffer, strength: f32) {
     luma.resize(w * h, 0.0);
     let src_px = buffer.pixels();
     let extract_luma = |px_band: &[f32], out_band: &mut [f32]| {
-        for (p, dst) in px_band.chunks_exact(4).zip(out_band.iter_mut()) {
-            let a = p[3];
-            *dst = if a == 1.0 {
-                0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
-            } else if a > 0.0 {
-                (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / a
-            } else {
-                0.0
-            };
-        }
+        crate::simd::extract_linear_luma_row(px_band, out_band);
     };
     #[allow(unused_mut, unused_assignments)]
     let mut did_par = false;
@@ -1840,25 +1779,10 @@ pub fn edge_detect(buffer: &mut Buffer, strength: f32) {
                 row[1] = v;
                 row[2] = v;
             }
-            // Interior 1..w-1 (no clamping, bounds-check-free windows)
+            // Interior 1..w-1 (SIMD Sobel)
             if w > 2 {
-                let rm = &row_m[..w];
-                let rc = &row_c[..w];
-                let rp = &row_p[..w];
                 let mid_dst = &mut row[4..(w - 1) * 4];
-                for (((wm, wc), wp), px) in rm
-                    .windows(3)
-                    .zip(rc.windows(3))
-                    .zip(rp.windows(3))
-                    .zip(mid_dst.chunks_exact_mut(4))
-                {
-                    let gx = -wm[0] + wm[2] - 2.0 * wc[0] + 2.0 * wc[2] - wp[0] + wp[2];
-                    let gy = -wm[0] - 2.0 * wm[1] - wm[2] + wp[0] + 2.0 * wp[1] + wp[2];
-                    let v = ((gx * gx + gy * gy).sqrt() * strength).clamp(0.0, 1.0) * px[3];
-                    px[0] = v;
-                    px[1] = v;
-                    px[2] = v;
-                }
+                crate::simd::edge_detect_sobel_row(row_m, row_c, row_p, mid_dst, strength);
             }
             // Right border x = w - 1
             {
@@ -3432,7 +3356,24 @@ fn guided_detail_adjust(
     }
     let (wu, hu) = (w as usize, h as usize);
     let n = wu * hu;
-    let mut luma = vec![0.0f32; n];
+    thread_local! {
+        static GUIDED_DETAIL_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut scratch = GUIDED_DETAIL_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    scratch.resize(n * 2, 0.0);
+    struct GuidedDetailScratchGuard(Vec<f32>);
+    impl Drop for GuidedDetailScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                GUIDED_DETAIL_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let mut scratch_guard = GuidedDetailScratchGuard(scratch);
+    let (luma, base) = scratch_guard.0.split_at_mut(n);
+
     let extract_luma = |src: &[f32], dst: &mut [f32]| {
         crate::simd::extract_srgb_luma_row(src, dst);
     };
@@ -3446,7 +3387,7 @@ fn guided_detail_adjust(
                 let bands = crate::rows::split_bands(h, workers);
                 if bands.len() > 1 {
                     let src_all = buffer.pixels();
-                    let mut rest = luma.as_mut_slice();
+                    let mut rest = &mut *luma;
                     let mut jobs = Vec::with_capacity(bands.len());
                     for &(y0, band_rows) in &bands {
                         let count = band_rows as usize * wu;
@@ -3472,41 +3413,24 @@ fn guided_detail_adjust(
         };
     }
     if !did_parallel_luma {
-        extract_luma(buffer.pixels(), &mut luma);
+        extract_luma(buffer.pixels(), luma);
     }
 
-    let mut base = luma.clone();
-    guided_filter_self(&mut base, w, h, radius, epsilon);
+    base.copy_from_slice(luma);
+    guided_filter_self(base, w, h, radius, epsilon);
 
-    let luma_ref = luma.as_slice();
-    let base_ref = base.as_slice();
+    let luma_ref: &[f32] = luma;
+    let base_ref: &[f32] = base;
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         let start = y0 * wu;
-        for (i, px) in band.chunks_exact_mut(4).enumerate() {
-            let alpha = px[3];
-            if alpha <= 0.0 {
-                continue;
-            }
-            let idx = start + i;
-            let l = luma_ref[idx];
-            if l <= 0.0 {
-                continue;
-            }
-            let weight = if midtone_weighted {
-                let centered = 2.0 * l.clamp(0.0, 1.0) - 1.0;
-                (1.0 - centered * centered).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let new_luma = l + amount * (l - base_ref[idx]) * weight;
-            let scale = (new_luma / l).max(0.0);
-            if (scale - 1.0).abs() <= 1e-6 {
-                continue;
-            }
-            px[0] *= scale;
-            px[1] *= scale;
-            px[2] *= scale;
-        }
+        let count = band.len() / 4;
+        crate::simd::guided_detail_apply_row(
+            band,
+            &luma_ref[start..start + count],
+            &base_ref[start..start + count],
+            amount,
+            midtone_weighted,
+        );
     });
 }
 
