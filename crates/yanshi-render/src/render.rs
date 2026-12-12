@@ -4613,8 +4613,6 @@ impl Renderer {
                     let width_f = width as f64;
                     let height_f = height as f64;
                     let src_w_usize = source_width as usize;
-                    let src_w_max = source_width as i64 - 1;
-                    let src_h_max = source_height as i64 - 1;
                     let dst_row_len = width as usize * 4;
                     let points_ref = points.as_slice();
                     let clip_ref = liquify_clip.as_ref();
@@ -4676,6 +4674,37 @@ impl Renderer {
                                         .min(end_x);
                                     let dst_row =
                                         &mut dst_band[ry * dst_row_len..(ry + 1) * dst_row_len];
+                                    if clip_ref.is_none() {
+                                        let mode_u8 = match kind {
+                                            LiquifyKind::Push => 0,
+                                            LiquifyKind::Pinch => 1,
+                                            LiquifyKind::Twirl => 2,
+                                        };
+                                        let params = crate::simd::LiquifyRowParams {
+                                            mode: mode_u8,
+                                            x_lo: x_lo as usize,
+                                            x_hi: x_hi as usize,
+                                            origin_x_f,
+                                            step_f,
+                                            inv_step,
+                                            document_y,
+                                            r2,
+                                            inv_r,
+                                            clamped_strength,
+                                            push_x,
+                                            push_y,
+                                            src_origin_x_f,
+                                            src_origin_y_f,
+                                            width_f,
+                                            height_f,
+                                            src_w: src_w_usize,
+                                            src_h: source_height as usize,
+                                        };
+                                        crate::simd::liquify_row_unclipped(
+                                            dst_row, src_pixels, &row_pts, &params,
+                                        );
+                                        continue;
+                                    }
                                     let pre_row_off = (rel_y_start + ry) * span_w;
                                     for x in x_lo..x_hi {
                                         let document_x = origin_x_f + x as f64 * step_f;
@@ -4693,8 +4722,7 @@ impl Renderer {
                                             match kind {
                                                 LiquifyKind::Twirl => {
                                                     let angle = clamped_strength * falloff;
-                                                    let (sin, cos) =
-                                                        (libm::sin(angle), libm::cos(angle));
+                                                    let (sin, cos) = libm::sincos(angle);
                                                     let rotated_x = dx * cos - dy * sin;
                                                     let rotated_y = dx * sin + dy * cos;
                                                     shift_x += dx - rotated_x;
@@ -4725,28 +4753,13 @@ impl Renderer {
                                         {
                                             continue;
                                         }
-                                        let x0 = sample_x.floor();
-                                        let y0 = sample_y.floor();
-                                        let fx = (sample_x - x0) as f32;
-                                        let fy = (sample_y - y0) as f32;
-                                        let x0i = (x0 as i64).clamp(0, src_w_max) as usize;
-                                        let y0i = (y0 as i64).clamp(0, src_h_max) as usize;
-                                        let x1i = (x0 as i64 + 1).clamp(0, src_w_max) as usize;
-                                        let y1i = (y0 as i64 + 1).clamp(0, src_h_max) as usize;
-                                        let i00 = (y0i * src_w_usize + x0i) * 4;
-                                        let i10 = (y0i * src_w_usize + x1i) * 4;
-                                        let i01 = (y1i * src_w_usize + x0i) * 4;
-                                        let i11 = (y1i * src_w_usize + x1i) * 4;
-                                        let p00 = &src_pixels[i00..i00 + 4];
-                                        let p10 = &src_pixels[i10..i10 + 4];
-                                        let p01 = &src_pixels[i01..i01 + 4];
-                                        let p11 = &src_pixels[i11..i11 + 4];
-                                        let mut out = [0.0f32; 4];
-                                        for c in 0..4 {
-                                            let top = p00[c] + (p10[c] - p00[c]) * fx;
-                                            let bottom = p01[c] + (p11[c] - p01[c]) * fx;
-                                            out[c] = top + (bottom - top) * fy;
-                                        }
+                                        let mut out = crate::simd::sample_bilinear_rgba(
+                                            src_pixels,
+                                            src_w_usize,
+                                            source_height as usize,
+                                            sample_x,
+                                            sample_y,
+                                        );
                                         if let (Some(clip), Some(pre)) = (clip_ref, pre_ref) {
                                             let coverage = clip
                                                 .coverage(document_x + 0.5, document_y + 0.5)

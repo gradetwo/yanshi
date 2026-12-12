@@ -15,6 +15,15 @@ fn has_avx2() -> bool {
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
+fn has_avx2_fma() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
 fn has_f16c() -> bool {
     static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HAS.get_or_init(|| {
@@ -12438,6 +12447,557 @@ unsafe fn stats_scan_batch8_avx2(
     })
 }
 
+/// Parameters for [`liquify_row_unclipped`].
+#[derive(Clone, Copy)]
+pub struct LiquifyRowParams {
+    /// 0 = Push, 1 = Pinch, 2 = Twirl.
+    pub mode: u8,
+    /// First pixel X index (inclusive).
+    pub x_lo: usize,
+    /// Last pixel X index (exclusive).
+    pub x_hi: usize,
+    /// Document X origin of the destination buffer.
+    pub origin_x_f: f64,
+    /// Document coordinate step per buffer pixel.
+    pub step_f: f64,
+    /// Reciprocal of `step_f`.
+    pub inv_step: f64,
+    /// Document Y coordinate of the current row.
+    pub document_y: f64,
+    /// Squared brush radius.
+    pub r2: f64,
+    /// Reciprocal of brush radius.
+    pub inv_r: f64,
+    /// Clamped liquify strength.
+    pub clamped_strength: f64,
+    /// Pre-scaled push shift along X.
+    pub push_x: f64,
+    /// Pre-scaled push shift along Y.
+    pub push_y: f64,
+    /// Document X origin of the source snapshot.
+    pub src_origin_x_f: f64,
+    /// Document Y origin of the source snapshot.
+    pub src_origin_y_f: f64,
+    /// Destination buffer width as `f64`.
+    pub width_f: f64,
+    /// Destination buffer height as `f64`.
+    pub height_f: f64,
+    /// Source snapshot width in pixels.
+    pub src_w: usize,
+    /// Source snapshot height in pixels.
+    pub src_h: usize,
+}
+
+/// Bilinear RGBA sample from `src_pixels` (`src_w * src_h * 4` floats) with clamped edges.
+#[inline]
+pub fn sample_bilinear_rgba(
+    src_pixels: &[f32],
+    src_w: usize,
+    src_h: usize,
+    sample_x: f64,
+    sample_y: f64,
+) -> [f32; 4] {
+    let x0 = sample_x.floor();
+    let y0 = sample_y.floor();
+    let fx = (sample_x - x0) as f32;
+    let fy = (sample_y - y0) as f32;
+    let src_w_max = src_w as i64 - 1;
+    let src_h_max = src_h as i64 - 1;
+    let x0i = (x0 as i64).clamp(0, src_w_max) as usize;
+    let y0i = (y0 as i64).clamp(0, src_h_max) as usize;
+    let x1i = (x0 as i64 + 1).clamp(0, src_w_max) as usize;
+    let y1i = (y0 as i64 + 1).clamp(0, src_h_max) as usize;
+    let i00 = (y0i * src_w + x0i) * 4;
+    let i10 = (y0i * src_w + x1i) * 4;
+    let i01 = (y1i * src_w + x0i) * 4;
+    let i11 = (y1i * src_w + x1i) * 4;
+    #[cfg(target_arch = "x86_64")]
+    {
+        debug_assert!(i11 + 4 <= src_pixels.len());
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; indices are clamped within `src_w * src_h`.
+        unsafe {
+            let ptr = src_pixels.as_ptr();
+            let p00 = _mm_loadu_ps(ptr.add(i00));
+            let p10 = _mm_loadu_ps(ptr.add(i10));
+            let p01 = _mm_loadu_ps(ptr.add(i01));
+            let p11 = _mm_loadu_ps(ptr.add(i11));
+            let vfx = _mm_set1_ps(fx);
+            let vfy = _mm_set1_ps(fy);
+            let top = _mm_add_ps(p00, _mm_mul_ps(_mm_sub_ps(p10, p00), vfx));
+            let bot = _mm_add_ps(p01, _mm_mul_ps(_mm_sub_ps(p11, p01), vfx));
+            let res = _mm_add_ps(top, _mm_mul_ps(_mm_sub_ps(bot, top), vfy));
+            let mut out = [0.0f32; 4];
+            _mm_storeu_ps(out.as_mut_ptr(), res);
+            return out;
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let p00 = &src_pixels[i00..i00 + 4];
+        let p10 = &src_pixels[i10..i10 + 4];
+        let p01 = &src_pixels[i01..i01 + 4];
+        let p11 = &src_pixels[i11..i11 + 4];
+        let mut out = [0.0f32; 4];
+        for c in 0..4 {
+            let top = p00[c] + (p10[c] - p00[c]) * fx;
+            let bottom = p01[c] + (p11[c] - p01[c]) * fx;
+            out[c] = top + (bottom - top) * fy;
+        }
+        out
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn liquify_row_unclipped_avx2(
+    dst_row: &mut [f32],
+    src_pixels: &[f32],
+    row_pts: &[(f64, f64, f64)],
+    p: &LiquifyRowParams,
+) {
+    use std::arch::x86_64::*;
+
+    let src_ptr = src_pixels.as_ptr();
+    let dst_ptr = dst_row.as_mut_ptr();
+    let src_w = p.src_w;
+    let src_w_max = p.src_w as i64 - 1;
+    let src_h_max = p.src_h as i64 - 1;
+    let v_r2 = _mm256_set1_pd(p.r2);
+    let v_inv_r = _mm256_set1_pd(p.inv_r);
+    let v_one = _mm256_set1_pd(1.0);
+    let v_two = _mm256_set1_pd(2.0);
+    let v_three = _mm256_set1_pd(3.0);
+    let v_step = _mm256_set1_pd(p.step_f);
+    let v_origin_x = _mm256_set1_pd(p.origin_x_f);
+    let v_lanes = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+    let v_strength = _mm256_set1_pd(p.clamped_strength);
+    let v_push_x = _mm256_set1_pd(p.push_x);
+    let v_push_y = _mm256_set1_pd(p.push_y);
+
+    let mut x = p.x_lo;
+    let x_hi = p.x_hi;
+    while x + 4 <= x_hi {
+        let v_x = _mm256_add_pd(_mm256_set1_pd(x as f64), v_lanes);
+        let v_doc_x = _mm256_fmadd_pd(v_x, v_step, v_origin_x);
+        let mut sx_arr = [0.0f64; 4];
+        let mut sy_arr = [0.0f64; 4];
+
+        match p.mode {
+            0 => {
+                let mut v_sx = _mm256_setzero_pd();
+                let mut v_sy = _mm256_setzero_pd();
+                for &(px, _dy, dy2) in row_pts {
+                    let v_dx = _mm256_sub_pd(v_doc_x, _mm256_set1_pd(px));
+                    let v_d2 = _mm256_fmadd_pd(v_dx, v_dx, _mm256_set1_pd(dy2));
+                    let v_mask = _mm256_cmp_pd(v_d2, v_r2, _CMP_LT_OQ);
+                    if _mm256_movemask_pd(v_mask) == 0 {
+                        continue;
+                    }
+                    let v_dist = _mm256_sqrt_pd(v_d2);
+                    let v_t = _mm256_fnmadd_pd(v_dist, v_inv_r, v_one);
+                    let v_t2 = _mm256_mul_pd(v_t, v_t);
+                    let v_falloff = _mm256_and_pd(
+                        v_mask,
+                        _mm256_mul_pd(v_t2, _mm256_fnmadd_pd(v_two, v_t, v_three)),
+                    );
+                    v_sx = _mm256_fmadd_pd(v_push_x, v_falloff, v_sx);
+                    v_sy = _mm256_fmadd_pd(v_push_y, v_falloff, v_sy);
+                }
+                _mm256_storeu_pd(sx_arr.as_mut_ptr(), v_sx);
+                _mm256_storeu_pd(sy_arr.as_mut_ptr(), v_sy);
+            }
+            1 => {
+                let mut v_sx = _mm256_setzero_pd();
+                let mut v_sy = _mm256_setzero_pd();
+                for &(px, dy, dy2) in row_pts {
+                    let v_dx = _mm256_sub_pd(v_doc_x, _mm256_set1_pd(px));
+                    let v_d2 = _mm256_fmadd_pd(v_dx, v_dx, _mm256_set1_pd(dy2));
+                    let v_mask = _mm256_cmp_pd(v_d2, v_r2, _CMP_LT_OQ);
+                    if _mm256_movemask_pd(v_mask) == 0 {
+                        continue;
+                    }
+                    let v_dist = _mm256_sqrt_pd(v_d2);
+                    let v_t = _mm256_fnmadd_pd(v_dist, v_inv_r, v_one);
+                    let v_t2 = _mm256_mul_pd(v_t, v_t);
+                    let v_falloff = _mm256_and_pd(
+                        v_mask,
+                        _mm256_mul_pd(v_t2, _mm256_fnmadd_pd(v_two, v_t, v_three)),
+                    );
+                    let v_scale = _mm256_mul_pd(v_strength, v_falloff);
+                    v_sx = _mm256_fnmadd_pd(v_dx, v_scale, v_sx);
+                    v_sy = _mm256_fnmadd_pd(_mm256_set1_pd(dy), v_scale, v_sy);
+                }
+                _mm256_storeu_pd(sx_arr.as_mut_ptr(), v_sx);
+                _mm256_storeu_pd(sy_arr.as_mut_ptr(), v_sy);
+            }
+            _ => {
+                for &(px, dy, dy2) in row_pts {
+                    let v_dx = _mm256_sub_pd(v_doc_x, _mm256_set1_pd(px));
+                    let v_d2 = _mm256_fmadd_pd(v_dx, v_dx, _mm256_set1_pd(dy2));
+                    let v_mask = _mm256_cmp_pd(v_d2, v_r2, _CMP_LT_OQ);
+                    let m = _mm256_movemask_pd(v_mask);
+                    if m == 0 {
+                        continue;
+                    }
+                    let v_dist = _mm256_sqrt_pd(v_d2);
+                    let v_t = _mm256_fnmadd_pd(v_dist, v_inv_r, v_one);
+                    let v_t2 = _mm256_mul_pd(v_t, v_t);
+                    let v_falloff = _mm256_mul_pd(v_t2, _mm256_fnmadd_pd(v_two, v_t, v_three));
+                    let v_angle = _mm256_mul_pd(v_strength, v_falloff);
+                    let mut ang_arr = [0.0f64; 4];
+                    let mut dx_arr = [0.0f64; 4];
+                    _mm256_storeu_pd(ang_arr.as_mut_ptr(), v_angle);
+                    _mm256_storeu_pd(dx_arr.as_mut_ptr(), v_dx);
+                    for k in 0..4 {
+                        if (m & (1 << k)) != 0 {
+                            let (sin, cos) = libm::sincos(ang_arr[k]);
+                            let dx = dx_arr[k];
+                            let rotated_x = dx * cos - dy * sin;
+                            let rotated_y = dx * sin + dy * cos;
+                            sx_arr[k] += dx - rotated_x;
+                            sy_arr[k] += dy - rotated_y;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut doc_x_arr = [0.0f64; 4];
+        _mm256_storeu_pd(doc_x_arr.as_mut_ptr(), v_doc_x);
+        for k in 0..4 {
+            let shift_x = sx_arr[k];
+            let shift_y = sy_arr[k];
+            if shift_x == 0.0 && shift_y == 0.0 {
+                continue;
+            }
+            let sample_x = (doc_x_arr[k] - shift_x - p.src_origin_x_f) * p.inv_step;
+            let sample_y = (p.document_y - shift_y - p.src_origin_y_f) * p.inv_step;
+            if sample_x < -1.0 || sample_y < -1.0 || sample_x > p.width_f || sample_y > p.height_f {
+                continue;
+            }
+            let x0 = sample_x.floor();
+            let y0 = sample_y.floor();
+            let fx = (sample_x - x0) as f32;
+            let fy = (sample_y - y0) as f32;
+            let x0i = (x0 as i64).clamp(0, src_w_max) as usize;
+            let y0i = (y0 as i64).clamp(0, src_h_max) as usize;
+            let x1i = (x0 as i64 + 1).clamp(0, src_w_max) as usize;
+            let y1i = (y0 as i64 + 1).clamp(0, src_h_max) as usize;
+            let p00 = _mm_loadu_ps(src_ptr.add((y0i * src_w + x0i) * 4));
+            let p10 = _mm_loadu_ps(src_ptr.add((y0i * src_w + x1i) * 4));
+            let p01 = _mm_loadu_ps(src_ptr.add((y1i * src_w + x0i) * 4));
+            let p11 = _mm_loadu_ps(src_ptr.add((y1i * src_w + x1i) * 4));
+            let vfx = _mm_set1_ps(fx);
+            let vfy = _mm_set1_ps(fy);
+            let top = _mm_fmadd_ps(_mm_sub_ps(p10, p00), vfx, p00);
+            let bot = _mm_fmadd_ps(_mm_sub_ps(p11, p01), vfx, p01);
+            let res = _mm_fmadd_ps(_mm_sub_ps(bot, top), vfy, top);
+            _mm_storeu_ps(dst_ptr.add((x + k) * 4), res);
+        }
+        x += 4;
+    }
+
+    if x < x_hi {
+        let mut tail = *p;
+        tail.x_lo = x;
+        liquify_row_unclipped_scalar(dst_row, src_pixels, row_pts, &tail);
+    }
+}
+
+fn liquify_row_unclipped_scalar(
+    dst_row: &mut [f32],
+    src_pixels: &[f32],
+    row_pts: &[(f64, f64, f64)],
+    p: &LiquifyRowParams,
+) {
+    for x in p.x_lo..p.x_hi {
+        let document_x = p.origin_x_f + x as f64 * p.step_f;
+        let mut shift_x = 0.0f64;
+        let mut shift_y = 0.0f64;
+        for &(px, dy, dy2) in row_pts {
+            let dx = document_x - px;
+            let d2 = dx * dx + dy2;
+            if d2 >= p.r2 {
+                continue;
+            }
+            let distance = d2.sqrt();
+            let t = 1.0 - distance * p.inv_r;
+            let falloff = t * t * (3.0 - 2.0 * t);
+            match p.mode {
+                2 => {
+                    let angle = p.clamped_strength * falloff;
+                    let (sin, cos) = libm::sincos(angle);
+                    let rotated_x = dx * cos - dy * sin;
+                    let rotated_y = dx * sin + dy * cos;
+                    shift_x += dx - rotated_x;
+                    shift_y += dy - rotated_y;
+                }
+                1 => {
+                    let scale = p.clamped_strength * falloff;
+                    shift_x -= dx * scale;
+                    shift_y -= dy * scale;
+                }
+                _ => {
+                    shift_x += p.push_x * falloff;
+                    shift_y += p.push_y * falloff;
+                }
+            }
+        }
+        if shift_x == 0.0 && shift_y == 0.0 {
+            continue;
+        }
+        let sample_x = (document_x - shift_x - p.src_origin_x_f) * p.inv_step;
+        let sample_y = (p.document_y - shift_y - p.src_origin_y_f) * p.inv_step;
+        if sample_x < -1.0 || sample_y < -1.0 || sample_x > p.width_f || sample_y > p.height_f {
+            continue;
+        }
+        let out = sample_bilinear_rgba(src_pixels, p.src_w, p.src_h, sample_x, sample_y);
+        let di = x * 4;
+        dst_row[di..di + 4].copy_from_slice(&out);
+    }
+}
+
+/// Evaluates an unclipped liquify row (`x_lo..x_hi`) using AVX2+FMA when available.
+pub fn liquify_row_unclipped(
+    dst_row: &mut [f32],
+    src_pixels: &[f32],
+    row_pts: &[(f64, f64, f64)],
+    p: &LiquifyRowParams,
+) {
+    debug_assert!(p.x_hi * 4 <= dst_row.len());
+    debug_assert!(p.src_w * p.src_h * 4 <= src_pixels.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2_fma() {
+            // SAFETY: runtime AVX2+FMA check passed; bounds checked by caller and assertions.
+            unsafe {
+                liquify_row_unclipped_avx2(dst_row, src_pixels, row_pts, p);
+            }
+            return;
+        }
+    }
+    liquify_row_unclipped_scalar(dst_row, src_pixels, row_pts, p);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn linear_gradient_mask_span_avx2(span: &mut [f32], t_start: f64, dt: f64, invert: bool) {
+    use std::arch::x86_64::*;
+
+    let pixels = span.len() / 4;
+    let ptr = span.as_mut_ptr();
+    let v_zero = _mm256_setzero_pd();
+    let v_one = _mm256_set1_pd(1.0);
+    let v_two = _mm256_set1_pd(2.0);
+    let v_three = _mm256_set1_pd(3.0);
+    let v_t_start = _mm256_set1_pd(t_start);
+    let v_dt = _mm256_set1_pd(dt);
+    let v_lanes = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+
+    let mut x = 0usize;
+    while x + 4 <= pixels {
+        let v_x = _mm256_add_pd(_mm256_set1_pd(x as f64), v_lanes);
+        let v_t_raw = _mm256_fmadd_pd(v_x, v_dt, v_t_start);
+        let v_t = _mm256_min_pd(_mm256_max_pd(v_t_raw, v_zero), v_one);
+        let v_s = _mm256_mul_pd(
+            _mm256_mul_pd(v_t, v_t),
+            _mm256_fnmadd_pd(v_two, v_t, v_three),
+        );
+        let v_alpha_d = if invert {
+            v_s
+        } else {
+            _mm256_sub_pd(v_one, v_s)
+        };
+        let v_a4 = _mm256_cvtpd_ps(v_alpha_d);
+        let a0 = _mm_shuffle_ps(v_a4, v_a4, 0x00);
+        let a1 = _mm_shuffle_ps(v_a4, v_a4, 0x55);
+        let a2 = _mm_shuffle_ps(v_a4, v_a4, 0xAA);
+        let a3 = _mm_shuffle_ps(v_a4, v_a4, 0xFF);
+        let mul01 = _mm256_set_m128(a1, a0);
+        let mul23 = _mm256_set_m128(a3, a2);
+        let p01 = _mm256_loadu_ps(ptr.add(x * 4));
+        let p23 = _mm256_loadu_ps(ptr.add(x * 4 + 8));
+        _mm256_storeu_ps(ptr.add(x * 4), _mm256_mul_ps(p01, mul01));
+        _mm256_storeu_ps(ptr.add(x * 4 + 8), _mm256_mul_ps(p23, mul23));
+        x += 4;
+    }
+    if x < pixels {
+        linear_gradient_mask_span_scalar(&mut span[x * 4..], t_start + x as f64 * dt, dt, invert);
+    }
+}
+
+fn linear_gradient_mask_span_scalar(span: &mut [f32], t_start: f64, dt: f64, invert: bool) {
+    let pixels = span.len() / 4;
+    for x in 0..pixels {
+        let t = (t_start + x as f64 * dt).clamp(0.0, 1.0);
+        let s = t * t * (3.0 - 2.0 * t);
+        let base = (1.0 - s) as f32;
+        let alpha = if invert { 1.0 - base } else { base }.clamp(0.0, 1.0);
+        let p = &mut span[x * 4..x * 4 + 4];
+        p[0] *= alpha;
+        p[1] *= alpha;
+        p[2] *= alpha;
+        p[3] *= alpha;
+    }
+}
+
+/// Applies a smoothstep linear-gradient selection mask across an RGBA `f32` span.
+pub fn linear_gradient_mask_span(span: &mut [f32], t_start: f64, dt: f64, invert: bool) {
+    debug_assert_eq!(span.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if span.len() >= 16 && has_avx2_fma() {
+            // SAFETY: runtime AVX2+FMA check passed; span length is a multiple of 4.
+            unsafe {
+                linear_gradient_mask_span_avx2(span, t_start, dt, invert);
+            }
+            return;
+        }
+    }
+    linear_gradient_mask_span_scalar(span, t_start, dt, invert);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn radial_gradient_mask_span_avx2(
+    span: &mut [f32],
+    nx_start: f64,
+    inv_a: f64,
+    ny2: f64,
+    inner: f64,
+    inner_sq: f64,
+    inv_f: f64,
+    invert: bool,
+) {
+    use std::arch::x86_64::*;
+
+    let pixels = span.len() / 4;
+    let ptr = span.as_mut_ptr();
+    let v_zero = _mm256_setzero_pd();
+    let v_one = _mm256_set1_pd(1.0);
+    let v_two = _mm256_set1_pd(2.0);
+    let v_three = _mm256_set1_pd(3.0);
+    let v_nx_start = _mm256_set1_pd(nx_start);
+    let v_inv_a = _mm256_set1_pd(inv_a);
+    let v_ny2 = _mm256_set1_pd(ny2);
+    let v_inner = _mm256_set1_pd(inner);
+    let v_inner_sq = _mm256_set1_pd(inner_sq);
+    let v_inv_f = _mm256_set1_pd(inv_f);
+    let v_lanes = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+    let hard_edge = inv_f == 0.0;
+
+    let mut x = 0usize;
+    while x + 4 <= pixels {
+        let v_x = _mm256_add_pd(_mm256_set1_pd(x as f64), v_lanes);
+        let v_nx = _mm256_fmadd_pd(v_x, v_inv_a, v_nx_start);
+        let v_d2 = _mm256_fmadd_pd(v_nx, v_nx, v_ny2);
+        let v_base = if hard_edge {
+            _mm256_and_pd(_mm256_cmp_pd(v_d2, v_inner_sq, _CMP_LE_OQ), v_one)
+        } else {
+            let v_d = _mm256_sqrt_pd(v_d2);
+            let v_u_raw = _mm256_mul_pd(_mm256_sub_pd(v_d, v_inner), v_inv_f);
+            let v_u = _mm256_min_pd(_mm256_max_pd(v_u_raw, v_zero), v_one);
+            let v_s = _mm256_mul_pd(
+                _mm256_mul_pd(v_u, v_u),
+                _mm256_fnmadd_pd(v_two, v_u, v_three),
+            );
+            _mm256_sub_pd(v_one, v_s)
+        };
+        let v_alpha_d = if invert {
+            _mm256_sub_pd(v_one, v_base)
+        } else {
+            v_base
+        };
+        let v_a4 = _mm256_cvtpd_ps(v_alpha_d);
+        let a0 = _mm_shuffle_ps(v_a4, v_a4, 0x00);
+        let a1 = _mm_shuffle_ps(v_a4, v_a4, 0x55);
+        let a2 = _mm_shuffle_ps(v_a4, v_a4, 0xAA);
+        let a3 = _mm_shuffle_ps(v_a4, v_a4, 0xFF);
+        let mul01 = _mm256_set_m128(a1, a0);
+        let mul23 = _mm256_set_m128(a3, a2);
+        let p01 = _mm256_loadu_ps(ptr.add(x * 4));
+        let p23 = _mm256_loadu_ps(ptr.add(x * 4 + 8));
+        _mm256_storeu_ps(ptr.add(x * 4), _mm256_mul_ps(p01, mul01));
+        _mm256_storeu_ps(ptr.add(x * 4 + 8), _mm256_mul_ps(p23, mul23));
+        x += 4;
+    }
+    if x < pixels {
+        radial_gradient_mask_span_scalar(
+            &mut span[x * 4..],
+            nx_start + x as f64 * inv_a,
+            inv_a,
+            ny2,
+            inner,
+            inner_sq,
+            inv_f,
+            invert,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn radial_gradient_mask_span_scalar(
+    span: &mut [f32],
+    nx_start: f64,
+    inv_a: f64,
+    ny2: f64,
+    inner: f64,
+    inner_sq: f64,
+    inv_f: f64,
+    invert: bool,
+) {
+    let pixels = span.len() / 4;
+    for x in 0..pixels {
+        let nx = nx_start + x as f64 * inv_a;
+        let d2 = nx * nx + ny2;
+        let base = if d2 <= inner_sq {
+            1.0f32
+        } else if d2 >= 1.0 {
+            0.0f32
+        } else {
+            let d = d2.sqrt();
+            let u = ((d - inner) * inv_f).clamp(0.0, 1.0);
+            (1.0 - u * u * (3.0 - 2.0 * u)) as f32
+        };
+        let alpha = if invert { 1.0 - base } else { base }.clamp(0.0, 1.0);
+        let p = &mut span[x * 4..x * 4 + 4];
+        p[0] *= alpha;
+        p[1] *= alpha;
+        p[2] *= alpha;
+        p[3] *= alpha;
+    }
+}
+
+/// Applies a smoothstep radial-gradient selection mask across an RGBA `f32` span.
+#[allow(clippy::too_many_arguments)]
+pub fn radial_gradient_mask_span(
+    span: &mut [f32],
+    nx_start: f64,
+    inv_a: f64,
+    ny2: f64,
+    inner: f64,
+    inner_sq: f64,
+    inv_f: f64,
+    invert: bool,
+) {
+    debug_assert_eq!(span.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if span.len() >= 16 && has_avx2_fma() {
+            // SAFETY: runtime AVX2+FMA check passed; span length is a multiple of 4.
+            unsafe {
+                radial_gradient_mask_span_avx2(
+                    span, nx_start, inv_a, ny2, inner, inner_sq, inv_f, invert,
+                );
+            }
+            return;
+        }
+    }
+    radial_gradient_mask_span_scalar(span, nx_start, inv_a, ny2, inner, inner_sq, inv_f, invert);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14155,6 +14715,98 @@ mod tests {
                     + 0.7152 * decode[g as usize]
                     + 0.0722 * decode[bl as usize];
                 assert!((lin[k] - exp_lin).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn batch23_kernels_match_scalar() {
+        // linear_gradient_mask_span
+        let base: Vec<f32> = (0..68)
+            .map(|i| ((i * 19 + 7) % 100) as f32 / 100.0)
+            .collect();
+        for &inv in &[false, true] {
+            let mut a = base.clone();
+            let mut b = base.clone();
+            linear_gradient_mask_span(&mut a, -0.15, 0.08, inv);
+            linear_gradient_mask_span_scalar(&mut b, -0.15, 0.08, inv);
+            for i in 0..a.len() {
+                assert!((a[i] - b[i]).abs() < 1e-6, "lin[{i}]: {} vs {}", a[i], b[i]);
+            }
+        }
+        // radial_gradient_mask_span (smooth and hard edge)
+        for &inv in &[false, true] {
+            for &(inner, inv_f) in &[(0.25, 1.0 / 0.75), (1.0, 0.0)] {
+                let mut a = base.clone();
+                let mut b = base.clone();
+                radial_gradient_mask_span(
+                    &mut a,
+                    -1.1,
+                    0.14,
+                    0.12,
+                    inner,
+                    inner * inner,
+                    inv_f,
+                    inv,
+                );
+                radial_gradient_mask_span_scalar(
+                    &mut b,
+                    -1.1,
+                    0.14,
+                    0.12,
+                    inner,
+                    inner * inner,
+                    inv_f,
+                    inv,
+                );
+                for i in 0..a.len() {
+                    assert!(
+                        (a[i] - b[i]).abs() < 1e-6,
+                        "rad(inv={inv},inner={inner})[{i}]: {} vs {}",
+                        a[i],
+                        b[i]
+                    );
+                }
+            }
+        }
+        // liquify_row_unclipped (Push, Pinch, Twirl)
+        let (src_w, src_h) = (24usize, 16usize);
+        let src: Vec<f32> = (0..src_w * src_h * 4)
+            .map(|i| ((i * 13 + 5) % 251) as f32 / 255.0)
+            .collect();
+        let row_pts = vec![(8.5, -1.5, 2.25), (15.0, 2.0, 4.0)];
+        for mode in 0u8..=2 {
+            let params = LiquifyRowParams {
+                mode,
+                x_lo: 2,
+                x_hi: 21,
+                origin_x_f: 0.0,
+                step_f: 1.0,
+                inv_step: 1.0,
+                document_y: 8.0,
+                r2: 64.0,
+                inv_r: 1.0 / 8.0,
+                clamped_strength: 0.7,
+                push_x: 2.5,
+                push_y: -1.5,
+                src_origin_x_f: 0.0,
+                src_origin_y_f: 0.0,
+                width_f: src_w as f64,
+                height_f: src_h as f64,
+                src_w,
+                src_h,
+            };
+            let mut a = vec![0.5f32; src_w * 4];
+            let mut b = vec![0.5f32; src_w * 4];
+            liquify_row_unclipped(&mut a, &src, &row_pts, &params);
+            liquify_row_unclipped_scalar(&mut b, &src, &row_pts, &params);
+            for i in 0..a.len() {
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-5,
+                    "liq(mode={mode})[{i}]: {} vs {}",
+                    a[i],
+                    b[i]
+                );
             }
         }
     }

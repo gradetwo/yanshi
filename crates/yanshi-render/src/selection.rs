@@ -397,26 +397,15 @@ impl SelectionShape {
                             if x_hi < w && !left_zero {
                                 row[x_hi * 4..].fill(0.0);
                             }
-                            for x in x_lo..x_hi {
-                                let x_doc = ox_f + (x as f64) * step_f;
-                                let t = ((x_doc - sx) * dx + y_term) * inv_len_sq;
-                                let base = (1.0 - smoothstep01(t)) as f32;
-                                let alpha = clamp01(if invert { 1.0 - base } else { base });
-                                if alpha == 1.0 {
-                                    continue;
-                                }
-                                let p = &mut row[x * 4..x * 4 + 4];
-                                if alpha == 0.0 {
-                                    p[0] = 0.0;
-                                    p[1] = 0.0;
-                                    p[2] = 0.0;
-                                    p[3] = 0.0;
-                                } else {
-                                    p[0] *= alpha;
-                                    p[1] *= alpha;
-                                    p[2] *= alpha;
-                                    p[3] *= alpha;
-                                }
+                            if x_lo < x_hi {
+                                let x_doc0 = ox_f + (x_lo as f64) * step_f;
+                                let t_start = ((x_doc0 - sx) * dx + y_term) * inv_len_sq;
+                                crate::simd::linear_gradient_mask_span(
+                                    &mut row[x_lo * 4..x_hi * 4],
+                                    t_start,
+                                    dt,
+                                    invert,
+                                );
                             }
                         }
                     },
@@ -450,33 +439,18 @@ impl SelectionShape {
                     |y0, rows, band| {
                         let eval_span =
                             |row: &mut [f32], x_start: usize, x_end: usize, ny2: f64| {
-                                for x in x_start..x_end {
-                                    let nx = (ox_f + x as f64 - cx) * inv_a;
-                                    let d2 = nx * nx + ny2;
-                                    let base = if d2 <= inner_sq {
-                                        1.0f32
-                                    } else if d2 >= 1.0 {
-                                        0.0f32
-                                    } else {
-                                        let d = d2.sqrt();
-                                        (1.0 - smoothstep01((d - inner) * inv_f)) as f32
-                                    };
-                                    let alpha = clamp01(if invert { 1.0 - base } else { base });
-                                    if alpha == 1.0 {
-                                        continue;
-                                    }
-                                    let p = &mut row[x * 4..x * 4 + 4];
-                                    if alpha == 0.0 {
-                                        p[0] = 0.0;
-                                        p[1] = 0.0;
-                                        p[2] = 0.0;
-                                        p[3] = 0.0;
-                                    } else {
-                                        p[0] *= alpha;
-                                        p[1] *= alpha;
-                                        p[2] *= alpha;
-                                        p[3] *= alpha;
-                                    }
+                                if x_start < x_end {
+                                    let nx_start = (ox_f + x_start as f64 - cx) * inv_a;
+                                    crate::simd::radial_gradient_mask_span(
+                                        &mut row[x_start * 4..x_end * 4],
+                                        nx_start,
+                                        inv_a,
+                                        ny2,
+                                        inner,
+                                        inner_sq,
+                                        inv_f,
+                                        invert,
+                                    );
                                 }
                             };
                         for ry in 0..rows {
