@@ -1374,36 +1374,72 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
     let max_x = (w - 1) as f32;
     let max_y = (h - 1) as f32;
     let row_len = w * 4;
+    let common_x0 = offsets.iter().map(|o| o.3).max().unwrap_or(0);
+    let common_x1 = offsets.iter().map(|o| o.4).min().unwrap_or(w);
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
+        let mut sample_offs = [0usize; 64];
+        let n_samples = offsets.len();
         for (ry, dst_row) in band.chunks_exact_mut(row_len).enumerate() {
             let y_f = (y0 + ry) as f32;
-            dst_row.fill(0.0);
-            for &(offset_x, offset_y, ox_pos, x0, x1) in &offsets {
-                let sy = (y_f + offset_y).round().clamp(0.0, max_y) as usize;
-                let src_row = &source[sy * row_len..(sy + 1) * row_len];
-                for x in 0..x0 {
-                    let sx = (x as f32 + offset_x).round().clamp(0.0, max_x) as usize * 4;
-                    let dp = &mut dst_row[x * 4..x * 4 + 4];
-                    dp[0] += src_row[sx];
-                    dp[1] += src_row[sx + 1];
-                    dp[2] += src_row[sx + 2];
-                    dp[3] += src_row[sx + 3];
+            if common_x1 > common_x0 {
+                for (si, &(_, offset_y, ox_pos, _, _)) in offsets.iter().enumerate() {
+                    let sy = (y_f + offset_y).round().clamp(0.0, max_y) as usize;
+                    sample_offs[si] = sy * row_len + ((common_x0 as i64 + ox_pos) as usize) * 4;
                 }
-                if x1 > x0 {
-                    let sx0 = (x0 as i64 + ox_pos) as usize * 4;
-                    let len = (x1 - x0) * 4;
-                    crate::simd::add_row(&mut dst_row[x0 * 4..x1 * 4], &src_row[sx0..sx0 + len]);
+                crate::simd::motion_blur_row_interior(
+                    &mut dst_row[common_x0 * 4..common_x1 * 4],
+                    source,
+                    &sample_offs[..n_samples],
+                    scale,
+                );
+                if common_x0 > 0 {
+                    dst_row[..common_x0 * 4].fill(0.0);
                 }
-                for x in x1..w {
-                    let sx = (x as f32 + offset_x).round().clamp(0.0, max_x) as usize * 4;
-                    let dp = &mut dst_row[x * 4..x * 4 + 4];
-                    dp[0] += src_row[sx];
-                    dp[1] += src_row[sx + 1];
-                    dp[2] += src_row[sx + 2];
-                    dp[3] += src_row[sx + 3];
+                if common_x1 < w {
+                    dst_row[common_x1 * 4..].fill(0.0);
                 }
+                for &(offset_x, offset_y, _, _, _) in &offsets {
+                    let sy = (y_f + offset_y).round().clamp(0.0, max_y) as usize;
+                    let src_row = &source[sy * row_len..(sy + 1) * row_len];
+                    for x in 0..common_x0 {
+                        let sx = (x as f32 + offset_x).round().clamp(0.0, max_x) as usize * 4;
+                        let dp = &mut dst_row[x * 4..x * 4 + 4];
+                        dp[0] += src_row[sx];
+                        dp[1] += src_row[sx + 1];
+                        dp[2] += src_row[sx + 2];
+                        dp[3] += src_row[sx + 3];
+                    }
+                    for x in common_x1..w {
+                        let sx = (x as f32 + offset_x).round().clamp(0.0, max_x) as usize * 4;
+                        let dp = &mut dst_row[x * 4..x * 4 + 4];
+                        dp[0] += src_row[sx];
+                        dp[1] += src_row[sx + 1];
+                        dp[2] += src_row[sx + 2];
+                        dp[3] += src_row[sx + 3];
+                    }
+                }
+                if common_x0 > 0 {
+                    crate::simd::scale_in_place(&mut dst_row[..common_x0 * 4], scale);
+                }
+                if common_x1 < w {
+                    crate::simd::scale_in_place(&mut dst_row[common_x1 * 4..], scale);
+                }
+            } else {
+                dst_row.fill(0.0);
+                for &(offset_x, offset_y, _, _, _) in &offsets {
+                    let sy = (y_f + offset_y).round().clamp(0.0, max_y) as usize;
+                    let src_row = &source[sy * row_len..(sy + 1) * row_len];
+                    for x in 0..w {
+                        let sx = (x as f32 + offset_x).round().clamp(0.0, max_x) as usize * 4;
+                        let dp = &mut dst_row[x * 4..x * 4 + 4];
+                        dp[0] += src_row[sx];
+                        dp[1] += src_row[sx + 1];
+                        dp[2] += src_row[sx + 2];
+                        dp[3] += src_row[sx + 3];
+                    }
+                }
+                crate::simd::scale_in_place(dst_row, scale);
             }
-            crate::simd::scale_in_place(dst_row, scale);
         }
     });
 }
@@ -1669,24 +1705,7 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
     let low_pixels = blurred.pixels();
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         let low_band = &low_pixels[y0 * row_len..y0 * row_len + band.len()];
-        for (dst, low) in band.chunks_exact_mut(4).zip(low_band.chunks_exact(4)) {
-            let a = dst[3];
-            if a <= 0.0 {
-                continue;
-            }
-            let low_a = low[3];
-            if a == 1.0 && low_a == 1.0 {
-                dst[0] = (0.5 + (dst[0] - low[0])).clamp(0.0, 1.0);
-                dst[1] = (0.5 + (dst[1] - low[1])).clamp(0.0, 1.0);
-                dst[2] = (0.5 + (dst[2] - low[2])).clamp(0.0, 1.0);
-            } else {
-                let inv_a = 1.0 / a;
-                let inv_la = 1.0 / low_a.max(1e-6);
-                dst[0] = (0.5 + (dst[0] * inv_a - low[0] * inv_la)).clamp(0.0, 1.0) * a;
-                dst[1] = (0.5 + (dst[1] * inv_a - low[1] * inv_la)).clamp(0.0, 1.0) * a;
-                dst[2] = (0.5 + (dst[2] * inv_a - low[2] * inv_la)).clamp(0.0, 1.0) * a;
-            }
-        }
+        crate::simd::high_pass_blend_row(band, low_band);
     });
     HIGH_PASS_SCRATCH.with(|cell| *cell.borrow_mut() = blurred.into_pixels());
 }
@@ -3257,17 +3276,65 @@ pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
             }
         }
     }
+    let row_len = w * 4;
+    let total_floats = h * row_len;
     let mut snapshot_guard = BoxBlurScratchGuard(snapshot);
+    if snapshot_guard.0.len() != total_floats {
+        snapshot_guard.0.resize(total_floats, 0.0);
+    }
+    let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
+    let radius_i64 = radius as i64;
     for _ in 0..passes {
-        blur_horizontal_range(buffer, radius, cur_y0, cur_y1 + 1);
+        let h_y0 = cur_y0;
+        let h_y1 = cur_y1 + 1;
         let next_y0 = cur_y0.saturating_sub(r);
         let next_y1 = (cur_y1 + r).min(h - 1);
-        blur_vertical_with_scratch_range(
-            buffer,
-            radius,
-            &mut snapshot_guard.0,
-            next_y0,
-            next_y1 + 1,
+        let v_y0 = next_y0;
+        let v_y1 = next_y1 + 1;
+        // Zero only the vertical margin rows outside [h_y0, h_y1) that vertical pass can read.
+        if h_y0 > 0 {
+            let z0 = v_y0.saturating_sub(r);
+            snapshot_guard.0[z0 * row_len..h_y0 * row_len].fill(0.0);
+        }
+        if h_y1 < h {
+            let z1 = (v_y1 + r).min(h);
+            snapshot_guard.0[h_y1 * row_len..z1 * row_len].fill(0.0);
+        }
+        // Pass 1: horizontal blur directly buffer -> snapshot (zero full-frame / per-row copy).
+        {
+            let src_all: &[f32] = buffer.pixels();
+            parallel_row_bands(
+                &mut snapshot_guard.0[h_y0 * row_len..h_y1 * row_len],
+                w,
+                h_y1 - h_y0,
+                |rel_y, out_band| {
+                    let src_off = (h_y0 + rel_y) * row_len;
+                    blur_horizontal_band_into(
+                        out_band,
+                        &src_all[src_off..src_off + out_band.len()],
+                        w,
+                        radius,
+                    );
+                },
+            );
+        }
+        // Pass 2: vertical blur directly snapshot -> buffer.
+        #[allow(unused_mut, unused_assignments)]
+        let mut workers = 1usize;
+        #[cfg(not(target_arch = "wasm32"))]
+        if w * (v_y1 - v_y0) >= crate::rows::PARALLEL_MIN_PIXELS {
+            workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        }
+        crate::simd::blur_vertical_strips(
+            buffer.pixels_mut(),
+            &snapshot_guard.0,
+            row_len,
+            h,
+            v_y0,
+            v_y1,
+            radius_i64,
+            inv_window,
+            workers,
         );
         cur_y0 = next_y0;
         cur_y1 = next_y1;
@@ -3412,69 +3479,142 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
     out
 }
 
-fn blur_horizontal_band(pixels: &mut [f32], width: usize, radius: u32) {
+#[inline]
+fn blur_horizontal_border_init(
+    src_row: &[f32],
+    out_row: &mut [f32],
+    width: usize,
+    r_i64: i64,
+    last: i64,
+    inner_start: usize,
+    inv_window: f32,
+) -> [f32; 4] {
+    let mut acc = [0.0f32; 4];
+    for offset in -r_i64..=r_i64 {
+        let base = (offset.clamp(0, last) as usize) * 4;
+        acc[0] += src_row[base];
+        acc[1] += src_row[base + 1];
+        acc[2] += src_row[base + 2];
+        acc[3] += src_row[base + 3];
+    }
+    for x in 0..inner_start {
+        let dst = x * 4;
+        out_row[dst] = acc[0] * inv_window;
+        out_row[dst + 1] = acc[1] * inv_window;
+        out_row[dst + 2] = acc[2] * inv_window;
+        out_row[dst + 3] = acc[3] * inv_window;
+        if x + 1 < width {
+            let leave = ((x as i64 - r_i64).clamp(0, last) as usize) * 4;
+            let enter = ((x as i64 + r_i64 + 1).clamp(0, last) as usize) * 4;
+            acc[0] += src_row[enter] - src_row[leave];
+            acc[1] += src_row[enter + 1] - src_row[leave + 1];
+            acc[2] += src_row[enter + 2] - src_row[leave + 2];
+            acc[3] += src_row[enter + 3] - src_row[leave + 3];
+        }
+    }
+    acc
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn blur_horizontal_border_tail(
+    src_row: &[f32],
+    out_row: &mut [f32],
+    mut acc: [f32; 4],
+    width: usize,
+    r_i64: i64,
+    last: i64,
+    inner_end: usize,
+    inv_window: f32,
+) {
+    for x in inner_end..width {
+        let dst = x * 4;
+        out_row[dst] = acc[0] * inv_window;
+        out_row[dst + 1] = acc[1] * inv_window;
+        out_row[dst + 2] = acc[2] * inv_window;
+        out_row[dst + 3] = acc[3] * inv_window;
+        if x + 1 < width {
+            let leave = ((x as i64 - r_i64).clamp(0, last) as usize) * 4;
+            let enter = ((x as i64 + r_i64 + 1).clamp(0, last) as usize) * 4;
+            acc[0] += src_row[enter] - src_row[leave];
+            acc[1] += src_row[enter + 1] - src_row[leave + 1];
+            acc[2] += src_row[enter + 2] - src_row[leave + 2];
+            acc[3] += src_row[enter + 3] - src_row[leave + 3];
+        }
+    }
+}
+
+fn blur_horizontal_band_into(out_band: &mut [f32], src_band: &[f32], width: usize, radius: u32) {
     let row_len = width * 4;
-    let rows = pixels.len() / row_len;
+    let rows = out_band.len() / row_len;
     let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
     let r = radius as usize;
     let r_i64 = radius as i64;
     let last = width as i64 - 1;
-    let mut row = vec![0.0f32; row_len];
     let inner_start = r.min(width);
     let inner_end = width.saturating_sub(r + 1).max(inner_start);
-    for ry in 0..rows {
-        let out_row = &mut pixels[ry * row_len..(ry + 1) * row_len];
-        row.copy_from_slice(out_row);
-        let mut acc = [0.0f32; 4];
-        for offset in -r_i64..=r_i64 {
-            let base = (offset.clamp(0, last) as usize) * 4;
-            acc[0] += row[base];
-            acc[1] += row[base + 1];
-            acc[2] += row[base + 2];
-            acc[3] += row[base + 3];
-        }
-        // Left border (clamped)
-        for x in 0..inner_start {
-            let dst = x * 4;
-            out_row[dst] = acc[0] * inv_window;
-            out_row[dst + 1] = acc[1] * inv_window;
-            out_row[dst + 2] = acc[2] * inv_window;
-            out_row[dst + 3] = acc[3] * inv_window;
-            if x + 1 < width {
-                let leave = ((x as i64 - r_i64).clamp(0, last) as usize) * 4;
-                let enter = ((x as i64 + r_i64 + 1).clamp(0, last) as usize) * 4;
-                acc[0] += row[enter] - row[leave];
-                acc[1] += row[enter + 1] - row[leave + 1];
-                acc[2] += row[enter + 2] - row[leave + 2];
-                acc[3] += row[enter + 3] - row[leave + 3];
-            }
-        }
-        // Unclamped hot interior (SSE2 4-lane accumulator in XMM)
+
+    let mut ry = 0usize;
+    while ry + 4 <= rows {
+        let s0 = &src_band[ry * row_len..(ry + 1) * row_len];
+        let s1 = &src_band[(ry + 1) * row_len..(ry + 2) * row_len];
+        let s2 = &src_band[(ry + 2) * row_len..(ry + 3) * row_len];
+        let s3 = &src_band[(ry + 3) * row_len..(ry + 4) * row_len];
+        let chunk = &mut out_band[ry * row_len..(ry + 4) * row_len];
+        let (d0, rest) = chunk.split_at_mut(row_len);
+        let (d1, rest) = rest.split_at_mut(row_len);
+        let (d2, d3) = rest.split_at_mut(row_len);
+
+        let mut a0 =
+            blur_horizontal_border_init(s0, d0, width, r_i64, last, inner_start, inv_window);
+        let mut a1 =
+            blur_horizontal_border_init(s1, d1, width, r_i64, last, inner_start, inv_window);
+        let mut a2 =
+            blur_horizontal_border_init(s2, d2, width, r_i64, last, inner_start, inv_window);
+        let mut a3 =
+            blur_horizontal_border_init(s3, d3, width, r_i64, last, inner_start, inv_window);
+
+        crate::simd::blur_horizontal_4rows_interior(
+            s0,
+            s1,
+            s2,
+            s3,
+            d0,
+            d1,
+            d2,
+            d3,
+            &mut a0,
+            &mut a1,
+            &mut a2,
+            &mut a3,
+            inner_start,
+            inner_end,
+            r,
+            inv_window,
+        );
+
+        blur_horizontal_border_tail(s0, d0, a0, width, r_i64, last, inner_end, inv_window);
+        blur_horizontal_border_tail(s1, d1, a1, width, r_i64, last, inner_end, inv_window);
+        blur_horizontal_border_tail(s2, d2, a2, width, r_i64, last, inner_end, inv_window);
+        blur_horizontal_border_tail(s3, d3, a3, width, r_i64, last, inner_end, inv_window);
+        ry += 4;
+    }
+    while ry < rows {
+        let s = &src_band[ry * row_len..(ry + 1) * row_len];
+        let d = &mut out_band[ry * row_len..(ry + 1) * row_len];
+        let mut acc =
+            blur_horizontal_border_init(s, d, width, r_i64, last, inner_start, inv_window);
         crate::simd::blur_horizontal_interior(
-            &row,
-            out_row,
+            s,
+            d,
             &mut acc,
             inner_start,
             inner_end,
             r,
             inv_window,
         );
-        // Right border (clamped)
-        for x in inner_end..width {
-            let dst = x * 4;
-            out_row[dst] = acc[0] * inv_window;
-            out_row[dst + 1] = acc[1] * inv_window;
-            out_row[dst + 2] = acc[2] * inv_window;
-            out_row[dst + 3] = acc[3] * inv_window;
-            if x + 1 < width {
-                let leave = ((x as i64 - r_i64).clamp(0, last) as usize) * 4;
-                let enter = ((x as i64 + r_i64 + 1).clamp(0, last) as usize) * 4;
-                acc[0] += row[enter] - row[leave];
-                acc[1] += row[enter + 1] - row[leave + 1];
-                acc[2] += row[enter + 2] - row[leave + 2];
-                acc[3] += row[enter + 3] - row[leave + 3];
-            }
-        }
+        blur_horizontal_border_tail(s, d, acc, width, r_i64, last, inner_end, inv_window);
+        ry += 1;
     }
 }
 
@@ -3553,20 +3693,6 @@ fn parallel_row_bands(
     work(0, pixels);
 }
 
-fn blur_horizontal_range(buffer: &mut Buffer, radius: u32, y_start: usize, y_end: usize) {
-    let width = buffer.width() as usize;
-    let rows = y_end.saturating_sub(y_start);
-    let row_len = width * 4;
-    parallel_row_bands(
-        &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len],
-        width,
-        rows,
-        |_, band| {
-            blur_horizontal_band(band, width, radius);
-        },
-    );
-}
-
 #[inline]
 fn nonzero_row_span(pixels: &[f32], row_len: usize, height: usize) -> Option<(usize, usize)> {
     let first = (0..height).find(|&y| {
@@ -3583,42 +3709,6 @@ fn nonzero_row_span(pixels: &[f32], row_len: usize, height: usize) -> Option<(us
         })
         .unwrap_or(first);
     Some((first, last))
-}
-
-fn blur_vertical_with_scratch_range(
-    buffer: &mut Buffer,
-    radius: u32,
-    snapshot: &mut Vec<f32>,
-    y_start: usize,
-    y_end: usize,
-) {
-    let width = buffer.width() as usize;
-    let height = buffer.height() as usize;
-    if width == 0 || height == 0 || y_start >= y_end {
-        return;
-    }
-    let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
-    let radius = radius as i64;
-    let row_len = width * 4;
-    snapshot.clear();
-    snapshot.extend_from_slice(buffer.pixels());
-    #[allow(unused_mut, unused_assignments)]
-    let mut workers = 1usize;
-    #[cfg(not(target_arch = "wasm32"))]
-    if width * (y_end - y_start) >= crate::rows::PARALLEL_MIN_PIXELS {
-        workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-    }
-    crate::simd::blur_vertical_strips(
-        buffer.pixels_mut(),
-        snapshot,
-        row_len,
-        height,
-        y_start,
-        y_end,
-        radius,
-        inv_window,
-        workers,
-    );
 }
 
 #[cfg(test)]

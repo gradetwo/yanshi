@@ -9841,38 +9841,22 @@ unsafe fn sample_catmull_rom_channel_interior_avx2(
     wx: [f32; 4],
     wy: [f32; 4],
 ) -> f32 {
-    use std::arch::x86_64::*;
     let p0 = src_ptr.add(y0);
     let p1 = p0.add(row_len);
     let p2 = p1.add(row_len);
     let p3 = p2.add(row_len);
 
-    // Transpose 4x4 single-channel taps into 4 columns across the 4 rows.
     let p11 = *p1.add(4);
     let p12 = *p1.add(8);
     let p21 = *p2.add(4);
     let p22 = *p2.add(8);
 
-    let c0 = _mm_set_ps(*p3, *p2, *p1, *p0);
-    let c1 = _mm_set_ps(*p3.add(4), p21, p11, *p0.add(4));
-    let c2 = _mm_set_ps(*p3.add(8), p22, p12, *p0.add(8));
-    let c3 = _mm_set_ps(*p3.add(12), *p2.add(12), *p1.add(12), *p0.add(12));
+    let h0 = *p0 * wx[0] + *p0.add(4) * wx[1] + *p0.add(8) * wx[2] + *p0.add(12) * wx[3];
+    let h1 = *p1 * wx[0] + p11 * wx[1] + p12 * wx[2] + *p1.add(12) * wx[3];
+    let h2 = *p2 * wx[0] + p21 * wx[1] + p22 * wx[2] + *p2.add(12) * wx[3];
+    let h3 = *p3 * wx[0] + *p3.add(4) * wx[1] + *p3.add(8) * wx[2] + *p3.add(12) * wx[3];
 
-    let h = _mm_fmadd_ps(
-        _mm_set1_ps(wx[0]),
-        c0,
-        _mm_fmadd_ps(
-            _mm_set1_ps(wx[1]),
-            c1,
-            _mm_fmadd_ps(_mm_set1_ps(wx[2]), c2, _mm_mul_ps(_mm_set1_ps(wx[3]), c3)),
-        ),
-    );
-    let prod = _mm_mul_ps(h, _mm_set_ps(wy[3], wy[2], wy[1], wy[0]));
-    let shuf = _mm_movehdup_ps(prod);
-    let sum2 = _mm_add_ps(prod, shuf);
-    let sum1 = _mm_add_ss(sum2, _mm_movehl_ps(shuf, sum2));
-    let v = _mm_cvtss_f32(sum1);
-
+    let v = h0 * wy[0] + h1 * wy[1] + h2 * wy[2] + h3 * wy[3];
     let lo = p11.min(p12).min(p21).min(p22);
     let hi = p11.max(p12).max(p21).max(p22);
     v.clamp(lo, hi).max(0.0)
@@ -9984,15 +9968,15 @@ unsafe fn merged_geo_warp_band_avx2(
                 px.copy_from_slice(&[0.0; 4]);
                 continue;
             }
-            let xi = lx.floor() as i64;
-            let yi = ly.floor() as i64;
+            let xi = lx as usize;
+            let yi = ly as usize;
             let wx = catmull_weights_inline(lx - xi as f32);
             let wy = catmull_weights_inline(ly - yi as f32);
-            let base = if xi >= 1 && xi < w_lim && yi >= 1 && yi < h_lim {
-                let off = (yi as usize - 1) * row_len + (xi as usize - 1) * 4;
+            let base = if xi >= 1 && (xi as i64) < w_lim && yi >= 1 && (yi as i64) < h_lim {
+                let off = (yi - 1) * row_len + (xi - 1) * 4;
                 sample_catmull_rom_interior_avx2(src_ptr, off, row_len, wx, wy)
             } else {
-                sample_catmull_rom_border_rgba(src_pixels, wu, hu, xi, yi, wx, wy)
+                sample_catmull_rom_border_rgba(src_pixels, wu, hu, xi as i64, yi as i64, wx, wy)
             };
 
             if !any_tca {
@@ -10016,15 +10000,17 @@ unsafe fn merged_geo_warp_band_avx2(
                 let sx = cx + (gx - cx) * tca_r - fox;
                 let sy = cy + (gy - cy) * tca_r - foy;
                 if sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y {
-                    let sxi = sx.floor() as i64;
-                    let syi = sy.floor() as i64;
+                    let sxi = sx as usize;
+                    let syi = sy as usize;
                     let swx = catmull_weights_inline(sx - sxi as f32);
                     let swy = catmull_weights_inline(sy - syi as f32);
-                    if sxi >= 1 && sxi < w_lim && syi >= 1 && syi < h_lim {
-                        let off = (syi as usize - 1) * row_len + (sxi as usize - 1) * 4;
+                    if sxi >= 1 && (sxi as i64) < w_lim && syi >= 1 && (syi as i64) < h_lim {
+                        let off = (syi - 1) * row_len + (sxi - 1) * 4;
                         sample_catmull_rom_channel_interior_avx2(src_ptr, off, row_len, swx, swy)
                     } else {
-                        sample_catmull_rom_border_ch(src_pixels, wu, hu, sxi, syi, swx, swy, 0)
+                        sample_catmull_rom_border_ch(
+                            src_pixels, wu, hu, sxi as i64, syi as i64, swx, swy, 0,
+                        )
                     }
                 } else {
                     0.0
@@ -10036,15 +10022,17 @@ unsafe fn merged_geo_warp_band_avx2(
                 let sx = cx + (gx - cx) * tca_b - fox;
                 let sy = cy + (gy - cy) * tca_b - foy;
                 if sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y {
-                    let sxi = sx.floor() as i64;
-                    let syi = sy.floor() as i64;
+                    let sxi = sx as usize;
+                    let syi = sy as usize;
                     let swx = catmull_weights_inline(sx - sxi as f32);
                     let swy = catmull_weights_inline(sy - syi as f32);
-                    if sxi >= 1 && sxi < w_lim && syi >= 1 && syi < h_lim {
-                        let off = (syi as usize - 1) * row_len + (sxi as usize - 1) * 4 + 2;
+                    if sxi >= 1 && (sxi as i64) < w_lim && syi >= 1 && (syi as i64) < h_lim {
+                        let off = (syi - 1) * row_len + (sxi - 1) * 4 + 2;
                         sample_catmull_rom_channel_interior_avx2(src_ptr, off, row_len, swx, swy)
                     } else {
-                        sample_catmull_rom_border_ch(src_pixels, wu, hu, sxi, syi, swx, swy, 2)
+                        sample_catmull_rom_border_ch(
+                            src_pixels, wu, hu, sxi as i64, syi as i64, swx, swy, 2,
+                        )
                     }
                 } else {
                     0.0
@@ -10061,6 +10049,281 @@ unsafe fn merged_geo_warp_band_avx2(
                 px[2] = b_val.max(0.0);
             }
             px[3] = base[3];
+        }
+    }
+}
+
+/// 4-row-interleaved SSE2 sliding-window horizontal box blur for interior RGBA pixels.
+///
+/// Holds 4 independent `__m128` accumulators across 4 rows simultaneously to hide the
+/// 4-cycle `addps` loop-carried latency chain. Bitwise-identical to calling
+/// [`blur_horizontal_interior`] on each of the 4 rows.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn blur_horizontal_4rows_interior(
+    src0: &[f32],
+    src1: &[f32],
+    src2: &[f32],
+    src3: &[f32],
+    dst0: &mut [f32],
+    dst1: &mut [f32],
+    dst2: &mut [f32],
+    dst3: &mut [f32],
+    acc0: &mut [f32; 4],
+    acc1: &mut [f32; 4],
+    acc2: &mut [f32; 4],
+    acc3: &mut [f32; 4],
+    inner_start: usize,
+    inner_end: usize,
+    r: usize,
+    inv_window: f32,
+) {
+    if inner_start >= inner_end {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::*;
+        debug_assert!(inner_start >= r);
+        debug_assert!((inner_end + r) * 4 <= src0.len());
+        debug_assert!((inner_end + r) * 4 <= src1.len());
+        debug_assert!((inner_end + r) * 4 <= src2.len());
+        debug_assert!((inner_end + r) * 4 <= src3.len());
+        debug_assert!(inner_end * 4 <= dst0.len());
+        debug_assert!(inner_end * 4 <= dst1.len());
+        debug_assert!(inner_end * 4 <= dst2.len());
+        debug_assert!(inner_end * 4 <= dst3.len());
+        // SAFETY: SSE2 is baseline on x86_64; caller guarantees interior bounds.
+        unsafe {
+            let s0 = src0.as_ptr();
+            let s1 = src1.as_ptr();
+            let s2 = src2.as_ptr();
+            let s3 = src3.as_ptr();
+            let d0 = dst0.as_mut_ptr();
+            let d1 = dst1.as_mut_ptr();
+            let d2 = dst2.as_mut_ptr();
+            let d3 = dst3.as_mut_ptr();
+            let mut a0 = _mm_loadu_ps(acc0.as_ptr());
+            let mut a1 = _mm_loadu_ps(acc1.as_ptr());
+            let mut a2 = _mm_loadu_ps(acc2.as_ptr());
+            let mut a3 = _mm_loadu_ps(acc3.as_ptr());
+            let v_inv = _mm_set1_ps(inv_window);
+            let mut x = inner_start;
+            while x < inner_end {
+                let dst_off = x * 4;
+                let leave_off = (x - r) * 4;
+                let enter_off = (x + r + 1) * 4;
+                _mm_storeu_ps(d0.add(dst_off), _mm_mul_ps(a0, v_inv));
+                _mm_storeu_ps(d1.add(dst_off), _mm_mul_ps(a1, v_inv));
+                _mm_storeu_ps(d2.add(dst_off), _mm_mul_ps(a2, v_inv));
+                _mm_storeu_ps(d3.add(dst_off), _mm_mul_ps(a3, v_inv));
+                a0 = _mm_add_ps(
+                    a0,
+                    _mm_sub_ps(
+                        _mm_loadu_ps(s0.add(enter_off)),
+                        _mm_loadu_ps(s0.add(leave_off)),
+                    ),
+                );
+                a1 = _mm_add_ps(
+                    a1,
+                    _mm_sub_ps(
+                        _mm_loadu_ps(s1.add(enter_off)),
+                        _mm_loadu_ps(s1.add(leave_off)),
+                    ),
+                );
+                a2 = _mm_add_ps(
+                    a2,
+                    _mm_sub_ps(
+                        _mm_loadu_ps(s2.add(enter_off)),
+                        _mm_loadu_ps(s2.add(leave_off)),
+                    ),
+                );
+                a3 = _mm_add_ps(
+                    a3,
+                    _mm_sub_ps(
+                        _mm_loadu_ps(s3.add(enter_off)),
+                        _mm_loadu_ps(s3.add(leave_off)),
+                    ),
+                );
+                x += 1;
+            }
+            _mm_storeu_ps(acc0.as_mut_ptr(), a0);
+            _mm_storeu_ps(acc1.as_mut_ptr(), a1);
+            _mm_storeu_ps(acc2.as_mut_ptr(), a2);
+            _mm_storeu_ps(acc3.as_mut_ptr(), a3);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        blur_horizontal_interior(src0, dst0, acc0, inner_start, inner_end, r, inv_window);
+        blur_horizontal_interior(src1, dst1, acc1, inner_start, inner_end, r, inv_window);
+        blur_horizontal_interior(src2, dst2, acc2, inner_start, inner_end, r, inv_window);
+        blur_horizontal_interior(src3, dst3, acc3, inner_start, inner_end, r, inv_window);
+    }
+}
+
+/// High-pass blend row: `dst[rgb] = (0.5 + (dst[rgb] - low[rgb])).clamp(0, 1)` on opaque
+/// pixels (AVX2 2-pixel fast path), exact unpremultiplied fallback on translucent pixels.
+#[inline]
+pub fn high_pass_blend_row(dst: &mut [f32], low: &[f32]) {
+    debug_assert_eq!(dst.len(), low.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; `dst` and `low` have equal lengths.
+            unsafe { high_pass_blend_row_avx2(dst, low) };
+            return;
+        }
+    }
+    high_pass_blend_row_scalar(dst, low);
+}
+
+#[inline]
+fn high_pass_blend_row_scalar(dst: &mut [f32], low: &[f32]) {
+    for (d, l) in dst.chunks_exact_mut(4).zip(low.chunks_exact(4)) {
+        let a = d[3];
+        if a <= 0.0 {
+            continue;
+        }
+        let low_a = l[3];
+        if a == 1.0 && low_a == 1.0 {
+            d[0] = (0.5 + (d[0] - l[0])).clamp(0.0, 1.0);
+            d[1] = (0.5 + (d[1] - l[1])).clamp(0.0, 1.0);
+            d[2] = (0.5 + (d[2] - l[2])).clamp(0.0, 1.0);
+        } else {
+            let inv_a = 1.0 / a;
+            let inv_la = 1.0 / low_a.max(1e-6);
+            d[0] = (0.5 + (d[0] * inv_a - l[0] * inv_la)).clamp(0.0, 1.0) * a;
+            d[1] = (0.5 + (d[1] * inv_a - l[1] * inv_la)).clamp(0.0, 1.0) * a;
+            d[2] = (0.5 + (d[2] * inv_a - l[2] * inv_la)).clamp(0.0, 1.0) * a;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn high_pass_blend_row_avx2(dst: &mut [f32], low: &[f32]) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let dp = dst.as_mut_ptr();
+    let lp = low.as_ptr();
+    let v_half = _mm256_set1_ps(0.5);
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let a0 = *dp.add(i + 3);
+        let a1 = *dp.add(i + 7);
+        let la0 = *lp.add(i + 3);
+        let la1 = *lp.add(i + 7);
+        if a0 == 1.0 && a1 == 1.0 && la0 == 1.0 && la1 == 1.0 {
+            let vd = _mm256_loadu_ps(dp.add(i));
+            let vl = _mm256_loadu_ps(lp.add(i));
+            let res = _mm256_min_ps(
+                _mm256_max_ps(_mm256_add_ps(v_half, _mm256_sub_ps(vd, vl)), v_zero),
+                v_one,
+            );
+            let blended = _mm256_blend_ps::<0x88>(res, v_one);
+            _mm256_storeu_ps(dp.add(i), blended);
+        } else {
+            high_pass_blend_row_scalar(&mut dst[i..i + 8], &low[i..i + 8]);
+        }
+        i += 8;
+    }
+    if i < len {
+        high_pass_blend_row_scalar(&mut dst[i..], &low[i..]);
+    }
+}
+
+/// Register-accumulated interior row sum + scale for `motion_blur`.
+///
+/// Accumulates `source[off + i]` for all `off in sample_offsets`, multiplies by `scale`
+/// in YMM registers, and writes `dst` once (eliminating `N` read-modify-write passes).
+/// Bitwise-identical to `dst.fill(0.0)` + repeated `add_row` + `scale_in_place`.
+#[inline]
+pub fn motion_blur_row_interior(
+    dst: &mut [f32],
+    source: &[f32],
+    sample_offsets: &[usize],
+    scale: f32,
+) {
+    let len = dst.len();
+    if len == 0 || sample_offsets.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && len >= 8 {
+            // SAFETY: runtime AVX2 check passed; caller guarantees `off + len <= source.len()`.
+            unsafe { motion_blur_row_interior_avx2(dst, source, sample_offsets, scale) };
+            return;
+        }
+    }
+    motion_blur_row_interior_scalar(dst, source, sample_offsets, scale);
+}
+
+fn motion_blur_row_interior_scalar(
+    dst: &mut [f32],
+    source: &[f32],
+    sample_offsets: &[usize],
+    scale: f32,
+) {
+    for (i, d) in dst.iter_mut().enumerate() {
+        let mut acc = 0.0f32;
+        for &off in sample_offsets {
+            acc += source[off + i];
+        }
+        *d = acc * scale;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn motion_blur_row_interior_avx2(
+    dst: &mut [f32],
+    source: &[f32],
+    sample_offsets: &[usize],
+    scale: f32,
+) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let dp = dst.as_mut_ptr();
+    let sp = source.as_ptr();
+    let v_scale = _mm256_set1_ps(scale);
+    let mut i = 0usize;
+    while i + 32 <= len {
+        let mut a0 = _mm256_setzero_ps();
+        let mut a1 = _mm256_setzero_ps();
+        let mut a2 = _mm256_setzero_ps();
+        let mut a3 = _mm256_setzero_ps();
+        for &off in sample_offsets {
+            let p = sp.add(off + i);
+            a0 = _mm256_add_ps(a0, _mm256_loadu_ps(p));
+            a1 = _mm256_add_ps(a1, _mm256_loadu_ps(p.add(8)));
+            a2 = _mm256_add_ps(a2, _mm256_loadu_ps(p.add(16)));
+            a3 = _mm256_add_ps(a3, _mm256_loadu_ps(p.add(24)));
+        }
+        _mm256_storeu_ps(dp.add(i), _mm256_mul_ps(a0, v_scale));
+        _mm256_storeu_ps(dp.add(i + 8), _mm256_mul_ps(a1, v_scale));
+        _mm256_storeu_ps(dp.add(i + 16), _mm256_mul_ps(a2, v_scale));
+        _mm256_storeu_ps(dp.add(i + 24), _mm256_mul_ps(a3, v_scale));
+        i += 32;
+    }
+    while i + 8 <= len {
+        let mut a0 = _mm256_setzero_ps();
+        for &off in sample_offsets {
+            a0 = _mm256_add_ps(a0, _mm256_loadu_ps(sp.add(off + i)));
+        }
+        _mm256_storeu_ps(dp.add(i), _mm256_mul_ps(a0, v_scale));
+        i += 8;
+    }
+    if i < len {
+        for j in i..len {
+            let mut acc = 0.0f32;
+            for &off in sample_offsets {
+                acc += *sp.add(off + j);
+            }
+            *dp.add(j) = acc * scale;
         }
     }
 }
@@ -11349,5 +11612,94 @@ mod tests {
         for (a, b) in g_simd.iter().zip(g_scalar.iter()) {
             assert!((a - b).abs() < 1e-5, "geo warp mismatch: {a} vs {b}");
         }
+    }
+
+    #[test]
+    fn batch17_kernels_match_scalar() {
+        let width = 65usize;
+        let row_len = width * 4;
+        let r = 4usize;
+        let inv_w = 1.0 / (2 * r + 1) as f32;
+        let rows: Vec<Vec<f32>> = (0..4)
+            .map(|k| {
+                (0..row_len)
+                    .map(|i| (((i + k * 19) * 41) % 251) as f32 / 251.0)
+                    .collect()
+            })
+            .collect();
+        let mut dst_4: Vec<Vec<f32>> = (0..4).map(|_| vec![0.0f32; row_len]).collect();
+        let mut dst_1: Vec<Vec<f32>> = (0..4).map(|_| vec![0.0f32; row_len]).collect();
+        let mut acc_4 = [[0.1f32, 0.2, 0.3, 0.4]; 4];
+        let mut acc_1 = acc_4;
+        let (d0, rest) = dst_4.split_at_mut(1);
+        let (d1, rest) = rest.split_at_mut(1);
+        let (d2, d3) = rest.split_at_mut(1);
+        let [a0, a1, a2, a3] = &mut acc_4;
+        blur_horizontal_4rows_interior(
+            &rows[0],
+            &rows[1],
+            &rows[2],
+            &rows[3],
+            &mut d0[0],
+            &mut d1[0],
+            &mut d2[0],
+            &mut d3[0],
+            a0,
+            a1,
+            a2,
+            a3,
+            r,
+            width - r - 1,
+            r,
+            inv_w,
+        );
+        for k in 0..4 {
+            blur_horizontal_interior(
+                &rows[k],
+                &mut dst_1[k],
+                &mut acc_1[k],
+                r,
+                width - r - 1,
+                r,
+                inv_w,
+            );
+            assert_eq!(dst_4[k], dst_1[k]);
+            assert_eq!(acc_4[k], acc_1[k]);
+        }
+
+        let mut hp_simd: Vec<f32> = (0..100)
+            .map(|i| {
+                if i % 4 == 3 {
+                    if i == 39 {
+                        0.5
+                    } else {
+                        1.0
+                    }
+                } else {
+                    (i as f32) * 0.009
+                }
+            })
+            .collect();
+        let low: Vec<f32> = (0..100)
+            .map(|i| {
+                if i % 4 == 3 {
+                    1.0
+                } else {
+                    ((i * 7) % 100) as f32 * 0.01
+                }
+            })
+            .collect();
+        let mut hp_scalar = hp_simd.clone();
+        high_pass_blend_row(&mut hp_simd, &low);
+        high_pass_blend_row_scalar(&mut hp_scalar, &low);
+        assert_eq!(hp_simd, hp_scalar);
+
+        let img: Vec<f32> = (0..512).map(|i| ((i * 29) % 239) as f32 / 239.0).collect();
+        let offs = [0usize, 16, 44, 88, 128, 176];
+        let mut mb_simd = vec![0.0f32; 148];
+        let mut mb_scalar = vec![0.0f32; 148];
+        motion_blur_row_interior(&mut mb_simd, &img, &offs, 1.0 / offs.len() as f32);
+        motion_blur_row_interior_scalar(&mut mb_scalar, &img, &offs, 1.0 / offs.len() as f32);
+        assert_eq!(mb_simd, mb_scalar);
     }
 }
