@@ -270,6 +270,283 @@ impl SelectionShape {
         clamp01(value)
     }
 
+    /// 将 `linear_gradient` / `radial_gradient` / `bitmap` 蒙版直接原地乘到图层缓冲（零临时 RGBA 缓冲分配）。
+    pub fn apply_mask_to_buffer(&self, layer_buffer: &mut crate::buffer::Buffer) {
+        let (origin_x, origin_y) = layer_buffer.origin();
+        let w = layer_buffer.width() as usize;
+        let h = layer_buffer.height() as usize;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let step = layer_buffer.step() as i32;
+        let ox = origin_x as i32;
+        let oy = origin_y as i32;
+        let row_len = w * 4;
+        let invert = self.invert;
+
+        match &self.geom {
+            SelectionGeom::Bitmap { bbox, mask } if step == 1 => {
+                let Some(m) = mask.as_deref() else {
+                    if !invert {
+                        layer_buffer.pixels_mut().fill(0.0);
+                    }
+                    return;
+                };
+                let [bx, by, bw, bh] = *bbox;
+                let eff_w = bw.max(0).min(m.width as i32);
+                let eff_h = bh.max(0).min(m.height as i32);
+                let mw = m.width as usize;
+                let data = m.data.as_slice();
+                let x_lo = (bx - ox).clamp(0, w as i32) as usize;
+                let x_hi = (bx + eff_w - ox).clamp(x_lo as i32, w as i32) as usize;
+                let mx0 = (ox + x_lo as i32 - bx).max(0) as usize;
+                let overlap = x_hi - x_lo;
+
+                crate::filter::for_each_f32_band_mut(
+                    h,
+                    row_len,
+                    w * h,
+                    layer_buffer.pixels_mut(),
+                    |y0, rows, band| {
+                        for ry in 0..rows {
+                            let doc_y = oy + (y0 + ry) as i32;
+                            let row = &mut band[ry * row_len..(ry + 1) * row_len];
+                            let my = doc_y - by;
+                            if my < 0 || my >= eff_h || overlap == 0 {
+                                if !invert {
+                                    row.fill(0.0);
+                                }
+                                continue;
+                            }
+                            let mask_start = (my as usize) * mw + mx0;
+                            if mask_start + overlap > data.len() {
+                                if !invert {
+                                    row.fill(0.0);
+                                }
+                                continue;
+                            }
+                            if x_lo > 0 && !invert {
+                                row[..x_lo * 4].fill(0.0);
+                            }
+                            crate::simd::multiply_alpha_u8_row(
+                                &mut row[x_lo * 4..x_hi * 4],
+                                &data[mask_start..mask_start + overlap],
+                                invert,
+                            );
+                            if x_hi < w && !invert {
+                                row[x_hi * 4..].fill(0.0);
+                            }
+                        }
+                    },
+                );
+            }
+            SelectionGeom::LinearGradient { start, end } => {
+                let dx = end.0 - start.0;
+                let dy = end.1 - start.1;
+                let len_sq = dx * dx + dy * dy;
+                if len_sq <= 0.0 || !len_sq.is_finite() {
+                    if !invert {
+                        layer_buffer.pixels_mut().fill(0.0);
+                    }
+                    return;
+                }
+                let inv_len_sq = 1.0 / len_sq;
+                let dt = f64::from(step) * dx * inv_len_sq;
+                let ox_f = f64::from(ox);
+                let step_f = f64::from(step);
+                let (sx, sy) = *start;
+
+                crate::filter::for_each_f32_band_mut(
+                    h,
+                    row_len,
+                    w * h,
+                    layer_buffer.pixels_mut(),
+                    |y0, rows, band| {
+                        for ry in 0..rows {
+                            let y = f64::from(oy + (y0 + ry) as i32 * step);
+                            let row = &mut band[ry * row_len..(ry + 1) * row_len];
+                            let y_term = (y - sy) * dy;
+                            let t0 = ((ox_f - sx) * dx + y_term) * inv_len_sq;
+                            if dt == 0.0 {
+                                let base = (1.0 - smoothstep01(t0)) as f32;
+                                let alpha = clamp01(if invert { 1.0 - base } else { base });
+                                if alpha == 0.0 {
+                                    row.fill(0.0);
+                                } else if alpha != 1.0 {
+                                    crate::simd::scale_in_place(row, alpha);
+                                }
+                                continue;
+                            }
+                            let (x_lo, x_hi, left_is_one) = if dt > 0.0 {
+                                let lo = ((-t0 / dt).floor() as i64).clamp(0, w as i64) as usize;
+                                let hi = (((1.0 - t0) / dt).ceil() as i64)
+                                    .clamp(lo as i64, w as i64)
+                                    as usize;
+                                (lo, hi, true)
+                            } else {
+                                let lo =
+                                    (((1.0 - t0) / dt).floor() as i64).clamp(0, w as i64) as usize;
+                                let hi =
+                                    ((-t0 / dt).ceil() as i64).clamp(lo as i64, w as i64) as usize;
+                                (lo, hi, false)
+                            };
+                            let left_zero = left_is_one == invert;
+                            if x_lo > 0 && left_zero {
+                                row[..x_lo * 4].fill(0.0);
+                            }
+                            if x_hi < w && !left_zero {
+                                row[x_hi * 4..].fill(0.0);
+                            }
+                            for x in x_lo..x_hi {
+                                let x_doc = ox_f + (x as f64) * step_f;
+                                let t = ((x_doc - sx) * dx + y_term) * inv_len_sq;
+                                let base = (1.0 - smoothstep01(t)) as f32;
+                                let alpha = clamp01(if invert { 1.0 - base } else { base });
+                                if alpha == 1.0 {
+                                    continue;
+                                }
+                                let p = &mut row[x * 4..x * 4 + 4];
+                                if alpha == 0.0 {
+                                    p[0] = 0.0;
+                                    p[1] = 0.0;
+                                    p[2] = 0.0;
+                                    p[3] = 0.0;
+                                } else {
+                                    p[0] *= alpha;
+                                    p[1] *= alpha;
+                                    p[2] *= alpha;
+                                    p[3] *= alpha;
+                                }
+                            }
+                        }
+                    },
+                );
+            }
+            SelectionGeom::RadialGradient { bbox, falloff } if step == 1 => {
+                let (bx, by, bw, bh) = *bbox;
+                let a = bw * 0.5;
+                let b = bh * 0.5;
+                if a <= 0.0 || b <= 0.0 || !a.is_finite() || !b.is_finite() {
+                    if !invert {
+                        layer_buffer.pixels_mut().fill(0.0);
+                    }
+                    return;
+                }
+                let cx = bx + a;
+                let cy = by + b;
+                let inv_a = 1.0 / a;
+                let inv_b = 1.0 / b;
+                let f = falloff.clamp(0.0, 1.0);
+                let inner = 1.0 - f;
+                let inner_sq = inner * inner;
+                let inv_f = if f > 0.0 { 1.0 / f } else { 0.0 };
+                let ox_f = f64::from(ox);
+
+                crate::filter::for_each_f32_band_mut(
+                    h,
+                    row_len,
+                    w * h,
+                    layer_buffer.pixels_mut(),
+                    |y0, rows, band| {
+                        let eval_span =
+                            |row: &mut [f32], x_start: usize, x_end: usize, ny2: f64| {
+                                for x in x_start..x_end {
+                                    let nx = (ox_f + x as f64 - cx) * inv_a;
+                                    let d2 = nx * nx + ny2;
+                                    let base = if d2 <= inner_sq {
+                                        1.0f32
+                                    } else if d2 >= 1.0 {
+                                        0.0f32
+                                    } else {
+                                        let d = d2.sqrt();
+                                        (1.0 - smoothstep01((d - inner) * inv_f)) as f32
+                                    };
+                                    let alpha = clamp01(if invert { 1.0 - base } else { base });
+                                    if alpha == 1.0 {
+                                        continue;
+                                    }
+                                    let p = &mut row[x * 4..x * 4 + 4];
+                                    if alpha == 0.0 {
+                                        p[0] = 0.0;
+                                        p[1] = 0.0;
+                                        p[2] = 0.0;
+                                        p[3] = 0.0;
+                                    } else {
+                                        p[0] *= alpha;
+                                        p[1] *= alpha;
+                                        p[2] *= alpha;
+                                        p[3] *= alpha;
+                                    }
+                                }
+                            };
+                        for ry in 0..rows {
+                            let y = f64::from(oy + (y0 + ry) as i32);
+                            let row = &mut band[ry * row_len..(ry + 1) * row_len];
+                            let ny = (y - cy) * inv_b;
+                            let ny2 = ny * ny;
+                            if ny2 >= 1.0 {
+                                if !invert {
+                                    row.fill(0.0);
+                                }
+                                continue;
+                            }
+                            let half_outer = a * (1.0 - ny2).sqrt();
+                            let out_lo = ((cx - half_outer - ox_f).floor() as i64)
+                                .clamp(0, w as i64)
+                                as usize;
+                            let out_hi = (((cx + half_outer - ox_f).ceil() as i64) + 1)
+                                .clamp(out_lo as i64, w as i64)
+                                as usize;
+                            if out_lo > 0 && !invert {
+                                row[..out_lo * 4].fill(0.0);
+                            }
+                            if out_hi < w && !invert {
+                                row[out_hi * 4..].fill(0.0);
+                            }
+                            if ny2 < inner_sq {
+                                let half_inner = a * (inner_sq - ny2).sqrt();
+                                let in_lo = ((cx - half_inner - ox_f).ceil() as i64)
+                                    .clamp(out_lo as i64, out_hi as i64)
+                                    as usize;
+                                let in_hi = ((cx + half_inner - ox_f).floor() as i64)
+                                    .clamp(in_lo as i64, out_hi as i64)
+                                    as usize;
+                                eval_span(row, out_lo, in_lo, ny2);
+                                if in_lo < in_hi && invert {
+                                    row[in_lo * 4..in_hi * 4].fill(0.0);
+                                }
+                                eval_span(row, in_hi, out_hi, ny2);
+                            } else {
+                                eval_span(row, out_lo, out_hi, ny2);
+                            }
+                        }
+                    },
+                );
+            }
+            _ => {
+                crate::filter::for_each_f32_band_mut(
+                    h,
+                    row_len,
+                    w * h,
+                    layer_buffer.pixels_mut(),
+                    |y0, rows, band| {
+                        for ry in 0..rows {
+                            let y = f64::from(oy + (y0 + ry) as i32 * step);
+                            let row = &mut band[ry * row_len..(ry + 1) * row_len];
+                            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                                let c = self.coverage(f64::from(ox + x as i32 * step), y);
+                                p[0] *= c;
+                                p[1] *= c;
+                                p[2] *= c;
+                                p[3] *= c;
+                            }
+                        }
+                    },
+                );
+            }
+        }
+    }
+
     /// 到形状边界的有符号距离：内为负、外为正、边界为 0。
     pub fn signed_distance(&self, x: f64, y: f64) -> f64 {
         match &self.geom {
@@ -1676,6 +1953,95 @@ impl CompiledMask {
             Some(&v) => f32::from(v) * (1.0 / 255.0),
             None => self.default_outside,
         }
+    }
+
+    /// 将已编译蒙版直接原地乘到图层缓冲上（`step == 1` 走 SSE2 + 行带并行热路径）。
+    pub fn apply_to_buffer(&self, layer_buffer: &mut crate::buffer::Buffer) {
+        let (origin_x, origin_y) = layer_buffer.origin();
+        let w = layer_buffer.width() as usize;
+        let h = layer_buffer.height() as usize;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let step = layer_buffer.step() as i32;
+        if step != 1 {
+            let ox = origin_x as i32;
+            let oy = origin_y as i32;
+            let row_len = w * 4;
+            crate::filter::for_each_f32_band_mut(
+                h,
+                row_len,
+                w * h,
+                layer_buffer.pixels_mut(),
+                |y0, rows, band| {
+                    for ry in 0..rows {
+                        let doc_y = oy + (y0 + ry) as i32 * step;
+                        let row = &mut band[ry * row_len..(ry + 1) * row_len];
+                        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                            let a = self.sample(ox + x as i32 * step, doc_y);
+                            p[0] *= a;
+                            p[1] *= a;
+                            p[2] *= a;
+                            p[3] *= a;
+                        }
+                    }
+                },
+            );
+            return;
+        }
+        let [bx, by, bw, bh] = self.bbox;
+        let ox = origin_x as i32;
+        let oy = origin_y as i32;
+        let def = self.default_outside;
+        let bw_usize = bw.max(0) as usize;
+        let x_lo = (bx - ox).clamp(0, w as i32) as usize;
+        let x_hi = (bx + bw - ox).clamp(x_lo as i32, w as i32) as usize;
+        let mx0 = (ox + x_lo as i32 - bx).max(0) as usize;
+        let overlap = x_hi - x_lo;
+        let grid = self.grid.as_slice();
+        let row_len = w * 4;
+
+        let apply_outside = |slice: &mut [f32]| {
+            if def == 0.0 {
+                slice.fill(0.0);
+            } else if def != 1.0 {
+                crate::simd::scale_in_place(slice, def);
+            }
+        };
+
+        crate::filter::for_each_f32_band_mut(
+            h,
+            row_len,
+            w * h,
+            layer_buffer.pixels_mut(),
+            |y0, rows, band| {
+                for ry in 0..rows {
+                    let doc_y = oy + (y0 + ry) as i32;
+                    let row = &mut band[ry * row_len..(ry + 1) * row_len];
+                    let my = doc_y - by;
+                    if my < 0 || my >= bh || overlap == 0 {
+                        apply_outside(row);
+                        continue;
+                    }
+                    let mask_start = (my as usize) * bw_usize + mx0;
+                    if mask_start + overlap > grid.len() {
+                        apply_outside(row);
+                        continue;
+                    }
+                    if x_lo > 0 {
+                        apply_outside(&mut row[..x_lo * 4]);
+                    }
+                    crate::simd::multiply_alpha_u8_row(
+                        &mut row[x_lo * 4..x_hi * 4],
+                        &grid[mask_start..mask_start + overlap],
+                        false,
+                    );
+                    if x_hi < w {
+                        apply_outside(&mut row[x_hi * 4..]);
+                    }
+                }
+            },
+        );
     }
 }
 
@@ -3258,5 +3624,45 @@ fn compiled_mask_path_fast_path_matches_naive_coverage() {
             max_diff, 0,
             "path CompiledMask fast path diverged (rule={rule}, feather={feather}, invert={invert})"
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn apply_mask_to_buffer_matches_scalar_coverage() {
+    use serde_json::json;
+    let shapes = [
+        json!({"kind": "linear_gradient", "start": [5.0, 3.0], "end": [40.0, 28.0]}),
+        json!({"kind": "linear_gradient", "start": [40.0, 28.0], "end": [5.0, 3.0]}),
+        json!({"kind": "linear_gradient", "start": [10.0, 2.0], "end": [10.0, 30.0]}),
+        json!({"kind": "radial_gradient", "bbox": {"x": 4.0, "y": 2.0, "w": 36.0, "h": 24.0}, "falloff": 0.45}),
+    ];
+    for invert in [false, true] {
+        for shape_val in &shapes {
+            let mut v = shape_val.clone();
+            v.as_object_mut()
+                .unwrap()
+                .insert("invert".to_owned(), json!(invert));
+            let shape = SelectionShape::from_value(&v);
+            let mut buf_fast = crate::buffer::Buffer::filled(-4, -3, 56, 40, [0.3, 0.5, 0.7, 0.9]);
+            let mut buf_ref = buf_fast.clone();
+            shape.apply_mask_to_buffer(&mut buf_fast);
+            let (ox, oy) = buf_ref.origin();
+            let w = buf_ref.width() as usize;
+            for (idx, p) in buf_ref.pixels_mut().chunks_exact_mut(4).enumerate() {
+                let x = (idx % w) as i32;
+                let y = (idx / w) as i32;
+                let c = shape.coverage((ox as i32 + x) as f64, (oy as i32 + y) as f64);
+                for ch in p.iter_mut() {
+                    *ch *= c;
+                }
+            }
+            for (a, b) in buf_fast.pixels().iter().zip(buf_ref.pixels().iter()) {
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "apply_mask_to_buffer mismatch for {shape_val} invert={invert}: {a} vs {b}"
+                );
+            }
+        }
     }
 }

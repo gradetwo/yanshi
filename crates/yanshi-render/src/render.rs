@@ -6230,31 +6230,9 @@ fn apply_layer_mask_warn(
         };
         let compiled =
             masks.get_or_build(mask, state.width as i32, state.height as i32, &load_blob);
-        let (origin_x, origin_y) = layer_buffer.origin();
-        let width = layer_buffer.width() as usize;
-        let step = layer_buffer.step() as i32;
-        let data = layer_buffer.pixels_mut();
-        for (index, pixel) in data.chunks_exact_mut(4).enumerate() {
-            let x = (index % width) as i32;
-            let y = (index / width) as i32;
-            let alpha = compiled.sample(origin_x as i32 + x * step, origin_y as i32 + y * step);
-            for value in pixel.iter_mut() {
-                *value *= alpha;
-            }
-        }
+        compiled.apply_to_buffer(layer_buffer);
         return;
     }
-    if mask.is_deleted() {
-        return;
-    }
-    let (origin_x, origin_y) = layer_buffer.origin();
-    let mut mask_buffer = Buffer::new_stepped(
-        origin_x,
-        origin_y,
-        layer_buffer.width(),
-        layer_buffer.height(),
-        layer_buffer.step(),
-    );
     if matches!(
         mask.shape.get("kind").and_then(Value::as_str),
         Some("linear_gradient") | Some("radial_gradient") | Some("bitmap")
@@ -6276,21 +6254,7 @@ fn apply_layer_mask_warn(
             }
         }
         let shape = crate::selection::SelectionShape::from_selection(mask);
-        let width = layer_buffer.width() as usize;
-        let step = layer_buffer.step() as i32;
-        for (index, pixel) in mask_buffer.pixels_mut().chunks_exact_mut(4).enumerate() {
-            let x = (index % width) as i32;
-            let y = (index / width) as i32;
-            let c = shape.coverage(
-                (origin_x as i32 + x * step) as f64,
-                (origin_y as i32 + y * step) as f64,
-            );
-            pixel[0] = 0.0;
-            pixel[1] = 0.0;
-            pixel[2] = 0.0;
-            pixel[3] = c;
-        }
-        layer_buffer.multiply_alpha_by(&mask_buffer);
+        shape.apply_mask_to_buffer(layer_buffer);
         return;
     }
     let coverage = if mask.shape.get("kind").and_then(Value::as_str) == Some("path") {
@@ -6306,13 +6270,25 @@ fn apply_layer_mask_warn(
     } else {
         coverage_from_shape_clipped(&mask.shape, &layer_buffer.bbox())
     };
+    if mask.feather <= 0.0 && layer_buffer.step() == 1 {
+        apply_coverage_mask_in_place(layer_buffer, &coverage, mask.invert);
+        return;
+    }
+    let (origin_x, origin_y) = layer_buffer.origin();
+    let mut mask_buffer = Buffer::new_stepped(
+        origin_x,
+        origin_y,
+        layer_buffer.width(),
+        layer_buffer.height(),
+        layer_buffer.step(),
+    );
     mask_buffer.fill_coverage(&coverage, [0.0, 0.0, 0.0, 1.0], BlendMode::Normal, 1.0);
     if mask.invert {
-        for y in 0..mask_buffer.height() {
-            for x in 0..mask_buffer.width() {
-                let pixel = mask_buffer.pixel(x, y);
-                mask_buffer.set_pixel(x, y, [0.0, 0.0, 0.0, 1.0 - pixel[3]]);
-            }
+        for p in mask_buffer.pixels_mut().chunks_exact_mut(4) {
+            p[0] = 0.0;
+            p[1] = 0.0;
+            p[2] = 0.0;
+            p[3] = 1.0 - p[3];
         }
     }
     if mask.feather > 0.0 {
@@ -6320,6 +6296,67 @@ fn apply_layer_mask_warn(
         crate::filter::box_blur(&mut mask_buffer, radius, 1);
     }
     layer_buffer.multiply_alpha_by(&mask_buffer);
+}
+
+fn apply_coverage_mask_in_place(
+    layer_buffer: &mut Buffer,
+    coverage: &crate::geometry::Coverage,
+    invert: bool,
+) {
+    let (origin_x, origin_y) = layer_buffer.origin();
+    let dst_w = layer_buffer.width() as usize;
+    let dst_h = layer_buffer.height() as usize;
+    if dst_w == 0 || dst_h == 0 {
+        return;
+    }
+    let doc_x0 = coverage.bbox.x as i64;
+    let doc_y0 = coverage.bbox.y as i64;
+    let cov_w = coverage.width as usize;
+    let cov_h = coverage.height as i64;
+    let start_x = (origin_x - doc_x0).max(0);
+    let end_x = (origin_x + dst_w as i64 - doc_x0).min(coverage.width as i64);
+    let overlap_x = (end_x - start_x).max(0) as usize;
+    let local_x0 = if overlap_x > 0 {
+        (doc_x0 + start_x - origin_x) as usize
+    } else {
+        0
+    };
+    let local_x1 = local_x0 + overlap_x;
+    let sx0 = start_x as usize;
+    let cov_data = coverage.data.as_slice();
+    let row_len = dst_w * 4;
+
+    crate::filter::for_each_f32_band_mut(
+        dst_h,
+        row_len,
+        dst_w * dst_h,
+        layer_buffer.pixels_mut(),
+        |y0, rows, band| {
+            for ry in 0..rows {
+                let doc_y = origin_y + (y0 + ry) as i64;
+                let cov_y = doc_y - doc_y0;
+                let row = &mut band[ry * row_len..(ry + 1) * row_len];
+                if cov_y < 0 || cov_y >= cov_h || overlap_x == 0 {
+                    if !invert {
+                        row.fill(0.0);
+                    }
+                    continue;
+                }
+                if local_x0 > 0 && !invert {
+                    row[..local_x0 * 4].fill(0.0);
+                }
+                let cov_start = (cov_y as usize) * cov_w + sx0;
+                crate::simd::multiply_alpha_f32_row(
+                    &mut row[local_x0 * 4..local_x1 * 4],
+                    &cov_data[cov_start..cov_start + overlap_x],
+                    invert,
+                );
+                if local_x1 < dst_w && !invert {
+                    row[local_x1 * 4..].fill(0.0);
+                }
+            }
+        },
+    );
 }
 
 /// 形状轮廓折线（闭合），用于描边。
@@ -6425,14 +6462,25 @@ pub fn clip_coverage(
     coverage: &mut crate::geometry::Coverage,
     clip: &crate::selection::SelectionSet,
 ) {
-    for y in 0..coverage.height {
-        for x in 0..coverage.width {
-            let index = (y * coverage.width + x) as usize;
-            let document_x = coverage.bbox.x + f64::from(x) + 0.5;
-            let document_y = coverage.bbox.y + f64::from(y) + 0.5;
-            coverage.data[index] *= clip.coverage(document_x, document_y).clamp(0.0, 1.0);
-        }
+    let w = coverage.width as usize;
+    let h = coverage.height as usize;
+    if w == 0 || h == 0 {
+        return;
     }
+    let ox = coverage.bbox.x + 0.5;
+    let oy = coverage.bbox.y + 0.5;
+    crate::filter::for_each_f32_band_mut(h, w, w * h, &mut coverage.data, |y0, rows, band| {
+        for ry in 0..rows {
+            let document_y = oy + (y0 + ry) as f64;
+            let row = &mut band[ry * w..(ry + 1) * w];
+            for (x, slot) in row.iter_mut().enumerate() {
+                if *slot == 0.0 {
+                    continue;
+                }
+                *slot *= clip.coverage(ox + x as f64, document_y).clamp(0.0, 1.0);
+            }
+        }
+    });
 }
 
 /// 本图层相关的选区（含 ，供判定先后）✓。

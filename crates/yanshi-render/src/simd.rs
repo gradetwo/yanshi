@@ -3052,6 +3052,192 @@ unsafe fn lerp_deposit_u8_row_sse2(dst: &mut [u8], src: &[u8], target: u8) {
     }
 }
 
+/// 将一行 u8 蒙版值（`0..=255`，可选反相）按像素乘到预乘 RGBA `f32` 行缓冲上。
+///
+/// 精确等价于标量 `alpha = if invert { 1.0 - m * (1.0/255.0) } else { m * (1.0/255.0) }; dst[4i..4i+4] *= alpha`。
+#[inline]
+pub fn multiply_alpha_u8_row(dst_row: &mut [f32], mask_row: &[u8], invert: bool) {
+    let n = (dst_row.len() / 4).min(mask_row.len());
+    if n == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: x86_64 基线即保证 SSE2。
+        unsafe {
+            multiply_alpha_u8_row_sse2(&mut dst_row[..n * 4], &mask_row[..n], invert);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    multiply_alpha_u8_row_scalar(&mut dst_row[..n * 4], &mask_row[..n], invert);
+}
+
+#[inline]
+fn multiply_alpha_u8_row_scalar(dst_row: &mut [f32], mask_row: &[u8], invert: bool) {
+    const INV_255: f32 = 1.0 / 255.0;
+    for (p, &m) in dst_row.chunks_exact_mut(4).zip(mask_row.iter()) {
+        let base = f32::from(m) * INV_255;
+        let alpha = if invert { 1.0 - base } else { base };
+        if alpha == 1.0 {
+            continue;
+        }
+        if alpha == 0.0 {
+            p[0] = 0.0;
+            p[1] = 0.0;
+            p[2] = 0.0;
+            p[3] = 0.0;
+        } else {
+            p[0] *= alpha;
+            p[1] *= alpha;
+            p[2] *= alpha;
+            p[3] *= alpha;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn multiply_alpha_u8_row_sse2(dst_row: &mut [f32], mask_row: &[u8], invert: bool) {
+    use std::arch::x86_64::*;
+    let n = mask_row.len();
+    let d_ptr = dst_row.as_mut_ptr();
+    let m_ptr = mask_row.as_ptr();
+    let v_zero = _mm_setzero_ps();
+    let v_one = _mm_set1_ps(1.0);
+    let v_inv255 = _mm_set1_ps(1.0 / 255.0);
+    let keep_word: u32 = if invert { 0 } else { u32::MAX };
+    let zero_word: u32 = if invert { u32::MAX } else { 0 };
+    let mut i = 0usize;
+    while i + 4 <= n {
+        // SAFETY: i + 4 <= n，mask_row 至少有 4 字节，dst_row 至少有 16 个 f32。
+        unsafe {
+            let m0 = *m_ptr.add(i);
+            let m1 = *m_ptr.add(i + 1);
+            let m2 = *m_ptr.add(i + 2);
+            let m3 = *m_ptr.add(i + 3);
+            let word = u32::from_ne_bytes([m0, m1, m2, m3]);
+            if word == keep_word {
+                i += 4;
+                continue;
+            }
+            let dp = d_ptr.add(i * 4);
+            if word == zero_word {
+                _mm_storeu_ps(dp, v_zero);
+                _mm_storeu_ps(dp.add(4), v_zero);
+                _mm_storeu_ps(dp.add(8), v_zero);
+                _mm_storeu_ps(dp.add(12), v_zero);
+                i += 4;
+                continue;
+            }
+            let mi = _mm_setr_epi32(i32::from(m0), i32::from(m1), i32::from(m2), i32::from(m3));
+            let mut a = _mm_mul_ps(_mm_cvtepi32_ps(mi), v_inv255);
+            if invert {
+                a = _mm_sub_ps(v_one, a);
+            }
+            let a0 = _mm_shuffle_ps::<0x00>(a, a);
+            let a1 = _mm_shuffle_ps::<0x55>(a, a);
+            let a2 = _mm_shuffle_ps::<0xAA>(a, a);
+            let a3 = _mm_shuffle_ps::<0xFF>(a, a);
+            _mm_storeu_ps(dp, _mm_mul_ps(_mm_loadu_ps(dp), a0));
+            _mm_storeu_ps(dp.add(4), _mm_mul_ps(_mm_loadu_ps(dp.add(4)), a1));
+            _mm_storeu_ps(dp.add(8), _mm_mul_ps(_mm_loadu_ps(dp.add(8)), a2));
+            _mm_storeu_ps(dp.add(12), _mm_mul_ps(_mm_loadu_ps(dp.add(12)), a3));
+        }
+        i += 4;
+    }
+    if i < n {
+        multiply_alpha_u8_row_scalar(&mut dst_row[i * 4..], &mask_row[i..], invert);
+    }
+}
+
+/// 将一行 `f32` 覆盖率（钳制到 `0..=1`，可选反相）按像素乘到预乘 RGBA `f32` 行缓冲上。
+#[inline]
+pub fn multiply_alpha_f32_row(dst_row: &mut [f32], cov_row: &[f32], invert: bool) {
+    let n = (dst_row.len() / 4).min(cov_row.len());
+    if n == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: x86_64 基线即保证 SSE2。
+        unsafe {
+            multiply_alpha_f32_row_sse2(&mut dst_row[..n * 4], &cov_row[..n], invert);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    multiply_alpha_f32_row_scalar(&mut dst_row[..n * 4], &cov_row[..n], invert);
+}
+
+#[inline]
+fn multiply_alpha_f32_row_scalar(dst_row: &mut [f32], cov_row: &[f32], invert: bool) {
+    for (p, &cov) in dst_row.chunks_exact_mut(4).zip(cov_row.iter()) {
+        let c = cov.clamp(0.0, 1.0);
+        let alpha = if invert { 1.0 - c } else { c };
+        if alpha == 1.0 {
+            continue;
+        }
+        if alpha == 0.0 {
+            p[0] = 0.0;
+            p[1] = 0.0;
+            p[2] = 0.0;
+            p[3] = 0.0;
+        } else {
+            p[0] *= alpha;
+            p[1] *= alpha;
+            p[2] *= alpha;
+            p[3] *= alpha;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn multiply_alpha_f32_row_sse2(dst_row: &mut [f32], cov_row: &[f32], invert: bool) {
+    use std::arch::x86_64::*;
+    let n = cov_row.len();
+    let d_ptr = dst_row.as_mut_ptr();
+    let c_ptr = cov_row.as_ptr();
+    let v_zero = _mm_setzero_ps();
+    let v_one = _mm_set1_ps(1.0);
+    let mut i = 0usize;
+    while i + 4 <= n {
+        // SAFETY: i + 4 <= n，cov_row 至少有 4 个 f32，dst_row 至少有 16 个 f32。
+        unsafe {
+            let mut a = _mm_min_ps(_mm_max_ps(_mm_loadu_ps(c_ptr.add(i)), v_zero), v_one);
+            if invert {
+                a = _mm_sub_ps(v_one, a);
+            }
+            if _mm_movemask_ps(_mm_cmpeq_ps(a, v_one)) == 0xF {
+                i += 4;
+                continue;
+            }
+            let dp = d_ptr.add(i * 4);
+            if _mm_movemask_ps(_mm_cmpeq_ps(a, v_zero)) == 0xF {
+                _mm_storeu_ps(dp, v_zero);
+                _mm_storeu_ps(dp.add(4), v_zero);
+                _mm_storeu_ps(dp.add(8), v_zero);
+                _mm_storeu_ps(dp.add(12), v_zero);
+                i += 4;
+                continue;
+            }
+            let a0 = _mm_shuffle_ps::<0x00>(a, a);
+            let a1 = _mm_shuffle_ps::<0x55>(a, a);
+            let a2 = _mm_shuffle_ps::<0xAA>(a, a);
+            let a3 = _mm_shuffle_ps::<0xFF>(a, a);
+            _mm_storeu_ps(dp, _mm_mul_ps(_mm_loadu_ps(dp), a0));
+            _mm_storeu_ps(dp.add(4), _mm_mul_ps(_mm_loadu_ps(dp.add(4)), a1));
+            _mm_storeu_ps(dp.add(8), _mm_mul_ps(_mm_loadu_ps(dp.add(8)), a2));
+            _mm_storeu_ps(dp.add(12), _mm_mul_ps(_mm_loadu_ps(dp.add(12)), a3));
+        }
+        i += 4;
+    }
+    if i < n {
+        multiply_alpha_f32_row_scalar(&mut dst_row[i * 4..], &cov_row[i..], invert);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3281,6 +3467,46 @@ mod tests {
             assert_eq!(
                 dst_simd, dst_scalar,
                 "lerp_deposit mismatch for target={target}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiply_alpha_u8_row_matches_scalar_bitwise() {
+        let mask: Vec<u8> = [
+            0u8, 0, 0, 0, 255, 255, 255, 255, 1, 64, 128, 254, 17, 200, 0,
+        ]
+        .into_iter()
+        .collect();
+        for invert in [false, true] {
+            let mut dst_simd: Vec<f32> = (0..mask.len() * 4)
+                .map(|i| ((i * 13 + 5) % 100) as f32 / 100.0)
+                .collect();
+            let mut dst_scalar = dst_simd.clone();
+            multiply_alpha_u8_row(&mut dst_simd, &mask, invert);
+            multiply_alpha_u8_row_scalar(&mut dst_scalar, &mask, invert);
+            assert_eq!(
+                dst_simd, dst_scalar,
+                "multiply_alpha_u8_row mismatch invert={invert}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiply_alpha_f32_row_matches_scalar_bitwise() {
+        let cov = [
+            0.0f32, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, -0.2, 0.25, 0.75, 1.4, 0.5, 0.0, 1.0,
+        ];
+        for invert in [false, true] {
+            let mut dst_simd: Vec<f32> = (0..cov.len() * 4)
+                .map(|i| ((i * 17 + 3) % 100) as f32 / 100.0)
+                .collect();
+            let mut dst_scalar = dst_simd.clone();
+            multiply_alpha_f32_row(&mut dst_simd, &cov, invert);
+            multiply_alpha_f32_row_scalar(&mut dst_scalar, &cov, invert);
+            assert_eq!(
+                dst_simd, dst_scalar,
+                "multiply_alpha_f32_row mismatch invert={invert}"
             );
         }
     }

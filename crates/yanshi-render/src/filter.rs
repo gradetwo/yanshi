@@ -4000,6 +4000,44 @@ fn blur_horizontal_band(pixels: &mut [f32], width: usize, radius: u32) {
 }
 
 #[inline]
+pub(crate) fn for_each_f32_band_mut(
+    height: usize,
+    row_len: usize,
+    pixels: usize,
+    out: &mut [f32],
+    work: impl Fn(usize, usize, &mut [f32]) + Sync,
+) {
+    debug_assert_eq!(out.len(), height.saturating_mul(row_len));
+    if height == 0 || row_len == 0 {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && pixels >= crate::rows::PARALLEL_MIN_PIXELS {
+            let bands = crate::rows::split_bands(height as u32, workers);
+            if bands.len() > 1 {
+                let mut jobs: Vec<(usize, usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                let mut rest = out;
+                for &(rel_y, band_rows) in &bands {
+                    let (head, tail) = rest.split_at_mut(band_rows as usize * row_len);
+                    jobs.push((rel_y as usize, band_rows as usize, head));
+                    rest = tail;
+                }
+                let work_ref = &work;
+                std::thread::scope(|scope| {
+                    for (rel_y, band_rows, band) in jobs {
+                        scope.spawn(move || work_ref(rel_y, band_rows, band));
+                    }
+                });
+                return;
+            }
+        }
+    }
+    let _ = pixels;
+    work(0, height, out);
+}
+
 fn parallel_row_bands(
     pixels: &mut [f32],
     width: usize,
