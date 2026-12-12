@@ -2597,6 +2597,7 @@ fn srgb_u8_to_oklab_with_lut(lut: &[f32; 256], r: u8, g: u8, b: u8) -> [f32; 3] 
     ]
 }
 
+#[cfg(test)]
 #[inline]
 pub(super) fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
     srgb_u8_to_oklab_with_lut(srgb_u8_to_linear_lut(), r, g, b)
@@ -4033,18 +4034,24 @@ pub(super) fn derive_stroke_color(
     ]
 }
 #[inline]
-pub(super) fn rgba_to_oklaba(r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
+fn rgba_to_oklaba_with_lut(lut: &[f32; 256], r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
     if a == 0 {
         return [0.0, 0.0, 0.0, 0.0];
     }
     let alpha = a as f32 * (1.0 / 255.0);
-    let lab = srgb_u8_to_oklab(r, g, b);
+    let lab = srgb_u8_to_oklab_with_lut(lut, r, g, b);
     [
         alpha * lab[0],
         alpha * 2.0 * lab[1],
         alpha * 2.0 * lab[2],
         alpha,
     ]
+}
+
+#[cfg(test)]
+#[inline]
+pub(super) fn rgba_to_oklaba(r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
+    rgba_to_oklaba_with_lut(srgb_u8_to_linear_lut(), r, g, b, a)
 }
 
 #[inline]
@@ -4088,13 +4095,20 @@ pub(super) fn magic_wand_scanline(
     tolerance: f64,
     contiguous: bool,
 ) -> (Vec<u8>, [i32; 4]) {
+    let lut = srgb_u8_to_linear_lut();
     let (de_max, de_in, de_out, de_max_sq) = wand_thresholds(tolerance);
     let de_out_sq = de_out * de_out;
+    let de_in_sq_safe = if de_in > 0.0 {
+        f32::from_bits((de_in * de_in).to_bits().saturating_sub(1))
+    } else {
+        0.0
+    };
     let de_step = WAND_CHAIN_STEP_RATIO * de_max;
     let de_step_sq = de_step * de_step;
 
     let seed_off = (seed_y * w + seed_x) * 4;
-    let c_seed = rgba_to_oklaba(
+    let c_seed = rgba_to_oklaba_with_lut(
+        lut,
         raw[seed_off],
         raw[seed_off + 1],
         raw[seed_off + 2],
@@ -4127,60 +4141,107 @@ pub(super) fn magic_wand_scanline(
         }};
     }
 
-    let lab_at = |x: usize, y: usize| -> [f32; 4] {
-        let p = (y * w + x) * 4;
-        rgba_to_oklaba(raw[p], raw[p + 1], raw[p + 2], raw[p + 3])
-    };
-
-    let eval_px = |x: usize, y: usize, c_ref: [f32; 4]| -> (bool, u8) {
-        let p = (y * w + x) * 4;
-        let c = rgba_to_oklaba(raw[p], raw[p + 1], raw[p + 2], raw[p + 3]);
-        let d_sq = oklaba_dist_sq(c, c_seed);
-        if d_sq <= de_max_sq && oklaba_dist_sq(c, c_ref) <= de_step_sq {
-            (
-                true,
-                coverage_u8_from_dist(d_sq.sqrt(), de_in, de_out).max(1),
-            )
-        } else if d_sq < de_out_sq {
-            (false, coverage_u8_from_dist(d_sq.sqrt(), de_in, de_out))
+    let cov_from_sq = |d_sq: f32| -> u8 {
+        if d_sq <= de_in_sq_safe {
+            255
         } else {
-            (false, 0)
+            coverage_u8_from_dist(d_sq.sqrt(), de_in, de_out)
         }
     };
 
     if !contiguous {
+        let mut last_rgba = [0u8; 4];
+        let mut last_cov = 0u8;
+        let mut has_last = false;
         for y in 0..h {
+            let row_px = y * w;
+            let mut p = row_px * 4;
             for x in 0..w {
-                let (core, cov) = eval_px(x, y, c_seed);
-                let _ = core;
+                let rgba = [raw[p], raw[p + 1], raw[p + 2], raw[p + 3]];
+                p += 4;
+                let cov = if has_last && rgba == last_rgba {
+                    last_cov
+                } else {
+                    let c = rgba_to_oklaba_with_lut(lut, rgba[0], rgba[1], rgba[2], rgba[3]);
+                    let d_sq = oklaba_dist_sq(c, c_seed);
+                    let v = if d_sq <= de_max_sq && d_sq <= de_step_sq {
+                        cov_from_sq(d_sq).max(1)
+                    } else if d_sq < de_out_sq {
+                        cov_from_sq(d_sq)
+                    } else {
+                        0
+                    };
+                    last_rgba = rgba;
+                    last_cov = v;
+                    has_last = true;
+                    v
+                };
                 if cov > 0 {
-                    put!(x, y, cov);
+                    mask[row_px + x] = cov;
+                    let ix = x as i32;
+                    let iy = y as i32;
+                    if ix < min_x {
+                        min_x = ix;
+                    }
+                    if ix > max_x {
+                        max_x = ix;
+                    }
+                    if iy < min_y {
+                        min_y = iy;
+                    }
+                    if iy > max_y {
+                        max_y = iy;
+                    }
                 }
             }
         }
     } else {
+        let lab_at = |x: usize, y: usize| -> [f32; 4] {
+            let p = (y * w + x) * 4;
+            rgba_to_oklaba_with_lut(lut, raw[p], raw[p + 1], raw[p + 2], raw[p + 3])
+        };
+
+        let eval_px = |x: usize, y: usize, c_ref: [f32; 4]| -> (bool, u8, [f32; 4]) {
+            let p = (y * w + x) * 4;
+            let c = rgba_to_oklaba_with_lut(lut, raw[p], raw[p + 1], raw[p + 2], raw[p + 3]);
+            let d_sq = oklaba_dist_sq(c, c_seed);
+            if d_sq <= de_max_sq && oklaba_dist_sq(c, c_ref) <= de_step_sq {
+                (true, cov_from_sq(d_sq).max(1), c)
+            } else if d_sq < de_out_sq {
+                (false, cov_from_sq(d_sq), c)
+            } else {
+                (false, 0, c)
+            }
+        };
+
         let mut visited = vec![0u8; w * h];
+        let mut row_labs = vec![[0f32; 4]; w];
         let mut stack: Vec<(usize, usize)> = Vec::with_capacity(256);
         visited[seed_y * w + seed_x] = 1;
         stack.push((seed_y, seed_x));
         put!(seed_x, seed_y, 255);
 
         while let Some((y, sx)) = stack.pop() {
+            let c_sx = lab_at(sx, y);
+            row_labs[sx] = c_sx;
+            let row_off = y * w;
+
             let mut xl = sx;
-            let mut c_parent = lab_at(sx, y);
+            let mut c_parent = c_sx;
             while xl > 0 {
                 let nx = xl - 1;
-                let idx = y * w + nx;
+                let idx = row_off + nx;
                 if visited[idx] != 0 {
                     break;
                 }
-                let (is_core, cov) = eval_px(nx, y, c_parent);
+                let (is_core, cov, c) = eval_px(nx, y, c_parent);
                 if cov > 0 {
                     put!(nx, y, cov);
                 }
                 if is_core {
                     visited[idx] = 1;
-                    c_parent = lab_at(nx, y);
+                    row_labs[nx] = c;
+                    c_parent = c;
                     xl = nx;
                 } else {
                     visited[idx] = 2;
@@ -4188,20 +4249,21 @@ pub(super) fn magic_wand_scanline(
                 }
             }
             let mut xr = sx;
-            c_parent = lab_at(sx, y);
+            c_parent = c_sx;
             while xr + 1 < w {
                 let nx = xr + 1;
-                let idx = y * w + nx;
+                let idx = row_off + nx;
                 if visited[idx] != 0 {
                     break;
                 }
-                let (is_core, cov) = eval_px(nx, y, c_parent);
+                let (is_core, cov, c) = eval_px(nx, y, c_parent);
                 if cov > 0 {
                     put!(nx, y, cov);
                 }
                 if is_core {
                     visited[idx] = 1;
-                    c_parent = lab_at(nx, y);
+                    row_labs[nx] = c;
+                    c_parent = c;
                     xr = nx;
                 } else {
                     visited[idx] = 2;
@@ -4212,15 +4274,16 @@ pub(super) fn magic_wand_scanline(
                 if ny >= h {
                     continue;
                 }
+                let nrow_off = ny * w;
                 let mut x = xl.saturating_sub(1);
                 let end = (xr + 1).min(w - 1);
                 while x <= end {
-                    let idx = ny * w + x;
+                    let idx = nrow_off + x;
                     if visited[idx] != 0 {
                         x += 1;
                         continue;
                     }
-                    let (is_core, cov) = eval_px(x, ny, lab_at(x.clamp(xl, xr), y));
+                    let (is_core, cov, c_first) = eval_px(x, ny, row_labs[x.clamp(xl, xr)]);
                     if cov > 0 {
                         put!(x, ny, cov);
                     }
@@ -4230,14 +4293,14 @@ pub(super) fn magic_wand_scanline(
                         continue;
                     }
                     let run_l = x;
-                    let mut c_run = lab_at(run_l, ny);
+                    let mut c_run = c_first;
                     let mut x2 = x + 1;
                     while x2 <= end {
-                        let idx2 = ny * w + x2;
+                        let idx2 = nrow_off + x2;
                         if visited[idx2] != 0 {
                             break;
                         }
-                        let (c2, cov2) = eval_px(x2, ny, c_run);
+                        let (c2, cov2, c_next) = eval_px(x2, ny, c_run);
                         if cov2 > 0 {
                             put!(x2, ny, cov2);
                         }
@@ -4246,10 +4309,10 @@ pub(super) fn magic_wand_scanline(
                             x2 += 1;
                             break;
                         }
-                        c_run = lab_at(x2, ny);
+                        c_run = c_next;
                         x2 += 1;
                     }
-                    visited[ny * w + run_l] = 1;
+                    visited[nrow_off + run_l] = 1;
                     stack.push((ny, run_l));
                     x = x2;
                 }
@@ -4268,69 +4331,104 @@ pub(super) fn pinhole_close(mask: &mut [u8], w: usize, h: usize) {
     if w == 0 || h == 0 {
         return;
     }
-    let mut bg = vec![false; w * h];
-    let mut stack = Vec::with_capacity(w + h);
+    let n = w * h;
+    let mut visited = vec![false; n];
+    let mut stack: Vec<usize> = Vec::with_capacity((w + h) * 2);
+
+    let push_bg = |idx: usize, visited: &mut [bool], stack: &mut Vec<usize>| {
+        if !visited[idx] && mask[idx] == 0 {
+            visited[idx] = true;
+            stack.push(idx);
+        }
+    };
+    let last_row = (h - 1) * w;
     for x in 0..w {
-        stack.push((x, 0));
-        stack.push((x, h - 1));
+        push_bg(x, &mut visited, &mut stack);
+        push_bg(last_row + x, &mut visited, &mut stack);
     }
     for y in 0..h {
-        stack.push((0, y));
-        stack.push((w - 1, y));
+        let row = y * w;
+        push_bg(row, &mut visited, &mut stack);
+        push_bg(row + w - 1, &mut visited, &mut stack);
     }
-    while let Some((x, y)) = stack.pop() {
-        let idx = y * w + x;
-        if bg[idx] || mask[idx] > 0 {
-            continue;
-        }
-        bg[idx] = true;
+    while let Some(idx) = stack.pop() {
+        let x = idx % w;
+        let y = idx / w;
         if x > 0 {
-            stack.push((x - 1, y));
+            let nidx = idx - 1;
+            if !visited[nidx] && mask[nidx] == 0 {
+                visited[nidx] = true;
+                stack.push(nidx);
+            }
         }
         if x + 1 < w {
-            stack.push((x + 1, y));
+            let nidx = idx + 1;
+            if !visited[nidx] && mask[nidx] == 0 {
+                visited[nidx] = true;
+                stack.push(nidx);
+            }
         }
         if y > 0 {
-            stack.push((x, y - 1));
+            let nidx = idx - w;
+            if !visited[nidx] && mask[nidx] == 0 {
+                visited[nidx] = true;
+                stack.push(nidx);
+            }
         }
         if y + 1 < h {
-            stack.push((x, y + 1));
+            let nidx = idx + w;
+            if !visited[nidx] && mask[nidx] == 0 {
+                visited[nidx] = true;
+                stack.push(nidx);
+            }
         }
     }
-    let mut seen = vec![false; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let idx = y * w + x;
-            if mask[idx] > 0 || bg[idx] || seen[idx] {
-                continue;
-            }
-            let mut comp = Vec::new();
-            let mut st = vec![(x, y)];
-            seen[idx] = true;
-            while let Some((cx, cy)) = st.pop() {
-                comp.push((cx, cy));
-                let neighbors = [
-                    (cx.wrapping_sub(1), cy),
-                    (cx + 1, cy),
-                    (cx, cy.wrapping_sub(1)),
-                    (cx, cy + 1),
-                ];
-                for (nx, ny) in neighbors {
-                    if nx >= w || ny >= h {
-                        continue;
-                    }
-                    let nidx = ny * w + nx;
-                    if mask[nidx] > 0 || bg[nidx] || seen[nidx] {
-                        continue;
-                    }
-                    seen[nidx] = true;
-                    st.push((nx, ny));
+
+    let mut comp: Vec<usize> = Vec::with_capacity(16);
+    for idx in 0..n {
+        if mask[idx] > 0 || visited[idx] {
+            continue;
+        }
+        comp.clear();
+        stack.clear();
+        visited[idx] = true;
+        stack.push(idx);
+        while let Some(cidx) = stack.pop() {
+            comp.push(cidx);
+            let cx = cidx % w;
+            let cy = cidx / w;
+            if cx > 0 {
+                let nidx = cidx - 1;
+                if mask[nidx] == 0 && !visited[nidx] {
+                    visited[nidx] = true;
+                    stack.push(nidx);
                 }
             }
-            if comp.len() <= 8 {
-                for (cx, cy) in comp {
-                    mask[cy * w + cx] = 255;
+            if cx + 1 < w {
+                let nidx = cidx + 1;
+                if mask[nidx] == 0 && !visited[nidx] {
+                    visited[nidx] = true;
+                    stack.push(nidx);
                 }
+            }
+            if cy > 0 {
+                let nidx = cidx - w;
+                if mask[nidx] == 0 && !visited[nidx] {
+                    visited[nidx] = true;
+                    stack.push(nidx);
+                }
+            }
+            if cy + 1 < h {
+                let nidx = cidx + w;
+                if mask[nidx] == 0 && !visited[nidx] {
+                    visited[nidx] = true;
+                    stack.push(nidx);
+                }
+            }
+        }
+        if comp.len() <= 8 {
+            for &cidx in &comp {
+                mask[cidx] = 255;
             }
         }
     }
@@ -4358,7 +4456,8 @@ pub(super) fn separable_gaussian_blur_u8(data: &[u8], w: usize, h: usize, sigma:
         return data.to_vec();
     }
     let radius = (sigma * 3.0).ceil() as i32;
-    let mut kernel = Vec::new();
+    let r = radius as usize;
+    let mut kernel = Vec::with_capacity(2 * r + 1);
     let mut sum = 0f32;
     for i in -radius..=radius {
         let v = (-(i as f32) * (i as f32) / (2.0 * sigma * sigma)).exp();
@@ -4368,26 +4467,55 @@ pub(super) fn separable_gaussian_blur_u8(data: &[u8], w: usize, h: usize, sigma:
     for v in kernel.iter_mut() {
         *v /= sum;
     }
+
     let mut tmp = vec![0f32; w * h];
+    let left_end = r.min(w);
+    let right_start = w.saturating_sub(r).max(left_end);
+    let w_max = w as i32 - 1;
     for y in 0..h {
-        for x in 0..w {
+        let row = &data[y * w..(y + 1) * w];
+        let dst = &mut tmp[y * w..(y + 1) * w];
+        for (x, slot) in dst.iter_mut().enumerate().take(left_end) {
             let mut acc = 0f32;
             for (ki, &kv) in kernel.iter().enumerate() {
-                let sx = (x as i32 + ki as i32 - radius).clamp(0, w as i32 - 1) as usize;
-                acc += kv * data[y * w + sx] as f32;
+                let sx = (x as i32 + ki as i32 - radius).clamp(0, w_max) as usize;
+                acc += kv * row[sx] as f32;
             }
-            tmp[y * w + x] = acc;
+            *slot = acc;
+        }
+        for x in left_end..right_start {
+            let mut acc = 0f32;
+            let win = &row[x - r..x + r + 1];
+            for (&kv, &pv) in kernel.iter().zip(win.iter()) {
+                acc += kv * pv as f32;
+            }
+            dst[x] = acc;
+        }
+        for (x, slot) in dst.iter_mut().enumerate().skip(right_start) {
+            let mut acc = 0f32;
+            for (ki, &kv) in kernel.iter().enumerate() {
+                let sx = (x as i32 + ki as i32 - radius).clamp(0, w_max) as usize;
+                acc += kv * row[sx] as f32;
+            }
+            *slot = acc;
         }
     }
+
     let mut out = vec![0u8; w * h];
+    let mut acc_row = vec![0f32; w];
+    let h_max = h as i32 - 1;
     for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0f32;
-            for (ki, &kv) in kernel.iter().enumerate() {
-                let sy = (y as i32 + ki as i32 - radius).clamp(0, h as i32 - 1) as usize;
-                acc += kv * tmp[sy * w + x];
+        acc_row.fill(0.0);
+        for (ki, &kv) in kernel.iter().enumerate() {
+            let sy = (y as i32 + ki as i32 - radius).clamp(0, h_max) as usize;
+            let src_row = &tmp[sy * w..(sy + 1) * w];
+            for (a, &v) in acc_row.iter_mut().zip(src_row.iter()) {
+                *a += kv * v;
             }
-            out[y * w + x] = acc.round().clamp(0.0, 255.0) as u8;
+        }
+        let dst_row = &mut out[y * w..(y + 1) * w];
+        for (d, &a) in dst_row.iter_mut().zip(acc_row.iter()) {
+            *d = a.round().clamp(0.0, 255.0) as u8;
         }
     }
     out
@@ -4404,139 +4532,168 @@ pub(super) fn refine_mask_edges(raw: &[u8], w: usize, h: usize, mask: &mut [u8],
     }
     let rw = bx1 - bx0;
     let rh = by1 - by0;
+    let rn = rw * rh;
 
-    let mut sub = vec![0u8; rw * rh];
+    let mut sub = vec![0u8; rn];
     for y in 0..rh {
         let src_off = (by0 + y) * w + bx0;
         sub[y * rw..(y + 1) * rw].copy_from_slice(&mask[src_off..src_off + rw]);
     }
 
-    let mut grad = vec![0f32; rw * rh];
-    for y in 1..rh - 1 {
-        for x in 1..rw - 1 {
-            let c_at = |dx: i32, dy: i32| -> [f32; 4] {
-                let cx = ((bx0 + x) as i32 + dx).clamp(0, w as i32 - 1) as usize;
-                let cy = ((by0 + y) as i32 + dy).clamp(0, h as i32 - 1) as usize;
-                let p = (cy * w + cx) * 4;
-                rgba_to_oklaba(raw[p], raw[p + 1], raw[p + 2], raw[p + 3])
-            };
-            let cl = c_at(-1, 0);
-            let cr = c_at(1, 0);
-            let cu = c_at(0, -1);
-            let cd = c_at(0, 1);
-            let mut g = 0f32;
-            for k in 0..4 {
-                g += (cr[k] - cl[k]).abs() + (cd[k] - cu[k]).abs();
-            }
-            grad[y * rw + x] = g * 0.25;
-        }
-    }
-
-    let mut band = vec![false; rw * rh];
+    let mut band = vec![false; rn];
+    let mut has_band = false;
     for y in 0..rh {
-        for x in 0..rw {
-            let v = sub[y * rw + x];
+        let row = &sub[y * rw..(y + 1) * rw];
+        for (x, &v) in row.iter().enumerate() {
             if v > 0 && v < 255 {
-                for dy in -2..=2 {
-                    for dx in -2..=2 {
-                        let nx = x as i32 + dx;
-                        let ny = y as i32 + dy;
-                        if nx >= 0 && ny >= 0 && nx < rw as i32 && ny < rh as i32 {
-                            band[ny as usize * rw + nx as usize] = true;
-                        }
-                    }
+                has_band = true;
+                let y0 = y.saturating_sub(2);
+                let y1 = (y + 2).min(rh - 1);
+                let x0 = x.saturating_sub(2);
+                let x1 = (x + 2).min(rw - 1);
+                for ny in y0..=y1 {
+                    let brow = &mut band[ny * rw..];
+                    brow[x0..=x1].fill(true);
                 }
             }
         }
     }
+    if !has_band {
+        return;
+    }
 
-    let m_at = |gx: i32, gy: i32| -> f32 {
-        let cx = (gx - bx0 as i32).clamp(0, rw as i32 - 1) as usize;
-        let cy = (gy - by0 as i32).clamp(0, rh as i32 - 1) as usize;
+    let mut band_coords: Vec<(usize, usize)> = Vec::new();
+    for y in 0..rh {
+        let brow = &band[y * rw..(y + 1) * rw];
+        for (x, &in_band) in brow.iter().enumerate() {
+            if in_band {
+                band_coords.push((x, y));
+            }
+        }
+    }
+
+    let lut = srgb_u8_to_linear_lut();
+    // Valid alpha is in [0.0, 1.0]; negative sentinel marks uncomputed entries.
+    let mut lab_cache = vec![[-1.0f32; 4]; rn];
+    let mut grad_cache = vec![-1.0f32; rn];
+
+    let mut get_lab = |lx: usize, ly: usize| -> [f32; 4] {
+        let idx = ly * rw + lx;
+        let cached = lab_cache[idx];
+        if cached[3] >= 0.0 {
+            return cached;
+        }
+        let p = ((by0 + ly) * w + (bx0 + lx)) * 4;
+        let v = rgba_to_oklaba_with_lut(lut, raw[p], raw[p + 1], raw[p + 2], raw[p + 3]);
+        lab_cache[idx] = v;
+        v
+    };
+
+    let mut snap_weights = [0f32; 13];
+    for (i, slot) in snap_weights.iter_mut().enumerate() {
+        let t = i as f32 - R as f32;
+        *slot = (-t * t / 18.0).exp();
+    }
+
+    let m_at = |lx: i32, ly: i32| -> f32 {
+        let cx = lx.clamp(0, rw as i32 - 1) as usize;
+        let cy = ly.clamp(0, rh as i32 - 1) as usize;
         sub[cy * rw + cx] as f32 / 255.0
     };
     let mut snapped = sub.clone();
-    for y in 0..rh {
-        for x in 0..rw {
-            if !band[y * rw + x] {
-                continue;
-            }
-            let gx = (bx0 + x) as i32;
-            let gy = (by0 + y) as i32;
-            let dx = m_at(gx + 1, gy) - m_at(gx - 1, gy);
-            let dy = m_at(gx, gy + 1) - m_at(gx, gy - 1);
-            let len = (dx * dx + dy * dy).sqrt();
-            if len < 1e-6 {
-                continue;
-            }
-            let (nx, ny) = (-dx / len, -dy / len);
-            let mut best_t = 0f32;
-            let mut best_g = 0f32;
-            let mut t = -(R as f32);
-            while t <= R as f32 {
-                let sx = (x as f32 + t * nx).round() as i32;
-                let sy = (y as f32 + t * ny).round() as i32;
-                let cx = sx.clamp(0, rw as i32 - 1) as usize;
-                let cy = sy.clamp(0, rh as i32 - 1) as usize;
-                let g = grad[cy * rw + cx] * (-t * t / 18.0).exp();
-                if g > best_g {
-                    best_g = g;
-                    best_t = t;
+    for &(x, y) in &band_coords {
+        let lx = x as i32;
+        let ly = y as i32;
+        let dx = m_at(lx + 1, ly) - m_at(lx - 1, ly);
+        let dy = m_at(lx, ly + 1) - m_at(lx, ly - 1);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-6 {
+            continue;
+        }
+        let (nx, ny) = (-dx / len, -dy / len);
+        let mut best_t = 0f32;
+        let mut best_g = 0f32;
+        for (ti, &sw) in snap_weights.iter().enumerate() {
+            let t = ti as f32 - R as f32;
+            let sx = (x as f32 + t * nx).round() as i32;
+            let sy = (y as f32 + t * ny).round() as i32;
+            let cx = sx.clamp(0, rw as i32 - 1) as usize;
+            let cy = sy.clamp(0, rh as i32 - 1) as usize;
+            let gv = if cx == 0 || cy == 0 || cx + 1 == rw || cy + 1 == rh {
+                0.0
+            } else {
+                let gidx = cy * rw + cx;
+                let cached = grad_cache[gidx];
+                if cached >= 0.0 {
+                    cached
+                } else {
+                    let cl = get_lab(cx - 1, cy);
+                    let cr = get_lab(cx + 1, cy);
+                    let cu = get_lab(cx, cy - 1);
+                    let cd = get_lab(cx, cy + 1);
+                    let mut g = 0f32;
+                    for k in 0..4 {
+                        g += (cr[k] - cl[k]).abs() + (cd[k] - cu[k]).abs();
+                    }
+                    let val = g * 0.25;
+                    grad_cache[gidx] = val;
+                    val
                 }
-                t += 1.0;
+            };
+            let g = gv * sw;
+            if g > best_g {
+                best_g = g;
+                best_t = t;
             }
-            if best_g > 0.08 && best_t.abs() > 0.5 {
-                snapped[y * rw + x] = bilinear_sample_u8(
-                    &sub,
-                    rw,
-                    rh,
-                    x as f32 - best_t * nx,
-                    y as f32 - best_t * ny,
-                );
-            }
+        }
+        if best_g > 0.08 && best_t.abs() > 0.5 {
+            snapped[y * rw + x] =
+                bilinear_sample_u8(&sub, rw, rh, x as f32 - best_t * nx, y as f32 - best_t * ny);
         }
     }
 
-    let mut cur = snapped;
-    for _ in 0..2 {
-        let src = cur.clone();
-        for y in 0..rh {
-            for x in 0..rw {
-                if !band[y * rw + x] {
-                    continue;
-                }
-                let cp = {
-                    let p = ((by0 + y) * w + (bx0 + x)) * 4;
-                    rgba_to_oklaba(raw[p], raw[p + 1], raw[p + 2], raw[p + 3])
-                };
-                let mut num = 0f32;
-                let mut den = 0f32;
-                for dy in -2..=2 {
-                    for dx in -2..=2 {
-                        let nx = x as i32 + dx;
-                        let ny = y as i32 + dy;
-                        if nx < 0 || ny < 0 || nx >= rw as i32 || ny >= rh as i32 {
-                            continue;
-                        }
-                        let (nx, ny) = (nx as usize, ny as usize);
-                        let ws = (-((dx * dx + dy * dy) as f32) / 4.5).exp();
-                        let cq = {
-                            let p = ((by0 + ny) * w + (bx0 + nx)) * 4;
-                            rgba_to_oklaba(raw[p], raw[p + 1], raw[p + 2], raw[p + 3])
-                        };
-                        let mut dc2 = 0f32;
-                        for k in 0..4 {
-                            let d = cq[k] - cp[k];
-                            dc2 += d * d;
-                        }
-                        let wc = (-dc2 / 0.0072).exp();
-                        let wt = ws * wc;
-                        num += wt * src[ny * rw + nx] as f32;
-                        den += wt;
+    let mut ws_table = [[0f32; 5]; 5];
+    for dy in -2i32..=2 {
+        for dx in -2i32..=2 {
+            ws_table[(dy + 2) as usize][(dx + 2) as usize] =
+                (-((dx * dx + dy * dy) as f32) / 4.5).exp();
+        }
+    }
+
+    let mut src = snapped;
+    let mut cur = src.clone();
+    for iter in 0..2 {
+        if iter == 1 {
+            std::mem::swap(&mut src, &mut cur);
+        }
+        for &(x, y) in &band_coords {
+            let cp = get_lab(x, y);
+            let mut num = 0f32;
+            let mut den = 0f32;
+            let dy_min = -(y.min(2) as i32);
+            let dy_max = (rh - 1 - y).min(2) as i32;
+            let dx_min = -(x.min(2) as i32);
+            let dx_max = (rw - 1 - x).min(2) as i32;
+            for dy in dy_min..=dy_max {
+                let ny = (y as i32 + dy) as usize;
+                let ws_row = &ws_table[(dy + 2) as usize];
+                let src_row = &src[ny * rw..];
+                for dx in dx_min..=dx_max {
+                    let nx = (x as i32 + dx) as usize;
+                    let ws = ws_row[(dx + 2) as usize];
+                    let cq = get_lab(nx, ny);
+                    let mut dc2 = 0f32;
+                    for k in 0..4 {
+                        let d = cq[k] - cp[k];
+                        dc2 += d * d;
                     }
+                    let wc = (-dc2 / 0.0072).exp();
+                    let wt = ws * wc;
+                    num += wt * src_row[nx] as f32;
+                    den += wt;
                 }
-                cur[y * rw + x] = (num / den.max(1e-6)).round().clamp(0.0, 255.0) as u8;
             }
+            cur[y * rw + x] = (num / den.max(1e-6)).round().clamp(0.0, 255.0) as u8;
         }
     }
 
