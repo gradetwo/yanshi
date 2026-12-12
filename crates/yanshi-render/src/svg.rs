@@ -469,22 +469,6 @@ pub fn marching_squares(
             field[(j - 1) * width + (i - 1)]
         }
     };
-    let cross_h = |i: usize, j: usize| -> Option<Pt> {
-        let (a, b) = (value(i, j), value(i + 1, j));
-        if (a < threshold) == (b < threshold) {
-            return None;
-        }
-        let t = (f64::from(threshold - a) / f64::from(b - a)).clamp(0.0, 1.0);
-        Some((i as f64 + t, j as f64))
-    };
-    let cross_v = |i: usize, j: usize| -> Option<Pt> {
-        let (a, b) = (value(i, j), value(i, j + 1));
-        if (a < threshold) == (b < threshold) {
-            return None;
-        }
-        let t = (f64::from(threshold - a) / f64::from(b - a)).clamp(0.0, 1.0);
-        Some((i as f64, j as f64 + t))
-    };
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     struct CrossId(u8, usize, usize); // 0 = 横边 H，1 = 竖边 V
     let mut segments: Vec<(CrossId, CrossId)> = Vec::new();
@@ -492,75 +476,104 @@ pub fn marching_squares(
     let register = |id: CrossId, pt: Pt, points: &mut std::collections::HashMap<CrossId, Pt>| {
         points.insert(id, pt);
     };
-    for j in 0..height + 1 {
-        for i in 0..width + 1 {
+    let mut emit_cell = |i: usize, j: usize, tl: f32, tr: f32, br: f32, bl: f32, case: u8| {
+        let top = CrossId(0, i, j);
+        let right = CrossId(1, i + 1, j);
+        let bottom = CrossId(0, i, j + 1);
+        let left = CrossId(1, i, j);
+        if (tl < threshold) != (tr < threshold) {
+            let t = (f64::from(threshold - tl) / f64::from(tr - tl)).clamp(0.0, 1.0);
+            register(top, (i as f64 + t, j as f64), &mut points);
+        }
+        if (tr < threshold) != (br < threshold) {
+            let t = (f64::from(threshold - tr) / f64::from(br - tr)).clamp(0.0, 1.0);
+            register(right, ((i + 1) as f64, j as f64 + t), &mut points);
+        }
+        if (bl < threshold) != (br < threshold) {
+            let t = (f64::from(threshold - bl) / f64::from(br - bl)).clamp(0.0, 1.0);
+            register(bottom, (i as f64 + t, (j + 1) as f64), &mut points);
+        }
+        if (tl < threshold) != (bl < threshold) {
+            let t = (f64::from(threshold - tl) / f64::from(bl - tl)).clamp(0.0, 1.0);
+            register(left, (i as f64, j as f64 + t), &mut points);
+        }
+        let mut add = |a: CrossId, b: CrossId| segments.push((a, b));
+        match case {
+            1 | 14 => add(left, top),
+            2 | 13 => add(top, right),
+            3 | 12 => add(left, right),
+            4 | 11 => add(right, bottom),
+            6 | 9 => add(top, bottom),
+            7 | 8 => add(left, bottom),
+            5 => {
+                let center = (tl + tr + br + bl) * 0.25;
+                if center >= threshold {
+                    add(left, bottom);
+                    add(top, right);
+                } else {
+                    add(left, top);
+                    add(right, bottom);
+                }
+            }
+            10 => {
+                let center = (tl + tr + br + bl) * 0.25;
+                if center >= threshold {
+                    add(left, top);
+                    add(right, bottom);
+                } else {
+                    add(left, bottom);
+                    add(top, right);
+                }
+            }
+            _ => {}
+        }
+    };
+    let handle_border =
+        |i: usize, j: usize, emit: &mut dyn FnMut(usize, usize, f32, f32, f32, f32, u8)| {
             let tl = value(i, j);
             let tr = value(i + 1, j);
             let br = value(i + 1, j + 1);
             let bl = value(i, j + 1);
-            let mut case = 0u8;
-            if tl >= threshold {
-                case |= 1;
+            let case = u8::from(tl >= threshold)
+                | (u8::from(tr >= threshold) << 1)
+                | (u8::from(br >= threshold) << 2)
+                | (u8::from(bl >= threshold) << 3);
+            if case != 0 && case != 15 {
+                emit(i, j, tl, tr, br, bl, case);
             }
-            if tr >= threshold {
-                case |= 2;
+        };
+    // Top border row j = 0
+    for i in 0..width + 1 {
+        handle_border(i, 0, &mut emit_cell);
+    }
+    // Interior rows j = 1..height
+    for j in 1..height {
+        handle_border(0, j, &mut emit_cell);
+        let row0 = &field[(j - 1) * width..j * width];
+        let row1 = &field[j * width..(j + 1) * width];
+        let mut tl = row0[0];
+        let mut bl = row1[0];
+        let mut tl_bit = u8::from(tl >= threshold);
+        let mut bl_bit = u8::from(bl >= threshold) << 3;
+        for i in 1..width {
+            let tr = row0[i];
+            let br = row1[i];
+            let tr_ge = u8::from(tr >= threshold);
+            let br_ge = u8::from(br >= threshold);
+            let case = tl_bit | (tr_ge << 1) | (br_ge << 2) | bl_bit;
+            if case != 0 && case != 15 {
+                emit_cell(i, j, tl, tr, br, bl, case);
             }
-            if br >= threshold {
-                case |= 4;
-            }
-            if bl >= threshold {
-                case |= 8;
-            }
-            if case == 0 || case == 15 {
-                continue;
-            }
-            let top = CrossId(0, i, j);
-            let right = CrossId(1, i + 1, j);
-            let bottom = CrossId(0, i, j + 1);
-            let left = CrossId(1, i, j);
-            if let Some(p) = cross_h(i, j) {
-                register(top, p, &mut points);
-            }
-            if let Some(p) = cross_v(i + 1, j) {
-                register(right, p, &mut points);
-            }
-            if let Some(p) = cross_h(i, j + 1) {
-                register(bottom, p, &mut points);
-            }
-            if let Some(p) = cross_v(i, j) {
-                register(left, p, &mut points);
-            }
-            let mut add = |a: CrossId, b: CrossId| segments.push((a, b));
-            match case {
-                1 | 14 => add(left, top),
-                2 | 13 => add(top, right),
-                3 | 12 => add(left, right),
-                4 | 11 => add(right, bottom),
-                6 | 9 => add(top, bottom),
-                7 | 8 => add(left, bottom),
-                5 => {
-                    let center = (tl + tr + br + bl) / 4.0;
-                    if center >= threshold {
-                        add(left, bottom);
-                        add(top, right);
-                    } else {
-                        add(left, top);
-                        add(right, bottom);
-                    }
-                }
-                10 => {
-                    let center = (tl + tr + br + bl) / 4.0;
-                    if center >= threshold {
-                        add(left, top);
-                        add(right, bottom);
-                    } else {
-                        add(left, bottom);
-                        add(top, right);
-                    }
-                }
-                _ => {}
-            }
+            tl = tr;
+            bl = br;
+            tl_bit = tr_ge;
+            bl_bit = br_ge << 3;
         }
+        handle_border(width, j, &mut emit_cell);
+    }
+    // Bottom border row j = height
+    for i in 0..width + 1 {
+        handle_border(i, height, &mut emit_cell);
     }
     let mut adjacency: std::collections::HashMap<CrossId, Vec<CrossId>> =
         std::collections::HashMap::new();
@@ -1113,16 +1126,53 @@ pub fn rasterize_filled(
         height,
         rgba: vec![[0.0; 4]; width * height],
     };
+    if width == 0 || height == 0 {
+        return out;
+    }
     let (ox, oy) = (origin.0 as f64, origin.1 as f64);
+    let mut boundary = vec![0u8; width * height];
     for (loops, rgb, alpha) in layers {
         if *alpha <= 0.0 || loops.is_empty() {
             continue;
         }
         let local: Vec<Vec<Pt>> = loops
             .iter()
+            .filter(|l| l.len() >= 2)
             .map(|l| l.iter().map(|p| (p.0 - ox, p.1 - oy)).collect())
             .collect();
-        let mut boundary: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+        if local.is_empty() {
+            continue;
+        }
+        let mut loop_bboxes: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(local.len());
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for loop_pts in &local {
+            let mut lx0 = f64::INFINITY;
+            let mut lx1 = f64::NEG_INFINITY;
+            let mut ly0 = f64::INFINITY;
+            let mut ly1 = f64::NEG_INFINITY;
+            for &(px, py) in loop_pts {
+                lx0 = lx0.min(px);
+                lx1 = lx1.max(px);
+                ly0 = ly0.min(py);
+                ly1 = ly1.max(py);
+            }
+            loop_bboxes.push((lx0, lx1, ly0, ly1));
+            min_x = min_x.min(lx0);
+            max_x = max_x.max(lx1);
+            min_y = min_y.min(ly0);
+            max_y = max_y.max(ly1);
+        }
+        let y_start = (min_y.floor() as i32).clamp(0, height as i32) as usize;
+        let y_end = ((max_y.ceil() as i32) + 1).clamp(y_start as i32, height as i32) as usize;
+        let x_start = (min_x.floor() as i32).clamp(0, width as i32) as usize;
+        let x_end = ((max_x.ceil() as i32) + 1).clamp(x_start as i32, width as i32) as usize;
+        if y_start >= y_end || x_start >= x_end {
+            continue;
+        }
+        boundary[y_start * width..y_end * width].fill(0);
         for loop_pts in &local {
             let n = loop_pts.len();
             for i in 0..n {
@@ -1132,69 +1182,147 @@ pub fn rasterize_filled(
                 let x1 = (a.0.max(b.0).ceil() as i32).min(width as i32 - 1);
                 let y0 = (a.1.min(b.1).floor() as i32).max(0);
                 let y1 = (a.1.max(b.1).ceil() as i32).min(height as i32 - 1);
-                for y in y0..=y1 {
-                    for x in x0..=x1 {
-                        boundary.insert((x, y));
+                if x0 <= x1 && y0 <= y1 {
+                    let (ux0, ux1) = (x0 as usize, x1 as usize);
+                    for y in y0 as usize..=y1 as usize {
+                        boundary[y * width + ux0..=y * width + ux1].fill(1);
                     }
                 }
             }
         }
-        for y in 0..height as i32 {
-            for x in 0..width as i32 {
-                let coverage = if boundary.contains(&(x, y)) {
-                    let mut sum = 0.0;
-                    for loop_pts in &local {
-                        sum += clipped_signed_area(loop_pts, f64::from(x), f64::from(y));
+        // Precompute non-horizontal edges for O(1)-per-pixel scanline winding sweep.
+        let mut edges: Vec<(f64, f64, f64, f64, i32)> = Vec::new();
+        for loop_pts in &local {
+            let n = loop_pts.len();
+            for i in 0..n {
+                let a = loop_pts[i];
+                let b = loop_pts[(i + 1) % n];
+                if a.1 < b.1 {
+                    edges.push((a.1, b.1, a.0, (b.0 - a.0) / (b.1 - a.1), 1));
+                } else if b.1 < a.1 {
+                    edges.push((b.1, a.1, b.0, (a.0 - b.0) / (a.1 - b.1), -1));
+                }
+            }
+        }
+
+        let local_ref = local.as_slice();
+        let bboxes_ref = loop_bboxes.as_slice();
+        let edges_ref = edges.as_slice();
+        let boundary_ref = boundary.as_slice();
+        let rgb_val = *rgb;
+        let alpha_val = *alpha;
+
+        let raster_band = |rel_y: usize, band_rows: usize, dst_band: &mut [[f32; 4]]| {
+            let mut crossings: Vec<(f64, i32)> = Vec::with_capacity(32);
+            let mut poly_scratch: Vec<Pt> = Vec::with_capacity(64);
+            let mut next_scratch: Vec<Pt> = Vec::with_capacity(64);
+            for ry in 0..band_rows {
+                let y = y_start + rel_y + ry;
+                let yf = y as f64;
+                let py = yf + 0.5;
+                crossings.clear();
+                let mut wn = 0i32;
+                for &(y_lo, y_hi, x_at_lo, inv_slope, dir) in edges_ref {
+                    if y_lo <= py && py < y_hi {
+                        let x_cross = x_at_lo + (py - y_lo) * inv_slope;
+                        crossings.push((x_cross, dir));
+                        wn += dir;
                     }
-                    sum.abs().clamp(0.0, 1.0)
-                } else {
-                    let wn = winding_number((f64::from(x) + 0.5, f64::from(y) + 0.5), &local);
-                    if wn != 0 {
+                }
+                crossings
+                    .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                let mut ci = 0usize;
+                let b_row = &boundary_ref[y * width..(y + 1) * width];
+                let dst_row = &mut dst_band[ry * width..(ry + 1) * width];
+                for x in x_start..x_end {
+                    let xf = x as f64;
+                    let px = xf + 0.5;
+                    while ci < crossings.len() && px >= crossings[ci].0 {
+                        wn -= crossings[ci].1;
+                        ci += 1;
+                    }
+                    let coverage = if b_row[x] != 0 {
+                        let mut sum = 0.0;
+                        for (loop_pts, &(lx0, lx1, ly0, ly1)) in
+                            local_ref.iter().zip(bboxes_ref.iter())
+                        {
+                            if xf + 1.0 < lx0 || xf > lx1 || yf + 1.0 < ly0 || yf > ly1 {
+                                continue;
+                            }
+                            sum += clipped_signed_area_scratch(
+                                loop_pts,
+                                xf,
+                                yf,
+                                &mut poly_scratch,
+                                &mut next_scratch,
+                            );
+                        }
+                        sum.abs().clamp(0.0, 1.0)
+                    } else if wn != 0 {
                         1.0
                     } else {
                         0.0
+                    };
+                    if coverage <= 0.0 {
+                        continue;
                     }
-                };
-                if coverage <= 0.0 {
-                    continue;
+                    let a = (coverage * alpha_val) as f32;
+                    let dst = dst_row[x];
+                    let inv = 1.0 - a;
+                    dst_row[x] = [
+                        rgb_val[0] * a + dst[0] * inv,
+                        rgb_val[1] * a + dst[1] * inv,
+                        rgb_val[2] * a + dst[2] * inv,
+                        a + dst[3] * inv,
+                    ];
                 }
-                let a = (coverage * alpha) as f32;
-                let idx = y as usize * width + x as usize;
-                let dst = out.rgba[idx];
-                let inv = 1.0 - a;
-                out.rgba[idx] = [
-                    rgb[0] * a + dst[0] * inv,
-                    rgb[1] * a + dst[1] * inv,
-                    rgb[2] * a + dst[2] * inv,
-                    a + dst[3] * inv,
-                ];
             }
+        };
+
+        let span_h = y_end - y_start;
+        let span_w = x_end - x_start;
+        let dst_slice = &mut out.rgba[y_start * width..y_end * width];
+        let mut par_done = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && span_w * span_h >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(span_h as u32, workers);
+                if bands.len() > 1 {
+                    let mut rest = &mut *dst_slice;
+                    let mut jobs: Vec<(usize, usize, &mut [[f32; 4]])> =
+                        Vec::with_capacity(bands.len());
+                    for &(rel_y, rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(rows as usize * width);
+                        jobs.push((rel_y as usize, rows as usize, head));
+                        rest = tail;
+                    }
+                    let rb_ref = &raster_band;
+                    std::thread::scope(|scope| {
+                        for (rel_y, rows, band) in jobs {
+                            scope.spawn(move || rb_ref(rel_y, rows, band));
+                        }
+                    });
+                    par_done = true;
+                }
+            }
+        }
+        if !par_done {
+            raster_band(0, span_h, dst_slice);
         }
     }
     out
 }
 
-fn winding_number(point: Pt, loops: &[Vec<Pt>]) -> i32 {
-    let mut wn = 0i32;
-    for loop_pts in loops {
-        let n = loop_pts.len();
-        for i in 0..n {
-            let a = loop_pts[i];
-            let b = loop_pts[(i + 1) % n];
-            if a.1 <= point.1 {
-                if b.1 > point.1 && cross(sub(b, a), sub(point, a)) > 0.0 {
-                    wn += 1;
-                }
-            } else if b.1 <= point.1 && cross(sub(b, a), sub(point, a)) < 0.0 {
-                wn -= 1;
-            }
-        }
-    }
-    wn
-}
-
-fn clipped_signed_area(loop_pts: &[Pt], px: f64, py: f64) -> f64 {
-    let mut poly: Vec<Pt> = loop_pts.to_vec();
+fn clipped_signed_area_scratch(
+    loop_pts: &[Pt],
+    px: f64,
+    py: f64,
+    poly: &mut Vec<Pt>,
+    next: &mut Vec<Pt>,
+) -> f64 {
+    poly.clear();
+    poly.extend_from_slice(loop_pts);
     for (axis, bound, keep_greater) in [
         (0usize, px, true),
         (0, px + 1.0, false),
@@ -1204,34 +1332,39 @@ fn clipped_signed_area(loop_pts: &[Pt], px: f64, py: f64) -> f64 {
         if poly.is_empty() {
             break;
         }
-        let coord = |p: Pt| if axis == 0 { p.0 } else { p.1 };
-        let inside = |p: Pt| {
-            if keep_greater {
-                coord(p) >= bound
-            } else {
-                coord(p) <= bound
-            }
-        };
-        let mut next: Vec<Pt> = Vec::with_capacity(poly.len() + 1);
+        next.clear();
         let n = poly.len();
-        for i in 0..n {
-            let cur = poly[i];
-            let prev = poly[(i + n - 1) % n];
-            let (cur_in, prev_in) = (inside(cur), inside(prev));
+        let mut prev = poly[n - 1];
+        let mut prev_c = if axis == 0 { prev.0 } else { prev.1 };
+        let mut prev_in = if keep_greater {
+            prev_c >= bound
+        } else {
+            prev_c <= bound
+        };
+        for &cur in poly.iter() {
+            let cur_c = if axis == 0 { cur.0 } else { cur.1 };
+            let cur_in = if keep_greater {
+                cur_c >= bound
+            } else {
+                cur_c <= bound
+            };
             if cur_in != prev_in {
-                let t = (bound - coord(prev)) / (coord(cur) - coord(prev));
+                let t = (bound - prev_c) / (cur_c - prev_c);
                 next.push((prev.0 + (cur.0 - prev.0) * t, prev.1 + (cur.1 - prev.1) * t));
             }
             if cur_in {
                 next.push(cur);
             }
+            prev = cur;
+            prev_c = cur_c;
+            prev_in = cur_in;
         }
-        poly = next;
+        std::mem::swap(poly, next);
     }
     if poly.len() < 3 {
         return 0.0;
     }
-    signed_area(&poly)
+    signed_area(poly)
 }
 
 /// 一笔的验收度量（专家 P0-实2 ✓）。
@@ -1274,75 +1407,153 @@ pub fn stroke_metrics(reference: &PremultImage, candidate: &PremultImage) -> Str
     debug_assert_eq!(reference.width, candidate.width);
     debug_assert_eq!(reference.height, candidate.height);
     let (w, h) = (reference.width, reference.height);
-    let alpha = |img: &PremultImage, x: usize, y: usize| f64::from(img.rgba[y * w + x][3]);
-    let mut edge = vec![false; w * h];
+    let n = w * h;
+    let mut edge_h = vec![0u8; n];
+    let ref_pxs = reference.rgba.as_slice();
+    let cand_pxs = candidate.rgba.as_slice();
+    // Pass 1: mark edge pixels (|a(neighbor) - a(center)| > 0.05 in either image)
+    // and horizontally dilate into `edge_h` in one sweep.
+    let mut edge_raw = vec![0u8; n];
     for y in 0..h {
-        for x in 0..w {
-            let mut edgy = false;
-            for img in [reference, candidate] {
-                let center = alpha(img, x, y);
-                for dy in -1i32..=1 {
-                    for dx in -1i32..=1 {
-                        let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                        if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
-                            continue;
-                        }
-                        if (alpha(img, nx as usize, ny as usize) - center).abs() > 0.05 {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h - 1);
+        let row_off = y * w;
+        if y > 0 && y + 1 < h && w >= 3 {
+            let r_up = &ref_pxs[(y - 1) * w..y * w];
+            let r_md = &ref_pxs[row_off..row_off + w];
+            let r_dn = &ref_pxs[(y + 1) * w..(y + 2) * w];
+            let c_up = &cand_pxs[(y - 1) * w..y * w];
+            let c_md = &cand_pxs[row_off..row_off + w];
+            let c_dn = &cand_pxs[(y + 1) * w..(y + 2) * w];
+            let dst = &mut edge_raw[row_off..row_off + w];
+            for x in 1..w - 1 {
+                let rc = f64::from(r_md[x][3]);
+                let cc = f64::from(c_md[x][3]);
+                let r_edgy = (f64::from(r_up[x - 1][3]) - rc).abs() > 0.05
+                    || (f64::from(r_up[x][3]) - rc).abs() > 0.05
+                    || (f64::from(r_up[x + 1][3]) - rc).abs() > 0.05
+                    || (f64::from(r_md[x - 1][3]) - rc).abs() > 0.05
+                    || (f64::from(r_md[x + 1][3]) - rc).abs() > 0.05
+                    || (f64::from(r_dn[x - 1][3]) - rc).abs() > 0.05
+                    || (f64::from(r_dn[x][3]) - rc).abs() > 0.05
+                    || (f64::from(r_dn[x + 1][3]) - rc).abs() > 0.05;
+                if r_edgy {
+                    dst[x] = 1;
+                    continue;
+                }
+                let c_edgy = (f64::from(c_up[x - 1][3]) - cc).abs() > 0.05
+                    || (f64::from(c_up[x][3]) - cc).abs() > 0.05
+                    || (f64::from(c_up[x + 1][3]) - cc).abs() > 0.05
+                    || (f64::from(c_md[x - 1][3]) - cc).abs() > 0.05
+                    || (f64::from(c_md[x + 1][3]) - cc).abs() > 0.05
+                    || (f64::from(c_dn[x - 1][3]) - cc).abs() > 0.05
+                    || (f64::from(c_dn[x][3]) - cc).abs() > 0.05
+                    || (f64::from(c_dn[x + 1][3]) - cc).abs() > 0.05;
+                if c_edgy {
+                    dst[x] = 1;
+                }
+            }
+            for x in [0, w - 1] {
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(w - 1);
+                let rc = f64::from(r_md[x][3]);
+                let cc = f64::from(c_md[x][3]);
+                let mut edgy = false;
+                'b: for ny in y0..=y1 {
+                    let ny_off = ny * w;
+                    for nx in x0..=x1 {
+                        if (f64::from(ref_pxs[ny_off + nx][3]) - rc).abs() > 0.05
+                            || (f64::from(cand_pxs[ny_off + nx][3]) - cc).abs() > 0.05
+                        {
                             edgy = true;
+                            break 'b;
                         }
                     }
                 }
+                if edgy {
+                    dst[x] = 1;
+                }
             }
-            edge[y * w + x] = edgy;
-        }
-    }
-    let edge_wide = edge.clone();
-    for y in 0..h {
-        for x in 0..w {
-            if !edge_wide[y * w + x] {
-                continue;
-            }
-            for dy in -1i32..=1 {
-                for dx in -1i32..=1 {
-                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                    if nx >= 0 && ny >= 0 && nx < w as i32 && ny < h as i32 {
-                        edge[ny as usize * w + nx as usize] = true;
+        } else {
+            for x in 0..w {
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(w - 1);
+                let rc = f64::from(ref_pxs[row_off + x][3]);
+                let cc = f64::from(cand_pxs[row_off + x][3]);
+                let mut edgy = false;
+                'b2: for ny in y0..=y1 {
+                    let ny_off = ny * w;
+                    for nx in x0..=x1 {
+                        if (f64::from(ref_pxs[ny_off + nx][3]) - rc).abs() > 0.05
+                            || (f64::from(cand_pxs[ny_off + nx][3]) - cc).abs() > 0.05
+                        {
+                            edgy = true;
+                            break 'b2;
+                        }
                     }
+                }
+                if edgy {
+                    edge_raw[row_off + x] = 1;
                 }
             }
         }
+        // Horizontal 1D dilation for this row
+        let raw_row = &edge_raw[row_off..row_off + w];
+        let h_row = &mut edge_h[row_off..row_off + w];
+        if w == 1 {
+            h_row[0] = raw_row[0];
+        } else if w >= 2 {
+            h_row[0] = raw_row[0] | raw_row[1];
+            for x in 1..w - 1 {
+                h_row[x] = raw_row[x - 1] | raw_row[x] | raw_row[x + 1];
+            }
+            h_row[w - 1] = raw_row[w - 2] | raw_row[w - 1];
+        }
     }
+    // Pass 2: vertical 1D dilation + metric accumulation in one pass.
     let mut errors: Vec<f64> = Vec::new();
     let mut geom_num = 0.0f64;
     let mut geom_den = 0.0f64;
     let mut support_diff = 0usize;
     let mut support_union = 0usize;
-    for (i, (ref_px, cand_px)) in reference.rgba.iter().zip(candidate.rgba.iter()).enumerate() {
-        let ra = f64::from(ref_px[3]);
-        let ca = f64::from(cand_px[3]);
-        geom_num += (ra - ca).abs();
-        geom_den += ra.max(ca);
-        let in_ref = ra > 0.05;
-        let in_cand = ca > 0.05;
-        if in_ref || in_cand {
-            support_union += 1;
-            if in_ref != in_cand {
-                support_diff += 1;
+    for y in 0..h {
+        let up_off = y.saturating_sub(1) * w;
+        let md_off = y * w;
+        let dn_off = (y + 1).min(h - 1) * w;
+        for x in 0..w {
+            let i = md_off + x;
+            let ref_px = ref_pxs[i];
+            let cand_px = cand_pxs[i];
+            let ra = f64::from(ref_px[3]);
+            let ca = f64::from(cand_px[3]);
+            geom_num += (ra - ca).abs();
+            geom_den += ra.max(ca);
+            let in_ref = ra > 0.05;
+            let in_cand = ca > 0.05;
+            if in_ref || in_cand {
+                support_union += 1;
+                if in_ref != in_cand {
+                    support_diff += 1;
+                }
+                let is_edge = (edge_h[up_off + x] | edge_h[i] | edge_h[dn_off + x]) != 0;
+                if !is_edge {
+                    let err = (ra - ca)
+                        .abs()
+                        .max(f64::from((ref_px[0] - cand_px[0]).abs()))
+                        .max(f64::from((ref_px[1] - cand_px[1]).abs()))
+                        .max(f64::from((ref_px[2] - cand_px[2]).abs()));
+                    errors.push(err);
+                }
             }
-        }
-        if ra.max(ca) > 0.05 && !edge[i] {
-            let mut err = (ra - ca).abs();
-            for ch in 0..3 {
-                err = err.max(f64::from((ref_px[ch] - cand_px[ch]).abs()));
-            }
-            errors.push(err);
         }
     }
     let e_interior = if errors.is_empty() {
         0.0
     } else {
-        errors.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let idx = ((errors.len() as f64 * 0.95).ceil() as usize).clamp(1, errors.len()) - 1;
+        errors.select_nth_unstable_by(idx, |a, b| {
+            a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+        });
         errors[idx]
     };
     let e_geom = if geom_den <= 0.0 {
