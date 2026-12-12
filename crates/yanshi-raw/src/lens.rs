@@ -457,18 +457,31 @@ pub(crate) fn frame_geometry(width: usize, height: usize) -> (f32, f32, f32) {
 pub fn vignette_gain_field(model: &VignetteModel, width: usize, height: usize) -> Vec<f32> {
     let (cx, cy, half_diag) = frame_geometry(width, height);
     let mut field = vec![1.0f32; width * height];
+    if width == 0 || height == 0 {
+        return field;
+    }
+    let bands = crate::develop::grid_band_count(height);
+    let rows_per_band = height.div_ceil(bands);
+    let chunks: Vec<&mut [f32]> = field.chunks_mut(rows_per_band * width).collect();
     match *model {
         VignetteModel::Pa(k) => {
-            for y in 0..height {
-                for x in 0..width {
-                    let dx = x as f32 - cx;
+            crate::develop::run_row_bands(chunks, |band, band_idx| {
+                let y_start = band_idx * rows_per_band;
+                let band_rows = band.len() / width;
+                for local_y in 0..band_rows {
+                    let y = y_start + local_y;
                     let dy = y as f32 - cy;
-                    let r = libm::sqrtf(dx * dx + dy * dy) / half_diag;
-                    let r2 = r * r;
-                    let v = 1.0 + k[0] * r2 + k[1] * r2 * r2 + k[2] * r2 * r2 * r2;
-                    field[y * width + x] = 1.0 / v.max(0.05);
+                    let dy2 = dy * dy;
+                    let row = &mut band[local_y * width..(local_y + 1) * width];
+                    for (x, slot) in row.iter_mut().enumerate() {
+                        let dx = x as f32 - cx;
+                        let r = libm::sqrtf(dx * dx + dy2) / half_diag;
+                        let r2 = r * r;
+                        let v = 1.0 + k[0] * r2 + k[1] * r2 * r2 + k[2] * r2 * r2 * r2;
+                        *slot = 1.0 / v.max(0.05);
+                    }
                 }
-            }
+            });
         }
         VignetteModel::OpcodeGain { k, center } => {
             let ox = center[0] * (width as f32 - 1.0);
@@ -483,25 +496,32 @@ pub fn vignette_gain_field(model: &VignetteModel, width: usize, height: usize) -
                 let d = libm::sqrtf((px - ox) * (px - ox) + (py - oy) * (py - oy));
                 m = m.max(d);
             }
-            for y in 0..height {
-                for x in 0..width {
-                    let dx = x as f32 - ox;
+            crate::develop::run_row_bands(chunks, |band, band_idx| {
+                let y_start = band_idx * rows_per_band;
+                let band_rows = band.len() / width;
+                for local_y in 0..band_rows {
+                    let y = y_start + local_y;
                     let dy = y as f32 - oy;
-                    let r = if m > 0.0 {
-                        libm::sqrtf(dx * dx + dy * dy) / m
-                    } else {
-                        0.0
-                    };
-                    let r2 = r * r;
-                    let g = 1.0
-                        + k[0] * r2
-                        + k[1] * r2 * r2
-                        + k[2] * r2 * r2 * r2
-                        + k[3] * r2 * r2 * r2 * r2
-                        + k[4] * r2 * r2 * r2 * r2 * r2;
-                    field[y * width + x] = g.clamp(0.05, 100.0);
+                    let dy2 = dy * dy;
+                    let row = &mut band[local_y * width..(local_y + 1) * width];
+                    for (x, slot) in row.iter_mut().enumerate() {
+                        let dx = x as f32 - ox;
+                        let r = if m > 0.0 {
+                            libm::sqrtf(dx * dx + dy2) / m
+                        } else {
+                            0.0
+                        };
+                        let r2 = r * r;
+                        let g = 1.0
+                            + k[0] * r2
+                            + k[1] * r2 * r2
+                            + k[2] * r2 * r2 * r2
+                            + k[3] * r2 * r2 * r2 * r2
+                            + k[4] * r2 * r2 * r2 * r2 * r2;
+                        *slot = g.clamp(0.05, 100.0);
+                    }
                 }
-            }
+            });
         }
     }
     field
