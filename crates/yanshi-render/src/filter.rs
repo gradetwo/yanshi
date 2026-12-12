@@ -540,9 +540,12 @@ fn gradient_sample(stops: &[(f32, [f32; 3])], x: f32) -> [f32; 3] {
     stops[stops.len() - 1].1
 }
 
+#[cfg(test)]
 const SHADOWS_HIGHLIGHTS_KNEE_R0: f32 = 1.5;
+#[cfg(test)]
 const SHADOWS_HIGHLIGHTS_KNEE_GMAX: f32 = 2.2;
 
+#[cfg(test)]
 fn soft_knee_gap(ratio: f32) -> f32 {
     if ratio <= SHADOWS_HIGHLIGHTS_KNEE_R0 {
         ratio
@@ -553,8 +556,10 @@ fn soft_knee_gap(ratio: f32) -> f32 {
     }
 }
 
+#[cfg(test)]
 const SHADOWS_HIGHLIGHTS_MAGENTA_M0: f32 = 0.005;
 
+#[cfg(test)]
 #[inline(always)]
 fn magenta_gap_factor(m: f32) -> f32 {
     if m <= 0.0 {
@@ -565,55 +570,20 @@ fn magenta_gap_factor(m: f32) -> f32 {
     }
 }
 
-fn magenta_aware_gap(gap: f32, magenta: f32) -> f32 {
-    if gap <= 1.0 {
-        gap
-    } else {
-        1.0 + (gap - 1.0) * magenta_gap_factor(magenta)
-    }
-}
-
 /// **阴影/高光恢复**：`shadows`／`highlights` 各 -1..1，0 = 不动（恒等 ✓）。
 pub fn shadows_highlights(buffer: &mut Buffer, shadows: f32, highlights: f32) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let shadows = shadows.clamp(-1.0, 1.0);
     let highlights = highlights.clamp(-1.0, 1.0);
     if shadows == 0.0 && highlights == 0.0 {
         return;
     }
-    for_each_straight_color(buffer, |color| {
-        let mut display = crate::simd::srgb_encode_rgb_fast([
-            color[0].clamp(0.0, 1.0),
-            color[1].clamp(0.0, 1.0),
-            color[2].clamp(0.0, 1.0),
-        ]);
-        let luma =
-            (LUMA[0] * display[0] + LUMA[1] * display[1] + LUMA[2] * display[2]).clamp(0.0, 1.0);
-        let shadow_weight = (1.0 - luma) * (1.0 - luma);
-        let highlight_weight = luma * luma;
-        let target_luma = (luma
-            + toward(shadows, shadow_weight, luma)
-            + toward(highlights, highlight_weight, luma))
-        .clamp(0.0, 1.0);
-        if luma > 0.0 {
-            let ratio = target_luma / luma;
-            let magenta = (display[0] - display[1]).min(display[2] - display[1]);
-            let gap = magenta_aware_gap(soft_knee_gap(ratio), magenta);
-            display[0] = (target_luma + (display[0] - luma) * gap).clamp(0.0, 1.0);
-            display[1] = (target_luma + (display[1] - luma) * gap).clamp(0.0, 1.0);
-            display[2] = (target_luma + (display[2] - luma) * gap).clamp(0.0, 1.0);
-        } else {
-            for value in display.iter_mut() {
-                let current = *value;
-                let mut next = current + toward(shadows, shadow_weight, current);
-                next += toward(highlights, highlight_weight, current);
-                *value = next.clamp(0.0, 1.0);
-            }
-        }
-        *color = crate::simd::srgb_decode_rgb_fast(display);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::shadows_highlights_row(band, shadows, highlights);
     });
 }
 
+#[cfg(test)]
 fn toward(amount: f32, weight: f32, value: f32) -> f32 {
     let room = if amount >= 0.0 { 1.0 - value } else { value };
     amount * weight * room * 0.5
@@ -630,6 +600,7 @@ const SRGB_TO_PROPHOTO: [[f32; 3]; 3] = [
     [0.016_861, 0.117_561, 0.864_617],
 ];
 
+#[cfg(test)]
 fn mat3_apply(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     [
         m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
@@ -686,6 +657,7 @@ fn melissa_decode(d: [f32; 3], inverse: &[[f32; 3]; 3]) -> [f32; 3] {
     mat3_apply(inverse, pp)
 }
 
+#[cfg(test)]
 const SELECTIVE_COLOR_WHITES_FLOOR: f32 = 0.20;
 
 #[cfg(test)]
@@ -732,6 +704,7 @@ fn selective_weights(d: [f32; 3]) -> [f32; 9] {
     w
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn selective_apply_display_masked(
     d: [f32; 3],
@@ -862,14 +835,9 @@ pub fn selective_color(buffer: &mut Buffer, ranges: &[[f32; 4]; 9]) {
     }
     let inverse = mat3_inverse(&SRGB_TO_PROPHOTO)
         .expect("SRGB_TO_PROPHOTO 是常量矩阵且可逆（由 melissa 往返测试钉死）");
-    for_each_straight_color(buffer, |color| {
-        let pp = mat3_apply(&SRGB_TO_PROPHOTO, *color);
-        let d = crate::simd::srgb_encode_rgb_fast(pp);
-        let out = selective_apply_display_masked(d, ranges, active_mask);
-        if out != d {
-            let pp_out = crate::simd::srgb_decode_rgb_fast(out);
-            *color = mat3_apply(&inverse, pp_out);
-        }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::selective_color_row(band, ranges, active_mask, &SRGB_TO_PROPHOTO, &inverse);
     });
 }
 
@@ -878,6 +846,7 @@ fn rgb_to_cmyk(color: [f32; 3]) -> [f32; 4] {
     rgb_to_cmyk_with_max(color, color[0].max(color[1]).max(color[2]))
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn rgb_to_cmyk_with_max(color: [f32; 3], max: f32) -> [f32; 4] {
     let k = 1.0 - max;
@@ -893,6 +862,7 @@ fn rgb_to_cmyk_with_max(color: [f32; 3], max: f32) -> [f32; 4] {
     ]
 }
 
+#[cfg(test)]
 fn cmyk_to_rgb_display(cmyk: [f32; 4]) -> [f32; 3] {
     let keep = 1.0 - cmyk[3];
     [
@@ -1118,7 +1088,6 @@ pub fn color_balance(
     highlights: [f32; 3],
     amount: f32,
 ) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     if amount <= 0.0 || (shadows == [0.0; 3] && midtones == [0.0; 3] && highlights == [0.0; 3]) {
         return;
     }
@@ -1127,18 +1096,9 @@ pub fn color_balance(
     let shadows = shadows.map(prep);
     let midtones = midtones.map(prep);
     let highlights = highlights.map(prep);
-    for_each_straight_color(buffer, |color| {
-        let [d0, d1, d2] = crate::simd::srgb_encode_rgb_fast(*color);
-        let luma = (LUMA[0] * d0 + LUMA[1] * d1 + LUMA[2] * d2).clamp(0.0, 1.0);
-        let inv_luma = 1.0 - luma;
-        let sw = inv_luma * inv_luma;
-        let hw = luma * luma;
-        let mw = (1.0 - sw - hw).max(0.0);
-        *color = crate::simd::srgb_decode_rgb_fast([
-            d0 + shadows[0] * sw + midtones[0] * mw + highlights[0] * hw,
-            d1 + shadows[1] * sw + midtones[1] * mw + highlights[1] * hw,
-            d2 + shadows[2] * sw + midtones[2] * mw + highlights[2] * hw,
-        ]);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::color_balance_row(band, shadows, midtones, highlights);
     });
 }
 
@@ -1150,7 +1110,6 @@ pub fn split_toning(
     balance: f32,
     amount: f32,
 ) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let amount = amount.clamp(0.0, 1.0);
     if amount <= 0.0 {
         return;
@@ -1158,28 +1117,9 @@ pub fn split_toning(
     let shadows = shadows.map(|value| value.clamp(-1.0, 1.0) * amount);
     let highlights = highlights.map(|value| value.clamp(-1.0, 1.0) * amount);
     let lo = 0.25 + balance.clamp(-1.0, 1.0) * 0.25;
-    for_each_straight_color(buffer, |color| {
-        let orig = *color;
-        let orig_luma = LUMA[0] * orig[0] + LUMA[1] * orig[1] + LUMA[2] * orig[2];
-        let [d0, d1, d2] = crate::simd::srgb_encode_rgb_fast(orig);
-        let y = LUMA[0] * d0 + LUMA[1] * d1 + LUMA[2] * d2;
-        let t = ((y - lo) * 2.0).clamp(0.0, 1.0);
-        let hw = t * t * (3.0 - 2.0 * t);
-        let sw = 1.0 - hw;
-        let lin = crate::simd::srgb_decode_rgb_fast([
-            d0 + shadows[0] * sw + highlights[0] * hw,
-            d1 + shadows[1] * sw + highlights[1] * hw,
-            d2 + shadows[2] * sw + highlights[2] * hw,
-        ]);
-        let new_luma = LUMA[0] * lin[0] + LUMA[1] * lin[1] + LUMA[2] * lin[2];
-        let scale = if new_luma > 1e-6 {
-            orig_luma / new_luma
-        } else {
-            1.0
-        };
-        color[0] = (lin[0] * scale).clamp(0.0, 1.0);
-        color[1] = (lin[1] * scale).clamp(0.0, 1.0);
-        color[2] = (lin[2] * scale).clamp(0.0, 1.0);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::split_toning_row(band, shadows, highlights, lo);
     });
 }
 
@@ -3098,11 +3038,74 @@ fn geo_displacement_bound(
 }
 
 fn box_blur_scalar_horiz_band(band: &mut [f32], w: usize, r: i64, inv_window: f32) {
-    let mut row = vec![0.0f32; w];
     let w_max = w as i64 - 1;
     let ru = r as usize;
     let mid_end = w.saturating_sub(ru + 1);
-    for dst_row in band.chunks_exact_mut(w) {
+    let rows = band.len() / w;
+    let mut row_buf = vec![0.0f32; w * 4];
+    let mut y = 0usize;
+    if ru < mid_end {
+        while y + 4 <= rows {
+            let b0 = y * w;
+            row_buf.copy_from_slice(&band[b0..b0 + w * 4]);
+            let (r0, rest) = row_buf.split_at(w);
+            let (r1, rest) = rest.split_at(w);
+            let (r2, r3) = rest.split_at(w);
+            let (d0, rest) = band[b0..b0 + w * 4].split_at_mut(w);
+            let (d1, rest) = rest.split_at_mut(w);
+            let (d2, d3) = rest.split_at_mut(w);
+            let mut a0 = r0[0] * (ru + 1) as f32;
+            let mut a1 = r1[0] * (ru + 1) as f32;
+            let mut a2 = r2[0] * (ru + 1) as f32;
+            let mut a3 = r3[0] * (ru + 1) as f32;
+            for x in 1..=ru {
+                a0 += r0[x];
+                a1 += r1[x];
+                a2 += r2[x];
+                a3 += r3[x];
+            }
+            for x in 0..ru {
+                d0[x] = a0 * inv_window;
+                d1[x] = a1 * inv_window;
+                d2[x] = a2 * inv_window;
+                d3[x] = a3 * inv_window;
+                let enter = x + ru + 1;
+                a0 = a0 - r0[0] + r0[enter];
+                a1 = a1 - r1[0] + r1[enter];
+                a2 = a2 - r2[0] + r2[enter];
+                a3 = a3 - r3[0] + r3[enter];
+            }
+            for x in ru..mid_end {
+                d0[x] = a0 * inv_window;
+                d1[x] = a1 * inv_window;
+                d2[x] = a2 * inv_window;
+                d3[x] = a3 * inv_window;
+                let leave = x - ru;
+                let enter = x + ru + 1;
+                a0 = a0 - r0[leave] + r0[enter];
+                a1 = a1 - r1[leave] + r1[enter];
+                a2 = a2 - r2[leave] + r2[enter];
+                a3 = a3 - r3[leave] + r3[enter];
+            }
+            let last = w - 1;
+            for x in mid_end..w {
+                d0[x] = a0 * inv_window;
+                d1[x] = a1 * inv_window;
+                d2[x] = a2 * inv_window;
+                d3[x] = a3 * inv_window;
+                if x < last {
+                    let leave = x - ru;
+                    a0 = a0 - r0[leave] + r0[last];
+                    a1 = a1 - r1[leave] + r1[last];
+                    a2 = a2 - r2[leave] + r2[last];
+                    a3 = a3 - r3[leave] + r3[last];
+                }
+            }
+            y += 4;
+        }
+    }
+    let row = &mut row_buf[..w];
+    for dst_row in band[y * w..].chunks_exact_mut(w) {
         row.copy_from_slice(dst_row);
         let mut acc = 0.0f32;
         for offset in -r..=r {
@@ -3138,7 +3141,42 @@ fn box_blur_scalar_horiz_band(band: &mut [f32], w: usize, r: i64, inv_window: f3
     }
 }
 
-fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
+fn box_blur_scalar_vert_band(
+    out_band: &mut [f32],
+    snapshot: &[f32],
+    w: usize,
+    h: usize,
+    y0: usize,
+    r: i64,
+    inv_window: f32,
+) {
+    let h_max = h as i64 - 1;
+    let band_rows = out_band.len() / w;
+    let mut acc = vec![0.0f32; w];
+    for offset in -r..=r {
+        let sy = (y0 as i64 + offset).clamp(0, h_max) as usize;
+        crate::simd::add_row(&mut acc, &snapshot[sy * w..(sy + 1) * w]);
+    }
+    for rel in 0..band_rows {
+        let y = y0 + rel;
+        let dst_row = &mut out_band[rel * w..(rel + 1) * w];
+        if rel + 1 < band_rows {
+            let leave = (y as i64 - r).clamp(0, h_max) as usize;
+            let enter = (y as i64 + r + 1).clamp(0, h_max) as usize;
+            crate::simd::blur_vert_step(
+                dst_row,
+                &mut acc,
+                &snapshot[enter * w..(enter + 1) * w],
+                &snapshot[leave * w..(leave + 1) * w],
+                inv_window,
+            );
+        } else {
+            crate::simd::scale_row(dst_row, &acc, inv_window);
+        }
+    }
+}
+
+fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_parallel: bool) {
     if radius == 0 || w == 0 || h == 0 {
         return;
     }
@@ -3146,28 +3184,32 @@ fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     let inv_window = 1.0 / (radius as usize * 2 + 1) as f32;
     let r = radius as i64;
 
-    // Horizontal pass: parallel row bands when large enough.
+    #[allow(unused_mut, unused_assignments)]
+    let mut par_workers = 1usize;
+    #[cfg(not(target_arch = "wasm32"))]
+    if allow_parallel && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
+        par_workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+    }
+
+    // Horizontal pass: parallel row bands when allowed and large enough.
     let mut horiz_done = false;
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
-        if workers > 1 && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
-            let bands = crate::rows::split_bands(h as u32, workers);
-            if bands.len() > 1 {
-                let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
-                let mut rest = &mut data[..w * h];
-                for &(_, band_rows) in &bands {
-                    let (head, tail) = rest.split_at_mut(band_rows as usize * w);
-                    jobs.push(head);
-                    rest = tail;
-                }
-                std::thread::scope(|scope| {
-                    for band in jobs {
-                        scope.spawn(move || box_blur_scalar_horiz_band(band, w, r, inv_window));
-                    }
-                });
-                horiz_done = true;
+    if par_workers > 1 {
+        let bands = crate::rows::split_bands(h as u32, par_workers);
+        if bands.len() > 1 {
+            let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
+            let mut rest = &mut data[..w * h];
+            for &(_, band_rows) in &bands {
+                let (head, tail) = rest.split_at_mut(band_rows as usize * w);
+                jobs.push(head);
+                rest = tail;
             }
+            std::thread::scope(|scope| {
+                for band in jobs {
+                    scope.spawn(move || box_blur_scalar_horiz_band(band, w, r, inv_window));
+                }
+            });
+            horiz_done = true;
         }
     }
     if !horiz_done {
@@ -3193,28 +3235,36 @@ fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     }
     let snapshot_guard = ScalarVertGuard(snapshot_vec);
     let snapshot: &[f32] = &snapshot_guard.0;
-    let h_max = h as i64 - 1;
-    let mut acc = vec![0.0f32; w];
-    for offset in -r..=r {
-        let sy = offset.clamp(0, h_max) as usize;
-        crate::simd::add_row(&mut acc, &snapshot[sy * w..(sy + 1) * w]);
-    }
-    for y in 0..h {
-        let dst_row = &mut data[y * w..(y + 1) * w];
-        if y + 1 < h {
-            let leave = (y as i64 - r).clamp(0, h_max) as usize;
-            let enter = (y as i64 + r + 1).clamp(0, h_max) as usize;
-            crate::simd::blur_vert_step(
-                dst_row,
-                &mut acc,
-                &snapshot[enter * w..(enter + 1) * w],
-                &snapshot[leave * w..(leave + 1) * w],
-                inv_window,
-            );
-        } else {
-            crate::simd::scale_row(dst_row, &acc, inv_window);
+
+    let mut vert_done = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    if par_workers > 1 {
+        let bands = crate::rows::split_bands(h as u32, par_workers);
+        if bands.len() > 1 {
+            let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
+            let mut rest = &mut data[..w * h];
+            for &(y0, band_rows) in &bands {
+                let (head, tail) = rest.split_at_mut(band_rows as usize * w);
+                jobs.push((y0 as usize, head));
+                rest = tail;
+            }
+            std::thread::scope(|scope| {
+                for (y0, out_band) in jobs {
+                    scope.spawn(move || {
+                        box_blur_scalar_vert_band(out_band, snapshot, w, h, y0, r, inv_window)
+                    });
+                }
+            });
+            vert_done = true;
         }
     }
+    if !vert_done {
+        box_blur_scalar_vert_band(&mut data[..w * h], snapshot, w, h, 0, r, inv_window);
+    }
+}
+
+fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
+    box_blur_scalar_inner(data, w, h, radius, true);
 }
 
 fn guided_filter_self(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32) {
@@ -3257,19 +3307,11 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
                 .zip(mean_i.chunks_mut(chunk))
                 .zip(mean_ii.chunks_mut(chunk))
             {
-                scope.spawn(move || {
-                    for ((&v, mi), mii) in yc.iter().zip(mi_c.iter_mut()).zip(mii_c.iter_mut()) {
-                        *mi = v;
-                        *mii = v * v;
-                    }
-                });
+                scope.spawn(move || crate::simd::guided_init_sq_slice(yc, mi_c, mii_c));
             }
         });
     } else {
-        for ((&v, mi), mii) in y.iter().zip(mean_i.iter_mut()).zip(mean_ii.iter_mut()) {
-            *mi = v;
-            *mii = v * v;
-        }
+        crate::simd::guided_init_sq_slice(y, mean_i, mean_ii);
     }
 
     #[allow(unused_mut, unused_assignments)]
@@ -3277,40 +3319,26 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
     #[cfg(not(target_arch = "wasm32"))]
     if gf_workers > 1 {
         std::thread::scope(|scope| {
-            let h1 = scope.spawn(|| box_blur_scalar(mean_i, w, h, radius));
-            box_blur_scalar(mean_ii, w, h, radius);
+            let h1 = scope.spawn(|| box_blur_scalar_inner(mean_i, w, h, radius, false));
+            box_blur_scalar_inner(mean_ii, w, h, radius, false);
             let _ = h1.join();
         });
         did_par_mean = true;
     }
     if !did_par_mean {
-        box_blur_scalar(mean_i, w, h, radius);
-        box_blur_scalar(mean_ii, w, h, radius);
+        box_blur_scalar_inner(mean_i, w, h, radius, false);
+        box_blur_scalar_inner(mean_ii, w, h, radius, false);
     }
 
     if gf_workers > 1 {
         let chunk = n.div_ceil(gf_workers);
         std::thread::scope(|scope| {
             for (mi_c, mii_c) in mean_i.chunks_mut(chunk).zip(mean_ii.chunks_mut(chunk)) {
-                scope.spawn(move || {
-                    for (mi, mii) in mi_c.iter_mut().zip(mii_c.iter_mut()) {
-                        let m = *mi;
-                        let var = (*mii - m * m).max(0.0);
-                        let a_val = var / (var + epsilon);
-                        *mii = a_val;
-                        *mi = m * (1.0 - a_val);
-                    }
-                });
+                scope.spawn(move || crate::simd::guided_ab_slice(mi_c, mii_c, epsilon));
             }
         });
     } else {
-        for (mi, mii) in mean_i.iter_mut().zip(mean_ii.iter_mut()) {
-            let m = *mi;
-            let var = (*mii - m * m).max(0.0);
-            let a_val = var / (var + epsilon);
-            *mii = a_val;
-            *mi = m * (1.0 - a_val);
-        }
+        crate::simd::guided_ab_slice(mean_i, mean_ii, epsilon);
     }
     let a = mean_ii;
     let b = mean_i;
@@ -3318,17 +3346,17 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
     #[allow(unused_mut, unused_assignments)]
     let mut did_par_ab = false;
     #[cfg(not(target_arch = "wasm32"))]
-    if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
+    if gf_workers > 1 {
         std::thread::scope(|scope| {
-            let h1 = scope.spawn(|| box_blur_scalar(a, w, h, radius));
-            box_blur_scalar(b, w, h, radius);
+            let h1 = scope.spawn(|| box_blur_scalar_inner(a, w, h, radius, false));
+            box_blur_scalar_inner(b, w, h, radius, false);
             let _ = h1.join();
         });
         did_par_ab = true;
     }
     if !did_par_ab {
-        box_blur_scalar(a, w, h, radius);
-        box_blur_scalar(b, w, h, radius);
+        box_blur_scalar_inner(a, w, h, radius, false);
+        box_blur_scalar_inner(b, w, h, radius, false);
     }
 
     if gf_workers > 1 {
@@ -3339,29 +3367,11 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
                 .zip(a.chunks(chunk))
                 .zip(b.chunks(chunk))
             {
-                scope.spawn(move || {
-                    if blend >= 1.0 {
-                        for ((yv, &av), &bv) in yc.iter_mut().zip(ac.iter()).zip(bc.iter()) {
-                            *yv = av * *yv + bv;
-                        }
-                    } else {
-                        for ((yv, &av), &bv) in yc.iter_mut().zip(ac.iter()).zip(bc.iter()) {
-                            let filtered = av * *yv + bv;
-                            *yv += blend * (filtered - *yv);
-                        }
-                    }
-                });
+                scope.spawn(move || crate::simd::guided_apply_slice(yc, ac, bc, blend));
             }
         });
-    } else if blend >= 1.0 {
-        for ((yv, &av), &bv) in y.iter_mut().zip(a.iter()).zip(b.iter()) {
-            *yv = av * *yv + bv;
-        }
     } else {
-        for ((yv, &av), &bv) in y.iter_mut().zip(a.iter()).zip(b.iter()) {
-            let filtered = av * *yv + bv;
-            *yv += blend * (filtered - *yv);
-        }
+        crate::simd::guided_apply_slice(y, a, b, blend);
     }
 }
 
@@ -3556,29 +3566,76 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
 fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
     const BINS: usize = 512;
     const SCALE: f32 = (BINS - 1) as f32;
-    let mut hist = [0u64; BINS];
-    let mut sum_r = [0.0f64; BINS];
-    let mut sum_g = [0.0f64; BINS];
-    let mut sum_b = [0.0f64; BINS];
-    let mut total = 0u64;
-    for pixel in buffer.pixels().chunks_exact(4) {
-        let alpha = pixel[3];
-        if alpha <= 0.0 {
-            continue;
-        }
-        let (r, g, b) = if alpha == 1.0 {
-            (pixel[0], pixel[1], pixel[2])
-        } else {
-            let inv_a = 1.0 / alpha;
-            (pixel[0] * inv_a, pixel[1] * inv_a, pixel[2] * inv_a)
+    let accumulate_slice =
+        |pixels: &[f32]| -> ([u64; BINS], [f64; BINS], [f64; BINS], [f64; BINS], u64) {
+            let mut hist = [0u64; BINS];
+            let mut sum_r = [0.0f64; BINS];
+            let mut sum_g = [0.0f64; BINS];
+            let mut sum_b = [0.0f64; BINS];
+            let mut total = 0u64;
+            for pixel in pixels.chunks_exact(4) {
+                let alpha = pixel[3];
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let (r, g, b) = if alpha == 1.0 {
+                    (pixel[0], pixel[1], pixel[2])
+                } else {
+                    let inv_a = 1.0 / alpha;
+                    (pixel[0] * inv_a, pixel[1] * inv_a, pixel[2] * inv_a)
+                };
+                let dark = r.min(g).min(b).clamp(0.0, 1.0);
+                let bin = ((dark * SCALE) as usize).min(BINS - 1);
+                hist[bin] += 1;
+                sum_r[bin] += f64::from(r);
+                sum_g[bin] += f64::from(g);
+                sum_b[bin] += f64::from(b);
+                total += 1;
+            }
+            (hist, sum_r, sum_g, sum_b, total)
         };
-        let dark = r.min(g).min(b).clamp(0.0, 1.0);
-        let bin = ((dark * SCALE) as usize).min(BINS - 1);
-        hist[bin] += 1;
-        sum_r[bin] += f64::from(r);
-        sum_g[bin] += f64::from(g);
-        sum_b[bin] += f64::from(b);
-        total += 1;
+    let pixels = buffer.pixels();
+    let n_px = pixels.len() / 4;
+    let (mut hist, mut sum_r, mut sum_g, mut sum_b, mut total) = (
+        [0u64; BINS],
+        [0.0f64; BINS],
+        [0.0f64; BINS],
+        [0.0f64; BINS],
+        0u64,
+    );
+    #[allow(unused_mut, unused_assignments)]
+    let mut did_par = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && n_px >= crate::rows::PARALLEL_MIN_PIXELS {
+            let chunk_floats = n_px.div_ceil(workers) * 4;
+            let partials: Vec<_> = std::thread::scope(|scope| {
+                let handles: Vec<_> = pixels
+                    .chunks(chunk_floats)
+                    .map(|slice| scope.spawn(move || accumulate_slice(slice)))
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            for (ph, pr, pg, pb, pt) in partials {
+                total += pt;
+                for i in 0..BINS {
+                    hist[i] += ph[i];
+                    sum_r[i] += pr[i];
+                    sum_g[i] += pg[i];
+                    sum_b[i] += pb[i];
+                }
+            }
+            did_par = true;
+        }
+    }
+    if !did_par {
+        let res = accumulate_slice(pixels);
+        hist = res.0;
+        sum_r = res.1;
+        sum_g = res.2;
+        sum_b = res.3;
+        total = res.4;
     }
     if total == 0 {
         return [0.95, 0.95, 0.95];
@@ -3651,21 +3708,7 @@ fn guided_detail_adjust(
     let n = wu * hu;
     let mut luma = vec![0.0f32; n];
     let extract_luma = |src: &[f32], dst: &mut [f32]| {
-        for (px, slot) in src.chunks_exact(4).zip(dst.iter_mut()) {
-            let a = px[3];
-            if a == 1.0 {
-                let d = crate::simd::srgb_encode_rgb_fast([px[0], px[1], px[2]]);
-                *slot = 0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2];
-            } else if a > 0.0 {
-                let inv_a = 1.0 / a;
-                let d = crate::simd::srgb_encode_rgb_fast([
-                    px[0] * inv_a,
-                    px[1] * inv_a,
-                    px[2] * inv_a,
-                ]);
-                *slot = 0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2];
-            }
-        }
+        crate::simd::extract_srgb_luma_row(src, dst);
     };
     #[allow(unused_mut, unused_assignments)]
     let mut did_parallel_luma = false;
@@ -4340,7 +4383,7 @@ fn convolve_vertical_band(
     }
 }
 
-#[inline]
+#[inline(always)]
 fn for_each_straight_color_slice(pixels: &mut [f32], transform: &(impl Fn(&mut [f32; 3]) + Sync)) {
     for p in pixels.chunks_exact_mut(4) {
         let alpha = p[3];
