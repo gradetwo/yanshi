@@ -232,6 +232,192 @@ fn encode_quantized_row_scalar(
     }
 }
 
+/// Encode a row of linear premultiplied `f32` RGBA pixels directly to sRGB `u8` RGBA
+/// (matching `linear_premul_to_u8x4_u8lut` / `composite_over_linear_u8lut` bit-for-bit).
+pub fn encode_linear_to_rgba8_row(
+    src: &[f32],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    debug_assert_eq!(src.len(), dst.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && src.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slice lengths verified by debug_assert and loop bounds.
+            unsafe { encode_linear_to_rgba8_row_avx2(src, dst, table, bg_linear, bg_bytes) };
+            return;
+        }
+    }
+    encode_linear_to_rgba8_row_scalar(src, dst, table, bg_linear, bg_bytes);
+}
+
+#[inline]
+fn encode_linear_to_rgba8_row_scalar(
+    src: &[f32],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    if let Some(bg) = bg_linear {
+        for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            let bytes = if sp[3] == 0.0 && sp[0] == 0.0 && sp[1] == 0.0 && sp[2] == 0.0 {
+                bg_bytes
+            } else {
+                composite_over_linear_u8lut(table, [sp[0], sp[1], sp[2], sp[3]], bg)
+            };
+            dp.copy_from_slice(&bytes);
+        }
+    } else {
+        for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            if sp[3] <= 0.0 {
+                dp.copy_from_slice(&[0, 0, 0, 0]);
+            } else {
+                dp.copy_from_slice(&linear_premul_to_u8x4_u8lut(
+                    table,
+                    [sp[0], sp[1], sp[2], sp[3]],
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[inline]
+unsafe fn encode_two_pixels_avx(
+    v: std::arch::x86_64::__m256,
+    tp: *const u8,
+    v_zero: std::arch::x86_64::__m256,
+    v_one: std::arch::x86_64::__m256,
+    v_half: std::arch::x86_64::__m256,
+    v_scale: std::arch::x86_64::__m256,
+) -> u64 {
+    use std::arch::x86_64::*;
+
+    let a_raw = _mm256_permute_ps(v, 0xFF);
+    let a_clamped = _mm256_min_ps(_mm256_max_ps(a_raw, v_zero), v_one);
+
+    let straight_or_alpha = if _mm256_movemask_ps(_mm256_cmp_ps(a_raw, v_one, _CMP_GE_OQ)) == 0xFF {
+        _mm256_blend_ps(v, v_one, 0x88)
+    } else {
+        let alive = _mm256_cmp_ps(a_clamped, v_zero, _CMP_GT_OQ);
+        if _mm256_movemask_ps(alive) == 0 {
+            return 0u64;
+        }
+        let safe_a = _mm256_blendv_ps(v_one, a_clamped, alive);
+        let inv_a = _mm256_div_ps(v_one, safe_a);
+        let rgb = _mm256_and_ps(_mm256_mul_ps(v, inv_a), alive);
+        _mm256_blend_ps(rgb, a_clamped, 0x88)
+    };
+
+    let clamped = _mm256_min_ps(_mm256_max_ps(straight_or_alpha, v_zero), v_one);
+    let idx_f = _mm256_add_ps(_mm256_mul_ps(clamped, v_scale), v_half);
+    let idx_v = _mm256_cvttps_epi32(idx_f);
+    let lo = _mm256_castsi256_si128(idx_v);
+    let hi = _mm256_extractf128_si256(idx_v, 1);
+
+    let r0 = _mm_cvtsi128_si32(lo) as usize;
+    let g0 = _mm_extract_epi32(lo, 1) as usize;
+    let b0 = _mm_extract_epi32(lo, 2) as usize;
+    let a0 = _mm_extract_epi32(lo, 3) as u64;
+
+    let r1 = _mm_cvtsi128_si32(hi) as usize;
+    let g1 = _mm_extract_epi32(hi, 1) as usize;
+    let b1 = _mm_extract_epi32(hi, 2) as usize;
+    let a1 = _mm_extract_epi32(hi, 3) as u64;
+
+    let p0 = (*tp.add(r0) as u64)
+        | ((*tp.add(g0) as u64) << 8)
+        | ((*tp.add(b0) as u64) << 16)
+        | (a0 << 24);
+    let p1 = (*tp.add(r1) as u64)
+        | ((*tp.add(g1) as u64) << 8)
+        | ((*tp.add(b1) as u64) << 16)
+        | (a1 << 24);
+    p0 | (p1 << 32)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn encode_linear_to_rgba8_row_avx2(
+    src: &[f32],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    use std::arch::x86_64::*;
+
+    let len = src.len();
+    let tp = table.as_ptr();
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_half = _mm256_set1_ps(0.5);
+    let lut_max = (SRGB_ENCODE_LUT_SIZE - 1) as f32;
+    let v_scale = _mm256_set_ps(
+        255.0, lut_max, lut_max, lut_max, 255.0, lut_max, lut_max, lut_max,
+    );
+    let mut i = 0usize;
+    let mut has_prev = false;
+    let mut v_prev = v_zero;
+    let mut prev_u64 = 0u64;
+
+    if let Some(bg) = bg_linear {
+        let v_bg = _mm256_set_ps(bg[3], bg[2], bg[1], bg[0], bg[3], bg[2], bg[1], bg[0]);
+        let bg_u32 = u32::from_ne_bytes(bg_bytes);
+        let bg_u64 = (bg_u32 as u64) | ((bg_u32 as u64) << 32);
+        while i + 8 <= len {
+            let v = _mm256_loadu_ps(src.as_ptr().add(i));
+            if has_prev && _mm256_movemask_ps(_mm256_cmp_ps(v, v_prev, _CMP_EQ_OQ)) == 0xFF {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, prev_u64);
+                i += 8;
+                continue;
+            }
+            if _mm256_movemask_ps(_mm256_cmp_ps(v, v_zero, _CMP_EQ_OQ)) == 0xFF {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, bg_u64);
+                v_prev = v_zero;
+                prev_u64 = bg_u64;
+                has_prev = true;
+                i += 8;
+                continue;
+            }
+            let a_src = _mm256_permute_ps(v, 0xFF);
+            let oma = _mm256_sub_ps(v_one, a_src);
+            let comp = _mm256_add_ps(v, _mm256_mul_ps(v_bg, oma));
+            let packed = encode_two_pixels_avx(comp, tp, v_zero, v_one, v_half, v_scale);
+            core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, packed);
+            let p1_u32 = (packed >> 32) as u32;
+            v_prev = _mm256_permute2f128_ps(v, v, 0x11);
+            prev_u64 = (p1_u32 as u64) | ((p1_u32 as u64) << 32);
+            has_prev = true;
+            i += 8;
+        }
+    } else {
+        while i + 8 <= len {
+            let v = _mm256_loadu_ps(src.as_ptr().add(i));
+            if has_prev && _mm256_movemask_ps(_mm256_cmp_ps(v, v_prev, _CMP_EQ_OQ)) == 0xFF {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, prev_u64);
+                i += 8;
+                continue;
+            }
+            let packed = encode_two_pixels_avx(v, tp, v_zero, v_one, v_half, v_scale);
+            core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, packed);
+            let p1_u32 = (packed >> 32) as u32;
+            v_prev = _mm256_permute2f128_ps(v, v, 0x11);
+            prev_u64 = (p1_u32 as u64) | ((p1_u32 as u64) << 32);
+            has_prev = true;
+            i += 8;
+        }
+    }
+
+    if i < len {
+        encode_linear_to_rgba8_row_scalar(&src[i..], &mut dst[i..], table, bg_linear, bg_bytes);
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx", enable = "f16c")]
 unsafe fn encode_quantized_row_f16c(
@@ -244,15 +430,23 @@ unsafe fn encode_quantized_row_f16c(
     use std::arch::x86_64::*;
 
     let len = src.len();
+    let tp = table.as_ptr();
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_half = _mm256_set1_ps(0.5);
+    let lut_max = (SRGB_ENCODE_LUT_SIZE - 1) as f32;
+    let v_scale = _mm256_set_ps(
+        255.0, lut_max, lut_max, lut_max, 255.0, lut_max, lut_max, lut_max,
+    );
     let mut i = 0usize;
-    let mut qbuf = [0.0f32; 8];
     let mut has_prev = false;
-    let mut v_prev = _mm256_setzero_ps();
+    let mut v_prev = v_zero;
     let mut prev_u64 = 0u64;
-    let bg_u32 = u32::from_ne_bytes(bg_bytes);
-    let bg_u64 = (bg_u32 as u64) | ((bg_u32 as u64) << 32);
 
     if let Some(bg) = bg_linear {
+        let v_bg = _mm256_set_ps(bg[3], bg[2], bg[1], bg[0], bg[3], bg[2], bg[1], bg[0]);
+        let bg_u32 = u32::from_ne_bytes(bg_bytes);
+        let bg_u64 = (bg_u32 as u64) | ((bg_u32 as u64) << 32);
         while i + 8 <= len {
             let v = _mm256_loadu_ps(src.as_ptr().add(i));
             if has_prev && _mm256_movemask_ps(_mm256_cmp_ps(v, v_prev, _CMP_EQ_OQ)) == 0xFF {
@@ -260,72 +454,121 @@ unsafe fn encode_quantized_row_f16c(
                 i += 8;
                 continue;
             }
-            let sp = &src[i..i + 8];
-            let p0 = [sp[0], sp[1], sp[2], sp[3]];
-            let p1 = [sp[4], sp[5], sp[6], sp[7]];
-            let p0_zero = p0[3] == 0.0 && p0[0] == 0.0 && p0[1] == 0.0 && p0[2] == 0.0;
-            let p1_zero = p1[3] == 0.0 && p1[0] == 0.0 && p1[1] == 0.0 && p1[2] == 0.0;
-            if p0_zero && p1_zero {
+            if _mm256_movemask_ps(_mm256_cmp_ps(v, v_zero, _CMP_EQ_OQ)) == 0xFF {
                 core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, bg_u64);
-                v_prev = _mm256_setzero_ps();
+                v_prev = v_zero;
                 prev_u64 = bg_u64;
                 has_prev = true;
-            } else {
-                let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
-                let q = _mm256_cvtph_ps(h);
-                _mm256_storeu_ps(qbuf.as_mut_ptr(), q);
-                let b0 = if p0_zero {
-                    bg_bytes
-                } else {
-                    composite_over_linear_u8lut(table, [qbuf[0], qbuf[1], qbuf[2], qbuf[3]], bg)
-                };
-                let b1 = if p1_zero {
-                    bg_bytes
-                } else if p1 == p0 {
-                    b0
-                } else {
-                    composite_over_linear_u8lut(table, [qbuf[4], qbuf[5], qbuf[6], qbuf[7]], bg)
-                };
-                dst[i..i + 4].copy_from_slice(&b0);
-                dst[i + 4..i + 8].copy_from_slice(&b1);
-                v_prev = _mm256_set_ps(p1[3], p1[2], p1[1], p1[0], p1[3], p1[2], p1[1], p1[0]);
-                let b1_u32 = u32::from_ne_bytes(b1);
-                prev_u64 = (b1_u32 as u64) | ((b1_u32 as u64) << 32);
-                has_prev = true;
+                i += 8;
+                continue;
             }
+            let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+            let q = _mm256_cvtph_ps(h);
+            let a_src = _mm256_permute_ps(q, 0xFF);
+            let oma = _mm256_sub_ps(v_one, a_src);
+            let comp = _mm256_add_ps(q, _mm256_mul_ps(v_bg, oma));
+            let packed = encode_two_pixels_avx(comp, tp, v_zero, v_one, v_half, v_scale);
+            core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, packed);
+            let p1_u32 = (packed >> 32) as u32;
+            v_prev = _mm256_permute2f128_ps(v, v, 0x11);
+            prev_u64 = (p1_u32 as u64) | ((p1_u32 as u64) << 32);
+            has_prev = true;
             i += 8;
         }
     } else {
         while i + 8 <= len {
-            let sp = &src[i..i + 8];
-            let p0_zero = sp[3] <= 0.0;
-            let p1_zero = sp[7] <= 0.0;
-            if p0_zero && p1_zero {
-                dst[i..i + 8].fill(0);
-            } else {
-                let v = _mm256_loadu_ps(src.as_ptr().add(i));
-                let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
-                let q = _mm256_cvtph_ps(h);
-                _mm256_storeu_ps(qbuf.as_mut_ptr(), q);
-                let b0 = if p0_zero {
-                    [0, 0, 0, 0]
-                } else {
-                    linear_premul_to_u8x4_u8lut(table, [qbuf[0], qbuf[1], qbuf[2], qbuf[3]])
-                };
-                let b1 = if p1_zero {
-                    [0, 0, 0, 0]
-                } else {
-                    linear_premul_to_u8x4_u8lut(table, [qbuf[4], qbuf[5], qbuf[6], qbuf[7]])
-                };
-                dst[i..i + 4].copy_from_slice(&b0);
-                dst[i + 4..i + 8].copy_from_slice(&b1);
+            let v = _mm256_loadu_ps(src.as_ptr().add(i));
+            if has_prev && _mm256_movemask_ps(_mm256_cmp_ps(v, v_prev, _CMP_EQ_OQ)) == 0xFF {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, prev_u64);
+                i += 8;
+                continue;
             }
+            let h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+            let q = _mm256_cvtph_ps(h);
+            let packed = encode_two_pixels_avx(q, tp, v_zero, v_one, v_half, v_scale);
+            core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, packed);
+            let p1_u32 = (packed >> 32) as u32;
+            v_prev = _mm256_permute2f128_ps(v, v, 0x11);
+            prev_u64 = (p1_u32 as u64) | ((p1_u32 as u64) << 32);
+            has_prev = true;
             i += 8;
         }
     }
 
     if i < len {
         encode_quantized_row_scalar(&src[i..], &mut dst[i..], table, bg_linear, bg_bytes);
+    }
+}
+
+/// Destination-out erase of a contiguous RGBA `f32` row using an RGBA8 alpha channel:
+/// `dst[p] *= 1.0 - src_rgba8[p * 4 + 3] as f32 * scale` when alpha > 0.
+#[inline]
+pub fn erase_rgba8_row(dst: &mut [f32], src_rgba8: &[u8], scale: f32) {
+    debug_assert_eq!(dst.len(), src_rgba8.len());
+    debug_assert_eq!(dst.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && dst.len() >= 16 {
+            // SAFETY: runtime AVX2 check passed; slice lengths verified by debug_assert and loop bounds.
+            unsafe { erase_rgba8_row_avx2(dst, src_rgba8, scale) };
+            return;
+        }
+    }
+    erase_rgba8_row_scalar(dst, src_rgba8, scale);
+}
+
+#[inline]
+fn erase_rgba8_row_scalar(dst: &mut [f32], src_rgba8: &[u8], scale: f32) {
+    for (s, d) in src_rgba8.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let a = s[3];
+        if a == 0 {
+            continue;
+        }
+        let keep = 1.0 - f32::from(a) * scale;
+        d[0] *= keep;
+        d[1] *= keep;
+        d[2] *= keep;
+        d[3] *= keep;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn erase_rgba8_row_avx2(dst: &mut [f32], src_rgba8: &[u8], scale: f32) {
+    use std::arch::x86_64::*;
+
+    let len = dst.len();
+    let v_one = _mm_set1_ps(1.0);
+    let v_scale = _mm_set1_ps(scale);
+    let mut i = 0usize;
+
+    while i + 16 <= len {
+        let a0 = *src_rgba8.get_unchecked(i + 3);
+        let a1 = *src_rgba8.get_unchecked(i + 7);
+        let a2 = *src_rgba8.get_unchecked(i + 11);
+        let a3 = *src_rgba8.get_unchecked(i + 15);
+        if (a0 | a1 | a2 | a3) != 0 {
+            let va_i = _mm_set_epi32(a3 as i32, a2 as i32, a1 as i32, a0 as i32);
+            let va_f = _mm_cvtepi32_ps(va_i);
+            let vkeep = _mm_sub_ps(v_one, _mm_mul_ps(va_f, v_scale));
+
+            let k0 = _mm_shuffle_ps(vkeep, vkeep, 0x00);
+            let k1 = _mm_shuffle_ps(vkeep, vkeep, 0x55);
+            let k01 = _mm256_insertf128_ps(_mm256_castps128_ps256(k0), k1, 1);
+            let d01 = _mm256_loadu_ps(dst.as_ptr().add(i));
+            _mm256_storeu_ps(dst.as_mut_ptr().add(i), _mm256_mul_ps(d01, k01));
+
+            let k2 = _mm_shuffle_ps(vkeep, vkeep, 0xAA);
+            let k3 = _mm_shuffle_ps(vkeep, vkeep, 0xFF);
+            let k23 = _mm256_insertf128_ps(_mm256_castps128_ps256(k2), k3, 1);
+            let d23 = _mm256_loadu_ps(dst.as_ptr().add(i + 8));
+            _mm256_storeu_ps(dst.as_mut_ptr().add(i + 8), _mm256_mul_ps(d23, k23));
+        }
+        i += 16;
+    }
+
+    if i < len {
+        erase_rgba8_row_scalar(&mut dst[i..], &src_rgba8[i..], scale);
     }
 }
 
@@ -3275,6 +3518,133 @@ mod tests {
         encode_quantized_row_simd(&src, &mut dst_simd, table, Some(bg), bg_bytes);
         encode_quantized_row_scalar(&src, &mut dst_scalar, table, Some(bg), bg_bytes);
         assert_eq!(dst_simd, dst_scalar);
+    }
+
+    #[test]
+    fn encode_linear_and_quantized_rows_match_scalar_edge_cases() {
+        let table = crate::color::srgb_encode_u8_table();
+        let opaque_bg = crate::color::background_linear_premul([255, 255, 255, 255]);
+        let semi_bg = crate::color::background_linear_premul([40, 120, 220, 180]);
+        // 19 pixels (odd count -> exercises AVX2 loop + scalar tail) including:
+        // zero alpha, flat runs, opaque, semi-transparent, HDR > 1, negative, NaN.
+        let src: Vec<f32> = vec![
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.25,
+            0.5,
+            0.75,
+            1.0,
+            0.25,
+            0.5,
+            0.75,
+            1.0,
+            0.25,
+            0.5,
+            0.75,
+            1.0,
+            0.12,
+            0.34,
+            0.56,
+            0.65,
+            0.0,
+            0.0,
+            0.0,
+            -0.2,
+            1.4,
+            -0.1,
+            0.5,
+            1.0,
+            0.8,
+            0.2,
+            0.1,
+            0.4,
+            0.8,
+            0.2,
+            0.1,
+            0.4,
+            f32::NAN,
+            0.5,
+            0.2,
+            1.0,
+            0.3,
+            0.4,
+            0.5,
+            f32::NAN,
+            0.001,
+            0.002,
+            0.003,
+            0.01,
+            0.99,
+            0.98,
+            0.97,
+            0.999,
+            0.1,
+            0.2,
+            0.3,
+            0.0,
+            0.5,
+            0.25,
+            0.125,
+            0.5,
+            1.2,
+            0.9,
+            0.0,
+            1.2,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.42,
+            0.18,
+            0.73,
+            0.87,
+        ];
+        let bgs = [None, Some(opaque_bg), Some(semi_bg)];
+        for bg in bgs {
+            let bg_bytes = bg
+                .map(|b| linear_premul_to_u8x4_u8lut(table, b))
+                .unwrap_or([0, 0, 0, 0]);
+            let mut lin_simd = vec![0u8; src.len()];
+            let mut lin_scalar = vec![0u8; src.len()];
+            encode_linear_to_rgba8_row(&src, &mut lin_simd, table, bg, bg_bytes);
+            encode_linear_to_rgba8_row_scalar(&src, &mut lin_scalar, table, bg, bg_bytes);
+            assert_eq!(lin_simd, lin_scalar, "linear mismatch for bg={bg:?}");
+
+            let mut q_simd = vec![0u8; src.len()];
+            let mut q_scalar = vec![0u8; src.len()];
+            encode_quantized_row_simd(&src, &mut q_simd, table, bg, bg_bytes);
+            encode_quantized_row_scalar(&src, &mut q_scalar, table, bg, bg_bytes);
+            assert_eq!(q_simd, q_scalar, "quantized mismatch for bg={bg:?}");
+        }
+    }
+
+    #[test]
+    fn erase_rgba8_row_matches_scalar_bitwise() {
+        let pixels = 23usize;
+        let mut dst_simd: Vec<f32> = (0..pixels * 4).map(|i| (i as f32 * 0.037) % 1.0).collect();
+        let mut dst_scalar = dst_simd.clone();
+        let mut src = vec![0u8; pixels * 4];
+        for p in 0..pixels {
+            // Exercise all-zero 4-pixel blocks (4..8), partial zero, full 255, and tail.
+            src[p * 4 + 3] = match p {
+                4..=7 => 0,
+                0 | 9 | 15 => 0,
+                1 | 10 => 255,
+                _ => ((p * 37) % 255) as u8,
+            };
+        }
+        let scale = 0.75f32 / 255.0;
+        erase_rgba8_row(&mut dst_simd, &src, scale);
+        erase_rgba8_row_scalar(&mut dst_scalar, &src, scale);
+        for (i, (a, b)) in dst_simd.iter().zip(dst_scalar.iter()).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "erase_rgba8_row mismatch at {i}");
+        }
     }
 
     #[test]

@@ -1154,17 +1154,7 @@ impl Buffer {
                 let src_slice = &rgba8[src_off..src_off + overlap_w * 4];
                 let dst_off = rel_y * dst_row_len + local_x0 * 4;
                 let dst_slice = &mut dst_band[dst_off..dst_off + overlap_w * 4];
-                for (s, d) in src_slice.chunks_exact(4).zip(dst_slice.chunks_exact_mut(4)) {
-                    let a = s[3];
-                    if a == 0 {
-                        continue;
-                    }
-                    let keep = 1.0 - f32::from(a) * scale;
-                    d[0] *= keep;
-                    d[1] *= keep;
-                    d[2] *= keep;
-                    d[3] *= keep;
-                }
+                crate::simd::erase_rgba8_row(dst_slice, src_slice, scale);
             }
         };
 
@@ -1368,43 +1358,13 @@ impl Buffer {
             return (out, 0);
         }
         let source: &[f32] = &self.pixels;
+        let bg_bytes = bg_u8.unwrap_or([0, 0, 0, 0]);
         let encode = |row_start: usize, rows: usize, line: &mut [u8]| {
-            if let (Some(bg), Some(bg_bytes)) = (bg_linear, bg_u8) {
-                for row in 0..rows {
-                    let y = row_start + row;
-                    let src = &source[y * width * 4..(y + 1) * width * 4];
-                    let dst = &mut line[row * width * 4..(row + 1) * width * 4];
-                    for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-                        let bytes = if sp[3] == 0.0 && sp[0] == 0.0 && sp[1] == 0.0 && sp[2] == 0.0
-                        {
-                            bg_bytes
-                        } else {
-                            crate::color::composite_over_linear_u8lut(
-                                table,
-                                [sp[0], sp[1], sp[2], sp[3]],
-                                bg,
-                            )
-                        };
-                        dp.copy_from_slice(&bytes);
-                    }
-                }
-            } else {
-                for row in 0..rows {
-                    let y = row_start + row;
-                    let src = &source[y * width * 4..(y + 1) * width * 4];
-                    let dst = &mut line[row * width * 4..(row + 1) * width * 4];
-                    for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-                        if sp[3] <= 0.0 {
-                            dp.copy_from_slice(&[0, 0, 0, 0]);
-                        } else {
-                            let bytes = crate::color::linear_premul_to_u8x4_u8lut(
-                                table,
-                                [sp[0], sp[1], sp[2], sp[3]],
-                            );
-                            dp.copy_from_slice(&bytes);
-                        }
-                    }
-                }
+            for row in 0..rows {
+                let y = row_start + row;
+                let src = &source[y * width * 4..(y + 1) * width * 4];
+                let dst = &mut line[row * width * 4..(row + 1) * width * 4];
+                crate::simd::encode_linear_to_rgba8_row(src, dst, table, bg_linear, bg_bytes);
             }
         };
         #[cfg(target_arch = "wasm32")]
@@ -1566,14 +1526,30 @@ impl Buffer {
         if width == 0 || height == 0 {
             return out;
         }
-        crate::rows::encode_quantized_rows(
-            &self.pixels,
-            &mut out,
-            0,
-            height,
-            width,
-            background.map(crate::color::background_linear_premul),
-        );
+        let bg_linear = background.map(crate::color::background_linear_premul);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1
+                && width * height >= crate::rows::PARALLEL_MIN_PIXELS
+                && crate::rows::split_bands(height as u32, workers).len() > 1
+            {
+                let source = &self.pixels;
+                crate::rows::for_each_band_mut(
+                    height,
+                    width * 4,
+                    workers,
+                    &mut out,
+                    |row_start, rows, line| {
+                        crate::rows::encode_quantized_rows(
+                            source, line, row_start, rows, width, bg_linear,
+                        );
+                    },
+                );
+                return out;
+            }
+        }
+        crate::rows::encode_quantized_rows(&self.pixels, &mut out, 0, height, width, bg_linear);
         out
     }
 
