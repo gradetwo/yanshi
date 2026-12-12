@@ -3,10 +3,7 @@
 use crate::buffer::Buffer;
 #[cfg(test)]
 use crate::color::srgb_decode_extended_fast;
-use crate::color::{
-    linear_to_srgb, srgb_decode_extended_fast_with_table, srgb_decode_f32_table,
-    srgb_encode_extended_fast_with_table, srgb_encode_table, srgb_to_linear, SRGB_ENCODE_LUT_SIZE,
-};
+use crate::color::{linear_to_srgb, srgb_to_linear, SRGB_ENCODE_LUT_SIZE};
 
 #[inline(always)]
 fn eval_lut_4097(lut: &[f32; SRGB_ENCODE_LUT_SIZE], v: f32) -> f32 {
@@ -454,19 +451,9 @@ pub fn black_and_white_with_ranges(
         return;
     }
     let clamped: [f32; 8] = std::array::from_fn(|i| ranges[i].clamp(0.0, 2.0));
-    for_each_straight_color(buffer, |color| {
-        let input = *color;
-        let mut gray = weights[0] * input[0] + weights[1] * input[1] + weights[2] * input[2];
-        if input[0] != input[1] || input[1] != input[2] {
-            let enc = crate::simd::srgb_encode_rgb_fast(input);
-            let (h, s, _) = hsl_decompose(&enc);
-            if s > 0.0 {
-                let (lo, hi, w1) = hsl_range_pair_bounded((h * 360.0).clamp(0.0, 359.99997));
-                let band_mix = (1.0 - w1) * clamped[lo] + w1 * clamped[hi];
-                gray *= 1.0 + s * (band_mix - 1.0);
-            }
-        }
-        *color = bw_output(input, gray, tint, amount);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::black_and_white_with_ranges_row(band, weights, tint, amount, &clamped);
     });
 }
 
@@ -1098,6 +1085,7 @@ pub fn posterize(buffer: &mut Buffer, levels: u32) {
     });
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn hsl_decompose(color: &[f32; 3]) -> (f32, f32, f32) {
     let (r, g, b) = (color[0], color[1], color[2]);
@@ -1131,6 +1119,7 @@ fn hsl_decompose(color: &[f32; 3]) -> (f32, f32, f32) {
     (h, s, l)
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn hsl_compose(h: f32, s: f32, l: f32) -> [f32; 3] {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
@@ -1186,33 +1175,6 @@ pub struct HslRangeOffset {
     pub saturation: f32,
     /// 明度偏移（百分比，以 `lightness/100` 加性偏移）。
     pub lightness: f32,
-}
-
-#[inline(always)]
-fn hsl_range_pair_bounded(h: f32) -> (usize, usize, f32) {
-    if h < 180.0 {
-        if h < 60.0 {
-            if h < 30.0 {
-                (0, 1, h * (1.0 / 30.0))
-            } else {
-                (1, 2, (h - 30.0) * (1.0 / 30.0))
-            }
-        } else if h < 120.0 {
-            (2, 3, (h - 60.0) * (1.0 / 60.0))
-        } else {
-            (3, 4, (h - 120.0) * (1.0 / 60.0))
-        }
-    } else if h < 280.0 {
-        if h < 240.0 {
-            (4, 5, (h - 180.0) * (1.0 / 60.0))
-        } else {
-            (5, 6, (h - 240.0) * (1.0 / 40.0))
-        }
-    } else if h < 315.0 {
-        (6, 7, (h - 280.0) * (1.0 / 35.0))
-    } else {
-        (7, 0, (h - 315.0) * (1.0 / 45.0))
-    }
 }
 
 /// **逐通道 HSL**（期 4 D2-3）：在**显示编码空间**分类与运算（照
@@ -1389,24 +1351,24 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
         "b" => {
             for_each_straight_color(buffer, |c| c[2] = eval_lut_4097(&lut, c[2].clamp(0.0, 1.0)))
         }
-        "l" => for_each_straight_color(buffer, |c| {
-            let lab = crate::color::linear_to_lab(*c);
-            let new_l = eval_lut_4097(&lut, (lab[0] * 0.01).clamp(0.0, 1.0)) * 100.0;
-            let back = crate::color::lab_to_linear([new_l, lab[1], lab[2]]);
-            c[0] = back[0].clamp(0.0, 1.0);
-            c[1] = back[1].clamp(0.0, 1.0);
-            c[2] = back[2].clamp(0.0, 1.0);
-        }),
-        "h" => for_each_straight_color(buffer, |c| {
-            let (h, s, l) = hsl_decompose(c);
-            let mut h_new = eval_lut_4097(&lut, h.clamp(0.0, 1.0));
-            h_new -= h_new.floor();
-            *c = hsl_compose(h_new, s, l);
-        }),
-        "s" => for_each_straight_color(buffer, |c| {
-            let (h, s, l) = hsl_decompose(c);
-            *c = hsl_compose(h, eval_lut_4097(&lut, s.clamp(0.0, 1.0)), l);
-        }),
+        "l" => {
+            let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+            parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+                crate::simd::curves_l_row(band, &lut);
+            });
+        }
+        "h" => {
+            let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+            parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+                crate::simd::curves_hs_row(band, &lut, true);
+            });
+        }
+        "s" => {
+            let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+            parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+                crate::simd::curves_hs_row(band, &lut, false);
+            });
+        }
         _ => for_each_straight_color(buffer, |c| {
             *c = crate::simd::eval_lut_4097_rgb(&lut, *c);
         }),
@@ -2070,10 +2032,7 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
     let mut trans_guard = DehazeTransGuard(trans_vec);
     let transmission = trans_guard.0.as_mut_slice();
     let extract_chunk = |src: &[f32], dst: &mut [f32]| {
-        for (px, slot) in src.chunks_exact(4).zip(dst.iter_mut()) {
-            let dark = px[0].min(px[1]).min(px[2]);
-            *slot = (1.0 - dark * omega_over_air).clamp(0.0, 1.0);
-        }
+        crate::simd::dehaze_extract_transmission_row(src, dst, omega_over_air);
     };
     #[allow(unused_mut, unused_assignments)]
     let mut did_parallel_extract = false;
@@ -2119,51 +2078,8 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
     let trans_ref: &[f32] = &*transmission;
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         let start = y0 * wu;
-        for (i, px) in band.chunks_exact_mut(4).enumerate() {
-            let alpha = px[3];
-            if alpha <= 0.0 {
-                continue;
-            }
-            let t = trans_ref[start + i]
-                .clamp(0.0, 1.0)
-                .sqrt()
-                .clamp(t_floor, 1.0);
-            let inv_t = 1.0 / t;
-            let (s0, s1, s2) = if alpha == 1.0 {
-                (px[0], px[1], px[2])
-            } else {
-                let inv_a = 1.0 / alpha;
-                (px[0] * inv_a, px[1] * inv_a, px[2] * inv_a)
-            };
-            let lum_in = 0.2126 * s0 + 0.7152 * s1 + 0.0722 * s2;
-            let lum_recovered = (lum_in - air_luma) * inv_t + air_luma;
-            let mut recovered = [
-                0.65 * ((s0 - air[0]) * inv_t + air[0]) + 0.35 * lum_recovered,
-                0.65 * ((s1 - air[1]) * inv_t + air[1]) + 0.35 * lum_recovered,
-                0.65 * ((s2 - air[2]) * inv_t + air[2]) + 0.35 * lum_recovered,
-            ];
-            let chroma_in = s0.max(s1).max(s2) - s0.min(s1).min(s2);
-            if chroma_in <= 0.03 && t >= 0.5 {
-                let lum_out = 0.2126 * recovered[0] + 0.7152 * recovered[1] + 0.0722 * recovered[2];
-                if lum_out > 1e-6 {
-                    for value in recovered.iter_mut() {
-                        if *value > 1e-6 {
-                            let gain = (lum_out / *value).clamp(0.90, 1.10);
-                            *value *= gain;
-                        }
-                    }
-                }
-            }
-            if alpha == 1.0 {
-                px[0] = recovered[0].clamp(0.0, 1.0);
-                px[1] = recovered[1].clamp(0.0, 1.0);
-                px[2] = recovered[2].clamp(0.0, 1.0);
-            } else {
-                px[0] = recovered[0].clamp(0.0, 1.0) * alpha;
-                px[1] = recovered[1].clamp(0.0, 1.0) * alpha;
-                px[2] = recovered[2].clamp(0.0, 1.0) * alpha;
-            }
-        }
+        let len = band.len() / 4;
+        crate::simd::dehaze_apply_row(band, &trans_ref[start..start + len], air, air_luma, t_floor);
     });
 }
 
@@ -2323,8 +2239,6 @@ pub fn vignette(
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
     let row_len = width * 4;
-    let enc_lut = srgb_encode_table();
-    let dec_lut = srgb_decode_f32_table();
     let nx2_row: Vec<f32> = (0..width)
         .map(|x| {
             let nx = ((origin.x + x as f64 - cx) * inv_max) as f32;
@@ -2332,59 +2246,6 @@ pub fn vignette(
         })
         .collect();
     let nx2_slice = nx2_row.as_slice();
-    let apply_vig_px = |p: &mut [f32], falloff: f32| {
-        let alpha = p[3];
-        if alpha <= 0.0 {
-            return;
-        }
-        if alpha == 1.0 {
-            if p[0] == p[1] && p[1] == p[2] {
-                if p[0] != 0.0 {
-                    let v = srgb_decode_extended_fast_with_table(
-                        dec_lut,
-                        srgb_encode_extended_fast_with_table(enc_lut, p[0]) * falloff,
-                    );
-                    p[0] = v;
-                    p[1] = v;
-                    p[2] = v;
-                }
-            } else {
-                let d = crate::simd::srgb_encode_rgb_fast([p[0], p[1], p[2]]);
-                let out = crate::simd::srgb_decode_rgb_fast([
-                    d[0] * falloff,
-                    d[1] * falloff,
-                    d[2] * falloff,
-                ]);
-                p[0] = out[0];
-                p[1] = out[1];
-                p[2] = out[2];
-            }
-        } else {
-            let inv_a = 1.0 / alpha;
-            if p[0] == p[1] && p[1] == p[2] {
-                if p[0] != 0.0 {
-                    let v = srgb_decode_extended_fast_with_table(
-                        dec_lut,
-                        srgb_encode_extended_fast_with_table(enc_lut, p[0] * inv_a) * falloff,
-                    ) * alpha;
-                    p[0] = v;
-                    p[1] = v;
-                    p[2] = v;
-                }
-            } else {
-                let d =
-                    crate::simd::srgb_encode_rgb_fast([p[0] * inv_a, p[1] * inv_a, p[2] * inv_a]);
-                let out = crate::simd::srgb_decode_rgb_fast([
-                    d[0] * falloff,
-                    d[1] * falloff,
-                    d[2] * falloff,
-                ]);
-                p[0] = out[0] * alpha;
-                p[1] = out[1] * alpha;
-                p[2] = out[2] * alpha;
-            }
-        }
-    };
     parallel_row_bands(buffer.pixels_mut(), width, height, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
             let y = y0 + ry;
@@ -2406,21 +2267,16 @@ pub fn vignette(
                 (0, 0)
             };
             let process_span = |row_slice: &mut [f32], x_start: usize| {
-                for (i, p) in row_slice.chunks_exact_mut(4).enumerate() {
-                    if p[3] <= 0.0 {
-                        continue;
-                    }
-                    let d2 = nx2_slice[x_start + i] + ny2;
-                    if d2 <= radius_sq {
-                        continue;
-                    }
-                    let t = ((d2.sqrt() - radius) * inv_soft).clamp(0.0, 1.0);
-                    let falloff = 1.0 - strength * (t * t * (3.0 - 2.0 * t));
-                    if falloff == 1.0 {
-                        continue;
-                    }
-                    apply_vig_px(p, falloff);
-                }
+                let len = row_slice.len() / 4;
+                crate::simd::vignette_span_row(
+                    row_slice,
+                    &nx2_slice[x_start..x_start + len],
+                    ny2,
+                    radius,
+                    radius_sq,
+                    inv_soft,
+                    strength,
+                );
             };
             if skip_lo < skip_hi {
                 process_span(&mut row[..skip_lo * 4], 0);
@@ -5039,29 +4895,9 @@ pub fn relief_with_height_source(
             let row_c = &hmap[y * w_usize..(y + 1) * w_usize];
             let row_d = &hmap[(y + 1) * w_usize..(y + 2) * w_usize];
             let dst_mid = &mut band[local_y * row_len + 4..local_y * row_len + (w_usize - 1) * 4];
-            for (((wc, &hu_raw), &hd_raw), px) in row_c
-                .windows(3)
-                .zip(&row_u[1..w_usize - 1])
-                .zip(&row_d[1..w_usize - 1])
-                .zip(dst_mid.chunks_exact_mut(4))
-            {
-                let h_here = wc[1];
-                if h_here < 0.0 {
-                    continue;
-                }
-                let hl = if wc[0] >= 0.0 { wc[0] } else { h_here };
-                let hr = if wc[2] >= 0.0 { wc[2] } else { h_here };
-                let hd = if hd_raw >= 0.0 { hd_raw } else { h_here };
-                let hu = if hu_raw >= 0.0 { hu_raw } else { h_here };
-                let nx = -(hr - hl) * half_gain;
-                let ny = -(hd - hu) * half_gain;
-                let inv_norm = 1.0 / (nx * nx + ny * ny + 1.0).sqrt();
-                let tilt = (nx * lx + ny * ly) * inv_norm;
-                let factor = (1.0 + strength * tilt).clamp(0.0, 4.0);
-                px[0] = (px[0] * factor).clamp(0.0, 1.0);
-                px[1] = (px[1] * factor).clamp(0.0, 1.0);
-                px[2] = (px[2] * factor).clamp(0.0, 1.0);
-            }
+            crate::simd::relief_apply_row(
+                row_u, row_c, row_d, dst_mid, half_gain, lx, ly, strength,
+            );
         }
     });
 }
