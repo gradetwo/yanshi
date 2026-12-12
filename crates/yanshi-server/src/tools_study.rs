@@ -9,39 +9,58 @@ struct OrientationField {
 
 fn euclidean_distance_transform(mask: &[bool], width: usize, height: usize) -> Vec<f32> {
     const INF: f32 = 1e18;
-    let mut grid = vec![0.0f32; width * height];
-    for i in 0..(width * height) {
-        grid[i] = if mask[i] { INF } else { 0.0 };
+    let n = width * height;
+    if n == 0 {
+        return Vec::new();
     }
-    let mut f = vec![0.0f32; height.max(width)];
-    let mut d = vec![0.0f32; height.max(width)];
-    let mut v = vec![0usize; height.max(width)];
-    let mut z = vec![0.0f32; height.max(width) + 1];
-    for x in 0..width {
-        for y in 0..height {
-            f[y] = grid[y * width + x];
-        }
-        edt_1d(
-            &f[..height],
-            &mut d[..height],
-            &mut v[..height],
-            &mut z[..=height],
-        );
-        for y in 0..height {
-            grid[y * width + x] = d[y];
+    // Pass 1 (vertical, row-major): exact integer distance to nearest `false` in each column.
+    let mut dist_y = vec![0u32; n];
+    for (slot, &m) in dist_y.iter_mut().zip(mask.iter()) {
+        *slot = if m { u32::MAX } else { 0 };
+    }
+    for y in 1..height {
+        let (prev, curr) = dist_y.split_at_mut(y * width);
+        let prev_row = &prev[(y - 1) * width..];
+        let curr_row = &mut curr[..width];
+        for (c, &p) in curr_row.iter_mut().zip(prev_row.iter()) {
+            if *c != 0 {
+                *c = p.saturating_add(1);
+            }
         }
     }
+    for y in (0..height.saturating_sub(1)).rev() {
+        let (curr, next) = dist_y.split_at_mut((y + 1) * width);
+        let curr_row = &mut curr[y * width..];
+        let next_row = &next[..width];
+        for (c, &nv) in curr_row.iter_mut().zip(next_row.iter()) {
+            let cand = nv.saturating_add(1);
+            if cand < *c {
+                *c = cand;
+            }
+        }
+    }
+
+    // Pass 2 (horizontal, row-major): 1D parabolic envelope + sqrt.
+    let mut grid = vec![0.0f32; n];
+    let mut f = vec![0.0f32; width];
+    let mut d = vec![0.0f32; width];
+    let mut v = vec![0usize; width];
+    let mut z = vec![0.0f32; width + 1];
     for y in 0..height {
         let row_offset = y * width;
-        f[..width].copy_from_slice(&grid[row_offset..row_offset + width]);
-        edt_1d(
-            &f[..width],
-            &mut d[..width],
-            &mut v[..width],
-            &mut z[..=width],
-        );
-        for x in 0..width {
-            grid[row_offset + x] = d[x].sqrt();
+        let dy_row = &dist_y[row_offset..row_offset + width];
+        for (fv, &dy) in f.iter_mut().zip(dy_row.iter()) {
+            *fv = if dy == u32::MAX {
+                INF
+            } else {
+                let df = dy as f32;
+                df * df
+            };
+        }
+        edt_1d(&f, &mut d, &mut v, &mut z);
+        let out_row = &mut grid[row_offset..row_offset + width];
+        for (slot, &dv) in out_row.iter_mut().zip(d.iter()) {
+            *slot = dv.sqrt();
         }
     }
     grid
@@ -88,9 +107,62 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     }
 }
 
+const fn build_zs_lut(step: u8) -> [bool; 256] {
+    let mut lut = [false; 256];
+    let mut m = 0usize;
+    while m < 256 {
+        let b = (m as u8).count_ones();
+        if b >= 2 && b <= 6 {
+            let mut a = 0u8;
+            let mut i = 0u8;
+            while i < 8 {
+                let cur = (m >> i) & 1;
+                let nxt = (m >> ((i + 1) & 7)) & 1;
+                if cur == 0 && nxt == 1 {
+                    a += 1;
+                }
+                i += 1;
+            }
+            if a == 1 {
+                let p2 = m & 1;
+                let p4 = (m >> 2) & 1;
+                let p6 = (m >> 4) & 1;
+                let p8 = (m >> 6) & 1;
+                let cond = if step == 0 {
+                    (p2 & p4 & p6) == 0 && (p4 & p6 & p8) == 0
+                } else {
+                    (p2 & p4 & p8) == 0 && (p2 & p6 & p8) == 0
+                };
+                lut[m] = cond;
+            }
+        }
+        m += 1;
+    }
+    lut
+}
+
+const ZS_LUT_STEP0: [bool; 256] = build_zs_lut(0);
+const ZS_LUT_STEP1: [bool; 256] = build_zs_lut(1);
+
+#[inline]
+fn zs_neighbor_mask(skel: &[bool], idx: usize, width: usize) -> usize {
+    let up = idx - width;
+    let dn = idx + width;
+    (skel[up] as usize)
+        | ((skel[up + 1] as usize) << 1)
+        | ((skel[idx + 1] as usize) << 2)
+        | ((skel[dn + 1] as usize) << 3)
+        | ((skel[dn] as usize) << 4)
+        | ((skel[dn - 1] as usize) << 5)
+        | ((skel[idx - 1] as usize) << 6)
+        | ((skel[up - 1] as usize) << 7)
+}
+
 fn zhang_suen_thinning(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
     let mut skel = mask.to_vec();
-    let mut to_clear = Vec::new();
+    if width == 0 || height == 0 {
+        return skel;
+    }
     for x in 0..width {
         skel[x] = false;
         skel[(height - 1) * width + x] = false;
@@ -99,58 +171,124 @@ fn zhang_suen_thinning(mask: &[bool], width: usize, height: usize) -> Vec<bool> 
         skel[y * width] = false;
         skel[y * width + (width - 1)] = false;
     }
-    loop {
-        let mut changed = false;
-        for step in 0..2 {
-            to_clear.clear();
-            for y in 1..(height - 1) {
-                for x in 1..(width - 1) {
-                    let idx = y * width + x;
-                    if !skel[idx] {
-                        continue;
-                    }
-                    let p2 = skel[(y - 1) * width + x] as u8;
-                    let p3 = skel[(y - 1) * width + x + 1] as u8;
-                    let p4 = skel[y * width + x + 1] as u8;
-                    let p5 = skel[(y + 1) * width + x + 1] as u8;
-                    let p6 = skel[(y + 1) * width + x] as u8;
-                    let p7 = skel[(y + 1) * width + x - 1] as u8;
-                    let p8 = skel[y * width + x - 1] as u8;
-                    let p9 = skel[(y - 1) * width + x - 1] as u8;
-                    let b = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
-                    if !(2..=6).contains(&b) {
-                        continue;
-                    }
-                    let neighbors = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
-                    let mut a = 0u8;
-                    for i in 0..8 {
-                        if neighbors[i] == 0 && neighbors[i + 1] == 1 {
-                            a += 1;
-                        }
-                    }
-                    if a != 1 {
-                        continue;
-                    }
-                    let cond = if step == 0 {
-                        (p2 * p4 * p6 == 0) && (p4 * p6 * p8 == 0)
-                    } else {
-                        (p2 * p4 * p8 == 0) && (p2 * p6 * p8 == 0)
-                    };
-                    if cond {
-                        to_clear.push(idx);
-                    }
-                }
+    if width < 3 || height < 3 {
+        return skel;
+    }
+
+    let n = width * height;
+    let mut cand0: Vec<usize> = Vec::new();
+    for y in 1..(height - 1) {
+        let row = y * width;
+        for x in 1..(width - 1) {
+            let idx = row + x;
+            if skel[idx] && zs_neighbor_mask(&skel, idx, width) != 0xFF {
+                cand0.push(idx);
             }
-            if !to_clear.is_empty() {
-                changed = true;
-                for &idx in &to_clear {
-                    skel[idx] = false;
+        }
+    }
+
+    let mut cand1: Vec<usize> = Vec::with_capacity(cand0.len());
+    let mut next_cand0: Vec<usize> = Vec::with_capacity(cand0.len());
+    let mut to_clear: Vec<usize> = Vec::with_capacity(cand0.len());
+    let mut stamp = vec![0u32; n];
+    let mut cur_stamp = 0u32;
+
+    let push_neighbors = |cleared: &[usize],
+                          skel: &[bool],
+                          width: usize,
+                          out: &mut Vec<usize>,
+                          stamp: &mut [u32],
+                          mark: u32| {
+        for &idx in cleared {
+            let up = idx - width;
+            let dn = idx + width;
+            for nidx in [up - 1, up, up + 1, idx - 1, idx + 1, dn - 1, dn, dn + 1] {
+                if skel[nidx] && stamp[nidx] != mark {
+                    stamp[nidx] = mark;
+                    out.push(nidx);
                 }
             }
         }
+    };
+
+    loop {
+        let mut changed = false;
+
+        // Step 0
+        to_clear.clear();
+        cand1.clear();
+        cur_stamp = cur_stamp.wrapping_add(1);
+        if cur_stamp == 0 {
+            stamp.fill(0);
+            cur_stamp = 1;
+        }
+        let stamp_cand1 = cur_stamp;
+        for &idx in &cand0 {
+            if !skel[idx] {
+                continue;
+            }
+            let m = zs_neighbor_mask(&skel, idx, width);
+            if ZS_LUT_STEP0[m] {
+                to_clear.push(idx);
+            } else if ZS_LUT_STEP1[m] && stamp[idx] != stamp_cand1 {
+                stamp[idx] = stamp_cand1;
+                cand1.push(idx);
+            }
+        }
+
+        next_cand0.clear();
+        cur_stamp = cur_stamp.wrapping_add(1);
+        if cur_stamp == 0 {
+            stamp.fill(0);
+            cur_stamp = 1;
+        }
+        let stamp_next0 = cur_stamp;
+        if !to_clear.is_empty() {
+            changed = true;
+            for &idx in &to_clear {
+                skel[idx] = false;
+            }
+            push_neighbors(&to_clear, &skel, width, &mut cand1, &mut stamp, stamp_cand1);
+            push_neighbors(
+                &to_clear,
+                &skel,
+                width,
+                &mut next_cand0,
+                &mut stamp,
+                stamp_next0,
+            );
+        }
+
+        // Step 1
+        to_clear.clear();
+        for &idx in &cand1 {
+            if !skel[idx] {
+                continue;
+            }
+            let m = zs_neighbor_mask(&skel, idx, width);
+            if ZS_LUT_STEP1[m] {
+                to_clear.push(idx);
+            }
+        }
+        if !to_clear.is_empty() {
+            changed = true;
+            for &idx in &to_clear {
+                skel[idx] = false;
+            }
+            push_neighbors(
+                &to_clear,
+                &skel,
+                width,
+                &mut next_cand0,
+                &mut stamp,
+                stamp_next0,
+            );
+        }
+
         if !changed {
             break;
         }
+        std::mem::swap(&mut cand0, &mut next_cand0);
     }
     skel
 }
@@ -278,31 +416,39 @@ fn compute_structure_tensor(
 ) -> OrientationField {
     let n = width * height;
     let mut lum = vec![0.0f32; n];
-    for i in 0..n {
-        let r = rgba[i * 4] as f32 / 255.0;
-        let g = rgba[i * 4 + 1] as f32 / 255.0;
-        let b = rgba[i * 4 + 2] as f32 / 255.0;
-        lum[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    for (slot, px) in lum.iter_mut().zip(rgba.chunks_exact(4)) {
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        *slot = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     }
     let mut j_xx = vec![0.0f32; n];
     let mut j_xy = vec![0.0f32; n];
     let mut j_yy = vec![0.0f32; n];
-    for y in 1..height.saturating_sub(1) {
-        for x in 1..width.saturating_sub(1) {
-            let idx = |dx: isize, dy: isize| -> f32 {
-                lum[((y as isize + dy) as usize) * width + (x as isize + dx) as usize]
-            };
-            let gx = -3.0 * idx(-1, -1) + 3.0 * idx(1, -1) - 10.0 * idx(-1, 0) + 10.0 * idx(1, 0)
-                - 3.0 * idx(-1, 1)
-                + 3.0 * idx(1, 1);
-            let gy = -3.0 * idx(-1, -1) - 10.0 * idx(0, -1) - 3.0 * idx(1, -1)
-                + 3.0 * idx(-1, 1)
-                + 10.0 * idx(0, 1)
-                + 3.0 * idx(1, 1);
-            let p = y * width + x;
-            j_xx[p] = gx * gx;
-            j_xy[p] = gx * gy;
-            j_yy[p] = gy * gy;
+    if width >= 3 && height >= 3 {
+        for y in 1..(height - 1) {
+            let prev = &lum[(y - 1) * width..y * width];
+            let curr = &lum[y * width..(y + 1) * width];
+            let next = &lum[(y + 1) * width..(y + 2) * width];
+            let off = y * width;
+            let oxx = &mut j_xx[off..off + width];
+            let oxy = &mut j_xy[off..off + width];
+            let oyy = &mut j_yy[off..off + width];
+            for x in 1..(width - 1) {
+                let p00 = prev[x - 1];
+                let p01 = prev[x];
+                let p02 = prev[x + 1];
+                let p10 = curr[x - 1];
+                let p12 = curr[x + 1];
+                let p20 = next[x - 1];
+                let p21 = next[x];
+                let p22 = next[x + 1];
+                let gx = -3.0 * p00 + 3.0 * p02 - 10.0 * p10 + 10.0 * p12 - 3.0 * p20 + 3.0 * p22;
+                let gy = -3.0 * p00 - 10.0 * p01 - 3.0 * p02 + 3.0 * p20 + 10.0 * p21 + 3.0 * p22;
+                oxx[x] = gx * gx;
+                oxy[x] = gx * gy;
+                oyy[x] = gy * gy;
+            }
         }
     }
     let s_xx = box_blur_2d(&j_xx, width, height, window_radius);
@@ -335,42 +481,58 @@ fn box_blur_2d(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     }
     let mut tmp = vec![0.0f32; w * h];
     let mut dst = vec![0.0f32; w * h];
+    let init_x_end = r.min(w - 1);
     for y in 0..h {
+        let srow = &src[y * w..(y + 1) * w];
+        let trow = &mut tmp[y * w..(y + 1) * w];
         let mut sum = 0.0f32;
         let mut count = 0usize;
-        for x in 0..=r.min(w - 1) {
-            sum += src[y * w + x];
+        for &v in &srow[..=init_x_end] {
+            sum += v;
             count += 1;
         }
-        for x in 0..w {
-            tmp[y * w + x] = sum / (count as f32);
+        for (x, slot) in trow.iter_mut().enumerate() {
+            *slot = sum / (count as f32);
             if x + r + 1 < w {
-                sum += src[y * w + x + r + 1];
+                sum += srow[x + r + 1];
                 count += 1;
             }
             if x >= r {
-                sum -= src[y * w + x - r];
+                sum -= srow[x - r];
                 count -= 1;
             }
         }
     }
-    for x in 0..w {
-        let mut sum = 0.0f32;
-        let mut count = 0usize;
-        for y in 0..=r.min(h - 1) {
-            sum += tmp[y * w + x];
+    // Vertical sliding window in row-major order (identical per-column sum/sub order).
+    let mut sum_row = vec![0.0f32; w];
+    let init_y_end = r.min(h - 1);
+    let mut count = 0usize;
+    for y in 0..=init_y_end {
+        let trow = &tmp[y * w..(y + 1) * w];
+        for (s, &v) in sum_row.iter_mut().zip(trow.iter()) {
+            *s += v;
+        }
+        count += 1;
+    }
+    for y in 0..h {
+        let count_f = count as f32;
+        let drow = &mut dst[y * w..(y + 1) * w];
+        for (d, &s) in drow.iter_mut().zip(sum_row.iter()) {
+            *d = s / count_f;
+        }
+        if y + r + 1 < h {
+            let add_row = &tmp[(y + r + 1) * w..(y + r + 2) * w];
+            for (s, &v) in sum_row.iter_mut().zip(add_row.iter()) {
+                *s += v;
+            }
             count += 1;
         }
-        for y in 0..h {
-            dst[y * w + x] = sum / (count as f32);
-            if y + r + 1 < h {
-                sum += tmp[(y + r + 1) * w + x];
-                count += 1;
+        if y >= r {
+            let sub_row = &tmp[(y - r) * w..(y - r + 1) * w];
+            for (s, &v) in sum_row.iter_mut().zip(sub_row.iter()) {
+                *s -= v;
             }
-            if y >= r {
-                sum -= tmp[(y - r) * w + x];
-                count -= 1;
-            }
+            count -= 1;
         }
     }
     dst
@@ -512,39 +674,58 @@ fn order_skeleton(skel: &[bool], w: usize, h: usize) -> Vec<Vec<(usize, usize)>>
 }
 
 fn largest_connected_component(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
-    let mut best: Vec<bool> = vec![false; width * height];
-    let mut best_count = 0usize;
-    let mut visited = vec![false; width * height];
-    let mut queue = std::collections::VecDeque::new();
-    for start in 0..(width * height) {
+    let n = width * height;
+    let mut visited = vec![false; n];
+    let mut stack: Vec<usize> = Vec::with_capacity(256);
+    let mut comp_indices: Vec<usize> = Vec::new();
+    let mut best_indices: Vec<usize> = Vec::new();
+    for start in 0..n {
         if !mask[start] || visited[start] {
             continue;
         }
-        let mut component = vec![false; width * height];
-        let mut count = 0usize;
+        comp_indices.clear();
         visited[start] = true;
-        queue.push_back(start);
-        while let Some(curr) = queue.pop_front() {
-            component[curr] = true;
-            count += 1;
-            let cx = (curr % width) as isize;
-            let cy = (curr / width) as isize;
-            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                let nx = cx + dx;
-                let ny = cy + dy;
-                if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
-                    let n_idx = (ny as usize) * width + (nx as usize);
-                    if mask[n_idx] && !visited[n_idx] {
-                        visited[n_idx] = true;
-                        queue.push_back(n_idx);
-                    }
+        stack.push(start);
+        while let Some(curr) = stack.pop() {
+            comp_indices.push(curr);
+            let cx = curr % width;
+            let cy = curr / width;
+            if cx > 0 {
+                let n_idx = curr - 1;
+                if mask[n_idx] && !visited[n_idx] {
+                    visited[n_idx] = true;
+                    stack.push(n_idx);
+                }
+            }
+            if cx + 1 < width {
+                let n_idx = curr + 1;
+                if mask[n_idx] && !visited[n_idx] {
+                    visited[n_idx] = true;
+                    stack.push(n_idx);
+                }
+            }
+            if cy > 0 {
+                let n_idx = curr - width;
+                if mask[n_idx] && !visited[n_idx] {
+                    visited[n_idx] = true;
+                    stack.push(n_idx);
+                }
+            }
+            if cy + 1 < height {
+                let n_idx = curr + width;
+                if mask[n_idx] && !visited[n_idx] {
+                    visited[n_idx] = true;
+                    stack.push(n_idx);
                 }
             }
         }
-        if count > best_count {
-            best_count = count;
-            best = component;
+        if comp_indices.len() > best_indices.len() {
+            std::mem::swap(&mut best_indices, &mut comp_indices);
         }
+    }
+    let mut best = vec![false; n];
+    for &idx in &best_indices {
+        best[idx] = true;
     }
     best
 }
