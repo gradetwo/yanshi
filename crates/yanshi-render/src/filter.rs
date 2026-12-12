@@ -2664,12 +2664,20 @@ fn box_blur_scalar_vert_band(
     }
 }
 
-fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_parallel: bool) {
+fn box_blur_scalar_with_scratch(
+    data: &mut [f32],
+    scratch: &mut [f32],
+    w: u32,
+    h: u32,
+    radius: u32,
+    allow_parallel: bool,
+) {
     if radius == 0 || w == 0 || h == 0 {
         return;
     }
     let (w, h) = (w as usize, h as usize);
     let n = w * h;
+    debug_assert!(scratch.len() >= n);
     let inv_window = 1.0 / (radius as usize * 2 + 1) as f32;
     let r = radius as i64;
 
@@ -2680,33 +2688,14 @@ fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_pa
         par_workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
     }
 
-    // Reuse thread-local scratch: horizontal pass writes data -> snapshot directly (zero full-frame copy),
-    // then vertical pass writes snapshot -> data.
-    thread_local! {
-        static SCALAR_VERT_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let mut snapshot_vec = SCALAR_VERT_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    snapshot_vec.resize(n, 0.0);
-    struct ScalarVertGuard(Vec<f32>);
-    impl Drop for ScalarVertGuard {
-        fn drop(&mut self) {
-            let mut v = std::mem::take(&mut self.0);
-            if v.capacity() <= 8 * 1024 * 1024 {
-                v.clear();
-                SCALAR_VERT_SCRATCH.with(|c| *c.borrow_mut() = v);
-            }
-        }
-    }
-    let mut snapshot_guard = ScalarVertGuard(snapshot_vec);
-
-    // Horizontal pass: 8-row AVX2 sliding window, data (read-only) -> snapshot.
+    // Horizontal pass: 8-row AVX2 sliding window, data (read-only) -> scratch (fully overwritten).
     let mut horiz_done = false;
     #[cfg(not(target_arch = "wasm32"))]
     if par_workers > 1 {
         let bands = crate::rows::split_bands(h as u32, par_workers);
         if bands.len() > 1 {
             let src_all = &data[..n];
-            let mut rest_dst = &mut snapshot_guard.0[..n];
+            let mut rest_dst = &mut scratch[..n];
             let mut jobs: Vec<(&[f32], &mut [f32])> = Vec::with_capacity(bands.len());
             for &(y0, band_rows) in &bands {
                 let count = band_rows as usize * w;
@@ -2728,15 +2717,15 @@ fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_pa
     if !horiz_done {
         crate::simd::box_blur_scalar_horiz_band_simd(
             &data[..n],
-            &mut snapshot_guard.0[..n],
+            &mut scratch[..n],
             w,
             r,
             inv_window,
         );
     }
 
-    // Vertical pass: row-major sliding accumulator driven by AVX2 row kernels, snapshot -> data.
-    let snapshot: &[f32] = &snapshot_guard.0[..n];
+    // Vertical pass: row-major sliding accumulator driven by AVX2 row kernels, scratch -> data.
+    let snapshot: &[f32] = &scratch[..n];
     let mut vert_done = false;
     #[cfg(not(target_arch = "wasm32"))]
     if par_workers > 1 {
@@ -2764,6 +2753,40 @@ fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_pa
     }
 }
 
+fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_parallel: bool) {
+    if radius == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let n = w as usize * h as usize;
+    // Retain initialized length across calls to avoid 8.3 MB memset(0) on every blur;
+    // the horizontal pass overwrites every element of `snapshot_vec[..n]`.
+    thread_local! {
+        static SCALAR_VERT_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut snapshot_vec = SCALAR_VERT_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if snapshot_vec.len() < n {
+        snapshot_vec.resize(n, 0.0);
+    }
+    struct ScalarVertGuard(Vec<f32>);
+    impl Drop for ScalarVertGuard {
+        fn drop(&mut self) {
+            let v = std::mem::take(&mut self.0);
+            if v.capacity() <= 8 * 1024 * 1024 {
+                SCALAR_VERT_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let mut snapshot_guard = ScalarVertGuard(snapshot_vec);
+    box_blur_scalar_with_scratch(
+        data,
+        &mut snapshot_guard.0[..n],
+        w,
+        h,
+        radius,
+        allow_parallel,
+    );
+}
+
 fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     box_blur_scalar_inner(data, w, h, radius, true);
 }
@@ -2773,25 +2796,48 @@ fn guided_filter_self(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32) 
 }
 
 fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32, blend: f32) {
-    let n = (w * h) as usize;
+    let n = (w as usize) * (h as usize);
+    // Lease 4 planes (mean_i, mean_ii, blur_s0, blur_s1) from a single thread-local buffer without
+    // clearing/zeroing on warm calls; worker threads receive pre-leased slices so they never OS-alloc.
     thread_local! {
         static GUIDED_FILTER_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let mut scratch = GUIDED_FILTER_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    scratch.clear();
-    scratch.resize(n * 2, 0.0);
+    if scratch.len() < n * 4 {
+        scratch.resize(n * 4, 0.0);
+    }
     struct GuidedScratchGuard(Vec<f32>);
     impl Drop for GuidedScratchGuard {
         fn drop(&mut self) {
-            let mut v = std::mem::take(&mut self.0);
-            if v.capacity() <= 16 * 1024 * 1024 {
-                v.clear();
+            let v = std::mem::take(&mut self.0);
+            if v.capacity() <= 24 * 1024 * 1024 {
                 GUIDED_FILTER_SCRATCH.with(|c| *c.borrow_mut() = v);
             }
         }
     }
     let mut scratch_guard = GuidedScratchGuard(scratch);
-    let (mean_i, mean_ii) = scratch_guard.0.split_at_mut(n);
+    let (planes, blur_pair) = scratch_guard.0[..n * 4].split_at_mut(n * 2);
+    let (mean_i, mean_ii) = planes.split_at_mut(n);
+    let (blur_s0, blur_s1) = blur_pair.split_at_mut(n);
+    guided_filter_self_blend_with_scratch(
+        y, mean_i, mean_ii, blur_s0, blur_s1, w, h, radius, epsilon, blend,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn guided_filter_self_blend_with_scratch(
+    y: &mut [f32],
+    mean_i: &mut [f32],
+    mean_ii: &mut [f32],
+    blur_s0: &mut [f32],
+    blur_s1: &mut [f32],
+    w: u32,
+    h: u32,
+    radius: u32,
+    epsilon: f32,
+    blend: f32,
+) {
+    let n = (w as usize) * (h as usize);
 
     #[allow(unused_mut, unused_assignments)]
     let mut gf_workers = 1usize;
@@ -2820,15 +2866,16 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
     #[cfg(not(target_arch = "wasm32"))]
     if gf_workers > 1 {
         std::thread::scope(|scope| {
-            let h1 = scope.spawn(|| box_blur_scalar_inner(mean_i, w, h, radius, false));
-            box_blur_scalar_inner(mean_ii, w, h, radius, false);
+            let h1 =
+                scope.spawn(|| box_blur_scalar_with_scratch(mean_i, blur_s0, w, h, radius, false));
+            box_blur_scalar_with_scratch(mean_ii, blur_s1, w, h, radius, false);
             let _ = h1.join();
         });
         did_par_mean = true;
     }
     if !did_par_mean {
-        box_blur_scalar_inner(mean_i, w, h, radius, false);
-        box_blur_scalar_inner(mean_ii, w, h, radius, false);
+        box_blur_scalar_with_scratch(mean_i, blur_s0, w, h, radius, false);
+        box_blur_scalar_with_scratch(mean_ii, blur_s0, w, h, radius, false);
     }
 
     if gf_workers > 1 {
@@ -2849,15 +2896,15 @@ fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon:
     #[cfg(not(target_arch = "wasm32"))]
     if gf_workers > 1 {
         std::thread::scope(|scope| {
-            let h1 = scope.spawn(|| box_blur_scalar_inner(a, w, h, radius, false));
-            box_blur_scalar_inner(b, w, h, radius, false);
+            let h1 = scope.spawn(|| box_blur_scalar_with_scratch(a, blur_s0, w, h, radius, false));
+            box_blur_scalar_with_scratch(b, blur_s1, w, h, radius, false);
             let _ = h1.join();
         });
         did_par_ab = true;
     }
     if !did_par_ab {
-        box_blur_scalar_inner(a, w, h, radius, false);
-        box_blur_scalar_inner(b, w, h, radius, false);
+        box_blur_scalar_with_scratch(a, blur_s0, w, h, radius, false);
+        box_blur_scalar_with_scratch(b, blur_s0, w, h, radius, false);
     }
 
     if gf_workers > 1 {
@@ -2890,25 +2937,31 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     }
     let (wu, hu) = (w as usize, h as usize);
     let n = wu * hu;
+    // Lease 7 planes (y, cb, cr, mean_i, mean_ii, blur_s0, blur_s1) from one thread-local pool
+    // without clearing/zeroing on warm calls, avoiding ~91 MB of memset(0) + worker OS allocs.
     thread_local! {
         static DENOISE_YCBCR_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let mut ycbcr_vec = DENOISE_YCBCR_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    ycbcr_vec.clear();
-    ycbcr_vec.resize(n * 3, 0.0);
+    if ycbcr_vec.len() < n * 7 {
+        ycbcr_vec.resize(n * 7, 0.0);
+    }
     struct DenoiseYcbcrGuard(Vec<f32>);
     impl Drop for DenoiseYcbcrGuard {
         fn drop(&mut self) {
-            let mut v = std::mem::take(&mut self.0);
-            if v.capacity() <= 24 * 1024 * 1024 {
-                v.clear();
+            let v = std::mem::take(&mut self.0);
+            if v.capacity() <= 32 * 1024 * 1024 {
                 DENOISE_YCBCR_SCRATCH.with(|c| *c.borrow_mut() = v);
             }
         }
     }
     let mut ycbcr_guard = DenoiseYcbcrGuard(ycbcr_vec);
-    let (y, cb_cr) = ycbcr_guard.0.split_at_mut(n);
+    let (ycbcr_planes, gf_planes) = ycbcr_guard.0[..n * 7].split_at_mut(n * 3);
+    let (y, cb_cr) = ycbcr_planes.split_at_mut(n);
     let (cb, cr) = cb_cr.split_at_mut(n);
+    let (mean_pair, blur_pair) = gf_planes.split_at_mut(n * 2);
+    let (mean_i, mean_ii) = mean_pair.split_at_mut(n);
+    let (blur_s0, blur_s1) = blur_pair.split_at_mut(n);
 
     // Fused RGBA -> √Linear -> YCbCr encode (eliminates r, g, b, alpha intermediate buffers).
     let encode_chunk = |src: &[f32], y_dst: &mut [f32], cb_dst: &mut [f32], cr_dst: &mut [f32]| {
@@ -2965,41 +3018,28 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     let luma_r = (1.0 + detail * 8.0).round() as u32;
     let epsilon = 1e-4 + luminance * 5e-3;
 
-    // Run Y guided filter, Cb blur, and Cr blur concurrently (3 independent planes).
-    #[allow(unused_mut, unused_assignments)]
-    let mut did_par_ycbcr = false;
-    #[cfg(not(target_arch = "wasm32"))]
-    if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
-        std::thread::scope(|scope| {
-            let h_cb = if chroma_r > 0 {
-                Some(scope.spawn(|| box_blur_scalar_inner(cb, w, h, chroma_r, false)))
-            } else {
-                None
-            };
-            let h_cr = if chroma_r > 0 {
-                Some(scope.spawn(|| box_blur_scalar_inner(cr, w, h, chroma_r, false)))
-            } else {
-                None
-            };
-            if luminance > 0.0 {
-                guided_filter_self_blend(y, w, h, luma_r, epsilon, luminance);
-            }
-            if let Some(handle) = h_cb {
-                let _ = handle.join();
-            }
-            if let Some(handle) = h_cr {
-                let _ = handle.join();
-            }
-        });
-        did_par_ycbcr = true;
+    // Run balanced 2-way parallel phases reusing pre-leased blur_s0/blur_s1 (zero OS allocs, zero oversubscription).
+    if luminance > 0.0 {
+        guided_filter_self_blend_with_scratch(
+            y, mean_i, mean_ii, blur_s0, blur_s1, w, h, luma_r, epsilon, luminance,
+        );
     }
-    if !did_par_ycbcr {
-        if luminance > 0.0 {
-            guided_filter_self_blend(y, w, h, luma_r, epsilon, luminance);
+    if chroma_r > 0 {
+        #[allow(unused_mut, unused_assignments)]
+        let mut did_par_chroma = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
+            std::thread::scope(|scope| {
+                let h_cb = scope
+                    .spawn(|| box_blur_scalar_with_scratch(cb, blur_s0, w, h, chroma_r, false));
+                box_blur_scalar_with_scratch(cr, blur_s1, w, h, chroma_r, false);
+                let _ = h_cb.join();
+            });
+            did_par_chroma = true;
         }
-        if chroma_r > 0 {
-            box_blur_scalar(cb, w, h, chroma_r);
-            box_blur_scalar(cr, w, h, chroma_r);
+        if !did_par_chroma {
+            box_blur_scalar_with_scratch(cb, blur_s0, w, h, chroma_r, false);
+            box_blur_scalar_with_scratch(cr, blur_s0, w, h, chroma_r, false);
         }
     }
 

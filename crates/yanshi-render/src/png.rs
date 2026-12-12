@@ -30,18 +30,22 @@ pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
     }
 
     let mut out = Vec::new();
-    out.try_reserve_exact(expected / 4 + 128).ok()?;
+    out.try_reserve_exact((expected / 4 + 128).min(DEFLATE_RESERVE_MAX + 128))
+        .ok()?;
     out.extend_from_slice(&SIGNATURE);
     write_chunk(&mut out, b"IHDR", &ihdr(width, height, 6));
-    let idat = {
-        let reserve = (expected / 4 + 64).min(DEFLATE_RESERVE_MAX);
-        let mut encoder_buf = Vec::new();
-        encoder_buf.try_reserve_exact(reserve).ok()?;
-        let mut encoder = ZlibEncoder::new(encoder_buf, Compression::new(DEFLATE_LEVEL));
+    // Stream IDAT directly into `out`, avoiding a second buffer allocation and full copy.
+    let len_pos = out.len();
+    out.extend_from_slice(&[0u8; 4]);
+    let kind_pos = out.len();
+    out.extend_from_slice(b"IDAT");
+    let payload_pos = out.len();
+    let mut out = {
+        let mut encoder = ZlibEncoder::new(out, Compression::new(DEFLATE_LEVEL));
         let row_bytes = width as usize * 4;
         let stride = row_bytes + 1;
-        // Batch rows into a 64 KiB-aligned staging chunk so ZlibEncoder avoids per-row 1-byte writes.
-        let rows_per_batch = (65536 / stride).max(1).min(height as usize);
+        // Batch rows into a 128 KiB-aligned staging chunk so ZlibEncoder avoids per-row 1-byte writes.
+        let rows_per_batch = (131072 / stride).max(1).min(height as usize);
         let mut batch = vec![0u8; rows_per_batch * stride];
         let mut row = 0usize;
         let h = height as usize;
@@ -60,7 +64,11 @@ pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
         }
         encoder.finish().expect("结束 zlib 流不会失败")
     };
-    write_chunk(&mut out, b"IDAT", &idat);
+    let idat_len = out.len() - payload_pos;
+    out[len_pos..len_pos + 4].copy_from_slice(&(idat_len as u32).to_be_bytes());
+    let mut crc = flate2::Crc::new();
+    crc.update(&out[kind_pos..]);
+    out.extend_from_slice(&crc.sum().to_be_bytes());
     write_chunk(&mut out, b"IEND", &[]);
     Some(out)
 }
@@ -285,13 +293,14 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
     }
     let stride = width as usize * channels;
     let expected_len = (stride + 1) * height as usize;
-    let mut decoder = ZlibDecoder::new(idat).take(expected_len as u64 + 1);
     let mut raw = Vec::new();
-    raw.try_reserve_exact(expected_len).ok()?;
-    if decoder.read_to_end(&mut raw).is_err() {
-        return None;
-    }
-    if raw.len() != expected_len {
+    // Reserve +1 byte so decompress_vec can detect an over-long (bomb) stream without reallocating `raw`.
+    raw.try_reserve_exact(expected_len + 1).ok()?;
+    let mut decomp = flate2::Decompress::new(true);
+    let status = decomp
+        .decompress_vec(idat, &mut raw, flate2::FlushDecompress::Finish)
+        .ok()?;
+    if status != flate2::Status::StreamEnd || raw.len() != expected_len {
         return None;
     }
     let total_pixels = stride * height as usize;
@@ -334,45 +343,55 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
             match filter {
                 0 => {}
                 1 => {
-                    for i in channels..stride {
-                        line[i] = line[i].wrapping_add(line[i - channels]);
+                    if channels == 4 {
+                        crate::simd::unfilter_png_sub4_row(line);
+                    } else {
+                        for i in channels..stride {
+                            line[i] = line[i].wrapping_add(line[i - channels]);
+                        }
                     }
                 }
                 2 => {
-                    for i in 0..stride {
-                        line[i] = line[i].wrapping_add(previous[i]);
-                    }
+                    crate::simd::unfilter_png_up_row(line, previous);
                 }
                 3 => {
-                    for i in 0..channels {
-                        line[i] = line[i].wrapping_add(previous[i] >> 1);
-                    }
-                    for i in channels..stride {
-                        let pred =
-                            ((u16::from(line[i - channels]) + u16::from(previous[i])) >> 1) as u8;
-                        line[i] = line[i].wrapping_add(pred);
+                    if channels == 4 {
+                        crate::simd::unfilter_png_avg4_row(line, previous);
+                    } else {
+                        for i in 0..channels {
+                            line[i] = line[i].wrapping_add(previous[i] >> 1);
+                        }
+                        for i in channels..stride {
+                            let pred = ((u16::from(line[i - channels]) + u16::from(previous[i]))
+                                >> 1) as u8;
+                            line[i] = line[i].wrapping_add(pred);
+                        }
                     }
                 }
                 4 => {
-                    for i in 0..channels {
-                        line[i] = line[i].wrapping_add(previous[i]);
-                    }
-                    for i in channels..stride {
-                        let a = line[i - channels];
-                        let b = previous[i];
-                        let c = previous[i - channels];
-                        let p = i32::from(a) + i32::from(b) - i32::from(c);
-                        let pa = (p - i32::from(a)).abs();
-                        let pb = (p - i32::from(b)).abs();
-                        let pc = (p - i32::from(c)).abs();
-                        let predictor = if pa <= pb && pa <= pc {
-                            a
-                        } else if pb <= pc {
-                            b
-                        } else {
-                            c
-                        };
-                        line[i] = line[i].wrapping_add(predictor);
+                    if channels == 4 {
+                        crate::simd::unfilter_png_paeth4_row(line, previous);
+                    } else {
+                        for i in 0..channels {
+                            line[i] = line[i].wrapping_add(previous[i]);
+                        }
+                        for i in channels..stride {
+                            let a = line[i - channels];
+                            let b = previous[i];
+                            let c = previous[i - channels];
+                            let p = i32::from(a) + i32::from(b) - i32::from(c);
+                            let pa = (p - i32::from(a)).abs();
+                            let pb = (p - i32::from(b)).abs();
+                            let pc = (p - i32::from(c)).abs();
+                            let predictor = if pa <= pb && pa <= pc {
+                                a
+                            } else if pb <= pc {
+                                b
+                            } else {
+                                c
+                            };
+                            line[i] = line[i].wrapping_add(predictor);
+                        }
                     }
                 }
                 _ => return None,

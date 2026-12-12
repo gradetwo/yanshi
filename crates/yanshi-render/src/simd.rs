@@ -3594,15 +3594,24 @@ unsafe fn store_soa8_avx2(
 unsafe fn srgb_encode_unit_avx2(v: std::arch::x86_64::__m256) -> std::arch::x86_64::__m256 {
     use std::arch::x86_64::*;
     let lin = _mm256_mul_ps(v, _mm256_set1_ps(12.92));
-    let t = _mm256_sqrt_ps(_mm256_sqrt_ps(v));
-    let mut p = _mm256_set1_ps(-0.067_992_26);
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.358_946_38));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.833_786_55));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.146_515));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-1.120_849_3));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.450_242));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.125_506_09));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.058_581_68));
+    let sv = _mm256_sqrt_ps(v);
+    let t = _mm256_sqrt_ps(sv);
+    // Estrin's scheme: t^2 = sv, t^4 = v — cuts 7-FMA serial chain to 3-level parallel tree.
+    let q0 = _mm256_fmadd_ps(
+        _mm256_set1_ps(0.125_506_09),
+        t,
+        _mm256_set1_ps(-0.058_581_68),
+    );
+    let q1 = _mm256_fmadd_ps(_mm256_set1_ps(-1.120_849_3), t, _mm256_set1_ps(1.450_242));
+    let q2 = _mm256_fmadd_ps(_mm256_set1_ps(-0.833_786_55), t, _mm256_set1_ps(1.146_515));
+    let q3 = _mm256_fmadd_ps(
+        _mm256_set1_ps(-0.067_992_26),
+        t,
+        _mm256_set1_ps(0.358_946_38),
+    );
+    let r0 = _mm256_fmadd_ps(q1, sv, q0);
+    let r1 = _mm256_fmadd_ps(q3, sv, q2);
+    let p = _mm256_fmadd_ps(r1, v, r0);
     let le_lin = _mm256_cmp_ps::<_CMP_LE_OQ>(v, _mm256_set1_ps(0.003_130_8));
     let res = _mm256_blendv_ps(p, lin, le_lin);
     let v_one = _mm256_set1_ps(1.0);
@@ -3621,13 +3630,26 @@ unsafe fn srgb_decode_unit_avx2(v: std::arch::x86_64::__m256) -> std::arch::x86_
         _mm256_add_ps(v, _mm256_set1_ps(0.055)),
         _mm256_set1_ps(1.0 / 1.055),
     );
-    let t = _mm256_sqrt_ps(_mm256_sqrt_ps(u));
-    let mut p = _mm256_set1_ps(-0.027_101_511);
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.147_810_01));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.386_835_16));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.024_366_9));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.256_027_37));
-    p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.014_267_676_5));
+    let su = _mm256_sqrt_ps(u);
+    let t = _mm256_sqrt_ps(su);
+    // Estrin's scheme: t^2 = su, t^4 = u.
+    let q0 = _mm256_fmadd_ps(
+        _mm256_set1_ps(0.256_027_37),
+        t,
+        _mm256_set1_ps(-0.014_267_676_5),
+    );
+    let q1 = _mm256_fmadd_ps(
+        _mm256_set1_ps(-0.386_835_16),
+        t,
+        _mm256_set1_ps(1.024_366_9),
+    );
+    let q2 = _mm256_fmadd_ps(
+        _mm256_set1_ps(-0.027_101_511),
+        t,
+        _mm256_set1_ps(0.147_810_01),
+    );
+    let r0 = _mm256_fmadd_ps(q1, su, q0);
+    let p = _mm256_fmadd_ps(q2, u, r0);
     let poly = _mm256_mul_ps(_mm256_mul_ps(u, u), p);
     let le_lin = _mm256_cmp_ps::<_CMP_LE_OQ>(v, _mm256_set1_ps(0.040_45));
     let res = _mm256_blendv_ps(poly, lin, le_lin);
@@ -3948,24 +3970,33 @@ unsafe fn shadows_highlights_row_avx2(pixels: &mut [f32], shadows: f32, highligh
         let safe_luma = _mm256_blendv_ps(v_one, luma, luma_pos);
         let ratio = _mm256_div_ps(target_luma, safe_luma);
 
-        let excess = _mm256_max_ps(_mm256_sub_ps(ratio, v_knee_r0), v_zero);
-        let knee = _mm256_add_ps(
-            v_knee_r0,
-            _mm256_div_ps(
-                _mm256_mul_ps(excess, v_knee_span),
-                _mm256_add_ps(excess, v_knee_span),
-            ),
-        );
         let over_knee = _mm256_cmp_ps::<_CMP_GT_OQ>(ratio, v_knee_r0);
-        let knee_gap = _mm256_blendv_ps(ratio, knee, over_knee);
+        let knee_gap = if _mm256_movemask_ps(over_knee) != 0 {
+            let excess = _mm256_max_ps(_mm256_sub_ps(ratio, v_knee_r0), v_zero);
+            let knee = _mm256_add_ps(
+                v_knee_r0,
+                _mm256_div_ps(
+                    _mm256_mul_ps(excess, v_knee_span),
+                    _mm256_add_ps(excess, v_knee_span),
+                ),
+            );
+            _mm256_blendv_ps(ratio, knee, over_knee)
+        } else {
+            ratio
+        };
 
-        let magenta = _mm256_min_ps(_mm256_sub_ps(d0, d1), _mm256_sub_ps(d2, d1));
-        let m_pos = _mm256_max_ps(magenta, v_zero);
-        let mx = _mm256_mul_ps(m_pos, v_mag_inv);
-        let mag_factor = _mm256_div_ps(v_one, _mm256_fmadd_ps(mx, mx, v_one));
-        let mag_gap = _mm256_fmadd_ps(_mm256_sub_ps(knee_gap, v_one), mag_factor, v_one);
         let gap_gt_one = _mm256_cmp_ps::<_CMP_GT_OQ>(knee_gap, v_one);
-        let gap = _mm256_blendv_ps(knee_gap, mag_gap, gap_gt_one);
+        let magenta = _mm256_min_ps(_mm256_sub_ps(d0, d1), _mm256_sub_ps(d2, d1));
+        let need_mag = _mm256_and_ps(gap_gt_one, _mm256_cmp_ps::<_CMP_GT_OQ>(magenta, v_zero));
+        let gap = if _mm256_movemask_ps(need_mag) != 0 {
+            let m_pos = _mm256_max_ps(magenta, v_zero);
+            let mx = _mm256_mul_ps(m_pos, v_mag_inv);
+            let mag_factor = _mm256_div_ps(v_one, _mm256_fmadd_ps(mx, mx, v_one));
+            let mag_gap = _mm256_fmadd_ps(_mm256_sub_ps(knee_gap, v_one), mag_factor, v_one);
+            _mm256_blendv_ps(knee_gap, mag_gap, need_mag)
+        } else {
+            knee_gap
+        };
 
         let mut o0 = _mm256_min_ps(
             _mm256_max_ps(
@@ -4569,9 +4600,32 @@ unsafe fn selective_color_row_avx2(
         let pp1 = _mm256_fmadd_ps(m12, sb, _mm256_fmadd_ps(m11, sg, _mm256_mul_ps(m10, sr)));
         let pp2 = _mm256_fmadd_ps(m22, sb, _mm256_fmadd_ps(m21, sg, _mm256_mul_ps(m20, sr)));
 
-        let d0 = srgb_encode_extended_avx2(pp0);
-        let d1 = srgb_encode_extended_avx2(pp1);
-        let d2 = srgb_encode_extended_avx2(pp2);
+        let in_r0 = _mm256_and_ps(
+            _mm256_cmp_ps::<_CMP_GE_OQ>(pp0, v_zero),
+            _mm256_cmp_ps::<_CMP_LE_OQ>(pp0, v_one),
+        );
+        let in_r1 = _mm256_and_ps(
+            _mm256_cmp_ps::<_CMP_GE_OQ>(pp1, v_zero),
+            _mm256_cmp_ps::<_CMP_LE_OQ>(pp1, v_one),
+        );
+        let in_r2 = _mm256_and_ps(
+            _mm256_cmp_ps::<_CMP_GE_OQ>(pp2, v_zero),
+            _mm256_cmp_ps::<_CMP_LE_OQ>(pp2, v_one),
+        );
+        let (d0, d1, d2) =
+            if _mm256_movemask_ps(_mm256_and_ps(_mm256_and_ps(in_r0, in_r1), in_r2)) == 0xFF {
+                (
+                    srgb_encode_unit_avx2(pp0),
+                    srgb_encode_unit_avx2(pp1),
+                    srgb_encode_unit_avx2(pp2),
+                )
+            } else {
+                (
+                    srgb_encode_extended_avx2(pp0),
+                    srgb_encode_extended_avx2(pp1),
+                    srgb_encode_extended_avx2(pp2),
+                )
+            };
 
         let vmax = _mm256_max_ps(_mm256_max_ps(d0, d1), d2);
         let vmin = _mm256_min_ps(_mm256_min_ps(d0, d1), d2);
@@ -4754,9 +4808,10 @@ unsafe fn selective_color_row_avx2(
             continue;
         }
 
-        let ppo0 = srgb_decode_extended_avx2(out0);
-        let ppo1 = srgb_decode_extended_avx2(out1);
-        let ppo2 = srgb_decode_extended_avx2(out2);
+        // nc0..nc3 are clamped to [0, 1], so out0..out2 are guaranteed in [0, 1].
+        let ppo0 = srgb_decode_unit_avx2(out0);
+        let ppo1 = srgb_decode_unit_avx2(out1);
+        let ppo2 = srgb_decode_unit_avx2(out2);
 
         let lr = _mm256_fmadd_ps(
             i02,
@@ -5853,6 +5908,11 @@ unsafe fn color_lut_row_fma(pixels: &mut [f32], table: &[f32], size: usize) {
     let z_stride = size * size * 3;
     let tptr = table.as_ptr();
 
+    let v_zero_256 = _mm256_setzero_ps();
+    let v_one_256 = _mm256_set1_ps(1.0);
+    let v_scale_256 = _mm256_set1_ps(scale);
+    let v_max_lo_256 = _mm256_set1_epi32(max_lo);
+
     let v_zero = _mm_setzero_ps();
     let v_one = _mm_set1_ps(1.0);
     let v_scale = _mm_set1_ps(scale);
@@ -5860,70 +5920,161 @@ unsafe fn color_lut_row_fma(pixels: &mut [f32], table: &[f32], size: usize) {
 
     let n_px = pixels.len() / 4;
     let pptr = pixels.as_mut_ptr();
+    let mut i = 0usize;
 
-    for i in 0..n_px {
+    // 2-pixel 256-bit AVX2+FMA fast path: halves trilinear FMA/clamp work & doubles load ILP.
+    while i + 2 <= n_px {
         let p = pptr.add(i * 4);
-        let alpha = *p.add(3);
-        if alpha <= 0.0 {
+        let a0 = *p.add(3);
+        let a1 = *p.add(7);
+        if a0 == 1.0 && a1 == 1.0 {
+            let pix = _mm256_loadu_ps(p);
+            let clamped = _mm256_min_ps(_mm256_max_ps(pix, v_zero_256), v_one_256);
+            let pos = _mm256_mul_ps(clamped, v_scale_256);
+            let idx_i = _mm256_min_epi32(_mm256_cvttps_epi32(pos), v_max_lo_256);
+            let frac = _mm256_sub_ps(pos, _mm256_cvtepi32_ps(idx_i));
+
+            let mut idx_arr = [0i32; 8];
+            _mm256_storeu_si256(idx_arr.as_mut_ptr() as *mut __m256i, idx_i);
+
+            let i000_a = idx_arr[2] as usize * z_stride
+                + idx_arr[1] as usize * y_stride
+                + idx_arr[0] as usize * 3;
+            let i010_a = i000_a + y_stride;
+            let i001_a = i000_a + z_stride;
+            let i011_a = i001_a + y_stride;
+
+            let i000_b = idx_arr[6] as usize * z_stride
+                + idx_arr[5] as usize * y_stride
+                + idx_arr[4] as usize * 3;
+            let i010_b = i000_b + y_stride;
+            let i001_b = i000_b + z_stride;
+            let i011_b = i001_b + y_stride;
+
+            let v000 = _mm256_set_m128(
+                _mm_loadu_ps(tptr.add(i000_b)),
+                _mm_loadu_ps(tptr.add(i000_a)),
+            );
+            let v100 = _mm256_set_m128(
+                _mm_loadu_ps(tptr.add(i000_b + 3)),
+                _mm_loadu_ps(tptr.add(i000_a + 3)),
+            );
+            let v010 = _mm256_set_m128(
+                _mm_loadu_ps(tptr.add(i010_b)),
+                _mm_loadu_ps(tptr.add(i010_a)),
+            );
+            let v110 = _mm256_set_m128(
+                _mm_loadu_ps(tptr.add(i010_b + 3)),
+                _mm_loadu_ps(tptr.add(i010_a + 3)),
+            );
+            let v001 = _mm256_set_m128(
+                _mm_loadu_ps(tptr.add(i001_b)),
+                _mm_loadu_ps(tptr.add(i001_a)),
+            );
+            let v101 = _mm256_set_m128(
+                _mm_loadu_ps(tptr.add(i001_b + 3)),
+                _mm_loadu_ps(tptr.add(i001_a + 3)),
+            );
+            let v011 = _mm256_set_m128(
+                _mm_loadu_ps(tptr.add(i011_b)),
+                _mm_loadu_ps(tptr.add(i011_a)),
+            );
+            let v111_a = _mm_castsi128_ps(_mm_srli_si128::<4>(_mm_castps_si128(_mm_loadu_ps(
+                tptr.add(i011_a + 2),
+            ))));
+            let v111_b = _mm_castsi128_ps(_mm_srli_si128::<4>(_mm_castps_si128(_mm_loadu_ps(
+                tptr.add(i011_b + 2),
+            ))));
+            let v111 = _mm256_set_m128(v111_b, v111_a);
+
+            let fr = _mm256_shuffle_ps::<0x00>(frac, frac);
+            let fg = _mm256_shuffle_ps::<0x55>(frac, frac);
+            let fb = _mm256_shuffle_ps::<0xAA>(frac, frac);
+
+            let c00 = _mm256_fmadd_ps(_mm256_sub_ps(v100, v000), fr, v000);
+            let c10 = _mm256_fmadd_ps(_mm256_sub_ps(v110, v010), fr, v010);
+            let c01 = _mm256_fmadd_ps(_mm256_sub_ps(v101, v001), fr, v001);
+            let c11 = _mm256_fmadd_ps(_mm256_sub_ps(v111, v011), fr, v011);
+
+            let c0 = _mm256_fmadd_ps(_mm256_sub_ps(c10, c00), fg, c00);
+            let c1 = _mm256_fmadd_ps(_mm256_sub_ps(c11, c01), fg, c01);
+
+            let res = _mm256_min_ps(
+                _mm256_max_ps(_mm256_fmadd_ps(_mm256_sub_ps(c1, c0), fb, c0), v_zero_256),
+                v_one_256,
+            );
+            let out = _mm256_blend_ps::<0b1000_1000>(res, pix);
+            _mm256_storeu_ps(p, out);
+            i += 2;
             continue;
         }
-        let pix = _mm_loadu_ps(p);
-        let straight = if alpha == 1.0 {
-            pix
-        } else {
-            _mm_mul_ps(pix, _mm_set1_ps(1.0 / alpha))
-        };
-        let clamped = _mm_min_ps(_mm_max_ps(straight, v_zero), v_one);
-        let pos = _mm_mul_ps(clamped, v_scale);
-        let idx_i = _mm_min_epi32(_mm_cvttps_epi32(pos), v_max_lo);
-        let frac = _mm_sub_ps(pos, _mm_cvtepi32_ps(idx_i));
+        // Fallback for non-opaque pair: process 1 pixel at a time.
+        for k in 0..2 {
+            let pk = pptr.add((i + k) * 4);
+            let alpha = *pk.add(3);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let pix = _mm_loadu_ps(pk);
+            let straight = if alpha == 1.0 {
+                pix
+            } else {
+                _mm_mul_ps(pix, _mm_set1_ps(1.0 / alpha))
+            };
+            let clamped = _mm_min_ps(_mm_max_ps(straight, v_zero), v_one);
+            let pos = _mm_mul_ps(clamped, v_scale);
+            let idx_i = _mm_min_epi32(_mm_cvttps_epi32(pos), v_max_lo);
+            let frac = _mm_sub_ps(pos, _mm_cvtepi32_ps(idx_i));
 
-        let r0 = _mm_cvtsi128_si32(idx_i) as usize;
-        let g0 = _mm_extract_epi32::<1>(idx_i) as usize;
-        let b0 = _mm_extract_epi32::<2>(idx_i) as usize;
+            let r0 = _mm_cvtsi128_si32(idx_i) as usize;
+            let g0 = _mm_extract_epi32::<1>(idx_i) as usize;
+            let b0 = _mm_extract_epi32::<2>(idx_i) as usize;
 
-        let fr = _mm_shuffle_ps::<0x00>(frac, frac);
-        let fg = _mm_shuffle_ps::<0x55>(frac, frac);
-        let fb = _mm_shuffle_ps::<0xAA>(frac, frac);
+            let fr = _mm_shuffle_ps::<0x00>(frac, frac);
+            let fg = _mm_shuffle_ps::<0x55>(frac, frac);
+            let fb = _mm_shuffle_ps::<0xAA>(frac, frac);
 
-        let i000 = b0 * z_stride + g0 * y_stride + r0 * 3;
-        let i010 = i000 + y_stride;
-        let i001 = i000 + z_stride;
-        let i011 = i001 + y_stride;
+            let i000 = b0 * z_stride + g0 * y_stride + r0 * 3;
+            let i010 = i000 + y_stride;
+            let i001 = i000 + z_stride;
+            let i011 = i001 + y_stride;
 
-        // SAFETY: `size >= 2` and `table.len() >= size^3 * 3`.
-        // `max(i011 + 3) = table.len() - 3`, so all 7 corners <= i011 have `idx + 4 <= table.len()`.
-        // For `i111 = i011 + 3`, `i111 >= 21 >= 1` and `(i111 - 1) + 4 == i111 + 3 <= table.len()`.
-        let v000 = _mm_loadu_ps(tptr.add(i000));
-        let v100 = _mm_loadu_ps(tptr.add(i000 + 3));
-        let v010 = _mm_loadu_ps(tptr.add(i010));
-        let v110 = _mm_loadu_ps(tptr.add(i010 + 3));
-        let v001 = _mm_loadu_ps(tptr.add(i001));
-        let v101 = _mm_loadu_ps(tptr.add(i001 + 3));
-        let v011 = _mm_loadu_ps(tptr.add(i011));
-        let v111 = _mm_castsi128_ps(_mm_srli_si128::<4>(_mm_castps_si128(_mm_loadu_ps(
-            tptr.add(i011 + 2),
-        ))));
+            let v000 = _mm_loadu_ps(tptr.add(i000));
+            let v100 = _mm_loadu_ps(tptr.add(i000 + 3));
+            let v010 = _mm_loadu_ps(tptr.add(i010));
+            let v110 = _mm_loadu_ps(tptr.add(i010 + 3));
+            let v001 = _mm_loadu_ps(tptr.add(i001));
+            let v101 = _mm_loadu_ps(tptr.add(i001 + 3));
+            let v011 = _mm_loadu_ps(tptr.add(i011));
+            let v111 = _mm_castsi128_ps(_mm_srli_si128::<4>(_mm_castps_si128(_mm_loadu_ps(
+                tptr.add(i011 + 2),
+            ))));
 
-        let c00 = _mm_fmadd_ps(_mm_sub_ps(v100, v000), fr, v000);
-        let c10 = _mm_fmadd_ps(_mm_sub_ps(v110, v010), fr, v010);
-        let c01 = _mm_fmadd_ps(_mm_sub_ps(v101, v001), fr, v001);
-        let c11 = _mm_fmadd_ps(_mm_sub_ps(v111, v011), fr, v011);
+            let c00 = _mm_fmadd_ps(_mm_sub_ps(v100, v000), fr, v000);
+            let c10 = _mm_fmadd_ps(_mm_sub_ps(v110, v010), fr, v010);
+            let c01 = _mm_fmadd_ps(_mm_sub_ps(v101, v001), fr, v001);
+            let c11 = _mm_fmadd_ps(_mm_sub_ps(v111, v011), fr, v011);
 
-        let c0 = _mm_fmadd_ps(_mm_sub_ps(c10, c00), fg, c00);
-        let c1 = _mm_fmadd_ps(_mm_sub_ps(c11, c01), fg, c01);
+            let c0 = _mm_fmadd_ps(_mm_sub_ps(c10, c00), fg, c00);
+            let c1 = _mm_fmadd_ps(_mm_sub_ps(c11, c01), fg, c01);
 
-        let res = _mm_min_ps(
-            _mm_max_ps(_mm_fmadd_ps(_mm_sub_ps(c1, c0), fb, c0), v_zero),
-            v_one,
-        );
-        let out_rgb = if alpha == 1.0 {
-            res
-        } else {
-            _mm_mul_ps(res, _mm_set1_ps(alpha))
-        };
-        let out = _mm_blend_ps::<0b1000>(out_rgb, pix);
-        _mm_storeu_ps(p, out);
+            let res = _mm_min_ps(
+                _mm_max_ps(_mm_fmadd_ps(_mm_sub_ps(c1, c0), fb, c0), v_zero),
+                v_one,
+            );
+            let out_rgb = if alpha == 1.0 {
+                res
+            } else {
+                _mm_mul_ps(res, _mm_set1_ps(alpha))
+            };
+            let out = _mm_blend_ps::<0b1000>(out_rgb, pix);
+            _mm_storeu_ps(pk, out);
+        }
+        i += 2;
+    }
+
+    if i < n_px {
+        color_lut_row_scalar(&mut pixels[i * 4..], table, size);
     }
 }
 
@@ -10328,6 +10479,262 @@ unsafe fn motion_blur_row_interior_avx2(
     }
 }
 
+/// PNG Up filter (type 2): `line[i] = line[i].wrapping_add(previous[i])`.
+pub fn unfilter_png_up_row(line: &mut [u8], previous: &[u8]) {
+    let n = line.len().min(previous.len());
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2() && n >= 32 {
+        // SAFETY: AVX2 verified by `has_avx2()`, and `n <= line.len().min(previous.len())`.
+        unsafe {
+            unfilter_png_up_row_avx2(&mut line[..n], &previous[..n]);
+        }
+        return;
+    }
+    for i in 0..n {
+        line[i] = line[i].wrapping_add(previous[i]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn unfilter_png_up_row_avx2(line: &mut [u8], previous: &[u8]) {
+    use std::arch::x86_64::*;
+    let n = line.len();
+    let dst = line.as_mut_ptr();
+    let src = previous.as_ptr();
+    let mut i = 0usize;
+    while i + 32 <= n {
+        let a = _mm256_loadu_si256(dst.add(i) as *const __m256i);
+        let b = _mm256_loadu_si256(src.add(i) as *const __m256i);
+        _mm256_storeu_si256(dst.add(i) as *mut __m256i, _mm256_add_epi8(a, b));
+        i += 32;
+    }
+    while i < n {
+        *dst.add(i) = (*dst.add(i)).wrapping_add(*src.add(i));
+        i += 1;
+    }
+}
+
+/// PNG Sub filter (type 1) for 4-byte (RGBA8) pixels.
+pub fn unfilter_png_sub4_row(line: &mut [u8]) {
+    if line.len() < 8 {
+        for i in 4..line.len() {
+            line[i] = line[i].wrapping_add(line[i - 4]);
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: SSE2 is baseline on x86_64; bounds checked by loop condition.
+        unsafe {
+            unfilter_png_sub4_row_sse2(line);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    for i in 4..line.len() {
+        line[i] = line[i].wrapping_add(line[i - 4]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn unfilter_png_sub4_row_sse2(line: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let n = line.len();
+    let ptr = line.as_mut_ptr();
+    let mut prev = _mm_cvtsi32_si128(std::ptr::read_unaligned(ptr as *const i32));
+    let mut i = 4usize;
+    while i + 4 <= n {
+        let cur = _mm_cvtsi32_si128(std::ptr::read_unaligned(ptr.add(i) as *const i32));
+        prev = _mm_add_epi8(cur, prev);
+        std::ptr::write_unaligned(ptr.add(i) as *mut i32, _mm_cvtsi128_si32(prev));
+        i += 4;
+    }
+    while i < n {
+        *ptr.add(i) = (*ptr.add(i)).wrapping_add(*ptr.add(i - 4));
+        i += 1;
+    }
+}
+
+/// PNG Average filter (type 3) for 4-byte (RGBA8) pixels (with non-empty `previous` row).
+pub fn unfilter_png_avg4_row(line: &mut [u8], previous: &[u8]) {
+    let n = line.len().min(previous.len());
+    if n < 4 {
+        for i in 0..n {
+            line[i] = line[i].wrapping_add(previous[i] >> 1);
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: SSE2 is baseline on x86_64; `n <= line.len().min(previous.len())`.
+        unsafe {
+            unfilter_png_avg4_row_sse2(&mut line[..n], &previous[..n]);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        for i in 0..4 {
+            line[i] = line[i].wrapping_add(previous[i] >> 1);
+        }
+        for i in 4..n {
+            let pred = ((u16::from(line[i - 4]) + u16::from(previous[i])) >> 1) as u8;
+            line[i] = line[i].wrapping_add(pred);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn unfilter_png_avg4_row_sse2(line: &mut [u8], previous: &[u8]) {
+    use std::arch::x86_64::*;
+    let n = line.len();
+    let dst = line.as_mut_ptr();
+    let src = previous.as_ptr();
+    let zero = _mm_setzero_si128();
+    // First pixel (a = 0): pred = b >> 1.
+    let b0 = _mm_unpacklo_epi8(
+        _mm_cvtsi32_si128(std::ptr::read_unaligned(src as *const i32)),
+        zero,
+    );
+    let p0 = _mm_packus_epi16(_mm_srli_epi16::<1>(b0), zero);
+    let x0 = _mm_cvtsi32_si128(std::ptr::read_unaligned(dst as *const i32));
+    let mut a_px = _mm_add_epi8(x0, p0);
+    std::ptr::write_unaligned(dst as *mut i32, _mm_cvtsi128_si32(a_px));
+
+    let mut i = 4usize;
+    while i + 4 <= n {
+        let a16 = _mm_unpacklo_epi8(a_px, zero);
+        let b16 = _mm_unpacklo_epi8(
+            _mm_cvtsi32_si128(std::ptr::read_unaligned(src.add(i) as *const i32)),
+            zero,
+        );
+        let pred = _mm_packus_epi16(_mm_srli_epi16::<1>(_mm_add_epi16(a16, b16)), zero);
+        let x = _mm_cvtsi32_si128(std::ptr::read_unaligned(dst.add(i) as *const i32));
+        a_px = _mm_add_epi8(x, pred);
+        std::ptr::write_unaligned(dst.add(i) as *mut i32, _mm_cvtsi128_si32(a_px));
+        i += 4;
+    }
+    while i < n {
+        let pred = ((u16::from(*dst.add(i - 4)) + u16::from(*src.add(i))) >> 1) as u8;
+        *dst.add(i) = (*dst.add(i)).wrapping_add(pred);
+        i += 1;
+    }
+}
+
+/// PNG Paeth filter (type 4) for 4-byte (RGBA8) pixels (with non-empty `previous` row).
+pub fn unfilter_png_paeth4_row(line: &mut [u8], previous: &[u8]) {
+    let n = line.len().min(previous.len());
+    if n < 4 {
+        for i in 0..n {
+            line[i] = line[i].wrapping_add(previous[i]);
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("ssse3") {
+        // SAFETY: SSSE3 verified at runtime; `n <= line.len().min(previous.len())`.
+        unsafe {
+            unfilter_png_paeth4_row_ssse3(&mut line[..n], &previous[..n]);
+        }
+        return;
+    }
+    unfilter_png_paeth4_row_scalar(&mut line[..n], &previous[..n]);
+}
+
+fn unfilter_png_paeth4_row_scalar(line: &mut [u8], previous: &[u8]) {
+    let n = line.len();
+    for i in 0..4 {
+        line[i] = line[i].wrapping_add(previous[i]);
+    }
+    for i in 4..n {
+        let a = line[i - 4];
+        let b = previous[i];
+        let c = previous[i - 4];
+        let p = i32::from(a) + i32::from(b) - i32::from(c);
+        let pa = (p - i32::from(a)).abs();
+        let pb = (p - i32::from(b)).abs();
+        let pc = (p - i32::from(c)).abs();
+        let predictor = if pa <= pb && pa <= pc {
+            a
+        } else if pb <= pc {
+            b
+        } else {
+            c
+        };
+        line[i] = line[i].wrapping_add(predictor);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn unfilter_png_paeth4_row_ssse3(line: &mut [u8], previous: &[u8]) {
+    use std::arch::x86_64::*;
+    let n = line.len();
+    let dst = line.as_mut_ptr();
+    let src = previous.as_ptr();
+    let zero = _mm_setzero_si128();
+
+    // First pixel (a = 0, c = 0): predictor is `b = previous[0..4]`.
+    let b0_px = _mm_cvtsi32_si128(std::ptr::read_unaligned(src as *const i32));
+    let x0_px = _mm_cvtsi32_si128(std::ptr::read_unaligned(dst as *const i32));
+    let mut a_px = _mm_add_epi8(x0_px, b0_px);
+    std::ptr::write_unaligned(dst as *mut i32, _mm_cvtsi128_si32(a_px));
+
+    let mut a = _mm_unpacklo_epi8(a_px, zero);
+    let mut c = _mm_unpacklo_epi8(b0_px, zero);
+
+    let mut i = 4usize;
+    while i + 4 <= n {
+        let b_px = _mm_cvtsi32_si128(std::ptr::read_unaligned(src.add(i) as *const i32));
+        let b = _mm_unpacklo_epi8(b_px, zero);
+
+        // pa = |b - c|, pb = |a - c|, pc = |(b - c) + (a - c)|
+        let d_bc = _mm_sub_epi16(b, c);
+        let d_ac = _mm_sub_epi16(a, c);
+        let pa = _mm_abs_epi16(d_bc);
+        let pb = _mm_abs_epi16(d_ac);
+        let pc = _mm_abs_epi16(_mm_add_epi16(d_bc, d_ac));
+
+        // pa <= pb && pa <= pc  <=>  !(pa > pb) && !(pa > pc)
+        let pa_gt_pb = _mm_cmpgt_epi16(pa, pb);
+        let pa_gt_pc = _mm_cmpgt_epi16(pa, pc);
+        let use_a = _mm_andnot_si128(_mm_or_si128(pa_gt_pb, pa_gt_pc), _mm_set1_epi16(-1));
+
+        // else if pb <= pc  <=>  !(pb > pc)
+        let pb_gt_pc = _mm_cmpgt_epi16(pb, pc);
+        let b_or_c = _mm_or_si128(_mm_andnot_si128(pb_gt_pc, b), _mm_and_si128(pb_gt_pc, c));
+        let pred16 = _mm_or_si128(_mm_and_si128(use_a, a), _mm_andnot_si128(use_a, b_or_c));
+
+        let pred_px = _mm_packus_epi16(pred16, zero);
+        let x_px = _mm_cvtsi32_si128(std::ptr::read_unaligned(dst.add(i) as *const i32));
+        a_px = _mm_add_epi8(x_px, pred_px);
+        std::ptr::write_unaligned(dst.add(i) as *mut i32, _mm_cvtsi128_si32(a_px));
+
+        a = _mm_unpacklo_epi8(a_px, zero);
+        c = b;
+        i += 4;
+    }
+    while i < n {
+        let aa = *dst.add(i - 4);
+        let bb = *src.add(i);
+        let cc = *src.add(i - 4);
+        let p = i32::from(aa) + i32::from(bb) - i32::from(cc);
+        let pa = (p - i32::from(aa)).abs();
+        let pb = (p - i32::from(bb)).abs();
+        let pc = (p - i32::from(cc)).abs();
+        let pred = if pa <= pb && pa <= pc {
+            aa
+        } else if pb <= pc {
+            bb
+        } else {
+            cc
+        };
+        *dst.add(i) = (*dst.add(i)).wrapping_add(pred);
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11701,5 +12108,50 @@ mod tests {
         motion_blur_row_interior(&mut mb_simd, &img, &offs, 1.0 / offs.len() as f32);
         motion_blur_row_interior_scalar(&mut mb_scalar, &img, &offs, 1.0 / offs.len() as f32);
         assert_eq!(mb_simd, mb_scalar);
+    }
+
+    #[test]
+    fn batch18_png_unfilter_kernels_match_scalar() {
+        let len = 132usize;
+        let prev: Vec<u8> = (0..len).map(|i| ((i * 53 + 17) & 0xFF) as u8).collect();
+        let base: Vec<u8> = (0..len).map(|i| ((i * 31 + 91) & 0xFF) as u8).collect();
+
+        // Up
+        let mut up_simd = base.clone();
+        let mut up_ref = base.clone();
+        unfilter_png_up_row(&mut up_simd, &prev);
+        for i in 0..len {
+            up_ref[i] = up_ref[i].wrapping_add(prev[i]);
+        }
+        assert_eq!(up_simd, up_ref);
+
+        // Sub (4ch)
+        let mut sub_simd = base.clone();
+        let mut sub_ref = base.clone();
+        unfilter_png_sub4_row(&mut sub_simd);
+        for i in 4..len {
+            sub_ref[i] = sub_ref[i].wrapping_add(sub_ref[i - 4]);
+        }
+        assert_eq!(sub_simd, sub_ref);
+
+        // Avg (4ch)
+        let mut avg_simd = base.clone();
+        let mut avg_ref = base.clone();
+        unfilter_png_avg4_row(&mut avg_simd, &prev);
+        for i in 0..4 {
+            avg_ref[i] = avg_ref[i].wrapping_add(prev[i] >> 1);
+        }
+        for i in 4..len {
+            let pred = ((u16::from(avg_ref[i - 4]) + u16::from(prev[i])) >> 1) as u8;
+            avg_ref[i] = avg_ref[i].wrapping_add(pred);
+        }
+        assert_eq!(avg_simd, avg_ref);
+
+        // Paeth (4ch)
+        let mut paeth_simd = base.clone();
+        let mut paeth_ref = base.clone();
+        unfilter_png_paeth4_row(&mut paeth_simd, &prev);
+        unfilter_png_paeth4_row_scalar(&mut paeth_ref, &prev);
+        assert_eq!(paeth_simd, paeth_ref);
     }
 }
