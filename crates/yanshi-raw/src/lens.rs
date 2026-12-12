@@ -447,7 +447,7 @@ pub fn plan_from_applied(profile: &AppliedLensProfile) -> Option<LensCorrectionP
     plan_from_applied_report(profile).0
 }
 
-fn frame_geometry(width: usize, height: usize) -> (f32, f32, f32) {
+pub(crate) fn frame_geometry(width: usize, height: usize) -> (f32, f32, f32) {
     let cx = (width as f32 - 1.0) / 2.0;
     let cy = (height as f32 - 1.0) / 2.0;
     (cx, cy, libm::sqrtf(cx * cx + cy * cy))

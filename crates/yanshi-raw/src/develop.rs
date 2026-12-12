@@ -99,14 +99,59 @@ fn validate_levels(frame: &RawFrame) -> Result<()> {
 /// ① 归一化：输出与马赛克同尺寸的 f32 平面（可含负值、上界截 1）。
 pub fn normalize_mosaic(frame: &RawFrame) -> Result<Vec<f32>> {
     validate_levels(frame)?;
-    let mut out = Vec::with_capacity(frame.mosaic.len());
-    for (i, &raw) in frame.mosaic.iter().enumerate() {
-        let x = i % frame.width;
-        let y = i / frame.width;
-        let phase = frame.cfa.phase_at(x, y);
-        let black = frame.black_levels[phase];
-        let denom = frame.white_levels[phase] - black;
-        out.push(((raw - black) / denom).min(1.0));
+    let width = frame.width;
+    let height = frame.height;
+    let mut out = vec![0.0f32; frame.mosaic.len()];
+    if width == 0 || height == 0 {
+        return Ok(out);
+    }
+    let period = frame.cfa.period();
+    let count = period * period;
+    let mut denoms = Vec::with_capacity(count);
+    for phase in 0..count {
+        denoms.push(frame.white_levels[phase] - frame.black_levels[phase]);
+    }
+    if period == 2 {
+        for (y, (dst_row, src_row)) in out
+            .chunks_exact_mut(width)
+            .zip(frame.mosaic.chunks_exact(width))
+            .enumerate()
+        {
+            let row_base = (y & 1) * 2;
+            let b0 = frame.black_levels[row_base];
+            let d0 = denoms[row_base];
+            let b1 = frame.black_levels[row_base + 1];
+            let d1 = denoms[row_base + 1];
+            let mut dst_chunks = dst_row.chunks_exact_mut(2);
+            let mut src_chunks = src_row.chunks_exact(2);
+            for (d, s) in dst_chunks.by_ref().zip(src_chunks.by_ref()) {
+                d[0] = ((s[0] - b0) / d0).min(1.0);
+                d[1] = ((s[1] - b1) / d1).min(1.0);
+            }
+            if let (Some(d_rem), Some(&s_rem)) = (
+                dst_chunks.into_remainder().first_mut(),
+                src_chunks.remainder().first(),
+            ) {
+                *d_rem = ((s_rem - b0) / d0).min(1.0);
+            }
+        }
+    } else {
+        for (y, (dst_row, src_row)) in out
+            .chunks_exact_mut(width)
+            .zip(frame.mosaic.chunks_exact(width))
+            .enumerate()
+        {
+            let row_base = (y % period) * period;
+            let mut px = 0usize;
+            for (d, &raw) in dst_row.iter_mut().zip(src_row.iter()) {
+                let phase = row_base + px;
+                *d = ((raw - frame.black_levels[phase]) / denoms[phase]).min(1.0);
+                px += 1;
+                if px == period {
+                    px = 0;
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -152,11 +197,49 @@ pub fn renormalized_wb_multipliers(frame: &RawFrame) -> Result<[f32; 3]> {
 
 /// ③ 把重归一化后的乘子逐像素乘到归一化马赛克平面上（按采样通道）。
 pub fn apply_wb(plane: &mut [f32], frame: &RawFrame, multipliers: [f32; 3]) {
-    for (i, value) in plane.iter_mut().enumerate() {
-        let x = i % frame.width;
-        let y = i / frame.width;
-        let channel = frame.cfa.channel_at(x, y);
-        *value *= multipliers[channel.index()];
+    let width = frame.width;
+    if width == 0 || plane.is_empty() {
+        return;
+    }
+    let period = frame.cfa.period();
+    if period == 2 {
+        let row0 = [
+            multipliers[frame.cfa.channel_at(0, 0).index()],
+            multipliers[frame.cfa.channel_at(1, 0).index()],
+        ];
+        let row1 = [
+            multipliers[frame.cfa.channel_at(0, 1).index()],
+            multipliers[frame.cfa.channel_at(1, 1).index()],
+        ];
+        for (y, row) in plane.chunks_exact_mut(width).enumerate() {
+            let [m0, m1] = if (y & 1) == 0 { row0 } else { row1 };
+            let mut chunks = row.chunks_exact_mut(2);
+            for pair in chunks.by_ref() {
+                pair[0] *= m0;
+                pair[1] *= m1;
+            }
+            if let Some(rem) = chunks.into_remainder().first_mut() {
+                *rem *= m0;
+            }
+        }
+    } else {
+        let mut table = Vec::with_capacity(period * period);
+        for py in 0..period {
+            for px in 0..period {
+                table.push(multipliers[frame.cfa.channel_at(px, py).index()]);
+            }
+        }
+        for (y, row) in plane.chunks_exact_mut(width).enumerate() {
+            let row_mults = &table[(y % period) * period..(y % period + 1) * period];
+            let mut px = 0usize;
+            for value in row.iter_mut() {
+                *value *= row_mults[px];
+                px += 1;
+                if px == period {
+                    px = 0;
+                }
+            }
+        }
     }
 }
 
@@ -187,6 +270,61 @@ pub fn demosaic(
     }
 }
 
+#[inline]
+fn demosaic_bayer_pixel_slow(
+    plane: &[f32],
+    width: usize,
+    height: usize,
+    cfa: CfaPattern,
+    weights: [f32; 3],
+    x: isize,
+    y: isize,
+) -> [f32; 3] {
+    let [alpha, beta, gamma] = weights;
+    let sample = |sx: isize, sy: isize| -> f32 {
+        plane[reflect_index(sy, height) * width + reflect_index(sx, width)]
+    };
+    let here = cfa.channel_at(x as usize, y as usize);
+    let center = sample(x, y);
+    let lap_axial =
+        center - (sample(x - 2, y) + sample(x + 2, y) + sample(x, y - 2) + sample(x, y + 2)) * 0.25;
+    let mut rgb = [0.0f32; 3];
+    rgb[here.index()] = center;
+    for channel in [Channel::R, Channel::G, Channel::B] {
+        if channel == here {
+            continue;
+        }
+        let estimate = if channel == Channel::G {
+            let base =
+                (sample(x - 1, y) + sample(x + 1, y) + sample(x, y - 1) + sample(x, y + 1)) * 0.25;
+            base + alpha * lap_axial
+        } else if here == Channel::G {
+            let horizontal = cfa.channel_at((x + 1) as usize, y as usize) == channel;
+            let base = if horizontal {
+                (sample(x - 1, y) + sample(x + 1, y)) * 0.5
+            } else {
+                (sample(x, y - 1) + sample(x, y + 1)) * 0.5
+            };
+            let lap_diag = center
+                - (sample(x - 1, y - 1)
+                    + sample(x - 1, y + 1)
+                    + sample(x + 1, y - 1)
+                    + sample(x + 1, y + 1))
+                    * 0.25;
+            base + beta * lap_diag
+        } else {
+            let base = (sample(x - 1, y - 1)
+                + sample(x - 1, y + 1)
+                + sample(x + 1, y - 1)
+                + sample(x + 1, y + 1))
+                * 0.25;
+            base + gamma * lap_axial
+        };
+        rgb[channel.index()] = estimate;
+    }
+    rgb
+}
+
 fn demosaic_bayer(
     plane: &[f32],
     width: usize,
@@ -199,53 +337,201 @@ fn demosaic_bayer(
         Demosaic::MalvarHeCutler => (0.5f32, 0.625f32, 0.75f32),
         Demosaic::Bilinear => (0.0, 0.0, 0.0),
     };
-    let sample = |x: isize, y: isize| -> f32 {
-        plane[reflect_index(y, height) * width + reflect_index(x, width)]
-    };
     let mut out = vec![0.0f32; width * height * 3];
-    for y in 0..height as isize {
-        for x in 0..width as isize {
-            let here = cfa.channel_at(x as usize, y as usize);
-            let center = sample(x, y);
-            let lap_axial = center
-                - (sample(x - 2, y) + sample(x + 2, y) + sample(x, y - 2) + sample(x, y + 2)) / 4.0;
-            let mut rgb = [0.0f32; 3];
-            rgb[here.index()] = center;
-            for channel in [Channel::R, Channel::G, Channel::B] {
-                if channel == here {
-                    continue;
+    if width == 0 || height == 0 {
+        return out;
+    }
+    {
+        for y in 0..height {
+            let dst_row = &mut out[y * width * 3..(y + 1) * width * 3];
+            if y < 2 || y + 2 >= height || width < 5 {
+                for x in 0..width {
+                    let rgb = demosaic_bayer_pixel_slow(
+                        plane,
+                        width,
+                        height,
+                        cfa,
+                        [alpha, beta, gamma],
+                        x as isize,
+                        y as isize,
+                    );
+                    dst_row[x * 3..x * 3 + 3].copy_from_slice(&rgb);
                 }
-                let estimate = if channel == Channel::G {
-                    let base =
-                        (sample(x - 1, y) + sample(x + 1, y) + sample(x, y - 1) + sample(x, y + 1))
-                            / 4.0;
-                    base + alpha * lap_axial
-                } else if here == Channel::G {
-                    let horizontal = cfa.channel_at((x + 1) as usize, y as usize) == channel;
-                    let base = if horizontal {
-                        (sample(x - 1, y) + sample(x + 1, y)) / 2.0
-                    } else {
-                        (sample(x, y - 1) + sample(x, y + 1)) / 2.0
-                    };
-                    let lap_diag = center
-                        - (sample(x - 1, y - 1)
-                            + sample(x - 1, y + 1)
-                            + sample(x + 1, y - 1)
-                            + sample(x + 1, y + 1))
-                            / 4.0;
-                    base + beta * lap_diag
-                } else {
-                    let base = (sample(x - 1, y - 1)
-                        + sample(x - 1, y + 1)
-                        + sample(x + 1, y - 1)
-                        + sample(x + 1, y + 1))
-                        / 4.0;
-                    base + gamma * lap_axial
-                };
-                rgb[channel.index()] = estimate;
+                continue;
             }
-            let o = (y as usize * width + x as usize) * 3;
-            out[o..o + 3].copy_from_slice(&rgb);
+            for x in [0usize, 1, width - 2, width - 1] {
+                let rgb = demosaic_bayer_pixel_slow(
+                    plane,
+                    width,
+                    height,
+                    cfa,
+                    [alpha, beta, gamma],
+                    x as isize,
+                    y as isize,
+                );
+                dst_row[x * 3..x * 3 + 3].copy_from_slice(&rgb);
+            }
+            let rm2 = &plane[(y - 2) * width..(y - 1) * width];
+            let rm1 = &plane[(y - 1) * width..y * width];
+            let r0 = &plane[y * width..(y + 1) * width];
+            let rp1 = &plane[(y + 1) * width..(y + 2) * width];
+            let rp2 = &plane[(y + 2) * width..(y + 3) * width];
+
+            let c_even = cfa.channel_at(0, y & 1);
+            let c_odd = cfa.channel_at(1, y & 1);
+            let x_end = width - 2;
+
+            match (c_even, c_odd) {
+                (Channel::R, Channel::G) => {
+                    let mut x = 2usize;
+                    while x + 1 < x_end {
+                        // Even x: R
+                        let c = r0[x];
+                        let lap = c - (r0[x - 2] + r0[x + 2] + rm2[x] + rp2[x]) * 0.25;
+                        let g = (r0[x - 1] + r0[x + 1] + rm1[x] + rp1[x]) * 0.25 + alpha * lap;
+                        let b = (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25
+                            + gamma * lap;
+                        let o = x * 3;
+                        dst_row[o] = c;
+                        dst_row[o + 1] = g;
+                        dst_row[o + 2] = b;
+
+                        // Odd x+1: G (R horizontal, B vertical)
+                        let x1 = x + 1;
+                        let c1 = r0[x1];
+                        let lap_d =
+                            c1 - (rm1[x1 - 1] + rp1[x1 - 1] + rm1[x1 + 1] + rp1[x1 + 1]) * 0.25;
+                        let r1 = (r0[x1 - 1] + r0[x1 + 1]) * 0.5 + beta * lap_d;
+                        let b1 = (rm1[x1] + rp1[x1]) * 0.5 + beta * lap_d;
+                        dst_row[o + 3] = r1;
+                        dst_row[o + 4] = c1;
+                        dst_row[o + 5] = b1;
+                        x += 2;
+                    }
+                    if x < x_end {
+                        let c = r0[x];
+                        let lap = c - (r0[x - 2] + r0[x + 2] + rm2[x] + rp2[x]) * 0.25;
+                        let g = (r0[x - 1] + r0[x + 1] + rm1[x] + rp1[x]) * 0.25 + alpha * lap;
+                        let b = (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25
+                            + gamma * lap;
+                        let o = x * 3;
+                        dst_row[o] = c;
+                        dst_row[o + 1] = g;
+                        dst_row[o + 2] = b;
+                    }
+                }
+                (Channel::G, Channel::R) => {
+                    let mut x = 2usize;
+                    while x + 1 < x_end {
+                        // Even x: G (R horizontal, B vertical)
+                        let c = r0[x];
+                        let lap_d = c - (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25;
+                        let r = (r0[x - 1] + r0[x + 1]) * 0.5 + beta * lap_d;
+                        let b = (rm1[x] + rp1[x]) * 0.5 + beta * lap_d;
+                        let o = x * 3;
+                        dst_row[o] = r;
+                        dst_row[o + 1] = c;
+                        dst_row[o + 2] = b;
+
+                        // Odd x+1: R
+                        let x1 = x + 1;
+                        let c1 = r0[x1];
+                        let lap = c1 - (r0[x1 - 2] + r0[x1 + 2] + rm2[x1] + rp2[x1]) * 0.25;
+                        let g1 = (r0[x1 - 1] + r0[x1 + 1] + rm1[x1] + rp1[x1]) * 0.25 + alpha * lap;
+                        let b1 = (rm1[x1 - 1] + rp1[x1 - 1] + rm1[x1 + 1] + rp1[x1 + 1]) * 0.25
+                            + gamma * lap;
+                        dst_row[o + 3] = c1;
+                        dst_row[o + 4] = g1;
+                        dst_row[o + 5] = b1;
+                        x += 2;
+                    }
+                    if x < x_end {
+                        let c = r0[x];
+                        let lap_d = c - (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25;
+                        let r = (r0[x - 1] + r0[x + 1]) * 0.5 + beta * lap_d;
+                        let b = (rm1[x] + rp1[x]) * 0.5 + beta * lap_d;
+                        let o = x * 3;
+                        dst_row[o] = r;
+                        dst_row[o + 1] = c;
+                        dst_row[o + 2] = b;
+                    }
+                }
+                (Channel::B, Channel::G) => {
+                    let mut x = 2usize;
+                    while x + 1 < x_end {
+                        // Even x: B
+                        let c = r0[x];
+                        let lap = c - (r0[x - 2] + r0[x + 2] + rm2[x] + rp2[x]) * 0.25;
+                        let r = (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25
+                            + gamma * lap;
+                        let g = (r0[x - 1] + r0[x + 1] + rm1[x] + rp1[x]) * 0.25 + alpha * lap;
+                        let o = x * 3;
+                        dst_row[o] = r;
+                        dst_row[o + 1] = g;
+                        dst_row[o + 2] = c;
+
+                        // Odd x+1: G (B horizontal, R vertical)
+                        let x1 = x + 1;
+                        let c1 = r0[x1];
+                        let lap_d =
+                            c1 - (rm1[x1 - 1] + rp1[x1 - 1] + rm1[x1 + 1] + rp1[x1 + 1]) * 0.25;
+                        let r1 = (rm1[x1] + rp1[x1]) * 0.5 + beta * lap_d;
+                        let b1 = (r0[x1 - 1] + r0[x1 + 1]) * 0.5 + beta * lap_d;
+                        dst_row[o + 3] = r1;
+                        dst_row[o + 4] = c1;
+                        dst_row[o + 5] = b1;
+                        x += 2;
+                    }
+                    if x < x_end {
+                        let c = r0[x];
+                        let lap = c - (r0[x - 2] + r0[x + 2] + rm2[x] + rp2[x]) * 0.25;
+                        let r = (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25
+                            + gamma * lap;
+                        let g = (r0[x - 1] + r0[x + 1] + rm1[x] + rp1[x]) * 0.25 + alpha * lap;
+                        let o = x * 3;
+                        dst_row[o] = r;
+                        dst_row[o + 1] = g;
+                        dst_row[o + 2] = c;
+                    }
+                }
+                _ => {
+                    // (Channel::G, Channel::B)
+                    let mut x = 2usize;
+                    while x + 1 < x_end {
+                        // Even x: G (B horizontal, R vertical)
+                        let c = r0[x];
+                        let lap_d = c - (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25;
+                        let r = (rm1[x] + rp1[x]) * 0.5 + beta * lap_d;
+                        let b = (r0[x - 1] + r0[x + 1]) * 0.5 + beta * lap_d;
+                        let o = x * 3;
+                        dst_row[o] = r;
+                        dst_row[o + 1] = c;
+                        dst_row[o + 2] = b;
+
+                        // Odd x+1: B
+                        let x1 = x + 1;
+                        let c1 = r0[x1];
+                        let lap = c1 - (r0[x1 - 2] + r0[x1 + 2] + rm2[x1] + rp2[x1]) * 0.25;
+                        let r1 = (rm1[x1 - 1] + rp1[x1 - 1] + rm1[x1 + 1] + rp1[x1 + 1]) * 0.25
+                            + gamma * lap;
+                        let g1 = (r0[x1 - 1] + r0[x1 + 1] + rm1[x1] + rp1[x1]) * 0.25 + alpha * lap;
+                        dst_row[o + 3] = r1;
+                        dst_row[o + 4] = g1;
+                        dst_row[o + 5] = c1;
+                        x += 2;
+                    }
+                    if x < x_end {
+                        let c = r0[x];
+                        let lap_d = c - (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25;
+                        let r = (rm1[x] + rp1[x]) * 0.5 + beta * lap_d;
+                        let b = (r0[x - 1] + r0[x + 1]) * 0.5 + beta * lap_d;
+                        let o = x * 3;
+                        dst_row[o] = r;
+                        dst_row[o + 1] = c;
+                        dst_row[o + 2] = b;
+                    }
+                }
+            }
         }
     }
     out
@@ -391,9 +677,15 @@ fn grid_band_count(height: usize) -> usize {
     if height < 64 {
         return 1;
     }
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
+    let threads = std::env::var("YANSHI_RENDER_WORKERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+        })
         .min(8);
     threads.min((height / 32).max(1))
 }
@@ -625,21 +917,64 @@ pub fn highlight_recover(
         }
         fields
     };
-    let hsum_row = |fields: &[[f32; 8]]| -> Vec<[f32; 8]> {
-        let mut out = vec![[0.0f32; 8]; width];
-        for (x, cell) in out.iter_mut().enumerate() {
-            let xm = reflect_index(x as isize - 1, width);
-            let xp = reflect_index(x as isize + 1, width);
+    let hsum_row_into = |fields: &[[f32; 8]], out: &mut Vec<[f32; 8]>| {
+        out.resize(width, [0.0f32; 8]);
+        if width == 1 {
             for k in 0..8 {
-                cell[k] = fields[xm][k] + fields[x][k] + fields[xp][k];
+                out[0][k] = fields[0][k] + fields[0][k] + fields[0][k];
+            }
+            return;
+        }
+        // x = 0 (reflect(-1) == 1)
+        for k in 0..8 {
+            out[0][k] = fields[1][k] + fields[0][k] + fields[1][k];
+        }
+        for x in 1..width - 1 {
+            let fm = &fields[x - 1];
+            let fc = &fields[x];
+            let fp = &fields[x + 1];
+            let dst = &mut out[x];
+            for k in 0..8 {
+                dst[k] = fm[k] + fc[k] + fp[k];
             }
         }
-        out
+        // x = width - 1 (reflect(width) == width - 2)
+        let last = width - 1;
+        for k in 0..8 {
+            out[last][k] = fields[last - 1][k] + fields[last][k] + fields[last - 1][k];
+        }
     };
     let mut slots: [Vec<[f32; 8]>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut slot_row = [usize::MAX; 3];
     let mut raw_fields: Vec<[f32; 8]> = Vec::new();
+    let base_thresh = [
+        HIGHLIGHT_TAU_0 * HIGHLIGHT_TAU_CLIP * wb[0],
+        HIGHLIGHT_TAU_0 * HIGHLIGHT_TAU_CLIP * wb[1],
+        HIGHLIGHT_TAU_0 * HIGHLIGHT_TAU_CLIP * wb[2],
+    ];
     for y in 0..height {
+        // Fast pre-check: alpha_base > 0 requires at least 2 channels above HIGHLIGHT_TAU_0 * ceiling.
+        let row_slice = &rgb[y * width * 3..(y + 1) * width * 3];
+        let row_has_active = match vig {
+            None => row_slice.chunks_exact(3).any(|p| {
+                let c0 = (p[0] > base_thresh[0] || p[0].is_nan()) as u8;
+                let c1 = (p[1] > base_thresh[1] || p[1].is_nan()) as u8;
+                let c2 = (p[2] > base_thresh[2] || p[2].is_nan()) as u8;
+                c0 + c1 + c2 >= 2
+            }),
+            Some(field) => {
+                let vrow = &field[y * width..(y + 1) * width];
+                row_slice.chunks_exact(3).zip(vrow.iter()).any(|(p, &g)| {
+                    let c0 = (p[0] > base_thresh[0] * g || p[0].is_nan()) as u8;
+                    let c1 = (p[1] > base_thresh[1] * g || p[1].is_nan()) as u8;
+                    let c2 = (p[2] > base_thresh[2] * g || p[2].is_nan()) as u8;
+                    c0 + c1 + c2 >= 2
+                })
+            }
+        };
+        if !row_has_active {
+            continue;
+        }
         let rows = [
             reflect_index(y as isize - 1, height),
             y,
@@ -653,18 +988,11 @@ pub fn highlight_recover(
                 for x in 0..width {
                     raw_fields.push(pixel_fields(rgb, x, src_row));
                 }
-                slots[slot] = hsum_row(&raw_fields);
+                hsum_row_into(&raw_fields, &mut slots[slot]);
                 slot_row[slot] = src_row;
             }
         }
         for x in 0..width {
-            let mut win = [0.0f32; 8];
-            for &src_row in &rows {
-                let slot = &slots[src_row % 3];
-                for k in 0..8 {
-                    win[k] += slot[x][k];
-                }
-            }
             let o = (y * width + x) * 3;
             let value = [rgb[o], rgb[o + 1], rgb[o + 2]];
             let t = ceilings(x, y);
@@ -676,6 +1004,13 @@ pub fn highlight_recover(
             let alpha_base = (s_sum - 1.0).clamp(0.0, 1.0);
             if alpha_base <= 0.0 {
                 continue; // 至多一个通道进软区：desat 不触发，逐位不变。
+            }
+            let mut win = [0.0f32; 8];
+            for &src_row in &rows {
+                let slot = &slots[src_row % 3];
+                for k in 0..8 {
+                    win[k] += slot[x][k];
+                }
             }
             let mu_ref = if win[1] > 0.0 {
                 (win[0] / win[1]).max(HIGHLIGHT_MU_REF_FLOOR)
@@ -891,6 +1226,7 @@ pub fn highlight_chroma_recover(
     Ok(())
 }
 
+#[inline]
 fn sample_bilinear(
     plane: &[f32],
     width: usize,
@@ -903,19 +1239,72 @@ fn sample_bilinear(
     let y0 = libm::floorf(sy);
     let fx = sx - x0;
     let fy = sy - y0;
-    let xi = [x0 as isize, x0 as isize + 1];
-    let yi = [y0 as isize, y0 as isize + 1];
+    let ix = x0 as isize;
+    let iy = y0 as isize;
+    let (rx0, rx1) = if ix >= 0 && (ix as usize) + 1 < width {
+        (ix as usize, ix as usize + 1)
+    } else {
+        (reflect_index(ix, width), reflect_index(ix + 1, width))
+    };
+    let (ry0, ry1) = if iy >= 0 && (iy as usize) + 1 < height {
+        (iy as usize, iy as usize + 1)
+    } else {
+        (reflect_index(iy, height), reflect_index(iy + 1, height))
+    };
+    let omx = 1.0 - fx;
+    let omy = 1.0 - fy;
+    let w00 = omx * omy;
+    let w10 = fx * omy;
+    let w01 = omx * fy;
+    let w11 = fx * fy;
+    let r0_base = ry0 * width;
+    let r1_base = ry1 * width;
     let mut acc = 0.0f32;
-    for (row, &yy) in yi.iter().enumerate() {
-        let ry = reflect_index(yy, height);
-        for (col, &xx) in xi.iter().enumerate() {
-            let rx = reflect_index(xx, width);
-            let weight =
-                (if col == 0 { 1.0 - fx } else { fx }) * (if row == 0 { 1.0 - fy } else { fy });
-            acc += weight * plane[(ry * width + rx) * 3 + channel];
-        }
-    }
+    acc += w00 * plane[(r0_base + rx0) * 3 + channel];
+    acc += w10 * plane[(r0_base + rx1) * 3 + channel];
+    acc += w01 * plane[(r1_base + rx0) * 3 + channel];
+    acc += w11 * plane[(r1_base + rx1) * 3 + channel];
     acc
+}
+
+#[inline]
+fn sample_bilinear_rgb(plane: &[f32], width: usize, height: usize, sx: f32, sy: f32) -> [f32; 3] {
+    let x0 = libm::floorf(sx);
+    let y0 = libm::floorf(sy);
+    let fx = sx - x0;
+    let fy = sy - y0;
+    let ix = x0 as isize;
+    let iy = y0 as isize;
+    let (rx0, rx1) = if ix >= 0 && (ix as usize) + 1 < width {
+        (ix as usize, ix as usize + 1)
+    } else {
+        (reflect_index(ix, width), reflect_index(ix + 1, width))
+    };
+    let (ry0, ry1) = if iy >= 0 && (iy as usize) + 1 < height {
+        (iy as usize, iy as usize + 1)
+    } else {
+        (reflect_index(iy, height), reflect_index(iy + 1, height))
+    };
+    let omx = 1.0 - fx;
+    let omy = 1.0 - fy;
+    let w00 = omx * omy;
+    let w10 = fx * omy;
+    let w01 = omx * fy;
+    let w11 = fx * fy;
+    let i00 = (ry0 * width + rx0) * 3;
+    let i10 = (ry0 * width + rx1) * 3;
+    let i01 = (ry1 * width + rx0) * 3;
+    let i11 = (ry1 * width + rx1) * 3;
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let mut acc = 0.0f32;
+        acc += w00 * plane[i00 + c];
+        acc += w10 * plane[i10 + c];
+        acc += w01 * plane[i01 + c];
+        acc += w11 * plane[i11 + c];
+        out[c] = acc;
+    }
+    out
 }
 
 /// ⑤ 把 warp 模型作用于 RGB 三元组平面（一次重采样，逐通道各自
@@ -925,18 +1314,94 @@ pub fn warp_rgb(rgb: &[f32], width: usize, height: usize, model: &WarpModel) -> 
         return rgb.to_vec();
     }
     let scale = crate::lens::auto_crop_scale(model, width, height);
+    let (cx, cy, half_diag) = crate::lens::frame_geometry(width, height);
     let mut out = vec![0.0f32; rgb.len()];
-    for y in 0..height {
-        for x in 0..width {
-            for channel in 0..3 {
-                let (sx, sy) = crate::lens::warp_source_coord(
-                    model, channel, x as f32, y as f32, width, height, scale,
-                );
-                out[(y * width + x) * 3 + channel] =
-                    sample_bilinear(rgb, width, height, channel, sx, sy);
+    if width == 0 || height == 0 {
+        return out;
+    }
+    let bands = grid_band_count(height);
+    let rows_per_band = height.div_ceil(bands);
+    let chunks: Vec<&mut [f32]> = out.chunks_mut(rows_per_band * width * 3).collect();
+    run_row_bands(chunks, |band_out, band_idx| {
+        let y_start = band_idx * rows_per_band;
+        let band_rows = band_out.len() / (width * 3);
+        match *model {
+            WarpModel::PtlensTca {
+                ptlens: [a, b, c],
+                tca: None,
+                crop_ratio: s,
+            } => {
+                let d_const = 1.0 - a - b - c;
+                for local_y in 0..band_rows {
+                    let y = y_start + local_y;
+                    let oy = cy + (y as f32 - cy) / scale;
+                    let dy = (oy - cy) / half_diag * s;
+                    let dy2 = dy * dy;
+                    let dst_row = &mut band_out[local_y * width * 3..(local_y + 1) * width * 3];
+                    for x in 0..width {
+                        let ox = cx + (x as f32 - cx) / scale;
+                        let dx = (ox - cx) / half_diag * s;
+                        let r = libm::sqrtf(dx * dx + dy2);
+                        let poly = (d_const + c * r + b * r * r + a * r * r * r).max(0.05);
+                        let sx = cx + (dx * poly) / s * half_diag;
+                        let sy = cy + (dy * poly) / s * half_diag;
+                        let p = sample_bilinear_rgb(rgb, width, height, sx, sy);
+                        dst_row[x * 3..x * 3 + 3].copy_from_slice(&p);
+                    }
+                }
+            }
+            WarpModel::PtlensTca {
+                ptlens: [a, b, c],
+                tca: Some(t),
+                crop_ratio: s,
+            } => {
+                let d_const = 1.0 - a - b - c;
+                for local_y in 0..band_rows {
+                    let y = y_start + local_y;
+                    let oy = cy + (y as f32 - cy) / scale;
+                    let dy = (oy - cy) / half_diag * s;
+                    let dy2 = dy * dy;
+                    let dst_row = &mut band_out[local_y * width * 3..(local_y + 1) * width * 3];
+                    for x in 0..width {
+                        let ox = cx + (x as f32 - cx) / scale;
+                        let dx = (ox - cx) / half_diag * s;
+                        let r = libm::sqrtf(dx * dx + dy2);
+                        let poly = (d_const + c * r + b * r * r + a * r * r * r).max(0.05);
+                        let base_sx = dx * poly;
+                        let base_sy = dy * poly;
+                        let base_r2 = base_sx * base_sx + base_sy * base_sy;
+                        let fr = if t.poly3 { t.vr + t.br * base_r2 } else { t.vr };
+                        let fb = if t.poly3 { t.vb + t.bb * base_r2 } else { t.vb };
+                        let sx0 = cx + (base_sx * fr) / s * half_diag;
+                        let sy0 = cy + (base_sy * fr) / s * half_diag;
+                        let sx1 = cx + base_sx / s * half_diag;
+                        let sy1 = cy + base_sy / s * half_diag;
+                        let sx2 = cx + (base_sx * fb) / s * half_diag;
+                        let sy2 = cy + (base_sy * fb) / s * half_diag;
+                        let o = x * 3;
+                        dst_row[o] = sample_bilinear(rgb, width, height, 0, sx0, sy0);
+                        dst_row[o + 1] = sample_bilinear(rgb, width, height, 1, sx1, sy1);
+                        dst_row[o + 2] = sample_bilinear(rgb, width, height, 2, sx2, sy2);
+                    }
+                }
+            }
+            WarpModel::OpcodeWarp { .. } => {
+                for local_y in 0..band_rows {
+                    let y = y_start + local_y;
+                    let dst_row = &mut band_out[local_y * width * 3..(local_y + 1) * width * 3];
+                    for x in 0..width {
+                        for channel in 0..3 {
+                            let (sx, sy) = crate::lens::warp_source_coord(
+                                model, channel, x as f32, y as f32, width, height, scale,
+                            );
+                            dst_row[x * 3 + channel] =
+                                sample_bilinear(rgb, width, height, channel, sx, sy);
+                        }
+                    }
+                }
             }
         }
-    }
+    });
     out
 }
 
@@ -1195,43 +1660,67 @@ fn downscale_rgb_to_edge(
     let (new_w, new_h) = downscale_dimensions(width, height, max_edge);
     let scale_x = width as f64 / new_w as f64;
     let scale_y = height as f64 / new_h as f64;
-    let mut out = vec![0.0f32; new_w * new_h * 3];
-    for oy in 0..new_h {
-        let y0 = oy as f64 * scale_y;
-        let y1 = (oy + 1) as f64 * scale_y;
-        let sy_from = y0.floor() as usize;
-        let sy_to = (y1.ceil() as usize).min(height);
-        for ox in 0..new_w {
-            let x0 = ox as f64 * scale_x;
-            let x1 = (ox + 1) as f64 * scale_x;
-            let sx_from = x0.floor() as usize;
-            let sx_to = (x1.ceil() as usize).min(width);
-            let mut acc = [0.0f64; 3];
-            let mut wsum = 0.0f64;
-            for sy in sy_from..sy_to {
-                let wy = (y1.min((sy + 1) as f64) - y0.max(sy as f64)).max(0.0);
-                if wy == 0.0 {
-                    continue;
-                }
-                for sx in sx_from..sx_to {
-                    let wx = (x1.min((sx + 1) as f64) - x0.max(sx as f64)).max(0.0);
-                    if wx == 0.0 {
-                        continue;
-                    }
-                    let wgt = wx * wy;
-                    let src = (sy * width + sx) * 3;
-                    for (c, slot) in acc.iter_mut().enumerate() {
-                        *slot += f64::from(rgb[src + c]) * wgt;
-                    }
-                    wsum += wgt;
-                }
-            }
-            let dst = (oy * new_w + ox) * 3;
-            for (c, slot) in out[dst..dst + 3].iter_mut().enumerate() {
-                *slot = (acc[c] / wsum) as f32;
+    let mut col_weights: Vec<(usize, f64)> = Vec::with_capacity(width + new_w);
+    let mut col_ranges: Vec<(usize, usize)> = Vec::with_capacity(new_w);
+    for ox in 0..new_w {
+        let x0 = ox as f64 * scale_x;
+        let x1 = (ox + 1) as f64 * scale_x;
+        let sx_from = x0.floor() as usize;
+        let sx_to = (x1.ceil() as usize).min(width);
+        let start = col_weights.len();
+        for sx in sx_from..sx_to {
+            let wx = (x1.min((sx + 1) as f64) - x0.max(sx as f64)).max(0.0);
+            if wx != 0.0 {
+                col_weights.push((sx, wx));
             }
         }
+        col_ranges.push((start, col_weights.len()));
     }
+    let mut out = vec![0.0f32; new_w * new_h * 3];
+    let bands = grid_band_count(new_h);
+    let rows_per_band = new_h.div_ceil(bands);
+    let chunks: Vec<&mut [f32]> = out.chunks_mut(rows_per_band * new_w * 3).collect();
+    let col_weights_ref = &col_weights;
+    let col_ranges_ref = &col_ranges;
+    let rgb_ref = &rgb;
+    run_row_bands(chunks, |band_out, band_idx| {
+        let oy_start = band_idx * rows_per_band;
+        let band_rows = band_out.len() / (new_w * 3);
+        for local_oy in 0..band_rows {
+            let oy = oy_start + local_oy;
+            let y0 = oy as f64 * scale_y;
+            let y1 = (oy + 1) as f64 * scale_y;
+            let sy_from = y0.floor() as usize;
+            let sy_to = (y1.ceil() as usize).min(height);
+            let dst_row = &mut band_out[local_oy * new_w * 3..(local_oy + 1) * new_w * 3];
+            for (ox, &(w_start, w_end)) in col_ranges_ref.iter().enumerate() {
+                let mut acc0 = 0.0f64;
+                let mut acc1 = 0.0f64;
+                let mut acc2 = 0.0f64;
+                let mut wsum = 0.0f64;
+                let x_slice = &col_weights_ref[w_start..w_end];
+                for sy in sy_from..sy_to {
+                    let wy = (y1.min((sy + 1) as f64) - y0.max(sy as f64)).max(0.0);
+                    if wy == 0.0 {
+                        continue;
+                    }
+                    let row_base = sy * width;
+                    for &(sx, wx) in x_slice {
+                        let wgt = wx * wy;
+                        let src = (row_base + sx) * 3;
+                        acc0 += f64::from(rgb_ref[src]) * wgt;
+                        acc1 += f64::from(rgb_ref[src + 1]) * wgt;
+                        acc2 += f64::from(rgb_ref[src + 2]) * wgt;
+                        wsum += wgt;
+                    }
+                }
+                let dst = ox * 3;
+                dst_row[dst] = (acc0 / wsum) as f32;
+                dst_row[dst + 1] = (acc1 / wsum) as f32;
+                dst_row[dst + 2] = (acc2 / wsum) as f32;
+            }
+        }
+    });
     (new_w, new_h, out)
 }
 
@@ -1377,11 +1866,6 @@ pub fn develop_with_lens(
     let composite = composite_color_matrix(&frame.color_matrices, neutral, &mut notes)?;
     let m_total = composite.matrix;
     let alpha = composite.alpha;
-    let mut rgb = rgb_camera;
-    for pixel in rgb.chunks_exact_mut(3) {
-        let out = mat3_mul_vec(&m_total, [pixel[0], pixel[1], pixel[2]]);
-        pixel.copy_from_slice(&out);
-    }
     let baseline = match frame.baseline_exposure_ev {
         Some(ev) => ev,
         None => {
@@ -1392,8 +1876,12 @@ pub fn develop_with_lens(
         }
     };
     let gain = libm::powf(2.0, baseline + options.pre_exposure_ev);
-    for v in rgb.iter_mut() {
-        *v *= gain;
+    let mut rgb = rgb_camera;
+    for pixel in rgb.chunks_exact_mut(3) {
+        let out = mat3_mul_vec(&m_total, [pixel[0], pixel[1], pixel[2]]);
+        pixel[0] = out[0] * gain;
+        pixel[1] = out[1] * gain;
+        pixel[2] = out[2] * gain;
     }
     let orientation = effective_orientation(frame.orientation);
     let (out_w, out_h, mut rgb) = if orientation == 1 {
