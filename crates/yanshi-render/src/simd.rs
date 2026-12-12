@@ -8354,6 +8354,471 @@ unsafe fn red_eye_row_avx2(pixels: &mut [f32], strength: f32, threshold: f32) {
     }
 }
 
+// =============================================================================
+// Batch 15: box_blur_scalar_horiz_band (8-row AVX2), noise_sigma kernels
+// =============================================================================
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn transpose8x8_ps(r: &mut [std::arch::x86_64::__m256; 8]) {
+    use std::arch::x86_64::*;
+    let t0 = _mm256_unpacklo_ps(r[0], r[1]);
+    let t1 = _mm256_unpackhi_ps(r[0], r[1]);
+    let t2 = _mm256_unpacklo_ps(r[2], r[3]);
+    let t3 = _mm256_unpackhi_ps(r[2], r[3]);
+    let t4 = _mm256_unpacklo_ps(r[4], r[5]);
+    let t5 = _mm256_unpackhi_ps(r[4], r[5]);
+    let t6 = _mm256_unpacklo_ps(r[6], r[7]);
+    let t7 = _mm256_unpackhi_ps(r[6], r[7]);
+
+    let s0 = _mm256_shuffle_ps::<0x44>(t0, t2);
+    let s1 = _mm256_shuffle_ps::<0xEE>(t0, t2);
+    let s2 = _mm256_shuffle_ps::<0x44>(t1, t3);
+    let s3 = _mm256_shuffle_ps::<0xEE>(t1, t3);
+    let s4 = _mm256_shuffle_ps::<0x44>(t4, t6);
+    let s5 = _mm256_shuffle_ps::<0xEE>(t4, t6);
+    let s6 = _mm256_shuffle_ps::<0x44>(t5, t7);
+    let s7 = _mm256_shuffle_ps::<0xEE>(t5, t7);
+
+    r[0] = _mm256_permute2f128_ps::<0x20>(s0, s4);
+    r[1] = _mm256_permute2f128_ps::<0x20>(s1, s5);
+    r[2] = _mm256_permute2f128_ps::<0x20>(s2, s6);
+    r[3] = _mm256_permute2f128_ps::<0x20>(s3, s7);
+    r[4] = _mm256_permute2f128_ps::<0x31>(s0, s4);
+    r[5] = _mm256_permute2f128_ps::<0x31>(s1, s5);
+    r[6] = _mm256_permute2f128_ps::<0x31>(s2, s6);
+    r[7] = _mm256_permute2f128_ps::<0x31>(s3, s7);
+}
+
+/// 单通道水平滑窗方框模糊（非原地 `src -> dst`，8 行并进 AVX2 与标量逐位一致）。
+#[inline]
+pub(crate) fn box_blur_scalar_horiz_band_simd(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    r: i64,
+    inv_window: f32,
+) {
+    debug_assert_eq!(src.len(), dst.len());
+    if w == 0 || src.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            unsafe {
+                box_blur_scalar_horiz_band_avx2(src, dst, w, r, inv_window);
+            }
+            return;
+        }
+    }
+    box_blur_scalar_horiz_band_scalar(src, dst, w, r, inv_window);
+}
+
+fn box_blur_scalar_horiz_band_scalar(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    r: i64,
+    inv_window: f32,
+) {
+    let w_max = w as i64 - 1;
+    let ru = r as usize;
+    let mid_end = w.saturating_sub(ru + 1);
+    for (row, dst_row) in src.chunks_exact(w).zip(dst.chunks_exact_mut(w)) {
+        let mut acc = 0.0f32;
+        for offset in -r..=r {
+            acc += row[offset.clamp(0, w_max) as usize];
+        }
+        if ru < mid_end {
+            for x in 0..ru {
+                dst_row[x] = acc * inv_window;
+                acc -= row[0];
+                acc += row[(x + ru + 1).min(w - 1)];
+            }
+            for x in ru..mid_end {
+                dst_row[x] = acc * inv_window;
+                acc -= row[x - ru];
+                acc += row[x + ru + 1];
+            }
+            for x in mid_end..w {
+                dst_row[x] = acc * inv_window;
+                if (x as i64) < w_max {
+                    acc -= row[(x as i64 - r).clamp(0, w_max) as usize];
+                    acc += row[w - 1];
+                }
+            }
+        } else {
+            for x in 0..w {
+                dst_row[x] = acc * inv_window;
+                if (x as i64) < w_max {
+                    acc -= row[(x as i64 - r).clamp(0, w_max) as usize];
+                    acc += row[(x as i64 + r + 1).clamp(0, w_max) as usize];
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn box_blur_scalar_horiz_band_avx2(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    r: i64,
+    inv_window: f32,
+) {
+    use std::arch::x86_64::*;
+    let rows = src.len() / w;
+    let ru = r as usize;
+    let mid_end = w.saturating_sub(ru + 1);
+    if rows < 8 || ru + 8 > mid_end {
+        box_blur_scalar_horiz_band_scalar(src, dst, w, r, inv_window);
+        return;
+    }
+    let w_max = w as i64 - 1;
+    let v_inv = _mm256_set1_ps(inv_window);
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let row_blocks = rows / 8;
+
+    #[inline(always)]
+    unsafe fn load_col8(base: *const f32, w: usize, x: usize) -> __m256 {
+        _mm256_setr_ps(
+            *base.add(x),
+            *base.add(w + x),
+            *base.add(2 * w + x),
+            *base.add(3 * w + x),
+            *base.add(4 * w + x),
+            *base.add(5 * w + x),
+            *base.add(6 * w + x),
+            *base.add(7 * w + x),
+        )
+    }
+
+    #[inline(always)]
+    unsafe fn store_col8(base: *mut f32, w: usize, x: usize, v: __m256) {
+        let mut tmp = [0.0f32; 8];
+        _mm256_storeu_ps(tmp.as_mut_ptr(), v);
+        *base.add(x) = tmp[0];
+        *base.add(w + x) = tmp[1];
+        *base.add(2 * w + x) = tmp[2];
+        *base.add(3 * w + x) = tmp[3];
+        *base.add(4 * w + x) = tmp[4];
+        *base.add(5 * w + x) = tmp[5];
+        *base.add(6 * w + x) = tmp[6];
+        *base.add(7 * w + x) = tmp[7];
+    }
+
+    for rb in 0..row_blocks {
+        let sbase = sp.add(rb * 8 * w);
+        let dbase = dp.add(rb * 8 * w);
+        let mut acc = _mm256_setzero_ps();
+        for offset in -r..=r {
+            let sx = offset.clamp(0, w_max) as usize;
+            acc = _mm256_add_ps(acc, load_col8(sbase, w, sx));
+        }
+
+        let col0 = load_col8(sbase, w, 0);
+        for x in 0..ru {
+            store_col8(dbase, w, x, _mm256_mul_ps(acc, v_inv));
+            acc = _mm256_sub_ps(acc, col0);
+            acc = _mm256_add_ps(acc, load_col8(sbase, w, (x + ru + 1).min(w - 1)));
+        }
+
+        let mut x = ru;
+        while x + 8 <= mid_end {
+            let lv_x = x - ru;
+            let en_x = x + ru + 1;
+            let mut lv = [
+                _mm256_loadu_ps(sbase.add(lv_x)),
+                _mm256_loadu_ps(sbase.add(w + lv_x)),
+                _mm256_loadu_ps(sbase.add(2 * w + lv_x)),
+                _mm256_loadu_ps(sbase.add(3 * w + lv_x)),
+                _mm256_loadu_ps(sbase.add(4 * w + lv_x)),
+                _mm256_loadu_ps(sbase.add(5 * w + lv_x)),
+                _mm256_loadu_ps(sbase.add(6 * w + lv_x)),
+                _mm256_loadu_ps(sbase.add(7 * w + lv_x)),
+            ];
+            let mut en = [
+                _mm256_loadu_ps(sbase.add(en_x)),
+                _mm256_loadu_ps(sbase.add(w + en_x)),
+                _mm256_loadu_ps(sbase.add(2 * w + en_x)),
+                _mm256_loadu_ps(sbase.add(3 * w + en_x)),
+                _mm256_loadu_ps(sbase.add(4 * w + en_x)),
+                _mm256_loadu_ps(sbase.add(5 * w + en_x)),
+                _mm256_loadu_ps(sbase.add(6 * w + en_x)),
+                _mm256_loadu_ps(sbase.add(7 * w + en_x)),
+            ];
+            transpose8x8_ps(&mut lv);
+            transpose8x8_ps(&mut en);
+
+            let mut out = [_mm256_setzero_ps(); 8];
+            for j in 0..8 {
+                out[j] = _mm256_mul_ps(acc, v_inv);
+                acc = _mm256_sub_ps(acc, lv[j]);
+                acc = _mm256_add_ps(acc, en[j]);
+            }
+            transpose8x8_ps(&mut out);
+
+            _mm256_storeu_ps(dbase.add(x), out[0]);
+            _mm256_storeu_ps(dbase.add(w + x), out[1]);
+            _mm256_storeu_ps(dbase.add(2 * w + x), out[2]);
+            _mm256_storeu_ps(dbase.add(3 * w + x), out[3]);
+            _mm256_storeu_ps(dbase.add(4 * w + x), out[4]);
+            _mm256_storeu_ps(dbase.add(5 * w + x), out[5]);
+            _mm256_storeu_ps(dbase.add(6 * w + x), out[6]);
+            _mm256_storeu_ps(dbase.add(7 * w + x), out[7]);
+            x += 8;
+        }
+
+        while x < mid_end {
+            store_col8(dbase, w, x, _mm256_mul_ps(acc, v_inv));
+            acc = _mm256_sub_ps(acc, load_col8(sbase, w, x - ru));
+            acc = _mm256_add_ps(acc, load_col8(sbase, w, x + ru + 1));
+            x += 1;
+        }
+
+        let col_last = load_col8(sbase, w, w - 1);
+        for x in mid_end..w {
+            store_col8(dbase, w, x, _mm256_mul_ps(acc, v_inv));
+            if (x as i64) < w_max {
+                let lx = (x as i64 - r).clamp(0, w_max) as usize;
+                acc = _mm256_sub_ps(acc, load_col8(sbase, w, lx));
+                acc = _mm256_add_ps(acc, col_last);
+            }
+        }
+    }
+
+    let tail_rows_start = row_blocks * 8 * w;
+    if tail_rows_start < src.len() {
+        box_blur_scalar_horiz_band_scalar(
+            &src[tail_rows_start..],
+            &mut dst[tail_rows_start..],
+            w,
+            r,
+            inv_window,
+        );
+    }
+}
+
+/// 噪声估计 RGBA8 → `luma` + `anscombe` 提取行内核。
+#[inline]
+pub(crate) fn noise_sigma_extract_row(pixels: &[u8], luma: &mut [f32], anscombe: &mut [f32]) {
+    let n = luma.len().min(anscombe.len()).min(pixels.len() / 4);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            unsafe {
+                noise_sigma_extract_row_avx2(&pixels[..n * 4], &mut luma[..n], &mut anscombe[..n]);
+            }
+            return;
+        }
+    }
+    noise_sigma_extract_row_scalar(&pixels[..n * 4], &mut luma[..n], &mut anscombe[..n]);
+}
+
+fn noise_sigma_extract_row_scalar(pixels: &[u8], luma: &mut [f32], anscombe: &mut [f32]) {
+    let zero_ans = 2.0 * 0.375f32.sqrt();
+    for ((p, l), a) in pixels
+        .chunks_exact(4)
+        .zip(luma.iter_mut())
+        .zip(anscombe.iter_mut())
+    {
+        if p[3] != 0 {
+            let v = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+            *l = v;
+            *a = 2.0 * (v + 0.375).sqrt();
+        } else {
+            *l = 0.0;
+            *a = zero_ans;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn noise_sigma_extract_row_avx2(pixels: &[u8], luma: &mut [f32], anscombe: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let n = luma.len();
+    let chunks = n / 8;
+    let sp = pixels.as_ptr();
+    let lp = luma.as_mut_ptr();
+    let ap = anscombe.as_mut_ptr();
+    let v_mask = _mm256_set1_epi32(0xFF);
+    let v_lr = _mm256_set1_ps(0.299);
+    let v_lg = _mm256_set1_ps(0.587);
+    let v_lb = _mm256_set1_ps(0.114);
+    let v_c = _mm256_set1_ps(0.375);
+    let v_two = _mm256_set1_ps(2.0);
+    let v_zero = _mm256_setzero_ps();
+    let v_zero_i = _mm256_setzero_si256();
+
+    for ci in 0..chunks {
+        let px = _mm256_loadu_si256(sp.add(ci * 32) as *const __m256i);
+        let r = _mm256_cvtepi32_ps(_mm256_and_si256(px, v_mask));
+        let g = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32::<8>(px), v_mask));
+        let b = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32::<16>(px), v_mask));
+        let a_i = _mm256_srli_epi32::<24>(px);
+        let is_zero = _mm256_castsi256_ps(_mm256_cmpeq_epi32(a_i, v_zero_i));
+        let v_raw = _mm256_fmadd_ps(v_lb, b, _mm256_fmadd_ps(v_lg, g, _mm256_mul_ps(v_lr, r)));
+        let v = _mm256_blendv_ps(v_raw, v_zero, is_zero);
+        let ans = _mm256_mul_ps(v_two, _mm256_sqrt_ps(_mm256_add_ps(v, v_c)));
+        _mm256_storeu_ps(lp.add(ci * 8), v);
+        _mm256_storeu_ps(ap.add(ci * 8), ans);
+    }
+
+    let tail = chunks * 8;
+    if tail < n {
+        noise_sigma_extract_row_scalar(
+            &pixels[tail * 4..],
+            &mut luma[tail..],
+            &mut anscombe[tail..],
+        );
+    }
+}
+
+/// 噪声估计 3-tap 差分与亮度三点和行内核：`diff = a0 - 2*a1 + a2`, `slope_sum = l0 + l1 + l2`。
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn noise_sigma_diffs_slopes_row(
+    a0: &[f32],
+    a1: &[f32],
+    a2: &[f32],
+    l0: &[f32],
+    l1: &[f32],
+    l2: &[f32],
+    diffs: &mut [f32],
+    slope_sums: &mut [f32],
+) {
+    let n = diffs.len();
+    debug_assert_eq!(slope_sums.len(), n);
+    debug_assert!(a0.len() >= n && a1.len() >= n && a2.len() >= n);
+    debug_assert!(l0.len() >= n && l1.len() >= n && l2.len() >= n);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            unsafe {
+                noise_sigma_diffs_slopes_row_avx2(a0, a1, a2, l0, l1, l2, diffs, slope_sums);
+            }
+            return;
+        }
+    }
+    noise_sigma_diffs_slopes_row_scalar(a0, a1, a2, l0, l1, l2, diffs, slope_sums);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn noise_sigma_diffs_slopes_row_scalar(
+    a0: &[f32],
+    a1: &[f32],
+    a2: &[f32],
+    l0: &[f32],
+    l1: &[f32],
+    l2: &[f32],
+    diffs: &mut [f32],
+    slope_sums: &mut [f32],
+) {
+    for i in 0..diffs.len() {
+        diffs[i] = a0[i] - 2.0 * a1[i] + a2[i];
+        slope_sums[i] = l0[i] + l1[i] + l2[i];
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn noise_sigma_diffs_slopes_row_avx2(
+    a0: &[f32],
+    a1: &[f32],
+    a2: &[f32],
+    l0: &[f32],
+    l1: &[f32],
+    l2: &[f32],
+    diffs: &mut [f32],
+    slope_sums: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let n = diffs.len();
+    let chunks = n / 8;
+    let v_neg2 = _mm256_set1_ps(-2.0);
+    let pa0 = a0.as_ptr();
+    let pa1 = a1.as_ptr();
+    let pa2 = a2.as_ptr();
+    let pl0 = l0.as_ptr();
+    let pl1 = l1.as_ptr();
+    let pl2 = l2.as_ptr();
+    let pd = diffs.as_mut_ptr();
+    let ps = slope_sums.as_mut_ptr();
+
+    for ci in 0..chunks {
+        let off = ci * 8;
+        let va0 = _mm256_loadu_ps(pa0.add(off));
+        let va1 = _mm256_loadu_ps(pa1.add(off));
+        let va2 = _mm256_loadu_ps(pa2.add(off));
+        let d = _mm256_add_ps(_mm256_fmadd_ps(v_neg2, va1, va0), va2);
+        _mm256_storeu_ps(pd.add(off), d);
+
+        let vl0 = _mm256_loadu_ps(pl0.add(off));
+        let vl1 = _mm256_loadu_ps(pl1.add(off));
+        let vl2 = _mm256_loadu_ps(pl2.add(off));
+        let s = _mm256_add_ps(_mm256_add_ps(vl0, vl1), vl2);
+        _mm256_storeu_ps(ps.add(off), s);
+    }
+
+    let tail = chunks * 8;
+    if tail < n {
+        noise_sigma_diffs_slopes_row_scalar(
+            &a0[tail..],
+            &a1[tail..],
+            &a2[tail..],
+            &l0[tail..],
+            &l1[tail..],
+            &l2[tail..],
+            &mut diffs[tail..],
+            &mut slope_sums[tail..],
+        );
+    }
+}
+
+/// 原地 `data[i] = (data[i] - scalar).abs()`。
+#[inline]
+pub(crate) fn abs_sub_scalar_in_place(data: &mut [f32], scalar: f32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            unsafe {
+                abs_sub_scalar_in_place_avx2(data, scalar);
+            }
+            return;
+        }
+    }
+    for v in data.iter_mut() {
+        *v = (*v - scalar).abs();
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn abs_sub_scalar_in_place_avx2(data: &mut [f32], scalar: f32) {
+    use std::arch::x86_64::*;
+    let n = data.len();
+    let chunks = n / 8;
+    let dp = data.as_mut_ptr();
+    let v_s = _mm256_set1_ps(scalar);
+    let v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFF_FFFF_u32 as i32));
+    for ci in 0..chunks {
+        let p = dp.add(ci * 8);
+        let v = _mm256_loadu_ps(p);
+        let out = _mm256_and_ps(_mm256_sub_ps(v, v_s), v_abs);
+        _mm256_storeu_ps(p, out);
+    }
+    for v in &mut data[chunks * 8..] {
+        *v = (*v - scalar).abs();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9392,6 +9857,89 @@ mod tests {
             for (i, (a, b)) in got.iter().zip(exp.iter()).enumerate() {
                 assert!((a - b).abs() < 1e-5, "red_eye mismatch at {i}: {a} vs {b}");
             }
+        }
+    }
+
+    #[test]
+    fn batch15_kernels_match_scalar() {
+        // 1. box_blur_scalar_horiz_band_simd (bitwise exact!)
+        let (w, h) = (37usize, 19usize);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 17) % 101) as f32 * 0.01).collect();
+        for r in [1i64, 3, 7] {
+            let inv_w = 1.0 / (2 * r + 1) as f32;
+            let mut got = vec![0.0f32; w * h];
+            let mut exp = vec![0.0f32; w * h];
+            box_blur_scalar_horiz_band_simd(&src, &mut got, w, r, inv_w);
+            box_blur_scalar_horiz_band_scalar(&src, &mut exp, w, r, inv_w);
+            for (i, (a, b)) in got.iter().zip(exp.iter()).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "box_blur_horiz(r={r}) bitwise mismatch at {i}: {a} vs {b}"
+                );
+            }
+        }
+
+        // 2. noise_sigma_extract_row
+        let mut rgba = Vec::with_capacity(23 * 4);
+        for i in 0..23u8 {
+            rgba.extend_from_slice(&[
+                i.wrapping_mul(11),
+                i.wrapping_mul(23),
+                i.wrapping_mul(37),
+                if i % 6 == 0 { 0 } else { 255 },
+            ]);
+        }
+        let mut l_got = vec![0.0f32; 23];
+        let mut a_got = vec![0.0f32; 23];
+        let mut l_exp = vec![0.0f32; 23];
+        let mut a_exp = vec![0.0f32; 23];
+        noise_sigma_extract_row(&rgba, &mut l_got, &mut a_got);
+        noise_sigma_extract_row_scalar(&rgba, &mut l_exp, &mut a_exp);
+        for i in 0..23 {
+            assert!((l_got[i] - l_exp[i]).abs() < 1e-4, "luma mismatch at {i}");
+            assert!(
+                (a_got[i] - a_exp[i]).abs() < 1e-4,
+                "anscombe mismatch at {i}"
+            );
+        }
+
+        // 3. noise_sigma_diffs_slopes_row
+        let mut d_got = vec![0.0f32; 17];
+        let mut s_got = vec![0.0f32; 17];
+        let mut d_exp = vec![0.0f32; 17];
+        let mut s_exp = vec![0.0f32; 17];
+        noise_sigma_diffs_slopes_row(
+            &a_got[0..17],
+            &a_got[3..20],
+            &a_got[6..23],
+            &l_got[0..17],
+            &l_got[3..20],
+            &l_got[6..23],
+            &mut d_got,
+            &mut s_got,
+        );
+        noise_sigma_diffs_slopes_row_scalar(
+            &a_got[0..17],
+            &a_got[3..20],
+            &a_got[6..23],
+            &l_got[0..17],
+            &l_got[3..20],
+            &l_got[6..23],
+            &mut d_exp,
+            &mut s_exp,
+        );
+        for i in 0..17 {
+            assert!((d_got[i] - d_exp[i]).abs() < 1e-5, "diff mismatch at {i}");
+            assert!((s_got[i] - s_exp[i]).abs() < 1e-5, "slope mismatch at {i}");
+        }
+
+        // 4. abs_sub_scalar_in_place
+        let mut v_got = d_got.clone();
+        let mut v_exp: Vec<f32> = d_got.iter().map(|&x| (x - 0.123).abs()).collect();
+        abs_sub_scalar_in_place(&mut v_got, 0.123);
+        for (i, (a, b)) in v_got.iter().zip(v_exp.iter_mut()).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "abs_sub mismatch at {i}");
         }
     }
 }

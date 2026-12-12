@@ -2732,110 +2732,6 @@ fn geo_displacement_bound(
     (bound + cell + 1.0).ceil() as u32
 }
 
-fn box_blur_scalar_horiz_band(band: &mut [f32], w: usize, r: i64, inv_window: f32) {
-    let w_max = w as i64 - 1;
-    let ru = r as usize;
-    let mid_end = w.saturating_sub(ru + 1);
-    let rows = band.len() / w;
-    let mut row_buf = vec![0.0f32; w * 4];
-    let mut y = 0usize;
-    if ru < mid_end {
-        while y + 4 <= rows {
-            let b0 = y * w;
-            row_buf.copy_from_slice(&band[b0..b0 + w * 4]);
-            let (r0, rest) = row_buf.split_at(w);
-            let (r1, rest) = rest.split_at(w);
-            let (r2, r3) = rest.split_at(w);
-            let (d0, rest) = band[b0..b0 + w * 4].split_at_mut(w);
-            let (d1, rest) = rest.split_at_mut(w);
-            let (d2, d3) = rest.split_at_mut(w);
-            let mut a0 = r0[0] * (ru + 1) as f32;
-            let mut a1 = r1[0] * (ru + 1) as f32;
-            let mut a2 = r2[0] * (ru + 1) as f32;
-            let mut a3 = r3[0] * (ru + 1) as f32;
-            for x in 1..=ru {
-                a0 += r0[x];
-                a1 += r1[x];
-                a2 += r2[x];
-                a3 += r3[x];
-            }
-            for x in 0..ru {
-                d0[x] = a0 * inv_window;
-                d1[x] = a1 * inv_window;
-                d2[x] = a2 * inv_window;
-                d3[x] = a3 * inv_window;
-                let enter = x + ru + 1;
-                a0 = a0 - r0[0] + r0[enter];
-                a1 = a1 - r1[0] + r1[enter];
-                a2 = a2 - r2[0] + r2[enter];
-                a3 = a3 - r3[0] + r3[enter];
-            }
-            for x in ru..mid_end {
-                d0[x] = a0 * inv_window;
-                d1[x] = a1 * inv_window;
-                d2[x] = a2 * inv_window;
-                d3[x] = a3 * inv_window;
-                let leave = x - ru;
-                let enter = x + ru + 1;
-                a0 = a0 - r0[leave] + r0[enter];
-                a1 = a1 - r1[leave] + r1[enter];
-                a2 = a2 - r2[leave] + r2[enter];
-                a3 = a3 - r3[leave] + r3[enter];
-            }
-            let last = w - 1;
-            for x in mid_end..w {
-                d0[x] = a0 * inv_window;
-                d1[x] = a1 * inv_window;
-                d2[x] = a2 * inv_window;
-                d3[x] = a3 * inv_window;
-                if x < last {
-                    let leave = x - ru;
-                    a0 = a0 - r0[leave] + r0[last];
-                    a1 = a1 - r1[leave] + r1[last];
-                    a2 = a2 - r2[leave] + r2[last];
-                    a3 = a3 - r3[leave] + r3[last];
-                }
-            }
-            y += 4;
-        }
-    }
-    let row = &mut row_buf[..w];
-    for dst_row in band[y * w..].chunks_exact_mut(w) {
-        row.copy_from_slice(dst_row);
-        let mut acc = 0.0f32;
-        for offset in -r..=r {
-            acc += row[offset.clamp(0, w_max) as usize];
-        }
-        if ru < mid_end {
-            for x in 0..ru {
-                dst_row[x] = acc * inv_window;
-                acc -= row[0];
-                acc += row[(x + ru + 1).min(w - 1)];
-            }
-            for x in ru..mid_end {
-                dst_row[x] = acc * inv_window;
-                acc -= row[x - ru];
-                acc += row[x + ru + 1];
-            }
-            for x in mid_end..w {
-                dst_row[x] = acc * inv_window;
-                if (x as i64) < w_max {
-                    acc -= row[(x as i64 - r).clamp(0, w_max) as usize];
-                    acc += row[w - 1];
-                }
-            }
-        } else {
-            for x in 0..w {
-                dst_row[x] = acc * inv_window;
-                if (x as i64) < w_max {
-                    acc -= row[(x as i64 - r).clamp(0, w_max) as usize];
-                    acc += row[(x as i64 + r + 1).clamp(0, w_max) as usize];
-                }
-            }
-        }
-    }
-}
-
 fn box_blur_scalar_vert_band(
     out_band: &mut [f32],
     snapshot: &[f32],
@@ -2876,48 +2772,24 @@ fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_pa
         return;
     }
     let (w, h) = (w as usize, h as usize);
+    let n = w * h;
     let inv_window = 1.0 / (radius as usize * 2 + 1) as f32;
     let r = radius as i64;
 
     #[allow(unused_mut, unused_assignments)]
     let mut par_workers = 1usize;
     #[cfg(not(target_arch = "wasm32"))]
-    if allow_parallel && w * h >= crate::rows::PARALLEL_MIN_PIXELS {
+    if allow_parallel && n >= crate::rows::PARALLEL_MIN_PIXELS {
         par_workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
     }
 
-    // Horizontal pass: parallel row bands when allowed and large enough.
-    let mut horiz_done = false;
-    #[cfg(not(target_arch = "wasm32"))]
-    if par_workers > 1 {
-        let bands = crate::rows::split_bands(h as u32, par_workers);
-        if bands.len() > 1 {
-            let mut jobs: Vec<&mut [f32]> = Vec::with_capacity(bands.len());
-            let mut rest = &mut data[..w * h];
-            for &(_, band_rows) in &bands {
-                let (head, tail) = rest.split_at_mut(band_rows as usize * w);
-                jobs.push(head);
-                rest = tail;
-            }
-            std::thread::scope(|scope| {
-                for band in jobs {
-                    scope.spawn(move || box_blur_scalar_horiz_band(band, w, r, inv_window));
-                }
-            });
-            horiz_done = true;
-        }
-    }
-    if !horiz_done {
-        box_blur_scalar_horiz_band(&mut data[..w * h], w, r, inv_window);
-    }
-
-    // Vertical pass: row-major sliding accumulator driven by AVX2 row kernels (sequential cache access).
+    // Reuse thread-local scratch: horizontal pass writes data -> snapshot directly (zero full-frame copy),
+    // then vertical pass writes snapshot -> data.
     thread_local! {
         static SCALAR_VERT_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let mut snapshot_vec = SCALAR_VERT_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    snapshot_vec.clear();
-    snapshot_vec.extend_from_slice(&data[..w * h]);
+    snapshot_vec.resize(n, 0.0);
     struct ScalarVertGuard(Vec<f32>);
     impl Drop for ScalarVertGuard {
         fn drop(&mut self) {
@@ -2928,16 +2800,53 @@ fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_pa
             }
         }
     }
-    let snapshot_guard = ScalarVertGuard(snapshot_vec);
-    let snapshot: &[f32] = &snapshot_guard.0;
+    let mut snapshot_guard = ScalarVertGuard(snapshot_vec);
 
+    // Horizontal pass: 8-row AVX2 sliding window, data (read-only) -> snapshot.
+    let mut horiz_done = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    if par_workers > 1 {
+        let bands = crate::rows::split_bands(h as u32, par_workers);
+        if bands.len() > 1 {
+            let src_all = &data[..n];
+            let mut rest_dst = &mut snapshot_guard.0[..n];
+            let mut jobs: Vec<(&[f32], &mut [f32])> = Vec::with_capacity(bands.len());
+            for &(y0, band_rows) in &bands {
+                let count = band_rows as usize * w;
+                let s_off = y0 as usize * w;
+                let (head, tail) = rest_dst.split_at_mut(count);
+                jobs.push((&src_all[s_off..s_off + count], head));
+                rest_dst = tail;
+            }
+            std::thread::scope(|scope| {
+                for (s, d) in jobs {
+                    scope.spawn(move || {
+                        crate::simd::box_blur_scalar_horiz_band_simd(s, d, w, r, inv_window)
+                    });
+                }
+            });
+            horiz_done = true;
+        }
+    }
+    if !horiz_done {
+        crate::simd::box_blur_scalar_horiz_band_simd(
+            &data[..n],
+            &mut snapshot_guard.0[..n],
+            w,
+            r,
+            inv_window,
+        );
+    }
+
+    // Vertical pass: row-major sliding accumulator driven by AVX2 row kernels, snapshot -> data.
+    let snapshot: &[f32] = &snapshot_guard.0[..n];
     let mut vert_done = false;
     #[cfg(not(target_arch = "wasm32"))]
     if par_workers > 1 {
         let bands = crate::rows::split_bands(h as u32, par_workers);
         if bands.len() > 1 {
             let mut jobs: Vec<(usize, &mut [f32])> = Vec::with_capacity(bands.len());
-            let mut rest = &mut data[..w * h];
+            let mut rest = &mut data[..n];
             for &(y0, band_rows) in &bands {
                 let (head, tail) = rest.split_at_mut(band_rows as usize * w);
                 jobs.push((y0 as usize, head));
@@ -2954,7 +2863,7 @@ fn box_blur_scalar_inner(data: &mut [f32], w: u32, h: u32, radius: u32, allow_pa
         }
     }
     if !vert_done {
-        box_blur_scalar_vert_band(&mut data[..w * h], snapshot, w, h, 0, r, inv_window);
+        box_blur_scalar_vert_band(&mut data[..n], snapshot, w, h, 0, r, inv_window);
     }
 }
 
