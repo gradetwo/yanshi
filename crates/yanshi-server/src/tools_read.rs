@@ -707,6 +707,10 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let mut cell_strokes = vec![0u64; cols * rows];
     let mut cell_points = vec![0u64; cols * rows];
     let mut cell_ink = vec![0u64; cols * rows];
+    let mut touched_mark = vec![0u32; cols * rows];
+    let mut touched_list: Vec<usize> = Vec::with_capacity(64);
+    let mut stamp = 0u32;
+    let mut x_spans: Vec<(usize, usize, usize)> = Vec::new();
     let mut total_strokes = 0u64;
     let mut total_points = 0u64;
     let mut strokes_without_ink = 0u64;
@@ -772,27 +776,60 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             }
             Some((tile_box.x, tile_box.y, width, height, bytes))
         })();
-        let mut touched: BTreeSet<usize> = BTreeSet::new();
+        stamp = stamp.wrapping_add(1);
+        if stamp == 0 {
+            touched_mark.fill(0);
+            stamp = 1;
+        }
+        touched_list.clear();
         for (px, py) in &points {
             if let (Some(col), Some(row)) = (col_of(*px), row_of(*py)) {
                 let index = row * cols + col;
-                touched.insert(index);
+                if touched_mark[index] != stamp {
+                    touched_mark[index] = stamp;
+                    touched_list.push(index);
+                }
                 cell_points[index] += 1;
                 total_points += 1;
             }
         }
-        if let Some((tile_x, tile_y, tile_w, _, bytes)) = &tile {
-            for (index, pixel) in bytes.chunks_exact(4).enumerate() {
-                let alpha = u64::from(pixel[3]);
-                if alpha == 0 {
-                    continue;
+        if let Some((tile_x, tile_y, tile_w, tile_h, bytes)) = &tile {
+            x_spans.clear();
+            let mut tx = 0usize;
+            while tx < *tile_w {
+                if let Some(col) = col_of(*tile_x + tx as f64) {
+                    let x0 = tx;
+                    tx += 1;
+                    while tx < *tile_w && col_of(*tile_x + tx as f64) == Some(col) {
+                        tx += 1;
+                    }
+                    x_spans.push((x0, tx, col));
+                } else {
+                    tx += 1;
                 }
-                let gx = tile_x + (index % tile_w) as f64;
-                let gy = tile_y + (index / tile_w) as f64;
-                if let (Some(col), Some(row)) = (col_of(gx), row_of(gy)) {
-                    let cell = row * cols + col;
-                    touched.insert(cell);
-                    cell_ink[cell] += alpha;
+            }
+            if !x_spans.is_empty() {
+                let row_bytes = *tile_w * 4;
+                for ty in 0..*tile_h {
+                    let Some(row) = row_of(*tile_y + ty as f64) else {
+                        continue;
+                    };
+                    let row_base = row * cols;
+                    let px_row = &bytes[ty * row_bytes..(ty + 1) * row_bytes];
+                    for &(x0, x1, col) in &x_spans {
+                        let mut span_ink = 0u64;
+                        for pixel in px_row[x0 * 4..x1 * 4].chunks_exact(4) {
+                            span_ink += u64::from(pixel[3]);
+                        }
+                        if span_ink > 0 {
+                            let cell = row_base + col;
+                            cell_ink[cell] += span_ink;
+                            if touched_mark[cell] != stamp {
+                                touched_mark[cell] = stamp;
+                                touched_list.push(cell);
+                            }
+                        }
+                    }
                 }
             }
         } else if let Some(bbox) = atom.payload.get("region").and_then(Bbox::from_value) {
@@ -807,15 +844,19 @@ pub(super) fn read_stroke_heatmap(ctx: &mut ToolContext<'_>, args: &Value) -> Re
                         (region.y + region.h - cy).min(cell_size).max(0.0),
                     );
                     if bbox.intersects(&cell) {
-                        touched.insert(row * cols + col);
+                        let index = row * cols + col;
+                        if touched_mark[index] != stamp {
+                            touched_mark[index] = stamp;
+                            touched_list.push(index);
+                        }
                     }
                 }
             }
         }
-        if !touched.is_empty() {
+        if !touched_list.is_empty() {
             total_strokes += 1;
-            for index in &touched {
-                cell_strokes[*index] += 1;
+            for &index in &touched_list {
+                cell_strokes[index] += 1;
             }
             if tile.is_none() {
                 strokes_without_ink += 1;

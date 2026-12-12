@@ -436,11 +436,20 @@ pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let png = if format == "jpeg" {
         let mut rgb = Vec::with_capacity((target_w as usize) * (target_h as usize) * 3);
         for px in scaled.chunks_exact(4) {
-            let a = px[3] as u32;
-            let inv = 255 - a;
-            rgb.push(((px[0] as u32 * a + 255 * inv + 127) / 255) as u8);
-            rgb.push(((px[1] as u32 * a + 255 * inv + 127) / 255) as u8);
-            rgb.push(((px[2] as u32 * a + 255 * inv + 127) / 255) as u8);
+            let a = u32::from(px[3]);
+            if a == 255 {
+                rgb.extend_from_slice(&px[..3]);
+            } else if a == 0 {
+                rgb.extend_from_slice(&[255, 255, 255]);
+            } else {
+                let bg = 255 * (255 - a) + 127;
+                let r = u32::from(px[0]) * a + bg;
+                let g = u32::from(px[1]) * a + bg;
+                let b = u32::from(px[2]) * a + bg;
+                rgb.push(((r + 1 + (r >> 8)) >> 8) as u8);
+                rgb.push(((g + 1 + (g >> 8)) >> 8) as u8);
+                rgb.push(((b + 1 + (b >> 8)) >> 8) as u8);
+            }
         }
         let mut out = Vec::new();
         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
@@ -1035,15 +1044,6 @@ fn srgb_over_px_with_tables(
     ]
 }
 
-fn srgb_over_px(fg: [u8; 4], bg: [u8; 4]) -> [u8; 4] {
-    srgb_over_px_with_tables(
-        yanshi_render::color::srgb_decode_table(),
-        linear_to_srgb_u8_accel(),
-        fg,
-        bg,
-    )
-}
-
 fn composite_layer_into_below(
     below: &mut [[u8; 4]],
     canvas: (usize, usize),
@@ -1120,6 +1120,8 @@ fn assess_backdrop(
             Err(_) => return BackdropAssessment::Unavailable,
         };
     let (rx, ry) = (region.x as i64, region.y as i64);
+    let decode = yanshi_render::color::srgb_decode_table();
+    let accel = linear_to_srgb_u8_accel();
     let mut sum = [0.0f32; 3];
     let mut count = 0usize;
     let mut mins = [255u8; 3];
@@ -1137,10 +1139,15 @@ fn assess_backdrop(
             continue;
         }
         let fg = [rgba[src], rgba[src + 1], rgba[src + 2], rgba[src + 3]];
-        let px = srgb_over_px(fg, below[(y as usize) * canvas.0 + (x as usize)]);
+        let px = srgb_over_px_with_tables(
+            decode,
+            accel,
+            fg,
+            below[(y as usize) * canvas.0 + (x as usize)],
+        );
         count += 1;
         for ch in 0..3 {
-            sum[ch] += yanshi_render::color::srgb_to_linear(f32::from(px[ch]) / 255.0);
+            sum[ch] += decode[px[ch] as usize];
             mins[ch] = mins[ch].min(px[ch]);
             maxs[ch] = maxs[ch].max(px[ch]);
         }
