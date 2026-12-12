@@ -1869,7 +1869,6 @@ pub fn radial_blur(buffer: &mut Buffer, strength: f32, samples: u32, canvas: (f6
 
 /// 局部对比度（clarity）：大半径非锐化掩模，并按亮度做中间调加权。
 pub fn clarity(buffer: &mut Buffer, amount: f32, radius: u32) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let amount = amount.clamp(0.0, 2.0);
     if amount <= 0.0 {
         return;
@@ -1878,8 +1877,11 @@ pub fn clarity(buffer: &mut Buffer, amount: f32, radius: u32) {
         static CLARITY_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let mut scratch = CLARITY_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-    scratch.clear();
-    scratch.extend_from_slice(buffer.pixels());
+    let src_px = buffer.pixels();
+    if scratch.len() != src_px.len() {
+        scratch.resize(src_px.len(), 0.0);
+    }
+    scratch.copy_from_slice(src_px);
     let mut blurred = Buffer::from_f32_vec(
         buffer.origin().0,
         buffer.origin().1,
@@ -1894,16 +1896,7 @@ pub fn clarity(buffer: &mut Buffer, amount: f32, radius: u32) {
     let low_pixels = blurred.pixels();
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         let low_band = &low_pixels[y0 * row_len..y0 * row_len + band.len()];
-        for (dst, low) in band.chunks_exact_mut(4).zip(low_band.chunks_exact(4)) {
-            let alpha = dst[3];
-            let max_c = alpha.max(0.0);
-            let luma = (LUMA[0] * dst[0] + LUMA[1] * dst[1] + LUMA[2] * dst[2]).clamp(0.0, 1.0);
-            let centered = 2.0 * luma - 1.0;
-            let weight = amount * (1.0 - centered * centered).clamp(0.0, 1.0);
-            dst[0] = (dst[0] + weight * (dst[0] - low[0])).clamp(0.0, max_c);
-            dst[1] = (dst[1] + weight * (dst[1] - low[1])).clamp(0.0, max_c);
-            dst[2] = (dst[2] + weight * (dst[2] - low[2])).clamp(0.0, max_c);
-        }
+        crate::simd::clarity_blend_row(band, low_band, amount);
     });
     CLARITY_SCRATCH.with(|cell| *cell.borrow_mut() = blurred.into_pixels());
 }
@@ -2791,42 +2784,10 @@ fn box_blur_scalar(data: &mut [f32], w: u32, h: u32, radius: u32) {
     box_blur_scalar_inner(data, w, h, radius, true);
 }
 
-fn guided_filter_self(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32) {
-    guided_filter_self_blend(y, w, h, radius, epsilon, 1.0);
-}
-
-fn guided_filter_self_blend(y: &mut [f32], w: u32, h: u32, radius: u32, epsilon: f32, blend: f32) {
-    let n = (w as usize) * (h as usize);
-    // Lease 4 planes (mean_i, mean_ii, blur_s0, blur_s1) from a single thread-local buffer without
-    // clearing/zeroing on warm calls; worker threads receive pre-leased slices so they never OS-alloc.
-    thread_local! {
-        static GUIDED_FILTER_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let mut scratch = GUIDED_FILTER_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    if scratch.len() < n * 4 {
-        scratch.resize(n * 4, 0.0);
-    }
-    struct GuidedScratchGuard(Vec<f32>);
-    impl Drop for GuidedScratchGuard {
-        fn drop(&mut self) {
-            let v = std::mem::take(&mut self.0);
-            if v.capacity() <= 24 * 1024 * 1024 {
-                GUIDED_FILTER_SCRATCH.with(|c| *c.borrow_mut() = v);
-            }
-        }
-    }
-    let mut scratch_guard = GuidedScratchGuard(scratch);
-    let (planes, blur_pair) = scratch_guard.0[..n * 4].split_at_mut(n * 2);
-    let (mean_i, mean_ii) = planes.split_at_mut(n);
-    let (blur_s0, blur_s1) = blur_pair.split_at_mut(n);
-    guided_filter_self_blend_with_scratch(
-        y, mean_i, mean_ii, blur_s0, blur_s1, w, h, radius, epsilon, blend,
-    );
-}
-
+/// 计算自引导滤波的平滑线性系数 `(mean_a, mean_b)`，结果分别写回 `mean_ii`（即 `mean_a`）与 `mean_i`（即 `mean_b`）。
 #[allow(clippy::too_many_arguments)]
-fn guided_filter_self_blend_with_scratch(
-    y: &mut [f32],
+fn guided_filter_self_ab_with_scratch(
+    y: &[f32],
     mean_i: &mut [f32],
     mean_ii: &mut [f32],
     blur_s0: &mut [f32],
@@ -2835,8 +2796,7 @@ fn guided_filter_self_blend_with_scratch(
     h: u32,
     radius: u32,
     epsilon: f32,
-    blend: f32,
-) {
+) -> usize {
     let n = (w as usize) * (h as usize);
 
     #[allow(unused_mut, unused_assignments)]
@@ -2906,6 +2866,28 @@ fn guided_filter_self_blend_with_scratch(
         box_blur_scalar_with_scratch(a, blur_s0, w, h, radius, false);
         box_blur_scalar_with_scratch(b, blur_s0, w, h, radius, false);
     }
+    gf_workers
+}
+
+#[allow(clippy::too_many_arguments)]
+fn guided_filter_self_blend_with_scratch(
+    y: &mut [f32],
+    mean_i: &mut [f32],
+    mean_ii: &mut [f32],
+    blur_s0: &mut [f32],
+    blur_s1: &mut [f32],
+    w: u32,
+    h: u32,
+    radius: u32,
+    epsilon: f32,
+    blend: f32,
+) {
+    let n = (w as usize) * (h as usize);
+    let gf_workers = guided_filter_self_ab_with_scratch(
+        y, mean_i, mean_ii, blur_s0, blur_s1, w, h, radius, epsilon,
+    );
+    let a = mean_ii;
+    let b = mean_i;
 
     if gf_workers > 1 {
         let chunk = n.div_ceil(gf_workers);
@@ -3202,23 +3184,29 @@ fn guided_detail_adjust(
     }
     let (wu, hu) = (w as usize, h as usize);
     let n = wu * hu;
+    // 5 平面零 memset 缓冲池：(luma, mean_i/b, mean_ii/a, blur_s0, blur_s1)，
+    // 直接把导向滤波系数 (mean_a, mean_b) 融进最终应用核，省去 base 拷贝与 guided_apply 整帧写回。
     thread_local! {
         static GUIDED_DETAIL_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let mut scratch = GUIDED_DETAIL_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    scratch.resize(n * 2, 0.0);
+    if scratch.len() < n * 5 {
+        scratch.resize(n * 5, 0.0);
+    }
     struct GuidedDetailScratchGuard(Vec<f32>);
     impl Drop for GuidedDetailScratchGuard {
         fn drop(&mut self) {
-            let mut v = std::mem::take(&mut self.0);
-            if v.capacity() <= 16 * 1024 * 1024 {
-                v.clear();
+            let v = std::mem::take(&mut self.0);
+            if v.capacity() <= 30 * 1024 * 1024 {
                 GUIDED_DETAIL_SCRATCH.with(|c| *c.borrow_mut() = v);
             }
         }
     }
     let mut scratch_guard = GuidedDetailScratchGuard(scratch);
-    let (luma, base) = scratch_guard.0.split_at_mut(n);
+    let (luma, gf_planes) = scratch_guard.0[..n * 5].split_at_mut(n);
+    let (mean_pair, blur_pair) = gf_planes.split_at_mut(n * 2);
+    let (mean_i, mean_ii) = mean_pair.split_at_mut(n);
+    let (blur_s0, blur_s1) = blur_pair.split_at_mut(n);
 
     let extract_luma = |src: &[f32], dst: &mut [f32]| {
         crate::simd::extract_srgb_luma_row(src, dst);
@@ -3262,18 +3250,21 @@ fn guided_detail_adjust(
         extract_luma(buffer.pixels(), luma);
     }
 
-    base.copy_from_slice(luma);
-    guided_filter_self(base, w, h, radius, epsilon);
+    guided_filter_self_ab_with_scratch(
+        luma, mean_i, mean_ii, blur_s0, blur_s1, w, h, radius, epsilon,
+    );
 
     let luma_ref: &[f32] = luma;
-    let base_ref: &[f32] = base;
+    let mean_a_ref: &[f32] = mean_ii;
+    let mean_b_ref: &[f32] = mean_i;
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         let start = y0 * wu;
         let count = band.len() / 4;
-        crate::simd::guided_detail_apply_row(
+        crate::simd::guided_detail_apply_ab_row(
             band,
             &luma_ref[start..start + count],
-            &base_ref[start..start + count],
+            &mean_a_ref[start..start + count],
+            &mean_b_ref[start..start + count],
             amount,
             midtone_weighted,
         );
@@ -4686,20 +4677,7 @@ pub fn relief_with_height_source(
     }
     let src_px = buffer.pixels();
     let extract_heights = |px_band: &[f32], out_band: &mut [f32]| {
-        if is_alpha_height {
-            for (p, dst) in px_band.chunks_exact(4).zip(out_band.iter_mut()) {
-                let a = p[3];
-                *dst = if a > 0.0 { a.clamp(0.0, 1.0) } else { -1.0 };
-            }
-        } else {
-            for (p, dst) in px_band.chunks_exact(4).zip(out_band.iter_mut()) {
-                *dst = if p[3] > 0.0 {
-                    ((p[0] + p[1] + p[2]) * (1.0 / 3.0)).clamp(0.0, 1.0)
-                } else {
-                    -1.0
-                };
-            }
-        }
+        crate::simd::relief_extract_heights_row(px_band, out_band, is_alpha_height);
     };
     #[allow(unused_mut, unused_assignments)]
     let mut did_par = false;

@@ -122,29 +122,24 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
     if raw.len() < pixels * channels16 {
         return Err(PsdError::new("合成图数据不足（解压后）"));
     }
-    let mut rgba = vec![255u8; pixels * 4];
-    for index in 0..pixels {
-        let r = raw[index];
-        let g = if channels16 > 1 {
-            raw[pixels + index]
-        } else {
-            r
-        };
-        let b = if channels16 > 2 {
-            raw[pixels * 2 + index]
-        } else {
-            r
-        };
-        let a = if channels16 > 3 {
-            raw[pixels * 3 + index]
-        } else {
-            255
-        };
-        rgba[index * 4] = r;
-        rgba[index * 4 + 1] = g;
-        rgba[index * 4 + 2] = b;
-        rgba[index * 4 + 3] = a;
-    }
+    let r_plane = &raw[..pixels];
+    let g_plane = if channels16 > 1 {
+        &raw[pixels..pixels * 2]
+    } else {
+        r_plane
+    };
+    let b_plane = if channels16 > 2 {
+        &raw[pixels * 2..pixels * 3]
+    } else {
+        r_plane
+    };
+    let a_plane = if channels16 > 3 {
+        Some(&raw[pixels * 3..pixels * 4])
+    } else {
+        None
+    };
+    let mut rgba = vec![0u8; pixels * 4];
+    crate::simd::planar_rgba8_interleave(r_plane, g_plane, b_plane, a_plane, &mut rgba);
     Ok((width, height, rgba))
 }
 
@@ -167,7 +162,7 @@ fn packbits_row(row: &[u8], out: &mut Vec<u8>) -> Result<(), PsdError> {
                 .get(at)
                 .ok_or_else(|| PsdError::new("PackBits 重复段截断"))?;
             at += 1;
-            out.extend(core::iter::repeat_n(value, count as usize));
+            out.resize(out.len() + count as usize, value);
         }
     }
     Ok(())

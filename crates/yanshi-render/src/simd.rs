@@ -8282,132 +8282,6 @@ unsafe fn edge_detect_sobel_row_avx2(
     }
 }
 
-/// 导向细节增强（Clarity / Texture）最终缩放行内核。
-#[inline]
-pub(crate) fn guided_detail_apply_row(
-    pixels: &mut [f32],
-    luma: &[f32],
-    base: &[f32],
-    amount: f32,
-    midtone_weighted: bool,
-) {
-    debug_assert_eq!(pixels.len(), luma.len() * 4);
-    debug_assert_eq!(luma.len(), base.len());
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-            unsafe {
-                guided_detail_apply_row_avx2(pixels, luma, base, amount, midtone_weighted);
-            }
-            return;
-        }
-    }
-    guided_detail_apply_row_scalar(pixels, luma, base, amount, midtone_weighted);
-}
-
-fn guided_detail_apply_row_scalar(
-    pixels: &mut [f32],
-    luma: &[f32],
-    base: &[f32],
-    amount: f32,
-    midtone_weighted: bool,
-) {
-    for ((px, &l), &b) in pixels.chunks_exact_mut(4).zip(luma.iter()).zip(base.iter()) {
-        let alpha = px[3];
-        if alpha <= 0.0 || l <= 0.0 {
-            continue;
-        }
-        let weight = if midtone_weighted {
-            let centered = 2.0 * l.clamp(0.0, 1.0) - 1.0;
-            (1.0 - centered * centered).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let new_luma = l + amount * (l - b) * weight;
-        let scale = (new_luma / l).max(0.0);
-        if (scale - 1.0).abs() <= 1e-6 {
-            continue;
-        }
-        px[0] *= scale;
-        px[1] *= scale;
-        px[2] *= scale;
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-unsafe fn guided_detail_apply_row_avx2(
-    pixels: &mut [f32],
-    luma: &[f32],
-    base: &[f32],
-    amount: f32,
-    midtone_weighted: bool,
-) {
-    use std::arch::x86_64::*;
-    let n = luma.len();
-    let chunks = n / 8;
-    let pp = pixels.as_mut_ptr();
-    let lp = luma.as_ptr();
-    let bp = base.as_ptr();
-    let v_zero = _mm256_setzero_ps();
-    let v_one = _mm256_set1_ps(1.0);
-    let v_two = _mm256_set1_ps(2.0);
-    let v_amt = _mm256_set1_ps(amount);
-    let v_eps = _mm256_set1_ps(1e-6);
-    let v_abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFF_FFFF_u32 as i32));
-
-    for ci in 0..chunks {
-        let p = pp.add(ci * 32);
-        let (r, g, b, a) = load_soa8_avx2(p);
-        let l = _mm256_loadu_ps(lp.add(ci * 8));
-        let active = _mm256_and_ps(
-            _mm256_cmp_ps::<_CMP_GT_OQ>(a, v_zero),
-            _mm256_cmp_ps::<_CMP_GT_OQ>(l, v_zero),
-        );
-        if _mm256_movemask_ps(active) == 0 {
-            continue;
-        }
-        let bv = _mm256_loadu_ps(bp.add(ci * 8));
-        let weight = if midtone_weighted {
-            let cl = _mm256_min_ps(_mm256_max_ps(l, v_zero), v_one);
-            let centered = _mm256_fmsub_ps(v_two, cl, v_one);
-            _mm256_min_ps(
-                _mm256_max_ps(_mm256_fnmadd_ps(centered, centered, v_one), v_zero),
-                v_one,
-            )
-        } else {
-            v_one
-        };
-        let new_luma = _mm256_fmadd_ps(_mm256_mul_ps(v_amt, _mm256_sub_ps(l, bv)), weight, l);
-        let safe_l = _mm256_blendv_ps(v_one, l, active);
-        let scale = _mm256_max_ps(_mm256_div_ps(new_luma, safe_l), v_zero);
-        let diff = _mm256_and_ps(_mm256_sub_ps(scale, v_one), v_abs_mask);
-        let changed = _mm256_and_ps(active, _mm256_cmp_ps::<_CMP_GT_OQ>(diff, v_eps));
-        if _mm256_movemask_ps(changed) == 0 {
-            continue;
-        }
-        let s = _mm256_blendv_ps(v_one, scale, changed);
-        store_soa8_avx2(
-            p,
-            _mm256_mul_ps(r, s),
-            _mm256_mul_ps(g, s),
-            _mm256_mul_ps(b, s),
-            a,
-        );
-    }
-
-    let tail = chunks * 8;
-    if tail < n {
-        guided_detail_apply_row_scalar(
-            &mut pixels[tail * 4..],
-            &luma[tail..],
-            &base[tail..],
-            amount,
-            midtone_weighted,
-        );
-    }
-}
-
 /// 红眼消除行内核（绝大多数非红眼块直接零写入跳过）。
 #[inline]
 pub(crate) fn red_eye_row(pixels: &mut [f32], strength: f32, threshold: f32) {
@@ -10735,6 +10609,558 @@ unsafe fn unfilter_png_paeth4_row_ssse3(line: &mut [u8], previous: &[u8]) {
     }
 }
 
+/// Clarity 滤镜中间调加权混合行内核（`dst = (dst + weight * (dst - low)).clamp(0, max_c)`）。
+#[inline]
+pub(crate) fn clarity_blend_row(dst: &mut [f32], low: &[f32], amount: f32) {
+    debug_assert_eq!(dst.len(), low.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2 and FMA verified by runtime feature detection.
+            unsafe {
+                clarity_blend_row_avx2(dst, low, amount);
+            }
+            return;
+        }
+    }
+    clarity_blend_row_scalar(dst, low, amount);
+}
+
+fn clarity_blend_row_scalar(dst: &mut [f32], low: &[f32], amount: f32) {
+    for (d, l) in dst.chunks_exact_mut(4).zip(low.chunks_exact(4)) {
+        let max_c = d[3].max(0.0);
+        let luma = (0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2]).clamp(0.0, 1.0);
+        let centered = 2.0 * luma - 1.0;
+        let weight = amount * (1.0 - centered * centered).clamp(0.0, 1.0);
+        d[0] = (d[0] + weight * (d[0] - l[0])).clamp(0.0, max_c);
+        d[1] = (d[1] + weight * (d[1] - l[1])).clamp(0.0, max_c);
+        d[2] = (d[2] + weight * (d[2] - l[2])).clamp(0.0, max_c);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn clarity_blend_row_avx2(dst: &mut [f32], low: &[f32], amount: f32) {
+    use std::arch::x86_64::*;
+    let n_px = dst.len().min(low.len()) / 4;
+    let chunks = n_px / 8;
+    let dp = dst.as_mut_ptr();
+    let lp = low.as_ptr();
+
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_two = _mm256_set1_ps(2.0);
+    let v_amt = _mm256_set1_ps(amount);
+    let v_lr = _mm256_set1_ps(0.2126);
+    let v_lg = _mm256_set1_ps(0.7152);
+    let v_lb = _mm256_set1_ps(0.0722);
+
+    for ci in 0..chunks {
+        let off = ci * 32;
+        let (dr, dg, db, da) = load_soa8_avx2(dp.add(off));
+        let (lr, lg, lb, _) = load_soa8_avx2(lp.add(off));
+        let max_c = _mm256_max_ps(da, v_zero);
+        let luma_raw =
+            _mm256_fmadd_ps(v_lb, db, _mm256_fmadd_ps(v_lg, dg, _mm256_mul_ps(v_lr, dr)));
+        let luma = _mm256_min_ps(_mm256_max_ps(luma_raw, v_zero), v_one);
+        let centered = _mm256_fmsub_ps(v_two, luma, v_one);
+        let mid = _mm256_min_ps(
+            _mm256_max_ps(_mm256_fnmadd_ps(centered, centered, v_one), v_zero),
+            v_one,
+        );
+        let weight = _mm256_mul_ps(v_amt, mid);
+        let nr = _mm256_min_ps(
+            _mm256_max_ps(_mm256_fmadd_ps(weight, _mm256_sub_ps(dr, lr), dr), v_zero),
+            max_c,
+        );
+        let ng = _mm256_min_ps(
+            _mm256_max_ps(_mm256_fmadd_ps(weight, _mm256_sub_ps(dg, lg), dg), v_zero),
+            max_c,
+        );
+        let nb = _mm256_min_ps(
+            _mm256_max_ps(_mm256_fmadd_ps(weight, _mm256_sub_ps(db, lb), db), v_zero),
+            max_c,
+        );
+        store_soa8_avx2(dp.add(off), nr, ng, nb, da);
+    }
+
+    let tail = chunks * 8;
+    if tail < n_px {
+        clarity_blend_row_scalar(
+            &mut dst[tail * 4..n_px * 4],
+            &low[tail * 4..n_px * 4],
+            amount,
+        );
+    }
+}
+
+/// 融合导向滤波系数 `(mean_a, mean_b)` 的细节增强（Clarity / Texture）最终缩放行内核。
+#[inline]
+pub(crate) fn guided_detail_apply_ab_row(
+    pixels: &mut [f32],
+    luma: &[f32],
+    mean_a: &[f32],
+    mean_b: &[f32],
+    amount: f32,
+    midtone_weighted: bool,
+) {
+    debug_assert_eq!(pixels.len(), luma.len() * 4);
+    debug_assert_eq!(luma.len(), mean_a.len());
+    debug_assert_eq!(luma.len(), mean_b.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2 and FMA verified by runtime feature detection.
+            unsafe {
+                guided_detail_apply_ab_row_avx2(
+                    pixels,
+                    luma,
+                    mean_a,
+                    mean_b,
+                    amount,
+                    midtone_weighted,
+                );
+            }
+            return;
+        }
+    }
+    guided_detail_apply_ab_row_scalar(pixels, luma, mean_a, mean_b, amount, midtone_weighted);
+}
+
+fn guided_detail_apply_ab_row_scalar(
+    pixels: &mut [f32],
+    luma: &[f32],
+    mean_a: &[f32],
+    mean_b: &[f32],
+    amount: f32,
+    midtone_weighted: bool,
+) {
+    for (((px, &l), &ma), &mb) in pixels
+        .chunks_exact_mut(4)
+        .zip(luma.iter())
+        .zip(mean_a.iter())
+        .zip(mean_b.iter())
+    {
+        let alpha = px[3];
+        if alpha <= 0.0 || l <= 0.0 {
+            continue;
+        }
+        let b = ma * l + mb;
+        let weight = if midtone_weighted {
+            let centered = 2.0 * l.clamp(0.0, 1.0) - 1.0;
+            (1.0 - centered * centered).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let new_luma = l + amount * (l - b) * weight;
+        let scale = (new_luma / l).max(0.0);
+        if (scale - 1.0).abs() <= 1e-6 {
+            continue;
+        }
+        px[0] *= scale;
+        px[1] *= scale;
+        px[2] *= scale;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn guided_detail_apply_ab_row_avx2(
+    pixels: &mut [f32],
+    luma: &[f32],
+    mean_a: &[f32],
+    mean_b: &[f32],
+    amount: f32,
+    midtone_weighted: bool,
+) {
+    use std::arch::x86_64::*;
+    let n = luma.len();
+    let chunks = n / 8;
+    let pp = pixels.as_mut_ptr();
+    let lp = luma.as_ptr();
+    let ap = mean_a.as_ptr();
+    let bp = mean_b.as_ptr();
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_two = _mm256_set1_ps(2.0);
+    let v_amt = _mm256_set1_ps(amount);
+    let v_eps = _mm256_set1_ps(1e-6);
+    let v_abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFF_FFFF_u32 as i32));
+
+    for ci in 0..chunks {
+        let p = pp.add(ci * 32);
+        let (r, g, b, a) = load_soa8_avx2(p);
+        let l = _mm256_loadu_ps(lp.add(ci * 8));
+        let active = _mm256_and_ps(
+            _mm256_cmp_ps::<_CMP_GT_OQ>(a, v_zero),
+            _mm256_cmp_ps::<_CMP_GT_OQ>(l, v_zero),
+        );
+        if _mm256_movemask_ps(active) == 0 {
+            continue;
+        }
+        let ma = _mm256_loadu_ps(ap.add(ci * 8));
+        let mb = _mm256_loadu_ps(bp.add(ci * 8));
+        let bv = _mm256_fmadd_ps(ma, l, mb);
+        let weight = if midtone_weighted {
+            let cl = _mm256_min_ps(_mm256_max_ps(l, v_zero), v_one);
+            let centered = _mm256_fmsub_ps(v_two, cl, v_one);
+            _mm256_min_ps(
+                _mm256_max_ps(_mm256_fnmadd_ps(centered, centered, v_one), v_zero),
+                v_one,
+            )
+        } else {
+            v_one
+        };
+        let new_luma = _mm256_fmadd_ps(_mm256_mul_ps(v_amt, _mm256_sub_ps(l, bv)), weight, l);
+        let safe_l = _mm256_blendv_ps(v_one, l, active);
+        let scale = _mm256_max_ps(_mm256_div_ps(new_luma, safe_l), v_zero);
+        let diff = _mm256_and_ps(_mm256_sub_ps(scale, v_one), v_abs_mask);
+        let changed = _mm256_and_ps(active, _mm256_cmp_ps::<_CMP_GT_OQ>(diff, v_eps));
+        if _mm256_movemask_ps(changed) == 0 {
+            continue;
+        }
+        let s = _mm256_blendv_ps(v_one, scale, changed);
+        store_soa8_avx2(
+            p,
+            _mm256_mul_ps(r, s),
+            _mm256_mul_ps(g, s),
+            _mm256_mul_ps(b, s),
+            a,
+        );
+    }
+
+    let tail = chunks * 8;
+    if tail < n {
+        guided_detail_apply_ab_row_scalar(
+            &mut pixels[tail * 4..],
+            &luma[tail..],
+            &mean_a[tail..],
+            &mean_b[tail..],
+            amount,
+            midtone_weighted,
+        );
+    }
+}
+
+/// 浮雕高度图提取行内核（Alpha 或 RGB 均值，透明像素输出 `-1.0`）。
+#[inline]
+pub(crate) fn relief_extract_heights_row(src: &[f32], dst: &mut [f32], is_alpha_height: bool) {
+    debug_assert_eq!(src.len(), dst.len() * 4);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            unsafe {
+                relief_extract_heights_row_avx2(src, dst, is_alpha_height);
+            }
+            return;
+        }
+    }
+    relief_extract_heights_row_scalar(src, dst, is_alpha_height);
+}
+
+fn relief_extract_heights_row_scalar(src: &[f32], dst: &mut [f32], is_alpha_height: bool) {
+    if is_alpha_height {
+        for (p, out) in src.chunks_exact(4).zip(dst.iter_mut()) {
+            let a = p[3];
+            *out = if a > 0.0 { a.clamp(0.0, 1.0) } else { -1.0 };
+        }
+    } else {
+        for (p, out) in src.chunks_exact(4).zip(dst.iter_mut()) {
+            *out = if p[3] > 0.0 {
+                ((p[0] + p[1] + p[2]) * (1.0 / 3.0)).clamp(0.0, 1.0)
+            } else {
+                -1.0
+            };
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn relief_extract_heights_row_avx2(src: &[f32], dst: &mut [f32], is_alpha_height: bool) {
+    use std::arch::x86_64::*;
+    let n_px = (src.len() / 4).min(dst.len());
+    let chunks = n_px / 8;
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_neg1 = _mm256_set1_ps(-1.0);
+    let v_third = _mm256_set1_ps(1.0 / 3.0);
+
+    if is_alpha_height {
+        for ci in 0..chunks {
+            let (_, _, _, a) = load_soa8_avx2(sp.add(ci * 32));
+            let active = _mm256_cmp_ps::<_CMP_GT_OQ>(a, v_zero);
+            let clamped = _mm256_min_ps(_mm256_max_ps(a, v_zero), v_one);
+            let out = _mm256_blendv_ps(v_neg1, clamped, active);
+            _mm256_storeu_ps(dp.add(ci * 8), out);
+        }
+    } else {
+        for ci in 0..chunks {
+            let (r, g, b, a) = load_soa8_avx2(sp.add(ci * 32));
+            let active = _mm256_cmp_ps::<_CMP_GT_OQ>(a, v_zero);
+            let sum = _mm256_add_ps(_mm256_add_ps(r, g), b);
+            let avg = _mm256_mul_ps(sum, v_third);
+            let clamped = _mm256_min_ps(_mm256_max_ps(avg, v_zero), v_one);
+            let out = _mm256_blendv_ps(v_neg1, clamped, active);
+            _mm256_storeu_ps(dp.add(ci * 8), out);
+        }
+    }
+
+    let tail = chunks * 8;
+    if tail < n_px {
+        relief_extract_heights_row_scalar(
+            &src[tail * 4..n_px * 4],
+            &mut dst[tail..n_px],
+            is_alpha_height,
+        );
+    }
+}
+
+/// 逐位等价的 `f64` 前缀和差分转 `f32`（`dst[i] = ((hi[i] - lo[i]) * inv) as f32`）。
+#[inline]
+pub(crate) fn box_blur_diff_f64_to_f32(hi: &[f64], lo: &[f64], dst: &mut [f32], inv: f64) {
+    let n = hi.len().min(lo.len()).min(dst.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            unsafe {
+                box_blur_diff_f64_to_f32_avx2(&hi[..n], &lo[..n], &mut dst[..n], inv);
+            }
+            return;
+        }
+    }
+    for i in 0..n {
+        dst[i] = ((hi[i] - lo[i]) * inv) as f32;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn box_blur_diff_f64_to_f32_avx2(hi: &[f64], lo: &[f64], dst: &mut [f32], inv: f64) {
+    use std::arch::x86_64::*;
+    let n = dst.len();
+    let hp = hi.as_ptr();
+    let lp = lo.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let v_inv = _mm256_set1_pd(inv);
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let d0 = _mm256_mul_pd(
+            _mm256_sub_pd(_mm256_loadu_pd(hp.add(i)), _mm256_loadu_pd(lp.add(i))),
+            v_inv,
+        );
+        let d1 = _mm256_mul_pd(
+            _mm256_sub_pd(
+                _mm256_loadu_pd(hp.add(i + 4)),
+                _mm256_loadu_pd(lp.add(i + 4)),
+            ),
+            v_inv,
+        );
+        _mm_storeu_ps(dp.add(i), _mm256_cvtpd_ps(d0));
+        _mm_storeu_ps(dp.add(i + 4), _mm256_cvtpd_ps(d1));
+        i += 8;
+    }
+    while i + 4 <= n {
+        let d0 = _mm256_mul_pd(
+            _mm256_sub_pd(_mm256_loadu_pd(hp.add(i)), _mm256_loadu_pd(lp.add(i))),
+            v_inv,
+        );
+        _mm_storeu_ps(dp.add(i), _mm256_cvtpd_ps(d0));
+        i += 4;
+    }
+    while i < n {
+        *dp.add(i) = ((*hp.add(i) - *lp.add(i)) * inv) as f32;
+        i += 1;
+    }
+}
+
+/// 逐位等价的 `f64` 垂直前缀和累加（`cur[i] = prev[i] + f64::from(src[i])`）。
+#[inline]
+pub(crate) fn box_blur_vert_accum_f64(prev: &[f64], src: &[f32], cur: &mut [f64]) {
+    let n = prev.len().min(src.len()).min(cur.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            unsafe {
+                box_blur_vert_accum_f64_avx2(&prev[..n], &src[..n], &mut cur[..n]);
+            }
+            return;
+        }
+    }
+    for i in 0..n {
+        cur[i] = prev[i] + f64::from(src[i]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn box_blur_vert_accum_f64_avx2(prev: &[f64], src: &[f32], cur: &mut [f64]) {
+    use std::arch::x86_64::*;
+    let n = cur.len();
+    let pp = prev.as_ptr();
+    let sp = src.as_ptr();
+    let cp = cur.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let s0 = _mm256_cvtps_pd(_mm_loadu_ps(sp.add(i)));
+        let s1 = _mm256_cvtps_pd(_mm_loadu_ps(sp.add(i + 4)));
+        _mm256_storeu_pd(cp.add(i), _mm256_add_pd(_mm256_loadu_pd(pp.add(i)), s0));
+        _mm256_storeu_pd(
+            cp.add(i + 4),
+            _mm256_add_pd(_mm256_loadu_pd(pp.add(i + 4)), s1),
+        );
+        i += 8;
+    }
+    while i + 4 <= n {
+        let s0 = _mm256_cvtps_pd(_mm_loadu_ps(sp.add(i)));
+        _mm256_storeu_pd(cp.add(i), _mm256_add_pd(_mm256_loadu_pd(pp.add(i)), s0));
+        i += 4;
+    }
+    while i < n {
+        *cp.add(i) = *pp.add(i) + f64::from(*sp.add(i));
+        i += 1;
+    }
+}
+
+/// 平面 8-bit 通道交织为 RGBA8（`a = None` 时自动填充 `255`）。
+#[inline]
+pub(crate) fn planar_rgba8_interleave(
+    r: &[u8],
+    g: &[u8],
+    b: &[u8],
+    a: Option<&[u8]>,
+    dst: &mut [u8],
+) {
+    let n = r.len().min(g.len()).min(b.len()).min(dst.len() / 4);
+    let n = if let Some(alpha) = a {
+        n.min(alpha.len())
+    } else {
+        n
+    };
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("sse2") {
+            // SAFETY: SSE2 verified by runtime feature detection.
+            unsafe {
+                planar_rgba8_interleave_sse2(
+                    &r[..n],
+                    &g[..n],
+                    &b[..n],
+                    a.map(|s| &s[..n]),
+                    &mut dst[..n * 4],
+                );
+            }
+            return;
+        }
+    }
+    planar_rgba8_interleave_scalar(
+        &r[..n],
+        &g[..n],
+        &b[..n],
+        a.map(|s| &s[..n]),
+        &mut dst[..n * 4],
+    );
+}
+
+fn planar_rgba8_interleave_scalar(r: &[u8], g: &[u8], b: &[u8], a: Option<&[u8]>, dst: &mut [u8]) {
+    if let Some(alpha) = a {
+        for i in 0..r.len() {
+            let o = i * 4;
+            dst[o] = r[i];
+            dst[o + 1] = g[i];
+            dst[o + 2] = b[i];
+            dst[o + 3] = alpha[i];
+        }
+    } else {
+        for i in 0..r.len() {
+            let o = i * 4;
+            dst[o] = r[i];
+            dst[o + 1] = g[i];
+            dst[o + 2] = b[i];
+            dst[o + 3] = 255;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn planar_rgba8_interleave_sse2(
+    r: &[u8],
+    g: &[u8],
+    b: &[u8],
+    a: Option<&[u8]>,
+    dst: &mut [u8],
+) {
+    use std::arch::x86_64::*;
+    let n = r.len();
+    let rp = r.as_ptr();
+    let gp = g.as_ptr();
+    let bp = b.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0usize;
+
+    if let Some(alpha) = a {
+        let ap = alpha.as_ptr();
+        while i + 16 <= n {
+            let vr = _mm_loadu_si128(rp.add(i) as *const __m128i);
+            let vg = _mm_loadu_si128(gp.add(i) as *const __m128i);
+            let vb = _mm_loadu_si128(bp.add(i) as *const __m128i);
+            let va = _mm_loadu_si128(ap.add(i) as *const __m128i);
+            let rg_lo = _mm_unpacklo_epi8(vr, vg);
+            let rg_hi = _mm_unpackhi_epi8(vr, vg);
+            let ba_lo = _mm_unpacklo_epi8(vb, va);
+            let ba_hi = _mm_unpackhi_epi8(vb, va);
+            let out0 = _mm_unpacklo_epi16(rg_lo, ba_lo);
+            let out1 = _mm_unpackhi_epi16(rg_lo, ba_lo);
+            let out2 = _mm_unpacklo_epi16(rg_hi, ba_hi);
+            let out3 = _mm_unpackhi_epi16(rg_hi, ba_hi);
+            let d = dp.add(i * 4);
+            _mm_storeu_si128(d as *mut __m128i, out0);
+            _mm_storeu_si128(d.add(16) as *mut __m128i, out1);
+            _mm_storeu_si128(d.add(32) as *mut __m128i, out2);
+            _mm_storeu_si128(d.add(48) as *mut __m128i, out3);
+            i += 16;
+        }
+    } else {
+        let va = _mm_set1_epi8(-1i8);
+        while i + 16 <= n {
+            let vr = _mm_loadu_si128(rp.add(i) as *const __m128i);
+            let vg = _mm_loadu_si128(gp.add(i) as *const __m128i);
+            let vb = _mm_loadu_si128(bp.add(i) as *const __m128i);
+            let rg_lo = _mm_unpacklo_epi8(vr, vg);
+            let rg_hi = _mm_unpackhi_epi8(vr, vg);
+            let ba_lo = _mm_unpacklo_epi8(vb, va);
+            let ba_hi = _mm_unpackhi_epi8(vb, va);
+            let out0 = _mm_unpacklo_epi16(rg_lo, ba_lo);
+            let out1 = _mm_unpackhi_epi16(rg_lo, ba_lo);
+            let out2 = _mm_unpacklo_epi16(rg_hi, ba_hi);
+            let out3 = _mm_unpackhi_epi16(rg_hi, ba_hi);
+            let d = dp.add(i * 4);
+            _mm_storeu_si128(d as *mut __m128i, out0);
+            _mm_storeu_si128(d.add(16) as *mut __m128i, out1);
+            _mm_storeu_si128(d.add(32) as *mut __m128i, out2);
+            _mm_storeu_si128(d.add(48) as *mut __m128i, out3);
+            i += 16;
+        }
+    }
+
+    if i < n {
+        planar_rgba8_interleave_scalar(
+            &r[i..],
+            &g[i..],
+            &b[i..],
+            a.map(|s| &s[i..]),
+            &mut dst[i * 4..],
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11744,26 +12170,6 @@ mod tests {
             }
         }
 
-        // 6. guided_detail_apply_row
-        {
-            let luma: Vec<f32> = (0..23)
-                .map(|i| if i == 3 { 0.0 } else { (i as f32 + 1.0) / 24.0 })
-                .collect();
-            let base: Vec<f32> = luma.iter().map(|&v| v * 0.85 + 0.05).collect();
-            for mw in [false, true] {
-                let mut got = sample.clone();
-                let mut exp = sample.clone();
-                guided_detail_apply_row(&mut got, &luma, &base, 0.6, mw);
-                guided_detail_apply_row_scalar(&mut exp, &luma, &base, 0.6, mw);
-                for (i, (a, b)) in got.iter().zip(exp.iter()).enumerate() {
-                    assert!(
-                        (a - b).abs() < 1e-5,
-                        "guided_detail(mw={mw}) mismatch at {i}: {a} vs {b}"
-                    );
-                }
-            }
-        }
-
         // 8. red_eye_row
         {
             let mut got = sample.clone();
@@ -12153,5 +12559,110 @@ mod tests {
         unfilter_png_paeth4_row(&mut paeth_simd, &prev);
         unfilter_png_paeth4_row_scalar(&mut paeth_ref, &prev);
         assert_eq!(paeth_simd, paeth_ref);
+    }
+
+    #[test]
+    fn batch19_kernels_match_scalar() {
+        let n = 37usize;
+        let mut src = vec![0.0f32; n * 4];
+        let mut low = vec![0.0f32; n * 4];
+        for i in 0..n {
+            src[i * 4] = (i as f32 * 0.031) % 1.0;
+            src[i * 4 + 1] = (i as f32 * 0.057 + 0.1) % 1.0;
+            src[i * 4 + 2] = (i as f32 * 0.073 + 0.2) % 1.0;
+            src[i * 4 + 3] = if i % 7 == 0 {
+                0.0
+            } else if i % 5 == 0 {
+                0.6
+            } else {
+                1.0
+            };
+            low[i * 4] = (i as f32 * 0.023 + 0.05) % 1.0;
+            low[i * 4 + 1] = (i as f32 * 0.041 + 0.15) % 1.0;
+            low[i * 4 + 2] = (i as f32 * 0.061 + 0.25) % 1.0;
+            low[i * 4 + 3] = src[i * 4 + 3];
+        }
+
+        // clarity_blend_row
+        let mut c_simd = src.clone();
+        let mut c_ref = src.clone();
+        clarity_blend_row(&mut c_simd, &low, 0.75);
+        clarity_blend_row_scalar(&mut c_ref, &low, 0.75);
+        for (a, b) in c_simd.iter().zip(c_ref.iter()) {
+            assert!((a - b).abs() < 1e-5, "clarity mismatch: {a} vs {b}");
+        }
+
+        // guided_detail_apply_ab_row (both midtone_weighted modes)
+        let luma: Vec<f32> = (0..n)
+            .map(|i| {
+                if i % 7 == 0 {
+                    0.0
+                } else {
+                    (i as f32 + 1.0) / (n as f32 + 2.0)
+                }
+            })
+            .collect();
+        let mean_a: Vec<f32> = (0..n).map(|i| 0.4 + (i as f32 * 0.013) % 0.5).collect();
+        let mean_b: Vec<f32> = (0..n).map(|i| 0.05 + (i as f32 * 0.017) % 0.2).collect();
+        for mw in [false, true] {
+            let mut g_simd = src.clone();
+            let mut g_ref = src.clone();
+            guided_detail_apply_ab_row(&mut g_simd, &luma, &mean_a, &mean_b, 0.6, mw);
+            guided_detail_apply_ab_row_scalar(&mut g_ref, &luma, &mean_a, &mean_b, 0.6, mw);
+            for (a, b) in g_simd.iter().zip(g_ref.iter()) {
+                assert!(
+                    (a - b).abs() < 1e-5,
+                    "guided_detail_ab (mw={mw}) mismatch: {a} vs {b}"
+                );
+            }
+        }
+
+        // relief_extract_heights_row (both modes)
+        for is_alpha in [false, true] {
+            let mut r_simd = vec![0.0f32; n];
+            let mut r_ref = vec![0.0f32; n];
+            relief_extract_heights_row(&src, &mut r_simd, is_alpha);
+            relief_extract_heights_row_scalar(&src, &mut r_ref, is_alpha);
+            for (a, b) in r_simd.iter().zip(r_ref.iter()) {
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "relief_extract (alpha={is_alpha}) mismatch: {a} vs {b}"
+                );
+            }
+        }
+
+        // box_blur_diff_f64_to_f32 & box_blur_vert_accum_f64 (bit-exact)
+        let hi: Vec<f64> = (0..n).map(|i| (i as f64 + 3.0) * 1.37).collect();
+        let lo: Vec<f64> = (0..n).map(|i| (i as f64) * 0.91).collect();
+        let inv = 1.0 / 41.0;
+        let mut diff_simd = vec![0.0f32; n];
+        let mut diff_ref = vec![0.0f32; n];
+        box_blur_diff_f64_to_f32(&hi, &lo, &mut diff_simd, inv);
+        for i in 0..n {
+            diff_ref[i] = ((hi[i] - lo[i]) * inv) as f32;
+        }
+        assert_eq!(diff_simd, diff_ref);
+
+        let src_f32: Vec<f32> = (0..n).map(|i| (i as f32) * 0.125).collect();
+        let mut acc_simd = vec![0.0f64; n];
+        let mut acc_ref = vec![0.0f64; n];
+        box_blur_vert_accum_f64(&lo, &src_f32, &mut acc_simd);
+        for i in 0..n {
+            acc_ref[i] = lo[i] + f64::from(src_f32[i]);
+        }
+        assert_eq!(acc_simd, acc_ref);
+
+        // planar_rgba8_interleave (with and without alpha)
+        let pr: Vec<u8> = (0..n).map(|i| (i * 7) as u8).collect();
+        let pg: Vec<u8> = (0..n).map(|i| (i * 13 + 3) as u8).collect();
+        let pb: Vec<u8> = (0..n).map(|i| (i * 29 + 11) as u8).collect();
+        let pa: Vec<u8> = (0..n).map(|i| (i * 41 + 5) as u8).collect();
+        for alpha in [Some(pa.as_slice()), None] {
+            let mut p_simd = vec![0u8; n * 4];
+            let mut p_ref = vec![0u8; n * 4];
+            planar_rgba8_interleave(&pr, &pg, &pb, alpha, &mut p_simd);
+            planar_rgba8_interleave_scalar(&pr, &pg, &pb, alpha, &mut p_ref);
+            assert_eq!(p_simd, p_ref);
+        }
     }
 }
