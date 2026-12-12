@@ -25,6 +25,7 @@ fn fs_rebuild_byte(low_linear: f32, high_byte: u8) -> u8 {
     (srgb_encode_extended(out).clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+#[cfg(test)]
 fn fs_hf_nearest_table() -> &'static [u8; 65536] {
     static TABLE: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -42,6 +43,7 @@ fn fs_hf_nearest_table() -> &'static [u8; 65536] {
     })
 }
 
+#[cfg(test)]
 fn fs_rebuild_table() -> &'static [u8; 65536] {
     static TABLE: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -56,6 +58,7 @@ fn fs_rebuild_table() -> &'static [u8; 65536] {
     })
 }
 
+#[cfg(test)]
 fn fs_check_rebuild_table() -> &'static [u8; 65536] {
     static TABLE: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -73,6 +76,92 @@ fn fs_check_rebuild_table() -> &'static [u8; 65536] {
             }
         }
         table
+    })
+}
+
+struct FsTables {
+    best_high: [u8; 65536],
+    check_diff: [u8; 65536],
+}
+
+const U8_DIV_255: [f32; 256] = {
+    let mut t = [0.0f32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = i as f32 / 255.0;
+        i += 1;
+    }
+    t
+};
+
+fn fs_tables() -> &'static FsTables {
+    static TABLES: std::sync::OnceLock<FsTables> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut decode = [0.0f32; 256];
+        for (i, slot) in decode.iter_mut().enumerate() {
+            *slot = srgb_decode_extended(i as f32 / 255.0);
+        }
+        let mut rebuild = vec![0u8; 65536];
+        for low in 0..256usize {
+            let low_linear = decode[low];
+            for candidate in 0..256usize {
+                rebuild[(low << 8) | candidate] = fs_rebuild_byte(low_linear, candidate as u8);
+            }
+        }
+        let mut check_rebuild = vec![0u8; 65536];
+        for high in 0..256usize {
+            let decoded_high = decode[high];
+            let source_premul = [decoded_high, decoded_high, decoded_high, 1.0];
+            for low in 0..256usize {
+                let decoded_low = decode[low];
+                let backdrop_premul = [decoded_low, decoded_low, decoded_low, 1.0];
+                let out = blend_pixel(BlendMode::LinearLight, source_premul, backdrop_premul);
+                let straight = if out[3] > 0.0 { out[0] / out[3] } else { 0.0 };
+                check_rebuild[(high << 8) | low] =
+                    (srgb_encode_extended(straight).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+        let mut best_high = [0u8; 65536];
+        let mut check_diff = [0u8; 65536];
+        for src in 0..256usize {
+            let input = decode[src];
+            for low in 0..256usize {
+                let hf = (input - decode[low]) / 2.0 + 0.5;
+                let nearest = (srgb_encode_extended(hf).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let nearest_error =
+                    (rebuild[(low << 8) | nearest as usize] as i32 - src as i32).unsigned_abs();
+                let best = if nearest_error <= 2 {
+                    nearest
+                } else {
+                    let mut best_byte = nearest;
+                    let mut best_error = nearest_error;
+                    for candidate in nearest.saturating_sub(2)..=nearest.saturating_add(2) {
+                        if candidate == nearest {
+                            continue;
+                        }
+                        let error = (rebuild[(low << 8) | candidate as usize] as i32 - src as i32)
+                            .unsigned_abs();
+                        if error < best_error
+                            || (error == best_error
+                                && (candidate as i32 - nearest as i32).abs()
+                                    < (best_byte as i32 - nearest as i32).abs())
+                        {
+                            best_byte = candidate;
+                            best_error = error;
+                        }
+                    }
+                    best_byte
+                };
+                let idx = (src << 8) | low;
+                best_high[idx] = best;
+                let rebuilt = check_rebuild[((best as usize) << 8) | low];
+                check_diff[idx] = (rebuilt as i32 - src as i32).unsigned_abs() as u8;
+            }
+        }
+        FsTables {
+            best_high,
+            check_diff,
+        }
     })
 }
 
@@ -106,72 +195,51 @@ pub(super) fn fs_bake(source: &[u8], width: u32, height: u32, sigma: f32) -> Res
     let blur_start = std::time::Instant::now();
     let low = gaussian_blur_rgba8(source, width, height, sigma);
     let blur_ms = blur_start.elapsed().as_secs_f64() * 1000.0;
-    let nearest_table = fs_hf_nearest_table();
-    let rebuild_table = fs_rebuild_table();
+    let tables = fs_tables();
+    let best_high = &tables.best_high;
+    let check_diff = &tables.check_diff;
     let hf_start = std::time::Instant::now();
     let mut high = vec![0u8; count * 4];
-    for index in 0..count {
-        let base = index * 4;
-        for channel in 0..3 {
-            let src_byte = source[base + channel];
-            let low_byte = low[base + channel];
-            let nearest = nearest_table[((src_byte as usize) << 8) | low_byte as usize];
-            let nearest_error = (rebuild_table[((low_byte as usize) << 8) | nearest as usize]
-                as i32
-                - src_byte as i32)
-                .unsigned_abs();
-            if nearest_error <= 2 {
-                high[base + channel] = nearest;
-            } else {
-                let mut best_byte = nearest;
-                let mut best_error = nearest_error;
-                for candidate in nearest.saturating_sub(2)..=nearest.saturating_add(2) {
-                    if candidate == nearest {
-                        continue;
-                    }
-                    let error = (rebuild_table[((low_byte as usize) << 8) | candidate as usize]
-                        as i32
-                        - src_byte as i32)
-                        .unsigned_abs();
-                    if error < best_error
-                        || (error == best_error
-                            && (candidate as i32 - nearest as i32).abs()
-                                < (best_byte as i32 - nearest as i32).abs())
-                    {
-                        best_byte = candidate;
-                        best_error = error;
-                    }
-                }
-                high[base + channel] = best_byte;
-            }
-        }
-        high[base + 3] = source[base + 3];
+    for ((s_px, l_px), h_px) in source
+        .chunks_exact(4)
+        .zip(low.chunks_exact(4))
+        .zip(high.chunks_exact_mut(4))
+    {
+        h_px[0] = best_high[((s_px[0] as usize) << 8) | l_px[0] as usize];
+        h_px[1] = best_high[((s_px[1] as usize) << 8) | l_px[1] as usize];
+        h_px[2] = best_high[((s_px[2] as usize) << 8) | l_px[2] as usize];
+        h_px[3] = s_px[3];
     }
     let hf_ms = hf_start.elapsed().as_secs_f64() * 1000.0;
-    let check_table = fs_check_rebuild_table();
     let check_start = std::time::Instant::now();
-    let mut max_error = 0.0f32;
-    let mut bright_max_error = 0.0f32;
+    let mut max_diff = 0u8;
+    let mut bright_max_diff = 0u8;
     let mut sum_error = 0.0f32;
     let mut counted = 0usize;
-    for index in 0..count {
-        let base = index * 4;
-        if source[base + 3] != 255 || low[base + 3] != 255 {
+    for (s_px, l_px) in source.chunks_exact(4).zip(low.chunks_exact(4)) {
+        if s_px[3] != 255 || l_px[3] != 255 {
             continue;
         }
-        for channel in 0..3 {
-            let rebuilt =
-                check_table[((high[base + channel] as usize) << 8) | low[base + channel] as usize];
-            let error =
-                (rebuilt as i32 - source[base + channel] as i32).unsigned_abs() as f32 / 255.0;
-            max_error = max_error.max(error);
-            if source[base + channel] >= 128 {
-                bright_max_error = bright_max_error.max(error);
-            }
-            sum_error += error;
-            counted += 1;
+        let d0 = check_diff[((s_px[0] as usize) << 8) | l_px[0] as usize];
+        let d1 = check_diff[((s_px[1] as usize) << 8) | l_px[1] as usize];
+        let d2 = check_diff[((s_px[2] as usize) << 8) | l_px[2] as usize];
+        max_diff = max_diff.max(d0).max(d1).max(d2);
+        if s_px[0] >= 128 && d0 > bright_max_diff {
+            bright_max_diff = d0;
         }
+        if s_px[1] >= 128 && d1 > bright_max_diff {
+            bright_max_diff = d1;
+        }
+        if s_px[2] >= 128 && d2 > bright_max_diff {
+            bright_max_diff = d2;
+        }
+        sum_error += U8_DIV_255[d0 as usize];
+        sum_error += U8_DIV_255[d1 as usize];
+        sum_error += U8_DIV_255[d2 as usize];
+        counted += 3;
     }
+    let max_error = U8_DIV_255[max_diff as usize];
+    let bright_max_error = U8_DIV_255[bright_max_diff as usize];
     let check_ms = check_start.elapsed().as_secs_f64() * 1000.0;
     if counted == 0 {
         return Err(crate::tools::err_detail!(

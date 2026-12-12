@@ -678,6 +678,7 @@ fn srgb_luma(r: u8, g: u8, b: u8) -> f32 {
     (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.0
 }
 
+#[cfg(test)]
 fn luminance_window(luma: f32, low: f32, high: f32, smoothness: f32) -> f32 {
     let s = smoothness.clamp(0.0, (high - low) / 2.0);
     if s <= 0.0 {
@@ -692,6 +693,7 @@ fn luminance_window(luma: f32, low: f32, high: f32, smoothness: f32) -> f32 {
     (up * down).clamp(0.0, 1.0)
 }
 
+#[cfg(test)]
 fn rgb_hue_sat(r: u8, g: u8, b: u8) -> (f32, f32) {
     let (r, g, b) = (
         f32::from(r) / 255.0,
@@ -715,6 +717,7 @@ fn rgb_hue_sat(r: u8, g: u8, b: u8) -> (f32, f32) {
     (hue.rem_euclid(360.0), sat)
 }
 
+#[cfg(test)]
 fn hue_window(hue: f32, sat: f32, center: f32, width: f32, smoothness: f32) -> f32 {
     if sat < 0.1 {
         return 0.0;
@@ -742,28 +745,114 @@ fn bake_range_grid(
     invert: bool,
 ) -> Vec<u8> {
     let mut grid = vec![0u8; width * height];
-    for (index, pixel) in rgba.chunks_exact(4).enumerate() {
-        let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
-        if a == 0 {
-            continue;
-        }
-        let coverage = match range {
-            RangeBake::Luminance {
-                low,
-                high,
-                smoothness,
-            } => luminance_window(srgb_luma(r, g, b), *low, *high, *smoothness),
-            RangeBake::Color {
-                hue,
-                width,
-                smoothness,
-            } => {
-                let (h, s) = rgb_hue_sat(r, g, b);
-                hue_window(h, s, *hue, *width, *smoothness)
+    let out_zero = if invert { 255u8 } else { 0u8 };
+    let out_one = if invert { 0u8 } else { 255u8 };
+    match *range {
+        RangeBake::Luminance {
+            low,
+            high,
+            smoothness,
+        } => {
+            let s = smoothness.clamp(0.0, (high - low) / 2.0);
+            if s <= 0.0 {
+                for (dst, pixel) in grid.iter_mut().zip(rgba.chunks_exact(4)) {
+                    if pixel[3] == 0 {
+                        continue;
+                    }
+                    let luma = srgb_luma(pixel[0], pixel[1], pixel[2]);
+                    *dst = if (low..=high).contains(&luma) {
+                        out_one
+                    } else {
+                        out_zero
+                    };
+                }
+            } else {
+                let lo_edge = low - s;
+                let lo_end = low + s;
+                let hi_edge = high - s;
+                let hi_end = high + s;
+                let two_s = 2.0 * s;
+                for (dst, pixel) in grid.iter_mut().zip(rgba.chunks_exact(4)) {
+                    if pixel[3] == 0 {
+                        continue;
+                    }
+                    let luma = srgb_luma(pixel[0], pixel[1], pixel[2]);
+                    if luma <= lo_edge || luma >= hi_end {
+                        *dst = out_zero;
+                    } else if luma >= lo_end && luma <= hi_edge {
+                        *dst = out_one;
+                    } else {
+                        let up = smoothstep01((luma - lo_edge) / two_s);
+                        let down = 1.0 - smoothstep01((luma - hi_edge) / two_s);
+                        let coverage = (up * down).clamp(0.0, 1.0);
+                        let value = if invert { 1.0 - coverage } else { coverage };
+                        *dst = (value * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
             }
-        };
-        let value = if invert { 1.0 - coverage } else { coverage };
-        grid[index] = (value * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        RangeBake::Color {
+            hue: center,
+            width: band_width,
+            smoothness,
+        } => {
+            let half = band_width / 2.0;
+            let inner = half * (1.0 - smoothness.clamp(0.0, 1.0));
+            let span = half - inner;
+            let u8_f32: [f32; 256] = std::array::from_fn(|i| i as f32 / 255.0);
+            for (dst, pixel) in grid.iter_mut().zip(rgba.chunks_exact(4)) {
+                if pixel[3] == 0 {
+                    continue;
+                }
+                let (r_u, g_u, b_u) = (pixel[0], pixel[1], pixel[2]);
+                let max_u = r_u.max(g_u).max(b_u);
+                let min_u = r_u.min(g_u).min(b_u);
+                if max_u == min_u {
+                    *dst = out_zero;
+                    continue;
+                }
+                let max_f = u8_f32[max_u as usize];
+                let delta = max_f - u8_f32[min_u as usize];
+                if delta / max_f < 0.1 {
+                    *dst = out_zero;
+                    continue;
+                }
+                let r = u8_f32[r_u as usize];
+                let g = u8_f32[g_u as usize];
+                let b = u8_f32[b_u as usize];
+                let raw_hue = if max_u == r_u {
+                    let mut h = (g - b) / delta;
+                    if h < 0.0 {
+                        h += 6.0;
+                    }
+                    60.0 * h
+                } else if max_u == g_u {
+                    60.0 * ((b - r) / delta + 2.0)
+                } else {
+                    60.0 * ((r - g) / delta + 4.0)
+                };
+                let hue = if raw_hue >= 360.0 {
+                    raw_hue - 360.0
+                } else if raw_hue < 0.0 {
+                    raw_hue + 360.0
+                } else {
+                    raw_hue
+                };
+                let mut d = (hue - center).abs();
+                if d > 180.0 {
+                    d = 360.0 - d;
+                }
+                if d <= inner {
+                    *dst = out_one;
+                } else if d >= half {
+                    *dst = out_zero;
+                } else {
+                    let coverage = 1.0 - smoothstep01((d - inner) / span);
+                    let value = if invert { 1.0 - coverage } else { coverage };
+                    *dst = (value * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
     }
     grid
 }

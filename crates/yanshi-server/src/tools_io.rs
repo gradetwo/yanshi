@@ -950,24 +950,98 @@ fn svg_image_node(rx: i64, ry: i64, w: u32, h: u32, rgba: &[u8]) -> Option<SvgNo
     })
 }
 
-fn srgb_over_px(fg: [u8; 4], bg: [u8; 4]) -> [u8; 4] {
+const LINEAR_TO_SRGB_ACCEL_BINS: usize = 4096;
+
+#[inline]
+fn linear_to_srgb_u8_exact(v: f32) -> u8 {
+    (yanshi_render::color::linear_to_srgb(v) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// Exact monotonic acceleration table for `linear_to_srgb_u8_exact`:
+/// bucket `b` stores `>= 0` when every `f32` mapping to `b` rounds to the exact
+/// same `u8`, and `-1` only on the ~6% of buckets straddling a `k + 0.5` boundary.
+fn linear_to_srgb_u8_accel() -> &'static [i16; LINEAR_TO_SRGB_ACCEL_BINS] {
+    static LUT: std::sync::OnceLock<[i16; LINEAR_TO_SRGB_ACCEL_BINS]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        const SCALE: f64 = (LINEAR_TO_SRGB_ACCEL_BINS - 1) as f64;
+        std::array::from_fn(|b| {
+            let lo_f = (b as f64 / SCALE) as f32;
+            let x_min = if b == 0 {
+                0.0
+            } else {
+                f32::from_bits(lo_f.to_bits().saturating_sub(1))
+            };
+            let hi_f = (((b + 1).min(LINEAR_TO_SRGB_ACCEL_BINS - 1)) as f64 / SCALE) as f32;
+            let x_max = if b + 1 >= LINEAR_TO_SRGB_ACCEL_BINS {
+                1.0
+            } else {
+                f32::from_bits(hi_f.to_bits() + 1)
+            };
+            let v_lo = linear_to_srgb_u8_exact(x_min);
+            let v_hi = linear_to_srgb_u8_exact(x_max);
+            if v_lo == v_hi {
+                i16::from(v_lo)
+            } else {
+                -1
+            }
+        })
+    })
+}
+
+#[inline]
+fn linear_to_srgb_u8_fast_exact(accel: &[i16; LINEAR_TO_SRGB_ACCEL_BINS], v: f32) -> u8 {
+    if v <= 0.0 {
+        return 0;
+    }
+    if v >= 1.0 {
+        return 255;
+    }
+    let b = (v * (LINEAR_TO_SRGB_ACCEL_BINS - 1) as f32) as usize;
+    let entry = accel[b.min(LINEAR_TO_SRGB_ACCEL_BINS - 1)];
+    if entry >= 0 {
+        entry as u8
+    } else {
+        linear_to_srgb_u8_exact(v)
+    }
+}
+
+#[inline]
+fn srgb_over_px_with_tables(
+    decode: &[f32; 256],
+    accel: &[i16; LINEAR_TO_SRGB_ACCEL_BINS],
+    fg: [u8; 4],
+    bg: [u8; 4],
+) -> [u8; 4] {
+    if fg[3] == 255 {
+        return fg;
+    }
     let fa = f32::from(fg[3]) / 255.0;
     let ba = f32::from(bg[3]) / 255.0;
-    let out_a = fa + ba * (1.0 - fa);
+    let inv_fa = 1.0 - fa;
+    let out_a = fa + ba * inv_fa;
     if out_a <= 1e-6 {
         return [0, 0, 0, 0];
     }
-    let mut out = [0u8; 4];
-    for ch in 0..3 {
-        let f = yanshi_render::color::srgb_to_linear(f32::from(fg[ch]) / 255.0) * fa;
-        let b = yanshi_render::color::srgb_to_linear(f32::from(bg[ch]) / 255.0) * (1.0 - fa);
-        let mixed = (f + b) / out_a;
-        out[ch] = (yanshi_render::color::linear_to_srgb(mixed) * 255.0)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-    }
-    out[3] = (out_a * 255.0).round() as u8;
-    out
+    let r = (decode[fg[0] as usize] * fa + decode[bg[0] as usize] * inv_fa) / out_a;
+    let g = (decode[fg[1] as usize] * fa + decode[bg[1] as usize] * inv_fa) / out_a;
+    let b = (decode[fg[2] as usize] * fa + decode[bg[2] as usize] * inv_fa) / out_a;
+    [
+        linear_to_srgb_u8_fast_exact(accel, r),
+        linear_to_srgb_u8_fast_exact(accel, g),
+        linear_to_srgb_u8_fast_exact(accel, b),
+        (out_a * 255.0).round() as u8,
+    ]
+}
+
+fn srgb_over_px(fg: [u8; 4], bg: [u8; 4]) -> [u8; 4] {
+    srgb_over_px_with_tables(
+        yanshi_render::color::srgb_decode_table(),
+        linear_to_srgb_u8_accel(),
+        fg,
+        bg,
+    )
 }
 
 fn composite_layer_into_below(
@@ -979,27 +1053,41 @@ fn composite_layer_into_below(
     rgba: &[u8],
     opacity: f32,
 ) {
-    for row in 0..img_h {
-        let dy = origin.1 + row as i64;
-        if dy < 0 || dy >= canvas.1 as i64 {
-            continue;
-        }
-        for col in 0..img_w {
-            let dx = origin.0 + col as i64;
-            if dx < 0 || dx >= canvas.0 as i64 {
-                continue;
-            }
-            let src = (row * img_w + col) * 4;
+    if img_w == 0 || img_h == 0 || canvas.0 == 0 || canvas.1 == 0 {
+        return;
+    }
+    let row_start = (-origin.1).max(0) as usize;
+    let row_end = img_h.min((canvas.1 as i64 - origin.1).max(0) as usize);
+    let col_start = (-origin.0).max(0) as usize;
+    let col_end = img_w.min((canvas.0 as i64 - origin.0).max(0) as usize);
+    if row_start >= row_end || col_start >= col_end {
+        return;
+    }
+    let decode = yanshi_render::color::srgb_decode_table();
+    let accel = linear_to_srgb_u8_accel();
+    let opacity_lut: [u8; 256] =
+        std::array::from_fn(|a| (a as f32 * opacity).round().clamp(0.0, 255.0) as u8);
+    for row in row_start..row_end {
+        let dy = (origin.1 + row as i64) as usize;
+        let dst_row = dy * canvas.0;
+        let src_row = row * img_w;
+        for col in col_start..col_end {
+            let src = (src_row + col) * 4;
             if src + 4 > rgba.len() {
                 return;
             }
-            let mut fg = [rgba[src], rgba[src + 1], rgba[src + 2], rgba[src + 3]];
-            if fg[3] == 0 {
+            let raw_a = rgba[src + 3];
+            if raw_a == 0 {
                 continue;
             }
-            fg[3] = (f32::from(fg[3]) * opacity).round().clamp(0.0, 255.0) as u8;
-            let idx = dy as usize * canvas.0 + dx as usize;
-            below[idx] = srgb_over_px(fg, below[idx]);
+            let fg = [
+                rgba[src],
+                rgba[src + 1],
+                rgba[src + 2],
+                opacity_lut[raw_a as usize],
+            ];
+            let idx = dst_row + (origin.0 + col as i64) as usize;
+            below[idx] = srgb_over_px_with_tables(decode, accel, fg, below[idx]);
         }
     }
 }
