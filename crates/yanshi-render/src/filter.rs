@@ -878,36 +878,10 @@ pub fn color_lut(buffer: &mut Buffer, size: u32, table: &[f32]) {
     if size < 2 || table.len() != size * size * size * 3 {
         return;
     }
-    let scale = (size - 1) as f32;
-    let max_lo = size - 2;
-    let y_stride = size * 3;
-    let z_stride = size * size * 3;
-    for_each_straight_color(buffer, |color| {
-        *color = lut_sample_fast(table, scale, max_lo, y_stride, z_stride, *color);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::color_lut_row(band, table, size);
     });
-}
-
-#[inline(always)]
-fn lut_sample_fast(
-    table: &[f32],
-    scale: f32,
-    max_lo: usize,
-    y_stride: usize,
-    z_stride: usize,
-    color: [f32; 3],
-) -> [f32; 3] {
-    let pr = color[0].clamp(0.0, 1.0) * scale;
-    let pg = color[1].clamp(0.0, 1.0) * scale;
-    let pb = color[2].clamp(0.0, 1.0) * scale;
-    let r0 = (pr as usize).min(max_lo);
-    let g0 = (pg as usize).min(max_lo);
-    let b0 = (pb as usize).min(max_lo);
-    let fr = pr - r0 as f32;
-    let fg = pg - g0 as f32;
-    let fb = pb - b0 as f32;
-
-    let i000 = b0 * z_stride + g0 * y_stride + r0 * 3;
-    crate::simd::lut_trilinear_sample(table, i000, y_stride, z_stride, fr, fg, fb)
 }
 
 /// 亮度/对比度（**期 3 A1：显示空间枢轴口径，原地替换旧线性口径**）。
@@ -915,38 +889,9 @@ pub fn brightness_contrast(buffer: &mut Buffer, brightness: f32, contrast: f32) 
     if brightness == 0.0 && contrast == 1.0 {
         return;
     }
-    let b_shift = brightness * 0.5 - 0.5;
-    let map_exact = |v: f32| -> f32 {
-        let d = crate::color::srgb_encode_extended(v);
-        let shifted = (d + b_shift) * contrast + 0.5;
-        crate::color::srgb_decode_extended(shifted)
-    };
-    let lut: [f32; SRGB_ENCODE_LUT_SIZE] =
-        std::array::from_fn(|i| map_exact(i as f32 * (1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32)));
-    let map_ch = |v: f32| -> f32 {
-        if (0.0..=1.0).contains(&v) {
-            eval_lut_4097(&lut, v)
-        } else {
-            map_exact(v)
-        }
-    };
-    for_each_straight_color(buffer, |c| {
-        let lum_in = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let [r_out, g_out, b_out] = if (0.0..=1.0).contains(&c[0])
-            && (0.0..=1.0).contains(&c[1])
-            && (0.0..=1.0).contains(&c[2])
-        {
-            crate::simd::eval_lut_4097_rgb(&lut, *c)
-        } else {
-            [map_ch(c[0]), map_ch(c[1]), map_ch(c[2])]
-        };
-        if lum_in > 0.0 {
-            let lum_out = 0.2126 * r_out + 0.7152 * g_out + 0.0722 * b_out;
-            let ratio = (lum_out / lum_in).max(0.0);
-            *c = [c[0] * ratio, c[1] * ratio, c[2] * ratio];
-        } else {
-            *c = [r_out, g_out, b_out];
-        }
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::brightness_contrast_row(band, brightness, contrast);
     });
 }
 
@@ -1221,17 +1166,9 @@ pub fn hsl(buffer: &mut Buffer, hue_degrees: f32, saturation: f32, lightness: f3
     if hue_shift == 0.0 && saturation == 1.0 && lightness == 0.0 {
         return;
     }
-    for_each_straight_color(buffer, |color| {
-        let (h, s, l) = hsl_decompose(color);
-        let l_out = (l + lightness).clamp(0.0, 1.0);
-        if s == 0.0 || saturation == 0.0 {
-            *color = [l_out, l_out, l_out];
-            return;
-        }
-        let mut h = h + hue_shift;
-        h -= h.floor();
-        let s_out = (s * saturation).clamp(0.0, 1.0);
-        *color = hsl_compose(h, s_out, l_out);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::hsl_row(band, hue_shift, saturation, lightness);
     });
 }
 
@@ -1289,47 +1226,25 @@ pub fn hsl_with_ranges(
     let hue_shift = hue_degrees.clamp(-360.0, 360.0) / 360.0;
     let saturation = saturation.clamp(0.0, 8.0);
     let lightness = lightness.clamp(-1.0, 1.0);
-    let clamped: [(f32, f32, f32); 8] = std::array::from_fn(|i| {
-        (
+    let clamped: [[f32; 3]; 8] = std::array::from_fn(|i| {
+        [
             ranges[i].hue.clamp(-180.0, 180.0) * (1.0 / 360.0),
             ranges[i].saturation.clamp(-100.0, 100.0) * 0.01,
             ranges[i].lightness.clamp(-100.0, 100.0) * 0.01,
-        )
+        ]
     });
     if hue_shift == 0.0
         && saturation == 1.0
         && lightness == 0.0
         && clamped
             .iter()
-            .all(|&(dh, ds, dl)| dh == 0.0 && ds == 0.0 && dl == 0.0)
+            .all(|&[dh, ds, dl]| dh == 0.0 && ds == 0.0 && dl == 0.0)
     {
         return;
     }
-    for_each_straight_color(buffer, |color| {
-        let enc = crate::simd::srgb_encode_rgb_fast(*color);
-        let (h, s, l) = hsl_decompose(&enc);
-        let (lo, hi, w1) = hsl_range_pair_bounded((h * 360.0).clamp(0.0, 359.99997));
-        let w0 = 1.0 - w1;
-        let c0 = clamped[lo];
-        let c1 = clamped[hi];
-        let range_hue_turn = w0 * c0.0 + w1 * c1.0;
-        let range_sat_delta = w0 * c0.1 + w1 * c1.1;
-        let range_light = w0 * c0.2 + w1 * c1.2;
-        if hue_shift == 0.0
-            && saturation == 1.0
-            && lightness == 0.0
-            && range_hue_turn == 0.0
-            && range_sat_delta == 0.0
-            && range_light == 0.0
-        {
-            return;
-        }
-        let mut h_new = h + hue_shift + range_hue_turn;
-        h_new -= h_new.floor();
-        let s_new = (s * saturation * (1.0 + range_sat_delta)).clamp(0.0, 1.0);
-        let l_new = (l + lightness + range_light).clamp(0.0, 1.0);
-        let composed = hsl_compose(h_new, s_new, l_new);
-        *color = crate::simd::srgb_decode_rgb_fast(composed);
+    let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+    parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
+        crate::simd::hsl_with_ranges_row(band, hue_shift, saturation, lightness, &clamped);
     });
 }
 
@@ -3410,41 +3325,8 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     let (cb, cr) = cb_cr.split_at_mut(n);
 
     // Fused RGBA -> √Linear -> YCbCr encode (eliminates r, g, b, alpha intermediate buffers).
-    const INV_0886: f32 = 0.5 / 0.886;
-    const INV_0701: f32 = 0.5 / 0.701;
     let encode_chunk = |src: &[f32], y_dst: &mut [f32], cb_dst: &mut [f32], cr_dst: &mut [f32]| {
-        for (((pix, yo), cbo), cro) in src
-            .chunks_exact(4)
-            .zip(y_dst.iter_mut())
-            .zip(cb_dst.iter_mut())
-            .zip(cr_dst.iter_mut())
-        {
-            let a = pix[3];
-            if a > 0.0 {
-                let (r, g, b) = if a == 1.0 {
-                    (
-                        pix[0].max(0.0).sqrt(),
-                        pix[1].max(0.0).sqrt(),
-                        pix[2].max(0.0).sqrt(),
-                    )
-                } else {
-                    let inv_a = 1.0 / a;
-                    (
-                        (pix[0] * inv_a).max(0.0).sqrt(),
-                        (pix[1] * inv_a).max(0.0).sqrt(),
-                        (pix[2] * inv_a).max(0.0).sqrt(),
-                    )
-                };
-                let yy = 0.299 * r + 0.587 * g + 0.114 * b;
-                *yo = yy;
-                *cbo = (b - yy) * INV_0886 + 0.5;
-                *cro = (r - yy) * INV_0701 + 0.5;
-            } else {
-                *yo = 0.0;
-                *cbo = 0.5;
-                *cro = 0.5;
-            }
-        }
+        crate::simd::denoise_rgba_to_ycbcr_row(src, y_dst, cb_dst, cr_dst);
     };
 
     #[allow(unused_mut, unused_assignments)]
@@ -3504,12 +3386,12 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     if n >= crate::rows::PARALLEL_MIN_PIXELS && crate::render::workers(None) > 1 {
         std::thread::scope(|scope| {
             let h_cb = if chroma_r > 0 {
-                Some(scope.spawn(|| box_blur_scalar(cb, w, h, chroma_r)))
+                Some(scope.spawn(|| box_blur_scalar_inner(cb, w, h, chroma_r, false)))
             } else {
                 None
             };
             let h_cr = if chroma_r > 0 {
-                Some(scope.spawn(|| box_blur_scalar(cr, w, h, chroma_r)))
+                Some(scope.spawn(|| box_blur_scalar_inner(cr, w, h, chroma_r, false)))
             } else {
                 None
             };
@@ -3541,25 +3423,13 @@ pub fn denoise(buffer: &mut Buffer, luminance: f32, detail: f32, color: f32) {
     let cr_ref: &[f32] = &*cr;
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         let start = y0 * wu;
-        for (i, px) in band.chunks_exact_mut(4).enumerate() {
-            let idx = start + i;
-            let yy = y_ref[idx];
-            let cbd = cb_ref[idx] - 0.5;
-            let crd = cr_ref[idx] - 0.5;
-            let rr = (yy + 1.402 * crd).max(0.0);
-            let gg = (yy - 0.344136 * cbd - 0.714136 * crd).max(0.0);
-            let bb = (yy + 1.772 * cbd).max(0.0);
-            let a = px[3];
-            if a == 1.0 {
-                px[0] = (rr * rr).min(1.0);
-                px[1] = (gg * gg).min(1.0);
-                px[2] = (bb * bb).min(1.0);
-            } else {
-                px[0] = (rr * rr * a).clamp(0.0, a);
-                px[1] = (gg * gg * a).clamp(0.0, a);
-                px[2] = (bb * bb * a).clamp(0.0, a);
-            }
-        }
+        let len = band.len() / 4;
+        crate::simd::denoise_ycbcr_to_rgba_row(
+            &y_ref[start..start + len],
+            &cb_ref[start..start + len],
+            &cr_ref[start..start + len],
+            band,
+        );
     });
 }
 
