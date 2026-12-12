@@ -1837,39 +1837,13 @@ pub fn radial_blur(buffer: &mut Buffer, strength: f32, samples: u32, canvas: (f6
     let origin = buffer.bbox();
     let cx = (canvas.0 * 0.5 - origin.x) as f32;
     let cy = (canvas.1 * 0.5 - origin.y) as f32;
-    let max_x = (w - 1) as f32;
-    let max_y = (h - 1) as f32;
     let inv_n = 1.0 / samples as f32;
     let step_t = inv_n * strength;
-    let max_t = ((samples - 1) as f32) * step_t;
     let row_len = w * 4;
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
             let fy = (y0 + ry) as f32;
-            let dy = fy - cy;
-            let dy_step = dy * step_t;
-            let end_y = fy - dy * max_t;
-            let y_safe = end_y >= 0.0 && end_y <= max_y;
-            for (x, p) in row.chunks_exact_mut(4).enumerate() {
-                let fx = x as f32;
-                let dx = fx - cx;
-                let dx_step = dx * step_t;
-                let end_x = fx - dx * max_t;
-                let out = crate::simd::radial_blur_pixel(
-                    src,
-                    row_len,
-                    fx + 0.5,
-                    fy + 0.5,
-                    dx_step,
-                    dy_step,
-                    samples,
-                    inv_n,
-                    y_safe && end_x >= 0.0 && end_x <= max_x,
-                    max_x + 0.5,
-                    max_y + 0.5,
-                );
-                p.copy_from_slice(&out);
-            }
+            crate::simd::radial_blur_row(row, src, w, h, fy, cx, cy, samples, step_t, inv_n);
         }
     });
 }
@@ -2286,56 +2260,6 @@ fn sample_catmull_rom_slice(pixels: &[f32], w: usize, h: usize, x: f32, y: f32) 
     out
 }
 
-#[inline]
-fn sample_catmull_rom_channel(
-    pixels: &[f32],
-    w: usize,
-    h: usize,
-    x: f32,
-    y: f32,
-    ch: usize,
-) -> f32 {
-    let xi = x.floor() as i64;
-    let yi = y.floor() as i64;
-    let (wx, wy) = (
-        catmull_weights(x - xi as f32),
-        catmull_weights(y - yi as f32),
-    );
-    let row_len = w * 4;
-    if xi >= 1 && xi + 2 < w as i64 && yi >= 1 && yi + 2 < h as i64 {
-        let base_x = (xi as usize - 1) * 4 + ch;
-        let y0 = (yi as usize - 1) * row_len + base_x;
-        return crate::simd::sample_catmull_rom_channel_interior(pixels, y0, row_len, wx, wy);
-    }
-    let w_max = (w - 1) as i64;
-    let h_max = (h - 1) as i64;
-    let xs = [
-        (xi - 1).clamp(0, w_max) as usize * 4 + ch,
-        xi.clamp(0, w_max) as usize * 4 + ch,
-        (xi + 1).clamp(0, w_max) as usize * 4 + ch,
-        (xi + 2).clamp(0, w_max) as usize * 4 + ch,
-    ];
-    let ys = [
-        (yi - 1).clamp(0, h_max) as usize * row_len,
-        yi.clamp(0, h_max) as usize * row_len,
-        (yi + 1).clamp(0, h_max) as usize * row_len,
-        (yi + 2).clamp(0, h_max) as usize * row_len,
-    ];
-    let mut row_vals = [0.0f32; 4];
-    for j in 0..4 {
-        let r = &pixels[ys[j]..ys[j] + row_len];
-        row_vals[j] = wx[0] * r[xs[0]] + wx[1] * r[xs[1]] + wx[2] * r[xs[2]] + wx[3] * r[xs[3]];
-    }
-    let v = wy[0] * row_vals[0] + wy[1] * row_vals[1] + wy[2] * row_vals[2] + wy[3] * row_vals[3];
-    let p11 = pixels[ys[1] + xs[1]];
-    let p12 = pixels[ys[1] + xs[2]];
-    let p21 = pixels[ys[2] + xs[1]];
-    let p22 = pixels[ys[2] + xs[2]];
-    let lo = p11.min(p12).min(p21).min(p22);
-    let hi = p11.max(p12).max(p21).max(p22);
-    v.clamp(lo, hi).max(0.0)
-}
-
 /// **双三次采样**（预乘 RGBA 直接插值 + 2×2 内圈钳制）。
 pub fn sample_catmull_rom(buffer: &Buffer, x: f32, y: f32) -> [f32; 4] {
     let (w, h) = (buffer.width() as usize, buffer.height() as usize);
@@ -2563,7 +2487,6 @@ fn merged_geo_warp(
     }
     let frame = (canvas.0 as f32, canvas.1 as f32);
     let scale = geo_auto_crop_scale(quad, lens, frame);
-    let (cx, cy) = (frame.0 / 2.0, frame.1 / 2.0);
     let (v1, v2) = (2.0 * lens.vignette_strength, 0.5 * lens.vignette_strength);
     thread_local! {
         static GEO_WARP_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -2586,57 +2509,12 @@ fn merged_geo_warp(
     let bbox = buffer.bbox();
     let (fox, foy) = (bbox.x as f32, bbox.y as f32);
     let (wu, hu) = (w as usize, h as usize);
-    let max_x = (w - 1) as f32;
-    let max_y = (h - 1) as f32;
-    let in_window = |sx: f32, sy: f32| sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y;
-    let row_len = wu * 4;
-    let tca_r_active = lens.tca_r != 1.0;
-    let tca_b_active = lens.tca_b != 1.0;
+    let hom_arr = hom.map(|h| [h.a, h.b, h.c, h.d, h.e, h.f, h.g, h.h]);
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
-        for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
-            let dy = foy + (y0 + ry) as f32;
-            for (x, px) in row.chunks_exact_mut(4).enumerate() {
-                let dx = fox + x as f32;
-                let (gx, gy, r2) = geo_source_for(hom.as_ref(), lens, scale, frame, dx, dy);
-                let (lx, ly) = (gx - fox, gy - foy);
-                if !in_window(lx, ly) {
-                    px.copy_from_slice(&[0.0; 4]);
-                    continue;
-                }
-                let base = sample_catmull_rom_slice(src_pixels, wu, hu, lx, ly);
-                let gain = 1.0 / (1.0 + v1 * r2 + v2 * r2 * r2);
-                let r_val = if !tca_r_active {
-                    base[0]
-                } else {
-                    let (sx, sy) = (
-                        cx + (gx - cx) * lens.tca_r - fox,
-                        cy + (gy - cy) * lens.tca_r - foy,
-                    );
-                    if in_window(sx, sy) {
-                        sample_catmull_rom_channel(src_pixels, wu, hu, sx, sy, 0)
-                    } else {
-                        0.0
-                    }
-                };
-                let b_val = if !tca_b_active {
-                    base[2]
-                } else {
-                    let (sx, sy) = (
-                        cx + (gx - cx) * lens.tca_b - fox,
-                        cy + (gy - cy) * lens.tca_b - foy,
-                    );
-                    if in_window(sx, sy) {
-                        sample_catmull_rom_channel(src_pixels, wu, hu, sx, sy, 2)
-                    } else {
-                        0.0
-                    }
-                };
-                px[0] = (r_val * gain).max(0.0);
-                px[1] = (base[1] * gain).max(0.0);
-                px[2] = (b_val * gain).max(0.0);
-                px[3] = base[3];
-            }
-        }
+        crate::simd::merged_geo_warp_band(
+            band, src_pixels, wu, hu, y0, hom_arr, lens.k1, lens.k2, lens.tca_r, lens.tca_b, v1,
+            v2, scale, frame.0, frame.1, fox, foy,
+        );
     });
 }
 
@@ -3442,10 +3320,9 @@ pub fn gaussian_blur(buffer: &mut Buffer, sigma: f32) {
     for weight in kernel.iter_mut() {
         *weight /= sum;
     }
-    convolve_horizontal_range(buffer, &kernel, radius, nz_y0, nz_y1 + 1);
     let v_y0 = nz_y0.saturating_sub(radius as usize);
     let v_y1 = (nz_y1 + 1 + radius as usize).min(h);
-    convolve_vertical_range(buffer, &kernel, radius, v_y0, v_y1);
+    convolve_separable_ranges(buffer, &kernel, radius, nz_y0, nz_y1 + 1, v_y0, v_y1);
 }
 
 /// 对显示编码 RGBA8 缓冲施加高斯模糊（期 4 D1，频率分离的低频层用）。
@@ -3753,104 +3630,114 @@ fn convolve_horizontal_serial(buffer: &mut Buffer, kernel: &[f32], radius: i32) 
     convolve_horizontal_band(buffer.pixels_mut(), width, kernel, radius);
 }
 
-fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], radius: i32) {
-    const STRIP: usize = 1024;
-    let row_len = width * 4;
-    let rows = pixels.len() / row_len;
-    let r_usize = radius.max(0) as usize;
-    let mut snapshot = vec![0.0f32; row_len];
+fn convolve_horizontal_row_into(
+    out_row: &mut [f32],
+    src_row: &[f32],
+    width: usize,
+    kernel: &[f32],
+    r_usize: usize,
+) {
     let inner_start = r_usize.min(width);
     let inner_end = width.saturating_sub(r_usize).max(inner_start);
     let inner_floats = (inner_end - inner_start) * 4;
     let center_w = kernel[r_usize];
-    for r in 0..rows {
-        snapshot.copy_from_slice(&pixels[r * row_len..(r + 1) * row_len]);
-        let out_row = &mut pixels[r * row_len..(r + 1) * row_len];
-        // Left & right borders: same symmetric accumulation order as the
-        // interior (center first, then clamped pairs), so every pixel of
-        // the CPU path -- and the sentinel reference / GPU shader that
-        // mirror it -- agrees bit for bit.
-        for x in (0..inner_start).chain(inner_end..width) {
-            let center = &snapshot[x * 4..x * 4 + 4];
-            let mut acc = [
-                center[0] * center_w,
-                center[1] * center_w,
-                center[2] * center_w,
-                center[3] * center_w,
-            ];
-            for k in 1..=r_usize {
-                let weight = kernel[r_usize - k];
-                let left = (x as i64 - k as i64).clamp(0, width as i64 - 1) as usize;
-                let right = (x as i64 + k as i64).clamp(0, width as i64 - 1) as usize;
-                for c in 0..4 {
-                    acc[c] += (snapshot[left * 4 + c] + snapshot[right * 4 + c]) * weight;
-                }
+    // Left & right borders: same symmetric accumulation order as the interior.
+    for x in (0..inner_start).chain(inner_end..width) {
+        let center = &src_row[x * 4..x * 4 + 4];
+        let mut acc = [
+            center[0] * center_w,
+            center[1] * center_w,
+            center[2] * center_w,
+            center[3] * center_w,
+        ];
+        for k in 1..=r_usize {
+            let weight = kernel[r_usize - k];
+            let left = (x as i64 - k as i64).clamp(0, width as i64 - 1) as usize;
+            let right = (x as i64 + k as i64).clamp(0, width as i64 - 1) as usize;
+            for c in 0..4 {
+                acc[c] += (src_row[left * 4 + c] + src_row[right * 4 + c]) * weight;
             }
-            out_row[x * 4..x * 4 + 4].copy_from_slice(&acc);
         }
-        // Symmetric L1-tiled AVX2 interior
-        let base_off = inner_start * 4;
-        let mut s_off = 0usize;
-        while s_off < inner_floats {
-            let len = (inner_floats - s_off).min(STRIP);
-            let dst = &mut out_row[base_off + s_off..base_off + s_off + len];
-            crate::simd::scale_row(
-                dst,
-                &snapshot[base_off + s_off..base_off + s_off + len],
-                center_w,
-            );
-            for k in 1..=r_usize {
-                let w = kernel[r_usize - k];
-                let shift = k * 4;
-                let left = &snapshot[base_off + s_off - shift..base_off + s_off - shift + len];
-                let right = &snapshot[base_off + s_off + shift..base_off + s_off + shift + len];
-                crate::simd::add_scaled_pair_row(dst, left, right, w);
-            }
-            s_off += len;
-        }
+        out_row[x * 4..x * 4 + 4].copy_from_slice(&acc);
+    }
+    if inner_floats > 0 {
+        crate::simd::convolve_horizontal_interior(
+            out_row,
+            src_row,
+            inner_start * 4,
+            inner_floats,
+            kernel,
+            r_usize,
+        );
     }
 }
 
-fn convolve_horizontal_range(
-    buffer: &mut Buffer,
+fn convolve_horizontal_band_into(
+    out_band: &mut [f32],
+    src_band: &[f32],
+    width: usize,
     kernel: &[f32],
     radius: i32,
-    y_start: usize,
-    y_end: usize,
 ) {
-    let width = buffer.width() as usize;
-    let rows = y_end.saturating_sub(y_start);
     let row_len = width * 4;
-    parallel_row_bands(
-        &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len],
-        width,
-        rows,
-        |_, band| {
-            convolve_horizontal_band(band, width, kernel, radius);
-        },
-    );
+    let rows = out_band.len() / row_len;
+    let r_usize = radius.max(0) as usize;
+    for r in 0..rows {
+        let off = r * row_len;
+        convolve_horizontal_row_into(
+            &mut out_band[off..off + row_len],
+            &src_band[off..off + row_len],
+            width,
+            kernel,
+            r_usize,
+        );
+    }
 }
 
-fn convolve_vertical_range(
+#[cfg(test)]
+fn convolve_horizontal_band(pixels: &mut [f32], width: usize, kernel: &[f32], radius: i32) {
+    let row_len = width * 4;
+    let rows = pixels.len() / row_len;
+    let r_usize = radius.max(0) as usize;
+    let mut snapshot = vec![0.0f32; row_len];
+    for r in 0..rows {
+        let off = r * row_len;
+        snapshot.copy_from_slice(&pixels[off..off + row_len]);
+        convolve_horizontal_row_into(
+            &mut pixels[off..off + row_len],
+            &snapshot,
+            width,
+            kernel,
+            r_usize,
+        );
+    }
+}
+
+fn convolve_separable_ranges(
     buffer: &mut Buffer,
     kernel: &[f32],
     radius: i32,
-    y_start: usize,
-    y_end: usize,
+    h_y0: usize,
+    h_y1: usize,
+    v_y0: usize,
+    v_y1: usize,
 ) {
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
-    let rows = y_end.saturating_sub(y_start);
-    if width == 0 || height == 0 || rows == 0 {
+    let h_rows = h_y1.saturating_sub(h_y0);
+    let v_rows = v_y1.saturating_sub(v_y0);
+    if width == 0 || height == 0 || h_rows == 0 || v_rows == 0 {
         return;
     }
     thread_local! {
         static CONVOLVE_V_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let row_len = width * 4;
+    let total_floats = height * row_len;
     let mut snap_buf = CONVOLVE_V_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    snap_buf.clear();
-    snap_buf.extend_from_slice(buffer.pixels());
+    if snap_buf.len() != total_floats {
+        snap_buf.resize(total_floats, 0.0);
+    }
     struct ConvolveVScratchGuard(Vec<f32>);
     impl Drop for ConvolveVScratchGuard {
         fn drop(&mut self) {
@@ -3861,22 +3748,43 @@ fn convolve_vertical_range(
             }
         }
     }
-    let snap_guard = ConvolveVScratchGuard(snap_buf);
+    let mut snap_guard = ConvolveVScratchGuard(snap_buf);
+    // Rows outside [h_y0, h_y1) in buffer are all zeros; zero the vertical margin in snap_buf.
+    if h_y0 > 0 {
+        let z0 = v_y0.saturating_sub(radius.max(0) as usize);
+        snap_guard.0[z0 * row_len..h_y0 * row_len].fill(0.0);
+    }
+    if h_y1 < height {
+        let z1 = (v_y1 + radius.max(0) as usize).min(height);
+        snap_guard.0[h_y1 * row_len..z1 * row_len].fill(0.0);
+    }
+    // Pass 1: horizontal convolution directly buffer -> snap_buf (zero full-frame copy).
+    {
+        let src_all: &[f32] = buffer.pixels();
+        parallel_row_bands(
+            &mut snap_guard.0[h_y0 * row_len..h_y1 * row_len],
+            width,
+            h_rows,
+            |rel_y, out_band| {
+                let src_off = (h_y0 + rel_y) * row_len;
+                convolve_horizontal_band_into(
+                    out_band,
+                    &src_all[src_off..src_off + out_band.len()],
+                    width,
+                    kernel,
+                    radius,
+                );
+            },
+        );
+    }
+    // Pass 2: vertical convolution snap_buf -> buffer.
     let snapshot: &[f32] = &snap_guard.0;
     parallel_row_bands(
-        &mut buffer.pixels_mut()[y_start * row_len..y_end * row_len],
+        &mut buffer.pixels_mut()[v_y0 * row_len..v_y1 * row_len],
         width,
-        rows,
+        v_rows,
         |rel_y, band| {
-            convolve_vertical_band(
-                band,
-                snapshot,
-                width,
-                height,
-                y_start + rel_y,
-                kernel,
-                radius,
-            );
+            convolve_vertical_band(band, snapshot, width, height, v_y0 + rel_y, kernel, radius);
         },
     );
 }
@@ -3909,36 +3817,13 @@ fn convolve_vertical_band(
     kernel: &[f32],
     radius: i32,
 ) {
-    const STRIP: usize = 1024;
     let row_len = width * 4;
     let rows = out_pixels.len() / row_len;
     let r_usize = radius.max(0) as usize;
-    let last_y = height as i64 - 1;
-    let center_w = kernel[r_usize];
     for r in 0..rows {
         let y = row_start + r;
         let out_row = &mut out_pixels[r * row_len..(r + 1) * row_len];
-        let mut s_off = 0usize;
-        while s_off < row_len {
-            let len = (row_len - s_off).min(STRIP);
-            let dst = &mut out_row[s_off..s_off + len];
-            let center_base = y * row_len + s_off;
-            crate::simd::scale_row(dst, &snapshot[center_base..center_base + len], center_w);
-            for k in 1..=r_usize {
-                let w = kernel[r_usize - k];
-                let top_y = (y as i64 - k as i64).clamp(0, last_y) as usize;
-                let bot_y = (y as i64 + k as i64).clamp(0, last_y) as usize;
-                let top_base = top_y * row_len + s_off;
-                let bot_base = bot_y * row_len + s_off;
-                crate::simd::add_scaled_pair_row(
-                    dst,
-                    &snapshot[top_base..top_base + len],
-                    &snapshot[bot_base..bot_base + len],
-                    w,
-                );
-            }
-            s_off += len;
-        }
+        crate::simd::convolve_vertical_row(out_row, snapshot, row_len, height, y, kernel, r_usize);
     }
 }
 

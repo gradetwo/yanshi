@@ -8819,6 +8819,1252 @@ unsafe fn abs_sub_scalar_in_place_avx2(data: &mut [f32], scalar: f32) {
     }
 }
 
+/// Register-accumulated symmetric horizontal convolution for interior pixels.
+///
+/// Computes `dst[base + i] = src[base + i] * kernel[radius] + sum_{k=1..=radius} (src[base + i - 4k] + src[base + i + 4k]) * kernel[radius - k]`
+/// for `i in 0..inner_floats`, bitwise-identical to `scale_row` + `add_scaled_pair_row`.
+#[inline]
+pub fn convolve_horizontal_interior(
+    dst: &mut [f32],
+    src: &[f32],
+    inner_start_f: usize,
+    inner_floats: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    if inner_floats == 0 {
+        return;
+    }
+    debug_assert!(inner_start_f >= radius * 4);
+    debug_assert!(inner_start_f + inner_floats + radius * 4 <= src.len());
+    debug_assert!(inner_start_f + inner_floats <= dst.len());
+    debug_assert!(kernel.len() > radius);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && inner_floats >= 8 {
+            // SAFETY: runtime AVX2 check passed; caller guarantees all shifted accesses are in bounds.
+            unsafe {
+                convolve_horizontal_interior_avx2(
+                    dst,
+                    src,
+                    inner_start_f,
+                    inner_floats,
+                    kernel,
+                    radius,
+                );
+            }
+            return;
+        }
+    }
+    convolve_horizontal_interior_scalar(dst, src, inner_start_f, inner_floats, kernel, radius);
+}
+
+fn convolve_horizontal_interior_scalar(
+    dst: &mut [f32],
+    src: &[f32],
+    inner_start_f: usize,
+    inner_floats: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    let center_w = kernel[radius];
+    for i in 0..inner_floats {
+        let idx = inner_start_f + i;
+        let mut acc = src[idx] * center_w;
+        for k in 1..=radius {
+            let w = kernel[radius - k];
+            let sh = k * 4;
+            acc += (src[idx - sh] + src[idx + sh]) * w;
+        }
+        dst[idx] = acc;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn convolve_horizontal_interior_avx2(
+    dst: &mut [f32],
+    src: &[f32],
+    inner_start_f: usize,
+    inner_floats: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    use std::arch::x86_64::*;
+    let dp = dst.as_mut_ptr().add(inner_start_f);
+    let sp = src.as_ptr().add(inner_start_f);
+    let kp = kernel.as_ptr();
+    let v_cw = _mm256_set1_ps(*kp.add(radius));
+    let mut i = 0usize;
+    while i + 32 <= inner_floats {
+        let mut a0 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(i)), v_cw);
+        let mut a1 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(i + 8)), v_cw);
+        let mut a2 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(i + 16)), v_cw);
+        let mut a3 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(i + 24)), v_cw);
+        for k in 1..=radius {
+            let vw = _mm256_set1_ps(*kp.add(radius - k));
+            let sh = k * 4;
+            let lp = sp.add(i).sub(sh);
+            let rp = sp.add(i + sh);
+            a0 = _mm256_add_ps(
+                a0,
+                _mm256_mul_ps(_mm256_add_ps(_mm256_loadu_ps(lp), _mm256_loadu_ps(rp)), vw),
+            );
+            a1 = _mm256_add_ps(
+                a1,
+                _mm256_mul_ps(
+                    _mm256_add_ps(_mm256_loadu_ps(lp.add(8)), _mm256_loadu_ps(rp.add(8))),
+                    vw,
+                ),
+            );
+            a2 = _mm256_add_ps(
+                a2,
+                _mm256_mul_ps(
+                    _mm256_add_ps(_mm256_loadu_ps(lp.add(16)), _mm256_loadu_ps(rp.add(16))),
+                    vw,
+                ),
+            );
+            a3 = _mm256_add_ps(
+                a3,
+                _mm256_mul_ps(
+                    _mm256_add_ps(_mm256_loadu_ps(lp.add(24)), _mm256_loadu_ps(rp.add(24))),
+                    vw,
+                ),
+            );
+        }
+        _mm256_storeu_ps(dp.add(i), a0);
+        _mm256_storeu_ps(dp.add(i + 8), a1);
+        _mm256_storeu_ps(dp.add(i + 16), a2);
+        _mm256_storeu_ps(dp.add(i + 24), a3);
+        i += 32;
+    }
+    while i + 8 <= inner_floats {
+        let mut a0 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(i)), v_cw);
+        for k in 1..=radius {
+            let vw = _mm256_set1_ps(*kp.add(radius - k));
+            let sh = k * 4;
+            let l0 = _mm256_loadu_ps(sp.add(i).sub(sh));
+            let r0 = _mm256_loadu_ps(sp.add(i + sh));
+            a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_add_ps(l0, r0), vw));
+        }
+        _mm256_storeu_ps(dp.add(i), a0);
+        i += 8;
+    }
+    if i < inner_floats {
+        convolve_horizontal_interior_scalar(
+            dst,
+            src,
+            inner_start_f + i,
+            inner_floats - i,
+            kernel,
+            radius,
+        );
+    }
+}
+
+/// Register-accumulated symmetric vertical convolution for one output row.
+///
+/// Bitwise-identical to `scale_row` + `add_scaled_pair_row` across `k = 1..=radius`.
+#[inline]
+pub fn convolve_vertical_row(
+    dst: &mut [f32],
+    snapshot: &[f32],
+    row_len: usize,
+    height: usize,
+    y: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    if row_len == 0 || height == 0 {
+        return;
+    }
+    debug_assert_eq!(dst.len(), row_len);
+    debug_assert!(height * row_len <= snapshot.len());
+    debug_assert!(y < height);
+    debug_assert!(kernel.len() > radius);
+    let last_y = height as i64 - 1;
+    let mut stack_top = [0usize; 256];
+    let mut stack_bot = [0usize; 256];
+    let mut heap_top;
+    let mut heap_bot;
+    let (top_offs, bot_offs): (&[usize], &[usize]) = if radius <= 256 {
+        for k in 1..=radius {
+            let ty = (y as i64 - k as i64).clamp(0, last_y) as usize;
+            let by = (y as i64 + k as i64).clamp(0, last_y) as usize;
+            stack_top[k - 1] = ty * row_len;
+            stack_bot[k - 1] = by * row_len;
+        }
+        (&stack_top[..radius], &stack_bot[..radius])
+    } else {
+        heap_top = Vec::with_capacity(radius);
+        heap_bot = Vec::with_capacity(radius);
+        for k in 1..=radius {
+            let ty = (y as i64 - k as i64).clamp(0, last_y) as usize;
+            let by = (y as i64 + k as i64).clamp(0, last_y) as usize;
+            heap_top.push(ty * row_len);
+            heap_bot.push(by * row_len);
+        }
+        (&heap_top[..], &heap_bot[..])
+    };
+    let center_base = y * row_len;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && row_len >= 8 {
+            // SAFETY: runtime AVX2 check passed; all row offsets are clamped to `0..height`.
+            unsafe {
+                convolve_vertical_row_avx2(
+                    dst,
+                    snapshot,
+                    center_base,
+                    top_offs,
+                    bot_offs,
+                    kernel,
+                    radius,
+                );
+            }
+            return;
+        }
+    }
+    convolve_vertical_row_scalar(
+        dst,
+        snapshot,
+        center_base,
+        top_offs,
+        bot_offs,
+        kernel,
+        radius,
+    );
+}
+
+fn convolve_vertical_row_scalar(
+    dst: &mut [f32],
+    snapshot: &[f32],
+    center_base: usize,
+    top_offs: &[usize],
+    bot_offs: &[usize],
+    kernel: &[f32],
+    radius: usize,
+) {
+    let center_w = kernel[radius];
+    for (i, d) in dst.iter_mut().enumerate() {
+        let mut acc = snapshot[center_base + i] * center_w;
+        for k in 0..radius {
+            let w = kernel[radius - 1 - k];
+            acc += (snapshot[top_offs[k] + i] + snapshot[bot_offs[k] + i]) * w;
+        }
+        *d = acc;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn convolve_vertical_row_avx2(
+    dst: &mut [f32],
+    snapshot: &[f32],
+    center_base: usize,
+    top_offs: &[usize],
+    bot_offs: &[usize],
+    kernel: &[f32],
+    radius: usize,
+) {
+    use std::arch::x86_64::*;
+    let len = dst.len();
+    let dp = dst.as_mut_ptr();
+    let sp = snapshot.as_ptr();
+    let cp = sp.add(center_base);
+    let kp = kernel.as_ptr();
+    let tp = top_offs.as_ptr();
+    let bp = bot_offs.as_ptr();
+    let v_cw = _mm256_set1_ps(*kp.add(radius));
+    let mut i = 0usize;
+    while i + 32 <= len {
+        let mut a0 = _mm256_mul_ps(_mm256_loadu_ps(cp.add(i)), v_cw);
+        let mut a1 = _mm256_mul_ps(_mm256_loadu_ps(cp.add(i + 8)), v_cw);
+        let mut a2 = _mm256_mul_ps(_mm256_loadu_ps(cp.add(i + 16)), v_cw);
+        let mut a3 = _mm256_mul_ps(_mm256_loadu_ps(cp.add(i + 24)), v_cw);
+        for k in 0..radius {
+            let vw = _mm256_set1_ps(*kp.add(radius - 1 - k));
+            let tr = sp.add(*tp.add(k) + i);
+            let br = sp.add(*bp.add(k) + i);
+            a0 = _mm256_add_ps(
+                a0,
+                _mm256_mul_ps(_mm256_add_ps(_mm256_loadu_ps(tr), _mm256_loadu_ps(br)), vw),
+            );
+            a1 = _mm256_add_ps(
+                a1,
+                _mm256_mul_ps(
+                    _mm256_add_ps(_mm256_loadu_ps(tr.add(8)), _mm256_loadu_ps(br.add(8))),
+                    vw,
+                ),
+            );
+            a2 = _mm256_add_ps(
+                a2,
+                _mm256_mul_ps(
+                    _mm256_add_ps(_mm256_loadu_ps(tr.add(16)), _mm256_loadu_ps(br.add(16))),
+                    vw,
+                ),
+            );
+            a3 = _mm256_add_ps(
+                a3,
+                _mm256_mul_ps(
+                    _mm256_add_ps(_mm256_loadu_ps(tr.add(24)), _mm256_loadu_ps(br.add(24))),
+                    vw,
+                ),
+            );
+        }
+        _mm256_storeu_ps(dp.add(i), a0);
+        _mm256_storeu_ps(dp.add(i + 8), a1);
+        _mm256_storeu_ps(dp.add(i + 16), a2);
+        _mm256_storeu_ps(dp.add(i + 24), a3);
+        i += 32;
+    }
+    while i + 8 <= len {
+        let mut a0 = _mm256_mul_ps(_mm256_loadu_ps(cp.add(i)), v_cw);
+        for k in 0..radius {
+            let vw = _mm256_set1_ps(*kp.add(radius - 1 - k));
+            let tr = sp.add(*tp.add(k) + i);
+            let br = sp.add(*bp.add(k) + i);
+            a0 = _mm256_add_ps(
+                a0,
+                _mm256_mul_ps(_mm256_add_ps(_mm256_loadu_ps(tr), _mm256_loadu_ps(br)), vw),
+            );
+        }
+        _mm256_storeu_ps(dp.add(i), a0);
+        i += 8;
+    }
+    if i < len {
+        let center_w = *kp.add(radius);
+        for j in i..len {
+            let mut acc = *cp.add(j) * center_w;
+            for k in 0..radius {
+                let w = *kp.add(radius - 1 - k);
+                acc += (*sp.add(*tp.add(k) + j) + *sp.add(*bp.add(k) + j)) * w;
+            }
+            *dp.add(j) = acc;
+        }
+    }
+}
+
+/// Row-level L1-tiled radial blur kernel (`samples <= 32`).
+///
+/// Precomputes the per-sample source row offsets once per row (since `sy_f` is
+/// invariant across `x`) and streams each sample row sequentially into a 256-pixel
+/// L1-resident accumulator strip, producing results bitwise-identical to
+/// [`radial_blur_pixel`].
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn radial_blur_row(
+    out_row: &mut [f32],
+    src: &[f32],
+    width: usize,
+    height: usize,
+    fy: f32,
+    cx: f32,
+    cy: f32,
+    samples: usize,
+    step_t: f32,
+    inv_n: f32,
+) {
+    if width == 0 || height == 0 || samples == 0 {
+        return;
+    }
+    debug_assert!(samples <= 32);
+    let row_len = width * 4;
+    debug_assert_eq!(out_row.len(), row_len);
+    debug_assert!(height * row_len <= src.len());
+
+    let max_x = (width - 1) as f32;
+    let max_y = (height - 1) as f32;
+    let max_x_hi = max_x + 0.5;
+    let max_y_hi = max_y + 0.5;
+    let max_t = ((samples - 1) as f32) * step_t;
+
+    let dy = fy - cy;
+    let dy_step = dy * step_t;
+    let end_y = fy - dy * max_t;
+    let y_safe = end_y >= 0.0 && end_y <= max_y;
+
+    let mut row_offsets = [0usize; 32];
+    let mut sy_f = fy + 0.5;
+    if y_safe {
+        for off in row_offsets.iter_mut().take(samples) {
+            *off = (sy_f as usize) * row_len;
+            sy_f -= dy_step;
+        }
+    } else {
+        for off in row_offsets.iter_mut().take(samples) {
+            *off = (sy_f.clamp(0.0, max_y_hi) as usize) * row_len;
+            sy_f -= dy_step;
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() {
+            // SAFETY: runtime AVX2 check passed; `row_offsets[..samples]` are valid row starts.
+            unsafe {
+                radial_blur_row_avx2(
+                    out_row,
+                    src,
+                    width,
+                    &row_offsets[..samples],
+                    cx,
+                    step_t,
+                    max_t,
+                    max_x,
+                    max_x_hi,
+                    inv_n,
+                );
+            }
+            return;
+        }
+    }
+    radial_blur_row_scalar(
+        out_row,
+        src,
+        width,
+        &row_offsets[..samples],
+        cx,
+        step_t,
+        max_t,
+        max_x,
+        max_x_hi,
+        inv_n,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn radial_blur_row_scalar(
+    out_row: &mut [f32],
+    src: &[f32],
+    width: usize,
+    row_offsets: &[usize],
+    cx: f32,
+    step_t: f32,
+    max_t: f32,
+    max_x: f32,
+    max_x_hi: f32,
+    inv_n: f32,
+) {
+    const STRIP: usize = 256;
+    let mut acc = [0.0f32; STRIP * 4];
+    let mut sx_arr = [0.0f32; STRIP];
+    let mut dx_arr = [0.0f32; STRIP];
+    let mut x0 = 0usize;
+    while x0 < width {
+        let len = (width - x0).min(STRIP);
+        acc[..len * 4].fill(0.0);
+        for i in 0..len {
+            let fx = (x0 + i) as f32;
+            sx_arr[i] = fx + 0.5;
+            dx_arr[i] = (fx - cx) * step_t;
+        }
+        let fx0 = x0 as f32;
+        let fx1 = (x0 + len - 1) as f32;
+        let e0 = fx0 - (fx0 - cx) * max_t;
+        let e1 = fx1 - (fx1 - cx) * max_t;
+        let strip_safe = e0 >= 0.0 && e0 <= max_x && e1 >= 0.0 && e1 <= max_x;
+        for &roff in row_offsets {
+            let srow = &src[roff..roff + width * 4];
+            if strip_safe {
+                for i in 0..len {
+                    let sx = (sx_arr[i] as usize) * 4;
+                    acc[i * 4] += srow[sx];
+                    acc[i * 4 + 1] += srow[sx + 1];
+                    acc[i * 4 + 2] += srow[sx + 2];
+                    acc[i * 4 + 3] += srow[sx + 3];
+                    sx_arr[i] -= dx_arr[i];
+                }
+            } else {
+                for i in 0..len {
+                    let sx = (sx_arr[i].clamp(0.0, max_x_hi) as usize) * 4;
+                    acc[i * 4] += srow[sx];
+                    acc[i * 4 + 1] += srow[sx + 1];
+                    acc[i * 4 + 2] += srow[sx + 2];
+                    acc[i * 4 + 3] += srow[sx + 3];
+                    sx_arr[i] -= dx_arr[i];
+                }
+            }
+        }
+        let dst = &mut out_row[x0 * 4..(x0 + len) * 4];
+        for (d, &a) in dst.iter_mut().zip(acc[..len * 4].iter()) {
+            *d = a * inv_n;
+        }
+        x0 += len;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn radial_blur_row_avx2(
+    out_row: &mut [f32],
+    src: &[f32],
+    width: usize,
+    row_offsets: &[usize],
+    cx: f32,
+    step_t: f32,
+    max_t: f32,
+    max_x: f32,
+    max_x_hi: f32,
+    inv_n: f32,
+) {
+    use std::arch::x86_64::*;
+    const STRIP: usize = 256;
+    let mut acc = [0.0f32; STRIP * 4];
+    let mut sx_arr = [0.0f32; STRIP];
+    let mut dx_arr = [0.0f32; STRIP];
+    let src_ptr = src.as_ptr();
+    let out_ptr = out_row.as_mut_ptr();
+    let v_zero = _mm_setzero_ps();
+    let v_max_x_hi = _mm_set1_ps(max_x_hi);
+    let v_inv_n = _mm256_set1_ps(inv_n);
+    let v_cx = _mm256_set1_ps(cx);
+    let v_step = _mm256_set1_ps(step_t);
+    let v_half = _mm256_set1_ps(0.5);
+    let v_ramp = _mm256_set_ps(7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0);
+
+    let mut x0 = 0usize;
+    while x0 < width {
+        let len = (width - x0).min(STRIP);
+        acc[..len * 4].fill(0.0);
+
+        let mut i = 0usize;
+        while i + 8 <= len {
+            let fx = _mm256_add_ps(_mm256_set1_ps((x0 + i) as f32), v_ramp);
+            _mm256_storeu_ps(sx_arr.as_mut_ptr().add(i), _mm256_add_ps(fx, v_half));
+            _mm256_storeu_ps(
+                dx_arr.as_mut_ptr().add(i),
+                _mm256_mul_ps(_mm256_sub_ps(fx, v_cx), v_step),
+            );
+            i += 8;
+        }
+        while i < len {
+            let fx = (x0 + i) as f32;
+            sx_arr[i] = fx + 0.5;
+            dx_arr[i] = (fx - cx) * step_t;
+            i += 1;
+        }
+
+        let fx0 = x0 as f32;
+        let fx1 = (x0 + len - 1) as f32;
+        let e0 = fx0 - (fx0 - cx) * max_t;
+        let e1 = fx1 - (fx1 - cx) * max_t;
+        let strip_safe = e0 >= 0.0 && e0 <= max_x && e1 >= 0.0 && e1 <= max_x;
+
+        let ap = acc.as_mut_ptr();
+        let sxp = sx_arr.as_mut_ptr();
+        let dxp = dx_arr.as_ptr();
+        let len4 = len & !3;
+
+        for &roff in row_offsets {
+            let srow = src_ptr.add(roff);
+            if strip_safe {
+                let mut j = 0usize;
+                while j < len4 {
+                    let vsx = _mm_loadu_ps(sxp.add(j));
+                    let vdx = _mm_loadu_ps(dxp.add(j));
+                    let vi = _mm_cvttps_epi32(vsx);
+                    _mm_storeu_ps(sxp.add(j), _mm_sub_ps(vsx, vdx));
+
+                    let i0 = (_mm_cvtsi128_si32(vi) as usize) * 4;
+                    let i1 = (_mm_extract_epi32::<1>(vi) as usize) * 4;
+                    let i2 = (_mm_extract_epi32::<2>(vi) as usize) * 4;
+                    let i3 = (_mm_extract_epi32::<3>(vi) as usize) * 4;
+
+                    let a0 = ap.add(j * 4);
+                    _mm_storeu_ps(a0, _mm_add_ps(_mm_loadu_ps(a0), _mm_loadu_ps(srow.add(i0))));
+                    _mm_storeu_ps(
+                        a0.add(4),
+                        _mm_add_ps(_mm_loadu_ps(a0.add(4)), _mm_loadu_ps(srow.add(i1))),
+                    );
+                    _mm_storeu_ps(
+                        a0.add(8),
+                        _mm_add_ps(_mm_loadu_ps(a0.add(8)), _mm_loadu_ps(srow.add(i2))),
+                    );
+                    _mm_storeu_ps(
+                        a0.add(12),
+                        _mm_add_ps(_mm_loadu_ps(a0.add(12)), _mm_loadu_ps(srow.add(i3))),
+                    );
+                    j += 4;
+                }
+                while j < len {
+                    let idx = (*sxp.add(j) as usize) * 4;
+                    let a0 = ap.add(j * 4);
+                    _mm_storeu_ps(
+                        a0,
+                        _mm_add_ps(_mm_loadu_ps(a0), _mm_loadu_ps(srow.add(idx))),
+                    );
+                    *sxp.add(j) -= *dxp.add(j);
+                    j += 1;
+                }
+            } else {
+                let mut j = 0usize;
+                while j < len4 {
+                    let vsx = _mm_loadu_ps(sxp.add(j));
+                    let vdx = _mm_loadu_ps(dxp.add(j));
+                    let clamped = _mm_min_ps(_mm_max_ps(vsx, v_zero), v_max_x_hi);
+                    let vi = _mm_cvttps_epi32(clamped);
+                    _mm_storeu_ps(sxp.add(j), _mm_sub_ps(vsx, vdx));
+
+                    let i0 = (_mm_cvtsi128_si32(vi) as usize) * 4;
+                    let i1 = (_mm_extract_epi32::<1>(vi) as usize) * 4;
+                    let i2 = (_mm_extract_epi32::<2>(vi) as usize) * 4;
+                    let i3 = (_mm_extract_epi32::<3>(vi) as usize) * 4;
+
+                    let a0 = ap.add(j * 4);
+                    _mm_storeu_ps(a0, _mm_add_ps(_mm_loadu_ps(a0), _mm_loadu_ps(srow.add(i0))));
+                    _mm_storeu_ps(
+                        a0.add(4),
+                        _mm_add_ps(_mm_loadu_ps(a0.add(4)), _mm_loadu_ps(srow.add(i1))),
+                    );
+                    _mm_storeu_ps(
+                        a0.add(8),
+                        _mm_add_ps(_mm_loadu_ps(a0.add(8)), _mm_loadu_ps(srow.add(i2))),
+                    );
+                    _mm_storeu_ps(
+                        a0.add(12),
+                        _mm_add_ps(_mm_loadu_ps(a0.add(12)), _mm_loadu_ps(srow.add(i3))),
+                    );
+                    j += 4;
+                }
+                while j < len {
+                    let idx = ((*sxp.add(j)).clamp(0.0, max_x_hi) as usize) * 4;
+                    let a0 = ap.add(j * 4);
+                    _mm_storeu_ps(
+                        a0,
+                        _mm_add_ps(_mm_loadu_ps(a0), _mm_loadu_ps(srow.add(idx))),
+                    );
+                    *sxp.add(j) -= *dxp.add(j);
+                    j += 1;
+                }
+            }
+        }
+
+        let total_f = len * 4;
+        let dp = out_ptr.add(x0 * 4);
+        let mut f = 0usize;
+        while f + 8 <= total_f {
+            let v = _mm256_mul_ps(_mm256_loadu_ps(ap.add(f)), v_inv_n);
+            _mm256_storeu_ps(dp.add(f), v);
+            f += 8;
+        }
+        while f < total_f {
+            *dp.add(f) = *ap.add(f) * inv_n;
+            f += 1;
+        }
+        x0 += len;
+    }
+}
+
+/// Band-level AVX2+FMA geometric warp (perspective homography + radial lens
+/// distortion + chromatic aberration TCA + vignette) with Catmull-Rom sampling.
+///
+/// Hoists all frame/lens invariants (`inv_wf`, `inv_hf`, `inv_scale`, `rmax`,
+/// `inv_rmax`) out of the pixel loop and accelerates interior 4×4 Catmull-Rom
+/// RGBA and single-channel taps with 256-bit AVX2+FMA.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn merged_geo_warp_band(
+    band: &mut [f32],
+    src_pixels: &[f32],
+    wu: usize,
+    hu: usize,
+    y0: usize,
+    hom: Option<[f32; 8]>,
+    k1: f32,
+    k2: f32,
+    tca_r: f32,
+    tca_b: f32,
+    v1: f32,
+    v2: f32,
+    scale: f32,
+    wf: f32,
+    hf: f32,
+    fox: f32,
+    foy: f32,
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && std::arch::is_x86_feature_detected!("fma") {
+            // SAFETY: runtime AVX2+FMA check passed; all interior taps are bounds-checked.
+            unsafe {
+                merged_geo_warp_band_avx2(
+                    band, src_pixels, wu, hu, y0, hom, k1, k2, tca_r, tca_b, v1, v2, scale, wf, hf,
+                    fox, foy,
+                );
+            }
+            return;
+        }
+    }
+    merged_geo_warp_band_scalar(
+        band, src_pixels, wu, hu, y0, hom, k1, k2, tca_r, tca_b, v1, v2, scale, wf, hf, fox, foy,
+    );
+}
+
+#[inline(always)]
+fn catmull_weights_inline(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
+}
+
+#[inline]
+fn sample_catmull_rom_border_rgba(
+    pixels: &[f32],
+    w: usize,
+    h: usize,
+    xi: i64,
+    yi: i64,
+    wx: [f32; 4],
+    wy: [f32; 4],
+) -> [f32; 4] {
+    let row_len = w * 4;
+    let w_max = (w - 1) as i64;
+    let h_max = (h - 1) as i64;
+    let xs = [
+        (xi - 1).clamp(0, w_max) as usize * 4,
+        xi.clamp(0, w_max) as usize * 4,
+        (xi + 1).clamp(0, w_max) as usize * 4,
+        (xi + 2).clamp(0, w_max) as usize * 4,
+    ];
+    let ys = [
+        (yi - 1).clamp(0, h_max) as usize * row_len,
+        yi.clamp(0, h_max) as usize * row_len,
+        (yi + 1).clamp(0, h_max) as usize * row_len,
+        (yi + 2).clamp(0, h_max) as usize * row_len,
+    ];
+    let mut out = [0.0f32; 4];
+    for c in 0..4 {
+        let mut row_vals = [0.0f32; 4];
+        for j in 0..4 {
+            let r = &pixels[ys[j]..ys[j] + row_len];
+            row_vals[j] = wx[0] * r[xs[0] + c]
+                + wx[1] * r[xs[1] + c]
+                + wx[2] * r[xs[2] + c]
+                + wx[3] * r[xs[3] + c];
+        }
+        let v =
+            wy[0] * row_vals[0] + wy[1] * row_vals[1] + wy[2] * row_vals[2] + wy[3] * row_vals[3];
+        let p11 = pixels[ys[1] + xs[1] + c];
+        let p12 = pixels[ys[1] + xs[2] + c];
+        let p21 = pixels[ys[2] + xs[1] + c];
+        let p22 = pixels[ys[2] + xs[2] + c];
+        let lo = p11.min(p12).min(p21).min(p22);
+        let hi = p11.max(p12).max(p21).max(p22);
+        out[c] = v.clamp(lo, hi);
+    }
+    out[3] = out[3].clamp(0.0, 1.0);
+    out[0] = out[0].max(0.0);
+    out[1] = out[1].max(0.0);
+    out[2] = out[2].max(0.0);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn sample_catmull_rom_border_ch(
+    pixels: &[f32],
+    w: usize,
+    h: usize,
+    xi: i64,
+    yi: i64,
+    wx: [f32; 4],
+    wy: [f32; 4],
+    ch: usize,
+) -> f32 {
+    let row_len = w * 4;
+    let w_max = (w - 1) as i64;
+    let h_max = (h - 1) as i64;
+    let xs = [
+        (xi - 1).clamp(0, w_max) as usize * 4 + ch,
+        xi.clamp(0, w_max) as usize * 4 + ch,
+        (xi + 1).clamp(0, w_max) as usize * 4 + ch,
+        (xi + 2).clamp(0, w_max) as usize * 4 + ch,
+    ];
+    let ys = [
+        (yi - 1).clamp(0, h_max) as usize * row_len,
+        yi.clamp(0, h_max) as usize * row_len,
+        (yi + 1).clamp(0, h_max) as usize * row_len,
+        (yi + 2).clamp(0, h_max) as usize * row_len,
+    ];
+    let mut row_vals = [0.0f32; 4];
+    for j in 0..4 {
+        let r = &pixels[ys[j]..ys[j] + row_len];
+        row_vals[j] = wx[0] * r[xs[0]] + wx[1] * r[xs[1]] + wx[2] * r[xs[2]] + wx[3] * r[xs[3]];
+    }
+    let v = wy[0] * row_vals[0] + wy[1] * row_vals[1] + wy[2] * row_vals[2] + wy[3] * row_vals[3];
+    let p11 = pixels[ys[1] + xs[1]];
+    let p12 = pixels[ys[1] + xs[2]];
+    let p21 = pixels[ys[2] + xs[1]];
+    let p22 = pixels[ys[2] + xs[2]];
+    let lo = p11.min(p12).min(p21).min(p22);
+    let hi = p11.max(p12).max(p21).max(p22);
+    v.clamp(lo, hi).max(0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merged_geo_warp_band_scalar(
+    band: &mut [f32],
+    src_pixels: &[f32],
+    wu: usize,
+    hu: usize,
+    y0: usize,
+    hom: Option<[f32; 8]>,
+    k1: f32,
+    k2: f32,
+    tca_r: f32,
+    tca_b: f32,
+    v1: f32,
+    v2: f32,
+    scale: f32,
+    wf: f32,
+    hf: f32,
+    fox: f32,
+    foy: f32,
+) {
+    let row_len = wu * 4;
+    let max_x = (wu - 1) as f32;
+    let max_y = (hu - 1) as f32;
+    let cx = wf * 0.5;
+    let cy = hf * 0.5;
+    let rmax = (cx * cx + cy * cy).sqrt().max(1e-9);
+    let inv_rmax = 1.0 / rmax;
+    let inv_scale = 1.0 / scale;
+    let unit_scale = scale == 1.0;
+    let has_lens = k1 != 0.0 || k2 != 0.0;
+    let has_vignette = v1 != 0.0 || v2 != 0.0;
+    let tca_r_active = tca_r != 1.0;
+    let tca_b_active = tca_b != 1.0;
+    let w_lim = wu as i64 - 2;
+    let h_lim = hu as i64 - 2;
+
+    for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+        let dy = foy + (y0 + ry) as f32;
+        let v_coord = if unit_scale {
+            dy / hf
+        } else {
+            0.5 + (dy / hf - 0.5) * inv_scale
+        };
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let dx = fox + x as f32;
+            let (px_s, py_s) = match hom {
+                Some([a, b, c, d, e, f, g, h]) => {
+                    let u = if unit_scale {
+                        dx / wf
+                    } else {
+                        0.5 + (dx / wf - 0.5) * inv_scale
+                    };
+                    let den = g * u + h * v_coord + 1.0;
+                    if den.abs() < 1e-9 {
+                        (u, v_coord)
+                    } else {
+                        (
+                            (a * u + b * v_coord + c) / den,
+                            (d * u + e * v_coord + f) / den,
+                        )
+                    }
+                }
+                None => {
+                    if unit_scale {
+                        (dx, dy)
+                    } else {
+                        (cx + (dx - cx) * inv_scale, cy + (dy - cy) * inv_scale)
+                    }
+                }
+            };
+            let nx = (px_s - cx) * inv_rmax;
+            let ny = (py_s - cy) * inv_rmax;
+            let r2 = nx * nx + ny * ny;
+            let (gx, gy) = if has_lens {
+                let fac = 1.0 + (k1 + k2 * r2) * r2;
+                (cx + (nx * fac) * rmax, cy + (ny * fac) * rmax)
+            } else {
+                (px_s, py_s)
+            };
+            let lx = gx - fox;
+            let ly = gy - foy;
+            if lx < 0.0 || ly < 0.0 || lx > max_x || ly > max_y {
+                px.copy_from_slice(&[0.0; 4]);
+                continue;
+            }
+            let xi = lx.floor() as i64;
+            let yi = ly.floor() as i64;
+            let wx = catmull_weights_inline(lx - xi as f32);
+            let wy = catmull_weights_inline(ly - yi as f32);
+            let base = if xi >= 1 && xi < w_lim && yi >= 1 && yi < h_lim {
+                let off = (yi as usize - 1) * row_len + (xi as usize - 1) * 4;
+                sample_catmull_rom_interior(src_pixels, off, row_len, wx, wy)
+            } else {
+                sample_catmull_rom_border_rgba(src_pixels, wu, hu, xi, yi, wx, wy)
+            };
+            let r_val = if !tca_r_active {
+                base[0]
+            } else {
+                let sx = cx + (gx - cx) * tca_r - fox;
+                let sy = cy + (gy - cy) * tca_r - foy;
+                if sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y {
+                    let sxi = sx.floor() as i64;
+                    let syi = sy.floor() as i64;
+                    let swx = catmull_weights_inline(sx - sxi as f32);
+                    let swy = catmull_weights_inline(sy - syi as f32);
+                    if sxi >= 1 && sxi < w_lim && syi >= 1 && syi < h_lim {
+                        let off = (syi as usize - 1) * row_len + (sxi as usize - 1) * 4;
+                        sample_catmull_rom_channel_interior(src_pixels, off, row_len, swx, swy)
+                    } else {
+                        sample_catmull_rom_border_ch(src_pixels, wu, hu, sxi, syi, swx, swy, 0)
+                    }
+                } else {
+                    0.0
+                }
+            };
+            let b_val = if !tca_b_active {
+                base[2]
+            } else {
+                let sx = cx + (gx - cx) * tca_b - fox;
+                let sy = cy + (gy - cy) * tca_b - foy;
+                if sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y {
+                    let sxi = sx.floor() as i64;
+                    let syi = sy.floor() as i64;
+                    let swx = catmull_weights_inline(sx - sxi as f32);
+                    let swy = catmull_weights_inline(sy - syi as f32);
+                    if sxi >= 1 && sxi < w_lim && syi >= 1 && syi < h_lim {
+                        let off = (syi as usize - 1) * row_len + (sxi as usize - 1) * 4 + 2;
+                        sample_catmull_rom_channel_interior(src_pixels, off, row_len, swx, swy)
+                    } else {
+                        sample_catmull_rom_border_ch(src_pixels, wu, hu, sxi, syi, swx, swy, 2)
+                    }
+                } else {
+                    0.0
+                }
+            };
+            if has_vignette {
+                let gain = 1.0 / (1.0 + (v1 + v2 * r2) * r2);
+                px[0] = (r_val * gain).max(0.0);
+                px[1] = (base[1] * gain).max(0.0);
+                px[2] = (b_val * gain).max(0.0);
+            } else {
+                px[0] = r_val.max(0.0);
+                px[1] = base[1].max(0.0);
+                px[2] = b_val.max(0.0);
+            }
+            px[3] = base[3];
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+unsafe fn sample_catmull_rom_interior_avx2(
+    src_ptr: *const f32,
+    y0: usize,
+    row_len: usize,
+    wx: [f32; 4],
+    wy: [f32; 4],
+) -> [f32; 4] {
+    use std::arch::x86_64::*;
+    let p0 = src_ptr.add(y0);
+    let p1 = p0.add(row_len);
+    let p2 = p1.add(row_len);
+    let p3 = p2.add(row_len);
+
+    // wx01 = [wx0 x4, wx1 x4], wx23 = [wx2 x4, wx3 x4]
+    let wx01 = _mm256_insertf128_ps::<1>(
+        _mm256_castps128_ps256(_mm_set1_ps(wx[0])),
+        _mm_set1_ps(wx[1]),
+    );
+    let wx23 = _mm256_insertf128_ps::<1>(
+        _mm256_castps128_ps256(_mm_set1_ps(wx[2])),
+        _mm_set1_ps(wx[3]),
+    );
+
+    let ab0 = _mm256_loadu_ps(p0);
+    let cd0 = _mm256_loadu_ps(p0.add(8));
+    let s0 = _mm256_fmadd_ps(wx01, ab0, _mm256_mul_ps(wx23, cd0));
+
+    let ab1 = _mm256_loadu_ps(p1);
+    let cd1 = _mm256_loadu_ps(p1.add(8));
+    let s1 = _mm256_fmadd_ps(wx01, ab1, _mm256_mul_ps(wx23, cd1));
+
+    let ab2 = _mm256_loadu_ps(p2);
+    let cd2 = _mm256_loadu_ps(p2.add(8));
+    let s2 = _mm256_fmadd_ps(wx01, ab2, _mm256_mul_ps(wx23, cd2));
+
+    let ab3 = _mm256_loadu_ps(p3);
+    let cd3 = _mm256_loadu_ps(p3.add(8));
+    let s3 = _mm256_fmadd_ps(wx01, ab3, _mm256_mul_ps(wx23, cd3));
+
+    let v256 = _mm256_fmadd_ps(
+        _mm256_set1_ps(wy[0]),
+        s0,
+        _mm256_fmadd_ps(
+            _mm256_set1_ps(wy[1]),
+            s1,
+            _mm256_fmadd_ps(
+                _mm256_set1_ps(wy[2]),
+                s2,
+                _mm256_mul_ps(_mm256_set1_ps(wy[3]), s3),
+            ),
+        ),
+    );
+    let v = _mm_add_ps(
+        _mm256_castps256_ps128(v256),
+        _mm256_extractf128_ps::<1>(v256),
+    );
+
+    let p11 = _mm256_extractf128_ps::<1>(ab1);
+    let p12 = _mm256_castps256_ps128(cd1);
+    let p21 = _mm256_extractf128_ps::<1>(ab2);
+    let p22 = _mm256_castps256_ps128(cd2);
+    let lo = _mm_min_ps(_mm_min_ps(p11, p12), _mm_min_ps(p21, p22));
+    let hi = _mm_max_ps(_mm_max_ps(p11, p12), _mm_max_ps(p21, p22));
+    let clamped = _mm_max_ps(_mm_min_ps(_mm_max_ps(v, lo), hi), _mm_setzero_ps());
+    let mut out = [0.0f32; 4];
+    _mm_storeu_ps(out.as_mut_ptr(), clamped);
+    out[3] = out[3].min(1.0);
+    out
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+unsafe fn sample_catmull_rom_channel_interior_avx2(
+    src_ptr: *const f32,
+    y0: usize,
+    row_len: usize,
+    wx: [f32; 4],
+    wy: [f32; 4],
+) -> f32 {
+    use std::arch::x86_64::*;
+    let p0 = src_ptr.add(y0);
+    let p1 = p0.add(row_len);
+    let p2 = p1.add(row_len);
+    let p3 = p2.add(row_len);
+
+    // Transpose 4x4 single-channel taps into 4 columns across the 4 rows.
+    let p11 = *p1.add(4);
+    let p12 = *p1.add(8);
+    let p21 = *p2.add(4);
+    let p22 = *p2.add(8);
+
+    let c0 = _mm_set_ps(*p3, *p2, *p1, *p0);
+    let c1 = _mm_set_ps(*p3.add(4), p21, p11, *p0.add(4));
+    let c2 = _mm_set_ps(*p3.add(8), p22, p12, *p0.add(8));
+    let c3 = _mm_set_ps(*p3.add(12), *p2.add(12), *p1.add(12), *p0.add(12));
+
+    let h = _mm_fmadd_ps(
+        _mm_set1_ps(wx[0]),
+        c0,
+        _mm_fmadd_ps(
+            _mm_set1_ps(wx[1]),
+            c1,
+            _mm_fmadd_ps(_mm_set1_ps(wx[2]), c2, _mm_mul_ps(_mm_set1_ps(wx[3]), c3)),
+        ),
+    );
+    let prod = _mm_mul_ps(h, _mm_set_ps(wy[3], wy[2], wy[1], wy[0]));
+    let shuf = _mm_movehdup_ps(prod);
+    let sum2 = _mm_add_ps(prod, shuf);
+    let sum1 = _mm_add_ss(sum2, _mm_movehl_ps(shuf, sum2));
+    let v = _mm_cvtss_f32(sum1);
+
+    let lo = p11.min(p12).min(p21).min(p22);
+    let hi = p11.max(p12).max(p21).max(p22);
+    v.clamp(lo, hi).max(0.0)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn merged_geo_warp_band_avx2(
+    band: &mut [f32],
+    src_pixels: &[f32],
+    wu: usize,
+    hu: usize,
+    y0: usize,
+    hom: Option<[f32; 8]>,
+    k1: f32,
+    k2: f32,
+    tca_r: f32,
+    tca_b: f32,
+    v1: f32,
+    v2: f32,
+    scale: f32,
+    wf: f32,
+    hf: f32,
+    fox: f32,
+    foy: f32,
+) {
+    let src_ptr = src_pixels.as_ptr();
+    let row_len = wu * 4;
+    let max_x = (wu - 1) as f32;
+    let max_y = (hu - 1) as f32;
+    let cx = wf * 0.5;
+    let cy = hf * 0.5;
+    let rmax = (cx * cx + cy * cy).sqrt().max(1e-9);
+    let inv_rmax = 1.0 / rmax;
+    let inv_scale = 1.0 / scale;
+    let unit_scale = scale == 1.0;
+    let has_lens = k1 != 0.0 || k2 != 0.0;
+    let has_vignette = v1 != 0.0 || v2 != 0.0;
+    let tca_r_active = tca_r != 1.0;
+    let tca_b_active = tca_b != 1.0;
+    let any_tca = tca_r_active || tca_b_active;
+    let w_lim = wu as i64 - 2;
+    let h_lim = hu as i64 - 2;
+
+    for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
+        let dy = foy + (y0 + ry) as f32;
+        let v_coord = if unit_scale {
+            dy / hf
+        } else {
+            0.5 + (dy / hf - 0.5) * inv_scale
+        };
+        let py_no_hom = if unit_scale {
+            dy
+        } else {
+            cy + (dy - cy) * inv_scale
+        };
+        let ny_no_hom = (py_no_hom - cy) * inv_rmax;
+        let ny2_no_hom = ny_no_hom * ny_no_hom;
+
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let dx = fox + x as f32;
+            let (gx, gy, r2) = match hom {
+                Some([a, b, c, d, e, f, g, h]) => {
+                    let u = if unit_scale {
+                        dx / wf
+                    } else {
+                        0.5 + (dx / wf - 0.5) * inv_scale
+                    };
+                    let den = g * u + h * v_coord + 1.0;
+                    let (px_s, py_s) = if den.abs() < 1e-9 {
+                        (u, v_coord)
+                    } else {
+                        (
+                            (a * u + b * v_coord + c) / den,
+                            (d * u + e * v_coord + f) / den,
+                        )
+                    };
+                    let nx = (px_s - cx) * inv_rmax;
+                    let ny = (py_s - cy) * inv_rmax;
+                    let r2 = nx * nx + ny * ny;
+                    if has_lens {
+                        let fac = 1.0 + (k1 + k2 * r2) * r2;
+                        (cx + (nx * fac) * rmax, cy + (ny * fac) * rmax, r2)
+                    } else {
+                        (px_s, py_s, r2)
+                    }
+                }
+                None => {
+                    let px_s = if unit_scale {
+                        dx
+                    } else {
+                        cx + (dx - cx) * inv_scale
+                    };
+                    let nx = (px_s - cx) * inv_rmax;
+                    let r2 = nx * nx + ny2_no_hom;
+                    if has_lens {
+                        let fac = 1.0 + (k1 + k2 * r2) * r2;
+                        (cx + (nx * fac) * rmax, cy + (ny_no_hom * fac) * rmax, r2)
+                    } else {
+                        (px_s, py_no_hom, r2)
+                    }
+                }
+            };
+
+            let lx = gx - fox;
+            let ly = gy - foy;
+            if lx < 0.0 || ly < 0.0 || lx > max_x || ly > max_y {
+                px.copy_from_slice(&[0.0; 4]);
+                continue;
+            }
+            let xi = lx.floor() as i64;
+            let yi = ly.floor() as i64;
+            let wx = catmull_weights_inline(lx - xi as f32);
+            let wy = catmull_weights_inline(ly - yi as f32);
+            let base = if xi >= 1 && xi < w_lim && yi >= 1 && yi < h_lim {
+                let off = (yi as usize - 1) * row_len + (xi as usize - 1) * 4;
+                sample_catmull_rom_interior_avx2(src_ptr, off, row_len, wx, wy)
+            } else {
+                sample_catmull_rom_border_rgba(src_pixels, wu, hu, xi, yi, wx, wy)
+            };
+
+            if !any_tca {
+                if has_vignette {
+                    let gain = 1.0 / (1.0 + (v1 + v2 * r2) * r2);
+                    px[0] = (base[0] * gain).max(0.0);
+                    px[1] = (base[1] * gain).max(0.0);
+                    px[2] = (base[2] * gain).max(0.0);
+                } else {
+                    px[0] = base[0].max(0.0);
+                    px[1] = base[1].max(0.0);
+                    px[2] = base[2].max(0.0);
+                }
+                px[3] = base[3];
+                continue;
+            }
+
+            let r_val = if !tca_r_active {
+                base[0]
+            } else {
+                let sx = cx + (gx - cx) * tca_r - fox;
+                let sy = cy + (gy - cy) * tca_r - foy;
+                if sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y {
+                    let sxi = sx.floor() as i64;
+                    let syi = sy.floor() as i64;
+                    let swx = catmull_weights_inline(sx - sxi as f32);
+                    let swy = catmull_weights_inline(sy - syi as f32);
+                    if sxi >= 1 && sxi < w_lim && syi >= 1 && syi < h_lim {
+                        let off = (syi as usize - 1) * row_len + (sxi as usize - 1) * 4;
+                        sample_catmull_rom_channel_interior_avx2(src_ptr, off, row_len, swx, swy)
+                    } else {
+                        sample_catmull_rom_border_ch(src_pixels, wu, hu, sxi, syi, swx, swy, 0)
+                    }
+                } else {
+                    0.0
+                }
+            };
+            let b_val = if !tca_b_active {
+                base[2]
+            } else {
+                let sx = cx + (gx - cx) * tca_b - fox;
+                let sy = cy + (gy - cy) * tca_b - foy;
+                if sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y {
+                    let sxi = sx.floor() as i64;
+                    let syi = sy.floor() as i64;
+                    let swx = catmull_weights_inline(sx - sxi as f32);
+                    let swy = catmull_weights_inline(sy - syi as f32);
+                    if sxi >= 1 && sxi < w_lim && syi >= 1 && syi < h_lim {
+                        let off = (syi as usize - 1) * row_len + (sxi as usize - 1) * 4 + 2;
+                        sample_catmull_rom_channel_interior_avx2(src_ptr, off, row_len, swx, swy)
+                    } else {
+                        sample_catmull_rom_border_ch(src_pixels, wu, hu, sxi, syi, swx, swy, 2)
+                    }
+                } else {
+                    0.0
+                }
+            };
+            if has_vignette {
+                let gain = 1.0 / (1.0 + (v1 + v2 * r2) * r2);
+                px[0] = (r_val * gain).max(0.0);
+                px[1] = (base[1] * gain).max(0.0);
+                px[2] = (b_val * gain).max(0.0);
+            } else {
+                px[0] = r_val.max(0.0);
+                px[1] = base[1].max(0.0);
+                px[2] = b_val.max(0.0);
+            }
+            px[3] = base[3];
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9940,6 +11186,168 @@ mod tests {
         abs_sub_scalar_in_place(&mut v_got, 0.123);
         for (i, (a, b)) in v_got.iter().zip(v_exp.iter_mut()).enumerate() {
             assert_eq!(a.to_bits(), b.to_bits(), "abs_sub mismatch at {i}");
+        }
+    }
+
+    #[test]
+    fn batch16_kernels_match_scalar() {
+        // 1. convolve_horizontal_interior bitwise parity
+        let width = 73usize;
+        let row_len = width * 4;
+        let radius = 5usize;
+        let kernel: Vec<f32> = (0..=radius * 2)
+            .map(|i| {
+                let d = i as f32 - radius as f32;
+                1.0 / (1.0 + d * d)
+            })
+            .collect();
+        let src_row: Vec<f32> = (0..row_len)
+            .map(|i| ((i * 37) % 251) as f32 / 251.0)
+            .collect();
+        let inner_start_f = radius * 4;
+        let inner_floats = (width - 2 * radius) * 4;
+        let mut dst_simd = vec![0.0f32; row_len];
+        let mut dst_scalar = vec![0.0f32; row_len];
+        convolve_horizontal_interior(
+            &mut dst_simd,
+            &src_row,
+            inner_start_f,
+            inner_floats,
+            &kernel,
+            radius,
+        );
+        convolve_horizontal_interior_scalar(
+            &mut dst_scalar,
+            &src_row,
+            inner_start_f,
+            inner_floats,
+            &kernel,
+            radius,
+        );
+        assert_eq!(dst_simd, dst_scalar);
+
+        // 2. convolve_vertical_row bitwise parity
+        let h = 19usize;
+        let img: Vec<f32> = (0..h * row_len)
+            .map(|i| ((i * 53) % 257) as f32 / 257.0)
+            .collect();
+        for y in [0, 3, 9, h - 1] {
+            let mut v_simd = vec![0.0f32; row_len];
+            let mut v_scalar = vec![0.0f32; row_len];
+            convolve_vertical_row(&mut v_simd, &img, row_len, h, y, &kernel, radius);
+            let last_y = h as i64 - 1;
+            let top_offs: Vec<usize> = (1..=radius)
+                .map(|k| (y as i64 - k as i64).clamp(0, last_y) as usize * row_len)
+                .collect();
+            let bot_offs: Vec<usize> = (1..=radius)
+                .map(|k| (y as i64 + k as i64).clamp(0, last_y) as usize * row_len)
+                .collect();
+            convolve_vertical_row_scalar(
+                &mut v_scalar,
+                &img,
+                y * row_len,
+                &top_offs,
+                &bot_offs,
+                &kernel,
+                radius,
+            );
+            assert_eq!(v_simd, v_scalar);
+        }
+
+        // 3. radial_blur_row bitwise parity against radial_blur_pixel
+        let samples = 12usize;
+        let strength = 0.25f32;
+        let inv_n = 1.0 / samples as f32;
+        let step_t = inv_n * strength;
+        let max_t = ((samples - 1) as f32) * step_t;
+        let cx = width as f32 * 0.5;
+        let cy = h as f32 * 0.5;
+        let fy = 7.0f32;
+        let mut r_simd = vec![0.0f32; row_len];
+        radial_blur_row(
+            &mut r_simd,
+            &img,
+            width,
+            h,
+            fy,
+            cx,
+            cy,
+            samples,
+            step_t,
+            inv_n,
+        );
+        let max_x = (width - 1) as f32;
+        let max_y = (h - 1) as f32;
+        let dy = fy - cy;
+        let dy_step = dy * step_t;
+        let end_y = fy - dy * max_t;
+        let y_safe = end_y >= 0.0 && end_y <= max_y;
+        let mut r_ref = vec![0.0f32; row_len];
+        for x in 0..width {
+            let fx = x as f32;
+            let dx = fx - cx;
+            let dx_step = dx * step_t;
+            let end_x = fx - dx * max_t;
+            let out = radial_blur_pixel(
+                &img,
+                row_len,
+                fx + 0.5,
+                fy + 0.5,
+                dx_step,
+                dy_step,
+                samples,
+                inv_n,
+                y_safe && end_x >= 0.0 && end_x <= max_x,
+                max_x + 0.5,
+                max_y + 0.5,
+            );
+            r_ref[x * 4..x * 4 + 4].copy_from_slice(&out);
+        }
+        assert_eq!(r_simd, r_ref);
+
+        // 4. merged_geo_warp_band parity against scalar
+        let mut g_simd = vec![0.0f32; h * row_len];
+        let mut g_scalar = vec![0.0f32; h * row_len];
+        merged_geo_warp_band(
+            &mut g_simd,
+            &img,
+            width,
+            h,
+            0,
+            None,
+            -0.15,
+            0.04,
+            1.01,
+            0.99,
+            0.4,
+            0.1,
+            1.0,
+            width as f32,
+            h as f32,
+            0.0,
+            0.0,
+        );
+        merged_geo_warp_band_scalar(
+            &mut g_scalar,
+            &img,
+            width,
+            h,
+            0,
+            None,
+            -0.15,
+            0.04,
+            1.01,
+            0.99,
+            0.4,
+            0.1,
+            1.0,
+            width as f32,
+            h as f32,
+            0.0,
+            0.0,
+        );
+        for (a, b) in g_simd.iter().zip(g_scalar.iter()) {
+            assert!((a - b).abs() < 1e-5, "geo warp mismatch: {a} vs {b}");
         }
     }
 }
