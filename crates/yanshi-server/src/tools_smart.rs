@@ -2568,18 +2568,25 @@ pub(super) fn write_smart_texture(ctx: &mut ToolContext<'_>, args: &Value) -> Re
 }
 
 #[inline]
-pub(super) fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
-    #[inline]
-    pub(super) fn to_linear(c: f32) -> f32 {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    let r = to_linear(r as f32 / 255.0);
-    let g = to_linear(g as f32 / 255.0);
-    let b = to_linear(b as f32 / 255.0);
+fn srgb_u8_to_linear_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
+#[inline]
+fn srgb_u8_to_oklab_with_lut(lut: &[f32; 256], r: u8, g: u8, b: u8) -> [f32; 3] {
+    let r = lut[r as usize];
+    let g = lut[g as usize];
+    let b = lut[b as usize];
     let l = (0.41222147 * r + 0.53633255 * g + 0.05144599 * b).cbrt();
     let m = (0.2119035 * r + 0.6806995 * g + 0.10739696 * b).cbrt();
     let s = (0.08830246 * r + 0.28171885 * g + 0.6299787 * b).cbrt();
@@ -2588,6 +2595,11 @@ pub(super) fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
         1.9779985 * l - 2.4285922 * m + 0.4505937 * s,
         0.025904037 * l + 0.78277177 * m - 0.80867577 * s,
     ]
+}
+
+#[inline]
+pub(super) fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
+    srgb_u8_to_oklab_with_lut(srgb_u8_to_linear_lut(), r, g, b)
 }
 
 pub(super) fn oklab_to_srgb_f32(l: f32, a: f32, b: f32) -> [f32; 3] {
@@ -2648,15 +2660,62 @@ impl BilinearOklabField {
         let s = s.clamp(4, 24);
         let mut cells = vec![[0.0f32; 3]; s * s];
         let mut counts = vec![0u32; s * s];
-        for (idx, px) in pixels.chunks_exact(4).enumerate() {
+        let w_safe = w.max(1);
+        let h_safe = h.max(1);
+        let lut = srgb_u8_to_linear_lut();
+        let mut x_bounds = [0usize; 25];
+        {
+            let mut gx = 0usize;
+            for ci in 0..s {
+                while gx < w_safe && (gx * s / w_safe).min(s - 1) == ci {
+                    gx += 1;
+                }
+                x_bounds[ci + 1] = gx;
+            }
+        }
+        let total_px = pixels.len() / 4;
+        let full_rows = total_px / w_safe;
+        for gy in 0..full_rows {
+            let cj = (gy * s / h_safe).min(s - 1);
+            let row_base = gy * w_safe * 4;
+            let cell_row = cj * s;
+            for ci in 0..s {
+                let x0 = x_bounds[ci];
+                let x1 = x_bounds[ci + 1];
+                if x0 == x1 {
+                    continue;
+                }
+                let c = &mut cells[cell_row + ci];
+                let mut sum0 = c[0];
+                let mut sum1 = c[1];
+                let mut sum2 = c[2];
+                let mut cnt = counts[cell_row + ci];
+                for px in pixels[row_base + x0 * 4..row_base + x1 * 4].chunks_exact(4) {
+                    if px[3] < 16 {
+                        continue;
+                    }
+                    let lab = srgb_u8_to_oklab_with_lut(lut, px[0], px[1], px[2]);
+                    sum0 += lab[0];
+                    sum1 += lab[1];
+                    sum2 += lab[2];
+                    cnt += 1;
+                }
+                c[0] = sum0;
+                c[1] = sum1;
+                c[2] = sum2;
+                counts[cell_row + ci] = cnt;
+            }
+        }
+        for idx in (full_rows * w_safe)..total_px {
+            let off = idx * 4;
+            let px = &pixels[off..off + 4];
             if px[3] < 16 {
                 continue;
             }
-            let gx = idx % w.max(1);
-            let gy = idx / w.max(1);
-            let ci = (gx * s / w.max(1)).min(s - 1);
-            let cj = (gy * s / h.max(1)).min(s - 1);
-            let lab = srgb_u8_to_oklab(px[0], px[1], px[2]);
+            let gx = idx - full_rows * w_safe;
+            let ci = (gx * s / w_safe).min(s - 1);
+            let cj = (full_rows * s / h_safe).min(s - 1);
+            let lab = srgb_u8_to_oklab_with_lut(lut, px[0], px[1], px[2]);
             let c = &mut cells[cj * s + ci];
             c[0] += lab[0];
             c[1] += lab[1];

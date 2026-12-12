@@ -13,22 +13,26 @@ fn term_count(degree: u32) -> usize {
 }
 
 #[inline]
-fn basis(i: usize, u: f64, v: f64) -> f64 {
-    let mut idx = 0usize;
-    let mut a_max = 0usize;
-    loop {
-        for a in (0..=a_max).rev() {
-            let b = a_max - a;
-            if idx == i {
-                return u.powi(a as i32) * v.powi(b as i32);
-            }
-            idx += 1;
-        }
-        a_max += 1;
-        if a_max > 8 {
-            return 0.0;
+fn fill_basis(degree: u32, u: f64, v: f64, v2: f64, v3: f64) -> [f64; 10] {
+    let mut row = [0.0f64; 10];
+    row[0] = 1.0;
+    if degree >= 1 {
+        row[1] = u;
+        row[2] = v;
+    }
+    if degree >= 2 {
+        let u2 = u * u;
+        row[3] = u2;
+        row[4] = u * v;
+        row[5] = v2;
+        if degree >= 3 {
+            row[6] = u2 * u;
+            row[7] = u2 * v;
+            row[8] = u * v2;
+            row[9] = v3;
         }
     }
+    row
 }
 
 fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
@@ -124,45 +128,59 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
     let mut sum = [0.0f64; 3];
     let mut sumsq = [0.0f64; 3];
     let mut samples = 0usize;
-    let use_count = rw as usize * rh as usize;
-    let mut cache: Vec<[f64; 10]> = Vec::with_capacity(use_count);
-    let mut ys: Vec<[f64; 3]> = Vec::with_capacity(use_count);
-    for (idx, px) in pixels.chunks_exact(4).enumerate() {
-        let gx = (idx % rw as usize) as f64;
-        let gy = (idx / rw as usize) as f64;
-        let dx = sx0 + gx + 0.5;
-        let dy = sy0 + gy + 0.5;
-        if parsed.contains(dx, dy) {
-            continue;
-        }
-        if px[3] < 8 {
-            continue;
-        }
-        if (gx as usize) % stride != 0 || (gy as usize) % stride != 0 {
-            continue;
-        }
-        let u = (dx - sx0) / (sx1 - sx0).max(1e-9);
-        let v = (dy - sy0) / (sy1 - sy0).max(1e-9);
-        let mut row = [0.0f64; 10];
-        for (i, slot) in row.iter_mut().enumerate().take(n) {
-            *slot = basis(i, u, v);
-        }
-        for i in 0..n {
-            for j in 0..n {
-                ata[i][j] += row[i] * row[j];
+    let rw_u = rw as usize;
+    let rh_u = (rh as usize).min(pixels.len() / (rw_u * 4));
+    let span_x = (sx1 - sx0).max(1e-9);
+    let span_y = (sy1 - sy0).max(1e-9);
+    let est_samples = rw_u.div_ceil(stride) * rh_u.div_ceil(stride);
+    let mut cache: Vec<[f64; 10]> = Vec::with_capacity(est_samples);
+    let mut ys: Vec<[f64; 3]> = Vec::with_capacity(est_samples);
+    for gy in (0..rh_u).step_by(stride) {
+        let dy = sy0 + gy as f64 + 0.5;
+        let v = (dy - sy0) / span_y;
+        let v2 = v * v;
+        let v3 = v2 * v;
+        let row_off = gy * rw_u * 4;
+        for gx in (0..rw_u).step_by(stride) {
+            let off = row_off + gx * 4;
+            let px = &pixels[off..off + 4];
+            if px[3] < 8 {
+                continue;
             }
-            for c in 0..3 {
-                atb[c][i] += row[i] * f64::from(px[c]);
+            let dx = sx0 + gx as f64 + 0.5;
+            if parsed.contains(dx, dy) {
+                continue;
             }
+            let u = (dx - sx0) / span_x;
+            let row = fill_basis(degree, u, v, v2, v3);
+            let p0 = f64::from(px[0]);
+            let p1 = f64::from(px[1]);
+            let p2 = f64::from(px[2]);
+            for i in 0..n {
+                let ri = row[i];
+                let ata_i = &mut ata[i];
+                for j in i..n {
+                    ata_i[j] += ri * row[j];
+                }
+                atb[0][i] += ri * p0;
+                atb[1][i] += ri * p1;
+                atb[2][i] += ri * p2;
+            }
+            sum[0] += p0;
+            sum[1] += p1;
+            sum[2] += p2;
+            sumsq[0] += p0 * p0;
+            sumsq[1] += p1 * p1;
+            sumsq[2] += p2 * p2;
+            cache.push(row);
+            ys.push([p0, p1, p2]);
+            samples += 1;
         }
-        for c in 0..3 {
-            let v = f64::from(px[c]);
-            sum[c] += v;
-            sumsq[c] += v * v;
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            ata[j][i] = ata[i][j];
         }
-        cache.push(row);
-        ys.push([f64::from(px[0]), f64::from(px[1]), f64::from(px[2])]);
-        samples += 1;
     }
     if samples < n * 2 {
         crate::tools::bail_invalid!("掩膜外可用的采样点只有 {samples} 个（degree {degree} 至少要 {} 个）⇒ 请减小 degree 或扩大掩膜周围区域", n * 2 );
@@ -220,19 +238,19 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
     let mut hi = u8::MIN;
     let mut clamped = 0usize;
     for oy in 0..oh {
+        let dy = by0 + f64::from(oy) + 0.5;
+        let v = (dy - sy0) / span_y;
+        let v2 = v * v;
+        let v3 = v2 * v;
+        let row_off = (oy as usize) * (ow as usize) * 4;
         for ox in 0..ow {
             let dx = bx0 + f64::from(ox) + 0.5;
-            let dy = by0 + f64::from(oy) + 0.5;
             if !parsed.contains(dx, dy) {
                 continue;
             }
-            let u = (dx - sx0) / (sx1 - sx0).max(1e-9);
-            let v = (dy - sy0) / (sy1 - sy0).max(1e-9);
-            let mut row = [0.0f64; 10];
-            for (i, slot) in row.iter_mut().enumerate().take(n) {
-                *slot = basis(i, u, v);
-            }
-            let i = ((oy as usize) * (ow as usize) + (ox as usize)) * 4;
+            let u = (dx - sx0) / span_x;
+            let row = fill_basis(degree, u, v, v2, v3);
+            let i = row_off + (ox as usize) * 4;
             for c in 0..3 {
                 let mut pred = 0.0;
                 for (k, r) in row.iter().enumerate().take(n) {
