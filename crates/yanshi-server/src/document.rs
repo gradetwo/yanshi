@@ -16,8 +16,9 @@ use yanshi_core::{
 use yanshi_render::dirty::{plan_dirty_with_log, DirtyKind, DirtySet};
 use yanshi_render::png::encode_png;
 use yanshi_render::render::{RegionRender, RenderStats, Renderer};
-use yanshi_render::thumb::{render_thumbnail, thumb_source_lod, Thumb, ThumbKind, THUMB_BLOCK};
+use yanshi_render::thumb::{render_thumbnail, thumb_source_lod, Thumb, ThumbKind};
 use yanshi_render::tile::{TileGrid, TileKey};
+#[cfg(test)]
 use yanshi_render::Buffer;
 
 use crate::annotations::AnnotationStore;
@@ -1746,53 +1747,20 @@ impl Document {
             }
             return Ok(());
         }
-        let content = thumb.content_box(doc_size);
-        let px = if render.height > 0 {
-            region.h / render.height as f64
-        } else {
-            0.0
-        };
-        let mut rows: Vec<u32> = blocks.iter().map(|(_, by)| *by).collect();
-        rows.sort_unstable();
-        rows.dedup();
-        for by in rows {
-            let ty0 = by * THUMB_BLOCK;
-            let ty1 = ((by + 1) * THUMB_BLOCK).min(thumb.size);
-            let doc_y0 = doc_size.y + ((ty0 as f64 - content.y) / content.h) * doc_size.h;
-            let doc_y1 = doc_size.y + ((ty1 as f64 - content.y) / content.h) * doc_size.h;
-            let r0 = ((doc_y0 - region.y) / region.h * render.height as f64)
-                .floor()
-                .max(0.0) as u32;
-            let r1 = ((doc_y1 - region.y) / region.h * render.height as f64)
-                .ceil()
-                .max(1.0) as u32;
-            let r0 = r0.min(render.height);
-            let r1 = r1.min(render.height);
-            if r0 >= render.height || r1 <= r0 {
-                continue;
-            }
-            let band_rows = (r1 - r0 + 1).min(render.height - r0);
-            let band_doc = Bbox::new(
-                region.x,
-                region.y + r0 as f64 * px,
-                region.w,
-                band_rows as f64 * px,
-            );
-            let row_bytes = render.width as usize * 4;
-            let start = r0 as usize * row_bytes;
-            let len = band_rows as usize * row_bytes;
-            let f32_pixels = linear_premul_from_u8x4(&render.rgba8[start..start + len]);
-            let buffer = Buffer::from_f32_vec(0, 0, render.width, band_rows, f32_pixels)
-                .ok_or_else(|| internal("预览缓冲区尺寸与像素数不匹配"))?;
-            let band_blocks: std::collections::BTreeSet<(u32, u32)> = blocks
-                .iter()
-                .filter(|(_, block_by)| *block_by == by)
-                .copied()
-                .collect();
-            thumb.update_blocks_from_region(&buffer, band_doc, doc_size, &band_blocks);
+        let expected = (render.width as usize)
+            .saturating_mul(render.height as usize)
+            .saturating_mul(4);
+        if render.rgba8.len() < expected {
+            return Err(internal("预览缓冲区尺寸与像素数不匹配"));
         }
-        thumb.stats.blocks_rendered = blocks.len();
-        thumb.stats.source_pixels = (render.width * render.height) as usize;
+        thumb.update_blocks_from_region_rgba8(
+            &render.rgba8,
+            render.width,
+            render.height,
+            region,
+            doc_size,
+            blocks,
+        );
         Ok(())
     }
 
@@ -2159,28 +2127,12 @@ impl Document {
         if w <= side * 2 || h <= side * 2 {
             return None;
         }
-        let mut buffer = Buffer::new(0, 0, w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let i = ((y * w + x) * 4) as usize;
-                if i + 3 >= rgba8.len() {
-                    return None;
-                }
-                buffer.set_pixel(
-                    x,
-                    y,
-                    yanshi_render::color::u8x4_to_linear_premul([
-                        rgba8[i],
-                        rgba8[i + 1],
-                        rgba8[i + 2],
-                        rgba8[i + 3],
-                    ]),
-                );
-            }
+        let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        if rgba8.len() < expected {
+            return None;
         }
-        _ftmark("pixel_convert");
         let mut thumb = Thumb::new(kind);
-        thumb.update_full(&buffer, Bbox::new(0.0, 0.0, w as f64, h as f64));
+        thumb.update_full_rgba8(&rgba8, w, h, Bbox::new(0.0, 0.0, w as f64, h as f64));
         _ftmark("update_full");
         Some(thumb)
     }
@@ -2510,6 +2462,7 @@ fn expand_to_thumb_blocks(thumb: &Thumb, dirty: Bbox, doc: Bbox) -> Bbox {
     clamp_to_document(expanded, doc)
 }
 
+#[cfg(test)]
 fn linear_premul_from_u8x4(rgba8: &[u8]) -> Vec<f32> {
     let mut pixels = Vec::with_capacity(rgba8.len());
     for pixel in rgba8.chunks_exact(4) {

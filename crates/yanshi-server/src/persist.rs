@@ -749,7 +749,7 @@ fn assemble_snapshot_bytes(shard_dir: &Path, snapshot: &yanshi_core::Snapshot) -
         })
     }
     let state = &snapshot.state;
-    let mut state_bytes = Vec::new();
+    let mut state_bytes = Vec::with_capacity(1024 + state.objects.len() * 256);
     state_bytes.push(b'{');
     let mut first = true;
     if let Some(doc_id) = &state.doc_id {
@@ -802,25 +802,30 @@ fn assemble_snapshot_bytes(shard_dir: &Path, snapshot: &yanshi_core::Snapshot) -
         );
     }
     if !state.objects.is_empty() {
-        let mut objects_bytes = Vec::new();
+        let mut objects_bytes = Vec::with_capacity(state.objects.len() * 256);
         objects_bytes.push(b'{');
         for (index, (id, object)) in state.objects.iter().enumerate() {
             if index > 0 {
                 objects_bytes.push(b',');
             }
-            objects_bytes.extend_from_slice(&to_json(id)?);
+            serde_json::to_writer(&mut objects_bytes, id).map_err(|error| {
+                crate::tools::err_detail!(InvalidArgument, format!("快照序列化失败: {error}"))
+            })?;
             objects_bytes.push(b':');
             let fingerprint = object_shard_fingerprint(object);
             let shard_path = shard_dir.join(format!("{fingerprint}.json"));
-            if !shard_path.exists() {
-                let bytes = to_json(object)?;
-                let temporary = shard_path.with_extension("json.tmp");
-                fs::write(&temporary, &bytes).map_err(|error| io_error(&temporary, error))?;
-                fs::rename(&temporary, &shard_path)
-                    .map_err(|error| io_error(&shard_path, error))?;
-            }
-            let shard_bytes =
-                fs::read(&shard_path).map_err(|error| io_error(&shard_path, error))?;
+            let shard_bytes = match fs::read(&shard_path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let bytes = to_json(object)?;
+                    let temporary = shard_path.with_extension("json.tmp");
+                    fs::write(&temporary, &bytes).map_err(|error| io_error(&temporary, error))?;
+                    fs::rename(&temporary, &shard_path)
+                        .map_err(|error| io_error(&shard_path, error))?;
+                    bytes
+                }
+                Err(error) => return Err(io_error(&shard_path, error)),
+            };
             objects_bytes.extend_from_slice(&shard_bytes);
         }
         objects_bytes.push(b'}');

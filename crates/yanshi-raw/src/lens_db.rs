@@ -344,15 +344,20 @@ pub const BUNDLED_SUBSET_XML: &str = include_str!("../data/lensfun-subset.xml");
 /// 打包子集的版本字面（与摘录时上游 db timestamp 对应，见 ATTRIBUTION）。
 pub const BUNDLED_SUBSET_VERSION: &str = "lensfun-subset@1577948414";
 
-/// 只装打包子集。
+/// 只装打包子集（进程内缓存已解析结果，避免每次 RAW 导入重复解析 94 KiB 内置 XML）。
 pub fn bundled_db() -> LensDb {
-    let (lenses, skipped) = parse_lensfun_xml(BUNDLED_SUBSET_XML);
-    LensDb {
-        source: "bundled-subset".to_string(),
-        version: BUNDLED_SUBSET_VERSION.to_string(),
-        lenses,
-        skipped_entries: skipped,
-    }
+    static BUNDLED: std::sync::OnceLock<LensDb> = std::sync::OnceLock::new();
+    BUNDLED
+        .get_or_init(|| {
+            let (lenses, skipped) = parse_lensfun_xml(BUNDLED_SUBSET_XML);
+            LensDb {
+                source: "bundled-subset".to_string(),
+                version: BUNDLED_SUBSET_VERSION.to_string(),
+                lenses,
+                skipped_entries: skipped,
+            }
+        })
+        .clone()
 }
 
 /// 从目录装外挂库：读全部 `*.xml`（文件名排序，装载确定性），
@@ -387,15 +392,21 @@ pub fn load_db_dir(dir: &Path) -> std::io::Result<LensDb> {
 /// 合并两份库：`over` 中与 `base` 同 ID（maker+model 归一化全等）的
 pub fn merge_db(base: LensDb, over: LensDb) -> LensDb {
     let mut lenses = base.lenses;
+    let mut index_by_id: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(lenses.len() + over.lenses.len());
+    for (idx, entry) in lenses.iter().enumerate() {
+        index_by_id
+            .entry(normalize_name(&entry.lens_id()))
+            .or_insert(idx);
+    }
     for entry in over.lenses {
         let id = normalize_name(&entry.lens_id());
-        if let Some(slot) = lenses
-            .iter_mut()
-            .find(|e| normalize_name(&e.lens_id()) == id)
-        {
-            *slot = entry;
+        if let Some(&slot) = index_by_id.get(&id) {
+            lenses[slot] = entry;
         } else {
+            let slot = lenses.len();
             lenses.push(entry);
+            index_by_id.insert(id, slot);
         }
     }
     LensDb {

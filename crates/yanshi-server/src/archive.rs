@@ -11,55 +11,81 @@ pub struct TarEntry {
     pub bytes: Vec<u8>,
 }
 
-fn octal(value: u64, width: usize) -> Vec<u8> {
-    let text = format!("{:0>width$o}", value, width = width - 1);
-    let mut out = text.into_bytes();
-    out.truncate(width - 1);
-    out.push(0);
-    out
+fn write_octal(dst: &mut [u8], value: u64) {
+    let digits_len = dst.len() - 1;
+    let mut tmp = [0u8; 22];
+    let mut n = value;
+    let mut count = 0usize;
+    if n == 0 {
+        tmp[0] = b'0';
+        count = 1;
+    } else {
+        while n > 0 {
+            tmp[count] = b'0' + (n & 7) as u8;
+            n >>= 3;
+            count += 1;
+        }
+    }
+    if count >= digits_len {
+        for (i, slot) in dst[..digits_len].iter_mut().enumerate() {
+            *slot = tmp[count - 1 - i];
+        }
+    } else {
+        let pad = digits_len - count;
+        dst[..pad].fill(b'0');
+        for (i, slot) in dst[pad..digits_len].iter_mut().enumerate() {
+            *slot = tmp[count - 1 - i];
+        }
+    }
+    dst[digits_len] = 0;
 }
 
 /// **把若干文件打成一个 tar** ✓（纯内存 ✓，调用方自己落盘 ✓）。
 pub fn write_tar(entries: &[TarEntry]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let total_len: usize = entries
+        .iter()
+        .map(|entry| 512 + entry.bytes.len().next_multiple_of(512))
+        .sum::<usize>()
+        + 1024;
+    let mut out = Vec::with_capacity(total_len);
     for entry in entries {
         let mut header = [0u8; 512];
         let (prefix, name) = split_path(&entry.path);
         let name_bytes = name.as_bytes();
-        header[..name_bytes.len().min(100)]
-            .copy_from_slice(&name_bytes[..name_bytes.len().min(100)]);
+        let name_len = name_bytes.len().min(100);
+        header[..name_len].copy_from_slice(&name_bytes[..name_len]);
         if let Some(prefix) = prefix {
             let prefix_bytes = prefix.as_bytes();
-            header[345..345 + prefix_bytes.len().min(155)]
-                .copy_from_slice(&prefix_bytes[..prefix_bytes.len().min(155)]);
+            let prefix_len = prefix_bytes.len().min(155);
+            header[345..345 + prefix_len].copy_from_slice(&prefix_bytes[..prefix_len]);
         }
-        header[100..108].copy_from_slice(&octal(0o644, 8)); // mode
-        header[108..116].copy_from_slice(&octal(0, 8)); // uid
-        header[116..124].copy_from_slice(&octal(0, 8)); // gid
-        header[124..136].copy_from_slice(&octal(entry.bytes.len() as u64, 12)); // size
-        header[136..148].copy_from_slice(&octal(0, 12)); // mtime（**写 0** ✓ ⇒ 同一份内容打出的包**逐字节一致** ✓）
+        header[100..108].copy_from_slice(b"0000644\0"); // mode
+        header[108..116].copy_from_slice(b"0000000\0"); // uid
+        header[116..124].copy_from_slice(b"0000000\0"); // gid
+        write_octal(&mut header[124..136], entry.bytes.len() as u64); // size
+        header[136..148].copy_from_slice(b"00000000000\0"); // mtime（**写 0** ✓ ⇒ 同一份内容打出的包**逐字节一致** ✓）
         header[156] = b'0';
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         header[265..269].copy_from_slice(b"root");
         header[297..301].copy_from_slice(b"root");
-        for slot in header[148..156].iter_mut() {
-            *slot = b' ';
-        }
+        header[148..156].fill(b' ');
         let checksum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
-        header[148..156].copy_from_slice(&octal(checksum, 8));
+        write_octal(&mut header[148..156], checksum);
         out.extend_from_slice(&header);
         out.extend_from_slice(&entry.bytes);
         let padding = (512 - entry.bytes.len() % 512) % 512;
-        out.extend(std::iter::repeat_n(0u8, padding));
+        if padding > 0 {
+            out.resize(out.len() + padding, 0);
+        }
     }
-    out.extend(std::iter::repeat_n(0u8, 1024));
+    out.resize(out.len() + 1024, 0);
     out
 }
 
-fn split_path(path: &str) -> (Option<String>, String) {
+fn split_path(path: &str) -> (Option<&str>, &str) {
     if path.len() <= 100 {
-        return (None, path.to_owned());
+        return (None, path);
     }
     let bytes = path.as_bytes();
     let mut cut = None;
@@ -70,8 +96,14 @@ fn split_path(path: &str) -> (Option<String>, String) {
         }
     }
     match cut {
-        Some(index) => (Some(path[..index].to_owned()), path[index + 1..].to_owned()),
-        None => (None, path.chars().take(100).collect()),
+        Some(index) => (Some(&path[..index]), &path[index + 1..]),
+        None => {
+            let end = path
+                .char_indices()
+                .nth(100)
+                .map_or(path.len(), |(idx, _)| idx);
+            (None, &path[..end])
+        }
     }
 }
 
@@ -91,11 +123,12 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
             continue;
         }
         let recorded = parse_octal(&header[148..156])?;
-        let mut copy = header.to_vec();
-        for slot in copy[148..156].iter_mut() {
-            *slot = b' ';
-        }
-        let computed: u64 = copy.iter().map(|byte| u64::from(*byte)).sum();
+        let computed: u64 = header[..148]
+            .iter()
+            .chain(&header[156..])
+            .map(|byte| u64::from(*byte))
+            .sum::<u64>()
+            + 8 * u64::from(b' ');
         if recorded != computed {
             crate::tools::bail_invalid!(
                 "工程包损坏：第 {} 个文件的校验和不符（记录 {recorded}，实算 {computed}）",
@@ -147,17 +180,42 @@ pub fn read_tar(bytes: &[u8]) -> Result<Vec<TarEntry>> {
 }
 
 fn parse_octal(field: &[u8]) -> Result<u64> {
-    let text = trim_nul(field);
-    let text = text.trim();
-    if text.is_empty() {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    let slice = &field[..end];
+    let start = slice
+        .iter()
+        .position(|&b| !b.is_ascii_whitespace())
+        .unwrap_or(slice.len());
+    let trimmed = &slice[start..];
+    let trim_end = trimmed
+        .iter()
+        .rposition(|&b| !b.is_ascii_whitespace())
+        .map_or(0, |i| i + 1);
+    let trimmed = &trimmed[..trim_end];
+    if trimmed.is_empty() {
         return Ok(0);
     }
-    u64::from_str_radix(text, 8).map_err(|_| {
-        crate::tools::err_detail!(
-            InvalidArgument,
-            format!("工程包头部里有一个不是八进制的字段：{text:?}")
-        )
-    })
+    let mut acc = 0u64;
+    for &b in trimmed {
+        if !(b'0'..=b'7').contains(&b) {
+            let text = trim_nul(field);
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                format!("工程包头部里有一个不是八进制的字段：{:?}", text.trim())
+            ));
+        }
+        acc = acc
+            .checked_mul(8)
+            .and_then(|v| v.checked_add(u64::from(b - b'0')))
+            .ok_or_else(|| {
+                let text = trim_nul(field);
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("工程包头部里有一个不是八进制的字段：{:?}", text.trim())
+                )
+            })?;
+    }
+    Ok(acc)
 }
 
 fn trim_nul(field: &[u8]) -> String {

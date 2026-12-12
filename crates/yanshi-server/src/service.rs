@@ -2367,23 +2367,30 @@ impl Workspace {
             ));
         };
         let entries = crate::archive::read_tar(bytes)?;
+        let entry_count = entries.len();
         let mut atoms_text: Option<String> = None;
         let mut meta_text: Option<String> = None;
         let mut render: Option<(u64, Vec<u8>)> = None;
         let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut blob_encoding: Option<String> = None;
-        for entry in &entries {
-            names.push(entry.path.clone());
-            let path = entry.path.as_str();
+        for entry in entries {
+            let path = entry.path;
+            let bytes = entry.bytes;
             if path == "atoms.jsonl" {
-                atoms_text = Some(String::from_utf8_lossy(&entry.bytes).into_owned());
+                atoms_text = Some(
+                    String::from_utf8(bytes)
+                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+                );
             } else if path == "meta.json" {
-                meta_text = Some(String::from_utf8_lossy(&entry.bytes).into_owned());
+                meta_text = Some(
+                    String::from_utf8(bytes)
+                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+                );
             } else if path == "render.png" {
-                void_seq(&mut render, 0, entry.bytes.clone());
+                void_seq(&mut render, 0, bytes);
             } else if path == "render.seq" {
-                let text = String::from_utf8_lossy(&entry.bytes);
+                let text = String::from_utf8_lossy(&bytes);
                 if let Ok(seq) = text.trim().parse::<u64>() {
                     if let Some((_, png)) = render.take() {
                         render = Some((seq, png));
@@ -2392,12 +2399,13 @@ impl Workspace {
                     }
                 }
             } else if path == "blobs.encoding" {
-                blob_encoding = Some(String::from_utf8_lossy(&entry.bytes).trim().to_owned());
+                blob_encoding = Some(String::from_utf8_lossy(&bytes).trim().to_owned());
             } else if let Some(rest) = path.strip_prefix("blobs/sha256/") {
                 if let Some(hex) = rest.rsplit('/').next() {
-                    blobs.push((hex.to_ascii_lowercase(), entry.bytes.clone()));
+                    blobs.push((hex.to_ascii_lowercase(), bytes));
                 }
             }
+            names.push(path);
         }
         let Some(atoms_text) = atoms_text else {
             crate::tools::bail_invalid!(
@@ -2438,16 +2446,17 @@ impl Workspace {
             }
         }
         let mut restored = 0usize;
-        for (hex, blob_bytes) in &blobs {
-            let plain: Vec<u8> = if blob_encoding.as_deref() == Some(PACKAGE_BLOB_ENCODING) {
-                yanshi_render::png::zlib_decompress(blob_bytes).ok_or_else(|| {
+        let is_zlib = blob_encoding.as_deref() == Some(PACKAGE_BLOB_ENCODING);
+        for (hex, blob_bytes) in blobs {
+            let plain: Vec<u8> = if is_zlib {
+                yanshi_render::png::zlib_decompress(&blob_bytes).ok_or_else(|| {
                     crate::tools::err_detail!(InvalidArgument, format!("工程包里的 blob {hex} 声明是 zlib，但解不开（流坏了或被截断）⇒ 拒绝导入" ))
                 })?
             } else {
-                blob_bytes.clone()
+                blob_bytes
             };
             let hash = self.store.put(&plain)?;
-            if hash.hex().to_ascii_lowercase() != *hex {
+            if hash.hex().to_ascii_lowercase() != hex {
                 crate::tools::bail_invalid!(
                     "工程包里的 blob 坏了：路径写着 {hex}，但内容的哈希是 {} ⇒ 拒绝导入",
                     hash.hex()
@@ -2579,7 +2588,7 @@ impl Workspace {
             "baked_blobs_healed": baked_blobs_healed,
             "replayed_ms": replayed_ms,
             "replayed_atom_count": replayed_atom_count,
-            "entries": entries.len(),
+            "entries": entry_count,
             "had_render": render.is_some(),
             "layers": restored_layers,
             "layers_count": restored_layers.len(),
