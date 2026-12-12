@@ -11436,6 +11436,569 @@ unsafe fn sum_rgba_f32_slice_avx2(slice: &[f32]) -> [f32; 4] {
     out
 }
 
+/// 3×3 拉普拉斯微对比度行求和：`sum_{x=1..w-1} |prev[x] + curr[x-1] + curr[x+1] + next[x] - 4*curr[x]|`。
+#[inline]
+pub(crate) fn micro_contrast_row_sum(row_prev: &[f32], row_curr: &[f32], row_next: &[f32]) -> f64 {
+    let w = row_curr.len().min(row_prev.len()).min(row_next.len());
+    if w < 3 {
+        return 0.0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection; w >= 3 checked above.
+            return unsafe { micro_contrast_row_sum_avx2(row_prev, row_curr, row_next, w) };
+        }
+    }
+    micro_contrast_row_sum_scalar(row_prev, row_curr, row_next, w)
+}
+
+fn micro_contrast_row_sum_scalar(
+    row_prev: &[f32],
+    row_curr: &[f32],
+    row_next: &[f32],
+    w: usize,
+) -> f64 {
+    let mut sum = 0.0f64;
+    for x in 1..w - 1 {
+        let lap = row_prev[x] + row_curr[x - 1] + row_curr[x + 1] + row_next[x] - 4.0 * row_curr[x];
+        sum += f64::from(lap.abs());
+    }
+    sum
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn micro_contrast_row_sum_avx2(
+    row_prev: &[f32],
+    row_curr: &[f32],
+    row_next: &[f32],
+    w: usize,
+) -> f64 {
+    use std::arch::x86_64::*;
+    let p_prev = row_prev.as_ptr();
+    let p_curr = row_curr.as_ptr();
+    let p_next = row_next.as_ptr();
+    let v_four = _mm256_set1_ps(4.0);
+    let sign_mask = _mm256_set1_ps(-0.0);
+    let mut acc0 = _mm256_setzero_pd();
+    let mut acc1 = _mm256_setzero_pd();
+    let end = w - 1;
+    let mut x = 1usize;
+    while x + 8 <= end {
+        let vp = _mm256_loadu_ps(p_prev.add(x));
+        let vl = _mm256_loadu_ps(p_curr.add(x - 1));
+        let vc = _mm256_loadu_ps(p_curr.add(x));
+        let vr = _mm256_loadu_ps(p_curr.add(x + 1));
+        let vn = _mm256_loadu_ps(p_next.add(x));
+        let nb = _mm256_add_ps(_mm256_add_ps(vp, vl), _mm256_add_ps(vr, vn));
+        let lap = _mm256_sub_ps(nb, _mm256_mul_ps(v_four, vc));
+        let abs_lap = _mm256_andnot_ps(sign_mask, lap);
+        let lo = _mm256_cvtps_pd(_mm256_castps256_ps128(abs_lap));
+        let hi = _mm256_cvtps_pd(_mm256_extractf128_ps::<1>(abs_lap));
+        acc0 = _mm256_add_pd(acc0, lo);
+        acc1 = _mm256_add_pd(acc1, hi);
+        x += 8;
+    }
+    let total = _mm256_add_pd(acc0, acc1);
+    let mut tmp = [0.0f64; 4];
+    _mm256_storeu_pd(tmp.as_mut_ptr(), total);
+    let mut sum = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+    while x < end {
+        let lap = *p_prev.add(x) + *p_curr.add(x - 1) + *p_curr.add(x + 1) + *p_next.add(x)
+            - 4.0 * *p_curr.add(x);
+        sum += f64::from(lap.abs());
+        x += 1;
+    }
+    sum
+}
+
+/// 2D 积分图单行累加：`dst[x] = prev[x] + prefix_sum(src[0..=x])`（`f32 -> f64`）。
+#[inline]
+pub(crate) fn sat_accum_row_f32_to_f64(src: &[f32], prev: &[f64], dst: &mut [f64]) {
+    let w = src.len().min(prev.len()).min(dst.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            unsafe { sat_accum_row_f32_to_f64_avx2(src, prev, dst, w) };
+            return;
+        }
+    }
+    sat_accum_row_f32_to_f64_scalar(src, prev, dst, w);
+}
+
+fn sat_accum_row_f32_to_f64_scalar(src: &[f32], prev: &[f64], dst: &mut [f64], w: usize) {
+    let mut row_acc = 0.0f64;
+    for x in 0..w {
+        row_acc += f64::from(src[x]);
+        dst[x] = prev[x] + row_acc;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sat_accum_row_f32_to_f64_avx2(src: &[f32], prev: &[f64], dst: &mut [f64], w: usize) {
+    use std::arch::x86_64::*;
+    let ps = src.as_ptr();
+    let pp = prev.as_ptr();
+    let pd = dst.as_mut_ptr();
+    let zero = _mm256_setzero_pd();
+    let mut carry = _mm256_setzero_pd();
+    let mut x = 0usize;
+    while x + 4 <= w {
+        // v = [a, b, c, d]
+        let v = _mm256_cvtps_pd(_mm_loadu_ps(ps.add(x)));
+        // shift within 128-bit lanes: [0, a, 0, c]
+        let s1 = _mm256_unpacklo_pd(zero, v);
+        // t1 = [a, a+b, c, c+d]
+        let t1 = _mm256_add_pd(v, s1);
+        // broadcast lane 1 (a+b) into upper 128-bit lane: [0, 0, a+b, a+b]
+        let lo128 = _mm256_castpd256_pd128(t1);
+        let ab = _mm_unpackhi_pd(lo128, lo128);
+        let s2 = _mm256_insertf128_pd::<1>(zero, ab);
+        // local_prefix = [a, a+b, a+b+c, a+b+c+d]
+        let local_prefix = _mm256_add_pd(t1, s2);
+        let row_prefix = _mm256_add_pd(carry, local_prefix);
+        let out = _mm256_add_pd(_mm256_loadu_pd(pp.add(x)), row_prefix);
+        _mm256_storeu_pd(pd.add(x), out);
+        // broadcast lane 3 of row_prefix as next carry
+        let hi128 = _mm256_extractf128_pd::<1>(row_prefix);
+        let sum_all = _mm_unpackhi_pd(hi128, hi128);
+        carry = _mm256_insertf128_pd::<1>(_mm256_castpd128_pd256(sum_all), sum_all);
+        x += 4;
+    }
+    let mut row_acc = _mm_cvtsd_f64(_mm256_castpd256_pd128(carry));
+    while x < w {
+        row_acc += f64::from(*ps.add(x));
+        *pd.add(x) = *pp.add(x) + row_acc;
+        x += 1;
+    }
+}
+
+/// 高频能量比单行累加（半径 1 与半径 4 积分图差分平方和），AVX2+FMA 4 像素/步。
+#[inline]
+pub(crate) fn hf_ratio_row_energies(
+    luma_row: &[f32],
+    r1_top: &[f64],
+    r1_bot: &[f64],
+    r4_top: &[f64],
+    r4_bot: &[f64],
+) -> (f64, f64) {
+    let w = luma_row.len();
+    if w < 9 {
+        return (0.0, 0.0);
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2+FMA verified; caller guarantees r*_top/bot have length >= w + 1.
+            if r1_top.len() > w && r1_bot.len() > w && r4_top.len() > w && r4_bot.len() > w {
+                return unsafe {
+                    hf_ratio_row_energies_avx2(luma_row, r1_top, r1_bot, r4_top, r4_bot, w)
+                };
+            }
+        }
+    }
+    hf_ratio_row_energies_scalar(luma_row, r1_top, r1_bot, r4_top, r4_bot, w)
+}
+
+fn hf_ratio_row_energies_scalar(
+    luma_row: &[f32],
+    r1_top: &[f64],
+    r1_bot: &[f64],
+    r4_top: &[f64],
+    r4_bot: &[f64],
+    w: usize,
+) -> (f64, f64) {
+    let inv_9 = 1.0 / 9.0;
+    let inv_81 = 1.0 / 81.0;
+    let mut e1 = 0.0f64;
+    let mut e4 = 0.0f64;
+    for x in 4..w - 4 {
+        let center = f64::from(luma_row[x]);
+        let mean1 = (r1_bot[x + 2] - r1_top[x + 2] - r1_bot[x - 1] + r1_top[x - 1]) * inv_9;
+        let mean4 = (r4_bot[x + 5] - r4_top[x + 5] - r4_bot[x - 4] + r4_top[x - 4]) * inv_81;
+        let hp1 = center - mean1;
+        let hp4 = center - mean4;
+        e1 += hp1 * hp1;
+        e4 += hp4 * hp4;
+    }
+    (e1, e4)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn hf_ratio_row_energies_avx2(
+    luma_row: &[f32],
+    r1_top: &[f64],
+    r1_bot: &[f64],
+    r4_top: &[f64],
+    r4_bot: &[f64],
+    w: usize,
+) -> (f64, f64) {
+    use std::arch::x86_64::*;
+    let pl = luma_row.as_ptr();
+    let p1t = r1_top.as_ptr();
+    let p1b = r1_bot.as_ptr();
+    let p4t = r4_top.as_ptr();
+    let p4b = r4_bot.as_ptr();
+    let inv_9 = _mm256_set1_pd(1.0 / 9.0);
+    let inv_81 = _mm256_set1_pd(1.0 / 81.0);
+    let mut acc1 = _mm256_setzero_pd();
+    let mut acc4 = _mm256_setzero_pd();
+    let end = w - 4;
+    let mut x = 4usize;
+    while x + 4 <= end {
+        let center = _mm256_cvtps_pd(_mm_loadu_ps(pl.add(x)));
+        let s1 = _mm256_add_pd(
+            _mm256_sub_pd(
+                _mm256_sub_pd(
+                    _mm256_loadu_pd(p1b.add(x + 2)),
+                    _mm256_loadu_pd(p1t.add(x + 2)),
+                ),
+                _mm256_loadu_pd(p1b.add(x - 1)),
+            ),
+            _mm256_loadu_pd(p1t.add(x - 1)),
+        );
+        let mean1 = _mm256_mul_pd(s1, inv_9);
+        let hp1 = _mm256_sub_pd(center, mean1);
+        acc1 = _mm256_fmadd_pd(hp1, hp1, acc1);
+
+        let s4 = _mm256_add_pd(
+            _mm256_sub_pd(
+                _mm256_sub_pd(
+                    _mm256_loadu_pd(p4b.add(x + 5)),
+                    _mm256_loadu_pd(p4t.add(x + 5)),
+                ),
+                _mm256_loadu_pd(p4b.add(x - 4)),
+            ),
+            _mm256_loadu_pd(p4t.add(x - 4)),
+        );
+        let mean4 = _mm256_mul_pd(s4, inv_81);
+        let hp4 = _mm256_sub_pd(center, mean4);
+        acc4 = _mm256_fmadd_pd(hp4, hp4, acc4);
+        x += 4;
+    }
+    let mut t1 = [0.0f64; 4];
+    let mut t4 = [0.0f64; 4];
+    _mm256_storeu_pd(t1.as_mut_ptr(), acc1);
+    _mm256_storeu_pd(t4.as_mut_ptr(), acc4);
+    let mut e1 = (t1[0] + t1[1]) + (t1[2] + t1[3]);
+    let mut e4 = (t4[0] + t4[1]) + (t4[2] + t4[3]);
+    let inv_9_s = 1.0 / 9.0;
+    let inv_81_s = 1.0 / 81.0;
+    while x < end {
+        let center = f64::from(*pl.add(x));
+        let mean1 =
+            (*p1b.add(x + 2) - *p1t.add(x + 2) - *p1b.add(x - 1) + *p1t.add(x - 1)) * inv_9_s;
+        let mean4 =
+            (*p4b.add(x + 5) - *p4t.add(x + 5) - *p4b.add(x - 4) + *p4t.add(x - 4)) * inv_81_s;
+        let hp1 = center - mean1;
+        let hp4 = center - mean4;
+        e1 += hp1 * hp1;
+        e4 += hp4 * hp4;
+        x += 1;
+    }
+    (e1, e4)
+}
+
+#[inline(always)]
+fn splitmix64_top24(seed_xor_k: u64, index: u64) -> i32 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let state = seed_xor_k ^ index.wrapping_mul(K);
+    let mut z = state.wrapping_add(K);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 40) as i32
+}
+
+/// 噪点滤镜单行原地施加（与 `Prng::derive(seed, row_hash + doc_x).signed()` 逐位等价）。
+#[inline]
+pub(crate) fn noise_row(row: &mut [f32], amount: f32, seed: u64, row_hash: u64, origin_x: i64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            unsafe { noise_row_avx2(row, amount, seed, row_hash, origin_x) };
+            return;
+        }
+    }
+    noise_row_scalar(row, amount, seed, row_hash, origin_x);
+}
+
+fn noise_row_scalar(row: &mut [f32], amount: f32, seed: u64, row_hash: u64, origin_x: i64) {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    const SCALE: f32 = 2.0 / (1u32 << 24) as f32;
+    let seed_xor_k = seed ^ K;
+    for (x, p) in row.chunks_exact_mut(4).enumerate() {
+        let max_c = p[3].max(0.0);
+        if max_c == 0.0 {
+            p[0] = 0.0;
+            p[1] = 0.0;
+            p[2] = 0.0;
+            continue;
+        }
+        let doc_x = (origin_x + x as i64) as u64;
+        let signed =
+            (splitmix64_top24(seed_xor_k, row_hash.wrapping_add(doc_x)) as f32) * SCALE - 1.0;
+        let factor = 1.0 + amount * signed;
+        p[0] = (p[0] * factor).clamp(0.0, max_c);
+        p[1] = (p[1] * factor).clamp(0.0, max_c);
+        p[2] = (p[2] * factor).clamp(0.0, max_c);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn noise_row_avx2(row: &mut [f32], amount: f32, seed: u64, row_hash: u64, origin_x: i64) {
+    use std::arch::x86_64::*;
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    const SCALE: f32 = 2.0 / (1u32 << 24) as f32;
+    let seed_xor_k = seed ^ K;
+    let w = row.len() / 4;
+    let ptr = row.as_mut_ptr();
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_scale = _mm256_set1_ps(SCALE);
+    let v_amount = _mm256_set1_ps(amount);
+    let mut x = 0usize;
+    while x + 8 <= w {
+        let base = row_hash.wrapping_add((origin_x + x as i64) as u64);
+        let bits = [
+            splitmix64_top24(seed_xor_k, base),
+            splitmix64_top24(seed_xor_k, base.wrapping_add(1)),
+            splitmix64_top24(seed_xor_k, base.wrapping_add(2)),
+            splitmix64_top24(seed_xor_k, base.wrapping_add(3)),
+            splitmix64_top24(seed_xor_k, base.wrapping_add(4)),
+            splitmix64_top24(seed_xor_k, base.wrapping_add(5)),
+            splitmix64_top24(seed_xor_k, base.wrapping_add(6)),
+            splitmix64_top24(seed_xor_k, base.wrapping_add(7)),
+        ];
+        let v_bits = _mm256_loadu_si256(bits.as_ptr().cast::<__m256i>());
+        let v_signed = _mm256_sub_ps(_mm256_mul_ps(_mm256_cvtepi32_ps(v_bits), v_scale), v_one);
+        let v_factor = _mm256_add_ps(v_one, _mm256_mul_ps(v_amount, v_signed));
+        let p = ptr.add(x * 4);
+        let (r, g, b, a) = load_soa8_avx2(p);
+        let max_c = _mm256_max_ps(a, v_zero);
+        let zero_mask = _mm256_cmp_ps(max_c, v_zero, _CMP_EQ_OQ);
+        let nr = _mm256_andnot_ps(
+            zero_mask,
+            _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(r, v_factor), v_zero), max_c),
+        );
+        let ng = _mm256_andnot_ps(
+            zero_mask,
+            _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(g, v_factor), v_zero), max_c),
+        );
+        let nb = _mm256_andnot_ps(
+            zero_mask,
+            _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(b, v_factor), v_zero), max_c),
+        );
+        store_soa8_avx2(p, nr, ng, nb, a);
+        x += 8;
+    }
+    if x < w {
+        noise_row_scalar(
+            &mut row[x * 4..],
+            amount,
+            seed,
+            row_hash,
+            origin_x + x as i64,
+        );
+    }
+}
+
+/// 胶片颗粒滤镜单行原地施加，AVX2+FMA 8 像素/步。
+#[inline]
+pub(crate) fn film_grain_row(
+    row: &mut [f32],
+    block_w: usize,
+    first_rem: usize,
+    start_bx: u64,
+    seed: u64,
+    row_hash: u64,
+    scale: f32,
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            // SAFETY: AVX2+FMA verified by runtime feature detection.
+            unsafe {
+                film_grain_row_avx2(row, block_w, first_rem, start_bx, seed, row_hash, scale);
+            }
+            return;
+        }
+    }
+    film_grain_row_scalar(row, block_w, first_rem, start_bx, seed, row_hash, scale);
+}
+
+fn film_grain_row_scalar(
+    row: &mut [f32],
+    block_w: usize,
+    first_rem: usize,
+    start_bx: u64,
+    seed: u64,
+    row_hash: u64,
+    scale: f32,
+) {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    const UNIT_SCALE: f32 = 2.0 / (1u32 << 24) as f32;
+    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+    let seed_xor_k = seed ^ K;
+    let w = row.len() / 4;
+    let mut cur_bx = start_bx;
+    let mut x = 0usize;
+    let mut seg_len = first_rem.min(w);
+    while x < w {
+        let grain_scale = ((splitmix64_top24(seed_xor_k, row_hash.wrapping_add(cur_bx)) as f32)
+            * UNIT_SCALE
+            - 1.0)
+            * scale;
+        let seg = &mut row[x * 4..(x + seg_len) * 4];
+        for p in seg.chunks_exact_mut(4) {
+            let alpha = p[3];
+            if alpha == 0.0 {
+                continue;
+            }
+            let delta = if alpha == 1.0 {
+                let luma = (LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]).clamp(0.0, 1.0);
+                let centered = 2.0 * luma - 1.0;
+                grain_scale * (1.0 - centered * centered)
+            } else {
+                let inv_a = 1.0 / alpha.max(1e-3);
+                let luma =
+                    ((LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]) * inv_a).clamp(0.0, 1.0);
+                let centered = 2.0 * luma - 1.0;
+                grain_scale * (1.0 - centered * centered) * alpha
+            };
+            p[0] += delta;
+            p[1] += delta;
+            p[2] += delta;
+        }
+        x += seg_len;
+        cur_bx = cur_bx.wrapping_add(1);
+        seg_len = block_w.min(w - x);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn film_grain_row_avx2(
+    row: &mut [f32],
+    block_w: usize,
+    first_rem: usize,
+    start_bx: u64,
+    seed: u64,
+    row_hash: u64,
+    scale: f32,
+) {
+    use std::arch::x86_64::*;
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    const UNIT_SCALE: f32 = 2.0 / (1u32 << 24) as f32;
+    let seed_xor_k = seed ^ K;
+    let w = row.len() / 4;
+    let ptr = row.as_mut_ptr();
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_two = _mm256_set1_ps(2.0);
+    let v_eps = _mm256_set1_ps(1e-3);
+    let v_lr = _mm256_set1_ps(0.2126);
+    let v_lg = _mm256_set1_ps(0.7152);
+    let v_lb = _mm256_set1_ps(0.0722);
+    let v_unit_scale = _mm256_set1_ps(UNIT_SCALE);
+    let v_scale = _mm256_set1_ps(scale);
+
+    let mut cur_bx = start_bx;
+    let mut rem_in_block = first_rem;
+    let mut cur_gs = if block_w > 1 && w > 0 {
+        ((splitmix64_top24(seed_xor_k, row_hash.wrapping_add(cur_bx)) as f32) * UNIT_SCALE - 1.0)
+            * scale
+    } else {
+        0.0
+    };
+    let mut x = 0usize;
+    while x + 8 <= w {
+        let v_gs = if block_w == 1 {
+            let base = row_hash.wrapping_add(cur_bx);
+            let bits = [
+                splitmix64_top24(seed_xor_k, base),
+                splitmix64_top24(seed_xor_k, base.wrapping_add(1)),
+                splitmix64_top24(seed_xor_k, base.wrapping_add(2)),
+                splitmix64_top24(seed_xor_k, base.wrapping_add(3)),
+                splitmix64_top24(seed_xor_k, base.wrapping_add(4)),
+                splitmix64_top24(seed_xor_k, base.wrapping_add(5)),
+                splitmix64_top24(seed_xor_k, base.wrapping_add(6)),
+                splitmix64_top24(seed_xor_k, base.wrapping_add(7)),
+            ];
+            cur_bx = cur_bx.wrapping_add(8);
+            let v_bits = _mm256_loadu_si256(bits.as_ptr().cast::<__m256i>());
+            let v_signed = _mm256_sub_ps(
+                _mm256_mul_ps(_mm256_cvtepi32_ps(v_bits), v_unit_scale),
+                v_one,
+            );
+            _mm256_mul_ps(v_signed, v_scale)
+        } else {
+            let mut gs = [0.0f32; 8];
+            let mut i = 0usize;
+            while i < 8 {
+                let take = rem_in_block.min(8 - i);
+                for slot in &mut gs[i..i + take] {
+                    *slot = cur_gs;
+                }
+                i += take;
+                rem_in_block -= take;
+                if rem_in_block == 0 {
+                    cur_bx = cur_bx.wrapping_add(1);
+                    rem_in_block = block_w;
+                    cur_gs = ((splitmix64_top24(seed_xor_k, row_hash.wrapping_add(cur_bx)) as f32)
+                        * UNIT_SCALE
+                        - 1.0)
+                        * scale;
+                }
+            }
+            _mm256_loadu_ps(gs.as_ptr())
+        };
+
+        let p = ptr.add(x * 4);
+        let (r, g, b, a) = load_soa8_avx2(p);
+        let raw_luma = _mm256_fmadd_ps(v_lb, b, _mm256_fmadd_ps(v_lg, g, _mm256_mul_ps(v_lr, r)));
+        let all_opaque = _mm256_movemask_ps(_mm256_cmp_ps(a, v_one, _CMP_EQ_OQ)) == 0xFF;
+        let delta = if all_opaque {
+            let luma = _mm256_min_ps(_mm256_max_ps(raw_luma, v_zero), v_one);
+            let centered = _mm256_fmsub_ps(v_two, luma, v_one);
+            let weight = _mm256_fnmadd_ps(centered, centered, v_one);
+            _mm256_mul_ps(v_gs, weight)
+        } else {
+            let nz_mask = _mm256_cmp_ps(a, v_zero, _CMP_NEQ_OQ);
+            let inv_a = _mm256_div_ps(v_one, _mm256_max_ps(a, v_eps));
+            let luma = _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(raw_luma, inv_a), v_zero), v_one);
+            let centered = _mm256_fmsub_ps(v_two, luma, v_one);
+            let weight = _mm256_fnmadd_ps(centered, centered, v_one);
+            _mm256_and_ps(nz_mask, _mm256_mul_ps(_mm256_mul_ps(v_gs, weight), a))
+        };
+        store_soa8_avx2(
+            p,
+            _mm256_add_ps(r, delta),
+            _mm256_add_ps(g, delta),
+            _mm256_add_ps(b, delta),
+            a,
+        );
+        x += 8;
+    }
+    if x < w {
+        let tail_rem = if block_w == 1 { 1 } else { rem_in_block };
+        film_grain_row_scalar(
+            &mut row[x * 4..],
+            block_w,
+            tail_rem,
+            cur_bx,
+            seed,
+            row_hash,
+            scale,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13003,6 +13566,96 @@ mod tests {
                 s_simd[c],
                 s_ref[c]
             );
+        }
+    }
+
+    #[test]
+    fn batch21_kernels_match_scalar() {
+        // micro_contrast_row_sum
+        let w = 73usize;
+        let prev: Vec<f32> = (0..w).map(|i| ((i * 7 + 3) % 100) as f32 * 0.01).collect();
+        let curr: Vec<f32> = (0..w).map(|i| ((i * 11 + 5) % 100) as f32 * 0.01).collect();
+        let next: Vec<f32> = (0..w).map(|i| ((i * 13 + 1) % 100) as f32 * 0.01).collect();
+        let mc_s = micro_contrast_row_sum(&prev, &curr, &next);
+        let mc_r = micro_contrast_row_sum_scalar(&prev, &curr, &next, w);
+        assert!((mc_s - mc_r).abs() < 1e-6, "mc: {mc_s} vs {mc_r}");
+
+        // sat_accum_row_f32_to_f64
+        let prev64: Vec<f64> = (0..w).map(|i| i as f64 * 0.37).collect();
+        let mut dst_s = vec![0.0f64; w];
+        let mut dst_r = vec![0.0f64; w];
+        sat_accum_row_f32_to_f64(&curr, &prev64, &mut dst_s);
+        sat_accum_row_f32_to_f64_scalar(&curr, &prev64, &mut dst_r, w);
+        for i in 0..w {
+            assert!(
+                (dst_s[i] - dst_r[i]).abs() < 1e-9,
+                "sat[{i}]: {} vs {}",
+                dst_s[i],
+                dst_r[i]
+            );
+        }
+
+        // hf_ratio_row_energies
+        let r1t: Vec<f64> = (0..w + 1).map(|i| i as f64 * 0.11).collect();
+        let r1b: Vec<f64> = (0..w + 1).map(|i| i as f64 * 0.23 + 1.0).collect();
+        let r4t: Vec<f64> = (0..w + 1).map(|i| i as f64 * 0.07).collect();
+        let r4b: Vec<f64> = (0..w + 1).map(|i| i as f64 * 0.31 + 2.0).collect();
+        let (e1_s, e4_s) = hf_ratio_row_energies(&curr, &r1t, &r1b, &r4t, &r4b);
+        let (e1_r, e4_r) = hf_ratio_row_energies_scalar(&curr, &r1t, &r1b, &r4t, &r4b, w);
+        assert!((e1_s - e1_r).abs() < 1e-9, "e1: {e1_s} vs {e1_r}");
+        assert!((e4_s - e4_r).abs() < 1e-9, "e4: {e4_s} vs {e4_r}");
+
+        // noise_row
+        let base_row: Vec<f32> = (0..w * 4)
+            .map(|i| match i % 4 {
+                3 => {
+                    if (i / 4) % 11 == 0 {
+                        0.0
+                    } else if (i / 4) % 5 == 0 {
+                        0.6
+                    } else {
+                        1.0
+                    }
+                }
+                _ => ((i * 17 + 3) % 97) as f32 / 120.0,
+            })
+            .collect();
+        let mut n_s = base_row.clone();
+        let mut n_r = base_row.clone();
+        noise_row(&mut n_s, 0.35, 0x1234_5678, 0x9E37_79B9_7F4A_7C15, -5);
+        noise_row_scalar(&mut n_r, 0.35, 0x1234_5678, 0x9E37_79B9_7F4A_7C15, -5);
+        assert_eq!(n_s, n_r);
+
+        // film_grain_row (block_w = 1 and block_w = 3)
+        for &(bw, rem) in &[(1usize, 1usize), (3, 2), (5, 4)] {
+            let mut fg_s = base_row.clone();
+            let mut fg_r = base_row.clone();
+            film_grain_row(
+                &mut fg_s,
+                bw,
+                rem,
+                17,
+                0xDEAD_BEEF,
+                0x1234_5678_9ABC_DEF0,
+                0.125,
+            );
+            film_grain_row_scalar(
+                &mut fg_r,
+                bw,
+                rem,
+                17,
+                0xDEAD_BEEF,
+                0x1234_5678_9ABC_DEF0,
+                0.125,
+            );
+            for i in 0..fg_s.len() {
+                assert!(
+                    (fg_s[i] - fg_r[i]).abs() < 1e-6,
+                    "fg(bw={bw})[{i}]: {} vs {}",
+                    fg_s[i],
+                    fg_r[i]
+                );
+            }
         }
     }
 }

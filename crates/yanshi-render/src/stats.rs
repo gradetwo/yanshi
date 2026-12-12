@@ -429,11 +429,7 @@ pub fn image_stats_rgba8_with_params(
                 && s.luma_grid.capacity() <= 8 * 1024 * 1024
                 && s.sat_buf.capacity() <= 8 * 1024 * 1024
             {
-                s.linear_luma.clear();
-                s.saturations.clear();
-                s.luma_grid.clear();
                 s.wb_anchors.clear();
-                s.sat_buf.clear();
                 IMAGE_STATS_SCRATCH.with(|c| *c.borrow_mut() = s);
             }
         }
@@ -443,22 +439,33 @@ pub fn image_stats_rgba8_with_params(
     let scratch = &mut scratch_guard.0;
     let total_pixels = w * h;
     let scan_pixels = (pixels.len() / 4).min(cap);
-    scratch.linear_luma.resize(scan_pixels, 0.0);
-    scratch.saturations.resize(scan_pixels, 0.0);
+    if scratch.linear_luma.len() < scan_pixels {
+        scratch.linear_luma.resize(scan_pixels, 0.0);
+    }
+    if scratch.saturations.len() < scan_pixels {
+        scratch.saturations.resize(scan_pixels, 0.0);
+    }
     scratch.wb_anchors.clear();
-    let linear_luma = &mut scratch.linear_luma;
-    let saturations = &mut scratch.saturations;
+    let linear_luma = &mut scratch.linear_luma[..scan_pixels];
+    let saturations = &mut scratch.saturations[..scan_pixels];
     let wb_anchors = &mut scratch.wb_anchors;
     let inv_255 = 1.0f32 / 255.0;
     let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
 
     // Build display luma grid once for both micro_contrast and hf_ratio.
     let need_luma_grid = w >= 3 && h >= 3;
-    scratch.luma_grid.clear();
-    if need_luma_grid {
+    if need_luma_grid && scratch.luma_grid.len() < total_pixels {
         scratch.luma_grid.resize(total_pixels, 0.0);
     }
-    let luma_grid = &mut scratch.luma_grid;
+    let luma_grid = if need_luma_grid {
+        let g = &mut scratch.luma_grid[..total_pixels];
+        if scan_pixels < total_pixels {
+            g[scan_pixels..].fill(0.0);
+        }
+        g
+    } else {
+        &mut scratch.luma_grid[..0]
+    };
 
     struct ScanChunk {
         count: usize,
@@ -505,6 +512,11 @@ pub fn image_stats_rgba8_with_params(
         for (i, pixel) in px_bytes.chunks_exact(4).enumerate() {
             let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
             if a == 0 {
+                if let Some(ref mut lg_slice) = luma_opt {
+                    if i < lg_slice.len() {
+                        lg_slice[i] = 0.0;
+                    }
+                }
                 continue;
             }
             let luma_byte = display_luma_byte(r, g, b);
@@ -642,8 +654,6 @@ pub fn image_stats_rgba8_with_params(
                 saturations.copy_within(mid..mid + c1.count, c0.count);
             }
             count = c0.count + c1.count;
-            linear_luma.truncate(count);
-            saturations.truncate(count);
             for i in 0..256 {
                 luma_buckets[i] = c0.luma_buckets[i] + c1.luma_buckets[i];
                 dark_buckets[i] = c0.dark_buckets[i] + c1.dark_buckets[i];
@@ -678,18 +688,11 @@ pub fn image_stats_rgba8_with_params(
         count
     } else {
         let lg_opt = if need_luma_grid {
-            Some(luma_grid.as_mut_slice())
+            Some(&mut *luma_grid)
         } else {
             None
         };
-        let c = scan_slice(
-            &pixels[..scan_pixels * 4],
-            lg_opt,
-            linear_luma.as_mut_slice(),
-            saturations.as_mut_slice(),
-        );
-        linear_luma.truncate(c.count);
-        saturations.truncate(c.count);
+        let c = scan_slice(&pixels[..scan_pixels * 4], lg_opt, linear_luma, saturations);
         luma_buckets = c.luma_buckets;
         channel_buckets = c.channel_buckets;
         dark_buckets = c.dark_buckets;
@@ -742,7 +745,9 @@ pub fn image_stats_rgba8_with_params(
         {
             let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
             if workers > 1 && total_pixels >= crate::rows::PARALLEL_MIN_PIXELS && need_luma_grid {
-                let luma_slice: &[f32] = luma_grid.as_slice();
+                let luma_slice: &[f32] = &*luma_grid;
+                let lin_active = &linear_luma[..count];
+                let sat_active = &saturations[..count];
                 par_res = Some(std::thread::scope(|scope| {
                     let sat_ref = &mut *sat_buf;
                     let h_spatial = scope.spawn(move || {
@@ -751,11 +756,11 @@ pub fn image_stats_rgba8_with_params(
                         (mc, hf)
                     });
                     let lin_p = bucket_exact_percentiles_unit(
-                        linear_luma,
+                        lin_active,
                         lin_hist_ref,
                         [0.1, 0.2, 5.0, 25.0, 50.0, 95.0, 99.0, 99.5, 99.8],
                     );
-                    let [sp90] = bucket_exact_percentiles_unit(saturations, sat_hist_ref, [90.0]);
+                    let [sp90] = bucket_exact_percentiles_unit(sat_active, sat_hist_ref, [90.0]);
                     let (mc, hf) = h_spatial.join().expect("stats spatial worker panicked");
                     (lin_p, sp90, mc, hf)
                 }));
@@ -765,11 +770,12 @@ pub fn image_stats_rgba8_with_params(
             Some(r) => r,
             None => {
                 let lin_p = bucket_exact_percentiles_unit(
-                    linear_luma,
+                    &linear_luma[..count],
                     lin_hist_ref,
                     [0.1, 0.2, 5.0, 25.0, 50.0, 95.0, 99.0, 99.5, 99.8],
                 );
-                let [sp90] = bucket_exact_percentiles_unit(saturations, sat_hist_ref, [90.0]);
+                let [sp90] =
+                    bucket_exact_percentiles_unit(&saturations[..count], sat_hist_ref, [90.0]);
                 let (mc, hf) = if need_luma_grid {
                     (
                         micro_contrast_from_luma(luma_grid, w, h),
@@ -837,11 +843,7 @@ fn micro_contrast_from_luma(luma_grid: &[f32], width: usize, height: usize) -> f
         let row_prev = &luma_grid[(y - 1) * width..y * width];
         let row_curr = &luma_grid[y * width..(y + 1) * width];
         let row_next = &luma_grid[(y + 1) * width..(y + 2) * width];
-        for x in 1..width - 1 {
-            let lap =
-                row_prev[x] + row_curr[x - 1] + row_curr[x + 1] + row_next[x] - 4.0 * row_curr[x];
-            sum += f64::from(lap.abs());
-        }
+        sum += crate::simd::micro_contrast_row_sum(row_prev, row_curr, row_next);
     }
     let count = (width - 2) * (height - 2);
     (sum / count as f64) as f32
@@ -859,41 +861,32 @@ fn hf_ratio_from_luma_into(
     // 2D prefix sum (integral image) in f64: O(W*H) build, O(1) box mean for radius 1 & 4.
     let stride = width + 1;
     let sat_len = (height + 1) * stride;
-    sat.clear();
-    sat.resize(sat_len, 0.0);
+    if sat.len() < sat_len {
+        sat.resize(sat_len, 0.0);
+    }
+    let sat_active = &mut sat[..sat_len];
+    sat_active[..stride].fill(0.0);
     for y in 0..height {
         let src_row = &luma_grid[y * width..(y + 1) * width];
-        let prev_off = y * stride;
         let curr_off = (y + 1) * stride;
-        let mut row_acc = 0.0f64;
-        for x in 0..width {
-            row_acc += f64::from(src_row[x]);
-            sat[curr_off + x + 1] = sat[prev_off + x + 1] + row_acc;
-        }
+        let (prev_part, curr_part) = sat_active.split_at_mut(curr_off);
+        let prev_row = &prev_part[y * stride + 1..y * stride + 1 + width];
+        curr_part[0] = 0.0;
+        let curr_row = &mut curr_part[1..1 + width];
+        crate::simd::sat_accum_row_f32_to_f64(src_row, prev_row, curr_row);
     }
-    let inv_9 = 1.0 / 9.0;
-    let inv_81 = 1.0 / 81.0;
     let mut e1 = 0.0f64;
     let mut e4 = 0.0f64;
     for y in 4..height - 4 {
-        let r1_top = (y - 1) * stride;
-        let r1_bot = (y + 2) * stride;
-        let r4_top = (y - 4) * stride;
-        let r4_bot = (y + 5) * stride;
+        let r1_top = &sat_active[(y - 1) * stride..(y - 1) * stride + stride];
+        let r1_bot = &sat_active[(y + 2) * stride..(y + 2) * stride + stride];
+        let r4_top = &sat_active[(y - 4) * stride..(y - 4) * stride + stride];
+        let r4_bot = &sat_active[(y + 5) * stride..(y + 5) * stride + stride];
         let luma_row = &luma_grid[y * width..(y + 1) * width];
-        for x in 4..width - 4 {
-            let center = f64::from(luma_row[x]);
-            let mean1 = (sat[r1_bot + x + 2] - sat[r1_top + x + 2] - sat[r1_bot + x - 1]
-                + sat[r1_top + x - 1])
-                * inv_9;
-            let mean4 = (sat[r4_bot + x + 5] - sat[r4_top + x + 5] - sat[r4_bot + x - 4]
-                + sat[r4_top + x - 4])
-                * inv_81;
-            let hp1 = center - mean1;
-            let hp4 = center - mean4;
-            e1 += hp1 * hp1;
-            e4 += hp4 * hp4;
-        }
+        let (re1, re4) =
+            crate::simd::hf_ratio_row_energies(luma_row, r1_top, r1_bot, r4_top, r4_bot);
+        e1 += re1;
+        e4 += re4;
     }
     if e4 <= 0.0 {
         0.0

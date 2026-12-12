@@ -5,7 +5,6 @@ use crate::buffer::Buffer;
 use crate::color::srgb_decode_extended_fast;
 use crate::color::{linear_to_srgb, srgb_to_linear, SRGB_ENCODE_LUT_SIZE};
 
-use crate::prng::Prng;
 use serde_json::Value;
 
 /// 调整类型（`adjustment_type` 字段）。
@@ -919,7 +918,6 @@ pub fn vibrance(buffer: &mut Buffer, amount: f32) {
 
 /// 胶片颗粒：按文档坐标 + `seed` 生成的确定性颗粒，颗粒尺寸可分块（`size` 像素见方）。
 pub fn film_grain(buffer: &mut Buffer, amount: f32, size: u32, seed: u64) {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let amount = amount.clamp(0.0, 1.0);
     let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     if amount <= 0.0 || w == 0 || h == 0 {
@@ -938,38 +936,7 @@ pub fn film_grain(buffer: &mut Buffer, amount: f32, size: u32, seed: u64) {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
             let block_y = (oy + (y0 + ry) as i64).div_euclid(size) as u64;
             let row_hash = block_y.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            let mut cur_bx = start_bx;
-            let mut x = 0usize;
-            let mut seg_len = first_rem.min(w);
-            while x < w {
-                let grain_scale =
-                    Prng::derive(seed, row_hash.wrapping_add(cur_bx)).signed() * scale;
-                let seg = &mut row[x * 4..(x + seg_len) * 4];
-                for p in seg.chunks_exact_mut(4) {
-                    let alpha = p[3];
-                    if alpha == 0.0 {
-                        continue;
-                    }
-                    let delta = if alpha == 1.0 {
-                        let luma =
-                            (LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]).clamp(0.0, 1.0);
-                        let centered = 2.0 * luma - 1.0;
-                        grain_scale * (1.0 - centered * centered)
-                    } else {
-                        let inv_a = 1.0 / alpha.max(1e-3);
-                        let luma = ((LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]) * inv_a)
-                            .clamp(0.0, 1.0);
-                        let centered = 2.0 * luma - 1.0;
-                        grain_scale * (1.0 - centered * centered) * alpha
-                    };
-                    p[0] += delta;
-                    p[1] += delta;
-                    p[2] += delta;
-                }
-                x += seg_len;
-                cur_bx = cur_bx.wrapping_add(1);
-                seg_len = block_w.min(w - x);
-            }
+            crate::simd::film_grain_row(row, block_w, first_rem, start_bx, seed, row_hash, scale);
         }
     });
 }
@@ -1515,27 +1482,13 @@ pub fn noise(buffer: &mut Buffer, amount: f32, seed: u64) {
         return;
     }
     let origin = buffer.bbox();
+    let ox = origin.x as i64;
+    let oy = origin.y as i64;
     let row_len = w * 4;
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
-            let row_hash =
-                ((origin.y as i64 + (y0 + ry) as i64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            for (x, p) in row.chunks_exact_mut(4).enumerate() {
-                let alpha = p[3];
-                let max_c = alpha.max(0.0);
-                if max_c == 0.0 {
-                    p[0] = 0.0;
-                    p[1] = 0.0;
-                    p[2] = 0.0;
-                    continue;
-                }
-                let doc_x = (origin.x as i64 + x as i64) as u64;
-                let factor =
-                    1.0 + amount * Prng::derive(seed, row_hash.wrapping_add(doc_x)).signed();
-                p[0] = (p[0] * factor).clamp(0.0, max_c);
-                p[1] = (p[1] * factor).clamp(0.0, max_c);
-                p[2] = (p[2] * factor).clamp(0.0, max_c);
-            }
+            let row_hash = ((oy + (y0 + ry) as i64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            crate::simd::noise_row(row, amount, seed, row_hash, ox);
         }
     });
 }
@@ -2003,6 +1956,44 @@ struct AtmBuckets {
 }
 
 fn accumulate_atm_buckets(slice: &[u8]) -> AtmBuckets {
+    // AoS layout [count, sum_r, sum_g, sum_b] keeps all 4 fields for a bucket in a single
+    // 32-byte half-cache-line, and 2-way interleaving eliminates store-forwarding stalls on runs.
+    let mut b0 = [[0u64; 4]; 256];
+    let mut b1 = [[0u64; 4]; 256];
+    let pairs = slice.chunks_exact(8);
+    let rem = pairs.remainder();
+    for pair in pairs {
+        let r0 = pair[0];
+        let g0 = pair[1];
+        let bl0 = pair[2];
+        let d0 = usize::from(r0.min(g0).min(bl0));
+        let e0 = &mut b0[d0];
+        e0[0] += 1;
+        e0[1] += u64::from(r0);
+        e0[2] += u64::from(g0);
+        e0[3] += u64::from(bl0);
+
+        let r1 = pair[4];
+        let g1 = pair[5];
+        let bl1 = pair[6];
+        let d1 = usize::from(r1.min(g1).min(bl1));
+        let e1 = &mut b1[d1];
+        e1[0] += 1;
+        e1[1] += u64::from(r1);
+        e1[2] += u64::from(g1);
+        e1[3] += u64::from(bl1);
+    }
+    for p in rem.chunks_exact(4) {
+        let r = p[0];
+        let g = p[1];
+        let bl = p[2];
+        let d = usize::from(r.min(g).min(bl));
+        let e = &mut b0[d];
+        e[0] += 1;
+        e[1] += u64::from(r);
+        e[2] += u64::from(g);
+        e[3] += u64::from(bl);
+    }
     let mut b = AtmBuckets {
         counts: [0u32; 256],
         sum_r: [0u64; 256],
@@ -2010,17 +2001,13 @@ fn accumulate_atm_buckets(slice: &[u8]) -> AtmBuckets {
         sum_b: [0u64; 256],
         dark_sum: 0,
     };
-    for p in slice.chunks_exact(4) {
-        let r = p[0];
-        let g = p[1];
-        let bl = p[2];
-        let d = r.min(g).min(bl);
-        let di = usize::from(d);
-        b.counts[di] += 1;
-        b.sum_r[di] += u64::from(r);
-        b.sum_g[di] += u64::from(g);
-        b.sum_b[di] += u64::from(bl);
-        b.dark_sum += u64::from(d);
+    for d in 0..256 {
+        let c = b0[d][0] + b1[d][0];
+        b.counts[d] = c as u32;
+        b.sum_r[d] = b0[d][1] + b1[d][1];
+        b.sum_g[d] = b0[d][2] + b1[d][2];
+        b.sum_b[d] = b0[d][3] + b1[d][3];
+        b.dark_sum += c * (d as u64);
     }
     b
 }
