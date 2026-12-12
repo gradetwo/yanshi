@@ -3432,51 +3432,16 @@ pub fn gaussian_blur_rgba8(pixels: &[u8], width: u32, height: u32, sigma: f32) -
     }
     let mut buffer = Buffer::from_f32_vec(0, 0, width, height, scratch)
         .expect("gaussian_blur_rgba8 scratch len");
-    const INV255: f32 = 1.0 / 255.0;
     parallel_row_bands(buffer.pixels_mut(), w, h, |rel_y, dst_band| {
         let src_band = &pixels[rel_y * row_len..rel_y * row_len + dst_band.len()];
-        for (s, d) in src_band.chunks_exact(4).zip(dst_band.chunks_exact_mut(4)) {
-            let a_u8 = s[3];
-            if a_u8 == 255 {
-                d[0] = f32::from(s[0]) * INV255;
-                d[1] = f32::from(s[1]) * INV255;
-                d[2] = f32::from(s[2]) * INV255;
-                d[3] = 1.0;
-            } else {
-                let a = f32::from(a_u8) * INV255;
-                let k = a * INV255;
-                d[0] = f32::from(s[0]) * k;
-                d[1] = f32::from(s[1]) * k;
-                d[2] = f32::from(s[2]) * k;
-                d[3] = a;
-            }
-        }
+        crate::simd::rgba8_to_premul_f32_row(src_band, dst_band);
     });
     gaussian_blur(&mut buffer, sigma);
     let mut out = vec![0u8; count * 4];
     let src_f32 = buffer.pixels();
     let convert_out = |row_start: usize, rows: usize, dst_band: &mut [u8]| {
         let src_band = &src_f32[row_start * row_len..(row_start + rows) * row_len];
-        for (s, d) in src_band.chunks_exact(4).zip(dst_band.chunks_exact_mut(4)) {
-            let a = s[3];
-            if a >= 1.0 {
-                d[0] = (s[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                d[1] = (s[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                d[2] = (s[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                d[3] = 255;
-            } else if a > 0.0 {
-                let inv_a = 1.0 / a;
-                d[0] = ((s[0] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                d[1] = ((s[1] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                d[2] = ((s[2] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                d[3] = (a * 255.0 + 0.5) as u8;
-            } else {
-                d[0] = 0;
-                d[1] = 0;
-                d[2] = 0;
-                d[3] = 0;
-            }
-        }
+        crate::simd::premul_f32_to_rgba8_row(src_band, dst_band);
     };
     let mut par_done = false;
     #[cfg(not(target_arch = "wasm32"))]

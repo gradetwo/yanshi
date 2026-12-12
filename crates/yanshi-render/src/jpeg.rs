@@ -195,6 +195,7 @@ fn parse_exif_orientation(payload: &[u8]) -> Option<u8> {
 }
 
 /// EXIF Orientation 变换（输出像素 (x,y) 取自源 (sx,sy)，按 EXIF 规范）。
+/// 按 EXIF Orientation（1..=8）重排像素。1 或非法值原样拷贝。
 pub fn apply_orientation(
     rgba: &[u8],
     width: u32,
@@ -207,13 +208,25 @@ pub fn apply_orientation(
     }
     let (out_w, out_h) = yanshi_core::orientation::output_size(w, h, u32::from(orientation));
     let mut out = vec![0u8; out_w * out_h * 4];
-    for y in 0..out_h {
-        for x in 0..out_w {
-            let (sx, sy) =
-                yanshi_core::orientation::source_coord(x, y, w, h, u32::from(orientation));
-            out[(y * out_w + x) * 4..(y * out_w + x) * 4 + 4]
-                .copy_from_slice(&rgba[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4]);
+    let mut par_done = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+        if workers > 1 && out_w * out_h >= crate::rows::PARALLEL_MIN_PIXELS {
+            crate::rows::for_each_band_mut(
+                out_h,
+                out_w * 4,
+                workers,
+                &mut out,
+                |y0, rows, band| {
+                    crate::simd::orient_rgba8_band(rgba, w, h, out_w, orientation, y0, rows, band);
+                },
+            );
+            par_done = true;
         }
+    }
+    if !par_done {
+        crate::simd::orient_rgba8_band(rgba, w, h, out_w, orientation, 0, out_h, &mut out);
     }
     (out_w as u32, out_h as u32, out)
 }

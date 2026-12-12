@@ -12998,6 +12998,373 @@ pub fn radial_gradient_mask_span(
     radial_gradient_mask_span_scalar(span, nx_start, inv_a, ny2, inner, inner_sq, inv_f, invert);
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn rgba8_to_premul_f32_row_avx2(src: &[u8], dst: &mut [f32]) {
+    use std::arch::x86_64::*;
+
+    let pixels = src.len() / 4;
+    let s_ptr = src.as_ptr();
+    let d_ptr = dst.as_mut_ptr();
+    let v_inv255 = _mm256_set1_ps(1.0 / 255.0);
+    let mut i = 0usize;
+    while i + 4 <= pixels {
+        let raw = _mm_loadu_si128(s_ptr.add(i * 4) as *const __m128i);
+        let lo_i32 = _mm256_cvtepu8_epi32(raw);
+        let hi_i32 = _mm256_cvtepu8_epi32(_mm_srli_si128(raw, 8));
+        let lo_f = _mm256_mul_ps(_mm256_cvtepi32_ps(lo_i32), v_inv255);
+        let hi_f = _mm256_mul_ps(_mm256_cvtepi32_ps(hi_i32), v_inv255);
+        let lo_a = _mm256_shuffle_ps(lo_f, lo_f, 0xFF);
+        let hi_a = _mm256_shuffle_ps(hi_f, hi_f, 0xFF);
+        let lo_out = _mm256_blend_ps(_mm256_mul_ps(lo_f, lo_a), lo_f, 0x88);
+        let hi_out = _mm256_blend_ps(_mm256_mul_ps(hi_f, hi_a), hi_f, 0x88);
+        _mm256_storeu_ps(d_ptr.add(i * 4), lo_out);
+        _mm256_storeu_ps(d_ptr.add(i * 4 + 8), hi_out);
+        i += 4;
+    }
+    if i < pixels {
+        rgba8_to_premul_f32_row_scalar(&src[i * 4..], &mut dst[i * 4..]);
+    }
+}
+
+fn rgba8_to_premul_f32_row_scalar(src: &[u8], dst: &mut [f32]) {
+    const INV255: f32 = 1.0 / 255.0;
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let a_u8 = s[3];
+        if a_u8 == 255 {
+            d[0] = f32::from(s[0]) * INV255;
+            d[1] = f32::from(s[1]) * INV255;
+            d[2] = f32::from(s[2]) * INV255;
+            d[3] = 1.0;
+        } else {
+            let a = f32::from(a_u8) * INV255;
+            let k = a * INV255;
+            d[0] = f32::from(s[0]) * k;
+            d[1] = f32::from(s[1]) * k;
+            d[2] = f32::from(s[2]) * k;
+            d[3] = a;
+        }
+    }
+}
+
+/// Converts straight RGBA8 bytes into premultiplied linear-scale `f32` RGBA (`0.0..=1.0`).
+pub fn rgba8_to_premul_f32_row(src: &[u8], dst: &mut [f32]) {
+    debug_assert_eq!(src.len(), dst.len());
+    debug_assert_eq!(src.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if src.len() >= 16 && has_avx2_fma() {
+            // SAFETY: runtime AVX2+FMA check passed; lengths match and are multiples of 4.
+            unsafe {
+                rgba8_to_premul_f32_row_avx2(src, dst);
+            }
+            return;
+        }
+    }
+    rgba8_to_premul_f32_row_scalar(src, dst);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn premul_f32_to_rgba8_row_avx2(src: &[f32], dst: &mut [u8]) {
+    use std::arch::x86_64::*;
+
+    let pixels = src.len() / 4;
+    let s_ptr = src.as_ptr();
+    let d_ptr = dst.as_mut_ptr();
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_255 = _mm256_set1_ps(255.0);
+    let v_half = _mm256_set1_ps(0.5);
+    let mut i = 0usize;
+    while i + 4 <= pixels {
+        let p01 = _mm256_loadu_ps(s_ptr.add(i * 4));
+        let p23 = _mm256_loadu_ps(s_ptr.add(i * 4 + 8));
+
+        let a01 = _mm256_shuffle_ps(p01, p01, 0xFF);
+        let a23 = _mm256_shuffle_ps(p23, p23, 0xFF);
+
+        // inv_a = if a >= 1.0 { 1.0 } else if a > 0.0 { 1.0 / a } else { 0.0 }
+        let safe_a01 = _mm256_max_ps(a01, _mm256_set1_ps(1e-30));
+        let safe_a23 = _mm256_max_ps(a23, _mm256_set1_ps(1e-30));
+        let inv01 = _mm256_and_ps(
+            _mm256_cmp_ps(a01, v_zero, _CMP_GT_OQ),
+            _mm256_blendv_ps(
+                _mm256_div_ps(v_one, safe_a01),
+                v_one,
+                _mm256_cmp_ps(a01, v_one, _CMP_GE_OQ),
+            ),
+        );
+        let inv23 = _mm256_and_ps(
+            _mm256_cmp_ps(a23, v_zero, _CMP_GT_OQ),
+            _mm256_blendv_ps(
+                _mm256_div_ps(v_one, safe_a23),
+                v_one,
+                _mm256_cmp_ps(a23, v_one, _CMP_GE_OQ),
+            ),
+        );
+
+        let straight01 = _mm256_blend_ps(_mm256_mul_ps(p01, inv01), a01, 0x88);
+        let straight23 = _mm256_blend_ps(_mm256_mul_ps(p23, inv23), a23, 0x88);
+
+        let clamped01 = _mm256_min_ps(_mm256_max_ps(straight01, v_zero), v_one);
+        let clamped23 = _mm256_min_ps(_mm256_max_ps(straight23, v_zero), v_one);
+
+        let q01 = _mm256_cvttps_epi32(_mm256_fmadd_ps(clamped01, v_255, v_half));
+        let q23 = _mm256_cvttps_epi32(_mm256_fmadd_ps(clamped23, v_255, v_half));
+
+        let q0 = _mm256_castsi256_si128(q01);
+        let q1 = _mm256_extracti128_si256(q01, 1);
+        let q2 = _mm256_castsi256_si128(q23);
+        let q3 = _mm256_extracti128_si256(q23, 1);
+        let p16_01 = _mm_packus_epi32(q0, q1);
+        let p16_23 = _mm_packus_epi32(q2, q3);
+        let p8 = _mm_packus_epi16(p16_01, p16_23);
+        _mm_storeu_si128(d_ptr.add(i * 4) as *mut __m128i, p8);
+        i += 4;
+    }
+    if i < pixels {
+        premul_f32_to_rgba8_row_scalar(&src[i * 4..], &mut dst[i * 4..]);
+    }
+}
+
+fn premul_f32_to_rgba8_row_scalar(src: &[f32], dst: &mut [u8]) {
+    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let a = s[3];
+        if a >= 1.0 {
+            d[0] = (s[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            d[1] = (s[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            d[2] = (s[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            d[3] = 255;
+        } else if a > 0.0 {
+            let inv_a = 1.0 / a;
+            d[0] = ((s[0] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            d[1] = ((s[1] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            d[2] = ((s[2] * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            d[3] = (a * 255.0 + 0.5) as u8;
+        } else {
+            d[0] = 0;
+            d[1] = 0;
+            d[2] = 0;
+            d[3] = 0;
+        }
+    }
+}
+
+/// Converts premultiplied `f32` RGBA (`0.0..=1.0`) back into straight RGBA8 bytes.
+pub fn premul_f32_to_rgba8_row(src: &[f32], dst: &mut [u8]) {
+    debug_assert_eq!(src.len(), dst.len());
+    debug_assert_eq!(src.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if src.len() >= 16 && has_avx2_fma() {
+            // SAFETY: runtime AVX2+FMA check passed; lengths match and are multiples of 4.
+            unsafe {
+                premul_f32_to_rgba8_row_avx2(src, dst);
+            }
+            return;
+        }
+    }
+    premul_f32_to_rgba8_row_scalar(src, dst);
+}
+
+/// Applies EXIF orientation `2..=8` to a horizontal output band (`y_start..y_start+band_rows`)
+/// of an RGBA8 image using SSE2 4×4 transpose / 4-pixel reverse when on `x86_64`.
+#[allow(clippy::too_many_arguments)]
+pub fn orient_rgba8_band(
+    rgba: &[u8],
+    w: usize,
+    h: usize,
+    out_w: usize,
+    orientation: u8,
+    y_start: usize,
+    band_rows: usize,
+    dst_band: &mut [u8],
+) {
+    debug_assert_eq!(rgba.len(), w * h * 4);
+    debug_assert_eq!(dst_band.len(), band_rows * out_w * 4);
+    let dst_row_bytes = out_w * 4;
+    let src_row_bytes = w * 4;
+
+    match orientation {
+        2 | 3 => {
+            let flip_y = orientation == 3;
+            for ry in 0..band_rows {
+                let sy = if flip_y {
+                    h - 1 - (y_start + ry)
+                } else {
+                    y_start + ry
+                };
+                let src_row = &rgba[sy * src_row_bytes..(sy + 1) * src_row_bytes];
+                let dst_row = &mut dst_band[ry * dst_row_bytes..(ry + 1) * dst_row_bytes];
+                let mut x = 0usize;
+                #[cfg(target_arch = "x86_64")]
+                {
+                    use std::arch::x86_64::*;
+                    // SAFETY: SSE2 is baseline on x86_64; bounds checked by `x + 4 <= w`.
+                    unsafe {
+                        let s_ptr = src_row.as_ptr();
+                        let d_ptr = dst_row.as_mut_ptr();
+                        while x + 4 <= w {
+                            let sx = w - x - 4;
+                            let v = _mm_loadu_si128(s_ptr.add(sx * 4) as *const __m128i);
+                            let rev = _mm_shuffle_epi32(v, 0x1B);
+                            _mm_storeu_si128(d_ptr.add(x * 4) as *mut __m128i, rev);
+                            x += 4;
+                        }
+                    }
+                }
+                while x < w {
+                    let sx = w - 1 - x;
+                    dst_row[x * 4..x * 4 + 4].copy_from_slice(&src_row[sx * 4..sx * 4 + 4]);
+                    x += 1;
+                }
+            }
+        }
+        4 => {
+            for ry in 0..band_rows {
+                let sy = h - 1 - (y_start + ry);
+                let src_row = &rgba[sy * src_row_bytes..(sy + 1) * src_row_bytes];
+                let dst_row = &mut dst_band[ry * dst_row_bytes..(ry + 1) * dst_row_bytes];
+                dst_row.copy_from_slice(src_row);
+            }
+        }
+        5..=8 => {
+            let flip_sy = orientation == 6 || orientation == 7;
+            let flip_sx = orientation == 7 || orientation == 8;
+            #[cfg(target_arch = "x86_64")]
+            {
+                use std::arch::x86_64::*;
+                const TILE: usize = 32;
+                let s_ptr = rgba.as_ptr();
+                let d_ptr = dst_band.as_mut_ptr();
+                let mut ty = 0usize;
+                while ty + 4 <= band_rows {
+                    let bh = ((band_rows - ty) & !3).min(TILE);
+                    let mut tx = 0usize;
+                    while tx + 4 <= out_w {
+                        let bw = ((out_w - tx) & !3).min(TILE);
+                        let mut ly = 0usize;
+                        while ly < bh {
+                            let y_abs = y_start + ty + ly;
+                            let sx_base = if flip_sx { w - 4 - y_abs } else { y_abs };
+                            let mut lx = 0usize;
+                            while lx < bw {
+                                let sy0 = if flip_sy { h - 1 - (tx + lx) } else { tx + lx };
+                                let sy1 = if flip_sy {
+                                    h - 2 - (tx + lx)
+                                } else {
+                                    tx + lx + 1
+                                };
+                                let sy2 = if flip_sy {
+                                    h - 3 - (tx + lx)
+                                } else {
+                                    tx + lx + 2
+                                };
+                                let sy3 = if flip_sy {
+                                    h - 4 - (tx + lx)
+                                } else {
+                                    tx + lx + 3
+                                };
+                                // SAFETY: SSE2 is baseline on x86_64; all 4x4 block coords are in bounds.
+                                unsafe {
+                                    let mut r0 = _mm_loadu_si128(
+                                        s_ptr.add((sy0 * w + sx_base) * 4) as *const __m128i,
+                                    );
+                                    let mut r1 = _mm_loadu_si128(
+                                        s_ptr.add((sy1 * w + sx_base) * 4) as *const __m128i,
+                                    );
+                                    let mut r2 = _mm_loadu_si128(
+                                        s_ptr.add((sy2 * w + sx_base) * 4) as *const __m128i,
+                                    );
+                                    let mut r3 = _mm_loadu_si128(
+                                        s_ptr.add((sy3 * w + sx_base) * 4) as *const __m128i,
+                                    );
+                                    if flip_sx {
+                                        r0 = _mm_shuffle_epi32(r0, 0x1B);
+                                        r1 = _mm_shuffle_epi32(r1, 0x1B);
+                                        r2 = _mm_shuffle_epi32(r2, 0x1B);
+                                        r3 = _mm_shuffle_epi32(r3, 0x1B);
+                                    }
+                                    let f0 = _mm_castsi128_ps(r0);
+                                    let f1 = _mm_castsi128_ps(r1);
+                                    let f2 = _mm_castsi128_ps(r2);
+                                    let f3 = _mm_castsi128_ps(r3);
+                                    let t0 = _mm_unpacklo_ps(f0, f1);
+                                    let t1 = _mm_unpackhi_ps(f0, f1);
+                                    let t2 = _mm_unpacklo_ps(f2, f3);
+                                    let t3 = _mm_unpackhi_ps(f2, f3);
+                                    let c0 = _mm_castps_si128(_mm_movelh_ps(t0, t2));
+                                    let c1 = _mm_castps_si128(_mm_movehl_ps(t2, t0));
+                                    let c2 = _mm_castps_si128(_mm_movelh_ps(t1, t3));
+                                    let c3 = _mm_castps_si128(_mm_movehl_ps(t3, t1));
+                                    let dx = tx + lx;
+                                    let dy = ty + ly;
+                                    _mm_storeu_si128(
+                                        d_ptr.add((dy * out_w + dx) * 4) as *mut __m128i,
+                                        c0,
+                                    );
+                                    _mm_storeu_si128(
+                                        d_ptr.add(((dy + 1) * out_w + dx) * 4) as *mut __m128i,
+                                        c1,
+                                    );
+                                    _mm_storeu_si128(
+                                        d_ptr.add(((dy + 2) * out_w + dx) * 4) as *mut __m128i,
+                                        c2,
+                                    );
+                                    _mm_storeu_si128(
+                                        d_ptr.add(((dy + 3) * out_w + dx) * 4) as *mut __m128i,
+                                        c3,
+                                    );
+                                }
+                                lx += 4;
+                            }
+                            ly += 4;
+                        }
+                        tx += bw;
+                    }
+                    // Right edge columns (out_w % 4)
+                    for ly in 0..bh {
+                        let y_abs = y_start + ty + ly;
+                        let sx = if flip_sx { w - 1 - y_abs } else { y_abs };
+                        for x in (out_w & !3)..out_w {
+                            let sy = if flip_sy { h - 1 - x } else { x };
+                            let d_off = ((ty + ly) * out_w + x) * 4;
+                            let s_off = (sy * w + sx) * 4;
+                            dst_band[d_off..d_off + 4].copy_from_slice(&rgba[s_off..s_off + 4]);
+                        }
+                    }
+                    ty += bh;
+                }
+                // Bottom edge rows (band_rows % 4)
+                for ry in (band_rows & !3)..band_rows {
+                    let y_abs = y_start + ry;
+                    let sx = if flip_sx { w - 1 - y_abs } else { y_abs };
+                    for x in 0..out_w {
+                        let sy = if flip_sy { h - 1 - x } else { x };
+                        let d_off = (ry * out_w + x) * 4;
+                        let s_off = (sy * w + sx) * 4;
+                        dst_band[d_off..d_off + 4].copy_from_slice(&rgba[s_off..s_off + 4]);
+                    }
+                }
+                return;
+            }
+            #[allow(unreachable_code)]
+            for ry in 0..band_rows {
+                let y_abs = y_start + ry;
+                let sx = if flip_sx { w - 1 - y_abs } else { y_abs };
+                for x in 0..out_w {
+                    let sy = if flip_sy { h - 1 - x } else { x };
+                    let d_off = (ry * out_w + x) * 4;
+                    let s_off = (sy * w + sx) * 4;
+                    dst_band[d_off..d_off + 4].copy_from_slice(&rgba[s_off..s_off + 4]);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14808,6 +15175,60 @@ mod tests {
                     b[i]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn batch24_kernels_match_scalar() {
+        let rgba: Vec<u8> = (0..68)
+            .map(|i| match i % 4 {
+                3 => match (i / 4) % 4 {
+                    0 => 0,
+                    1 => 128,
+                    2 => 255,
+                    _ => 200,
+                },
+                _ => ((i * 29 + 11) % 256) as u8,
+            })
+            .collect();
+        let mut f_simd = vec![0.0f32; rgba.len()];
+        let mut f_ref = vec![0.0f32; rgba.len()];
+        rgba8_to_premul_f32_row(&rgba, &mut f_simd);
+        rgba8_to_premul_f32_row_scalar(&rgba, &mut f_ref);
+        for i in 0..f_simd.len() {
+            assert!(
+                (f_simd[i] - f_ref[i]).abs() < 1e-6,
+                "to_premul[{i}]: {} vs {}",
+                f_simd[i],
+                f_ref[i]
+            );
+        }
+
+        let mut u_simd = vec![0u8; rgba.len()];
+        let mut u_ref = vec![0u8; rgba.len()];
+        premul_f32_to_rgba8_row(&f_simd, &mut u_simd);
+        premul_f32_to_rgba8_row_scalar(&f_simd, &mut u_ref);
+        assert_eq!(u_simd, u_ref);
+
+        // orient_rgba8_band on non-multiple-of-4 dimensions (17x13) for orientations 2..=8
+        let (w, h) = (17usize, 13usize);
+        let src: Vec<u8> = (0..w * h * 4)
+            .map(|i| ((i * 37 + 13) % 256) as u8)
+            .collect();
+        for ori in 2u8..=8 {
+            let (ow, oh) = yanshi_core::orientation::output_size(w, h, u32::from(ori));
+            let mut got = vec![0u8; ow * oh * 4];
+            orient_rgba8_band(&src, w, h, ow, ori, 0, oh, &mut got);
+            let mut exp = vec![0u8; ow * oh * 4];
+            for y in 0..oh {
+                for x in 0..ow {
+                    let (sx, sy) =
+                        yanshi_core::orientation::source_coord(x, y, w, h, u32::from(ori));
+                    exp[(y * ow + x) * 4..(y * ow + x) * 4 + 4]
+                        .copy_from_slice(&src[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4]);
+                }
+            }
+            assert_eq!(got, exp, "orient_rgba8_band mismatch for orientation {ori}");
         }
     }
 }
