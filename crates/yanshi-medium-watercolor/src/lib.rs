@@ -43,8 +43,14 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+#[inline]
 fn edge_wobble(seed: u64, angle: f32) -> f32 {
-    let angle = angle.rem_euclid(core::f32::consts::TAU);
+    // atan2f output is in [-PI, PI], so adding TAU when negative is bit-identical to rem_euclid(TAU)
+    let angle = if angle < 0.0 {
+        angle + core::f32::consts::TAU
+    } else {
+        angle
+    };
     let mut state = seed ^ angle_bucket(angle);
     let base = unit_interval(splitmix64(&mut state));
     let a = libm::sinf(angle * 3.0 + base * core::f32::consts::TAU);
@@ -92,32 +98,54 @@ pub fn render_dab_into(
     let pigment_base = 0.42 * pressure * load;
     let pull = (wetness * 0.8).clamp(0.0, 0.9);
     let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
+    let r_u8 = (mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0) as u8;
+    let g_u8 = (mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0) as u8;
+    let b_u8 = (mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0) as u8;
+    let r2 = radius * radius;
+    let seed_u64 = seed as u64;
+    let seed_f32 = seed as f32;
+    let tooth_scale = 0.22 + 0.28 * texture;
+    let settling_scale = texture * 0.35;
+    let size_usize = size as usize;
     for y in 0..size {
+        let dy = y as f32 + 0.5 - radius;
+        let dy2 = dy * dy;
+        let row = &mut dab[y as usize * size_usize * 4..(y as usize + 1) * size_usize * 4];
         for x in 0..size {
             let dx = x as f32 + 0.5 - radius;
-            let dy = y as f32 + 0.5 - radius;
-            let distance = (dx * dx + dy * dy).sqrt();
+            let dist_sq = dx * dx + dy2;
+            let index = (x as usize) * 4;
+            if dist_sq > r2 {
+                row[index] = 0;
+                row[index + 1] = 0;
+                row[index + 2] = 0;
+                row[index + 3] = 0;
+                continue;
+            }
+            let distance = dist_sq.sqrt();
             let angle = libm::atan2f(dy, dx);
-            let wobble = 0.72 + 0.28 * edge_wobble(seed as u64, angle);
+            let wobble = 0.72 + 0.28 * edge_wobble(seed_u64, angle);
             let edge_radius = radius * wobble;
-            let index = ((y * size + x) * 4) as usize;
             if distance > edge_radius {
-                dab[index..index + 4].fill(0);
+                row[index] = 0;
+                row[index + 1] = 0;
+                row[index + 2] = 0;
+                row[index + 3] = 0;
                 continue;
             }
             let t = distance / edge_radius.max(0.001);
             let ring = 1.0 - ((t - 0.78) / 0.32).abs();
             // FG-01: texture > 0 激活纸纹颗粒与边缘颜料沉淀（texture == 0 保持原配方）
-            let settling = 1.0 + texture * 0.35 * smooth(((t - 0.65) / 0.35).clamp(0.0, 1.0));
+            let settling = 1.0 + settling_scale * smooth(((t - 0.65) / 0.35).clamp(0.0, 1.0));
             let deposit = (0.62 + 0.62 * smooth(ring.clamp(0.0, 1.0))) * settling;
             let raw_noise = (splitmix64(&mut state) >> 40) as f32 / 16_777_215.0;
-            let paper_tooth = 1.0 - (0.22 + 0.28 * texture) * raw_noise;
-            let flow = 0.9 + 0.1 * libm::sinf(angle * 5.0 + seed as f32);
+            let paper_tooth = 1.0 - tooth_scale * raw_noise;
+            let flow = 0.9 + 0.1 * libm::sinf(angle * 5.0 + seed_f32);
             let coverage = (pigment_base * deposit * paper_tooth * flow).clamp(0.0, 1.0);
-            dab[index] = (mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0) as u8;
-            dab[index + 1] = (mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0) as u8;
-            dab[index + 2] = (mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0) as u8;
-            dab[index + 3] = (coverage * 255.0).clamp(0.0, 255.0) as u8;
+            row[index] = r_u8;
+            row[index + 1] = g_u8;
+            row[index + 2] = b_u8;
+            row[index + 3] = (coverage * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
     bytes as u32

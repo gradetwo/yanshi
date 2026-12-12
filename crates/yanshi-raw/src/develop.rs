@@ -719,6 +719,37 @@ pub(crate) fn run_row_bands<T: Send>(chunks: Vec<&mut [T]>, job: impl Fn(&mut [T
     }
 }
 
+#[inline(always)]
+fn eval_phase_taps(src: &[f32], center: usize, taps: &[(isize, f32)], wsum: f32) -> f32 {
+    if wsum <= 0.0 {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for &(off, w) in taps {
+        sum += w * src[center.wrapping_add_signed(off)];
+    }
+    sum / wsum
+}
+
+#[inline(always)]
+fn eval_phase_taps_diff(
+    plane: &[f32],
+    green: &[f32],
+    center: usize,
+    taps: &[(isize, f32)],
+    wsum: f32,
+) -> f32 {
+    if wsum <= 0.0 {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for &(off, w) in taps {
+        let at = center.wrapping_add_signed(off);
+        sum += w * (plane[at] - green[at]);
+    }
+    sum / wsum
+}
+
 fn demosaic_grid_impl(
     plane: &[f32],
     width: usize,
@@ -733,10 +764,42 @@ fn demosaic_grid_impl(
     }
     let period = cfa.period();
     let radius = period.div_ceil(2) as isize;
+    let r_u = radius as usize;
     let taps = build_phase_taps(cfa, set);
+    let w_i = width as isize;
+    let h_i = height as isize;
+
+    // Precompute flat (offset, weight) taps, exact wsum, and channel per phase
+    let num_phases = period * period;
+    let mut phase_channels = Vec::with_capacity(num_phases);
+    for py in 0..period {
+        for px in 0..period {
+            phase_channels.push(cfa.channel_at(px, py));
+        }
+    }
+    type FlatPhaseTaps = [(Vec<(isize, f32)>, f32); 3];
+    let mut flat_taps: Vec<FlatPhaseTaps> = Vec::with_capacity(num_phases);
+    for phase in &taps {
+        let build_ch = |ch: usize| -> (Vec<(isize, f32)>, f32) {
+            let src = &phase[ch];
+            let mut out = Vec::with_capacity(src.len());
+            let mut wsum = 0.0f32;
+            for &(dx, dy, w) in src {
+                out.push((dy * w_i + dx, w));
+                wsum += w;
+            }
+            (out, wsum)
+        };
+        flat_taps.push([build_ch(0), build_ch(1), build_ch(2)]);
+    }
+
     let bands = bands.max(1).min(height.max(1));
     let band_rows = height.div_ceil(bands);
-    let (w_i, h_i) = (width as isize, height as isize);
+    let has_interior = width > 2 * r_u && height > 2 * r_u;
+    let x_inner_start = r_u;
+    let x_inner_end = width.saturating_sub(r_u);
+    let y_inner_start = r_u;
+    let y_inner_end = height.saturating_sub(r_u);
     let interior = |x: isize, y: isize| -> bool {
         x - radius >= 0 && x + radius < w_i && y - radius >= 0 && y + radius < h_i
     };
@@ -744,43 +807,107 @@ fn demosaic_grid_impl(
     let mut green = vec![0.0f32; width * height];
     {
         let chunks: Vec<&mut [f32]> = green.chunks_mut(band_rows * width).collect();
+        let phase_channels_ref = &phase_channels;
+        let flat_taps_ref = &flat_taps;
         run_row_bands(chunks, |chunk, band| {
             let y_start = band * band_rows;
             let rows = chunk.len() / width;
+            let mut py = y_start % period;
             for ly in 0..rows {
-                let y = (y_start + ly) as isize;
-                for x in 0..width as isize {
-                    let idx = ly * width + x as usize;
-                    chunk[idx] = if cfa.channel_at(x as usize, y as usize) == Channel::G {
-                        plane[y as usize * width + x as usize]
-                    } else if interior(x, y) {
-                        let phase = &taps[cfa.phase_at(x as usize, y as usize)];
-                        let mut sum = 0.0f32;
-                        let mut wsum = 0.0f32;
-                        for &(dx, dy, w) in &phase[Channel::G.index()] {
-                            sum += w * plane[(y + dy) as usize * width + (x + dx) as usize];
-                            wsum += w;
-                        }
-                        if wsum > 0.0 {
-                            sum / wsum
+                let y_u = y_start + ly;
+                let y = y_u as isize;
+                let row_base = y_u * width;
+                let g_row = &mut chunk[ly * width..(ly + 1) * width];
+                if has_interior && y_u >= y_inner_start && y_u < y_inner_end {
+                    let phase_row = py * period;
+                    for x_u in 0..x_inner_start {
+                        let center = row_base + x_u;
+                        g_row[x_u] = if phase_channels_ref[phase_row + (x_u % period)] == Channel::G
+                        {
+                            plane[center]
                         } else {
-                            0.0
+                            grid_weighted_slow(
+                                plane,
+                                None,
+                                width,
+                                height,
+                                cfa,
+                                radius,
+                                x_u as isize,
+                                y,
+                                Channel::G,
+                                false,
+                                set,
+                            )
+                        };
+                    }
+                    let mut px = x_inner_start % period;
+                    for (offset, dst) in g_row[x_inner_start..x_inner_end].iter_mut().enumerate() {
+                        let x_u = x_inner_start + offset;
+                        let phase_idx = phase_row + px;
+                        let center = row_base + x_u;
+                        *dst = if phase_channels_ref[phase_idx] == Channel::G {
+                            plane[center]
+                        } else {
+                            let (ref t, wsum) = flat_taps_ref[phase_idx][Channel::G.index()];
+                            eval_phase_taps(plane, center, t, wsum)
+                        };
+                        px += 1;
+                        if px == period {
+                            px = 0;
                         }
-                    } else {
-                        grid_weighted_slow(
-                            plane,
-                            None,
-                            width,
-                            height,
-                            cfa,
-                            radius,
-                            x,
-                            y,
-                            Channel::G,
-                            false,
-                            set,
-                        )
-                    };
+                    }
+                    for x_u in x_inner_end..width {
+                        let center = row_base + x_u;
+                        g_row[x_u] = if phase_channels_ref[phase_row + (x_u % period)] == Channel::G
+                        {
+                            plane[center]
+                        } else {
+                            grid_weighted_slow(
+                                plane,
+                                None,
+                                width,
+                                height,
+                                cfa,
+                                radius,
+                                x_u as isize,
+                                y,
+                                Channel::G,
+                                false,
+                                set,
+                            )
+                        };
+                    }
+                } else {
+                    for x_u in 0..width {
+                        let x = x_u as isize;
+                        let center = row_base + x_u;
+                        g_row[x_u] = if cfa.channel_at(x_u, y_u) == Channel::G {
+                            plane[center]
+                        } else if interior(x, y) {
+                            let (ref t, wsum) =
+                                flat_taps_ref[cfa.phase_at(x_u, y_u)][Channel::G.index()];
+                            eval_phase_taps(plane, center, t, wsum)
+                        } else {
+                            grid_weighted_slow(
+                                plane,
+                                None,
+                                width,
+                                height,
+                                cfa,
+                                radius,
+                                x,
+                                y,
+                                Channel::G,
+                                false,
+                                set,
+                            )
+                        };
+                    }
+                }
+                py += 1;
+                if py == period {
+                    py = 0;
                 }
             }
         });
@@ -790,31 +917,25 @@ fn demosaic_grid_impl(
     let mut out = vec![0.0f32; width * height * 3];
     {
         let chunks: Vec<&mut [f32]> = out.chunks_mut(band_rows * width * 3).collect();
+        let phase_channels_ref = &phase_channels;
+        let flat_taps_ref = &flat_taps;
         run_row_bands(chunks, |chunk, band| {
             let y_start = band * band_rows;
             let rows = chunk.len() / (width * 3);
+            let mut py = y_start % period;
             for ly in 0..rows {
-                let y = (y_start + ly) as isize;
-                for x in 0..width as isize {
-                    let here = cfa.channel_at(x as usize, y as usize);
-                    let center = y as usize * width + x as usize;
-                    let g = green_ref[center];
-                    let mut rgb = [0.0f32; 3];
-                    rgb[Channel::G.index()] = g;
-                    for target in [Channel::R, Channel::B] {
-                        rgb[target.index()] = if here == target {
+                let y_u = y_start + ly;
+                let y = y_u as isize;
+                let row_base = y_u * width;
+                let out_row = &mut chunk[ly * width * 3..(ly + 1) * width * 3];
+                if has_interior && y_u >= y_inner_start && y_u < y_inner_end {
+                    let phase_row = py * period;
+                    for x_u in 0..x_inner_start {
+                        let here = phase_channels_ref[phase_row + (x_u % period)];
+                        let center = row_base + x_u;
+                        let g = green_ref[center];
+                        let r = if here == Channel::R {
                             plane[center]
-                        } else if interior(x, y) {
-                            let phase = &taps[cfa.phase_at(x as usize, y as usize)];
-                            let mut sum = 0.0f32;
-                            let mut wsum = 0.0f32;
-                            for &(dx, dy, w) in &phase[target.index()] {
-                                let at = (y + dy) as usize * width + (x + dx) as usize;
-                                sum += w * (plane[at] - green_ref[at]);
-                                wsum += w;
-                            }
-                            let delta = if wsum > 0.0 { sum / wsum } else { 0.0 };
-                            g + delta
                         } else {
                             g + grid_weighted_slow(
                                 plane,
@@ -823,17 +944,145 @@ fn demosaic_grid_impl(
                                 height,
                                 cfa,
                                 radius,
-                                x,
+                                x_u as isize,
                                 y,
-                                target,
+                                Channel::R,
                                 true,
                                 set,
                             )
                         };
+                        let b = if here == Channel::B {
+                            plane[center]
+                        } else {
+                            g + grid_weighted_slow(
+                                plane,
+                                Some(green_ref),
+                                width,
+                                height,
+                                cfa,
+                                radius,
+                                x_u as isize,
+                                y,
+                                Channel::B,
+                                true,
+                                set,
+                            )
+                        };
+                        let o = x_u * 3;
+                        out_row[o] = r;
+                        out_row[o + 1] = g;
+                        out_row[o + 2] = b;
                     }
-                    rgb[here.index()] = plane[center];
-                    let o = (ly * width + x as usize) * 3;
-                    chunk[o..o + 3].copy_from_slice(&rgb);
+                    let mut px = x_inner_start % period;
+                    for x_u in x_inner_start..x_inner_end {
+                        let phase_idx = phase_row + px;
+                        let here = phase_channels_ref[phase_idx];
+                        let center = row_base + x_u;
+                        let g = green_ref[center];
+                        let phase_taps = &flat_taps_ref[phase_idx];
+                        let r = if here == Channel::R {
+                            plane[center]
+                        } else {
+                            let (ref t, wsum) = phase_taps[Channel::R.index()];
+                            g + eval_phase_taps_diff(plane, green_ref, center, t, wsum)
+                        };
+                        let b = if here == Channel::B {
+                            plane[center]
+                        } else {
+                            let (ref t, wsum) = phase_taps[Channel::B.index()];
+                            g + eval_phase_taps_diff(plane, green_ref, center, t, wsum)
+                        };
+                        let o = x_u * 3;
+                        out_row[o] = r;
+                        out_row[o + 1] = g;
+                        out_row[o + 2] = b;
+                        px += 1;
+                        if px == period {
+                            px = 0;
+                        }
+                    }
+                    for x_u in x_inner_end..width {
+                        let here = phase_channels_ref[phase_row + (x_u % period)];
+                        let center = row_base + x_u;
+                        let g = green_ref[center];
+                        let r = if here == Channel::R {
+                            plane[center]
+                        } else {
+                            g + grid_weighted_slow(
+                                plane,
+                                Some(green_ref),
+                                width,
+                                height,
+                                cfa,
+                                radius,
+                                x_u as isize,
+                                y,
+                                Channel::R,
+                                true,
+                                set,
+                            )
+                        };
+                        let b = if here == Channel::B {
+                            plane[center]
+                        } else {
+                            g + grid_weighted_slow(
+                                plane,
+                                Some(green_ref),
+                                width,
+                                height,
+                                cfa,
+                                radius,
+                                x_u as isize,
+                                y,
+                                Channel::B,
+                                true,
+                                set,
+                            )
+                        };
+                        let o = x_u * 3;
+                        out_row[o] = r;
+                        out_row[o + 1] = g;
+                        out_row[o + 2] = b;
+                    }
+                } else {
+                    for x_u in 0..width {
+                        let x = x_u as isize;
+                        let here = cfa.channel_at(x_u, y_u);
+                        let center = row_base + x_u;
+                        let g = green_ref[center];
+                        let mut rgb = [0.0f32; 3];
+                        rgb[Channel::G.index()] = g;
+                        for target in [Channel::R, Channel::B] {
+                            rgb[target.index()] = if here == target {
+                                plane[center]
+                            } else if interior(x, y) {
+                                let (ref t, wsum) =
+                                    flat_taps_ref[cfa.phase_at(x_u, y_u)][target.index()];
+                                g + eval_phase_taps_diff(plane, green_ref, center, t, wsum)
+                            } else {
+                                g + grid_weighted_slow(
+                                    plane,
+                                    Some(green_ref),
+                                    width,
+                                    height,
+                                    cfa,
+                                    radius,
+                                    x,
+                                    y,
+                                    target,
+                                    true,
+                                    set,
+                                )
+                            };
+                        }
+                        rgb[here.index()] = plane[center];
+                        let o = x_u * 3;
+                        out_row[o..o + 3].copy_from_slice(&rgb);
+                    }
+                }
+                py += 1;
+                if py == period {
+                    py = 0;
                 }
             }
         });
