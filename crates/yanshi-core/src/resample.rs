@@ -29,6 +29,27 @@ impl ResampleFilter {
 }
 
 /// 把 RGBA 像素重采样到 `dst_w × dst_h` ✓。
+#[inline]
+fn round_u8_nonneg(v: f64) -> u8 {
+    // `v` is a convex combination of `u8` values in [0, 255], so `v` is in [0.0, 255.0 + eps].
+    // `v as u8` saturates at 255 and truncates toward zero; `v - t` is exact by Sterbenz's lemma.
+    let t = v as u8;
+    t + u8::from(v - f64::from(t) >= 0.5)
+}
+
+#[inline]
+fn interp_hrow(src_row: &[u8], x_table: &[(usize, usize, f64, f64)], out: &mut [[f64; 4]]) {
+    for (slot, &(ox0, ox1, inv_wx, wx)) in out.iter_mut().zip(x_table.iter()) {
+        let p0 = &src_row[ox0..ox0 + 4];
+        let p1 = &src_row[ox1..ox1 + 4];
+        slot[0] = f64::from(p0[0]) * inv_wx + f64::from(p1[0]) * wx;
+        slot[1] = f64::from(p0[1]) * inv_wx + f64::from(p1[1]) * wx;
+        slot[2] = f64::from(p0[2]) * inv_wx + f64::from(p1[2]) * wx;
+        slot[3] = f64::from(p0[3]) * inv_wx + f64::from(p1[3]) * wx;
+    }
+}
+
+/// 把 RGBA 像素重采样到 `dst_w × dst_h` ✓。
 pub fn resample_rgba(
     src: &[u8],
     src_w: u32,
@@ -40,49 +61,155 @@ pub fn resample_rgba(
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
         return None;
     }
-    if src.len() != (src_w as usize) * (src_h as usize) * 4 {
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    if src.len() != sw * sh * 4 {
         return None;
     }
-    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
     match filter {
         ResampleFilter::Nearest => {
+            if src_w == dst_w && src_h == dst_h {
+                return Some(src.to_vec());
+            }
+            let mut out = vec![0u8; dw * dh * 4];
+            let mut sx_offs = Vec::with_capacity(dw);
+            let sw_f = src_w as f64;
+            let dw_f = dst_w as f64;
+            let max_sx = src_w - 1;
+            for x in 0..dst_w {
+                let sx = (((x as f64 + 0.5) * sw_f / dw_f) as u32).min(max_sx) as usize;
+                sx_offs.push(sx * 4);
+            }
+            let sh_f = src_h as f64;
+            let dh_f = dst_h as f64;
+            let max_sy = src_h - 1;
+            let src_stride = sw * 4;
+            let dst_stride = dw * 4;
             for y in 0..dst_h {
-                let sy = (((y as f64 + 0.5) * src_h as f64 / dst_h as f64) as u32).min(src_h - 1);
-                for x in 0..dst_w {
-                    let sx =
-                        (((x as f64 + 0.5) * src_w as f64 / dst_w as f64) as u32).min(src_w - 1);
-                    let from = ((sy * src_w + sx) * 4) as usize;
-                    let to = ((y * dst_w + x) * 4) as usize;
-                    out[to..to + 4].copy_from_slice(&src[from..from + 4]);
+                let sy = (((y as f64 + 0.5) * sh_f / dh_f) as u32).min(max_sy) as usize;
+                let src_row = &src[sy * src_stride..(sy + 1) * src_stride];
+                let dst_row = &mut out[y as usize * dst_stride..(y as usize + 1) * dst_stride];
+                for (dst_px, &sx_off) in dst_row.chunks_exact_mut(4).zip(sx_offs.iter()) {
+                    dst_px.copy_from_slice(&src_row[sx_off..sx_off + 4]);
                 }
             }
+            Some(out)
         }
         ResampleFilter::Bilinear => {
-            for y in 0..dst_h {
-                let fy = (y as f64 + 0.5) * src_h as f64 / dst_h as f64 - 0.5;
-                let y0 = fy.floor().max(0.0) as u32;
-                let y1 = (y0 + 1).min(src_h - 1);
-                let wy = (fy - fy.floor()).clamp(0.0, 1.0);
-                for x in 0..dst_w {
-                    let fx = (x as f64 + 0.5) * src_w as f64 / dst_w as f64 - 0.5;
-                    let x0 = fx.floor().max(0.0) as u32;
-                    let x1 = (x0 + 1).min(src_w - 1);
-                    let wx = (fx - fx.floor()).clamp(0.0, 1.0);
-                    let to = ((y * dst_w + x) * 4) as usize;
-                    for channel in 0..4 {
-                        let at = |px: u32, py: u32| -> f64 {
-                            src[((py * src_w + px) * 4 + channel as u32) as usize] as f64
-                        };
-                        let top = at(x0, y0) * (1.0 - wx) + at(x1, y0) * wx;
-                        let bottom = at(x0, y1) * (1.0 - wx) + at(x1, y1) * wx;
-                        out[to + channel] =
-                            (top * (1.0 - wy) + bottom * wy).round().clamp(0.0, 255.0) as u8;
+            let mut out = vec![0u8; dw * dh * 4];
+            let sw_f = src_w as f64;
+            let dw_f = dst_w as f64;
+            let max_sx = src_w - 1;
+            let mut x_table: Vec<(usize, usize, f64, f64)> = Vec::with_capacity(dw);
+            for x in 0..dst_w {
+                let fx = (x as f64 + 0.5) * sw_f / dw_f - 0.5;
+                let fl = fx.floor();
+                let x0 = fl.max(0.0) as u32;
+                let x1 = (x0 + 1).min(max_sx);
+                let wx = (fx - fl).clamp(0.0, 1.0);
+                x_table.push((x0 as usize * 4, x1 as usize * 4, 1.0 - wx, wx));
+            }
+            let sh_f = src_h as f64;
+            let dh_f = dst_h as f64;
+            let max_sy = src_h - 1;
+            let src_stride = sw * 4;
+            let dst_stride = dw * 4;
+
+            if dst_h >= src_h {
+                // Upscaling / 1:1: reuse horizontally interpolated rows across consecutive output rows.
+                let mut hrow0 = vec![[0.0f64; 4]; dw];
+                let mut hrow1 = vec![[0.0f64; 4]; dw];
+                let mut cached_y0 = usize::MAX;
+                let mut cached_y1 = usize::MAX;
+                for y in 0..dst_h {
+                    let fy = (y as f64 + 0.5) * sh_f / dh_f - 0.5;
+                    let fl = fy.floor();
+                    let y0 = fl.max(0.0) as u32;
+                    let y1 = (y0 + 1).min(max_sy);
+                    let y0_u = y0 as usize;
+                    let y1_u = y1 as usize;
+                    let wy = (fy - fl).clamp(0.0, 1.0);
+                    let inv_wy = 1.0 - wy;
+
+                    if cached_y0 != y0_u {
+                        if cached_y1 == y0_u {
+                            std::mem::swap(&mut hrow0, &mut hrow1);
+                            std::mem::swap(&mut cached_y0, &mut cached_y1);
+                        } else {
+                            let s0 = &src[y0_u * src_stride..(y0_u + 1) * src_stride];
+                            interp_hrow(s0, &x_table, &mut hrow0);
+                            cached_y0 = y0_u;
+                        }
+                    }
+                    let dst_row = &mut out[y as usize * dst_stride..(y as usize + 1) * dst_stride];
+                    if y0_u == y1_u {
+                        for (dst_px, top) in dst_row.chunks_exact_mut(4).zip(hrow0.iter()) {
+                            dst_px[0] = round_u8_nonneg(top[0] * inv_wy + top[0] * wy);
+                            dst_px[1] = round_u8_nonneg(top[1] * inv_wy + top[1] * wy);
+                            dst_px[2] = round_u8_nonneg(top[2] * inv_wy + top[2] * wy);
+                            dst_px[3] = round_u8_nonneg(top[3] * inv_wy + top[3] * wy);
+                        }
+                    } else {
+                        if cached_y1 != y1_u {
+                            let s1 = &src[y1_u * src_stride..(y1_u + 1) * src_stride];
+                            interp_hrow(s1, &x_table, &mut hrow1);
+                            cached_y1 = y1_u;
+                        }
+                        for ((dst_px, top), bot) in dst_row
+                            .chunks_exact_mut(4)
+                            .zip(hrow0.iter())
+                            .zip(hrow1.iter())
+                        {
+                            dst_px[0] = round_u8_nonneg(top[0] * inv_wy + bot[0] * wy);
+                            dst_px[1] = round_u8_nonneg(top[1] * inv_wy + bot[1] * wy);
+                            dst_px[2] = round_u8_nonneg(top[2] * inv_wy + bot[2] * wy);
+                            dst_px[3] = round_u8_nonneg(top[3] * inv_wy + bot[3] * wy);
+                        }
+                    }
+                }
+            } else {
+                // Downscaling: source rows rarely repeat, so fuse horizontal + vertical passes in registers.
+                for y in 0..dst_h {
+                    let fy = (y as f64 + 0.5) * sh_f / dh_f - 0.5;
+                    let fl = fy.floor();
+                    let y0 = fl.max(0.0) as u32;
+                    let y1 = (y0 + 1).min(max_sy);
+                    let wy = (fy - fl).clamp(0.0, 1.0);
+                    let inv_wy = 1.0 - wy;
+                    let row0 = &src[y0 as usize * src_stride..(y0 as usize + 1) * src_stride];
+                    let row1 = &src[y1 as usize * src_stride..(y1 as usize + 1) * src_stride];
+                    let dst_row = &mut out[y as usize * dst_stride..(y as usize + 1) * dst_stride];
+                    for (dst_px, &(ox0, ox1, inv_wx, wx)) in
+                        dst_row.chunks_exact_mut(4).zip(x_table.iter())
+                    {
+                        let p00 = &row0[ox0..ox0 + 4];
+                        let p01 = &row0[ox1..ox1 + 4];
+                        let p10 = &row1[ox0..ox0 + 4];
+                        let p11 = &row1[ox1..ox1 + 4];
+
+                        let top0 = f64::from(p00[0]) * inv_wx + f64::from(p01[0]) * wx;
+                        let bot0 = f64::from(p10[0]) * inv_wx + f64::from(p11[0]) * wx;
+                        dst_px[0] = round_u8_nonneg(top0 * inv_wy + bot0 * wy);
+
+                        let top1 = f64::from(p00[1]) * inv_wx + f64::from(p01[1]) * wx;
+                        let bot1 = f64::from(p10[1]) * inv_wx + f64::from(p11[1]) * wx;
+                        dst_px[1] = round_u8_nonneg(top1 * inv_wy + bot1 * wy);
+
+                        let top2 = f64::from(p00[2]) * inv_wx + f64::from(p01[2]) * wx;
+                        let bot2 = f64::from(p10[2]) * inv_wx + f64::from(p11[2]) * wx;
+                        dst_px[2] = round_u8_nonneg(top2 * inv_wy + bot2 * wy);
+
+                        let top3 = f64::from(p00[3]) * inv_wx + f64::from(p01[3]) * wx;
+                        let bot3 = f64::from(p10[3]) * inv_wx + f64::from(p11[3]) * wx;
+                        dst_px[3] = round_u8_nonneg(top3 * inv_wy + bot3 * wy);
                     }
                 }
             }
+            Some(out)
         }
     }
-    Some(out)
 }
 
 #[cfg(test)]
