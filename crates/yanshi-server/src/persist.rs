@@ -14,8 +14,7 @@ fn fsync_enabled() -> bool {
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::BufRead;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use yanshi_core::blob::FsBlobStore;
 use yanshi_core::{Atom, Result, Seq, YanshiError};
@@ -504,7 +503,7 @@ impl FileStore {
             Err(error) => return Err(io_error(&path, error)),
         };
         let mut atoms = Vec::new();
-        let mut reader = std::io::BufReader::new(file);
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
         let mut line = String::new();
         let mut index: usize = 0;
         let mut broken: Option<(usize, String)> = None;
@@ -543,7 +542,7 @@ impl FileStore {
             Err(error) => return Err(io_error(&path, error)),
         };
         let mut atoms = Vec::new();
-        let mut reader = std::io::BufReader::new(file);
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
         let mut line = String::new();
         let mut index: usize = 0;
         let mut broken: Option<(usize, String)> = None;
@@ -563,12 +562,16 @@ impl FileStore {
             if let Some((broken_index, message)) = &broken {
                 crate::tools::bail_invalid!("原子日志第 {broken_index} 行损坏: {message}");
             }
-            match serde_json::from_str::<Atom>(trimmed) {
-                Ok(atom) => {
-                    if atom.seq > since {
-                        atoms.push(atom);
+            match serde_json::from_str::<SeqOnly>(trimmed) {
+                Ok(probe) if probe.seq <= since => {}
+                Ok(_) => match serde_json::from_str::<Atom>(trimmed) {
+                    Ok(atom) => {
+                        if atom.seq > since {
+                            atoms.push(atom);
+                        }
                     }
-                }
+                    Err(error) => broken = Some((index, error.to_string())),
+                },
                 Err(error) => broken = Some((index, error.to_string())),
             }
         }
@@ -987,6 +990,12 @@ fn object_shard_fingerprint(object: &yanshi_core::Object) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+#[derive(Deserialize)]
+struct SeqOnly {
+    #[serde(default)]
+    seq: Seq,
 }
 
 fn io_error(path: &Path, error: std::io::Error) -> YanshiError {

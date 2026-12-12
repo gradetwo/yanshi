@@ -3,15 +3,15 @@
 use crate::atom::{Atom, AtomId, AtomKind};
 use crate::error::{ErrorCode, ErrorContext, Result, YanshiError};
 use crate::fold::{
-    fold_atoms, fold_atoms_skipping, EffectiveActions, FoldEngine, FoldResult, FoldWarning,
-    MAX_FOLD_WARNINGS,
+    fold_atoms, EffectiveActions, FoldEngine, FoldResult, FoldWarning, MAX_FOLD_WARNINGS,
 };
-use crate::ids::{ActorId, Seq, SessionId};
+use crate::ids::{ActorId, ObjectId, Seq, SessionId};
 use crate::log::AtomLog;
-use crate::state::{DeclareHead, DocumentState, HeadBase};
+use crate::state::{DeclareHead, DocumentState, HeadBase, Object};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::Arc;
 
 /// `state@seq` 的求值结果。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -324,6 +324,100 @@ const RESUME_STRIDE: Seq = 32;
 const STRIDE_CAPACITY: usize = 16;
 const RESUME_CAPACITY: usize = 32;
 
+/// 还原点阶梯的紧凑状态：对象表通过 `Arc<Object>` 跨还原点结构共享，
+/// 避免 `ladder_fold` 沿途反复深拷贝整个 `DocumentState.objects`。
+#[derive(Debug, Clone)]
+struct StrideState {
+    shell: DocumentState,
+    objects: BTreeMap<ObjectId, Arc<Object>>,
+    seq: Seq,
+    origin_seq: Seq,
+    suppressed: BTreeSet<AtomId>,
+    warnings: Vec<FoldWarning>,
+}
+
+impl StrideState {
+    fn from_state_at(
+        src: &StateAt,
+        prev_objects: Option<&BTreeMap<ObjectId, Arc<Object>>>,
+    ) -> Self {
+        let shell = DocumentState {
+            doc_id: src.state.doc_id.clone(),
+            width: src.state.width,
+            height: src.state.height,
+            color_space: src.state.color_space.clone(),
+            background: src.state.background.clone(),
+            anchors: src.state.anchors.clone(),
+            medium: src.state.medium.clone(),
+            style: src.state.style.clone(),
+            layers: src.state.layers.clone(),
+            objects: BTreeMap::new(),
+            selections: src.state.selections.clone(),
+            masks: src.state.masks.clone(),
+            styles: src.state.styles.clone(),
+            checkpoints: src.state.checkpoints.clone(),
+            head_seq: src.state.head_seq,
+            head_atom: src.state.head_atom.clone(),
+            declare_head: src.state.declare_head.clone(),
+        };
+        let mut objects = BTreeMap::new();
+        for (id, obj) in &src.state.objects {
+            if let Some(prev) = prev_objects.and_then(|m| m.get(id)) {
+                if prev.as_ref() == obj {
+                    objects.insert(id.clone(), Arc::clone(prev));
+                    continue;
+                }
+            }
+            objects.insert(id.clone(), Arc::new(obj.clone()));
+        }
+        Self {
+            shell,
+            objects,
+            seq: src.seq,
+            origin_seq: src.origin_seq,
+            suppressed: src.suppressed.clone(),
+            warnings: src.warnings.clone(),
+        }
+    }
+
+    fn from_shell_and_objects(
+        state: &mut DocumentState,
+        objects: BTreeMap<ObjectId, Arc<Object>>,
+        seq: Seq,
+        origin_seq: Seq,
+        suppressed: BTreeSet<AtomId>,
+        warnings: Vec<FoldWarning>,
+    ) -> Self {
+        let saved = std::mem::take(&mut state.objects);
+        let shell = state.clone();
+        state.objects = saved;
+        Self {
+            shell,
+            objects,
+            seq,
+            origin_seq,
+            suppressed,
+            warnings,
+        }
+    }
+
+    fn to_state_at(&self) -> StateAt {
+        let mut state = self.shell.clone();
+        state.objects = self
+            .objects
+            .iter()
+            .map(|(id, obj)| (id.clone(), (**obj).clone()))
+            .collect();
+        StateAt {
+            seq: self.seq,
+            origin_seq: self.origin_seq,
+            state,
+            suppressed: self.suppressed.clone(),
+            warnings: self.warnings.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TrackedHead {
     seq: Seq,
@@ -363,7 +457,7 @@ pub struct IncrementalFolder {
     /// 起点**之内**各层累积的撤销集合（`declare_head` 跳变时保留）。
     carry: BTreeSet<AtomId>,
     /// 还原点阶梯（按 seq 升序）：完整求值时按几何级数留点（近 head 密、远处稀），
-    stride: VecDeque<(Seq, StateAt)>,
+    stride: VecDeque<(Seq, StrideState)>,
     incremental_steps: usize,
     rebase_steps: usize,
     full_steps: usize,
@@ -670,7 +764,9 @@ impl IncrementalFolder {
     /// 记录一次求值结果：更新跟踪头与还原点阶梯。
     fn retain_result(&mut self, result: StateAt, retain: bool) -> StateAt {
         if result.seq % RESUME_STRIDE == 0 {
-            self.stride.push_back((result.seq, result.clone()));
+            let prev_objects = self.stride.back().map(|(_, s)| &s.objects);
+            let entry = StrideState::from_state_at(&result, prev_objects);
+            self.stride.push_back((result.seq, entry));
             while self.stride.len() > STRIDE_CAPACITY {
                 self.stride.pop_front();
             }
@@ -733,7 +829,7 @@ impl IncrementalFolder {
             .iter()
             .rev()
             .find(|(seq, state)| *seq < upto && state.origin_seq == origin)
-            .map(|(_, state)| state.clone());
+            .map(|(_, state)| state.to_state_at());
         match (from_cache, from_stride) {
             (Some(a), Some(b)) => Some(if a.seq >= b.seq { a } else { b }),
             (Some(a), None) => Some(a),
@@ -785,30 +881,106 @@ impl IncrementalFolder {
             points.push(n - distance);
             distance *= 2;
         }
+        points.reverse();
+        let mut next_point = 0usize;
+
         let skip = self.actions.suppressed().clone();
+        let has_skip = !skip.is_empty();
         let mut state = DocumentState::empty();
         let mut warnings: Vec<FoldWarning> = Vec::new();
-        let mut ladder: Vec<(Seq, StateAt)> = Vec::new();
+        let mut ladder: Vec<(Seq, StrideState)> = Vec::with_capacity(points.len());
         let mut seen: BTreeSet<AtomId> = BTreeSet::new();
+
+        let track_ladder = !points.is_empty();
+        let mut shared_objects: BTreeMap<ObjectId, Arc<Object>> = BTreeMap::new();
+        let mut dirty_objects: HashSet<ObjectId> = HashSet::new();
+        let mut all_dirty = false;
+
         for atom in log.atoms_upto(n) {
-            let folded = fold_atoms_skipping(state, std::slice::from_ref(atom), &skip);
-            state = folded.state;
-            warnings.extend(folded.warnings);
-            truncate_warnings(&mut warnings);
-            if skip.contains(&atom.id) {
+            if has_skip && skip.contains(&atom.id) {
                 seen.insert(atom.id.clone());
+            } else {
+                crate::fold::apply_single_atom(&mut state, atom, &mut warnings);
+                truncate_warnings(&mut warnings);
+                if track_ladder && !all_dirty {
+                    match atom.kind {
+                        AtomKind::CreateObject
+                        | AtomKind::ImportImage
+                        | AtomKind::DrawStroke
+                        | AtomKind::DrawShape
+                        | AtomKind::DrawText
+                        | AtomKind::Fill
+                        | AtomKind::Erase
+                        | AtomKind::Retouch
+                        | AtomKind::Liquify
+                        | AtomKind::Move
+                        | AtomKind::Transform
+                        | AtomKind::Supersede
+                        | AtomKind::Tombstone => {
+                            if let Some(oid) =
+                                atom.payload.get("object_id").and_then(|v| v.as_str())
+                            {
+                                dirty_objects.insert(oid.to_owned());
+                            } else {
+                                all_dirty = true;
+                            }
+                        }
+                        AtomKind::CreateDocument
+                        | AtomKind::CreateLayer
+                        | AtomKind::SetAnchor
+                        | AtomKind::DeleteAnchor
+                        | AtomKind::CreateSelection
+                        | AtomKind::CreateMask
+                        | AtomKind::UpdateMask
+                        | AtomKind::CreateStyle
+                        | AtomKind::CreateCheckpoint
+                        | AtomKind::ReorderLayers
+                        | AtomKind::Revert
+                        | AtomKind::Reapply => {}
+                        _ => {
+                            all_dirty = true;
+                        }
+                    }
+                }
             }
-            if points.contains(&atom.seq) {
-                ladder.push((
+            state.head_seq = state.head_seq.max(atom.seq);
+            state.head_atom = Some(atom.id.clone());
+
+            while next_point < points.len() && points[next_point] < atom.seq {
+                next_point += 1;
+            }
+            if next_point < points.len() && points[next_point] == atom.seq {
+                if all_dirty {
+                    shared_objects.retain(|id, _| state.objects.contains_key(id));
+                    for (id, obj) in &state.objects {
+                        let unchanged = shared_objects
+                            .get(id)
+                            .is_some_and(|existing| existing.as_ref() == obj);
+                        if !unchanged {
+                            shared_objects.insert(id.clone(), Arc::new(obj.clone()));
+                        }
+                    }
+                    dirty_objects.clear();
+                    all_dirty = false;
+                } else {
+                    for id in dirty_objects.drain() {
+                        if let Some(obj) = state.objects.get(&id) {
+                            shared_objects.insert(id, Arc::new(obj.clone()));
+                        } else {
+                            shared_objects.remove(&id);
+                        }
+                    }
+                }
+                let entry = StrideState::from_shell_and_objects(
+                    &mut state,
+                    shared_objects.clone(),
                     atom.seq,
-                    StateAt {
-                        seq: atom.seq,
-                        origin_seq: 0,
-                        state: state.clone(),
-                        suppressed: seen.clone(),
-                        warnings: warnings.clone(),
-                    },
-                ));
+                    0,
+                    seen.clone(),
+                    warnings.clone(),
+                );
+                ladder.push((atom.seq, entry));
+                next_point += 1;
             }
         }
         state.head_seq = state.head_seq.max(n);

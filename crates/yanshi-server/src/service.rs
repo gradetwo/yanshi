@@ -1476,7 +1476,7 @@ impl Workspace {
             }
             document.set_atoms_read_on_open(atoms_len as u64);
             if let Some((seq, png)) = render {
-                let hash = self.store.put(&png)?;
+                let hash = self.store.put_cache(&png)?;
                 if timing {
                     mark("after_render_put");
                 }
@@ -1486,7 +1486,7 @@ impl Workspace {
                 mark("after_render_restore");
             }
             if let Some((seq, png)) = preview {
-                let hash = self.store.put(&png)?;
+                let hash = self.store.put_cache(&png)?;
                 if timing {
                     mark("after_preview_put");
                 }
@@ -1892,30 +1892,36 @@ impl Workspace {
             );
         }
         if let Some(persist) = &self.persist {
-            for doc_id in persist.list_documents()? {
-                if summaries.contains_key(&doc_id) {
-                    continue;
-                }
-                let fp = persist.atoms_fingerprint(&doc_id);
-                if let Some(cached) = self
+            let mut uncached: Vec<(String, Option<(u64, u128)>)> = Vec::new();
+            {
+                let cache = self
                     .disk_summary_cache
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&doc_id)
-                    .filter(|(cached_fp, _)| *cached_fp == fp)
-                    .map(|(_, summary)| summary.clone())
-                {
-                    summaries.insert(doc_id.clone(), cached);
-                    continue;
+                    .unwrap_or_else(|e| e.into_inner());
+                for doc_id in persist.list_documents()? {
+                    if summaries.contains_key(&doc_id) {
+                        continue;
+                    }
+                    let fp = persist.atoms_fingerprint(&doc_id);
+                    if let Some((_, summary)) =
+                        cache.get(&doc_id).filter(|(cached_fp, _)| *cached_fp == fp)
+                    {
+                        summaries.insert(doc_id, summary.clone());
+                    } else {
+                        uncached.push((doc_id, fp));
+                    }
                 }
-                let meta = persist.load_meta(&doc_id)?;
-                let atoms = persist.load_atoms(&doc_id)?;
+            }
+
+            let compute_summary = |doc_id: &str| -> Result<DocumentSummary> {
+                let meta = persist.load_meta(doc_id)?;
+                let atoms = persist.load_atoms(doc_id)?;
                 let folded = yanshi_core::fold::fold_atoms(
                     yanshi_core::state::DocumentState::default(),
                     &atoms,
                 );
-                let summary = DocumentSummary {
-                    doc_id: doc_id.clone(),
+                Ok(DocumentSummary {
+                    doc_id: doc_id.to_owned(),
                     width: if folded.state.width > 0 {
                         folded.state.width
                     } else {
@@ -1942,12 +1948,25 @@ impl Workspace {
                         .count(),
                     created_at: meta.as_ref().map(|meta| meta.created_at).unwrap_or(0),
                     persisted: true,
-                };
-                self.disk_summary_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(doc_id.clone(), (fp, summary.clone()));
-                summaries.insert(doc_id.clone(), summary);
+                })
+            };
+
+            let computed: Vec<_> = uncached
+                .into_iter()
+                .map(|(doc_id, fp)| {
+                    let res = compute_summary(&doc_id);
+                    (doc_id, fp, res)
+                })
+                .collect();
+
+            let mut cache = self
+                .disk_summary_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (doc_id, fp, res) in computed {
+                let summary = res?;
+                cache.insert(doc_id.clone(), (fp, summary.clone()));
+                summaries.insert(doc_id, summary);
             }
         }
         Ok(summaries.into_values().collect())
@@ -2578,6 +2597,7 @@ impl Workspace {
             };
             let mut pending = Vec::new();
             let mut unreplayable = 0usize;
+            let mut checked_existing = std::collections::HashSet::new();
             for atom in document.log().iter() {
                 let payload = &atom.payload;
                 let Some(hash_text) = payload
@@ -2590,7 +2610,11 @@ impl Workspace {
                 let Ok(hash) = hash_text.parse::<yanshi_core::BlobHash>() else {
                     continue;
                 };
+                if checked_existing.contains(&hash) {
+                    continue;
+                }
                 if store.exists(&hash) {
+                    checked_existing.insert(hash);
                     continue;
                 }
                 match payload.get("source") {

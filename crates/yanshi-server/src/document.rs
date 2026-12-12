@@ -625,7 +625,9 @@ impl Document {
     /// 重新折叠整篇日志（打开文档、恢复、调试用）。
     pub fn rebuild(&mut self) -> Result<()> {
         self.folder = IncrementalFolder::new();
-        self.state = self.folder.fold_head(&self.log)?.state;
+        let head = self.log.head_seq();
+        let mut empty = DocumentState::empty();
+        self.state = self.folder.fold_from(&self.log, &mut empty, head)?.state;
         self.render_watermark = self.state.head_seq;
         let grid = self.grid_for_state()?;
         let cache_bytes = self.settings.render_cache_bytes;
@@ -791,9 +793,9 @@ impl Document {
         let base = std::mem::replace(&mut self.state, DocumentState::empty());
         let folded: StateAt = match self.folder.fold_append(base, &appended) {
             yanshi_core::FoldAppend::Applied(folded) => folded,
-            yanshi_core::FoldAppend::NotApplicable(base) => {
-                self.state = base;
-                self.folder.fold(&self.log, self.log.head_seq())?
+            yanshi_core::FoldAppend::NotApplicable(mut base) => {
+                self.folder
+                    .fold_from(&self.log, &mut base, self.log.head_seq())?
             }
         };
         self.state = folded.state;
@@ -990,7 +992,11 @@ impl Document {
             });
         }
         let fold_started = std::time::Instant::now();
-        let folded = match self.folder.fold(&self.log, self.log.head_seq()) {
+        let mut base = previous.clone();
+        let folded = match self
+            .folder
+            .fold_from(&self.log, &mut base, self.log.head_seq())
+        {
             Ok(folded) => folded,
             Err(error) => {
                 self.state = previous;
@@ -1136,7 +1142,10 @@ impl Document {
             .by_seq(seq)
             .cloned()
             .ok_or_else(|| internal("系统原子未进入日志"))?;
-        let folded = self.folder.fold(&self.log, self.log.head_seq())?;
+        let mut base = std::mem::replace(&mut self.state, DocumentState::empty());
+        let folded = self
+            .folder
+            .fold_from(&self.log, &mut base, self.log.head_seq())?;
         self.state = folded.state;
         let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, &appended);
         let tiles = self.renderer.apply_dirty(&self.state, &dirty);

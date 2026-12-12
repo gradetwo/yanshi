@@ -181,10 +181,12 @@ impl EffectiveActions {
                     }
                 }
                 _ => {
-                    if matches!(
-                        effective.actions.get(&atom.id),
-                        Some((_, RevertAction::Revert))
-                    ) {
+                    if !effective.actions.is_empty()
+                        && matches!(
+                            effective.actions.get(&atom.id),
+                            Some((_, RevertAction::Revert))
+                        )
+                    {
                         effective.suppressed.insert(atom.id.clone());
                     }
                 }
@@ -267,22 +269,57 @@ pub fn fold_atoms(base: DocumentState, atoms: &[Atom]) -> FoldResult {
     fold_atoms_skipping(base, atoms, &suppressed)
 }
 
+pub(crate) fn apply_single_atom(
+    state: &mut DocumentState,
+    atom: &Atom,
+    warnings: &mut Vec<FoldWarning>,
+) -> bool {
+    if atom.kind == AtomKind::DeclareHead {
+        warnings.push(FoldWarning {
+            atom_id: atom.id.clone(),
+            seq: atom.seq,
+            kind: WarningKind::DeclareHeadOutsideFormula,
+            detail: "declare_head 需按 state@seq 公式求值（5.5）".to_owned(),
+        });
+        return false;
+    }
+    match precondition(state, atom) {
+        Ok(()) => match apply(state, atom) {
+            Ok(()) => true,
+            Err(error) => {
+                warnings.push(cascade_warning(atom, &error));
+                false
+            }
+        },
+        Err(error) => {
+            warnings.push(cascade_warning(atom, &error));
+            false
+        }
+    }
+}
+
 /// 折叠一段原子，但**跳过调用方给出的撤销集合**。
 pub fn fold_atoms_skipping(
     base: DocumentState,
     atoms: &[Atom],
     suppressed: &BTreeSet<AtomId>,
 ) -> FoldResult {
-    let suppressed: BTreeSet<AtomId> = atoms
-        .iter()
-        .filter(|atom| suppressed.contains(&atom.id))
-        .map(|atom| atom.id.clone())
-        .collect();
+    let suppressed: BTreeSet<AtomId> = if suppressed.is_empty() {
+        BTreeSet::new()
+    } else {
+        atoms
+            .iter()
+            .filter(|atom| suppressed.contains(&atom.id))
+            .map(|atom| atom.id.clone())
+            .collect()
+    };
+    let has_suppressed = !suppressed.is_empty();
     let mut state = base;
     let mut warnings = Vec::new();
-    let mut applied = Vec::new();
+    let mut applied = Vec::with_capacity(atoms.len());
     let horizon = crate::bake::compute_bake_horizon(atoms, &suppressed);
-    let mut object_layer: std::collections::BTreeMap<String, String> = if horizon.is_empty() {
+    let has_horizon = !horizon.is_empty();
+    let mut object_layer: std::collections::BTreeMap<String, String> = if !has_horizon {
         std::collections::BTreeMap::new()
     } else {
         state
@@ -293,76 +330,65 @@ pub fn fold_atoms_skipping(
     };
 
     for atom in atoms {
-        if suppressed.contains(&atom.id) {
+        if has_suppressed && suppressed.contains(&atom.id) {
             continue;
         }
-        if !crate::bake::is_bake_kind(atom.kind) && !crate::bake::is_bake_shell_kind(atom.kind) {
-            let target = crate::bake::bake_target_layer(atom, |id| object_layer.get(id).cloned());
-            if let Some(layer_id) = target {
-                if let Some(water) = horizon.get(&layer_id) {
-                    if atom.seq <= *water && crate::bake::is_bake_content_kind(atom.kind) {
-                        if matches!(
-                            atom.kind,
-                            AtomKind::CreateObject
-                                | AtomKind::ImportImage
-                                | AtomKind::DrawStroke
-                                | AtomKind::DrawShape
-                                | AtomKind::DrawText
-                                | AtomKind::Fill
-                                | AtomKind::Erase
-                                | AtomKind::Retouch
-                                | AtomKind::Liquify
-                                | AtomKind::Supersede
-                        ) {
-                            if let (Some(oid), Some(lid)) = (
-                                atom.payload.get("object_id").and_then(|v| v.as_str()),
-                                atom.payload.get("layer_id").and_then(|v| v.as_str()),
+        if has_horizon {
+            if !crate::bake::is_bake_kind(atom.kind) && !crate::bake::is_bake_shell_kind(atom.kind)
+            {
+                let target =
+                    crate::bake::bake_target_layer(atom, |id| object_layer.get(id).cloned());
+                if let Some(layer_id) = target {
+                    if let Some(water) = horizon.get(&layer_id) {
+                        if atom.seq <= *water && crate::bake::is_bake_content_kind(atom.kind) {
+                            if matches!(
+                                atom.kind,
+                                AtomKind::CreateObject
+                                    | AtomKind::ImportImage
+                                    | AtomKind::DrawStroke
+                                    | AtomKind::DrawShape
+                                    | AtomKind::DrawText
+                                    | AtomKind::Fill
+                                    | AtomKind::Erase
+                                    | AtomKind::Retouch
+                                    | AtomKind::Liquify
+                                    | AtomKind::Supersede
                             ) {
-                                object_layer.insert(oid.to_owned(), lid.to_owned());
+                                if let (Some(oid), Some(lid)) = (
+                                    atom.payload.get("object_id").and_then(|v| v.as_str()),
+                                    atom.payload.get("layer_id").and_then(|v| v.as_str()),
+                                ) {
+                                    object_layer.insert(oid.to_owned(), lid.to_owned());
+                                }
                             }
+                            continue;
                         }
-                        continue;
                     }
                 }
             }
-        }
-        if matches!(
-            atom.kind,
-            AtomKind::CreateObject
-                | AtomKind::ImportImage
-                | AtomKind::DrawStroke
-                | AtomKind::DrawShape
-                | AtomKind::DrawText
-                | AtomKind::Fill
-                | AtomKind::Erase
-                | AtomKind::Retouch
-                | AtomKind::Liquify
-                | AtomKind::Supersede
-        ) {
-            if let (Some(oid), Some(lid)) = (
-                atom.payload.get("object_id").and_then(|v| v.as_str()),
-                atom.payload.get("layer_id").and_then(|v| v.as_str()),
+            if matches!(
+                atom.kind,
+                AtomKind::CreateObject
+                    | AtomKind::ImportImage
+                    | AtomKind::DrawStroke
+                    | AtomKind::DrawShape
+                    | AtomKind::DrawText
+                    | AtomKind::Fill
+                    | AtomKind::Erase
+                    | AtomKind::Retouch
+                    | AtomKind::Liquify
+                    | AtomKind::Supersede
             ) {
-                object_layer.insert(oid.to_owned(), lid.to_owned());
+                if let (Some(oid), Some(lid)) = (
+                    atom.payload.get("object_id").and_then(|v| v.as_str()),
+                    atom.payload.get("layer_id").and_then(|v| v.as_str()),
+                ) {
+                    object_layer.insert(oid.to_owned(), lid.to_owned());
+                }
             }
         }
-        if atom.kind == AtomKind::DeclareHead {
-            warnings.push(FoldWarning {
-                atom_id: atom.id.clone(),
-                seq: atom.seq,
-                kind: WarningKind::DeclareHeadOutsideFormula,
-                detail: "declare_head 需按 state@seq 公式求值（5.5）".to_owned(),
-            });
-            continue;
-        }
-        match precondition(&state, atom) {
-            Ok(()) => match apply(&mut state, atom) {
-                Ok(()) => {
-                    applied.push(atom.id.clone());
-                }
-                Err(error) => warnings.push(cascade_warning(atom, &error)),
-            },
-            Err(error) => warnings.push(cascade_warning(atom, &error)),
+        if apply_single_atom(&mut state, atom, &mut warnings) {
+            applied.push(atom.id.clone());
         }
     }
     if let Some(last) = atoms.last() {
