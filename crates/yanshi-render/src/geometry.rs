@@ -274,11 +274,7 @@ pub fn ellipse_coverage_clipped(bbox: Bbox, supersample: u32, clip: &Bbox) -> Co
                     *slot += h;
                 }
             }
-            for v in row.iter_mut() {
-                if *v != 0.0 {
-                    *v *= inv_samples;
-                }
-            }
+            crate::simd::scale_in_place(row, inv_samples);
         }
     };
 
@@ -554,11 +550,7 @@ pub fn polygon_coverage_clipped_impl(
                         }
                     }
                 }
-                for v in row.iter_mut() {
-                    if *v != 0.0 {
-                        *v /= samples;
-                    }
-                }
+                crate::simd::scale_in_place(row, 1.0 / samples);
             }
         };
 
@@ -801,11 +793,7 @@ pub fn rings_coverage_clipped(
                     }
                 }
             }
-            for v in row.iter_mut() {
-                if *v != 0.0 {
-                    *v /= samples;
-                }
-            }
+            crate::simd::scale_in_place(row, 1.0 / samples);
         }
     };
 

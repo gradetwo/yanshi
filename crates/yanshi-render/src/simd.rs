@@ -11999,6 +11999,445 @@ unsafe fn film_grain_row_avx2(
     }
 }
 
+/// 从 `[0, 1]` 浮点数组中收集落入单个 4096-bin 目标桶 `target_b` 的值，AVX2 8 路跳过非目标块。
+#[inline]
+pub(crate) fn collect_unit_bucket_single(values: &[f32], target_b: usize, out: &mut Vec<f32>) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            unsafe { collect_unit_bucket_single_avx2(values, target_b, out) };
+            return;
+        }
+    }
+    collect_unit_bucket_single_scalar(values, target_b, out);
+}
+
+fn collect_unit_bucket_single_scalar(values: &[f32], target_b: usize, out: &mut Vec<f32>) {
+    for &v in values {
+        if ((v * 4095.0) as usize).min(4095) == target_b {
+            out.push(v);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn collect_unit_bucket_single_avx2(values: &[f32], target_b: usize, out: &mut Vec<f32>) {
+    use std::arch::x86_64::*;
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let v_scale = _mm256_set1_ps(4095.0);
+    let v_max = _mm256_set1_epi32(4095);
+    let v_target = _mm256_set1_epi32(target_b as i32);
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let v = _mm256_loadu_ps(ptr.add(i));
+        let idx = _mm256_min_epi32(_mm256_cvttps_epi32(_mm256_mul_ps(v, v_scale)), v_max);
+        let eq = _mm256_cmpeq_epi32(idx, v_target);
+        let mut mask = _mm256_movemask_ps(_mm256_castsi256_ps(eq)) as u32;
+        while mask != 0 {
+            let lane = mask.trailing_zeros() as usize;
+            out.push(*ptr.add(i + lane));
+            mask &= mask - 1;
+        }
+        i += 8;
+    }
+    if i < n {
+        collect_unit_bucket_single_scalar(&values[i..], target_b, out);
+    }
+}
+
+/// 从 `[0, 1]` 浮点数组中按 `bucket_to_slot`（4096 项）收集落入多个目标桶的值，AVX2 8 路索引计算。
+#[inline]
+pub(crate) fn collect_unit_bucket_multi(
+    values: &[f32],
+    bucket_to_slot: &[u8; 4096],
+    bins: &mut [Vec<f32>],
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            unsafe { collect_unit_bucket_multi_avx2(values, bucket_to_slot, bins) };
+            return;
+        }
+    }
+    collect_unit_bucket_multi_scalar(values, bucket_to_slot, bins);
+}
+
+fn collect_unit_bucket_multi_scalar(
+    values: &[f32],
+    bucket_to_slot: &[u8; 4096],
+    bins: &mut [Vec<f32>],
+) {
+    for &v in values {
+        let slot = bucket_to_slot[((v * 4095.0) as usize).min(4095)];
+        if slot != u8::MAX {
+            bins[slot as usize].push(v);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn collect_unit_bucket_multi_avx2(
+    values: &[f32],
+    bucket_to_slot: &[u8; 4096],
+    bins: &mut [Vec<f32>],
+) {
+    use std::arch::x86_64::*;
+    let n = values.len();
+    let ptr = values.as_ptr();
+    let v_scale = _mm256_set1_ps(4095.0);
+    let v_max = _mm256_set1_epi32(4095);
+    let mut idxs = [0i32; 8];
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let v = _mm256_loadu_ps(ptr.add(i));
+        let idx = _mm256_min_epi32(_mm256_cvttps_epi32(_mm256_mul_ps(v, v_scale)), v_max);
+        _mm256_storeu_si256(idxs.as_mut_ptr().cast::<__m256i>(), idx);
+        for (lane, &b_idx) in idxs.iter().enumerate() {
+            let slot = *bucket_to_slot.get_unchecked(b_idx as usize);
+            if slot != u8::MAX {
+                bins[slot as usize].push(*ptr.add(i + lane));
+            }
+        }
+        i += 8;
+    }
+    if i < n {
+        collect_unit_bucket_multi_scalar(&values[i..], bucket_to_slot, bins);
+    }
+}
+
+/// 8 像素图像统计批处理结果（供 `stats::image_stats_rgba8_with_params` 加速逐像素扫描）。
+#[repr(align(32))]
+pub(crate) struct StatsBatch8 {
+    pub luma_bytes: [u8; 8],
+    pub dark_bytes: [u8; 8],
+    pub lin_bins: [u16; 8],
+    pub sat_bins: [u16; 8],
+    pub hue_bins: [u8; 8],
+    pub hue_weights: [f32; 8],
+    pub sat_sum: f64,
+    pub skin_count: u32,
+    pub wb_band_mask: u8,
+    pub wb_anchor_cand_mask: u8,
+}
+
+/// 若 8 个 RGBA8 像素全部非完全透明（`a != 0`），用 AVX2 批量计算统计量；否则返回 `None` 回退标量。
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stats_scan_batch8(
+    px32: &[u8; 32],
+    decode: &[f32; 256],
+    inv_u8: &[f32; 256],
+    wb_band_lo: f32,
+    wb_band_hi: f32,
+    wb_log_floor: f32,
+    luma_out: Option<&mut [f32; 8]>,
+    lin_out: &mut [f32; 8],
+    sat_out: &mut [f32; 8],
+) -> Option<StatsBatch8> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            return unsafe {
+                stats_scan_batch8_avx2(
+                    px32,
+                    decode,
+                    inv_u8,
+                    wb_band_lo,
+                    wb_band_hi,
+                    wb_log_floor,
+                    luma_out,
+                    lin_out,
+                    sat_out,
+                )
+            };
+        }
+    }
+    let _ = (
+        px32,
+        decode,
+        inv_u8,
+        wb_band_lo,
+        wb_band_hi,
+        wb_log_floor,
+        luma_out,
+        lin_out,
+        sat_out,
+    );
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn stats_scan_batch8_avx2(
+    px32: &[u8; 32],
+    decode: &[f32; 256],
+    inv_u8: &[f32; 256],
+    wb_band_lo: f32,
+    wb_band_hi: f32,
+    wb_log_floor: f32,
+    luma_out: Option<&mut [f32; 8]>,
+    lin_out: &mut [f32; 8],
+    sat_out: &mut [f32; 8],
+) -> Option<StatsBatch8> {
+    use std::arch::x86_64::*;
+    let raw = _mm256_loadu_si256(px32.as_ptr().cast::<__m256i>());
+    let zero_i = _mm256_setzero_si256();
+    let a_zero_mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(raw, zero_i)) as u32;
+    if (a_zero_mask & 0x8888_8888) != 0 {
+        return None;
+    }
+
+    let mask_ff = _mm256_set1_epi32(0xFF);
+    let ri = _mm256_and_si256(raw, mask_ff);
+    let gi = _mm256_and_si256(_mm256_srli_epi32::<8>(raw), mask_ff);
+    let bi = _mm256_and_si256(_mm256_srli_epi32::<16>(raw), mask_ff);
+
+    // Exact integer display_luma_byte: (299*r + 587*g + 114*b + 500) / 1000
+    let num = _mm256_add_epi32(
+        _mm256_add_epi32(
+            _mm256_mullo_epi32(ri, _mm256_set1_epi32(299)),
+            _mm256_mullo_epi32(gi, _mm256_set1_epi32(587)),
+        ),
+        _mm256_add_epi32(
+            _mm256_mullo_epi32(bi, _mm256_set1_epi32(114)),
+            _mm256_set1_epi32(500),
+        ),
+    );
+    let magic = _mm256_set1_epi32(0x1062_4DD3u32 as i32);
+    let even_q = _mm256_srli_epi64::<38>(_mm256_mul_epu32(num, magic));
+    let odd_q = _mm256_srli_epi64::<38>(_mm256_mul_epu32(_mm256_srli_epi64::<32>(num), magic));
+    let luma_i = _mm256_blend_epi32::<0xAA>(even_q, _mm256_slli_epi64::<32>(odd_q));
+    let mut luma_i_arr = [0i32; 8];
+    _mm256_storeu_si256(luma_i_arr.as_mut_ptr().cast::<__m256i>(), luma_i);
+    let luma_bytes = [
+        luma_i_arr[0] as u8,
+        luma_i_arr[1] as u8,
+        luma_i_arr[2] as u8,
+        luma_i_arr[3] as u8,
+        luma_i_arr[4] as u8,
+        luma_i_arr[5] as u8,
+        luma_i_arr[6] as u8,
+        luma_i_arr[7] as u8,
+    ];
+
+    let v_inv255 = _mm256_set1_ps(1.0 / 255.0);
+    if let Some(lg_out) = luma_out {
+        let rf = _mm256_mul_ps(_mm256_cvtepi32_ps(ri), v_inv255);
+        let gf = _mm256_mul_ps(_mm256_cvtepi32_ps(gi), v_inv255);
+        let bf = _mm256_mul_ps(_mm256_cvtepi32_ps(bi), v_inv255);
+        let lf = _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(0.299), rf),
+                _mm256_mul_ps(_mm256_set1_ps(0.587), gf),
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(0.114), bf),
+        );
+        _mm256_storeu_ps(lg_out.as_mut_ptr(), lf);
+    }
+
+    // Linear luma via sRGB decode LUT gather
+    let dec_ptr = decode.as_ptr();
+    let lr = _mm256_i32gather_ps::<4>(dec_ptr, ri);
+    let lg = _mm256_i32gather_ps::<4>(dec_ptr, gi);
+    let lb = _mm256_i32gather_ps::<4>(dec_ptr, bi);
+    let lin_luma = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_mul_ps(_mm256_set1_ps(0.2126), lr),
+            _mm256_mul_ps(_mm256_set1_ps(0.7152), lg),
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(0.0722), lb),
+    );
+    _mm256_storeu_ps(lin_out.as_mut_ptr(), lin_luma);
+
+    let v_unit_scale = _mm256_set1_ps(4095.0);
+    let v_unit_max = _mm256_set1_epi32(4095);
+    let lin_b = _mm256_min_epi32(
+        _mm256_cvttps_epi32(_mm256_mul_ps(lin_luma, v_unit_scale)),
+        v_unit_max,
+    );
+    let mut lin_b_arr = [0i32; 8];
+    _mm256_storeu_si256(lin_b_arr.as_mut_ptr().cast::<__m256i>(), lin_b);
+    let lin_bins = [
+        lin_b_arr[0] as u16,
+        lin_b_arr[1] as u16,
+        lin_b_arr[2] as u16,
+        lin_b_arr[3] as u16,
+        lin_b_arr[4] as u16,
+        lin_b_arr[5] as u16,
+        lin_b_arr[6] as u16,
+        lin_b_arr[7] as u16,
+    ];
+
+    // WB band & anchor candidate bitmasks
+    let v_75 = _mm256_set1_ps(0.75);
+    let in_band = _mm256_and_ps(
+        _mm256_and_ps(
+            _mm256_cmp_ps(lin_luma, _mm256_set1_ps(wb_band_lo), _CMP_GE_OQ),
+            _mm256_cmp_ps(lin_luma, _mm256_set1_ps(wb_band_hi), _CMP_LE_OQ),
+        ),
+        _mm256_and_ps(
+            _mm256_and_ps(
+                _mm256_cmp_ps(lr, v_75, _CMP_LE_OQ),
+                _mm256_cmp_ps(lg, v_75, _CMP_LE_OQ),
+            ),
+            _mm256_cmp_ps(lb, v_75, _CMP_LE_OQ),
+        ),
+    );
+    let wb_band_mask = _mm256_movemask_ps(in_band) as u8;
+    let wb_anchor_cand_mask = if wb_band_mask != 0 {
+        let v_floor = _mm256_set1_ps(wb_log_floor);
+        let in_cand = _mm256_and_ps(
+            in_band,
+            _mm256_and_ps(
+                _mm256_and_ps(
+                    _mm256_cmp_ps(lr, v_floor, _CMP_GE_OQ),
+                    _mm256_cmp_ps(lg, v_floor, _CMP_GE_OQ),
+                ),
+                _mm256_cmp_ps(lb, v_floor, _CMP_GE_OQ),
+            ),
+        );
+        _mm256_movemask_ps(in_cand) as u8
+    } else {
+        0
+    };
+
+    // HSV (max_u, min_u, chroma_u, v, s, hue)
+    let max_u = _mm256_max_epi32(_mm256_max_epi32(ri, gi), bi);
+    let min_u = _mm256_min_epi32(_mm256_min_epi32(ri, gi), bi);
+    let chroma_u = _mm256_sub_epi32(max_u, min_u);
+
+    let mut min_arr = [0i32; 8];
+    _mm256_storeu_si256(min_arr.as_mut_ptr().cast::<__m256i>(), min_u);
+    let dark_bytes = [
+        min_arr[0] as u8,
+        min_arr[1] as u8,
+        min_arr[2] as u8,
+        min_arr[3] as u8,
+        min_arr[4] as u8,
+        min_arr[5] as u8,
+        min_arr[6] as u8,
+        min_arr[7] as u8,
+    ];
+
+    let inv_ptr = inv_u8.as_ptr();
+    let v_val = _mm256_mul_ps(_mm256_cvtepi32_ps(max_u), v_inv255);
+    let inv_max = _mm256_i32gather_ps::<4>(inv_ptr, max_u);
+    let s_val = _mm256_mul_ps(_mm256_cvtepi32_ps(chroma_u), inv_max);
+    _mm256_storeu_ps(sat_out.as_mut_ptr(), s_val);
+
+    let sat_b = _mm256_min_epi32(
+        _mm256_cvttps_epi32(_mm256_mul_ps(s_val, v_unit_scale)),
+        v_unit_max,
+    );
+    let mut sat_b_arr = [0i32; 8];
+    _mm256_storeu_si256(sat_b_arr.as_mut_ptr().cast::<__m256i>(), sat_b);
+    let sat_bins = [
+        sat_b_arr[0] as u16,
+        sat_b_arr[1] as u16,
+        sat_b_arr[2] as u16,
+        sat_b_arr[3] as u16,
+        sat_b_arr[4] as u16,
+        sat_b_arr[5] as u16,
+        sat_b_arr[6] as u16,
+        sat_b_arr[7] as u16,
+    ];
+
+    let s_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(s_val));
+    let s_hi = _mm256_cvtps_pd(_mm256_extractf128_ps::<1>(s_val));
+    let s_sum4 = _mm256_add_pd(s_lo, s_hi);
+    let mut s_tmp = [0.0f64; 4];
+    _mm256_storeu_pd(s_tmp.as_mut_ptr(), s_sum4);
+    let sat_sum = (s_tmp[0] + s_tmp[1]) + (s_tmp[2] + s_tmp[3]);
+
+    let inv_c = _mm256_i32gather_ps::<4>(inv_ptr, chroma_u);
+    let v_60 = _mm256_set1_ps(60.0);
+    let hr_raw = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_sub_epi32(gi, bi)), inv_c);
+    let hr_neg = _mm256_cmp_ps(hr_raw, _mm256_setzero_ps(), _CMP_LT_OQ);
+    let hr = _mm256_mul_ps(
+        v_60,
+        _mm256_add_ps(hr_raw, _mm256_and_ps(hr_neg, _mm256_set1_ps(6.0))),
+    );
+    let hg = _mm256_mul_ps(
+        v_60,
+        _mm256_add_ps(
+            _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_sub_epi32(bi, ri)), inv_c),
+            _mm256_set1_ps(2.0),
+        ),
+    );
+    let hb = _mm256_mul_ps(
+        v_60,
+        _mm256_add_ps(
+            _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_sub_epi32(ri, gi)), inv_c),
+            _mm256_set1_ps(4.0),
+        ),
+    );
+    let is_r = _mm256_castsi256_ps(_mm256_cmpeq_epi32(max_u, ri));
+    let is_g = _mm256_castsi256_ps(_mm256_cmpeq_epi32(max_u, gi));
+    let nz_chroma = _mm256_castsi256_ps(_mm256_cmpgt_epi32(chroma_u, zero_i));
+    let hue = _mm256_and_ps(
+        nz_chroma,
+        _mm256_blendv_ps(_mm256_blendv_ps(hb, hg, is_g), hr, is_r),
+    );
+
+    let hue_b = _mm256_min_epi32(
+        _mm256_cvttps_epi32(_mm256_mul_ps(hue, _mm256_set1_ps(0.1))),
+        _mm256_set1_epi32(35),
+    );
+    let mut hue_b_arr = [0i32; 8];
+    _mm256_storeu_si256(hue_b_arr.as_mut_ptr().cast::<__m256i>(), hue_b);
+    let hue_bins = [
+        hue_b_arr[0] as u8,
+        hue_b_arr[1] as u8,
+        hue_b_arr[2] as u8,
+        hue_b_arr[3] as u8,
+        hue_b_arr[4] as u8,
+        hue_b_arr[5] as u8,
+        hue_b_arr[6] as u8,
+        hue_b_arr[7] as u8,
+    ];
+
+    let mut hue_weights = [0.0f32; 8];
+    _mm256_storeu_ps(hue_weights.as_mut_ptr(), _mm256_mul_ps(s_val, v_val));
+
+    let skin_mask = _mm256_and_ps(
+        _mm256_and_ps(
+            _mm256_cmp_ps(hue, _mm256_set1_ps(8.0), _CMP_GE_OQ),
+            _mm256_cmp_ps(hue, _mm256_set1_ps(50.0), _CMP_LE_OQ),
+        ),
+        _mm256_and_ps(
+            _mm256_and_ps(
+                _mm256_cmp_ps(s_val, _mm256_set1_ps(0.15), _CMP_GE_OQ),
+                _mm256_cmp_ps(s_val, _mm256_set1_ps(0.75), _CMP_LE_OQ),
+            ),
+            _mm256_and_ps(
+                _mm256_cmp_ps(v_val, _mm256_set1_ps(0.15), _CMP_GE_OQ),
+                _mm256_cmp_ps(v_val, _mm256_set1_ps(0.95), _CMP_LE_OQ),
+            ),
+        ),
+    );
+    let skin_count = (_mm256_movemask_ps(skin_mask) as u32).count_ones();
+
+    Some(StatsBatch8 {
+        luma_bytes,
+        dark_bytes,
+        lin_bins,
+        sat_bins,
+        hue_bins,
+        hue_weights,
+        sat_sum,
+        skin_count,
+        wb_band_mask,
+        wb_anchor_cand_mask,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13655,6 +14094,67 @@ mod tests {
                     fg_s[i],
                     fg_r[i]
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn batch22_kernels_match_scalar() {
+        // collect_unit_bucket_single & multi
+        let vals: Vec<f32> = (0..257).map(|i| (i as f32) / 256.0).collect();
+        let mut s_simd = Vec::new();
+        let mut s_ref = Vec::new();
+        collect_unit_bucket_single(&vals, 2047, &mut s_simd);
+        collect_unit_bucket_single_scalar(&vals, 2047, &mut s_ref);
+        assert_eq!(s_simd, s_ref);
+
+        let mut b2s = [u8::MAX; 4096];
+        b2s[0] = 0;
+        b2s[1024] = 1;
+        b2s[4095] = 2;
+        let mut m_simd = vec![Vec::new(); 3];
+        let mut m_ref = vec![Vec::new(); 3];
+        collect_unit_bucket_multi(&vals, &b2s, &mut m_simd);
+        collect_unit_bucket_multi_scalar(&vals, &b2s, &mut m_ref);
+        assert_eq!(m_simd, m_ref);
+
+        // stats_scan_batch8
+        let mut decode = [0.0f32; 256];
+        let mut inv_u8 = [0.0f32; 256];
+        for i in 0..256 {
+            decode[i] = (i as f32 / 255.0) * (i as f32 / 255.0);
+            if i > 0 {
+                inv_u8[i] = 1.0 / i as f32;
+            }
+        }
+        let px32: [u8; 32] = [
+            10, 20, 30, 255, 200, 120, 80, 255, 50, 220, 60, 255, 40, 50, 240, 255, 0, 0, 0, 255,
+            255, 255, 255, 255, 180, 140, 100, 255, 128, 128, 128, 255,
+        ];
+        let mut lg = [0.0f32; 8];
+        let mut lin = [0.0f32; 8];
+        let mut sat = [0.0f32; 8];
+        if let Some(b) = stats_scan_batch8(
+            &px32,
+            &decode,
+            &inv_u8,
+            0.05,
+            0.75,
+            0.004,
+            Some(&mut lg),
+            &mut lin,
+            &mut sat,
+        ) {
+            for k in 0..8 {
+                let (r, g, bl) = (px32[k * 4], px32[k * 4 + 1], px32[k * 4 + 2]);
+                let exp_lb = ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(bl) + 500)
+                    / 1000) as u8;
+                assert_eq!(b.luma_bytes[k], exp_lb);
+                assert_eq!(b.dark_bytes[k], r.min(g).min(bl));
+                let exp_lin = 0.2126 * decode[r as usize]
+                    + 0.7152 * decode[g as usize]
+                    + 0.0722 * decode[bl as usize];
+                assert!((lin[k] - exp_lin).abs() < 1e-6);
             }
         }
     }

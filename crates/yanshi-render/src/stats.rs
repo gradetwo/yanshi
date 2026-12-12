@@ -303,11 +303,10 @@ fn bucket_exact_percentiles_unit<const K: usize>(
         .map(|s| Vec::with_capacity(counts[unique_buckets[s]] as usize))
         .collect();
 
-    for &v in values {
-        let slot = bucket_to_slot[unit_bucket_index(v)];
-        if slot != u8::MAX {
-            bins[slot as usize].push(v);
-        }
+    if unique_count == 1 {
+        crate::simd::collect_unit_bucket_single(values, unique_buckets[0], &mut bins[0]);
+    } else {
+        crate::simd::collect_unit_bucket_multi(values, &bucket_to_slot, &mut bins);
     }
 
     for j in 0..K {
@@ -509,14 +508,177 @@ pub fn image_stats_rgba8_with_params(
         let mut written = 0usize;
 
         let mut luma_opt = luma_out;
-        for (i, pixel) in px_bytes.chunks_exact(4).enumerate() {
-            let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
+        let n_px = px_bytes.len() / 4;
+        let mut i = 0usize;
+        while i + 8 <= n_px {
+            let px32: &[u8; 32] = px_bytes[i * 4..i * 4 + 32].try_into().unwrap();
+            let lg_chunk: Option<&mut [f32; 8]> = match luma_opt {
+                Some(ref mut lg_slice) if i + 8 <= lg_slice.len() => {
+                    Some((&mut lg_slice[i..i + 8]).try_into().unwrap())
+                }
+                _ => None,
+            };
+            let lin_chunk: &mut [f32; 8] = (&mut lin_out[written..written + 8]).try_into().unwrap();
+            let sat_chunk: &mut [f32; 8] = (&mut sat_out[written..written + 8]).try_into().unwrap();
+            if let Some(batch) = crate::simd::stats_scan_batch8(
+                px32,
+                decode,
+                &INV_U8,
+                wb.luma_band.0,
+                wb.luma_band.1,
+                WB_ANCHOR_LOG_FLOOR,
+                lg_chunk,
+                lin_chunk,
+                sat_chunk,
+            ) {
+                for k in 0..8 {
+                    let r = px32[k * 4];
+                    let g = px32[k * 4 + 1];
+                    let b = px32[k * 4 + 2];
+                    luma_b[batch.luma_bytes[k] as usize] += 1;
+                    ch_b[0][r as usize] += 1;
+                    ch_b[1][g as usize] += 1;
+                    ch_b[2][b as usize] += 1;
+                    lin_hist[batch.lin_bins[k] as usize] += 1;
+                    sat_hist[batch.sat_bins[k] as usize] += 1;
+                    let w_hue = batch.hue_weights[k];
+                    hue_weighted[batch.hue_bins[k] as usize] += w_hue;
+                    hue_weight_total += w_hue;
+                    dark_b[batch.dark_bytes[k] as usize] += 1;
+                }
+                sat_sum += batch.sat_sum;
+                skin_count += u64::from(batch.skin_count);
+                wb_band_count += batch.wb_band_mask.count_ones() as usize;
+                let mut cand = batch.wb_anchor_cand_mask;
+                while cand != 0 {
+                    let k = cand.trailing_zeros() as usize;
+                    cand &= cand - 1;
+                    let r = px32[k * 4];
+                    let g = px32[k * 4 + 1];
+                    let b = px32[k * 4 + 2];
+                    let u = (log_lin[r as usize] - log_lin[g as usize]) as f32;
+                    let v = (log_lin[b as usize] - log_lin[g as usize]) as f32;
+                    if (u + v).abs() * inv_sqrt2 < wb.planck_delta {
+                        wb_anchor_count += 1;
+                        anchors.push((u, v));
+                        wb_hist_u[chroma_hist_index(
+                            u,
+                            WB_CHROMA_HIST_LO,
+                            WB_CHROMA_HIST_WIDTH,
+                            WB_CHROMA_HIST_BINS,
+                        )] += 1;
+                        wb_hist_v[chroma_hist_index(
+                            v,
+                            WB_CHROMA_HIST_LO,
+                            WB_CHROMA_HIST_WIDTH,
+                            WB_CHROMA_HIST_BINS,
+                        )] += 1;
+                    }
+                }
+                written += 8;
+                i += 8;
+                continue;
+            }
+            for k in 0..8 {
+                let idx = i + k;
+                let base = idx * 4;
+                let (r, g, b, a) = (
+                    px_bytes[base],
+                    px_bytes[base + 1],
+                    px_bytes[base + 2],
+                    px_bytes[base + 3],
+                );
+                if a == 0 {
+                    if let Some(ref mut lg_slice) = luma_opt {
+                        if idx < lg_slice.len() {
+                            lg_slice[idx] = 0.0;
+                        }
+                    }
+                    continue;
+                }
+                let luma_byte = display_luma_byte(r, g, b);
+                luma_b[luma_byte as usize] += 1;
+                ch_b[0][r as usize] += 1;
+                ch_b[1][g as usize] += 1;
+                ch_b[2][b as usize] += 1;
+                if let Some(ref mut lg_slice) = luma_opt {
+                    if idx < lg_slice.len() {
+                        let rf = f32::from(r) * inv_255;
+                        let gf = f32::from(g) * inv_255;
+                        let bf = f32::from(b) * inv_255;
+                        lg_slice[idx] = display_luma_f32(rf, gf, bf);
+                    }
+                }
+                let lr = decode[r as usize];
+                let lg = decode[g as usize];
+                let lb = decode[b as usize];
+                let lin_luma = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+                lin_out[written] = lin_luma;
+                lin_hist[unit_bucket_index(lin_luma)] += 1;
+                if (wb.luma_band.0..=wb.luma_band.1).contains(&lin_luma)
+                    && lr <= 0.75
+                    && lg <= 0.75
+                    && lb <= 0.75
+                {
+                    wb_band_count += 1;
+                    if lr >= WB_ANCHOR_LOG_FLOOR
+                        && lg >= WB_ANCHOR_LOG_FLOOR
+                        && lb >= WB_ANCHOR_LOG_FLOOR
+                    {
+                        let u = (log_lin[r as usize] - log_lin[g as usize]) as f32;
+                        let v = (log_lin[b as usize] - log_lin[g as usize]) as f32;
+                        if (u + v).abs() * inv_sqrt2 < wb.planck_delta {
+                            wb_anchor_count += 1;
+                            anchors.push((u, v));
+                            wb_hist_u[chroma_hist_index(
+                                u,
+                                WB_CHROMA_HIST_LO,
+                                WB_CHROMA_HIST_WIDTH,
+                                WB_CHROMA_HIST_BINS,
+                            )] += 1;
+                            wb_hist_v[chroma_hist_index(
+                                v,
+                                WB_CHROMA_HIST_LO,
+                                WB_CHROMA_HIST_WIDTH,
+                                WB_CHROMA_HIST_BINS,
+                            )] += 1;
+                        }
+                    }
+                }
+                let (hue, s, v, dark_byte) = rgb_to_hsv_u8(r, g, b);
+                sat_out[written] = s;
+                sat_hist[unit_bucket_index(s)] += 1;
+                written += 1;
+                sat_sum += f64::from(s);
+                let weight = s * v;
+                let hue_bin = ((hue * 0.1) as usize).min(35);
+                hue_weighted[hue_bin] += weight;
+                hue_weight_total += weight;
+                if (8.0..=50.0).contains(&hue)
+                    && (0.15..=0.75).contains(&s)
+                    && (0.15..=0.95).contains(&v)
+                {
+                    skin_count += 1;
+                }
+                dark_b[dark_byte as usize] += 1;
+            }
+            i += 8;
+        }
+        while i < n_px {
+            let base = i * 4;
+            let (r, g, b, a) = (
+                px_bytes[base],
+                px_bytes[base + 1],
+                px_bytes[base + 2],
+                px_bytes[base + 3],
+            );
             if a == 0 {
                 if let Some(ref mut lg_slice) = luma_opt {
                     if i < lg_slice.len() {
                         lg_slice[i] = 0.0;
                     }
                 }
+                i += 1;
                 continue;
             }
             let luma_byte = display_luma_byte(r, g, b);
@@ -524,7 +686,6 @@ pub fn image_stats_rgba8_with_params(
             ch_b[0][r as usize] += 1;
             ch_b[1][g as usize] += 1;
             ch_b[2][b as usize] += 1;
-
             if let Some(ref mut lg_slice) = luma_opt {
                 if i < lg_slice.len() {
                     let rf = f32::from(r) * inv_255;
@@ -533,14 +694,12 @@ pub fn image_stats_rgba8_with_params(
                     lg_slice[i] = display_luma_f32(rf, gf, bf);
                 }
             }
-
             let lr = decode[r as usize];
             let lg = decode[g as usize];
             let lb = decode[b as usize];
             let lin_luma = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
             lin_out[written] = lin_luma;
             lin_hist[unit_bucket_index(lin_luma)] += 1;
-
             if (wb.luma_band.0..=wb.luma_band.1).contains(&lin_luma)
                 && lr <= 0.75
                 && lg <= 0.75
@@ -571,7 +730,6 @@ pub fn image_stats_rgba8_with_params(
                     }
                 }
             }
-
             let (hue, s, v, dark_byte) = rgb_to_hsv_u8(r, g, b);
             sat_out[written] = s;
             sat_hist[unit_bucket_index(s)] += 1;
@@ -587,8 +745,11 @@ pub fn image_stats_rgba8_with_params(
             {
                 skin_count += 1;
             }
-            dark_sum += u64::from(dark_byte);
             dark_b[dark_byte as usize] += 1;
+            i += 1;
+        }
+        for (d, &c) in dark_b.iter().enumerate() {
+            dark_sum += c * (d as u64);
         }
 
         ScanChunk {
@@ -750,18 +911,16 @@ pub fn image_stats_rgba8_with_params(
                 let sat_active = &saturations[..count];
                 par_res = Some(std::thread::scope(|scope| {
                     let sat_ref = &mut *sat_buf;
-                    let h_spatial = scope.spawn(move || {
-                        let mc = micro_contrast_from_luma(luma_slice, w, h);
-                        let hf = hf_ratio_from_luma_into(luma_slice, w, h, sat_ref);
-                        (mc, hf)
-                    });
+                    let h_hf =
+                        scope.spawn(move || hf_ratio_from_luma_into(luma_slice, w, h, sat_ref));
                     let lin_p = bucket_exact_percentiles_unit(
                         lin_active,
                         lin_hist_ref,
                         [0.1, 0.2, 5.0, 25.0, 50.0, 95.0, 99.0, 99.5, 99.8],
                     );
                     let [sp90] = bucket_exact_percentiles_unit(sat_active, sat_hist_ref, [90.0]);
-                    let (mc, hf) = h_spatial.join().expect("stats spatial worker panicked");
+                    let mc = micro_contrast_from_luma(luma_slice, w, h);
+                    let hf = h_hf.join().expect("stats spatial worker panicked");
                     (lin_p, sp90, mc, hf)
                 }));
             }
