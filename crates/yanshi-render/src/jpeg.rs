@@ -72,25 +72,24 @@ pub fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             if pixels.len() != pixel_count {
                 return None;
             }
-            let mut out = Vec::with_capacity(pixel_count * 4);
-            for &gray in &pixels {
-                out.extend_from_slice(&[gray, gray, gray, 255]);
-            }
+            let mut out = vec![0u8; pixel_count * 4];
+            crate::simd::l8_to_rgba8(&pixels, &mut out);
             out
         }
         PixelFormat::RGB24 => {
             if pixels.len() != pixel_count * 3 {
                 return None;
             }
-            let mut out = Vec::with_capacity(pixel_count * 4);
-            for chunk in pixels.chunks_exact(3) {
-                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
-            }
+            let mut out = vec![0u8; pixel_count * 4];
+            crate::simd::rgb24_to_rgba8(&pixels, &mut out);
             out
         }
         _ => return None,
     };
     let orientation = exif_orientation(bytes);
+    if orientation == 1 || !(1..=8).contains(&orientation) {
+        return Some((width, height, rgba));
+    }
     let (out_w, out_h, out) = apply_orientation(&rgba, width, height, orientation);
     Some((out_w, out_h, out))
 }

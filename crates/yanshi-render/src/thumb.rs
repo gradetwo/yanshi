@@ -342,12 +342,11 @@ impl Thumb {
                         for sy in sy0..sy1_clamped {
                             let row_slice =
                                 &src_pixels[sy * src_row_len + x_start..sy * src_row_len + x_end];
-                            for px in row_slice.chunks_exact(4) {
-                                acc0 += px[0];
-                                acc1 += px[1];
-                                acc2 += px[2];
-                                acc3 += px[3];
-                            }
+                            let s = crate::simd::sum_rgba_f32_slice(row_slice);
+                            acc0 += s[0];
+                            acc1 += s[1];
+                            acc2 += s[2];
+                            acc3 += s[3];
                         }
                         let inv_count = 1.0 / (y_count * (sx1_clamped - sx0)) as f32;
                         let averaged = [

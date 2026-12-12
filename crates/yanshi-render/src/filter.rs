@@ -1927,20 +1927,20 @@ pub fn dehaze(buffer: &mut Buffer, air: [f32; 3], omega: f32, floor: f32) {
         static DEHAZE_TRANS_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let mut trans_vec = DEHAZE_TRANS_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    trans_vec.clear();
-    trans_vec.resize(n, 0.0);
+    if trans_vec.len() < n {
+        trans_vec.resize(n, 0.0);
+    }
     struct DehazeTransGuard(Vec<f32>);
     impl Drop for DehazeTransGuard {
         fn drop(&mut self) {
-            let mut v = std::mem::take(&mut self.0);
+            let v = std::mem::take(&mut self.0);
             if v.capacity() <= 8 * 1024 * 1024 {
-                v.clear();
                 DEHAZE_TRANS_SCRATCH.with(|c| *c.borrow_mut() = v);
             }
         }
     }
     let mut trans_guard = DehazeTransGuard(trans_vec);
-    let transmission = trans_guard.0.as_mut_slice();
+    let transmission = &mut trans_guard.0[..n];
     let extract_chunk = |src: &[f32], dst: &mut [f32]| {
         crate::simd::dehaze_extract_transmission_row(src, dst, omega_over_air);
     };

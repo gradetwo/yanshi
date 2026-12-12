@@ -189,57 +189,110 @@ pub fn encode_psd(
     out.extend_from_slice(&0u32.to_be_bytes()); // 图像资源 ✓
     out.extend_from_slice(&0u32.to_be_bytes()); // 图层与蒙版 ✓
     out.extend_from_slice(&compression.to_be_bytes());
-    let count = (width * height) as usize;
-    let mut planes: Vec<Vec<u8>> = Vec::new();
-    for channel in 0..channels as usize {
-        let mut plane = Vec::with_capacity(count);
-        for index in 0..count {
-            plane.push(rgba[index * 4 + channel.min(3)]);
-        }
-        planes.push(plane);
-    }
-    if compression == 0 {
-        for plane in &planes {
-            out.extend_from_slice(plane);
-        }
-    } else {
-        let mut rows: Vec<Vec<u8>> = Vec::new();
-        for plane in &planes {
-            for row in plane.chunks(width as usize) {
-                rows.push(packbits_encode(row));
+    let count = (width as usize) * (height as usize);
+    let ch = channels as usize;
+    let deinterleave_into = |dst: &mut [u8]| {
+        if ch == 4 {
+            let (p01, p23) = dst.split_at_mut(count * 2);
+            let (pr, pg) = p01.split_at_mut(count);
+            let (pb, pa) = p23.split_at_mut(count);
+            crate::simd::rgba8_deinterleave_planes(rgba, pr, pg, pb, Some(pa));
+        } else if ch == 3 {
+            let (pr, pgb) = dst.split_at_mut(count);
+            let (pg, pb) = pgb.split_at_mut(count);
+            crate::simd::rgba8_deinterleave_planes(rgba, pr, pg, pb, None);
+        } else {
+            for channel in 0..ch {
+                let c_idx = channel.min(3);
+                let plane = &mut dst[channel * count..(channel + 1) * count];
+                for (slot, px) in plane.iter_mut().zip(rgba.chunks_exact(4)) {
+                    *slot = px[c_idx];
+                }
             }
         }
-        for row in &rows {
-            out.extend_from_slice(&(row.len() as u16).to_be_bytes());
+    };
+
+    if compression == 0 {
+        let header_len = out.len();
+        out.resize(header_len + count * ch, 0);
+        deinterleave_into(&mut out[header_len..]);
+    } else {
+        let mut planes = vec![0u8; count * ch];
+        deinterleave_into(&mut planes);
+        let w = width as usize;
+        let h = height as usize;
+        let encode_channel = |plane: &[u8]| -> (Vec<u16>, Vec<u8>) {
+            let mut lens = Vec::with_capacity(h);
+            let mut data = Vec::with_capacity(plane.len() / 2 + h * 4);
+            for row in plane.chunks(w) {
+                let start = data.len();
+                packbits_encode_into(row, &mut data);
+                lens.push((data.len() - start) as u16);
+            }
+            (lens, data)
+        };
+        #[allow(unused_mut, unused_assignments)]
+        let mut encoded_channels: Option<Vec<(Vec<u16>, Vec<u8>)>> = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && ch > 1 && count >= crate::rows::PARALLEL_MIN_PIXELS {
+                let ch_per_worker = ch.div_ceil(workers);
+                let groups: Vec<Vec<(Vec<u16>, Vec<u8>)>> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = planes
+                        .chunks(ch_per_worker * count)
+                        .map(|group| {
+                            scope.spawn(move || {
+                                group.chunks(count).map(encode_channel).collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("psd encode worker panicked"))
+                        .collect()
+                });
+                encoded_channels = Some(groups.into_iter().flatten().collect());
+            }
         }
-        for row in &rows {
-            out.extend_from_slice(row);
+        let encoded =
+            encoded_channels.unwrap_or_else(|| planes.chunks(count).map(encode_channel).collect());
+        let total_rows: usize = encoded.iter().map(|(l, _)| l.len()).sum();
+        let total_data: usize = encoded.iter().map(|(_, d)| d.len()).sum();
+        out.reserve(total_rows * 2 + total_data);
+        for (lens, _) in &encoded {
+            for &len in lens {
+                out.extend_from_slice(&len.to_be_bytes());
+            }
+        }
+        for (_, data) in &encoded {
+            out.extend_from_slice(data);
         }
     }
     out
 }
 
-fn packbits_encode(row: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+fn packbits_encode_into(row: &[u8], out: &mut Vec<u8>) {
+    let n = row.len();
     let mut at = 0usize;
-    while at < row.len() {
-        let mut run = 1usize;
-        while at + run < row.len() && row[at + run] == row[at] && run < 128 {
-            run += 1;
-        }
-        if run >= 3 {
+    while at < n {
+        let b = row[at];
+        if at + 2 < n && row[at + 1] == b && row[at + 2] == b {
+            let mut run = 3usize;
+            let max_run = (n - at).min(128);
+            while run < max_run && row[at + run] == b {
+                run += 1;
+            }
             out.push((1i16 - run as i16) as i8 as u8);
-            out.push(row[at]);
+            out.push(b);
             at += run;
             continue;
         }
         let start = at;
-        while at < row.len() && at - start < 128 {
-            let mut ahead = 1usize;
-            while at + ahead < row.len() && row[at + ahead] == row[at] && ahead < 3 {
-                ahead += 1;
-            }
-            if ahead >= 3 && at > start {
+        let limit = (start + 128).min(n);
+        at += 1;
+        while at < limit {
+            if at + 2 < n && row[at] == row[at + 1] && row[at] == row[at + 2] {
                 break;
             }
             at += 1;
@@ -248,7 +301,6 @@ fn packbits_encode(row: &[u8]) -> Vec<u8> {
         out.push((count - 1) as u8);
         out.extend_from_slice(&row[start..at]);
     }
-    out
 }
 
 #[cfg(test)]

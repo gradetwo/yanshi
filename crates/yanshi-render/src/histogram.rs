@@ -103,14 +103,69 @@ fn accumulate_histogram_u32(pixels: &[u8]) -> LocalBuckets {
         a: [0u32; 256],
         luma: [0u32; 256],
     };
-    for pixel in pixels.chunks_exact(4) {
+    let mut r1 = [0u32; 256];
+    let mut g1 = [0u32; 256];
+    let mut b1 = [0u32; 256];
+    let mut l1 = [0u32; 256];
+    let mut prev_a = 255u8;
+    let mut run_a = 0u32;
+
+    let mut chunks = pixels.chunks_exact(8);
+    for pair in &mut chunks {
+        let (r0, g0, b0, a0) = (pair[0], pair[1], pair[2], pair[3]);
+        let (ra, ga, ba, a1) = (pair[4], pair[5], pair[6], pair[7]);
+        out.r[usize::from(r0)] += 1;
+        r1[usize::from(ra)] += 1;
+        out.g[usize::from(g0)] += 1;
+        g1[usize::from(ga)] += 1;
+        out.b[usize::from(b0)] += 1;
+        b1[usize::from(ba)] += 1;
+        let y0 = (299 * u32::from(r0) + 587 * u32::from(g0) + 114 * u32::from(b0) + 500) / 1000;
+        let y1 = (299 * u32::from(ra) + 587 * u32::from(ga) + 114 * u32::from(ba) + 500) / 1000;
+        out.luma[y0 as usize] += 1;
+        l1[y1 as usize] += 1;
+        if a0 == prev_a && a1 == prev_a {
+            run_a += 2;
+        } else {
+            if a0 == prev_a {
+                run_a += 1;
+            } else {
+                out.a[usize::from(prev_a)] += run_a;
+                prev_a = a0;
+                run_a = 1;
+            }
+            if a1 == prev_a {
+                run_a += 1;
+            } else {
+                out.a[usize::from(prev_a)] += run_a;
+                prev_a = a1;
+                run_a = 1;
+            }
+        }
+    }
+    for pixel in chunks.remainder().chunks_exact(4) {
         let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
         out.r[usize::from(r)] += 1;
         out.g[usize::from(g)] += 1;
         out.b[usize::from(b)] += 1;
-        out.a[usize::from(a)] += 1;
+        if a == prev_a {
+            run_a += 1;
+        } else {
+            out.a[usize::from(prev_a)] += run_a;
+            prev_a = a;
+            run_a = 1;
+        }
         let luma = (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) + 500) / 1000;
         out.luma[luma as usize] += 1;
+    }
+    if run_a > 0 {
+        out.a[usize::from(prev_a)] += run_a;
+    }
+    for i in 0..256 {
+        out.r[i] += r1[i];
+        out.g[i] += g1[i];
+        out.b[i] += b1[i];
+        out.luma[i] += l1[i];
     }
     out
 }

@@ -11161,6 +11161,281 @@ unsafe fn planar_rgba8_interleave_sse2(
     }
 }
 
+/// RGBA8 交织缓冲拆分到独立平面（`r`, `g`, `b`, 可选 `a`），SSSE3 16 像素/步。
+#[inline]
+pub(crate) fn rgba8_deinterleave_planes(
+    rgba: &[u8],
+    r: &mut [u8],
+    g: &mut [u8],
+    b: &mut [u8],
+    a: Option<&mut [u8]>,
+) {
+    let n = (rgba.len() / 4).min(r.len()).min(g.len()).min(b.len());
+    let n = if let Some(ref alpha) = a {
+        n.min(alpha.len())
+    } else {
+        n
+    };
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("ssse3") {
+            // SAFETY: SSSE3 verified by runtime feature detection.
+            unsafe {
+                rgba8_deinterleave_planes_ssse3(
+                    &rgba[..n * 4],
+                    &mut r[..n],
+                    &mut g[..n],
+                    &mut b[..n],
+                    a.map(|s| &mut s[..n]),
+                );
+            }
+            return;
+        }
+    }
+    rgba8_deinterleave_planes_scalar(
+        &rgba[..n * 4],
+        &mut r[..n],
+        &mut g[..n],
+        &mut b[..n],
+        a.map(|s| &mut s[..n]),
+    );
+}
+
+fn rgba8_deinterleave_planes_scalar(
+    rgba: &[u8],
+    r: &mut [u8],
+    g: &mut [u8],
+    b: &mut [u8],
+    a: Option<&mut [u8]>,
+) {
+    let n = r.len();
+    if let Some(alpha) = a {
+        for i in 0..n {
+            let o = i * 4;
+            r[i] = rgba[o];
+            g[i] = rgba[o + 1];
+            b[i] = rgba[o + 2];
+            alpha[i] = rgba[o + 3];
+        }
+    } else {
+        for i in 0..n {
+            let o = i * 4;
+            r[i] = rgba[o];
+            g[i] = rgba[o + 1];
+            b[i] = rgba[o + 2];
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn rgba8_deinterleave_planes_ssse3(
+    rgba: &[u8],
+    r: &mut [u8],
+    g: &mut [u8],
+    b: &mut [u8],
+    a: Option<&mut [u8]>,
+) {
+    use std::arch::x86_64::*;
+    let n = r.len();
+    let sp = rgba.as_ptr();
+    let rp = r.as_mut_ptr();
+    let gp = g.as_mut_ptr();
+    let bp = b.as_mut_ptr();
+    // Group each 16-byte chunk (4 RGBA pixels) as [R0..R3, G0..G3, B0..B3, A0..A3].
+    let shuf = _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+    let mut i = 0usize;
+
+    if let Some(alpha) = a {
+        let ap = alpha.as_mut_ptr();
+        while i + 16 <= n {
+            let p = sp.add(i * 4);
+            let q0 = _mm_shuffle_epi8(_mm_loadu_si128(p as *const __m128i), shuf);
+            let q1 = _mm_shuffle_epi8(_mm_loadu_si128(p.add(16) as *const __m128i), shuf);
+            let q2 = _mm_shuffle_epi8(_mm_loadu_si128(p.add(32) as *const __m128i), shuf);
+            let q3 = _mm_shuffle_epi8(_mm_loadu_si128(p.add(48) as *const __m128i), shuf);
+            let rg01 = _mm_unpacklo_epi32(q0, q1);
+            let rg23 = _mm_unpacklo_epi32(q2, q3);
+            let ba01 = _mm_unpackhi_epi32(q0, q1);
+            let ba23 = _mm_unpackhi_epi32(q2, q3);
+            let vr = _mm_unpacklo_epi64(rg01, rg23);
+            let vg = _mm_unpackhi_epi64(rg01, rg23);
+            let vb = _mm_unpacklo_epi64(ba01, ba23);
+            let va = _mm_unpackhi_epi64(ba01, ba23);
+            _mm_storeu_si128(rp.add(i) as *mut __m128i, vr);
+            _mm_storeu_si128(gp.add(i) as *mut __m128i, vg);
+            _mm_storeu_si128(bp.add(i) as *mut __m128i, vb);
+            _mm_storeu_si128(ap.add(i) as *mut __m128i, va);
+            i += 16;
+        }
+        if i < n {
+            rgba8_deinterleave_planes_scalar(
+                &rgba[i * 4..],
+                &mut r[i..],
+                &mut g[i..],
+                &mut b[i..],
+                Some(&mut alpha[i..]),
+            );
+        }
+    } else {
+        while i + 16 <= n {
+            let p = sp.add(i * 4);
+            let q0 = _mm_shuffle_epi8(_mm_loadu_si128(p as *const __m128i), shuf);
+            let q1 = _mm_shuffle_epi8(_mm_loadu_si128(p.add(16) as *const __m128i), shuf);
+            let q2 = _mm_shuffle_epi8(_mm_loadu_si128(p.add(32) as *const __m128i), shuf);
+            let q3 = _mm_shuffle_epi8(_mm_loadu_si128(p.add(48) as *const __m128i), shuf);
+            let rg01 = _mm_unpacklo_epi32(q0, q1);
+            let rg23 = _mm_unpacklo_epi32(q2, q3);
+            let ba01 = _mm_unpackhi_epi32(q0, q1);
+            let ba23 = _mm_unpackhi_epi32(q2, q3);
+            let vr = _mm_unpacklo_epi64(rg01, rg23);
+            let vg = _mm_unpackhi_epi64(rg01, rg23);
+            let vb = _mm_unpacklo_epi64(ba01, ba23);
+            _mm_storeu_si128(rp.add(i) as *mut __m128i, vr);
+            _mm_storeu_si128(gp.add(i) as *mut __m128i, vg);
+            _mm_storeu_si128(bp.add(i) as *mut __m128i, vb);
+            i += 16;
+        }
+        if i < n {
+            rgba8_deinterleave_planes_scalar(
+                &rgba[i * 4..],
+                &mut r[i..],
+                &mut g[i..],
+                &mut b[i..],
+                None,
+            );
+        }
+    }
+}
+
+/// RGB24 扩展为 RGBA8（alpha 固定填 `255`），SSSE3 16 像素/步。
+#[inline]
+pub(crate) fn rgb24_to_rgba8(src: &[u8], dst: &mut [u8]) {
+    let n = (src.len() / 3).min(dst.len() / 4);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("ssse3") {
+            // SAFETY: SSSE3 verified by runtime feature detection.
+            unsafe {
+                rgb24_to_rgba8_ssse3(&src[..n * 3], &mut dst[..n * 4]);
+            }
+            return;
+        }
+    }
+    rgb24_to_rgba8_scalar(&src[..n * 3], &mut dst[..n * 4]);
+}
+
+fn rgb24_to_rgba8_scalar(src: &[u8], dst: &mut [u8]) {
+    for (s, d) in src.chunks_exact(3).zip(dst.chunks_exact_mut(4)) {
+        d[0] = s[0];
+        d[1] = s[1];
+        d[2] = s[2];
+        d[3] = 255;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn rgb24_to_rgba8_ssse3(src: &[u8], dst: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let n = dst.len() / 4;
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let shuf = _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1);
+    let alpha = _mm_set1_epi32(0xFF00_0000_u32 as i32);
+    let mut i = 0usize;
+    // Read 16 bytes at sp + i*3 safely while i + 16 <= n (last read ends at (i+12)*3 + 16 = (i+16)*3 + 4;
+    // guard with i + 18 <= n so every 16-byte load stays strictly in-bounds).
+    while i + 18 <= n {
+        let s = sp.add(i * 3);
+        let d = dp.add(i * 4);
+        let v0 = _mm_or_si128(
+            _mm_shuffle_epi8(_mm_loadu_si128(s as *const __m128i), shuf),
+            alpha,
+        );
+        let v1 = _mm_or_si128(
+            _mm_shuffle_epi8(_mm_loadu_si128(s.add(12) as *const __m128i), shuf),
+            alpha,
+        );
+        let v2 = _mm_or_si128(
+            _mm_shuffle_epi8(_mm_loadu_si128(s.add(24) as *const __m128i), shuf),
+            alpha,
+        );
+        let v3 = _mm_or_si128(
+            _mm_shuffle_epi8(_mm_loadu_si128(s.add(36) as *const __m128i), shuf),
+            alpha,
+        );
+        _mm_storeu_si128(d as *mut __m128i, v0);
+        _mm_storeu_si128(d.add(16) as *mut __m128i, v1);
+        _mm_storeu_si128(d.add(32) as *mut __m128i, v2);
+        _mm_storeu_si128(d.add(48) as *mut __m128i, v3);
+        i += 16;
+    }
+    if i < n {
+        rgb24_to_rgba8_scalar(&src[i * 3..], &mut dst[i * 4..]);
+    }
+}
+
+/// 灰度 L8 扩展为 RGBA8（`[g, g, g, 255]`），SSE2 16 像素/步。
+#[inline]
+pub(crate) fn l8_to_rgba8(src: &[u8], dst: &mut [u8]) {
+    planar_rgba8_interleave(src, src, src, None, dst);
+}
+
+/// 对 premultiplied RGBA f32 切片求和（4 通道累加），AVX2 2 像素/步。
+#[inline]
+pub(crate) fn sum_rgba_f32_slice(slice: &[f32]) -> [f32; 4] {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 verified by runtime feature detection.
+            return unsafe { sum_rgba_f32_slice_avx2(slice) };
+        }
+    }
+    sum_rgba_f32_slice_scalar(slice)
+}
+
+fn sum_rgba_f32_slice_scalar(slice: &[f32]) -> [f32; 4] {
+    let mut acc = [0.0f32; 4];
+    for px in slice.chunks_exact(4) {
+        acc[0] += px[0];
+        acc[1] += px[1];
+        acc[2] += px[2];
+        acc[3] += px[3];
+    }
+    acc
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_rgba_f32_slice_avx2(slice: &[f32]) -> [f32; 4] {
+    use std::arch::x86_64::*;
+    let n = slice.len() / 4;
+    let p = slice.as_ptr();
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let mut i = 0usize;
+    while i + 4 <= n {
+        acc0 = _mm256_add_ps(acc0, _mm256_loadu_ps(p.add(i * 4)));
+        acc1 = _mm256_add_ps(acc1, _mm256_loadu_ps(p.add((i + 2) * 4)));
+        i += 4;
+    }
+    while i + 2 <= n {
+        acc0 = _mm256_add_ps(acc0, _mm256_loadu_ps(p.add(i * 4)));
+        i += 2;
+    }
+    let sum256 = _mm256_add_ps(acc0, acc1);
+    let lo = _mm256_castps256_ps128(sum256);
+    let hi = _mm256_extractf128_ps::<1>(sum256);
+    let mut sum128 = _mm_add_ps(lo, hi);
+    if i < n {
+        sum128 = _mm_add_ps(sum128, _mm_loadu_ps(p.add(i * 4)));
+    }
+    let mut out = [0.0f32; 4];
+    _mm_storeu_ps(out.as_mut_ptr(), sum128);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12663,6 +12938,71 @@ mod tests {
             planar_rgba8_interleave(&pr, &pg, &pb, alpha, &mut p_simd);
             planar_rgba8_interleave_scalar(&pr, &pg, &pb, alpha, &mut p_ref);
             assert_eq!(p_simd, p_ref);
+        }
+    }
+
+    #[test]
+    fn batch20_kernels_match_scalar() {
+        let n = 53usize;
+        let rgba: Vec<u8> = (0..n * 4).map(|i| ((i * 37 + 11) & 0xFF) as u8).collect();
+
+        // rgba8_deinterleave_planes (with and without alpha)
+        for with_a in [true, false] {
+            let (mut r_s, mut g_s, mut b_s, mut a_s) =
+                (vec![0u8; n], vec![0u8; n], vec![0u8; n], vec![0u8; n]);
+            let (mut r_r, mut g_r, mut b_r, mut a_r) =
+                (vec![0u8; n], vec![0u8; n], vec![0u8; n], vec![0u8; n]);
+            rgba8_deinterleave_planes(
+                &rgba,
+                &mut r_s,
+                &mut g_s,
+                &mut b_s,
+                if with_a { Some(&mut a_s) } else { None },
+            );
+            rgba8_deinterleave_planes_scalar(
+                &rgba,
+                &mut r_r,
+                &mut g_r,
+                &mut b_r,
+                if with_a { Some(&mut a_r) } else { None },
+            );
+            assert_eq!(r_s, r_r);
+            assert_eq!(g_s, g_r);
+            assert_eq!(b_s, b_r);
+            if with_a {
+                assert_eq!(a_s, a_r);
+            }
+        }
+
+        // rgb24_to_rgba8
+        let rgb: Vec<u8> = (0..n * 3).map(|i| ((i * 23 + 7) & 0xFF) as u8).collect();
+        let mut out_s = vec![0u8; n * 4];
+        let mut out_r = vec![0u8; n * 4];
+        rgb24_to_rgba8(&rgb, &mut out_s);
+        rgb24_to_rgba8_scalar(&rgb, &mut out_r);
+        assert_eq!(out_s, out_r);
+
+        // l8_to_rgba8
+        let l8: Vec<u8> = (0..n).map(|i| ((i * 19 + 3) & 0xFF) as u8).collect();
+        let mut l_s = vec![0u8; n * 4];
+        let mut l_r = vec![0u8; n * 4];
+        l8_to_rgba8(&l8, &mut l_s);
+        for (i, &v) in l8.iter().enumerate() {
+            l_r[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+        assert_eq!(l_s, l_r);
+
+        // sum_rgba_f32_slice
+        let f32s: Vec<f32> = (0..n * 4).map(|i| ((i % 29) as f32) * 0.03).collect();
+        let s_simd = sum_rgba_f32_slice(&f32s);
+        let s_ref = sum_rgba_f32_slice_scalar(&f32s);
+        for c in 0..4 {
+            assert!(
+                (s_simd[c] - s_ref[c]).abs() < 1e-4,
+                "sum_rgba[{c}]: {} vs {}",
+                s_simd[c],
+                s_ref[c]
+            );
         }
     }
 }

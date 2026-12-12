@@ -931,12 +931,8 @@ pub fn noise_sigma_rgba8(pixels: &[u8], width: u32, height: u32, kappa: f32) -> 
     struct NoiseSigmaScratchGuard(NoiseSigmaScratch);
     impl Drop for NoiseSigmaScratchGuard {
         fn drop(&mut self) {
-            let mut s = std::mem::take(&mut self.0);
+            let s = std::mem::take(&mut self.0);
             if s.diffs.capacity() <= 8 * 1024 * 1024 && s.luma.capacity() <= 8 * 1024 * 1024 {
-                s.luma.clear();
-                s.anscombe.clear();
-                s.diffs.clear();
-                s.slope_sums.clear();
                 NOISE_SIGMA_SCRATCH.with(|c| *c.borrow_mut() = s);
             }
         }
@@ -944,17 +940,46 @@ pub fn noise_sigma_rgba8(pixels: &[u8], width: u32, height: u32, kappa: f32) -> 
     let mut scratch_guard =
         NoiseSigmaScratchGuard(NOISE_SIGMA_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut())));
     let s = &mut scratch_guard.0;
-    s.luma.resize(n, 0.0);
-    s.anscombe.resize(n, 0.0);
-    s.diffs.resize(cap, 0.0);
-    s.slope_sums.resize(cap, 0.0);
+    if s.luma.len() < n {
+        s.luma.resize(n, 0.0);
+    }
+    if s.anscombe.len() < n {
+        s.anscombe.resize(n, 0.0);
+    }
+    if s.diffs.len() < cap {
+        s.diffs.resize(cap, 0.0);
+    }
+    if s.slope_sums.len() < cap {
+        s.slope_sums.resize(cap, 0.0);
+    }
 
     let avail = (pixels.len() / 4).min(n);
-    crate::simd::noise_sigma_extract_row(
-        &pixels[..avail * 4],
-        &mut s.luma[..avail],
-        &mut s.anscombe[..avail],
-    );
+    #[allow(unused_mut, unused_assignments)]
+    let mut ns_workers = 1usize;
+    #[cfg(not(target_arch = "wasm32"))]
+    if n >= crate::rows::PARALLEL_MIN_PIXELS {
+        ns_workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+    }
+
+    if ns_workers > 1 && avail > 0 {
+        let chunk = avail.div_ceil(ns_workers);
+        let px_avail = &pixels[..avail * 4];
+        std::thread::scope(|scope| {
+            for ((pc, lc), ac) in px_avail
+                .chunks(chunk * 4)
+                .zip(s.luma[..avail].chunks_mut(chunk))
+                .zip(s.anscombe[..avail].chunks_mut(chunk))
+            {
+                scope.spawn(move || crate::simd::noise_sigma_extract_row(pc, lc, ac));
+            }
+        });
+    } else {
+        crate::simd::noise_sigma_extract_row(
+            &pixels[..avail * 4],
+            &mut s.luma[..avail],
+            &mut s.anscombe[..avail],
+        );
+    }
     if avail < n {
         let zero_ans = 2.0 * 0.375f32.sqrt();
         s.luma[avail..n].fill(0.0);
@@ -966,44 +991,59 @@ pub fn noise_sigma_rgba8(pixels: &[u8], width: u32, height: u32, kappa: f32) -> 
     let (h_diffs, v_diffs) = s.diffs[..cap].split_at_mut(horiz_count);
     let (h_slopes, v_slopes) = s.slope_sums[..cap].split_at_mut(horiz_count);
 
-    if w >= 7 {
-        let row_out = w - 6;
-        for y in 0..h {
-            let l_row = &luma[y * w..(y + 1) * w];
-            let a_row = &anscombe[y * w..(y + 1) * w];
-            let off = y * row_out;
-            crate::simd::noise_sigma_diffs_slopes_row(
-                &a_row[..row_out],
-                &a_row[3..3 + row_out],
-                &a_row[6..6 + row_out],
-                &l_row[..row_out],
-                &l_row[3..3 + row_out],
-                &l_row[6..6 + row_out],
-                &mut h_diffs[off..off + row_out],
-                &mut h_slopes[off..off + row_out],
-            );
+    let run_horiz = |hd: &mut [f32], hs: &mut [f32]| {
+        if w >= 7 {
+            let row_out = w - 6;
+            for y in 0..h {
+                let l_row = &luma[y * w..(y + 1) * w];
+                let a_row = &anscombe[y * w..(y + 1) * w];
+                let off = y * row_out;
+                crate::simd::noise_sigma_diffs_slopes_row(
+                    &a_row[..row_out],
+                    &a_row[3..3 + row_out],
+                    &a_row[6..6 + row_out],
+                    &l_row[..row_out],
+                    &l_row[3..3 + row_out],
+                    &l_row[6..6 + row_out],
+                    &mut hd[off..off + row_out],
+                    &mut hs[off..off + row_out],
+                );
+            }
         }
-    }
-    if h >= 7 {
-        for y in 0..h - 6 {
-            let l0 = &luma[y * w..(y + 1) * w];
-            let l1 = &luma[(y + 3) * w..(y + 4) * w];
-            let l2 = &luma[(y + 6) * w..(y + 7) * w];
-            let a0 = &anscombe[y * w..(y + 1) * w];
-            let a1 = &anscombe[(y + 3) * w..(y + 4) * w];
-            let a2 = &anscombe[(y + 6) * w..(y + 7) * w];
-            let off = y * w;
-            crate::simd::noise_sigma_diffs_slopes_row(
-                a0,
-                a1,
-                a2,
-                l0,
-                l1,
-                l2,
-                &mut v_diffs[off..off + w],
-                &mut v_slopes[off..off + w],
-            );
+    };
+    let run_vert = |vd: &mut [f32], vs: &mut [f32]| {
+        if h >= 7 {
+            for y in 0..h - 6 {
+                let l0 = &luma[y * w..(y + 1) * w];
+                let l1 = &luma[(y + 3) * w..(y + 4) * w];
+                let l2 = &luma[(y + 6) * w..(y + 7) * w];
+                let a0 = &anscombe[y * w..(y + 1) * w];
+                let a1 = &anscombe[(y + 3) * w..(y + 4) * w];
+                let a2 = &anscombe[(y + 6) * w..(y + 7) * w];
+                let off = y * w;
+                crate::simd::noise_sigma_diffs_slopes_row(
+                    a0,
+                    a1,
+                    a2,
+                    l0,
+                    l1,
+                    l2,
+                    &mut vd[off..off + w],
+                    &mut vs[off..off + w],
+                );
+            }
         }
+    };
+
+    if ns_workers > 1 && w >= 7 && h >= 7 {
+        std::thread::scope(|scope| {
+            let h_handle = scope.spawn(|| run_horiz(h_diffs, h_slopes));
+            run_vert(v_diffs, v_slopes);
+            h_handle.join().expect("noise_sigma horiz worker panicked");
+        });
+    } else {
+        run_horiz(h_diffs, h_slopes);
+        run_vert(v_diffs, v_slopes);
     }
 
     let diffs = &mut s.diffs[..cap];
